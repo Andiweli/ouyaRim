@@ -159,6 +159,7 @@ void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) 
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
  * Elder Scroll at the Time-Wound). NULL = no hook. */
 void osk_ui_set_book_hook(void (*fn)(u32 form));
+void osk_ui_set_equip_hook(void (*fn)(u32 form)); /* T-QUEST8: the player equipped an item */
 /* Opens the transfer screen for a container/corpse ref (osk_loot_open). owned: taking marks items stolen (marker
  * only, no crime system). auto_close_s > 0 (captures): take everything and close after that many seconds.
  * Returns 0 when the container store is full. */

@@ -105,7 +105,70 @@ static u32 spell_summon(const u8 *spel, const u8 *mgef, u32 spell) {
     }
     return 0;
 }
-static void build_magic_index(void **kw_out, void **summ_out) {
+/* T-QUEST8: OskQuestSpellFx (quest.h): what the spells that packages and scripts cast do to their targets */
+static void *build_spell_index(const u8 *mgef, const u8 *spel, const u8 *shou) {
+    if (!mgef || !spel) return NULL;
+    const OskRecTableHeader *hs = (const OskRecTableHeader *)spel, *hh = (const OskRecTableHeader *)shou, *hm = (const OskRecTableHeader *)mgef;
+    const u32 *ks = (const u32 *)(spel + hs->keys_offset), *km = (const u32 *)(mgef + hm->keys_offset);
+    const u32 nsh = hh ? hh->count : 0;
+    OskQuestSpellRow *rows = NULL;
+    u32 *fx = NULL, *wards = NULL, nr = 0, nf = 0, nw = 0;
+    for (int pass = 0; pass < 2; pass++) { /* count, then fill */
+        if (pass) {
+            rows = (OskQuestSpellRow *)calloc(nr + 1u, sizeof *rows);
+            fx = (u32 *)malloc((nf + 1u) * 4u);
+            wards = (u32 *)malloc((nw + 1u) * 4u);
+            if (!rows || !fx || !wards) { free(rows); free(fx); free(wards); return NULL; }
+        }
+        nr = nf = nw = 0;
+        for (u32 i = 0; i < hm->count; i++) {
+            const OskRecMgef *m = (const OskRecMgef *)(mgef + hm->rows_offset + (size_t)i * hm->row_size);
+            if (m->archetype != OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE) continue;
+            if (pass) wards[nw] = km[i];
+            nw++;
+        }
+        for (u32 i = 0; i < hs->count + nsh; i++) {
+            u32 form, sp;
+            if (i < hs->count) form = sp = ks[i];
+            else {
+                form = ((const u32 *)(shou + hh->keys_offset))[i - hs->count];
+                sp = ((const OskRecShou *)(shou + hh->rows_offset + (size_t)(i - hs->count) * hh->row_size))->spells[0];
+            }
+            const OskRecSpel *s = (const OskRecSpel *)trow(spel, sp);
+            if (!s || s->type == OSK_SPEL_ABILITY || s->type == OSK_SPEL_DISEASE || s->type == OSK_SPEL_ADDICTION || !s->effects.count) continue;
+            const u32 *ef = osk_rec_list(spel, s->effects, 4);
+            u32 flags = s->type == OSK_SPEL_VOICE ? OSK_QSPELL_SHOUT : 0u;
+            if (pass) rows[nr].form = form, rows[nr].first = (u16)nf, rows[nr].type = s->type, rows[nr].delivery = s->delivery;
+            for (u32 e = 0; e < s->effects.count; e++) {
+                const OskRecMgef *m = (const OskRecMgef *)trow(mgef, ef[4 * e]);
+                if (m && !(m->flags & OSK_MGEF_F_NO_HIT_EVENT)) flags |= OSK_QSPELL_HITS;
+                if (pass) fx[nf] = ef[4 * e];
+                nf++;
+            }
+            if (pass) rows[nr].n = (u16)s->effects.count, rows[nr].flags = (u8)flags;
+            nr++;
+        }
+    }
+    if (!nr || nf > 0xFFFFu) { free(rows); free(fx); free(wards); return NULL; }
+    qsort(rows, nr, sizeof *rows, u32_cmp);
+    const size_t bytes = sizeof(OskQuestSpellFx) + nr * sizeof *rows + (nf + nw) * 4u;
+    OskQuestSpellFx *o = (OskQuestSpellFx *)malloc(bytes);
+    if (o) {
+        o->count = nr, o->fx_count = nf, o->ward_count = nw, o->pad = 0;
+        u8 *p = (u8 *)(o + 1);
+        memcpy(p, rows, nr * sizeof *rows), p += nr * sizeof *rows;
+        memcpy(p, fx, nf * 4u), p += nf * 4u;
+        memcpy(p, wards, nw * 4u);
+        osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)bytes);
+        G.held_bytes += bytes;
+        OSK_LOGI("quest: spell index: %u spells, %u effects, %u wards, %zu bytes", (unsigned)nr, (unsigned)nf, (unsigned)nw, bytes);
+    }
+    free(rows);
+    free(fx);
+    free(wards);
+    return o;
+}
+static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
     u8 *mgef = read_temp(OSK_FOURCC('M', 'G', 'E', 'F')), *spel = read_temp(OSK_FOURCC('S', 'P', 'E', 'L'));
     u8 *shou = read_temp(OSK_FOURCC('S', 'H', 'O', 'U'));
     FkwRow *rows = NULL;
@@ -151,6 +214,7 @@ static void build_magic_index(void **kw_out, void **summ_out) {
         }
     }
     *kw_out = *summ_out = NULL;
+    *sfx_out = build_spell_index(mgef, spel, shou);
     if (rows && kws && nrows) {
         qsort(rows, nrows, sizeof *rows, u32_cmp); /* by form (first member) */
         size_t bytes = sizeof(OskQuestFormKw) + nrows * sizeof(FkwRow) + nkw * 4u;
@@ -361,10 +425,11 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.xapr = table(OSK_FOURCC('X', 'A', 'P', 'R')); /* T-QUEST7 (newer records.osk; absent: levers move nothing) */
     qc.tables.xloc = table(OSK_FOURCC('X', 'L', 'O', 'C')); /* T-QUEST7 (newer records.osk; absent: slice cells only) */
     { /* T-QUEST6 (absent: HasKeyword on effects is false, packages conjure nothing) */
-        void *kw, *summ;
-        build_magic_index(&kw, &summ);
+        void *kw, *summ, *sfx;
+        build_magic_index(&kw, &summ, &sfx);
         qc.tables.fkw = hold(kw);
         qc.tables.summ = hold(summ);
+        qc.tables.sfx = hold(sfx); /* T-QUEST8 */
     }
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
     /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */

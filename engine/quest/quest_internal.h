@@ -27,7 +27,8 @@ enum { /* RefState.flags */
     RS_DISABLED_SET = 1u << 0, RS_DISABLED = 1u << 1, RS_MOVED = 1u << 2, RS_BLOCK_ACT = 1u << 3,
     RS_LOCKED_SET = 1u << 4, RS_LOCKED = 1u << 5, RS_OPEN = 1u << 6, RS_DEAD = 1u << 7, RS_DELETED = 1u << 8,
     RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11,
-    RS_ALIVE_SET = 1u << 12 /* T-QUEST4: resurrected (overrides the ACHR "Starts Dead" flag) */
+    RS_ALIVE_SET = 1u << 12 /* T-QUEST4: resurrected (overrides the ACHR "Starts Dead" flag) */,
+    RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */
 };
 
 typedef struct RefState {
@@ -49,7 +50,7 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_INCONT /* T-QUEST4: (object reference, 0) = the container holding it (0 = in the world / gone) */,
        KV_WORD /* T-QUEST5: (WOOP, 0) = OSK_QWORD_* bits (Game.TeachWord / UnlockWord) */,
        KV_SPELL /* T-QUEST5: (actor, SPEL / SHOU) = 1 added by AddSpell / AddShout, 0 removed again */,
-       KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot) */,
+       KV_EQUIP /* T-QUEST5: (actor, 0) = equipped shout (EquipShout, or the game's voice slot); T-QUEST8: (actor, item) = worn */,
        KV_BASEFLAG /* T-QUEST7: (NPC_, 0) = OSK_Q_BF_* bits set by ActorBase.SetEssential / SetProtected / SetInvulnerable */,
        KV_BLEED /* T-QUEST7: (actor, 0) = fx_clock second its bleedout ends (osk_quest_actor_bleedout) */,
        KV_TEAMMATE /* T-QUEST7: (actor, 0) = Actor.SetPlayerTeammate */,
@@ -223,7 +224,7 @@ struct OskQuestSys {
     u32 hud_quest, hud_obj;
     OskQuestStats st;
     /* name ids */
-    u32 n_oninit, n_ondeath, n_onactivate;
+    u32 n_oninit, n_ondeath, n_onactivate, n_ondying;
     u32 cls_actor, cls_objectreference, cls_quest, cls_referencealias, cls_locationalias, cls_alias;
     u32 logged_present;      /* bit per presentation native kind logged */
     /* Q2 */
@@ -365,6 +366,10 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 #define OSK_TPL_STATS 0x2u
 #define OSK_PLAYER_FACTION 0x00000DB1u /* Skyrim.esm PlayerFaction */
 #define OSK_TPL_AI_DATA 0x10u
+#define OSK_Q_AV_WARD 63 /* actor value WardPower */
+int osk_q_is_equipped(OskQuestSys *qs, u32 actor, u32 item); /* T-QUEST8: worn item / voice slot */
+u32 osk_q_spell_flags(const OskQuestSys *qs, u32 spell); /* OSK_QSPELL_* (0: not in the spell index) */
+void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target); /* T-QUEST8: its effects and hit, for scripts */
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
 const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag);
 /* T-QUEST6: same for a reference: when the walk ends on a levelled list (MQ106Dragon -> lvlDragon -> LCharDragonAny) or
@@ -410,6 +415,8 @@ void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
 int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
 #define OSK_Q_SCENE_TRAVEL_CAP 15.f
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
+void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
+void osk_q_combat_over(OskQuestSys *qs, u32 actor);
 int osk_q_trig_row(const OskQuestSys *qs, u32 form);   /* TRIG row index or -1 */
 void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: package, leaf, goal, distance */
 

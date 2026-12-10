@@ -395,12 +395,23 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = subj == OSK_PLAYER_REF ? 1.f : (n ? (f32)(n->level > 0 ? n->level : 1) : 1.f);
         return 1;
     }
+    case OSK_CF_HAS_SPELL: { /* T-QUEST8: the spells scripts gave, the player's starting spells, an NPC's own list */
+        if (!subj) return 0;
+        *v = (f32)osk_quest_has_spell(qs, subj, RP(p1));
+        const OskRecNpc *n = *v == 0.f && subj != OSK_PLAYER_REF ? npc_of(qs, subj) : NULL;
+        if (n) {
+            const u32 *sp = osk_rec_list(qs->t.npc, n->spells, 1);
+            for (u32 i = 0; i < n->spells.count; i++) if (sp[i] == p1) *v = 1.f;
+        }
+        return 1;
+    }
     case OSK_CF_GET_ACTOR_VALUE: case OSK_CF_GET_BASE_ACTOR_VALUE: {
         /* T-SKILLS: p1 = actor value index. Game-owned values (player skills) through the hook, then values scripts
          * set (SetActorValue store), then the NPC_ record default (levelled actors resolved as npc_of does). Was
          * unknown (cond_unknown_pass). */
         if (!subj) return 0;
         int av = (int)p1, base = c->func == OSK_CF_GET_BASE_ACTOR_VALUE;
+        if (av == OSK_Q_AV_WARD && osk_quest_ward_up(qs, subj)) { *v = 40.f; return 1; } /* T-QUEST8 */
         if (qs->avf.get && qs->avf.get(qs->avf.user, subj, av, base, v)) return 1;
         if (av < 0 || av >= OSK_AV_NAMED_COUNT) return 0;
         u32 *k = osk_q_kv(qs, KV_AV, subj, osk_rec_edid_hash(osk_av_names[av]), 0);
@@ -465,8 +476,21 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     /* world state the engine does not simulate yet: deterministic "no" */
     case OSK_CF_GET_IS_CURRENT_PACKAGE: *v = (f32)(subj && p1 && osk_quest_ai_current_package(qs, subj) == p1); return 1;
     case OSK_CF_GET_PLAYER_TEAMMATE: { const u32 *k = osk_q_kv(qs, KV_TEAMMATE, subj, 0, 0); *v = (f32)(k && *k); return 1; }
-    case OSK_CF_IS_IN_COMBAT: case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING: case OSK_CF_GET_EQUIPPED:
-    case OSK_CF_IS_CHILD: case OSK_CF_GET_LOCKED:
+    case OSK_CF_GET_EQUIPPED: { /* T-QUEST8: an item, or any of a form list */
+        u32 n = 0;
+        const u32 *e = subj ? osk_q_flst_entries(qs, p1, &n) : NULL;
+        *v = subj && !e ? (f32)osk_q_is_equipped(qs, subj, p1) : 0.f;
+        for (u32 i = 0; e && i < n; i++) if (osk_q_is_equipped(qs, subj, e[i])) *v = 1.f;
+        return 1;
+    }
+    case OSK_CF_IS_IN_COMBAT: { /* T-QUEST8 */
+        const u32 *k = subj ? osk_q_kv(qs, KV_COMBAT, subj, 0, 0) : NULL;
+        *v = (f32)(k && *k && !osk_q_ref_dead(qs, subj) && !osk_q_ref_dead(qs, *k));
+        return 1;
+    }
+    case OSK_CF_GET_LOCKED: *v = (f32)(subj && osk_quest_ref_lock(qs, subj, NULL) > 0); return 1; /* T-QUEST8 */
+    case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING:
+    case OSK_CF_IS_CHILD:
         *v = 0;
         return 1;
     default: return 0;

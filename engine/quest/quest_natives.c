@@ -572,12 +572,16 @@ static int a_equip_item(OskScriptCall *c, void *u) {
     if (getenv("OSK_QG_TRACE")) OSK_LOGI("native EquipItem %08x on %08x", (unsigned)item, (unsigned)self);
     if (item && qs->itf.equip && !qs->itf.equip(qs->itf.user, self, item, 1) && osk_q_item_count(qs, self, item) <= 0)
         osk_q_item_add(qs, self, item, 1); /* not handled (NPC): at least the quest-side inventory has it */
+    u32 *k = item && self ? osk_q_kv(qs, KV_EQUIP, self, item, 1) : NULL;
+    if (k) *k = 1u;
     return done(c);
 }
 static int a_unequip_item(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 item = aform(c, 0);
     if (item && qs->itf.equip) qs->itf.equip(qs->itf.user, sref(qs, c), item, 0);
+    u32 *k = item ? osk_q_kv(qs, KV_EQUIP, sref(qs, c), item, 0) : NULL;
+    if (k) *k = 0;
     return done(c);
 }
 /* T-CHARS3: head tracking (the actor module turns the NPC's head / neck). */
@@ -641,6 +645,7 @@ int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out) {
 
 static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base) {
     f32 f;
+    if (av == OSK_Q_AV_WARD && osk_quest_ward_up(qs, actor)) return 40.f; /* T-QUEST8: WardPower */
     if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, &f)) return f;
     u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
     if (v) { memcpy(&f, v, 4); return f; }
@@ -842,7 +847,14 @@ static int a_get_rel(OskScriptCall *c, void *u) {
     return ret_i(c, v ? (s32)*v - 1000 : 0);
 }
 static int a_restrained(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_RESTRAINED, ab(c, 0, 1)); }
-static int a_ghost(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_GHOST, ab(c, 0, 1)); }
+static int a_ghost(OskScriptCall *c, void *u) {
+    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
+    if (r) r->flags = (r->flags & ~RS_GHOST) | RS_GHOST_SET | (ab(c, 0, 1) ? RS_GHOST : 0u);
+    return done(c);
+}
+static int a_is_ghost(OskScriptCall *c, void *u) {
+    return ret_b(c, (osk_quest_actor_protection(QS(u), sref(QS(u), c)) & OSK_QACT_GHOST) != 0);
+}
 static int a_combat_target(OskScriptCall *c, void *u) {
     const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
     return ret_o(c, t ? *t : 0);
@@ -868,6 +880,11 @@ static int a_stop_combat(OskScriptCall *c, void *u) {
     u32 f = sref(QS(u), c);
     const u32 *t = osk_q_kv(QS(u), KV_COMBAT, f, 0, 0);
     if (f && t && *t) osk_quest_actor_combat_state(QS(u), f, 0, 0);
+    return done(c);
+}
+/* T-QUEST8: StopCombatAlarm: nobody fights the actor any more, nor does it fight (MG02's Tolfdir) */
+static int a_stop_combat_alarm(OskScriptCall *c, void *u) {
+    osk_q_stop_combat_alarm(QS(u), sref(QS(u), c));
     return done(c);
 }
 /* T-QUEST8: 3 = sitting, of the player (seat of osk_quest_activate) */
@@ -1170,11 +1187,17 @@ static int g_is_word_unlocked(OskScriptCall *c, void *u) {
 }
 int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell) {
     const u32 *v = qs && actor && spell ? osk_q_kv(qs, KV_SPELL, actor, spell, 0) : NULL;
+    if (!v && qs && actor == OSK_PLAYER_REF && qs->t.npc) { /* T-QUEST8: the starting spells (the player's NPC_ record) */
+        const OskRecNpc *n = (const OskRecNpc *)osk_rec_find(qs->t.npc, 0x7u /* Player */);
+        const u32 *sp = n ? osk_rec_list(qs->t.npc, n->spells, 1) : NULL;
+        for (u32 i = 0; sp && i < n->spells.count; i++) if (sp[i] == spell) return 1;
+    }
     return v && *v;
 }
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell, int add) {
     u32 *v = qs && actor && spell ? osk_q_kv(qs, KV_SPELL, actor, spell, add) : NULL;
     if (v) *v = add ? 1u : 0u;
+    if (v && actor == OSK_PLAYER_REF && qs->cfg.hooks.player_spell) qs->cfg.hooks.player_spell(qs->cfg.hooks.user, spell, add);
 }
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor) {
     const u32 *v = qs && actor ? osk_q_kv(qs, KV_EQUIP, actor, 0, 0) : NULL;
@@ -1205,10 +1228,10 @@ static int a_equip_shout(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int a_equipped_shout(OskScriptCall *c, void *u) { return ret_o(c, osk_quest_equipped_shout(QS(u), sref(QS(u), c))); }
-/* IsEquipped: the voice slot only (items are the inventory's: not tracked here) */
+/* IsEquipped: the voice slot, the game's inventory (T-QUEST8), else what scripts equipped */
 static int a_is_equipped(OskScriptCall *c, void *u) {
     u32 f = aform(c, 0);
-    return ret_b(c, f && osk_quest_equipped_shout(QS(u), sref(QS(u), c)) == f);
+    return ret_b(c, osk_q_is_equipped(QS(u), sref(QS(u), c), f));
 }
 /* Spell.Cast(akSource, akTarget): OnSpellCast on the source. Effects on the target need the spell's records (the
  * game applies them through osk_quest_magic_effect_applied). */
@@ -1216,7 +1239,7 @@ static int sp_cast(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_FX, c);
     u32 src = aref(qs, c, 0);
-    if (src) osk_quest_spell_cast(qs, src, self_form(c));
+    if (src) osk_quest_spell_cast(qs, src, self_form(c)), osk_q_spell_lands(qs, src, self_form(c), aref(qs, c, 1));
     return done(c);
 }
 static int a_av_percentage(OskScriptCall *c, void *u) {
@@ -1368,6 +1391,7 @@ static const NativeDef kNatives[] = {
     {"Actor", "GetCombatTarget", a_combat_target},
     {"Actor", "IsInCombat", a_in_combat}, {"Actor", "GetCombatState", a_combat_state}, {"Actor", "HasLOS", a_has_los},
     {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},
+    {"Actor", "StopCombatAlarm", a_stop_combat_alarm}, {"Actor", "IsGhost", a_is_ghost},
     {"Actor", "SetVehicle", a_set_vehicle}, {"ObjectReference", "TetherToHorse", r_tether}, {"Actor", "GetSitState", a_sit_state},
     {"Form", "RegisterForSleep", n_reg_sleep}, {"Form", "UnregisterForSleep", n_unreg_sleep},
     {"Alias", "RegisterForSleep", n_reg_sleep}, {"Alias", "UnregisterForSleep", n_unreg_sleep},

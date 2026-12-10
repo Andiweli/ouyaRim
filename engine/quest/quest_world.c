@@ -59,6 +59,8 @@ static u32 carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
 u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     if (!qs || !actor || !base) return 0;
     if (!ref) ref = carried_ref(qs, actor, base);
+    u32 *k = osk_q_kv(qs, KV_EQUIP, actor, base, 1); /* (the game's inventory knows better: OskQuestItemFns.equipped) */
+    if (k) *k = 1u;
     osk_quest_object_equipped(qs, actor, base, ref, 0);
     if (!ref) return 0;
     OskScriptValue who = osk_script_obj(actor, 0);
@@ -66,6 +68,18 @@ u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     osk_script_send_event(qs->vm, osk_script_obj(ref, 0), osk_script_name(qs->vm, "onequipped"), &who, 1);
     osk_script_send_event(qs->vm, osk_script_obj(ref, 0), osk_script_name(qs->vm, "onread"), NULL, 0);
     return ref;
+}
+
+int osk_q_is_equipped(OskQuestSys *qs, u32 actor, u32 item) {
+    if (!actor || !item) return 0;
+    if (osk_quest_equipped_shout(qs, actor) == item) return 1;
+    if (osk_q_is_objref(qs, item)) item = osk_q_ref_base(qs, item);
+    if (qs->itf.equipped) {
+        int e = qs->itf.equipped(qs->itf.user, actor, item);
+        if (e >= 0) return e;
+    }
+    const u32 *k = osk_q_kv(qs, KV_EQUIP, actor, item, 0);
+    return k && *k;
 }
 
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
@@ -219,10 +233,13 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
         u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, base, 1); /* GetDeadCount (ActorBase) */
         if (k) (*k)++;
     }
-    if (qs->n_ondeath == OSK_SCR_NONE) return;
+    osk_q_combat_over(qs, victim);
+    if (qs->n_ondeath == OSK_SCR_NONE && qs->n_ondying == OSK_SCR_NONE) return;
     OskScriptValue who = osk_script_obj(killer, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, victim, 0);
-    osk_script_send_event(qs->vm, osk_script_obj(victim, 0), qs->n_ondeath, &who, 1);
+    /* T-QUEST8: OnDying (the fight is over) before OnDeath, both at once here */
+    if (qs->n_ondying != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(victim, 0), qs->n_ondying, &who, 1);
+    if (qs->n_ondeath != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(victim, 0), qs->n_ondeath, &who, 1);
     /* ReferenceAlias scripts receive the events of the reference they hold */
     for (u32 qi = 0; qi < qs->nquest; qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
@@ -231,7 +248,9 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
         for (u32 i = 0; i < q->aliases.count; i++)
             if (a[i].kind == OSK_QALIAS_REF && qs->alias_fill[q->aliases.first + i] == victim) {
                 if (qs->qstate[qi].flags & QS_STARTING) osk_q_start_complete(qs, (int)qi); /* T-QSPIKE: scripts attach */
-                osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), qs->n_ondeath, &who, 1);
+                const OskScriptValue as = osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1));
+                if (qs->n_ondying != OSK_SCR_NONE) osk_script_send_event(qs->vm, as, qs->n_ondying, &who, 1);
+                if (qs->n_ondeath != OSK_SCR_NONE) osk_script_send_event(qs->vm, as, qs->n_ondeath, &who, 1);
             }
     }
 }

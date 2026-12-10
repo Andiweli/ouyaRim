@@ -1286,6 +1286,7 @@ static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
 static void quest_on_read_book(u32 form);                            /* T-QUEST6 */
+static void quest_on_equip_item(u32 form);                           /* T-QUEST8 */
 static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
@@ -1392,6 +1393,7 @@ static void combat_init(void) {
                            quest_on_cast, quest_on_effect, quest_on_equip_shout, quest_shout_words, app_on_shout};
         app_magic_init(&mi);
         osk_ui_set_book_hook(quest_on_read_book); /* T-QUEST6 */
+        osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
         if (app_magic_autoplay()) CB.autoplay = 1;
     }
     if (CB.autoplay) OSK_LOGI("combat: autoplay on");
@@ -1447,7 +1449,7 @@ static void combat_shutdown(void) {
 static void cb_essential(OskCombatant *c) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
-    int ess = (osk_quest_actor_protection(qs, c->ref_id) & (OSK_QACT_ESSENTIAL | OSK_QACT_INVULNERABLE)) != 0;
+    int ess = (osk_quest_actor_protection(qs, c->ref_id) & (OSK_QACT_ESSENTIAL | OSK_QACT_INVULNERABLE | OSK_QACT_GHOST)) != 0;
     c->flags = ess ? c->flags | OSK_CBT_F_ESSENTIAL : c->flags & ~(u32)OSK_CBT_F_ESSENTIAL;
 }
 /* Stats of an NPC on first sight: NPC_ health (DNAM base + ACBS offset, race start health when 0), weapon = first ATTA
@@ -2336,7 +2338,12 @@ static void quest_on_hit(u32 victim) {
 }
 static void quest_on_cast(u32 spell) {
     OskQuestSys *qs = osk_quest_app_sys();
-    if (qs) osk_quest_spell_cast(qs, 0x14u, spell);
+    if (!qs) return;
+    osk_quest_spell_cast(qs, 0x14u, spell);
+    /* T-QUEST8: objects that react to magic (the College's entrance test): the one the player aims at (shouts:
+     * app_on_shout) */
+    const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
+    osk_quest_spell_objects(qs, 0x14u, spell, A.player.pos, d, 3072.f);
 }
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     (void)spell;
@@ -2348,6 +2355,11 @@ static void quest_on_read_book(u32 form) {
     OskQuestSys *qs = osk_quest_app_sys();
     u32 ref = qs ? osk_quest_item_equipped(qs, 0x14u, form, 0) : 0;
     OSK_LOGI("items: read %08x (quest ref %08x)", (unsigned)form, (unsigned)ref);
+}
+/* T-QUEST8: equipped from the inventory: OnObjectEquipped / OnEquipped */
+static void quest_on_equip_item(u32 form) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_item_equipped(qs, 0x14u, form, 0);
 }
 static void quest_on_equip_shout(u32 shout) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -2559,6 +2571,10 @@ static void qg_fade(void *user, int fade_out, f32 seconds) {
     (void)user;
     OSK_LOGI("quest: fade %s (%.1f s)", fade_out ? "out" : "in", (double)seconds);
 }
+static void qg_player_spell(void *user, u32 spell, int add) {
+    (void)user;
+    if (add) app_magic_learn(spell);
+}
 static void qg_install_hooks(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
@@ -2569,6 +2585,7 @@ static void qg_install_hooks(void) {
     hk.race_menu = qg_race_menu;
     hk.message = qg_message;
     hk.fade = qg_fade;
+    hk.player_spell = qg_player_spell;
     osk_quest_sys_set_hooks(qs, &hk);
 }
 static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32 *dt) {
@@ -3013,6 +3030,10 @@ static int items_q_equip(void *u, u32 actor, u32 item, int on) {
     OSK_LOGI("items: script %s %08x -> player (%d)", on ? "EquipItem" : "UnequipItem", (unsigned)item, (int)r);
     return 1;
 }
+static int items_q_equipped(void *u, u32 actor, u32 item) {
+    (void)u;
+    return actor == OSK_FORM_PLAYER ? osk_inv_is_equipped(item) : -1;
+}
 static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remove_quest) {
     (void)u;
     if (container != OSK_FORM_PLAYER) return 0;
@@ -3031,7 +3052,7 @@ static int items_candidate(void *u, const OskCellRef *r) { (void)u; return osk_w
  * intro's AddItem / RemoveAllItems / EquipItem on the player never reached the inventory. */
 static void items_quest_hook(OskQuestSys *qs) {
     if (!qs) return;
-    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all};
+    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all, items_q_equipped};
     osk_quest_sys_set_item_fns(qs, &f);
 }
 

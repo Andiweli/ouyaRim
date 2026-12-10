@@ -67,6 +67,7 @@ typedef struct AppMagicFrame {
 
 void app_magic_init(const AppMagicInit *init);
 void app_magic_shutdown(void);
+void app_magic_learn(u32 spell); /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
 int app_magic_autoplay(void); /* automagic.txt present */
 /* Raw pad -> casting state. Runs on the (possibly autoplay) input before osk_pcombat_filter_input: removes the
  * attack / block bits of spell hands and the SQUARE hold, injects the draw press on a SQUARE tap, owns all input while

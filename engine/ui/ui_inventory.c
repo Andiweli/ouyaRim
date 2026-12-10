@@ -148,6 +148,9 @@ static void msgf(const char *fmt, ...) {
 static void (*g_book_hook)(u32 form);
 void osk_ui_set_book_hook(void (*fn)(u32 form)) { g_book_hook = fn; }
 
+static void (*g_equip_hook)(u32 form);
+void osk_ui_set_equip_hook(void (*fn)(u32 form)) { g_equip_hook = fn; }
+
 static void inv_activate(const OskInvStack *s) {
     OskItemInfo it;
     osk_items_get(s->form, &it);
@@ -158,9 +161,11 @@ static void inv_activate(const OskInvStack *s) {
     case OSK_ITEM_ARMOR:
     case OSK_ITEM_AMMO: {
         int on = !(s->flags & OSK_INVF_EQUIPPED);
-        OskResult r = osk_inv_equip(s->form, on);
+        const u32 form = s->form;
+        OskResult r = osk_inv_equip(form, on);
         if (r == OSK_ERR_UNSUPPORTED) msgf("CANNOT EQUIP %s: NO RANGED COMBAT YET", nm);
         else if (r == OSK_OK) msgf("%s %s", on ? "EQUIPPED" : "UNEQUIPPED", nm);
+        if (r == OSK_OK && on && g_equip_hook) g_equip_hook(form);
         break;
     }
     case OSK_ITEM_POTION:

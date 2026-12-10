@@ -151,6 +151,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     qs->st.quests = qs->nquest;
     qs->n_oninit = osk_script_name(qs->vm, "oninit");
     qs->n_ondeath = osk_script_name(qs->vm, "ondeath");
+    qs->n_ondying = osk_script_name(qs->vm, "ondying");
     qs->n_onactivate = osk_script_name(qs->vm, "onactivate");
     qs->cls_actor = osk_script_name(qs->vm, "actor");
     qs->cls_objectreference = osk_script_name(qs->vm, "objectreference");
@@ -591,6 +592,7 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
             u32 f = a[i].resolved;
             if (!f) {
                 switch (a[i].fill) {
+                case OSK_QFILL_UNIQUE_ACTOR: if (a[i].unique_actor == 0x7u) f = OSK_PLAYER_REF; break; /* T-QUEST8: the player's record has no placed ref */
                 case OSK_QFILL_EXTERNAL: f = osk_quest_alias_ref(qs, a[i].ext_quest, (u32)a[i].alias_ref); break;
                 case OSK_QFILL_LOC_ALIAS_REF:
                     f = lctn_ref_of_type(qs, osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref), a[i].ref_type);
@@ -1246,6 +1248,8 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
         if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, form))
             osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_onload, NULL, 0);
         if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oncellload, NULL, 0);
+        /* T-QUEST8: + OnCellAttach (MG02's Jyrik starts his update loop there) */
+        if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oncellattach, NULL, 0);
     }
     return n > 0;
 }

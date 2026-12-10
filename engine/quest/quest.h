@@ -44,6 +44,8 @@ typedef struct OskQuestTables {
     const void *fkw;
     /* T-QUEST6: spell / shout -> conjured NPC_: u32 count, then sorted {form, npc} pairs (quest_app.c; optional) */
     const void *summ;
+    /* T-QUEST8: effects of spells and shouts (OskQuestSpellFx, built by quest_app.c from records.osk; optional) */
+    const void *sfx;
     /* T-QUEST7: exterior cell -> location for every world in full (records.osk 'XLOC', optional) */
     const void *xloc;
     /* T-QUEST7: activate parents: parent ref -> scripted refs activated with it (records.osk 'XAPR', optional) */
@@ -52,6 +54,12 @@ typedef struct OskQuestTables {
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
 typedef struct OskQuestFormKw { u32 count, kw_count; } OskQuestFormKw;
+
+/* T-QUEST8: compact spell index. Header, then `count` OskQuestSpellRow sorted by form (SPEL; a SHOU has its first word's
+ * spell), then fx_count effects (MGEF forms), then ward_count MGEF forms (sorted) that are wards. */
+typedef struct OskQuestSpellFx { u32 count, fx_count, ward_count, pad; } OskQuestSpellFx;
+enum { OSK_QSPELL_HITS = 1 /* some effect sends hit events */, OSK_QSPELL_SHOUT = 2 };
+typedef struct OskQuestSpellRow { u32 form; u16 first, n; u8 type, delivery, flags, pad; } OskQuestSpellRow;
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
  * `form` = the Message/Sound/MusicType/ImageSpaceModifier/Weather form; `ref` = target reference. */
@@ -79,6 +87,8 @@ typedef struct OskQuestHooks {
     /* T-QUEST: a Force Greet package reached the player: start a conversation with `actor` opening on `topic`
      * (DIAL, 0 = its greeting). Returns 1 if it started. Installed by osk_dialogue_init. */
     int (*force_greet)(void *user, u32 actor, u32 topic);
+    /* T-QUEST8: a script taught the player a spell (Actor.AddSpell) or took it away: the game's spell list */
+    void (*player_spell)(void *user, u32 spell, int add);
     void *user;
 } OskQuestHooks;
 
@@ -315,6 +325,8 @@ typedef struct OskQuestItemFns {
      * remove_quest). Return 0 = not handled (an NPC: its look is the converter's resolved outfit). */
     int (*equip)(void *user, u32 actor, u32 item, int on);
     int (*remove_all)(void *user, u32 container, u32 transfer_to, int remove_quest);
+    /* T-QUEST8 (appended, optional): `actor` wears / holds `item`: 1, 0; -1 = not handled (an NPC) */
+    int (*equipped)(void *user, u32 actor, u32 item);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
 /* T-SKILLS: actor values the game owns (the player's skills and character level, engine/game/skills.h via the app).
@@ -501,11 +513,18 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
  * on every enabled scripted object (not actors: the magic module hits those) within `range` in the player's space, about
  * 60 degrees either side. The wind barriers of MQ204 and Sovngarde's fog (MQ305) open on it. Returns how many were hit. */
 u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range);
+/* T-QUEST8: an aimed spell `spell` cast from `pos` along `dir`: OnHit with the spell as the source and OnMagicEffectApply on the nearest
+ * scripted object (or object whose quest alias has a script) about the aim (12 degrees). Nothing for shouts, wards and
+ * spells on the caster. Returns the object hit, 0 none. */
+u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 pos[3], const f32 dir[2], f32 range);
+/* T-QUEST8: `actor` holds a ward up (a ward effect was applied to it in the last OSK_Q_FX_SECONDS). */
+int osk_quest_ward_up(const OskQuestSys *qs, u32 actor);
 /* T-QUEST7: OSK_QACT_* of an actor: its base record's flags, what scripts changed on the base (ActorBase.SetEssential,
  * SetProtected, SetInvulnerable), and an Essential alias of a running quest that holds it. */
 #define OSK_QACT_ESSENTIAL 1u
 #define OSK_QACT_PROTECTED 2u
 #define OSK_QACT_INVULNERABLE 4u
+#define OSK_QACT_GHOST 8u /* T-QUEST8: "Is Ghost" (record, Actor.SetGhost): hits do nothing while it lasts */
 u32 osk_quest_actor_protection(const OskQuestSys *qs, u32 actor);
 /* T-QUEST7: an essential (or protected) actor beaten to 0 health goes down instead of dying: OnEnterBleedout on it and
  * its aliases, Actor.IsBleedingOut for OSK_Q_BLEED_SECONDS. Repeated calls while it is down do nothing. */
@@ -525,6 +544,8 @@ void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword);
 /* T-QUEST6: `caster` uses spell / shout `form` at `target` (0 = itself): a Summon Creature effect conjures its NPC_ as
  * a dynamic actor at the target (one living summon per caster). Returns the new actor, 0 when nothing was conjured.
+ * T-QUEST8: the spell's effects reach the target (the caster when its delivery is Self): OnMagicEffectApply, and OnHit
+ * unless its effects have the No Hit Event flag (OnWardHit instead when the target has a ward up).
  * The quest AI calls it for Shout / UseMagic package procedures (MQ105's phantoms). */
 u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
 /* T-QUEST6: dynamic (PlaceAtMe / conjured) actors that are alive and enabled, in the given space within `range` of
