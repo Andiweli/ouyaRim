@@ -101,6 +101,7 @@ typedef struct State {
     u64 menu_key; /* the menu's: the model shown */
     f32 (*trail)[TRAIL][3];
     u32 trails;
+    f32 menu_alpha;
     f32 right[3], up[3]; /* the camera's */
 } State;
 static State s_state[2], *s_p = s_state; /* the world's, the menu's */
@@ -710,6 +711,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             px += area < screen ? area : screen;
             f32 c[4];
             color_at(e, t, c);
+            if (MENU) c[3] *= P.menu_alpha;
             if (c[3] > 0.004f && half > 0.f) seen++;
             f32 show = 1.f;
             if (keep < 1.f) {
@@ -1172,7 +1174,7 @@ void osk_particles_menu_shutdown(void) {
     s_p = s_state;
 }
 
-u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f32 dt, const OskFrameView *v, OskDrawList *out) {
+u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f32 alpha, f32 dt, const OskFrameView *v, OskDrawList *out) {
     s_p = &s_state[1];
     u32 n = 0;
     if (P.ok && mesh_key != P.menu_key) {
@@ -1191,6 +1193,7 @@ u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f
             m34_point(world, P.sets[i].sphere, k->center);
             k->radius = P.sets[i].sphere[3] * k->scale;
             P.cfg.prewarm_s = prewarm_s;
+            P.menu_alpha = alpha;
             activate(0, P.st.activations + 1);
         }
     }

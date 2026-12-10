@@ -144,6 +144,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
         if (!st.shot.empty()) {
             g_fb.assign(960 * 544 * 3, 0);
             for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
+            if (!osk_ui_over_world()) g_fb.assign(960 * 544 * 3, 0);
             const OskFrameView *mv;
             OskDrawList *ml;
             if (osk_ui_model_draws(&mv, &ml)) osk::soft_draw(g_fb, *mv, *ml);

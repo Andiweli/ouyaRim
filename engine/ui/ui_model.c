@@ -32,6 +32,7 @@ enum { SLOTS = 5, PARTS = 48, FACES = 8 };
 static struct {
     struct { u64 key; OskResMesh res; u32 used; } slot[SLOTS]; /* the last few models */
     u32 clock;
+    int alone; /* on black: the title */
     u32 form; /* shown; row is its INVM */
     OskRecInvm row;
     OskRecInvmFace face[FACES]; /* its submeshes that face the viewer */
@@ -42,8 +43,8 @@ static struct {
     OskDrawList list;
 } M;
 
-void osk_ui_model_camera(OskFrameView *v) {
-    const f32 n = 50, f = 2000, a = f / (n - f), b = n * f / (n - f), sy = 1.f / CAMERA_TAN, sx = sy * (544.f / 960.f);
+static void camera(OskFrameView *v, f32 half_tan) {
+    const f32 n = 50, f = 2000, a = f / (n - f), b = n * f / (n - f), sy = 1.f / half_tan, sx = sy * (544.f / 960.f);
     memset(v, 0, sizeof *v);
     /* at the origin looking along -y, z up: right is -x */
     const f32 view[16] = {-1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1};
@@ -52,12 +53,13 @@ void osk_ui_model_camera(OskFrameView *v) {
     memcpy(v->view, view, sizeof view);
     memcpy(v->proj, proj, sizeof proj);
     memcpy(v->view_proj, vp, sizeof vp);
-    v->fov_y = 2.f * atanf(CAMERA_TAN);
+    v->fov_y = 2.f * atanf(half_tan);
     v->z_near = n;
     v->z_far = f;
     v->interior = 1; /* no sky */
     v->time_of_day = 12;
 }
+void osk_ui_model_camera(OskFrameView *v) { camera(v, CAMERA_TAN); }
 
 static void mul3(f32 o[9], const f32 a[9], const f32 b[9]) {
     f32 r[9];
@@ -96,6 +98,27 @@ void osk_ui_model_face(const OskRecInvmFace *f, const f32 world[12], f32 out[12]
     s = sqrtf(s);
     for (int k = 0; k < 4; k++) out[k] = -s * f->inv[k], out[8 + k] = s * f->inv[4 + k], out[4 + k] = s * f->inv[8 + k];
     for (int i = 0; i < 3; i++) out[i * 4 + 3] += world[i * 4] * at[0] + world[i * 4 + 1] * at[1] + world[i * 4 + 2] * at[2] + world[i * 4 + 3];
+}
+
+/* The title's logo and fog, for a camera at the origin looking along -y. Skyrim's is 50 to the side of them, and they are
+ * turned half around; their distances are measured on its pictures, the fog's tilt is its settings'. */
+#define SCENE_TAN (0.76733f * (544.f / 960.f)) /* 75 degrees across */
+static const f32 k_logo[12] = {-1, 0, 0, 50, 0, -1, 0, -106, 0, 0, 1, 2.6f};
+static const f32 k_fog[12] = {-1, 0, 0, 25, 0, -0.9912f, 0.1322f, -220, 0, 0.1322f, 0.9912f, 0};
+#define FOG_RUNS 10.f /* seconds it has been there when the title comes up */
+#define FOG_ALPHA 0.35f
+/* fUIPlayerSceneLight, and its second light from behind */
+static const f32 k_scene_sun[3] = {-0.6155f, 0.6155f, 0.4924f}, k_scene_sun_color[3] = {0.96f * 1.6f, 0.96f * 1.6f, 0.82f * 1.6f};
+static const f32 k_scene_back[8] = {160, -300, 160, 1024, 0.7f * 3, 0.81f * 3, 0.8f * 3, 1};
+
+static void scene_light(OskFrameView *v) {
+    memcpy(v->sun_dir, k_scene_sun, sizeof k_scene_sun);
+    memcpy(v->sun_color, k_scene_sun_color, sizeof k_scene_sun_color);
+    memcpy(v->point_lights[0], k_scene_back, sizeof k_scene_back);
+    v->point_light_count = 1;
+    for (int i = 0; i < 3; i++) v->grade[i][i] = 1;
+    v->env_valid = 1;
+    v->fog_power = 1;
 }
 
 /* The item light, as the one sun of a small scene, and the ambient light of the place the player is in. */
@@ -152,21 +175,48 @@ static void push(OskGpuMesh g, const OskResSubmeshInfo *s) {
         if (M.face[i].submesh == s->submesh) it->world = M.facing[i];
 }
 
+static const OskResSubmeshInfo *drawable(OskResMesh res, OskGpuMesh *g, u32 *n) {
+    const OskResSubmeshInfo *subs = NULL;
+    osk_res_touch(res, PRIORITY);
+    return (*g = osk_res_mesh_draw_info(res, &subs, n, NULL)) ? subs : NULL;
+}
+
+static void title(f32 dt) {
+    const OskResMesh res = hold(osk_path_key("meshes/interface/logo/logo.nif"));
+    OskGpuMesh g;
+    u32 n;
+    const OskResSubmeshInfo *subs = res ? drawable(res, &g, &n) : NULL;
+    if (!subs) return;
+    M.form = 1;
+    M.faces = 0;
+    camera(&M.view, SCENE_TAN);
+    M.view.time_seconds = M.time;
+    scene_light(&M.view);
+    memcpy(M.world, k_logo, sizeof k_logo);
+    for (u32 k = 0; k < n; k++) push(g, &subs[k]);
+    osk_particles_menu_frame(osk_path_key("meshes/interface/intmenufogparticles.nif"), k_fog, FOG_RUNS, FOG_ALPHA, dt, &M.view, &M.list);
+}
+
 void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     const OskUiScreen s = osk_ui_screen();
-    const int magic = s == OSK_UI_MAGIC;
+    const int magic = s == OSK_UI_MAGIC, logo = s != OSK_UI_NONE && !osk_ui_over_world();
     M.list.items = M.item;
     M.list.count = 0;
     M.list.capacity = PARTS;
-    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && !magic) {
+    M.alone = logo;
+    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && !magic && !logo) {
         if (M.form || M.slot[0].res) {
             let_go();
-            osk_particles_menu_frame(0, NULL, 0, 0, NULL, &M.list);
+            osk_particles_menu_frame(0, NULL, 0, 1, 0, NULL, &M.list);
         }
         return;
     }
     M.clock++;
     M.time += dt;
+    if (logo) {
+        title(dt);
+        return;
+    }
     const u32 form = osk_ui_swf_item();
     if (form != M.form) {
         M.form = form;
@@ -177,16 +227,15 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
         M.turn[0] = M.turn[4] = M.turn[8] = 1;
     }
     const OskResMesh res = form && M.row.model_key ? hold(M.row.model_key) : 0;
-    if (!res || !osk_res_mesh_gpu(res)) osk_particles_menu_frame(0, NULL, 0, 0, NULL, &M.list);
+    if (!res || !osk_res_mesh_gpu(res)) osk_particles_menu_frame(0, NULL, 0, 1, 0, NULL, &M.list);
     if (!res) return;
-    osk_res_touch(res, PRIORITY);
     f32 t[9];
     if (in && in->rx != 0) turn_about(t, 2, in->rx * TURN_SPEED * dt), mul3(M.turn, t, M.turn);
     if (in && in->ry != 0) turn_about(t, 0, in->ry * -TURN_SPEED * dt), mul3(M.turn, t, M.turn);
-    const OskResSubmeshInfo *subs = NULL;
-    u32 n = 0;
-    const OskGpuMesh g = osk_res_mesh_draw_info(res, &subs, &n, NULL);
-    if (!g) return;
+    OskGpuMesh g;
+    u32 n;
+    const OskResSubmeshInfo *subs = drawable(res, &g, &n);
+    if (!subs) return;
     OskUiModelPlace p = magic ? k_magic : k_item;
     OskItemInfo info;
     if (!magic) p.scale *= SIZE;
@@ -198,8 +247,10 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     for (u32 i = 0; i < M.faces; i++) osk_ui_model_face(&M.face[i], M.world, M.facing[i]);
     for (u32 k = 0; k < n; k++)
         if (subs[k].submesh >= 32 || !(M.row.hide >> subs[k].submesh & 1)) push(g, &subs[k]);
-    osk_particles_menu_frame(M.row.model_key, M.world, 0, dt, &M.view, &M.list);
+    osk_particles_menu_frame(M.row.model_key, M.world, 0, 1, dt, &M.view, &M.list);
 }
+
+int osk_ui_model_alone(void) { return M.alone && M.list.count > 0; }
 
 int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list) {
     *view = &M.view;

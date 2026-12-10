@@ -102,8 +102,9 @@ void osk_particles_log_slots(void);
 OskResult osk_particles_menu_init(const void *payload, u32 size);
 void osk_particles_menu_shutdown(void);
 /* Simulates and appends as osk_particles_frame does, for the model mesh_key standing at `world` (3x4); another key starts
- * it anew, 0 or a model without particles draws nothing. prewarm_s: how long it has been running when it starts. */
-u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f32 dt, const OskFrameView *view, OskDrawList *out);
+ * it anew, 0 or a model without particles draws nothing. prewarm_s: how long it has been running when it starts; alpha: 1,
+ * less to thin it. */
+u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f32 alpha, f32 dt, const OskFrameView *view, OskDrawList *out);
 
 /* Validates an OSPS payload (osk/particles.h). Returns NULL when valid, else a static reason. Also used by tests. */
 const char *osk_particles_validate(const void *payload, u32 size);

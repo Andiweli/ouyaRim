@@ -1404,7 +1404,7 @@ int main(void) {
         osk_ui_swf_tick();
         osk_ui_model_tick(&in, &F->view, dt);
         backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
-        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && osk_gfx_rt_record(); /* T-RT */
+        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !osk_ui_model_alone() && osk_gfx_rt_record(); /* T-RT */
         if (!rt_frame) {
             osk_gfx_rt_sync();
             osk_gfx_begin_frame();
@@ -1418,11 +1418,15 @@ int main(void) {
         if (s_backdrop == 2) {
             osk_gfx_backdrop_draw(0xffffffffu);
             if (osk_ui_model_draws(&mv, &ml)) osk_gfx_submit(mv, ml); /* the item, under the movie */
+        } else if (osk_ui_model_alone() && osk_ui_model_draws(&mv, &ml)) {
+            osk_gfx_black();
+            osk_gfx_submit(mv, ml);
         } else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
         if (osk_ui_screen() != OSK_UI_NONE && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
+        if (osk_ui_model_alone()) fade = 0.f;
         osk_gfx_fade(fade);
         OskUiDraw ud = {ui_text, NULL};
         if (RM.open) {

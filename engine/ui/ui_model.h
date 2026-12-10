@@ -17,6 +17,7 @@ extern "C" {
  * the light around the player falls on the item too. */
 void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt);
 /* What to draw, as osk_gfx_submit takes it. 0 = nothing (or not loaded yet). */
+int osk_ui_model_alone(void); /* 1 = it stands on black (the title), nothing else behind it */
 int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list);
 
 /* The camera of the item menus, and an item's object -> world matrix in front of it (turn: 3x3, row-major). */
