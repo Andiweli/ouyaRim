@@ -68,6 +68,7 @@ typedef struct OskQuestSpellRow { u32 form; u16 first, n; u8 type, delivery, fla
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
  * `form` = the Message/Sound/MusicType/ImageSpaceModifier/Weather form; `ref` = target reference. */
+enum { OSK_QMENU_BARTER = 1, OSK_QMENU_TRAIN, OSK_QMENU_CARRY /* Actor.OpenInventory */ };
 typedef struct OskQuestHooks {
     void (*message)(void *user, u32 form, const char *text, int kind); /* kind 0 notification, 1 help, 2 box */
     void (*fade)(void *user, int fade_out, f32 seconds);
@@ -97,6 +98,7 @@ typedef struct OskQuestHooks {
     /* Message.Show: the game puts the message on screen; 1 = the player has to press a button, and the script waits for
      * osk_quest_message_done(stack, button). Without the hook the first button counts as pressed. */
     int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
+    void (*actor_menu)(void *user, int menu, u32 actor); /* OSK_QMENU_*: Actor.ShowBarterMenu, ... */
     void *user;
 } OskQuestHooks;
 

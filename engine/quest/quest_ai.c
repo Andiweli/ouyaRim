@@ -2929,6 +2929,15 @@ static int n_race_menu(OskScriptCall *c, void *u) {
     if (qs->cfg.hooks.race_menu) { qs->race_menu_open = 1; qs->cfg.hooks.race_menu(qs->cfg.hooks.user); }
     return OSK_SCRIPT_DONE;
 }
+static int actor_menu(OskScriptCall *c, OskQuestSys *qs, int menu, u32 actor) {
+    (void)c;
+    OSK_LOGI("quest: menu %d with %08x", menu, (unsigned)actor);
+    if (qs->cfg.hooks.actor_menu) qs->cfg.hooks.actor_menu(qs->cfg.hooks.user, menu, actor);
+    return OSK_SCRIPT_DONE;
+}
+static int n_barter(OskScriptCall *c, void *u) { return actor_menu(c, QS(u), OSK_QMENU_BARTER, self_ref(QS(u), c)); }
+static int n_carry(OskScriptCall *c, void *u) { return actor_menu(c, QS(u), OSK_QMENU_CARRY, self_ref(QS(u), c)); }
+static int n_train(OskScriptCall *c, void *u) { return actor_menu(c, QS(u), OSK_QMENU_TRAIN, arg_ref(QS(u), c, 0)); }
 static int n_register_anim(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 sender = arg_ref(qs, c, 0);
@@ -3025,6 +3034,7 @@ static const AiNative kAiNatives[] = {
     {"Game", "SetPlayerAIDriven", n_ai_driven}, {"Game", "DisablePlayerControls", n_disable_controls},
     {"Game", "EnablePlayerControls", n_enable_controls}, {"Game", "ForceThirdPerson", n_third_person},
     {"Game", "ForceFirstPerson", n_first_person}, {"Game", "ShowRaceMenu", n_race_menu},
+    {"Actor", "ShowBarterMenu", n_barter}, {"Actor", "OpenInventory", n_carry}, {"Game", "ShowTrainingMenu", n_train},
     {"Form", "RegisterForAnimationEvent", n_register_anim}, {"Form", "UnregisterForAnimationEvent", n_unregister_anim},
     {"Alias", "RegisterForAnimationEvent", n_register_anim}, {"Alias", "UnregisterForAnimationEvent", n_unregister_anim},
     {"ActiveMagicEffect", "RegisterForAnimationEvent", n_register_anim},

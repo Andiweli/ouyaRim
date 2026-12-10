@@ -41,6 +41,8 @@ typedef enum OskUiScreen {
     OSK_UI_SKILLS,     /* T-SKILLS: skill levels + progress meters, character level + level progress */
     OSK_UI_TALK,       /* conversation: over the running game, osk_ui_swf_overlay */
     OSK_UI_MAGIC,      /* spells, shouts, powers, active effects (Skyrim's movie; without it OSK_UI_ACT_MAGIC) */
+    OSK_UI_BARTER,     /* buying and selling (osk_ui_open_barter) */
+    OSK_UI_FAVORITES,
     OSK_UI_WAIT,       /* sleep or wait some hours (osk_ui_open_wait) */
     OSK_UI_BOX,        /* message box: over the game or a menu (osk_ui_box); never osk_ui_screen() */
     OSK_UI_SCREEN_COUNT
@@ -143,6 +145,9 @@ typedef void (*OskUiBoxFn)(void *user, int button);
 int osk_ui_box(const char *text, const char *const *buttons, u32 n, OskUiBoxFn fn, void *user);
 int osk_ui_box_active(void);
 void osk_ui_box_enable(int on);
+/* A line at the HUD's top left, as the game's own notices. */
+void osk_ui_notice(const char *text);
+void osk_ui_set_notice(void (*fn)(const char *));
 void osk_ui_message(const char *msg, f32 seconds); /* transient status line (also drawn in game) */
 /* Draws only the status line (in game, when no menu is open). */
 void osk_ui_draw_status(const OskUiDraw *d);
@@ -214,6 +219,13 @@ void osk_ui_set_equip_hook(void (*fn)(u32 form)); /* T-QUEST8: the player equipp
 /* Opens the transfer screen for a container/corpse ref (osk_loot_open). owned: taking marks items stolen (marker
  * only, no crime system). auto_close_s > 0 (captures): take everything and close after that many seconds.
  * Returns 0 when the container store is full. */
+typedef struct OskUiBarter {
+    u32 chest, base;      /* the merchant's container */
+    u32 list, not_list;   /* FLST of what they buy, 0 = anything (not_list: anything else) */
+    u32 only_stolen;
+    const char *name;
+} OskUiBarter;
+int osk_ui_open_barter(const OskUiBarter *b);
 int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *name, f32 auto_close_s);
 typedef struct OskUiInvStats {
     u32 builds;        /* list rebuilds (on inventory revision / category change) */

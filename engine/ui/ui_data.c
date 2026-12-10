@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[16];
+static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[40];
 
 const OskRecLookup *ui_tab(const char type[5]) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_tab); i++) {
@@ -30,6 +30,34 @@ static void str_in(const char *pool, OskRecStr s, char *out, u32 cap) {
 void ui_strp(OskRecStr s, char *out, u32 cap) { str_in("STRP", s, out, cap); }
 void ui_stru(OskRecStr s, char *out, u32 cap) { str_in("STRU", s, out, cap); }
 
+static u32 forms_in(const OskRecLookup *t, OskRecList l, u32 *out, u32 cap) { return t ? osk_rec_lookup_list(t, l, 1, out, cap) : 0; }
+int ui_item_in_list(u32 item, const char type[5], u32 flst) {
+    OskRecItem it;
+    OskRecList l;
+    u32 kw[16], of[64];
+    if (!ui_row("FLST", flst, &l, sizeof l)) return 0;
+    const u32 n = forms_in(ui_tab("FLST"), l, of, 64);
+    u8 row[96];
+    if (!ui_row(type, item, row, sizeof row)) return 0;
+    memcpy(&it, row, sizeof it);
+    const u32 k = forms_in(ui_tab(type), it.keywords, kw, 16);
+    for (u32 i = 0; i < n; i++) {
+        if (of[i] == item) return 1;
+        for (u32 j = 0; j < k; j++)
+            if (kw[j] == of[i]) return 1;
+    }
+    return 0;
+}
+
+void ui_spell_name(const OskUiSpell *s, char *out, u32 cap) {
+    OskRecSpel sp;
+    OskRecShou sh;
+    out[0] = 0;
+    if (s->kind == OSK_UI_SHOUT) {
+        if (ui_row("SHOU", s->form, &sh, sizeof sh)) ui_strp(sh.name, out, cap);
+    } else if (ui_row("SPEL", s->form, &sp, sizeof sp))
+        ui_strp(sp.name, out, cap);
+}
 void ui_mgef_name(u32 mgef, char *out, u32 cap) {
     OskRecMgef m;
     out[0] = 0;

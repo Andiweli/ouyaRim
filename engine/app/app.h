@@ -204,6 +204,8 @@ typedef struct OskAppLootRequest {
     f32 auto_close_s;          /* > 0: autoloot capture script (take all + close after that many seconds) */
 } OskAppLootRequest;
 int osk_app_take_loot_request(OskAppLootRequest *out);
+/* A script opened a menu with somebody: OSK_QMENU_* (quest.h) and who, once. */
+int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]);
 /* A bed or a workbench used: 1 once, with its furniture form (records 'UFRN'). */
 int osk_app_take_use_request(u32 *base);
 /* An hour goes by at once (the sleep / wait menu): the clock, the player's bars, effects. first / last: of the stay. */

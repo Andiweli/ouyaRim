@@ -13,6 +13,7 @@
 extern "C" {
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
+#include "ui/ui_data.h"
 #include "ui/ui_swf.h"
 }
 
@@ -95,7 +96,15 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     Step &st = g_step[g_at];
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();
-        else if (st.open == "wait") osk_ui_open_wait(0);
+        else if (st.open == "barter") {
+            const OskUiBarter b = {0x1, 0, 0, 0, 0, "Belethor"};
+            OskUiBarter x = b;
+            const OskRecLookup *t = ui_tab("VEND");
+            OskRecVend v;
+            for (u32 i = 0; t && i < t->hdr.count; i++)
+                if (t->keys[i] == st.ref && osk_rec_lookup_row_at(t, i, &v, sizeof v)) x.chest = v.chest, x.base = v.base, x.list = v.list, x.not_list = v.not_list;
+            osk_ui_open_barter(&x);
+        } else if (st.open == "wait") osk_ui_open_wait(0);
         else if (st.open == "box") {
             static const char *const b[] = {"Move It", "Leave It", "Remove It"};
             osk_ui_box_enable(1);

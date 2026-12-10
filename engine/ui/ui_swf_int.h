@@ -36,7 +36,7 @@ int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiCon
 int ui_swf_box(int wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt);
 int ui_box_update(const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt); /* ui_box.c */
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
@@ -61,6 +61,8 @@ void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
 void ui_inv_activate_stack(u32 idx);          /* equip / use / read */
 void ui_inv_drop_stack(u32 idx, s32 count);
 OskInventory *ui_inv_container(const char **name); /* the open container */
+const OskUiBarter *ui_inv_barter(void);
+s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price); /* pays too; price for all of it */
 s32 ui_inv_move(int take, u32 idx, s32 count); /* take from / put into it; count 0 = the whole stack */
 void ui_inv_take_all(void);
 

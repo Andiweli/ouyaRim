@@ -39,6 +39,7 @@
 #include "game/rec_lookup.h"
 #include "hud/hud.h"
 #include "inventory/inventory.h"
+#include "game/favorites.h"
 #include "game/settings.h"
 #include "game/stats.h"
 #include "game/stealth.h"
@@ -2830,6 +2831,23 @@ static void qg_player_spell(void *user, u32 spell, int add) {
     (void)user;
     if (add) app_magic_learn(spell);
 }
+static struct { int menu; u32 ref; } s_actor_menu;
+static void qg_actor_menu(void *user, int menu, u32 actor) {
+    (void)user;
+    s_actor_menu.menu = menu;
+    s_actor_menu.ref = actor;
+}
+int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]) {
+    const int m = s_actor_menu.menu;
+    OskActorState as;
+    s_actor_menu.menu = 0;
+    if (!m) return 0;
+    *ref = s_actor_menu.ref;
+    *npc = osk_actors_get(*ref, &as) ? as.npc_id : 0;
+    OskQuestSys *qs = osk_quest_app_sys();
+    snprintf(name, 48, "%s", qs ? osk_quest_ref_name(qs, *ref) : "");
+    return m;
+}
 static void qg_install_hooks(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
@@ -2838,6 +2856,7 @@ static void qg_install_hooks(void) {
     hk.player_moved = qg_player_moved;
     hk.player_controls = qg_player_controls;
     hk.race_menu = qg_race_menu;
+    hk.actor_menu = qg_actor_menu;
     hk.message = qg_message;
     hk.message_show = qg_message_show;
     hk.fade = qg_fade;
@@ -3890,11 +3909,15 @@ static void items_save(OskSaveWriter *w) {
         osk_save_end(w, n);
         if (!n) w->overflow = 1;
     }
+    const u32 *f;
+    osk_save_put(w, OSK_SAVE_CHUNK_FAVORITES, 1, (osk_favorites(&f), f), osk_favorites(&f) * 4);
 }
 
 static void items_load(const OskSaveImage *img) {
     if (!IT.ok) return;
     u32 sz = 0;
+    const void *fav = osk_save_find(img, OSK_SAVE_CHUNK_FAVORITES, &sz, NULL);
+    osk_favorites_load(fav, sz);
     osk_witems_reset(); /* taken set, dropped piles, container store */
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_WORLD_ITEMS, &sz, NULL);
     if (p && osk_witems_load(p, sz) != OSK_OK) OSK_LOGW("items: WITM chunk invalid (ignored)");

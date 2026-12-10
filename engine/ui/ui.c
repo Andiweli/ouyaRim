@@ -169,11 +169,18 @@ void osk_ui_shutdown(void) { osk_ui_records_shutdown(); }
 OskUiSettings *osk_ui_settings(void) { return &U.settings; }
 OskUiScreen osk_ui_screen(void) { return U.screen; }
 int osk_ui_over_world(void) {
-    if (U.screen == OSK_UI_NONE || U.screen == OSK_UI_TITLE) return 0;
+    if (U.screen == OSK_UI_NONE || U.screen == OSK_UI_TITLE || U.screen == OSK_UI_FAVORITES) return 0;
     if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) return 1;
     return U.root != OSK_UI_TITLE;
 }
 int osk_ui_active(void) { return U.screen != OSK_UI_NONE || osk_ui_box_active(); }
+
+static void (*s_notice)(const char *);
+void osk_ui_set_notice(void (*fn)(const char *)) { s_notice = fn; }
+void osk_ui_notice(const char *text) {
+    if (s_notice) s_notice(text);
+    else osk_ui_message(text, 3.f);
+}
 
 void osk_ui_message(const char *msg, f32 seconds) {
     osk_ui_sanitize(U.msg, sizeof U.msg, msg);

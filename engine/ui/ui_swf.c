@@ -29,9 +29,11 @@ static const struct {
     {OSK_UI_TWEEN, "tweenmenu", &swf_menu_tween},
     {OSK_UI_PAUSE, "quest_journal", &swf_menu_journal},
     {OSK_UI_TITLE, "startmenu", &swf_menu_title},
+    {OSK_UI_BARTER, "bartermenu", &swf_menu_barter},
     {OSK_UI_CONTAINER, "containermenu", &swf_menu_container},
     {OSK_UI_MAGIC, "magicmenu", &swf_menu_magic},
     {OSK_UI_TALK, "dialoguemenu", &swf_menu_talk},
+    {OSK_UI_FAVORITES, "favoritesmenu", &swf_menu_favs},
     {OSK_UI_WAIT, "sleepwaitmenu", &swf_menu_wait},
     {OSK_UI_BOX, "messagebox", &swf_menu_box},
 };

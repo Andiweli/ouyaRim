@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "game/favorites.h"
 #include "game/skills.h"
 #include "ui/ui_data.h"
 #include "ui/ui_internal.h"
@@ -37,11 +38,8 @@ static void fill(void) {
         memset(r, 0, sizeof *r);
         r->s = s[i];
         OskRecSpel sp;
-        OskRecShou sh;
-        if (s[i].kind == OSK_UI_SHOUT) {
-            if (ui_row("SHOU", s[i].form, &sh, sizeof sh)) ui_strp(sh.name, r->name, sizeof r->name);
-        } else if (ui_row("SPEL", s[i].form, &sp, sizeof sp)) {
-            ui_strp(sp.name, r->name, sizeof r->name);
+        ui_spell_name(&s[i], r->name, sizeof r->name);
+        if (s[i].kind != OSK_UI_SHOUT && ui_row("SPEL", s[i].form, &sp, sizeof sp)) {
             r->concentration = sp.cast_type == OSK_CAST_CONCENTRATION;
             UiEffect e[8];
             const u32 ne = ui_spell_effects(s[i].form, e, 8);
@@ -70,9 +68,10 @@ static void fill(void) {
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", r->name);
         swfm_setn(e, "equipState", r->s.equip);
-        swfm_setn(e, "filterFlag", flag);
+        const int fav = flag != F_ACTIVE && osk_favorite(r->s.form);
+        swfm_setn(e, "filterFlag", flag | (fav ? F_FAV : 0));
         swfm_setb(e, "enabled", r->s.kind != OSK_UI_SHOUT || r->s.words);
-        swfm_setb(e, "favorite", 0);
+        swfm_setb(e, "favorite", fav);
         swf_push(W.p, a, e);
     }
     swf_set(W.p, swf_path(W.p, ITEMS), "entryList", a);
@@ -186,6 +185,11 @@ static int magic_buttons(u32 pressed) {
         return 1;
     }
     ui_swf_hands(pressed);
+    const Row *r = selected();
+    if (pressed & OSK_BTN_TRIANGLE && r && r->s.kind != OSK_UI_ACTIVE) {
+        osk_favorite_toggle(r->s.form);
+        fill();
+    }
     return 0;
 }
 const SwfMenu swf_menu_magic = {magic_open, magic_request, magic_buttons, NULL};

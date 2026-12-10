@@ -60,6 +60,7 @@
 #include "platform/input.h"
 #include "platform/platform.h"
 #include "platform/thread.h"
+#include "inventory/inventory.h"
 #include "quest/quest.h"
 #include "save/save.h"
 #include "ui/racemenu.h"
@@ -424,6 +425,21 @@ static void handle_io(void) {
 static void ui_item_acquired(void *u, u32 form, s32 count, u32 ref, int stolen) {
     (void)u;
     osk_app_item_acquired(form, count, ref, stolen);
+}
+
+/* A menu with somebody: 1 = opened. */
+static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
+    if (menu == OSK_QMENU_CARRY) return osk_ui_open_container(ref, npc, OSK_CONT_KIND_CORPSE, 0, name, 0.f);
+    if (menu != OSK_QMENU_BARTER) return 0;
+    const OskRecLookup *t = ui_tab("VEND");
+    for (u32 i = 0; t && i < t->hdr.count; i++) { /* the faction that makes them a merchant */
+        OskRecVend v;
+        if (!osk_quest_in_faction(osk_quest_app_sys(), ref, t->keys[i]) || !osk_rec_lookup_row_at(t, i, &v, sizeof v) || !v.base) continue;
+        const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name};
+        return osk_ui_open_barter(&b);
+    }
+    OSK_LOGW("menu: %08x has nothing to sell", (unsigned)ref);
+    return 0;
 }
 
 static void use_furniture(u32 base) {
@@ -1110,6 +1126,7 @@ int main(void) {
     S.img = (u8 *)malloc(IMG_CAP);
     S.newgame = (u8 *)malloc(IMG_CAP);
     osk_ui_init();
+    osk_ui_set_notice(osk_app_message);
     menu_art_load(ac.data_root);
     static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, NULL};
     osk_ui_swf_init(ac.data_root, &swf_host);
@@ -1341,6 +1358,10 @@ int main(void) {
             } else if (shortcut == OSK_MENU_SHORTCUT_TWEEN) {
                 osk_ui_open(OSK_UI_TWEEN); osk_app_pause(1);
             }
+            if (in.pressed & OSK_BTN_UP && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE && !free_cam) {
+                osk_ui_open(OSK_UI_FAVORITES);
+                osk_app_pause(1);
+            }
             if (in.pressed & OSK_BTN_START) {
                 if (in.buttons & OSK_BTN_SELECT) {
                     osk_ui_settings()->hud = !osk_ui_settings()->hud;
@@ -1391,7 +1412,10 @@ int main(void) {
         if (osk_app_take_loot_request(&loot) && !osk_ui_active() &&
             osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
             osk_app_pause(1);
-        u32 furn;
+        u32 furn, who, npc;
+        char name[48];
+        const int am = osk_app_take_actor_menu(&who, &npc, name);
+        if (am && !osk_ui_active() && actor_menu(am, who, npc, name)) osk_app_pause(1);
         if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
         ui_context(&ctx, F);
         if (!osk_app_is_paused()) {
