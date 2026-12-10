@@ -244,7 +244,8 @@ void osk_actors_revive_all(void);
 typedef struct OskActorRefState {
     s8 enable;
     u8 moved;
-    u8 pad[2];
+    u8 place;   /* counts the script placements (MoveTo): another number = put it at pos now */
+    u8 pad;
     f32 pos[3], heading;
     u32 world, cell;
 } OskActorRefState;

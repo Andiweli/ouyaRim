@@ -2975,6 +2975,18 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
     *cell = DR.interior ? DR.interior_cell : 0;
     return 1;
 }
+/* Quest actors the actor module walks itself: loaded, on their feet, here. */
+static int q3_walker(void *user, u32 ref, f32 pos[3]) {
+    (void)user;
+    const OskQuestSys *qs = osk_quest_app_sys();
+    OskActorState as;
+    f32 p[3], h[3];
+    u64 clip;
+    if (DR.phase != OSK_APP_TRANSITION_NONE || !osk_actors_get(ref, &as) || !as.loaded || as.dead || as.dragon) return 0;
+    if (osk_quest_ref_pose(qs, ref, p, h, &clip) || osk_quest_rider_seat(qs, ref, p, &h[0])) return 0;
+    memcpy(pos, as.pos, sizeof as.pos);
+    return as.talking || as.combat ? 2 : 1;
+}
 /* T-CHARS3: Papyrus SetLookAt / ClearLookAt / SetHeadTracking -> actor head tracking (non-actor targets: their
  * placed / moved position). */
 static void q3_look_at(void *user, u32 actor, u32 target, int mode) {
@@ -2995,6 +3007,7 @@ static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
     f32 rot[3];
     if (osk_quest_ref_moved(qs, ref, out->pos, rot, &out->world, &out->cell)) {
         out->moved = 1;
+        out->place = (u8)osk_quest_ref_place_count(qs, ref);
         out->heading = rot[2];
     }
 }
@@ -3482,8 +3495,7 @@ static void qg_sound(void *user, u32 form, u32 ref) {
     (void)user;
     const OskSoundDesc *d = osk_audio_find_desc(form);
     f32 at[3];
-    u32 w, c;
-    const int there = ref && ref != 0x14u && q3_ref_position(NULL, ref, at, &w, &c);
+    const int there = ref && ref != 0x14u && osk_actors_position(ref, at, NULL);
     if (d) osk_audio_play_desc(d, there ? at : NULL, 1.f);
 }
 static void qg_show(void *user, int what, f32 value, const char *name) {
@@ -3881,7 +3893,7 @@ static void qg_directives(f32 dt) {
                 ad.exact = 1;
                 ad.faces = d[i].faces != 0;
                 ad.heading = d[i].heading;
-            } else if (osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
+            } else if (!d[i].walking && osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
                 memcpy(ad.goal, lp, sizeof ad.goal);
                 ad.radius = 48.f;
             } else {
@@ -3987,7 +3999,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_world_set_ref_state_fn(app_ref_state, NULL);
         osk_world_set_ref_parent_fn(app_ref_parent_state, NULL);
         osk_world_set_ref_gen_fn(app_ref_gen, NULL);
-        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at, q3_walker}; /* Q3 (T-QUEST2: no path fn: the actor module walks loaded actors on the navmesh) */
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         osk_actors_set_dead_fn(q3_actor_dead);
@@ -4019,6 +4031,9 @@ static void quest_step(f32 dt, const OskInput *in) {
         eye[2] += osk_player_eye_height(&A.player);
         /* A1: actor capsule ray from the player's eye, or within 25 degrees (horizontal), 200 units */
         u32 best = talk_pick(eye, fwd, NULL);
+        OskQuestAiDirective qd;
+        if (best && osk_quest_ai_directive(osk_quest_app_sys(), best, &qd) && qd.walking && osk_quest_actor_in_scene(osk_quest_app_sys(), best))
+            best = 0; /* on its way somewhere in a scene: it does not stop for a chat */
         if (best && osk_dialogue_begin(best)) OSK_LOGI("app: talking to %08x", (unsigned)best);
         di.confirm = 0;
     }

@@ -211,6 +211,7 @@ typedef struct Actor {
     f32 furn_from[3], furn_from_h; /* enter start / exit end pose */
     f32 furn_t, furn_timer, furn_w;
     u8 furn_clip;                  /* FC_* playing */
+    u8 q_place;                    /* OskActorRefState.place applied */
     u8 q_moved;                    /* Q3: quest MoveTo position applied (q_pos) */
     f32 q_pos[3];
     /* T-QUEST: quest AI package directive (osk_actors_set_directive): overrides the schedule while set */
@@ -1375,6 +1376,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             a->heading = qst.heading;
             a->q_moved = 1;
         }
+        a->q_place = qst.place;
     }
     a->scale = r->scale * (L->height > 0.f ? L->height : 1.f);
     look_tints(a, L);
@@ -2428,7 +2430,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             /* T-QUEST2: the goal is not reachable on foot (partial navmesh path ending where the actor stands: raised
              * platform, navmesh gap). Re-planning every frame froze the actor short of its mark (Ralof at the Helgen
              * block) and spammed path requests. Wait, and take the place once nobody has seen the actor for 1 s. */
-            if (a->hidden_t > 1.f) {
+            if (a->hidden_t > 1.f && gx * gx + gy * gy < 1500.f * 1500.f) {
                 int ok = 0;
                 f32 gz = ground_any(col, a->q_goal[0], a->q_goal[1], a->q_goal[2], &ok);
                 a->pos[0] = a->q_goal[0];
@@ -2464,6 +2466,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         int e = osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, sched_allow());
         if (e >= 0 && e != a->entry) apply_entry(a, e);
         if (a->entry >= 0) sm->entry = a->entry;
+    }
+    if (a->q_dir && (G.frame % 20u) == 0 && getenv("OSK_WALK_TRACE")) {
+        static const char *t; static u32 tr; if (!t) { t = getenv("OSK_TRACE_REF"); tr = t ? (u32)strtoul(t, 0, 16) : 0; }
+        if (a->ref_id == tr) OSK_LOGI("walk %08x mode %d at (%.0f %.0f %.0f) target (%.0f %.0f) goal (%.0f %.0f %.0f) q_goal (%.0f %.0f %.0f) r %.0f tries %d path %u/%u wait %d w %.2f blocked %.1f furn %d hidden %.1f head %.2f want %.2f turn %.2f after %d", (unsigned)a->ref_id, a->mode,
+            (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)a->target[0], (double)a->target[1], (double)a->goal[0], (double)a->goal[1], (double)a->goal[2],
+            (double)a->q_goal[0], (double)a->q_goal[1], (double)a->q_goal[2], (double)a->q_radius, a->q_tries, a->path_i, a->path_n, a->path_wait, (double)a->walk_w, (double)a->blocked_t, a->furn_state, (double)a->hidden_t, (double)a->heading, (double)atan2f(a->target[0]-a->pos[0],a->target[1]-a->pos[1]), (double)a->turn_v, a->after_turn);
     }
     a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
     if (a->furn_state >= FS_ALIGN) { /* F5: sitting / sleeping / working: the furniture clips drive the pose */
@@ -2519,7 +2527,8 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         f32 arrive = !last ? 40.f : travel ? (a->travel == TRAVEL_DOOR ? 80.f : a->q_dir && a->q_exact ? 12.f : 48.f) : a->furn_state == FS_GOTO ? 16.f : 24.f;
         /* "teleport when out of view": a travelling actor nobody sees skips the walk */
         int snap = (travel || a->furn_state == FS_GOTO) &&
-                   (a->hidden_t > 1.0f || !can_walk || (a->blocked_t > 3.f && !a->visible));
+                   (a->q_dir ? a->hidden_t > 2.f && a->dist > 4000.f && d > 64.f /* (a quest actor is expected on the way) */
+                             : a->hidden_t > 1.0f || !can_walk || (a->blocked_t > 3.f && !a->visible));
         if (!snap && d < arrive && path_next(a)) break; /* next waypoint */
         if (a->path_wait && !snap) { /* path not ready: stop here (give up after 2 s: straight walk) */
             if ((a->path_t += dt) > 2.f) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; a->path_wait = 0; G.stats.nav_failed++; }
@@ -2596,8 +2605,9 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         want_w = want_w > 1.f ? 1.f : want_w < 0.f ? 0.f : want_w;
         if (travel && S->have[CLIP_RUN]) { /* package speed: 0 walk, 1 jog, 2 run, 3 fast walk; long trips jog */
             static const f32 kRun[4] = {0.f, 0.45f, 1.f, 0.2f};
+            if (a->q_dir) a->speed_class = a->q_speed;
             want_run = kRun[a->speed_class & 3];
-            if (d > 1500.f && want_run < 0.45f) want_run = 0.45f;
+            if (d > 1500.f && want_run < 0.45f && !a->q_dir) want_run = 0.45f;
         }
         break;
     }
@@ -2654,6 +2664,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         /* on a navmesh path the navmesh already routes around static geometry: the collision probe is only used for
          * straight walks (furniture exits can start inside a station's collision hull) */
         if (!ok || fabsf(gz + a->hover - a->pos[2]) > 40.f || (col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit))) {
+            if (a->q_dir && (G.frame % 30u) == 0 && getenv("OSK_WALK_TRACE")) {
+                f32 nz = 0; int nl = osk_nav_locate(a->pos, &nz);
+                OSK_LOGI("walk %08x blocked at (%.0f %.0f %.0f) to (%.0f %.0f) goal (%.0f %.0f %.0f): ground %d %.0f, path %u/%u, nav here %d %.0f, hit %d", (unsigned)a->ref_id,
+                         (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)a->target[0], (double)a->target[1], (double)a->goal[0], (double)a->goal[1], (double)a->goal[2], ok, (double)gz, a->path_i, a->path_n, nl, (double)nz,
+                         col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit));
+            }
             if (a->mode == MODE_TRAVEL) {
                 a->blocked_t += dt; /* keep trying (and snap once out of view) */
                 a->walk_w = 0.f;
@@ -3284,10 +3300,12 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             OskActorRefState qst;
             ref_state(a->ref_id, &qst);
             if (qst.enable == 1 || (qst.moved && !ref_state_here(&qst))) { actor_release(a); continue; }
-            if (qst.moved && (!a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
+            const int placed = qst.place != a->q_place;
+            if (qst.moved && (placed || !a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
                                                   fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {
                 f32 dx = qst.pos[0] - a->pos[0], dy = qst.pos[1] - a->pos[1];
-                if (a->q_dir && a->q_moved && dx * dx + dy * dy < 512.f * 512.f) { /* a quest package walks it: follow */
+                a->q_place = qst.place;
+                if (!placed && a->q_moved && dx * dx + dy * dy < 512.f * 512.f) { /* a quest package walks it */
                     memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
                     continue;
                 }

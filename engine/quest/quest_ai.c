@@ -424,6 +424,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     a->target = a->node = a->mark = 0;
     a->kind = OSK_QAI_DIR_HOLD;
     a->proc = OSK_AIPROC_HOLD_POSITION;
+    a->walking = a->ghost = 0;
     a->radius = 128.f;
     a->speed = p ? p->speed : 0;
     Spot cur;
@@ -547,6 +548,54 @@ static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, f32 step, 
     memcpy(tgt, a->wp[a->iwp], 12);
 }
 
+/* The game walks `a` to `to` itself: its logical position is where the actor stands. Returns 1 there (within radius),
+ * 0 on the way, -1: not walked by the game (or it has been stuck: the logical walk goes on). */
+#define WALK_STUCK_S 5.f
+#define WALK_FIGHT_S 30.f
+static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], f32 radius, f32 dt) {
+    f32 at[3];
+    for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == a->ref) return -1; /* pulls a cart */
+    int w = qs->wf.walker && !a->mount ? qs->wf.walker(qs->wf.user, a->ref, at) : 0;
+    if (!w) return -1;
+    { /* a script put it somewhere: until it stands there */
+        const RefState *r = osk_q_ref(qs, a->ref, 0);
+        const u8 place = r ? (u8)(r->flags >> RS_PLACE_SHIFT) : 0;
+        if (place != a->place) {
+            a->place_t += dt;
+            if (dist2d(at, cur->pos) > 64.f && a->place_t < 1.f) return 0;
+            a->place = place;
+            a->place_t = 0.f;
+        }
+    }
+    if (a->ghost) {
+        if (fabsf(a->walk[0] - to[0]) < 64.f && fabsf(a->walk[1] - to[1]) < 64.f) return -1;
+        a->ghost = 0;
+    }
+    if (fabsf(a->walk[0] - to[0]) > 64.f || fabsf(a->walk[1] - to[1]) > 64.f ||
+        fabsf(a->walk_at[0] - at[0]) + fabsf(a->walk_at[1] - at[1]) > 40.f) {
+        a->stall_t = 0.f;
+        a->walk_at[0] = at[0];
+        a->walk_at[1] = at[1];
+    } else a->stall_t += dt;
+    memcpy(a->walk, to, 12);
+    a->walk_world = cur->world;
+    a->walk_cell = cur->cell;
+    memcpy(cur->pos, at, 12);
+    set_logical(qs, a->ref, at, cur->world, cur->cell);
+    a->moving = 1;
+    qs->ai_st.moves_live++;
+    if (dist2d(at, to) <= (radius > 64.f ? radius : a->stall_t > 2.f ? 200.f : 64.f)) return 1; /* (others stand there) */
+    a->walking = 1;
+    if (a->stall_t > (w == 2 ? WALK_FIGHT_S : WALK_STUCK_S)) {
+        a->ghost = 1;
+        a->walking = 0;
+        OSK_LOGI("quest ai: %08x stuck at (%.0f %.0f %.0f) on the way to (%.0f %.0f %.0f), pkg %08x", (unsigned)a->ref, (double)at[0],
+                 (double)at[1], (double)at[2], (double)to[0], (double)to[1], (double)to[2], (unsigned)a->pkg);
+        return -1;
+    }
+    return 0;
+}
+
 /* Moves `a` towards its goal (logically, unless the game reports it live). Returns 1 when within radius. */
 static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     Spot cur;
@@ -558,6 +607,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     if (!a->live && !osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell)) return 1; /* nowhere: done */
     /* logical walkers step onto markers (patrol nodes, travel refs): a road trigger a few units wide can sit right on the
      * last node (MQ101 stage 20); a location radius (> 128) is a real "anywhere within" */
+    const f32 walk_r = radius;
     if (!a->live && radius <= 128.f) radius = 8.f;
     int here = same_space(cur.world, cur.cell, a->goal_world, a->goal_cell);
     if (here && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
@@ -565,6 +615,15 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */
     f32 tgt[3];
     const OskRecDoor *door = NULL;
+    if (here) {
+        const int w = walker_step(qs, a, &cur, a->goal, walk_r, dt);
+        if (w > 0) {
+            a->moving = 0;
+            if (walk_r <= 128.f) set_logical(qs, a->ref, a->goal, cur.world, cur.cell); /* on the marker */
+            return 1;
+        }
+        if (!w) return 0;
+    }
     if (here) path_target(qs, a, &cur, kSpeed[a->speed & 3] * dt, tgt);
     else {
         door = door_toward(qs, cur.world, cur.cell, cur.pos, a->goal_world, a->goal_cell, NULL, 0);
@@ -573,6 +632,13 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
             return 0;
         }
         memcpy(tgt, door->pos, 12);
+        const int w = walker_step(qs, a, &cur, tgt, 110.f, dt);
+        if (w > 0) { /* through the door */
+            set_logical(qs, a->ref, door->dest_pos, door->dest_world, door->dest_cell);
+            qs->ai_st.door_hops++;
+            return 0;
+        }
+        if (!w) return 0;
     }
     f32 d = dist2d(cur.pos, tgt), step = kSpeed[a->speed & 3] * dt;
     if (d <= step + 1.f) {
@@ -805,6 +871,7 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
 }
 
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
+    a->walking = 0;
     if (!a->pkg || a->done) return;
     a->t += dt;
     /* T-QUEST8: after the wind-up: the package's begin fragment has run by then */
@@ -815,11 +882,36 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         fin = a->kind != OSK_QAI_DIR_GOTO || move_step(qs, a, dt, a->radius);
         break;
     case OSK_AIPROC_ESCORT: {
-        /* wait for the escorted one to keep up (600 units) */
+        /* waits for the escorted one to keep up ("Distance to Wait for Follower(s)"); one that went ahead, nearer to
+         * where they go, is not behind: the escort walks on, and runs past "Run If Behind Distance" */
         Spot me, them;
         int near = 1;
-        if (a->target && ref_spot(qs, a->ref, &me) && ref_spot(qs, a->target, &them))
-            near = same_space(me.world, me.cell, them.world, them.cell) && dist2d(me.pos, them.pos) < 600.f;
+        const OskRecPkai *p = pkai_of(qs, a->pkg);
+        f32 wait = 512.f, behind = 500.f;
+        if (p && a->leaf < p->leaves.count) {
+            const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+            const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+            int nf = 0;
+            for (u32 i = 0; i < lf->input_count; i++) {
+                if (in[i].kind != OSK_AIIN_FLOAT) continue;
+                f32 v;
+                memcpy(&v, &in[i].a, 4);
+                if (nf == 0 && v > 0.f) wait = v;
+                if (nf == 3 && v > 0.f) behind = v;
+                nf++;
+            }
+        }
+        if (a->target && ref_spot(qs, a->ref, &me) && ref_spot(qs, a->target, &them)) {
+            f32 d = dist2d(me.pos, them.pos);
+            near = same_space(me.world, me.cell, them.world, them.cell);
+            if (near && same_space(me.world, me.cell, a->goal_world, a->goal_cell) &&
+                dist2d(them.pos, a->goal) < dist2d(me.pos, a->goal))
+                a->speed = d > behind ? 2 : p ? p->speed : 0;
+            else {
+                near = near && d < wait;
+                a->speed = p ? p->speed : 0;
+            }
+        }
         if (near || a->t < 0.5f) fin = a->kind != OSK_QAI_DIR_GOTO || move_step(qs, a, dt, a->radius);
         if (!near) a->moving = 0;
         break;
@@ -2313,6 +2405,14 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     if (d->kind == OSK_QAI_DIR_FOLLOW && a->target) {
         Spot s;
         if (ref_spot(qs, a->target, &s)) { memcpy(d->goal, s.pos, 12); d->world = s.world; d->cell = s.cell; }
+    }
+    if (a->walking) { /* where it walks now */
+        const int there = fabsf(a->walk[0] - a->goal[0]) + fabsf(a->walk[1] - a->goal[1]) < 1.f;
+        d->walking = 1;
+        memcpy(d->goal, a->walk, 12);
+        d->world = a->walk_cell ? 0 : a->walk_world;
+        d->cell = a->walk_cell;
+        if (!there) d->exact = d->faces = 0, d->radius = 48.f;
     }
 }
 u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32 cap) {

@@ -324,6 +324,8 @@ void osk_quest_refl_cache_stats(const OskQuestSys *qs, u32 *hits, u32 *misses);
 /* Position set by scripts (MoveTo / SetPosition / PlaceAtMe): 1 and the outputs when the ref was moved, else 0
  * (unlike osk_quest_ref_position, no fallback to the placement). rot = radians (Z = heading). */
 int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
+/* Counts (mod 256) the times a script put the ref somewhere (MoveTo / SetPosition): another number = put it there now. */
+u32 osk_quest_ref_place_count(const OskQuestSys *qs, u32 ref);
 
 /* Live world state the quest system asks the game for (all optional; set after create, kept across hook changes). */
 typedef struct OskQuestWorldFns {
@@ -350,6 +352,9 @@ typedef struct OskQuestWorldFns {
     /* T-CHARS3: Actor.SetLookAt / ClearLookAt / SetHeadTracking (head tracking). mode: 0 clear look-at, 1 look at
      * `target`, 2 head tracking off, 3 head tracking on. Optional (NULL: logged as presentation only). */
     void (*look_at)(void *user, u32 actor, u32 target, int mode);
+    /* The game walks this quest-AI actor (loaded, on its feet): 1 and where it stands; 2: it is busy (talking, fighting)
+     * and does not walk now. Its logical position then follows it. 0 (or NULL) = the quest moves it logically. */
+    int (*walker)(void *user, u32 ref, f32 pos[3]);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 
@@ -496,6 +501,7 @@ typedef struct OskQuestAiDirective {
     u32 faces;                    /* there, he faces `heading` (a heading marker, an idle marker) */
     f32 heading;
     u32 exact, rides;             /* exact: the place itself, not round it; rides: on a horse, or is the horse */
+    u32 walking;                  /* the game walks it: to `goal` (a door on the way when the place is elsewhere) */
 } OskQuestAiDirective;
 /* Directives of every tracked actor (the player included when AI-driven), up to cap. */
 u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32 cap);

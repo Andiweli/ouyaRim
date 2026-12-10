@@ -43,6 +43,7 @@ typedef struct RefState {
     f32 rot[3];
     s32 lock_level;
 } RefState;
+#define RS_PLACE_SHIFT 24 /* flags: the top byte counts the times a script put the ref somewhere (MoveTo, SetPosition) */
 
 /* Generic key-value slot (open addressing, key 0 = free). Kinds keep the namespaces apart. */
 enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_EXTRA, KV_STAGE_EXTRA, KV_CLEARED,
@@ -125,6 +126,10 @@ typedef struct AiActor {
     f32 wp[OSK_Q_AI_WP][3];
     f32 wp_goal[3];     /* goal the waypoints lead to */
     u32 wp_space;       /* goal world | cell the waypoints were planned in */
+    /* the game walks the loaded actor itself (OskQuestWorldFns.walker): its logical position is the actor's */
+    f32 walk[3], walk_at[2], stall_t, place_t;
+    u32 walk_world, walk_cell;
+    u8 walking, ghost, place, pad_wk; /* walking: to `walk`; ghost: it got stuck, the logical walk goes on alone; place: RefState placement seen */
     u8 nwp, iwp, wp_none, pad_wp; /* points, next point, 1 = no path for this goal (walk straight) */
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; u16 tick, inside; } AiTrigIn; /* T-QUEST8: tick: checks since the last OnTrigger; inside: a script wants OnTrigger */
