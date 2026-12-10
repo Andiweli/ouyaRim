@@ -1842,10 +1842,21 @@ int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]) {
  * on entering a big interior). Exteriors: refs are attached when touched (osk_quest_vm_attach_on_demand). */
 #define CELL_PASS_FORMS 1024
 #define CELL_PASS_SENDS 6
+static int cell_pass_send(OskQuestSys *qs, u32 ref) {
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE cell load %08X disabled %d", ref, osk_quest_ref_disabled(qs, ref));
+    const RefState *r = osk_q_ref(qs, ref, 0);
+    /* a fresh attach already queues OnLoad + OnCellLoad + OnCellAttach (osk_quest_vm_attach_on_demand) */
+    if (!r || !(r->flags & (1u << 31))) return osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+    const OskScriptValue self = osk_script_obj(ref, 0);
+    if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellload, NULL, 0);
+    if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, ref)) osk_script_send_event(qs->vm, self, qs->n_onload, NULL, 0);
+    if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellattach, NULL, 0);
+    return 1;
+}
 static void cell_pass_step(OskQuestSys *qs) {
     if (qs->player_cell != qs->cl_cell) {
         qs->cl_cell = qs->player_cell;
-        qs->cl_next = 0;
+        qs->cl_next = qs->cl_mnext = 0;
         qs->cl_active = qs->player_cell && qs->bind && qs->t.refl;
     }
     if (!qs->cl_active) return;
@@ -1861,20 +1872,25 @@ static void cell_pass_step(OskQuestSys *qs) {
         int own = 0;
         for (u32 k = 0; k < b->attach_count && !own; k++) own = at[k].alias == 0;
         if (!own) continue;
-        RefState *r = osk_q_ref(qs, b->form_id, 0);
-        int fresh = !r || !(r->flags & (1u << 31));
-        /* a fresh attach already queues OnLoad + OnCellLoad + OnCellAttach (osk_quest_vm_attach_on_demand) */
-        if (fresh) { if (!osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, b->form_id, 0)) continue; }
-        else {
-            OskScriptValue self = osk_script_obj(b->form_id, 0);
-            if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellload, NULL, 0);
-            if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, b->form_id)) osk_script_send_event(qs->vm, self, qs->n_onload, NULL, 0);
-            if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellattach, NULL, 0);
-        }
+        const RefState *r = osk_q_ref(qs, b->form_id, 0);
+        if (r && (r->flags & RS_MOVED) && r->cell != qs->cl_cell) continue; /* T-QUEST8: it is not here any more */
+        if (!cell_pass_send(qs, b->form_id)) continue;
         qs->ai_st.cell_load_refs++;
         sent++;
     }
-    if (qs->cl_next >= h->form_count) qs->cl_active = 0;
+    if (qs->cl_next < h->form_count) return;
+    /* T-QUEST8: then the refs that were moved into the cell (CW03: the Legate in Dragonsreach; his OnLoad starts the
+     * siege) */
+    end = qs->cl_mnext + CELL_PASS_FORMS < qs->ref_cap ? qs->cl_mnext + CELL_PASS_FORMS : qs->ref_cap;
+    for (; qs->cl_mnext < end && sent < CELL_PASS_SENDS; qs->cl_mnext++) {
+        const RefState *r = &qs->refs[qs->cl_mnext];
+        if (!r->form || (r->flags & (RS_MOVED | RS_DYNAMIC | RS_DELETED)) != RS_MOVED || r->cell != qs->cl_cell || r->form == OSK_PLAYER_REF) continue;
+        const OskRecRefLoc *l = osk_q_refl(qs, r->form);
+        if (!l || l->cell == qs->cl_cell || !cell_pass_send(qs, r->form)) continue;
+        qs->ai_st.cell_load_refs++;
+        sent++;
+    }
+    if (qs->cl_mnext >= qs->ref_cap) qs->cl_active = 0;
 }
 
 /* T-QUEST4 experiment, off unless OSK_EXT_CELL_PASS=1: the exterior counterpart of cell_pass_step. When the player's
@@ -2899,6 +2915,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->furn && !tab_ok(t->furn, OSK_FOURCC('F', 'U', 'R', 'N'), 4)) t->furn = NULL;
     if (t->actv && !tab_ok(t->actv, OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv))) t->actv = NULL;
     if (t->aist && !tab_ok(t->aist, OSK_FOURCC('A', 'I', 'S', 'T'), 1)) t->aist = NULL;
+    if (t->qafi && !tab_ok(t->qafi, OSK_FOURCC('Q', 'A', 'F', 'I'), sizeof(OskRecList))) t->qafi = NULL;
     if (t->dest && !tab_ok(t->dest, OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest))) t->dest = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;
     if (t->scap && !tab_ok(t->scap, OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList))) t->scap = NULL;

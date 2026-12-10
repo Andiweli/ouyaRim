@@ -745,6 +745,10 @@ static inline int is_num(u8 t) { return t == OSK_SCR_T_INT || t == OSK_SCR_T_FLO
 
 /* <0, 0, >0 ; for non-orderable types returns 0 when equal else 1 */
 static int compare(OskScriptVM *vm, OskScriptValue a, OskScriptValue b) {
+    /* T-QUEST8: what a failed call gave (None) counts as 0 next to a number: MG04's Quaranir script asks an unset quest
+     * for its stage, and None >= 40 made him vanish for good */
+    if (is_none(a) && is_num(b.type)) a = osk_script_int(0);
+    else if (is_none(b) && is_num(a.type)) b = osk_script_int(0);
     if (is_num(a.type) && is_num(b.type)) {
         if (a.type == OSK_SCR_T_FLOAT || b.type == OSK_SCR_T_FLOAT) {
             f32 x = as_f(a), y = as_f(b);

@@ -554,6 +554,19 @@ u32 osk_quest_alias_ref(const OskQuestSys *qs, u32 quest, u32 alias_id) {
     return osk_q_alias_filled_index(qs, quest, alias_id, &k) ? qs->alias_fill[k] : 0;
 }
 
+/* T-QUEST8: "force into alias when filled" (ALFI: CW03's BalgruufAlive / BalgruufDead into Balgruuf) */
+static void force_into(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form, int depth) {
+    const OskRecList *l = qs->t.qafi && form && depth < 4 ? (const OskRecList *)osk_rec_find(qs->t.qafi, quest) : NULL;
+    const u32 *e = l ? osk_rec_list(qs->t.qafi, *l, 2) : NULL;
+    for (u32 i = 0; e && i < l->count; i++) {
+        u32 k;
+        if (e[2 * i] != alias_id || !osk_q_alias_filled_index(qs, quest, e[2 * i + 1], &k)) continue;
+        if (!qs->alias_fill[k]) qs->st.aliases_filled++;
+        qs->alias_fill[k] = form;
+        qs->alias_gen++;
+        force_into(qs, quest, e[2 * i + 1], form, depth + 1);
+    }
+}
 void osk_quest_alias_force(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form) {
     u32 k;
     if (!osk_q_alias_filled_index(qs, quest, alias_id, &k)) return;
@@ -563,6 +576,7 @@ void osk_quest_alias_force(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form) {
     if (form && !qs->alias_fill[k]) qs->st.aliases_filled++;
     qs->alias_fill[k] = form;
     qs->alias_gen++;
+    force_into(qs, quest, alias_id, form, 0);
 }
 
 /* Location-ref-type lookup in a location's LCSR list. T-QUEST8: for alias `al` of `q`: a ref another alias of the quest
@@ -650,6 +664,7 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                 *fill = f;
                 qs->alias_gen++;
                 qs->st.aliases_filled++;
+                force_into(qs, quest, a[i].id, f, 0);
                 if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_INITIALLY_DISABLED)) {
                     RefState *r = osk_q_ref(qs, f, 1);
                     if (r) {

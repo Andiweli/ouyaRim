@@ -1077,6 +1077,7 @@ static u32 story_from_call(OskScriptCall *c, OskQuestSys *qs) {
     ev.value1 = ai(c, 3, 0);
     ev.value2 = ai(c, 4, 0);
     u32 n = osk_quest_story_event(qs, &ev);
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE story event keyword %08x loc %08x ref %08x: %u quests", (unsigned)ev.keyword, (unsigned)ev.loc1, (unsigned)ev.ref1, (unsigned)n);
     if (n) { /* T-QUEST3: who sent it (radiant controllers start quests at new game: worth seeing in logs) */
         const char *cls = "";
         u32 from = c->caller ? osk_script_instance_form(c->vm, c->caller, &cls) : 0;
