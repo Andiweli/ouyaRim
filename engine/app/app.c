@@ -3799,6 +3799,31 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             }
         }
     }
+    { /* T-CORE3: the occlusion test on the Vita's 4th core, when the user's plugin opens it (found out here, every start).
+       * core3.txt / OSK_CORE3: "0" = leave the core alone, "2" = the same test on ordinary core 2 (A/B; "2" on host too).
+       * No file = automatic. Without the core, or without occmesh.osk, nothing changes. */
+        char sw[8], why[96];
+        const int have = app_toggle_str("core3.txt", "OSK_CORE3", sw, sizeof sw);
+        u32 cores = 0;
+        if (have && sw[0] == '0') OSK_LOGI("T-CORE3: 4th core not used (core3.txt 0)");
+        else if (have && sw[0] == '2') {
+            cores = OSK_CORE_2;
+            OSK_LOGI("T-CORE3: occlusion test on core 2 (core3.txt 2)");
+        } else {
+            const int open = osk_core3_probe(why, sizeof why);
+            OSK_LOGI("T-CORE3: 4th core %s: %s", open ? "available" : "not available", why);
+            if (open) cores = OSK_CORE_3;
+        }
+        if (cores) {
+            char path[512];
+            snprintf(path, sizeof path, "%soccmesh.osk", A.cfg.data_root);
+            OskFile probe;
+            if (osk_file_open(&probe, path) == OSK_OK) {
+                osk_file_close(&probe);
+                if (osk_pak_mount(path)) osk_world_set_occ_async(cores);
+            } else OSK_LOGI("T-CORE3: no occmesh.osk, nothing to run there");
+        }
+    }
     { /* T-PVS: precomputed visibility of the walled cities (osk-pvs, osk/pvs.h): optional, read by osk_world_open */
         char path[512], on[8];
         snprintf(path, sizeof path, "%spvs.osk", A.cfg.data_root);

@@ -3,7 +3,9 @@
 #include "core/mem.h"
 
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
 #include <stdatomic.h>
+#include <stdio.h>
 
 #define DEFAULT_PRIORITY 0x10000100
 
@@ -27,7 +29,7 @@ static int trampoline(SceSize args, void *argp)
 OskThread *osk_thread_create(const char *name, OskThreadFn fn, void *arg, int priority,
                              u32 core_mask, u32 stack_size)
 {
-    if (!fn || (core_mask & ~OSK_CORE_ALL))
+    if (!fn || (core_mask & ~(OSK_CORE_ALL | OSK_CORE_3)) || ((core_mask & OSK_CORE_3) && !osk_core3_probe(NULL, 0)))
         return NULL;
     OskThread *t = NULL;
     for (int i = 0; i < OSK_THREAD_MAX && !t; i++) {
@@ -90,6 +92,77 @@ int osk_thread_set_current_cores(u32 core_mask)
     if (sceKernelChangeThreadCpuAffinityMask(self, (int)(core_mask << 16)) < 0)
         return -1;
     return prev < 0 ? -1 : (int)(((u32)prev >> 16) & OSK_CORE_ALL);
+}
+
+/* ---- T-CORE3 ---- */
+static struct {
+    volatile int cpu;
+    volatile u32 wall_us;
+    volatile u32 worst_us;
+    SceUID done;
+} s_c3;
+
+/* Ten bursts of about 1 ms of arithmetic with a short sleep between: what the system takes from us shows as bursts that
+ * last longer than the fastest one. */
+static int core3_probe_thread(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    u32 total = 0, worst = 0;
+    s_c3.cpu = sceKernelGetCpuId();
+    for (int b = 0; b < 10; b++) {
+        u64 t0 = sceKernelGetProcessTimeWide();
+        volatile u32 x = 1;
+        for (u32 i = 0; i < 40000u; i++)
+            x = x * 1664525u + 1013904223u;
+        u32 us = (u32)(sceKernelGetProcessTimeWide() - t0);
+        total += us;
+        if (us > worst)
+            worst = us;
+        sceKernelDelayThread(200);
+    }
+    s_c3.wall_us = total;
+    s_c3.worst_us = worst;
+    sceKernelSignalSema(s_c3.done, 1);
+    return 0;
+}
+
+int osk_core3_probe(char *why, u32 cap)
+{
+    static int s_state; /* 0 not asked, 1 usable, 2 not */
+    static char s_why[96];
+    if (!s_state) {
+        s_state = 2;
+        s_c3.cpu = -1;
+        s_c3.done = sceKernelCreateSema("osk_core3", 0, 0, 1, NULL);
+        SceUID id = s_c3.done < 0 ? s_c3.done
+                                  : sceKernelCreateThread("osk_core3_probe", core3_probe_thread, DEFAULT_PRIORITY, 0x1000, 0,
+                                                          (int)(OSK_CORE_3 << 16), NULL);
+        int rc = id < 0 ? id : sceKernelStartThread(id, 0, NULL);
+        if (rc < 0) {
+            snprintf(s_why, sizeof s_why, "not open to games (0x%08x)", (unsigned)rc);
+            if (id >= 0)
+                sceKernelDeleteThread(id);
+        } else {
+            SceUInt timeout = 300000;
+            if (sceKernelWaitSema(s_c3.done, 1, &timeout) < 0) {
+                /* the thread may still wake up later: its record stays, nothing waits for it */
+                snprintf(s_why, sizeof s_why, "test thread on core %d did not finish in 300 ms", s_c3.cpu);
+                return 0;
+            }
+            sceKernelWaitThreadEnd(id, NULL, NULL);
+            sceKernelDeleteThread(id);
+            if (s_c3.cpu == 3 && s_c3.worst_us < 20000u)
+                s_state = 1;
+            snprintf(s_why, sizeof s_why, "test ran on core %d: 10 bursts in %u us, slowest %u us", s_c3.cpu,
+                     (unsigned)s_c3.wall_us, (unsigned)s_c3.worst_us);
+        }
+        if (s_c3.done >= 0)
+            sceKernelDeleteSema(s_c3.done);
+    }
+    if (why && cap)
+        snprintf(why, cap, "%s", s_why);
+    return s_state == 1;
 }
 
 /* ---- primitives ---- */
