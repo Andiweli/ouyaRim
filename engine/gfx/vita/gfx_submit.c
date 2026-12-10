@@ -110,7 +110,7 @@ static OskLightSets s_ls;
 static OskLightSetTable s_lst;
 static OskLightCap s_lcap;
 static int s_lset_on = 1; /* osk_gfx_set_light_sets */
-static u32 s_lkey[GFX_MAX_DRAWS];
+static OskLsetKey s_lkey[GFX_MAX_DRAWS];
 static u8 s_lset[GFX_MAX_DRAWS];
 static u8 s_plv[GFX_MAX_DRAWS]; /* lit per vertex (gfx_program_plv) */
 static f32 s_lpx[GFX_MAX_DRAWS];
@@ -370,7 +370,7 @@ static u8 draw_point_lit(const OskDrawItem *it, const GfxMeshObj *m, const GfxSu
 /* T-LIGHTSETS: the light set (key) of a draw. Same spheres as draw_point_lit; actors take their mesh's root sphere, so all
  * partitions of a mesh agree. A large still draw is tested against the boxes around its triangles: *box = 1 + their cache
  * slot, or LBOX_WANT when they are not built yet. */
-static u32 draw_light_set(const OskLightSets *ls, const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, u16 *box) {
+static OskLsetKey draw_light_set(const OskLightSets *ls, const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, u16 *box) {
     f32 c[3], r;
     if (d->sphere[3] < 0.0f) {
         r = osk_actor_pl_sphere(m->sphere, it->world, c);
@@ -744,7 +744,7 @@ static const OskShFrame *lset_frame(const OskShFrame *base, u32 set, u8 shade) {
     if (!s_lset_ub[set][q]) {
         OskShFrame *f = g_gfx_extra_building.lset_blocks < GFX_LSET_BLOCKS ? (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16) : NULL;
         if (!f) return shade ? NULL : base; /* NULL: abi_draw takes the sun-shade copy instead */
-        memcpy(f, &s_frame_cpu, (OSK_F_CAM_UP + 1) * 16u); /* the last row any program reads */
+        memcpy(f, &s_frame_cpu, (OSK_F_LAST + 1) * 16u);
         osk_lset_rows(&s_ls, s_lst.key[set], s_frame_cpu.v[OSK_F_CAM_POS], &((f32(*)[4])f->v)[OSK_F_POINT_LIGHT]);
         if (q) {
             const f32 k = 1.0f - (f32)q * (1.0f / 15.0f);
@@ -1382,7 +1382,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     /* T-E6 point-light reach (T-GOVPL: in pass A so the governor's model counts the point-light variant's cost) */
     if (c->ls) { /* T-LIGHTSETS: this draw's own lights */
         if (c->ls->n && (d->program_pl >= 0 || d->vb2)) {
-            u32 key = draw_light_set(c->ls, it, m, d, &s_lbox_of[i]);
+            OskLsetKey key = draw_light_set(c->ls, it, m, d, &s_lbox_of[i]);
             if (key) {
                 /* per-pixel programs fall back to per-vertex light below the cap; terrain is always per vertex */
                 const int pp = d->vb2 ? d->program
@@ -1605,7 +1605,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         }
     }
     if (s_lset[i] && c->rekey && pass < OSK_PASS_SKY && !(d && d->vb2)) /* T-LIGHTSETS: equal sets adjacent within a material group */
-        key = (key & ~(u64)0xFFFFFFu) | ((u64)s_lset[i] << 17) | ((key & 0xFFFFFFu) >> 7);
+        key = (key & ~(u64)0xFFFFFFu) | ((u64)(s_lset[i] < 127u ? s_lset[i] : 127u) << 17) | ((key & 0xFFFFFFu) >> 7);
     /* T-V3b: the draw's per-draw block, built once per (world, mesh, scale) run (a ref's submeshes are adjacent in
      * producer order and share it); same program choice as the draw loop */
     if (c->blk_cache && !(s_pf[i] & PF_CSKIN) && d && d->program >= 0 && d->index_count && d->mat_ub && s_tris[i] &&

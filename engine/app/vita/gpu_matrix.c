@@ -16,7 +16,7 @@
 #include "platform/platform.h"
 #include "world/world.h"
 
-#define MAX_POSES 10
+#define MAX_POSES 48
 #define MAX_SAMPLES 64
 #define DEG (3.14159265358979f / 180.f)
 

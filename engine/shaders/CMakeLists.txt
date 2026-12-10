@@ -16,6 +16,9 @@ if(NOT OSK_BUILD_SHADERS)
 endif()
 
 set(OSK_PSP2CGC_FLAGS "-O3;-Wperf" CACHE STRING "Extra psp2cgc flags (CMake list)")
+if(OSK_MANY_LIGHTS)
+  list(APPEND OSK_PSP2CGC_FLAGS -DOSK_MANY_LIGHTS=1)
+endif()
 set(OSK_PSP2CGC_SCRIPT ${OSK_ROOT}/scripts/psp2cgc.sh)
 
 # ---- fail early and clearly when the Sony compiler / Wine is missing ----------------------------

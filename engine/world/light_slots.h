@@ -12,8 +12,13 @@
 #include <string.h>
 #include <osk/types.h>
 
+#ifdef OSK_MANY_LIGHTS /* test build */
+#define OSK_LSLOT_MAX 32
+#define OSK_LSLOT_CAND 48
+#else
 #define OSK_LSLOT_MAX 16  /* T-LIGHTSETS: up to OSK_VIEW_LIGHTS; the frame-wide pick uses 2..4 */
 #define OSK_LSLOT_CAND 24
+#endif
 #define OSK_LSLOT_CAND_FRAME 8 /* candidates of the frame-wide pick */
 #define OSK_LSLOT_FADE_S 0.6f
 #define OSK_LSLOT_HYST 1.35f
