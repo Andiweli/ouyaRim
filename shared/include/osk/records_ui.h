@@ -74,11 +74,11 @@ typedef struct OskRecFurn { /* 'UFRN' */
 } OskRecFurn;
 
 typedef struct OskRecVend { /* 'VEND', key = a FACT whose members trade */
-    u32 chest;              /* REFR of the merchant's container */
+    u32 chest, base;        /* REFR of the merchant's container, its CONT */
     u32 list;               /* FLST of keywords: what they deal in */
     u16 from, to;           /* hours */
     u8 only_stolen, not_list, pad[2];
-} OskRecVend;               /* 16 B */
+} OskRecVend;               /* 20 B */
 
 typedef struct OskRecLock { /* 'ULCK', key = a locked REFR */
     u32 level;              /* 1 novice, 25, 50, 75, 100; 255 = only with the key */

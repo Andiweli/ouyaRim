@@ -47,6 +47,7 @@ static struct {
     int col;             /* 0 container, 1 player */
     f32 auto_t;
     int auto_on;
+    OskUiBarter barter;
     OskUiInvStats st;
 } I;
 
@@ -131,13 +132,18 @@ int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *na
     return 1;
 }
 
-/* ------------------------------------------------------------------ actions */
-static void item_name(u32 form, char *out, u32 cap) {
-    OskItemInfo it;
-    osk_items_get(form, &it);
-    osk_ui_sanitize(out, cap, it.name);
+int osk_ui_open_barter(const OskUiBarter *b) {
+    if (!(I.cont = osk_loot_open(b->chest, b->base, OSK_CONT_KIND_CONTAINER))) return 0;
+    I.ref = b->chest, I.base = b->base, I.kind = OSK_CONT_KIND_CONTAINER, I.owned = 0;
+    snprintf(I.title, sizeof I.title, "%s", b->name);
+    I.barter = *b;
+    I.barter.name = I.title;
+    ui_enter_screen(OSK_UI_BARTER, OSK_UI_NONE);
+    return 1;
 }
+const OskUiBarter *ui_inv_barter(void) { return &I.barter; }
 
+/* ------------------------------------------------------------------ actions */
 static void msgf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void msgf(const char *fmt, ...) {
     char b[96];
@@ -145,7 +151,7 @@ static void msgf(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
-    osk_ui_message(b, 2.5f);
+    osk_ui_notice(b);
 }
 
 static void (*g_book_hook)(u32 form);
@@ -157,8 +163,6 @@ void osk_ui_set_equip_hook(void (*fn)(u32 form)) { g_equip_hook = fn; }
 static void inv_activate(const OskInvStack *s) {
     OskItemInfo it;
     osk_items_get(s->form, &it);
-    char nm[48];
-    osk_ui_sanitize(nm, sizeof nm, it.name);
     switch (it.kind) {
     case OSK_ITEM_WEAPON:
     case OSK_ITEM_ARMOR:
@@ -166,8 +170,7 @@ static void inv_activate(const OskInvStack *s) {
         int on = !(s->flags & OSK_INVF_EQUIPPED);
         const u32 form = s->form;
         OskResult r = osk_inv_equip(form, on);
-        if (r == OSK_ERR_UNSUPPORTED) msgf("CANNOT EQUIP %s: NO RANGED COMBAT YET", nm);
-        else if (r == OSK_OK) msgf("%s %s", on ? "EQUIPPED" : "UNEQUIPPED", nm);
+        if (r == OSK_ERR_UNSUPPORTED) msgf("You cannot equip that.");
         if (r == OSK_OK && on && g_equip_hook) g_equip_hook(form);
         break;
     }
@@ -175,15 +178,13 @@ static void inv_activate(const OskInvStack *s) {
     case OSK_ITEM_FOOD:
     case OSK_ITEM_INGREDIENT:
         if (osk_inv_use(s->form) == OSK_OK) {
-            msgf("%s %s", it.kind == OSK_ITEM_POTION ? "DRANK" : "ATE", nm);
             osk_stat_add(it.kind == OSK_ITEM_POTION ? "Potions Used" : it.kind == OSK_ITEM_FOOD ? "Food Eaten" : "Ingredients Eaten", 1);
         }
         break;
-    case OSK_ITEM_POISON: msgf("POISONS NEED WEAPON APPLICATION (NOT YET)"); break;
+    case OSK_ITEM_POISON: msgf("You cannot use that."); break;
     case OSK_ITEM_BOOK:
         osk_stat_add("Books Read", 1);
-        if (g_book_hook) { g_book_hook(s->form); msgf("READ %s", nm); }
-        else msgf("READING IS NOT IMPLEMENTED YET");
+        if (g_book_hook) g_book_hook(s->form);
         break;
     default: break;
     }
@@ -192,12 +193,9 @@ static void inv_activate(const OskInvStack *s) {
 static void inv_drop(const List *l) {
     const OskInvStack *s = list_stack(l);
     if (!s) return;
-    if (s->flags & OSK_INVF_QUEST) { msgf("QUEST ITEMS CANNOT BE DROPPED"); return; }
-    char nm[48];
-    item_name(s->form, nm, sizeof nm);
+    if (s->flags & OSK_INVF_QUEST) { msgf("Quest Items cannot be removed from your Inventory."); return; }
     s32 n = osk_witems_drop(l->idx[l->sel], s->kind == OSK_ITEM_GOLD ? s->count : 1);
-    if (n > 0) msgf("DROPPED %s%s", nm, n > 1 ? " (ALL)" : "");
-    else msgf("NO ROOM TO DROP ITEMS HERE");
+    if (n <= 0) msgf("You do not have enough room to drop this object.");
 }
 
 void ui_inv_activate_stack(u32 idx) {
@@ -210,21 +208,43 @@ void ui_inv_activate_stack(u32 idx) {
 void ui_inv_drop_stack(u32 idx, s32 count) {
     const OskInventory *p = osk_inv_player();
     if (idx >= p->n) return;
-    if (p->s[idx].flags & OSK_INVF_QUEST) msgf("QUEST ITEMS CANNOT BE DROPPED");
-    else if (osk_witems_drop(idx, count) <= 0) msgf("NO ROOM TO DROP ITEMS HERE");
+    if (p->s[idx].flags & OSK_INVF_QUEST) msgf("Quest Items cannot be removed from your Inventory.");
+    else if (osk_witems_drop(idx, count) <= 0) msgf("You do not have enough room to drop this object.");
 }
 
 /* Moves `count` (0 = all) of stack `idx` of src to dst; returns the count moved. */
 static s32 move_stack(OskInventory *src, u32 idx, OskInventory *dst, int to_player, s32 count) {
     if (idx >= src->n) return 0;
     OskInvStack s = src->s[idx];
-    if (!to_player && (s.flags & OSK_INVF_QUEST)) { msgf("QUEST ITEMS CANNOT BE STORED"); return 0; }
+    if (!to_player && (s.flags & OSK_INVF_QUEST)) { msgf("Quest Items cannot be removed from your Inventory."); return 0; }
     u16 add = (u16)((to_player && I.owned) ? OSK_INVF_STOLEN : 0);
     s32 n = osk_inv_transfer(src, idx, count > 0 && count < s.count ? count : s.count, dst, add);
-    if (n <= 0) { msgf(to_player ? "INVENTORY FULL" : "CONTAINER FULL"); return 0; }
+    if (n <= 0) { msgf("There is no room for that."); return 0; }
     osk_loot_touch(I.ref);
     I.st.transfers++;
     if (to_player && I.lis.acquired) I.lis.acquired(I.lis.user, s.form, n, I.ref, I.owned);
+    return n;
+}
+
+static s32 pay(OskInventory *from, OskInventory *to, s32 gold) {
+    if (gold <= 0) return 0;
+    osk_inv_remove(from, OSK_FORM_GOLD, gold);
+    return osk_inv_add(to, OSK_FORM_GOLD, gold, 0);
+}
+s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price) {
+    OskInventory *p = osk_inv_player(), *from = buy ? I.cont : p, *to = buy ? p : I.cont;
+    const s32 has = osk_inv_count(to, OSK_FORM_GOLD);
+    if (!I.cont || idx >= from->n) return 0;
+    if (buy && has < price) {
+        msgf("You don't have enough gold.");
+        return 0;
+    }
+    const OskInvStack s = from->s[idx];
+    const s32 n = osk_inv_transfer(from, idx, count > 0 && count < s.count ? count : s.count, to, 0);
+    if (n <= 0) return 0;
+    pay(to, from, price < has ? price : has);
+    osk_loot_touch(I.ref);
+    if (buy && I.lis.acquired) I.lis.acquired(I.lis.user, s.form, n, I.ref, 0);
     return n;
 }
 

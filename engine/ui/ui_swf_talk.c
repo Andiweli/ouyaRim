@@ -71,4 +71,4 @@ static void talk_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
         t->leave();
     }
 }
-const SwfMenu swf_menu_talk = {talk_open, talk_request, NULL, talk_tick};
+const SwfMenu swf_menu_talk = {talk_open, talk_request, NULL, talk_tick, NULL, NULL};

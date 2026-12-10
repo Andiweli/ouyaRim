@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "game/favorites.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -113,6 +114,7 @@ static SwfVal item_info(const OskInvStack *s) {
     return o;
 }
 
+static s32 ui_swf_shop(const char **name);
 void ui_swf_player_info(void) {
     const OskInventory *inv = osk_inv_player();
     OskInvEquipStats es;
@@ -133,10 +135,17 @@ void ui_swf_player_info(void) {
     }
     swfm_setn(o, "gold", osk_inv_count(inv, OSK_FORM_GOLD));
     swfm_setn(o, "encumbrance", osk_inv_weight(inv));
-    swfm_setn(o, "maxEncumbrance", 300);
+    swfm_setn(o, "maxEncumbrance", 300 + 5 * (W.ctx->skills ? (int)W.ctx->skills->attribute_ups[2] : 0));
     swfm_setn(o, "armor", armor);
     swfm_setn(o, "damage", damage);
     swfm_sets(o, "dragonSoulText", "0 Dragon Souls");
+    const char *shop = NULL;
+    const s32 theirs = ui_swf_shop(&shop);
+    if (shop) {
+        SwfVal a[4] = {swf_num(osk_inv_count(inv, OSK_FORM_GOLD)), swf_num(theirs), swfm_str(shop), o};
+        swf_delegate(W.p, "UpdatePlayerInfo", 4, a);
+        return;
+    }
     swf_delegate(W.p, "UpdatePlayerInfo", 1, &o);
 }
 
@@ -148,7 +157,14 @@ static struct {
     OskInventory *cont;
     double saved[16];
     int nsaved, to_tween;
+    int barter;
+    f32 rate;    /* what the merchant asks for a thing of value 1, and the other way */
 } V;
+static s32 ui_swf_shop(const char **name) { /* a merchant's gold */
+    if (!V.barter || !V.cont) return 0;
+    *name = ui_inv_barter()->name;
+    return osk_inv_count(V.cont, OSK_FORM_GOLD);
+}
 static const OskInventory *s_sort;
 static int by_name(const void *a, const void *b) {
     const u32 x = ((const Row *)a)->idx, y = ((const Row *)b)->idx;
@@ -158,10 +174,23 @@ static int by_name(const void *a, const void *b) {
     int c = strcasecmp(p.name, q.name);
     return c ? c : (int)x - (int)y;
 }
+static int traded(const OskInvStack *s, int cont) { /* merchants show neither their gold nor what they do not want */
+    if (s->kind == OSK_ITEM_GOLD) return 0;
+    if (cont) return 1;
+    const OskUiBarter *b = ui_inv_barter();
+    OskItemInfo it;
+    osk_items_get(s->form, &it);
+    if (s->flags & OSK_INVF_QUEST || it.value <= 0 || (!!(s->flags & OSK_INVF_STOLEN)) != !!b->only_stolen) return 0;
+    if (!b->list) return 1;
+    const char type[5] = {(char)it.fourcc, (char)(it.fourcc >> 8), (char)(it.fourcc >> 16), (char)(it.fourcc >> 24), 0};
+    return ui_item_in_list(s->form, type, b->list) != !!b->not_list;
+}
 static u32 rows_of(const OskInventory *inv, Row *out, int cont) {
     static u16 idx[OSK_INV_PLAYER_CAP];
-    u32 n = osk_inv_list(inv, OSK_ICAT_ALL, idx, OSK_ARRAY_COUNT(idx));
-    for (u32 i = 0; i < n; i++) out[i] = (Row){idx[i], (u16)cont};
+    const u32 all = osk_inv_list(inv, OSK_ICAT_ALL, idx, OSK_ARRAY_COUNT(idx));
+    u32 n = 0;
+    for (u32 i = 0; i < all; i++)
+        if (!V.barter || traded(&inv->s[idx[i]], cont)) out[n++] = (Row){idx[i], (u16)cont};
     s_sort = inv;
     qsort(out, n, sizeof *out, by_name);
     return n;
@@ -209,9 +238,10 @@ static void fill_list(void) {
         swfm_sets(e, "text", it.name);
         swfm_setn(e, "count", s->count);
         swfm_setn(e, "equipState", cont || !(s->flags & OSK_INVF_EQUIPPED) ? 0 : it.kind == OSK_ITEM_WEAPON && it.anim_type >= 1 && it.anim_type <= 4 ? 3 : 1);
-        swfm_setn(e, "filterFlag", item_flag(it.kind) << (V.cont && !cont ? PLAYER_SHIFT : 0));
+        const int fav = !V.cont && osk_favorite(s->form);
+        swfm_setn(e, "filterFlag", (item_flag(it.kind) | (fav ? F_FAV : 0)) << (V.cont && !cont ? PLAYER_SHIFT : 0));
         swfm_setb(e, "enabled", cont || !V.cont || !(s->flags & OSK_INVF_QUEST));
-        swfm_setb(e, "favorite", 0);
+        swfm_setb(e, "favorite", fav);
         swfm_setb(e, "bestInClass", !cont && best(inv, V.row[i].idx));
         swf_push(W.p, a, e);
     }
@@ -261,6 +291,7 @@ static void open_lists(OskInventory *cont) {
 
 /* ---- inventory ---- */
 static void inv_open(void) {
+    V.barter = 0;
     open_lists(NULL);
     if (V.nsaved) {
         SwfVal s[16];
@@ -312,6 +343,10 @@ void ui_swf_hands(u32 pressed) { /* L / R: left or right hand */
         swf_delegate(W.p, "AttemptEquip", 1, &slot);
     }
 }
+static int inv_start(u32 pressed) {
+    if (pressed & OSK_BTN_START) swfm_go(OSK_UI_NONE);
+    return (pressed & OSK_BTN_START) != 0;
+}
 static int inv_buttons(u32 pressed) {
     if (pressed & OSK_BTN_START) {
         swfm_go(OSK_UI_NONE);
@@ -319,16 +354,22 @@ static int inv_buttons(u32 pressed) {
     }
     ui_swf_hands(pressed);
     if (pressed & OSK_BTN_SQUARE) swf_delegate(W.p, "DropItem", 0, NULL);
+    const OskInvStack *s = stack_of(selected());
+    if (pressed & OSK_BTN_TRIANGLE && s) {
+        if (s->kind == OSK_ITEM_KEY || s->kind == OSK_ITEM_MISC || s->kind == OSK_ITEM_GOLD) osk_ui_notice("You cannot favorite that item.");
+        else osk_favorite_toggle(s->form), fill_list();
+    }
     return 0;
 }
 static void inv_tick(f32 dt) {
     (void)dt;
     if (V.rev != osk_inv_player()->revision) fill_list();
 }
-const SwfMenu swf_menu_inventory = {inv_open, inv_request, inv_buttons, inv_tick};
+const SwfMenu swf_menu_inventory = {inv_open, inv_request, inv_buttons, inv_tick, NULL, NULL};
 
 /* ---- containers ---- */
 static void cont_open(void) {
+    V.barter = 0;
     open_lists(ui_inv_container(NULL));
     swfm_call("Menu_mc.ShowItemsList", 0, NULL);
 }
@@ -368,7 +409,40 @@ static void cont_tick(f32 dt) {
     if (!V.cont || ui_inv_update(OSK_UI_CONTAINER, 0, dt)) swfm_go(OSK_UI_NONE); /* a capture's automatic close */
     else if (V.rev != osk_inv_player()->revision || V.crev != V.cont->revision) fill_list();
 }
-const SwfMenu swf_menu_container = {cont_open, cont_request, cont_buttons, cont_tick};
+const SwfMenu swf_menu_container = {cont_open, cont_request, cont_buttons, cont_tick, NULL, NULL};
+
+/* ---- buying and selling ---- */
+static void barter_open(void) {
+    const f32 sk = skill(OSK_AV_SPEECHCRAFT);
+    V.barter = 1;
+    V.rate = 3.3f - (3.3f - 2.f) * (sk < 100.f ? sk : 100.f) / 100.f; /* fBarterMax, fBarterMin */
+    open_lists(ui_inv_container(NULL));
+    SwfVal a[2] = {swf_num(V.rate), swf_num(1.f / V.rate)};
+    swf_delegate(W.p, "SetBarterMultipliers", 2, a);
+    swfm_call("Menu_mc.ShowItemsList", 0, NULL);
+}
+static void barter_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
+    if (item_request(n, id, argc, argv)) return;
+    const int sel = selected();
+    if (!strcmp(n, "ItemSelect") && argc > 1) {
+        const s32 count = (s32)swf_tonum(W.p, argv[0]), each = (s32)swf_tonum(W.p, argv[1]);
+        if (sel >= 0 && ui_inv_trade(V.row[sel].cont, V.row[sel].idx, count, count * each)) fill_list();
+    } else if (!strcmp(n, "GetRawDealWarningString") && argc) {
+        char t[96];
+        const char *shop;
+        snprintf(t, sizeof t, "Transaction value: %d gold.\nVendor only has %d gold.", (int)swf_tonum(W.p, argv[0]), (int)ui_swf_shop(&shop));
+        SwfVal s = swfm_str(t);
+        swf_respond(W.p, id, 1, &s);
+    } else if (!strcmp(n, "CloseMenu")) {
+        swfm_go(OSK_UI_NONE);
+    }
+}
+static void barter_tick(f32 dt) {
+    (void)dt;
+    if (!V.cont) swfm_go(OSK_UI_NONE);
+    else if (V.rev != osk_inv_player()->revision || V.crev != V.cont->revision) fill_list();
+}
+const SwfMenu swf_menu_barter = {barter_open, barter_request, inv_start, barter_tick, NULL, NULL};
 
 /* ---- the four-way menu -------------------------------------------------------------------------------------------- */
 static void tween_open(void) {
@@ -376,10 +450,9 @@ static void tween_open(void) {
     swfm_date(date, sizeof date, W.ctx->hour, W.ctx->day);
     swfm_call("TweenMenu_mc.InitExtensions", 0, NULL);
     const OskPlayerSkills *sk = W.ctx->skills;
-    SwfVal a[4] = {swf_bool(0), swfm_str(date), swf_num(sk ? sk->level : 1), swf_num(0)};
+    SwfVal a[4] = {swf_bool(sk && osk_skills_level_waiting(sk)), swfm_str(date), swf_num(sk ? sk->level : 1), swf_num(0)};
     if (sk) {
-        f32 need = osk_skills_level_xp_needed(sk);
-        a[3] = swf_num(need > 0 ? 100.0 * sk->level_xp / need : 0);
+        a[3] = swf_num(100.0 * (double)osk_skills_level_progress(sk));
     }
     swf_delegate(W.p, "StartOpenMenuAnim", 4, a);
 }
@@ -406,4 +479,4 @@ static int tween_buttons(u32 pressed) {
     }
     return 0;
 }
-const SwfMenu swf_menu_tween = {tween_open, tween_request, tween_buttons, NULL};
+const SwfMenu swf_menu_tween = {tween_open, tween_request, tween_buttons, NULL, NULL, NULL};

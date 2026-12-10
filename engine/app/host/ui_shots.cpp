@@ -18,6 +18,8 @@ extern "C" {
 #include "inventory/inventory.h"
 #include "ui/ui_loading.h"
 #include "ui/ui_model.h"
+#include "ui/ui_data.h"
+#include "app/app_skills.h"
 #include "ui/ui_swf.h"
 }
 
@@ -93,6 +95,7 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     }
     static const OskUiSwfHost host = {up, drop, poly, nullptr};
     osk_ui_init();
+    osk_ui_box_enable(1);
     osk_ui_swf_init(root, &host);
     osk_ui_records_load();
     if (getenv("OSK_SAVES")) osk_save_io_init(getenv("OSK_SAVES"), 4u << 20), osk_save_io_scan();
@@ -113,6 +116,15 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     g_give.clear();
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();
+        else if (st.open == "barter") {
+            const OskUiBarter b = {0x1, 0, 0, 0, 0, "Belethor"};
+            OskUiBarter x = b;
+            const OskRecLookup *t = ui_tab("VEND");
+            OskRecVend v;
+            for (u32 i = 0; t && i < t->hdr.count; i++)
+                if (t->keys[i] == st.ref && osk_rec_lookup_row_at(t, i, &v, sizeof v)) x.chest = v.chest, x.base = v.base, x.list = v.list, x.not_list = v.not_list;
+            osk_ui_open_barter(&x);
+        } else if (st.open == "train") osk_ui_open_train((int)st.ref, (int)st.base, app_skills_name((int)st.ref)); // skill, highest level
         else if (st.open == "wait") osk_ui_open_wait(0);
         else if (st.open == "loading") osk_ui_loading_next(st.ref), g_loading = !g_loading;
         else if (st.open == "box") {
@@ -121,6 +133,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
             osk_ui_box("Do you want to move your marker or remove it?", b, 3, [](void *, int i) { printf("menus: button %d\n", i); }, nullptr);
             osk_ui_box("Waking up in a warm bed makes you feel good. All your skills will improve 10% faster for the next 8 hours of game time, and then you will be tired again.", nullptr, 0, nullptr, nullptr);
         }
+        else if (st.open == "skill") osk_skills_increment(app_skills(), (int)st.ref, (int)st.base); // skill, levels
         else if (st.base) {
             char name[48] = "";
             osk_items_container_info(st.base, name, sizeof name, nullptr);

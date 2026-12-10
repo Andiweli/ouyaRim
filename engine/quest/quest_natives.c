@@ -750,6 +750,11 @@ int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk) {
     for (u32 i = 0; n && i < n->perks.count; i++) if (p[2 * i] == perk) return 1;
     return 0;
 }
+int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give) {
+    u32 *v = qs && perk && give ? osk_q_kv(qs, KV_PERK, OSK_PLAYER_REF, perk, 1) : NULL;
+    if (v) *v = 1;
+    return qs && osk_q_has_perk(qs, OSK_PLAYER_REF, perk);
+}
 static int a_perk(OskScriptCall *c, void *u, u32 on) {
     u32 *v = aform(c, 0) ? osk_q_kv(QS(u), KV_PERK, sref(QS(u), c), aform(c, 0), 1) : NULL;
     if (v) *v = on;

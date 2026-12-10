@@ -29,12 +29,17 @@ static const struct {
     {OSK_UI_TWEEN, "tweenmenu", &swf_menu_tween},
     {OSK_UI_PAUSE, "quest_journal", &swf_menu_journal},
     {OSK_UI_TITLE, "startmenu", &swf_menu_title},
+    {OSK_UI_BARTER, "bartermenu", &swf_menu_barter},
     {OSK_UI_CONTAINER, "containermenu", &swf_menu_container},
     {OSK_UI_MAGIC, "magicmenu", &swf_menu_magic},
     {OSK_UI_TALK, "dialoguemenu", &swf_menu_talk},
+    {OSK_UI_FAVORITES, "favoritesmenu", &swf_menu_favs},
     {OSK_UI_WAIT, "sleepwaitmenu", &swf_menu_wait},
     {OSK_UI_LOADING, "loadingmenu", &swf_menu_loading},
+    {OSK_UI_TRAIN, "trainingmenu", &swf_menu_train},
     {OSK_UI_BOX, "messagebox", &swf_menu_box},
+    {OSK_UI_SKILLS, "statsmenu", &swf_menu_skills},
+    {OSK_UI_LEVELUP, "levelupmenu", &swf_menu_levelup},
 };
 
 typedef struct Movie {
@@ -63,7 +68,7 @@ static struct {
 /* Two movies can be up: a message box over a menu. M and ui_swf are the one being run. */
 static Movie s_movie[2] = {{.cur = -1}, {.cur = -1}};
 static SwfUi s_other;
-static int s_at;
+static int s_at, s_box_gone;
 #define M (s_movie[s_at])
 static void turn_to(int i) {
     if (i == s_at) return;
@@ -107,6 +112,7 @@ static void end_read(void) {
 
 static void close_movie(void) {
     end_read();
+    if (W.menu && W.menu->close) W.menu->close();
     if (W.p) {
         SwfStats st = swf_stats(W.p);
         OSK_LOGI("menu: %s closed: %u frames, slowest %.1f ms, heap %u KB, %u script errors", k_menus[M.cur].file, (unsigned)M.frames,
@@ -235,17 +241,18 @@ static OskUiScreen on_screen(void) {
 }
 void osk_ui_swf_tick(void) {
     if (M.cur >= 0 && on_screen() != k_menus[M.cur].screen) close_movie();
-    if (osk_ui_box_active() || s_movie[1].cur < 0) return;
+    if (s_movie[1].cur < 0 || !s_box_gone) return;
     turn_to(1);
     close_movie();
     turn_to(0);
 }
-int ui_swf_box(int wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt) {
+int ui_swf_box(OskUiScreen wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt) {
     SwfResult r;
     int shown = 0;
+    s_box_gone = wanted == OSK_UI_NONE;
     if (!wanted && s_movie[1].cur < 0) return 0;
     turn_to(1);
-    if (wanted) shown = ui_swf_update(OSK_UI_BOX, in, pressed & ~(u32)OSK_BTN_CIRCLE, c, dt, &r);
+    if (wanted) shown = ui_swf_update(wanted, in, pressed & ~(u32)OSK_BTN_CIRCLE, c, dt, &r);
     else close_movie();
     turn_to(0);
     return shown;
@@ -272,6 +279,7 @@ static void emit(void *user, const SwfQuad *q) {
 }
 int osk_ui_swf_draw(void) {
     if (M.cur < 0 || on_screen() != k_menus[M.cur].screen) return 0;
+    if (W.p && W.menu->draw) W.menu->draw();
     if (W.p) swf_draw(W.p, emit, NULL);
     return 1;
 }
@@ -284,6 +292,10 @@ void osk_ui_swf_draw_box(void) {
 u32 osk_ui_swf_item(void) { return W.p ? W.item : 0; }
 
 /* ---- helpers for the menus ---- */
+const char *ui_swf_root(void) { return L.root; }
+int ui_swf_image(const SwfImage *im) { return L.host.image(im); }
+void ui_swf_image_free(int id) { L.host.image_free(id); }
+void ui_swf_quad(int img, const SwfQuad *q) { L.host.poly(img, q); }
 void swfm_call(const char *path, int argc, const SwfVal *argv) { swf_call(W.p, path, argc, argv); }
 SwfVal swfm_str(const char *s) { return swf_string(W.p, s); }
 void swfm_setn(SwfVal o, const char *k, double n) { swf_set(W.p, o, k, swf_num(n)); }

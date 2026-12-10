@@ -728,6 +728,8 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     }
     grade_fold(f);
     lod_light(f, v);
+    for (int i = 0; i < 3; i++) f->v[OSK_F_WATER][i] = v->env_valid ? v->water_mult[i] : 1.0f;
+    f->v[OSK_F_WATER][3] = v->interior ? 0.0f : 1.0f; /* no sky to reflect indoors */
     f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
     f->v[OSK_F_SCREEN][2] = -1.0f;

@@ -17,6 +17,8 @@ typedef struct SwfMenu {
     void (*request)(const char *name, SwfVal id, int argc, const SwfVal *argv); /* the movie asks or tells something */
     int (*buttons)(u32 pressed); /* optional: 1 = handled, the movie gets no keys this frame */
     void (*tick)(f32 dt);        /* optional */
+    void (*close)(void);         /* optional */
+    void (*draw)(void);          /* optional: what is behind the movie */
 } SwfMenu;
 
 typedef struct SwfUi {
@@ -32,11 +34,19 @@ extern SwfUi ui_swf;
 /* 1 = the screen is a movie and took the frame's input. */
 int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt, SwfResult *out);
 
-/* The message box's movie over everything else; wanted 0 = put it away. 1 = it has the pad. */
-int ui_swf_box(int wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt);
+/* A box's movie over everything else; NONE = put it away. 1 = it has the pad. */
+int ui_swf_box(OskUiScreen wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt);
 int ui_box_update(const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt); /* ui_box.c */
+OskUiScreen ui_box_wanted(const OskUiContext *c); /* the box to show: OSK_UI_BOX, OSK_UI_LEVELUP, NONE */
+int ui_levelup_wanted(const OskUiContext *c);     /* ui_swf_skills.c */
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_loading;
+/* pictures of a menu's own */
+const char *ui_swf_root(void);
+int ui_swf_image(const SwfImage *im);
+void ui_swf_image_free(int id);
+void ui_swf_quad(int img, const SwfQuad *q);
+
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs, swf_menu_skills, swf_menu_levelup, swf_menu_train, swf_menu_loading;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
@@ -61,6 +71,8 @@ void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
 void ui_inv_activate_stack(u32 idx);          /* equip / use / read */
 void ui_inv_drop_stack(u32 idx, s32 count);
 OskInventory *ui_inv_container(const char **name); /* the open container */
+const OskUiBarter *ui_inv_barter(void);
+s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price); /* pays too; price for all of it */
 s32 ui_inv_move(int take, u32 idx, s32 count); /* take from / put into it; count 0 = the whole stack */
 void ui_inv_take_all(void);
 

@@ -50,6 +50,8 @@ struct WaterWorld {
     u32 default_water = 0, lod_water = 0;
     f32 lod_water_height = 0, default_water_height = 0;
 };
+// WATR form id of a water activator (ACTI WNAM), 0 = none.
+u32 activator_water(const esm::LoadOrder &lo, const esm::Record &r, const esm::RecordData &d);
 void build_water_payload(const WaterWorld &w, std::vector<OskWaterType> types, std::vector<u8> &out);
 
 // ---------------- grass ----------------

@@ -402,7 +402,7 @@ int main(int argc, char **argv) {
     for (auto &kv : matanim.dropped_why) t += fmt("  dropped %-60s %u\n", kv.first.c_str(), kv.second);
     for (auto &kv : matanim.targets) t += fmt("  track %-24s %u\n", kv.first.c_str(), kv.second);
     t += fmt("skinned shapes baked to static (SKIN_BAKED, bind pose) %llu; NIF node pose vs bind: max %.3f units (%s); "
-             "meshes whose node pose is > 1 unit away from bind (%zu, not applied):\n",
+             "meshes whose node pose is > 1 unit away from bind (%zu, applied to banners only):\n",
              (unsigned long long)baked, baked_max_off, baked_max_path.c_str(), posed_list.size());
     for (auto &pl : posed_list) t += "  " + pl + "\n";
     t += "material flags (materials):\n";

@@ -43,7 +43,7 @@ the greyscale palette is a dependent read.)
 | skycloud_f | 30 | 20 | 0 | 10 | 40 | 2 | 0 | - |
 | terrain_f | 17 | 5 | 1 | 16 | 14 | 5 | 0 | - |
 | ui_f | 2 | 0 | 0 | 4 | 0 | 1 | 0 | - |
-| water_f | 42 | 29 | 1 | 8 | 48 | 1 | 0 | - |
+| water_f ¶ | 43 | 16 | 1 | 13 | 24 | 1 | 0 | - |
 
 ## Vertex programs
 
@@ -80,7 +80,7 @@ other rows are unchanged.)
 | terrain_v | 30 | 14 | 0 | 16 | 59 | 0 | 0 | uDraw[8] |
 | treelod_v ‡ | 36 | 24 | 0 | 16 | 75 | 0 | 0 | uModel[3] |
 | ui_v | 7 | 3 | 0 | 12 | 6 | 0 | 0 | - |
-| water_v ‡ | 30 | 19 | 0 | 4 | 59 | 0 | 0 | uModel[3] |
+| water_v ¶ | 64 | 44 | 0 | 8 | 114 | 0 | 0 | uModel[3] |
 | *foliage_legacy_v* § | 67 | 23 | 0 | 16 | 87 | 0 | 0 | uModel[3] |
 | *lit_legacy_v* § | 37 | 18 | 0 | 16 | 77 | 0 | 0 | uModel[3] |
 | *litnm_legacy_v* § | 50 | 17 | 0 | 20 | 77 | 0 | 0 | uModel[3] |
@@ -93,6 +93,10 @@ other rows are unchanged.)
 expansion in the vertex shader, pairs with lit_at_f), `grass_v` (inc_lit_vert with a distance fade into the alpha
 test, pairs with lit_at_f), `water_v` now scrolls the noise layers by time (EXTRA0 = uv/s velocities × frame clock;
 was 30 / 13 / SA 60: same primary count, +6 secondary). Fragment programs unchanged.
+
+¶ 2026-12-10 (Whiterun look): the water pair rewritten after Skyrim's terms (depth fog from the vertex alpha, water
+multiplier, sky reflection by elevation, sun glints); was water_f 42 / 29, water_v 30 / 19. The slow terms moved to the
+vertex program: +1 instruction per pixel, +34 per vertex, on water only.
 
 Skinned programs (E3): `uBones[192]` (64 bones x 3 rows) sits in the vertex default uniform buffer after `uModel`
 (GXP default-buffer size 780 words = 12 + 768). gfx copies `bone_count * 48` bytes per skinned draw. Header field

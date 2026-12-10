@@ -31,7 +31,9 @@
 #include "world_bsa_list.h"
 #include "world_convert.h"
 #include "cell_build.h"
+#include "landscape_convert.h"
 #include "cell_interior.h"
+#include "mesh_variants.h"
 #include "bsa.h"
 #include "nif.h"
 #include "pak_read.h"
@@ -40,6 +42,7 @@
 
 #include <osk/cellwater.h>
 #include <osk/lightfix.h>
+#include <osk/landscape.h>
 #include <osk/landhide.h>
 
 #include <algorithm>
@@ -48,6 +51,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <map>
 #include <set>
 #include <string>
 #include <tuple>
@@ -115,8 +119,8 @@ static void texture_closure(const std::string &data_dir, const std::set<std::str
     report += b;
 }
 
-// MODS alternate textures of every base record -> mesh_variants.h list. Swaps that change nothing (the model already
-// uses those textures) are left out, so the base keeps sharing the plain mesh.
+// MODS alternate textures and water activators' WATR types of every base record -> mesh_variants.h list. Swaps that
+// change nothing (the model already uses those textures) are left out, so the base keeps sharing the plain mesh.
 static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data_dir, const std::string &out) {
     oska::BsaSet bsas;
     std::string err;
@@ -136,8 +140,10 @@ static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data
             continue;
         if (r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
         const auto *mods = d.find(esm::tag("MODS"));
+        if (mods && mods->size < 4) mods = nullptr;
+        const u32 water = t == esm::tag("ACTI") ? landscape::activator_water(lo, r, d) : 0;
         std::string m = d.zstring(esm::tag("MODL"));
-        if (!mods || mods->size < 4 || m.empty()) continue;
+        if ((!mods && !water) || m.empty()) continue;
         const std::string model = esm::normalize_asset_path(m, "meshes/");
         if (model.size() < 5 || model.compare(model.size() - 4, 4, ".nif") != 0) continue;
         bases++;
@@ -145,15 +151,28 @@ static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data
         if (ni == nifs.end()) {
             std::vector<u8> buf;
             oska::NifFile nf;
-            if (bsas.extract(model, buf, &err)) oska::nif_parse(buf.data(), buf.size(), nf, err);
+            oska::NifParseOptions po;
+            po.skinned = true; // cloth banners and hangings are skinned shapes, which osk-mesh bakes to static ones
+            if (bsas.extract(model, buf, &err) && !oska::nif_parse(buf.data(), buf.size(), po, nf, err)) {
+                nf = oska::NifFile(); // same fallback as convert_nif
+                oska::nif_parse(buf.data(), buf.size(), nf, err);
+            }
             ni = nifs.emplace(model, std::move(nf)).first;
         }
         if (ni->second.geoms.empty()) { bad++; continue; }
-        const u8 *p = mods->data, *e = mods->data + mods->size;
-        u32 n = rd32(p);
-        p += 4;
         bool change = false;
         std::vector<std::string> rows;
+        for (const auto &q : ni->second.geoms) {
+            if (!water || q.mat.shader_block.find("Water") == std::string::npos) continue;
+            char wr[40];
+            std::snprintf(wr, sizeof wr, "%s\t0\t%08X|||||||", oskv::kWaterShape, water);
+            rows.push_back(wr);
+            change = true;
+            break;
+        }
+        const u8 *p = mods ? mods->data : nullptr, *e = mods ? mods->data + mods->size : nullptr;
+        u32 n = mods ? rd32(p) : 0;
+        if (mods) p += 4;
         for (u32 i = 0; i < n && p + 4 <= e; i++) {
             u32 nl = rd32(p);
             p += 4;
@@ -282,14 +301,129 @@ static int write_cell_water(const std::vector<std::string> &paks, const std::str
     return 0;
 }
 
+// Cells of existing paks brought up to date with a mesh_variants.txt: a ref whose base has a variant there but still
+// draws the plain model gets the variant, the cell goes to OUT (a side pak mounted after the world paks), and so do the
+// water tables with the WATR types those refs need. `add`: paks copied in whole (the variants' meshes and textures).
+// OUT.meshes.txt lists the variant meshes the cells ask for. Saves re-uploading the 2 GB of world paks.
+static int write_variant_overlay(const esm::LoadOrder &lo, const std::string &list, const std::vector<std::string> &paks,
+                                 const std::vector<std::string> &add, const std::string &out) {
+    oskv::Variants vs;
+    if (!vs.load(list)) { std::fprintf(stderr, "error: cannot read %s\n", list.c_str()); return 1; }
+    PakWriter w;
+    if (!w.open(out)) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
+    std::set<std::string> meshes;
+    std::map<u32, std::set<u32>> world_water; // world (0 = interiors) -> WATR types of the patched refs
+    std::map<u32, size_t> ref_hist;
+    size_t cells = 0, refs = 0, other = 0, bytes = 0;
+    std::string err;
+    std::vector<oska::PakReader> rd(paks.size());
+    for (size_t i = 0; i < paks.size(); i++)
+        if (!rd[i].open(paks[i], &err)) { std::fprintf(stderr, "error: %s: %s\n", paks[i].c_str(), err.c_str()); return 1; }
+    std::vector<u8> b;
+    for (auto &r : rd)
+        for (const OskPakEntry &e : r.entries()) {
+            if (e.type != OSK_ASSET_CELL || !r.read(e.key, b) || b.size() < sizeof(OskCellHeader)) continue;
+            OskCellHeader h;
+            std::memcpy(&h, b.data(), sizeof h);
+            if (h.magic != OSK_CELL_MAGIC || (u64)h.ref_offset + (u64)h.ref_count * sizeof(OskCellRef) > b.size() ||
+                (u64)h.mesh_offset + (u64)h.mesh_count * 8 > b.size())
+                continue;
+            std::vector<u64> keys(h.mesh_count);
+            if (h.mesh_count) std::memcpy(keys.data(), b.data() + h.mesh_offset, keys.size() * 8);
+            bool changed = false;
+            for (u32 i = 0; i < h.ref_count; i++) {
+                OskCellRef *cr = (OskCellRef *)(b.data() + h.ref_offset) + i;
+                if (cr->mesh_index >= h.mesh_count) continue;
+                auto v = vs.by_base.find(cr->base_form_id);
+                if (v == vs.by_base.end()) continue;
+                const oskv::Variant &var = vs.by_path.at(v->second);
+                const u64 cur = keys[cr->mesh_index], want = osk_path_key(v->second.c_str());
+                if (cur != want) {
+                    if (cur != osk_path_key(var.model.c_str())) { other++; continue; }
+                    size_t k = std::find(keys.begin(), keys.end(), want) - keys.begin();
+                    if (k == keys.size()) keys.push_back(want);
+                    if (k > 0xFFFE) { std::fprintf(stderr, "error: mesh table full\n"); return 1; }
+                    cr->mesh_index = (u16)k;
+                    changed = true;
+                    refs++;
+                    ref_hist[cr->base_form_id]++;
+                    meshes.insert(v->second);
+                }
+                if (var.water) world_water[h.world_form_id].insert(var.water);
+            }
+            if (!changed) continue;
+            if (keys.size() > h.mesh_count) {
+                b.resize(OSK_ALIGN_UP(b.size(), (size_t)16));
+                h.mesh_offset = (u32)b.size();
+                h.mesh_count = (u32)keys.size();
+                b.resize(b.size() + keys.size() * 8);
+                std::memcpy(b.data() + h.mesh_offset, keys.data(), keys.size() * 8);
+                std::memcpy(b.data(), &h, sizeof h);
+            }
+            if (!w.add(e.key, e.type, b.data(), b.size(), h.editor_id, e.flags)) continue; // seen in an earlier pak
+            cells++;
+            bytes += b.size();
+        }
+    for (auto &ww : world_water) {
+        for (auto &r : rd) {
+            if (!r.read(osk_water_table_key(ww.first), b) || b.size() < sizeof(OskWaterHeader)) continue;
+            OskWaterHeader h;
+            std::memcpy(&h, b.data(), sizeof h);
+            std::vector<OskWaterType> types(h.type_count);
+            if (h.type_count) std::memcpy(types.data(), b.data() + h.type_offset, types.size() * sizeof(OskWaterType));
+            size_t before = types.size();
+            for (u32 f : ww.second) {
+                const esm::Record *wr = lo.winner(f);
+                esm::RecordData x;
+                if (std::any_of(types.begin(), types.end(), [&](const OskWaterType &q) { return q.form_id == f; })) continue;
+                if (!wr || wr->type != esm::tag("WATR") || !lo.read(*wr, x)) continue;
+                OskWaterType nt;
+                std::vector<std::string> noise;
+                landscape::decode_watr(lo, *wr, x, nt, noise);
+                types.push_back(nt);
+            }
+            if (types.size() == before) break;
+            landscape::WaterWorld wo{};
+            wo.world_form_id = h.world_form_id;
+            wo.wrld_flags = h.flags;
+            wo.default_water = h.default_water_form_id;
+            wo.lod_water = h.lod_water_form_id;
+            wo.default_water_height = h.default_water_height;
+            wo.lod_water_height = h.lod_water_height;
+            landscape::build_water_payload(wo, types, b);
+            w.add(osk_water_table_key(ww.first), OSK_ASSET_WORLD, b.data(), b.size(), "water");
+            std::printf("water table %08X: %zu -> %zu types\n", ww.first, before, types.size());
+            break;
+        }
+    }
+    for (const auto &p : add) {
+        oska::PakReader r;
+        if (!r.open(p, &err)) { std::fprintf(stderr, "error: %s: %s\n", p.c_str(), err.c_str()); return 1; }
+        for (const OskPakEntry &e : r.entries())
+            if (r.read(e.key, b)) w.add(e.key, e.type, b.data(), b.size(), "", e.flags, e.raw_size);
+    }
+    std::string ml;
+    for (const auto &m : meshes) ml += m + "\n";
+    if (!w.finish() || !write_text(out + ".meshes.txt", ml)) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
+    for (const auto &q : ref_hist) {
+        const esm::Record *br = lo.winner(q.first);
+        esm::RecordData x;
+        std::string ed = br && lo.read(*br, x) ? x.zstring(esm::tag("EDID")) : "?";
+        std::printf("  %08X %-36s %5zu refs  %s\n", q.first, ed.c_str(), q.second, vs.by_base.at(q.first).c_str());
+    }
+    std::printf("wrote %s: %zu cells (%.1f MB), %zu refs on %zu variant meshes; %zu refs with another mesh left alone\n", out.c_str(), cells,
+                bytes / 1048576.0, refs, meshes.size(), other);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     std::string data_dir, out = "/Users/jwalr/OpenSK-Vita-data/world_tamriel.osk", mesh_pak, lang = "English";
     std::string plugins_arg = "Skyrim.esm,Update.esm";
     world::Options opt;
     opt.min_x = g_min_x; opt.min_y = g_min_y; opt.max_x = g_max_x; opt.max_y = g_max_y;
     bool no_lod = false, interiors = false, all_interiors = false, list_int = false, out_set = false, radius_set = false;
-    std::string land_hide, mesh_variants, cell_water, lights;
-    std::vector<std::string> water_paks;
+    std::string land_hide, mesh_variants, cell_water, lights, variant_overlay, variant_list;
+    std::vector<std::string> water_paks, variant_add;
     bool list_worlds = false, whole = false, all_worlds = false; // T-WORLD
     std::vector<std::string> world_list;
     std::set<std::string> world_excl;
@@ -314,6 +448,9 @@ int main(int argc, char **argv) {
         else if (a == "--list-interiors") list_int = true;
         else if (a == "--list-worlds") list_worlds = true;
         else if (a == "--mesh-variants") mesh_variants = next();
+        else if (a == "--variant-overlay") variant_overlay = next(); // with --variants, --paks, --add
+        else if (a == "--variants") variant_list = next();
+        else if (a == "--add") variant_add.push_back(next());
         else if (a == "--land-hide") land_hide = next();
         else if (a == "--cell-water") cell_water = next();
         else if (a == "--lights") lights = next();
@@ -380,6 +517,7 @@ int main(int argc, char **argv) {
                 (unsigned long long)lo.stats_groups(), t_index, st.size());
 
     if (!mesh_variants.empty()) return write_mesh_variants(lo, data_dir, mesh_variants);
+    if (!variant_overlay.empty()) return write_variant_overlay(lo, variant_list, water_paks, variant_add, variant_overlay);
     if (cell::load_mesh_variants(out_dir + "/mesh_variants.txt")) std::printf("texture-swapped models: %s/mesh_variants.txt\n", out_dir.c_str());
     if (!lights.empty()) return write_lights(lo, lights);
     if (!land_hide.empty()) {

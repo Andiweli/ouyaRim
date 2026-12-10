@@ -68,6 +68,7 @@ typedef struct OskQuestSpellRow { u32 form; u16 first, n; u8 type, delivery, fla
 
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
  * `form` = the Message/Sound/MusicType/ImageSpaceModifier/Weather form; `ref` = target reference. */
+enum { OSK_QMENU_BARTER = 1, OSK_QMENU_TRAIN, OSK_QMENU_CARRY /* Actor.OpenInventory */ };
 typedef struct OskQuestHooks {
     void (*message)(void *user, u32 form, const char *text, int kind); /* kind 0 notification, 1 help, 2 box */
     void (*fade)(void *user, int fade_out, f32 seconds);
@@ -97,6 +98,7 @@ typedef struct OskQuestHooks {
     /* Message.Show: the game puts the message on screen; 1 = the player has to press a button, and the script waits for
      * osk_quest_message_done(stack, button). Without the hook the first button counts as pressed. */
     int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
+    void (*actor_menu)(void *user, int menu, u32 actor); /* OSK_QMENU_*: Actor.ShowBarterMenu, ... */
     void *user;
 } OskQuestHooks;
 
@@ -597,6 +599,7 @@ u32 osk_quest_word_state(OskQuestSys *qs, u32 word);
 void osk_quest_set_word_state(OskQuestSys *qs, u32 word, u32 bits);
 /* AddSpell / AddShout state of `actor` (1 known). */
 int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout);
+int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give); /* 1 = the player has it (give: now) */
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */

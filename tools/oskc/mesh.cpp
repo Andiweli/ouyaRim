@@ -129,8 +129,8 @@ bool m34_inverse(const f32 *m, f32 *r) {
 // from the skin partitions when the shape data has none, and measures the NIF's own node pose,
 // p' = sum_b w_b * BoneWorld_b * SkinToBone_b * inverse(ShapeWorld) * p (same chain as skin.cpp, where it reproduces
 // the bind pose of actor meshes to 0.0000 units). With apply_pose the posed positions replace the bind (shape-space)
-// positions; by default the bind pose is kept because the node pose of trees / banners is far from bind (up to
-// 1273 units for pines) and has not been verified against the game. Returns the max |posed - bind|.
+// positions; by default the bind pose is kept because the node pose of trees is far from bind (up to 1273 units for pines)
+// and has not been verified against the game (banners: see convert_nif). Returns the max |posed - bind|.
 f32 bake_skinned_static(NifGeom &g, bool apply_pose) {
     const NifSkin &sk = g.skin;
     size_t nv = g.pos.size() / 3;
@@ -412,7 +412,12 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
             if (m.has_controller) flags |= OSK_MAT_SHADER_ANIM;
             flags |= OSK_MAT_NO_ZWRITE;
         } else if (m.shader_block.find("Sky") != std::string::npos) { flags |= OSK_MAT_SKY; cls = OSK_SHADER_SKY; }
-        else if (m.shader_block.find("Water") != std::string::npos) { flags |= OSK_MAT_WATER; cls = OSK_SHADER_WATER; }
+        else if (m.shader_block.find("Water") != std::string::npos) {
+            flags |= OSK_MAT_WATER;
+            cls = OSK_SHADER_WATER;
+            if (!lod) r.normal_key = key("textures/water/defaultwater.dds");
+            if (o.variant) r.env_mask_key = o.variant->water;
+        }
         if (lod) cls = OSK_SHADER_LOD;
     } else if (lod) {
         // .btr/.bto shapes without a shader are the flat LOD water planes (constant Z = water height)
@@ -440,6 +445,17 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
     return r;
 }
 
+// How far a shape reaches along x (banners hang in the y/z plane).
+static f32 depth_x(const NifGeom &g) {
+    f32 lo = 0, hi = 0;
+    for (size_t i = 0; i + 2 < g.pos.size(); i += 3) {
+        if (!i) lo = hi = g.pos[0];
+        lo = std::min(lo, g.pos[i]);
+        hi = std::max(hi, g.pos[i]);
+    }
+    return hi - lo;
+}
+
 bool convert_nif(const u8 *data, size_t size, const std::string &path, const MeshOptions &opt, MeshResult &out,
                  std::string &err) {
     NifFile nif;
@@ -452,9 +468,21 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
         if (!nif_parse(data, size, po, nif, err)) return false;
     }
     if (po.skinned) {
+        // Cloth banners and flags: the bind pose slants (25 degrees), the node pose hangs straight like the real game's
+        // (compared at Whiterun's gate; the 27 animated ones are all built the same way).
+        const bool hanging = path.find("banner") != std::string::npos || path.find("wholdflag") != std::string::npos;
         for (NifGeom &g : nif.geoms) {
             if (!g.skinned) continue;
-            f32 d = bake_skinned_static(g, opt.skinned_node_pose);
+            f32 d;
+            if (hanging) {
+                // one (citybannerwhiterun01insidetall) has a node pose that flares out more than its bind pose slants
+                NifGeom posed = g;
+                d = bake_skinned_static(posed, true);
+                bake_skinned_static(g, false);
+                if (depth_x(posed) < depth_x(g)) g = std::move(posed);
+            } else {
+                d = bake_skinned_static(g, opt.skinned_node_pose);
+            }
             out.stats.skinned_baked++;
             out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
         }

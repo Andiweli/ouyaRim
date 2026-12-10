@@ -439,7 +439,13 @@ int main(int argc, char **argv) {
             if (f.bench || f.sleep || f.keyword) furn.add(r.form_id, f);
         } else if (t == tag("FACT")) {
             OskRecVend x{};
-            if (const Subrecord *s = d.find(tag("VENC")); s && s->size >= 4) x.chest = form(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("VENC")); s && s->size >= 4) {
+                x.chest = form(r, rd32(s->data));
+                RecordData m;
+                const Record *b = lo.winner(x.chest);
+                if (b && lo.read(*b, m))
+                    if (const Subrecord *n = m.find(tag("NAME")); n && n->size >= 4) x.base = form(*b, rd32(n->data));
+            }
             if (const Subrecord *s = d.find(tag("VEND")); s && s->size >= 4) x.list = form(r, rd32(s->data));
             if (const Subrecord *s = d.find(tag("VENV")); s && s->size >= 12) {
                 x.from = (u16)(s->data[0] | s->data[1] << 8), x.to = (u16)(s->data[2] | s->data[3] << 8);

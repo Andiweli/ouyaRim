@@ -26,6 +26,7 @@ static struct {
 
 void osk_ui_box_enable(int on) { B.on = on; }
 int osk_ui_box_active(void) { return B.n > 0; }
+OskUiScreen ui_box_wanted(const OskUiContext *c) { return B.n ? OSK_UI_BOX : ui_levelup_wanted(c) ? OSK_UI_LEVELUP : OSK_UI_NONE; }
 
 int osk_ui_box(const char *text, const char *const *buttons, u32 n, OskUiBoxFn fn, void *user) {
     if (!B.on || B.n >= MAX_BOXES) return 0;
@@ -86,22 +87,23 @@ static int box_buttons(u32 pressed) {
     if (pressed & OSK_BTN_CROSS) B.press = B.sel;
     return 1;
 }
-const SwfMenu swf_menu_box = {show, box_request, box_buttons, NULL};
+const SwfMenu swf_menu_box = {show, box_request, box_buttons, NULL, NULL, NULL};
 
 /* 1 = a box has the pad this frame */
 int ui_box_update(const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt) {
-    if (!B.n) {
-        ui_swf_box(0, in, 0, c, dt);
-        return 0;
+    const OskUiScreen s = ui_box_wanted(c);
+    if (s != OSK_UI_BOX) {
+        ui_swf_box(s, in, pressed, c, dt);
+        return s != OSK_UI_NONE;
     }
-    if (!ui_swf_box(1, in, pressed, c, dt)) { /* no movie: nothing to ask with */
+    if (!ui_swf_box(s, in, pressed, c, dt)) { /* no movie: nothing to ask with */
         OSK_LOGW("menu: message box without its movie: %s", B.q[0].text);
         answer(0);
         return 1;
     }
     if (B.press >= 0) {
         answer(B.press);
-        ui_swf_box(0, in, 0, c, dt);
+        ui_swf_box(ui_box_wanted(c), in, 0, c, dt);
     }
     return 1;
 }

@@ -7,6 +7,7 @@
 #include <osk/records_ui.h>
 
 #include "game/rec_lookup.h"
+#include "ui/ui.h"
 
 typedef struct UiEffect { u32 mgef; f32 mag; u32 area, dur; } UiEffect;
 
@@ -16,12 +17,15 @@ typedef struct UiEffect { u32 mgef; f32 mag; u32 area, dur; } UiEffect;
 /* The tables by record type, opened when first asked for; NULL = not in the data. */
 const OskRecLookup *ui_tab(const char type[5]);
 int ui_row(const char type[5], u32 form, void *out, u32 size);
+/* 1 = the item (of that record type) or one of its keywords is in a form list. */
+int ui_item_in_list(u32 item, const char type[5], u32 flst);
 void ui_strp(OskRecStr s, char *out, u32 cap); /* records.osk strings */
 void ui_stru(OskRecStr s, char *out, u32 cap); /* ui_records.osk strings */
 
 /* One sentence per effect as the item cards show them (html). Returns the number shown. */
 u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap);
 u32 ui_spell_effects(u32 spel, UiEffect *out, u32 cap);
+void ui_spell_name(const OskUiSpell *s, char *out, u32 cap);
 void ui_mgef_name(u32 mgef, char *out, u32 cap);
 
 #endif

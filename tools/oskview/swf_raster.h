@@ -40,12 +40,19 @@ inline void swf_raster(std::vector<float> &fb, const SwfQuad &q, const SwfImage 
     }
     const float ax = q.x[1] - q.x[0], ay = q.y[1] - q.y[0], bx = q.x[3] - q.x[0], by = q.y[3] - q.y[0], det = ax * by - ay * bx;
     if (std::fabs(det) < 1e-6f) return;
+    const float cx = q.x[3] - q.x[2], cy = q.y[3] - q.y[2], dx2 = q.x[1] - q.x[2], dy2 = q.y[1] - q.y[2], det2 = cx * dy2 - cy * dx2;
+    if (std::fabs(det2) < 1e-6f) return;
     float tint[4];
     for (int k = 0; k < 4; k++) tint[k] = (q.rgba >> (k * 8) & 255u) / 255.f;
     for (int y = std::max(0, (int)y0); y <= std::min(543, (int)y1); y++)
         for (int x = std::max(0, (int)x0); x <= std::min(959, (int)x1); x++) {
             const float dx = x + 0.5f - q.x[0], dy = y + 0.5f - q.y[0];
-            const float s = (dx * by - dy * bx) / det, t = (ax * dy - ay * dx) / det;
+            float s = (dx * by - dy * bx) / det, t = (ax * dy - ay * dx) / det;
+            if (!q.axis && s + t >= 1) { // the other triangle, as on the GPU
+                const float ex = x + 0.5f - q.x[2], ey = y + 0.5f - q.y[2];
+                s = 1 - (ex * dy2 - ey * dx2) / det2, t = 1 - (cx * ey - cy * ex) / det2;
+                if (s + t < 1) continue;
+            }
             if (s < 0 || s >= 1 || t < 0 || t >= 1) continue;
             float c[4] = {tint[0], tint[1], tint[2], tint[3]};
             if (im) {

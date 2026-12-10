@@ -1,24 +1,43 @@
-/* water_v.cg - simple water plane. Pair with water_f. Two normal-map layers scrolled in world
- * space (uv computed here => non-dependent reads), view vector normalised per vertex. */
+/* water_v.cg - water planes and water shapes. Pair with water_f. Two normal-map layers scrolled in world space (uv
+ * computed here => non-dependent reads), the view vector, and the terms of Skyrim's water shader that
+ * only vary slowly over the surface:
+ *   d = vertex alpha = depth of the water (Skyrim's channels, streams and pools are authored with it)
+ *   vWater = lerp(shallow, deep, d) x the weather's water multiplier; a = m = 1 - (1 - d) * fog amount
+ *   vRefl  = (1 - near, near * lerp(1, d, depth control)), near = 1 at the camera .. 0 at 8192 units
+ *   vSky   = the reflection: the sky's colour at the elevation a flat surface mirrors (a fit of the dome's vertex colours,
+ *            gfx_sky.c k_horizon / k_upper), blended with the water's reflection colour by its reflectivity */
 #include "inc_common.cg"
 
-void main(float4 aPos,
+void main(float4 aPos, half4 aColor,
           uniform float4 uModel[3],
           out float4 oPos : POSITION,
           out float2 vUV0 : TEXCOORD0,
           out float2 vUV1 : TEXCOORD1,
           out half3 vEye : TEXCOORD2,
-          out half4 vFog : TEXCOORD3)
+          out half4 vFog : TEXCOORD3,
+          out half4 vWater : TEXCOORD4,
+          out half2 vRefl : TEXCOORD5,
+          out half3 vSky : TEXCOORD6)
 {
     float3 wp = osk_world_pos(aPos, uModel);
     float4 cpos = osk_clip(wp);
     oPos = cpos;
     float2 abs_xy = wp.xy + uFrame[OSK_F_CAM_POS].xy;
     /* W2: EXTRA0 = scroll velocities (uv/s, layer 0 xy, layer 1 zw) times the frame clock (uFrame WIND.w);
-     * UV.y = scale of layer 1 (WATR noise layer 2 uv scale) */
+     * UV.y = scale of layer 1 */
     float t = uFrame[OSK_F_WIND].w;
     vUV0 = abs_xy * uMat[OSK_M_UV].x + uMat[OSK_M_EXTRA0].xy * t;
     vUV1 = abs_xy * uMat[OSK_M_UV].y + uMat[OSK_M_EXTRA0].zw * t;
-    vEye = (half3)normalize(-wp);
+    float dist = length(wp);
+    vEye = (half3)(wp * (-1.0 / 4096.0)); /* not normalised: the planes' quads are large (and half floats end at 65504) */
     vFog = osk_fog(cpos);
+    float d = (float)aColor.a;
+    float m = 1.002 + (d - 1.0) * uMat[OSK_M_UV].w; /* never 0: water_f divides by the alpha */
+    vWater = half4((half3)(lerp(uMat[OSK_M_EMIT].rgb, uMat[OSK_M_SPEC].rgb, d) * uFrame[OSK_F_WATER].rgb), (half)m);
+    float near = saturate((8192.0 - dist) * uMat[OSK_M_UV].z);
+    vRefl = half2((half)(1.0 - near), (half)(near * (1.0 + (d - 1.0) * uMat[OSK_M_SPEC].a)));
+    float e = -wp.z / dist;
+    float h = saturate(1.1 - 3.8 * e), u = saturate(2.15 * e - 0.69);
+    float3 sky = lerp(lerp(uFrame[OSK_F_SKY_COLOR + 2].rgb, uFrame[OSK_F_SKY_COLOR + 1].rgb, h), uFrame[OSK_F_SKY_COLOR].rgb, u);
+    vSky = (half3)lerp(uMat[OSK_M_PARAMS].rgb * uFrame[OSK_F_WATER].rgb, sky, uMat[OSK_M_PARAMS].a * uFrame[OSK_F_WATER].w);
 }

@@ -97,6 +97,10 @@ void osk_app_set_player_look(const struct OskCgLook *look);
 const struct OskCgLook *osk_app_player_look(void);          /* NULL when none */
 /* T-SKILLS: the player's skills, skill XP and level (engine/game/skills.h; NULL before init). */
 const struct OskPlayerSkills *osk_app_player_skills(void);
+int osk_app_level_up(int attribute); /* takes the waiting level: 10 more health (0), magicka (1) or stamina (2) */
+int osk_app_take_perk(u32 perk);     /* for a perk point */
+int osk_app_has_perk(u32 perk);
+int osk_app_train(int skill);
 const struct OskCgBuilt *osk_app_player_look_meshes(void);  /* last build (timings, counts) */
 int osk_app_chargen_available(void);                        /* chargen.osk mounted and valid */
 void osk_app_refresh_body(void);
@@ -204,6 +208,8 @@ typedef struct OskAppLootRequest {
     f32 auto_close_s;          /* > 0: autoloot capture script (take all + close after that many seconds) */
 } OskAppLootRequest;
 int osk_app_take_loot_request(OskAppLootRequest *out);
+/* A script opened a menu with somebody: OSK_QMENU_* (quest.h) and who, once. */
+int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]);
 /* A bed or a workbench used: 1 once, with its furniture form (records 'UFRN'). */
 int osk_app_take_use_request(u32 *base);
 /* An hour goes by at once (the sleep / wait menu): the clock, the player's bars, effects. first / last: of the stay. */

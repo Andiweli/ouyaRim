@@ -39,6 +39,7 @@
 #include "game/rec_lookup.h"
 #include "hud/hud.h"
 #include "inventory/inventory.h"
+#include "game/favorites.h"
 #include "game/settings.h"
 #include "game/stats.h"
 #include "game/stealth.h"
@@ -987,6 +988,7 @@ static void apply_fade(OskFrameView *v, f32 fade) {
         v->ambient_color[i] *= k;
         v->fog_color[i] *= k;
         v->fog_near_color[i] *= k;
+        v->water_mult[i] *= k;
         v->sun_disc[i] *= k;
         for (int j = 0; j < 4; j++) {
             v->ambient_matrix[i][j] *= k;
@@ -2345,6 +2347,24 @@ static void hud_demo_apply(OskHudInput *hi, f32 dt) {
     hi->marker_count = n;
 #undef AT
 }
+int osk_app_level_up(int attribute) {
+    OskPlayerSkills *s = app_skills();
+    if (!s || !CB.ok || !osk_skills_level_up(s, attribute)) return 0;
+    CB.pc.av.base[attribute] += 10.f;
+    memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur);
+    OSK_LOGI("skills: level %u (attribute %d), %u perk points", (unsigned)s->level, attribute, (unsigned)s->perk_points);
+    return 1;
+}
+int osk_app_has_perk(u32 perk) { return osk_quest_player_perk(osk_quest_app_sys(), perk, 0); }
+int osk_app_train(int skill) { return app_skills() && osk_skills_train(app_skills(), skill); }
+int osk_app_take_perk(u32 perk) {
+    OskPlayerSkills *s = app_skills();
+    if (!s || !s->perk_points || osk_app_has_perk(perk) || !osk_quest_player_perk(osk_quest_app_sys(), perk, 1)) return 0;
+    s->perk_points--;
+    s->rev++;
+    OSK_LOGI("skills: perk %08x, %u points left", (unsigned)perk, (unsigned)s->perk_points);
+    return 1;
+}
 void osk_app_magic_menu(void) { app_magic_menu_toggle(); } /* M1 */
 int osk_app_magic_menu_open(void) { return app_magic_menu_open(); }
 
@@ -2845,6 +2865,23 @@ static void qg_player_spell(void *user, u32 spell, int add) {
     (void)user;
     if (add) app_magic_learn(spell);
 }
+static struct { int menu; u32 ref; } s_actor_menu;
+static void qg_actor_menu(void *user, int menu, u32 actor) {
+    (void)user;
+    s_actor_menu.menu = menu;
+    s_actor_menu.ref = actor;
+}
+int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]) {
+    const int m = s_actor_menu.menu;
+    OskActorState as;
+    s_actor_menu.menu = 0;
+    if (!m) return 0;
+    *ref = s_actor_menu.ref;
+    *npc = osk_actors_get(*ref, &as) ? as.npc_id : 0;
+    OskQuestSys *qs = osk_quest_app_sys();
+    snprintf(name, 48, "%s", qs ? osk_quest_ref_name(qs, *ref) : "");
+    return m;
+}
 static void qg_install_hooks(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
@@ -2853,6 +2890,7 @@ static void qg_install_hooks(void) {
     hk.player_moved = qg_player_moved;
     hk.player_controls = qg_player_controls;
     hk.race_menu = qg_race_menu;
+    hk.actor_menu = qg_actor_menu;
     hk.message = qg_message;
     hk.message_show = qg_message_show;
     hk.fade = qg_fade;
@@ -3905,11 +3943,15 @@ static void items_save(OskSaveWriter *w) {
         osk_save_end(w, n);
         if (!n) w->overflow = 1;
     }
+    const u32 *f;
+    osk_save_put(w, OSK_SAVE_CHUNK_FAVORITES, 1, (osk_favorites(&f), f), osk_favorites(&f) * 4);
 }
 
 static void items_load(const OskSaveImage *img) {
     if (!IT.ok) return;
     u32 sz = 0;
+    const void *fav = osk_save_find(img, OSK_SAVE_CHUNK_FAVORITES, &sz, NULL);
+    osk_favorites_load(fav, sz);
     osk_witems_reset(); /* taken set, dropped piles, container store */
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_WORLD_ITEMS, &sz, NULL);
     if (p && osk_witems_load(p, sz) != OSK_OK) OSK_LOGW("items: WITM chunk invalid (ignored)");
@@ -4053,6 +4095,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (mesh fixes)", path);
+        }
+    }
+    { /* Optional overlay (scripts/build_variants.sh, osk-world --variant-overlay): cells whose refs use texture swaps on
+       * skinned meshes (banners) or water shapes, rebuilt with those mesh variants; mounted after the world paks */
+        char path[512];
+        snprintf(path, sizeof path, "%svariants.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (mesh variants)", path);
         }
     }
     mount("textures.osk");

@@ -1,6 +1,7 @@
 // Shared cell building blocks. See cell_build.h.
 #include "mesh_variants.h"
 #include "cell_build.h"
+#include "landscape_convert.h"
 
 #include "world_math.h"
 
@@ -73,6 +74,7 @@ const BaseInfo *BaseCache::get(u32 fid) {
             std::string m = bd.zstring(br->type == tag("ARMO") ? tag("MOD2") : tag("MODL"));
             if (!m.empty()) bi.model = esm::normalize_asset_path(m, "meshes/");
             if (auto vi = g_variants.by_base.find(fid); vi != g_variants.by_base.end()) bi.model = vi->second;
+            bi.water = landscape::activator_water(lo_, *br, bd);
             if (br->type == tag("LIGH")) {
                 bi.is_light = true;
                 if (const auto *s = bd.find(tag("DATA")); s && s->size >= 16) {
