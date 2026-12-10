@@ -173,7 +173,7 @@ int osk_ui_over_world(void) {
     if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) return 1;
     return U.root != OSK_UI_TITLE;
 }
-int osk_ui_active(void) { return U.screen != OSK_UI_NONE; }
+int osk_ui_active(void) { return U.screen != OSK_UI_NONE || osk_ui_box_active(); }
 
 void osk_ui_message(const char *msg, f32 seconds) {
     osk_ui_sanitize(U.msg, sizeof U.msg, msg);
@@ -251,7 +251,7 @@ static void journal_refresh(const OskUiContext *c) {
 OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     OskUiEvent ev = {OSK_UI_ACT_NONE, 0};
     if (U.msg_t > 0.f) U.msg_t -= dt;
-    if (U.screen == OSK_UI_NONE || !in) return ev;
+    if (!in || !osk_ui_active()) return ev;
     /* d-pad auto repeat (0.35 s, then every 0.1 s) */
     const u32 dpad = OSK_BTN_UP | OSK_BTN_DOWN | OSK_BTN_LEFT | OSK_BTN_RIGHT;
     u32 pressed = in->pressed;
@@ -272,6 +272,7 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     }
     int ok = (pressed & OSK_BTN_CROSS) != 0, back = (pressed & OSK_BTN_CIRCLE) != 0;
     int left = (pressed & OSK_BTN_LEFT) != 0, right = (pressed & OSK_BTN_RIGHT) != 0;
+    if (ui_box_update(in, pressed, c, dt) || U.screen == OSK_UI_NONE) return ev;
     SwfResult sr;
     if (ui_swf_update(U.screen, in, pressed, c, dt, &sr)) { /* Skyrim's own menu */
         ev = sr.ev;

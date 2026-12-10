@@ -50,6 +50,7 @@
 #include "quest/quest.h"
 #include "save/save.h"
 #include "ui/ui.h" /* T-QUEST6: book hook */
+#include "ui/ui_data.h"
 #include "app/app_chargen.h"
 #include "app/app_skills.h"
 #include "world/world.h"
@@ -2740,7 +2741,55 @@ void osk_app_race_menu_accept(void) {
 static void qg_message(void *user, u32 form, const char *text, int kind) {
     (void)user;
     (void)form;
-    if (text && *text) OSK_LOGI("quest: %s: %s", kind == 1 ? "help" : kind == 2 ? "message box" : "notification", text);
+    if (!text || !*text) return;
+    if (kind == 0) osk_hud_message(&CB.hud, text);
+    else if (kind == 2) osk_ui_box(text, NULL, 0, NULL, NULL);
+    OSK_LOGI("quest: %s: %s", kind == 1 ? "help" : kind == 2 ? "message box" : "notification", text);
+}
+/* A message's text with the script's numbers in it ("You have %.0f of %.0f ...") */
+static void message_text(char *out, u32 cap, const char *t, const f32 *args, u32 n) {
+    u32 o = 0, a = 0;
+    while (*t && o + 1 < cap) {
+        if (*t == '%' && (t[1] == '.' || t[1] == 'f' || t[1] == 'd' || t[1] == 'i' || t[1] == 'g' || t[1] == 'u')) {
+            const char *e = t + 1;
+            int prec = 0;
+            if (*e == '.') {
+                for (e++; *e >= '0' && *e <= '9'; e++) prec = prec * 10 + *e - '0';
+            } else if (*e == 'f')
+                prec = 2;
+            o += (u32)snprintf(out + o, cap - o, "%.*f", prec > 4 ? 4 : prec, (double)(a < n ? args[a] : 0.f));
+            if (o >= cap) o = cap - 1;
+            a++;
+            t = *e ? e + 1 : e;
+        } else if (*t == '%' && t[1] == '%') {
+            out[o++] = '%';
+            t += 2;
+        } else
+            out[o++] = *t++;
+    }
+    out[o] = 0;
+}
+static void message_answer(void *user, int button) {
+    if (osk_quest_app_sys()) osk_quest_message_done(osk_quest_app_sys(), (u32)(uintptr_t)user, button);
+}
+static int qg_message_show(void *user, u32 form, const f32 *args, u32 nargs, u32 stack) {
+    (void)user;
+    OskRecMesg m;
+    char raw[1024], text[1024], label[10][64];
+    const char *b[10];
+    if (!ui_row("MESG", form, &m, sizeof m)) return 0;
+    ui_stru(m.text, raw, sizeof raw);
+    message_text(text, sizeof text, raw, args, nargs);
+    OSK_LOGI("quest: message %08x: %s", (unsigned)form, text);
+    if (!(m.flags & 1)) {
+        if (text[0]) osk_hud_message(&CB.hud, text);
+        return 0;
+    }
+    u32 n = 0;
+    u32 str[10];
+    const u32 nb = osk_rec_lookup_list(ui_tab("MESG"), m.buttons, 1, str, 10);
+    for (; n < nb; n++) ui_stru(str[n], label[n], sizeof label[n]), b[n] = label[n];
+    return osk_ui_box(text, b, n, message_answer, (void *)(uintptr_t)stack);
 }
 static void qg_fade(void *user, int fade_out, f32 seconds) {
     (void)user;
@@ -2759,6 +2808,7 @@ static void qg_install_hooks(void) {
     hk.player_controls = qg_player_controls;
     hk.race_menu = qg_race_menu;
     hk.message = qg_message;
+    hk.message_show = qg_message_show;
     hk.fade = qg_fade;
     hk.player_spell = qg_player_spell;
     osk_quest_sys_set_hooks(qs, &hk);

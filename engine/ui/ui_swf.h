@@ -26,6 +26,7 @@ void osk_ui_swf_tick(void);
 /* A movie over the running game (conversations) when no menu is open: call every frame before the game gets the input.
  * Returns 1 while the movie is up: the buttons it uses are taken out of `in`. */
 int osk_ui_swf_overlay(OskUiScreen s, int wanted, OskInput *in, const OskUiContext *ctx, f32 dt);
+void osk_ui_swf_draw_box(void);        /* the message box, over everything */
 int osk_ui_swf_draw(void);             /* 1 = the current screen is a movie (drawn, or still loading) */
 u32 osk_ui_swf_item(void);             /* form of the item the movie wants shown in 3D, 0 none */
 

@@ -1349,6 +1349,8 @@ int main(void) {
             handle_event(ev, &ctx);
             in.pressed = 0; /* menu input never reaches the game */
         }
+        osk_ui_box_enable(!route_owns_input && !quiet && !intro_test && !osk_app_combat_info()->autoplay); /* nobody to answer */
+        if (osk_ui_box_active() && !osk_app_is_paused()) osk_app_pause(1);
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
         if (F) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
         if (in.buttons & OSK_BTN_SELECT) { /* a held shortcut cannot also block/descend or start a shout */
@@ -1403,7 +1405,7 @@ int main(void) {
         } else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
-        if (osk_ui_active() && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;
+        if (osk_ui_screen() != OSK_UI_NONE && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
         osk_gfx_fade(fade);
         OskUiDraw ud = {ui_text, NULL};
@@ -1411,9 +1413,11 @@ int main(void) {
             rm_draw();
         } else if (s_backdrop == 1) {
             /* bare world frame for the backdrop */
-        } else if (osk_ui_active()) {
+        } else if (osk_ui_screen() != OSK_UI_NONE) {
             if (!menu_art_draw(&ctx)) osk_ui_draw(&ud, &ctx);
             else osk_ui_draw_status(&ud);
+        } else if (osk_ui_box_active()) {
+            /* only the box, below */
         } else {
             const OskHudList *gh = quiet ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
                                                                     * so it always fits the text quad budget */
@@ -1491,6 +1495,7 @@ int main(void) {
             }
             osk_ui_draw_status(&ud);
         }
+        if (s_backdrop != 1) osk_ui_swf_draw_box();
         if (gm) osk_gpu_matrix_overlay();
         if (rt_frame) osk_gfx_rt_kick(&F->view, &F->draws);
         else osk_gfx_end_frame();

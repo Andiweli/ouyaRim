@@ -496,7 +496,9 @@ void swf_mouse(P *p, float x, float y, int down) {
 }
 
 /* ---- drawing ------------------------------------------------------------------------------------------------------ */
-typedef struct DrawState { SwfEmit emit; void *user; } DrawState;
+/* A clip with a scaling grid: its edges and corners keep their size, the middle takes up the scaling. */
+typedef struct Grid { float g[4], b[4], s[2], m[6]; } Grid; /* grid and contents (x0 y0 x1 y1), the clip's scale and matrix */
+typedef struct DrawState { SwfEmit emit; void *user; const Grid *grid; } DrawState;
 static u32 pack_rgba(const float *c) {
     u32 r = 0;
     for (int i = 0; i < 4; i++) {
@@ -518,6 +520,93 @@ static int clip_quad(SwfQuad *q, const float *c) { /* upright quads only; 0 = no
     q->y[0] = q->y[1] = ny0, q->y[2] = q->y[3] = ny1;
     return 1;
 }
+/* one picture of a shape, in the space of matrix m */
+static void draw_quad(P *p, DrawState *ds, const float *m, const u32 *q, const float r[4], const float uv[4], const float *mul, const float *add,
+                      const float *clip) {
+    SwfQuad o;
+    const float xs[4] = {r[0], r[2], r[2], r[0]}, ys[4] = {r[1], r[1], r[3], r[3]};
+    for (int k = 0; k < 4; k++) {
+        o.x[k] = m[0] * xs[k] + m[2] * ys[k] + m[4];
+        o.y[k] = m[1] * xs[k] + m[3] * ys[k] + m[5];
+    }
+    o.img = (s32)q[0];
+    o.u0 = uv[0], o.v0 = uv[1], o.u1 = uv[2], o.v1 = uv[3];
+    float col[4];
+    for (int k = 0; k < 4; k++) col[k] = (float)((q[9] >> (k * 8)) & 255u) / 255.f * mul[k] + (k == 3 || o.img < 0 ? add[k] : 0.f);
+    o.rgba = pack_rgba(col);
+    o.add = 0;
+    if (o.img >= 0 && add[0] + add[1] + add[2] > 0.002f) {
+        float ac[4] = {add[0], add[1], add[2], 0};
+        o.add = pack_rgba(ac);
+    }
+    o.axis = fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f;
+    if (o.axis) {
+        if (o.x[1] < o.x[0]) { /* mirrored */
+            float t = o.x[0];
+            o.x[0] = o.x[3] = o.x[1];
+            o.x[1] = o.x[2] = t;
+            t = o.u0, o.u0 = o.u1, o.u1 = t;
+        }
+        if (o.y[2] < o.y[0]) {
+            float t = o.y[0];
+            o.y[0] = o.y[1] = o.y[2];
+            o.y[2] = o.y[3] = t;
+            t = o.v0, o.v0 = o.v1, o.v1 = t;
+        }
+        if (!clip_quad(&o, clip)) return;
+    }
+    if (!(o.rgba >> 24)) return;
+    p->quads++;
+    ds->emit(ds->user, &o);
+}
+static float grid_at(const Grid *g, int a, float x) { /* where the grid puts x, before the clip's own scale */
+    const float b0 = g->b[a], b1 = g->b[a + 2], g0 = g->g[a], g1 = g->g[a + 2], s = g->s[a];
+    float k = 1.f / s;
+    if (g0 - b0 + b1 - g1 > s * (b1 - b0)) k = (b1 - b0) / (g0 - b0 + b1 - g1);
+    const float e0 = b0 + (g0 - b0) * k, e1 = b1 - (b1 - g1) * k;
+    return x <= g0 ? b0 + (x - b0) * k : x >= g1 ? b1 - (b1 - x) * k : e0 + (x - g0) * (e1 - e0) / (g1 - g0);
+}
+static void draw_gridded(P *p, DrawState *ds, const Clip *c, const u32 *q, const float *mul, const float *add, const float *clip) {
+    const Grid *g = ds->grid;
+    float lo[2], hi[2], uv0[2] = {wf(q[5]), wf(q[6])}, uv1[2] = {wf(q[7]), wf(q[8])}, cut[2][4];
+    for (int a = 0; a < 2; a++) {
+        const float s = c->m[a * 3], t = c->m[4 + a];
+        lo[a] = s * wf(q[1 + a]) + t, hi[a] = s * wf(q[3 + a]) + t;
+        if (s < 0) {
+            float v = lo[a];
+            lo[a] = hi[a], hi[a] = v;
+            v = uv0[a], uv0[a] = uv1[a], uv1[a] = v;
+        }
+        if (hi[a] <= lo[a]) return;
+        for (int i = 0; i < 4; i++) {
+            const float at = i == 0 ? lo[a] : i == 3 ? hi[a] : g->g[a + (i - 1) * 2];
+            cut[a][i] = at < lo[a] ? lo[a] : at > hi[a] ? hi[a] : at;
+        }
+    }
+    for (int i = 0; i < 9; i++) {
+        const int x = i % 3, y = i / 3;
+        if (cut[0][x + 1] <= cut[0][x] || cut[1][y + 1] <= cut[1][y]) continue;
+        const float r[4] = {grid_at(g, 0, cut[0][x]), grid_at(g, 1, cut[1][y]), grid_at(g, 0, cut[0][x + 1]), grid_at(g, 1, cut[1][y + 1])};
+        const float du = (uv1[0] - uv0[0]) / (hi[0] - lo[0]), dv = (uv1[1] - uv0[1]) / (hi[1] - lo[1]);
+        const float uv[4] = {uv0[0] + (cut[0][x] - lo[0]) * du, uv0[1] + (cut[1][y] - lo[1]) * dv, uv0[0] + (cut[0][x + 1] - lo[0]) * du,
+                             uv0[1] + (cut[1][y + 1] - lo[1]) * dv};
+        draw_quad(p, ds, g->m, q, r, uv, mul, add, clip);
+    }
+}
+static int scaling_grid(P *p, Clip *c, const float *m, Grid *g) {
+    if (p->h[1] < 3 || c->kind != 2 || !c->ch || c->ch == 0xFFFFFFFFu) return 0;
+    const u32 *sp = PAK(p, char_rec(p, c->ch)[1]);
+    if (!sp[4]) return 0;
+    static const float one[6] = {1, 0, 0, 1, 0, 0};
+    for (int i = 0; i < 4; i++) g->g[i] = wf(sp[5 + i]);
+    g->s[0] = hypotf(c->m[0], c->m[1]), g->s[1] = hypotf(c->m[2], c->m[3]);
+    if (g->s[0] < 1e-3f || g->s[1] < 1e-3f || (fabsf(g->s[0] - 1.f) < 1e-3f && fabsf(g->s[1] - 1.f) < 1e-3f)) return 0;
+    if (!swfi_bounds(p, c, one, g->b, 0)) return 0;
+    for (int a = 0; a < 2; a++) /* the middle lies inside the contents */
+        if (g->g[a] < g->b[a] || g->g[a + 2] > g->b[a + 2] || g->g[a + 2] <= g->g[a]) return 0;
+    memcpy(g->m, m, sizeof g->m);
+    return 1;
+}
 static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const float *padd, const float *clip, DrawState *ds, int guard) {
     if (!c->visible || guard > 48) return;
     float m[6], mul[4], add[4];
@@ -531,42 +620,9 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
         const u32 *r = PAK(p, char_rec(p, c->ch)[1]);
         const u32 *q = r + 5;
         for (u32 i = 0; i < r[4]; i++, q += 10) {
-            SwfQuad o;
-            float x0 = wf(q[1]), y0 = wf(q[2]), x1 = wf(q[3]), y1 = wf(q[4]);
-            const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
-            for (int k = 0; k < 4; k++) {
-                o.x[k] = m[0] * xs[k] + m[2] * ys[k] + m[4];
-                o.y[k] = m[1] * xs[k] + m[3] * ys[k] + m[5];
-            }
-            o.img = (s32)q[0];
-            o.u0 = wf(q[5]), o.v0 = wf(q[6]), o.u1 = wf(q[7]), o.v1 = wf(q[8]);
-            float col[4];
-            for (int k = 0; k < 4; k++) col[k] = (float)((q[9] >> (k * 8)) & 255u) / 255.f * mul[k] + (k == 3 || o.img < 0 ? add[k] : 0.f);
-            o.rgba = pack_rgba(col);
-            o.add = 0;
-            if (o.img >= 0 && add[0] + add[1] + add[2] > 0.002f) {
-                float ac[4] = {add[0], add[1], add[2], 0};
-                o.add = pack_rgba(ac);
-            }
-            o.axis = fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f;
-            if (o.axis) {
-                if (o.x[1] < o.x[0]) { /* mirrored */
-                    float t = o.x[0];
-                    o.x[0] = o.x[3] = o.x[1];
-                    o.x[1] = o.x[2] = t;
-                    t = o.u0, o.u0 = o.u1, o.u1 = t;
-                }
-                if (o.y[2] < o.y[0]) {
-                    float t = o.y[0];
-                    o.y[0] = o.y[1] = o.y[2];
-                    o.y[2] = o.y[3] = t;
-                    t = o.v0, o.v0 = o.v1, o.v1 = t;
-                }
-                if (!clip_quad(&o, clip)) continue;
-            }
-            if (!(o.rgba >> 24)) continue;
-            p->quads++;
-            ds->emit(ds->user, &o);
+            const float b[4] = {wf(q[1]), wf(q[2]), wf(q[3]), wf(q[4])}, uv[4] = {wf(q[5]), wf(q[6]), wf(q[7]), wf(q[8])};
+            if (ds->grid && fabsf(c->m[1]) < 1e-4f && fabsf(c->m[2]) < 1e-4f) draw_gridded(p, ds, c, q, mul, add, clip);
+            else draw_quad(p, ds, m, q, b, uv, mul, add, clip);
         }
         return;
     }
@@ -591,6 +647,8 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
         }
     }
     float mask[4];
+    Grid grid;
+    const int gridded = scaling_grid(p, c, m, &grid);
     for (u32 i = 0; i < c->nkid; i++) {
         Clip *k = c->kid[i];
         if (k->clip_depth) {
@@ -606,11 +664,12 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
             until = (s32)k->clip_depth - 16384;
             continue;
         }
+        ds->grid = gridded && k->kind == 1 ? &grid : NULL;
         draw_clip(p, k, m, mul, add, k->depth <= until ? mask : sub, ds, guard + 1);
     }
 }
 void swf_draw(P *p, SwfEmit emit, void *user) {
-    DrawState ds = {emit, user};
+    DrawState ds = {emit, user, NULL};
     const float m[6] = {p->scale, 0, 0, p->scale, 0, 0}, one[4] = {1, 1, 1, 1}, zero[4] = {0, 0, 0, 0}, clip[4] = {0, 0, 960, 544};
     p->quads = 0;
     float mm[6];
@@ -622,7 +681,7 @@ void swf_draw(P *p, SwfEmit emit, void *user) {
 /* ---- player ------------------------------------------------------------------------------------------------------- */
 SwfPlayer *swf_open(const void *pak, u32 size, SwfExt ext, void *user) {
     const u32 *h = pak;
-    if (size < 128 || h[0] != 0x4657534Fu || (h[1] != 1 && h[1] != 2) || h[19] != size) return NULL;
+    if (size < 128 || h[0] != 0x4657534Fu || h[1] < 1 || h[1] > 3 || h[19] != size) return NULL;
     P *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->pak = pak;

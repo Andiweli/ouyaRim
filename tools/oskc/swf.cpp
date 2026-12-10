@@ -455,6 +455,11 @@ struct Parser {
             case 37: edit_text(b); break;
             case 11:
             case 33: static_text(b, tag == 33); break;
+            case 78: {
+                u16 id = b.u16_();
+                mv.grids[id] = b.rect();
+                break;
+            }
             case 88: {
                 u16 id = b.u16_();
                 std::string n = b.str();

@@ -32,7 +32,11 @@ extern SwfUi ui_swf;
 /* 1 = the screen is a movie and took the frame's input. */
 int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt, SwfResult *out);
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk;
+/* The message box's movie over everything else; wanted 0 = put it away. 1 = it has the pad. */
+int ui_swf_box(int wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt);
+int ui_box_update(const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt); /* ui_box.c */
+
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
