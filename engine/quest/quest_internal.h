@@ -204,8 +204,9 @@ struct OskQuestSys {
     struct { u32 form; const OskRecRefLoc *row; } refl_memo[OSK_Q_REFL_MEMO]; /* osk_q_refl: immutable table cache */
     u32 refl_hits, refl_misses;
     u32 enable_gen;         /* T-NEON2: bumped on every RS_DISABLED_SET/RS_DISABLED/RS_DELETED mutation or load */
-    u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted on first use */
+    u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted (osk_q2_lcrt_build) */
     u32 nlcrt;
+    s16 *sm_first, *sm_next; /* SMND row -> first child / next sibling row (-1 none), quest_story.c */
     u8 lcrt_built;
     u8 vt_memo_list;        /* GetIsVoiceType: last parameter was a FLST (unknown) */
     u32 vt_memo_form;
@@ -347,6 +348,9 @@ void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char 
 const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref); /* NPC_ row giving race/sex/voice (world fns first) */
 /* Q2 */
 void osk_q2_init(OskQuestSys *qs);
+void osk_q2_lcrt_build(OskQuestSys *qs);               /* HasRefType index; load time (also on first use) */
+size_t osk_q_story_index_size(const OskQuestTables *t); /* bytes for osk_q_story_index */
+void osk_q_story_index(OskQuestSys *qs, s16 *mem);     /* SMND first child / next sibling rows */
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a member */
 /* T-QUEST5: the NPC_ that holds a template-controlled part of an actor base: follows TPLT while the ACBS template flag
  * is set (0x4 factions, 0x10 AI data, ...; NPC_ templates only, levelled lists end the walk). NULL = no NPC_ row. */

@@ -70,6 +70,7 @@ size_t osk_quest_sys_mem_size(const OskQuestConfig *cfg) {
     s += align16((size_t)pow2_at_least(cfg->max_values, 8192) * sizeof(KvSlot));
     s += align16((size_t)lcrt_pairs(cfg->tables.lctn) * 8);
     s += align16((size_t)refl_actor_count(cfg->tables.refl) * 4);
+    s += osk_q_story_index_size(&cfg->tables);
     return s;
 }
 
@@ -133,6 +134,8 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
             }
     }
     p += align16((size_t)refl_actor_count(qs->t.refl) * 4);
+    osk_q_story_index(qs, (s16 *)p);
+    p += osk_q_story_index_size(&qs->t);
     qs->kv_cap = pow2_at_least(cfg->max_values, 8192);
     qs->kv = (KvSlot *)p;
     if (qs->t.glob) {
@@ -158,6 +161,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     qs->cls_alias = osk_script_name(qs->vm, "alias");
     osk_mem_track(OSK_MEM_SCRIPT, 0); /* the block is tracked by its owner */
     osk_q_bind_natives(qs);
+    osk_q2_lcrt_build(qs);
     osk_q_ai_init(qs); /* T-QUEST: AI tables + package / trigger / animation-event natives */
     OSK_LOGI("quest: %u quests, %u globals, %u script refs (%u actors start dead), state %u KB", qs->nquest, ng,
              qs->t.refl ? hdr(qs->t.refl)->count : 0u, (unsigned)qs->ndead0, (unsigned)(need >> 10));

@@ -24,25 +24,46 @@ static SmView view(const OskQuestSys *qs) {
     return v;
 }
 
-static int child_after(const SmView *v, u32 parent, u32 prev) {
-    for (u32 i = 0; i < v->n; i++) if (v->rows[i].parent == parent && v->rows[i].prev == prev) return (int)i;
-    return -1;
+/* Node index: for every row its first child and its next sibling (rows, -1 none). The walk read the whole table once
+ * per child before (571 nodes). Built once; when two rows name the same parent + previous sibling the lower row wins. */
+size_t osk_q_story_index_size(const OskQuestTables *t) {
+    return t->smnd ? (((size_t)hdr(t->smnd)->count * 2u * sizeof(s16)) + 15u) & ~(size_t)15u : 0;
+}
+static int row_of(const SmView *v, u32 form) {
+    u32 lo = 0, hi = v->n;
+    while (lo < hi) {
+        u32 m = (lo + hi) / 2;
+        if (v->keys[m] < form) lo = m + 1; else hi = m;
+    }
+    return lo < v->n && v->keys[lo] == form ? (int)lo : -1;
+}
+void osk_q_story_index(OskQuestSys *qs, s16 *mem) {
+    SmView v = view(qs);
+    if (v.n > 32767u) v.n = 0;
+    qs->sm_first = mem;
+    qs->sm_next = mem + v.n;
+    for (u32 i = 0; i < 2 * v.n; i++) mem[i] = -1;
+    for (u32 i = v.n; i-- > 0;) {
+        const OskRecSmnd *r = &v.rows[i];
+        int k = row_of(&v, r->prev ? r->prev : r->parent);
+        if (k < 0) continue;
+        if (!r->prev) qs->sm_first[k] = (s16)i;
+        else if (v.rows[k].parent == r->parent) qs->sm_next[k] = (s16)i;
+    }
 }
 
 /* returns 1 when the event was consumed */
-static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEvent *ev, u32 *started, int depth) {
+static int run_node(OskQuestSys *qs, const SmView *v, u32 node_row, const OskStoryEvent *ev, u32 *started, int depth) {
     if (depth > 12) return 0;
-    u32 prev = 0;
-    for (int guard = 0; guard < 256; guard++) {
-        int ci = child_after(v, node, prev);
-        if (ci < 0) break;
+    int ci = qs->sm_first[node_row];
+    for (int guard = 0; guard < 256 && ci >= 0; guard++) {
         const OskRecSmnd *c = &v->rows[ci];
-        u32 form = v->keys[ci];
-        prev = form;
+        const u32 row = (u32)ci;
+        ci = qs->sm_next[ci];
         OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0, 0};
         if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
         if (c->type == OSK_SM_BRANCH) {
-            if (run_node(qs, v, form, ev, started, depth + 1)) return 1;
+            if (run_node(qs, v, row, ev, started, depth + 1)) return 1;
             continue;
         }
         if (c->type != OSK_SM_QUEST) continue;
@@ -82,13 +103,14 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEv
 
 u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
     SmView v = view(qs);
+    if (v.n > 32767u) v.n = 0; /* no index (osk_q_story_index) */
     u32 started = 0;
     qs->q2.story_events++;
     for (u32 i = 0; i < v.n; i++) {
         if (v.rows[i].type != OSK_SM_EVENT || v.rows[i].event != ev->type) continue;
         OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0, 0};
         if (!osk_quest_cond_eval(qs, v.rows[i].cond, &ctx)) continue;
-        run_node(qs, &v, v.keys[i], ev, &started, 0);
+        run_node(qs, &v, i, ev, &started, 0);
     }
     return started;
 }

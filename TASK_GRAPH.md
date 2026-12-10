@@ -3,6 +3,15 @@
 Status legend: READY (can start), IFACE (needs agreed interface), DEP (needs another subsystem),
 HW (needs real Vita), INTEG (ready for integration), OPT (ready for optimisation), DONE.
 
+## OPEN, promised to the user (do not drop; delete an entry only when done and the user was told)
+- **16 lamp lights on by default** (`light_sets`, off in the build as of 2026-12-10). The user accepted the pictures
+  (hw21 ls1shots: the Whiterun house is lit from far away). Left: hw21 `ls1` (8 largest lit patches per pixel, rest per
+  vertex) and `ls2` (all per vertex) full routes vs `hw20_nm512b`. Pass = every route within 0.2 fps and no real new
+  stutters -> change the default in `engine/app/app.c` fill_light_sets (no light_sets.txt = on), build, upload, tell
+  the user. Fail -> fix 2 first (fold lamp light of small props into uDraw[OSK_D_AMB] so lit props batch), retest;
+  then `pl1_spec.txt` (one-light shaders, already built).
+- Measure the inn again from a pose without a character in front of the camera.
+
 Converted data lives OUTSIDE the repo: `/Users/jwalr/OpenSK-Vita-data/` (paks, logs, captures).
 Source data (read-only!): `~/Library/Application Support/Steam/steamapps/common/Skyrim/Data` (LE).
 
