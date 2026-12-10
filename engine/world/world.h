@@ -259,6 +259,7 @@ OskResult osk_world_open_interior(u32 cell_form_id);
 void osk_world_close(void);
 /* T-RT: the render thread is idle (core/frame.h): memory of unloaded cells is freed for real. Once per frame. */
 void osk_world_render_idle(void);
+void osk_world_idle_update(void); /* T-RTIDLE: after osk_render_sync, once a frame (no-op without a render thread) */
 
 /* Streaming decisions for this frame. cam_vel in units/second (may be NULL). */
 /* Simulation step for the next world update (default 1/30 for standalone callers). */

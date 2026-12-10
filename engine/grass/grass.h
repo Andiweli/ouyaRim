@@ -66,6 +66,7 @@ void osk_grass_shutdown(void);
 /* One frame: (re)opens the OSKG table when world_form changes (0 = interior: no grass, chunks freed, table kept), builds chunks that
  * entered the radius, releases far ones, appends draws to out. */
 void osk_grass_frame(const OskFrameView *view, OskDrawList *out, u32 world_form);
+void osk_grass_idle(void); /* T-RTIDLE: after osk_render_sync, once a frame (no-op without a render thread) */
 const OskGrassStats *osk_grass_stats(void);
 
 #ifdef __cplusplus

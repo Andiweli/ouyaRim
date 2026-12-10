@@ -319,6 +319,15 @@ void osk_world_render_idle(void) {
     for (u32 i = 0; i < s_grave_n; i++) oskshim_heap_free(W.cell_heap, s_grave[i]);
     s_grave_n = 0;
 }
+/* T-RTIDLE: GPU objects can only be made or freed while the render thread is idle (gfx waits for it). Doing that in the
+ * middle of a frame made the game thread wait there and then run the rest of the frame with nothing in parallel: 214
+ * frames of 20.5 ms per route run (HARDWARE hw20). The tree LOD blocks are updated after the frame's own wait instead. */
+static u8 s_wl_due;
+void osk_world_idle_update(void) {
+    if (!s_wl_due) return;
+    s_wl_due = 0;
+    if (W.initialized && W.mode != MODE_CLOSED) wl_update(W.cam, W.frame);
+}
 static void cell_free(void *p) {
     if (!p) return;
     if (g_osk_render_sync) {
@@ -1285,7 +1294,8 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         lod_cover_update();
         lod_update();
     }
-    wl_update(cam_pos, W.frame);
+    if (g_osk_render_sync) s_wl_due = 1; /* T-RTIDLE: osk_world_idle_update */
+    else wl_update(cam_pos, W.frame);
     we_update(W.frame);
     /* stats */
     OskWorldStats *st = &W.stats;

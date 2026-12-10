@@ -246,6 +246,7 @@ typedef struct SColCell {
     u8 active; /* meshes acquired */
     u8 added;  /* instances in the collision world */
     u32 instances;
+    u32 next_ref; /* T-COLSLICE: refs before it are in */
 } SColCell;
 
 static struct {
@@ -401,30 +402,33 @@ static void scol_cell_activate(SColCell *cc) {
         if (c->mesh_keys[m]) scol_acquire(c->mesh_keys[m]);
     cc->active = 1;
     cc->added = 0;
+    cc->next_ref = 0;
 }
 
 static void scol_cell_deactivate(SColCell *cc) {
     const OskWorldCell *c = cc->c;
-    if (cc->added) {
+    if (cc->added || cc->instances) {
         osk_collision_remove_group(A.col, cc->id);
         SC.instances -= cc->instances;
     }
     for (u32 m = 0; m < c->mesh_count; m++)
         if (c->mesh_keys[m]) scol_release(c->mesh_keys[m]);
     cc->active = cc->added = 0;
-    cc->instances = 0;
+    cc->instances = cc->next_ref = 0;
 }
 
-/* Adds every instance of the cell once all of its meshes are resolved. Returns 1 when added. */
-static int scol_cell_try_add(SColCell *cc) {
+/* Adds the instances of the cell once all of its meshes are resolved, until the time t_end (0 = all of them; T-COLSLICE:
+ * a city cell took 30 ms in one frame). Returns 1 when all are in. */
+static int scol_cell_try_add(SColCell *cc, u64 t_end) {
     const OskWorldCell *c = cc->c;
     for (u32 m = 0; m < c->mesh_count; m++) {
         if (!c->mesh_keys[m]) continue;
         const SColMesh *sm = scol_find(c->mesh_keys[m], 0);
         if (sm && (sm->state == SC_WAIT || sm->state == SC_LOADING)) return 0;
     }
-    u32 n = 0;
-    for (u32 i = 0; i < c->ref_count && i < 0x10000u; i++) {
+    u32 n = 0, i = cc->next_ref;
+    for (; i < c->ref_count && i < 0x10000u; i++) {
+        if (t_end && (i & 7u) == 7u && osk_time_us() >= t_end) break;
         const OskCellRef *r = &c->refs[i];
         if (!scol_ref_collides(c, r)) continue;
         const SColMesh *sm = scol_find(c->mesh_keys[r->mesh_index], 0);
@@ -439,9 +443,11 @@ static int scol_cell_try_add(SColCell *cc) {
             part += x->next_part_offset;
         }
     }
-    cc->instances = n;
-    cc->added = 1;
+    cc->instances += n;
     SC.instances += n;
+    cc->next_ref = i;
+    if (i < c->ref_count && i < 0x10000u) return 0;
+    cc->added = 1;
     return 1;
 }
 
@@ -480,6 +486,8 @@ static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
     }
 }
 
+#define SCOL_SLICE_US 1500u
+static int scol_hurry(void); /* behind a loading screen: no slicing */
 static void scol_update(const f32 pos[3]) {
     int interior = osk_world_mode() == 2;
     s32 pgx = (s32)floorf(pos[0] / OSK_CELL_SIZE), pgy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
@@ -499,8 +507,15 @@ static void scol_update(const f32 pos[3]) {
     scol_pump();
     if (SC.dirty || changed) {
         SC.dirty = 0;
-        for (u32 i = 0; i < SCOL_CELLS; i++)
-            if (SC.cell[i].id && SC.cell[i].active && !SC.cell[i].added) scol_cell_try_add(&SC.cell[i]);
+        const u64 t_end = scol_hurry() ? 0 : osk_time_us() + SCOL_SLICE_US;
+        for (u32 i = 0; i < SCOL_CELLS; i++) {
+            if (!SC.cell[i].id || !SC.cell[i].active || SC.cell[i].added) continue;
+            scol_cell_try_add(&SC.cell[i], t_end);
+            if (t_end && osk_time_us() >= t_end) {
+                SC.dirty = 1; /* the rest next frame */
+                break;
+            }
+        }
     }
 }
 
@@ -567,6 +582,8 @@ static const OskInput *pause_filter(const OskInput *in, f32 *dt);
 static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32 *dt); /* T-QUEST (quest section) */
 static int app_paused(void);
 static void save_reset(void);
+
+static int scol_hurry(void) { return DR.phase != OSK_APP_TRANSITION_NONE; }
 
 static void col_reset_terrain(void);
 
@@ -4196,6 +4213,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_render_sync();
         OSK_ZONE_END();
         osk_world_render_idle();
+        OSK_ZONE_BEGIN("rt_idle"); /* T-RTIDLE */
+        osk_world_idle_update();
+        osk_grass_idle();
+        osk_particles_idle();
+        OSK_ZONE_END();
         OSK_ZONE_BEGIN("stream");
         osk_stream_pump(1500);
         OSK_ZONE_END();

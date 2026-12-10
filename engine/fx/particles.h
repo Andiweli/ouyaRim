@@ -89,6 +89,7 @@ void osk_particles_set_config(const OskParticlesConfig *cfg);
 void osk_particles_cell_event(int event, const OskWorldCell *cell);
 /* Simulates `dt` seconds and appends the frame's draw items to `out`. Returns the number of items added. */
 u32 osk_particles_frame(f32 dt, const OskFrameView *view, OskDrawList *out);
+void osk_particles_idle(void); /* T-RTIDLE: after osk_render_sync, once a frame (no-op without a render thread) */
 const OskParticlesStats *osk_particles_stats(void);
 /* Debug: one log line per active emitter slot (ref form id, OSPS emitter index = order in particles_dump.txt, distance,
  * live / drawn particles, estimated fill). */
