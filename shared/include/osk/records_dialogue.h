@@ -197,7 +197,7 @@ typedef struct OskRecScenePhase {
 
 typedef struct OskRecScen {
     u32 quest;          /* PNAM */
-    u32 flags;          /* FNAM: 0x1 begin on quest start, 0x2 stop on quest end, 0x8 repeat while true, 0x10 interruptible */
+    u32 flags;          /* FNAM: 0x1 begin on quest start, 0x2 stop the quest when the scene ends, 0x8 repeat while true, 0x10 interruptible */
     OskRecCondRef cond; /* scene conditions (repeat / start) */
     OskRecList actors;  /* 2 u32: alias id, flags (ALID + LNAM) */
     OskRecList phases;  /* OskRecScenePhase (6 u32), phase index = position */

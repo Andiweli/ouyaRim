@@ -18,6 +18,8 @@
  *   'AREF' key REFR   OskRecAiRef: references the AI walks to (package inputs, XLKR chains of actors and of those refs,
  *                     idle markers, furniture), with their linked refs
  *   'HRSE' key NPC_   u32 RACE: actor bases that are horses (mounts for "ride horse if possible" packages)
+ *   'SMHR' key QUST   f32: hours before the story manager starts the quest again (SMQN RNAM) [T-QUEST8, optional]
+ *   'RAKW' key RACE   list of 1 u32 KYWD: the race's keywords [T-QUEST8, optional]
  *   'QAFC' key QUST   list of 2 u32 {alias id, FACT}: alias factions (ALFC): the filled reference is a member (rank 0)
  *                     while the quest runs (MQ102A Hadvar -> the MQ102 chatter trigger faction)
  *   'IDLC' key IDLE   u64 clip key (2 u32, lo then hi) [T-INTROVIS, optional]: osk_path_key of

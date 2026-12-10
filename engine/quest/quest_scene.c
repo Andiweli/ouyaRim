@@ -133,6 +133,11 @@ static void finish_scene(OskQuestSys *qs, SceneRun *r) {
     OSK_LOGI("quest: scene %08X done", (unsigned)sc);
     memset(r, 0, sizeof *r);
     qs->q2.scenes_finished++;
+    /* T-QUEST8: "Stop Quest on End": the quest is there for this scene only (720 of the game's quests: the talk between
+     * two people of a town, a warning, the distress at a killing). They never ended: hundreds were running after a few
+     * hours, their actors kept in them (a blocking greeting that never went away, DA11) */
+    const OskRecScen *s = scen(qs, sc);
+    if (s && (s->flags & 0x2) && osk_quest_is_running(qs, s->quest)) osk_quest_stop(qs, s->quest);
 }
 
 int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {

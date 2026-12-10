@@ -6,6 +6,7 @@
  * T-QUEST3: a quest node starts one quest per event (the first eligible one), or up to MNAM with "num quests to run"
  * (quest flag 0x4, MNAM 0 = all). Node flag 0x1 "random": the quests are tried from a random one on. Quest flag 0x1
  * "do all before repeating": quests that already ran are skipped while some quest of the node has not run yet.
+ * T-QUEST8: not before its hours until reset (SMHR) are over.
  * (Before, every eligible quest of the node started: one WE trigger started 44 world encounters in one update.) */
 #include "quest/quest_internal.h"
 
@@ -62,6 +63,13 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEv
             if (n_here >= limit) break;
             if (osk_quest_is_running(qs, q[i])) continue;
             if (fresh_only && osk_q_quest_ran(qs, q[i])) continue;
+            /* T-QUEST8: hours until reset: the same two people do not have the same talk over and over */
+            const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, q[i]) : NULL;
+            const u32 now = (u32)(qs->game_days * 1440.) + 1;
+            if (hours) {
+                const u32 *was = osk_q_kv(qs, KV_SMSTART, q[i], 0, 0);
+                if (was && *was && now >= *was && (f32)(now - *was) < *hours * 60.f) continue;
+            }
             const OskRecQcnd *qc = osk_q2_qcnd(qs, q[i]);
             OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0, 0};
             if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
@@ -69,6 +77,8 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node, const OskStoryEv
              * walk decides here and the fills may finish in later updates (OskQuestConfig.start_slice_us) */
             if (osk_q_start_deferred(qs, q[i], ev)) {
                 n_here++;
+                u32 *at = hours ? osk_q_kv(qs, KV_SMSTART, q[i], 0, 1) : NULL;
+                if (at) *at = now;
                 (*started)++;
                 qs->q2.story_quests_started++;
                 OSK_LOGI("quest: story event %c%c%c%c started %s", (char)ev->type, (char)(ev->type >> 8),

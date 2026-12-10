@@ -1049,6 +1049,13 @@ static void scan(OskQuestSys *qs) {
                 if (f && !ref_dead(qs, f)) want_add(want, &nwant, f);
             }
         }
+    /* T-QUEST8: who follows the player keeps its slot: gone from the player's space it was one of the late ones, lost it
+     * and stayed behind the first door (Verulus, DA11) */
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        const AiActor *a = &qs->ai[i];
+        if (a->ref && a->proc == OSK_AIPROC_FOLLOW && a->used && a->target == OSK_PLAYER_REF && !ref_dead(qs, a->ref) &&
+            !osk_quest_ref_disabled(qs, a->ref)) want_add(want, &nwant, a->ref);
+    }
     if (qs->player_ai_driven) want_add(want, &nwant, OSK_PLAYER_REF);
     if (qs->t.qapk) {
         /* running quests with alias packages, by priority (insertion sort, <= a few hundred) */
@@ -3036,6 +3043,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->furn && !tab_ok(t->furn, OSK_FOURCC('F', 'U', 'R', 'N'), 4)) t->furn = NULL;
     if (t->actv && !tab_ok(t->actv, OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv))) t->actv = NULL;
     if (t->aist && !tab_ok(t->aist, OSK_FOURCC('A', 'I', 'S', 'T'), 1)) t->aist = NULL;
+    if (t->smhr && !tab_ok(t->smhr, OSK_FOURCC('S', 'M', 'H', 'R'), sizeof(f32))) t->smhr = NULL;
     if (t->rakw && !tab_ok(t->rakw, OSK_FOURCC('R', 'A', 'K', 'W'), sizeof(OskRecList))) t->rakw = NULL;
     if (t->qafi && !tab_ok(t->qafi, OSK_FOURCC('Q', 'A', 'F', 'I'), sizeof(OskRecList))) t->qafi = NULL;
     if (t->dest && !tab_ok(t->dest, OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest))) t->dest = NULL;

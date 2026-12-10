@@ -229,6 +229,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_map<u32, Pack> packs;
     struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; u32 race = 0; };
     std::unordered_set<u32> alias_refs;  // T-QUEST8: ALFR of every quest alias
+    std::unordered_map<u32, f32> sm_hours;  // T-QUEST8: story manager, QUST -> hours until reset (the longest of its nodes)
     std::unordered_map<u32, std::vector<u32>> race_kw;  // T-QUEST8 (the last plugin's RACE wins)
     std::unordered_set<u32> horse_races;  // RACE whose EDID contains "Horse"
     std::unordered_map<u32, Npc> npcs;
@@ -249,6 +250,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     };
     TableBuilder qapk(OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList));
     TableBuilder qafc(OSK_FOURCC('Q', 'A', 'F', 'C'), sizeof(OskRecList));
+    TableBuilder smhr(OSK_FOURCC('S', 'M', 'H', 'R'), sizeof(f32));  // T-QUEST8: hours until the story manager starts a quest again
     TableBuilder rakw(OSK_FOURCC('R', 'A', 'K', 'W'), sizeof(OskRecList));  // T-QUEST8: the keywords of a race
     TableBuilder qafi(OSK_FOURCC('Q', 'A', 'F', 'I'), sizeof(OskRecList));  // T-QUEST8
     int alias_fc = 0, alias_fi = 0;
@@ -267,7 +269,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         bool want = t == tag("PACK") || t == tag("NPC_") || t == tag("FLST") || t == tag("QUST") || t == tag("SCEN") ||
                     t == tag("IDLM") || t == tag("FURN") || t == tag("ACTI") || t == tag("DOOR") || t == tag("CONT") ||
                     t == tag("STAT") || t == tag("MSTT") || t == tag("FLOR") || t == tag("TACT") || t == tag("MISC") ||
-                    t == tag("LIGH") || t == tag("RACE") || t == tag("IDLE");
+                    t == tag("LIGH") || t == tag("RACE") || t == tag("IDLE") || t == tag("SMQN");
         if (!want) continue;
         if (!lo.read(r, d)) continue;
         if (t == tag("IDLE")) {
@@ -403,6 +405,16 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 p.values[idx] = vals[i];
             }
             packs[r.form_id] = std::move(p);
+        } else if (t == tag("SMQN")) {
+            u32 quest = 0;
+            for (const Subrecord &s : d.subs()) {
+                if (s.type == tag("NNAM") && s.size >= 4) quest = ref(r, rd32(s.data));
+                else if (s.type == tag("RNAM") && s.size >= 4 && quest) { // stored in 1/24 hours
+                    f32 h;
+                    memcpy(&h, s.data, 4);
+                    if (h > 0.f && h / 24.f > sm_hours[quest]) sm_hours[quest] = h / 24.f;
+                }
+            }
         } else if (t == tag("RACE")) {
             if (d.zstring(tag("EDID")).find("Horse") != std::string::npos) horse_races.insert(r.form_id);
             std::vector<u32> kw;
@@ -818,6 +830,9 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(actv.payload("quest_ai:ACTV"));
     R.payloads.push_back(dest.payload("quest_ai:DEST"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
+    for (const auto &sh : sm_hours) if (sh.second > 0.f) smhr.add(sh.first, sh.second);
+    R.payloads.push_back(smhr.payload("quest_ai:SMHR"));
+    R.counts["SMHR"] = (int)smhr.rows.size();
     for (const auto &rk : race_kw) rakw.add(rk.first, rakw.list(rk.second, 1));
     R.payloads.push_back(rakw.payload("quest_ai:RAKW"));
     R.payloads.push_back(qafi.payload("quest_ai:QAFI"));
@@ -841,7 +856,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     appendf(rep, "  HRSE %zu horse actor bases; %d packages ride a horse if possible\n", hrse.rows.size(), ride_horse);
     appendf(rep, "  QAFC %zu quests, %d alias factions (ALFC)\n", qafc.rows.size(), alias_fc);
     appendf(rep, "  TRIG: %d of them only named by a quest alias\n", trig_alias);
-    appendf(rep, "  RAKW %zu races with keywords\n", rakw.rows.size());
+    appendf(rep, "  RAKW %zu races with keywords; SMHR %zu quests with hours until reset\n", rakw.rows.size(), smhr.rows.size());
     appendf(rep, "  QAFI %zu quests, %d aliases forced into another (ALFI)\n", qafi.rows.size(), alias_fi);
     appendf(rep, "  IDLC %zu idles with a clip key derived from the animation event name\n", idlc.rows.size());
     appendf(rep, "  PKAI %zu packages (%d without a procedure tree in their template chain), %d leaves, %d inputs (%d "
