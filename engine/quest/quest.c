@@ -565,14 +565,25 @@ void osk_quest_alias_force(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form) {
     qs->alias_gen++;
 }
 
-/* Location-ref-type lookup in a location's LCSR list. */
-static u32 lctn_ref_of_type(const OskQuestSys *qs, u32 loc, u32 ref_type) {
+/* Location-ref-type lookup in a location's LCSR list. T-QUEST8: for alias `al` of `q`: a ref another alias of the quest
+ * holds is taken (the 25 bandits of Fort Hraggstad, CW01A), unless the alias allows reuse; a living, enabled one first. */
+static u32 lctn_ref_of_type(OskQuestSys *qs, u32 loc, const OskRecQust *q, const OskRecQuestAlias *al) {
     if (!qs->t.lctn || !loc) return 0;
     const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc);
     if (!l) return 0;
     const u32 *e = osk_q_list(qs->t.lctn, l->refs, 2);
-    for (u32 i = 0; i < l->refs.count; i++) if (e[2 * i] == ref_type) return e[2 * i + 1];
-    return 0;
+    u32 gone = 0;
+    for (u32 i = 0; i < l->refs.count; i++) {
+        const u32 f = e[2 * i + 1];
+        if (e[2 * i] != al->ref_type) continue;
+        int used = 0;
+        for (u32 k = 0; !used && k < q->aliases.count && !(al->flags & OSK_QALIAS_F_ALLOW_REUSE); k++)
+            used = qs->alias_fill[q->aliases.first + k] == f;
+        if (used) continue;
+        if (!osk_q_ref_dead(qs, f) && !osk_quest_ref_disabled(qs, f)) return f;
+        if (!gone) gone = f;
+    }
+    return gone;
 }
 
 /* T-QUEST8: GetRefTypeAliveCount / GetRefTypeDeadCount: the location's actors of a ref type that live (are there), or died
@@ -606,12 +617,13 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
             if (*fill) continue;
             if (deadline && !j->scan.active && osk_time_us() >= deadline) return 0;
             u32 f = a[i].resolved;
+            if (a[i].fill == OSK_QFILL_LOC_ALIAS_REF && qs->t.lctn && osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref)) f = 0; /* T-QUEST8: the converter's is the first of its type, not one of its own */
             if (!f) {
                 switch (a[i].fill) {
                 case OSK_QFILL_UNIQUE_ACTOR: if (a[i].unique_actor == 0x7u) f = OSK_PLAYER_REF; break; /* T-QUEST8: the player's record has no placed ref */
                 case OSK_QFILL_EXTERNAL: f = osk_quest_alias_ref(qs, a[i].ext_quest, (u32)a[i].alias_ref); break;
                 case OSK_QFILL_LOC_ALIAS_REF:
-                    f = lctn_ref_of_type(qs, osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref), a[i].ref_type);
+                    f = lctn_ref_of_type(qs, osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref), q, &a[i]);
                     break;
                 case OSK_QFILL_LOC_OF_ALIAS: {
                     const OskRecRefLoc *l = osk_q_refl(qs, osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref));

@@ -83,6 +83,7 @@ enum { /* how the alias is filled (as seen by the converter) */
 enum { /* alias FNAM flags (subset) */
     OSK_QALIAS_F_OPTIONAL = 0x0002,
     OSK_QALIAS_F_QUEST_OBJECT = 0x0004,
+    OSK_QALIAS_F_ALLOW_REUSE = 0x0008,
     OSK_QALIAS_F_ESSENTIAL = 0x0040,
     OSK_QALIAS_F_ALLOW_DISABLED = 0x0080,
     OSK_QALIAS_F_INITIALLY_DISABLED = 0x8000
