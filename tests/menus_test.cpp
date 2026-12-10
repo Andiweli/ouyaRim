@@ -182,6 +182,26 @@ int main() {
         CHECK(ui_map_marker(0x200, &flags) == 12); CHECK(flags == 3); CHECK(ui_map_marker(0x201, &flags) == -1);
         CHECK(osk_ui_set_map(nullptr, 0) == 0); CHECK(ui_map_marker(0x200, &flags) == -1);
     }
+    { // the player's own marker and the local map's fog, saved and loaded; with no room for the fog the save is still good
+        const f32 at[3] = {1000.f, -2000.f, 30.f}, far_off[3] = {9000.f, 0.f, 0.f};
+        for (const size_t room : {(size_t)4096, (size_t)200}) {
+            std::vector<u8> buf(room);
+            OskSaveWriter w;
+            OskSaveMeta meta{};
+            OskSaveImage img;
+            osk_ui_map_set_mark(at);
+            ui_fog_visit(0x3c, at, 0);
+            osk_save_writer_init(&w, buf.data(), (u32)buf.size());
+            osk_ui_map_write_chunk(&w);
+            osk_ui_map_reset_discovered();
+            CHECK(!osk_ui_map_mark()); CHECK(!ui_fog_seen(0x3c, at));
+            const u32 size = osk_save_finish(&w, &meta);
+            CHECK(size && osk_save_parse(buf.data(), size, &img) == OSK_OK);
+            osk_ui_map_read_chunk(&img);
+            CHECK(osk_ui_map_mark() && !std::memcmp(osk_ui_map_mark(), at, sizeof at));
+            CHECK(ui_fog_seen(0x3c, at) == (room > 1000)); CHECK(!ui_fog_seen(0x3c, far_off)); CHECK(!ui_fog_seen(0x3d, at));
+        }
+    }
     CHECK(osk_ui_set_art(nullptr,0) != 0); osk_ui_open(OSK_UI_TITLE); CHECK(!osk_ui_build_art(&out,&ctx));
     OskHudFile *hdr = (OskHudFile *)data.data(); hdr->kern_count = 0xffffffffu;
     CHECK(osk_ui_set_art(data.data(),data.size()) != 0);

@@ -449,7 +449,7 @@ typedef struct GfxState {
     const void *cur_mat_ub;
 
     /* built-in programs */
-    int prog_clear, prog_text, prog_fade;
+    int prog_clear, prog_text, prog_fade, prog_localmap;
     void *clear_tri;     /* static clear triangle vertices */
     const u16 *zero_idx; /* T-D1: 3 zero indices (degenerate triangle of OSK_GFX_DBG_DRAW_DUP) */
     u32 split_measure_frame;            /* T-D1: frame whose DRAW_SPLIT draws count shared vertices (0 = none) */
@@ -540,6 +540,10 @@ void gfx_clear_screen(void);
 void gfx_fade_screen(void);
 int gfx_text_init(void);
 u32 gfx_ui_image_kb(void); /* T-VMEM: GPU memory of the UI images (osk_gfx_ui_image), KB */
+int gfx_ui_image_of(const GfxMem *m, u32 w, u32 h); /* RGBA8, w a multiple of 8; osk_gfx_ui_image_free frees m */
+void gfx_localmap_render(void);
+int gfx_localmap_image(void);
+void gfx_localmap_bind_fog(void);
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);
 int gfx_text_record_begin(void);

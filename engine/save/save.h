@@ -64,6 +64,7 @@ typedef struct OskSaveChunk {
 #define OSK_SAVE_CHUNK_ENV OSK_FOURCC('E', 'N', 'V', 'T')      /* app: clock, weather selection */
 #define OSK_SAVE_CHUNK_QUEST OSK_FOURCC('Q', 'U', 'S', 'T')    /* osk_quest_save blob (quests, globals, refs, VM) */
 #define OSK_SAVE_CHUNK_MAP OSK_FOURCC('M', 'A', 'P', 'D')      /* ui: discovered map markers */
+#define OSK_SAVE_CHUNK_FOG OSK_FOURCC('F', 'O', 'G', 'W')      /* ui: where the player has been (the local map's fog of war) */
 #define OSK_SAVE_CHUNK_THUMB OSK_FOURCC('T', 'H', 'M', 'B')    /* optional thumbnail (reserved, not written yet) */
 #define OSK_SAVE_CHUNK_ACTORS OSK_FOURCC('A', 'C', 'T', 'R')   /* A1: osk_actors_save blob (dead refs, moved actors) */
 #define OSK_SAVE_CHUNK_COMBAT OSK_FOURCC('C', 'M', 'B', 'T')   /* A1: app: player combat state + NPC combatant registry */

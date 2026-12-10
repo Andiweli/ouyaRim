@@ -2300,7 +2300,7 @@ static void oa_take_results(void) {
 
 static void oa_begin(const OskFrameView *v) {
     OA.use = OA.use_edge = OA.fill = 0;
-    if (!OA.buf || W.mode != MODE_EXTERIOR || WO.off || WO.neon_on) return;
+    if (!OA.buf || W.mode != MODE_EXTERIOR || WO.off || WO.neon_on || v->local_map) return;
     const int st = osk_occ_async_poll();
     if (st < 0) { /* the test of an earlier build is still running */
         OA.skipped++;
@@ -2531,10 +2531,11 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (++WO.build == 0) WO.build = 1;
     int occ_neon = W.mode == MODE_EXTERIOR && WO.neon_on && !WO.off && (WO.nm_mesh_count || WO.nm_terr_count) && WO.cand;
     int occ_box = !occ_neon && W.mode == MODE_EXTERIOR && WO.box_count && !WO.off && W.cfg.occlusion_enabled && WO.cand;
+    if (v->local_map) occ_neon = occ_box = 0;
     int occ_on = occ_neon || occ_box;
     oa_begin(v); /* T-CORE3 */
     u32 ncand = 0;
-    PV.bits = pvs_select(v->cam_pos);
+    PV.bits = v->local_map ? NULL : pvs_select(v->cam_pos);
 
     osk_frustum_from_matrix(&W.frustum, v->view_proj);
     f32 fov = v->fov_y > 0.01f ? v->fov_y : 1.134f;
@@ -2547,9 +2548,9 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     cp.cam[2] = v->cam_pos[2];
     cp.size_k = kpx * kpx;
 
-    int rooms_on = rooms_update(v->cam_pos);
+    int rooms_on = !v->local_map && rooms_update(v->cam_pos);
     st->refs_culled_range = 0;
-    int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR;
+    int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR && !v->local_map;
     f32 fr_k = W.cfg.fade_range * W.cfg.fade_range_mult;
     f32 fr_grid = 2048.0f * (f32)(2u * W.cfg.detail_radius); /* 2048 (N - 1), N = 2 * detail_radius + 1 */
     st->rooms_total = rooms_on ? W.room_count : 0;
@@ -2740,7 +2741,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     else if (occ_box) occ_cull_and_emit(v, out, ncand);
     wm_emit(v, out); /* T-INTROVIS: script-moved refs */
     /* distant LOD */
-    for (u32 i = 0; i < W.lod_active_count; i++) {
+    for (u32 i = 0; i < W.lod_active_count && !v->local_map; i++) {
         LodActive *la = &W.lod_active[i];
         if (la->selected_frame != W.frame) continue;
         const OskWorldLodEntry *le = &W.lods[la->entry];

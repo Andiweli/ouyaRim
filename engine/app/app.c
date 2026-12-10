@@ -2126,6 +2126,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             CB.markers[nm].bearing = atan2f(dx, dy), CB.markers[nm++].kind = OSK_HUD_MARK_ENEMY;
     }
     nm += quest_markers(CB.markers + nm, OSK_HUD_MAX_MARKERS - nm); /* Q3: quest objective targets */
+    const f32 *mark = osk_ui_map_mark();
+    if (mark && !DR.interior && nm < OSK_HUD_MAX_MARKERS)
+        CB.markers[nm].bearing = atan2f(mark[0] - A.player.pos[0], mark[1] - A.player.pos[1]), CB.markers[nm++].kind = OSK_HUD_MARK_PLAYERSET;
     /* HUD */
     CB.enemy_t += dt;
     if ((CB.frame % 30) == 1) {
@@ -4645,6 +4648,88 @@ const OskAppFrame *osk_app_map_frame(u32 world, const f32 eye[3], f32 yaw, f32 p
     audio_frame(&A.frame.view, A.frame.hour);
     osk_res_update();
     return ready ? &M : NULL;
+}
+
+const OskAppFrame *osk_app_local_map_frame(const f32 centre[2], f32 width) {
+    static OskAppFrame M;
+    const f32 height = width * 9.f / 16.f, up = 8000.f, z0 = -30000.f, z1 = 40000.f; /* seen: from z0 to z1 below the eye */
+    osk_frame_next();
+    osk_stream_pump(1500);
+    memset(&M, 0, sizeof M);
+    OskFrameView *v = &M.view;
+    v->cam_pos[0] = centre[0];
+    v->cam_pos[1] = centre[1];
+    v->cam_pos[2] = A.player.pos[2] + up;
+    const f32 sx = 2.f / width, sy = 2.f / height, sz = 1.f / (z1 - z0), lit = DR.interior ? 0.5f : 1.f;
+    for (int i = 0; i < 3; i++) {
+        v->view[i * 5] = 1.f;
+        v->view[i * 4 + 3] = -v->cam_pos[i];
+        v->grade[i][i] = 1.f;
+        v->ambient_matrix[i][2] = 0.3f * lit;
+        v->ambient_matrix[i][3] = v->ambient_color[i] = 0.8f * lit;
+        v->sun_color[i] = 1.2f * lit;
+    }
+    v->view[15] = v->proj[15] = 1.f;
+    v->proj[0] = sx;
+    v->proj[5] = sy;
+    v->proj[10] = -sz;
+    v->proj[11] = -z0 * sz;
+    for (int c = 0; c < 4; c++) {
+        v->view_proj[c] = sx * v->view[c];
+        v->view_proj[4 + c] = sy * v->view[4 + c];
+        v->view_proj[8 + c] = -sz * v->view[8 + c];
+        v->view_proj[12 + c] = v->view[12 + c];
+    }
+    v->view_proj[11] -= z0 * sz;
+    v->fov_y = 2.f * atanf(height * 0.5f / up);
+    v->z_near = 10.f;
+    v->z_far = z1;
+    v->fog_far = 1.f;
+    v->sun_dir[0] = -0.4f, v->sun_dir[1] = 0.4f, v->sun_dir[2] = 0.825f;
+    v->env_valid = v->interior = v->local_map = 1;
+    M.draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * A.cfg.max_draws, 16);
+    M.draws.capacity = M.draws.items ? A.cfg.max_draws : 0;
+    osk_world_build_draws(v, &M.draws);
+    audio_frame(&A.frame.view, A.frame.hour);
+    osk_res_update();
+    return &M;
+}
+
+const OskUiLocalMap *osk_app_local_map(void) {
+    static OskUiLocalMap L;
+    const OskWorldCell *c[64];
+    const u32 n = osk_world_ready_cells(c, OSK_ARRAY_COUNT(c));
+    memset(&L, 0, sizeof L);
+    L.area[0] = L.area[1] = 1e9f;
+    L.area[2] = L.area[3] = -1e9f;
+    for (u32 i = 0; i < n; i++) {
+        for (u32 k = 0; k < 2; k++) {
+            f32 lo = (f32)(k ? c[i]->grid_y : c[i]->grid_x) * OSK_CELL_SIZE, hi = lo + OSK_CELL_SIZE;
+            if (c[i]->interior) {
+                lo = 1e9f, hi = -1e9f;
+                for (u32 r = 0; r < c[i]->ref_count; r++) {
+                    const f32 at = c[i]->refs[r].world[k * 4 + 3];
+                    if (at < lo) lo = at;
+                    if (at > hi) hi = at;
+                }
+            }
+            if (lo < L.area[k]) L.area[k] = lo;
+            if (hi > L.area[k + 2]) L.area[k + 2] = hi;
+        }
+        for (u32 k = 0; k < c[i]->door_count && L.door_count < OSK_ARRAY_COUNT(L.doors); k++) {
+            const OskDoorLink *d = &c[i]->doors[k];
+            if (d->ref_index >= c[i]->ref_count) continue;
+            const f32 *w = c[i]->refs[d->ref_index].world;
+            for (u32 a = 0; a < 3; a++) L.doors[L.door_count].pos[a] = w[a * 4 + 3];
+            char *name = L.doors[L.door_count++].name;
+            form_name(d->dest_cell_form_id, name, sizeof L.doors[0].name);
+            if (!name[0]) form_name(d->dest_world_form_id, name, sizeof L.doors[0].name);
+        }
+    }
+    if (DR.interior) form_name(DR.interior_cell, L.name, sizeof L.name);
+    else if (CB.location[0]) snprintf(L.name, sizeof L.name, "%s", CB.location);
+    else form_name(DR.cur_world, L.name, sizeof L.name);
+    return &L;
 }
 
 OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {

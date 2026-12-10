@@ -4,7 +4,7 @@
  *   Map: LCTN + REFL + STRP streamed on the IO thread (no game-thread reads), reduced at arrival to map markers
  *   (location name + MNAM marker position), then freed.
  * Owner: U1 (Q3: journal on the quest module's tables, the ~2 MB resident duplicate is gone). */
-#include "ui/ui.h"
+#include "ui/ui_internal.h"
 
 #include <osk/hash.h>
 #include <osk/records.h>
@@ -159,6 +159,7 @@ void osk_ui_records_shutdown(void) {
 
 /* ------------------------------------------------------------------ map */
 void osk_ui_map_update(const f32 p[3], u32 world, int interior) {
+    ui_fog_visit(world, p, interior);
     if (interior || !R.built) return;
     for (u32 i = 0; i < R.nmarkers; i++) {
         OskUiMarker *m = &R.markers[i];
@@ -189,7 +190,18 @@ const OskUiMarker *osk_ui_map_nearest(const f32 p[3], u32 world, int discovered_
     return best;
 }
 
+static f32 s_mark[3];
+static int s_marked;
+
+const f32 *osk_ui_map_mark(void) { return s_marked ? s_mark : NULL; }
+void osk_ui_map_set_mark(const f32 *pos) {
+    s_marked = pos != NULL;
+    if (pos) memcpy(s_mark, pos, sizeof s_mark);
+}
+
 void osk_ui_map_reset_discovered(void) {
+    s_marked = 0;
+    ui_fog_reset();
     for (u32 i = 0; i < R.nmarkers; i++) R.markers[i].discovered = 0;
     R.npending = 0;
 }
@@ -198,7 +210,7 @@ void osk_ui_map_write_chunk(OskSaveWriter *w) {
     u32 room = 0;
     u8 *p = osk_save_begin(w, OSK_SAVE_CHUNK_MAP, 1, &room);
     if (!p) return;
-    u32 n = 0, cap = room >= 4 ? (room - 4) / 4 : 0;
+    u32 n = 0, cap = room >= 16 ? (room - 16) / 4 : 0;
     u32 *ids = (u32 *)(void *)p; /* chunk payloads are 4-byte aligned */
     if (R.built) {
         for (u32 i = 0; i < R.nmarkers && n < cap; i++)
@@ -207,16 +219,20 @@ void osk_ui_map_write_chunk(OskSaveWriter *w) {
         for (u32 i = 0; i < R.npending && n < cap; i++) ids[1 + n++] = R.pending[i];
     }
     if (cap) ids[0] = n;
-    osk_save_end(w, cap ? 4 + n * 4 : 0);
+    if (cap && s_marked) memcpy(&ids[1 + n], s_mark, sizeof s_mark);
+    osk_save_end(w, !cap ? 0 : 4 + n * 4 + (s_marked ? (u32)sizeof s_mark : 0));
+    ui_fog_write(w);
 }
 
 void osk_ui_map_read_chunk(const OskSaveImage *img) {
     u32 size = 0;
     const u32 *ids = (const u32 *)osk_save_find(img, OSK_SAVE_CHUNK_MAP, &size, NULL);
     osk_ui_map_reset_discovered();
+    ui_fog_read(img);
     if (!ids || size < 4) return;
     u32 n = ids[0];
     if (n > (size - 4) / 4) n = (size - 4) / 4;
+    if (size >= 4 + n * 4 + sizeof s_mark) osk_ui_map_set_mark((const f32 *)&ids[1 + n]);
     for (u32 i = 0; i < n && R.npending < MAX_PENDING; i++) R.pending[R.npending++] = ids[1 + i];
     if (R.built) apply_pending();
 }

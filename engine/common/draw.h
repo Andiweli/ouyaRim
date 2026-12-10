@@ -96,6 +96,10 @@ typedef struct OskDrawList {
 #define OSK_LSET_CAP_VERTEX 0xFFFFFFFFu /* OskFrameView.light_set_cap: no draw is lit per pixel */
 #define OSK_LSET_CAP_PIXEL 0xFFFFFFFEu  /* ... every draw whose program can is, however small (light_sets.txt 3, A/B) */
 
+/* The local map's fog of war: 255 where it has lifted. */
+#define OSK_LOCAL_MAP_FOG_W 104
+#define OSK_LOCAL_MAP_FOG_H 56
+
 typedef struct OskFrameView {
     f32 view[16];         /* row-major */
     f32 proj[16];
@@ -134,6 +138,7 @@ typedef struct OskFrameView {
      * OSK_LSET_CAP_VERTEX = none). */
     u32 light_sets, light_set_count, light_set_cap;
     f32 light_set[OSK_VIEW_LIGHTS][8];
+    u32 local_map;            /* 1 = the local map: straight down on the loaded cells, nothing hidden, no distant land */
     u32 world_map;            /* 1 = the map screen's picture (world_map.c), 2 = with its own land textures */
     f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */
 } OskFrameView;

@@ -894,6 +894,8 @@ static int swf_image_up(const SwfImage *im) {
 }
 static void swf_quad(int image, const SwfQuad *q) { osk_gfx_ui_poly(image, q->x, q->y, q->u0, q->v0, q->u1, q->v1, q->rgba, q->add); }
 
+static int s_under_local; /* UI image: the world map under the open local map */
+
 static int menu_art_draw(const OskUiContext *ctx) {
     if (osk_ui_swf_draw()) return 1;
     if (!osk_ui_build_art(&s_menu_list, ctx)) return 0;
@@ -1284,15 +1286,6 @@ int main(void) {
         int route_owns_input = route == OSK_ROUTE_RUNNING;
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
         if (!route_owns_input) menu_script_frame(&in, dt > 0.1f ? 0.1f : dt);
-        { /* TMPDBG */
-            static int k; static f32 tt;
-            if (F && !k && (tt += dt) > 1.f) {
-                FILE *df = fopen("ux0:data/opensk/mapdbg.txt", "r");
-                k = 1;
-                float p[3], h; unsigned w;
-                if (df) { if (fscanf(df, "%x %f %f %f %f", &w, p, p + 1, p + 2, &h) == 5) { osk_ui_map_show_all(1); osk_app_travel(w, 0, p, h); } fclose(df); }
-            }
-        } /* TMPDBG */
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
         const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
@@ -1389,8 +1382,23 @@ int main(void) {
         }
         OskUiMapView mv;
         const OskAppFrame *map = NULL; /* the map screen's world, instead of the game's */
-        if ((s_backdrop == 2 || s_backdrop < 0) && osk_ui_map_view(&mv)) map = osk_app_map_frame(mv.world, mv.eye, mv.yaw, mv.pitch);
-        else F = osk_app_frame(&in, dt);
+        int local = 0; /* the local map's picture */
+        if ((s_backdrop == 2 || s_backdrop < 0) && osk_ui_map_view(&mv)) {
+            if (mv.local && s_under_local) {
+                map = osk_app_local_map_frame(mv.centre, mv.width);
+                local = osk_gfx_local_map(&map->view, (OskDrawList *)&map->draws, mv.fog);
+            } else {
+                map = osk_app_map_frame(mv.world, mv.eye, mv.yaw, mv.pitch);
+                if (map && mv.local) s_under_local = osk_gfx_local_map_under(&map->view, (OskDrawList *)&map->draws);
+            }
+        } else {
+            F = osk_app_frame(&in, dt);
+        }
+        if (!map || !mv.local) {
+            s_under_local = 0;
+            osk_gfx_local_map_close();
+        }
+        osk_ui_swf_picture(local);
         OSK_ZONE_END();
         OskAppLootRequest loot; /* I1: CROSS on a container / corpse -> transfer screen (pauses the game) */
         if (osk_app_take_loot_request(&loot) && !osk_ui_active() &&
@@ -1403,8 +1411,9 @@ int main(void) {
         if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
         ui_context(&ctx, F);
         ctx.map_shown = map != NULL;
+        ctx.local = map ? osk_app_local_map() : NULL;
         if (!osk_app_is_paused()) {
-            osk_ui_map_update(F->player_pos, ctx.world_form, (int)F->interior);
+            osk_ui_map_update(F->player_pos, F->location_form, (int)F->interior);
             S.played = 1;
         }
 
@@ -1421,7 +1430,8 @@ int main(void) {
         osk_gfx_set_sky_clouds(seen->sky_clouds, seen->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_sky_night(&seen->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
-        if (map) osk_gfx_submit(&map->view, (OskDrawList *)&map->draws);
+        if (s_under_local) osk_gfx_ui_quad(s_under_local, 0.f, 0.f, 960.f, 544.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
+        else if (map) osk_gfx_submit(&map->view, (OskDrawList *)&map->draws);
         else if (s_backdrop == 2) osk_gfx_backdrop_draw(0xffffffffu);
         else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */

@@ -89,6 +89,9 @@ const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
 /* Instead of osk_app_frame while the map screen is up (the game is paused): the map's world seen from `eye`, in the
  * original's map weather. view and draws only; NULL until it has loaded. */
 const OskAppFrame *osk_app_map_frame(u32 world_form_id, const f32 eye[3], f32 yaw, f32 pitch);
+/* The same for the local map: `width` units of the loaded cells around `centre`, from above, 16:9. */
+const OskAppFrame *osk_app_local_map_frame(const f32 centre[2], f32 width);
+const struct OskUiLocalMap *osk_app_local_map(void);
 /* Fast travel: time goes by, then osk_app_travel. */
 OskResult osk_app_fast_travel(u32 world_form_id, const f32 pos[3], f32 heading);
 /* Teleport (feet position); z <= -1e9 snaps to terrain once it is loaded. */

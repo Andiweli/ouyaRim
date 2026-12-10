@@ -268,8 +268,14 @@ int osk_ui_swf_overlay(OskUiScreen s, int wanted, OskInput *in, const OskUiConte
     return 1;
 }
 
+static int s_picture;
+void osk_ui_swf_picture(int image) { s_picture = image; }
 static void emit(void *user, const SwfQuad *q) {
     (void)user;
+    if (q->img == SWF_PICTURE) {
+        if (s_picture > 0) L.host.poly(s_picture, q);
+        return;
+    }
     L.host.poly(q->img >= 0 && (u32)q->img < M.nimg ? M.img[q->img] : 0, q);
 }
 int osk_ui_swf_draw(void) {

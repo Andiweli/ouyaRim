@@ -279,15 +279,28 @@ int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear) {
     return ui_take(slot, t, (float)w / (float)stride); /* uv inputs are in units of the caller's width */
 }
 
-static int ui_image_bc(const void *blocks, u32 w, u32 h, u32 block, SceGxmTextureFormat fmt) {
+int gfx_ui_image_of(const GfxMem *m, u32 w, u32 h) {
+    const int slot = ui_slot();
+    OskGpuTexture t = slot < 0 ? 0 : gfx_texture_create_raw(m->ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1, 0);
+    if (!t) return -1;
+    SceGxmTexture *tx = (SceGxmTexture *)gfx_texture_get(t);
+    sceGxmTextureSetMinFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    s_ui_mem[slot] = *m;
+    return ui_take(slot, t, 1.0f);
+}
+
+int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h) {
     osk_gfx_rt_sync();
     const int slot = ui_slot();
     if (!blocks || w < 4 || h < 4 || (w & (w - 1)) || (h & (h - 1)) || slot < 0) return -1;
-    const u32 size = (w / 4u) * (h / 4u) * block;
+    const u32 size = (w / 4u) * (h / 4u) * 16u;
     GfxMem *m = &s_ui_mem[slot];
     if (gfx_mem_alloc(size, 256, GFX_POOL_MAIN, m) < 0 && gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, m) < 0) return -1;
     memcpy(m->ptr, blocks, size);
-    OskGpuTexture t = gfx_texture_create_raw(m->ptr, fmt, w, h, 1, 1);
+    OskGpuTexture t = gfx_texture_create_raw(m->ptr, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR, w, h, 1, 1);
     if (!t) return -1;
     SceGxmTexture *tx = (SceGxmTexture *)gfx_texture_get(t);
     sceGxmTextureSetMinFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
@@ -296,8 +309,6 @@ static int ui_image_bc(const void *blocks, u32 w, u32 h, u32 block, SceGxmTextur
     sceGxmTextureSetVAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
     return ui_take(slot, t, 1.f);
 }
-int osk_gfx_ui_image_bc1(const void *blocks, u32 w, u32 h) { return ui_image_bc(blocks, w, h, 8, SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR); }
-int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h) { return ui_image_bc(blocks, w, h, 16, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR); }
 
 void osk_gfx_ui_image_free(int image) {
     if (image <= 0 || image >= (int)s_ui_count || !s_ui_tex[image]) return;
@@ -439,7 +450,6 @@ void gfx_text_flush(void) {
     }
     if (!s_quads || !s_verts) return;
     text_state();
-    GfxProgram *p = gfx_program(g_gfx.prog_text);
     sceGxmSetVertexStream(g_gfx.ctx, 0, s_verts);
     /* runs of quads with the same image, in call order (HUD art, glyphs, debug text, rects interleave) */
     for (u32 q0 = 0; q0 < s_quads;) {
@@ -447,6 +457,10 @@ void gfx_text_flush(void) {
         while (q1 < s_quads && s_quad_img[q1] == s_quad_img[q0]) q1++;
         u8 img = s_quad_img[q0];
         OskGpuTexture t = img ? s_ui_tex[img] : s_font;
+        const int local_map = img && img == gfx_localmap_image(), prog = local_map ? g_gfx.prog_localmap : g_gfx.prog_text;
+        GfxProgram *p = gfx_program(prog);
+        gfx_set_program(prog);
+        if (local_map) gfx_localmap_bind_fog();
         if (p->sampler_font >= 0) sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)p->sampler_font, gfx_texture_get(t));
         text_draw(p, q0, q1 - q0);
         q0 = q1;

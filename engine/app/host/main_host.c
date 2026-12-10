@@ -843,6 +843,7 @@ int main(int argc, char **argv) {
             c.map_heading = F->map_heading;
             c.map_world = F->map_world;
             c.map_shown = 1;
+            c.local = osk_app_local_map();
             c.hour = F->hour;
             c.day = F->day;
             c.quests = osk_quest_app_sys();

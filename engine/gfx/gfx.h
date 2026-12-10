@@ -234,11 +234,14 @@ void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, fl
  * at once (call right after osk_gfx_begin_frame, instead of submitting the world). grab returns 0, -1 = none. */
 int osk_gfx_backdrop_grab(void);
 void osk_gfx_backdrop_draw(u32 rgba);
-/* T-GLITCH3 world map: a UBC1 (BC1, 1-bit punch-through alpha) GXM-swizzled image, w x h powers of two, `blocks` =
- * (w/4)*(h/4) 8-byte blocks. Copied once into the main pool (CDRAM if main is full), bilinear, clamped. Returns an id
- * for osk_gfx_ui_quad, or -1 (no slot / memory). */
-int osk_gfx_ui_image_bc1(const void *blocks, u32 w, u32 h);
-int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h); /* the same with 16-byte BC3 blocks (smooth alpha) */
+/* The local map: the next frame first draws `list` seen through `view` into a picture; returns its UI image (0 = no
+ * memory). It shows grey with outlines, where `fog` (OSK_LOCAL_MAP_FOG_W x H) lets it. _under: the same for a plain picture. */
+int osk_gfx_local_map(const OskFrameView *view, OskDrawList *list, const u8 *fog);
+int osk_gfx_local_map_under(const OskFrameView *view, OskDrawList *list);
+void osk_gfx_local_map_close(void);
+/* A BC3 image, w x h powers of two, GXM-swizzled. Copied once into the main pool (CDRAM if main is full), bilinear,
+ * clamped. Returns an id for osk_gfx_ui_quad, or -1 (no slot / memory). */
+int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h);
 void osk_gfx_ui_image_free(int image); /* once the GPU is done with it; the id may be handed out again */
 /* A quad with any corners (top-left, top-right, bottom-right, bottom-left): image * rgba + add (0x00BBGGRR). Image 0 =
  * plain colour. */
