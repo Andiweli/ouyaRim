@@ -202,6 +202,11 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
         const int cost = dd < 0 ? 99 : dd + 3 * (int)pick_count(pick_key(v->choice_topic[c], v->speaker));
         if (dd >= 0 && cost < bd) { bd = cost; best = (int)c; }
     }
+    if (getenv("OSK_TALK_LIST"))
+        for (u32 c = 0; c < v->nchoices; c++)
+            OSK_LOGI("choice %u/%u of %08x (quest %s): %08x depth %d picks %u skip %d", c, (unsigned)v->nchoices, (unsigned)v->info, osk_quest_edid(qs, quest),
+                     (unsigned)v->choice_topic[c], topic_depth(qs, v->choice_topic[c]), (unsigned)pick_count(pick_key(v->choice_topic[c], v->speaker)),
+                     topic_sets_skipped_stage(qs, quest, v->choice_topic[c]));
     /* ... and the answers of this very line not tried yet before one that was (it may lead there over a longer way) */
     const OskRecInfo *line = v->info && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
     if (best >= 0 && line && line->choices.count > 1 && pick_count(pick_key(v->choice_topic[best], v->speaker)) >= 1)
@@ -215,7 +220,8 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     for (u32 c = 0; g_ntgt2 && c < v->nchoices; c++) {
         if (pick_count(pick_key(v->choice_topic[c], v->speaker)) >= 2 || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         const int dd = topic_depth_to(qs, v->choice_topic[c], g_tgt2, g_ntgt2);
-        if (dd >= 0 && dd < bd) { bd = dd; best = (int)c; }
+        const int cost = dd < 0 ? 99 : dd + 3 * (int)pick_count(pick_key(v->choice_topic[c], v->speaker));
+        if (dd >= 0 && cost < bd) { bd = cost; best = (int)c; }
     }
     if (best >= 0) return best;
     for (u32 c = 0; c < v->nchoices; c++) {
