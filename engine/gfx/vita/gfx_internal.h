@@ -302,6 +302,7 @@ typedef struct GfxSubDraw {
     const void *cpu_vb;      /* T-NEON: cached MAIN-RAM bind-pose vertices for CPU skinning (NULL when off) */
     u32 vertex_count;        /* T-NEON: OskSubmesh.vertex_count */
     u8 hair_tint[4];         /* T-NEON: [0..2] NIF hair tint bytes (/128), [3] = 1 when HAIR tinted */
+    u8 clamp;                /* OSK_CLAMP_* of the material (its diffuse texture does not repeat) */
     u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
 } GfxSubDraw;
 

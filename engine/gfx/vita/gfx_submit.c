@@ -462,6 +462,22 @@ static void set_texture(int unit, const SceGxmTexture *t) {
     g_gfx_extra_building.terrain_tex_binds += (u32)s_terrain_draw;
 }
 
+/* Diffuse texture of a material whose texture must not repeat (OskMaterial.clamp_mode: most effects): the bound copy of
+ * the descriptor gets the clamp, the shared texture object keeps its wrap. */
+static void set_diffuse(const GfxSubDraw *d) {
+    const SceGxmTexture *t = gfx_texture_get(d->diffuse);
+    if (!d->clamp || !d->diffuse || d->vb2) { set_texture(0, t); return; }
+    if (g_gfx.dbg & OSK_GFX_DBG_TEX_TINY) { set_texture(0, t); return; }
+    const SceGxmTexture *tag = (const SceGxmTexture *)((uintptr_t)t | d->clamp); /* bind cache: 4-byte aligned pointer */
+    if (g_gfx.cur_tex[0] == tag) return;
+    SceGxmTexture c = *t;
+    if (d->clamp & OSK_CLAMP_S) sceGxmTextureSetUAddrMode(&c, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    if (d->clamp & OSK_CLAMP_T) sceGxmTextureSetVAddrMode(&c, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmSetFragmentTexture(g_gfx.ctx, 0, &c);
+    g_gfx.cur_tex[0] = tag;
+    g_gfx.stats_building.texture_changes++;
+}
+
 /* ---- clear ------------------------------------------------------------------------------------ */
 
 void gfx_clear_screen(void) {
@@ -924,7 +940,7 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         g_gfx_extra_building.ub_binds++;
     }
     s_terrain_draw = d->vb2 != NULL;
-    if (p->tex_units) set_texture(0, gfx_texture_get(d->diffuse));
+    if (p->tex_units) set_diffuse(d);
     if (d->vb2) {
         for (int l = 0; l < 4 && l + 1 < p->tex_units; l++) set_texture(l + 1, gfx_texture_get(d->layer[l]));
     } else if (p->sampler_normal >= 0) {
@@ -1254,7 +1270,7 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
 static inline int same_ref_state_match(const OskDrawItem *a, const GfxSubDraw *da,
                                        const OskDrawItem *b, const GfxSubDraw *db) {
     return a->world && a->world == b->world && a->mesh == b->mesh && da->state == db->state &&
-           da->diffuse == db->diffuse && da->normal == db->normal && da->mat_ub == db->mat_ub &&
+           da->diffuse == db->diffuse && da->clamp == db->clamp && da->normal == db->normal && da->mat_ub == db->mat_ub &&
            !da->anim && !db->anim && memcmp(da->layer, db->layer, sizeof da->layer) == 0 &&
            memcmp(a->tint, b->tint, 4) == 0 && a->sun_shade == b->sun_shade;
 }

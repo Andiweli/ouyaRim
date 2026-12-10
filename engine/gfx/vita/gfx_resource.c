@@ -822,6 +822,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             }
         }
         d->diffuse = (textures && h->material_count) ? textures[sm[i].material].diffuse : 0;
+        d->clamp = h->material_count ? (mt->clamp_mode & (OSK_CLAMP_S | OSK_CLAMP_T)) : 0;
         d->normal = (textures && h->material_count) ? textures[sm[i].material].normal : 0;
         d->alpha_ref = (mt->flags & OSK_MAT_ALPHA_TEST) ? mt->alpha_ref / 255.0f : 0.0f;
         d->material = h->material_count ? sm[i].material : 0;
