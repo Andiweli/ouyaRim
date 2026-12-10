@@ -1009,6 +1009,10 @@ static void snow_init_from_pak(void) {
     else OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
 }
 
+/* sun.txt (host env OSK_SUN): strength of the exterior sunlight in percent, 100 = Skyrim's own (default) */
+static f32 s_sun_scale = 1.f, s_sun_scale_run = 1.f;
+void osk_app_set_sun_scale(f32 k) { s_sun_scale = k > 0.f ? k : s_sun_scale_run; }
+
 /* T-EFFECT2 (osk/effpal.h): fitted effect palettes; the Vita main gives them to the renderer (effect_fast.txt uses them) */
 static void *s_effpal_payload;
 static u32 s_effpal_n;
@@ -4039,6 +4043,12 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     emit_init_from_pak();
     snow_init_from_pak(); /* T-SNOW */
     effpal_init_from_pak(); /* T-EFFECT2 */
+    {
+        char v[32];
+        f32 k = app_toggle_str("sun.txt", "OSK_SUN", v, sizeof v) ? (f32)atof(v) * 0.01f : 1.f;
+        s_sun_scale = s_sun_scale_run = k > 0.f && k <= 2.f ? k : 1.f;
+        if (s_sun_scale != 1.f) OSK_LOGI("app: exterior sunlight at %.0f %%", (double)(s_sun_scale * 100.f));
+    }
     particles_init_from_pak(); /* T-PARTICLES */
     if (!cfg->no_audio) audio_init();
 
@@ -4281,6 +4291,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_env_set_position(&A.env, F->view.cam_pos[0], F->view.cam_pos[1]);
         osk_env_update(&A.env, dt, &A.env_state);
         osk_env_apply_frame_view(&A.env_state, &F->view);
+        if (!F->view.interior) /* sun.txt: stand-in for the shadows Skyrim's sun casts (there are none here) */
+            for (int i = 0; i < 3; i++) F->view.sun_color[i] *= s_sun_scale;
         OSK_ZONE_END();
         F->env_active = 1;
         F->weather_form_id = A.env_state.weather_form_id;
