@@ -21,9 +21,10 @@
  *               osk_res_mesh_from_memory: textures + palette resolve like any mesh) are created on first use and
  *               released 300 frames after their last use.
  *   fill budget est. pixels = sum over drawn particles of the projected quad area (clipped to the screen, a particle's
- *               half size capped at `max_px` pixels). Batches are added cheapest first; a batch that does not fit is drawn
- *               with its quads shrunk to the remaining budget (half size x sqrt(room / cost)) when at least 20 % of it fits,
- *               else dropped this frame (large near-camera fog / smoke sheets are the first to shrink or go).
+ *               half size capped at `max_px` pixels). One decision per material: additive ones first (fire), then the cheapest;
+ *               a material that does not fit is drawn with its quads shrunk to the remaining budget (half size x
+ *               sqrt(room / cost)) when at least 20 % of it fits, else left out. Costs and sizes are smoothed over half a
+ *               second, so neither flickers. Additive emitters ignore `birth_scale`.
  * Main thread only (the cell event, frame and stats calls).
  */
 #ifndef OSK_FX_PARTICLES_H

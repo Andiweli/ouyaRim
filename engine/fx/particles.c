@@ -66,6 +66,8 @@ typedef struct MatMesh {
     OskResMesh res;
     u32 last_frame;
     u8 want; /* T-RTIDLE: make it in osk_particles_idle */
+    f32 cost, scale;  /* fill budget: smoothed estimated pixels; current quad scale (0 = left out) */
+    u32 budget_frame; /* P.frame of both; not last frame = start over */
 } MatMesh;
 
 static struct {
@@ -578,7 +580,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     s->clock += dt;
     f32 tc = ctl_time(e, s->clock);
     if (emitting(e, tc)) {
-        s->accum += birth_rate(e, tc) * s->rate_scale * s->lod_emit * P.cfg.birth_scale * dt;
+        s->accum += birth_rate(e, tc) * s->rate_scale * s->lod_emit * (s->additive ? 1.f : P.cfg.birth_scale) * dt; /* flames keep their rate: few particles, a lower one flickers */
         u32 nb = (u32)s->accum;
         s->accum -= (f32)nb;
         if (nb > s->allow) nb = s->allow;
@@ -760,9 +762,18 @@ static int slot_key_cmp(const void *a, const void *b) {
     if (bx != by) return bx < by ? -1 : 1;
     return 0;
 }
-static int batch_cost_cmp(const void *a, const void *b) {
-    f32 x = ((const Batch *)a)->est_px, y = ((const Batch *)b)->est_px;
-    return x < y ? -1 : (x > y ? 1 : 0);
+/* Fill budget, one decision per material and smoothed over time (a decision per frame and batch made flames and smoke jump
+ * between sizes as particles were born and died). */
+typedef struct MatCost {
+    u32 material, first, count; /* batches */
+    f32 est;
+    u8 additive;
+} MatCost;
+static int mat_cost_cmp(const void *a, const void *b) { /* fire and embers first, then the cheapest */
+    const MatCost *x = (const MatCost *)a, *y = (const MatCost *)b;
+    if (x->additive != y->additive) return x->additive ? -1 : 1;
+    f32 cx = P.mm[x->material].cost, cy = P.mm[y->material].cost;
+    return cx < cy ? -1 : (cx > cy ? 1 : 0);
 }
 
 typedef struct DepthKey {
@@ -931,21 +942,50 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         }
         i = j;
     }
-    qsort(bt, nb, sizeof *bt, batch_cost_cmp); /* cheapest first: torches / embers survive, fog sheets go first */
+    const f32 budget = P.cfg.fill_budget_px;
+    f32 fit = 1.f;
+    if (budget > 0.f && nb) {
+        MatCost *mc = (MatCost *)osk_frame_alloc(nb * sizeof(MatCost), 8);
+        if (!mc) return 0;
+        u32 nm = 0;
+        const f32 k = dt < 0.5f ? dt * 2.f : 1.f;
+        for (u32 i = 0; i < nb;) { /* batches are sorted by material */
+            MatCost *c = &mc[nm++];
+            memset(c, 0, sizeof *c);
+            c->material = bt[i].material;
+            c->first = i;
+            c->additive = bt[i].additive;
+            for (; i < nb && bt[i].material == c->material; i++) c->est += bt[i].est_px;
+            c->count = i - c->first;
+            MatMesh *m = &P.mm[c->material];
+            if (m->budget_frame + 1 != P.frame) m->cost = c->est, m->scale = -1.f;
+            else m->cost += (c->est - m->cost) * k;
+            m->budget_frame = P.frame;
+        }
+        qsort(mc, nm, sizeof *mc, mat_cost_cmp);
+        f32 want = 0.f, drawn = 0.f;
+        for (u32 i = 0; i < nm; i++) {
+            MatMesh *m = &P.mm[mc[i].material];
+            f32 room = budget - want, t = 1.f;
+            if (m->cost > room) t = room >= 0.2f * m->cost ? sqrtf(room / m->cost) : 0.f;
+            want += m->cost * t * t;
+            if (m->scale < 0.f) m->scale = t;
+            else if (m->scale < t) m->scale = m->scale + k < t ? m->scale + k : t;
+            else m->scale = m->scale - k > t ? m->scale - k : t;
+            drawn += mc[i].est * m->scale * m->scale;
+        }
+        if (drawn > budget) fit = sqrtf(budget / drawn);
+    }
     u32 added = 0;
     f32 px = 0.f;
     for (u32 bi = 0; bi < nb; bi++) {
         Batch *b = &bt[bi];
-        f32 shrink = 1.f; /* over budget: shrink the batch's quads (area x room / cost) when >= 20 % fits, else drop */
-        if (P.cfg.fill_budget_px > 0.f && px + b->est_px > P.cfg.fill_budget_px) {
-            f32 room = P.cfg.fill_budget_px - px;
-            if (room < 0.2f * b->est_px) {
-                P.st.dropped_budget++;
-                continue;
-            }
-            shrink = sqrtf(room / b->est_px);
-            b->est_px = room;
-            P.st.shrunk++;
+        f32 shrink = 1.f;
+        if (budget > 0.f) {
+            shrink = P.mm[b->material].scale * fit;
+            if (shrink < 0.05f) { P.st.dropped_budget++; continue; }
+            b->est_px *= shrink * shrink;
+            if (shrink < 1.f) P.st.shrunk++;
         }
         if (out->count >= out->capacity) { P.st.dropped_budget++; continue; }
         OskGpuMesh g = material_mesh(b->material);

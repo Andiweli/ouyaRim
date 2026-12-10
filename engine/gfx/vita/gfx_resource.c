@@ -482,14 +482,16 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     return p;
 }
 
-/* Greyscale-to-palette variant of a blended effect (OSK_MAT_PALETTE_COLOR and/or _ALPHA), -1 = none. Selected per draw
+/* Greyscale-to-palette variant of an effect (OSK_MAT_PALETTE_COLOR and/or _ALPHA), -1 = none. Opaque ones too (hot coals:
+ * grey without it); alpha-tested ones have no such program. Selected per draw
  * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
  * raw greyscale texture * BaseColor. */
 static s16 palette_program(const OskMaterial *m, int layout, int base_program, u32 synth) {
-    if (base_program < 0 || !(m->flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) || !(m->flags & OSK_MAT_ALPHA_BLEND) ||
+    if (base_program < 0 || !(m->flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) ||
+        (!(m->flags & OSK_MAT_ALPHA_BLEND) && ((m->flags & OSK_MAT_ALPHA_TEST) || !(m->flags & OSK_MAT_PALETTE_COLOR))) ||
         (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
         return -1;
-    int blend = blend_from_ni(m->blend_src, m->blend_dst);
+    int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
     const char *fs = blend_is_additive(blend) ? "effect_pal_add_f" : "effect_pal_f";
     const char *vs = synth == OSK_SYNTH_PARTICLE ? "particle_v" : "effect_v"; /* T-PARTICLES */
     const OskEffPal *fit;
@@ -632,7 +634,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     }
     if (effect) { /* effects reuse specular[] for falloff: no specular colour */
         b->v[OSK_M_SPEC][0] = b->v[OSK_M_SPEC][1] = b->v[OSK_M_SPEC][2] = 0.0f;
-        if (synth == OSK_SYNTH_PARTICLE && (m->flags & OSK_MAT_SOFT_EFFECT)) b->v[OSK_M_EXTRA1][1] = 0.7f; /* particle_v */
+        if (synth == OSK_SYNTH_PARTICLE && (m->flags & OSK_MAT_SOFT_EFFECT)) b->v[OSK_M_EXTRA1][1] = 0.35f; /* particle_v */
         const OskEffPal *fit;
         if (effect_fast(m, &fit)) { /* T-EFFECT2 (inc_effect2_vert.cg) */
             b->v[OSK_M_EXTRA1][0] = blend_is_additive(blend_from_ni(m->blend_src, m->blend_dst)) ? 1.0f : 0.0f;
@@ -1026,6 +1028,7 @@ static void tex_sampling_palette(OskGpuTexture h) {
     if (i < 0 || h == s_default_tex || h == s_default_normal) return;
     SceGxmTexture *t = &s_tex[i].tex;
     sceGxmTextureSetMipFilter(t, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+    sceGxmTextureSetMipmapCount(t, 1); /* the filter off still picks the nearest mip: every 2x2 pixels took another one */
     sceGxmTextureSetUAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
     sceGxmTextureSetVAddrMode(t, SCE_GXM_TEXTURE_ADDR_CLAMP);
 }

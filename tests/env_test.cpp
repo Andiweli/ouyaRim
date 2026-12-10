@@ -312,6 +312,15 @@ static void test_sun(OskEnv &e) {
     CHECK_NEAR(s.sun_dir[0] * s.sun_dir[0] + s.sun_dir[1] * s.sun_dir[1] + s.sun_dir[2] * s.sun_dir[2], 1.0, 1e-5);
     s = at(e, 9.0f);
     CHECK(s.sun_dir[0] > 0 && s.sun_dir[2] > 0);
+    // the directional light: +-200 at two hours inside the window (8, 18), straight in between, back over the night
+    s = at(e, 13.0f);
+    CHECK(std::fabs(s.light_dir[0]) < 1e-3f && s.light_dir[1] > 0.1f && s.light_dir[2] > 0.98f);
+    s = at(e, 8.0f);
+    CHECK_NEAR(s.light_dir[0] / s.light_dir[2], 200.0 / 150.0, 1e-3);
+    s = at(e, 18.0f);
+    CHECK_NEAR(s.light_dir[0] / s.light_dir[2], -200.0 / 150.0, 1e-3);
+    s = at(e, 1.0f);
+    CHECK_NEAR(s.light_dir[0] / s.light_dir[2], 0.0, 1e-3);
 }
 
 static void test_ambient_and_grade(OskEnv &e) {

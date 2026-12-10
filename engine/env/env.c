@@ -169,7 +169,13 @@ static void eval_bodies(const OskEnv *env, const OskEnvClimate *c, OskEnvState *
     const f32 x = h->sun_dir_x_extreme, y = h->sun_y_extreme, z = fabsf(h->sun_z_extreme);
     const f32 ct = cosf(theta), st = sinf(theta);
     s->sun_dir[0] = ct * x; s->sun_dir[1] = -y; s->sun_dir[2] = st * z;
-    s->light_dir[0] = ct * x; s->light_dir[1] = -y; s->light_dir[2] = fabsf(st) * z;
+    /* The directional light, MEASURED in the real game (its shader constants at 14 hours of the day, SkyrimClimate
+     * 5.5-10 / 16-20.5): (X, 20, 150) normalised, X straight from +200 at 7:30 to -200 at 18:30 and back over the night.
+     * So it leans north (+Y), not south, and never drops under 37 degrees. 7:30 / 18:30 read as window begin + 2 h / end - 2 h
+     * (INFERRED: one climate measured). */
+    const f32 lr = rise + 2.0f, ls = set - 2.0f, ld = ls > lr ? ls - lr : 1.0f;
+    const f32 lt = hour >= lr && hour < ls ? (hour - lr) / ld : 1.0f - (hour >= ls ? hour - ls : hour + 24.0f - ls) / (24.0f - ld);
+    s->light_dir[0] = x * (1.0f - 2.0f * lt); s->light_dir[1] = 0.5f * y; s->light_dir[2] = z;
     normalize3(s->sun_dir);
     normalize3(s->light_dir);
     /* the disc fades over half an hour at each end of the window */
