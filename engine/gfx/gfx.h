@@ -360,6 +360,10 @@ void osk_gfx_set_light_sets(int on);
 /* T-SNOW (osk/snow.h): (ramp_scale, ramp_bias) per snow parameter; OskDrawItem.snow indexes it (+ 1). `ramp` must outlive
  * the renderer. count 0 (default) = every item draws as if its snow were 0. Call before the first submit. */
 void osk_gfx_set_snow(const f32 (*ramp)[2], u32 count);
+/* T-EFFECT2 (osk/effpal.h): fitted effect palettes, sorted by key, copied. Used with effect_fast.txt 1 by every mesh created
+ * afterwards. */
+struct OskEffPal;
+void osk_gfx_set_effect_palettes(const struct OskEffPal *fits, u32 count);
 u32 osk_gfx_debug(void);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);

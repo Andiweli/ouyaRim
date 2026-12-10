@@ -1,0 +1,3 @@
+/* T-EFFECT2: particle2_v with a fitted greyscale-to-palette colour. */
+#define OSK_FIT 1
+#include "particle2_v.cg"

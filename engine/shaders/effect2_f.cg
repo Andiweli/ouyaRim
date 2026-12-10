@@ -1,0 +1,2 @@
+/* T-EFFECT2: unlit effect. */
+#include "inc_effect2_frag.cg"

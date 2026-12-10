@@ -12,6 +12,7 @@
 
 #include <math.h>
 
+#include <osk/effpal.h>
 #include <osk/landscape.h>
 #include <osk/skin.h>
 #include <osk/world.h>
@@ -305,12 +306,50 @@ static int glow_mapped(const OskMaterial *m, int layout) {
            !(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && !s_glowmap_off;
 }
 
+/* ---- T-EFFECT2 (effect_fast.txt): fitted effect palettes (osk/effpal.h), copied by osk_gfx_set_effect_palettes ---- */
+#define GFX_MAX_EFFPALS 256
+static OskEffPal s_effpal[GFX_MAX_EFFPALS];
+static u32 s_effpal_count;
+
+void osk_gfx_set_effect_palettes(const OskEffPal *fits, u32 count) {
+    s_effpal_count = fits ? (count < GFX_MAX_EFFPALS ? count : GFX_MAX_EFFPALS) : 0;
+    if (s_effpal_count) memcpy(s_effpal, fits, s_effpal_count * sizeof *fits);
+    GFX_LOGI("T-EFFECT2: %u fitted palettes", s_effpal_count);
+}
+
+/* The folded effect programs draw this material: every alpha-blended effect except a greyscale-to-palette colour that
+ * has no fit or is brightened past 1 (*_pal_f rescales those per pixel). *fit = its palette fit, NULL = no palette
+ * colour. */
+static int effect_fast(const OskMaterial *m, const OskEffPal **fit) {
+    *fit = NULL;
+    if (!g_gfx.effect_fast || !((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) ||
+        !(m->flags & OSK_MAT_ALPHA_BLEND) || (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
+        return 0;
+    if (!(m->flags & OSK_MAT_PALETTE_COLOR)) return 1;
+    if (m->emissive[3] > 1.0f) return 0;
+    u32 lo = 0, hi = s_effpal_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (s_effpal[mid].palette_key < m->env_mask_key) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= s_effpal_count || s_effpal[lo].palette_key != m->env_mask_key) return 0;
+    *fit = &s_effpal[lo];
+    return 1;
+}
+
 /* E program pairing for a material (see the pairing table in shader_abi.h). */
 static void abi_pair(const OskMaterial *m, int layout, int blend, const char **vs, const char **fs) {
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
     int nm = (layout == OSK_VF_STATIC_NM || layout == OSK_VF_SKINNED) && (m->flags & OSK_MAT_NORMAL_MAP) && !at &&
              !(m->flags & OSK_MAT_MODEL_SPACE_NORMALS);
     if ((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) {
+        const OskEffPal *fit;
+        if (blend != GFX_BLEND_NONE && effect_fast(m, &fit)) { /* T-EFFECT2 */
+            *vs = fit ? "effect2_fit_v" : "effect2_v";
+            *fs = fit ? "effect2_fit_f" : "effect2_f";
+            return;
+        }
         *vs = "effect_v";
         if (blend == GFX_BLEND_NONE) *fs = "effect_at_f";
         else *fs = blend_is_additive(blend) ? "effect_add_f" : "effect_f";
@@ -420,8 +459,9 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
         OskMaterial em = *m;
         em.flags |= OSK_MAT_EFFECT;
         abi_pair(&em, layout, blend, &vs, &fs);
-        if (!has_blob("particle_v") || !has_blob(fs)) return -1;
-        return gfx_program_get("particle_v", fs, GFX_VL_PARTICLE, blend);
+        const char *pv = !strcmp(vs, "effect2_v") ? "particle2_v" : !strcmp(vs, "effect2_fit_v") ? "particle2_fit_v" : "particle_v";
+        if (!has_blob(pv) || !has_blob(fs)) return -1;
+        return gfx_program_get(pv, fs, GFX_VL_PARTICLE, blend);
     }
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
         const char *vs, *fs;
@@ -452,6 +492,13 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program, u
     int blend = blend_from_ni(m->blend_src, m->blend_dst);
     const char *fs = blend_is_additive(blend) ? "effect_pal_add_f" : "effect_pal_f";
     const char *vs = synth == OSK_SYNTH_PARTICLE ? "particle_v" : "effect_v"; /* T-PARTICLES */
+    const OskEffPal *fit;
+    if (effect_fast(m, &fit)) { /* T-EFFECT2: only a palette alpha still reads the palette */
+        if (!(m->flags & OSK_MAT_PALETTE_ALPHA)) return -1;
+        fs = fit ? "effect2_fit_pa_f" : "effect2_pa_f";
+        if (synth == OSK_SYNTH_PARTICLE) vs = fit ? "particle2_fit_v" : "particle2_v";
+        else vs = fit ? "effect2_fit_v" : "effect2_v";
+    }
     if (!has_blob(vs) || !has_blob(fs)) return -1;
     return (s16)gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, blend);
 }
@@ -585,6 +632,12 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     }
     if (effect) { /* effects reuse specular[] for falloff: no specular colour */
         b->v[OSK_M_SPEC][0] = b->v[OSK_M_SPEC][1] = b->v[OSK_M_SPEC][2] = 0.0f;
+        const OskEffPal *fit;
+        if (effect_fast(m, &fit)) { /* T-EFFECT2 (inc_effect2_vert.cg) */
+            b->v[OSK_M_EXTRA1][0] = blend_is_additive(blend_from_ni(m->blend_src, m->blend_dst)) ? 1.0f : 0.0f;
+            for (int i = 0; fit && i < 4; i++)
+                b->v[OSK_M_SPEC][i] = (f32)((u32)fit->corner[i][0] << 16 | (u32)fit->corner[i][1] << 8 | fit->corner[i][2]);
+        }
     } else if (m->flags & OSK_MAT_SOFT_LIGHT) {
         /* soft-light wrap (LightingEffect1, contract v1.3), consumed by the foliage programs */
         b->v[OSK_M_PARAMS][2] = half_to_f32(m->param_h[0]);

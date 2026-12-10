@@ -1,0 +1,3 @@
+/* T-EFFECT2: fitted palette colour. */
+#define OSK_FIT 1
+#include "inc_effect2_frag.cg"

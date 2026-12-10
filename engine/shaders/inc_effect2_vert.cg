@@ -1,0 +1,37 @@
+/* inc_effect2_vert.cg - T-EFFECT2 (effect_fast.txt): effect colour with everything that is linear in the texture folded
+ * into the vertex program. Not a program. Two interpolators leave the vertex: fragment rgb = texture * mul + add.
+ *   plain   mul = colour * effect lighting * fog alpha, add = fog (0 when additive: EXTRA1.x = 1); the fragment grades.
+ *   OSK_FIT the greyscale-to-palette colour as a bilinear function of (texture green, row v = vertex colour x base
+ *           colour): SPEC row = its 4 corners (0,0) (0,1) (1,0) (1,1) as (green, v), packed r * 65536 + g * 256 + b
+ *           (osk/effpal.h). mul / add are graded here: the fragment needs no palette read and no grade.
+ * mul.a = vertex alpha x material alpha x view-angle falloff, as effect_v / particle_v. */
+#ifdef OSK_FIT
+float3 osk_unpack24(float x)
+{
+    float r = floor(x * (1.0 / 65536.0));
+    float y = x - r * 65536.0;
+    float g = floor(y * (1.0 / 256.0));
+    return float3(r, g, y - g * 256.0) * (1.0 / 255.0);
+}
+#endif
+
+void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 vAdd)
+{
+    half4 fog = osk_fog(cpos);
+    float3 k = lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z) * fog.a;
+    float3 add = fog.rgb * (1.0 - uMat[OSK_M_EXTRA1].x);
+#ifdef OSK_FIT
+    float w = uMat[OSK_M_PARAMS].w;
+    float v = saturate(col.r / w);
+    float4 q = uMat[OSK_M_SPEC];
+    float3 lo = lerp(osk_unpack24(q.x), osk_unpack24(q.y), v);
+    float3 hi = lerp(osk_unpack24(q.z), osk_unpack24(q.w), v);
+    k *= w;
+    vMul.rgb = osk_grade((half3)((hi - lo) * k));
+    vAdd = osk_grade((half3)(lo * k + add));
+#else
+    vMul.rgb = (half3)(col.rgb * k);
+    vAdd = (half3)add;
+#endif
+    vMul.a = col.a;
+}

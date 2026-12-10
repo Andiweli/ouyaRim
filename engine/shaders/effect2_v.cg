@@ -1,0 +1,26 @@
+/* effect2_v.cg - T-EFFECT2: effect_v with the colour folded (inc_effect2_vert.cg). Pairs with effect2_f / effect2_pa_f
+ * (effect2_fit_v: effect2_fit_f / effect2_fit_pa_f), alpha blended or additive. */
+#include "inc_common.cg"
+#include "inc_effect2_vert.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vMul : TEXCOORD1,
+          out half3 vAdd : TEXCOORD2)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    float4 fo = uMat[OSK_M_EXTRA0];
+    float3 n = osk_world_dir(aNormal, uModel);
+    float ndv = abs(dot(n, wp)) * rsqrt(max(dot(n, n) * dot(wp, wp), 1e-8));   /* |N.V|, eye at origin */
+    float fade = lerp(fo.w, fo.z, saturate(ndv * fo.x + fo.y));
+    half4 col = aColor * (half4)uMat[OSK_M_EMIT];
+    col.a *= (half)fade;
+    float3 nn = n * rsqrt(max(dot(n, n), 1e-8));
+    float3 lit = osk_ambient(nn) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(nn, uFrame[OSK_F_SUN_DIR].xyz));
+    osk_effect2(col, lit, cpos, vMul, vAdd);
+}

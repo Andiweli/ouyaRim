@@ -708,6 +708,16 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect_v", "effect_pal_add_f", 2, 3},
     {"effect_v", "effect_pal_f", 1, 1},
     {"effect_v", "effect_pal_f", 2, 1},
+    {"effect2_v", "effect2_f", 1, 1}, /* T-EFFECT2: with effect_fast only */
+    {"effect2_v", "effect2_f", 1, 3},
+    {"effect2_v", "effect2_f", 2, 1},
+    {"effect2_v", "effect2_f", 2, 3},
+    {"effect2_v", "effect2_pa_f", 2, 1},
+    {"effect2_v", "effect2_pa_f", 2, 3},
+    {"effect2_fit_v", "effect2_fit_f", 2, 1},
+    {"effect2_fit_v", "effect2_fit_f", 2, 3},
+    {"effect2_fit_v", "effect2_fit_pa_f", 2, 1},
+    {"effect2_fit_v", "effect2_fit_pa_f", 2, 3},
     {"foliage_pl4_v", "lit_at_f", 2, 0},
     {"foliage_pl4_v", "lit_f", 2, 0},
     {"foliage_v", "lit_at_f", 2, 0},
@@ -785,6 +795,7 @@ static void programs_prewarm(void) {
     u32 made = 0, twins = 0, split = 0, far = 0, cut = 0, before = g_gfx_programs_created;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) {
         if (!osk_shader_blob(k_prewarm[i].vs, NULL) || !osk_shader_blob(k_prewarm[i].fs, NULL)) continue;
+        if (!g_gfx.effect_fast && !strncmp(k_prewarm[i].vs, "effect2", 7)) continue;
         int pi = gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend);
         if (pi >= 0) made++;
         if (pi >= 0 && gfx_program_inst(pi) >= 0) twins++; /* T-M2 instanced twin */
