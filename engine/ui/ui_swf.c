@@ -184,6 +184,7 @@ int ui_swf_side_open(SwfSide *s, const char *name, SwfExt ext) {
     char path[300];
     OskFile f;
     memset(s, 0, sizeof *s);
+    if (!L.host.image) return 0;
     snprintf(path, sizeof path, "%s%s.oswf", L.root, name);
     if (osk_file_open(&f, path) != OSK_OK) return 0;
     const u32 size = (u32)osk_file_size(&f);

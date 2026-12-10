@@ -69,7 +69,7 @@ typedef struct SetRead { u8 set, slot; } SetRead;
 enum { FU_SIT_FRONT = 0, FU_SIT_LEFT, FU_SIT_RIGHT, FU_BED_LEFT, FU_BED_RIGHT, FU_BEDROLL, FU_LEAN_WALL, FU_LEAN_TABLE,
        FU_LEAN_RAIL, FU_FORGE, FU_ANVIL, FU_GRIND, FU_CHOP, FU_TANNING, FU_COOK, FU_ALCHEMY, FU_ENCHANT, FU_COUNT };
 enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_COUNT };
-#define QIDLE_MAX 12 /* T-INTROVIS: distinct quest idle clips per set (MQ101 carts: 4 prisoners + driver, idle/sway/exit) */
+#define QIDLE_MAX 24 /* T-INTROVIS: distinct quest idle clips per set (MQ101 carts: 4 prisoners + driver, idle/sway/exit) */
 static const char *const kFurnClips[FU_COUNT][FC_COUNT] = {
     {"chair_frontentervar1", "chair_idlebasevar2", "chair_frontexit"},
     {"chair_leftenter", "chair_idlebasevar2", "chair_leftexit"},
@@ -630,6 +630,21 @@ static int qidle_get(AnimSet *S, u64 key) {
     }
     if (fc->pend_state == FP_NONE) furn_clip_request(S, fc);
     return -1;
+}
+
+/* Getting off a cart happens once; every other cart clip goes on. */
+static int cart_exit(u64 key) {
+    static u64 k[5];
+    if (!k[0]) {
+        static const char *const n[] = {"prisonera", "prisonerb", "prisonerc", "prisonerd", "driver"};
+        for (int i = 0; i < 5; i++) {
+            char path[96];
+            snprintf(path, sizeof path, "meshes/actors/character/animations/cart%sexit.hkx", n[i]);
+            k[i] = osk_path_key(path);
+        }
+    }
+    for (int i = 0; i < 5; i++) if (key == k[i]) return 1;
+    return 0;
 }
 
 /* T-P3: in-flight / unbound reads at a location change (drop) or shutdown (wait). */
@@ -2277,6 +2292,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         /* T-INTROVIS: the cart idle the script played (IdleCartPrisonerAIdle ...) seats the body on its bench from the
          * cart's origin; standing idle at the logical seat until the clip is loaded */
         int qi = qidle_get(&G.sets[a->set], a->q_idle);
+        if (qi < 0 && a->qi_slot >= 0) qi = a->qi_slot; /* until the next one is loaded */
         if (qi >= 0) {
             if (qi != a->qi_slot) a->qi_t = 0.f;
             /* body centre for culling; the male set may not hold the clip yet (a female rider): retried until it does */
@@ -2285,8 +2301,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 memset(a->qi_body, 0, sizeof a->qi_body);
             memcpy(a->pos, a->q_anchor, sizeof a->pos);
             a->heading = a->q_anchor_rot[2];
-            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, 1);
+            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, !cart_exit(G.sets[a->set].qidle[qi].key));
         }
+        if (qi != a->qi_slot && getenv("OSK_ACTOR_QTRACE"))
+            OSK_LOGI("actor: ride %08x frame %u qi %d -> %d clip %016llx", (unsigned)a->ref_id, (unsigned)G.frame, a->qi_slot, qi, (unsigned long long)a->q_idle);
         a->qi_slot = (s8)qi;
         if ((G.frame % 300u) == 7 && getenv("OSK_ACTOR_QTRACE")) { /* T-QUEST2 debug: seat vs ground */
             int gok = 0;
@@ -2677,7 +2695,7 @@ void osk_actors_default_config(OskActorConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->data_root = "";
     cfg->world_form_id = 0x3C;
-    cfg->max_actors = 24;
+    cfg->max_actors = 48; /* Helgen in MQ101 has over 40 in reach: with 24 they kept swapping each other out */
     cfg->spawn_radius = 6000.f;
     cfg->despawn_radius = 7000.f;
     cfg->lod_dist[0] = 1024.f;
@@ -3373,7 +3391,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 a_scale *= f;
             }
         }
-        if (s_occ_test) {
+        if (s_occ_test && a->q_dir != 2) { /* (a rider's body is far from its root) */
             f32 wr = body_r * a_scale + 16.f;
             f32 mn[3] = {a->pos[0] - wr, a->pos[1] - wr, a->pos[2] - 8.f};
             f32 mx[3] = {a->pos[0] + wr, a->pos[1] + wr, a->pos[2] + body_h * a_scale + 24.f};

@@ -474,12 +474,8 @@ static int type_has_silence(u32 type)
     return 0;
 }
 
-static u32 desired_music(const OskSoundscapeInput *in, const OskSscCell *cell)
+static u32 place_music(const OskSoundscapeInput *in, const OskSscCell *cell)
 {
-    if (in->in_combat)
-        for (u32 i = 0; i < S.type_count; i++)
-            if (S.types[i].kind == OSK_SSC_MUS_COMBAT && strcmp(S.types[i].name, "MUSCombat") == 0)
-                return i;
     if (cell && cell->music_type < S.type_count)
         return cell->music_type;
     if (cell) { /* highest-priority region with music */
@@ -498,6 +494,32 @@ static u32 desired_music(const OskSoundscapeInput *in, const OskSscCell *cell)
     if (in->world_form_id && S.h->world_music_type[0] == in->world_form_id)
         return S.h->world_music_type[1];
     return OSK_SSC_NONE;
+}
+
+static struct { u32 form[8], n; } s_added; /* by scripts, oldest first */
+void osk_soundscape_music(u32 form, int add)
+{
+    if (!form) s_added.n = 0;
+    for (u32 i = 0; i < s_added.n; i++)
+        if (s_added.form[i] == form) {
+            memmove(s_added.form + i, s_added.form + i + 1, (--s_added.n - i) * sizeof s_added.form[0]);
+            break;
+        }
+    if (add && form && s_added.n < 8)
+        s_added.form[s_added.n++] = form;
+}
+static u32 desired_music(const OskSoundscapeInput *in, const OskSscCell *cell)
+{
+    u32 best = place_music(in, cell);
+    int pri = best < S.type_count ? S.types[best].priority : 1 << 30;
+    for (u32 i = 0; i < S.type_count; i++) {
+        int want = in->in_combat && S.types[i].kind == OSK_SSC_MUS_COMBAT && strcmp(S.types[i].name, "MUSCombat") == 0;
+        for (u32 k = 0; k < s_added.n && !want; k++)
+            want = s_added.form[k] == S.types[i].form_id;
+        if (want && (int)S.types[i].priority <= pri)
+            best = i, pri = S.types[i].priority;
+    }
+    return best;
 }
 
 static void music_update(const OskSoundscapeInput *in, const OskSscCell *cell, u64 hb)

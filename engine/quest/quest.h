@@ -69,9 +69,15 @@ typedef struct OskQuestSpellRow { u32 form; u16 first, n; u8 type, delivery, fla
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
  * `form` = the Message/Sound/MusicType/ImageSpaceModifier/Weather form; `ref` = target reference. */
 enum { OSK_QMENU_BARTER = 1, OSK_QMENU_TRAIN, OSK_QMENU_CARRY /* Actor.OpenInventory */ };
+enum {
+    OSK_QSHOW_TITLES = 1, /* Show / HideTitleSequenceMenu: value 1 / 0 */
+    OSK_QSHOW_TITLE,      /* StartTitleSequence: name */
+    OSK_QSHOW_CART,       /* SetHudCartMode: value */
+    OSK_QSHOW_SIT_TURN    /* SetSittingRotation: value, degrees */
+};
 typedef struct OskQuestHooks {
-    void (*message)(void *user, u32 form, const char *text, int kind); /* kind 0 notification, 1 help, 2 box */
-    void (*fade)(void *user, int fade_out, f32 seconds);
+    void (*message)(void *user, u32 form, const char *text, int kind); /* kind 0 notification, 1 help (form, no text), 2 box */
+    void (*fade)(void *user, int fade_out, f32 wait, f32 seconds);
     void (*sound)(void *user, u32 sound_form, u32 ref);
     void (*music)(void *user, u32 music_form, int add);
     void (*imagespace)(void *user, u32 imod_form, f32 strength); /* strength 0 = remove */
@@ -99,6 +105,7 @@ typedef struct OskQuestHooks {
      * osk_quest_message_done(stack, button). Without the hook the first button counts as pressed. */
     int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
     void (*actor_menu)(void *user, int menu, u32 actor); /* OSK_QMENU_*: Actor.ShowBarterMenu, ... */
+    void (*show)(void *user, int what, f32 value, const char *name); /* OSK_QSHOW_* */
     void *user;
 } OskQuestHooks;
 

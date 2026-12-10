@@ -75,7 +75,11 @@ typedef struct OskHudInput {
     s32 ammo_count;
     f32 item_weight;
     s32 item_value;
+    const struct OskHudFloat *floats; /* quest markers over their targets (FloatingQuestMarkerInstance) */
+    u32 float_count;
 } OskHudInput;
+
+typedef struct OskHudFloat { f32 x, y, alpha; } OskHudFloat; /* screen px of the marker's tip */
 
 typedef struct OskHudRect { s16 x, y, w, h; u32 rgba; } OskHudRect;
 typedef struct OskHudText { s16 x, y; u32 rgba; char text[OSK_HUD_TEXT_LEN]; } OskHudText;

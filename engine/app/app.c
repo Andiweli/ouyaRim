@@ -52,6 +52,7 @@
 #include "save/save.h"
 #include "ui/ui.h" /* T-QUEST6: book hook */
 #include "ui/ui_data.h"
+#include "ui/ui_swf.h"
 #include "app/app_chargen.h"
 #include "app/app_skills.h"
 #include "world/world.h"
@@ -1381,7 +1382,7 @@ static void audio_init(void) {
 }
 
 /* Listener + soundscape (engine/audio/soundscape.h). */
-static void audio_frame(const OskFrameView *v, f32 hour) {
+static void audio_frame(const OskFrameView *v, f32 hour, int fighting) {
     if (!A.audio_ok) return;
     OskAudioListener l;
     f32 right[3];
@@ -1392,7 +1393,7 @@ static void audio_frame(const OskFrameView *v, f32 hour) {
                              .world_form_id = DR.cur_world, .env = A.env_ok ? &A.env_state : NULL,
                              .hour = hour, .player_active = A.camera.mode != OSK_CAMERA_FREE,
                              .grounded = A.player.grounded, .sneaking = A.player.sneaking,
-                             .sprinting = A.player.sprinting};
+                             .sprinting = A.player.sprinting, .in_combat = (u8)(fighting != 0)};
     memcpy(si.player_pos, A.player.pos, sizeof si.player_pos);
     memcpy(si.player_vel, A.player.vel, sizeof si.player_vel);
     osk_soundscape_update(&si); /* music, region/weather ambience, emitters, footsteps */
@@ -1491,7 +1492,8 @@ static struct {
     u32 skills_rev;
     f32 sneak_xp_t;      /* seconds sneaking unseen near an observer since the last Sneak use */
     f32 hud_fade; /* settings: 1 - HUD opacity */
-    int no_crosshair;
+    int no_crosshair, no_floats;
+    int no_hud;          /* riding in the cart: messages only */
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
@@ -1514,6 +1516,7 @@ static void quest_on_equip_item(u32 form);                           /* T-QUEST8
 static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
 static u32 quest_markers(OskHudMarker *out, u32 cap);               /* Q3 */
+static u32 quest_floats(const OskFrameView *v, OskHudFloat *out, u32 cap);
 static int talk_prompt(char *out, u32 cap);
 
 /* Capture spawn: "<data_root>autocombat.txt" may hold "X Y [heading_degrees [view]]" (Tamriel; ground snapped) so
@@ -2255,15 +2258,23 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         /* bows / ammo are not equippable yet: no arrow count (hud_demo exercises it) */
         hi.item_info = hi.prompt && !F->door_target && items_prompt_item(&hi.item_weight, &hi.item_value);
     }
+    OskHudFloat floats[8];
+    if (!free_cam && !CB.pc.dead && !CB.no_floats) {
+        hi.float_count = quest_floats(&F->view, floats, OSK_ARRAY_COUNT(floats));
+        hi.floats = floats;
+    }
     if (osk_dialogue_active()) { /* a conversation leaves the compass */
+        hi.float_count = 0;
         hi.crosshair = hi.in_combat = hi.item_info = 0;
         hi.sneaking = 0;
         hi.av[0] = hi.av[1] = hi.av[2] = 1.f;
         hi.prompt = hi.objective = hi.location = hi.enemy_name = NULL;
     }
+    if (CB.no_hud) hi.hidden = 1;
     if (CB.hud_demo) hud_demo_apply(&hi, dt);
     u64 hud_t0 = osk_time_us();
     osk_hud_build(&CB.hud, &hi, &CB.list);
+    if (CB.no_hud) osk_hud_messages(&CB.hud, dt, &CB.list);
     if (CB.hud_fade > 0.001f)
         for (u32 i = 0; i < CB.list.quad_count; i++) {
             u32 c = CB.list.quads[i].rgba;
@@ -2276,7 +2287,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         OSK_LOGI("hud: %u quads %u rects %u texts -> %u draws, fill %.0f px (%.1f%% of 960x544), build %u us (max %u)",
                  CB.cost_quads, CB.list.rect_count, CB.list.text_count, CB.cost_draws, (double)CB.cost_fill,
                  (double)(CB.cost_fill * 100.f / (OSK_HUD_W * OSK_HUD_H)), CB.cost_us, CB.cost_us_max);
-    if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active()) app_magic_hud(&CB.list); /* M1 */
+    if (!free_cam && DR.phase != OSK_APP_TRANSITION_LOADING && !osk_dialogue_active() && !CB.no_hud) app_magic_hud(&CB.list); /* M1 */
     if ((CB.frame % g_osk_stats_period) == 1) {
         const OskBodyStats *bs = osk_body_stats();
         u32 nhost = 0;
@@ -2784,6 +2795,31 @@ static u32 quest_markers(OskHudMarker *out, u32 cap) {
     }
     return n;
 }
+/* The markers over the targets (the game's fFloatQuestMarker settings: 20 units above, whole to 1000 units, gone at
+ * 2000), on screen only. */
+static u32 quest_floats(const OskFrameView *v, OskHudFloat *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < Q3.ntargets && n < cap; i++) {
+        const OskQuestTarget *t = &Q3.targets[i];
+        if (!t->in_player_space) continue;
+        f32 p[3] = {t->pos[0], t->pos[1], t->pos[2]}, h;
+        u32 ref = t->container ? t->container : t->alias_ref;
+        if (t->door) p[2] += 128.f;                                  /* a door's frame */
+        else if (osk_actors_position(ref, p, &h)) p[2] += 128.f;     /* a person's head */
+        p[2] += 20.f;
+        f32 dx = p[0] - A.player.pos[0], dy = p[1] - A.player.pos[1], dz = t->pos[2] - A.player.pos[2];
+        f32 a = (2000.f - sqrtf(dx * dx + dy * dy + dz * dz)) / 1000.f;
+        if (a <= 0.f) continue;
+        const f32 *m = v->view_proj;
+        f32 x = m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], y = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7];
+        f32 w = m[12] * p[0] + m[13] * p[1] + m[14] * p[2] + m[15];
+        if (w < 1.f || fabsf(x) > w || fabsf(y) > w) continue;
+        out[n].x = (x / w * 0.5f + 0.5f) * OSK_HUD_W;
+        out[n].y = (0.5f - y / w * 0.5f) * OSK_HUD_H;
+        out[n++].alpha = a > 1.f ? 1.f : a;
+    }
+    return n;
+}
 static void quest_world_frame(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
@@ -2846,6 +2882,11 @@ static struct {
     f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
     int ride_have, ride_faced;
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
+    /* what scripts do to the picture */
+    int cart_hud;                               /* Game.SetHudCartMode: no compass, prompts, crosshair */
+    f32 fade, fade_to, fade_wait, fade_speed;   /* Game.FadeOutGame: 0 the world .. 1 black */
+    f32 fade_dark_t;                            /* black for this long */
+    f32 shake, shake_t, shake_len, shake_at[2]; /* Game.ShakeCamera; what it added to the view last frame */
 } QG;
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
@@ -2891,9 +2932,43 @@ void osk_app_race_menu_accept(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_race_menu_done(qs);
 }
+/* "Press [Activate] to ...": the Vita's buttons for the game's controls */
+static void control_names(char *out, u32 cap, const char *t) {
+    static const char *const k[][2] = {
+        {"Look", "the right stick"}, {"Move", "the left stick"}, {"Activate", "X"}, {"Jump", "Triangle"}, {"Sprint", "Circle"},
+        {"Ready Weapon", "Square"}, {"Shout", "Square"}, {"Left Attack/Block", "L"}, {"Right Attack/Block", "R"},
+        {"Sneak", "Down"}, {"Toggle POV", "Left"}, {"Favorites", "Up"}, {"Tween Menu", "Select"}, {"Journal", "Start"},
+        {"Pause", "Start"}, {"Wait", "Select + Triangle"}, {"Accept", "X"}, {"Cancel", "Circle"}, {"RotatePick", "the left stick"},
+        {"RotateLock", "the right stick"}, {"LeftEquip", "L"}, {"RightEquip", "R"}, {"ChargeItem", "Triangle"},
+        {"XButton", "Square"}, {"NextPage", "R"}, {"PrevPage", "L"}, {"Rotate", "the right stick"},
+    };
+    u32 o = 0;
+    while (*t && o + 1 < cap) {
+        const char *e = *t == '[' ? strchr(t, ']') : NULL;
+        if (!e) {
+            out[o++] = *t++;
+            continue;
+        }
+        const u32 n = (u32)(e - t - 1);
+        const char *name = NULL;
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k) && !name; i++)
+            if (strlen(k[i][0]) == n && !strncmp(k[i][0], t + 1, n)) name = k[i][1];
+        o += (u32)snprintf(out + o, cap - o, "%.*s", name ? (int)strlen(name) : (int)n, name ? name : t + 1);
+        if (o >= cap) o = cap - 1;
+        t = e + 1;
+    }
+    out[o] = 0;
+}
 static void qg_message(void *user, u32 form, const char *text, int kind) {
     (void)user;
-    (void)form;
+    char raw[512], help[512];
+    OskRecMesg m;
+    if (kind == 1 && ui_row("MESG", form, &m, sizeof m)) {
+        ui_stru(m.text, raw, sizeof raw);
+        control_names(help, sizeof help, raw);
+        if (help[0]) osk_hud_message(&CB.hud, help);
+        text = help;
+    }
     if (!text || !*text) return;
     if (kind == 0) osk_hud_message(&CB.hud, text);
     else if (kind == 2) osk_ui_box(text, NULL, 0, NULL, NULL);
@@ -2944,9 +3019,75 @@ static int qg_message_show(void *user, u32 form, const f32 *args, u32 nargs, u32
     for (; n < nb; n++) ui_stru(str[n], label[n], sizeof label[n]), b[n] = label[n];
     return osk_ui_box(text, b, n, message_answer, (void *)(uintptr_t)stack);
 }
-static void qg_fade(void *user, int fade_out, f32 seconds) {
+static void qg_fade(void *user, int fade_out, f32 wait, f32 seconds) {
     (void)user;
-    OSK_LOGI("quest: fade %s (%.1f s)", fade_out ? "out" : "in", (double)seconds);
+    if (!fade_out && wait > 10.f) wait = 13.f, seconds = 26.f; /* the opening's (28, 30), as seen in the game */
+    QG.fade_to = fade_out ? 1.f : 0.f;
+    if (!fade_out) QG.fade = 1.f;
+    QG.fade_wait = wait;
+    QG.fade_speed = 1.f / (seconds > 0.05f ? seconds : 0.05f);
+    QG.fade_dark_t = 0.f;
+    OSK_LOGI("quest: fade %s (after %.1f s, for %.1f s)", fade_out ? "out" : "in", (double)wait, (double)seconds);
+}
+static void qg_fade_tick(f32 dt) {
+    if (QG.fade_wait > 0.f) QG.fade_wait -= dt;
+    else if (QG.fade < QG.fade_to) QG.fade = fminf(QG.fade_to, QG.fade + dt * QG.fade_speed);
+    else QG.fade = fmaxf(QG.fade_to, QG.fade - dt * QG.fade_speed);
+    QG.fade_dark_t = QG.fade >= 1.f && QG.fade_to >= 1.f ? QG.fade_dark_t + dt : 0.f;
+    if (QG.fade_dark_t > 20.f) QG.fade_to = 0.f, QG.fade_speed = 1.f; /* never left in the dark by a script that stopped */
+}
+static void qg_shake(void *user, f32 strength, f32 seconds) {
+    (void)user;
+    QG.shake = strength;
+    QG.shake_t = QG.shake_len = seconds > 0.f ? seconds : 1.f;
+}
+/* before the player looks: the last one is taken back */
+static void qg_shake_tick(f32 dt) {
+    A.camera.yaw -= QG.shake_at[0];
+    A.camera.pitch -= QG.shake_at[1];
+    QG.shake_at[0] = QG.shake_at[1] = 0.f;
+    if (QG.shake_t <= 0.f || dt <= 0.f) return;
+    QG.shake_t -= dt;
+    const f32 k = 0.02f * QG.shake * fmaxf(0.f, QG.shake_t / QG.shake_len);
+    QG.shake_at[0] = k * sinf(QG.shake_t * 71.f);
+    QG.shake_at[1] = k * sinf(QG.shake_t * 53.f + 1.f);
+    A.camera.yaw += QG.shake_at[0];
+    A.camera.pitch += QG.shake_at[1];
+}
+static void qg_weather(void *user, u32 form, int mode) {
+    (void)user;
+    OSK_LOGI("quest: weather %08x, %s", (unsigned)form, mode == 1 ? "at once" : mode ? "coming" : "let go");
+    if (!mode) osk_app_force_weather(0);
+    else if (mode == 1) osk_app_force_weather_now(form);
+    else osk_app_force_weather(form);
+}
+static void qg_music(void *user, u32 form, int add) {
+    (void)user;
+    if (form) osk_soundscape_music(form, add);
+}
+static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell);
+static void qg_sound(void *user, u32 form, u32 ref) {
+    (void)user;
+    const OskSoundDesc *d = osk_audio_find_desc(form);
+    f32 at[3];
+    u32 w, c;
+    const int there = ref && ref != 0x14u && q3_ref_position(NULL, ref, at, &w, &c);
+    if (d) osk_audio_play_desc(d, there ? at : NULL, 1.f);
+}
+static void qg_show(void *user, int what, f32 value, const char *name) {
+    (void)user;
+    if (what == OSK_QSHOW_TITLES) osk_ui_titles(value != 0.f);
+    else if (what == OSK_QSHOW_TITLE) osk_ui_title(name);
+    else if (what == OSK_QSHOW_CART) QG.cart_hud = value != 0.f;
+    else if (what == OSK_QSHOW_SIT_TURN && QG.riding) A.camera.yaw += value * 0.0174533f;
+}
+/* another game begins: nothing of the last one's stays on the screen or in the ears */
+static void qg_presentation_reset(void) {
+    QG.cart_hud = 0;
+    QG.fade = QG.fade_to = QG.fade_wait = QG.shake_t = 0.f;
+    osk_ui_titles(0);
+    osk_soundscape_music(0, 0);
+    osk_app_force_weather(0);
 }
 static void qg_player_spell(void *user, u32 spell, int add) {
     (void)user;
@@ -2981,6 +3122,11 @@ static void qg_install_hooks(void) {
     hk.message = qg_message;
     hk.message_show = qg_message_show;
     hk.fade = qg_fade;
+    hk.camera_shake = qg_shake;
+    hk.weather = qg_weather;
+    hk.music = qg_music;
+    hk.sound = qg_sound;
+    hk.show = qg_show;
     hk.player_spell = qg_player_spell;
     osk_quest_sys_set_hooks(qs, &hk);
 }
@@ -3272,6 +3418,7 @@ static void items_quest_hook(OskQuestSys *qs);
 void osk_app_new_game(int intro) {
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
+    qg_presentation_reset();
     if (osk_quest_app_sys()) {
         osk_dialogue_shutdown();
         osk_quest_shutdown();
@@ -4799,6 +4946,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
 
     OSK_ZONE_BEGIN("game");
     int frozen = door_update(in, dt);
+    qg_fade_tick(dt);
+    CB.no_hud = QG.cart_hud;
+    qg_shake_tick(dt);
     osk_camera_look(&A.camera, frozen ? NULL : in, dt);
     if (A.camera.mode != OSK_CAMERA_FREE) {
         if (!DR.interior) col_update(A.player.pos, 0);
@@ -4860,7 +5010,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     else if (!A.env_ok) F->view.interior = 0;
     emit_frame();
     fill_point_lights(&F->view, dt);
-    apply_fade(&F->view, DR.fade);
+    apply_fade(&F->view, fmaxf(DR.fade, QG.fade));
     OSK_ZONE_END();
 
     if (!rt) {
@@ -4897,7 +5047,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     combat_frame(F, in, dt); /* G1: player body + combat + HUD */
 
     OSK_ZONE_BEGIN("audio");
-    audio_frame(&F->view, F->hour);
+    audio_frame(&F->view, F->hour, CB.pc.in_combat);
     OSK_ZONE_END();
     if (!app_paused()) quest_step(dt, in);
 
@@ -4929,7 +5079,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->door_target = DR.target_ref;
     F->door_dest_cell = DR.target_dest;
     F->transition = (u32)DR.phase;
-    F->fade = DR.fade;
+    F->fade = fmaxf(DR.fade, QG.fade);
     if (CB.hud_demo) F->fade = 1.f; /* T-HUD2 hud_demo: black under the HUD */
     F->transitions_done = DR.done;
     F->last_load_ms = DR.last_load_ms;
@@ -5163,6 +5313,7 @@ void osk_app_apply_options(const OskAppOptions *o) {
     osk_difficulty_taken = taken[d];
     CB.hud_fade = 1.f - o->hud_opacity;
     CB.no_crosshair = !o->crosshair;
+    CB.no_floats = !o->floating_markers;
     if (A.audio_ok) {
         static const struct { u8 cat, vol; } k[] = {{OSK_SCAT_MUSIC, 0}, {OSK_SCAT_SFX, 1}, {OSK_SCAT_AMBIENT, 1}, {OSK_SCAT_UI, 1}, {OSK_SCAT_VOICE, 2}};
         const f32 vol[3] = {o->music_volume, o->effects_volume, o->voice_volume};
@@ -5286,6 +5437,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         OSK_LOGW("app: quest state in the save is invalid; quests keep their current state");
         r = OSK_ERR_FORMAT;
     }
+    qg_presentation_reset();
     memset(&QN, 0, sizeof QN); /* HUD quest updates: the loaded journal is not news */
     combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */

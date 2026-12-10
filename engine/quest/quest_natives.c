@@ -3,6 +3,7 @@
 #include "game/stats.h"
 #include "quest/quest_internal.h"
 
+#include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1151,6 +1152,19 @@ static int kw_send_story_event_wait(OskScriptCall *c, void *u) {
 enum { PK_MESSAGE, PK_FADE, PK_SOUND, PK_MUSIC, PK_IMOD, PK_WEATHER, PK_SHAKE, PK_UI, PK_FX, PK_ANIM, PK_COUNT };
 static void present_log(OskQuestSys *qs, int kind, OskScriptCall *c) {
     qs->st.presentation_calls++;
+    if (getenv("OSK_QG_TRACE")) {
+        char b[96], a[200] = "";
+        u32 n = 0;
+        for (u32 i = 0; i < c->argc && n < sizeof a - 40; i++) {
+            const OskScriptValue *v = &c->args[i];
+            n += (u32)(v->type == OSK_SCR_T_OBJECT ? snprintf(a + n, sizeof a - n, " %08x", (unsigned)v->v.u)
+                       : v->type == OSK_SCR_T_FLOAT ? snprintf(a + n, sizeof a - n, " %.2f", (double)v->v.f)
+                       : v->type == OSK_SCR_T_STRING ? snprintf(a + n, sizeof a - n, " \"%.30s\"", osk_script_string_get(c->vm, *v))
+                                                     : snprintf(a + n, sizeof a - n, " %d", (int)v->v.i));
+        }
+        OSK_LOGI("present %08x.%s%s", (unsigned)self_form(c),
+                 osk_script_native_label(c->vm, c->native_id, b, sizeof b), a);
+    }
     if (qs->logged_present & (1u << kind)) return;
     qs->logged_present |= 1u << kind;
     char b[96];
@@ -1191,7 +1205,7 @@ static int p_message_help(OskScriptCall *c, void *u) {
 static int p_fade(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_FADE, c);
-    if (HOOK(qs, fade)) HOOK(qs, fade)(qs->cfg.hooks.user, ab(c, 0, 1), af(c, 2, 1.f));
+    if (HOOK(qs, fade)) HOOK(qs, fade)(qs->cfg.hooks.user, ab(c, 0, 1), af(c, 2, 0.f), af(c, 3, 1.f));
     return done(c);
 }
 static int p_sound_play(OskScriptCall *c, void *u) {
@@ -1240,6 +1254,18 @@ static int p_shake(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int p_ui(OskScriptCall *c, void *u) { present_log(QS(u), PK_UI, c); return done(c); }
+static int p_show(OskScriptCall *c, void *u, int what, f32 value) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_UI, c);
+    if (HOOK(qs, show))
+        HOOK(qs, show)(qs->cfg.hooks.user, what, value, what == OSK_QSHOW_TITLE && c->argc ? osk_script_string_get(c->vm, c->args[0]) : "");
+    return done(c);
+}
+static int p_titles_show(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_TITLES, 1.f); }
+static int p_titles_hide(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_TITLES, 0.f); }
+static int p_title(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_TITLE, 0.f); }
+static int p_cart_hud(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_CART, ab(c, 0, 1) ? 1.f : 0.f); }
+static int p_sit_turn(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_SIT_TURN, af(c, 0, 0.f)); }
 static int p_fx(OskScriptCall *c, void *u) { present_log(QS(u), PK_FX, c); return done(c); }
 static int p_anim_bool(OskScriptCall *c, void *u) { present_log(QS(u), PK_ANIM, c); return ret_b(c, 1); }
 
@@ -1505,14 +1531,20 @@ static const NativeDef kNatives[] = {
     {"Weather", "ForceActive", p_weather_force}, {"Weather", "SetActive", p_weather_set},
     {"Weather", "ReleaseOverride", p_weather_release},
     {"Game", "ShakeCamera", p_shake}, {"Game", "ShakeController", p_shake},
-    {"Game", "ShowTitleSequenceMenu", p_ui}, {"Game", "HideTitleSequenceMenu", p_ui}, {"Game", "StartTitleSequence", p_ui},
-    {"Game", "SetHudCartMode", p_ui}, {"Game", "ShowFirstPersonGeometry", p_ui}, {"Game", "AddAchievement", p_ui},
+    {"Game", "ShowTitleSequenceMenu", p_titles_show}, {"Game", "HideTitleSequenceMenu", p_titles_hide}, {"Game", "StartTitleSequence", p_title},
+    {"Game", "SetHudCartMode", p_cart_hud}, {"Game", "ShowFirstPersonGeometry", p_ui}, {"Game", "AddAchievement", p_ui},
     {"Game", "RequestAutoSave", p_ui}, {"Game", "RequestSave", p_ui}, {"Game", "PrecacheCharGen", p_ui},
     {"Game", "PrecacheCharGenClear", p_ui}, {"Game", "SetInChargen", p_ui}, {"Game", "EnablePlayerControls", p_ui},
     {"Game", "DisablePlayerControls", p_ui}, {"Game", "SetPlayerAIDriven", p_ui}, {"Game", "ForceFirstPerson", p_ui},
     {"Game", "ForceThirdPerson", p_ui}, {"Game", "ShowRaceMenu", p_ui},
     {"EffectShader", "Play", p_fx}, {"EffectShader", "Stop", p_fx}, {"VisualEffect", "Play", p_fx},
     {"VisualEffect", "Stop", p_fx}, {"ObjectReference", "AddToMap", p_fx}, {"Actor", "EvaluatePackage", p_fx},
+    {"Game", "SetSittingRotation", p_sit_turn}, {"Debug", "OpenUserLog", g_true}, {"Form", "RegisterForTrackedStatsEvent", p_ui},
+    {"ObjectReference", "SetDestroyed", p_fx}, {"ObjectReference", "SetMotionType", p_fx},
+    {"ObjectReference", "PushActorAway", p_fx}, {"Actor", "SetOutfit", p_fx}, {"Actor", "SetCrimeFaction", p_fx},
+    {"ObjectReference", "GetEditorLocation", r_current_location},
+    {"ObjectReference", "AddDependentAnimatedObjectReference", p_anim_bool},
+    {"ObjectReference", "RemoveDependentAnimatedObjectReference", p_anim_bool},
 };
 
 void osk_q_bind_natives(OskQuestSys *qs) {

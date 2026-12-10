@@ -735,6 +735,12 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     } else {
         h->enemy_last[0] = 0;
     }
+    /* ---- floating quest markers: the tip over the target */
+    const OskHudSprite *fm = in->float_count ? sprite("marker_quest") : NULL;
+    for (u32 i = 0; fm && i < in->float_count; i++) {
+        const OskHudFloat *f = &in->floats[i];
+        spr(o, fm, f->x - fm->x - fm->w * 0.5f, f->y - fm->y - fm->h, 0, fm->w, f->alpha);
+    }
     /* ---- crosshair */
     if (in->crosshair && !in->dead) spr_full(o, sprite(in->prompt && in->prompt[0] == '~' ? "crosshair_target" : "crosshair"), 1.f);
     /* ---- activation prompt "~ Verb Name" or "~ Verb\nName\nmore" (HUDMenu.SetCrosshairTarget): RolloverText holds two centred lines, the

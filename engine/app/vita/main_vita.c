@@ -231,8 +231,17 @@ static int rm_frame(const OskInput *in, f32 dt) {
     }
     OskRaceMenuInput ri;
     memset(&ri, 0, sizeof ri);
-    ri.pressed = rm_buttons(in->pressed);
-    ri.held = rm_buttons(in->buttons);
+    { /* the left stick works as the d-pad (up is up) */
+        static u32 was;
+        u32 st = 0;
+        if (in->ly > 0.5f) st |= OSK_RM_BTN_UP;
+        else if (in->ly < -0.5f) st |= OSK_RM_BTN_DOWN;
+        else if (in->lx > 0.5f) st |= OSK_RM_BTN_RIGHT;
+        else if (in->lx < -0.5f) st |= OSK_RM_BTN_LEFT;
+        ri.pressed = rm_buttons(in->pressed) | (st & ~was);
+        ri.held = rm_buttons(in->buttons) | st;
+        was = st;
+    }
     ri.lx = in->lx;
     RM.t += dt;
     if (RM.tour && RM.step < OSK_ARRAY_COUNT(k_rm_tour) && RM.t >= RM.next) {
@@ -352,7 +361,7 @@ static void apply_settings(void) {
     const OskUiSettings *st = osk_ui_settings();
     OskAppOptions o = {.timescale = st->timescale, .invert_y = st->invert_y, .music_volume = st->music_volume, .effects_volume = st->effects_volume,
                        .voice_volume = st->voice_volume, .master_volume = file_present("ux0:data/opensk/mute.txt") ? 0.f : st->master_volume, .look = st->look, .hud_opacity = st->hud_opacity,
-                       .difficulty = st->difficulty, .crosshair = st->crosshair};
+                       .difficulty = st->difficulty, .crosshair = st->crosshair, .floating_markers = st->floating_markers};
     osk_app_apply_options(&o);
 }
 
@@ -1515,6 +1524,7 @@ int main(void) {
                 for (u32 i = 0; i < gh->text_count; i++)
                     osk_gfx_debug_text(gh->texts[i].x, gh->texts[i].y, gh->texts[i].rgba, "%s", gh->texts[i].text);
             }
+            if (!osk_app_is_paused()) osk_ui_titles_draw(dt);
             if (osk_ui_settings()->hud && !quiet) {
                 /* gfx debug text: 12x16 px glyphs (6x8 cells at 2x), 18 px per line, <= 255 chars per call:
                  * draw the HUD one line per call so long HUDs are not truncated. Starts below the compass / enemy
@@ -1558,7 +1568,7 @@ int main(void) {
                     for (u32 i = 0; !dv->speaking && i < dv->nchoices && y < 530; i++, y += 18)
                         osk_gfx_debug_text(16, y, (int)i == dv->selected ? 0xff40ffffu : 0xffc0c0c0u, "%s %s",
                                            (int)i == dv->selected ? ">" : " ", dv->choices[i]);
-                } else if (dv->subtitle) {
+                } else if (dv->subtitle && osk_ui_settings()->subtitles_general) {
                     /* T-HUD: subtitles in the original font and box (no speaker name, as in the original) */
                     s_text_list.quad_count = 0;
                     if (osk_hud_subtitle(&s_text_list, dv->subtitle) >= 0) /* T-HUD2: wrapped, bottom aligned */
