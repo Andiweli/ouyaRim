@@ -1,0 +1,3 @@
+/* T-M2: instanced twin of lodsnowpx_v. */
+#define OSK_INST 1
+#include "lodsnowpx_v.cg"

@@ -283,7 +283,7 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
         if (nm) {
             r.normal_key = key(m.textures[1]);
             flags |= OSK_MAT_NORMAL_MAP;
-            // Distant LOD (.btr terrain, .bto object atlas) normal maps are model-space.
+            // Distant terrain (.btr) normal maps are model-space (build_mesh drops the tangent-space ones of the objects).
             if ((f1 & SLSF1_MODEL_SPACE_NORMALS) || lod) {
                 flags |= OSK_MAT_MODEL_SPACE_NORMALS;
                 st.model_space_normals++;
@@ -516,6 +516,18 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         if (g.skinned) subflags |= OSK_SUBMESH_SKIN_BAKED;
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
+        if (lod && !ends_with(path, ".btr") && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS) &&
+            !(g.mat.flags1 & SLSF1_MODEL_SPACE_NORMALS)) {
+            // T-LODSNOW: the distant objects' normal maps are tangent-space; read as model-space they lit every rock as
+            // if it faced the same way. Distant objects are lit by their vertex normals instead.
+            m.flags &= ~(u32)(OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_NORMAL_MAP);
+            m.normal_key = 0;
+            std::string np = norm_texture_path(g.mat.textures[1]);
+            tex.erase(std::remove(tex.begin(), tex.end(), np), tex.end());
+            st.model_space_normals--;
+            st.lod_normal_maps_kept--;
+            st.lod_normal_maps_dropped++;
+        }
         u32 anim_flags = 0;  // T-FXANIM [v1.7]: shader controllers -> tracks (part of the material's identity)
         MatAnimStats anim_st;  // counted once per distinct material (below)
         std::vector<MatAnimTrack> anim;

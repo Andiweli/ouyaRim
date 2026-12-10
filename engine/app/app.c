@@ -4076,6 +4076,23 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (alpha-test never-discards table)", path);
         }
     }
+    { /* T-LODSNOW: optional distant-object normals + snow table (osk/lodsnow.h, osk-lodsnow): pak folder, then (Vita)
+       * ux0:data/opensk/; HOST: OSK_LOD_SNOW_PAK=path overrides */
+        char path[512];
+        snprintf(path, sizeof path, "%slodsnow.osk", A.cfg.data_root);
+#if !defined(__vita__)
+        if (getenv("OSK_LOD_SNOW_PAK")) snprintf(path, sizeof path, "%s", getenv("OSK_LOD_SNOW_PAK"));
+#endif
+        OskFile probe;
+        OskResult pr = osk_file_open(&probe, path);
+#if defined(__vita__)
+        if (pr != OSK_OK) pr = osk_file_open(&probe, strcpy(path, "ux0:data/opensk/lodsnow.osk"));
+#endif
+        if (pr == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (distant-object normals + snow)", path);
+        }
+    }
     OskPak *actor_lod_pak = NULL;
     { /* T-ACTORLOD (default off): "actor_lod.txt" (data root, then ux0:data/opensk) / OSK_ACTOR_LOD = on-screen error in px
        * below which skinned meshes use the reduced-detail levels of actorlod.osk (osk-actorlod, osk/actorlod.h). Off or
@@ -4117,6 +4134,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
     osk_res_set_actor_lod_pak(actor_lod_pak);
+    { /* T-LODSNOW: ux0:data/opensk/lod_snow.txt (host env OSK_LOD_SNOW wins): 0 = off, 1 = the distant rocks' own normals
+       * only, 2 = and their snow (per vertex), 3 = snow per pixel. No file = 3 when lodsnow.osk is mounted */
+        char v[32];
+        osk_res_load_lodsnow(app_toggle_str("lod_snow.txt", "OSK_LOD_SNOW", v, sizeof v) ? (u32)strtoul(v, NULL, 10) : 3u);
+    }
 
     OskWorldConfig wc;
     osk_world_default_config(&wc);

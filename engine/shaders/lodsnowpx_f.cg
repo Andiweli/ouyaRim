@@ -1,0 +1,20 @@
+/* T-LODSNOW: distant rocks with snow where their normal map faces up (lodsnowpx_v). 2 samples. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOORD2,
+#ifdef OSK_LOD_CUT
+           float2 vCut : TEXCOORD3, uniform float4 uCut,
+#endif
+           half4 vSnowDir : TEXCOORD4, half3 vSnow : TEXCOORD5,
+           uniform sampler2D uDiffuse : TEXUNIT0, uniform sampler2D uNormal : TEXUNIT1) : COLOR
+{
+    half3 d = ((half4)tex2D(uDiffuse, vUV)).rgb;
+    half3 n = ((half4)tex2D(uNormal, vUV)).rgb;
+#ifdef OSK_LOD_CUT
+    if (osk_lod_cut_hidden(vCut, uCut) > 0.25)
+        discard;
+#endif
+    half w = saturate(dot(n.gb, vSnowDir.yz) + vSnowDir.w); /* vSnowDir.x = 0 */
+    half3 c = osk_grade(osk_add_fog(lerp(d * vLight.rgb, vSnow, w), vFog));
+    return half4(c, 1.0);
+}

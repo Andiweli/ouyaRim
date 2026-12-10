@@ -1,8 +1,8 @@
 /* treelod_v.cg - tree LOD billboards (W2, OSKB / synthetic mesh OSK_SYNTH_TREELOD). Pair with lit_at_f.
  * Per vertex (engine/world/synth_mesh.h): aPos = tree base (bottom corners) or base + height (top corners),
  * aNormal.x = -1 left / +1 right corner, aColor.a = half width / EXTRA0.x (max half width of the block).
- * The quad turns about world Z to face the camera (Skyrim LE's tree LOD, B6_FORMAT_NOTES.md), lit as foliage with
- * a fixed up-facing normal (ambient + sun), per-vertex fog. Draws carry world = identity (positions are world). */
+ * The quad turns about world Z to face the camera (Skyrim LE's tree LOD, B6_FORMAT_NOTES.md), one light for
+ * all of them (T-LODLIGHT: OSK_F_GRADE + 2, gfx_submit.c lod_light), per-vertex fog. Draws carry world = identity (positions are world). */
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
@@ -18,7 +18,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     float4 cpos = osk_clip(wp);
     oPos = cpos;
     vUV = aUV;
-    vLight = half4((half3)osk_vertex_light(float3(0.0, 0.0, 1.0)), (half)uMat[OSK_M_EMIT].a);
+    vLight = half4((half3)uFrame[OSK_F_GRADE + 2].rgb, (half)uMat[OSK_M_EMIT].a); /* T-LODLIGHT, gfx_submit.c lod_light */
     vFog = osk_fog(cpos);
     vLight.rgb *= vFog.a; /* osk_add_fog in the fragment */
 }

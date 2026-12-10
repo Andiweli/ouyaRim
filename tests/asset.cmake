@@ -24,3 +24,5 @@ if(TARGET osk-actorlod)
   add_dependencies(test_asset_actorlod osk-actorlod)
   add_test(NAME test_asset_actorlod COMMAND test_asset_actorlod $<TARGET_FILE:osk-actorlod>)
 endif()
+# T-LODSNOW: lodsnow.osk -> object-LOD normals + snow marks
+osk_add_test(test_asset_lodsnow asset_lodsnow_test.cpp LIBS osk_asset)

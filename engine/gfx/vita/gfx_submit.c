@@ -632,6 +632,27 @@ static void grade_fold(OskShFrame *f) {
     f->v[OSK_F_GRADE + 2][3] = 0.0f;
 }
 
+/* T-LODLIGHT: row GRADE+2, after grade_fold: rgb the tree LOD's light, w the terrain LOD's albedo scale.
+ * lod_light.txt: 0 = both as before (trees lit like near foliage, scale 1), 1 = terrain only,
+ * 2 = trees only, 3 (default) = both. */
+int g_gfx_lod_light = 3;
+#define GFX_LOD_LAND_SCALE 0.5475f /* 0.8333 * 0.213 + 0.37 */
+
+static void lod_light(OskShFrame *f, const OskFrameView *v) {
+    f32 *r = f->v[OSK_F_GRADE + 2];
+    if (v->env_valid && (g_gfx_lod_light & 2)) {
+        for (int i = 0; i < 3; i++) r[i] = v->tree_lod_light[i];
+    } else {
+        const f32 z = f->v[OSK_F_SUN_DIR][2] > 0.0f ? f->v[OSK_F_SUN_DIR][2] : 0.0f;
+        for (int i = 0; i < 3; i++)
+            r[i] = f->v[OSK_F_AMBIENT + i][2] + f->v[OSK_F_AMBIENT + i][3] + f->v[OSK_F_SUN_COLOR][i] * z;
+    }
+    r[3] = (g_gfx_lod_light & 1) ? GFX_LOD_LAND_SCALE : 1.0f;
+    /* mean of the three channels' ambient slopes, already x scale */
+    f->v[OSK_F_CAM_POS][3] = (g_gfx_lod_light & 1) ? (f->v[OSK_F_AMBIENT][2] + f->v[OSK_F_AMBIENT + 1][2] +
+                                                     f->v[OSK_F_AMBIENT + 2][2]) * (GFX_LOD_LAND_SCALE / 3.0f) : 0.0f;
+}
+
 /* OskShFrame (shader_abi.h) from the frame view. Values the view does not carry yet use the
  * documented defaults (E's interface requests 1-3: one fog colour, flat ambient, fixed sky). */
 static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
@@ -698,6 +719,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         f->v[OSK_F_CAM_UP][i] = v->view[4 + i];
     }
     grade_fold(f);
+    lod_light(f, v);
     f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
     f->v[OSK_F_SCREEN][2] = -1.0f;

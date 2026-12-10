@@ -158,3 +158,15 @@ Fragment, primary instructions (base): litnm_snow_f 18 (litnm_f 15), litnm_snow_
 litnm_snow_pl1_fast_f 24 (21), litnm_snow_pl2_f 37 (35), litnm_snow_pl2_fast_f 34 (32). Same texture fetches.
 Vertex: lit_snow_v 42 (lit_v 35), lit_snow_inst_v 42 (35), lit_snow_pl1_v 60 (57), lit_snow_pl4_v 110 (105), litnm_snow_v 44
 (litnm_v 37, litnm_spec_v 52), litnm_snow_inst_v 45 (40), litnm_snow_pl1_v 67 (60), litnm_snow_pl2_v 99 (91), litnm_snow_plv_v 123 (111).
+
+## T-LODSNOW / T-LODLIGHT (2026-12-10, gxpstat.py on the CMake build's GXPs)
+
+Distant objects were lodmsn_v 33 + lodmsn_f 11 (2 textures; cut: lodmsn_cut_f 29). Now, by `lod_snow.txt`:
+
+| draw | vertex (instanced / cut) | fragment (cut) | textures |
+|---|---|---|---|
+| 3 (default), block with snow | lodsnowpx_v 56 (57 / 58) | lodsnowpx_f 11 (28) | 2 |
+| 2, block with snow | lodsnow_v 52 (cut 54) | lit_f 5 (lit_cut_f) | 1 |
+| 1, or a block without snow | lod_v 35 (cut 39) | lit_f 5 (lit_cut_f) | 1 |
+
+Terrain LOD: lodmsn_f 11 -> 12 (2 textures), lodmsn_v 33 -> 34. Tree LOD: treelod_v 40 -> 40 (secondary 30 -> 23).

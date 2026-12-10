@@ -13,6 +13,7 @@
 #include <osk/hash.h>
 #include <osk/actorlod.h>
 #include <osk/atsolid.h>
+#include <osk/lodsnow.h>
 #include <osk/textail.h>
 #include <osk/world.h>
 
@@ -106,6 +107,11 @@ typedef struct ResState {
     void *at_mem;
     const OskAtSolidEntry *at_ents;
     u32 at_count;
+    /* T-LODSNOW object-LOD normals + snow (osk/lodsnow.h) */
+    void *ls_mem;
+    const OskLodSnowEntry *ls_ents;
+    const u8 *ls_data;
+    u32 ls_count, ls_mode, ls_data_size;
     const OskPak *al_pak; /* T-ACTORLOD sidecar (osk/actorlod.h), NULL = none */
     u32 downgrade_frame;
     u32 lru_head[OSK_RES_TYPE_COUNT], lru_tail[OSK_RES_TYPE_COUNT];
@@ -681,6 +687,74 @@ static void at_solid_patch(u64 key, OskMaterial *mats, u32 nmat) {
     }
 }
 
+/* T-LODSNOW: an object-LOD mesh (.bto) listed in lodsnow.osk: its "model-space" normal map is really a tangent-space one,
+ * so it is dropped (mode 3 keeps it for lodsnowpx_f) (the block is lit by its vertex normals: lod_v + lit_f), and with snow vertices the vertex colour alpha
+ * becomes the snow mark (lodsnow_v). Runs before the renderer's mesh_create and before the textures are acquired. */
+static void lod_snow_patch(u64 key, u8 *p, u32 size) {
+    u32 lo = 0, hi = R.ls_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (R.ls_ents[mid].mesh_key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= R.ls_count || R.ls_ents[lo].mesh_key != key) return;
+    const OskLodSnowEntry *e = &R.ls_ents[lo];
+    const OskMeshHeader *h = (const OskMeshHeader *)p;
+    if (size != e->src_size || h->vertex_count != e->vertex_count || h->vertex_format != OSK_VF_STATIC ||
+        osk_lodsnow_hash(h, sizeof *h) != e->header_hash ||
+        (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride > size ||
+        (u64)e->data_first + e->data_size > R.ls_data_size) {
+        if (!R.stats.lod_snow_stale++)
+            OSK_LOGE("res: lodsnow.osk does not match the mounted mesh paks: distant rocks keep the old light and no snow; "
+                     "rebuild it with osk-lodsnow");
+        return;
+    }
+    const int snow = R.ls_mode >= 2 && e->data_size, px = R.ls_mode >= 3 && snow,
+              as_hd = (e->flags & OSK_LODSNOW_AS_HD) != 0;
+    OskMaterial *mats = (OskMaterial *)(void *)(p + h->material_offset);
+    for (u32 i = 0; i < h->material_count; i++) {
+        if (mats[i].shader_class != OSK_SHADER_LOD) continue;
+        if (px && mats[i].normal_key && !(mats[i].flags & OSK_MAT_ALPHA_TEST)) {
+            mats[i].flags = (mats[i].flags & ~(u32)OSK_MAT_MODEL_SPACE_NORMALS) | OSK_MAT_NORMAL_MAP;
+        } else {
+            mats[i].flags &= ~(u32)(OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_NORMAL_MAP);
+            mats[i].normal_key = 0;
+        }
+        if (!snow) continue;
+        mats[i].flags |= OSK_MAT_LOD_SNOW;
+        const f32 *col = k_osk_lodsnow_color[as_hd || (mats[i].flags & OSK_MAT_VERTEX_COLOR)]; /* only the HD shapes have */
+        for (u32 k = 0; k < 3; k++) mats[i].specular[k] = col[k];
+    }
+    R.stats.lod_snow_meshes++;
+    if (!snow) return;
+    u8 *alpha = p + h->vertex_offset + 19; /* OSK_VF_STATIC colour alpha */
+    const u32 stride = h->vertex_stride;
+    const OskSubmesh *subs = (const OskSubmesh *)(const void *)(p + h->submesh_offset);
+    const u8 *d = R.ls_data + e->data_first, *end = d + e->data_size;
+    for (u32 v = 0, bare = 1; d < end && v < h->vertex_count; bare ^= 1u) {
+        u32 n = 0;
+        for (u32 s = 0; d < end && s < 28; s += 7) {
+            const u8 b = *d++;
+            n |= (u32)(b & 0x7Fu) << s;
+            if (!(b & 0x80u)) break;
+        }
+        if (n > h->vertex_count - v) n = h->vertex_count - v;
+        if (bare)
+            for (u32 i = 0; i < n; i++) alpha[(v + i) * stride] = 0;
+        else if (px || as_hd) /* the plain shapes: the HD rule's alpha that gives theirs (osk/lodsnow.h) */
+            for (u32 k = 0; k < h->submesh_count; k++) {
+                if (subs[k].material >= h->material_count ||
+                    (mats[subs[k].material].flags & (OSK_MAT_LOD_SNOW | OSK_MAT_VERTEX_COLOR)) != OSK_MAT_LOD_SNOW)
+                    continue;
+                const u32 a = subs[k].vertex_first > v ? subs[k].vertex_first : v;
+                const u32 z = subs[k].vertex_first + subs[k].vertex_count < v + n ? subs[k].vertex_first + subs[k].vertex_count : v + n;
+                for (u32 i = a; i < z; i++) alpha[i * stride] = as_hd ? OSK_LODSNOW_HD_ALPHA : OSK_LODSNOW_PLAIN_ALPHA;
+            }
+        v += n;
+    }
+    R.stats.lodsnow_vertices += e->vertex_count;
+}
+
 /* Mesh payload resident: validate, cache draw info, acquire textures. Returns 0 on bad payload. */
 static int on_mesh_payload(u32 idx) {
     ResSlot *s = &R.slots[idx];
@@ -710,6 +784,7 @@ static int on_mesh_payload(u32 idx) {
     m->subs = (OskResSubmeshInfo *)(m + 1);
     m->deps = (u32 *)(m->subs + nsub);
     s->meta = m;
+    if (R.ls_count) lod_snow_patch(s->key, (u8 *)s->dst, size);
     if (R.at_count) at_solid_patch(s->key, (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
     const OskMaterial *mats = (const OskMaterial *)(p + h->material_offset);
     for (u32 i = 0; i < nmat; i++) {
@@ -1347,6 +1422,36 @@ u32 osk_res_load_atsolid(void) {
     return h->entry_count;
 }
 
+u32 osk_res_load_lodsnow(u32 mode) {
+    if (!R.initialized) return 0;
+    oskshim_free(R.ls_mem);
+    R.ls_mem = NULL;
+    R.ls_count = 0;
+    R.ls_mode = mode;
+    if (!mode) return 0;
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_LODSNOW_KEY_PATH), &pak);
+    if (!e) return 0;
+    void *mem = e->size >= sizeof(OskLodSnowHeader) && !(e->flags & OSK_PAK_F_LZ4) ? oskshim_alloc(e->size) : NULL;
+    const OskLodSnowHeader *h = (const OskLodSnowHeader *)mem;
+    if (!mem || osk_pak_read_sync(pak, e, 0, mem, e->size) != (s64)e->size || h->magic != OSK_LODSNOW_MAGIC ||
+        h->version != OSK_LODSNOW_VERSION || (h->entry_offset & 7u) ||
+        (u64)h->entry_offset + (u64)h->entry_count * sizeof(OskLodSnowEntry) > e->size ||
+        (u64)h->data_offset + h->data_size > e->size) {
+        OSK_LOGW("res: lodsnow.osk unreadable or malformed");
+        oskshim_free(mem);
+        return 0;
+    }
+    R.ls_mem = mem;
+    R.ls_ents = (const OskLodSnowEntry *)(const void *)((const u8 *)mem + h->entry_offset);
+    R.ls_data = (const u8 *)mem + h->data_offset;
+    R.ls_data_size = h->data_size;
+    R.ls_count = h->entry_count;
+    OSK_LOGI("res: T-LODSNOW lodsnow.osk: %u distant-object meshes, %s", h->entry_count,
+             mode >= 3 ? "own normals and snow per pixel" : mode == 2 ? "own normals and snow" : "own normals, no snow");
+    return h->entry_count;
+}
+
 u32 osk_res_load_tails(void) {
     if (!R.initialized) return 0;
     oskshim_free(R.tail_mem);
@@ -1887,6 +1992,7 @@ void osk_res_shutdown(void) {
     oskshim_free(R.tex_hdr_free);
     oskshim_free(R.meta_mem);
     oskshim_free(R.tail_mem);
+    oskshim_free(R.ls_mem);
     oskshim_free(R.at_mem);
     oskshim_free(R.tl);
     memset(&R, 0, sizeof R);

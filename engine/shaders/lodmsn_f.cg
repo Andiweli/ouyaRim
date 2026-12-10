@@ -1,4 +1,5 @@
-/* lodmsn_f.cg - LOD land: diffuse * (ambient + sun * sat(n_ms . L)) * vc, fog. 2 samples. */
+/* lodmsn_f.cg - LOD land: diffuse * (ambient(n_ms.z) + sun * sat(n_ms . L)) * vc, fog. 2 samples. The albedo scale of the
+ * original is in the interpolated light (lodmsn_v). */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vSunCol : TEXCOORD2,
@@ -14,7 +15,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vSunCol : TEXCO
     if (osk_lod_cut_hidden(vCut, uCut) > 0.25)
         discard;
 #endif
-    half3 c = d * (vAmb.rgb + vSunCol * saturate(dot(n, vSunTex)));
+    half3 c = d * (vAmb.rgb + vAmb.a * n.g + vSunCol * saturate(dot(n, vSunTex))); /* n = (x, z, y): n.g is up */
     c = osk_grade(osk_apply_fog(c, vFog));
     return half4(c, 1.0);
 }

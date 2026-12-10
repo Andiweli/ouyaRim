@@ -153,6 +153,10 @@ typedef struct OskResStats {
     u32 at_solid_meshes;         /* total mesh payloads patched */
     u32 at_solid_materials;      /* total materials turned opaque */
     u32 at_solid_stale;          /* total entries rejected: the mounted mesh entry differs (rebuild the sidecar) */
+    /* T-LODSNOW lodsnow.osk (totals) */
+    u32 lod_snow_meshes;         /* object-LOD payloads patched */
+    u32 lodsnow_vertices;       /* vertices of those that have snow */
+    u32 lod_snow_stale;          /* entries rejected: the mounted mesh differs (rebuild with osk-lodsnow) */
     /* T-ACTORLOD actorlod.osk (totals) */
     u32 actor_lod_meshes;        /* skinned meshes that got reduced-detail levels */
     u32 actor_lod_bytes;         /* bytes added to their allocations */
@@ -214,6 +218,9 @@ u32 osk_res_load_tails(void);
 /* T-ALPHA: (re)loads the atsolid.osk sidecar from the mounted paks (osk_res_init does this once): listed materials get the
  * OSK_MAT_AT_SOLID hint when their mesh payload arrives. Returns meshes loaded. */
 u32 osk_res_load_atsolid(void);
+/* T-LODSNOW (osk/lodsnow.h): loads lodsnow.osk from the mounted paks; it applies to the distant-object meshes loaded from
+ * now on. mode 0 = off (as without the file), 1 = own normals only, 2 = and snow per vertex, 3 = snow per pixel (normal map). Returns meshes listed. */
+u32 osk_res_load_lodsnow(u32 mode);
 /* T-ACTORLOD (osk/actorlod.h): the mounted sidecar pak whose levels are attached to the skinned meshes loaded from now on
  * (a second async read per mesh, part of its GPU allocation); NULL = none, the default. The pak must stay mounted. */
 struct OskPak;

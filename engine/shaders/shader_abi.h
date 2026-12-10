@@ -84,7 +84,7 @@
 #define OSK_F_FOG_FAR 10      /* rgb fog far colour (FogFarColor) */
 #define OSK_F_FOG_PARAMS 11   /* x near/(far-near), y 1/(far-near), z power, w max (Skyrim FogParam) */
 #define OSK_F_WIND 12         /* x tree time phase (seconds * speed), y 0, z 0, w seconds */
-#define OSK_F_CAM_POS 13      /* xyz absolute camera position, w 0 */
+#define OSK_F_CAM_POS 13      /* xyz absolute camera position, w terrain LOD ambient per n.z (T-LODLIGHT, 0 = off) */
 #define OSK_F_SKY_COLOR 14    /* 14..16: sky BlendColor rows (weights = sky dome vertex colour rgb) */
 #define OSK_F_SKY_PARAMS 17   /* x sky brightness (Skyrim VParams.x), y sun disc cos-inner,
                                   z sun disc cos-outer, w sun glow strength */
@@ -94,7 +94,8 @@
 #define OSK_F_CLOUD1 21       /* rgb cloud layer 1 colour, a layer alpha */
 #define OSK_F_GRADE 22        /* 22..24: folded colour grade (gfx_submit.c grade_fold): out = y + V * luma(y),
                                * y = alpha * c + beta. Row 0 = V.rgb, w = 1 / alpha; row 1 = beta.rgb, w = alpha;
-                               * row 2 unused. The fog colours (rows 9, 10) are stored x alpha. */
+                               * row 2 (T-LODLIGHT) rgb = tree LOD light (treelod_v), w = terrain LOD albedo scale
+                               * (lodmsn_v; 1 = off). The fog colours (rows 9, 10) are stored x alpha. */
 #define OSK_F_SCREEN 25       /* UI: x 2/width, y -2/height, z -1, w +1 (pixels -> NDC) */
 #ifdef OSK_MANY_LIGHTS         /* test build (CMake OSK_MANY_LIGHTS): 8 lights, rows 37..52 */
 #define OSK_F_POINT_LIGHT 37
@@ -140,6 +141,7 @@
 #define OSK_M_POS_BIAS 1      /* xyz mesh pos_bias, w 1 (so p = aPos*scale + bias has w = 1) */
 #define OSK_M_EMIT 2          /* rgb emissive * multiplier (Skyrim EmitColor), a material alpha */
 #define OSK_M_SPEC 3          /* rgb specular colour * strength (SpecularColor * MaterialData.y), a glossiness
+                                 lodsnow_v: rgb the LOD snow colour (T-LODSNOW)
                                  foliage programs: rgb mean colour of the subsurface map (soft light; 1 = unknown) */
 #define OSK_M_PARAMS 4        /* x alpha ref (0..1), y tree sway amplitude, z soft-light wrap (foliage, T-CHARS2 skin),
                                   w 0 when the vertex alpha is opacity (foliage programs; 1 = it is the sway weight).
@@ -180,6 +182,8 @@
     X(litnm_skin_hair_v) X(litnm_skin_hair_pl2_v)                                                     \
     X(lodmsn_cut_v) X(lodmsn_cut_f) X(lod_cut_v) X(lit_cut_f) X(lit_at_cut_f)                             \
     X(lit_snow_v) X(lit_snow_inst_v) X(lit_snow_pl1_v) X(lit_snow_pl4_v)                                   \
+    X(lodsnow_v) X(lodsnow_inst_v) X(lodsnow_cut_v)                                                     \
+    X(lodsnowpx_v) X(lodsnowpx_inst_v) X(lodsnowpx_cut_v) X(lodsnowpx_f) X(lodsnowpx_cut_f)               \
     X(litnm_snow_v) X(litnm_snow_inst_v) X(litnm_snow_pl1_v) X(litnm_snow_pl2_v) X(litnm_snow_plv_v)       \
     X(litnm_snow_f) X(litnm_snow_fast_f) X(litnm_snow_pl1_f) X(litnm_snow_pl1_fast_f)                      \
     X(litnm_snow_pl2_f) X(litnm_snow_pl2_fast_f)
@@ -213,6 +217,8 @@
  *   (each with its *_fast_f)
  *   T-LODHOLE cut twins (TEXCOORD5 vCut for lodmsn, TEXCOORD3 for lod; uCut): lodmsn_cut_v -> lodmsn_cut_f,
  *   lod_cut_v -> lit_cut_f | lit_at_cut_f
+ *   T-LODSNOW: lodsnow_v -> lit_f | lit_at_f, lodsnow_cut_v -> lit_cut_f | lit_at_cut_f,
+ *   lodsnowpx_v -> lodsnowpx_f, lodsnowpx_cut_v -> lodsnowpx_cut_f (uDiffuse, uNormal)
  * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail,
  * uSubSpec (T-CHARS2: unit 4 in litnm_facegen_ss*, unit 2 in litnm_tint_ss*), uEnv (samplerCUBE, unit 2) + uEnvMask (unit 3)
  * in litnm_eye_f. Varyings TEXCOORD8 vSoft / TEXCOORD9 vHalfSS (OSK_SS), TEXCOORD6 vRefl (OSK_EYE).

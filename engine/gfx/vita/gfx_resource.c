@@ -402,7 +402,10 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
     case OSK_SHADER_SKY: *vs = "sky_v"; *fs = "sky_f"; return;
     case OSK_SHADER_LOD:
         if (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) { *vs = "lodmsn_v"; *fs = "lodmsn_f"; }
-        else { *vs = "lod_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        else if ((m->flags & OSK_MAT_LOD_SNOW) && (m->flags & OSK_MAT_NORMAL_MAP) && layout == OSK_VF_STATIC && !at) {
+            *vs = "lodsnowpx_v"; *fs = "lodsnowpx_f"; /* T-LODSNOW per pixel */
+        }
+        else { *vs = (m->flags & OSK_MAT_LOD_SNOW) && layout == OSK_VF_STATIC ? "lodsnow_v" : "lod_v"; *fs = at ? "lit_at_f" : "lit_f"; }
         return;
     default: /* LIT, LIT_NM, SKIN, HAIR */
         if (glow_mapped(m, layout)) { /* T-INTROVIS */
@@ -605,7 +608,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
          * it must not depend on GLOW; it was 0 for every effect before, which drew them black. */
         if (effect) b->v[OSK_M_EMIT][i] = m->emissive[i] * (emult > 0.0f ? emult : 1.0f);
         else b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
-        b->v[OSK_M_SPEC][i] = (m->flags & OSK_MAT_SPECULAR) ? m->specular[i] : 0.0f;
+        b->v[OSK_M_SPEC][i] = (m->flags & (OSK_MAT_SPECULAR | OSK_MAT_LOD_SNOW)) ? m->specular[i] : 0.0f;
     }
     b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;

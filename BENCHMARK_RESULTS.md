@@ -6575,3 +6575,38 @@ The VM heap is unchanged (6,144 KB).
 **Tests:** ctest 84/84 (HOST), Vita build. New cases in test_quest, test_dialogue and test_script_pex_vm: restart of a
 quest, alias events, self-activation, IsChild, perks, race keywords, a loop that yields, None and numbers, hours until
 reset, scenes that end their quest, a scene of a stopped quest, story events and event aliases.
+
+## 2026-12-10 — T-LODSNOW + T-LODLIGHT: distant scenery like the original (HOST + EMULATOR; HARDWARE pending)
+
+**What was wrong**
+1. The normal maps of the distant objects (.bto) are tangent-space. The converter marked them model-space, so every distant rock
+   was lit as if it faced the same way.
+2. The converter merged the game's snow shapes (`objsnow`, `objsnowHD`) with the bare ones, so distant rocks had no snow.
+3. Terrain LOD lacked the original's noise factor (x 0.5475 on average) and the normal's part in the ambient light.
+4. Tree LOD was lit like near foliage: 2.33 instead of the 1.2 measured in the real game at noon.
+
+**Pictures (EMULATOR, clear weather 81A, 12 h; mean RGB of matched regions).** Before = `lod_snow.txt` 0 + `lod_light.txt` 0.
+
+| region (market12 unless noted) | real | before | after |
+|---|---|---|---|
+| trees and slope, left | 98,127,131 | 126,148,147 | 108,129,134 |
+| trees, darkest quarter | 83,111,113 | 110,131,131 | 94,115,117 |
+| LOD ground | 98,123,126 | 120,139,137 | 105,124,127 |
+| snow patch on the terrain | 127,155,161 | 173,193,194 | 136,157,163 |
+| middle rock | 116,147,157 | 115,138,149 | 125,148,158 |
+| mountain, right | 151,186,199 | 155,182,194 | 166,193,206 |
+| mountain, far left | 138,174,187 | 143,170,182 | 159,186,198 |
+| start12: mountain | 143,173,185 | 114,137,147 | 137,161,172 |
+| start12: mountain top | 144,177,190 | 131,156,168 | 161,187,199 |
+
+RMS difference from the real picture over the distant part (16-pixel blocks): market12 23.4 -> 9.7, start12 35.4 -> 23.0.
+Part of the rest is the mist over the mountains in the real picture, which we do not draw. `~/OpenSK-Vita-shots/distant/`.
+
+**Deliberate difference:** level 8 blocks use the HD shapes' snow rule (`OSK_LODSNOW_AS_HD`). We draw level 8 from 5 cells on; the
+reference (High settings) still draws level 4 with HD shapes there. With the plain rule start12's mountain was a smooth white.
+
+**Cost:** docs/visual/SHADER_STATS.md. Distant snowy rocks 11 instructions and 2 textures per pixel, as before (vertex 33 -> 56);
+bare ones 11 -> 5 and 2 -> 1; terrain LOD 11 -> 12. PREDICTED: about neutral. HARDWARE not measured. `lod_snow.txt` 2 is the
+cheaper form (5 instructions, 1 texture; smooth snow).
+
+**Memory:** `lodsnow.osk` 29,360 B, resident. **Tests:** ctest 85/85 (HOST), Vita build.

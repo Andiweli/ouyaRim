@@ -774,6 +774,9 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             int ff = 0;
             extern int g_gfx_mip_nearest;
             extern int g_gfx_tex_sharp;
+            extern int g_gfx_lod_light; /* T-LODLIGHT */
+            g_gfx_lod_light = (int)diag_file_num("lod_light.txt", 3, &ff);
+            GFX_LOGI("lod_light %d (1 = terrain LOD, 2 = tree LOD, 0 = before)", g_gfx_lod_light);
             g_gfx_tex_sharp = diag_toggle("tex_sharp.txt", "OSK_TEX_SHARP", 0, NULL, NULL);
             g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 0, &ff) != 0; /* A/B: no trilinear */
             if (g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest ON (nearest mip, no trilinear)");

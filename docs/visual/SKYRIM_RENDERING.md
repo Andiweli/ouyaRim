@@ -115,8 +115,16 @@ height fog in the LE shaders (no world-Z term in any fog computation) [DIS].
   `LandBlendParams.zw` [INF: player position]; LOD texture uv = `uv*TexcoordOffset/96 + LandBlendParams.xy`.
 * **LOD land, LODLand (technique 9)** [DIS PS 0x1200005, 25 instr]: diffuse * (ambient + sun·n) * vc
   with a **model-space normal map** read as `n = 2*(tex.xzy - 0.5)` (no TBN). Distant mountain shape
-  comes almost entirely from this normal map (the .btr meshes are coarse).
-* **LOD objects (13/15)** [DIS 0x1A00001, 30 instr]: standard tangent-space lit, vertex alpha unused.
+  comes almost entirely from this normal map (the .btr meshes are coarse). The diffuse is also multiplied by
+  `0.8333 * LODNoise + 0.37` (LODLandNoise, the variant the game uses): the texture's mean is 0.213, so **x 0.5475 on average**.
+* **LOD objects (13/15)** [DIS 0x1A00001, 30 instr]: standard **tangent-space** lit (only the .btr maps are model-space).
+* **LOD snow**: .bto shapes named `objsnow` / `objsnowHD` (level 4 only) are drawn with SnowLODMaterial / SnowLODMaterialHD.
+  Per pixel: the snow colour replaces the diffuse where `n.z * va - cos(angle) > k * noise` (plain: 100 deg, k 0.25; HD:
+  `n.z - cos(87 deg) + 2.5 (va - 0.5) > 0.45 * noise`, so the HD shapes' vertex alpha matters). Details: `osk/lodsnow.h`.
+* **Tree LOD light** [measured, 2026-12-10: the billboard atlas replaced by grey and by black in the real game, the
+  difference gives the light]: (1.20, 1.22, 1.19) at 12 h in clear weather = `NAM0 Ambient + 0.85 * sun.z * NAM0 Sunlight`
+  (rms 0.74 / 255). No directional ambient and no HDR sunlight scale. The factor that fits is 0.81 / 0.86 / 1.05 at 12 / 9 /
+  17 h; 7 h fits poorly.
 * Terrain texture tiling scale: **24 repeats per cell side (12 per quadrant)**, medium confidence, from the
   MTLandLODBlend `uv/96` relation + level-4 LOD textures + eye-height scale (E2, TERRAIN_UV.md); confirm on a PC capture.
 
@@ -191,7 +199,7 @@ per-draw upload. Program list, pairings and stats: `engine/shaders/shader_abi.h`
 | mid | everything else loaded | `lit_v`/`lit_pl4_v` + `lit_f` (`lit_at_f` alpha-tested) | 1 fetch, 7 instr | full Skyrim light sum (+4 point lights) |
 | foliage | trees/shrubs (TreeAnim, alpha-tested) | `foliage_v`/`foliage_pl4_v` + `lit_at_f` | 1 fetch + discard, 11 instr | sway, light, soft wrap |
 | terrain | loaded LAND quadrants | `terrain_v/f` | 5 fetches, 17 instr | light, weights |
-| far | .btr / .bto LOD | `lodmsn_v/f` (land), `lod_v` + `lit_f`/`lit_at_f` (objects, tree billboards) | 2 / 1 fetches | light |
+| far | .btr / .bto LOD | `lodmsn_v/f` (land), `lodsnowpx_v/f` (snowy objects), `lod_v` + `lit_f`/`lit_at_f` (other objects), `treelod_v` | 2 / 1 fetches | light |
 | sky | dome | `skycloud_v/f` (`sky_v/f` when clear) | 0–2 fetches | gradient |
 
 ## Feature table
@@ -211,8 +219,9 @@ per-draw upload. Program list, pairings and stats: `engine/shaders/shader_abi.h`
 | Sun / moons / stars | analytic sun disc + glow in the sky pass; moons/stars additive `skylayer_f` / `skymoon_f` draws after the dome (gfx_sky.c, `stars.osk`) | sun/moon textures | sun glare texture → analytic glow |
 | Clouds | 2 layers in the sky pass (projected per vertex) | cloud textures | WTHR's 4 layers → the 2 most opaque at the current ToD |
 | Terrain | base + 4 layers diffuse, per-vertex light | 4 strongest layers + renormalised weights (D-004) | per-layer normal maps dropped; 6→5 layers; MTLandLODBlend fade dropped (LOD terrain draws beyond the loaded grid, seam hidden by fog / LOD normal map) |
-| LOD land | model-space normal map per pixel, exact swizzle | LOD textures + normal maps | LODNoise detail dropped |
-| LOD objects / trees | per-vertex lit, atlas, alpha test for billboards | atlases | — |
+| LOD land | model-space normal map per pixel, exact swizzle; albedo x 0.5475, ambient follows the normal (T-LODLIGHT) | LOD textures + normal maps | LODNoise: its mean only |
+| LOD objects | per-vertex lit, atlas; snow per pixel from the normal map (T-LODSNOW) | `lodsnow.osk` | normal map moves the snow, not the light; noise at its mean; texture top taken as uphill |
+| LOD trees | one light for all (T-LODLIGHT), alpha test | atlas | — |
 | Trees | exact Skyrim sway | — | — |
 | Grass | (wave 2) per-vertex lit instanced quads; reuse `foliage_v` style | — | — |
 | Water | simple-water model, 2 scrolled layers, fresnel alpha | WATR colours | reflection/refraction/depth/displacement dropped; fresnel alpha shows the bed instead of refraction |
