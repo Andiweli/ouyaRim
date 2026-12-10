@@ -5,6 +5,7 @@
 #include <string.h>
 
 #define PI_F 3.14159265358979323846f
+#define TREE_LOD_SUN 0.85f /* T-LODLIGHT, osk_env_apply_frame_view */
 /* Blend fraction per game hour = trans_delta / 255 * this (engine policy, see notes). */
 #define TRANS_RATE_PER_HOUR 2.0f
 #define REGION_RECHECK_UNITS 256.0f
@@ -633,6 +634,10 @@ void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
         v->sky_color[1][i] = s->colors[OSK_WC_HORIZON][i];
         v->sky_color[2][i] = s->colors[OSK_WC_SKY_LOWER][i];
         v->sun_disc_dir[i] = s->sun_dir[i];
+        /* T-LODLIGHT: Skyrim lights the tree LOD by the weather's own two colours (NAM0 Ambient, Sunlight): no directional
+         * ambient and no HDR sunlight scale: Ambient + k * Sunlight * sun height. MEASURED in the real game
+         * (docs/visual/SKYRIM_RENDERING.md): k = 0.81, 0.86, 1.05 at 12, 9 and 17 h. */
+        v->tree_lod_light[i] = s->colors[OSK_WC_AMBIENT][i] + s->sunlight[i] * (TREE_LOD_SUN * (s->light_dir[2] > 0.0f ? s->light_dir[2] : 0.0f));
         v->sun_disc[i] = s->colors[OSK_WC_SUN][i] * s->sun_visibility;
         for (int j = 0; j < 4; j++) {
             v->ambient_matrix[i][j] = s->ambient_matrix[i][j];

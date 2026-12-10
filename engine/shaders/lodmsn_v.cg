@@ -51,7 +51,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     vSunTex = (half3)lo.xzy;
-    vAmb = half4((half3)(amb + uMat[OSK_M_EMIT].rgb) * aColor.rgb, 1.0);
-    vSunCol = (half3)uFrame[OSK_F_SUN_COLOR].rgb * aColor.rgb;
+    /* T-LODLIGHT: GRADE+2.w is the terrain LOD's albedo scale (Skyrim's LODLandNoise pixel shader: diffuse * (0.8333 *
+     * noise(uv * 3) + 0.37), noise.dds mean 0.213); folded into the light (1 = off). The fragment adds vAmb.a * n.z: the
+     * ambient's change with the slope, CAM_POS.w (the block's vertices carry no normals, so n is straight up). */
+    float scale = uFrame[OSK_F_GRADE + 2].w, slope = uFrame[OSK_F_CAM_POS].w;
+    vAmb = half4((half3)((amb + uMat[OSK_M_EMIT].rgb) * scale - slope) * aColor.rgb, (half)slope);
+    vSunCol = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * scale) * aColor.rgb;
     vFog = osk_fog(cpos);
 }

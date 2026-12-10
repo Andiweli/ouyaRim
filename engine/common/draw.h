@@ -133,6 +133,7 @@ typedef struct OskFrameView {
      * OSK_LSET_CAP_VERTEX = none). */
     u32 light_sets, light_set_count, light_set_cap;
     f32 light_set[OSK_VIEW_LIGHTS][8];
+    f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */
 } OskFrameView;
 
 /* T-SKY: one Skyrim cloud layer to draw this frame (osk/sky.h). Producer: app (engine/env cloud state, textures

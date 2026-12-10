@@ -84,7 +84,7 @@
 #define OSK_F_FOG_FAR 10      /* rgb fog far colour (FogFarColor) */
 #define OSK_F_FOG_PARAMS 11   /* x near/(far-near), y 1/(far-near), z power, w max (Skyrim FogParam) */
 #define OSK_F_WIND 12         /* x tree time phase (seconds * speed), y 0, z 0, w seconds */
-#define OSK_F_CAM_POS 13      /* xyz absolute camera position, w 0 */
+#define OSK_F_CAM_POS 13      /* xyz absolute camera position, w terrain LOD ambient per n.z (T-LODLIGHT, 0 = off) */
 #define OSK_F_SKY_COLOR 14    /* 14..16: sky BlendColor rows (weights = sky dome vertex colour rgb) */
 #define OSK_F_SKY_PARAMS 17   /* x sky brightness (Skyrim VParams.x), y sun disc cos-inner,
                                   z sun disc cos-outer, w sun glow strength */
@@ -94,7 +94,8 @@
 #define OSK_F_CLOUD1 21       /* rgb cloud layer 1 colour, a layer alpha */
 #define OSK_F_GRADE 22        /* 22..24: folded colour grade (gfx_submit.c grade_fold): out = y + V * luma(y),
                                * y = alpha * c + beta. Row 0 = V.rgb, w = 1 / alpha; row 1 = beta.rgb, w = alpha;
-                               * row 2 unused. The fog colours (rows 9, 10) are stored x alpha. */
+                               * row 2 (T-LODLIGHT) rgb = tree LOD light (treelod_v), w = terrain LOD albedo scale
+                               * (lodmsn_v; 1 = off). The fog colours (rows 9, 10) are stored x alpha. */
 #define OSK_F_SCREEN 25       /* UI: x 2/width, y -2/height, z -1, w +1 (pixels -> NDC) */
 #ifdef OSK_MANY_LIGHTS         /* test build (CMake OSK_MANY_LIGHTS): 8 lights, rows 37..52 */
 #define OSK_F_POINT_LIGHT 37
