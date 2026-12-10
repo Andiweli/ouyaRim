@@ -621,16 +621,16 @@ static int parse_cell(u32 idx) {
     s->n4 = n4;
     /* acquire each mesh used by an unbatched ref with the max projected-size priority over its refs (meshes of batched
      * refs are only acquired if their batch fails, see batch_fallback) */
-    for (u32 m = 0; m < h->mesh_count; m++) {
-        f32 best = -1;
-        for (u32 j = 0; j < ka; j++) {
-            if (s->ref_mesh[j] != m) continue;
-            f32 dx = s->sx[j] - W.cam[0], dy = s->sy[j] - W.cam[1], dz = s->sz[j] - W.cam[2];
-            f32 p = osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[j], W.proj_scale, 1.0f);
-            if (p > best) best = p;
-        }
-        if (best >= 0 && mesh_keys[m]) s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], best);
+    f32 *best = (f32 *)(void *)s->mesh_wait_last; /* not in use yet; cleared again below */
+    for (u32 m = 0; m < h->mesh_count; m++) best[m] = -1.0f;
+    for (u32 j = 0; j < ka; j++) {
+        f32 dx = s->sx[j] - W.cam[0], dy = s->sy[j] - W.cam[1], dz = s->sz[j] - W.cam[2];
+        f32 p = osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[j], W.proj_scale, 1.0f);
+        if (p > best[s->ref_mesh[j]]) best[s->ref_mesh[j]] = p;
     }
+    for (u32 m = 0; m < h->mesh_count; m++)
+        if (best[m] >= 0 && mesh_keys[m]) s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], best[m]);
+    memset(best, 0, h->mesh_count * sizeof(f32));
     for (u32 b = 0; b < nbatch; b++) {
         const OskCellBatch *cb = &batches[b];
         f32 dx = cb->sphere[0] - W.cam[0], dy = cb->sphere[1] - W.cam[1], dz = cb->sphere[2] - W.cam[2];
