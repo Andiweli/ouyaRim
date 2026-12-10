@@ -899,7 +899,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     case OSK_AIPROC_USE_WEAPON: case OSK_AIPROC_USE_MAGIC:
         /* abstract combat: an actor target that is not the player dies after a few seconds of fire */
         if (a->t >= ABSTRACT_KILL_TIME) {
-            if (a->target && a->target != OSK_PLAYER_REF && is_actor(qs, a->target) && !ref_dead(qs, a->target)) {
+            if (a->target && a->target != a->ref && a->target != OSK_PLAYER_REF && is_actor(qs, a->target) && !ref_dead(qs, a->target)) {
                 osk_quest_actor_killed(qs, a->target, a->ref);
                 qs->ai_st.abstract_kills++;
             }
