@@ -87,20 +87,23 @@ static int choose(const OskUiContext *ctx) {
 }
 
 /* ---- where it stands ---- */
-/* Measured on Skyrim's pictures (a helmet's, a Khajiit's): where the camera's way starts from, how much it looks down, its
- * field of view. Skyrim's loads are longer than ours and its pictures are from the middle of the way: so is the start here. */
-static const f32 k_base[3] = {32, -100, 16.2f};
-#define LOOK_DOWN 0.255f
-#define START_S 10.f
+/* Skyrim's scene is seen along -y from (-50, 600, 80), as its settings say: here the world is turned half around. The rest
+ * is fitted to its pictures of two models (a helmet, a Khajiit; within a few pixels): the field of view, how much the
+ * camera looks down, a little turn both have, and where the camera's way starts from. */
+static const f32 k_base[3] = {57.5f, -300, 14.6f};
+#define HALF_TAN 0.2f
+#define LOOK_DOWN 0.085f
+#define TURN 0.106f
+#define START_S 8.f /* our loads are shorter: on the camera's way from here */
 #define TURN_SPEED 3.f
-static const f32 k_fog[12] = {-1, 0, 0, 60, 0, -0.9912f, 0.1322f, -200, 0, 0.1322f, 0.9912f, 0};
+static const f32 k_fog[12] = {-1, 0, 0, 50, 0, -0.9912f, 0.1322f, -605.3f, 0, 0.1322f, 0.9912f, 0};
 
 static void place(f32 out[12]) {
     const f32 q = 1.f - (D.t < 27.f ? D.t : 27.f) / 30.f, u = q * q, c = cosf(LOOK_DOWN), s = sinf(LOOK_DOWN), deg = 0.0174533f;
     f32 at[3];
-    for (int i = 0; i < 3; i++) at[i] = k_base[i] + D.row.to[i] + (D.row.from[i] - D.row.to[i]) * u - D.row.offset[i];
+    for (int i = 0; i < 3; i++) at[i] = k_base[i] + D.row.to[i] + (D.row.from[i] - D.row.to[i]) * u - (i < 2 ? -D.row.offset[i] : D.row.offset[i]);
     /* about x, then y, then z, all clockwise */
-    const f32 x = -D.row.rot[0] * deg, y = -D.row.rot[1] * deg, z = -D.row.rot[2] * deg - D.turn;
+    const f32 x = -D.row.rot[0] * deg, y = -D.row.rot[1] * deg, z = -D.row.rot[2] * deg + TURN - D.turn;
     const f32 cx = cosf(x), sx = sinf(x), cy = cosf(y), sy = sinf(y), cz = cosf(z), sz = sinf(z), k = D.row.scale;
     const f32 r[3][4] = {{k * cz * cy, k * (cz * sy * sx - sz * cx), k * (cz * sy * cx + sz * sx), -at[0]},
                          {k * sz * cy, k * (sz * sy * sx + cz * cx), k * (sz * sy * cx - cz * sx), -at[1]},
@@ -156,7 +159,7 @@ int osk_ui_loading_tick(int state, OskInput *in, const OskUiContext *ctx, f32 dt
         if (was == OSK_UI_LOAD_NONE && state != OSK_UI_LOAD_OVER) {
             if (!choose(ctx)) memset(&D.row, 0, sizeof D.row);
             D.scene.model = D.row.model_key;
-            D.scene.half_tan = 0.5755f;
+            D.scene.half_tan = HALF_TAN;
             memcpy(D.scene.fog, k_fog, sizeof k_fog);
             D.t = START_S;
             D.turn = 0;

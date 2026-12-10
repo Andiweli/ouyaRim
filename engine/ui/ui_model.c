@@ -101,19 +101,21 @@ void osk_ui_model_face(const OskRecInvmFace *f, const f32 world[12], f32 out[12]
     for (int i = 0; i < 3; i++) out[i * 4 + 3] += world[i * 4] * at[0] + world[i * 4 + 1] * at[1] + world[i * 4 + 2] * at[2] + world[i * 4 + 3];
 }
 
-/* The title's logo and fog, for a camera at the origin looking along -y. Skyrim's is 50 to the side of them, and they are
- * turned half around; their distances are measured on its pictures, the fog's tilt is its settings'. */
-static OskUiScene s_title = {1, 0, 0.4348f /* 75 degrees across */, {-1, 0, 0, 50, 0, -1, 0, -106, 0, 0, 1, 2.6f}, {-1, 0, 0, 25, 0, -0.9912f, 0.1322f, -220, 0, 0.1322f, 0.9912f, 0}};
+/* The title's logo and fog, for a camera at the origin looking along -y: Skyrim's stands at (-50, 600, 80) and looks at
+ * (-50, 0, 0), as its settings say; here the world is turned half around. Its field of view as in the loading screens; the
+ * logo's distance is measured on its pictures. */
+static OskUiScene s_title = {1, 0, 0.2f, {-1, 0, 0, 50, 0, -1, 0, -245, 0, 0, 1, 2.6f}, {-1, 0, 0, 50, 0, -0.9912f, 0.1322f, -605.3f, 0, 0.1322f, 0.9912f, 0}};
 #define FOG_RUNS 10.f /* seconds it has been there when the title comes up */
 #define FOG_ALPHA 0.35f
 /* fUIPlayerSceneLight, and its second light from behind */
 static const f32 k_scene_sun[3] = {-0.6155f, 0.6155f, 0.4924f}, k_scene_sun_color[3] = {0.96f * 1.6f, 0.96f * 1.6f, 0.82f * 1.6f};
-static const f32 k_scene_back[8] = {160, -300, 160, 1024, 0.7f * 3, 0.81f * 3, 0.8f * 3, 1};
+static const f32 k_scene_back[8] = {160, -96, 160, 1024, 0.7f * 3, 0.81f * 3, 0.8f * 3, 1};
 
-static void scene_light(OskFrameView *v) {
+static void scene_light(OskFrameView *v, const f32 world[12]) {
     memcpy(v->sun_dir, k_scene_sun, sizeof k_scene_sun);
     memcpy(v->sun_color, k_scene_sun_color, sizeof k_scene_sun_color);
     memcpy(v->point_lights[0], k_scene_back, sizeof k_scene_back);
+    for (int i = 0; i < 3; i++) v->point_lights[0][i] += world[i * 4 + 3]; /* it stands by the model */
     v->point_light_count = 1;
     for (int i = 0; i < 3; i++) v->grade[i][i] = 1;
     v->env_valid = 1;
@@ -190,7 +192,7 @@ static void scene(const OskUiScene *c, f32 dt) {
     if (!c->shown) return;
     camera(&M.view, c->half_tan);
     M.view.time_seconds = M.time;
-    scene_light(&M.view);
+    scene_light(&M.view, c->world);
     memcpy(M.world, c->world, sizeof M.world);
     for (u32 k = 0; subs && k < n; k++) push(g, &subs[k]);
     if (subs || !c->model) osk_particles_menu_frame(osk_path_key("meshes/interface/intmenufogparticles.nif"), c->fog, FOG_RUNS, FOG_ALPHA, dt, &M.view, &M.list);
