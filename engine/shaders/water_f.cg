@@ -1,34 +1,32 @@
-/* water_f.cg - Skyrim's simple-water model (shaders001 water PS without refraction/depth):
- *   n = lerp(up, normal map, NormalsAmplitude); F = lerp(FresnelRI, 1, (1 - n.V)^5)
- *   colour = lerp(lerp(shallow, deep, F) * light, ReflectionColor, F * amount) + sun spec
- * Vita: two scrolled layers averaged; alpha = lerp(min alpha, 1, F) stands in for refraction
- * (alpha-blended pass, see docs/visual). */
+/* water_f.cg - water surface, after Skyrim's water pixel shader (variant with the depth in the vertex alpha):
+ *   n = normalize(up + normal layers x amplitude); F = lerp(R0, 1, (1 - n.V)^5)
+ *   k = reflected share (F near the camera, 1 at 8192 units); m = the water's own share over the bed (depth fog)
+ *   colour = lerp(lerp(bed, water, m), reflection, k) + sun specular + sparkle
+ * Vita: no refraction texture, so the bed shows through the alpha blend: alpha = 1 - (1 - m)(1 - k). Two of the three
+ * normal layers; the reflection cube map is the sky dome's colour (vSky). Nothing here is lit: the weather's water
+ * multiplier carries the time of day (water_v applies it to the water colour, vWater.rgb). */
 #include "inc_common.cg"
 
 half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, half3 vEye : TEXCOORD2,
-           half4 vFog : TEXCOORD3,
+           half4 vFog : TEXCOORD3, half4 vWater : TEXCOORD4, half2 vRefl : TEXCOORD5, half3 vSky : TEXCOORD6,
            uniform sampler2D uNormals : TEXUNIT0) : COLOR
 {
-    half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - 1.0;
     half4 ex1 = (half4)uMat[OSK_M_EXTRA1];
-    half3 n = normalize(lerp(half3(0.0, 0.0, 1.0), t, ex1.y));
+    half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - 1.0;
+    half3 n = normalize(t * ex1.y + half3(0.0, 0.0, 1.0));
     half3 v = normalize(vEye);
     half x = 1.0 - saturate(dot(n, v));
     half x2 = x * x;
-    half4 shallow = (half4)uMat[OSK_M_EMIT];
-    half4 deep = (half4)uMat[OSK_M_SPEC];
-    half4 refl = (half4)uMat[OSK_M_PARAMS];
-    half f = lerp(shallow.a, 1.0, x2 * x2 * x);
+    half r0 = (half)uMat[OSK_M_EMIT].a;
+    half k = vRefl.x + vRefl.y * (r0 + (1.0 - r0) * (x2 * x2 * x));
+    half a = vWater.a + k - vWater.a * k;
     half3 l = (half3)uFrame[OSK_F_SUN_DIR].xyz;
-    half3 sun = (half3)uFrame[OSK_F_SUN_COLOR].rgb;
-    /* ambient for an up-facing normal = row.z + row.w of the directional ambient matrix */
-    half3 amb = half3(uFrame[OSK_F_AMBIENT + 0].z + uFrame[OSK_F_AMBIENT + 0].w,
-                      uFrame[OSK_F_AMBIENT + 1].z + uFrame[OSK_F_AMBIENT + 1].w,
-                      uFrame[OSK_F_AMBIENT + 2].z + uFrame[OSK_F_AMBIENT + 2].w);
-    half3 c = lerp(shallow.rgb, deep.rgb, f) * (amb + sun * saturate(dot(n, l)));
-    c = lerp(c, refl.rgb, f * refl.a);
+    half3 sun = (half3)uFrame[OSK_F_SUN_DISC].rgb; /* the weather's Sun colour: no glints at night (as in the real game) */
     half3 r = reflect(-v, n);
-    c += sun * ((half)pow(saturate((float)dot(r, l)), uMat[OSK_M_EXTRA1].x) * ex1.z);
-    c = osk_grade(osk_apply_fog(c, vFog));
-    return half4(c, lerp(deep.a, 1.0, f));
+    /* Skyrim's sparkle: waves tilted towards a fixed direction, pow(n.(-.099, -.099, .99), ~8000). As a Gaussian of the
+     * tilt, which half floats can hold */
+    half2 s = (n.xy + 0.099) * ex1.w;
+    half glint = ((half)pow(saturate((float)dot(r, l)), uMat[OSK_M_EXTRA1].x) + exp2(-dot(s, s))) * ex1.z;
+    half3 c = (vWater.rgb * (a - k) + vSky * k + sun * glint) / a;
+    return half4(osk_grade(osk_apply_fog(c, vFog)), a);
 }

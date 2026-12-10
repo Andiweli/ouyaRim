@@ -27,6 +27,7 @@ enum BaseKind { BK_UNKNOWN, BK_RENDER, BK_MARKER, BK_NOMODEL_SKIP };
 struct BaseInfo {
     u32 type = 0;
     std::string edid;
+    u32 water = 0;              // ACTI WNAM (WATR form id)
     std::string model;          // normalised meshes/... ('' = none)
     u16 ref_flags = 0;
     BaseKind kind = BK_UNKNOWN;

@@ -2,9 +2,10 @@
  *
  * Purpose: Skyrim's "External Emittance" (SLSF1 bit 29 on BSEffectShaderProperty / BSLightingShaderProperty) takes
  * the emissive colour of a placed reference from OUTSIDE the mesh: the REFR's XEMI field names a LIGH (constant
- * colour) or a REGN, whose weather's Sunlight colour follows the time of day. The city LOD window strips
+ * colour) or a REGN, whose weather's Effect Lighting colour follows the time of day. The city LOD window strips
  * (WRLODWindowGlow01 = "WhiterunLODlights", XEMI -> FXLightRegionInvertWindowWhiterun -> FXWthrInvertWindowsWhiterun:
- * Sunlight black at sunrise/day, 178 at sunset, 255 at night) are invisible by day and glow at night; interior window
+ * 124,70,16 at sunrise, black by day, 243,118,54 at sunset, 242,176,55 at night; its Sunlight row is a white that is
+ * not used) are invisible by day and glow warm yellow at night; interior window
  * glows follow the exterior daylight the other way round. Without this table those meshes draw at their stored
  * emissive colour all day (the "white dashes above Whiterun" glitch).
  *
@@ -46,8 +47,7 @@ typedef struct OskEmitHeader {
     u32 ref_count;
     u32 ref_offset;
     u32 light_count;    /* placed LIGHs (were reserved[0..1], 0 in older files): the REFR's XEMI colour multiplies the */
-    u32 light_offset;   /* light itself. OskEmitRef[light_count], sorted by ref_form_id; their curves hold the region
-                           weather's Effect Lighting row (9) instead of Sunlight: at noon the street fires of Whiterun are
+    u32 light_offset;   /* light itself. OskEmitRef[light_count], sorted by ref_form_id; at noon the street fires of Whiterun are
                            250,197,118 x fade 3 x (83,60,34)/255 in Skyrim's own shader constants */
 } OskEmitHeader;        /* 32 B */
 OSK_STATIC_ASSERT(sizeof(OskEmitHeader) == 32, "OskEmitHeader size");
@@ -55,7 +55,8 @@ OSK_STATIC_ASSERT(sizeof(OskEmitHeader) == 32, "OskEmitHeader size");
 typedef struct OskEmitCurve {
     u32 source_form_id; /* the XEMI target (REGN or LIGH) */
     u8 color[4][3];     /* rgb per time of day: sunrise, day, sunset, night (OSK_TOD_*); LIGH: all four equal.
-                           REGN: chance-weighted mean of the Sunlight row (NAM0 row 4) over the region's RDWT list */
+                           REGN: chance-weighted mean of the Effect Lighting row (NAM0 row 9; Whiterun's windows
+                           242,176,55 at night, 0 by day) over the region's RDWT list */
     u8 kind;            /* OSK_EMIT_SRC_* */
     u8 pad[3];
 } OskEmitCurve;         /* 20 B */

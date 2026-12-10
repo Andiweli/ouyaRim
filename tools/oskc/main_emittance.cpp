@@ -5,7 +5,7 @@
 // Opens the install READ-ONLY. For every placed reference with an XEMI field, resolves the target:
 //   LIGH -> its DATA colour (constant);
 //   REGN -> the RDWT weather list of its weather data block (RDAT type 3), chance-weighted mean of each weather's
-//           Sunlight row (NAM0 row 4) for the four times of day.
+//           Effect Lighting row (NAM0 row 9) for the four times of day.
 // Writes one OSKP entry (OSK_EMIT_KEY_PATH) and emittance_dump.txt next to --out.
 #include "bsa.h"
 #include "esm_reader.h"
@@ -41,7 +41,7 @@ struct Curve {
     std::string edid;
 };
 
-// One NAM0 row of a weather (glows: Sunlight; lights: Effect Lighting), 4 times of day. Returns false when the weather is missing or has no NAM0.
+// One NAM0 row of a weather, 4 times of day. Returns false when the weather is missing or has no NAM0.
 bool weather_row(const esm::LoadOrder &lo, u32 form, u32 row, f32 out[4][3]) {
     const esm::Record *r = lo.winner(form);
     if (!r || r->type != tag("WTHR")) return false;
@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
         if (it == curve_of.end()) {
             Curve cv;
             std::string why;
-            if (!resolve(lo, kv.second, pass ? OSK_WC_EFFECT_LIGHTING : OSK_WC_SUNLIGHT, cv, why)) {
+            if (!resolve(lo, kv.second, OSK_WC_EFFECT_LIGHTING, cv, why)) {
                 failures[why + ": " + cv.edid + " " + std::to_string(kv.second)]++;
                 curve_of[key] = 0xFFFFFFFFu;
                 continue;

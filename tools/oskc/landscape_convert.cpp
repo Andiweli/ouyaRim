@@ -232,6 +232,11 @@ void build_water_payload(const WaterWorld &ww, std::vector<OskWaterType> types, 
     if (!types.empty()) std::memcpy(out.data() + h.type_offset, types.data(), types.size() * sizeof(OskWaterType));
 }
 
+u32 activator_water(const esm::LoadOrder &lo, const esm::Record &r, const esm::RecordData &d) {
+    const auto *s = r.type == tag("ACTI") ? d.find(tag("WNAM")) : nullptr;
+    return s && s->size >= 4 ? lo.resolve(r.plugin, rd32(s->data)) : 0;
+}
+
 // ---------------------------------------------------------------------------------------------
 void decode_gras(const esm::LoadOrder &lo, const esm::Record &r, const esm::RecordData &d, OskGrassType &g,
                  std::string &model) {

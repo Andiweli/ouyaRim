@@ -543,6 +543,10 @@ static void extra_textures(GfxSubDraw *d, const OskMaterialTextures *textures) {
         break;
     case GFX_XTEX_SKIN: d->layer[2] = t ? t->extra : 0; break;
     case GFX_XTEX_GLOW: d->layer[0] = t ? t->glow : 0; break; /* T-INTROVIS glow map (unit 2) */
+    case GFX_XTEX_WATER: /* the base sampler holds the normal map: a water mesh names it as its normal map, a water plane as
+                          * both; none = flat water (a white one would tilt every wave the same way) */
+        d->diffuse = t && t->normal ? t->normal : t && t->diffuse ? t->diffuse : s_default_normal;
+        break;
     case GFX_XTEX_EYE:
         d->layer[2] = t ? t->extra : 0; /* env mask (env_mask_key) */
         d->layer[3] = t ? t->env : 0;   /* eye cube map (env_key) */
@@ -553,7 +557,7 @@ static void extra_textures(GfxSubDraw *d, const OskMaterialTextures *textures) {
 
 /* OskShMaterial (128 B, uniform buffer 1) for an ABI program, built once at create time. */
 /* ---- water types (W2): OSKQ table copied by osk_gfx_set_water_types ---- */
-#define GFX_MAX_WATER_TYPES 32
+#define GFX_MAX_WATER_TYPES 64
 static OskWaterType s_wtypes[GFX_MAX_WATER_TYPES];
 static u32 s_wtype_count, s_wdefault, s_wlod;
 static const void *s_wtable_src;
@@ -564,20 +568,19 @@ static const OskWaterType *water_type_find(u32 form) {
     return NULL;
 }
 
-/* Water material block from a WATR type (shader_abi.h water block). Mapping (approximation, no scene depth on
- * Vita): shallow/deep/reflection colours as authored (/255), fresnel R0 = WATR fresnel, min alpha = max(opacity/100,
- * 0.25) (depth fog stand-in), reflection amount = reflectivity, normal layers 0 and 2 (fine detail) tiled at their
- * noise uv scale and scrolled by wind speed along wind direction (degrees, 0 = north), sun specular power/magnitude. */
+/* Water material block from a WATR type (shader_abi.h water block): the authored colours (/255), fresnel, reflectivity,
+ * depth fog, depth control of the reflection and noise falloff go in as they are. Normal layers 0 and 2 (fine detail)
+ * tiled at their noise uv scale and scrolled by wind speed (uv/s, MEASURED in the real game: Whiterun's pool moves 40
+ * units/s towards 213 degrees = -0.036 uv/s x 1196 units, its layer 1) along wind direction (degrees, 0 = north); the
+ * amplitude is the sum of the three layers'. */
 static void water_block(OskShMaterial *b, const OskWaterType *t) {
     for (int i = 0; i < 3; i++) {
         b->v[OSK_M_EMIT][i] = t->shallow_color[i] / 255.0f;
         b->v[OSK_M_SPEC][i] = t->deep_color[i] / 255.0f;
         b->v[OSK_M_PARAMS][i] = t->reflection_color[i] / 255.0f;
     }
-    f32 r0 = t->fresnel > 0.0f && t->fresnel < 1.0f ? t->fresnel : 0.02f;
-    f32 op = t->opacity / 100.0f;
-    b->v[OSK_M_EMIT][3] = r0;
-    b->v[OSK_M_SPEC][3] = op > 0.25f ? (op < 1.0f ? op : 1.0f) : 0.25f;
+    b->v[OSK_M_EMIT][3] = t->fresnel > 0.0f && t->fresnel < 1.0f ? t->fresnel : 0.02f;
+    b->v[OSK_M_SPEC][3] = t->depth[0];
     b->v[OSK_M_PARAMS][3] = t->reflectivity > 0.0f ? (t->reflectivity < 1.0f ? t->reflectivity : 1.0f) : 0.5f;
     static const int layer[2] = {0, 2};
     for (int l = 0; l < 2; l++) {
@@ -585,15 +588,17 @@ static void water_block(OskShMaterial *b, const OskWaterType *t) {
         f32 sc = t->noise_uv_scale[k] > 1.0f ? t->noise_uv_scale[k] : 1024.0f;
         b->v[OSK_M_UV][l] = 1.0f / sc;
         f32 a = t->noise_wind_dir[k] * (3.14159265f / 180.0f), sp = t->noise_wind_speed[k];
-        b->v[OSK_M_EXTRA0][l * 2 + 0] = sinf(a) * sp / sc;
-        b->v[OSK_M_EXTRA0][l * 2 + 1] = cosf(a) * sp / sc;
+        b->v[OSK_M_EXTRA0][l * 2 + 0] = sinf(a) * sp;
+        b->v[OSK_M_EXTRA0][l * 2 + 1] = cosf(a) * sp;
     }
-    b->v[OSK_M_UV][2] = b->v[OSK_M_UV][3] = 0.0f;
+    f32 nf = t->noise_falloff < 8000.0f ? t->noise_falloff : 8000.0f;
+    b->v[OSK_M_UV][2] = 1.0f / (8192.0f - nf);
+    b->v[OSK_M_UV][3] = t->fog_above_amount;
     b->v[OSK_M_EXTRA1][0] = t->sun_specular_power > 1.0f ? t->sun_specular_power : 64.0f;
-    f32 amp = t->noise_amplitude[0];
-    b->v[OSK_M_EXTRA1][1] = amp > 0.0f ? (amp < 1.0f ? amp : 1.0f) : 0.5f;
-    b->v[OSK_M_EXTRA1][2] = t->sun_specular_magnitude > 0.0f ? t->sun_specular_magnitude : 1.0f;
-    b->v[OSK_M_EXTRA1][3] = 0.0f;
+    b->v[OSK_M_EXTRA1][1] = t->noise_amplitude[0] + t->noise_amplitude[1] + t->noise_amplitude[2];
+    b->v[OSK_M_EXTRA1][2] = t->sun_sparkle_magnitude;
+    /* cos^p of a small tilt a = 2^-(a^2 p / 2 ln 2) */
+    b->v[OSK_M_EXTRA1][3] = sqrtf((t->sun_sparkle_power > 1.0f ? t->sun_sparkle_power : 64.0f) * 0.7213f);
 }
 
 static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f32 pos_scale[3], const f32 pos_bias[3],
@@ -671,23 +676,24 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
         b->v[OSK_M_SPEC][3] = 1.0f;
     }
     if (is_water(m)) {
-        /* W2: OSKQ water type (synthetic planes name it in env_mask_key; converted .btr water uses the world's LOD
-         * water), defaults when no table is set */
-        const OskWaterType *t = synth == OSK_SYNTH_WATER ? water_type_find((u32)m->env_mask_key) : NULL;
+        /* W2: OSKQ water type (synthetic planes and water activators' meshes name it in env_mask_key, osk-mesh variants;
+         * converted .btr water uses the world's LOD water), defaults when no table is set */
+        const OskWaterType *t = m->env_mask_key >> 32 ? NULL : water_type_find((u32)m->env_mask_key);
         if (!t) t = water_type_find(s_wlod);
         if (!t) t = water_type_find(s_wdefault);
         if (t) { water_block(b, t); return; }
     }
     if (is_water(m)) { /* defaults until WATR records reach the format (E's request 4) */
-        const f32 shallow[4] = {0.10f, 0.22f, 0.22f, 0.02f}, deep[4] = {0.02f, 0.06f, 0.08f, 0.55f};
-        const f32 refl[4] = {0.45f, 0.55f, 0.65f, 0.5f}, extra1[4] = {64.0f, 1.0f, 1.0f, 0.0f};
+        const f32 shallow[4] = {0.10f, 0.22f, 0.22f, 0.02f}, deep[4] = {0.02f, 0.06f, 0.08f, 0.9f};
+        const f32 refl[4] = {0.45f, 0.55f, 0.65f, 0.5f}, extra1[4] = {64.0f, 1.0f, 1.0f, 60.0f};
         const f32 scroll[4] = {0.010f, 0.006f, -0.007f, 0.004f}; /* uv/s; water_v multiplies EXTRA0 by time */
         memcpy(b->v[OSK_M_EXTRA0], scroll, 16);
         memcpy(b->v[OSK_M_EMIT], shallow, 16);
         memcpy(b->v[OSK_M_SPEC], deep, 16);
         memcpy(b->v[OSK_M_PARAMS], refl, 16);
         b->v[OSK_M_UV][0] = b->v[OSK_M_UV][1] = 1.0f / 1024.0f;
-        b->v[OSK_M_UV][2] = b->v[OSK_M_UV][3] = 0.0f;
+        b->v[OSK_M_UV][2] = 1.0f / 8192.0f;
+        b->v[OSK_M_UV][3] = 1.0f;
         memcpy(b->v[OSK_M_EXTRA1], extra1, 16);
     }
 }
@@ -905,7 +911,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             else if (d->program_pal >= 0 && mt->shader_class == OSK_SHADER_EYE) d->xtex = GFX_XTEX_EYE;
         } else if (h->material_count && d->program >= 0 && glow_mapped(mt, h->vertex_format)) {
             d->xtex = GFX_XTEX_GLOW;
-        }
+        } else if (is_water(mt)) d->xtex = GFX_XTEX_WATER;
         extra_textures(d, textures);
         OskShMaterial blk;
         build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h));

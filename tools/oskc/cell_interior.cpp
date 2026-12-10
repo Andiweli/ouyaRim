@@ -137,6 +137,7 @@ bool convert_interiors(const esm::LoadOrder &lo, const InteriorOptions &opt, Int
             if (!lo.read(*rp, rd, err)) return false;
             RefOut ro;
             if (!decode_ref(lo, *rp, rd, bases, ro)) { no_data++; continue; }
+            if (ro.base && ro.base->water) water_used.insert(ro.base->water);
             if (ro.enable_parent) enable_parents++;
             refs.push_back(std::move(ro));
         }
