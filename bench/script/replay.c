@@ -1383,6 +1383,9 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             if (g_bot.act_how == 7) { /* T-QUEST8: plant / hand over */
                 OSK_LOGI("replay bot: puts %08x into the pockets of %08x %s", (unsigned)g_bot.act_item, (unsigned)ref, osk_quest_ref_name(qs, ref));
                 osk_quest_item_given(qs, osk_q_ref_base(qs, g_bot.act_item), 1, ref);
+            } else if (g_bot.act_how == 9) { /* T-QUEST8: through the door */
+                const OskRecDoor *dr = (const OskRecDoor *)osk_rec_find(qs->t.door, ref);
+                if (dr) bot_moved(NULL, dr->dest_pos, dr->dest_rot_z, dr->dest_world, dr->dest_cell);
             } else if (g_bot.act_how == 8) { /* T-QUEST8: breaks it: burns it, hits it */
                 for (int k = 0; k < 8 && !osk_quest_ref_disabled(qs, ref); k++)
                     osk_quest_actor_cast(qs, OSK_PLAYER_REF, 0x00012FCDu /* Flames */, ref);
@@ -1764,6 +1767,27 @@ static u32 bot_find_holder(OskQuestSys *qs, u32 quest, u32 item, f32 pos[3]) {
     }
     return best;
 }
+/* T-QUEST8: the enabled placed reference of `base` nearest to the bot, one in its space first; 0 = none */
+static u32 bot_nearest_of(OskQuestSys *qs, u32 base) {
+    u32 best = 0;
+    f32 bd = 0.f;
+    for (u32 pass = 0; pass < 2; pass++) { /* placed refs the scripts name, then the trigger volumes */
+        const OskRecTableHeader *h = (const OskRecTableHeader *)(pass ? qs->t.trig : qs->t.refl);
+        const u32 *keys = h ? (const u32 *)((const u8 *)h + h->keys_offset) : NULL;
+        for (u32 i = 0; h && i < h->count; i++) {
+            const u32 b = pass ? ((const OskRecTrig *)((const u8 *)h + h->rows_offset))[i].base : ((const OskRecRefLoc *)((const u8 *)h + h->rows_offset))[i].base;
+            if (b != base || osk_quest_ref_disabled(qs, keys[i])) continue;
+            int tried = 0;
+            for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == keys[i];
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (tried || !osk_quest_ref_position(qs, keys[i], p, &w, &c)) continue;
+            const f32 d = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c) ? bot_d2(p, g_bot.pos) : 1e9f;
+            if (!best || d < bd) best = keys[i], bd = d;
+        }
+    }
+    return best;
+}
 /* T-QUEST8: the actor an alias script of quest `q` (alias id + 1) has as a property */
 static u32 bot_script_actor(OskQuestSys *qs, u32 q, u32 alias1) {
     const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, q);
@@ -1828,6 +1852,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             u32 ref = 0;
             if (set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias) ref = osk_quest_alias_ref(qs, set[j]->form, set[j]->alias - 1);
             else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
+            else if ((set[j]->form_kind == OSK_SCR_BK_OTHER || set[j]->form_kind == OSK_SCR_BK_ACTI) && how <= 2) ref = bot_nearest_of(qs, set[j]->form); /* T-QUEST8: the script is on the base form (TG04's way out of the warehouse) */
             if (getenv("OSK_STALL_DEBUG"))
                 OSK_LOGI("STALL pick %s %d: %s ref %08x disabled %d act_ref %08x", osk_quest_edid(qs, q), (int)stage, cause, (unsigned)ref,
                          ref ? osk_quest_ref_disabled(qs, ref) : 0, (unsigned)g_bot.act_ref);
@@ -1975,6 +2000,21 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         best = ref, how = hw, bs = s;
         memcpy(bp, p, 12);
     }
+    if (!best && g_bot.cell && qs->t.door) { /* nothing here: out of the place by each of its doors (Mercer leaves when nobody looks, TG05) */
+        const OskRecTableHeader *dh = (const OskRecTableHeader *)qs->t.door;
+        const u32 *dk = (const u32 *)((const u8 *)qs->t.door + dh->keys_offset);
+        const OskRecDoor *dr = (const OskRecDoor *)((const u8 *)qs->t.door + dh->rows_offset);
+        for (u32 i = 0; i < dh->count; i++) {
+            if (dr[i].cell != g_bot.cell || (dr[i].flags & 0x100u) || osk_quest_ref_disabled(qs, dk[i])) continue;
+            u32 seen = 0;
+            for (u32 k = 0; k < g_bot.nseen && !seen; k++) seen = g_bot.seen_refs[k] == dk[i];
+            const f32 d = bot_d2(dr[i].pos, g_bot.pos);
+            if (seen || (best && d >= bs)) continue;
+            best = dk[i], how = 9, bs = d;
+            memcpy(bp, dr[i].pos, 12);
+        }
+        bs = 200000.f;
+    }
     for (u32 k = 0; qr && k < qr->aliases.count; k++) { /* the quest's things in a chest or on a body (a safe's contents, TG02) */
         const u32 ref = qs->alias_fill[qr->aliases.first + k];
         const u32 cont = ref && ref != OSK_PLAYER_REF ? osk_q_ref_container(qs, ref) : 0;
@@ -1995,7 +2035,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
     g_bot.act_t = 0.f;
     g_bot.act_item = 0;
     memcpy(g_bot.act_pos, bp, 12);
-    OSK_LOGI("replay bot: looks around (%s): %s %08x %s", osk_quest_edid(qs, q), how == 1 ? "walks into" : how == 2 ? "activates" : how == 3 ? "takes" : how == 8 ? "breaks" : "kills",
+    OSK_LOGI("replay bot: looks around (%s): %s %08x %s", osk_quest_edid(qs, q), how == 1 ? "walks into" : how == 2 ? "activates" : how == 3 ? "takes" : how == 8 ? "breaks" : how == 9 ? "leaves by" : "kills",
              (unsigned)best, osk_quest_ref_name(qs, best));
     return 1;
 }

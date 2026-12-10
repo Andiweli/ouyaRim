@@ -863,6 +863,10 @@ static int r_clear_destruction(OskScriptCall *c, void *u) {
     osk_q_clear_destruction(QS(u), sref(QS(u), c));
     return done(c);
 }
+static int ab_dead_count(OskScriptCall *c, void *u) { /* ActorBase.GetDeadCount */
+    const u32 *k = osk_q_kv(QS(u), KV_ITEM, 0xDEADu, self_form(c), 0);
+    return ret_i(c, k ? (s32)*k : 0);
+}
 static int a_is_ghost(OskScriptCall *c, void *u) {
     return ret_b(c, (osk_quest_actor_protection(QS(u), sref(QS(u), c)) & OSK_QACT_GHOST) != 0);
 }
@@ -1404,7 +1408,7 @@ static const NativeDef kNatives[] = {
     {"Actor", "GetCombatTarget", a_combat_target},
     {"Actor", "IsInCombat", a_in_combat}, {"Actor", "GetCombatState", a_combat_state}, {"Actor", "HasLOS", a_has_los},
     {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},
-    {"Actor", "StopCombatAlarm", a_stop_combat_alarm}, {"Actor", "IsGhost", a_is_ghost},
+    {"Actor", "StopCombatAlarm", a_stop_combat_alarm}, {"Actor", "IsGhost", a_is_ghost}, {"ActorBase", "GetDeadCount", ab_dead_count},
     {"Actor", "SetVehicle", a_set_vehicle}, {"ObjectReference", "TetherToHorse", r_tether}, {"Actor", "GetSitState", a_sit_state},
     {"Form", "RegisterForSleep", n_reg_sleep}, {"Form", "UnregisterForSleep", n_unreg_sleep},
     {"Alias", "RegisterForSleep", n_reg_sleep}, {"Alias", "UnregisterForSleep", n_unreg_sleep},
