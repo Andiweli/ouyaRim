@@ -6497,3 +6497,81 @@ synthetic figure (border kept, hair area and cards kept, blended piece untouched
     scripts/vita_auto.sh --no-routes --upload ~/OpenSK-Vita-data-actorlod/actorlod.osk --file quality.txt=m3 \
       --file data_root.txt=ux0:data/opensk_full/ --file actor_lod.txt=1 \
       --file "gpu_matrix.txt=$(cat bench/matrix/actorlod_matrix.txt)" --tag actorlod_matrix
+
+## 2026-12-10 — T-QUEST8: the faction questlines (HOST only)
+No emulator or hardware run. Data: `~/OpenSK-Vita-data-quest8/` = links plus a new quest_ai.osk. What changed:
+docs/quest/README.md "T-QUEST8". Baseline: c3825b3 with quest7 data.
+
+**Questline chains, HOST.** `bench/script/quest_census.py --walk-speakers --chain …`, 4,000,000-frame cap. Forced stages:
+
+| line | before | after | completed after |
+|---|---|---|---|
+| Companions C00, C01, C03..C06 | 13 | 0 | all |
+| College MG01..MG08 | 12 | 0 | all |
+| Thieves Guild TG00..TG09 | 23 | 0 | all |
+| TGTQ01..TGTQ04 (after TG00..TG02) | 10 | 3 | all |
+| Dark Brotherhood DB01Misc..DB11 | 51 | 0 | all |
+| Civil War, Imperial (CW00A, CW01A, CW02A, CW03) | 9 | 0 | all but CW00A |
+| Civil War, Sons (CW00B, CW01B, CW02B, CW03) | 8 | 0 | all but CW00B |
+| Daedric quests, 15 lines (level 30, 1,500,000-frame cap) | 82 | 11 | all 15 (their DA* quests) |
+| **main quest MQ101..MQ305** | **0** | **0** | all but MQ102A |
+
+- The "after" runs of the Civil War start with MQ101..MQ104 (the war waits for the dragon at the watchtower); the
+  "before" runs did not. CW00A / CW00B have no "complete quest" stage in the game data; their last stage is reached. C02 has no
+  starter in the game data and is left out. MQ102A is the opening that MQ102 replaces.
+- The three TGTQ stages are stage 10, set by another quest's stage in play; the chain starts these quests directly.
+- Daedric, forced before → after: DA01 1 → 0, DA02 10 → 5, DA03 9 → 0, DA04 4 → 1, DA05 7 → 0, DA06 3 → 0, DA07 8 → 0,
+  DA08 9 → 3, DA09 2 → 0, DA10 7 → 0, DA11 7 → 1, DA13 9 → 0, DA14 0 → 0, DA15 2 → 1, DA16 4 → 0. What is left: no
+  sacrificed follower (DA02), no perk to take blood (DA04 50), no pickpocketing (DA08 40), no second message-box button
+  (DA11 70), the Wabbajack tasks (DA15 150), two stages that nothing in the game sets (DA08 1 and 51).
+
+Each cell is natural / dialogue / forced stages:
+
+| quest | before | after | | quest | before | after |
+|---|---|---|---|---|---|---|
+| C00 | 3 / 2 / 2 | 6 / 2 / 0 | | TG06 | 1 / 6 / 4 | 4 / 6 / 0 |
+| C01 | 0 / 1 / 4 | 2 / 4 / 0 | | TG07 | 3 / 6 / 3 | 4 / 6 / 0 |
+| C03 | 2 / 4 / 1 | 2 / 4 / 0 | | TG08A | 8 / 5 / 4 | 12 / 5 / 0 |
+| C04 | 0 / 2 / 2 | 1 / 2 / 0 | | TG08B | 6 / 3 / 1 | 8 / 4 / 0 |
+| C05 | 1 / 2 / 1 | 2 / 2 / 0 | | TG09 | 5 / 3 / 1 | 6 / 3 / 0 |
+| C06 | 6 / 5 / 2 | 7 / 6 / 0 | | DB01Misc | 0 / 4 / 1 | 0 / 4 / 0 |
+| MG01 | 1 / 3 / 4 | 3 / 3 / 0 | | DB01 | 1 / 2 / 1 | 2 / 2 / 0 |
+| MG02 | 3 / 5 / 2 | 4 / 6 / 0 | | DB02 | 1 / 1 / 5 | 2 / 3 / 0 |
+| MG03 | 1 / 5 / 1 | 2 / 5 / 0 | | DB03 | 0 / 2 / 8 | 2 / 5 / 0 |
+| MG04 | 1 / 5 / 3 | 2 / 7 / 0 | | DB04 | 0 / 3 / 5 | 2 / 5 / 0 |
+| MG05 | 3 / 2 / 1 | 2 / 4 / 0 | | DB05 | 0 / 1 / 2 | 1 / 2 / 0 |
+| mg06 | 6 / 5 / 1 | 6 / 7 / 0 | | DB06 | 1 / 2 / 3 | 0 / 4 / 0 |
+| MG07 | 4 / 4 / 0 | 4 / 4 / 0 | | DB07 | 2 / 4 / 4 | 3 / 8 / 0 |
+| MG08 | 2 / 3 / 1 | 3 / 3 / 0 | | DB08 | 0 / 3 / 5 | 3 / 5 / 0 |
+| TG00 | 1 / 3 / 2 | 2 / 4 / 0 | | DB09 | 3 / 4 / 4 | 5 / 6 / 0 |
+| TG01 | 1 / 6 / 1 | 2 / 6 / 0 | | DB10 | 9 / 2 / 6 | 15 / 2 / 0 |
+| TG02 | 2 / 5 / 2 | 4 / 5 / 0 | | DB11 | 2 / 5 / 7 | 6 / 5 / 0 |
+| TG03 | 4 / 6 / 0 | 5 / 7 / 0 | | CW01A | 2 / 2 / 0 | 3 / 2 / 0 |
+| TG04 | 3 / 8 / 1 | 3 / 8 / 0 | | CW02A | 15 / 5 / 2 | 28 / 4 / 0 |
+| TG05 | 2 / 3 / 4 | 4 / 3 / 0 | | CW01B | 1 / 4 / 0 | 1 / 4 / 0 |
+
+A replay is not bit-for-bit repeatable over engine versions: a change in timing sends the simulated player another way.
+Forced counts are from one run of the final build; the main-quest chain ran several times while the build was made,
+and each stage it forced was followed to its cause and fixed.
+
+**Quest CPU, HOST** (M-class Mac, not Vita; heavily loaded, load average 30–630). MQ101 + MQ102 + MQ103, 400,000 frames,
+the old and the new build at the same time, three times (before the last story-event and scene fixes):
+
+| | before | after |
+|---|---|---|
+| quest updates, µs a frame avg | 16.0 / 20.6 / 17.6 | 22.3 / 25.6 / 22.4 |
+| frame µs avg | 17.9 / 23.0 / 19.6 | 24.6 / 28.2 / 24.5 |
+| frame µs p50 | 9 / 10 / 9 | 11 / 12 / 11 |
+| frame µs p99 | 94 / 136 / 109 | 129 / 181 / 145 |
+| updates over 2 ms (of 400,000) | 137 / 252 / 168 | 217 / 265 / 200 |
+
+About +5 µs a frame (+24–39 %). Part of it is work that did not happen before: more scenes and packages of the same
+quests run. One case is far cheaper: the Companions chain went from 739 to 15 µs a frame (a button that activated
+itself over and over). Vita cost, PREDICTED: 0.1–0.2 ms a frame, inside the 1 ms budget; not measured.
+
+**Memory:** quest state 835 → 885 KB (+50 KB), spell index 12.8 KB, quest_ai.osk 4,582,346 → 4,702,860 bytes (+120.5 KB).
+The VM heap is unchanged (6,144 KB).
+
+**Tests:** ctest 84/84 (HOST), Vita build. New cases in test_quest, test_dialogue and test_script_pex_vm: restart of a
+quest, alias events, self-activation, IsChild, perks, race keywords, a loop that yields, None and numbers, hours until
+reset, scenes that end their quest, a scene of a stopped quest, story events and event aliases.
