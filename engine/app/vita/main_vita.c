@@ -332,6 +332,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->take_perk = osk_app_take_perk;
     c->has_perk = osk_app_has_perk;
     c->train = osk_app_train;
+    c->crafted = osk_app_crafted;
     c->magic = osk_app_ui_magic();
     c->talk = ui_talk();
     const OskCgLook *look = osk_app_player_look();
@@ -458,7 +459,12 @@ static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
 
 static void use_furniture(u32 base) {
     OskRecFurn f;
-    if (!ui_row("UFRN", base, &f, sizeof f) || !f.sleep) return;
+    if (!ui_row("UFRN", base, &f, sizeof f)) return;
+    if (!f.sleep) {
+        if (osk_app_combat_info()->in_combat) osk_app_message("You cannot use this while in combat.");
+        else if (osk_ui_open_craft(base)) osk_app_pause(1);
+        return;
+    }
     if (osk_app_combat_info()->in_combat) osk_app_message("You cannot sleep when enemies are nearby.");
     else osk_ui_open_wait(1), osk_app_pause(1);
 }

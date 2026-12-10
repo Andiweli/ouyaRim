@@ -1,6 +1,8 @@
 /* See ui_data.h. */
 #include "ui/ui_data.h"
 
+#include "inventory/inventory.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -45,6 +47,18 @@ int ui_item_in_list(u32 item, const char type[5], u32 flst) {
         if (of[i] == item) return 1;
         for (u32 j = 0; j < k; j++)
             if (kw[j] == of[i]) return 1;
+    }
+    return 0;
+}
+
+u32 ui_item_keywords(u32 item, u32 *out, u32 cap) {
+    static const char k[][5] = {"WEAP", "ARMO", "AMMO", "MISC", "ALCH", "INGR", "BOOK", "SLGM"};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) {
+        u8 row[96];
+        OskRecItem it;
+        if (!ui_row(k[i], item, row, sizeof row)) continue;
+        memcpy(&it, row, sizeof it);
+        return forms_in(ui_tab(k[i]), it.keywords, out, cap);
     }
     return 0;
 }
@@ -137,4 +151,27 @@ u32 ui_spell_effects(u32 spel, UiEffect *out, u32 cap) {
         out[k++].dur = raw[i * 4 + 3];
     }
     return k;
+}
+
+u32 ui_item_ench(u32 item) {
+    const OskMadeItem *m = osk_item_made(item);
+    OskRecWeap w;
+    OskRecArmo a;
+    if (m && m->ench) return m->ench;
+    item = osk_item_base(item);
+    if (ui_row("WEAP", item, &w, sizeof w)) return w.enchantment;
+    return ui_row("ARMO", item, &a, sizeof a) ? a.enchantment : 0;
+}
+u32 ui_ench_effects(u32 ench, UiEffect *out, u32 cap) {
+    OskRecEnch e;
+    u32 raw[8 * 4];
+    if (!ench || !ui_row("ENCH", ench, &e, sizeof e)) return 0;
+    const u32 n = osk_rec_lookup_list(ui_tab("ENCH"), e.effects, 4, raw, cap < 8 ? cap : 8);
+    for (u32 i = 0; i < n; i++) {
+        out[i].mgef = raw[i * 4];
+        memcpy(&out[i].mag, &raw[i * 4 + 1], 4);
+        out[i].area = raw[i * 4 + 2];
+        out[i].dur = raw[i * 4 + 3];
+    }
+    return n;
 }

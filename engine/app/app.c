@@ -2341,6 +2341,10 @@ int osk_app_level_up(int attribute) {
     return 1;
 }
 int osk_app_has_perk(u32 perk) { return osk_quest_player_perk(osk_quest_app_sys(), perk, 0); }
+void osk_app_crafted(int skill_av, f32 xp, u32 form, s32 count) {
+    app_skills_use(skill_av, xp);
+    if (form) osk_app_item_acquired(form, count, 0, 0);
+}
 int osk_app_train(int skill) { return app_skills() && osk_skills_train(app_skills(), skill); }
 int osk_app_take_perk(u32 perk) {
     OskPlayerSkills *s = app_skills();
@@ -3447,7 +3451,7 @@ static void items_apply_equipment(void) {
     CB.weapon_skill_av = es.weapon ? OSK_AV_ONE_HANDED : -1; /* T-SKILLS: unarmed trains nothing (LE) */
     if (es.weapon && CB.weap.ok) { /* T-HUD2: right-hand charge meter for an enchanted weapon (WEAP EITM) */
         OskRecWeap w;
-        if (osk_rec_lookup_row(&CB.weap, es.weapon, &w, sizeof w)) {
+        if (osk_rec_lookup_row(&CB.weap, osk_item_base(es.weapon), &w, sizeof w)) {
             if (w.enchantment) CB.weapon_ench = 1;
             if (w.anim_type == 8) CB.staff_ench = w.enchantment;
             if (osk_av_is_skill(w.skill)) CB.weapon_skill_av = (s8)w.skill; /* T-SKILLS: DNAM skill (6 / 7 / 8) */
@@ -3457,7 +3461,7 @@ static void items_apply_equipment(void) {
         u32 heavy = 0, light = 0;
         for (u32 i = 0; i < es.worn_count && i < 8 && CB.armo.ok; i++) {
             OskRecArmo a;
-            if (!osk_rec_lookup_row(&CB.armo, es.worn[i], &a, sizeof a) || a.armor_rating <= 0.f) continue;
+            if (!osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a) || a.armor_rating <= 0.f) continue;
             heavy += a.armor_type == 1;
             light += a.armor_type == 0;
         }
@@ -3680,7 +3684,7 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     if (stolen) osk_stat_add("Items Stolen", count);
     if (it.kind == OSK_ITEM_GOLD) osk_stat_add("Gold Found", count);
     u32 started = 0;
-    if (osk_quest_app_sys()) started = osk_quest_item_taken(osk_quest_app_sys(), 0, form, count, container_ref, stolen ? 1 : 0);
+    if (osk_quest_app_sys()) started = osk_quest_item_taken(osk_quest_app_sys(), 0, osk_item_base(form), count, container_ref, stolen ? 1 : 0);
     OSK_LOGI("items: transfer %s x%d from %08x%s, %u quests started; carrying %u stacks %.1f weight", it.name, (int)count,
              (unsigned)container_ref, stolen ? " (stolen)" : "", started, (unsigned)osk_inv_player()->n,
              (double)osk_inv_weight(osk_inv_player()));
@@ -3920,11 +3924,12 @@ static int items_prompt_item(f32 *weight, s32 *value) {
 
 static void items_save(OskSaveWriter *w) {
     if (!IT.ok) return;
-    static const u32 ids[3] = {OSK_SAVE_CHUNK_INVENTORY, OSK_SAVE_CHUNK_WORLD_ITEMS, OSK_SAVE_CHUNK_LOOT};
-    for (int i = 0; i < 3; i++) {
+    static const u32 ids[] = {OSK_SAVE_CHUNK_INVENTORY, OSK_SAVE_CHUNK_WORLD_ITEMS, OSK_SAVE_CHUNK_LOOT, OSK_SAVE_CHUNK_MADE};
+    static u32 (*const save[])(void *, u32) = {osk_inv_save, osk_witems_save, osk_loot_save, osk_made_save};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(ids); i++) {
         u32 room = 0;
         u8 *dst = osk_save_begin(w, ids[i], 1, &room);
-        u32 n = !dst ? 0 : i == 0 ? osk_inv_save(dst, room) : i == 1 ? osk_witems_save(dst, room) : osk_loot_save(dst, room);
+        u32 n = dst ? save[i](dst, room) : 0;
         osk_save_end(w, n);
         if (!n) w->overflow = 1;
     }
@@ -3938,7 +3943,10 @@ static void items_load(const OskSaveImage *img) {
     const void *fav = osk_save_find(img, OSK_SAVE_CHUNK_FAVORITES, &sz, NULL);
     osk_favorites_load(fav, sz);
     osk_witems_reset(); /* taken set, dropped piles, container store */
-    const void *p = osk_save_find(img, OSK_SAVE_CHUNK_WORLD_ITEMS, &sz, NULL);
+    const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MADE, &sz, NULL);
+    osk_made_reset();
+    if (p && osk_made_load(p, sz) != OSK_OK) OSK_LOGW("items: MADE chunk invalid (ignored)");
+    p = osk_save_find(img, OSK_SAVE_CHUNK_WORLD_ITEMS, &sz, NULL);
     if (p && osk_witems_load(p, sz) != OSK_OK) OSK_LOGW("items: WITM chunk invalid (ignored)");
     p = osk_save_find(img, OSK_SAVE_CHUNK_LOOT, &sz, NULL);
     if (p && osk_loot_load(p, sz) != OSK_OK) OSK_LOGW("items: LOOT chunk invalid (ignored)");

@@ -175,6 +175,7 @@ void swfi_text_set(P *p, Clip *c, const char *s, int html) {
         if (t->html_src && !strcmp(t->html_src, s)) return;
         char *keep = strdup(s);
         reset(t);
+        if (!*s) t->def.spacing = 0; /* emptied: what follows starts afresh */
         parse_html(p, t, s);
         t->html_src = keep;
     } else {
@@ -443,10 +444,50 @@ void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float
 
 /* ---- script side -------------------------------------------------------------------------------------------------- */
 static Val align_val(P *p, u8 a) { return V_str(a == 1 ? p->a.right : a == 2 ? p->a.center : p->a.left); }
+/* The text as HTML, with the formats it has now. */
+static Val html_of(P *p, const Text *t) {
+    static const char *const al[] = {"left", "right", "center", "justify"};
+    if (!t->len) return V_str(swfi_cstr(p, ""));
+    size_t cap = 64 + t->len * 6, n = 0;
+    for (u32 i = 0; i < t->nrun; i++) cap += 320;
+    for (u32 i = 0; i < t->len; i++) cap += t->s[i] == '\n' ? 320 : 0;
+    char *b = malloc(cap);
+    if (!b) return V_str(swfi_cstr(p, ""));
+    int open = 0;
+    for (u32 i = 0; i < t->nrun; i++) {
+        const Run *r = &t->run[i];
+        const Fmt *f = &r->f;
+        char font[200];
+        const u32 c = rgb_swap(f->rgb);
+        if (!r->len) continue;
+        snprintf(font, sizeof font, "<font face=\"%.80s\" size=\"%g\" color=\"#%06x\" letterSpacing=\"%g\">", (const char *)PAK(p, font_rec(p, f->font)[0]),
+                 (double)f->size, (unsigned)c, (double)f->spacing);
+        for (u32 k = r->at, in = 0; k < r->at + r->len; k++) {
+            const char ch = t->s[k];
+            if (ch == '\n') {
+                if (!open) n += (size_t)snprintf(b + n, cap - n, "<p align=\"%s\">", al[f->align & 3]);
+                n += (size_t)snprintf(b + n, cap - n, "%s</p>", in ? "</font>" : "");
+                open = 0, in = 0;
+                continue;
+            }
+            if (!open) n += (size_t)snprintf(b + n, cap - n, "<p align=\"%s\">", al[f->align & 3]), open = 1;
+            if (!in) n += (size_t)snprintf(b + n, cap - n, "%s", font), in = 1;
+            const char *e = ch == '<' ? "&lt;" : ch == '>' ? "&gt;" : ch == '&' ? "&amp;" : NULL;
+            if (e) n += (size_t)snprintf(b + n, cap - n, "%s", e);
+            else b[n++] = ch;
+            if (k + 1 == r->at + r->len || t->s[k + 1] == '\n') n += (size_t)snprintf(b + n, cap - n, "</font>"), in = 0;
+        }
+    }
+    if (open) n += (size_t)snprintf(b + n, cap - n, "</p>");
+    b[n] = 0;
+    Val v = V_str(swfi_cstr(p, b));
+    free(b);
+    return v;
+}
 int swfi_text_get_prop(P *p, Clip *c, Str *k, Val *out) {
     Text *t = c->tx;
     if (k == p->a.text) *out = V_str(swfi_cstr(p, t->s ? t->s : ""));
-    else if (k == p->a.htmlText) *out = V_str(swfi_cstr(p, t->html_src ? t->html_src : t->s ? t->s : ""));
+    else if (k == p->a.htmlText) *out = html_of(p, t);
     else if (k == p->a.length) *out = V_num(t->len);
     else if (k == p->a.textColor) *out = V_num(rgb_swap(t->nrun ? t->run[0].f.rgb : t->def.rgb));
     else if (k == p->a.textWidth || k == p->a.textHeight || k == p->a.numLines || k == p->a.maxscroll || k == p->a.bottomScroll) {
@@ -476,7 +517,7 @@ int swfi_text_set_prop(P *p, Clip *c, Str *k, Val v) {
     if (k == p->a.text) {
         if (v.t != SWF_UNDEF) swfi_text_set(p, c, swfi_tostr(p, v)->c, 0);
     } else if (k == p->a.htmlText) {
-        if (v.t != SWF_UNDEF) swfi_text_set(p, c, swfi_tostr(p, v)->c, 1);
+        swfi_text_set(p, c, v.t != SWF_UNDEF ? swfi_tostr(p, v)->c : "", 1);
     }
     else if (k == p->a.textColor) {
         u32 rgb = rgb_swap((u32)swfi_int(p, v) & 0xFFFFFF);
@@ -685,6 +726,36 @@ NATIVE(t_append) {
     free(b);
     return V_undef();
 }
+/* replaceText(from, to, new): the rest keeps its formats, the new text has the new-text format */
+NATIVE(t_replace) {
+    UNUSED;
+    Text *t = self_text(self);
+    if (!t || argc < 3) return V_undef();
+    Text o = *t;
+    s32 a = swfi_int(p, argv[0]), b = swfi_int(p, argv[1]), n = (s32)o.len;
+    a = a < 0 ? 0 : a > n ? n : a;
+    b = b < a ? a : b > n ? n : b;
+    t->s = t->html_src = NULL;
+    t->run = NULL;
+    t->len = t->nrun = 0;
+    t->dirty = 1;
+    for (int side = 0; side < 2; side++) {
+        for (u32 i = 0; i < o.nrun; i++) {
+            s32 s = (s32)o.run[i].at, e = s + (s32)o.run[i].len;
+            if (side ? s < b : e > a) { if (side) s = b; else e = a; }
+            if (e > s) add_run(t, o.s + s, (u32)(e - s), &o.run[i].f);
+        }
+        if (!side) {
+            Str *x = swfi_tostr(p, argv[2]);
+            if (x->len) add_run(t, x->c, x->len, &t->def);
+        }
+    }
+    if (!t->s) add_run(t, "", 0, &t->def);
+    free(o.s);
+    free(o.run);
+    free(o.html_src);
+    return V_undef();
+}
 NATIVE(t_remove) { UNUSED; Clip *c = as_clip(self); if (c) swfi_remove(p, c); return V_undef(); }
 NATIVE(t_settext) { /* the movies replace this with their own (GlobalFunc.MaintainTextFormat) */
     UNUSED;
@@ -707,7 +778,7 @@ void swfi_text_lib(P *p) {
         {"getLineOffset", t_lineoffset}, {"getFirstCharInParagraph", t_lineoffset}, {"getLineIndexAtPoint", t_lineat},
         {"getCharBoundaries", t_charbounds}, {"appendText", t_append}, {"appendHtml", t_append}, {"removeTextField", t_remove},
         {"SetText", t_settext}, {"addListener", n_nop}, {"removeListener", n_nop}, {"setImageSubstitutions", n_nop},
-        {"replaceText", n_nop}};
+        {"replaceText", t_replace}};
     for (size_t i = 0; i < sizeof tf / sizeof *tf; i++)
         swfi_put(p, p->pTextField, swfi_cstr(p, tf[i].n), V_obj(swfi_native(p, tf[i].f)), PF_DONTENUM);
     Obj *f = swfi_native(p, n_nop);

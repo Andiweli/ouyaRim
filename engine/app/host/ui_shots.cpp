@@ -107,6 +107,8 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
                 if (t->keys[i] == st.ref && osk_rec_lookup_row_at(t, i, &v, sizeof v)) x.chest = v.chest, x.base = v.base, x.list = v.list, x.not_list = v.not_list;
             osk_ui_open_barter(&x);
         } else if (st.open == "train") osk_ui_open_train((int)st.ref, (int)st.base, app_skills_name((int)st.ref)); // skill, highest level
+        else if (st.open == "craft") osk_ui_open_craft(st.ref);
+        else if (st.open == "give") osk_inv_add(osk_inv_player(), st.ref, (s32)st.base, 0);
         else if (st.open == "wait") osk_ui_open_wait(0);
         else if (st.open == "box") {
             static const char *const b[] = {"Move It", "Leave It", "Remove It"};

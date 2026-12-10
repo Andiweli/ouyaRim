@@ -88,6 +88,8 @@ const OskRecLookup *inv_tab(int which) {
 }
 
 u8 osk_items_kind(u32 form) {
+    const OskMadeItem *made = osk_item_made(form);
+    if (made) return made->kind ? made->kind : osk_items_kind(made->base);
     if (!form) return OSK_ITEM_NONE;
     if (form == OSK_FORM_GOLD) return OSK_ITEM_GOLD;
     if (inv_tab_has(T_WEAP, form)) return OSK_ITEM_WEAPON;
@@ -125,8 +127,8 @@ static void fill_common(OskItemInfo *o, const OskRecItem *it) {
 }
 
 static void fill_effects(OskItemInfo *o, int tab, OskRecList l) {
-    u32 e[3 * 4];
-    u32 n = osk_rec_lookup_list(&D.t[tab], l, 4, e, 3);
+    u32 e[OSK_ITEM_EFFECTS * 4];
+    u32 n = osk_rec_lookup_list(&D.t[tab], l, 4, e, OSK_ITEM_EFFECTS);
     D.st.row_reads += n ? 1 : 0;
     for (u32 i = 0; i < n; i++) {
         o->effects[i].mgef = e[i * 4];
@@ -212,6 +214,13 @@ static int load_info(u32 form, OskItemInfo *o) {
 }
 
 int osk_items_get(u32 form, OskItemInfo *out) {
+    const OskMadeItem *made = osk_item_made(form);
+    if (made) {
+        const int known = osk_items_get(made->base, out);
+        out->form = form;
+        inv_made_info(made, out);
+        return known;
+    }
     u32 h = (form * 2654435761u) >> 23; /* 9 bits */
     for (u32 p = 0; p < 8; p++) {
         CacheEnt *c = &D.cache[(h + p) & (CACHE_N - 1)];

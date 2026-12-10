@@ -27,6 +27,7 @@ static inline u32 inv_rand(u32 *s) {
 #define INV_PUT(p, v) do { memcpy((p), &(v), sizeof(v)); (p) += sizeof(v); } while (0)
 #define INV_GET(p, v) do { memcpy(&(v), (p), sizeof(v)); (p) += sizeof(v); } while (0)
 
+void inv_made_info(const OskMadeItem *m, OskItemInfo *o); /* o: the base's */
 void inv_loot_reset(void);
 void inv_player_mark_dirty(void);
 
