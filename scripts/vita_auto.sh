@@ -86,7 +86,11 @@ if [ -z "$ip" ] || ! cmd_ok; then
   log "found the Vita at $ip (saved to .vita_ip)"
 fi
 FTP="ftp://$ip:$FTP_PORT"
-cf() { curl -s -S --connect-timeout 10 --retry 2 --ftp-method nocwd "$@"; }
+# a hung FTP server (2026-12-10) accepts the connection and then says nothing: give up after 30 s without data
+cf() { curl -s -S --connect-timeout 10 --speed-limit 1 --speed-time 30 --retry 2 --ftp-method nocwd "$@"; }
+# one listing while the game runs: one connection, 20 s at most, no retries; fails when the Vita does not answer
+poll_ls() { curl -s --connect-timeout 10 --max-time 20 --ftp-method nocwd "$FTP/$1/" 2>/dev/null; }
+ls_size() { awk -v n="$1" '$9==n { print $5; exit }'; }
 ftp_ls() { cf "$FTP/$1/" 2>/dev/null || true; }                       # LIST output of a Vita directory
 ftp_size() { ftp_ls "$(dirname "$1")" | awk -v n="$(basename "$1")" '{ f=$9; for (i=10;i<=NF;i++) f=f" "$i; if (f==n) { print $5; exit } }'; }
 ftp_get() { cf -o "$2" "$FTP/$1"; }
@@ -203,22 +207,28 @@ LIVE="$ROOT/build/vita_deployed/$id/live"; mkdir -p "$LIVE"; rm -f "$LIVE/log.tx
 sleep 30
 while :; do
   now=$(date +%s)
-  if [ -n "$(ftp_size "$R/run_done.txt")" ]; then status=done; break; fi
-  new_dump=$(comm -13 <(printf '%s\n' "$dumps_before" | sort) \
-                      <(ftp_ls /ux0:/data | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' | sort) | head -1)
-  if [ -n "$new_dump" ]; then sleep 10; status=crash; break; fi
-  if ! cmd_ok; then
+  # The Vita's FTP server runs inside its system shell: poll gently. Two listings per round, one at a time; no port probe.
+  if ! list=$(poll_ls "$R"); then
     # WiFi drops of a few minutes happen (2026-12-09: 4 min, the run finished meanwhile on the Vita): keep waiting
-    # (VITA_AUTO_OFFLINE_MIN, default 12 min) and do not count the time as a hang, then collect as usual
+    # (VITA_AUTO_OFFLINE_MIN, default 3 min, checked once a minute) and do not count the time as a hang
     offline=$((offline + 1)); last_change=$now
-    [ $((offline * 20)) -ge $((${VITA_AUTO_OFFLINE_MIN:-12} * 60)) ] && { status=offline; break; }
-    printf '\r[vita_auto] Vita offline for %3d s, waiting ' $((offline * 20)); sleep 20; continue
+    [ "$offline" -gt "${VITA_AUTO_OFFLINE_MIN:-3}" ] && { status=offline; break; }
+    printf '\r[vita_auto] Vita not answering (%d), waiting ' "$offline"; sleep 60; continue
   fi
-  [ "$offline" -gt 0 ] && log "Vita back after $((offline * 20)) s offline"; offline=0
-  size=$(ftp_size "$R/log.txt"); size=${size:-0}
+  [ "$offline" -gt 0 ] && log "Vita answers again"; offline=0
+  if [ -n "$(printf '%s\n' "$list" | ls_size run_done.txt)" ]; then status=done; break; fi
+  if dumps=$(poll_ls /ux0:/data); then
+    new_dump=$(comm -13 <(printf '%s\n' "$dumps_before" | sort) \
+                        <(printf '%s\n' "$dumps" | awk '{print $9}' | grep -E '^psp2core-.*\.psp2dmp$' | sort) | head -1)
+    if [ -n "$new_dump" ]; then sleep 10; status=crash; break; fi
+  fi
+  size=$(printf '%s\n' "$list" | ls_size log.txt); size=${size:-0}
+  # log.txt is the first thing the game writes: none after 90 s = it never started (2026-12-10, system error)
+  if [ "$size" = 0 ] && [ $((now - t0)) -ge 90 ]; then status=nostart; break; fi
   if [ "$size" != "$last_size" ]; then
     last_size=$size last_change=$now
-    ftp_get "$R/log.txt" "$LIVE/log.txt.part" 2>/dev/null && mv "$LIVE/log.txt.part" "$LIVE/log.txt" || true
+    curl -s --connect-timeout 10 --max-time 30 --ftp-method nocwd -o "$LIVE/log.txt.part" "$FTP/$R/log.txt" 2>/dev/null &&
+      mv "$LIVE/log.txt.part" "$LIVE/log.txt" || true
   fi
   if [ $((now - last_change)) -ge 300 ]; then status=hang; break; fi
   if [ $((now - t0)) -ge $((timeout_min * 60)) ]; then status=timeout; break; fi
@@ -227,6 +237,14 @@ while :; do
 done
 echo
 log "run ended: $status after $((($(date +%s) - t0) / 60)) min"
+
+if [ "$status" = offline ] || [ "$status" = nostart ]; then
+  # the Vita's system software may be down: no more traffic. The results stay on the card; the pending-trigger list makes
+  # the next run remove this run's triggers.
+  notify "OpenSK Vita run $status (build $id)"
+  log "ERROR: run stopped ($status); nothing collected, look at the Vita before the next run"
+  exit 1
+fi
 
 # ---- 6: collect ----
 suffix=""; [ "$status" = done ] || suffix="_$status"
