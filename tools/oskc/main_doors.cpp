@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x524F4F44u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    Table anim{tag("DRAN"), sizeof(OskRecDoorAnim), {}, {}}, open{tag("DROP"), 4, {}, {}};
+    Table anim{tag("DRAN"), sizeof(OskRecDoorAnim), {}, {}}, open{tag("DROP"), 4, {}, {}}, automatic{tag("DAUT"), 4, {}, {}};
     std::map<std::string, std::pair<bool, OskRecDoorAnim>> models;
     std::set<u32> doors;
     u32 bad = 0, still = 0;
@@ -327,6 +327,10 @@ int main(int argc, char **argv) {
         const bool wall = act && model.find("wallcollapse") != std::string::npos; // a dragon comes through it: its Havok "Open" animation
         if (model.empty()) continue;
         if (!act) doors.insert(r.form_id);
+        if (const Subrecord *s = act ? nullptr : d.find(tag("FNAM")); s && s->size && s->data[0] & 2) { // walked into, it is gone through
+            const u32 one = 1;
+            automatic.rows[r.form_id].assign((const u8 *)&one, (const u8 *)&one + 4);
+        }
         const auto v = variants.by_base.find(r.form_id);
         if (v != variants.by_base.end()) path = v->second;
         auto it = models.find(path);
@@ -467,7 +471,7 @@ int main(int argc, char **argv) {
         const u32 l = layer && layer->size >= 4 ? rd32(layer->data) : 1; // L_STATIC
         if (layer_stops[l]) wall.rows[r.form_id].assign((const u8 *)&l, (const u8 *)&l + 4);
     }
-    for (Table *t : {&anim, &open, &pull, &wall}) {
+    for (Table *t : {&anim, &open, &pull, &wall, &automatic}) {
         const std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "doors:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());

@@ -1119,6 +1119,7 @@ static void travel_begin(const Travel *d) {
     DR.t = 0;
 }
 
+static int door_go(const OskDoorLink *l);
 int osk_app_activate(void) {
     if (DR.phase != OSK_APP_TRANSITION_NONE || !DR.target) return 0;
     if (DR.swing) {
@@ -1129,7 +1130,10 @@ int osk_app_activate(void) {
         osk_quest_door_use(qs, s.form, s.base, 0x14u);
         return 1;
     }
-    const OskDoorLink *l = DR.target;
+    return door_go(DR.target);
+}
+/* Through a door to where it leads. */
+static int door_go(const OskDoorLink *l) {
     Travel d;
     memset(&d, 0, sizeof d);
     d.interior_cell = (l->flags & OSK_DOORLINK_DEST_INTERIOR) ? l->dest_cell_form_id : 0;
@@ -1152,6 +1156,7 @@ int osk_app_activate(void) {
     return 1;
 }
 
+static void door_auto(void);
 OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading) {
     Travel d;
     memset(&d, 0, sizeof d);
@@ -1174,6 +1179,8 @@ static int arrival_ready(void) {
 static int door_update(const OskInput *in, f32 dt) {
     switch (DR.phase) {
     case OSK_APP_TRANSITION_NONE:
+        door_auto();
+        if (DR.phase != OSK_APP_TRANSITION_NONE) return 1;
         if (s_open_now && DR.target && DR.target_ref == s_open_now) s_open_now = 0, osk_app_activate();
         else if (in && (in->pressed & OSK_BTN_CROSS)) osk_app_activate();
         DR.fade = 0;
@@ -4322,7 +4329,7 @@ static void loot_extra(u32 ref, OskInventory *inv, u32 *seed) {
 static void items_init(void) {
     memset(&IT, 0, sizeof IT);
     osk_loot_set_extra(loot_extra);
-    const char *const warm[] = {"UFRN", "UHRV", "UOWN", "ULCK", "UNAM", "UALI", "STRU"}; /* read now, not in a frame */
+    const char *const warm[] = {"UFRN", "UHRV", "UOWN", "ULCK", "UNAM", "UALI", "DAUT", "STRU"}; /* read now, not in a frame */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(warm); i++) ui_tab(warm[i]);
     osk_witems_set_use_fn(use_kind);
     osk_items_init();
@@ -5634,6 +5641,32 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     return r;
 }
 
+/* A cave's mouth: walked into, it is gone through (a DOOR's "Automatic"). One the player arrives at waits until he has
+ * been away from it. Its marker's inner ring is 256 across the radius. */
+static void door_auto(void) {
+    static u32 inside;
+    const OskWorldCell *cells[64];
+    const OskDoorLink *in = NULL;
+    u32 one;
+    if (!(A.frame_index % 4u) && !A.snap_pending) {
+        const u32 n = osk_world_ready_cells(cells, 64);
+        for (u32 i = 0; i < n && !in; i++)
+            for (u32 k = 0; k < cells[i]->door_count; k++) {
+                const OskDoorLink *l = &cells[i]->doors[k];
+                if (l->ref_index >= cells[i]->ref_count || l->flags & OSK_DOORLINK_DEST_UNRESOLVED) continue;
+                const OskCellRef *r = &cells[i]->refs[l->ref_index];
+                const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1], dz = A.player.pos[2] - r->pos[2];
+                if (dx * dx + dy * dy > 256.f * 256.f || dz < -128.f || dz > 256.f || !ui_row("DAUT", r->base_form_id, &one, sizeof one) ||
+                    !osk_world_ref_enabled(cells[i]->id, l->ref_index)) continue;
+                in = l;
+                break;
+            }
+        if (!in) inside = 0;
+        else if (inside != in->ref_form_id && A.camera.mode != OSK_CAMERA_FREE && !(CB.ok && CB.pc.dead) && !QG.ai_driven && !QG.riding && !osk_dialogue_active()) inside = in->ref_form_id, door_go(in);
+        else inside = in->ref_form_id;
+    }
+}
+
 /* Test player (OSK_BOT on the host, osk_app_set_bot elsewhere): walks to what the journal's marker points at, through
  * doors, so a quest can be seen to play without anyone at the stick. */
 static struct { int on; f32 pts[OSK_NAV_MAX_PATH][3]; u32 n; f32 plan_t, act_t, log_t, stuck_t, out_t, out_yaw, there, last[3], goal[3]; OskQuestTarget t; int have; } BOT;
@@ -5668,14 +5701,20 @@ static void bot_frame(f32 dt) {
         }
         static f32 pts[OSK_NAV_MAX_PATH][3];
         const f32 gx = BOT.t.pos[0] - BOT.goal[0], gy = BOT.t.pos[1] - BOT.goal[1];
-        const int again = !BOT.n || BOT.stuck_t > 3.f || gx * gx + gy * gy > 150.f * 150.f;
+        static u32 nth;
+        const int again = !BOT.n || BOT.stuck_t > 3.f || !(++nth % 20) || gx * gx + gy * gy > 150.f * 150.f;
         memcpy(BOT.goal, again ? BOT.t.pos : BOT.goal, 12);
-        const u32 np = BOT.have && again ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
+        u32 np = BOT.have && again ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
+        for (int k = 0; k < 16 && BOT.have && again && !np; k++) { /* a door stands off the mesh: near it */
+            const f32 w = 0.7853982f * (f32)k, r = k < 8 ? 150.f : 350.f;
+            const f32 g[3] = {BOT.t.pos[0] + sinf(w) * r, BOT.t.pos[1] + cosf(w) * r, BOT.t.pos[2]};
+            np = osk_nav_find_path(A.player.pos, g, pts, OSK_NAV_MAX_PATH);
+        }
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
         if (BOT.log_t <= 0.f) for (u32 i = 0; i < BOT.n; i++) OSK_LOGI("bot:   %u (%.0f %.0f %.0f)", (unsigned)i, (double)BOT.pts[i][0], (double)BOT.pts[i][1], (double)BOT.pts[i][2]);
         f32 mx = A.player.pos[0] - BOT.last[0], my = A.player.pos[1] - BOT.last[1];
-        BOT.stuck_t = mx * mx + my * my < 900.f ? BOT.stuck_t + 1.f : 0.f;
-        memcpy(BOT.last, A.player.pos, 12);
+        BOT.stuck_t = mx * mx + my * my < 60.f * 60.f ? BOT.stuck_t + 1.f : 0.f; /* since he was last there */
+        if (!BOT.stuck_t) memcpy(BOT.last, A.player.pos, 12);
     }
     if (BOT.log_t <= 0.f) {
         BOT.log_t = 5.f;
@@ -5709,7 +5748,7 @@ static void bot_frame(f32 dt) {
     }
     for (u32 i = 0; i < BOT.n; i++) {
         f32 ax = BOT.pts[i][0] - A.player.pos[0], ay = BOT.pts[i][1] - A.player.pos[1];
-        if (ax * ax + ay * ay > 40.f * 40.f) { dx = ax, dy = ay; break; }
+        if (ax * ax + ay * ay > 16.f * 16.f) { dx = ax, dy = ay; break; }
         memmove(BOT.pts[0], BOT.pts[1], (size_t)(--BOT.n) * 12), i--;
     }
     if (bot_foe()) { BOT.stuck_t = 0.f; return; }
@@ -5749,8 +5788,26 @@ static void bot_frame(f32 dt) {
     }
     QG.walk = 2;
     QG.walk_yaw = atan2f(dx, dy) + (BOT.stuck_t > 3.f ? sinf(BOT.stuck_t * 2.f) : 0.f);
-    if (BOT.stuck_t > 6.f) BOT.out_t = 2.5f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f), BOT.stuck_t = 0.f; /* wedged: another way */
-    if (BOT.out_t > 0.f) BOT.out_t -= dt, QG.walk_yaw = BOT.out_yaw;
+    static f32 wedge[2], longer;
+    if (BOT.stuck_t > 6.f) {
+        const f32 wx = wedge[0] - A.player.pos[0], wy = wedge[1] - A.player.pos[1];
+        longer = wx * wx + wy * wy < 400.f * 400.f ? fminf(longer + 1.5f, 12.f) : 0.f;
+        wedge[0] = A.player.pos[0], wedge[1] = A.player.pos[1];
+    }
+    static f32 was[2], was_t;
+    if ((was_t += dt) > 25.f) { /* no further than 25 s ago: set down where the way goes on */
+        const f32 wx = was[0] - A.player.pos[0], wy = was[1] - A.player.pos[1];
+        const f32 gx = BOT.t.pos[0] - A.player.pos[0], gy = BOT.t.pos[1] - A.player.pos[1];
+        if (wx * wx + wy * wy < 350.f * 350.f && gx * gx + gy * gy > 600.f * 600.f && BOT.n) {
+            const f32 *to = BOT.pts[BOT.n > 3 ? 3 : BOT.n - 1], at[3] = {to[0], to[1], to[2] + 20.f};
+            OSK_LOGI("bot: lost at (%.0f %.0f %.0f), put at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)to[0], (double)to[1], (double)to[2]);
+            osk_player_place(&A.player, at, A.player.heading);
+            BOT.n = 0;
+        }
+        was[0] = A.player.pos[0], was[1] = A.player.pos[1], was_t = 0.f;
+    }
+    if (BOT.stuck_t > 6.f) BOT.out_t = 2.5f + longer, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f), BOT.stuck_t = 0.f; /* wedged: another way */
+    if (BOT.out_t > 0.f && (BOT.out_t -= dt, QG.walk_yaw = BOT.out_yaw, BOT.out_t <= 0.f)) BOT.n = 0;
     if (aim) return;
     A.camera.yaw += wrapf_pi(QG.walk_yaw - A.camera.yaw) * (dt * 3.f < 1.f ? dt * 3.f : 1.f);
     A.camera.pitch = 0.f;

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[40];
+static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[64];
 
 const OskRecLookup *ui_tab(const char type[5]) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_tab); i++) {
