@@ -29,6 +29,7 @@ enum { /* RefState.flags */
     RS_DYNAMIC = 1u << 9, RS_RESTRAINED = 1u << 10, RS_GHOST = 1u << 11,
     RS_ALIVE_SET = 1u << 12 /* T-QUEST4: resurrected (overrides the ACHR "Starts Dead" flag) */,
     RS_OPEN_SET = 1u << 14 /* RS_OPEN says whether the door stands open (else as it was placed) */,
+    RS_IGNORE_FRIEND = 1u << 15 /* Actor.IgnoreFriendlyHits */,
     RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */
 };
 

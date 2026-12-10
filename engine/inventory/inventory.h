@@ -241,6 +241,9 @@ enum { OSK_CONT_KIND_CONTAINER = 0, OSK_CONT_KIND_CORPSE = 1, OSK_CONT_KIND_PILE
  * NULL when the store is full of modified containers. */
 int osk_loot_emptied(u32 ref); /* opened before, with nothing (left) in it */
 OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind);
+/* Adds what a quest put in a container or on an actor, when its contents are first looked up. */
+typedef void (*OskLootExtraFn)(u32 ref, OskInventory *inv, u32 *seed);
+void osk_loot_set_extra(OskLootExtraFn fn);
 /* Marks the container as changed by the player (kept + saved). */
 void osk_loot_touch(u32 ref);
 u32 osk_loot_stored(void);   /* modified containers in the store */

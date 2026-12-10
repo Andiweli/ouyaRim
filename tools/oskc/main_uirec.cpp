@@ -307,7 +307,7 @@ int main(int argc, char **argv) {
     const u32 k_items[] = {tag("WEAP"), tag("ARMO"), tag("AMMO"), tag("ALCH"), tag("INGR"), tag("BOOK"),
                            tag("MISC"), tag("KEYM"), tag("SLGM"), tag("SCRL"), tag("LIGH")};
 
-    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV")), ubok(tag("UBOK")), usnd(tag("USND"));
+    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV")), ubok(tag("UBOK")), usnd(tag("USND")), given(tag("UALI"));
     RecordData d;
     std::map<u32, int> benches; // the keywords recipes are made at
     for (const Record &r : lo.records())
@@ -337,6 +337,16 @@ int main(int argc, char **argv) {
                     ubok.add(r.form_id, x);
                     books.insert(path);
                 }
+        }
+        if (t == tag("QUST") && lo.read(r, d)) {
+            s64 alias = -1;
+            for (const Subrecord &s : d.subs()) {
+                if (s.type == tag("ALED")) alias = -1;
+                else if ((s.type == tag("ALST") || s.type == tag("ALLS")) && s.size >= 4) alias = rd32(s.data);
+                else if (s.type == tag("CNTO") && s.size >= 8 && alias >= 0)
+                    given.add((u32)given.rows.size() + 1, OskRecAliasItem{r.form_id, (u32)alias, form(r, rd32(s.data)), rd32(s.data + 4)});
+            }
+            continue;
         }
         if (t != tag("MGEF") && t != tag("PERK") && t != tag("AVIF") && t != tag("COBJ") && t != tag("LSCR") && t != tag("MESG") && t != tag("CELL") && t != tag("WRLD") &&
             t != tag("DOOR") && t != tag("FURN") && t != tag("FACT") && t != tag("REFR") && t != tag("FLOR") && t != tag("TREE")) continue;
@@ -489,7 +499,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x55495243u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &ubok, &usnd, &invm}) {
+    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &ubok, &usnd, &given, &invm}) {
         std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());

@@ -229,20 +229,27 @@ struct File {
     }
 };
 
-// The animation animations/open.hkx of a model's folder, on characterassets/skeleton.hkx.
-bool havok_sequence(const oska::BsaSet &bsa, const std::string &dir, Sequence &q, std::string &why) {
+// The Havok project a model names: dir, its folder. The animation that opens it (gates open, bridges lower, levers go
+// down), on characterassets/skeleton.hkx; at most `most` seconds of it.
+bool havok_sequence(const oska::BsaSet &bsa, const std::string &dir, f32 most, Sequence &q, std::string &why) {
     std::vector<u8> d;
     oskanim::HkxPack sp, ap;
     std::vector<oskanim::HkxSkeleton> sks;
     oskanim::HkxSplineAnim an;
     oskanim::HkxBinding bind;
-    if (!bsa.extract(dir + "characterassets/skeleton.hkx", d, &why) || !sp.parse(d, &why) || !oskanim::hkx_read_skeletons(sp, sks, &why) || sks.empty() ||
-        !bsa.extract(dir + "animations/open.hkx", d, &why) || !ap.parse(d, &why) || !oskanim::hkx_read_animation(ap, an, bind, &why)) return false;
-    q.start = 0, q.stop = std::min(an.duration, 1.5f); // at rest by then
+    if (!bsa.extract(dir + "characterassets/skeleton.hkx", d, &why) || !sp.parse(d, &why) || !oskanim::hkx_read_skeletons(sp, sks, &why) || sks.empty()) return false;
+    d.clear();
+    for (const char *n : {"open", "lower", "down"})
+        if (bsa.find(dir + "animations/" + n + ".hkx")) {
+            if (!bsa.extract(dir + "animations/" + n + ".hkx", d, &why)) return false;
+            break;
+        }
+    if (d.empty() || !ap.parse(d, &why) || !oskanim::hkx_read_animation(ap, an, bind, &why)) return false;
+    q.start = 0, q.stop = std::min(an.duration, most);
     const u32 n = std::max(2u, an.num_frames);
     for (u32 k = 0; k < an.num_tracks; k++) {
         const size_t bone = k < bind.track_to_bone.size() ? (size_t)bind.track_to_bone[k] : k;
-        if (bone >= sks[0].bones.size() || sks[0].parents[bone] < 0) continue;
+        if (bone >= sks[0].bones.size() || (sks[0].parents[bone] < 0 && sks[0].bones.size() > 1)) continue;
         Track t;
         t.move.ncomp = 3, t.move.key_type = 1, t.move.key_count = n;
         for (u32 f = 0; f < n; f++) {
@@ -314,11 +321,12 @@ int main(int argc, char **argv) {
         return s && s->size >= 4 ? form(r, rd32(s->data)) : 0;
     };
     for (const Record &r : lo.records()) {
-        const bool wall = r.type == tag("FURN"); // a wall a dragon comes through: its Havok "Open" animation
-        if ((r.type != tag("DOOR") && !wall) || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+        const bool act = r.type == tag("FURN") || r.type == tag("ACTI");
+        if ((r.type != tag("DOOR") && !act) || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
         std::string model = esm::normalize_asset_path(std::string(d.zstring(tag("MODL"))), "meshes/"), path = model;
-        if (model.empty() || (wall && model.find("wallcollapse") == std::string::npos)) continue;
-        if (!wall) doors.insert(r.form_id);
+        const bool wall = act && model.find("wallcollapse") != std::string::npos; // a dragon comes through it: its Havok "Open" animation
+        if (model.empty()) continue;
+        if (!act) doors.insert(r.form_id);
         const auto v = variants.by_base.find(r.form_id);
         if (v != variants.by_base.end()) path = v->second;
         auto it = models.find(path);
@@ -333,9 +341,14 @@ int main(int argc, char **argv) {
             Sequence op, cl;
             std::string why;
             File f{nd, nif};
-            if (!(wall ? havok_sequence(bsa, model.substr(0, model.rfind('/') + 1), op, why) : f.sequence("Open", op, why))) { still++; if (verbose) std::printf("still %s\n", model.c_str()); continue; }
+            std::string dir;
+            for (size_t k = 0; act && k < nif.blocks.type_of.size(); k++)
+                if (nif.blocks.type((s32)k) == "BSBehaviorGraphExtraData" && nif.blocks.sizes[k] >= 8)
+                    dir = esm::normalize_asset_path(f.str(rd32(f.block((s32)k) + 4)), "meshes/");
+            if (!(!dir.empty() && havok_sequence(bsa, dir.substr(0, dir.rfind('/') + 1), wall ? 1.5f : 60.f, op, why)) && !f.sequence("Open", op, why)) { still++; if (verbose) std::printf("still %s\n", model.c_str()); continue; }
             x.open_s = op.stop - op.start;
             x.close_s = f.sequence("Close", cl, why) ? cl.stop - cl.start : x.open_s;
+            why.clear();
             std::set<std::string> names;
             for (auto &n : op.nodes) names.insert(n.first);
             po.moving = &names;
@@ -343,6 +356,7 @@ int main(int argc, char **argv) {
             oska::nif_parse(nd.data(), nd.size(), po, nif, err);
             if (v != variants.by_base.end()) oska::apply_variant(nif, variants.by_path[path]);
             oska::MeshOptions mo;
+            bool shifted = false;
             auto emit = [&](const std::string &node, const std::string &name, u32 key[2], f32 sphere[4]) {
                 oska::NifFile part = nif;
                 part.geoms.clear();
@@ -378,12 +392,13 @@ int main(int argc, char **argv) {
                     for (f32 c : v7) anim.lists.push_back(rd32((const u8 *)&c));
                     const double ang = 2 * std::acos(std::min(1.0, std::fabs(q[3]))) * 57.29578;
                     const double mv = std::sqrt(rel[3] * rel[3] + rel[7] * rel[7] + rel[11] * rel[11]);
-                    if (!k) off = ang + mv;
+                    if (!k) off = ang + mv, shifted |= off > 2;
                     turn = std::max(turn, ang);
                 }
                 x.parts++;
                 if (verbose || off > 1) std::printf("%-70s %-22s turns %5.1f%s\n", path.c_str(), m.first.c_str(), turn, off > 1 ? "  NOT AT REST WHEN SHUT" : "");
             }
+            if (act && shifted) x.parts = 0; // it starts the game elsewhere than its model has it: left as it is
             if (!why.empty()) std::printf("%s: %s\n", path.c_str(), why.c_str());
             const std::string frame = path + "#f";
             emit("", frame, x.frame, x.frame_sphere);
@@ -401,8 +416,8 @@ int main(int argc, char **argv) {
         if (!it->second.first) continue;
         OskRecDoorAnim x = it->second.second;
         if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0];
-        if (wall) x.flags = OSK_DOORF_HIDDEN | OSK_DOORF_WALL; // nobody's to open
-        x.open_sound = form_of(r, "SNAM"), x.close_sound = form_of(r, "ANAM");
+        if (act) x.flags = OSK_DOORF_HIDDEN | (wall ? OSK_DOORF_WALL : OSK_DOORF_SCRIPTED); // nobody's to open
+        if (!act) x.open_sound = form_of(r, "SNAM"), x.close_sound = form_of(r, "ANAM");
         anim.rows[r.form_id].assign((const u8 *)&x, (const u8 *)&x + sizeof x);
     }
     Table pull{tag("DXAP"), sizeof(OskRecList), {}, {}};

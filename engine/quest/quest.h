@@ -172,6 +172,9 @@ int osk_quest_is_running(const OskQuestSys *qs, u32 quest);
 int osk_quest_is_completed(const OskQuestSys *qs, u32 quest);
 enum { OSK_QOBJ_DISPLAYED = 1, OSK_QOBJ_COMPLETED = 2, OSK_QOBJ_FAILED = 4 };
 int osk_quest_objective_state(const OskQuestSys *qs, u32 quest, u32 objective); /* OSK_QOBJ_* bits, -1 unknown */
+int osk_quest_ref_dead(const OskQuestSys *qs, u32 actor);
+/* What scripts added to (> 0) or took from a container or actor whose contents the game does not keep itself. */
+u32 osk_quest_held_items(const OskQuestSys *qs, u32 ref, u32 *items, s32 *counts, u32 cap);
 u32 osk_quest_alias_ref(const OskQuestSys *qs, u32 quest, u32 alias_id);        /* filled form, 0 = empty */
 void osk_quest_alias_force(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form);
 f32 osk_quest_global(const OskQuestSys *qs, u32 glob);
@@ -592,6 +595,9 @@ int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor);
 /* An actor hostile to the player: StartCombat(player), or aggression (AI data template) >= 1 with an enemy faction
  * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
+/* What `actor` makes of a blow from the player: 0 an attack, 1 a friend's slip (forgiven iFriendHitCombatAllowed times
+ * during a fight), 2 never minded (Actor.IgnoreFriendlyHits). */
+int osk_quest_actor_friend(OskQuestSys *qs, u32 actor);
 /* T-QUEST5: magic events from the game (or the replay bot), each to the ref's own scripts and its alias scripts:
  * OnMagicEffectApply(akCaster, akEffect) on the target of each applied effect, OnSpellCast(akSpell) on the caster
  * (shouts: the SPEL of the shouted level), OnObjectEquipped(akBaseObject, akReference) on the actor that equipped a

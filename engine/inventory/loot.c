@@ -153,6 +153,8 @@ int osk_loot_emptied(u32 ref) {
     const ContSlot *s = ref ? find(ref) : NULL;
     return s && !s->inv.n;
 }
+static OskLootExtraFn s_extra;
+void osk_loot_set_extra(OskLootExtraFn fn) { s_extra = fn; }
 OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind) {
     ContSlot *s = find(ref);
     if (!s) {
@@ -170,6 +172,7 @@ OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind) {
         u32 seed = osk_loot_seed(ref);
         if (kind == OSK_CONT_KIND_CORPSE) osk_loot_resolve_npc(base, seed, 1, &s->inv);
         else if (kind == OSK_CONT_KIND_CONTAINER) osk_loot_resolve_container(base, seed, 1, &s->inv);
+        if (s_extra) s_extra(ref, &s->inv, &seed);
         s->inv.revision = 1;
     }
     s->lru = ++C.clock;

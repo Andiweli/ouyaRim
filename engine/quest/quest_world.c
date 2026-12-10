@@ -115,6 +115,17 @@ void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count) {
     if (v) *v = (u32)((s32)*v + count);
 }
 
+int osk_quest_ref_dead(const OskQuestSys *qs, u32 actor) { return qs && osk_q_ref_dead((OskQuestSys *)qs, actor); }
+u32 osk_quest_held_items(const OskQuestSys *qs, u32 ref, u32 *items, s32 *counts, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; ref && i < qs->kv_cap && n < cap; i++) {
+        const u64 b = qs->kv[i].key ^ ((u64)KV_ITEM << 60) ^ ((u64)ref << 28);
+        if (!qs->kv[i].key || !qs->kv[i].val || !b || (u32)(b >> 32) != (u32)b) continue;
+        items[n] = (u32)b, counts[n++] = (s32)qs->kv[i].val;
+    }
+    return n;
+}
+
 u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32 container, s32 acquire_type) {
     if (!qs) return 0;
     OskStoryEvent ev;

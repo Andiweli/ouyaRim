@@ -913,6 +913,7 @@ static int a_get_rel(OskScriptCall *c, void *u) {
     return ret_i(c, v ? (s32)*v - 1000 : 0);
 }
 static int a_restrained(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_RESTRAINED, ab(c, 0, 1)); }
+static int a_ignore_friend(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_IGNORE_FRIEND, ab(c, 0, 1)); }
 static int a_ghost(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
     if (r) r->flags = (r->flags & ~RS_GHOST) | RS_GHOST_SET | (ab(c, 0, 1) ? RS_GHOST : 0u);
@@ -1509,7 +1510,7 @@ static const NativeDef kNatives[] = {
     {"Actor", "GetFactionRank", a_faction_rank}, {"Actor", "AddToFaction", a_add_faction},
     {"Actor", "RemoveFromFaction", a_remove_faction}, {"Actor", "SetFactionRank", a_set_faction_rank},
     {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRelationshipRank", a_set_rel},
-    {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost},
+    {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost}, {"ObjectReference", "IgnoreFriendlyHits", a_ignore_friend},
     {"Actor", "GetCombatTarget", a_combat_target},
     {"Actor", "IsInCombat", a_in_combat}, {"Actor", "GetCombatState", a_combat_state}, {"Actor", "HasLOS", a_has_los},
     {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},

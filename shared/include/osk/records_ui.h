@@ -94,6 +94,11 @@ typedef struct OskRecHarvest { /* 'UHRV', key = a FLOR or TREE that can be picke
     OskRecStr verb;         /* 0 = "Harvest" */
 } OskRecHarvest;
 
+typedef struct OskRecAliasItem { /* 'UALI', key = 1, 2, ...: what a quest gives whoever fills an alias */
+    u32 quest, alias;
+    u32 item, count;        /* the item may be a LVLI */
+} OskRecAliasItem;
+
 typedef struct OskRecUbok { /* 'UBOK', key = a BOOK: what the player holds while reading */
     u64 model_key;          /* osk_path_key */
     u8 note, journal;       /* a single sheet; a bound one of the taller kind */

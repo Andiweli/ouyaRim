@@ -250,6 +250,8 @@ typedef struct OskActorRefState {
 } OskActorRefState;
 typedef void (*OskActorRefStateFn)(void *user, u32 ref_id, OskActorRefState *out);
 void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user);
+/* Who the game already counts among the dead (placed bodies, killed long ago): they lie where they are. */
+void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));
 
 /* ---- A1 (T-A1 actors): queries, dialogue presence, persistence, armour. All main thread. ---- */
 

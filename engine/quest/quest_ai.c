@@ -2884,7 +2884,7 @@ int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
 int osk_q_door_swing(OskQuestSys *qs, u32 ref) {
     const u32 base = qs->t.dran ? osk_q_ref_base(qs, ref) : 0;
     const OskRecDoorAnim *a = base ? (const OskRecDoorAnim *)osk_rec_find(qs->t.dran, base) : NULL;
-    if (!a || (qs->t.door && osk_rec_find(qs->t.door, ref))) return 0;
+    if (!a || a->flags & OSK_DOORF_SCRIPTED || (qs->t.door && osk_rec_find(qs->t.door, ref))) return 0;
     if (a->flags & OSK_DOORF_WALL) { /* a dragon at the wall it breaks through (its furniture): that comes down, once */
         if (osk_quest_door_open(qs, ref)) return 0;
         osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
@@ -2997,6 +2997,22 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
             faction_vs_player(qs, actor, qs->qafc[i].faction, &enemy, &friendly);
     if (friendly && !enemy) return 0;
     return enemy || ag >= 1.5f || territorial;
+}
+
+int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
+    const RefState *r = osk_q_ref(qs, actor, 0);
+    if (r && r->flags & RS_IGNORE_FRIEND) return 2;
+    const u32 *rel = osk_q_kv(qs, KV_REL, actor, OSK_PLAYER_REF, 0), *mate = osk_q_kv(qs, KV_TEAMMATE, actor, 0, 0);
+    if (mate && *mate) return 1;
+    if (rel && *rel != 1000u) return *rel > 1000u;
+    const OskRecNpc *nf = osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
+    int enemy = 0, friendly = 0;
+    const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
+    for (u32 i = 0; nf && i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], &enemy, &friendly);
+    for (u32 i = 0; i < qs->nqafc; i++)
+        if (qs->alias_fill[qs->qafc[i].slot] == actor && (qs->qstate[qs->qafc[i].qi].flags & QS_RUNNING))
+            faction_vs_player(qs, actor, qs->qafc[i].faction, &enemy, &friendly);
+    return friendly && !enemy;
 }
 
 /* ---------------------------------------------------------------- natives */
@@ -3164,7 +3180,23 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;
 }
+/* A gate, a bridge or a lever goes where the animation a script plays on it takes it. */
+static void anim_swing(OskQuestSys *qs, u32 ref, const char *name) {
+    const u32 base = qs->t.dran && ref ? osk_q_ref_base(qs, ref) : 0;
+    const OskRecDoorAnim *a = base ? (const OskRecDoorAnim *)osk_rec_find(qs->t.dran, base) : NULL;
+    if (!a || !(a->flags & OSK_DOORF_SCRIPTED)) return;
+    static const char *const there[] = {"open", "down", "lower"}, *const back[] = {"close", "up", "raise", "reset"};
+    char n[32];
+    u32 k = 0;
+    for (; name[k] && k < sizeof n - 1; k++) n[k] = name[k] >= 'A' && name[k] <= 'Z' ? (char)(name[k] + 32) : name[k];
+    n[k] = 0;
+    int to = -1;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(there); i++) if (strstr(n, there[i])) to = 1;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(back); i++) if (strstr(n, back[i])) to = 0;
+    if (to >= 0 && to != osk_quest_door_open(qs, ref)) osk_quest_door_set_open(qs, ref, to);
+}
 static int n_play_anim(OskScriptCall *c, void *u) { /* PlayIdle / PlayAnimation(AndWait) / PlayGamebryoAnimation */
+    if (c->argc) anim_swing(QS(u), self_ref(QS(u), c), osk_script_string_get(c->vm, c->args[0]));
     osk_q_ai_anim_sent(QS(u), self_ref(QS(u), c));
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;

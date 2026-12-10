@@ -1190,6 +1190,7 @@ int main(void) {
         AUTO.intro_s = secs >= 10.f ? secs : 600.f;
         OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s", (double)AUTO.intro_s);
         osk_app_new_game(1);
+        osk_app_set_bot(file_present("ux0:data/opensk/bot.txt")); /* the test player follows the quest */
         S.played = 1;
     }
     int menu_tour = 0, menu_tour_step = -1;

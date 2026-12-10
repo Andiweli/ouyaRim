@@ -1408,11 +1408,10 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         }
     }
     a->active = 1;
-    for (u32 k = 0; k < 64; k++) /* G1: killed actors come back lying on the ground */
-        if (G.dead_refs[k] == ref_id) {
-            a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f;
-            a->collapse = !G.sets[set].have[CLIP_DEATH];
-        }
+    if (ref_dead(ref_id)) { /* G1: killed actors come back lying on the ground */
+        a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f;
+        a->collapse = !G.sets[set].have[CLIP_DEATH];
+    }
     if (sm) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
     if (G.talk_ref == ref_id && !a->combat_dead) { a->talking = 1; a->talk_mode = a->mode; } /* A1 */
     return 1;
@@ -3820,12 +3819,14 @@ void osk_actors_revive_all(void) {
 /* ------------------------------------------------------------------ A1: queries, dialogue presence, armour, persistence */
 static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+static int (*s_dead_fn)(u32);
 static int ref_dead(u32 ref) {
     if (!ref) return 0;
     for (u32 k = 0; k < 64; k++)
         if (G.dead_refs[k] == ref) return 1;
-    return 0;
+    return s_dead_fn && s_dead_fn(ref);
 }
+void osk_actors_set_dead_fn(int (*fn)(u32)) { s_dead_fn = fn; }
 
 int osk_actors_is_dead(u32 ref) { return ref_dead(ref); }
 

@@ -5,7 +5,7 @@
  * reference * part transform(t); the Close sequence is the opening backwards.
  *
  * Tables in doors.osk (osk/records.h):
- *   'DRAN' key = DOOR base form    row = OskRecDoorAnim    lists = OSK_DOOR_KEYS x 7 f32 bits a part (position, quaternion xyzw)
+ *   'DRAN' key = DOOR/ACTI/FURN form   row = OskRecDoorAnim    lists = OSK_DOOR_KEYS x 7 f32 bits a part (position, quaternion xyzw)
  *   'DROP' key = REFR form         row = u32 1             doors that stand open when the game begins (ONAM)
  *   'DXAP' key = REFR form         row = OskRecList        lists = {REFR, DOOR base, f32 delay}: doors that are not scripted
  *                                                          and open when the key (a lever, a chain) is used
@@ -19,7 +19,8 @@
 
 enum { /* DOOR FNAM */
     OSK_DOORF_AUTOMATIC = 2, OSK_DOORF_HIDDEN = 4, OSK_DOORF_MINIMAL = 8, OSK_DOORF_SLIDING = 16,
-    OSK_DOORF_WALL = 32 /* not a door: a wall a dragon comes through (FURN), opened once */
+    OSK_DOORF_WALL = 32 /* not a door: a wall a dragon comes through (FURN), opened once */,
+    OSK_DOORF_SCRIPTED = 64 /* not a door: a gate, a bridge, a lever; a script's PlayAnimation moves it */
 };
 
 typedef struct OskRecDoorPart {
