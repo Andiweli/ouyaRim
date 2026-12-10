@@ -136,12 +136,14 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
                     for (int k = 0; k < 3; k++) hv[k] = v.cam_pos[k] - mix([&](const Vx &q) { return q.w[k]; }), vl += hv[k] * hv[k];
                     for (int k = 0; k < 3; k++) hv[k] = hv[k] / std::sqrt(vl) + v.sun_dir[k], hl += hv[k] * hv[k];
                     for (int k = 0; k < 3; k++) nl += n[k] / l * v.sun_dir[k], nh += n[k] / l * hv[k] / std::sqrt(hl);
+                    float amb[3];
+                    for (int k = 0; k < 3; k++) amb[k] = v.env_valid ? (v.ambient_matrix[k][0] * n[0] + v.ambient_matrix[k][1] * n[1] + v.ambient_matrix[k][2] * n[2]) / l + v.ambient_matrix[k][3] : v.ambient_color[k];
                     float alpha = tex[3] * mt.alpha * (mt.flags & OSK_MAT_VERTEX_ALPHA ? vc[3] : 1);
                     if ((mt.flags & OSK_MAT_ALPHA_TEST) && tex[3] < mt.alpha_ref / 255.f) continue;
                     const float spec = nrm && (mt.flags & OSK_MAT_SPECULAR) ? std::pow(std::max(0.f, nh), std::max(1.f, mt.specular[3])) * nm[3] : 0;
                     if (!blend) z[at] = d, alpha = 1;
                     for (int k = 0; k < 3; k++) {
-                        const float light = effect ? vc[k] * mt.emissive[k] * mt.emissive[3] : v.ambient_color[k] + vc[k] * v.sun_color[k] * std::max(0.f, nl);
+                        const float light = effect ? vc[k] * mt.emissive[k] * mt.emissive[3] : amb[k] + vc[k] * v.sun_color[k] * std::max(0.f, nl);
                         const float s = std::max(0.f, tex[k] * light + (effect ? 0 : v.sun_color[k] * mt.specular[k] * spec));
                         float &o = c[at * 3 + k];
                         o = std::min(1.f, s * (blend && mt.blend_src == 0 ? 1 : alpha) + (blend && mt.blend_dst == 0 ? o : o * (1 - alpha)));

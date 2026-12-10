@@ -845,7 +845,7 @@ int main(int argc, char **argv) {
                 printf("ground audit: %u actor checks, sunk %u (max %.1f), floating %u (max %.1f)\n", gc, gs, (double)gsm, gf,
                        (double)gfm);
         }
-        if (menus && f > 150) { /* the game has settled */
+        if (menus && (f > 900 || (f > 150 && F->fade <= 0.f))) { /* the game has settled */
             OskUiContext c;
             memset(&c, 0, sizeof c);
             memcpy(c.player_pos, F->player_pos, sizeof c.player_pos);
@@ -859,7 +859,7 @@ int main(int argc, char **argv) {
             memcpy(c.av, ci->av, sizeof c.av);
             memcpy(c.av_max, ci->av_max, sizeof c.av_max);
             osk_app_pause(1);
-            if (!ui_shots_frame(&c, dt)) break;
+            if (!ui_shots_frame(&c, &F->view, dt)) break;
         }
         OskAppLootRequest lr;
         if (osk_app_take_loot_request(&lr)) sim_loot(&lr);

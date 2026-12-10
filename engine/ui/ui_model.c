@@ -20,12 +20,10 @@ static const OskUiModelPlace k_item = {{-22, -500, 12}, 1.5f}, k_magic = {{22, -
 static const f32 k_light[3] = {100, -350, 100}, k_light_color[3] = {0.98f, 0.95f, 0.83f};
 #define LIGHT_RADIUS 400.f
 #define LIGHT_DIMMER 1.75f
-/* Measured on Skyrim's pictures: the item camera's half height / distance, what its light leaves in the dark, and
- * the share of the settings' size an item has (a weapon or arrows less). */
+/* Measured on Skyrim's pictures: the item camera's half height / distance, and the share of the settings' size an item has (arrows less). */
 #define CAMERA_TAN (272.f / 3750.f)
-#define AMBIENT 0.2f
 #define SIZE 0.965f
-#define SIZE_WEAPON 0.72f
+#define SIZE_AMMO 0.72f
 
 enum { SLOTS = 5, PARTS = 48 };
 #define PRIORITY 1e5f /* on screen, large */
@@ -89,8 +87,8 @@ void osk_ui_model_matrix(const OskRecInvm *m, const OskUiModelPlace *p, const f3
     }
 }
 
-/* The item light, as the one sun of a small scene. */
-static void light(OskFrameView *v, const f32 at[3]) {
+/* The item light, as the one sun of a small scene, and the ambient light of the place the player is in. */
+static void light(OskFrameView *v, const OskFrameView *game, const f32 at[3]) {
     f32 d[3], len = 0;
     for (int i = 0; i < 3; i++) d[i] = k_light[i] - at[i], len += d[i] * d[i];
     len = sqrtf(len);
@@ -98,8 +96,12 @@ static void light(OskFrameView *v, const f32 at[3]) {
     for (int i = 0; i < 3; i++) {
         v->sun_dir[i] = d[i] / len;
         v->sun_color[i] = k_light_color[i] * power;
-        v->ambient_color[i] = k_light_color[i] * AMBIENT;
+        v->ambient_color[i] = game->ambient_color[i];
+        v->grade[i][i] = 1;
     }
+    v->env_valid = game->env_valid;
+    memcpy(v->ambient_matrix, game->ambient_matrix, sizeof v->ambient_matrix);
+    v->fog_power = 1; /* fog_max 0: none */
 }
 
 static OskResMesh hold(u64 key) {
@@ -137,7 +139,7 @@ static void push(OskGpuMesh g, const OskResSubmeshInfo *s) {
     it->world = M.world;
 }
 
-void osk_ui_model_tick(const OskInput *in, f32 dt) {
+void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     const OskUiScreen s = osk_ui_screen();
     const int magic = s == OSK_UI_MAGIC;
     M.list.items = M.item;
@@ -169,10 +171,10 @@ void osk_ui_model_tick(const OskInput *in, f32 dt) {
     OskUiModelPlace p = magic ? k_magic : k_item;
     OskItemInfo info;
     p.scale *= SIZE;
-    if (!magic && osk_items_get(form, &info) && (info.kind == OSK_ITEM_WEAPON || info.kind == OSK_ITEM_AMMO)) p.scale *= SIZE_WEAPON;
+    if (!magic && osk_items_get(form, &info) && info.kind == OSK_ITEM_AMMO) p.scale *= SIZE_AMMO;
     osk_ui_model_camera(&M.view);
     M.view.time_seconds = M.time;
-    light(&M.view, p.pos);
+    light(&M.view, game, p.pos);
     osk_ui_model_matrix(&M.row, &p, M.turn, M.world);
     for (u32 k = 0; k < n; k++)
         if (subs[k].submesh >= 32 || !(M.row.hide >> subs[k].submesh & 1)) push(g, &subs[k]);

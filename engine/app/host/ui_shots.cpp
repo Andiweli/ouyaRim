@@ -96,7 +96,7 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     return 0;
 }
 
-extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
+extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view, f32 dt) {
     if (g_at >= g_step.size()) return 0;
     OskSaveIoResult r;
     if (getenv("OSK_SAVES")) osk_save_io_poll(&r);
@@ -134,7 +134,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     OskUiEvent ev = osk_ui_update(&in, &c, dt);
     if (ev.action) printf("menus: event %d slot %d\n", (int)ev.action, ev.slot);
     osk_ui_swf_tick();
-    osk_ui_model_tick(&in, dt);
+    osk_ui_model_tick(&in, view, dt);
     if (g_t >= st.wait) {
         if (!st.shot.empty()) {
             g_fb.assign(960 * 544 * 3, 0);

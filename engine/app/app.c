@@ -3984,13 +3984,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (light values)", path);
         }
     }
-    { /* optional: what the menus read from the plugins (osk-uirec): effect texts, perks, recipes, loading screens */
+    /* optional: what the menus read from the plugins (osk-uirec): effect texts, perks, recipes, loading screens; and the
+     * models only they show, with their textures */
+    static const char *const k_menu_paks[] = {"ui_records.osk", "menu_meshes.osk", "menu_textures.osk"};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_menu_paks); i++) {
         char path[512];
-        snprintf(path, sizeof path, "%sui_records.osk", A.cfg.data_root);
+        snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_menu_paks[i]);
         OskFile probe;
         if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
-            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (menu records)", path);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (menus)", path);
         }
     }
     if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */

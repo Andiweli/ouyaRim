@@ -13,8 +13,9 @@
 extern "C" {
 #endif
 
-/* Once a frame after osk_ui_swf_tick: which model, the right stick turns it, keeps it streaming. */
-void osk_ui_model_tick(const OskInput *in, f32 dt);
+/* Once a frame after osk_ui_swf_tick: which model, the right stick turns it, keeps it streaming. game: the frame's view;
+ * the light around the player falls on the item too. */
+void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt);
 /* What to draw, as osk_gfx_submit takes it. 0 = nothing (or not loaded yet). */
 int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list);
 

@@ -1386,7 +1386,7 @@ int main(void) {
 
         OSK_ZONE_BEGIN("gfx");
         osk_ui_swf_tick();
-        osk_ui_model_tick(&in, dt);
+        osk_ui_model_tick(&in, &F->view, dt);
         backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
         const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && osk_gfx_rt_record(); /* T-RT */
         if (!rt_frame) {
