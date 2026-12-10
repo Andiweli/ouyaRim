@@ -46,8 +46,9 @@ RDIR="${OSK_ROUTES_DIR:-bench/routes}"; case "$RDIR" in /*) ;; *) RDIR="$ROOT/$R
 TITLE=OSKV00001
 FTP_PORT=1337 CMD_PORT=1338
 R=/ux0:/data/opensk
+PENDING="$ROOT/build/vita_deployed/pending_triggers"
 extra=() tag="" force_paks=() uploads=() wifi_big=0
-ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0 quiet=6 staged=0
+ip="${VITA_IP:-}" build=1 matrix=1 routes=1 paks=0 voices=0 timeout_min=45 mute=1 allow_dirty=0 dry=0 quiet=6 staged=0 eboot=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --ip) ip="$2"; shift ;;
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
     --sound) mute=0 ;;
     --quiet) quiet="$2"; shift ;;
     --staged) staged=1 ;;
+    --no-eboot) eboot=0 ;;
     --allow-dirty) allow_dirty=1 ;;
     --dry-run) dry=1 ;;
     --file) case "$2" in *=*) extra+=("$2") ;; *) echo "--file needs NAME=CONTENT" >&2; exit 2 ;; esac; shift ;;
@@ -136,8 +138,10 @@ log "build $id (ELF kept in build/vita_deployed/$id)"
 if [ "$staged" = 0 ]; then
 # ---- 3: deploy ----
 cmd "kill $TITLE" >/dev/null; sleep 2
-log "uploading eboot.bin"
-ftp_put "$EBOOT" "/ux0:/app/$TITLE/eboot.bin" || die "eboot upload failed"
+if [ "$eboot" = 1 ]; then # --no-eboot: the card already has this build (the size check below still runs)
+  log "uploading eboot.bin"
+  ftp_put "$EBOOT" "/ux0:/app/$TITLE/eboot.bin" || die "eboot upload failed"
+fi
 [ "$(ftp_size "/ux0:/app/$TITLE/eboot.bin")" = "$(stat -f %z "$EBOOT")" ] || die "eboot size mismatch after upload"
 if [ "$paks" = 1 ]; then
   SRC="${OSK_DATA:-/Users/jwalr/OpenSK-Vita-data}"
@@ -183,7 +187,6 @@ ftp_rm_all log.txt bench_emulator bench_predicted log_sync gfx_gpu_timing_raw au
          intro.txt route_shots.txt
 # Triggers of an earlier run that was stopped before its cleanup (2026-12-10: a left-over route_shots.txt made a later run
 # take screenshots nobody asked for)
-PENDING="$ROOT/build/vita_deployed/pending_triggers"
 [ -s "$PENDING" ] && ftp_rm_all $(cat "$PENDING")
 : > "$PENDING"; for kv in ${extra[@]+"${extra[@]}"}; do echo "${kv%%=*}" >> "$PENDING"; done
 if [ "$routes" = 1 ]; then ftp_put_text "$R/route.txt" "$(cat "$RDIR"/*.route)"; else ftp_rm "$R/route.txt"; fi
