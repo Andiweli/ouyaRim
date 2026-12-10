@@ -4,7 +4,6 @@
 #undef main
 #include "ui/menu_art.h"
 #include "ui/menu_input.h"
-#include <osk/map.h>
 extern "C" {
 #include "ui/ui_internal.h"
 }
@@ -165,22 +164,42 @@ int main() {
     CHECK(pad(OSK_BTN_SELECT | OSK_BTN_START) == OSK_MENU_SHORTCUT_NONE);
     CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE);
     pad(OSK_BTN_SELECT,.1f,0); CHECK(pad(0) == OSK_MENU_SHORTCUT_NONE); // menu close must consume release
-    { // map.osk's tables: two markers, one child world
-        std::vector<u8> map(sizeof(OskMapHeader) + 2 * sizeof(OskMapMarker) + 4, 0);
-        OskMapHeader mh{};
-        mh.magic = OSK_MAP_MAGIC; mh.version = OSK_MAP_VERSION; mh.header_size = sizeof mh; mh.world = 0x3c; mh.marker_count = 2;
-        mh.marker_off = sizeof mh; mh.child_count = 1; mh.child_off = mh.marker_off + 2 * sizeof(OskMapMarker);
+    // map.osk: two places, one child world; a save names places by marker, older ones by location
+    const u32 child = 0x1a26f;
+    std::vector<u8> map(sizeof(OskMapHeader) + 2 * sizeof(OskMapMarker) + 4, 0);
+    {
+        const OskMapHeader mh = {OSK_MAP_MAGIC, OSK_MAP_VERSION, 0x3c, 2, 1};
+        OskMapMarker mm[2] = {};
+        mm[0].ref = 0x100; mm[0].location = 0x500; mm[0].world = 0x3c; mm[0].pos[0] = 50000.f;
+        mm[1].ref = 0x200; mm[1].world = child;
         std::memcpy(map.data(), &mh, sizeof mh);
-        OskMapMarker mm[2] = {{0x100, 7, 1, 0}, {0x200, 12, 3, 0}};
-        std::memcpy(map.data() + mh.marker_off, mm, sizeof mm);
-        const u32 child = 0x1a26f;
-        std::memcpy(map.data() + mh.child_off, &child, 4);
+        std::memcpy(map.data() + sizeof mh, mm, sizeof mm);
+        std::memcpy(map.data() + sizeof mh + sizeof mm, &child, 4);
         CHECK(osk_ui_set_map(map.data(), (u32)map.size() - 1) != 0); // truncated
         CHECK(osk_ui_set_map(map.data(), (u32)map.size()) == 0);
         CHECK(ui_map_covers(0x3c)); CHECK(ui_map_covers(child)); CHECK(!ui_map_covers(0x2ee41));
-        u32 flags = 0;
-        CHECK(ui_map_marker(0x200, &flags) == 12); CHECK(flags == 3); CHECK(ui_map_marker(0x201, &flags) == -1);
-        CHECK(osk_ui_set_map(nullptr, 0) == 0); CHECK(ui_map_marker(0x200, &flags) == -1);
+        const OskUiMarker *m;
+        CHECK(osk_ui_map_markers(&m) == 2); CHECK(m[1].at.ref == 0x200);
+        for (const u32 id : {0x100u, 0x500u, 0x999u}) {
+            std::vector<u8> buf(4096);
+            OskSaveWriter w;
+            OskSaveMeta meta{};
+            OskSaveImage img;
+            const u32 ids[2] = {1, id};
+            osk_save_writer_init(&w, buf.data(), (u32)buf.size());
+            osk_save_put(&w, OSK_SAVE_CHUNK_MAP, 1, ids, sizeof ids);
+            CHECK(osk_save_parse(buf.data(), osk_save_finish(&w, &meta), &img) == OSK_OK);
+            osk_ui_map_read_chunk(&img);
+            CHECK(m[0].discovered == (id != 0x999)); CHECK(!m[1].discovered);
+            osk_save_writer_init(&w, buf.data(), (u32)buf.size()); // and back: an unknown place stays
+            osk_ui_map_write_chunk(&w);
+            CHECK(osk_save_parse(buf.data(), osk_save_finish(&w, &meta), &img) == OSK_OK);
+            u32 size = 0;
+            const u32 *got = (const u32 *)osk_save_find(&img, OSK_SAVE_CHUNK_MAP, &size, nullptr);
+            CHECK(got && size == 8 && got[0] == 1 && got[1] == (id == 0x999 ? id : 0x100u));
+        }
+        CHECK(osk_ui_set_map(nullptr, 0) == 0); CHECK(osk_ui_map_markers(&m) == 0);
+        osk_ui_map_reset_discovered();
     }
     { // the player's own marker and the local map's fog, saved and loaded; with no room for the fog the save is still good
         const f32 at[3] = {1000.f, -2000.f, 30.f}, far_off[3] = {9000.f, 0.f, 0.f};

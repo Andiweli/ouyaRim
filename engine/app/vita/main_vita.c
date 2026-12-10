@@ -490,7 +490,7 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
     case OSK_UI_ACT_FAST_TRAVEL: {
         const OskUiMarker *m;
         osk_app_pause(0);
-        if ((u32)ev.slot < osk_ui_map_markers(&m)) osk_app_fast_travel(m[ev.slot].world, m[ev.slot].arrive, m[ev.slot].heading);
+        if ((u32)ev.slot < osk_ui_map_markers(&m)) osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading);
         break;
     }
     case OSK_UI_ACT_WAIT_HOUR: osk_app_hour_passes(ev.slot & OSK_UI_HOUR_ASLEEP, ev.slot & OSK_UI_HOUR_FIRST, ev.slot & OSK_UI_HOUR_LAST); break;
@@ -1117,7 +1117,6 @@ int main(void) {
         if (n > 0 && osk_ui_settings_from_image(S.img, (u32)n)) OSK_LOGI("save: settings loaded");
         apply_settings();
     }
-    osk_ui_records_load();
     {
         OskSaveMeta m;
         memset(&m, 0, sizeof m);

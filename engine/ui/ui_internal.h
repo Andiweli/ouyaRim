@@ -16,10 +16,9 @@ void ui_bar(const OskUiDraw *d, int x, int y, int cols);
 /* ui.c: switch to s; inventory returns to `back` (PAUSE, TWEEN, or NONE = game). */
 void ui_enter_screen(OskUiScreen s, OskUiScreen back);
 
-/* ui_map.c: the world map's tables */
+/* ui_map.c */
 u32 ui_map_world(void);                /* the world the map shows */
 int ui_map_covers(u32 world);          /* ... or a child of it */
-int ui_map_marker(u32 ref, u32 *flags); /* TNAM of a map marker ref (-1 unknown), its OskMapMarker flags */
 /* ui_map_fog.c: where the player has been (place = world or interior cell) */
 void ui_fog_visit(u32 place, const f32 pos[3], int interior);
 int ui_fog_seen(u32 place, const f32 pos[3]);

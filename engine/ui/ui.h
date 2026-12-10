@@ -14,6 +14,7 @@
 #ifndef OSK_UI_H
 #define OSK_UI_H
 
+#include <osk/map.h>
 #include <osk/types.h>
 
 #include "platform/input.h"
@@ -147,7 +148,6 @@ typedef struct OskUiDraw {
 } OskUiDraw;
 
 void osk_ui_init(void);
-void osk_ui_shutdown(void);
 /* Opens a screen (TITLE at boot, PAUSE on START). OSK_UI_NONE closes every menu. */
 void osk_ui_open(OskUiScreen s);
 OskUiScreen osk_ui_screen(void);
@@ -173,21 +173,10 @@ void osk_ui_draw_status(const OskUiDraw *d);
 u32 osk_ui_settings_image(void *buf, u32 cap);
 int osk_ui_settings_from_image(const void *data, u32 size);
 
-/* ---- records-backed data (ui_records.c) ---- */
-/* Starts streaming STRP/LCTN/REFL (map markers) from the mounted records.osk (call after the app has initialised the
- * stream system). Returns 0 if records.osk is not mounted. Completion runs inside osk_stream_pump. */
-int osk_ui_records_load(void);
-int osk_ui_records_ready(void);
-void osk_ui_records_shutdown(void);  /* waits for in-flight reads (pumps the stream) */
-
+/* ---- the map's places (ui_map.c), the journal (ui_records.c) ---- */
 typedef struct OskUiMarker {
-    u32 location;      /* LCTN form id */
-    u32 ref;           /* marker REFR */
-    u32 world;
-    f32 pos[3];
-    f32 arrive[3], heading;    /* where a fast traveller is put */
+    OskMapMarker at;
     u8 discovered;
-    char name[47];
 } OskUiMarker;
 /* place: the interior cell or the world. Lifts the fog of war around the player.
  * Discovers markers within the radius (Skyrim-like: walking near a location reveals it). Cheap (call per frame). */
@@ -207,7 +196,7 @@ int osk_ui_map_view(OskUiMapView *out); /* 1 = the map screen is up: the 3D map 
 void osk_ui_swf_picture(int image); /* the UI image inside the local map's frame, 0 = none */
 const f32 *osk_ui_map_mark(void);         /* the player's own marker on the map's world, NULL = none */
 void osk_ui_map_set_mark(const f32 *pos); /* NULL = remove */
-/* Map discoveries <-> save chunk (OSK_SAVE_CHUNK_MAP). Discoveries made before the records arrive are kept. */
+/* Map discoveries <-> save chunk (OSK_SAVE_CHUNK_MAP) */
 void osk_ui_map_write_chunk(OskSaveWriter *w);
 void osk_ui_map_read_chunk(const OskSaveImage *img);
 

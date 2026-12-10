@@ -1,38 +1,41 @@
-/* The world map's tables (map.osk, osk/map.h): what kind of place each map marker is, and which worlds share the map.
- * The picture in the file is not used: the map is drawn in 3D (ui_swf_map.c, engine/world/world_map.c). */
+/* The map's places (map.osk, osk/map.h), which of them have been discovered, and the player's own marker. */
 #include "ui/menu_art.h"
 #include "ui/ui_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include <osk/map.h>
-
+#include "core/log.h"
 #include "platform/file.h"
 
-#define MAP_MAX_MARKERS 1024
-#define MAP_MAX_CHILDREN 64
+#define MAX_MARKERS 768
+#define MAX_CHILDREN 64
+#define DISCOVER_RADIUS 3000.f
 
 static struct {
-    u32 world;
-    OskMapMarker mk[MAP_MAX_MARKERS];
-    u32 child[MAP_MAX_CHILDREN];
-    u32 nmk, nchild;
+    u32 world, n, nchild;
+    OskUiMarker m[MAX_MARKERS];
+    u32 child[MAX_CHILDREN];
+    u32 saved[MAX_MARKERS], nsaved; /* a loaded save's places that are not in map.osk */
+    f32 mark[3];
+    int marked;
 } M;
 
 int osk_ui_set_map(const void *file, u32 size) {
-    memset(&M, 0, sizeof M);
+    M.world = M.n = M.nchild = 0;
     if (!file) return 0;
     const OskMapHeader *h = (const OskMapHeader *)file;
-    if (size < sizeof *h || h->magic != OSK_MAP_MAGIC || h->version != OSK_MAP_VERSION || h->header_size != sizeof *h ||
-        (u64)h->marker_off + (u64)h->marker_count * sizeof(OskMapMarker) > size || (u64)h->child_off + (u64)h->child_count * 4u > size)
+    if (size < sizeof *h || h->magic != OSK_MAP_MAGIC || h->version != OSK_MAP_VERSION || h->marker_count > MAX_MARKERS ||
+        h->child_count > MAX_CHILDREN || size < sizeof *h + h->marker_count * sizeof(OskMapMarker) + h->child_count * 4u)
         return -1;
+    const OskMapMarker *m = (const OskMapMarker *)(h + 1);
     M.world = h->world;
-    M.nmk = h->marker_count < MAP_MAX_MARKERS ? h->marker_count : MAP_MAX_MARKERS;
-    memcpy(M.mk, (const u8 *)file + h->marker_off, M.nmk * sizeof(OskMapMarker));
-    M.nchild = h->child_count < MAP_MAX_CHILDREN ? h->child_count : MAP_MAX_CHILDREN;
-    memcpy(M.child, (const u8 *)file + h->child_off, M.nchild * 4u);
+    M.n = h->marker_count;
+    for (u32 i = 0; i < M.n; i++) M.m[i].at = m[i], M.m[i].discovered = 0;
+    M.nchild = h->child_count;
+    memcpy(M.child, m + M.n, M.nchild * 4u);
     return 0;
 }
 
@@ -41,14 +44,13 @@ int osk_ui_map_load(const char *root) {
     char path[300];
     snprintf(path, sizeof path, "%smap.osk", root ? root : "ux0:data/opensk/");
     if (osk_file_open(&f, path) != OSK_OK && osk_file_open(&f, "ux0:data/opensk/map.osk") != OSK_OK) return -1;
-    OskMapHeader h;
-    u8 *buf = NULL;
-    int r = -1;
-    if (osk_file_read_at(&f, 0, &h, sizeof h) == (s64)sizeof h && h.magic == OSK_MAP_MAGIC && h.image_off < (1u << 20) &&
-        (buf = malloc(h.image_off)) != NULL && osk_file_read_at(&f, 0, buf, h.image_off) == (s64)h.image_off)
-        r = osk_ui_set_map(buf, h.image_off);
+    const u64 size = osk_file_size(&f);
+    void *buf = size < (1u << 20) ? malloc((size_t)size) : NULL;
+    const int r = buf && osk_file_read_at(&f, 0, buf, (size_t)size) == (s64)size ? osk_ui_set_map(buf, (u32)size) : -1;
     free(buf);
     osk_file_close(&f);
+    if (r) OSK_LOGE("ui: %s does not fit this version: no places on the map (rebuild it with osk-map)", path);
+    else OSK_LOGI("ui: %u places on the map", (unsigned)M.n);
     return r;
 }
 
@@ -61,14 +63,79 @@ int ui_map_covers(u32 world) {
     return 0;
 }
 
-int ui_map_marker(u32 ref, u32 *flags) {
-    u32 lo = 0, hi = M.nmk;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (M.mk[mid].ref < ref) lo = mid + 1;
-        else hi = mid;
+void osk_ui_map_update(const f32 p[3], u32 world, int interior) {
+    ui_fog_visit(world, p, interior);
+    if (interior) return;
+    for (u32 i = 0; i < M.n; i++) {
+        OskUiMarker *m = &M.m[i];
+        if (m->discovered || m->at.world != world) continue;
+        const f32 dx = m->at.pos[0] - p[0], dy = m->at.pos[1] - p[1];
+        if (dx * dx + dy * dy < DISCOVER_RADIUS * DISCOVER_RADIUS) {
+            m->discovered = 1;
+            OSK_LOGI("ui: discovered %s", m->at.name);
+        }
     }
-    if (lo == M.nmk || M.mk[lo].ref != ref) return -1;
-    *flags = M.mk[lo].flags;
-    return M.mk[lo].type;
+}
+
+u32 osk_ui_map_markers(const OskUiMarker **out) {
+    *out = M.m;
+    return M.n;
+}
+
+const OskUiMarker *osk_ui_map_nearest(const f32 p[3], u32 world, int discovered_only, f32 *dist) {
+    const OskUiMarker *best = NULL;
+    f32 bd = 1e30f;
+    for (u32 i = 0; i < M.n; i++) {
+        const OskUiMarker *m = &M.m[i];
+        if (m->at.world != world || (discovered_only && !m->discovered)) continue;
+        const f32 dx = m->at.pos[0] - p[0], dy = m->at.pos[1] - p[1], d = dx * dx + dy * dy;
+        if (d < bd) bd = d, best = m;
+    }
+    if (dist) *dist = best ? sqrtf(bd) : 0.f;
+    return best;
+}
+
+const f32 *osk_ui_map_mark(void) { return M.marked ? M.mark : NULL; }
+void osk_ui_map_set_mark(const f32 *pos) {
+    M.marked = pos != NULL;
+    if (pos) memcpy(M.mark, pos, sizeof M.mark);
+}
+
+void osk_ui_map_reset_discovered(void) {
+    ui_fog_reset();
+    M.marked = 0;
+    M.nsaved = 0;
+    for (u32 i = 0; i < M.n; i++) M.m[i].discovered = 0;
+}
+
+/* u32 count, the places' refs, the player's own marker (if any). */
+void osk_ui_map_write_chunk(OskSaveWriter *w) {
+    u32 room = 0, n = 0;
+    u32 *ids = (u32 *)(void *)osk_save_begin(w, OSK_SAVE_CHUNK_MAP, 1, &room); /* payloads are 4-byte aligned */
+    if (!ids) return;
+    const u32 cap = room >= 16 ? (room - 16) / 4 : 0;
+    for (u32 i = 0; i < M.n && n < cap; i++)
+        if (M.m[i].discovered) ids[1 + n++] = M.m[i].at.ref;
+    for (u32 i = 0; i < M.nsaved && n < cap; i++) ids[1 + n++] = M.saved[i];
+    if (cap) ids[0] = n;
+    if (cap && M.marked) memcpy(&ids[1 + n], M.mark, sizeof M.mark);
+    osk_save_end(w, !cap ? 0 : 4 + n * 4 + (M.marked ? (u32)sizeof M.mark : 0));
+    ui_fog_write(w);
+}
+
+void osk_ui_map_read_chunk(const OskSaveImage *img) {
+    u32 size = 0;
+    const u32 *ids = (const u32 *)osk_save_find(img, OSK_SAVE_CHUNK_MAP, &size, NULL);
+    osk_ui_map_reset_discovered();
+    ui_fog_read(img);
+    if (!ids || size < 4) return;
+    u32 n = ids[0];
+    if (n > (size - 4) / 4) n = (size - 4) / 4;
+    if (size >= 4 + n * 4 + sizeof M.mark) osk_ui_map_set_mark((const f32 *)&ids[1 + n]);
+    for (u32 k = 1; k <= n; k++) {
+        int found = 0;
+        for (u32 i = 0; i < M.n; i++)
+            if (M.m[i].at.ref == ids[k] || M.m[i].at.location == ids[k]) found = M.m[i].discovered = 1;
+        if (!found && M.nsaved < MAX_MARKERS) M.saved[M.nsaved++] = ids[k];
+    }
 }

@@ -83,7 +83,6 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     static const OskUiSwfHost host = {up, drop, poly, nullptr};
     osk_ui_init();
     osk_ui_swf_init(root, &host);
-    osk_ui_records_load();
     osk_ui_map_load(root);
     osk_ui_map_show_all(getenv("OSK_MAP_ALL") != nullptr);
     osk_ui_box_enable(1);

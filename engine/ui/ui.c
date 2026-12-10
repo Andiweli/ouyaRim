@@ -141,7 +141,7 @@ void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c) {
     f32 dist = 0;
     const OskUiMarker *m = c->interior_cell ? NULL : osk_ui_map_nearest(c->player_pos, c->world_form, 0, &dist);
     if (c->interior_cell) snprintf(out, cap, "INTERIOR %08X", (unsigned)c->interior_cell);
-    else if (m && dist < 12000.f) snprintf(out, cap, "%s", m->name);
+    else if (m && dist < 12000.f) snprintf(out, cap, "%s", m->at.name);
     else snprintf(out, cap, "CELL %d %d", (int)floorf(c->player_pos[0] / 4096.f), (int)floorf(c->player_pos[1] / 4096.f));
 }
 
@@ -161,7 +161,6 @@ void osk_ui_init(void) {
     U.confirm_slot = -1;
 }
 
-void osk_ui_shutdown(void) { osk_ui_records_shutdown(); }
 
 OskUiSettings *osk_ui_settings(void) { return &U.settings; }
 OskUiScreen osk_ui_screen(void) { return U.screen; }
@@ -518,7 +517,6 @@ static void draw_journal(const OskUiDraw *d, const OskUiContext *c) {
     textf(d, x + (cols * GW - 7 * GW) / 2, y0 + LH, C_TITLE, "JOURNAL");
     int y = y0 + 3 * LH;
     if (!c->quests) { textf(d, x + 24, y, C_DIM, "QUESTS ARE DISABLED (NO RECORDS.OSK)"); return; }
-    if (!osk_ui_records_ready()) { textf(d, x + 24, y, C_DIM, "LOADING JOURNAL..."); return; }
     if (!U.njq) { textf(d, x + 24, y, C_DIM, "NO ACTIVE QUESTS"); return; }
     const Menu *m = &U.m[OSK_UI_JOURNAL];
     for (int i = m->scroll; i < (int)U.njq && i < m->scroll + 10; i++, y += LH) {
@@ -566,8 +564,8 @@ static void draw_map(const OskUiDraw *d, const OskUiContext *c) {
     u32 ns = 0;
     for (u32 i = 0; i < nm; i++) {
         const OskUiMarker *m = &mk[i];
-        if (m->world != c->world_form || (!m->discovered && !U.map_all)) continue;
-        f32 dx = (m->pos[0] - cx) / scale, dy = (cy - m->pos[1]) / yscale;
+        if (m->at.world != c->world_form || (!m->discovered && !U.map_all)) continue;
+        f32 dx = (m->at.pos[0] - cx) / scale, dy = (cy - m->at.pos[1]) / yscale;
         if (fabsf(dx) >= MAP_COLS / 2 || fabsf(dy) >= MAP_ROWS / 2) continue;
         f32 dist = dx * dx + dy * dy;
         u32 at = ns < 35 ? ns++ : 35;
@@ -579,16 +577,16 @@ static void draw_map(const OskUiDraw *d, const OskUiContext *c) {
     }
     for (u32 i = 0; i < ns; i++) {
         const OskUiMarker *m = shown[i];
-        int col = (int)floorf((m->pos[0] - cx) / scale + MAP_COLS / 2), row = (int)floorf((cy - m->pos[1]) / yscale + MAP_ROWS / 2);
+        int col = (int)floorf((m->at.pos[0] - cx) / scale + MAP_COLS / 2), row = (int)floorf((cy - m->at.pos[1]) / yscale + MAP_ROWS / 2);
         char k[2] = {marker_key(i), 0};
         d->text(d->user, x0 + col * GW, y0 + row * LH, m->discovered ? C_GOLD : C_DIM, k);
         if (i < 22) {
-            f32 ddx = m->pos[0] - c->player_pos[0], ddy = m->pos[1] - c->player_pos[1];
-            textf(d, legend_x, y0 + (int)i * LH, m->discovered ? C_WHITE : C_DIM, "%c %-18.18s %4.0fM", k[0], m->name,
+            f32 ddx = m->at.pos[0] - c->player_pos[0], ddy = m->at.pos[1] - c->player_pos[1];
+            textf(d, legend_x, y0 + (int)i * LH, m->discovered ? C_WHITE : C_DIM, "%c %-18.18s %4.0fM", k[0], m->at.name,
                   (double)(sqrtf(ddx * ddx + ddy * ddy) / 70.f));
         }
     }
-    if (!ns) textf(d, legend_x, y0, C_DIM, "%s", osk_ui_records_ready() ? "NO LOCATIONS NEARBY" : "LOADING MAP...");
+    if (!ns) textf(d, legend_x, y0, C_DIM, "NO LOCATIONS NEARBY");
     /* player arrow (quadrant of the heading) */
     if (!c->interior_cell) {
         f32 px = (c->player_pos[0] - cx) / scale + MAP_COLS / 2, py = (cy - c->player_pos[1]) / yscale + MAP_ROWS / 2;

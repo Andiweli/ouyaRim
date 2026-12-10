@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* map.osk (osk/map.h): copies the marker types and child worlds. Returns 0, or -1 (invalid). NULL clears. */
+/* map.osk (osk/map.h): copies the places and child worlds. Returns 0, or -1 (invalid). NULL clears. */
 int osk_ui_set_map(const void *file, u32 size);
 int osk_ui_map_load(const char *root); /* ... from the data folder */
 /* Caller owns the bytes until clear/replacement. Invalid files clear the view. */

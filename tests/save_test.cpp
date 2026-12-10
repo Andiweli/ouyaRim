@@ -321,7 +321,6 @@ static void ui_tests(const std::string &dir) {
     osk_save_io_delete(1);
     wait_io();
     osk_save_io_shutdown();
-    osk_ui_shutdown();
 }
 
 int main() {
