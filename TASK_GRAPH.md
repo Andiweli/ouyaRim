@@ -16,6 +16,11 @@ HW (needs real Vita), INTEG (ready for integration), OPT (ready for optimisation
 - **4th CPU core trial** (user, 2026-12-10): found at startup and used when their plugin opens it; hw26 measures it after
   hw24 (lamps, fire) and hw25. Report fps, hitches, crashes, Wi-Fi, audio; sleep needs the user. A crash or black screen:
   stop the queue and tell them.
+- **Dense-light stress test** (user, 2026-12-10): 17 places with the most lamps (12 interiors, 5 cities at night), same
+  cameras, everything per vertex vs everything per pixel; side-by-side pictures labelled with place and light count, fps /
+  frame time / hitches of both, the cost of the most lights per vertex vs today's cap (`light_sets` 0), where per vertex
+  looks worse, a recommendation. hw28 (after hw27) runs it, plus an `OSK_MANY_LIGHTS` test build (29 lights in view, 8
+  per draw). No default changes because of it.
 - Measure the inn again from a pose without a character in front of the camera.
 
 Converted data lives OUTSIDE the repo: `/Users/jwalr/OpenSK-Vita-data/` (paks, logs, captures).
