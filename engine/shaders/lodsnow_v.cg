@@ -1,0 +1,4 @@
+/* T-LODSNOW: lod_v for object LOD blocks with snow shapes (osk/lodsnow.h): vertex colour alpha = snow mark, 0 = bare. */
+#define OSK_NO_VALPHA 1
+#define OSK_LOD_SNOW 1
+#include "inc_lit_obj.cg"

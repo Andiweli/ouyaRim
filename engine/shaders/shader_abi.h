@@ -141,6 +141,7 @@
 #define OSK_M_POS_BIAS 1      /* xyz mesh pos_bias, w 1 (so p = aPos*scale + bias has w = 1) */
 #define OSK_M_EMIT 2          /* rgb emissive * multiplier (Skyrim EmitColor), a material alpha */
 #define OSK_M_SPEC 3          /* rgb specular colour * strength (SpecularColor * MaterialData.y), a glossiness
+                                 lodsnow_v: rgb the LOD snow colour (T-LODSNOW)
                                  foliage programs: rgb mean colour of the subsurface map (soft light; 1 = unknown) */
 #define OSK_M_PARAMS 4        /* x alpha ref (0..1), y tree sway amplitude, z soft-light wrap (foliage, T-CHARS2 skin),
                                   w 0 when the vertex alpha is opacity (foliage programs; 1 = it is the sway weight).
@@ -181,6 +182,8 @@
     X(litnm_skin_hair_v) X(litnm_skin_hair_pl2_v)                                                     \
     X(lodmsn_cut_v) X(lodmsn_cut_f) X(lod_cut_v) X(lit_cut_f) X(lit_at_cut_f)                             \
     X(lit_snow_v) X(lit_snow_inst_v) X(lit_snow_pl1_v) X(lit_snow_pl4_v)                                   \
+    X(lodsnow_v) X(lodsnow_inst_v) X(lodsnow_cut_v)                                                     \
+    X(lodsnowpx_v) X(lodsnowpx_inst_v) X(lodsnowpx_cut_v) X(lodsnowpx_f) X(lodsnowpx_cut_f)               \
     X(litnm_snow_v) X(litnm_snow_inst_v) X(litnm_snow_pl1_v) X(litnm_snow_pl2_v) X(litnm_snow_plv_v)       \
     X(litnm_snow_f) X(litnm_snow_fast_f) X(litnm_snow_pl1_f) X(litnm_snow_pl1_fast_f)                      \
     X(litnm_snow_pl2_f) X(litnm_snow_pl2_fast_f)
@@ -214,6 +217,8 @@
  *   (each with its *_fast_f)
  *   T-LODHOLE cut twins (TEXCOORD5 vCut for lodmsn, TEXCOORD3 for lod; uCut): lodmsn_cut_v -> lodmsn_cut_f,
  *   lod_cut_v -> lit_cut_f | lit_at_cut_f
+ *   T-LODSNOW: lodsnow_v -> lit_f | lit_at_f, lodsnow_cut_v -> lit_cut_f | lit_at_cut_f,
+ *   lodsnowpx_v -> lodsnowpx_f, lodsnowpx_cut_v -> lodsnowpx_cut_f (uDiffuse, uNormal)
  * Sampler parameter names: uDiffuse, uNormal, uLayer0..4, uCloud0/1, uNormals, uBase, uPalette, uTex, uFaceTint, uDetail,
  * uSubSpec (T-CHARS2: unit 4 in litnm_facegen_ss*, unit 2 in litnm_tint_ss*), uEnv (samplerCUBE, unit 2) + uEnvMask (unit 3)
  * in litnm_eye_f. Varyings TEXCOORD8 vSoft / TEXCOORD9 vHalfSS (OSK_SS), TEXCOORD6 vRefl (OSK_EYE).

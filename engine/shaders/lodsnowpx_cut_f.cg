@@ -1,0 +1,3 @@
+/* T-LODHOLE: lodsnowpx_f discarding the fragments over hidden cells. */
+#define OSK_LOD_CUT 1
+#include "lodsnowpx_f.cg"

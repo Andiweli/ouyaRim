@@ -1,0 +1,5 @@
+/* T-LODSNOW: lodsnow_v for lodsnowpx_f (the snow is decided per pixel with the normal map). */
+#define OSK_NO_VALPHA 1
+#define OSK_LOD_SNOW 1
+#define OSK_LOD_SNOW_PX 1
+#include "inc_lit_obj.cg"

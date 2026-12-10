@@ -1,0 +1,3 @@
+/* T-LODHOLE: lodsnow_v with the block-local cell coordinates (uDraw[10]) for lit_cut_f / lit_at_cut_f. */
+#define OSK_LOD_CUT 1
+#include "lodsnow_v.cg"

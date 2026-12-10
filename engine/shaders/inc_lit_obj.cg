@@ -7,6 +7,10 @@
  *          OSK_NO_VALPHA  vertex alpha not used as opacity (LOD)
  *          OSK_SNOW       T-SNOW projected snow (lit_snow_v): uses uDraw[OSK_D_SNOW]. The snow colour takes w of the surface
  *                         colour through the additive fog rgb, so the fragment programs (lit_f, lit_at_f) are unchanged
+ *          OSK_LOD_SNOW   T-LODSNOW (lodsnow_v): snow on a distant block's marked vertices (colour alpha > 0), the same
+ *                         blend as OSK_SNOW, the snow colour from uMat[OSK_M_SPEC]
+ *          OSK_LOD_SNOW_PX  T-LODSNOW (lodsnowpx_v, with OSK_LOD_SNOW): the snow's share is decided per pixel (lodsnowpx_f):
+ *                         TEXCOORD4 vSnowDir (dot with the normal map's texel), TEXCOORD5 vSnow lit snow * fog
  *          OSK_LOD_CUT    T-LODHOLE cut twin (lod_cut_v): rows OSK_D_CUT..+1 -> TEXCOORD3 vCut (block-local cells)
  * Varyings: TEXCOORD0 uv, TEXCOORD1 light*vc (a = opacity), TEXCOORD2 fog (rgb, a = factor). */
 #ifdef OSK_LOD_CUT
@@ -18,11 +22,23 @@
 #endif
 #include "inc_common.cg"
 
+#ifdef OSK_LOD_SNOW /* T-LODSNOW, fitted to the game's own normal map + noise (osk/lodsnow.h) */
+#define OSK_LODSNOW_NZ 1.1
+#define OSK_LODSNOW_A 2.9
+#define OSK_LODSNOW_BIAS -1.26
+#define OSK_LODSNOW_MAX 0.88
+#define OSK_LODSNOW_GAIN 4.0 /* lodsnowpx: edge sharpness */
+#endif
+
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           OSK_DRAW_PARAMS
           out float4 oPos : POSITION,
 #ifdef OSK_LOD_CUT
           out float2 vCut : TEXCOORD3,
+#endif
+#ifdef OSK_LOD_SNOW_PX
+          out half4 vSnowDir : TEXCOORD4,
+          out half3 vSnow : TEXCOORD5,
 #endif
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
@@ -61,6 +77,24 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
     float sunf = saturate(ndl);
 #endif
+#ifdef OSK_LOD_SNOW_PX
+    float3 snowsun = uFrame[OSK_F_SUN_COLOR].rgb * (sunf * 0.7 + 0.17);
+    sunf *= 0.83 - 0.7 * aColor.a; /* the rock that shows between the snow faces away from the sun (alpha 0 = bare) */
+    /* The original's rule is n.z + 2.5 * alpha - 1.302 > 0.45 * noise with n from the normal map, noise at its mean 0.415
+     * (osk/lodsnow.h; the plain shapes' alpha is set to match theirs). The mesh has no tangents: the texture's top edge is
+     * taken as uphill, so n.z = n.z(vertex) * b - slope * g (green points down the texture). */
+    {
+        float2 up = float2(-sqrt(saturate(1.0 - n.z * n.z)), n.z) * OSK_LODSNOW_GAIN;
+        vSnowDir = half4(0.0, up * 2.0, (aColor.a * 2.5 - 1.489) * OSK_LODSNOW_GAIN + 0.5 - up.x - up.y);
+    }
+#elif defined(OSK_LOD_SNOW)
+    /* Blocks are placed unrotated: n.z is the world's. The original decides per pixel with the normal map; these are the
+     * means over it (osk/lodsnow.h): w = the covered part, and the sun on the part that is snow and the part that is rock
+     * (the snow lies on the texels which face up, so it gets more of it). */
+    float w = clamp(n.z * OSK_LODSNOW_NZ + aColor.a * OSK_LODSNOW_A + OSK_LODSNOW_BIAS, 0.0, OSK_LODSNOW_MAX);
+    float3 snowsun = uFrame[OSK_F_SUN_COLOR].rgb * (sunf * 0.7 + 0.17);
+    sunf *= 0.83 - 0.38 * w;
+#endif
     float3 light = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb + uFrame[OSK_F_SUN_COLOR].rgb * sunf;
 #if defined(OSK_TREE)
     /* tree animation uses the vertex alpha as the sway weight; plants without it as opacity (PARAMS.w = 1 / 0) */
@@ -73,9 +107,19 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_TREE
     alpha *= (half)osk_tree_near_fade(cpos.w); /* T-GLITCH3: no screen-filling leaf card at the camera */
 #endif
-    vLight = half4((half3)light * aColor.rgb, alpha);
     vFog = osk_fog(cpos);
+#ifdef OSK_LOD_SNOW_PX
+    half3 k = aColor.rgb * vFog.a;
+    vSnow = (half3)((osk_d_ambient(uDraw, n) + snowsun) * uMat[OSK_M_SPEC].rgb) * k;
+    vLight = half4((half3)light * k, alpha);
+#elif defined(OSK_LOD_SNOW)
+    half3 k = aColor.rgb * vFog.a;
+    vFog.rgb += (half3)((osk_d_ambient(uDraw, n) + snowsun) * uMat[OSK_M_SPEC].rgb * w) * k;
+    vLight = half4((half3)(light * (1.0 - w)) * k, alpha);
+#else
+    vLight = half4((half3)light * aColor.rgb, alpha);
     vLight.rgb *= vFog.a; /* osk_add_fog in the fragment */
+#endif
 #ifdef OSK_SNOW
     osk_snow_lit(vLight, vFog, saturate(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w));
 #endif

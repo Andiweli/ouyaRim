@@ -1891,6 +1891,20 @@ named new field/flag rather than changing existing layouts.
 - **Switches:** `snow.txt` "0" = off (pak folder, then ux0:data/opensk); HOST `OSK_SNOW`, `OSK_SNOW_PAK`; osk-view `--no-snow`; matrix `snow_off`.
 - Tests: `test_world_snow`.
 
+## Distant snow and light (T-LODSNOW, T-LODLIGHT, 2026-12-10; additive)
+- **Contract `shared/include/osk/lodsnow.h`** (OSLS v1, optional `lodsnow.osk`, one entry `env/lodsnow.bin`): per .bto mesh the runs of
+  vertices which belong to the game's snow shapes. Built by `osk-lodsnow --list <mesh paths> --pak meshes.osk --pak meshes_lodblk.osk
+  --out lodsnow.osk`. It names payloads: rebuild it when the mesh paks are reconverted (a stale entry is ignored, logged once).
+- **Residency:** `osk_res_load_lodsnow(mode)` after `osk_res_init`; `lod_snow_patch` edits a listed mesh's payload on arrival (material
+  flags, `specular` = snow colour, vertex colour alpha = snow mark). Runtime-only flag `OSK_MAT_LOD_SNOW`. Stats
+  `OskResStats.lod_snow_meshes / lodsnow_vertices / lod_snow_stale`.
+- **Renderer:** class LOD + `OSK_MAT_LOD_SNOW` -> `lodsnowpx_v/f` (normal map kept) or `lodsnow_v` + `lit_f`; inst and cut twins.
+- **Light:** `OskFrameView.tree_lod_light` (env.c) -> `uFrame[GRADE + 2].rgb`; `.w` = terrain LOD albedo scale; `uFrame[CAM_POS].w` =
+  terrain LOD ambient slope.
+- **Switches:** `lod_snow.txt` 0 off, 1 right normals only, 2 + snow per vertex, 3 (default) snow per pixel (pak folder, then
+  ux0:data/opensk; HOST `OSK_LOD_SNOW`, `OSK_LOD_SNOW_PAK`). `lod_light.txt` 0 off, 1 terrain, 2 trees, 3 (default) both.
+- Tests: `test_asset_lodsnow`.
+
 ## Reduced-detail levels of skinned meshes (T-ACTORLOD, 2026-12-10; additive, default off)
 - **Contract `shared/include/osk/actorlod.h`** (OSAL v1, asset type 18, optional pak `actorlod.osk`): one entry per skinned mesh, key
   `osk_actorlod_key(mesh key)`. An entry = `OskActorLodHeader` (48 B), `OskMeshLodTable`, `ranges[level][submesh]`, u16 indices into

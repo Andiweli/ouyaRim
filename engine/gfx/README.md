@@ -81,7 +81,7 @@ program reads an attribute the layout lacks is rejected and the next candidate i
 - material → program (`abi_pair` in `vita/gfx_resource.c`): LIT/LIT_NM/SKIN/HAIR → `litnm_spec`
   (NM layout + normal map + specular), `litnm` (NM layout + normal map), else `lit_v` + `lit_f`/`lit_at_f`;
   FOLIAGE / TREE_ANIM → `foliage_v` + `lit_at_f`/`lit_f`; LOD → `lodmsn` (model-space normals) or
-  `lod_v` + `lit_f`/`lit_at_f`; EFFECT → `effect_v` + `effect_f` / `effect_add_f` (additive blends);
+  `lodsnowpx` / `lodsnow_v` (T-LODSNOW), else `lod_v` + `lit_f`/`lit_at_f`; EFFECT → `effect_v` + `effect_f` / `effect_add_f` (additive blends);
   WATER → `water` (alpha blend, no z-write); SKY → `sky` (no z-write, two-sided); terrain → `terrain`.
   Fallback chain: `lit_v` pairing → `bringup_static_v` + `bringup_static_f`/`bringup_alphatest_f`.
   `OSK_GFX_F_BRINGUP_SHADERS` forces the bring-up path (A/B comparisons).

@@ -107,6 +107,9 @@ enum {
                                            converter could map are in the mesh's OskMatAnimTable (OSK_MESH_F_MATANIM). */
     OSK_MAT_SUBSURFACE = 1u << 26,      /* [v1.8] SKIN / FACEGEN: env_mask_key = the derived subsurface + specular
                                            texture (see "[v1.8] skin subsurface / specular" below) */
+    OSK_MAT_LOD_SNOW = 1u << 28,        /* RUNTIME HINT, never stored by the converter: class LOD, set by the residency
+                                           layer on a mesh listed in lodsnow.osk (osk/lodsnow.h, T-LODSNOW): vertex colour
+                                           alpha = snow mark, specular[0..2] = snow colour */
     OSK_MAT_AT_SOLID = 1u << 27         /* RUNTIME HINT, never stored by the converter: set by the residency layer on an
                                            OSK_MAT_ALPHA_TEST material listed in atsolid.osk (osk/atsolid.h, T-ALPHA):
                                            its alpha test never discards, so the renderer may draw it opaque */

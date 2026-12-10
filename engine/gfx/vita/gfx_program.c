@@ -361,6 +361,8 @@ static const char *inst_vs(const char *vs) {
                                        {"foliage_v", "foliage_inst_v"},
                                        {"foliage_nosoft_v", "foliage_nosoft_inst_v"},
                                        {"lod_v", "lod_inst_v"},
+                                       {"lodsnow_v", "lodsnow_inst_v"},
+                                       {"lodsnowpx_v", "lodsnowpx_inst_v"},
                                        {"litnm_v", "litnm_inst_v"},
                                        {"litnm_spec_v", "litnm_spec_inst_v"},
                                        {"lit_snow_v", "lit_snow_inst_v"},
@@ -470,7 +472,10 @@ int gfx_program_cut(int idx) {
     if (!s_cut[idx]) {
         static const char *const k[][4] = {{"lodmsn_v", "lodmsn_f", "lodmsn_cut_v", "lodmsn_cut_f"},
                                            {"lod_v", "lit_f", "lod_cut_v", "lit_cut_f"},
-                                           {"lod_v", "lit_at_f", "lod_cut_v", "lit_at_cut_f"}};
+                                           {"lod_v", "lit_at_f", "lod_cut_v", "lit_at_cut_f"},
+                                           {"lodsnow_v", "lit_f", "lodsnow_cut_v", "lit_cut_f"},
+                                           {"lodsnow_v", "lit_at_f", "lodsnow_cut_v", "lit_at_cut_f"},
+                                           {"lodsnowpx_v", "lodsnowpx_f", "lodsnowpx_cut_v", "lodsnowpx_cut_f"}};
         int t = -1;
         for (unsigned i = 0; p->draw.param && i < OSK_ARRAY_COUNT(k); i++)
             if (!strcmp(p->vname, k[i][0]) && !strcmp(p->fname, k[i][1])) {
@@ -790,7 +795,8 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_v", "litnm_glow_f", 2, 0},
     {"litnm_spec_v", "litnm_spec_glow_f", 2, 0},
     {"lit_v", "lit_glow_f", 1, 0},
-    {"lodmsn_v", "lodmsn_f", 1, 0}, /* + its T-LODHOLE cut twin (object LOD .bto: model-space normal maps) */
+    {"lodmsn_v", "lodmsn_f", 1, 0}, /* + its T-LODHOLE cut twin */
+    {"lod_v", "lit_f", 1, 0}, {"lodsnow_v", "lit_f", 1, 0}, {"lodsnowpx_v", "lodsnowpx_f", 1, 0}, /* object LOD (T-LODSNOW) + their cut twins */
     {"terrain_v", "terrain_f", 4, 0},
     {"terrain_v", "terrain4_f", 4, 0}, {"terrain_v", "terrain3_f", 4, 0},
     {"terrain_v", "terrain2_f", 4, 0}, {"terrain_v", "terrain1_f", 4, 0},
