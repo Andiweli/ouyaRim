@@ -249,7 +249,7 @@ static struct {
     int use;               /* the results hold for this build's camera */
     int use_edge;          /* ... also for objects that reached past the screen edge */
     f32 vp[16], cam[3];    /* camera of the result */
-    f32 buf_vp[16], buf_cam[3];
+    f32 buf_vp[16], buf_cam[3], prev_cam[3];
     u32 *lod_hid;          /* same stamp as CellSlot.occ_hid, per LOD index entry */
     u32 lod_cap;
     u32 jobs, skipped, us_max, stall_frames; /* log line */
@@ -621,16 +621,16 @@ static int parse_cell(u32 idx) {
     s->n4 = n4;
     /* acquire each mesh used by an unbatched ref with the max projected-size priority over its refs (meshes of batched
      * refs are only acquired if their batch fails, see batch_fallback) */
-    for (u32 m = 0; m < h->mesh_count; m++) {
-        f32 best = -1;
-        for (u32 j = 0; j < ka; j++) {
-            if (s->ref_mesh[j] != m) continue;
-            f32 dx = s->sx[j] - W.cam[0], dy = s->sy[j] - W.cam[1], dz = s->sz[j] - W.cam[2];
-            f32 p = osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[j], W.proj_scale, 1.0f);
-            if (p > best) best = p;
-        }
-        if (best >= 0 && mesh_keys[m]) s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], best);
+    f32 *best = (f32 *)(void *)s->mesh_wait_last; /* not in use yet; cleared again below */
+    for (u32 m = 0; m < h->mesh_count; m++) best[m] = -1.0f;
+    for (u32 j = 0; j < ka; j++) {
+        f32 dx = s->sx[j] - W.cam[0], dy = s->sy[j] - W.cam[1], dz = s->sz[j] - W.cam[2];
+        f32 p = osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[j], W.proj_scale, 1.0f);
+        if (p > best[s->ref_mesh[j]]) best[s->ref_mesh[j]] = p;
     }
+    for (u32 m = 0; m < h->mesh_count; m++)
+        if (best[m] >= 0 && mesh_keys[m]) s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], best[m]);
+    memset(best, 0, h->mesh_count * sizeof(f32));
     for (u32 b = 0; b < nbatch; b++) {
         const OskCellBatch *cb = &batches[b];
         f32 dx = cb->sphere[0] - W.cam[0], dy = cb->sphere[1] - W.cam[1], dz = cb->sphere[2] - W.cam[2];
@@ -2178,6 +2178,7 @@ static int cmp_occ_pick(const void *a, const void *b) {
 /* ---------------- T-CORE3: the same test on another thread, used from the next frame on ---------------- */
 #define OA_MOVE 32.0f      /* units the camera may be away from where the test looked from */
 #define OA_AGE 6u          /* builds */
+#define OA_STEP 100.0f     /* longest step per build that counts as movement */
 #define OA_NEAR 256.0f     /* nearer occluders are cut off: a small step changes what they hide too much */
 #define OA_PAD 2.0f        /* test rectangle growth, buffer pixels */
 
@@ -2246,10 +2247,17 @@ static void oa_begin(const OskFrameView *v) {
         }
         OA.fill = 1;
         OA.buf_gen = OA.gen;
+        /* looked at from where the camera will be when the answer is used: one more step like the last one */
+        f32 step[3], l2 = 0.0f;
+        for (u32 k = 0; k < 3; k++) step[k] = v->cam_pos[k] - OA.prev_cam[k], l2 += step[k] * step[k];
+        if (l2 > OA_STEP * OA_STEP) step[0] = step[1] = step[2] = 0.0f; /* a jump, not a movement */
         memcpy(OA.buf_vp, v->view_proj, sizeof OA.buf_vp);
-        memcpy(OA.buf_cam, v->cam_pos, sizeof OA.buf_cam);
-        osk_occ_async_reset(OA.buf, v->view_proj, v->cam_pos, v->z_near > OA_NEAR ? v->z_near : OA_NEAR, OA_PAD);
+        for (u32 k = 0; k < 3; k++) OA.buf_cam[k] = v->cam_pos[k] + step[k];
+        for (u32 r = 0; r < 4; r++)
+            OA.buf_vp[r * 4 + 3] -= OA.buf_vp[r * 4] * step[0] + OA.buf_vp[r * 4 + 1] * step[1] + OA.buf_vp[r * 4 + 2] * step[2];
+        osk_occ_async_reset(OA.buf, OA.buf_vp, OA.buf_cam, v->z_near > OA_NEAR ? v->z_near : OA_NEAR, OA_PAD);
     }
+    memcpy(OA.prev_cam, v->cam_pos, sizeof OA.prev_cam);
     if (OA.id && OA.age++ < OA_AGE) {
         const f32 dx = v->cam_pos[0] - OA.cam[0], dy = v->cam_pos[1] - OA.cam[1], dz = v->cam_pos[2] - OA.cam[2];
         OA.use = dx * dx + dy * dy + dz * dz <= OA_MOVE * OA_MOVE; /* what hides what depends on the position only ... */
