@@ -41,6 +41,7 @@ typedef enum OskUiScreen {
     OSK_UI_SKILLS,     /* T-SKILLS: skill levels + progress meters, character level + level progress */
     OSK_UI_TALK,       /* conversation: over the running game, osk_ui_swf_overlay */
     OSK_UI_MAGIC,      /* spells, shouts, powers, active effects (Skyrim's movie; without it OSK_UI_ACT_MAGIC) */
+    OSK_UI_BOX,        /* message box: over the game or a menu (osk_ui_box); never osk_ui_screen() */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -134,6 +135,12 @@ int osk_ui_active(void);                /* any menu open (the game should be pau
 OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *ctx, f32 dt);
 void osk_ui_draw(const OskUiDraw *d, const OskUiContext *ctx);
 OskUiSettings *osk_ui_settings(void);
+/* A question in a message box, over the game (which must pause while osk_ui_active) or over the open menu; several wait
+ * their turn. fn gets the button's index. Returns 0 when boxes are off (unattended runs) or too many wait. */
+typedef void (*OskUiBoxFn)(void *user, int button);
+int osk_ui_box(const char *text, const char *const *buttons, u32 n, OskUiBoxFn fn, void *user);
+int osk_ui_box_active(void);
+void osk_ui_box_enable(int on);
 void osk_ui_message(const char *msg, f32 seconds); /* transient status line (also drawn in game) */
 /* Draws only the status line (in game, when no menu is open). */
 void osk_ui_draw_status(const OskUiDraw *d);

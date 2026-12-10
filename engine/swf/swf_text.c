@@ -212,6 +212,7 @@ Text *swfi_text_new(P *p, u32 ch) {
         if (t->html) {
             parse_html(p, t, s);
             if (t->nrun) t->def = t->run[0].f;
+            t->def.spacing = floorf(t->def.spacing); /* new text gets whole px */
         } else {
             s = swfi_translate(p, s);
             add_run(t, s, (u32)strlen(s), &t->def);
@@ -545,7 +546,7 @@ static void fmt_apply(P *p, Fmt *f, Val o) {
         f->align = s == p->a.right ? 1 : s == p->a.center ? 2 : 0;
     }
     if (TAKE(leading)) f->leading = (float)swfi_num(p, v);
-    if (TAKE(letterSpacing)) f->spacing = (float)swfi_num(p, v);
+    if (TAKE(letterSpacing)) f->spacing = floorf((float)swfi_num(p, v)); /* whole px, as the real player does */
     if (TAKE(leftMargin)) f->lm = (float)swfi_num(p, v);
     if (TAKE(rightMargin)) f->rm = (float)swfi_num(p, v);
     if (TAKE(indent)) f->indent = (float)swfi_num(p, v);

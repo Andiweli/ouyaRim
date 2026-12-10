@@ -170,6 +170,7 @@ struct SwfMovie {
     float fps = 0;
     std::map<u16, SwfShape> shapes;
     std::map<u16, SwfSprite> sprites;
+    std::map<u16, SwfRect> grids;  // DefineScalingGrid: the middle of a clip whose edges keep their size (twips)
     std::map<u16, SwfFont> fonts;
     std::map<u16, SwfEditText> edit_texts;
     std::map<u16, SwfText> texts;

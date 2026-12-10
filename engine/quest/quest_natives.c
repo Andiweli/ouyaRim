@@ -1162,9 +1162,15 @@ static int p_messagebox(OskScriptCall *c, void *u) {
 static int p_message_show(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_MESSAGE, c);
-    if (HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, self_form(c), "", 3);
+    if (HOOK(qs, message_show)) {
+        f32 a[9];
+        u32 n = 0;
+        for (; n < 9 && n < c->argc; n++) a[n] = af(c, n, 0);
+        if (HOOK(qs, message_show)(qs->cfg.hooks.user, self_form(c), a, n, c->stack)) return OSK_SCRIPT_LATENT;
+    }
     return ret_i(c, 0); /* first button */
 }
+void osk_quest_message_done(OskQuestSys *qs, u32 stack, int button) { osk_script_resume(qs->vm, stack, osk_script_int(button)); }
 static int p_message_help(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_MESSAGE, c);

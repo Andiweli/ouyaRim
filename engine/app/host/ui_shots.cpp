@@ -95,6 +95,12 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
     Step &st = g_step[g_at];
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();
+        else if (st.open == "box") {
+            static const char *const b[] = {"Move It", "Leave It", "Remove It"};
+            osk_ui_box_enable(1);
+            osk_ui_box("Do you want to move your marker or remove it?", b, 3, [](void *, int i) { printf("menus: button %d\n", i); }, nullptr);
+            osk_ui_box("Waking up in a warm bed makes you feel good. All your skills will improve 10% faster for the next 8 hours of game time, and then you will be tired again.", nullptr, 0, nullptr, nullptr);
+        }
         else if (st.base) {
             char name[48] = "";
             osk_items_container_info(st.base, name, sizeof name, nullptr);
@@ -121,6 +127,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
             g_fb.assign(960 * 544 * 3, 0);
             for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
             const int shown = osk_ui_swf_draw();
+            osk_ui_swf_draw_box();
             std::vector<unsigned char> out(g_fb.size());
             for (size_t i = 0; i < out.size(); i++) out[i] = (unsigned char)std::min(255.f, g_fb[i] * 255.f + 0.5f);
             osk::png_write(st.shot.c_str(), 960, 544, out.data());

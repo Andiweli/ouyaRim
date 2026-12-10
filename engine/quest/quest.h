@@ -69,7 +69,7 @@ typedef struct OskQuestSpellRow { u32 form; u16 first, n; u8 type, delivery, fla
 /* Presentation hooks (UI, audio, gfx). All optional; without them the natives are logged no-ops.
  * `form` = the Message/Sound/MusicType/ImageSpaceModifier/Weather form; `ref` = target reference. */
 typedef struct OskQuestHooks {
-    void (*message)(void *user, u32 form, const char *text, int kind); /* kind 0 notification, 1 help, 2 box, 3 Message.Show */
+    void (*message)(void *user, u32 form, const char *text, int kind); /* kind 0 notification, 1 help, 2 box */
     void (*fade)(void *user, int fade_out, f32 seconds);
     void (*sound)(void *user, u32 sound_form, u32 ref);
     void (*music)(void *user, u32 music_form, int add);
@@ -94,6 +94,9 @@ typedef struct OskQuestHooks {
     int (*force_greet)(void *user, u32 actor, u32 topic);
     /* T-QUEST8: a script taught the player a spell (Actor.AddSpell) or took it away: the game's spell list */
     void (*player_spell)(void *user, u32 spell, int add);
+    /* Message.Show: the game puts the message on screen; 1 = the player has to press a button, and the script waits for
+     * osk_quest_message_done(stack, button). Without the hook the first button counts as pressed. */
+    int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
     void *user;
 } OskQuestHooks;
 
@@ -131,6 +134,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg);
 void osk_quest_sys_destroy(OskQuestSys *qs);
 /* Replace the presentation/notification hooks (UI, audio and tools install theirs after create). */
 void osk_quest_sys_set_hooks(OskQuestSys *qs, const OskQuestHooks *hooks);
+void osk_quest_message_done(OskQuestSys *qs, u32 stack, int button);
 void osk_quest_sys_get_hooks(const OskQuestSys *qs, OskQuestHooks *out);
 
 /* VM hooks (pass in OskScriptConfig, host_user = system pointer, set after create via osk_quest_vm_bind_user). */

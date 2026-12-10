@@ -307,6 +307,9 @@ struct SwfPak {
         w.u(rec(fr.w.data(), fr.w.size() * 4));
         w.u((u32)sp.labels.size());
         w.u(lb.w.empty() ? 0 : raw(lb.w.data(), lb.w.size() * 4));
+        auto grid = mv.grids.find(id);
+        w.u(grid != mv.grids.end() && &sp != &mv.root ? 1 : 0);
+        if (w.w.back()) w.f(grid->second.xmin / 20.f), w.f(grid->second.ymin / 20.f), w.f(grid->second.xmax / 20.f), w.f(grid->second.ymax / 20.f);
         return raw(w.w.data(), w.w.size() * 4);
     }
 
@@ -540,7 +543,7 @@ struct SwfPak {
             tr.u(str(kv.first)), tr.u(str(u8s));
         }
         Words h;
-        h.u(0x4657534Fu), h.u(2);
+        h.u(0x4657534Fu), h.u(3);
         h.f((mv->stage.xmax - mv->stage.xmin) / 20.f), h.f((mv->stage.ymax - mv->stage.ymin) / 20.f), h.f(mv->fps);
         h.u((u32)chars.size()), h.u(raw(cw.w.data(), cw.w.size() * 4));
         h.u((u32)ex.w.size() / 2), h.u(raw(ex.w.data(), ex.w.size() * 4));
