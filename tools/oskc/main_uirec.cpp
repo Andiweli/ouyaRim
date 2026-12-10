@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
         return t.list(v, OSK_REC_COND_U32);
     };
 
-    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN"));
+    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV"));
     RecordData d;
     std::map<u32, int> benches; // the keywords recipes are made at
     for (const Record &r : lo.records())
@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
         if (lo.winner(r.form_id) != &r || r.deleted()) continue;
         const u32 t = r.type;
         if (t != tag("MGEF") && t != tag("PERK") && t != tag("AVIF") && t != tag("COBJ") && t != tag("LSCR") && t != tag("MESG") && t != tag("CELL") && t != tag("WRLD") &&
-            t != tag("DOOR") && t != tag("FURN") && t != tag("FACT") && t != tag("REFR")) continue;
+            t != tag("DOOR") && t != tag("FURN") && t != tag("FACT") && t != tag("REFR") && t != tag("FLOR") && t != tag("TREE")) continue;
         if (!lo.read(r, d)) continue;
         if (t == tag("REFR") || t == tag("CELL")) {
             if (const Subrecord *s = d.find(tag("XOWN")); s && s->size >= 4) own.add(r.form_id, OskRecOwn{form(r, rd32(s->data))});
@@ -256,6 +256,11 @@ int main(int argc, char **argv) {
                     if (benches.count(kw)) f.keyword = kw;
                 }
             if (f.bench || f.sleep || f.keyword) furn.add(r.form_id, f);
+        } else if (t == tag("FLOR") || t == tag("TREE")) {
+            const Subrecord *s = d.find(tag("PFIG"));
+            if (!s || s->size < 4 || !rd32(s->data)) continue;
+            harvest.add(r.form_id, OskRecHarvest{form(r, rd32(s->data)), text(r, d.find(tag("RNAM")))});
+            if (OskRecUnam x{text(r, d.find(tag("FULL")))}; x.name) unam.add(r.form_id, x);
         } else if (t == tag("FACT")) {
             OskRecVend x{};
             if (const Subrecord *s = d.find(tag("VENC")); s && s->size >= 4) {
@@ -287,7 +292,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x55495243u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own}) {
+    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest}) {
         std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());

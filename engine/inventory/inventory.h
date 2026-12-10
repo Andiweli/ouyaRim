@@ -247,7 +247,7 @@ u32 osk_loot_stored(void);   /* modified containers in the store */
 
 /* ------------------------------------------------------------------ world items */
 #define OSK_WITEMS_TAKEN_MAX 4096
-#define OSK_WITEMS_INDEX_MAX 1536
+#define OSK_WITEMS_INDEX_MAX 2560
 #define OSK_WITEMS_DROPPED_MAX 64
 
 enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4,

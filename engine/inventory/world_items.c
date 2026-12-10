@@ -157,7 +157,7 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
     W.st.picks++;
     for (u32 i = 0; i < W.nidx; i++) {
         const IndexEnt *e = &W.idx[i];
-        if (e->type == OSK_WTARGET_ITEM && osk_witems_is_taken(e->ref)) continue;
+        if (e->type != OSK_WTARGET_CONTAINER && osk_witems_is_taken(e->ref)) continue; /* taken, or a plant already picked */
         W.st.pick_tests++;
         /* small items get a forgiving radius; big containers are capped so the aim matters */
         f32 r = e->sphere[3];

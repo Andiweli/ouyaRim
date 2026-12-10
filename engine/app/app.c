@@ -3512,9 +3512,11 @@ void osk_app_items_autoloot(int on) {
     OSK_LOGI("items: autoloot capture script %s", on ? "on" : "off");
 }
 
-enum { USE_BED = 1, USE_BENCH };
+enum { USE_BED = 1, USE_BENCH, USE_PLANT };
 static u8 use_kind(u32 base) {
     OskRecFurn f;
+    OskRecHarvest h;
+    if (ui_row("UHRV", base, &h, sizeof h)) return USE_PLANT;
     if (!ui_row("UFRN", base, &f, sizeof f)) return 0;
     return f.sleep ? USE_BED : USE_BENCH;
 }
@@ -3531,7 +3533,7 @@ static int is_owned(u32 ref, u32 cell) {
 
 static void items_init(void) {
     memset(&IT, 0, sizeof IT);
-    const char *const warm[] = {"UFRN", "UOWN", "ULCK", "UNAM", "STRU"}; /* read now, not in a frame */
+    const char *const warm[] = {"UFRN", "UHRV", "UOWN", "ULCK", "UNAM", "STRU"}; /* read now, not in a frame */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(warm); i++) ui_tab(warm[i]);
     osk_witems_set_use_fn(use_kind);
     osk_items_init();
@@ -3591,7 +3593,7 @@ static void items_target(const OskFrameView *v) {
     OskRayHit hit;
     f32 occluder = osk_collision_raycast(A.col, eye, fwd, reach + 64.f, &hit) ? hit.distance : 1e9f;
     osk_witems_pick(eye, fwd, reach, occluder, &IT.target);
-    if (IT.target.type == OSK_WTARGET_ITEM || IT.target.type == OSK_WTARGET_CONTAINER || (IT.target.type == OSK_WTARGET_USE && IT.target.kind == USE_BED))
+    if (IT.target.type == OSK_WTARGET_ITEM || IT.target.type == OSK_WTARGET_CONTAINER || (IT.target.type == OSK_WTARGET_USE && IT.target.kind != USE_BENCH))
         IT.target.owned = (u8)is_owned(IT.target.ref, IT.target.cell);
     OskActorPick pk;
     u32 ref = osk_actors_pick(eye, fwd, reach, OSK_ACTOR_PICK_DEAD, &pk);
@@ -3645,7 +3647,24 @@ static void items_activate(void) {
     /* T-QUEST6: OnActivate / OnOpen on the container's scripts; T-QUEST8: a body's too (DA05, DA11), and a block holds */
     if (osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
     if (t->type == OSK_WTARGET_USE) {
-        if (t->owned) osk_app_message("You cannot sleep in an owned bed.");
+        if (t->kind == USE_PLANT) {
+            OskRecHarvest h;
+            OskInvStack st[8];
+            OskInventory got;
+            u32 seed = osk_loot_seed(t->ref);
+            osk_inv_init(&got, st, 8);
+            if (!ui_row("UHRV", t->base, &h, sizeof h)) return;
+            osk_loot_add_entry(h.item, 1, &seed, 1, &got);
+            osk_witems_set_taken(t->ref, 1);
+            for (u32 i = 0; i < got.n; i++) {
+                OskItemInfo it;
+                osk_items_get(got.s[i].form, &it);
+                osk_inv_add(osk_inv_player(), got.s[i].form, got.s[i].count, t->owned ? OSK_INVF_STOLEN : 0);
+                osk_app_item_acquired(got.s[i].form, got.s[i].count, 0, t->owned);
+                items_notice(it.name, got.s[i].count, "Added");
+            }
+            osk_stat_add("Ingredients Harvested", 1);
+        } else if (t->owned) osk_app_message("You cannot sleep in an owned bed.");
         else IT.use_req = t->base;
         return;
     }
@@ -3872,9 +3891,17 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const u32 lv = t->type == OSK_WTARGET_CONTAINER ? ref_lock(t->ref) : 0;
         const char *verb = lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? (t->owned ? "Steal from" : "Search") : t->type == OSK_WTARGET_CORPSE ? "Search"
                            : t->type == OSK_WTARGET_USE ? (t->kind == USE_BED ? "Sleep" : "Use")  : t->owned ? "Steal" : "Take";
-        const char *crime = t->owned && t->type != OSK_WTARGET_USE ? "!" : "";
+        OskRecHarvest h;
+        char pick[24] = "Harvest";
+        const int plant = t->type == OSK_WTARGET_USE && t->kind == USE_PLANT;
+        if (plant) {
+            if (t->owned) snprintf(pick, sizeof pick, "Steal");
+            else if (ui_row("UHRV", t->base, &h, sizeof h) && h.verb) ui_stru(h.verb, pick, sizeof pick);
+            verb = pick;
+        }
+        const char *crime = t->owned && (plant || t->type != OSK_WTARGET_USE) ? "!" : "";
         if (lv) lock_line(lv, lock, sizeof lock);
-        else if (t->type == OSK_WTARGET_USE) snprintf(lock, sizeof lock, "%s", t->owned ? " (Owned)" : "");
+        else if (t->type == OSK_WTARGET_USE && !plant) snprintf(lock, sizeof lock, "%s", t->owned ? " (Owned)" : "");
         else if (osk_loot_emptied(t->ref)) snprintf(lock, sizeof lock, " (Empty)");
         if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.40s (%d)", crime, verb, name, (int)t->count);
         else snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.47s%s", crime, verb, name, lock);

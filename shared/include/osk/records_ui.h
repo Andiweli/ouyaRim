@@ -72,4 +72,9 @@ typedef struct OskRecOwn { /* 'UOWN', key = REFR (a thing or a container) or CEL
     u32 owner;              /* NPC_ or FACT */
 } OskRecOwn;
 
+typedef struct OskRecHarvest { /* 'UHRV', key = a FLOR or TREE that can be picked */
+    u32 item;               /* INGR, ALCH, MISC, LVLI */
+    OskRecStr verb;         /* 0 = "Harvest" */
+} OskRecHarvest;
+
 #endif
