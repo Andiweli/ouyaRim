@@ -460,6 +460,7 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     std::set<u32> water_used;
     if (world_water) water_used.insert(world_water);
     if (lod_water) water_used.insert(lod_water);
+    for (const auto &ro : refs) if (ro.base && ro.base->water) water_used.insert(ro.base->water);
     int cells_with_water = 0, cells_xcwt = 0, cells_water_above_default = 0, grass_dropped_quads = 0;
     landscape::GrassBuilder grass;
     std::vector<double> grass_est;  // expected instances per grass cell at Skyrim spacing

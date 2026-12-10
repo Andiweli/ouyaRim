@@ -3875,6 +3875,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (mesh fixes)", path);
         }
     }
+    { /* Optional overlay (scripts/build_variants.sh, osk-world --variant-overlay): cells whose refs use texture swaps on
+       * skinned meshes (banners) or water shapes, rebuilt with those mesh variants; mounted after the world paks */
+        char path[512];
+        snprintf(path, sizeof path, "%svariants.osk", A.cfg.data_root);
+        OskFile probe;
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (mesh variants)", path);
+        }
+    }
     mount("textures.osk");
     { /* T-S1: texture mip-tail sidecar (osk-textail, osk/textail.h): optional, loaded by osk_res_init */
         char path[512];

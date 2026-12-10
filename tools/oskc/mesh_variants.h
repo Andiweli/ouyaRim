@@ -2,6 +2,8 @@
 // rockpiles01.nif with its dirt skirt in field grass, RockPileM02Snow the same in snow. 1583 (model, swap) pairs in
 // Skyrim.esm, 28500 placed refs. A variant is a separate mesh path, "<model>@<hash8>.nif", listed in mesh_variants.txt:
 //   <base form id hex> TAB <variant path> TAB <model path> TAB <shape name> TAB <3d index> TAB <slot0|slot1|...|slot7>
+// A water activator (ACTI WNAM, e.g. Whiterun's channels) names its WATR type the same way: shape "#water", slot0 = the
+// WATR form id in hex; osk-mesh writes it into the model's water materials (OskMaterial.env_mask_key).
 // one line per swapped shape; slots are BSShaderTextureSet slots, empty = the model's own texture (slots 0 and 1) / none.
 // Written by `osk-world --mesh-variants OUT`; read by osk-world (OSK_MESH_VARIANTS or <out dir>/mesh_variants.txt) and
 // osk-mesh (--variants). Header-only.
@@ -16,6 +18,8 @@
 
 namespace oskv {
 
+constexpr const char *kWaterShape = "#water";
+
 struct TexSwap {
     std::string shape;
     u32 index = 0;
@@ -24,6 +28,7 @@ struct TexSwap {
 struct Variant {
     std::string model;
     std::vector<TexSwap> swaps;
+    u32 water = 0; // WATR form id, 0 = none
 };
 struct Variants {
     std::unordered_map<u32, std::string> by_base;        // base form id -> variant path
@@ -62,7 +67,8 @@ struct Variants {
                 if (t == std::string::npos) break;
                 q = t + 1;
             }
-            v.swaps.push_back(s);
+            if (s.shape == kWaterShape) v.water = (u32)std::strtoul(s.tex[0].c_str(), nullptr, 16);
+            else v.swaps.push_back(s);
         }
         std::fclose(f);
         return true;

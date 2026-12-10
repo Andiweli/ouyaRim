@@ -32,7 +32,7 @@ struct MeshOptions {
     // Skinned shapes in static meshes (pine trees, banners, cobwebs, dead animals) are baked with the NIF's own
     // node pose into static geometry (OSK_SUBMESH_SKIN_BAKED). Actors go through osk-skin instead.
     bool bake_skinned = true;
-    bool skinned_node_pose = false;  // bake with the NIF node pose instead of the bind pose (unverified, see report)
+    bool skinned_node_pose = false;  // bake with the NIF node pose instead of the bind pose (banners: always)
     // T-E6 vertex work (SGX543: vertex and fragment work do not overlap; cost ~ transformed vertices):
     bool weld = true;        // merge byte-identical vertices before the vertex-cache pass (lossless)
     bool overdraw = false;   // meshopt overdraw pass (pre-E6 default on; useless on a TBDR with HSR, costs ACMR)
