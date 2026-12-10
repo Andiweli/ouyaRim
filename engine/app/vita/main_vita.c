@@ -337,6 +337,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->crafted = osk_app_crafted;
     c->picked = osk_app_lock_picked;
     c->pick_broke = osk_app_pick_broke;
+    c->take_book = osk_app_take_book;
     c->magic = osk_app_ui_magic();
     c->talk = ui_talk();
     const OskCgLook *look = osk_app_player_look();
@@ -1446,6 +1447,11 @@ int main(void) {
             osk_ui_open_lock(lock_ref, lock_level);
             osk_app_pause(1);
         }
+        u32 book, book_ref;
+        int book_take, book_steal;
+        if (osk_app_take_book_request(&book, &book_ref, &book_take, &book_steal) && !osk_ui_active() &&
+            osk_ui_open_book(book, book_ref, book_take, book_steal))
+            osk_app_pause(1);
         if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
         ui_context(&ctx, F);
         if (!osk_app_is_paused()) {

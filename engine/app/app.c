@@ -1509,7 +1509,7 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5:
 static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
-static void quest_on_read_book(u32 form);                            /* T-QUEST6 */
+static int read_book(u32 form);
 static void quest_on_equip_item(u32 form);                           /* T-QUEST8 */
 static void app_shout_tick(f32 dt);                                  /* T-QUEST6: Clear Skies timer */
 static void quest_on_combat(u32 actor, int state);                   /* T-QUEST: NPC vs player combat state */
@@ -1617,7 +1617,7 @@ static void combat_init(void) {
         AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, CB_FORM_NORD_RACE, A.audio_ok, cb_magic_hit,
                            quest_on_cast, quest_on_effect, quest_on_equip_shout, quest_shout_words, app_on_shout};
         app_magic_init(&mi);
-        osk_ui_set_book_hook(quest_on_read_book); /* T-QUEST6 */
+        osk_ui_set_book_hook(read_book);
         osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
         if (app_magic_autoplay()) CB.autoplay = 1;
     }
@@ -2637,12 +2637,35 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_magic_effect_applied(qs, ref, 0x14u, mgef);
 }
-/* T-QUEST6: a book read from the inventory: OnRead / OnEquipped on its reference (MQ206: the Elder Scroll) */
-static void quest_on_read_book(u32 form) {
+/* T-QUEST6: a book is read: OnRead / OnEquipped on its reference (MQ206: the Elder Scroll); ref 0 = a carried one. The first
+ * time a skill book raises its skill. 1 = the player reads on, 0 = it was a spell tome: learnt, and the book is gone. */
+static struct { u32 n, form[256]; } s_books; /* skill books read */
+static int book_read(u32 form, u32 ref) {
     OskQuestSys *qs = osk_quest_app_sys();
-    u32 ref = qs ? osk_quest_item_equipped(qs, 0x14u, form, 0) : 0;
+    OskRecBook b;
+    if (ui_row("BOOK", form, &b, sizeof b) && b.flags & 4 && b.teaches && !ref) {
+        if (app_magic_learn(b.teaches)) {
+            osk_inv_remove(osk_inv_player(), form, 1);
+            osk_app_message("New Spell Learned");
+            osk_stat_add("Spells Learned", 1);
+        } else osk_app_message("You already know that spell.");
+        return 0;
+    }
+    osk_stat_add("Books Read", 1);
+    if (b.flags & 1 && app_skills() && s_books.n < OSK_ARRAY_COUNT(s_books.form)) {
+        u32 i = 0;
+        while (i < s_books.n && s_books.form[i] != form) i++;
+        if (i == s_books.n) {
+            s_books.form[s_books.n++] = form;
+            osk_stat_add("Skill Books Read", 1);
+            osk_skills_increment(app_skills(), (int)b.teaches - OSK_AV_FIRST_SKILL, 1);
+        }
+    }
+    if (qs) ref = osk_quest_item_equipped(qs, 0x14u, form, ref);
     OSK_LOGI("items: read %08x (quest ref %08x)", (unsigned)form, (unsigned)ref);
+    return 1;
 }
+static int read_book(u32 form) { return book_read(form, 0); }
 /* T-QUEST8: equipped from the inventory: OnObjectEquipped / OnEquipped */
 static void quest_on_equip_item(u32 form) {
     if (osk_items_kind(form) == OSK_ITEM_WEAPON) app_magic_weapon_taken();
@@ -3677,6 +3700,42 @@ static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
     items_sanitize(out);
 }
 
+static OskWorldItemTarget s_book; /* the book in the world that is being read */
+static int s_read;
+static int readable(const OskWorldItemTarget *t) {
+    return s_lock_ui && t->type == OSK_WTARGET_ITEM && osk_items_kind(t->base) == OSK_ITEM_BOOK;
+}
+static int take_item(const OskWorldItemTarget *t, const char *name) {
+    u64 t0 = osk_time_us();
+    s32 n = osk_witems_take(t);
+    u32 us = (u32)(osk_time_us() - t0);
+    if (n <= 0) { items_notice("Inventory full:", 0, name); return 0; }
+    items_notice(name, n, "Added");
+    u32 started = 0;
+    if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
+        started = osk_quest_item_taken(osk_quest_app_sys(), t->ref, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
+    OSK_LOGI("items: took %s x%d (ref %08x base %08x) in %u us, %u quests started; carrying %u stacks %.1f weight",
+             name, (int)n, (unsigned)t->ref, (unsigned)t->base, us, started, (unsigned)osk_inv_player()->n,
+             (double)osk_inv_weight(osk_inv_player()));
+    return 1;
+}
+int osk_app_take_book_request(u32 *form, u32 *ref, int *take, int *steal) {
+    OskRecBook b;
+    if (!s_read) return 0;
+    s_read = 0;
+    *form = s_book.base, *ref = s_book.ref, *steal = s_book.owned;
+    *take = !(ui_row("BOOK", s_book.base, &b, sizeof b) && b.flags & 2);
+    if (!book_read(s_book.base, s_book.ref)) return 0;
+    return 1;
+}
+void osk_app_take_book(u32 ref) {
+    char name[48];
+    if (s_book.ref != ref || !ref) return;
+    items_target_name(&s_book, name, sizeof name);
+    take_item(&s_book, name);
+    s_book.ref = 0;
+}
+
 static void items_activate(void) {
     const OskWorldItemTarget *t = &IT.target;
     char name[48];
@@ -3685,17 +3744,8 @@ static void items_activate(void) {
     if (t->type == OSK_WTARGET_ITEM || t->type == OSK_WTARGET_DROPPED) {
         /* T-QUEST8: taking it activates it (OnActivate on the item: DA16's soul gem); a script may have blocked that */
         if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
-        u64 t0 = osk_time_us();
-        s32 n = osk_witems_take(t);
-        u32 us = (u32)(osk_time_us() - t0);
-        if (n <= 0) { items_notice("Inventory full:", 0, name); return; }
-        items_notice(name, n, "Added");
-        u32 started = 0;
-        if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
-            started = osk_quest_item_taken(osk_quest_app_sys(), t->ref, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
-        OSK_LOGI("items: took %s x%d (ref %08x base %08x) in %u us, %u quests started; carrying %u stacks %.1f weight",
-                 name, (int)n, (unsigned)t->ref, (unsigned)t->base, us, started, (unsigned)osk_inv_player()->n,
-                 (double)osk_inv_weight(osk_inv_player()));
+        if (readable(t)) s_book = *t, s_read = 1;
+        else take_item(t, name);
         return;
     }
     if (t->type == OSK_WTARGET_CONTAINER) {
@@ -3948,7 +3998,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         char lock[24] = "";
         const u32 lv = t->type == OSK_WTARGET_CONTAINER ? ref_lock(t->ref) : 0;
         const char *verb = lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? (t->owned ? "Steal from" : "Search") : t->type == OSK_WTARGET_CORPSE ? "Search"
-                           : t->type == OSK_WTARGET_USE ? (t->kind == USE_BED ? "Sleep" : "Use")  : t->owned ? "Steal" : "Take";
+                           : t->type == OSK_WTARGET_USE ? (t->kind == USE_BED ? "Sleep" : "Use") : readable(t) ? "Read" : t->owned ? "Steal" : "Take";
         OskRecHarvest h;
         char pick[24] = "Harvest";
         const int plant = t->type == OSK_WTARGET_USE && t->kind == USE_PLANT;
@@ -3957,7 +4007,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             else if (ui_row("UHRV", t->base, &h, sizeof h) && h.verb) ui_stru(h.verb, pick, sizeof pick);
             verb = pick;
         }
-        const char *crime = t->owned && (plant || t->type != OSK_WTARGET_USE) ? "!" : "";
+        const char *crime = t->owned && !readable(t) && (plant || t->type != OSK_WTARGET_USE) ? "!" : "";
         if (lv) lock_line(lv, lock, sizeof lock);
         else if (t->type == OSK_WTARGET_USE && !plant) snprintf(lock, sizeof lock, "%s", t->owned ? " (Owned)" : "");
         else if (osk_loot_emptied(t->ref)) snprintf(lock, sizeof lock, " (Empty)");
@@ -4028,6 +4078,7 @@ static void items_save(OskSaveWriter *w) {
         osk_save_end(w, n);
         if (!n) w->overflow = 1;
     }
+    osk_save_put(w, OSK_SAVE_CHUNK_BOOKS, 1, s_books.form, s_books.n * 4);
     const u32 *f;
     osk_save_put(w, OSK_SAVE_CHUNK_FAVORITES, 1, (osk_favorites(&f), f), osk_favorites(&f) * 4);
 }
@@ -4037,6 +4088,9 @@ static void items_load(const OskSaveImage *img) {
     u32 sz = 0;
     const void *fav = osk_save_find(img, OSK_SAVE_CHUNK_FAVORITES, &sz, NULL);
     osk_favorites_load(fav, sz);
+    const void *read = osk_save_find(img, OSK_SAVE_CHUNK_BOOKS, &sz, NULL);
+    s_books.n = !read ? 0 : sz / 4u < OSK_ARRAY_COUNT(s_books.form) ? sz / 4u : (u32)OSK_ARRAY_COUNT(s_books.form);
+    if (s_books.n) memcpy(s_books.form, read, s_books.n * 4);
     osk_witems_reset(); /* taken set, dropped piles, container store */
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MADE, &sz, NULL);
     osk_made_reset();
@@ -4236,7 +4290,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     /* optional: what the menus read from the plugins (osk-uirec): effect texts, perks, recipes, loading screens; and the
      * models only they show, with their textures */
-    static const char *const k_menu_paks[] = {"ui_records.osk", "menu_meshes.osk", "menu_textures.osk", "menu_particles.osk", "menu_lock.osk", "menu_lock_tex.osk"};
+    static const char *const k_menu_paks[] = {"ui_records.osk", "menu_meshes.osk", "menu_textures.osk", "menu_particles.osk", "menu_lock.osk", "menu_lock_tex.osk",
+                                              "menu_books.osk", "menu_books_tex.osk", "menu_notes.osk", "menu_notes_tex.osk"};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_menu_paks); i++) {
         char path[512];
         snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_menu_paks[i]);

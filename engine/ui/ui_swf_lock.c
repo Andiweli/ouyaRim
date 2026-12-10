@@ -55,9 +55,9 @@ static void lock_open(void) {
     swfm_call("LockpickingMenu_mc.SetPlatform", 2, plat);
     V.diff = V.level > 75 ? 4 : V.level > 50 ? 3 : V.level > 25 ? 2 : V.level > 1 ? 1 : 0;
     const f32 easier = W.ctx->has_perk && W.ctx->has_perk(k_perk[V.diff]) ? 2.f : 1.f;
-    V.sweet = k_level[V.diff].sweet * (0.7f + 0.006f * skill) * easier;
+    V.sweet = k_level[V.diff].sweet * (0.82f + 0.006f * skill) * easier;
     V.partial = k_level[V.diff].partial * (0.775f + 0.015f * skill);
-    V.breaks = k_level[V.diff].breaks * (0.8f + 0.01f * skill);
+    V.breaks = k_level[V.diff].breaks;
     V.spot = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * (PICK_RANGE - V.sweet * 0.5f);
     V.open = 0;
     V.held = 0;

@@ -126,6 +126,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
             osk_ui_open_barter(&x);
         } else if (st.open == "train") osk_ui_open_train((int)st.ref, (int)st.base, app_skills_name((int)st.ref)); // skill, highest level
         else if (st.open == "lock") osk_ui_open_lock(1, st.ref); // level
+        else if (st.open == "book") printf("menus: book %d\n", osk_ui_open_book(st.ref, 0, (int)st.base, 0));
         else if (st.open == "craft") osk_ui_open_craft(st.ref);
         else if (st.open == "give") osk_inv_add(osk_inv_player(), st.ref, (s32)st.base, 0);
         else if (st.open == "wait") osk_ui_open_wait(0);

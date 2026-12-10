@@ -461,6 +461,7 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
     NifFile nif;
     NifParseOptions po;
     po.skinned = opt.bake_skinned;
+    if (!opt.pose.empty()) po.node_local = &opt.pose;
     po.ref_root = path.rfind("meshes/sky/", 0) != 0; // T-ROOTXF: the sky is not placed by references
     if (!nif_parse(data, size, po, nif, err)) {
         if (!po.skinned) return false;

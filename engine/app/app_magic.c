@@ -330,14 +330,15 @@ static int spell_index(u32 form) {
     return (int)M.spell_n++;
 }
 
-void app_magic_learn(u32 spell) {
-    if (!M.ok) return;
+int app_magic_learn(u32 spell) { /* 1 = it is new */
+    if (!M.ok) return 0;
     const u32 n0 = M.spell_n;
     const int i = spell_index(spell);
-    if (i < 0) { OSK_LOGW("magic: learnt spell %08x not loaded (%u known)", (unsigned)spell, (unsigned)n0); return; }
-    if (M.spell_n == n0) return;
-    if (M.spells[i].type != OSK_SPEL_SPELL) { M.spell_n = n0; return; } /* powers, abilities: not in a hand */
+    if (i < 0) { OSK_LOGW("magic: learnt spell %08x not loaded (%u known)", (unsigned)spell, (unsigned)n0); return 0; }
+    if (M.spell_n == n0) return 0;
+    if (M.spells[i].type != OSK_SPEL_SPELL) { M.spell_n = n0; return 0; } /* powers, abilities: not in a hand */
     OSK_LOGI("magic: learnt %08x %s", (unsigned)spell, M.spells[i].name);
+    return 1;
 }
 
 static void body_hands(void) {

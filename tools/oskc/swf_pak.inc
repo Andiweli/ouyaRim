@@ -573,7 +573,14 @@ struct SwfPak {
     }
 };
 
-int cmd_swf(Interface &ui, const char *movie, const char *out) {
+// more: "$Font=18,34": a font its texts may ask for, as big as they are shown
+int cmd_swf(Interface &ui, const char *movie, const char *out, int nmore, char **more) {
     SwfPak p(ui);
+    for (int i = 0; i < nmore; i++) {
+        std::string a = more[i];
+        const size_t eq = a.find('=');
+        std::set<int> &sizes = p.font_sizes[(p.font_index("$EverywhereMediumFont"), p.font_index(a.substr(0, eq)))];
+        for (size_t at = eq; at != std::string::npos; at = a.find(',', at + 1)) sizes.insert(std::atoi(a.c_str() + at + 1));
+    }
     return p.write(movie, out);
 }

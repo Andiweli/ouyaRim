@@ -1460,7 +1460,7 @@ int main(int argc, char **argv) {
     if (cmd == "info") return cmd_info(ui, argv[3]);
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
     if (cmd == "timeline" && argc > 4) return cmd_timeline(ui, argv[3], argv[4]);
-    if (cmd == "swf" && argc > 4) return cmd_swf(ui, argv[3], argv[4]);
+    if (cmd == "swf" && argc > 4) return cmd_swf(ui, argv[3], argv[4], argc - 5, argv + 5);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-menus") return cmd_bake_menus(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);

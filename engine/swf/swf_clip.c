@@ -668,14 +668,17 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
         draw_clip(p, k, m, mul, add, k->depth <= until ? mask : sub, ds, guard + 1);
     }
 }
-void swf_draw(P *p, SwfEmit emit, void *user) {
+void swf_draw_at(P *p, float scale, float x, float y, const float clip[4], SwfEmit emit, void *user) {
     DrawState ds = {emit, user, NULL};
-    const float m[6] = {p->scale, 0, 0, p->scale, 0, 0}, one[4] = {1, 1, 1, 1}, zero[4] = {0, 0, 0, 0}, clip[4] = {0, 0, 960, 544};
+    const float m[6] = {scale, 0, 0, scale, x, y}, one[4] = {1, 1, 1, 1}, zero[4] = {0, 0, 0, 0}, was = p->scale;
     p->quads = 0;
-    float mm[6];
-    memcpy(mm, m, sizeof mm);
-    mm[5] = (544.f - wf(p->h[3]) * p->scale) * 0.5f;
-    draw_clip(p, p->root, mm, one, zero, clip, &ds, 0);
+    p->scale = scale;
+    draw_clip(p, p->root, m, one, zero, clip, &ds, 0);
+    p->scale = was;
+}
+void swf_draw(P *p, SwfEmit emit, void *user) {
+    static const float clip[4] = {0, 0, 960, 544};
+    swf_draw_at(p, p->scale, 0, (544.f - wf(p->h[3]) * p->scale) * 0.5f, clip, emit, user);
 }
 
 /* ---- player ------------------------------------------------------------------------------------------------------- */

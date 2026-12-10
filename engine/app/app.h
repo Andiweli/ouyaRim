@@ -105,6 +105,8 @@ void osk_app_lock_ui(int on);        /* locks are picked in a menu (else they op
 int osk_app_take_lock_request(u32 *ref, u32 *level);
 void osk_app_lock_picked(u32 ref);   /* it opens */
 void osk_app_pick_broke(void);
+int osk_app_take_book_request(u32 *form, u32 *ref, int *take, int *steal); /* a book in the world is to be read */
+void osk_app_take_book(u32 ref);
 void osk_app_crafted(int skill_av, f32 xp, u32 form, s32 count);
 const struct OskCgBuilt *osk_app_player_look_meshes(void);  /* last build (timings, counts) */
 int osk_app_chargen_available(void);                        /* chargen.osk mounted and valid */

@@ -369,6 +369,10 @@ private:
             out_.stats.root_xf_dropped += !same;
             o.local = id;
         }
+        if (opt_.node_local) {
+            const auto it = opt_.node_local->find(o.name);
+            if (it != opt_.node_local->end()) std::memcpy(o.local.m, it->second.data(), 48);
+        }
         Xf w = Xf::mul(parent, o.local);
         node_world_[b] = w;
         if (opt_.node_worlds && !out_.node_world_by_name.count(o.name)) {

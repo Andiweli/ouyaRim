@@ -39,6 +39,7 @@ static const struct {
     {OSK_UI_TRAIN, "trainingmenu", &swf_menu_train},
     {OSK_UI_CRAFT, "craftingmenu", &swf_menu_craft},
     {OSK_UI_LOCK, "lockpickingmenu", &swf_menu_lock},
+    {OSK_UI_BOOK, "bookmenu", &swf_menu_book},
     {OSK_UI_BOX, "messagebox", &swf_menu_box},
     {OSK_UI_SKILLS, "statsmenu", &swf_menu_skills},
     {OSK_UI_LEVELUP, "levelupmenu", &swf_menu_levelup},
@@ -162,6 +163,44 @@ static int start(int m) {
     return 0;
 }
 
+/* A movie's pictures go to the GPU; what is left of the file (its tables and scripts) stays. 0 = the file is no good. */
+static int pictures(u8 **pak, u32 size, int *img, u32 *nimg) {
+    const u32 *h = (const u32 *)(const void *)*pak;
+    if (h[0] != 0x4657534Fu || h[19] != size || h[20] < 128 || h[20] > size || h[13] > MAX_IMAGES || h[14] + h[13] * 16u > h[20]) return 0;
+    for (u32 i = 0; i < h[13]; i++) {
+        const u32 *e = (const u32 *)(const void *)(*pak + h[14]) + i * 4;
+        const u32 bytes = e[0] * e[1] * (e[2] == 0 ? 4u : 1u);
+        if (e[3] > size || bytes > size - e[3]) return 0;
+        SwfImage im = {e[0], e[1], e[2], *pak + e[3]};
+        const int id = L.host.image(&im);
+        if (id <= 0) return 0;
+        img[(*nimg)++] = id;
+    }
+    u8 *code = realloc(*pak, h[20]);
+    if (code) *pak = code;
+    return 1;
+}
+int ui_swf_side_open(SwfSide *s, const char *name, SwfExt ext) {
+    char path[300];
+    OskFile f;
+    memset(s, 0, sizeof *s);
+    snprintf(path, sizeof path, "%s%s.oswf", L.root, name);
+    if (osk_file_open(&f, path) != OSK_OK) return 0;
+    const u32 size = (u32)osk_file_size(&f);
+    s->pak = size >= 128 && size < (4u << 20) ? malloc(size) : NULL;
+    const int ok = s->pak && osk_file_read_at(&f, 0, s->pak, size) == (s64)size;
+    osk_file_close(&f);
+    if (ok && pictures(&s->pak, size, s->img, &s->nimg)) s->p = swf_open(s->pak, size, ext, NULL);
+    if (!s->p) ui_swf_side_close(s);
+    return s->p != NULL;
+}
+void ui_swf_side_close(SwfSide *s) {
+    if (s->p) swf_close(s->p);
+    for (u32 i = 0; i < s->nimg; i++) L.host.image_free(s->img[i]);
+    free(s->pak);
+    memset(s, 0, sizeof *s);
+}
+
 /* 1 = playing, 0 = still loading, -1 = the file is no good */
 static int load(void) {
     if (W.p) return 1;
@@ -171,27 +210,16 @@ static int load(void) {
         end_read();
         if (atomic_load(&M.read) < 0) return -1;
     }
-    const u32 *h = (const u32 *)(const void *)M.pak;
-    if (h[0] != 0x4657534Fu || h[19] != M.size || h[20] < 128 || h[20] > M.size || h[13] > MAX_IMAGES || h[14] + h[13] * 16u > h[20]) return -1;
     u64 t1 = osk_time_us();
-    for (u32 i = 0; i < h[13]; i++) {
-        const u32 *e = (const u32 *)(const void *)(M.pak + h[14]) + i * 4;
-        const u32 bytes = e[0] * e[1] * (e[2] == 0 ? 4u : 1u);
-        if (e[3] > M.size || bytes > M.size - e[3]) return -1;
-        SwfImage im = {e[0], e[1], e[2], M.pak + e[3]};
-        int id = L.host.image(&im);
-        if (id <= 0) return -1;
-        M.img[M.nimg++] = id;
-    }
-    u8 *code = realloc(M.pak, h[20]);
-    if (code) M.pak = code;
+    if (!pictures(&M.pak, M.size, M.img, &M.nimg)) return -1;
+    const u32 kept = ((const u32 *)(const void *)M.pak)[20];
     u64 t2 = osk_time_us();
     W.menu = k_menus[M.cur].menu;
     W.p = swf_open(M.pak, M.size, request, NULL);
     if (!W.p) return -1;
     W.menu->open();
     OSK_LOGI("menu: %s %u KB (%u KB kept): shown after %.0f ms (pictures %.1f, scripts %.1f)", k_menus[M.cur].file, (unsigned)(M.size >> 10),
-             (unsigned)(h[20] >> 10), (double)(osk_time_us() - M.t0) / 1000.0, (double)(t2 - t1) / 1000.0, (double)(osk_time_us() - t2) / 1000.0);
+             (unsigned)(kept >> 10), (double)(osk_time_us() - M.t0) / 1000.0, (double)(t2 - t1) / 1000.0, (double)(osk_time_us() - t2) / 1000.0);
     return 1;
 }
 

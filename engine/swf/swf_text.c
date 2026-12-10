@@ -279,7 +279,7 @@ static void layout(P *p, Text *t, float k) {
         const u32 *sz = big(p, f->font);
         l->asc = wf(sz[1]) * f->size * k / wf(sz[0]);
         l->desc = wf(sz[2]) * f->size * k / wf(sz[0]);
-        l->lead = f->leading + wf(sz[3]) * f->size * k / wf(sz[0]);
+        l->lead = f->leading; /* Skyrim's player leaves the font's own leading out */
         u8 align = f->align;
         while (s < end) {
             const char *at = s;
@@ -709,6 +709,8 @@ NATIVE(t_charbounds) {
             swfi_put(p, o, p->a.y, V_num(t->y0 + 2.f + t->ln[i].y), 0);
             swfi_put(p, o, p->a.width, V_num(8), 0);
             swfi_put(p, o, p->a.height, V_num(t->ln[i].asc + t->ln[i].desc), 0);
+            swfi_put(p, o, swfi_cstr(p, "top"), V_num(t->y0 + 2.f + t->ln[i].y), 0);
+            swfi_put(p, o, swfi_cstr(p, "bottom"), V_num(t->y0 + 2.f + t->ln[i].y + t->ln[i].asc + t->ln[i].desc), 0);
             return V_obj(o);
         }
     return V_undef();
@@ -733,7 +735,8 @@ NATIVE(t_replace) {
     if (!t || argc < 3) return V_undef();
     Text o = *t;
     s32 a = swfi_int(p, argv[0]), b = swfi_int(p, argv[1]), n = (s32)o.len;
-    a = a < 0 ? 0 : a > n ? n : a;
+    if (a < 0) return V_undef();
+    a = a > n ? n : a;
     b = b < a ? a : b > n ? n : b;
     t->s = t->html_src = NULL;
     t->run = NULL;

@@ -6,6 +6,8 @@
 //            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
 // Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
 #include "bsa.h"
+#include "hkx.h"
+#include "hkx_bsa.h"
 #include "mesh.h"
 #include "texture_driver.h"
 #include "util.h"
@@ -40,11 +42,44 @@ static int usage() {
     return 2;
 }
 
+// Where an animation leaves a skeleton's bones: the meshes are baked so (MeshOptions::pose).
+static bool load_pose(const std::string &archive, const std::string &skeleton, const std::string &anim, MeshOptions &opt) {
+    using namespace oskanim;
+    HkxBsa bsa;
+    HkxPack sp, ap;
+    std::vector<u8> d;
+    std::vector<HkxSkeleton> sks;
+    HkxSplineAnim an;
+    HkxBinding bind;
+    std::string err = "not found";
+    const HkxBsaFile *sf = nullptr, *af = nullptr;
+    if (!bsa.open(archive, &err) || !(sf = bsa.find(skeleton)) || !(af = bsa.find(anim)) || !bsa.extract(*sf, d, &err) || !sp.parse(std::move(d), &err) ||
+        !hkx_read_skeletons(sp, sks, &err) || sks.empty() || !bsa.extract(*af, d, &err) || !ap.parse(std::move(d), &err) ||
+        !hkx_read_animation(ap, an, bind, &err)) {
+        std::fprintf(stderr, "--pose: %s\n", err.c_str());
+        return false;
+    }
+    for (u32 t = 0; t < an.num_tracks; t++) {
+        const s32 b = bind.track_to_bone.empty() ? (s32)t : bind.track_to_bone[t];
+        if (b < 0 || b >= (s32)sks[0].bones.size()) continue;
+        double p[3], q[4], s[3];
+        an.eval(t, an.duration, p, q, s);
+        const double x = q[0], y = q[1], z = q[2], w = q[3];
+        opt.pose[sks[0].bones[b]] = {(f32)(1 - 2 * (y * y + z * z)), (f32)(2 * (x * y - w * z)), (f32)(2 * (x * z + w * y)), (f32)p[0],
+                                     (f32)(2 * (x * y + w * z)), (f32)(1 - 2 * (x * x + z * z)), (f32)(2 * (y * z - w * x)), (f32)p[1],
+                                     (f32)(2 * (x * z - w * y)), (f32)(2 * (y * z + w * x)), (f32)(1 - 2 * (x * x + y * y)), (f32)p[2]};
+    }
+    opt.skinned_node_pose = true;
+    std::printf("pose: %zu bones of %s\n", opt.pose.size(), anim.c_str());
+    return true;
+}
+
 int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir(), outdir = default_out_dir();
     std::string out, report, tex_out;
     oskv::Variants variants;
     std::vector<std::string> bsas, tex_bsas, lists, tex_lists, prefixes;
+    std::string pose_skeleton, pose_anim;
     bool all = false, textures = false;
     unsigned threads = std::thread::hardware_concurrency();
     MeshOptions opt;
@@ -77,6 +112,7 @@ int main(int argc, char **argv) {
         else if (a == "--lod-normal-weight") opt.lod_normal_weight = (f32)std::atof(next().c_str()); // T-E6
         else if (a == "--overdraw") opt.overdraw = true;                                 // T-E6: pre-E6 order
         else if (a == "--skinned-node-pose") opt.skinned_node_pose = true;
+        else if (a == "--pose") pose_skeleton = next(), pose_anim = next();  // .hkx files in Skyrim - Animations.bsa: as it ends
         else if (a == "--no-skinned") opt.bake_skinned = false;
         else if (a == "--textures") textures = true;
         else if (a == "--tex-out") tex_out = next();
@@ -98,6 +134,8 @@ int main(int argc, char **argv) {
         for (auto &b : bsas)
             if (!set.add(b, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     }
+
+    if (!pose_anim.empty() && !load_pose(data + "/Skyrim - Animations.bsa", pose_skeleton, pose_anim, opt)) return 1;
 
     std::vector<std::string> paths;
     for (auto &l : lists) {

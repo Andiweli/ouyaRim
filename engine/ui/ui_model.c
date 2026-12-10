@@ -280,6 +280,47 @@ static void lock_scene(const OskFrameView *game) {
     }
 }
 
+/* ---- the book being read: it lies open, x to the right, y up the page, z to the reader, leaning back a little. Where and how
+ * is fitted to Skyrim's pictures. ---- */
+#define BOOK_DIST 276.6f
+#define NOTE_DIST 229.f
+#define BOOK_TAN (272.f / 5270.f)
+#define BOOK_LEAN -0.4177f
+#define BOOK_COMES 0.25f /* seconds */
+static struct { OskUiBookPose pose; int shown; } K;
+static void book_scene(const OskFrameView *game) {
+    OskGpuMesh g;
+    u32 n;
+    osk_ui_book_pose(&K.pose);
+    const OskResMesh res = K.pose.model ? hold(K.pose.model) : 0;
+    const OskResSubmeshInfo *subs = res ? drawable(res, &g, &n) : NULL;
+    K.shown = subs != NULL;
+    const f32 left = K.pose.opened < BOOK_COMES ? 1 - K.pose.opened / BOOK_COMES : 0;
+    const f32 c = cosf(BOOK_LEAN), s = sinf(BOOK_LEAN), x = K.pose.note ? 0 : 8.646f, up = (K.pose.note ? 1.13f : 1.5f) - 30 * left * left;
+    const f32 turned = K.pose.note ? -1 : 1; /* a note lies the other way round */
+    const f32 world[12] = {-turned, 0, 0, -x, 0, s * turned, c, K.pose.note ? -NOTE_DIST : -BOOK_DIST, 0, c * turned, -s, up};
+    static const f32 at[3] = {0, -655, 0};
+    camera(&M.view, BOOK_TAN);
+    M.view.time_seconds = M.time;
+    light(&M.view, game, at);
+    memcpy(M.world, world, sizeof world);
+    for (u32 k = 0; subs && k < n; k++) push(g, &subs[k]);
+}
+int osk_ui_book_shown(void) { return K.shown; }
+void osk_ui_book_point(int right, f32 u, f32 v, f32 *x, f32 *y) {
+    f32 p[3], w[3];
+    const f32 top = K.pose.journal ? 12.15f : 10.88f, high = K.pose.journal ? 24.6f : 22.02f;
+    p[1] = top - v * high;
+    if (K.pose.note) p[0] = 8.41f - u * 16.82f, p[1] = -11.06f + v * 22.11f, p[2] = 0.3f;
+    else if (right) p[0] = -8.95f + u * 16.67f, p[2] = 1.2f;
+    else if (u < 0.893f) p[0] = -24.64f + u / 0.893f * 14.57f, p[2] = -0.48f + u / 0.893f * 2.98f;
+    else p[0] = -10.07f + (u - 0.893f) / 0.107f * 1.02f, p[2] = 2.5f - (u - 0.893f) / 0.107f * 0.67f;
+    for (int i = 0; i < 3; i++) w[i] = M.world[i * 4] * p[0] + M.world[i * 4 + 1] * p[1] + M.world[i * 4 + 2] * p[2] + M.world[i * 4 + 3];
+    const f32 k = 272.f / BOOK_TAN / (w[1] < -1 ? -w[1] : 1);
+    *x = 480.f - w[0] * k;
+    *y = 272.f - w[2] * k;
+}
+
 void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     const OskUiScreen s = osk_ui_screen();
     const int magic = s == OSK_UI_MAGIC;
@@ -288,7 +329,7 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     M.list.count = 0;
     M.list.capacity = PARTS;
     M.alone = c && c->shown;
-    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && s != OSK_UI_BARTER && s != OSK_UI_CRAFT && s != OSK_UI_LOCK && !magic && !c) {
+    if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && s != OSK_UI_BARTER && s != OSK_UI_CRAFT && s != OSK_UI_LOCK && s != OSK_UI_BOOK && !magic && !c) {
         if (M.form || M.slot[0].res) {
             let_go();
             osk_particles_menu_frame(0, NULL, 0, 1, 0, NULL, &M.list);
@@ -302,10 +343,11 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
         scene(c, dt);
         return;
     }
-    if (s == OSK_UI_LOCK) {
+    K.shown = 0;
+    if (s == OSK_UI_LOCK || s == OSK_UI_BOOK) {
         M.form = 1;
         M.faces = 0;
-        lock_scene(game);
+        s == OSK_UI_LOCK ? lock_scene(game) : book_scene(game);
         return;
     }
     const u32 form = osk_ui_swf_item();

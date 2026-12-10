@@ -50,6 +50,7 @@ typedef enum OskUiScreen {
     OSK_UI_CRAFT,      /* osk_ui_open_craft */
     OSK_UI_TRAIN,      /* osk_ui_open_train */
     OSK_UI_LOCK,       /* osk_ui_open_lock */
+    OSK_UI_BOOK,       /* osk_ui_open_book */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -134,6 +135,7 @@ typedef struct OskUiContext {
     void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench */
     void (*picked)(u32 ref);          /* its lock is open */
     void (*pick_broke)(void);
+    void (*take_book)(u32 ref);       /* the one being read */
 } OskUiContext;
 
 typedef struct OskUiDraw {
@@ -228,8 +230,10 @@ void osk_ui_open_train(int skill, int max, const char *name); /* a trainer teach
 int osk_ui_open_craft(u32 furniture); /* a workbench; 0 = it is none */
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
- * Elder Scroll at the Time-Wound). NULL = no hook. */
-void osk_ui_set_book_hook(void (*fn)(u32 form));
+ * Elder Scroll at the Time-Wound). 0 = there is nothing to read (a spell tome is used up). NULL = no hook. */
+void osk_ui_set_book_hook(int (*fn)(u32 form));
+/* Reads a book: ref = it lies in the world (take: the player may take it). 0 = it has no text. */
+int osk_ui_open_book(u32 form, u32 ref, int take, int steal);
 void osk_ui_set_equip_hook(void (*fn)(u32 form)); /* T-QUEST8: the player equipped an item */
 /* Opens the transfer screen for a container/corpse ref (osk_loot_open). owned: taking marks items stolen (marker
  * only, no crime system). auto_close_s > 0 (captures): take everything and close after that many seconds.

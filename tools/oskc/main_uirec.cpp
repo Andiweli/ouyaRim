@@ -302,11 +302,12 @@ int main(int argc, char **argv) {
         const Record *b = s && s->size >= 4 ? lo.winner(form(r, rd32(s->data))) : nullptr;
         return b && lo.read(*b, m) ? std::string(m.zstring(tag("MODL"))) : std::string();
     };
+    std::set<std::string> books;   /* ...and the open books */
     std::set<std::string> screens; /* the loading screens' models */
     const u32 k_items[] = {tag("WEAP"), tag("ARMO"), tag("AMMO"), tag("ALCH"), tag("INGR"), tag("BOOK"),
                            tag("MISC"), tag("KEYM"), tag("SLGM"), tag("SCRL"), tag("LIGH")};
 
-    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV"));
+    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV")), ubok(tag("UBOK"));
     RecordData d;
     std::map<u32, int> benches; // the keywords recipes are made at
     for (const Record &r : lo.records())
@@ -321,6 +322,16 @@ int main(int argc, char **argv) {
             if (item) add_model(r.form_id, d.zstring(t == tag("ARMO") ? tag("MOD2") : tag("MODL")), t == tag("WEAP") ? stat_model(r, d.find(tag("WNAM"))) : "");
             if (const Subrecord *s = d.find(tag("MDOB")); s && s->size >= 4) /* the STAT a spell is shown by */
                 add_model(form(r, rd32(s->data)), stat_model(r, s));
+            if (t == tag("BOOK"))
+                if (const std::string m = stat_model(r, d.find(tag("INAM"))); !m.empty()) {
+                    const std::string path = esm::normalize_asset_path(m, "meshes/");
+                    OskRecUbok x{};
+                    x.model_key = osk_path_key(path.c_str());
+                    x.note = path.find("/note") != std::string::npos;
+                    x.journal = path.find("/book01/") != std::string::npos;
+                    ubok.add(r.form_id, x);
+                    books.insert(path);
+                }
         }
         if (t != tag("MGEF") && t != tag("PERK") && t != tag("AVIF") && t != tag("COBJ") && t != tag("LSCR") && t != tag("MESG") && t != tag("CELL") && t != tag("WRLD") &&
             t != tag("DOOR") && t != tag("FURN") && t != tag("FACT") && t != tag("REFR") && t != tag("FLOR") && t != tag("TREE")) continue;
@@ -473,7 +484,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x55495243u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &invm}) {
+    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &ubok, &invm}) {
         std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());
@@ -491,6 +502,7 @@ int main(int argc, char **argv) {
     std::memcpy(b.data() + sizeof h, g_pool.data(), g_pool.size());
     w.add(rec::table_key(h.rec_type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:STRU");
     std::printf("STRU %zu bytes\n", g_pool.size());
+    for (const std::string &b : books) std::printf("book %s\n", b.c_str());
     size_t cut = 0;
     for (auto &m : models) cut += m.second.hide != 0;
     std::printf("%zu models (%u missing), %zu with the scabbard left out, %u loading screen cameras not read\n", models.size(), (unsigned)no_model, cut, (unsigned)bad_cameras);

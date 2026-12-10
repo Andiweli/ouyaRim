@@ -33,6 +33,13 @@ int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list);
 typedef struct OskUiLockPose { f32 pick, turn, intro, broken, strain; } OskUiLockPose;
 void osk_ui_lock_pose(OskUiLockPose *p);
 
+/* The book being read (ui_swf_book.c); opened: seconds since. A place on its page (u, v 0..1 from the top left; right = the
+ * second one) on the 960x544 screen; shown: it is there. */
+typedef struct OskUiBookPose { u64 model; int note, journal; f32 opened; } OskUiBookPose;
+void osk_ui_book_pose(OskUiBookPose *p);
+int osk_ui_book_shown(void);
+void osk_ui_book_point(int right, f32 u, f32 v, f32 *x, f32 *y);
+
 /* The camera of the item menus, and an item's object -> world matrix in front of it (turn: 3x3, row-major). */
 typedef struct OskUiModelPlace { f32 pos[3], scale; } OskUiModelPlace;
 void osk_ui_model_camera(OskFrameView *v);

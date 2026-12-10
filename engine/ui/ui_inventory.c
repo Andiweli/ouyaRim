@@ -154,8 +154,8 @@ static void msgf(const char *fmt, ...) {
     osk_ui_notice(b);
 }
 
-static void (*g_book_hook)(u32 form);
-void osk_ui_set_book_hook(void (*fn)(u32 form)) { g_book_hook = fn; }
+static int (*g_book_hook)(u32 form);
+void osk_ui_set_book_hook(int (*fn)(u32 form)) { g_book_hook = fn; }
 
 static void (*g_equip_hook)(u32 form);
 void osk_ui_set_equip_hook(void (*fn)(u32 form)) { g_equip_hook = fn; }
@@ -183,8 +183,7 @@ static void inv_activate(const OskInvStack *s) {
         break;
     case OSK_ITEM_POISON: msgf("You cannot use that."); break;
     case OSK_ITEM_BOOK:
-        osk_stat_add("Books Read", 1);
-        if (g_book_hook) g_book_hook(s->form);
+        if (!g_book_hook || g_book_hook(s->form)) osk_ui_open_book(s->form, 0, 0, 0);
         break;
     default: break;
     }
