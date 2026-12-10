@@ -1153,7 +1153,7 @@ int main(void) {
     osk_ui_init();
     osk_ui_set_notice(osk_app_message);
     menu_art_load(ac.data_root);
-    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, NULL};
+    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound};
     osk_ui_swf_init(ac.data_root, &swf_host);
     s_map_root = ac.data_root;
     {

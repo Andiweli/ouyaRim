@@ -136,6 +136,7 @@ static SwfVal info(const Row *r) {
 }
 
 static void magic_open(void) {
+    ui_swf_sound("UIInventoryOpenSD");
     static const char *const cat[] = {"FAVORITES", "ALL", "ALTERATION", "ILLUSION", "DESTRUCTION", "CONJURATION", "RESTORATION", "SHOUTS", "POWERS", "ACTIVE EFFECTS"};
     static const u32 flag[] = {F_FAV, 2 | 4 | 8 | 16 | 32 | F_SHOUT | F_POWER, 2, 4, 8, 16, 32, F_SHOUT, F_POWER, F_ACTIVE};
     SwfVal plat[2] = {swf_num(3), swf_bool(0)}, mouse = swfm_str("Mouse"), a[30];

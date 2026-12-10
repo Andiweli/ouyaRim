@@ -138,6 +138,9 @@ static void skill_bar(void) {
 }
 void craft_done(f32 xp, u32 form, s32 count) {
     if (W.ctx->crafted) W.ctx->crafted(craft.f.skill, xp, form, count);
+    const u8 b = craft.f.bench;
+    ui_swf_sound(b == OSK_BENCH_ENCHANT || b == OSK_BENCH_ENCHANT2 ? "UIEnchantingItemCreate" : b == OSK_BENCH_ALCHEMY || b == OSK_BENCH_ALCHEMY2 ? "UIAlchemyCreatePotion"
+                 : b == OSK_BENCH_ARMOR ? "UISmithingImproveArmor" : b == OSK_BENCH_FORGE ? "UISmithingCreateGeneric" : "UISmithingImproveWeapon");
 }
 
 /* ---- the menu ---- */

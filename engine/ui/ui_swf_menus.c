@@ -305,6 +305,7 @@ static void open_lists(OskInventory *cont) {
 
 /* ---- inventory ---- */
 static void inv_open(void) {
+    ui_swf_sound("UIInventoryOpenSD");
     V.barter = 0;
     open_lists(NULL);
     if (V.nsaved) {
@@ -460,6 +461,7 @@ const SwfMenu swf_menu_barter = {barter_open, barter_request, inv_start, barter_
 
 /* ---- the four-way menu -------------------------------------------------------------------------------------------- */
 static void tween_open(void) {
+    ui_swf_sound("UIMenuActive");
     char date[96];
     swfm_date(date, sizeof date, W.ctx->hour, W.ctx->day);
     swfm_call("TweenMenu_mc.InitExtensions", 0, NULL);

@@ -307,7 +307,7 @@ int main(int argc, char **argv) {
     const u32 k_items[] = {tag("WEAP"), tag("ARMO"), tag("AMMO"), tag("ALCH"), tag("INGR"), tag("BOOK"),
                            tag("MISC"), tag("KEYM"), tag("SLGM"), tag("SCRL"), tag("LIGH")};
 
-    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV")), ubok(tag("UBOK"));
+    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV")), ubok(tag("UBOK")), usnd(tag("USND"));
     RecordData d;
     std::map<u32, int> benches; // the keywords recipes are made at
     for (const Record &r : lo.records())
@@ -322,6 +322,11 @@ int main(int argc, char **argv) {
             if (item) add_model(r.form_id, d.zstring(t == tag("ARMO") ? tag("MOD2") : tag("MODL")), t == tag("WEAP") ? stat_model(r, d.find(tag("WNAM"))) : "");
             if (const Subrecord *s = d.find(tag("MDOB")); s && s->size >= 4) /* the STAT a spell is shown by */
                 add_model(form(r, rd32(s->data)), stat_model(r, s));
+            if (item) {
+                const Subrecord *up = d.find(tag("YNAM")), *down = d.find(tag("ZNAM"));
+                OskRecUsnd x{up && up->size >= 4 ? form(r, rd32(up->data)) : 0, down && down->size >= 4 ? form(r, rd32(down->data)) : 0};
+                if (x.up || x.down) usnd.add(r.form_id, x);
+            }
             if (t == tag("BOOK"))
                 if (const std::string m = stat_model(r, d.find(tag("INAM"))); !m.empty()) {
                     const std::string path = esm::normalize_asset_path(m, "meshes/");
@@ -484,7 +489,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x55495243u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &ubok, &invm}) {
+    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &ubok, &usnd, &invm}) {
         std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());

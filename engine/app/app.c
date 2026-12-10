@@ -2401,6 +2401,24 @@ void osk_app_lock_picked(u32 ref) {
     if (qs) osk_quest_ref_set_locked(qs, ref, 0);
     s_open_now = ref;
 }
+void osk_app_ui_sound(const char *name) {
+    const OskSoundDesc *d = osk_audio_find_desc_by_name(name);
+    if (!d) { /* the name of a SOUN: its descriptor's is the same and "SD" */
+        char sd[64];
+        snprintf(sd, sizeof sd, "%sSD", name);
+        d = osk_audio_find_desc_by_name(sd);
+    }
+    if (d) osk_audio_play_desc(d, NULL, 1.f);
+    else OSK_LOGW("menu: no sound %s", name);
+}
+/* an item is taken (or put on), or let go */
+void osk_app_item_sound(u32 form, int up) {
+    OskRecUsnd u;
+    ui_row("USND", form, &u, sizeof u);
+    const OskSoundDesc *d = osk_audio_find_desc(up ? u.up : u.down);
+    if (d) osk_audio_play_desc(d, NULL, 1.f);
+    else osk_app_ui_sound(up ? "UIItemGenericUpSD" : "UIItemGenericDownSD");
+}
 void osk_app_pick_broke(void) { app_skills_action(OSK_SKA_LOCKPICK_BROKEN, 0); }
 int osk_app_train(int skill) { return app_skills() && osk_skills_train(app_skills(), skill); }
 int osk_app_take_perk(u32 perk) {
@@ -3711,6 +3729,7 @@ static int take_item(const OskWorldItemTarget *t, const char *name) {
     u32 us = (u32)(osk_time_us() - t0);
     if (n <= 0) { items_notice("Inventory full:", 0, name); return 0; }
     items_notice(name, n, "Added");
+    osk_app_item_sound(t->base, 1);
     u32 started = 0;
     if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
         started = osk_quest_item_taken(osk_quest_app_sys(), t->ref, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
@@ -3770,6 +3789,7 @@ static void items_activate(void) {
                 osk_inv_add(osk_inv_player(), got.s[i].form, got.s[i].count, t->owned ? OSK_INVF_STOLEN : 0);
                 osk_app_item_acquired(got.s[i].form, got.s[i].count, 0, t->owned);
                 items_notice(it.name, got.s[i].count, "Added");
+                osk_app_item_sound(got.s[i].form, 1);
             }
             osk_stat_add("Ingredients Harvested", 1);
         } else if (t->owned) osk_app_message("You cannot sleep in an owned bed.");

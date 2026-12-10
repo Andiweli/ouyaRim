@@ -172,12 +172,14 @@ static void inv_activate(const OskInvStack *s) {
         OskResult r = osk_inv_equip(form, on);
         if (r == OSK_ERR_UNSUPPORTED) msgf("You cannot equip that.");
         if (r == OSK_OK && on && g_equip_hook) g_equip_hook(form);
+        if (r == OSK_OK) ui_swf_item_sound(form, on);
         break;
     }
     case OSK_ITEM_POTION:
     case OSK_ITEM_FOOD:
     case OSK_ITEM_INGREDIENT:
         if (osk_inv_use(s->form) == OSK_OK) {
+            ui_swf_sound(it.kind == OSK_ITEM_POTION ? "ITMPotionUse" : "ITMFoodEat");
             osk_stat_add(it.kind == OSK_ITEM_POTION ? "Potions Used" : it.kind == OSK_ITEM_FOOD ? "Food Eaten" : "Ingredients Eaten", 1);
         }
         break;
@@ -207,8 +209,10 @@ void ui_inv_activate_stack(u32 idx) {
 void ui_inv_drop_stack(u32 idx, s32 count) {
     const OskInventory *p = osk_inv_player();
     if (idx >= p->n) return;
+    const u32 form = p->s[idx].form;
     if (p->s[idx].flags & OSK_INVF_QUEST) msgf("Quest Items cannot be removed from your Inventory.");
     else if (osk_witems_drop(idx, count) <= 0) msgf("You do not have enough room to drop this object.");
+    else ui_swf_item_sound(form, 0);
 }
 
 /* Moves `count` (0 = all) of stack `idx` of src to dst; returns the count moved. */
@@ -220,6 +224,7 @@ static s32 move_stack(OskInventory *src, u32 idx, OskInventory *dst, int to_play
     s32 n = osk_inv_transfer(src, idx, count > 0 && count < s.count ? count : s.count, dst, add);
     if (n <= 0) { msgf("There is no room for that."); return 0; }
     osk_loot_touch(I.ref);
+    ui_swf_item_sound(s.form, to_player);
     I.st.transfers++;
     if (to_player && I.lis.acquired) I.lis.acquired(I.lis.user, s.form, n, I.ref, I.owned);
     return n;

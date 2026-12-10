@@ -65,7 +65,7 @@ static void book_open(void) {
     if (!ui_swf_side_open(&B.s, "book", nothing)) return;
     SwfVal a[2] = {swf_string(B.s.p, B.text ? B.text : ""), swf_bool(B.model.note)};
     swf_delegate(B.s.p, "SetBookText", 2, a);
-    ui_swf_sound(B.model.note ? "UINoteOpen" : "UIBookOpen");
+    ui_swf_sound(B.model.note ? "ITMNoteOpen" : "ITMBookOpenSD");
 }
 static void book_close(void) {
     ui_swf_side_close(&B.s);
@@ -73,7 +73,7 @@ static void book_close(void) {
     B.text = NULL;
 }
 static void leave(void) {
-    ui_swf_sound(B.model.note ? "UINoteClose" : "UIBookClose");
+    ui_swf_sound(B.model.note ? "ITMNoteClose" : "ITMBookCloseSD");
     swfm_go(B.back);
 }
 static void turn_page(int by) {
@@ -81,7 +81,7 @@ static void turn_page(int by) {
     SwfVal a = swf_num(B.model.note ? by : by * 2);
     if (!swf_tobool(B.s.p, swf_call(B.s.p, "BookMenu_mc.TurnPage", 1, &a))) return;
     B.turned = 0;
-    ui_swf_sound("UIBookPageTurn");
+    ui_swf_sound(B.model.note ? "ITMNotePageTurn" : by > 0 ? "ITMBookPageTurnForwardSD" : "ITMBookPageTurnBackwardSD");
 }
 static void book_tick(f32 dt) {
     B.t += dt;

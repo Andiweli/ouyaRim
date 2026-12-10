@@ -311,6 +311,7 @@ static int step_to(f32 x, f32 y) {
 static void take(void *user, int button) {
     (void)user;
     if (button != 0 || !W.ctx || !W.ctx->take_perk || !W.ctx->take_perk(V.ask)) return;
+    ui_swf_sound("UISkillsPerkSelect2D");
     V.rev = ~0u; /* shown anew */
 }
 static int skills_buttons(u32 pressed) {

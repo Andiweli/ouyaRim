@@ -326,6 +326,9 @@ const char *ui_swf_root(void) { return L.root; }
 void ui_swf_sound(const char *name) {
     if (L.host.sound) L.host.sound(name);
 }
+void ui_swf_item_sound(u32 form, int up) {
+    if (L.host.item_sound) L.host.item_sound(form, up);
+}
 int ui_swf_image(const SwfImage *im) { return L.host.image(im); }
 void ui_swf_image_free(int id) { L.host.image_free(id); }
 void ui_swf_quad(int img, const SwfQuad *q) { L.host.poly(img, q); }

@@ -43,6 +43,7 @@ int ui_levelup_wanted(const OskUiContext *c);     /* ui_swf_skills.c */
 /* pictures of a menu's own */
 const char *ui_swf_root(void);
 void ui_swf_sound(const char *editor_id);
+void ui_swf_item_sound(u32 form, int up);
 int ui_swf_image(const SwfImage *im);
 void ui_swf_image_free(int id);
 void ui_swf_quad(int img, const SwfQuad *q);

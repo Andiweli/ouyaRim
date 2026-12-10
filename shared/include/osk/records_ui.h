@@ -100,4 +100,8 @@ typedef struct OskRecUbok { /* 'UBOK', key = a BOOK: what the player holds while
     u8 pad[6];
 } OskRecUbok;
 
+typedef struct OskRecUsnd { /* 'USND', key = an item: its sounds (SNDR, 0 = the usual ones) */
+    u32 up, down;           /* taken or put on; dropped or taken off */
+} OskRecUsnd;
+
 #endif

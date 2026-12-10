@@ -48,6 +48,7 @@ static void new_pick(void) {
     V.t = V.turn = V.broken = V.angle = 0;
 }
 static void lock_open(void) {
+    ui_swf_sound("UILockpickingEnter");
     const int k = OSK_AV_LOCKPICKING - OSK_AV_FIRST_SKILL;
     const f32 skill = W.ctx->skills ? osk_skills_value(W.ctx->skills, k) : 15.f;
     SwfVal plat[2] = {swf_num(3), swf_bool(0)};

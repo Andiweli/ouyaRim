@@ -319,6 +319,7 @@ static void mappings(SwfVal list) {
 
 /* ---- the menu ---- */
 static void journal_open(void) {
+    ui_swf_sound("UIJournalOpen");
     SwfVal plat[2] = {swf_num(3), swf_bool(0)};
     swfm_call(J ".SetPlatform", 2, plat);
     swfm_call(J ".InitExtensions", 0, NULL);

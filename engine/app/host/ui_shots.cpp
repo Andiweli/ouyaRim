@@ -93,7 +93,7 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
         }
         g_step.push_back(st);
     }
-    static const OskUiSwfHost host = {up, drop, poly, nullptr};
+    static const OskUiSwfHost host = {up, drop, poly, nullptr, nullptr};
     osk_ui_init();
     osk_ui_box_enable(1);
     osk_ui_swf_init(root, &host);
