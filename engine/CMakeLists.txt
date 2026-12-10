@@ -21,7 +21,7 @@ osk_add_module(dialogue DEPS osk_core osk_quest osk_script osk_audio)
 osk_add_module(save     DEPS osk_core osk_platform)
 osk_add_module(chargen  DEPS osk_core osk_asset HOST_LIBS m VITA_LIBS m) # T-CHARGEN: race menu data + player look
 osk_add_module(swf      HOST_LIBS m VITA_LIBS m) # Skyrim's interface movies at run time
-osk_add_module(ui       DEPS osk_core osk_asset osk_quest osk_save osk_inventory osk_chargen osk_hud osk_swf osk_game)
+osk_add_module(ui       DEPS osk_core osk_asset osk_quest osk_save osk_inventory osk_chargen osk_hud osk_swf osk_game osk_fx)
 # Save header build hash (informational): git hash prefix at configure time.
 execute_process(COMMAND git rev-parse --short=8 HEAD WORKING_DIRECTORY ${OSK_ROOT}
   OUTPUT_VARIABLE OSK_GIT_HASH OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)

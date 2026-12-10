@@ -36,14 +36,31 @@ typedef struct OskRecLscr { /* 'LSCR' loading screens */
     OskRecStr text, model;
     f32 scale, offset[3];
     s16 rot[3], yaw_range[2], pad;
+    f32 from[3], to[3];     /* its camera's way: there at 0 s, here 30 s later */
     OskRecList conds;
-} OskRecLscr;               /* 52 -> 56 B */
+} OskRecLscr;               /* 80 B */
 
 typedef struct OskRecMesg { /* 'MESG' */
     OskRecStr title, text;
     u32 flags;              /* 1 = message box (else a HUD line) */
     OskRecList buttons;     /* entry = 1 u32: STRU */
 } OskRecMesg;               /* 20 B */
+
+typedef struct OskRecInvm { /* 'INVM', key = an item, or the STAT a spell is shown by: its model as the menus hold it */
+    u64 model_key;          /* osk_path_key, as the world's */
+    OskRecStr model;
+    u16 rot[3];             /* the model's BSInvMarker: thousandths of a radian about x, y, z */
+    u16 marker;             /* 1 = the model has one (else rot 0, zoom 1) */
+    f32 zoom;
+    f32 sphere[4];          /* the model's bound */
+    u32 hide;               /* bit = a submesh left out (a weapon's scabbard) */
+    OskRecList face;        /* spells: entry = OskRecInvmFace */
+    u32 pad;
+} OskRecInvm;               /* 56 B */
+typedef struct OskRecInvmFace { /* a submesh that faces the viewer (NiBillboardNode) */
+    u32 submesh;
+    f32 inv[12];            /* 3x4, the mesh's space -> the node's: x right, y up, z to the viewer */
+} OskRecInvmFace;
 
 typedef struct OskRecUnam { /* 'UNAM': the names of cells, worlds, doors and furniture, for the HUD's prompts */
     OskRecStr name;

@@ -69,6 +69,8 @@
 #include "ui/menu_input.h"
 #include "ui/ui.h"
 #include "ui/ui_data.h"
+#include "ui/ui_loading.h"
+#include "ui/ui_model.h"
 #include "ui/ui_swf.h"
 #include "world/world.h"
 
@@ -1406,7 +1408,7 @@ int main(void) {
         osk_ui_box_enable(!route_owns_input && !quiet && !intro_test && !osk_app_combat_info()->autoplay); /* nobody to answer */
         if (osk_ui_box_active() && !osk_app_is_paused()) osk_app_pause(1);
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
-        if (F) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
+        if (F && !osk_ui_loading_tick(gm || CAP.on || route_owns_input ? OSK_UI_LOAD_NONE : (int)F->transition, &in, &ctx, dt > 0.1f ? 0.1f : dt)) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
         if (in.buttons & OSK_BTN_SELECT) { /* a held shortcut cannot also block/descend or start a shout */
             in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
             in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
@@ -1445,8 +1447,9 @@ int main(void) {
 
         OSK_ZONE_BEGIN("gfx");
         osk_ui_swf_tick();
+        osk_ui_model_tick(&in, &F->view, dt);
         backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
-        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && osk_gfx_rt_record(); /* T-RT */
+        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !osk_ui_model_alone() && osk_gfx_rt_record(); /* T-RT */
         if (!rt_frame) {
             osk_gfx_rt_sync();
             osk_gfx_begin_frame();
@@ -1455,12 +1458,20 @@ int main(void) {
         osk_gfx_set_sky_clouds(F->sky_clouds, F->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_sky_night(&F->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
-        if (s_backdrop == 2) osk_gfx_backdrop_draw(0xffffffffu);
-        else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
+        const OskFrameView *mv;
+        OskDrawList *ml;
+        if (s_backdrop == 2) {
+            osk_gfx_backdrop_draw(0xffffffffu);
+            if (osk_ui_model_draws(&mv, &ml)) osk_gfx_submit(mv, ml); /* the item, under the movie */
+        } else if (osk_ui_model_alone() && osk_ui_model_draws(&mv, &ml)) {
+            osk_gfx_black();
+            osk_gfx_submit(mv, ml);
+        } else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
         if (osk_ui_screen() != OSK_UI_NONE && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
+        if (osk_ui_model_alone()) fade = 0.f;
         osk_gfx_fade(fade);
         OskUiDraw ud = {ui_text, NULL};
         if (RM.open) {

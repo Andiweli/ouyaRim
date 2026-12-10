@@ -1091,6 +1091,21 @@ static s32 particles_switch(void) {
     return v;
 }
 
+/* optional: the particle systems of the models the menus show */
+static void *s_menu_ptc;
+static void menu_particles_init(void) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_PSYS_MENU_KEY_PATH), &pak);
+    if (!e || !(s_menu_ptc = malloc(e->size))) return;
+    if (osk_pak_read_sync(pak, e, 0, s_menu_ptc, e->size) == (s64)e->size && osk_particles_menu_init(s_menu_ptc, e->size) == OSK_OK) {
+        osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+        return;
+    }
+    OSK_LOGW("app: the menus' particles cannot be used");
+    free(s_menu_ptc);
+    s_menu_ptc = NULL;
+}
+
 static void particles_init_from_pak(void) {
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_PSYS_KEY_PATH), &pak);
@@ -4174,13 +4189,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (light values)", path);
         }
     }
-    { /* optional: what the menus read from the plugins (osk-uirec): effect texts, perks, recipes, loading screens */
+    /* optional: what the menus read from the plugins (osk-uirec): effect texts, perks, recipes, loading screens; and the
+     * models only they show, with their textures */
+    static const char *const k_menu_paks[] = {"ui_records.osk", "menu_meshes.osk", "menu_textures.osk", "menu_particles.osk"};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_menu_paks); i++) {
         char path[512];
-        snprintf(path, sizeof path, "%sui_records.osk", A.cfg.data_root);
+        snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_menu_paks[i]);
         OskFile probe;
         if (osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
-            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (menu records)", path);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (menus)", path);
         }
     }
     if (A.cfg.occlusion_on) { /* T-O1: occluder table (osk-occluders, osk/occluder.h): opt-in, loaded by osk_world_init */
@@ -4464,6 +4482,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         if (s_sun_scale != 1.f) OSK_LOGI("app: exterior sunlight at %.0f %%", (double)(s_sun_scale * 100.f));
     }
     particles_init_from_pak(); /* T-PARTICLES */
+    menu_particles_init();
     if (!cfg->no_audio) audio_init();
 
     OskCollisionConfig cc = {.max_cells = 16, .max_instances = 8192, .max_bucket_nodes = 32768};
@@ -4851,6 +4870,7 @@ void osk_app_shutdown(void) {
     osk_dialogue_shutdown();
     osk_quest_shutdown();
     osk_grass_shutdown();
+    osk_particles_menu_shutdown();
     osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
     free(s_ptc_payload);
     s_ptc_payload = NULL;

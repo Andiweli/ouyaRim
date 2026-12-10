@@ -60,8 +60,9 @@
  *             rectangle (Gamebryo sub-texture offsets).
  *   LOD       BSPSysLODModifier: lod[0..3] = begin distance, end distance, end emit scale, end size (fractions of the
  *             runtime's emitter radius [INF]).
- * Not converted (counted in particles_report.txt): spawn-on-death / spawn modifiers, colliders, bomb, inherit velocity,
- * strip particle systems (drawn as plain particles), modifier active controllers (modifiers stay at their stored
+ *   bomb      NiPSysBombModifier: added to the spherical gravity (cylinder and plane symmetry are not kept).
+ * Not converted (counted in particles_report.txt): spawn-on-death / spawn modifiers, colliders, inherit velocity,
+ * strip particle systems (drawn as plain particles; in the menus with their trails), modifier active controllers (modifiers stay at their stored
  * active state), emitter speed / radius / life-span / gravity-strength controllers (rest values).
  */
 #ifndef OSK_PARTICLES_H
@@ -70,6 +71,7 @@
 #include <osk/types.h>
 
 #define OSK_PSYS_KEY_PATH "fx/particles.bin"
+#define OSK_PSYS_MENU_KEY_PATH "fx/menu_particles.bin" /* the models the menus show (osk-particles --menu): no bases */
 #define OSK_PSYS_MAGIC OSK_FOURCC('O', 'S', 'P', 'S')
 #define OSK_PSYS_VERSION 1u
 #define OSK_PSYS_MAX_SCALES 8u
@@ -95,6 +97,7 @@ enum {
     OSK_PSYS_F_ADDON = 1u << 8,          /* came from an ADDN add-on node */
     OSK_PSYS_F_STRIP = 1u << 9,          /* BSStripParticleSystem (drawn as plain particles) */
     OSK_PSYS_F_BURST = 1u << 10,         /* birth keys clamp (one-shot): plays once from activation */
+    OSK_PSYS_F_NORMALS = 1u << 12,       /* mesh emitter: the points carry normals (w = 3 x s8), particles leave along them */
     OSK_PSYS_F_GRAVITY_WORLD = 1u << 11  /* gravity / gravity_center are WORLD space (NiPSysGravityModifier World
                                             Aligned): not rotated by the ref's world matrix */
 };

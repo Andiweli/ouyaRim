@@ -61,6 +61,7 @@ struct Ctx {
     bool editor = false;     // under an "EditorMarker" node
     bool particle = false;   // under NiBSParticleNode / BSMasterParticleSystem
     bool billboard = false;  // under NiBillboardNode
+    f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     std::string parent;
 };
 
@@ -77,6 +78,7 @@ struct GeomData {
     std::vector<u32> tris;
     u32 degenerate = 0;
     bool strips = false;
+    f32 bound[4] = {0, 0, 0, 0};
 };
 
 class Parser {
@@ -422,7 +424,10 @@ private:
         if (animates_self(o.controller) || t == "NiBSAnimationNode") ctx.animated = true;
         if (is_editor_marker_name(o.name)) ctx.editor = true;
         if (t == "NiBSParticleNode" || t == "BSMasterParticleSystem") ctx.particle = true;
-        if (t == "NiBillboardNode") ctx.billboard = true;
+        if (t == "NiBillboardNode") {
+            ctx.billboard = true;
+            std::copy(w.m, w.m + 12, ctx.billboard_xf);
+        }
         for (s32 c : ch) {
             s32 prev = unhide_;
             if (c == unhide) unhide_ = c;
@@ -436,7 +441,7 @@ private:
         AVObject o;
         read_av(r, o);
         if (o.collision >= 0) out_.stats.collision_objects++;
-        if ((o.flags & 1) && b != unhide_) {
+        if ((o.flags & 1) && b != unhide_ && !(opt_.particles && emitter_meshes_.count(b))) {
             out_.stats.hidden_skipped++;
             record_collision(b, o, Xf::mul(parent, o.local), true);
             return;
@@ -473,6 +478,7 @@ private:
         g.emitter_mesh = emitter_meshes_.count(b) != 0;
         g.under_particle_node = ctx.particle;
         g.billboard = ctx.billboard;
+        std::copy(ctx.billboard_xf, ctx.billboard_xf + 12, g.billboard_xf);
         g.parent_name = ctx.parent;
         if (g.editor_marker) out_.stats.editor_markers++;
         if (g.emitter_mesh) out_.stats.emitter_meshes++;
@@ -503,6 +509,8 @@ private:
             if (id) std::memcpy(&g.pos[i * 3], &gd.pos[i * 3], 12);
             else w.point(&gd.pos[i * 3], &g.pos[i * 3]);
         }
+        w.point(gd.bound, g.bound);
+        g.bound[3] = gd.bound[3] * std::sqrt(w.m[0] * w.m[0] + w.m[4] * w.m[4] + w.m[8] * w.m[8]);
         auto xdir = [&](std::vector<f32> &src, std::vector<f32> &dst) {
             if (src.empty()) return;
             dst.resize(nv * 3);
@@ -547,7 +555,7 @@ private:
                 r.bytes(g.bitan.data(), nv * 12);
             }
         }
-        r.skip(16);  // center + radius
+        for (f32 &v : g.bound) v = r.f32_();  // center + radius
         if (r.u8_()) {
             g.col.resize(nv * 4);
             r.bytes(g.col.data(), nv * 16);
@@ -947,6 +955,15 @@ private:
             g.world_aligned = r.u8_() != 0;
             g.active = active;
             ps.gravity.push_back(g);
+        } else if (t == "NiPSysBombModifier") {  // pushes away from a node, or (deltaV < 0) pulls to it
+            NifParticleSystem::Gravity g;
+            pend.gravity_obj.push_back(r.s32_());
+            r.skip(12);  // the axis of cylinder and plane symmetry
+            g.decay = r.f32_();
+            g.strength = -r.f32_();
+            g.force = 1;
+            g.active = active;
+            ps.gravity.push_back(g);
         } else if (t == "NiPSysDragModifier") {
             r.s32_();      // drag object
             r.skip(12);    // drag axis (isotropic drag on the runtime)
@@ -1078,7 +1095,11 @@ private:
                     // sample points: vertices (emit from vertices), else triangle centres (faces / edges / surfaces)
                     if (ps.mesh_emit_from == 0 || g.tris.empty()) {
                         ps.mesh_points.insert(ps.mesh_points.end(), g.pos.begin(), g.pos.end());
+                        ps.mesh_normals.insert(ps.mesh_normals.end(), g.nrm.begin(), g.nrm.end());
                     } else {
+                        for (size_t t = 0; t + 2 < g.tris.size() && !g.nrm.empty(); t += 3)
+                            for (int k = 0; k < 3; k++)
+                                ps.mesh_normals.push_back(g.nrm[g.tris[t] * 3 + k] + g.nrm[g.tris[t + 1] * 3 + k] + g.nrm[g.tris[t + 2] * 3 + k]);
                         for (size_t t = 0; t + 2 < g.tris.size(); t += 3)
                             for (int k = 0; k < 3; k++)
                                 ps.mesh_points.push_back((g.pos[g.tris[t] * 3 + k] + g.pos[g.tris[t + 1] * 3 + k] +

@@ -497,6 +497,14 @@ void gfx_clear_screen(void) {
 
 void osk_gfx_fade(f32 alpha) { g_gfx.fade = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha); }
 
+void osk_gfx_black(void) {
+    if (!g_gfx.in_scene) return;
+    const f32 fade = g_gfx.fade;
+    g_gfx.fade = 1.0f;
+    gfx_fade_screen();
+    g_gfx.fade = fade;
+}
+
 /* Black overlay for osk_gfx_fade (end of frame, before the debug text). */
 void gfx_fade_screen(void) {
     if (g_gfx.fade <= 0.0f || g_gfx.prog_fade < 0) return;

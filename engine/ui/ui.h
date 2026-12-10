@@ -44,6 +44,7 @@ typedef enum OskUiScreen {
     OSK_UI_BARTER,     /* buying and selling (osk_ui_open_barter) */
     OSK_UI_FAVORITES,
     OSK_UI_WAIT,       /* sleep or wait some hours (osk_ui_open_wait) */
+    OSK_UI_LOADING,    /* a loading screen (ui_loading.h); never osk_ui_screen() */
     OSK_UI_BOX,        /* message box: over the game or a menu (osk_ui_box); never osk_ui_screen() */
     OSK_UI_LEVELUP,    /* the skills menu's question when a level waits; never osk_ui_screen() */
     OSK_UI_CRAFT,      /* osk_ui_open_craft */

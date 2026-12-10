@@ -40,6 +40,7 @@ void mock_submit_set_view(const OskFrameView *view);
  * after the per-mesh LOD choice mock_submit_frame makes. */
 const void *mock_submit_payload(u32 handle, u32 *kind);
 u32 mock_submit_item_tris(const OskDrawItem *it);
+const OskMaterialTextures *mock_submit_textures(u32 handle); /* a mesh's, one per material */
 /* Replays `list` (not modified). */
 void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out);
 /* T-M3: quality profile renderer defaults (call before the first frame; OSK_MESH_LOD_PX / OSK_GOVERNOR still win):

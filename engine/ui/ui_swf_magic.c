@@ -159,6 +159,14 @@ static void magic_open(void) {
     }
 }
 
+/* the STAT a spell or shout is shown by */
+static u32 sign_of(const Row *r) {
+    OskRecSpel sp;
+    OskRecShou sh;
+    if (r->s.kind == OSK_UI_SHOUT) return ui_row("SHOU", r->s.form, &sh, sizeof sh) ? sh.menu_object : 0;
+    return ui_row("SPEL", r->s.form, &sp, sizeof sp) ? sp.menu_object : 0;
+}
+
 static void magic_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
     const Row *r = selected();
     if (!strcmp(n, "RequestItemCardInfo")) {
@@ -166,6 +174,8 @@ static void magic_request(const char *n, SwfVal id, int argc, const SwfVal *argv
             SwfVal o = info(r);
             swf_respond(W.p, id, 1, &o);
         }
+    } else if (!strcmp(n, "UpdateItem3D")) {
+        W.item = r && argc && swf_tobool(W.p, argv[0]) ? sign_of(r) : 0;
     } else if (!strcmp(n, "ItemSelect")) {
         if (r && r->s.kind != OSK_UI_ACTIVE && W.ctx->magic) {
             W.ctx->magic->select(r->s.form, argc && swf_tonum(W.p, argv[0]) == 1);

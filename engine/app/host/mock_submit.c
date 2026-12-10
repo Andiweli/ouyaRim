@@ -1300,6 +1300,8 @@ const void *mock_submit_payload(u32 h, u32 *kind) {
     return g_obj[h].payload;
 }
 
+const OskMaterialTextures *mock_submit_textures(u32 h) { return h < MS_MAX && g_obj[h].kind == 1 ? g_obj[h].tex : NULL; }
+
 u32 mock_submit_item_tris(const OskDrawItem *it) {
     if (it->mesh >= MS_MAX) return 0;
     const MsObj *o = &g_obj[it->mesh];

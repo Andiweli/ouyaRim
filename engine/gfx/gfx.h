@@ -210,6 +210,7 @@ void osk_gfx_set_water_types(const OskWaterHeader *table);
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */
 void osk_gfx_fade(f32 alpha);
+void osk_gfx_black(void); /* now, over what was drawn so far; later draws go on top */
 
 /* Sampled GPU frame timing for benchmark routes on hardware (E4): every `period` frames (0 = off) the renderer
  * drains the previous frame before building the sample frame and waits for that frame after its scene ends, so

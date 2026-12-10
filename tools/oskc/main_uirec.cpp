@@ -1,11 +1,18 @@
 // osk-uirec: what the menus need from the plugins -> ui_records.osk (osk/records_ui.h). Owner: lead.
 //
 //   osk-uirec --data <Skyrim/Data> [--out ui_records.osk] [--plugins Skyrim.esm,Update.esm] [--lang English]
+//             [--have a.osk,b.osk --missing list.txt]
+//
+// --missing writes the models the menus show (items, spells, loading screens, title) that are in none of the --have
+// paks, one path a line: osk-mesh --list converts them.
 //
 // Opens the install READ-ONLY.
+#include "bsa.h"
 #include "esm_reader.h"
+#include "mesh.h"
 #include "records_convert.h"
 #include "strings_table.h"
+#include "oskview/pak_view.h"
 
 #include "common/pak_writer.h"
 
@@ -13,9 +20,12 @@
 #include <osk/records_ui.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -89,16 +99,141 @@ struct Table {
     }
 };
 
+/* A model's file as it was read, "" = no such file. */
+struct Model {
+    std::vector<u8> d;
+    oska::NifFile nif;
+    bool load(const oska::BsaSet &bsa, const std::string &path) {
+        std::string err;
+        oska::NifParseOptions po;
+        po.skinned = true;
+        return bsa.extract(path, d, &err) && oska::nif_parse(d.data(), d.size(), po, nif, err);
+    }
+};
+
+/* Where a loading screen's camera (a NIF with one moving node) is at time t. */
+bool camera_at(const Model &m, f32 t, f32 out[3]) {
+    const oska::NifFile &nif = m.nif;
+    for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
+        if (nif.blocks.type((s32)b) != "NiTransformData") continue;
+        const u8 *p = m.d.data() + nif.blocks.offs[b], *end = p + nif.blocks.sizes[b];
+        if (end - p < 8) return false;
+        const u32 rotations = rd32(p);
+        p += 4;
+        if (rotations) { /* about x, y, z; they hardly turn */
+            if (rotations != 1 || rd32(p) != 4) return false;
+            p += 4;
+            for (int a = 0; a < 3 && end - p >= 8; a++) {
+                const u32 n = rd32(p), kind = n ? rd32(p + 4) : 0;
+                p += n ? 8 + n * (kind == 2 ? 16 : 8) : 4;
+            }
+        }
+        if (end - p < 8 || rd32(p + 4) != 1) return false; /* linear keys: time, x, y, z */
+        const u32 n = rd32(p);
+        p += 8;
+        if (!n || (size_t)(end - p) < (size_t)n * 16) return false;
+        u32 k = 0;
+        while (k + 1 < n && rdf(p + (k + 1) * 16) <= t) k++;
+        for (int c = 0; c < 3; c++) out[c] = rdf(p + k * 16 + 4 + c * 4);
+        return true;
+    }
+    return false;
+}
+
+/* How a model stands in the menus: its BSInvMarker, and its bound (the shapes' spheres, merged). */
+void inv_marker(const Model &m, OskRecInvm &x) {
+    const oska::NifFile &nif = m.nif;
+    x.zoom = 1.f;
+    for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
+        if (nif.blocks.type((s32)b) != "BSInvMarker" || nif.blocks.sizes[b] < 14) continue;
+        const u8 *p = m.d.data() + nif.blocks.offs[b] + 4; /* after the name */
+        for (int k = 0; k < 3; k++) x.rot[k] = (u16)rd16(p + k * 2);
+        x.zoom = rdf(p + 6);
+        x.marker = 1;
+        break;
+    }
+    for (const oska::NifGeom &g : nif.geoms) {
+        if (g.editor_marker || g.emitter_mesh || g.bound[3] <= 0) continue;
+        const f32 *s = g.bound;
+        f32 *o = x.sphere;
+        const f32 e[3] = {s[0] - o[0], s[1] - o[1], s[2] - o[2]}, dist = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+        if (o[3] <= 0 || dist + o[3] <= s[3]) std::copy(s, s + 4, o);
+        else if (dist + s[3] > o[3]) {
+            const f32 r = 0.5f * (dist + o[3] + s[3]), t = (r - o[3]) / dist;
+            for (int k = 0; k < 3; k++) o[k] += e[k] * t;
+            o[3] = r;
+        }
+    }
+}
+
+/* A weapon's scabbard: the submeshes whose material only its shapes have. */
+u32 scabbard(const oska::NifFile &nif, const std::string &path) {
+    auto is = [](const oska::NifGeom &g) { return !strncasecmp(g.name.c_str(), "scb", 3); };
+    if (std::none_of(nif.geoms.begin(), nif.geoms.end(), is)) return 0;
+    oska::MeshOptions mo;
+    mo.lod_levels = 0;
+    oska::MeshResult all, bare;
+    oska::NifFile cut = nif;
+    std::string err;
+    cut.geoms.erase(std::remove_if(cut.geoms.begin(), cut.geoms.end(), is), cut.geoms.end());
+    if (!oska::build_mesh(nif, path, mo, all, err) || !oska::build_mesh(cut, path, mo, bare, err)) return 0;
+    const OskMeshHeader *h = (const OskMeshHeader *)all.payload.data(), *c = (const OskMeshHeader *)bare.payload.data();
+    const OskSubmesh *sm = (const OskSubmesh *)(all.payload.data() + h->submesh_offset);
+    const OskMaterial *ma = (const OskMaterial *)(all.payload.data() + h->material_offset);
+    const OskMaterial *mb = (const OskMaterial *)(bare.payload.data() + c->material_offset);
+    u32 hide = 0;
+    for (u32 k = 0; k < h->submesh_count && k < 32; k++)
+        if (std::none_of(mb, mb + c->material_count, [&](const OskMaterial &m) { return !std::memcmp(&m, &ma[sm[k].material], sizeof m); }))
+            hide |= 1u << k;
+    return hide;
+}
+
+/* The submeshes that face the viewer: OskRecInvmFace words. */
+std::vector<u32> facing(const oska::NifFile &nif, const std::string &path) {
+    std::vector<u32> out;
+    for (const oska::NifGeom &one : nif.geoms) {
+        if (!one.billboard) continue;
+        /* a shape alone tells which material it has */
+        oska::MeshOptions mo;
+        mo.lod_levels = 0;
+        oska::MeshResult all, alone;
+        oska::NifFile cut = nif;
+        std::string err;
+        cut.geoms.assign(1, one);
+        if (!oska::build_mesh(nif, path, mo, all, err) || !oska::build_mesh(cut, path, mo, alone, err)) continue;
+        const OskMeshHeader *h = (const OskMeshHeader *)all.payload.data(), *c = (const OskMeshHeader *)alone.payload.data();
+        const OskSubmesh *sm = (const OskSubmesh *)(all.payload.data() + h->submesh_offset);
+        const OskMaterial *ma = (const OskMaterial *)(all.payload.data() + h->material_offset);
+        const OskMaterial *mb = (const OskMaterial *)(alone.payload.data() + c->material_offset);
+        OskRecInvmFace f{};
+        const f32 *m = one.billboard_xf; /* a turn and a place: its inverse */
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 3; k++) f.inv[i * 4 + k] = m[k * 4 + i], f.inv[i * 4 + 3] -= m[k * 4 + i] * m[k * 4 + 3];
+        for (u32 k = 0; k < h->submesh_count; k++) {
+            if (!(sm[k].flags & OSK_SUBMESH_BILLBOARD) || std::memcmp(mb, &ma[sm[k].material], sizeof *mb)) continue;
+            bool had = false;
+            for (size_t w = 0; w < out.size(); w += sizeof f / 4) had |= out[w] == k;
+            if (had) continue;
+            f.submesh = k;
+            const u32 *u = (const u32 *)&f;
+            out.insert(out.end(), u, u + sizeof f / 4);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
-    std::string data, out = "ui_records.osk", plugins = "Skyrim.esm,Update.esm", lang = "English";
+    std::string data, out = "ui_records.osk", plugins = "Skyrim.esm,Update.esm", lang = "English", have, missing;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
         if (a == "--data") data = argv[i + 1];
         else if (a == "--out") out = argv[i + 1];
         else if (a == "--plugins") plugins = argv[i + 1];
         else if (a == "--lang") lang = argv[i + 1];
+        else if (a == "--have") have = argv[i + 1];
+        else if (a == "--missing") missing = argv[i + 1];
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
     if (data.empty()) { std::fprintf(stderr, "usage: osk-uirec --data <Skyrim/Data> [--out ui_records.osk]\n"); return 2; }
@@ -137,6 +272,40 @@ int main(int argc, char **argv) {
         return t.list(v, OSK_REC_COND_U32);
     };
 
+    Table invm(tag("INVM"));
+    oska::BsaSet bsa;
+    if (!bsa.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    std::map<std::string, OskRecInvm> models;
+    u32 no_model = 0, bad_cameras = 0;
+    /* place: the model whose marker and bound count, when it is another one */
+    auto add_model = [&](u32 key, std::string path, std::string place = "") {
+        if (path.empty() || invm.rows.count(key)) return;
+        path = esm::normalize_asset_path(path, "meshes/");
+        if (!place.empty()) place = esm::normalize_asset_path(place, "meshes/");
+        auto it = models.find(path + "|" + place);
+        if (it == models.end()) {
+            OskRecInvm x{};
+            Model m, at;
+            if (!m.load(bsa, path)) no_model++;
+            else {
+                inv_marker(!place.empty() && at.load(bsa, place) ? at : m, x);
+                x.hide = scabbard(m.nif, path);
+                if (!strncasecmp(path.c_str(), "meshes/magic/", 13)) x.face = invm.list(facing(m.nif, path), sizeof(OskRecInvmFace) / 4);
+                x.model_key = osk_path_key(path.c_str()), x.model = str(path);
+            }
+            it = models.emplace(path + "|" + place, x).first;
+        }
+        if (it->second.model_key) invm.add(key, it->second);
+    };
+    auto stat_model = [&](const Record &r, const Subrecord *s) -> std::string { /* of the STAT a subrecord names */
+        RecordData m;
+        const Record *b = s && s->size >= 4 ? lo.winner(form(r, rd32(s->data))) : nullptr;
+        return b && lo.read(*b, m) ? std::string(m.zstring(tag("MODL"))) : std::string();
+    };
+    std::set<std::string> screens; /* the loading screens' models */
+    const u32 k_items[] = {tag("WEAP"), tag("ARMO"), tag("AMMO"), tag("ALCH"), tag("INGR"), tag("BOOK"),
+                           tag("MISC"), tag("KEYM"), tag("SLGM"), tag("SCRL"), tag("LIGH")};
+
     Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV"));
     RecordData d;
     std::map<u32, int> benches; // the keywords recipes are made at
@@ -146,6 +315,13 @@ int main(int argc, char **argv) {
     for (const Record &r : lo.records()) {
         if (lo.winner(r.form_id) != &r || r.deleted()) continue;
         const u32 t = r.type;
+        const bool item = std::find(std::begin(k_items), std::end(k_items), t) != std::end(k_items);
+        if ((item || t == tag("SPEL") || t == tag("SHOU") || t == tag("MGEF")) && lo.read(r, d)) {
+            /* a weapon stands in the menus as its first person model says */
+            if (item) add_model(r.form_id, d.zstring(t == tag("ARMO") ? tag("MOD2") : tag("MODL")), t == tag("WEAP") ? stat_model(r, d.find(tag("WNAM"))) : "");
+            if (const Subrecord *s = d.find(tag("MDOB")); s && s->size >= 4) /* the STAT a spell is shown by */
+                add_model(form(r, rd32(s->data)), stat_model(r, s));
+        }
         if (t != tag("MGEF") && t != tag("PERK") && t != tag("AVIF") && t != tag("COBJ") && t != tag("LSCR") && t != tag("MESG") && t != tag("CELL") && t != tag("WRLD") &&
             t != tag("DOOR") && t != tag("FURN") && t != tag("FACT") && t != tag("REFR") && t != tag("FLOR") && t != tag("TREE")) continue;
         if (!lo.read(r, d)) continue;
@@ -237,8 +413,13 @@ int main(int argc, char **argv) {
                         path = esm::normalize_asset_path(path, "meshes/");
                         x.model = str(path);
                         x.model_key = osk_path_key(path.c_str());
+                        screens.insert(path);
                     }
                 }
+            }
+            if (const std::string path = d.zstring(tag("MOD2")); !path.empty()) {
+                Model cam;
+                if (!cam.load(bsa, esm::normalize_asset_path(path, "meshes/")) || !camera_at(cam, 0, x.from) || !camera_at(cam, 30, x.to)) bad_cameras++;
             }
             x.conds = conds(lscr, r, d);
             lscr.add(r.form_id, x);
@@ -292,7 +473,7 @@ int main(int argc, char **argv) {
 
     PakWriter w;
     if (!w.open(out, 0x55495243u)) { std::fprintf(stderr, "cannot write %s\n", out.c_str()); return 1; }
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest}) {
+    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &invm}) {
         std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());
@@ -310,6 +491,28 @@ int main(int argc, char **argv) {
     std::memcpy(b.data() + sizeof h, g_pool.data(), g_pool.size());
     w.add(rec::table_key(h.rec_type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:STRU");
     std::printf("STRU %zu bytes\n", g_pool.size());
+    size_t cut = 0;
+    for (auto &m : models) cut += m.second.hide != 0;
+    std::printf("%zu models (%u missing), %zu with the scabbard left out, %u loading screen cameras not read\n", models.size(), (unsigned)no_model, cut, (unsigned)bad_cameras);
+    if (!missing.empty()) {
+        std::vector<PakView> paks(1 + (size_t)std::count(have.begin(), have.end(), ','));
+        for (size_t p = 0, k = 0; p < have.size(); k++) {
+            size_t c = std::min(have.find(',', p), have.size());
+            if (!paks[k].open(have.substr(p, c - p))) { std::fprintf(stderr, "cannot read %s\n", have.substr(p, c - p).c_str()); return 1; }
+            p = c + 1;
+        }
+        std::set<std::string> want = {"meshes/interface/logo/logo.nif", "meshes/interface/intmenufogparticles.nif"};
+        for (auto &m : models)
+            if (m.second.model_key) want.insert(m.first.substr(0, m.first.find('|')));
+        want.insert(screens.begin(), screens.end());
+        FILE *f = std::fopen(missing.c_str(), "w");
+        if (!f) { std::fprintf(stderr, "cannot write %s\n", missing.c_str()); return 1; }
+        size_t n = 0;
+        for (const std::string &m : want)
+            if (std::none_of(paks.begin(), paks.end(), [&](const PakView &k) { return k.count() && k.find(osk_path_key(m.c_str())); })) std::fprintf(f, "%s\n", m.c_str()), n++;
+        std::fclose(f);
+        std::printf("%zu of %zu models are not in those paks\n", n, want.size());
+    }
     if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); return 1; }
     return 0;
 }

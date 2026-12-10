@@ -46,7 +46,7 @@ int ui_swf_image(const SwfImage *im);
 void ui_swf_image_free(int id);
 void ui_swf_quad(int img, const SwfQuad *q);
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs, swf_menu_skills, swf_menu_levelup, swf_menu_train, swf_menu_craft;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs, swf_menu_skills, swf_menu_levelup, swf_menu_train, swf_menu_craft, swf_menu_loading;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);

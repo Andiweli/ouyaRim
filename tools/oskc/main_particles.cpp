@@ -1,7 +1,7 @@
 // osk-particles: NIF particle systems of every placed base object -> particles.osk (osk/particles.h, T-PARTICLES).
 //
 //   osk-particles --data <Skyrim/Data> [--out particles.osk] [--plugins Skyrim.esm,Update.esm] [--mesh path.nif]...
-//                 [--only-meshes list.txt] [--keep-event-fx]
+//                 [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]
 //
 // Opens the install READ-ONLY. For every winning base record with a world model (osk::cell::type_has_world_model), the
 // model NIF is parsed with particle systems (NifParseOptions::particles); BSValueNode add-on nodes pull in the ADDN
@@ -59,6 +59,7 @@ const f32 kIdentity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 int main(int argc, char **argv) {
     std::string data_dir, out = "particles.osk", plugins = "Skyrim.esm,Update.esm", only_list;
     bool keep_event_fx = false;
+    std::string menu_list; // only these models, for the menus (menu_particles.osk)
     std::vector<std::string> extra_meshes;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -67,11 +68,12 @@ int main(int argc, char **argv) {
         else if (a == "--plugins" && i + 1 < argc) plugins = argv[++i];
         else if (a == "--mesh" && i + 1 < argc) extra_meshes.push_back(argv[++i]);
         else if (a == "--only-meshes" && i + 1 < argc) only_list = argv[++i];
+        else if (a == "--menu" && i + 1 < argc) menu_list = argv[++i];
         else if (a == "--keep-event-fx") keep_event_fx = true;
         else {
             std::fprintf(stderr,
                          "usage: osk-particles --data <Skyrim Data dir> [--out particles.osk] [--plugins a,b] [--mesh m.nif]...\n"
-                         "                     [--only-meshes list.txt] [--keep-event-fx]\n");
+                         "                     [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]\n");
             return a == "-h" || a == "--help" ? 0 : 2;
         }
     }
@@ -88,6 +90,16 @@ int main(int argc, char **argv) {
             std::string s = line;
             while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
             if (!s.empty()) only.insert(norm_path(s));
+        }
+        std::fclose(f);
+    }
+    if (!menu_list.empty()) {
+        FILE *f = std::fopen(menu_list.c_str(), "rb");
+        if (!f) { std::fprintf(stderr, "error: cannot read %s\n", menu_list.c_str()); return 1; }
+        char line[1024];
+        while (std::fgets(line, sizeof line, f)) {
+            line[std::strcspn(line, "\r\n ")] = 0;
+            if (line[0]) extra_meshes.push_back(line);
         }
         std::fclose(f);
     }
@@ -238,7 +250,7 @@ int main(int argc, char **argv) {
         esm::RecordData d;
         if (!lo.read(r, d)) continue;
         std::string m = d.zstring(r.type == tag("ARMO") ? tag("MOD2") : tag("MODL"));
-        if (m.empty()) continue;
+        if (m.empty() || !menu_list.empty()) continue;
         m = esm::normalize_asset_path(m, "meshes/");
         if (!only.empty() && !only.count(m)) continue;
         bases_scanned++;
@@ -251,7 +263,7 @@ int main(int argc, char **argv) {
     for (std::string m : extra_meshes) {
         m = norm_path(m);
         if (m.compare(0, 7, "meshes/") != 0) m = "meshes/" + m;
-        if (!build_set(m)) std::fprintf(stderr, "warning: --mesh %s has no convertible particle system\n", m.c_str());
+        if (!build_set(m) && menu_list.empty()) std::fprintf(stderr, "warning: --mesh %s has no convertible particle system\n", m.c_str());
     }
 
     // ---- write ----
@@ -290,7 +302,7 @@ int main(int argc, char **argv) {
             if (mi == mats.size()) mats.push_back(eo.mat);
             e.material = (u16)mi;
             e.point_first = (u32)(points.size() / 4);
-            for (size_t k = 0; k + 2 < eo.points.size(); k += 3) points.insert(points.end(), {eo.points[k], eo.points[k + 1], eo.points[k + 2], 0.f});
+            points.insert(points.end(), eo.points.begin(), eo.points.end());
             e.uv_first = (u32)uvs.size();
             uvs.insert(uvs.end(), eo.uvs.begin(), eo.uvs.end());
             for (auto &t : eo.textures) textures.insert(t);
@@ -341,8 +353,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     PakWriter pw;
-    if (!pw.open(out) ||
-        !pw.add(osk_path_key(OSK_PSYS_KEY_PATH), OSK_ASSET_RAW, payload.data(), payload.size(), OSK_PSYS_KEY_PATH) ||
+    const char *const key = menu_list.empty() ? OSK_PSYS_KEY_PATH : OSK_PSYS_MENU_KEY_PATH;
+    if (!pw.open(out) || !pw.add(osk_path_key(key), OSK_ASSET_RAW, payload.data(), payload.size(), key) ||
         !pw.finish()) {
         std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;

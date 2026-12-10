@@ -1,5 +1,6 @@
 // osk-sim --menus SCRIPT: plays Skyrim's own menus (engine/ui, engine/swf) over the simulated game and saves pictures.
-// Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>".
+// Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>";
+// "give FORM [count]" puts an item in the player's pockets, or teaches a spell.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,10 +10,14 @@
 #include <vector>
 
 #include "oskview/png_io.h"
+#include "app/host/soft_draw.h"
 #include "oskview/swf_raster.h"
 extern "C" {
+#include "app/app_magic.h"
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
+#include "ui/ui_loading.h"
+#include "ui/ui_model.h"
 #include "ui/ui_data.h"
 #include "app/app_skills.h"
 #include "ui/ui_swf.h"
@@ -23,6 +28,7 @@ std::vector<osk::SwfRgba> g_img(1);
 std::vector<float> g_fb;
 struct Step { float wait; u32 press; std::string shot, open; u32 ref = 0, base = 0; };
 std::vector<Step> g_step;
+std::vector<std::pair<u32, s32>> g_give;
 size_t g_at;
 float g_t;
 
@@ -54,6 +60,7 @@ const u8 g_fresh[] = {1, 1, 0, 1};
 void talk_say(const char *s) { g_talk.speaking = 1, g_talk.line = s, g_talk.turn++, g_line = 3; }
 void talk_list() { g_talk.speaking = 0, g_talk.line = "", g_talk.turn++; }
 void talk_choose(u32 i) { printf("menus: chose %u\n", (unsigned)i); talk_say("Everything's for sale, my friend. Everything. If I had a sister, I'd sell her in a second."); }
+bool g_loading;
 void talk_start() {
     g_talking = true;
     g_talk = OskUiTalk{1, 0, "Belethor", "", 0, 4, g_choices, g_fresh, talk_choose, talk_list, [] { g_talk.active = 0; }};
@@ -69,6 +76,12 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
         Step st{0, 0, "", ""};
         std::string a, b;
         if (!(ls >> a) || a[0] == '#') continue;
+        if (a == "give") {
+            u32 form = 0, count = 1;
+            ls >> std::hex >> form >> std::dec >> count;
+            g_give.push_back({form, (s32)count});
+            continue;
+        }
         if (a == "open") {
             ls >> st.open;
             ls >> std::hex >> st.ref >> st.base; // open 10 REF BASE: a container
@@ -89,13 +102,18 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     return 0;
 }
 
-extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
+extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view, f32 dt) {
     if (g_at >= g_step.size()) return 0;
     OskSaveIoResult r;
     if (getenv("OSK_SAVES")) osk_save_io_poll(&r);
     OskInput in;
     memset(&in, 0, sizeof in);
     Step &st = g_step[g_at];
+    OskItemInfo info;
+    for (auto &g : g_give)
+        if (osk_items_get(g.first, &info)) osk_inv_add(osk_inv_player(), g.first, g.second, 0);
+        else app_magic_learn(g.first);
+    g_give.clear();
     if (!st.open.empty()) {
         if (st.open == "talk") talk_start();
         else if (st.open == "barter") {
@@ -110,6 +128,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
         else if (st.open == "craft") osk_ui_open_craft(st.ref);
         else if (st.open == "give") osk_inv_add(osk_inv_player(), st.ref, (s32)st.base, 0);
         else if (st.open == "wait") osk_ui_open_wait(0);
+        else if (st.open == "loading") osk_ui_loading_next(st.ref), g_loading = !g_loading;
         else if (st.open == "box") {
             static const char *const b[] = {"Move It", "Leave It", "Remove It"};
             osk_ui_box_enable(1);
@@ -135,13 +154,19 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, f32 dt) {
         c.talk = &g_talk;
         osk_ui_swf_overlay(OSK_UI_TALK, g_talk.active, &in, &c, dt);
     }
+    osk_ui_loading_tick(g_loading ? OSK_UI_LOAD_ON : OSK_UI_LOAD_NONE, &in, &c, dt);
     OskUiEvent ev = osk_ui_update(&in, &c, dt);
     if (ev.action) printf("menus: event %d slot %d\n", (int)ev.action, ev.slot);
     osk_ui_swf_tick();
+    osk_ui_model_tick(&in, view, dt);
     if (g_t >= st.wait) {
         if (!st.shot.empty()) {
             g_fb.assign(960 * 544 * 3, 0);
             for (size_t i = 0; i < 960 * 544; i++) g_fb[i * 3] = 0.30f, g_fb[i * 3 + 1] = 0.33f, g_fb[i * 3 + 2] = 0.36f;
+            if (!osk_ui_over_world() || g_loading) g_fb.assign(960 * 544 * 3, 0);
+            const OskFrameView *mv;
+            OskDrawList *ml;
+            if (osk_ui_model_draws(&mv, &ml)) osk::soft_draw(g_fb, *mv, *ml);
             const int shown = osk_ui_swf_draw();
             osk_ui_swf_draw_box();
             std::vector<unsigned char> out(g_fb.size());
