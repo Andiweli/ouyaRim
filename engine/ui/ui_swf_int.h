@@ -36,7 +36,7 @@ int ui_swf_update(OskUiScreen s, const OskInput *in, u32 pressed, const OskUiCon
 int ui_swf_box(int wanted, const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt);
 int ui_box_update(const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt); /* ui_box.c */
 
-extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs;
+extern const SwfMenu swf_menu_inventory, swf_menu_tween, swf_menu_journal, swf_menu_title, swf_menu_container, swf_menu_magic, swf_menu_talk, swf_menu_box, swf_menu_wait, swf_menu_barter, swf_menu_favs, swf_menu_map;
 
 void swfm_call(const char *path, int argc, const SwfVal *argv);
 SwfVal swfm_str(const char *s);
@@ -55,7 +55,7 @@ int ui_swf_numbers(SwfVal array, double *out, int cap);
 /* ui_swf_journal.c: save lists (the title screen has one too) */
 u32 ui_swf_save_list(SwfVal list, int *slots);
 void ui_swf_save_info(SwfVal entry, int slot);
-/* ui.c */
+/* ui_swf_map.c */
 void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
 /* ui_inventory.c */
 void ui_inv_activate_stack(u32 idx);          /* equip / use / read */

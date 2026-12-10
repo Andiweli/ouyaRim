@@ -15,12 +15,12 @@ void ui_bar(const OskUiDraw *d, int x, int y, int cols);
 /* ui.c: switch to s; inventory returns to `back` (PAUSE, TWEEN, or NONE = game). */
 void ui_enter_screen(OskUiScreen s, OskUiScreen back);
 
-/* ui_map.c (T-GLITCH3): the baked world map screen */
-int ui_map_art_ready(void);        /* map.osk passed in and menus.osk art present */
-int ui_map_covers(u32 world);      /* the map shows this world (its own or a child world) */
-void ui_map_clamp(f32 centre[2]);  /* into the map's usable rect */
-int ui_map_marker_type(u32 ref);   /* TNAM of a map marker ref, -1 unknown */
-int ui_map_build(OskHudList *o, const OskUiContext *c, const f32 centre[2], f32 zoom, int show_all, int cursor);
+/* ui_map.c: the world map's tables */
+u32 ui_map_world(void);                /* the world the map shows */
+int ui_map_covers(u32 world);          /* ... or a child of it */
+int ui_map_marker(u32 ref, u32 *flags); /* TNAM of a map marker ref (-1 unknown), its OskMapMarker flags */
+/* ui.c */
+int ui_map_all(void);                  /* osk_ui_map_show_all */
 
 /* ui_inventory.c */
 void ui_inv_enter(OskUiScreen s);

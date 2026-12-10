@@ -77,9 +77,6 @@ static struct {
     int map_scale;
     f32 map_center[2];
     int map_follow, map_all;
-    f32 map_zoom; /* T-GLITCH3 baked map: world units per screen pixel */
-    int map_look; /* open the map here */
-    f32 map_look_at[2];
     OskUiScreen inv_back; /* I1: where the inventory / container screens return to (NONE = game) */
 } U;
 
@@ -194,23 +191,13 @@ static void enter(OskUiScreen s) {
     if (s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_JOURNAL || s == OSK_UI_SETTINGS || s == OSK_UI_CONFIRM_QUIT)
         U.m[s].sel = U.m[s].scroll = 0;
     if (s == OSK_UI_JOURNAL) U.njq = 0, U.jo_quest = 0, U.njo = 0; /* rebuilt on the next update */
-    if (s == OSK_UI_MAP) {
-        U.map_follow = !U.map_look;
-        if (U.map_look) memcpy(U.map_center, U.map_look_at, sizeof U.map_center);
-        U.map_look = 0;
-    }
+    if (s == OSK_UI_MAP) U.map_follow = 1;
     if ((s == OSK_UI_SAVE || s == OSK_UI_LOAD || s == OSK_UI_TITLE) && !osk_save_io_busy()) osk_save_io_scan();
 }
 
 void ui_enter_screen(OskUiScreen s, OskUiScreen back) {
     U.inv_back = back;
     enter(s);
-}
-
-void ui_map_look_at(const f32 pos[3]) {
-    U.map_look = 1;
-    U.map_look_at[0] = pos[0];
-    U.map_look_at[1] = pos[1];
 }
 
 void osk_ui_open(OskUiScreen s) {
@@ -401,30 +388,6 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         break;
     }
     case OSK_UI_MAP: {
-        if (ui_map_art_ready()) { /* T-GLITCH3 baked map: analog pan (left stick, d-pad), zoom (L/R, right stick) */
-            if (U.map_zoom <= 0.f) U.map_zoom = 96.f;
-            f32 px = in->lx, py = -in->ly, step = 0.f;
-            if (pressed & OSK_BTN_LEFT) px -= 1.f, step = 1.f;
-            if (pressed & OSK_BTN_RIGHT) px += 1.f, step = 1.f;
-            if (pressed & OSK_BTN_UP) py += 1.f, step = 1.f;
-            if (pressed & OSK_BTN_DOWN) py -= 1.f, step = 1.f;
-            if (px != 0.f || py != 0.f) {
-                if (U.map_follow) { U.map_center[0] = c->player_pos[0]; U.map_center[1] = c->player_pos[1]; }
-                U.map_follow = 0;
-                const f32 k = U.map_zoom * (step > 0.f ? 96.f : 480.f * dt); /* d-pad: 96 px per press; stick: 480 px/s */
-                U.map_center[0] += px * k;
-                U.map_center[1] += py * k;
-                ui_map_clamp(U.map_center);
-            }
-            f32 z = U.map_zoom * expf(in->ry * 1.6f * dt); /* right stick: up (ry < 0) zooms in */
-            if (pressed & OSK_BTN_L) z /= 1.5f;
-            if (pressed & OSK_BTN_R) z *= 1.5f;
-            U.map_zoom = z < 32.f ? 32.f : z > 640.f ? 640.f : z;
-            if (pressed & OSK_BTN_SQUARE) U.map_follow = 1;
-            if (pressed & OSK_BTN_TRIANGLE) U.map_all = !U.map_all;
-            if (back) enter(U.root);
-            break;
-        }
         f32 step = k_map_scales[U.map_scale] * 4.f;
         if (pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT | OSK_BTN_UP | OSK_BTN_DOWN)) {
             if (U.map_follow) { U.map_center[0] = c->player_pos[0]; U.map_center[1] = c->player_pos[1]; }
@@ -664,21 +627,12 @@ void osk_ui_draw_status(const OskUiDraw *d) {
 }
 
 void osk_ui_map_show_all(int on) { U.map_all = on != 0; }
+int ui_map_all(void) { return U.map_all; }
 
 int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
     memset(o, 0, sizeof *o);
     const OskHudView *v = ui_menu_art();
     if (!v) return 0;
-    if (U.screen == OSK_UI_MAP && ui_map_art_ready()) { /* T-GLITCH3 */
-        if (U.map_zoom <= 0.f) U.map_zoom = 96.f;
-        f32 centre[2] = {U.map_center[0], U.map_center[1]};
-        if (U.map_follow && !c->interior_cell && ui_map_covers(c->world_form)) {
-            centre[0] = U.map_center[0] = c->player_pos[0];
-            centre[1] = U.map_center[1] = c->player_pos[1];
-        }
-        ui_map_clamp(centre);
-        return ui_map_build(o, c, centre, U.map_zoom, U.map_all, !U.map_follow);
-    }
     if (U.screen == OSK_UI_TWEEN && osk_hud_view_sprite(v, "tween_compass") &&
         osk_hud_view_sprite(v, "text_tween_map")) {
         osk_hud_rect(o, 0, 0, 960, 544, 0xa0000000u);

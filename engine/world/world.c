@@ -1716,6 +1716,10 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     return 1;
 }
 
+int w_emit_lod(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 level) {
+    return emit_mesh(out, m, world, dist, v, level, NULL, 0);
+}
+
 /* T-P5: splits one appear event into the phases of osk/world.h OskWorldAppearPhases. wf = first-visible stamp. */
 static void ap_add(OskWorldAppearPhases *a, const u64 ph[OSK_AP_PHASES], u64 total, u32 lat, int have_want, u64 lead,
                    int at_ready, u64 cell_pre, int faded) {
@@ -2986,6 +2990,22 @@ static u8 *widx_get(const OskPak *pak, const OskPakEntry *e, u64 key) {
     x->mem = m;
     x->size = e->size;
     return m;
+}
+
+u32 osk_world_lod_blocks(u32 world_form, const OskWorldLodEntry **out) {
+    const u64 key = osk_synth_key(OSK_ASSET_WORLD, world_form, 0, 0);
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    if (!W.initialized || !e || (!widx_find(key) && !widx_find(0) && W.widx_count >= WIDX_MAX)) return 0;
+    const u32 resident = W.index_resident;
+    const u8 *mem = widx_get(pak, e, key);
+    W.index_resident = resident; /* about the open world */
+    const OskWorldHeader *h = (const OskWorldHeader *)mem;
+    if (!mem || e->size < sizeof *h || h->magic != OSK_WORLD_MAGIC || h->version != OSK_WORLD_VERSION || (h->lod_offset & 7u) ||
+        (u64)h->lod_offset + (u64)h->lod_count * sizeof(OskWorldLodEntry) > e->size)
+        return 0;
+    *out = (const OskWorldLodEntry *)(mem + h->lod_offset);
+    return h->lod_count;
 }
 
 static void lod_sift(u64 *k, u32 *v, u32 root, u32 n) {

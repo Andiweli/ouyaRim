@@ -1,0 +1,93 @@
+/* The map screen's picture of a worldspace: the distant terrain and mountains at the one level each the original locks
+ * its map to ([MapMenu] uLockedTerrainLOD 32, uLockedObjectMapLOD 16), under the cloud bank. The world need not be open. */
+#include <math.h>
+#include <string.h>
+
+#include <osk/hash.h>
+
+#include "world/cull.h"
+#include "world/world.h"
+#include "world/world_landscape.h"
+
+#define TERRAIN_LEVEL 32
+#define OBJECT_LEVEL 16
+#define MAX_BLOCKS 160
+#define KEEP_FRAMES 300 /* mountains out of view */
+#define LOAD_FRAMES 180 /* shown after this even if something is still loading */
+
+typedef struct Block {
+    OskResMesh mesh;
+    u64 key;
+    s32 gx, gy;
+    u8 level, kind;
+    u32 seen;
+    f32 world[12];
+} Block;
+
+static struct {
+    u32 world, n, frame, shown;
+    Block b[MAX_BLOCKS];
+    OskResMesh clouds;
+    f32 identity[12];
+} P;
+
+static void open_world(u32 world) {
+    const OskWorldLodEntry *e;
+    const u32 n = osk_world_lod_blocks(world, &e);
+    P.world = world;
+    P.identity[0] = P.identity[5] = P.identity[10] = 1.f;
+    P.clouds = osk_res_mesh_acquire(osk_path_key("meshes/sky/skyrimworldmapcloudbank.nif"), 100.f);
+    for (u32 i = 0; i < n && P.n < MAX_BLOCKS; i++) {
+        if (!(e[i].kind == 0 && e[i].level == TERRAIN_LEVEL) && !(e[i].kind == 1 && e[i].level == OBJECT_LEVEL)) continue;
+        Block *b = &P.b[P.n++];
+        b->key = e[i].mesh_key;
+        b->gx = e[i].grid_x, b->gy = e[i].grid_y;
+        b->level = e[i].level, b->kind = e[i].kind;
+        memcpy(b->world, P.identity, sizeof b->world);
+        if (b->kind == 0) { /* terrain is relative to its corner */
+            b->world[3] = (f32)b->gx * OSK_CELL_SIZE;
+            b->world[7] = (f32)b->gy * OSK_CELL_SIZE;
+        }
+    }
+}
+
+void osk_world_map_close(void) {
+    for (u32 i = 0; i < P.n; i++)
+        if (P.b[i].mesh) osk_res_release(P.b[i].mesh);
+    if (P.clouds) osk_res_release(P.clouds);
+    memset(&P, 0, sizeof P);
+}
+
+int osk_world_map_draw(u32 world, const OskFrameView *v, OskDrawList *out) {
+    if (P.world != world) {
+        osk_world_map_close();
+        open_world(world);
+    }
+    OskFrustum fr;
+    osk_frustum_from_matrix(&fr, v->view_proj);
+    int ready = P.n > 0;
+    P.frame++;
+    for (u32 i = 0; i < P.n; i++) {
+        Block *b = &P.b[i];
+        const f32 size = (f32)b->level * OSK_CELL_SIZE;
+        f32 mn[3] = {(f32)b->gx * OSK_CELL_SIZE, (f32)b->gy * OSK_CELL_SIZE, -16000.f};
+        f32 mx[3] = {mn[0] + size, mn[1] + size, 42000.f}, bmn[3], bmx[3];
+        if (b->mesh && osk_res_mesh_bounds(b->mesh, bmn, bmx) && bmn[0] <= bmx[0])
+            for (u32 k = 0; k < 3; k++) mn[k] = bmn[k] + b->world[k * 4 + 3], mx[k] = bmx[k] + b->world[k * 4 + 3];
+        const int in = osk_frustum_aabb(&fr, mn, mx) != OSK_CULL_OUT;
+        if (in) b->seen = P.frame;
+        if (!b->mesh && (in || b->kind == 0)) b->mesh = osk_res_mesh_acquire(b->key, in ? 200.f : 10.f);
+        else if (b->mesh && b->kind == 1 && P.frame - b->seen > KEEP_FRAMES) osk_res_release(b->mesh), b->mesh = 0;
+        if (!in || !b->mesh) continue;
+        osk_res_touch(b->mesh, 200.f);
+        const f32 dx = (mn[0] + mx[0]) * 0.5f - v->cam_pos[0], dy = (mn[1] + mx[1]) * 0.5f - v->cam_pos[1];
+        w_emit_lod(out, b->mesh, b->world, sqrtf(dx * dx + dy * dy), v, b->level);
+        if (osk_res_state(b->mesh) != OSK_RES_FAILED && osk_res_draw_state(b->mesh) < OSK_RES_DRAW_FULL) ready = 0;
+    }
+    if (P.clouds) {
+        osk_res_touch(P.clouds, 100.f);
+        w_emit_lod(out, P.clouds, P.identity, 0.f, v, TERRAIN_LEVEL);
+    }
+    if (ready || P.frame > LOAD_FRAMES) P.shown = 1;
+    return P.shown;
+}

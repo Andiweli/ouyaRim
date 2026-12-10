@@ -13,6 +13,7 @@
 extern "C" {
 #include "app/host/ui_shots.h"
 #include "inventory/inventory.h"
+#include "ui/menu_art.h"
 #include "ui/ui_data.h"
 #include "ui/ui_swf.h"
 }
@@ -83,6 +84,8 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     osk_ui_init();
     osk_ui_swf_init(root, &host);
     osk_ui_records_load();
+    osk_ui_map_load(root);
+    osk_ui_map_show_all(getenv("OSK_MAP_ALL") != nullptr);
     if (getenv("OSK_SAVES")) osk_save_io_init(getenv("OSK_SAVES"), 4u << 20), osk_save_io_scan();
     return 0;
 }

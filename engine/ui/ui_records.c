@@ -85,9 +85,14 @@ static void build_markers(void) {
             m->location = lkeys[i];
             m->ref = l->marker;
             m->world = ref->world;
-            m->pos[0] = ref->pos[0];
-            m->pos[1] = ref->pos[1];
-            osk_ui_sanitize(m->name, sizeof m->name, strp(l->name));
+            memcpy(m->pos, ref->pos, sizeof m->pos);
+            /* a marker's linked ref is where travellers arrive, facing its way */
+            const u32 *link = ref->linked.count ? (const u32 *)osk_rec_list(R.buf[T_REFL], ref->linked, 2) : NULL;
+            const OskRecRefLoc *to = link ? (const OskRecRefLoc *)osk_rec_find(R.buf[T_REFL], link[1]) : NULL;
+            if (!to || to->world != ref->world) to = ref;
+            memcpy(m->arrive, to->pos, sizeof m->arrive);
+            m->heading = to->rot[2];
+            snprintf(m->name, sizeof m->name, "%s", strp(l->name));
         }
     }
     apply_pending();

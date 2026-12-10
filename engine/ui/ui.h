@@ -59,6 +59,7 @@ typedef enum OskUiAction {
     OSK_UI_ACT_OPTIONS_CHANGED, /* osk_ui_settings() changed: apply */
     OSK_UI_ACT_RACE_MENU,       /* T-CHARGEN: Settings > Character: open the race menu (the app closes this UI) */
     OSK_UI_ACT_MAGIC,          /* tween -> existing app magic menu */
+    OSK_UI_ACT_FAST_TRAVEL,    /* slot = index into osk_ui_map_markers */
     OSK_UI_ACT_WAIT_HOUR,      /* an hour goes by; slot = OSK_UI_HOUR_* */
     OSK_UI_ACT_EXIT            /* leave the application */
 } OskUiAction;
@@ -111,6 +112,10 @@ typedef struct OskUiContext {
     f32 player_heading;        /* radians, 0 = north (+Y), clockwise */
     u32 world_form;            /* current/last exterior world */
     u32 interior_cell;         /* 0 = exterior */
+    f32 map_pos[3], map_heading; /* where the player is on the world map: indoors the way out */
+    u32 map_world;
+    int map_shown;             /* the 3D map (osk_ui_map_view) is on screen */
+    const char *no_travel;     /* why the player cannot fast travel now, NULL = they can */
     f32 hour;
     u32 day;
     u64 playtime_ms;
@@ -167,16 +172,22 @@ typedef struct OskUiMarker {
     u32 location;      /* LCTN form id */
     u32 ref;           /* marker REFR */
     u32 world;
-    f32 pos[2];
+    f32 pos[3];
+    f32 arrive[3], heading;    /* where a fast traveller is put */
     u8 discovered;
-    char name[39];
+    char name[47];
 } OskUiMarker;
 /* Discovers markers within the radius (Skyrim-like: walking near a location reveals it). Cheap (call per frame). */
 void osk_ui_map_update(const f32 player_pos[3], u32 world, int interior);
 u32 osk_ui_map_markers(const OskUiMarker **out);
 const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
 void osk_ui_map_reset_discovered(void);
-void osk_ui_map_show_all(int on); /* map screen: undiscovered markers too (TRIANGLE toggles it) */
+void osk_ui_map_show_all(int on); /* map screen: undiscovered markers too */
+typedef struct OskUiMapView {
+    u32 world;
+    f32 eye[3], yaw, pitch;    /* as osk_app_set_camera */
+} OskUiMapView;
+int osk_ui_map_view(OskUiMapView *out); /* 1 = the map screen is up: the 3D map goes under it, seen from here */
 /* Map discoveries <-> save chunk (OSK_SAVE_CHUNK_MAP). Discoveries made before the records arrive are kept. */
 void osk_ui_map_write_chunk(OskSaveWriter *w);
 void osk_ui_map_read_chunk(const OskSaveImage *img);

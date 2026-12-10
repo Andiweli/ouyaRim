@@ -538,7 +538,13 @@ NATIVE(n_point) {
     swfi_put(p, o, p->a.x, argc > 0 ? argv[0] : V_num(0), 0);
     swfi_put(p, o, p->a.y, argc > 1 ? argv[1] : V_num(0), 0);
     if (argc > 2) swfi_put(p, o, p->a.width, argv[2], 0);
-    if (argc > 3) swfi_put(p, o, p->a.height, argv[3], 0);
+    if (argc > 3) {
+        swfi_put(p, o, p->a.height, argv[3], 0);
+        swfi_put(p, o, S("left"), argv[0], 0);
+        swfi_put(p, o, S("top"), argv[1], 0);
+        swfi_put(p, o, S("right"), V_num(swfi_num(p, argv[0]) + swfi_num(p, argv[2])), 0);
+        swfi_put(p, o, S("bottom"), V_num(swfi_num(p, argv[1]) + swfi_num(p, argv[3])), 0);
+    }
     return V_obj(o);
 }
 

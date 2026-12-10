@@ -55,7 +55,6 @@
 #include "gfx/gfx_bench.h"
 #include "hud/hud.h"
 #include <osk/hud.h>
-#include <osk/map.h>
 #include "platform/file.h"
 #include "platform/input.h"
 #include "platform/platform.h"
@@ -321,6 +320,11 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->player_heading = atan2f(fx, fy);
     c->world_form = F->interior ? 0x3C : F->location_form;
     c->interior_cell = F->interior ? F->location_form : 0;
+    memcpy(c->map_pos, F->map_pos, sizeof c->map_pos);
+    c->map_heading = F->map_heading;
+    c->map_world = F->map_world;
+    c->no_travel = F->interior ? "You cannot fast travel from this location."
+                   : osk_app_combat_info()->in_combat ? "You cannot fast travel when enemies are nearby." : NULL;
     c->hour = F->hour;
     c->day = F->day;
     c->race_name = race_name;
@@ -483,6 +487,12 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         do_save(ev.slot, c);
         if (!osk_ui_active()) osk_app_pause(0);
         break;
+    case OSK_UI_ACT_FAST_TRAVEL: {
+        const OskUiMarker *m;
+        osk_app_pause(0);
+        if ((u32)ev.slot < osk_ui_map_markers(&m)) osk_app_fast_travel(m[ev.slot].world, m[ev.slot].arrive, m[ev.slot].heading);
+        break;
+    }
     case OSK_UI_ACT_WAIT_HOUR: osk_app_hour_passes(ev.slot & OSK_UI_HOUR_ASLEEP, ev.slot & OSK_UI_HOUR_FIRST, ev.slot & OSK_UI_HOUR_LAST); break;
     case OSK_UI_ACT_QUIT_TITLE: osk_app_pause(1); break;
     case OSK_UI_ACT_EXIT: sceKernelExitProcess(0); break;
@@ -869,41 +879,6 @@ static void menu_art_load(const char *root) {
     OSK_LOGI("menus: %s %u bytes, %u sprites, %u fonts, images uploaded once", path, n,
              view.hdr->sprite_count, view.hdr->font_count);
 }
-/* T-GLITCH3 world map: map.osk (osk/map.h, `osk-map`) from the pak folder, else ux0:data/opensk/. Loaded the first time
- * the map screen opens (gameplay that never opens it pays no memory): ~2 MB BC1 image in the main pool. */
-static int s_map_img = -1, s_map_tried;
-static const char *s_map_root;
-static void map_art_load(void) {
-    s_map_tried = 1;
-    OskFile f;
-    char path[300];
-    snprintf(path, sizeof path, "%smap.osk", s_map_root ? s_map_root : "ux0:data/opensk/");
-    if (osk_file_open(&f, path) != OSK_OK) {
-        snprintf(path, sizeof path, "ux0:data/opensk/map.osk");
-        if (osk_file_open(&f, path) != OSK_OK) { OSK_LOGI("map: no map.osk, text map"); return; }
-    }
-    u64 t0 = osk_time_us();
-    u64 size = osk_file_size(&f);
-    u32 n = size <= 24u * 1024u * 1024u ? (u32)size : 0;
-    u8 *buf = n ? malloc(n) : NULL;
-    int ok = buf && osk_file_read_at(&f, 0, buf, n) == n;
-    osk_file_close(&f);
-    if (!ok || osk_ui_set_map(buf, n) != 0) {
-        OSK_LOGW("map: invalid %s (%u bytes), text map", path, n);
-        free(buf);
-        return;
-    }
-    const OskMapHeader *h = (const OskMapHeader *)buf;
-    s_map_img = osk_gfx_ui_image_bc1(buf + h->image_off, h->width, h->height);
-    if (s_map_img <= 0) {
-        OSK_LOGW("map: image upload failed (%ux%u), text map", h->width, h->height);
-        osk_ui_set_map(NULL, 0);
-    } else {
-        OSK_LOGI("map: %s %u bytes, %ux%u BC1 (%u KB), %u marker types, loaded in %.1f ms", path, n, h->width, h->height,
-                 h->image_size >> 10, h->marker_count, (double)(osk_time_us() - t0) / 1000.0);
-    }
-    free(buf);
-}
 /* The original stops the world behind its menus and blurs it: the first menu frame shows the world without any HUD, the
  * next one takes a blurred copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
 static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
@@ -921,7 +896,6 @@ static void swf_quad(int image, const SwfQuad *q) { osk_gfx_ui_poly(image, q->x,
 
 static int menu_art_draw(const OskUiContext *ctx) {
     if (osk_ui_swf_draw()) return 1;
-    if (osk_ui_screen() == OSK_UI_MAP && !s_map_tried) map_art_load();
     if (!osk_ui_build_art(&s_menu_list, ctx)) return 0;
     for (u32 i = 0; i < s_menu_list.rect_count; i++) {
         const OskHudRect *r = &s_menu_list.rects[i];
@@ -929,10 +903,8 @@ static int menu_art_draw(const OskUiContext *ctx) {
     }
     for (u32 i = 0; i < s_menu_list.quad_count; i++) {
         const OskHudQuad *q = &s_menu_list.quads[i];
-        int img = q->image < 2 ? s_menu_img[q->image]
-                  : q->image >= OSK_UI_IMG_HUD && q->image < OSK_UI_IMG_HUD + 4u ? s_hud_img[q->image - OSK_UI_IMG_HUD]
-                  : q->image == OSK_UI_IMG_MAP ? s_map_img : -1;
-        if (img > 0) osk_gfx_ui_quad(img, q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+        if (q->image < 2 && s_menu_img[q->image] > 0)
+            osk_gfx_ui_quad(s_menu_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
     }
     return 1;
 }
@@ -1130,7 +1102,7 @@ int main(void) {
     menu_art_load(ac.data_root);
     static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, NULL};
     osk_ui_swf_init(ac.data_root, &swf_host);
-    s_map_root = ac.data_root;
+    osk_ui_map_load(ac.data_root);
     {
         const OskUiItemListener il = {ui_item_acquired, NULL};
         osk_ui_set_item_listener(&il);
@@ -1312,6 +1284,15 @@ int main(void) {
         int route_owns_input = route == OSK_ROUTE_RUNNING;
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
         if (!route_owns_input) menu_script_frame(&in, dt > 0.1f ? 0.1f : dt);
+        { /* TMPDBG */
+            static int k; static f32 tt;
+            if (F && !k && (tt += dt) > 1.f) {
+                FILE *df = fopen("ux0:data/opensk/mapdbg.txt", "r");
+                k = 1;
+                float p[3], h; unsigned w;
+                if (df) { if (fscanf(df, "%x %f %f %f %f", &w, p, p + 1, p + 2, &h) == 5) { osk_ui_map_show_all(1); osk_app_travel(w, 0, p, h); } fclose(df); }
+            }
+        } /* TMPDBG */
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
         const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
@@ -1406,7 +1387,10 @@ int main(void) {
             const OskDialogueView *dv = osk_dialogue_view();
             if (!dv->speaking && dv->nchoices > 1 && (frame / 240) % 2) in.pressed |= OSK_BTN_DOWN;
         }
-        F = osk_app_frame(&in, dt);
+        OskUiMapView mv;
+        const OskAppFrame *map = NULL; /* the map screen's world, instead of the game's */
+        if ((s_backdrop == 2 || s_backdrop < 0) && osk_ui_map_view(&mv)) map = osk_app_map_frame(mv.world, mv.eye, mv.yaw, mv.pitch);
+        else F = osk_app_frame(&in, dt);
         OSK_ZONE_END();
         OskAppLootRequest loot; /* I1: CROSS on a container / corpse -> transfer screen (pauses the game) */
         if (osk_app_take_loot_request(&loot) && !osk_ui_active() &&
@@ -1418,6 +1402,7 @@ int main(void) {
         if (am && !osk_ui_active() && actor_menu(am, who, npc, name)) osk_app_pause(1);
         if (osk_app_take_use_request(&furn) && !osk_ui_active()) use_furniture(furn);
         ui_context(&ctx, F);
+        ctx.map_shown = map != NULL;
         if (!osk_app_is_paused()) {
             osk_ui_map_update(F->player_pos, ctx.world_form, (int)F->interior);
             S.played = 1;
@@ -1426,20 +1411,22 @@ int main(void) {
         OSK_ZONE_BEGIN("gfx");
         osk_ui_swf_tick();
         backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
-        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && osk_gfx_rt_record(); /* T-RT */
+        const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !map && osk_gfx_rt_record(); /* T-RT */
         if (!rt_frame) {
             osk_gfx_rt_sync();
             osk_gfx_begin_frame();
         }
-        osk_gfx_set_sky_textures(F->sky_tex[0], F->sky_tex[1]); /* planar fallback cloud layers (0 = dome only) */
-        osk_gfx_set_sky_clouds(F->sky_clouds, F->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
-        osk_gfx_set_sky_night(&F->sky_night);                  /* stars, moons (with stars.osk) */
+        const OskAppFrame *seen = map ? map : F;
+        osk_gfx_set_sky_textures(seen->sky_tex[0], seen->sky_tex[1]); /* planar fallback cloud layers (0 = dome only) */
+        osk_gfx_set_sky_clouds(seen->sky_clouds, seen->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
+        osk_gfx_set_sky_night(&seen->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
-        if (s_backdrop == 2) osk_gfx_backdrop_draw(0xffffffffu);
+        if (map) osk_gfx_submit(&map->view, (OskDrawList *)&map->draws);
+        else if (s_backdrop == 2) osk_gfx_backdrop_draw(0xffffffffu);
         else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
         f32 fade = F->fade;
-        if (osk_ui_screen() != OSK_UI_NONE && s_backdrop <= 0 && fade < 0.45f) fade = 0.45f;
+        if (osk_ui_screen() != OSK_UI_NONE && s_backdrop <= 0 && !map && fade < 0.45f) fade = 0.45f;
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
         osk_gfx_fade(fade);
         OskUiDraw ud = {ui_text, NULL};

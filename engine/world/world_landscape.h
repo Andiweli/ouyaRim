@@ -19,6 +19,8 @@ void wl_build_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *ou
 /* world.c, T-LODHOLE: the exterior cell (x, y) hides its tree LOD: drawn + every mesh drawable (lod_cell_hide 1/2), or
  * ready (0, pre-T-LODHOLE). */
 int w_cell_hides_lod(s32 x, s32 y);
+/* world.c: the draws of a distant mesh. Returns 1 when drawable. */
+int w_emit_lod(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 level);
 
 /* ---- enable parents + external ref state (world_enable.c) ---- */
 OskResult we_init(u32 max_cells);
