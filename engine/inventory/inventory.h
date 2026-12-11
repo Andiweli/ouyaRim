@@ -115,6 +115,8 @@ int osk_items_npc_name(u32 npc_form, char *name, u32 cap);
 /* 3rd-person male model key of an armour (ARMA MOD2, weight-slider variant _1 applied) and whether it exists in the
  * mounted paks. Returns 0 when unknown. */
 u64 osk_items_armor_model(u32 armo_form, int first_person);
+/* Its path, as one of that race (0 = any) and sex wears it. */
+int osk_items_armor_path(u32 armo_form, u32 race, int female, int first_person, char *path, u32 cap);
 
 /* ---- things the player made: potions, improved and enchanted gear. Each has a form id of its own that the item
  * database knows like any other; osk_item_base() is the record it was made from. */

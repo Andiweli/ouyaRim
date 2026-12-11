@@ -172,17 +172,16 @@ static void test_sliders_move_vertices() {
     }
     std::free(a);
     std::free(b);
-    /* a tint change recolours the face */
+    /* a skin tone recolours the skin */
     OskCgSlider si;
     osk_cg_slider_info(&l, OSK_CG_S_SKIN_TONE, &si);
     CHECK_EQ(si.kind, OSK_CG_SK_LIST);
+    u8 t0[3], t1[3];
     l.v[OSK_CG_S_SKIN_TONE] = si.min;
-    u8 *c0 = (u8 *)osk_cg_build_part(&l, face, &n0, &ap);
+    CHECK(osk_cg_skin_color(&l, t0));
     l.v[OSK_CG_S_SKIN_TONE] = si.max;
-    u8 *c1 = (u8 *)osk_cg_build_part(&l, face, &n1, &ap);
-    if (c0 && c1) CHECK(std::memcmp(c0 + ((OskMeshHeader *)c0)->vertex_offset + 16, c1 + ((OskMeshHeader *)c1)->vertex_offset + 16, 4) != 0);
-    std::free(c0);
-    std::free(c1);
+    CHECK(osk_cg_skin_color(&l, t1));
+    CHECK(std::memcmp(t0, t1, 3) != 0);
     /* every preset of every race applies */
     for (u32 r = 0; r < osk_cg_race_count(); r++)
         for (int f = 0; f < 2; f++) {

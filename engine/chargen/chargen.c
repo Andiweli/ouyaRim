@@ -539,17 +539,27 @@ static int tint_preset(int t, u32 k, f32 rgb[3], f32 *val) {
     return 1;
 }
 
-/* Skin tone multiplier (white = texture as authored). */
+/* The skin's colour T (c*c + 2*T*c*(1 - c), as FaceGen and the NPCs' QNAM have it): the tone's colour laid over grey by its
+ * strength. */
 static void skin_tone(const OskCgLook *l, const OskCgRaceSex *rs, f32 out[3]) {
-    out[0] = out[1] = out[2] = 1.f;
+    out[0] = out[1] = out[2] = 0.5f;
     f32 c[3], v;
     if (!tint_preset(tint_nth(rs, OSK_CG_TINT_SKIN_TONE, 0), (u32)l->v[OSK_CG_S_SKIN_TONE], c, &v)) return;
-    f32 mx = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
-    if (mx <= 0.f) return;
-    for (int k = 0; k < 3; k++) out[k] = 1.f + (c[k] / mx - 1.f) * v * 0.6f;
+    for (int k = 0; k < 3; k++) out[k] = 0.5f + (c[k] - 0.5f) * v;
 }
 
-/* Per-vertex face tint: skin tone, then every chosen layer multiplied in by its mask coverage at the vertex. */
+int osk_cg_skin_color(const OskCgLook *l, u8 rgb[3]) {
+    const int ri = l && l->race ? osk_cg_race_find(l->race) : -1;
+    f32 t[3];
+    if (ri < 0) return 0;
+    skin_tone(l, &G.races[ri].sex[l->female], t);
+    for (int k = 0; k < 3; k++) rgb[k] = (u8)(t[k] * 255.f + 0.5f);
+    return 1;
+}
+
+/* Per-vertex face tint: every chosen layer is laid over the skin tone by its mask there, as FaceGen mixes its tint
+ * texture. The face is drawn with the tone itself (osk_cg_skin_color), so a vertex keeps what the layers change of it
+ * (of a mid colour, 0.5: the formula's 0.5 * (0.5 + T)). */
 static void face_tints(const OskCgLook *l, const OskCgRaceSex *rs, u32 nv, f32 *col) {
     f32 base[3];
     skin_tone(l, rs, base);
@@ -557,12 +567,11 @@ static void face_tints(const OskCgLook *l, const OskCgRaceSex *rs, u32 nv, f32 *
     const OskCgRace *r = &G.races[osk_cg_race_find(l->race)];
     u32 n = 0;
     u8 *m = (u8 *)read_key(osk_cg_tint_key(r->form, l->female), &n);
-    if (!m) return;
+    if (!m) goto done;
     const OskCgTintSamples *ts = (const OskCgTintSamples *)m;
     if (n < sizeof *ts || ts->magic != OSK_CG_TINTS_MAGIC || ts->vertex_count != nv ||
         sizeof *ts + (u64)ts->tint_count * nv > n || ts->tint_count != rs->tints_count) {
-        free(m);
-        return;
+        goto done;
     }
     const u8 *mask = m + sizeof *ts;
     for (u32 ti = 0; ti < ts->tint_count; ti++) {
@@ -583,10 +592,12 @@ static void face_tints(const OskCgLook *l, const OskCgRaceSex *rs, u32 nv, f32 *
         for (u32 i = 0; i < nv; i++) {
             f32 a = mask[(size_t)ti * nv + i] / 255.f * v;
             if (a <= 0.f) continue;
-            for (int ch = 0; ch < 3; ch++) col[i * 3 + ch] *= 1.f + (c[ch] * 1.6f - 1.f) * a * 0.7f;
+            for (int ch = 0; ch < 3; ch++) col[i * 3 + ch] += (c[ch] - col[i * 3 + ch]) * a;
         }
     }
+done:
     free(m);
+    for (u32 i = 0; i < nv * 3u; i++) col[i] = (0.5f + col[i]) / (0.5f + base[i % 3u]);
 }
 
 static void requantise(OskMeshHeader *h, u8 *vtx, const f32 *pos) {
@@ -703,7 +714,9 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
     }
     free(mp);
     /* colours */
-    if (part->type == OSK_CG_HP_HAIR || part->type == OSK_CG_HP_FACIAL_HAIR || part->type == OSK_CG_HP_BROWS) {
+    const OskMaterial *cls = (const OskMaterial *)(m + h->material_offset);
+    if (part->type == OSK_CG_HP_HAIR || part->type == OSK_CG_HP_FACIAL_HAIR || part->type == OSK_CG_HP_BROWS ||
+        (h->material_count && cls->shader_class == OSK_SHADER_HAIR)) { /* a hairline is a part of no kind */
         f32 hc[3] = {1.f, 1.f, 1.f};
         const OskCgColor *c = (u32)l->v[OSK_CG_S_HAIR_COLOR] < rs->hair_count
                                   ? color_at(lst(rs->hair_first + (u32)l->v[OSK_CG_S_HAIR_COLOR]))
@@ -727,6 +740,8 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
     } else if (part->form == rs->face_part) {
         face_tints(l, rs, nv, col);
         write_colors(vtx, nv, col, NULL);
+        OskMaterial *fm = (OskMaterial *)(m + h->material_offset); /* takes the skin's colour like the body */
+        for (u32 i = 0; i < h->material_count; i++) fm[i].shader_class = OSK_SHADER_SKIN;
     }
     /* TNAM texture set: the race's skin textures for the face */
     if (part->diffuse_key) {
@@ -741,8 +756,38 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
     return m;
 }
 
-/* Race skin mesh: weight blend between the _0 and _1 variants, skin tone in the vertex colours. */
-static void *build_skin(const OskCgLook *l, const char *path1, u32 *size, u64 *src_key) {
+/* A race skin's entry (osk/chargen.h): its model, slots and own textures. */
+typedef struct SkinEnt {
+    char path[160];
+    u32 slots;
+    u64 tex[3]; /* diffuse, normal, subsurface + specular; 0 = the model's */
+} SkinEnt;
+static int skin_entry(u32 str, SkinEnt *e) {
+    char s[640];
+    memset(e, 0, sizeof *e);
+    snprintf(s, sizeof s, "%s", osk_cg_str(str));
+    char *f[5] = {s};
+    u32 n = 1;
+    for (char *c = s; *c && n < 5; c++)
+        if (*c == '\t') *c = 0, f[n++] = c + 1;
+    snprintf(e->path, sizeof e->path, "%s", f[0]);
+    if (n > 1) e->slots = (u32)strtoul(f[1], NULL, 16);
+    else e->slots = strstr(s, "hands") ? 0x8u : strstr(s, "feet") ? 0x80u : strstr(s, "body") ? 0x4u : 0u;
+    for (u32 i = 2; i < n; i++) e->tex[i - 2] = *f[i] ? osk_path_key(f[i]) : 0;
+    return s[0] != 0;
+}
+
+static int skin_dress(OskMaterial *m, const SkinEnt *e) {
+    if (!e->tex[0] || !e->tex[1]) return 0;
+    m->diffuse_key = e->tex[0];
+    if (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) m->normal_key = e->tex[1]; /* the races' are; some sleeves' are not */
+    if (m->flags & OSK_MAT_SUBSURFACE) m->env_mask_key = e->tex[2] ? e->tex[2] : m->env_mask_key;
+    return 1;
+}
+
+/* Race skin (`e`) or worn mesh (`e` NULL): weight blend between the _0 and _1 variants, and the race's own skin where the
+ * mesh has bare arms or legs of the one that clothes are made on. NULL: nothing of it changes. */
+static void *build_skin(const OskCgLook *l, const char *path1, const SkinEnt *e, u32 *size, u64 *src_key) {
     *size = 0;
     char p0[256];
     snprintf(p0, sizeof p0, "%s", path1);
@@ -758,30 +803,56 @@ static void *build_skin(const OskCgLook *l, const char *path1, u32 *size, u64 *s
         return NULL;
     }
     *src_key = k1;
+    int changed = e != NULL;
     OskMeshHeader *h = (OskMeshHeader *)m1;
     u8 *vtx = m1 + h->vertex_offset;
     u32 nv = h->vertex_count;
-    u8 *m0 = k0 ? (u8 *)read_key(k0, &n0) : NULL;
-    f32 *pos = (f32 *)malloc(sizeof(f32) * 6u * nv);
-    if (!pos) {
-        free(m0);
-        free(m1);
-        return NULL;
-    }
-    if (m0 && mesh_ok(m0, n0) && ((OskMeshHeader *)m0)->vertex_count == nv) {
+    u8 *m0 = k0 && w < 0.995f ? (u8 *)read_key(k0, &n0) : NULL;
+    f32 *pos = m0 ? (f32 *)malloc(sizeof(f32) * 6u * nv) : NULL;
+    if (pos && mesh_ok(m0, n0) && ((OskMeshHeader *)m0)->vertex_count == nv) {
         positions(h, vtx, pos);
         positions((const OskMeshHeader *)m0, m0 + ((OskMeshHeader *)m0)->vertex_offset, pos + 3u * nv);
         for (u32 i = 0; i < 3u * nv; i++) pos[i] = pos[3u * nv + i] + (pos[i] - pos[3u * nv + i]) * w;
         requantise(h, vtx, pos);
+        changed = 1;
     }
     free(m0);
-    const OskCgRaceSex *rs = rsex(l);
-    f32 tone[3];
-    skin_tone(l, rs, tone);
-    write_colors(vtx, nv, NULL, tone);
     free(pos);
+    OskMaterial *mat = (OskMaterial *)(m1 + h->material_offset);
+    for (u32 i = 0; i < h->material_count; i++) {
+        if (e) { skin_dress(&mat[i], e); continue; }
+        if (mat[i].shader_class != OSK_SHADER_SKIN) continue;
+        u32 slot = 0;
+        static const char *const part[4] = {"malebody_1", "femalebody_1", "malehands_1", "femalehands_1"};
+        for (u32 k = 0; k < 4; k++) {
+            char tp[96];
+            snprintf(tp, sizeof tp, "textures/actors/character/%s/%s.dds", k & 1 ? "female" : "male", part[k]);
+            if (mat[i].diffuse_key == osk_path_key(tp)) slot = k < 2 ? 0x4u : 0x8u;
+        }
+        const OskCgRaceSex *rs = rsex(l);
+        SkinEnt s;
+        for (u32 k = 0; slot && k < rs->skin_count; k++)
+            if (skin_entry(lst(rs->skin_first + k), &s) && (s.slots & slot)) {
+                changed |= skin_dress(&mat[i], &s);
+                break;
+            }
+    }
+    if (!changed) {
+        free(m1);
+        return NULL;
+    }
     *size = n1;
     return m1;
+}
+
+u64 osk_cg_worn(const OskCgLook *l, const char *path, u64 *src, OskResMesh *res) {
+    u32 sz = 0;
+    void *m = l && l->race && osk_cg_race_find(l->race) >= 0 ? build_skin(l, path, NULL, &sz, src) : NULL;
+    if (!m) return 0;
+    const u64 key = osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('C', 'G', 'B', 'L'), ++G.build_serial, 0xFFu);
+    *res = osk_res_mesh_from_memory(key, m, sz, 1e6f);
+    free(m);
+    return *res ? key : 0;
 }
 
 static int add_part(const OskCgLook *l, const OskCgPart *p, const OskCgPart **list, u32 *n, int depth) {
@@ -842,12 +913,12 @@ u32 osk_cg_build(const OskCgLook *l, OskCgBuilt *out) {
         out->count++;
     }
     for (u32 i = 0; i < rs->skin_count && out->count < OSK_CG_MAX_MESHES; i++) {
-        const char *path = osk_cg_str(lst(rs->skin_first + i));
-        if (!*path) continue;
+        SkinEnt e;
+        if (!skin_entry(lst(rs->skin_first + i), &e)) continue;
         u64 a = osk_time_us();
         u32 sz = 0;
         u64 src = 0;
-        void *m = build_skin(l, path, &sz, &src);
+        void *m = build_skin(l, e.path, &e, &sz, &src);
         u64 b = osk_time_us();
         morph_us += (u32)(b - a);
         if (!m) continue;
@@ -861,7 +932,7 @@ u32 osk_cg_build(const OskCgLook *l, OskCgBuilt *out) {
         out->src_key[out->count] = src;
         out->res[out->count] = res;
         out->body_part[out->count] = 1;
-        out->biped[out->count] = strstr(path, "hands") ? 0x8u : strstr(path, "feet") ? 0x80u : strstr(path, "body") ? 0x4u : 0u;
+        out->biped[out->count] = e.slots & 0x4u ? 0x4u : e.slots & 0x488u;
         out->bytes += sz;
         out->count++;
     }

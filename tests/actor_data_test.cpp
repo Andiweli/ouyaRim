@@ -686,7 +686,8 @@ static void a1_checks(OskCollisionWorld *col) {
             CHECK(osk_actors_is_dead(creature));
         }
         if (human) osk_actors_command(human, OSK_ACTOR_CMD_DIE);
-        run_frames(10, v, player, col, &dl);
+        run_frames(120, v, player, col, &dl); /* falls where the ragdoll takes them */
+        if (human) { OskActorState sh; if (osk_actors_get(human, &sh)) std::memcpy(hpos, sh.pos, 12); }
         if (mover) { OskActorState sm; osk_actors_get(mover, &sm); std::memcpy(mpos, sm.pos, 12); }
         std::vector<u8> blob(osk_actors_save_bound());
         u32 bytes = osk_actors_save(blob.data(), (u32)blob.size());
@@ -704,7 +705,7 @@ static void a1_checks(OskCollisionWorld *col) {
             std::printf("a1 save: %u bytes; human %08X dead %d loaded %d at %.1f u from where it fell\n", bytes, human,
                         osk_actors_is_dead(human), k ? sh.loaded : -1, std::hypot(sh.pos[0] - hpos[0], sh.pos[1] - hpos[1]));
             CHECK(osk_actors_is_dead(human) && sh.dead);
-            CHECK(std::hypot(sh.pos[0] - hpos[0], sh.pos[1] - hpos[1]) < 2.f);
+            CHECK(std::hypot(sh.pos[0] - hpos[0], sh.pos[1] - hpos[1]) < 64.f); /* he falls again there */
         }
         if (creature) CHECK(osk_actors_is_dead(creature));
         if (mover) {

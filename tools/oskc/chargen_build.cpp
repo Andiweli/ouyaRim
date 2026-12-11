@@ -20,6 +20,7 @@
 #include <osk/skin.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -125,6 +126,8 @@ struct Db {
     std::map<u32, PresetData> presets;
     std::map<u32, std::vector<u32>> flst;
     std::map<u32, TxstData> txst;
+    std::map<u32, std::array<u32, 2>> arma_txst;  // ARMA -> the skin's texture set (male, female)
+    std::map<u32, u32> arma_slots;
     std::map<u32, std::vector<std::string>> arma_models;  // ARMA -> male/female model (2 entries)
     std::map<u32, std::vector<u32>> arma_races;           // ARMA -> RNAM + MODL races
     std::map<u32, std::vector<u32>> armo_addons;
@@ -213,6 +216,10 @@ struct Db {
                 for (const auto &s : d.subs())
                     if (s.type == tag("MODL") && s.size >= 4) rs.push_back(ref(r, rd32(s.data)));
                 arma_races[r.form_id] = std::move(rs);
+                for (int i = 0; i < 2; i++)
+                    if (const Subrecord *s = d.find(i ? tag("NAM1") : tag("NAM0")); s && s->size >= 4) arma_txst[r.form_id][i] = ref(r, rd32(s->data));
+                if (const Subrecord *s = d.find(tag("BODT")); s && s->size >= 4) arma_slots[r.form_id] = rd32(s->data);
+                else if (const Subrecord *s2 = d.find(tag("BOD2")); s2 && s2->size >= 4) arma_slots[r.form_id] = rd32(s2->data);
             } else if (t == tag("NPC_")) {
                 const Subrecord *acbs = d.find(tag("ACBS"));
                 if (!acbs || acbs->size < 4 || !(rd32(acbs->data) & 0x4)) continue; /* chargen presets only */
@@ -324,6 +331,24 @@ struct Db {
             }
         }
         races[x.form] = std::move(x);
+    }
+
+    // A skin model's slots and the race's own textures: "path|slots|diffuse|normal|sk & s" (osk/chargen.h, skins).
+    std::string skin_entry(const RaceData &r, int sex, const std::string &path, std::set<std::string> &textures) {
+        for (u32 a : armo_addons[r.skin]) {
+            const auto &rs = arma_races[a];
+            const auto &mo = arma_models[a];
+            if (std::find(rs.begin(), rs.end(), r.form) == rs.end() || (mo[sex].empty() ? mo[sex ^ 1] : mo[sex]) != path) continue;
+            auto tx = txst.find(arma_txst.count(a) ? arma_txst[a][sex] : 0);
+            std::string d, n, s;
+            if (tx != txst.end() && !tx->second.tex[0].empty() && !tx->second.tex[1].empty()) {
+                d = tx->second.tex[0], n = tx->second.tex[1];
+                if (!tx->second.tex[2].empty() || !tx->second.tex[7].empty()) s = subspec_path(tx->second.tex[2], tx->second.tex[7]);
+                for (auto &x : {d, n, s}) if (!x.empty()) textures.insert(x);
+            }
+            return fmt("%s\t%x\t%s\t%s\t%s", path.c_str(), arma_slots[a], d.c_str(), n.c_str(), s.c_str());
+        }
+        return path;
     }
 
     std::vector<std::string> skin_models(const RaceData &r, int sex) {
@@ -611,6 +636,12 @@ bool chargen_build(const ChargenOptions &o, ChargenResult &out) {
                     if (meshes.find(m0)) skin_paths.insert(m0);
                 }
             }
+    // the arms seen in first person that player_skin.osk has not
+    for (const char *f : {"1stpersonmalehandsargonian", "1stpersonfemalehandsargonian", "1stpersonfemalehands", "1stpersonfemalebody"})
+        for (const char *w : {"_0.nif", "_1.nif"}) {
+            std::string sp = std::string("meshes/actors/character/character assets/") + f + w;
+            if (meshes.find(sp)) skin_paths.insert(sp);
+        }
     for (auto &sp : skin_paths) {
         if (models.count(sp)) continue;
         ModelOut &m = models[sp];
@@ -869,7 +900,7 @@ bool chargen_build(const ChargenOptions &o, ChargenResult &out) {
             xs.hair_first = iw.push(hv);
             xs.face_sets_count = (u32)rs.face_sets.size();
             xs.face_sets_first = iw.push(rs.face_sets);
-            for (auto &m : db.skin_models(*r, s)) sk.push_back(iw.str(m));
+            for (auto &m : db.skin_models(*r, s)) sk.push_back(iw.str(db.skin_entry(*r, s, m, textures)));
             xs.skin_count = (u32)sk.size();
             xs.skin_first = iw.push(sk);
             xs.height = r->height[s];

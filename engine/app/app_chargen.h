@@ -15,6 +15,9 @@ void app_chargen_shutdown(void);
  * feet 0x80; tail always; head parts unless the hair slot 0x2 is covered, then the face only). Returns 0 when no
  * look is set (the caller keeps its defaults). */
 int app_chargen_body(u64 *meshes, u32 *count, u32 cap, u32 covered);
+void app_chargen_worn_begin(void);
+u64 app_chargen_worn(const char *path, u64 key);
+void app_chargen_worn_end(void);
 u32 app_chargen_revision(void);
 void app_chargen_save(OskSaveWriter *w);
 void app_chargen_load(const OskSaveImage *img); /* absent chunk = no look (default body) */

@@ -4500,20 +4500,39 @@ static u64 items_iron_fallback(u32 form) { /* G1 meshes when the ARMA rows are u
 
 static int items_mesh_exists(u64 k) { return k && osk_assets_find(k, NULL) != NULL; }
 
+/* The mesh of a worn thing on one of that race and sex: a woman's, else the man's. 0 = there is none. */
+static u64 items_worn_mesh(u32 form, u32 race, int female, int first) {
+    char path[220];
+    for (int sx = female ? 1 : 0; sx >= 0; sx--)
+        if (osk_items_armor_path(form, race, sx, first, path, sizeof path) && items_mesh_exists(osk_path_key(path)))
+            return app_chargen_worn(path, osk_path_key(path));
+    return 0;
+}
+static u64 items_bare_mesh(const char *a, const char *b, const char *c) { /* the first there is */
+    const char *const p[3] = {a, b, c};
+    for (u32 i = 0; i < 3; i++)
+        if (p[i] && items_mesh_exists(osk_path_key(p[i]))) return app_chargen_worn(p[i], osk_path_key(p[i]));
+    return 0;
+}
+
 /* Body meshes for the worn set: armour models that exist in the mounted paks, naked body parts for uncovered
  * body/hands/feet slots, the FaceGen head; 1st person: the cuirass's 1stperson model (else bare arms) + gauntlets. */
 static void items_body_equipment(const OskInvEquipStats *es) {
     OskBodyEquip be;
     memset(&be, 0, sizeof be);
     u32 covered = 0, cuirass = 0, gauntlets = 0;
+    const OskCgLook *look = osk_app_player_look();
+    const u32 race = look ? look->race : 0x00013746u;
+    const int female = look && look->female;
+    app_chargen_worn_begin();
     for (u32 i = 0; i < es->worn_count && be.count_3rd < 6; i++) {
         OskItemInfo it;
         osk_items_get(es->worn[i], &it);
         /* T-CHARGEN: the race menu shows the bare head (helmets/hoods/circlets come back when it closes) */
         if (osk_app_race_menu_open() && (it.biped & 0x1003u)) continue;
-        u64 k = osk_items_armor_model(es->worn[i], 0);
-        if (!items_mesh_exists(k)) k = items_iron_fallback(es->worn[i]);
-        if (!items_mesh_exists(k)) {
+        u64 k = items_worn_mesh(es->worn[i], race, female, 0);
+        if (!k && items_mesh_exists(items_iron_fallback(es->worn[i]))) k = items_iron_fallback(es->worn[i]);
+        if (!k) {
             OSK_LOGW("items: no body mesh for %s (%08x): slot shows the body", it.name, (unsigned)es->worn[i]);
             continue;
         }
@@ -4530,13 +4549,15 @@ static void items_body_equipment(const OskInvEquipStats *es) {
         if (!(covered & 0x80u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
         be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
     }
-    u64 k1 = cuirass ? osk_items_armor_model(cuirass, 1) : 0;
-    if (!items_mesh_exists(k1) && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
-    if (!items_mesh_exists(k1)) k1 = osk_path_key(ITEMS_CA "1stpersonmalebody_1.nif");
+    const int beast = race == 0x00013740u || race == 0x00013745u;
+    u64 k1 = cuirass ? items_worn_mesh(cuirass, race, female, 1) : 0;
+    if (!k1 && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
+    if (!k1) k1 = items_bare_mesh(female ? ITEMS_CA "1stpersonfemalebody_1.nif" : NULL, ITEMS_CA "1stpersonmalebody_1.nif", NULL);
     be.meshes_1st[be.count_1st++] = k1;
-    u64 kh = gauntlets ? osk_items_armor_model(gauntlets, 0) : 0;
-    if (!items_mesh_exists(kh) && gauntlets) kh = items_iron_fallback(gauntlets);
-    if (!items_mesh_exists(kh)) kh = osk_path_key(ITEMS_CA "1stpersonmalehands_1.nif");
+    u64 kh = gauntlets ? items_worn_mesh(gauntlets, race, female, 0) : 0;
+    if (!kh && gauntlets) kh = items_iron_fallback(gauntlets);
+    if (!kh) kh = items_bare_mesh(beast ? (female ? ITEMS_CA "1stpersonfemalehandsargonian_1.nif" : ITEMS_CA "1stpersonmalehandsargonian_1.nif") : NULL,
+                                  female ? ITEMS_CA "1stpersonfemalehands_1.nif" : NULL, ITEMS_CA "1stpersonmalehands_1.nif");
     be.meshes_1st[be.count_1st++] = kh;
     OskItemInfo w, sh;
     if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) be.weapon_key = w.model_key;
@@ -4544,6 +4565,7 @@ static void items_body_equipment(const OskInvEquipStats *es) {
     if (es->shield && osk_items_get(es->shield, &sh) && items_mesh_exists(sh.model_key)) be.shield_key = sh.model_key;
     else if (es->shield == 0x00012EB6u) be.shield_key = osk_path_key("meshes/armor/iron/shield.nif");
     osk_body_set_equipment(&be);
+    app_chargen_worn_end();
 }
 
 /* T-CHARGEN: re-applies the worn set to the body (the player's look changed). */

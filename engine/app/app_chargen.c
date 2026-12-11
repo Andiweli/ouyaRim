@@ -16,6 +16,7 @@ static struct {
     OskCgLook look;
     OskCgBuilt built;
     u32 rev;
+    struct { u64 path, key; OskResMesh res; u32 rev; u8 used; } worn[12]; /* worn meshes as this body wears them */
 } C;
 
 static void mount_opt(const char *root, const char *name) {
@@ -40,6 +41,8 @@ static void unalias(void) {
 
 void app_chargen_shutdown(void) {
     unalias();
+    app_chargen_worn_begin();
+    app_chargen_worn_end();
     osk_cg_built_release(&C.built);
     osk_cg_shutdown();
     memset(&C, 0, sizeof C);
@@ -86,6 +89,36 @@ int app_chargen_body(u64 *meshes, u32 *count, u32 cap, u32 covered) {
         meshes[(*count)++] = C.built.key[i];
     }
     return 1;
+}
+
+/* What the player wears, fitted to them (osk_cg_worn); `key` when nothing of it changes. begin .. end around the set. */
+void app_chargen_worn_begin(void) {
+    for (u32 i = 0; i < 12; i++) C.worn[i].used = 0;
+}
+u64 app_chargen_worn(const char *path, u64 key) {
+    if (!C.look.race || !key) return key;
+    int at = -1;
+    for (int i = 0; i < 12; i++) {
+        if (C.worn[i].path == key && C.worn[i].rev == C.rev) { C.worn[i].used = 1; return C.worn[i].key ? C.worn[i].key : key; }
+        if (at < 0 && !C.worn[i].path) at = i;
+    }
+    if (at < 0) return key;
+    u64 src = 0;
+    C.worn[at].path = key, C.worn[at].rev = C.rev, C.worn[at].used = 1, C.worn[at].res = 0;
+    C.worn[at].key = osk_cg_worn(&C.look, path, &src, &C.worn[at].res);
+    if (C.worn[at].key) osk_body_alias_mesh(C.worn[at].key, src);
+    return C.worn[at].key ? C.worn[at].key : key;
+}
+void app_chargen_worn_end(void) { /* the body has them by now */
+    for (u32 i = 0; i < 12; i++) {
+        if (C.worn[i].used || !C.worn[i].path) continue;
+        if (C.worn[i].key) osk_body_alias_mesh(C.worn[i].key, 0);
+        if (C.worn[i].res) osk_res_release(C.worn[i].res);
+        memset(&C.worn[i], 0, sizeof C.worn[i]);
+    }
+    u8 rgb[4] = {0};
+    if (C.look.race && osk_cg_skin_color(&C.look, rgb)) rgb[3] = 1;
+    osk_body_set_skin(rgb);
 }
 
 void app_chargen_save(OskSaveWriter *w) {

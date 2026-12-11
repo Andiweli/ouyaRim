@@ -682,11 +682,15 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
 }
 
 /* ------------------------------------------------------------------ draws */
+static u8 g_skin[4]; /* OskDrawItem.actor_tint of the player's skin */
+void osk_body_set_skin(const u8 rgba[4]) { memcpy(g_skin, rgba, 4); }
+
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
+    if (sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, g_skin, 4);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
     it->snow = 0;

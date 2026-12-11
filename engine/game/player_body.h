@@ -86,6 +86,7 @@ void osk_body_set_equipment(const OskBodyEquip *e);
 /* T-CHARGEN: `key` (a mesh registered with osk_res_mesh_from_memory, e.g. a morphed head) takes its skin palette and
  * bone binding from the pak mesh `src_key` it was built from. src_key 0 removes the alias. Up to 32 aliases. */
 void osk_body_alias_mesh(u64 key, u64 src_key);
+void osk_body_set_skin(const u8 rgba[4]); /* the colour of the player's skin (OskDrawItem.actor_tint) */
 
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);

@@ -281,32 +281,55 @@ int osk_items_npc_name(u32 npc, char *name, u32 cap) {
     return name[0] != 0;
 }
 
-/* ARMA model path: weight-slider meshes exist as _0/_1; the player uses _1 (as G1's iron set). */
-u64 osk_items_armor_model(u32 armo, int first_person) {
+/* ARMA model path: weight-slider meshes exist as _0/_1; the player uses _1 (as G1's iron set). The armour's addon made
+ * for the race (beasts have gauntlets and helmets of their own), else its first. */
+int osk_items_armor_path(u32 armo, u32 race, int female, int first_person, char *full, u32 cap) {
     OskItemInfo it;
+    full[0] = 0;
     if (!osk_items_get(armo, &it) || it.kind != OSK_ITEM_ARMOR || !it.addon || !inv_tab_has(T_ARMA, it.addon)) return 0;
     OskRecArma a;
-    if (!osk_rec_lookup_row(&D.t[T_ARMA], it.addon, &a, sizeof a) || !a.model[0]) return 0;
-    char path[200], full[220];
-    str_of(T_ASTR, a.model[0], path, sizeof path);
+    OskRecArmo row;
+    u32 ad[24];
+    const u32 base = osk_item_base(armo);
+    u32 n = race && inv_tab_has(T_ARMO, base) && osk_rec_lookup_row(&D.t[T_ARMO], base, &row, sizeof row) ? row.addons.count : 0;
+    if (n > 24) n = 24;
+    if (n && !osk_rec_lookup_list(&D.t[T_ARMO], row.addons, 1, ad, n)) n = 0;
+    u32 pick = it.addon;
+    for (u32 i = 0; i < n; i++) {
+        if (!inv_tab_has(T_ARMA, ad[i]) || !osk_rec_lookup_row(&D.t[T_ARMA], ad[i], &a, sizeof a)) continue;
+        u32 rc[64], nr = a.races.count > 64 ? 64 : a.races.count;
+        int ok = a.race == race;
+        if (!ok && nr && osk_rec_lookup_list(&D.t[T_ARMA], a.races, 1, rc, nr))
+            for (u32 k = 0; k < nr && !ok; k++) ok = rc[k] == race;
+        if (ok) { pick = ad[i]; break; }
+    }
+    if (!osk_rec_lookup_row(&D.t[T_ARMA], pick, &a, sizeof a)) return 0;
+    const int sx = female && a.model[1] ? 1 : 0;
+    if (!a.model[sx]) return 0;
+    char path[200];
+    str_of(T_ASTR, a.model[sx], path, sizeof path);
     if (!path[0]) return 0;
     for (char *p = path; *p; p++) {
         if (*p == '\\') *p = '/';
         else if (*p >= 'A' && *p <= 'Z') *p = (char)(*p + 32);
     }
-    size_t n = strlen(path);
-    if ((a.weight_slider[0] & 2u) && n > 6 && path[n - 6] == '_' && (path[n - 5] == '0' || path[n - 5] == '1'))
-        path[n - 5] = '1';
+    size_t len = strlen(path);
+    if ((a.weight_slider[sx] & 2u) && len > 6 && path[len - 6] == '_' && (path[len - 5] == '0' || path[len - 5] == '1'))
+        path[len - 5] = '1';
     const char *rel = strncmp(path, "meshes/", 7) == 0 ? path + 7 : path;
     if (first_person) {
         /* 1st-person variant: same folder, "1stperson" prefix on the file name (Skyrim convention) */
         const char *slash = strrchr(rel, '/');
         size_t dir = slash ? (size_t)(slash - rel + 1) : 0;
-        snprintf(full, sizeof full, "meshes/%.*s1stperson%s", (int)dir, rel, rel + dir);
+        snprintf(full, cap, "meshes/%.*s1stperson%s", (int)dir, rel, rel + dir);
     } else {
-        snprintf(full, sizeof full, "meshes/%s", rel);
+        snprintf(full, cap, "meshes/%s", rel);
     }
-    return inv_path_key(full);
+    return 1;
+}
+u64 osk_items_armor_model(u32 armo, int first_person) {
+    char full[220];
+    return osk_items_armor_path(armo, 0, 0, first_person, full, sizeof full) ? inv_path_key(full) : 0;
 }
 
 const char *osk_item_kind_name(u8 k) {

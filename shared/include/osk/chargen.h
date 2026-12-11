@@ -132,7 +132,8 @@ typedef struct OskCgRaceSex {
     u32 tints_first, tints_count;       /* tint table range (TINI order) */
     u32 face_sets_first, face_sets_count; /* list: TXST form ids (FTSM / FTSF, "Complexion") */
     u32 skin_first, skin_count;         /* list: string offsets of the race skin ARMA models ("..._1.nif": the runtime
-                                           picks _0 / _1 by weight) */
+                                           picks _0 / _1 by weight), each with the race's own look after tabs: biped slots
+                                           (hex), diffuse, normal and subsurface texture paths (empty = the model's) */
     u32 face_part;                      /* HDPT form of the default face part (morph + tint target) */
     f32 height;                         /* DATA height */
     u64 skeleton_key;                   /* osk_path_key of the skeleton .nif (anims.osk: .hkx) */
