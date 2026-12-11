@@ -49,8 +49,8 @@ def run_host() -> None:
 def find_vita3k() -> Path | None:
     candidates = [
         os.environ.get("VITA3K_BIN", ""),
-        "/Applications/Vita3K.app/Contents/MacOS/Vita3K",
         str(Path.home() / "vita3k/Vita3K.app/Contents/MacOS/Vita3K"),
+        "/Applications/Vita3K.app/Contents/MacOS/Vita3K",
     ]
     for c in candidates:
         if c and Path(c).is_file() and os.access(c, os.X_OK):
