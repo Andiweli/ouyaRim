@@ -175,6 +175,7 @@ typedef struct WorldState {
     s32 lod_near[4]; /* T-L1: loaded-cell rect (x0, y0, x1, y1, inclusive) that no LOD block above L4 may overlap */
     /* frame */
     u32 frame;
+    u32 lod_frame;          /* W.frame at the last lod_update: what it chose is drawn until the next one */
     u32 open_frame;         /* W.frame at the last osk_world_open* (fade grace) */
     f32 (*fade_mtx)[12];    /* T-S1: per-build scaled matrices of fading refs (this build's half of fade_mem) */
     f32 (*fade_mem)[12];    /* two halves: the render thread still reads the last build's while this one is written */
@@ -1153,6 +1154,7 @@ static void lod_release(u32 i) {
 
 static void lod_update(void) {
     W.stats.lod_selected = W.stats.lod_hidden = W.stats.lod_partial = W.stats.lod_hole_cells = 0;
+    W.lod_frame = W.frame;
     if (!W.cfg.lod_enabled || W.mode != MODE_EXTERIOR || !W.hdr->lod_count) return;
     OskLodSelect sel;
     memset(&sel, 0, sizeof sel);
@@ -2834,7 +2836,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     /* distant LOD */
     for (u32 i = 0; i < W.lod_active_count && !v->local_map; i++) {
         LodActive *la = &W.lod_active[i];
-        if (la->selected_frame != W.frame) continue;
+        if (la->selected_frame != W.lod_frame) continue;
         const OskWorldLodEntry *le = &W.lods[la->entry];
         if (PV.bits && PV.lod_ok && pvs_hidden(PV.h->lod_first_bit + la->entry)) {
             st->lod_culled++;

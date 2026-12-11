@@ -471,7 +471,7 @@ void osk_res_touch(OskResHandle h, f32 priority) {
     if (!g_touch_ahead) s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
     /* resident with everything it needs: its place in the cache needs no more than a refresh every few updates (each one
      * walks the mesh's textures, all over memory) */
-    if (s->settled && R.frame - s->touch_frame < 4u + (idx & 3u) && priority <= s->priority * 1.25f) return;
+    if (s->settled && R.frame - s->touch_frame < 2u + (idx & 1u) && priority <= s->priority * 1.25f) return;
     if (s->touch_frame == R.frame && priority <= s->priority) return;
     s->priority = (s->touch_frame == R.frame && s->priority > priority) ? s->priority : priority;
     s->touch_frame = R.frame;
