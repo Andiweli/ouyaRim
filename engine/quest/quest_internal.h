@@ -137,7 +137,7 @@ typedef struct AiActor {
     u8 here, here_place;       /* here: the package is "where it is" (no location): a ride or a MoveTo takes that place along */
     u8 act, act_n;             /* OSK_QAI_ACT_*, how many */
     u32 perch;                 /* a dragon's perch in the package */
-    u8 nwp, iwp, wp_none, pad_wp; /* points, next point, 1 = no path for this goal (walk straight) */
+    u8 nwp, iwp, wp_none, flies; /* points, next point, 1 = no path for this goal (walk straight) */
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; u16 tick, inside; } AiTrigIn; /* T-QUEST8: tick: checks since the last OnTrigger; inside: a script wants OnTrigger */
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */
@@ -310,7 +310,7 @@ struct OskQuestSys {
     u32 ntethers;
     struct { u32 ref, idle; } idle_play[OSK_Q_RIDERS]; /* T-INTROVIS: Actor.PlayIdle of riders (cart idles) */
     u32 nidle_play;
-    struct { u32 ref; const char *clip, *next; f32 len, t, pos[3], rot[3]; } pose[4]; /* Helgen's block: who plays what there */
+    struct { u32 ref; f32 t, pos[3], rot[3]; u8 at; } pose[4]; /* Helgen's block: who plays what there */
     u32 npose;
     u32 tied[16], ntied;   /* came off a prisoners' cart: their hands stay bound until the dragon */
     f32 player_vehicle_pos[3];

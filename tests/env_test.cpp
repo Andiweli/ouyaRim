@@ -396,8 +396,8 @@ static void test_transition(OskEnv &e) {
     CHECK(s.transition == 0.0f && s.rain == 0.0f);
     CHECK(s.weather_form_id == ID_RAIN && s.previous_weather_form_id == ID_CLEAR);
     CHECK_NEAR(s.colors[OSK_WC_SKY_UPPER][0], a.colors[OSK_WC_SKY_UPPER][0], 1e-5);
-    // trans_delta 255 -> 2 per game hour
-    osk_env_update(&e, 0.25f, &s);
+    // trans_delta 255 -> 12 per game hour
+    osk_env_update(&e, 0.25f / 6.f, &s);
     CHECK_NEAR(s.transition, 0.5, 1e-5);
     osk_env_set_time(&e, 12.0f, 1);
     osk_env_evaluate(&e, &s);
@@ -426,7 +426,7 @@ static void test_transition(OskEnv &e) {
         }
         CHECK(seen == (n >= 32 ? 0xFFFFFFFFu : (1u << n) - 1u) && in > 0 && out > 0);
     }
-    osk_env_update(&e, 0.125f, &s);
+    osk_env_update(&e, 0.125f / 6.f, &s);
     CHECK(s.rain > 0.3f && s.rain < 0.7f);
     osk_env_update(&e, 1.0f, &s);
     CHECK(s.transition == 1.0f && s.rain == 1.0f && s.snow == 0.0f);

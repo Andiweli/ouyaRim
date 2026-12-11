@@ -5,6 +5,7 @@
 #include "world/light_slots.h"
 
 #include <osk/collision.h>
+#include <osk/fpcam.h>
 #include <osk/hash.h>
 #include <osk/records.h>
 #include <osk/records_door.h>
@@ -3160,7 +3161,7 @@ static int q3_walker(void *user, u32 ref, f32 pos[3]) {
     f32 p[3], h[3];
     u64 clip;
     if (DR.phase != OSK_APP_TRANSITION_NONE || !osk_actors_get(ref, &as) || !as.loaded || as.dead || as.dragon) return 0;
-    if (osk_quest_ref_pose(qs, ref, p, h, &clip) || osk_quest_rider_seat(qs, ref, p, &h[0])) return 0;
+    if (osk_quest_ref_pose(qs, ref, p, h, &clip, NULL, NULL) || osk_quest_rider_seat(qs, ref, p, &h[0])) return 0;
     memcpy(pos, as.pos, sizeof as.pos);
     return as.talking || as.combat || as.visible ? 2 : 1;
 }
@@ -3475,6 +3476,7 @@ static struct {
     f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
     f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
     int ride_have, ride_faced, on_block;
+    f32 pose_from[3], pose_look[2], pose_t; /* the view as an animation of his takes it over */
     f32 ride_t;            /* how long that clip has gone on */
     f32 exit_face;         /* getting off: the way his head faced last frame */
     int leave;             /* something had him: he is to be put on the ground at .. */
@@ -3821,28 +3823,101 @@ static void ride_leave(void) {
     A.player.view_yaw = A.camera.yaw;
     OSK_LOGI("quest: the player is let go at (%.0f %.0f %.0f)", (double)p[0], (double)p[1], (double)p[2]);
 }
+/* What the player sees in an animation of his own (fpcam.osk): eye p and its right, ahead and up, in the clip's place. */
+static struct { const OskFpcamHeader *h; int tried; } FP;
+static void fpcam_load(void) {
+    OskPak *pak;
+    const OskPakEntry *e = FP.tried ? NULL : osk_assets_find(osk_path_key(OSK_FPCAM_KEY_PATH), &pak);
+    FP.tried = 1;
+    void *b = e && e->size >= sizeof(OskFpcamHeader) ? malloc(e->size) : NULL;
+    if (!b) return;
+    const OskFpcamHeader *h = (const OskFpcamHeader *)b;
+    if (osk_pak_read_sync(pak, e, 0, b, e->size) == (s64)e->size && h->magic == OSK_FPCAM_MAGIC && h->version == OSK_FPCAM_VERSION &&
+        sizeof *h + (u64)h->track_count * sizeof(OskFpcamTrack) + (u64)h->key_count * 28u <= e->size) {
+        FP.h = h;
+        osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+    } else {
+        OSK_LOGW("app: first-person camera tracks invalid");
+        free(b);
+    }
+}
+static int fpcam_at(u64 clip, f32 t, f32 p[3], f32 m[9]) {
+    fpcam_load();
+    if (!FP.h) return 0;
+    const OskFpcamTrack *tr = (const OskFpcamTrack *)(FP.h + 1), *end = tr + FP.h->track_count;
+    const f32 *key = (const f32 *)(const void *)end;
+    while (tr < end && tr->clip != clip) tr++;
+    if (tr == end || !tr->key_count || tr->key_first + tr->key_count > FP.h->key_count) return 0;
+    f32 x = t * tr->hz, last = (f32)(tr->key_count - 1);
+    x = x < 0.f ? 0.f : x > last ? last : x;
+    const u32 i = (u32)x, j = i + 1 < tr->key_count ? i + 1 : i;
+    const f32 w = x - (f32)i, *a = key + (tr->key_first + i) * 7, *b = key + (tr->key_first + j) * 7;
+    f32 q[4], d = 0.f, l = 0.f;
+    for (int k = 0; k < 4; k++) d += a[3 + k] * b[3 + k];
+    for (int k = 0; k < 4; k++) q[k] = a[3 + k] + ((d < 0.f ? -b[3 + k] : b[3 + k]) - a[3 + k]) * w, l += q[k] * q[k];
+    l = l > 1e-8f ? 1.f / sqrtf(l) : 1.f;
+    const f32 qx = q[0] * l, qy = q[1] * l, qz = q[2] * l, qw = q[3] * l;
+    for (int k = 0; k < 3; k++) p[k] = a[k] + (b[k] - a[k]) * w;
+    m[0] = 1.f - 2.f * (qy * qy + qz * qz), m[1] = 2.f * (qx * qy - qz * qw), m[2] = 2.f * (qx * qz + qy * qw);
+    m[3] = 2.f * (qx * qy + qz * qw), m[4] = 1.f - 2.f * (qx * qx + qz * qz), m[5] = 2.f * (qy * qz - qx * qw);
+    m[6] = 2.f * (qx * qz - qy * qw), m[7] = 2.f * (qy * qz + qx * qw), m[8] = 1.f - 2.f * (qx * qx + qy * qy);
+    return 1;
+}
+/* His animation has the player: the eye goes with it. */
+static void pose_view(const f32 anchor[3], const f32 rot[3], const f32 eye[3], const f32 m[9], f32 dt) {
+    f32 r[9], p[3], right[3], ahead[3], r0[3], u0[3];
+    osk_refr_rot3(rot, r);
+    for (int k = 0; k < 3; k++) {
+        p[k] = anchor[k] + r[k * 3] * eye[0] + r[k * 3 + 1] * eye[1] + r[k * 3 + 2] * eye[2];
+        right[k] = r[k * 3] * m[0] + r[k * 3 + 1] * m[3] + r[k * 3 + 2] * m[6];
+        ahead[k] = r[k * 3] * m[1] + r[k * 3 + 1] * m[4] + r[k * 3 + 2] * m[7];
+    }
+    if (!QG.on_block) { /* from where he stood and looked */
+        for (int k = 0; k < 3; k++) QG.pose_from[k] = A.camera.pos[k] - p[k];
+        QG.pose_look[0] = A.camera.yaw, QG.pose_look[1] = A.camera.pitch;
+        QG.pose_t = 0.f;
+    }
+    QG.pose_t += dt;
+    f32 w = QG.pose_t < 1.f ? QG.pose_t : 1.f;
+    w = w * w * (3.f - 2.f * w);
+    const f32 len = sqrtf(ahead[0] * ahead[0] + ahead[1] * ahead[1]), yaw = atan2f(ahead[0], ahead[1]), pitch = atan2f(ahead[2], len);
+    A.camera.mode = OSK_CAMERA_FIRST;
+    A.camera.roll = 0.f;
+    A.camera.yaw = yaw, A.camera.pitch = pitch;
+    osk_camera_basis(&A.camera, NULL, r0, u0);
+    A.camera.roll = w * atan2f(-(right[0] * u0[0] + right[1] * u0[1] + right[2] * u0[2]), right[0] * r0[0] + right[1] * r0[1] + right[2] * r0[2]);
+    A.camera.yaw = QG.pose_look[0] + wrapf_pi(yaw - QG.pose_look[0]) * w;
+    A.camera.pitch = QG.pose_look[1] + (pitch - QG.pose_look[1]) * w;
+    for (int k = 0; k < 3; k++) p[k] += QG.pose_from[k] * (1.f - w);
+    memcpy(QG.leave_at, p, sizeof p);
+    QG.leave_at[2] = anchor[2] + 24.f;
+    QG.leave = 1;
+    p[2] -= osk_player_eye_height(&A.player);
+    osk_player_place(&A.player, p, A.camera.yaw);
+    A.player.view_yaw = A.camera.yaw;
+    QG.on_block = 1;
+}
 static int ride_player(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
     u64 pose;
-    if (qs && DR.phase == OSK_APP_TRANSITION_NONE && osk_quest_ref_pose(qs, 0x14u, anchor, rot, &pose)) {
-        /* his head on Helgen's block: the eye is the clip's head, turned to the headsman and the tower behind him */
-        f32 hd[3], r[9], p[3];
-        if (!osk_actors_idle_bone(pose, "NPC Head [Head]", hd)) return 1; /* loading */
-        osk_refr_rot3(rot, r);
-        for (int k = 0; k < 3; k++) p[k] = anchor[k] + r[k * 3] * hd[0] + r[k * 3 + 1] * hd[1] + r[k * 3 + 2] * hd[2];
-        p[2] -= osk_player_eye_height(&A.player);
-        if (!QG.on_block) { A.camera.yaw = rot[2] - 1.5f; A.camera.pitch = 0.3f; }
-        QG.on_block = 1;
-        f32 body[3];
-        if (clip_place(pose, "NPC Pelvis [Pelv]", 0.f, anchor, r, body, NULL, NULL)) {
-            memcpy(QG.leave_at, body, sizeof body);
-            QG.leave_at[2] = anchor[2] + 24.f;
-            QG.leave = 1;
+    f32 pose_t;
+    int goes_round;
+    if (qs && DR.phase == OSK_APP_TRANSITION_NONE && osk_quest_ref_pose(qs, 0x14u, anchor, rot, &pose, &pose_t, &goes_round)) {
+        /* his head on Helgen's block */
+        f32 eye[3], m[9];
+        if (!fpcam_at(pose, goes_round ? fmodf(pose_t, 9.133f) : pose_t, eye, m)) { /* no track: the head of the clip, turned to the headsman */
+            static const f32 level[9] = {0.f, -1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+            if (!osk_actors_idle_bone(pose, "NPC Head [Head]", eye)) return 1; /* loading */
+            memcpy(m, level, sizeof m);
         }
-        osk_player_place(&A.player, p, rot[2]);
-        A.player.view_yaw = A.camera.yaw;
+        pose_view(anchor, rot, eye, m, dt);
         return 1;
+    }
+    if (A.camera.roll != 0.f) { /* he holds his head up again */
+        const f32 k = 4.f * dt;
+        A.camera.roll -= A.camera.roll * (k < 1.f ? k : 1.f);
+        if (fabsf(A.camera.roll) < 0.005f) A.camera.roll = 0.f;
     }
     QG.on_block = 0;
     if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) {
@@ -4016,7 +4091,7 @@ static void qg_directives(f32 dt) {
             f32 r = d[i].exact ? 20.f : d[i].radius > 32.f ? d[i].radius : 32.f;
             const int there = dist <= r;
             f32 want = there ? d[i].heading : atan2f(dx, dy);
-            if (!there && !QG.riding) {
+            if (!there && !QG.riding && !QG.on_block) {
                 f32 mx = A.player.pos[0] - QG.walk_from[0], my = A.player.pos[1] - QG.walk_from[1];
                 QG.walk_stuck = mx * mx + my * my > 16.f * 16.f ? 0.f : QG.walk_stuck + dt;
                 if (QG.walk_stuck == 0.f) QG.walk_from[0] = A.player.pos[0], QG.walk_from[1] = A.player.pos[1];
@@ -4031,7 +4106,7 @@ static void qg_directives(f32 dt) {
                 }
             }
             QG.look_t -= dt;
-            if ((!there || d[i].faces) && QG.look_t <= 0.f && !QG.riding) { /* the view turns the way he walks, unless it is being turned */
+            if ((!there || d[i].faces) && QG.look_t <= 0.f && !QG.riding && !QG.on_block) { /* the view turns the way he walks, unless it is being turned */
                 f32 k = 2.5f * dt;
                 A.camera.yaw += wrapf_pi(want - A.camera.yaw) * (k < 1.f ? k : 1.f);
                 A.camera.pitch -= A.camera.pitch * (k < 1.f ? k : 1.f);
@@ -4062,7 +4137,9 @@ static void qg_directives(f32 dt) {
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
-            if (osk_quest_ref_pose(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip)) { /* at Helgen's block */
+            int goes_round;
+            if (osk_quest_ref_pose(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip, &ad.t, &goes_round)) { /* at Helgen's block */
+                ad.loop = (u8)goes_round;
                 memcpy(ad.goal, ad.anchor, sizeof ad.goal);
                 ad.heading = ad.anchor_rot[2];
                 ad.kind = 2;
@@ -5298,6 +5375,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     mount("env.osk");
+    mount("fpcam.osk"); /* optional: what the player sees in animations of his (osk-anim fpcam) */
     mount("roomenv.osk"); /* optional: lighting of single rooms (osk-env --rooms) */
     { /* T-SKY: optional cloud-layer geometry (osk-sky, osk/sky.h); absent = planar cloud fallback */
         char path[512];

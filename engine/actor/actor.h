@@ -309,6 +309,8 @@ typedef struct OskActorDirective {
     u8 tied;    /* hands bound */
     u8 drawn; /* weapon in hand */
     u8 unarmed; /* no weapon or shield shown */
+    u8 loop;                /* kind 2 with `once`: the clip goes round all the same */
+    f32 t;                  /* kind 2 with `once`: how far the clip is */
     u8 kind, speed, once, still; /* still (kind 1): he stands where he arrives, no wandering about; once (kind 2): the idle clip plays one time and its last pose stays, a killed actor's too;
                              * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
                              * `heading` every frame, idle pose, no walking / ground snap (vehicle seat) */

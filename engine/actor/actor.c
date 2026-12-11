@@ -86,7 +86,7 @@ typedef struct SetRead { u8 set, slot; } SetRead;
 enum { FU_SIT_FRONT = 0, FU_SIT_LEFT, FU_SIT_RIGHT, FU_BED_LEFT, FU_BED_RIGHT, FU_BEDROLL, FU_LEAN_WALL, FU_LEAN_TABLE,
        FU_LEAN_RAIL, FU_FORGE, FU_ANVIL, FU_GRIND, FU_CHOP, FU_TANNING, FU_COOK, FU_ALCHEMY, FU_ENCHANT, FU_COUNT };
 enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_COUNT };
-#define QIDLE_MAX 24 /* T-INTROVIS: distinct quest idle clips per set (MQ101 carts: 4 prisoners + driver, idle/sway/exit) */
+#define QIDLE_MAX 48 /* T-INTROVIS: distinct quest idle clips per set (MQ101 carts: 4 prisoners + driver, idle/sway/exit) */
 static const char *const kFurnClips[FU_COUNT][FC_COUNT] = {
     {"chair_frontentervar1", "chair_idlebasevar2", "chair_frontexit"},
     {"chair_leftenter", "chair_idlebasevar2", "chair_leftexit"},
@@ -244,7 +244,9 @@ typedef struct Actor {
     u8 q_still, q_unarmed, q_faces, q_exact, q_tied;
     s8 tied_slot;          /* the bound hands' clip, -1 */
     f32 turn_v;            /* how fast he is turning (rad/s, + = to his right) */
-    u8 q_once;                /* directive idle clip: one time, over death too */
+    u8 q_once, q_loop;        /* directive idle clip: one time; goes round */
+    f32 q_t;                  /* ... how far it is */
+    f32 q_ease[4], q_ease_t;  /* stepping into its place: what is left of the way there (x y z, heading) */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
     f32 q_anchor[3], q_anchor_rot[3], qi_t;
     f32 bound[4];                  /* the last pose's bounding sphere, actor space (w = 0: none yet) */
@@ -2426,7 +2428,7 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
     a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
     if (d > 6000.f && a->hidden_t > 0.5f) { memcpy(a->pos, goal, sizeof a->pos); d = 0.f; }
     f32 v = d * 1.5f;
-    if (v > 1500.f) v = 1500.f;
+    if (v > 2400.f) v = 2400.f;
     f32 step = v * dt;
     if (d > 1e-3f) {
         if (step > d) step = d;
@@ -2507,8 +2509,7 @@ static int rag_begin(Actor *a) {
 
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     if (a->combat_dead) {
-        const int acting = a->q_once && a->qi_slot >= 0 && a->qi_t < G.sets[a->set].qidle[a->qi_slot].clip.duration - 0.05f; /* dying by a clip */
-        if (a->rag == RAG_NONE && col && !acting) rag_begin(a);
+        if (a->rag == RAG_NONE && col) rag_begin(a);
         if (a->rag == RAG_LANDED) {
             int gok = 0;
             const f32 gz = col ? ground_z(col, a->pos[0], a->pos[1], a->pos[2], &gok) : 0.f;
@@ -2534,12 +2535,14 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
         if (a->furn_state) furn_cancel(a);
         if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
+        const f32 was[4] = {a->pos[0], a->pos[1], a->pos[2], a->heading};
         memcpy(a->pos, a->q_goal, sizeof a->pos);
         a->heading = a->q_heading;
         /* T-INTROVIS: the cart idle the script played (IdleCartPrisonerAIdle ...) seats the body on its bench from the
          * cart's origin; standing idle at the logical seat until the clip is loaded */
         int qi = qidle_get(&G.sets[a->set], a->q_idle);
         if (qi < 0 && a->qi_slot >= 0) qi = a->qi_slot; /* until the next one is loaded */
+        if (qi < 0 && a->q_once) { memcpy(a->pos, was, sizeof a->pos); a->heading = was[3]; }
         if (qi >= 0) {
             if (qi != a->qi_slot) a->qi_t = 0.f;
             /* body centre for culling; the male set may not hold the clip yet (a female rider): retried until it does */
@@ -2549,7 +2552,23 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             memcpy(a->pos, a->q_anchor, sizeof a->pos);
             a->heading = a->q_anchor_rot[2];
             const int off = cart_exit(G.sets[a->set].qidle[qi].key);
-            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->qi_t + dt, !a->q_once && !off);
+            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->q_once ? a->q_t : a->qi_t + dt, a->q_once ? a->q_loop : !off);
+            if (a->q_once) {
+                if (a->qi_slot < 0) { /* from where he stands */
+                    const f32 dx = was[0] - a->q_anchor[0], dy = was[1] - a->q_anchor[1], dz = was[2] - a->q_anchor[2];
+                    const int near = dx * dx + dy * dy < 160.f * 160.f && fabsf(dz) < 64.f;
+                    a->q_ease[0] = dx, a->q_ease[1] = dy, a->q_ease[2] = dz, a->q_ease[3] = wrap_pi(was[3] - a->q_anchor_rot[2]);
+                    a->q_ease_t = near ? 0.6f : 0.f;
+                }
+                if (a->q_ease_t > 0.f) {
+                    a->q_ease_t -= dt;
+                    f32 w = a->q_ease_t > 0.f ? a->q_ease_t / 0.6f : 0.f;
+                    w = w * w * (3.f - 2.f * w);
+                    for (int k = 0; k < 3; k++) a->pos[k] += a->q_ease[k] * w;
+                    a->q_anchor_rot[2] += a->q_ease[3] * w;
+                    a->heading = a->q_anchor_rot[2];
+                }
+            }
             f32 m[12];
             if (off && osk_actors_idle_bone_at(a->q_idle, "NPC Pelvis [Pelv]", a->qi_t, m, NULL))
                 a->qi_body[0] = m[3], a->qi_body[1] = m[7], a->qi_body[2] = m[11];
@@ -2932,9 +2951,11 @@ static void anim_job(void *arg) {
                 }
             }
             if (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok) { /* T-INTROVIS: cart idle replaces the pose */
-                osk_anim_pose_bind(&S->skel, b->pa);
-                osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, b->pa);
-                if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, b->pa);
+                OskAnimPose *to = a->q_once && a->q_ease_t > 0.f ? b->pb : b->pa;
+                osk_anim_pose_bind(&S->skel, to);
+                osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, to);
+                if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, to);
+                if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / 0.6f, S->skel.bone_count);
             }
             if (a->arm_st & 1 && S->have[ARM_CLIP(a->arm_kind, AC_EQUIP)]) { /* drawing or putting away the weapon: the arms */
                 const OskAnimClip *ec = &S->clip[ARM_CLIP(a->arm_kind, AC_EQUIP)];
@@ -4387,6 +4408,8 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_act_n = d->act_n;
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
     a->q_once = a->q_idle && d->once;
+    a->q_loop = d->loop;
+    a->q_t = d->t;
     if (!a->q_idle) a->qi_slot = -1;
     memcpy(a->q_anchor, d->anchor, sizeof a->q_anchor);
     memcpy(a->q_anchor_rot, d->anchor_rot, sizeof a->q_anchor_rot);

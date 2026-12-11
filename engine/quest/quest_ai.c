@@ -28,6 +28,9 @@
 #define SCAN_NEAR 8192.f /* T-QUEST8: the last slots are for actors this near to the player */
 #define SCAN_NEAR_SLOTS 24
 #define TRIG_PERIOD 0.1f
+#define POSE_BLOCK 0x000AA7CCu    /* MQ101's block */
+static int block_mark(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading);
+static void pose_enter(OskQuestSys *qs, u32 ref);
 #define ANIM_DELAY 2.0f        /* PlayIdle -> registered animation event */
 #define ANIM_FALLBACK 6.0f     /* registered event with no animation call seen: delivered after this (emulated) */
 #define ABSTRACT_KILL_TIME 4.0f
@@ -507,6 +510,11 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         a->target = tgt_ref;
         a->kind = s ? OSK_QAI_DIR_USE : OSK_QAI_DIR_HOLD;
         a->radius = 64.f;
+        if (tgt_ref == POSE_BLOCK) { /* each to his own side of it */
+            f32 turn;
+            block_mark(qs, a->ref, a->goal, &turn);
+            a->radius = 40.f;
+        }
         break;
     }
     case OSK_AIPROC_ACTIVATE:
@@ -621,6 +629,36 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
     return 0;
 }
 
+/* Dragons fly where a package sends them (the game's speed for it: Dragon_Flying_MT), slower as they come down on it. */
+#define DRAGON_SPEED 2000.f
+static int ai_flies(OskQuestSys *qs, AiActor *a) {
+    if (!a->flies) {
+        const OskRecNpc *n = osk_q_traits_npc(qs, a->ref);
+        a->flies = n ? osk_q_npc_has_keyword(qs, n, 0x00035D59u) /* ActorTypeDragon */ ? 2 : 1 : 0;
+    }
+    return a->flies == 2;
+}
+static f32 dist3d(const f32 a[3], const f32 b[3]) {
+    const f32 x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return sqrtf(x * x + y * y + z * z);
+}
+static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) {
+    f32 to[3];
+    memcpy(to, a->goal, sizeof to);
+    if (a->perch) osk_q_ref_loc(qs, a->perch, to, NULL, NULL, NULL);
+    const f32 over = dist2d(cur->pos, to) * 0.3f - 400.f;
+    to[2] += over < 0.f ? 0.f : over > 2000.f ? 2000.f : over; /* high while it is far */
+    const f32 d = dist3d(cur->pos, to);
+    f32 v = d * 1.2f + 60.f;
+    if (v > DRAGON_SPEED) v = DRAGON_SPEED;
+    const f32 k = d > v * dt ? v * dt / d : 1.f;
+    for (int i = 0; i < 3; i++) cur->pos[i] += (to[i] - cur->pos[i]) * k;
+    set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
+    a->moving = 1;
+    qs->ai_st.moves_logical++;
+    return over <= 0.f && d <= (radius > 64.f ? radius : 64.f);
+}
+
 /* Moves `a` towards its goal (logically, unless the game reports it live). Returns 1 when within radius. */
 static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     Spot cur;
@@ -632,11 +670,13 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     if (!a->live && !osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell)) return 1; /* nowhere: done */
     /* logical walkers step onto markers (patrol nodes, travel refs): a road trigger a few units wide can sit right on the
      * last node (MQ101 stage 20); a location radius (> 128) is a real "anywhere within" */
+    if (a->perch && ai_flies(qs, a)) radius = 64.f; /* on it, not near it */
     const f32 walk_r = radius;
     if (!a->live && radius <= 128.f) radius = 8.f;
     int here = same_space(cur.world, cur.cell, a->goal_world, a->goal_cell);
     if (here && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
+    if (here && ai_flies(qs, a)) return fly_step(qs, a, &cur, walk_r, dt);
     /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */
     f32 tgt[3];
     const OskRecDoor *door = NULL;
@@ -970,7 +1010,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             f32 need = a->proc == OSK_AIPROC_USE_IDLE_MARKER ? (ar && ar->param > 0 ? ar->param : 5.f) : 1.5f;
             if (a->moving) { a->moving = 0; a->t = 0; }
             /* getting into furniture activates it (chopping block, beds, levers used as markers...) */
-            if (!a->used && a->target) { a->used = 1; osk_quest_activate(qs, a->target, a->ref); }
+            if (!a->used && a->target) { a->used = 1; osk_quest_activate(qs, a->target, a->ref); if (a->target == POSE_BLOCK) pose_enter(qs, a->ref); }
             fin = a->t >= need;
         }
         break;
@@ -1565,13 +1605,36 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap) {
 }
 
 /* ---------------------------------------------------------------- poses at Helgen's chopping block */
-/* The furniture's three marks (HeadChoppingBlock.nif, its own frame): headsman, the one who kneels, his guard. The
- * clips are authored from there; the graph that starts them in the game is not ours to run, so the idles are named. */
-#define POSE_BLOCK 0x000AA7CCu    /* MQ101's block */
+/* The furniture's three marks (HeadChoppingBlock.nif, its own frame): headsman, the one who kneels, his guard. Each
+ * stands on his own and what he does there is authored from it. The graph that plays these clips in the game is not
+ * ours to run: its order and times are here (animationdatasinglefile.txt). */
 #define POSE_HEADSMAN 0x000AA7D6u /* what the script makes the headsman of */
 #define POSE_GUARD 0x000654F7u
-#define POSE_AXE 12.f
+#define POSE_AXE 11.839f /* Decapitate */
+enum {
+    PO_NONE, PO_DIES, PO_EE_ENTER, PO_EE_IDLE, PO_EE_CHOP, PO_EE_PLAYER, PO_EE_BLOCK, PO_EE_THROWN, PO_ER_ENTER, PO_ER_IDLE, PO_ER_CHOP,
+    PO_ER_PLAYER, PO_ER_WAIT, PO_ER_RAISE, PO_ER_FALL, PO_GU_STAND, PO_GU_CHOP, PO_GU_PUSH
+};
 #define POSE_CLIP(n) "meshes/actors/character/animations/aoexecution" n ".hkx"
+static const struct { const char *clip; f32 len; u8 next, loop; } kPose[] = { /* len 0: until something else */
+    [PO_EE_ENTER] = {POSE_CLIP("eeenter"), 1.3f, PO_EE_IDLE, 0},
+    [PO_EE_IDLE] = {POSE_CLIP("eeidle"), 0.f, 0, 1},
+    [PO_EE_CHOP] = {POSE_CLIP("eechop"), 16.606f, PO_DIES, 0},
+    [PO_EE_PLAYER] = {POSE_CLIP("eechop"), 5.868f, PO_EE_BLOCK, 0},
+    [PO_EE_BLOCK] = {POSE_CLIP("eeidleonblockplayer"), 0.f, 0, 1},
+    [PO_EE_THROWN] = {POSE_CLIP("eealduinreaction"), 10.667f, PO_NONE, 0},
+    [PO_ER_ENTER] = {POSE_CLIP("erenter"), 1.3f, PO_ER_IDLE, 0},
+    [PO_ER_IDLE] = {POSE_CLIP("eridle"), 0.f, 0, 1},
+    [PO_ER_CHOP] = {POSE_CLIP("erchop"), 19.5f, PO_ER_IDLE, 0},
+    [PO_ER_PLAYER] = {POSE_CLIP("erchopplayer"), 11.f, PO_ER_WAIT, 0},
+    [PO_ER_WAIT] = {POSE_CLIP("erchopplayerwait"), 0.f, 0, 1},
+    [PO_ER_RAISE] = {POSE_CLIP("erchopplayerraiseaxe"), 0.f, 0, 0},
+    [PO_ER_FALL] = {POSE_CLIP("erchopplayerfall"), 9.436f, PO_DIES, 0},
+    [PO_GU_STAND] = {POSE_CLIP("guardenter"), 0.f, 0, 0},
+    [PO_GU_PUSH] = {POSE_CLIP("guardchop"), 8.f, PO_GU_STAND, 0},
+    [PO_GU_CHOP] = {POSE_CLIP("guardchop"), 19.5f, PO_GU_STAND, 0},
+};
+static int pose_stands(u32 at) { return at == PO_EE_ENTER || at == PO_EE_IDLE || at == PO_ER_ENTER || at == PO_ER_IDLE || at == PO_GU_STAND; }
 static u32 pose_find(const OskQuestSys *qs, u32 ref) {
     u32 k = 0;
     while (k < qs->npose && qs->pose[k].ref != ref) k++;
@@ -1581,60 +1644,88 @@ static void pose_stop(OskQuestSys *qs, u32 ref) {
     u32 k = pose_find(qs, ref);
     if (k < qs->npose) qs->pose[k] = qs->pose[--qs->npose];
 }
-static void pose_start(OskQuestSys *qs, u32 ref, int mark, const char *clip, f32 len, const char *next) {
+/* 0 the headsman's, 1 the one he is there for, 2 the guard's */
+static int block_mark(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading) {
     static const f32 m[3][3] = {{0.f, 0.f, 0.f}, {68.77f, 87.66f, 4.71f}, {101.27f, 116.63f, 4.1f}}; /* x, y, turn */
+    const int k = ref == POSE_GUARD ? 2 : osk_quest_dynamic_base(qs, ref) == POSE_HEADSMAN ? 0 : 1;
     f32 p[3], rot[3] = {0.f, 0.f, 0.f};
-    u32 w, c, k = pose_find(qs, ref);
-    if (!ref || !osk_q_ref_loc(qs, POSE_BLOCK, p, rot, &w, &c)) return;
+    u32 w, c;
+    if (!osk_q_ref_loc(qs, POSE_BLOCK, p, rot, &w, &c)) return -1;
+    const f32 sn = sinf(rot[2]), cs = cosf(rot[2]);
+    pos[0] = p[0] + cs * m[k][0] + sn * m[k][1];
+    pos[1] = p[1] - sn * m[k][0] + cs * m[k][1];
+    pos[2] = p[2];
+    *heading = rot[2] + m[k][2];
+    return k;
+}
+static void pose_start(OskQuestSys *qs, u32 ref, u32 at) {
+    f32 p[3], turn;
+    u32 k = pose_find(qs, ref);
+    if (!ref || block_mark(qs, ref, p, &turn) < 0) return;
     if (k == qs->npose) {
         if (k == OSK_ARRAY_COUNT(qs->pose)) return;
         qs->npose++;
     }
     memset(&qs->pose[k], 0, sizeof qs->pose[k]);
     qs->pose[k].ref = ref;
-    qs->pose[k].clip = clip;
-    qs->pose[k].next = next;
-    qs->pose[k].len = len;
-    const f32 sn = sinf(rot[2]), cs = cosf(rot[2]);
-    qs->pose[k].pos[0] = p[0] + cs * m[mark][0] + sn * m[mark][1];
-    qs->pose[k].pos[1] = p[1] - sn * m[mark][0] + cs * m[mark][1];
-    qs->pose[k].pos[2] = p[2];
-    qs->pose[k].rot[2] = rot[2] + m[mark][2];
+    qs->pose[k].at = (u8)at;
+    memcpy(qs->pose[k].pos, p, sizeof p);
+    qs->pose[k].rot[2] = turn;
+    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE pose %s on %08X", kPose[at].clip, (unsigned)ref);
+}
+/* he is at the block: his hands behind his back, his axe in front of him */
+static void pose_enter(OskQuestSys *qs, u32 ref) {
+    f32 p[3], turn;
+    const int mark = block_mark(qs, ref, p, &turn);
+    const u32 k = pose_find(qs, ref);
+    if (mark >= 0 && k == qs->npose) pose_start(qs, ref, mark == 0 ? PO_ER_ENTER : mark == 1 ? PO_EE_ENTER : PO_GU_STAND);
 }
 static void pose_update(OskQuestSys *qs, f32 dt) {
     for (u32 k = 0; k < qs->npose; k++) {
+        const u32 at = qs->pose[k].at, ref = qs->pose[k].ref;
+        const AiActor *a = ai_find(qs, ref);
+        if (ref_dead(qs, ref) || (pose_stands(at) && a && a->target != POSE_BLOCK)) { /* sent elsewhere */
+            qs->pose[k--] = qs->pose[--qs->npose];
+            continue;
+        }
         qs->pose[k].t += dt;
-        if (qs->pose[k].len <= 0.f || qs->pose[k].t < qs->pose[k].len) continue; /* len 0: until something else */
-        if (qs->pose[k].next) {
-            qs->pose[k].clip = qs->pose[k].next;
-            qs->pose[k].next = NULL;
-            qs->pose[k].t = 0.f;
-            qs->pose[k].len = 9.6f;
-        } else qs->pose[k--] = qs->pose[--qs->npose];
+        if (kPose[at].len <= 0.f || qs->pose[k].t < kPose[at].len) continue;
+        qs->pose[k].t = 0.f;
+        qs->pose[k].at = kPose[at].next;
+        if (kPose[at].next > PO_DIES) continue;
+        qs->pose[k--] = qs->pose[--qs->npose];
+        if (kPose[at].next == PO_DIES) osk_q_actor_died(qs, ref, 0); /* no one's kill: no story event (people stopped to talk about it) */
     }
 }
 static void pose_idle(OskQuestSys *qs, u32 self, u32 idle) {
-    const u32 made = osk_quest_dynamic_base(qs, self);
+    const u32 made = osk_quest_dynamic_base(qs, self), k = pose_find(qs, self), at = k < qs->npose ? qs->pose[k].at : PO_NONE;
+    const AiActor *g = ai_find(qs, POSE_GUARD);
+    const int guarded = g && g->target == POSE_BLOCK;
     if (idle == 0x00074EC5u) { /* IdleHeadChop on the prisoner; the two he was given as dependents play theirs */
-        pose_start(qs, self, 1, POSE_CLIP("eechop"), 0.f, NULL);
+        pose_start(qs, self, PO_EE_CHOP);
         for (u32 i = 0; i < qs->ref_cap; i++)
-            if ((qs->refs[i].flags & RS_DYNAMIC) && qs->refs[i].base == POSE_HEADSMAN) pose_start(qs, qs->refs[i].form, 0, POSE_CLIP("erchop"), 19.9f, NULL);
-        pose_start(qs, POSE_GUARD, 2, POSE_CLIP("guardchop"), 19.9f, NULL);
+            if ((qs->refs[i].flags & RS_DYNAMIC) && qs->refs[i].base == POSE_HEADSMAN) pose_start(qs, qs->refs[i].form, PO_ER_CHOP);
+        pose_start(qs, POSE_GUARD, PO_GU_CHOP);
     } else if (idle == 0x000F95BEu) { /* IdleExecutionerChop_Player */
-        if (self == OSK_PLAYER_REF) pose_start(qs, self, 1, POSE_CLIP("eeidleonblockplayer"), 0.f, NULL);
-        else if (made == POSE_HEADSMAN) pose_start(qs, self, 0, POSE_CLIP("erchopplayer"), 0.f, NULL);
+        if (self == OSK_PLAYER_REF) {
+            pose_start(qs, self, PO_EE_PLAYER);
+            if (guarded) pose_start(qs, POSE_GUARD, PO_GU_PUSH); /* her foot puts him on it */
+        } else if (made == POSE_HEADSMAN) pose_start(qs, self, PO_ER_PLAYER);
     } else if (idle == 0x0010EB3Cu && made == POSE_HEADSMAN) { /* ExecutionNextClip: the axe goes up, he is thrown */
-        u32 k = pose_find(qs, self);
-        if (k == qs->npose || strcmp(qs->pose[k].clip, POSE_CLIP("erchopplayerraiseaxe")))
-            pose_start(qs, self, 0, POSE_CLIP("erchopplayerraiseaxe"), 2.6f, POSE_CLIP("erchopplayerfall"));
+        if (at == PO_ER_PLAYER || at == PO_ER_WAIT) pose_start(qs, self, PO_ER_RAISE);
+        else if (at == PO_ER_RAISE) pose_start(qs, self, PO_ER_FALL);
+    } else if ((idle == 0x00106AE7u || idle == 0x00100F21u) && self == OSK_PLAYER_REF) { /* thrown off it by the dragon's voice */
+        pose_start(qs, self, PO_EE_THROWN);
     } else pose_stop(qs, self);
 }
-int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip) {
+int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip, f32 *t, int *loop) {
     const u32 k = pose_find(qs, ref);
     if (k == qs->npose) return 0;
     memcpy(pos, qs->pose[k].pos, 12);
     memcpy(rot, qs->pose[k].rot, 12);
-    *clip = osk_path_key(qs->pose[k].clip);
+    *clip = osk_path_key(kPose[qs->pose[k].at].clip);
+    if (t) *t = qs->pose[k].t;
+    if (loop) *loop = kPose[qs->pose[k].at].loop;
     return 1;
 }
 
@@ -1646,29 +1737,51 @@ static int anim_victim_ready(OskQuestSys *qs, u32 sender) {
     const AiActor *a = ai_find(qs, sender);
     return a && a->done && (a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_USE_IDLE_MARKER);
 }
+/* A dragon on its way down: its scripts hear of it when it is (Alduin on the tower at Helgen). 1 now, 0 not yet, -1 not that. */
+#define ANIM_LANDS 25.f
+static int anim_lands(OskQuestSys *qs, u32 sender, const char *name) {
+    const int lands = !strcmp(name, "FlightLanding"), hits = !strcmp(name, "TowerLandImpact");
+    AiActor *a = lands || hits ? ai_find(qs, sender) : NULL;
+    f32 p[3], at[3];
+    if (!a || !ai_flies(qs, a)) return -1;
+    if (!a->perch || !osk_q_ref_loc(qs, a->perch, p, NULL, NULL, NULL) || !osk_q_ref_loc(qs, sender, at, NULL, NULL, NULL)) return 0;
+    return dist3d(p, at) < (lands ? 2200.f : 140.f);
+}
+/* What a dragon does in a fight, heard by its own script (shakes, blows): only when it does. */
+static int anim_of_fight(const char *name) {
+    const size_t n = strlen(name);
+    return (!strncmp(name, "Dragon", 6) && n > 12 && !strcmp(name + n - 6, "Effect")) || !strcmp(name, "DragonKnockbackEvent") ||
+           !strcmp(name, "flightCrashLandStart");
+}
 static void anim_update(OskQuestSys *qs, f32 dt) {
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
         AiAnimReg *g = &qs->anim[i];
         if (!g->name) continue;
         if (anim_is_death(qs->anim_names[i])) {
+            int posed = 0; /* dies when he has slid off it */
             if (ref_dead(qs, g->sender) || !anim_victim_ready(qs, g->sender)) { g->age = 0.f; continue; }
             {
                 u32 k = pose_find(qs, g->sender); /* at the block: when the axe falls */
-                if (k < qs->npose ? qs->pose[k].t < POSE_AXE : g->age < ANIM_DELAY) { g->age += dt; continue; }
+                posed = k < qs->npose;
+                if (posed ? qs->pose[k].t < POSE_AXE || qs->pose[k].at != PO_EE_CHOP : g->age < ANIM_DELAY) { g->age += dt; continue; }
             }
             OskScriptValue args[2] = {osk_script_obj(g->sender, 0), osk_script_string(qs->vm, qs->anim_names[i])};
             OskScriptValue recv = g->recv;
             u32 victim = g->sender;
             memset(g, 0, sizeof *g); /* one kill */
             if (qs->n_onanimationevent != OSK_SCR_NONE) osk_script_send_event(qs->vm, recv, qs->n_onanimationevent, args, 2);
-            osk_q_actor_died(qs, victim, 0); /* no one's kill: no story event (people stopped to talk about it) */
+            if (!posed) osk_q_actor_died(qs, victim, 0); /* no one's kill, as above */
             qs->q3.kills++;
             qs->ai_st.anim_events_emulated++;
             qs->ai_st.abstract_kills++;
             if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE anim death %s on %08X", args[1].type ? "event" : "", victim);
             continue;
         }
+        const int came = anim_lands(qs, g->sender, qs->anim_names[i]);
+        if (!came && g->age < ANIM_LANDS) { g->age += dt; continue; } /* on the wing still */
+        if (came > 0 && g->left <= 0.f && g->age < ANIM_LANDS) g->left = qs->anim_names[i][0] == 'T' ? 0.8f : 0.01f, g->age = ANIM_LANDS;
         g->age += dt;
+        if (anim_of_fight(qs->anim_names[i])) { if (g->left > 0.f && (g->left -= dt) <= 0.f) g->left = 0.f; continue; } /* no one plays it */
         if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK) g->left = 0.01f;
         if (g->left <= 0.f) continue;
         g->left -= dt;
@@ -2453,6 +2566,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
             d->faces = 1;
             d->heading = rot[2];
         }
+        if (a->proc == OSK_AIPROC_SIT && a->target == POSE_BLOCK && block_mark(qs, a->ref, mp, &d->heading) >= 0) d->exact = d->faces = 1;
     }
     memcpy(d->goal, a->goal, 12);
     d->act = a->act;
@@ -3336,6 +3450,11 @@ static int n_register_anim(OskScriptCall *c, void *u) {
     strncpy(qs->anim_names[slot], name, sizeof qs->anim_names[slot] - 1);
     qs->anim_names[slot][sizeof qs->anim_names[slot] - 1] = 0;
     qs->ai_st.anim_regs++;
+    {   /* the player, thrown off the block: the script asks to hear of it right after it has begun */
+        const u32 k = pose_find(qs, sender);
+        if (sender == OSK_PLAYER_REF && k < qs->npose && qs->pose[k].at == PO_EE_THROWN)
+            g->left = (!strcmp(name, "PlayImod") ? 1.589f : 10.667f) - qs->pose[k].t;
+    }
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE anim register %s on %08X for %08X/%u", name, sender, g->recv.v.u, g->recv.aux);
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;
@@ -3386,9 +3505,10 @@ static int n_play_idle(OskScriptCall *c, void *u) {
                 if (qs->anim[i].name && qs->anim[i].sender == self && qs->anim[i].left > 0.f) qs->anim[i].left = down[k].len;
         }
     }
-    if (idle == 0x000F95BEu) /* the block: long enough to see the axe go up */
-        for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
-            if (qs->anim[i].name && qs->anim[i].sender == self && qs->anim[i].left > 0.f) qs->anim[i].left = 9.f;
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS && (idle == 0x000F95BEu || idle == 0x00106AE7u); i++) { /* the player at the block */
+        if (!qs->anim[i].name || qs->anim[i].sender != self || qs->anim[i].left <= 0.f) continue;
+        qs->anim[i].left = idle == 0x000F95BEu ? 9.f : !strcmp(qs->anim_names[i], "PlayImod") ? 1.589f : 10.667f;
+    }
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;
 }

@@ -6,11 +6,18 @@
 //        or prefix*>", "extend <out.hkx>|<base.hkx>|<skeleton.nif>|<bone prefix>" (T-CHARS4, needs --meshes)
 //        (without a list, the built-in humanoid + creature set is used: osk-anim builtin-list all).
 //        --skip-pak: entries the base pak already holds are not written (overlay paks, T-CHARS4).
+//   osk-anim fpcam   <Animations.bsa> <out.osk> [first-person anim...]   the first-person camera's way through them
+//        (osk/fpcam.h; default: the ones at Helgen's chopping block)
 //   osk-anim builtin-list [all|sets]   prints the built-in line list (sets = osk/anim_sets.h only)
 #include "anim_build.h"
 #include "anim_motion.h"
 #include "hkx.h"
 #include "hkx_bsa.h"
+
+#include "common/pak_writer.h"
+
+#include <osk/fpcam.h>
+#include <osk/hash.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -20,6 +27,94 @@
 #include <string>
 
 using namespace oskanim;
+
+// The first-person skeleton's camera bone through each clip, the clip's own motion added.
+static int cmd_fpcam(const HkxBsa &bsa, const char *out, std::vector<std::string> list) {
+    static const char dir[] = "meshes/actors/character/_1stperson/";
+    if (list.empty())
+        for (const char *n : {"enter", "idle", "chop", "idleonblockplayer", "alduinreaction"})
+            list.push_back(std::string(dir) + "animations/aoexecutionee" + n + ".hkx");
+    std::string err;
+    std::vector<u8> d;
+    auto load = [&](const std::string &path, HkxPack &pk) {
+        const HkxBsaFile *f = bsa.find(path);
+        return f && bsa.extract(*f, d, &err) && pk.parse(d, &err);
+    };
+    HkxPack sp;
+    std::vector<HkxSkeleton> sks;
+    if (!load(std::string(dir) + "characterassets/skeletonfirst.hkx", sp) || !hkx_read_skeletons(sp, sks, &err)) {
+        std::fprintf(stderr, "first-person skeleton: %s\n", err.c_str());
+        return 1;
+    }
+    const HkxSkeleton *sk = anim_pick_skeleton(sks);
+    int cam = -1;
+    for (size_t b = 0; b < sk->bones.size(); b++) if (sk->bones[b].find("Camera1st") != std::string::npos) cam = (int)b;
+    if (cam < 0 || sk->parents[cam] != 0) { std::fprintf(stderr, "no camera bone under the root\n"); return 1; }
+    std::map<std::string, AnimBehaviorData> motion;
+    std::vector<AdProject> projects;
+    std::string rep;
+    const HkxBsaFile *mf = bsa.find("meshes/animationdatasinglefile.txt");
+    if (mf && bsa.extract(*mf, d, &err) && ad_parse(std::string(d.begin(), d.end()), projects, &err))
+        ad_resolve_project(bsa, projects, "FirstPerson.txt", "meshes/actors/character/_1stperson", motion, &rep, &err);
+    std::map<u64, std::vector<f32>> tracks;
+    const f32 hz = 30.f;
+    for (auto &raw : list) {
+        const std::string path = hkx_norm_path(raw);
+        HkxPack ap;
+        HkxSplineAnim an;
+        HkxBinding bd;
+        if (!load(path, ap) || !hkx_read_animation(ap, an, bd, &err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+        AnimBuildOptions opt;
+        std::vector<u8> pl = anim_build_oska(*sk, 0, an, bd, opt, nullptr, &err);
+        if (pl.empty()) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+        const AdMotion *mo = motion.count(path) ? motion[path].motion : nullptr;
+        std::vector<f32> keys;
+        const int n = (int)(an.duration * hz + 0.5f) + 1;
+        RefPose rp;
+        for (int i = 0; i < n; i++) {
+            const double t = std::min((double)an.duration, (double)i / hz);
+            rp.init(*sk);
+            anim_ref_sample(pl.data(), pl.size(), t, rp);
+            f32 k[7];
+            for (int c = 0; c < 3; c++) k[c] = (f32)(rp.t[c] + rp.t[cam * 3 + c]); // the root never turns
+            for (int c = 0; c < 4; c++) k[3 + c] = (f32)rp.q[cam * 4 + c];
+            if (mo && mo->duration > 0.f && !mo->trans.empty()) { // keyed from nothing at the start
+                f32 t0 = 0.f, a[3] = {0.f, 0.f, 0.f};
+                for (auto &v : mo->trans) {
+                    if (t <= v[0] || &v == &mo->trans.back()) {
+                        const f32 w = v[0] > t0 ? std::min(1.f, ((f32)t - t0) / (v[0] - t0)) : 1.f;
+                        for (int c = 0; c < 3; c++) k[c] += a[c] + (v[1 + c] - a[c]) * w;
+                        break;
+                    }
+                    t0 = v[0];
+                    for (int c = 0; c < 3; c++) a[c] = v[1 + c];
+                }
+            }
+            keys.insert(keys.end(), k, k + 7);
+        }
+        std::string third = path;
+        third.erase(third.find("_1stperson/"), std::strlen("_1stperson/"));
+        std::printf("%s: %d keys%s\n", third.c_str(), n, mo ? ", moves" : "");
+        tracks[osk_path_key(third.c_str())] = std::move(keys);
+    }
+    OskFpcamHeader h = {OSK_FPCAM_MAGIC, OSK_FPCAM_VERSION, (u32)tracks.size(), 0};
+    std::vector<OskFpcamTrack> rows;
+    std::vector<f32> all;
+    for (auto &kv : tracks) {
+        rows.push_back({kv.first, (u32)(all.size() / 7), (u32)(kv.second.size() / 7), hz, 0});
+        all.insert(all.end(), kv.second.begin(), kv.second.end());
+    }
+    h.key_count = (u32)(all.size() / 7);
+    std::vector<u8> b((const u8 *)&h, (const u8 *)(&h + 1));
+    b.insert(b.end(), (const u8 *)rows.data(), (const u8 *)(rows.data() + rows.size()));
+    b.insert(b.end(), (const u8 *)all.data(), (const u8 *)(all.data() + all.size()));
+    osk::PakWriter pw;
+    if (!pw.open(out) || !pw.add(osk_path_key(OSK_FPCAM_KEY_PATH), OSK_ASSET_RAW, b.data(), b.size(), OSK_FPCAM_KEY_PATH) || !pw.finish()) {
+        std::fprintf(stderr, "error: cannot write %s\n", out);
+        return 1;
+    }
+    return 0;
+}
 
 static int usage() {
     std::fprintf(stderr,
@@ -101,6 +196,7 @@ int main(int argc, char **argv) {
             if (f.path.compare(0, prefix.size(), prefix) == 0) std::printf("%9u %s\n", f.size, f.path.c_str());
         return 0;
     }
+    if (cmd == "fpcam" && argc >= 4) return cmd_fpcam(bsa, argv[3], std::vector<std::string>(argv + 4, argv + argc));
     if (cmd == "dump" && argc >= 4) return cmd_dump(bsa, argv[3]);
     if (cmd == "motion" && argc >= 5) {  // osk-anim motion <bsa> <Project.txt> <project dir> [anim path]
         const HkxBsaFile *f = bsa.find("meshes/animationdatasinglefile.txt");

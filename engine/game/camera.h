@@ -19,6 +19,7 @@ typedef struct OskCamera {
     const OskGameSettings *settings;
     OskCameraMode mode;
     f32 yaw, pitch;
+    f32 roll;          /* head on its side: > 0 leans to the right */
     f32 pos[3];        /* result of the last update; the free camera's state */
     f32 zoom;          /* wanted third-person distance */
     f32 distance;      /* current third-person distance (pulled in by collision) */

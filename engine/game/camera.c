@@ -14,10 +14,19 @@ void osk_camera_init(OskCamera *c, const OskGameSettings *s, f32 yaw) {
 void osk_camera_basis(const OskCamera *c, f32 forward[3], f32 right[3], f32 up[3]) {
     f32 sy = sinf(c->yaw), cy = cosf(c->yaw), sp = sinf(c->pitch), cp = cosf(c->pitch);
     f32 f[3] = { sy * cp, cy * cp, sp };
-    f32 r[3] = { cy, -sy, 0 };
+    f32 r[3] = { cy, -sy, 0 }, u[3];
+    gm_cross(u, r, f);
+    if (c->roll != 0.f) {
+        const f32 cr = cosf(c->roll), sr = sinf(c->roll);
+        for (int k = 0; k < 3; k++) {
+            const f32 x = r[k], z = u[k];
+            r[k] = x * cr - z * sr;
+            u[k] = z * cr + x * sr;
+        }
+    }
     if (forward) gm_copy(forward, f);
     if (right) gm_copy(right, r);
-    if (up) gm_cross(up, r, f);
+    if (up) gm_copy(up, u);
 }
 
 static f32 look_curve(const OskGameSettings *s, f32 v) {
