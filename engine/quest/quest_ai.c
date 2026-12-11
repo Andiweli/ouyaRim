@@ -847,10 +847,22 @@ static int greet_waits(OskQuestSys *qs, AiActor *a) {
     return 1;
 }
 
+#define PKDT_ONCE_PER_DAY 0x400u
+/* Done today already, and not meant to be done twice (the dragon's flight to the Western Watchtower: after it he fights). */
+static int done_today(const OskQuestSys *qs, u32 ref, u32 pkg) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(qs->once); i++)
+        if (qs->once[i].pkg == pkg && qs->once[i].ref == ref && qs->once[i].day == (s32)qs->game_days) return 1;
+    return 0;
+}
 static void package_done(OskQuestSys *qs, AiActor *a) {
     if (a->done) return;
     a->done = 1;
     a->done_pkg = a->pkg;
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (p && (p->pkdt_flags & PKDT_ONCE_PER_DAY)) {
+        const u32 k = qs->once_at++ % OSK_ARRAY_COUNT(qs->once);
+        qs->once[k].ref = a->ref, qs->once[k].pkg = a->pkg, qs->once[k].day = (s32)qs->game_days;
+    }
     a->kind = OSK_QAI_DIR_HOLD;
     qs->ai_st.packages_completed++;
     pkg_fragment(qs, a, a->pkg, OSK_SCR_FK_END);
@@ -1250,7 +1262,7 @@ static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         int prio = qs->qrows[qi].priority;
         if (prio <= best_prio) continue;
-        if (!pkg_ok(qs, qs->qapk[i].pkg, qs->qkeys[qi], a->ref, 1)) continue;
+        if (done_today(qs, a->ref, qs->qapk[i].pkg) || !pkg_ok(qs, qs->qapk[i].pkg, qs->qkeys[qi], a->ref, 1)) continue;
         best = qs->qapk[i].pkg; best_q = qs->qkeys[qi]; best_prio = prio;
     }
     if (best) { *quest = best_q; *src = AI_SRC_ALIAS; return best; }
@@ -1261,7 +1273,7 @@ static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u
         if (l) {
             const u32 *e = osk_rec_list(qs->t.npkg, *l, 1);
             for (u32 j = 0; j < l->count; j++)
-                if (pkg_ok(qs, e[j], 0, a->ref, 1)) { *src = AI_SRC_NPC; return e[j]; }
+                if (!done_today(qs, a->ref, e[j]) && pkg_ok(qs, e[j], 0, a->ref, 1)) { *src = AI_SRC_NPC; return e[j]; }
         }
     }
     return 0;

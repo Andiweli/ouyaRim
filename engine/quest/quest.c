@@ -1479,6 +1479,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
      * globals changed after the save do not survive), the story event in flight, then the script VM (instances,
      * timers, suspended threads and queued events of the session being replaced) before its blob is loaded */
     memset(qs->scenes, 0, sizeof qs->scenes);
+    memset(qs->once, 0, sizeof qs->once);
     qs->nstop_clear = 0;
     qs->nscene_stop = 0;
     qs->nstart_jobs = qs->nstart_waiters = 0; /* T-QSPIKE: starts in flight belong to the replaced session */

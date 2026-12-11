@@ -255,6 +255,8 @@ struct OskQuestSys {
     f32 player_pos[3];
     u32 player_world, player_cell;
     double game_days;
+    struct { u32 ref, pkg; s32 day; } once[32]; /* packages done that are for once a day (PKDT 0x400) */
+    u32 once_at;
     /* HUD: most recently displayed open objective */
     u32 hud_quest, hud_obj;
     /* journal_gen changes with any quest's running / completed / active flag or objective; `open` lists the running
