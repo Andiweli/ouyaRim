@@ -2631,6 +2631,10 @@ static void qn_push(const char *name, const char *status, const char *const *obj
 static void quest_notes_poll(OskQuestSys *qs) {
     const void *qt = osk_quest_tables(qs)->qust;
     if (!qt) return;
+    static u32 last_gen;
+    u32 gen = osk_quest_journal_gen(qs) + 1;
+    if (QN.init && gen == last_gen) return;
+    last_gen = gen;
     static u32 forms[2048];
     u32 nt = osk_quest_list_touched(qs, forms, 2048);
     for (u32 i = 0; i < nt; i++) {

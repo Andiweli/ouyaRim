@@ -165,6 +165,7 @@ static int q_is_active(OskScriptCall *c, void *u) {
 static int q_set_active(OskScriptCall *c, void *u) {
     int qi = osk_q_index(QS(u), self_form(c));
     if (qi >= 0) {
+        QS(u)->journal_gen++;
         if (ab(c, 0, 1)) QS(u)->qstate[qi].flags |= QS_ACTIVE;
         else QS(u)->qstate[qi].flags &= (u16)~QS_ACTIVE;
     }
@@ -172,7 +173,7 @@ static int q_set_active(OskScriptCall *c, void *u) {
 }
 static int q_complete(OskScriptCall *c, void *u) {
     int qi = osk_q_index(QS(u), self_form(c));
-    if (qi >= 0) QS(u)->qstate[qi].flags |= QS_COMPLETED | QS_TOUCHED;
+    if (qi >= 0) QS(u)->qstate[qi].flags |= QS_COMPLETED | QS_TOUCHED, QS(u)->journal_gen++;
     return done(c);
 }
 static int q_obj_displayed(OskScriptCall *c, void *u) {
@@ -221,6 +222,7 @@ static int q_reset(OskScriptCall *c, void *u) {
     osk_quest_stop(qs, self_form(c));
     for (u32 i = 0; i < q->stages.count; i++) qs->stage_done[(q->stages.first + i) >> 3] &= (u8)~(1u << ((q->stages.first + i) & 7));
     memset(&qs->obj_state[q->objectives.first], 0, q->objectives.count);
+    qs->journal_gen++;
     qs->qstate[qi].stage = 0;
     qs->qstate[qi].flags &= (u16)~(QS_COMPLETED | QS_FAILED);
     return done(c);

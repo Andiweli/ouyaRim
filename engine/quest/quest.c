@@ -759,6 +759,7 @@ static void restart_reset(OskQuestSys *qs, u32 qi) {
         qs->stage_done[b >> 3] &= (u8)~(1u << (b & 7));
     }
     memset(&qs->obj_state[q->objectives.first], 0, q->objectives.count);
+    qs->journal_gen++;
     qs->qstate[qi].stage = 0;
     qs->qstate[qi].flags &= (u16)~(QS_COMPLETED | QS_FAILED);
     if (qs->bind && (qs->qstate[qi].flags & QS_ATTACHED)) {
@@ -774,6 +775,7 @@ static void start_begin(OskQuestSys *qs, int qi, QStartJob *j, const OskStoryEve
     if (qs->qstate[qi].flags & QS_CLEARING) clear_fills(qs, (u32)qi); /* T-QUEST8: the last run's fills */
     if (qs->qstate[qi].flags & QS_STARTED) restart_reset(qs, (u32)qi);
     qs->qstate[qi].flags |= QS_RUNNING | QS_STARTED | QS_TOUCHED;
+    qs->journal_gen++;
     qs->st.quests_started++;
     memset(j, 0, sizeof *j);
     j->qi = qi;
@@ -965,6 +967,7 @@ void osk_quest_stop(OskQuestSys *qs, u32 quest) {
             break;
         }
     qs->qstate[qi].flags &= (u16)~QS_RUNNING;
+    qs->journal_gen++;
     stop_clear_later(qs, (u32)qi);
 }
 
@@ -998,6 +1001,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
      * running in the game; the lower stage still runs its fragment and counts as done */
     if ((s32)stage > s->stage) s->stage = (s32)stage;
     s->flags |= QS_TOUCHED;
+    qs->journal_gen++;
     qs->st.stages_set++;
     /* Log entries (QSDT + CTDA): every entry whose conditions pass happens -- its flags and its fragment, in order.
      * MQ101 needs this: stage 250 log 0 (no conditions) displays "Escape Helgen", log 1 / 2 (FactionPath == 1 / 2)
@@ -1039,6 +1043,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
         if (trace && !pass_mask) OSK_LOGI("TRACE stage %s %u: no log entry passes (%u)", osk_quest_edid(qs, quest), stage, nlog);
     }
     if (sg[k].flags & OSK_QSTAGE_F_SHUT_DOWN) {
+        qs->journal_gen++;
         s->flags &= (u16)~QS_RUNNING;
         stop_clear_later(qs, (u32)qi);
     }
@@ -1090,6 +1095,7 @@ int osk_quest_active(const OskQuestSys *qs, u32 quest) {
 void osk_quest_set_active(OskQuestSys *qs, u32 quest, int on) {
     int qi = osk_q_index(qs, quest);
     if (qi < 0) return;
+    qs->journal_gen++;
     if (on) qs->qstate[qi].flags |= QS_ACTIVE;
     else qs->qstate[qi].flags &= (u16)~QS_ACTIVE;
 }
@@ -1133,6 +1139,7 @@ const char *osk_q_objective_set(OskQuestSys *qs, u32 quest, u32 objective, u32 b
     const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8) + i;
     const char *text = osk_q_str(qs, o->text);
     if (*st != before) {
+        qs->journal_gen++;
         qs->qstate[qi].flags |= QS_TOUCHED;
         if (bit == OSK_QOBJ_DISPLAYED && on) {
             qs->st.objectives_shown++;
@@ -1240,6 +1247,25 @@ void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char 
     out[o] = 0;
 }
 
+u32 osk_quest_journal_gen(const OskQuestSys *qs) { return qs->journal_gen; }
+
+void osk_q_open_objectives(OskQuestSys *qs) {
+    if (qs->open_gen == qs->journal_gen + 1) return;
+    qs->open_gen = qs->journal_gen + 1;
+    qs->nopen = 0;
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        for (u32 i = 0; i < q->objectives.count; i++) {
+            u8 s = qs->obj_state[q->objectives.first + i];
+            if (!(s & OSK_QOBJ_DISPLAYED) || (s & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
+            if (qs->nopen == OSK_Q_OPEN_OBJ) return;
+            qs->open[qs->nopen].qi = (u16)qi;
+            qs->open[qs->nopen++].obj = (u16)i;
+        }
+    }
+}
+
 int osk_quest_active_objective(const OskQuestSys *qs, char *buf, u32 cap, u32 *quest_out) {
     u32 quest = qs->hud_quest, obj = qs->hud_obj;
     int st = quest ? osk_quest_objective_state(qs, quest, obj) : -1;
@@ -1247,18 +1273,14 @@ int osk_quest_active_objective(const OskQuestSys *qs, char *buf, u32 cap, u32 *q
         quest = 0;
         /* fall back: any running quest with a displayed open objective (highest priority wins) */
         int best_pri = -1;
-        for (u32 qi = 0; qi < qs->nquest; qi++) {
-            if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        osk_q_open_objectives((OskQuestSys *)qs); /* only its list changes */
+        for (u32 k = 0; k < qs->nopen; k++) {
+            u32 qi = qs->open[k].qi;
             const OskRecQust *q = &qs->qrows[qi];
-            const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8);
-            for (u32 i = 0; i < q->objectives.count; i++) {
-                u8 s = qs->obj_state[q->objectives.first + i];
-                if ((s & OSK_QOBJ_DISPLAYED) && !(s & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED)) && (int)q->priority > best_pri) {
-                    best_pri = q->priority;
-                    quest = qs->qkeys[qi];
-                    obj = o[i].index;
-                }
-            }
+            if ((int)q->priority <= best_pri) continue;
+            best_pri = q->priority;
+            quest = qs->qkeys[qi];
+            obj = ((const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8))[qs->open[k].obj].index;
         }
         if (!quest) return 0;
     }
@@ -1334,6 +1356,7 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
          * CompanionsStoryQuest.Setup; the Dark Brotherhood counts jobs in quests that run later). They used to attach
          * at the start only, so every cast to them gave None. OnInit still comes with the start. */
         if (qs->qstate[qi].flags & (QS_ATTACHED | QS_STARTING)) return 0;
+        qs->journal_gen++;
         qs->qstate[qi].flags |= QS_ATTACHED | QS_TOUCHED;
         return osk_script_attach_bound(vm, qs->bind, form) > 0;
     }
@@ -1479,6 +1502,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     qs->next_dyn = qr32(&r);
     qs->hud_quest = qr32(&r);
     qs->hud_obj = qr32(&r);
+    qs->journal_gen++;
     u32 nt = qr32(&r), clearing[OSK_Q_STOP_CLEARS], nclearing = 0;
     for (u32 i = 0; i < nt && !r.bad; i++) {
         u32 form = qr32(&r), flags = qr32(&r), stage = qr32(&r);

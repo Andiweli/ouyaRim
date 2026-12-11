@@ -175,6 +175,7 @@ typedef struct QFillScan {
 /* T-QSPIKE: quest start in progress (story manager starts with OskQuestConfig.start_slice_us > 0) */
 #define OSK_Q_START_JOBS 16
 #define OSK_Q_STOP_CLEARS 32   /* T-QUEST8: stopped quests whose alias fills are still kept for their last fragments */
+#define OSK_Q_OPEN_OBJ 256    /* running quests' open objectives (the journal, the HUD, the map) */
 #define OSK_Q_START_WAITERS 8
 typedef struct QStartJob {
     s32 qi;
@@ -254,6 +255,11 @@ struct OskQuestSys {
     double game_days;
     /* HUD: most recently displayed open objective */
     u32 hud_quest, hud_obj;
+    /* journal_gen changes with any quest's running / completed / active flag or objective; `open` lists the running
+     * quests' open objectives (displayed, not done), rebuilt by osk_q_open_objectives when the count moved on. */
+    u32 journal_gen, open_gen;
+    u32 nopen;
+    struct { u16 qi, obj; } open[OSK_Q_OPEN_OBJ];
     OskQuestStats st;
     /* name ids */
     u32 n_oninit, n_ondeath, n_onactivate, n_ondying;
@@ -399,6 +405,7 @@ int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32
 /* Q3 */
 void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer); /* dead flag, dead count, OnDeath to ref + aliases */
 void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap);
+void osk_q_open_objectives(OskQuestSys *qs);
 const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref); /* NPC_ row giving race/sex/voice (world fns first) */
 /* Q2 */
 void osk_q2_init(OskQuestSys *qs);

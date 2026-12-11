@@ -563,22 +563,20 @@ u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
     osk_quest_active_objective(qs, tmp, sizeof tmp, &hud_quest);
     u32 n = 0;
     int marked = 0; /* quests the player marked active in the journal; none = all of them */
+    osk_q_open_objectives(qs);
+    if (!qs->nopen) return 0;
     for (u32 qi = 0; qi < qs->nquest && !marked; qi++) marked = (qs->qstate[qi].flags & (QS_RUNNING | QS_ACTIVE)) == (QS_RUNNING | QS_ACTIVE);
     for (int pass = 0; pass < 2 && n < cap; pass++) {
-        for (u32 qi = 0; qi < qs->nquest && n < cap; qi++) {
-            u32 quest = qs->qkeys[qi];
+        for (u32 e = 0; e < qs->nopen && n < cap; e++) {
+            u32 qi = qs->open[e].qi, quest = qs->qkeys[qi];
             if (marked && !(qs->qstate[qi].flags & QS_ACTIVE)) continue;
-            if (!(qs->qstate[qi].flags & QS_RUNNING) || (pass == 0) != (quest == hud_quest)) continue;
+            if ((pass == 0) != (quest == hud_quest)) continue;
             const OskRecQust *q = &qs->qrows[qi];
             if (!q->targets.count) continue;
             const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, q->objectives, 8);
-            for (u32 i = 0; i < q->objectives.count && n < cap; i++) {
-                u8 s = qs->obj_state[q->objectives.first + i];
-                if (!(s & OSK_QOBJ_DISPLAYED) || (s & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
-                u32 got = osk_quest_objective_targets(qs, quest, o[i].index, out + n, cap - n);
-                for (u32 k = 0; k < got; k++) out[n + k].active = (u8)(quest == hud_quest);
-                n += got;
-            }
+            u32 got = osk_quest_objective_targets(qs, quest, o[qs->open[e].obj].index, out + n, cap - n);
+            for (u32 k = 0; k < got; k++) out[n + k].active = (u8)(quest == hud_quest);
+            n += got;
         }
     }
     return n;

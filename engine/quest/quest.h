@@ -466,6 +466,8 @@ typedef struct OskQuestStats {
 void osk_quest_sys_stats(const OskQuestSys *qs, OskQuestStats *out);
 /* Iterate quests that ran: returns form ids of quests with state (running or stages set), up to cap. */
 u32 osk_quest_list_touched(const OskQuestSys *qs, u32 *forms, u32 cap);
+/* Changes whenever the journal could (a quest starts, stops, completes, an objective changes, a save loads). */
+u32 osk_quest_journal_gen(const OskQuestSys *qs);
 
 /* A running scene of `quest` (0 = any) whose current phase waits on GetStageDone(q, s) / GetStage(q) >= s: 1 + q, s. */
 int osk_quest_scene_waiting_stage(OskQuestSys *qs, u32 quest, u32 *wait_quest, u32 *wait_stage);
