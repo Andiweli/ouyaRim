@@ -5661,11 +5661,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     OskPak *actor_lod_pak = NULL;
-    { /* T-ACTORLOD (default off): "actor_lod.txt" (data root, then ux0:data/opensk) / OSK_ACTOR_LOD = on-screen error in px
-       * below which skinned meshes use the reduced-detail levels of actorlod.osk (osk-actorlod, osk/actorlod.h). Off or
+    { /* T-ACTORLOD (1 px): "actor_lod.txt" (data root, then ux0:data/opensk) / OSK_ACTOR_LOD = on-screen error in px
+       * below which skinned meshes use the reduced-detail levels of actorlod.osk (osk-actorlod, osk/actorlod.h). 0 or
        * no file: nothing is mounted, no mesh allocation grows. HOST: OSK_ACTOR_LOD_PAK=path overrides */
         char v[32];
-        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 0.f;
+        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 1.f;
         if (!(A.actor_lod_px > 0.f)) A.actor_lod_px = 0.f;
         if (A.actor_lod_px > 0.f) {
             char path[512];
