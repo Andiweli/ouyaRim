@@ -47,7 +47,7 @@ typedef enum OskVertexFormat {
     /* TERRAIN (stride 16):
      *   +0  s16 pos[4]   xyz quantised against OskTerrainHeader scale/bias, w = 0
      *   +8  s8  nrm[4]   normal xyz, w = 0
-     *   +12 u8  col[4]   LAND vertex colour rgb, a = 255
+     *   +12 u8  col[4]   LAND vertex colour rgb, a = the share of the sun that reaches it (osk-sunshade --land)
      * splat weights live in a separate stream, see world.h. */
     OSK_VF_TERRAIN = 4
 } OskVertexFormat;

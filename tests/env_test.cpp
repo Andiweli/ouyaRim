@@ -360,7 +360,7 @@ static void test_hdr_light(OskEnv &e) {
     CHECK(osk_env_force_weather(&e, ID_CLEAR, 1) == OSK_OK);
     OskEnvState s = at(e, 12.0f);
     for (int c = 0; c < 3; c++) CHECK_NEAR(s.sun_color[c], s.sunlight[c] * 2.5, 1e-5);
-    const double pivot = 0.26 * lu(s.ambient) + 0.33 * lu(s.fog_far_color);
+    const double pivot = 0.26 * lu(s.ambient) + 0.33 * lu(s.fog_far_color) + 0.06 * lu(s.sun_color);
     CHECK_NEAR(s.grade_avg_luma, pivot, 1e-5);
     const double tone = (1.0 + pivot / 0.9) / (1.0 + pivot);
     CHECK_NEAR(s.grade_tone, tone, 1e-5);

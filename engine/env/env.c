@@ -326,10 +326,11 @@ static void finish_grade(OskEnvState *s, int legacy, f32 scale)
         pivot = 0.35f * (luma(s->ambient) + 0.35f * luma(s->sunlight));
     } else {
         /* Exteriors: least-squares fit of the mean frame luminance before grading (osk-view --hdr --no-grade --stats,
-         * 6 views x 6 weathers x 8 hours, HOST; the sun term came out ~0 and was dropped). Interiors: the old
+         * 6 views x 6 weathers x 8 hours, HOST), and 0.06 of the sunlight: Helgen at 11 h against pictures of the game,
+         * whose dragon attack has a sun of 2.8 (docs/env/LIGHTING.md). Interiors: the old
          * estimate with the scaled directional light (point lights, which dominate many interiors, are not in it). */
         if (s->interior) pivot = 0.35f * (luma(s->ambient) + 0.35f * luma(s->sun_color));
-        else pivot = 0.26f * luma(s->ambient) + 0.33f * luma(s->fog_far_color);
+        else pivot = 0.26f * luma(s->ambient) + 0.33f * luma(s->fog_far_color) + 0.06f * luma(s->sun_color);
         if (p->white > 0.05f) tone = (1.0f + pivot / p->white) / (1.0f + pivot);
     }
     if (scale > 0.0f) pivot *= scale;
@@ -861,7 +862,7 @@ void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 shown, f32 dt)
     const f32 was = env->pivot_scale > 0.0f ? env->pivot_scale : 1.0f;
     if (gain < 0.05f || drawn->grade_avg_luma < 0.01f) return;
     f32 to = (shown - add) / gain / (drawn->grade_avg_luma / was);
-    to = to < 0.5f ? 0.5f : to > 2.5f ? 2.5f : to;
+    to = to < 0.35f ? 0.35f : to > 2.5f ? 2.5f : to;
     const f32 k = dt > 0.0f ? 1.0f - expf(-dt / 1.5f) : 0.0f;
     env->pivot_scale = was + (to - was) * k;
 }

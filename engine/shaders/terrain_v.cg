@@ -40,7 +40,7 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     vUV = aPos.xy * float2(uMat[OSK_M_EXTRA0].x, uMat[OSK_M_EXTRA1].y) + float2(uMat[OSK_M_EXTRA0].w, uMat[OSK_M_EXTRA1].w);
     float3 n = normalize(aNormal);
     float3 light = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb +
-                   uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uDraw[OSK_D_SUN].xyz));
+                   uFrame[OSK_F_SUN_COLOR].rgb * (saturate(dot(n, uDraw[OSK_D_SUN].xyz)) * aColor.a); /* a: the sun it gets (osk-sunshade --land) */
 #ifdef OSK_PL4
     light += osk_point_lights(osk_world_pos(aPos, uModel), normalize(osk_world_dir(aNormal, uModel)));
 #endif

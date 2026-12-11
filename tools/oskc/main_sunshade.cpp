@@ -1,10 +1,15 @@
 // osk-sunshade: which placed objects the sun does not reach (osk/sunshade.h), from converted world + mesh paks.
 //
 //   osk-sunshade --world world_tamriel.osk [--world worlds.osk ...] --meshes meshes.osk [--meshes overlay.osk ...]
-//                --out sunshade.osk [--jobs N] [--ref FORM ...]
+//                --out sunshade.osk [--land DIR] [--jobs N] [--ref FORM ...]
 //
 // Mesh paks: the later ones win, as at run time. Exterior cells only. What stands in the way: opaque, still geometry of
-// references that are always there (no enable parent, not disabled, no door that may open). --ref prints one's numbers.
+// references that are there (not disabled, no door that may open). Those with an enable parent (Helgen before and after
+// the dragon) are there either as the game starts or with every parent switched over: a thing is judged with what stands
+// when it does itself, and one that is always there by the brighter of the two. --ref prints one's numbers.
+//
+// --land: copies of the world paks in DIR whose land has the share of the day's sun each vertex gets in its colour's
+// alpha (osk/mesh.h OSK_VF_TERRAIN); nothing else changes.
 #include "pak_read.h"
 #include "sun_bake.h"
 
@@ -19,7 +24,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <thread>
@@ -32,6 +40,8 @@ namespace {
 /* What lies closer over a surface than this is lying on it (a road's stones on its own dirt, one chunk of road on the
  * next): what is under it is not seen, and what is seen of the surface is in the sun. */
 const f32 NEAR_BY = 64.f;
+/* A thing no larger than this is in the sun or out of it as a whole at any one hour (OSK_SUNSHADE_BY_HOUR). */
+const f32 SMALL = 220.f;
 
 struct Mesh {
     sunb::Bvh blocks;                 // what keeps the sun off others
@@ -89,13 +99,18 @@ std::unique_ptr<Mesh> load_mesh(const std::vector<u8> &b) {
     return m;
 }
 
-struct Inst { const Mesh *m; f32 w[12], inv[12], lo[3], hi[3]; };
+struct Inst { const Mesh *m; f32 w[12], inv[12], lo[3], hi[3]; u8 when; /* bit 0 as the game starts, bit 1 switched over */ };
 
 struct Cell {
     std::vector<u8> payload;
     const OskCellHeader *h;
     u64 world;
     std::vector<Inst> in; // what blocks
+    std::vector<u8> when; // per reference, as Inst.when
+    std::vector<u8> land; // --land: the terrain payload, at land_at of pak land_pak
+    u64 land_at = 0;
+    size_t land_pak = 0;
+    bool land_shaded = false;
 };
 
 bool inverse34(const f32 *m, f32 *o) {
@@ -115,11 +130,86 @@ void point(const f32 *m, const f32 *p, f32 w, f32 *o) {
     for (int r = 0; r < 3; r++) o[r] = m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + w * m[r * 4 + 3];
 }
 
+/* What keeps the sun off a point: does anything that is there (`when`) stand between it and the light? */
+bool shaded(const std::vector<const Inst *> &over, const f32 *o, const f32 *dir, u8 when) {
+    for (const Inst *in : over) {
+        if (!(in->when & when)) continue;
+        f32 lo = 0.f, hi = 8192.f; /* the box first */
+        for (int k = 0; k < 3 && lo <= hi; k++) {
+            const f32 iv = 1.f / (std::fabs(dir[k]) > 1e-6f ? dir[k] : 1e-6f);
+            f32 p0 = (in->lo[k] - o[k]) * iv, p1 = (in->hi[k] - o[k]) * iv;
+            if (p0 > p1) std::swap(p0, p1);
+            lo = std::max(lo, p0), hi = std::min(hi, p1);
+        }
+        if (lo > hi) continue;
+        f32 oo[3], od[3];
+        point(in->inv, o, 1.f, oo);
+        point(in->inv, dir, 0.f, od);
+        if (in->m->blocks.hit(oo, od, 8192.f, NEAR_BY)) return true;
+    }
+    return false;
+}
+
+/* The share of the day's sun each vertex of a cell's land gets, into its colour's alpha. False = all of it everywhere. */
+bool land_shade(Cell &c, const std::vector<const Inst *> &near, const f32 dirs[7][3]) {
+    OskTerrainHeader *h = (OskTerrainHeader *)c.land.data();
+    if (c.land.size() < sizeof *h || h->magic != OSK_TERRAIN_MAGIC || h->vertex_format != OSK_VF_TERRAIN) return false;
+    u32 dark = 0;
+    std::vector<const Inst *> over, at;
+    for (int q = 0; q < 4; q++) {
+        if ((u64)h->quad[q].vertex_offset + 289 * 16 > c.land.size()) return false;
+        u8 *v = c.land.data() + h->quad[q].vertex_offset;
+        f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        f32 pos[289][3];
+        for (int i = 0; i < 289; i++) v[i * 16 + 15] = 255;
+        for (int i = 0; i < 289; i++)
+            for (int k = 0; k < 3; k++) {
+                pos[i][k] = (f32)((const s16 *)(v + i * 16))[k] * h->pos_scale[k] + h->pos_bias[k];
+                lo[k] = std::min(lo[k], pos[i][k]), hi[k] = std::max(hi[k], pos[i][k]);
+            }
+        over.clear();
+        for (const Inst *n : near) {
+            if (n->hi[2] < lo[2]) continue;
+            const f32 rx = std::max(0.f, n->hi[2] - lo[2]) * 1.34f, ry = std::max(0.f, n->hi[2] - lo[2]) * 0.14f;
+            if (n->lo[0] > hi[0] + rx || n->hi[0] < lo[0] - rx || n->lo[1] > hi[1] + ry || n->hi[1] < lo[1]) continue;
+            over.push_back(n);
+        }
+        if (over.empty()) continue;
+        for (int i = 0; i < 289; i++) {
+            const s8 *ns = (const s8 *)(v + i * 16 + 8);
+            f32 n[3] = {ns[0] / 127.f, ns[1] / 127.f, ns[2] / 127.f}, o[3];
+            for (int k = 0; k < 3; k++) o[k] = pos[i][k] + n[k] * 8.f;
+            at.clear();
+            for (const Inst *in : over) {
+                if (in->hi[2] < o[2] || in->lo[1] > o[1] + (in->hi[2] - o[2]) * 0.14f || in->hi[1] < o[1]) continue;
+                const f32 r = (in->hi[2] - o[2]) * 1.34f;
+                if (in->lo[0] > o[0] + r || in->hi[0] < o[0] - r) continue;
+                at.push_back(in);
+            }
+            if (at.empty()) continue;
+            f32 all = 0.f, got[2] = {0.f, 0.f};
+            for (int d = 0; d < 7; d++) {
+                const f32 k = sunb::Bvh::dot(n, dirs[d]);
+                if (k < 0.02f) continue;
+                all += k;
+                for (int s = 0; s < 2; s++)
+                    if (!shaded(at, o, dirs[d], (u8)(1u << s))) got[s] += k;
+            }
+            if (all <= 0.f) continue;
+            const f32 vis = std::max(got[0], got[1]) / all;
+            const u8 a = (u8)std::lround(vis * 255.f);
+            v[i * 16 + 15] = a;
+            dark += a < 255;
+        }
+    }
+    return dark != 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     std::vector<std::string> worlds, mesh_paths;
-    std::string out;
+    std::string out, land_out;
     std::vector<u32> tell;
     u32 jobs = std::max(1u, std::thread::hardware_concurrency());
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -127,6 +217,7 @@ int main(int argc, char **argv) {
         if (a == "--world") worlds.push_back(v);
         else if (a == "--meshes") mesh_paths.push_back(v);
         else if (a == "--out") out = v;
+        else if (a == "--land") land_out = v;
         else if (a == "--jobs") jobs = (u32)std::max(1, std::atoi(v.c_str()));
         else if (a == "--ref") tell.push_back((u32)std::strtoul(v.c_str(), nullptr, 16));
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
@@ -150,7 +241,10 @@ int main(int argc, char **argv) {
     };
     std::vector<Cell> cells;
     std::map<std::tuple<u64, int, int>, u32> grid;
-    const u16 not_there = OSK_REFF_MARKER | OSK_REFF_FLORA | OSK_REFF_LIGHT | OSK_REFF_ACTIVATOR | OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT | OSK_REFF_DOOR;
+    std::unordered_map<u32, std::pair<u32, u32>> parent; // reference -> enable parent, opposite
+    std::set<u64> land_seen;
+    std::unordered_map<u32, u8> off;                     // references disabled as the game starts
+    const u16 not_there = OSK_REFF_MARKER | OSK_REFF_FLORA | OSK_REFF_LIGHT | OSK_REFF_ACTIVATOR | OSK_REFF_DOOR;
     for (const auto &wp : worlds) {
         oska::PakReader w;
         if (!w.open(wp, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
@@ -163,14 +257,49 @@ int main(int argc, char **argv) {
                 (u64)c.h->ref_offset + (u64)c.h->ref_count * sizeof(OskCellRef) > c.payload.size() ||
                 (u64)c.h->mesh_offset + (u64)c.h->mesh_count * 8 > c.payload.size()) continue;
             c.world = c.h->world_form_id;
+            const OskPakEntry *le = land_out.empty() || !c.h->terrain_key ? nullptr : w.find(c.h->terrain_key);
+            if (le && !(le->flags & OSK_PAK_F_LZ4) && land_seen.insert(c.h->terrain_key).second) {
+                if (!w.read(c.h->terrain_key, c.land, &err)) c.land.clear();
+                c.land_at = le->offset, c.land_pak = (size_t)(&wp - worlds.data());
+            }
+            const OskCellRef *refs = (const OskCellRef *)(c.payload.data() + c.h->ref_offset);
+            for (u32 r = 0; r < c.h->ref_count; r++)
+                if (refs[r].flags & OSK_REFF_DISABLED) off[refs[r].form_id] = 1;
+            if (c.h->enable_parent_count && (u64)c.h->enable_parent_offset + (u64)c.h->enable_parent_count * sizeof(OskCellEnableParent) <= c.payload.size()) {
+                const OskCellEnableParent *ep = (const OskCellEnableParent *)(c.payload.data() + c.h->enable_parent_offset);
+                for (u32 i = 0; i < c.h->enable_parent_count; i++)
+                    if (ep[i].ref_index < c.h->ref_count) parent[refs[ep[i].ref_index].form_id] = {ep[i].parent_form_id, ep[i].flags & OSK_ENABLE_PARENT_OPPOSITE};
+            }
+            grid[{c.world, c.h->grid_x, c.h->grid_y}] = (u32)cells.size();
+            cells.push_back(std::move(c));
+        }
+    }
+    /* whether a reference is there as the game starts */
+    auto starts = [&](u32 f) {
+        bool on = true;
+        for (int depth = 0; depth < 8; depth++) {
+            auto p = parent.find(f);
+            if (p == parent.end()) return on == !off.count(f);
+            if (p->second.second) on = !on;
+            f = p->second.first;
+        }
+        return on;
+    };
+    {
+        for (Cell &c : cells) {
+            c.h = (const OskCellHeader *)c.payload.data();
             const OskCellRef *refs = (const OskCellRef *)(c.payload.data() + c.h->ref_offset);
             const u64 *keys = (const u64 *)(c.payload.data() + c.h->mesh_offset);
+            c.when.resize(c.h->ref_count);
             for (u32 r = 0; r < c.h->ref_count; r++) {
+                const bool par = parent.count(refs[r].form_id) != 0;
+                c.when[r] = par ? (starts(refs[r].form_id) ? 1 : 2) : 3;
                 if (refs[r].mesh_index >= c.h->mesh_count) continue;
                 const Mesh *m = mesh(keys[refs[r].mesh_index]);
-                if (!m || m->blocks.empty() || refs[r].flags & not_there) continue;
+                if (!m || m->blocks.empty() || refs[r].flags & not_there || (!par && refs[r].flags & OSK_REFF_DISABLED)) continue;
                 Inst n;
                 n.m = m;
+                n.when = c.when[r];
                 std::memcpy(n.w, refs[r].world, sizeof n.w);
                 if (!inverse34(n.w, n.inv)) continue;
                 for (int k = 0; k < 3; k++) n.lo[k] = 1e30f, n.hi[k] = -1e30f;
@@ -182,13 +311,11 @@ int main(int argc, char **argv) {
                 }
                 c.in.push_back(n);
             }
-            grid[{c.world, c.h->grid_x, c.h->grid_y}] = (u32)cells.size();
-            cells.push_back(std::move(c));
         }
     }
     std::printf("%zu exterior cells, %zu models\n", cells.size(), meshes.size());
     /* Skyrim's own light (docs/env): (x, 20, 150) normalised, x from 200 in the morning to -200 in the evening */
-    static const f32 xs[7] = {200.f, 133.f, 66.f, 0.f, -66.f, -133.f, -200.f};
+    static const f32 xs[OSK_SUNSHADE_HOURS] = OSK_SUNSHADE_X;
     f32 dirs[7][3];
     for (int i = 0; i < 7; i++) {
         const f32 l = std::sqrt(xs[i] * xs[i] + 400.f + 22500.f);
@@ -201,7 +328,7 @@ int main(int argc, char **argv) {
         th.emplace_back([&]() {
             std::vector<const Inst *> near, over;
             for (u32 ci; (ci = next.fetch_add(1)) < cells.size();) {
-                const Cell &c = cells[ci];
+                Cell &c = cells[ci];
                 near.clear();
                 for (int y = -1; y <= 1; y++)
                     for (int x = -1; x <= 1; x++) {
@@ -209,6 +336,7 @@ int main(int argc, char **argv) {
                         if (g == grid.end()) continue;
                         for (const Inst &n : cells[g->second].in) near.push_back(&n);
                     }
+                if (!c.land.empty()) c.land_shaded = land_shade(c, near, dirs);
                 const OskCellRef *refs = (const OskCellRef *)(c.payload.data() + c.h->ref_offset);
                 const u64 *keys = (const u64 *)(c.payload.data() + c.h->mesh_offset);
                 for (u32 r = 0; r < c.h->ref_count; r++) {
@@ -229,11 +357,13 @@ int main(int argc, char **argv) {
                     const f32 det = refs[r].world[0] * (refs[r].world[5] * refs[r].world[10] - refs[r].world[6] * refs[r].world[9]) -
                                     refs[r].world[1] * (refs[r].world[4] * refs[r].world[10] - refs[r].world[6] * refs[r].world[8]) +
                                     refs[r].world[2] * (refs[r].world[4] * refs[r].world[9] - refs[r].world[5] * refs[r].world[8]);
-                    u32 seen = 0, open = 0;
+                    u32 seen = 0, open = 0, seen_at[7], open_at[7];
+                    u8 when = 3;
                     const u32 N = 64;
                     /* the share of lit[first..first + n) that is in the sun over the day, -1 = faces away from it */
                     auto sunny = [&](u32 first, u32 n_, bool others_only) -> f32 {
                     seen = open = 0;
+                    std::memset(seen_at, 0, sizeof seen_at), std::memset(open_at, 0, sizeof open_at);
                     const f32 from = first ? m.cum[first - 1] : 0.f, to = m.cum[first + n_ - 1];
                     for (u32 s = 0; s < N; s++) {
                         const f32 want = from + ((f32)s + 0.5f) / (f32)N * (to - from);
@@ -248,9 +378,10 @@ int main(int argc, char **argv) {
                         for (int k = 0; k < 3; k++) o[k] = wt.p[0].v[k] + a * (wt.p[1].v[k] - wt.p[0].v[k]) + b * (wt.p[2].v[k] - wt.p[0].v[k]) + n[k] * 4.f;
                         for (int d = 0; d < 7; d++) {
                             if (sunb::Bvh::dot(n, dirs[d]) < 0.08f) continue;
-                            seen++;
+                            seen++, seen_at[d]++;
                             bool hit = false;
                             for (const Inst *in : over) {
+                                if (!(in->when & when)) continue;
                                 if (others_only && in->m == &m && !std::memcmp(in->w, refs[r].world, sizeof in->w)) continue;
                                 f32 lo = 0.f, hi = 8192.f; /* the box first */
                                 for (int k = 0; k < 3 && lo <= hi; k++) {
@@ -265,19 +396,41 @@ int main(int argc, char **argv) {
                                 point(in->inv, dirs[d], 0.f, od);
                                 if ((hit = in->m->blocks.hit(oo, od, 8192.f, NEAR_BY))) break;
                             }
-                            open += !hit;
+                            open += !hit, open_at[d] += !hit;
                         }
                     }
                     return seen ? (f32)open / (f32)seen : -1.f;
                     };
-                    const f32 vis = sunny(0, (u32)m.lit.size(), false);
+                    const u8 there = c.when[r];
+                    when = there == 2 ? 2 : 1;
+                    f32 vis = sunny(0, (u32)m.lit.size(), false);
                     if (vis < 0.f) continue;
+                    if (there == 3) { /* always there: the brighter of the two */
+                        u32 s1[7], o1[7];
+                        std::memcpy(s1, seen_at, sizeof s1), std::memcpy(o1, open_at, sizeof o1);
+                        when = 2;
+                        const f32 v2 = sunny(0, (u32)m.lit.size(), false);
+                        if (vis >= v2) vis = std::max(vis, v2), when = 1;
+                        else vis = v2;
+                        for (int d = 0; d < 7; d++)
+                            if (o1[d] > open_at[d]) open_at[d] = o1[d], seen_at[d] = s1[d];
+                    }
                     for (u32 f : tell)
                         if (f == refs[r].form_id) std::printf("ref %08X: %u of %u open, %zu things over it\n", f, open, seen, over.size());
                     /* under a third of it in the sun: so much less of it; hardly any: none */
                     const f32 k = (0.35f - vis) / 0.25f;
                     const int q = (int)std::lround(std::max(0.f, std::min(1.f, k)) * 3.f); /* few steps: each is a copy of the frame's constants */
                     u32 mask = 0;
+                    if (sp[3] <= SMALL && !(refs[r].flags & OSK_REFF_FLORA)) { /* small: as the light moves */
+                        int n_ = 0;
+                        for (int d = 0; d < 7; d++) {
+                            const f32 v = seen_at[d] ? (f32)open_at[d] / (f32)seen_at[d] : vis;
+                            const int qd = (int)std::lround(std::max(0.f, std::min(1.f, (0.8f - v) / 0.6f)) * 3.f);
+                            mask |= (u32)qd << (2 * d), n_ += qd;
+                        }
+                        if (n_ > 4) found[ci].push_back({refs[r].form_id, mask | OSK_SUNSHADE_BY_HOUR});
+                        continue;
+                    }
                     if (q < 3 && sp[3] > 200.f && m.subs.size() > 1)
                         for (const Mesh::Sub &su : m.subs)
                             if (su.sub < OSK_SUNSHADE_SUBS && sunny(su.first, su.n, true) >= 0.f && (f32)open < 0.15f * (f32)seen) mask |= 4u << su.sub;
@@ -289,17 +442,36 @@ int main(int argc, char **argv) {
     std::map<u32, u32> all;
     for (const auto &f : found)
         for (const auto &p : f) all[p.first] = p.second;
+    if (!land_out.empty()) {
+        std::vector<std::fstream> f(worlds.size());
+        for (size_t i = 0; i < worlds.size(); i++) {
+            const auto to = std::filesystem::path(land_out) / std::filesystem::path(worlds[i]).filename();
+            std::error_code ec;
+            if (std::filesystem::exists(to) || !std::filesystem::copy_file(worlds[i], to, ec)) { std::fprintf(stderr, "error: cannot write %s\n", to.c_str()); return 1; }
+            f[i].open(to, std::ios::in | std::ios::out | std::ios::binary);
+        }
+        u32 n = 0;
+        for (const Cell &c : cells)
+            if (!c.land.empty()) {
+                f[c.land_pak].seekp((std::streamoff)c.land_at);
+                f[c.land_pak].write((const char *)c.land.data(), (std::streamsize)c.land.size());
+                n += c.land_shaded;
+            }
+        for (auto &x : f)
+            if (!x.flush()) { std::fprintf(stderr, "error: write\n"); return 1; }
+        std::printf("the land of %u cells has shade\n", n);
+    }
     OskSunShadeHeader h{OSK_SUNSHADE_MAGIC, OSK_SUNSHADE_VERSION, (u32)all.size(), 0};
     std::vector<u8> pl((const u8 *)&h, (const u8 *)&h + sizeof h);
-    u32 full = 0;
+    u32 full = 0, hourly = 0;
     for (const auto &p : all) pl.insert(pl.end(), (const u8 *)&p.first, (const u8 *)&p.first + 4);
     u32 parts = 0;
-    for (const auto &p : all) pl.insert(pl.end(), (const u8 *)&p.second, (const u8 *)&p.second + 4), full += (p.second & 3u) == 3u, parts += p.second > 3u;
+    for (const auto &p : all) pl.insert(pl.end(), (const u8 *)&p.second, (const u8 *)&p.second + 4), hourly += (p.second & OSK_SUNSHADE_BY_HOUR) != 0, full += !(p.second & OSK_SUNSHADE_BY_HOUR) && (p.second & 3u) == 3u, parts += !(p.second & OSK_SUNSHADE_BY_HOUR) && p.second > 3u;
     PakWriter pw;
     if (!pw.open(out) || !pw.add(osk_path_key(OSK_SUNSHADE_KEY_PATH), OSK_ASSET_RAW, pl.data(), pl.size(), OSK_SUNSHADE_KEY_PATH) || !pw.finish()) {
         std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;
     }
-    std::printf("wrote %s: %zu references in the shade (%u all of it, %u parts of it), %zu B\n", out.c_str(), all.size(), full, parts, pl.size());
+    std::printf("wrote %s: %zu references in the shade (%u all of it, %u parts of it, %u by the hour), %zu B\n", out.c_str(), all.size(), full, parts, hourly, pl.size());
     return 0;
 }

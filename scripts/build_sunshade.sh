@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The shade overlay (osk/sunshade.h): meshes_sun.osk = models with an inside, split into what the sun reaches and what it
-# does not; sunshade.osk = the placed objects it does not reach. Rebuild both together after meshes.osk or a world pak.
+# does not; sunshade.osk = the placed objects it does not reach; land/ = the world paks once more, the land with its share
+# of the sun. Rebuild both together after meshes.osk or a world pak.
 #
 #   OSK_SUN_OUT=~/OpenSK-Vita-data-sun scripts/build_sunshade.sh BASE_DIR [meshes_fix.osk]
 #
@@ -18,5 +19,6 @@ cat "$BASE/meshes_needed.txt" "$BASE/worlds_meshes_needed.txt" | sort -u |
   grep -viE "dungeons/(caves|mines|ship)|architecture/whiterun/wrbuildings/wrhouse" > "$OUT/w/list.txt"
 "$B/osk-mesh" --sun-split --outdir "$OUT/w" --data "$DATA" --variants "$BASE/mesh_variants.txt" --list "$OUT/w/list.txt" \
   --out "$OUT/meshes_sun.osk" | tail -2
+mkdir -p "$OUT/land"
 "$B/osk-sunshade" --world "$BASE/world_tamriel.osk" --world "$BASE/worlds.osk" --meshes "$BASE/meshes.osk" ${FIX:+--meshes "$FIX"} \
-  --meshes "$OUT/meshes_sun.osk" --out "$OUT/sunshade.osk"
+  --meshes "$OUT/meshes_sun.osk" --out "$OUT/sunshade.osk" --land "$OUT/land"

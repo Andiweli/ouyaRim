@@ -59,7 +59,7 @@ the time-of-day column order, the cinematic matrix (exact, SKYRIM_RENDERING.md "
     1.05 there). Per pixel the ratio stays within 0.96 to 1.09 for L ≤ 1 with the shipped whites, so the error of
     one scalar is at most about 4 % (white 0.85, sunlit highlights).
   - pivot (CPU estimate of the adapted luminance):
-    - exteriors `0.26 luma(ambient mean) + 0.33 luma(fog far colour)`. This is a least-squares fit to the mean frame
+    - exteriors `0.26 luma(ambient mean) + 0.33 luma(fog far colour) + 0.06 luma(sun_color)` (the last: §7). Without it: This is a least-squares fit to the mean frame
       luminance before grading from `osk-view --hdr --no-grade --stats`: 6 views × 6 weathers × 8 hours = 288 frames,
       HOST. RMS error 0.051, relative RMS 19 %, against 30 % for the old formula with the scaled sun. The per-hour
       means track within 0.02 (table below). The remaining spread is between views (sky vs ground in frame), which
@@ -126,3 +126,15 @@ wp 18   21300   -45440    -22     40   0
   replace the pivot estimate. Vita3K's CPU framebuffer reads return black (VITA_AUTOMATION), so it can only be
   validated on hardware.
 - Sun shadows (the largest remaining difference from Skyrim in the sun).
+
+## 7. Helgen against pictures of the game (2026-12-11)
+
+Nine spots at Helgen, 11 h, the dragon attack's weather (000D9329: sun 2.8, ambient 0.3) and clear sky (0010A23B), the
+engine in Vita3K (EMULATOR) beside real Skyrim (macOS). In clear weather the two agree within a few levels. In the attack
+the game's own paving is nearly white and its walls nearly black; ours was 20 to 30 levels brighter throughout:
+- the contrast pivot's estimate left the sun out (0.23 where the game's adapted luminance is about 0.4). It now has
+  `0.06 luma(sun_color)`. On the Vita the estimate only starts the measured value off (`osk_env_measured`).
+- what stands under a roof that a quest switches (Helgen's burnt inn) was in full sun: osk-sunshade left everything with
+  an enable parent out. It now judges a thing with what stands when the thing does.
+- small things are in the sun or out of it by the hour (`OSK_SUNSHADE_BY_HOUR`), and the land has the share of the day's
+  sun each vertex gets in its colour's alpha (`osk-sunshade --land`, terrain_v): no cost on the GPU, nothing moves.
