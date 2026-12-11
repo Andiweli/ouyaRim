@@ -6298,6 +6298,14 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.budget[OSK_RES_MESH] = cfg->budget_mesh_mb << 20;
     rc.budget[OSK_RES_TEXTURE] = cfg->budget_texture_mb << 20;
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
+    /* Aggressive anti-pop-in streaming: upgrade from 64px mip tails ~1.5x farther away and to full mip0 ~1.4x farther,
+     * with higher async I/O concurrency while staying comfortably inside CDRAM (zero sync I/O). */
+    rc.max_in_flight = 24;
+    rc.max_issue_per_update = 14;
+    rc.tail_upgrade_priority = 1.40f;
+    rc.tex_dim_per_priority = 11.0f;
+    rc.max_upgrades_in_flight = 8;
+    rc.max_upgrades_idle = 16;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
     osk_res_set_actor_lod_pak(actor_lod_pak);
     { /* T-LODSNOW: ux0:data/opensk/lod_snow.txt (host env OSK_LOD_SNOW wins): 0 = off, 1 = the distant rocks' own normals
@@ -6312,6 +6320,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.terrain_radius = cfg->terrain_radius;
     wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
     wc.update_every = 2;
+    /* Predictive streaming: velocity lead + background gaze lookahead (without expanding drawn cell count). */
+    wc.prefetch_seconds = 1.8f;
+    wc.prefetch_max_cells = 1.5f;
+    wc.look_prefetch_cells = 0.60f;
     wc.tree_lod_cells = A.quality.tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
     wc.min_screen_px = A.quality.min_screen_px;
     for (int k = 0; k < 3; k++)

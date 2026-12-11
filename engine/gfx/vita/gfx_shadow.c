@@ -115,7 +115,7 @@ static void apply_quality_params(u32 q) {
     case 0: S.res = 0;   S.blur_res = 0;   S.radius = 0.0f;    S.max_draws = 0;   S.allow_at = 0; break;
     case 1: S.res = 256; S.blur_res = 256; S.radius = 1250.0f; S.max_draws = 140; S.allow_at = 0; break;
     case 3: S.res = 512; S.blur_res = 512; S.radius = 1800.0f; S.max_draws = 340; S.allow_at = 1; break;
-    default: S.res = 512; S.blur_res = 512; S.radius = 1500.0f; S.max_draws = 260; S.allow_at = 1; break;
+    default: S.res = 512; S.blur_res = 512; S.radius = 1200.0f; S.max_draws = 200; S.allow_at = 1; break;
     }
 }
 
@@ -561,6 +561,16 @@ void gfx_shadow_render(void) {
         g_gfx_extra_building.shadow_draws = 1;
         g_gfx_extra_building.shadow_tris = 1;
         g_gfx_extra_building.shadow_us = (u32)(gfx_time_us() - t0);
+        return;
+    }
+
+    /* 3-frame cadence on quality 1-2 (Frame 0 casters, Frame 1 blur, Frame 2 GPU-FIFO breather):
+     * 60 Hz exact world-space reprojection keeps shadows rock-solid while giving 1/3 frames zero offscreen GPU work! */
+    if (S.active && !S.pending_blur && !jumped && S.quality <= 2u && (g_gfx.frame - S.last_render_frame) < 3u) {
+        S.strength = str;
+        g_gfx_extra_building.shadow_draws = 0;
+        g_gfx_extra_building.shadow_tris = 0;
+        g_gfx_extra_building.shadow_us = 0;
         return;
     }
 

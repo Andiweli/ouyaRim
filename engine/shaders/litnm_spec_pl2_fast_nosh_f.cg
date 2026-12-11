@@ -1,0 +1,6 @@
+/* litnm_spec_pl2_fast_nosh_f.cg - shadow-free 2-point-light specular normal-mapped fast fragment shader. */
+#define OSK_SPEC 1
+#define OSK_PL2 1
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_frag.cg"

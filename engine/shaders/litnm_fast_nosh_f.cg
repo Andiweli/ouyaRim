@@ -1,0 +1,4 @@
+/* litnm_fast_nosh_f.cg - shadow-free normal-mapped fast fragment shader (interiors / out-of-shadow-box). */
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_frag.cg"

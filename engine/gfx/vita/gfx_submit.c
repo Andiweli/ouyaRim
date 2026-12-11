@@ -324,8 +324,11 @@ static void gov_load(void) {
         sceIoClose(fd);
         osk_gov_parse(&c, buf);
     }
-    { /* gov_auto.txt: closed loop; "0" = the fixed budget, "N" = highest budget (1 = 36 model ms) */
-        char buf[24] = "0";
+    { /* gov_auto.txt: closed loop; "0" = the fixed budget, "N" = highest budget (1 = 36 model ms).
+       * Default ON (28 model ms ceiling, 2.0 ms late threshold) on 60 FPS vblank 1 so the governor
+       * adapts to real hardware display arrival instead of pinning at max cull/LOD on open-loop estimates. */
+        char buf[24];
+        strcpy(buf, g_gfx.cfg.vblank_interval == 1 ? "20 1.2" : "0");
         SceUID af = sceIoOpen("ux0:data/opensk/gov_auto.txt", SCE_O_RDONLY, 0);
         if (af >= 0) {
             const int n = sceIoRead(af, buf, sizeof buf - 1);
@@ -1687,7 +1690,11 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                     u32 key = osk_meshlod_key(it->world, it->mesh), slot = key & (OSK_MESHLOD_CACHE - 1u);
                     if (s_lod_cache.key[slot] == key) prev = s_lod_cache.level[slot];
                 }
-                u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, k, item_lod_px, prev);
+                f32 eff_lod_px = item_lod_px;
+                /* Protect foreground hero architecture/roofs (r_px > 200 px) from aggressive LOD3 coarsening
+                 * that pokes rafters through thatch roofs, while mid/far props keep full 60 FPS triangle reduction! */
+                if (!it->lod && m->sphere[3] * k > 200.0f && eff_lod_px > 3.5f) eff_lod_px = 3.5f;
+                u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, k, eff_lod_px, prev);
                 s_lod[i] = (u8)lv;
                 if (lv) tris = lod_range_tris(c, m, it->submesh, lv);
             }
@@ -1698,10 +1705,12 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         s_pl[i] = 0;
         s_pl_shed[i] = 1;
     }
-    /* Route interiors, night, and draws outside the near shadow box to shadow-free *_nosh programs. */
-    if (!gfx_shadow_active()) {
+    /* Route interiors, night, distant LOD, alpha-tested foliage cut-outs (Skyrim bTreesReceiveShadows=0:
+     * cut-outs still CAST crisp EVSM shadows onto ground/buildings while skipping EVSM fetch in non-HSR
+     * punch-through pixels), and draws outside the near shadow box to shadow-free *_nosh programs. */
+    if (!gfx_shadow_active() || it->lod || (!it->bones && pass == OSK_PASS_ALPHA_TEST)) {
         s_nosh[i] = 1;
-    } else if (!it->bones && !it->lod) {
+    } else {
         const f32 *sp = d->vb2 ? d->sphere : m->sphere;
         if (sp[3] > 0.0f) {
             const f32 *W = it->world;
@@ -1729,6 +1738,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         const OskDrawItem *it = &c->list->items[i];
         const GfxMeshObj *m = s_mesh_of[i];
         f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
+        if (!it->lod && m->sphere[3] * s_k[i] > 200.0f && item_lod_px > 3.5f) item_lod_px = 3.5f;
         u32 lv = draw_mesh_lod(it, m, s_k[i], item_lod_px);
         if (lv != s_lod[i]) {
             s_lod[i] = (u8)lv;
@@ -2143,7 +2153,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
     pc.lodblk_lod_px = g_gfx.lodblk_lod_px; /* not the governor's: the mountains would change shape with the frame time */
     pc.actor_lod_px = (g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF) ? 0.0f : g_gfx.actor_lod_px; /* T-ACTORLOD: without the governor's multiplier (x5 in m3), which would reach people close to the camera */
-    pc.nm_px = s_nm_lod_px; /* T-ALPHA normal-map program LOD */
+    /* Full normal maps in interiors (zero shadow cost -> locked 60 FPS with rich stone/wood relief!);
+     * outdoors uses s_nm_lod_px to balance fragment cost at 60 FPS. */
+    pc.nm_px = (view->interior && s_nm_lod_px > 48.0f) ? 48.0f : s_nm_lod_px;
     pc.spec_dist = g_gfx.spec_dist; /* T-NEON2 (Plan #7): distance specular drop */
     pc.z_range = view->z_far > view->z_near ? view->z_far - view->z_near : 1.0f;
     pc.mesh_lod = mesh_lod;

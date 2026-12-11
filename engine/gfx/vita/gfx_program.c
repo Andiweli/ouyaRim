@@ -699,6 +699,20 @@ int gfx_program_nosh(int idx) {
                 else if (!strcmp(p->fname, "terrain3_f")) { vs = "terrain_nosh_v"; fs = "terrain3_nosh_f"; }
                 else if (!strcmp(p->fname, "terrain2_f")) { vs = "terrain_nosh_v"; fs = "terrain2_nosh_f"; }
                 else if (!strcmp(p->fname, "terrain1_f")) { vs = "terrain_nosh_v"; fs = "terrain1_nosh_f"; }
+            } else if (!strcmp(p->fname, "litnm_fast_f")) {
+                vs = p->vname; fs = "litnm_fast_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_spec_fast_f")) {
+                vs = p->vname; fs = "litnm_spec_fast_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_pl1_fast_f")) {
+                vs = p->vname; fs = "litnm_pl1_fast_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_pl2_fast_f")) {
+                vs = p->vname; fs = "litnm_pl2_fast_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
+                vs = p->vname; fs = "litnm_spec_pl2_fast_nosh_f";
+            } else if (!strcmp(p->fname, "lit_f")) {
+                vs = p->vname; fs = "lit_nosh_f";
+            } else if (!strcmp(p->fname, "lit_at_f")) {
+                vs = p->vname; fs = "lit_at_nosh_f";
             }
         }
         int t = (vs && fs) ? twin_get(vs, fs, p->layout, p->blend) : -1;
@@ -953,6 +967,16 @@ static void programs_prewarm(void) {
                     if (fnsh >= 0) {
                         made++;
                         if (gfx_program_inst(fnsh) >= 0) twins++;
+                    }
+                }
+                if (g_gfx.fast_frag) {
+                    int ff = gfx_program_fast_frag(pi);
+                    if (ff >= 0) {
+                        int ffnsh = gfx_program_nosh(ff);
+                        if (ffnsh >= 0) {
+                            made++;
+                            if (gfx_program_inst(ffnsh) >= 0) twins++;
+                        }
                     }
                 }
             }

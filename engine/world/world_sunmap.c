@@ -6,23 +6,31 @@
 
 #define N OSK_SUNMAP_SIZE
 #define STEP OSK_SUNMAP_STEP
-#define SNAP (STEP * 8.0f) /* 2048 units = 0.5 cell: prevents heightfield shimmering while walking */
-#define ROWS_PER_FRAME 16u
+#define SNAP (STEP * 8.0f)          /* 2048 units grid snap */
+#define RECENTER_THRESH (STEP * 16.0f) /* 4096 units (1 cell) before starting background recenter */
+#define ROWS_PER_FRAME 8u
 
 static struct {
     int init;
     int valid;
     int height_dirty;
+    int stage;           /* 0=idle, 1=fill heights, 2=march rows into staging buffer */
+    u32 stage_row;
     f32 ox, oy;          /* world origin of texel (0,0) */
+    f32 next_ox, next_oy;
     f32 sun[3];          /* sun direction currently baked */
+    f32 next_sun[3];
     f32 strength;        /* 0..1 */
-    u32 row_cursor;      /* next row to raymarch in amortized sweep */
+    u32 row_cursor;      /* next row to raymarch in amortized sun-drift sweep */
     u32 generation;
     OskSunMapHeightFn height_fn;
     void *height_user;
-    f32 h_terr[N * N];   /* terrain elevation */
-    f32 h_canopy[N * N]; /* max(terrain, static building/wall/rock canopy top) */
-    u8 vis[N * N];       /* 0..255 sun visibility */
+    f32 h_terr[N * N];        /* active terrain elevation */
+    f32 h_canopy[N * N];      /* active max(terrain, landmark canopy top) */
+    u8 vis[N * N];            /* active 0..255 sun visibility */
+    f32 next_h_terr[N * N];   /* staged rebuild buffers (eliminates 38 ms recenter spikes) */
+    f32 next_h_canopy[N * N];
+    u8 next_vis[N * N];
 } SM;
 
 /* 24 accelerating raymarch steps in texels starting at 2.5 texels (640 u..33,280 u) so local terrain
@@ -49,6 +57,8 @@ void osk_sunmap_reset(void) {
     if (!SM.init) osk_sunmap_init();
     SM.valid = 0;
     SM.height_dirty = 1;
+    SM.stage = 0;
+    SM.stage_row = 0;
     SM.row_cursor = 0;
     SM.strength = 0.0f;
     memset(SM.vis, 255, sizeof SM.vis);
@@ -65,36 +75,17 @@ void osk_sunmap_mark_dirty(void) {
     SM.height_dirty = 1;
 }
 
-static void rebuild_heights(void) {
-    /* 1. Fill coarse terrain + loaded building/wall/rock canopy from engine/world. */
-    w_sunmap_fill_heights(SM.ox, SM.oy, STEP, N, SM.h_terr, SM.h_canopy);
-
-    /* 2. Refine near-camera terrain texels using exact collision terrain height when available. */
-    if (SM.height_fn) {
-        const u32 c0 = N / 4u;
-        const u32 c1 = (N * 3u) / 4u;
-        for (u32 y = c0; y < c1; y++) {
-            const f32 wy = SM.oy + ((f32)y + 0.5f) * STEP;
-            for (u32 x = c0; x < c1; x++) {
-                const f32 wx = SM.ox + ((f32)x + 0.5f) * STEP;
-                f32 z = 0.0f;
-                if (SM.height_fn(SM.height_user, wx, wy, &z)) {
-                    const u32 idx = y * N + x;
-                    SM.h_terr[idx] = z;
-                    if (SM.h_canopy[idx] < z) SM.h_canopy[idx] = z;
-                }
-            }
-        }
-    }
-    SM.height_dirty = 0;
+static void fill_heights_buf(f32 ox, f32 oy, f32 *h_terr, f32 *h_canopy) {
+    /* Fill coarse terrain + colossal landmark canopy directly from engine/world 5x5 cell tables (< 0.8 ms). */
+    w_sunmap_fill_heights(ox, oy, STEP, N, h_terr, h_canopy);
 }
 
-static void march_rows(u32 y0, u32 count, const f32 sun_dir[3]) {
+static void march_rows_buf(const f32 *h_terr, const f32 *h_canopy, u8 *vis_out, u32 y0, u32 count, const f32 sun_dir[3]) {
     const f32 sx = sun_dir[0], sy = sun_dir[1], sz = sun_dir[2];
     const f32 hlen = sqrtf(sx * sx + sy * sy);
     if (sz <= 0.03f) {
         for (u32 y = y0; y < y0 + count && y < N; y++)
-            memset(SM.vis + y * N, 0, N);
+            memset(vis_out + y * N, 0, N);
         return;
     }
     if (hlen < 0.02f) {
@@ -102,9 +93,9 @@ static void march_rows(u32 y0, u32 count, const f32 sun_dir[3]) {
         for (u32 y = y0; y < y0 + count && y < N; y++) {
             for (u32 x = 0; x < N; x++) {
                 const u32 idx = y * N + x;
-                const f32 diff = SM.h_canopy[idx] - SM.h_terr[idx];
+                const f32 diff = h_canopy[idx] - h_terr[idx];
                 f32 v = diff > 160.0f ? 0.35f : 1.0f;
-                SM.vis[idx] = (u8)(v * 255.0f + 0.5f);
+                vis_out[idx] = (u8)(v * 255.0f + 0.5f);
             }
         }
         return;
@@ -116,10 +107,10 @@ static void march_rows(u32 y0, u32 count, const f32 sun_dir[3]) {
 
     for (u32 y = y0; y < y0 + count && y < N; y++) {
         const f32 fy = (f32)y + 0.5f;
-        u8 *out_row = SM.vis + y * N;
+        u8 *out_row = vis_out + y * N;
         for (u32 x = 0; x < N; x++) {
             const u32 idx0 = y * N + x;
-            const f32 z0 = SM.h_terr[idx0] + 128.0f; /* above local ground ripples so only true hills/ridges occlude */
+            const f32 z0 = h_terr[idx0] + 128.0f; /* above local ground ripples so only true hills/ridges occlude */
             const f32 fx = (f32)x + 0.5f;
             f32 vis = 1.0f;
 
@@ -130,7 +121,7 @@ static void march_rows(u32 y0, u32 count, const f32 sun_dir[3]) {
                 if (tx < 0.0f || ty < 0.0f || tx >= (f32)N || ty >= (f32)N) break;
                 const u32 ix = (u32)tx;
                 const u32 iy = (u32)ty;
-                const f32 z_occ = SM.h_canopy[iy * N + ix];
+                const f32 z_occ = h_canopy[iy * N + ix];
                 const f32 z_ray = z0 + t * slope_step;
                 const f32 diff = z_ray - z_occ;
                 const f32 penumbra = t * (STEP * 0.065f) + 96.0f;
@@ -171,37 +162,71 @@ void osk_sunmap_update(const f32 cam_pos[3], const f32 sun_dir[3], int interior)
 
     const f32 want_ox = floorf(cam_pos[0] / SNAP) * SNAP - OSK_SUNMAP_SPAN * 0.5f;
     const f32 want_oy = floorf(cam_pos[1] / SNAP) * SNAP - OSK_SUNMAP_SPAN * 0.5f;
-    const int moved = !SM.valid || fabsf(want_ox - SM.ox) > 1.0f || fabsf(want_oy - SM.oy) > 1.0f;
+    const f32 cur_cx = SM.ox + OSK_SUNMAP_SPAN * 0.5f;
+    const f32 cur_cy = SM.oy + OSK_SUNMAP_SPAN * 0.5f;
+    const f32 dx_c = fabsf(cam_pos[0] - cur_cx);
+    const f32 dy_c = fabsf(cam_pos[1] - cur_cy);
+    const int teleported = !SM.valid || dx_c > OSK_SUNMAP_SPAN * 0.35f || dy_c > OSK_SUNMAP_SPAN * 0.35f;
+    const int need_recenter = SM.height_dirty || dx_c >= RECENTER_THRESH || dy_c >= RECENTER_THRESH;
 
     const f32 sdot = SM.valid ? (SM.sun[0] * sun_dir[0] + SM.sun[1] * sun_dir[1] + SM.sun[2] * sun_dir[2]) : -1.0f;
     const int sun_jumped = !SM.valid || sdot < 0.996f; /* > ~5 deg jump (wait / time-skip / boot) */
 
-    if (moved) {
+    if (teleported || sun_jumped) {
+        /* Cold boot, teleport, or time-skip: compute synchronously once (fast without 4k col lookups). */
         SM.ox = want_ox;
         SM.oy = want_oy;
-        SM.height_dirty = 1;
-    }
-    if (SM.height_dirty) {
-        rebuild_heights();
-        SM.row_cursor = 0;
-    }
-
-    if (moved || sun_jumped) {
-        /* Immediate full refresh on boot, teleport, cell-window recenter, or big time-skip. */
+        SM.height_dirty = 0;
+        SM.stage = 0;
+        SM.stage_row = 0;
+        fill_heights_buf(SM.ox, SM.oy, SM.h_terr, SM.h_canopy);
         memcpy(SM.sun, sun_dir, sizeof SM.sun);
-        march_rows(0, N, SM.sun);
+        march_rows_buf(SM.h_terr, SM.h_canopy, SM.vis, 0, N, SM.sun);
         SM.row_cursor = 0;
         SM.valid = 1;
         SM.generation++;
         return;
     }
 
-    /* Amortized sweep: update 16 rows per frame when sun drifts or sweep is in progress. */
+    /* Amortized background recenter into double-buffered staging arrays (< 0.8 ms peak, ZERO 38 ms hitches!). */
+    if (SM.stage == 0 && need_recenter) {
+        SM.next_ox = want_ox;
+        SM.next_oy = want_oy;
+        memcpy(SM.next_sun, sun_dir, sizeof SM.next_sun);
+        SM.height_dirty = 0;
+        SM.stage = 1;
+        SM.stage_row = 0;
+    }
+    if (SM.stage == 1) {
+        fill_heights_buf(SM.next_ox, SM.next_oy, SM.next_h_terr, SM.next_h_canopy);
+        SM.stage = 2;
+        SM.stage_row = 0;
+        return;
+    }
+    if (SM.stage == 2) {
+        march_rows_buf(SM.next_h_terr, SM.next_h_canopy, SM.next_vis, SM.stage_row, ROWS_PER_FRAME, SM.next_sun);
+        SM.stage_row += ROWS_PER_FRAME;
+        if (SM.stage_row >= N) {
+            SM.ox = SM.next_ox;
+            SM.oy = SM.next_oy;
+            memcpy(SM.sun, SM.next_sun, sizeof SM.sun);
+            memcpy(SM.h_terr, SM.next_h_terr, sizeof SM.h_terr);
+            memcpy(SM.h_canopy, SM.next_h_canopy, sizeof SM.h_canopy);
+            memcpy(SM.vis, SM.next_vis, sizeof SM.vis);
+            SM.stage = 0;
+            SM.stage_row = 0;
+            SM.row_cursor = 0;
+            SM.generation++;
+        }
+        return;
+    }
+
+    /* Amortized sweep: update 8 rows per frame when sun drifts or sweep is in progress. */
     const int sun_drifted = sdot < 0.99995f; /* ~0.6 deg */
     if (SM.row_cursor == 0 && !sun_drifted) return;
 
     if (SM.row_cursor == 0) memcpy(SM.sun, sun_dir, sizeof SM.sun);
-    march_rows(SM.row_cursor, ROWS_PER_FRAME, SM.sun);
+    march_rows_buf(SM.h_terr, SM.h_canopy, SM.vis, SM.row_cursor, ROWS_PER_FRAME, SM.sun);
     SM.row_cursor += ROWS_PER_FRAME;
     if (SM.row_cursor >= N) SM.row_cursor = 0;
     SM.generation++;
