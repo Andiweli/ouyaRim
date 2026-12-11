@@ -978,6 +978,13 @@ void osk_gfx_end_frame(void) {
                  g_gfx_extra.sort_us, g_gfx_extra.draw_us,
                  s->draw_calls ? (double)(g_gfx_extra.sort_us + g_gfx_extra.draw_us) / s->draw_calls : 0.0,
                  (double)s->gpu_frame_ms, g_gfx_extra.matanim_evals, gfx_matanim_live());
+        { /* what the frame's cost was held with, and what the list would have cost: tells a slow scene's cause from a played log */
+            const OskGovStats *gv = &g_gfx_extra.gov;
+            GFX_LOGI("stats3 f%u: governor cull %.1f px, LOD x%.1f, lamps under %.0f px off | list %.1f ms kept %.1f ms | dropped %u draws %u tris of %u / %u | lamp-lit %u, cut-out %u | screens missed %u, worst arrival %d us",
+                     g_gfx.frame, (double)gv->cull_px, (double)gv->lod_mult, (double)gv->pl_px, (double)gv->pred_ms, (double)gv->kept_ms,
+                     gv->culled_draws, gv->culled_tris, gv->draws, gv->tris, gv->pl, gv->at, g_gfx_extra.flips_missed,
+                     g_gfx_extra.flip_late_us);
+        }
     }
     /* E5 static audit once a minute (first one with per-object details): mip chains, main-memory spill, pool use */
     if (g_gfx.frame % (g_osk_stats_period * 6u) == 0) osk_gfx_audit(NULL, g_gfx.frame == g_osk_stats_period * 6u);
