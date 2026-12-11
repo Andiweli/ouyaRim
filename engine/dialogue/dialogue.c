@@ -481,6 +481,7 @@ int osk_dialogue_begin(u32 actor) {
     if (D.state != ST_IDLE) osk_dialogue_end();
     memset(&D.view, 0, sizeof D.view);
     D.speaker = actor;
+    osk_quest_set_talking(D.qs, actor);
     snprintf(D.name, sizeof D.name, "%s", osk_quest_ref_name(D.qs, actor));
     D.view.active = 1;
     D.view.speaker = actor;
@@ -508,6 +509,7 @@ int osk_dialogue_begin_topic(u32 actor, u32 topic) {
     if (D.state != ST_IDLE) osk_dialogue_end();
     memset(&D.view, 0, sizeof D.view);
     D.speaker = actor;
+    osk_quest_set_talking(D.qs, actor);
     snprintf(D.name, sizeof D.name, "%s", osk_quest_ref_name(D.qs, actor));
     D.view.active = 1;
     D.view.speaker = actor;
@@ -527,6 +529,7 @@ static int force_greet_hook(void *user, u32 actor, u32 topic) {
 void osk_dialogue_end(void) {
     if (D.voice) { osk_audio_stop(D.voice, 0.2f); D.voice = 0; }
     D.state = ST_IDLE;
+    osk_quest_set_talking(D.qs, 0);
     D.leaving = 0;
     D.nchain = 0;
     memset(&D.view, 0, sizeof D.view);

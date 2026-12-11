@@ -2774,6 +2774,16 @@ void osk_quest_ai_evaluate(OskQuestSys *qs, u32 ref) {
     }
     if (a) evaluate(qs, a);
 }
+/* where the package the actor runs now has it stand */
+int osk_q_ai_package_place(OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell) {
+    osk_quest_ai_evaluate(qs, ref);
+    const AiActor *a = ref ? ai_find(qs, ref) : NULL;
+    if (!a || !a->pkg || a->here || a->kind == OSK_QAI_DIR_FOLLOW) return 0;
+    memcpy(pos, a->goal, 12);
+    *world = a->goal_world;
+    *cell = a->goal_cell;
+    return 1;
+}
 /* a bound script property of form's attached scripts (form itself, not aliases) */
 static const OskScrBindProp *bind_prop(const OskQuestSys *qs, u32 form, u32 name) {
     const OskScrBindForm *bf = qs->bind && name != OSK_SCR_NONE ? osk_script_bindings_find(qs->bind, form) : NULL;
@@ -3797,6 +3807,9 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     memset(qs->ai_ref, 0, sizeof qs->ai_ref);
     memset(qs->trig_in, 0, sizeof qs->trig_in);
     memset(qs->anim, 0, sizeof qs->anim);
+    memset(qs->slides, 0, sizeof qs->slides);
+    memset(qs->los, 0, sizeof qs->los);
+    qs->talking = 0;
     qs->nload = 0;
     qs->ntrig_in = 0;
     qs->ai_scan_t = 0.f;

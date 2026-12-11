@@ -197,6 +197,7 @@ typedef struct OskUiMarker {
 void osk_ui_map_update(const f32 player_pos[3], u32 place, int interior);
 u32 osk_ui_map_markers(const OskUiMarker **out);
 const OskUiMarker *osk_ui_map_nearest(const f32 pos[3], u32 world, int discovered_only, f32 *dist);
+void osk_ui_map_discover(u32 ref);
 void osk_ui_map_reset_discovered(void);
 void osk_ui_map_show_all(int on); /* map screen: undiscovered markers too */
 typedef struct OskUiMapView {

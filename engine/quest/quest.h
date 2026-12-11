@@ -109,6 +109,7 @@ typedef struct OskQuestHooks {
     int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
     void (*actor_menu)(void *user, int menu, u32 actor); /* OSK_QMENU_*: Actor.ShowBarterMenu, ... */
     void (*show)(void *user, int what, f32 value, const char *name); /* OSK_QSHOW_* */
+    void (*map_marker)(void *user, u32 ref); /* ObjectReference.AddToMap: a place becomes known */
     void *user;
 } OskQuestHooks;
 
@@ -146,6 +147,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg);
 void osk_quest_sys_destroy(OskQuestSys *qs);
 /* Replace the presentation/notification hooks (UI, audio and tools install theirs after create). */
 void osk_quest_sys_set_hooks(OskQuestSys *qs, const OskQuestHooks *hooks);
+void osk_quest_set_talking(OskQuestSys *qs, u32 actor); /* who the player talks to, 0 = nobody */
 void osk_quest_message_done(OskQuestSys *qs, u32 stack, int button);
 void osk_quest_sys_get_hooks(const OskQuestSys *qs, OskQuestHooks *out);
 

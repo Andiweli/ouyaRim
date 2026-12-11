@@ -70,6 +70,25 @@ static u32 pick_info(OskQuestSys *qs, u32 quest, u32 topic, u32 speaker) {
     return 0;
 }
 
+u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref) {
+    for (u32 k = 0; ref && k < OSK_Q_MAX_SCENES; k++) {
+        const OskRecScen *s = qs->scenes[k].scene ? scen(qs, qs->scenes[k].scene) : NULL;
+        const u32 *act = s ? osk_rec_list(qs->t.scen, s->actors, 2) : NULL;
+        for (u32 i = 0; act && i < s->actors.count; i++)
+            if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == ref) return qs->scenes[k].scene;
+    }
+    return 0;
+}
+
+void osk_q_say(OskQuestSys *qs, u32 speaker, u32 topic) {
+    const u32 info = speaker && topic ? pick_info(qs, 0, topic, speaker) : 0;
+    if (!info) return;
+    if (qs->cfg.hooks.scene_line) qs->cfg.hooks.scene_line(qs->cfg.hooks.user, speaker, topic, info);
+    osk_quest_note_dialogue(qs, 0, info);
+    const OskScriptValue arg = osk_script_obj(speaker, 0);
+    if (qs->bind) osk_script_run_fragment_args(qs->vm, qs->bind, info, OSK_SCR_FK_BEGIN, 0, &arg, 1);
+}
+
 static f32 line_estimate(const OskQuestSys *qs, u32 info) {
     const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, info);
     if (in && in->shared) {

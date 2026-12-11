@@ -101,6 +101,10 @@ void osk_ui_map_set_mark(const f32 *pos) {
     if (pos) memcpy(M.mark, pos, sizeof M.mark);
 }
 
+void osk_ui_map_discover(u32 ref) {
+    for (u32 i = 0; i < M.n; i++) if (M.m[i].at.ref == ref) M.m[i].discovered = 1;
+}
+
 void osk_ui_map_reset_discovered(void) {
     ui_fog_reset();
     M.marked = 0;

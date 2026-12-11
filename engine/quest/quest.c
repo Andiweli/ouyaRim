@@ -166,6 +166,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     osk_q_bind_natives(qs);
     osk_q2_lcrt_build(qs);
     osk_q_ai_init(qs); /* T-QUEST: AI tables + package / trigger / animation-event natives */
+    osk_q_more_natives(qs);
     OSK_LOGI("quest: %u quests, %u globals, %u script refs (%u actors start dead), state %u KB", qs->nquest, ng,
              qs->t.refl ? hdr(qs->t.refl)->count : 0u, (unsigned)qs->ndead0, (unsigned)(need >> 10));
     return qs;
@@ -539,6 +540,8 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     qs->start_left_us = (s32)qs->cfg.start_slice_us; /* T-QSPIKE: start work allowed in this update period */
     osk_q_start_jobs_run(qs);
     u64 t2 = osk_time_us();
+    osk_q_slides_step(qs, dt);
+    osk_q_los_step(qs, dt);
     osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
     u64 t3 = osk_time_us();
     osk_script_set_game_hours(qs->vm, qs->game_days * 24.0); /* T-QUEST2: game-time timers */

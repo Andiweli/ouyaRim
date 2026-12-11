@@ -88,6 +88,8 @@ typedef struct SceneRun {
     u32 act_info[OSK_Q_SCENE_ACTIONS];/* INFO being said (end fragment) */
 } SceneRun;
 /* T-QUEST: AI package runtime (quest_ai.c) */
+#define OSK_Q_SLIDES 24
+#define OSK_Q_LOS 16
 #define OSK_Q_AI_MAX 96
 #define OSK_Q_AI_WP 8          /* T-QUEST2: waypoints kept per logical walker */
 #define OSK_Q_TRIG_IN 128
@@ -359,6 +361,11 @@ struct OskQuestSys {
     u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_ontrigger, n_onanimationevent;
     u32 n_oncombatstatechanged, n_onhit;
     OskQuestAiStats ai_st;
+    /* quest_more.c */
+    struct { u32 ref; f32 to[3], turn[3], speed; } slides[OSK_Q_SLIDES]; /* ObjectReference.TranslateTo */
+    struct { OskScriptValue self; u32 who, what; u8 once, sees; } los[OSK_Q_LOS]; /* RegisterForLOS */
+    f32 los_t;
+    u32 talking; /* who the player talks to */
 };
 enum { QCLK_YEAR = 0, QCLK_MONTH, QCLK_DAY, QCLK_HOUR, QCLK_DAYS_PASSED, QCLK_TIMESCALE };
 
@@ -400,6 +407,13 @@ void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle); /* Actor.SetVeh
 void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse);        /* ObjectReference.TetherToHorse */
 u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
 void osk_q_bind_natives(OskQuestSys *qs);
+void osk_q_more_natives(OskQuestSys *qs);
+void osk_q_slides_step(OskQuestSys *qs, f32 dt);
+void osk_q_los_step(OskQuestSys *qs, f32 dt);
+void osk_q_av_mod(OskQuestSys *qs, u32 actor, int av, f32 by);
+u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref); /* the scene it plays in */
+void osk_q_say(OskQuestSys *qs, u32 speaker, u32 topic);
+int osk_q_ai_package_place(OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
 int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32 *abs_index);
 /* Q3 */

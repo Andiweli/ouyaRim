@@ -3725,6 +3725,7 @@ static void qg_sound(void *user, u32 form, u32 ref) {
     const int there = ref && ref != 0x14u && osk_actors_position(ref, at, NULL);
     if (d) osk_audio_play_desc(d, there ? at : NULL, 1.f);
 }
+static void qg_map_marker(void *user, u32 ref) { (void)user; osk_ui_map_discover(ref); }
 static void qg_show(void *user, int what, f32 value, const char *name) {
     (void)user;
     if (what == OSK_QSHOW_TITLES) osk_ui_titles(value != 0.f);
@@ -3782,6 +3783,7 @@ static void qg_install_hooks(void) {
     hk.music = qg_music;
     hk.sound = qg_sound;
     hk.show = qg_show;
+    hk.map_marker = qg_map_marker;
     hk.player_spell = qg_player_spell;
     osk_quest_sys_set_hooks(qs, &hk);
 }

@@ -688,6 +688,8 @@ static void av_set(OskQuestSys *qs, u32 actor, int av, const char *name, int op,
     if (v) memcpy(v, &f, 4);
 }
 
+void osk_q_av_mod(OskQuestSys *qs, u32 actor, int av, f32 by) { if (actor) av_set(qs, actor, av, NULL, OSK_QAV_MOD, by); }
+
 int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out) {
     *out = 0.f;
     if (!qs || !actor) return 0;
