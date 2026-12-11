@@ -22,6 +22,7 @@
 #include <psp2/io/stat.h>
 
 #include "gfx_internal.h"
+#include "gfx/gfx_meshlod.h"
 #include "core/log.h" /* g_osk_stats_period */
 
 GfxState g_gfx;
