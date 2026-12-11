@@ -1103,31 +1103,18 @@ static OskGpuTexture tex_register(const SceGxmTexture *t, const GfxMem *mem, u32
     return handle;
 }
 
-/* A cube map's faces, for the GPU: it starts each face at a multiple of 2048 bytes (a chain of mips that ends elsewhere
- * would have it read the rest from whatever comes next: the eyes shone yellow or white, depending on which way they
- * looked). So: the largest level of each face only, twice the size (the same picture) while a face is smaller than that. */
-static int cube_faces(const OskTextureHeader *h, const u8 *data, u32 w, u32 hh, u32 mips, GfxMem *out, u32 *side) {
-    const u32 chain = gfx_tl_chain_size(h->format, w, hh, mips), top = gfx_tl_chain_size(h->format, w, hh, 1);
-    const int grow = h->format == OSK_TEX_UBC1 && w == hh && top * 4u == 2048u;
-    const u32 face = grow ? 2048u : top;
-    if (w != hh || (face & 2047u) || gfx_mem_alloc(face * 6u, 128, GFX_POOL_CDRAM, out) < 0) return 0;
-    for (u32 f = 0; f < 6; f++) {
-        const u8 *src = data + f * chain;
-        u8 *dst = (u8 *)out->ptr + f * face;
-        if (!grow) { memcpy(dst, src, top); continue; }
-        for (u32 b = 0; b < top / 8u; b++, src += 8) /* each block becomes the four at 4b.. (y is the index's low bit, x the next) */
-            for (u32 q = 0; q < 4; q++, dst += 8) {
-                u32 bits, big = 0;
-                memcpy(&bits, src + 4, 4);
-                for (u32 t = 0; t < 16; t++) {
-                    const u32 x = ((t & 3u) + (q >> 1) * 4u) >> 1, y = ((t >> 2) + (q & 1u) * 4u) >> 1;
-                    big |= ((bits >> (2u * (y * 4u + x))) & 3u) << (2u * t);
-                }
-                memcpy(dst, src, 4);
-                memcpy(dst + 4, &big, 4);
-            }
-    }
-    *side = grow ? w * 2u : w;
+/* A cube map's faces, for the GPU: each face has room for all its levels down to 1 x 1 and, unless it is tiny, starts at
+ * a multiple of 2048 bytes (packed, as the pak has them, the GPU read most faces from whatever came next: the eyes shone
+ * yellow or white, depending on which way they looked). 0 = they already are where they should be, or no memory. */
+static int cube_faces(const OskTextureHeader *h, const u8 *data, u32 w, u32 hh, u32 mips, GfxMem *out) {
+    const u32 chain = gfx_tl_chain_size(h->format, w, hh, mips);
+    u32 bw, bh, full = 1, bytes = gfx_tl_element(h->format, &bw, &bh);
+    while ((w >> full) || (hh >> full)) full++;
+    u32 face = gfx_tl_chain_size(h->format, w, hh, full);
+    const u32 side = bw > 1 || bytes == 1u ? 32u : bytes <= 4u ? 16u : 8u;
+    if (w >= side && hh >= side) face = (face + 2047u) & ~2047u;
+    if (face == chain || gfx_mem_alloc(face * 6u, 128, GFX_POOL_CDRAM, out) < 0) return 0;
+    for (u32 f = 0; f < 6; f++) memcpy((u8 *)out->ptr + f * face, data + f * chain, chain);
     return 1;
 }
 
@@ -1172,11 +1159,10 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
             return 0;
         }
         GfxMem cube;
-        u32 side;
-        if (is_cube && cube_faces(h, data, w, hh, mips, &cube, &side)) {
-            if (sceGxmTextureInitCube(&t, cube.ptr, f, side, side, 1) < 0) { gfx_mem_free_now(&cube); return 0; }
-            tex_sampling(&t, 1);
-            OskGpuTexture handle = tex_register(&t, &cube, side, side, 1, h->format);
+        if (is_cube && cube_faces(h, data, w, hh, mips, &cube)) {
+            if (sceGxmTextureInitCube(&t, cube.ptr, f, w, hh, mips) < 0) { gfx_mem_free_now(&cube); return 0; }
+            tex_sampling(&t, mips);
+            OskGpuTexture handle = tex_register(&t, &cube, w, hh, mips, h->format);
             if (!handle) { gfx_mem_free_now(&cube); return 0; }
             gfx_mem_free_now(&p->mem); /* the GPU never saw it */
             p->kind = PEND_FREE;
