@@ -108,3 +108,26 @@ The Mac finds the Vita by scanning the local /24 for port 1338 and saves the add
 at 0x81009000, not the ELF's 0x81000000. The output is the crashed thread, its stop reason, PC/LR as file:line,
 registers that point at module data symbols, and probable return addresses from the stack. It needs the ELF of the
 build that ran, which `vita_auto.sh` keeps per build id.
+
+## Over the cable (OSK link, 2026-12-11; not yet run on a Vita)
+
+`scripts/vita_auto.sh` (Wi-Fi, vitacompanion) is out of use: vitacompanion is switched off on the Vita since 2026-12-11 and
+stays off unless the user agrees. `scripts/vita_usb.py` does the same over the USB cable, without a boot plugin:
+
+- `tools/usblink` builds two modules: `osk_link_k.skprx` (makes content manager mode let go of the USB port) and
+  `osk_link.suprx` (in the system shell: the firmware's USB serial port, commands to open / close the game and move files).
+- They are loaded by the game at its start, only when `ux0:data/opensk/link/on.txt` exists (`engine/app/vita/usblink.c`),
+  so no tai config changes. They last until the Vita restarts, stay after the game closes, and hold no power lock; the
+  Mac asks for "no sleep" for the length of a run only. `on.txt` is renamed to `tried.txt` while loading, so a load that
+  brings the Vita down is not tried again.
+- While the link is on, content manager mode does not start. VitaShell's USB drive mode and the link want the same port:
+  switch the link off first (`vita_usb.py off`).
+
+Set-up: Vita in USB drive mode, `vita_usb.py install`, eject, open the game once with the cable in. Then
+`vita_usb.py status`, and for example `vita_usb.py run --eboot --routes bench/routes_full --tag NAME`. After a restart of the
+Vita, opening the game once brings the link back. Not possible from the Mac: waking a sleeping Vita, closing an error
+message of the system (unknown whether an open one stops the next launch).
+
+The link's own log on the Vita: `ux0:data/opensk/link/link.log`; the game's log has a `usb link:` line with the load results.
+Only `ux0:data/opensk...` (not the saves), `ux0:app/OSKV00001/` and crash dumps can be written. Nothing touches the memory
+card while the game runs.

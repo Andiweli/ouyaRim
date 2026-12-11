@@ -41,6 +41,7 @@
 #include "app/route.h"
 #include "app/quality.h"
 #include "app/vita/gpu_matrix.h"
+#include "app/vita/usblink.h"
 #include "audio/audio.h"
 #include "osk_build_id.h"
 #include "core/jobs.h"
@@ -984,6 +985,7 @@ int main(void) {
         else osk_log_set_async(1);
     }
     OSK_LOGI("OpenSK Vita starting");
+    osk_usb_link_start();
     { /* clocks + device state logged so HARDWARE runs taken at different times are comparable */
         OskResult cr = osk_platform_set_clocks(444, 222, 222);
         OskClocks ck;

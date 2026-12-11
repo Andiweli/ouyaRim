@@ -1,0 +1,15 @@
+osk_link_k:
+  attributes: 0
+  version:
+    major: 1
+    minor: 0
+  main:
+    start: module_start
+    stop: module_stop
+  libraries:
+    OskLinkK:
+      syscall: true
+      functions:
+        - oskLinkUsbTake
+        - oskLinkUsbGiveBack
+        - oskLinkShellPid
