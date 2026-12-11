@@ -702,6 +702,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         if (sceIoGetstat("ux0:data/opensk/gfx_mesh_lod_off", &st) >= 0) g_gfx.mesh_lod_px = 0.0f;
         g_gfx.mesh_lod_def = g_gfx.mesh_lod_px;
         g_gfx.lodblk_lod_px = diag_toggle_f32("lodblk_opt.txt", "OSK_LODBLK_OPT", 12.0f, NULL);
+        if (!(g_gfx.lodblk_lod_px > 0.0f) && sceIoGetstat("ux0:data/opensk/lodblk_opt.txt", &st) < 0) g_gfx.lodblk_lod_px = OSK_LODBLK_PX;
         g_gfx.lodblk_lod_def = g_gfx.lodblk_lod_px;
         if (g_gfx.lodblk_lod_px > 0.0f)
             GFX_LOGI("T-NEON2: lodblk_opt ON (lodblk LOD threshold %.1f px)", (double)g_gfx.lodblk_lod_px);

@@ -1552,6 +1552,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         f32 k = osk_meshlod_k(it->world, m->sphere, c->view->cam_pos, c->proj_scale);
         if (want_nm) s_nm[i] = m->sphere[3] * k < c->nm_px;
         if (want_lod) {
+            if (it->lod) k = osk_meshlod_k_block(it->world, m->sphere, m->bmin, m->bmax, c->view->cam_pos, c->proj_scale);
             s_k[i] = k;
             s_pf[i] |= PF_WANT_LOD;
             if (guess) {
@@ -1993,8 +1994,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.dbg_b = g_gfx.dbg;
     pc.proj_scale = proj_scale;
     pc.lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
-    pc.lodblk_lod_px = g_gfx.lodblk_lod_px > 0.0f ? osk_gov_lod_px(&s_gov, g_gfx.lodblk_lod_px) : 0.0f;
-    if (pc.lodblk_lod_px > 0.0f && pc.lodblk_lod_px < pc.lod_px) pc.lodblk_lod_px = pc.lod_px;
+    pc.lodblk_lod_px = g_gfx.lodblk_lod_px; /* not the governor's: the mountains would change shape with the frame time */
     pc.actor_lod_px = (g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF) ? 0.0f : g_gfx.actor_lod_px; /* T-ACTORLOD: without the governor's multiplier (x5 in m3), which would reach people close to the camera */
     pc.nm_px = s_nm_lod_px; /* T-ALPHA normal-map program LOD */
     pc.spec_dist = g_gfx.spec_dist; /* T-NEON2 (Plan #7): distance specular drop */

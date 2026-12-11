@@ -807,6 +807,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
+    memcpy(m->bmin, h->bounds_min, sizeof m->bmin);
+    memcpy(m->bmax, h->bounds_max, sizeof m->bmax);
     {   /* T-E6 [v1.5] per-mesh LOD index ranges */
         if (lt) {
             m->lod_levels = (u8)lt->level_count;

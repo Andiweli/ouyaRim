@@ -342,6 +342,7 @@ typedef struct GfxMeshObj {
     const u16 *lod_ib;       /* the payload's index array (header.index_offset) */
     f32 lod_err[OSK_MESH_MAX_LODS];
     f32 sphere[4];           /* object-space mesh sphere (LOD distance) */
+    f32 bmin[3], bmax[3];    /* object-space box (a distant LOD block's LOD distance) */
     void *cpu_skin_vb;       /* T-NEON: cached MAIN-RAM bind-pose vertex copy for OSK_VF_SKINNED (0 B CDRAM) */
     u32 cpu_skin_vb_bytes;
 } GfxMeshObj;

@@ -124,10 +124,14 @@ static u32 mock_mesh_lod_px(const OskDrawItem *it, const OskMeshHeader *h, const
         return osk_meshlod_select(lt->error, lt->level_count, osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()), px, ~0u);
     if (it->lod && mock_lodblk_off()) return 0;
     return osk_meshlod_select_cached(&g_lod_cache, it->world, it->mesh, lt->error, lt->level_count,
-                                      osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()), px);
+                                      it->lod ? osk_meshlod_k_block(it->world, h->sphere, h->bounds_min, h->bounds_max, g_view->cam_pos,
+                                                                    mock_proj_scale())
+                                              : osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()), px);
 }
+static f32 mock_lodblk_lod_px(void);
 static u32 mock_mesh_lod(const OskDrawItem *it, const OskMeshHeader *h, const OskMeshLodTable *lt) {
-    return mock_mesh_lod_px(it, h, lt, it->bones ? g_actor_lod_px : mock_lod_px());
+    const f32 b = it->lod ? mock_lodblk_lod_px() : 0.f;
+    return mock_mesh_lod_px(it, h, lt, it->bones ? g_actor_lod_px : b > 0.f ? b : mock_lod_px());
 }
 
 static int mock_toggle_read(const char *file, const char *env, int def);
@@ -227,7 +231,10 @@ static f32 mock_toggle_f32(const char *file, const char *env, f32 def_on) {
 
 static f32 mock_lodblk_lod_px(void) {
     static f32 v = -1.f;
-    if (v < 0.f) v = mock_toggle_f32("lodblk_opt.txt", "OSK_LODBLK_OPT", 12.0f);
+    if (v < 0.f) {
+        v = mock_toggle_f32("lodblk_opt.txt", "OSK_LODBLK_OPT", 12.0f);
+        if (!(v > 0.f) && !getenv("OSK_LODBLK_OPT")) v = OSK_LODBLK_PX;
+    }
     return v;
 }
 
@@ -716,11 +723,7 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         s_plv = (u8 *)malloc(r_cap);
     }
     const f32 gov_lod = osk_gov_lod_px(&g_gov, mock_lod_px());
-    f32 gov_lodblk = mock_lodblk_lod_px();
-    if (gov_lodblk > 0.f) {
-        gov_lodblk = osk_gov_lod_px(&g_gov, gov_lodblk);
-        if (gov_lodblk < gov_lod) gov_lodblk = gov_lod;
-    }
+    const f32 gov_lodblk = mock_lodblk_lod_px();
     for (u32 i = 0; i < list->count; i++) {
         const OskDrawItem *it = &list->items[i];
         s_lv[i] = 0;

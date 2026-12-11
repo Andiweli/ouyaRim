@@ -16,6 +16,7 @@
 #include <osk/mesh_cells.h>
 
 #define OSK_MESHLOD_HYST 0.25f
+#define OSK_LODBLK_PX 10.0f /* a distant LOD block's level: its error on screen stays below this many pixels */
 #define OSK_MESHLOD_CACHE 4096u /* power of two */
 
 typedef struct OskMeshLodCache {
@@ -61,6 +62,36 @@ static inline f32 osk_meshlod_k(const f32 *W, const f32 *sphere, const f32 *cam_
     f32 d = sqrtf(dx * dx + dy * dy + dz * dz) - (sphere[3] > 0.0f ? sphere[3] * s : 0.0f);
     if (d < 1.0f) d = 1.0f;
     return s * proj_scale / d;
+}
+
+/* osk_meshlod_k for a distant LOD block: the distance to its box instead of its sphere. A block is a wide flat square, so
+ * its sphere reaches far past it and would call a block with its nearest edge 20000 units away "here". */
+static inline f32 osk_meshlod_k_block(const f32 *W, const f32 *sphere, const f32 *bmin, const f32 *bmax, const f32 *cam_pos,
+                                      f32 proj_scale) {
+    const f32 ks = osk_meshlod_k(W, sphere, cam_pos, proj_scale);
+    if (!(bmax[0] > bmin[0]) || !(bmax[1] > bmin[1])) return ks; /* no box */
+    f32 d2 = 0.0f, s2 = W ? 0.0f : 1.0f;
+    for (int k = 0; k < 3; k++) {
+        f32 c = 0.0f, e = 0.0f;
+        if (W) {
+            c = W[k * 4 + 3];
+            for (int a = 0; a < 3; a++) {
+                c += W[k * 4 + a] * 0.5f * (bmin[a] + bmax[a]);
+                e += fabsf(W[k * 4 + a]) * 0.5f * (bmax[a] - bmin[a]);
+            }
+            const f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
+            if (l2 > s2) s2 = l2;
+        } else {
+            c = 0.5f * (bmin[k] + bmax[k]);
+            e = 0.5f * (bmax[k] - bmin[k]);
+        }
+        const f32 o = fabsf(cam_pos[k] - c) - e;
+        if (o > 0.0f) d2 += o * o;
+    }
+    const f32 d = sqrtf(d2);
+    if (d < 1.0f) return ks;
+    const f32 kb = sqrtf(s2) * proj_scale / d;
+    return kb < ks ? kb : ks;
 }
 
 static inline u32 osk_meshlod_key(const void *world, u32 mesh) {
