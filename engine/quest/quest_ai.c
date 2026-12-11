@@ -877,7 +877,11 @@ static int next_leaf(OskQuestSys *qs, AiActor *a) {
     const OskRecPkaiLeaf *cur = &l[a->leaf];
     if (cur->flags & OSK_AILEAF_F_SUCCESS_COMPLETES) return 0;
     for (u32 i = a->leaf + 1u; i < p->leaves.count; i++) {
-        if (l[i].branch != OSK_AIBR_SEQUENCE) continue;
+        /* a sequence also goes on into a branch of its own (Alduin: flies there, and then [fights, and waits]): the part of
+         * the branch that fights. The others of such branches have no end of their own: the package ends before them. */
+        const int into = cur->branch == OSK_AIBR_SEQUENCE && l[i].depth > cur->depth &&
+                         (l[i].proc == OSK_AIPROC_USE_WEAPON || l[i].proc == OSK_AIPROC_USE_MAGIC);
+        if (l[i].branch != OSK_AIBR_SEQUENCE && !into) continue;
         if (!leaf_runnable(qs, a, &l[i])) continue;
         a->leaf = (u8)i;
         leaf_begin(qs, a);
