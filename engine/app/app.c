@@ -4140,6 +4140,7 @@ static void qg_directives(f32 dt) {
             int goes_round;
             if (osk_quest_ref_pose(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip, &ad.t, &goes_round)) { /* at Helgen's block */
                 ad.loop = (u8)goes_round;
+                ad.beheaded = (u8)osk_quest_ref_beheaded(qs, d[i].ref);
                 memcpy(ad.goal, ad.anchor, sizeof ad.goal);
                 ad.heading = ad.anchor_rot[2];
                 ad.kind = 2;

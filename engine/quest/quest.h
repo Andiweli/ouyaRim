@@ -630,6 +630,8 @@ u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
 /* Where `ref` (the player too) plays a clip a script started on it (Helgen's execution): place, REFR rotation, the clip's
  * anims key, how far it is (t, may be NULL) and whether it goes round (loop, may be NULL). 0 = nothing. */
 int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip, f32 *t, int *loop);
+/* The axe has come down on this one. */
+int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref);
 u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref); /* what it was made of */
 u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);

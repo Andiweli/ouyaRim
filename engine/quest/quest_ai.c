@@ -1728,6 +1728,10 @@ int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u
     if (loop) *loop = kPose[qs->pose[k].at].loop;
     return 1;
 }
+int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref) {
+    const u32 k = pose_find(qs, ref);
+    return k != qs->npose && qs->pose[k].at == PO_EE_CHOP && qs->pose[k].t >= POSE_AXE;
+}
 
 /* ---------------------------------------------------------------- animation events (emulated) */
 /* Paired kill animations the game raises on the victim: the event means the sender dies (MQ101: "Decapitate" on the

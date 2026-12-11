@@ -325,6 +325,15 @@ static void look(OskRagdoll *r, const OskCollisionWorld *col) {
 
 int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
     if (!col) return 0;
+    { /* nothing under it (its cell is not loaded, or gone again): it stays where it is until there is */
+        const f32 dn[3] = {0.f, 0.f, -1.f}, o[3] = {r->b[0].x[0], r->b[0].x[1], r->b[0].x[2] + 32.f};
+        f32 z, n[3];
+        OskRayHit h;
+        if (!osk_collision_raycast(col, o, dn, 8000.f, &h) && !osk_collision_terrain_height(col, o[0], o[1], &z, n)) {
+            r->t += dt;
+            return r->t > 8.f;
+        }
+    }
     look(r, col);
     r->carry += dt;
     u32 n = (u32)(r->carry / SUBSTEP + 0.5f);

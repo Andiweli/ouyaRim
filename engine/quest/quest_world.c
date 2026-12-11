@@ -312,9 +312,9 @@ u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
     qs->q3.kills++;
     const OskRecRefLoc *l = osk_q_refl(qs, victim);
     u32 loc = l && l->location ? l->location : qs->player_location;
-    /* 'KILL' event data (CK "Kill Actor"): R1 killer, R2 victim, L1 location; V1 crime status, V2 relationship rank
+    /* 'KILL' event data (CK "Kill Actor"): R1 victim, R2 killer, L1 location; V1 crime status, V2 relationship rank
      * (not simulated: 0) */
-    OskStoryEvent ev = {OSK_FOURCC('K', 'I', 'L', 'L'), killer, victim, loc, 0, 0, 0, 0};
+    OskStoryEvent ev = {OSK_FOURCC('K', 'I', 'L', 'L'), victim, killer, loc, 0, 0, 0, 0};
     qs->q3.kill_events++;
     u32 n = osk_quest_story_event(qs, &ev);
     qs->q3.kill_quests_started += n;

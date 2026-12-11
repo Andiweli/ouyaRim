@@ -46,6 +46,7 @@
 #define REMEMBER 64           /* last positions of despawned unscheduled actors */
 #define PATH_MAX_PTS 16       /* F5: navmesh waypoints kept per actor */
 #define MAX_RAGS 8            /* bodies falling at once; more: the oldest stays as it is */
+#define RAG_RUSH 4            /* bodies laid out unseen at once, and how many 1/30 s each falls per frame */
 #define MAX_RESERVE 96        /* F5: furniture marker reservations */
 
 /* ------------------------------------------------------------------ animation sets (per skeleton) */
@@ -255,6 +256,9 @@ typedef struct Actor {
     f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
     u8 talking, collapse, talk_mode;
     u8 rag, rag_slot;              /* RAG_*; 1 + its place in G.rags while it falls */
+    u8 beheaded;                   /* (until it is loaded again) */
+    u8 rag_placed;                 /* dead when it got here: lies there before it is seen */
+    f32 rag_wait;                  /* how long it has been waiting for that */
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
     /* T-CHARS3 head tracking: pitch, the chosen target, the player-attention timer, a scene line being spoken */
@@ -1484,6 +1488,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->active = 1;
     if (ref_dead(ref_id)) { /* G1: killed actors come back lying on the ground */
         a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f;
+        a->rag_placed = 1;
         a->collapse = !G.sets[set].have[CLIP_DEATH];
     }
     if (sm && !a->combat_dead) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
@@ -2477,8 +2482,16 @@ static int rag_begin(Actor *a) {
     for (u32 i = 0; i < h->def_count; i++)
         if (d[i].skel_key == S->skel_key) df = &d[i];
     if (!df) return 0;
-    u32 slot = 0;
+    { /* not before the floor under it is there (a cell still loading): it would fall out of the world */
+        const f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 64.f}, dn[3] = {0.f, 0.f, -1.f};
+        OskRayHit h;
+        f32 z, n[3];
+        if (!osk_collision_raycast(G.col, o, dn, 6000.f, &h) && !osk_collision_terrain_height(G.col, o[0], o[1], &z, n)) return 0;
+    }
+    u32 slot = 0, used = 0;
     f32 oldest = -1.f;
+    for (u32 i = 0; i < MAX_RAGS; i++) used += G.rag_used[i];
+    if (a->rag_placed && used >= RAG_RUSH) return 0;
     for (u32 i = 0; i < MAX_RAGS; i++) {
         if (!G.rag_used[i]) { slot = i; break; }
         if (G.rags[i].t > oldest) oldest = G.rags[i].t, slot = i;
@@ -2896,7 +2909,8 @@ static void anim_job(void *arg) {
         if (a->rag == RAG_FALLS) {
             OskRagdoll *r = &G.rags[a->rag_slot - 1];
             f32 w[12];
-            if (osk_ragdoll_step(r, G.col, G.dt)) a->rag = RAG_LANDED;
+            for (u32 n = a->rag_placed ? RAG_RUSH : 1; n && a->rag == RAG_FALLS; n--)
+                if (osk_ragdoll_step(r, G.col, a->rag_placed ? 1.f / 30.f : G.dt)) a->rag = RAG_LANDED;
             osk_ragdoll_place(r, a->pos);
             actor_world(a, w);
             osk_ragdoll_pose(r, &S->skel, w, a->model);
@@ -3000,6 +3014,9 @@ static void anim_job(void *arg) {
             b->animated++;
         }
         if (!a->visible || !a->model_valid) continue;
+        if (a->beheaded && S->head_bone >= 0) /* what hangs on the head's bone draws together into the neck */
+            for (int k = 0; k < 12; k++)
+                if (k % 4 != 3) a->model[S->head_bone][k] *= 0.02f;
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const SkinSlot *s = &G.skins[a->skin[m]];
@@ -3529,6 +3546,13 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     if (!G.ok) return;
     u64 t0 = osk_time_us();
     G.frame++;
+    if ((G.frame % 600u) == 0 && getenv("OSK_ACTOR_LIST"))
+        for (u32 i = 0; i < G.cfg.max_actors; i++) {
+            const Actor *a = &G.actors[i];
+            const OskRecActorRef *r = a->active ? achr_row(a->ref_id) : NULL;
+            if (r) OSK_LOGI("actor list %08x npc %08x at (%.0f %.0f %.0f) dir %u mode %d dead %d fight %d seen %d", (unsigned)a->ref_id, (unsigned)r->npc,
+                            (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], a->q_dir, a->mode, a->combat_dead, a->combat, a->visible);
+        }
     G.view = v;
     G.col = col;
     G.dt = dt;
@@ -3645,6 +3669,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 c[k] = w[k * 4] * a->bound[0] + w[k * 4 + 1] * a->bound[1] + w[k * 4 + 2] * a->bound[2] + w[k * 4 + 3];
             a->visible = (u8)sphere_visible(v, c, a->bound[3] * a->scale);
         }
+        if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < 6.f) a->visible = 0, a->rag_wait += dt;
         sun_probe(a, v, col, i, dt);
         const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist; /* a dragon is large from far off */
         u32 interval = seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u : seen < G.cfg.lod_dist[2] ? 4u : 8u;
@@ -4407,6 +4432,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_act = d->act;
     a->q_act_n = d->act_n;
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
+    a->beheaded |= d->beheaded;
     a->q_once = a->q_idle && d->once;
     a->q_loop = d->loop;
     a->q_t = d->t;
