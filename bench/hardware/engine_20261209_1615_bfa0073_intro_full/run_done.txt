@@ -1,8 +1,0 @@
-build bfa0073
-status ok
-seconds 732.6
-routes 0
-matrix 0
-racemenu 0
-intro 1
-capture 0

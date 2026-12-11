@@ -1,6 +1,0 @@
-build 21c5a8c
-uptime_s 187.0
-frame 5072
-log_flushes 74
-log_handoffs 74
-log_blocking 0

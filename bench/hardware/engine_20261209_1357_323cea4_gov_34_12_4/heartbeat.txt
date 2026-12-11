@@ -1,6 +1,0 @@
-build 323cea4
-uptime_s 182.0
-frame 5056
-log_flushes 86
-log_handoffs 86
-log_blocking 0

@@ -1,6 +1,0 @@
-build 123f60d
-uptime_s 227.2
-frame 6573
-log_flushes 112
-log_handoffs 112
-log_blocking 0

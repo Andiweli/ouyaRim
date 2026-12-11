@@ -1,6 +1,0 @@
-build 6ed4702
-uptime_s 186.9
-frame 5159
-log_flushes 68
-log_handoffs 68
-log_blocking 0

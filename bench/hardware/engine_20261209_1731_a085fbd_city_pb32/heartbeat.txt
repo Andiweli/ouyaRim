@@ -1,6 +1,0 @@
-build a085fbd
-uptime_s 42.0
-frame 1052
-log_flushes 25
-log_handoffs 25
-log_blocking 0

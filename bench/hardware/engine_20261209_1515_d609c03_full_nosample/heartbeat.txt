@@ -1,6 +1,0 @@
-build d609c03
-uptime_s 121.8
-frame 3442
-log_flushes 62
-log_handoffs 62
-log_blocking 0

@@ -1,6 +1,0 @@
-build e982e56
-uptime_s 227.3
-frame 12130
-log_flushes 149
-log_handoffs 149
-log_blocking 0

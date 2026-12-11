@@ -1,6 +1,0 @@
-build 5d2bc9a
-uptime_s 432.2
-frame 12375
-log_flushes 389
-log_handoffs 389
-log_blocking 0

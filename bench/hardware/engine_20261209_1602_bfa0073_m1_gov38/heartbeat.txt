@@ -1,6 +1,0 @@
-build bfa0073
-uptime_s 227.2
-frame 6574
-log_flushes 109
-log_handoffs 109
-log_blocking 0

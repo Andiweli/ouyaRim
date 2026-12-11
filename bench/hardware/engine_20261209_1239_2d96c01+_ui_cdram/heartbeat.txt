@@ -1,6 +1,0 @@
-build 2d96c01+
-uptime_s 187.0
-frame 5069
-log_flushes 72
-log_handoffs 72
-log_blocking 0

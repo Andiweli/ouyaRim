@@ -1,6 +1,0 @@
-build bc90a18
-uptime_s 182.0
-frame 5042
-log_flushes 70
-log_handoffs 70
-log_blocking 0

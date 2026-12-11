@@ -1,9 +1,0 @@
-{
- "label": "HARDWARE",
- "target": "import",
- "build": "f83e5e0",
- "date": "2026-12-09T15:37:44",
- "machine": "arm64 Darwin 27.0.0",
- "paced_30hz": true,
- "note": "HARDWARE run imported from a Vita; check summary 'label' and the device model"
-}

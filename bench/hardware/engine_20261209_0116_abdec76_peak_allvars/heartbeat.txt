@@ -1,6 +1,0 @@
-build abdec76
-uptime_s 116.7
-frame 2040
-log_flushes 90
-log_handoffs 90
-log_blocking 0
