@@ -1,0 +1,10 @@
+/* sunmap_v.cg - T-SUNMAP: what casts a shadow, into the sun's depth picture (gfx_sunmap.c). uCast = raw position ->
+ * x, y, depth (world, dequantisation and the sun's view in one). Alpha-tested shapes, with sunmap_f. */
+#include "inc_common.cg"
+
+void main(float4 aPos, float2 aUV, uniform float4 uCast[3], out float4 oPos : POSITION, out float2 vUV : TEXCOORD0)
+{
+    float4 p = float4(aPos.xyz, 1.0);
+    oPos = float4(dot(uCast[0], p), dot(uCast[1], p), dot(uCast[2], p), 1.0);
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+}

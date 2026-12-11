@@ -60,6 +60,7 @@ typedef struct OskLightSets {
     f32 lo[3], hi[3];            /* box around all the light spheres */
     f32 fade[OSK_VIEW_LIGHTS];   /* 1 still and full, 0..1 fading (already in rgb), -1 moving (magic) */
     f32 full[OSK_VIEW_LIGHTS];   /* peak without the fade */
+    f32 cone[OSK_VIEW_LIGHTS];   /* draw.h point_lights */
     u32 n, k;                    /* lights, slots per draw (<= 4) */
     f32 eps;
     f32 px;                      /* this frame's OskLightCap threshold */
@@ -115,6 +116,7 @@ static inline void osk_lset_begin(OskLightSets *s, const OskFrameView *v, u32 k)
         }
         s->peak[i] = p;
         s->fade[i] = L[7];
+        s->cone[i] = L[8];
         s->full[i] = L[7] > 0.0f && L[7] < 1.0f ? p / L[7] : p;
     }
     for (u32 i = n; i < OSK_VIEW_LIGHTS; i++) s->r[i] = -1e18f; /* the 4-wide test never hits the unused lanes */
@@ -253,6 +255,7 @@ static inline void osk_lset_rows(const OskLightSets *s, OskLsetKey key, const f3
         out[i * 2][2] = s->z[l] - cam[2];
         out[i * 2][3] = 1.0f / s->r[l];
         for (int c = 0; c < 3; c++) out[i * 2 + 1][c] = s->rgb[l][c] * w;
+        out[i * 2 + 1][3] = s->cone[l];
     }
 }
 

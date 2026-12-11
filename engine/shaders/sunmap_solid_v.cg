@@ -1,0 +1,6 @@
+/* sunmap_solid_v.cg - T-SUNMAP: sunmap_v for opaque shapes (no fragment program runs). */
+void main(float4 aPos, uniform float4 uCast[3], out float4 oPos : POSITION)
+{
+    float4 p = float4(aPos.xyz, 1.0);
+    oPos = float4(dot(uCast[0], p), dot(uCast[1], p), dot(uCast[2], p), 1.0);
+}

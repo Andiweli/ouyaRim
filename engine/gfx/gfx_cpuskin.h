@@ -144,7 +144,7 @@ static inline f32 osk_actor_pl_sphere(const f32 mesh_sphere[4], const f32 *W, f3
 }
 
 static inline u8 osk_actor_pl_sphere_mask(const f32 mesh_sphere[4], const f32 *W,
-                                          const f32 (*lights)[8], u32 nl) {
+                                          const f32 (*lights)[9], u32 nl) {
     if (!nl) return 0;
     if (nl > 4u) nl = 4u;
     f32 c[3];
@@ -161,7 +161,7 @@ static inline u8 osk_actor_pl_sphere_mask(const f32 mesh_sphere[4], const f32 *W
 }
 
 static inline int osk_actor_pl_sphere_hit(const f32 mesh_sphere[4], const f32 *W,
-                                          const f32 (*lights)[8], u32 nl) {
+                                          const f32 (*lights)[9], u32 nl) {
     return osk_actor_pl_sphere_mask(mesh_sphere, W, lights, nl) != 0;
 }
 

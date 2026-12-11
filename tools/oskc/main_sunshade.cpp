@@ -29,6 +29,10 @@ using namespace osk;
 
 namespace {
 
+/* What lies closer over a surface than this is lying on it (a road's stones on its own dirt, one chunk of road on the
+ * next): what is under it is not seen, and what is seen of the surface is in the sun. */
+const f32 NEAR_BY = 64.f;
+
 struct Mesh {
     sunb::Bvh blocks;                 // what keeps the sun off others
     std::vector<sunb::Tri3> lit;      // sample triangles (not the ones already out of the sun)
@@ -228,7 +232,7 @@ int main(int argc, char **argv) {
                     u32 seen = 0, open = 0;
                     const u32 N = 64;
                     /* the share of lit[first..first + n) that is in the sun over the day, -1 = faces away from it */
-                    auto sunny = [&](u32 first, u32 n_) -> f32 {
+                    auto sunny = [&](u32 first, u32 n_, bool others_only) -> f32 {
                     seen = open = 0;
                     const f32 from = first ? m.cum[first - 1] : 0.f, to = m.cum[first + n_ - 1];
                     for (u32 s = 0; s < N; s++) {
@@ -247,6 +251,7 @@ int main(int argc, char **argv) {
                             seen++;
                             bool hit = false;
                             for (const Inst *in : over) {
+                                if (others_only && in->m == &m && !std::memcmp(in->w, refs[r].world, sizeof in->w)) continue;
                                 f32 lo = 0.f, hi = 8192.f; /* the box first */
                                 for (int k = 0; k < 3 && lo <= hi; k++) {
                                     const f32 iv = 1.f / (std::fabs(dirs[d][k]) > 1e-6f ? dirs[d][k] : 1e-6f);
@@ -258,14 +263,14 @@ int main(int argc, char **argv) {
                                 f32 oo[3], od[3];
                                 point(in->inv, o, 1.f, oo);
                                 point(in->inv, dirs[d], 0.f, od);
-                                if ((hit = in->m->blocks.hit(oo, od, 8192.f))) break;
+                                if ((hit = in->m->blocks.hit(oo, od, 8192.f, NEAR_BY))) break;
                             }
                             open += !hit;
                         }
                     }
                     return seen ? (f32)open / (f32)seen : -1.f;
                     };
-                    const f32 vis = sunny(0, (u32)m.lit.size());
+                    const f32 vis = sunny(0, (u32)m.lit.size(), false);
                     if (vis < 0.f) continue;
                     for (u32 f : tell)
                         if (f == refs[r].form_id) std::printf("ref %08X: %u of %u open, %zu things over it\n", f, open, seen, over.size());
@@ -275,7 +280,7 @@ int main(int argc, char **argv) {
                     u32 mask = 0;
                     if (q < 3 && sp[3] > 200.f && m.subs.size() > 1)
                         for (const Mesh::Sub &su : m.subs)
-                            if (su.sub < OSK_SUNSHADE_SUBS && sunny(su.first, su.n) >= 0.f && (f32)open < 0.15f * (f32)seen) mask |= 4u << su.sub;
+                            if (su.sub < OSK_SUNSHADE_SUBS && sunny(su.first, su.n, true) >= 0.f && (f32)open < 0.15f * (f32)seen) mask |= 4u << su.sub;
                     if (q || mask) found[ci].push_back({refs[r].form_id, (u32)q | mask});
                 }
             }

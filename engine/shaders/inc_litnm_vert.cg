@@ -28,6 +28,7 @@
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
  *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
+#define OSK_SUNMAP 1
 #include "inc_common.cg"
 
 #ifdef OSK_SNOW_VERT
@@ -122,7 +123,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 bn = n;
 #endif
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
-    vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(bn, l));
+    float vis = osk_sun_vis(cpos); /* also on the half vectors: no highlight in the shade */
+    vSunTS = (half3)(float3(dot(t, l), dot(b, l), dot(bn, l)) * vis);
 
 #ifdef OSK_SNOW
 #ifdef OSK_SNOW_VERT
@@ -139,7 +141,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_PL1
     {
         float4 lp0 = uFrame[OSK_F_POINT_LIGHT + 0];
-        float3 l0 = (lp0.xyz - wp) * lp0.w;
+        float3 l0 = osk_lamp_vec((lp0.xyz - wp) * lp0.w, uFrame[OSK_F_POINT_LIGHT + 1].w);
         vL0 = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
     }
 #endif
@@ -147,24 +149,19 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     {
         float4 lp0 = uFrame[OSK_F_POINT_LIGHT + 0];
         float4 lp1 = uFrame[OSK_F_POINT_LIGHT + 2];
-        float3 l0 = (lp0.xyz - wp) * lp0.w;
-        float3 l1 = (lp1.xyz - wp) * lp1.w;
+        float3 l0 = osk_lamp_vec((lp0.xyz - wp) * lp0.w, uFrame[OSK_F_POINT_LIGHT + 1].w);
+        float3 l1 = osk_lamp_vec((lp1.xyz - wp) * lp1.w, uFrame[OSK_F_POINT_LIGHT + 3].w);
         vL0 = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
         vL1 = (half3)float3(dot(t, l1), dot(b, l1), dot(bn, l1));
-        for (int i = 2; i < OSK_MAX_POINT_LIGHTS; i++) {
-            float4 lp = uFrame[OSK_F_POINT_LIGHT + 2 * i];
-            float3 lv = (lp.xyz - wp) * lp.w;
-            float d2 = dot(lv, lv);
-            amb += uFrame[OSK_F_POINT_LIGHT + 2 * i + 1].rgb *
-                   (saturate(1.0 - d2) * saturate(dot(n, lv) * rsqrt(max(d2, 1e-6))));
-        }
+        for (int i = 2; i < OSK_MAX_POINT_LIGHTS; i++)
+            amb += osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1]);
     }
 #endif
 #ifdef OSK_SPEC
     {
         float3 v = normalize(-wp);                  /* camera-relative: eye at origin */
         float3 h = normalize(v + l);
-        vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
+        vHalfTS = (half3)(float3(dot(t, h), dot(b, h), dot(bn, h)) * vis);
     }
 #endif
 #ifdef OSK_SS
@@ -176,9 +173,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
         float s = saturate((ndl + w) / (1.0 + w));
         float c0 = saturate(ndl);
         float soft = saturate(s * s * (3.0 - 2.0 * s) - c0 * c0 * (3.0 - 2.0 * c0));
-        vSoft = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * soft);
+        vSoft = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * (soft * vis));
         float3 h = normalize(normalize(-wp) + l);
-        vHalfSS = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
+        vHalfSS = (half3)(float3(dot(t, h), dot(b, h), dot(bn, h)) * vis);
     }
 #endif
 #ifdef OSK_EYE

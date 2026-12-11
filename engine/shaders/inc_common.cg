@@ -136,35 +136,69 @@ float3 osk_ambient(float3 n)
                   dot(uFrame[OSK_F_AMBIENT + 2], n1));
 }
 
-/* Per-vertex diffuse light, BSLightingShader order: ambient + emit + sun * saturate(N.L). */
-float3 osk_vertex_light(float3 n)
+/* T-SUNMAP: how much of the sun reaches the vertex, 0..1: four depth tests in the sun's depth picture. Vertex programs
+ * that light with the sun define OSK_SUNMAP before inc_common.cg; gfx_sunmap.c binds the picture (an empty one when there
+ * is none) to vertex texture unit 0. */
+#ifdef OSK_SUNMAP
+uniform sampler2D uSunMap : TEXUNIT0;
+float osk_sun_vis(float4 cpos)
 {
-    float ndl = saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
+    float4 p = float4(cpos.xyw, 1.0);
+    float2 uv = float2(dot(uFrame[OSK_F_SUNMAP + 0], p), dot(uFrame[OSK_F_SUNMAP + 1], p));
+    float z = dot(uFrame[OSK_F_SUNMAP + 2], p);
+    float4 k = uFrame[OSK_F_SUNMAP + 3];
+    float4 d;
+    d.x = tex2D(uSunMap, uv + float2(-k.x, -k.x)).r;
+    d.y = tex2D(uSunMap, uv + float2(k.x, -k.x)).r;
+    d.z = tex2D(uSunMap, uv + float2(-k.x, k.x)).r;
+    d.w = tex2D(uSunMap, uv + float2(k.x, k.x)).r;
+    float v = dot(saturate((d - z) * k.y), float4(0.25, 0.25, 0.25, 0.25));
+    return saturate(v + saturate(length(cpos.xyz) * k.z + k.w));
+}
+#endif
+
+/* Per-vertex diffuse light, BSLightingShader order: ambient + emit + sun * saturate(N.L). */
+float3 osk_vertex_light(float3 n, float vis)
+{
+    float ndl = saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz)) * vis;
     return osk_ambient(n) + uMat[OSK_M_EMIT].rgb + uFrame[OSK_F_SUN_COLOR].rgb * ndl;
 }
 
+/* How much of a lamp shines this way: 1 all round, less away from the axis of one that hangs from above with a cone
+ * (w, draw.h point_lights; Skyrim's spotlights: 1 - (tan / tan half)^e, e = 5 as 1 - x^2, e = 1 as about (1 - x)^2 of
+ * x = its square). lv = towards the lamp. */
+float osk_lamp_cone(float3 lv, float w)
+{
+    float z = max(lv.z, 0.001);
+    float a = saturate(1.0 - dot(lv.xy, lv.xy) * abs(w) / (z * z));
+    return a * (1.0 + sign(w) * (1.0 - a));
+}
+
+/* lv (towards the lamp, in lamp radii) so that the fragment's 1 - |lv|^2 holds the cone too */
+float3 osk_lamp_vec(float3 lv, float w)
+{
+    float d2 = max(dot(lv, lv), 1e-6);
+    return lv * sqrt((1.0 - osk_lamp_cone(lv, w) * (1.0 - d2)) / d2);
+}
+
 /* Skyrim point light: atten = 1 - saturate(d / r)^2 == saturate(1 - d^2 / r^2) (no sqrt). */
+float3 osk_point_light_n(float3 wp, float3 n, float4 lp, float4 lc)
+{
+    float3 lv = (lp.xyz - wp) * lp.w;           /* in units of the light radius */
+    float d2 = dot(lv, lv);
+    return lc.rgb * (saturate(1.0 - d2) * osk_lamp_cone(lv, lc.w) * saturate(dot(n, lv) * rsqrt(max(d2, 1e-6))));
+}
+
 float3 osk_point_light1(float3 wp, float3 n)
 {
-    float4 lp = uFrame[OSK_F_POINT_LIGHT + 0];
-    float3 lv = (lp.xyz - wp) * lp.w;
-    float d2 = dot(lv, lv);
-    float att = saturate(1.0 - d2);
-    float ndl = saturate(dot(n, lv) * rsqrt(max(d2, 1e-6)));
-    return uFrame[OSK_F_POINT_LIGHT + 1].rgb * (att * ndl);
+    return osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], uFrame[OSK_F_POINT_LIGHT + 1]);
 }
 
 float3 osk_point_lights(float3 wp, float3 n)
 {
     float3 sum = float3(0.0, 0.0, 0.0);
-    for (int i = 0; i < OSK_MAX_POINT_LIGHTS; i++) {
-        float4 lp = uFrame[OSK_F_POINT_LIGHT + 2 * i];
-        float3 lv = (lp.xyz - wp) * lp.w;           /* in units of the light radius */
-        float d2 = dot(lv, lv);
-        float att = saturate(1.0 - d2);
-        float ndl = saturate(dot(n, lv) * rsqrt(max(d2, 1e-6)));
-        sum += uFrame[OSK_F_POINT_LIGHT + 2 * i + 1].rgb * (att * ndl);
-    }
+    for (int i = 0; i < OSK_MAX_POINT_LIGHTS; i++)
+        sum += osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1]);
     return sum;
 }
 

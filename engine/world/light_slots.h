@@ -26,11 +26,11 @@
 typedef struct OskLightCand {
     u64 id;    /* stable identity, never 0 */
     f32 score; /* candidates are sorted by it, best first */
-    f32 l[8];  /* pos xyz, radius, rgb, distance fade 0..1 */
+    f32 l[9];  /* pos xyz, radius, rgb, distance fade 0..1, cone (draw.h point_lights) */
 } OskLightCand;
 
 typedef struct OskLightSlots {
-    struct { u64 id; f32 w; f32 l[8]; } s[OSK_LSLOT_MAX];
+    struct { u64 id; f32 w; f32 l[9]; } s[OSK_LSLOT_MAX];
     u64 seen[OSK_LSLOT_CAND]; /* osk_light_slots_update2: the previous frame's candidates */
     u32 nseen;
 } OskLightSlots;
@@ -42,7 +42,7 @@ static inline void osk_light_slots_reset(OskLightSlots *t) { memset(t, 0, sizeof
  * unseen (out of the view or at distance fade 0), so one that leaves or arrives does so at once; only a light that loses
  * its slot to another, or waited for one, fades. */
 static inline u32 osk_light_slots_update2(OskLightSlots *t, const OskLightCand *c, u32 n, u32 slots, f32 dt, int at_once,
-                                          f32 out[][8]) {
+                                          f32 out[][9]) {
     if (slots > OSK_LSLOT_MAX) slots = OSK_LSLOT_MAX;
     if (n > OSK_LSLOT_CAND) n = OSK_LSLOT_CAND;
     const int snap = dt < 0.0f;
@@ -98,6 +98,7 @@ static inline u32 osk_light_slots_update2(OskLightSlots *t, const OskLightCand *
         memcpy(out[nout], t->s[i].l, 4 * sizeof(f32));
         for (int j = 4; j < 7; j++) out[nout][j] = t->s[i].l[j] * f;
         out[nout][7] = f < 1.0f ? f : 1.0f;
+        out[nout][8] = t->s[i].l[8];
         nout++;
     }
     if (at_once) {
@@ -107,7 +108,7 @@ static inline u32 osk_light_slots_update2(OskLightSlots *t, const OskLightCand *
     return nout;
 }
 
-static inline u32 osk_light_slots_update(OskLightSlots *t, const OskLightCand *c, u32 n, u32 slots, f32 dt, f32 out[][8]) {
+static inline u32 osk_light_slots_update(OskLightSlots *t, const OskLightCand *c, u32 n, u32 slots, f32 dt, f32 out[][9]) {
     return osk_light_slots_update2(t, c, n, slots, dt, 0, out);
 }
 

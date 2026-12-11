@@ -1,0 +1,2 @@
+/* sunmap_solid_f.cg - T-SUNMAP: pair of sunmap_solid_v; switched off while it is drawn. */
+half4 main() : COLOR { return half4(0.0, 0.0, 0.0, 1.0); }

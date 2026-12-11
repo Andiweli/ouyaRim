@@ -239,6 +239,9 @@ int osk_gfx_backdrop_grab(void);
 void osk_gfx_backdrop_draw(u32 rgba);
 /* The local map: the next frame first draws `list` seen through `view` into a picture; returns its UI image (0 = no
  * memory). It shows grey with outlines, where `fog` (OSK_LOCAL_MAP_FOG_W x H) lets it. _under: the same for a plain picture. */
+/* T-SUNMAP: this frame's share of the sun's depth picture; before osk_gfx_begin_frame / osk_gfx_rt_kick, with no render
+ * thread at work. */
+void osk_gfx_sun_map(const OskSunMapFrame *f);
 int osk_gfx_local_map(const OskFrameView *view, OskDrawList *list, const u8 *fog);
 int osk_gfx_local_map_under(const OskFrameView *view, OskDrawList *list);
 void osk_gfx_local_map_close(void);

@@ -28,7 +28,7 @@ public:
     bool empty() const { return t_.empty(); }
     const float *lo() const { return nodes_[0].lo; }
     const float *hi() const { return nodes_[0].hi; }
-    bool hit(const float o[3], const float d[3], float tmax) const {
+    bool hit(const float o[3], const float d[3], float tmax, float tmin = 1e-3f) const {
         if (t_.empty()) return false;
         float inv[3];
         for (int k = 0; k < 3; k++) inv[k] = 1.f / (std::fabs(d[k]) > 1e-12f ? d[k] : (d[k] < 0 ? -1e-12f : 1e-12f));
@@ -40,7 +40,7 @@ public:
             if (!box(x, o, inv, tmax)) continue;
             if (x.count) {
                 for (u32 i = 0; i < x.count; i++)
-                    if (tri(t_[x.first + i], o, d, tmax)) return true;
+                    if (tri(t_[x.first + i], o, d, tmax, tmin)) return true;
             } else if (n < 62) {
                 st[n++] = x.first;
                 st[n++] = x.right;
@@ -62,7 +62,7 @@ private:
         }
         return a <= b;
     }
-    static bool tri(const Tri3 &t, const float o[3], const float d[3], float tmax) {
+    static bool tri(const Tri3 &t, const float o[3], const float d[3], float tmax, float tmin) {
         float e1[3], e2[3], s[3], q[3], h[3];
         for (int k = 0; k < 3; k++) e1[k] = t.p[1].v[k] - t.p[0].v[k], e2[k] = t.p[2].v[k] - t.p[0].v[k], s[k] = o[k] - t.p[0].v[k];
         cross(d, e2, h);
@@ -74,7 +74,7 @@ private:
         float v = f * dot(d, q);
         if (v < 0.f || u + v > 1.f) return false;
         float w = f * dot(e2, q);
-        return w > 1e-3f && w < tmax;
+        return w > tmin && w < tmax;
     }
     u32 split(u32 b, u32 e) {
         u32 id = (u32)nodes_.size();

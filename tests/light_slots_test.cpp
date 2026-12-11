@@ -31,7 +31,7 @@ int main() {
     for (u32 slots = 1; slots <= 4; slots++) {
         OskLightSlots t;
         osk_light_slots_reset(&t);
-        f32 out[4][8];
+        f32 out[4][9];
         OskLightCand c[OSK_LSLOT_CAND];
         std::map<int, f32> prev;
         f32 worst = 0;
@@ -59,7 +59,7 @@ int main() {
     { // two lights of nearly equal score do not swap back and forth
         OskLightSlots t;
         osk_light_slots_reset(&t);
-        f32 out[4][8];
+        f32 out[4][9];
         u32 first = 0, other = 0;
         for (int fr = 0; fr < 300; fr++) {
             OskLightCand c[2] = {};
@@ -76,7 +76,7 @@ int main() {
     { // a place change takes the lights at once
         OskLightSlots t;
         osk_light_slots_reset(&t);
-        f32 out[4][8];
+        f32 out[4][9];
         OskLightCand c[1] = {};
         c[0].id = 5; c[0].score = 1; c[0].l[3] = 100; c[0].l[4] = 1; c[0].l[7] = 1;
         CHECK(osk_light_slots_update(&t, c, 1, 2, -1.f, out) == 1 && out[0][4] == 1.f);
@@ -86,7 +86,7 @@ int main() {
     { // T-LIGHTSETS at_once: arrivals and departures are instant, displacement and waiting fade
         OskLightSlots t;
         osk_light_slots_reset(&t);
-        f32 out[4][8];
+        f32 out[4][9];
         auto mk = [](u64 id, f32 score) { OskLightCand c{}; c.id = id; c.score = score; c.l[0] = (f32)id; c.l[3] = 100; c.l[4] = 1; c.l[7] = 1; return c; };
         OskLightCand a[3] = {mk(1, 3), mk(2, 2), mk(3, 1)};
         CHECK(osk_light_slots_update2(&t, a, 1, 2, -1.f, 1, out) == 1 && out[0][4] == 1.f);

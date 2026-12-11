@@ -279,7 +279,7 @@ static void test_ground_truth_and_giant_bounds(void) {
 static void test_actor_pl_cull(void) {
     const f32 npc_sphere[4] = {0.0f, 0.0f, 64.0f, 72.0f}; /* conservative R = 64 + 72 + 96 = 232 */
     const f32 bad_sphere[4] = {0.0f, 0.0f, 0.0f, -1.0f};
-    const f32 lights[2][8] = {
+    const f32 lights[2][9] = {
         {1000.0f, 0.0f, 0.0f, 300.0f, 1.0f, 0.8f, 0.6f, 0.0f},
         {-2000.0f, 500.0f, 0.0f, 250.0f, 0.5f, 0.5f, 1.0f, 0.0f},
     };

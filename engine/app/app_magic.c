@@ -661,10 +661,12 @@ static void merge_lights(OskFrameView *v, f32 fade) {
     for (u32 i = 0; i < n; i++) {
         for (int c = 4; c < 7; c++) ml[i][c] *= k;
         memcpy(v->point_lights[keep + i], ml[i], sizeof ml[i]);
+        v->point_lights[keep + i][8] = 0.f;
     }
     v->point_light_count = keep + n;
     for (u32 i = 0; v->light_sets && i < n && v->light_set_count < OSK_VIEW_LIGHTS; i++) { /* T-LIGHTSETS */
         ml[i][7] = -1.f; /* moving */
+        v->light_set[v->light_set_count][8] = 0.f;
         memcpy(v->light_set[v->light_set_count++], ml[i], sizeof ml[i]);
     }
 }

@@ -340,7 +340,7 @@ const OskDoorLink *osk_world_door_for_ref(u32 cell_id, u32 ref_index);
  * contribution (luminance * fade * radius / distance) among lights whose radius reaches within
  * `range_pad` of the camera. Lights flagged off-by-default or negative (OSKX) are skipped.
  * out[i] = {x, y, z, radius, r, g, b, 0} with linear colour (sRGB 2.2 decode) * fade. */
-u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][8], u32 max);
+u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][9], u32 max);
 /* T-LIGHTFADE: the same ranking as candidates for osk_light_slots_update (world/light_slots.h), best first, at most
  * OSK_LSLOT_CAND. l[7] = 1 near, falling linearly to 0 over the last 40% of range_pad (where the light is dropped).
  * view_proj: only the lights whose sphere meets this view (NULL = all). */
@@ -436,6 +436,13 @@ int osk_world_snow_set(const void *payload, u32 size);
 u32 osk_world_snow_count(void);
 const f32 (*osk_world_snow_ramps(u32 *count))[2];
 u8 osk_world_snow_lookup(u32 base_form_id);
+/* T-SUNMAP: what casts the sun's shadows around a place, a few at a time. cur all zero = from the start; returns 1 once
+ * everything was listed. At most max draw items are added per call (a little more to finish a mesh); *waiting counts the
+ * meshes still loading. Exteriors only. */
+typedef struct OskSunCastCursor { u32 cell, ref; } OskSunCastCursor;
+int osk_world_sun_casters(const f32 centre[3], const f32 right[3], const f32 up[3], f32 half, OskSunCastCursor *cur,
+                          OskDrawList *out, u32 max, u32 *waiting);
+
 /* osk/sunshade.h (OSK_SUNSHADE_KEY_PATH), the same way: the references the sun does not reach; returns how many. _lookup:
  * OskSunShade bits of a reference, 0 = all in the sun. */
 int osk_world_shade_set(const void *payload, u32 size);

@@ -712,7 +712,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         float *dp = f->v[OSK_F_POINT_LIGHT + 2 * l], *dc = f->v[OSK_F_POINT_LIGHT + 2 * l + 1];
         dp[0] = pl[0] - c[0]; dp[1] = pl[1] - c[1]; dp[2] = pl[2] - c[2];
         dp[3] = pl[3] > 1e-3f ? 1.0f / pl[3] : 0.0f;
-        dc[0] = pl[4]; dc[1] = pl[5]; dc[2] = pl[6]; dc[3] = 0.0f;
+        dc[0] = pl[4]; dc[1] = pl[5]; dc[2] = pl[6]; dc[3] = pl[8];
     }
     if (v->env_valid) { /* D-009: full environment from engine/env */
         for (int i = 0; i < 3; i++) {
@@ -729,6 +729,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         memcpy(f->v[OSK_F_CLOUD0], v->cloud_color[0], 16);
         memcpy(f->v[OSK_F_CLOUD1], v->cloud_color[1], 16);
     }
+    gfx_sunmap_frame(&f->v[OSK_F_SUNMAP], v);
     for (int i = 0; i < 3; i++) { /* T-PARTICLES: billboard axes (view rows 0 and 1, osk_mat4_look_at) */
         f->v[OSK_F_CAM_RIGHT][i] = v->view[i];
         f->v[OSK_F_CAM_UP][i] = v->view[4 + i];
