@@ -158,6 +158,7 @@ typedef struct AnimSet {
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
     s16 hand_bone, off_bone;    /* a weapon / a bow in hand */
+    s16 com_bone;               /* the body's own: what hangs on it is the body */
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
     u8 arm_bone[MAX_BONES];     /* from the collar bones down */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
@@ -258,6 +259,7 @@ typedef struct Actor {
     u8 fade;                  /* 1 + its place in G.fades */
     f32 q_anchor[3], q_anchor_rot[3], qi_t;
     f32 bound[4];                  /* the last pose's bounding sphere, actor space (w = 0: none yet) */
+    f32 box[3];                    /* half its box about the same centre */
     f32 qi_body[3];                /* T-INTROVIS: pelvis of the cart idle in the vehicle frame (visibility centre) */
     /* A1 */
     f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
@@ -794,6 +796,7 @@ static void furn_clip_stats(void) {
 
 /* A1: neck / head subtrees of a skeleton for the look-at (humans: "NPC Neck [Neck]", "NPC Head [Head]"). */
 static void look_bones(AnimSet *S) {
+    S->com_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC COM [COM ]"));
     S->neck_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Neck [Neck]"));
     S->hand_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("WEAPON"));
     S->off_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SHIELD"));
@@ -1291,6 +1294,25 @@ static int sphere_visible(const OskFrameView *v, const f32 c[3], f32 r) {
     f32 nn = sqrtf(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
     if (cw + cx < -r * nl || cw - cx < -r * nr || cw + cy < -r * nb || cw - cy < -r * nt) return 0;
     if (cz < -r * (nn > 0.f ? nn : 1.f) - 1.f) return 0; /* behind the near plane (z in [0,w]) */
+    return 1;
+}
+
+/* any of the box (centre c, half h, both in w's space) in view; near enough (the planes one by one) */
+static int box_visible(const OskFrameView *v, const f32 w[12], const f32 c[3], const f32 h[3]) {
+    const f32 *m = v->view_proj;
+    for (int p = 0; p < 5; p++) {
+        f32 pl[4], at;
+        for (int k = 0; k < 4; k++) {
+            const f32 row = p < 4 ? (p & 1 ? -m[(p >> 1) * 4 + k] : m[(p >> 1) * 4 + k]) : m[8 + k];
+            pl[k] = p < 4 ? m[12 + k] + row : row;
+        }
+        at = pl[0] * w[3] + pl[1] * w[7] + pl[2] * w[11] + pl[3];
+        for (int k = 0; k < 3; k++) {
+            const f32 n = pl[0] * w[k] + pl[1] * w[4 + k] + pl[2] * w[8 + k];
+            at += n * c[k] + fabsf(n) * h[k];
+        }
+        if (at < 0.f) return 0;
+    }
     return 1;
 }
 
@@ -3865,6 +3887,11 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             st->skipped_offscreen++;
         }
         if (a->rag) a->anim_due = a->rag == RAG_FALLS;
+        else if (a->visible && a->model_valid && a->bound[3] > 0.f) { /* posed above, but nothing of him to be seen */
+            f32 w[12];
+            actor_world(a, w);
+            if (!box_visible(v, w, a->bound, a->box)) a->visible = 0;
+        }
         /* residency + palette memory for this frame */
         f32 prio = osk_res_priority(a->dist, a->radius, 427.f, 2.f);
         for (u32 k = 0; k < a->attach_count; k++)
@@ -4714,13 +4741,18 @@ static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f3
 
 static void capsule_from_pose(Actor *a, const AnimSet *S) {
     f32 top = 0.f, rad = 0.f, mn[3] = {0.f, 0.f, 0.f}, mx[3] = {0.f, 0.f, 0.f};
+    u8 body[MAX_BONES];
+    int first = 1;
     for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
         const f32 *m = a->model[b];
-        for (int k = 0; k < 3 && b; k++) {
+        /* not the root, which a seat or a fall leaves far behind, nor what stands beside the body (its camera) */
+        body[b] = S->com_bone < 0 ? b > 0 : (s32)b == S->com_bone || (S->skel.parent[b] >= 0 && S->skel.parent[b] < (s32)b && body[S->skel.parent[b]]);
+        for (int k = 0; k < 3 && body[b]; k++) {
             const f32 x = m[k * 4 + 3];
-            if (b == 1 || x < mn[k]) mn[k] = x;
-            if (b == 1 || x > mx[k]) mx[k] = x;
+            if (first || x < mn[k]) mn[k] = x;
+            if (first || x > mx[k]) mx[k] = x;
         }
+        if (body[b]) first = 0;
         if (m[11] > top) top = m[11];
         f32 r = sqrtf(m[3] * m[3] + m[7] * m[7]);
         if (r > rad && r < 200.f) rad = r;
@@ -4730,6 +4762,7 @@ static void capsule_from_pose(Actor *a, const AnimSet *S) {
     f32 d2 = 0.f;
     for (int k = 0; k < 3; k++) a->bound[k] = 0.5f * (mn[k] + mx[k]), d2 += (mx[k] - mn[k]) * (mx[k] - mn[k]);
     a->bound[3] = 0.5f * sqrtf(d2) + 48.f; /* flesh, hair, weapons */
+    for (int k = 0; k < 3; k++) a->box[k] = 0.5f * (mx[k] - mn[k]) + 20.f + 0.05f * sqrtf(d2);
 }
 
 /* ---- armour: ARMA -> ARMO rating map from the records 'ARMO' table (built once at init, table freed) */
