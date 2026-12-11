@@ -326,9 +326,10 @@ static f32 text_seconds(const char *t) {
 /* Planned length of one response: the voice clip's real length when its key is in a mounted pack, else the text
  * estimate. */
 static f32 response_seconds(u32 info, const OskRecInfoResponse *r, u32 speaker, int *by_clip, int heard) {
+    (void)heard;
     u64 key = osk_dialogue_voice_key(info, r->number, speaker, NULL, 0);
-    /* T-QUEST3: an unheard scene line takes no file read on the game thread (clip length only if already known) */
-    f32 clip = !key ? -1.f : heard ? osk_audio_clip_duration(key) : osk_audio_clip_duration_cached(key);
+    /* Never stall the game thread on sync voice header reads; audio thread loads async and voice_state prevents cutoffs. */
+    f32 clip = !key ? -1.f : osk_audio_clip_duration_cached(key);
     if (by_clip) *by_clip = clip > 0;
     if (clip > 0) return clip + D.cfg.voice_pad_seconds;
     return text_seconds(osk_quest_strd(D.qs, r->text));
@@ -368,7 +369,7 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
     OskVoice v = osk_audio_play(key, &p);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
-    f32 clip = osk_audio_clip_duration(key);
+    f32 clip = osk_audio_clip_duration_cached(key);
     if (!v && scene) return 0;
     OSK_LOGI("dialogue: voice start %s (%.2f s) at (%.0f %.0f %.0f) -> %s", path, (double)clip, (double)p.pos[0], (double)p.pos[1],
              (double)p.pos[2], v ? "queued" : clip < 0 ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");

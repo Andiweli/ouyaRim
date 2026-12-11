@@ -2069,12 +2069,25 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 OskScriptInst inst = cls != OSK_SCR_NONE ? osk_script_instance_create(vm, form, alias, cls) : 0;
                 Instance *in = inst_get(vm, inst);
                 if (in) in->state = state == OSK_SCR_NONE ? 0xFFFFFFF0u : state;
+                ClassRT *vc = in ? in->cls : NULL;
+                u32 vk = 0;
                 for (u16 k = 0; k < nv && !r.bad; k++) {
                     const char *vn = r_str(&r, &l);
                     OskScriptValue v = r_value(&r, vm);
                     if (!in) continue;
                     u32 vid = name_lookup(vm, vn, l);
-                    int slot = vid == OSK_SCR_NONE ? -1 : var_slot_by_name(in->cls, vid);
+                    int slot = -1;
+                    /* osk_script_save emits vars in class-chain order (child -> parent). Match the expected class-chain
+                     * slot first so a shadowed parent variable restores to its own slot instead of overwriting the child's. */
+                    while (vc && vk >= vc->h->var_count) { vc = vc->parent; vk = 0; }
+                    if (vc && vid != OSK_SCR_NONE) {
+                        const OskScrVar *vs = (const OskScrVar *)(vc->base + vc->h->var_off);
+                        if (vs[vk].name == vid) {
+                            slot = (int)(vc->h->var_base + vk);
+                            vk++;
+                        }
+                    }
+                    if (slot < 0 && vid != OSK_SCR_NONE) slot = var_slot_by_name(in->cls, vid);
                     if (slot >= 0) in->vars[slot] = v;
                 }
             } else if (tag == OSK_FOURCC('T', 'I', 'M', 'R') || tag == OSK_FOURCC('T', 'I', 'M', 'G')) {

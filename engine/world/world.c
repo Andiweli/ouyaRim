@@ -357,10 +357,17 @@ void osk_world_render_idle(void) {
  * middle of a frame made the game thread wait there and then run the rest of the frame with nothing in parallel: 214
  * frames of 20.5 ms per route run (HARDWARE hw20). The tree LOD blocks are updated after the frame's own wait instead. */
 static u8 s_wl_due;
+static u8 s_sv_due;
 void osk_world_idle_update(void) {
-    if (!s_wl_due) return;
-    s_wl_due = 0;
-    if (W.initialized && W.mode != MODE_CLOSED) wl_update(W.cam, W.frame);
+    if (s_wl_due) {
+        s_wl_due = 0;
+        if (W.initialized && W.mode != MODE_CLOSED) wl_update(W.cam, W.frame);
+    }
+    if (s_sv_due) {
+        s_sv_due = 0;
+        if (W.initialized && W.mode != MODE_CLOSED)
+            w_sunverts_update(W.mode == MODE_EXTERIOR ? W.world_form : 0, W.cam);
+    }
 }
 static void cell_free(void *p) {
     if (!p) return;
@@ -2308,11 +2315,11 @@ static int cmp_occ_pick(const void *a, const void *b) {
 }
 
 /* ---------------- T-CORE3: the same test on another thread, used from the next frame on ---------------- */
-#define OA_MOVE 32.0f      /* units the camera may be away from where the test looked from */
-#define OA_AGE 6u          /* builds */
+#define OA_MOVE 12.0f      /* tighter camera drift bound so parallax never falsely hides visible walls/props */
+#define OA_AGE 3u          /* builds */
 #define OA_STEP 100.0f     /* longest step per build that counts as movement */
-#define OA_NEAR 256.0f     /* nearer occluders are cut off: a small step changes what they hide too much */
-#define OA_PAD 2.0f        /* test rectangle growth, buffer pixels */
+#define OA_NEAR 384.0f     /* nearer occluders are cut off: a small step changes what they hide too much */
+#define OA_PAD 3.0f        /* conservative test rectangle growth, buffer pixels */
 
 void osk_world_set_occ_async(u32 core_mask) { OA.cores = core_mask; }
 
@@ -2397,14 +2404,14 @@ static void oa_begin(const OskFrameView *v) {
     memcpy(OA.prev_cam, v->cam_pos, sizeof OA.prev_cam);
     if (OA.id && OA.age++ < OA_AGE) {
         const f32 dx = v->cam_pos[0] - OA.cam[0], dy = v->cam_pos[1] - OA.cam[1], dz = v->cam_pos[2] - OA.cam[2];
-        OA.use = dx * dx + dy * dy + dz * dz <= OA_MOVE * OA_MOVE; /* what hides what depends on the position only ... */
-        f32 d2 = 0.0f; /* ... but what was off screen was not tested: turning or zooming brings it in */
+        f32 d2 = 0.0f; /* rapid turning invalidates stale screen-space depth bounds */
         for (u32 r = 0; r < 2; r++)
             for (u32 c = 0; c < 3; c++) {
                 const f32 d = v->view_proj[r * 4 + c] - OA.vp[r * 4 + c];
                 d2 += d * d;
             }
-        OA.use_edge = OA.use && d2 < 0.015f * 0.015f;
+        OA.use = (dx * dx + dy * dy + dz * dz <= OA_MOVE * OA_MOVE) && (d2 < 0.03f * 0.03f);
+        OA.use_edge = OA.use && d2 < 0.012f * 0.012f;
     }
 }
 
@@ -2528,6 +2535,7 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
             const CellSlot *s = &W.cells[ci];
             if (!s->used || s->cstate != C_READY || s->occ_terr < 0 || !s->terrain) continue;
             if (!osk_res_terrain_gpu(s->terrain)) continue; /* terrain not drawn this frame */
+            if (land_hide_mask(s->gx, s->gy)) continue;     /* hidden land (cities/caves) must never occlude */
             const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
             f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE;
             f32 mn[3] = {x0, y0, tc->z_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tc->z_max};
@@ -2621,7 +2629,10 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         for (u32 i = 0; i < OSK_SUNSHADE_HOURS; i++)
             if (fabsf(xs[i] - x) + 8.f < fabsf(xs[h] - x)) h = i;
         W.shade_hour = h;
-        if (!v->local_map) w_sunverts_update(W.mode == MODE_EXTERIOR ? W.world_form : 0, v->cam_pos);
+        if (!v->local_map) {
+            if (g_osk_render_sync) s_sv_due = 1; /* defer GPU alloc/free to idle window after rt_sync (fixes 18 ms stall) */
+            else w_sunverts_update(W.mode == MODE_EXTERIOR ? W.world_form : 0, v->cam_pos);
+        }
     }
     st->refs_culled_range = 0;
     int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR && !v->local_map;
@@ -2803,8 +2814,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE, hs = OSK_CELL_SIZE * 0.5f;
             for (u32 q = 0; q < 4; q++) {
                 if (hide & (1u << q)) continue; /* the game draws no land here (walled cities: the ground is meshes) */
-                f32 mn[3] = {x0 + (q & 1) * hs, y0 + (q >> 1) * hs, s->tz_min};
-                f32 mx[3] = {mn[0] + hs, mn[1] + hs, s->tz_max};
+                f32 mn[3] = {x0 + (q & 1) * hs, y0 + (q >> 1) * hs, s->tz_min - 8.0f};
+                f32 mx[3] = {mn[0] + hs, mn[1] + hs, s->tz_max + 8.0f};
                 if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
                 f32 dx = mn[0] + hs * 0.5f - cp.cam[0], dy = mn[1] + hs * 0.5f - cp.cam[1];
                 f32 dist = sqrtf(dx * dx + dy * dy);
@@ -2849,7 +2860,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             st->occ_draws_culled++;
             continue;
         }
-        if ((OA.fill || OA.use) && bmn[0] <= bmx[0] && osk_res_mesh_gpu(la->mesh)) { /* T-CORE3 */
+        if (le->kind != 0 && (OA.fill || OA.use) && bmn[0] <= bmx[0] && osk_res_mesh_gpu(la->mesh)) { /* T-CORE3 (never async-occlude terrain LOD: avoids horizon seams) */
             if (OA.fill) oa_add_lod(la->entry, mn, mx);
             if (la->entry < OA.lod_cap && oa_hidden(OA.lod_hid[la->entry])) {
                 st->lod_culled++;

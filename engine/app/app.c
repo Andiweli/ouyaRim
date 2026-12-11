@@ -1848,8 +1848,11 @@ static void sun_probe_frame(const OskFrameView *v, f32 dt) {
     }
 }
 
+static f32 s_kill_at = 1e9f;
 static void actors_frame(OskAppFrame *F, f32 dt) {
     if (!F) {
+        char kv[16];
+        s_kill_at = app_toggle_str("kill.txt", "OSK_KILL", kv, sizeof kv) ? (f32)atof(kv) : 1e9f;
         OskActorConfig ac;
         osk_actors_default_config(&ac);
         ac.data_root = A.cfg.data_root;
@@ -1884,14 +1887,10 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
     if (A.env_ok) osk_actors_set_game_time(A.env_state.hour, A.env_state.day); /* F4: day of week for schedules */
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
-        static f32 at = -1.f, t;
-        if (at < 0.f) {
-            char v[16];
-            at = app_toggle_str("kill.txt", "OSK_KILL", v, sizeof v) ? (f32)atof(v) : 1e9f;
-        }
+        static f32 t;
         const f32 was = t;
         t += dt;
-        if (was < at && t >= at) {
+        if (was < s_kill_at && t >= s_kill_at) {
             OskActorState as[64];
             const u32 n = osk_actors_list(as, 64);
             for (u32 i = 0; i < n; i++)
@@ -6395,6 +6394,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     quest_step(-1.f, NULL);  /* Q1: quests init (+ Q2 dialogue) */
     combat_init();           /* G1: player body, combat, HUD */
     items_init();            /* I1: item tables, starting inventory, world item hooks */
+    { /* Pre-open gameplay UI/record lookup tables at boot so cell loads and targeting never do sync card reads. */
+        static const char k_prewarm[][5] = {"DWAL", "DRAN", "ULCK", "UNAM", "UHRV", "UFRN", "UOWN", "UALI",
+                                            "MESG", "USND", "VEND", "STRU", "STRP", "BOOK"};
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) (void)ui_tab(k_prewarm[i]);
+    }
     if (!cfg->free_camera) { /* hold the player until the spawn cell's static collision is in place */
         DR.phase = OSK_APP_TRANSITION_LOADING;
         DR.load_start_us = osk_time_us();

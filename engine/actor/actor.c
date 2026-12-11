@@ -1468,9 +1468,9 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             }
     }
     {
-        OskActorRefState qst; /* Q3: a quest moved this actor: spawn at its position */
+        OskActorRefState qst; /* Q3: a quest moved this actor: spawn at its position (unless already dead & placed by save) */
         ref_state(ref_id, &qst);
-        if (ref_state_here(&qst)) {
+        if (ref_state_here(&qst) && !ref_dead(ref_id)) {
             memcpy(a->pos, qst.pos, sizeof a->pos);
             memcpy(a->home, qst.pos, sizeof a->home);
             memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
@@ -1488,11 +1488,16 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->sched_t = 0.f;
     int ok = 0;
     f32 gz = ground_z(col, a->pos[0], a->pos[1], a->pos[2], &ok);
-    a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
     a->hover = 0.f;
     if ((G.sets[set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM)) && ok && a->pos[2] > gz - 8.f && a->pos[2] - gz < 1024.f) {
         a->hover = a->pos[2] > gz ? a->pos[2] - gz : 0.f; /* T-CHARS4: wisps, wraiths, fish keep their height */
         a->on_terrain = 1;
+    } else if (ok && !(G.sets[set].set_flags & OSK_ASET_DRAGON) &&
+               ((gz >= a->pos[2] && gz - a->pos[2] < 48.f) || (gz < a->pos[2] && a->pos[2] - gz < 256.f))) {
+        /* Ground spawned actors cleanly even if ESP placement sits >24 u above floor/terrain. */
+        a->on_terrain = 1;
+    } else {
+        a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
     }
     if (a->on_terrain) a->pos[2] = gz + a->hover;
     a->ground_t = 0.25f + rng_f(&a->rng); /* first re-probe (staggered) */
@@ -1534,8 +1539,14 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->active = 1;
     if (ref_dead(ref_id)) { /* G1: killed actors come back lying on the ground */
         a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f;
-        a->rag_placed = 1;
-        a->collapse = !G.sets[set].have[CLIP_DEATH];
+        if (G.sets[set].have[CLIP_DEATH]) {
+            a->rag = RAG_LIES; /* already has a resting death pose at the saved/placed spot; do not re-tumble */
+            a->rag_placed = 0;
+            a->collapse = 0;
+        } else {
+            a->rag_placed = 1;
+            a->collapse = 1;
+        }
     }
     if (sm && !a->combat_dead) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
     if (G.talk_ref == ref_id && !a->combat_dead) { a->talking = 1; a->talk_mode = a->mode; } /* A1 */
@@ -1930,9 +1941,19 @@ static void furn_start_exit(Actor *a) {
 }
 
 static void furn_cancel(Actor *a) {
+    /* If cancelled while elevated on furniture (bed/chair/bench), return to the grounded entry point and re-probe. */
+    if (a->furn_state >= FS_ENTER && (a->furn_from[0] != 0.f || a->furn_from[1] != 0.f)) {
+        f32 dx = a->pos[0] - a->furn_from[0], dy = a->pos[1] - a->furn_from[1];
+        if (dx * dx + dy * dy < 256.f * 256.f) {
+            a->pos[0] = a->furn_from[0];
+            a->pos[1] = a->furn_from[1];
+            a->pos[2] = a->furn_from[2];
+        }
+    }
     reserve_drop(a);
     a->furn_state = FS_NONE;
     a->furn_w = 0.f;
+    a->ground_t = 0.f;
 }
 
 /* Furniture states after the walk. Returns 1 while the actor is busy with its marker. */
@@ -2576,8 +2597,9 @@ static void actor_world(const Actor *a, f32 w[12]) {
         for (int k = 0; k < 3; k++) w[k * 4] = R[k] * cr - U[k] * sr, w[k * 4 + 1] = F[k], w[k * 4 + 2] = U[k] * cr + R[k] * sr;
     }
     if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: riding a cart idle: the vehicle's full rotation */
+        f32 rot[3] = {a->q_anchor_rot[0], a->q_anchor_rot[1], a->q_once && a->q_ease_t > 0.f ? a->heading : a->q_anchor_rot[2]};
         f32 r[9];
-        osk_refr_rot3(a->q_anchor_rot, r);
+        osk_refr_rot3(rot, r);
         for (int k = 0; k < 3; k++)
             w[k * 4] = r[k * 3] * a->scale, w[k * 4 + 1] = r[k * 3 + 1] * a->scale, w[k * 4 + 2] = r[k * 3 + 2] * a->scale;
     }
@@ -2609,11 +2631,14 @@ static int rag_begin(Actor *a) {
     if (G.rag_used[slot])
         for (u32 i = 0; i < G.cfg.max_actors; i++)
             if (G.actors[i].rag_slot == slot + 1) G.actors[i].rag = RAG_LIES, rag_drop(&G.actors[i]);
-    f32 w[12], vel[3] = {sinf(a->heading) * a->speed, cosf(a->heading) * a->speed, 0.f};
-    /* struck from the front more often than not; who runs falls on his face */
-    const f32 tip = (a->speed > 60.f ? 70.f : -110.f) + 40.f * rng_f(&a->rng), side = a->heading + 1.2f * (rng_f(&a->rng) - 0.5f);
-    const f32 fall[2] = {sinf(side) * tip, cosf(side) * tip};
-    if (a->kb_t > 0.f) vel[0] += a->kb_vel[0], vel[1] += a->kb_vel[1];
+    f32 w[12], vel[3] = {0.f, 0.f, 0.f}, fall[2] = {0.f, 0.f};
+    if (!a->rag_placed) {
+        vel[0] = sinf(a->heading) * a->speed, vel[1] = cosf(a->heading) * a->speed;
+        /* struck from the front more often than not; who runs falls on his face */
+        const f32 tip = (a->speed > 60.f ? 70.f : -110.f) + 40.f * rng_f(&a->rng), side = a->heading + 1.2f * (rng_f(&a->rng) - 0.5f);
+        fall[0] = sinf(side) * tip, fall[1] = cosf(side) * tip;
+        if (a->kb_t > 0.f) vel[0] += a->kb_vel[0], vel[1] += a->kb_vel[1];
+    }
     actor_world(a, w);
     OskRagdoll *r = &G.rags[slot];
     if (!osk_ragdoll_start(r, (const OskRagdollBody *)(d + h->def_count) + df->body_first, df->body_count, &S->skel, (const OskAnimMat34 *)a->model, w, vel, fall))
@@ -2690,8 +2715,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                     f32 w = a->q_ease_t > 0.f ? a->q_ease_t / 0.6f : 0.f;
                     w = w * w * (3.f - 2.f * w);
                     for (int k = 0; k < 3; k++) a->pos[k] += a->q_ease[k] * w;
-                    a->q_anchor_rot[2] += a->q_ease[3] * w;
-                    a->heading = a->q_anchor_rot[2];
+                    a->heading = wrap_pi(a->q_anchor_rot[2] + a->q_ease[3] * w);
                 }
             }
             f32 m[12];
@@ -2714,7 +2738,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         a->path_wait = 0;
         a->on_terrain = 0;
         a->hidden_t = a->blocked_t = 0.f;
-    } else
+        a->walk_w = a->run_w = a->turn_w = a->speed = 0.f;
+        a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+        return; /* riding / scripted quest idle: never fall through into navmesh travel */
+    }
     if (a->q_dir == 1 && S->flying) { /* T-INTROVIS: a dragon follows its quest position through the air */
         fly_to_goal(a, S, dt);
         return;
@@ -3128,7 +3155,10 @@ static void anim_job(void *arg) {
             f32 w[12];
             for (u32 n = a->rag_placed ? RAG_RUSH : 1; n && a->rag == RAG_FALLS; n--)
                 if (osk_ragdoll_step(r, G.col, a->rag_placed ? 1.f / 30.f : G.dt)) a->rag = RAG_LANDED;
-            osk_ragdoll_place(r, a->pos);
+            f32 rp[3];
+            osk_ragdoll_place(r, rp);
+            if (a->rag_placed) a->pos[2] = rp[2];
+            else memcpy(a->pos, rp, sizeof a->pos);
             actor_world(a, w);
             osk_ragdoll_pose(r, &S->skel, w, a->model);
             capsule_from_pose(a, S);
@@ -3863,7 +3893,15 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             f32 hx = a->pos[0] - a->home[0], hy = a->pos[1] - a->home[1], zh = a->pos[2];
             if (hx * hx + hy * hy < 64.f * 64.f && a->home[2] > zh && a->home[2] - zh < 48.f) zh = a->home[2];
             f32 gz = ground_z(col, a->pos[0], a->pos[1], zh, &gok);
-            if (gok && fabsf(gz + a->hover - a->pos[2]) < 48.f) { a->on_terrain = 1; a->pos[2] = gz + a->hover; }
+            if (gok) {
+                f32 target_z = gz + a->hover;
+                f32 dz = target_z - a->pos[2];
+                /* Snap up up to 96 u (newly streamed docks/bridges/floors); snap down up to 512 u (prevents floating NPCs). */
+                if ((dz >= 0.f && dz < 96.f) || (dz < 0.f && dz > -512.f)) {
+                    a->on_terrain = 1;
+                    a->pos[2] = target_z;
+                }
+            }
         }
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
@@ -3897,6 +3935,17 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             for (int k = 0; k < 3; k++)
                 c[k] = w[k * 4] * a->bound[0] + w[k * 4 + 1] * a->bound[1] + w[k * 4 + 2] * a->bound[2] + w[k * 4 + 3];
             a->visible = (u8)sphere_visible(v, c, a->bound[3] * a->scale);
+        }
+        if (a->q_dir == 2 && a->q_idle && a->qi_slot < 0 && !a->q_once) {
+            /* Seated vehicle/cart clip still loading: do not draw standing upright hovering over the cart bench. */
+            const AnimSet *S_q = &G.sets[a->set];
+            int loading = 0;
+            for (u32 qk = 0; qk < QIDLE_MAX && S_q->qidle[qk].key; qk++)
+                if (S_q->qidle[qk].key == a->q_idle && (S_q->qidle[qk].pend_state == FP_FLIGHT || S_q->qidle[qk].pend_state == FP_READY)) {
+                    loading = 1;
+                    break;
+                }
+            if (loading) a->visible = 0;
         }
         if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < 6.f) a->visible = 0, a->rag_wait += dt;
         sun_probe(a, v, col, i, dt);
