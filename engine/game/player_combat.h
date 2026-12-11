@@ -25,7 +25,14 @@ typedef struct OskPlayerCombat {
     f32 action_len;          /* duration of the current action */
     f32 hit_t;               /* hit frame of the current attack */
     u8 weapon_drawn, dead, swing_left, attack_held;
-    u8 attack_queued, hit_resolved, in_combat, pad;
+    u8 attack_queued, hit_resolved, in_combat;
+    u8 ranged;               /* a bow is in hand */
+    u8 has_ammo;             /* ... and arrows for it */
+    u8 let_go;               /* the attack button was let go while the string was drawn */
+    u8 shot, no_ammo;        /* events, for the caller to take (and clear): an arrow is loosed; there is none to nock */
+    f32 shot_power;          /* 0.35..1: how far the string was drawn */
+    f32 speed;               /* of the weapon's attacks (1 = as the clips; 0 counts as 1) */
+    f32 rate;                /* of the action under way: seconds of its clip a second */
     f32 hold_t;
     f32 combat_t;            /* seconds since the last combat event */
     f32 dead_t;
@@ -49,6 +56,15 @@ OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const 
 /* Melee reach in units. */
 static inline f32 osk_pcombat_reach(const OskPlayerCombat *pc, const OskCombatGmst *g) {
     return (pc->weapon_reach > 0.f ? pc->weapon_reach : 1.f) * g->combat_distance;
+}
+
+/* Drawing a bow: the whole way in fBowDrawTime, at the weapon's speed; not let go before fArrowBowMinTime, and no
+ * weaker than fArrowMinPower. (The game's own settings.) */
+#define OSK_BOW_DRAW_S 1.6667f
+#define OSK_BOW_MIN_S 0.8f
+#define OSK_BOW_MIN_POWER 0.35f
+static inline int osk_pcombat_drawing(const OskPlayerCombat *pc) {
+    return pc->action == OSK_BODY_ACT_BOW_DRAW || pc->action == OSK_BODY_ACT_BOW_HOLD;
 }
 
 #endif

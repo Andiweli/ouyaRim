@@ -1,0 +1,45 @@
+# The first-person clips of fighting with what is not a one-handed weapon (player_moves.osk; osk-anim convert).
+# The third-person ones are in anims.osk.
+skeleton meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_1stp_walk.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_1stp_run.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_attackright.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_attackleft.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_attackrightpowerforward.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_equip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/h2h_staggerbacksmall.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_idle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_walkforward.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_runforward.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_attackright.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_attackleft.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_attackpower.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_blockidle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_blockhit.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_sprintforwardsword.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_staggerbacksmall.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_idle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_attackright.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_attackleft.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_attackpower.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_blockidle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_blockhit.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_sprintforwardsword.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_staggerbacksmall.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_equip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_idleheld.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_idledrawn.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_drawlight.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_release.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_walkforward.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_runforward.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_sprint.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_equip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_blockidle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_blockhit.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/1hm_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mag_walkforward.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mag_runforward.hkx

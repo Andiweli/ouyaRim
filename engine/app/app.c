@@ -1,5 +1,6 @@
 /* Integration layer, see app.h. Owner: lead. */
 #include "app/app.h"
+#include "app/arrows.h"
 #include "app/mover_shadows.h"
 #include "app/app_magic.h" /* M1 */
 #include "app/quality.h"   /* T-M3 */
@@ -1915,7 +1916,13 @@ static struct {
     int ok, autoplay;
     OskCombatGmst gmst;
     OskPlayerCombat pc;
-    OskRecLookup npc, race, weap, armo, atta, gmst_tab, strp;
+    OskRecLookup npc, race, weap, armo, atta, gmst_tab, strp, ammo, proj;
+    u32 weapon_anim;     /* WEAP animation type of what is in hand */
+    u32 ammo_form;       /* the arrows that go with it (0 none) */
+    f32 ammo_damage;
+    u64 arrow_mesh;      /* ... in flight */
+    char ammo_name[44];
+    u32 arrow_seed;
     OskHud hud;
     OskHudList list;
     OskHudMarker markers[OSK_HUD_MAX_MARKERS];
@@ -1983,6 +1990,7 @@ static int talk_prompt(char *out, u32 cap);
 /* Capture spawn: "<data_root>autocombat.txt" may hold "X Y [heading_degrees [view]]" (Tamriel; ground snapped) so
  * emulator runs start next to a fight (e.g. "21300 -33600" = the wolf on the road north of Riverwood); view 3 = third
  * person from the start. Empty file = default spawn. Read before the player is created (osk_app_init). */
+static u32 s_auto_weapon;
 static int s_auto_view; /* survives combat_init's reset */
 static void combat_spawn_load(OskAppConfig *cfg) {
     char path[512], buf[64];
@@ -1995,7 +2003,9 @@ static void combat_spawn_load(OskAppConfig *cfg) {
     buf[n] = 0;
     float x, y, h = 0.f;
     int view = 1;
-    int k = sscanf(buf, "%f %f %f %d", &x, &y, &h, &view);
+    unsigned arm = 0;
+    int k = sscanf(buf, "%f %f %f %d %x", &x, &y, &h, &view, &arm); /* (the last: what to fight with, a WEAP form) */
+    s_auto_weapon = arm;
     if (k < 2) return;
     s_auto_view = view;
     cfg->world_form_id = 0x3C;
@@ -2027,6 +2037,8 @@ static void combat_init(void) {
     osk_rec_lookup_open(&CB.armo, OSK_FOURCC('A', 'R', 'M', 'O'));
     osk_rec_lookup_open(&CB.atta, OSK_FOURCC('A', 'T', 'T', 'A'));
     osk_rec_lookup_open(&CB.strp, OSK_FOURCC('S', 'T', 'R', 'P'));
+    osk_rec_lookup_open(&CB.ammo, OSK_FOURCC('A', 'M', 'M', 'O'));
+    osk_rec_lookup_open(&CB.proj, OSK_FOURCC('P', 'R', 'O', 'J'));
     OskPlayerCombat *pc = &CB.pc;
     OskRecWeap w;
     if (osk_rec_lookup_row(&CB.weap, CB_FORM_IRON_SWORD, &w, sizeof w)) {
@@ -2132,6 +2144,8 @@ static void combat_shutdown(void) {
     osk_body_shutdown();
     osk_rec_lookup_close(&CB.npc); osk_rec_lookup_close(&CB.race); osk_rec_lookup_close(&CB.weap);
     osk_rec_lookup_close(&CB.armo); osk_rec_lookup_close(&CB.atta); osk_rec_lookup_close(&CB.strp);
+    osk_rec_lookup_close(&CB.ammo); osk_rec_lookup_close(&CB.proj);
+    osk_arrows_clear();
     CB.ok = 0;
 }
 
@@ -2219,12 +2233,34 @@ static int cb_sees(const f32 a[3], const f32 b[3]) {
     return !osk_collision_raycast(A.col, o, d, l, &hit);
 }
 #define CB_BOW_RANGE 1600.f
+#define CB_ARROW_MESH osk_path_key("meshes/weapons/iron/ironarrowflight.nif")
+static u64 cb_place(void) { return DR.interior ? DR.interior_cell : (u64)DR.cur_world << 32; }
 static void quest_npc_hit(u32 victim, u32 by);
 static void quest_npc_combat(u32 actor, u32 target, int state);
 static void cb_foe_end(OskCombatant *c) {
     c->foe = 0;
     quest_npc_combat(c->ref_id, 0, 0);
 }
+/* An archer looses an arrow at someone; it strikes what is in its way (cb_arrow_hit). */
+static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
+    const f32 *p = CB.caps[i].feet;
+    const f32 at[3] = {to[0], to[1], to[2] + up};
+    f32 from[3] = {p[0], p[1], p[2] + CB.caps[i].height * 0.78f}, d[3];
+    osk_arrow_aim(from, at, OSK_ARROW_SPEED, d);
+    /* fBowNPCSpreadAngle: up to 4 degrees off, mostly less */
+    u32 r = CB.arrow_seed = (CB.arrow_seed + c->ref_id) * 1664525u + 1013904223u;
+    const f32 a = (f32)(r >> 22) * (6.2831853f / 1024.f), off = (f32)((r >> 8) & 1023u) / 1023.f * 0.0698f;
+    const f32 side = cosf(a) * off, rise = sinf(a) * off, h = sqrtf(d[0] * d[0] + d[1] * d[1]);
+    if (h > 1e-3f) {
+        const f32 dx = d[0], dy = d[1];
+        d[0] += dy / h * side, d[1] -= dx / h * side, d[2] += rise;
+        const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        d[0] /= l, d[1] /= l, d[2] /= l;
+    }
+    for (int k = 0; k < 3; k++) from[k] += d[k] * 40.f;
+    osk_arrow_loose(c->ref_id, 0, CB_ARROW_MESH, from, d, OSK_ARROW_SPEED, c->attack.weapon_damage, cb_place());
+}
+static void cb_npc_strikes(OskCombatant *c, OskCombatant *t);
 /* One character's blow lands on another. */
 static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
     const int j = cb_cap(c->foe);
@@ -2232,12 +2268,12 @@ static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
     if (!t || (t->flags & OSK_CBT_F_DEAD)) return;
     const f32 *p = CB.caps[i].feet, *q = CB.caps[j].feet;
     const f32 dx = q[0] - p[0], dy = q[1] - p[1], d2 = dx * dx + dy * dy;
-    if (c->ranged && osk_actors_has_bow(c->ref_id)) {
-        if (d2 > CB_BOW_RANGE * CB_BOW_RANGE * 1.2f || !cb_sees(p, q) || ((CB.frame * 2654435761u) >> 28) > 10u) return; /* it goes wide */
-    } else {
-        const f32 rr = c->reach + CB.caps[i].radius + CB.caps[j].radius;
-        if (d2 > rr * rr || fabsf(q[2] - p[2]) > 160.f) return;
-    }
+    if (c->ranged && osk_actors_has_bow(c->ref_id)) { cb_npc_looses(c, i, q, CB.caps[j].height * 0.6f); return; }
+    const f32 rr = c->reach + CB.caps[i].radius + CB.caps[j].radius;
+    if (d2 > rr * rr || fabsf(q[2] - p[2]) > 160.f) return;
+    cb_npc_strikes(c, t);
+}
+static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
     cb_essential(t);
     const OskHitResult r = osk_combat_resolve(&c->attack, &t->def, &t->av, &CB.gmst);
@@ -2302,6 +2338,7 @@ static void cb_find_foe(u32 i) {
     OSK_LOGI("combat: %08x fights %08x", (unsigned)c->ref_id, (unsigned)foe);
     quest_npc_combat(c->ref_id, foe, 1);
 }
+static void cb_npc_strikes_player(OskCombatant *c, const f32 from[3]);
 static void cb_npc_hit_player(void *user, u32 ref) {
     (void)user;
     OskCombatant *c = osk_combatant_get(ref);
@@ -2311,24 +2348,31 @@ static void cb_npc_hit_player(void *user, u32 ref) {
         if (k >= 0) cb_npc_hit_npc(c, (u32)k);
         return;
     }
-    if (c->target == 3 || CB.pc.dead) return;
+    if (c->target == 3) { /* at the dragon overhead */
+        const int k = cb_cap(ref), w = cb_cap(c->watch);
+        if (k >= 0 && w >= 0 && osk_actors_has_bow(ref)) cb_npc_looses(c, (u32)k, CB.caps[w].feet, CB.caps[w].height * 0.5f);
+        return;
+    }
+    if (CB.pc.dead) return;
     for (u32 i = 0; i < CB.cap_n; i++) {
         if (CB.cap_ref[i] != ref) continue;
         const f32 *p = CB.caps[i].feet;
         f32 dx = A.player.pos[0] - p[0], dy = A.player.pos[1] - p[1];
         f32 rr = c->reach + CB.caps[i].radius + 60.f; /* T-CHARS4: from the body surface (a dragon's root is mid-body) */
-        if (c->ranged && osk_actors_has_bow(ref)) {
-            if (dx * dx + dy * dy > CB_BOW_RANGE * CB_BOW_RANGE * 1.2f || !cb_sees(p, A.player.pos) || ((CB.frame * 2654435761u) >> 28) > 10u) return;
-        } else if (dx * dx + dy * dy > rr * rr || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
-        OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
-        /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
-         * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
-        if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
-        if (r.damage > 0.f && CB.armor_skill_av >= 0 && CB.pc.def.armor_pieces) app_skills_use(CB.armor_skill_av, r.damage);
-        OSK_LOGI("combat: %08x hits player: %.1f raw, %.1f taken, %.1f blocked -> health %.0f%s", (unsigned)ref, (double)r.raw,
-                 (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
+        if (c->ranged && osk_actors_has_bow(ref)) { cb_npc_looses(c, i, A.player.pos, 80.f); return; }
+        if (dx * dx + dy * dy > rr * rr || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
+        cb_npc_strikes_player(c, p);
         return;
     }
+}
+static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
+    OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
+    /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
+     * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
+    if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
+    if (r.damage > 0.f && CB.armor_skill_av >= 0 && CB.pc.def.armor_pieces) app_skills_use(CB.armor_skill_av, r.damage);
+    OSK_LOGI("combat: %08x hits player: %.1f raw, %.1f taken, %.1f blocked -> health %.0f%s", (unsigned)c->ref_id, (double)r.raw,
+             (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
 }
 
 /* T-CHARS4: dragon fight events. Fire breath: every 0.25 s tick hits the player inside a 17-degree cone within 2000
@@ -2418,52 +2462,168 @@ static void cb_angers(OskCombatant *c) {
     c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE;
     if (!was) quest_on_combat(c->ref_id, 1);
 }
+/* A sneak attack does more, by what it is done with (fCombatSneak*Mult). */
+static f32 cb_sneak_mult(void) {
+    return CB.weapon_anim >= 1 && CB.weapon_anim <= 4 ? 3.f : 2.f;
+}
+/* A blow of the player's (or an arrow) lands on the one of that capsule. Returns 1 if it did. */
+static int cb_player_strikes(u32 i, OskHit h, int power) {
+    OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+    if (!c || (c->flags & OSK_CBT_F_DEAD)) return 0;
+    h.power = (u8)power;
+    h.weapon_damage *= osk_difficulty_dealt;
+    /* T-QUEST6: a hit while sneaking undetected on a target not yet fighting is a sneak attack (Sneak XP:
+     * fSneakAttackSkillUsageMelee) */
+    const int sneak_attack = A.player.sneaking && CB.detection < 0.5f && !(c->flags & OSK_CBT_F_IN_COMBAT);
+    const f32 base = h.weapon_damage;
+    if (sneak_attack) h.weapon_damage *= cb_sneak_mult();
+    OskDefense d = c->def;
+    d.blocking = 0;
+    OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
+    if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
+    c->hits_taken++;
+    if (!cb_forgives(c)) cb_angers(c); /* attacked: fights back */
+    c->last_hit_t = 0.f;
+    quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
+    if (CB.weapon_skill_av >= 0) app_skills_use(CB.weapon_skill_av, base); /* T-SKILLS: base = weapon damage */
+    if (sneak_attack) {
+        app_skills_action(OSK_SKA_SNEAK_ATTACK, 0.f);
+        char m[64];
+        snprintf(m, sizeof m, "Sneak attack for %.1fx damage!", (double)cb_sneak_mult());
+        osk_hud_message(&CB.hud, m);
+        OSK_LOGI("combat: sneak attack on %08x", (unsigned)c->ref_id);
+    }
+    CB.npc_hits++;
+    if (r.killed) {
+        c->flags |= OSK_CBT_F_DEAD;
+        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
+        CB.kills++;
+        quest_on_kill(c->ref_id, 0x14u); /* Q3: dead flag, OnDeath, story manager KILL event */
+    } else if (r.stagger || power) {
+        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+    }
+    CB.enemy_ref = c->ref_id;
+    CB.enemy_t = 0.f;
+    cb_name(CB.caps[i].id, CB.enemy, sizeof CB.enemy);
+    OSK_LOGI("combat: player hits %08x (%s)%s: %.1f damage -> %.0f/%.0f%s", (unsigned)c->ref_id, CB.enemy,
+             power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
+    return 1;
+}
 static void cb_apply_hits(const u8 *hit, int power) {
     u32 n = 0;
     for (u32 i = 0; i < CB.cap_n; i++) {
         if (!hit[i]) continue;
-        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        const u32 ref = CB.cap_ref[i];
+        const OskCombatant *c = osk_combatant_get(ref);
         if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
         int dup = 0;
-        for (u32 k = 0; k < CB.swing_n; k++) dup |= CB.swing_ref[k] == c->ref_id;
+        for (u32 k = 0; k < CB.swing_n; k++) dup |= CB.swing_ref[k] == ref;
         if (dup) continue;
-        if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = c->ref_id;
-        OskHit h = CB.pc.weapon;
-        h.power = (u8)power;
-        h.weapon_damage *= osk_difficulty_dealt;
-        /* T-QUEST6: a hit while sneaking undetected on a target not yet fighting is a sneak attack (Sneak XP:
-         * fSneakAttackSkillUsageMelee) */
-        int sneak_attack = A.player.sneaking && CB.detection < 0.5f && !(c->flags & OSK_CBT_F_IN_COMBAT);
-        OskDefense d = c->def;
-        d.blocking = 0;
-        OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
-        if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
-        c->hits_taken++;
-        if (!cb_forgives(c)) cb_angers(c); /* attacked: fights back */
-        c->last_hit_t = 0.f;
-        quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
-        if (CB.weapon_skill_av >= 0) app_skills_use(CB.weapon_skill_av, h.weapon_damage); /* T-SKILLS: base = weapon damage */
-        if (sneak_attack) {
-            app_skills_action(OSK_SKA_SNEAK_ATTACK, 0.f);
-            OSK_LOGI("combat: sneak attack on %08x", (unsigned)c->ref_id);
-        }
-        CB.npc_hits++;
-        n++;
-        if (r.killed) {
-            c->flags |= OSK_CBT_F_DEAD;
-            osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
-            CB.kills++;
-            quest_on_kill(c->ref_id, 0x14u); /* Q3: dead flag, OnDeath, story manager KILL event */
-        } else if (r.stagger || power) {
-            osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
-        }
-        CB.enemy_ref = c->ref_id;
-        CB.enemy_t = 0.f;
-        cb_name(CB.caps[i].id, CB.enemy, sizeof CB.enemy);
-        OSK_LOGI("combat: player hits %08x (%s)%s: %.1f damage -> %.0f/%.0f%s", (unsigned)c->ref_id, CB.enemy,
-                 power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
+        if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = ref;
+        n += (u32)cb_player_strikes(i, CB.pc.weapon, power);
     }
     if (n) osk_pcombat_swing_done(&CB.pc, n);
+}
+
+/* ---- arrows (arrows.h) */
+static void cb_arrow_look(u32 ammo) { /* the arrows in use: what flies, what they are called */
+    CB.ammo_form = ammo;
+    CB.arrow_mesh = CB_ARROW_MESH;
+    CB.ammo_name[0] = 0;
+    if (!ammo) return;
+    OskRecAmmo a;
+    OskRecProj p;
+    if (osk_rec_lookup_row(&CB.ammo, osk_item_base(ammo), &a, sizeof a) && osk_rec_lookup_row(&CB.proj, a.projectile, &p, sizeof p) &&
+        p.model_key && osk_assets_find(p.model_key, NULL))
+        CB.arrow_mesh = p.model_key;
+    OskItemInfo it;
+    if (osk_items_get(ammo, &it)) snprintf(CB.ammo_name, sizeof CB.ammo_name, "%s", it.name);
+}
+static int cb_arrow_hit(void *user, const OskArrowHit *h) {
+    (void)user;
+    if (h->shooter == OSK_ARROW_PLAYER) {
+        OskHit hit = CB.pc.weapon;
+        hit.weapon_damage = h->damage;
+        return h->cap < CB.cap_n && cb_player_strikes(h->cap, hit, 0);
+    }
+    OskCombatant *c = osk_combatant_get(h->shooter);
+    if (h->victim == OSK_ARROW_PLAYER) {
+        if (CB.pc.dead) return 0;
+        const f32 from[3] = {h->pos[0] - h->dir[0] * 200.f, h->pos[1] - h->dir[1] * 200.f, h->pos[2]};
+        if (c && (c->flags & OSK_CBT_F_HOSTILE)) cb_npc_strikes_player(c, from);
+        return 1;
+    }
+    OskCombatant *t = osk_combatant_get(h->victim);
+    if (!t || (t->flags & OSK_CBT_F_DEAD)) return 0;
+    if (c && c->foe == t->ref_id) cb_npc_strikes(c, t);
+    return 1;
+}
+/* Where the player's arrow is meant to go: at whoever the crosshair is on or all but on (fAutoAimMaxDegrees, within
+ * fAutoAimMaxDistance), else at what is behind the crosshair, a little upwards (f1PArrowTiltUpAngle). */
+static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3], f32 speed, int first, f32 out[3]) {
+    const f32 cone = (first ? 1.f : 2.f) * 0.0174533f;
+    f32 best = 10.f, at[3] = {0, 0, 0};
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        const OskCombatCapsule *k = &CB.caps[i];
+        /* the height of the body the crosshair is at */
+        const f32 dx = k->feet[0] - eye[0], dy = k->feet[1] - eye[1], h = sqrtf(dx * dx + dy * dy), fh = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
+        if (h < 1.f || h > 1800.f || fh < 1e-3f) continue;
+        f32 z = eye[2] + fwd[2] / fh * h;
+        const f32 lo = k->feet[2] + k->height * 0.35f, hi = k->feet[2] + k->height * 0.9f;
+        z = z < lo ? lo : z > hi ? hi : z;
+        const f32 d[3] = {dx, dy, z - eye[2]}, l = sqrtf(h * h + d[2] * d[2]);
+        const f32 ca = (d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2]) / l;
+        const f32 ang = acosf(ca > 1.f ? 1.f : ca < -1.f ? -1.f : ca) - atan2f(k->radius * 0.8f, l);
+        if (ang > cone || ang + l * 1e-5f >= best || !cb_sees(A.player.pos, k->feet)) continue;
+        best = ang + l * 1e-5f;
+        at[0] = k->feet[0], at[1] = k->feet[1], at[2] = z;
+    }
+    if (best < 10.f) { osk_arrow_aim(from, at, speed, out); return; }
+    OskRayHit rh;
+    f32 d = 6000.f;
+    const f32 skip = first ? 0.f : 200.f;
+    const f32 o[3] = {eye[0] + fwd[0] * skip, eye[1] + fwd[1] * skip, eye[2] + fwd[2] * skip};
+    if (A.col && osk_collision_raycast(A.col, o, fwd, d, &rh)) d = rh.distance;
+    f32 v[3];
+    for (int k = 0; k < 3; k++) v[k] = o[k] + fwd[k] * d - from[k];
+    f32 l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (l < 1.f) { memcpy(v, fwd, sizeof v); l = 1.f; }
+    for (int k = 0; k < 3; k++) v[k] /= l;
+    if (d > 300.f) v[2] += (first ? 0.0349f : 0.0436f);
+    l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    for (int k = 0; k < 3; k++) out[k] = v[k] / l;
+}
+static void items_next_ammo(void);
+static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
+    OskPlayerCombat *pc = &CB.pc;
+    OskInventory *inv = osk_inv_player();
+    pc->has_ammo = CB.ammo_form && osk_inv_count(inv, CB.ammo_form) > 0;
+    if (pc->no_ammo) {
+        pc->no_ammo = 0;
+        osk_hud_message(&CB.hud, "You have no arrows.");
+    }
+    if (pc->shot) {
+        pc->shot = 0;
+        const int first = A.camera.mode == OSK_CAMERA_FIRST;
+        f32 fwd[3], right[3], up[3], from[3], d[3];
+        osk_camera_basis(&A.camera, fwd, right, up);
+        if (first)
+            for (int k = 0; k < 3; k++) from[k] = F->view.cam_pos[k] + fwd[k] * 30.f + right[k] * 3.f - up[k] * 5.f;
+        else from[0] = A.player.pos[0] + sinf(A.player.heading) * 30.f, from[1] = A.player.pos[1] + cosf(A.player.heading) * 30.f, from[2] = A.player.pos[2] + 100.f;
+        const f32 speed = OSK_ARROW_SPEED * fmaxf(pc->shot_power, 0.7f); /* fArrowMinBowVelocity */
+        cb_player_aim(F->view.cam_pos, fwd, from, speed, first, d);
+        osk_arrow_loose(OSK_ARROW_PLAYER, CB.ammo_form, CB.arrow_mesh, from, d, speed, (pc->weapon.weapon_damage + CB.ammo_damage) * pc->shot_power, cb_place());
+        OSK_LOGI("combat: the player looses an arrow (%.2f drawn) from %.0f %.0f %.0f along %.2f %.2f %.2f", (double)pc->shot_power,
+                 (double)from[0], (double)from[1], (double)from[2], (double)d[0], (double)d[1], (double)d[2]);
+        osk_inv_remove(inv, CB.ammo_form, 1);
+        if (osk_inv_count(inv, CB.ammo_form) <= 0) items_next_ammo();
+    }
+    const OskCombatCapsule me = {{A.player.pos[0], A.player.pos[1], A.player.pos[2]}, 22.f, 128.f * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f), 0x14u};
+    const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, cb_place()};
+    osk_arrows_update(&w, dt, cb_arrow_hit, NULL);
+    osk_arrows_draw(&F->view, &F->draws);
 }
 
 /* M1: an NPC hit by a player spell (damage already applied by engine/magic): same bookkeeping as a sword hit */
@@ -2495,7 +2655,7 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     in->lx = in->ly = in->rx = in->ry = 0.f;
     if (CB.auto_t < 4.f || DR.phase != OSK_APP_TRANSITION_NONE) return;
     if (A.camera.mode == OSK_CAMERA_FIRST && (CB.auto_t > 20.f || s_auto_view == 3))
-        A.camera.mode = OSK_CAMERA_THIRD; /* 1st person first (autocombat.txt view 3: third person throughout) */
+        A.camera.mode = CB.pc.ranged && (CB.auto_t > 60.f || s_auto_view == 1) ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; /* 1st person first (autocombat.txt view 3: third person throughout) */
     int best = -1;
     f32 bd = 1e12f;
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -2508,6 +2668,21 @@ static void cb_autoplay(OskInput *in, f32 dt) {
         if (d < bd && d < 4000.f * 4000.f) bd = d, best = (int)i;
     }
     if (!CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) { in->buttons = in->pressed = A.settings.btn_ready; return; }
+    if (s_auto_view == 2 && !CB.pc.ranged) { /* (view 2: it strikes the air, every third time hard) */
+        static u32 k;
+        CB.auto_atk_t += dt;
+        if (CB.auto_atk_t > 3.f) CB.auto_atk_t = 0.f, k++;
+        in->buttons = CB.auto_atk_t < (k % 3u == 2u ? 1.f : 0.1f) ? A.settings.btn_attack : 0;
+        in->pressed = CB.auto_atk_t <= dt * 1.5f ? A.settings.btn_attack : 0;
+        return;
+    }
+    if (CB.pc.ranged && s_auto_view == 2) { /* (... or shoots straight ahead) */
+        CB.auto_atk_t += dt;
+        if (CB.auto_atk_t > 7.f) CB.auto_atk_t = 0.f;
+        in->buttons = CB.auto_atk_t < 5.f ? A.settings.btn_attack : 0;
+        in->pressed = CB.auto_atk_t <= dt * 1.5f ? A.settings.btn_attack : 0;
+        return;
+    }
     if (best < 0) return;
     f32 dx = CB.caps[best].feet[0] - A.player.pos[0], dy = CB.caps[best].feet[1] - A.player.pos[1];
     f32 want = atan2f(dx, dy), dh = want - A.camera.yaw;
@@ -2516,6 +2691,17 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     A.camera.yaw += dh * (dt * 4.f > 1.f ? 1.f : dt * 4.f);
     A.camera.pitch = -0.1f;
     f32 d = sqrtf(bd);
+    if (CB.pc.ranged) { /* from where it is seen: the string drawn and held a while, then let go */
+        A.camera.pitch = atan2f(CB.caps[best].feet[2] + 60.f - A.player.pos[2] - 110.f, d);
+        if (d > 1400.f || !cb_sees(A.player.pos, CB.caps[best].feet)) { in->ly = 1.f; return; }
+        CB.auto_atk_t += dt;
+        if (CB.auto_atk_t > 4.f) CB.auto_atk_t = 0.f;
+        if (CB.auto_atk_t < 2.4f) {
+            in->buttons = A.settings.btn_attack;
+            if (CB.auto_atk_t <= dt * 1.5f) in->pressed = A.settings.btn_attack;
+        }
+        return;
+    }
     if (CB.cap_ref[best] != CB.auto_ref || d < CB.auto_best - 20.f) CB.auto_ref = CB.cap_ref[best], CB.auto_best = d, CB.auto_stuck = 0.f;
     else if ((CB.auto_stuck += dt) > 4.f && d > osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f + CB.caps[best].radius &&
              !CB.cap_dragon[best]) { /* unreachable: next one (T-CHARS4: a circling dragon comes back down) */
@@ -2686,7 +2872,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.yaw = A.camera.yaw;
     bf.pitch = A.camera.pitch;
     bf.action = CB.pc.action;
-    bf.action_t = CB.pc.action_t;
+    bf.action_t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     osk_body_update(&bf, dt);
     {
         const u32 n0 = F->draws.count;
@@ -2696,6 +2882,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         for (u32 k = n0; k < F->draws.count; k++) F->draws.items[k].sun_shade = shade;
         osk_mover_shadows_build(&F->view, bf.pos, shade < 128u, &F->draws);
     }
+    cb_arrows_frame(F, frozen ? 0.f : dt);
     {   /* M1 magic: casting, projectiles, effects, visuals, point lights */
         AppMagicFrame mf;
         f32 up[3];
@@ -2904,7 +3091,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
          * model): a minimal provider that reports it full. */
         hi.charge_shown[1] = CB.weapon_ench && CB.pc.weapon_drawn;
         hi.charge[1] = 1.f;
-        /* bows / ammo are not equippable yet: no arrow count (hud_demo exercises it) */
+        if (CB.pc.ranged && CB.pc.weapon_drawn && CB.ammo_form) {
+            hi.ammo_shown = 1;
+            hi.ammo_name = CB.ammo_name;
+            hi.ammo_count = osk_inv_count(osk_inv_player(), CB.ammo_form);
+        }
         hi.item_info = hi.prompt && !F->door_target && items_prompt_item(&hi.item_weight, &hi.item_value);
     }
     OskHudFloat floats[8];
@@ -4720,6 +4911,12 @@ static void items_body_equipment(const OskInvEquipStats *es) {
     OskItemInfo w, sh;
     if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) be.weapon_key = w.model_key;
     else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
+    be.weapon_anim = es->weapon ? es->weapon_anim : 0;
+    if (es->weapon_anim == 7 && es->ammo) {
+        OskItemInfo am;
+        if (osk_items_get(es->ammo, &am) && items_mesh_exists(am.model_key)) be.quiver_key = am.model_key;
+        be.arrow_key = CB.arrow_mesh;
+    }
     if (es->shield && osk_items_get(es->shield, &sh) && items_mesh_exists(sh.model_key)) be.shield_key = sh.model_key;
     else if (es->shield == 0x00012EB6u) be.shield_key = osk_path_key("meshes/armor/iron/shield.nif");
     osk_body_set_equipment(&be);
@@ -4734,9 +4931,28 @@ void osk_app_refresh_body(void) {
     items_body_equipment(&es);
 }
 
+/* With a bow in hand and no arrows chosen, the best there are. */
+static void items_pick_ammo(OskInvEquipStats *es) {
+    if (es->weapon_anim != 7 || !es->weapon || es->ammo) return;
+    const OskInventory *inv = osk_inv_player();
+    u32 best = 0;
+    f32 dmg = 0.f;
+    for (u32 i = 0; i < inv->n; i++) {
+        if (inv->s[i].kind != OSK_ITEM_AMMO || inv->s[i].count <= 0) continue;
+        OskItemInfo it;
+        osk_items_get(inv->s[i].form, &it);
+        if (!(it.flags & 2u) && it.name[0] && (!best || it.damage > dmg)) best = inv->s[i].form, dmg = it.damage;
+    }
+    if (!best || osk_inv_equip(best, 1) != OSK_OK) return;
+    osk_inv_equip_stats(es);
+}
+static void items_apply_equipment(void);
+static void items_next_ammo(void) { items_apply_equipment(); }
+
 static void items_apply_equipment(void) {
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
+    items_pick_ammo(&es);
     IT.equip_rev = es.revision;
     if (!CB.ok) return;
     OskPlayerCombat *pc = &CB.pc;
@@ -4770,6 +4986,12 @@ static void items_apply_equipment(void) {
         pc->weapon_weight = 0.f;
         pc->weapon_reach = IT.unarmed_reach;
     }
+    CB.weapon_anim = es.weapon ? es.weapon_anim : 0;
+    pc->ranged = CB.weapon_anim == 7;
+    pc->speed = !es.weapon || es.weapon_speed <= 0.f ? 1.f : es.weapon_speed * (CB.weapon_anim == 5 || CB.weapon_anim == 6 ? 1.5f : 1.f); /* fWeaponTwoHandedAnimationSpeedMult */
+    if (!pc->ranged && osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
+    cb_arrow_look(pc->ranged ? es.ammo : 0);
+    CB.ammo_damage = es.ammo_damage;
     pc->def.armor_rating = es.armor_rating;
     pc->def.armor_pieces = es.armor_pieces;
     pc->def.shield = es.shield != 0;
@@ -4869,6 +5091,11 @@ static void items_init(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     items_quest_hook(qs);
     IT.ok = 1;
+    if (s_auto_weapon) {
+        osk_inv_add(osk_inv_player(), s_auto_weapon, 1, 0);
+        osk_inv_add(osk_inv_player(), 0x0001397Du, 60, 0); /* iron arrows */
+        osk_inv_equip(s_auto_weapon, 1);
+    }
     items_apply_equipment();
     items_autoloot_load();
     OskItemDbStats ds;

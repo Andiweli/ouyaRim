@@ -34,6 +34,10 @@ void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *
         in->buttons &= ~s->btn_sprint;
         in->pressed &= ~s->btn_sprint;
     }
+    if (osk_pcombat_drawing(pc)) { /* with the string drawn one walks */
+        in->lx *= 0.45f, in->ly *= 0.45f;
+        in->pressed &= ~s->btn_jump;
+    }
     if (pc->action == OSK_BODY_ACT_STAGGER) {
         in->lx = in->ly = 0.f;
         in->pressed &= ~s->btn_jump;
@@ -43,8 +47,11 @@ void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *
 static void start(OskPlayerCombat *pc, u32 action) {
     pc->action = action;
     pc->action_t = 0.f;
-    pc->action_len = osk_body_action_duration(action);
-    pc->hit_t = osk_body_action_hit_time(action);
+    const int attack = action == OSK_BODY_ACT_ATTACK_R || action == OSK_BODY_ACT_ATTACK_L || action == OSK_BODY_ACT_POWER || action == OSK_BODY_ACT_BOW_DRAW;
+    pc->rate = attack && pc->speed > 0.f ? pc->speed : 1.f;
+    pc->action_len = osk_body_action_duration(action) / pc->rate;
+    pc->hit_t = osk_body_action_hit_time(action) / pc->rate;
+    pc->let_go = 0;
     pc->hit_resolved = 0;
 }
 
@@ -76,6 +83,28 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     /* buttons */
     u32 held = in ? in->buttons : 0, pressed = in ? in->pressed : 0;
     if ((pressed & s->btn_ready) && !busy(pc)) start(pc, pc->weapon_drawn ? OSK_BODY_ACT_UNEQUIP : OSK_BODY_ACT_EQUIP);
+    if (pc->ranged && pc->weapon_drawn) { /* a bow: the button held draws the string, let go looses the arrow */
+        if (osk_pcombat_drawing(pc)) {
+            const f32 drawn = pc->action == OSK_BODY_ACT_BOW_HOLD ? OSK_BOW_DRAW_S : pc->action_t * pc->rate;
+            if (!(held & s->btn_attack)) pc->let_go = 1;
+            if (pressed & s->btn_ready) start(pc, OSK_BODY_ACT_UNEQUIP);
+            else if (pc->let_go && drawn >= OSK_BOW_MIN_S) {
+                pc->shot = 1;
+                pc->shot_power = drawn >= OSK_BOW_DRAW_S ? 1.f : fmaxf(drawn / OSK_BOW_DRAW_S, OSK_BOW_MIN_POWER);
+                pc->attacks++;
+                pc->combat_t = 0.f;
+                start(pc, OSK_BODY_ACT_BOW_LOOSE);
+            }
+        } else if (pressed & s->btn_attack) {
+            if (pc->action == OSK_BODY_ACT_BOW_LOOSE) pc->attack_queued = 1;
+            else if (!busy(pc)) {
+                if (pc->has_ammo) start(pc, OSK_BODY_ACT_BOW_DRAW);
+                else pc->no_ammo = 1;
+            }
+        }
+        pressed &= ~s->btn_attack;
+        pc->attack_held = 0;
+    }
     if (pressed & s->btn_attack) {
         pc->attack_held = 1;
         pc->hold_t = 0.f;
@@ -106,7 +135,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         }
     }
     /* block */
-    int want_block = pc->weapon_drawn && (held & s->btn_block) && !pc->attack_held;
+    int want_block = pc->weapon_drawn && !pc->ranged && (held & s->btn_block) && !pc->attack_held;
     if (want_block && pc->action == OSK_BODY_ACT_NONE) start(pc, OSK_BODY_ACT_BLOCK);
     if (!want_block && pc->action == OSK_BODY_ACT_BLOCK) pc->action = OSK_BODY_ACT_NONE;
     pc->def.blocking = (u8)(pc->action == OSK_BODY_ACT_BLOCK || pc->action == OSK_BODY_ACT_BLOCK_HIT);
@@ -115,11 +144,21 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->action_t += dt;
         if (pc->action == OSK_BODY_ACT_EQUIP && pc->action_t >= pc->action_len * 0.5f) pc->weapon_drawn = 1;
         if (pc->action == OSK_BODY_ACT_UNEQUIP && pc->action_t >= pc->action_len * 0.5f) pc->weapon_drawn = 0;
-        if (pc->action != OSK_BODY_ACT_BLOCK && pc->action_t >= pc->action_len) {
+        if (pc->action != OSK_BODY_ACT_BLOCK && pc->action != OSK_BODY_ACT_BOW_HOLD && pc->action_t >= pc->action_len) {
             u32 was = pc->action;
             pc->action = OSK_BODY_ACT_NONE;
             if (was == OSK_BODY_ACT_BLOCK_HIT && want_block) start(pc, OSK_BODY_ACT_BLOCK);
-            if (pc->attack_queued && pc->weapon_drawn) {
+            if (was == OSK_BODY_ACT_BOW_DRAW) {
+                const u8 go = pc->let_go;
+                start(pc, OSK_BODY_ACT_BOW_HOLD);
+                pc->let_go = go;
+            } else if (pc->attack_queued && pc->ranged) {
+                pc->attack_queued = 0;
+                if (pc->weapon_drawn && pc->has_ammo) {
+                    start(pc, OSK_BODY_ACT_BOW_DRAW);
+                    pc->let_go = !(held & s->btn_attack);
+                }
+            } else if (pc->attack_queued && pc->weapon_drawn) {
                 pc->attack_queued = 0;
                 start(pc, pc->swing_left ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
                 pc->swing_left ^= 1;

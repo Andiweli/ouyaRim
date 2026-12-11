@@ -203,12 +203,14 @@ typedef struct OskInvEquipStats {
     f32 armor_rating;    /* sum of worn ARMO (shield included) */
     u32 armor_pieces;    /* worn armour pieces with a rating (fArmorBaseFactor) */
     f32 equip_weight;    /* weapon + worn apparel */
+    u32 ammo, ammo_count; /* AMMO form (0 none) */
+    f32 ammo_damage;
     u32 worn[8];         /* worn ARMO forms (excluding the shield) */
     u32 worn_count;
     u32 revision;
 } OskInvEquipStats;
 
-/* Equips (on = 1) or unequips a stack's form. Weapons: melee only (anim 0..6, staffs/bows: OSK_ERR_UNSUPPORTED);
+/* Equips (on = 1) or unequips a stack's form. Weapons: all but crossbows (OSK_ERR_UNSUPPORTED);
  * two-handed weapons unequip the shield and the reverse. Armour: anything sharing a biped slot is unequipped.
  * Returns OSK_OK, OSK_ERR_NOT_FOUND (not carried) or OSK_ERR_UNSUPPORTED. */
 OskResult osk_inv_equip(u32 form, int on);

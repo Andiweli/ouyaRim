@@ -34,8 +34,18 @@ typedef enum OskBodyAction {
     OSK_BODY_ACT_EQUIP,      /* draw weapon */
     OSK_BODY_ACT_UNEQUIP,    /* sheathe */
     OSK_BODY_ACT_DEATH,      /* whole body, holds the last frame */
+    OSK_BODY_ACT_BOW_DRAW,   /* the string is drawn */
+    OSK_BODY_ACT_BOW_HOLD,   /* ... and held */
+    OSK_BODY_ACT_BOW_LOOSE,  /* the arrow is let go */
     OSK_BODY_ACT_COUNT
 } OskBodyAction;
+
+/* What is fought with: each has its own clips (idle, walk, run, attacks, block, draw, put away). */
+typedef enum OskBodyStance { OSK_STANCE_1H = 0, OSK_STANCE_FISTS, OSK_STANCE_GREATSWORD, OSK_STANCE_TWO_HANDED, OSK_STANCE_BOW, OSK_STANCE_COUNT } OskBodyStance;
+static inline OskBodyStance osk_body_stance_of(u32 anim_type, int armed) { /* WEAP DNAM animation type */
+    return !armed || !anim_type ? OSK_STANCE_FISTS : anim_type == 5 ? OSK_STANCE_GREATSWORD : anim_type == 6 ? OSK_STANCE_TWO_HANDED
+           : anim_type == 7 || anim_type == 9 ? OSK_STANCE_BOW : OSK_STANCE_1H;
+}
 
 typedef struct OskBodyConfig {
     const char *data_root;   /* for mounting player_anims.osk / player_skin.osk / actors paks ("" = cwd) */
@@ -84,6 +94,8 @@ typedef struct OskBodyEquip {
     u64 meshes_1st[16];
     u32 count_1st;
     u64 weapon_key, shield_key;
+    u32 weapon_anim;         /* WEAP animation type (0 = none) */
+    u64 quiver_key, arrow_key; /* the arrows on the back, and the one on the string */
 } OskBodyEquip;
 void osk_body_set_equipment(const OskBodyEquip *e);
 /* T-CHARGEN: `key` (a mesh registered with osk_res_mesh_from_memory, e.g. a morphed head) takes its skin palette and

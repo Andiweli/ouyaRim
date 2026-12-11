@@ -369,9 +369,13 @@ static void test_player() {
     osk_inv_equip_stats(&es);
     CHECK_EQ(es.weapon, 0);
     CHECK_EQ(osk_inv_equip(IRON_SWORD, 1), OSK_OK);
-    // bows are not supported yet; non-equippables
+    // a bow takes both hands; non-equippables
     osk_inv_add(p, BOW, 1, 0);
-    CHECK_EQ(osk_inv_equip(BOW, 1), OSK_ERR_UNSUPPORTED);
+    CHECK_EQ(osk_inv_equip(BOW, 1), OSK_OK);
+    osk_inv_equip_stats(&es);
+    CHECK(es.weapon == BOW && es.weapon_anim == 7 && es.shield == 0);
+    CHECK_EQ(osk_inv_equip(IRON_SWORD, 1), OSK_OK);
+    CHECK_EQ(osk_inv_equip(IRON_SHIELD, 1), OSK_OK);
     osk_inv_add(p, POTION, 2, 0);
     CHECK_EQ(osk_inv_equip(POTION, 1), OSK_ERR_UNSUPPORTED);
     CHECK_EQ(osk_inv_equip(DAGGER, 1), OSK_ERR_NOT_FOUND);

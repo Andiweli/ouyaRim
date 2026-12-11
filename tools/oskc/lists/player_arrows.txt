@@ -1,0 +1,15 @@
+meshes/weapons/boundweapons/boundarrowflight.nif
+meshes/weapons/daedric/daedricarrowprojectile.nif
+meshes/weapons/draugr/draugrarrowprojectile.nif
+meshes/weapons/dwarven/dwarvenarrowprojectile.nif
+meshes/weapons/dwarven/dwarvensphereboltprojectile.nif
+meshes/weapons/ebony/ebonyarrowprojectile.nif
+meshes/weapons/elven/elvenarrowflight.nif
+meshes/weapons/falmer/falmerarrowinflight.nif
+meshes/weapons/forsworn/forswornarrowprojectile.nif
+meshes/weapons/glass/glassarrowflight.nif
+meshes/weapons/iron/ironarrow.nif
+meshes/weapons/iron/ironarrowflight.nif
+meshes/weapons/nordhero/nordheroarrowprojectile.nif
+meshes/weapons/orcish/orcisharrowprojectile.nif
+meshes/weapons/steel/steelarrowflight.nif

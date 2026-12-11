@@ -1,7 +1,9 @@
 #!/bin/sh
-# G1: player data paks (only these two; nothing else is rewritten).
+# G1: player data paks (only these four; nothing else is rewritten).
 #   player_anims.osk  1st-person skeleton + clips   (tools/oskc/lists/player_anims_1st.txt)
 #   player_skin.osk   1st-person arms + player armour skinned meshes (tools/oskc/lists/player_meshes.txt)
+#   player_moves.osk  1st-person clips of two-handed weapons, bows and fists (tools/oskc/lists/player_moves_1st.txt)
+#   arrows.osk        arrows in flight (tools/oskc/lists/player_arrows.txt)
 # Their textures are already in textures.osk (actors_textures_referenced.txt covers them).
 # Writes temp files next to the destination, then renames (atomic publish). ~0.2 s.
 set -eu
@@ -16,7 +18,12 @@ SCRATCH="$OUT/.player.scratch"; mkdir -p "$SCRATCH"
   "$ROOT/tools/oskc/lists/player_anims_1st.txt" >/dev/null
 "$B/osk-skin" --outdir "$SCRATCH" --data "$DATA" --list "$ROOT/tools/oskc/lists/player_meshes.txt" \
   --out "$OUT/player_skin.osk.tmp" --report "$OUT/player_skin_report" >/dev/null
+"$B/osk-anim" convert "$DATA/Skyrim - Animations.bsa" "$OUT/player_moves.osk.tmp" "$SCRATCH/moves_report.md" \
+  "$ROOT/tools/oskc/lists/player_moves_1st.txt" >/dev/null
+"$B/osk-mesh" --outdir "$SCRATCH" --data "$DATA" --list "$ROOT/tools/oskc/lists/player_arrows.txt" --out "$OUT/arrows.osk.tmp" >/dev/null
+mv -f "$OUT/player_moves.osk.tmp" "$OUT/player_moves.osk"
+mv -f "$OUT/arrows.osk.tmp" "$OUT/arrows.osk"
 mv -f "$OUT/player_anims.osk.tmp" "$OUT/player_anims.osk"
 mv -f "$OUT/player_skin.osk.tmp" "$OUT/player_skin.osk"
 rm -rf "$SCRATCH"
-ls -la "$OUT/player_anims.osk" "$OUT/player_skin.osk"
+ls -la "$OUT/player_anims.osk" "$OUT/player_skin.osk" "$OUT/player_moves.osk" "$OUT/arrows.osk"

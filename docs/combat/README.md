@@ -182,4 +182,29 @@ The captures are kept in the data folder (`captures/g1_combat_{1,2}`) and are ne
   textures are now in actors_npc_tex.osk (docs/actors/README.md).
 - `test_actor_data` (F3) failed once and then passed in 5 of 5 reruns. It reads the live shared data folder while other agents
   republish paks.
-- No sneak attacks, perks, enchantments, bows, magic, or difficulty multipliers (Adept = 1.0 assumed).
+- No perks or weapon enchantments; crossbows cannot be held, and staffs strike like swords.
+
+## Bows, two-handed weapons, fists (2026-12-11)
+
+**Stances** (`engine/game/player_body.[ch]`, `OskBodyStance`): one-handed, fists, greatsword, battleaxe/warhammer, bow. Each
+has its own clips for both rigs; the ones in use are read when the weapon changes (`rig_stance`). First-person clips come
+from `player_moves.osk`, third-person ones from `anims.osk`. Attacks and drawing run at the weapon's speed (two-handed ones
+times fWeaponTwoHandedAnimationSpeedMult, 1.5). On the spot an attack moves the whole body; on the move only what is
+above the spine, which keeps the way it points (`spine_keep`: an archer's hips are turned aside). In first person the
+action has the whole rig, or the arms and the eyes would part.
+
+**Drawing** (`player_combat.c`): the attack button held draws the string in fBowDrawTime (1.67 s), let go looses, not
+before fArrowBowMinTime (0.8 s). Damage = (bow + arrow) x how far it was drawn (at least fArrowMinPower, 0.35); speed =
+3,600 x the same, at least 0.7 (fArrowMinBowVelocity). Putting the weapon away lets the string down. No arrows chosen:
+the best there are. These settings were read from the game's own table.
+
+**Arrows** (`engine/app/arrows.[ch]`): flown one by one, swept against bodies and the world, left in walls for 40 s; they
+stay where they were shot (they do not follow through doors). The player's go for whoever the crosshair is within
+fAutoAimMaxDegrees of (1 or 2 degrees, 1,800 units), else behind the crosshair and a little up (f1PArrowTiltUpAngle). Other
+archers' arrows are real too: up to 4 degrees off (fBowNPCSpreadAngle), and hurt only whom they were meant for.
+
+**Sneak attacks**: 3x one-handed, 2x everything else (fCombatSneak*Mult).
+
+Test aid: `autocombat.txt` = `X Y heading view weapon`; view 2 stands and strikes (or shoots), weapon is a WEAP form.
+
+Not yet: bending of the bow, bashing, zoom, taking arrows back out of walls and bodies, staffs.

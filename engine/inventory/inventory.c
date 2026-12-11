@@ -256,7 +256,7 @@ OskResult osk_inv_equip(u32 form, int on) {
     OskItemInfo it;
     info_of(form, &it);
     if (it.kind == OSK_ITEM_WEAPON) {
-        if (it.anim_type > 6) return OSK_ERR_UNSUPPORTED; /* bows, staffs, crossbows: no ranged combat yet */
+        if (it.anim_type > 8) return OSK_ERR_UNSUPPORTED; /* crossbows */
         for (u32 i = 0; i < P.inv.n; i++) {
             OskInvStack *o = &P.inv.s[i];
             if (!(o->flags & OSK_INVF_EQUIPPED) || (int)i == idx) continue;
@@ -311,6 +311,10 @@ void osk_inv_equip_stats(OskInvEquipStats *o) {
             o->equip_weight += it.weight;
             if (it.biped & (1u << 9)) o->shield = s->form;
             else if (o->worn_count < 8) o->worn[o->worn_count++] = s->form;
+        } else if (it.kind == OSK_ITEM_AMMO) {
+            o->ammo = s->form;
+            o->ammo_damage = it.damage;
+            o->ammo_count = s->count;
         }
     }
     o->revision = P.equip_rev;
