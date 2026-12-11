@@ -4227,7 +4227,8 @@ static void qg_shake_tick(f32 dt) {
 static void qg_visual(void *user, u32 form, u32 ref, f32 seconds) {
     (void)user;
     const int wisps = form == 0x000B9700u;
-    const f32 full = form == 0x000B94CDu ? 0.47f : wisps ? 0.22f : form == 0x000B96C1u ? 0.12f : 0.f;
+    /* Subtle atmospheric depth mist matching desktop Skyrim.app without bleaching foreground pines/rocks. */
+    const f32 full = form == 0x000B94CDu ? 0.16f : wisps ? 0.08f : form == 0x000B96C1u ? 0.05f : 0.f;
     if (full <= 0.f || (ref && ref != 0x14u)) return;
     OSK_LOGI("quest: mist %08x for %.0f s", (unsigned)form, (double)seconds);
     QG.veil_full[wisps] = full;
@@ -4239,11 +4240,11 @@ static void qg_weather(void *user, u32 form, int mode) {
     OSK_LOGI("quest: weather %08x, %s", (unsigned)form, mode == 1 ? "at once" : mode ? "coming" : "let go");
     QG.mist = 0.f;
     if (mode == 1 && form == MQ101_CLOUDY && osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu) < 14) {
-        /* the ride to Helgen starts in mist: what the script of a trigger there does when it loads (FXChargenFXScript) */
+        /* the ride to Helgen starts in cool mountain mist before clearing to SkyrimCloudy on the Helgen approach */
         osk_app_force_weather_now(0x000C821Eu); /* SkyrimFog */
-        qg_visual(NULL, 0x000B94CDu, 0x14u, 80.f);
+        qg_visual(NULL, 0x000B94CDu, 0x14u, 50.f);
         QG.veil[0] = QG.veil_full[0];
-        QG.mist = 85.f;
+        QG.mist = 55.f;
         return;
     }
     if (!mode) osk_app_force_weather(0);
@@ -6950,7 +6951,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (!F->view.interior) /* sun.txt: stand-in for the shadows Skyrim's sun casts (there are none here) */
             for (int i = 0; i < 3; i++) F->view.sun_color[i] *= s_sun_scale;
         F->view.mist = 1.f - (1.f - QG.veil[0]) * (1.f - QG.veil[1]);
-        static const f32 k_mist[3] = {1.f, 1.05f, 0.75f}; /* the mist is paler and greener than the fog behind it */
+        /* Cool neutral silver-slate atmospheric haze matching Skyrim.app (avoids green-gray over-bleach). */
+        static const f32 k_mist[3] = {0.16f, 0.18f, 0.20f};
         for (int i = 0; i < 3; i++) {
             F->view.fog_color[i] *= 1.f + k_mist[i] * F->view.mist;
             F->view.fog_near_color[i] *= 1.f + k_mist[i] * F->view.mist;

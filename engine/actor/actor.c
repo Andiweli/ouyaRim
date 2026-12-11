@@ -2659,7 +2659,7 @@ static int rag_begin(Actor *a) {
 
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     if (a->combat_dead) {
-        if (a->rag == RAG_NONE && col) rag_begin(a);
+        if (a->rag == RAG_NONE && col && dt > 0.f) rag_begin(a);
         if (a->rag == RAG_LANDED) {
             int gok = 0;
             const f32 gz = col ? ground_z(col, a->pos[0], a->pos[1], a->pos[2], &gok) : 0.f;
@@ -3682,15 +3682,19 @@ static int look_pick(Actor *a, const f32 player[3], f32 player_dz, const Actor *
         const Actor *b = a->speak_to ? find_actor(a->speak_to) : NULL;
         if (b) { head_pos(b, t); *tref = b->ref_id; return 1; }
     }
-    if (riding_clip(a)) { memcpy(t, pe, sizeof pe); *tref = LOOK_PLAYER_REF; return 1; } /* the others in the cart watch him */
     const Actor *best = NULL; /* listening: the nearest actor speaking a scene line */
     f32 bd = LOOK_SCENE_DIST * LOOK_SCENE_DIST;
+    f32 ah[3], bh[3];
+    head_pos(a, ah);
     for (int k = 0; k < nspk; k++) {
         if (spk[k] == a) continue;
-        f32 dx = spk[k]->pos[0] - a->pos[0], dy = spk[k]->pos[1] - a->pos[1], d = dx * dx + dy * dy;
-        if (d < bd && fabsf(spk[k]->pos[2] - a->pos[2]) < 256.f) bd = d, best = spk[k];
+        head_pos(spk[k], bh);
+        f32 dx = bh[0] - ah[0], dy = bh[1] - ah[1], d = dx * dx + dy * dy;
+        if (d < bd && fabsf(bh[2] - ah[2]) < 256.f) bd = d, best = spk[k];
     }
     if (best) { head_pos(best, t); *tref = best->ref_id; return 1; }
+    /* Cart riders without an active SetLookAt / speaker keep their authentic clip head motion (matches Skyrim.app). */
+    if (riding_clip(a)) return 0;
     if (a->mode == MODE_FACE) { memcpy(t, pe, sizeof pe); *tref = LOOK_PLAYER_REF; return 1; }
     /* the player close by and in front: attention phases */
     f32 dx = player[0] - a->pos[0], dy = player[1] - a->pos[1];

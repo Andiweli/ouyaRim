@@ -316,6 +316,7 @@ struct OskQuestSys {
         f32 heading;               /* drawn yaw of the cart (= rot[2]); riders turn with it */
         f32 tow;                   /* T-INTROVIS: path distance horse -> front axle (cart origin), fixed at tether time */
         f32 last[3];               /* horse position at the previous update (teleport check) */
+        f32 rear[3];               /* tractor-trailer trailing rear axle world position */
         f32 pos[3], rot[3];        /* smoothed cart origin + REFR rotation (pitch, roll, yaw) */
         f32 zv, rv[3];             /* spring velocities: height, rotation */
         u8 settled, row, pad_t[2]; /* settled 0: snap the springs to their targets on the next update; row: whose ground is felt for next */

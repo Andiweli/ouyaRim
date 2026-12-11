@@ -2042,15 +2042,19 @@ static int veh_loc(OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading, u32 *worl
 #define CART_OVERHANG 70.f
 #define CART_W_Z 6.f         /* spring stiffness (rad/s): height, pitch / roll, yaw */
 #define CART_W_TILT 3.5f
-#define CART_W_YAW 5.f
+#define CART_W_YAW 24.f
 static void cart_reset_trail(OskQuestSys *qs, u32 i, const f32 hp[3], const f32 cp[3]) {
     /* seed: the straight line from behind the cart to the horse (the cart stands on it at tether time) */
     f32 dx = hp[0] - cp[0], dy = hp[1] - cp[1], d = sqrtf(dx * dx + dy * dy);
     if (d < 1.f) dx = 0.f, dy = 1.f, d = 1.f;
+    f32 nx = dx / d, ny = dy / d;
     f32 back = d + CART_WHEELBASE + 64.f;
     f32 *t0 = qs->tethers[i].trail[0], *t1 = qs->tethers[i].trail[1];
-    t0[0] = hp[0] - dx / d * back, t0[1] = hp[1] - dy / d * back, t0[2] = cp[2];
+    t0[0] = hp[0] - nx * back, t0[1] = hp[1] - ny * back, t0[2] = cp[2];
     memcpy(t1, hp, 12);
+    qs->tethers[i].rear[0] = cp[0] - nx * CART_WHEELBASE;
+    qs->tethers[i].rear[1] = cp[1] - ny * CART_WHEELBASE;
+    qs->tethers[i].rear[2] = cp[2];
     qs->tethers[i].trail_n = 2;
     qs->tethers[i].trail_head = 2;
     qs->tethers[i].settled = 0;
@@ -2193,26 +2197,45 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
     u32 hw, hc;
     if (!veh_loc(qs, qs->tethers[i].horse, hp, &hh, &hw, &hc)) return;
     f32 jx = hp[0] - qs->tethers[i].last[0], jy = hp[1] - qs->tethers[i].last[1];
-    if (jx * jx + jy * jy > 300.f * 300.f) cart_reset_trail(qs, i, hp, qs->tethers[i].pos); /* the horse was moved */
+    f32 step2 = jx * jx + jy * jy;
+    if (step2 > 300.f * 300.f) cart_reset_trail(qs, i, hp, qs->tethers[i].pos); /* the horse was moved */
     memcpy(qs->tethers[i].last, hp, 12);
     trail_push(&qs->tethers[i].trail_n, &qs->tethers[i].trail_head, qs->tethers[i].trail, hp);
-    f32 fa[3], ra[3]; /* front / rear axle centres on the walked path */
+    f32 *rot = qs->tethers[i].rot, *pos = qs->tethers[i].pos, *rear = qs->tethers[i].rear;
+    /* Exact tractor-trailer hitch kinematics: the cart's forward shaft axis ALWAYS points from the trailing
+     * rear axle through the front axle directly to the horse's harness, so the horse stays dead-center between
+     * the wooden shafts on every turn and never gets impaled on sharp mountain curves. */
+    f32 fa[3], ra_trail[3];
     trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow, fa);
-    trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow + CART_WHEELBASE, ra);
-    f32 *rot = qs->tethers[i].rot, *pos = qs->tethers[i].pos;
-    f32 fx = fa[0] - ra[0], fy = fa[1] - ra[1];
-    f32 yaw_t = fx * fx + fy * fy > 1.f ? atan2f(fx, fy) : rot[2]; /* heading: 0 = +Y, clockwise */
-    /* wheel contacts: path height when nothing better is known; ground probes (terrain / static collision) under the
-     * four wheels when the game provides them */
+    trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow + CART_WHEELBASE, ra_trail);
+    f32 yaw_t = rot[2];
+    if (!qs->tethers[i].settled || step2 >= 0.0025f) {
+        f32 dx = hp[0] - rear[0], dy = hp[1] - rear[1];
+        f32 d = sqrtf(dx * dx + dy * dy);
+        if (d > 1.f) {
+            f32 nx = dx / d, ny = dy / d;
+            fa[0] = hp[0] - nx * qs->tethers[i].tow;
+            fa[1] = hp[1] - ny * qs->tethers[i].tow;
+            rear[0] = fa[0] - nx * CART_WHEELBASE;
+            rear[1] = fa[1] - ny * CART_WHEELBASE;
+            rear[2] = ra_trail[2];
+            yaw_t = atan2f(nx, ny); /* heading: 0 = +Y, clockwise */
+        }
+    } else {
+        /* Horse is parked: keep cart position and heading rock-steady with zero drift. */
+        fa[0] = pos[0];
+        fa[1] = pos[1];
+    }
+    /* wheel contacts: probe directly under the actual cart wheel rows along (fa, yaw_t) */
     f32 sy = sinf(yaw_t), cy = cosf(yaw_t), rx = cy * CART_TRACK * 0.5f, ry = -sy * CART_TRACK * 0.5f;
-    /* three rows of two (before the front axle, between, behind the rear one): the cart rides the lie of the road, not
-     * every stone under a wheel (the passengers' view rides with it) */
     static const f32 k_row[3] = {-CART_OVERHANG, CART_WHEELBASE * 0.5f, CART_WHEELBASE + CART_OVERHANG};
     f32 zl[3], zr3[3];
     for (int k = 0; k < 3; k++) {
         int okl, okr;
         f32 c[3];
         trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow + k_row[k], c);
+        c[0] = fa[0] - sy * k_row[k];
+        c[1] = fa[1] - cy * k_row[k];
         /* one row an update is felt for (three rays each side add up, with three carts on the road) */
         if (!qs->tethers[i].settled || qs->tethers[i].row == k) {
             zl[k] = ground_at(qs, c[0] - rx, c[1] - ry, c[2], hw, hc, &okl);
@@ -2236,13 +2259,16 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
         qs->tethers[i].rot[0] = pitch_t, qs->tethers[i].rot[1] = roll_t; /* (tilt angles; converted below) */
         qs->tethers[i].settled = 1;
     }
-    /* springs on height, pitch, roll and yaw (the tilt angles live in rot[0] / rot[1] until the conversion below) */
+    /* springs on height, pitch, roll and stiff hitch-locked yaw */
     f32 tilt[2] = {qs->tethers[i].rot[0], qs->tethers[i].rot[1]};
     spring(&pos[2], &qs->tethers[i].zv, zf, CART_W_Z, dt);
     spring(&tilt[0], &qs->tethers[i].rv[0], pitch_t, CART_W_TILT, dt);
     spring(&tilt[1], &qs->tethers[i].rv[1], roll_t, CART_W_TILT, dt);
     f32 yaw = rot[2];
     spring(&yaw, &qs->tethers[i].rv[2], rot[2] + wrap_pi_q(yaw_t - rot[2]), CART_W_YAW, dt);
+    f32 dyaw = wrap_pi_q(yaw - yaw_t);
+    if (dyaw > 0.01f) yaw = yaw_t + 0.01f;
+    else if (dyaw < -0.01f) yaw = yaw_t - 0.01f;
     yaw = wrap_pi_q(yaw);
     qs->tethers[i].rot[0] = tilt[0], qs->tethers[i].rot[1] = tilt[1], rot[2] = yaw;
     pos[0] = fa[0], pos[1] = fa[1];
@@ -2714,9 +2740,13 @@ void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap) {
              cur.world, cur.cell, ok ? (double)dist2d(cur.pos, a->goal) : -1.0, a->target);
 }
 
+static int is_tethered_horse(const OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; i < qs->ntethers; i++)
+        if (qs->tethers[i].horse == ref) return 1;
+    return 0;
+}
 /* ---------------------------------------------------------------- public API */
 static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirective *d) {
-    (void)qs;
     memset(d, 0, sizeof *d);
     d->ref = a->ref;
     d->package = a->pkg;
@@ -2725,6 +2755,12 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->proc = a->proc;
     d->speed = a->speed;
     d->done = a->done;
+    /* A horse harnessed to a cart must never wander/sandbox/flee once parked (prevents dragging shafts through NPCs). */
+    if (is_tethered_horse(qs, a->ref) &&
+        (d->proc == OSK_AIPROC_WANDER || d->proc == OSK_AIPROC_SANDBOX || d->proc == OSK_AIPROC_FLEE)) {
+        d->kind = OSK_QAI_DIR_HOLD;
+        d->proc = OSK_AIPROC_HOLD_POSITION;
+    }
     const OskRecPkai *pk = a->pkg ? (const OskRecPkai *)osk_rec_find(qs->t.pkai, a->pkg) : NULL;
     d->unarmed = pk && (pk->pkdt_flags & 0x200000u);
     d->drawn = pk && (pk->pkdt_flags & 0x800000u);
@@ -2770,6 +2806,28 @@ u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32
     u32 n = 0;
     for (u32 i = 0; i < OSK_Q_AI_MAX && n < cap; i++)
         if (qs->ai[i].ref && qs->ai[i].pkg) fill_dir(qs, &qs->ai[i], &out[n++]);
+    /* Harnessed cart horses with no active package hold in place instead of falling back to random wandering. */
+    for (u32 t = 0; t < qs->ntethers && n < cap; t++) {
+        u32 h = qs->tethers[t].horse;
+        if (!h) continue;
+        int found = 0;
+        for (u32 k = 0; k < n && !found; k++) found = out[k].ref == h;
+        if (found) continue;
+        f32 hp[3], hh;
+        u32 hw = 0, hc = 0;
+        if (!veh_loc((OskQuestSys *)qs, h, hp, &hh, &hw, &hc)) continue;
+        OskQuestAiDirective *d = &out[n++];
+        memset(d, 0, sizeof *d);
+        d->ref = h;
+        d->kind = OSK_QAI_DIR_HOLD;
+        d->proc = OSK_AIPROC_HOLD_POSITION;
+        d->faces = 1;
+        d->heading = hh;
+        memcpy(d->goal, hp, 12);
+        d->world = hw;
+        d->cell = hc;
+        d->radius = 16.f;
+    }
     return n;
 }
 int osk_quest_ai_directive(const OskQuestSys *qs, u32 ref, OskQuestAiDirective *out) {
