@@ -2,11 +2,13 @@
 #define main osk_hud_tool_main
 #include "../tools/oskc/main_hud.cpp"
 #undef main
+#include "../tools/oskc/oswz.h"
 #include "ui/menu_art.h"
 #include "ui/menu_input.h"
 extern "C" {
 #include "ui/ui_internal.h"
 }
+#include <osk/oswz.h>
 #include <osk/texture.h>
 #include <unistd.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "menus: %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
@@ -224,6 +226,27 @@ int main() {
     CHECK(osk_ui_set_art(nullptr,0) != 0); osk_ui_open(OSK_UI_TITLE); CHECK(!osk_ui_build_art(&out,&ctx));
     OskHudFile *hdr = (OskHudFile *)data.data(); hdr->kern_count = 0xffffffffu;
     CHECK(osk_ui_set_art(data.data(),data.size()) != 0);
+    { // packed movies: what goes in comes out; a damaged one is refused and never written past its end
+        u32 seed = 7;
+        auto rnd = [&]() { return seed = seed * 1664525u + 1013904223u, seed >> 16; };
+        for (size_t n : {(size_t)1, (size_t)4, (size_t)12, (size_t)13, (size_t)17, (size_t)300, (size_t)70000, (size_t)300000})
+            for (int kind = 0; kind < 4; kind++) { // flat, noise, a short pattern, runs of colour
+                std::vector<u8> raw(n);
+                u8 c = 0;
+                for (size_t i = 0; i < n; i++) raw[i] = kind == 0 ? 9 : kind == 1 ? (u8)rnd() : kind == 2 ? (u8)(i % 7) : (c = rnd() % 50 ? c : (u8)rnd());
+                const std::vector<u8> z = lz4_pack(raw.data(), n);
+                std::vector<u8> got(n + 16, 0xA5);
+                CHECK(osk_lz4_unpack(z.data(), (u32)z.size(), got.data(), (u32)n)); CHECK(!std::memcmp(got.data(), raw.data(), n));
+                CHECK(!osk_lz4_unpack(z.data(), (u32)z.size(), got.data(), (u32)n + 1));
+                if (z.size() > 1) CHECK(!osk_lz4_unpack(z.data(), (u32)z.size() - 1, got.data(), (u32)n));
+                for (int t = 0; t < 200; t++) {
+                    std::vector<u8> bad = z;
+                    bad[rnd() % bad.size()] ^= (u8)(1 + rnd() % 255);
+                    osk_lz4_unpack(bad.data(), (u32)bad.size(), got.data(), (u32)n);
+                }
+                for (int i = 1; i < 16; i++) CHECK(got[n + (size_t)i] == 0xA5);
+            }
+    }
     puts("menus: synthetic bake, anchors, navigation and fallback passed");
     return 0;
 }

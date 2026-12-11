@@ -102,3 +102,11 @@ from the measured device cadence (screens change every eight wall seconds). To p
 under the menu-only folder, prefix the command with `VITA_AUTO_SHOTS="$HOME/OpenSK-Vita-shots/menus"`. Then run manually without menus_demo.txt and check
 SELECT tap, all four destinations, CIRCLE back, SELECT+L, hold inventory and the preserved START/save shortcuts.
 Do not stage any `.osk` file in git. No hardware commands were run by the implementation agent.
+
+## Packed movies
+
+The game's own interface movies come as `.oswf` (`osk-hud swf`). Their pictures are unpacked, so the inventory screen is
+2.8 MB to fetch from the card, most of the third of a second it took to appear (HARDWARE, 336 ms). `osk-oswz OUT_DIR
+*.oswf` packs each into a `.oswz` about a ninth the size (an LZ4 block behind a 16 byte header, `osk/oswz.h`); the reader
+thread unpacks it. The game takes `NAME.oswz` before `NAME.oswf`, so pack again after making a movie again. The gain on
+the Vita is not measured yet.

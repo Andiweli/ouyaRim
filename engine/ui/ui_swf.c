@@ -3,6 +3,7 @@
 #include "ui/ui_swf.h"
 
 #include <math.h>
+#include <osk/oswz.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,8 +53,8 @@ typedef struct Movie {
     OskThread *reader; /* the file comes in on a thread of its own: nothing waits for the card */
     atomic_int read;   /* 0 reading, 1 read, -1 failed */
     int reading;
-    u8 *pak;
-    u32 size;
+    u8 *pak;           /* the reader's while it reads */
+    u32 size, fetched; /* the movie; what the card gave of it */
     int img[MAX_IMAGES];
     u32 nimg;
     u64 t0;
@@ -95,15 +96,43 @@ void osk_ui_swf_init(const char *root, const OskUiSwfHost *host) {
     L.ready = 1;
 }
 
-static int reader(void *arg) {
-    Movie *m = arg;
-    u32 at = 0;
-    while (at < m->size) {
-        const u32 n = m->size - at < 64u << 10 ? m->size - at : 64u << 10;
-        if (osk_file_read_at(&m->f, at, m->pak + at, n) != (s64)n) break;
+/* A movie packed (osk/oswz.h) or as it is. NULL = no good. */
+static int movie_open(OskFile *f, const char *dir, const char *name) {
+    static const char *const k_ext[] = {"oswz", "oswf"};
+    char path[300];
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_ext); i++) {
+        snprintf(path, sizeof path, "%s%s.%s", dir, name, k_ext[i]);
+        if (osk_file_open(f, path) == OSK_OK) return 1;
+    }
+    return 0;
+}
+static u8 *movie_read(OskFile *f, u32 max, u32 *size, u32 *fetched) {
+    const s64 len = osk_file_size(f);
+    if (len < 128 || len > max) return NULL;
+    u8 *in = malloc((size_t)len), *pak;
+    if (!in) return NULL;
+    for (u32 at = 0; at < (u32)len;) {
+        const u32 n = (u32)len - at < 64u << 10 ? (u32)len - at : 64u << 10;
+        if (osk_file_read_at(f, at, in + at, n) != (s64)n) { free(in); return NULL; }
         at += n;
     }
-    atomic_store(&m->read, at == m->size ? 1 : -1);
+    *fetched = *size = (u32)len;
+    const OskOswzHeader *h = (const OskOswzHeader *)(const void *)in;
+    if (h->magic != OSK_OSWZ_MAGIC) return in;
+    const int sound = h->raw_size >= 128 && h->raw_size <= max && h->packed_size == *size - sizeof *h;
+    *size = h->raw_size;
+    pak = sound ? malloc(*size) : NULL;
+    if (pak && !osk_lz4_unpack(in + sizeof *h, h->packed_size, pak, *size)) {
+        free(pak);
+        pak = NULL;
+    }
+    free(in);
+    return pak;
+}
+static int reader(void *arg) {
+    Movie *m = arg;
+    m->pak = movie_read(&m->f, 24u << 20, &m->size, &m->fetched);
+    atomic_store(&m->read, m->pak ? 1 : -1);
     return 0;
 }
 static void end_read(void) {
@@ -143,24 +172,18 @@ static SwfVal request(void *user, SwfPlayer *p, const char *name, int argc, cons
 }
 
 static int start(int m) {
-    char path[300];
-    snprintf(path, sizeof path, "%s%s.oswf", L.root, k_menus[m].file);
-    if (osk_file_open(&M.f, path) != OSK_OK) {
-        snprintf(path, sizeof path, "ux0:data/opensk/%s.oswf", k_menus[m].file);
-        if (osk_file_open(&M.f, path) != OSK_OK) {
-            OSK_LOGI("menu: no %s.oswf, built-in menu", k_menus[m].file);
-            L.missing[m] = 1;
-            return -1;
-        }
+    if (!movie_open(&M.f, L.root, k_menus[m].file) && !movie_open(&M.f, "ux0:data/opensk/", k_menus[m].file)) {
+        OSK_LOGI("menu: no %s.oswf, built-in menu", k_menus[m].file);
+        L.missing[m] = 1;
+        return -1;
     }
     M.cur = m;
     M.reading = 1;
     M.t0 = osk_time_us();
-    M.size = (u32)osk_file_size(&M.f);
     M.frames = M.worst_us = 0;
-    M.pak = M.size >= 128 && M.size < (24u << 20) ? malloc(M.size) : NULL;
+    M.pak = NULL;
     atomic_store(&M.read, 0);
-    if (M.pak && !(M.reader = osk_thread_create("osk_menu_io", reader, &M, OSK_PRIO_LOW, OSK_CORE_ANY, 0))) reader(&M);
+    if (!(M.reader = osk_thread_create("osk_menu_io", reader, &M, OSK_PRIO_LOW, OSK_CORE_ANY, 0))) reader(&M);
     return 0;
 }
 
@@ -182,17 +205,13 @@ static int pictures(u8 **pak, u32 size, int *img, u32 *nimg) {
     return 1;
 }
 int ui_swf_side_open(SwfSide *s, const char *name, SwfExt ext) {
-    char path[300];
     OskFile f;
+    u32 size, fetched;
     memset(s, 0, sizeof *s);
-    if (!L.host.image) return 0;
-    snprintf(path, sizeof path, "%s%s.oswf", L.root, name);
-    if (osk_file_open(&f, path) != OSK_OK) return 0;
-    const u32 size = (u32)osk_file_size(&f);
-    s->pak = size >= 128 && size < (4u << 20) ? malloc(size) : NULL;
-    const int ok = s->pak && osk_file_read_at(&f, 0, s->pak, size) == (s64)size;
+    if (!L.host.image || !movie_open(&f, L.root, name)) return 0;
+    s->pak = movie_read(&f, 4u << 20, &size, &fetched);
     osk_file_close(&f);
-    if (ok && pictures(&s->pak, size, s->img, &s->nimg)) s->p = swf_open(s->pak, size, ext, NULL);
+    if (s->pak && pictures(&s->pak, size, s->img, &s->nimg)) s->p = swf_open(s->pak, size, ext, NULL);
     if (!s->p) ui_swf_side_close(s);
     return s->p != NULL;
 }
@@ -206,12 +225,11 @@ void ui_swf_side_close(SwfSide *s) {
 /* 1 = playing, 0 = still loading, -1 = the file is no good */
 static int load(void) {
     if (W.p) return 1;
-    if (!M.pak) return -1;
     if (M.reading) {
         if (!atomic_load(&M.read)) return 0;
         end_read();
-        if (atomic_load(&M.read) < 0) return -1;
     }
+    if (!M.pak) return -1;
     u64 t1 = osk_time_us();
     if (!pictures(&M.pak, M.size, M.img, &M.nimg)) return -1;
     const u32 kept = ((const u32 *)(const void *)M.pak)[20];
@@ -220,8 +238,8 @@ static int load(void) {
     W.p = swf_open(M.pak, M.size, request, NULL);
     if (!W.p) return -1;
     W.menu->open();
-    OSK_LOGI("menu: %s %u KB (%u KB kept): shown after %.0f ms (pictures %.1f, scripts %.1f)", k_menus[M.cur].file, (unsigned)(M.size >> 10),
-             (unsigned)(kept >> 10), (double)(osk_time_us() - M.t0) / 1000.0, (double)(t2 - t1) / 1000.0, (double)(osk_time_us() - t2) / 1000.0);
+    OSK_LOGI("menu: %s %u KB (%u from the card, %u kept): shown after %.0f ms (pictures %.1f, scripts %.1f)", k_menus[M.cur].file,
+             (unsigned)(M.size >> 10), (unsigned)(M.fetched >> 10), (unsigned)(kept >> 10), (double)(osk_time_us() - M.t0) / 1000.0, (double)(t2 - t1) / 1000.0, (double)(osk_time_us() - t2) / 1000.0);
     return 1;
 }
 
