@@ -208,6 +208,7 @@ typedef struct WorldState {
     f32 portal_aabb[OSK_WORLD_MAX_PORTALS][6];
     u64 room_links[OSK_WORLD_MAX_ROOMS]; /* XLRM: rooms that are one with this one (no portal between them) */
     u64 room_visible; /* bit = room */
+    u32 shade_hour;   /* OSK_SUNSHADE_X: where the light is now */
     u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
 } WorldState;
 
@@ -1569,6 +1570,19 @@ static void build_rooms(u32 idx) {
         obb_from(p->world, p->extents, tmp, W.portal_aabb[W.portal_count]);
         W.portal_count++;
     }
+    /* A portal to a room this cell's data does not hold (converted before room markers without XRMR were kept, or more
+     * rooms than the table): what lies beyond would never be drawn. */
+    u32 unknown = 0;
+    for (u32 i = 0; i < c->prim_count; i++) {
+        const OskCellPrim *p = &c->prims[i];
+        if (p->kind == OSK_PRIM_PORTAL) /* 0 = leads nowhere */
+            unknown += (p->link_a && room_index(p->link_a) == ROOM_NONE) || (p->link_b && room_index(p->link_b) == ROOM_NONE);
+    }
+    if (unknown) {
+        OSK_LOGW("world: interior %08x: no room culling (%u of %u portals lead to unknown rooms)", c->form_id, unknown,
+                 W.portal_count);
+        return;
+    }
     u32 linked = 0;
     memset(W.room_links, 0, sizeof W.room_links);
     for (u32 i = 0; i < c->prim_count; i++) {
@@ -1735,14 +1749,16 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     }
     W.stats.refs_placeholder += ds == OSK_RES_DRAW_WAIT_TEX; /* only possible with the draw gate off */
     W.stats.refs_low_mip += ds == OSK_RES_DRAW_LOW_MIP;
-    const u8 shade = (u8)((look >> 8 & 3u) * 85u);
+    const u32 sun = look >> 8;
+    const int hourly = (sun & OSK_SUNSHADE_BY_HOUR) != 0;
+    const u8 shade = (u8)((hourly ? sun >> (2u * W.shade_hour) & 3u : sun & 3u) * 85u);
     W.stats.refs_shaded += shade != 0;
     for (u32 i = 0; i < n; i++) {
         if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,
                        subs[i].submesh, subs[i].pass, world))
             return 1;
         out->items[out->count - 1].lod = lod;
-        out->items[out->count - 1].sun_shade = (subs[i].no_sun && W.mode == MODE_EXTERIOR) || (subs[i].submesh < OSK_SUNSHADE_SUBS && look >> (10u + subs[i].submesh) & 1u) ? 255 : shade;
+        out->items[out->count - 1].sun_shade = (subs[i].no_sun && W.mode == MODE_EXTERIOR) || (!hourly && subs[i].submesh < OSK_SUNSHADE_SUBS && sun >> (2u + subs[i].submesh) & 1u) ? 255 : shade;
         out->items[out->count - 1].snow = (u8)look;
         if (tint) {
             memcpy(out->items[out->count - 1].tint, tint, 4);
@@ -2591,6 +2607,14 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     cp.size_k = kpx * kpx;
 
     int rooms_on = !v->local_map && rooms_update(v->cam_pos);
+    {
+        static const f32 xs[OSK_SUNSHADE_HOURS] = OSK_SUNSHADE_X;
+        const f32 x = v->sun_dir[2] > 0.05f ? v->sun_dir[0] / v->sun_dir[2] * 150.f : 0.f;
+        u32 h = W.shade_hour;
+        for (u32 i = 0; i < OSK_SUNSHADE_HOURS; i++)
+            if (fabsf(xs[i] - x) + 8.f < fabsf(xs[h] - x)) h = i;
+        W.shade_hour = h;
+    }
     st->refs_culled_range = 0;
     int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR && !v->local_map;
     f32 fr_k = W.cfg.fade_range * W.cfg.fade_range_mult;

@@ -476,6 +476,44 @@ static int cmp_cred(const void *a, const void *b) {
     return (x < y) - (x > y);
 }
 
+/* OSK_VOID=N: in an interior, every Nth frame, how much of the picture nothing is drawn in (rooms wrongly left out) */
+void occ_void_frame(const OskDrawList *list, const OskFrameView *view, u32 frame) {
+    memcpy(g_vp, view->view_proj, sizeof g_vp);
+    g_near = view->z_near > 0.f ? view->z_near : 1.f;
+    for (u32 i = 0; i < RW * RH; i++) g_z[i] = 0.f;
+    for (u32 i = 0; i < list->count; i++) {
+        const OskDrawItem *it = &list->items[i];
+        u32 kind;
+        const u8 *pl = (const u8 *)mock_submit_payload(it->mesh, &kind);
+        if (kind != 1 || it->bones) continue;
+        const OskMeshHeader *h = (const OskMeshHeader *)pl;
+        if (it->submesh >= h->submesh_count) continue;
+        const OskSubmesh *sm = (const OskSubmesh *)(pl + h->submesh_offset) + it->submesh;
+        const OskMaterial *mt = sm->material < h->material_count ? (const OskMaterial *)(pl + h->material_offset) + sm->material : NULL;
+        if (mt && (mt->flags & OSK_MAT_EFFECT)) continue;
+        draw_submesh(pl, it->submesh, it->world, 0, 0);
+    }
+    u32 n = 0, x0 = RW, x1 = 0, y0 = RH, y1 = 0;
+    for (u32 y = 0; y < RH; y++)
+        for (u32 x = 0; x < RW; x++)
+            if (g_z[y * RW + x] <= 0.f) {
+                n++;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+    if (n < 500) return;
+    printf("VOID f%u %u px (%u..%u, %u..%u) at %.0f %.0f %.0f look %.2f %.2f %.2f items %u rooms %u\n", frame, n, x0, x1, y0, y1, (double)view->cam_pos[0],
+           (double)view->cam_pos[1], (double)view->cam_pos[2], (double)g_vp[12], (double)g_vp[13], (double)g_vp[14], list->count, osk_world_stats()->rooms_visible);
+    const char *dir = getenv("OSK_VOID_DUMP");
+    if (dir && n > 4000) {
+        char pth[512];
+        snprintf(pth, sizeof pth, "%s/void_%06u.pgm", dir, frame);
+        dump_pgm(pth, g_z, RW, RH);
+    }
+}
+
 void occ_oracle_print(const char *tag, const OccOracleResult *r) {
     if (g_cred_n) {
         qsort(g_cred, g_cred_n, sizeof g_cred[0], cmp_cred);

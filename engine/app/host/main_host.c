@@ -907,6 +907,11 @@ int main(int argc, char **argv) {
         osk_route_set_host_gpu_kb(hgp_used_kb()); /* T-VMEM */
         osk_route_set_host_lod_ranges(ms_last.lod_range_draws, ms_last.lod_range_tris_skipped);
         osk_route_set_host_lod_cut(ms_last.lod_cut_draws, ms_last.lod_cut_tris); /* T-LODHOLE */
+        {
+            static int void_every = -1;
+            if (void_every < 0) { const char *e = getenv("OSK_VOID"); void_every = e ? atoi(e) : 0; }
+            if (void_every > 0 && F->view.interior && f % void_every == 0) occ_void_frame(&F->draws, &F->view, (u32)f);
+        }
         if (occ_every > 0 && (route == OSK_ROUTE_RUNNING || f >= frames / 2) && f % occ_every == 0) {
             const f32 *const *cw = NULL;
             const u32 *cm = NULL;

@@ -25,6 +25,7 @@ typedef struct OccOracleResult {
  * the list, so the oracle can rasterise them). */
 void occ_oracle_frame(const OskDrawList *list, const OskFrameView *view, const f32 *const *culled_world,
                       const u32 *culled_mesh, u32 n_culled, OccOracleResult *acc);
+void occ_void_frame(const OskDrawList *list, const OskFrameView *view, u32 frame);
 void occ_oracle_print(const char *tag, const OccOracleResult *r);
 
 #endif

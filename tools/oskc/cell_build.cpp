@@ -201,7 +201,9 @@ bool decode_ref(const esm::LoadOrder &lo, const Record &r, const RecordData &d, 
         ro.has_mbo = true;
         std::memcpy(ro.mbo_bounds, s->data, 12);
     }
-    if (d.find(tag("XRMR"))) {
+    // A room marker (STAT 0000001f) is a room with or without XRMR: the game leaves the count out when the room has no
+    // lighting of its own and no linked rooms (1,494 of Skyrim.esm's 3,441 rooms), and its portals name it all the same.
+    if (ro.r.base_form_id == 0x1F || d.find(tag("XRMR"))) {
         ro.has_room = true;
         if (const auto *s = d.find(tag("LNAM")); s && s->size >= 4) ro.room_lighting = lo.resolve(r.plugin, rd32(s->data));
         for (const auto &s : d.subs())
