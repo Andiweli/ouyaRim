@@ -2677,10 +2677,27 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
              power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
     return 1;
 }
+/* A swing lands on one only, the one aimed at; with the Sweep perk a two-handed power attack lands on all it reaches. */
+#define CB_PERK_SWEEP 0x0003AF9Eu
+static u32 cb_aimed_at(const u8 *hit) {
+    f32 best = 1e9f;
+    u32 at = CB.cap_n;
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        const OskCombatant *c = hit[i] ? osk_combatant_get(CB.cap_ref[i]) : NULL;
+        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
+        const f32 off = fabsf(remainderf(atan2f(dx, dy) - A.player.heading, 6.28318531f));
+        const f32 score = sqrtf(dx * dx + dy * dy) - CB.caps[i].radius + 150.f * off;
+        if (score < best) best = score, at = i;
+    }
+    return at;
+}
 static void cb_apply_hits(const u8 *hit, int power) {
     u32 n = 0;
+    const int sweeps = power && (CB.weapon_anim == 5 || CB.weapon_anim == 6) && osk_app_has_perk(CB_PERK_SWEEP);
+    const u32 one = cb_aimed_at(hit);
     for (u32 i = 0; i < CB.cap_n; i++) {
-        if (!hit[i]) continue;
+        if (!hit[i] || (!sweeps && (i != one || CB.swing_n))) continue;
         const u32 ref = CB.cap_ref[i];
         const OskCombatant *c = osk_combatant_get(ref);
         if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
