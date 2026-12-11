@@ -106,8 +106,8 @@
 #else
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb, w cone (draw.h)} */
 #define OSK_MAX_POINT_LIGHTS 4
-#define OSK_F_SUNMAP 38       /* 38..40 (T-SUNMAP): the sun map's u, v, depth from float4(clip.xyw, 1); 41: x 1 / texels,
-                               * y sharpness of the depth test, z, w: lit again from this far (length(clip.xyz) * z + w) */
+#define OSK_F_SUNMAP 38       /* 38..40 (T-SUNMAP): the sun map's u, v, depth * 41.y, from the clip position; 41:
+                               * y sharpness of the depth test, z, w: lit again from this far (clip.w * z + w) */
 #define OSK_F_LAST 41         /* the last row any program reads */
 #endif
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */

@@ -1103,6 +1103,34 @@ static OskGpuTexture tex_register(const SceGxmTexture *t, const GfxMem *mem, u32
     return handle;
 }
 
+/* A cube map's faces, for the GPU: it starts each face at a multiple of 2048 bytes (a chain of mips that ends elsewhere
+ * would have it read the rest from whatever comes next: the eyes shone yellow or white, depending on which way they
+ * looked). So: the largest level of each face only, twice the size (the same picture) while a face is smaller than that. */
+static int cube_faces(const OskTextureHeader *h, const u8 *data, u32 w, u32 hh, u32 mips, GfxMem *out, u32 *side) {
+    const u32 chain = gfx_tl_chain_size(h->format, w, hh, mips), top = gfx_tl_chain_size(h->format, w, hh, 1);
+    const int grow = h->format == OSK_TEX_UBC1 && w == hh && top * 4u == 2048u;
+    const u32 face = grow ? 2048u : top;
+    if (w != hh || (face & 2047u) || gfx_mem_alloc(face * 6u, 128, GFX_POOL_CDRAM, out) < 0) return 0;
+    for (u32 f = 0; f < 6; f++) {
+        const u8 *src = data + f * chain;
+        u8 *dst = (u8 *)out->ptr + f * face;
+        if (!grow) { memcpy(dst, src, top); continue; }
+        for (u32 b = 0; b < top / 8u; b++, src += 8) /* each block becomes the four at 4b.. (y is the index's low bit, x the next) */
+            for (u32 q = 0; q < 4; q++, dst += 8) {
+                u32 bits, big = 0;
+                memcpy(&bits, src + 4, 4);
+                for (u32 t = 0; t < 16; t++) {
+                    const u32 x = ((t & 3u) + (q >> 1) * 4u) >> 1, y = ((t >> 2) + (q & 1u) * 4u) >> 1;
+                    big |= ((bits >> (2u * (y * 4u + x))) & 3u) << (2u * t);
+                }
+                memcpy(dst, src, 4);
+                memcpy(dst + 4, &big, 4);
+            }
+    }
+    *side = grow ? w * 2u : w;
+    return 1;
+}
+
 static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip) { osk_gfx_rt_sync();
     Pending *p = pend_get(cookie, PEND_TEX);
     if (!p) return 0;
@@ -1142,6 +1170,17 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
         if (need > avail) {
             GFX_LOGE("texture_create: %ux%u fmt %u x%u mips needs %u B, payload has %u", w, hh, h->format, mips, need, avail);
             return 0;
+        }
+        GfxMem cube;
+        u32 side;
+        if (is_cube && cube_faces(h, data, w, hh, mips, &cube, &side)) {
+            if (sceGxmTextureInitCube(&t, cube.ptr, f, side, side, 1) < 0) { gfx_mem_free_now(&cube); return 0; }
+            tex_sampling(&t, 1);
+            OskGpuTexture handle = tex_register(&t, &cube, side, side, 1, h->format);
+            if (!handle) { gfx_mem_free_now(&cube); return 0; }
+            gfx_mem_free_now(&p->mem); /* the GPU never saw it */
+            p->kind = PEND_FREE;
+            return handle;
         }
         err = is_cube ? sceGxmTextureInitCube(&t, data, f, w, hh, mips) : sceGxmTextureInitSwizzled(&t, data, f, w, hh, mips);
     } else if (h->layout == OSK_TEX_LAYOUT_TILED) {

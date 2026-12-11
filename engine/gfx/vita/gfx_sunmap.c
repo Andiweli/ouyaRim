@@ -7,11 +7,11 @@
 #include "gfx_internal.h"
 #include "shaders/shader_abi.h"
 
-#define SM_SIZE 1024u
+#define SM_SIZE 512u
 #define SM_BIAS 20.0f  /* world units a surface may lie behind what the picture shows and still be lit */
 #define SM_SOFT 24.0f  /* ... and then this far until it is fully shaded */
-#define SM_FADE0 0.62f /* shares of the half width: the shadows fade out between them */
-#define SM_FADE1 0.80f
+#define SM_FADE0 0.50f /* shares of the half width, along the view: the shadows fade out between them */
+#define SM_FADE1 0.66f
 
 static struct {
     int state; /* 0 not made, 1 ready, -1 no memory */
@@ -196,10 +196,16 @@ void gfx_sunmap_frame(f32 rows[4][4], const OskFrameView *v) {
         rows[0][3] += 0.5f;
         rows[1][3] += 0.5f;
         rows[2][3] -= (SM_BIAS + SM_SOFT) * range;
-        rows[3][0] = 0.75f / (f32)SM_SIZE;
         rows[3][1] = 1.0f / (SM_SOFT * range);
         rows[3][2] = 1.0f / ((SM_FADE1 - SM_FADE0) * M.pic[M.front].half);
         rows[3][3] = -SM_FADE0 / (SM_FADE1 - SM_FADE0);
+        for (int i = 0; i < 4; i++) rows[2][i] *= rows[3][1];
+        /* for float4(clip x, y, z, w): the 1 is (z + a w) / b (proj: z = a view.z + b, w = -view.z) */
+        for (int r = 0; r < 3; r++) {
+            const f32 one = rows[r][3] / v->proj[11], w = rows[r][2];
+            rows[r][2] = one;
+            rows[r][3] = w + one * v->proj[10];
+        }
         t = &M.pic[M.front].tex;
     }
     sceGxmSetVertexTexture(g_gfx.ctx, 0, t);

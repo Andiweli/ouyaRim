@@ -150,24 +150,16 @@ float3 osk_ambient(float3 n)
                   dot(uFrame[OSK_F_AMBIENT + 2], n1));
 }
 
-/* T-SUNMAP: how much of the sun reaches the vertex, 0..1: four depth tests in the sun's depth picture. Vertex programs
+/* T-SUNMAP: how much of the sun reaches the vertex, 0..1: a depth test in the sun's depth picture. Vertex programs
  * that light with the sun define OSK_SUNMAP before inc_common.cg; gfx_sunmap.c binds the picture (an empty one when there
  * is none) to vertex texture unit 0. */
 #ifdef OSK_SUNMAP
 uniform sampler2D uSunMap : TEXUNIT0;
 float osk_sun_vis(float4 cpos)
 {
-    float4 p = float4(cpos.xyw, 1.0);
-    float2 uv = float2(dot(uFrame[OSK_F_SUNMAP + 0], p), dot(uFrame[OSK_F_SUNMAP + 1], p));
-    float z = dot(uFrame[OSK_F_SUNMAP + 2], p);
+    float3 m = float3(dot(uFrame[OSK_F_SUNMAP + 0], cpos), dot(uFrame[OSK_F_SUNMAP + 1], cpos), dot(uFrame[OSK_F_SUNMAP + 2], cpos));
     float4 k = uFrame[OSK_F_SUNMAP + 3];
-    float4 d;
-    d.x = tex2D(uSunMap, uv + float2(-k.x, -k.x)).r;
-    d.y = tex2D(uSunMap, uv + float2(k.x, -k.x)).r;
-    d.z = tex2D(uSunMap, uv + float2(-k.x, k.x)).r;
-    d.w = tex2D(uSunMap, uv + float2(k.x, k.x)).r;
-    float v = dot(saturate((d - z) * k.y), float4(0.25, 0.25, 0.25, 0.25));
-    return saturate(v + saturate(length(cpos.xyz) * k.z + k.w));
+    return saturate(max(tex2D(uSunMap, m.xy).r * k.y - m.z, cpos.w * k.z + k.w));
 }
 #endif
 

@@ -1456,8 +1456,8 @@ void osk_app_set_sun_scale(f32 k) { s_sun_scale = k > 0.f ? k : s_sun_scale_run;
  * until the player has walked on, the sun has moved or more of the world has come in. sunmap.txt (OSK_SUNMAP) 0 = off. */
 #define SUN_HALF 4096.f      /* world units, half the picture's width */
 #define SUN_DEPTH 8192.f     /* ... towards the sun and away from it */
-#define SUN_TEXEL (2.f * SUN_HALF / 1024.f)
-#define SUN_SHARE 96u        /* draws a frame */
+#define SUN_TEXEL (2.f * SUN_HALF / 512.f)
+#define SUN_SHARE 40u        /* draws a frame */
 static struct {
     int init, on, drawing, have;
     u32 serial, world, waiting, cells;
@@ -1489,7 +1489,7 @@ static void sun_map_frame(OskAppFrame *F, f32 dt) {
     if (SM.drawing && fresh && SM.have) SM.drawing = 0;
     int start = 0;
     if (!SM.drawing) {
-        start = fresh || (SM.age > 1.f && (gone > 0.1f * SUN_HALF || cells != SM.cells || sm_dot(s, SM.dir) < 0.9997f)) ||
+        start = fresh || (SM.age > 2.f && (gone > 0.15f * SUN_HALF || cells != SM.cells || sm_dot(s, SM.dir) < 0.9997f)) ||
                 (SM.age > 2.f && SM.waiting) || SM.age > 10.f;
         if (start) {
             /* the sun swings about the Y axis: "up" in the picture is as near to Y as can be */
