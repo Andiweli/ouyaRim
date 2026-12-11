@@ -4314,6 +4314,17 @@ static void quest_step(f32 dt, const OskInput *in) {
     { /* A1: the speaker stops its package and faces the player (head + body) until the conversation ends */
         const OskDialogueView *dv = osk_dialogue_active() ? osk_dialogue_view() : NULL;
         osk_actors_set_talking(dv ? dv->speaker : 0, A.player.pos);
+        OskActorState as;
+        if (dv && A.camera.mode == OSK_CAMERA_FIRST && !QG.riding && osk_actors_get(dv->speaker, &as) && as.loaded) { /* the view turns to the speaker's face and stays there */
+            const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1],
+                      dz = as.pos[2] + as.cap_height * 0.92f - A.player.pos[2] - osk_player_eye_height(&A.player), l = sqrtf(dx * dx + dy * dy);
+            const f32 k = dt * 6.f < 1.f ? dt * 6.f : 1.f;
+            if (l > 16.f) {
+                A.camera.yaw += wrapf_pi(atan2f(dx, dy) - A.camera.yaw) * k;
+                A.camera.pitch += (atan2f(dz, l) - A.camera.pitch) * k;
+                A.player.view_yaw = A.camera.yaw;
+            }
+        }
     }
     { /* T-CHARS3: scene lines -> head tracking (the speaker addresses its partner, bystanders look at it) */
         u32 sp[8];
