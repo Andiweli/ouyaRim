@@ -349,6 +349,8 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
 
 /* Interior room/portal culling (OSK_PRIM_ROOM / OSK_PRIM_PORTAL). On by default; 0 disables. */
 void osk_world_set_portal_culling(int enabled);
+/* Form id of the room marker (REFR) around a point of the interior, the smallest of several; 0 = none. */
+u32 osk_world_room_at(const f32 pos[3]);
 
 /* ---------------- reference enable state (W2, contract v1.4 XESP) ----------------
  * External state source (the app wires the quest system; world does not depend on it): return 1 when `form_id` is

@@ -547,41 +547,96 @@ static void eval_exterior(const OskEnv *env, OskEnvState *s)
     s->weather_flags = cur->flags;
 }
 
-static void eval_interior(const OskEnv *env, OskEnvState *s)
+/* An interior's lighting, all f32 so that two can be blended. */
+typedef struct RoomLight {
+    f32 dalc[OSK_AX_COUNT][3];
+    f32 sunlight[3], fog_near_color[3], fog_far_color[3], dir[3];
+    f32 fog_near, fog_far, fog_power, fog_max, clip;
+    OskEnvImageParams image;
+} RoomLight;
+#define ROOM_FLOATS (sizeof(RoomLight) / sizeof(f32))
+#define ROOM_EASE_SECONDS 1.0f
+OSK_STATIC_ASSERT(sizeof(RoomLight) <= sizeof(((OskEnv *)0)->room_now), "OskEnv room_now");
+
+static void room_light(const OskEnv *env, RoomLight *o)
 {
     const OskEnvInterior *in = TABLE(env, OskEnvInterior, interiors) + env->interior;
     const OskEnvLighting *l = &in->light;
-    s->interior = 1;
+    u32 image = in->imagespace;
+    for (u32 lo = 0, hi = env->room ? env->room_table_count : 0; lo < hi;) {
+        const u32 mid = lo + (hi - lo) / 2;
+        const OskEnvRoom *r = &env->rooms[mid];
+        if (r->ref == env->room) {
+            const u32 t = find_id(env, env->hdr->templates, sizeof(OskEnvTemplate), r->lighting_template);
+            if (t != OSK_ENV_NONE) l = &TABLE(env, OskEnvTemplate, templates)[t].light;
+            if (r->imagespace) image = r->imagespace;
+            break;
+        }
+        if (r->ref < env->room) lo = mid + 1;
+        else hi = mid;
+    }
 
-    f32 dalc[OSK_AX_COUNT][3];
     u32 any = 0;
     for (int a = 0; a < OSK_AX_COUNT; a++)
         for (int c = 0; c < 3; c++) {
-            dalc[a][c] = (f32)l->dalc[a][c] / 255.0f;
+            o->dalc[a][c] = (f32)l->dalc[a][c] / 255.0f;
             any |= l->dalc[a][c];
         }
     if (!any)
         for (int a = 0; a < OSK_AX_COUNT; a++)
-            for (int c = 0; c < 3; c++) dalc[a][c] = (f32)l->ambient[c] / 255.0f;
-    ambient_from_dalc(dalc, s);
+            for (int c = 0; c < 3; c++) o->dalc[a][c] = (f32)l->ambient[c] / 255.0f;
 
     for (int c = 0; c < 3; c++) {
-        s->sunlight[c] = (f32)l->directional[c] / 255.0f;
-        s->fog_near_color[c] = (f32)l->fog_near_color[c] / 255.0f;
-        s->fog_far_color[c] = (f32)l->fog_far_color[c] / 255.0f;
+        o->sunlight[c] = (f32)l->directional[c] / 255.0f;
+        o->fog_near_color[c] = (f32)l->fog_near_color[c] / 255.0f;
+        o->fog_far_color[c] = (f32)l->fog_far_color[c] / 255.0f;
     }
     const f32 az = (f32)l->dir_rot_xy * PI_F / 180.0f, el = (f32)l->dir_rot_z * PI_F / 180.0f;
-    s->light_dir[0] = cosf(el) * sinf(az);
-    s->light_dir[1] = cosf(el) * cosf(az);
-    s->light_dir[2] = sinf(el);
-    normalize3(s->light_dir);
+    o->dir[0] = cosf(el) * sinf(az);
+    o->dir[1] = cosf(el) * cosf(az);
+    o->dir[2] = sinf(el);
+    normalize3(o->dir);
 
-    s->fog_near = l->fog_near;
-    s->fog_far = l->fog_far;
-    s->fog_power = l->fog_power;
-    s->fog_max = l->fog_max;
-    s->clip_distance = l->clip_distance;
-    image_of(env, in->imagespace, &s->image);
+    o->fog_near = l->fog_near;
+    o->fog_far = l->fog_far;
+    o->fog_power = l->fog_power;
+    o->fog_max = l->fog_max;
+    o->clip = l->clip_distance;
+    image_of(env, image, &o->image);
+}
+
+/* Once per update: the lighting moves to the current room's. */
+static void ease_room(OskEnv *env, f32 dt)
+{
+    RoomLight want;
+    room_light(env, &want);
+    const f32 *w = (const f32 *)&want;
+    env->room_t = env->room_snap ? 1.0f : clamp01(env->room_t + dt / ROOM_EASE_SECONDS);
+    env->room_snap = 0;
+    for (u32 i = 0; i < ROOM_FLOATS; i++)
+        env->room_now[i] = env->room_t < 1.0f ? lerpf(env->room_from[i], w[i], env->room_t) : w[i];
+}
+
+static void eval_interior(const OskEnv *env, OskEnvState *s)
+{
+    RoomLight r;
+    if (env->room_snap) room_light(env, &r); /* before the first update in the cell */
+    else memcpy(&r, env->room_now, sizeof r);
+    s->interior = 1;
+    ambient_from_dalc(r.dalc, s);
+    for (int c = 0; c < 3; c++) {
+        s->sunlight[c] = r.sunlight[c];
+        s->fog_near_color[c] = r.fog_near_color[c];
+        s->fog_far_color[c] = r.fog_far_color[c];
+        s->light_dir[c] = r.dir[c];
+    }
+    normalize3(s->light_dir);
+    s->fog_near = r.fog_near;
+    s->fog_far = r.fog_far;
+    s->fog_power = r.fog_power;
+    s->fog_max = r.fog_max;
+    s->clip_distance = r.clip;
+    s->image = r.image;
 }
 
 void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
@@ -839,7 +894,31 @@ int osk_env_set_interior(OskEnv *env, u32 cell_form_id)
     const u32 i = find_id(env, env->hdr->interiors, sizeof(OskEnvInterior), cell_form_id);
     if (i == OSK_ENV_NONE) return OSK_ERR_NOT_FOUND;
     env->interior = i;
+    env->room = 0;
+    env->room_snap = 1;
     return OSK_OK;
+}
+
+int osk_env_init_rooms(OskEnv *env, const void *payload, u32 size)
+{
+    u32 h[2];
+    env->rooms = NULL;
+    env->room_table_count = 0;
+    if (!payload || size < 8 || ((uintptr_t)payload & 3u)) return OSK_ERR_FORMAT;
+    memcpy(h, payload, 8);
+    if (h[0] != OSK_ENV_ROOMS_MAGIC || h[1] > (size - 8) / sizeof(OskEnvRoom)) return OSK_ERR_FORMAT;
+    env->rooms = (const OskEnvRoom *)((const u8 *)payload + 8);
+    env->room_table_count = h[1];
+    return OSK_OK;
+}
+
+void osk_env_set_room(OskEnv *env, u32 room_ref)
+{
+    if (room_ref == env->room) return;
+    env->room = room_ref;
+    if (env->room_snap) return;
+    memcpy(env->room_from, env->room_now, sizeof env->room_from);
+    env->room_t = 0.0f;
 }
 
 void osk_env_set_position(OskEnv *env, f32 x, f32 y)
@@ -920,5 +999,6 @@ void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out)
             env->scroll[layer][1] = v - floorf(v);
         }
     }
+    if (env->interior != OSK_ENV_NONE) ease_room(env, dt_seconds);
     osk_env_evaluate(env, out);
 }

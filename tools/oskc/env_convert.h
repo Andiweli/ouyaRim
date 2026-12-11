@@ -63,6 +63,8 @@ bool parse_cell(const esm::LoadOrder &lo, const esm::Record &r, const esm::Recor
 
 // Parse every relevant winning record of a built load order, then resolve inheritance.
 bool convert(const esm::LoadOrder &lo, Database &db, std::string *err);
+// Room markers with a lighting template or imagespace of their own, sorted by form id.
+bool read_rooms(const esm::LoadOrder &lo, std::vector<OskEnvRoom> &out, std::string *err);
 // Apply LTMP inheritance to interiors (called by convert; exposed for tests).
 void resolve_interiors(Database &db);
 

@@ -19,6 +19,7 @@
 #define OSK_ENV_VERSION 1
 /* = osk_path_key("env/env.bin") */
 #define OSK_ENV_KEY_PATH "env/env.bin"
+#define OSK_ENV_ROOMS_KEY_PATH "env/rooms.bin"
 #define OSK_ENV_NAME_LEN 32
 
 /* Time-of-day key columns, in record order. */
@@ -199,6 +200,16 @@ typedef struct OskEnvHeader {
     OskEnvTable interiors;         /* OskEnvInterior */
     OskEnvTable worlds;            /* OskEnvWorld */
 } OskEnvHeader;
+
+/* "env/rooms.bin": the room markers (REFR with XRMR) that have a lighting template (LNAM) or an imagespace (INAM) of
+ * their own, which replace the cell's while the camera is in the room. u32 magic, u32 count, then the table sorted by
+ * ref; the template and imagespace are looked up in env/env.bin. */
+#define OSK_ENV_ROOMS_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
+typedef struct OskEnvRoom {
+    u32 ref;
+    u32 lighting_template;         /* LGTM, 0 = the cell's lighting */
+    u32 imagespace;                /* IMGS, 0 = the cell's */
+} OskEnvRoom;
 
 OSK_STATIC_ASSERT(sizeof(OskEnvCloud) == 48, "OskEnvCloud size");
 OSK_STATIC_ASSERT(sizeof(OskEnvChance) == 12, "OskEnvChance size");

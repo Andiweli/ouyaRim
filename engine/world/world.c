@@ -198,6 +198,8 @@ typedef struct WorldState {
     int portal_culling_off;
     /* interior rooms/portals (single interior cell) */
     u32 room_count, portal_count;
+    int room_cull; /* the rooms are joined up, so they can hide each other */
+    f32 room_volume[OSK_WORLD_MAX_ROOMS];
     u32 room_form[OSK_WORLD_MAX_ROOMS];
     f32 room_obb[OSK_WORLD_MAX_ROOMS][16]; /* centre[3], axis/len^2 x3 (9), half[3], pad */
     f32 room_aabb[OSK_WORLD_MAX_ROOMS][6];
@@ -1534,6 +1536,7 @@ static void build_rooms(u32 idx) {
     CellSlot *s = &W.cells[idx];
     const OskWorldCell *c = &s->info;
     W.room_count = W.portal_count = 0;
+    W.room_cull = 0;
     if (!c->prim_count) {
         OSK_LOGI("world: interior %08x: no room culling (no markers in the cell)", c->form_id);
         return;
@@ -1543,6 +1546,7 @@ static void build_rooms(u32 idx) {
         if (p->kind != OSK_PRIM_ROOM) continue;
         W.room_form[W.room_count] = p->ref_form_id;
         obb_from(p->world, p->extents, W.room_obb[W.room_count], W.room_aabb[W.room_count]);
+        W.room_volume[W.room_count] = fabsf(p->extents[0] * p->extents[1] * p->extents[2]);
         W.room_count++;
     }
     for (u32 i = 0; i < c->prim_count && W.portal_count < OSK_WORLD_MAX_PORTALS; i++) {
@@ -1575,14 +1579,13 @@ static void build_rooms(u32 idx) {
         OSK_LOGI("world: interior %08x: no room culling (%u prims: rooms %u portals %u planes %u multibounds %u other %u)",
                  c->form_id, c->prim_count, nk[OSK_PRIM_ROOM], nk[OSK_PRIM_PORTAL], nk[OSK_PRIM_PLANE],
                  nk[OSK_PRIM_MULTIBOUND], nk[OSK_PRIM_OTHER]);
-        W.room_count = W.portal_count = 0;
         return;
     }
     s->ref_room = (u64 *)oskshim_heap_alloc(W.cell_heap, (s->n4 ? s->n4 : 16) * sizeof(u64));
     if (!s->ref_room) {
-        W.room_count = W.portal_count = 0;
         return;
     }
+    W.room_cull = 1;
     u32 assigned = 0;
     for (u32 k = 0; k < s->n4; k++) {
         s->ref_room[k] = 0;
@@ -1595,9 +1598,19 @@ static void build_rooms(u32 idx) {
              W.portal_count, linked, assigned, s->nren);
 }
 
+u32 osk_world_room_at(const f32 pos[3]) {
+    u32 best = ROOM_NONE;
+    if (W.mode != MODE_INTERIOR) return 0;
+    for (u32 r = 0; r < W.room_count; r++)
+        if (obb_contains(W.room_obb[r], pos[0], pos[1], pos[2]) &&
+            (best == ROOM_NONE || W.room_volume[r] < W.room_volume[best]))
+            best = r;
+    return best == ROOM_NONE ? 0 : W.room_form[best];
+}
+
 /* Returns 1 when room culling applies this frame (room_visible filled). */
 static int rooms_update(const f32 cam[3]) {
-    if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_count) return 0;
+    if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull) return 0;
     u8 queue[OSK_WORLD_MAX_ROOMS];
     u32 qh = 0, qt = 0;
     u64 vis = 0;

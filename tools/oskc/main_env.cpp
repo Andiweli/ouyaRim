@@ -1,6 +1,7 @@
 // osk-env: convert weather/climate/region/imagespace/interior-lighting records into env.osk. Owner: W.
 //
 //   osk-env --data <Skyrim/Data> [--out env.osk] [--plugins Skyrim.esm,Update.esm]
+//   osk-env --data <Skyrim/Data> --rooms roomenv.osk    only env/rooms.bin (lighting of single rooms)
 //
 // Opens the install READ-ONLY. Writes next to --out: env_dump.txt, env_textures_needed.txt.
 #include "env_convert.h"
@@ -28,11 +29,12 @@ static bool write_text(const std::string &path, const std::string &s) {
 }
 
 int main(int argc, char **argv) {
-    std::string data_dir, out = "/Users/jwalr/OpenSK-Vita-data/env.osk", plugins = "Skyrim.esm,Update.esm";
+    std::string data_dir, rooms, out = "/Users/jwalr/OpenSK-Vita-data/env.osk", plugins = "Skyrim.esm,Update.esm";
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) data_dir = argv[++i];
         else if (a == "--out" && i + 1 < argc) out = argv[++i];
+        else if (a == "--rooms" && i + 1 < argc) rooms = argv[++i];
         else if (a == "--plugins" && i + 1 < argc) plugins = argv[++i];
         else {
             std::fprintf(stderr, "usage: osk-env --data <Skyrim Data dir> [--out env.osk] [--plugins a.esm,b.esm]\n");
@@ -55,6 +57,26 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "error: %s\n", err.c_str());
             return 1;
         }
+    }
+    if (!rooms.empty()) {
+        std::vector<OskEnvRoom> table;
+        if (!lo.build(&err) || !env::read_rooms(lo, table, &err)) {
+            std::fprintf(stderr, "error: %s\n", err.c_str());
+            return 1;
+        }
+        std::vector<u8> b(8 + table.size() * sizeof(OskEnvRoom));
+        const u32 h[2] = {OSK_ENV_ROOMS_MAGIC, (u32)table.size()};
+        std::memcpy(b.data(), h, 8);
+        if (!table.empty()) std::memcpy(b.data() + 8, table.data(), table.size() * sizeof(OskEnvRoom));
+        PakWriter pw;
+        if (!pw.open(rooms) ||
+            !pw.add(osk_path_key(OSK_ENV_ROOMS_KEY_PATH), OSK_ASSET_RAW, b.data(), b.size(), OSK_ENV_ROOMS_KEY_PATH) ||
+            !pw.finish()) {
+            std::fprintf(stderr, "error: cannot write %s\n", rooms.c_str());
+            return 1;
+        }
+        std::printf("wrote %s: %zu rooms with lighting of their own\n", rooms.c_str(), table.size());
+        return 0;
     }
     env::Database db;
     if (!lo.build(&err) || !env::convert(lo, db, &err)) {

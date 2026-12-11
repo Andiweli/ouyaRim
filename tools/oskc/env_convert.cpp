@@ -340,6 +340,19 @@ void resolve_interiors(Database &db) {
     }
 }
 
+bool read_rooms(const esm::LoadOrder &lo, std::vector<OskEnvRoom> &out, std::string *err) {
+    for (const esm::Record &r : lo.records()) {
+        if (r.type != tag("REFR") || r.deleted() || lo.winner(r.form_id) != &r) continue;
+        esm::RecordData d;
+        if (!lo.read(r, d, err)) return false;
+        if (!d.find(tag("XRMR"))) continue;
+        const OskEnvRoom o{r.form_id, ref_sub(lo, r, d, tag("LNAM")), ref_sub(lo, r, d, tag("INAM"))};
+        if (o.lighting_template || o.imagespace) out.push_back(o);
+    }
+    std::sort(out.begin(), out.end(), [](const OskEnvRoom &a, const OskEnvRoom &b) { return a.ref < b.ref; });
+    return true;
+}
+
 bool convert(const esm::LoadOrder &lo, Database &db, std::string *err) {
     for (u32 idx = 0; idx < lo.records().size(); idx++) {
         const esm::Record &r = lo.records()[idx];

@@ -126,6 +126,13 @@ typedef struct OskEnv {
     f32 cloud_speed_scale;
     f32 scroll[32][2];
     int legacy_lighting;     /* T-LIGHT A/B: 1 = pre-T-LIGHT model (sun without the HDR scale, old pivot) */
+    /* interior lighting per room (env/rooms.bin), eased from one room's to the next's */
+    const OskEnvRoom *rooms;
+    u32 room_table_count;
+    u32 room;                /* room marker ref the camera is in, 0 = none */
+    int room_snap;           /* the next update takes the room's lighting at once */
+    f32 room_t;              /* 0..1 from room_from to the room's */
+    f32 room_from[64], room_now[64]; /* RoomLight in env.c */
     f32 pivot_scale;         /* the scene's measured luminance over the contrast pivot's estimate, eased (0 = none yet: 1) */
 } OskEnv;
 
@@ -138,6 +145,10 @@ void osk_env_set_seed(OskEnv *env, u64 seed);
 /* Enter a worldspace (e.g. 0x3C Tamriel). Weather is re-rolled without a transition. */
 int osk_env_set_exterior(OskEnv *env, u32 world_form_id);
 int osk_env_set_interior(OskEnv *env, u32 cell_form_id);
+/* Optional: lighting of single rooms. `payload` must be 4-byte aligned and stay valid. */
+int osk_env_init_rooms(OskEnv *env, const void *payload, u32 size);
+/* The room marker (REFR form id) the camera is in, 0 = none: its lighting replaces the interior's. */
+void osk_env_set_room(OskEnv *env, u32 room_ref);
 /* Camera/player position, selects the weather region. */
 void osk_env_set_position(OskEnv *env, f32 x, f32 y);
 /* Like Skyrim's fw (instant) / sw (transition). Selection stays off until released. */

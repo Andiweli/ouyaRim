@@ -1559,6 +1559,18 @@ static void env_init_from_pak(void) {
         OSK_LOGW("app: env payload invalid, placeholder lighting");
         return;
     }
+    e = osk_assets_find(osk_path_key(OSK_ENV_ROOMS_KEY_PATH), &pak);
+    void *rooms = e ? malloc(e->size) : NULL;
+    if (rooms) {
+        if (osk_pak_read_sync(pak, e, 0, rooms, e->size) != (s64)e->size ||
+            osk_env_init_rooms(&A.env, rooms, e->size) != OSK_OK) {
+            OSK_LOGW("app: room lighting invalid");
+            free(rooms);
+        } else {
+            osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
+            OSK_LOGI("app: %u rooms with lighting of their own", (unsigned)A.env.room_table_count);
+        }
+    }
     {   /* T-LIGHT A/B (docs/env/LIGHTING.md): "<data_root>light_off" (host: OSK_LIGHT_OFF=1) = pre-T-LIGHT lighting */
         char path[512];
         snprintf(path, sizeof path, "%slight_off", A.cfg.data_root ? A.cfg.data_root : "");
@@ -5286,6 +5298,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     mount("env.osk");
+    mount("roomenv.osk"); /* optional: lighting of single rooms (osk-env --rooms) */
     { /* T-SKY: optional cloud-layer geometry (osk-sky, osk/sky.h); absent = planar cloud fallback */
         char path[512];
         snprintf(path, sizeof path, "%ssky.osk", A.cfg.data_root);
@@ -6060,6 +6073,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                          (double)A.env_state.grade_avg_luma, (double)A.env.pivot_scale);
         }
 #endif
+        if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
         osk_env_update(&A.env, dt, &A.env_state);
         osk_env_apply_frame_view(&A.env_state, &F->view);
         if (!F->view.interior) /* sun.txt: stand-in for the shadows Skyrim's sun casts (there are none here) */
