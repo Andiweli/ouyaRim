@@ -124,6 +124,14 @@ void osk_snow_lit(inout half4 light, inout half4 fog, float w)
     fog.rgb += l * OSK_SNOW_RGB;
     light.rgb -= l;
 }
+/* The share of a vertex's surroundings that is snow, from the ramp's value there (not clamped). Up close the normal map
+ * and the game's noise break the cover up, so it turns from bare to covered over a far wider range of slopes than the ramp
+ * itself says and some rock always shows; without that a snowy rock is one white lump. Slope and middle as
+ * osk/lodsnow.h's fit. */
+float osk_snow_mean(float r)
+{
+    return clamp(r * 0.3 + 0.25, 0.0, 0.88);
+}
 #endif
 
 /* T-GLITCH3: foliage opacity near the camera (view depth w, units): 0 below 16, 1 beyond 64. Fed into the alpha test,

@@ -34,7 +34,7 @@ static struct {
     f32 counter_cur[OSK_PROF_MAX_COUNTERS];
 
     u64 frame_t0, prev_end;
-    u32 total_frames, total_hitches;
+    u32 total_frames, total_hitches, freezes;
     int last_hitch;
     f32 last_frame_ms, last_cpu_ms;
 
@@ -230,6 +230,16 @@ void osk_prof_frame_end(void)
     g_prof.last_hitch = hitch;
     g_prof.last_frame_ms = (f32)frame * 0.001f;
     g_prof.last_cpu_ms = (f32)cpu * 0.001f;
+    if (frame >= OSK_PROF_FREEZE_US && g_prof.total_frames > OSK_PROF_HITCH_WARMUP && g_prof.freezes++ < 200) {
+        char line[192]; /* which part of a frozen frame took the time */
+        int n = 0;
+        line[0] = 0;
+        for (u32 i = 0; i < g_prof.zone_count && n < (int)sizeof line - 40; i++)
+            if (g_prof.zone_last[i] >= 5.f)
+                n += snprintf(line + n, sizeof line - (size_t)n, " %s %.0f", g_prof.zone_names[i], (double)g_prof.zone_last[i]);
+        OSK_LOGI("prof: frame %u took %.0f ms (in the frame %.0f):%s", (unsigned)(g_prof.total_frames - 1), (double)frame * 0.001,
+                 (double)cpu * 0.001, line);
+    }
     osk_log_tick(); /* keeps the once-per-second log flush going in a quiet frame loop */
 }
 
@@ -434,7 +444,16 @@ void osk_prof_report(void)
              (unsigned)g_prof.total_frames, (unsigned)s.frames, (double)s.avg_ms,
              (double)s.median_ms, (double)s.p95_ms, (double)s.p99_ms, (double)s.low1_fps,
              (unsigned)g_prof.total_hitches);
-    for (u32 z = 0; z < g_prof.zone_count; z++)
-        OSK_LOGI("prof:   zone %-24s last %.3f ms", g_prof.zone_names[z],
-                 (double)g_prof.zone_last[z]);
+    u32 rows = g_prof.row_count < OSK_PROF_WINDOW ? g_prof.row_count : OSK_PROF_WINDOW;
+    for (u32 z = 0; z < g_prof.zone_count; z++) {
+        double sum = 0.0;
+        f32 top = 0.f;
+        for (u32 i = 0; i < rows; i++) {
+            const f32 v = g_prof.rows[(g_prof.row_pos + g_prof.row_capacity - 1u - i) % g_prof.row_capacity].zones[z];
+            sum += (double)v;
+            if (v > top) top = v;
+        }
+        OSK_LOGI("prof:   zone %-24s last %.3f ms, mean %.3f, most %.3f", g_prof.zone_names[z], (double)g_prof.zone_last[z],
+                 rows ? sum / rows : 0.0, (double)top);
+    }
 }

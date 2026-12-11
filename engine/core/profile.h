@@ -16,6 +16,7 @@
 #define OSK_PROF_MAX_DEPTH 16
 #define OSK_PROF_WINDOW 600       /* frames in the rolling statistics window */
 #define OSK_PROF_HITCH_FACTOR 1.5f /* hitch: frame > factor * rolling median */
+#define OSK_PROF_FREEZE_US 60000u  /* a frame this slow is logged with the zones that took the time */
 #define OSK_PROF_HITCH_WARMUP 30   /* frames before hitches are reported */
 
 typedef struct OskFrameStats {

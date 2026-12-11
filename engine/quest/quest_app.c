@@ -25,8 +25,6 @@ static struct {
     int ok;
     OskQuestAppConfig cfg;
     OskPak *rec, *scr, *ai; /* T-QUEST: quest_ai.osk (optional) */
-    void *held[MAX_HELD];
-    u32 nheld;
     size_t held_bytes;
     void *vm_mem, *qs_mem;
     size_t vm_mem_size, qs_mem_size;
@@ -49,9 +47,20 @@ void osk_quest_set_player_space(u32 world, u32 interior_cell) {
     G.cell = interior_cell;
 }
 
+/* The tables and the script classes never change, so a new game finds those of the last one still in memory: reading the
+ * lot again (26 MB, a thousand classes) froze the picture for four seconds on New (HARDWARE e7786c09). */
+static struct { const OskPakEntry *e; void *p; } g_keep[MAX_HELD];
+static u32 g_nkeep;
+static void *g_magic[3]; /* build_magic_index */
+
 static void *read_entry(OskPak *pak, u64 key, u32 *size) {
     const OskPakEntry *e = pak ? osk_pak_find(pak, key) : NULL;
     if (!e) return NULL;
+    for (u32 i = 0; i < g_nkeep; i++)
+        if (g_keep[i].e == e) {
+            if (size) *size = e->size;
+            return g_keep[i].p;
+        }
     void *p = malloc(e->size ? e->size : 1);
     if (!p) return NULL;
     if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) {
@@ -61,19 +70,18 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
     osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
     G.held_bytes += e->size;
     if (size) *size = e->size;
-    return p;
-}
-
-static void *hold(void *p) {
-    if (p && G.nheld < MAX_HELD) G.held[G.nheld++] = p;
+    if (g_nkeep < MAX_HELD) {
+        g_keep[g_nkeep].e = e;
+        g_keep[g_nkeep++].p = p;
+    }
     return p;
 }
 
 static void *table(u32 fourcc) {
-    return hold(read_entry(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL));
+    return read_entry(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
 }
 static void *ai_table(u32 fourcc) {
-    return hold(read_entry(G.ai, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL));
+    return read_entry(G.ai, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
 }
 
 /* T-QUEST6: magic data the quest system needs, without holding the MGEF / SPEL / SHOU tables (~1 MB):
@@ -416,8 +424,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     }
     u64 t0 = osk_time_us();
     u32 isz = 0, bsz = 0;
-    void *index = hold(read_entry(G.scr, osk_scr_index_key(), &isz));
-    void *bind = hold(read_entry(G.scr, osk_scr_bindings_key(), &bsz));
+    void *index = read_entry(G.scr, osk_scr_index_key(), &isz);
+    void *bind = read_entry(G.scr, osk_scr_bindings_key(), &bsz);
     if (!index || !bind) { OSK_LOGW("quest: scripts.osk has no index/bindings"); return OSK_ERR_FORMAT; }
     OskQuestConfig qc;
     osk_quest_default_config(&qc);
@@ -442,11 +450,10 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.xapr = table(OSK_FOURCC('X', 'A', 'P', 'R')); /* T-QUEST7 (newer records.osk; absent: levers move nothing) */
     qc.tables.xloc = table(OSK_FOURCC('X', 'L', 'O', 'C')); /* T-QUEST7 (newer records.osk; absent: slice cells only) */
     { /* T-QUEST6 (absent: HasKeyword on effects is false, packages conjure nothing) */
-        void *kw, *summ, *sfx;
-        build_magic_index(&kw, &summ, &sfx);
-        qc.tables.fkw = hold(kw);
-        qc.tables.summ = hold(summ);
-        qc.tables.sfx = hold(sfx); /* T-QUEST8 */
+        if (!g_magic[0]) build_magic_index(&g_magic[0], &g_magic[1], &g_magic[2]);
+        qc.tables.fkw = g_magic[0];
+        qc.tables.summ = g_magic[1];
+        qc.tables.sfx = g_magic[2]; /* T-QUEST8 */
     }
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
     /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */
@@ -474,9 +481,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         snprintf(path, sizeof path, "%sdoors.osk", cfg->data_root);
         OskPak *doors = osk_pak_mount(path); /* its meshes too */
         if (doors) {
-            qc.tables.dran = hold(read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'A', 'N'), 0), NULL));
-            qc.tables.drop = hold(read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'O', 'P'), 0), NULL));
-            qc.tables.dxap = hold(read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'X', 'A', 'P'), 0), NULL));
+            qc.tables.dran = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'A', 'N'), 0), NULL);
+            qc.tables.drop = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'O', 'P'), 0), NULL);
+            qc.tables.dxap = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'X', 'A', 'P'), 0), NULL);
         }
     } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
@@ -574,29 +581,20 @@ void osk_quest_shutdown(void) {
                  G.peak_us, G.over1ms, G.over2ms, q2.starts_deferred, q2.start_updates_max, q2.start_us_max, q2.start_run_us_max);
     }
     if (G.vm) osk_script_vm_destroy(G.vm);
-    for (u32 i = 0; i < G.nheld; i++) free(G.held[i]);
     osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)G.qs_mem_size);
     free(G.vm_mem);
     free(G.qs_mem);
     /* the paks stay mounted: the items, skills, combat and menus look their rows up in them, and keep the entries (freed
      * under them at every New Game until 2026-12-10) */
-    if (g_cls) { /* T-P4: reads in flight write into class nodes */
-        for (u32 i = 0; i < CLS_CAP; i++)
-            if (g_cls[i].state == CE_PENDING) {
-                if (osk_stream_cancel(g_cls[i].sid) == 1) free(g_cls[i].pend); /* not started: no callback */
-                else for (int spin = 0; g_cls[i].state == CE_PENDING && spin < 200000; spin++) osk_stream_pump(1000);
-            }
-        osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)(CLS_CAP * sizeof(ClassEnt)));
-        free(g_cls);
-        g_cls = NULL;
-    }
-    memset(&g_cst, 0, sizeof g_cst);
-    while (g_classes) {
-        ClassNode *n = g_classes;
-        g_classes = n->next;
-        osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)n->size);
-        free(n);
-    }
-    osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)G.held_bytes);
+    for (u32 i = 0; g_cls && i < CLS_CAP; i++) /* T-P4: reads in flight write into class nodes */
+        if (g_cls[i].state == CE_PENDING) {
+            if (osk_stream_cancel_queued(g_cls[i].sid) == 1) { /* not started: no callback */
+                free(g_cls[i].pend);
+                g_cls[i].pend = NULL;
+                g_cls[i].sid = 0;
+                g_cls[i].state = CE_NONE;
+            } else for (int spin = 0; g_cls[i].state == CE_PENDING && spin < 200000; spin++) osk_stream_pump(1000);
+        }
+    memset(&g_cst, 0, sizeof g_cst); /* the tables and classes stay (g_keep, g_cls) */
     memset(&G, 0, sizeof G);
 }

@@ -6406,6 +6406,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (!F->view.interior) /* sun.txt: stand-in for the shadows Skyrim's sun casts (there are none here) */
             for (int i = 0; i < 3; i++) F->view.sun_color[i] *= s_sun_scale;
         F->view.mist = 1.f - (1.f - QG.veil[0]) * (1.f - QG.veil[1]);
+        static const f32 k_mist[3] = {1.f, 1.05f, 0.75f}; /* the mist is paler and greener than the fog behind it */
+        for (int i = 0; i < 3; i++) {
+            F->view.fog_color[i] *= 1.f + k_mist[i] * F->view.mist;
+            F->view.fog_near_color[i] *= 1.f + k_mist[i] * F->view.mist;
+        }
         for (int r = 0; r < 3; r++)
             for (int i = 0; i < 3; i++) F->view.sky_color[r][i] += (F->view.fog_color[i] - F->view.sky_color[r][i]) * F->view.mist;
         OSK_ZONE_END();
