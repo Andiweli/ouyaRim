@@ -270,6 +270,7 @@ struct NifFile {
     std::map<std::string, std::string> node_parent_by_name;          // T-CHARS4: its parent node's name ("" = root)
     struct Moving { std::array<f32, 12> parent, local; }; // its parent in object space, itself in the parent
     std::map<std::string, Moving> moving;    // opt.moving: the topmost ones
+    std::map<std::string, std::array<f32, 12>> node_local; // where each node stands in its parent
     std::vector<NifParticleSystem> psys;     // T-PARTICLES (opt.particles)
     std::vector<NifValueNode> value_nodes;   // T-PARTICLES (opt.particles): BSValueNode add-on points
 };

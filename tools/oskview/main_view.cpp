@@ -44,6 +44,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <tuple>
 #include <string>
@@ -1425,7 +1426,7 @@ struct Viewer {
 int main(int argc, char **argv) {
     std::string data = "/Users/jwalr/OpenSK-Vita-data", out = "view.png", weather = "SkyrimClearFF";
     std::string atsolid_out, atsolid_in;
-    std::string mesh_overlay; // T-D1 --mesh-overlay
+    std::vector<std::string> mesh_overlays; // T-D1 --mesh-overlay (repeatable, the last one wins)
     Camera cam{};
     cam.w = 960; cam.h = 544;
     float yaw_deg = 0, pitch_deg = -10, fov_deg = 65.f;
@@ -1466,7 +1467,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-heuristic-skips") vw.opt.heuristics = false;
         else if (a == "--no-lod") vw.opt.lod = false;
         else if (a == "--mesh-lod-px") vw.opt.mesh_lod_px = (float)atof(next());
-        else if (a == "--mesh-overlay") mesh_overlay = next();  // T-D1: extra mesh pak mounted after meshes.osk
+        else if (a == "--mesh-overlay") mesh_overlays.push_back(next());  // T-D1: extra mesh pak mounted after meshes.osk
         else if (a == "--lodblk-off") vw.opt.lodblk_lod = false; // T-D1
         else if (a == "--vs-legacy") vw.opt.vs_legacy = true;
         else if (a == "--no-tree-fade") vw.opt.tree_near_fade = false;
@@ -1503,17 +1504,21 @@ int main(int argc, char **argv) {
         else if (a == "--measure-tiling") { mt_x = atoi(next()); mt_y = atoi(next()); measure = true; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
     }
-    PakView world, worlds[2], meshes, textures, overlay;
+    PakView world, worlds[2], meshes, textures;
+    std::vector<std::unique_ptr<PakView>> overlays;
     bool hw = world.open(data + "/world_tamriel.osk");
     bool hm = meshes.open(data + "/meshes.osk");
     bool ht = textures.open(data + "/textures.osk");
-    bool ho = !mesh_overlay.empty() && overlay.open(mesh_overlay);
-    std::printf("paks: world=%d meshes=%d textures=%d overlay=%d\n", hw, hm, ht, ho);
+    for (const std::string &o : mesh_overlays) {
+        overlays.push_back(std::make_unique<PakView>());
+        if (!overlays.back()->open(o)) overlays.pop_back();
+    }
+    std::printf("paks: world=%d meshes=%d textures=%d overlays=%zu\n", hw, hm, ht, overlays.size());
     if (hw) vw.paks.paks.push_back(&world);
     if (worlds[0].open(data + "/world_whiterun.osk")) vw.paks.paks.push_back(&worlds[0]);  // slice data set: the city
     if (worlds[1].open(data + "/worlds.osk")) vw.paks.paks.push_back(&worlds[1]);          // whole game: child worlds
     if (hm) vw.paks.paks.push_back(&meshes);
-    if (ho) vw.paks.paks.push_back(&overlay);
+    for (auto &o : overlays) vw.paks.paks.push_back(o.get());
     if (ht) vw.paks.paks.push_back(&textures);
     if (!hw) { std::fprintf(stderr, "no world pak\n"); return 1; }
     PakView snow_pak;
@@ -1541,7 +1546,8 @@ int main(int argc, char **argv) {
         u32 stale = 0;
         for (u32 i = 0; i < h->entry_count; i++) {
             // the runtime (resource.c at_solid_patch) ignores an entry whose mounted mesh entry differs: so does this
-            const OskPakEntry *me = ho ? overlay.find(e[i].mesh_key) : nullptr;
+            const OskPakEntry *me = nullptr;
+            for (size_t o = overlays.size(); !me && o-- > 0;) me = overlays[o]->find(e[i].mesh_key);
             if (!me && hm) me = meshes.find(e[i].mesh_key);
             if (!me || me->offset != e[i].src_offset || me->size != e[i].src_size) { stale++; continue; }
             vw.at_table[e[i].mesh_key] = e[i].material_mask;
@@ -1553,7 +1559,7 @@ int main(int argc, char **argv) {
     if (!atsolid_out.empty()) {
         std::vector<PakView *> mp;
         if (hm) mp.push_back(&meshes);
-        if (ho) mp.push_back(&overlay);
+        for (auto &o : overlays) mp.push_back(o.get());
         return atsolid_scan(vw, mp, atsolid_out);
     }
 

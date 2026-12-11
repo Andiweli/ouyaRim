@@ -381,6 +381,7 @@ private:
             out_.stats.root_xf_dropped += !same;
             o.local = id;
         }
+        std::memcpy(out_.node_local[o.name].data(), o.local.m, 48);
         if (opt_.node_local) {
             const auto it = opt_.node_local->find(o.name);
             if (it != opt_.node_local->end()) std::memcpy(o.local.m, it->second.data(), 48);

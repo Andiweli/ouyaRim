@@ -1,4 +1,5 @@
 #include "mesh.h"
+#include "nif_seq.h"
 #include "sun_bake.h"
 
 #include "util.h"
@@ -484,9 +485,27 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
         if (!nif_parse(data, size, po, nif, err)) return false;
     }
     if (po.skinned) {
-        // Cloth banners and flags: the bind pose slants (25 degrees), the node pose hangs straight like the real game's
-        // (compared at Whiterun's gate; the 27 animated ones are all built the same way).
+        // Cloth banners and flags: the bind pose slants. They hang as the animation they always play starts; the few without
+        // one by their nodes.
         const bool hanging = path.find("banner") != std::string::npos || path.find("wholdflag") != std::string::npos;
+        std::map<std::string, std::array<f32, 12>> at_start;
+        if (hanging) {
+            seq::Sequence q;
+            std::string why;
+            if ((seq::File{std::vector<u8>(data, data + size), nif}).sequence(nullptr, q, why))
+                for (const auto &n : q.nodes) {
+                    const auto it = nif.node_local.find(n.first);
+                    if (it == nif.node_local.end()) continue;
+                    seq::M l = seq::wide(it->second);
+                    n.second.at(q.start, l);
+                    for (int k = 0; k < 12; k++) at_start[n.first][(size_t)k] = (f32)l[(size_t)k];
+                }
+            if (!at_start.empty()) {
+                po.node_local = &at_start;
+                nif = NifFile();
+                if (!nif_parse(data, size, po, nif, err)) return false;
+            }
+        }
         for (NifGeom &g : nif.geoms) {
             if (!g.skinned) continue;
             f32 d;
