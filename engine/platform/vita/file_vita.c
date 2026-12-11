@@ -1,6 +1,8 @@
 #include "platform/file.h"
 
 #include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "core/log.h"
 
@@ -30,23 +32,92 @@ OskResult osk_file_open(OskFile *f, const char *path)
     return r;
 }
 
+/* The system lets a program have about 64 files open (HARDWARE 2026-12-11: with 60 paks mounted the next ones, the menus
+ * and the scripts among them, "cannot open"). An OskFile is a place in this table; at most MAX_OPEN of them hold a real
+ * file, the one read longest ago gives its up. */
+#define MAX_FILES 256
+#define MAX_OPEN 40
+typedef struct Slot {
+    char *path;
+    SceUID fd;      /* -1: not open just now */
+    u32 users;      /* reads going on */
+    u32 last;
+} Slot;
+static Slot s_slot[MAX_FILES];
+static u32 s_open_count, s_clock;
+static SceUID s_lock = -1; /* made by the first open (start-up, one thread) */
+
+static void lock(void) { sceKernelLockMutex(s_lock, 1, NULL); }
+static void unlock(void) { sceKernelUnlockMutex(s_lock, 1); }
+
+/* (locked) */
+static void slot_shut(Slot *s)
+{
+    if (s->fd < 0)
+        return;
+    sceIoClose(s->fd);
+    s->fd = -1;
+    s_open_count--;
+}
+
+/* (locked) A real file for the slot: >= 0, or the system's error. */
+static SceUID slot_open(Slot *s)
+{
+    s->last = ++s_clock;
+    if (s->fd >= 0)
+        return s->fd;
+    if (s_open_count >= MAX_OPEN) {
+        Slot *old = NULL;
+        for (u32 i = 0; i < MAX_FILES; i++)
+            if (s_slot[i].path && s_slot[i].fd >= 0 && !s_slot[i].users && (!old || s_slot[i].last < old->last))
+                old = &s_slot[i];
+        if (old)
+            slot_shut(old);
+    }
+    SceUID fd = sceIoOpen(s->path, SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        s->fd = fd;
+        s_open_count++;
+    }
+    return fd;
+}
+
 static OskResult open_file(OskFile *f, const char *path)
 {
     f->fd = -1;
     f->size = 0;
-    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    if (fd < 0)
-        return fd == SCE_ERRNO_ENOENT_CODE ? OSK_ERR_NOT_FOUND : OSK_ERR_IO;
-    SceIoStat st;
-    if (sceIoGetstatByFd(fd, &st) < 0) {
-        sceIoClose(fd);
+    if (s_lock < 0)
+        s_lock = sceKernelCreateMutex("osk_files", 0, 0, NULL);
+    lock();
+    Slot *s = NULL;
+    for (u32 i = 0; i < MAX_FILES && !s; i++)
+        if (!s_slot[i].path)
+            s = &s_slot[i];
+    char *copy = s ? strdup(path) : NULL;
+    if (!copy) {
+        unlock();
         return OSK_ERR_IO;
     }
-    f->fd = fd;
+    s->path = copy;
+    s->fd = -1;
+    s->users = 0;
+    SceIoStat st;
+    SceUID fd = slot_open(s);
+    int bad = fd < 0 ? (int)fd : sceIoGetstatByFd(fd, &st);
+    if (bad < 0) {
+        slot_shut(s);
+        free(s->path);
+        s->path = NULL;
+        unlock();
+        if (bad != SCE_ERRNO_ENOENT_CODE)
+            OSK_LOGW("file: cannot open %s: 0x%08X", path, (unsigned)bad);
+        return bad == SCE_ERRNO_ENOENT_CODE ? OSK_ERR_NOT_FOUND : OSK_ERR_IO;
+    }
+    unlock();
+    f->fd = (intptr_t)(s - s_slot);
     f->size = (u64)st.st_size;
     return OSK_OK;
 }
-
 
 void osk_file_mark_game_thread(void) { s_game_thread = sceKernelGetThreadId(); }
 const OskFileSyncStats *osk_file_game_thread_stats(void) { return &s_sync; }
@@ -73,28 +144,61 @@ u32 osk_file_read_errors(void) { return atomic_load_explicit(&s_read_errors, mem
 
 static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
 {
+    if (f->fd < 0)
+        return OSK_ERR_IO;
+    Slot *s = &s_slot[f->fd];
     u8 *p = dst;
     size_t done = 0;
-    while (done < size) {
-        int r = sceIoPread((SceUID)f->fd, p + done, size - done, (SceOff)(offset + done));
-        if (r < 0) {
-            if (atomic_fetch_add_explicit(&s_read_errors, 1, memory_order_relaxed) < 8)
-                OSK_LOGE("file: storage read error 0x%08X, %u of %u bytes at offset %llu, file size %llu", (unsigned)r,
-                         (unsigned)(size - done), (unsigned)size, (unsigned long long)(offset + done),
-                         (unsigned long long)f->size);
-            return OSK_ERR_IO;
-        }
-        if (r == 0)
+    int again = 1;
+    lock();
+    s->users++;
+    SceUID fd = slot_open(s);
+    unlock();
+    s64 result = OSK_ERR_IO;
+    while (fd >= 0) {
+        if (done == size) {
+            result = (s64)done;
             break;
-        done += (size_t)r;
+        }
+        int r = sceIoPread(fd, p + done, size - done, (SceOff)(offset + done));
+        if (r == 0) {
+            result = (s64)done;
+            break;
+        }
+        if (r > 0) {
+            done += (size_t)r;
+            continue;
+        }
+        if (again) { /* a file that went stale (the Vita slept): opened anew, once */
+            again = 0;
+            lock();
+            if (s->users == 1 && s->fd == fd)
+                slot_shut(s);
+            fd = slot_open(s);
+            unlock();
+            continue;
+        }
+        fd = r;
     }
-    return (s64)done;
+    if (result < 0 && atomic_fetch_add_explicit(&s_read_errors, 1, memory_order_relaxed) < 8)
+        OSK_LOGE("file: storage read error 0x%08X, %u of %u bytes at offset %llu, %s", (unsigned)fd, (unsigned)(size - done),
+                 (unsigned)size, (unsigned long long)(offset + done), s->path);
+    lock();
+    s->users--;
+    unlock();
+    return result;
 }
 
 void osk_file_close(OskFile *f)
 {
-    if (f->fd >= 0)
-        sceIoClose((SceUID)f->fd);
+    if (f->fd >= 0) {
+        Slot *s = &s_slot[f->fd];
+        lock();
+        slot_shut(s);
+        free(s->path);
+        s->path = NULL;
+        unlock();
+    }
     f->fd = -1;
 }
 
