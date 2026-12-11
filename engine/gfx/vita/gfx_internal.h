@@ -542,8 +542,6 @@ int gfx_text_init(void);
 u32 gfx_ui_image_kb(void); /* T-VMEM: GPU memory of the UI images (osk_gfx_ui_image), KB */
 int gfx_ui_image_of(const GfxMem *m, u32 w, u32 h); /* RGBA8, w a multiple of 8; osk_gfx_ui_image_free frees m */
 void gfx_localmap_render(void);
-void gfx_sunmap_render(void);                               /* T-SUNMAP (gfx_sunmap.c) */
-void gfx_sunmap_frame(f32 rows[4][4], const OskFrameView *v);
 int gfx_localmap_image(void);
 void gfx_localmap_bind_fog(void);
 void gfx_text_flush(void);

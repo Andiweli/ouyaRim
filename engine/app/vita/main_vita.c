@@ -1468,10 +1468,8 @@ int main(void) {
         osk_ui_model_tick(&in, &F->view, dt);
         backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
         const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !osk_ui_model_alone() && !map && osk_gfx_rt_record(); /* T-RT */
-        if (rt_frame) osk_gfx_sun_map(&F->sun_map); /* the render thread is at rest */
-        else {
+        if (!rt_frame) {
             osk_gfx_rt_sync();
-            osk_gfx_sun_map(&F->sun_map);
             osk_gfx_begin_frame();
         }
         const OskAppFrame *seen = map ? map : F;

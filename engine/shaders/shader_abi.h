@@ -101,14 +101,11 @@
 #ifdef OSK_MANY_LIGHTS         /* test build (CMake OSK_MANY_LIGHTS): 8 lights, rows 38..53 */
 #define OSK_F_POINT_LIGHT 38
 #define OSK_MAX_POINT_LIGHTS 8
-#define OSK_F_SUNMAP 54
-#define OSK_F_LAST 57
+#define OSK_F_LAST 53
 #else
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb, w cone (draw.h)} */
 #define OSK_MAX_POINT_LIGHTS 4
-#define OSK_F_SUNMAP 38       /* 38..40 (T-SUNMAP): the sun map's u, v, depth * 41.y, from the clip position; 41:
-                               * y sharpness of the depth test, z, w: lit again from this far (clip.w * z + w) */
-#define OSK_F_LAST 41         /* the last row any program reads */
+#define OSK_F_LAST 37         /* the last row any program reads */
 #endif
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_CAM_RIGHT 35    /* T-PARTICLES: xyz camera right (world, unit; view row 0), w 0 (particle_v billboards) */

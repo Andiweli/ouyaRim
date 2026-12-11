@@ -437,12 +437,6 @@ int osk_world_snow_set(const void *payload, u32 size);
 u32 osk_world_snow_count(void);
 const f32 (*osk_world_snow_ramps(u32 *count))[2];
 u8 osk_world_snow_lookup(u32 base_form_id);
-/* T-SUNMAP: what casts the sun's shadows around a place, a few at a time. cur all zero = from the start; returns 1 once
- * everything was listed. At most max draw items are added per call (a little more to finish a mesh); *waiting counts the
- * meshes still loading. Exteriors only. */
-typedef struct OskSunCastCursor { u32 cell, ref; } OskSunCastCursor;
-int osk_world_sun_casters(const f32 centre[3], const f32 right[3], const f32 up[3], f32 half, OskSunCastCursor *cur,
-                          OskDrawList *out, u32 max, u32 *waiting);
 
 /* osk/sunshade.h (OSK_SUNSHADE_KEY_PATH), the same way: the references the sun does not reach; returns how many. _lookup:
  * OskSunShade bits of a reference, 0 = all in the sun. */

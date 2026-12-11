@@ -150,23 +150,10 @@ float3 osk_ambient(float3 n)
                   dot(uFrame[OSK_F_AMBIENT + 2], n1));
 }
 
-/* T-SUNMAP: how much of the sun reaches the vertex, 0..1: a depth test in the sun's depth picture. Vertex programs
- * that light with the sun define OSK_SUNMAP before inc_common.cg; gfx_sunmap.c binds the picture (an empty one when there
- * is none) to vertex texture unit 0. */
-#ifdef OSK_SUNMAP
-uniform sampler2D uSunMap : TEXUNIT0;
-float osk_sun_vis(float4 cpos)
-{
-    float3 m = float3(dot(uFrame[OSK_F_SUNMAP + 0], cpos), dot(uFrame[OSK_F_SUNMAP + 1], cpos), dot(uFrame[OSK_F_SUNMAP + 2], cpos));
-    float4 k = uFrame[OSK_F_SUNMAP + 3];
-    return saturate(max(tex2D(uSunMap, m.xy).r * k.y - m.z, cpos.w * k.z + k.w));
-}
-#endif
-
 /* Per-vertex diffuse light, BSLightingShader order: ambient + emit + sun * saturate(N.L). */
-float3 osk_vertex_light(float3 n, float vis)
+float3 osk_vertex_light(float3 n)
 {
-    float ndl = saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz)) * vis;
+    float ndl = saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
     return osk_ambient(n) + uMat[OSK_M_EMIT].rgb + uFrame[OSK_F_SUN_COLOR].rgb * ndl;
 }
 

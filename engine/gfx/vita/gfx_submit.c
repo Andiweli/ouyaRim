@@ -731,7 +731,6 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         memcpy(f->v[OSK_F_CLOUD0], v->cloud_color[0], 16);
         memcpy(f->v[OSK_F_CLOUD1], v->cloud_color[1], 16);
     }
-    gfx_sunmap_frame(&f->v[OSK_F_SUNMAP], v);
     for (int i = 0; i < 3; i++) { /* T-PARTICLES: billboard axes (view rows 0 and 1, osk_mat4_look_at) */
         f->v[OSK_F_CAM_RIGHT][i] = v->view[i];
         f->v[OSK_F_CAM_UP][i] = v->view[4 + i];

@@ -39,7 +39,6 @@ typedef struct OskAppConfig {
 typedef struct OskAppFrame {
     OskFrameView view;
     OskDrawList draws;         /* frame-allocator memory: valid until the next osk_app_frame */
-    OskSunMapFrame sun_map;    /* T-SUNMAP: a share of the shadows' picture for osk_gfx_sun_map (serial 0 = none) */
     f32 player_pos[3];
     f32 map_pos[3], map_heading; /* the player on the world map: indoors the place the way out leads to */
     u32 map_world;

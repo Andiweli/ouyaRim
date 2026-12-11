@@ -887,7 +887,6 @@ void osk_gfx_begin_frame(void) {
     memset(&g_gfx_extra_building, 0, sizeof g_gfx_extra_building);
     res_apply(g_gfx.res_next); /* T-M3 render size (no-op unless it or the back buffer's surface changes) */
     gfx_localmap_render();
-    gfx_sunmap_render();
     g_gfx.begin_scene_us = gfx_time_us();
     sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);

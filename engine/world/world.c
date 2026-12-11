@@ -1753,55 +1753,6 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     return 1;
 }
 
-/* T-SUNMAP */
-#define SUN_CAST_MIN_R 40.0f
-static u32 sun_emit(OskDrawList *out, OskResMesh m, const f32 *world, u32 *waiting) {
-    const OskResSubmeshInfo *subs;
-    u32 n, k = 0;
-    OskGpuMesh g = m ? osk_res_mesh_draw_info(m, &subs, &n, NULL) : 0;
-    if (!g) { ++*waiting; return 0; }
-    for (u32 i = 0; i < n; i++)
-        if (subs[i].pass == OSK_PASS_OPAQUE || subs[i].pass == OSK_PASS_ALPHA_TEST)
-            k += (u32)push_item(out, 0, g, subs[i].submesh, subs[i].pass, world);
-    return k;
-}
-
-int osk_world_sun_casters(const f32 c[3], const f32 right[3], const f32 up[3], f32 half, OskSunCastCursor *cur,
-                          OskDrawList *out, u32 max, u32 *waiting) {
-    if (!W.initialized || W.mode != MODE_EXTERIOR) return 1;
-    const OskWorldStats st = W.stats; /* the picture's own draws are not the frame's */
-    u32 k = 0;
-    int done = 1;
-    for (; cur->cell < W.max_cells && done; cur->ref = 0, cur->cell++) {
-        CellSlot *s = &W.cells[cur->cell];
-        if (!s->used || s->cstate != C_READY || !s->nren || !cell_detail_drawn(s)) continue;
-#define SUN_NEAR(X, Y, Z, R) (fabsf(((X) - c[0]) * right[0] + ((Y) - c[1]) * right[1] + ((Z) - c[2]) * right[2]) < half + (R) && \
-                              fabsf(((X) - c[0]) * up[0] + ((Y) - c[1]) * up[1] + ((Z) - c[2]) * up[2]) < half + (R))
-        if (!cur->ref)
-            for (u32 b = 0; b < s->nbatch; b++) {
-                const OskCellBatch *cb = &s->batches[b];
-                if (s->batch_fallback[b] || !SUN_NEAR(cb->sphere[0], cb->sphere[1], cb->sphere[2], cb->sphere[3])) continue;
-                OskResMesh m = s->batch_res[b] && osk_res_mesh_gpu(s->batch_res[b]) ? s->batch_res[b] : s->batch_lod_res[b];
-                k += sun_emit(out, m, cb->world, waiting);
-            }
-        const u8 *hid = we_mask(cur->cell + 1);
-        for (; cur->ref < s->n4; cur->ref++) {
-            const u32 i = cur->ref;
-            if (i >= s->nunb && (i < s->n4a || i >= s->n4a + s->nren - s->nunb)) continue;
-            if (s->sr[i] < SUN_CAST_MIN_R || !SUN_NEAR(s->sx[i], s->sy[i], s->sz[i], s->sr[i])) continue;
-            if (i >= s->n4a && !s->batch_fallback[s->ref_batch[i]]) continue;
-            const u32 r = s->ref_src[i];
-            if ((hid && hid[r]) || dw_hidden(&s->refs[r]) || wm_hidden(&s->refs[r])) continue;
-            if (k >= max || out->count + 16u > out->capacity) { done = 0; break; }
-            k += sun_emit(out, s->mesh_res[s->ref_mesh[i]], s->refs[r].world, waiting);
-        }
-        if (!done) break;
-#undef SUN_NEAR
-    }
-    W.stats = st;
-    return done;
-}
-
 int w_emit_lod(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 level) {
     return emit_mesh(out, m, world, dist, v, level, NULL, 0);
 }

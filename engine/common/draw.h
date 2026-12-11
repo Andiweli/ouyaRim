@@ -143,7 +143,6 @@ typedef struct OskFrameView {
     f32 light_set[OSK_VIEW_LIGHTS][9];
     u32 local_map;            /* 1 = the local map: straight down on the loaded cells, nothing hidden, no distant land */
     u32 world_map;            /* 1 = the map screen's picture (world_map.c), 2 = with its own land textures */
-    u32 sun_map;              /* 1 = the sun's shadows (T-SUNMAP, OskSunMapFrame) */
     f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */
 } OskFrameView;
 
@@ -173,17 +172,6 @@ typedef struct OskSkyNightDraw {
     u32 moon_count;
     OskSkyMoonDraw moons[2];
 } OskSkyNightDraw;
-
-/* T-SUNMAP: one frame's share of the sun's depth picture (shadows), drawn over several frames, then used until the next
- * one is. Producer: app, consumer: osk_gfx_sun_map. */
-typedef struct OskSunMapFrame {
-    u32 serial;             /* one more than the last share's; 0 = nothing to draw */
-    u32 begin, end;         /* the picture's first / last share */
-    u32 fresh;              /* with begin: another place, the picture in use is of no use any more */
-    f32 rows[3][4];         /* world -> x, y in [-1, 1] and depth 0..1 (0 = nearest the sun); of the picture being drawn */
-    f32 half;               /* half its width, world units */
-    OskDrawList draws;      /* what casts a shadow: opaque and alpha-tested only; frame memory, as OskAppFrame.draws */
-} OskSunMapFrame;
 
 /* Render statistics reported by gfx each frame (profiler/overlay consumes). */
 typedef struct OskRenderStats {

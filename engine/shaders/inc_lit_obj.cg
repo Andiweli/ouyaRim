@@ -20,9 +20,6 @@
 #else
 #define OSK_DN OSK_D_COUNT
 #endif
-#if !defined(OSK_NO_VALPHA) && !defined(OSK_LOD_CUT) && !defined(OSK_LOD_SNOW) && !defined(OSK_LOD_SNOW_PX)
-#define OSK_SUNMAP 1 /* not the distant land */
-#endif
 #include "inc_common.cg"
 
 #ifdef OSK_LOD_SNOW /* T-LODSNOW, fitted to the game's own normal map + noise (osk/lodsnow.h) */
@@ -79,9 +76,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     float3 sunf = x.y + (sm.x - sm.y) * uMat[OSK_M_SPEC].rgb; /* SPEC = mean colour of the subsurface map */
 #else
     float sunf = saturate(ndl);
-#endif
-#ifdef OSK_SUNMAP
-    sunf *= osk_sun_vis(cpos);
 #endif
 #ifdef OSK_LOD_SNOW_PX
     float3 snowsun = uFrame[OSK_F_SUN_COLOR].rgb * (sunf * 0.7 + 0.17);

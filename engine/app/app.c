@@ -1452,89 +1452,6 @@ static void shade_init_from_pak(void) {
 static f32 s_sun_scale = 1.f, s_sun_scale_run = 1.f;
 void osk_app_set_sun_scale(f32 k) { s_sun_scale = k > 0.f ? k : s_sun_scale_run; }
 
-/* T-SUNMAP: the sun's shadows around the camera. The picture of what stands in its way is drawn a share a frame and kept
- * until the player has walked on, the sun has moved or more of the world has come in. sunmap.txt (OSK_SUNMAP) 0 = off. */
-#define SUN_HALF 4096.f      /* world units, half the picture's width */
-#define SUN_DEPTH 8192.f     /* ... towards the sun and away from it */
-#define SUN_TEXEL (2.f * SUN_HALF / 512.f)
-#define SUN_SHARE 40u        /* draws a frame */
-static struct {
-    int init, on, drawing, have;
-    u32 serial, world, waiting, cells;
-    f32 age, at[3], dir[3];
-    OskSunCastCursor cur;
-    OskSunMapFrame f;
-    f32 right[3], up[3], centre[3];
-} SM;
-
-static f32 sm_dot(const f32 a[3], const f32 b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-
-static void sun_map_frame(OskAppFrame *F, f32 dt) {
-    memset(&F->sun_map, 0, sizeof F->sun_map);
-    F->view.sun_map = 0;
-    if (!SM.init) {
-        char sw[32];
-        SM.init = 1;
-        SM.on = !(app_toggle_str("sunmap.txt", "OSK_SUNMAP", sw, sizeof sw) && sw[0] == '0');
-        OSK_LOGI("app: the sun's shadows %s", SM.on ? "on" : "off");
-    }
-    const u32 world = osk_world_mode() == 1 ? osk_world_current_form() : 0;
-    if (!SM.on || !world || F->view.interior) { SM.have = SM.drawing = 0; return; }
-    const f32 *c = F->view.cam_pos, *s = F->view.sun_dir;
-    const f32 d[3] = {c[0] - SM.at[0], c[1] - SM.at[1], c[2] - SM.at[2]}, gone = sqrtf(sm_dot(d, d));
-    const OskWorldCell *ready[64];
-    const u32 cells = osk_world_ready_cells(ready, 64);
-    int fresh = !SM.have || world != SM.world || gone > 0.5f * SUN_HALF;
-    SM.age += dt;
-    if (SM.drawing && fresh && SM.have) SM.drawing = 0;
-    int start = 0;
-    if (!SM.drawing) {
-        start = fresh || (SM.age > 2.f && (gone > 0.15f * SUN_HALF || cells != SM.cells || sm_dot(s, SM.dir) < 0.9997f)) ||
-                (SM.age > 2.f && SM.waiting) || SM.age > 10.f;
-        if (start) {
-            /* the sun swings about the Y axis: "up" in the picture is as near to Y as can be */
-            f32 l = 0.f;
-            for (int i = 0; i < 3; i++) SM.up[i] = (i == 1 ? 1.f : 0.f) - s[i] * s[1];
-            l = 1.f / sqrtf(sm_dot(SM.up, SM.up) + 1e-9f);
-            for (int i = 0; i < 3; i++) SM.up[i] *= l;
-            for (int i = 0; i < 3; i++) SM.right[i] = SM.up[(i + 1) % 3] * s[(i + 2) % 3] - SM.up[(i + 2) % 3] * s[(i + 1) % 3];
-            /* whole texels, so a shadow does not stir when the picture is drawn anew */
-            const f32 x = floorf(sm_dot(c, SM.right) / SUN_TEXEL) * SUN_TEXEL, y = floorf(sm_dot(c, SM.up) / SUN_TEXEL) * SUN_TEXEL,
-                      z = sm_dot(c, s);
-            for (int i = 0; i < 3; i++) {
-                SM.f.rows[0][i] = SM.right[i] / SUN_HALF;
-                SM.f.rows[1][i] = SM.up[i] / SUN_HALF;
-                SM.f.rows[2][i] = -s[i] / (2.f * SUN_DEPTH);
-                SM.centre[i] = SM.right[i] * x + SM.up[i] * y + s[i] * z;
-            }
-            SM.f.rows[0][3] = -x / SUN_HALF;
-            SM.f.rows[1][3] = -y / SUN_HALF;
-            SM.f.rows[2][3] = 0.5f + z / (2.f * SUN_DEPTH);
-            SM.f.half = SUN_HALF;
-            memcpy(SM.at, c, sizeof SM.at);
-            memcpy(SM.dir, s, sizeof SM.dir);
-            memset(&SM.cur, 0, sizeof SM.cur);
-            SM.world = world;
-            SM.cells = cells;
-            SM.waiting = 0;
-            SM.drawing = SM.have = 1;
-        }
-    }
-    F->view.sun_map = 1;
-    if (!SM.drawing) return;
-    OskDrawList *l = &SM.f.draws;
-    l->capacity = SUN_SHARE + 64u;
-    l->items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * l->capacity, 16);
-    l->count = 0;
-    if (!l->items) return;
-    SM.f.begin = (u32)start;
-    SM.f.fresh = (u32)fresh;
-    SM.f.end = (u32)osk_world_sun_casters(SM.centre, SM.right, SM.up, SUN_HALF, &SM.cur, l, SUN_SHARE, &SM.waiting);
-    SM.f.serial = ++SM.serial;
-    if (SM.f.end) SM.drawing = 0, SM.age = 0.f;
-    F->sun_map = SM.f;
-}
-
 /* T-EFFECT2 (osk/effpal.h): fitted effect palettes; the Vita main gives them to the renderer (effect_fast.txt uses them) */
 static void *s_effpal_payload;
 static u32 s_effpal_n;
@@ -6458,7 +6375,6 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     osk_world_build_draws(&F->view, &F->draws);
-    sun_map_frame(F, dt);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");
     osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
