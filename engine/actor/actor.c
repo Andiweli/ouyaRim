@@ -247,6 +247,7 @@ typedef struct Actor {
     u8 q_once;                /* directive idle clip: one time, over death too */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
     f32 q_anchor[3], q_anchor_rot[3], qi_t;
+    f32 bound[4];                  /* the last pose's bounding sphere, actor space (w = 0: none yet) */
     f32 qi_body[3];                /* T-INTROVIS: pelvis of the cart idle in the vehicle frame (visibility centre) */
     /* A1 */
     f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
@@ -3574,6 +3575,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
         if (!a->active) continue;
+        if (!a->combat_dead && ref_dead(a->ref_id)) osk_actors_command(a->ref_id, OSK_ACTOR_CMD_DIE); /* a script's doing */
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
         if (col && (a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n && !a->furn_state &&
@@ -3615,6 +3617,13 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 c[k] = a->pos[k] + (r[k * 3] * a->qi_body[0] + r[k * 3 + 1] * a->qi_body[1] + r[k * 3 + 2] * a->qi_body[2]) * a->scale;
         }
         a->visible = (u8)sphere_visible(v, c, a->radius);
+        if (!a->visible && a->model_valid && a->bound[3] > 0.f) { /* where the pose put the body: animations and falls */
+            f32 w[12];
+            actor_world(a, w);
+            for (int k = 0; k < 3; k++)
+                c[k] = w[k * 4] * a->bound[0] + w[k * 4 + 1] * a->bound[1] + w[k * 4 + 2] * a->bound[2] + w[k * 4 + 3];
+            a->visible = (u8)sphere_visible(v, c, a->bound[3] * a->scale);
+        }
         sun_probe(a, v, col, i, dt);
         const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist; /* a dragon is large from far off */
         u32 interval = seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u : seen < G.cfg.lod_dist[2] ? 4u : 8u;
@@ -4344,7 +4353,7 @@ static void cart_left(Actor *a) {
 }
 void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     Actor *a = find_actor(ref);
-    if (!a || a->combat_dead) return;
+    if (!a || a->combat_dead || ref_dead(ref)) return;
     if (!d || !d->kind) {
         if (!a->q_dir) return;
         if (a->q_dir == 2) cart_left(a);
@@ -4473,15 +4482,23 @@ static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f3
 }
 
 static void capsule_from_pose(Actor *a, const AnimSet *S) {
-    f32 top = 0.f, rad = 0.f;
+    f32 top = 0.f, rad = 0.f, mn[3] = {0.f, 0.f, 0.f}, mx[3] = {0.f, 0.f, 0.f};
     for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
         const f32 *m = a->model[b];
+        for (int k = 0; k < 3 && b; k++) {
+            const f32 x = m[k * 4 + 3];
+            if (b == 1 || x < mn[k]) mn[k] = x;
+            if (b == 1 || x > mx[k]) mx[k] = x;
+        }
         if (m[11] > top) top = m[11];
         f32 r = sqrtf(m[3] * m[3] + m[7] * m[7]);
         if (r > rad && r < 200.f) rad = r;
     }
     a->cap_top = top;
     a->cap_rad = rad;
+    f32 d2 = 0.f;
+    for (int k = 0; k < 3; k++) a->bound[k] = 0.5f * (mn[k] + mx[k]), d2 += (mx[k] - mn[k]) * (mx[k] - mn[k]);
+    a->bound[3] = 0.5f * sqrtf(d2) + 48.f; /* flesh, hair, weapons */
 }
 
 /* ---- armour: ARMA -> ARMO rating map from the records 'ARMO' table (built once at init, table freed) */

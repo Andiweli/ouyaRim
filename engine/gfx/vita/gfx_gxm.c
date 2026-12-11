@@ -134,7 +134,11 @@ void gfx_mem_free_deferred(const GfxMem *m) {
 void *gfx_frame_alloc(u32 size, u32 align) {
     if (align < 4) align = 4;
     u32 off = OSK_ALIGN_UP(g_gfx.ring_used, align);
-    if (off + size > g_gfx.ring_seg_size) { g_gfx.ring_fail++; return NULL; }
+    if (off + size > g_gfx.ring_seg_size) {
+        if (!(g_gfx.ring_fail++ % 1000u))
+            GFX_LOGE("frame ring full (%u KB): %u allocations refused", g_gfx.ring_seg_size >> 10, g_gfx.ring_fail);
+        return NULL;
+    }
     g_gfx.ring_used = off + size;
     if (g_gfx.ring_used > g_gfx.ring_peak) g_gfx.ring_peak = g_gfx.ring_used;
     return g_gfx.ring_seg + off;

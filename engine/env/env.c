@@ -6,8 +6,9 @@
 
 #define PI_F 3.14159265358979323846f
 #define TREE_LOD_SUN 0.85f /* T-LODLIGHT, osk_env_apply_frame_view */
-/* Blend fraction per game hour = trans_delta / 255 * this (engine policy, see notes). */
-#define TRANS_RATE_PER_HOUR 2.0f
+/* Blend fraction per game hour = trans_delta / 255 * this. MEASURED in the real game: 30 s (timescale 20) for a
+ * trans_delta of 125 (SkyrimFog to SkyrimCloudy on the ride to Helgen). */
+#define TRANS_RATE_PER_HOUR 12.0f
 #define REGION_RECHECK_UNITS 256.0f
 
 #define TABLE(env, type, name) ((const type *)(const void *)((env)->base + (env)->hdr->name.offset))

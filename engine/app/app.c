@@ -3481,7 +3481,7 @@ static struct {
     f32 leave_at[3];
     int walk;              /* the game walks him: this way */
     f32 walk_yaw, walk_stuck, walk_from[2], look_t;
-    int mist;              /* the mist on the way to Helgen */
+    f32 mist;              /* seconds left of the mist on the way to Helgen */
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
@@ -3660,12 +3660,12 @@ static void qg_shake_tick(f32 dt) {
 static void qg_weather(void *user, u32 form, int mode) {
     (void)user;
     OSK_LOGI("quest: weather %08x, %s", (unsigned)form, mode == 1 ? "at once" : mode ? "coming" : "let go");
-    QG.mist = 0;
+    QG.mist = 0.f;
     if (mode == 1 && form == MQ101_CLOUDY && osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu) < 14) {
-        /* the ride to Helgen: the game is in thick mist till the road comes down to the gate (seen in it every time,
-         * whatever the script says; from pictures of it) */
+        /* the ride to Helgen: the game is in thick mist for its first minute, whatever the script says; it clears 66 s
+         * after the picture has faded in (from pictures of it) */
         osk_app_force_weather_now(0x000C821Eu); /* SkyrimFog */
-        QG.mist = 1;
+        QG.mist = 84.f;
         return;
     }
     if (!mode) osk_app_force_weather(0);
@@ -3978,8 +3978,8 @@ static void qg_directives(f32 dt) {
                      (double)A.player.pos[2], g, (double)gz, (double)A.camera.pos[2], QG.riding);
         }
     }
-    if (QG.mist && osk_quest_get_stage(qs, 0x0003372Bu) >= 25) {
-        QG.mist = 0;
+    if (QG.mist > 0.f && ((QG.mist -= dt) <= 0.f || osk_quest_get_stage(qs, 0x0003372Bu) >= 25)) {
+        QG.mist = 0.f;
         osk_app_force_weather(MQ101_CLOUDY);
     }
     if (QG.race_wait == 1 && osk_app_race_menu_open()) QG.race_wait = 2; /* the platform took the request */
@@ -5607,9 +5607,10 @@ static int s_rm_cam; /* race menu camera on: the player still simulates (lands, 
 void osk_app_race_menu_camera(int on) {
     static u32 saved_mode;
     static int active;
+    static f32 yaw, pitch; /* where the player was looking */
     s_rm_cam = on;
     if (on) {
-        if (!active) saved_mode = (u32)A.camera.mode, active = 1;
+        if (!active) saved_mode = (u32)A.camera.mode, yaw = A.camera.yaw, pitch = A.camera.pitch, active = 1;
         f32 p[3];
         osk_player_render_pos(&A.player, p);
         f32 h = A.player.heading, fx = sinf(h), fy = cosf(h);
@@ -5617,6 +5618,7 @@ void osk_app_race_menu_camera(int on) {
         osk_app_set_camera(eye, h + 3.14159265f, -0.06f);
     } else if (active) {
         A.camera.mode = (OskCameraMode)saved_mode;
+        A.camera.yaw = yaw, A.camera.pitch = pitch;
         active = 0;
     }
 }
@@ -5992,6 +5994,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->dt = dt;
     osk_world_map_close();
     osk_frame_next();
+    {   /* things that did not fit in the frame's memory are missing from the picture */
+        static u32 refused;
+        if ((A.frame_index % 300u) == 0 && osk_frame_failures() != refused) {
+            OSK_LOGW("app: %u allocations did not fit in the frame memory (%u KB, peak %u KB)",
+                     (unsigned)(osk_frame_failures() - refused), (unsigned)(osk_frame_capacity() >> 10),
+                     (unsigned)(osk_frame_peak() >> 10));
+            refused = osk_frame_failures();
+        }
+    }
 
     const int rt = g_osk_render_sync != NULL; /* T-RT: streaming and residency run last, after the render thread is done */
     if (!rt) {
