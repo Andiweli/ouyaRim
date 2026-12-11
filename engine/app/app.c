@@ -3476,7 +3476,7 @@ static struct {
     f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
     f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
     int ride_have, ride_faced, on_block;
-    f32 pose_from[3], pose_look[2], pose_t; /* the view as an animation of his takes it over */
+    f32 pose_from[3], pose_look[2], pose_t, rise_t, rise_yaw; /* the view as an animation of his takes it over */
     f32 ride_t;            /* how long that clip has gone on */
     f32 exit_face;         /* getting off: the way his head faced last frame */
     int leave;             /* something had him: he is to be put on the ground at .. */
@@ -3896,6 +3896,7 @@ static void pose_view(const f32 anchor[3], const f32 rot[3], const f32 eye[3], c
     osk_player_place(&A.player, p, A.camera.yaw);
     A.player.view_yaw = A.camera.yaw;
     QG.on_block = 1;
+    QG.rise_t = 1.2f, QG.rise_yaw = atan2f(r[1], r[4]);
 }
 static int ride_player(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -3920,6 +3921,13 @@ static int ride_player(f32 dt) {
         if (fabsf(A.camera.roll) < 0.005f) A.camera.roll = 0.f;
     }
     QG.on_block = 0;
+    if (QG.rise_t > 0.f) { /* on his feet again, looking ahead */
+        const f32 k = 4.f * dt < 1.f ? 4.f * dt : 1.f;
+        QG.rise_t -= dt;
+        A.camera.yaw += wrapf_pi(QG.rise_yaw - A.camera.yaw) * k;
+        A.camera.pitch -= A.camera.pitch * k;
+        A.player.view_yaw = A.camera.yaw;
+    }
     if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) {
         if (QG.riding) QG.sit_turn = 0.f;
         QG.riding = QG.ride_faced = 0;
