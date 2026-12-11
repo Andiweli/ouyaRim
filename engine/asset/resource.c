@@ -75,6 +75,7 @@ typedef struct ResSlot {
     u8 ready;          /* mesh/terrain: OSK_RES_DRAW_* of the resident payload (draw gate, T-S1) */
     u8 sidecar;        /* texture: created from the sidecar (tail_idx valid; progressive upgrades/downgrade) */
     u8 whole;          /* texture: a colour table (effect palette), kept at full size whatever its priority */
+    u8 settled;        /* resident with all its textures at the last full osk_res_touch */
     u8 lod_stage;      /* mesh (T-ACTORLOD): the outstanding read is 1 = the mesh, its levels follow; 2 = the levels */
     u32 unready_pos;
     u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */   /* position in the unready list (resident, waiting on textures), NONE if absent */
@@ -468,6 +469,9 @@ void osk_res_touch(OskResHandle h, f32 priority) {
     ResSlot *s = slot_of(h, &idx);
     if (!s) return;
     if (!g_touch_ahead) s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
+    /* resident with everything it needs: its place in the cache needs no more than a refresh every few updates (each one
+     * walks the mesh's textures, all over memory) */
+    if (s->settled && R.frame - s->touch_frame < 4u + (idx & 3u) && priority <= s->priority * 1.25f) return;
     if (s->touch_frame == R.frame && priority <= s->priority) return;
     s->priority = (s->touch_frame == R.frame && s->priority > priority) ? s->priority : priority;
     s->touch_frame = R.frame;
@@ -478,10 +482,15 @@ void osk_res_touch(OskResHandle h, f32 priority) {
     if (s->meta) {
         /* per material slot (RES_MAT_DEPS = 5: diffuse, normal, glow, env, extra); was indexed i & 3 (audit #16) */
         static const f32 kind_w[5] = {1.0f, 0.5f, 0.5f, 0.25f, 0.25f};
+        u8 settled = s->state == OSK_RES_RESIDENT;
         for (u32 i = 0; i < s->meta->dep_count; i++)
-            if (s->meta->deps[i])
+            if (s->meta->deps[i]) {
                 osk_res_touch(s->meta->deps[i], s->priority * (s->type == OSK_RES_MESH ? kind_w[i % 5u] : 1.0f));
-    }
+                const ResSlot *t = slot_of(s->meta->deps[i], NULL);
+                if (!t || t->state != OSK_RES_RESIDENT || (t->flags & (F_UPGRADING | F_PENDING))) settled = 0;
+            }
+        s->settled = settled;
+    } else s->settled = s->state == OSK_RES_RESIDENT && s->type != OSK_RES_TEXTURE;
 }
 
 void osk_res_touch_ahead(OskResHandle h, f32 priority) {

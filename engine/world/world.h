@@ -50,6 +50,7 @@ typedef struct OskWorldConfig {
                                  above L4 that overlap the loaded cells always split (world/lod_select.h) */
     f32 lod_radius_cells;     /* T-L1: 0 (default) = LOD roots are the L32 blocks over the converted grid; > 0 = every
                                  L32 block whose nearest xy distance is below this (cells), i.e. LOD beyond the grid */
+    u32 update_every;         /* default 1; outside, streaming and distant-land choices are made every so many updates (a jump: at once) */
     u32 lod_linger_frames;    /* unselected LOD blocks are released after this many updates */
     u32 max_lod_active;       /* default 512 */
     u32 max_cells;            /* cell slots; 0 = derived from radii */

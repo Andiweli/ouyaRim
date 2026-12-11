@@ -1591,6 +1591,13 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1];
         if (dx * dx + dy * dy > dr2) actor_release(a);
     }
+    /* who is in reach: every placement in the cells around and everybody on a schedule. Eight times a second will do,
+     * or at once when the place changed or there was more to spawn than one update does. */
+    static u32 s_next;
+    static OskSchedLoc s_at;
+    if (!s_next || G.frame >= s_next || s_next - G.frame > 8u || !osk_sched_loc_eq(s_at, G.loc)) s_next = G.frame + 8u;
+    else return;
+    s_at = G.loc;
     Cand cand[SPAWN_CANDIDATES];
     u32 nc = 0;
     if (interior) {
@@ -1642,6 +1649,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
         actor_spawn(slot, cand[i].id, r, L, set, col);
         spawned++;
     }
+    if (spawned) s_next = 0;
 }
 
 /* ------------------------------------------------------------------ schedules (F4) */
@@ -3239,7 +3247,7 @@ void osk_actors_default_config(OskActorConfig *cfg) {
     cfg->wander_radius = 384.f;
     cfg->jobs_per_update = 4;
     cfg->mount_paks = 1;
-    cfg->sim_per_frame = 64;
+    cfg->sim_per_frame = 24;
     cfg->event_radius = 2048.f;
     cfg->start_day_of_week = 0;
 }

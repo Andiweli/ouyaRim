@@ -2761,7 +2761,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     memcpy(CB.hilt_prev, hilt, sizeof hilt);
     memcpy(CB.tip_prev, tip, sizeof tip);
     CB.blade_prev = blade;
-    if (CB.cap_n && !free_cam) cb_find_foe(CB.frame % CB.cap_n);
+    if (CB.cap_n && !free_cam && (CB.frame % 3u) == 0) cb_find_foe((CB.frame / 3u) % CB.cap_n);
     /* hostile NPCs: chase + attack back while the player is alive and near */
     u32 nm = 0;
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -4485,6 +4485,9 @@ static void quest_step(f32 dt, const OskInput *in) {
     }
     OSK_ZONE_BEGIN("quest");
     quest_world_frame(); /* Q3 */
+    /* starting quests of their own (a new place: dozens of searches through the whole game's references) is let have a
+     * good part of a loading screen's frames and little of the game's */
+    if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 500u);
     osk_quest_update(dt, A.player.pos, 1500);
     qg_directives(dt); /* T-QUEST */
     OSK_ZONE_END();
@@ -5787,6 +5790,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.detail_radius = cfg->detail_radius;
     wc.terrain_radius = cfg->terrain_radius;
     wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
+    wc.update_every = 2;
     wc.tree_lod_cells = A.quality.tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
     wc.min_screen_px = A.quality.min_screen_px;
     for (int k = 0; k < 3; k++)

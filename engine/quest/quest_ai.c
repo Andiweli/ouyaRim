@@ -27,7 +27,7 @@
 #define AI_SCAN_PERIOD 1.0f
 #define SCAN_NEAR 8192.f /* T-QUEST8: the last slots are for actors this near to the player */
 #define SCAN_NEAR_SLOTS 24
-#define TRIG_PERIOD 0.1f
+#define TRIG_PERIOD 0.2f /* the player: twice as often */
 #define POSE_BLOCK 0x000AA7CCu    /* MQ101's block */
 static int block_mark(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading);
 static void pose_enter(OskQuestSys *qs, u32 ref);
@@ -1185,29 +1185,49 @@ static int pkg_ok(OskQuestSys *qs, u32 pkg, u32 quest, u32 ref, int need_sched) 
     return conds_ok(qs, p->cond, &ctx);
 }
 
+/* Who acts in the running scenes: one walk over them per update (the intro's has 251 actions), not one per actor. */
+static struct { const OskQuestSys *qs; int valid; u32 n; struct { u32 ref; u16 k, i; } e[512]; } s_acting;
+static void acting_list(OskQuestSys *qs) {
+    s_acting.qs = qs;
+    s_acting.valid = 1;
+    s_acting.n = 0;
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        const SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? (const OskRecScen *)osk_rec_find(qs->t.scen, r->scene) : NULL;
+        if (!s) continue;
+        const OskRecSceneAction *ac = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
+        for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS && s_acting.n < OSK_ARRAY_COUNT(s_acting.e); i++) {
+            if (r->act[i] != SA_RUNNING || ac[i].type != OSK_SCEN_ACT_PACKAGE || ac[i].actor < 0) continue;
+            s_acting.e[s_acting.n].ref = osk_quest_alias_ref(qs, s->quest, (u32)ac[i].actor);
+            s_acting.e[s_acting.n].k = (u16)k;
+            s_acting.e[s_acting.n++].i = (u16)i;
+        }
+    }
+}
+
 static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u8 *src) {
     qs->ai_st.evals++;
     *quest = 0; *scene = 0; *act = -1; *src = AI_SRC_NONE;
     /* 1. scene package actions running on this actor */
-    if (qs->t.scap && qs->t.scen)
-        for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
-            const SceneRun *r = &qs->scenes[k];
-            if (!r->scene) continue;
-            const OskRecScen *s = (const OskRecScen *)osk_rec_find(qs->t.scen, r->scene);
-            const OskRecList *sl = (const OskRecList *)osk_rec_find(qs->t.scap, r->scene);
-            if (!s || !sl) continue;
+    if (qs->t.scap && qs->t.scen) {
+        if (!s_acting.valid || s_acting.qs != qs) acting_list(qs);
+        for (u32 n = 0; n < s_acting.n; n++) {
+            if (s_acting.e[n].ref != a->ref) continue;
+            const SceneRun *r = &qs->scenes[s_acting.e[n].k];
+            const u32 i = s_acting.e[n].i;
+            const OskRecScen *s = r->scene ? (const OskRecScen *)osk_rec_find(qs->t.scen, r->scene) : NULL;
+            const OskRecList *sl = s ? (const OskRecList *)osk_rec_find(qs->t.scap, r->scene) : NULL;
+            if (!sl || i >= s->actions.count || r->act[i] != SA_RUNNING) continue;
             const OskRecSceneAction *ac = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
             const u32 *e = osk_rec_list(qs->t.scap, *sl, 2);
-            for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
-                if (ac[i].type != OSK_SCEN_ACT_PACKAGE || r->act[i] != SA_RUNNING || ac[i].actor < 0) continue;
-                if (osk_quest_alias_ref(qs, s->quest, (u32)ac[i].actor) != a->ref) continue;
-                for (u32 j = 0; j < sl->count; j++)
-                    if (e[2 * j] == ac[i].index && pkg_ok(qs, e[2 * j + 1], s->quest, a->ref, 0)) {
-                        *quest = s->quest; *scene = r->scene; *act = (s16)i; *src = AI_SRC_SCENE;
-                        return e[2 * j + 1];
-                    }
-            }
+            if (ac[i].type != OSK_SCEN_ACT_PACKAGE || ac[i].actor < 0 || osk_quest_alias_ref(qs, s->quest, (u32)ac[i].actor) != a->ref) continue;
+            for (u32 j = 0; j < sl->count; j++)
+                if (e[2 * j] == ac[i].index && pkg_ok(qs, e[2 * j + 1], s->quest, a->ref, 0)) {
+                    *quest = s->quest; *scene = r->scene; *act = (s16)i; *src = AI_SRC_SCENE;
+                    return e[2 * j + 1];
+                }
         }
+    }
     /* 2. alias packages, highest quest priority first, list order within a quest */
     u32 best = 0, best_q = 0;
     int best_prio = -1;
@@ -1247,7 +1267,12 @@ static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u
     return 0;
 }
 
+static void evaluate_now(OskQuestSys *qs, AiActor *a);
 static void evaluate(OskQuestSys *qs, AiActor *a) {
+    s_acting.valid = 0; /* something just changed */
+    evaluate_now(qs, a);
+}
+static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     u32 quest, scene;
     s16 act;
     u8 src;
@@ -1508,7 +1533,8 @@ static void trig_grid_build(OskQuestSys *qs) {
     for (u32 i = 0; i < h->count; i++) {
         const OskRecTrig *t = trig_at(qs, i, NULL);
         u32 sp = space_key(t->world, t->cell);
-        f32 r = t->cell ? 0.f : sqrtf(t->half[0] * t->half[0] + t->half[1] * t->half[1] + t->half[2] * t->half[2]) + 64.f;
+        const f32 around = sqrtf(t->half[0] * t->half[0] + t->half[1] * t->half[1] + t->half[2] * t->half[2]) + 96.f;
+        f32 r = t->cell ? 0.f : around;
         s32 x0 = 0, x1 = 0, y0 = 0, y1 = 0;
         if (!t->cell) {
             x0 = (s32)floorf((t->pos[0] - r) / TRIG_CELL), x1 = (s32)floorf((t->pos[0] + r) / TRIG_CELL);
@@ -1522,7 +1548,7 @@ static void trig_grid_build(OskQuestSys *qs) {
         for (s32 x = x0; x <= x1; x++)
             for (s32 y = y0; y <= y1; y++) {
                 if (qs->ntrig_grid >= OSK_Q_TRIG_GRID) { dropped++; continue; }
-                AiTrigCell c = {sp, (s16)x, (s16)y, i};
+                AiTrigCell c = {sp, (s16)x, (s16)y, i, t->pos[0], t->pos[1], around * around};
                 u32 k = qs->ntrig_grid++;
                 while (k && tcell_cmp(&qs->trig_grid[k - 1], c.space, c.gx, c.gy) > 0) { qs->trig_grid[k] = qs->trig_grid[k - 1]; k--; }
                 qs->trig_grid[k] = c;
@@ -1565,7 +1591,10 @@ static int trig_wants_inside(OskQuestSys *qs, u32 trig) {
     }
     return 0;
 }
-static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, u32 row) {
+static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const AiTrigCell *c) {
+    const f32 dx = s->pos[0] - c->x, dy = s->pos[1] - c->y;
+    if (dx * dx + dy * dy > c->r2) return;
+    const u32 row = c->row;
     u32 form;
     const OskRecTrig *t = trig_at(qs, row, &form);
     qs->ai_st.trig_checks++;
@@ -1588,12 +1617,12 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
     u32 sp = space_key(s.world, s.cell);
     s16 gx = s.cell ? 0 : (s16)floorf(s.pos[0] / TRIG_CELL), gy = s.cell ? 0 : (s16)floorf(s.pos[1] / TRIG_CELL);
     u32 first, n = trig_grid_find(qs, sp, gx, gy, &first);
-    for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, qs->trig_grid[first + k].row);
+    for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, &qs->trig_grid[first + k]);
     if (!s.cell) {
         n = trig_grid_find(qs, sp, (s16)((s32)floorf(s.pos[0] / TRIG_CELL2) + TRIG_L2), (s16)((s32)floorf(s.pos[1] / TRIG_CELL2) + TRIG_L2), &first);
-        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, qs->trig_grid[first + k].row);
+        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, &qs->trig_grid[first + k]);
         n = trig_grid_find(qs, sp, TRIG_BIG, TRIG_BIG, &first);
-        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, qs->trig_grid[first + k].row);
+        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, &qs->trig_grid[first + k]);
     }
     /* volumes it was in that are not listed in this cell (moved away / other space): leave */
     for (u32 i = 0; i < qs->ntrig_in;) {
@@ -1675,13 +1704,18 @@ static void qafc_build(OskQuestSys *qs) {
 static void triggers_update(OskQuestSys *qs, f32 dt) {
     if (!qs->ntrig_grid) return;
     const u32 slots = 1 + OSK_Q_AI_MAX;
+    static f32 s_player;
+    if ((s_player += dt) >= TRIG_PERIOD * 0.5f) {
+        s_player = 0.f;
+        trig_check_ref(qs, OSK_PLAYER_REF);
+    }
     qs->trig_acc += (f32)slots * dt / TRIG_PERIOD;
     u32 n = qs->trig_acc >= (f32)slots ? slots : (u32)qs->trig_acc;
     qs->trig_acc = n == slots ? 0.f : qs->trig_acc - (f32)n;
     for (u32 k = 0; k < n; k++) {
         u32 s = qs->trig_rr;
         qs->trig_rr = (s + 1) % slots;
-        if (s == 0) { trig_check_ref(qs, OSK_PLAYER_REF); continue; }
+        if (s == 0) continue;
         const AiActor *a = &qs->ai[s - 1];
         if (!a->ref || a->ref == OSK_PLAYER_REF) continue;
         trig_check_ref(qs, a->ref);
@@ -2519,11 +2553,12 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             if (sus > qs->ai_st.scan_us_max) qs->ai_st.scan_us_max = sus;
         }
         u32 evals = 0;
+        s_acting.valid = 0;
         for (u32 n = 0; n < OSK_Q_AI_MAX; n++) {
             AiActor *a = &qs->ai[(qs->ai_rr + n) % OSK_Q_AI_MAX];
             if (!a->ref) continue;
             a->eval_t -= dt;
-            if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE) { evaluate(qs, a); evals++; engage_check(qs, a); }
+            if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE) { evaluate_now(qs, a); evals++; engage_check(qs, a); }
             if (ref_dead(qs, a->ref) || a->mounted) continue; /* a ridden horse goes where its rider goes */
             if (qs->nriders && is_rider(qs, a->ref)) { /* in a cart: the cart moves it */
                 Spot at;

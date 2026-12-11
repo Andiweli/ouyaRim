@@ -47,7 +47,7 @@ typedef struct OskActorConfig {
     f32 wander_radius;       /* max distance from the placement (default 384) */
     u32 jobs_per_update;     /* animation job batches (default 4; 0 = run on the calling thread) */
     int mount_paks;          /* 1 (default): mount records/anims/actors paks from data_root */
-    u32 sim_per_frame;       /* low-simulation actors re-evaluated per update (default 64; all on a time jump) */
+    u32 sim_per_frame;       /* low-simulation actors re-evaluated per update (default 24; all on a time jump) */
     f32 event_radius;        /* anim events (footsteps) are dispatched for actors closer than this (default 2048) */
     int start_day_of_week;   /* day of week of GameDaysPassed 0 (0 Sundas..6 Loredas; default 0, unverified) */
     int run_conditional_packages; /* 0 (default): skip packages with conditions (not evaluated yet) */

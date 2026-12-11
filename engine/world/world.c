@@ -1297,6 +1297,15 @@ static void lod_cover_update(void) {
 
 #define MAX_CANDIDATES 64
 
+/* Streaming and the choice of distant land blocks follow the camera, which hardly moves in a frame: cfg.update_every. */
+static int exterior_due(const f32 cam[3]) {
+    static f32 at[2];
+    const f32 dx = cam[0] - at[0], dy = cam[1] - at[1];
+    if (W.cfg.update_every > 1u && W.frame % W.cfg.update_every && W.grid_valid && dx * dx + dy * dy < 512.f * 512.f) return 0;
+    at[0] = cam[0], at[1] = cam[1];
+    return 1;
+}
+
 void osk_world_set_frame_dt(f32 dt) { W.sim_dt = dt >= 0.f && dt <= 1.f ? dt : 1.f / 30.f; }
 
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
@@ -1308,7 +1317,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     if (W.mode == MODE_INTERIOR) {
         CellSlot *s = &W.cells[W.interior_slot];
         if (s->used && s->cstate == C_NONE) request_detail(W.interior_slot, 1000.0f);
-    } else if (W.mode == MODE_EXTERIOR) {
+    } else if (W.mode == MODE_EXTERIOR && exterior_due(cam_pos)) {
         s32 cx = floor_div_cell(cam_pos[0]), cy = floor_div_cell(cam_pos[1]);
         /* T-GRIDHYST (clean-room behaviour report: Skyrim keeps its loaded-grid centre until the camera is a full cell
          * (5x5 grid) / 0.75 cell (3x3 grid) from the centre cell's middle on X or Y, i.e. 2048 / 1024 units past the
@@ -3269,6 +3278,7 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->lod_switch_cells[2] = 32;
     c->lod_radius_cells = 0.0f;
     c->lod_linger_frames = 30;
+    c->update_every = 1;
     c->batches_enabled = 1;
     c->batch_lod_enabled = 1;
     c->max_lod_active = 512;
