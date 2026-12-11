@@ -3,6 +3,7 @@
 #include "actor/actor.h"
 #include "actor/schedule.h"
 #include "actor/nav.h"
+#include "actor/ragdoll.h"
 
 #include <osk/actors.h>
 #include <osk/anim_sets.h>
@@ -44,6 +45,7 @@
 #define MAX_ATTACH 4          /* rigid attachments per actor */
 #define REMEMBER 64           /* last positions of despawned unscheduled actors */
 #define PATH_MAX_PTS 16       /* F5: navmesh waypoints kept per actor */
+#define MAX_RAGS 8            /* bodies falling at once; more: the oldest stays as it is */
 #define MAX_RESERVE 96        /* F5: furniture marker reservations */
 
 /* ------------------------------------------------------------------ animation sets (per skeleton) */
@@ -248,7 +250,8 @@ typedef struct Actor {
     f32 qi_body[3];                /* T-INTROVIS: pelvis of the cart idle in the vehicle frame (visibility centre) */
     /* A1 */
     f32 cap_top, cap_rad;          /* body capsule from the last pose (model space, unscaled; 0 = no pose yet) */
-    u8 talking, collapse, talk_mode, pad_a1;
+    u8 talking, collapse, talk_mode;
+    u8 rag, rag_slot;              /* RAG_*; 1 + its place in G.rags while it falls */
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
     /* T-CHARS3 head tracking: pitch, the chosen target, the player-attention timer, a scene line being spoken */
@@ -276,6 +279,7 @@ typedef struct Actor {
     f32 d_home[3], d_land[3];         /* patrol centre; landing point */
 } Actor;
 
+enum { RAG_NONE = 0, RAG_FALLS, RAG_LANDED, RAG_LIES }; /* the dead: limp, just come to rest, at rest (the bones stay) */
 enum { FS_NONE = 0, FS_GOTO, FS_ALIGN, FS_ENTER, FS_LOOP, FS_EXIT };
 
 typedef struct Reserve { u32 furn_ref; u8 marker; u32 actor_ref; } Reserve;
@@ -327,6 +331,11 @@ static struct {
     OskHeap *heap;
     Actor actors[MAX_ACTORS];
     OskAnimMat34 *model_mem;
+    void *rag_data;                /* osk/ragdoll.h */
+    OskRagdoll *rags;              /* [MAX_RAGS] */
+    u8 rag_used[MAX_RAGS];
+    const OskCollisionWorld *col;  /* this update's */
+    f32 dt;
     OskAnimPose *poses;
     JobBatch batches[MAX_JOBS];
     u16 *anim_list;          /* T-CPU60: this frame's slots with work, split evenly over the batches */
@@ -1311,7 +1320,13 @@ static void armor_map_build(void);
 static int ref_dead(u32 ref);
 static f32 clampf(f32 v, f32 lo, f32 hi);
 
+static void rag_drop(Actor *a) {
+    if (a->rag_slot) G.rag_used[a->rag_slot - 1] = 0;
+    a->rag_slot = 0;
+}
+
 static void actor_release(Actor *a) {
+    rag_drop(a);
     reserve_drop(a);
     if (a->nav_ticket) osk_nav_cancel(a->nav_ticket);
     if (a->furn_state >= FS_ENTER && !a->combat_dead) { /* despawned while using furniture: the low state stands up at the marker */
@@ -1468,7 +1483,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f;
         a->collapse = !G.sets[set].have[CLIP_DEATH];
     }
-    if (sm) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
+    if (sm && !a->combat_dead) apply_entry(a, osk_sched_pick(&G.sched, sm->row, G.hour, G.dow, G.cfg.run_conditional_packages ? OSK_SCHED_ALLOW_CONDITIONAL : 0));
     if (G.talk_ref == ref_id && !a->combat_dead) { a->talking = 1; a->talk_mode = a->mode; } /* A1 */
     return 1;
 }
@@ -2437,7 +2452,76 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
     a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
 }
 
+static void actor_world(const Actor *a, f32 w[12]) {
+    const f32 c = cosf(a->heading) * a->scale, s = sinf(a->heading) * a->scale;
+    w[0] = c, w[1] = s, w[2] = 0.f, w[3] = a->pos[0];
+    w[4] = -s, w[5] = c, w[6] = 0.f, w[7] = a->pos[1];
+    w[8] = 0.f, w[9] = 0.f, w[10] = a->scale, w[11] = a->pos[2];
+    if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: riding a cart idle: the vehicle's full rotation */
+        f32 r[9];
+        osk_refr_rot3(a->q_anchor_rot, r);
+        for (int k = 0; k < 3; k++)
+            w[k * 4] = r[k * 3] * a->scale, w[k * 4 + 1] = r[k * 3 + 1] * a->scale, w[k * 4 + 2] = r[k * 3 + 2] * a->scale;
+    }
+}
+
+/* The dead go limp, as in Skyrim (from the pose they were in). 0: no ragdoll for it. */
+static int rag_begin(Actor *a) {
+    const AnimSet *S = &G.sets[a->set];
+    const OskRagdollHeader *h = (const OskRagdollHeader *)G.rag_data;
+    if (!h || !a->model_valid || (S->set_flags & OSK_ASET_DRAGON)) return 0;
+    const OskRagdollDef *d = (const OskRagdollDef *)(h + 1), *df = NULL;
+    for (u32 i = 0; i < h->def_count; i++)
+        if (d[i].skel_key == S->skel_key) df = &d[i];
+    if (!df) return 0;
+    u32 slot = 0;
+    f32 oldest = -1.f;
+    for (u32 i = 0; i < MAX_RAGS; i++) {
+        if (!G.rag_used[i]) { slot = i; break; }
+        if (G.rags[i].t > oldest) oldest = G.rags[i].t, slot = i;
+    }
+    if (G.rag_used[slot])
+        for (u32 i = 0; i < G.cfg.max_actors; i++)
+            if (G.actors[i].rag_slot == slot + 1) G.actors[i].rag = RAG_LIES, rag_drop(&G.actors[i]);
+    f32 w[12], vel[3] = {sinf(a->heading) * a->speed, cosf(a->heading) * a->speed, 0.f};
+    /* struck from the front more often than not; who runs falls on his face */
+    const f32 tip = (a->speed > 60.f ? 70.f : -110.f) + 40.f * rng_f(&a->rng), side = a->heading + 1.2f * (rng_f(&a->rng) - 0.5f);
+    const f32 fall[2] = {sinf(side) * tip, cosf(side) * tip};
+    if (a->kb_t > 0.f) vel[0] += a->kb_vel[0], vel[1] += a->kb_vel[1];
+    actor_world(a, w);
+    OskRagdoll *r = &G.rags[slot];
+    if (!osk_ragdoll_start(r, (const OskRagdollBody *)(d + h->def_count) + df->body_first, df->body_count, &S->skel, (const OskAnimMat34 *)a->model, w, vel, fall))
+        return 0;
+    G.rag_used[slot] = 1;
+    a->rag_slot = (u8)(slot + 1);
+    a->rag = RAG_FALLS;
+    if (a->furn_state) furn_cancel(a);
+    a->furn_w = 0.f;
+    a->q_dir = a->q_once = 0;
+    a->qi_slot = -1;
+    a->collapse = 0;
+    a->hover = a->kb_t = 0.f;
+    return 1;
+}
+
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
+    if (a->combat_dead) {
+        const int acting = a->q_once && a->qi_slot >= 0 && a->qi_t < G.sets[a->set].qidle[a->qi_slot].clip.duration - 0.05f; /* dying by a clip */
+        if (a->rag == RAG_NONE && col && !acting) rag_begin(a);
+        if (a->rag == RAG_LANDED) {
+            int gok = 0;
+            const f32 gz = col ? ground_z(col, a->pos[0], a->pos[1], a->pos[2], &gok) : 0.f;
+            OSK_LOGI("actor: %08x lies dead at (%.0f %.0f %.0f), %.1f above the ground (%d), after %.1f s", (unsigned)a->ref_id, (double)a->pos[0],
+                     (double)a->pos[1], (double)a->pos[2], (double)(a->pos[2] - gz), gok, (double)G.rags[a->rag_slot - 1].t);
+            rag_drop(a), a->rag = RAG_LIES;
+        }
+        if (a->rag) {
+            a->combat = 2;
+            a->combat_t += dt;
+            a->walk_w = a->run_w = a->turn_w = a->speed = 0.f;
+            return;
+        }
+    }
     const AnimSet *S = &G.sets[a->set];
     OskSimActor *sm = sim_of(a);
     if ((S->set_flags & OSK_ASET_DRAGON) && (a->combat_reach > 0.f || a->combat_dead || a->q_dir != 1 || a->dstate)) {
@@ -2789,7 +2873,16 @@ static void anim_job(void *arg) {
         Actor *a = &G.actors[G.anim_list[k]];
         if (!a->active) continue;
         const AnimSet *S = &G.sets[a->set];
-        if (a->anim_due) {
+        if (a->rag == RAG_FALLS) {
+            OskRagdoll *r = &G.rags[a->rag_slot - 1];
+            f32 w[12];
+            if (osk_ragdoll_step(r, G.col, G.dt)) a->rag = RAG_LANDED;
+            osk_ragdoll_place(r, a->pos);
+            actor_world(a, w);
+            osk_ragdoll_pose(r, &S->skel, w, a->model);
+            capsule_from_pose(a, S);
+            b->animated++;
+        } else if (a->anim_due) {
             osk_anim_pose_bind(&S->skel, b->pa);
             osk_anim_sample(&S->clip[CLIP_IDLE], a->t_idle, b->pa);
             const int armed = a->arm_kind && a->arm_w > 0.f;
@@ -3019,6 +3112,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         if (!osk_assets_find(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), NULL)) OSK_LOGW("actor: no actor tables (actor_records.osk)");
         mount_if("anims.osk", osk_path_key(kOskAnimSets[0].skeleton));
         mount_opt("anims_turn.osk");
+        mount_opt("ragdoll.osk");
         mount_opt("anims_chars4.osk"); /* T-CHARS4: creature / beast-race skeletons + clips (osk-anim builtin-list sets) */
         mount_if("actors.osk", 0);
         mount_if("actors_npc.osk", 0);
@@ -3051,6 +3145,19 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     if (!G.achr || !G.npca || (!G.actc && !G.actc_int)) {
         OSK_LOGW("actor: actor tables missing (ACHR %p NPCA %p ACTC %p): no actors", G.achr, G.npca, G.actc);
         return OSK_OK;
+    }
+    if (osk_assets_find(osk_path_key(OSK_RAGDOLL_KEY_PATH), NULL)) {
+        u32 size = 0;
+        const OskRagdollHeader *h = (const OskRagdollHeader *)(G.rag_data = load_payload(osk_path_key(OSK_RAGDOLL_KEY_PATH), &size));
+        G.rags = (OskRagdoll *)calloc(MAX_RAGS, sizeof(OskRagdoll));
+        if (!h || !G.rags || size < sizeof *h || h->magic != OSK_RAGDOLL_MAGIC || h->version != OSK_RAGDOLL_VERSION ||
+            sizeof *h + (u64)h->def_count * sizeof(OskRagdollDef) + (u64)h->body_count * sizeof(OskRagdollBody) > size) {
+            free(G.rag_data);
+            G.rag_data = NULL;
+        } else {
+            G.tracked += sizeof(OskRagdoll) * MAX_RAGS;
+            OSK_LOGI("actor: ragdolls of %u skeletons", (unsigned)h->def_count);
+        }
     }
     G.pack = load_payload(rtab(OSK_FOURCC('P', 'A', 'C', 'K')), &G.pack_size);
     G.asch = load_payload(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), &G.asch_size);
@@ -3401,6 +3508,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     u64 t0 = osk_time_us();
     G.frame++;
     G.view = v;
+    G.col = col;
+    G.dt = dt;
     if (!G.time_forced) G.hour = v->time_of_day;
     poll_location();
     const f32 *cam = v->cam_pos;
@@ -3419,6 +3528,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             ref_state(a->ref_id, &qst);
             if (qst.enable == 1 || (qst.moved && !ref_state_here(&qst))) { actor_release(a); continue; }
             const int placed = qst.place != a->q_place;
+            if (a->combat_dead && !placed) continue; /* nobody walks any more */
             if (qst.moved && (placed || !a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
                                                   fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {
                 f32 dx = qst.pos[0] - a->pos[0], dy = qst.pos[1] - a->pos[1];
@@ -3427,6 +3537,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                     memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
                     continue;
                 }
+                if (a->rag) rag_drop(a), a->rag = RAG_NONE, a->model_valid = 0; /* a body put somewhere else falls there */
                 memcpy(a->pos, qst.pos, sizeof a->pos);
                 memcpy(a->home, qst.pos, sizeof a->home);
                 memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
@@ -3524,6 +3635,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         } else {
             st->skipped_offscreen++;
         }
+        if (a->rag) a->anim_due = a->rag == RAG_FALLS;
         /* residency + palette memory for this frame */
         f32 prio = osk_res_priority(a->dist, a->radius, 427.f, 2.f);
         for (u32 k = 0; k < a->attach_count; k++)
@@ -3986,6 +4098,11 @@ int osk_actors_dragon_rend(u32 ref, f32 seconds) {
 int osk_actors_knockback(u32 ref, const f32 vel[2], f32 time) {
     Actor *a = find_actor(ref);
     if (!a || !vel || time <= 0.f) return 0;
+    if (a->rag == RAG_FALLS) {
+        osk_ragdoll_push(&G.rags[a->rag_slot - 1], (const f32[3]){vel[0], vel[1], 0.f});
+        return 1;
+    }
+    if (a->rag) return 1;
     a->kb_vel[0] = vel[0], a->kb_vel[1] = vel[1];
     a->kb_t = a->kb_len = time;
     return 1;
@@ -4023,6 +4140,8 @@ void osk_actors_revive_all(void) {
     for (u32 i = 0; i < MAX_ACTORS; i++) {
         Actor *a = &G.actors[i];
         a->combat = 0, a->combat_dead = 0, a->combat_reach = 0.f, a->collapse = 0;
+        rag_drop(a);
+        a->rag = RAG_NONE;
     }
 }
 

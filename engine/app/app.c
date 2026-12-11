@@ -1417,6 +1417,7 @@ static void emit_init_from_pak(void) {
  * ux0:data/opensk/snow.txt (host env OSK_SNOW wins): 0 = off. No file = on when snow.osk is mounted. Off leaves the table
  * unset: no cell stores anything and every draw is as before. */
 static void *s_snow_payload;
+static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
 static int app_toggle_str(const char *file, const char *env, char *buf, size_t cap);
 
 static void snow_init_from_pak(void) {
@@ -1812,6 +1813,22 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
     OSK_ZONE_BEGIN("actors");
     if (A.env_ok) osk_actors_set_game_time(A.env_state.hour, A.env_state.day); /* F4: day of week for schedules */
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
+    { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
+        static f32 at = -1.f, t;
+        if (at < 0.f) {
+            char v[16];
+            at = app_toggle_str("kill.txt", "OSK_KILL", v, sizeof v) ? (f32)atof(v) : 1e9f;
+        }
+        const f32 was = t;
+        t += dt;
+        if (was < at && t >= at) {
+            OskActorState as[64];
+            const u32 n = osk_actors_list(as, 64);
+            for (u32 i = 0; i < n; i++)
+                if (!as[i].dead) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE), quest_on_kill(as[i].ref_id, 0x14u);
+            OSK_LOGI("app: everyone about (%u) dies", (unsigned)n);
+        }
+    }
     osk_actors_build_draws(&F->view, &F->draws);
     OSK_ZONE_END();
 }
@@ -1881,7 +1898,6 @@ static const char *items_prompt(void);                              /* I1 (items
 static int items_prompt_item(f32 *weight, s32 *value);              /* T-HUD2: the prompt names a world item */
 static void hud_demo_apply(OskHudInput *hi, f32 dt);                /* T-HUD2 hud_demo.txt */
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e); /* M1 */
-static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
 static void quest_on_hit(u32 victim);                                /* T-QUEST: player hit an NPC */
 static void quest_on_cast(u32 spell);                                /* T-QUEST5: OnSpellCast on the player */
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5: OnMagicEffectApply */
