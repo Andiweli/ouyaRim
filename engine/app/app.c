@@ -3236,9 +3236,8 @@ static struct {
 } Q3;
 static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell) { /* loaded actors */
     { /* an actor a quest package runs is the quest's: it moves it (logical position); the actor module follows (T-QUEST) */
-        OskQuestAiDirective qd;
         const OskQuestSys *qs = osk_quest_app_sys();
-        if (qs && osk_quest_ai_directive(qs, ref, &qd)) return 0;
+        if (qs && osk_quest_ai_current_package(qs, ref)) return 0;
     }
     OskActorState as;
     if (!osk_actors_get(ref, &as)) return 0;

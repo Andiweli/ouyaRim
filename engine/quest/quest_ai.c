@@ -285,7 +285,7 @@ static int cell_entry(const OskQuestSys *qs, u32 cell, Spot *s) {
 
 /* ---------------------------------------------------------------- tracking */
 static AiActor *ai_find(OskQuestSys *qs, u32 ref) {
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai[i].ref == ref) return &qs->ai[i];
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai_ref[i] == ref) return &qs->ai[i];
     return NULL;
 }
 static AiActor *ai_add(OskQuestSys *qs, u32 ref) {
@@ -295,7 +295,7 @@ static AiActor *ai_add(OskQuestSys *qs, u32 ref) {
         if (!qs->ai[i].ref) {
             a = &qs->ai[i];
             memset(a, 0, sizeof *a);
-            a->ref = ref;
+            a->ref = qs->ai_ref[i] = ref;
             a->scene_act = -1;
             qs->ai_st.tracked++;
             if (qs->ai_st.tracked > qs->ai_st.tracked_peak) qs->ai_st.tracked_peak = qs->ai_st.tracked;
@@ -1386,6 +1386,7 @@ static void scan(OskQuestSys *qs) {
         if (a->pkg && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, a->pkg);
         dismount(qs, a);
         memset(a, 0, sizeof *a);
+        qs->ai_ref[i] = 0;
         qs->ai_st.tracked--;
     }
     for (u32 k = 0; k < nwant; k++) {
@@ -1697,7 +1698,24 @@ static void qafc_build(OskQuestSys *qs) {
             qs->qafc[n].qi = (u32)qi;
         }
     }
+    qs->alias_gen++; /* what is known of them is gathered again */
     if (dropped) OSK_LOGW("quest AI: %u alias factions over the %u cap ignored", dropped, OSK_Q_QAFC);
+}
+/* The alias factions that somebody has now: of more than a thousand a few dozen, gathered again when an alias changes. */
+static struct { const OskQuestSys *qs; u32 gen, n; struct { u32 ref; u32 i; } e[OSK_Q_QAFC]; } s_held;
+static u32 alias_factions(const OskQuestSys *qs) {
+    if (s_held.qs != qs || s_held.gen != qs->alias_gen + 1u) {
+        s_held.qs = qs;
+        s_held.gen = qs->alias_gen + 1u;
+        s_held.n = 0;
+        for (u32 i = 0; i < qs->nqafc; i++) {
+            const u32 ref = qs->alias_fill[qs->qafc[i].slot];
+            if (!ref) continue;
+            s_held.e[s_held.n].ref = ref;
+            s_held.e[s_held.n++].i = i;
+        }
+    }
+    return s_held.n;
 }
 /* T-QSPIKE: every slot (the player, each tracked actor) is checked once per TRIG_PERIOD as before, but a share of the
  * slots per update (round robin) instead of all of them every 6th frame. */
@@ -2179,10 +2197,18 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
         int okl, okr;
         f32 c[3];
         trail_at(qs->tethers[i].trail_n, qs->tethers[i].trail_head, qs->tethers[i].trail, hp, qs->tethers[i].tow + k_row[k], c);
-        zl[k] = ground_at(qs, c[0] - rx, c[1] - ry, c[2], hw, hc, &okl);
-        zr3[k] = ground_at(qs, c[0] + rx, c[1] + ry, c[2], hw, hc, &okr);
-        if (!(okl && okr)) zl[k] = zr3[k] = okl ? zl[k] : okr ? zr3[k] : c[2];
+        /* one row an update is felt for (three rays each side add up, with three carts on the road) */
+        if (!qs->tethers[i].settled || qs->tethers[i].row == k) {
+            zl[k] = ground_at(qs, c[0] - rx, c[1] - ry, c[2], hw, hc, &okl);
+            zr3[k] = ground_at(qs, c[0] + rx, c[1] + ry, c[2], hw, hc, &okr);
+            if (!(okl && okr)) zl[k] = zr3[k] = okl ? zl[k] : okr ? zr3[k] : c[2];
+            qs->tethers[i].lie[k][0] = zl[k] - c[2];
+            qs->tethers[i].lie[k][1] = zr3[k] - c[2];
+        }
+        zl[k] = c[2] + qs->tethers[i].lie[k][0];
+        zr3[k] = c[2] + qs->tethers[i].lie[k][1];
     }
+    qs->tethers[i].row = (u8)((qs->tethers[i].row + 1u) % 3u);
     const f32 slope = 0.5f * ((zl[0] + zr3[0]) - (zl[2] + zr3[2])) / (CART_WHEELBASE + 2.f * CART_OVERHANG);
     const f32 mid = 0.125f * (zl[0] + zr3[0] + zl[2] + zr3[2]) + 0.25f * (zl[1] + zr3[1]);
     const f32 zf = mid + slope * CART_WHEELBASE * 0.5f;
@@ -2732,11 +2758,11 @@ u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32
 }
 int osk_quest_ai_directive(const OskQuestSys *qs, u32 ref, OskQuestAiDirective *out) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
-        if (qs->ai[i].ref == ref && qs->ai[i].pkg) { fill_dir(qs, &qs->ai[i], out); return 1; }
+        if (qs->ai_ref[i] == ref && qs->ai[i].pkg) { fill_dir(qs, &qs->ai[i], out); return 1; }
     return 0;
 }
 u32 osk_quest_ai_current_package(const OskQuestSys *qs, u32 ref) {
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai[i].ref == ref) return qs->ai[i].pkg;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai_ref[i] == ref) return qs->ai[i].pkg;
     return 0;
 }
 void osk_quest_ai_evaluate(OskQuestSys *qs, u32 ref) {
@@ -3418,9 +3444,9 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
     int enemy = 0, friendly = 0;
     const u32 *fe = osk_q_list(qs->t.npc, nf->factions, 2);
     for (u32 i = 0; i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], &enemy, &friendly);
-    for (u32 i = 0; i < qs->nqafc; i++) /* alias factions of the aliases it fills (running quests) */
-        if (qs->alias_fill[qs->qafc[i].slot] == actor && (qs->qstate[qs->qafc[i].qi].flags & QS_RUNNING))
-            faction_vs_player(qs, actor, qs->qafc[i].faction, &enemy, &friendly);
+    for (u32 k = 0, held = alias_factions(qs); k < held; k++) /* alias factions of the aliases it fills (running quests) */
+        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
+            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, &enemy, &friendly);
     if (friendly && !enemy) return 0;
     return enemy || ag >= 1.5f || territorial;
 }
@@ -3432,8 +3458,8 @@ static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap
     const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
     for (u32 i = 0; nf && i < nf->factions.count && n < cap; i++)
         if (osk_q_faction_rank(qs, actor, fe[2 * i]) >= 0) out[n++] = fe[2 * i];
-    for (u32 i = 0; i < qs->nqafc && n < cap; i++)
-        if (qs->alias_fill[qs->qafc[i].slot] == actor && (qs->qstate[qs->qafc[i].qi].flags & QS_RUNNING)) out[n++] = qs->qafc[i].faction;
+    for (u32 k = 0, held = alias_factions(qs); k < held && n < cap; k++)
+        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING)) out[n++] = qs->qafc[s_held.e[k].i].faction;
     return n;
 }
 u32 osk_quest_stats_npc(const OskQuestSys *qs, u32 actor, u32 npc) {
@@ -3479,9 +3505,9 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     int enemy = 0, friendly = 0;
     const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
     for (u32 i = 0; nf && i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], &enemy, &friendly);
-    for (u32 i = 0; i < qs->nqafc; i++)
-        if (qs->alias_fill[qs->qafc[i].slot] == actor && (qs->qstate[qs->qafc[i].qi].flags & QS_RUNNING))
-            faction_vs_player(qs, actor, qs->qafc[i].faction, &enemy, &friendly);
+    for (u32 k = 0, held = alias_factions(qs); k < held; k++)
+        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
+            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, &enemy, &friendly);
     return friendly && !enemy;
 }
 
@@ -3768,6 +3794,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
 
 void osk_q_ai_reset(OskQuestSys *qs) {
     memset(qs->ai, 0, sizeof qs->ai);
+    memset(qs->ai_ref, 0, sizeof qs->ai_ref);
     memset(qs->trig_in, 0, sizeof qs->trig_in);
     memset(qs->anim, 0, sizeof qs->anim);
     qs->nload = 0;
