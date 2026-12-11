@@ -745,6 +745,26 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
 
 /* ---- E ABI draw ------------------------------------------------------------------------------- */
 
+/* Indoors there is no sky: where nothing is drawn shows the far fog's colour (from the next frame's clear on). */
+static void interior_clear(const OskShFrame *f, int interior) {
+    static u32 outdoors;
+    if (!outdoors) outdoors = g_gfx.cfg.clear_rgba;
+    if (!interior) {
+        g_gfx.cfg.clear_rgba = outdoors;
+        return;
+    }
+    const float *fog = f->v[OSK_F_FOG_FAR], *V = f->v[OSK_F_GRADE + 0], *b = f->v[OSK_F_GRADE + 1];
+    const float m = f->v[OSK_F_FOG_PARAMS][3] < 1.0f ? f->v[OSK_F_FOG_PARAMS][3] : 1.0f;
+    const float luma = (fog[0] * 0.2125f + fog[1] * 0.7154f + fog[2] * 0.0721f) * m;
+    u32 c = 0xFF000000u;
+    for (int i = 0; i < 3; i++) {
+        float x = fog[i] * m + V[i] * luma + b[i];
+        x = x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
+        c |= (u32)(x * 255.0f + 0.5f) << (8 * i);
+    }
+    g_gfx.cfg.clear_rgba = c;
+}
+
 static int s_frame_bound;
 static OskShFrame s_frame_cpu; /* this frame's frame block in cached memory (T-CPU60: file scope, built before pass B) */
 static const OskShFrame *s_bound_frame; /* T-CHARS3: frame block currently bound (the frame's own or a shaded copy) */
@@ -2106,6 +2126,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     OskShFrame *frame_ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
     if (frame_ub) { /* built in cached memory (T-V3 reads it back for the per-draw block), then copied to the ring */
         if (!blk_fresh) build_frame_block(&s_frame_cpu, view);
+        interior_clear(&s_frame_cpu, view->interior && !view->local_map && !view->world_map);
         memcpy(frame_ub, &s_frame_cpu, sizeof s_frame_cpu);
         if (!blk_fresh) drawblock_frame(&s_frame_cpu);
     }
