@@ -23,6 +23,7 @@
 #include "world/occ_neon.h"
 #include "world/occlusion.h"
 #include "world/world_landscape.h"
+#include "world/world_sunmap.h"
 
 #define NONE 0xFFFFFFFFu
 #define OSK_WORLD_MAX_ROOMS 64 /* one bit each in a u64 (Skyrim.esm: at most 40 in a cell) */
@@ -875,6 +876,7 @@ static void cell_ready(u32 idx) {
     we_cell_event(idx + 1, &s->info, 1, s->payload_size);
     if (W.mode == MODE_INTERIOR) build_rooms(idx);
     if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_READY, &s->info);
+    osk_sunmap_mark_dirty();
 }
 
 /* Frees whatever a queued (not yet ready) cell holds: the raw OSKC payload, or after parsing also the SoA,
@@ -1006,6 +1008,7 @@ static void unload_detail(u32 idx) {
     case C_READY:
         W.stats.cell_unload_unsettled += !s->settled;
         if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_UNLOADING, &s->info);
+        osk_sunmap_mark_dirty();
         we_cell_event(idx + 1, &s->info, 0, 0);
         free_detail_memory(s);
         s->cstate = C_NONE;
@@ -1764,7 +1767,16 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     W.stats.refs_low_mip += ds == OSK_RES_DRAW_LOW_MIP;
     const u32 sun = look >> 8;
     const int hourly = (sun & OSK_SUNSHADE_BY_HOUR) != 0;
-    const u8 shade = (u8)((hourly ? sun >> (2u * W.shade_hour) & 3u : sun & 3u) * 85u);
+    u8 shade = (u8)((hourly ? sun >> (2u * W.shade_hour) & 3u : sun & 3u) * 85u);
+    if (W.mode == MODE_EXTERIOR && !lod && !shade) {
+        /* Dynamic Skyrim-style macro mountain/valley sun visibility (O(1) L1-cached grid lookup). */
+        f32 mvis = osk_sunmap_sample(world[3], world[7]);
+        if (mvis < 0.90f) {
+            u32 q = (u32)((1.0f - mvis) * 3.0f + 0.5f);
+            if (q > 3u) q = 3u;
+            shade = (u8)(q * 85u);
+        }
+    }
     W.stats.refs_shaded += shade != 0;
     for (u32 i = 0; i < n; i++) {
         if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,
@@ -3927,4 +3939,128 @@ static void dw_emit(const OskFrameView *v, OskDrawList *out) {
 void osk_world_set_sun_probe(u8 (*fn)(u32 key, const f32 p[3])) { W.sun_probe = fn; }
 static void dw_clear(void) {
     while (DW.n) dw_drop(--DW.n);
+}
+
+/* Dynamic Macro Sun-Visibility heightfield + building canopy sampler (world_sunmap.h). */
+static const OskOccTerrainCell *sunmap_find_terr(u32 tw, s32 gx, s32 gy) {
+    u32 lo = 0, hi = WO.nm_terr_count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2u;
+        const OskOccTerrainCell *tc = &WO.nm_terr[mid];
+        int cmp = (tc->world_form_id < tw) ? -1 : (tc->world_form_id > tw) ? 1
+                  : (tc->grid_x < gx) ? -1 : (tc->grid_x > gx) ? 1
+                  : (tc->grid_y < gy) ? -1 : (tc->grid_y > gy) ? 1 : 0;
+        if (cmp < 0) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo < WO.nm_terr_count && WO.nm_terr[lo].world_form_id == tw && WO.nm_terr[lo].grid_x == gx &&
+        WO.nm_terr[lo].grid_y == gy)
+        return &WO.nm_terr[lo];
+    return NULL;
+}
+
+void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *h_terr, f32 *h_canopy) {
+    if (!h_terr || !h_canopy || !size) return;
+    if (!W.initialized || W.mode != MODE_EXTERIOR) {
+        for (u32 i = 0; i < size * size; i++) h_terr[i] = h_canopy[i] = 0.0f;
+        return;
+    }
+    const u32 tw = W.terrain_world;
+    const f32 span = (f32)size * step;
+    const s32 gx0 = floor_div_cell(origin_x);
+    const s32 gy0 = floor_div_cell(origin_y);
+    const s32 gx1 = floor_div_cell(origin_x + span - 1.0f);
+    const s32 gy1 = floor_div_cell(origin_y + span - 1.0f);
+    const f32 def_z = W.hdr ? W.hdr->default_land_height : -2048.0f;
+
+    for (u32 i = 0; i < size * size; i++) h_terr[i] = def_z;
+
+    /* 1. Fill terrain heights cell by cell from 5x5 occ_neon terrain cells (or cell index z bounds). */
+    for (s32 gy = gy0; gy <= gy1; gy++) {
+        const f32 cy0 = (f32)gy * OSK_CELL_SIZE;
+        s32 ty0 = (s32)floorf((cy0 - origin_y) / step);
+        s32 ty1 = (s32)ceilf((cy0 + OSK_CELL_SIZE - origin_y) / step);
+        if (ty0 < 0) ty0 = 0;
+        if (ty1 > (s32)size) ty1 = (s32)size;
+        if (ty0 >= ty1) continue;
+        for (s32 gx = gx0; gx <= gx1; gx++) {
+            const f32 cx0 = (f32)gx * OSK_CELL_SIZE;
+            s32 tx0 = (s32)floorf((cx0 - origin_x) / step);
+            s32 tx1 = (s32)ceilf((cx0 + OSK_CELL_SIZE - origin_x) / step);
+            if (tx0 < 0) tx0 = 0;
+            if (tx1 > (s32)size) tx1 = (s32)size;
+            if (tx0 >= tx1) continue;
+
+            const OskOccTerrainCell *tc = WO.nm_terr_count ? sunmap_find_terr(tw, gx, gy) : NULL;
+            if (tc) {
+                for (s32 ty = ty0; ty < ty1; ty++) {
+                    f32 wy = origin_y + ((f32)ty + 0.5f) * step;
+                    f32 ly = (wy - cy0) * (4.0f / OSK_CELL_SIZE);
+                    if (ly < 0.0f) ly = 0.0f;
+                    if (ly > 3.999f) ly = 3.999f;
+                    u32 iy = (u32)ly;
+                    f32 fy = ly - (f32)iy;
+                    for (s32 tx = tx0; tx < tx1; tx++) {
+                        f32 wx = origin_x + ((f32)tx + 0.5f) * step;
+                        f32 lx = (wx - cx0) * (4.0f / OSK_CELL_SIZE);
+                        if (lx < 0.0f) lx = 0.0f;
+                        if (lx > 3.999f) lx = 3.999f;
+                        u32 ix = (u32)lx;
+                        f32 fx = lx - (f32)ix;
+                        f32 h00 = tc->h[iy * 5u + ix];
+                        f32 h10 = tc->h[iy * 5u + ix + 1u];
+                        f32 h01 = tc->h[(iy + 1u) * 5u + ix];
+                        f32 h11 = tc->h[(iy + 1u) * 5u + ix + 1u];
+                        f32 hx0 = h00 + (h10 - h00) * fx;
+                        f32 hx1 = h01 + (h11 - h01) * fx;
+                        h_terr[(u32)ty * size + (u32)tx] = hx0 + (hx1 - hx0) * fy;
+                    }
+                }
+            } else {
+                u32 e = grid_entry(gx, gy);
+                f32 cz = def_z;
+                if (e != NONE && W.cells_idx[e].z_min <= W.cells_idx[e].z_max)
+                    cz = 0.5f * (W.cells_idx[e].z_min + W.cells_idx[e].z_max);
+                for (s32 ty = ty0; ty < ty1; ty++)
+                    for (s32 tx = tx0; tx < tx1; tx++) h_terr[(u32)ty * size + (u32)tx] = cz;
+            }
+        }
+    }
+    memcpy(h_canopy, h_terr, (size_t)size * size * sizeof(f32));
+
+    /* 2. Rasterize only colossal non-flora landmarks (city keeps, giant cliffs, archways) into h_canopy.
+     * Normal houses, porches, and trees are handled cleanly by the real-time shadow map; stamping them
+     * at 256 u/texel would throw bogus dark blobs over villages like Riverwood at midday. */
+    const u16 skip_flags = OSK_REFF_MARKER | OSK_REFF_FLORA | OSK_REFF_LIGHT | OSK_REFF_DISABLED |
+                           OSK_REFF_ACTIVATOR | OSK_REFF_CONTAINER | OSK_REFF_DOOR;
+    const f32 inv_step = 1.0f / step;
+    for (u32 ci = 0; ci < W.max_cells; ci++) {
+        const CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->nren) continue;
+        const u8 *hid = we_mask(ci + 1u);
+        for (u32 i = 0; i < s->nren; i++) {
+            const f32 sr = s->sr[i];
+            if (sr < 600.0f) continue; /* only colossal mountain/citadel-scale landmarks */
+            const u32 ri = s->ref_src[i];
+            if (hid && hid[ri]) continue;
+            if (s->refs[ri].flags & skip_flags) continue;
+            const f32 cx = s->sx[i], cy = s->sy[i], cz = s->sz[i];
+            const f32 r_xy = sr * 0.40f;
+            const f32 top_z = cz + sr * 0.40f;
+            s32 tx0 = (s32)floorf((cx - r_xy - origin_x) * inv_step);
+            s32 tx1 = (s32)floorf((cx + r_xy - origin_x) * inv_step);
+            s32 ty0 = (s32)floorf((cy - r_xy - origin_y) * inv_step);
+            s32 ty1 = (s32)floorf((cy + r_xy - origin_y) * inv_step);
+            if (tx1 < 0 || ty1 < 0 || tx0 >= (s32)size || ty0 >= (s32)size) continue;
+            if (tx0 < 0) tx0 = 0;
+            if (ty0 < 0) ty0 = 0;
+            if (tx1 >= (s32)size) tx1 = (s32)size - 1;
+            if (ty1 >= (s32)size) ty1 = (s32)size - 1;
+            for (s32 ty = ty0; ty <= ty1; ty++) {
+                f32 *row = h_canopy + (u32)ty * size;
+                for (s32 tx = tx0; tx <= tx1; tx++)
+                    if (top_z > row[tx]) row[tx] = top_z;
+            }
+        }
+    }
 }

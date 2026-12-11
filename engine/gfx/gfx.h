@@ -185,6 +185,7 @@ typedef struct OskGfxExtraStats {
      * point-lit draw cap, and the cap's threshold (projected radius px, 0 = none) */
     u32 lset_lights, lset_sets, lset_blocks, lset_lit, lset_boxes; /* boxes: gfx_lightbox.h builds since start */
     f32 lset_px;
+    u32 shadow_draws, shadow_tris, shadow_us; /* real-time directional shadow map pass */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -209,6 +210,11 @@ void osk_gfx_set_sky_night(const OskSkyNightDraw *night);
  * shapes) take shallow/deep/reflection colours, fresnel, opacity, normal scroll and sun specular from this table
  * (osk_world_water_table()). Copied; cheap to call every frame (pointer compare). NULL = built-in defaults. */
 void osk_gfx_set_water_types(const OskWaterHeader *table);
+
+/* Real-time directional shadow map + dynamic Skyrim-style macro sun-visibility map. */
+void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span, f32 strength, u32 gen);
+void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list);
+void osk_gfx_set_shadow_quality(u32 quality);
 
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */

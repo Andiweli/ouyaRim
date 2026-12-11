@@ -1,0 +1,15 @@
+/* shadow_v.cg - real-time directional shadow map caster (opaque static meshes). */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float vDepth : TEXCOORD0)
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+    p.xyz -= aNormal * uFrame[OSK_F_SHADOW_PARAMS].w;
+    float3 lp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
+    float zc = max(lp.z, 0.0);
+    oPos = float4(lp.x, lp.y, zc, 1.0);
+    vDepth = zc;
+}

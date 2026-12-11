@@ -1,0 +1,13 @@
+/* shadow_at_f.cg - alpha-tested EVSM shadow map moment writer (foliage/trees/gates). */
+#include "inc_common.cg"
+
+half2 main(float2 vUV : TEXCOORD0, float vDepth : TEXCOORD1,
+           uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    half4 d = (half4)tex2D(uDiffuse, vUV);
+    half cut = max((half)uMat[OSK_M_PARAMS].x, (half)0.45);
+    if (d.a <= cut)
+        discard;
+    float w = exp2(vDepth * 8.0 - 4.0);
+    return half2((half)w, (half)(w * w));
+}

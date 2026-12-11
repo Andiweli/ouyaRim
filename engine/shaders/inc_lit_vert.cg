@@ -12,6 +12,9 @@
  *                       Lighting.hlsl HAIR path). tint = material EXTRA0.rgb (NIF hair tint), replaced by the per-draw
  *                       uTint.rgb when uTint.w = 1 (actor HCLF colour, gfx_submit.c).
  * Varyings: TEXCOORD0 uv, TEXCOORD1 light*vc (a = opacity), TEXCOORD2 fog (rgb, a = factor). */
+#if defined(OSK_NO_VALPHA) || defined(OSK_TREE)
+#define OSK_NO_SHADOW 1
+#endif
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
@@ -22,6 +25,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           half4 aSun,
 #endif
           uniform float4 uModel[3],
+#ifdef OSK_GRASS_FADE
+          uniform sampler2D uShadowMap : TEXUNIT1,
+#endif
 #ifdef OSK_SNOW
           uniform float4 uSnow,
 #endif
@@ -32,6 +38,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
           out half4 vFog : TEXCOORD2
+#ifndef OSK_NO_SHADOW
+          , out half4 vSun : TEXCOORD6
+          , out float2 vShUV : TEXCOORD7
+#endif
 #ifdef OSK_SNOW
           , out half vSnowW : TEXCOORD3 /* the share that is snow hereabouts (lit_snow_f) */
 #endif
@@ -56,29 +66,25 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
 
+    float3 amb_part = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
+    float ndl = dot(n, uFrame[OSK_F_SUN_DIR].xyz);
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
 #ifdef OSK_SUNV
-    float3 light = osk_ambient(n) + uMat[OSK_M_EMIT].rgb +
-                   uFrame[OSK_F_SUN_COLOR].rgb * (saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz)) * dot(aSun, (half4)uFrame[OSK_F_SUNVERT]));
-#else
-    float3 light = osk_vertex_light(n);
+    sun_part *= dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
 #endif
 #ifdef OSK_TREE
-    /* BSLightingShader soft lighting (disassembly of technique 0x801): the sun term gains
-     * (smoothstep(wrapped N.L) - smoothstep(N.L)) * DirLightColor * subsurface map. The
-     * subsurface map is its mean colour (material SPEC.rgb, effpal.h; white without the table). */
     {
-        float ndl = dot(n, uFrame[OSK_F_SUN_DIR].xyz);
         float wrap = uMat[OSK_M_PARAMS].z;
         float sw = saturate((ndl + wrap) / (1.0 + wrap));
         float sn = saturate(ndl);
-        light += uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb *
-                 saturate(sw * sw * (3.0 - 2.0 * sw) - sn * sn * (3.0 - 2.0 * sn));
+        sun_part += uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb *
+                    saturate(sw * sw * (3.0 - 2.0 * sw) - sn * sn * (3.0 - 2.0 * sn));
     }
 #endif
 #ifdef OSK_PL1
-    light += osk_point_light1(wp, n);
+    amb_part += osk_point_light1(wp, n);
 #elif defined(OSK_PL4)
-    light += osk_point_lights(wp, n);
+    amb_part += osk_point_lights(wp, n);
 #endif
 #if defined(OSK_TREE)
     /* tree animation uses the vertex alpha as the sway weight; plants without it as opacity (PARAMS.w = 1 / 0) */
@@ -89,19 +95,28 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     half alpha = aColor.a * (half)uMat[OSK_M_EMIT].a;
 #endif
 #ifdef OSK_GRASS_FADE
+    sun_part *= osk_shadow_vert_vis(cpos, uShadowMap);
     alpha *= (half)saturate(uMat[OSK_M_EXTRA0].x - length(wp) * uMat[OSK_M_EXTRA0].y);
 #endif
 #ifdef OSK_TREE
     alpha *= (half)osk_tree_near_fade(cpos.w); /* T-GLITCH3: no screen-filling leaf card at the camera */
 #endif
+    vFog = osk_fog(cpos);
 #ifdef OSK_HAIR
     float3 tint = lerp(uMat[OSK_M_EXTRA0].rgb, uTint.rgb, uTint.w);
-    vLight = half4((half3)(light * lerp(float3(1.0, 1.0, 1.0), tint, (float)aColor.g)), alpha);
+    half3 k = (half3)lerp(float3(1.0, 1.0, 1.0), tint, (float)aColor.g) * vFog.a;
 #else
-    vLight = half4((half3)light * aColor.rgb, alpha);
+    half3 k = aColor.rgb * vFog.a;
 #endif
-    vFog = osk_fog(cpos);
-    vLight.rgb *= vFog.a; /* osk_add_fog in the fragment */
+#ifdef OSK_NO_SHADOW
+    vLight = half4((half3)(amb_part + sun_part) * k, alpha);
+#else
+    half inv_w;
+    float k_sh;
+    osk_shadow_vs_evsm(cpos, vShUV, inv_w, k_sh);
+    vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
+    vSun = half4((half3)(sun_part * k_sh) * k, inv_w);
+#endif
 #ifdef OSK_SNOW
     vSnowW = (half)(osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y));
 #endif

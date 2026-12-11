@@ -11,6 +11,10 @@
  * them: an unused layer has weight 0. terrain4_f .. terrain1_f sample only the quadrant's own layers. */
 half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TEXCOORD2,
            half4 vFog : TEXCOORD3
+#ifndef OSK_NO_SHADOW
+           , half4 vSun : TEXCOORD4
+           , float2 vShUV : TEXCOORD5
+#endif
            , uniform sampler2D uLayer0 : TEXUNIT0
 #if OSK_TLAYERS > 1
            , uniform sampler2D uLayer1 : TEXUNIT1
@@ -23,6 +27,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TE
 #endif
 #if OSK_TLAYERS > 4
            , uniform sampler2D uLayer4 : TEXUNIT4
+#endif
+#ifndef OSK_NO_SHADOW
+           , uniform sampler2D uShadowMap : TEXUNIT6
 #endif
            ) : COLOR
 {
@@ -49,6 +56,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TE
     half w0 = (half)1.0 - dot(vWeights, half4(1.0, 1.0, 1.0, 1.0));
     c = c * w0 + t1 * vWeights.x + t2 * vWeights.y + t3 * vWeights.z + t4 * vWeights.w;
 #endif
+#ifdef OSK_NO_SHADOW
     c = osk_grade(osk_add_fog(c * vLight.rgb, vFog));
+#else
+    half sv = osk_shadow_evsm_raw(vShUV, vSun.a, uShadowMap);
+    c = osk_grade(osk_add_fog(c * (vLight.rgb + vSun.rgb * sv), vFog));
+#endif
     return half4(c, 1.0);
 }

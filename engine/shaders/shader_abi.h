@@ -104,19 +104,23 @@
 #define OSK_F_POINT_LIGHT 38
 #define OSK_MAX_POINT_LIGHTS 8
 #define OSK_F_SUNVERT 54
-#define OSK_F_LAST 54
 #else
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb, w cone (draw.h)} */
 #define OSK_MAX_POINT_LIGHTS 4
 #define OSK_F_SUNVERT 38      /* weights of the sun-share attribute aSun's four values (osk/sunshade.h OSK_SUNVERTS): where the
                                * light is on its way now (they add up to 1) */
-#define OSK_F_LAST 38         /* the last row any program reads */
 #endif
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_CAM_RIGHT 35    /* T-PARTICLES: xyz camera right (world, unit; view row 0), w 0 (particle_v billboards) */
 #define OSK_F_CAM_UP 36       /* T-PARTICLES: xyz camera up (world, unit; view row 1), w 0 */
 #define OSK_F_WATER 37        /* rgb the weather's water multiplier (OskFrameView.water_mult), w 1 = the sky is reflected (0 indoors) */
-#define OSK_F_COUNT 64        /* reserved size (1 KiB) */
+/* Real-time directional shadow map + dynamic Skyrim-style macro sun-visibility map (slots 55..61, free in all builds). */
+#define OSK_F_SHADOW_M 55      /* 55..57: 3x4 rows of ShadowTexVP_CRW * Inv(ViewProj_CRW): cpos -> (u, v, light_depth) */
+#define OSK_F_SHADOW_PARAMS 58 /* x pcf texel offset, y depth bias, z near shadow strength (0..1), w caster normal bias */
+#define OSK_F_SUNMAP_M 59      /* 59..60: 2x4 rows of SunMapUV_CRW * Inv(ViewProj_CRW): cpos -> macro (u, v) */
+#define OSK_F_SUNMAP_PARAMS 61 /* x macro sun-visibility strength (0..1), y..w reserved */
+#define OSK_F_LAST 61          /* the last row any program reads */
+#define OSK_F_COUNT 64         /* reserved size (1 KiB) */
 
 /* ---- T-V3 per-draw block uDraw[] float4 slots (vertex default buffer), see PER-DRAW BLOCK above ---- */
 #define OSK_D_CLIP 0          /* 0..3: clip rows, dequantisation folded in */
@@ -194,7 +198,8 @@
     X(lodsnowpx_v) X(lodsnowpx_inst_v) X(lodsnowpx_cut_v) X(lodsnowpx_f) X(lodsnowpx_cut_f)               \
     X(litnm_snow_v) X(litnm_snow_inst_v) X(litnm_snow_pl1_v) X(litnm_snow_pl2_v) X(litnm_snow_plv_v)       \
     X(litnm_snow_f) X(litnm_snow_fast_f) X(litnm_snow_pl1_f) X(litnm_snow_pl1_fast_f)                      \
-    X(litnm_snow_pl2_f) X(litnm_snow_pl2_fast_f)
+    X(litnm_snow_pl2_f) X(litnm_snow_pl2_fast_f)                                                           \
+    X(shadow_v) X(shadow_at_v) X(shadow_skin_v) X(shadow_f) X(shadow_at_f)
 /* *_inst_v (T-M2): instanced twins of the uDraw programs (block rows as per-instance attributes iD0..iD8, inc_common.cg
  * OSK_DRAW_PARAMS), same varyings; drawn by sceGxmDrawInstanced (gfx_submit.c, gfx_inst.txt).
  * *_legacy_v (T-V3): the pre-T-V3 uModel versions of the 7 uDraw programs, identical varyings, used only by the

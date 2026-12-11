@@ -98,6 +98,9 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.flips_missed = g_gfx_extra.flips_missed;
     out.flip_late_us = g_gfx_extra.flip_late_us;
     out.gov_budget_ms = g_gfx_extra.gov_budget_ms;
+    out.shadow_draws = g_gfx_extra.shadow_draws;
+    out.shadow_tris = g_gfx_extra.shadow_tris;
+    out.shadow_us = g_gfx_extra.shadow_us;
     return &out;
 }
 
@@ -106,6 +109,7 @@ static u16 s_idx[2][GFX_MAX_DRAWS];
 static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
 static u8 s_at[GFX_MAX_DRAWS]; /* T-NEON2 (Plan #7): alpha-tested (discard) item for governor at_us */
 static u8 s_nospec[GFX_MAX_DRAWS]; /* T-NEON2 (Plan #7): static specular draw dropped beyond spec_dist */
+static u8 s_nosh[GFX_MAX_DRAWS];   /* 1 = use shadow-free twin (interior / night / outside shadow box) */
 static u8 s_pl_shed[GFX_MAX_DRAWS]; /* T-GOVPL: a point light reaches it but the governor's pl_px lever dropped the variant */
 /* T-LIGHTSETS (gfx/gfx_lightset.h): this frame's lights, the point-lit draw cap, and per draw-list item its light set
  * (key, set by pass A's workers), the set's number (game thread) and its projected radius (px, < 0 = no light reaches it) */
@@ -281,6 +285,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (sn == -2) return -2;
         if (sn >= 0) p = sn;
     }
+    if (s_nosh[i]) { /* Out-of-shadow-box / interior / night: zero shadow ALU & texture fetches */
+        int nsh = gfx_program_nosh_q(p, lazy);
+        if (nsh == -2) return -2;
+        if (nsh >= 0) p = nsh;
+    }
     return p;
 }
 static inline int item_prog(u32 i, const GfxSubDraw *d) { return item_prog_q(i, d, 1); }
@@ -418,7 +427,10 @@ void gfx_state_reset(void) {
     g_gfx.cur_vp = g_gfx.cur_fp = NULL;
     for (int i = 0; i < 5; i++) g_gfx.cur_tex[i] = NULL;
     g_gfx.cur_mat_ub = NULL;
-    if (g_gfx.ctx) sceGxmSetFragmentTexture(g_gfx.ctx, 5, gfx_texture_get(s_snow_noise)); /* only the snow programs read it */
+    if (g_gfx.ctx) {
+        sceGxmSetFragmentTexture(g_gfx.ctx, 5, gfx_texture_get(s_snow_noise)); /* only the snow programs read it */
+        gfx_shadow_bind_textures(); /* TEXUNIT6 = near shadow map, TEXUNIT7 = dynamic macro sun-visibility map */
+    }
     s_frag_dirty = 1;
     s_cur_alpha_ref = -1.0f;
 }
@@ -758,6 +770,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
     f->v[OSK_F_SCREEN][2] = -1.0f;
     f->v[OSK_F_SCREEN][3] = 1.0f;
+    gfx_shadow_fill_frame(f, v);
 }
 
 /* ---- E ABI draw ------------------------------------------------------------------------------- */
@@ -1545,6 +1558,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_sub_of[i] = NULL;
     s_nm[i] = 0;
     s_nospec[i] = 0;
+    s_nosh[i] = 0;
     s_at[i] = 0;
     s_pf[i] = 0;
     s_pl[i] = 0;
@@ -1683,6 +1697,27 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     if (s_pl[i] && !c->ls && !osk_gov_pl_keep(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i])) { /* T-GOVPL third lever */
         s_pl[i] = 0;
         s_pl_shed[i] = 1;
+    }
+    /* Route interiors, night, and draws outside the near shadow box to shadow-free *_nosh programs. */
+    if (!gfx_shadow_active()) {
+        s_nosh[i] = 1;
+    } else if (!it->bones && !it->lod) {
+        const f32 *sp = d->vb2 ? d->sphere : m->sphere;
+        if (sp[3] > 0.0f) {
+            const f32 *W = it->world;
+            f32 wx = sp[0], wy = sp[1], wz = sp[2], sr = sp[3];
+            if (W) {
+                f32 tx = W[0] * wx + W[1] * wy + W[2] * wz + W[3];
+                f32 ty = W[4] * wx + W[5] * wy + W[6] * wz + W[7];
+                f32 tz = W[8] * wx + W[9] * wy + W[10] * wz + W[11];
+                wx = tx; wy = ty; wz = tz;
+                f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+                if (s2 > 0.0f) sr *= sqrtf(s2);
+            }
+            if (!gfx_shadow_sphere_in_box(wx - c->view->cam_pos[0], wy - c->view->cam_pos[1],
+                                          wz - c->view->cam_pos[2], sr))
+                s_nosh[i] = 1;
+        }
     }
     s_tris[i] = tris;
     return 1;

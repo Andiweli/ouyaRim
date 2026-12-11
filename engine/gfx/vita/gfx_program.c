@@ -275,8 +275,11 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     if (err < 0) { GFX_LOGE("vertex program %s (layout %d): 0x%08X", vname, layout, err); return -1; }
     SceGxmBlendInfo bi;
     blend_info(blend, &bi);
-    err = sceGxmShaderPatcherCreateFragmentProgram(g_gfx.patcher, p->fid, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-                                                   SCE_GXM_MULTISAMPLE_NONE, blend ? &bi : NULL, p->vgxp, &p->fp);
+    const SceGxmOutputRegisterFormat out_fmt =
+        (blend == GFX_BLEND_SHADOW_F16) ? SCE_GXM_OUTPUT_REGISTER_FORMAT_HALF2 : SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4;
+    const SceGxmBlendInfo *bi_ptr = (blend && blend != GFX_BLEND_SHADOW_F16) ? &bi : NULL;
+    err = sceGxmShaderPatcherCreateFragmentProgram(g_gfx.patcher, p->fid, out_fmt,
+                                                   SCE_GXM_MULTISAMPLE_NONE, bi_ptr, p->vgxp, &p->fp);
     if (err < 0) {
         GFX_LOGE("fragment program %s (vs %s, blend %d): 0x%08X", fname, vname, blend, err);
         sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
@@ -365,6 +368,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
 /* T-M2: instanced twin of a per-draw-block vertex program, NULL for any other name */
 static const char *inst_vs(const char *vs) {
     static const char *const k[][2] = {{"lit_v", "lit_inst_v"},
+                                       {"lit_nosh_v", "lit_nosh_inst_v"},
                                        {"foliage_v", "foliage_inst_v"},
                                        {"foliage_nosoft_v", "foliage_nosoft_inst_v"},
                                        {"lod_v", "lod_inst_v"},
@@ -431,6 +435,7 @@ static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far
 static s16 s_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
 static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON, same convention */
 static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GFX_MAX_PROGRAMS]; /* T-NEON2 */
+static s16 s_nosh[GFX_MAX_PROGRAMS]; /* shadow-free twins for interiors / night / out-of-shadow-box */
 static s16 s_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
 static s16 s_snow[GFX_MAX_PROGRAMS]; /* T-SNOW */
 
@@ -446,13 +451,16 @@ int gfx_program_at_split(int idx, int *depth, int *colour) {
         int d = -1, c = -1;
         /* lit family only (lit_v / foliage_v / lod_v / treelod_v / grass_v / lit_skin*_v): their TEXCOORD0 uv and
          * TEXCOORD1.a opacity are what lit_at_f tests; effects (effect_at_f) keep their own discard program */
-        if (p->abi && p->blend == GFX_BLEND_NONE && (!strcmp(p->fname, "lit_at_f") || !strcmp(p->fname, "lit_snow_at_f"))) {
+        if (p->abi && p->blend == GFX_BLEND_NONE &&
+            (!strcmp(p->fname, "lit_at_f") || !strcmp(p->fname, "lit_at_nosh_f") || !strcmp(p->fname, "lit_snow_at_f"))) {
             char vs[32];
             memcpy(vs, p->vname, sizeof vs);
             vs[31] = 0;
             int layout = p->layout;
+            const char *cf = !strcmp(p->fname, "lit_snow_at_f") ? "lit_snow_f"
+                             : !strcmp(p->fname, "lit_at_nosh_f") ? "lit_nosh_f" : "lit_f";
             d = twin_get(vs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
-            c = d >= 0 ? twin_get(vs, p->fname[4] == 's' ? "lit_snow_f" : "lit_f", layout, GFX_BLEND_NONE) : -1;
+            c = d >= 0 ? twin_get(vs, cf, layout, GFX_BLEND_NONE) : -1;
             if (c < 0) d = -1;
         }
         s_at_depth[idx] = (s16)(d >= 0 ? d + 1 : -1);
@@ -503,10 +511,10 @@ int gfx_program_cut(int idx) {
     if (!p || !p->used) return -1;
     if (!s_cut[idx]) {
         static const char *const k[][4] = {{"lodmsn_v", "lodmsn_f", "lodmsn_cut_v", "lodmsn_cut_f"},
-                                           {"lod_v", "lit_f", "lod_cut_v", "lit_cut_f"},
-                                           {"lod_v", "lit_at_f", "lod_cut_v", "lit_at_cut_f"},
-                                           {"lodsnow_v", "lit_f", "lodsnow_cut_v", "lit_cut_f"},
-                                           {"lodsnow_v", "lit_at_f", "lodsnow_cut_v", "lit_at_cut_f"},
+                                           {"lod_v", "lit_nosh_f", "lod_cut_v", "lit_cut_f"},
+                                           {"lod_v", "lit_at_nosh_f", "lod_cut_v", "lit_at_cut_f"},
+                                           {"lodsnow_v", "lit_nosh_f", "lodsnow_cut_v", "lit_cut_f"},
+                                           {"lodsnow_v", "lit_at_nosh_f", "lodsnow_cut_v", "lit_at_cut_f"},
                                            {"lodsnowpx_v", "lodsnowpx_f", "lodsnowpx_cut_v", "lodsnowpx_cut_f"}};
         int t = -1;
         for (unsigned i = 0; p->draw.param && i < OSK_ARRAY_COUNT(k); i++)
@@ -669,6 +677,43 @@ int gfx_program_no_spec_q(int idx, int lazy) {
     return gfx_program_no_spec(idx);
 }
 
+/* Shadow-free twin for interiors, night, and exterior draws outside the near shadow box. */
+int gfx_program_nosh(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_nosh[idx]) {
+        const char *vs = NULL, *fs = NULL;
+        if (p->abi) {
+            if (!strcmp(p->vname, "lit_v")) {
+                if (!strcmp(p->fname, "lit_f")) { vs = "lit_nosh_v"; fs = "lit_nosh_f"; }
+                else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_nosh_v"; fs = "lit_at_nosh_f"; }
+            } else if (!strcmp(p->vname, "lit_pl4_v")) {
+                if (!strcmp(p->fname, "lit_f")) { vs = "lit_pl4_nosh_v"; fs = "lit_nosh_f"; }
+                else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_pl4_nosh_v"; fs = "lit_at_nosh_f"; }
+            } else if (!strcmp(p->vname, "lit_pl1_v")) {
+                if (!strcmp(p->fname, "lit_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_nosh_f"; }
+                else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_at_nosh_f"; }
+            } else if (!strcmp(p->vname, "terrain_v")) {
+                if (!strcmp(p->fname, "terrain_f")) { vs = "terrain_nosh_v"; fs = "terrain_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain4_f")) { vs = "terrain_nosh_v"; fs = "terrain4_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain3_f")) { vs = "terrain_nosh_v"; fs = "terrain3_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain2_f")) { vs = "terrain_nosh_v"; fs = "terrain2_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain1_f")) { vs = "terrain_nosh_v"; fs = "terrain1_nosh_f"; }
+            }
+        }
+        int t = (vs && fs) ? twin_get(vs, fs, p->layout, p->blend) : -1;
+        s_nosh[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_nosh[idx] > 0 ? s_nosh[idx] - 1 : -1;
+}
+
+int gfx_program_nosh_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_nosh[idx] && !lazy) return -2;
+    return gfx_program_nosh(idx);
+}
+
 /* T-SNOW: projected-snow twin. The per-vertex lit family gets lit_snow*_f, the
  * normal-mapped one litnm_snow*_f and drops its specular term, which pays for the snow (snow has no highlight,
  * and the block's eye row becomes the snow row). Glow-mapped and blended programs have no twin: drawn without snow. */
@@ -764,12 +809,12 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect2_fit_v", "effect2_fit_f", 2, 3},
     {"effect2_fit_v", "effect2_fit_pa_f", 2, 1},
     {"effect2_fit_v", "effect2_fit_pa_f", 2, 3},
-    {"foliage_pl4_v", "lit_at_f", 2, 0},
-    {"foliage_pl4_v", "lit_f", 2, 0},
-    {"foliage_v", "lit_at_f", 2, 0},
-    {"foliage_v", "lit_f", 2, 0},
-    {"grass_v", "lit_at_f", 1, 0},
-    {"grass_v", "lit_f", 1, 0},
+    {"foliage_pl4_v", "lit_at_nosh_f", 2, 0},
+    {"foliage_pl4_v", "lit_nosh_f", 2, 0},
+    {"foliage_v", "lit_at_nosh_f", 2, 0},
+    {"foliage_v", "lit_nosh_f", 2, 0},
+    {"grass_v", "lit_at_nosh_f", 1, 0},
+    {"grass_v", "lit_nosh_f", 1, 0},
     {"lit_pl4_v", "lit_at_f", 2, 0},
     {"lit_pl4_v", "lit_at_f", 2, 1},
     {"lit_pl4_v", "lit_f", 1, 0},
@@ -828,12 +873,12 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_spec_v", "litnm_spec_glow_f", 2, 0},
     {"lit_v", "lit_glow_f", 1, 0},
     {"lodmsn_v", "lodmsn_f", 1, 0}, /* + its T-LODHOLE cut twin */
-    {"lod_v", "lit_f", 1, 0}, {"lodsnow_v", "lit_f", 1, 0}, {"lodsnowpx_v", "lodsnowpx_f", 1, 0}, /* object LOD (T-LODSNOW) + their cut twins */
+    {"lod_v", "lit_nosh_f", 1, 0}, {"lodsnow_v", "lit_nosh_f", 1, 0}, {"lodsnowpx_v", "lodsnowpx_f", 1, 0}, /* object LOD (T-LODSNOW) + their cut twins */
     {"terrain_v", "terrain_f", 4, 0},
     {"terrain_v", "terrain4_f", 4, 0}, {"terrain_v", "terrain3_f", 4, 0},
     {"terrain_v", "terrain2_f", 4, 0}, {"terrain_v", "terrain1_f", 4, 0},
-    {"treelod_v", "lit_at_f", 1, 0},
-    {"treelod_v", "lit_f", 1, 0},
+    {"treelod_v", "lit_at_nosh_f", 1, 0},
+    {"treelod_v", "lit_nosh_f", 1, 0},
     {"water_v", "water_f", 1, 1},
     {"water_v", "water_f", 2, 1},
 };
@@ -891,6 +936,24 @@ static void programs_prewarm(void) {
                     int fdp, fcp;
                     if (gfx_program_at_split(fn, &fdp, &fcp))
                         twins += (gfx_program_inst(fdp) >= 0) + (gfx_program_inst(fcp) >= 0);
+                }
+            }
+            { /* Prewarm shadow-free twins (+ instanced & AT split) so out-of-box & interior draws never hitch. */
+                int nsh = gfx_program_nosh(pi);
+                if (nsh >= 0) {
+                    made++;
+                    if (gfx_program_inst(nsh) >= 0) twins++;
+                    int ndp, ncp;
+                    if (gfx_program_at_split(nsh, &ndp, &ncp))
+                        twins += (gfx_program_inst(ndp) >= 0) + (gfx_program_inst(ncp) >= 0);
+                }
+                int f = gfx_program_nm_far(pi);
+                if (f >= 0) {
+                    int fnsh = gfx_program_nosh(f);
+                    if (fnsh >= 0) {
+                        made++;
+                        if (gfx_program_inst(fnsh) >= 0) twins++;
+                    }
                 }
             }
             if (g_gfx.spec_dist > 0.0f) { /* T-NEON2 (Plan #7) non-specular twin prewarm */
@@ -971,5 +1034,6 @@ void gfx_programs_shutdown(void) {
     memset(s_plv, 0, sizeof s_plv);
     memset(s_fol_nosoft, 0, sizeof s_fol_nosoft);
     memset(s_no_spec, 0, sizeof s_no_spec);
+    memset(s_nosh, 0, sizeof s_nosh);
     memset(s_snow, 0, sizeof s_snow);
 }

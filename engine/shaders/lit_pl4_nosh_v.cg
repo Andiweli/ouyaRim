@@ -1,0 +1,4 @@
+/* lit_pl4_nosh_v.cg - per-vertex lit + 4 point lights without near shadow map (interiors/out-of-box). */
+#define OSK_PL4 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_vert.cg"

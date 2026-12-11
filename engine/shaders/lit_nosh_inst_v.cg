@@ -1,0 +1,3 @@
+/* lit_nosh_inst_v.cg - instanced twin of lit_nosh_v. */
+#define OSK_INST 1
+#include "lit_nosh_v.cg"

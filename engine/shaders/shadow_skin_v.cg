@@ -1,0 +1,20 @@
+/* shadow_skin_v.cg - real-time directional shadow map caster (skinned NPCs, horses, dragons, player). */
+#define OSK_SKIN 1
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float4 aBones, float4 aWeights,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float vDepth : TEXCOORD0)
+{
+    float4 r0, r1, r2;
+    osk_skin_rows(aBones, aWeights, r0, r1, r2);
+    float4 op = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+    float4 p = float4(dot(r0, op), dot(r1, op), dot(r2, op), 1.0);
+    float3 on = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
+    p.xyz -= on * (uFrame[OSK_F_SHADOW_PARAMS].w * 0.5);
+    float3 lp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
+    float zc = max(lp.z, 0.0);
+    oPos = float4(lp.x, lp.y, zc, 1.0);
+    vDepth = zc;
+}

@@ -87,6 +87,7 @@ static int build_variant(int idx, u32 f) {
     int discard = p->discard;
     if (f & OSK_GFX_DBG_NO_DISCARD) {
         swap_name(fs, "lit_at_f", "lit_f");
+        swap_name(fs, "lit_at_nosh_f", "lit_nosh_f");
         swap_name(fs, "effect_at_f", "effect_f");
         discard = 0;
     }

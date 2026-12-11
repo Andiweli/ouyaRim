@@ -29,7 +29,7 @@
 #endif
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD2,
-           half3 vSunTS : TEXCOORD3, half4 vFog : TEXCOORD4,
+           half4 vSunTS : TEXCOORD3, half4 vFog : TEXCOORD4,
 #ifdef OSK_SPEC
 #ifdef OSK_PL2
            half3 vHalfTS : TEXCOORD8,
@@ -55,6 +55,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_SS
            half3 vSoft : TEXCOORD8, half3 vHalfSS : TEXCOORD9,
+#else
+           float2 vShUV : TEXCOORD9,
+           uniform sampler2D uShadowMap : TEXUNIT6,
 #endif
 #ifdef OSK_EYE
            half3 vRefl : TEXCOORD6,
@@ -110,7 +113,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, OSK_SNOW_CUT(ramp, (half)tex2D(uNoise, vNoise).r));
 #endif
-    half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS));
+#ifdef OSK_SS
+    half sv = (half)1.0;
+#else
+    half sv = osk_shadow_evsm_litnm(vShUV, vSunTS.a, uShadowMap);
+#endif
+    half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * (saturate(dot(n, vSunTS.xyz)) * sv);
 #ifdef OSK_PL1
     {
         half d0 = dot(vL0, vL0);
@@ -130,7 +138,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_SS
     half4 ss = (half4)tex2D(uSubSpec, vUV);
-    direct += vSoft * ss.rgb;                       /* soft light through the subsurface map */
+    direct += vSoft * ss.rgb * sv;                  /* soft light through the subsurface map */
 #endif
     half3 c = d.rgb * (vAmb.rgb + vVC.rgb * direct);
 #ifdef OSK_SS
@@ -140,7 +148,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #else
         half nh = saturate(dot(n, vHalfSS)); /* (about a unit vector: no normalize) */
 #endif
-        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a;  /* MSN: _s only, no normal alpha */
+        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a * sv;  /* MSN: _s only, no normal alpha */
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif
@@ -152,7 +160,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #else
         half nh = saturate(dot(n, vHalfTS)); /* (about a unit vector: no normalize) */
 #endif
-        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a;
+        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a * sv;
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif

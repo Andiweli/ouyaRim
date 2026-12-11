@@ -7,6 +7,7 @@
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           uniform float4 uModel[3],
+          uniform sampler2D uSunMap : TEXUNIT0,
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
@@ -18,7 +19,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     float4 cpos = osk_clip(wp);
     oPos = cpos;
     vUV = aUV;
-    vLight = half4((half3)uFrame[OSK_F_GRADE + 2].rgb, (half)uMat[OSK_M_EMIT].a); /* T-LODLIGHT, gfx_submit.c lod_light */
     vFog = osk_fog(cpos);
-    vLight.rgb *= vFog.a; /* osk_add_fog in the fragment */
+    float mvis = osk_sunmap_vert_vis(cpos, uSunMap);
+    half3 total_l = (half3)uFrame[OSK_F_GRADE + 2].rgb * (vFog.a * (half)(0.48 + 0.52 * mvis));
+    vLight = half4(total_l, (half)uMat[OSK_M_EMIT].a);
 }

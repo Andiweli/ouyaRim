@@ -65,6 +65,7 @@
 #include "app/app_chargen.h"
 #include "app/app_skills.h"
 #include "world/world.h"
+#include "world/world_sunmap.h"
 #include <osk/emittance.h>
 #include <osk/effpal.h>
 #include <osk/snow.h>
@@ -1445,16 +1446,26 @@ static void snow_init_from_pak(void) {
     else s_snow_noise = osk_res_texture_acquire(osk_path_key("textures/effects/projectednoise.dds"), OSK_RES_PRIORITY_MUST), OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
 }
 
-/* sunshade.osk (osk/sunshade.h, optional): what the sun does not reach. ux0:data/opensk/sunshade.txt (host OSK_SUNSHADE) 0 = off */
+/* sunshade.osk (osk/sunshade.h, legacy offline precomputed shade): disabled by default in favor of
+ * the real-time directional shadow map + dynamic macro sun-visibility map; opt in with sunshade.txt / OSK_SUNSHADE = 1. */
+static int s_legacy_sunshade;
 static void shade_init_from_pak(void) {
+    char sw[32];
+    s_legacy_sunshade = app_toggle_str("sunshade.txt", "OSK_SUNSHADE", sw, sizeof sw) && sw[0] == '1';
+    if (!s_legacy_sunshade) { OSK_LOGI("app: legacy sunshade.osk OFF (using dynamic sunmap + real-time shadows)"); return; }
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SUNSHADE_KEY_PATH), &pak);
-    char sw[32];
-    if (!e || (app_toggle_str("sunshade.txt", "OSK_SUNSHADE", sw, sizeof sw) && sw[0] == '0')) { OSK_LOGI("app: no shade (sunshade.osk)"); return; }
+    if (!e) { OSK_LOGI("app: no shade (sunshade.osk)"); return; }
     void *p = malloc(e->size);
     if (!p) return;
     osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
     OSK_LOGI("app: %d references in the shade", osk_pak_read_sync(pak, e, 0, p, e->size) == (s64)e->size ? osk_world_shade_set(p, e->size) : -1);
+}
+
+static int app_sunmap_height(void *user, f32 wx, f32 wy, f32 *out_z) {
+    (void)user;
+    if (!A.col) return 0;
+    return osk_collision_terrain_height(A.col, wx, wy, out_z, NULL);
 }
 
 /* sun.txt (host env OSK_SUN): strength of the exterior sunlight in percent, 100 = Skyrim's own (default) */
@@ -1859,18 +1870,17 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         ac.world_form_id = A.cfg.world_form_id;
         ac.eager_sets = getenv("OSK_ACTOR_EAGER_SETS") != NULL; /* T-CHARS4 HOST: load + log every creature set at init */
         osk_actors_init(&ac);
-        { /* T-CHARS3 A/B: "<data_root>actor_sun_off" or "ux0:data/opensk/actor_sun_off.txt" (host: OSK_ACTOR_SUN_OFF=1) = every actor fully sunlit */
+        { /* Legacy per-actor binary sun probe: OFF by default (real-time shadow map + dynamic macro sunmap handle actors);
+           * opt in via sunshade.txt=1 or OSK_ACTOR_SUN_ON=1. */
             char path[512];
-            snprintf(path, sizeof path, "%sactor_sun_off", A.cfg.data_root ? A.cfg.data_root : "");
-            FILE *f = fopen(path, "rb");
-            int off = f != NULL;
-            if (f) fclose(f);
-            snprintf(path, sizeof path, "%sactor_sun_off.txt", osk_data_root()); /* HARDWARE: vita_auto --file trigger */
-            if (!off && (f = fopen(path, "rb")) != NULL) { off = 1; fclose(f); }
-            const char *ev = getenv("OSK_ACTOR_SUN_OFF");
-            if (ev && atoi(ev) != 0) off = 1;
-            osk_actors_set_sun_probe(!off);
-            OSK_LOGI("app: T-CHARS3 actor sun visibility %s", off ? "OFF (actor_sun_off)" : "on");
+            FILE *f;
+            int on = s_legacy_sunshade;
+            const char *ev = getenv("OSK_ACTOR_SUN_ON");
+            if (ev && atoi(ev) != 0) on = 1;
+            const char *eoff = getenv("OSK_ACTOR_SUN_OFF");
+            if (eoff && atoi(eoff) != 0) on = 0;
+            osk_actors_set_sun_probe(on);
+            OSK_LOGI("app: legacy actor sun probe %s", on ? "on" : "OFF (dynamic shadows)");
             /* T-ACTLOD A/B: far-actor detail threshold in px (0 = off): ux0:data/opensk/actor_detail_px.txt, host OSK_ACTOR_DETAIL_PX */
             f32 dpx = 64.f;
             snprintf(path, sizeof path, "%sactor_detail_px.txt", osk_data_root());
@@ -3076,7 +3086,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const u32 n0 = F->draws.count;
         osk_body_build_draws(&F->view, &F->draws);
         const f32 p[3] = {bf.pos[0], bf.pos[1], bf.pos[2] + 100.f};
-        const u8 shade = F->view.interior ? 0 : sun_probe_at(0x14u, p);
+        const u8 shade = (F->view.interior || !s_legacy_sunshade) ? 0 : sun_probe_at(0x14u, p);
         for (u32 k = n0; k < F->draws.count; k++) F->draws.items[k].sun_shade = shade;
         osk_mover_shadows_build(&F->view, bf.pos, shade < 128u, &F->draws);
     }
@@ -5357,10 +5367,11 @@ static void items_init(void) {
     osk_world_set_ref_gen_fn(app_ref_gen, NULL);
     osk_world_set_ref_candidate_fn(items_candidate, NULL);
     osk_world_set_sun_probe(sun_probe_at);
-    { /* body_shadows.txt / OSK_BODY_SHADOWS: 0 = people throw none */
+    { /* Legacy ShadowForge capsule stencil shadows: OFF by default (replaced by real-time directional shadow map);
+       * opt in with body_shadows.txt / OSK_BODY_SHADOWS = 1. */
         char sw[16];
-        const int off = app_toggle_str("body_shadows.txt", "OSK_BODY_SHADOWS", sw, sizeof sw) && sw[0] == '0';
-        osk_mover_shadows_set(!off);
+        const int on = app_toggle_str("body_shadows.txt", "OSK_BODY_SHADOWS", sw, sizeof sw) && sw[0] == '1';
+        osk_mover_shadows_set(on);
     }
     OskQuestSys *qs = osk_quest_app_sys();
     items_quest_hook(qs);
@@ -6164,15 +6175,22 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             osk_pak_mount(path);
         }
     }
-    { /* optional: what the sun does not reach (osk/sunshade.h), and the models split for it (osk-mesh --sun-split) */
-        char path[512];
-        static const char *const k_sun[3] = {"sunshade.osk", "meshes_sun.osk", "sunverts.osk"};
-        for (u32 k = 0; k < 3; k++) {
-            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_sun[k]);
-            OskFile probe;
-            if (osk_file_open(&probe, path) != OSK_OK) continue;
-            osk_file_close(&probe);
-            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (shade)", path);
+    { /* Legacy offline precomputed sun shade archives: only mounted when explicitly opted in via sunshade.txt / sunverts.txt = 1 */
+        char sw[16];
+        const int mount_sh = app_toggle_str("sunshade.txt", "OSK_SUNSHADE", sw, sizeof sw) && sw[0] == '1';
+        const int mount_sv = app_toggle_str("sunverts.txt", "OSK_SUNVERTS", sw, sizeof sw) && sw[0] == '1';
+        if (mount_sh || mount_sv) {
+            char path[512];
+            static const char *const k_sun[3] = {"sunshade.osk", "meshes_sun.osk", "sunverts.osk"};
+            for (u32 k = 0; k < 3; k++) {
+                if (k < 2 && !mount_sh) continue;
+                if (k == 2 && !mount_sv) continue;
+                snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_sun[k]);
+                OskFile probe;
+                if (osk_file_open(&probe, path) != OSK_OK) continue;
+                osk_file_close(&probe);
+                if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (legacy shade)", path);
+            }
         }
     }
     { /* optional: the map screen's clouds and land textures (osk/worldmap.h) */
@@ -6368,6 +6386,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     if (!A.col) { OSK_LOGE("app: collision world alloc failed (%u bytes)", (unsigned)col_bytes); return OSK_ERR_NOMEM; }
     osk_collision_set_exterior(A.col, 1);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
+    osk_sunmap_init();
+    osk_sunmap_set_height_fn(app_sunmap_height, NULL);
     for (u32 i = 0; i < COL_SLOTS; i++) A.col_slots[i].buf = (u8 *)malloc(COL_PAYLOAD_MAX);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)(COL_SLOTS * COL_PAYLOAD_MAX));
     if ((r = scol_init(cfg->budget_collision_mb)) != OSK_OK) { OSK_LOGE("app: static collision heap alloc failed"); return r; }
@@ -6964,6 +6984,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     osk_world_build_draws(&F->view, &F->draws);
+    osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");
     osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
@@ -7073,6 +7094,7 @@ void osk_app_shutdown(void) {
     osk_dialogue_shutdown();
     osk_quest_shutdown();
     osk_grass_shutdown();
+    osk_sunmap_shutdown();
     osk_particles_menu_shutdown();
     osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
     free(s_ptc_payload);

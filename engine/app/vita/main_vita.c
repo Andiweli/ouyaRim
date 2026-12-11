@@ -73,6 +73,7 @@
 #include "ui/ui_model.h"
 #include "ui/ui_swf.h"
 #include "world/world.h"
+#include "world/world_sunmap.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1118,10 +1119,10 @@ int main(void) {
         const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
         osk_gfx_set_snow(ramps, nr);
     }
-    FILE *svf = fopen("ux0:data/opensk/sunverts.txt", "r"); /* 0 = off (A/B) */
-    const int sv_off = svf && fgetc(svf) == '0';
+    FILE *svf = fopen("ux0:data/opensk/sunverts.txt", "r"); /* legacy opt-in: 1 = on (default OFF) */
+    const int sv_on = svf && fgetc(svf) == '1';
     if (svf) fclose(svf);
-    if (!sv_off) { /* the shade of placed things per vertex (sunverts.osk) */
+    if (sv_on) { /* legacy precomputed per-vertex shade (sunverts.osk) */
         static const OskWorldSunVertsGpu k_sun = {osk_gfx_sunverts_alloc, osk_gfx_sunverts_write, osk_gfx_sunverts_free};
         osk_gfx_sunverts_prewarm();
         osk_world_set_sunverts_gpu(&k_sun);
@@ -1479,9 +1480,16 @@ int main(void) {
         osk_ui_model_tick(&in, &F->view, dt);
         backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
         const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !osk_ui_model_alone() && !map && osk_gfx_rt_record(); /* T-RT */
+        OskSunMapView smv;
+        osk_sunmap_get_view(&smv);
         if (!rt_frame) {
             osk_gfx_rt_sync();
+            osk_gfx_set_sunmap(smv.pixels, smv.width, smv.height, smv.origin_x, smv.origin_y, smv.world_span, smv.strength, smv.generation);
+            if (!map && s_backdrop != 2 && !osk_ui_model_alone() && !s_under_local)
+                osk_gfx_shadow_prepare(&F->view, &F->draws);
             osk_gfx_begin_frame();
+        } else {
+            osk_gfx_set_sunmap(smv.pixels, smv.width, smv.height, smv.origin_x, smv.origin_y, smv.world_span, smv.strength, smv.generation);
         }
         const OskAppFrame *seen = map ? map : F;
         osk_gfx_set_sky_textures(seen->sky_tex[0], seen->sky_tex[1]); /* planar fallback cloud layers (0 = dome only) */

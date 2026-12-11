@@ -1,4 +1,5 @@
 /* T-LODHOLE: lit_at_f discarding the fragments over hidden cells (after lod_cut_v). */
 #define OSK_ALPHA_TEST 1
 #define OSK_LOD_CUT 1
+#define OSK_NO_SHADOW 1
 #include "inc_lit_frag.cg"

@@ -89,7 +89,8 @@ enum {
 };
 
 enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4,
-       GFX_BLEND_DEPTH_ONLY = 5 /* T-ALPHA: colour mask NONE, no blending (alpha-test depth pre-pass programs) */ };
+       GFX_BLEND_DEPTH_ONLY = 5, /* T-ALPHA: colour mask NONE, no blending (alpha-test depth pre-pass programs) */
+       GFX_BLEND_SHADOW_F16 = 6  /* real-time shadow map depth writer (F16_R color target, HALF2 output, no blend) */ };
 /* Any other NiAlphaProperty src/dst pair (0..10 each, NiAlphaProperty::AlphaFunction) as a blend id. */
 #define GFX_BLEND_NI(src, dst) (0x100 | (((src) & 0xF) << 4) | ((dst) & 0xF))
 
@@ -193,6 +194,8 @@ int gfx_program_foliage_nosoft_q(int idx, int lazy);
 /* T-NEON2 (Plan #7, spec_dist.txt): non-specular twin of litnm_spec_v + litnm_spec*_f. */
 int gfx_program_no_spec(int idx);
 int gfx_program_no_spec_q(int idx, int lazy);
+int gfx_program_nosh(int idx);
+int gfx_program_nosh_q(int idx, int lazy);
 /* T-SNOW (osk/snow.h): projected-snow twin of a static lit / normal-mapped program, opaque or alpha-tested; -1 when none. */
 int gfx_program_snow(int idx);
 int gfx_program_snow_q(int idx, int lazy);
@@ -252,6 +255,7 @@ typedef struct GfxExtraStats {
     u32 flips_missed;
     s32 flip_late_us;
     f32 gov_budget_ms;
+    u32 shadow_draws, shadow_tris, shadow_us;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 int gfx_flip_late_take(void);
@@ -556,6 +560,16 @@ int gfx_ui_image_of(const GfxMem *m, u32 w, u32 h); /* RGBA8, w a multiple of 8;
 void gfx_localmap_render(void);
 int gfx_localmap_image(void);
 void gfx_localmap_bind_fog(void);
+/* Real-time directional shadow map + dynamic macro sun-visibility map (gfx_shadow.c). */
+int gfx_shadow_init(void);
+void gfx_shadow_shutdown(void);
+void gfx_shadow_set_inputs(const OskFrameView *view, const OskDrawList *list);
+void gfx_shadow_render(void);
+struct OskShFrame;
+void gfx_shadow_fill_frame(struct OskShFrame *f, const OskFrameView *v);
+void gfx_shadow_bind_textures(void);
+int gfx_shadow_active(void);
+int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r);
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);
 int gfx_text_record_begin(void);

@@ -1328,6 +1328,7 @@ static int box_visible(const OskFrameView *v, const f32 w[12], const f32 c[3], c
  * walkways up to ~38 units into them (HOST ground audit 2026-12-09); it stays the fallback when no collision is hit
  * (statics not streamed yet). */
 #define GROUND_STEP 32.f
+static f32 ground_any(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok);
 static f32 ground_z(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok) {
     *ok = 0;
     if (!col) return z_hint;
@@ -1487,19 +1488,19 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->t_idle = rng_f(&a->rng) * G.sets[set].clip[CLIP_IDLE].duration;
     a->sched_t = 0.f;
     int ok = 0;
-    f32 gz = ground_z(col, a->pos[0], a->pos[1], a->pos[2], &ok);
+    f32 gz = ground_any(col, a->pos[0], a->pos[1], a->pos[2], &ok);
     a->hover = 0.f;
     if ((G.sets[set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM)) && ok && a->pos[2] > gz - 8.f && a->pos[2] - gz < 1024.f) {
         a->hover = a->pos[2] > gz ? a->pos[2] - gz : 0.f; /* T-CHARS4: wisps, wraiths, fish keep their height */
         a->on_terrain = 1;
     } else if (ok && !(G.sets[set].set_flags & OSK_ASET_DRAGON) &&
-               ((gz >= a->pos[2] && gz - a->pos[2] < 48.f) || (gz < a->pos[2] && a->pos[2] - gz < 256.f))) {
-        /* Ground spawned actors cleanly even if ESP placement sits >24 u above floor/terrain. */
+               ((gz >= a->pos[2] && gz - a->pos[2] < 48.f) || (gz < a->pos[2] && a->pos[2] - gz < 48.f))) {
+        /* Ground spawned actors cleanly on sloped terrain without pulling bridge/porch NPCs down onto terrain beneath. */
         a->on_terrain = 1;
     } else {
         a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
     }
-    if (a->on_terrain) a->pos[2] = gz + a->hover;
+    if (a->on_terrain && !ref_dead(ref_id)) a->pos[2] = gz + a->hover;
     a->ground_t = 0.25f + rng_f(&a->rng); /* first re-probe (staggered) */
     a->sun_vis = -1.f; /* T-CHARS3: unknown until the first probe (snaps, no fade-in) */
     a->sun_target = 1.f;
@@ -1941,8 +1942,9 @@ static void furn_start_exit(Actor *a) {
 }
 
 static void furn_cancel(Actor *a) {
-    /* If cancelled while elevated on furniture (bed/chair/bench), return to the grounded entry point and re-probe. */
-    if (a->furn_state >= FS_ENTER && (a->furn_from[0] != 0.f || a->furn_from[1] != 0.f)) {
+    /* Only return to furn_from if cancelled while elevated (bed/chair/bench) above the grounded entry point. */
+    if (a->furn_state >= FS_ENTER && a->furn_state < FS_EXIT &&
+        (a->furn_from[0] != 0.f || a->furn_from[1] != 0.f) && a->pos[2] - a->furn_from[2] > 8.f) {
         f32 dx = a->pos[0] - a->furn_from[0], dy = a->pos[1] - a->furn_from[1];
         if (dx * dx + dy * dy < 256.f * 256.f) {
             a->pos[0] = a->furn_from[0];
@@ -3892,12 +3894,13 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
              * it was placed on streamed in sits below that surface, out of reach of a probe from its feet */
             f32 hx = a->pos[0] - a->home[0], hy = a->pos[1] - a->home[1], zh = a->pos[2];
             if (hx * hx + hy * hy < 64.f * 64.f && a->home[2] > zh && a->home[2] - zh < 48.f) zh = a->home[2];
-            f32 gz = ground_z(col, a->pos[0], a->pos[1], zh, &gok);
+            /* Use ground_any so actors on navmesh porches/bridges/upper floors are never pulled down onto terrain beneath. */
+            f32 gz = ground_any(col, a->pos[0], a->pos[1], zh, &gok);
             if (gok) {
                 f32 target_z = gz + a->hover;
                 f32 dz = target_z - a->pos[2];
-                /* Snap up up to 96 u (newly streamed docks/bridges/floors); snap down up to 512 u (prevents floating NPCs). */
-                if ((dz >= 0.f && dz < 96.f) || (dz < 0.f && dz > -512.f)) {
+                /* Snap up up to 96 u (newly streamed docks/bridges/floors); snap down up to 48 u (never drag through decks). */
+                if ((dz >= 0.f && dz < 96.f) || (dz < 0.f && dz > -48.f)) {
                     a->on_terrain = 1;
                     a->pos[2] = target_z;
                 }

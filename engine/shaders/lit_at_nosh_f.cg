@@ -1,0 +1,4 @@
+/* lit_at_nosh_f.cg - fast 3-varying 1-texture alpha-tested fragment shader (foliage, grass, tree LODs). */
+#define OSK_ALPHA_TEST 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_frag.cg"

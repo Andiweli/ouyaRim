@@ -32,6 +32,7 @@ static int rt_main(void *arg) {
     for (;;) {
         osk_sem_wait(&RT.go);
         u64 t0 = gfx_time_us();
+        gfx_shadow_set_inputs(&RT.view, &RT.list);
         osk_gfx_begin_frame();
         osk_gfx_submit(&RT.view, &RT.list);
         osk_gfx_end_frame();

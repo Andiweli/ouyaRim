@@ -1,0 +1,4 @@
+/* terrain3_nosh_f.cg - 3-layer terrain fragment shader without near shadow map. */
+#define OSK_TLAYERS 3
+#define OSK_NO_SHADOW 1
+#include "terrain_f.cg"

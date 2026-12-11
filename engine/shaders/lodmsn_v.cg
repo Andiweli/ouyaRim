@@ -20,6 +20,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
           OSK_DRAW_PARAMS
 #endif
+          uniform sampler2D uSunMap : TEXUNIT0,
           out float4 oPos : POSITION,
 #ifdef OSK_LOD_CUT
           out float2 vCut : TEXCOORD5,
@@ -56,6 +57,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
      * ambient's change with the slope, CAM_POS.w (the block's vertices carry no normals, so n is straight up). */
     float scale = uFrame[OSK_F_GRADE + 2].w, slope = uFrame[OSK_F_CAM_POS].w;
     vAmb = half4((half3)((amb + uMat[OSK_M_EMIT].rgb) * scale - slope) * aColor.rgb, (half)slope);
-    vSunCol = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * scale) * aColor.rgb;
+    float mvis = osk_sunmap_vert_vis(cpos, uSunMap);
+    vSunCol = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * (scale * mvis)) * aColor.rgb;
     vFog = osk_fog(cpos);
 }

@@ -22,11 +22,17 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
 #ifdef OSK_PL4
           uniform float4 uModel[3],
 #endif
+          uniform sampler2D uSunMap : TEXUNIT0,
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
           out half4 vWeights : TEXCOORD2,
-          out half4 vFog : TEXCOORD3)
+          out half4 vFog : TEXCOORD3
+#ifndef OSK_NO_SHADOW
+          , out half4 vSun : TEXCOORD4
+          , out float2 vShUV : TEXCOORD5
+#endif
+          )
 {
 #ifdef OSK_VS_LEGACY
     float3 wp = osk_world_pos(aPos, uModel);
@@ -34,20 +40,30 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     float4 q1 = float4(aPos.xyz, 1.0);
     vUV = float2(dot(uMat[OSK_M_EXTRA0], q1), dot(uMat[OSK_M_EXTRA1], q1));
     float3 n = normalize(osk_world_dir(aNormal, uModel));
-    vLight = half4((half3)osk_vertex_light(n) * aColor.rgb, 1.0);
+    float3 amb_part = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
 #else
     float4 cpos = osk_d_clip(uDraw, aPos.xyz);
     vUV = aPos.xy * float2(uMat[OSK_M_EXTRA0].x, uMat[OSK_M_EXTRA1].y) + float2(uMat[OSK_M_EXTRA0].w, uMat[OSK_M_EXTRA1].w);
     float3 n = normalize(aNormal);
-    float3 light = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb +
-                   uFrame[OSK_F_SUN_COLOR].rgb * (saturate(dot(n, uDraw[OSK_D_SUN].xyz)) * aColor.a); /* a: the sun it gets (osk-sunshade --land) */
+    float3 amb_part = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uDraw[OSK_D_SUN].xyz));
 #ifdef OSK_PL4
-    light += osk_point_lights(osk_world_pos(aPos, uModel), normalize(osk_world_dir(aNormal, uModel)));
+    amb_part += osk_point_lights(osk_world_pos(aPos, uModel), normalize(osk_world_dir(aNormal, uModel)));
 #endif
-    vLight = half4((half3)light * aColor.rgb, 1.0);
 #endif
     oPos = cpos;
     vWeights = aWeights;
     vFog = osk_fog(cpos);
-    vLight.rgb *= vFog.a; /* osk_add_fog in the fragment */
+    sun_part *= osk_sunmap_vert_vis(cpos, uSunMap);
+    half3 k = aColor.rgb * vFog.a;
+#ifdef OSK_NO_SHADOW
+    vLight = half4((half3)(amb_part + sun_part) * k, 1.0);
+#else
+    half inv_w;
+    float k_sh;
+    osk_shadow_vs_evsm(cpos, vShUV, inv_w, k_sh);
+    vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, 1.0);
+    vSun = half4((half3)(sun_part * k_sh) * k, inv_w);
+#endif
 }

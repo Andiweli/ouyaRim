@@ -1,0 +1,3 @@
+/* lit_nosh_v.cg - per-vertex lit without near shadow map (interiors, night, out-of-shadow-box). */
+#define OSK_NO_SHADOW 1
+#include "inc_lit_obj.cg"

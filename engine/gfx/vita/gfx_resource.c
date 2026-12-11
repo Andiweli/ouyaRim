@@ -398,7 +398,7 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         return;
     }
     switch (m->shader_class) {
-    case OSK_SHADER_FOLIAGE: *vs = "foliage_v"; *fs = at ? "lit_at_f" : "lit_f"; return;
+    case OSK_SHADER_FOLIAGE: *vs = "foliage_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; return;
     case OSK_SHADER_WATER: *vs = "water_v"; *fs = "water_f"; return;
     case OSK_SHADER_SKY: *vs = "sky_v"; *fs = "sky_f"; return;
     case OSK_SHADER_LOD:
@@ -406,7 +406,7 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         else if ((m->flags & OSK_MAT_LOD_SNOW) && (m->flags & OSK_MAT_NORMAL_MAP) && layout == OSK_VF_STATIC && !at) {
             *vs = "lodsnowpx_v"; *fs = "lodsnowpx_f"; /* T-LODSNOW per pixel */
         }
-        else { *vs = (m->flags & OSK_MAT_LOD_SNOW) && layout == OSK_VF_STATIC ? "lodsnow_v" : "lod_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        else { *vs = (m->flags & OSK_MAT_LOD_SNOW) && layout == OSK_VF_STATIC ? "lodsnow_v" : "lod_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; }
         return;
     default: /* LIT, LIT_NM, SKIN, HAIR */
         if (glow_mapped(m, layout)) { /* T-INTROVIS */
@@ -417,7 +417,8 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         }
         if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f) { *vs = "litnm_spec_v"; *fs = "litnm_spec_f"; }
         else if (nm) { *vs = "litnm_v"; *fs = "litnm_f"; }
-        else { *vs = (m->flags & OSK_MAT_TREE_ANIM) ? "foliage_v" : "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; }
+        else if (m->flags & OSK_MAT_TREE_ANIM) { *vs = "foliage_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; }
+        else { *vs = "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; }
         return;
     }
 }
@@ -474,9 +475,9 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
         const char *vs, *fs;
         abi_pair(m, layout, blend, &vs, &fs);
-        /* W2 synthetic meshes (world/synth_mesh.h): dedicated vertex programs, lit_at_f fragment */
-        if (synth == OSK_SYNTH_TREELOD && layout == OSK_VF_STATIC) { vs = "treelod_v"; fs = "lit_at_f"; }
-        else if (synth == OSK_SYNTH_GRASS && layout == OSK_VF_STATIC) { vs = "grass_v"; fs = "lit_at_f"; }
+        /* W2 synthetic meshes (world/synth_mesh.h): dedicated vertex programs, fast 3-varying fragment */
+        if (synth == OSK_SYNTH_TREELOD && layout == OSK_VF_STATIC) { vs = "treelod_v"; fs = "lit_at_nosh_f"; }
+        else if (synth == OSK_SYNTH_GRASS && layout == OSK_VF_STATIC) { vs = "grass_v"; fs = "lit_at_nosh_f"; }
         if (has_blob(vs) && has_blob(fs)) p = gfx_program_get(vs, fs, layout, blend);
         if (p >= 0 && !synth) {
             const char *pvs, *pfs;

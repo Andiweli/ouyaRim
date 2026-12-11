@@ -682,6 +682,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (gfx_resources_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_text_init() < 0) return OSK_ERR_GPU;
     if (gfx_sky_init() < 0) return OSK_ERR_NOMEM;
+    if (gfx_shadow_init() < 0) GFX_LOGE("shadow: init failed, continuing without near shadows");
     {   /* diagnostics: A/B the state sort without rebuilding (file presence = producer order) */
         SceIoStat st;
         if (sceIoGetstat("ux0:data/opensk/gfx_world_order", &st) >= 0) g_gfx.cfg.flags |= OSK_GFX_F_WORLD_ORDER;
@@ -830,6 +831,7 @@ void osk_gfx_shutdown(void) {
     /* Shutdown is the one place a full GPU drain is allowed. */
     sceGxmDisplayQueueFinish();
     sceGxmFinish(g_gfx.ctx);
+    gfx_shadow_shutdown();
     gfx_resources_shutdown();
     gfx_programs_shutdown();
     sceGxmShaderPatcherDestroy(g_gfx.patcher);
@@ -890,6 +892,7 @@ void osk_gfx_begin_frame(void) {
     res_apply(g_gfx.res_next); /* T-M3 render size (no-op unless it or the back buffer's surface changes) */
     gfx_localmap_render();
     g_gfx.begin_scene_us = gfx_time_us();
+    gfx_shadow_render();
     sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);
     g_gfx_extra_building.wait_begin_us = (u32)(gfx_time_us() - wait_t0 - dbg_us); /* T-P3 */
@@ -956,10 +959,11 @@ void osk_gfx_end_frame(void) {
     if (g_gfx.frame % g_osk_stats_period == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
         u32 mb_u, mb_r, mb_z, mb_p;
         gfx_matblock_stats(&mb_u, &mb_r, &mb_z, &mb_p);
-        GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u transl %u skin %u sky %u pl %u skip %u submit %.2f ms%s",
+        GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u transl %u skin %u sky %u pl %u skip %u sh %u/%u/%uus submit %.2f ms%s",
                  g_gfx.frame, s->draw_calls, s->triangles, s->program_changes, s->texture_changes, g_gfx_extra.ub_binds,
                  g_gfx_extra.translucent_draws, g_gfx_extra.skinned_draws, g_gfx_extra.sky_draws, g_gfx_extra.point_lights,
-                 g_gfx_skipped_submeshes, (double)s->cpu_submit_ms,
+                 g_gfx_skipped_submeshes, g_gfx_extra.shadow_draws, g_gfx_extra.shadow_tris, g_gfx_extra.shadow_us,
+                 (double)s->cpu_submit_ms,
                  (g_gfx.cfg.flags & OSK_GFX_F_WORLD_ORDER) ? " (world order)" : (g_gfx.sort_legacy ? " (legacy sort)" : ""));
         if (g_gfx.cpu_skin || g_gfx.inst_merge || g_gfx.pl1_spec || g_gfx.spec_dist > 0.0f) /* T-NEON / T-NEON2 */
             GFX_LOGI("T-NEON f%u: cpu_skin %u draws %u verts %u us (%.2f us/vert, %u fallback), merged_saved %u, pl1 %u, "

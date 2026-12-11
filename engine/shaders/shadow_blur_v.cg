@@ -1,0 +1,21 @@
+/* shadow_blur_v.cg - 1-pass 4-tap rotated hardware-bilinear blur (16-texel Gaussian footprint, zero dependent reads). */
+#include "inc_common.cg"
+
+void main(float4 aPos,
+          out float4 oPos : POSITION,
+          out float2 vUV0 : TEXCOORD0,
+          out float2 vUV1 : TEXCOORD1,
+          out float2 vUV2 : TEXCOORD2,
+          out float2 vUV3 : TEXCOORD3)
+{
+    oPos = float4(aPos.x, aPos.y, 0.0, 1.0);
+    float s = uFrame[OSK_F_SHADOW_PARAMS].z; /* 0.5 * (res - 4) / res -> pixel-exact with 2-texel inset viewport */
+    float2 uv = float2(aPos.x * s + 0.5, -aPos.y * s + 0.5);
+    float r = uFrame[OSK_F_SHADOW_PARAMS].x; /* ~1.05 / res */
+    float2 d0 = float2( 0.9239,  0.3827) * r;
+    float2 d1 = float2(-0.3827,  0.9239) * r;
+    vUV0 = uv + d0;
+    vUV1 = uv + d1;
+    vUV2 = uv - d0;
+    vUV3 = uv - d1;
+}

@@ -254,4 +254,79 @@ half3 osk_grade_full(half3 c)
     return osk_grade(c * (half)uFrame[OSK_F_GRADE + 1].w + (half3)uFrame[OSK_F_GRADE + 1].rgb);
 }
 
+/* ---------------- real-time shadows + dynamic macro sun visibility ---------------- */
+
+/* Clip-space -> orthographic shadow-map (u, v, light_depth) via precomposed ShadowTexVP * InvViewProj. */
+float3 osk_shadow_coord(float4 cpos)
+{
+    return float3(dot(uFrame[OSK_F_SHADOW_M + 0], cpos),
+                  dot(uFrame[OSK_F_SHADOW_M + 1], cpos),
+                  dot(uFrame[OSK_F_SHADOW_M + 2], cpos));
+}
+
+/* Dynamic Skyrim-style macro sun visibility sampled ONCE PER VERTEX (vertex texture unit 0).
+ * 128x128 heightfield + building canopy map = 256 u/texel (~3.65m), coarser than every mesh vertex grid,
+ * so vertex sampling is visually identical to fragment sampling at ~10x lower GPU cost and 0 extra varyings! */
+float osk_sunmap_vert_vis(float4 cpos, sampler2D uSunMap)
+{
+    float2 uv = float2(dot(uFrame[OSK_F_SUNMAP_M + 0], cpos),
+                       dot(uFrame[OSK_F_SUNMAP_M + 1], cpos));
+    float2 e2 = abs(uv - 0.5);
+    float fade = saturate((0.49 - max(e2.x, e2.y)) * 16.0) * uFrame[OSK_F_SUNMAP_PARAMS].x;
+    return lerp(1.0, (float)tex2Dlod(uSunMap, float4(uv, 0.0, 0.0)).r, fade);
+}
+
+/* Single-tap hardware-bilinear Exponential Variance Shadow Map (EVSM) evaluation.
+ * 512x512 F16F16_GR blurred with 1-pass 4-tap rotated bilinear filter (16-texel footprint) + hardware LINEAR.
+ * inv_w = exp2(4.0 - shz * 8.0) is computed ONCE PER VERTEX -> ZERO exp2() in every fragment shader! */
+half osk_shadow_evsm_raw(float2 uv, half inv_w, sampler2D uShadowMap)
+{
+    half2 m = (half2)tex2D(uShadowMap, uv).rg;
+    half mx = m.x * inv_w;
+    half my = (m.y * inv_w) * inv_w;
+    half d = max((half)1.0 - mx, (half)0.0);
+    half var = max(my - mx * mx, (half)0.0014);
+    half p = var / (var + d * d);
+    return saturate(p * (half)1.3333 - (half)0.3333);
+}
+
+/* Compute shadow UV, pre-warped inv_w = exp2(4 - 8*shz), and smooth shadow-box edge fade in the vertex shader. */
+void osk_shadow_vs_evsm(float4 cpos, out float2 uv, out half inv_w, out float k_sh)
+{
+    float3 sh = osk_shadow_coord(cpos);
+    uv = sh.xy;
+    float shz = sh.z - uFrame[OSK_F_SHADOW_PARAMS].y;
+    inv_w = (sh.z < 0.995) ? (half)exp2(4.0 - shz * 8.0) : (half)256.0;
+    float2 e2 = abs(sh.xy - 0.5);
+    float edge = saturate((0.46 - max(e2.x, e2.y)) * 10.0);
+    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
+}
+
+/* Per-vertex near shadow lookup (used by grass_v: ~3k vertices total -> full smooth grass shadows at 0 fragment cost). */
+float osk_shadow_vert_vis(float4 cpos, sampler2D uShadowMap)
+{
+    float3 sh = osk_shadow_coord(cpos);
+    float2 e2 = abs(sh.xy - 0.5);
+    float edge = saturate((0.46 - max(e2.x, e2.y)) * 10.0);
+    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    float k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
+    float2 m = tex2Dlod(uShadowMap, float4(sh.xy, 0.0, 0.0)).rg;
+    float inv_w = exp2(4.0 - (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 8.0);
+    float mx = m.x * inv_w;
+    float my = (m.y * inv_w) * inv_w;
+    float d = max(1.0 - mx, 0.0);
+    float var = max(my - mx * mx, 0.0014);
+    float p = var / (var + d * d);
+    float sv = saturate(p * 1.3333 - 0.3333);
+    return lerp(1.0, sv, k_sh);
+}
+
+/* Single-tap EVSM for normal-mapped shaders (inv_w >= 256 outside z-range -> auto-lit, 0 branch!). */
+half osk_shadow_evsm_litnm(float2 uv, half inv_w, sampler2D uShadowMap)
+{
+    half raw = osk_shadow_evsm_raw(uv, inv_w, uShadowMap);
+    return (half)1.0 - (half)uFrame[OSK_F_SHADOW_PARAMS].z * ((half)1.0 - raw);
+}
+
 #endif
