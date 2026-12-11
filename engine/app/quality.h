@@ -2,9 +2,9 @@
  * frame-cost governor, grass, point lights, fragment program LOD). Owner: lead (engine/app). Contract: INTERFACES.md
  * "Quality profiles (T-M3)".
  *
- *   m1  30 fps (vblank interval 2), 960x544: exactly the engine defaults, no profile applied (the default)
+ *   m1  30 fps (vblank interval 2), 960x544: exactly the engine defaults, no profile applied (the host default)
  *   m2  40 fps on the fixed 60 Hz panel: alternating 2/1-vblank presentation, 25 ms frame budget
- *   m3  60 fps (vblank interval 1), 16.7 ms frame budget, reduced-feature profile
+ *   m3  60 fps (vblank interval 1), 16.7 ms frame budget: the Vita default
  *
  * Selection: Vita ux0:data/opensk/quality.txt, host (osk-sim) env OSK_QUALITY. Text = a profile name optionally
  * followed by key=value overrides (separated by whitespace, newlines or ';'), e.g. "m3", "m3 res=720x408 pl=4".

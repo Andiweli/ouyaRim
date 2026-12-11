@@ -8,6 +8,7 @@
 
 #include <osk/hash.h>
 #include <osk/landhide.h>
+#include <osk/sunshade.h>
 #include <osk/lightfix.h>
 #include <osk/occluder.h>
 #include <osk/occmesh.h>
@@ -82,7 +83,7 @@ typedef struct CellSlot {
     u32 *range_in;         /* T-FADERANGE per SoA entry: 0 = not judged yet, RANGE_OUT = beyond its fade range, 1 = in
                             * range (drawn at full size), else W.frame + 1 when it came back into range (scale-in) */
     u32 ref_total;
-    u16 *ref_look;         /* n4 entries (inside soa): OskDrawItem.snow | OskDrawItem.sun_shade << 8 of the ref; NULL = no ref of the cell has any */
+    u32 *ref_look;         /* n4 entries (inside soa): OskDrawItem.snow | osk_world_shade_lookup << 8 of the ref; NULL = no ref of the cell has any */
     u32 pvs_gen, pvs_bit;  /* T-PVS: first bit of this cell's refs, valid while pvs_gen == PV.gen (bit NONE = no data) */
     u8 has_emit;           /* some unbatched ref is in the external-emittance table (world_emit.c) */
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
@@ -212,7 +213,7 @@ typedef struct OccCand { /* T-O1: a visible ref whose emission waits for the occ
     f32 dist;
     u16 slot, i;
     const u8 *tint;        /* external emittance, NULL = none */
-    u16 look;              /* as CellSlot.ref_look */
+    u32 look;              /* as CellSlot.ref_look */
 } OccCand;
 #define OCC_CAND_MAX 4096u
 
@@ -519,7 +520,7 @@ static int parse_cell(u32 idx) {
     if (want_occ) bytes += (size_t)h->mesh_count * sizeof(u16) + 4;
     const u32 nhid = W.mode == MODE_EXTERIOR && OA.buf ? n4 : 0u; /* T-CORE3 */
     bytes += (size_t)nhid * sizeof(u32);
-    if (want_look) bytes += (size_t)n4 * sizeof(u16);
+    if (want_look) bytes += (size_t)n4 * sizeof(u32) + 4;
     u8 *soa = (u8 *)oskshim_heap_alloc(W.cell_heap, bytes ? bytes : 16);
     if (!soa) {
         W.stats.cell_heap_stalls++;
@@ -549,8 +550,8 @@ static int parse_cell(u32 idx) {
     s->occ_hid = nhid ? s->range_in + n4 : NULL;
     if (nhid) memset(s->occ_hid, 0, (size_t)nhid * sizeof(u32));
     s->mesh_occ = want_occ ? (u16 *)(s->range_in + n4 + nhid) : NULL;
-    s->ref_look = want_look ? (u16 *)(s->range_in + n4 + nhid) + (want_occ ? h->mesh_count : 0u) : NULL;
-    if (want_look) memset(s->ref_look, 0, (size_t)n4 * sizeof(u16));
+    s->ref_look = want_look ? (u32 *)OSK_ALIGN_UP((uintptr_t)((u16 *)(s->range_in + n4 + nhid) + (want_occ ? h->mesh_count : 0u)), (uintptr_t)4) : NULL;
+    if (want_look) memset(s->ref_look, 0, (size_t)n4 * sizeof(u32));
     s->occ_terr = -1;
     if (want_occ) {
         for (u32 m = 0; m < h->mesh_count; m++) s->mesh_occ[m] = 0xFFFFu;
@@ -608,7 +609,7 @@ static int parse_cell(u32 idx) {
         s->ref_mesh[k] = r->mesh_index;
         s->ref_src[k] = (u16)i;
         s->ref_batch[k] = b;
-        if (want_look) s->ref_look[k] = (u16)(osk_world_snow_lookup(r->base_form_id) | osk_world_shade_lookup(r->form_id) << 8);
+        if (want_look) s->ref_look[k] = (u32)(osk_world_snow_lookup(r->base_form_id) | osk_world_shade_lookup(r->form_id) << 8);
     }
 #undef REF_RENDERABLE
     for (u32 k = 0; k < n4; k++) {
@@ -1688,14 +1689,14 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     }
     W.stats.refs_placeholder += ds == OSK_RES_DRAW_WAIT_TEX; /* only possible with the draw gate off */
     W.stats.refs_low_mip += ds == OSK_RES_DRAW_LOW_MIP;
-    const u8 shade = (u8)(look >> 8);
+    const u8 shade = (u8)((look >> 8 & 3u) * 85u);
     W.stats.refs_shaded += shade != 0;
     for (u32 i = 0; i < n; i++) {
         if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,
                        subs[i].submesh, subs[i].pass, world))
             return 1;
         out->items[out->count - 1].lod = lod;
-        out->items[out->count - 1].sun_shade = subs[i].no_sun && W.mode == MODE_EXTERIOR ? 255 : shade;
+        out->items[out->count - 1].sun_shade = (subs[i].no_sun && W.mode == MODE_EXTERIOR) || (subs[i].submesh < OSK_SUNSHADE_SUBS && look >> (10u + subs[i].submesh) & 1u) ? 255 : shade;
         out->items[out->count - 1].snow = (u8)look;
         if (tint) {
             memcpy(out->items[out->count - 1].tint, tint, 4);
@@ -2682,7 +2683,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             }
                         }
                         const u8 *tint = s->has_emit ? osk_world_emit_lookup(s->refs[s->ref_src[i]].form_id) : NULL;
-                        const u16 look = s->ref_look ? s->ref_look[i] : 0;
+                        const u32 look = s->ref_look ? s->ref_look[i] : 0;
                         if (occ_on) { /* T-O1: stamp full-scale drawable refs (occluder contributors), defer emission */
                             const OskResSubmeshInfo *dsubs;
                             u32 dn;

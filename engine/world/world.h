@@ -435,9 +435,9 @@ u32 osk_world_snow_count(void);
 const f32 (*osk_world_snow_ramps(u32 *count))[2];
 u8 osk_world_snow_lookup(u32 base_form_id);
 /* osk/sunshade.h (OSK_SUNSHADE_KEY_PATH), the same way: the references the sun does not reach; returns how many. _lookup:
- * OskDrawItem.sun_shade of a reference. */
+ * OskSunShade bits of a reference, 0 = all in the sun. */
 int osk_world_shade_set(const void *payload, u32 size);
-u8 osk_world_shade_lookup(u32 form_id);
+u32 osk_world_shade_lookup(u32 form_id);
 
 #ifdef __cplusplus
 }

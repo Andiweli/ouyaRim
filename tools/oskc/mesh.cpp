@@ -593,7 +593,7 @@ static std::vector<std::vector<u8>> sun_hidden(const NifFile &nif) {
     std::vector<f32> dark(out.size(), 0.f), all(out.size(), 0.f);
     f32 total = 0, kept = 0, floor = 0;
     for (const Face &f : faces) {
-        const bool h = f.vis >= 0.f && f.vis < 0.25f;
+        const bool h = f.vis >= 0.f && f.vis < 0.4f;
         out[f.geom].push_back(h);
         all[f.geom] += f.area, total += f.area;
         if (h) dark[f.geom] += f.area, floor += f.n[2] > 0.5f ? f.area : 0.f;
@@ -603,7 +603,7 @@ static std::vector<std::vector<u8>> sun_hidden(const NifFile &nif) {
         if (one || other) std::fill(out[g].begin(), out[g].end(), (u8)other);
         kept += one ? 0.f : other ? all[g] : dark[g];
     }
-    if (kept < total * 0.12f || floor < 50000.f) return {}; // somewhere one can stand, not just under the eaves
+    if (kept < total * 0.12f || (floor < 50000.f && kept < total * 0.3f)) return {}; // somewhere one can stand, not just under the eaves
     return out;
 }
 

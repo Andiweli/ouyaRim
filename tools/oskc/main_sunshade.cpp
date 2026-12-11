@@ -33,6 +33,8 @@ struct Mesh {
     sunb::Bvh blocks;                 // what keeps the sun off others
     std::vector<sunb::Tri3> lit;      // sample triangles (not the ones already out of the sun)
     std::vector<f32> cum;             // running area of lit[]
+    struct Sub { u32 sub, first, n; };
+    std::vector<Sub> subs;            // lit[] by submesh
 };
 
 bool opaque(u32 f, const OskMaterial &m, const OskSubmesh &s) {
@@ -62,6 +64,7 @@ std::unique_ptr<Mesh> load_mesh(const std::vector<u8> &b) {
         const OskMaterial &mt = mats[sm.material];
         const bool blk = opaque(mt.flags, mt, sm);
         const bool smp = !(mt.flags & (OSK_MAT_EFFECT | OSK_MAT_SKY | OSK_MAT_WATER | OSK_MAT_REFRACTION)) && !(sm.flags & OSK_SUBMESH_NO_SUN);
+        const u32 first = (u32)m->lit.size();
         for (u32 t = 0; t + 2 < sm.index_count; t += 3) {
             sunb::Tri3 tr;
             bool ok = true;
@@ -76,6 +79,7 @@ std::unique_ptr<Mesh> load_mesh(const std::vector<u8> &b) {
             if (blk) occ.push_back(tr);
             if (smp) m->lit.push_back(tr), m->cum.push_back(area += a);
         }
+        if (m->lit.size() > first) m->subs.push_back({s, first, (u32)m->lit.size() - first});
     }
     m->blocks.build(std::move(occ));
     return m;
@@ -186,7 +190,7 @@ int main(int argc, char **argv) {
         const f32 l = std::sqrt(xs[i] * xs[i] + 400.f + 22500.f);
         dirs[i][0] = xs[i] / l, dirs[i][1] = 20.f / l, dirs[i][2] = 150.f / l;
     }
-    std::vector<std::vector<std::pair<u32, u8>>> found(cells.size());
+    std::vector<std::vector<std::pair<u32, u32>>> found(cells.size());
     std::atomic<u32> next{0};
     std::vector<std::thread> th;
     for (u32 t = 0; t < jobs; t++)
@@ -223,10 +227,14 @@ int main(int argc, char **argv) {
                                     refs[r].world[2] * (refs[r].world[4] * refs[r].world[9] - refs[r].world[5] * refs[r].world[8]);
                     u32 seen = 0, open = 0;
                     const u32 N = 64;
+                    /* the share of lit[first..first + n) that is in the sun over the day, -1 = faces away from it */
+                    auto sunny = [&](u32 first, u32 n_) -> f32 {
+                    seen = open = 0;
+                    const f32 from = first ? m.cum[first - 1] : 0.f, to = m.cum[first + n_ - 1];
                     for (u32 s = 0; s < N; s++) {
-                        const f32 want = ((f32)s + 0.5f) / (f32)N * m.cum.back();
-                        const size_t ti = (size_t)(std::lower_bound(m.cum.begin(), m.cum.end(), want) - m.cum.begin());
-                        const sunb::Tri3 &q = m.lit[std::min(ti, m.lit.size() - 1)];
+                        const f32 want = from + ((f32)s + 0.5f) / (f32)N * (to - from);
+                        const size_t ti = (size_t)(std::lower_bound(m.cum.begin() + first, m.cum.begin() + first + n_, want) - m.cum.begin());
+                        const sunb::Tri3 &q = m.lit[std::min(ti, (size_t)first + n_ - 1)];
                         sunb::Tri3 wt;
                         for (int k = 0; k < 3; k++) point(refs[r].world, q.p[k].v, 1.f, wt.p[k].v);
                         f32 n[3], a = (f32)((s * 7) % 16 + 0.5f) / 16.f, b = (f32)((s * 5) % 16 + 0.5f) / 16.f, o[3];
@@ -255,31 +263,38 @@ int main(int argc, char **argv) {
                             open += !hit;
                         }
                     }
-                    if (!seen) continue;
-                    const f32 vis = (f32)open / (f32)seen;
+                    return seen ? (f32)open / (f32)seen : -1.f;
+                    };
+                    const f32 vis = sunny(0, (u32)m.lit.size());
+                    if (vis < 0.f) continue;
                     for (u32 f : tell)
                         if (f == refs[r].form_id) std::printf("ref %08X: %u of %u open, %zu things over it\n", f, open, seen, over.size());
                     /* under a third of it in the sun: so much less of it; hardly any: none */
                     const f32 k = (0.35f - vis) / 0.25f;
                     const int q = (int)std::lround(std::max(0.f, std::min(1.f, k)) * 3.f); /* few steps: each is a copy of the frame's constants */
-                    if (q) found[ci].push_back({refs[r].form_id, (u8)(q * 85)});
+                    u32 mask = 0;
+                    if (q < 3 && sp[3] > 200.f && m.subs.size() > 1)
+                        for (const Mesh::Sub &su : m.subs)
+                            if (su.sub < OSK_SUNSHADE_SUBS && sunny(su.first, su.n) >= 0.f && (f32)open < 0.15f * (f32)seen) mask |= 4u << su.sub;
+                    if (q || mask) found[ci].push_back({refs[r].form_id, (u32)q | mask});
                 }
             }
         });
     for (auto &t : th) t.join();
-    std::map<u32, u8> all;
+    std::map<u32, u32> all;
     for (const auto &f : found)
         for (const auto &p : f) all[p.first] = p.second;
     OskSunShadeHeader h{OSK_SUNSHADE_MAGIC, OSK_SUNSHADE_VERSION, (u32)all.size(), 0};
     std::vector<u8> pl((const u8 *)&h, (const u8 *)&h + sizeof h);
     u32 full = 0;
     for (const auto &p : all) pl.insert(pl.end(), (const u8 *)&p.first, (const u8 *)&p.first + 4);
-    for (const auto &p : all) pl.push_back(p.second), full += p.second == 255;
+    u32 parts = 0;
+    for (const auto &p : all) pl.insert(pl.end(), (const u8 *)&p.second, (const u8 *)&p.second + 4), full += (p.second & 3u) == 3u, parts += p.second > 3u;
     PakWriter pw;
     if (!pw.open(out) || !pw.add(osk_path_key(OSK_SUNSHADE_KEY_PATH), OSK_ASSET_RAW, pl.data(), pl.size(), OSK_SUNSHADE_KEY_PATH) || !pw.finish()) {
         std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;
     }
-    std::printf("wrote %s: %zu references in the shade (%u all of it), %zu B\n", out.c_str(), all.size(), full, pl.size());
+    std::printf("wrote %s: %zu references in the shade (%u all of it, %u parts of it), %zu B\n", out.c_str(), all.size(), full, parts, pl.size());
     return 0;
 }

@@ -993,7 +993,8 @@ int main(void) {
                  ck.charging, ck.batt_temp_raw);
     }
 
-    /* T-M3 quality profile: ux0:data/opensk/quality.txt ("m1" | "m2" | "m3" [key=value ...]); absent = m1 */
+    /* T-M3 quality profile: ux0:data/opensk/quality.txt ("m1" | "m2" | "m3" [key=value ...]); absent = m3:
+     * 60 fps is the shipped setting (m1, 30 fps, only when asked for) */
     static OskQuality Q;
     {
         char qt[256] = {0};
@@ -1003,7 +1004,7 @@ int main(void) {
             qt[n] = 0;
             fclose(qf);
         }
-        osk_quality_parse(&Q, qf ? qt : NULL);
+        osk_quality_parse(&Q, qf ? qt : "m3");
         osk_quality_log(&Q, qf ? "quality.txt" : "default");
     }
     { /* T-CPU60 job workers (INTERFACES.md "T-CPU60"): ux0:data/opensk/jobs.txt = "<workers> [nopin]", default "2".
