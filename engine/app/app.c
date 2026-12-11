@@ -1908,6 +1908,7 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
 static void cb_apply_skills(void);
 static const char *items_prompt(void);                              /* I1 (items section) */
+static int activation_off(void);                                    /* scripts have turned it off (doors excepted) */
 static int items_prompt_item(f32 *weight, s32 *value);              /* T-HUD2: the prompt names a world item */
 static void hud_demo_apply(OskHudInput *hi, f32 dt);                /* T-HUD2 hud_demo.txt */
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e); /* M1 */
@@ -2099,7 +2100,7 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     if (!c) return NULL;
     OskRecNpc n;
     OskRecRace r;
-    int have_n = osk_rec_lookup_row(&CB.npc, npc_id, &n, sizeof n);
+    int have_n = osk_rec_lookup_row(&CB.npc, osk_quest_app_sys() ? osk_quest_stats_npc(osk_quest_app_sys(), ref, npc_id) : npc_id, &n, sizeof n);
     int have_r = have_n && osk_rec_lookup_row(&CB.race, n.race, &r, sizeof r);
     f32 h = have_n ? (f32)n.health + (f32)n.health_offset : 50.f;
     if (h < 10.f && have_r) h = r.start_health + (have_n ? (f32)n.health_offset : 0.f);
@@ -2357,6 +2358,12 @@ static int cb_forgives(const OskCombatant *c) {
     }
     return 0;
 }
+static void quest_on_combat(u32 actor, int state);
+static void cb_angers(OskCombatant *c) {
+    const int was = c->flags & OSK_CBT_F_IN_COMBAT;
+    c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE;
+    if (!was) quest_on_combat(c->ref_id, 1);
+}
 static void cb_apply_hits(const u8 *hit, int power) {
     u32 n = 0;
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -2378,7 +2385,7 @@ static void cb_apply_hits(const u8 *hit, int power) {
         OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
         if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
         c->hits_taken++;
-        if (!cb_forgives(c)) c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE; /* attacked: fights back */
+        if (!cb_forgives(c)) cb_angers(c); /* attacked: fights back */
         c->last_hit_t = 0.f;
         quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
         if (CB.weapon_skill_av >= 0) app_skills_use(CB.weapon_skill_av, h.weapon_damage); /* T-SKILLS: base = weapon damage */
@@ -2410,7 +2417,7 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || ((c->flags & OSK_CBT_F_DEAD) && !e->killed)) return;
     if (e->first) c->hits_taken++;
-    if (e->hostile && !cb_forgives(c)) c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE, c->last_hit_t = 0.f;
+    if (e->hostile && !cb_forgives(c)) cb_angers(c), c->last_hit_t = 0.f;
     if (e->first) CB.npc_hits++, quest_on_hit(ref);
     if (e->killed) {
         c->flags |= OSK_CBT_F_DEAD;
@@ -2679,6 +2686,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!c) continue;
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
         int alive = !(c->flags & OSK_CBT_F_DEAD);
+        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && (osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id)))
+            c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
         if (alive && !(c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
             if (qs && osk_quest_actor_hostile_as(qs, c->ref_id, CB.caps[i].id)) c->flags |= OSK_CBT_F_HOSTILE;
@@ -2701,12 +2710,21 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;
         }
+        if (CB.cap_dragon[i]) { /* a dragon goes for those who fight it: the player only when they hurt it, or when there is no one else */
+            f32 near = 5000.f * 5000.f;
+            c->foe = 0;
+            for (u32 k = 0; engage && !c->hits_taken && k < CB.cap_n; k++) {
+                const OskCombatant *o = k == i ? NULL : osk_combatant_get(CB.cap_ref[k]);
+                const f32 ox = CB.caps[k].feet[0] - CB.caps[i].feet[0], oy = CB.caps[k].feet[1] - CB.caps[i].feet[1], o2 = ox * ox + oy * oy;
+                if (o && o->watch == c->ref_id && !(o->flags & OSK_CBT_F_DEAD) && o2 < near) near = o2, c->foe = o->ref_id;
+            }
+        }
         const int fk = alive ? cb_cap(c->foe) : -1, wk = alive ? cb_cap(c->watch) : -1;
         const f32 *to = engage ? A.player.pos : NULL;
         u8 tg = engage ? 1 : 0;
         if (fk >= 0) {
             const f32 fx = CB.caps[fk].feet[0] - CB.caps[i].feet[0], fy = CB.caps[fk].feet[1] - CB.caps[i].feet[1];
-            if (!engage || sqrtf(fx * fx + fy * fy) < d * 1.2f) to = CB.caps[fk].feet, tg = 2;
+            if (!engage || CB.cap_dragon[i] || sqrtf(fx * fx + fy * fy) < d * 1.2f) to = CB.caps[fk].feet, tg = 2;
         }
         if (!tg && wk >= 0) to = CB.caps[wk].feet, tg = 3;
         if (tg) {
@@ -2741,6 +2759,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!qs || !osk_quest_active_objective(qs, CB.objective, sizeof CB.objective, NULL)) CB.objective[0] = 0;
     }
     if (DR.target && F->transition == OSK_APP_TRANSITION_NONE) door_prompt(CB.prompt, sizeof CB.prompt);
+    else if (activation_off()) CB.prompt[0] = 0;
     else if (!items_prompt()[0] && talk_prompt(CB.prompt, sizeof CB.prompt)) {}
     else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
     OskCombatant *en = CB.enemy_t < 6.f ? osk_combatant_get(CB.enemy_ref) : NULL;
@@ -3492,6 +3511,7 @@ static struct {
     f32 fade_dark_t;                            /* black for this long */
     f32 shake, shake_t, shake_len, shake_at[2]; /* Game.ShakeCamera; what it added to the view last frame */
 } QG;
+static int activation_off(void) { return (QG.controls & OSK_QCTL_ACTIVATE) != 0; }
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
     QG.moves++;
@@ -3766,7 +3786,8 @@ static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32
         tmp->buttons &= ~(u32)(OSK_BTN_TRIANGLE | OSK_BTN_CIRCLE | OSK_BTN_DOWN);
     }
     if (QG.controls & OSK_QCTL_FIGHTING) tmp->buttons &= ~(u32)(OSK_BTN_R | OSK_BTN_L | OSK_BTN_SQUARE);
-    if ((QG.controls & OSK_QCTL_ACTIVATE) && !osk_dialogue_active()) tmp->buttons &= ~(u32)OSK_BTN_CROSS;
+    if ((QG.controls & OSK_QCTL_ACTIVATE) && !osk_dialogue_active() && (!DR.target || (QG.controls & OSK_QCTL_MOVEMENT)))
+        tmp->buttons &= ~(u32)OSK_BTN_CROSS; /* (a door opens for whoever can walk up to it: Helgen Keep, hands bound) */
     if (QG.controls & OSK_QCTL_LOOKING) tmp->rx = tmp->ry = 0.f;
     if (QG.controls & OSK_QCTL_CAMSWITCH) tmp->buttons &= ~(u32)OSK_BTN_LEFT;
     if (QG.controls & OSK_QCTL_MENU) tmp->buttons &= ~(u32)(OSK_BTN_START | OSK_BTN_SELECT);
@@ -4065,8 +4086,7 @@ static void qg_directives(f32 dt) {
         QG.mist = 0.f;
         osk_app_force_weather(MQ101_CLOUDY);
     }
-    if (QG.race_wait == 1 && osk_app_race_menu_open()) QG.race_wait = 2; /* the platform took the request */
-    else if (QG.race_wait == 2 && !osk_app_race_menu_open()) { /* closed: Game.ShowRaceMenu returns */
+    if (QG.race_wait == 2 && !osk_app_race_menu_open()) { /* closed: Game.ShowRaceMenu returns */
         QG.race_wait = 0;
         osk_quest_race_menu_done(qs);
         OSK_LOGI("quest: race menu closed, MQ101 continues");
@@ -5932,6 +5952,12 @@ static void bot_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!BOT.on || !qs || QG.ai_driven || (QG.controls & OSK_QCTL_MOVEMENT) || QG.riding || QG.on_block || DR.phase != OSK_APP_TRANSITION_NONE) return;
     BOT.plan_t -= dt, BOT.act_t -= dt, BOT.log_t -= dt;
+    { /* OSK_BOT_HOLD="x y range": he stops there */
+        static f32 h[3] = {-1.f};
+        const char *e = h[0] == -1.f ? getenv("OSK_BOT_HOLD") : NULL;
+        if (h[0] == -1.f && (!e || sscanf(e, "%f %f %f", &h[0], &h[1], &h[2]) != 3)) h[0] = h[2] = 0.f;
+        if (h[2] > 0.f && hypotf(h[0] - A.player.pos[0], h[1] - A.player.pos[1]) < h[2]) return;
+    }
     const OskInventory *inv = osk_inv_player();
     static u32 wore;
     if (inv && inv->n != wore) { /* puts on what he has found */
@@ -5956,7 +5982,7 @@ static void bot_frame(f32 dt) {
         }
         const int mq = osk_quest_get_stage(qs, 0x0003372Bu);
         const f32 away = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
-        if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 300 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
+        if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 300 && DR.interior && !(BOT.have && mq >= 255 && mq < 260)) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
             const u32 who[2] = {0x0002bfa2u, 0x0002bf9eu};
             f32 near = 1e9f;
             for (u32 i = 0; i < 2; i++) {
@@ -6000,7 +6026,7 @@ static void bot_frame(f32 dt) {
         A.camera.yaw = atan2f(dx, dy);
         A.camera.pitch = atan2f(BOT.t.pos[2] + 20.f - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
         aim = 1;
-        if (BOT.act_t <= 0.f) BOT.act_t = 1.f, s_bot_press = !osk_app_activate();
+        if (BOT.act_t <= 0.f) BOT.act_t = 1.f, s_bot_press = !osk_app_activate() && !activation_off();
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
     }
@@ -6241,7 +6267,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour, CB.pc.in_combat);
     OSK_ZONE_END();
-    if (!app_paused()) quest_step(dt, in);
+    const int creating = osk_app_race_menu_open();
+    if (creating && QG.race_wait == 1) QG.race_wait = 2; /* the platform took the request */
+    if (!app_paused() && !creating) quest_step(dt, in); /* nothing goes on while the player makes a character */
 
     if (rt) {
         OSK_ZONE_BEGIN("rt_wait");

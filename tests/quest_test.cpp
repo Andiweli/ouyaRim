@@ -686,9 +686,10 @@ static void test_runtime(Env &e) {
     CHECK(osk_quest_alias_ref(qs, QUEST, 0) == 0);
 }
 
-// T-CHARS4: who attacks the player on sight (osk_quest_actor_hostile_as with the actor's own NPC_)
+// T-CHARS4: who attacks the player on sight (osk_quest_actor_hostile_as with the NPC_ the game picked for it)
 static void test_hostility(Env &e) {
-    const u32 ref = ACHR_BOSS;  // any live placed ref; the NPC_ is given
+    const u32 ref = 0x00FACE01;  // its own record gives nothing (a levelled one): the NPC_ picked does
+    CHECK(osk_quest_actor_hostile_as(e.qs, ACHR_BOSS, NPC_WOLF) == osk_quest_actor_hostile(e.qs, ACHR_BOSS)); // it has its own
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 1);       // territorial predator
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_DEER) == 0);       // cowardly: flees, never attacks
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_RAIDER) == 1);     // Very Aggressive

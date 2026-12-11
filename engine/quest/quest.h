@@ -655,6 +655,12 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);
+/* What it is doing has the Ignore Combat flag: it fights nobody meanwhile (Alduin on his rounds over Helgen's keep). */
+int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor);
+/* It fought somebody, and not the player any more: a script stopped the fight. */
+int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor);
+/* The NPC_ its health and skills come from (npc: what it looks like, as above). */
+u32 osk_quest_stats_npc(const OskQuestSys *qs, u32 actor, u32 npc);
 /* T-CHARS4: an animation event the engine raised on `sender` (dragon "DragonLandEffect", "DragonTakeoffEffect"...):
  * OnAnimationEvent to every script that registered for it (RegisterForAnimationEvent). Returns receivers reached. */
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name);

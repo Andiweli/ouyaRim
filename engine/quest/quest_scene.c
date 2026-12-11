@@ -238,8 +238,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
          * up to OSK_Q_SCENE_TRAVEL_CAP x the timeout */
         int travelling = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 &&
                          r->phase_time >= qs->cfg.scene_phase_timeout &&
-                         r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
-                         (greeting || phase_waits_on_stage(qs, p) || osk_q_ai_quest_travelling(qs, s->quest));
+                         (phase_waits_on_stage(qs, p) /* on the player, as long as he likes */ ||
+                          (r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP && (greeting || osk_q_ai_quest_travelling(qs, s->quest))));
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;

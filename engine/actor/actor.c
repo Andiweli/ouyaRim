@@ -2123,6 +2123,18 @@ static f32 d_face(Actor *a, f32 tx, f32 ty, f32 rate, f32 dt) {
     a->heading = wrap_pi(a->heading + (dh > m ? m : dh < -m ? -m : dh));
     return fabsf(dh);
 }
+/* Room for a dragon to come down at p: level ground, nothing in the way. */
+#define DRAGON_ROOM 480.f
+static int d_room(const OskCollisionWorld *col, const f32 p[3]) {
+    for (u32 i = 0; col && i < 8; i++) {
+        const f32 w = 0.7853982f * (f32)i, o[3] = {p[0], p[1], p[2] + 160.f}, dir[3] = {sinf(w), cosf(w), 0.f};
+        OskRayHit hit;
+        int ok = 0;
+        const f32 z = ground_any(col, p[0] + dir[0] * DRAGON_ROOM, p[1] + dir[1] * DRAGON_ROOM, p[2], &ok);
+        if (!ok || fabsf(z - p[2]) > 140.f || osk_collision_raycast(col, o, dir, DRAGON_ROOM, &hit)) return 0;
+    }
+    return 1;
+}
 /* Flight towards p (3D), speed up to vmax; base locomotion clips: idle = hover, walk = glide, run = flap. */
 static void d_fly_to(Actor *a, const AnimSet *S, const f32 p[3], f32 vmax, f32 dt) {
     f32 dx = p[0] - a->pos[0], dy = p[1] - a->pos[1], dz = p[2] - a->pos[2];
@@ -2311,7 +2323,8 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
                 a->d_land[0] = T[0] + ox / ol * 700.f, a->d_land[1] = T[1] + oy / ol * 700.f;
                 a->d_land[2] = ground_any(col, a->d_land[0], a->d_land[1], T[2], &gok);
                 if (!gok) a->d_land[2] = d_terrain(col, a->d_land[0], a->d_land[1], T[2]);
-                d_state(a, DS_APPROACH);
+                if (d_room(col, a->d_land)) d_state(a, DS_APPROACH);
+                else if (a->d_bcool <= 0.f) d_state(a, DS_HOVER_BREATH);
             }
             a->d_lap = 0.f;
         }
