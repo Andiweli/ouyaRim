@@ -430,6 +430,14 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
 static int replay_continue(OskQuestSys *qs, u32 quest) {
     const OskDialogueView *v = osk_dialogue_view();
     int ci = replay_choice(qs, quest, v);
+    /* a line that asks for an answer gets one, whatever quest the answer belongs to: what it sets may be a condition of the
+     * quest's own topics (Nazir: "Astrid said you'd have some work" -> the contracts) */
+    const OskRecInfo *line = ci < 0 && v->speaker == g_talk_actor && v->info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
+    const u32 *links = line && line->choices.count ? (const u32 *)osk_rec_list(qs->t.info, line->choices, 1) : NULL;
+    for (u32 k = 0; links && ci < 0 && k < line->choices.count; k++)
+        for (u32 c = 0; ci < 0 && c < v->nchoices; c++)
+            if (v->choice_topic[c] == links[k] && !pick_count(pick_key(links[k], v->speaker)) && !topic_sets_skipped_stage(qs, quest, links[k]))
+                ci = (int)c;
     if (ci >= 0) {
         u32 c = (u32)ci;
         g_pickn[pick_slot(pick_key(v->choice_topic[c], v->speaker))]++;
