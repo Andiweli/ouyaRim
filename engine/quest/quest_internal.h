@@ -95,7 +95,7 @@ typedef struct SceneRun {
 #define OSK_Q_TRIG_IN 128
 #define OSK_Q_SUMMONS 8 /* T-QUEST6: living conjured actors (one per caster) */
 #define OSK_Q_BREAK 24 /* T-QUEST8: damaged objects remembered (the oldest one is forgotten) */
-#define OSK_Q_XACT 32 /* T-QUEST7: pending activate-parent activations */
+#define OSK_Q_XACT 256 /* T-QUEST7: pending activate-parent activations */
 #define OSK_Q_FX_RECENT 32 /* T-QUEST6: recently applied magic effects (HasMagicEffect*) */
 #define OSK_Q_FX_SECONDS 10.f /* [ASSUMED] how long an applied effect counts as active (durations are not tracked) */
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */

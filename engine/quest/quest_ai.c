@@ -3179,7 +3179,7 @@ void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
     for (u32 i = 0; i < n0; i++) {
         if ((qs->xact[i].left -= dt) > 0.f) continue;
         const u32 ref = qs->xact[i].ref;
-        if (osk_quest_ref_disabled(qs, ref)) continue;
+        const int gone = osk_quest_ref_disabled(qs, ref);
         RefState *r = osk_q_ref(qs, ref, 1);
         if (r && !osk_q_refl(qs, ref) && !(r->flags & (1u << 31))) {
             /* not a script-relevant ref in the tables: its base comes from the list, and it is loaded as its parent is */
@@ -3188,6 +3188,14 @@ void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
                 if (qs->n_onload != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
                 if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_oncellload, NULL, 0);
             }
+        }
+        if (gone) { /* nothing to use, but its script hears it (Alduin's mist, shouted away, comes back this way: MQ305) */
+            const u32 base = osk_q_ref_base(qs, ref);
+            if (qs->n_onactivate == OSK_SCR_NONE || !(osk_script_bindings_find(qs->bind, ref) || (base && osk_script_bindings_find(qs->bind, base)))) continue;
+            osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+            OskScriptValue by = osk_script_obj(qs->xact[i].parent, 0);
+            osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onactivate, &by, 1);
+            continue;
         }
         osk_quest_activate(qs, ref, qs->xact[i].parent);
     }
