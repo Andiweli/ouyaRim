@@ -16,6 +16,7 @@
 #ifndef OSK_GAME_PLAYER_BODY_H
 #define OSK_GAME_PLAYER_BODY_H
 
+#include "anim/shadow_rig.h"
 #include "common/draw.h"
 
 #ifdef __cplusplus
@@ -69,6 +70,8 @@ void osk_body_default_config(OskBodyConfig *cfg);
 OskResult osk_body_init(const OskBodyConfig *cfg);
 void osk_body_shutdown(void);
 void osk_body_update(const OskBodyFrame *f, f32 dt);
+/* The capsules of the player's body as last drawn, from outside (0 in first person). */
+u32 osk_body_shadows(OskShadowCap *out, u32 max);
 u32 osk_body_build_draws(const OskFrameView *view, OskDrawList *out);
 const OskBodyStats *osk_body_stats(void);
 

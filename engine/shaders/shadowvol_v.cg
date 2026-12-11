@@ -1,0 +1,5 @@
+/* shadowvol_v.cg: the prisms of OskShadowDraw, positions relative to the camera. Stencil only. */
+void main(float3 aPos, uniform float4x4 uMVP, out float4 vPosition : POSITION)
+{
+    vPosition = mul(uMVP, float4(aPos, 1.0));
+}

@@ -81,16 +81,32 @@ typedef struct OskDrawItem {
                            * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the
                            * draw. Producers zero it. */
     u8 snow;              /* T-SNOW projected snow (osk/snow.h): 0 = none, else 1 + the index of its ramp in the table given
-                           * to osk_gfx_set_snow. Static refs only. Producers zero it. */
+                           * to osk_gfx_set_snow. Static refs only. Producers zero it.
+                           * OSK_DRAW_BODY = not snow: a body, on which OskDrawList.shadow does not fall */
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
+#define OSK_DRAW_BODY 255u
 #ifdef __vita__
 OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
 #endif
+
+/* The shadows bodies throw on what stands still (app/mover_shadows.c): closed prisms, relative to the camera, whose
+ * surfaces are counted in the stencil buffer, and what the covered pixels' colour is multiplied by. Frame memory. */
+typedef struct OskShadowDraw {
+    const f32 *verts; /* xyz */
+    const u16 *idx;   /* triangles */
+    u32 nverts, nidx, nbatch;
+    struct {
+        u32 first, count, base; /* indices first..+count, relative to vertex base */
+        u32 zfail;              /* the camera is inside one of these */
+    } batch[4];
+    f32 tint[3];
+} OskShadowDraw;
 
 typedef struct OskDrawList {
     OskDrawItem *items;
     u32 count;
     u32 capacity;
+    const OskShadowDraw *shadow; /* NULL = none */
 } OskDrawList;
 
 #ifdef OSK_MANY_LIGHTS

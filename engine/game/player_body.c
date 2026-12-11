@@ -90,6 +90,7 @@ typedef struct BRig {
     u32 skin_count;
     OskAnimMat34 model[BMAX_BONES];
     f32 world[12];
+    OskShadowRig shadow;
     int model_valid;
 } BRig;
 
@@ -693,7 +694,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     if (sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, g_skin, 4);
     it->sun_shade = 0; /* T-CHARS3 */
     it->lod_cell_mask = 0;
-    it->snow = 0;
+    it->snow = OSK_DRAW_BODY;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
@@ -720,6 +721,12 @@ static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world
     mat34_mul(rig_world, bone, w);
     for (u32 k = 0; k < n; k++)
         if (emit(out, g, &subs[k], w, NULL)) B.st.draws++;
+}
+
+u32 osk_body_shadows(OskShadowCap *out, u32 max) {
+    BRig *r = &B.r3;
+    if (!B.ok || B.hidden || B.first_person || !r->ok || !r->model_valid) return 0;
+    return osk_shadow_rig_caps(&r->shadow, &r->skel, (const f32(*)[12])r->model, r->world, 0, out, max);
 }
 
 u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {

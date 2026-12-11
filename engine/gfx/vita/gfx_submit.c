@@ -1293,6 +1293,92 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     draw_sky_layers(&it, m, d, n, NULL, view, frame_ub);
 }
 
+/* ---- shadows of bodies (OskDrawList.shadow) -----------------------------------------------------
+ * Stencil: bit 7 = a body is what is seen here (set by the draws of OSK_DRAW_BODY items, cleared by every other one in
+ * front of it), bits 0..3 = how many prisms the thing seen here is inside of. After everything solid, the prisms' front
+ * and back faces count up and down (no colour, no fragment program), then one triangle over the screen darkens what has
+ * a count. Without a shadow in the list the stencil is left alone. */
+#define GFX_STENCIL_BODY 0x80u
+static u32 s_stencil_ref;
+static int s_stencil_on;
+static void stencil_body(u32 ref) {
+    if (!s_stencil_on || ref == s_stencil_ref) return;
+    s_stencil_ref = ref;
+    sceGxmSetFrontStencilRef(g_gfx.ctx, ref);
+}
+static void stencil_begin(const OskShadowDraw *sh) {
+    s_stencil_on = sh != NULL && sh->nbatch;
+    s_stencil_ref = 0;
+    if (!s_stencil_on) return;
+    sceGxmSetFrontStencilFunc(g_gfx.ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_REPLACE, 0xFF, 0xFF);
+    sceGxmSetFrontStencilRef(g_gfx.ctx, 0);
+}
+static void stencil_end(void) {
+    if (!s_stencil_on) return;
+    s_stencil_on = 0;
+    sceGxmSetFrontStencilFunc(g_gfx.ctx, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+    sceGxmSetFrontStencilRef(g_gfx.ctx, 0);
+}
+static void draw_shadows(const OskShadowDraw *sh) {
+    static int vol = -2, dark = -2;
+    SceGxmContext *c = g_gfx.ctx;
+    if (!s_stencil_on) return;
+    stencil_end();
+    if (vol == -2) {
+        vol = gfx_program_get("shadowvol_v", "bringup_clear_f", GFX_VL_POS3, GFX_BLEND_DEPTH_ONLY);
+        dark = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_MUL);
+    }
+    f32 *vb = vol >= 0 && dark >= 0 ? (f32 *)gfx_frame_alloc(sh->nverts * 12u, 16) : NULL;
+    u16 *ib = vb ? (u16 *)gfx_frame_alloc(sh->nidx * 2u, 16) : NULL;
+    if (!ib) return;
+    memcpy(vb, sh->verts, sh->nverts * 12u);
+    memcpy(ib, sh->idx, sh->nidx * 2u);
+
+    GfxProgram *p = gfx_program(vol);
+    gfx_set_program(vol);
+    set_state(GFX_ST_TWO_SIDED | GFX_ST_NO_ZWRITE);
+    const float none[4] = {0, 0, 0, 0};
+    void *ub;
+    if (sceGxmReserveFragmentDefaultUniformBuffer(c, &ub) >= 0) gfx_uniform_write(ub, &p->fu[GFX_UF_CLEAR_COLOR], none, 4);
+    sceGxmSetTwoSidedEnable(c, SCE_GXM_TWO_SIDED_ENABLED);
+    sceGxmSetBackDepthFunc(c, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    sceGxmSetBackDepthWriteEnable(c, SCE_GXM_DEPTH_WRITE_DISABLED);
+    sceGxmSetFrontFragmentProgramEnable(c, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    sceGxmSetBackFragmentProgramEnable(c, SCE_GXM_FRAGMENT_PROGRAM_DISABLED);
+    sceGxmSetFrontStencilRef(c, 0);
+    sceGxmSetBackStencilRef(c, 0);
+    for (u32 i = 0; i < sh->nbatch; i++) {
+        const SceGxmStencilOp keep = SCE_GXM_STENCIL_OP_KEEP, up = SCE_GXM_STENCIL_OP_INCR_WRAP, down = SCE_GXM_STENCIL_OP_DECR_WRAP;
+        const int zf = sh->batch[i].zfail != 0;
+        sceGxmSetFrontStencilFunc(c, SCE_GXM_STENCIL_FUNC_EQUAL, keep, zf ? down : keep, zf ? keep : up, GFX_STENCIL_BODY, 0x0F);
+        sceGxmSetBackStencilFunc(c, SCE_GXM_STENCIL_FUNC_EQUAL, keep, zf ? up : keep, zf ? keep : down, GFX_STENCIL_BODY, 0x0F);
+        if (sceGxmReserveVertexDefaultUniformBuffer(c, &ub) < 0) break;
+        gfx_uniform_write(ub, &p->vu[GFX_UV_MVP], &s_frame_cpu.v[OSK_F_VIEWPROJ][0], 16);
+        sceGxmSetVertexStream(c, 0, vb + sh->batch[i].base * 3u);
+        sceGxmDraw(c, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib + sh->batch[i].first, sh->batch[i].count);
+        g_gfx.stats_building.draw_calls++;
+        g_gfx.stats_building.triangles += sh->batch[i].count / 3u;
+    }
+    sceGxmSetFrontFragmentProgramEnable(c, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    sceGxmSetBackFragmentProgramEnable(c, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+    sceGxmSetTwoSidedEnable(c, SCE_GXM_TWO_SIDED_DISABLED);
+
+    p = gfx_program(dark);
+    gfx_set_program(dark);
+    set_state(GFX_ST_TWO_SIDED | GFX_ST_NO_ZWRITE | GFX_ST_NO_ZTEST);
+    sceGxmSetFrontStencilFunc(c, SCE_GXM_STENCIL_FUNC_NOT_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, 0x0F, 0);
+    const float tint[4] = {sh->tint[0], sh->tint[1], sh->tint[2], 1.0f};
+    if (sceGxmReserveFragmentDefaultUniformBuffer(c, &ub) >= 0) {
+        gfx_uniform_write(ub, &p->fu[GFX_UF_CLEAR_COLOR], tint, 4);
+        sceGxmSetVertexStream(c, 0, g_gfx.clear_tri);
+        sceGxmDraw(c, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)g_gfx.clear_tri + 12, 3);
+        g_gfx.stats_building.draw_calls++;
+    }
+    s_frag_dirty = 1;
+    s_stencil_on = 1;
+    stencil_end();
+}
+
 /* ---- T-M2 static instancing ------------------------------------------------------------------- */
 
 /* Length of the instancing run starting at sorted position k: candidates with the same key (pass, program, diffuse,
@@ -2204,6 +2290,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     }
 #undef GFX_SEG
     s_state_or = 0;
+    const OskShadowDraw *shadow = frame_ub ? list->shadow : NULL;
+    stencil_begin(shadow);
 
     for (u32 si = 0; si < nseg; si++) {
         const u32 at_phase = seg[si].ph;
@@ -2238,6 +2326,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             const OskDrawItem *it = &list->items[ii];
             GfxMeshObj *m = s_mesh_of[ii]; /* pass A lookup */
             const GfxSubDraw *d = s_sub_of[ii];
+            stencil_body(it->snow == OSK_DRAW_BODY ? GFX_STENCIL_BODY : 0u);
             int at_split = 0; /* T-ALPHA: this draw is the EQUAL colour repeat of a phase-1 depth draw */
             if (at_phase == 1) { /* phase 1 decision of this position (default: drawn normally in phase 2, one item) */
                 s_at_mode[k] = GFX_AT_FULL;
@@ -2266,6 +2355,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 if (s_nm[ii] && at_phase == 0) g_gfx_extra_building.nm_far_draws++;
                 if (s_nospec[ii] && !s_nm[ii] && at_phase == 0) g_gfx_extra_building.spec_dropped_draws++;
                 if (at_solid_on(d)) g_gfx_extra_building.at_solid_draws++;
+                if (s_stencil_on && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) draw_shadows(shadow);
                 if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
                 if (s_cskin_job_of[ii] && at_phase == 0) { /* T-NEON: pre-skinned vertex stream + static uDraw[8] program */
                     u32 ji = s_cskin_job_of[ii] - 1u;
@@ -2619,6 +2709,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             st->triangles += d->index_count / 3;
         }
     }
+    draw_shadows(shadow);
     if (!sky_done && frame_ub) draw_sky(view, frame_ub);
     g_gfx_extra_building.draw_us += (u32)(gfx_time_us() - t_draw);
     st->visible_objects += n_all;

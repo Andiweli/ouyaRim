@@ -28,6 +28,7 @@
 #ifndef OSK_ACTOR_H
 #define OSK_ACTOR_H
 
+#include "anim/shadow_rig.h"
 #include "common/draw.h"
 
 #ifdef __cplusplus
@@ -134,6 +135,11 @@ void osk_actors_shutdown(void);
  * (actors then keep their placement height and do not wander). */
 void osk_actors_update(const OskFrameView *view, const f32 player[3], const struct OskCollisionWorld *col, f32 dt);
 /* Appends skinned draw items (pass/material from the residency manager). Returns items added. */
+/* The capsules of the bodies in the sun the last build drew, the nearest dozen people's, for the shadows they throw
+ * (none until osk_actors_set_shadows(1)). */
+#define OSK_ACTOR_SHADOWS 96u
+void osk_actors_set_shadows(int on);
+const OskShadowCap *osk_actors_shadows(u32 *n);
 u32 osk_actors_build_draws(const OskFrameView *view, OskDrawList *out);
 const OskActorStats *osk_actors_stats(void);
 /* T-CHARS3: per-actor sun visibility (collision rays towards the sun, exteriors; OskDrawItem.sun_shade). Default on;

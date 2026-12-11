@@ -84,7 +84,8 @@ enum {
     GFX_VL_PARTICLE = 11, /* T-PARTICLES: stream 0 = OSK_VF_STATIC quad corners (aPos only), stream 1 = 32 B instances
                            * (fx/particles.h OskParticleInst, INSTANCE_16BIT); particle_v */
     GFX_VL_STATIC_SUN = 12, GFX_VL_STATIC_NM_SUN = 13, /* OSK_VF_STATIC / _NM + stream 1 = aSun */
-    GFX_VL_COUNT = 14
+    GFX_VL_POS3 = 14, /* f32 pos3: shadow prisms */
+    GFX_VL_COUNT = 15
 };
 
 enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4,

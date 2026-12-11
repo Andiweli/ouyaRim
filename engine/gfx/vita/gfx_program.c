@@ -38,6 +38,7 @@ static const VLayout k_layouts[GFX_VL_COUNT] = {
     [GFX_VL_TEXT] = {24, 0, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aUV", 8, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
                             {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}, {"aAdd", 20, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
     [GFX_VL_CLEAR] = {8, 0, 1, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}}},
+    [GFX_VL_POS3] = {12, 0, 1, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3}}},
     [GFX_VL_STATIC_SUN] = {20, 4, 5, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
                                      {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
                                      {"aSun", 0, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}}},
@@ -944,6 +945,8 @@ int gfx_programs_init(void) {
     /* osk_gfx_fade overlay: the clear program with alpha blending (optional: -1 disables the fade) */
     g_gfx.prog_localmap = -1; /* gfx_localmap.c */
     g_gfx.prog_fade = gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_ALPHA);
+    gfx_program_get("shadowvol_v", "bringup_clear_f", GFX_VL_POS3, GFX_BLEND_DEPTH_ONLY); /* gfx_submit.c draw_shadows */
+    gfx_program_get("bringup_clear_v", "bringup_clear_f", GFX_VL_CLEAR, GFX_BLEND_MUL);
     if (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) programs_prewarm();
     return (g_gfx.prog_clear >= 0 && g_gfx.prog_text >= 0) ? 0 : -1;
 }

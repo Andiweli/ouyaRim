@@ -159,6 +159,7 @@ typedef struct AnimSet {
     s16 chest_bone;
     s16 hand_bone, off_bone;    /* a weapon / a bow in hand */
     s16 com_bone;               /* the body's own: what hangs on it is the body */
+    OskShadowRig shadow;
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
     u8 arm_bone[MAX_BONES];     /* from the collar bones down */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
@@ -859,6 +860,7 @@ static void set_finish(AnimSet *S) {
     S->unused_t = 0.f;
     if ((d->flags & OSK_ASET_HUMAN) && !S->furn) load_furn_clips(S, strstr(d->skeleton, "female") != NULL);
     look_bones(S);
+    S->shadow.state = 0;
     u32 shared = 0, remapped = 0, dclips = 0;
     for (int k = 0; k < CLIP_COUNT; k++) {
         shared += S->clip_lender[k] != 0;
@@ -3969,7 +3971,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = sun_shade; /* T-CHARS3: the whole actor (skin, clothes, hair, attachments) in or out of the sun */
     it->lod_cell_mask = 0;
-    it->snow = 0;
+    it->snow = OSK_DRAW_BODY;
     if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
     else if (a && sub->shader == OSK_SHADER_HAIR) memcpy(it->actor_tint, a->hair_tint, 4);
     u32 pass = sub->pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
@@ -3995,8 +3997,23 @@ void osk_actors_set_far_cull_px(f32 px) { s_far_cull_px = px > 0.f ? px : 0.f; }
 static OskActorOccTestFn s_occ_test = NULL;
 void osk_actors_set_occ_test(OskActorOccTestFn fn) { s_occ_test = fn; }
 
+static OskShadowCap s_shadow[OSK_ACTOR_SHADOWS];
+static u32 s_shadow_n;
+static int s_shadows_on;
+void osk_actors_set_shadows(int on) { s_shadows_on = on; }
+const OskShadowCap *osk_actors_shadows(u32 *n) {
+    *n = s_shadow_n;
+    return s_shadow;
+}
+
 u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!G.ok || !out) return 0;
+    struct {
+        const Actor *a;
+        const f32 *w;
+        f32 dist;
+    } cast[12];
+    u32 cast_n = 0;
     u64 t0 = osk_time_us();
     u32 start = out->count, attach = 0;
     G.stats.detail_skipped = 0;
@@ -4107,8 +4124,21 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 attach++;
             }
         }
+        if (s_shadows_on && !v->interior && sv > 0.5f && a->dist < 2200.f && !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate)) {
+            u32 at = cast_n; /* the nearest, in order */
+            while (at && cast[at - 1].dist > a->dist) at--;
+            if (at < OSK_ARRAY_COUNT(cast)) {
+                if (cast_n < OSK_ARRAY_COUNT(cast)) cast_n++;
+                for (u32 k = cast_n - 1; k > at; k--) cast[k] = cast[k - 1];
+                cast[at].a = a, cast[at].w = w, cast[at].dist = a->dist;
+            }
+        }
     }
 done:
+    s_shadow_n = 0;
+    for (u32 k = 0; k < cast_n; k++)
+        s_shadow_n += osk_shadow_rig_caps(&G.sets[cast[k].a->set].shadow, &G.sets[cast[k].a->set].skel, (const f32(*)[12])cast[k].a->model,
+                                          cast[k].w, cast[k].dist > 600.f, s_shadow + s_shadow_n, OSK_ACTOR_SHADOWS - s_shadow_n);
     G.stats.draws = out->count - start;
     G.stats.attachments = attach;
     G.stats.build_us = (u32)(osk_time_us() - t0);

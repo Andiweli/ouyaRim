@@ -1,5 +1,6 @@
 /* Integration layer, see app.h. Owner: lead. */
 #include "app/app.h"
+#include "app/mover_shadows.h"
 #include "app/app_magic.h" /* M1 */
 #include "app/quality.h"   /* T-M3 */
 #include "world/light_slots.h"
@@ -2693,6 +2694,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const f32 p[3] = {bf.pos[0], bf.pos[1], bf.pos[2] + 100.f};
         const u8 shade = F->view.interior ? 0 : sun_probe_at(0x14u, p);
         for (u32 k = n0; k < F->draws.count; k++) F->draws.items[k].sun_shade = shade;
+        osk_mover_shadows_build(&F->view, bf.pos, shade < 128u, &F->draws);
     }
     {   /* M1 magic: casting, projectiles, effects, visuals, point lights */
         AppMagicFrame mf;
@@ -2946,6 +2948,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                  "ready, %u draws, update %u us", (double)CB.pc.av.cur[0], (double)CB.pc.av.cur[1], (double)CB.pc.av.cur[2],
                  CB.pc.dead ? "DEAD" : "", CB.pc.action, CB.pc.weapon_drawn, CB.cap_n, nhost, CB.npc_hits, CB.kills,
                  bs->meshes_ready, bs->meshes, bs->draws, bs->update_us);
+        u32 sc, st, su;
+        osk_mover_shadows_stats(&sc, &st, &su);
+        OSK_LOGI("app: body shadows: %u capsules, %u triangles, %u us", (unsigned)sc, (unsigned)st, (unsigned)su);
     }
     OSK_ZONE_END();
 }
@@ -4856,6 +4861,11 @@ static void items_init(void) {
     osk_world_set_ref_gen_fn(app_ref_gen, NULL);
     osk_world_set_ref_candidate_fn(items_candidate, NULL);
     osk_world_set_sun_probe(sun_probe_at);
+    { /* body_shadows.txt / OSK_BODY_SHADOWS: 0 = people throw none */
+        char sw[16];
+        const int off = app_toggle_str("body_shadows.txt", "OSK_BODY_SHADOWS", sw, sizeof sw) && sw[0] == '0';
+        osk_mover_shadows_set(!off);
+    }
     OskQuestSys *qs = osk_quest_app_sys();
     items_quest_hook(qs);
     IT.ok = 1;
@@ -6442,6 +6452,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * A.cfg.max_draws, 16);
     F->draws.capacity = F->draws.items ? A.cfg.max_draws : 0;
     F->draws.count = 0;
+    F->draws.shadow = NULL;
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     osk_world_build_draws(&F->view, &F->draws);

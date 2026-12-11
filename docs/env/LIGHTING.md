@@ -156,3 +156,21 @@ the game's own paving is nearly white and its walls nearly black; ours was 20 to
   own noise texture (`snow_tex.osk`: `osk-tex` with textures/effects/projectednoise.dds), further off by the surface's own
   texture (`lit_snow_f`).
 - The screen's measured brightness (the game's eye adaptation) counts a pixel that is cut off at white as 1.5: an estimate.
+
+## 9. Shadows of people and creatures (ShadowForge trial, 2026-12-11)
+
+Baked shade (section 8) cannot follow what moves, so people, creatures and the player's body (third person) cast
+capsule shadows built with the ShadowForge core (`third_party/shadowforge`, the user's own library).
+
+- **Who:** the nearest 12 visible bodies within 2200 units, 96 capsules in all; people 11 capsules from named bones
+  (7 beyond 600 units), other creatures their longest bones (`engine/anim/shadow_rig.c`). Flying dragons cast none.
+- **How:** each capsule becomes a prism along the sun's direction, rebuilt each frame relative to the camera
+  (`engine/app/mover_shadows.c`). After every solid draw and before the sky, the prisms count into the stencil buffer
+  (bits 0..3; bit 0x80 marks bodies so that they do not shade themselves) and one full-screen multiply darkens where
+  the count is not zero. There is no shadow map, so nothing to alias or flicker with the sun.
+- **How dark:** the ground without the sun over the ground with it, through the frame's fog and grade. Casters that
+  stand in more than 0.45 fog are left out (one tint serves them all).
+- **Off:** indoors, the sun lower than 0.12, an overcast sky (tint above 0.93).
+- **Switch:** `ux0:data/opensk/body_shadows.txt` = 0 (host: `OSK_BODY_SHADOWS=0`).
+- **Cost:** 24 to 96 capsules, 576 to 2,300 triangles, about 60 to 170 us of CPU (EMULATOR clock). Not measured on the
+  Vita yet; the trial's decision waits for that.
