@@ -31,6 +31,9 @@ OskThread *osk_thread_create(const char *name, OskThreadFn fn, void *arg, int pr
                              u32 core_mask, u32 stack_size);
 /* Waits for the thread, releases its record and returns the thread function's result. */
 int osk_thread_join(OskThread *t);
+/* Another thread's state for the log ("running on core 3, 120 ms of CPU time"); empty where the system does not say. */
+void osk_thread_describe(const OskThread *t, char *out, u32 cap);
+int osk_thread_set_cores(OskThread *t, u32 core_mask); /* moves it; 0 = done */
 void osk_thread_sleep_us(u32 us);
 void osk_thread_yield(void);
 int osk_thread_current_core(void); /* -1 if unknown */

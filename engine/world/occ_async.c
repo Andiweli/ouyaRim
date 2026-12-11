@@ -115,6 +115,14 @@ int osk_occ_async_poll(void) {
     return 1;
 }
 
+void osk_occ_async_stalled(int move) {
+    char s[128] = "";
+    if (!S.thread) return;
+    osk_thread_describe(S.thread, s, sizeof s);
+    OSK_LOGI("T-CORE3: occlusion thread: %s", s);
+    if (move) OSK_LOGI("T-CORE3: moved to the game's cores: %s", osk_thread_set_cores(S.thread, OSK_CORE_ALL) ? "refused" : "ok");
+}
+
 void osk_occ_async_reset(OskOccAsync *b, const f32 view_proj[16], const f32 cam[3], f32 near_w, f32 pad) {
     memcpy(b->vp, view_proj, sizeof b->vp);
     memcpy(b->cam, cam, sizeof b->cam);

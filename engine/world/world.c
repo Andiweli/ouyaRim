@@ -2388,7 +2388,12 @@ static void oa_begin(const OskFrameView *v) {
     const int st = osk_occ_async_poll();
     if (st < 0) { /* the test of an earlier build is still running */
         OA.skipped++;
-        if (++OA.stall_frames == 300u) OSK_LOGW("T-CORE3: the occlusion thread has not answered for 300 frames; drawing everything");
+        OA.stall_frames++;
+        if (OA.stall_frames == 60u || OA.stall_frames == 120u) osk_occ_async_stalled(OA.stall_frames == 120u);
+        if (OA.stall_frames == 300u) {
+            OSK_LOGW("T-CORE3: the occlusion thread has not answered for 300 frames; drawing everything");
+            osk_occ_async_stalled(0);
+        }
     } else {
         if (OA.stall_frames >= 300u) OSK_LOGI("T-CORE3: the occlusion thread answers again");
         OA.stall_frames = 0;

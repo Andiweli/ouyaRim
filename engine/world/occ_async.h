@@ -50,6 +50,8 @@ OskOccAsync *osk_occ_async_start(u32 core_mask);
 int osk_occ_async_stop(void);
 /* -1 = a job is running (hands off the buffer), 0 = idle, 1 = idle and a job has finished since the last call. */
 int osk_occ_async_poll(void);
+/* The thread does not answer: says in the log what it is doing; move: takes it off its core to the game's. */
+void osk_occ_async_stalled(int move);
 void osk_occ_async_reset(OskOccAsync *b, const f32 view_proj[16], const f32 cam[3], f32 near_w, f32 pad);
 void osk_occ_async_submit(void);
 

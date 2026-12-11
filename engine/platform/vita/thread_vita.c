@@ -6,6 +6,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
 
 #define DEFAULT_PRIORITY 0x10000100
 
@@ -78,6 +79,27 @@ int osk_thread_join(OskThread *t)
     osk_mem_track(OSK_MEM_CORE, -(ptrdiff_t)t->stack);
     atomic_store(&t->in_use, 0);
     return status;
+}
+
+void osk_thread_describe(const OskThread *t, char *out, u32 cap)
+{
+    SceKernelThreadInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    int rc = t ? sceKernelGetThreadInfo(t->id, &info) : -1;
+    if (rc < 0)
+        snprintf(out, cap, "no information (0x%08x)", (unsigned)rc);
+    else
+        snprintf(out, cap, "status %u wait %u priority %d cores 0x%x last on %d, CPU time %llu us", (unsigned)info.status,
+                 (unsigned)info.waitType, info.currentPriority, (unsigned)info.currentCpuAffinityMask, info.lastExecutedCpuId,
+                 (unsigned long long)info.runClocks);
+}
+
+int osk_thread_set_cores(OskThread *t, u32 core_mask)
+{
+    if (!t || !core_mask || (core_mask & ~OSK_CORE_ALL))
+        return -1;
+    return sceKernelChangeThreadCpuAffinityMask(t->id, (int)(core_mask << 16)) < 0 ? -1 : 0;
 }
 
 void osk_thread_sleep_us(u32 us) { sceKernelDelayThread(us); }
