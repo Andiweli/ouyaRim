@@ -56,6 +56,7 @@ static s32 bounty_of(OskQuestSys *qs, u32 faction, int violent) {
     const u32 *v = bounty(qs, faction, violent, 0);
     return v ? (s32)*v : 0;
 }
+s32 osk_q_bounty(OskQuestSys *qs, u32 faction, int violent) { return bounty_of(qs, faction, violent); }
 static void bounty_set(OskQuestSys *qs, u32 faction, int violent, s32 gold) {
     u32 *v = bounty(qs, faction, violent, 1);
     if (v) *v = gold > 0 ? (u32)gold : 0u;
@@ -126,6 +127,11 @@ static int fa_player_enemy(OskScriptCall *c, void *u) {
 
 /* ---- actors ---- */
 static const OskRecNpc *npc_of(OskQuestSys *qs, u32 ref) { return osk_q_traits_npc(qs, ref); }
+u32 osk_q_crime_faction(OskQuestSys *qs, u32 actor) {
+    const u32 *k = osk_q_kv(qs, KV_GLOBAL_EXTRA, actor, CRIME_FACTION, 0);
+    const OskRecNpc *n = npc_of(qs, actor);
+    return k ? *k : n ? n->crime_faction : 0;
+}
 static int a_crime_faction(OskScriptCall *c, void *u) {
     const u32 a = self_of(QS(u), c);
     const u32 *k = osk_q_kv(QS(u), KV_GLOBAL_EXTRA, a, CRIME_FACTION, 0);

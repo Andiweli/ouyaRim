@@ -4591,6 +4591,12 @@ int osk_actors_get(u32 ref, OskActorState *o) {
         o->combat = a->combat;
         o->talking = a->talking;
         o->visible = a->visible != 0;
+        if (a->furn_state >= FS_ENTER) {
+            const u32 bed = furn_kinds_for(OSK_PROC_SLEEP), seat = furn_kinds_for(OSK_PROC_SIT) | furn_kinds_for(OSK_PROC_EAT);
+            o->rests = (u8)((bed >> a->furn_kind & 1) ? 2 : (seat >> a->furn_kind & 1) ? 1 : 0);
+            if (o->rests && a->furn_state == FS_EXIT) o->rests = (u8)(o->rests + 2);
+        }
+        o->moving = a->walk_w > 0.3f;
         o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
         return 1;
     }

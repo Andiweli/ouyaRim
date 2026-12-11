@@ -76,6 +76,7 @@ typedef struct OskDialogueStats {
     u32 list_us_max, pick_us_max;
     u32 timed_by_clip, timed_by_text; /* responses whose length came from the clip / the text estimate */
     u32 voices_started;               /* voices that reached OSK_VOICE_PLAYING */
+    u32 barks, barks_none;            /* osk_dialogue_bark: lines heard, asked for with none to say */
     u32 scene_heard, scene_unheard;   /* Q3: scene lines shown/voiced vs. run silently (speaker not loaded / far) */
 } OskDialogueStats;
 
@@ -104,6 +105,15 @@ void osk_dialogue_skip(void); /* to the next line */
 void osk_dialogue_stats(OskDialogueStats *out);
 /* T-CHARS3: scene lines started since the last call (heard or not): speaker ref + line seconds. Feeds head tracking. */
 u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap);
+
+/* What people say of their own accord: a greeting as the player comes by ('HELO'), chatter ('IDLE'), and in fights
+ * ('NOTC' it begins, 'TAUT', 'ATCK', 'HIT_', 'DETH', 'COTN' it is over ...). Asks for a line of that topic subtype; the
+ * best one is looked for over the next frames (a slice of OSK_DIALOGUE_BARK_US each) and then heard. `now`: it takes the
+ * place of what the speaker is saying. Returns 0 when it cannot be (not loaded or out of hearing, busy speaking, in
+ * conversation, too many asked for). */
+#define OSK_DIALOGUE_BARK_US 200u
+int osk_dialogue_bark(u32 speaker, u32 subtype, int now);
+int osk_dialogue_speaking(u32 ref); /* a line of theirs is being heard */
 
 /* Helpers (also used by tools/tests). */
 u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing INFO of topic for speaker */

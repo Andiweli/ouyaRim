@@ -470,6 +470,8 @@ const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
 int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev);
 
 /* T-QUEST */
+s32 osk_q_bounty(OskQuestSys *qs, u32 faction, int violent);
+u32 osk_q_crime_faction(OskQuestSys *qs, u32 actor);
 int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b); /* 0 neutral 1 enemy 2 ally 3 friend */
 int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const OskCondCtx *ctx);
 void osk_q_ai_bind_natives(OskQuestSys *qs);

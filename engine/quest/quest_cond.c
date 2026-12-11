@@ -114,7 +114,12 @@ const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
     return "";
 }
 
-static u32 ref_location(const OskQuestSys *qs, u32 ref) { return osk_q_ref_location(qs, ref); }
+static int is_lctn(const OskQuestSys *qs, u32 f);
+/* Where a reference is; a location (a location alias's) is where it is itself. */
+static u32 ref_location(const OskQuestSys *qs, u32 ref) {
+    const u32 l = osk_q_ref_location(qs, ref);
+    return l ? l : is_lctn(qs, ref) ? ref : 0;
+}
 static u32 editor_location(const OskQuestSys *qs, u32 ref) {
     const OskRecRefLoc *l = ref == OSK_PLAYER_REF ? NULL : osk_q_refl(qs, ref);
     return l ? l->location : ref == OSK_PLAYER_REF ? qs->player_location : 0;
@@ -213,6 +218,96 @@ static u32 alias_of(const OskQuestSys *qs, u32 quest, u32 alias_id) { return osk
 static f32 dist3(const f32 a[3], const f32 b[3]) {
     f32 dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
     return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+static int location_has_keyword(const OskQuestSys *qs, u32 loc, u32 kw) {
+    const OskRecLctn *l = loc && qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
+    const u32 *k = l ? osk_rec_list(qs->t.lctn, l->keywords, 1) : NULL;
+    for (u32 i = 0; k && i < l->keywords.count; i++) if (k[i] == kw) return 1;
+    return 0;
+}
+static int is_child(const OskQuestSys *qs, u32 ref) {
+    switch (osk_quest_voice_type(qs, ref)) { case 0x13ae8u: case 0x13ae9u: return 1; default: return 0; } /* MaleChild, FemaleChild */
+}
+/* What the rest of the game's conditions come to. First those the game itself answers; then what the quest system can
+ * tell; then those about systems there are none of here (crime and arrest, riding, followers' favours): as in a game in
+ * which nobody has done the thing. */
+static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskCondCtx *ctx, f32 *v) {
+    const u32 quest = ctx ? ctx->quest : 0, p1 = c->param1, p2 = c->param2;
+    const int use_alias = (c->flags & OSK_COND_F_USE_ALIASES) != 0;
+    if (qs->wf.condition && qs->wf.condition(qs->wf.user, c->func, subj, p1, p2, v)) return 1;
+    switch (c->func) {
+    case OSK_CF_IS_LINKED_TO: {
+        const OskRecRefLoc *l = osk_q_refl(qs, subj);
+        const u32 to = use_alias ? alias_of(qs, quest, p1) : p1, *e = l ? osk_rec_list(qs->t.refl, l->linked, 2) : NULL;
+        *v = 0.f;
+        for (u32 i = 0; e && to && i < l->linked.count; i++) if (e[2 * i] == p2 && e[2 * i + 1] == to) *v = 1.f;
+        return 1;
+    }
+    case OSK_CF_GET_KEYWORD_DATA_FOR_CURRENT_LOCATION: {
+        const u32 *k = osk_q_kv(qs, KV_LOCKW, ref_location(qs, subj), p1, 0);
+        *v = k ? *(const f32 *)k : 0.f;
+        return 1;
+    }
+    case OSK_CF_LOC_ALIAS_HAS_KEYWORD: *v = (f32)location_has_keyword(qs, alias_of(qs, quest, p1), p2); return 1;
+    case OSK_CF_GET_IN_CURRENT_LOC_FORM_LIST: {
+        u32 n = 0;
+        const u32 *e = osk_q_flst_entries(qs, p1, &n), loc = ref_location(qs, subj);
+        *v = 0.f;
+        for (u32 i = 0; e && i < n; i++) if (loc_is_or_child(qs, loc, e[i])) *v = 1.f;
+        return 1;
+    }
+    case OSK_CF_IS_GUARD: *v = (f32)(subj && osk_q_faction_rank(qs, subj, 0x86EEEu) >= 0); return 1; /* IsGuardFaction */
+    case OSK_CF_GET_IN_SHARED_CRIME_FACTION: {
+        const u32 o = use_alias ? alias_of(qs, quest, p1) : p1, f = subj ? osk_q_crime_faction(qs, subj) : 0;
+        *v = (f32)(f && o && osk_q_crime_faction(qs, o) == f);
+        return 1;
+    }
+    case OSK_CF_GET_CRIME_GOLD: case OSK_CF_GET_CRIME_GOLD_VIOLENT: case OSK_CF_GET_CRIME_GOLD_NONVIOLENT:
+    case OSK_CF_CAN_PAY_CRIME_GOLD: {
+        const u32 f = p1 ? p1 : subj ? osk_q_crime_faction(qs, subj) : 0;
+        const s32 quiet = osk_q_bounty(qs, f, 0), violent = osk_q_bounty(qs, f, 1);
+        *v = c->func == OSK_CF_GET_CRIME_GOLD ? (f32)(quiet + violent) : c->func == OSK_CF_GET_CRIME_GOLD_VIOLENT ? (f32)violent
+           : c->func == OSK_CF_GET_CRIME_GOLD_NONVIOLENT ? (f32)quiet
+           : (f32)(osk_q_item_count(qs, OSK_PLAYER_REF, 0xF) >= quiet + violent);
+        return 1;
+    }
+    case OSK_CF_IS_UNIQUE: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && (n->acbs_flags & 0x20)); return 1; }
+    case OSK_CF_IS_PROTECTED: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && (n->acbs_flags & 0x800)); return 1; }
+    case OSK_CF_GET_IS_GHOST: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && (n->acbs_flags & 0x20000000u)); return 1; }
+    case OSK_CF_IS_ACTOR: *v = (f32)(subj == OSK_PLAYER_REF || npc_of(qs, subj) != NULL); return 1;
+    case OSK_CF_GET_COMBAT_TARGET_HAS_KEYWORD: {
+        const u32 *k = subj ? osk_q_kv(qs, KV_COMBAT, subj, 0, 0) : NULL;
+        const OskRecNpc *n = k && *k ? npc_of(qs, *k) : NULL;
+        *v = (f32)(n && osk_q_npc_has_keyword(qs, n, p1));
+        return 1;
+    }
+    case OSK_CF_IS_COMBAT_TARGET: {
+        const u32 *k = subj ? osk_q_kv(qs, KV_COMBAT, subj, 0, 0) : NULL;
+        *v = (f32)(k && *k && *k == (use_alias ? alias_of(qs, quest, p1) : p1));
+        return 1;
+    }
+    case OSK_CF_GET_FACTION_RELATION: { /* 1: an enemy; 0 neutral, 2 ally, 3 friend are all the same to the lines that ask */
+        const u32 *k = subj ? osk_q_kv(qs, KV_COMBAT, subj, 0, 0) : NULL;
+        *v = (f32)(k && *k == (p1 ? p1 : OSK_PLAYER_REF));
+        return 1;
+    }
+    case OSK_CF_GET_ALLOW_WORLD_INTERACTIONS: case OSK_CF_IS_ALLOWED_TO_FLY: case OSK_CF_IS_SMALL_BUMP: *v = 1.f; return 1;
+    case OSK_CF_GET_OPEN_STATE: *v = 3.f; return 1; /* closed */
+    case OSK_CF_GET_DISEASE: case OSK_CF_GET_ALARMED: case OSK_CF_GET_SHOULD_ATTACK: case OSK_CF_GET_QUEST_VARIABLE:
+    case OSK_CF_GET_TRESPASS_WARNING_LEVEL: case OSK_CF_IS_TRESPASSING: case OSK_CF_GET_DESTROYED: case OSK_CF_IS_SPELL_TARGET:
+    case OSK_CF_GET_FRIEND_HIT: case OSK_CF_IS_ACTOR_A_VICTIM: case OSK_CF_IS_RIDING_MOUNT: case OSK_CF_IS_PLAYERS_LAST_RIDDEN_MOUNT:
+    case OSK_CF_IS_PLAYER_MOVING_INTO_NEW_SPACE: case OSK_CF_IS_BRIBED_BY_PLAYER: case OSK_CF_IS_KILLER:
+    case OSK_CF_GET_GROUP_MEMBER_COUNT: case OSK_CF_GET_DESTRUCTION_STAGE: case OSK_CF_GET_DAYS_IN_JAIL:
+    case OSK_CF_GET_EQUIPPED_SHOUT: case OSK_CF_IS_BLEEDING_OUT: case OSK_CF_GET_IS_FLYING: case OSK_CF_SPELL_HAS_KEYWORD:
+    case OSK_CF_IS_CASTING: case OSK_CF_GET_FLYING_STATE: case OSK_CF_IS_IN_FAVOR_STATE: case OSK_CF_IS_IN_FRIEND_STATE_WITH_PLAYER:
+    case OSK_CF_GET_ARRESTED_STATE: case OSK_CF_GET_ARRESTING_ACTOR: case OSK_CF_IS_COMMANDED_ACTOR: case OSK_CF_IS_SNEAKING:
+    case OSK_CF_IS_WEAPON_OUT: case OSK_CF_IS_WEAPON_MAGIC_OUT: case OSK_CF_IS_MOVING: case OSK_CF_GET_SITTING:
+    case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING:
+        *v = 0.f;
+        return 1;
+    default: return 0;
+    }
 }
 
 /* Returns 1 and sets *v when the function is known. */
@@ -516,7 +611,6 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = val.type == OSK_SCR_T_FLOAT ? val.v.f : val.type == OSK_SCR_T_OBJECT ? (f32)(val.v.u != 0) : (f32)val.v.i;
         return 1;
     }
-    /* world state the engine does not simulate yet: deterministic "no" */
     case OSK_CF_GET_IS_CURRENT_PACKAGE: *v = (f32)(subj && p1 && osk_quest_ai_current_package(qs, subj) == p1); return 1;
     case OSK_CF_GET_PLAYER_TEAMMATE: { const u32 *k = osk_q_kv(qs, KV_TEAMMATE, subj, 0, 0); *v = (f32)(k && *k); return 1; }
     case OSK_CF_GET_EQUIPPED: { /* T-QUEST8: an item, or any of a form list */
@@ -532,11 +626,8 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_LOCKED: *v = (f32)(subj && osk_quest_ref_lock(qs, subj, NULL) > 0); return 1; /* T-QUEST8 */
-    case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING:
-    case OSK_CF_IS_CHILD:
-        *v = 0;
-        return 1;
-    default: return 0;
+    case OSK_CF_IS_CHILD: *v = (f32)(subj && is_child(qs, subj)); return 1;
+    default: return more_value(qs, c, subj, ctx, v);
     }
 #undef RP
 }

@@ -358,6 +358,9 @@ typedef struct OskQuestWorldFns {
     /* The game walks this quest-AI actor (loaded, on its feet): 1 and where it stands; 2: it is busy (talking, fighting)
      * and does not walk now. Its logical position then follows it. 0 (or NULL) = the quest moves it logically. */
     int (*walker)(void *user, u32 ref, f32 pos[3]);
+    /* A condition about how things stand at the moment (OSK_CF_*: sneaking, weapon out, weather, ...): 1 and *v when the
+     * game knows. Optional. */
+    int (*condition)(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 

@@ -151,6 +151,9 @@ typedef struct OskCombatant {
     u32 hits_taken;
     u32 foe, watch;          /* someone else this one fights; a dragon overhead it has its weapon out for (refs, 0 none) */
     u8 ranged, sees, target, pad; /* a bow; what it shoots at is in view; whom it goes for now: 0 nobody 1 the player 2 foe 3 watch */
+    f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
+    f32 fight_at;            /* when it last fought */
+    u8 fought, pad2[3];
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
 } OskCombatant;
 

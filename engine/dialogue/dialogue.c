@@ -55,6 +55,22 @@ static struct {
     struct { u32 speaker; f32 seconds; } said[8]; /* T-CHARS3: scene lines spoken since the last drain (head tracking) */
     u32 said_n;
     OskDialogueStats st;
+    /* lines heard outside a conversation: scenes, barks */
+    struct Speech {
+        u32 speaker, info;
+        const OskRecInfoResponse *r;
+        u32 n, i;
+        f32 left, wait;
+        OskVoice voice;
+        u8 scene;
+    } speech[8];
+    struct Bark { u32 sub; u32 row; s32 prio; f32 dprio; } *barks; /* topics by subtype, the weightiest first */
+    u32 nbarks;
+    struct { u32 speaker, sub; u8 now; } ask[8];
+    u32 nask;
+    struct { int on; u32 at, info, cand[24], n; } look; /* for ask[0] */
+    struct { u32 info; f32 hour; } lately[128];
+    u32 nlately, rnd;
     /* Q3: listener for scene lines */
     int have_listener;
     f32 listener[3];
@@ -104,6 +120,18 @@ static int scene_audible(u32 speaker) {
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info);
 static int force_greet_hook(void *user, u32 actor, u32 topic);
 
+static int bark_topic(const OskRecDial *d) {
+    return d->category == OSK_DIAL_CAT_COMBAT || d->category == OSK_DIAL_CAT_DETECTION || d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') ||
+           d->subtype == OSK_FOURCC('I', 'D', 'L', 'E');
+}
+static int bark_cmp(const void *a, const void *b) {
+    const struct Bark *x = (const struct Bark *)a, *y = (const struct Bark *)b;
+    if (x->sub != y->sub) return x->sub < y->sub ? -1 : 1;
+    if (x->prio != y->prio) return x->prio > y->prio ? -1 : 1;
+    if (x->dprio != y->dprio) return x->dprio > y->dprio ? -1 : 1;
+    return x->row < y->row ? -1 : 1;
+}
+
 OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
     osk_dialogue_shutdown();
     if (!qs) return OSK_ERR_GENERIC;
@@ -139,6 +167,20 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
             if (!D.rumor_prompt && d->name && osk_quest_strp(qs, d->name)[0]) D.rumor_prompt = d->name;
         }
     }
+    for (u32 pass = 0; pass < 2; pass++) {
+        u32 k = 0;
+        for (u32 i = 0; i < n; i++) {
+            const OskRecDial *d = dial_row(i);
+            if (!bark_topic(d) || !d->infos.count) continue;
+            if (D.barks) D.barks[k] = (struct Bark){d->subtype, i, (s32)osk_quest_priority(qs, d->quest), d->priority};
+            k++;
+        }
+        D.nbarks = k;
+        if (pass == 0) D.barks = (struct Bark *)malloc(sizeof *D.barks * (k ? k : 1));
+        if (!D.barks) D.nbarks = 0;
+    }
+    if (D.nbarks) qsort(D.barks, D.nbarks, sizeof *D.barks, bark_cmp);
+    D.rnd = 0x9e3779b9u;
     /* keep the quest hooks, add ours */
     OskQuestHooks hk;
     osk_quest_sys_get_hooks(qs, &hk);
@@ -158,6 +200,7 @@ void osk_dialogue_shutdown(void) {
     free(D.hello);
     free(D.idle);
     free(D.blocking);
+    free(D.barks);
     memset(&D, 0, sizeof D);
 }
 
@@ -291,6 +334,17 @@ static f32 response_seconds(u32 info, const OskRecInfoResponse *r, u32 speaker, 
     return text_seconds(osk_quest_strd(D.qs, r->text));
 }
 
+/* A response with a sound of its own (creatures: a wolf's snarl when struck) plays that in place of a voice file. */
+static OskVoice play_sound(u32 sound, u32 speaker) {
+    const OskSoundDesc *d = D.cfg.use_audio ? osk_audio_find_desc(sound) : NULL;
+    if (!d) return 0;
+    f32 pos[3] = {0, 0, 0};
+    speaker_pos(speaker, pos);
+    pos[2] += 60.f;
+    const OskVoice v = osk_audio_play_desc(d, pos, 1.f);
+    if (v) D.st.voiced_lines++;
+    return v;
+}
 /* `scene` = a scene line: start-game scenes run all over Skyrim, so their misses outside the slice are not logged */
 static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int scene) {
     char path[256];
@@ -321,6 +375,148 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
     return v;
 }
 
+/* ---------------------------------------------------------------- lines outside a conversation */
+static struct Speech *speech_of(u32 speaker) {
+    for (u32 i = 0; speaker && i < OSK_ARRAY_COUNT(D.speech); i++)
+        if (D.speech[i].speaker == speaker) return &D.speech[i];
+    return NULL;
+}
+static void speech_say(struct Speech *s) {
+    const OskRecInfoResponse *r = &s->r[s->i];
+    s->left = response_seconds(s->info, r, s->speaker, NULL, 1);
+    s->wait = 0.f;
+    if (s->scene) {
+        snprintf(D.sub_text, sizeof D.sub_text, "%s", osk_quest_strd(D.qs, r->text));
+        snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, s->speaker));
+        D.sub_left = s->left;
+    }
+    s->voice = D.state != ST_IDLE ? 0
+             : r->sound ? play_sound(r->sound, s->speaker) : play_voice(s->info, r->number, s->speaker, NULL, 1);
+}
+static void speech_start(u32 speaker, u32 info, const OskRecInfoResponse *r, u32 n, int scene) {
+    struct Speech *s = speech_of(speaker);
+    for (u32 i = 0; !s && i < OSK_ARRAY_COUNT(D.speech); i++)
+        if (!D.speech[i].speaker) s = &D.speech[i];
+    if (!s) s = &D.speech[0];
+    if (s->speaker && s->voice) osk_audio_stop(s->voice, 0.1f);
+    *s = (struct Speech){speaker, info, r, n, 0, 0.f, 0.f, 0, (u8)scene};
+    speech_say(s);
+}
+static u32 fragment(u32 info, u32 speaker, int kind) {
+    const void *bind = osk_quest_bindings(D.qs);
+    OskScriptValue arg = osk_script_obj(speaker, 0);
+    const u32 f = bind ? osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, info, kind, 0, &arg, 1) : 0;
+    if (f) D.st.fragments++;
+    return f;
+}
+static void speech_update(f32 dt) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech); i++) {
+        struct Speech *s = &D.speech[i];
+        if (!s->speaker) continue;
+        const int vs = s->voice ? osk_audio_voice_state(s->voice) : OSK_VOICE_NONE;
+        if (vs == OSK_VOICE_PENDING && s->wait < 1.f && !s->scene) s->wait += dt; /* (a scene's clock is the scene's) */
+        else s->left -= dt;
+        if (s->left > 0.f) continue;
+        if (++s->i < s->n) { speech_say(s); continue; }
+        const u32 speaker = s->speaker, info = s->info;
+        s->speaker = 0;
+        if (!s->scene) fragment(info, speaker, OSK_SCR_FK_END);
+    }
+}
+int osk_dialogue_speaking(u32 ref) { return speech_of(ref) != NULL; }
+
+static f32 game_hour(void) { return osk_quest_global(D.qs, 0x00000039u) * 24.f; } /* GameDaysPassed */
+static int said_lately(u32 info, f32 within) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.lately); i++)
+        if (D.lately[i].info == info && (within <= 0.f || game_hour() - D.lately[i].hour < within)) return 1;
+    return 0;
+}
+
+int osk_dialogue_bark(u32 speaker, u32 subtype, int now) {
+    if (!D.ok || !D.nbarks || !speaker || D.state != ST_IDLE || !scene_audible(speaker)) return 0;
+    const struct Speech *s = speech_of(speaker);
+    if (s && (!now || s->scene)) return 0;
+    for (u32 i = 0; i < D.nask; i++)
+        if (D.ask[i].speaker == speaker) {
+            if (!now || i == 0) return 0;
+            D.ask[i].sub = subtype, D.ask[i].now = 1;
+            return 1;
+        }
+    if (D.nask == OSK_ARRAY_COUNT(D.ask)) return 0;
+    D.ask[D.nask].speaker = speaker, D.ask[D.nask].sub = subtype, D.ask[D.nask].now = (u8)now;
+    D.nask++;
+    return 1;
+}
+static void bark_done(void) {
+    D.look.on = 0;
+    if (D.nask) memmove(&D.ask[0], &D.ask[1], sizeof D.ask[0] * --D.nask);
+}
+static void bark_say(u32 speaker, u32 info) {
+    const OskRecInfo *in = info_of(info), *src = in;
+    if (!in->responses.count && in->shared && info_of(in->shared)) src = info_of(in->shared);
+    const struct Speech *s = speech_of(speaker);
+    if (D.state != ST_IDLE || !scene_audible(speaker) || !src->responses.count || (s && s->scene)) return;
+    D.lately[D.nlately % OSK_ARRAY_COUNT(D.lately)].info = info;
+    D.lately[D.nlately++ % OSK_ARRAY_COUNT(D.lately)].hour = game_hour();
+    if (in->flags & OSK_INFO_F_SAY_ONCE) osk_quest_note_dialogue(D.qs, 0, info);
+    const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, src->responses, 4);
+    fragment(info, speaker, OSK_SCR_FK_BEGIN);
+    speech_start(speaker, info, r, src->responses.count, 0);
+    D.st.barks++;
+    const u32 w = D.said_n < 8 ? D.said_n++ : 7;
+    D.said[w].speaker = speaker, D.said[w].seconds = speech_of(speaker)->left;
+    OSK_LOGI("dialogue: %s says \"%s\" (%08x, sound %08x -> voice %08x)", osk_quest_ref_name(D.qs, speaker), osk_quest_strd(D.qs, r->text), (unsigned)info,
+             (unsigned)r->sound, (unsigned)speech_of(speaker)->voice);
+}
+/* Looks on for the line asked for first, for a moment. The weightiest topic with a line that fits has it; of lines that
+ * are marked so, one of those that fit by chance. */
+static void bark_look(void) {
+    if (!D.nask) return;
+    if (D.state != ST_IDLE) { D.nask = 0, D.look.on = 0; return; }
+    const u64 until = osk_time_us() + OSK_DIALOGUE_BARK_US;
+    const u32 speaker = D.ask[0].speaker, sub = D.ask[0].sub;
+    if (!D.look.on) {
+        u32 lo = 0, hi = D.nbarks;
+        while (lo < hi) {
+            const u32 m = (lo + hi) / 2;
+            if (D.barks[m].sub < sub) lo = m + 1;
+            else hi = m;
+        }
+        D.look.on = 1, D.look.at = lo, D.look.info = 0, D.look.n = 0;
+    }
+    while (D.look.at < D.nbarks && D.barks[D.look.at].sub == sub) {
+        const OskRecDial *d = dial_row(D.barks[D.look.at].row);
+        const u32 *infos = osk_rec_list(D.t->dial, d->infos, 1);
+        int end = D.look.info == 0 && !quest_ok(d->quest, speaker);
+        while (!end && D.look.info < d->infos.count) {
+            const u32 f = infos[D.look.info++];
+            const OskRecInfo *in = info_of(f);
+            if (in && !(in->reset_hours && said_lately(f, (f32)in->reset_hours)) && info_ok(f, in, d->quest, speaker)) {
+                D.look.cand[D.look.n++] = f;
+                end = !(in->flags & OSK_INFO_F_RANDOM) || D.look.n == OSK_ARRAY_COUNT(D.look.cand);
+            }
+            if (in && D.look.n && (in->flags & OSK_INFO_F_RANDOM_END)) end = 1;
+            if (osk_time_us() > until) { if (end) break; return; }
+        }
+        if (D.look.n) break;
+        D.look.at++, D.look.info = 0;
+        if (osk_time_us() > until) return;
+    }
+    if (D.look.n) { /* not the one that was said a moment ago, if there is another */
+        D.rnd = D.rnd * 1664525u + 1013904223u;
+        u32 k = (D.rnd >> 8) % D.look.n, at = k;
+        for (u32 i = 0; i < D.look.n; i++)
+            if (!said_lately(D.look.cand[(k + i) % D.look.n], 0.f)) { at = (k + i) % D.look.n; break; }
+        bark_say(speaker, D.look.cand[at]);
+    } else {
+        D.st.barks_none++;
+#ifdef OSK_HOST
+        if (getenv("OSK_HELLO_TEST")) OSK_LOGI("dialogue: %s has no %.4s", osk_quest_ref_name(D.qs, speaker), (const char *)&sub);
+#endif
+    }
+    bark_done();
+}
+
 /* ---------------------------------------------------------------- conversation */
 static void start_response(void) {
     const OskRecInfoResponse *r = &D.resps[D.resp];
@@ -333,7 +529,8 @@ static void start_response(void) {
     D.wait = 0;
     if (D.voice) osk_audio_stop(D.voice, 0.05f);
     D.view.turn++;
-    D.voice = play_voice(D.info, r->number, D.speaker, &D.view.voice_key, 0);
+    D.voice = play_voice(D.info, r->number, D.speaker, &D.view.voice_key, r->sound != 0);
+    if (!D.voice && r->sound) D.voice = play_sound(r->sound, D.speaker);
     D.voice_seen_playing = 0;
     D.view.voice_playing = D.voice != 0;
     D.view.voice_state = D.voice ? OSK_VOICE_PENDING : OSK_VOICE_NONE;
@@ -555,6 +752,8 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
         D.sub_left -= dt;
         if (D.sub_left <= 0) { D.sub_text[0] = 0; D.sub_speaker[0] = 0; }
     }
+    speech_update(dt);
+    bark_look();
     if (D.state == ST_SAYING) {
         int vs = D.voice ? osk_audio_voice_state(D.voice) : OSK_VOICE_NONE;
         D.view.voice_state = vs;
@@ -628,14 +827,6 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
         return total;
     }
     D.st.scene_heard++;
-    size_t o = 0;
-    D.sub_text[0] = 0;
-    for (u32 i = 0; i < in->responses.count; i++) {
-        const char *t = osk_quest_strd(D.qs, r[i].text);
-        if (o + 2 < sizeof D.sub_text) o += (size_t)snprintf(D.sub_text + o, sizeof D.sub_text - o, "%s%s", i ? " " : "", t);
-    }
-    snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, speaker));
-    D.sub_left = total;
-    if (D.state == ST_IDLE) play_voice(info, r[0].number, speaker, NULL, 1); /* first response's voice */
+    speech_start(speaker, info, r, in->responses.count, 1);
     return total;
 }

@@ -1936,6 +1936,7 @@ static struct {
     u32 weapon_form, shield_form; /* what the player has in hand */
     u32 snd_action; f32 snd_t; /* the player's move whose sounds have been made, and up to where */
     u32 ground_wait; u16 ground_mat;  /* what the player stands on */
+    f32 clock;           /* seconds: what people say (cb_voices) */
     u8 by_arrow;         /* the blow being dealt is an arrow's */
     u8 cap_dragon[64];   /* T-CHARS4: capsule i is a dragon (wider engage range) */
     u32 breath_hits, dragon_souls;
@@ -2252,7 +2253,12 @@ static void cb_foe_end(OskCombatant *c) {
     quest_npc_combat(c->ref_id, 0, 0);
 }
 /* An archer looses an arrow at someone; it strikes what is in its way (cb_arrow_hit). */
+static f32 cb_rand(void) { /* 0..1 */
+    CB.arrow_seed = CB.arrow_seed * 1664525u + 1013904223u;
+    return (f32)(CB.arrow_seed >> 8) / 16777216.f;
+}
 /* ---- what fights sound like (strike_sounds.h) */
+static void cb_shout(u32 ref, u32 what);
 /* A blow that lands: the striker's weapon (or teeth) on the struck one's hide, or on the shield or weapon in the way. */
 static void cb_blow_sound(u32 striker, u32 struck, int blocked, const f32 feet[3], f32 height) {
     const f32 at[3] = {feet[0], feet[1], feet[2] + height * 0.6f};
@@ -2316,6 +2322,7 @@ static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3])
     if (!strcmp(e, "weaponSwing") || !strcmp(e, "weaponLeftSwing")) {
         const OskCsndWeapon *w = o.armed && o.weapon ? osk_strike_weapon(o.weapon) : NULL;
         if (w) osk_strike_play(w->swing, at, 1.f);
+        cb_shout(ref, OSK_FOURCC('A', 'T', 'C', 'K'));
     } else if (!strcmp(e, "weaponDraw") || !strcmp(e, "weaponSheathe")) {
         const OskCsndWeapon *w = o.weapon ? osk_strike_weapon(o.weapon) : NULL;
         if (w) osk_strike_play(e[6] == 'D' ? w->draw : w->sheathe, at, 1.f);
@@ -2346,6 +2353,54 @@ static void cb_player_sounds(void) {
     CB.snd_action = a, CB.snd_t = t;
     if (CB.ground_wait) CB.ground_wait--;
     else CB.ground_wait = 6, CB.ground_mat = osk_strike_ground(A.col, A.player.pos), s_ground_crc = osk_strike_ground_crc(CB.ground_mat);
+}
+/* ---- what people say (osk_dialogue_bark) */
+#define CB_SAYS(a, b, c, d) OSK_FOURCC(a, b, c, d)
+/* In a fight: a shout as it strikes (fCombatDialogueAttackMinElapsedTime), a cry as it is struck. */
+static void cb_shout(u32 ref, u32 what) {
+    OskCombatant *c = osk_combatant_get(ref);
+    if (!c || CB.clock < c->shout_at) return;
+    if (osk_dialogue_bark(ref, what, 1)) c->shout_at = CB.clock + 1.f + 2.f * cb_rand();
+}
+/* Each of those about in turn: greets the player who comes close (fAIGreetingTimer, fAIMinGreetingDistance), talks to
+ * itself (fIdleChatterCommentTimer), and in a fight says that it begins, taunts (fCombatDialogueTaunt...) and that it is over. */
+static void cb_voices(f32 dt, int quiet) {
+    CB.clock += dt;
+    if (!CB.cap_n || osk_dialogue_active()) return;
+    const u32 i = CB.frame % CB.cap_n, ref = CB.cap_ref[i];
+    OskCombatant *c = osk_combatant_get(ref);
+    if (!c || (c->flags & OSK_CBT_F_DEAD)) return;
+    if (c->chat_at <= 0.f) c->chat_at = CB.clock + 5.f + 25.f * cb_rand();
+    const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe;
+    if (fights) c->fight_at = CB.clock;
+    if (fights != c->fought && (fights || CB.clock > c->fight_at + 4.f)) {
+        c->fought = (u8)fights;
+        osk_dialogue_bark(ref, fights ? CB_SAYS('N', 'O', 'T', 'C') : CB_SAYS('C', 'O', 'T', 'N'), fights);
+        c->chat_at = CB.clock + (fights ? 3.f + 7.f * cb_rand() : 5.f + 25.f * cb_rand());
+        return;
+    }
+    const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], dz = CB.caps[i].feet[2] - A.player.pos[2];
+    const f32 d = sqrtf(dx * dx + dy * dy);
+    if (fights) {
+        if (CB.clock >= c->chat_at) {
+            osk_dialogue_bark(ref, CB_SAYS('T', 'A', 'U', 'T'), 0);
+            c->chat_at = CB.clock + 3.f + 7.f * cb_rand();
+        }
+        return;
+    }
+    if (quiet || CB.pc.dead || (osk_quest_app_sys() && osk_quest_actor_in_scene(osk_quest_app_sys(), ref))) return;
+    OskActorState as;
+    if (osk_actors_get(ref, &as) && as.rests == 2) return; /* asleep */
+    f32 near = 150.f + CB.caps[i].radius;
+#ifdef OSK_HOST
+    if (getenv("OSK_HELLO_TEST")) near = 3000.f;
+#endif
+    if (d < near && fabsf(dz) < 100.f && CB.clock >= c->hello_at && !(c->flags & OSK_CBT_F_HOSTILE)) {
+        if (osk_dialogue_bark(ref, CB_SAYS('H', 'E', 'L', 'O'), 0)) c->hello_at = CB.clock + 20.f, c->chat_at = fmaxf(c->chat_at, CB.clock + 10.f);
+    } else if (d < 900.f && CB.clock >= c->chat_at) {
+        osk_dialogue_bark(ref, CB_SAYS('I', 'D', 'L', 'E'), 0);
+        c->chat_at = CB.clock + 5.f + 25.f * cb_rand();
+    }
 }
 static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
     const f32 *p = CB.caps[i].feet;
@@ -2397,10 +2452,12 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
                  (double)t->av.cur[0], (double)t->av.base[0], killed ? " KILLED" : "");
     if (killed) {
         t->flags |= OSK_CBT_F_DEAD;
+        osk_dialogue_bark(t->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
         osk_actors_command(t->ref_id, OSK_ACTOR_CMD_DIE);
         quest_on_kill(t->ref_id, c->ref_id);
         cb_foe_end(c);
     } else {
+        cb_shout(t->ref_id, OSK_FOURCC('H', 'I', 'T', '_'));
         if (r.stagger) osk_actors_command(t->ref_id, OSK_ACTOR_CMD_STAGGER);
         if (!t->foe) t->foe = c->ref_id, quest_npc_combat(t->ref_id, c->ref_id, 1); /* struck: it strikes back */
     }
@@ -2605,11 +2662,13 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     CB.npc_hits++;
     if (r.killed) {
         c->flags |= OSK_CBT_F_DEAD;
+        osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
         osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
         CB.kills++;
         quest_on_kill(c->ref_id, 0x14u); /* Q3: dead flag, OnDeath, story manager KILL event */
-    } else if (r.stagger || power) {
-        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+    } else {
+        cb_shout(c->ref_id, OSK_FOURCC('H', 'I', 'T', '_'));
+        if (r.stagger || power) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
     }
     CB.enemy_ref = c->ref_id;
     CB.enemy_t = 0.f;
@@ -2963,6 +3022,7 @@ static void quest_notes_poll(OskQuestSys *qs) {
     QN.init = 1;
 }
 
+static int cb_quiet(void);
 static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!CB.ok) return;
     OSK_ZONE_BEGIN("combat");
@@ -2978,6 +3038,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!frozen && !free_cam) cb_player_sounds();
     osk_combatants_update(dt, &CB.gmst);
     cb_gather();
+    if (!frozen && !free_cam) cb_voices(dt, cb_quiet());
     /* body */
     OskBodyFrame bf;
     memset(&bf, 0, sizeof bf);
@@ -3852,6 +3913,79 @@ static void quest_world_frame(void) {
 }
 static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return osk_actors_traits_npc(ref); } /* H3 voice type */
 
+/* The factions whose members trade, and the hours they do. */
+static struct { u32 n; struct { u32 faction; f32 from, to; } e[160]; } VENDORS;
+static void vendors_read(void) {
+    const OskRecLookup *t = ui_tab("VEND");
+    OskRecVend v;
+    VENDORS.n = 0;
+    for (u32 i = 0; t && i < t->hdr.count && VENDORS.n < OSK_ARRAY_COUNT(VENDORS.e); i++)
+        if (osk_rec_lookup_row_at(t, i, &v, sizeof v) && v.base) {
+            VENDORS.e[VENDORS.n].faction = t->keys[i];
+            VENDORS.e[VENDORS.n].from = (f32)v.from, VENDORS.e[VENDORS.n++].to = (f32)v.to;
+        }
+}
+static int vendor_open(u32 ref) {
+    const f32 h = A.env_ok ? (f32)A.env.hour : 12.f;
+    for (u32 i = 0; i < VENDORS.n; i++) {
+        const f32 a = VENDORS.e[i].from, b = VENDORS.e[i].to;
+        if ((a < b ? h >= a && h < b : a > b ? h >= a || h < b : 0) && osk_quest_in_faction(osk_quest_app_sys(), ref, VENDORS.e[i].faction)) return 1;
+    }
+    return 0;
+}
+/* Conditions about how things stand (OskQuestWorldFns.condition). */
+static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
+    (void)user, (void)p2;
+    const int pc = ref == 0x14u;
+    switch (func) {
+    case OSK_CF_IS_SNEAKING: *v = (f32)(pc && A.player.sneaking); return 1;
+    case OSK_CF_GET_OFFERS_SERVICES_NOW: *v = (f32)(ref && !pc && vendor_open(ref)); return 1;
+    case OSK_CF_IS_RAINING: *v = (f32)(A.env_ok && A.env_state.rain > 0.1f); return 1;
+    case OSK_CF_IS_SNOWING: *v = (f32)(A.env_ok && A.env_state.snow > 0.1f); return 1;
+    case OSK_CF_IS_PLEASANT: *v = (f32)(A.env_ok && (A.env_state.weather_flags & OSK_WEATHERF_PLEASANT)); return 1;
+    case OSK_CF_GET_IS_CURRENT_WEATHER: *v = (f32)(A.env_ok && A.env_state.weather_form_id == p1); return 1;
+    case OSK_CF_IS_WEAPON_OUT: case OSK_CF_IS_WEAPON_MAGIC_OUT: {
+        OskActorHeard h;
+        *v = pc ? (f32)(CB.pc.weapon_drawn != 0) : (f32)(osk_actors_heard(ref, &h) && h.armed);
+        return 1;
+    }
+    case OSK_CF_GET_HEALTH_PERCENTAGE: case OSK_CF_GET_ACTOR_VALUE_PERCENT: {
+        const int av = func == OSK_CF_GET_HEALTH_PERCENTAGE ? OSK_AV_IDX_HEALTH : (int)p1;
+        if (av < OSK_AV_IDX_HEALTH || av > OSK_AV_IDX_STAMINA) return 0;
+        const OskCombatant *c = pc ? NULL : osk_combatant_get(ref);
+        const OskActorValues *a = pc ? &CB.pc.av : c ? &c->av : NULL;
+        *v = a && a->base[av - OSK_AV_IDX_HEALTH] > 0.f ? a->cur[av - OSK_AV_IDX_HEALTH] / a->base[av - OSK_AV_IDX_HEALTH] : 1.f;
+        return 1;
+    }
+    case OSK_CF_HAS_LOADED_3D: case OSK_CF_GET_SITTING: case OSK_CF_GET_SLEEPING: case OSK_CF_IS_MOVING: case OSK_CF_GET_IS_FLYING:
+    case OSK_CF_GET_FLYING_STATE: {
+        if (pc) {
+            if (func == OSK_CF_HAS_LOADED_3D) *v = 1.f;
+            else if (func == OSK_CF_IS_MOVING) *v = (f32)(A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1] > 100.f);
+            else *v = 0.f;
+            return 1;
+        }
+        OskActorState s;
+        const int have = osk_actors_get(ref, &s) && s.loaded;
+        if (func == OSK_CF_HAS_LOADED_3D) {
+            if (!have) return 0; /* (a thing, or someone elsewhere: not known) */
+            *v = 1.f;
+        } else if (func == OSK_CF_GET_SITTING) *v = have ? (s.rests == 1 ? 3.f : s.rests == 3 ? 4.f : 0.f) : 0.f;
+        else if (func == OSK_CF_GET_SLEEPING) *v = have ? (s.rests == 2 ? 3.f : s.rests == 4 ? 4.f : 0.f) : 0.f;
+        else if (func == OSK_CF_IS_MOVING) *v = (f32)(have && s.moving);
+        /* (a dragon: patrolling .. landing) */
+        else if (func == OSK_CF_GET_IS_FLYING) *v = (f32)(have && s.dragon >= 1 && s.dragon <= 6);
+        else *v = have && s.dragon >= 1 && s.dragon <= 6 ? 2.f : 0.f;
+        return 1;
+    }
+    case OSK_CF_GET_DETECTED: /* does it know of p1? Asked about the player */
+        if (p1 != 0x14u || !ref) return 0;
+        *v = (f32)(!A.player.sneaking || CB.detection >= 0.5f);
+        return 1;
+    case OSK_CF_IS_TALKING: *v = (f32)(ref && osk_dialogue_speaking(ref)); return 1;
+    default: return 0;
+    }
+}
 static void quest_step(f32 dt, const OskInput *in);
 /* ---- T-QUEST / T-NEWGAME: script hooks (player MoveTo, controls, race menu, messages, fades) + package directives */
 #define QG_DIRECTED 96
@@ -3894,6 +4028,7 @@ static struct {
     f32 fade_dark_t;                            /* black for this long */
     f32 shake, shake_t, shake_len, shake_at[2]; /* Game.ShakeCamera; what it added to the view last frame */
 } QG;
+static int cb_quiet(void) { return QG.riding || (QG.controls & (OSK_QCTL_ACTIVATE | OSK_QCTL_MOVEMENT)) != 0; } /* a scene has the player: nobody greets */
 static int activation_off(void) { return (QG.controls & OSK_QCTL_ACTIVATE) != 0; }
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
@@ -4767,8 +4902,9 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_world_set_ref_state_fn(app_ref_state, NULL);
         osk_world_set_ref_parent_fn(app_ref_parent_state, NULL);
         osk_world_set_ref_gen_fn(app_ref_gen, NULL);
-        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at, q3_walker}; /* Q3 */
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at, q3_walker, q3_condition}; /* Q3 */
         wf.path = q3_path;
+        vendors_read();
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         osk_actors_set_dead_fn(q3_actor_dead);
