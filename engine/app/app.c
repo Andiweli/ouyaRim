@@ -1418,6 +1418,12 @@ static void emit_init_from_pak(void) {
  * ux0:data/opensk/snow.txt (host env OSK_SNOW wins): 0 = off. No file = on when snow.osk is mounted. Off leaves the table
  * unset: no cell stores anything and every draw is as before. */
 static void *s_snow_payload;
+static OskResTexture s_snow_noise;
+OskGpuTexture osk_app_snow_noise(void) {
+    if (!s_snow_noise) return 0;
+    osk_res_touch(s_snow_noise, OSK_RES_PRIORITY_MUST);
+    return osk_res_texture_gpu(s_snow_noise);
+}
 static void quest_on_kill(u32 victim, u32 killer);                  /* Q3 (quest section) */
 static int app_toggle_str(const char *file, const char *env, char *buf, size_t cap);
 
@@ -1433,7 +1439,7 @@ static void snow_init_from_pak(void) {
     int n = osk_pak_read_sync(pak, e, 0, s_snow_payload, e->size) == (s64)e->size
                 ? osk_world_snow_set(s_snow_payload, e->size) : -1;
     if (n < 0) OSK_LOGW("app: snow payload invalid");
-    else OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
+    else s_snow_noise = osk_res_texture_acquire(osk_path_key("textures/effects/projectednoise.dds"), OSK_RES_PRIORITY_MUST), OSK_LOGI("app: projected snow: %d STATs", n); /* the Vita main gives the ramps to the renderer */
 }
 
 /* sunshade.osk (osk/sunshade.h, optional): what the sun does not reach. ux0:data/opensk/sunshade.txt (host OSK_SUNSHADE) 0 = off */
@@ -1792,6 +1798,52 @@ static void audio_frame(const OskFrameView *v, f32 hour, int fighting) {
 
 /* ------------------------------------------------------------------ actors (F3, engine/actor) */
 /* F == NULL: init (load time). Otherwise update + append skinned draw items to F->draws. */
+/* ---- what moves and has no shade worked out: rays towards the sun from a few points, one point a frame in turn. */
+static struct {
+    struct {
+        u32 key, seen; /* key 0 = free */
+        f32 p[3], vis, to;
+        u8 known;
+    } e[96];
+    u32 frame, at;
+} SP;
+static u8 sun_probe_at(u32 key, const f32 p[3]) {
+    u32 k = 0, old = 0;
+    if (!key) return 0;
+    while (k < OSK_ARRAY_COUNT(SP.e) && SP.e[k].key != key) {
+        if (!SP.e[k].key || SP.e[k].seen < SP.e[old].seen) old = k;
+        k++;
+    }
+    if (k == OSK_ARRAY_COUNT(SP.e)) {
+        k = old;
+        memset(&SP.e[k], 0, sizeof SP.e[k]);
+        SP.e[k].key = key;
+    }
+    SP.e[k].seen = SP.frame;
+    memcpy(SP.e[k].p, p, sizeof SP.e[k].p);
+    return SP.e[k].known ? (u8)((u32)((1.f - SP.e[k].vis) * 15.f + 0.5f) * 17u) : 0;
+}
+static void sun_probe_frame(const OskFrameView *v, f32 dt) {
+    const u32 n = OSK_ARRAY_COUNT(SP.e);
+    SP.frame++;
+    u32 cast = 0;
+    for (u32 pass = 0; pass < 2 && !cast; pass++) /* a new one first */
+        for (u32 i = 0; i < n && !cast; i++) {
+            const u32 k = (SP.at + i) % n;
+            if (!SP.e[k].key || SP.frame - SP.e[k].seen > 30u || (!pass && SP.e[k].known)) continue;
+            OskRayHit hit;
+            SP.e[k].to = v->interior || v->sun_dir[2] <= 0.02f || !A.col || !osk_collision_raycast(A.col, SP.e[k].p, v->sun_dir, 4096.f, &hit) ? 1.f : 0.f;
+            if (!SP.e[k].known) SP.e[k].vis = SP.e[k].to;
+            SP.e[k].known = 1;
+            SP.at = k + 1;
+            cast = 1;
+        }
+    for (u32 k = 0; k < n; k++) {
+        const f32 d = SP.e[k].to - SP.e[k].vis, s = dt * 3.f;
+        SP.e[k].vis += d > s ? s : d < -s ? -s : d;
+    }
+}
+
 static void actors_frame(OskAppFrame *F, f32 dt) {
     if (!F) {
         OskActorConfig ac;
@@ -1824,6 +1876,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         return;
     }
     OSK_ZONE_BEGIN("actors");
+    sun_probe_frame(&F->view, dt);
     if (A.env_ok) osk_actors_set_game_time(A.env_state.hour, A.env_state.day); /* F4: day of week for schedules */
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
@@ -2634,7 +2687,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.action = CB.pc.action;
     bf.action_t = CB.pc.action_t;
     osk_body_update(&bf, dt);
-    osk_body_build_draws(&F->view, &F->draws);
+    {
+        const u32 n0 = F->draws.count;
+        osk_body_build_draws(&F->view, &F->draws);
+        const f32 p[3] = {bf.pos[0], bf.pos[1], bf.pos[2] + 100.f};
+        const u8 shade = F->view.interior ? 0 : sun_probe_at(0x14u, p);
+        for (u32 k = n0; k < F->draws.count; k++) F->draws.items[k].sun_shade = shade;
+    }
     {   /* M1 magic: casting, projectiles, effects, visuals, point lights */
         AppMagicFrame mf;
         f32 up[3];
@@ -4796,6 +4855,7 @@ static void items_init(void) {
     osk_world_set_ref_state_fn(app_ref_state, NULL); /* also without quests: taken refs must disappear */
     osk_world_set_ref_gen_fn(app_ref_gen, NULL);
     osk_world_set_ref_candidate_fn(items_candidate, NULL);
+    osk_world_set_sun_probe(sun_probe_at);
     OskQuestSys *qs = osk_quest_app_sys();
     items_quest_hook(qs);
     IT.ok = 1;
@@ -5042,7 +5102,10 @@ static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
         if (!w) continue;
         const f32 m[12] = {1, 0, 0, d->pos[0], 0, 1, 0, d->pos[1], 0, 0, 1, d->pos[2]};
         memcpy(w, m, sizeof m);
-        for (u32 k = 0; k < n; k++) items_emit(&F->draws, g, &subs[k], w);
+        const f32 p[3] = {d->pos[0], d->pos[1], d->pos[2] + 20.f};
+        const u8 shade = world ? sun_probe_at(0xD0000000u + i, p) : 0;
+        for (u32 k = 0; k < n; k++)
+            if (items_emit(&F->draws, g, &subs[k], w)) F->draws.items[F->draws.count - 1].sun_shade = shade;
     }
 }
 
@@ -5581,6 +5644,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         if (pr == OSK_OK) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
+        }
+        snprintf(path, sizeof path, "%ssnow_tex.osk", A.cfg.data_root); /* its noise */
+        if (osk_file_open(&probe, path) == OSK_OK) {
+            osk_file_close(&probe);
+            osk_pak_mount(path);
         }
     }
     { /* optional: what the sun does not reach (osk/sunshade.h), and the models split for it (osk-mesh --sun-split) */

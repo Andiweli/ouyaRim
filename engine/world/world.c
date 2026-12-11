@@ -209,6 +209,7 @@ typedef struct WorldState {
     u64 room_links[OSK_WORLD_MAX_ROOMS]; /* XLRM: rooms that are one with this one (no portal between them) */
     u64 room_visible; /* bit = room */
     u32 shade_hour;   /* OSK_SUNSHADE_X: where the light is now */
+    u8 (*sun_probe)(u32 key, const f32 p[3]); /* osk_world_set_sun_probe */
     u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
 } WorldState;
 
@@ -3831,7 +3832,13 @@ static void wm_emit(const OskFrameView *v, OskDrawList *out) {
         f32 dx = c[0] - v->cam_pos[0], dy = c[1] - v->cam_pos[1], dz = c[2] - v->cam_pos[2];
         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
         osk_res_touch(WM.e[i].mesh, osk_res_priority(dist, WM.e[i].radius, W.proj_scale, 1.0f));
+        const u32 first = out->count;
         emit_mesh(out, WM.e[i].mesh, m, dist, v, 0, NULL, WM.e[i].snow, 0);
+        if (W.sun_probe && W.mode == MODE_EXTERIOR) {
+            for (int a = 0; a < 3; a++) c[a] += v->sun_dir[a] * (WM.e[i].radius < 60.f ? WM.e[i].radius : 60.f); /* out of itself */
+            const u8 shade = W.sun_probe(WM.e[i].form, c);
+            for (u32 k = first; k < out->count; k++) out->items[k].sun_shade = shade;
+        }
     }
 }
 
@@ -3845,8 +3852,8 @@ static void wm_clear(void) {
 static struct {
     u32 n, walls;
     struct {
-        u32 form, parts;
-        u8 ready, snow;
+        u32 form, parts, look;
+        u8 ready;
         OskResMesh mesh[OSK_WORLD_DOOR_PARTS];
         f32 sphere[OSK_WORLD_DOOR_PARTS][4];
         f32 at[OSK_WORLD_DOOR_PARTS][12];
@@ -3883,7 +3890,7 @@ void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
             DW.n++;
             DW.e[i].form = d[k].form_id;
             DW.e[i].parts = d[k].parts < OSK_WORLD_DOOR_PARTS ? d[k].parts : OSK_WORLD_DOOR_PARTS;
-            DW.e[i].snow = osk_world_snow_lookup(d[k].base_form_id);
+            DW.e[i].look = (u32)osk_world_snow_lookup(d[k].base_form_id) | osk_world_shade_lookup(d[k].form_id) << 8;
             for (u32 p = 0; p < DW.e[i].parts; p++) DW.e[i].mesh[p] = osk_res_mesh_acquire(d[k].part[p].mesh, 1.0f);
         }
         for (u32 p = 0; p < DW.e[i].parts; p++) {
@@ -3901,11 +3908,12 @@ static void dw_emit(const OskFrameView *v, OskDrawList *out) {
             const f32 *c = DW.e[i].sphere[p];
             const f32 dx = c[0] - v->cam_pos[0], dy = c[1] - v->cam_pos[1], dz = c[2] - v->cam_pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
             osk_res_touch(DW.e[i].mesh[p], osk_res_priority(dist, c[3], W.proj_scale, 1.0f));
-            if (DW.e[i].ready && osk_frustum_sphere(&W.frustum, c, c[3]) != OSK_CULL_OUT) emit_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p], dist, v, 0, NULL, DW.e[i].snow, 0);
+            if (DW.e[i].ready && osk_frustum_sphere(&W.frustum, c, c[3]) != OSK_CULL_OUT) emit_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p], dist, v, 0, NULL, DW.e[i].look, 0);
         }
         DW.e[i].ready = ready; /* the placement goes in the next build, as these come */
     }
 }
+void osk_world_set_sun_probe(u8 (*fn)(u32 key, const f32 p[3])) { W.sun_probe = fn; }
 static void dw_clear(void) {
     while (DW.n) dw_drop(--DW.n);
 }

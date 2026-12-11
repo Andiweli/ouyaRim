@@ -394,6 +394,8 @@ void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count);
 typedef struct OskWorldDoorPart { u64 mesh; f32 world[12], sphere[4]; } OskWorldDoorPart;
 typedef struct OskWorldDoor { u32 form_id, base_form_id, parts, wall; /* wall: not a DOOR */ OskWorldDoorPart part[OSK_WORLD_DOOR_PARTS]; } OskWorldDoor;
 void osk_world_set_doors(const OskWorldDoor *doors, u32 count);
+/* How much of the sun a thing a script moved loses where it is now (0 none, 255 all); NULL = it stands in full sun. */
+void osk_world_set_sun_probe(u8 (*fn)(u32 key, const f32 p[3]));
 /* OSKQ water table of the open world (interiors.osk table for interiors), NULL when absent. Valid until the next
  * osk_world_open/open_interior/close. The app hands it to the renderer (osk_gfx_set_water_types). */
 const OskWaterHeader *osk_world_water_table(void);

@@ -1439,6 +1439,7 @@ int main(void) {
             }
         } else {
             F = osk_app_frame(&in, dt);
+            osk_gfx_set_snow_noise(osk_app_snow_noise());
         }
         if (!map || !mv.local) {
             s_under_local = 0;

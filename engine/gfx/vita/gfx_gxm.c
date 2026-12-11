@@ -995,16 +995,18 @@ f32 osk_gfx_screen_luma(void) {
     const u32 *px = (const u32 *)g_gfx.disp_mem[b].ptr;
     if (!px || !w || !h) return -1.f;
     static u32 at;
-    u32 r = 0, g = 0, bl = 0;
+    u32 r = 0, g = 0, bl = 0, full = 0;
     enum { N = 96 };
     for (u32 i = 0; i < N; i++) { /* spread over the picture, elsewhere each frame */
         at++;
         const u32 x = (u32)(((u64)(at * 2654435769u) * w) >> 32), y = (u32)(((u64)(at * 1640531527u) * h) >> 32);
         const u32 c = px[y * stride + x];
         r += c & 0xFFu, g += (c >> 8) & 0xFFu, bl += (c >> 16) & 0xFFu;
+        full += ((c >> 8) & 0xFFu) > 250u;
     }
     if (!(r | g | bl)) return -1.f; /* black, or the emulator, which does not show the CPU its pictures */
-    return (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N);
+    /* The game measures before the picture is cut off at white; what is white here was half as bright again (estimate). */
+    return (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N) + 0.5f * (f32)full / N;
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }

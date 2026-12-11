@@ -82,6 +82,7 @@ void osk_app_default_config(OskAppConfig *cfg);
 void osk_app_apply_quality(OskAppConfig *cfg, const struct OskQuality *q);
 /* T-M3: the profile in use (valid after osk_app_init; m1 before). */
 const struct OskQuality *osk_app_quality(void);
+OskGpuTexture osk_app_snow_noise(void); /* for osk_gfx_set_snow_noise, each frame */
 f32 osk_app_actor_lod_px(void); /* T-ACTORLOD: actor_lod.txt / OSK_ACTOR_LOD, 0 = off; the mains give it to the renderer */
 OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */

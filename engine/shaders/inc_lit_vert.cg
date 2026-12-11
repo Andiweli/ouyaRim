@@ -31,7 +31,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
-          out half4 vFog : TEXCOORD2)
+          out half4 vFog : TEXCOORD2
+#ifdef OSK_SNOW
+          , out half vSnowW : TEXCOORD3 /* the share that is snow hereabouts (lit_snow_f) */
+#endif
+          )
 {
     float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
     float3 on = aNormal;
@@ -99,6 +103,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vFog = osk_fog(cpos);
     vLight.rgb *= vFog.a; /* osk_add_fog in the fragment */
 #ifdef OSK_SNOW
-    osk_snow_lit(vLight, vFog, osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y));
+    vSnowW = (half)(osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y));
 #endif
 }

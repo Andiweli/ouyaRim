@@ -138,3 +138,21 @@ the game's own paving is nearly white and its walls nearly black; ours was 20 to
   an enable parent out. It now judges a thing with what stands when the thing does.
 - small things are in the sun or out of it by the hour (`OSK_SUNSHADE_BY_HOUR`), and the land has the share of the day's
   sun each vertex gets in its colour's alpha (`osk-sunshade --land`, terrain_v): no cost on the GPU, nothing moves.
+
+## 8. Shade per vertex for every placed thing (2026-12-11)
+
+- **Why**: shade was kept per placed object (thirds of full sun, by the hour), so a deck or a plank that lies half under
+  another model's roof was all in the sun or all in the shade, and the models cut in two for it (`--sun-split`) had jagged
+  edges on Helgen's walls. The game's live shadow map has neither fault.
+- **How**: `osk-sunshade --verts` follows rays from each placed reference (radius 220..1500 units, partly in the sun) to
+  four places of the sun in the sky and fits each vertex a share of it: 4 bytes per vertex, `env/sunverts/<world>/<x>_<y>` in
+  `sunverts.osk` (osk/sunshade.h; 199 MB for 40,598 references). `world_sunverts.c` reads the 3x3 cells round the camera
+  into a 3 MB GPU block, 96 KB a frame; the `*_sun_v` vertex programs take it as a second vertex stream and weigh it with
+  where the sun is now (`OSK_F_SUNVERT`). Nothing on screen depends on the view, so nothing flickers.
+- **Cost**: no fragment work; a draw with it is not instanced (EMULATOR, Riverwood: 658 draws against 608). Not yet measured
+  on the Vita; `ux0:data/opensk/sunverts.txt` = 0 turns it off for the comparison.
+- Doors take the object's shade; moved and dropped things and the player's body ask one ray towards the sun a frame, in turn.
+- **Projected snow** (stones outside Helgen's keep) was one smooth white sheet: near by the edge is now cut by the game's
+  own noise texture (`snow_tex.osk`: `osk-tex` with textures/effects/projectednoise.dds), further off by the surface's own
+  texture (`lit_snow_f`).
+- The screen's measured brightness (the game's eye adaptation) counts a pixel that is cut off at white as 1.5: an estimate.

@@ -445,13 +445,13 @@ int gfx_program_at_split(int idx, int *depth, int *colour) {
         int d = -1, c = -1;
         /* lit family only (lit_v / foliage_v / lod_v / treelod_v / grass_v / lit_skin*_v): their TEXCOORD0 uv and
          * TEXCOORD1.a opacity are what lit_at_f tests; effects (effect_at_f) keep their own discard program */
-        if (p->abi && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "lit_at_f")) {
+        if (p->abi && p->blend == GFX_BLEND_NONE && (!strcmp(p->fname, "lit_at_f") || !strcmp(p->fname, "lit_snow_at_f"))) {
             char vs[32];
             memcpy(vs, p->vname, sizeof vs);
             vs[31] = 0;
             int layout = p->layout;
             d = twin_get(vs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
-            c = d >= 0 ? twin_get(vs, "lit_f", layout, GFX_BLEND_NONE) : -1;
+            c = d >= 0 ? twin_get(vs, p->fname[4] == 's' ? "lit_snow_f" : "lit_f", layout, GFX_BLEND_NONE) : -1;
             if (c < 0) d = -1;
         }
         s_at_depth[idx] = (s16)(d >= 0 ? d + 1 : -1);
@@ -668,8 +668,8 @@ int gfx_program_no_spec_q(int idx, int lazy) {
     return gfx_program_no_spec(idx);
 }
 
-/* T-SNOW: projected-snow twin. The per-vertex lit family keeps its fragment program (the snow arrives with the fog rgb);
- * the normal-mapped one gets litnm_snow*_f and drops its specular term, which pays for the snow (snow has no highlight,
+/* T-SNOW: projected-snow twin. The per-vertex lit family gets lit_snow*_f, the
+ * normal-mapped one litnm_snow*_f and drops its specular term, which pays for the snow (snow has no highlight,
  * and the block's eye row becomes the snow row). Glow-mapped and blended programs have no twin: drawn without snow. */
 int gfx_program_snow(int idx) {
     GfxProgram *p = gfx_program(idx);
@@ -682,7 +682,7 @@ int gfx_program_snow(int idx) {
             {"litnm_spec_pl2_v", "litnm_snow_pl2_v"}, {"litnm_spec_plv_v", "litnm_snow_plv_v"},
         };
         static const char *const kf[][2] = {
-            {"lit_f", "lit_f"}, {"lit_at_f", "lit_at_f"},
+            {"lit_f", "lit_snow_f"}, {"lit_at_f", "lit_snow_at_f"},
             {"litnm_f", "litnm_snow_f"}, {"litnm_fast_f", "litnm_snow_fast_f"},
             {"litnm_spec_f", "litnm_snow_f"}, {"litnm_spec_fast_f", "litnm_snow_fast_f"},
             {"litnm_pl1_f", "litnm_snow_pl1_f"}, {"litnm_pl1_fast_f", "litnm_snow_pl1_fast_f"},

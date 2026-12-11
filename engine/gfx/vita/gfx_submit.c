@@ -170,6 +170,8 @@ static f32 s_cskin_blk[GFX_CSKIN_MAX][OSK_D_COUNT * 4] __attribute__((aligned(16
  * same where the program it draws with is a snow twin (its cached block's row 8 is then the snow row, not the eye) */
 static const f32 (*s_snow_ramp)[2];
 static u32 s_snow_n;
+static OskGpuTexture s_snow_noise;
+void osk_gfx_set_snow_noise(OskGpuTexture t) { s_snow_noise = t; }
 static u8 s_snow[GFX_MAX_DRAWS], s_snow_blk[GFX_MAX_DRAWS];
 static u16 s_cskin_job_of[GFX_MAX_DRAWS]; /* 0 = GPU path, else 1 + index in s_cskin_jobs / s_cskin_blk */
 static s16 s_cskin_prog[GFX_MAX_DRAWS];
@@ -416,6 +418,7 @@ void gfx_state_reset(void) {
     g_gfx.cur_vp = g_gfx.cur_fp = NULL;
     for (int i = 0; i < 5; i++) g_gfx.cur_tex[i] = NULL;
     g_gfx.cur_mat_ub = NULL;
+    if (g_gfx.ctx) sceGxmSetFragmentTexture(g_gfx.ctx, 5, gfx_texture_get(s_snow_noise)); /* only the snow programs read it */
     s_frag_dirty = 1;
     s_cur_alpha_ref = -1.0f;
 }

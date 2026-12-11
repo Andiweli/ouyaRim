@@ -115,15 +115,12 @@ half4 osk_fog(float4 cpos)
                  (half)(uFrame[OSK_F_GRADE + 1].w * (1.0 - f)));
 }
 
-/* T-SNOW (osk/snow.h): the per-vertex lit programs blend the surface colour towards lit snow by w. The fragment computes
- * diffuse * vLight.rgb + vFog.rgb, so lerp(diffuse, snow, w) * light = diffuse * (light * (1 - w)) + snow * light * w. */
 #ifdef OSK_SNOW
-void osk_snow_lit(inout half4 light, inout half4 fog, float w)
-{
-    half3 l = light.rgb * (half)w;
-    fog.rgb += l * OSK_SNOW_RGB;
-    light.rgb -= l;
-}
+/* T-SNOW (osk/snow.h): where the game's noise (textures/effects/projectednoise.dds, its values between 0.161 and 0.688) is
+ * taken: it lies on the ground plan, one tile in about 50 units (the MATOs' noise scale). p = the object-space place. */
+#define OSK_SNOW_NOISE_UV(p) ((p).xy * 0.02)
+/* The snow there: the ramp's value against the noise (both 0..1), the edge a tenth wide. */
+#define OSK_SNOW_CUT(ramp, noise) saturate(((ramp) - ((noise) * (half)1.8975 - (half)0.3055)) * (half)8.0 + (half)0.5)
 /* The share of a vertex's surroundings that is snow, from the ramp's value there (not clamped). Up close the normal map
  * and the game's noise break the cover up, so it turns from bare to covered over a far wider range of slopes than the ramp
  * itself says and some rock always shows; without that a snowy rock is one white lump. Slope and middle as

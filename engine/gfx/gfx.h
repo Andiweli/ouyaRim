@@ -389,6 +389,7 @@ void osk_gfx_sunverts_write(u32 block, u32 at, const void *data, u32 bytes);
 void osk_gfx_sunverts_free(u32 block);
 void osk_gfx_sunverts_prewarm(void);
 void osk_gfx_set_snow(const f32 (*ramp)[2], u32 count);
+void osk_gfx_set_snow_noise(OskGpuTexture t); /* the texture that breaks its edge up (each frame: it may be streamed) */
 /* T-EFFECT2 (osk/effpal.h): fitted effect palettes, sorted by key, copied. Used with effect_fast.txt 1 by every mesh created
  * afterwards. */
 struct OskEffPal;

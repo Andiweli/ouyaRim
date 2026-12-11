@@ -1,0 +1,3 @@
+/* T-SNOW: lit_at_f with projected snow (after lit_snow*_v). */
+#define OSK_SNOW 1
+#include "lit_at_f.cg"

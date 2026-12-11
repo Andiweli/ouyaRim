@@ -15,7 +15,7 @@
  *   OSK_EYE      colour += cube(uEnv, vRefl) * lerp(nm.a, envmask, EXTRA0.y) * EXTRA0.x (env scale) * diffuse light
  * T-SNOW (osk/snow.h):
  *   OSK_SNOW     the snow colour replaces w of the diffuse colour before lighting, w = sat(n . vUp.xyz + vUp.w) per pixel
- *                (Skyrim's single-pass projected material, with a linear ramp instead of its noise texture).
+ *                (Skyrim's single-pass projected material), cut by the game's noise texture.
  *                OSK_SNOW_VERT (the per-pixel point-light programs, where the dot costs 5-6 instructions): w per vertex
  * T-INTROVIS:
  *   OSK_GLOW     glow map uGlow (unit 2): the emissive term is EMIT * glow.rgb instead of EMIT. The vertex program put
@@ -48,6 +48,10 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #if defined(OSK_SNOW) && !defined(OSK_SNOW_VERT)
            half4 vUp : TEXCOORD7,
+#endif
+#ifdef OSK_SNOW
+           float2 vNoise : TEXCOORD8,
+           uniform sampler2D uNoise : TEXUNIT5, /* osk_gfx_set_snow_noise */
 #endif
 #ifdef OSK_SS
            half3 vSoft : TEXCOORD8, half3 vHalfSS : TEXCOORD9,
@@ -100,10 +104,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_SNOW
 #ifdef OSK_SNOW_VERT
-    d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
+    half ramp = vVC.a * (half)1.125 - (half)0.0625;
 #else
-    d.rgb = lerp(d.rgb, OSK_SNOW_RGB, saturate(dot(n, vUp.xyz) + vUp.w));
+    half ramp = dot(n, vUp.xyz) + vUp.w;
 #endif
+    d.rgb = lerp(d.rgb, OSK_SNOW_RGB, OSK_SNOW_CUT(ramp, (half)tex2D(uNoise, vNoise).r));
 #endif
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS));
 #ifdef OSK_PL1

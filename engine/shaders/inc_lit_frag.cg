@@ -2,6 +2,9 @@
  * Skyrim: colour = diffuse * (ambient + emit + sun) * vertexColour, then lerp to fog.
  * Options: OSK_ALPHA_TEST  discard unless alpha > ref (NiAlphaProperty GREATER).
  *          OSK_LOD_CUT     T-LODHOLE cut twin (lit_cut_f, lit_at_cut_f, after lod_cut_v): discard in hidden cells.
+ *          OSK_SNOW        T-SNOW projected snow (lit_snow_f, after lit_snow*_v): the vertices say how much of the surface
+ *                          thereabouts is snow, the diffuse texture where: what it paints darker than its surroundings
+ *                          (cracks, undersides) comes out of the snow last. The game has the normal map do this.
  *          OSK_GLOW        glow map uGlow (unit 2, T-INTROVIS): emissive EMIT * glow.rgb instead of EMIT; vLight holds
  *                          (ambient + EMIT + sun) * vc, the fragment adds EMIT * (glow - 1) (vc taken as 1, clamped). */
 #include "inc_common.cg"
@@ -9,6 +12,9 @@
 half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOORD2,
 #ifdef OSK_LOD_CUT
            float2 vCut : TEXCOORD3, uniform float4 uCut,
+#endif
+#ifdef OSK_SNOW
+           half vSnowW : TEXCOORD3,
 #endif
 #ifdef OSK_GLOW
            uniform sampler2D uGlow : TEXUNIT2,
@@ -24,6 +30,13 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOO
 #ifdef OSK_ALPHA_TEST
     if (a <= (half)uMat[OSK_M_PARAMS].x)
         discard;
+#endif
+#ifdef OSK_SNOW
+    {
+        half lo = (half)tex2Dbias(uDiffuse, float4(vUV, 0.0, 4.0)).g;
+        half det = clamp((d.g - lo) / (lo + (half)0.06), (half)-0.8, (half)0.8);
+        d.rgb = lerp(d.rgb, OSK_SNOW_RGB * ((half)1.0 + det * (half)0.5), saturate((vSnowW + det * (half)1.0) * (half)3.0 - (half)1.25));
+    }
 #endif
 #ifdef OSK_GLOW
     half3 lt = max(vLight.rgb + (half3)uMat[OSK_M_EMIT].rgb * ((half3)tex2D(uGlow, vUV).rgb - (half)1.0) * vFog.a, (half3)0.0);
