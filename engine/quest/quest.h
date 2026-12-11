@@ -85,6 +85,7 @@ typedef struct OskQuestHooks {
     void (*imagespace)(void *user, u32 imod_form, f32 strength); /* strength 0 = remove */
     void (*weather)(void *user, u32 weather_form, int mode);     /* 1 force active, 2 set active, 0 release */
     void (*camera_shake)(void *user, f32 strength, f32 seconds);
+    void (*visual)(void *user, u32 effect, u32 ref, f32 seconds); /* VisualEffect.Play on ref; seconds < 0 until stopped, 0 Stop */
     void (*player_moved)(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell); /* MoveTo on the player */
     void (*objective)(void *user, u32 quest, u32 objective, int state, const char *text); /* state: 1 shown 2 done 3 failed */
     void (*stage)(void *user, u32 quest, u32 stage);            /* after a stage is set (before its fragment runs) */
@@ -490,6 +491,7 @@ enum {
     OSK_QAI_DIR_FOLLOW = 3, /* keep near `target` (goal = its position) */
     OSK_QAI_DIR_USE = 4     /* at goal: use furniture / idle marker `target` */
 };
+enum { OSK_QAI_FLY_NONE = 0, OSK_QAI_FLY_FREE, OSK_QAI_FLY_LANDS, OSK_QAI_FLY_SITS, OSK_QAI_FLY_LEAVES };
 enum { OSK_QAI_PERCH_NONE = 0, OSK_QAI_PERCH_TOP, OSK_QAI_PERCH_HOLE }; /* a tower's top; the hole in its side */
 enum { OSK_QAI_ACT_NONE = 0, OSK_QAI_ACT_SHOUT, OSK_QAI_ACT_BITE };
 typedef struct OskQuestAiDirective {
@@ -507,6 +509,8 @@ typedef struct OskQuestAiDirective {
     u32 exact, rides;             /* exact: the place itself, not round it; rides: on a horse, or is the horse */
     u32 perch;                    /* a dragon's perch: OSK_QAI_PERCH_*, at `perch_pos` facing `heading` */
     f32 perch_pos[3];
+    u32 fly;                      /* a dragon in the air: OSK_QAI_FLY_*, for `fly_t` seconds */
+    f32 fly_t;
     u32 act, act_n;               /* OSK_QAI_ACT_* a script or a package made it do, and how many there were */
     u32 walking;                  /* the game walks it: to `goal` (a door on the way when the place is elsewhere) */
 } OskQuestAiDirective;
@@ -631,6 +635,7 @@ u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
  * anims key, how far it is (t, may be NULL) and whether it goes round (loop, may be NULL). 0 = nothing. */
 int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip, f32 *t, int *loop);
 /* The axe has come down on this one. */
+u64 osk_quest_ref_pose_next(const OskQuestSys *qs, u32 ref); /* the clip that follows it, 0 none */
 int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref);
 u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref); /* what it was made of */
 u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);

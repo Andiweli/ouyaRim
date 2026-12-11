@@ -138,6 +138,10 @@ typedef struct AiActor {
     u8 act, act_n;             /* OSK_QAI_ACT_*, how many */
     u32 perch;                 /* a dragon's perch in the package */
     u8 nwp, iwp, wp_none, flies; /* points, next point, 1 = no path for this goal (walk straight) */
+    /* a dragon's flight: OSK_QAI_FLY_*, how long, from where, how fast; the perch it comes down on, sits on or leaves */
+    f32 fly_t, fly_from[3], fly_v[3];
+    u32 fly_perch;
+    u8 fly;
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; u16 tick, inside; } AiTrigIn; /* T-QUEST8: tick: checks since the last OnTrigger; inside: a script wants OnTrigger */
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; } AiTrigCell; /* sorted by (space, gx, gy) */

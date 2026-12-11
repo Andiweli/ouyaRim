@@ -262,6 +262,7 @@ static const OskAnimSetDesc kOskAnimSets[] = {
 #define OSK_DRAGON_CLIP_HOLE_LEAVE OSK_AS_P("dragon", "mttakeoff_towerattack.hkx")
 #define OSK_DRAGON_CLIP_FLY_INHALE OSK_AS_P("dragon", "shout_flightinhale.hkx")
 #define OSK_DRAGON_CLIP_FLY_BREATH OSK_AS_P("dragon", "shout_flightexhaleflame.hkx")
+#define OSK_DRAGON_CLIP_APPROACH OSK_AS_P("dragon", "mtland45approach.hkx")
 #define OSK_DRAGON_CLIP_DEATH_AIR OSK_AS_P("dragon", "mtdeathintro.hkx")
 #define OSK_DRAGON_CLIP_BLEEDOUT OSK_AS_P("dragon", "ground_bleedoutidle.hkx")
 

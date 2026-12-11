@@ -100,6 +100,7 @@ typedef struct OskDrawList {
 #define OSK_LOCAL_MAP_FOG_W 104
 #define OSK_LOCAL_MAP_FOG_H 56
 
+#define OSK_MIST_FAR 550.f
 typedef struct OskFrameView {
     f32 view[16];         /* row-major */
     f32 proj[16];
@@ -119,6 +120,7 @@ typedef struct OskFrameView {
     u32 env_valid;
     f32 fog_near_color[3];
     f32 fog_power, fog_max;
+    f32 mist;                 /* mist hanging before the camera, 0..1 of what is OSK_MIST_FAR or more away */
     f32 ambient_matrix[3][4]; /* channel c = dot(row c, (n, 1)) */
     f32 grade[3][4];          /* affine colour grade rows */
     f32 sky_color[3][4];      /* sky dome rows: upper, horizon, lower (shader_abi OSK_F_SKY_COLOR); [0][3] = sky scale, added to dome and clouds */

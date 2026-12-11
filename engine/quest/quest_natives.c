@@ -1261,6 +1261,14 @@ static int p_shake(OskScriptCall *c, void *u) {
     if (HOOK(qs, camera_shake)) HOOK(qs, camera_shake)(qs->cfg.hooks.user, af(c, 1, 0.5f), af(c, 2, 0.f));
     return done(c);
 }
+static int p_visual(OskScriptCall *c, void *u, f32 seconds) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_FX, c);
+    if (HOOK(qs, visual)) HOOK(qs, visual)(qs->cfg.hooks.user, self_form(c), aform(c, 0), seconds);
+    return done(c);
+}
+static int p_visual_play(OskScriptCall *c, void *u) { return p_visual(c, u, af(c, 1, -1.f)); }
+static int p_visual_stop(OskScriptCall *c, void *u) { return p_visual(c, u, 0.f); }
 static int p_ui(OskScriptCall *c, void *u) { present_log(QS(u), PK_UI, c); return done(c); }
 static int p_show(OskScriptCall *c, void *u, int what, f32 value) {
     OskQuestSys *qs = QS(u);
@@ -1545,8 +1553,8 @@ static const NativeDef kNatives[] = {
     {"Game", "PrecacheCharGenClear", p_ui}, {"Game", "SetInChargen", p_ui}, {"Game", "EnablePlayerControls", p_ui},
     {"Game", "DisablePlayerControls", p_ui}, {"Game", "SetPlayerAIDriven", p_ui}, {"Game", "ForceFirstPerson", p_ui},
     {"Game", "ForceThirdPerson", p_ui}, {"Game", "ShowRaceMenu", p_ui},
-    {"EffectShader", "Play", p_fx}, {"EffectShader", "Stop", p_fx}, {"VisualEffect", "Play", p_fx},
-    {"VisualEffect", "Stop", p_fx}, {"ObjectReference", "AddToMap", p_fx}, {"Actor", "EvaluatePackage", p_fx},
+    {"EffectShader", "Play", p_fx}, {"EffectShader", "Stop", p_fx}, {"VisualEffect", "Play", p_visual_play},
+    {"VisualEffect", "Stop", p_visual_stop}, {"ObjectReference", "AddToMap", p_fx}, {"Actor", "EvaluatePackage", p_fx},
     {"Game", "SetSittingRotation", p_sit_turn}, {"Debug", "OpenUserLog", g_true}, {"Form", "RegisterForTrackedStatsEvent", p_ui},
     {"ObjectReference", "SetDestroyed", p_fx}, {"ObjectReference", "SetMotionType", p_fx},
     {"ObjectReference", "PushActorAway", p_fx}, {"Actor", "SetOutfit", p_fx}, {"Actor", "SetCrimeFaction", p_fx},

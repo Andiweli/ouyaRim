@@ -34,6 +34,8 @@ static int cmd_fpcam(const HkxBsa &bsa, const char *out, std::vector<std::string
     if (list.empty())
         for (const char *n : {"enter", "idle", "chop", "idleonblockplayer", "alduinreaction"})
             list.push_back(std::string(dir) + "animations/aoexecutionee" + n + ".hkx");
+    if (list.size() == 5) // and the cart on the way there
+        for (const char *n : {"idle", "sway", "exit"}) list.push_back(std::string(dir) + "animations/cartprisonerc" + n + ".hkx");
     std::string err;
     std::vector<u8> d;
     auto load = [&](const std::string &path, HkxPack &pk) {
@@ -78,6 +80,22 @@ static int cmd_fpcam(const HkxBsa &bsa, const char *out, std::vector<std::string
             f32 k[7];
             for (int c = 0; c < 3; c++) k[c] = (f32)(rp.t[c] + rp.t[cam * 3 + c]); // the root never turns
             for (int c = 0; c < 4; c++) k[3 + c] = (f32)rp.q[cam * 4 + c];
+            if (mo && mo->duration > 0.f && !mo->rot.empty()) { // the way it turns him (about the up axis)
+                f32 t0 = 0.f, a = 0.f, turn = 0.f;
+                for (auto &v : mo->rot) {
+                    f32 b = 2.f * std::atan2(v[3], v[4]);
+                    while (b - a > 3.14159265f) b -= 6.2831853f;
+                    while (b - a < -3.14159265f) b += 6.2831853f;
+                    const f32 w = v[0] > t0 ? std::min(1.f, ((f32)t - t0) / (v[0] - t0)) : 1.f;
+                    turn = a + (b - a) * w;
+                    if (t <= v[0]) break;
+                    t0 = v[0], a = b;
+                }
+                const f32 c = std::cos(turn), s = std::sin(turn), hc = std::cos(turn * 0.5f), hs = std::sin(turn * 0.5f);
+                const f32 x = k[0], y = k[1], qx = k[3], qy = k[4], qz = k[5], qw = k[6];
+                k[0] = c * x - s * y, k[1] = s * x + c * y;
+                k[3] = hc * qx - hs * qy, k[4] = hc * qy + hs * qx, k[5] = hc * qz + hs * qw, k[6] = hc * qw - hs * qz;
+            }
             if (mo && mo->duration > 0.f && !mo->trans.empty()) { // keyed from nothing at the start
                 f32 t0 = 0.f, a[3] = {0.f, 0.f, 0.f};
                 for (auto &v : mo->trans) {

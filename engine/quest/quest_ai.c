@@ -642,21 +642,111 @@ static f32 dist3d(const f32 a[3], const f32 b[3]) {
     const f32 x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
     return sqrtf(x * x + y * y + z * z);
 }
+/* Where a dragon's body is when it is on the perch, and which way it looks. */
+static int perch_spot(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading) {
+    f32 rot[3];
+    if (!ref || !osk_q_ref_loc(qs, ref, pos, rot, NULL, NULL)) return 0;
+    *heading = rot[2];
+    if (perch_kind(qs, ref) == OSK_QAI_PERCH_HOLE) { /* the furniture's marker */
+        const f32 c = cosf(rot[2]), s = sinf(rot[2]);
+        pos[0] += c * 20.f + s * -31.f;
+        pos[1] += -s * 20.f + c * -31.f;
+        pos[2] += 223.f;
+    }
+    return 1;
+}
+/* The game's own motions, from its animation data: it comes down on a perch from 2048 behind and 2048 over it, in 3.33 s
+ * (1.33 s at the hole in the tower's side); it leaves a tower's top straight up, 2048 in 4 s, and the hole backwards. */
+#define PERCH_OFF 2048.f
+#define DRAGON_PULL 1800.f /* [ASSUMED] how hard it can turn, units per second squared */
 static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) {
-    f32 to[3];
-    memcpy(to, a->goal, sizeof to);
-    if (a->perch) osk_q_ref_loc(qs, a->perch, to, NULL, NULL, NULL);
-    const f32 over = dist2d(cur->pos, to) * 0.3f - 400.f;
-    to[2] += over < 0.f ? 0.f : over > 2000.f ? 2000.f : over; /* high while it is far */
-    const f32 d = dist3d(cur->pos, to);
-    f32 v = d * 1.2f + 60.f;
-    if (v > DRAGON_SPEED) v = DRAGON_SPEED;
-    const f32 k = d > v * dt ? v * dt / d : 1.f;
-    for (int i = 0; i < 3; i++) cur->pos[i] += (to[i] - cur->pos[i]) * k;
-    set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
+    f32 P[3], h = 0.f, to[3];
+    const int perch = a->perch && perch_spot(qs, a->perch, P, &h);
+    const int hole = perch && perch_kind(qs, a->perch) == OSK_QAI_PERCH_HOLE;
+    a->fly_t += dt;
+    if (a->fly == OSK_QAI_FLY_NONE) {
+        a->fly = perch && dist3d(cur->pos, P) < 300.f ? OSK_QAI_FLY_SITS : OSK_QAI_FLY_FREE; /* a save made while it sat there */
+        a->fly_perch = a->perch;
+        a->fly_t = 0.f;
+        memset(a->fly_v, 0, sizeof a->fly_v);
+    }
+    if ((a->fly == OSK_QAI_FLY_SITS || a->fly == OSK_QAI_FLY_LANDS) && (!perch || a->fly_perch != a->perch)) {
+        a->fly = a->fly == OSK_QAI_FLY_SITS ? OSK_QAI_FLY_LEAVES : OSK_QAI_FLY_FREE;
+        a->fly_t = 0.f;
+        memcpy(a->fly_from, cur->pos, sizeof a->fly_from);
+    }
+    if (a->fly == OSK_QAI_FLY_SITS) {
+        if (dist3d(cur->pos, P) > 1.f) set_logical(qs, a->ref, P, cur->world, cur->cell);
+        return 1;
+    }
     a->moving = 1;
     qs->ai_st.moves_logical++;
-    return over <= 0.f && d <= (radius > 64.f ? radius : 64.f);
+    if (a->fly == OSK_QAI_FLY_LEAVES) {
+        f32 F[3], fh = 0.f;
+        const int back = perch_spot(qs, a->fly_perch, F, &fh) && perch_kind(qs, a->fly_perch) == OSK_QAI_PERCH_HOLE;
+        const f32 len = back ? 1.67f : 4.f, t = a->fly_t;
+        f32 up, away = 0.f;
+        if (back) {
+            up = t > 0.2f ? (t - 0.2f) / (len - 0.2f) * 514.f : 0.f;
+            away = t / len * PERCH_OFF;
+        } else up = t < 0.6f ? t / 0.6f * 88.f : 88.f + (t - 0.6f) / (len - 0.6f) * (PERCH_OFF - 88.f);
+        for (int i = 0; i < 3; i++) to[i] = cur->pos[i];
+        cur->pos[0] = a->fly_from[0] - sinf(fh) * away;
+        cur->pos[1] = a->fly_from[1] - cosf(fh) * away;
+        cur->pos[2] = a->fly_from[2] + up;
+        if (dt > 0.f) for (int i = 0; i < 3; i++) a->fly_v[i] = (cur->pos[i] - to[i]) / dt;
+        if (t >= len) a->fly = OSK_QAI_FLY_FREE, a->fly_t = 0.f;
+        set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
+        return 0;
+    }
+    if (a->fly == OSK_QAI_FLY_LANDS) {
+        const f32 len = hole ? 1.33f : 3.33f, u = a->fly_t / len;
+        if (u >= 1.f) {
+            a->fly = OSK_QAI_FLY_SITS;
+            a->fly_t = 0.f;
+            set_logical(qs, a->ref, P, cur->world, cur->cell);
+            return 1;
+        }
+        /* from where and how it flew, to the perch and down on it */
+        const f32 u2 = u * u, u3 = u2 * u, h1 = u3 - 2.f * u2 + u, h01 = 3.f * u2 - 2.f * u3, h11 = u3 - u2;
+        const f32 end[3] = {sinf(h) * 500.f, cosf(h) * 500.f, -500.f};
+        for (int i = 0; i < 3; i++)
+            cur->pos[i] = a->fly_from[i] * (1.f - h01) + P[i] * h01 + a->fly_v[i] * len * h1 + end[i] * len * h11;
+        set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
+        return 0;
+    }
+    if (perch) {
+        to[0] = P[0] - sinf(h) * PERCH_OFF;
+        to[1] = P[1] - cosf(h) * PERCH_OFF;
+        to[2] = P[2] + PERCH_OFF;
+    } else {
+        memcpy(to, a->goal, sizeof to);
+        const f32 over = dist2d(cur->pos, to) * 0.3f - 400.f;
+        to[2] += over < 0.f ? 0.f : over > 2000.f ? 2000.f : over; /* high while it is far */
+    }
+    const f32 d = dist3d(cur->pos, to), reach = perch ? 300.f : radius > 200.f ? radius : 200.f;
+    if (d <= reach) {
+        if (!perch) return 1;
+        a->fly = OSK_QAI_FLY_LANDS;
+        a->fly_t = 0.f;
+        a->fly_perch = a->perch;
+        memcpy(a->fly_from, cur->pos, sizeof a->fly_from);
+        for (int i = 0; i < 3; i++) if (fabsf(a->fly_v[i]) > 1100.f) a->fly_v[i] = a->fly_v[i] > 0.f ? 1100.f : -1100.f;
+        return 0;
+    }
+    const f32 sp = sqrtf(a->fly_v[0] * a->fly_v[0] + a->fly_v[1] * a->fly_v[1] + a->fly_v[2] * a->fly_v[2]);
+    f32 want = DRAGON_SPEED, at = 0.f;
+    for (int i = 0; i < 3; i++) at += (to[i] - cur->pos[i]) * a->fly_v[i];
+    if (sp > 1.f && at < 0.5f * d * sp) want = 900.f; /* round it comes */
+    if (perch && !hole && d < 2500.f && want > 900.f + d * 0.44f) want = 900.f + d * 0.44f;
+    f32 dv[3], k = 0.f;
+    for (int i = 0; i < 3; i++) dv[i] = (to[i] - cur->pos[i]) / d * want - a->fly_v[i], k += dv[i] * dv[i];
+    k = sqrtf(k);
+    const f32 pull = (DRAGON_PULL + (d < 2500.f ? 300.f * a->fly_t : 0.f)) * dt; /* it does not circle for ever */
+    const f32 f = k > pull ? pull / k : 1.f;
+    for (int i = 0; i < 3; i++) a->fly_v[i] += dv[i] * f, cur->pos[i] += a->fly_v[i] * dt;
+    set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
+    return 0;
 }
 
 /* Moves `a` towards its goal (logically, unless the game reports it live). Returns 1 when within radius. */
@@ -674,9 +764,10 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     const f32 walk_r = radius;
     if (!a->live && radius <= 128.f) radius = 8.f;
     int here = same_space(cur.world, cur.cell, a->goal_world, a->goal_cell);
-    if (here && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
+    const int air = here && !a->live && ai_flies(qs, a);
+    if (here && !air && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
-    if (here && ai_flies(qs, a)) return fly_step(qs, a, &cur, walk_r, dt);
+    if (air) return fly_step(qs, a, &cur, walk_r, dt);
     /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */
     f32 tgt[3];
     const OskRecDoor *door = NULL;
@@ -1728,6 +1819,10 @@ int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u
     if (loop) *loop = kPose[qs->pose[k].at].loop;
     return 1;
 }
+u64 osk_quest_ref_pose_next(const OskQuestSys *qs, u32 ref) {
+    const u32 k = pose_find(qs, ref), n = k < qs->npose ? kPose[qs->pose[k].at].next : 0;
+    return n > PO_DIES ? osk_path_key(kPose[n].clip) : 0;
+}
 int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref) {
     const u32 k = pose_find(qs, ref);
     return k != qs->npose && qs->pose[k].at == PO_EE_CHOP && qs->pose[k].t >= POSE_AXE;
@@ -2575,19 +2670,9 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     memcpy(d->goal, a->goal, 12);
     d->act = a->act;
     d->act_n = a->act_n;
-    if (a->perch) {
-        f32 rot[3];
-        if (osk_q_ref_loc(qs, a->perch, d->perch_pos, rot, NULL, NULL)) {
-            d->perch = perch_kind(qs, a->perch);
-            d->heading = rot[2];
-            if (d->perch == OSK_QAI_PERCH_HOLE) { /* the furniture's marker */
-                const f32 c = cosf(rot[2]), s = sinf(rot[2]);
-                d->perch_pos[0] += c * 20.f + s * -31.f;
-                d->perch_pos[1] += -s * 20.f + c * -31.f;
-                d->perch_pos[2] += 223.f;
-            }
-        }
-    }
+    if (a->perch && perch_spot(qs, a->perch, d->perch_pos, &d->heading)) d->perch = perch_kind(qs, a->perch);
+    d->fly = a->fly;
+    d->fly_t = a->fly_t;
     d->world = a->goal_world;
     d->cell = a->goal_cell;
     d->radius = a->radius;

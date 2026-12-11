@@ -102,8 +102,14 @@ float osk_lod_cut_hidden(float2 lc, float4 rows)
 half4 osk_fog(float4 cpos)
 {
     float4 fp = uFrame[OSK_F_FOG_PARAMS];
-    float f = saturate(length(cpos.xyz) * fp.y - fp.x);
+    float d = length(cpos.xyz);
+    float f = saturate(d * fp.y - fp.x);
     f = min(pow(f, fp.z), fp.w);
+#ifdef OSK_LOD_SNOW_PX /* far away always (and the compiler breaks down over the other) */
+    f = lerp(f, 1.0, uFrame[OSK_F_FOG_FAR].w);
+#else
+    f = lerp(f, 1.0, min(d * uFrame[OSK_F_FOG_NEAR].w, uFrame[OSK_F_FOG_FAR].w));
+#endif
     half3 c = (half3)lerp(uFrame[OSK_F_FOG_NEAR].rgb, uFrame[OSK_F_FOG_FAR].rgb, f);
     return half4(c * (half)f + (half3)uFrame[OSK_F_GRADE + 1].rgb,
                  (half)(uFrame[OSK_F_GRADE + 1].w * (1.0 - f)));

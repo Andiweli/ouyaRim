@@ -37,6 +37,7 @@
 #define MAX_ACTORS 64
 #define MAX_SETS 48           /* T-CHARS4: 45 skeleton sets in osk/anim_sets.h */
 #define MAX_MESHES 8          /* skinned meshes per actor */
+#define FADES 12              /* actors going from one animation into another at a time */
 #define MAX_BONES 128         /* skeleton bones per actor (humans 99) */
 #define MAX_JOBS 8
 #define SKIN_SLOTS 192
@@ -58,7 +59,7 @@ enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK
        /* T-CHARS4: dragon-only clips (OSK_ASET_DRAGON sets; OSK_DRAGON_CLIP_* in osk/anim_sets.h) */
        CLIP_D_GIDLE, CLIP_D_GWALK, CLIP_D_LAND, CLIP_D_TAKEOFF, CLIP_D_INHALE, CLIP_D_BREATH, CLIP_D_HINHALE, CLIP_D_HBREATH,
        CLIP_D_TAIL, CLIP_D_DEATHAIR, CLIP_D_PERCH, CLIP_D_PROAR, CLIP_D_PLAND, CLIP_D_PLEAVE, CLIP_D_HOLE, CLIP_D_HOLELAND, CLIP_D_HOLEBITE,
-       CLIP_D_HOLEIN, CLIP_D_HOLEOUT, CLIP_D_HOLELEAVE, CLIP_D_FLYIN, CLIP_D_FLYOUT, CLIP_D_END,
+       CLIP_D_HOLEIN, CLIP_D_HOLEOUT, CLIP_D_HOLELEAVE, CLIP_D_FLYIN, CLIP_D_FLYOUT, CLIP_D_COMES, CLIP_D_END,
        CLIP_ARM = CLIP_D_END, CLIP_COUNT = CLIP_ARM + 3 * 6 }; /* weapon in hand: AK_* x AC_*, human sets */
 /* What is carried, by the node it hangs from when put away, and the clips of fighting with it. */
 enum { AK_NONE = 0, AK_1H, AK_2H, AK_BOW };
@@ -77,7 +78,7 @@ static const char *const kDragonClips[CLIP_D_END - CLIP_BASE_COUNT] = {
     OSK_DRAGON_CLIP_INHALE, OSK_DRAGON_CLIP_BREATH, OSK_DRAGON_CLIP_HOVER_INHALE, OSK_DRAGON_CLIP_HOVER_BREATH,
     OSK_DRAGON_CLIP_TAILWHIP, OSK_DRAGON_CLIP_DEATH_AIR, OSK_DRAGON_CLIP_PERCH, OSK_DRAGON_CLIP_PERCH_ROAR, OSK_DRAGON_CLIP_PERCH_LAND,
     OSK_DRAGON_CLIP_PERCH_LEAVE, OSK_DRAGON_CLIP_HOLE, OSK_DRAGON_CLIP_HOLE_LAND, OSK_DRAGON_CLIP_HOLE_BITE, OSK_DRAGON_CLIP_HOLE_INHALE,
-    OSK_DRAGON_CLIP_HOLE_BREATH, OSK_DRAGON_CLIP_HOLE_LEAVE, OSK_DRAGON_CLIP_FLY_INHALE, OSK_DRAGON_CLIP_FLY_BREATH};
+    OSK_DRAGON_CLIP_HOLE_BREATH, OSK_DRAGON_CLIP_HOLE_LEAVE, OSK_DRAGON_CLIP_FLY_INHALE, OSK_DRAGON_CLIP_FLY_BREATH, OSK_DRAGON_CLIP_APPROACH};
 enum { SL_NONE = 0, SL_FLIGHT, SL_READY, SL_FAILED }; /* T-CHARS4 on-demand set load state */
 typedef struct SetRead { u8 set, slot; } SetRead;
 
@@ -249,6 +250,12 @@ typedef struct Actor {
     f32 q_t;                  /* ... how far it is */
     f32 q_ease[4], q_ease_t;  /* stepping into its place: what is left of the way there (x y z, heading) */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
+    u64 q_idle_next;          /* the one after it (loaded ahead) */
+    /* one animation runs into the next (fade_into) */
+    u32 fade_of;              /* which one it is in */
+    f32 fade_at, fade_seen;   /* how far that was; when it was last posed (G.clock) */
+    f32 fade_w[12];           /* where it stood then (actor_world) */
+    u8 fade;                  /* 1 + its place in G.fades */
     f32 q_anchor[3], q_anchor_rot[3], qi_t;
     f32 bound[4];                  /* the last pose's bounding sphere, actor space (w = 0: none yet) */
     f32 qi_body[3];                /* T-INTROVIS: pelvis of the cart idle in the vehicle frame (visibility centre) */
@@ -278,6 +285,7 @@ typedef struct Actor {
     u8 dstate, d_sub, d_on, d_loop;   /* DS_*, sub-phase (breath: 0 inhale, 1 exhale), overlay on, overlay loops */
     s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
+    u8 q_fly; f32 q_fly_t, fly_at[3], lean[2]; /* quest flight: how it flies (OskActorDirective), where to last, its pitch and bank */
     u8 q_perch, q_act, q_act_n, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
     f32 d_beat;
     f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt; /* d_gt: time on the ground this landing */
@@ -342,7 +350,9 @@ static struct {
     OskRagdoll *rags;              /* [MAX_RAGS] */
     u8 rag_used[MAX_RAGS];
     const OskCollisionWorld *col;  /* this update's */
-    f32 dt;
+    f32 dt, clock;
+    struct Fade *fades;            /* FADES of them (fade_into) */
+    u8 fade_used[FADES];
     OskAnimPose *poses;
     JobBatch batches[MAX_JOBS];
     u16 *anim_list;          /* T-CPU60: this frame's slots with work, split evenly over the batches */
@@ -1332,7 +1342,12 @@ static void rag_drop(Actor *a) {
     a->rag_slot = 0;
 }
 
+static void fade_drop(Actor *a) {
+    if (a->fade) __atomic_store_n(&G.fade_used[a->fade - 1], 0, __ATOMIC_RELEASE);
+    a->fade = 0;
+}
 static void actor_release(Actor *a) {
+    fade_drop(a);
     rag_drop(a);
     reserve_drop(a);
     if (a->nav_ticket) osk_nav_cancel(a->nav_ticket);
@@ -2400,68 +2415,78 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
     }
 }
 
-/* T-INTROVIS: MQ101 Alduin is flown by the quest (its logical position glides from the cart road down onto the Helgen
- * tower and away). Before, the actor tried to walk there on the navmesh, failed (the goal is in the air) and was snapped
- * forward ~500 units at a time. A flyer chases the quest position in 3D (speed grows with the gap, up to 1500 u/s),
- * turns towards where it goes and blends hover idle -> glide by speed. Far behind (> 6000) while unseen: placed there. */
-/* Clips over the flight: on the perch, what a script has it do, the take off. Returns 1 while it holds on to the perch. */
-static int perch_behave(Actor *a, const AnimSet *S, f32 dt) {
-    f32 d = 1e9f;
-    if (a->q_perch) {
-        f32 dx = a->q_anchor[0] - a->pos[0], dy = a->q_anchor[1] - a->pos[1], dz = a->q_anchor[2] - a->pos[2];
-        f32 gx = a->q_anchor[0] - a->q_goal[0], gy = a->q_anchor[1] - a->q_goal[1], gz = a->q_anchor[2] - a->q_goal[2];
-        if (sqrtf(gx * gx + gy * gy + gz * gz) < 700.f) d = sqrtf(dx * dx + dy * dy + dz * dz);
-    }
-    const int hole = a->q_perch == 2, idle = hole ? CLIP_D_HOLE : CLIP_D_PERCH;
+/* A dragon a quest flies (OskActorDirective.fly): the quest moves it, the same way the game's own motions do; here are its
+ * clips, which way it looks and how it leans. Far behind (> 6000) while unseen: placed there. */
+static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
+    const int hole = a->q_perch == 2, idle = hole ? CLIP_D_HOLE : CLIP_D_PERCH, was = a->perched;
+    a->perched = a->q_fly == 3 ? a->q_perch : 0;
     if (a->d_on) a->d_clip_t += dt;
-    if (!a->perched && d < 900.f) {
-        a->perched = a->q_perch;
-        d_play(a, hole ? CLIP_D_HOLELAND : CLIP_D_PLAND, 0);
-    } else if (a->perched && d > 1500.f) {
-        d_play(a, a->perched == 2 ? CLIP_D_HOLELEAVE : CLIP_D_PLEAVE, 0);
-        a->perched = 0;
-    }
+    if (a->q_fly == 2) {
+        d_play(a, hole ? CLIP_D_HOLELAND : CLIP_D_COMES, 0);
+        a->d_clip_t = a->q_fly_t;
+    } else if (a->q_fly == 4) {
+        d_play(a, was == 2 || a->d_clip == CLIP_D_HOLELEAVE ? CLIP_D_HOLELEAVE : CLIP_D_PLEAVE, 0);
+        a->d_clip_t = a->q_fly_t;
+    } else if (a->perched && !was && a->q_fly_t < 1.f && !hole) {
+        d_play(a, CLIP_D_PLAND, 0); /* touches down */
+    } else if (a->d_clip == CLIP_D_COMES || a->d_clip == CLIP_D_HOLELAND || a->d_clip == CLIP_D_PLEAVE || a->d_clip == CLIP_D_HOLELEAVE) {
+        if (a->d_on) { if (a->perched) d_play(a, idle, 1); else d_stop(a); }
+    } else if (a->perched && !a->d_on) d_play(a, idle, 1);
     if (a->act_seen != a->q_act_n) {
         a->act_seen = a->q_act_n;
         if (a->q_act == 2 && a->perched) d_play(a, CLIP_D_HOLEBITE, 0), a->d_clip_t = 0.f;
         else if (a->q_act == 1) d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : CLIP_D_PROAR, 0), a->d_clip_t = 0.f;
-    } else if (a->d_on && !a->d_loop && a->d_clip_t >= d_dur(S, a->d_clip, 1.f)) {
+    } else if (a->d_on && !a->d_loop && (a->q_fly & 1) && a->d_clip_t >= d_dur(S, a->d_clip, 1.f)) {
         if (a->d_clip == CLIP_D_FLYIN) d_play(a, CLIP_D_FLYOUT, 0);
         else if (a->d_clip == CLIP_D_HOLEIN) d_play(a, CLIP_D_HOLEOUT, 0);
         else if (a->perched) d_play(a, idle, 1);
         else d_stop(a);
     }
     a->d_clip_w = approach(a->d_clip_w, a->d_on ? 1.f : 0.f, dt * 3.f);
-    return a->perched != 0;
 }
 static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
     if (a->furn_state) furn_cancel(a);
     if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
     a->path_n = 0;
     a->mode = MODE_IDLE;
-    const int perched = perch_behave(a, S, dt);
-    const f32 *goal = perched ? a->q_anchor : a->q_goal;
-    f32 dx = goal[0] - a->pos[0], dy = goal[1] - a->pos[1], dz = goal[2] - a->pos[2];
-    f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+    perch_behave(a, S, dt);
+    f32 d2 = 0.f, v[3] = {0.f, 0.f, 0.f};
+    for (int i = 0; i < 3; i++) {
+        const f32 d = a->q_goal[i] - a->pos[i];
+        d2 += d * d;
+        if (dt > 0.f) v[i] = (a->q_goal[i] - a->fly_at[i]) / dt;
+        a->fly_at[i] = a->q_goal[i];
+    }
     a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
-    if (d > 6000.f && a->hidden_t > 0.5f) { memcpy(a->pos, goal, sizeof a->pos); d = 0.f; }
-    f32 v = d * 1.5f;
-    if (v > 2400.f) v = 2400.f;
-    f32 step = v * dt;
-    if (d > 1e-3f) {
-        if (step > d) step = d;
-        a->pos[0] += dx / d * step, a->pos[1] += dy / d * step, a->pos[2] += dz / d * step;
+    if (d2 > 6000.f * 6000.f && a->hidden_t > 0.5f) memcpy(a->pos, a->q_goal, sizeof a->pos);
+    f32 k = dt * 10.f;
+    if (k > 1.f) k = 1.f;
+    const f32 most = 3500.f * dt, d = sqrtf(d2);
+    if (d * k > most && d > 0.f) k = most / d;
+    for (int i = 0; i < 3; i++) a->pos[i] += (a->q_goal[i] - a->pos[i]) * k;
+    f32 fast = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    const f32 over = sqrtf(v[0] * v[0] + v[1] * v[1]);
+    if (fast > 6000.f) fast = 0.f; /* it was moved, not flown */
+    const int sits = a->q_fly == 2 || a->q_fly == 3;
+    f32 bank = 0.f, pitch = 0.f;
+    if (sits || (fast > 100.f && over > 60.f && a->q_fly != 4)) {
+        f32 dh = wrap_pi((sits ? a->q_heading : atan2f(v[0], v[1])) - a->heading), max = (sits ? 1.2f : 1.5f) * dt;
+        dh = dh > max ? max : dh < -max ? -max : dh;
+        a->heading = wrap_pi(a->heading + dh);
+        if (!sits && dt > 0.f) { /* into the turn; up and down with the way it flies */
+            bank = dh / dt * 0.5f;
+            pitch = atan2f(v[2], over) * 0.7f;
+            if (pitch > 0.6f) pitch = 0.6f;
+            if (pitch < -0.6f) pitch = -0.6f;
+        }
     }
-    const int turning = dx * dx + dy * dy > 64.f * 64.f && d > 200.f;
-    if (turning || perched) {
-        f32 dh = wrap_pi((turning && !(perched && d < 600.f) ? atan2f(dx, dy) : a->q_heading) - a->heading), max = 1.5f * dt;
-        a->heading = wrap_pi(a->heading + (dh > max ? max : dh < -max ? -max : dh));
-    }
-    a->speed = v;
-    a->walk_w = approach(a->walk_w, v > 80.f ? 1.f : 0.f, dt * 1.5f);
+    a->lean[0] += (pitch - a->lean[0]) * (dt < 0.5f ? dt * 2.f : 1.f);
+    a->lean[1] += (bank - a->lean[1]) * (dt < 0.5f ? dt * 2.f : 1.f);
+    a->speed = fast;
+    a->walk_w = approach(a->walk_w, fast > 80.f ? 1.f : 0.f, dt * 1.5f);
     /* it beats its wings when it climbs, and now and then between glides */
     if ((a->d_beat += dt) > 9.f) a->d_beat = 0.f;
-    a->run_w = approach(a->run_w, dz > 0.12f * d || (dz > -0.15f * d && a->d_beat < 5.f) ? 1.f : 0.f, dt * 1.5f);
+    a->run_w = approach(a->run_w, v[2] > 0.12f * fast || (v[2] > -0.15f * fast && a->d_beat < 5.f) ? 1.f : 0.f, dt * 1.5f);
     a->turn_w = approach(a->turn_w, 0.f, dt * 4.f);
     const OskAnimClip *wc = &S->clip[CLIP_WALK];
     if (S->have[CLIP_WALK] && wc->duration > 0.f) {
@@ -2478,6 +2503,11 @@ static void actor_world(const Actor *a, f32 w[12]) {
     w[0] = c, w[1] = s, w[2] = 0.f, w[3] = a->pos[0];
     w[4] = -s, w[5] = c, w[6] = 0.f, w[7] = a->pos[1];
     w[8] = 0.f, w[9] = 0.f, w[10] = a->scale, w[11] = a->pos[2];
+    if (a->lean[0] != 0.f || a->lean[1] != 0.f) { /* a dragon in the air */
+        const f32 cp = cosf(a->lean[0]), sp = sinf(a->lean[0]), cr = cosf(a->lean[1]), sr = sinf(a->lean[1]);
+        const f32 R[3] = {c, -s, 0.f}, F[3] = {s * cp, c * cp, a->scale * sp}, U[3] = {-s * sp, -c * sp, a->scale * cp};
+        for (int k = 0; k < 3; k++) w[k * 4] = R[k] * cr - U[k] * sr, w[k * 4 + 1] = F[k], w[k * 4 + 2] = U[k] * cr + R[k] * sr;
+    }
     if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: riding a cart idle: the vehicle's full rotation */
         f32 r[9];
         osk_refr_rot3(a->q_anchor_rot, r);
@@ -2568,6 +2598,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
          * cart's origin; standing idle at the logical seat until the clip is loaded */
         int qi = qidle_get(&G.sets[a->set], a->q_idle);
         if (qi < 0 && a->qi_slot >= 0) qi = a->qi_slot; /* until the next one is loaded */
+        else if (a->q_idle_next) qidle_get(&G.sets[a->set], a->q_idle_next);
         if (qi < 0 && a->q_once) { memcpy(a->pos, was, sizeof a->pos); a->heading = was[3]; }
         if (qi >= 0) {
             if (qi != a->qi_slot) a->qi_t = 0.f;
@@ -2578,7 +2609,8 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             memcpy(a->pos, a->q_anchor, sizeof a->pos);
             a->heading = a->q_anchor_rot[2];
             const int off = cart_exit(G.sets[a->set].qidle[qi].key);
-            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->q_once ? a->q_t : a->qi_t + dt, a->q_once ? a->q_loop : !off);
+            const int old = a->q_once && G.sets[a->set].qidle[qi].key != a->q_idle; /* (on from where that one was) */
+            a->qi_t = osk_anim_time(&G.sets[a->set].qidle[qi].clip, a->q_once && !old ? a->q_t : a->qi_t + dt, a->q_once ? a->q_loop && !old : !off);
             if (a->q_once) {
                 if (a->qi_slot < 0) { /* from where he stands */
                     const f32 dx = was[0] - a->q_anchor[0], dy = was[1] - a->q_anchor[1], dz = was[2] - a->q_anchor[2];
@@ -2911,6 +2943,116 @@ static int combat_clip(const Actor *a, const AnimSet *S, f32 *t, f32 *end) {
     }
     return c;
 }
+/* A pose cut to another jerks; the game's behaviour graphs go from one into the next. The pose he was in when it changed
+ * (out of the matrices he was last drawn with, and from where he stood) gives way to the new one. */
+typedef struct Fade { f32 t, len; OskAnimPose from; } Fade;
+#define FADE_TIME 0.3f
+static void quat_of(const f32 m[12], f32 inv, f32 q[4]) {
+    const f32 a = m[0] * inv, b = m[5] * inv, c = m[10] * inv, t = a + b + c;
+    if (t > 0.f) {
+        const f32 r = sqrtf(1.f + t), k = 0.5f / r;
+        q[3] = 0.5f * r, q[0] = (m[9] - m[6]) * inv * k, q[1] = (m[2] - m[8]) * inv * k, q[2] = (m[4] - m[1]) * inv * k;
+    } else if (a >= b && a >= c) {
+        const f32 r = sqrtf(1.f + a - b - c), k = 0.5f / r;
+        q[0] = 0.5f * r, q[1] = (m[1] + m[4]) * inv * k, q[2] = (m[2] + m[8]) * inv * k, q[3] = (m[9] - m[6]) * inv * k;
+    } else if (b >= c) {
+        const f32 r = sqrtf(1.f + b - a - c), k = 0.5f / r;
+        q[1] = 0.5f * r, q[0] = (m[1] + m[4]) * inv * k, q[2] = (m[6] + m[9]) * inv * k, q[3] = (m[2] - m[8]) * inv * k;
+    } else {
+        const f32 r = sqrtf(1.f + c - a - b), k = 0.5f / r;
+        q[2] = 0.5f * r, q[0] = (m[2] + m[8]) * inv * k, q[1] = (m[6] + m[9]) * inv * k, q[3] = (m[4] - m[1]) * inv * k;
+    }
+}
+/* out = inverse(p) * m, both of one scale each way */
+static void mat_under(const f32 p[12], const f32 m[12], f32 out[12]) {
+    const f32 d = p[0] * p[0] + p[4] * p[4] + p[8] * p[8], k = d > 1e-12f ? 1.f / d : 0.f;
+    const f32 x = m[3] - p[3], y = m[7] - p[7], z = m[11] - p[11];
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) out[r * 4 + c] = k * (p[r] * m[c] + p[4 + r] * m[4 + c] + p[8 + r] * m[8 + c]);
+        out[r * 4 + 3] = k * (p[r] * x + p[4 + r] * y + p[8 + r] * z);
+    }
+}
+static void fade_into(Actor *a, const AnimSet *S, JobBatch *b, u32 of, f32 at) {
+    f32 w[12];
+    const f32 since = G.clock - a->fade_seen;
+    const int change = of != a->fade_of || (at < a->fade_at - 0.2f && at < 1e8f && a->fade_at < 1e8f);
+    actor_world(a, w);
+    if (a->model_valid && since < 0.5f && a->rag == RAG_NONE && S->skel.bone_count <= MAX_BONES && change) {
+        if (!a->fade && G.fades) /* (one at a time on this actor; whoever is in a fade already starts a new one from there) */
+            for (u32 i = 0; i < FADES && !a->fade; i++) {
+                u8 no = 0;
+                if (__atomic_compare_exchange_n(&G.fade_used[i], &no, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) a->fade = (u8)(i + 1);
+            }
+        if (a->fade) {
+            Fade *f = &G.fades[a->fade - 1];
+            f32 moved[12]; /* what it stood on, from where it stands now */
+            mat_under(w, a->fade_w, moved);
+            f->t = 0.f, f->len = FADE_TIME;
+            osk_anim_pose_bind(&S->skel, &f->from);
+            for (u32 i = 0; i < S->skel.bone_count; i++) {
+                f32 l[12], q[4];
+                if (S->skel.parent[i] >= 0) mat_under(a->model[S->skel.parent[i]], a->model[i], l);
+                else
+                    for (int r = 0; r < 3; r++)
+                        for (int c = 0; c < 4; c++)
+                            l[r * 4 + c] = moved[r * 4] * a->model[i][c] + moved[r * 4 + 1] * a->model[i][4 + c] + moved[r * 4 + 2] * a->model[i][8 + c] +
+                                           (c == 3 ? moved[r * 4 + 3] : 0.f);
+                const f32 s = sqrtf(l[0] * l[0] + l[4] * l[4] + l[8] * l[8]);
+                if (s < 0.05f) continue; /* (a head that is off) */
+                quat_of(l, 1.f / s, q);
+                f->from.qx[i] = q[0], f->from.qy[i] = q[1], f->from.qz[i] = q[2], f->from.qw[i] = q[3];
+                f->from.tx[i] = l[3], f->from.ty[i] = l[7], f->from.tz[i] = l[11], f->from.s[i] = s;
+            }
+            /* carried off somewhere: no sliding there */
+            const u32 com = S->skel.hdr->com_bone;
+            if (com < S->skel.bone_count) {
+                OskAnimMat34 m[MAX_BONES];
+                osk_anim_model_matrices(&S->skel, &f->from, m);
+                const f32 x = m[com][3], y = m[com][7], z = m[com][11];
+                osk_anim_model_matrices(&S->skel, b->pa, m);
+                const f32 far = S->set_flags & OSK_ASET_DRAGON ? 600.f : 150.f;
+                if (fabsf(m[com][3] - x) + fabsf(m[com][7] - y) + fabsf(m[com][11] - z) > far) f->t = f->len;
+            }
+        }
+    }
+    if (a->fade) {
+        Fade *f = &G.fades[a->fade - 1];
+        f->t += since < 0.1f ? since : 0.1f;
+        f32 k = f->t / f->len;
+        if (k < 1.f) {
+            k = k * k * (3.f - 2.f * k);
+            osk_anim_blend(b->pa, &f->from, b->pa, k, S->skel.bone_count);
+        } else fade_drop(a);
+    }
+    a->fade_of = of, a->fade_at = at, a->fade_seen = G.clock;
+    memcpy(a->fade_w, w, sizeof a->fade_w);
+}
+#ifndef OSK_VITA
+/* OSK_JERK (host): whoever has a bone that went more than 20 units in one step */
+static void jerk_report(const Actor *a, const AnimSet *S, u32 of) {
+    static f32 was[64][MAX_BONES][3];
+    static u32 ref[64], frame[64], had[64];
+    const u32 k = (u32)(a - G.actors);
+    f32 w[12], far = 20.f;
+    u32 worst = MAX_BONES;
+    if (k >= 64) return;
+    actor_world(a, w);
+    const int on = ref[k] == a->ref_id && frame[k] + 1 == G.frame;
+    for (u32 i = 0; i < S->skel.bone_count && i < MAX_BONES; i++) {
+        f32 p[3], d = 0.f;
+        for (int r = 0; r < 3; r++) {
+            p[r] = w[r * 4] * a->model[i][3] + w[r * 4 + 1] * a->model[i][7] + w[r * 4 + 2] * a->model[i][11] + w[r * 4 + 3];
+            d += (p[r] - was[k][i][r]) * (p[r] - was[k][i][r]);
+            was[k][i][r] = p[r];
+        }
+        if (on && sqrtf(d) > far) far = sqrtf(d), worst = i;
+    }
+    if (worst < MAX_BONES)
+        OSK_LOGI("JERK %08x frame %u bone %u went %.0f: pose %x -> %x dir %u once %d clip %016llx combat %d pos (%.0f %.0f %.0f)", (unsigned)a->ref_id, (unsigned)G.frame,
+                 (unsigned)worst, (double)far, (unsigned)had[k], (unsigned)of, a->q_dir, a->q_once, (unsigned long long)a->q_idle, a->combat, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2]);
+    ref[k] = a->ref_id, frame[k] = G.frame, had[k] = of;
+}
+#endif
 static void anim_job(void *arg) {
     JobBatch *b = (JobBatch *)arg;
     u64 t0 = osk_time_us();
@@ -3013,6 +3155,11 @@ static void anim_job(void *arg) {
                 osk_anim_sample(dc, osk_anim_time(dc, a->d_clip_t, a->d_loop), b->pb);
                 osk_anim_blend(b->pa, b->pa, b->pb, a->d_clip_w > 1.f ? 1.f : a->d_clip_w, S->skel.bone_count);
             }
+            u32 of = 0;
+            if (a->qi_slot >= 0 && a->q_dir == 2) of = 1u + (u32)a->qi_slot;
+            else if (a->furn_w > 0.f && a->furn_use < FU_COUNT) of = 100u + a->furn_use * FC_COUNT + a->furn_clip;
+            if (a->d_clip_w > 0.01f) of += (1u + (u32)a->d_clip) << 16;
+            fade_into(a, S, b, of, a->q_once && !a->q_loop ? a->qi_t : 1e9f);
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
             if (riding_clip(a) && S->head_bone >= 0 && S->chest_bone >= 0) {
                 const f32 *hm = a->model[S->head_bone], *cm = a->model[S->chest_bone];
@@ -3023,6 +3170,9 @@ static void anim_job(void *arg) {
             if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) + fabsf(a->look_pcur) > 0.01f) /* A1 + T-CHARS3 */
                 look_apply(S, a->model, a->look_cur * a->look_w, a->look_pcur * a->look_w, riding_clip(a) ? a->look_base[0] : 0.f);
             capsule_from_pose(a, S); /* A1: picking capsule */
+#ifndef OSK_VITA
+            if (getenv("OSK_JERK")) jerk_report(a, S, of);
+#endif
             a->model_valid = 1;
             b->animated++;
         }
@@ -3229,6 +3379,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.poses = (OskAnimPose *)malloc(sizeof(OskAnimPose) * 2 * MAX_JOBS + 16);
     G.scratch_model = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES + 16);
     G.anim_list = (u16 *)malloc(sizeof(u16) * G.cfg.max_actors + 16);
+    G.fades = (Fade *)malloc(sizeof(Fade) * FADES); /* (without them poses cut) */
+    if (G.fades) G.tracked += sizeof(Fade) * FADES;
     if (!G.heap_mem || !G.model_mem || !G.poses || !G.scratch_model || !G.anim_list) { OSK_LOGE("actor: out of memory"); return OSK_ERR_NOMEM; }
     G.heap = osk_heap_create(G.heap_mem, SKIN_HEAP_BYTES);
     G.tracked += SKIN_HEAP_BYTES + sizeof(OskAnimMat34) * MAX_BONES * (G.cfg.max_actors + 1) + sizeof(OskAnimPose) * 2 * MAX_JOBS;
@@ -3312,7 +3464,7 @@ void osk_actors_shutdown(void) {
     furn_unload_all();
     for (u32 i = 0; i < G.set_count; i++) free(G.sets[i].furn);
     if (G.nav_ok) osk_nav_shutdown();
-    free(G.heap_mem); free(G.model_mem); free(G.poses); free(G.scratch_model); free(G.armor_map); free(G.anim_list);
+    free(G.heap_mem); free(G.model_mem); free(G.poses); free(G.fades); free(G.scratch_model); free(G.armor_map); free(G.anim_list);
     if (G.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.tracked);
     memset(&G, 0, sizeof G);
 }
@@ -3569,6 +3721,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     G.view = v;
     G.col = col;
     G.dt = dt;
+    G.clock += dt;
     if (!G.time_forced) G.hour = v->time_of_day;
     poll_location();
     const f32 *cam = v->cam_pos;
@@ -3862,7 +4015,12 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         w[0] = c;  w[1] = s; w[2] = 0;  w[3] = a->pos[0];
         w[4] = -s; w[5] = c; w[6] = 0;  w[7] = a->pos[1];
         w[8] = 0;  w[9] = 0; w[10] = a_scale; w[11] = a->pos[2];
-        if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: riding a cart idle: the vehicle's full rotation */
+        if (a->lean[0] != 0.f || a->lean[1] != 0.f) { /* a dragon in the air */
+        const f32 cp = cosf(a->lean[0]), sp = sinf(a->lean[0]), cr = cosf(a->lean[1]), sr = sinf(a->lean[1]);
+        const f32 R[3] = {c, -s, 0.f}, F[3] = {s * cp, c * cp, a->scale * sp}, U[3] = {-s * sp, -c * sp, a->scale * cp};
+        for (int k = 0; k < 3; k++) w[k * 4] = R[k] * cr - U[k] * sr, w[k * 4 + 1] = F[k], w[k * 4 + 2] = U[k] * cr + R[k] * sr;
+    }
+    if (a->q_dir == 2 && a->qi_slot >= 0) { /* T-INTROVIS: riding a cart idle: the vehicle's full rotation */
             f32 r[9];
             osk_refr_rot3(a->q_anchor_rot, r);
             for (int k = 0; k < 3; k++)
@@ -4442,9 +4600,12 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_radius = d->exact ? 8.f : d->radius > 32.f ? d->radius : 32.f;
     a->q_heading = d->heading;
     a->q_perch = d->perch;
+    a->q_fly = d->fly;
+    a->q_fly_t = d->fly_t;
     a->q_act = d->act;
     a->q_act_n = d->act_n;
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
+    a->q_idle_next = d->kind == 2 ? d->idle_next : 0;
     a->beheaded |= d->beheaded;
     a->q_once = a->q_idle && d->once;
     a->q_loop = d->loop;

@@ -80,8 +80,8 @@
 #define OSK_F_SUN_DIR 4       /* xyz towards the sun (world, unit), w 0 */
 #define OSK_F_SUN_COLOR 5     /* rgb directional colour * exposure, w 0 */
 #define OSK_F_AMBIENT 6       /* 6..8: directional ambient, amb.c = dot(row_c, float4(n, 1)) */
-#define OSK_F_FOG_NEAR 9      /* rgb fog near colour (Skyrim FogNearColor) */
-#define OSK_F_FOG_FAR 10      /* rgb fog far colour (FogFarColor) */
+#define OSK_F_FOG_NEAR 9      /* rgb fog near colour (Skyrim FogNearColor), w how fast the mist gathers with the distance */
+#define OSK_F_FOG_FAR 10      /* rgb fog far colour (FogFarColor), w the mist before the camera, 0..1 */
 #define OSK_F_FOG_PARAMS 11   /* x near/(far-near), y 1/(far-near), z power, w max (Skyrim FogParam) */
 #define OSK_F_WIND 12         /* x tree time phase (seconds * speed), y, z lodsnowpx_v on the map screen: how much steeper the
                                * snow ends, how much whiter it is (0, 0 = the world), w seconds */

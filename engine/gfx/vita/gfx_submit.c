@@ -723,6 +723,8 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         }
         f->v[OSK_F_FOG_PARAMS][2] = v->fog_power;
         f->v[OSK_F_FOG_PARAMS][3] = v->fog_max;
+        f->v[OSK_F_FOG_NEAR][3] = v->mist / OSK_MIST_FAR;
+        f->v[OSK_F_FOG_FAR][3] = v->mist;
         f->v[OSK_F_SKY_PARAMS][3] = v->sun_disc[3];
         memcpy(f->v[OSK_F_SUN_DISC], v->sun_disc, 12);
         memcpy(f->v[OSK_F_CLOUD_UV], v->cloud_uv, 16);

@@ -1826,7 +1826,7 @@ static void sky_textures_frame(OskAppFrame *F) {
             d->layer = c->layer;
             d->texture = sky_layer_texture(c->texture_key);
             for (int k = 0; k < 3; k++) d->color[k] = c->color[k];
-            d->alpha = c->alpha;
+            d->alpha = c->alpha * (1.f - F->view.mist);
             d->scroll[0] = c->scroll[0];
             d->scroll[1] = c->scroll[1];
         }
@@ -3578,7 +3578,10 @@ static struct {
     f32 ride_head[3], ride_face; /* clip head position (vehicle frame) and facing (rad, relative to the vehicle) */
     f32 ride_fwd[2];       /* clip seated forward (feet - pelvis, vehicle frame) */
     int ride_have, ride_faced, on_block;
-    f32 pose_from[3], pose_look[2], pose_t, rise_t, rise_yaw; /* the view as an animation of his takes it over */
+    f32 pose_from[3], pose_look[3], pose_t, rise_t, rise_yaw; /* the view as an animation of his takes it over */
+    u64 pose_clip;
+    int ride_fp;           /* his view on the cart is the game's own (fpcam.osk) */
+    f32 ride_look[2], ride_set[2]; /* ... he looks this much round from it (yaw, pitch); the camera's as it was left */
     f32 ride_t;            /* how long that clip has gone on */
     f32 exit_face;         /* getting off: the way his head faced last frame */
     int leave;             /* something had him: he is to be put on the ground at .. */
@@ -3586,6 +3589,7 @@ static struct {
     int walk;              /* the game walks him: this way */
     f32 walk_yaw, walk_stuck, walk_from[2], look_t;
     f32 mist;              /* seconds left of the mist on the way to Helgen */
+    f32 veil[2], veil_full[2], veil_left[2]; /* mist hung before the camera by scripts: how thick, at its most, for how long (< 0 until stopped) */
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
@@ -3761,16 +3765,28 @@ static void qg_shake_tick(f32 dt) {
     A.camera.yaw += QG.shake_at[0];
     A.camera.pitch += QG.shake_at[1];
 }
+/* VisualEffect.Play of the game's camera effects (RFCT, drawn there as a hundred big soft sprites before the camera): here
+ * the fog near the camera, as thick as those sprites add up to. Dust and falling needles are left out. */
+static void qg_visual(void *user, u32 form, u32 ref, f32 seconds) {
+    (void)user;
+    const int wisps = form == 0x000B9700u;
+    const f32 full = form == 0x000B94CDu ? 0.47f : wisps ? 0.22f : form == 0x000B96C1u ? 0.12f : 0.f;
+    if (full <= 0.f || (ref && ref != 0x14u)) return;
+    OSK_LOGI("quest: mist %08x for %.0f s", (unsigned)form, (double)seconds);
+    QG.veil_full[wisps] = full;
+    QG.veil_left[wisps] = seconds;
+}
 #define MQ101_CLOUDY 0x00012F89u /* SkyrimCloudy */
 static void qg_weather(void *user, u32 form, int mode) {
     (void)user;
     OSK_LOGI("quest: weather %08x, %s", (unsigned)form, mode == 1 ? "at once" : mode ? "coming" : "let go");
     QG.mist = 0.f;
     if (mode == 1 && form == MQ101_CLOUDY && osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu) < 14) {
-        /* the ride to Helgen: the game is in thick mist for its first minute, whatever the script says; it clears 66 s
-         * after the picture has faded in (from pictures of it) */
+        /* the ride to Helgen starts in mist: what the script of a trigger there does when it loads (FXChargenFXScript) */
         osk_app_force_weather_now(0x000C821Eu); /* SkyrimFog */
-        QG.mist = 84.f;
+        qg_visual(NULL, 0x000B94CDu, 0x14u, 80.f);
+        QG.veil[0] = QG.veil_full[0];
+        QG.mist = 85.f;
         return;
     }
     if (!mode) osk_app_force_weather(0);
@@ -3795,8 +3811,8 @@ static void qg_show(void *user, int what, f32 value, const char *name) {
     else if (what == OSK_QSHOW_TITLE) osk_ui_title(name);
     else if (what == OSK_QSHOW_CART) QG.cart_hud = value != 0.f;
     else if (what == OSK_QSHOW_SIT_TURN) {
+        if (QG.riding && !QG.ride_fp) A.camera.yaw += value * 0.0174533f - QG.sit_turn;
         QG.sit_turn = value * 0.0174533f;
-        if (QG.riding) A.camera.yaw += QG.sit_turn;
     }
 }
 /* another game begins: nothing of the last one's stays on the screen or in the ears */
@@ -3842,6 +3858,7 @@ static void qg_install_hooks(void) {
     hk.fade = qg_fade;
     hk.camera_shake = qg_shake;
     hk.weather = qg_weather;
+    hk.visual = qg_visual;
     hk.music = qg_music;
     hk.sound = qg_sound;
     hk.show = qg_show;
@@ -3967,8 +3984,56 @@ static int fpcam_at(u64 clip, f32 t, f32 p[3], f32 m[9]) {
     m[6] = 2.f * (qx * qz - qy * qw), m[7] = 2.f * (qy * qz + qx * qw), m[8] = 1.f - 2.f * (qx * qx + qy * qy);
     return 1;
 }
+static f32 fpcam_length(u64 clip) {
+    fpcam_load();
+    if (!FP.h) return 0.f;
+    const OskFpcamTrack *tr = (const OskFpcamTrack *)(FP.h + 1);
+    for (u32 i = 0; i < FP.h->track_count; i++)
+        if (tr[i].clip == clip && tr[i].hz > 0.f) return (f32)(tr[i].key_count - 1) / tr[i].hz;
+    return 0.f;
+}
+/* the camera turned so that this is its right and this ahead */
+static void camera_face(const f32 right[3], const f32 ahead[3]) {
+    f32 r0[3], u0[3];
+    A.camera.roll = 0.f;
+    A.camera.yaw = atan2f(ahead[0], ahead[1]), A.camera.pitch = atan2f(ahead[2], sqrtf(ahead[0] * ahead[0] + ahead[1] * ahead[1]));
+    osk_camera_basis(&A.camera, NULL, r0, u0);
+    A.camera.roll = atan2f(-(right[0] * u0[0] + right[1] * u0[1] + right[2] * u0[2]), right[0] * r0[0] + right[1] * r0[1] + right[2] * r0[2]);
+}
+/* On the prisoners' cart: the eye is where the game's first-person animation has it, and rocks with the cart; he looks
+ * about from there. Returns 0 without that animation; feet = where it puts the player. */
+static int ride_view(u64 clip, const f32 anchor[3], const f32 r[9], int off, f32 dt, f32 feet[3]) {
+    f32 eye[3], m[9], a[3], x[3], right[3], ahead[3];
+    const f32 len = fpcam_length(clip);
+    if (len <= 0.f || !fpcam_at(clip, off ? QG.ride_t : fmodf(QG.ride_t, len), eye, m)) return 0;
+    QG.ride_t += dt;
+    if (QG.ride_fp) {
+        QG.ride_look[0] = wrapf_pi(QG.ride_look[0] + wrapf_pi(A.camera.yaw - QG.ride_set[0]));
+        QG.ride_look[1] += A.camera.pitch - QG.ride_set[1];
+    } else QG.ride_look[0] = QG.ride_look[1] = 0.f;
+    if (QG.ride_look[1] > 1.2f) QG.ride_look[1] = 1.2f;
+    if (QG.ride_look[1] < -1.2f) QG.ride_look[1] = -1.2f;
+    if (off) { /* (getting off he looks where he goes) */
+        const f32 k = 1.f - (dt < 1.f ? dt : 1.f);
+        QG.sit_turn *= k, QG.ride_look[0] *= k, QG.ride_look[1] *= k;
+    }
+    const f32 yaw = QG.sit_turn + QG.ride_look[0], c = cosf(yaw), s = sinf(yaw), cp = cosf(QG.ride_look[1]), sp = sinf(QG.ride_look[1]);
+    for (int k = 0; k < 3; k++) x[k] = m[k * 3], a[k] = m[k * 3 + 1] * cp + m[k * 3 + 2] * sp; /* up and down, then round */
+    const f32 xr[3] = {c * x[0] + s * x[1], -s * x[0] + c * x[1], x[2]}, ar[3] = {c * a[0] + s * a[1], -s * a[0] + c * a[1], a[2]};
+    for (int k = 0; k < 3; k++) {
+        feet[k] = anchor[k] + r[k * 3] * eye[0] + r[k * 3 + 1] * eye[1] + r[k * 3 + 2] * eye[2];
+        right[k] = r[k * 3] * xr[0] + r[k * 3 + 1] * xr[1] + r[k * 3 + 2] * xr[2];
+        ahead[k] = r[k * 3] * ar[0] + r[k * 3 + 1] * ar[1] + r[k * 3 + 2] * ar[2];
+    }
+    feet[2] -= osk_player_eye_height(&A.player);
+    A.camera.mode = OSK_CAMERA_FIRST;
+    camera_face(right, ahead);
+    QG.ride_set[0] = A.camera.yaw, QG.ride_set[1] = A.camera.pitch;
+    QG.ride_fp = 1;
+    return 1;
+}
 /* His animation has the player: the eye goes with it. */
-static void pose_view(const f32 anchor[3], const f32 rot[3], const f32 eye[3], const f32 m[9], f32 dt) {
+static void pose_view(u64 clip, const f32 anchor[3], const f32 rot[3], const f32 eye[3], const f32 m[9], f32 dt) {
     f32 r[9], p[3], right[3], ahead[3], r0[3], u0[3];
     osk_refr_rot3(rot, r);
     for (int k = 0; k < 3; k++) {
@@ -3976,10 +4041,11 @@ static void pose_view(const f32 anchor[3], const f32 rot[3], const f32 eye[3], c
         right[k] = r[k * 3] * m[0] + r[k * 3 + 1] * m[3] + r[k * 3 + 2] * m[6];
         ahead[k] = r[k * 3] * m[1] + r[k * 3 + 1] * m[4] + r[k * 3 + 2] * m[7];
     }
-    if (!QG.on_block) { /* from where he stood and looked */
+    if (!QG.on_block || QG.pose_clip != clip) { /* from where he was and looked */
         for (int k = 0; k < 3; k++) QG.pose_from[k] = A.camera.pos[k] - p[k];
-        QG.pose_look[0] = A.camera.yaw, QG.pose_look[1] = A.camera.pitch;
+        QG.pose_look[0] = A.camera.yaw, QG.pose_look[1] = A.camera.pitch, QG.pose_look[2] = QG.on_block ? A.camera.roll : 0.f;
         QG.pose_t = 0.f;
+        QG.pose_clip = clip;
     }
     QG.pose_t += dt;
     f32 w = QG.pose_t < 1.f ? QG.pose_t : 1.f;
@@ -3989,7 +4055,8 @@ static void pose_view(const f32 anchor[3], const f32 rot[3], const f32 eye[3], c
     A.camera.roll = 0.f;
     A.camera.yaw = yaw, A.camera.pitch = pitch;
     osk_camera_basis(&A.camera, NULL, r0, u0);
-    A.camera.roll = w * atan2f(-(right[0] * u0[0] + right[1] * u0[1] + right[2] * u0[2]), right[0] * r0[0] + right[1] * r0[1] + right[2] * r0[2]);
+    A.camera.roll = atan2f(-(right[0] * u0[0] + right[1] * u0[1] + right[2] * u0[2]), right[0] * r0[0] + right[1] * r0[1] + right[2] * r0[2]);
+    A.camera.roll = QG.pose_look[2] + wrapf_pi(A.camera.roll - QG.pose_look[2]) * w;
     A.camera.yaw = QG.pose_look[0] + wrapf_pi(yaw - QG.pose_look[0]) * w;
     A.camera.pitch = QG.pose_look[1] + (pitch - QG.pose_look[1]) * w;
     for (int k = 0; k < 3; k++) p[k] += QG.pose_from[k] * (1.f - w);
@@ -4016,7 +4083,7 @@ static int ride_player(f32 dt) {
             if (!osk_actors_idle_bone(pose, "NPC Head [Head]", eye)) return 1; /* loading */
             memcpy(m, level, sizeof m);
         }
-        pose_view(anchor, rot, eye, m, dt);
+        pose_view(pose, anchor, rot, eye, m, dt);
         return 1;
     }
     if (A.camera.roll != 0.f) { /* he holds his head up again */
@@ -4034,7 +4101,7 @@ static int ride_player(f32 dt) {
     }
     if (!qs || DR.phase != OSK_APP_TRANSITION_NONE || !osk_quest_player_vehicle(qs, seat)) {
         if (QG.riding) QG.sit_turn = 0.f;
-        QG.riding = QG.ride_faced = 0;
+        QG.riding = QG.ride_faced = QG.ride_fp = 0;
         QG.ride_clip = 0;
         if (QG.leave && DR.phase == OSK_APP_TRANSITION_NONE && !DR.interior) ride_leave();
         QG.leave = 0;
@@ -4086,7 +4153,16 @@ static int ride_player(f32 dt) {
         QG.leave_at[2] = anchor[2] + 24.f;
         QG.leave = 1;
     }
-    if (faced && osk_actors_cart_exit(clip)) { /* getting off: the eye goes with his head, the view with the way it turns */
+    int fp = 0;
+    if (faced) {
+        const int off = osk_actors_cart_exit(clip);
+        f32 r[9], body[3];
+        osk_refr_rot3(rot, r);
+        fp = ride_view(clip, anchor, r, off, dt, p);
+        if (fp && off && clip_place(clip, "NPC Pelvis [Pelv]", 60.f, anchor, r, body, NULL, NULL)) memcpy(QG.leave_at, body, sizeof body);
+    }
+    if (!fp) QG.ride_fp = 0;
+    if (!fp && faced && osk_actors_cart_exit(clip)) { /* getting off: the eye goes with his head, the view with the way it turns */
         f32 r[9], hd[3], f, body[3];
         osk_refr_rot3(rot, r);
         if (clip_place(clip, "NPC Head [Head]", QG.ride_t, anchor, r, hd, &f, NULL)) {
@@ -4106,7 +4182,8 @@ static int ride_player(f32 dt) {
             if (clip_place(clip, "NPC Pelvis [Pelv]", 60.f, anchor, r, body, NULL, NULL)) memcpy(QG.leave_at, body, sizeof body);
         }
     }
-    if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face - RIDE_LOOK_LEFT + QG.sit_turn; A.camera.pitch = RIDE_LOOK_DOWN; } /* sat down */
+    if (fp) ;
+    else if (!QG.riding || (faced && !QG.ride_faced)) { A.camera.yaw = face - RIDE_LOOK_LEFT + QG.sit_turn; A.camera.pitch = RIDE_LOOK_DOWN; } /* sat down */
     else if (veh) A.camera.yaw += wrapf_pi(yaw - QG.ride_yaw);
     if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0)
         OSK_LOGI("QG ride: vehicle %d anchor (%.0f %.0f %.0f) yaw %.2f clip %016llx have %d head (%.0f %.0f %.0f) face %.2f -> "
@@ -4159,15 +4236,21 @@ static void qg_directives(f32 dt) {
             f32 gz = 0.f;
             int g = q3_ground(NULL, A.player.pos[0], A.player.pos[1], A.player.pos[2] + 64.f, DR.cur_world, 0, &gz);
             OSK_LOGI("trace %08x: actor %d (%.0f %.0f %.0f) | quest moved %d (%.0f %.0f %.0f) disabled %d | player (%.0f %.0f %.0f)"
-                     " ground %d %.0f eye %.0f riding %d",
+                     " ground %d %.0f eye %.0f riding %d package %08x",
                      (unsigned)ref, live, (double)ap[0], (double)ap[1], (double)ap[2], q, (double)qp[0], (double)qp[1],
                      (double)qp[2], osk_quest_ref_disabled(qs, ref), (double)A.player.pos[0], (double)A.player.pos[1],
-                     (double)A.player.pos[2], g, (double)gz, (double)A.camera.pos[2], QG.riding);
+                     (double)A.player.pos[2], g, (double)gz, (double)A.camera.pos[2], QG.riding, (unsigned)osk_quest_ai_current_package(qs, ref));
         }
     }
-    if (QG.mist > 0.f && ((QG.mist -= dt) <= 0.f || osk_quest_get_stage(qs, 0x0003372Bu) >= 25)) {
+    if (QG.mist > 0.f && (QG.mist -= dt) <= 0.f) {
         QG.mist = 0.f;
+        qg_visual(NULL, 0x000B9700u, 0x14u, 60.f);
         osk_app_force_weather(MQ101_CLOUDY);
+    }
+    for (u32 i = 0; i < 2; i++) { /* the mist goes as its last wisps do */
+        const f32 to = QG.veil_left[i] != 0.f ? QG.veil_full[i] : 0.f;
+        if (QG.veil_left[i] > 0.f && (QG.veil_left[i] -= dt) < 0.f) QG.veil_left[i] = 0.f;
+        QG.veil[i] += (to - QG.veil[i]) * (dt < 2.f ? dt * 0.5f : 1.f);
     }
     if (QG.race_wait == 2 && !osk_app_race_menu_open()) { /* closed: Game.ShowRaceMenu returns */
         QG.race_wait = 0;
@@ -4251,6 +4334,7 @@ static void qg_directives(f32 dt) {
             int goes_round;
             if (osk_quest_ref_pose(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip, &ad.t, &goes_round)) { /* at Helgen's block */
                 ad.loop = (u8)goes_round;
+                ad.idle_next = osk_quest_ref_pose_next(qs, d[i].ref);
                 ad.beheaded = (u8)osk_quest_ref_beheaded(qs, d[i].ref);
                 memcpy(ad.goal, ad.anchor, sizeof ad.goal);
                 ad.heading = ad.anchor_rot[2];
@@ -4279,6 +4363,8 @@ static void qg_directives(f32 dt) {
         }
         ad.act = (u8)d[i].act;
         ad.act_n = (u8)d[i].act_n;
+        ad.fly = (u8)d[i].fly;
+        ad.fly_t = d[i].fly_t;
         if (d[i].perch && ad.kind == 1) {
             ad.perch = (u8)d[i].perch;
             memcpy(ad.anchor, d[i].perch_pos, sizeof ad.anchor);
@@ -6319,6 +6405,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_env_apply_frame_view(&A.env_state, &F->view);
         if (!F->view.interior) /* sun.txt: stand-in for the shadows Skyrim's sun casts (there are none here) */
             for (int i = 0; i < 3; i++) F->view.sun_color[i] *= s_sun_scale;
+        F->view.mist = 1.f - (1.f - QG.veil[0]) * (1.f - QG.veil[1]);
+        for (int r = 0; r < 3; r++)
+            for (int i = 0; i < 3; i++) F->view.sky_color[r][i] += (F->view.fog_color[i] - F->view.sky_color[r][i]) * F->view.mist;
         OSK_ZONE_END();
         F->env_active = 1;
         F->weather_form_id = A.env_state.weather_form_id;
