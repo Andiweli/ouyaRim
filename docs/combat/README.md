@@ -208,3 +208,19 @@ archers' arrows are real too: up to 4 degrees off (fBowNPCSpreadAngle), and hurt
 Test aid: `autocombat.txt` = `X Y heading view weapon`; view 2 stands and strikes (or shoots), weapon is a WEAP form.
 
 Not yet: bending of the bow, bashing, zoom, taking arrows back out of walls and bodies, staffs.
+
+## Sounds of fights and feet
+
+`engine/app/strike_sounds.*` over `combatsnd.osk` (`osk-combatsnd`, format `shared/include/osk/combatsnd.h`, 70 KB in
+memory). Skyrim's own chain: the thing that strikes has an impact data set, the thing struck has a material, and the pair
+gives the sound. Without the pak all is silent.
+
+- **Swings:** the weapon's attack-fail sound (WEAP TNAM) at the clip's `weaponSwing`; drawing and putting away NAM9 / NAM8.
+- **Blows:** the weapon's set (INAM), or the race's own (RACE NAM5: teeth, claws), on the race's material (NAM4); on the
+  shield's or the weapon's block material (BAMT) when the player stops it; arrows on bodies and on what they strike.
+- **Clips:** every `SoundPlay.<SNDR>` in a clip an actor plays (attacks, bowstrings, eating, wing beats), within 2048
+  units. A melee blow now lands at the clip's own `HitFrame`.
+- **Feet:** the footstep set of the race's skin (boots on: the light armour set), by gait and by the ground: the collision's
+  Havok material, or on land the MNAM of the texture that shows most there. The player's own steps use the same ground
+  (they were always earth before). NPC steps within 1200 units.
+- **Trace (host):** `OSK_SOUND_TRACE=1`.

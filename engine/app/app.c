@@ -1,6 +1,7 @@
 /* Integration layer, see app.h. Owner: lead. */
 #include "app/app.h"
 #include "app/arrows.h"
+#include "app/strike_sounds.h"
 #include "app/mover_shadows.h"
 #include "app/app_magic.h" /* M1 */
 #include "app/quality.h"   /* T-M3 */
@@ -1780,6 +1781,7 @@ static void audio_init(void) {
     OSK_LOGI("app: audio ok, %d/4 packs", mounted);
 }
 
+static u32 s_ground_crc; /* what the player stands on (Havok material, 0: not known) */
 /* Listener + soundscape (engine/audio/soundscape.h). */
 static void audio_frame(const OskFrameView *v, f32 hour, int fighting) {
     if (!A.audio_ok) return;
@@ -1792,7 +1794,7 @@ static void audio_frame(const OskFrameView *v, f32 hour, int fighting) {
                              .world_form_id = DR.cur_world, .env = A.env_ok ? &A.env_state : NULL,
                              .hour = hour, .player_active = A.camera.mode != OSK_CAMERA_FREE,
                              .grounded = A.player.grounded, .sneaking = A.player.sneaking,
-                             .sprinting = A.player.sprinting, .in_combat = (u8)(fighting != 0)};
+                             .sprinting = A.player.sprinting, .in_combat = (u8)(fighting != 0), .ground_material = s_ground_crc};
     memcpy(si.player_pos, A.player.pos, sizeof si.player_pos);
     memcpy(si.player_vel, A.player.vel, sizeof si.player_vel);
     osk_soundscape_update(&si); /* music, region/weather ambience, emitters, footsteps */
@@ -1931,6 +1933,10 @@ static struct {
     f32 enemy_t;
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
+    u32 weapon_form, shield_form; /* what the player has in hand */
+    u32 snd_action; f32 snd_t; /* the player's move whose sounds have been made, and up to where */
+    u32 ground_wait; u16 ground_mat;  /* what the player stands on */
+    u8 by_arrow;         /* the blow being dealt is an arrow's */
     u8 cap_dragon[64];   /* T-CHARS4: capsule i is a dragon (wider engage range) */
     u32 breath_hits, dragon_souls;
     u8 swing_hit[64];
@@ -1965,6 +1971,7 @@ static struct {
 } CB;
 
 static void cb_npc_hit_player(void *user, u32 ref);
+static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]);
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]); /* T-CHARS4 */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
 static void cb_apply_skills(void);
@@ -2020,6 +2027,9 @@ static void combat_init(void) {
     osk_combat_gmst_defaults(&CB.gmst);
     osk_combatants_reset();
     osk_pcombat_init(&CB.pc);
+    CB.weapon_form = CB_FORM_IRON_SWORD, CB.ground_mat = OSK_CSND_NONE;
+    osk_strike_sounds_init();
+    osk_actors_set_event_callback(cb_actor_event, NULL);
     osk_hud_init(&CB.hud);
     /* records (records.osk + actor_records.osk are mounted by actors init) */
     if (osk_rec_lookup_open(&CB.gmst_tab, OSK_FOURCC('G', 'M', 'S', 'T'))) {
@@ -2242,6 +2252,101 @@ static void cb_foe_end(OskCombatant *c) {
     quest_npc_combat(c->ref_id, 0, 0);
 }
 /* An archer looses an arrow at someone; it strikes what is in its way (cb_arrow_hit). */
+/* ---- what fights sound like (strike_sounds.h) */
+/* A blow that lands: the striker's weapon (or teeth) on the struck one's hide, or on the shield or weapon in the way. */
+static void cb_blow_sound(u32 striker, u32 struck, int blocked, const f32 feet[3], f32 height) {
+    const f32 at[3] = {feet[0], feet[1], feet[2] + height * 0.6f};
+    OskActorHeard o;
+    u16 set = OSK_CSND_NONE, mat = OSK_CSND_NONE;
+    if (CB.by_arrow) set = osk_strike_arrow_set();
+    else if (striker == 0x14u) {
+        const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
+        if (w) set = w->set;
+    } else if (osk_actors_heard(striker, &o)) {
+        const OskCsndWeapon *w = o.armed && o.weapon ? osk_strike_weapon(o.weapon) : NULL;
+        const OskCsndRace *r = osk_strike_race(o.race);
+        set = w ? w->set : r ? r->set : set;
+    }
+    if (struck == 0x14u) {
+        if (blocked) {
+            mat = CB.shield_form ? osk_strike_armor_mat(osk_item_base(CB.shield_form)) : (u16)OSK_CSND_NONE;
+            if (mat == OSK_CSND_NONE) { /* (the sound of one weapon on another is the stopped one's) */
+                const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
+                if (w) mat = w->block_mat;
+            }
+        }
+        if (mat == OSK_CSND_NONE) {
+            const OskCsndRace *r = osk_strike_race(osk_app_player_look() && osk_app_player_look()->race ? osk_app_player_look()->race : CB_FORM_NORD_RACE);
+            if (r) mat = r->mat;
+        }
+    } else if (osk_actors_heard(struck, &o)) {
+        const OskCsndRace *r = osk_strike_race(o.race);
+        if (r) mat = r->mat;
+    }
+    osk_strike_hit(set, mat, struck == 0x14u ? NULL : at, 1.f);
+}
+static void cb_named_sound(const char *name, const f32 *at) {
+    const OskSoundDesc *d = osk_audio_find_desc_by_name(name);
+    if (!d) { /* (some clips have the names without it) */
+        char sd[64];
+        snprintf(sd, sizeof sd, "%sSD", name);
+        d = osk_audio_find_desc_by_name(sd);
+    }
+#ifdef OSK_HOST
+    if (getenv("OSK_SOUND_TRACE")) OSK_LOGI("sounds: %s%s", name, d ? "" : " (none)");
+#endif
+    if (d) osk_audio_play_desc(d, at, 1.f);
+}
+static const char *event_sound(const char *e) { /* the SNDR a clip's event asks for */
+    if (!strncmp(e, "SoundPlay.", 10)) return e + 10;
+    return NULL;
+}
+/* Something in the clip an actor plays makes a sound. */
+static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]) {
+    (void)user;
+    const char *snd = event_sound(e);
+    if (snd) {
+        const f32 at[3] = {pos[0], pos[1], pos[2] + 90.f};
+        cb_named_sound(snd, at);
+        return;
+    }
+    OskActorHeard o;
+    if (!osk_actors_heard(ref, &o)) return;
+    const f32 at[3] = {pos[0], pos[1], pos[2] + 90.f};
+    if (!strcmp(e, "weaponSwing") || !strcmp(e, "weaponLeftSwing")) {
+        const OskCsndWeapon *w = o.armed && o.weapon ? osk_strike_weapon(o.weapon) : NULL;
+        if (w) osk_strike_play(w->swing, at, 1.f);
+    } else if (!strcmp(e, "weaponDraw") || !strcmp(e, "weaponSheathe")) {
+        const OskCsndWeapon *w = o.weapon ? osk_strike_weapon(o.weapon) : NULL;
+        if (w) osk_strike_play(e[6] == 'D' ? w->draw : w->sheathe, at, 1.f);
+    } else if ((e[0] == 'F' || e[0] == 'f') && o.dist < 1200.f) {
+        osk_strike_step(osk_strike_feet(osk_strike_race(o.race), o.shod), o.running, e, osk_strike_ground(A.col, pos), pos, 1.f);
+    }
+}
+static void cb_player_event(void *user, const OskAnimEvent *ev, const char *e) {
+    (void)user, (void)ev;
+    const char *snd = e ? event_sound(e) : NULL;
+    if (snd) cb_named_sound(snd, NULL);
+    else if (e && (!strcmp(e, "weaponSwing") || !strcmp(e, "weaponLeftSwing"))) {
+        const OskCsndWeapon *w = CB.weapon_form ? osk_strike_weapon(osk_item_base(CB.weapon_form)) : NULL;
+        if (w) osk_strike_play(w->swing, NULL, 1.f);
+    }
+}
+/* The player's own: the weapon coming out, the swing, the bowstring. */
+static void cb_player_sounds(void) {
+    const u32 a = CB.pc.action;
+    const f32 t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
+    const int begun = a != CB.snd_action || t < CB.snd_t;
+    const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
+    if (begun && w) {
+        if (a == OSK_BODY_ACT_EQUIP) osk_strike_play(w->draw, NULL, 1.f);
+        else if (a == OSK_BODY_ACT_UNEQUIP) osk_strike_play(w->sheathe, NULL, 1.f);
+    }
+    osk_body_action_events(a, begun ? 0.f : CB.snd_t, t, cb_player_event, NULL);
+    CB.snd_action = a, CB.snd_t = t;
+    if (CB.ground_wait) CB.ground_wait--;
+    else CB.ground_wait = 6, CB.ground_mat = osk_strike_ground(A.col, A.player.pos), s_ground_crc = osk_strike_ground_crc(CB.ground_mat);
+}
 static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
     const f32 *p = CB.caps[i].feet;
     const f32 at[3] = {to[0], to[1], to[2] + up};
@@ -2279,6 +2384,8 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     const OskHitResult r = osk_combat_resolve(&c->attack, &t->def, &t->av, &CB.gmst);
     int killed = r.killed;
     t->last_hit_t = 0.f;
+    const int at = cb_cap(t->ref_id);
+    if (at >= 0) cb_blow_sound(c->ref_id, t->ref_id, 0, CB.caps[at].feet, CB.caps[at].height);
     if (t->av.cur[0] <= 1.f && qs && (t->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, t->ref_id) & OSK_QACT_PROTECTED)) {
         killed = 0;
         t->av.cur[0] = t->av.base[0] * 0.35f;
@@ -2367,6 +2474,7 @@ static void cb_npc_hit_player(void *user, u32 ref) {
 }
 static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
+    cb_blow_sound(c->ref_id, 0x14u, r.blocked > 0.f, A.player.pos, 128.f);
     /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
      * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
     if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
@@ -2481,6 +2589,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     d.blocking = 0;
     OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
     if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
+    cb_blow_sound(0x14u, c->ref_id, 0, CB.caps[i].feet, CB.caps[i].height);
     c->hits_taken++;
     if (!cb_forgives(c)) cb_angers(c); /* attacked: fights back */
     c->last_hit_t = 0.f;
@@ -2539,8 +2648,7 @@ static void cb_arrow_look(u32 ammo) { /* the arrows in use: what flies, what the
     OskItemInfo it;
     if (osk_items_get(ammo, &it)) snprintf(CB.ammo_name, sizeof CB.ammo_name, "%s", it.name);
 }
-static int cb_arrow_hit(void *user, const OskArrowHit *h) {
-    (void)user;
+static int cb_arrow_lands(const OskArrowHit *h) {
     if (h->shooter == OSK_ARROW_PLAYER) {
         OskHit hit = CB.pc.weapon;
         hit.weapon_damage = h->damage;
@@ -2557,6 +2665,18 @@ static int cb_arrow_hit(void *user, const OskArrowHit *h) {
     if (!t || (t->flags & OSK_CBT_F_DEAD)) return 0;
     if (c && c->foe == t->ref_id) cb_npc_strikes(c, t);
     return 1;
+}
+static int cb_arrow_hit(void *user, const OskArrowHit *h) {
+    (void)user;
+    if (h->wall) {
+        u16 m = osk_strike_mat_of(A.col, h->wall);
+        osk_strike_hit(osk_strike_arrow_set(), m != OSK_CSND_NONE ? m : osk_strike_plain(h->wall->terrain), h->pos, 1.f);
+        return 1;
+    }
+    CB.by_arrow = 1;
+    const int r = cb_arrow_lands(h);
+    CB.by_arrow = 0;
+    return r;
 }
 /* Where the player's arrow is meant to go: at whoever the crosshair is on or all but on (fAutoAimMaxDegrees, within
  * fAutoAimMaxDistance), else at what is behind the crosshair, a little upwards (f1PArrowTiltUpAngle). */
@@ -2855,6 +2975,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (sk && sk->rev != CB.skills_rev) cb_apply_skills();
     }
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, &A.player, frozen ? 0.f : dt, &CB.gmst);
+    if (!frozen && !free_cam) cb_player_sounds();
     osk_combatants_update(dt, &CB.gmst);
     cb_gather();
     /* body */
@@ -4987,6 +5108,7 @@ static void items_apply_equipment(void) {
         pc->weapon_reach = IT.unarmed_reach;
     }
     CB.weapon_anim = es.weapon ? es.weapon_anim : 0;
+    CB.weapon_form = es.weapon, CB.shield_form = es.shield;
     pc->ranged = CB.weapon_anim == 7;
     pc->speed = !es.weapon || es.weapon_speed <= 0.f ? 1.f : es.weapon_speed * (CB.weapon_anim == 5 || CB.weapon_anim == 6 ? 1.5f : 1.f); /* fWeaponTwoHandedAnimationSpeedMult */
     if (!pc->ranged && osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
@@ -5882,8 +6004,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             osk_file_close(&probe);
             if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (projected snow)", path);
         }
-        snprintf(path, sizeof path, "%ssnow_tex.osk", A.cfg.data_root); /* its noise */
-        if (osk_file_open(&probe, path) == OSK_OK) {
+        static const char *const k_more[] = {"snow_tex.osk" /* its noise */, "combatsnd.osk" /* strike_sounds.h */};
+        for (u32 i = 0; i < 2; i++) {
+            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_more[i]);
+            if (osk_file_open(&probe, path) != OSK_OK) continue;
             osk_file_close(&probe);
             osk_pak_mount(path);
         }

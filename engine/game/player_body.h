@@ -107,6 +107,8 @@ void osk_body_set_skin(const u8 rgba[4]); /* the colour of the player's skin (Os
 f32 osk_body_action_duration(u32 action);
 /* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration. */
 f32 osk_body_action_hit_time(u32 action);
+/* What the action's clip says happens between two times in it ("weaponSwing", "SoundPlay...."). */
+u32 osk_body_action_events(u32 action, f32 t0, f32 t1, OskAnimEventFn fn, void *user);
 /* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).
  * Returns 0 when unavailable. */
 int osk_body_blade(f32 hilt[3], f32 tip[3]);

@@ -159,8 +159,8 @@ void osk_actors_set_game_time(f32 hour, u32 day);
  * no longer polled. Changing location despawns every loaded actor (their schedule state is kept). */
 void osk_actors_set_location(u32 world_form_id, u32 interior_cell);
 
-/* Anim events of loaded actors' locomotion clips (footsteps: "FootLeft", "FootRight", "SoundPlay.FSTWalk..."), main
- * thread, during osk_actors_update. pos = actor feet. */
+/* Anim events of loaded actors' clips (footsteps: "FootLeft", "FootRight"; "SoundPlay.<SNDR>", "weaponSwing"), and
+ * "weaponDraw" / "weaponSheathe" as weapons come out and go back; main thread, during osk_actors_update. pos = actor feet. */
 typedef void (*OskActorEventFn)(void *user, u32 ref_id, const char *event, const f32 pos[3]);
 void osk_actors_set_event_callback(OskActorEventFn fn, void *user);
 
@@ -224,6 +224,13 @@ void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
 /* After the above: the weapon is out and the target is faced (arrows are shot at it), but walking somewhere comes first. */
 void osk_actors_combat_soft(u32 ref_id);
 int osk_actors_has_bow(u32 ref_id);
+/* What there is to hear of an actor: RACE, the WEAP it carries and whether that is in hand, shoes, how far off. */
+typedef struct OskActorHeard {
+    u32 race, weapon;
+    f32 dist;
+    u8 armed, shod, running, pad;
+} OskActorHeard;
+int osk_actors_heard(u32 ref_id, OskActorHeard *out);
 /* M1 magic: knockback slide of a loaded actor (alive or dead) on the ground: horizontal velocity (units/s) decaying
  * linearly to 0 over `time` s; stops at walls and ledges (> 60 units step). Returns 1 if the actor is loaded. */
 int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);

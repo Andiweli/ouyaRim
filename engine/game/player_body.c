@@ -537,6 +537,12 @@ f32 osk_body_action_hit_time(u32 a) {
     return 0.4f * osk_body_action_duration(a);
 }
 
+u32 osk_body_action_events(u32 a, f32 t0, f32 t1, OskAnimEventFn fn, void *user) {
+    if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE || t1 <= t0) return 0;
+    const int c = kActClip[a];
+    return B.r3.ok && B.r3.have[c] ? osk_anim_events(&B.r3.clip[c], t0, t1 - t0, 0, fn, user) : 0;
+}
+
 int osk_body_blade(f32 hilt[3], f32 tip[3]) {
     if (!B.blade_ok) return 0;
     memcpy(hilt, B.hilt, sizeof B.hilt);

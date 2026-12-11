@@ -33,6 +33,8 @@ u64 hour_mask_from_ctda(const std::vector<const osk::esm::Subrecord *> &ctda, bo
 
 // SkyrimHavokMaterial CRC -> MATT editor id ("MaterialStone"), nullptr if unknown.
 const char *havok_material_name(u32 crc);
+// All of them.
+std::vector<std::pair<u32, std::string>> havok_materials();
 
 std::vector<u8> build(const osk::esm::LoadOrder &lo, const Options &opt, Report *rep);
 

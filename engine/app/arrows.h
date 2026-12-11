@@ -17,6 +17,7 @@ typedef struct OskArrowHit {
     u32 cap;              /* index of the victim's capsule, ~0 for the player */
     f32 damage, pos[3], dir[3];
     u32 ammo;             /* AMMO form (0 unknown) */
+    const OskRayHit *wall; /* it struck the world instead (victim 0) */
 } OskArrowHit;
 /* Returns 0 to let it fly on through. */
 typedef int (*OskArrowHitFn)(void *user, const OskArrowHit *h);

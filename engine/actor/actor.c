@@ -212,6 +212,10 @@ typedef struct Actor {
     /* the weapon: what it is (AK_*), its attachment, in hand, being drawn (1) / in hand (2) / being put away (3) */
     u8 arm_kind, arm_out, arm_st, atk_clip, combat_soft, q_drawn;
     s8 arm_att;
+    u8 shod;                       /* something on the feet */
+    u32 race, weapon;              /* RACE; the weapon carried (WEAP) */
+    const OskAnimClip *ev_clip;    /* the clip whose events were last given out, and up to where */
+    f32 ev_t, hit_at;              /* ... the moment in the attack at which it lands */
     f32 arm_t, arm_w, arm_it, arm_rest;
     u32 door_ref;                  /* TRAVEL_DOOR: door to go through */
     OskSchedLoc door_next;
@@ -1438,6 +1442,8 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->model = model;
     a->ref_id = ref_id;
     a->npc_id = r->npc;
+    a->race = L ? L->race : 0;
+    a->shod = L && (L->covered & 0x80u);
     a->set = (u8)set;
     a->sim = sim_index(ref_id);
     a->entry = -1;
@@ -1519,6 +1525,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             u64 key = (u64)al[i * 4] | ((u64)al[i * 4 + 1] << 32);
             if (!osk_assets_find(key, NULL)) continue; /* weapon mesh not converted (actors_static.osk) */
             const int kind = arm_kind_of(al[i * 4 + 2]);
+            if (kind && !a->weapon) a->weapon = al[i * 4 + 3];
             if (kind && !a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)]) a->arm_kind = (u8)kind, a->arm_att = (s8)a->attach_count;
             a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
             a->att_bone[a->attach_count++] = (u16)b;
@@ -2116,6 +2123,7 @@ static int pick_wander(Actor *a, const OskCollisionWorld *col) {
 }
 
 static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt);
+static int combat_clip(const Actor *a, const AnimSet *S, f32 *t, f32 *end);
 
 /* ---- T-CHARS4: dragon fight (OSK_ASET_DRAGON) ----
  * Scripted, not Skyrim's flight AI: with a combat target the dragon takes off (if grounded), circles the target
@@ -2530,6 +2538,33 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
     a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
 }
 
+/* What the clip being played says happens (a swing, a step, a sound): given out as it gets there. */
+static void actor_events(Actor *a) {
+    const AnimSet *S = &G.sets[a->set];
+    const OskAnimClip *c = NULL;
+    f32 t = a->combat_t, end = 0.f;
+    int loop = 0;
+    if (!G.event_fn || a->dist > G.cfg.event_radius || a->rag) { a->ev_clip = NULL; return; }
+    const int k = combat_clip(a, S, &t, &end);
+    if (a->d_on && S->have[a->d_clip]) c = &S->clip[a->d_clip], t = a->d_clip_t, loop = a->d_loop;
+    else if (k >= 0 && !(a->q_once && a->qi_slot >= 0)) c = &S->clip[k];
+    else if (a->qi_slot >= 0) c = &S->qidle[a->qi_slot].clip, t = a->qi_t, loop = 1;
+    else if (a->furn_state) {
+        const FurnClip *f = furn_clip(a, a->furn_clip);
+        if (f) c = &f->clip, t = a->furn_t, loop = a->furn_clip == FC_LOOP;
+    }
+    if (!c && S->have[CLIP_WALK] && (a->walk_w > 0.3f || S->flying)) { /* footsteps, wing beats */
+        c = &S->clip[a->run_w > 0.5f && S->have[CLIP_RUN] ? CLIP_RUN : CLIP_WALK];
+        t = a->phase * c->duration, loop = 1;
+    }
+    if (c != a->ev_clip) a->ev_clip = c, a->ev_t = loop ? t : 0.f;
+    if (!c || t == a->ev_t) return;
+    if (t > a->ev_t) osk_anim_events(c, a->ev_t, t - a->ev_t, 0, anim_event, a);
+    else if (loop) osk_anim_events(c, a->ev_t, c->duration - a->ev_t + t, 1, anim_event, a);
+    else osk_anim_events(c, 0.f, t, 0, anim_event, a);
+    a->ev_t = t;
+}
+
 static void actor_world(const Actor *a, f32 w[12]) {
     const f32 c = cosf(a->heading) * a->scale, s = sinf(a->heading) * a->scale;
     w[0] = c, w[1] = s, w[2] = 0.f, w[3] = a->pos[0];
@@ -2915,11 +2950,6 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         f32 rw = S->have[CLIP_RUN] ? a->run_w : 0.f;
         f32 cycle = wc->duration + (rc->duration - wc->duration) * rw; /* phase-synchronised walk/run */
         f32 dphase = cycle > 0.f ? dt / cycle : 0.f;
-        /* footsteps: events of the dominant locomotion clip over this step */
-        if (G.event_fn && a->dist < G.cfg.event_radius && a->walk_w > 0.3f) {
-            const OskAnimClip *ec = rw > 0.5f ? rc : wc;
-            osk_anim_events(ec, a->phase * ec->duration, dphase * ec->duration, 1, anim_event, a);
-        }
         a->phase += dphase;
         a->phase -= floorf(a->phase);
         a->t_walk = a->phase * wc->duration;
@@ -3837,6 +3867,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
+        actor_events(a);
         if (col && audit) { /* ground contact audit (stats only) */
             OskRayHit gh;
             f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f}, d[3] = {0, 0, -1};
@@ -4124,7 +4155,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 attach++;
             }
         }
-        if (s_shadows_on && !v->interior && sv > 0.5f && a->dist < 2200.f && !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate)) {
+        /* (who rides in a cart throws none: the cart has none for theirs to go with) */
+        if (s_shadows_on && !v->interior && sv > 0.5f && !(a->q_dir == 2 && a->qi_slot >= 0 && !a->q_once) && a->dist < 2200.f && !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate)) {
             u32 at = cast_n; /* the nearest, in order */
             while (at && cast[at - 1].dist > a->dist) at--;
             if (at < OSK_ARRAY_COUNT(cast)) {
@@ -4229,6 +4261,11 @@ static Actor *find_actor(u32 ref) {
     return NULL;
 }
 
+/* When the blow of an attack lands, as its clip says. */
+static void hit_frame(void *user, const OskAnimEvent *ev, const char *text) {
+    f32 *t = (f32 *)user;
+    if (text && *t == 0.f && (!strcmp(text, "HitFrame") || !strcmp(text, "hitframe"))) *t = ev->time;
+}
 /* combat: 0 none, 1 stagger, 2 dead, 3 attack, 4 chase (locomotion towards the target). Returns 1 when the regular
  * behaviour must not run this frame. */
 /* The weapon comes out for a fight and goes back when it has been over for a while. */
@@ -4241,9 +4278,13 @@ static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
     if (want && (a->arm_st == 0 || a->arm_st == 3)) {
         if (a->arm_st == 0) a->arm_t = 0.f;
         a->arm_st = 1;
+        if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponDraw", a->pos);
     }
     if (a->arm_st == 1 && (a->arm_t += dt * 1.2f) >= dur) a->arm_st = 2, a->arm_t = dur;
-    else if (a->arm_st == 2 && a->arm_rest > 4.f && a->combat != 3) a->arm_st = 3, a->arm_t = dur;
+    else if (a->arm_st == 2 && a->arm_rest > 4.f && a->combat != 3) {
+        a->arm_st = 3, a->arm_t = dur;
+        if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponSheathe", a->pos);
+    }
     else if (a->arm_st == 3 && (a->arm_t -= dt * 1.2f) <= 0.f) a->arm_st = 0, a->arm_t = 0.f;
     if (a->arm_st & 1) a->arm_out = a->arm_t > dur * 0.45f;
     else a->arm_out = a->arm_st == 2;
@@ -4281,7 +4322,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     if (a->combat == 1 || a->combat == 3) {
         f32 at = 0.f, dur = 0.6f;
         const int c = combat_clip(a, S, &at, &dur);
-        const f32 hit_t = c == ARM_CLIP(AK_BOW, AC_ATK1) ? S->clip[c].duration + 0.05f : dur * 0.45f;
+        const f32 hit_t = c == ARM_CLIP(AK_BOW, AC_ATK1) ? S->clip[c].duration + 0.05f : a->hit_at > 0.f ? a->hit_at : dur * 0.45f;
         if (a->combat == 3 && !a->combat_hit_fired && a->combat_t >= hit_t) {
             a->combat_hit_fired = 1;
             if (G.attack_fn) G.attack_fn(G.attack_user, a->ref_id);
@@ -4325,6 +4366,8 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
             a->combat = 3;
             a->combat_t = 0.f;
             a->combat_hit_fired = 0;
+            a->hit_at = 0.f;
+            osk_anim_events(&S->clip[a->atk_clip ? a->atk_clip : CLIP_ATTACK], 0.f, 60.f, 0, hit_frame, &a->hit_at);
             a->combat_cool = 1.2f + 1.3f * rng_f(&a->rng);
         }
         a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
@@ -4410,6 +4453,13 @@ void osk_actors_set_combat_target(u32 ref, const f32 target[3], f32 reach) {
 void osk_actors_combat_soft(u32 ref) {
     Actor *a = find_actor(ref);
     if (a) a->combat_soft = 1;
+}
+int osk_actors_heard(u32 ref, OskActorHeard *o) {
+    const Actor *a = find_actor(ref);
+    if (!a) return 0;
+    o->race = a->race, o->weapon = a->weapon, o->dist = a->dist;
+    o->armed = a->arm_kind && a->arm_out, o->shod = a->shod, o->running = a->run_w > 0.5f;
+    return 1;
 }
 int osk_actors_has_bow(u32 ref) {
     const Actor *a = find_actor(ref);

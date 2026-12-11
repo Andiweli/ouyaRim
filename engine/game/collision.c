@@ -22,6 +22,8 @@ typedef struct Cell {
     f32 zmin, zmax;
     u32 diag[8];
     f32 height[CELL_VERTS * CELL_VERTS];
+    u64 texture[4 * OSK_TERRAIN_QUAD_LAYERS]; /* by quadrant and layer */
+    u8 top[4][OSK_TERRAIN_QUAD_VERTS * OSK_TERRAIN_QUAD_VERTS]; /* the layer that shows most at each vertex */
 } Cell;
 
 typedef struct Instance {
@@ -320,7 +322,31 @@ int osk_collision_add_terrain(OskCollisionWorld *w, const void *payload, size_t 
             return OSK_ERR_FORMAT;
         if (!read_diagonals((const u16 *)(const void *)(p + off), h.index_count, diag)) return OSK_ERR_FORMAT;
     }
-    return osk_collision_add_terrain_heights(w, h.grid_x, h.grid_y, heights, diag);
+    const int r = osk_collision_add_terrain_heights(w, h.grid_x, h.grid_y, heights, diag);
+    Cell *c = r == OSK_OK ? find_cell(w, h.grid_x, h.grid_y) : NULL;
+    for (u32 q = 0; c && q < 4; q++) {
+        memcpy(&c->texture[q * OSK_TERRAIN_QUAD_LAYERS], h.quad[q].layer_keys, sizeof h.quad[q].layer_keys);
+        memset(c->top[q], 0, sizeof c->top[q]);
+        const size_t off = h.quad[q].weight_offset, n = (size_t)qv * qv;
+        if (!off || off > size || n * 4 > size - off) continue;
+        for (size_t v = 0; v < n; v++) {
+            const u8 *wt = p + off + v * 4;
+            int best = 255 - (int)wt[0] - wt[1] - wt[2] - wt[3];
+            for (u32 k = 0; k < 4; k++)
+                if (wt[k] > best) best = wt[k], c->top[q][v] = (u8)(k + 1);
+        }
+    }
+    return r;
+}
+u64 osk_collision_terrain_texture(const OskCollisionWorld *w, f32 x, f32 y) {
+    const s32 gx = (s32)floorf(x / OSK_CELL_SIZE), gy = (s32)floorf(y / OSK_CELL_SIZE);
+    const Cell *c = find_cell(w, gx, gy);
+    if (!c || !c->has_terrain) return 0;
+    s32 i = (s32)((x - (f32)gx * OSK_CELL_SIZE) / OSK_TERRAIN_SPACING + 0.5f), j = (s32)((y - (f32)gy * OSK_CELL_SIZE) / OSK_TERRAIN_SPACING + 0.5f);
+    const u32 q = (i >= 16 ? 1u : 0u) | (j >= 16 ? 2u : 0u);
+    if (q & 1u) i -= 16;
+    if (q & 2u) j -= 16;
+    return c->texture[q * OSK_TERRAIN_QUAD_LAYERS + c->top[q][j * (s32)OSK_TERRAIN_QUAD_VERTS + i]];
 }
 
 void osk_collision_remove_cell(OskCollisionWorld *w, s32 gx, s32 gy) {

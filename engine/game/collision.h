@@ -69,6 +69,8 @@ int osk_collision_add_terrain(OskCollisionWorld *w, const void *payload, size_t 
 int osk_collision_add_terrain_heights(OskCollisionWorld *w, s32 grid_x, s32 grid_y, const f32 *heights,
                                       const u32 *diag_bits);
 void osk_collision_remove_cell(OskCollisionWorld *w, s32 grid_x, s32 grid_y);
+/* The land texture that shows most there (path key; 0: none known). */
+u64 osk_collision_terrain_texture(const OskCollisionWorld *w, f32 x, f32 y);
 int osk_collision_terrain_height(const OskCollisionWorld *w, f32 x, f32 y, f32 *z, f32 normal[3]);
 
 int osk_collision_set_water(OskCollisionWorld *w, s32 grid_x, s32 grid_y, f32 height); /* OskResult */

@@ -1,0 +1,30 @@
+/* The sounds of fights and feet (osk/combatsnd.h): what a weapon makes when it is swung, drawn and put away, what a blow
+ * sounds like on what it lands on, and whose foot on what ground. Game thread. Without combatsnd.osk all is silent. */
+#ifndef OSK_APP_STRIKE_SOUNDS_H
+#define OSK_APP_STRIKE_SOUNDS_H
+
+#include "game/collision.h"
+
+#include <osk/combatsnd.h>
+
+void osk_strike_sounds_init(void); /* the paks are mounted */
+
+const OskCsndWeapon *osk_strike_weapon(u32 form); /* 0 = fists; NULL: not known */
+const OskCsndRace *osk_strike_race(u32 form);
+u16 osk_strike_armor_mat(u32 armo);               /* the material of a shield (OSK_CSND_NONE) */
+u16 osk_strike_arrow_set(void);
+
+void osk_strike_play(u16 sound, const f32 *pos, f32 gain);              /* index into the table's sounds */
+void osk_strike_hit(u16 set, u16 mat, const f32 *pos, f32 gain);        /* what does it, what it lands on */
+/* A foot comes down: the event of the clip ("FootLeft"), gait 0 walk 1 run 2 sprint 3 sneak. Returns 0 when the clip's
+ * event is no step of those feet. */
+int osk_strike_step(u16 feet, u32 gait, const char *event, u16 mat, const f32 *pos, f32 gain);
+u16 osk_strike_feet(const OskCsndRace *r, int shod);
+
+/* The material of what is struck or stood on (OSK_CSND_NONE: not known), and of the ground under a point. */
+u16 osk_strike_mat_of(const OskCollisionWorld *w, const OskRayHit *h);
+u16 osk_strike_plain(int terrain); /* where the material is not known: earth, or stone */
+u16 osk_strike_ground(const OskCollisionWorld *w, const f32 pos[3]);
+u32 osk_strike_ground_crc(u16 mat); /* the Havok material the soundscape's own footsteps go by, 0 none */
+
+#endif

@@ -163,7 +163,8 @@ Baked shade (section 8) cannot follow what moves, so people, creatures and the p
 capsule shadows built with the ShadowForge core (`third_party/shadowforge`, the user's own library).
 
 - **Who:** the nearest 12 visible bodies within 2200 units, 96 capsules in all; people 11 capsules from named bones
-  (7 beyond 600 units), other creatures their longest bones (`engine/anim/shadow_rig.c`). Flying dragons cast none.
+  (7 beyond 600 units), other creatures their longest bones (`engine/anim/shadow_rig.c`). Flying dragons cast none, nor does who
+  rides in a cart: the cart itself casts none, so the riders' heads would lie on the road as loose blobs.
 - **How:** each capsule becomes a prism along the sun's direction, rebuilt each frame relative to the camera
   (`engine/app/mover_shadows.c`). After every solid draw and before the sky, the prisms count into the stencil buffer
   (bits 0..3; bit 0x80 marks bodies so that they do not shade themselves) and one full-screen multiply darkens where

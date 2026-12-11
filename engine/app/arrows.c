@@ -125,6 +125,13 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
         }
         if (!a->st) continue;
         if (wall) {
+            if (fn) {
+                OskArrowHit h;
+                memset(&h, 0, sizeof h);
+                h.shooter = a->shooter, h.cap = ~0u, h.ammo = a->ammo, h.wall = &rh;
+                for (int k = 0; k < 3; k++) h.pos[k] = rh.point[k], h.dir[k] = a->dir[k];
+                fn(user, &h);
+            }
             for (int k = 0; k < 3; k++) a->pos[k] = rh.point[k] + a->dir[k] * 6.f;
             a->st = 2;
             a->t = 0.f;

@@ -98,6 +98,12 @@ const char *havok_material_name(u32 crc) {
     return nullptr;
 }
 
+std::vector<std::pair<u32, std::string>> havok_materials() {
+    std::vector<std::pair<u32, std::string>> v;
+    for (const Crc &c : kCrcs) v.push_back({c.crc, c.name});
+    return v;
+}
+
 u64 hour_mask_from_ctda(const std::vector<const Subrecord *> &ctda, bool *unknown) {
     if (unknown) *unknown = false;
     if (ctda.empty()) return OSK_SSC_ALL_HOURS;
