@@ -1,0 +1,3 @@
+/* litnm_spec_plv_v with each vertex's own share of the sun (aSun, shader_abi.h). Pair with the fragment programs of litnm_spec_plv_v. */
+#define OSK_SUNV 1
+#include "litnm_spec_plv_v.cg"

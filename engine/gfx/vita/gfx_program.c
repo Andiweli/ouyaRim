@@ -38,6 +38,12 @@ static const VLayout k_layouts[GFX_VL_COUNT] = {
     [GFX_VL_TEXT] = {24, 0, 4, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}, {"aUV", 8, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2},
                             {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}, {"aAdd", 20, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4}}},
     [GFX_VL_CLEAR] = {8, 0, 1, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2}}},
+    [GFX_VL_STATIC_SUN] = {20, 4, 5, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
+                                     {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
+                                     {"aSun", 0, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}}},
+    [GFX_VL_STATIC_NM_SUN] = {24, 4, 6, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"aNormal", 8, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 3},
+                                        {"aUV", 12, SCE_GXM_ATTRIBUTE_FORMAT_F16, 2}, {"aColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4},
+                                        {"aTangent", 20, SCE_GXM_ATTRIBUTE_FORMAT_S8N, 4}, {"aSun", 0, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}}},
     /* T-PARTICLES: corners of the synthetic quad + one 32 B instance per particle (fx/particles.h OskParticleInst) */
     [GFX_VL_PARTICLE] = {20, 32, 5, {{"aPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 3}, {"iPos", 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 1},
                                     {"iColor", 16, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 1}, {"iRot", 20, SCE_GXM_ATTRIBUTE_FORMAT_S16N, 2, 1},
@@ -383,6 +389,31 @@ int gfx_program_inst(int idx) {
         p->inst_twin = (s16)(t >= 0 ? t + 1 : -1);
     }
     return p->inst_twin > 0 ? p->inst_twin - 1 : -1;
+}
+
+int gfx_program_sun(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!p->sun_twin) {
+        const size_t n = strlen(p->vname);
+        char tv[40];
+        int t = -1;
+        if ((p->layout == GFX_VL_STATIC || p->layout == GFX_VL_STATIC_NM) && n > 2 && n + 4 < sizeof p->vname && !strcmp(p->vname + n - 2, "_v")) {
+            snprintf(tv, sizeof tv, "%.*s_sun_v", (int)(n - 2), p->vname);
+            if (osk_shader_blob(tv, NULL))
+                t = gfx_program_get(tv, p->fname, p->layout == GFX_VL_STATIC ? GFX_VL_STATIC_SUN : GFX_VL_STATIC_NM_SUN, p->blend);
+        }
+        p->sun_twin = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return p->sun_twin > 0 ? p->sun_twin - 1 : -1;
+}
+
+void osk_gfx_sunverts_prewarm(void) {
+    const u64 t0 = gfx_time_us();
+    u32 n = 0;
+    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) n += s_prog[i].used && s_prog[i].layout < GFX_VL_STATIC_SUN && gfx_program_sun(i) >= 0;
+    GFX_LOGI("programs: %u with the sun per vertex in %u us; patcher USSE vertex %u B, fragment %u B", n, (u32)(gfx_time_us() - t0),
+             (unsigned)sceGxmShaderPatcherGetVertexUsseMemAllocated(g_gfx.patcher), (unsigned)sceGxmShaderPatcherGetFragmentUsseMemAllocated(g_gfx.patcher));
 }
 
 /* T-CPU60: the twin when already resolved, -2 when it is not and `lazy` is 0 (callers on job workers must not create

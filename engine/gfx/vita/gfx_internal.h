@@ -83,7 +83,8 @@ enum {
     GFX_VL_CLEAR = 10, /* f32 pos2 */
     GFX_VL_PARTICLE = 11, /* T-PARTICLES: stream 0 = OSK_VF_STATIC quad corners (aPos only), stream 1 = 32 B instances
                            * (fx/particles.h OskParticleInst, INSTANCE_16BIT); particle_v */
-    GFX_VL_COUNT = 12
+    GFX_VL_STATIC_SUN = 12, GFX_VL_STATIC_NM_SUN = 13, /* OSK_VF_STATIC / _NM + stream 1 = aSun */
+    GFX_VL_COUNT = 14
 };
 
 enum { GFX_BLEND_NONE = 0, GFX_BLEND_ALPHA = 1, GFX_BLEND_ADD = 2, GFX_BLEND_ADD_ALPHA = 3, GFX_BLEND_MUL = 4,
@@ -137,6 +138,7 @@ typedef struct GfxProgram {
     u8 is_fol_nosoft;        /* T-NEON2 (Plan #5): 1 = foliage_nosoft_v / foliage_nosoft_inst_v */
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
     u8 fast_f;               /* T-NEON2: fragment program is a *_fast_f twin (stats; no per-draw strstr) */
+    s16 sun_twin;            /* as inst_twin: the *_sun_v twin (OskDrawItem.sun_verts) */
     s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
 } GfxProgram;
 
@@ -157,6 +159,8 @@ const char *gfx_dbg_legacy_vs(const char *vs);
 /* T-M2: instanced twin (same fragment program / layout / blend, *_inst_v vertex program) of a per-draw-block program,
  * created on first use (prewarmed with its original); -1 when the program has none. */
 int gfx_program_inst(int idx);
+/* The twin whose vertices have their own share of the sun (*_sun_v, OskDrawItem.sun_verts); -1 when there is none. */
+int gfx_program_sun(int idx);
 /* T-ALPHA alpha-test depth pre-pass split of an alpha-tested lit program (fragment lit_at_f, no blending): *depth = the same
  * vertex program + at_depth_f (colour mask NONE), *colour = the same vertex program + lit_f (no discard). Returns 0 (both
  * -1) for any other program; resolved once per program. */
@@ -235,6 +239,7 @@ typedef struct GfxExtraStats {
     u32 lod_cut_draws;       /* T-LODHOLE: draws with a cell-cut program twin */
     u32 particle_draws, particles_drawn, particle_ring_fail; /* T-PARTICLES */
     u32 sun_shade_draws, sun_shade_blocks; /* T-CHARS3 */
+    u32 sun_vert_draws;
     /* T-NEON */
     u32 cpu_skin_draws, cpu_skin_verts, cpu_skin_us, cpu_skin_fallback;
     u32 actor_pl_culled, fast_frag_draws;
@@ -343,9 +348,14 @@ typedef struct GfxMeshObj {
     f32 lod_err[OSK_MESH_MAX_LODS];
     f32 sphere[4];           /* object-space mesh sphere (LOD distance) */
     f32 bmin[3], bmax[3];    /* object-space box (a distant LOD block's LOD distance) */
+    const u8 *vb_base;       /* vertex 0 */
+    u32 vertex_count;
     void *cpu_skin_vb;       /* T-NEON: cached MAIN-RAM bind-pose vertex copy for OSK_VF_SKINNED (0 B CDRAM) */
     u32 cpu_skin_vb_bytes;
 } GfxMeshObj;
+
+/* The bytes of an item's sun_verts for the vertices from `vb` on of mesh m, NULL when it has none (or they do not fit). */
+const void *gfx_sun_verts(const OskDrawItem *it, const GfxMeshObj *m, const void *vb);
 
 typedef struct GfxTextureObj {
     SceGxmTexture tex;

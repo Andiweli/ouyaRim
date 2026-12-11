@@ -21,4 +21,4 @@ cat "$BASE/meshes_needed.txt" "$BASE/worlds_meshes_needed.txt" | sort -u |
   --out "$OUT/meshes_sun.osk" | tail -2
 mkdir -p "$OUT/land"
 "$B/osk-sunshade" --world "$BASE/world_tamriel.osk" --world "$BASE/worlds.osk" --meshes "$BASE/meshes.osk" ${FIX:+--meshes "$FIX"} \
-  --meshes "$OUT/meshes_sun.osk" --out "$OUT/sunshade.osk" --land "$OUT/land"
+  --meshes "$OUT/meshes_sun.osk" --out "$OUT/sunshade.osk" --land "$OUT/land" --verts "$OUT/sunverts.osk"

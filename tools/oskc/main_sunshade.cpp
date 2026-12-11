@@ -49,6 +49,10 @@ struct Mesh {
     std::vector<f32> cum;             // running area of lit[]
     struct Sub { u32 sub, first, n; };
     std::vector<Sub> subs;            // lit[] by submesh
+    u32 nv = 0;                       // --verts: the model's vertices, and those of lit[] (3 per triangle)
+    std::vector<sunb::Tri3> vtri;     // every triangle that is drawn lit, and its vertices
+    std::vector<u32> vtri_v;
+    std::vector<u32> same;            // vertex -> the first one at its place that faces its way
 };
 
 bool opaque(u32 f, const OskMaterial &m, const OskSubmesh &s) {
@@ -57,6 +61,9 @@ bool opaque(u32 f, const OskMaterial &m, const OskSubmesh &s) {
         return false;
     return m.shader_class != OSK_SHADER_FOLIAGE && !(s.flags & (OSK_SUBMESH_ANIMATED | OSK_SUBMESH_BILLBOARD));
 }
+
+bool g_verts = false; // --verts
+float g_spread = 0.25f; // --spread: how unevenly a thing must be lit to be worth it
 
 std::unique_ptr<Mesh> load_mesh(const std::vector<u8> &b) {
     const u8 *p = b.data();
@@ -82,20 +89,40 @@ std::unique_ptr<Mesh> load_mesh(const std::vector<u8> &b) {
         for (u32 t = 0; t + 2 < sm.index_count; t += 3) {
             sunb::Tri3 tr;
             bool ok = true;
+            u32 vi[3] = {0, 0, 0};
             for (int k = 0; k < 3; k++) {
                 const u32 v = sm.vertex_first + ix[sm.index_first + t + k];
                 if (v >= h->vertex_count) { ok = false; break; }
+                vi[k] = v;
                 const s16 *q = (const s16 *)(p + h->vertex_offset + (size_t)v * h->vertex_stride);
                 for (int c = 0; c < 3; c++) tr.p[k].v[c] = q[c] * h->pos_scale[c] + h->pos_bias[c];
             }
             f32 n[3], a;
             if (!ok || (a = sunb::face(tr, n)) <= 0.f) continue;
             if (blk) occ.push_back(tr);
+            if (smp || (g_verts && !(mt.flags & (OSK_MAT_EFFECT | OSK_MAT_SKY | OSK_MAT_WATER | OSK_MAT_REFRACTION)))) m->vtri.push_back(tr), m->vtri_v.insert(m->vtri_v.end(), vi, vi + 3);
             if (smp) m->lit.push_back(tr), m->cum.push_back(area += a);
         }
         if (m->lit.size() > first) m->subs.push_back({s, first, (u32)m->lit.size() - first});
     }
     m->blocks.build(std::move(occ));
+    if (g_verts) {
+        m->nv = h->vertex_count;
+        m->same.resize(m->nv);
+        std::map<std::tuple<s16, s16, s16>, std::vector<u32>> at;
+        for (u32 v = 0; v < m->nv; v++) {
+            const u8 *q = p + h->vertex_offset + (size_t)v * h->vertex_stride;
+            const s16 *c = (const s16 *)q;
+            const s8 *n = (const s8 *)(q + 8);
+            m->same[v] = v;
+            auto &l = at[{c[0], c[1], c[2]}];
+            for (u32 o : l) {
+                const s8 *on = (const s8 *)(p + h->vertex_offset + (size_t)o * h->vertex_stride + 8);
+                if (n[0] * on[0] + n[1] * on[1] + n[2] * on[2] > 11000) { m->same[v] = o; break; } /* within 47 degrees */
+            }
+            if (m->same[v] == v) l.push_back(v);
+        }
+    }
     return m;
 }
 
@@ -131,7 +158,7 @@ void point(const f32 *m, const f32 *p, f32 w, f32 *o) {
 }
 
 /* What keeps the sun off a point: does anything that is there (`when`) stand between it and the light? */
-bool shaded(const std::vector<const Inst *> &over, const f32 *o, const f32 *dir, u8 when) {
+bool shaded(const std::vector<const Inst *> &over, const f32 *o, const f32 *dir, u8 when, f32 near_by = NEAR_BY) {
     for (const Inst *in : over) {
         if (!(in->when & when)) continue;
         f32 lo = 0.f, hi = 8192.f; /* the box first */
@@ -145,9 +172,108 @@ bool shaded(const std::vector<const Inst *> &over, const f32 *o, const f32 *dir,
         f32 oo[3], od[3];
         point(in->inv, o, 1.f, oo);
         point(in->inv, dir, 0.f, od);
-        if (in->m->blocks.hit(oo, od, 8192.f, NEAR_BY)) return true;
+        if (in->m->blocks.hit(oo, od, 8192.f, near_by)) return true;
     }
     return false;
+}
+
+/* osk/sunshade.h OSK_SUNVERTS: what each vertex of a placed model gets of the sun at OSK_SUNVERT_KNOTS places of the light
+ * along its way, so that what is interpolated between them comes nearest to rays from all over the triangles. `over` =
+ * what may stand in the way. False = the sun reaches all of it, or there is nothing to tell. *mean = the share of all. */
+const f32 NEAR_OBJ = 20.f;
+bool vert_shade(const Mesh &m, const OskCellRef &ref, const std::vector<const Inst *> &over, u8 there, std::vector<u8> &out, f32 *mean, f32 *spread) {
+    const u32 K = OSK_SUNVERT_KNOTS;
+    static const f32 kx[OSK_SUNVERT_KNOTS] = OSK_SUNVERT_X;
+    const u32 nt = (u32)m.vtri.size();
+    const f32 *W = ref.world;
+    const f32 det = W[0] * (W[5] * W[10] - W[6] * W[9]) - W[1] * (W[4] * W[10] - W[6] * W[8]) + W[2] * (W[4] * W[9] - W[5] * W[8]);
+    struct Sample { u32 v[3]; f32 b[3], vis[OSK_SUNVERT_KNOTS], k[OSK_SUNVERT_KNOTS], w; };
+    std::vector<Sample> sm;
+    u32 rng = 0x9E3779B9u ^ ref.form_id;
+    auto rnd = [&]() { rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5; return (f32)(rng >> 8) * (1.f / 16777216.f); };
+    for (u32 t = 0; t < nt; t++) {
+        sunb::Tri3 wt;
+        for (int k = 0; k < 3; k++) point(W, m.vtri[t].p[k].v, 1.f, wt.p[k].v);
+        f32 n[3];
+        const f32 area = sunb::face(wt, n);
+        if (area <= 0.f) continue;
+        if (det < 0.f) for (f32 &k : n) k = -k;
+        if (n[2] < -0.75f) continue; /* never towards the light */
+        const u32 ns = std::max(3u, std::min(24u, (u32)(area / (40.f * 40.f))));
+        for (u32 i = 0; i < ns; i++) {
+            Sample s{};
+            f32 a = ((f32)i + rnd()) / (f32)ns, b = rnd();
+            const f32 r = std::sqrt(a);
+            s.b[0] = 1.f - r, s.b[1] = r * (1.f - b), s.b[2] = r * b, s.w = area / (f32)ns;
+            f32 o[3];
+            for (int k = 0; k < 3; k++) o[k] = s.b[0] * wt.p[0].v[k] + s.b[1] * wt.p[1].v[k] + s.b[2] * wt.p[2].v[k] + n[k] * 4.f;
+            for (int k = 0; k < 3; k++) s.v[k] = m.same[m.vtri_v[t * 3 + (u32)k]];
+            bool any = false;
+            for (u32 d = 0; d < K; d++) {
+                f32 dir[3] = {kx[d] + (rnd() - 0.5f) * 66.f, 20.f, 150.f};
+                const f32 l = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+                for (f32 &c : dir) c /= l;
+                const f32 nl = sunb::Bvh::dot(n, dir);
+                if (nl < 0.05f) continue;
+                s.k[d] = nl, any = true;
+                bool lit = false;
+                for (int st = 0; st < 2 && !lit; st++)
+                    if (there & (1 << st)) lit = !shaded(over, o, dir, (u8)(1u << st), NEAR_OBJ);
+                s.vis[d] = lit ? 1.f : 0.f;
+            }
+            if (any) sm.push_back(s);
+        }
+    }
+    if (sm.empty()) return false;
+    std::vector<f32> x(m.nv * K, 0.f), wsum(m.nv * K, 0.f), g(m.nv * K);
+    double tot = 0, lit = 0;
+    for (const Sample &s : sm)
+        for (u32 d = 0; d < K; d++) {
+            const f32 w = s.w * s.k[d];
+            if (w <= 0.f) continue;
+            tot += w, lit += w * s.vis[d];
+            for (int k = 0; k < 3; k++) x[s.v[k] * K + d] += w * s.b[k] * s.vis[d], wsum[s.v[k] * K + d] += w * s.b[k];
+        }
+    if (tot <= 0.) return false;
+    *mean = (f32)(lit / tot);
+    if (*mean > 0.985f) return false;
+    for (size_t i = 0; i < x.size(); i++) x[i] = wsum[i] > 0.f ? x[i] / wsum[i] : -1.f;
+    for (u32 v = 0; v < m.nv; v++) { /* never towards the light at that hour: as at the nearest one it is */
+        for (u32 d = 0; d < K; d++)
+            if (x[v * K + d] < 0.f) {
+                f32 best = -1.f;
+                for (u32 e = 1; e < K && best < 0.f; e++) {
+                    if (d >= e && wsum[v * K + d - e] > 0.f) best = x[v * K + d - e];
+                    else if (d + e < K && wsum[v * K + d + e] > 0.f) best = x[v * K + d + e];
+                }
+                x[v * K + d] = best < 0.f ? *mean : best;
+            }
+    }
+    for (int it = 0; it < 6; it++) { /* towards the least error (each vertex by its own share) */
+        std::vector<f32> num(m.nv * K, 0.f), den(m.nv * K, 0.f);
+        for (const Sample &s : sm)
+            for (u32 d = 0; d < K; d++) {
+                const f32 w = s.w * s.k[d];
+                if (w <= 0.f) continue;
+                const f32 r = s.vis[d] - (s.b[0] * x[s.v[0] * K + d] + s.b[1] * x[s.v[1] * K + d] + s.b[2] * x[s.v[2] * K + d]);
+                for (int k = 0; k < 3; k++) num[s.v[k] * K + d] += w * s.b[k] * r, den[s.v[k] * K + d] += w * s.b[k];
+            }
+        for (size_t i = 0; i < x.size(); i++)
+            if (den[i] > 0.f) x[i] = std::max(0.f, std::min(1.f, x[i] + 0.7f * num[i] / den[i]));
+    }
+    (void)g;
+    double sp = 0;
+    for (const Sample &s : sm)
+        for (u32 d = 0; d < K; d++) {
+            const f32 w = s.w * s.k[d];
+            const f32 e = s.b[0] * x[s.v[0] * K + d] + s.b[1] * x[s.v[1] * K + d] + s.b[2] * x[s.v[2] * K + d] - *mean;
+            sp += w * e * e;
+        }
+    *spread = (f32)std::sqrt(sp / tot);
+    out.resize(m.nv * 4u);
+    for (u32 v = 0; v < m.nv; v++)
+        for (u32 d = 0; d < K; d++) out[v * 4u + d] = (u8)std::lround(x[m.same[v] * K + d] * 255.f);
+    return true;
 }
 
 /* The share of the day's sun each vertex of a cell's land gets, into its colour's alpha. False = all of it everywhere. */
@@ -209,7 +335,7 @@ bool land_shade(Cell &c, const std::vector<const Inst *> &near, const f32 dirs[7
 
 int main(int argc, char **argv) {
     std::vector<std::string> worlds, mesh_paths;
-    std::string out, land_out;
+    std::string out, land_out, verts_out;
     std::vector<u32> tell;
     u32 jobs = std::max(1u, std::thread::hardware_concurrency());
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -218,6 +344,8 @@ int main(int argc, char **argv) {
         else if (a == "--meshes") mesh_paths.push_back(v);
         else if (a == "--out") out = v;
         else if (a == "--land") land_out = v;
+        else if (a == "--verts") verts_out = v, g_verts = true;
+        else if (a == "--spread") g_spread = (float)std::atof(v.c_str());
         else if (a == "--jobs") jobs = (u32)std::max(1, std::atoi(v.c_str()));
         else if (a == "--ref") tell.push_back((u32)std::strtoul(v.c_str(), nullptr, 16));
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); return 2; }
@@ -322,6 +450,8 @@ int main(int argc, char **argv) {
         dirs[i][0] = xs[i] / l, dirs[i][1] = 20.f / l, dirs[i][2] = 150.f / l;
     }
     std::vector<std::vector<std::pair<u32, u32>>> found(cells.size());
+    struct VRef { u32 form; u64 mesh; std::vector<u8> v; };
+    std::vector<std::vector<VRef>> vfound(cells.size());
     std::atomic<u32> next{0};
     std::vector<std::thread> th;
     for (u32 t = 0; t < jobs; t++)
@@ -431,6 +561,15 @@ int main(int argc, char **argv) {
                         if (n_ > 4) found[ci].push_back({refs[r].form_id, mask | OSK_SUNSHADE_BY_HOUR});
                         continue;
                     }
+                    if (g_verts && q < 3 && sp[3] < 1500.f && !(refs[r].flags & OSK_REFF_FLORA) && m.nv) {
+                        std::vector<u8> vs;
+                        f32 mean = 1.f, spread = 0.f;
+                        if (vert_shade(m, refs[r], over, there, vs, &mean, &spread)) {
+                            for (u32 f : tell)
+                                if (f == refs[r].form_id) std::printf("ref %08X: %u vertices, %.2f of the sun, differing by %.2f\n", f, m.nv, (double)mean, (double)spread);
+                            if (spread > g_spread) vfound[ci].push_back({refs[r].form_id, keys[refs[r].mesh_index], std::move(vs)});
+                        }
+                    }
                     if (q < 3 && sp[3] > 200.f && m.subs.size() > 1)
                         for (const Mesh::Sub &su : m.subs)
                             if (su.sub < OSK_SUNSHADE_SUBS && sunny(su.first, su.n, true) >= 0.f && (f32)open < 0.15f * (f32)seen) mask |= 4u << su.sub;
@@ -439,6 +578,31 @@ int main(int argc, char **argv) {
             }
         });
     for (auto &t : th) t.join();
+    if (g_verts) {
+        PakWriter vw;
+        if (!vw.open(verts_out)) { std::fprintf(stderr, "error: cannot write %s\n", verts_out.c_str()); return 1; }
+        u64 vt = 0, most = 0, nr = 0;
+        for (size_t ci = 0; ci < cells.size(); ci++) {
+            auto &f = vfound[ci];
+            if (f.empty()) continue;
+            std::sort(f.begin(), f.end(), [](const VRef &a, const VRef &b) { return a.form < b.form; });
+            OskSunVertsHeader h{OSK_SUNVERTS_MAGIC, OSK_SUNVERTS_VERSION, (u32)f.size(), 0};
+            std::vector<u8> pl((const u8 *)&h, (const u8 *)&h + sizeof h);
+            u32 at = 0;
+            for (const VRef &v : f) {
+                const OskSunVertsRef r{v.form, (u32)(v.v.size() / 4), at, 0, v.mesh};
+                pl.insert(pl.end(), (const u8 *)&r, (const u8 *)&r + sizeof r);
+                at += (u32)v.v.size();
+            }
+            for (const VRef &v : f) pl.insert(pl.end(), v.v.begin(), v.v.end());
+            char path[64];
+            std::snprintf(path, sizeof path, OSK_SUNVERTS_KEY_FMT, (u32)cells[ci].world, (int)cells[ci].h->grid_x, (int)cells[ci].h->grid_y);
+            if (!vw.add(osk_path_key(path), OSK_ASSET_RAW, pl.data(), pl.size(), path)) { std::fprintf(stderr, "error: write\n"); return 1; }
+            vt += at / 4, most = std::max<u64>(most, at / 4), nr += f.size();
+        }
+        if (!vw.finish()) { std::fprintf(stderr, "error: write\n"); return 1; }
+        std::printf("wrote %s: %llu references, %llu vertices, at most %llu in a cell\n", verts_out.c_str(), (unsigned long long)nr, (unsigned long long)vt, (unsigned long long)most);
+    }
     std::map<u32, u32> all;
     for (const auto &f : found)
         for (const auto &p : f) all[p.first] = p.second;

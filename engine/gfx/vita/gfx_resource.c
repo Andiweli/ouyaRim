@@ -804,6 +804,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     m->sub_count = h->submesh_count;
     m->layout = (u8)h->vertex_format;
     m->synth = (u8)osk_synth_kind(h);
+    m->vb_base = (const u8 *)h + h->vertex_offset;
+    m->vertex_count = h->vertex_count;
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
@@ -940,6 +942,43 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     }
     p->kind = PEND_FREE; /* memory ownership moves to the mesh */
     return handle;
+}
+
+/* ---- each vertex's share of the sun (OskDrawItem.sun_verts) ---- */
+#define SUN_BLOCKS 32u /* OskDrawItem.actor_tint shares the word: with its alpha it would be a block beyond these */
+static struct { GfxMem mem; u32 bytes; } s_sunv[SUN_BLOCKS];
+
+u32 osk_gfx_sunverts_alloc(u32 bytes) {
+    static u32 at;
+    osk_gfx_rt_sync();
+    for (u32 k = 0; k < SUN_BLOCKS; k++) { /* not the one freed last: its number may still be in a list */
+        const u32 b = (at + 1u + k) % SUN_BLOCKS;
+        if (!b || s_sunv[b].bytes) continue;
+        if (!bytes || gfx_mem_alloc(bytes, 16, GFX_POOL_MAIN, &s_sunv[b].mem) < 0) return 0;
+        s_sunv[b].bytes = bytes;
+        at = b;
+        return b;
+    }
+    return 0;
+}
+
+void osk_gfx_sunverts_write(u32 block, u32 at, const void *data, u32 bytes) {
+    if (block < SUN_BLOCKS && (u64)at + bytes <= s_sunv[block].bytes) memcpy((u8 *)s_sunv[block].mem.ptr + at, data, bytes);
+}
+
+void osk_gfx_sunverts_free(u32 block) {
+    if (block >= SUN_BLOCKS || !s_sunv[block].bytes) return;
+    osk_gfx_rt_sync();
+    gfx_mem_free_deferred(&s_sunv[block].mem);
+    memset(&s_sunv[block], 0, sizeof s_sunv[block]);
+}
+
+const void *gfx_sun_verts(const OskDrawItem *it, const GfxMeshObj *m, const void *vb) {
+    const u32 h = it->sun_verts, b = h >> 26;
+    if (!b || b >= SUN_BLOCKS || (m->layout != OSK_VF_STATIC && m->layout != OSK_VF_STATIC_NM) || it->lod) return NULL;
+    const u64 at = (u64)(h & 0x3FFFFFFu) * 4u;
+    if (at + (u64)m->vertex_count * 4u > s_sunv[b].bytes) return NULL;
+    return (const u8 *)s_sunv[b].mem.ptr + at + (size_t)((const u8 *)vb - m->vb_base) / osk_vertex_stride(m->layout) * 4u;
 }
 
 static void api_mesh_destroy(void *user, OskGpuMesh mesh) { osk_gfx_rt_sync();

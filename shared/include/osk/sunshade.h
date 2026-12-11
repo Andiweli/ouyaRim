@@ -28,4 +28,25 @@ typedef struct OskSunShadeHeader {
 } OskSunShadeHeader;
 OSK_STATIC_ASSERT(sizeof(OskSunShadeHeader) == 16, "OskSunShadeHeader size");
 
+/* Per vertex (osk-sunshade --verts): `sunverts.osk`, one entry per exterior cell that has any, key =
+ * osk_path_key(OSK_SUNVERTS_KEY_FMT with world form id, grid x, grid y), type OSK_ASSET_RAW. Payload: OskSunVertsHeader,
+ * OskSunVertsRef[count] by ascending form id, then the bytes: vertex_count x u8[4] for each (at `offset` from their
+ * start), 255 = the sun reaches this vertex, while the light comes from (OSK_SUNVERT_X[i], 20, 150). Only for things part
+ * in the sun and part out of it; they stand in place of the thirds above and of OSK_SUBMESH_NO_SUN. `mesh` and
+ * vertex_count name the model they were made for: for another one they are not used. */
+#define OSK_SUNVERTS_KEY_FMT "env/sunverts/%08x/%d_%d"
+#define OSK_SUNVERTS_MAGIC OSK_FOURCC('O', 'S', 'K', 'J')
+#define OSK_SUNVERTS_VERSION 1u
+#define OSK_SUNVERT_KNOTS 4u
+#define OSK_SUNVERT_X {200.f, 67.f, -67.f, -200.f}
+
+typedef struct OskSunVertsHeader {
+    u32 magic, version, count, reserved;
+} OskSunVertsHeader;
+typedef struct OskSunVertsRef {
+    u32 form_id, vertex_count, offset, reserved;
+    u64 mesh;
+} OskSunVertsRef;
+OSK_STATIC_ASSERT(sizeof(OskSunVertsRef) == 24, "OskSunVertsRef size");
+
 #endif

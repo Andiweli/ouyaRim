@@ -1118,6 +1118,14 @@ int main(void) {
         const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
         osk_gfx_set_snow(ramps, nr);
     }
+    FILE *svf = fopen("ux0:data/opensk/sunverts.txt", "r"); /* 0 = off (A/B) */
+    const int sv_off = svf && fgetc(svf) == '0';
+    if (svf) fclose(svf);
+    if (!sv_off) { /* the shade of placed things per vertex (sunverts.osk) */
+        static const OskWorldSunVertsGpu k_sun = {osk_gfx_sunverts_alloc, osk_gfx_sunverts_write, osk_gfx_sunverts_free};
+        osk_gfx_sunverts_prewarm();
+        osk_world_set_sunverts_gpu(&k_sun);
+    }
     { /* T-EFFECT2 */
         u32 ne = 0;
         const struct OskEffPal *fits = osk_app_effect_palettes(&ne);

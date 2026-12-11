@@ -443,6 +443,19 @@ u8 osk_world_snow_lookup(u32 base_form_id);
 int osk_world_shade_set(const void *payload, u32 size);
 u32 osk_world_shade_lookup(u32 form_id);
 
+/* osk/sunshade.h OSK_SUNVERTS, the same shade per vertex for what is near: read by the world as the camera moves, into
+ * memory of the renderer. alloc returns a block (1..63, 0 = none left), write fills it. Not set = not used. */
+typedef struct OskWorldSunVertsGpu {
+    u32 (*alloc)(u32 bytes);
+    void (*write)(u32 block, u32 at, const void *data, u32 bytes);
+    void (*free)(u32 block);
+} OskWorldSunVertsGpu;
+void osk_world_set_sunverts_gpu(const OskWorldSunVertsGpu *gpu);
+/* world's own */
+void w_sunverts_update(u32 world, const f32 *cam); /* a frame; world 0 = indoors */
+void w_sunverts_close(void);
+u32 w_sunverts_find(s32 gx, s32 gy, u32 form, u64 mesh); /* OskDrawItem.sun_verts of a reference, 0 = none */
+
 #ifdef __cplusplus
 }
 #endif

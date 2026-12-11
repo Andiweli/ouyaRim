@@ -57,6 +57,8 @@
  *   aWeights  u8  x4  U8N   stream 1 (terrain splat weights of layers 1..4, world.h);
  *                           SKINNED: offset 28, bone weights (sum to 255/255)
  *   aBones    u8  x4  U8    offset 24 (SKINNED), palette indices, NOT normalised (shader sees 0..63)
+ *   aSun      u8  x4  U8N   stream 1 of the *_sun_v twins (STATIC/NM): how much of the sun reaches this vertex of this
+ *                           reference, at four places of the light (osk/sunshade.h OSK_SUNVERTS); x frame row OSK_F_SUNVERT
  *   UI:  aPos f32 x2 (pixels) offset 0, aUV f32 x2 offset 8, aColor u8 x4 offset 16 (stride 20)
  *
  * TEXTURE UNITS (fragment samplers; non-dependent reads only unless noted)
@@ -101,11 +103,14 @@
 #ifdef OSK_MANY_LIGHTS         /* test build (CMake OSK_MANY_LIGHTS): 8 lights, rows 38..53 */
 #define OSK_F_POINT_LIGHT 38
 #define OSK_MAX_POINT_LIGHTS 8
-#define OSK_F_LAST 53
+#define OSK_F_SUNVERT 54
+#define OSK_F_LAST 54
 #else
 #define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb, w cone (draw.h)} */
 #define OSK_MAX_POINT_LIGHTS 4
-#define OSK_F_LAST 37         /* the last row any program reads */
+#define OSK_F_SUNVERT 38      /* weights of the sun-share attribute aSun's four values (osk/sunshade.h OSK_SUNVERTS): where the
+                               * light is on its way now (they add up to 1) */
+#define OSK_F_LAST 38         /* the last row any program reads */
 #endif
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_CAM_RIGHT 35    /* T-PARTICLES: xyz camera right (world, unit; view row 0), w 0 (particle_v billboards) */

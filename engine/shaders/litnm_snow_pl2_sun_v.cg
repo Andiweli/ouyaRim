@@ -1,0 +1,3 @@
+/* litnm_snow_pl2_v with each vertex's own share of the sun (aSun, shader_abi.h). Pair with the fragment programs of litnm_snow_pl2_v. */
+#define OSK_SUNV 1
+#include "litnm_snow_pl2_v.cg"

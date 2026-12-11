@@ -16,6 +16,8 @@
 #include "gfx/gfx_meshlod.h"
 #include "shaders/shader_abi.h"
 
+#include <osk/sunshade.h>
+
 #define GFX_MAX_DRAWS 16384
 
 GfxExtraStats g_gfx_extra, g_gfx_extra_building;
@@ -74,6 +76,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.particle_ring_fail = g_gfx_extra.particle_ring_fail;
     out.sun_shade_draws = g_gfx_extra.sun_shade_draws;
     out.sun_shade_blocks = g_gfx_extra.sun_shade_blocks;
+    out.sun_vert_draws = g_gfx_extra.sun_vert_draws;
     out.cpu_skin_draws = g_gfx_extra.cpu_skin_draws;
     out.cpu_skin_verts = g_gfx_extra.cpu_skin_verts;
     out.cpu_skin_us = g_gfx_extra.cpu_skin_us;
@@ -738,6 +741,15 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     grade_fold(f);
     lod_light(f, v);
     for (int i = 0; i < 3; i++) f->v[OSK_F_WATER][i] = v->env_valid ? v->water_mult[i] : 1.0f;
+    { /* where the light is between the places the vertices' shares were made for */
+        static const f32 kx[OSK_SUNVERT_KNOTS] = OSK_SUNVERT_X;
+        const f32 x = v->sun_dir[2] > 0.05f ? v->sun_dir[0] / v->sun_dir[2] * 150.0f : 0.0f;
+        u32 k = 0;
+        while (k < OSK_SUNVERT_KNOTS - 2u && x < kx[k + 1]) k++;
+        f32 t = (kx[k] - x) / (kx[k] - kx[k + 1]);
+        t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        for (u32 i = 0; i < OSK_SUNVERT_KNOTS; i++) f->v[OSK_F_SUNVERT][i] = i == k ? 1.0f - t : i == k + 1u ? t : 0.0f;
+    }
     f->v[OSK_F_WATER][3] = v->interior ? 0.0f : 1.0f; /* no sky to reflect indoors */
     f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
@@ -1029,11 +1041,18 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
                      const OskShFrame *frame_ub, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
     OskRenderStats *st = &g_gfx.stats_building;
-    const OskShFrame *ls_ub = s_draw_lset ? lset_frame(frame_ub, s_draw_lset, it->sun_shade) : NULL; /* T-LIGHTSETS */
+    u8 shade = it->sun_shade;
+    const void *sv = it->sun_verts ? gfx_sun_verts(it, m, d->vb) : NULL;
+    if (sv) { /* each vertex its own share of the sun */
+        const int tw = gfx_program_sun(prog);
+        if (tw >= 0) prog = tw, shade = 0;
+        else sv = NULL;
+    }
+    const OskShFrame *ls_ub = s_draw_lset ? lset_frame(frame_ub, s_draw_lset, shade) : NULL; /* T-LIGHTSETS */
     if (ls_ub) frame_ub = ls_ub;
-    else if (it->sun_shade) frame_ub = shaded_frame(frame_ub, it->sun_shade); /* T-CHARS3 */
+    else if (shade) frame_ub = shaded_frame(frame_ub, shade); /* T-CHARS3 */
     if (!s_draw_lset && gfx_program(prog)->is_pl1 && s_draw_pl_mask > 1u)
-        frame_ub = pl1_frame(frame_ub, s_draw_pl_mask, it->sun_shade); /* T-NEON2 (Plan #5) */
+        frame_ub = pl1_frame(frame_ub, s_draw_pl_mask, shade); /* T-NEON2 (Plan #5) */
     GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
@@ -1067,6 +1086,10 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         return;
     }
     const u16 *ib = d->ib;
+    if (sv) {
+        sceGxmSetVertexStream(ctx, 1, sv);
+        g_gfx_extra_building.sun_vert_draws++;
+    }
     if (d->vb2) {
         sceGxmSetVertexStream(ctx, 1, d->vb2);
         if (g_gfx.dbg & OSK_GFX_DBG_TERRAIN_ROWMAJOR) ib += d->index_count; /* pre-E6 row-major copy (gfx_resource.c) */
@@ -1715,7 +1738,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     }
     /* T-M2: instancing candidate (the key change needs the block, prep_b_finish) */
     if (c->inst_max && (s_pf[i] & PF_BELIG) && s_tris[i] <= c->inst_max && !d->vb2 && !it->bones && !it->lod_cell_mask && !it->tint[3] &&
-        it->submesh < 256u && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
+        !(it->sun_verts && gfx_sun_verts(it, s_mesh_of[i], d->vb)) && it->submesh < 256u && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
         /* skip variants (E5 SKIP_*) must reach the draw loop's skip test: instanced runs bypass it (fixed by T-ALPHA;
          * before, matrix *_off variants still drew instanced items of the skipped category) */
         const int dp = c->dbg_b ? gfx_dbg_program_q(prog, lazy) : prog;

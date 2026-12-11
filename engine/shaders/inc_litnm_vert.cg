@@ -40,6 +40,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_SKIN
           float4 aBones, float4 aWeights,
 #endif
+#ifdef OSK_SUNV
+          half4 aSun,
+#endif
           uniform float4 uModel[3],
 #ifdef OSK_SNOW
           uniform float4 uSnow,
@@ -123,6 +126,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
     vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(bn, l));
+#ifdef OSK_SUNV
+    half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
+    vSunTS *= sun;
+#endif
 
 #ifdef OSK_SNOW
 #ifdef OSK_SNOW_VERT
@@ -160,6 +167,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
         float3 v = normalize(-wp);                  /* camera-relative: eye at origin */
         float3 h = normalize(v + l);
         vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
+#ifdef OSK_SUNV
+        vHalfTS *= sun;
+#endif
     }
 #endif
 #ifdef OSK_SS

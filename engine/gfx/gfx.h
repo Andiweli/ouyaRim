@@ -165,6 +165,7 @@ typedef struct OskGfxExtraStats {
     f32 gov_budget_ms;       /* the governor budget in use (gov_auto moves it) */
     u32 particle_ring_fail;  /* T-PARTICLES: particle draws dropped because the frame ring was full */
     u32 sun_shade_draws;     /* T-CHARS3: actor draws with a shaded frame block (OskDrawItem.sun_shade) */
+    u32 sun_vert_draws;      /* draws with each vertex's own share of the sun (OskDrawItem.sun_verts) */
     u32 sun_shade_blocks;    /* T-CHARS3: shaded frame-block copies made this frame (<= 15, 1 KiB each) */
     /* T-NEON */
     u32 cpu_skin_draws;      /* skinned draws executed on CPU (NEON) -> static uDraw[8] programs */
@@ -381,6 +382,12 @@ void osk_gfx_set_spec_dist(f32 dist);
 void osk_gfx_set_light_sets(int on);
 /* T-SNOW (osk/snow.h): (ramp_scale, ramp_bias) per snow parameter; OskDrawItem.snow indexes it (+ 1). `ramp` must outlive
  * the renderer. count 0 (default) = every item draws as if its snow were 0. Call before the first submit. */
+/* GPU memory for what each vertex of placed models gets of the sun (osk/sunshade.h OSK_SUNVERTS, OskDrawItem.sun_verts):
+ * world.h OskWorldSunVertsGpu. prewarm: makes the programs for it (after the others are made). */
+u32 osk_gfx_sunverts_alloc(u32 bytes);
+void osk_gfx_sunverts_write(u32 block, u32 at, const void *data, u32 bytes);
+void osk_gfx_sunverts_free(u32 block);
+void osk_gfx_sunverts_prewarm(void);
 void osk_gfx_set_snow(const f32 (*ramp)[2], u32 count);
 /* T-EFFECT2 (osk/effpal.h): fitted effect palettes, sorted by key, copied. Used with effect_fast.txt 1 by every mesh created
  * afterwards. */

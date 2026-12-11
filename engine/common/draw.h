@@ -65,10 +65,15 @@ typedef struct OskDrawItem {
     };
     u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
                            * (emissive / effect base colour) is multiplied by tint[0..2] / 255. Producers zero it. */
+    union {
     u8 actor_tint[4];     /* T-CHARS actor colour for SKIN / HAIR class materials (osk/mesh.h [v1.6]): [3] = 0 none, else
                            * colour = actor_tint[0..2] * actor_tint[3] / 255 (skin: QNAM, scale 1; hair: HCLF, scale 2).
                            * SKIN: the T of c*c + 2*T*c*(1 - c); HAIR: replaces the NIF hair tint. Ignored by programs
                            * without uTint. Producers zero it. */
+    u32 sun_verts;        /* OSK_VF_STATIC / _NM meshes: how much of the sun each vertex of the model gets here (osk/sunshade.h
+                           * OSK_SUNVERTS; block << 26 | its first vertex there, osk_gfx_sunverts_alloc), in place of sun_shade.
+                           * 0 = none */
+    };
     u16 lod_cell_mask;    /* v1.9: covered cells of an L4 object block with a validated cell table. Zero = whole draw.
                            * Submit expands this compact command after per-mesh LOD selection into <=8 contiguous
                            * uncovered index runs, using the normal program. Exclusive with lod_cut / bones. */

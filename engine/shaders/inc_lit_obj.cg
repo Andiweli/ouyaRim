@@ -11,6 +11,7 @@
  *                         blend as OSK_SNOW, the snow colour from uMat[OSK_M_SPEC]
  *          OSK_LOD_SNOW_PX  T-LODSNOW (lodsnowpx_v, with OSK_LOD_SNOW): the snow's share is decided per pixel (lodsnowpx_f):
  *                         TEXCOORD4 vSnowDir (dot with the normal map's texel), TEXCOORD5 vSnow lit snow * fog
+ *          OSK_SUNV       *_sun_v: the vertex's own share of the sun (aSun, shader_abi.h)
  *          OSK_LOD_CUT    T-LODHOLE cut twin (lod_cut_v): rows OSK_D_CUT..+1 -> TEXCOORD3 vCut (block-local cells)
  * Varyings: TEXCOORD0 uv, TEXCOORD1 light*vc (a = opacity), TEXCOORD2 fog (rgb, a = factor). */
 #ifdef OSK_LOD_CUT
@@ -31,6 +32,9 @@
 #endif
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+#ifdef OSK_SUNV
+          half4 aSun,
+#endif
           OSK_DRAW_PARAMS
           out float4 oPos : POSITION,
 #ifdef OSK_LOD_CUT
@@ -76,6 +80,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     float3 sunf = x.y + (sm.x - sm.y) * uMat[OSK_M_SPEC].rgb; /* SPEC = mean colour of the subsurface map */
 #else
     float sunf = saturate(ndl);
+#endif
+#ifdef OSK_SUNV
+    sunf *= dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
 #endif
 #ifdef OSK_LOD_SNOW_PX
     float3 snowsun = uFrame[OSK_F_SUN_COLOR].rgb * (sunf * 0.7 + 0.17);

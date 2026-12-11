@@ -18,6 +18,9 @@
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
+#ifdef OSK_SUNV
+          half4 aSun,
+#endif
           OSK_DRAW_PARAMS
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
@@ -42,12 +45,19 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 l = uDraw[OSK_D_SUN].xyz;
     vSunTS = (half3)float3(dot(t, l), dot(b, l), dot(n, l));
+#ifdef OSK_SUNV
+    half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
+    vSunTS *= sun; /* the fragment programs do not normalise it */
+#endif
     float3 amb = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
 #ifdef OSK_SPEC
     {
         float3 v = normalize(uDraw[OSK_D_EYE].xyz - aPos.xyz * uMat[OSK_M_POS_SCALE].xyz); /* object-space eye - p */
         float3 h = normalize(v + l);
         vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(n, h));
+#ifdef OSK_SUNV
+        vHalfTS *= sun; /* ^ the glossiness: no glint in the shade */
+#endif
     }
 #endif
 #ifdef OSK_SNOW

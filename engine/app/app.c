@@ -5585,8 +5585,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     { /* optional: what the sun does not reach (osk/sunshade.h), and the models split for it (osk-mesh --sun-split) */
         char path[512];
-        static const char *const k_sun[2] = {"sunshade.osk", "meshes_sun.osk"};
-        for (u32 k = 0; k < 2; k++) {
+        static const char *const k_sun[3] = {"sunshade.osk", "meshes_sun.osk", "sunverts.osk"};
+        for (u32 k = 0; k < 3; k++) {
             snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_sun[k]);
             OskFile probe;
             if (osk_file_open(&probe, path) != OSK_OK) continue;
