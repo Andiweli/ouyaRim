@@ -413,25 +413,33 @@ static void tree_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList 
             st->tree_blocks_culled++;
             continue;
         }
+        if (w_lod_occluded(b->entry, b->bmin, b->bmax)) {
+            st->tree_blocks_culled++;
+            st->occ_draws_culled++;
+            continue;
+        }
         f32 dx = (b->bmin[0] + b->bmax[0]) * 0.5f - v->cam_pos[0], dy = (b->bmin[1] + b->bmax[1]) * 0.5f - v->cam_pos[1];
         f32 dist = sqrtf(dx * dx + dy * dy);
         u64 key = sort_key(OSK_PASS_ALPHA_TEST, dist, v);
-        /* T-LODHOLE: per cell whose full detail is drawn and drawable (before: any ready cell, including hysteresis-ring
-         * cells that are not drawn and cells whose meshes still stream: tree holes) */
+        /* Complementary IGN cross-fade: outgoing tree LOD billboards dissolve out while incoming 3D trees dissolve in! */
         (void)rs;
-        int any_hidden = 0;
-        for (u32 c = 0; c < b->ncell && !any_hidden; c++) any_hidden = w_cell_hides_lod(b->cell_x[c], b->cell_y[c]);
-        if (!any_hidden) {
+        int any_trans = 0;
+        for (u32 c = 0; c < b->ncell && !any_trans; c++)
+            any_trans = w_cell_lod_fade(b->cell_x[c], b->cell_y[c]) != 0;
+        if (!any_trans) {
             if (push(out, st, key, b->mesh, 0, OSK_PASS_ALPHA_TEST, NULL, 4)) st->tree_instances += b->instances;
             continue;
         }
         for (u32 c = 0; c < b->ncell; c++) {
-            if (w_cell_hides_lod(b->cell_x[c], b->cell_y[c])) {
+            u8 lf = w_cell_lod_fade(b->cell_x[c], b->cell_y[c]);
+            if (lf == 255u) {
                 st->tree_cells_hidden++;
                 continue;
             }
-            if (push(out, st, key, b->mesh, (u16)(1 + c), OSK_PASS_ALPHA_TEST, NULL, 4))
+            if (push(out, st, key, b->mesh, (u16)(1 + c), OSK_PASS_ALPHA_TEST, NULL, lf ? 0 : 4)) {
+                if (lf) out->items[out->count - 1].dither_fade = (u16)(0x100u | lf); /* complementary IGN fade-out */
                 st->tree_instances += b->cell_inst[c];
+            }
         }
     }
 }

@@ -54,8 +54,8 @@
 #include <string.h>
 #include <osk/types.h>
 
-#define OSK_GOV_BINS 64
-#define OSK_GOV_BIN_PX 0.25f /* histogram bin width (radius px); bins cover [0, 16) px (max_px up to 16; default 12) */
+#define OSK_GOV_BINS 128
+#define OSK_GOV_BIN_PX 0.25f /* histogram bin width (radius px); bins cover [0, 32) px (max_px up to 32) */
 
 typedef struct OskGovConfig {
     f32 budget_ms;                /* predicted frame cost target (<= 0: governor off) */

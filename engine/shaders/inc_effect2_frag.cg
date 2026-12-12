@@ -18,7 +18,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half3 vAdd : TEXCOORD
     c.rgb = osk_grade(b.rgb * vMul.rgb + vAdd);
 #endif
 #ifdef OSK_PALETTE
-    c.a = (half)tex2D(uPalette, float2(b.a, vMul.a)).a;
+    c.a = (half)tex2D(uPalette, float2(b.a, vMul.a)).a * (half)saturate(vMul.a * 4.0);
 #else
     c.a = b.a * vMul.a;
 #endif

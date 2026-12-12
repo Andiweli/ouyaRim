@@ -125,6 +125,7 @@ typedef struct GfxProgram {
     GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
     GfxUniform snow;         /* T-SNOW point-light snow twins: vertex default-buffer uSnow (ramp scale, ramp bias) */
     GfxUniform cut;          /* T-LODHOLE cut twins: FRAGMENT default-buffer uCut (OskLodCut.rows); with uDraw[10] */
+    GfxUniform fade;         /* Screen-door dither fade twins: FRAGMENT default-buffer uFade (0..1) */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */
     s8 sampler_subspec, sampler_env, sampler_envmask; /* T-CHARS2: uSubSpec (layer[2]), uEnv (cube, layer[3]),
@@ -179,6 +180,8 @@ int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy);
  * lit_at_f -> lod_cut_v + lit_cut_f / lit_at_cut_f; same layout and blend), -1 when none. _q: -2 = not resolved yet. */
 int gfx_program_cut(int idx);
 int gfx_program_cut_q(int idx, int lazy);
+int gfx_program_dither(int idx);
+int gfx_program_dither_q(int idx, int lazy);
 /* T-NEON: static uDraw[8] twin (GFX_VL_STATIC_NM) of a non-MSN skinned program, and trimmed *_fast_f fragment twin. */
 int gfx_program_cpuskin(int idx);
 int gfx_program_cpuskin_q(int idx, int lazy);

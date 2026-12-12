@@ -446,7 +446,7 @@ void vcs_draw(u32 handle, u32 kind, const void *payload, const OskDrawItem *it, 
         }
     }
     Sim range_sim{}; // v1.9: restart the post-transform cache for each actual draw range.
-    if (it->lod_cell_mask) {
+    if (it->lod && it->lod_cell_mask) {
         const OskMeshHeader *h = (const OskMeshHeader *)payload;
         const OskMeshCellRange *ct = osk_mesh_cell_table(h, 0xFFFFFFF0u);
         if (ct) {

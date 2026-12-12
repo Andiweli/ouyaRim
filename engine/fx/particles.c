@@ -717,7 +717,10 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             if (keep < 1.f) {
                 const f32 u = (f32)q->id * (1.f / 65536.f);
                 show = u < keep ? clampf((keep - u) / (0.2f * keep), 0.f, 1.f) : 0.f;
-                if (show > 0.f) c[3] = show * (1.f - powf(1.f - clampf(c[3], 0.f, 1.f), keep > 0.2f ? 1.f / keep : 5.f));
+                if (show > 0.f) {
+                    f32 exp_k = keep > 0.74f ? 1.f / keep : 1.35f; /* never boost mist/smoke alpha >1.35x (prevents opaque grey quads!) */
+                    c[3] = show * (1.f - powf(1.f - clampf(c[3], 0.f, 1.f), exp_k));
+                }
             }
             if (c[3] > 0.004f && half > 0.f && show > 0.f) {
                 memcpy(o->pos, q->p, sizeof o->pos);
@@ -797,12 +800,14 @@ static OskGpuMesh material_mesh(u32 mi) {
             s_want = 1;
             return 0;
         }
-        OskSynthLayout l = osk_synth_layout(1, 1, 4, 6);
+        /* 3x3 billboard grid (9 verts, 8 tris) so particle_v/particle2_v can smoothly feather all 4 square corners
+         * to 0% alpha while keeping the cloud/flame center 100% -> zero visible rectangular quad corners! */
+        OskSynthLayout l = osk_synth_layout(1, 1, 9, 24);
         u8 *buf = (u8 *)osk_frame_alloc(l.size, 16);
         if (!buf) return 0;
         memset(buf, 0, l.size);
         OskMeshHeader *h = (OskMeshHeader *)buf;
-        osk_synth_header(h, &l, OSK_SYNTH_PARTICLE, 1, 1, 4, 6);
+        osk_synth_header(h, &l, OSK_SYNTH_PARTICLE, 1, 1, 9, 24);
         for (int k = 0; k < 3; k++) {
             h->bounds_min[k] = -1.f;
             h->bounds_max[k] = 1.f;
@@ -810,22 +815,28 @@ static OskGpuMesh material_mesh(u32 mi) {
         }
         h->sphere[3] = 1.5f;
         OskSubmesh *sm = (OskSubmesh *)(buf + l.submesh_offset);
-        sm->vertex_count = 4;
-        sm->index_count = 6;
+        sm->vertex_count = 9;
+        sm->index_count = 24;
         sm->sphere[3] = 1.5f;
         OskMaterial *mt = (OskMaterial *)(buf + l.material_offset);
         *mt = P.mats[mi];
         mt->flags |= OSK_MAT_EFFECT;
         mt->shader_class = OSK_SHADER_EFFECT;
         OskSynthVert *v = (OskSynthVert *)(buf + l.vertex_offset);
-        static const s16 cx[4] = {-1, 1, 1, -1}, cy[4] = {-1, -1, 1, 1};
-        for (int i = 0; i < 4; i++) {
-            v[i].pos[0] = cx[i];
-            v[i].pos[1] = cy[i];
-            v[i].nrm[2] = 127;
-            v[i].col[0] = v[i].col[1] = v[i].col[2] = v[i].col[3] = 255;
+        static const s16 gx[3] = {-1, 0, 1}, gy[3] = {-1, 0, 1};
+        for (int row = 0; row < 3; row++) {
+            for (int col = 0; col < 3; col++) {
+                int idx = row * 3 + col;
+                v[idx].pos[0] = gx[col];
+                v[idx].pos[1] = gy[row];
+                v[idx].nrm[2] = 127;
+                v[idx].col[0] = v[idx].col[1] = v[idx].col[2] = v[idx].col[3] = 255;
+            }
         }
-        static const u16 ix[6] = {0, 1, 2, 0, 2, 3};
+        static const u16 ix[24] = {
+            0, 1, 4, 0, 4, 3,   1, 2, 5, 1, 5, 4,
+            3, 4, 7, 3, 7, 6,   4, 5, 8, 4, 8, 7,
+        };
         memcpy(buf + l.index_offset, ix, sizeof ix);
         u64 key = osk_synth_key(OSK_ASSET_MESH, MENU ? OSK_FOURCC('P', 'S', 'Y', 'M') : OSK_FOURCC('P', 'S', 'Y', 'S'), mi, P.gen);
         m->res = osk_res_mesh_from_memory(key, buf, l.size, 1000.f);

@@ -74,9 +74,10 @@ typedef struct OskDrawItem {
                            * OSK_SUNVERTS; block << 26 | its first vertex there, osk_gfx_sunverts_alloc), in place of sun_shade.
                            * 0 = none */
     };
-    u16 lod_cell_mask;    /* v1.9: covered cells of an L4 object block with a validated cell table. Zero = whole draw.
-                           * Submit expands this compact command after per-mesh LOD selection into <=8 contiguous
-                           * uncovered index runs, using the normal program. Exclusive with lod_cut / bones. */
+    union {
+        u16 lod_cell_mask;/* v1.9: covered cells of an L4 LOD block (it->lod != 0) with a validated cell table. Zero = whole draw. */
+        u16 dither_fade;  /* Full-detail static ref (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity. */
+    };
     u8 sun_shade;         /* T-CHARS3: share of the sun REMOVED for this draw (0 = full sun, 255 = none): an actor in shade
                            * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the
                            * draw. Producers zero it. */
@@ -107,6 +108,11 @@ typedef struct OskDrawList {
     u32 count;
     u32 capacity;
     const OskShadowDraw *shadow; /* NULL = none */
+    /* Frustum-independent light-space shadow casters (frame-allocated; NULL when shadows off / interior). */
+    OskDrawItem *shadow_casters;
+    u32 shadow_caster_count;
+    u32 shadow_caster_capacity;
+    u8 shadow_dynamic_near;      /* 1 = moving cart/vehicle near camera -> 0-lag same-frame shadow update */
 } OskDrawList;
 
 #ifdef OSK_MANY_LIGHTS

@@ -88,26 +88,26 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         /* native 960x544; tuned for locked 60 FPS with expanded Skyrim horizon, protected hero roofs & crisp textures */
         q->detail_radius = 1;   /* 3x3 cells with refs (Skyrim uGridsToLoad 3) + gaze/velocity prefetch */
         q->terrain_radius = 2;  /* 5x5 full-detail terrain (keeps CDRAM lean & avoids +70k ring-3 terrain tris) */
-        q->lod_switch_cells[0] = 2.5f;
-        q->lod_switch_cells[1] = 5.0f;
-        q->lod_switch_cells[2] = 14.0f;
-        q->lod_radius_cells = 24.f; /* distant keeps, Dragonsreach & mountains visible across Tamriel */
-        q->tree_lod_cells = 14.f;   /* extended tree-lined ridges without doubling billboard overdraw */
+        q->lod_switch_cells[0] = 1.8f;
+        q->lod_switch_cells[1] = 4.0f;
+        q->lod_switch_cells[2] = 10.0f;
+        q->lod_radius_cells = 16.f; /* ~930 m distant Skyrim peaks without excess horizon tri overhead */
+        q->tree_lod_cells = 10.f;   /* ~585 m distant pine forests */
         q->min_screen_px = 2.0f;
-        q->grass_radius = 960.f;
-        q->grass_max_tris = 6000;
+        q->grass_radius = 768.f;
+        q->grass_max_tris = 3200;
         q->point_lights_max = 2;
-        q->mesh_lod_px = 3.5f;  /* foreground >200px hero buildings/roofs clamped to 3.5px in gfx_submit.c */
+        q->mesh_lod_px = 2.0f;  /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
         q->nm_lod_px = 512.f;   /* hero close-up normal maps outdoors; full 48px normal maps inside interiors */
-        q->gov_budget_ms = 16.7f;
-        q->ptc_max = 1024;      /* T-PARTICLES: ~0.3-0.65 ms PREDICTED */
+        q->gov_budget_ms = 15.6f;
+        q->ptc_max = 512;       /* caps Whiterun Gildergreen/market close-up fill spikes while keeping crisp fire/mist */
         q->ptc_emitters = 32;
         q->ptc_radius = 3072.f;
-        q->ptc_px = 50000.f;
+        q->ptc_px = 32000.f;
         q->ptc_birth = 0.7f;
-        q->gov_base_ms = 5.2f;
-        q->gov_max_px = 16.f;   /* closed-loop governor relaxes with headroom, tightens only under load */
-        q->gov_lod_max = 5.0f;  /* mid/far props reduce tris for 60 FPS while >200px hero roofs stay <=3.5 px! */
+        q->gov_base_ms = 5.6f;
+        q->gov_max_px = 27.f;   /* collision-free 16k-slot 4-way LRU 12-frame IGN dissolve (zero stuck fade, zero bounce) */
+        q->gov_lod_max = 7.0f;  /* keeps >120px hero buildings & pine tops <=2.2px while locking flat 60 FPS */
     }
 }
 

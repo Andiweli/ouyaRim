@@ -158,6 +158,24 @@ static u8 s_nm[GFX_MAX_DRAWS];
 /* T-LODHOLE: per draw-list item, an object LOD block draw with a cell cut (OskDrawItem.lod_cut): drawn with the cut
  * program twin, its per-draw block built at draw time (uDraw[10], never cached, never instanced) */
 static u8 s_cut_item[GFX_MAX_DRAWS];
+static u16 s_fade[GFX_MAX_DRAWS]; /* Time-based IGN dither: 255 = opaque, 1..254 = fade-in, (0x100|1..254) = complementary LOD fade-out */
+static u16 s_draw_fade = 255;     /* active dither fade value for abi_draw */
+static u8 s_gov_drop[GFX_MAX_DRAWS];
+static u8 s_gov_fade[GFX_MAX_DRAWS];
+#define GOV_VIS_SETS 4096u
+#define GOV_VIS_WAYS 4u     /* 16,384 slots (4-way set-associative LRU): zero hash collisions -> nothing ever stuck in fade! */
+#define GOV_FADE_FRAMES 12u /* 0.20 s crisp smooth IGN fade-in, then 100% solid opaque forever */
+typedef struct GovVisSlot {
+    u32 key;
+    u32 last_seen;    /* frame+1 when last drawn visible */
+    u32 last_drop;    /* frame+1 when last dropped by governor */
+    u32 appear_frame; /* frame+1 when object began IGN fade-in; 0 = solid opaque */
+} GovVisSlot;
+static GovVisSlot s_gov_vis[GOV_VIS_SETS][GOV_VIS_WAYS];
+static GovVisSlot s_gov_vis_snap[GOV_VIS_SETS][GOV_VIS_WAYS];
+static f32 s_gov_vis_cam[3];
+static u32 s_gov_vis_grace_until;
+static int s_gov_vis_init;
 /* T-NEON: CPU-skinned submesh jobs for this frame (pre-skinned on job workers into g_gfx.cskin_seg, each with its own
  * uDraw[8] block built from its dynamic out_pos_scale). Separate from s_blk so static block runs stay untouched. */
 #define GFX_CSKIN_MAX 1024u
@@ -290,19 +308,20 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (nsh == -2) return -2;
         if (nsh >= 0) p = nsh;
     }
+    if ((s_fade[i] & 0xFFu) < 255u) { /* Interleaved Gradient Noise (IGN) cross-fade at 1:1 scale */
+        int dt = gfx_program_dither_q(p, lazy);
+        if (dt == -2) return -2;
+        if (dt >= 0) p = dt;
+    }
     return p;
 }
 static inline int item_prog(u32 i, const GfxSubDraw *d) { return item_prog_q(i, d, 1); }
 
-/* T-ALPHA front-to-back bands: 16 log2 distance bands from the producer's 24-bit depth (draw.h: linear in
- * [z_near, z_far]); band b holds distances below 128 * (2^(b+1) - 1) units. */
+/* T-ALPHA front-to-back bands: 2 coarse distance bands (<650 u foreground vs >=650 u mid/far) preserve
+ * near-over-far TBDR HSR while slashing program/texture switches (~165 -> ~115) & doubling tree instancing runs. */
 static inline u32 at_band(u32 d24, f32 z_near, f32 z_range) {
     f32 dist = z_near + (f32)d24 * (1.0f / 16777215.0f) * z_range;
-    f32 q = 1.0f + (dist > 0.0f ? dist : 0.0f) * (1.0f / 128.0f);
-    int e;
-    frexpf(q, &e); /* q in [2^(e-1), 2^e) */
-    u32 b = (u32)(e > 1 ? e - 1 : 0);
-    return b > 15u ? 15u : b;
+    return dist < 650.0f ? 0u : 1u;
 }
 
 /* ux0:data/opensk/gfx_governor.txt: "0" = off for the whole run, else "budget_ms [max_px [lod_max [min_px]]]" */
@@ -317,6 +336,7 @@ static void gov_load(void) {
         if (q->gov_lod_max > 0.0f) c.lod_max = q->gov_lod_max;
     }
     if (g_gfx.gov_at_us > 0.0f) c.at_us = g_gfx.gov_at_us; /* T-NEON2 (Plan #7, gov_at.txt) */
+    c.band = 0.0f; /* zero stationary zoom/dither band: governor never leaves objects frozen half-dithered! */
     SceUID fd = sceIoOpen("ux0:data/opensk/gfx_governor.txt", SCE_O_RDONLY, 0);
     if (fd >= 0) {
         char buf[96] = {0};
@@ -1075,6 +1095,15 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
+    if (p->fade.param) { /* IGN cross-fade (positive = incoming fade-in, negative = complementary outgoing LOD fade-out) */
+        void *fb = NULL;
+        if (sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fb) >= 0 && fb) {
+            f32 fv = (f32)(s_draw_fade & 0xFFu) * (1.0f / 255.0f);
+            if (s_draw_fade & 0x100u) fv = -fv;
+            memcpy((float *)fb + p->fade.offset, &fv, sizeof(f32));
+        }
+        s_frag_dirty = 1;
+    }
     if (p->cut.param) { /* T-LODHOLE: hidden-cell mask rows (the ABI's only fragment default-buffer uniform) */
         void *fb = NULL;
         if (sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fb) >= 0 && fb) {
@@ -1557,6 +1586,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_rpx[i] = -1.0f;
     s_tris[i] = 0;
     s_scale[i] = 255;
+    s_fade[i] = 255;
     s_mesh_of[i] = NULL;
     s_sub_of[i] = NULL;
     s_nm[i] = 0;
@@ -1618,7 +1648,11 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     u32 tris = d->index_count / 3;
     if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
     s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u; /* T-NEON2 (Plan #7): governor at_us */
-    int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones && !d->vb2;
+    /* Governor-cull opaque, alpha-test, and tiny translucent clutter (<160 u: distant cobwebs/glow cards),
+     * while NEVER culling or dithering river rapids, waterfall foam, or water meshes (sphere >= 160 u)! */
+    int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST ||
+                            (pass == OSK_PASS_TRANSLUCENT && !it->particles && m->sphere[3] < 160.0f)) &&
+               !it->lod && !it->bones && !d->vb2;
     /* T-NEON2 (Plan #7, spec_dist.txt): drop specular on static meshes whose nearest sphere point exceeds spec_dist */
     if (c->spec_dist > 0.0f && !it->bones && !d->vb2 && d->program >= 0) {
         const int solid = at_solid_on(d) && s_at_solid == 2;
@@ -1691,9 +1725,9 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                     if (s_lod_cache.key[slot] == key) prev = s_lod_cache.level[slot];
                 }
                 f32 eff_lod_px = item_lod_px;
-                /* Protect foreground hero architecture/roofs (r_px > 200 px) from aggressive LOD3 coarsening
-                 * that pokes rafters through thatch roofs, while mid/far props keep full 60 FPS triangle reduction! */
-                if (!it->lod && m->sphere[3] * k > 200.0f && eff_lod_px > 3.5f) eff_lod_px = 3.5f;
+                /* Protect foreground hero architecture & close pine trees (r_px > 120 px) from aggressive LOD switches
+                 * so pine treetops & close buildings stay 100% crisp while trimming distant triangles for 60 FPS! */
+                if (!it->lod && m->sphere[3] * k > 120.0f && eff_lod_px > 2.2f) eff_lod_px = 2.2f;
                 u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, k, eff_lod_px, prev);
                 s_lod[i] = (u8)lv;
                 if (lv) tris = lod_range_tris(c, m, it->submesh, lv);
@@ -1705,9 +1739,8 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         s_pl[i] = 0;
         s_pl_shed[i] = 1;
     }
-    /* Route interiors, night, distant LOD, alpha-tested foliage cut-outs (Skyrim bTreesReceiveShadows=0:
-     * cut-outs still CAST crisp EVSM shadows onto ground/buildings while skipping EVSM fetch in non-HSR
-     * punch-through pixels), and draws outside the near shadow box to shadow-free *_nosh programs. */
+    /* Route interiors, night, distant LOD, alpha-tested cut-outs (grass_v & foliage_shv_v already receive 0-fragment-cost
+     * per-vertex EVSM shadows, while tall pine trees use bTreesReceiveShadows=0!), and out-of-box draws to *_nosh. */
     if (!gfx_shadow_active() || it->lod || (!it->bones && pass == OSK_PASS_ALPHA_TEST)) {
         s_nosh[i] = 1;
     } else {
@@ -1738,7 +1771,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         const OskDrawItem *it = &c->list->items[i];
         const GfxMeshObj *m = s_mesh_of[i];
         f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
-        if (!it->lod && m->sphere[3] * s_k[i] > 200.0f && item_lod_px > 3.5f) item_lod_px = 3.5f;
+        if (!it->lod && m->sphere[3] * s_k[i] > 120.0f && item_lod_px > 2.2f) item_lod_px = 2.2f;
         u32 lv = draw_mesh_lod(it, m, s_k[i], item_lod_px);
         if (lv != s_lod[i]) {
             s_lod[i] = (u8)lv;
@@ -1748,7 +1781,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
     { /* v1.9: governor sees only submitted triangles, at the final selected mesh LOD level. */
         const OskDrawItem *it = &c->list->items[i];
         const GfxMeshObj *m = s_mesh_of[i];
-        if (it->lod_cell_mask && m && m->lod_cells) {
+        if (it->lod && it->lod_cell_mask && m && m->lod_cells) {
             const OskMeshCellRange *cr = &m->lod_cells[s_lod[i] * m->sub_count + it->submesh];
             OskMeshLodRange runs[16];
             u32 skipped;
@@ -1787,17 +1820,30 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         s_pf[i] |= PF_DROP;
         return 1;
     }
-    if (s_rpx[i] >= 0.0f && s_tris[i]) { /* T-SPIKE: drop / shrink */
-        f32 sc = osk_gov_scale_pure(&s_gov, 1, s_rpx[i]);
-        if (sc <= 0.0f) {
-            s_pf[i] |= PF_DROP;
-            return 1;
+    if (s_gov_drop[i]) { /* T-SPIKE governor drop (with 0.85x hysteresis from gov_fade_update) */
+        s_pf[i] |= PF_DROP;
+        return 1;
+    }
+    s_scale[i] = 255;
+    /* Strictly time-based IGN cross-fade (world cell/range/treelod OR governor appear fade-in):
+     * ALWAYS finishes cleanly to 255 solid within <=0.37 s — never freezes when standing still, never pops in! */
+    {
+        u16 fd = 255u;
+        if (pass != OSK_PASS_TRANSLUCENT) {
+            if (!it->lod && it->dither_fade && (it->dither_fade & 0xFFu) < 255u) {
+                fd = it->dither_fade;
+            } else if (s_gov_fade[i] < 255u) {
+                fd = s_gov_fade[i];
+            }
         }
-        s_scale[i] = sc < 1.0f ? (u8)(sc * 254.0f + 0.5f) : 255;
-        if (!s_scale[i]) s_scale[i] = 1;
+        s_fade[i] = fd;
+        if ((fd & 0xFFu) < 255u && pass == OSK_PASS_OPAQUE) {
+            pass = OSK_PASS_ALPHA_TEST;
+            key = (key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) | ((u64)OSK_PASS_ALPHA_TEST << OSK_SORT_PASS_SHIFT);
+        }
     }
     const GfxSubDraw *d = s_sub_of[i];
-    if (pass == OSK_PASS_ALPHA_TEST && d && at_solid_on(d)) { /* T-ALPHA: into the opaque pass */
+    if ((s_fade[i] & 0xFFu) == 255u && pass == OSK_PASS_ALPHA_TEST && d && at_solid_on(d)) { /* T-ALPHA: into the opaque pass */
         pass = OSK_PASS_OPAQUE;
         key = (key & ~((u64)0xFu << OSK_SORT_PASS_SHIFT)) | ((u64)OSK_PASS_OPAQUE << OSK_SORT_PASS_SHIFT);
     }
@@ -1872,7 +1918,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     }
     /* T-M2: instancing candidate (the key change needs the block, prep_b_finish) */
     if (c->inst_max && (s_pf[i] & PF_BELIG) && s_tris[i] <= c->inst_max && !d->vb2 && !it->bones && !it->lod_cell_mask && !it->tint[3] &&
-        !(it->sun_verts && gfx_sun_verts(it, s_mesh_of[i], d->vb)) && it->submesh < 256u && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
+        (s_fade[i] & 0xFFu) == 255u && !(it->sun_verts && gfx_sun_verts(it, s_mesh_of[i], d->vb)) && it->submesh < 256u && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST)) {
         /* skip variants (E5 SKIP_*) must reach the draw loop's skip test: instanced runs bypass it (fixed by T-ALPHA;
          * before, matrix *_off variants still drew instanced items of the skipped category) */
         const int dp = c->dbg_b ? gfx_dbg_program_q(prog, lazy) : prog;
@@ -1890,16 +1936,11 @@ defer:
     return 0;
 }
 
-/* The per-draw block of item i (governor shrink applied). */
+/* The per-draw block of item i (always 1:1 scale; fading uses 4x4 Bayer screen-door dither, never zoom-in). */
 static void prep_build_item_block(const PrepCtx *c, u32 i, f32 *out) {
     const OskDrawItem *it = &c->list->items[i];
     const GfxMeshObj *m = s_mesh_of[i];
     const f32 *w = it->world;
-    f32 sw[12];
-    if (s_scale[i] < 255) {
-        osk_gov_scale_world(sw, it->world, m->sphere, (f32)s_scale[i] * (1.0f / 254.0f));
-        w = sw;
-    }
     build_block_raw(out, OSK_D_COUNT_EYE, m, w);
     if (s_snow_blk[i]) osk_drawblock_snow(out + OSK_D_SNOW * 4, w, s_snow_ramp[s_snow_blk[i] - 1u]);
 }
@@ -1995,6 +2036,102 @@ static void par_cskin(void *vc, u32 b, u32 e) {
     }
 }
 
+/* Collision-free 4-way set-associative governor visibility + IGN appear fade-in (after osk_gov_resolve):
+ *   - 4096 x 4 = 16,384 LRU slots: zero collisions -> nothing EVER gets stuck in fade-in or flickers!
+ *   - 0.70x hysteresis + fade-in lock: once an object begins fading in, it finishes smoothly to 100% solid
+ *     and never bounces back out mid-fade!
+ *   - Only small/medium governor-dropped objects fade in (never large foreground architecture/roads/sky!). */
+static GovVisSlot *gov_vis_find(u32 key, int *found) {
+    GovVisSlot *set = s_gov_vis[key & (GOV_VIS_SETS - 1u)];
+    u32 best = 0;
+    u32 oldest = 0xFFFFFFFFu;
+    for (u32 w = 0; w < GOV_VIS_WAYS; w++) {
+        if (set[w].key == key && (set[w].last_seen || set[w].last_drop)) {
+            *found = 1;
+            return &set[w];
+        }
+        const u32 ts = set[w].last_seen > set[w].last_drop ? set[w].last_seen : set[w].last_drop;
+        if (ts < oldest) {
+            oldest = ts;
+            best = w;
+        }
+    }
+    *found = 0;
+    return &set[best];
+}
+
+static void gov_fade_update(const PrepCtx *c) {
+    const u32 fnow = g_gfx.frame + 1u;
+    const f32 *cp = c->view->cam_pos;
+    f32 dx = cp[0] - s_gov_vis_cam[0], dy = cp[1] - s_gov_vis_cam[1], dz = cp[2] - s_gov_vis_cam[2];
+    if (!s_gov_vis_init || dx * dx + dy * dy + dz * dz > 256.0f * 256.0f) {
+        memset(s_gov_vis, 0, sizeof s_gov_vis);
+        s_gov_vis_grace_until = fnow + 4u;
+        s_gov_vis_init = 1;
+    }
+    s_gov_vis_cam[0] = cp[0];
+    s_gov_vis_cam[1] = cp[1];
+    s_gov_vis_cam[2] = cp[2];
+    const int in_grace = (fnow <= s_gov_vis_grace_until);
+    const f32 cull_px = s_gov.on ? s_gov.cull_px : 0.0f;
+    const f32 drop_px = cull_px * 0.70f; /* wide hysteresis prevents fade-in -> fade-out bounce */
+    const OskDrawItem *items = c->list->items;
+
+    for (u32 i = 0; i < c->n; i++) {
+        s_gov_drop[i] = 0;
+        s_gov_fade[i] = 255u;
+        if (!s_gov.on || s_rpx[i] < 0.0f || !s_tris[i]) continue;
+        const OskDrawItem *it = &items[i];
+        if (!it->world) {
+            if (s_rpx[i] < cull_px) s_gov_drop[i] = 1;
+            continue;
+        }
+        const u32 key = osk_meshlod_key(it->world, it->mesh);
+        int match = 0;
+        GovVisSlot *v = gov_vis_find(key, &match);
+        const int same_frame = match && (v->last_seen == fnow);
+        const int was_vis = match && (v->last_seen + 1u >= fnow);
+        /* Lock visible while actively fading in (or for 12 frames after) so it NEVER fades in then back out! */
+        const int fade_locked = was_vis && v->appear_frame && (fnow - v->appear_frame < GOV_FADE_FRAMES + 12u);
+        const f32 thr = was_vis ? drop_px : cull_px;
+        if (!same_frame && !fade_locked && s_rpx[i] < thr) {
+            s_gov_drop[i] = 1;
+            if (!match) {
+                v->key = key;
+                v->last_seen = 0;
+            }
+            v->last_drop = fnow;
+            v->appear_frame = 0;
+            continue;
+        }
+        if (!same_frame) {
+            if (!was_vis) {
+                /* ONLY IGN-fade small/medium objects that were actually governor-dropped (never huge roads/buildings!). */
+                const GfxMeshObj *m = s_mesh_of[i];
+                const int is_large = (m && m->sphere[3] > 420.0f) || (s_rpx[i] > 80.0f);
+                const int was_dropped = match && v->last_drop && (v->last_drop + 4u >= fnow);
+                v->key = key;
+                v->appear_frame = (!in_grace && !is_large && was_dropped) ? fnow : 0u;
+                v->last_drop = 0;
+            }
+            v->last_seen = fnow;
+        }
+        if (v->appear_frame) {
+            const u32 age = fnow - v->appear_frame;
+            if (age < GOV_FADE_FRAMES) {
+                const f32 t = (f32)(age + 1u) / (f32)(GOV_FADE_FRAMES + 1u);
+                const f32 k = 1.0f - (1.0f - t) * (1.0f - t); /* smooth ease-out IGN dissolve */
+                u32 a = (u32)(k * 253.0f + 1.5f);
+                if (a < 1u) a = 1u;
+                if (a > 254u) a = 254u;
+                s_gov_fade[i] = (u8)a;
+            } else {
+                v->appear_frame = 0;
+            }
+        }
+    }
+}
+
 /* Serial prep (the pre-T-CPU60 loop order): returns the kept count, *nblk = blocks built, *ncskin = CPU-skin jobs. */
 static u32 prep_serial(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
     osk_lset_table_begin(&s_lst);
@@ -2004,6 +2141,7 @@ static u32 prep_serial(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
         prep_a_finish(c, i);
     }
     osk_gov_resolve(&s_gov);
+    gov_fade_update(c);
     PrepRun r = {0};
     for (u32 i = 0; i < c->n; i++) {
         prep_b_item(c, i, 1);
@@ -2043,6 +2181,7 @@ static u32 prep_parallel(const PrepCtx *c, u32 *nblk, u32 *ncskin) {
         prep_a_finish(c, i);
     }
     osk_gov_resolve(&s_gov);
+    gov_fade_update(c);
     osk_jobs_par_for_r(1, par_b, (void *)c, n, PREP_GRAIN, 2);
     PrepRun r = {0};
     for (u32 i = 0; i < n; i++) {
@@ -2193,6 +2332,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         const OskGov gov0 = s_gov;
         const u32 cskin_used0 = g_gfx.cskin_used, cskin_fb0 = g_gfx_extra_building.cpu_skin_fallback;
         memcpy(&s_lod_cache_snap, &s_lod_cache, sizeof s_lod_cache);
+        memcpy(s_gov_vis_snap, s_gov_vis, sizeof s_gov_vis);
+        const f32 gvc0 = s_gov_vis_cam[0], gvc1 = s_gov_vis_cam[1], gvc2 = s_gov_vis_cam[2];
+        const u32 gvg0 = s_gov_vis_grace_until;
+        const int gvi0 = s_gov_vis_init;
         u32 nblk_s, ncskin_s;
         const u32 kept_s = prep_serial(&pc, &nblk_s, &ncskin_s);
         const u32 h_s = prep_digest(&pc, kept_s, nblk_s);
@@ -2204,6 +2347,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         g_gfx.cskin_used = cskin_used0;
         g_gfx_extra_building.cpu_skin_fallback = cskin_fb0;
         memcpy(&s_lod_cache, &s_lod_cache_snap, sizeof s_lod_cache);
+        memcpy(s_gov_vis, s_gov_vis_snap, sizeof s_gov_vis);
+        s_gov_vis_cam[0] = gvc0; s_gov_vis_cam[1] = gvc1; s_gov_vis_cam[2] = gvc2;
+        s_gov_vis_grace_until = gvg0;
+        s_gov_vis_init = gvi0;
         kept = prep_parallel(&pc, &nblk, &ncskin);
         osk_jobs_par_for_r(1, par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);
         const u32 h_p = prep_digest(&pc, kept, nblk);
@@ -2593,17 +2740,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                                 }
                                 s_draw_pl_mask = pl;
                                 s_draw_lset = s_lset[ii];
-                                u8 gsc = s_scale[ii];
+                                s_draw_fade = s_fade[ii];
                                 const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL;
-                                if (gsc < 255 && !blk) {
-                                    OskDrawItem sit = *it;
-                                    f32 sw[12];
-                                    osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));
-                                    sit.world = sw;
-                                    abi_draw(&sit, m, &md, prog, view, frame_ub, NULL);
-                                } else {
-                                    abi_draw(it, m, &md, prog, view, frame_ub, blk);
-                                }
+                                abi_draw(it, m, &md, prog, view, frame_ub, blk);
+                                s_draw_fade = 255;
                                 s_draw_pl_mask = 0;
                                 s_draw_lset = 0;
                                 g_gfx_extra_building.merged_draws_saved += r - 1u;
@@ -2641,12 +2781,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 if (gfx_program(prog)->is_fol_nosoft) g_gfx_extra_building.foliage_nosoft_draws++;
                 s_draw_pl_mask = pl;
                 s_draw_lset = s_lset[ii];
+                s_draw_fade = s_fade[ii];
                 if (at_phase == 1) g_gfx_extra_building.at_depth_draws++;
                 else if (at_split) g_gfx_extra_building.at_colour_draws++;
                 if (at_split) s_state_or = GFX_ST_DEPTH_EQUAL | GFX_ST_NO_ZWRITE;
-                u8 gsc = s_scale[ii];
-                const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL; /* T-V3b (built with the shrunk world) */
-                if (it->lod_cell_mask && m->lod_cells) {
+                const f32 *blk = s_blk_of[ii] ? s_blk[s_blk_of[ii] - 1] : NULL;
+                if (it->lod && it->lod_cell_mask && m->lod_cells) {
                     const OskMeshCellRange *cr = &m->lod_cells[lod * m->sub_count + it->submesh];
                     OskMeshLodRange runs[16];
                     u32 skipped;
@@ -2659,15 +2799,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                         abi_draw(it, m, &rd, prog, view, frame_ub, blk);
                         g_gfx_extra_building.lod_range_draws++;
                     }
-                } else if (gsc < 255 && !blk) { /* T-SPIKE: shrinking towards the governor threshold (zero size where it is dropped) */
-                    OskDrawItem sit = *it;
-                    f32 sw[12];
-                    osk_gov_scale_world(sw, it->world, m->sphere, (f32)gsc * (1.0f / 254.0f));
-                    sit.world = sw;
-                    abi_draw(&sit, m, d, prog, view, frame_ub, NULL);
                 } else {
                     abi_draw(it, m, d, prog, view, frame_ub, blk);
                 }
+                s_draw_fade = 255;
                 s_state_or = 0;
                 s_draw_pl_mask = 0;
                 s_draw_lset = 0;

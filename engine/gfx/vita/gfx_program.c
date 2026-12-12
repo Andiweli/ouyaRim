@@ -293,6 +293,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     resolve_uniform(p->vgxp, "uTint", &p->tint); /* T-CHARS */
     resolve_uniform(p->vgxp, "uSnow", &p->snow); /* T-SNOW */
     resolve_uniform(p->fgxp, "uCut", &p->cut);   /* T-LODHOLE (fragment default buffer) */
+    resolve_uniform(p->fgxp, "uFade", &p->fade); /* Screen-door dither fade (fragment default buffer) */
     if (p->tint.param && (!p->tint.f32 || p->tint.comps < 4)) {
         GFX_LOGE("program %s: uTint must be a float4 in the default uniform buffer", vname);
         p->tint.param = NULL;
@@ -371,6 +372,7 @@ static const char *inst_vs(const char *vs) {
                                        {"lit_nosh_v", "lit_nosh_inst_v"},
                                        {"foliage_v", "foliage_inst_v"},
                                        {"foliage_nosoft_v", "foliage_nosoft_inst_v"},
+                                       {"foliage_shv_v", "foliage_shv_inst_v"},
                                        {"lod_v", "lod_inst_v"},
                                        {"lodsnow_v", "lodsnow_inst_v"},
                                        {"lodsnowpx_v", "lodsnowpx_inst_v"},
@@ -433,6 +435,7 @@ int gfx_program_inst_q(int idx, int lazy) {
 /* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS], s_nm_far[GFX_MAX_PROGRAMS];
 static s16 s_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
+static s16 s_dither[GFX_MAX_PROGRAMS]; /* Screen-door dither fade twins */
 static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON, same convention */
 static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GFX_MAX_PROGRAMS]; /* T-NEON2 */
 static s16 s_nosh[GFX_MAX_PROGRAMS]; /* shadow-free twins for interiors / night / out-of-shadow-box */
@@ -533,6 +536,41 @@ int gfx_program_cut_q(int idx, int lazy) {
     if (!p || !p->used) return -1;
     if (!s_cut[idx] && !lazy) return -2;
     return gfx_program_cut(idx);
+}
+
+int gfx_program_dither(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_dither[idx]) {
+        int t = -1;
+        if (p->abi && !p->bones.param && !p->cut.param && p->layout != GFX_VL_TERRAIN && p->layout != GFX_VL_PARTICLE) {
+            const char *vs = NULL;
+            if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = "lit_nosh_v";
+            else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v")) vs = "lit_pl4_nosh_v";
+            else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_nosh_v";
+            else if (!strcmp(p->vname, "foliage_v") || !strcmp(p->vname, "foliage_nosoft_v") ||
+                     !strcmp(p->vname, "foliage_shv_v") ||
+                     !strcmp(p->vname, "foliage_pl1_v") || !strcmp(p->vname, "foliage_pl4_v") ||
+                     !strcmp(p->vname, "treelod_v")) vs = p->vname;
+            else if (!strncmp(p->vname, "litnm_", 6)) vs = "lit_nosh_v";
+            else if (!strncmp(p->vname, "lit_snow", 8) || !strncmp(p->vname, "lit_glow", 8) ||
+                     !strncmp(p->vname, "lit_env", 7)) vs = "lit_nosh_v";
+            if (vs) {
+                const char *fs = p->discard ? "lit_at_dither_f" : "lit_dither_f";
+                t = twin_get(vs, fs, p->layout, p->blend);
+                if (t >= 0 && !gfx_program(t)->fade.param) t = -1;
+            }
+        }
+        s_dither[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_dither[idx] > 0 ? s_dither[idx] - 1 : -1;
+}
+
+int gfx_program_dither_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_dither[idx] && !lazy) return -2;
+    return gfx_program_dither(idx);
 }
 
 /* T-NEON: trimmed *_fast_f fragment twins (same vertex program, layout and blend; drops redundant normalize()). */
@@ -815,18 +853,23 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect_v", "effect_pal_f", 2, 1},
     {"effect2_v", "effect2_f", 1, 1}, /* T-EFFECT2: with effect_fast only */
     {"effect2_v", "effect2_f", 1, 3},
+    {"effect2_v", "effect2_pa_f", 1, 1},
     {"effect2_v", "effect2_f", 2, 1},
     {"effect2_v", "effect2_f", 2, 3},
     {"effect2_v", "effect2_pa_f", 2, 1},
     {"effect2_v", "effect2_pa_f", 2, 3},
+    {"effect2_fit_v", "effect2_fit_f", 1, 1},
     {"effect2_fit_v", "effect2_fit_f", 2, 1},
     {"effect2_fit_v", "effect2_fit_f", 2, 3},
     {"effect2_fit_v", "effect2_fit_pa_f", 2, 1},
     {"effect2_fit_v", "effect2_fit_pa_f", 2, 3},
+    {"particle2_fit_v", "effect2_fit_f", 11, 1},
+    {"particle2_fit_v", "effect2_fit_pa_f", 11, 1},
     {"foliage_pl4_v", "lit_at_nosh_f", 2, 0},
     {"foliage_pl4_v", "lit_nosh_f", 2, 0},
     {"foliage_v", "lit_at_nosh_f", 2, 0},
     {"foliage_v", "lit_nosh_f", 2, 0},
+    {"foliage_shv_v", "lit_at_nosh_f", 2, 0},
     {"grass_v", "lit_at_nosh_f", 1, 0},
     {"grass_v", "lit_nosh_f", 1, 0},
     {"lit_pl4_v", "lit_at_f", 2, 0},
@@ -864,7 +907,9 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_msn_tint_v", "litnm_tint_f", 3, 0},
     {"litnm_skin_msn_tint_pl2_v", "litnm_tint_pl2_f", 3, 0},
     {"litnm_skin_tint_v", "litnm_tint_f", 3, 0},
+    {"litnm_skin_tint_v", "litnm_tint_f", 3, 1},
     {"litnm_skin_tint_pl2_v", "litnm_tint_pl2_f", 3, 0},
+    {"litnm_skin_tint_pl2_v", "litnm_tint_pl2_f", 3, 1},
     /* T-CHARS2 (mesh v1.8): skin soft light + specular, eye env map */
     {"litnm_skin_msn_ss_v", "litnm_facegen_ss_f", 3, 0},
     {"litnm_skin_msn_ss_pl2_v", "litnm_facegen_ss_pl2_f", 3, 0},
@@ -917,6 +962,7 @@ static void programs_prewarm(void) {
             if (fp >= 0) far++;
             if (fp >= 0 && gfx_program_inst(fp) >= 0) twins++;
             if (gfx_program_cut(pi) >= 0) cut++; /* T-LODHOLE */
+            if (gfx_program_dither(pi) >= 0) made++; /* Screen-door dither fade */
             if (g_gfx.fast_frag) { /* T-NEON fast_frag prewarm (+ its instanced twin) */
                 int ff = gfx_program_fast_frag(pi);
                 if (ff >= 0) {
@@ -933,6 +979,7 @@ static void programs_prewarm(void) {
                 if (p1 >= 0) {
                     made++;
                     if (g_gfx.fast_frag && gfx_program_fast_frag(p1) >= 0) made++;
+                    if (gfx_program_dither(p1) >= 0) made++;
                 }
             }
             if (g_gfx.light_sets) { /* T-LIGHTSETS per-vertex lit twins */
@@ -942,11 +989,12 @@ static void programs_prewarm(void) {
                     if (g_gfx.fast_frag && gfx_program_fast_frag(pv) >= 0) made++;
                 }
             }
-            if (g_gfx.foliage_nosoft) { /* T-NEON2 (Plan #5) soft-light-free foliage twins (+ instanced & AT split) */
+            if (g_gfx.foliage_nosoft) { /* T-NEON2 (Plan #5) soft-light-free foliage twins (+ instanced, AT split & dither) */
                 int fn = gfx_program_foliage_nosoft(pi);
                 if (fn >= 0) {
                     made++;
                     if (gfx_program_inst(fn) >= 0) twins++;
+                    if (gfx_program_dither(fn) >= 0) made++;
                     int fdp, fcp;
                     if (gfx_program_at_split(fn, &fdp, &fcp))
                         twins += (gfx_program_inst(fdp) >= 0) + (gfx_program_inst(fcp) >= 0);
@@ -1052,6 +1100,7 @@ void gfx_programs_shutdown(void) {
     memset(s_at_colour, 0, sizeof s_at_colour);
     memset(s_nm_far, 0, sizeof s_nm_far);
     memset(s_cut, 0, sizeof s_cut);
+    memset(s_dither, 0, sizeof s_dither);
     memset(s_cpuskin, 0, sizeof s_cpuskin);
     memset(s_fast_frag, 0, sizeof s_fast_frag);
     memset(s_pl1, 0, sizeof s_pl1);

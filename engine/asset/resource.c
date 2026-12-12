@@ -328,7 +328,7 @@ static int needs_upgrade(const ResSlot *s, f32 p) {
     if (!s->first_mip) return 0;
     if (!s->sidecar) return p >= R.cfg.tex_upgrade_priority; /* header + tail path: tail -> full chain */
     u32 w = want_mip(s, p);
-    return w < s->first_mip && (w == 0 || s->first_mip - w >= 2); /* steps of >= 4x texels: fewer 3.3 ms reads */
+    return w < s->first_mip; /* smooth 1-mip progressive upgrades instead of jarring 4x jumps */
 }
 
 static OskResHandle acquire(u64 key, OskResType type, f32 priority) {

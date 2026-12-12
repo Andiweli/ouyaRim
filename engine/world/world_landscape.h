@@ -19,6 +19,11 @@ void wl_build_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *ou
 /* world.c, T-LODHOLE: the exterior cell (x, y) hides its tree LOD: drawn + every mesh drawable (lod_cell_hide 1/2), or
  * ready (0, pre-T-LODHOLE). */
 int w_cell_hides_lod(s32 x, s32 y);
+/* world.c: complementary IGN fade-out opacity for a cell transitioning from tree LOD to full-detail trees:
+ * 0 = full opaque tree LOD, 1..254 = outgoing IGN dissolve alpha, 255 = fully hidden (replaced by 3D trees). */
+u8 w_cell_lod_fade(s32 x, s32 y);
+/* world.c: 1 if LOD table entry `entry` with AABB [bmin, bmax] is occluded (PVS / NEON / Core-3 OA). */
+int w_lod_occluded(u32 entry, const f32 bmin[3], const f32 bmax[3]);
 /* world.c: the draws of a distant mesh. Returns 1 when drawable. */
 int w_emit_lod(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 level);
 

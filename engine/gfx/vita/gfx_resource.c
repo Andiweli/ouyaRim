@@ -429,7 +429,7 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     *pfs = fs;
     if (strstr(fs, "_glow_f")) return; /* T-INTROVIS: glow-mapped materials keep their program (no point-light twin) */
     if (!strcmp(vs, "lit_v")) *pvs = "lit_pl4_v";
-    else if (!strcmp(vs, "foliage_v")) *pvs = "foliage_pl4_v";
+    else if (!strcmp(vs, "foliage_v") || !strcmp(vs, "foliage_shv_v")) *pvs = "foliage_pl4_v";
     else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
     else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_f"; }
     /* T-CHARS actor programs */
@@ -451,7 +451,7 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
 
 static int is_water(const OskMaterial *m) { return m->shader_class == OSK_SHADER_WATER || (m->flags & OSK_MAT_WATER); }
 
-static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *program_pl, u32 synth) {
+static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *program_pl, u32 synth, f32 height_u) {
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
     int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
     *program_pl = -1;
@@ -475,6 +475,12 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
         const char *vs, *fs;
         abi_pair(m, layout, blend, &vs, &fs);
+        /* Low ground shrubs, ferns & Whiterun yellow tundra grass (height < 240 u, excluded from shadow casters)
+         * receive full real-time EVSM + macro sunmap shadows per vertex (0 fragment cost, zero pine self-shadow flicker!). */
+        if (!synth && !strcmp(vs, "foliage_v") && height_u > 0.0f && height_u < 240.0f) {
+            vs = "foliage_shv_v";
+            fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
+        }
         /* W2 synthetic meshes (world/synth_mesh.h): dedicated vertex programs, fast 3-varying fragment */
         if (synth == OSK_SYNTH_TREELOD && layout == OSK_VF_STATIC) { vs = "treelod_v"; fs = "lit_at_nosh_f"; }
         else if (synth == OSK_SYNTH_GRASS && layout == OSK_VF_STATIC) { vs = "grass_v"; fs = "lit_at_nosh_f"; }
@@ -883,7 +889,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->index_count = sm[i].index_count;
         memcpy(d->sphere, sm[i].sphere, sizeof d->sphere);
         if (h->vertex_format == OSK_VF_SKINNED || !(d->sphere[3] > 0.0f)) d->sphere[3] = -1.0f; /* always point-lit */
-        d->program = (s16)material_program(mt, h->vertex_format, &d->state, &d->program_pl, osk_synth_kind(h));
+        const f32 mesh_h = h->bounds_max[2] - h->bounds_min[2];
+        d->program = (s16)material_program(mt, h->vertex_format, &d->state, &d->program_pl, osk_synth_kind(h), mesh_h);
         d->bone_count = 0;
         if (h->vertex_format == OSK_VF_SKINNED) {
             u32 bc = skin_sub ? skin_sub[i].palette_count : 1;
@@ -899,7 +906,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             m2.flags &= ~(u32)(OSK_MAT_ALPHA_TEST | OSK_MAT_AT_SOLID);
             u16 st2;
             s16 pl2;
-            int p2 = material_program(&m2, h->vertex_format, &st2, &pl2, 0);
+            int p2 = material_program(&m2, h->vertex_format, &st2, &pl2, 0, mesh_h);
             if (p2 >= 0 && st2 == d->state && gfx_program(p2)->abi) {
                 d->program_solid = (s16)(p2 + 1);
                 d->program_solid_pl = (s16)(pl2 >= 0 ? pl2 + 1 : 0);
@@ -1604,9 +1611,12 @@ void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
     GfxBudgets b; /* gfx/gfx_alloc.h: same formula as the osk-sim pool model (T-VMEM) */
     u32 cdram2_kb = g_gfx.pool[GFX_POOL_CDRAM2].size >> 10;
     gfx_budgets_from_pools(total_kb, used_kb, mb_max_kb - mb_now_kb, cdram2_kb, &b);
-    *terrain_mb = b.terrain_mb;
+    /* Rebalance unused terrain budget (5x5 terrain uses <1.3 MB) into textures (+3 MB: 52 -> 55 MB)
+     * without touching CDRAM2 headroom -> zero GPU alloc failures and zero MAIN RAM texture spill! */
+    u32 t_mb = b.terrain_mb > 2u ? 2u : b.terrain_mb;
+    *terrain_mb = t_mb;
     *mesh_mb = b.mesh_mb;
-    *texture_mb = b.texture_mb;
+    *texture_mb = b.texture_mb + (b.terrain_mb - t_mb);
     GFX_LOGI("budgets: pools %u KB (CDRAM %u, main %u; CDRAM2 %u KB %s), gfx-held %u KB, reserve %u KB (material pages %u, synthetic %u, "
              "headroom %u, CDRAM2 shortfall %u) -> mesh %u MB, texture %u MB, terrain %u MB",
              total_kb, g_gfx.pool[GFX_POOL_CDRAM].size >> 10, g_gfx.pool[GFX_POOL_MAIN].size >> 10,

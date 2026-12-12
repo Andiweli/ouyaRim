@@ -24,5 +24,7 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
     vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     float3 nn = -c * rsqrt(max(dot(c, c), 1e-8));
     float3 lit = osk_ambient(nn) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(nn, uFrame[OSK_F_SUN_DIR].xyz));
-    osk_effect2(iColor * (half4)uMat[OSK_M_EMIT], lit, cpos, vMul, vAdd);
+    half4 pcol = iColor * (half4)uMat[OSK_M_EMIT];
+    pcol.a *= (half)saturate(1.25 - 0.85 * dot(k, k)); /* radial corner feather on 3x3 billboard grid -> zero quad corners */
+    osk_effect2(pcol, lit, cpos, vMul, vAdd);
 }

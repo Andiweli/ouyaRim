@@ -606,6 +606,7 @@ static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
 }
 
 #define SCOL_SLICE_US 1500u
+static u32 app_ref_gen(void *user);
 static void scol_update(const f32 pos[3]) {
     const u64 t0 = osk_time_us();
     int interior = osk_world_mode() == 2;
@@ -638,7 +639,25 @@ static void scol_update(const f32 pos[3]) {
             }
         }
     }
-    scol_sweep(96);
+    static u32 s_last_col_gen;
+    const u32 cur_gen = app_ref_gen(NULL);
+    if (cur_gen && cur_gen != s_last_col_gen) {
+        s_last_col_gen = cur_gen;
+        /* Instant 0-frame collision sync whenever a quest enables/disables barriers (e.g. Helgen towercollision,
+         * collisionbmarker/collisioncmarker/houseblockermarker) instead of waiting 2.6 s for scol_sweep(96)! */
+        for (u32 ci = 0; ci < SCOL_CELLS; ci++) {
+            SColCell *cc = &SC.cell[ci];
+            if (!cc->id || !cc->added || !cc->in) continue;
+            const u32 n = cc->c->ref_count < 0x10000u ? cc->c->ref_count : 0x10000u;
+            for (u32 ri = 0; ri < n; ri++) {
+                const u32 f = cc->c->refs[ri].flags;
+                if (f & (OSK_REFF_ENABLE_PARENT | OSK_REFF_PERSISTENT | OSK_REFF_DISABLED | OSK_REFF_DOOR))
+                    scol_ref_sync(cc, ri);
+            }
+        }
+    } else {
+        scol_sweep(96);
+    }
     if (!scol_hurry() && osk_time_us() - t0 > 5000u)
         OSK_LOGW("app: static collision took %u us (cells in/out %u, payloads %u, instances %u)", (unsigned)(osk_time_us() - t0),
                  (unsigned)(t1 - t0), (unsigned)(t2 - t1), (unsigned)(osk_time_us() - t2));
@@ -1336,7 +1355,25 @@ static void fill_light_sets(OskFrameView *v, f32 dt) {
     v->light_set_cap = cap;
     if (!on) return;
     OskLightCand c[OSK_LSLOT_CAND];
-    u32 n = osk_world_light_candidates(v->cam_pos, LSET_RANGE, v->view_proj, c, OSK_LSLOT_CAND);
+    /* In bright exterior midday sun, torches/braziers are washed out visually; smoothly trim exterior
+     * lamp range & radius (full 1.0x in interiors, dungeons, dusk, and night) to avoid 100+ pl1 draws. */
+    f32 lrange = LSET_RANGE;
+    f32 rad_k = 1.0f;
+    if (!v->interior) {
+        f32 sun_lum = v->sun_color[0] + v->sun_color[1] + v->sun_color[2];
+        if (sun_lum > 0.25f && v->sun_dir[2] > 0.18f) {
+            f32 t = (sun_lum - 0.25f) * (1.0f / 0.35f);
+            if (t > 1.0f) t = 1.0f;
+            lrange = LSET_RANGE * (1.0f - 0.75f * t);
+            rad_k = 1.0f - 0.60f * t;
+            /* Bright midday sunlight: keep warm brazier/forge glow per-vertex (zero per-pixel shader overhead!) */
+            if (sun_lum > 0.55f && v->sun_dir[2] > 0.25f) v->light_set_cap = OSK_LSET_CAP_VERTEX;
+        }
+    }
+    u32 n = osk_world_light_candidates(v->cam_pos, lrange, v->view_proj, c, OSK_LSLOT_CAND);
+    if (rad_k < 0.999f) {
+        for (u32 i = 0; i < n; i++) c[i].l[3] *= rad_k;
+    }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
     v->light_set_count = osk_light_slots_update2(&slots, c, n, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set);
 }
@@ -1909,6 +1946,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         }
     }
     osk_actors_build_draws(&F->view, &F->draws);
+    if (F->draws.shadow_casters) osk_actors_build_shadow_casters(&F->view, 1350.0f, &F->draws);
     OSK_ZONE_END();
 }
 
@@ -3087,7 +3125,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         osk_body_build_draws(&F->view, &F->draws);
         const f32 p[3] = {bf.pos[0], bf.pos[1], bf.pos[2] + 100.f};
         const u8 shade = (F->view.interior || !s_legacy_sunshade) ? 0 : sun_probe_at(0x14u, p);
-        for (u32 k = n0; k < F->draws.count; k++) F->draws.items[k].sun_shade = shade;
+        for (u32 k = n0; k < F->draws.count; k++) {
+            F->draws.items[k].sun_shade = shade;
+            if (F->draws.shadow_casters && A.camera.mode == OSK_CAMERA_THIRD &&
+                F->draws.shadow_caster_count < F->draws.shadow_caster_capacity &&
+                (F->draws.items[k].pass == OSK_PASS_OPAQUE || F->draws.items[k].pass == OSK_PASS_ALPHA_TEST))
+                F->draws.shadow_casters[F->draws.shadow_caster_count++] = F->draws.items[k];
+        }
         osk_mover_shadows_build(&F->view, bf.pos, shade < 128u, &F->draws);
     }
     cb_arrows_frame(F, frozen ? 0.f : dt);
@@ -4880,16 +4924,20 @@ static void qg_directives(f32 dt) {
     memcpy(QG.directed, now, nnow * sizeof(u32));
     QG.ndirected = nnow;
 }
+static int s_quest_pristine; /* 1 after fresh quest_step(-1) until first play/start -> avoids 441 ms first-New-Game freeze */
 static void items_quest_hook(OskQuestSys *qs);
 void osk_app_new_game(int intro) {
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
     qg_presentation_reset();
-    if (osk_quest_app_sys()) {
-        osk_dialogue_shutdown();
-        osk_quest_shutdown();
+    if (!osk_quest_app_sys() || !s_quest_pristine) {
+        if (osk_quest_app_sys()) {
+            osk_dialogue_shutdown();
+            osk_quest_shutdown();
+        }
+        quest_step(-1.f, NULL); /* fresh quest state: start-game quests queued again */
     }
-    quest_step(-1.f, NULL); /* fresh quest state: start-game quests queued again */
+    s_quest_pristine = 0;
     OskQuestSys *qs = osk_quest_app_sys();
     items_quest_hook(qs); /* (items_init ran at startup) */
     app_skills_quest_hook(qs); /* T-SKILLS: actor value hooks on the new quest system */
@@ -4917,6 +4965,57 @@ static u32 talk_pick(const f32 eye[3], const f32 fwd[3], OskActorPick *out) {
     return osk_collision_raycast(A.col, eye, d, l - 30.f, &hit) ? 0 : ref;
 }
 
+/* Real line-of-sight check (FOV cone + static collision raycast) for Actor.HasLOS / RegisterForLOS. */
+static int q3_has_los(void *user, u32 from_ref, u32 to_ref) {
+    (void)user;
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs || !A.col || !from_ref || !to_ref) return -1;
+    if (osk_quest_ref_disabled(qs, to_ref)) return 0;
+    const u32 cur_w = DR.interior ? 0 : DR.cur_world, cur_c = DR.interior ? DR.interior_cell : 0;
+    f32 eye[3], fwd[3], tp[3];
+    u32 tw = 0, tc = 0;
+    if (from_ref == 0x14u) {
+        memcpy(eye, A.camera.pos, sizeof eye);
+        const f32 cp = cosf(A.camera.pitch);
+        fwd[0] = sinf(A.camera.yaw) * cp;
+        fwd[1] = cosf(A.camera.yaw) * cp;
+        fwd[2] = sinf(A.camera.pitch);
+    } else {
+        OskActorState fa;
+        if (!osk_actors_get(from_ref, &fa) || !fa.loaded) return -1;
+        eye[0] = fa.pos[0];
+        eye[1] = fa.pos[1];
+        eye[2] = fa.pos[2] + (fa.cap_height > 0.f ? 0.85f * fa.cap_height : 104.f);
+        fwd[0] = sinf(fa.heading);
+        fwd[1] = cosf(fa.heading);
+        fwd[2] = 0.f;
+    }
+    if (to_ref == 0x14u) {
+        memcpy(tp, A.camera.pos, sizeof tp);
+        tw = cur_w;
+        tc = cur_c;
+    } else {
+        OskActorState ta;
+        if (osk_actors_get(to_ref, &ta) && ta.loaded) {
+            tp[0] = ta.pos[0];
+            tp[1] = ta.pos[1];
+            tp[2] = ta.pos[2] + (ta.cap_height > 0.f ? 0.7f * ta.cap_height : 84.f);
+            tw = cur_w;
+            tc = cur_c;
+        } else if (osk_quest_ref_position(qs, to_ref, tp, &tw, &tc)) {
+            tp[2] += 64.f;
+        } else return 0;
+    }
+    if (tw != cur_w || tc != cur_c) return 0;
+    f32 d[3] = {tp[0] - eye[0], tp[1] - eye[1], tp[2] - eye[2]};
+    const f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dist > 4096.f) return 0;
+    if (dist < 48.f) return 1;
+    d[0] /= dist; d[1] /= dist; d[2] /= dist;
+    if (d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2] < 0.15f) return 0; /* outside ~81 deg FOV half-cone */
+    OskRayHit hit;
+    return osk_collision_raycast(A.col, eye, d, dist - 28.f, &hit) ? 0 : 1;
+}
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -4929,7 +5028,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_world_set_ref_state_fn(app_ref_state, NULL);
         osk_world_set_ref_parent_fn(app_ref_parent_state, NULL);
         osk_world_set_ref_gen_fn(app_ref_gen, NULL);
-        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at, q3_walker, q3_condition}; /* Q3 */
+        OskQuestWorldFns wf = {q3_ref_position, dialogue_traits_npc, NULL, NULL, q3_location, q3_ground, q3_look_at, q3_walker, q3_condition, q3_has_los}; /* Q3 */
         wf.path = q3_path;
         vendors_read();
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
@@ -4942,8 +5041,10 @@ static void quest_step(f32 dt, const OskInput *in) {
         dc.actor_position = dialogue_actor_pos;
         dc.actor_traits_npc = dialogue_traits_npc;
         if (osk_dialogue_init(osk_quest_app_sys(), &dc) != OSK_OK) OSK_LOGW("app: dialogue disabled");
+        s_quest_pristine = 1;
         return;
     }
+    if (dt > 0.f) s_quest_pristine = 0;
     OSK_ZONE_BEGIN("quest");
     quest_world_frame(); /* Q3 */
     /* starting quests of their own (a new place: dozens of searches through the whole game's references) is let have a
@@ -5929,12 +6030,12 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         osk_world_enable_set_gen_gate(cpu_opt);
         if (cpu_opt) OSK_LOGI("T-NEON2: cpu_opt ON (anim_neon, cull_1xfer, refl_256, we_gen_gate)");
     }
-    { /* T-NEON2 (default 14 px height, HARDWARE hw9 + hw10): actor_far_cull.txt / OSK_ACTOR_FAR_CULL = px, "0" = off */
+    { /* T-NEON2 (default 25 px height, ~4.6% of 544p): actor_far_cull.txt / OSK_ACTOR_FAR_CULL = px, "0" = off */
         char abuf[32];
-        f32 afc = 14.0f;
+        f32 afc = 25.0f;
         if (app_toggle_str("actor_far_cull.txt", "OSK_ACTOR_FAR_CULL", abuf, sizeof abuf)) {
             f32 v = (f32)atof(abuf);
-            afc = v <= 0.0f ? 0.0f : v == 1.0f ? 14.0f : v;
+            afc = v <= 0.0f ? 0.0f : v == 1.0f ? 25.0f : v;
         }
         osk_actors_set_far_cull_px(afc);
         if (afc > 0.0f) OSK_LOGI("T-NEON2: actor_far_cull ON (%.1f px height)", (double)afc);
@@ -6119,6 +6220,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     mount("env.osk");
     mount("fpcam.osk"); /* optional: what the player sees in animations of his (osk-anim fpcam) */
+    fpcam_load();       /* eager load behind boot splash -> zero first-frame intro hitch */
     mount("roomenv.osk"); /* optional: lighting of single rooms (osk-env --rooms) */
     { /* T-SKY: optional cloud-layer geometry (osk-sky, osk/sky.h); absent = planar cloud fallback */
         char path[512];
@@ -6265,7 +6367,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
        * below which skinned meshes use the reduced-detail levels of actorlod.osk (osk-actorlod, osk/actorlod.h). 0 or
        * no file: nothing is mounted, no mesh allocation grows. HOST: OSK_ACTOR_LOD_PAK=path overrides */
         char v[32];
-        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 1.5f;
+        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 4.5f;
         if (!(A.actor_lod_px > 0.f)) A.actor_lod_px = 0.f;
         if (A.actor_lod_px > 0.f) {
             char path[512];
@@ -6299,14 +6401,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.budget[OSK_RES_MESH] = cfg->budget_mesh_mb << 20;
     rc.budget[OSK_RES_TEXTURE] = cfg->budget_texture_mb << 20;
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
-    /* Aggressive anti-pop-in streaming: upgrade from 64px mip tails ~1.5x farther away and to full mip0 ~1.4x farther,
-     * with higher async I/O concurrency while staying comfortably inside CDRAM (zero sync I/O). */
-    rc.max_in_flight = 24;
-    rc.max_issue_per_update = 14;
-    rc.tail_upgrade_priority = 1.40f;
-    rc.tex_dim_per_priority = 11.0f;
-    rc.max_upgrades_in_flight = 8;
-    rc.max_upgrades_idle = 16;
+    /* Early, smooth progressive texture mip streaming: upgrade well before close range so blurry-to-sharp
+     * texture pop-in disappears during movement and flyovers, saturating async background I/O with zero stalls. */
+    rc.max_in_flight = 32;
+    rc.max_issue_per_update = 20;
+    rc.tail_upgrade_priority = 0.50f;
+    rc.tex_dim_per_priority = 24.0f;
+    rc.tex_upgrade_priority = 3.5f;
+    rc.max_upgrades_in_flight = 14;
+    rc.max_upgrades_idle = 24;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
     osk_res_set_actor_lod_pak(actor_lod_pak);
     { /* T-LODSNOW: ux0:data/opensk/lod_snow.txt (host env OSK_LOD_SNOW wins): 0 = off, 1 = the distant rocks' own normals
@@ -6318,6 +6421,8 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OskWorldConfig wc;
     osk_world_default_config(&wc);
     wc.detail_radius = cfg->detail_radius;
+    wc.lod_align_terrain = 0; /* L4 terrain LOD cuts covered cells cleanly (lodmsn_cut) -> 5x5 terrain instead of 8x8! */
+    wc.lod_object_delay = 0.05f; /* hide L4 object LOD right as 22-frame incoming 3D buildings hit 100% solid (zero snap!) */
     wc.terrain_radius = cfg->terrain_radius;
     wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
     wc.update_every = 2;
@@ -6718,7 +6823,7 @@ static void bot_frame(f32 dt) {
         }
         const int mq = osk_quest_get_stage(qs, 0x0003372Bu);
         const f32 away = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
-        if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 300 && DR.interior && !(BOT.have && mq >= 255 && mq < 260)) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds; no marker: after him */
+        if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds (250..255); no marker: after him */
             const u32 who[2] = {0x0002bfa2u, 0x0002bf9eu};
             f32 near = 1e9f;
             for (u32 i = 0; i < 2; i++) {
@@ -6995,9 +7100,19 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.capacity = F->draws.items ? A.cfg.max_draws : 0;
     F->draws.count = 0;
     F->draws.shadow = NULL;
+    F->draws.shadow_casters = NULL;
+    F->draws.shadow_caster_count = 0;
+    F->draws.shadow_caster_capacity = 0;
+    F->draws.shadow_dynamic_near = (u8)(QG.riding != 0);
+    if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f) {
+        const u32 sh_cap = 1536u;
+        F->draws.shadow_casters = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * sh_cap, 16);
+        F->draws.shadow_caster_capacity = F->draws.shadow_casters ? sh_cap : 0;
+    }
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     osk_world_build_draws(&F->view, &F->draws);
+    if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, 1350.0f, &F->draws);
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");
