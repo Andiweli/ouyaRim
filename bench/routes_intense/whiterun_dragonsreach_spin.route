@@ -1,0 +1,21 @@
+# Maximum city density + rapid 360-degree camera spin + Dragonsreach vista (WhiterunWorld 0x0001A26F).
+# Starts overlooking the entire city from the Dragonsreach stairs at afternoon sun (hour 15.0), performs rapid
+# 360-degree camera rotations (stressing frustum-independent shadow casters & occlusion turnaround), then sprints
+# down through Wind District, Gildergreen, Plains District market, and out toward the main gate.
+route whiterun_dragonsreach_spin
+mode free
+world 0x0001A26F
+dt 0.0333333
+warmup 6
+hour 15.0
+weather 0x0000081A
+duration 26
+#  t      x       y       z       yaw   pitch
+wp 0      26400   -1700   -1950   210   -10
+wp 3      26400   -1700   -1950   30    -8
+wp 6      26400   -1700   -1950   210   -10
+wp 10     25000   -4600   -2780   path  -8
+wp 15     24500   -7200   -3120   path  -6
+wp 20     22600   -8200   -3150   path  -5
+wp 23     19800   -7550   -3330   0     -5
+wp 26     19800   -7550   -3330   180   -5

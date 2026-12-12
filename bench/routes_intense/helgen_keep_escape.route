@@ -1,0 +1,20 @@
+# Post-cutscene Helgen Keep interior escape (0x0005DE24): stresses portal/room culling, multiple dynamic point lights,
+# skinned NPCs, dungeon clutter, stone normal maps, and rapid indoor traversal from the Keep entrance through the
+# barracks, trophy room, torture room, underground cavern, spider chamber, and bear cave.
+route helgen_keep_escape
+mode free
+interior 0x0005DE24
+dt 0.0333333
+warmup 6
+hour 12
+duration 26
+#  t      x       y       z       yaw   pitch
+wp 0      1664    6710    470     path  -5
+wp 4      1513    6453    470     path  -5
+wp 7      1650    5545    500     path  -6
+wp 10     1353    4768    470     path  -5
+wp 13     194     4734    470     path  -5
+wp 16     1031    2556    -30     path  -8
+wp 19     -390    1350    -640    path  -8
+wp 22     -3561   -1552   -1220   path  -6
+wp 26     -2107   -4219   -1340   path  -5

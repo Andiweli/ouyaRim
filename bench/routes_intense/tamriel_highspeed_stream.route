@@ -1,0 +1,16 @@
+# High-speed exterior streaming, LOD transition, and sunmap update stress (~1,500 u/s from Helgen past the Guardian
+# Stones, through Riverwood, past Honningbrew Meadery, to the Whiterun exterior plains). Designed to expose any
+# cell-boundary, mesh/texture upload, or LOD-switch frametime stutters.
+route tamriel_highspeed_stream
+mode free
+dt 0.0333333
+warmup 6
+hour 11.5
+weather 0x0000081A
+duration 28
+#  t      x       y        z      yaw   pitch
+wp 0      15200   -75000   7600   path  -10
+wp 7      14200   -52000   1200   path  -8
+wp 14     21500   -44000   400    path  -6
+wp 21     24000   -24000   -1600  path  -6
+wp 28     18500   -8000    -2800  path  -8

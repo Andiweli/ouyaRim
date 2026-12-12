@@ -212,6 +212,75 @@ static u32 rm_buttons(u32 b) {
 
 static int s_intro_test; /* ux0:data/opensk/intro.txt: boot into New Game, race menu accepted after 5 s */
 
+/* Zero-allocation per-frame wall-clock frametime histogram for live MQ101 intro benchmarks:
+ * records both the cart cutscene (stage < 75) and post-cutscene gameplay (stage >= 75: Alduin attack,
+ * Helgen escape, Helgen Keep, cave exit, walk to Riverwood). */
+typedef struct IntroStats {
+    u32 hist[1001]; /* 0.1 ms buckets 0.0..100.0 ms */
+    u32 frames;
+    u32 hitches25;
+    u32 hitches33;
+    double sum_ms;
+    f32 max_ms;
+} IntroStats;
+static IntroStats s_ib_cut, s_ib_post;
+
+static void ib_add(IntroStats *s, f32 ms) {
+    if (ms <= 0.f || ms > 5000.f) return;
+    u32 b = (u32)(ms * 10.f + 0.5f);
+    if (b > 1000u) b = 1000u;
+    s->hist[b]++;
+    s->frames++;
+    s->sum_ms += (double)ms;
+    if (ms > s->max_ms) s->max_ms = ms;
+    if (ms > 25.0f) s->hitches25++;
+    if (ms > 33.33f) s->hitches33++;
+}
+
+static f32 ib_pct(const IntroStats *s, f32 q) {
+    if (!s->frames) return 0.f;
+    u32 target = (u32)((f32)s->frames * q);
+    if (target >= s->frames) target = s->frames - 1u;
+    u32 acc = 0;
+    for (u32 i = 0; i <= 1000u; i++) {
+        acc += s->hist[i];
+        if (acc > target) return (f32)i * 0.1f;
+    }
+    return 100.f;
+}
+
+static void ib_dump(const char *tag, const IntroStats *s) {
+    if (!s->frames) return;
+    f32 avg = (f32)(s->sum_ms / (double)s->frames);
+    OSK_LOGI("intro_bench %s: frames=%u avg=%.2f ms (%.1f fps) p50=%.1f p95=%.1f p99=%.1f max=%.1f hitches25=%u hitches33=%u",
+             tag, (unsigned)s->frames, (double)avg, avg > 0.f ? (double)(1000.f / avg) : 0.0,
+             (double)ib_pct(s, 0.50f), (double)ib_pct(s, 0.95f), (double)ib_pct(s, 0.99f),
+             (double)s->max_ms, (unsigned)s->hitches25, (unsigned)s->hitches33);
+}
+
+static void ib_write_json(int mq101, int mq102, f32 elapsed_s) {
+    FILE *fp = fopen("ux0:data/opensk/intro_bench_summary.json", "w");
+    if (!fp) return;
+    f32 c_avg = s_ib_cut.frames ? (f32)(s_ib_cut.sum_ms / (double)s_ib_cut.frames) : 0.f;
+    f32 p_avg = s_ib_post.frames ? (f32)(s_ib_post.sum_ms / (double)s_ib_post.frames) : 0.f;
+    fprintf(fp,
+            "{\n"
+            "  \"mq101_stage\": %d,\n"
+            "  \"mq102_stage\": %d,\n"
+            "  \"elapsed_s\": %.1f,\n"
+            "  \"cutscene\": {\"frames\": %u, \"avg_ms\": %.2f, \"fps\": %.1f, \"p50_ms\": %.1f, \"p95_ms\": %.1f, \"p99_ms\": %.1f, \"max_ms\": %.1f, \"hitches25\": %u, \"hitches33\": %u},\n"
+            "  \"post_cutscene\": {\"frames\": %u, \"avg_ms\": %.2f, \"fps\": %.1f, \"p50_ms\": %.1f, \"p95_ms\": %.1f, \"p99_ms\": %.1f, \"max_ms\": %.1f, \"hitches25\": %u, \"hitches33\": %u}\n"
+            "}\n",
+            mq101, mq102, (double)elapsed_s,
+            (unsigned)s_ib_cut.frames, (double)c_avg, c_avg > 0.f ? (double)(1000.f / c_avg) : 0.0,
+            (double)ib_pct(&s_ib_cut, 0.50f), (double)ib_pct(&s_ib_cut, 0.95f), (double)ib_pct(&s_ib_cut, 0.99f),
+            (double)s_ib_cut.max_ms, (unsigned)s_ib_cut.hitches25, (unsigned)s_ib_cut.hitches33,
+            (unsigned)s_ib_post.frames, (double)p_avg, p_avg > 0.f ? (double)(1000.f / p_avg) : 0.0,
+            (double)ib_pct(&s_ib_post, 0.50f), (double)ib_pct(&s_ib_post, 0.95f), (double)ib_pct(&s_ib_post, 0.99f),
+            (double)s_ib_post.max_ms, (unsigned)s_ib_post.hitches25, (unsigned)s_ib_post.hitches33);
+    fclose(fp);
+}
+
 /* Returns 1 while the race menu owns the pad (and the screen). */
 static int rm_frame(const OskInput *in, f32 dt) {
     if (!RM.open) {
@@ -1261,7 +1330,8 @@ int main(void) {
     memset(&ctx, 0, sizeof ctx);
     for (;;) {
         u64 now = osk_time_us();
-        f32 dt = (f32)(now - last) * 1e-6f;
+        const f32 raw_ms = (f32)(now - last) * 1e-3f;
+        f32 dt = raw_ms * 1e-3f;
         last = now;
         { /* T-M3 40 fps pacing: flips alternate 33.3 / 16.7 ms, so the measured frame time alternates too (shifted by
            * the display queue depth); the 2-frame mean keeps the simulation's steps even (25 ms when on cadence) */
@@ -1296,20 +1366,30 @@ int main(void) {
 
         OskInput in;
         osk_input_poll(&in);
-        if (intro_test) { /* placeholder race menu: accept after 5 s; MQ101 stage in the log every 10 s */
+        if (intro_test) { /* placeholder race menu: accept after 5 s; record cutscene & post-cutscene frametimes */
             const OskAppRaceMenu *rm = osk_app_race_menu();
             race_open_s = rm && rm->open ? race_open_s + dt : 0.f;
             if (race_open_s > 5.f) osk_app_race_menu_accept();
             AUTO.intro_t += dt > 0.1f ? 0.1f : dt;
-            if (!AUTO.intro_done && AUTO.intro_t >= AUTO.intro_s && osk_quest_app_sys()) {
-                AUTO.intro_done = 1;
-                OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
-                         (unsigned)frame, osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu),
-                         osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
+            if (osk_quest_app_sys()) {
+                const int mq101 = osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu);
+                const int mq102 = osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du);
+                const int in_play = frame > 30u && !RM.open && (!rm || !rm->open) &&
+                                    (!F || F->transition == OSK_APP_TRANSITION_NONE);
+                if (in_play) ib_add(mq101 >= 75 ? &s_ib_post : &s_ib_cut, raw_ms);
+                if (!AUTO.intro_done && (AUTO.intro_t >= AUTO.intro_s || mq101 >= 1000 || mq102 >= 10)) {
+                    AUTO.intro_done = 1;
+                    OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
+                             (unsigned)frame, mq101, mq102);
+                    ib_dump("cutscene", &s_ib_cut);
+                    ib_dump("post_cutscene", &s_ib_post);
+                    ib_write_json(mq101, mq102, AUTO.intro_t);
+                }
+                if (frame % 600u == 0) {
+                    OSK_LOGI("intro: frame %u MQ101 stage %d MQ102 stage %d", (unsigned)frame, mq101, mq102);
+                    ib_dump(mq101 >= 75 ? "post_cutscene" : "cutscene", mq101 >= 75 ? &s_ib_post : &s_ib_cut);
+                }
             }
-            if (frame % 600u == 0 && osk_quest_app_sys())
-                OSK_LOGI("intro: frame %u MQ101 stage %d MQ102 stage %d", (unsigned)frame,
-                         osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu), osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du));
         }
         /* G1 combat captures (autocombat.txt) own the input: benchmark routes are skipped for that run */
         OskRouteState route = menus_demo || osk_app_combat_info()->autoplay ? OSK_ROUTE_OFF : osk_route_tick(F, &in, &dt);

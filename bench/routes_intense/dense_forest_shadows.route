@@ -1,0 +1,19 @@
+# Dense pine forest, foliage overdraw, and alpha-tested tree shadow stress (Guardian Stones hillside ->
+# Riverwood forested road & pine grove, Tamriel). Low afternoon sun (hour 16.0) casts long dense tree shadows
+# across hilly terrain while sweeping through heavy conifer canopy and executing rapid 360-degree spins.
+route dense_forest_shadows
+mode free
+dt 0.0333333
+warmup 6
+hour 16.0
+weather 0x0000081A
+duration 26
+#  t      x       y        z      yaw   pitch
+wp 0      16277   -51407   920    path  -8
+wp 5      14820   -50473   700    path  -8
+wp 9      14349   -48077   40     path  -6
+wp 14     16992   -47072   60     path  -5
+wp 19     19633   -46337   40     path  -5
+wp 22     20650   -45200   60     0     -6
+wp 24     20650   -45200   60     180   -6
+wp 26     20650   -45200   60     355   -6
