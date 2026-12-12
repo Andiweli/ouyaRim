@@ -134,6 +134,9 @@ typedef struct OskEnv {
     f32 room_t;              /* 0..1 from room_from to the room's */
     f32 room_from[64], room_now[64]; /* RoomLight in env.c */
     f32 pivot_scale;         /* the scene's measured luminance over the contrast pivot's estimate, eased (0 = none yet: 1) */
+    f32 exposure_scale;      /* Skyrim eye adaptation exposure multiplier Avg.y / Avg.x (0 = none yet: 1) */
+    f32 adapt_luma;          /* adapted scene luminance tracker (IMGS eye_adapt_speed) */
+    f32 fast_luma;           /* fast target luminance tracker */
 } OskEnv;
 
 /* `payload` must be 8-byte aligned and stay valid while `env` is used. */
@@ -162,9 +165,12 @@ u32 osk_env_clear_weather(const OskEnv *env);
  * tonemap white, calibrated contrast pivot); 1 = the pre-T-LIGHT model. Takes effect at the next evaluate. */
 void osk_env_set_legacy_lighting(OskEnv *env, int legacy);
 
-/* Mean luminance (0..1) of a frame drawn with `drawn`: the contrast then turns about what is on screen, as Skyrim's eye
- * adaptation has it, instead of an estimate. Call once a frame, `dt` seconds. */
+/* Mean luminance (0..1) of a frame drawn with `drawn`: drives Skyrim's eye adaptation (imagespace002 PS #14/#19)
+ * so looking into bright sky/roofs smoothly dims exposure and dark ground/interiors smoothly brighten. */
 void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 luma, f32 dt);
+/* View-based scene luminance estimate fallback (when GPU framebuffer readback is unavailable, e.g. Vita3K/host):
+ * estimates pre-grade scene luminance from camera pitch, sun look alignment, sky/ambient/sun and interior lights. */
+void osk_env_adapt_view(OskEnv *env, const OskEnvState *drawn, f32 cam_pitch, f32 cam_sun_dot, u32 pl_count, f32 dt);
 
 /* Advance clock, selection, transition and cloud scroll by `dt_seconds` real time, then evaluate. */
 void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out);

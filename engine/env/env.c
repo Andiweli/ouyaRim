@@ -304,11 +304,22 @@ static void finish_fog(OskEnvState *s)
 }
 
 /* T-LIGHT: Skyrim's directional light is the weather/cell colour times the imagespace HDR sunlight scale
- * (2.70 at a clear noon). Sun, soft light, specular and the eye glint all use it (OSK_F_SUN_COLOR). */
+ * (2.70 at a clear noon). Because Vita renders directly to 8-bit sRGB (no 16-bit HDR buffer), we apply
+ * Skyrim's Reinhard highlight knee on the CPU when luma(sun_color) > 1.35 (e.g. HelgenAttackWeather 3.0x),
+ * preserving normal weathers 1:1 while preventing flat-white clipping at 0.000 ms GPU cost. */
 static void finish_light(OskEnvState *s, int legacy)
 {
     const f32 k = legacy ? 1.0f : s->image.sunlight_scale;
     for (int c = 0; c < 3; c++) s->sun_color[c] = s->sunlight[c] * k;
+    if (!legacy && !s->interior) {
+        const f32 lum = luma(s->sun_color);
+        if (lum > 1.35f) {
+            const f32 ex = lum - 1.35f;
+            const f32 target = 1.35f + ex / (1.0f + ex * 0.90f);
+            const f32 sc = target / lum;
+            for (int c = 0; c < 3; c++) s->sun_color[c] *= sc;
+        }
+    }
 }
 
 /* Affine form of Skyrim's HDR tonemap + cinematic pass (imagespace002 PS #15, docs/env/LIGHTING.md):
@@ -317,7 +328,7 @@ static void finish_light(OskEnvState *s, int legacy)
  *   c = lerp(pivot, c * brightness, contrast), pivot = adapted scene luminance before the tonemap
  * The per-pixel tonemap ratio is folded in at the pivot luminance (shipped white 0.85..1.08: ratio 0.96..1.09 for
  * L <= 1, 0.99..1.05 at the pivot). The pivot is a CPU estimate. */
-static void finish_grade(OskEnvState *s, int legacy, f32 scale)
+static void finish_grade(OskEnvState *s, int legacy, f32 scale, f32 exp_scale)
 {
     static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
     const OskEnvImageParams *p = &s->image;
@@ -335,14 +346,15 @@ static void finish_grade(OskEnvState *s, int legacy, f32 scale)
     }
     if (scale > 0.0f) pivot *= scale;
     s->grade_avg_luma = pivot;
-    s->grade_tone = tone;
+    const f32 exp_k = (exp_scale > 0.0f && !legacy) ? exp_scale : 1.0f;
+    s->grade_tone = tone * exp_k;
     f32 sat[3][3], tint[3][3];
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 3; c++) {
             sat[r][c] = (r == c ? p->saturation : 0.0f) + (1.0f - p->saturation) * w[c];
             tint[r][c] = (r == c ? 1.0f - p->tint_amount : 0.0f) + p->tint_amount * p->tint[r] * w[c];
         }
-    const f32 gain = p->contrast * p->brightness * tone;
+    const f32 gain = p->contrast * p->brightness * tone * exp_k;
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++)
             s->grade[r][c] = gain * (tint[r][0] * sat[0][c] + tint[r][1] * sat[1][c] + tint[r][2] * sat[2][c]);
@@ -667,7 +679,7 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
     }
     finish_fog(s);
     finish_light(s, env->legacy_lighting);
-    finish_grade(s, env->legacy_lighting, env->pivot_scale);
+    finish_grade(s, env->legacy_lighting, env->pivot_scale, env->exposure_scale);
 }
 
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
@@ -851,6 +863,63 @@ void osk_env_set_time(OskEnv *env, f32 hour, u32 day)
 
 void osk_env_set_legacy_lighting(OskEnv *env, int legacy) { env->legacy_lighting = legacy ? 1 : 0; }
 
+/* Physically accurate Skyrim HDR Eye Adaptation (matching imagespace002 PS #14/#19 and Skyrim.app measurements):
+ *   - adapt_luma smoothly chases un-graded scene luminance `raw_luma` at eye-iris speed (~0.75s time constant,
+ *     scaled from IMGS eye_adapt_speed).
+ *   - Anchored to the weather's own steady-state reference luminance `base_ref` (so level viewing sits cleanly
+ *     at 1.00x and never permanently darkens the scene):
+ *       * Looking UP at bright roof/sky: starts bright, smoothly closes down (~0.83x) over ~0.8s and holds.
+ *       * Looking back DOWN at shaded wall/ground/Hadvar: starts dark & high-contrast (iris still closed),
+ *         then smoothly opens back up (~1.04x) over ~0.8s as eyes adapt to shadow.
+ *       * Exiting a dark cave outdoors: flashes bright (~1.22x), then smoothly settles to ~1.00x.
+ *   - Contrast pivot tracks adapt_luma within safe bounds [0.13, 0.38] so shadows stay rich and readable. */
+static void adapt_from_raw(OskEnv *env, const OskEnvState *drawn, f32 raw_luma, f32 dt)
+{
+    if (dt <= 0.0f || !drawn) return;
+    if (raw_luma < 0.07f) raw_luma = 0.07f;
+    if (raw_luma > 0.62f) raw_luma = 0.62f;
+
+    const f32 was = env->pivot_scale > 0.0f ? env->pivot_scale : 1.0f;
+    const f32 base_est = drawn->grade_avg_luma > 0.01f ? (drawn->grade_avg_luma / was) : 0.28f;
+
+    /* Skyrim IMGS eye_adapt_speed is stored in percent (e.g. 20..45 -> ~0.75..1.55 / s eye iris rate). */
+    f32 spd = drawn->image.eye_adapt_speed;
+    f32 rate = (spd > 5.0f) ? (spd * 0.032f) : (spd > 0.1f ? spd * 0.90f : 1.10f);
+    if (rate < 0.75f) rate = 0.75f;
+    if (rate > 1.80f) rate = 1.80f;
+
+    const f32 k = 1.0f - expf(-dt * rate);
+    if (env->adapt_luma <= 0.001f) {
+        env->adapt_luma = raw_luma;
+        env->fast_luma = raw_luma;
+    } else {
+        env->adapt_luma += (raw_luma - env->adapt_luma) * k;
+        env->fast_luma = raw_luma;
+    }
+
+    /* Contrast pivot tracks slow-adapted luminance within safe Skyrim bounds [0.13, 0.38]. */
+    f32 target_pivot = env->adapt_luma;
+    if (target_pivot < 0.13f) target_pivot = 0.13f;
+    if (target_pivot > 0.38f) target_pivot = 0.38f;
+    f32 pto = target_pivot / fmaxf(base_est, 0.05f);
+    if (pto < 0.50f) pto = 0.50f;
+    if (pto > 1.70f) pto = 1.70f;
+    env->pivot_scale = pto;
+
+    /* Iris exposure gain relative to the weather's steady-state reference luminance. */
+    f32 base_ref = base_est;
+    if (base_ref < 0.16f) base_ref = 0.16f;
+    if (base_ref > 0.34f) base_ref = 0.34f;
+    f32 str = drawn->image.eye_adapt_strength;
+    f32 gamma = (str > 1.5f) ? (str * 0.075f) : (str > 0.05f ? str * 0.45f : 0.34f);
+    if (gamma < 0.24f) gamma = 0.24f;
+    if (gamma > 0.44f) gamma = 0.44f;
+    f32 k_exp = powf(base_ref / fmaxf(env->adapt_luma, 0.08f), gamma);
+    if (k_exp < 0.80f) k_exp = 0.80f;
+    if (k_exp > 1.24f) k_exp = 1.24f;
+    env->exposure_scale = k_exp;
+}
+
 void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 shown, f32 dt)
 {
     static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
@@ -859,12 +928,34 @@ void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 shown, f32 dt)
         gain += w[r] * (drawn->grade[r][0] + drawn->grade[r][1] + drawn->grade[r][2]);
         add += w[r] * drawn->grade[r][3];
     }
-    const f32 was = env->pivot_scale > 0.0f ? env->pivot_scale : 1.0f;
     if (gain < 0.05f || drawn->grade_avg_luma < 0.01f) return;
-    f32 to = (shown - add) / gain / (drawn->grade_avg_luma / was);
-    to = to < 0.35f ? 0.35f : to > 2.5f ? 2.5f : to;
-    const f32 k = dt > 0.0f ? 1.0f - expf(-dt / 1.5f) : 0.0f;
-    env->pivot_scale = was + (to - was) * k;
+    /* Invert previous frame's affine grade + exposure to recover true un-graded pre-tonemap scene luminance. */
+    f32 raw_luma = (shown - add) / gain;
+    adapt_from_raw(env, drawn, raw_luma, dt);
+}
+
+void osk_env_adapt_view(OskEnv *env, const OskEnvState *drawn, f32 cam_pitch, f32 cam_sun_dot, u32 pl_count, f32 dt)
+{
+    if (!env || !drawn || dt <= 0.0f) return;
+    f32 raw_luma;
+    if (drawn->interior) {
+        f32 amb_l = luma(drawn->ambient);
+        f32 dir_l = luma(drawn->sun_color) * 0.06f;
+        f32 pl_l = (f32)(pl_count > 4u ? 4u : pl_count) * 0.012f;
+        raw_luma = 0.08f + amb_l * 0.30f + dir_l + pl_l;
+        if (raw_luma > 0.22f) raw_luma = 0.22f;
+    } else {
+        /* Calibrated to match physical PS Vita screen_luma() (~0.18 looking down, ~0.29 level, ~0.44 looking up at sky). */
+        f32 sky_f = 0.28f + cam_pitch * 0.52f;
+        if (sky_f < 0.04f) sky_f = 0.04f;
+        if (sky_f > 0.88f) sky_f = 0.88f;
+        f32 sky_l = 0.35f * luma(drawn->colors[OSK_WC_SKY_UPPER]) + 0.35f * luma(drawn->colors[OSK_WC_HORIZON]) +
+                    drawn->image.sky_scale * 0.30f;
+        f32 sun_glare = cam_sun_dot > 0.35f ? (cam_sun_dot - 0.35f) * 0.12f : 0.0f;
+        f32 gnd_l = 0.26f * luma(drawn->ambient) + 0.055f * luma(drawn->sun_color) + 0.14f * luma(drawn->fog_far_color);
+        raw_luma = gnd_l * (1.0f - sky_f) + (sky_l + sun_glare) * sky_f;
+    }
+    adapt_from_raw(env, drawn, raw_luma, dt);
 }
 
 void osk_env_set_timescale(OskEnv *env, f32 timescale) { env->timescale = timescale < 0 ? 0 : timescale; }

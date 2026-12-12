@@ -41,13 +41,15 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     vUV = float2(dot(uMat[OSK_M_EXTRA0], q1), dot(uMat[OSK_M_EXTRA1], q1));
     float3 n = normalize(osk_world_dir(aNormal, uModel));
     float3 amb_part = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
-    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
+    float ndl = dot(n, uFrame[OSK_F_SUN_DIR].xyz);
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
 #else
     float4 cpos = osk_d_clip(uDraw, aPos.xyz);
     vUV = aPos.xy * float2(uMat[OSK_M_EXTRA0].x, uMat[OSK_M_EXTRA1].y) + float2(uMat[OSK_M_EXTRA0].w, uMat[OSK_M_EXTRA1].w);
     float3 n = normalize(aNormal);
     float3 amb_part = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
-    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uDraw[OSK_D_SUN].xyz));
+    float ndl = dot(n, uDraw[OSK_D_SUN].xyz);
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
 #ifdef OSK_PL4
     amb_part += osk_point_lights(osk_world_pos(aPos, uModel), normalize(osk_world_dir(aNormal, uModel)));
 #endif
@@ -55,13 +57,18 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     oPos = cpos;
     vWeights = aWeights;
     vFog = osk_fog(cpos);
-    sun_part *= osk_sunmap_vert_vis(cpos, uSunMap);
+    float sm_vis = osk_sunmap_vert_vis(cpos, uSunMap);
     half3 k = aColor.rgb * vFog.a;
 #ifdef OSK_NO_SHADOW
+    sun_part *= sm_vis;
     vLight = half4((half3)(amb_part + sun_part) * k, 1.0);
 #else
     float k_sh;
-    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
+    osk_shadow_vs_evsm_ndl(cpos, ndl, vShPos, k_sh);
+    /* Inside the near real-time EVSM box (k_sh -> 1), use ONLY real-time EVSM shadows so terrain matches
+     * road decals, cobbles, buildings & actors 100% (no dark coarse-sunmap ground under bright road decals!).
+     * Beyond the EVSM box (k_sh -> 0), smoothly hand off to the dynamic macro mountain sunmap! */
+    sun_part *= lerp(sm_vis, 1.0, k_sh);
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, 1.0);
     vSun = (half3)(sun_part * k_sh) * k;
 #endif

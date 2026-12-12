@@ -43,6 +43,8 @@ OskResult osk_magic_fx_init(const OskGpuApi *gpu, const OskMagicFxConfig *cfg);
 void osk_magic_fx_shutdown(void);
 /* Advances pooled particles and emits new ones from the magic state. */
 void osk_magic_fx_update(const OskMagic *m, f32 dt);
+/* Emits a billowing cone of dragon fire breath (hot yellow-orange flame core + dark smoke + embers) from `origin` along `dir`. */
+void osk_magic_fx_dragon_breath(const f32 origin[3], const f32 dir[3], f32 intensity);
 /* Appends this frame's sprites (camera-facing, budgeted). Returns draws added. */
 u32 osk_magic_fx_build_draws(const OskFrameView *v, OskDrawList *out);
 const OskMagicFxStats *osk_magic_fx_stats(void);

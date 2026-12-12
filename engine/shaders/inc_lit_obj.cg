@@ -131,8 +131,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #ifdef OSK_VERT_SHADOW
     /* Low ground shrubs, ferns & Whiterun yellow tundra grass (non-casting, height < 240 u):
-     * full real-time EVSM + macro sunmap shadows per vertex (0 fragment cost, zero pine self-shadow flicker!). */
-    sun_part *= osk_shadow_vert_vis(cpos, uShadowMap) * osk_sunmap_vert_vis(cpos, uSunMap);
+     * full real-time EVSM shadows per vertex (0 fragment cost, zero coarse sunmap mismatch inside shadow box!). */
+    sun_part *= osk_shadow_vert_vis(cpos, uShadowMap);
 #elif defined(OSK_TREE)
     /* Tall swaying trees (matches Skyrim bTreesReceiveShadows=0: zero pine self-shadow flicker!). */
     sun_part *= osk_sunmap_vert_vis(cpos, uSunMap);
@@ -155,7 +155,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
     half3 k = aColor.rgb * vFog.a;
     float k_sh;
-    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
+    osk_shadow_vs_evsm_ndl(cpos, ndl, vShPos, k_sh);
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
     vSun = (half3)(sun_part * k_sh) * k;
 #endif

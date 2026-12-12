@@ -2253,13 +2253,27 @@ static void d_ground_pose(Actor *a, f32 dt) {
     a->turn_w = 0.f;
     a->speed = 0.f;
 }
-/* Mouth (breath origin) and direction towards the target chest. [ASSUMED] head offset from the root. */
+/* Mouth (breath origin) and direction towards the target chest (uses live dragon head bone when animated). */
 static void d_breath_ray(const Actor *a, int air, f32 o[3], f32 dir[3]) {
-    f32 fx = sinf(a->heading), fy = cosf(a->heading), fwd = (air ? 380.f : 460.f) * a->scale;
-    o[0] = a->pos[0] + fx * fwd, o[1] = a->pos[1] + fy * fwd, o[2] = a->pos[2] + (air ? 60.f : 260.f) * a->scale;
+    const AnimSet *S = &G.sets[a->set];
+    f32 fx = sinf(a->heading), fy = cosf(a->heading);
+    if (a->model_valid && S->head_bone >= 0) {
+        const f32 *m = a->model[S->head_bone];
+        const f32 sn = sinf(a->heading), cs = cosf(a->heading);
+        o[0] = a->pos[0] + (cs * m[3] + sn * m[7]) * a->scale + fx * 95.f * a->scale;
+        o[1] = a->pos[1] + (-sn * m[3] + cs * m[7]) * a->scale + fy * 95.f * a->scale;
+        o[2] = a->pos[2] + m[11] * a->scale - 18.f * a->scale;
+    } else {
+        f32 fwd = (air ? 380.f : 460.f) * a->scale;
+        o[0] = a->pos[0] + fx * fwd, o[1] = a->pos[1] + fy * fwd, o[2] = a->pos[2] + (air ? 60.f : 260.f) * a->scale;
+    }
     f32 t[3] = {a->combat_target[0] - o[0], a->combat_target[1] - o[1], a->combat_target[2] + 90.f - o[2]};
     f32 l = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-    if (l < 1.f) { dir[0] = fx, dir[1] = fy, dir[2] = 0.f; return; }
+    if (l < 1.f || a->combat_reach <= 0.f) {
+        /* Scripted fly-by / tower roar breath: aim forward & slightly downward along dragon heading */
+        dir[0] = fx * 0.90f, dir[1] = fy * 0.90f, dir[2] = air ? -0.43f : -0.28f;
+        return;
+    }
     dir[0] = t[0] / l, dir[1] = t[1] / l, dir[2] = t[2] / l;
 }
 /* Inhale then exhale; breath ticks every 0.25 s in 15..80% of the exhale. Returns 1 when the exhale ended. */
@@ -2515,6 +2529,16 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
         else if (a->perched) d_play(a, idle, 1);
         else d_stop(a);
     }
+    /* Emit visible dragon fire breath stream during Alduin's scripted Helgen tower/hole/strafe fire clips! */
+    if (a->d_on && (a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_HOLEOUT || a->d_clip == CLIP_D_PROAR)) {
+        const f32 dur = d_dur(S, a->d_clip, 2.2f);
+        if (a->d_clip_t >= 0.08f * dur && a->d_clip_t <= 0.88f * dur && (a->d_tick -= dt) <= 0.f) {
+            a->d_tick = 0.05f;
+            f32 o[3], dir[3];
+            d_breath_ray(a, a->d_clip == CLIP_D_FLYOUT, o, dir);
+            if (G.dragon_fn) G.dragon_fn(G.dragon_user, a->ref_id, OSK_DRAGON_EV_BREATH_TICK, o, dir);
+        }
+    }
     a->d_clip_w = approach(a->d_clip_w, a->d_on ? 1.f : 0.f, dt * 3.f);
 }
 static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
@@ -2690,8 +2714,8 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (dragon_behave(a, S, player, col, dt)) return; /* T-CHARS4 */
     }
     if (!(a->q_once && a->qi_slot >= 0) && combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
-    if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
     if (a->q_tied) a->tied_slot = (s8)qidle_get(&G.sets[a->set], osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx"));
+    if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
     if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
         if (a->furn_state) furn_cancel(a);
         if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
@@ -3208,7 +3232,7 @@ static void anim_job(void *arg) {
                     osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
                 }
             }
-            if (a->q_dir == 1 && a->q_tied && a->tied_slot >= 0 && S->qidle[a->tied_slot].ok) { /* hands bound in front */
+            if (a->q_tied && !riding_clip(a) && a->tied_slot >= 0 && S->qidle[a->tied_slot].ok) { /* hands bound in front */
                 osk_anim_pose_bind(&S->skel, b->pb);
                 osk_anim_sample(&S->qidle[a->tied_slot].clip, 0.f, b->pb);
                 for (u32 i = 0; i < S->skel.bone_count && i < MAX_BONES; i++)
@@ -3703,8 +3727,18 @@ static int look_pick(Actor *a, const f32 player[3], f32 player_dz, const Actor *
         if (d < bd && fabsf(bh[2] - ah[2]) < 256.f) bd = d, best = spk[k];
     }
     if (best) { head_pos(best, t); *tref = best->ref_id; return 1; }
-    /* Cart riders without an active SetLookAt / speaker keep their authentic clip head motion (matches Skyrim.app). */
-    if (riding_clip(a)) return 0;
+    /* Cart riders gently glance at the nearby player (e.g. Ralof facing the prisoner on the Helgen cart). */
+    if (riding_clip(a)) {
+        f32 ah[3];
+        head_pos(a, ah);
+        f32 cdx = pe[0] - ah[0], cdy = pe[1] - ah[1];
+        if (cdx * cdx + cdy * cdy < 220.f * 220.f && fabsf(pe[2] - ah[2]) < 140.f) {
+            memcpy(t, pe, sizeof pe);
+            *tref = LOOK_PLAYER_REF;
+            return 1;
+        }
+        return 0;
+    }
     if (a->mode == MODE_FACE) { memcpy(t, pe, sizeof pe); *tref = LOOK_PLAYER_REF; return 1; }
     /* the player close by and in front: attention phases */
     f32 dx = player[0] - a->pos[0], dy = player[1] - a->pos[1];

@@ -8,8 +8,9 @@
 #include <math.h>
 #include <string.h>
 
-#define MAX_PARTICLES 64
-#define MAX_CANDIDATES 128
+#define MAX_PARTICLES 192
+#define MAX_CANDIDATES 256
+#define FX_SMOKE_ID 254u
 
 typedef struct Particle {
     f32 pos[3], vel[3];
@@ -28,6 +29,7 @@ static struct {
     const OskGpuApi *gpu;
     OskMagicFxConfig cfg;
     OskGpuMesh mesh[OSK_MAGIC_FX_COUNT][2]; /* [family][0 full, 1 dim] */
+    OskGpuMesh smoke_mesh[2];               /* alpha-blended billowing soot/ash smoke for dragon fire breath */
     Particle part[MAX_PARTICLES];
     Sprite cand[MAX_CANDIDATES];
     u32 cand_n;
@@ -49,9 +51,9 @@ static const u8 kPal[OSK_MAGIC_FX_COUNT][2][4] = {
 };
 
 void osk_magic_fx_default_config(OskMagicFxConfig *c) {
-    c->px_budget = 30000.f;
-    c->max_sprite_px = 36.f;
-    c->max_sprites = 40;
+    c->px_budget = 120000.f;
+    c->max_sprite_px = 135.f;
+    c->max_sprites = 96;
     c->viewport_h = 544.f;
 }
 
@@ -69,8 +71,8 @@ static u16 f32_to_half(f32 f) {
     return (u16)(s | ((e - 112) << 10) | (m >> 13));
 }
 
-/* 9-vertex disc in the local XZ plane (normal +Y), radius 1. */
-static OskGpuMesh make_disc(const u8 core[4], const u8 rim[4], f32 alpha) {
+/* 9-vertex disc in the local XZ plane (normal +Y), radius 1. additive=1 -> SRC_ALPHA/ONE, 0 -> SRC_ALPHA/INV_SRC_ALPHA. */
+static OskGpuMesh make_disc_ex(const u8 core[4], const u8 rim[4], f32 alpha, int additive) {
     const u32 nv = 9, ni = 24;
     const u32 sub_off = 112, mat_off = 160, vtx_off = 272, idx_off = 464, size = 512;
     void *cookie = NULL;
@@ -101,7 +103,7 @@ static OskGpuMesh make_disc(const u8 core[4], const u8 rim[4], f32 alpha) {
                 OSK_MAT_TWO_SIDED;
     mt->shader_class = OSK_SHADER_EFFECT;
     mt->blend_src = 6; /* SRC_ALPHA */
-    mt->blend_dst = 0; /* ONE: additive */
+    mt->blend_dst = additive ? 0 : 7; /* 0 = ONE (additive), 7 = INV_SRC_ALPHA (smoke) */
     mt->uv_scale[0] = mt->uv_scale[1] = 1.f;
     mt->emissive[0] = mt->emissive[1] = mt->emissive[2] = 1.f;
     mt->emissive[3] = 1.f;
@@ -138,12 +140,16 @@ OskResult osk_magic_fx_init(const OskGpuApi *gpu, const OskMagicFxConfig *cfg) {
     else osk_magic_fx_default_config(&X.cfg);
     X.gpu = gpu;
     X.rng = 0x4D31u;
-    if (gpu && gpu->mesh_alloc && gpu->mesh_create)
+    if (gpu && gpu->mesh_alloc && gpu->mesh_create) {
         for (int f = 1; f < OSK_MAGIC_FX_COUNT; f++)
             for (int d = 0; d < 2; d++) {
-                X.mesh[f][d] = make_disc(kPal[f][0], kPal[f][1], d ? 0.35f : 1.f);
+                X.mesh[f][d] = make_disc_ex(kPal[f][0], kPal[f][1], d ? 0.38f : 1.f, 1);
                 if (X.mesh[f][d]) X.st.meshes++;
             }
+        static const u8 kSmokeCore[4] = {28, 22, 18, 175}, kSmokeRim[4] = {16, 12, 10, 0};
+        X.smoke_mesh[0] = make_disc_ex(kSmokeCore, kSmokeRim, 0.85f, 0);
+        X.smoke_mesh[1] = make_disc_ex(kSmokeCore, kSmokeRim, 0.42f, 0);
+    }
     X.ok = 1;
     OSK_LOGI("magic fx: %u glow meshes (512 B each), budget %.0f px^2, sprite cap %.0f px, %u draws", X.st.meshes,
              (double)X.cfg.px_budget, (double)X.cfg.max_sprite_px, X.cfg.max_sprites);
@@ -151,10 +157,13 @@ OskResult osk_magic_fx_init(const OskGpuApi *gpu, const OskMagicFxConfig *cfg) {
 }
 
 void osk_magic_fx_shutdown(void) {
-    if (X.gpu && X.gpu->mesh_destroy)
+    if (X.gpu && X.gpu->mesh_destroy) {
         for (int f = 0; f < OSK_MAGIC_FX_COUNT; f++)
             for (int d = 0; d < 2; d++)
                 if (X.mesh[f][d]) X.gpu->mesh_destroy(X.gpu->user, X.mesh[f][d]);
+        for (int d = 0; d < 2; d++)
+            if (X.smoke_mesh[d]) X.gpu->mesh_destroy(X.gpu->user, X.smoke_mesh[d]);
+    }
     memset(&X, 0, sizeof X);
 }
 
@@ -282,6 +291,32 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
     }
 }
 
+void osk_magic_fx_dragon_breath(const f32 origin[3], const f32 dir[3], f32 intensity) {
+    if (!X.ok || !origin || !dir || intensity <= 0.01f) return;
+    /* Layered Skyrim-style dragon fire stream: hot yellow-orange core jets + wide outer flames + billowing dark smoke. */
+    const f32 spd = 1050.f;
+    for (int i = 0; i < 4; i++) {
+        const f32 spread = (i < 2) ? 140.f : 260.f;
+        f32 p[3] = {origin[0] + dir[0] * (15.f * (f32)i), origin[1] + dir[1] * (15.f * (f32)i),
+                    origin[2] + dir[2] * (15.f * (f32)i)};
+        f32 v[3] = {dir[0] * spd + (frand() - 0.5f) * spread,
+                    dir[1] * spd + (frand() - 0.5f) * spread,
+                    dir[2] * spd + (frand() - 0.5f) * spread + 55.f};
+        emit(p, v, 0.55f + 0.35f * frand(), 24.f * intensity, (95.f + 45.f * frand()) * intensity,
+             OSK_MAGIC_FX_FIRE, (u8)(i >= 2), 1);
+    }
+    /* Billowing rising dark ash/smoke clouds enveloping the outer flame plume */
+    for (int i = 0; i < 2; i++) {
+        f32 p[3] = {origin[0] + dir[0] * 60.f + (frand() - 0.5f) * 35.f,
+                    origin[1] + dir[1] * 60.f + (frand() - 0.5f) * 35.f,
+                    origin[2] + dir[2] * 60.f + (frand() - 0.5f) * 35.f};
+        f32 v[3] = {dir[0] * (spd * 0.65f) + (frand() - 0.5f) * 280.f,
+                    dir[1] * (spd * 0.65f) + (frand() - 0.5f) * 280.f,
+                    dir[2] * (spd * 0.65f) + 120.f + 90.f * frand()};
+        emit(p, v, 0.95f + 0.55f * frand(), 42.f * intensity, 150.f * intensity, (u8)FX_SMOKE_ID, (u8)i, 2);
+    }
+}
+
 static u64 sort_key(f32 dist, const OskFrameView *v) {
     f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
     f32 t = (dist - v->z_near) / range;
@@ -313,7 +348,7 @@ u32 osk_magic_fx_build_draws(const OskFrameView *v, OskDrawList *out) {
             f32 px = size * proj_scale / dist;
             if (px > X.cfg.max_sprite_px) { size *= X.cfg.max_sprite_px / px; px = X.cfg.max_sprite_px; X.st.shrunk++; }
             f32 area = 3.14159f * px * px;
-            OskGpuMesh g = X.mesh[s->fx][s->dim];
+            OskGpuMesh g = (s->fx == FX_SMOKE_ID) ? X.smoke_mesh[s->dim] : X.mesh[s->fx][s->dim];
             if (!g || X.st.draws >= X.cfg.max_sprites || X.st.est_px + area > X.cfg.px_budget || out->count >= out->capacity) {
                 X.st.dropped_budget++;
                 continue;

@@ -485,7 +485,7 @@ static void set_state(int st) {
                                    : (st & GFX_ST_DEPTH_EQUAL) ? SCE_GXM_DEPTH_FUNC_EQUAL
                                                                : SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     if (diff & GFX_ST_DECAL) {
-        if (st & GFX_ST_DECAL) sceGxmSetFrontDepthBias(c, -1, -1);
+        if (st & GFX_ST_DECAL) sceGxmSetFrontDepthBias(c, -2, -4);
         else sceGxmSetFrontDepthBias(c, 0, 0);
     }
     g_gfx.cur_state = st;
@@ -1749,10 +1749,11 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         s_pl[i] = 0;
         s_pl_shed[i] = 1;
     }
-    /* Route interiors, night, distant LOD, non-shv alpha-tested cut-outs, and out-of-box draws (including lit_shv_v
-     * and foliage_shv_v plants beyond the near shadow box -> zero wasted vertex texture fetches!) to *_nosh. */
+    /* Route interiors, night, distant LOD, out-of-box draws, and two-sided non-decal alpha-tested foliage/clutter
+     * (excluding vertex-shadowed shrubs `is_shv` and single-sided/decal road skirts) to *_nosh for locked 60 FPS. */
     const int is_shv = d->program >= 0 && gfx_program(d->program)->is_shv;
-    if (!gfx_shadow_active() || it->lod || (!it->bones && pass == OSK_PASS_ALPHA_TEST && !is_shv)) {
+    const int is_decal_at = (d->state & GFX_ST_DECAL) || !(d->state & GFX_ST_TWO_SIDED);
+    if (!gfx_shadow_active() || it->lod || (!it->bones && pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at)) {
         s_nosh[i] = 1;
     } else {
         const f32 *sp = d->vb2 ? d->sphere : m->sphere;
@@ -2805,6 +2806,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     u32 skipped;
                     u32 nr = osk_mesh_cell_runs(cr, it->lod_cell_mask, runs, &skipped);
                     g_gfx_extra_building.lod_range_tris_skipped += skipped;
+                    /* Push partially covered L4 terrain LOD slightly back in depth so any cell-straddling L4 triangle
+                     * loses the depth test cleanly to full-detail terrain (zero ground Z-fighting!). */
+                    const int lod_bias = (nr > 0 && !(d->state & GFX_ST_DECAL));
+                    if (lod_bias) sceGxmSetFrontDepthBias(g_gfx.ctx, 2, 4);
                     for (u32 r = 0; r < nr; r++) {
                         GfxSubDraw rd = *d;
                         rd.ib = m->lod_ib + runs[r].index_first;
@@ -2812,6 +2817,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                         abi_draw(it, m, &rd, prog, view, frame_ub, blk);
                         g_gfx_extra_building.lod_range_draws++;
                     }
+                    if (lod_bias) sceGxmSetFrontDepthBias(g_gfx.ctx, 0, 0);
                 } else {
                     abi_draw(it, m, d, prog, view, frame_ub, blk);
                 }

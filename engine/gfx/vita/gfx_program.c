@@ -465,8 +465,8 @@ int gfx_program_at_split(int idx, int *depth, int *colour) {
             const char *cf = !strcmp(p->fname, "lit_snow_at_f") ? "lit_snow_f"
                              : !strcmp(p->fname, "lit_at_nosh_f") ? "lit_nosh_f" : "lit_f";
             /* Depth prepass (at_depth_f) ignores lighting/shadows: skip vertex EVSM shadow/sunmap texture fetches! */
-            const char *dvs = !strcmp(vs, "lit_shv_v") ? "lit_nosh_v"
-                              : !strcmp(vs, "lit_shv_inst_v") ? "lit_nosh_inst_v"
+            const char *dvs = (!strcmp(vs, "lit_shv_v") || !strcmp(vs, "lit_v")) ? "lit_nosh_v"
+                              : (!strcmp(vs, "lit_shv_inst_v") || !strcmp(vs, "lit_inst_v")) ? "lit_nosh_inst_v"
                               : !strcmp(vs, "foliage_shv_v") ? "foliage_nosoft_v"
                               : !strcmp(vs, "foliage_shv_inst_v") ? "foliage_nosoft_inst_v" : vs;
             d = twin_get(dvs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);

@@ -4155,7 +4155,7 @@ void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *
         const u8 *hid = we_mask(ci + 1u);
         for (u32 i = 0; i < s->nren; i++) {
             const f32 sr = s->sr[i];
-            if (sr < 600.0f) continue; /* only colossal mountain/citadel-scale landmarks */
+            if (sr < 1400.0f) continue; /* only colossal mountain/citadel-scale landmarks (local towers/walls use EVSM) */
             const u32 ri = s->ref_src[i];
             if (hid && hid[ri]) continue;
             if (s->refs[ri].flags & skip_flags) continue;

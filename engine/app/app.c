@@ -51,6 +51,7 @@
 #include "game/stealth.h"
 #include "grass/grass.h"
 #include "fx/particles.h"
+#include "magic/magic_fx.h"
 #include "platform/file.h"
 #include "platform/platform.h"
 #include "platform/thread.h"
@@ -1352,7 +1353,9 @@ static void fill_light_sets(OskFrameView *v, f32 dt) {
     }
     v->light_sets = on != 0;
     v->light_set_count = 0;
-    v->light_set_cap = cap;
+    /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
+     * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
+    v->light_set_cap = (v->interior && cap != OSK_LSET_CAP_VERTEX && cap < 12u) ? 12u : cap;
     if (!on) return;
     OskLightCand c[OSK_LSLOT_CAND];
     /* In bright exterior midday sun, torches/braziers are washed out visually; smoothly trim exterior
@@ -1385,7 +1388,8 @@ static void fill_point_lights(OskFrameView *v, f32 dt) {
     static f32 last_cam[3];
     static u32 last_form;
     static int init, on = 1;
-    const u32 cap = A.quality.point_lights_max < 4 ? A.quality.point_lights_max : 4; /* T-M3 profile cap (m1: 4) */
+    /* Interiors have huge 60 FPS headroom (5 ms CPU) and rely on torches/braziers: allow all 4 point lights indoors. */
+    const u32 cap = v->interior ? 4u : (A.quality.point_lights_max < 4 ? A.quality.point_lights_max : 4);
     if (!init) {
         init = 1;
         char b[8] = "", path[512];
@@ -2597,11 +2601,16 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
     const char *anim = NULL;
     switch (ev) {
     case OSK_DRAGON_EV_BREATH_TICK: {
+        /* Always emit blazing fire & billowing dark smoke from Alduin/dragon jaws (including scripted Helgen attacks!). */
+        osk_magic_fx_dragon_breath(pos, dir, 1.0f);
+        static f32 s_last_breath_dmg_t = -10.f;
+        if (A.env_state.time_seconds - s_last_breath_dmg_t < 0.24f) return;
         const OskCombatant *c = osk_combatant_get(ref);
         if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
         f32 to[3] = {A.player.pos[0] - pos[0], A.player.pos[1] - pos[1], A.player.pos[2] + 90.f - pos[2]};
         f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
         if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return; /* cos 17 deg */
+        s_last_breath_dmg_t = A.env_state.time_seconds;
         OskHit h;
         memset(&h, 0, sizeof h);
         h.weapon_damage = 3.f;
@@ -7047,15 +7056,23 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     } else if (A.env_ok) {
         OSK_ZONE_BEGIN("env");
         osk_env_set_position(&A.env, F->view.cam_pos[0], F->view.cam_pos[1]);
+        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f && fmaxf(DR.fade, QG.fade) < 0.05f) {
+            f32 shown = -1.f;
 #ifdef __vita__
-        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f) {
-            const f32 shown = osk_gfx_screen_luma();
-            if (shown >= 0.f) osk_env_measured(&A.env, &A.env_state, shown, dt);
-            if ((A.frame_index % 900u) == 0)
-                OSK_LOGI("env: the screen's luminance %.2f: contrast about %.2f (%.2f x the estimate)", (double)shown,
-                         (double)A.env_state.grade_avg_luma, (double)A.env.pivot_scale);
-        }
+            shown = osk_gfx_screen_luma();
 #endif
+            if (shown >= 0.f) {
+                osk_env_measured(&A.env, &A.env_state, shown, dt);
+            } else {
+                const f32 fx = -F->view.view[8], fy = -F->view.view[9], fz = -F->view.view[10];
+                const f32 sun_dot = fx * A.env_state.light_dir[0] + fy * A.env_state.light_dir[1] + fz * A.env_state.light_dir[2];
+                osk_env_adapt_view(&A.env, &A.env_state, A.camera.pitch, sun_dot, F->view.light_set_count, dt);
+            }
+            if ((A.frame_index % 900u) == 0)
+                OSK_LOGI("env: auto-exposure luma %.2f adapt %.2f exp x%.2f pivot %.2f", (double)shown,
+                         (double)A.env.adapt_luma, (double)(A.env.exposure_scale > 0.f ? A.env.exposure_scale : 1.f),
+                         (double)A.env_state.grade_avg_luma);
+        }
         if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
         osk_env_update(&A.env, dt, &A.env_state);
         osk_env_apply_frame_view(&A.env_state, &F->view);

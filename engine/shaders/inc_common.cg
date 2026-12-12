@@ -292,13 +292,26 @@ half osk_shadow_evsm_raw(float3 sh, sampler2D uShadowMap)
     return saturate(p * (half)1.14 - (half)0.14);
 }
 
-/* Compute linear shadow (u, v, biased_z * 4 - 2) and smooth shadow-box edge fade in the vertex shader. */
+/* Compute linear shadow (u, v, biased_z * 4 - 2) and smooth shadow-box edge fade in the vertex shader.
+ * Slope-scaled receiver bias (uFrame[OSK_F_SHADOW_PARAMS].y + .w * (1 - sat(ndl))^2):
+ *   - Flat ground facing sun (ndl ~ 0.85): minimal ~4 u bias -> razor-tight boot/cart/building contact!
+ *   - Grazing curved stone towers & stairs (ndl ~ 0.1..0.4): ~22 u bias -> ZERO blobby EVSM self-shadow acne! */
+void osk_shadow_vs_evsm_ndl(float4 cpos, float ndl, out float3 sh_out, out float k_sh)
+{
+    float3 sh = osk_shadow_coord(cpos);
+    float bias = uFrame[OSK_F_SHADOW_PARAMS].y + uFrame[OSK_F_SHADOW_PARAMS].w * (1.0 - saturate(ndl));
+    sh_out = float3(sh.x, sh.y, (sh.z - bias) * 4.0 - 2.0);
+    float2 e2 = abs(sh.xy - 0.5);
+    /* Wide 31% smooth shadow-box edge feather (~650 u) -> shadows melt gently into view with zero edge pop-in! */
+    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
+    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
+}
 void osk_shadow_vs_evsm(float4 cpos, out float3 sh_out, out float k_sh)
 {
     float3 sh = osk_shadow_coord(cpos);
     sh_out = float3(sh.x, sh.y, (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 4.0 - 2.0);
     float2 e2 = abs(sh.xy - 0.5);
-    /* Wide 31% smooth shadow-box edge feather (~650 u) -> shadows melt gently into view with zero edge pop-in! */
     float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
     float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
     k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;

@@ -100,11 +100,11 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->mesh_lod_px = 2.0f;  /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
         q->nm_lod_px = 512.f;   /* hero close-up normal maps outdoors; full 48px normal maps inside interiors */
         q->gov_budget_ms = 15.4f;
-        q->ptc_max = 512;       /* caps Whiterun Gildergreen/market close-up fill spikes while keeping crisp fire/mist */
-        q->ptc_emitters = 32;
+        q->ptc_max = 576;       /* crisp burning Helgen SmokeFX & brazier plumes while keeping Whiterun 60 FPS */
+        q->ptc_emitters = 36;
         q->ptc_radius = 3072.f;
-        q->ptc_px = 32000.f;
-        q->ptc_birth = 0.7f;
+        q->ptc_px = 36000.f;
+        q->ptc_birth = 0.75f;
         q->gov_base_ms = 5.6f;
         q->gov_max_px = 25.f;   /* size-tiered: >=180u architecture stays to 13.5px (2x further!), >=50u props to 21px, <50u tiny clutter trims first */
         q->gov_lod_max = 6.5f;  /* crisp mid/far silhouettes + >120px hero/tree protection <=2.2px at locked 60 FPS */

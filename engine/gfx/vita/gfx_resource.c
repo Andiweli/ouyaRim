@@ -477,11 +477,11 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
         abi_pair(m, layout, blend, &vs, &fs);
         /* Low ground shrubs, ferns & Whiterun yellow tundra grass (height < 240 u, excluded from shadow casters)
          * receive full real-time EVSM + macro sunmap shadows per vertex (0 fragment cost, zero pine self-shadow flicker!). */
-        if (!synth && height_u > 0.0f && height_u < 240.0f) {
+        if (!synth && height_u > 8.0f && height_u < 240.0f && !(m->flags & OSK_MAT_DECAL)) {
             if (!strcmp(vs, "foliage_v")) {
                 vs = "foliage_shv_v";
                 fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
-            } else if (!strcmp(vs, "lit_v") && at) {
+            } else if (!strcmp(vs, "lit_v") && at && (m->flags & OSK_MAT_TWO_SIDED)) {
                 vs = "lit_shv_v";
                 fs = "lit_at_nosh_f";
             }

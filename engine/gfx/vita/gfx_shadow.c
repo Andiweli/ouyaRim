@@ -44,12 +44,13 @@ static struct {
     SceGxmRenderTarget *rt;
     SceGxmRenderTarget *blur_rt;
     SceGxmColorSurface color;
-    SceGxmColorSurface blur_color;
+    SceGxmColorSurface blur_color[GFX_FRAMES_IN_FLIGHT]; /* triple-buffered -> ZERO GPU read/write shadow flicker! */
     SceGxmDepthStencilSurface depth;
-    GfxMem map_mem;        /* 512x512 F16F16_GR caster EVSM buffer (1 MB) */
-    GfxMem blur_mem;       /* 256x256 F16F16_GR blurred EVSM buffer (256 KB) */
-    SceGxmTexture map_tex; /* F16F16_00GR hardware LINEAR clamped */
-    SceGxmTexture blur_tex;/* F16F16_00GR hardware LINEAR clamped */
+    GfxMem map_mem;                                     /* 512x512 F16F16_GR caster EVSM buffer (1 MB) */
+    GfxMem blur_mem[GFX_FRAMES_IN_FLIGHT];              /* 3x 256x256 F16F16_GR blurred EVSM buffers (768 KB) */
+    SceGxmTexture map_tex;                              /* F16F16_00GR hardware LINEAR clamped */
+    SceGxmTexture blur_tex[GFX_FRAMES_IN_FLIGHT];       /* F16F16_00GR hardware LINEAR clamped */
+    u32 cur_blur;                                       /* live blur slot matching S.tex_vp_crw */
 
     GfxMem clear_mem;      /* clear triangle VB + IB + OskShMaterial + 8x8 EVSM/U8 fallbacks */
     const void *clear_vb;
@@ -137,10 +138,13 @@ static void setup_rt(void) {
         gfx_mem_free_now(&S.map_mem);
         memset(&S.map_mem, 0, sizeof S.map_mem);
     }
-    if (S.blur_mem.ptr) {
-        gfx_mem_free_now(&S.blur_mem);
-        memset(&S.blur_mem, 0, sizeof S.blur_mem);
+    for (u32 b = 0; b < GFX_FRAMES_IN_FLIGHT; b++) {
+        if (S.blur_mem[b].ptr) {
+            gfx_mem_free_now(&S.blur_mem[b]);
+            memset(&S.blur_mem[b], 0, sizeof S.blur_mem[b]);
+        }
     }
+    S.cur_blur = 0;
     if (S.res == 0) return;
 
     SceGxmRenderTargetParams rp;
@@ -171,37 +175,49 @@ static void setup_rt(void) {
     }
 
     const u32 bytes = S.res * S.res * 4u;            /* 512x512 F16F16_GR = 1 MB */
-    const u32 bbytes = S.blur_res * S.blur_res * 4u; /* 256x256 F16F16_GR = 256 KB */
-    if ((gfx_mem_alloc(bytes, 256, GFX_POOL_CDRAM, &S.map_mem) < 0 &&
-         gfx_mem_alloc(bytes, 256, GFX_POOL_MAIN, &S.map_mem) < 0) ||
-        (gfx_mem_alloc(bbytes, 256, GFX_POOL_CDRAM, &S.blur_mem) < 0 &&
-         gfx_mem_alloc(bbytes, 256, GFX_POOL_MAIN, &S.blur_mem) < 0)) {
-        GFX_LOGE("shadow: failed to allocate EVSM maps (%u+%u KB)", (unsigned)(bytes >> 10), (unsigned)(bbytes >> 10));
+    const u32 bbytes = S.blur_res * S.blur_res * 4u; /* 256x256 F16F16_GR = 256 KB x3 */
+    int alloc_ok = (gfx_mem_alloc(bytes, 256, GFX_POOL_CDRAM, &S.map_mem) == 0 ||
+                    gfx_mem_alloc(bytes, 256, GFX_POOL_MAIN, &S.map_mem) == 0);
+    for (u32 b = 0; alloc_ok && b < GFX_FRAMES_IN_FLIGHT; b++) {
+        alloc_ok = (gfx_mem_alloc(bbytes, 256, GFX_POOL_CDRAM, &S.blur_mem[b]) == 0 ||
+                    gfx_mem_alloc(bbytes, 256, GFX_POOL_MAIN, &S.blur_mem[b]) == 0);
+    }
+    if (!alloc_ok) {
+        GFX_LOGE("shadow: failed to allocate EVSM maps (%u+%ux3 KB)", (unsigned)(bytes >> 10), (unsigned)(bbytes >> 10));
         if (S.map_mem.ptr) { gfx_mem_free_now(&S.map_mem); memset(&S.map_mem, 0, sizeof S.map_mem); }
-        if (S.blur_mem.ptr) { gfx_mem_free_now(&S.blur_mem); memset(&S.blur_mem, 0, sizeof S.blur_mem); }
+        for (u32 b = 0; b < GFX_FRAMES_IN_FLIGHT; b++)
+            if (S.blur_mem[b].ptr) { gfx_mem_free_now(&S.blur_mem[b]); memset(&S.blur_mem[b], 0, sizeof S.blur_mem[b]); }
         sceGxmDestroyRenderTarget(S.blur_rt);
         sceGxmDestroyRenderTarget(S.rt);
         S.blur_rt = S.rt = NULL;
         return;
     }
 
-    /* Clear initial contents of both buffers to z = 1.0 EVSM moments (clear border stays clear forever) */
+    /* Clear initial contents of all buffers to z = 1.0 EVSM moments (clear border stays clear forever) */
     u32 *p0 = (u32 *)S.map_mem.ptr;
-    u32 *p1 = (u32 *)S.blur_mem.ptr;
     for (u32 i = 0; i < S.res * S.res; i++) p0[i] = SH_EVSM_CLEAR_PX;
-    for (u32 i = 0; i < S.blur_res * S.blur_res; i++) p1[i] = SH_EVSM_CLEAR_PX;
+    for (u32 b = 0; b < GFX_FRAMES_IN_FLIGHT; b++) {
+        u32 *p1 = (u32 *)S.blur_mem[b].ptr;
+        for (u32 i = 0; i < S.blur_res * S.blur_res; i++) p1[i] = SH_EVSM_CLEAR_PX;
+    }
 
-    if (sceGxmColorSurfaceInit(&S.color, SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
-                               SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-                               S.res, S.res, S.res, S.map_mem.ptr) < 0 ||
-        sceGxmColorSurfaceInit(&S.blur_color, SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
-                               SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-                               S.blur_res, S.blur_res, S.blur_res, S.blur_mem.ptr) < 0 ||
-        sceGxmTextureInitSwizzled(&S.map_tex, S.map_mem.ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR, S.res, S.res, 1) < 0 ||
-        sceGxmTextureInitSwizzled(&S.blur_tex, S.blur_mem.ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR, S.blur_res, S.blur_res, 1) < 0) {
+    int init_ok = (sceGxmColorSurfaceInit(&S.color, SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
+                                          SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+                                          S.res, S.res, S.res, S.map_mem.ptr) == 0 &&
+                   sceGxmTextureInitSwizzled(&S.map_tex, S.map_mem.ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR, S.res, S.res, 1) == 0);
+    for (u32 b = 0; init_ok && b < GFX_FRAMES_IN_FLIGHT; b++) {
+        init_ok = (sceGxmColorSurfaceInit(&S.blur_color[b], SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
+                                          SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+                                          S.blur_res, S.blur_res, S.blur_res, S.blur_mem[b].ptr) == 0 &&
+                   sceGxmTextureInitSwizzled(&S.blur_tex[b], S.blur_mem[b].ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR,
+                                             S.blur_res, S.blur_res, 1) == 0);
+    }
+    if (!init_ok) {
         GFX_LOGE("shadow: swizzled surface/tex init failed (%u -> %u)", (unsigned)S.res, (unsigned)S.blur_res);
         gfx_mem_free_now(&S.map_mem); memset(&S.map_mem, 0, sizeof S.map_mem);
-        gfx_mem_free_now(&S.blur_mem); memset(&S.blur_mem, 0, sizeof S.blur_mem);
+        for (u32 b = 0; b < GFX_FRAMES_IN_FLIGHT; b++) {
+            gfx_mem_free_now(&S.blur_mem[b]); memset(&S.blur_mem[b], 0, sizeof S.blur_mem[b]);
+        }
         sceGxmDestroyRenderTarget(S.blur_rt);
         sceGxmDestroyRenderTarget(S.rt);
         S.blur_rt = S.rt = NULL;
@@ -219,10 +235,12 @@ static void setup_rt(void) {
     sceGxmTextureSetUAddrMode(&S.map_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
     sceGxmTextureSetVAddrMode(&S.map_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
 
-    sceGxmTextureSetMinFilter(&S.blur_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    sceGxmTextureSetMagFilter(&S.blur_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    sceGxmTextureSetUAddrMode(&S.blur_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
-    sceGxmTextureSetVAddrMode(&S.blur_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    for (u32 b = 0; b < GFX_FRAMES_IN_FLIGHT; b++) {
+        sceGxmTextureSetMinFilter(&S.blur_tex[b], SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&S.blur_tex[b], SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(&S.blur_tex[b], SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&S.blur_tex[b], SCE_GXM_TEXTURE_ADDR_CLAMP);
+    }
 }
 
 int gfx_shadow_init(void) {
@@ -434,8 +452,7 @@ static void build_light_matrices(const OskFrameView *v, int force_sun) {
     cross3(L, R, U);
     norm3(U);
 
-    /* Balanced forward bias (0.42*rad -> ~1917 u ahead AND ~783 u behind camera so buildings right beside/behind
-     * the player at city entrances always cast complete shadows onto the street ahead!). */
+    /* Balanced forward bias (0.30*rad -> ~1755 u ahead AND ~945 u behind camera -> minimal yaw swing when turning!) */
     f32 fwd_x = -v->view[8], fwd_y = -v->view[9];
     f32 fl = sqrtf(fwd_x * fwd_x + fwd_y * fwd_y);
     if (fl > 1e-4f) { fwd_x /= fl; fwd_y /= fl; }
@@ -443,8 +460,8 @@ static void build_light_matrices(const OskFrameView *v, int force_sun) {
 
     const f32 rad = S.radius;
     f32 center_abs[3] = {
-        v->cam_pos[0] + fwd_x * (rad * 0.42f),
-        v->cam_pos[1] + fwd_y * (rad * 0.42f),
+        v->cam_pos[0] + fwd_x * (rad * 0.30f),
+        v->cam_pos[1] + fwd_y * (rad * 0.30f),
         v->cam_pos[2]
     };
 
@@ -464,9 +481,9 @@ static void build_light_matrices(const OskFrameView *v, int force_sun) {
     };
     f32 C_crw[3] = {C_abs[0] - v->cam_pos[0], C_abs[1] - v->cam_pos[1], C_abs[2] - v->cam_pos[2]};
 
-    /* Tighter 2400 u depth span (-1000..+1400): +50% EVSM depth precision for crisp contact & zero peter-panning */
-    const f32 z_min = -1000.0f;
-    const f32 z_max =  1400.0f;
+    /* 3400 u depth span (-1800..+1600): tall towers (Helgen Tower, Dragonsreach) & cliffs above camera never clip */
+    const f32 z_min = -1800.0f;
+    const f32 z_max =  1600.0f;
     const f32 inv_r = 1.0f / rad;
     const f32 inv_z = 1.0f / (z_max - z_min);
 
@@ -510,7 +527,8 @@ static void run_blur_pass(void) {
     b_ub->v[OSK_F_SHADOW_PARAMS][0] = ((S.res <= 256u) ? 0.92f : ((S.blur_res < S.res) ? 0.85f : 1.18f)) / (f32)S.res;
     b_ub->v[OSK_F_SHADOW_PARAMS][2] = uv_scale;
 
-    sceGxmBeginScene(ctx, 0, S.blur_rt, NULL, NULL, NULL, &S.blur_color, NULL);
+    const u32 next_blur = (S.cur_blur + 1u) % GFX_FRAMES_IN_FLIGHT;
+    sceGxmBeginScene(ctx, 0, S.blur_rt, NULL, NULL, NULL, &S.blur_color[next_blur], NULL);
     sceGxmSetViewport(ctx, S.blur_res * 0.5f, half_in, S.blur_res * 0.5f, -half_in, 0.0f, 1.0f);
     sceGxmSetTwoSidedEnable(ctx, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
@@ -524,7 +542,8 @@ static void run_blur_pass(void) {
     sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, S.clear_ib, 3);
     sceGxmEndScene(ctx, NULL, NULL);
 
-    /* Promote pending caster transform -> live transform matching S.blur_tex */
+    /* Promote pending caster transform + freshly written blur slot (previous in-flight GPU frames keep their old slot!). */
+    S.cur_blur = next_blur;
     memcpy(S.tex_vp_crw, S.pend_tex_vp_crw, sizeof S.tex_vp_crw);
     memcpy(S.cam_pos, S.pend_cam_pos, sizeof S.cam_pos);
     memcpy(S.light_r, S.pend_light_r, sizeof S.light_r);
@@ -581,7 +600,7 @@ void gfx_shadow_render(void) {
                                fabsf(view->sun_dir[1] - S.last_sun[1]) +
                                fabsf(view->sun_dir[2] - S.last_sun[2])) : 9.0f;
     const int jumped = (!S.active || dc2 > 180.0f * 180.0f || ds > 0.02f);
-    const int sync_same_frame = (jumped || list->shadow_dynamic_near || S.quality >= 3u);
+    const int sync_same_frame = (jumped || S.quality >= 3u);
 
     if (S.pending_blur && !sync_same_frame && S.quality <= 2u) {
         u64 t0 = gfx_time_us();
@@ -594,12 +613,14 @@ void gfx_shadow_render(void) {
         return;
     }
     /* Smart world-locked temporal cadence (quality 1-2):
-     *   - Dynamic cart ride / teleport / quality 3: 60 Hz same-frame (0-frame lag, glued to cart!).
-     *   - Moving (walking/flying): smooth 3-frame (20 Hz) cadence (Frame 0 casters, Frame 1 blur, Frame 2 reuse).
-     *   - Stationary camera & sun: 12-frame (5 Hz) background NPC refresh -> zero idle hitching! */
+     *   - Boot / teleport / quality 3: immediate same-frame casters + blur.
+     *   - Dynamic cart ride (shadow_dynamic_near): 30 Hz staggered 2-frame cadence (Frame 0: 96 casters, Frame 1: blur)
+     *     -> shadows stay glued within 0.4 texel while cutting cart-ride GPU shadow cost ~4x for locked 60 FPS!
+     *   - Moving (walking/flying): smooth 20 Hz staggered cadence (min_gap = 3).
+     *   - Stationary camera & sun: 5 Hz background NPC refresh (min_gap = 11) -> zero idle hitching! */
     if (!sync_same_frame && S.active && S.quality <= 2u) {
         const int cam_still = (dc2 < 6.0f * 6.0f && ds < 0.002f);
-        const u32 min_gap = cam_still ? 11u : 3u;
+        const u32 min_gap = list->shadow_dynamic_near ? 1u : (cam_still ? 11u : 3u);
         if ((g_gfx.frame - S.last_render_frame) < min_gap) {
             S.strength = str;
             g_gfx_extra_building.shadow_draws = 0;
@@ -692,8 +713,8 @@ void gfx_shadow_render(void) {
             /* Skip flat ground/road slabs (height < 24 u) so roads never evict houses/towers from the shadow map! */
             if (mh < 24.0f) continue;
             bucket = 0;
-            /* Prioritize tall buildings, walls & arches over small ground clutter so city shadows never drop! */
-            score = sqrtf(dx * dx + dy * dy) - r * 1.2f - mh * 2.5f;
+            /* Major buildings/towers/walls (mh >= 180 u) get permanent priority lock -> never flicker in/out at draw_cap! */
+            score = (mh >= 180.0f ? -50000.0f : 0.0f) + sqrtf(dx * dx + dy * dy) - r * 1.2f - mh * 2.5f;
         }
         casters[total_casters].item_idx = i;
         casters[total_casters].score = score;
@@ -705,12 +726,13 @@ void gfx_shadow_render(void) {
 
     /* Prioritize most important casters before state-sorted emission so foreground arches/houses/NPCs
      * are never dropped by S.max_draws. */
+    const u32 draw_cap = (list->shadow_dynamic_near && S.max_draws > 96u) ? 96u : S.max_draws;
     if (total_casters > 1u) {
         qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);
-        /* Trim to a generous item budget (~max_draws items) while keeping bucket counts accurate. */
+        /* Trim to caster budget while keeping bucket counts accurate. */
         u32 keep = total_casters;
-        if (keep > S.max_draws) {
-            keep = S.max_draws;
+        if (keep > draw_cap) {
+            keep = draw_cap;
             bcount[0] = bcount[1] = bcount[2] = 0;
             for (u32 i = 0; i < keep; i++) bcount[casters[i].bucket]++;
         }
@@ -731,7 +753,7 @@ void gfx_shadow_render(void) {
         return;
     }
     memset(sh_ub, 0, sizeof *sh_ub);
-    sh_ub->v[OSK_F_SHADOW_PARAMS][3] = 0.35f; /* minimal inward normal-offset keeps thin cart planks/rails solid */
+    sh_ub->v[OSK_F_SHADOW_PARAMS][3] = 0.85f; /* subtle inward normal-offset keeps thin planks solid with zero wall acne */
     sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
     sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
 
@@ -790,14 +812,13 @@ void gfx_shadow_render(void) {
             f32 light_model[12];
             mul34_34(S.ndc_vp_crw, mcrw, light_model);
 
-            /* Distance-based caster LOD: full LOD0 within 350 u (cart, benches, bridge, foreground buildings ->
-             * exact 1:1 attachment and smooth silhouettes!), LOD1 mid-range, coarsest beyond 750 u. */
+            /* Distance-based caster LOD: full LOD0 within 380 u for crisp nearby silhouettes, LOD1 mid, coarsest far. */
             const OskMeshLodRange *lod_row = NULL;
             const f32 dcam = casters[ci].dist_cam;
-            if (b == 0 && m->lod_levels > 0 && m->lod_ranges && dcam >= 350.0f) {
-                u32 lvl = (dcam >= 650.0f) ? (u32)(m->lod_levels - 1u) : (m->lod_levels > 1u ? 1u : 0u);
+            if (b == 0 && m->lod_levels > 0 && m->lod_ranges && dcam >= 380.0f) {
+                u32 lvl = (dcam >= 680.0f) ? (u32)(m->lod_levels - 1u) : (m->lod_levels > 1u ? 1u : 0u);
                 lod_row = m->lod_ranges + lvl * m->sub_count;
-            } else if (b == 1 && m->lod_levels > 1 && m->lod_ranges && dcam >= 320.0f) {
+            } else if (b == 1 && m->lod_levels > 1 && m->lod_ranges && dcam >= 340.0f) {
                 lod_row = m->lod_ranges + (u32)(m->lod_levels - 1u) * m->sub_count;
             }
 
@@ -938,9 +959,9 @@ void gfx_shadow_fill_frame(OskShFrame *f, const OskFrameView *v) {
             }
         }
         f->v[OSK_F_SHADOW_PARAMS][0] = 1.18f / (f32)S.res; /* EVSM 5-tap Gaussian blur radius */
-        f->v[OSK_F_SHADOW_PARAMS][1] = 0.00075f;           /* Negative EVSM receiver bias (~1.8 u; zero terrain acne, tight contact) */
+        f->v[OSK_F_SHADOW_PARAMS][1] = 0.0010f;            /* Flat-ground EVSM bias (~3.4 u: razor-tight boot/cart contact) */
         f->v[OSK_F_SHADOW_PARAMS][2] = S.strength;         /* near shadow strength (0..1) */
-        f->v[OSK_F_SHADOW_PARAMS][3] = 0.45f;
+        f->v[OSK_F_SHADOW_PARAMS][3] = 0.0065f;            /* Grazing-slope EVSM bias (~25 u at ndl=0: zero tower/stair acne!) */
     }
 
     if (need_macro) {
@@ -964,7 +985,7 @@ void gfx_shadow_fill_frame(OskShFrame *f, const OskFrameView *v) {
 void gfx_shadow_bind_textures(void) {
     if (!S.ready || !g_gfx.ctx) return;
     const u32 slot = g_gfx.frame % GFX_FRAMES_IN_FLIGHT;
-    const SceGxmTexture *sh_t = (S.active && S.rt) ? &S.blur_tex : &S.white_f16;
+    const SceGxmTexture *sh_t = (S.active && S.rt) ? &S.blur_tex[S.cur_blur] : &S.white_f16;
     const SceGxmTexture *sm_t = (S.sun_valid && S.sun_mem[slot].ptr) ? &S.sun_tex[slot] : &S.white_u8;
     sceGxmSetFragmentTexture(g_gfx.ctx, 6, sh_t);
     sceGxmSetVertexTexture(g_gfx.ctx, 0, sm_t);

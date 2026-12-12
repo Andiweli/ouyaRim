@@ -44,6 +44,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           half4 aSun,
 #endif
           uniform float4 uModel[3],
+#ifdef OSK_SS
+          uniform sampler2D uShadowMap : TEXUNIT1,
+#endif
 #ifdef OSK_SNOW
           uniform float4 uSnow,
 #endif
@@ -111,7 +114,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     osk_shadow_vs_evsm(cpos, vShPos, k_sh);
     half sh_w = (half)k_sh;
 #else
-    half sh_w = (half)0.0;
+    /* Real-time EVSM shadows on all skinned faces/arms/hands via vertex TEXUNIT1 (0 extra varyings/frag cost!). */
+    half sh_w = (half)osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
 #endif
 
     /* T-E6: refs are uniformly scaled and bone matrices rigid, so the normal's length factor also normalises the
@@ -120,6 +124,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 wn = osk_world_dir(on, uModel);
     float inv = rsqrt(dot(wn, wn));
     float3 n = wn * inv;
+    float3 l = uFrame[OSK_F_SUN_DIR].xyz;
 #ifdef OSK_MSN
     /* model axes x, z, y (texture order) through the skin matrix and the ref's rotation (ambient keeps n) */
 #ifdef OSK_SKIN
@@ -136,7 +141,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 bn = n;
 #endif
-    float3 l = uFrame[OSK_F_SUN_DIR].xyz;
     float3 sun_ts = float3(dot(t, l), dot(b, l), dot(bn, l));
 #ifdef OSK_SUNV
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
