@@ -1,0 +1,4 @@
+/* Low alpha-tested static ground plants & Whiterun yellow tundra grass tufts:
+ * 0-fragment-cost per-vertex EVSM + macro sunmap shadows (pairs with lit_at_nosh_f). */
+#define OSK_VERT_SHADOW 1
+#include "inc_lit_obj.cg"

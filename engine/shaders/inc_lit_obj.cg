@@ -21,7 +21,7 @@
 #else
 #define OSK_DN OSK_D_COUNT
 #endif
-#if defined(OSK_NO_VALPHA) || defined(OSK_TREE)
+#if defined(OSK_NO_VALPHA) || defined(OSK_TREE) || defined(OSK_VERT_SHADOW)
 #define OSK_NO_SHADOW 1
 #endif
 #include "inc_common.cg"
@@ -39,11 +39,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           half4 aSun,
 #endif
           OSK_DRAW_PARAMS
-#ifdef OSK_TREE
+#if defined(OSK_TREE) || defined(OSK_VERT_SHADOW)
           uniform sampler2D uSunMap : TEXUNIT0,
+#endif
 #ifdef OSK_VERT_SHADOW
           uniform sampler2D uShadowMap : TEXUNIT1,
-#endif
 #endif
           out float4 oPos : POSITION,
 #ifdef OSK_LOD_CUT
@@ -129,14 +129,15 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
     half alpha = aColor.a * (half)uMat[OSK_M_EMIT].a;
 #endif
-#ifdef OSK_TREE
 #ifdef OSK_VERT_SHADOW
-    /* Low ground shrubs & yellow tundra grass (non-casting, height < 240 u): full real-time EVSM + macro shadows at 0 fragment cost! */
+    /* Low ground shrubs, ferns & Whiterun yellow tundra grass (non-casting, height < 240 u):
+     * full real-time EVSM + macro sunmap shadows per vertex (0 fragment cost, zero pine self-shadow flicker!). */
     sun_part *= osk_shadow_vert_vis(cpos, uShadowMap) * osk_sunmap_vert_vis(cpos, uSunMap);
-#else
+#elif defined(OSK_TREE)
     /* Tall swaying trees (matches Skyrim bTreesReceiveShadows=0: zero pine self-shadow flicker!). */
     sun_part *= osk_sunmap_vert_vis(cpos, uSunMap);
 #endif
+#ifdef OSK_TREE
     alpha *= (half)osk_tree_near_fade(cpos.w); /* T-GLITCH3: no screen-filling leaf card at the camera */
 #endif
     vFog = osk_fog(cpos);

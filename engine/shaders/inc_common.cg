@@ -324,7 +324,9 @@ float osk_shadow_vert_vis_bias(float4 cpos, sampler2D uShadowMap, float extra_bi
 }
 float osk_shadow_vert_vis(float4 cpos, sampler2D uShadowMap)
 {
-    return osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0);
+    /* +0.0085 (~20 u) clears grass roots sunk into terrain/cobblestones (zero black self-shadowing!)
+     * while keeping 100% crisp real-time building, wall, awning & NPC shadows on all grass and shrubs! */
+    return osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0085);
 }
 
 /* Single-tap EVSM for normal-mapped shaders with smooth shadow-box edge fade k_sh. */

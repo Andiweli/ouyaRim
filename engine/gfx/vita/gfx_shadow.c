@@ -118,9 +118,9 @@ static void apply_quality_params(u32 q) {
     S.quality = q > 3u ? 3u : q;
     switch (S.quality) {
     case 0: S.res = 0;   S.blur_res = 0;   S.radius = 0.0f;    S.max_draws = 0;   S.allow_at = 0; break;
-    case 1: S.res = 256; S.blur_res = 256; S.radius = 900.0f;  S.max_draws = 160; S.allow_at = 0; break;
-    case 3: S.res = 512; S.blur_res = 512; S.radius = 1200.0f; S.max_draws = 360; S.allow_at = 1; break;
-    default: S.res = 256; S.blur_res = 256; S.radius = 1050.0f; S.max_draws = 85; S.allow_at = 1; break;
+    case 1: S.res = 256; S.blur_res = 256; S.radius = 1000.0f; S.max_draws = 140; S.allow_at = 0; break;
+    case 3: S.res = 512; S.blur_res = 512; S.radius = 1500.0f; S.max_draws = 360; S.allow_at = 1; break;
+    default: S.res = 512; S.blur_res = 256; S.radius = 1350.0f; S.max_draws = 192; S.allow_at = 1; break;
     }
 }
 
@@ -434,7 +434,8 @@ static void build_light_matrices(const OskFrameView *v, int force_sun) {
     cross3(L, R, U);
     norm3(U);
 
-    /* Forward horizontal bias (0.55*rad -> ~1860 u ahead of camera at 1200 u radius!) */
+    /* Balanced forward bias (0.42*rad -> ~1917 u ahead AND ~783 u behind camera so buildings right beside/behind
+     * the player at city entrances always cast complete shadows onto the street ahead!). */
     f32 fwd_x = -v->view[8], fwd_y = -v->view[9];
     f32 fl = sqrtf(fwd_x * fwd_x + fwd_y * fwd_y);
     if (fl > 1e-4f) { fwd_x /= fl; fwd_y /= fl; }
@@ -442,8 +443,8 @@ static void build_light_matrices(const OskFrameView *v, int force_sun) {
 
     const f32 rad = S.radius;
     f32 center_abs[3] = {
-        v->cam_pos[0] + fwd_x * (rad * 0.55f),
-        v->cam_pos[1] + fwd_y * (rad * 0.55f),
+        v->cam_pos[0] + fwd_x * (rad * 0.42f),
+        v->cam_pos[1] + fwd_y * (rad * 0.42f),
         v->cam_pos[2]
     };
 
@@ -673,23 +674,26 @@ void gfx_shadow_render(void) {
         if (lz > S.z_max + r || lz < S.z_min - 4500.0f) continue;
 
         const f32 dcam = sqrtf(wx * wx + wy * wy + wz * wz);
+        const f32 mh = (m->bmax[2] - m->bmin[2]) * (sx > 0.01f ? sx : 1.0f);
         u8 bucket;
         f32 score;
         if (m->layout == GFX_VL_SKINNED) {
+            /* Skip tiny NPC eyes/brows/mouth submeshes so actors don't steal 40+ shadow slots from city buildings! */
+            if (m->subs[it->submesh].index_count < 150u) continue;
             bucket = 2;
-            /* Skinned actors (NPCs, horses, riders, dragon) ALWAYS have top priority. */
             score = -100000.0f + dcam;
         } else if (it->pass == OSK_PASS_ALPHA_TEST) {
             /* Only tall trees/arches (height >= 240 u) cast alpha-tested shadows; low ground shrubs/tundra grass
-             * (foliage_shv_v) receive shadows cleanly with zero self-shadowing! */
-            const f32 mh = (m->bmax[2] - m->bmin[2]) * (sx > 0.01f ? sx : 1.0f);
+             * (foliage_shv_v / lit_shv_v) receive shadows cleanly with zero self-shadowing! */
             if (!S.allow_at || r < 58.0f || mh < 240.0f) continue;
             bucket = 1;
             score = 400.0f + sqrtf(dx * dx + dy * dy) - r * 0.8f;
         } else {
+            /* Skip flat ground/road slabs (height < 24 u) so roads never evict houses/towers from the shadow map! */
+            if (mh < 24.0f) continue;
             bucket = 0;
-            /* Prioritize large & centered casters deterministically relative to the shadow box. */
-            score = sqrtf(dx * dx + dy * dy) - r * 1.5f;
+            /* Prioritize tall buildings, walls & arches over small ground clutter so city shadows never drop! */
+            score = sqrtf(dx * dx + dy * dy) - r * 1.2f - mh * 2.5f;
         }
         casters[total_casters].item_idx = i;
         casters[total_casters].score = score;
@@ -790,10 +794,10 @@ void gfx_shadow_render(void) {
              * exact 1:1 attachment and smooth silhouettes!), LOD1 mid-range, coarsest beyond 750 u. */
             const OskMeshLodRange *lod_row = NULL;
             const f32 dcam = casters[ci].dist_cam;
-            if (b == 0 && m->lod_levels > 0 && m->lod_ranges && dcam >= 220.0f) {
-                u32 lvl = (dcam >= 360.0f) ? (u32)(m->lod_levels - 1u) : (m->lod_levels > 1u ? 1u : 0u);
+            if (b == 0 && m->lod_levels > 0 && m->lod_ranges && dcam >= 350.0f) {
+                u32 lvl = (dcam >= 650.0f) ? (u32)(m->lod_levels - 1u) : (m->lod_levels > 1u ? 1u : 0u);
                 lod_row = m->lod_ranges + lvl * m->sub_count;
-            } else if (b == 1 && m->lod_levels > 1 && m->lod_ranges && dcam >= 260.0f) {
+            } else if (b == 1 && m->lod_levels > 1 && m->lod_ranges && dcam >= 320.0f) {
                 lod_row = m->lod_ranges + (u32)(m->lod_levels - 1u) * m->sub_count;
             }
 

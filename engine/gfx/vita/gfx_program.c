@@ -354,6 +354,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->is_snow = strstr(vname, "_snow_") != NULL ? 1u : 0u;
     p->is_pl1 = strstr(vname, "_pl1_") != NULL ? 1u : 0u;
     p->is_fol_nosoft = !strncmp(vname, "foliage_nosoft_", 15) ? 1u : 0u;
+    p->is_shv = (!strcmp(vname, "lit_shv_v") || !strcmp(vname, "foliage_shv_v")) ? 1u : 0u;
     p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_")) ? 4u
               : (strstr(vname, "_pl2_") || strstr(fname, "_pl2_")) ? 2u
               : p->is_pl1 ? 1u : 0u;
@@ -370,6 +371,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
 static const char *inst_vs(const char *vs) {
     static const char *const k[][2] = {{"lit_v", "lit_inst_v"},
                                        {"lit_nosh_v", "lit_nosh_inst_v"},
+                                       {"lit_shv_v", "lit_shv_inst_v"},
                                        {"foliage_v", "foliage_inst_v"},
                                        {"foliage_nosoft_v", "foliage_nosoft_inst_v"},
                                        {"foliage_shv_v", "foliage_shv_inst_v"},
@@ -462,7 +464,12 @@ int gfx_program_at_split(int idx, int *depth, int *colour) {
             int layout = p->layout;
             const char *cf = !strcmp(p->fname, "lit_snow_at_f") ? "lit_snow_f"
                              : !strcmp(p->fname, "lit_at_nosh_f") ? "lit_nosh_f" : "lit_f";
-            d = twin_get(vs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
+            /* Depth prepass (at_depth_f) ignores lighting/shadows: skip vertex EVSM shadow/sunmap texture fetches! */
+            const char *dvs = !strcmp(vs, "lit_shv_v") ? "lit_nosh_v"
+                              : !strcmp(vs, "lit_shv_inst_v") ? "lit_nosh_inst_v"
+                              : !strcmp(vs, "foliage_shv_v") ? "foliage_nosoft_v"
+                              : !strcmp(vs, "foliage_shv_inst_v") ? "foliage_nosoft_inst_v" : vs;
+            d = twin_get(dvs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
             c = d >= 0 ? twin_get(vs, cf, layout, GFX_BLEND_NONE) : -1;
             if (c < 0) d = -1;
         }
@@ -549,7 +556,7 @@ int gfx_program_dither(int idx) {
             else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v")) vs = "lit_pl4_nosh_v";
             else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_nosh_v";
             else if (!strcmp(p->vname, "foliage_v") || !strcmp(p->vname, "foliage_nosoft_v") ||
-                     !strcmp(p->vname, "foliage_shv_v") ||
+                     !strcmp(p->vname, "foliage_shv_v") || !strcmp(p->vname, "lit_shv_v") ||
                      !strcmp(p->vname, "foliage_pl1_v") || !strcmp(p->vname, "foliage_pl4_v") ||
                      !strcmp(p->vname, "treelod_v")) vs = p->vname;
             else if (!strncmp(p->vname, "litnm_", 6)) vs = "lit_nosh_v";
@@ -731,6 +738,8 @@ int gfx_program_nosh(int idx) {
             } else if (!strcmp(p->vname, "lit_pl1_v")) {
                 if (!strcmp(p->fname, "lit_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_nosh_f"; }
                 else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_at_nosh_f"; }
+            } else if (!strcmp(p->vname, "foliage_shv_v")) {
+                vs = "foliage_nosoft_v"; fs = p->fname;
             } else if (!strcmp(p->vname, "terrain_v")) {
                 if (!strcmp(p->fname, "terrain_f")) { vs = "terrain_nosh_v"; fs = "terrain_nosh_f"; }
                 else if (!strcmp(p->fname, "terrain4_f")) { vs = "terrain_nosh_v"; fs = "terrain4_nosh_f"; }
@@ -870,6 +879,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"foliage_v", "lit_at_nosh_f", 2, 0},
     {"foliage_v", "lit_nosh_f", 2, 0},
     {"foliage_shv_v", "lit_at_nosh_f", 2, 0},
+    {"lit_shv_v", "lit_at_nosh_f", 2, 0},
     {"grass_v", "lit_at_nosh_f", 1, 0},
     {"grass_v", "lit_nosh_f", 1, 0},
     {"lit_pl4_v", "lit_at_f", 2, 0},

@@ -139,6 +139,7 @@ typedef struct GfxProgram {
     u8 is_snow;              /* T-SNOW: 1 = *_snow_* twin: uDraw row 8 is OSK_D_SNOW, not the eye (or uSnow) */
     u8 is_pl1;               /* T-NEON2 (Plan #5): 1 = single-light _pl1 twin (reads point light 0 only) */
     u8 is_fol_nosoft;        /* T-NEON2 (Plan #5): 1 = foliage_nosoft_v / foliage_nosoft_inst_v */
+    u8 is_shv;               /* 1 = per-vertex shadow program (lit_shv_v / foliage_shv_v); box-culled via s_nosh */
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
     u8 fast_f;               /* T-NEON2: fragment program is a *_fast_f twin (stats; no per-draw strstr) */
     s16 sun_twin;            /* as inst_twin: the *_sun_v twin (OskDrawItem.sun_verts) */
