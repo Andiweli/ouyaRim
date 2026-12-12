@@ -384,9 +384,18 @@ void osk_q_los_step(OskQuestSys *qs, f32 dt) {
         if (!qs->los[i].who) continue;
         f32 a[3], b[3];
         u32 wa = 0, wb = 0, ca = 0, cb = 0;
-        int sees = !osk_quest_ref_disabled(qs, qs->los[i].what) && osk_q_ref_loc(qs, qs->los[i].who, a, NULL, &wa, &ca) &&
-                   osk_q_ref_loc(qs, qs->los[i].what, b, NULL, &wb, &cb) && wa == wb && ca == cb;
-        if (sees) sees = (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]) < LOS_FAR * LOS_FAR;
+        int sees = !osk_quest_ref_disabled(qs, qs->los[i].what);
+        if (sees && qs->wf.has_los) {
+            int r = qs->wf.has_los(qs->wf.user, qs->los[i].who, qs->los[i].what);
+            if (r >= 0) sees = r;
+            else sees = osk_q_ref_loc(qs, qs->los[i].who, a, NULL, &wa, &ca) &&
+                        osk_q_ref_loc(qs, qs->los[i].what, b, NULL, &wb, &cb) && wa == wb && ca == cb &&
+                        (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]) < LOS_FAR * LOS_FAR;
+        } else if (sees) {
+            sees = osk_q_ref_loc(qs, qs->los[i].who, a, NULL, &wa, &ca) &&
+                   osk_q_ref_loc(qs, qs->los[i].what, b, NULL, &wb, &cb) && wa == wb && ca == cb &&
+                   (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]) < LOS_FAR * LOS_FAR;
+        }
         if (sees == qs->los[i].sees) continue;
         qs->los[i].sees = (u8)sees;
         if (qs->los[i].once == (sees ? 2 : 1)) continue;

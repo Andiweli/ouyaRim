@@ -361,6 +361,9 @@ typedef struct OskQuestWorldFns {
     /* A condition about how things stand at the moment (OSK_CF_*: sneaking, weapon out, weather, ...): 1 and *v when the
      * game knows. Optional. */
     int (*condition)(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v);
+    /* Line-of-sight check (Actor.HasLOS / RegisterForLOS): FOV cone + collision raycast. Return 1 if `from_ref`
+     * clearly sees `to_ref`, 0 if occluded / out of FOV / out of range, -1 = fallback to quest distance estimate. */
+    int (*has_los)(void *user, u32 from_ref, u32 to_ref);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 

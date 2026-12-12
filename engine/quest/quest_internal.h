@@ -144,6 +144,10 @@ typedef struct AiActor {
     f32 fly_t, fly_from[3], fly_v[3];
     u32 fly_perch;
     u8 fly;
+    /* Swept trigger-volume tracking: last checked position and space so fast movement never tunnels thin triggers. */
+    f32 trig_prev[3];
+    u32 trig_prev_space;
+    u8 trig_prev_valid;
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; u16 tick, inside; } AiTrigIn; /* T-QUEST8: tick: checks since the last OnTrigger; inside: a script wants OnTrigger */
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; f32 x, y, r2; } AiTrigCell; /* sorted by (space, gx, gy); a circle around the volume */
@@ -304,6 +308,11 @@ struct OskQuestSys {
     f32 fx_clock;
     AiTrigIn trig_in[OSK_Q_TRIG_IN];
     u32 ntrig_in;
+    f32 player_trig_prev[3];
+    u32 player_trig_space;
+    u8 player_trig_valid;
+    struct { u32 trig, quest; s32 stage, prereq; f32 age; u8 was_disabled; } pending_trigs[24]; /* crossed before prereq or EnableNoWait */
+    u32 npending_trigs;
     AiTrigCell trig_grid[OSK_Q_TRIG_GRID];
     u32 ntrig_grid;
     struct { u32 faction, slot; u32 qi; } qafc[OSK_Q_QAFC]; /* QAFC by faction: alias slot (alias_fill index), quest */
@@ -417,6 +426,9 @@ void osk_q_av_mod(OskQuestSys *qs, u32 actor, int av, f32 by);
 u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref); /* the scene it plays in */
 void osk_q_say(OskQuestSys *qs, u32 speaker, u32 topic);
 int osk_q_ai_package_place(OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell);
+void osk_q_ai_on_stage_set(OskQuestSys *qs, u32 quest);
+void osk_q_ai_on_ref_enabled(OskQuestSys *qs, u32 ref);
+u32 osk_q_ai_pkg_quest(const OskQuestSys *qs, u32 pkg);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
 int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32 *abs_index);
 /* Q3 */

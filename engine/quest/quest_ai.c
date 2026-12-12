@@ -260,6 +260,7 @@ static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const 
     for (u32 i = 0; i < h->count; i++) {
         const OskRecDoor *d = &rows[i];
         if (!same_space(d->world, d->cell, w, c)) continue;
+        if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
         f32 dd = dist2d(d->pos, pos);
         if (have_hop && dr_eq(dr_space(d->dest_world, d->dest_cell), hop)) { if (dd < bd) { bd = dd; best = d; bf = keys[i]; } }
         else if (c && !d->dest_cell && d->dest_world && dd < ad) { ad = dd; any_out = d; af = keys[i]; }
@@ -1295,8 +1296,14 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     a->eval_t = AI_EVAL_PERIOD;
     u32 pkg = pick(qs, a, &quest, &scene, &act, &src);
     if (pkg == a->pkg && scene == a->scene && act == a->scene_act) return;
-    u32 old = a->pkg;
+    u32 old = a->pkg, old_quest = a->quest;
     if (old && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, old);
+    if (old) {
+        qs->ai_st.package_changes++;
+        send_pkg_event(qs, a, qs->n_onpackagechange, old);
+        pkg_fragment(qs, a, old, OSK_SCR_FK_CHANGE);
+    }
+    (void)old_quest;
     a->pkg = pkg;
     a->quest = quest;
     a->scene = scene;
@@ -1305,11 +1312,6 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     a->done = 0;
     a->leaf = 0;
     a->moving = 0;
-    if (old) {
-        qs->ai_st.package_changes++;
-        send_pkg_event(qs, a, qs->n_onpackagechange, old);
-        pkg_fragment(qs, a, old, OSK_SCR_FK_CHANGE);
-    }
     if (!pkg) { a->kind = OSK_QAI_DIR_NONE; return; }
     qs->ai_st.packages_started++;
     const OskRecPkai *p = pkai_of(qs, pkg);
@@ -1530,6 +1532,44 @@ static int trig_inside(const OskRecTrig *t, const f32 p[3]) {
     for (int j = 0; j < 3; j++) l[j] = t->rot[0 * 3 + j] * d[0] + t->rot[1 * 3 + j] * d[1] + t->rot[2 * 3 + j] * d[2];
     return fabsf(l[0]) <= t->half[0] + 16.f && fabsf(l[1]) <= t->half[1] + 16.f && fabsf(l[2]) <= t->half[2] + 64.f;
 }
+/* Swept segment [p0, p1] intersection against a trigger volume so fast sprinting or a hitching frame can never
+ * tunnel through thin triggers (e.g. MQ101DragonAttack 001095d8 half=27u, 00107a90 half=44u, 000e151b half=80u). */
+static int trig_inside_seg(const OskRecTrig *t, const f32 p0[3], const f32 p1[3]) {
+    if (!p0) return trig_inside(t, p1);
+    const f32 sx = p1[0] - p0[0], sy = p1[1] - p0[1], sz = p1[2] - p0[2];
+    const f32 len2 = sx * sx + sy * sy + sz * sz;
+    if (len2 < 4.f || len2 > 2048.f * 2048.f) return trig_inside(t, p1); /* stationary or teleport: test endpoint */
+    u32 shape = t->flags >> 16;
+    if (shape == OSK_TRIG_SPHERE) {
+        const f32 r = t->half[0] + 32.f;
+        const f32 vx = t->pos[0] - p0[0], vy = t->pos[1] - p0[1], vz = t->pos[2] - p0[2];
+        f32 u = (vx * sx + vy * sy + vz * sz) / len2;
+        if (u < 0.f) u = 0.f;
+        else if (u > 1.f) u = 1.f;
+        const f32 dx = p0[0] + sx * u - t->pos[0], dy = p0[1] + sy * u - t->pos[1], dz = p0[2] + sz * u - t->pos[2];
+        return dx * dx + dy * dy + dz * dz <= r * r;
+    }
+    const f32 d0[3] = {p0[0] - t->pos[0], p0[1] - t->pos[1], p0[2] - t->pos[2]};
+    const f32 d1[3] = {p1[0] - t->pos[0], p1[1] - t->pos[1], p1[2] - t->pos[2]};
+    const f32 pad[3] = {16.f, 16.f, 64.f};
+    f32 tmin = 0.f, tmax = 1.f;
+    for (int j = 0; j < 3; j++) {
+        const f32 a = t->rot[0 * 3 + j] * d0[0] + t->rot[1 * 3 + j] * d0[1] + t->rot[2 * 3 + j] * d0[2];
+        const f32 b = t->rot[0 * 3 + j] * d1[0] + t->rot[1 * 3 + j] * d1[1] + t->rot[2 * 3 + j] * d1[2];
+        const f32 e = t->half[j] + pad[j];
+        const f32 dir = b - a;
+        if (fabsf(dir) < 1e-5f) {
+            if (fabsf(a) > e) return 0;
+        } else {
+            f32 t0 = (-e - a) / dir, t1 = (e - a) / dir;
+            if (t0 > t1) { f32 tmp = t0; t0 = t1; t1 = tmp; }
+            if (t0 > tmin) tmin = t0;
+            if (t1 < tmax) tmax = t1;
+            if (tmin > tmax) return 0;
+        }
+    }
+    return 1;
+}
 /* Grid of trigger volumes: (space, 4096-unit cell) -> rows; interiors use cell (0, 0) of their space. */
 #define TRIG_CELL 4096.f
 #define TRIG_CELL2 65536.f /* second level for volumes wider than 2x2 cells (stored with gx/gy + TRIG_L2) */
@@ -1608,15 +1648,60 @@ static int trig_wants_inside(OskQuestSys *qs, u32 trig) {
     }
     return 0;
 }
-static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const AiTrigCell *c) {
+static const OskScrBindProp *bind_prop(const OskQuestSys *qs, u32 form, u32 name);
+static void pending_trig_record(OskQuestSys *qs, u32 form, u32 quest, s32 stage, s32 prereq, u8 was_disabled) {
+    for (u32 k = 0; k < qs->npending_trigs; k++) {
+        if (qs->pending_trigs[k].trig == form) {
+            qs->pending_trigs[k].age = 0.f;
+            qs->pending_trigs[k].was_disabled = was_disabled;
+            return;
+        }
+    }
+    if (qs->npending_trigs >= OSK_ARRAY_COUNT(qs->pending_trigs)) {
+        /* Evict oldest entry */
+        u32 best = 0;
+        for (u32 k = 1; k < qs->npending_trigs; k++)
+            if (qs->pending_trigs[k].age > qs->pending_trigs[best].age) best = k;
+        qs->pending_trigs[best] = qs->pending_trigs[--qs->npending_trigs];
+    }
+    qs->pending_trigs[qs->npending_trigs].trig = form;
+    qs->pending_trigs[qs->npending_trigs].quest = quest;
+    qs->pending_trigs[qs->npending_trigs].stage = stage;
+    qs->pending_trigs[qs->npending_trigs].prereq = prereq;
+    qs->pending_trigs[qs->npending_trigs].age = 0.f;
+    qs->pending_trigs[qs->npending_trigs].was_disabled = was_disabled;
+    qs->npending_trigs++;
+}
+static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_pos, const AiTrigCell *c) {
     const f32 dx = s->pos[0] - c->x, dy = s->pos[1] - c->y;
-    if (dx * dx + dy * dy > c->r2) return;
+    if (dx * dx + dy * dy > c->r2) {
+        if (!prev_pos) return;
+        const f32 px = prev_pos[0] - c->x, py = prev_pos[1] - c->y;
+        const f32 seg_pad = sqrtf(c->r2) + 512.f;
+        if (px * px + py * py > seg_pad * seg_pad && dx * dx + dy * dy > seg_pad * seg_pad) return;
+    }
     const u32 row = c->row;
     u32 form;
     const OskRecTrig *t = trig_at(qs, row, &form);
     qs->ai_st.trig_checks++;
     /* entering only: leaving (moved out, other space, disabled) is the sweep at the end of trig_check_ref */
-    if (!trig_inside(t, s->pos) || trig_disabled(qs, form, t)) return;
+    if (!trig_inside_seg(t, prev_pos, s->pos)) return;
+    if (trig_disabled(qs, form, t)) {
+        /* If the player zoomed across a disabled stage trigger of a running quest right before an earlier stage
+         * fragment's EnableNoWait() ran (e.g. MQ101DragonAttack 000d9624/000e151b), remember briefly so Enable catches it. */
+        if (ref == OSK_PLAYER_REF && qs->bind && qs->vm) {
+            const OskScrBindProp *pq = bind_prop(qs, form, osk_script_name(qs->vm, "myquest"));
+            const OskScrBindProp *ps = bind_prop(qs, form, osk_script_name(qs->vm, "stage"));
+            if (pq && ps && pq->value.type == OSK_SCR_T_OBJECT && ps->value.type == OSK_SCR_T_INT &&
+                osk_quest_is_running(qs, pq->value.v.u) &&
+                !osk_quest_stage_done(qs, pq->value.v.u, (u32)ps->value.v.i)) {
+                const OskScrBindProp *pp = bind_prop(qs, form, osk_script_name(qs->vm, "prereqstageopt"));
+                s32 pre = (pp && pp->value.type == OSK_SCR_T_INT) ? pp->value.v.i : -1;
+                pending_trig_record(qs, form, pq->value.v.u, ps->value.v.i, pre, 1);
+            }
+        }
+        return;
+    }
     if (trig_in_find(qs, form, ref) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
         qs->trig_in[qs->ntrig_in].trig = form;
         qs->trig_in[qs->ntrig_in].ref = ref;
@@ -1626,20 +1711,155 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const AiTrigCell
         qs->ai_st.trig_enter++;
         trig_event(qs, form, ref, qs->n_ontriggerenter);
         qs->trig_in[at].inside = (u16)trig_wants_inside(qs, form);
+        /* Remember if the player crossed a prereq-gated stage trigger before an NPC reached prereqStageOPT
+         * (e.g. zooming past Hadvar in Helgen): once prereqStageOPT is set, osk_q_ai_on_stage_set fires it! */
+        if (ref == OSK_PLAYER_REF && qs->bind && qs->vm) {
+            const OskScrBindProp *pq = bind_prop(qs, form, osk_script_name(qs->vm, "myquest"));
+            const OskScrBindProp *ps = bind_prop(qs, form, osk_script_name(qs->vm, "stage"));
+            const OskScrBindProp *pp = bind_prop(qs, form, osk_script_name(qs->vm, "prereqstageopt"));
+            if (pq && ps && pp && pq->value.type == OSK_SCR_T_OBJECT && ps->value.type == OSK_SCR_T_INT &&
+                pp->value.type == OSK_SCR_T_INT && pp->value.v.i > 0 &&
+                !osk_quest_stage_done(qs, pq->value.v.u, (u32)ps->value.v.i) &&
+                !osk_quest_stage_done(qs, pq->value.v.u, (u32)pp->value.v.i)) {
+                pending_trig_record(qs, form, pq->value.v.u, ps->value.v.i, pp->value.v.i, 0);
+            }
+        }
     }
+}
+
+void osk_q_ai_on_ref_enabled(OskQuestSys *qs, u32 ref) {
+    if (!qs || !ref || !qs->ntrig_grid) return;
+    int row = osk_q_trig_row(qs, ref);
+    if (row < 0) return;
+    const OskRecTrig *t = trig_at(qs, (u32)row, NULL);
+    if (!t || trig_disabled(qs, ref, t)) return;
+    /* 1. If the player is already inside this newly-enabled trigger volume, fire OnTriggerEnter right away (like Havok). */
+    Spot ps;
+    if (ref_spot(qs, OSK_PLAYER_REF, &ps) && same_space(t->world, t->cell, ps.world, ps.cell) && trig_inside(t, ps.pos)) {
+        if (trig_in_find(qs, ref, OSK_PLAYER_REF) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
+            qs->trig_in[qs->ntrig_in].trig = ref;
+            qs->trig_in[qs->ntrig_in].ref = OSK_PLAYER_REF;
+            qs->trig_in[qs->ntrig_in].tick = 0;
+            qs->trig_in[qs->ntrig_in].inside = 0;
+            const u32 at = qs->ntrig_in++;
+            qs->ai_st.trig_enter++;
+            trig_event(qs, ref, OSK_PLAYER_REF, qs->n_ontriggerenter);
+            qs->trig_in[at].inside = (u16)trig_wants_inside(qs, ref);
+        }
+    }
+    /* 2. If the player just crossed this trigger seconds before EnableNoWait() ran, fire it now if prereq is satisfied. */
+    for (u32 i = 0; i < qs->npending_trigs;) {
+        if (qs->pending_trigs[i].trig != ref) { i++; continue; }
+        const u32 q = qs->pending_trigs[i].quest;
+        const s32 st = qs->pending_trigs[i].stage, pre = qs->pending_trigs[i].prereq;
+        if (osk_quest_stage_done(qs, q, (u32)st)) {
+            qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
+            continue;
+        }
+        if (pre > 0 && !osk_quest_stage_done(qs, q, (u32)pre)) {
+            qs->pending_trigs[i].was_disabled = 0;
+            i++;
+            continue;
+        }
+        qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
+        trig_event(qs, ref, OSK_PLAYER_REF, qs->n_ontriggerenter);
+    }
+}
+
+void osk_q_ai_on_stage_set(OskQuestSys *qs, u32 quest) {
+    if (!qs || !qs->vm || !qs->bind || !quest) return;
+    static int depth = 0;
+    if (depth >= 4) return;
+    depth++;
+    const u32 n_q = osk_script_name(qs->vm, "myquest");
+    const u32 n_s = osk_script_name(qs->vm, "stage");
+    /* 1. Re-fire triggers that the player or an actor is STILL standing inside waiting on this quest's prereq. */
+    for (u32 i = 0; i < qs->ntrig_in; i++) {
+        const u32 tf = qs->trig_in[i].trig, ref = qs->trig_in[i].ref;
+        const OskScrBindProp *pq = bind_prop(qs, tf, n_q);
+        const OskScrBindProp *ps = bind_prop(qs, tf, n_s);
+        if (!pq || pq->value.type != OSK_SCR_T_OBJECT || pq->value.v.u != quest) continue;
+        if (ps && ps->value.type == OSK_SCR_T_INT && osk_quest_stage_done(qs, quest, (u32)ps->value.v.i)) continue;
+        int row = osk_q_trig_row(qs, tf);
+        const OskRecTrig *t = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
+        if (t && trig_disabled(qs, tf, t)) continue;
+        trig_event(qs, tf, ref, qs->n_ontriggerenter);
+    }
+    /* 2. Fire prereq-gated triggers the player already zoomed past once their prereq stage is now done. */
+    for (u32 i = 0; i < qs->npending_trigs;) {
+        if (qs->pending_trigs[i].quest != quest) { i++; continue; }
+        if (osk_quest_stage_done(qs, quest, (u32)qs->pending_trigs[i].stage)) {
+            qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
+            continue;
+        }
+        if (!osk_quest_stage_done(qs, quest, (u32)qs->pending_trigs[i].prereq)) { i++; continue; }
+        const u32 tf = qs->pending_trigs[i].trig;
+        int row = osk_q_trig_row(qs, tf);
+        const OskRecTrig *t = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
+        if (t && trig_disabled(qs, tf, t)) { i++; continue; }
+        qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
+        trig_event(qs, tf, OSK_PLAYER_REF, qs->n_ontriggerenter);
+    }
+    depth--;
+}
+
+u32 osk_q_ai_pkg_quest(const OskQuestSys *qs, u32 pkg) {
+    if (!qs || !pkg) return 0;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
+        if (qs->ai[i].ref && qs->ai[i].pkg == pkg && qs->ai[i].quest) return qs->ai[i].quest;
+    for (u32 r = 0; r < OSK_Q_MAX_SCENES; r++) {
+        const u32 sf = qs->scenes[r].scene;
+        if (!sf || !qs->t.scen || !qs->t.scap) continue;
+        const OskRecScen *sc = (const OskRecScen *)osk_rec_find(qs->t.scen, sf);
+        const OskRecList *sl = sc && sc->quest ? (const OskRecList *)osk_rec_find(qs->t.scap, sf) : NULL;
+        if (!sl) continue;
+        const u32 *e = osk_rec_list(qs->t.scap, *sl, 2);
+        for (u32 j = 0; j < sl->count; j++)
+            if (e[2 * j + 1] == pkg) return sc->quest;
+    }
+    return 0;
 }
 static void trig_check_ref(OskQuestSys *qs, u32 ref) {
     Spot s;
     if (!ref_spot(qs, ref, &s)) return;
     u32 sp = space_key(s.world, s.cell);
+    f32 prev_buf[3];
+    const f32 *prev_pos = NULL;
+    if (ref == OSK_PLAYER_REF) {
+        if (qs->player_trig_valid && qs->player_trig_space == sp) {
+            memcpy(prev_buf, qs->player_trig_prev, sizeof prev_buf);
+            prev_pos = prev_buf;
+        }
+        memcpy(qs->player_trig_prev, s.pos, sizeof qs->player_trig_prev);
+        qs->player_trig_space = sp;
+        qs->player_trig_valid = 1;
+    } else {
+        AiActor *a = ai_find(qs, ref);
+        if (a) {
+            if (a->trig_prev_valid && a->trig_prev_space == sp) {
+                memcpy(prev_buf, a->trig_prev, sizeof prev_buf);
+                prev_pos = prev_buf;
+            }
+            memcpy(a->trig_prev, s.pos, sizeof a->trig_prev);
+            a->trig_prev_space = sp;
+            a->trig_prev_valid = 1;
+        }
+    }
     s16 gx = s.cell ? 0 : (s16)floorf(s.pos[0] / TRIG_CELL), gy = s.cell ? 0 : (s16)floorf(s.pos[1] / TRIG_CELL);
     u32 first, n = trig_grid_find(qs, sp, gx, gy, &first);
-    for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, &qs->trig_grid[first + k]);
+    for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, prev_pos, &qs->trig_grid[first + k]);
+    if (!s.cell && prev_pos) {
+        s16 pgx = (s16)floorf(prev_pos[0] / TRIG_CELL), pgy = (s16)floorf(prev_pos[1] / TRIG_CELL);
+        if (pgx != gx || pgy != gy) {
+            n = trig_grid_find(qs, sp, pgx, pgy, &first);
+            for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, prev_pos, &qs->trig_grid[first + k]);
+        }
+    }
     if (!s.cell) {
         n = trig_grid_find(qs, sp, (s16)((s32)floorf(s.pos[0] / TRIG_CELL2) + TRIG_L2), (s16)((s32)floorf(s.pos[1] / TRIG_CELL2) + TRIG_L2), &first);
-        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, &qs->trig_grid[first + k]);
+        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, prev_pos, &qs->trig_grid[first + k]);
         n = trig_grid_find(qs, sp, TRIG_BIG, TRIG_BIG, &first);
-        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, &qs->trig_grid[first + k]);
+        for (u32 k = 0; k < n; k++) trig_visit(qs, ref, &s, prev_pos, &qs->trig_grid[first + k]);
     }
     /* volumes it was in that are not listed in this cell (moved away / other space): leave */
     for (u32 i = 0; i < qs->ntrig_in;) {
@@ -1737,12 +1957,16 @@ static u32 alias_factions(const OskQuestSys *qs) {
  * slots per update (round robin) instead of all of them every 6th frame. */
 static void triggers_update(OskQuestSys *qs, f32 dt) {
     if (!qs->ntrig_grid) return;
-    const u32 slots = 1 + OSK_Q_AI_MAX;
-    static f32 s_player;
-    if ((s_player += dt) >= TRIG_PERIOD * 0.5f) {
-        s_player = 0.f;
-        trig_check_ref(qs, OSK_PLAYER_REF);
+    /* Age out recently-crossed disabled stage triggers after 6 seconds so stale entries never misfire later. */
+    for (u32 i = 0; i < qs->npending_trigs;) {
+        qs->pending_trigs[i].age += dt;
+        if (qs->pending_trigs[i].was_disabled && qs->pending_trigs[i].age > 6.f) {
+            qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
+        } else i++;
     }
+    const u32 slots = 1 + OSK_Q_AI_MAX;
+    /* Player triggers: swept segment test every update (< 1.5 us) so fast sprinting never tunnels thin volumes. */
+    if (dt > 0.f) trig_check_ref(qs, OSK_PLAYER_REF);
     qs->trig_acc += (f32)slots * dt / TRIG_PERIOD;
     u32 n = qs->trig_acc >= (f32)slots ? slots : (u32)qs->trig_acc;
     qs->trig_acc = n == slots ? 0.f : qs->trig_acc - (f32)n;
@@ -2621,12 +2845,18 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             if (sus > qs->ai_st.scan_us_max) qs->ai_st.scan_us_max = sus;
         }
         u32 evals = 0;
+        u64 teval0 = osk_time_us();
         s_acting.valid = 0;
         for (u32 n = 0; n < OSK_Q_AI_MAX; n++) {
             AiActor *a = &qs->ai[(qs->ai_rr + n) % OSK_Q_AI_MAX];
             if (!a->ref) continue;
             a->eval_t -= dt;
-            if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE) { evaluate_now(qs, a); evals++; engage_check(qs, a); }
+            if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE &&
+                (evals == 0 || osk_time_us() - teval0 < 1200u)) {
+                evaluate_now(qs, a);
+                evals++;
+                engage_check(qs, a);
+            }
             if (ref_dead(qs, a->ref) || a->mounted) continue; /* a ridden horse goes where its rider goes */
             if (qs->nriders && is_rider(qs, a->ref)) { /* in a cart: the cart moves it */
                 Spot at;
@@ -2925,6 +3155,7 @@ u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 po
     f32 bd = max_dist;
     for (u32 i = 0; i < h->count; i++) {
         if (!same_space(rows[i].world, rows[i].cell, world, cell)) continue;
+        if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
         f32 d = dist2d(rows[i].pos, pos);
         if (d >= bd) continue;
         bd = d;
@@ -3812,6 +4043,17 @@ static int n_trigger_count(OskScriptCall *c, void *u) {
     c->ret = osk_script_int((s32)n);
     return OSK_SCRIPT_DONE;
 }
+static int n_ref_dim(OskScriptCall *c, void *u, int axis) {
+    OskQuestSys *qs = QS(u);
+    u32 ref = self_ref(qs, c);
+    int row = ref && qs->t.trig ? osk_q_trig_row(qs, ref) : -1;
+    f32 v = row >= 0 ? trig_at(qs, (u32)row, NULL)->half[axis] * 2.f : 128.f;
+    c->ret = osk_script_float(v);
+    return OSK_SCRIPT_DONE;
+}
+static int n_ref_width(OskScriptCall *c, void *u) { return n_ref_dim(c, u, 0); }
+static int n_ref_length(OskScriptCall *c, void *u) { return n_ref_dim(c, u, 1); }
+static int n_ref_height(OskScriptCall *c, void *u) { return n_ref_dim(c, u, 2); }
 
 static int n_fx_target(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 0); }
 static int n_fx_caster(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 1); }
@@ -3832,6 +4074,8 @@ static const AiNative kAiNatives[] = {
     {"ObjectReference", "PlayAnimationAndWait", n_play_anim}, {"ObjectReference", "PlayGamebryoAnimation", n_play_anim},
     {"Debug", "SendAnimationEvent", n_send_anim_event},
     {"ObjectReference", "GetTriggerObjectCount", n_trigger_count},
+    {"ObjectReference", "GetWidth", n_ref_width}, {"ObjectReference", "GetLength", n_ref_length},
+    {"ObjectReference", "GetHeight", n_ref_height},
 };
 
 void osk_q_ai_init(OskQuestSys *qs) {

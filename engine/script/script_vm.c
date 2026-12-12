@@ -1502,9 +1502,10 @@ static u32 run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 
 
 /* T-P4: runs queued engine calls whose classes have arrived, oldest first; a call still waiting blocks the later calls
  * on the same object only. */
-static u32 process_deferred(OskScriptVM *vm) {
+static u32 process_deferred(OskScriptVM *vm, u64 t0, u32 budget_us) {
     u32 blocked[32], nb = 0, ran = 0;
     for (u32 i = 0; i < vm->defer_count;) {
+        if (budget_us && osk_time_us() - t0 >= budget_us) break;
         Defer *d = &vm->defer[i];
         int blk = 0;
         for (u32 k = 0; k < nb && !blk; k++) blk = blocked[k] == d->form;
@@ -1515,7 +1516,7 @@ static u32 process_deferred(OskScriptVM *vm) {
             else if (d->kind == DF_ATTACH) ready = bound_ready(vm, d->bindings, d->src);
             else if (d->kind == DF_FRAGMENT) {
                 const OskScrBindFrag *fg = frag_find(d->bindings, d->form, d->alias, d->index, d->log);
-                ready = !fg || class_ready(vm, fg->class_name);
+                ready = (!fg || class_ready(vm, fg->class_name)) && bound_ready(vm, d->bindings, d->form);
             } else ready = 1;
         }
         if (!ready) {
@@ -1551,7 +1552,7 @@ void osk_script_set_async_classes(OskScriptVM *vm, int on) {
 u32 osk_script_flush_deferred(OskScriptVM *vm) {
     int a = vm->async;
     vm->async = 0;
-    u32 n = process_deferred(vm);
+    u32 n = process_deferred(vm, 0, 0);
     for (u32 i = 0; i < vm->cfg.max_stacks; i++)
         if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
     vm->async = a;
@@ -1560,12 +1561,12 @@ u32 osk_script_flush_deferred(OskScriptVM *vm) {
 
 u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions) {
     vm->time += dt;
-    if (vm->defer_count) process_deferred(vm);
+    u64 t0 = budget_us ? osk_time_us() : 0;
+    if (vm->defer_count) process_deferred(vm, t0, budget_us);
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
         if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
     vm->loop_cap = budget_us ? LOOP_CAP : 0; /* without a frame budget (tests, loading): to the end */
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) vm->stacks[i].yielded = 0, vm->stacks[i].loops = 0;
-    u64 t0 = budget_us ? osk_time_us() : 0;
     u64 start_instr = vm->st.instructions;
     /* timers -> OnUpdate */
     for (u32 i = 0; i < vm->cfg.max_timers; i++) {
@@ -1765,7 +1766,8 @@ static u32 run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 
     /* Queue it (in order per object) while its class is still loading (T-P4) or while every script thread is busy (a
      * new game starts hundreds of quests at once): a dropped stage fragment breaks the quest. */
     if (!vm->defer_bypass && (obj_deferred(vm, form_id) || !stack_free_any(vm) ||
-                              (vm->async && !class_ready(vm, fg->class_name)))) {
+                              (vm->async && (!class_ready(vm, fg->class_name) ||
+                                             (f->attach_count && !bound_ready(vm, bindings, form_id)))))) {
         Defer *d = defer_push(vm, DF_FRAGMENT, form_id, args, argc);
         if (d) {
             d->alias = kind;

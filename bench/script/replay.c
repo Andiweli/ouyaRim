@@ -1790,6 +1790,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
     if (bot_use_shout_here(qs, quest, dt)) return;
     OskQuestTarget tg[8];
     u32 nt = bot_targets(qs, quest, tg, 8);
+    if (!nt) { g_bot.idle_t += dt; return; }
     /* T-QUEST7 (bot only): the newest objective first when it is here ("Defeat and trap Odahviing"), rather than an older
      * optional one that is still open elsewhere */
     for (u32 i = 1, f = nt; i < nt; i++) {

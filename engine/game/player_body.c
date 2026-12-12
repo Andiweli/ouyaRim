@@ -105,6 +105,25 @@ typedef struct BSkin {
     OskAnimMat34 *pal; /* this frame (frame memory) */
 } BSkin;
 
+typedef struct BStanceCache {
+    u8 loaded;
+    OskAnimClip clip[SC_COUNT];
+    void *mem[SC_COUNT];
+    u32 size[SC_COUNT];
+    u8 have[SC_COUNT];
+    f32 hit_t[SC_COUNT];
+} BStanceCache;
+
+#define BMAX_SKIN_CACHE 24
+typedef struct BSkinCacheEntry {
+    u64 src_key;
+    u16 submesh_count;
+    u32 entries;
+    OskSkinSubmesh *subs;
+    u16 *entry_skel;
+    OskAnimMat34 *entry_inv;
+} BSkinCacheEntry;
+
 typedef struct BRig {
     int ok;
     OskAnimSkeleton skel;
@@ -114,6 +133,9 @@ typedef struct BRig {
     u32 clip_size[CL_COUNT];
     u8 have[CL_COUNT];
     f32 hit_t[CL_COUNT];
+    BStanceCache stances[OSK_STANCE_COUNT];
+    BSkinCacheEntry skin_cache[BMAX_SKIN_CACHE];
+    u32 skin_cache_n;
     u8 upper[BMAX_BONES], lower[BMAX_BONES];
     int spine;
     int weapon_bone, shield_bone, sheath_bone, cam_bone, quiver_bone;
@@ -194,21 +216,42 @@ static int clip_load(BRig *r, int c, const char *path) {
     osk_anim_events(&r->clip[c], 0.f, r->clip[c].duration, 0, hit_event, &r->hit_t[c]);
     return 1;
 }
-/* The clips of another way of fighting in place of those there are. */
-static void rig_stance(BRig *r, const char *dir, const char *const names[SC_COUNT]) {
-    if (!r->ok) return;
+/* Preload a stance's clip set once into r->stances[stance] (cached for the session: zero ux0: I/O on stance switches). */
+static void rig_stance_prewarm(BRig *r, u32 stance, const char *dir, const char *const names[SC_COUNT]) {
+    if (!r->ok || stance >= OSK_STANCE_COUNT || r->stances[stance].loaded) return;
+    BStanceCache *sc = &r->stances[stance];
+    sc->loaded = 1;
     for (u32 k = 0; k < SC_COUNT; k++) {
-        const int c = kStanceSlot[k];
-        if (c == CL_IDLE_ARMED && r->have[CL_IDLE] && !r->clip_mem[CL_IDLE]) continue; /* it stands in for the unarmed one */
-        if (r->clip_mem[c]) B.tracked -= r->clip_size[c];
-        free(r->clip_mem[c]);
-        r->clip_mem[c] = NULL;
-        r->have[c] = 0;
-        r->hit_t[c] = -1.f;
+        sc->hit_t[k] = -1.f;
         if (!names[k]) continue;
         char path[160];
         snprintf(path, sizeof path, "%s%s.hkx", dir, names[k]);
-        if (!clip_load(r, c, path)) OSK_LOGW("body: no clip %s", path);
+        u32 size = 0;
+        void *p = load_payload(osk_path_key(path), &size);
+        if (!p) continue;
+        if (osk_anim_clip_bind(&sc->clip[k], p, size) != OSK_OK || !osk_anim_clip_matches(&sc->clip[k], &r->skel, &r->skel)) {
+            B.tracked -= size;
+            free(p);
+            continue;
+        }
+        sc->mem[k] = p;
+        sc->size[k] = size;
+        sc->have[k] = 1;
+        osk_anim_events(&sc->clip[k], 0.f, sc->clip[k].duration, 0, hit_event, &sc->hit_t[k]);
+    }
+}
+
+/* Switch active stance clips from cache in ~1 us (zero disk I/O after first load / boot prewarm). */
+static void rig_stance(BRig *r, u32 stance, const char *dir, const char *const names[SC_COUNT]) {
+    if (!r->ok || stance >= OSK_STANCE_COUNT) return;
+    if (!r->stances[stance].loaded) rig_stance_prewarm(r, stance, dir, names);
+    const BStanceCache *sc = &r->stances[stance];
+    for (u32 k = 0; k < SC_COUNT; k++) {
+        const int c = kStanceSlot[k];
+        if (c == CL_IDLE_ARMED && r->have[CL_IDLE] && !r->clip_mem[CL_IDLE]) continue;
+        r->clip[c] = sc->clip[k];
+        r->have[c] = sc->have[k];
+        r->hit_t[c] = sc->hit_t[k];
     }
 }
 
@@ -235,6 +278,18 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
         r->have[CL_IDLE] = 1;
     }
     if (!r->have[CL_IDLE]) { OSK_LOGW("body: no idle clip for %s", skeleton); return 0; }
+    /* Move initial stance 0 clip buffers into r->stances[0] so rig_stance switches never free/reload them. */
+    r->stances[0].loaded = 1;
+    for (u32 k = 0; k < SC_COUNT; k++) {
+        const int c = kStanceSlot[k];
+        r->stances[0].clip[k] = r->clip[c];
+        r->stances[0].mem[k] = r->clip_mem[c];
+        r->stances[0].size[k] = r->clip_size[c];
+        r->stances[0].have[k] = r->have[c];
+        r->stances[0].hit_t[k] = r->hit_t[c];
+        r->clip_mem[c] = NULL;
+        r->clip_size[c] = 0;
+    }
     r->weapon_bone = find_bone(&r->skel, "WEAPON");
     r->shield_bone = find_bone(&r->skel, "SHIELD");
     r->sheath_bone = find_bone(&r->skel, "WeaponSword");
@@ -281,67 +336,102 @@ static u64 alias_src(u64 key) {
     return key;
 }
 
-static int skin_load_key(BSkin *s, const OskAnimSkeleton *sk, u64 key) {
-    memset(s, 0, sizeof *s);
-    s->key = key;
+static const BSkinCacheEntry *skin_cache_get(BRig *r, u64 src_key) {
+    if (!r || !r->ok || !src_key) return NULL;
+    for (u32 i = 0; i < r->skin_cache_n; i++)
+        if (r->skin_cache[i].src_key == src_key) return &r->skin_cache[i];
     OskPak *pak = NULL;
-    const OskPakEntry *e = osk_assets_find(alias_src(key), &pak);
+    const OskPakEntry *e = osk_assets_find(src_key, &pak);
     OskMeshHeader h;
-    if (!e || e->size < sizeof h || osk_pak_read_sync(pak, e, 0, &h, sizeof h) != (s64)sizeof h) return 0;
+    if (!e || e->size < sizeof h || osk_pak_read_sync(pak, e, 0, &h, sizeof h) != (s64)sizeof h) return NULL;
     if (h.magic != OSK_MESH_MAGIC || !(h.flags & OSK_MESH_F_SKINNED) || h.vertex_format != OSK_VF_SKINNED ||
         h.reserved[0] == 0 || h.reserved[0] >= e->size)
-        return 0;
+        return NULL;
     u32 base = h.reserved[0], n = e->size - base;
     u8 *raw = (u8 *)malloc(n);
-    if (!raw || osk_pak_read_sync(pak, e, base, raw, n) != (s64)n) { free(raw); return 0; }
+    if (!raw || osk_pak_read_sync(pak, e, base, raw, n) != (s64)n) { free(raw); return NULL; }
     const OskSkinHeader *sh = (const OskSkinHeader *)raw;
     int ok = sh->magic == OSK_SKIN_MAGIC && sh->submesh_count == h.submesh_count && sh->bone_name_offset >= base &&
              sh->inv_bind_offset >= base && sh->palette_offset >= base && sh->palette_index_offset >= base &&
              sh->palette_index_offset - base + 2u * sh->palette_index_count <= n &&
              sh->palette_offset - base + 12u * sh->submesh_count <= n && sh->inv_bind_offset - base + 48u * sh->bone_count <= n &&
              sh->bone_name_offset - base + 4u * sh->bone_count <= n;
+    BSkinCacheEntry tmp = {0};
     if (ok) {
-        s->submesh_count = sh->submesh_count;
-        s->entries = sh->palette_index_count;
-        s->subs = (OskSkinSubmesh *)malloc(sizeof(OskSkinSubmesh) * s->submesh_count);
-        s->entry_skel = (u16 *)malloc(2u * s->entries + 2);
-        s->entry_inv = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * s->entries + 4);
-        ok = s->subs && s->entry_skel && s->entry_inv;
+        tmp.src_key = src_key;
+        tmp.submesh_count = sh->submesh_count;
+        tmp.entries = sh->palette_index_count;
+        tmp.subs = (OskSkinSubmesh *)malloc(sizeof(OskSkinSubmesh) * tmp.submesh_count);
+        tmp.entry_skel = (u16 *)malloc(2u * tmp.entries + 2);
+        tmp.entry_inv = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * tmp.entries + 4);
+        ok = tmp.subs && tmp.entry_skel && tmp.entry_inv;
     }
     if (ok) {
-        memcpy(s->subs, raw + (sh->palette_offset - base), sizeof(OskSkinSubmesh) * s->submesh_count);
+        memcpy(tmp.subs, raw + (sh->palette_offset - base), sizeof(OskSkinSubmesh) * tmp.submesh_count);
         const u16 *mesh_bone = (const u16 *)(raw + (sh->palette_index_offset - base));
         const u32 *name_off = (const u32 *)(raw + (sh->bone_name_offset - base));
         const f32 *inv = (const f32 *)(raw + (sh->inv_bind_offset - base));
-        u16 root = sk->hdr->root_bone < sk->bone_count ? sk->hdr->root_bone : 0;
-        for (u32 j = 0; j < s->entries; j++) {
+        u16 root = r->skel.hdr->root_bone < r->skel.bone_count ? r->skel.hdr->root_bone : 0;
+        for (u32 j = 0; j < tmp.entries; j++) {
             u32 b = mesh_bone[j];
             u16 bone = root;
             if (b < sh->bone_count && name_off[b] >= base && name_off[b] - base < n) {
-                int k = osk_anim_skeleton_find(sk, osk_anim_name_hash((const char *)(raw + (name_off[b] - base))));
+                int k = osk_anim_skeleton_find(&r->skel, osk_anim_name_hash((const char *)(raw + (name_off[b] - base))));
                 if (k >= 0) bone = (u16)k;
             }
-            s->entry_skel[j] = bone;
-            memcpy(s->entry_inv[j], b < sh->bone_count ? inv + b * 12 : inv, sizeof(OskAnimMat34));
+            tmp.entry_skel[j] = bone;
+            memcpy(tmp.entry_inv[j], b < sh->bone_count ? inv + b * 12 : inv, sizeof(OskAnimMat34));
         }
-        B.tracked += s->entries * (2 + sizeof(OskAnimMat34)) + sizeof(OskSkinSubmesh) * s->submesh_count;
-        s->res = osk_res_mesh_acquire(s->key, 1e6f);
+        B.tracked += tmp.entries * (2 + sizeof(OskAnimMat34)) + sizeof(OskSkinSubmesh) * tmp.submesh_count;
     }
     free(raw);
     if (!ok) {
-        free(s->subs); free(s->entry_skel); free(s->entry_inv);
-        memset(s, 0, sizeof *s);
+        free(tmp.subs); free(tmp.entry_skel); free(tmp.entry_inv);
+        return NULL;
     }
-    return ok;
+    if (r->skin_cache_n < BMAX_SKIN_CACHE) {
+        r->skin_cache[r->skin_cache_n] = tmp;
+        return &r->skin_cache[r->skin_cache_n++];
+    }
+    /* Cache full: evict oldest slot 0 */
+    BSkinCacheEntry *ev = &r->skin_cache[0];
+    B.tracked -= ev->entries * (2 + sizeof(OskAnimMat34)) + sizeof(OskSkinSubmesh) * ev->submesh_count;
+    free(ev->subs); free(ev->entry_skel); free(ev->entry_inv);
+    memmove(&r->skin_cache[0], &r->skin_cache[1], sizeof(BSkinCacheEntry) * (BMAX_SKIN_CACHE - 1));
+    r->skin_cache[BMAX_SKIN_CACHE - 1] = tmp;
+    return &r->skin_cache[BMAX_SKIN_CACHE - 1];
 }
 
-static int skin_load(BSkin *s, const OskAnimSkeleton *sk, const char *path) {
-    return skin_load_key(s, sk, osk_path_key(path));
+static int skin_load_key(BRig *r, BSkin *s, u64 key) {
+    memset(s, 0, sizeof *s);
+    s->key = key;
+    const BSkinCacheEntry *ce = skin_cache_get(r, alias_src(key));
+    if (!ce) return 0;
+    s->submesh_count = ce->submesh_count;
+    s->entries = ce->entries;
+    s->subs = (OskSkinSubmesh *)malloc(sizeof(OskSkinSubmesh) * s->submesh_count);
+    s->entry_skel = (u16 *)malloc(2u * s->entries + 2);
+    s->entry_inv = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * s->entries + 4);
+    if (!s->subs || !s->entry_skel || !s->entry_inv) {
+        free(s->subs); free(s->entry_skel); free(s->entry_inv);
+        memset(s, 0, sizeof *s);
+        return 0;
+    }
+    memcpy(s->subs, ce->subs, sizeof(OskSkinSubmesh) * s->submesh_count);
+    memcpy(s->entry_skel, ce->entry_skel, 2u * s->entries);
+    memcpy(s->entry_inv, ce->entry_inv, sizeof(OskAnimMat34) * s->entries);
+    B.tracked += s->entries * (2 + sizeof(OskAnimMat34)) + sizeof(OskSkinSubmesh) * s->submesh_count;
+    s->res = osk_res_mesh_acquire(s->key, 1e6f);
+    return 1;
+}
+
+static int skin_load(BRig *r, BSkin *s, const char *path) {
+    return skin_load_key(r, s, osk_path_key(path));
 }
 
 static void rig_meshes(BRig *r, const char *const *list) {
     for (u32 i = 0; list && list[i] && r->skin_count < BMAX_MESH; i++) {
-        if (skin_load(&r->skin[r->skin_count], &r->skel, list[i])) r->skin_count++;
+        if (skin_load(r, &r->skin[r->skin_count], list[i])) r->skin_count++;
         else OSK_LOGW("body: skinned mesh %s missing or not skinned", list[i]);
     }
 }
@@ -407,8 +497,26 @@ OskResult osk_body_init(const OskBodyConfig *cfg) {
     B.st.clips1 = (u32)rig_load(&B.r1, "meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx", kClips1);
     B.st.ok3 = (u32)B.r3.ok;
     B.st.ok1 = (u32)B.r1.ok;
-    if (B.r3.ok) rig_meshes(&B.r3, cfg->meshes_3rd ? cfg->meshes_3rd : kMeshes3);
-    if (B.r1.ok) rig_meshes(&B.r1, cfg->meshes_1st ? cfg->meshes_1st : kMeshes1);
+    if (B.r3.ok) {
+        rig_meshes(&B.r3, cfg->meshes_3rd ? cfg->meshes_3rd : kMeshes3);
+        /* Prewarm unarmed stance (used by MQ101 strip -> prisoner rags) + rags skin headers behind boot splash -> zero 190ms hitch! */
+        rig_stance_prewarm(&B.r3, 1, kDir3, kStance3[1]);
+        static const char *const kPre3[] = {
+            "meshes/clothes/prisoner/prisonerclothes_1.nif", "meshes/clothes/prisoner/prisonershoes_1.nif",
+            "meshes/clothes/prisoner/prisonercuffs_1.nif", "meshes/actors/character/character assets/malebody_1.nif",
+            "meshes/actors/character/character assets/malehands_1.nif", "meshes/actors/character/character assets/malefeet_1.nif",
+            NULL};
+        for (u32 i = 0; kPre3[i]; i++) (void)skin_cache_get(&B.r3, osk_path_key(kPre3[i]));
+    }
+    if (B.r1.ok) {
+        rig_meshes(&B.r1, cfg->meshes_1st ? cfg->meshes_1st : kMeshes1);
+        rig_stance_prewarm(&B.r1, 1, kDir1, kStance1[1]);
+        static const char *const kPre1[] = {
+            "meshes/clothes/prisoner/1stpersonprisonerclothes_1.nif", "meshes/clothes/prisoner/prisonercuffs_1.nif",
+            "meshes/actors/character/character assets/1stpersonmalebody_1.nif",
+            "meshes/actors/character/character assets/1stpersonmalehands_1.nif", NULL};
+        for (u32 i = 0; kPre1[i]; i++) (void)skin_cache_get(&B.r1, osk_path_key(kPre1[i]));
+    }
     static_load(&B.weapon, cfg->weapon_mesh);
     static_load(&B.shield, cfg->shield_mesh);
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)B.tracked);
@@ -426,6 +534,11 @@ static void rig_free(BRig *r) {
         free(r->skin[i].subs); free(r->skin[i].entry_skel); free(r->skin[i].entry_inv);
     }
     for (int c = 0; c < CL_COUNT; c++) free(r->clip_mem[c]);
+    for (u32 st = 0; st < OSK_STANCE_COUNT; st++)
+        for (u32 k = 0; k < SC_COUNT; k++) free(r->stances[st].mem[k]);
+    for (u32 i = 0; i < r->skin_cache_n; i++) {
+        free(r->skin_cache[i].subs); free(r->skin_cache[i].entry_skel); free(r->skin_cache[i].entry_inv);
+    }
     free(r->skel_mem);
 }
 
@@ -469,7 +582,7 @@ static u32 rig_set(BRig *r, const u64 *keys, u32 n) {
         if (found >= 0) {
             kept[found] = 1;
             r->skin[r->skin_count++] = old[found];
-        } else if (skin_load_key(&r->skin[r->skin_count], &r->skel, keys[i])) {
+        } else if (skin_load_key(r, &r->skin[r->skin_count], keys[i])) {
             r->skin_count++;
             loaded++;
         } else {
@@ -505,8 +618,8 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
     const u32 stance = osk_body_stance_of(e->weapon_anim, e->weapon_key != 0 || e->weapon_anim);
     if (stance != B.stance) {
         B.stance = stance;
-        rig_stance(&B.r3, kDir3, kStance3[stance]);
-        rig_stance(&B.r1, kDir1, kStance1[stance]);
+        rig_stance(&B.r3, stance, kDir3, kStance3[stance]);
+        rig_stance(&B.r1, stance, kDir1, kStance1[stance]);
     }
     if (e->weapon_anim != B.weapon_anim) { /* where it hangs when put away */
         static const char *const kSheath[10] = {"WeaponSword", "WeaponSword", "WeaponDagger", "WeaponAxe", "WeaponMace", "WeaponBack", "WeaponBack", "WeaponBow", "WeaponSword", "WeaponBow"};

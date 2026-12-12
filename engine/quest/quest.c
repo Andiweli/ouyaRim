@@ -1050,6 +1050,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
         s->flags &= (u16)~QS_RUNNING;
         stop_clear_later(qs, (u32)qi);
     }
+    osk_q_ai_on_stage_set(qs, quest);
     return 1;
 }
 

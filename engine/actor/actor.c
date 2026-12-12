@@ -193,6 +193,7 @@ typedef struct Actor {
     u8 skin_tint[4], hair_tint[4]; /* T-CHARS: OskDrawItem.actor_tint for SKIN / HAIR class submeshes ([3] = 0 none) */
     u8 active, set, mode, on_terrain;
     u8 visible, anim_due, model_valid, mesh_count;
+    u8 shadow_near;                /* within directional shadow box (animated/paletted even offscreen) */
     u8 travel, after_turn, attach_count, speed_class;
     s16 sim;                       /* index into G.sims (scheduled actors), -1 none */
     s16 entry;                     /* active schedule entry */
@@ -942,7 +943,16 @@ static int set_for(u64 skel_key, int load) {
     S->desc = d;
     S->set_flags = (u8)d->flags;
     S->flying = (d->flags & OSK_ASET_FLYING) != 0;
-    if ((d->flags & OSK_ASET_HUMAN) || G.cfg.eager_sets) {
+    const int eager_common = (d->flags & (OSK_ASET_HUMAN | OSK_ASET_DRAGON)) != 0 ||
+                             strstr(d->skeleton, "horse") != NULL ||
+                             strstr(d->skeleton, "canine") != NULL ||
+                             strstr(d->skeleton, "deer") != NULL ||
+                             strstr(d->skeleton, "hare") != NULL ||
+                             strstr(d->skeleton, "chicken") != NULL ||
+                             strstr(d->skeleton, "mudcrab") != NULL ||
+                             strstr(d->skeleton, "cow") != NULL ||
+                             strstr(d->skeleton, "goat") != NULL;
+    if (eager_common || G.cfg.eager_sets) {
         if (!set_load_sync(S)) { S->load_state = SL_FAILED; return -1; }
         set_finish(S);
         return (int)(S - G.sets);
@@ -3270,7 +3280,7 @@ static void anim_job(void *arg) {
             a->model_valid = 1;
             b->animated++;
         }
-        if (!a->visible || !a->model_valid) continue;
+        if ((!a->visible && !a->shadow_near) || !a->model_valid) continue;
         if (a->beheaded && S->head_bone >= 0) /* what hangs on the head's bone draws together into the neck */
             for (int k = 0; k < 12; k++)
                 if (k % 4 != 3) a->model[S->head_bone][k] *= 0.02f;
@@ -3958,6 +3968,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         sun_probe(a, v, col, i, dt);
         const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist; /* a dragon is large from far off */
         u32 interval = seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u : seen < G.cfg.lod_dist[2] ? 4u : 8u;
+        a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1500.f);
         a->anim_due = 0;
         if (a->visible) {
             /* stagger by slot so equal-rate actors spread over frames */
@@ -3972,6 +3983,12 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             a->anim_due = 1; /* T-CHARS4: one pose for actors spawned off-screen (their capsule registers them in combat:
                               * a dragon circling behind the player, a wolf pack approaching from behind) */
             a->last_anim_frame = G.frame;
+        } else if (a->shadow_near) {
+            if (((G.frame + i) & 1u) == 0) {
+                a->anim_due = 1;
+                a->last_anim_frame = G.frame;
+            }
+            st->skipped_offscreen++;
         } else {
             st->skipped_offscreen++;
         }
@@ -3994,7 +4011,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             if (ready) st->meshes_resident++;
             else if (failed) st->meshes_failed++;
             else st->meshes_pending++;
-            if (ready && a->visible) {
+            if (ready && (a->visible || a->shadow_near)) {
                 const SkinSlot *s = &G.skins[a->skin[m]];
                 a->pal[m] = (OskAnimMat34 *)osk_frame_alloc(sizeof(OskAnimMat34) * (s->entries ? s->entries : 1), 16);
             }
@@ -4005,7 +4022,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     u32 nwork = 0;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         const Actor *a = &G.actors[i];
-        if (a->active && (a->anim_due || (a->visible && a->model_valid))) G.anim_list[nwork++] = (u16)i;
+        if (a->active && (a->anim_due || ((a->visible || a->shadow_near) && a->model_valid))) G.anim_list[nwork++] = (u16)i;
     }
     u32 nj = G.cfg.jobs_per_update ? G.cfg.jobs_per_update : 1;
     if (nj > nwork) nj = nwork ? nwork : 1;
@@ -4075,7 +4092,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     return 1;
 }
 
-static f32 s_detail_px = 64.f;
+static f32 s_detail_px = 120.f;
 void osk_actors_set_detail_px(f32 px) { s_detail_px = px > 0.f ? px : 0.f; }
 
 static f32 s_far_cull_px = 0.f;
@@ -4174,7 +4191,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             w[8] = -sr * a_scale; w[9] = 0; w[10] = cr * a_scale;
             w[11] = a->pos[2] + (a->cap_rad > 0.f ? a->cap_rad : 20.f) * 0.5f * a_scale * sr;
         }
-        const int far = s_detail_px > 0.f && a->dist > 1.f && 128.f * a->scale * k_px / a->dist < s_detail_px;
+        const f32 h_px_act = a->dist > 1.f ? (128.f * a->scale * k_px / a->dist) : 9999.f;
+        const int far = s_detail_px > 0.f && h_px_act < s_detail_px;
+        const int skip_att = !a->combat && !a->talking && h_px_act < 55.f;
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const OskResSubmeshInfo *subs = NULL;
@@ -4192,8 +4211,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a, shade)) goto done;
             }
         }
-        /* rigid attachments: world = actor_world * model[bone] */
-        for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed); k++) {
+        /* rigid attachments: world = actor_world * model[bone] (skip tiny distant sheathed gear on non-combat NPCs) */
+        for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed) && !skip_att; k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             OskGpuMesh g = a->att_res[k] ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
@@ -4231,6 +4250,108 @@ done:
     G.stats.attachments = attach;
     G.stats.build_us = (u32)(osk_time_us() - t0);
     return G.stats.draws;
+}
+
+static int emit_shadow_actor(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
+    if (out->shadow_caster_count >= out->shadow_caster_capacity) return 0;
+    if (sub->pass != OSK_PASS_OPAQUE && sub->pass != OSK_PASS_ALPHA_TEST) return 1;
+    OskDrawItem *it = &out->shadow_casters[out->shadow_caster_count++];
+    memset(it, 0, sizeof *it);
+    it->mesh = g;
+    it->submesh = sub->submesh;
+    it->pass = (u8)sub->pass;
+    it->world = w;
+    it->bones = bones;
+    return 1;
+}
+
+u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawList *out) {
+    if (!G.ok || !v || !out || !out->shadow_casters || !out->shadow_caster_capacity || v->interior || v->world_map) return 0;
+    if (v->sun_dir[2] <= 0.05f || radius <= 1.0f) return 0;
+    f32 L[3] = {v->sun_dir[0], v->sun_dir[1], v->sun_dir[2]};
+    f32 ll = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+    if (ll < 1e-6f) return 0;
+    L[0] /= ll; L[1] /= ll; L[2] /= ll;
+    f32 up0[3] = {0.f, 0.f, 1.f};
+    if (fabsf(L[2]) > 0.98f) { up0[0] = 0.f; up0[1] = 1.f; up0[2] = 0.f; }
+    f32 R[3] = {up0[1] * L[2] - up0[2] * L[1], up0[2] * L[0] - up0[0] * L[2], up0[0] * L[1] - up0[1] * L[0]};
+    f32 rl = sqrtf(R[0] * R[0] + R[1] * R[1] + R[2] * R[2]);
+    if (rl > 1e-6f) { R[0] /= rl; R[1] /= rl; R[2] /= rl; }
+    f32 U[3] = {L[1] * R[2] - L[2] * R[1], L[2] * R[0] - L[0] * R[2], L[0] * R[1] - L[1] * R[0]};
+    f32 fx = -v->view[8], fy = -v->view[9], fl = sqrtf(fx * fx + fy * fy);
+    if (fl > 1e-4f) { fx /= fl; fy /= fl; } else { fx = fy = 0.f; }
+    const f32 cen[3] = {v->cam_pos[0] + fx * (radius * 0.48f), v->cam_pos[1] + fy * (radius * 0.48f), v->cam_pos[2]};
+    const f32 lim = radius + 280.f;
+
+    const u32 start = out->shadow_caster_count;
+    for (u32 i = 0; i < G.cfg.max_actors; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active || !a->model_valid || (!a->visible && !a->shadow_near)) continue;
+        const f32 dx = a->pos[0] - cen[0], dy = a->pos[1] - cen[1], dz = a->pos[2] - cen[2];
+        const f32 lx = R[0] * dx + R[1] * dy + R[2] * dz;
+        if (fabsf(lx) > lim) continue;
+        const f32 ly = U[0] * dx + U[1] * dy + U[2] * dz;
+        if (fabsf(ly) > lim) continue;
+
+        f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+        if (!w) break;
+        const f32 a_scale = a->scale;
+        const f32 c = cosf(a->heading) * a_scale, s = sinf(a->heading) * a_scale;
+        w[0] = c;  w[1] = s; w[2] = 0;  w[3] = a->pos[0];
+        w[4] = -s; w[5] = c; w[6] = 0;  w[7] = a->pos[1];
+        w[8] = 0;  w[9] = 0; w[10] = a_scale; w[11] = a->pos[2];
+        if (a->lean[0] != 0.f || a->lean[1] != 0.f) {
+            const f32 cp = cosf(a->lean[0]), sp = sinf(a->lean[0]), cr = cosf(a->lean[1]), sr = sinf(a->lean[1]);
+            const f32 Rv[3] = {c, -s, 0.f}, Fv[3] = {s * cp, c * cp, a_scale * sp}, Uv[3] = {-s * sp, -c * sp, a_scale * cp};
+            for (int k = 0; k < 3; k++) w[k * 4] = Rv[k] * cr - Uv[k] * sr, w[k * 4 + 1] = Fv[k], w[k * 4 + 2] = Uv[k] * cr + Rv[k] * sr;
+        }
+        if (a->q_dir == 2 && a->qi_slot >= 0) {
+            f32 r[9];
+            osk_refr_rot3(a->q_anchor_rot, r);
+            for (int k = 0; k < 3; k++)
+                w[k * 4] = r[k * 3] * a_scale, w[k * 4 + 1] = r[k * 3 + 1] * a_scale, w[k * 4 + 2] = r[k * 3 + 2] * a_scale;
+        }
+        if (a->collapse) {
+            f32 k = clampf(a->combat_t / 0.7f, 0.f, 1.f), roll = 1.45f * k * k;
+            f32 cr = cosf(roll), sr = sinf(roll);
+            w[0] = c * cr; w[1] = s; w[2] = c * sr;
+            w[4] = -s * cr; w[5] = c; w[6] = -s * sr;
+            w[8] = -sr * a_scale; w[9] = 0; w[10] = cr * a_scale;
+            w[11] = a->pos[2] + (a->cap_rad > 0.f ? a->cap_rad : 20.f) * 0.5f * a_scale * sr;
+        }
+        for (u32 m = 0; m < a->mesh_count; m++) {
+            if (!a->pal[m]) continue;
+            const OskResSubmeshInfo *subs = NULL;
+            u32 n = 0;
+            OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
+            if (!g) continue;
+            const SkinSlot *sk = &G.skins[a->skin[m]];
+            for (u32 k = 0; k < n; k++) {
+                u32 sm = subs[k].submesh;
+                if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
+                if (subs[k].shader == OSK_SHADER_EYE) continue;
+                if (!emit_shadow_actor(out, g, &subs[k], w, (const f32 *)a->pal[m][sk->subs[sm].palette_first]))
+                    return out->shadow_caster_count - start;
+            }
+        }
+        for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed); k++) {
+            const OskResSubmeshInfo *subs = NULL;
+            u32 n = 0;
+            OskGpuMesh g = a->att_res[k] ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
+            if (!g) continue;
+            f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+            if (!aw) return out->shadow_caster_count - start;
+            u32 bone = a->att_bone[k];
+            if (a->arm_out && a->arm_kind && (int)k == a->arm_att) {
+                const s16 hand = a->arm_kind == AK_BOW ? G.sets[a->set].off_bone : G.sets[a->set].hand_bone;
+                if (hand >= 0) bone = (u32)hand;
+            }
+            mat34_mul(w, a->model[bone], aw);
+            for (u32 j = 0; j < n; j++)
+                if (!emit_shadow_actor(out, g, &subs[j], aw, NULL)) return out->shadow_caster_count - start;
+        }
+    }
+    return out->shadow_caster_count - start;
 }
 
 const OskActorStats *osk_actors_stats(void) { return &G.stats; }

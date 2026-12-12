@@ -242,9 +242,9 @@ static int owning_quest(OskScriptCall *c, void *u) {
         const OskRecDial *d = in && qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic) : NULL;
         if (d) return ret_o(c, d->quest);
     }
-    if (qs->t.pkai) { /* Package: QNAM (quest_ai.osk PKAI) */
+    if (qs->t.pkai) { /* Package: QNAM (quest_ai.osk PKAI), else active scene/actor quest running this package */
         const OskRecPkai *p = (const OskRecPkai *)osk_rec_find(qs->t.pkai, f);
-        if (p) return ret_o(c, p->quest);
+        if (p) return ret_o(c, p->quest ? p->quest : osk_q_ai_pkg_quest(qs, f));
     }
     return ret_o(c, f);
 }
@@ -343,10 +343,12 @@ static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
         /* T-QUEST7: not attached yet and already loaded: no cell pass is coming, so attach now (OnInit, OnLoad). The
          * Clear Skies words (MQ204, 000b39c1) are enabled in front of the player and play their shout from OnLoad. */
         osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+        osk_q_ai_on_ref_enabled(qs, ref);
         return 1;
     }
     if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref))
         osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
+    if (!dis && was) osk_q_ai_on_ref_enabled(qs, ref);
     return 1;
 }
 static int r_enable(OskScriptCall *c, void *u) { set_disabled(QS(u), sref(QS(u), c), 0); return done(c); }
@@ -1028,17 +1030,24 @@ static int a_combat_state(OskScriptCall *c, void *u) {
     const u32 *t = osk_q_kv(QS(u), KV_COMBAT, sref(QS(u), c), 0, 0);
     return ret_i(c, t && *t ? 1 : 0);
 }
-/* T-QUEST2: HasLOS approximated without geometry (the quest layer has no collision): same space, within 4096 units
- * (word walls: WordWallTriggerScript.isLooking -- the player inside the wall's trigger looks at it) */
+/* Actor.HasLOS: use live FOV + collision raycast via wf.has_los when available (fixes MQ101 Stage 190
+ * Hadvar failsafe teleport when the player zooms past Hadvar behind walls/corners!). */
 static int a_has_los(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
+    const u32 from = sref(qs, c), to = aref(qs, c, 0);
+    if (!from || !to) return ret_b(c, 0);
+    if (qs->wf.has_los) {
+        int r = qs->wf.has_los(qs->wf.user, from, to);
+        if (r >= 0) return ret_b(c, r);
+    }
     f32 a[3], b[3];
     u32 wa = 0, wb = 0, ca = 0, cb = 0;
-    if (!osk_q_ref_loc(qs, sref(qs, c), a, NULL, &wa, &ca) || !osk_q_ref_loc(qs, aref(qs, c, 0), b, NULL, &wb, &cb) || wa != wb ||
+    if (!osk_q_ref_loc(qs, from, a, NULL, &wa, &ca) || !osk_q_ref_loc(qs, to, b, NULL, &wb, &cb) || wa != wb ||
         ca != cb)
         return ret_b(c, 0);
     f32 dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-    return ret_b(c, dx * dx + dy * dy + dz * dz <= 4096.f * 4096.f);
+    const f32 lim = (from == OSK_PLAYER_REF && osk_q_fdir(qs, osk_q_ref_base(qs, to)) == OSK_FOURCC('N','P','C','_')) ? 1024.f : 4096.f;
+    return ret_b(c, dx * dx + dy * dy + dz * dz <= lim * lim);
 }
 
 /* Faction reactions: 0 neutral, 1 enemy, 2 ally, 3 friend */
