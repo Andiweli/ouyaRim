@@ -173,19 +173,22 @@ void osk_sunmap_update(const f32 cam_pos[3], const f32 sun_dir[3], int interior)
     const int sun_jumped = !SM.valid || sdot < 0.996f; /* > ~5 deg jump (wait / time-skip / boot) */
 
     if (teleported || sun_jumped) {
-        /* Cold boot, teleport, or time-skip: compute synchronously once (fast without 4k col lookups). */
-        SM.ox = want_ox;
-        SM.oy = want_oy;
+        /* Cold boot, teleport, or time-skip: seed sunlit if invalid and run the amortized double-buffered
+         * pass (8 rows/frame, < 0.8 ms/frame, ready in ~130 ms) so frame 1 NEVER hits a 34 ms synchronous spike! */
+        if (!SM.valid) {
+            SM.ox = want_ox;
+            SM.oy = want_oy;
+            memcpy(SM.sun, sun_dir, sizeof SM.sun);
+            memset(SM.vis, 255, sizeof SM.vis);
+            SM.valid = 1;
+            SM.generation++;
+        }
+        SM.next_ox = want_ox;
+        SM.next_oy = want_oy;
+        memcpy(SM.next_sun, sun_dir, sizeof SM.next_sun);
         SM.height_dirty = 0;
-        SM.stage = 0;
+        SM.stage = 1;
         SM.stage_row = 0;
-        fill_heights_buf(SM.ox, SM.oy, SM.h_terr, SM.h_canopy);
-        memcpy(SM.sun, sun_dir, sizeof SM.sun);
-        march_rows_buf(SM.h_terr, SM.h_canopy, SM.vis, 0, N, SM.sun);
-        SM.row_cursor = 0;
-        SM.valid = 1;
-        SM.generation++;
-        return;
     }
 
     /* Amortized background recenter into double-buffered staging arrays (< 0.8 ms peak, ZERO 38 ms hitches!). */

@@ -35,17 +35,15 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           , out half4 vUp : TEXCOORD7
           , out float2 vNoise : TEXCOORD8
 #endif
-          , out float2 vShUV : TEXCOORD9
+          , out float3 vShPos : TEXCOORD9
           )
 {
     OSK_DRAW_LOAD
     float4 cpos = osk_d_clip(uDraw, aPos.xyz);
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
-    float3 sh = osk_shadow_coord(cpos);
-    float shz = sh.z - uFrame[OSK_F_SHADOW_PARAMS].y;
-    half inv_w = (sh.z < 0.995) ? (half)exp2(4.0 - shz * 8.0) : (half)256.0;
-    vShUV = sh.xy;
+    float k_sh;
+    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
     float3 n = aNormal;
     float3 t = aTangent.xyz;
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
@@ -55,7 +53,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
     sun_ts *= (float)sun; /* the fragment programs do not normalise it */
 #endif
-    vSunTS = half4((half3)sun_ts, inv_w);
+    vSunTS = half4((half3)sun_ts, (half)k_sh);
     float3 amb = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
 #ifdef OSK_SPEC
     {

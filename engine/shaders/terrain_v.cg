@@ -29,8 +29,8 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
           out half4 vWeights : TEXCOORD2,
           out half4 vFog : TEXCOORD3
 #ifndef OSK_NO_SHADOW
-          , out half4 vSun : TEXCOORD4
-          , out float2 vShUV : TEXCOORD5
+          , out half3 vSun : TEXCOORD4
+          , out float3 vShPos : TEXCOORD5
 #endif
           )
 {
@@ -60,10 +60,9 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
 #ifdef OSK_NO_SHADOW
     vLight = half4((half3)(amb_part + sun_part) * k, 1.0);
 #else
-    half inv_w;
     float k_sh;
-    osk_shadow_vs_evsm(cpos, vShUV, inv_w, k_sh);
+    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, 1.0);
-    vSun = half4((half3)(sun_part * k_sh) * k, inv_w);
+    vSun = (half3)(sun_part * k_sh) * k;
 #endif
 }

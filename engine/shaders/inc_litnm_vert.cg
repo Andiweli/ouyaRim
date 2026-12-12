@@ -83,7 +83,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           , out half3 vSoft : TEXCOORD8
           , out half3 vHalfSS : TEXCOORD9
 #else
-          , out float2 vShUV : TEXCOORD9
+          , out float3 vShPos : TEXCOORD9
 #endif
 #ifdef OSK_EYE
           , out half3 vRefl : TEXCOORD6
@@ -107,12 +107,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
 #ifndef OSK_SS
-    float3 sh = osk_shadow_coord(cpos);
-    float shz = sh.z - uFrame[OSK_F_SHADOW_PARAMS].y;
-    half inv_w = (sh.z < 0.995) ? (half)exp2(4.0 - shz * 8.0) : (half)256.0;
-    vShUV = sh.xy;
+    float k_sh;
+    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
+    half sh_w = (half)k_sh;
 #else
-    half inv_w = (half)256.0;
+    half sh_w = (half)0.0;
 #endif
 
     /* T-E6: refs are uniformly scaled and bone matrices rigid, so the normal's length factor also normalises the
@@ -143,7 +142,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
     sun_ts *= (float)sun;
 #endif
-    vSunTS = half4((half3)sun_ts, inv_w);
+    vSunTS = half4((half3)sun_ts, sh_w);
 
 #ifdef OSK_SNOW
     vNoise = OSK_SNOW_NOISE_UV(aPos.xyz * uMat[OSK_M_POS_SCALE].xyz + uMat[OSK_M_POS_BIAS].xyz);

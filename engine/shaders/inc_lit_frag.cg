@@ -10,6 +10,9 @@
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOORD2,
+#ifdef OSK_DITHER
+           float4 vWPos : WPOS, uniform float uFade,
+#endif
 #ifdef OSK_LOD_CUT
            float2 vCut : TEXCOORD3, uniform float4 uCut,
 #endif
@@ -17,8 +20,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOO
            half vSnowW : TEXCOORD3,
 #endif
 #ifndef OSK_NO_SHADOW
-           half4 vSun : TEXCOORD6,
-           float2 vShUV : TEXCOORD7,
+           half3 vSun : TEXCOORD6,
+           float3 vShPos : TEXCOORD7,
            uniform sampler2D uShadowMap : TEXUNIT6,
 #endif
 #ifdef OSK_GLOW
@@ -27,6 +30,18 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOO
            uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
 {
     half4 d = (half4)tex2D(uDiffuse, vUV);
+#ifdef OSK_DITHER
+    {
+        /* Interleaved Gradient Noise (IGN, 3 ALU ops, blue-noise spectrum): silky dissolve with zero grid/checkerboard!
+         * Positive uFade = incoming fade-in (keep ign <= uFade); negative uFade = complementary outgoing LOD fade-out! */
+        float ign = frac(52.9829189 * frac(dot(vWPos.xy, float2(0.06711056, 0.00583715))));
+        if (uFade >= 0.0) {
+            if (uFade < ign) discard;
+        } else {
+            if (-uFade < (1.0 - ign)) discard;
+        }
+    }
+#endif
 #ifdef OSK_LOD_CUT
     if (osk_lod_cut_hidden(vCut, uCut) > 0.25)
         discard;
@@ -46,8 +61,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOO
 #ifdef OSK_NO_SHADOW
     half3 lt = vLight.rgb;
 #else
-    half sv = osk_shadow_evsm_raw(vShUV, vSun.a, uShadowMap);
-    half3 lt = vLight.rgb + vSun.rgb * sv;
+    half sv = osk_shadow_evsm_raw(vShPos, uShadowMap);
+    half3 lt = vLight.rgb + vSun * sv;
 #endif
 #ifdef OSK_GLOW
     lt = max(lt + (half3)uMat[OSK_M_EMIT].rgb * ((half3)tex2D(uGlow, vUV).rgb - (half)1.0) * vFog.a, (half3)0.0);

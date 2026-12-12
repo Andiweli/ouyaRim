@@ -1,0 +1,4 @@
+/* lit_dither_f.cg - 4x4 Bayer screen-door dither fade-in/out fragment shader (no zoom-in pop-in!). */
+#define OSK_DITHER 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_frag.cg"

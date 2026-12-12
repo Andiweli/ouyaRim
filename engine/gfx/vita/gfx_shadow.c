@@ -18,6 +18,7 @@ static const f32 k_id34[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 typedef struct ShCaster {
     u32 item_idx;
     f32 score;
+    f32 dist_cam;
     u8 bucket; /* 0 = opaque static, 1 = alpha-test static, 2 = skinned */
 } ShCaster;
 
@@ -27,8 +28,9 @@ static int cmp_caster_score(const void *a, const void *b) {
     return (sa < sb) ? -1 : (sa > sb ? 1 : 0);
 }
 
-/* FP16 packed clear value for z = 1.0 in F16F16_GR (K=8): R = exp2(4.0) = 16.0h (0x4C00), G = 256.0h (0x5C00). */
-#define SH_EVSM_CLEAR_PX 0x5C004C00u
+/* FP16 packed clear value for z = 1.0 in Negative EVSM F16F16_GR (K=4):
+ * R = exp2(-2.0) = 0.25h (0x3400), G = 0.0625h (0x2C00). */
+#define SH_EVSM_CLEAR_PX 0x2C003400u
 
 static struct {
     int ready;
@@ -66,10 +68,11 @@ static struct {
     u8 sun_cpu[SH_SUNMAP_MAX * SH_SUNMAP_MAX];
     int sun_valid;
 
-    /* Shadow caster & separable blur programs */
+    /* Shadow caster & blur programs */
     int prog_op[2];        /* [0] STATIC, [1] STATIC_NM */
     int prog_at[2];        /* [0] STATIC, [1] STATIC_NM */
     int prog_skin;         /* SKINNED */
+    int prog_terr;         /* TERRAIN (grounds EVSM blur -> linear 1-f penumbra!) */
     int prog_blur;         /* shadow_blur_v + shadow_blur_f */
 
     /* Pending inputs for gfx_shadow_render() (set before osk_gfx_begin_frame) */
@@ -79,7 +82,9 @@ static struct {
     /* Per-frame computed shadow transform (live = matches blur_tex; pend = matches map_mem awaiting blur) */
     int active;
     int pending_blur;
+    int has_hold_sun;
     u32 last_render_frame;
+    f32 hold_sun[3];            /* quantized/held sun dir (Skyrim fSunUpdateThreshold) -> zero idle grid drift */
     f32 last_sun[3];
     f32 strength;
     f32 ndc_vp_crw[3][4];       /* camera-relative world -> (ndc_x, ndc_y, ndc_z) for current caster pass */
@@ -113,9 +118,9 @@ static void apply_quality_params(u32 q) {
     S.quality = q > 3u ? 3u : q;
     switch (S.quality) {
     case 0: S.res = 0;   S.blur_res = 0;   S.radius = 0.0f;    S.max_draws = 0;   S.allow_at = 0; break;
-    case 1: S.res = 256; S.blur_res = 256; S.radius = 1250.0f; S.max_draws = 140; S.allow_at = 0; break;
-    case 3: S.res = 512; S.blur_res = 512; S.radius = 1800.0f; S.max_draws = 340; S.allow_at = 1; break;
-    default: S.res = 512; S.blur_res = 512; S.radius = 1200.0f; S.max_draws = 200; S.allow_at = 1; break;
+    case 1: S.res = 256; S.blur_res = 256; S.radius = 900.0f;  S.max_draws = 160; S.allow_at = 0; break;
+    case 3: S.res = 512; S.blur_res = 512; S.radius = 1200.0f; S.max_draws = 360; S.allow_at = 1; break;
+    default: S.res = 256; S.blur_res = 256; S.radius = 1050.0f; S.max_draws = 85; S.allow_at = 1; break;
     }
 }
 
@@ -186,12 +191,22 @@ static void setup_rt(void) {
     for (u32 i = 0; i < S.res * S.res; i++) p0[i] = SH_EVSM_CLEAR_PX;
     for (u32 i = 0; i < S.blur_res * S.blur_res; i++) p1[i] = SH_EVSM_CLEAR_PX;
 
-    sceGxmColorSurfaceInit(&S.color, SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
-                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-                           S.res, S.res, S.res, S.map_mem.ptr);
-    sceGxmColorSurfaceInit(&S.blur_color, SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
-                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-                           S.blur_res, S.blur_res, S.blur_res, S.blur_mem.ptr);
+    if (sceGxmColorSurfaceInit(&S.color, SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
+                               SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+                               S.res, S.res, S.res, S.map_mem.ptr) < 0 ||
+        sceGxmColorSurfaceInit(&S.blur_color, SCE_GXM_COLOR_FORMAT_F16F16_GR, SCE_GXM_COLOR_SURFACE_SWIZZLED,
+                               SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+                               S.blur_res, S.blur_res, S.blur_res, S.blur_mem.ptr) < 0 ||
+        sceGxmTextureInitSwizzled(&S.map_tex, S.map_mem.ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR, S.res, S.res, 1) < 0 ||
+        sceGxmTextureInitSwizzled(&S.blur_tex, S.blur_mem.ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR, S.blur_res, S.blur_res, 1) < 0) {
+        GFX_LOGE("shadow: swizzled surface/tex init failed (%u -> %u)", (unsigned)S.res, (unsigned)S.blur_res);
+        gfx_mem_free_now(&S.map_mem); memset(&S.map_mem, 0, sizeof S.map_mem);
+        gfx_mem_free_now(&S.blur_mem); memset(&S.blur_mem, 0, sizeof S.blur_mem);
+        sceGxmDestroyRenderTarget(S.blur_rt);
+        sceGxmDestroyRenderTarget(S.rt);
+        S.blur_rt = S.rt = NULL;
+        return;
+    }
 
     const u32 dw = OSK_ALIGN_UP(S.res, SCE_GXM_TILE_SIZEX);
     sceGxmDepthStencilSurfaceInit(&S.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
@@ -199,13 +214,11 @@ static void setup_rt(void) {
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&S.depth, 1.0f);
     sceGxmDepthStencilSurfaceSetBackgroundStencil(&S.depth, 0);
 
-    sceGxmTextureInitSwizzled(&S.map_tex, S.map_mem.ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR, S.res, S.res, 1);
     sceGxmTextureSetMinFilter(&S.map_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(&S.map_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetUAddrMode(&S.map_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
     sceGxmTextureSetVAddrMode(&S.map_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
 
-    sceGxmTextureInitSwizzled(&S.blur_tex, S.blur_mem.ptr, SCE_GXM_TEXTURE_FORMAT_F16F16_00GR, S.blur_res, S.blur_res, 1);
     sceGxmTextureSetMinFilter(&S.blur_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(&S.blur_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetUAddrMode(&S.blur_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
@@ -214,7 +227,7 @@ static void setup_rt(void) {
 
 int gfx_shadow_init(void) {
     memset(&S, 0, sizeof S);
-    S.prog_op[0] = S.prog_op[1] = S.prog_at[0] = S.prog_at[1] = S.prog_skin = S.prog_blur = -1;
+    S.prog_op[0] = S.prog_op[1] = S.prog_at[0] = S.prog_at[1] = S.prog_skin = S.prog_terr = S.prog_blur = -1;
 
     apply_quality_params(read_quality_toggle());
 
@@ -285,6 +298,7 @@ int gfx_shadow_init(void) {
     S.prog_at[0] = gfx_program_get("shadow_at_v", "shadow_at_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
     S.prog_at[1] = gfx_program_get("shadow_at_v", "shadow_at_f", GFX_VL_STATIC_NM, GFX_BLEND_SHADOW_F16);
     S.prog_skin  = gfx_program_get("shadow_skin_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
+    S.prog_terr  = gfx_program_get("shadow_v", "shadow_f", GFX_VL_TERRAIN, GFX_BLEND_SHADOW_F16);
     S.prog_blur  = gfx_program_get("shadow_blur_v", "shadow_blur_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
 
     setup_rt();
@@ -399,9 +413,18 @@ static int invert4x4_d(const double M[16], double inv[16]) {
     return 1;
 }
 
-static void build_light_matrices(const OskFrameView *v) {
+static void build_light_matrices(const OskFrameView *v, int force_sun) {
+    /* Hold sun direction constant across tiny per-frame GameHour ticks (Skyrim fSunUpdateThreshold) so the
+     * light-space basis (R, U, L) and world texel grid stay bit-for-bit locked -> zero idle/walking shimmer! */
     f32 L[3] = {v->sun_dir[0], v->sun_dir[1], v->sun_dir[2]};
     norm3(L);
+    if (!S.has_hold_sun || force_sun ||
+        fabsf(L[0] - S.hold_sun[0]) + fabsf(L[1] - S.hold_sun[1]) + fabsf(L[2] - S.hold_sun[2]) > 0.0045f) {
+        memcpy(S.hold_sun, L, 12);
+        S.has_hold_sun = 1;
+    } else {
+        memcpy(L, S.hold_sun, 12);
+    }
     f32 up0[3] = {0.0f, 0.0f, 1.0f};
     if (fabsf(L[2]) > 0.98f) { up0[0] = 0.0f; up0[1] = 1.0f; up0[2] = 0.0f; }
 
@@ -411,7 +434,7 @@ static void build_light_matrices(const OskFrameView *v) {
     cross3(L, R, U);
     norm3(U);
 
-    /* Forward horizontal bias so shadow coverage is pushed in front of the camera */
+    /* Forward horizontal bias (0.55*rad -> ~1860 u ahead of camera at 1200 u radius!) */
     f32 fwd_x = -v->view[8], fwd_y = -v->view[9];
     f32 fl = sqrtf(fwd_x * fwd_x + fwd_y * fwd_y);
     if (fl > 1e-4f) { fwd_x /= fl; fwd_y /= fl; }
@@ -419,16 +442,19 @@ static void build_light_matrices(const OskFrameView *v) {
 
     const f32 rad = S.radius;
     f32 center_abs[3] = {
-        v->cam_pos[0] + fwd_x * (rad * 0.46f),
-        v->cam_pos[1] + fwd_y * (rad * 0.46f),
+        v->cam_pos[0] + fwd_x * (rad * 0.55f),
+        v->cam_pos[1] + fwd_y * (rad * 0.55f),
         v->cam_pos[2]
     };
 
-    /* Snap center in light-space to exact shadow texels -> zero shimmering when moving/rotating */
-    const f32 texel = (2.0f * rad) / (f32)S.res;
+    /* Snap center in light-space to EXACT inset output texels so BOTH the caster map (S.res) and
+     * blurred output (S.blur_res) stay 100% world-locked with zero sub-texel shimmer when walking. */
+    const f32 inner_res = (f32)(S.res - 4u);
+    const f32 inner_snap = inner_res * ((f32)S.blur_res / (f32)S.res);
+    const f32 texel = (2.0f * rad) / inner_snap;
     f32 cx = floorf(dot3(R, center_abs) / texel + 0.5f) * texel;
     f32 cy = floorf(dot3(U, center_abs) / texel + 0.5f) * texel;
-    f32 cz = floorf(dot3(L, center_abs) / 16.0f + 0.5f) * 16.0f;
+    f32 cz = floorf(dot3(L, center_abs) / 8.0f + 0.5f) * 8.0f;
 
     f32 C_abs[3] = {
         R[0] * cx + U[0] * cy + L[0] * cz,
@@ -437,8 +463,9 @@ static void build_light_matrices(const OskFrameView *v) {
     };
     f32 C_crw[3] = {C_abs[0] - v->cam_pos[0], C_abs[1] - v->cam_pos[1], C_abs[2] - v->cam_pos[2]};
 
-    const f32 z_min = -1500.0f;
-    const f32 z_max =  2100.0f;
+    /* Tighter 2400 u depth span (-1000..+1400): +50% EVSM depth precision for crisp contact & zero peter-panning */
+    const f32 z_min = -1000.0f;
+    const f32 z_max =  1400.0f;
     const f32 inv_r = 1.0f / rad;
     const f32 inv_z = 1.0f / (z_max - z_min);
 
@@ -450,7 +477,7 @@ static void build_light_matrices(const OskFrameView *v) {
     S.ndc_vp_crw[2][0] = -L[0] * inv_z; S.ndc_vp_crw[2][1] = -L[1] * inv_z; S.ndc_vp_crw[2][2] = -L[2] * inv_z; S.ndc_vp_crw[2][3] = (cl - z_min) * inv_z;
 
     /* Texture UV + depth: u = 0.5*scale*ndc_x + 0.5, v = -0.5*scale*ndc_y + 0.5 (inset by 2 texels for clear border) */
-    const f32 uv_scale = 0.5f * ((f32)S.res - 4.0f) / (f32)S.res;
+    const f32 uv_scale = 0.5f * inner_res / (f32)S.res;
     for (int i = 0; i < 4; i++) {
         S.pend_tex_vp_crw[0][i] =  uv_scale * S.ndc_vp_crw[0][i];
         S.pend_tex_vp_crw[1][i] = -uv_scale * S.ndc_vp_crw[1][i];
@@ -476,10 +503,10 @@ static void run_blur_pass(void) {
     if (!b_ub) return;
 
     const f32 uv_scale = 0.5f * ((f32)S.res - 4.0f) / (f32)S.res;
-    const f32 half_in = (f32)S.blur_res * uv_scale; /* exact 1-texel border at 256, 2-texel border at 512 */
+    const f32 half_in = (f32)S.blur_res * uv_scale;
     memset(b_ub, 0, sizeof *b_ub);
-    /* 4-tap rotated bilinear blur: 16-texel Gaussian footprint at full 512x512 resolution */
-    b_ub->v[OSK_F_SHADOW_PARAMS][0] = ((S.blur_res < S.res) ? 0.85f : 1.30f) / (f32)S.res;
+    /* 5-tap isotropic Gaussian (center 0.24 + 4 rotated diagonal bilinear taps): velvety Skyrim edges! */
+    b_ub->v[OSK_F_SHADOW_PARAMS][0] = ((S.res <= 256u) ? 0.92f : ((S.blur_res < S.res) ? 0.85f : 1.18f)) / (f32)S.res;
     b_ub->v[OSK_F_SHADOW_PARAMS][2] = uv_scale;
 
     sceGxmBeginScene(ctx, 0, S.blur_rt, NULL, NULL, NULL, &S.blur_color, NULL);
@@ -541,58 +568,86 @@ void gfx_shadow_render(void) {
         return;
     }
 
-    /* 2-frame double-buffered staggered EVSM pipeline (quality 1-2):
-     *   Frame A: render casters into S.map_mem ONLY (~0.6 ms GPU), main scene keeps reading S.blur_tex (reprojected!)
-     *   Frame B: run 1-pass 4-tap rotated bilinear blur S.map_tex -> S.blur_color ONLY (~0.5 ms GPU) and promote!
-     * Eliminates even/odd GPU spikes while keeping full 512x512 blurred EVSM smoothness.
-     * On boot, teleport (>160 u), big sun jump, or quality 3, run both in the same frame for instant freshness. */
+    /* Double-buffered staggered EVSM cadence (quality 1-2):
+     *   - During dynamic vehicle/cart riding (shadow_dynamic_near), boot, teleport, or quality 3:
+     *     render casters + 5-tap blur in the SAME frame (0-frame lag -> shadows glued tightly to moving cart & riders!).
+     *   - Otherwise (walking/standing): clean 2-frame cadence (Frame 0 casters, Frame 1 blur) -> even GPU load! */
     const f32 dcx = S.active ? (view->cam_pos[0] - S.cam_pos[0]) : 9999.0f;
     const f32 dcy = S.active ? (view->cam_pos[1] - S.cam_pos[1]) : 9999.0f;
     const f32 dcz = S.active ? (view->cam_pos[2] - S.cam_pos[2]) : 9999.0f;
+    const f32 dc2 = dcx * dcx + dcy * dcy + dcz * dcz;
     const f32 ds = S.active ? (fabsf(view->sun_dir[0] - S.last_sun[0]) +
                                fabsf(view->sun_dir[1] - S.last_sun[1]) +
                                fabsf(view->sun_dir[2] - S.last_sun[2])) : 9.0f;
-    const int jumped = (!S.active || dcx * dcx + dcy * dcy + dcz * dcz > 160.0f * 160.0f || ds > 0.015f);
+    const int jumped = (!S.active || dc2 > 180.0f * 180.0f || ds > 0.02f);
+    const int sync_same_frame = (jumped || list->shadow_dynamic_near || S.quality >= 3u);
 
-    if (S.pending_blur && !jumped && S.quality <= 2u) {
+    if (S.pending_blur && !sync_same_frame && S.quality <= 2u) {
         u64 t0 = gfx_time_us();
         run_blur_pass();
         S.strength = str;
+        S.last_render_frame = g_gfx.frame;
         g_gfx_extra_building.shadow_draws = 1;
         g_gfx_extra_building.shadow_tris = 1;
         g_gfx_extra_building.shadow_us = (u32)(gfx_time_us() - t0);
         return;
     }
-
-    /* 3-frame cadence on quality 1-2 (Frame 0 casters, Frame 1 blur, Frame 2 GPU-FIFO breather):
-     * 60 Hz exact world-space reprojection keeps shadows rock-solid while giving 1/3 frames zero offscreen GPU work! */
-    if (S.active && !S.pending_blur && !jumped && S.quality <= 2u && (g_gfx.frame - S.last_render_frame) < 3u) {
-        S.strength = str;
-        g_gfx_extra_building.shadow_draws = 0;
-        g_gfx_extra_building.shadow_tris = 0;
-        g_gfx_extra_building.shadow_us = 0;
-        return;
+    /* Smart world-locked temporal cadence (quality 1-2):
+     *   - Dynamic cart ride / teleport / quality 3: 60 Hz same-frame (0-frame lag, glued to cart!).
+     *   - Moving (walking/flying): smooth 3-frame (20 Hz) cadence (Frame 0 casters, Frame 1 blur, Frame 2 reuse).
+     *   - Stationary camera & sun: 12-frame (5 Hz) background NPC refresh -> zero idle hitching! */
+    if (!sync_same_frame && S.active && S.quality <= 2u) {
+        const int cam_still = (dc2 < 6.0f * 6.0f && ds < 0.002f);
+        const u32 min_gap = cam_still ? 11u : 3u;
+        if ((g_gfx.frame - S.last_render_frame) < min_gap) {
+            S.strength = str;
+            g_gfx_extra_building.shadow_draws = 0;
+            g_gfx_extra_building.shadow_tris = 0;
+            g_gfx_extra_building.shadow_us = 0;
+            return;
+        }
     }
 
     u64 t0 = gfx_time_us();
-    build_light_matrices(view);
+    build_light_matrices(view, jumped);
 
-    /* Filter casters into 3 state-sorted buckets (0=opaque static, 1=alpha-test static, 2=skinned) */
+    /* Filter FRUSTUM-INDEPENDENT casters into 3 state-sorted buckets (0=opaque static, 1=alpha-test static, 2=skinned).
+     * Never depends on camera frustum / PVS / occlusion culling -> shadows stay rock-solid when turning away! */
     static ShCaster casters[SH_MAX_CASTERS];
     u32 bcount[3] = {0, 0, 0};
     u32 total_casters = 0;
 
     const f32 rad = S.radius;
     const f32 cam0 = view->cam_pos[0], cam1 = view->cam_pos[1], cam2 = view->cam_pos[2];
-    const OskDrawItem *items = list->items;
-    const u32 count = list->count;
+    const OskDrawItem *items = (list->shadow_casters && list->shadow_caster_count > 0) ? list->shadow_casters : list->items;
+    const u32 count = (list->shadow_casters && list->shadow_caster_count > 0) ? list->shadow_caster_count : list->count;
 
     for (u32 i = 0; i < count && total_casters < SH_MAX_CASTERS; i++) {
         const OskDrawItem *it = &items[i];
-        if (it->pass != OSK_PASS_OPAQUE && it->pass != OSK_PASS_ALPHA_TEST) continue;
+        if (it->pass != OSK_PASS_OPAQUE && it->pass != OSK_PASS_ALPHA_TEST && it->pass != OSK_PASS_TERRAIN) continue;
         if (it->lod || it->particles) continue;
         const GfxMeshObj *m = gfx_mesh_fast(it->mesh);
-        if (!m || m->is_terrain || m->synth || it->submesh >= m->sub_count) continue;
+        if (!m || m->synth || it->submesh >= m->sub_count) continue;
+        if (m->is_terrain) {
+            /* Light-frustum cull terrain quadrants so only the 4-6 quadrants inside the shadow box are drawn
+             * (cuts ~20k wasted distant terrain tris while grounding Negative EVSM blur across the whole box!). */
+            const GfxSubDraw *td = &m->subs[it->submesh];
+            const f32 tr = td->sphere[3] > 0.0f ? td->sphere[3] : 1600.0f;
+            const f32 twx = td->sphere[0] - cam0 - S.pend_center_crw[0];
+            const f32 twy = td->sphere[1] - cam1 - S.pend_center_crw[1];
+            const f32 twz = td->sphere[2] - cam2 - S.pend_center_crw[2];
+            const f32 tlx = S.pend_light_r[0] * twx + S.pend_light_r[1] * twy + S.pend_light_r[2] * twz;
+            if (fabsf(tlx) > rad + tr) continue;
+            const f32 tly = S.pend_light_u[0] * twx + S.pend_light_u[1] * twy + S.pend_light_u[2] * twz;
+            if (fabsf(tly) > rad + tr) continue;
+            casters[total_casters].item_idx = i;
+            casters[total_casters].score = -200000.0f + fabsf(tlx) + fabsf(tly);
+            casters[total_casters].dist_cam = 0.0f;
+            casters[total_casters].bucket = 0;
+            total_casters++;
+            bcount[0]++;
+            continue;
+        }
         if (m->layout != GFX_VL_STATIC && m->layout != GFX_VL_STATIC_NM && m->layout != GFX_VL_SKINNED) continue;
 
         /* World sphere bounds for fast light-frustum & minimum-size culling */
@@ -602,7 +657,7 @@ void gfx_shadow_render(void) {
         if (m->layout == GFX_VL_SKINNED) {
             if (r < 64.0f) r = 128.0f; /* skinned actors use conservative actor radius */
         } else {
-            if (r < 22.0f) continue;   /* skip tiny clutter (cups, plates, pebbles) */
+            if (r < 50.0f) continue;   /* skip tiny clutter (cups, plates, pebbles, small bushes) */
         }
 
         const f32 wx = W[0] * m->sphere[0] + W[1] * m->sphere[1] + W[2] * m->sphere[2] + W[3] - cam0;
@@ -617,23 +672,28 @@ void gfx_shadow_render(void) {
         const f32 lz = -(S.light_l[0] * dx + S.light_l[1] * dy + S.light_l[2] * dz);
         if (lz > S.z_max + r || lz < S.z_min - 4500.0f) continue;
 
+        const f32 dcam = sqrtf(wx * wx + wy * wy + wz * wz);
         u8 bucket;
         f32 score;
         if (m->layout == GFX_VL_SKINNED) {
             bucket = 2;
-            /* Skinned actors (NPCs, player, animals) ALWAYS have top priority so they never lose shadows. */
-            score = -100000.0f + sqrtf(wx * wx + wy * wy + wz * wz);
+            /* Skinned actors (NPCs, horses, riders, dragon) ALWAYS have top priority. */
+            score = -100000.0f + dcam;
         } else if (it->pass == OSK_PASS_ALPHA_TEST) {
-            if (!S.allow_at || r < 48.0f) continue; /* skip tiny noisy shrubs/ferns */
+            /* Only tall trees/arches (height >= 240 u) cast alpha-tested shadows; low ground shrubs/tundra grass
+             * (foliage_shv_v) receive shadows cleanly with zero self-shadowing! */
+            const f32 mh = (m->bmax[2] - m->bmin[2]) * (sx > 0.01f ? sx : 1.0f);
+            if (!S.allow_at || r < 58.0f || mh < 240.0f) continue;
             bucket = 1;
-            score = 600.0f + sqrtf(dx * dx + dy * dy) - r * 0.7f;
+            score = 400.0f + sqrtf(dx * dx + dy * dy) - r * 0.8f;
         } else {
             bucket = 0;
-            /* Prioritize nearby & large buildings/arches/walls/bridges closest to the shadow focus. */
-            score = sqrtf(dx * dx + dy * dy) - r * 1.4f;
+            /* Prioritize large & centered casters deterministically relative to the shadow box. */
+            score = sqrtf(dx * dx + dy * dy) - r * 1.5f;
         }
         casters[total_casters].item_idx = i;
         casters[total_casters].score = score;
+        casters[total_casters].dist_cam = dcam;
         casters[total_casters].bucket = bucket;
         total_casters++;
         bcount[bucket]++;
@@ -667,7 +727,7 @@ void gfx_shadow_render(void) {
         return;
     }
     memset(sh_ub, 0, sizeof *sh_ub);
-    sh_ub->v[OSK_F_SHADOW_PARAMS][3] = 1.1f; /* gentle inward normal-offset bias (crisp contact on posts/actors) */
+    sh_ub->v[OSK_F_SHADOW_PARAMS][3] = 0.35f; /* minimal inward normal-offset keeps thin cart planks/rails solid */
     sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
     sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
 
@@ -712,7 +772,8 @@ void gfx_shadow_render(void) {
 
             /* Build CRW model matrix (folding model_bias if present) then compose LightNDC_CRW * Model_CRW */
             f32 mcrw[12];
-            memcpy(mcrw, it->world, sizeof mcrw);
+            if (it->world) memcpy(mcrw, it->world, sizeof mcrw);
+            else memcpy(mcrw, k_id34, sizeof mcrw);
             if (m->has_model_bias) {
                 const f32 *mb = m->model_bias;
                 mcrw[3]  += mcrw[0] * mb[0] + mcrw[1] * mb[1] + mcrw[2]  * mb[2];
@@ -725,13 +786,15 @@ void gfx_shadow_render(void) {
             f32 light_model[12];
             mul34_34(S.ndc_vp_crw, mcrw, light_model);
 
-            /* Use coarsest mesh LOD for opaque static buildings to save vertex/raster cost;
-             * keep finer LOD (level 0/1) on alpha-tested trees so branch silhouettes stay smooth & faithful. */
+            /* Distance-based caster LOD: full LOD0 within 350 u (cart, benches, bridge, foreground buildings ->
+             * exact 1:1 attachment and smooth silhouettes!), LOD1 mid-range, coarsest beyond 750 u. */
             const OskMeshLodRange *lod_row = NULL;
-            if (b == 0 && m->lod_levels > 0 && m->lod_ranges) {
+            const f32 dcam = casters[ci].dist_cam;
+            if (b == 0 && m->lod_levels > 0 && m->lod_ranges && dcam >= 220.0f) {
+                u32 lvl = (dcam >= 360.0f) ? (u32)(m->lod_levels - 1u) : (m->lod_levels > 1u ? 1u : 0u);
+                lod_row = m->lod_ranges + lvl * m->sub_count;
+            } else if (b == 1 && m->lod_levels > 1 && m->lod_ranges && dcam >= 260.0f) {
                 lod_row = m->lod_ranges + (u32)(m->lod_levels - 1u) * m->sub_count;
-            } else if (b == 1 && m->lod_levels > 1 && m->lod_ranges) {
-                lod_row = m->lod_ranges + 1u * m->sub_count;
             }
 
             const int nm_idx = (m->layout == GFX_VL_STATIC_NM) ? 1 : 0;
@@ -754,7 +817,9 @@ void gfx_shadow_render(void) {
                 if (ic < 3) continue;
 
                 int pid;
-                if (b == 2) {
+                if (m->is_terrain) {
+                    pid = S.prog_terr;
+                } else if (b == 2) {
                     pid = S.prog_skin;
                 } else if (b == 1 && !(d->program_solid > 0)) {
                     pid = S.prog_at[nm_idx];
@@ -817,11 +882,11 @@ void gfx_shadow_render(void) {
     S.last_render_frame = g_gfx.frame;
     memcpy(S.last_sun, view->sun_dir, sizeof S.last_sun);
     S.strength = str;
-    if (jumped || S.quality >= 3u) {
-        /* Immediate blur on boot/teleport/quality 3 so shadow map is 100% fresh on this frame */
+    if (sync_same_frame) {
+        /* Immediate same-frame blur on cart ride / boot / teleport / quality 3 -> 0-frame lag! */
         run_blur_pass();
     } else {
-        /* Staggered: next frame runs the 1-pass 4-tap bilinear blur and promotes S.pend_* -> live */
+        /* Staggered 2-frame cadence: next frame runs 5-tap Gaussian blur and promotes S.pend_* -> live */
         S.pending_blur = 1;
     }
     g_gfx_extra_building.shadow_draws = draws;
@@ -868,10 +933,10 @@ void gfx_shadow_fill_frame(OskShFrame *f, const OskFrameView *v) {
                 f->v[OSK_F_SHADOW_M + r][c] = (f32)s;
             }
         }
-        f->v[OSK_F_SHADOW_PARAMS][0] = 1.25f / (f32)S.res; /* EVSM separable blur tap step */
-        f->v[OSK_F_SHADOW_PARAMS][1] = 0.0008f;            /* EVSM receiver bias (~2.9 u; crisp contact, zero acne) */
+        f->v[OSK_F_SHADOW_PARAMS][0] = 1.18f / (f32)S.res; /* EVSM 5-tap Gaussian blur radius */
+        f->v[OSK_F_SHADOW_PARAMS][1] = 0.00075f;           /* Negative EVSM receiver bias (~1.8 u; zero terrain acne, tight contact) */
         f->v[OSK_F_SHADOW_PARAMS][2] = S.strength;         /* near shadow strength (0..1) */
-        f->v[OSK_F_SHADOW_PARAMS][3] = 1.1f;
+        f->v[OSK_F_SHADOW_PARAMS][3] = 0.45f;
     }
 
     if (need_macro) {

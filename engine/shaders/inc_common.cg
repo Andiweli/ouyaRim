@@ -276,57 +276,62 @@ float osk_sunmap_vert_vis(float4 cpos, sampler2D uSunMap)
     return lerp(1.0, (float)tex2Dlod(uSunMap, float4(uv, 0.0, 0.0)).r, fade);
 }
 
-/* Single-tap hardware-bilinear Exponential Variance Shadow Map (EVSM) evaluation.
- * 512x512 F16F16_GR blurred with 1-pass 4-tap rotated bilinear filter (16-texel footprint) + hardware LINEAR.
- * inv_w = exp2(4.0 - shz * 8.0) is computed ONCE PER VERTEX -> ZERO exp2() in every fragment shader! */
-half osk_shadow_evsm_raw(float2 uv, half inv_w, sampler2D uShadowMap)
+/* Single-tap hardware-bilinear Negative Exponential Variance Shadow Map (EVSM) evaluation.
+ * 512x512 F16F16_GR blurred with 1-pass 5-tap isotropic Gaussian + hardware LINEAR, with terrain in shadow map.
+ * Negative warp u = exp2(2 - 4*z): occluder has u_occ > u_recv (mx > 1); Chebyshev bound var/(var + (mx-1)^2)
+ * equals EXACT (1 - f) across blurred silhouettes -> velvety anti-aliased Skyrim edges, zero binary staircases! */
+half osk_shadow_evsm_raw(float3 sh, sampler2D uShadowMap)
 {
-    half2 m = (half2)tex2D(uShadowMap, uv).rg;
-    half mx = m.x * inv_w;
-    half my = (m.y * inv_w) * inv_w;
-    half d = max((half)1.0 - mx, (half)0.0);
-    half var = max(my - mx * mx, (half)0.0014);
+    half2 m = (half2)tex2D(uShadowMap, sh.xy).rg;
+    half inv_u = (half)exp2(clamp((half)sh.z, (half)-2.0, (half)2.0));
+    half mx = m.x * inv_u;
+    half my = (m.y * inv_u) * inv_u;
+    half d = max(mx - (half)1.0, (half)0.0);
+    half var = max(my - mx * mx, (half)0.0005);
     half p = var / (var + d * d);
-    return saturate(p * (half)1.3333 - (half)0.3333);
+    return saturate(p * (half)1.14 - (half)0.14);
 }
 
-/* Compute shadow UV, pre-warped inv_w = exp2(4 - 8*shz), and smooth shadow-box edge fade in the vertex shader. */
-void osk_shadow_vs_evsm(float4 cpos, out float2 uv, out half inv_w, out float k_sh)
+/* Compute linear shadow (u, v, biased_z * 4 - 2) and smooth shadow-box edge fade in the vertex shader. */
+void osk_shadow_vs_evsm(float4 cpos, out float3 sh_out, out float k_sh)
 {
     float3 sh = osk_shadow_coord(cpos);
-    uv = sh.xy;
-    float shz = sh.z - uFrame[OSK_F_SHADOW_PARAMS].y;
-    inv_w = (sh.z < 0.995) ? (half)exp2(4.0 - shz * 8.0) : (half)256.0;
+    sh_out = float3(sh.x, sh.y, (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 4.0 - 2.0);
     float2 e2 = abs(sh.xy - 0.5);
-    float edge = saturate((0.46 - max(e2.x, e2.y)) * 10.0);
+    /* Wide 31% smooth shadow-box edge feather (~650 u) -> shadows melt gently into view with zero edge pop-in! */
+    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
     float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
     k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
 }
 
-/* Per-vertex near shadow lookup (used by grass_v: ~3k vertices total -> full smooth grass shadows at 0 fragment cost). */
-float osk_shadow_vert_vis(float4 cpos, sampler2D uShadowMap)
+/* Per-vertex near shadow lookup (used by grass_v and foliage_v -> full smooth ground grass & shrub shadows at 0 fragment cost). */
+float osk_shadow_vert_vis_bias(float4 cpos, sampler2D uShadowMap, float extra_bias)
 {
     float3 sh = osk_shadow_coord(cpos);
     float2 e2 = abs(sh.xy - 0.5);
-    float edge = saturate((0.46 - max(e2.x, e2.y)) * 10.0);
+    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
     float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
     float k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
     float2 m = tex2Dlod(uShadowMap, float4(sh.xy, 0.0, 0.0)).rg;
-    float inv_w = exp2(4.0 - (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 8.0);
-    float mx = m.x * inv_w;
-    float my = (m.y * inv_w) * inv_w;
-    float d = max(1.0 - mx, 0.0);
-    float var = max(my - mx * mx, 0.0014);
+    float inv_u = exp2(saturate(sh.z - uFrame[OSK_F_SHADOW_PARAMS].y - extra_bias) * 4.0 - 2.0);
+    float mx = m.x * inv_u;
+    float my = (m.y * inv_u) * inv_u;
+    float d = max(mx - 1.0, 0.0);
+    float var = max(my - mx * mx, 0.0005);
     float p = var / (var + d * d);
-    float sv = saturate(p * 1.3333 - 0.3333);
+    float sv = saturate(p * 1.14 - 0.14);
     return lerp(1.0, sv, k_sh);
 }
-
-/* Single-tap EVSM for normal-mapped shaders (inv_w >= 256 outside z-range -> auto-lit, 0 branch!). */
-half osk_shadow_evsm_litnm(float2 uv, half inv_w, sampler2D uShadowMap)
+float osk_shadow_vert_vis(float4 cpos, sampler2D uShadowMap)
 {
-    half raw = osk_shadow_evsm_raw(uv, inv_w, uShadowMap);
-    return (half)1.0 - (half)uFrame[OSK_F_SHADOW_PARAMS].z * ((half)1.0 - raw);
+    return osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0);
+}
+
+/* Single-tap EVSM for normal-mapped shaders with smooth shadow-box edge fade k_sh. */
+half osk_shadow_evsm_litnm(float3 sh, half k_sh, sampler2D uShadowMap)
+{
+    half raw = osk_shadow_evsm_raw(sh, uShadowMap);
+    return (half)1.0 - k_sh * ((half)1.0 - raw);
 }
 
 #endif
