@@ -58,6 +58,7 @@ typedef struct CellSlot {
     u32 *mesh_ready_frame; /* T-S1: W.frame + 1 when the mesh was first seen drawable (0 = not yet), fade-in */
     u32 *mesh_wait_frame;  /* T-S1: W.frame + 1 when a ref of the mesh was first visible but not drawable */
     u32 *mesh_wait_last;   /* T-S1: last W.frame + 1 it was seen visible + not drawable (a gap restarts the wait) */
+    f32 *mesh_max_r;       /* max enabled ref sphere radius per mesh (structural preload & atomic LOD gate) */
     u32 mesh_count;
     u8 *soa;
     f32 bmin[3], bmax[3];
@@ -93,6 +94,7 @@ typedef struct CellSlot {
     double lod_cov_time;    /* simulation time when drawn detail first became drawable */
     double lod_ready_time;  /* T-BLOTCH: simulation time when the cell was first ready and drawn */
     u32 lod_ready_frame;    /* T-BLOTCH: W.frame + 1 then (0 = not ready and drawn now) */
+    u32 lod_fade_frame;     /* W.frame + 1 when structural meshes became drawable (atomic tree/obj cross-fade start) */
     u32 wm_gen;            /* T-INTROVIS: WM.gen of the last moved-ref scan of this cell (0 = not scanned) */
     u8 lod_object_cov;  /* object LOD suppression after the handoff delay; tree gate remains lod_cov */
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
@@ -532,7 +534,7 @@ static int parse_cell(u32 idx) {
     u32 n4a = OSK_ALIGN_UP(nunb, 4u);
     u32 n4 = n4a + OSK_ALIGN_UP(nbat, 4u);
     size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
-                   3 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16 +
+                   4 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16 +
                    (size_t)h->ref_count * sizeof(u32) + 4 + (size_t)n4 * sizeof(u32);
     /* T-NEON2 occ_neon: the mesh -> occluder map only exists while occmesh.osk is loaded (default OFF: no extra bytes) */
     int want_occ = W.mode == MODE_EXTERIOR && WO.nm_mesh_count;
@@ -557,7 +559,8 @@ static int parse_cell(u32 idx) {
     s->mesh_ready_frame = (u32 *)(s->mesh_res + h->mesh_count);
     s->mesh_wait_frame = s->mesh_ready_frame + h->mesh_count;
     s->mesh_wait_last = s->mesh_wait_frame + h->mesh_count;
-    s->batch_res = (OskResMesh *)(s->mesh_wait_last + h->mesh_count);
+    s->mesh_max_r = (f32 *)(void *)(s->mesh_wait_last + h->mesh_count);
+    s->batch_res = (OskResMesh *)(s->mesh_max_r + h->mesh_count);
     s->batch_lod_res = s->batch_res + nbatch;
     s->batch_fallback = (u8 *)(s->batch_lod_res + nbatch);
     s->ref_stamp = (u32 *)OSK_ALIGN_UP((uintptr_t)(s->batch_fallback + nbatch), (uintptr_t)4);
@@ -606,7 +609,7 @@ static int parse_cell(u32 idx) {
     s->refs = refs;
     s->batches = batches;
     s->nbatch = nbatch;
-    memset(s->mesh_res, 0, (4u * h->mesh_count + 2u * nbatch) * sizeof(OskResMesh)); /* + ready/wait frames */
+    memset(s->mesh_res, 0, (5u * h->mesh_count + 2u * nbatch) * sizeof(OskResMesh)); /* + ready/wait/max_r */
     memset(s->batch_fallback, 0, nbatch);
     u32 ka = 0, kb = n4a;
     for (u32 i = 0; i < h->ref_count && ka + (kb - n4a) < nren; i++) {
@@ -651,7 +654,10 @@ static int parse_cell(u32 idx) {
     for (u32 j = 0; j < ka; j++) {
         f32 dx = s->sx[j] - W.cam[0], dy = s->sy[j] - W.cam[1], dz = s->sz[j] - W.cam[2];
         f32 p = osk_res_priority(sqrtf(dx * dx + dy * dy + dz * dz), s->sr[j], W.proj_scale, 1.0f);
-        if (p > best[s->ref_mesh[j]]) best[s->ref_mesh[j]] = p;
+        u16 mi = s->ref_mesh[j];
+        if (p > best[mi]) best[mi] = p;
+        if (!(refs[s->ref_src[j]].flags & (OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT)) && s->sr[j] > s->mesh_max_r[mi])
+            s->mesh_max_r[mi] = s->sr[j];
     }
     for (u32 m = 0; m < h->mesh_count; m++)
         if (best[m] >= 0 && mesh_keys[m]) s->mesh_res[m] = osk_res_mesh_acquire(mesh_keys[m], best[m]);
@@ -1053,8 +1059,8 @@ u8 w_cell_lod_fade(s32 x, s32 y) {
     if (e == NONE || !W.entry_slot[e]) return 0;
     const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
     if (W.cfg.lod_cell_hide ? s->lod_cov : (s->cstate == C_READY)) return 255u;
-    if (W.cfg.fade_frames && s->lod_ready_frame && W.frame - W.open_frame >= W.cfg.fade_grace_frames) {
-        u32 age = W.frame + 1u - s->lod_ready_frame;
+    if (W.cfg.fade_frames && s->lod_fade_frame && W.frame - W.open_frame >= W.cfg.fade_grace_frames) {
+        u32 age = W.frame + 1u - s->lod_fade_frame;
         if (age < W.cfg.fade_frames) {
             f32 t = (f32)(age + 1u) / (f32)(W.cfg.fade_frames + 1u);
             f32 k = (1.0f - t) * (1.0f - t); /* exact complement of incoming ease-out 1-(1-t)^2! */
@@ -1062,6 +1068,7 @@ u8 w_cell_lod_fade(s32 x, s32 y) {
             if (a > 254u) a = 254u;
             return (u8)a;
         }
+        return 255u; /* never snap back to solid 0 once atomic fade-out completes */
     }
     return 0;
 }
@@ -1303,8 +1310,11 @@ static int mesh_waited(const CellSlot *s, u32 m) {
     return wl && wl + 30u >= W.frame + 1u;
 }
 static int cell_meshes_drawable(const CellSlot *s) {
-    for (u32 m = 0; m < s->mesh_count; m++)
-        if (!res_done(s->mesh_res[m]) && mesh_waited(s, m)) return 0;
+    for (u32 m = 0; m < s->mesh_count; m++) {
+        if (!res_done(s->mesh_res[m]) &&
+            (mesh_waited(s, m) || (W.cfg.preload_halo && s->mesh_max_r && s->mesh_max_r[m] >= 180.0f)))
+            return 0;
+    }
     for (u32 b = 0; b < s->nbatch; b++) {
         if (s->batch_fallback[b]) continue;
         OskResMesh f = s->batch_res[b], l = s->batch_lod_res[b];
@@ -1334,21 +1344,23 @@ static void lod_cover_update(void) {
         if (!s->used) continue;
         if (s->cstate != C_READY || !cell_detail_drawn(s)) {
             s->lod_cov = s->lod_object_cov = 0;
-            s->lod_ready_frame = 0;
+            s->lod_ready_frame = s->lod_fade_frame = 0;
             continue;
         }
         if (!s->lod_ready_frame) {
             s->lod_ready_frame = W.frame + 1u;
             s->lod_ready_time = W.lod_sim_time;
         }
-        /* judged only after a few builds have recorded which meshes visible refs wait on; covered at the latest
-         * lod_cover_timeout s after the cell became ready and drawn (Skyrim: attached cells suppress their LOD ~1.2 s on) */
+        /* Atomic LOD handoff: keep .bto/.btt 100% solid until ALL structural meshes & batches are GPU-ready
+         * (or safety timeout elapses), then cross-fade out over fade_frames while 3D detail dissolves in! */
         double age = W.lod_sim_time - s->lod_ready_time;
-        /* Wait fade_frames (~0.37 s) after fade_grace so full-detail trees & buildings IGN-dissolve IN
-         * while outgoing Tree LOD billboards complementarily dissolve OUT -> zero pop/flash! */
-        const u32 cov_wait = (W.cfg.fade_frames && W.frame - W.open_frame >= W.cfg.fade_grace_frames) ? W.cfg.fade_frames : 3u;
-        if (!s->lod_cov && W.frame + 1u >= s->lod_ready_frame + cov_wait &&
+        const int use_fade = W.cfg.fade_frames && W.frame - W.open_frame >= W.cfg.fade_grace_frames;
+        if (!s->lod_fade_frame && W.frame + 1u >= s->lod_ready_frame + 3u &&
             (cell_meshes_drawable(s) || age >= W.cfg.lod_cover_timeout * (cell_waits_visible(s) ? 5.0 : 1.0))) {
+            s->lod_fade_frame = W.frame + 1u;
+        }
+        if (!s->lod_cov && s->lod_fade_frame &&
+            (!use_fade || W.frame + 1u >= s->lod_fade_frame + W.cfg.fade_frames)) {
             s->lod_cov = 1;
             s->lod_cov_time = W.lod_sim_time;
         }
@@ -1391,7 +1403,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
          * shifted the grid back and forth). Jumps (teleports) recentre at once. world_grid_hyst.txt / OSK_WORLD_GRID_HYST=0:
          * off. */
         if (W.cfg.grid_hyst) {
-            const f32 lim = OSK_CELL_SIZE * (W.cfg.detail_radius <= 1 ? 0.75f : 1.0f);
+            const f32 lim = OSK_CELL_SIZE * (W.cfg.detail_radius <= 1 ? (W.cfg.preload_halo ? 0.54f : 0.75f) : 1.0f);
             if (!W.grid_valid || fabsf(cam_pos[0] - ((f32)W.gcx + 0.5f) * OSK_CELL_SIZE) >= lim ||
                 fabsf(cam_pos[1] - ((f32)W.gcy + 0.5f) * OSK_CELL_SIZE) >= lim) {
                 W.gcx = cx, W.gcy = cy;
@@ -1399,26 +1411,27 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             }
             cx = W.gcx, cy = W.gcy;
         }
-        /* T-FLICKER: the prediction uses a smoothed velocity (time constant ~6 updates), so frame-to-frame speed changes
-         * do not move the prediction square back and forth (load / unload churn, and before cell_drawn_update, flicker) */
+        /* T-FLICKER: the prediction uses a smoothed velocity so frame-to-frame speed changes do not flip squares */
         if (cam_vel) {
             f32 ix = cam_vel[0], iy = cam_vel[1], il = sqrtf(ix * ix + iy * iy);
             if (il > 8192.0f) ix *= 8192.0f / il, iy *= 8192.0f / il; /* a teleport is not a velocity */
-            W.vel_s[0] += (ix - W.vel_s[0]) * 0.15f;
-            W.vel_s[1] += (iy - W.vel_s[1]) * 0.15f;
+            const f32 alpha = W.cfg.preload_halo ? 0.28f : 0.15f;
+            W.vel_s[0] += (ix - W.vel_s[0]) * alpha;
+            W.vel_s[1] += (iy - W.vel_s[1]) * alpha;
         }
         f32 vx = W.vel_s[0], vy = W.vel_s[1];
         f32 vl = sqrtf(vx * vx + vy * vy);
         f32 maxl = W.cfg.prefetch_max_cells * OSK_CELL_SIZE;
-        /* Velocity-only prediction drives drawn detail + terrain windows; gaze-direction
-         * prefetch (look_prefetch_cells) ONLY preloads detail cells into RAM in the background
-         * without expanding s->drawn (which otherwise doubled visible_objects while idle/walking). */
+        /* Velocity-only prediction drives drawn detail + terrain windows; separate preload ring (wd_preload + wd_halo)
+         * streams cells and structural meshes into RAM ahead of the draw ring with ZERO extra GPU draws! */
         f32 vox = vx * W.cfg.prefetch_seconds, voy = vy * W.cfg.prefetch_seconds;
         f32 vol = sqrtf(vox * vox + voy * voy);
         if (vol > maxl) vox *= maxl / vol, voy *= maxl / vol;
         s32 vpx = floor_div_cell(cam_pos[0] + vox), vpy = floor_div_cell(cam_pos[1] + voy);
 
-        f32 ox = vox, oy = voy;
+        f32 psec = W.cfg.preload_seconds > W.cfg.prefetch_seconds ? W.cfg.preload_seconds : W.cfg.prefetch_seconds;
+        f32 pmaxl = (W.cfg.preload_max_cells > W.cfg.prefetch_max_cells ? W.cfg.preload_max_cells : W.cfg.prefetch_max_cells) * OSK_CELL_SIZE;
+        f32 ox = vx * psec, oy = vy * psec;
         if (W.cfg.look_prefetch_cells > 0.0f && vl < 600.0f) {
             const f32 ll = sqrtf(W.look_fwd[0] * W.look_fwd[0] + W.look_fwd[1] * W.look_fwd[1]);
             if (ll > 0.1f) {
@@ -1429,24 +1442,26 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             }
         }
         f32 ol = sqrtf(ox * ox + oy * oy);
-        if (ol > maxl) ox *= maxl / ol, oy *= maxl / ol;
+        if (ol > pmaxl) ox *= pmaxl / ol, oy *= pmaxl / ol;
         s32 px = floor_div_cell(cam_pos[0] + ox), py = floor_div_cell(cam_pos[1] + oy);
         f32 dirx = vl > 1.0f ? vx / vl : W.look_fwd[0], diry = vl > 1.0f ? vy / vl : W.look_fwd[1];
         W.cx = cx, W.cy = cy, W.px = vpx, W.py = vpy;
         s32 rd = (s32)W.cfg.detail_radius, rt = (s32)W.cfg.terrain_radius, hy = (s32)W.cfg.hysteresis;
         Rect wd_c = square(cx, cy, rd), wd_p = square(px, py, rd), wd_draw_p = square(vpx, vpy, rd);
+        Rect wd_halo = W.cfg.preload_halo ? square(cx, cy, rd + 1) : wd_c;
         Rect wt_c = terrain_rect(cx, cy, rt), wt_p = terrain_rect(vpx, vpy, rt);
         Rect kd_c = square(cx, cy, rd + hy), kt_c = terrain_rect(cx, cy, rt + hy);
-        Rect bb = rect_union(rect_union(wt_c, wt_p), wd_p);
+        Rect bb = rect_union(rect_union(wt_c, wt_p), rect_union(wd_draw_p, rect_union(wd_p, wd_halo)));
 
         u32 cand[MAX_CANDIDATES];
         f32 candp[MAX_CANDIDATES];
         u32 ncand = 0;
         for (s32 y = bb.y0; y <= bb.y1; y++)
             for (s32 x = bb.x0; x <= bb.x1; x++) {
-                int want_d = in_rect(&wd_c, x, y) || in_rect(&wd_p, x, y);
-                int want_t = want_d || in_rect(&wt_c, x, y) || in_rect(&wt_p, x, y);
-                if (!want_t) continue;
+                int want_draw_d = in_rect(&wd_c, x, y) || in_rect(&wd_draw_p, x, y);
+                int want_d = want_draw_d || in_rect(&wd_p, x, y) || in_rect(&wd_halo, x, y);
+                int want_t = want_draw_d || in_rect(&wt_c, x, y) || in_rect(&wt_p, x, y);
+                if (!want_t && !want_d) continue;
                 u32 e = grid_entry(x, y);
                 if (e == NONE) continue;
                 u32 idx;
@@ -1467,9 +1482,9 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
                 f32 d = cell_dist(x, y);
                 f32 ccx = ((f32)x + 0.5f) * OSK_CELL_SIZE - cam_pos[0], ccy = ((f32)y + 0.5f) * OSK_CELL_SIZE - cam_pos[1];
                 f32 ahead = d > 1.0f ? (ccx * dirx + ccy * diry) / d : 0;
-                /* priority: nearer first, cells ahead of the motion boosted by up to 1.5 cells */
-                f32 prio = 100000.0f - d / OSK_CELL_SIZE * 1000.0f + ahead * 1500.0f;
-                if (W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN) {
+                /* priority: drawn cells first, then nearer preload cells ahead of motion */
+                f32 prio = (want_draw_d ? 120000.0f : 100000.0f) - d / OSK_CELL_SIZE * 1000.0f + ahead * 2000.0f;
+                if (want_t && (W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) {
                     f32 rp = osk_res_priority(d, 2900.0f, W.proj_scale, 1.0f) * (1.0f + 0.5f * (ahead > 0 ? ahead : 0));
                     if (!s->terrain)
                         s->terrain = osk_res_terrain_acquire(
@@ -1492,18 +1507,16 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             }
         for (u32 i = 0; i < ncand && W.cell_inflight < W.cfg.max_cell_requests; i++) request_detail(cand[i], candp[i]);
 
-        /* unload outside the keep regions (hysteresis) unless still wanted by the prediction */
+        /* unload outside the keep regions (hysteresis) unless still wanted by the prediction/preload */
         u32 unloaded = 0;
         for (u32 i = 0; i < W.max_cells; i++) {
             CellSlot *s = &W.cells[i];
             if (!s->used) continue;
-            int keep_d = in_rect(&kd_c, s->gx, s->gy) || in_rect(&wd_p, s->gx, s->gy);
-            /* T-INTROVIS: terrain refs are held for the wanted regions only. The hysteresis ring of the 4-aligned
-             * terrain rect (kt_c, up to 16 x 16 cells = 6.8 MB of OSKL) did not fit the 5 MB terrain budget: every
-             * resident cell stayed referenced, nothing was evictable and nearer cells waited forever (HARDWARE Helgen:
-             * 43-59 visible terrain requests stalled, the L4 terrain LOD drawn through the loaded cells = the dark
-             * flat ground patches). A released cell stays resident in the residency LRU, so returning is still free. */
-            int keep_t = keep_d || in_rect(&wt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
+            int keep_d = in_rect(&kd_c, s->gx, s->gy) || in_rect(&wd_draw_p, s->gx, s->gy) ||
+                         in_rect(&wd_p, s->gx, s->gy) || in_rect(&wd_halo, s->gx, s->gy);
+            /* T-INTROVIS: terrain refs are held for the wanted draw/terrain regions only (never preload halo). */
+            int keep_t = in_rect(&wd_c, s->gx, s->gy) || in_rect(&wd_draw_p, s->gx, s->gy) ||
+                         in_rect(&wt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
             if (!keep_d && s->cstate != C_NONE && s->cstate != C_DYING) {
                 /* one ready cell per update: a step over a cell edge drops a row of them, 2-4 ms each */
                 if (s->cstate == C_READY && unloaded++) continue;
@@ -2728,6 +2741,29 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
         int ring_hidden = s->cstate == C_READY && s->nren && !cell_detail_drawn(s); /* T-W3: terrain still drawn */
         st->cells_ring_hidden += (u32)ring_hidden;
+        /* 360-deg & preload structural mesh warm-up (zero GPU draw cost): ensures walls, watchtowers, cliffs,
+         * farmhouses, bridges & trees are already GPU-resident BEFORE entering the draw ring or camera frustum! */
+        if (W.mode == MODE_EXTERIOR && W.cfg.preload_halo && s->cstate == C_READY && !v->local_map &&
+            ((!ring_hidden && !s->lod_cov) || (ring_hidden && (W.frame & 3u) == (ci & 3u)))) {
+            f32 cd = cell_dist(s->gx, s->gy);
+            if (cd < OSK_CELL_SIZE * 3.5f) {
+                const f32 w_mult = ring_hidden ? 0.55f : 0.85f;
+                for (u32 m = 0; m < s->mesh_count; m++) {
+                    if (s->mesh_max_r && s->mesh_max_r[m] >= 180.0f && s->mesh_res[m] && !osk_res_mesh_gpu(s->mesh_res[m])) {
+                        f32 rp = osk_res_priority(cd, s->mesh_max_r[m], W.proj_scale, w_mult);
+                        osk_res_touch_ahead(s->mesh_res[m], rp);
+                    }
+                }
+                for (u32 b = 0; b < s->nbatch; b++) {
+                    if (s->batch_fallback[b]) continue;
+                    OskResMesh bm = s->batch_res[b] ? s->batch_res[b] : s->batch_lod_res[b];
+                    if (bm && !osk_res_mesh_gpu(bm)) {
+                        f32 rp = osk_res_priority(cd, s->batches[b].sphere[3], W.proj_scale, w_mult);
+                        osk_res_touch_ahead(bm, rp);
+                    }
+                }
+            }
+        }
         if (s->cstate == C_READY && s->nren && !ring_hidden) {
             /* T-W3: drawn again after a gap (left the wanted squares and came back): reset the per-mesh first-drawable
              * frames so its refs scale in like a cell that just became ready, instead of popping over the LOD block */
@@ -3505,8 +3541,9 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
     if (W.cfg.terrain_radius < W.cfg.detail_radius) W.cfg.terrain_radius = W.cfg.detail_radius;
     if (W.cfg.max_refs_per_cell == 0 || W.cfg.max_refs_per_cell > 65532) W.cfg.max_refs_per_cell = 65532;
     if (!W.cfg.max_cells) {
+        f32 pm = W.cfg.preload_max_cells > W.cfg.prefetch_max_cells ? W.cfg.preload_max_cells : W.cfg.prefetch_max_cells;
         u32 r = W.cfg.terrain_radius + W.cfg.hysteresis + (W.cfg.lod_align_terrain ? 3u : 0u) +
-                (u32)ceilf(W.cfg.prefetch_max_cells) + 1u;
+                (u32)ceilf(pm) + (W.cfg.preload_halo ? 2u : 1u);
         W.max_cells = (2 * r + 1) * (2 * r + 1);
     } else {
         W.max_cells = W.cfg.max_cells;
@@ -4182,7 +4219,7 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
 
     f32 fx = -v->view[8], fy = -v->view[9], fl = sqrtf(fx * fx + fy * fy);
     if (fl > 1e-4f) { fx /= fl; fy /= fl; } else { fx = fy = 0.f; }
-    const f32 cen[3] = {v->cam_pos[0] + fx * (radius * 0.55f), v->cam_pos[1] + fy * (radius * 0.55f), v->cam_pos[2]};
+    const f32 cen[3] = {v->cam_pos[0] + fx * (radius * 0.42f), v->cam_pos[1] + fy * (radius * 0.42f), v->cam_pos[2]};
     const f32 rad = radius + 220.0f; /* margin for snapped origin & sun hysteresis */
     const f32 z_min_pad = -5500.0f;  /* tall trees/hills/towers upwind toward the sun still cast into the box */
     const f32 z_max_pad = 1600.0f;

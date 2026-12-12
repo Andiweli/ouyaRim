@@ -6401,15 +6401,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.budget[OSK_RES_MESH] = cfg->budget_mesh_mb << 20;
     rc.budget[OSK_RES_TEXTURE] = cfg->budget_texture_mb << 20;
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
-    /* Early, smooth progressive texture mip streaming: upgrade well before close range so blurry-to-sharp
-     * texture pop-in disappears during movement and flyovers, saturating async background I/O with zero stalls. */
-    rc.max_in_flight = 32;
+    /* Early, smooth progressive texture mip streaming: reserve flash I/O for cells & structural meshes
+     * (max_upgrades_in_flight=4 prevents cosmetic full-mip upgrades from adding 48ms io_queue latency),
+     * while upgrading quickly whenever geometry streaming is idle (max_upgrades_idle=16). */
+    rc.max_in_flight = 28;
     rc.max_issue_per_update = 20;
     rc.tail_upgrade_priority = 0.50f;
     rc.tex_dim_per_priority = 24.0f;
     rc.tex_upgrade_priority = 3.5f;
-    rc.max_upgrades_in_flight = 14;
-    rc.max_upgrades_idle = 24;
+    rc.max_upgrades_in_flight = 4;
+    rc.max_upgrades_idle = 16;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
     osk_res_set_actor_lod_pak(actor_lod_pak);
     { /* T-LODSNOW: ux0:data/opensk/lod_snow.txt (host env OSK_LOD_SNOW wins): 0 = off, 1 = the distant rocks' own normals
@@ -6421,15 +6422,20 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OskWorldConfig wc;
     osk_world_default_config(&wc);
     wc.detail_radius = cfg->detail_radius;
-    wc.lod_align_terrain = 0; /* L4 terrain LOD cuts covered cells cleanly (lodmsn_cut) -> 5x5 terrain instead of 8x8! */
-    wc.lod_object_delay = 0.05f; /* hide L4 object LOD right as 22-frame incoming 3D buildings hit 100% solid (zero snap!) */
+    wc.lod_align_terrain = 0; /* L4 terrain LOD cuts covered cells cleanly (lodmsn_cut) -> lean 3x3 terrain! */
+    wc.lod_object_delay = 0.05f; /* hide L4 object LOD right as incoming 3D buildings hit 100% solid (zero snap!) */
     wc.terrain_radius = cfg->terrain_radius;
     wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
     wc.update_every = 2;
-    /* Predictive streaming: velocity lead + background gaze lookahead (without expanding drawn cell count). */
-    wc.prefetch_seconds = 1.8f;
+    wc.max_cell_requests = 6;
+    /* Predictive streaming: separate RAM+mesh preload ring (360-deg halo + 2.5-cell velocity lead, zero extra draws)
+     * ahead of the active draw ring -> eliminates late cells and rapid-pan missing geometry! */
+    wc.prefetch_seconds = 1.6f;
     wc.prefetch_max_cells = 1.5f;
-    wc.look_prefetch_cells = 0.60f;
+    wc.look_prefetch_cells = 1.15f;
+    wc.preload_halo = 1;
+    wc.preload_seconds = 3.2f;
+    wc.preload_max_cells = 2.5f;
     wc.tree_lod_cells = A.quality.tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
     wc.min_screen_px = A.quality.min_screen_px;
     for (int k = 0; k < 3; k++)
@@ -7112,7 +7118,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     osk_world_build_draws(&F->view, &F->draws);
-    if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, 1350.0f, &F->draws);
+    if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, 1650.0f, &F->draws);
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");

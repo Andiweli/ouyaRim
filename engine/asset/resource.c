@@ -784,7 +784,19 @@ static int on_mesh_payload(u32 idx) {
     }
     memset(m, 0, bytes);
     m->submesh_count = (u16)nsub;
-    m->lod_cells = osk_mesh_cell_table(h, size) != NULL;
+    const OskMaterial *mats = (const OskMaterial *)(p + h->material_offset);
+    int btr_l4 = 0;
+#ifdef __vita__
+    if (h->vertex_format == OSK_VF_STATIC && nmat > 0 && nsub > 0 &&
+        mats[0].shader_class == OSK_SHADER_LOD && (mats[0].flags & OSK_MAT_MODEL_SPACE_NORMALS) &&
+        !(h->flags & OSK_MESH_F_LODCELLS) && h->reserved[1] == 0) {
+        f32 sx = h->bounds_max[0] - h->bounds_min[0], sy = h->bounds_max[1] - h->bounds_min[1];
+        if (sx >= 14000.0f && sx <= 17000.0f && sy >= 14000.0f && sy <= 17000.0f &&
+            h->bounds_min[0] >= -512.0f && h->bounds_min[1] >= -512.0f)
+            btr_l4 = 1;
+    }
+#endif
+    m->lod_cells = (osk_mesh_cell_table(h, size) != NULL) || btr_l4;
     m->material_count = (u16)nmat;
     m->dep_count = (u16)(nmat * RES_MAT_DEPS);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
@@ -795,7 +807,6 @@ static int on_mesh_payload(u32 idx) {
     s->meta = m;
     if (R.ls_count) lod_snow_patch(s->key, (u8 *)s->dst, size);
     if (R.at_count) at_solid_patch(s->key, (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
-    const OskMaterial *mats = (const OskMaterial *)(p + h->material_offset);
     for (u32 i = 0; i < nmat; i++) {
         /* slot 3: palette texture (env_mask_key) for greyscale-to-palette effects (contract v1.3, E3), else env */
         const u64 slot3 = (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) ? mats[i].env_mask_key

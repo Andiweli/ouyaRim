@@ -44,6 +44,9 @@ typedef struct OskWorldConfig {
     f32 prefetch_seconds;     /* default 1.5 */
     f32 prefetch_max_cells;   /* clamp of the prediction distance, default 1.5 */
     f32 look_prefetch_cells;  /* predictive look-direction cell lookahead when moving slowly (default 0) */
+    u32 preload_halo;         /* 1 = preload detail_radius+1 cells & velocity/gaze lead into RAM without drawing (default 0) */
+    f32 preload_seconds;      /* deeper velocity preload lead time in seconds (default 0 = disabled) */
+    f32 preload_max_cells;    /* clamp of deeper velocity preload lead in cells (default 0 = disabled) */
     u32 lod_align_terrain;    /* default 1 */
     u32 lod_enabled;          /* default 1 */
     f32 lod_switch_cells[3];  /* recurse into level 4/8/16 children when the block is closer than this

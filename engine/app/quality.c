@@ -86,10 +86,10 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->frame_budget_ms = 16.7f;
         q->frame_dt = 1.f / 60.f;
         /* native 960x544; tuned for locked 60 FPS with expanded Skyrim horizon, protected hero roofs & crisp textures */
-        q->detail_radius = 1;   /* 3x3 cells with refs (Skyrim uGridsToLoad 3) + gaze/velocity prefetch */
-        q->terrain_radius = 2;  /* 5x5 full-detail terrain (keeps CDRAM lean & avoids +70k ring-3 terrain tris) */
-        q->lod_switch_cells[0] = 1.8f;
-        q->lod_switch_cells[1] = 4.0f;
+        q->detail_radius = 1;   /* 3x3 drawn cells + 5x5 RAM/mesh preload halo + 2.5-cell velocity lead */
+        q->terrain_radius = 1;  /* 3x3 full-detail terrain (matches detail_radius; clean L4 terrain LOD cut beyond -> -18k tris!) */
+        q->lod_switch_cells[0] = 2.4f; /* earlier L8->L4 split brings distant Whiterun walls/farms into view sooner */
+        q->lod_switch_cells[1] = 4.5f;
         q->lod_switch_cells[2] = 10.0f;
         q->lod_radius_cells = 16.f; /* ~930 m distant Skyrim peaks without excess horizon tri overhead */
         q->tree_lod_cells = 10.f;   /* ~585 m distant pine forests */
@@ -99,15 +99,15 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->point_lights_max = 2;
         q->mesh_lod_px = 2.0f;  /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
         q->nm_lod_px = 512.f;   /* hero close-up normal maps outdoors; full 48px normal maps inside interiors */
-        q->gov_budget_ms = 15.6f;
+        q->gov_budget_ms = 15.4f;
         q->ptc_max = 512;       /* caps Whiterun Gildergreen/market close-up fill spikes while keeping crisp fire/mist */
         q->ptc_emitters = 32;
         q->ptc_radius = 3072.f;
         q->ptc_px = 32000.f;
         q->ptc_birth = 0.7f;
         q->gov_base_ms = 5.6f;
-        q->gov_max_px = 27.f;   /* collision-free 16k-slot 4-way LRU 12-frame IGN dissolve (zero stuck fade, zero bounce) */
-        q->gov_lod_max = 7.0f;  /* keeps >120px hero buildings & pine tops <=2.2px while locking flat 60 FPS */
+        q->gov_max_px = 25.f;   /* size-tiered: >=180u architecture stays to 13.5px (2x further!), >=50u props to 21px, <50u tiny clutter trims first */
+        q->gov_lod_max = 6.5f;  /* crisp mid/far silhouettes + >120px hero/tree protection <=2.2px at locked 60 FPS */
     }
 }
 

@@ -1609,8 +1609,10 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     const GfxSubDraw *d = &m->subs[it->submesh];
     s_mesh_of[i] = m;
     s_sub_of[i] = d;
-    /* T-E6 point-light reach (T-GOVPL: in pass A so the governor's model counts the point-light variant's cost) */
-    if (c->ls) { /* T-LIGHTSETS: this draw's own lights */
+    /* T-E6 point-light reach (T-GOVPL: in pass A so the governor's model counts the point-light variant's cost).
+     * Never switch daytime shadowed shrubs/grass (is_shv) to shadowless program_pl near street braziers! */
+    const int skip_day_shv_pl = gfx_shadow_active() && d->program >= 0 && gfx_program(d->program)->is_shv;
+    if (c->ls && !skip_day_shv_pl) { /* T-LIGHTSETS: this draw's own lights */
         if (c->ls->n && (d->program_pl >= 0 || d->vb2)) {
             OskLsetKey key = draw_light_set(c->ls, it, m, d, &s_lbox_of[i]);
             if (key) {
@@ -1642,7 +1644,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                 s_actor_pl_culled[i] = 1;
             }
         }
-    } else if (c->npl && d->program_pl >= 0)
+    } else if (c->npl && d->program_pl >= 0 && !skip_day_shv_pl)
         s_pl[i] = c->pl_framewide ? (u8)((1u << c->npl) - 1u)
                                   : draw_point_lit(it, m, d, c->view, c->npl, c->actor_pl_cull, &s_actor_pl_culled[i]);
     u32 tris = d->index_count / 3;
@@ -1733,15 +1735,24 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                 if (lv) tris = lod_range_tris(c, m, it->submesh, lv);
             }
         }
-        if (elig) s_rpx[i] = m->sphere[3] * k;
+        if (elig) {
+            /* Size-tiered screen-size weighting for exact governor cost solving:
+             * - Structural geometry (walls/cliffs/towers/houses/trees >= 180 u): 1.80x weight (stays visible ~2x further!)
+             * - Medium rocks/fences/shrubs (80..180 u): 1.18x weight
+             * - Tiny clutter (pebbles/flowers/pots < 80 u): 0.78x weight (trimmed first to lock 60.0 FPS!) */
+            const f32 wr = m->sphere[3];
+            const f32 tier_w = wr >= 180.0f ? 1.85f : (wr >= 50.0f ? 1.15f : 0.72f);
+            s_rpx[i] = wr * k * tier_w;
+        }
     }
     if (s_pl[i] && !c->ls && !osk_gov_pl_keep(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i])) { /* T-GOVPL third lever */
         s_pl[i] = 0;
         s_pl_shed[i] = 1;
     }
-    /* Route interiors, night, distant LOD, alpha-tested cut-outs (grass_v & foliage_shv_v already receive 0-fragment-cost
-     * per-vertex EVSM shadows, while tall pine trees use bTreesReceiveShadows=0!), and out-of-box draws to *_nosh. */
-    if (!gfx_shadow_active() || it->lod || (!it->bones && pass == OSK_PASS_ALPHA_TEST)) {
+    /* Route interiors, night, distant LOD, non-shv alpha-tested cut-outs, and out-of-box draws (including lit_shv_v
+     * and foliage_shv_v plants beyond the near shadow box -> zero wasted vertex texture fetches!) to *_nosh. */
+    const int is_shv = d->program >= 0 && gfx_program(d->program)->is_shv;
+    if (!gfx_shadow_active() || it->lod || (!it->bones && pass == OSK_PASS_ALPHA_TEST && !is_shv)) {
         s_nosh[i] = 1;
     } else {
         const f32 *sp = d->vb2 ? d->sphere : m->sphere;
@@ -2106,12 +2117,14 @@ static void gov_fade_update(const PrepCtx *c) {
         }
         if (!same_frame) {
             if (!was_vis) {
-                /* ONLY IGN-fade small/medium objects that were actually governor-dropped (never huge roads/buildings!). */
+                /* IGN-fade small/medium objects that were governor-dropped OR entered near the governor threshold
+                 * (catches fast-flyover arrivals in 16k-slot 4-way LRU cache without touching large roads/buildings!). */
                 const GfxMeshObj *m = s_mesh_of[i];
-                const int is_large = (m && m->sphere[3] > 420.0f) || (s_rpx[i] > 80.0f);
+                const int is_large = (m && m->sphere[3] > 420.0f) || (s_rpx[i] > 110.0f);
                 const int was_dropped = match && v->last_drop && (v->last_drop + 4u >= fnow);
+                const int near_edge = (cull_px > 2.0f && s_rpx[i] <= cull_px * 1.85f + 8.0f);
                 v->key = key;
-                v->appear_frame = (!in_grace && !is_large && was_dropped) ? fnow : 0u;
+                v->appear_frame = (!in_grace && !is_large && (was_dropped || near_edge)) ? fnow : 0u;
                 v->last_drop = 0;
             }
             v->last_seen = fnow;

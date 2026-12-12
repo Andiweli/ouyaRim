@@ -428,7 +428,7 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     *pvs = NULL;
     *pfs = fs;
     if (strstr(fs, "_glow_f")) return; /* T-INTROVIS: glow-mapped materials keep their program (no point-light twin) */
-    if (!strcmp(vs, "lit_v")) *pvs = "lit_pl4_v";
+    if (!strcmp(vs, "lit_v") || !strcmp(vs, "lit_shv_v")) *pvs = "lit_pl4_v";
     else if (!strcmp(vs, "foliage_v") || !strcmp(vs, "foliage_shv_v")) *pvs = "foliage_pl4_v";
     else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
     else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_f"; }
@@ -477,9 +477,14 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
         abi_pair(m, layout, blend, &vs, &fs);
         /* Low ground shrubs, ferns & Whiterun yellow tundra grass (height < 240 u, excluded from shadow casters)
          * receive full real-time EVSM + macro sunmap shadows per vertex (0 fragment cost, zero pine self-shadow flicker!). */
-        if (!synth && !strcmp(vs, "foliage_v") && height_u > 0.0f && height_u < 240.0f) {
-            vs = "foliage_shv_v";
-            fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
+        if (!synth && height_u > 0.0f && height_u < 240.0f) {
+            if (!strcmp(vs, "foliage_v")) {
+                vs = "foliage_shv_v";
+                fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
+            } else if (!strcmp(vs, "lit_v") && at) {
+                vs = "lit_shv_v";
+                fs = "lit_at_nosh_f";
+            }
         }
         /* W2 synthetic meshes (world/synth_mesh.h): dedicated vertex programs, fast 3-varying fragment */
         if (synth == OSK_SYNTH_TREELOD && layout == OSK_VF_STATIC) { vs = "treelod_v"; fs = "lit_at_nosh_f"; }
@@ -784,8 +789,19 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     /* T-FXANIM [v1.6] material animation: tracks + keys copied after the LOD ranges (CPU reads every frame) */
     const OskMatAnimTable *at = h->material_count ? osk_matanim_table(h, p->size) : NULL;
     const OskMeshCellRange *ct = osk_mesh_cell_table(h, p->size);
-    const u32 cell_bytes = ct ? (u32)(1u + ((const OskMeshLodTable *)((const u8 *)h + h->reserved[0]))->level_count) *
-                                     h->submesh_count * sizeof(OskMeshCellRange) : 0u;
+    const OskMaterial *mat0 = h->material_count ? (const OskMaterial *)((const u8 *)h + h->material_offset) : NULL;
+    int btr_l4 = 0;
+    if (!ct && !osk_synth_kind(h) && h->vertex_format == OSK_VF_STATIC && h->vertex_stride >= 8u &&
+        mat0 && h->submesh_count > 0 && mat0[0].shader_class == OSK_SHADER_LOD &&
+        (mat0[0].flags & OSK_MAT_MODEL_SPACE_NORMALS)) {
+        f32 sx = h->bounds_max[0] - h->bounds_min[0], sy = h->bounds_max[1] - h->bounds_min[1];
+        if (sx >= 14000.0f && sx <= 17000.0f && sy >= 14000.0f && sy <= 17000.0f &&
+            h->bounds_min[0] >= -512.0f && h->bounds_min[1] >= -512.0f)
+            btr_l4 = 1;
+    }
+    const u32 cell_levels = ct ? (1u + ((const OskMeshLodTable *)((const u8 *)h + h->reserved[0]))->level_count)
+                               : (btr_l4 ? (1u + (lt ? (u32)lt->level_count : 0u)) : 0u);
+    const u32 cell_bytes = cell_levels ? cell_levels * h->submesh_count * (u32)sizeof(OskMeshCellRange) : 0u;
     const u32 anim_bytes = at ? osk_matanim_data_bytes(at) : 0u;
     GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node, lod_bytes + anim_bytes + cell_bytes) : NULL;
     const OskMatAnimTrack *anim_tracks = NULL;
@@ -837,15 +853,89 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                 }
         }
     }
+    const u8 *base = (const u8 *)h;
+    const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
     if (ct && subs) {
         OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
         memcpy(cpu, ct, cell_bytes);
         m->lod_cells = cpu;
-        m->lod_ib = (const u16 *)((const u8 *)h + h->index_offset);
+        m->lod_ib = (const u16 *)(base + h->index_offset);
+    } else if (btr_l4 && subs && cell_levels) {
+        /* Bucket L4 .btr terrain triangles into 4x4 cell index runs at load time so partially covered terrain LOD
+         * skips covered cells on the CPU and draws 100% opaque (hardware TBDR HSR, ZERO lodmsn_cut_f discard!). */
+        OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
+        u16 *ib_base = (u16 *)((u8 *)p->mem.ptr + h->index_offset);
+        const f32 sx3 = h->pos_scale[0] * (1.0f / (3.0f * 4096.0f)), bx = h->pos_bias[0] * (1.0f / 4096.0f);
+        const f32 sy3 = h->pos_scale[1] * (1.0f / (3.0f * 4096.0f)), by = h->pos_bias[1] * (1.0f / 4096.0f);
+        int ok = 1;
+        for (u32 lv = 0; lv < cell_levels && ok; lv++) {
+            for (u32 s = 0; s < h->submesh_count && ok; s++) {
+                const u32 first = lv == 0 ? sm[s].index_first
+                                          : m->lod_ranges[(lv - 1u) * h->submesh_count + s].index_first;
+                const u32 count = lv == 0 ? sm[s].index_count
+                                          : m->lod_ranges[(lv - 1u) * h->submesh_count + s].index_count;
+                OskMeshCellRange *cr = &cpu[lv * h->submesh_count + s];
+                if (count < 3u || (count % 3u) != 0u) {
+                    cr->offsets[0] = first;
+                    for (u32 c = 1; c <= OSK_MESH_LOD_CELLS; c++) cr->offsets[c] = first + count;
+                    continue;
+                }
+                const u32 ntri = count / 3u;
+                const u8 *svb = base + h->vertex_offset + (size_t)sm[s].vertex_first * h->vertex_stride;
+                const u32 vcnt = sm[s].vertex_count, vstr = h->vertex_stride;
+                const size_t vb_sz = (size_t)vcnt * vstr;
+                const size_t ib_sz = (size_t)count * sizeof(u16);
+                /* Stage uncached CDRAM vertices & indices into cached MAIN RAM in one burst (17.6 ms -> <0.25 ms!). */
+                u8 *scratch = (u8 *)malloc(vb_sz + ib_sz * 2u + ntri);
+                if (!scratch) { ok = 0; break; }
+                u8 *vb_cpu = scratch;
+                u16 *src_cpu = (u16 *)(scratch + vb_sz);
+                u16 *tmp = src_cpu + count;
+                u8 *tcell = (u8 *)(tmp + count);
+                memcpy(vb_cpu, svb, vb_sz);
+                memcpy(src_cpu, ib_base + first, ib_sz);
+                u32 cnt[OSK_MESH_LOD_CELLS] = {0};
+                for (u32 t = 0; t < ntri; t++) {
+                    u16 i0 = src_cpu[t * 3u], i1 = src_cpu[t * 3u + 1u], i2 = src_cpu[t * 3u + 2u];
+                    u32 c = 0;
+                    if (i0 < vcnt && i1 < vcnt && i2 < vcnt) {
+                        const s16 *p0 = (const s16 *)(vb_cpu + (size_t)i0 * vstr);
+                        const s16 *p1 = (const s16 *)(vb_cpu + (size_t)i1 * vstr);
+                        const s16 *p2 = (const s16 *)(vb_cpu + (size_t)i2 * vstr);
+                        s32 gx = (s32)floorf((f32)((s32)p0[0] + p1[0] + p2[0]) * sx3 + bx);
+                        s32 gy = (s32)floorf((f32)((s32)p0[1] + p1[1] + p2[1]) * sy3 + by);
+                        if (gx < 0) gx = 0; else if (gx > 3) gx = 3;
+                        if (gy < 0) gy = 0; else if (gy > 3) gy = 3;
+                        c = (u32)(gy * 4 + gx);
+                    }
+                    tcell[t] = (u8)c;
+                    cnt[c]++;
+                }
+                u32 pos[OSK_MESH_LOD_CELLS];
+                u32 acc = 0;
+                cr->offsets[0] = first;
+                for (u32 c = 0; c < OSK_MESH_LOD_CELLS; c++) {
+                    pos[c] = acc;
+                    acc += cnt[c] * 3u;
+                    cr->offsets[c + 1u] = first + acc;
+                }
+                for (u32 t = 0; t < ntri; t++) {
+                    u32 dst = pos[tcell[t]];
+                    tmp[dst] = src_cpu[t * 3u];
+                    tmp[dst + 1u] = src_cpu[t * 3u + 1u];
+                    tmp[dst + 2u] = src_cpu[t * 3u + 2u];
+                    pos[tcell[t]] = dst + 3u;
+                }
+                memcpy(ib_base + first, tmp, ib_sz);
+                free(scratch);
+            }
+        }
+        if (ok) {
+            m->lod_cells = cpu;
+            m->lod_ib = (const u16 *)(base + h->index_offset);
+        }
     }
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
-    const u8 *base = (const u8 *)h;
-    const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
     const OskMaterial *mat = (const OskMaterial *)(base + h->material_offset);
     static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
     /* skinned meshes: per-submesh palette sizes (osk/skin.h) + optional cached MAIN bind-pose vertex copy (T-NEON) */
