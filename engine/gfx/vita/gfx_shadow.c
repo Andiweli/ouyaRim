@@ -621,7 +621,7 @@ void gfx_shadow_render(void) {
     const f32 ds = S.active ? (fabsf(view->sun_dir[0] - S.last_sun[0]) +
                                fabsf(view->sun_dir[1] - S.last_sun[1]) +
                                fabsf(view->sun_dir[2] - S.last_sun[2])) : 9.0f;
-    const int jumped = (!S.active || dc2 > 180.0f * 180.0f || ds > 0.02f);
+    const int jumped = (!S.active || dc2 > 600.0f * 600.0f || ds > 0.02f);
     const int sync_same_frame = (jumped || S.quality >= 3u);
 
     if (S.pending_promote) promote_blur_slot();
@@ -643,7 +643,7 @@ void gfx_shadow_render(void) {
      *   - Stationary camera & sun: 5 Hz background NPC refresh (min_gap = 11) -> zero idle hitching! */
     if (!sync_same_frame && S.active && S.quality <= 2u) {
         const int cam_still = (dc2 < 6.0f * 6.0f && ds < 0.002f);
-        const u32 min_gap = list->shadow_dynamic_near ? 8u : (cam_still ? 15u : 6u);
+        const u32 min_gap = list->shadow_dynamic_near ? 8u : (cam_still ? 15u : 8u);
         if ((g_gfx.frame - S.last_render_frame) < min_gap) {
             S.strength = str;
             g_gfx_extra_building.shadow_draws = 0;

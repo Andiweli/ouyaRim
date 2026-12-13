@@ -119,11 +119,11 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->pl_up = 1.0f;
     c->pl_down = 0.25f;
     c->pl_hold = 30;
-    c->auto_lo = 14.0f;
+    c->auto_lo = 13.5f;
     c->auto_hi = 0.0f;
-    c->auto_late_ms = 3.0f;
-    c->auto_up = 0.02f;
-    c->auto_hold = 60;
+    c->auto_late_ms = 1.5f;
+    c->auto_up = 0.04f;
+    c->auto_hold = 45;
 }
 
 static inline f32 osk_gov_clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }

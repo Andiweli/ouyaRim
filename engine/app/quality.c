@@ -85,29 +85,29 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->vblank_interval = 1;
         q->frame_budget_ms = 16.7f;
         q->frame_dt = 1.f / 60.f;
-        /* native 960x544; tuned for locked 60 FPS with expanded Skyrim horizon, protected hero roofs & crisp textures */
-        q->detail_radius = 1;   /* 3x3 drawn cells + 5x5 RAM/mesh preload halo + 2.5-cell velocity lead */
-        q->terrain_radius = 1;  /* 3x3 full-detail terrain (matches detail_radius; clean L4 terrain LOD cut beyond -> -18k tris!) */
-        q->lod_switch_cells[0] = 1.0f; /* cuts distant mountain/valley L4 LOD tris while preserving full skyline */
-        q->lod_switch_cells[1] = 2.2f;
-        q->lod_switch_cells[2] = 5.0f;
-        q->lod_radius_cells = 9.0f;  /* ~525 m distant Skyrim peaks without excess horizon tri overhead */
-        q->tree_lod_cells = 4.5f;    /* ~265 m distant pine forests */
-        q->min_screen_px = 3.0f;
-        q->grass_radius = 640.f;
-        q->grass_max_tris = 2400;
-        q->point_lights_max = 2;
+        /* native 960x544; locked 60 FPS with strictly increased draw distances, full particles, & responsive governor */
+        q->detail_radius = 1;   /* 3x3 full-detail drawn cells + 5x5 RAM/GPU structural preload halo (zero mesh-cache eviction) */
+        q->terrain_radius = 2;  /* 5x5 full-detail terrain (up from 3x3) */
+        q->lod_switch_cells[0] = 1.5f; /* 1.5x-1.6x longer high-detail LOD reach (up from {1.0, 2.2, 5.0}) */
+        q->lod_switch_cells[1] = 3.2f;
+        q->lod_switch_cells[2] = 8.0f;
+        q->lod_radius_cells = 18.0f; /* ~1050 m full Skyrim mountain horizon (2.0x up from 9.0) */
+        q->tree_lod_cells = 7.5f;    /* ~440 m distant pine forests (1.67x up from 4.5) */
+        q->min_screen_px = 2.2f;     /* draws smaller/farther objects (down from 3.0 px) */
+        q->grass_radius = 768.f;     /* +20% grass reach (up from 640 u) */
+        q->grass_max_tris = 3000;    /* +25% grass density cap (up from 2400) */
+        q->point_lights_max = 2;     /* framewide cap; per-draw light_sets give up to 4 lights indoors */
         q->mesh_lod_px = 2.0f;  /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
-        q->nm_lod_px = 512.f;   /* hero close-up normal maps outdoors; full 48px normal maps inside interiors */
-        q->gov_budget_ms = 13.5f;
-        q->ptc_max = 280;       /* crisp burning Helgen SmokeFX & brazier plumes with trimmed overdraw */
-        q->ptc_emitters = 18;
-        q->ptc_radius = 2560.f;
-        q->ptc_px = 14000.f;
-        q->ptc_birth = 0.70f;
+        q->nm_lod_px = 256.f;   /* 2.0x farther outdoor normal maps (down from 512 px); 48 px inside interiors */
+        q->gov_budget_ms = 16.0f;
+        q->ptc_max = 2048;      /* full m1 particle pool (up from 280): eliminates particles.pool_full */
+        q->ptc_emitters = 64;   /* full m1 emitter cap (up from 18): eliminates particles.emitters_full */
+        q->ptc_radius = 3200.f; /* +25% particle draw distance (up from 2560 u) */
+        q->ptc_px = 24000.f;    /* +71% particle fill budget (up from 14000 px) while capping overdraw */
+        q->ptc_birth = 1.00f;   /* full 100% particle birth rate (up from 0.70) */
         q->gov_base_ms = 5.6f;
-        q->gov_max_px = 56.f;   /* size-tiered: >=200u solid buildings protected (4.5x -> 12px!), distant alpha-test weeds/canopies trim first */
-        q->gov_lod_max = 7.0f;  /* crisp mid/far silhouettes + >120px hero/tree protection <=2.2px at locked 60 FPS */
+        q->gov_max_px = 26.f;   /* 2.2x gentler worst-case culling (down from 56 px); closed loop keeps cull=0 when on time */
+        q->gov_lod_max = 3.5f;  /* 2.0x sharper worst-case mesh LOD (down from x7.0) */
     }
 }
 

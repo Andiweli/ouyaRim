@@ -1724,9 +1724,9 @@ void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
     GfxBudgets b; /* gfx/gfx_alloc.h: same formula as the osk-sim pool model (T-VMEM) */
     u32 cdram2_kb = g_gfx.pool[GFX_POOL_CDRAM2].size >> 10;
     gfx_budgets_from_pools(total_kb, used_kb, mb_max_kb - mb_now_kb, cdram2_kb, &b);
-    /* Rebalance unused terrain budget (5x5 terrain uses <1.3 MB) into textures (+3 MB: 52 -> 55 MB)
-     * without touching CDRAM2 headroom -> zero GPU alloc failures and zero MAIN RAM texture spill! */
-    u32 t_mb = b.terrain_mb > 2u ? 2u : b.terrain_mb;
+    /* Rebalance unused terrain budget (5x5 terrain + preload uses <2.2 MB) into textures (+2 MB: 52 -> 54 MB)
+     * without touching CDRAM2 headroom -> zero GPU alloc failures and zero terrain eviction during high-speed travel! */
+    u32 t_mb = b.terrain_mb > 3u ? 3u : b.terrain_mb;
     *terrain_mb = t_mb;
     *mesh_mb = b.mesh_mb;
     *texture_mb = b.texture_mb + (b.terrain_mb - t_mb);

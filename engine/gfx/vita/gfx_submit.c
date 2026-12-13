@@ -372,7 +372,7 @@ static void gov_load(void) {
        * Default ON (28 model ms ceiling, 2.0 ms late threshold) on 60 FPS vblank 1 so the governor
        * adapts to real hardware display arrival instead of pinning at max cull/LOD on open-loop estimates. */
         char buf[24];
-        strcpy(buf, g_gfx.cfg.vblank_interval == 1 ? "20 1.2" : "0");
+        strcpy(buf, g_gfx.cfg.vblank_interval == 1 ? "24 1.2" : "0");
         SceUID af = sceIoOpen("ux0:data/opensk/gov_auto.txt", SCE_O_RDONLY, 0);
         if (af >= 0) {
             const int n = sceIoRead(af, buf, sizeof buf - 1);

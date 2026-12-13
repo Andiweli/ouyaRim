@@ -108,6 +108,7 @@ typedef struct LodActive {
     u32 entry;
     OskResMesh mesh;
     u32 selected_frame;
+    u32 prefetch_frame; /* last frame touched as a loading child of a held parent block (not drawn until split) */
     f32 *world;    /* T-L1: .btr (kind 0) vertices are local to the block's SW corner (osk/world.h): translation.
                     * A LodMtx slot: its address stays the same while the block is active (gfx keys LOD state by it) */
     OskLodCut cut; /* T-LODHOLE: hidden cells of a partly covered object block (valid when cut_on) */
@@ -1154,6 +1155,69 @@ static f32 *lod_mtx_take(void) {
     return W.lod_mtx[0].m; /* not reached: more slots than active blocks */
 }
 
+static LodActive *lod_ensure_active(u32 e, u32 level, f32 dist_cells, f32 prio_mult) {
+    u32 a = W.lod_active_idx[e];
+    if (!a) {
+        if (W.lod_active_count >= W.cfg.max_lod_active) return NULL;
+        f32 prio = osk_res_priority(dist_cells * OSK_CELL_SIZE, (f32)level * OSK_CELL_SIZE * 0.7f, W.proj_scale, prio_mult);
+        OskResMesh m = osk_res_mesh_acquire(W.lods[e].mesh_key, prio);
+        if (!m) return NULL;
+        LodActive *la = &W.lod_active[W.lod_active_count++];
+        la->entry = e;
+        la->mesh = m;
+        la->selected_frame = ~0u;
+        la->prefetch_frame = 0;
+        la->world = lod_mtx_take();
+        la->cut_on = 0;
+        lod_block_world(&W.lods[e], la->world);
+        a = W.lod_active_count;
+        W.lod_active_idx[e] = a;
+    }
+    return &W.lod_active[a - 1];
+}
+
+/* Seamless parent-hold LOD split: while a currently resident parent block (L8/L16/L32) wants to split into its 4
+ * children, prefetch all existing children in parallel and keep drawing the parent until every child is GPU-drawable
+ * (or fully covered by loaded cells / failed). Eliminates bright sky flashes through distant mountains during travel. */
+static int lod_split_ready(void *user, u32 level, s32 bx, s32 by, f32 dist_cells) {
+    (void)user;
+    int parent_drawable = 0;
+    for (u32 kind = 0; kind < 2; kind++) {
+        u32 pe = lod_find(level, bx, by, kind);
+        if (pe == NONE) continue;
+        u32 pa = W.lod_active_idx[pe];
+        if (pa && osk_res_mesh_gpu(W.lod_active[pa - 1].mesh)) {
+            parent_drawable = 1;
+            break;
+        }
+    }
+    if (!parent_drawable) return 1; /* cold boot / teleport: stream target leaf directly instead of stalling on parent */
+    const u32 clvl = level / 2;
+    const s32 h = (s32)clvl;
+    int all_ready = 1;
+    for (u32 c = 0; c < 4; c++) {
+        const s32 cx = bx + (c & 1u ? h : 0);
+        const s32 cy = by + (c & 2u ? h : 0);
+        for (u32 kind = 0; kind < 2; kind++) {
+            u32 ce = lod_find(clvl, cx, cy, kind);
+            if (ce == NONE) continue;
+            u32 mask = 0;
+            if (lod_block_cover(clvl, cx, cy, kind, &mask) == 1) continue; /* already replaced by real cells */
+            LodActive *la = lod_ensure_active(ce, clvl, dist_cells, 0.75f);
+            if (!la) {
+                all_ready = 0;
+                continue;
+            }
+            la->prefetch_frame = W.frame;
+            if (osk_res_mesh_gpu(la->mesh) || osk_res_state(la->mesh) == OSK_RES_FAILED) continue;
+            f32 prio = osk_res_priority(dist_cells * OSK_CELL_SIZE, (f32)clvl * OSK_CELL_SIZE * 0.7f, W.proj_scale, 0.75f);
+            osk_res_touch_ahead(la->mesh, prio);
+            all_ready = 0;
+        }
+    }
+    return all_ready;
+}
+
 static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
     for (u32 kind = 0; kind < 2; kind++) {
         u32 e = lod_find(level, bx, by, kind);
@@ -1166,21 +1230,8 @@ static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
         }
         W.stats.lod_selected++;
         W.stats.lod_partial += cov == 2;
-        u32 a = W.lod_active_idx[e];
-        if (!a) {
-            if (W.lod_active_count >= W.cfg.max_lod_active) continue;
-            f32 prio = osk_res_priority(dist_cells * OSK_CELL_SIZE, (f32)level * OSK_CELL_SIZE * 0.7f, W.proj_scale, 0.5f);
-            OskResMesh m = osk_res_mesh_acquire(W.lods[e].mesh_key, prio);
-            if (!m) continue;
-            LodActive *la = &W.lod_active[W.lod_active_count++];
-            la->entry = e;
-            la->mesh = m;
-            la->world = lod_mtx_take();
-            lod_block_world(&W.lods[e], la->world);
-            a = W.lod_active_count;
-            W.lod_active_idx[e] = a;
-        }
-        LodActive *la = &W.lod_active[a - 1];
+        LodActive *la = lod_ensure_active(e, level, dist_cells, 0.5f);
+        if (!la) continue;
         la->selected_frame = W.frame;
         /* T-LODHOLE mode 1: cut the covered cells out of a partly covered block (mode 2 = drawn whole, A/B control) */
         la->cut_on = (u8)(cov == 2 && mask && (W.cfg.lod_cell_hide == 1 || W.cfg.lod_cell_hide == 3));
@@ -1226,6 +1277,7 @@ static void lod_update(void) {
     memcpy(sel.switch_cells, W.cfg.lod_switch_cells, sizeof sel.switch_cells);
     sel.near_x0 = W.lod_near[0], sel.near_y0 = W.lod_near[1], sel.near_x1 = W.lod_near[2], sel.near_y1 = W.lod_near[3];
     sel.has = lod_has;
+    sel.split_ready = lod_split_ready;
     sel.emit = lod_emit_cb;
     /* roots: the L32 blocks over the converted grid, or (lod_radius_cells > 0) every L32 block closer than that */
     f32 rad = W.cfg.lod_radius_cells;
@@ -1242,7 +1294,9 @@ static void lod_update(void) {
             if (!(rad > 0.0f) || osk_lod_block_dist(sel.cam_x, sel.cam_y, bx, by, 32) < rad)
                 osk_lod_select_block(&sel, 32, bx, by);
     for (u32 i = 0; i < W.lod_active_count;) {
-        if (W.frame - W.lod_active[i].selected_frame > W.cfg.lod_linger_frames) lod_release(i);
+        u32 sf = W.lod_active[i].selected_frame == ~0u ? 0u : W.lod_active[i].selected_frame;
+        u32 last = sf > W.lod_active[i].prefetch_frame ? sf : W.lod_active[i].prefetch_frame;
+        if (W.frame - last > W.cfg.lod_linger_frames) lod_release(i);
         else i++;
     }
 }
@@ -3123,13 +3177,15 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             st->lod_culled++;
             continue;
         }
-        /* Never occlusion-cull terrain LOD (le->kind == 0): avoids horizon/ridge cracks & stitching holes! */
-        if (le->kind != 0 && occ_neon && osk_world_occ_neon_active() && bmn[0] <= bmx[0] && osk_occ_neon_test_aabb(mn, mx)) {
+        /* Never occlusion-cull terrain LOD (le->kind == 0) or distant L8+ mountain skylines via 1-frame-lagged OA:
+         * avoids horizon/ridge cracks and white-sky flashes during fast movement or camera spins! */
+        if (le->kind != 0 && le->level <= 4 && occ_neon && osk_world_occ_neon_active() && bmn[0] <= bmx[0] &&
+            osk_occ_neon_test_aabb(mn, mx)) {
             st->lod_culled++;
             st->occ_draws_culled++;
             continue;
         }
-        if (le->kind != 0 && (OA.fill || OA.use) && bmn[0] <= bmx[0] && osk_res_mesh_gpu(la->mesh)) { /* T-CORE3 (never async-occlude terrain LOD: avoids horizon seams) */
+        if (le->kind != 0 && le->level <= 4 && (OA.fill || OA.use) && bmn[0] <= bmx[0] && osk_res_mesh_gpu(la->mesh)) {
             if (OA.fill) oa_add_lod(la->entry, mn, mx);
             if (la->entry < OA.lod_cap && oa_hidden(OA.lod_hid[la->entry])) {
                 st->lod_culled++;
@@ -3566,7 +3622,7 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->lod_switch_cells[1] = 8;
     c->lod_switch_cells[2] = 32;
     c->lod_radius_cells = 0.0f;
-    c->lod_linger_frames = 30;
+    c->lod_linger_frames = 120;
     c->update_every = 1;
     c->batches_enabled = 1;
     c->batch_lod_enabled = 1;

@@ -23,6 +23,7 @@ typedef struct OskLodSelect {
     f32 switch_cells[3];       /* split L8 / L16 / L32 blocks closer than this (cells, nearest xy distance) */
     s32 near_x0, near_y0, near_x1, near_y1; /* inclusive loaded-cell rect; empty when near_x0 > near_x1 */
     int (*has)(void *user, u32 level, s32 x, s32 y, u32 kind); /* block exists in the world index (NULL: all exist) */
+    int (*split_ready)(void *user, u32 level, s32 x, s32 y, f32 dist_cells); /* optional: 1 when children ready (NULL: always 1) */
     void (*emit)(void *user, u32 level, s32 x, s32 y, f32 dist_cells);
     void *user;
 } OskLodSelect;
@@ -54,6 +55,7 @@ static inline int osk_lod_should_split(const OskLodSelect *s, u32 level, s32 x, 
         for (u32 c = 0; c < 4; c++)
             if (!osk_lod_has(s, level / 2, x + (c & 1u ? h : 0), y + (c & 2u ? h : 0), 0)) return 0;
     }
+    if (s->split_ready && !s->split_ready(s->user, level, x, y, dist_cells)) return 0;
     return 1;
 }
 

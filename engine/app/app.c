@@ -6718,7 +6718,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.prefetch_seconds = 1.6f;
     wc.prefetch_max_cells = 1.5f;
     wc.look_prefetch_cells = 1.15f;
-    wc.preload_halo = 1;
+    wc.preload_halo = cfg->detail_radius <= 1 ? 1 : 0;
     wc.preload_seconds = 3.2f;
     wc.preload_max_cells = 2.5f;
     wc.tree_lod_cells = A.quality.tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
