@@ -1,0 +1,3 @@
+/* lit_dither_sh_f.cg - shadowed 4x4 Bayer/IGN screen-door dither fade-in/out fragment shader. */
+#define OSK_DITHER 1
+#include "inc_lit_frag.cg"

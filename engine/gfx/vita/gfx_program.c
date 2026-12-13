@@ -606,18 +606,23 @@ int gfx_program_dither(int idx) {
         int t = -1;
         if (p->abi && !p->bones.param && !p->cut.param && p->layout != GFX_VL_TERRAIN && p->layout != GFX_VL_PARTICLE) {
             const char *vs = NULL;
-            if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = "lit_nosh_v";
-            else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v")) vs = "lit_pl4_nosh_v";
-            else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_nosh_v";
+            const int shadowed = !strstr(p->vname, "_nosh_") && !strstr(p->fname, "_nosh_") &&
+                                 strncmp(p->vname, "foliage_", 8) && strcmp(p->vname, "treelod_v") &&
+                                 strcmp(p->vname, "lit_shv_v");
+            if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = shadowed ? "lit_v" : "lit_nosh_v";
+            else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v")) vs = shadowed ? "lit_pl4_v" : "lit_pl4_nosh_v";
+            else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v")) vs = shadowed ? "lit_pl1_v" : "lit_pl1_nosh_v";
             else if (!strcmp(p->vname, "foliage_v") || !strcmp(p->vname, "foliage_nosoft_v") ||
                      !strcmp(p->vname, "foliage_shv_v") || !strcmp(p->vname, "lit_shv_v") ||
                      !strcmp(p->vname, "foliage_pl1_v") || !strcmp(p->vname, "foliage_pl4_v") ||
                      !strcmp(p->vname, "treelod_v")) vs = p->vname;
-            else if (!strncmp(p->vname, "litnm_", 6)) vs = "lit_nosh_v";
+            else if (!strncmp(p->vname, "litnm_", 6)) vs = shadowed ? "lit_v" : "lit_nosh_v";
             else if (!strncmp(p->vname, "lit_snow", 8) || !strncmp(p->vname, "lit_glow", 8) ||
-                     !strncmp(p->vname, "lit_env", 7)) vs = "lit_nosh_v";
+                     !strncmp(p->vname, "lit_env", 7)) vs = shadowed ? "lit_v" : "lit_nosh_v";
             if (vs) {
-                const char *fs = (p->discard || !strncmp(p->fname, "lit_decal_at_", 13)) ? "lit_at_dither_f" : "lit_dither_f";
+                const int is_at = p->discard || !strncmp(p->fname, "lit_decal_at_", 13);
+                const char *fs = shadowed ? (is_at ? "lit_at_dither_sh_f" : "lit_dither_sh_f")
+                                          : (is_at ? "lit_at_dither_f" : "lit_dither_f");
                 t = twin_get(vs, fs, p->layout, p->blend);
                 if (t >= 0 && !gfx_program(t)->fade.param) t = -1;
             }
