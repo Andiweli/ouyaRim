@@ -184,3 +184,17 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
   - `riverwood_bridge` (48 skinned draws, exterior): **`18.77 -> 18.58 ms GPU` (−0.18 ms)**.
   - Verified all 4 compact tiers (`b1` 48 B, `b4w2` 240 B, `b4` 240 B, `b24` 1,200 B) active in `log.txt` (including `shadow_skin_b1/b4w2/b4/b24_v`); frame ring peak `181/376 KB`, zero ring failures.
   - Visual verification: side-by-side PNG inspection of `riverwood_bridge` and `riverwood_inn` confirms 100% intact actor skinning, armor, helmets, and shadows (zero broken bones or artifacts).
+
+### Fix: Missing Farmhouse Roof & Eave Shadows (`gfx_shadow.c`)
+- **Problem**: In `riverwood_bridge` (noon, `hour 12`, `weather 0000081a`), Alvor's house porch floor and bench were sunlit directly underneath the overhanging thatch roof.
+- **Root cause (measured via shadow caster debug dump on Vita hardware)**:
+  1. Solid `at_solid` farmhouse roofs (`thatch03.dds`, `sd->program_solid > 0`) had `it->pass == OSK_PASS_ALPHA_TEST`, so `gfx_shadow_render` put them into `bucket 1` (`dcam <= 450 u`, `at_cap = 4`) where they were dropped whenever `dcam > 450 u` (Alvor's house is `597 u` away).
+  2. Overhanging alpha-test thatch eaves (`thatch02.dds`, `r = 828 u`, `mh = 1000 u`) and nearby pine canopies ranked `#68..#71`, evicted by `draw_cap = 64` because distant cliffs/mountains (`dc = 2300..8183 u`, uncapped `-r*1.2 - mh*2.5`) and empty/tiny submeshes (`lodi == 0`, `ic < 24`) consumed the 64-caster cap.
+- **Fix (`engine/gfx/vita/gfx_shadow.c`)**:
+  - Promote `at_solid` (`sd->program_solid > 0`) static casters into opaque `bucket 0`.
+  - Pre-filter tiny trim (`ic < 24`) and LOD-culled (`lodi < 3`) submeshes before consuming cap slots.
+  - Cap size bonuses (`r <= 900`, `mh <= 900`) so nearby houses always outrank distant cliffs; promote large building eaves (`r >= 220 u`) to `-100000` priority alongside building walls, nearby pine canopies to `-60000`, and raise caster budget (`48` cart / `88` walking, `at_cap = 10`).
+- **HARDWARE Verification (`fix_roof_shadows_v2` vs `ch3ab_skin_compact`, `weather 0000081a`)**:
+  - `riverwood_bridge`: GPU `18.58 -> 18.68 ms` (`+0.10 ms`, still faster than `ch2c` `18.77 ms`). Alvor's porch deck, bench, and steps now receive crisp, soft roof overhang + pine canopy shadows matching the `74.8°` noon sun angle.
+  - `helgen_courtyard`: GPU `13.09 -> 13.13 ms` (`+0.04 ms`), zero shadow regressions.
+  - Before/after PNGs saved outside repo in `~/OpenSK-Vita-shots/cmp_roof_shadows/riverwood_porch_v2_sbs.png` and `riverwood_bridge_v2_sbs.png`.

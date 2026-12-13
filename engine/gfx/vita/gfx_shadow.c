@@ -702,6 +702,7 @@ void gfx_shadow_render(void) {
         const f32 lz = -(S.light_l[0] * dx + S.light_l[1] * dy + S.light_l[2] * dz);
         if (lz > S.z_max + r || lz < S.z_min - 4500.0f) continue;
 
+        const GfxSubDraw *sd = &m->subs[it->submesh];
         const f32 dcam = sqrtf(wx * wx + wy * wy + wz * wz);
         const f32 mh = (m->bmax[2] - m->bmin[2]) * (sx > 0.01f ? sx : 1.0f);
         u8 bucket;
@@ -710,22 +711,34 @@ void gfx_shadow_render(void) {
             /* Only major torso/armor/horse/dragon submeshes cast shadows (skip eyes/hair/hands/boots/trims so
              * actors never steal shadow slots from buildings or overload shadow vertex skinning!). */
             const int is_large = r > 180.0f; /* dragon/giant/mammoth */
-            if (!is_large && (dcam > 920.0f || m->subs[it->submesh].index_count < 450u)) continue;
+            if (!is_large && (dcam > 920.0f || sd->index_count < 450u)) continue;
             bucket = 2;
             score = (is_large ? -80000.0f : -50000.0f) + dcam;
-        } else if (it->pass == OSK_PASS_ALPHA_TEST) {
-            /* Only tall trees/arches (height >= 240 u) cast alpha-tested shadows; low ground shrubs/tundra grass
-             * (foliage_shv_v / lit_shv_v) receive shadows cleanly with zero self-shadowing! */
-            if (!S.allow_at || r < 58.0f || mh < 240.0f || dcam > 450.0f) continue;
+        } else if (it->pass == OSK_PASS_ALPHA_TEST && !(sd->program_solid > 0)) {
+            /* Only tall trees/eaves/arches (height >= 240 u) cast alpha-tested shadows; solid at_solid roofs
+             * (thatch03.dds, woodwalkway01.dds) belong in opaque bucket 0 so buildings always cast full roof shadows! */
+            if (!S.allow_at || r < 58.0f || mh < 240.0f || dcam > 850.0f) continue;
+            if (sd->index_count < 18u) continue;
             bucket = 1;
-            score = 350.0f + sqrtf(dx * dx + dy * dy) - r * 0.8f;
+            /* Building thatch overhangs/eaves (r >= 220 u) share building priority (-100000) so porch roofs are
+             * never evicted by walls/clutter; nearby pine canopies rank at -60000 above small props/distant rocks. */
+            const f32 r_cap = r > 900.0f ? 900.0f : r;
+            const f32 mh_cap = mh > 900.0f ? 900.0f : mh;
+            score = (r >= 220.0f ? -100000.0f : -60000.0f) + dcam - r_cap * 0.8f - mh_cap * 1.2f;
         } else {
-            /* Skip flat ground/road slabs (height < 24 u) so roads never evict houses/towers from the shadow map! */
-            if (mh < 24.0f) continue;
+            /* Skip flat ground/road slabs (height < 24 u) and tiny trim submeshes (< 24 indices) or LOD-culled
+             * submeshes so empty/tiny draws never consume caster cap slots! */
+            if (mh < 24.0f || sd->index_count < 24u) continue;
+            if (m->lod_levels > 0 && m->lod_ranges) {
+                const u32 lvl = (dcam < 150.0f && m->lod_levels > 1u) ? 1u : (u32)(m->lod_levels - 1u);
+                if (m->lod_ranges[lvl * m->sub_count + it->submesh].index_count < 3u) continue;
+            }
             bucket = 0;
-            /* Major buildings/towers/walls/porches (mh >= 96 u) ALWAYS rank above clutter & by camera-centered distance
-             * (view-angle independent!) so shadows on bottles/clutter NEVER pop on/off when turning or stepping! */
-            score = (mh >= 96.0f ? -100000.0f : 0.0f) + dcam - r * 1.2f - mh * 2.5f;
+            /* Major buildings/towers/walls/porches (mh >= 96 u) rank by distance with capped size bonus so
+             * nearby houses & roofs ALWAYS beat distant mountains/cliffs 3000-8000 u away! */
+            const f32 r_cap = r > 900.0f ? 900.0f : r;
+            const f32 mh_cap = mh > 900.0f ? 900.0f : mh;
+            score = (mh >= 96.0f ? -100000.0f : 0.0f) + dcam - r_cap * 0.8f - mh_cap * 1.2f;
         }
         casters[total_casters].item_idx = i;
         casters[total_casters].score = score;
@@ -735,11 +748,11 @@ void gfx_shadow_render(void) {
         bcount[bucket]++;
     }
 
-    /* Keep generous caster budget (72 cart / 96 walking) so walls/roofs/porches shading clutter never get evicted. */
-    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 44u ? 44u : S.max_draws)
-                                                   : (S.max_draws > 64u ? 64u : S.max_draws);
+    /* Keep generous caster budget (48 cart / 88 walking) so walls/roofs/porches/eaves shading clutter never get evicted. */
+    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 48u ? 48u : S.max_draws)
+                                                   : (S.max_draws > 88u ? 88u : S.max_draws);
     const u32 skin_cap = list->shadow_dynamic_near ? 8u : 12u;
-    const u32 at_cap = 4u; /* cap TBDR discard tree casters in 256x256 shadow RT to nearest 4 tall canopies */
+    const u32 at_cap = 10u; /* tall canopies + farmhouse thatch eaves */
     if (total_casters > 1u) {
         qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);
         u32 keep = 0, skin_kept = 0, at_kept = 0;
