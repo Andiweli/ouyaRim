@@ -1,3 +1,4 @@
+#include "core/fidelity.h"
 #include "mock_submit.h"
 #include "vcache_stats.h"
 #include "gfx/gfx_actorshade.h"
@@ -805,6 +806,9 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
         if (s_keep[i] == 2 && osk_gov_scale_ex(&g_gov, s_r[i] >= 0.f, s_r[i], s_tris[i], s_plv[i] ? 0u : s_pl[i], s_at[i]) <= 0.f)
             s_keep[i] = 0;
     osk_gov_end(&g_gov);
+    /* budget: what the frame-cost governor took out of a frame (the game draws all of it) */
+    if (g_gov.last.culled_draws) osk_fid_note("budget", "governor.culled_draws");
+    if (g_gov.last.pl_shed) osk_fid_note("budget", "governor.pointlight_shed");
     out->gov = g_gov.last;
     if (lsets) osk_lcap_end(&g_lcap, osk_lcap_max(g_view->light_set_cap, g_gov.on ? g_gov.pl_px : 0.0f, g_gov.cfg.pl_max_px));
     if (!g_plr.init) {

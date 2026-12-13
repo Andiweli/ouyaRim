@@ -224,6 +224,22 @@ typedef struct OskRecScen {
     OskRecList actions; /* OskRecSceneAction (8 u32) */
 } OskRecScen;           /* 40 B */
 
+/* ---------------- SCAX (optional; records.osk from 2026-12-13) ----------------
+ * Per scene action data the runtime SCEN row does not carry: who the actor looks at, the action's emotion and the
+ * looping delays. Keyed by the SCEN form; `actions` has one OskRecSceneActionX per OskRecSceneAction, same order. */
+enum { /* SCEN action FNAM bits used by the runtime */
+    OSK_SCEN_AF_FACE_TARGET = 0x8000, OSK_SCEN_AF_LOOPING = 0x10000, OSK_SCEN_AF_HEADTRACK_PLAYER = 0x20000
+};
+typedef struct OskRecSceneActionX {
+    s32 headtrack;      /* HTID: actor alias the actor looks at (-1 = none) */
+    f32 delay_min;      /* DMIN: looping delay min (seconds) */
+    f32 delay_max;      /* DMAX */
+    u32 emotion;        /* DEMO type | DEVA value << 8 */
+} OskRecSceneActionX;   /* 4 u32 */
+typedef struct OskRecScax {
+    OskRecList actions; /* OskRecSceneActionX (4 u32) */
+} OskRecScax;           /* 8 B */
+
 /* ---------------- SMND ---------------- */
 enum { OSK_SM_QUEST = 0, OSK_SM_BRANCH = 1, OSK_SM_EVENT = 2 };
 typedef struct OskRecSmnd {

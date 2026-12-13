@@ -1,5 +1,7 @@
 /* Integration layer, see app.h. Owner: lead. */
 #include "app/app.h"
+#include "core/fidelity.h"
+#include "app/imod.h"
 #include "app/arrows.h"
 #include "app/strike_sounds.h"
 #include "app/mover_shadows.h"
@@ -721,6 +723,13 @@ static struct {
     u32 done;
     f32 fade;
 } DR;
+/* New game: the stage-0 MoveTo of MQ101 is the game's new-game load (loading screen, scripts wait as in menu mode);
+ * 1 = the next player MoveTo loads, 2 = that load is running. */
+static int s_ng_load;
+static int s_hide_fp_geometry; /* Game.ShowFirstPersonGeometry(false): no first-person arms */
+static OskEnvImod s_imod; /* imagespace modifiers in effect this frame (imod.c) */
+static void qg_hold_black(void);
+static const char *qg_help_text(f32 *alpha);
 
 /* U1 pause/save hooks (implemented in the pause / save / load section at the end of the file). */
 static void save_after_switch(void);
@@ -1283,6 +1292,13 @@ static void door_loading_check(void) {
             DR.done++;
             DR.phase = OSK_APP_TRANSITION_FADE_IN;
             DR.t = 0;
+            if (s_ng_load == 2) { /* the new game's load: black until the opening's own fade (FadeOutGame) */
+                s_ng_load = 0;
+                DR.phase = OSK_APP_TRANSITION_NONE;
+                DR.fade = 0;
+                qg_hold_black();
+                osk_trace("ui", "new game load done (%u ms)", (unsigned)DR.last_load_ms);
+            }
         }
     }
 }
@@ -3148,7 +3164,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     osk_body_update(&bf, dt);
     {
         const u32 n0 = F->draws.count;
-        osk_body_build_draws(&F->view, &F->draws);
+        if (!(s_hide_fp_geometry && A.camera.mode == OSK_CAMERA_FIRST)) osk_body_build_draws(&F->view, &F->draws);
         const f32 p[3] = {bf.pos[0], bf.pos[1], bf.pos[2] + 100.f};
         const u8 shade = (F->view.interior || !s_legacy_sunshade) ? 0 : sun_probe_at(0x14u, p);
         for (u32 k = n0; k < F->draws.count; k++) {
@@ -3310,6 +3326,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
     hi.objective = CB.objective[0] ? CB.objective : NULL;
     hi.location = CB.location[0] ? CB.location : NULL;
+    hi.help = qg_help_text(&hi.help_alpha);
     hi.enemy_name = en ? CB.enemy : NULL;
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
@@ -4114,23 +4131,43 @@ static struct {
     f32 leave_at[3];
     int walk;              /* the game walks him: this way */
     f32 walk_yaw, walk_stuck, walk_from[2], look_t;
-    f32 mist;              /* seconds left of the mist on the way to Helgen */
     f32 veil[2], veil_full[2], veil_left[2]; /* mist hung before the camera by scripts: how thick, at its most, for how long (< 0 until stopped) */
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
     int cart_hud;                               /* Game.SetHudCartMode: no compass, prompts, crosshair */
+    struct {                                    /* Message.ShowAsHelpMessage */
+        char text[256], event[32];
+        f32 duration, interval, t;
+        int max_times, shown, on;
+    } help;
     f32 fade, fade_to, fade_wait, fade_speed;   /* Game.FadeOutGame: 0 the world .. 1 black */
     f32 fade_dark_t;                            /* black for this long */
     f32 shake, shake_t, shake_len, shake_at[2]; /* Game.ShakeCamera; what it added to the view last frame */
 } QG;
 static int cb_quiet(void) { return QG.riding || (QG.controls & (OSK_QCTL_ACTIVATE | OSK_QCTL_MOVEMENT)) != 0; } /* a scene has the player: nobody greets */
 static int activation_off(void) { return (QG.controls & OSK_QCTL_ACTIVATE) != 0; }
+static void qg_hold_black(void) { QG.fade = QG.fade_to = 1.f; QG.fade_wait = 0.f; QG.fade_dark_t = 0.f; }
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
     QG.moves++;
     u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
     if (!cell && !world) world = DR.cur_world;
+    if (s_ng_load == 1) { /* the new game's load: loading screen from black, the quest waits (quest_step) */
+        s_ng_load = 2;
+        qg_hold_black();
+        if (cell == here_cell && (cell || world == here_world)) {
+            osk_app_teleport(pos, rot_z);
+            DR.phase = OSK_APP_TRANSITION_LOADING;
+            DR.t = 0;
+            DR.fade = 1;
+            DR.load_start_us = osk_time_us();
+        } else if (osk_app_travel(cell ? 0 : world, cell, pos, rot_z) == OSK_OK) {
+            DR.t = DOOR_FADE_S; /* already black: no fade out */
+        } else s_ng_load = 0;
+        osk_trace("ui", "new game load (%s)", s_ng_load ? "loading screen" : "no such location");
+        if (s_ng_load) return;
+    }
     if (cell == here_cell && (cell || world == here_world)) { /* same space: place the player there */
         osk_app_teleport(pos, rot_z);
         OSK_LOGI("quest: player MoveTo (%.0f %.0f %.0f) here", (double)pos[0], (double)pos[1], (double)pos[2]);
@@ -4212,6 +4249,51 @@ static void qg_message(void *user, u32 form, const char *text, int kind) {
     else if (kind == 2) osk_ui_box(text, NULL, 0, NULL, NULL);
     OSK_LOGI("quest: %s: %s", kind == 1 ? "help" : kind == 2 ? "message box" : "notification", text);
 }
+static void qg_help(void *user, u32 form, const char *event, f32 duration, f32 interval, int max_times) {
+    (void)user;
+    if (max_times < 0) { /* ResetHelpMessage */
+        if (!event[0] || !strcmp(event, QG.help.event)) QG.help.on = 0;
+        return;
+    }
+    char raw[512];
+    OskRecMesg m;
+    if (!ui_row("MESG", form, &m, sizeof m)) return;
+    ui_stru(m.text, raw, sizeof raw);
+    control_names(QG.help.text, sizeof QG.help.text, raw);
+    snprintf(QG.help.event, sizeof QG.help.event, "%s", event);
+    QG.help.duration = duration > 0.f ? duration : 3.f;
+    QG.help.interval = interval;
+    QG.help.max_times = max_times;
+    QG.help.shown = 0;
+    QG.help.t = 0.f;
+    QG.help.on = QG.help.text[0] != 0;
+    OSK_LOGI("quest: help (%s, %.0f s every %.0f s, %d times): %s", event, (double)duration, (double)interval, max_times,
+             QG.help.text);
+}
+static const char *qg_help_text(f32 *alpha) {
+    if (!QG.help.on || QG.help.t >= QG.help.duration) return NULL;
+    *alpha = fminf(1.f, fminf(QG.help.t, QG.help.duration - QG.help.t) / 0.3f); /* 0.3 s fades at both ends */
+    return QG.help.text;
+}
+/* The help message's event done by the player (input after the scripts' control locks), or its showings used up. */
+static void qg_help_tick(f32 dt, const OskInput *in) {
+    if (!QG.help.on) return;
+    const char *e = QG.help.event;
+    int did = 0;
+    if (in) {
+        if (!strcmp(e, "Move") || !strcmp(e, "Forward")) did = in->lx * in->lx + in->ly * in->ly > 0.09f;
+        else if (!strcmp(e, "Look")) did = in->rx * in->rx + in->ry * in->ry > 0.09f;
+        else if (!strcmp(e, "Jump")) did = (in->pressed & OSK_BTN_TRIANGLE) != 0;
+        else if (!strcmp(e, "Activate")) did = (in->pressed & OSK_BTN_CROSS) != 0;
+        else if (!strcmp(e, "Sneak")) did = A.player.sneaking;
+    }
+    if (did) { QG.help.on = 0; osk_trace("ui", "help %s done", e); return; }
+    QG.help.t += dt;
+    if (QG.help.t < QG.help.duration + QG.help.interval) return;
+    if (++QG.help.shown >= QG.help.max_times && QG.help.max_times > 0) QG.help.on = 0;
+    else if (QG.help.interval <= 0.f) QG.help.on = 0; /* no interval: shown once */
+    QG.help.t = 0.f;
+}
 /* A message's text with the script's numbers in it ("You have %.0f of %.0f ...") */
 static void message_text(char *out, u32 cap, const char *t, const f32 *args, u32 n) {
     u32 o = 0, a = 0;
@@ -4259,7 +4341,6 @@ static int qg_message_show(void *user, u32 form, const f32 *args, u32 nargs, u32
 }
 static void qg_fade(void *user, int fade_out, f32 wait, f32 seconds) {
     (void)user;
-    if (!fade_out && wait > 10.f) wait = 13.f, seconds = 26.f; /* the opening's (28, 30), as seen in the game */
     QG.fade_to = fade_out ? 1.f : 0.f;
     if (!fade_out) QG.fade = 1.f;
     QG.fade_wait = wait;
@@ -4292,31 +4373,28 @@ static void qg_shake_tick(f32 dt) {
     A.camera.yaw += QG.shake_at[0];
     A.camera.pitch += QG.shake_at[1];
 }
-/* VisualEffect.Play of the game's camera effects (RFCT, drawn there as a hundred big soft sprites before the camera): here
- * the fog near the camera, as thick as those sprites add up to. Dust and falling needles are left out. */
+/* VisualEffect.Play of the game's camera effects (RFCT, drawn there as a hundred big soft sprites before the camera; the
+ * opening's FXChargenFXScript plays the fog for 80 s, the needles for 115 s and the wisps for 60 s): here the fog near
+ * the camera, as thick as those sprites add up to. The falling needles and dust are not drawn. */
 static void qg_visual(void *user, u32 form, u32 ref, f32 seconds) {
     (void)user;
     const int wisps = form == 0x000B9700u;
-    /* Subtle atmospheric depth mist matching desktop Skyrim.app without bleaching foreground pines/rocks. */
     const f32 full = form == 0x000B94CDu ? 0.16f : wisps ? 0.08f : form == 0x000B96C1u ? 0.05f : 0.f;
-    if (full <= 0.f || (ref && ref != 0x14u)) return;
+    if (ref && ref != 0x14u) return;
+    if (full <= 0.f) {
+        char nm[48];
+        snprintf(nm, sizeof nm, "visual.camera_fx_undrawn %08X", (unsigned)form);
+        osk_fid_note("approx", nm);
+        return;
+    }
+    OSK_APPROX("visual.camera_fx_as_veil");
     OSK_LOGI("quest: mist %08x for %.0f s", (unsigned)form, (double)seconds);
     QG.veil_full[wisps] = full;
     QG.veil_left[wisps] = seconds;
 }
-#define MQ101_CLOUDY 0x00012F89u /* SkyrimCloudy */
 static void qg_weather(void *user, u32 form, int mode) {
     (void)user;
     OSK_LOGI("quest: weather %08x, %s", (unsigned)form, mode == 1 ? "at once" : mode ? "coming" : "let go");
-    QG.mist = 0.f;
-    if (mode == 1 && form == MQ101_CLOUDY && osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu) < 14) {
-        /* the ride to Helgen starts in cool mountain mist before clearing to SkyrimCloudy on the Helgen approach */
-        osk_app_force_weather_now(0x000C821Eu); /* SkyrimFog */
-        qg_visual(NULL, 0x000B94CDu, 0x14u, 50.f);
-        QG.veil[0] = QG.veil_full[0];
-        QG.mist = 55.f;
-        return;
-    }
     if (!mode) osk_app_force_weather(0);
     else if (mode == 1) osk_app_force_weather_now(form);
     else osk_app_force_weather(form);
@@ -4333,12 +4411,39 @@ static void qg_sound(void *user, u32 form, u32 ref) {
     const int there = ref && ref != 0x14u && osk_actors_position(ref, at, NULL);
     if (d) osk_audio_play_desc(d, there ? at : NULL, 1.f);
 }
+/* Sound.PlayAndWait: the script waits until the voice ends (30 s at most; at once when nothing could play) */
+static struct { OskVoice voice; u32 stack; f32 t; } s_sound_wait[8];
+static int qg_sound_wait(void *user, u32 form, u32 ref, u32 stack) {
+    (void)user;
+    const OskSoundDesc *d = osk_audio_find_desc(form);
+    f32 at[3];
+    const int there = ref && ref != 0x14u && osk_actors_position(ref, at, NULL);
+    const OskVoice v = d ? osk_audio_play_desc(d, there ? at : NULL, 1.f) : 0;
+    for (u32 i = 0; v && i < OSK_ARRAY_COUNT(s_sound_wait); i++)
+        if (!s_sound_wait[i].stack) {
+            s_sound_wait[i].voice = v, s_sound_wait[i].stack = stack, s_sound_wait[i].t = 0.f;
+            return 1;
+        }
+    return 0;
+}
+static void qg_sound_wait_tick(f32 dt) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_sound_wait); i++) {
+        if (!s_sound_wait[i].stack) continue;
+        s_sound_wait[i].t += dt;
+        if (osk_audio_voice_state(s_sound_wait[i].voice) != OSK_VOICE_DONE && s_sound_wait[i].t < 30.f) continue;
+        const u32 st = s_sound_wait[i].stack;
+        s_sound_wait[i].stack = 0;
+        if (qs) osk_quest_sound_done(qs, st);
+    }
+}
 static void qg_map_marker(void *user, u32 ref) { (void)user; osk_ui_map_discover(ref); }
 static void qg_show(void *user, int what, f32 value, const char *name) {
     (void)user;
     if (what == OSK_QSHOW_TITLES) osk_ui_titles(value != 0.f);
     else if (what == OSK_QSHOW_TITLE) osk_ui_title(name);
     else if (what == OSK_QSHOW_CART) QG.cart_hud = value != 0.f;
+    else if (what == OSK_QSHOW_FP_GEOMETRY) s_hide_fp_geometry = value == 0.f;
     else if (what == OSK_QSHOW_SIT_TURN) {
         if (QG.riding && !QG.ride_fp) A.camera.yaw += value * 0.0174533f - QG.sit_turn;
         QG.sit_turn = value * 0.0174533f;
@@ -4347,6 +4452,8 @@ static void qg_show(void *user, int what, f32 value, const char *name) {
 /* another game begins: nothing of the last one's stays on the screen or in the ears */
 static void qg_presentation_reset(void) {
     QG.cart_hud = 0;
+    s_hide_fp_geometry = 0;
+    osk_imod_reset();
     QG.fade = QG.fade_to = QG.fade_wait = QG.shake_t = 0.f;
     osk_ui_titles(0);
     osk_soundscape_music(0, 0);
@@ -4373,9 +4480,14 @@ int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]) {
     snprintf(name, 48, "%s", qs ? osk_quest_ref_name(qs, *ref) : "");
     return m;
 }
+static void qg_imagespace(void *user, int op, u32 form, u32 other, f32 value) {
+    (void)user;
+    osk_imod_op(op, form, other, value);
+}
 static void qg_install_hooks(void) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
+    osk_imod_init(osk_quest_app_table(OSK_FOURCC('I', 'M', 'A', 'D')));
     OskQuestHooks hk;
     osk_quest_sys_get_hooks(qs, &hk);
     hk.player_moved = qg_player_moved;
@@ -4385,6 +4497,7 @@ static void qg_install_hooks(void) {
     hk.message = qg_message;
     hk.message_show = qg_message_show;
     hk.fade = qg_fade;
+    hk.imagespace = qg_imagespace;
     hk.camera_shake = qg_shake;
     hk.weather = qg_weather;
     hk.visual = qg_visual;
@@ -4392,6 +4505,9 @@ static void qg_install_hooks(void) {
     hk.sound = qg_sound;
     hk.show = qg_show;
     hk.map_marker = qg_map_marker;
+    hk.help = qg_help;
+    hk.sound_wait = qg_sound_wait;
+    memset(s_sound_wait, 0, sizeof s_sound_wait);
     hk.player_spell = qg_player_spell;
     osk_quest_sys_set_hooks(qs, &hk);
 }
@@ -4844,11 +4960,6 @@ static void qg_directives(f32 dt) {
                      (double)A.player.pos[2], g, (double)gz, (double)A.camera.pos[2], QG.riding, (unsigned)osk_quest_ai_current_package(qs, ref));
         }
     }
-    if (QG.mist > 0.f && (QG.mist -= dt) <= 0.f) {
-        QG.mist = 0.f;
-        qg_visual(NULL, 0x000B9700u, 0x14u, 60.f);
-        osk_app_force_weather(MQ101_CLOUDY);
-    }
     for (u32 i = 0; i < 2; i++) { /* the mist goes as its last wisps do */
         const f32 to = QG.veil_left[i] != 0.f ? QG.veil_full[i] : 0.f;
         if (QG.veil_left[i] > 0.f && (QG.veil_left[i] -= dt) < 0.f) QG.veil_left[i] = 0.f;
@@ -5081,6 +5192,7 @@ void osk_app_new_game(int intro) {
     app_skills_quest_hook(qs); /* T-SKILLS: actor value hooks on the new quest system */
     app_skills_new_game();     /* T-SKILLS: skills 15 + race boosts, level 1 */
     if (intro && qs) {
+        s_ng_load = 1; /* MQ101's stage-0 MoveTo is the new game's load */
         osk_quest_start(qs, 0x0003372Bu); /* MQ101 "Unbound": stage 0 fragments move the player onto the cart */
         OSK_LOGI("app: new game: MQ101 started (stage %d)", osk_quest_get_stage(qs, 0x0003372Bu));
     } else {
@@ -5233,6 +5345,19 @@ static void quest_step(f32 dt, const OskInput *in) {
         u32 n = osk_dialogue_drain_scene_lines(sp, sec, 8);
         for (u32 i = 0; i < n; i++) osk_actors_note_speech(sp[i], sec[i], A.player.pos);
     }
+    if (osk_quest_app_sys()) { /* scene headtracking (SCAX): who each scene actor looks at in the current phase */
+        OskSceneLook lk[128];
+        u32 ac[128], tg[128];
+        u8 fc[128];
+        u32 n = osk_quest_scene_looks(osk_quest_app_sys(), lk, 128);
+        for (u32 i = 0; i < n; i++) { ac[i] = lk[i].actor; tg[i] = lk[i].target; fc[i] = lk[i].face; }
+        osk_actors_set_scene_looks(ac, tg, fc, n);
+        static double next_look_trace;
+        if (n && osk_fid_time() >= next_look_trace) {
+            next_look_trace = osk_fid_time() + 10.0;
+            osk_trace("looks", "%u scene headtracks, %u actors looking by scene", n, osk_actors_stats()->scene_looks);
+        }
+    }
 }
 
 /* "Talk" over somebody the player could talk to (what CROSS does: the pick above). */
@@ -5338,6 +5463,19 @@ static int items_q_equipped(void *u, u32 actor, u32 item) {
     (void)u;
     return actor == OSK_FORM_PLAYER ? osk_inv_is_equipped(item) : -1;
 }
+/* GetEquippedItemType codes: 0 fists, 1 sword, 2 dagger, 3 war axe, 4 mace, 5 greatsword, 6 battleaxe / warhammer,
+ * 7 bow, 8 staff, 9 spell, 10 shield, 11 torch, 12 crossbow (WEAP DNAM animation type 9 = crossbow -> 12) */
+static int items_q_equipped_type(void *u, u32 actor, int hand) {
+    (void)u;
+    if (actor != OSK_FORM_PLAYER) return -1;
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    if (hand == 0) return es.shield ? 10 : 0; /* left hand: the shield (spells / torches in the left hand: not kept) */
+    if (!es.weapon || !CB.weap.ok) return 0;
+    OskRecWeap w;
+    if (!osk_rec_lookup_row(&CB.weap, osk_item_base(es.weapon), &w, sizeof w)) return 0;
+    return w.anim_type == 9 ? 12 : w.anim_type <= 8 ? (int)w.anim_type : 0;
+}
 static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remove_quest) {
     (void)u;
     if (container != OSK_FORM_PLAYER) return 0;
@@ -5356,7 +5494,7 @@ static int items_candidate(void *u, const OskCellRef *r) { (void)u; return osk_w
  * intro's AddItem / RemoveAllItems / EquipItem on the player never reached the inventory. */
 static void items_quest_hook(OskQuestSys *qs) {
     if (!qs) return;
-    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all, items_q_equipped};
+    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all, items_q_equipped, items_q_equipped_type};
     osk_quest_sys_set_item_fns(qs, &f);
 }
 
@@ -7103,8 +7241,16 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     in = pause_filter(in, &dt); /* U1: paused = no input, simulation dt 0 (rendering continues) */
     OskInput qin;
     in = quest_filter_input(in, &qin, &dt); /* T-QUEST: controls disabled by scripts, race menu */
+    qg_help_tick(dt, in);
+    qg_sound_wait_tick(dt);
     OskAppFrame *F = &A.frame;
     F->dt = dt;
+    {   /* simulation clock for the fidelity ledger / event trace (menus and pause stop it) */
+        static double sim_t;
+        sim_t += dt;
+        osk_fid_set_time(sim_t);
+        if (A.frame_index && (A.frame_index % (g_osk_stats_period * 5u)) == 0) osk_fid_report();
+    }
     osk_world_map_close();
     osk_frame_next();
     {   /* things that did not fit in the frame's memory are missing from the picture */
@@ -7179,6 +7325,14 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (DR.phase == OSK_APP_TRANSITION_NONE) door_find_target(&F->view);
     else DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
     autoscript_frame(dt);
+    { /* imagespace modifiers (scripts' ImageSpaceModifier): into the env grade / sun / sky, and the screen overlay */
+        const u32 live = osk_imod_update(app_paused() ? 0.f : dt, &s_imod, F->overlay);
+#ifndef __vita__
+        /* no overlay pass off the Vita (tools render the view only): the fade colour goes into the grade */
+        memcpy(s_imod.fade, F->overlay, sizeof s_imod.fade);
+#endif
+        (void)live;
+    }
     if (DR.interior && !DR.env_interior) {
         fill_interior_lighting(&F->view);
         F->view.time_seconds += dt;
@@ -7188,12 +7342,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     } else if (A.env_ok) {
         OSK_ZONE_BEGIN("env");
         osk_env_set_position(&A.env, F->view.cam_pos[0], F->view.cam_pos[1]);
-        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f && fmaxf(DR.fade, QG.fade) < 0.05f) {
+        /* Eye adaptation keeps measuring through a script fade: the black overlay is screen-space, over a frame lit as
+         * usual, so the measured luma is divided by what the overlay lets through (no jump when the fade ends). */
+        const f32 fade_now = fmaxf(DR.fade, QG.fade);
+        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f && fade_now < 0.9f) {
             f32 shown = -1.f;
 #ifdef __vita__
             static f32 s_last_luma = -1.f;
             if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) s_last_luma = osk_gfx_screen_luma();
-            shown = s_last_luma;
+            shown = s_last_luma >= 0.f ? s_last_luma / (1.f - fade_now) : s_last_luma;
 #endif
             if (shown >= 0.f) {
                 osk_env_measured(&A.env, &A.env_state, shown, dt);
@@ -7208,6 +7365,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                          (double)A.env_state.grade_avg_luma);
         }
         if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
+        osk_env_set_imod(&A.env, &s_imod);
         osk_env_update(&A.env, dt, &A.env_state);
         osk_env_apply_frame_view(&A.env_state, &F->view);
         if (!F->view.interior) /* sun.txt: stand-in for the shadows Skyrim's sun casts (there are none here) */
@@ -7235,7 +7393,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     else if (!A.env_ok) F->view.interior = 0;
     emit_frame();
     fill_point_lights(&F->view, dt);
-    apply_fade(&F->view, fmaxf(DR.fade, QG.fade));
+#ifndef __vita__
+    apply_fade(&F->view, fmaxf(DR.fade, QG.fade)); /* tools: no overlay pass. The Vita draws F->fade as a black overlay */
+#endif
     OSK_ZONE_END();
 
     if (!rt) {
@@ -7292,7 +7452,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_END();
     const int creating = osk_app_race_menu_open();
     if (creating && QG.race_wait == 1) QG.race_wait = 2; /* the platform took the request */
-    if (!app_paused() && !creating) quest_step(dt, in); /* nothing goes on while the player makes a character */
+    /* nothing goes on while the player makes a character, nor during the new game's load (menu mode) */
+    if (!app_paused() && !creating && s_ng_load != 2) quest_step(dt, in);
 
     if (rt) {
         OSK_ZONE_BEGIN("rt_wait");
@@ -7372,6 +7533,7 @@ const char *osk_app_hud_text(void) {
 }
 
 void osk_app_shutdown(void) {
+    osk_fid_report();
     for (u32 k = 0; k < 2; k++)
         if (A.sky_res[k]) osk_res_release(A.sky_res[k]), A.sky_res[k] = 0;
     for (u32 i = 0; i < SKY_TEX_SLOTS; i++) /* T-SKY cloud, star and moon textures */

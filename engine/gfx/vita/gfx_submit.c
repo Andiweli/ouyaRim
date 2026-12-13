@@ -5,6 +5,7 @@
 
 #include <psp2/io/fcntl.h>
 
+#include "core/fidelity.h"
 #include "gfx_internal.h"
 #include "core/jobs.h"
 #include "gfx/gfx_drawblock.h"
@@ -556,19 +557,31 @@ void osk_gfx_black(void) {
     g_gfx.fade = fade;
 }
 
-/* Black overlay for osk_gfx_fade (end of frame, before the debug text). */
-void gfx_fade_screen(void) {
-    if (g_gfx.fade <= 0.0f || g_gfx.prog_fade < 0) return;
+void osk_gfx_overlay(const f32 rgba[4]) {
+    for (int i = 0; i < 4; i++) g_gfx.overlay[i] = rgba ? (rgba[i] < 0.0f ? 0.0f : rgba[i] > 1.0f ? 1.0f : rgba[i]) : 0.0f;
+}
+
+static void overlay_quad(const float col[4]) {
     GfxProgram *p = gfx_program(g_gfx.prog_fade);
     gfx_set_program(g_gfx.prog_fade);
     set_state(GFX_ST_TWO_SIDED | GFX_ST_NO_ZWRITE | GFX_ST_NO_ZTEST);
     void *fb;
     sceGxmReserveFragmentDefaultUniformBuffer(g_gfx.ctx, &fb);
-    float col[4] = {0.0f, 0.0f, 0.0f, g_gfx.fade};
     gfx_uniform_write(fb, &p->fu[GFX_UF_CLEAR_COLOR], col, 4);
     sceGxmSetVertexStream(g_gfx.ctx, 0, g_gfx.clear_tri);
     sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)g_gfx.clear_tri + 12, 3);
     s_frag_dirty = 1;
+}
+
+/* Imagespace colour overlay (osk_gfx_overlay), then the black overlay for osk_gfx_fade (end of frame, before the
+ * debug text). Alpha blended full-screen triangles: one each, only when on. */
+void gfx_fade_screen(void) {
+    if (g_gfx.prog_fade < 0) return;
+    if (g_gfx.overlay[3] > 0.0f) overlay_quad(g_gfx.overlay);
+    if (g_gfx.fade > 0.0f) {
+        const float col[4] = {0.0f, 0.0f, 0.0f, g_gfx.fade};
+        overlay_quad(col);
+    }
 }
 
 /* ---- sort ------------------------------------------------------------------------------------- */
@@ -2461,6 +2474,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     g_gfx_extra_building.par_prep = (u8)(par ? g_gfx.par_prep : 0);
     g_gfx_extra_building.par_mismatch = s_par_mismatch;
     osk_gov_end(&s_gov);
+    /* budget: what the frame-cost governor took out of a frame (the game draws all of it) */
+    if (s_gov.last.culled_draws) osk_fid_note("budget", "governor.culled_draws");
+    if (s_gov.last.pl_shed) osk_fid_note("budget", "governor.pointlight_shed");
     const int flip_late = gfx_flip_late_take();
     g_gfx_extra_building.flip_late_us = flip_late;
     if (g_gfx.cfg.vblank_interval) osk_gov_feedback(&s_gov, (f32)flip_late * 1e-3f);

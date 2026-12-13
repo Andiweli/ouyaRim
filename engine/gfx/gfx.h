@@ -221,6 +221,9 @@ void osk_gfx_set_shadow_quality(u32 quality);
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */
 void osk_gfx_fade(f32 alpha);
 void osk_gfx_black(void); /* now, over what was drawn so far; later draws go on top */
+/* Full-screen colour overlay (rgba, alpha blended: c = lerp(c, rgb, a)) drawn just before the black fade: the
+ * imagespace fade colour (IMAD). Persistent until changed; NULL or alpha 0 = off. */
+void osk_gfx_overlay(const f32 rgba[4]);
 
 /* Sampled GPU frame timing for benchmark routes on hardware (E4): every `period` frames (0 = off) the renderer
  * drains the previous frame before building the sample frame and waits for that frame after its scene ends, so

@@ -1,6 +1,7 @@
 /* Papyrus natives backed by the quest runtime (CENSUS.md priority 1 + presentation no-ops). Owner: Q1.
  * Receivers: quests are (quest form, 0); aliases are (quest form, alias id + 1); everything else is a form id. */
 #include "game/stats.h"
+#include "core/fidelity.h"
 #include "quest/quest_internal.h"
 
 #include <stdio.h>
@@ -1187,7 +1188,7 @@ static int kw_send_story_event_wait(OskScriptCall *c, void *u) {
 enum { PK_MESSAGE, PK_FADE, PK_SOUND, PK_MUSIC, PK_IMOD, PK_WEATHER, PK_SHAKE, PK_UI, PK_FX, PK_ANIM, PK_COUNT };
 static void present_log(OskQuestSys *qs, int kind, OskScriptCall *c) {
     qs->st.presentation_calls++;
-    if (getenv("OSK_QG_TRACE")) {
+    { /* every presentation call is an event of the trace (rare: scripted moments) */
         char b[96], a[200] = "";
         u32 n = 0;
         for (u32 i = 0; i < c->argc && n < sizeof a - 40; i++) {
@@ -1197,16 +1198,20 @@ static void present_log(OskQuestSys *qs, int kind, OskScriptCall *c) {
                        : v->type == OSK_SCR_T_STRING ? snprintf(a + n, sizeof a - n, " \"%.30s\"", osk_script_string_get(c->vm, *v))
                                                      : snprintf(a + n, sizeof a - n, " %d", (int)v->v.i));
         }
-        OSK_LOGI("present %08x.%s%s", (unsigned)self_form(c),
-                 osk_script_native_label(c->vm, c->native_id, b, sizeof b), a);
+        osk_trace("present", "%08x.%s%s", (unsigned)self_form(c), osk_script_native_label(c->vm, c->native_id, b, sizeof b), a);
     }
     if (qs->logged_present & (1u << kind)) return;
     qs->logged_present |= 1u << kind;
     char b[96];
-    OSK_LOGI("quest: presentation native %s (no-op unless a hook is set; logged once per kind)",
+    OSK_LOGI("quest: presentation native %s (first call of this kind; unhandled ones are in the fidelity ledger)",
              osk_script_native_label(c->vm, c->native_id, b, sizeof b));
 }
-#define HOOK(qs, name) ((qs)->cfg.hooks.name)
+/* A presentation native without its app hook does nothing: counted in the fidelity ledger (native.nohook). */
+static void fid_native(OskScriptCall *c, const char *cat) {
+    char b[96];
+    osk_fid_note(cat, osk_script_native_label(c->vm, c->native_id, b, sizeof b));
+}
+#define HOOK(qs, name) ((qs)->cfg.hooks.name ? (qs)->cfg.hooks.name : (fid_native(c, "native.nohook"), (qs)->cfg.hooks.name))
 static int p_notification(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_MESSAGE, c);
@@ -1231,15 +1236,36 @@ static int p_message_show(OskScriptCall *c, void *u) {
     return ret_i(c, 0); /* first button */
 }
 void osk_quest_message_done(OskQuestSys *qs, u32 stack, int button) { osk_script_resume(qs->vm, stack, osk_script_int(button)); }
+void osk_quest_sound_done(OskQuestSys *qs, u32 stack) { osk_script_resume(qs->vm, stack, osk_script_bool(1)); }
+static int p_sound_play_wait(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_SOUND, c);
+    if (qs->cfg.hooks.sound_wait && qs->cfg.hooks.sound_wait(qs->cfg.hooks.user, self_form(c), aref(qs, c, 0), c->stack))
+        return OSK_SCRIPT_LATENT;
+    if (HOOK(qs, sound)) HOOK(qs, sound)(qs->cfg.hooks.user, self_form(c), aref(qs, c, 0));
+    return ret_b(c, 1);
+}
 static int p_message_help(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_MESSAGE, c);
-    if (HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, self_form(c), "", 1);
+    const char *ev = c->argc && c->args[0].type == OSK_SCR_T_STRING ? osk_script_string_get(c->vm, c->args[0]) : "";
+    if (qs->cfg.hooks.help) qs->cfg.hooks.help(qs->cfg.hooks.user, self_form(c), ev, af(c, 1, 3.f), af(c, 2, 0.f), ai(c, 3, 1));
+    else if (HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, self_form(c), "", 1);
+    return done(c);
+}
+static int p_message_help_reset(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_MESSAGE, c);
+    const char *ev = c->argc && c->args[0].type == OSK_SCR_T_STRING ? osk_script_string_get(c->vm, c->args[0]) : "";
+    if (HOOK(qs, help)) HOOK(qs, help)(qs->cfg.hooks.user, 0, ev, 0.f, 0.f, -1);
     return done(c);
 }
 static int p_fade(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_FADE, c);
+    /* FadeOutGame(abFadingOut, abBlackFade, afSecsBeforeFade, afFadeDuration): a white fade (abBlackFade false) is
+     * drawn black here (the overlay has one colour) */
+    if (!ab(c, 1, 1)) OSK_APPROX("fade.white_drawn_black");
     if (HOOK(qs, fade)) HOOK(qs, fade)(qs->cfg.hooks.user, ab(c, 0, 1), af(c, 2, 0.f), af(c, 3, 1.f));
     return done(c);
 }
@@ -1261,18 +1287,17 @@ static int p_music_remove(OskScriptCall *c, void *u) {
     if (HOOK(qs, music)) HOOK(qs, music)(qs->cfg.hooks.user, self_form(c), 0);
     return done(c);
 }
-static int p_imod_apply(OskScriptCall *c, void *u) {
+static int p_imod(OskScriptCall *c, void *u, int op, u32 other, f32 value) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_IMOD, c);
-    if (HOOK(qs, imagespace)) HOOK(qs, imagespace)(qs->cfg.hooks.user, self_form(c), af(c, 0, 1.f));
+    if (HOOK(qs, imagespace)) HOOK(qs, imagespace)(qs->cfg.hooks.user, op, self_form(c), other, value);
     return done(c);
 }
-static int p_imod_remove(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
-    present_log(qs, PK_IMOD, c);
-    if (HOOK(qs, imagespace)) HOOK(qs, imagespace)(qs->cfg.hooks.user, self_form(c), 0.f);
-    return done(c);
-}
+static int p_imod_apply(OskScriptCall *c, void *u) { return p_imod(c, u, 1, 0, af(c, 0, 1.f)); }
+static int p_imod_remove(OskScriptCall *c, void *u) { return p_imod(c, u, 2, 0, 0.f); }
+static int p_imod_popto(OskScriptCall *c, void *u) { return p_imod(c, u, 3, aform(c, 0), af(c, 1, 1.f)); }
+static int p_imod_xfade(OskScriptCall *c, void *u) { return p_imod(c, u, 4, 0, af(c, 0, 1.f)); }
+static int p_imod_xfade_remove(OskScriptCall *c, void *u) { return p_imod(c, u, 5, 0, af(c, 0, 1.f)); }
 static int p_weather(OskScriptCall *c, void *u, int mode) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_WEATHER, c);
@@ -1296,7 +1321,7 @@ static int p_visual(OskScriptCall *c, void *u, f32 seconds) {
 }
 static int p_visual_play(OskScriptCall *c, void *u) { return p_visual(c, u, af(c, 1, -1.f)); }
 static int p_visual_stop(OskScriptCall *c, void *u) { return p_visual(c, u, 0.f); }
-static int p_ui(OskScriptCall *c, void *u) { present_log(QS(u), PK_UI, c); return done(c); }
+static int p_ui(OskScriptCall *c, void *u) { present_log(QS(u), PK_UI, c); fid_native(c, "native.stub"); return done(c); }
 static int p_show(OskScriptCall *c, void *u, int what, f32 value) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_UI, c);
@@ -1309,8 +1334,9 @@ static int p_titles_hide(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QS
 static int p_title(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_TITLE, 0.f); }
 static int p_cart_hud(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_CART, ab(c, 0, 1) ? 1.f : 0.f); }
 static int p_sit_turn(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_SIT_TURN, af(c, 0, 0.f)); }
-static int p_fx(OskScriptCall *c, void *u) { present_log(QS(u), PK_FX, c); return done(c); }
-static int p_anim_bool(OskScriptCall *c, void *u) { present_log(QS(u), PK_ANIM, c); return ret_b(c, 1); }
+static int p_fp_geometry(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_FP_GEOMETRY, ab(c, 0, 1) ? 1.f : 0.f); }
+static int p_fx(OskScriptCall *c, void *u) { present_log(QS(u), PK_FX, c); fid_native(c, "native.stub"); return done(c); }
+static int p_anim_bool(OskScriptCall *c, void *u) { present_log(QS(u), PK_ANIM, c); fid_native(c, "native.stub"); return ret_b(c, 1); }
 
 /* ---------------------------------------------------------------- T-QUEST5: words of power, spells, shouts */
 /* Game.TeachWord / UnlockWord / IsWordUnlocked: per-WOOP bits in the value store (saved). The game reads them to
@@ -1381,6 +1407,12 @@ static int a_equip_shout(OskScriptCall *c, void *u) {
 }
 static int a_equipped_shout(OskScriptCall *c, void *u) { return ret_o(c, osk_quest_equipped_shout(QS(u), sref(QS(u), c))); }
 /* IsEquipped: the voice slot, the game's inventory (T-QUEST8), else what scripts equipped */
+static int a_equipped_type(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    int t = qs->itf.equipped_type ? qs->itf.equipped_type(qs->itf.user, sref(qs, c), ai(c, 0, 1)) : -1;
+    if (t < 0) { osk_fid_note("fallback", "Actor.GetEquippedItemType npc (fists)"); t = 0; }
+    return ret_i(c, t);
+}
 static int a_is_equipped(OskScriptCall *c, void *u) {
     u32 f = aform(c, 0);
     return ret_b(c, osk_q_is_equipped(QS(u), sref(QS(u), c), f));
@@ -1481,7 +1513,7 @@ static const NativeDef kNatives[] = {
     {"Actor", "AddSpell", a_add_spell}, {"Actor", "RemoveSpell", a_remove_spell}, {"Actor", "HasSpell", a_has_spell},
     {"Actor", "HasMagicEffect", a_has_mgef}, {"Actor", "HasMagicEffectWithKeyword", a_has_mgef_kw},
     {"Actor", "AddShout", a_add_spell}, {"Actor", "RemoveShout", a_remove_spell}, {"Actor", "EquipShout", a_equip_shout},
-    {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Spell", "Cast", sp_cast},
+    {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Actor", "GetEquippedItemType", a_equipped_type}, {"Spell", "Cast", sp_cast},
     {"Actor", "GetActorValuePercentage", a_av_percentage}, {"Actor", "GetFlyingState", a_flying_state},
     {"Actor", "SetAllowFlying", p_fx}, {"Cell", "IsInterior", c_is_interior},
     {"Cell", "IsAttached", c_is_attached}, {"ActorBase", "SetEssential", ab_set_essential},
@@ -1565,17 +1597,17 @@ static const NativeDef kNatives[] = {
     {"Keyword", "SendStoryEvent", kw_send_story_event}, {"Keyword", "SendStoryEventAndWait", kw_send_story_event_wait},
     {"Debug", "Notification", p_notification}, {"Debug", "MessageBox", p_messagebox},
     {"Message", "Show", p_message_show}, {"Message", "ShowAsHelpMessage", p_message_help},
-    {"Message", "ResetHelpMessage", p_ui}, {"Game", "FadeOutGame", p_fade},
-    {"Sound", "Play", p_sound_play}, {"Sound", "PlayAndWait", p_anim_bool}, {"Sound", "StopInstance", p_fx},
+    {"Message", "ResetHelpMessage", p_message_help_reset}, {"Game", "FadeOutGame", p_fade},
+    {"Sound", "Play", p_sound_play}, {"Sound", "PlayAndWait", p_sound_play_wait}, {"Sound", "StopInstance", p_fx},
     {"MusicType", "Add", p_music_add}, {"MusicType", "Remove", p_music_remove},
-    {"ImageSpaceModifier", "Apply", p_imod_apply}, {"ImageSpaceModifier", "ApplyCrossFade", p_imod_apply},
-    {"ImageSpaceModifier", "PopTo", p_imod_apply}, {"ImageSpaceModifier", "Remove", p_imod_remove},
-    {"ImageSpaceModifier", "RemoveCrossFade", p_imod_remove},
+    {"ImageSpaceModifier", "Apply", p_imod_apply}, {"ImageSpaceModifier", "ApplyCrossFade", p_imod_xfade},
+    {"ImageSpaceModifier", "PopTo", p_imod_popto}, {"ImageSpaceModifier", "Remove", p_imod_remove},
+    {"ImageSpaceModifier", "RemoveCrossFade", p_imod_xfade_remove},
     {"Weather", "ForceActive", p_weather_force}, {"Weather", "SetActive", p_weather_set},
     {"Weather", "ReleaseOverride", p_weather_release},
     {"Game", "ShakeCamera", p_shake}, {"Game", "ShakeController", p_shake},
     {"Game", "ShowTitleSequenceMenu", p_titles_show}, {"Game", "HideTitleSequenceMenu", p_titles_hide}, {"Game", "StartTitleSequence", p_title},
-    {"Game", "SetHudCartMode", p_cart_hud}, {"Game", "ShowFirstPersonGeometry", p_ui}, {"Game", "AddAchievement", p_ui},
+    {"Game", "SetHudCartMode", p_cart_hud}, {"Game", "ShowFirstPersonGeometry", p_fp_geometry}, {"Game", "AddAchievement", p_ui},
     {"Game", "RequestAutoSave", p_ui}, {"Game", "RequestSave", p_ui}, {"Game", "PrecacheCharGen", p_ui},
     {"Game", "PrecacheCharGenClear", p_ui}, {"Game", "SetInChargen", p_ui}, {"Game", "EnablePlayerControls", p_ui},
     {"Game", "DisablePlayerControls", p_ui}, {"Game", "SetPlayerAIDriven", p_ui}, {"Game", "ForceFirstPerson", p_ui},

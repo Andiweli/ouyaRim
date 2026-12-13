@@ -154,7 +154,9 @@ void osk_ui_init(void) {
     U.settings.music_volume = 0.8f;
     U.settings.look = 0.5f;
     U.settings.difficulty = 2;
-    U.settings.floating_markers = U.settings.crosshair = U.settings.subtitles_dialogue = U.settings.subtitles_general = 1;
+    U.settings.floating_markers = U.settings.crosshair = 1;
+    /* Skyrim's defaults (Skyrim.ini bDialogueSubtitles=0, bGeneralSubtitles=0): no subtitles until turned on */
+    U.settings.subtitles_dialogue = U.settings.subtitles_general = 0;
     U.settings.hud_opacity = U.settings.master_volume = U.settings.effects_volume = U.settings.voice_volume = 1.f;
     U.map_scale = 3;
     U.map_follow = 1;

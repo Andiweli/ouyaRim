@@ -54,7 +54,8 @@ typedef struct OskAppFrame {
     u32 door_target;           /* REFR form id of the door under the crosshair (0 none) */
     u32 door_dest_cell;        /* its destination CELL form id */
     u32 transition;            /* OSK_APP_TRANSITION_* */
-    f32 fade;                  /* 0 clear .. 1 black; already applied to the view's colours */
+    f32 fade;                  /* 0 clear .. 1 black: drawn as a screen overlay (Vita); applied to the view's colours elsewhere */
+    f32 overlay[4];            /* imagespace fade colour (rgba, IMAD): screen overlay under the black fade (Vita) */
     u32 transitions_done;      /* completed location changes */
     u32 last_load_ms;          /* wall time of the last loading phase (platform clock) */
     u32 static_instances;      /* static collision instances in the collision world */

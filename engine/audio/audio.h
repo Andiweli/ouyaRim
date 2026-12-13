@@ -96,6 +96,8 @@ f32 osk_audio_clip_duration(u64 key);
 /* T-QUEST3: the same without the header read: answers only from the duration table or the resident cache, else < 0.
  * For lines nobody hears (off-screen scene lines), which must not cost the game thread a file read. */
 f32 osk_audio_clip_duration_cached(u64 key);
+/* The clip is in a mounted pack (index lookup only, no IO). */
+int osk_audio_clip_exists(u64 key);
 
 /* Descriptor playback (Skyrim SNDR/SOUN): random variant, pitch/volume variance, attenuation,
  * looping and category come from the record. `pos` NULL = non-positional. */

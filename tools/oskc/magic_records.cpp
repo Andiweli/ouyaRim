@@ -10,6 +10,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -409,6 +410,107 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         expl.add(r.form_id, e);
         st.expl++;
     });
+
+    // ---- IMAD (imagespace modifiers: Apply / PopTo / ApplyCrossFade from scripts, magic effects, explosions) ----
+    TableB imad(tag("IMAD"), sizeof(OskRecImad));
+    int imad_n = 0, imad_keys = 0;
+    std::map<int, int> imad_track_use;
+    {
+        std::vector<const Record *> recs;
+        for (const Record &r : lo.records())
+            if (r.type == tag("IMAD") && lo.winner(r.form_id) == &r && !r.deleted()) recs.push_back(&r);
+        RecordData d;
+        for (const Record *r : recs) {
+            if (!lo.read(*r, d)) continue;
+            sink.set_cur(r->type, r->form_id);
+            OskRecImad x{};
+            if (const Subrecord *dn = d.find(tag("DNAM")); dn && dn->size >= 8) { x.flags = rd32(dn->data); x.duration = rdf(dn->data + 4); }
+            std::vector<OskRecImadKey> keys;
+            // colour tracks: (time, r, g, b, a); scalar tracks: (time, value)
+            auto colour = [&](u32 sub, u32 track) {
+                const Subrecord *c = d.find(sub);
+                if (!c) return;
+                std::vector<OskRecImadKey> k;
+                bool any = false;
+                for (u32 o = 0; o + 20 <= c->size; o += 20) {
+                    OskRecImadKey e{track, rdf(c->data + o), {rdf(c->data + o + 4), rdf(c->data + o + 8), rdf(c->data + o + 12), rdf(c->data + o + 16)}};
+                    any |= e.v[3] > 1e-4f;
+                    k.push_back(e);
+                }
+                if (any) keys.insert(keys.end(), k.begin(), k.end());
+            };
+            auto scalar = [&](u32 sub, u32 track) {
+                const Subrecord *c = d.find(sub);
+                if (!c) return;
+                std::vector<OskRecImadKey> k;
+                bool any = false;
+                for (u32 o = 0; o + 8 <= c->size; o += 8) {
+                    OskRecImadKey e{track, rdf(c->data + o), {rdf(c->data + o + 4), 0, 0, 0}};
+                    any |= std::fabs(e.v[0]) > 1e-4f;
+                    k.push_back(e);
+                }
+                if (any) keys.insert(keys.end(), k.begin(), k.end());
+            };
+            colour(tag("NAM3"), OSK_IMAD_FADE);
+            colour(tag("TNAM"), OSK_IMAD_TINT);
+            scalar(tag("BNAM"), OSK_IMAD_BLUR);
+            scalar(tag("VNAM"), OSK_IMAD_DOUBLE);
+            scalar(tag("RNAM"), OSK_IMAD_RADIAL);
+            scalar(tag("WNAM"), OSK_IMAD_DOF);
+            scalar(tag("NAM4"), OSK_IMAD_MOTION);
+            // mult / add pairs: subrecord "<i>IAD" (mult) and "<i + 0x40>IAD" (add), i = HDR / cinematic index
+            static const struct { u8 i; u32 track; } kPairs[] = {
+                {0, OSK_IMAD_EYE_ADAPT}, {1, OSK_IMAD_BLOOM_RADIUS}, {2, OSK_IMAD_BLOOM_THRESHOLD}, {3, OSK_IMAD_BLOOM_SCALE},
+                {4, OSK_IMAD_LUM_MIN}, {5, OSK_IMAD_LUM_MAX}, {6, OSK_IMAD_SUNLIGHT}, {7, OSK_IMAD_SKY},
+                {0x11, OSK_IMAD_SATURATION}, {0x12, OSK_IMAD_BRIGHTNESS}, {0x13, OSK_IMAD_CONTRAST}};
+            for (const auto &pr : kPairs) {
+                const u32 tm = (u32)pr.i | ((u32)'I' << 8) | ((u32)'A' << 16) | ((u32)'D' << 24);
+                const u32 ta = (u32)(pr.i + 0x40) | ((u32)'I' << 8) | ((u32)'A' << 16) | ((u32)'D' << 24);
+                const Subrecord *m = d.find(tm), *a = d.find(ta);
+                std::vector<std::pair<f32, f32>> km, ka;
+                for (u32 o = 0; m && o + 8 <= m->size; o += 8) km.push_back({rdf(m->data + o), rdf(m->data + o + 4)});
+                for (u32 o = 0; a && o + 8 <= a->size; o += 8) ka.push_back({rdf(a->data + o), rdf(a->data + o + 4)});
+                bool any = false;
+                for (auto &k : km) any |= std::fabs(k.second - 1.f) > 1e-4f;
+                for (auto &k : ka) any |= std::fabs(k.second) > 1e-4f;
+                if (!any) continue;
+                // both curves sampled at the union of their key times
+                auto at = [](const std::vector<std::pair<f32, f32>> &c, f32 t, f32 def) {
+                    if (c.empty()) return def;
+                    if (t <= c.front().first) return c.front().second;
+                    for (size_t i = 1; i < c.size(); i++)
+                        if (t <= c[i].first) {
+                            const f32 span = c[i].first - c[i - 1].first;
+                            const f32 u = span > 1e-6f ? (t - c[i - 1].first) / span : 1.f;
+                            return c[i - 1].second + (c[i].second - c[i - 1].second) * u;
+                        }
+                    return c.back().second;
+                };
+                std::vector<f32> times;
+                for (auto &k : km) times.push_back(k.first);
+                for (auto &k : ka) times.push_back(k.first);
+                std::sort(times.begin(), times.end());
+                times.erase(std::unique(times.begin(), times.end(), [](f32 p, f32 q) { return std::fabs(p - q) < 1e-6f; }), times.end());
+                for (f32 t : times) keys.push_back(OskRecImadKey{pr.track, t, {at(km, t, 1.f), at(ka, t, 0.f), 0, 0}});
+            }
+            std::stable_sort(keys.begin(), keys.end(), [](const OskRecImadKey &p, const OskRecImadKey &q) {
+                return p.track != q.track ? p.track < q.track : p.time < q.time;
+            });
+            for (auto &k : keys) imad_track_use[(int)k.track]++;
+            std::vector<u32> flat(keys.size() * 6);
+            if (!keys.empty()) std::memcpy(flat.data(), keys.data(), flat.size() * 4);
+            x.keys = imad.list(flat, 6);
+            imad.add(r->form_id, x);
+            imad_n++;
+            imad_keys += (int)keys.size();
+            sink.note(*r, d.zstring(tag("EDID")));
+        }
+    }
+    counts["IMAD"] = imad_n;
+    out.push_back(imad.payload("records:IMAD"));
+    appendf(rep, "\nimagespace modifiers: IMAD %d, %d key frames; keys per track:", imad_n, imad_keys);
+    for (auto &kv : imad_track_use) appendf(rep, " %d:%d", kv.first, kv.second);
+    appendf(rep, "\n");
 
     auto push = [&](TableB &t, const char *name, int n) {
         counts[name + 8] = n;

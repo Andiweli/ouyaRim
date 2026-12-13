@@ -29,6 +29,7 @@ struct QuestStats {
     int fill_kind[16] = {};
     int fill_resolved[16] = {};
     int unique_actor_ambiguous = 0, unique_actor_missing = 0;
+    int fx_onload = 0;
 };
 
 // Appends 'QUST', 'GLOB', 'REFL', 'LCTN' payloads and a report section.

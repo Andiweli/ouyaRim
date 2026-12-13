@@ -234,7 +234,37 @@ typedef struct OskRecExpl {
     u32 flags;             /* DATA @44 (when present) */
 } OskRecExpl;              /* 64 B */
 
+/* ---------------- IMAD: imagespace modifiers (optional table, records.osk from 2026-12-13) ----------------
+ * Key frames at normalized time 0..1 of `duration`. Only the tracks that change something are kept (a multiplier that
+ * stays 1, an add that stays 0, a colour whose alpha stays 0 are dropped). Animatable (flags bit 0): the modifier plays
+ * once over `duration` and ends; otherwise it holds its time-0 values until removed. */
+enum {
+    OSK_IMAD_FADE = 0,        /* NAM3 fade colour (rgba): c = lerp(c, rgb, a) after the grade */
+    OSK_IMAD_TINT,            /* TNAM tint (rgba) */
+    OSK_IMAD_BLUR,            /* BNAM blur radius (v0) */
+    OSK_IMAD_DOUBLE,          /* VNAM double vision strength */
+    OSK_IMAD_RADIAL,          /* RNAM radial blur strength */
+    OSK_IMAD_DOF,             /* WNAM depth of field strength */
+    OSK_IMAD_MOTION,          /* NAM4 motion blur strength */
+    /* HDR / cinematic multiply (v0) and add (v1) pairs: the imagespace value becomes value * mult + add */
+    OSK_IMAD_EYE_ADAPT, OSK_IMAD_BLOOM_RADIUS, OSK_IMAD_BLOOM_THRESHOLD, OSK_IMAD_BLOOM_SCALE, OSK_IMAD_LUM_MIN,
+    OSK_IMAD_LUM_MAX, OSK_IMAD_SUNLIGHT, OSK_IMAD_SKY, OSK_IMAD_SATURATION, OSK_IMAD_BRIGHTNESS, OSK_IMAD_CONTRAST,
+    OSK_IMAD_TRACKS
+};
+typedef struct OskRecImadKey {
+    u32 track;             /* OSK_IMAD_* */
+    f32 time;              /* 0..1 of the duration */
+    f32 v[4];              /* rgba, or v0 = value; mult/add tracks: v0 = mult, v1 = add (both keyed at this time) */
+} OskRecImadKey;           /* 6 u32 */
+typedef struct OskRecImad {
+    f32 duration;          /* DNAM @4 seconds */
+    u32 flags;             /* DNAM @0 bit 0 animatable */
+    OskRecList keys;       /* OskRecImadKey (6 u32), sorted by track then time */
+} OskRecImad;              /* 16 B */
+
 #if defined(__cplusplus)
+static_assert(sizeof(OskRecImad) == 16, "OskRecImad");
+static_assert(sizeof(OskRecImadKey) == 24, "OskRecImadKey");
 static_assert(sizeof(OskRecMgef) == 160, "OskRecMgef");
 static_assert(sizeof(OskRecSpel) == 64, "OskRecSpel");
 static_assert(sizeof(OskRecEnch) == 44, "OskRecEnch");

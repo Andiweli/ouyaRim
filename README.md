@@ -1,38 +1,54 @@
+<div align="center">
+
 # OpenSK-Vita
 
-A game engine, written from scratch for the PlayStation Vita, that plays The Elder Scrolls V: Skyrim using the data from
-your own copy of the game.
+**A game engine, written from scratch for the PlayStation Vita, that plays The Elder Scrolls V: Skyrim using the data
+from your own copy of the game.**
+
+![Platform](https://img.shields.io/badge/platform-PS%20Vita-003791)
+![Renderer](https://img.shields.io/badge/renderer-SceGxm-5fe3c0)
+![Resolution](https://img.shields.io/badge/resolution-960%C3%97544-informational)
+![Target](https://img.shields.io/badge/target-60%20fps-success)
+![Status](https://img.shields.io/badge/status-work%20in%20progress-orange)
+
+[Where it stands](#where-it-stands) · [What you need](#what-you-need) · [Build](#build) ·
+[Convert the game](#convert-the-game) · [Run](#run) · [Layout](#where-things-are)
+
+</div>
+
+---
 
 - **No game files here.** You need a legal copy of Skyrim (the 2011 version). Converters on your computer read it, never
   change it, and write the files the Vita loads.
-- **Vita first.** It draws with the Vita's own graphics library (SceGxm) at the full 960x544. There is no OpenGL layer and
+- **Vita first.** It draws with the Vita's own graphics library (SceGxm) at the full 960×544. There is no OpenGL layer and
   no emulation.
-- **Skyrim's own rules.** Places, people, quests, scripts, weather, lighting and menus come from the game's data. The
-  real game is the reference for how things should look.
+- **Skyrim's own rules.** Places, people, quests, scripts, weather, lighting and menus come from the game's data. The real
+  game is the reference for how things should look.
 
-It is an independent project. It isn't affiliated with or endorsed by Bethesda or Sony.
+> [!NOTE]
+> This is an independent project. It isn't affiliated with or endorsed by Bethesda or Sony.
 
 ## Where it stands
 
 This is work in progress and can't be finished from start to end yet.
 
-| Part | State |
-|---|---|
-| World | All of Skyrim, the cities and the interiors are converted and load as you walk |
-| Speed | Goal: a steady 60 fps. Most test routes hold it on a real Vita; Whiterun's streets and some crowded interiors still dip |
-| Quests | The scripts, dialogue and opening quests run; the full main quest isn't proven yet |
-| Menus | Being switched to Skyrim's own menu files. Title, journal, inventory, containers, magic, shops, favorites, waiting and conversations are done; skills, map, crafting, lockpicking and books are not |
-| Fighting | Swords and spells work; bows and staffs don't yet |
+| Part | Progress | Notes |
+|---|---|---|
+| **World** | Done | All of Skyrim, the cities and the interiors are converted and load as you walk |
+| **Speed** | Partial | Goal: a steady 60 fps. Most test routes hold it on a real Vita; Whiterun's streets and some crowded interiors still dip |
+| **Quests** | Partial | The scripts, dialogue and opening quests run; the full main quest isn't proven yet |
+| **Menus** | Partial | Being switched to Skyrim's own menu files. Title, journal, inventory, containers, magic, shops, favorites, waiting and conversations are done; skills, map, crafting, lockpicking and books are not |
+| **Fighting** | Partial | Swords and spells work; bows and staffs don't yet |
 
 Every speed measurement, with its raw data, is in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md). Only results marked
-HARDWARE come from a real Vita.
+**HARDWARE** come from a real Vita.
 
 ## What you need
 
 - A Mac (what it's developed on) with CMake 3.20 or newer, Ninja, Python 3 and a C/C++ compiler
 - [VitaSDK](https://vitasdk.org) in `~/vitasdk`, or set `VITASDK`
-- Sony's `psp2cgc` shader compiler and Wine to run it; `scripts/psp2cgc.sh` shows where they are looked for. Neither is
-  included
+- Sony's `psp2cgc` shader compiler and Wine to run it; `scripts/psp2cgc.sh` shows where they are looked for. Neither
+  is included
 - Skyrim (2011). The converters look in Steam's usual Mac folder; most take `--data` for another one
 - A Vita that can run homebrew, or the Vita3K emulator
 
@@ -49,7 +65,8 @@ cmake --preset vita
 cmake --build --preset vita
 ```
 
-`scripts/ci.sh` does all of it, and checks that nothing pulls in OpenGL.
+> [!TIP]
+> `scripts/ci.sh` does all of it, and checks that nothing pulls in OpenGL.
 
 ## Convert the game
 
@@ -66,8 +83,13 @@ from `osk-hud swf` and `osk-uirec`.
 Install the VPK and copy the converted `.osk` and `.oswf` files to `ux0:data/opensk/`. To keep them somewhere else, put
 that path in `ux0:data/opensk/data_root.txt`.
 
-- In the emulator: `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk`
-- Speed tests on a real Vita, unattended over Wi-Fi: [docs/VITA_AUTOMATION.md](docs/VITA_AUTOMATION.md)
+- **In the emulator:** `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk`
+- **On a real Vita:** unattended speed tests over Wi-Fi are in [docs/VITA_AUTOMATION.md](docs/VITA_AUTOMATION.md)
+
+<details>
+<summary><b>Controls</b></summary>
+
+<br>
 
 | Button | Does |
 |---|---|
@@ -82,6 +104,10 @@ that path in `ux0:data/opensk/data_root.txt`.
 | SELECT + TRIANGLE | Wait |
 | START | Journal, saving and settings |
 | L + START / R + START | Quick save / quick load |
+
+The full list is in [CONTROLS.md](CONTROLS.md).
+
+</details>
 
 ## Where things are
 

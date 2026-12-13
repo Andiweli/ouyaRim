@@ -271,8 +271,8 @@ int main() {
     char path[256];
     u64 vk = osk_dialogue_voice_key(I_TOPIC, 1, ACHR_A, path, sizeof path);
     CHECK(vk == osk_path_key("sound/voice/q.esm/malenord/testdialoguequest_testtopic_00000b61_1.fuz"));
-    // scene: dialogue line (estimate >= 1.5 s), then the 2 s timer
-    for (int i = 0; i < 60 * 6; i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+    // scene: dialogue line (estimate >= 1.5 s; the action lasts while the speaker talks), then the 2 s timer
+    for (int i = 0; i < 60 * 6; i++) { osk_quest_sys_update(qs, 1.f / 60.f, 0); osk_dialogue_update(1.f / 60.f, nullptr); }
     CHECK(!osk_quest_scene_playing(qs, SC));
     CHECK(osk_quest_scene_action_done(qs, SC, 2));
     CHECK(osk_quest_info_said(qs, I_SCENE));
@@ -419,7 +419,7 @@ int main() {
         for (int pass = 0; pass < 2; pass++) {
             loaded = pass == 1;
             CHECK(osk_quest_scene_start(qs, SC) == 1);
-            for (int i = 0; i < 60 * 6; i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+            for (int i = 0; i < 60 * 6; i++) { osk_quest_sys_update(qs, 1.f / 60.f, 0); osk_dialogue_update(1.f / 60.f, nullptr); }
             CHECK(!osk_quest_scene_playing(qs, SC));
         }
         osk_dialogue_stats(&ds);
@@ -427,7 +427,7 @@ int main() {
         // T-QUEST8: a scene flagged "stop quest on end" ends its quest
         CHECK(osk_quest_is_running(qs, Q_MAIN) && osk_quest_scene_start(qs, SC) == 1);
         const_cast<OskRecScen *>((const OskRecScen *)osk_rec_find(scent, SC))->flags |= 0x2;
-        for (int i = 0; i < 60 * 6; i++) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+        for (int i = 0; i < 60 * 6; i++) { osk_quest_sys_update(qs, 1.f / 60.f, 0); osk_dialogue_update(1.f / 60.f, nullptr); }
         CHECK(!osk_quest_scene_playing(qs, SC) && !osk_quest_is_running(qs, Q_MAIN));
         // a scene of a stopped quest does not start (WIDragonKilled's end fragment calls Start again)
         CHECK(osk_quest_scene_start(qs, SC) == 0 && !osk_quest_scene_playing(qs, SC));
@@ -473,8 +473,9 @@ int main() {
             t += 1.f / 60.f;
             while ((f32)frames * 512.f / 48000.f < t) { audio_step(1); frames++; }
         }
-        // the line ends at clip + pad (1.8 s) after the voice started, not at the 0.5 s spent waiting for data
-        CHECK(t > 1.75f && t < 1.9f);
+        // the line ends at clip + pad (fGameplayVoiceFilePadding) after the voice started, not at the 0.5 s spent
+        // waiting for data
+        CHECK(t > 1.45f + dc.voice_pad_seconds && t < 1.6f + dc.voice_pad_seconds);
         OskDialogueStats ds;
         osk_dialogue_stats(&ds);
         CHECK(ds.timed_by_clip >= 1 && ds.voices_started == 1);

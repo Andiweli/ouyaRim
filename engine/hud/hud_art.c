@@ -886,6 +886,11 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         up[i] = 0;
         text_anchor(o, "text_location", MEDIUM, 0, a, up);
     }
+    /* ---- help message (ShowAsHelpMessage): the help slot, left of centre at mid height, as the game draws it */
+    if (in->help && in->help[0] && in->help_alpha > 0.f) {
+        const u32 a = (u32)(clamp01(in->help_alpha) * 255.f + 0.5f);
+        text_box(o, MEDIUM, 22.f, OSK_HUD_W * 0.08f, OSK_HUD_H * 0.46f, OSK_HUD_W * 0.42f, 0, (a << 24) | 0x00FFFFFFu, in->help);
+    }
     /* ---- subtitles */
     if (in->subtitle) osk_hud_subtitle(o, in->subtitle);
     if (in->dead) text_box(o, MEDIUM, 24.f, 0.f, OSK_HUD_H / 2 - 20, OSK_HUD_W, 2, 0xFFFFFFFFu, "You Died");

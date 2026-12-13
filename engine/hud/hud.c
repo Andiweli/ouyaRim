@@ -95,7 +95,16 @@ static void bar(OskHudList *o, int x, int y, f32 frac, u32 col, f32 alpha, int c
 
 void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *o) {
     o->rect_count = o->text_count = o->quad_count = 0;
-    if (in->hidden) return;
+    if (in->hidden) {
+        /* a location entered while the HUD is away (cart HUD mode, loading) gets no banner afterwards: the game's
+         * SetLocationName played while the widget was hidden */
+        const char *loc = in->location ? in->location : "";
+        if (strncmp(loc, h->last_location, sizeof h->last_location - 1)) {
+            snprintf(h->last_location, sizeof h->last_location, "%s", loc);
+            h->loc_t = 1e9f;
+        }
+        return;
+    }
     /* ---- bar fade state */
     for (int i = 0; i < 3; i++) {
         f32 v = in->av[i];

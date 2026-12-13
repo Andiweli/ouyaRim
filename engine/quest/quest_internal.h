@@ -80,6 +80,7 @@ typedef struct SceneRun {
     u32 scene;              /* 0 = free */
     s32 phase;              /* current phase index */
     f32 settle;        /* a phase-end fragment is running: the next phase is looked at when it has had its say */
+    u32 settle_stack;  /* that fragment's stack (0 = deferred / none): the wait ends when it does */
     f32 phase_time;
     u8 phase_started;
     u8 pad[3];

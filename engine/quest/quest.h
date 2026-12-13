@@ -57,6 +57,9 @@ typedef struct OskQuestTables {
     const void *xapr;
     /* doors that swing (doors.osk, osk/records_door.h; optional): DOOR bases, and the placed ones that start open */
     const void *dran, *drop, *dxap;
+    /* scene action extras: headtrack target, emotion, looping delays (records.osk 'SCAX', optional: without it scene
+     * actors look by the app's heuristics) */
+    const void *scax;
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
@@ -75,14 +78,17 @@ enum {
     OSK_QSHOW_TITLES = 1, /* Show / HideTitleSequenceMenu: value 1 / 0 */
     OSK_QSHOW_TITLE,      /* StartTitleSequence: name */
     OSK_QSHOW_CART,       /* SetHudCartMode: value */
-    OSK_QSHOW_SIT_TURN    /* SetSittingRotation: value, degrees */
+    OSK_QSHOW_SIT_TURN,   /* SetSittingRotation: value, degrees */
+    OSK_QSHOW_FP_GEOMETRY /* ShowFirstPersonGeometry: value 1 / 0 (the first-person arms) */
 };
 typedef struct OskQuestHooks {
     void (*message)(void *user, u32 form, const char *text, int kind); /* kind 0 notification, 1 help (form, no text), 2 box */
     void (*fade)(void *user, int fade_out, f32 wait, f32 seconds);
     void (*sound)(void *user, u32 sound_form, u32 ref);
     void (*music)(void *user, u32 music_form, int add);
-    void (*imagespace)(void *user, u32 imod_form, f32 strength); /* strength 0 = remove */
+    /* ImageSpaceModifier natives: op 1 Apply (value = strength), 2 Remove, 3 PopTo (form -> other at strength value),
+     * 4 ApplyCrossFade, 5 RemoveCrossFade (value = seconds; RemoveCrossFade is global: form 0) */
+    void (*imagespace)(void *user, int op, u32 imod_form, u32 other, f32 value);
     void (*weather)(void *user, u32 weather_form, int mode);     /* 1 force active, 2 set active, 0 release */
     void (*camera_shake)(void *user, f32 strength, f32 seconds);
     void (*visual)(void *user, u32 effect, u32 ref, f32 seconds); /* VisualEffect.Play on ref; seconds < 0 until stopped, 0 Stop */
@@ -92,6 +98,9 @@ typedef struct OskQuestHooks {
     /* Q2: a scene dialogue action wants `speaker` to say INFO `info` (topic `topic`). Returns the line duration in
      * seconds (voice clip length); <= 0 lets the scene use a text-length estimate. */
     f32 (*scene_line)(void *user, u32 speaker, u32 topic, u32 info);
+    /* A scene dialogue action whose planned time is up still runs while its speaker is talking (Skyrim ends the action
+     * when the voice file ends, not on a clock). Installed by osk_dialogue_init (osk_dialogue_speaking). */
+    int (*line_busy)(void *user, u32 speaker);
     /* T-QUEST: Game.ShowRaceMenu. The game opens its character creation menu and calls osk_quest_race_menu_done()
      * when it closes; the quest system does not pause itself (the app stops calling osk_quest_update while the menu
      * is open, as Skyrim's menu mode does). Without the hook the menu counts as closed at once. */
@@ -110,6 +119,13 @@ typedef struct OskQuestHooks {
     void (*actor_menu)(void *user, int menu, u32 actor); /* OSK_QMENU_*: Actor.ShowBarterMenu, ... */
     void (*show)(void *user, int what, f32 value, const char *name); /* OSK_QSHOW_* */
     void (*map_marker)(void *user, u32 ref); /* ObjectReference.AddToMap: a place becomes known */
+    /* Message.ShowAsHelpMessage(event, duration, interval, max times): the help slot shows the message for `duration`
+     * seconds, again every `interval` seconds up to `max_times` (0 = no limit) until the player does `event` ("Move",
+     * "Look", ...). Message.ResetHelpMessage(event): max_times < 0, form 0. Without it: a kind-1 message. */
+    void (*help)(void *user, u32 form, const char *event, f32 duration, f32 interval, int max_times);
+    /* Sound.PlayAndWait: play `sound_form` at `ref` and return 1 when the game will call osk_quest_sound_done(stack)
+     * once it has finished (0: the script goes on at once). */
+    int (*sound_wait)(void *user, u32 sound_form, u32 ref, u32 stack);
     void *user;
 } OskQuestHooks;
 
@@ -150,6 +166,8 @@ void osk_quest_sys_set_hooks(OskQuestSys *qs, const OskQuestHooks *hooks);
 void osk_quest_set_talking(OskQuestSys *qs, u32 actor); /* who the player talks to, 0 = nobody */
 void osk_quest_set_player_race(OskQuestSys *qs, u32 race, int female); /* GetPCIsRace / GetIsRace / GetRace / GetPCIsSex */
 void osk_quest_message_done(OskQuestSys *qs, u32 stack, int button);
+/* Sound.PlayAndWait finished: the waiting script goes on (returns true). */
+void osk_quest_sound_done(OskQuestSys *qs, u32 stack);
 void osk_quest_sys_get_hooks(const OskQuestSys *qs, OskQuestHooks *out);
 
 /* VM hooks (pass in OskScriptConfig, host_user = system pointer, set after create via osk_quest_vm_bind_user). */
@@ -253,6 +271,11 @@ f32 osk_quest_next_game_timer_hours(const OskQuestSys *qs, u32 form);
 int osk_quest_scene_start(OskQuestSys *qs, u32 scene);
 void osk_quest_scene_stop(OskQuestSys *qs, u32 scene);
 int osk_quest_scene_playing(const OskQuestSys *qs, u32 scene);
+/* Scene headtracking (SCAX): every actor of a running scene with an action active in the current phase that names a
+ * headtrack target (HTID alias, or the player), then the scenes' other actors with target 0 (in a scene, no target).
+ * Writes up to `cap` entries; face = 1 when the action also turns the actor's body to the target (Face Target). */
+typedef struct OskSceneLook { u32 actor, target; u8 face, speaking, pad[2]; } OskSceneLook;
+u32 osk_quest_scene_looks(const OskQuestSys *qs, OskSceneLook *out, u32 cap);
 int osk_quest_scene_action_done(const OskQuestSys *qs, u32 scene, u32 action_index);
 int osk_quest_actor_in_scene(const OskQuestSys *qs, u32 ref);
 /* Advances scenes by dt (called from osk_quest_sys_update). */
@@ -383,6 +406,9 @@ typedef struct OskQuestItemFns {
     int (*remove_all)(void *user, u32 container, u32 transfer_to, int remove_quest);
     /* T-QUEST8 (appended, optional): `actor` wears / holds `item`: 1, 0; -1 = not handled (an NPC) */
     int (*equipped)(void *user, u32 actor, u32 item);
+    /* Actor.GetEquippedItemType(hand 0 left / 1 right): the game's item type code (0 fists .. 12 crossbow); -1 = not
+     * handled (an NPC: 0) */
+    int (*equipped_type)(void *user, u32 actor, int hand);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
 /* T-SKILLS: actor values the game owns (the player's skills and character level, engine/game/skills.h via the app).
@@ -738,6 +764,8 @@ void osk_quest_update(f32 dt, const f32 player_pos[3], u32 budget_us);
 void osk_quest_set_player_space(u32 world, u32 interior_cell);
 const char *osk_quest_hud_text(void); /* one line ("" when nothing to show) */
 OskQuestSys *osk_quest_app_sys(void);
+/* A records.osk table payload by fourcc (NULL when absent or the quest system is off). */
+const void *osk_quest_app_table(u32 fourcc);
 OskScriptVM *osk_quest_app_vm(void);
 /* T-P4: Papyrus class loads: streamed requests, synchronous reads (init / save flush / load), synchronous reads after
  * init (0 in play: route + host test counter). */

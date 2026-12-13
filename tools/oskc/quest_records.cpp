@@ -127,6 +127,18 @@ u32 body_base(const Record &r) {
     return 0;
 }
 // A script name in VMAD bytes, case-insensitively.
+// First script name of a VMAD, lower case ("" when none).
+std::string vmad_first_script(const Subrecord &s) {
+    if (s.size < 8) return {};
+    u16 n = 0;
+    std::memcpy(&n, s.data + 4, 2);
+    u16 len = 0;
+    std::memcpy(&len, s.data + 6, 2);
+    if (!n || 8u + len > s.size) return {};
+    std::string out((const char *)s.data + 8, len);
+    for (char &c : out) c = (char)std::tolower((unsigned char)c);
+    return out;
+}
 bool vmad_names(const Subrecord &s, const char *lower) {
     size_t n = std::strlen(lower);
     for (size_t i = 0; i + n <= s.size; i++) {
@@ -157,12 +169,17 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     // T-QUEST7: activators that answer a shout (MQShoutTrigger and its children: the fog of MQ204 and Sovngarde): placed
     // non-persistent, the script on the base. Their refs go into REFL so that a shout finds them (osk_quest_shout_objects).
     std::unordered_set<u32> shout_bases;
+    // Activators whose base carries an FX* presentation script (FXChargenFXScript: the opening's fog, needles, imod and
+    // weather on its OnLoad). Placed non-persistent: their refs go into REFL flagged OSK_REFL_FX_ONLOAD, and the engine
+    // sends OnLoad when the player comes near (scripts that only present: no quest state).
+    std::unordered_set<u32> fx_bases;
     {
         RecordData bd;
         for (const Record &r : lo.records()) {
             if (r.type != tag("ACTI") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, bd)) continue;
             const Subrecord *v = bd.find(T_VMAD);
             if (v && vmad_names(*v, "shouttrigger")) shout_bases.insert(r.form_id);
+            if (v && vmad_first_script(*v).rfind("fx", 0) == 0) fx_bases.insert(r.form_id);
         }
     }
     for (const Record &r : lo.records()) {
@@ -177,6 +194,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); else if (!(r.flags & 0x400)) ext_cells.push_back(&r); }
         else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD)) refr.push_back(&r);
         else if (!shout_bases.empty() && shout_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
+        else if (r.parent_world && !fx_bases.empty() && fx_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
     }
     RecordData d;
     for (const Record *r : cells) {
@@ -251,6 +269,13 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         if (const Subrecord *s = d.find(tag("XSCL")); s && s->size >= 4) x.scale = rdf(s->data);
         x.flags = (r.flags & (OSK_REFL_PERSISTENT | OSK_REFL_INITIALLY_DISABLED)) | (r.type == T_ACHR ? OSK_REFL_ACTOR : 0u) |
                   (r.type == T_ACHR && (r.flags & OSK_REFL_STARTS_DEAD) ? OSK_REFL_STARTS_DEAD : 0u); /* T-QUEST4 */
+        if (r.parent_world && r.type == T_REFR) {
+            const Subrecord *v = d.find(T_VMAD);
+            if ((v && vmad_first_script(*v).rfind("fx", 0) == 0) || (!v && fx_bases.count(x.base))) {
+                x.flags |= OSK_REFL_FX_ONLOAD;
+                st.fx_onload++;
+            }
+        }
         if (const Subrecord *s = d.find(tag("XESP")); s && s->size >= 5) {
             x.enable_parent = sink.ref(r, rd32(s->data), "XESP");
             x.enable_flags = s->data[4];
@@ -584,6 +609,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             st.aliases_resolved, st.unique_actor_ambiguous, st.unique_actor_missing);
     for (int k = 0; k < OSK_QFILL_COUNT; k++)
         appendf(rep, "    %-20s %6d  resolved %6d\n", kFill[k], st.fill_kind[k], st.fill_resolved[k]);
+    appendf(rep, "  FX presentation refs (OnLoad when near, exteriors): %d\n", st.fx_onload);
     appendf(rep, "  globals %d, locations %d, script-relevant refs (REFL) %d (persistent REFR + ACHR + VMAD REFR + alias/location refs)\n",
             st.globals, st.locations, st.refs);
     if (stats_out) *stats_out = st;

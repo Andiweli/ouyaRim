@@ -1,5 +1,6 @@
 /* Papyrus VM. Owner: S. See script_vm.h. */
 #include "script/script_vm.h"
+#include "core/fidelity.h"
 
 #include "core/heap.h"
 #include "core/log.h"
@@ -980,6 +981,10 @@ static int call_native(OskScriptVM *vm, Stack *st, u32 sid, Frame *fr, u32 id, O
     if (n->fn) r = n->fn(&c, n->user);
     else {
         vm->st.unbound_native_calls++;
+        {
+            char fb[96];
+            osk_fid_note("native.unbound", osk_script_native_label(vm, id, fb, sizeof fb));
+        }
         if (!n->warned && !vm->default_native.fn) {
             char b[96];
             n->warned = 1;

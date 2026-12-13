@@ -6,6 +6,7 @@
  * every 0.5 s; movement + completion checks for every tracked actor each update (a few float ops each); trigger
  * volumes every 0.1 s against a near list (<= 256 volumes in the player's space) rebuilt when the player moved 1024
  * units. */
+#include "core/fidelity.h"
 #include "quest/quest_internal.h"
 
 #include <osk/actor_values.h>
@@ -2908,6 +2909,42 @@ static void cell_pass_step(OskQuestSys *qs) {
     if (qs->cl_mnext >= qs->ref_cap) qs->cl_active = 0;
 }
 
+/* Exterior refs of FX* presentation scripts (REFL OSK_REFL_FX_ONLOAD; FXChargenFXScript lays the opening's fog,
+ * needles, imagespace and weather on its OnLoad): OnLoad when the player comes within the loaded grid (about 2.5
+ * cells), again after he went away and came back, as the game does when their 3D loads. Presentation only: these
+ * scripts set no quest state, so this is on, unlike the general exterior pass below. */
+#define FX_ONLOAD_MAX 1024
+static struct { const OskQuestSys *qs; u32 n, tick; u32 ref[FX_ONLOAD_MAX]; u8 loaded[FX_ONLOAD_MAX]; } g_fx;
+static void fx_onload_step(OskQuestSys *qs) {
+    if (!qs->t.refl || !qs->bind) return;
+    if (g_fx.qs != qs) {
+        g_fx.qs = qs;
+        g_fx.n = 0;
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+        const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+        for (u32 i = 0; i < h->count && g_fx.n < FX_ONLOAD_MAX; i++)
+            if (rows[i].flags & OSK_REFL_FX_ONLOAD) g_fx.loaded[g_fx.n] = 0, g_fx.ref[g_fx.n++] = keys[i];
+    }
+    if ((g_fx.tick++ % 10u) != 0 || qs->player_cell || !qs->player_world) return;
+    for (u32 i = 0; i < g_fx.n; i++) {
+        const OskRecRefLoc *l = osk_q_refl(qs, g_fx.ref[i]);
+        if (!l || l->world != qs->player_world) { g_fx.loaded[i] = 0; continue; }
+        const f32 dx = l->pos[0] - qs->player_pos[0], dy = l->pos[1] - qs->player_pos[1], d2 = dx * dx + dy * dy;
+        if (g_fx.loaded[i]) { if (d2 > 14000.f * 14000.f) g_fx.loaded[i] = 0; continue; }
+        if (d2 > 10240.f * 10240.f || osk_quest_ref_disabled(qs, g_fx.ref[i])) continue;
+        g_fx.loaded[i] = 1;
+        /* the grid here is the game's (5x5 loaded cells), not the drawn detail radius, which quality may lower:
+         * a fresh attach sends OnLoad itself only inside the drawn radius */
+        const RefState *r = osk_q_ref(qs, g_fx.ref[i], 0);
+        const int fresh = !r || !(r->flags & (1u << 31));
+        const int n = fresh ? osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, g_fx.ref[i], 0) : 1;
+        osk_trace("fx", "onload %08X%s%s", (unsigned)g_fx.ref[i], fresh ? " attach" : "", n ? "" : " (no scripts)");
+        if (n && (!fresh || !osk_q_ref_loaded(qs, g_fx.ref[i])) && qs->n_onload != OSK_SCR_NONE)
+            osk_script_send_event(qs->vm, osk_script_obj(g_fx.ref[i], 0), qs->n_onload, NULL, 0);
+    }
+}
+
 /* T-QUEST4 experiment, off unless OSK_EXT_CELL_PASS=1: the exterior counterpart of cell_pass_step. When the player's
  * 4096-unit grid cell changes, refs with their own script that are in the new 5 x 5 window and were not in the old
  * one get OnCellLoad / OnLoad / OnCellAttach (same budget per update). Measured to make the census worse (T-QUEST3 and
@@ -3063,6 +3100,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
+    fx_onload_step(qs);
     ext_cell_pass_step(qs);
     near_step(qs);
     if (qs->t.pkai) {
@@ -3428,7 +3466,7 @@ u32 osk_quest_door_route(const OskQuestSys *qs, u32 world, u32 cell, const f32 p
 u32 osk_quest_player_controls(const OskQuestSys *qs) { return qs->player_controls; }
 int osk_quest_player_ai_driven(const OskQuestSys *qs) { return qs->player_ai_driven; }
 int osk_quest_race_menu_open(const OskQuestSys *qs) { return qs->race_menu_open; }
-void osk_quest_race_menu_done(OskQuestSys *qs) { qs->race_menu_open = 0; }
+void osk_quest_race_menu_done(OskQuestSys *qs) { qs->race_menu_open = 0; osk_trace("ui", "race menu closed"); }
 void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out) { *out = qs->ai_st; }
 
 /* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it. */
@@ -4093,6 +4131,7 @@ static int n_current_package(OskScriptCall *c, void *u) {
 static void controls_changed(OskQuestSys *qs) {
     if (qs->cfg.hooks.player_controls)
         qs->cfg.hooks.player_controls(qs->cfg.hooks.user, qs->player_controls, qs->player_ai_driven, qs->camera);
+    osk_trace("controls", "disabled %08X ai %d camera %d", (unsigned)qs->player_controls, qs->player_ai_driven, qs->camera);
 }
 static int n_ai_driven(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -4132,6 +4171,7 @@ static int n_race_menu(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     (void)c;
     OSK_LOGI("quest: Game.ShowRaceMenu (%s)", qs->cfg.hooks.race_menu ? "menu opened by the app" : "no menu hook: closed at once");
+    osk_trace("ui", "race menu open");
     if (qs->cfg.hooks.race_menu) { qs->race_menu_open = 1; qs->cfg.hooks.race_menu(qs->cfg.hooks.user); }
     return OSK_SCRIPT_DONE;
 }

@@ -1,4 +1,5 @@
 /* Dialogue runtime. See dialogue.h. Owner: Q2. */
+#include "core/fidelity.h"
 #include "dialogue/dialogue.h"
 
 #include <osk/hash.h>
@@ -62,7 +63,7 @@ static struct {
         u32 n, i;
         f32 left, wait;
         OskVoice voice;
-        u8 scene;
+        u8 scene, started; /* started: the voice is playing (the line was retimed to its clip) */
     } speech[8];
     struct Bark { u32 sub; u32 row; s32 prio; f32 dprio; } *barks; /* topics by subtype, the weightiest first */
     u32 nbarks;
@@ -88,7 +89,7 @@ void osk_dialogue_default_config(OskDialogueConfig *cfg) {
     cfg->use_audio = 1;
     cfg->chars_per_second = 14.f;
     cfg->min_line_seconds = 1.5f;
-    cfg->voice_pad_seconds = 0.3f;
+    cfg->voice_pad_seconds = 0.5f; /* Skyrim GMST fGameplayVoiceFilePadding */
     cfg->scene_hearing_radius = 1500.f;
 }
 
@@ -118,6 +119,7 @@ static int scene_audible(u32 speaker) {
 }
 
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info);
+static int line_busy_hook(void *user, u32 speaker);
 static int force_greet_hook(void *user, u32 actor, u32 topic);
 
 static int bark_topic(const OskRecDial *d) {
@@ -186,6 +188,7 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
     osk_quest_sys_get_hooks(qs, &hk);
     D.prev_hooks = hk;
     hk.scene_line = scene_line_hook;
+    hk.line_busy = line_busy_hook;
     hk.force_greet = force_greet_hook;
     osk_quest_sys_set_hooks(qs, &hk);
     D.ok = 1;
@@ -326,9 +329,10 @@ static f32 text_seconds(const char *t) {
 /* Planned length of one response: the voice clip's real length when its key is in a mounted pack, else the text
  * estimate. */
 static f32 response_seconds(u32 info, const OskRecInfoResponse *r, u32 speaker, int *by_clip, int heard) {
-    (void)heard;
     u64 key = osk_dialogue_voice_key(info, r->number, speaker, NULL, 0);
-    /* Never stall the game thread on sync voice header reads; audio thread loads async and voice_state prevents cutoffs. */
+    /* Never a synchronous header read on the game thread: a clip that is not resident yet is planned by its text, and
+     * the line is retimed to the clip when its voice starts (speech_update). */
+    (void)heard;
     f32 clip = !key ? -1.f : osk_audio_clip_duration_cached(key);
     if (by_clip) *by_clip = clip > 0;
     if (clip > 0) return clip + D.cfg.voice_pad_seconds;
@@ -386,6 +390,7 @@ static void speech_say(struct Speech *s) {
     const OskRecInfoResponse *r = &s->r[s->i];
     s->left = response_seconds(s->info, r, s->speaker, NULL, 1);
     s->wait = 0.f;
+    s->started = 0;
     if (s->scene) {
         snprintf(D.sub_text, sizeof D.sub_text, "%s", osk_quest_strd(D.qs, r->text));
         snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, s->speaker));
@@ -400,7 +405,7 @@ static void speech_start(u32 speaker, u32 info, const OskRecInfoResponse *r, u32
         if (!D.speech[i].speaker) s = &D.speech[i];
     if (!s) s = &D.speech[0];
     if (s->speaker && s->voice) osk_audio_stop(s->voice, 0.1f);
-    *s = (struct Speech){speaker, info, r, n, 0, 0.f, 0.f, 0, (u8)scene};
+    *s = (struct Speech){speaker, info, r, n, 0, 0.f, 0.f, 0, (u8)scene, 0};
     speech_say(s);
 }
 static u32 fragment(u32 info, u32 speaker, int kind) {
@@ -415,9 +420,20 @@ static void speech_update(f32 dt) {
         struct Speech *s = &D.speech[i];
         if (!s->speaker) continue;
         const int vs = s->voice ? osk_audio_voice_state(s->voice) : OSK_VOICE_NONE;
-        if (vs == OSK_VOICE_PENDING && s->wait < 1.f && !s->scene) s->wait += dt; /* (a scene's clock is the scene's) */
+        if (vs == OSK_VOICE_PLAYING && !s->started) { /* the voice began: the line lasts its clip (+ padding) from now */
+            s->started = 1;
+            const f32 clip = osk_audio_clip_duration_cached(osk_dialogue_voice_key(s->info, s->r[s->i].number, s->speaker, NULL, 0));
+            if (clip > 0.f) {
+                s->left = clip + D.cfg.voice_pad_seconds;
+                if (s->scene) D.sub_left = s->left;
+                osk_trace("voice", "%08X info %08X response %u clip %.2fs", (unsigned)s->speaker, (unsigned)s->info, s->i, (double)clip);
+            } else osk_fid_note("fallback", "dialogue.line_text_estimate");
+        }
+        /* the clip is still loading: the line starts when its voice does (scene actions wait on osk_dialogue_speaking) */
+        if (vs == OSK_VOICE_PENDING && s->wait < (s->scene ? 2.f : 1.f)) s->wait += dt;
         else s->left -= dt;
         if (s->left > 0.f) continue;
+        if (!s->started) osk_fid_note("fallback", s->voice ? "dialogue.voice_never_started" : "dialogue.line_unvoiced");
         if (++s->i < s->n) { speech_say(s); continue; }
         const u32 speaker = s->speaker, info = s->info;
         s->speaker = 0;
@@ -808,6 +824,7 @@ u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap) {
 
 /* Scene dialogue action: subtitle + voice of the first response; duration = sum of the responses' clip lengths (text
  * estimate for responses without a clip). */
+static int line_busy_hook(void *user, u32 speaker) { (void)user; return osk_dialogue_speaking(speaker); }
 static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     (void)user;
     (void)topic;
@@ -829,5 +846,8 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     }
     D.st.scene_heard++;
     speech_start(speaker, info, r, in->responses.count, 1);
+    /* voiced: the scene action lasts while the speaker talks (osk_dialogue_speaking via the line_busy hook), so the
+     * text estimate of a clip not resident yet does not hold the scene */
+    if (D.cfg.use_audio && speech_of(speaker) && speech_of(speaker)->voice) return 0.25f;
     return total;
 }

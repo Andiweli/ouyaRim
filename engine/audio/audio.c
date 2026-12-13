@@ -325,7 +325,15 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     g.atten = p.atten;
     f32 volume, pan;
     voice_mix(a, &g, &volume, &pan);
-    if (p.positional && p.loop == 0 && volume <= 0.0f) {
+    /* out of earshot: distance and the sound's own level only. The player's volume settings (mute.txt, a category
+     * at 0) must not change what plays: voices time scene lines and lip sync, silent or not. */
+    f32 heard = g.volume;
+    if (p.positional) {
+        f32 att, hp;
+        osk_audio_spatialize(&a->listener, g.pos, &g.atten, &att, &hp);
+        heard *= att;
+    }
+    if (p.positional && p.loop == 0 && heard <= 0.0f) {
         atomic_fetch_add(&a->rejected, 1);
         return 0;
     }
@@ -487,6 +495,12 @@ static f32 clip_duration(u64 key, int allow_io)
 f32 osk_audio_clip_duration(u64 key) { return clip_duration(key, 1); }
 
 f32 osk_audio_clip_duration_cached(u64 key) { return clip_duration(key, 0); }
+
+int osk_audio_clip_exists(u64 key)
+{
+    OskAudioPak *pak;
+    return osk_audio_state && key && osk_audio_pak_find(key, &pak) != NULL;
+}
 
 void osk_audio_update(const OskAudioListener *listener)
 {

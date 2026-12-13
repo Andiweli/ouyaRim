@@ -6,6 +6,9 @@
   vita_usb.py uninstall [/Volumes/NAME]  takes them off again (or over the cable when no volume is given)
   vita_usb.py status                     is the Vita there, is the game running
   vita_usb.py launch | quit | off        opens the game / closes it / stops the link
+  vita_usb.py awake HOURS                no automatic standby for that long (0: as usual again). Runs keep to it: they
+                                         no longer hand the Vita back to standby at their end while it lasts. The end
+                                         time is kept in ~/.opensk/vita_awake_until; after a Vita restart, run it again.
   vita_usb.py ls PATH | get PATH FILE | put FILE PATH | rm PATH     files on the Vita (ux0:data/opensk..., ux0:app/OSKV00001/)
   vita_usb.py run [options]              an unattended test run:
       --eboot             load this checkout's build first (build/vita; must be a clean commit, --allow-dirty overrides)
@@ -337,6 +340,22 @@ def build_id():
         return re.search(r'OSK_BUILD_ID "(.*)"', f.read()).group(1)
 
 
+AWAKE_FILE = os.path.expanduser("~/.opensk/vita_awake_until")  # shared by every checkout / worktree
+
+
+def awake_left():
+    """Seconds of the standing `awake HOURS` request still to go (0: none)."""
+    try:
+        return max(0, int(float(open(AWAKE_FILE).read().strip()) - time.time()))
+    except (OSError, ValueError):
+        return 0
+
+
+def stay_awake(v, seconds):
+    """awake for at least `seconds`, never less than the standing request"""
+    v.awake(max(int(seconds), awake_left()))
+
+
 def run(a):
     extra = dict(kv.split("=", 1) for kv in a.file)
     triggers = {"autoexit.txt": "1"}
@@ -357,7 +376,7 @@ def run(a):
         raise SystemExit(f"build {bid} has uncommitted changes (--allow-dirty)")
     v = connect(a.wait)
     log(f"Vita on {v.p.name}, build {bid}")
-    v.awake(600)
+    stay_awake(v, 600)
     v.quit()
     if a.eboot:
         dep = f"{ROOT}/build/vita_deployed/{bid}"
@@ -367,7 +386,7 @@ def run(a):
         rate = v.put(f"{dep}/eboot.bin", f"ux0:app/{GAME}/eboot.bin")
         log(f"build loaded ({rate / 1048576:.1f} MB/s)")
     for f in a.upload:
-        v.awake(3600)
+        stay_awake(v, 3600)
         rate = v.put(f, f"{DATA}/{os.path.basename(f)}")
         log(f"{os.path.basename(f)} ({os.path.getsize(f) / 1048576:.1f} MB, {rate / 1048576:.1f} MB/s)")
 
@@ -387,7 +406,7 @@ def run(a):
         for n, text in triggers.items():
             v.put_text(text, f"{DATA}/{n}")
         log("opening the game: " + ", ".join(sorted(triggers)))
-        v.awake(a.timeout * 60 + 120)
+        stay_awake(v, a.timeout * 60 + 120)
         v.launch()
         t0 = time.monotonic()
         while True:
@@ -431,7 +450,7 @@ def run(a):
         with open(f"{out}/crash.txt", "w") as f:
             subprocess.run([sys.executable, f"{ROOT}/scripts/vita_core.py", "--all", f"{out}/{n}",
                             f"{ROOT}/build/vita/engine/app/osk"], stdout=f, stderr=subprocess.STDOUT)
-    v.awake(0)
+    stay_awake(v, 0)
     if glob.glob(f"{out}/bench_*_summary.json"):
         subprocess.run([f"{ROOT}/scripts/bench_slice.sh", "import", out, "--out", f"{out}/summary"], stdout=subprocess.DEVNULL)
     if os.path.exists(f"{out}/gpu_matrix.csv"):
@@ -448,6 +467,7 @@ def main():
         sp.add_parser(c).add_argument("volume", nargs="?")
     for c in ("status", "launch", "quit", "off"):
         sp.add_parser(c)
+    sp.add_parser("awake").add_argument("hours", type=float)
     for c, args in (("ls", ["path"]), ("get", ["path", "file"]), ("put", ["file", "path"]), ("rm", ["path"])):
         p = sp.add_parser(c)
         for x in args:
@@ -478,6 +498,13 @@ def main():
         v.quit()
     elif a.cmd == "off":
         v.ok("off")
+    elif a.cmd == "awake":
+        secs = max(0, int(a.hours * 3600))
+        os.makedirs(os.path.dirname(AWAKE_FILE), exist_ok=True)
+        with open(AWAKE_FILE, "w") as f:
+            f.write(f"{time.time() + secs:.0f}\n")
+        v.awake(secs)
+        print(f"no automatic standby for {a.hours:g} h" if secs else "standby as usual")
     elif a.cmd == "ls":
         for n, s in sorted(v.ls(a.path).items()):
             print(f"{'dir' if s < 0 else s:>12} {n}")

@@ -1,4 +1,5 @@
 /* Quest runtime core: state, aliases, globals, reference/value stores, persistence. See quest.h. Owner: Q1. */
+#include "core/fidelity.h"
 #include "quest/quest_internal.h"
 
 #include <math.h>
@@ -987,6 +988,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     int done = (qs->stage_done[bit >> 3] >> (bit & 7)) & 1;
     if (done && !(q->flags & OSK_QUST_F_ALLOW_REPEATED_STAGES)) return 0;
     QState *s = &qs->qstate[qi];
+    osk_trace("stage", "%s %u", osk_quest_edid(qs, quest), (unsigned)stage);
     if (!(s->flags & QS_RUNNING)) {
         /* SetStage on a stopped quest starts it (start-up stage first, as the game does) */
         if (!osk_quest_start(qs, quest)) {
@@ -1374,6 +1376,9 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     /* T-QUEST8: ... unless it has scripts of its own (Malkoran, whose shade rises from its OnDying, DA09) */
     if (!base || !osk_script_bindings_find(qs->bind, base)) base = osk_q_npc_part_form(qs, base, OSK_TPL_SCRIPT);
     u32 n = base ? osk_script_attach_reference(vm, qs->bind, form, base) : osk_script_attach_bound(vm, qs->bind, form);
+    /* an attach waiting on async class loads makes nothing yet (0) but is queued; events sent to it now queue behind
+     * it, so it still gets its OnInit / OnLoad (FXChargenFXScript's OnLoad was lost that way) */
+    if (!n && ((base && osk_script_bindings_find(qs->bind, base)) || osk_script_bindings_find(qs->bind, form))) n = 1;
     /* T-QUEST5: a reference's scripts initialise once, when the game first creates them: OnInit before any other event.
      * Without it, scripts that pick their state there never leave the empty state (DragonActorScript goes to "alive",
      * where its OnDeath lives: no dragon soul without it). */

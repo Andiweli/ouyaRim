@@ -477,6 +477,7 @@ typedef struct GfxState {
     u32 split_measure_frame;            /* T-D1: frame whose DRAW_SPLIT draws count shared vertices (0 = none) */
     u32 split_unique_verts, split_extra_verts; /* T-D1: result of that frame (persistent) */
     f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
+    f32 overlay[4];      /* osk_gfx_overlay: colour overlay (rgba) under the black one, 0 alpha = off */
 
     /* diagnostics (E4) */
     int sort_legacy;          /* ux0:data/opensk/gfx_sort_legacy: pre-E4 mesh sort key (A/B) */

@@ -23,6 +23,7 @@
 #include "asset/pak.h"
 #include "asset/resource.h"
 #include "asset/stream.h"
+#include "core/fidelity.h"
 #include "core/frame.h"
 #include "core/heap.h"
 #include "core/jobs.h"
@@ -373,6 +374,9 @@ static struct {
     /* A1 */
     struct { u32 ref, target; f32 pos[3]; u8 off, has_target, has_pos, pad; } look_ovr[32]; /* T-CHARS3 scripts */
     u32 look_ovr_n;
+    struct { u32 ref, target; u8 face, pad[3]; } scene_look[128]; /* scene headtracking (SCEN action HTID), per frame */
+    u32 scene_look_n;
+    f32 scene_player[3]; /* the player's position this frame (Face Target at the player) */
     u32 talk_ref;                  /* actor in dialogue */
     f32 talk_listener[3];
     u32 *armor_map;                /* sorted pairs {ARMA form, ARMO rating bits} (osk_actors_armor) */
@@ -2752,6 +2756,7 @@ static int rag_begin(Actor *a) {
     return 1;
 }
 
+static int scene_face(const Actor *a, f32 *dh);
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     if (a->combat_dead) {
         if (a->rag == RAG_NONE && col && dt > 0.f) rag_begin(a);
@@ -3150,6 +3155,11 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (pd > G.cfg.face_player_radius * 1.3f) { a->mode = MODE_IDLE; a->timer = 2.f + 3.f * rng_f(&a->rng); }
         break;
     }
+    }
+    { /* Face Target (scene action): an actor standing idle turns to the one it is told to look at */
+        f32 dh;
+        if (a->mode == MODE_IDLE && want_w == 0.f && !a->furn_state && !a->path_n && scene_face(a, &dh) && fabsf(dh) > 0.35f)
+            want_turn = turn_by(a, dh, S->turn_rate, dt);
     }
     f32 k = dt * 4.f;
     a->walk_w = approach(a->walk_w, want_w, k);
@@ -3926,7 +3936,19 @@ static int look_pick(Actor *a, const f32 player[3], f32 player_dz, const Actor *
         *tref = LOOK_PLAYER_REF;
         return 1;
     }
+    int in_scene = 0;
+    for (u32 k = 0; k < G.scene_look_n; k++) { /* the scene says whom to look at (SCEN action headtrack target) */
+        if (G.scene_look[k].ref != a->ref_id) continue;
+        const u32 r = G.scene_look[k].target;
+        in_scene = 1;
+        if (!r) break; /* in a scene, no target: lines only */
+        if (r == LOOK_PLAYER_REF) { memcpy(t, pe, sizeof pe); *tref = r; G.stats.scene_looks++; return 1; }
+        const Actor *b = find_actor(r);
+        if (b) { head_pos(b, t); *tref = r; G.stats.scene_looks++; return 1; }
+        break; /* the target is not a loaded actor: heuristics */
+    }
     if (a->speak_t > 0.f) { /* speaking a scene line: at the one addressed (picked when the line started) */
+        OSK_APPROX("headtrack.speaker_nearest_addressee");
         if (a->speak_to == LOOK_PLAYER_REF) { memcpy(t, pe, sizeof pe); *tref = LOOK_PLAYER_REF; return 1; }
         const Actor *b = a->speak_to ? find_actor(a->speak_to) : NULL;
         if (b) { head_pos(b, t); *tref = b->ref_id; return 1; }
@@ -3941,13 +3963,15 @@ static int look_pick(Actor *a, const f32 player[3], f32 player_dz, const Actor *
         f32 dx = bh[0] - ah[0], dy = bh[1] - ah[1], d = dx * dx + dy * dy;
         if (d < bd && fabsf(bh[2] - ah[2]) < 256.f) bd = d, best = spk[k];
     }
-    if (best) { head_pos(best, t); *tref = best->ref_id; return 1; }
+    if (best) { head_pos(best, t); *tref = best->ref_id; OSK_APPROX("headtrack.nearest_speaker"); return 1; }
+    if (in_scene) return 0; /* a scene actor looks where its scene says, not about */
     /* Cart riders gently glance at the nearby player (e.g. Ralof facing the prisoner on the Helgen cart). */
     if (riding_clip(a)) {
         f32 ah[3];
         head_pos(a, ah);
         f32 cdx = pe[0] - ah[0], cdy = pe[1] - ah[1];
         if (cdx * cdx + cdy * cdy < 220.f * 220.f && fabsf(pe[2] - ah[2]) < 140.f) {
+            OSK_APPROX("headtrack.cart_glance_220u");
             memcpy(t, pe, sizeof pe);
             *tref = LOOK_PLAYER_REF;
             return 1;
@@ -4054,6 +4078,31 @@ void osk_actors_set_head_tracking(u32 ref, int on) {
     look_slot_gc(o);
 }
 
+void osk_actors_set_scene_looks(const u32 *actor, const u32 *target, const u8 *face, u32 n) {
+    if (n > OSK_ARRAY_COUNT(G.scene_look)) n = OSK_ARRAY_COUNT(G.scene_look);
+    for (u32 i = 0; i < n; i++) {
+        G.scene_look[i].ref = actor[i];
+        G.scene_look[i].target = target[i];
+        G.scene_look[i].face = face ? face[i] : 0;
+    }
+    G.scene_look_n = n;
+}
+/* Face Target: an idle scene actor turns its body to the one it looks at. 1 + heading delta when it should. */
+static int scene_face(const Actor *a, f32 *dh) {
+    for (u32 k = 0; k < G.scene_look_n; k++) {
+        if (G.scene_look[k].ref != a->ref_id || !G.scene_look[k].face) continue;
+        const u32 r = G.scene_look[k].target;
+        f32 t[3];
+        if (r == LOOK_PLAYER_REF) memcpy(t, G.scene_player, sizeof t);
+        else { const Actor *b = find_actor(r); if (!b) return 0; memcpy(t, b->pos, sizeof t); }
+        f32 dx = t[0] - a->pos[0], dy = t[1] - a->pos[1];
+        if (dx * dx + dy * dy < 32.f * 32.f) return 0;
+        *dh = wrap_pi(atan2f(dx, dy) - a->heading);
+        return 1;
+    }
+    return 0;
+}
+
 void osk_actors_set_look_at(u32 ref, u32 target, const f32 pos[3]) {
     int o = look_slot(ref);
     if (o < 0) return;
@@ -4068,6 +4117,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     if (!G.ok) return;
     u64 t0 = osk_time_us();
     G.frame++;
+    if (player_in) memcpy(G.scene_player, player_in, sizeof G.scene_player);
     if ((G.frame % 600u) == 0 && getenv("OSK_ACTOR_LIST"))
         for (u32 i = 0; i < G.cfg.max_actors; i++) {
             const Actor *a = &G.actors[i];
@@ -4132,6 +4182,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     const Actor *spk[4]; /* T-CHARS3: actors speaking a scene line this frame */
     int nspk = 0;
     st->head_tracking = 0;
+    st->scene_looks = 0;
     for (u32 i = 0; i < G.cfg.max_actors && nspk < 4; i++)
         if (G.actors[i].active && G.actors[i].speak_t > 0.f && !G.actors[i].combat_dead) spk[nspk++] = &G.actors[i];
 #ifdef OSK_HOST

@@ -123,6 +123,10 @@ stays off unless the user agrees. `scripts/vita_usb.py` does the same over the U
 - While the link is on, content manager mode does not start. VitaShell's USB drive mode and the link want the same port:
   switch the link off first (`vita_usb.py off`).
 
+Unattended stretches: `vita_usb.py awake HOURS` keeps the Vita out of automatic standby for that long (the link power-ticks
+every 5 s). The end time is kept in `~/.opensk/vita_awake_until` (shared by all checkouts and worktrees), and `vita_usb.py run` keeps to it instead of handing the
+Vita back to standby when a run ends. It lasts until the link stops (`off`, or a Vita restart); `awake 0` ends it.
+
 Set-up: Vita in USB drive mode, `vita_usb.py install`, eject, open the game once with the cable in. Then
 `vita_usb.py status`, and for example `vita_usb.py run --eboot --routes bench/routes_full --tag NAME`. After a restart of the
 Vita, opening the game once brings the link back. Not possible from the Mac: waking a sleeping Vita, closing an error

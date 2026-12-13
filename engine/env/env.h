@@ -43,6 +43,17 @@ typedef struct OskEnvImageParams {
     f32 white, sunlight_scale, sky_scale;
 } OskEnvImageParams;
 
+/* Imagespace modifiers in effect (IMAD, combined by the game): each imagespace value becomes value * mult + add before
+ * the grade is built, then the tint and the fade colour go over the graded colour:
+ *   c = lerp(c, luma(c) * tint.rgb, tint.a); c = lerp(c, fade.rgb, fade.a). Neutral = all mult 1, add 0, alphas 0. */
+enum { OSK_ENV_IM_SATURATION, OSK_ENV_IM_BRIGHTNESS, OSK_ENV_IM_CONTRAST, OSK_ENV_IM_SUNLIGHT, OSK_ENV_IM_SKY,
+       OSK_ENV_IM_EYE_ADAPT, OSK_ENV_IM_BLOOM_SCALE, OSK_ENV_IM_COUNT };
+typedef struct OskEnvImod {
+    int active;
+    f32 mult[OSK_ENV_IM_COUNT], add[OSK_ENV_IM_COUNT];
+    f32 tint[4], fade[4];
+} OskEnvImod;
+
 typedef struct OskEnvState {
     /* clock */
     f32 hour;                /* 0..24 */
@@ -137,6 +148,7 @@ typedef struct OskEnv {
     f32 exposure_scale;      /* Skyrim eye adaptation exposure multiplier Avg.y / Avg.x (0 = none yet: 1) */
     f32 adapt_luma;          /* adapted scene luminance tracker (IMGS eye_adapt_speed) */
     f32 fast_luma;           /* fast target luminance tracker */
+    OskEnvImod imod;         /* osk_env_set_imod */
 } OskEnv;
 
 /* `payload` must be 8-byte aligned and stay valid while `env` is used. */
@@ -177,6 +189,8 @@ void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out);
 /* Fill `out` for the current state without advancing anything. */
 void osk_env_evaluate(const OskEnv *env, OskEnvState *out);
 /* Writes sun_dir, sun_color, ambient_color, fog_color, fog_near/far, time_of_day, time_seconds. */
+/* The imagespace modifiers in effect from the next update on (NULL = none). */
+void osk_env_set_imod(OskEnv *env, const OskEnvImod *m);
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v);
 
 /* ---- building blocks (exposed for tools and tests) ---- */

@@ -59,6 +59,8 @@ typedef struct OskHudInput {
     u8 has_shout;
     const char *location;         /* location name banner when entering (T-HUD art only), NULL none */
     const char *subtitle;         /* dialogue subtitle line, NULL none */
+    const char *help;             /* Message.ShowAsHelpMessage text (centre left, mid screen), NULL none */
+    f32 help_alpha;               /* its opacity 0..1 (the app fades it) */
     int sneaking;                 /* sneak eye shown (T-HUD art only) */
     f32 detection;                /* 0 hidden .. 1 detected (engine/game/stealth.h) */
     const char *sneak_label;      /* "[HIDDEN]" / "[CAUTION]" / "[DETECTED]", NULL none */

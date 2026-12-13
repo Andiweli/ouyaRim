@@ -118,6 +118,7 @@ typedef struct OskActorStats {
     u32 sun_rays;            /* sun-visibility collision rays since init */
     u32 sun_shaded;          /* visible exterior actors drawn with less than full sun last build */
     u32 head_tracking;       /* actors whose head / neck turned towards a look-at target last update */
+    u32 scene_looks;         /* of those, looking where their scene action says (SCEN headtrack target) */
     /* T-CHARS4: creature / beast animation sets (osk/anim_sets.h); creature sets load on demand */
     u32 sets_on_demand;      /* on-demand sets resident now */
     u32 sets_on_demand_kb;   /* their skeleton + clip memory */
@@ -154,6 +155,9 @@ void osk_actors_set_sun_probe(int on);
 void osk_actors_note_speech(u32 speaker, f32 seconds, const f32 player[3]);
 void osk_actors_set_head_tracking(u32 ref, int on);
 void osk_actors_set_look_at(u32 ref, u32 target, const f32 pos[3]);
+/* Scene headtracking for this frame (replaces the last set): actor[i] looks at target[i] (OSK player ref 0x14 = the
+ * player); face[i] turns an idle actor's body too. Scene targets win over the look heuristics, not over scripts. */
+void osk_actors_set_scene_looks(const u32 *actor, const u32 *target, const u8 *face, u32 n);
 
 /* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
 void osk_actors_set_game_time(f32 hour, u32 day);

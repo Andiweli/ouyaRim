@@ -11,6 +11,7 @@
 #include <osk/particles.h>
 
 #include "asset/resource.h"
+#include "core/fidelity.h"
 #include "core/frame.h"
 #include "core/jobs.h"
 #include "core/log.h"
@@ -39,6 +40,7 @@ typedef struct Cand {
     f32 center[3], radius, scale;
     f32 dist;          /* last scan: camera to bounds (radius capped at 1024: the converter's bounds are conservative) */
     f32 dist_c;        /* last scan: camera to the set centre (LOD, batching, budget order) */
+    f32 prio;          /* last scan: dist over the set's size (activation / eviction order, small = first) */
     u16 slots;         /* active emitter slots */
     u8 enabled;
 } Cand;
@@ -411,8 +413,16 @@ static void activate(u32 ci, u32 rng_seed) {
 static OskParticlesEnableFn s_enable_fn = osk_world_ref_enabled;
 void osk_particles_set_enable_query(OskParticlesEnableFn fn) { s_enable_fn = fn ? fn : osk_world_ref_enabled; }
 
+/* emitter slots go to what is seen most: a smoke column a few hundred units off before an ember at the player's feet
+ * (Helgen's brazier plume lost its slots to nearby sparks). Bounds radius 256 = plain distance; bigger sets count as
+ * up to 4x nearer, smaller ones up to 2x farther. */
+static f32 cand_prio(const Cand *k) {
+    f32 s = k->radius * (1.f / 256.f);
+    s = s < 0.5f ? 0.5f : s > 4.f ? 4.f : s;
+    return k->dist / s;
+}
 static int cand_cmp_dist(const void *a, const void *b) {
-    f32 da = P.cand[*(const u32 *)a].dist, db = P.cand[*(const u32 *)b].dist;
+    f32 da = P.cand[*(const u32 *)a].prio, db = P.cand[*(const u32 *)b].prio;
     return da < db ? -1 : (da > db ? 1 : 0);
 }
 
@@ -427,6 +437,7 @@ static void scan(const f32 cam[3]) {
         k->dist_c = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         k->dist = k->dist_c - (k->radius < 1024.f ? k->radius : 1024.f);
         if (k->dist < 0.f) k->dist = 0.f;
+        k->prio = cand_prio(k);
         k->enabled = (u8)(s_enable_fn(k->cell_id, k->ref_index) != 0);
         if (k->slots && (!k->enabled || k->dist > R * 1.15f)) {
             for (u32 s = 0; s < P.cfg.max_emitters; s++)
@@ -442,18 +453,21 @@ static void scan(const f32 cam[3]) {
         const OskPsysSet *set = &P.sets[P.cand[ci].set];
         u32 nfree = 0;
         for (u32 s = 0; s < P.cfg.max_emitters; s++) nfree += P.slot[s].cand < 0;
-        while (nfree < set->emitter_count) { /* evict the farthest active candidate when it is clearly farther */
+        while (nfree < set->emitter_count) { /* evict the least seen active candidate when it is clearly less seen */
             s32 far = -1;
-            f32 fd = P.cand[ci].dist + 256.f;
+            f32 fd = P.cand[ci].prio + 256.f;
             for (u32 s = 0; s < P.cfg.max_emitters; s++) {
                 s32 c = P.slot[s].cand;
-                if (c >= 0 && P.cand[c].dist > fd) { fd = P.cand[c].dist; far = c; }
+                if (c >= 0 && P.cand[c].prio > fd) { fd = P.cand[c].prio; far = c; }
             }
             if (far < 0) break;
             for (u32 s = 0; s < P.cfg.max_emitters; s++)
                 if (P.slot[s].cand == far) { free_slot(&P.slot[s]); nfree++; }
         }
-        if (nfree < set->emitter_count && nfree < P.cfg.max_emitters) continue;
+        if (nfree < set->emitter_count && nfree < P.cfg.max_emitters) {
+            osk_fid_note("budget", "particles.emitters_full"); /* the game has no emitter cap */
+            continue;
+        }
         activate(ci, P.frame * 0x27D4EB2Du + ci);
         act++;
     }
@@ -997,7 +1011,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     for (u32 i = 0; i < n; i++) {
         Slot *s = &P.slot[list[i]];
         u32 a = s->cap - s->n;
-        if (a > room) a = room;
+        if (a > room) a = room, osk_fid_note("budget", "particles.pool_full"); /* the game has no shared cap */
         s->allow = a;
         room -= a;
     }

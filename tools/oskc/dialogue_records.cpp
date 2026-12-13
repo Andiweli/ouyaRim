@@ -576,13 +576,16 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
 
     // ---- SCEN ----
     TableB tscen(T_SCEN, sizeof(OskRecScen));
-    int scen_actions = 0, scen_phases = 0;
+    TableB tscax(tag("SCAX"), sizeof(OskRecScax));
+    int scen_actions = 0, scen_phases = 0, scax_headtrack = 0;
+    std::map<std::string, int> scen_unused; // subrecords of SCEN no table carries (coverage report)
     for (const Record *r : scenes) {
         if (!lo.read(*r, d)) continue;
         sink.set_cur(T_SCEN, r->form_id);
         bool focus = false;
         OskRecScen x{};
-        std::vector<u32> actors, phases, actions;
+        std::vector<u32> actors, phases, actions, actx;
+        OskRecSceneActionX ax{};
         bool in_phase = false, in_action = false;
         int phase_next = 0, snam_seen = 0;
         OskRecScenePhase ph{};
@@ -623,9 +626,12 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
             if (t == tag("ANAM")) {
                 if (!in_action) {
                     in_action = true; ac = OskRecSceneAction{}; ac.actor = -1; snam_seen = 0;
+                    ax = OskRecSceneActionX{}; ax.headtrack = -1;
                     ac.type = s.size >= 2 ? rd16(s.data) : 0;
                 } else {
                     flat_push(actions, &ac, sizeof ac);
+                    flat_push(actx, &ax, sizeof ax);
+                    if (ax.headtrack >= 0 || (ac.flags & OSK_SCEN_AF_HEADTRACK_PLAYER)) scax_headtrack++;
                     in_action = false;
                 }
                 continue;
@@ -639,6 +645,16 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
                     else ac.timer = rdf(s.data);
                 } else if (t == tag("ENAM") && s.size >= 4) ac.end_phase = rd32(s.data);
                 else if (t == tag("DATA") && s.size >= 4) ac.topic = sink.ref(*r, rd32(s.data), "SCEN.DATA");
+                else if (t == tag("HTID") && s.size >= 4) ax.headtrack = (s32)rd32(s.data);
+                else if (t == tag("DMIN") && s.size >= 4) ax.delay_min = rdf(s.data);
+                else if (t == tag("DMAX") && s.size >= 4) ax.delay_max = rdf(s.data);
+                else if (t == tag("DEMO") && s.size >= 4) ax.emotion = (ax.emotion & ~0xFFu) | (rd32(s.data) & 0xFFu);
+                else if (t == tag("DEVA") && s.size >= 4) ax.emotion = (ax.emotion & 0xFFu) | (rd32(s.data) << 8);
+                else if (t != tag("NAM0") && t != tag("SCHR") && t != tag("SCDA") && t != tag("SCTX") && t != tag("QNAM") &&
+                         t != tag("SCRO") && t != tag("PNAM") && t != tag("PDTO") && t != tag("ESCE") && t != tag("ESCS"))
+                    scen_unused["action." + std::string((const char *)&t, 4)]++;
+                if (t == tag("PNAM") || t == tag("PDTO") || t == tag("ESCE") || t == tag("ESCS"))
+                    scen_unused["action." + std::string((const char *)&t, 4) + " (packages via quest_ai SCAP)"]++;
                 continue;
             }
             if (t == tag("ALID") && s.size >= 4) { actors.push_back(rd32(s.data)); actors.push_back(0); }
@@ -653,6 +669,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
         x.actors = tscen.list(actors, 2);
         x.phases = tscen.list(phases, 6);
         x.actions = tscen.list(actions, 8);
+        { OskRecScax sx{}; sx.actions = tscax.list(actx, 4); tscax.add(r->form_id, sx); }
         scen_actions += (int)x.actions.count;
         scen_phases += (int)x.phases.count;
         tscen.add(r->form_id, x);
@@ -738,6 +755,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     out.push_back(tdial.payload("records:DIAL"));
     out.push_back(tinfo.payload("records:INFO"));
     out.push_back(tscen.payload("records:SCEN"));
+    out.push_back(tscax.payload("records:SCAX"));
     out.push_back(tsm.payload("records:SMND"));
     out.push_back(tvt.payload("records:VTYP"));
     out.push_back(tfl.payload("records:FLST"));
@@ -747,6 +765,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     counts["DIAL"] = (int)tdial.rows.size();
     counts["INFO"] = (int)tinfo.rows.size();
     counts["SCEN"] = (int)tscen.rows.size();
+    counts["SCAX"] = (int)tscax.rows.size();
     counts["SMND"] = (int)tsm.rows.size();
     counts["VTYP"] = (int)tvt.rows.size();
     counts["FLST"] = (int)tfl.rows.size();
@@ -766,6 +785,10 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
             info_focus, info_focus_voiced);
     appendf(rep, "  SCEN %zu scenes, %d phases, %d actions; SMND %zu nodes (%d quest entries), VTYP %zu, STRD %zu bytes\n",
             tscen.rows.size(), scen_phases, scen_actions, tsm.rows.size(), sm_quests, tvt.rows.size(), cv.strd.bytes.size());
+    appendf(rep, "  SCAX %zu scenes: %d actions with a headtrack target (HTID / headtrack player)\n", tscax.rows.size(), scax_headtrack);
+    appendf(rep, "  SCEN subrecords not carried by any runtime table (coverage):");
+    for (auto &kv : scen_unused) appendf(rep, " %s x%d", kv.first.c_str(), kv.second);
+    appendf(rep, "\n");
     appendf(rep, "  FLST %zu form lists, %zu entries (T-QUEST3)\n", tfl.rows.size(), flst_entries);
     appendf(rep, "    DIAL subtypes:");
     for (const auto &kv : subtypes) appendf(rep, " %s:%d", kv.first.c_str(), kv.second);
