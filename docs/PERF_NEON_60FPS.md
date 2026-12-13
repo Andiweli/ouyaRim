@@ -76,3 +76,23 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
   - After: `~/OpenSK-Vita-shots/engine_20261213_1930_9c41600e+_ch1_portal_keep_shots/shot_60000.bmp` (`helgen_keep_1`), `shot_60100.bmp` (`helgen_keep_2`).
   - Inspected side-by-side + 8× amplified diff: **zero missing geometry or pop-out** (even far rooms visible through the iron gate in `helgen_keep_1` and down the corridor in `helgen_keep_2` are intact). Only difference is candle-flicker phase (~5/255 warm/cool ripple around sconces) and the top HUD banner text.
 - **Next bottleneck revealed by `ch1_portal_keep_attr`**: With rooms culled, `no_point_lights` drops `helgen_keep_1` to **12.97 ms GPU** (−10.61 ms) and `helgen_keep_2` to **9.39 ms GPU** (−10.31 ms). Point-light shaders alone consume **+10.5 ms** in Helgen Keep due to (1) missing `_nosh` vertex twins on `litnm_pl*` (still running EVSM shadows in interiors!), (2) unconditional 4× `osk_lamp_cone` / `osk_lamp_vec` spotlight divisions even for omni lights (`w == 0`), (3) `lit_pl4_nosh_v` (169 instr) & `litnm_pl2_v` (199 instr) running 4 lights when only 1–2 hit, and (4) `fast_frag` specular regression (`litnm_spec_pl2_fast_f` 61 instr > non-fast 58 instr).
+
+### Change 2a: Exact EVSM Shadow Receiver, Pre-Discard `uShadowMap` Fetch, Unit Normals, & `fast_frag` Specular Fix
+- **Why**: Every shadowed outdoor fragment (`lit_f` 21 instr / 14 PA, `lit_at_f` 27 instr / 20 SA / 1 dep tex, `terrain_f` 27 instr / 24 PA, `litnm_*_f`) multiplied both EVSM moments by `inv_u` (`m.x * inv_u`, `m.y * inv_u^2`) even though `1/u^2` cancels algebraically in `var / (var + diff^2)`. In addition, `lit_at_f` sampled `uShadowMap` *after* `discard`, forcing `psp2cgc` into a dependent texture stall; `inc_lit_obj.cg` still ran `normalize(aNormal)` on unit s8 normals; `osk_shadow_vs_evsm_*` used two separate Z-fade MADs + multiply instead of one symmetric `abs`; and `OSK_FAST_FRAG` replaced 3-op `pow()` with a slower scalar division (`litnm_spec_pl2_fast_f` 61 instr > non-fast 58 instr).
+- **What changed**:
+  - `engine/shaders/inc_common.cg`: Replaced `inv_u` scaling with `u_recv = exp2(clamp(2 - 4*(z - bias), -2, 2))` and `osk_shadow_evsm_m(m, u_recv)`; folded shadow Z-fade into `saturate((0.52 - abs(sh.z - 0.47)) * 20.0)` across vertex EVSM helpers.
+  - `engine/shaders/inc_lit_obj.cg`, `inc_lit_vert.cg`, `inc_lit_frag.cg`, `terrain_v.cg`, `terrain_f.cg`: Packed `u_recv` into `vSun.a` with `float2 vShUV` (eliminating 1 float varying / 4 PA regs); moved `tex2D(uShadowMap)` before `discard` in `inc_lit_frag.cg` (0 dependent texture reads); dropped redundant `normalize(aNormal)` in `inc_lit_obj.cg`.
+  - `engine/shaders/inc_litnm_frag.cg`: Replaced scalar-division specular approximation in `OSK_FAST_FRAG` with exact Skyrim `pow((float)nh, gloss)`.
+- **GXP instruction wins**: `lit_f` 21→16 (PA 14→10), `lit_at_f` 27→21 (SA 20→13, 0 dep tex), `lit_v` 69→61, `terrain_v` 89→77 (TMP 7→0), `terrain_f` 27→23 (PA 24→20), `litnm_spec_fast_f` 39→34, `litnm_spec_pl2_fast_f` 61→56, `foliage_shv_v` 123→116.
+- **HARDWARE Results** (`gpu_matrix`, 6 poses, `ch2a_evsm_shaders` vs `a7210fcc` / Change 1):
+
+| Pose | Before (Ch 1 / Base) GPU | After (Ch 2a) GPU | Delta | Scene ms | PSNR vs Base | `mean_abs` |
+|---|---:|---:|---:|---:|---:|---:|
+| `helgen_road` | 12.54 ms | **12.13 ms** | **−0.41 ms** | 14.70 ms | 54.87 dB | 0.023 |
+| `helgen_courtyard` | 14.15 ms | **13.05 ms** | **−1.10 ms** | **15.85 ms** (was 16.91) | 52.22 dB | 0.334 |
+| `helgen_escape` | 12.01 ms | **10.87 ms** | **−1.14 ms** | **15.15 ms** (was 16.20) | 55.95 dB | 0.068 |
+| `whiterun_vista` | 10.49 ms | **10.44 ms** | −0.05 ms | 12.51 ms | 63.94 dB | 0.025 |
+| `helgen_keep_1` | 23.58 ms (Base 63.94) | **23.57 ms** | −0.01 ms | 28.04 ms | 46.25 dB | 0.706 |
+| `helgen_keep_2` | 19.66 ms (Base 41.34) | **19.31 ms** | **−0.35 ms** | 20.97 ms | 49.07 dB | 0.202 |
+
+- **Visual parity**: Screenshots in `~/OpenSK-Vita-shots/engine_20261213_1945_efcdf5e5+_ch2a_evsm_shaders/shot_60{0..5}00.bmp` match `a7210fcc` at **46.3–63.9 dB PSNR** (`mean_abs` 0.02–0.71 / 255).

@@ -56,10 +56,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #if !defined(OSK_LOD_SNOW_PX) && !defined(OSK_NO_SHADOW)
 #ifdef OSK_SNOW
           , out half4 vSun : TEXCOORD6 /* a = snow coverage (osk_snow_mean) */
-#else
-          , out half3 vSun : TEXCOORD6
-#endif
           , out float3 vShPos : TEXCOORD7
+#else
+          , out half4 vSun : TEXCOORD6 /* a = u_recv = exp2(2 - 4*(z - bias)) */
+          , out float2 vShUV : TEXCOORD7
+#endif
 #endif
           )
 {
@@ -83,7 +84,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vCut = float2(dot(uDraw[OSK_D_CUT], p1), dot(uDraw[OSK_D_CUT + 1], p1));
 #endif
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
-    float3 n = normalize(aNormal);
+    /* Converter writes unit s8 normals (mesh.cpp & batch_build.cpp, within 0.7%, same as inc_litnm_obj.cg). */
+    float3 n = aNormal;
     float ndl = dot(n, uDraw[OSK_D_SUN].xyz);
 #if defined(OSK_TREE) && !defined(OSK_NO_SOFT)
     /* sun factor = saturate(N.L) + saturate(smoothstep(wrapped N.L) - smoothstep(N.L)) (inc_lit_vert.cg); for
@@ -158,13 +160,16 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #else
     half3 k = aColor.rgb * vFog.a;
+    float3 sh_tmp;
     float k_sh;
-    osk_shadow_vs_evsm_ndl(cpos, ndl, vShPos, k_sh);
+    osk_shadow_vs_evsm_ndl(cpos, ndl, sh_tmp, k_sh);
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
 #ifdef OSK_SNOW
+    vShPos = sh_tmp;
     vSun = half4((half3)(sun_part * k_sh) * k, (half)(osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w)));
 #else
-    vSun = (half3)(sun_part * k_sh) * k;
+    vShUV = sh_tmp.xy;
+    vSun = half4((half3)(sun_part * k_sh) * k, (half)sh_tmp.z);
 #endif
 #endif
 }

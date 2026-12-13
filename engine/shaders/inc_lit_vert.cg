@@ -43,10 +43,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifndef OSK_NO_SHADOW
 #ifdef OSK_SNOW
           , out half4 vSun : TEXCOORD6 /* a = snow coverage (osk_snow_mean) */
-#else
-          , out half3 vSun : TEXCOORD6
-#endif
           , out float3 vShPos : TEXCOORD7
+#else
+          , out half4 vSun : TEXCOORD6 /* a = u_recv */
+          , out float2 vShUV : TEXCOORD7
+#endif
 #endif
           )
 {
@@ -118,20 +119,27 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     /* Skinned characters/horses/dragons: vertex EVSM shadows (0 fragment shadow cost, matches OSK_SS heads!). */
     sun_part *= osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
     vLight = half4((half3)(amb_part + sun_part) * k, alpha);
-    vSun = half3(0.0, 0.0, 0.0);
-    vShPos = float3(0.0, 0.0, 0.0);
+    vSun = half4(0.0, 0.0, 0.0, 1.0);
+#ifdef OSK_SNOW
+    vShPos = float3(0.0, 0.0, 1.0);
 #else
+    vShUV = float2(0.0, 0.0);
+#endif
+#else
+    float3 sh_tmp;
     float k_sh;
 #if defined(OSK_PL1) || defined(OSK_PL4) || defined(OSK_SUNV)
-    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
+    osk_shadow_vs_evsm(cpos, sh_tmp, k_sh);
 #else
-    osk_shadow_vs_evsm_ndl(cpos, ndl, vShPos, k_sh);
+    osk_shadow_vs_evsm_ndl(cpos, ndl, sh_tmp, k_sh);
 #endif
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
 #ifdef OSK_SNOW
+    vShPos = sh_tmp;
     vSun = half4((half3)(sun_part * k_sh) * k, (half)(osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y)));
 #else
-    vSun = (half3)(sun_part * k_sh) * k;
+    vShUV = sh_tmp.xy;
+    vSun = half4((half3)(sun_part * k_sh) * k, (half)sh_tmp.z);
 #endif
 #endif
 }

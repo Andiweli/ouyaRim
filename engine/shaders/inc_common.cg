@@ -279,23 +279,22 @@ float osk_sunmap_vert_vis(float4 cpos, sampler2D uSunMap)
 }
 
 /* Single-tap hardware-bilinear Negative Exponential Variance Shadow Map (EVSM) evaluation.
- * 512x512 F16F16_GR blurred with 1-pass 5-tap isotropic Gaussian + hardware LINEAR, with terrain in shadow map.
- * Negative warp u = exp2(2 - 4*z): occluder has u_occ > u_recv (mx > 1); Chebyshev bound var/(var + (mx-1)^2)
- * equals EXACT (1 - f) across blurred silhouettes -> velvety anti-aliased Skyrim edges, zero binary staircases! */
-half osk_shadow_evsm_raw(float3 sh, sampler2D uShadowMap)
+ * 256x256 F16F16_GR blurred with 1-pass 5-tap isotropic Gaussian + hardware LINEAR, with terrain in shadow map.
+ * Negative warp u = exp2(2 - 4*z): occluder has m.x > u_recv; Chebyshev bound var / (var + (m.x - u_recv)^2)
+ * cancels the 1/u^2 scaling factors directly -> 4 fewer fragment ALU ops per pixel, identical smooth penumbra! */
+half osk_shadow_evsm_m(half2 m, half u_recv)
 {
-    half2 m = (half2)tex2D(uShadowMap, sh.xy).rg;
-    /* inv_u = exp2(clamp((z - bias)*4 - 2, -2, 2)) precomputed in vertex shader -> 0 scalar EX2 in fragment! */
-    half inv_u = (half)sh.z;
-    half mx = m.x * inv_u;
-    half my = (m.y * inv_u) * inv_u;
-    half d = max(mx - (half)1.0, (half)0.0);
-    half var = max(my - mx * mx, (half)0.0005);
-    half p = var / (var + d * d);
-    return saturate(p * (half)1.14 - (half)0.14);
+    half diff = max(m.x - u_recv, (half)0.0);
+    half var = max(m.y - m.x * m.x, (half)0.0005);
+    return saturate((var * (half)1.14) / (var + diff * diff) - (half)0.14);
 }
 
-/* Compute shadow (u, v, exp2(clamp((biased_z)*4 - 2, -2, 2))) and smooth shadow-box edge fade in the vertex shader.
+half osk_shadow_evsm_raw(float3 sh, sampler2D uShadowMap)
+{
+    return osk_shadow_evsm_m((half2)tex2D(uShadowMap, sh.xy).rg, (half)sh.z);
+}
+
+/* Compute shadow (u, v, exp2(clamp(2 - 4*(z - bias), -2, 2))) and smooth shadow-box edge fade in the vertex shader.
  * Slope-scaled receiver bias (uFrame[OSK_F_SHADOW_PARAMS].y + .w * (1 - sat(ndl))):
  *   - Flat ground facing sun (ndl ~ 0.85): minimal ~4 u bias -> razor-tight boot/cart/building contact!
  *   - Grazing curved stone towers & stairs (ndl ~ 0.1..0.4): ~22 u bias -> ZERO blobby EVSM self-shadow acne! */
@@ -303,29 +302,29 @@ void osk_shadow_vs_evsm_ndl(float4 cpos, float ndl, out float3 sh_out, out float
 {
     float3 sh = osk_shadow_coord(cpos);
     float bias = uFrame[OSK_F_SHADOW_PARAMS].y + uFrame[OSK_F_SHADOW_PARAMS].w * (1.0 - saturate(ndl));
-    sh_out = float3(sh.x, sh.y, exp2(clamp((sh.z - bias) * 4.0 - 2.0, -2.0, 2.0)));
+    sh_out = float3(sh.x, sh.y, exp2(clamp(2.0 - 4.0 * (sh.z - bias), -2.0, 2.0)));
     float2 e2 = abs(sh.xy - 0.5);
     /* Wide 31% smooth shadow-box edge feather (~650 u) -> shadows melt gently into view with zero edge pop-in! */
     float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
     k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
 }
 void osk_shadow_vs_evsm(float4 cpos, out float3 sh_out, out float k_sh)
 {
     float3 sh = osk_shadow_coord(cpos);
-    sh_out = float3(sh.x, sh.y, exp2(clamp((sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 4.0 - 2.0, -2.0, 2.0)));
+    sh_out = float3(sh.x, sh.y, exp2(clamp(2.0 - 4.0 * (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y), -2.0, 2.0)));
     float2 e2 = abs(sh.xy - 0.5);
     float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
     k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
 }
 void osk_shadow_vs_evsm_rawz(float4 cpos, out float3 sh_out, out float k_sh)
 {
     float3 sh = osk_shadow_coord(cpos);
-    sh_out = float3(sh.x, sh.y, (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 4.0 - 2.0);
+    sh_out = float3(sh.x, sh.y, 2.0 - 4.0 * (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y));
     float2 e2 = abs(sh.xy - 0.5);
     float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
     k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
 }
 
@@ -335,16 +334,13 @@ float osk_shadow_vert_vis_bias(float4 cpos, sampler2D uShadowMap, float extra_bi
     float3 sh = osk_shadow_coord(cpos);
     float2 e2 = abs(sh.xy - 0.5);
     float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
     float k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
     float2 m = tex2Dlod(uShadowMap, float4(sh.xy, 0.0, 0.0)).rg;
-    float inv_u = exp2(saturate(sh.z - uFrame[OSK_F_SHADOW_PARAMS].y - extra_bias) * 4.0 - 2.0);
-    float mx = m.x * inv_u;
-    float my = (m.y * inv_u) * inv_u;
-    float d = max(mx - 1.0, 0.0);
-    float var = max(my - mx * mx, 0.0005);
-    float p = var / (var + d * d);
-    float sv = saturate(p * 1.14 - 0.14);
+    float u_recv = exp2(2.0 - saturate(sh.z - uFrame[OSK_F_SHADOW_PARAMS].y - extra_bias) * 4.0);
+    float diff = max(m.x - u_recv, 0.0);
+    float var = max(m.y - m.x * m.x, 0.0005);
+    float sv = saturate((var * 1.14) / (var + diff * diff) - 0.14);
     return lerp(1.0, sv, k_sh);
 }
 float osk_shadow_vert_vis(float4 cpos, sampler2D uShadowMap)

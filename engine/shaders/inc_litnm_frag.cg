@@ -133,14 +133,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     half3 c = d.rgb * (vAmb.rgb + vVC.rgb * direct);
 #ifdef OSK_SS
     {
-#ifdef OSK_FAST_FRAG
-        half nh = saturate(dot(n, vHalfSS));
-        half gl = (half)uMat[OSK_M_SPEC].a;
-        half s = (nh / max(gl - gl * nh + nh, (half)0.001)) * ss.a * sv;
-#else
         half nh = saturate(dot(n, vHalfSS)); /* (about a unit vector: no normalize) */
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a * sv;  /* MSN: _s only, no normal alpha */
-#endif
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif
@@ -149,12 +143,10 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_FAST_FRAG
         /* some normal maps (Helgen's walls) are longer than 1: the whole slope would be one highlight */
         half nh = saturate(dot(n, vHalfTS) * rsqrt(dot(n, n)));
-        half gl = (half)uMat[OSK_M_SPEC].a;
-        half s = (nh / max(gl - gl * nh + nh, (half)0.001)) * nm.a * sv;
 #else
         half nh = saturate(dot(n, vHalfTS)); /* (about a unit vector: no normalize) */
-        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a * sv;
 #endif
+        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a * sv;
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif

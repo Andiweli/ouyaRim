@@ -12,8 +12,8 @@
 half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TEXCOORD2,
            half4 vFog : TEXCOORD3
 #ifndef OSK_NO_SHADOW
-           , half3 vSun : TEXCOORD4
-           , float3 vShPos : TEXCOORD5
+           , half4 vSun : TEXCOORD4
+           , float2 vShUV : TEXCOORD5
 #endif
            , uniform sampler2D uLayer0 : TEXUNIT0
 #if OSK_TLAYERS > 1
@@ -59,8 +59,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TE
 #ifdef OSK_NO_SHADOW
     c = osk_grade(osk_add_fog(c * vLight.rgb, vFog));
 #else
-    half sv = osk_shadow_evsm_raw(vShPos, uShadowMap);
-    c = osk_grade(osk_add_fog(c * (vLight.rgb + vSun * sv), vFog));
+    half2 sh_m = (half2)tex2D(uShadowMap, vShUV).rg;
+    half sv = osk_shadow_evsm_m(sh_m, vSun.a);
+    c = osk_grade(osk_add_fog(c * (vLight.rgb + vSun.rgb * sv), vFog));
 #endif
     return half4(c, 1.0);
 }
