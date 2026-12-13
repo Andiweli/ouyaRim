@@ -415,6 +415,7 @@ const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h); /* falls back to a
 /* Creates a texture over memory owned by gfx (font atlas, bench). */
 OskGpuTexture gfx_texture_create_raw(const void *data, SceGxmTextureFormat fmt, u32 w, u32 h, u32 mips, int swizzled);
 const u16 *gfx_terrain_indices(u32 *count);
+const u16 *gfx_terrain_lod_indices(u32 *count);
 /* Single-submesh mesh over caller-owned GPU memory (bench / built-in geometry). */
 OskGpuMesh gfx_mesh_create_raw(const void *vb, const u16 *ib, u32 index_count, int layout, int program,
                                OskGpuTexture diffuse, u16 state, float alpha_ref);

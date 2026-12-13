@@ -1258,6 +1258,18 @@ static void programs_prewarm(void) {
         if (lv && osk_shader_blob(lv, NULL) && gfx_program_get(lv, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0)
             made++;
     }
+    /* Prewarm fast_frag/nosh/skin_nosh twins of skinned programs before compact palette expansion so
+     * zero lazy sceGxmShaderPatcher creations fire when NPCs enter/exit shadow boxes during gameplay! */
+    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
+        if (!s_prog[i].used || !s_prog[i].bones.param) continue;
+        int cur = i;
+        if (g_gfx.fast_frag) {
+            int ff = gfx_program_fast_frag(cur);
+            if (ff >= 0) { made++; cur = ff; }
+        }
+        if (gfx_program_nosh(cur) >= 0) made++;
+        if (gfx_program_skin_nosh(cur) >= 0) made++;
+    }
     /* Prewarm compact skinned palette twins (b1/b4w2/b4/b24) and omni/pl1v point-light twins (+ instanced)
      * so no lazy sceGxmShaderPatcher creations ever fire mid-frame during gameplay! */
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {

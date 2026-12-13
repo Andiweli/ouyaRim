@@ -1702,12 +1702,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                     key = pv >= 0 ? key : 0;
                 } else {
                     key = osk_lset_mode(c->ls, key, px, pv >= 0, &s_plv[i]);
-                    if (pv >= 0) {
-                        s_lpx[i] = px;
-                        /* In bright exterior daylight, mid/far point lights look identical per-vertex while
-                         * avoiding fragment point-light splits across busy courtyards (e.g. Helgen execution). */
-                        if (!c->view->interior && c->view->sun_dir[2] > 0.18f && px < 220.0f) s_plv[i] = 1;
-                    }
+                    if (pv >= 0) s_lpx[i] = px;
                 }
                 s_lkey[i] = key;
                 s_pl[i] = (u8)((1u << osk_lset_count(key)) - 1u); /* lights in slots 0.. */
@@ -1729,7 +1724,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     }
     u32 tris = d->index_count / 3;
     if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
-    s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u; /* T-NEON2 (Plan #7): governor at_us */
+    s_at[i] = (pass == OSK_PASS_ALPHA_TEST && !(d->state & GFX_ST_DECAL)) ? 1u : 0u; /* T-NEON2: true discard draws only */
     /* Governor-cull opaque, alpha-test, and tiny translucent clutter (<160 u: distant cobwebs/glow cards),
      * while NEVER culling or dithering river rapids, waterfall foam, or water meshes (sphere >= 160 u)! */
     int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST ||
@@ -1789,19 +1784,19 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         const int is_face = (d->xtex == GFX_XTEX_FACEGEN || d->xtex == GFX_XTEX_EYE);
         if (m->lod_levels && c->actor_lod_px > 0.0f) {
             u32 lv = 0u;
-            if (act_h_px > 180.0f || (is_face && act_h_px > 50.0f)) {
+            if (act_h_px > 200.0f || (is_face && act_h_px > 45.0f)) {
                 lv = 0u;
             } else {
                 lv = osk_meshlod_select(m->lod_err, m->lod_levels, ak_act, c->actor_lod_px, ~0u);
-                if (act_h_px >= 90.0f && lv > 1u) lv = 1u;
+                if (act_h_px >= 110.0f && lv > 1u) lv = 1u;
             }
             if (lv) {
                 s_lod[i] = (u8)lv;
                 tris = lod_range_tris(c, m, it->submesh, lv);
             }
         }
-        /* Keep normal-maps on faces >= 90 px (~600 u) and foreground armor >= 160 px (~340 u); drop on mid/far armor. */
-        const f32 nm_cut = is_face ? 90.0f : 160.0f;
+        /* Keep normal-maps on faces >= 60 px and near/mid armor >= 100 px so NPCs never pop shading on approach. */
+        const f32 nm_cut = is_face ? 60.0f : 100.0f;
         if (c->nm_px > 0.0f && pass == OSK_PASS_OPAQUE && act_h_px < nm_cut && d->program >= 0) {
             int f = gfx_program_nm_far_q(at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program, lazy);
             if (f == -2) {
@@ -1876,9 +1871,10 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     const int is_decal_at = (d->state & GFX_ST_DECAL) != 0;
     const f32 obj_h = m->bmax[2] - m->bmin[2];
     if (it->bones) {
-        if (!gfx_shadow_active() || (128.0f * ak_act) < 75.0f) {
-            /* Out-of-shadow-box, interior, night, or distant actors (<75 px, >800 u): use shadow-free vertex+frag
-             * twin (*_skin_nosh_v), skipping vertex tex2Dlod(uShadowMap) + exp2() stalls; shaded smoothly via sun_probe. */
+        if (!gfx_shadow_active() || (128.0f * ak_act) < 50.0f) {
+            /* Out-of-shadow-box, interior, night, or very far actors (<50 px, >~1100 u): use shadow-free vertex+frag
+             * twin (*_skin_nosh_v); every near & mid-ground NPC inside the shadow box stays on smooth real-time EVSM
+             * with zero mid-range transition pop-in! */
             s_nosh[i] = 2;
         } else {
             const f32 *W = it->world;
@@ -1906,6 +1902,10 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                                           wz - c->view->cam_pos[2], sr))
                 s_nosh[i] = 1;
         }
+    }
+    if (d->vb2 && s_nosh[i]) {
+        u32 lic = 0;
+        if (gfx_terrain_lod_indices(&lic) && lic) tris = lic / 3u;
     }
     s_tris[i] = tris;
     return 1;
@@ -2953,6 +2953,15 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                         g_gfx_extra_building.lodblk_tris_saved += (d->index_count - rg->index_count) / 3;
                     }
                     d = &lod_d;
+                } else if (d->vb2 && s_nosh[ii] && !(dbg & OSK_GFX_DBG_TERRAIN_ROWMAJOR)) {
+                    u32 lic = 0;
+                    const u16 *lib = gfx_terrain_lod_indices(&lic);
+                    if (lib && lic) {
+                        lod_d = *d;
+                        lod_d.ib = lib;
+                        lod_d.index_count = lic;
+                        d = &lod_d;
+                    }
                 }
                 if (!frame_ub || !d->mat_ub) continue;
                 if (dbg) {

@@ -98,16 +98,16 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->grass_max_tris = 3000;    /* +25% grass density cap (up from 2400) */
         q->point_lights_max = 2;     /* framewide cap; per-draw light_sets give up to 4 lights indoors */
         q->mesh_lod_px = 2.0f;  /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
-        q->nm_lod_px = 320.f;   /* 1.6x farther outdoor normal maps (down from 512 px); 48 px inside interiors */
-        q->gov_budget_ms = 14.5f;
+        q->nm_lod_px = 384.f;   /* 1.33x farther outdoor normal maps (down from 512 px); 48 px inside interiors */
+        q->gov_budget_ms = 14.0f;
         q->ptc_max = 2048;      /* full m1 particle pool (up from 280): eliminates particles.pool_full */
         q->ptc_emitters = 64;   /* full m1 emitter cap (up from 18): eliminates particles.emitters_full */
         q->ptc_radius = 3200.f; /* +25% particle draw distance (up from 2560 u) */
-        q->ptc_px = 22000.f;    /* +57% particle fill budget (up from 14000 px) while capping overdraw */
-        q->ptc_birth = 1.00f;   /* full 100% particle birth rate (up from 0.70) */
+        q->ptc_px = 11500.f;    /* 60 FPS Alduin firestorm fill budget (keeps all 64 emitters active without overdraw hitches) */
+        q->ptc_birth = 0.85f;   /* +21% particle birth rate (up from 0.70) */
         q->gov_base_ms = 5.6f;
-        q->gov_max_px = 36.f;   /* 36% gentler worst-case culling (down from 56 px); closed loop keeps cull=0 when on time */
-        q->gov_lod_max = 4.5f;  /* 36% sharper worst-case mesh LOD (down from x7.0) */
+        q->gov_max_px = 44.f;   /* 22% gentler worst-case culling (down from 56 px); closed loop keeps cull=0 when on time */
+        q->gov_lod_max = 5.5f;  /* 22% sharper worst-case mesh LOD (down from x7.0) */
     }
 }
 

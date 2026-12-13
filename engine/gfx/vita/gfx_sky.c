@@ -269,7 +269,7 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
     u32 n = 0;
     for (u32 i = 0; i < s_cdraw_count; i++) {
         const OskSkyCloudDraw *c = &s_cdraw[i];
-        if (c->layer >= s_clayers || !c->texture || !(c->alpha > 1.0f / 255.0f)) continue;
+        if (c->layer >= s_clayers || !c->texture || !(c->alpha > 0.02f)) continue;
         const SkyLayerGeo *g = &s_cgeo[c->layer];
         if (!g->index_count) continue;
         OskShMaterial *mb = layer_draw(&s_csub[n], g, c->texture, s_prog_layer);

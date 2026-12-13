@@ -861,7 +861,7 @@ static OskGpuMesh material_mesh(u32 mi) {
     return osk_res_mesh_gpu(m->res);
 }
 
-#define ADDITIVE_BUDGET 4.f /* additive materials' fill budget, x the configured one */
+#define ADDITIVE_BUDGET 2.4f /* additive materials' fill budget, x the configured one (caps Alduin firestorm overdraw) */
 
 typedef struct Batch {
     u32 material, band;

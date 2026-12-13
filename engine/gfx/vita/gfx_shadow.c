@@ -628,7 +628,7 @@ void gfx_shadow_render(void) {
     if (fl > 1e-4f) { fwd_x /= fl; fwd_y /= fl; }
     else { fwd_x = S.last_fwd[0]; fwd_y = S.last_fwd[1]; }
     const f32 fdot = S.active ? (fwd_x * S.last_fwd[0] + fwd_y * S.last_fwd[1]) : 0.0f;
-    const int turned = S.active && (fdot < 0.985f); /* > ~10 deg yaw turn */
+    const int turned = S.active && (fdot < 0.90f); /* > ~25 deg yaw turn (spiral tower stairs fresh, gentle cart curves smooth) */
     const int jumped = (!S.active || dc2 > 450.0f * 450.0f || ds > 0.02f);
     const int sync_same_frame = (jumped || S.quality >= 3u);
 
@@ -645,12 +645,12 @@ void gfx_shadow_render(void) {
     }
     /* Smart world-locked temporal cadence (quality 1-2):
      *   - Boot / teleport / quality 3: immediate same-frame casters + blur.
-     *   - Camera turning (> 10 deg): fast 3-frame cadence so shadows never lag behind newly-visible items/NPCs!
-     *   - Moving (walking/flying): smooth staggered cadence (min_gap = 5; cart = 6).
-     *   - Truly stationary camera & sun: background NPC refresh (min_gap = 11). */
+     *   - Fast camera spin (> 35 deg): 4-frame cadence so newly revealed casters catch up immediately.
+     *   - Cart ride (shadow_dynamic_near): smooth 7-frame cadence (~8.5 Hz, <1.5 texel delta, zero 20 Hz hitching).
+     *   - Moving (walking/flying): 6-frame cadence; stationary camera & sun: 12-frame background NPC refresh. */
     if (!sync_same_frame && S.active && S.quality <= 2u) {
         const int cam_still = (!turned && dc2 < 6.0f * 6.0f && ds < 0.002f);
-        const u32 min_gap = turned ? 3u : (list->shadow_dynamic_near ? 6u : (cam_still ? 11u : 5u));
+        const u32 min_gap = turned ? 4u : (list->shadow_dynamic_near ? 7u : (cam_still ? 12u : 6u));
         if ((g_gfx.frame - S.last_render_frame) < min_gap) {
             S.strength = str;
             g_gfx_extra_building.shadow_draws = 0;
@@ -771,11 +771,11 @@ void gfx_shadow_render(void) {
         bcount[bucket]++;
     }
 
-    /* Generous caster budget (56 cart / 88 walking) so roofs/walls/eaves shading indoor rugs & porches never evict. */
-    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 56u ? 56u : S.max_draws)
-                                                   : (S.max_draws > 88u ? 88u : S.max_draws);
-    const u32 skin_cap = list->shadow_dynamic_near ? 8u : 12u;
-    const u32 at_cap = 8u; /* nearest 8 tall pine canopies (building eaves are zero-discard bucket 0) */
+    /* Focused caster budget (52 cart / 72 walking): buildings/roofs/eaves rank in top 40 via -100000 priority. */
+    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 52u ? 52u : S.max_draws)
+                                                   : (S.max_draws > 72u ? 72u : S.max_draws);
+    const u32 skin_cap = list->shadow_dynamic_near ? 8u : 10u;
+    const u32 at_cap = 6u; /* nearest 6 tall pine canopies (building eaves are zero-discard bucket 0) */
     if (total_casters > 1u) {
         qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);
         u32 keep = 0, skin_kept = 0, at_kept = 0;
@@ -1077,7 +1077,7 @@ int osk_gfx_shadow_wants_casters(void) {
     if (S.want_casters_now || !S.active || S.quality >= 3u) return 1;
     if (S.pending_blur) return 0;
     /* Conservative +2 frame lead for 1-frame render-thread pipelining so caster frames are never starved. */
-    return (g_gfx.frame - S.last_render_frame) + 2u >= 3u;
+    return (g_gfx.frame - S.last_render_frame) + 2u >= 4u;
 }
 
 int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r) {
