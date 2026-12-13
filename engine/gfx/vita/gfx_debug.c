@@ -36,8 +36,8 @@ static u32 s_remap_flags = 0xFFFFFFFFu;
 
 static void swap_name(char *s, const char *from, const char *to) {
     if (!strcmp(s, from)) {
-        strncpy(s, to, 39);
-        s[39] = 0;
+        strncpy(s, to, 47);
+        s[47] = 0;
     }
 }
 
@@ -58,10 +58,10 @@ const char *gfx_dbg_legacy_vs(const char *vs) {
 static int build_variant(int idx, u32 f) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used || !p->abi || !(f & GFX_DBG_PROGRAM_FLAGS)) return idx;
-    char vs[40], fs[40];
+    char vs[48], fs[48];
     memcpy(vs, p->vname, sizeof vs);
     memcpy(fs, p->fname, sizeof fs);
-    vs[39] = fs[39] = 0;
+    vs[47] = fs[47] = 0;
     if (f & OSK_GFX_DBG_NO_SPECULAR) {
         /* Strip "_spec" from any litnm_spec_* vertex or fragment program name */
         char *sp = strstr(vs, "litnm_spec_");

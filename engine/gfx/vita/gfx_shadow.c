@@ -72,7 +72,11 @@ static struct {
     /* Shadow caster & blur programs */
     int prog_op[2];        /* [0] STATIC, [1] STATIC_NM */
     int prog_at[2];        /* [0] STATIC, [1] STATIC_NM */
-    int prog_skin;         /* SKINNED */
+    int prog_skin;         /* SKINNED (64 bones) */
+    int prog_skin_b1;      /* SKINNED 1-bone rigid (48 B) */
+    int prog_skin_b4w2;    /* SKINNED <=4 bones, <=2 weights (192 B) */
+    int prog_skin_b4;      /* SKINNED <=4 bones (192 B) */
+    int prog_skin_b24;     /* SKINNED <=24 bones (1152 B) */
     int prog_terr;         /* TERRAIN (grounds EVSM blur -> linear 1-f penumbra!) */
     int prog_blur;         /* shadow_blur_v + shadow_blur_f */
 
@@ -248,6 +252,7 @@ static void setup_rt(void) {
 int gfx_shadow_init(void) {
     memset(&S, 0, sizeof S);
     S.prog_op[0] = S.prog_op[1] = S.prog_at[0] = S.prog_at[1] = S.prog_skin = S.prog_terr = S.prog_blur = -1;
+    S.prog_skin_b1 = S.prog_skin_b4w2 = S.prog_skin_b4 = S.prog_skin_b24 = -1;
 
     apply_quality_params(read_quality_toggle());
 
@@ -317,7 +322,11 @@ int gfx_shadow_init(void) {
     S.prog_op[1] = gfx_program_get("shadow_v", "shadow_f", GFX_VL_STATIC_NM, GFX_BLEND_SHADOW_F16);
     S.prog_at[0] = gfx_program_get("shadow_at_v", "shadow_at_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
     S.prog_at[1] = gfx_program_get("shadow_at_v", "shadow_at_f", GFX_VL_STATIC_NM, GFX_BLEND_SHADOW_F16);
-    S.prog_skin  = gfx_program_get("shadow_skin_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
+    S.prog_skin      = gfx_program_get("shadow_skin_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
+    S.prog_skin_b1   = gfx_program_get("shadow_skin_b1_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
+    S.prog_skin_b4w2 = gfx_program_get("shadow_skin_b4w2_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
+    S.prog_skin_b4   = gfx_program_get("shadow_skin_b4_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
+    S.prog_skin_b24  = gfx_program_get("shadow_skin_b24_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
     S.prog_terr  = gfx_program_get("shadow_v", "shadow_f", GFX_VL_TERRAIN, GFX_BLEND_SHADOW_F16);
     S.prog_blur  = gfx_program_get("shadow_blur_v", "shadow_blur_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
 
@@ -854,7 +863,11 @@ void gfx_shadow_render(void) {
                 if (m->is_terrain) {
                     pid = S.prog_terr;
                 } else if (b == 2) {
-                    pid = S.prog_skin;
+                    if (d->bone_count == 1u && S.prog_skin_b1 >= 0) pid = S.prog_skin_b1;
+                    else if (d->bone_count <= 4u && d->max_weights <= 2u && S.prog_skin_b4w2 >= 0) pid = S.prog_skin_b4w2;
+                    else if (d->bone_count <= 4u && S.prog_skin_b4 >= 0) pid = S.prog_skin_b4;
+                    else if (d->bone_count <= 24u && S.prog_skin_b24 >= 0) pid = S.prog_skin_b24;
+                    else pid = S.prog_skin;
                 } else if (b == 1 && !(d->program_solid > 0)) {
                     pid = S.prog_at[nm_idx];
                 } else {
@@ -891,11 +904,27 @@ void gfx_shadow_render(void) {
 
                 void *vb = NULL;
                 if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb) < 0 || !vb) continue;
-                if (p->model.param) memcpy((float *)vb + p->model.offset, light_model, sizeof light_model);
+                if (p->model.param) {
+                    if (b == 2 && d->bone_count == 1u && it->bones && !p->bones.param) {
+                        const float *B = it->bones;
+                        float *out = (float *)vb + p->model.offset;
+                        for (int r = 0; r < 3; r++) {
+                            const float m0 = light_model[r * 4 + 0], m1 = light_model[r * 4 + 1],
+                                        m2 = light_model[r * 4 + 2], m3 = light_model[r * 4 + 3];
+                            out[r * 4 + 0] = m0 * B[0] + m1 * B[4] + m2 * B[8];
+                            out[r * 4 + 1] = m0 * B[1] + m1 * B[5] + m2 * B[9];
+                            out[r * 4 + 2] = m0 * B[2] + m1 * B[6] + m2 * B[10];
+                            out[r * 4 + 3] = m0 * B[3] + m1 * B[7] + m2 * B[11] + m3;
+                        }
+                    } else {
+                        memcpy((float *)vb + p->model.offset, light_model, sizeof light_model);
+                    }
+                }
                 if (b == 2 && p->bones.param) {
                     float *bo = (float *)vb + p->bones.offset;
+                    u32 cap = p->bones_cap ? p->bones_cap : OSK_SKIN_PALETTE;
                     u32 nb = d->bone_count ? d->bone_count : 1u;
-                    if (nb > OSK_SKIN_PALETTE) nb = OSK_SKIN_PALETTE;
+                    if (nb > cap) nb = cap;
                     if (it->bones) {
                         memcpy(bo, it->bones, nb * 12u * sizeof(float));
                     } else {

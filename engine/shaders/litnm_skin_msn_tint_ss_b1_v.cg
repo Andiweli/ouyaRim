@@ -1,0 +1,6 @@
+/* 1-bone rigid fast-path twin of litnm_skin_msn_tint_ss_v (48 B uModel[3], zero uBones). */
+#define OSK_MSN 1
+#define OSK_TINT 1
+#define OSK_SS 1
+#define OSK_SKIN_1BONE 1
+#include "inc_litnm_vert.cg"

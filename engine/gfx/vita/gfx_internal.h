@@ -110,8 +110,8 @@ typedef struct GfxUniform {
 } GfxUniform;
 
 typedef struct GfxProgram {
-    char vname[40], fname[40];
-    u8 layout, used, fold_dequant;
+    char vname[48], fname[48];
+    u8 layout, used, fold_dequant, bones_cap;
     u16 blend;               /* GFX_BLEND_* or GFX_BLEND_NI(src, dst) */
     SceGxmShaderPatcherId vid, fid;
     const SceGxmProgram *vgxp, *fgxp;
@@ -205,6 +205,9 @@ int gfx_program_skin_nosh_q(int idx, int lazy);
 /* Omni (no spotlight cone) point-light specialisation of *_nosh point-light programs (two_only = <= 2 lights). */
 int gfx_program_pl_omni(int idx, int two_only);
 int gfx_program_pl_omni_q(int idx, int two_only, int lazy);
+/* Compact skinned palette twins (1-bone rigid / 4-bone 2-weight / 4-bone / 24-bone) */
+int gfx_program_skin_compact(int idx, u32 bone_count, u32 max_weights);
+int gfx_program_skin_compact_q(int idx, u32 bone_count, u32 max_weights, int lazy);
 /* T-SNOW (osk/snow.h): projected-snow twin of a static lit / normal-mapped program, opaque or alpha-tested; -1 when none. */
 int gfx_program_snow(int idx);
 int gfx_program_snow_q(int idx, int lazy);
@@ -323,6 +326,7 @@ typedef struct GfxSubDraw {
     u8 hair_tint[4];         /* T-NEON: [0..2] NIF hair tint bytes (/128), [3] = 1 when HAIR tinted */
     u8 clamp;                /* OSK_CLAMP_* of the material (its diffuse texture does not repeat) */
     u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
+    u8 max_weights;          /* skinned: max non-zero bone weights per vertex in this submesh (1, 2, or 4) */
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu

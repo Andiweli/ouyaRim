@@ -990,9 +990,22 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         const f32 mesh_h = h->bounds_max[2] - h->bounds_min[2];
         d->program = (s16)material_program(mt, h->vertex_format, &d->state, &d->program_pl, osk_synth_kind(h), mesh_h);
         d->bone_count = 0;
+        d->max_weights = 0;
         if (h->vertex_format == OSK_VF_SKINNED) {
             u32 bc = skin_sub ? skin_sub[i].palette_count : 1;
             d->bone_count = (u16)(bc > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : bc);
+            if (d->bone_count <= 1u) {
+                d->max_weights = 1u;
+            } else {
+                /* Scan bone_wt[2..3] once at mesh load (OSK_VF_SKINNED stride 32, weights at +28) */
+                const u8 *svb = (const u8 *)d->vb;
+                u8 mw = 2u;
+                for (u32 vi = 0; vi < sm[i].vertex_count; vi++) {
+                    const u8 *wt = svb + (size_t)vi * 32u + 28u;
+                    if (wt[2] | wt[3]) { mw = 4u; break; }
+                }
+                d->max_weights = mw;
+            }
         }
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);

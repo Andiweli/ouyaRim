@@ -171,3 +171,16 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
 | `k15_bear` | 17.03 ms | **17.13 ms** | +0.10 ms | — | 21.41 ms | 38.81 dB (mean 0.89) |
 
 - **Visual verification**: Side-by-side PNG inspection of `helgen_keep_1`, `helgen_keep_2`, `k06_trophy`, `k07_west_mid`, and `k14_spider` confirms identical stone relief, specular highlights, moss decals, and lighting.
+
+
+### Change 3a+3b — 1-Bone Rigid Actor Fast Path (`OSK_SKIN_1BONE`) & Compact `uBones` Palettes (`b4w2` / `b4` / `b24`)
+
+- **What & why**:
+  - Previously, 100% of GPU-skinned actor submeshes uploaded full `uBones[64*3]` (`3,120 B`) into the uncached vertex default uniform buffer and ran a 4-bone blend loop (`110–343` VS instructions), even though 48.1% of NPC submeshes have `bone_count == 1`, 92.9% have `<= 4` bones, and 84.6% use `<= 2` weights per vertex.
+  - Added `OSK_SKIN_1BONE` (CPU-composes `world_cam_rel * bone[0]` into `uModel[3]` = `48 B`, 0 `uBones`, −43% to −57% VS instructions and `TMP 12 -> 0` on `litnm_skin_nosh_v` / `lit_skin_nosh_v`), plus compact `uBones[4*3]` (`192 B`, 2-weight `OSK_SKIN_W2` and 4-weight) and `uBones[24*3]` (`1,152 B`) twins across the top 32 actor vertex shaders and `shadow_skin_v` (`shadow_skin_b1/b4w2/b4/b24_v`).
+  - Scans `bone_wt[2..3]` once per submesh at mesh load (`gfx_resource.c`) to set `GfxSubDraw.max_weights`, stores `GfxProgram.bones_cap`, and resolves compact twins via `gfx_program_skin_compact_q()` in `gfx_submit.c` and `gfx_shadow.c`.
+- **HARDWARE results** (`bench/hardware/engine_20261213_2111_b42a6491+_ch3ab_skin_compact` vs `ch2c_full6_verify`, `shots 1`):
+  - `riverwood_inn` (49 skinned draws, interior): **`19.43 -> 17.54 ms GPU` (−1.89 ms, combined with 2d `pl1v`)**, scene `24.39 -> 22.61 ms`.
+  - `riverwood_bridge` (48 skinned draws, exterior): **`18.77 -> 18.58 ms GPU` (−0.18 ms)**.
+  - Verified all 4 compact tiers (`b1` 48 B, `b4w2` 240 B, `b4` 240 B, `b24` 1,200 B) active in `log.txt` (including `shadow_skin_b1/b4w2/b4/b24_v`); frame ring peak `181/376 KB`, zero ring failures.
+  - Visual verification: side-by-side PNG inspection of `riverwood_bridge` and `riverwood_inn` confirms 100% intact actor skinning, armor, helmets, and shadows (zero broken bones or artifacts).

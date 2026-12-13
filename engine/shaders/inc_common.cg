@@ -219,18 +219,28 @@ float3 osk_point_lights(float3 wp, float3 n)
 /* Linear blend skinning (osk/skin.h): palette rows in the vertex default uniform buffer, written
  * by gfx after uModel (on PowerVR SGX543 default-buffer uniforms stay in fast on-chip USSE SA
  * registers, whereas dynamically indexed BUFFER[2] compiles to uncached MAIN-RAM ldad loads).
- * The 4 bone matrices are blended first (12 dynamically indexed loads + 12 MADs)
- * so position, normal and tangent each cost only 3 dot products. Weights sum to 1 (u8 sum 255). */
-uniform float4 uBones[OSK_SKIN_PALETTE * 3];
+ * Compact palette variants (OSK_SKIN_MAX_BONES = 4 or 24, OSK_SKIN_W2 = 2-bone blend) slash
+ * uncached vertex-ring traffic and VS ALU across 99% of NPC submeshes. */
+#ifndef OSK_SKIN_MAX_BONES
+#define OSK_SKIN_MAX_BONES OSK_SKIN_PALETTE
+#endif
+uniform float4 uBones[OSK_SKIN_MAX_BONES * 3];
 
 void osk_skin_rows(float4 aBones, float4 aWeights, out float4 r0, out float4 r1, out float4 r2)
 {
+#ifdef OSK_SKIN_W2
+    int2 i = (int2)aBones.xy * 3;
+    r0 = uBones[i.x] * aWeights.x + uBones[i.y] * aWeights.y;
+    r1 = uBones[i.x + 1] * aWeights.x + uBones[i.y + 1] * aWeights.y;
+    r2 = uBones[i.x + 2] * aWeights.x + uBones[i.y + 2] * aWeights.y;
+#else
     int4 i = (int4)aBones * 3;
     r0 = uBones[i.x] * aWeights.x + uBones[i.y] * aWeights.y + uBones[i.z] * aWeights.z + uBones[i.w] * aWeights.w;
     r1 = uBones[i.x + 1] * aWeights.x + uBones[i.y + 1] * aWeights.y + uBones[i.z + 1] * aWeights.z +
          uBones[i.w + 1] * aWeights.w;
     r2 = uBones[i.x + 2] * aWeights.x + uBones[i.y + 2] * aWeights.y + uBones[i.z + 2] * aWeights.z +
          uBones[i.w + 2] * aWeights.w;
+#endif
 }
 #endif
 

@@ -1,0 +1,4 @@
+/* Compact shadow caster twin of shadow_skin_v (b4w2). */
+#define OSK_SKIN_MAX_BONES 4
+#define OSK_SKIN_W2 1
+#include "shadow_skin_v.cg"

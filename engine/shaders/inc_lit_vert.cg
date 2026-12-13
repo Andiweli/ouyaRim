@@ -31,7 +31,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #ifdef OSK_GRASS_FADE
           uniform sampler2D uShadowMap : TEXUNIT1,
-#elif defined(OSK_SKIN) && !defined(OSK_NO_SHADOW)
+#elif (defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)) && !defined(OSK_NO_SHADOW)
           uniform sampler2D uShadowMap : TEXUNIT1,
 #endif
 #ifdef OSK_SNOW
@@ -125,7 +125,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #ifdef OSK_NO_SHADOW
     vLight = half4((half3)(amb_part + sun_part) * k, alpha);
-#elif defined(OSK_SKIN)
+#elif defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)
     /* Skinned characters/horses/dragons: vertex EVSM shadows (0 fragment shadow cost, matches OSK_SS heads!). */
     sun_part *= osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
     vLight = half4((half3)(amb_part + sun_part) * k, alpha);

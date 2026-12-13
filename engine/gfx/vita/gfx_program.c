@@ -302,9 +302,16 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
         GFX_LOGE("program %s: uSnow must be a float4 in the default uniform buffer", vname);
         p->snow.param = NULL;
     }
-    if (p->bones.param && (!p->bones.f32 || sceGxmProgramParameterGetArraySize(p->bones.param) < OSK_SKIN_PALETTE * 3)) {
-        GFX_LOGE("program %s: uBones must be float4[%d] in the default uniform buffer", vname, OSK_SKIN_PALETTE * 3);
-        p->bones.param = NULL;
+    p->bones_cap = 0;
+    if (p->bones.param) {
+        u32 arr = sceGxmProgramParameterGetArraySize(p->bones.param);
+        if (!p->bones.f32 || arr < 3u || (arr % 3u) != 0u) {
+            GFX_LOGE("program %s: uBones must be float4[N*3] in the default uniform buffer", vname);
+            p->bones.param = NULL;
+        } else {
+            u32 cap = arr / 3u;
+            p->bones_cap = (u8)(cap > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : cap);
+        }
     }
     p->abi = p->model.param != NULL || p->draw.param != NULL || p->inst_rows != 0;
     if (p->inst_rows && (p->model.param || p->draw.param || p->bones.param ||
@@ -485,6 +492,7 @@ static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GF
 static s16 s_nosh[GFX_MAX_PROGRAMS]; /* shadow-free twins for interiors / night / out-of-shadow-box */
 static s16 s_skin_nosh[GFX_MAX_PROGRAMS]; /* shadow-free vertex+frag twins for out-of-box / interior / night skinned actors */
 static s16 s_pl_omni[GFX_MAX_PROGRAMS], s_pl_omni2[GFX_MAX_PROGRAMS]; /* omni (w==0) point-light twins (4-light / 2-light) */
+static s16 s_skin_compact[4][GFX_MAX_PROGRAMS]; /* 0=b1, 1=b4w2, 2=b4, 3=b24 compact skinned palette twins */
 static s16 s_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
 static s16 s_snow[GFX_MAX_PROGRAMS]; /* T-SNOW */
 
@@ -937,6 +945,45 @@ int gfx_program_pl_omni_q(int idx, int two_only, int lazy) {
     return gfx_program_pl_omni(idx, two_only);
 }
 
+static inline int skin_compact_tier(u32 bone_count, u32 max_weights) {
+    if (bone_count <= 1u) return 0;
+    if (bone_count <= 4u) return (max_weights && max_weights <= 2u) ? 1 : 2;
+    if (bone_count <= 24u) return 3;
+    return -1;
+}
+
+int gfx_program_skin_compact(int idx, u32 bone_count, u32 max_weights) {
+    GfxProgram *p = gfx_program(idx);
+    const int tier = skin_compact_tier(bone_count, max_weights);
+    if (!p || !p->used || tier < 0 || !p->bones.param) return -1;
+    s16 *tab = s_skin_compact[tier];
+    if (!tab[idx]) {
+        int t = -1;
+        const size_t n = strlen(p->vname);
+        if (p->abi && n > 2 && !strcmp(p->vname + n - 2, "_v") && strstr(p->vname, "_skin_")) {
+            static const char *const k_suf[4] = {"_b1_v", "_b4w2_v", "_b4_v", "_b24_v"};
+            char vs[48];
+            for (int k = tier; k < 4 && t < 0; k++) {
+                /* Do not fall back from b4 (4-weight) to b4w2 (2-weight); k starts at tier >= 2 for 4-weight */
+                if ((n - 2) + strlen(k_suf[k]) < sizeof vs) {
+                    snprintf(vs, sizeof vs, "%.*s%s", (int)(n - 2), p->vname, k_suf[k]);
+                    if (osk_shader_blob(vs, NULL)) t = twin_get(vs, p->fname, p->layout, p->blend);
+                }
+            }
+        }
+        tab[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return tab[idx] > 0 ? tab[idx] - 1 : -1;
+}
+
+int gfx_program_skin_compact_q(int idx, u32 bone_count, u32 max_weights, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    const int tier = skin_compact_tier(bone_count, max_weights);
+    if (!p || !p->used || tier < 0 || !p->bones.param) return -1;
+    if (!s_skin_compact[tier][idx] && !lazy) return -2;
+    return gfx_program_skin_compact(idx, bone_count, max_weights);
+}
+
 /* T-SNOW: projected-snow twin. The per-vertex lit family gets lit_snow*_f, the
  * normal-mapped one litnm_snow*_f and drops its specular term, which pays for the snow (snow has no highlight,
  * and the block's eye row becomes the snow row). Glow-mapped and blended programs have no twin: drawn without snow. */
@@ -1292,5 +1339,6 @@ void gfx_programs_shutdown(void) {
     memset(s_skin_nosh, 0, sizeof s_skin_nosh);
     memset(s_pl_omni, 0, sizeof s_pl_omni);
     memset(s_pl_omni2, 0, sizeof s_pl_omni2);
+    memset(s_skin_compact, 0, sizeof s_skin_compact);
     memset(s_snow, 0, sizeof s_snow);
 }

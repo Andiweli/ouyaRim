@@ -48,7 +48,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #else
           uniform float4 uModel[3],
 #endif
-#if !defined(OSK_NO_SHADOW) && (defined(OSK_SS) || (defined(OSK_SKIN) && !defined(OSK_EYE) && !defined(OSK_TINT) && !defined(OSK_MSN)))
+#if !defined(OSK_NO_SHADOW) && (defined(OSK_SS) || ((defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)) && !defined(OSK_EYE) && !defined(OSK_TINT) && !defined(OSK_MSN)))
 #define OSK_SKIN_VSH 1
           uniform sampler2D uShadowMap : TEXUNIT1,
 #endif

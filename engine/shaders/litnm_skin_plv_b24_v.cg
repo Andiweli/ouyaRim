@@ -1,0 +1,3 @@
+/* Compact 24-bone twin of litnm_skin_plv_v (1152 B uBones). */
+#define OSK_SKIN_MAX_BONES 24
+#include "litnm_skin_plv_v.cg"

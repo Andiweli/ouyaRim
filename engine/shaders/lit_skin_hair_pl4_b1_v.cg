@@ -1,0 +1,5 @@
+/* 1-bone rigid fast-path twin of lit_skin_hair_pl4_v (48 B uModel[3], zero uBones). */
+#define OSK_HAIR 1
+#define OSK_PL4 1
+#define OSK_SKIN_1BONE 1
+#include "inc_lit_vert.cg"

@@ -325,6 +325,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (om == -2) return -2;
         if (om >= 0) p = om;
     }
+    if (d->bone_count && gfx_program(p)->bones.param) { /* Compact 1/4/24-bone actor shaders */
+        int sc = gfx_program_skin_compact_q(p, d->bone_count, d->max_weights, lazy);
+        if (sc == -2) return -2;
+        if (sc >= 0) p = sc;
+    }
     if ((s_fade[i] & 0xFFu) < 255u) { /* Interleaved Gradient Noise (IGN) cross-fade at 1:1 scale */
         int dt = gfx_program_dither_q(p, lazy);
         if (dt == -2) return -2;
@@ -1122,7 +1127,7 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     if (!s_draw_lset && gfx_program(prog)->is_pl1 && s_draw_pl_mask > 1u)
         frame_ub = pl1_frame(frame_ub, s_draw_pl_mask, shade); /* T-NEON2 (Plan #5) */
     GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
-    if (p->bones.param) g_gfx_extra_building.skinned_draws++;
+    if (p->bones.param || it->bones) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
     if (p->fade.param) { /* IGN cross-fade (positive = incoming fade-in, negative = complementary outgoing LOD fade-out) */
         void *fb = NULL;
@@ -1259,10 +1264,27 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
         }
         if (p->model.param) write_model_rows((float *)vb + p->model.offset, it, m, view); /* terrain_pl4_v */
     } else {
-        write_model_rows((float *)vb + p->model.offset, it, m, view);
+        if (d->bone_count == 1u && it->bones && !p->bones.param) {
+            /* 1-bone rigid actor fast path: pre-compose camera-relative world * bone[0] into uModel[3] (48 B, 0 uBones) */
+            float M[12];
+            write_model_rows(M, it, m, view);
+            const float *B = it->bones;
+            float *out = (float *)vb + p->model.offset;
+            for (int r = 0; r < 3; r++) {
+                const float m0 = M[r * 4 + 0], m1 = M[r * 4 + 1], m2 = M[r * 4 + 2], m3 = M[r * 4 + 3];
+                out[r * 4 + 0] = m0 * B[0] + m1 * B[4] + m2 * B[8];
+                out[r * 4 + 1] = m0 * B[1] + m1 * B[5] + m2 * B[9];
+                out[r * 4 + 2] = m0 * B[2] + m1 * B[6] + m2 * B[10];
+                out[r * 4 + 3] = m0 * B[3] + m1 * B[7] + m2 * B[11] + m3;
+            }
+        } else {
+            write_model_rows((float *)vb + p->model.offset, it, m, view);
+        }
         if (p->bones.param) {
             float *bo = (float *)vb + p->bones.offset;
+            u32 cap = p->bones_cap ? p->bones_cap : OSK_SKIN_PALETTE;
             u32 nb = d->bone_count ? d->bone_count : 1;
+            if (nb > cap) nb = cap;
             if (it->bones) {
                 memcpy(bo, it->bones, nb * 12 * sizeof(float));
             } else {
@@ -2036,7 +2058,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
         if (p && p->abi && p->draw.param && !p->cut.param) { /* T-LODHOLE: cut blocks at draw time */
             s_pf[i] |= PF_BELIG;
             if (p->is_snow) s_snow_blk[i] = s_snow[i];
-        } else if (p && p->abi && p->model.param && !p->draw.param && !p->bones.param && !p->snow.param && !p->tint.param) {
+        } else if (p && p->abi && p->model.param && !p->draw.param && !p->bones.param && !it->bones && !p->snow.param && !p->tint.param) {
             s_pf[i] |= PF_MINST;
         }
     }
