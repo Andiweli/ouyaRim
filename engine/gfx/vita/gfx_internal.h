@@ -29,7 +29,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
-#define GFX_MAX_PROGRAMS 512   /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh twins (9-bit sort_prog = 0..511) */
+#define GFX_MAX_PROGRAMS 1024  /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh/inst/skin twins (10-bit sort_prog = 0..1023) */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */

@@ -24,7 +24,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_SUNV
           half4 aSun,
 #endif
+#ifdef OSK_MODEL_INST
+          float4 iD0, float4 iD1, float4 iD2,
+#else
           uniform float4 uModel[3],
+#endif
 #ifdef OSK_GRASS_FADE
           uniform sampler2D uShadowMap : TEXUNIT1,
 #elif defined(OSK_SKIN) && !defined(OSK_NO_SHADOW)
@@ -51,6 +55,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
           )
 {
+#ifdef OSK_MODEL_INST
+    float4 uModel[3];
+    uModel[0] = iD0; uModel[1] = iD1; uModel[2] = iD2;
+#endif
     float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
     float3 on = aNormal;
 #ifdef OSK_TREE
@@ -130,11 +138,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
     float3 sh_tmp;
     float k_sh;
-#if defined(OSK_PL1) || defined(OSK_PL4) || defined(OSK_SUNV)
     osk_shadow_vs_evsm(cpos, sh_tmp, k_sh);
-#else
-    osk_shadow_vs_evsm_ndl(cpos, ndl, sh_tmp, k_sh);
-#endif
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
 #ifdef OSK_SNOW
     vShPos = sh_tmp;

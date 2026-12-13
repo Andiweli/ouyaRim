@@ -1,0 +1,3 @@
+/* uModel[3] instanced twin of litnm_pl1_o_nosh_v (48 B/instance iD0..iD2). */
+#define OSK_MODEL_INST 1
+#include "litnm_pl1_o_nosh_v.cg"

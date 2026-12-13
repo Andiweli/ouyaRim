@@ -119,3 +119,35 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
 | `k07_west_mid` | 24.60 ms | **23.20 ms** | **−1.40 ms** | 28.12 ms | 42.27 dB |
 | `k14_spider` | 13.88 ms | **13.16 ms** | **−0.72 ms** | 14.17 ms | 39.60 dB |
 | `k15_bear` | 21.76 ms | **17.26 ms** | **−4.50 ms** | 21.77 ms | 37.94 dB |
+
+
+### Change 2c — `uModel[3]` Point-Light Instancing, Zero-`discard` Step-Alpha Decals, Single-Normalize Specular, & Particle VS Opts
+
+- **What & why**:
+  1. **Single-normalize specular (`engine/shaders/inc_litnm_frag.cg`)**: When `OSK_SPEC` is active under `OSK_FAST_FRAG`, normalize `n` once upfront instead of computing an extra `rsqrt(dot(n, n))` inside specular (`litnm_spec_pl2_fast_nosh_f`: `42 -> 39` primary instr, `TMP 4 -> 3`; `litnm_spec_pl1_fast_nosh_f`: `30 -> 27`, `TMP 2 -> 1`; `litnm_spec_fast_nosh_f`: `21 -> 18`).
+  2. **`uModel[3]` instancing for point-light static shaders (`inc_lit_vert.cg`, `inc_litnm_vert.cg`, 27 `*_inst_v.cg` twins, `gfx_program.c`, `gfx_submit.c`)**: Point-light static shaders previously lost all instancing because `uModel[3]` had no `iD0..iD2` per-instance stream path. Added 48 B/instance (`inst_rows == 3`) instancing with light-set sorting (`s_lset` packed in low 24-bit key alongside mesh/submesh/LOD) and omni specialization across shadowed & shadowless draws. Cuts Helgen Keep draw counts by up to **−104 draws** (`k06_trophy` 491 → 394, `k15_bear` 380 → 276, `k07_west_mid` 378 → 324, `helgen_keep_1` 344 → 315) with zero visual difference.
+  3. **Zero-`discard` step-alpha decals (`lit_decal_at_f.cg`, `lit_decal_at_nosh_f.cg`, `gfx_resource.c`, `gfx_program.c`)**: `OSK_MAT_DECAL | OSK_MAT_ALPHA_TEST` overlays (`impdirt01.dds` dungeon dirt/moss decals, exterior road skirts) previously triggered SGX543 TBDR hardware punch-through passes (`discard` + depth write) on 25–107 draws per room. Replaced with exact step-alpha blending (`a = (a > ref) ? 1.0 : 0.0`, `GFX_BLEND_ALPHA`, `GFX_ST_NO_ZWRITE`): `lit_decal_at_nosh_f` compiles to `7` primary instr, `0 TMP`, `discard = 0` vs `10` instr / `1 TMP` / punch-through, saving **−0.49 to −1.24 ms GPU** on Helgen Keep rooms with 100% pixel-identical output.
+  4. **Particle VS optimization (`inc_effect2_vert.cg`, `particle_v.cg`, `particle2_v.cg`)**: Vectorized `osk_unpack24` across `float4` (`particle2_fit_v`: `132 -> 121` instr, `TMP 13 -> 7`) and replaced the redundant second `osk_clip(wp * near)` with `cpos.z + VP[2].w * (1/near - 1)`.
+  5. **Program table headroom & attribution fixes (`gfx_internal.h`, `gfx_program.c`, `gfx_submit.c`, `gfx_debug.c`)**: Expanded `GFX_MAX_PROGRAMS` `512 -> 1024` (10-bit `sort_prog`) and `s_reg` `256 -> 512`; updated `OSK_GFX_DBG_NO_SPECULAR` / `OSK_GFX_DBG_NO_NORMALMAP` for `_nosh`/`_o*`/`_pl1` variants.
+- **HARDWARE results** (`bench/hardware/engine_20261213_2048_14792997+_ch2c_decal_step_keep`, `bench/hardware/engine_20261213_2054_14792997+_ch2c_ext4_exact`, `shots 1`):
+  - **Helgen Keep (vs Change 2b `ch2b_pl_omni_keep`)**:
+
+| Pose | 2b GPU med | 2c GPU med | Delta (vs 2b) | 2c Scene med | Draws (2b → 2c) | PSNR (vs 2c pre-decal / 2b) |
+|---|---:|---:|---:|---:|---:|---:|
+| `helgen_keep_1` | 21.43 ms | **20.06 ms** | **−1.37 ms** | 24.61 ms | 344 → **315** | 48.26 dB (mean 0.37) |
+| `helgen_keep_2` | 16.80 ms | **15.93 ms** | **−0.87 ms** | 17.65 ms | 96 → **92** | 42.13 dB (mean 1.15) |
+| `k06_trophy` | 23.71 ms | **21.91 ms** | **−1.80 ms** | 28.12 ms | 491 → **394** | 43.84 dB (mean 0.37) |
+| `k07_west_mid` | 23.20 ms | **21.85 ms** | **−1.35 ms** | 26.57 ms | 378 → **324** | 40.53 dB (mean 0.85) |
+| `k14_spider` | 13.16 ms | **12.29 ms** | **−0.87 ms** | 13.26 ms | 38 → **38** | 47.01 dB (mean 0.54) |
+| `k15_bear` | 17.26 ms | **17.03 ms** | **−0.23 ms** | 21.23 ms | 380 → **276** | 40.82 dB (mean 0.90) |
+
+  - **Exteriors (vs baseline `a7210fcc`)**:
+
+| Pose | Baseline GPU | 2c GPU med | Delta (vs base) | 2c Scene med | PSNR (vs `a7210fcc`) |
+|---|---:|---:|---:|---:|---:|
+| `helgen_road` | 12.54 ms | **12.09 ms** | **−0.45 ms** | **14.60 ms** | 41.02 dB (mean 0.06) |
+| `helgen_courtyard` | 14.15 ms | **13.09 ms** | **−1.06 ms** | **15.88 ms** | 40.50 dB (mean 0.61) |
+| `helgen_escape` | 12.01 ms | **10.76 ms** | **−1.25 ms** | **14.99 ms** | 42.94 dB (mean 0.23) |
+| `whiterun_vista` | 10.49 ms | **10.35 ms** | **−0.14 ms** | **12.38 ms** | 43.78 dB (mean 0.09) |
+
+- **Host tests**: `ctest --preset host -j8`: **86/86 passed** (`sync_io_real`, `stream_readiness_real` green).

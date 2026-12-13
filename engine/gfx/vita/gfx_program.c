@@ -67,7 +67,7 @@ typedef struct Registered {
     SceGxmShaderPatcherId id;
 } Registered;
 
-static Registered s_reg[256];
+static Registered s_reg[512];
 static u32 s_reg_count;
 static GfxProgram s_prog[GFX_MAX_PROGRAMS];
 
@@ -308,8 +308,8 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     }
     p->abi = p->model.param != NULL || p->draw.param != NULL || p->inst_rows != 0;
     if (p->inst_rows && (p->model.param || p->draw.param || p->bones.param ||
-                         (p->inst_rows != OSK_D_COUNT && p->inst_rows != OSK_D_COUNT_EYE))) {
-        GFX_LOGE("program %s: instanced twin needs iD0..iD7|8 and no uModel / uDraw / uBones", vname);
+                         (p->inst_rows != 3 && p->inst_rows != OSK_D_COUNT && p->inst_rows != OSK_D_COUNT_EYE))) {
+        GFX_LOGE("program %s: instanced twin needs iD0..iD2|iD7|iD8 and no uModel / uDraw / uBones", vname);
         sceGxmShaderPatcherReleaseFragmentProgram(g_gfx.patcher, p->fp);
         sceGxmShaderPatcherReleaseVertexProgram(g_gfx.patcher, p->vp);
         return -1;
@@ -385,7 +385,35 @@ static const char *inst_vs(const char *vs) {
                                        {"lit_snow_v", "lit_snow_inst_v"},
                                        {"lit_snow_nosh_v", "lit_snow_nosh_inst_v"},
                                        {"litnm_snow_v", "litnm_snow_inst_v"},
-                                       {"lodmsn_v", "lodmsn_inst_v"}};
+                                       {"lodmsn_v", "lodmsn_inst_v"},
+                                       /* uModel[3] (48 B/instance) twins for point-light static shaders */
+                                       {"lit_pl1_o_nosh_v", "lit_pl1_o_nosh_inst_v"},
+                                       {"lit_pl2_o_nosh_v", "lit_pl2_o_nosh_inst_v"},
+                                       {"lit_pl4_o_nosh_v", "lit_pl4_o_nosh_inst_v"},
+                                       {"lit_pl1_nosh_v", "lit_pl1_nosh_inst_v"},
+                                       {"lit_pl4_nosh_v", "lit_pl4_nosh_inst_v"},
+                                       {"lit_pl1_v", "lit_pl1_inst_v"},
+                                       {"lit_pl4_v", "lit_pl4_inst_v"},
+                                       {"litnm_pl1_o_nosh_v", "litnm_pl1_o_nosh_inst_v"},
+                                       {"litnm_pl2_o2_nosh_v", "litnm_pl2_o2_nosh_inst_v"},
+                                       {"litnm_pl2_o4_nosh_v", "litnm_pl2_o4_nosh_inst_v"},
+                                       {"litnm_plv_o_nosh_v", "litnm_plv_o_nosh_inst_v"},
+                                       {"litnm_pl1_nosh_v", "litnm_pl1_nosh_inst_v"},
+                                       {"litnm_pl2_nosh_v", "litnm_pl2_nosh_inst_v"},
+                                       {"litnm_plv_nosh_v", "litnm_plv_nosh_inst_v"},
+                                       {"litnm_pl1_v", "litnm_pl1_inst_v"},
+                                       {"litnm_pl2_v", "litnm_pl2_inst_v"},
+                                       {"litnm_plv_v", "litnm_plv_inst_v"},
+                                       {"litnm_spec_pl1_o_nosh_v", "litnm_spec_pl1_o_nosh_inst_v"},
+                                       {"litnm_spec_pl2_o2_nosh_v", "litnm_spec_pl2_o2_nosh_inst_v"},
+                                       {"litnm_spec_pl2_o4_nosh_v", "litnm_spec_pl2_o4_nosh_inst_v"},
+                                       {"litnm_spec_plv_o_nosh_v", "litnm_spec_plv_o_nosh_inst_v"},
+                                       {"litnm_spec_pl1_nosh_v", "litnm_spec_pl1_nosh_inst_v"},
+                                       {"litnm_spec_pl2_nosh_v", "litnm_spec_pl2_nosh_inst_v"},
+                                       {"litnm_spec_plv_nosh_v", "litnm_spec_plv_nosh_inst_v"},
+                                       {"litnm_spec_pl1_v", "litnm_spec_pl1_inst_v"},
+                                       {"litnm_spec_pl2_v", "litnm_spec_pl2_inst_v"},
+                                       {"litnm_spec_plv_v", "litnm_spec_plv_inst_v"}};
     for (unsigned i = 0; i < OSK_ARRAY_COUNT(k); i++)
         if (!strcmp(vs, k[i][0])) return k[i][1];
     return NULL;
@@ -395,9 +423,14 @@ int gfx_program_inst(int idx) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
     if (!p->inst_twin) { /* resolved once per program: 0 = not yet, -1 = none, else twin index + 1 */
-        const char *tv = p->draw.param ? inst_vs(p->vname) : NULL;
+        const int is_draw = p->draw.param != NULL;
+        const int is_model = !is_draw && p->model.param && !p->bones.param && !p->snow.param && !p->tint.param;
+        const char *tv = (is_draw || is_model) ? inst_vs(p->vname) : NULL;
         int t = tv && osk_shader_blob(tv, NULL) ? gfx_program_get(tv, p->fname, p->layout, p->blend) : -1;
-        if (t >= 0 && gfx_program(t)->inst_rows * 4u != p->draw.comps) t = -1; /* same block rows as the uDraw it replaces */
+        if (t >= 0) {
+            const u32 want_rows = is_draw ? p->draw.comps / 4u : 3u;
+            if (gfx_program(t)->inst_rows != want_rows) t = -1;
+        }
         p->inst_twin = (s16)(t >= 0 ? t + 1 : -1);
     }
     return p->inst_twin > 0 ? p->inst_twin - 1 : -1;
@@ -570,7 +603,7 @@ int gfx_program_dither(int idx) {
             else if (!strncmp(p->vname, "lit_snow", 8) || !strncmp(p->vname, "lit_glow", 8) ||
                      !strncmp(p->vname, "lit_env", 7)) vs = "lit_nosh_v";
             if (vs) {
-                const char *fs = p->discard ? "lit_at_dither_f" : "lit_dither_f";
+                const char *fs = (p->discard || !strncmp(p->fname, "lit_decal_at_", 13)) ? "lit_at_dither_f" : "lit_dither_f";
                 t = twin_get(vs, fs, p->layout, p->blend);
                 if (t >= 0 && !gfx_program(t)->fade.param) t = -1;
             }
@@ -742,12 +775,15 @@ int gfx_program_nosh(int idx) {
             if (!strcmp(p->vname, "lit_v")) {
                 if (!strcmp(p->fname, "lit_f")) { vs = "lit_nosh_v"; fs = "lit_nosh_f"; }
                 else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_nosh_v"; fs = "lit_at_nosh_f"; }
+                else if (!strcmp(p->fname, "lit_decal_at_f")) { vs = "lit_nosh_v"; fs = "lit_decal_at_nosh_f"; }
             } else if (!strcmp(p->vname, "lit_pl4_v")) {
                 if (!strcmp(p->fname, "lit_f")) { vs = "lit_pl4_nosh_v"; fs = "lit_nosh_f"; }
                 else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_pl4_nosh_v"; fs = "lit_at_nosh_f"; }
+                else if (!strcmp(p->fname, "lit_decal_at_f")) { vs = "lit_pl4_nosh_v"; fs = "lit_decal_at_nosh_f"; }
             } else if (!strcmp(p->vname, "lit_pl1_v")) {
                 if (!strcmp(p->fname, "lit_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_nosh_f"; }
                 else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_at_nosh_f"; }
+                else if (!strcmp(p->fname, "lit_decal_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_decal_at_nosh_f"; }
             } else if (!strcmp(p->vname, "foliage_shv_v")) {
                 vs = "foliage_nosoft_v"; fs = p->fname;
             } else if (!strcmp(p->vname, "terrain_v") || !strcmp(p->vname, "terrain_pl4_v")) {
@@ -1065,7 +1101,7 @@ static void programs_prewarm(void) {
         if (!g_gfx.effect_fast && !strncmp(k_prewarm[i].vs, "effect2", 7)) continue;
         int pi = gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend);
         if (pi >= 0) made++;
-        if (pi >= 0 && gfx_program_inst(pi) >= 0) twins++; /* T-M2 instanced twin */
+        if (pi >= 0 && gfx_program(pi)->draw.param && gfx_program_inst(pi) >= 0) twins++; /* T-M2 instanced twin */
         if (pi >= 0) { /* T-ALPHA: depth / colour twins of alpha-tested programs, lit twins of normal-mapped ones */
             int dp, cp;
             if (gfx_program_at_split(pi, &dp, &cp)) {
@@ -1081,7 +1117,7 @@ static void programs_prewarm(void) {
                 int ff = gfx_program_fast_frag(pi);
                 if (ff >= 0) {
                     made++;
-                    if (gfx_program_inst(ff) >= 0) twins++;
+                    if (gfx_program(ff)->draw.param && gfx_program_inst(ff) >= 0) twins++;
                 }
             }
             if (g_gfx.cpu_skin) { /* T-NEON cpu_skin static uDraw twin prewarm */
@@ -1118,10 +1154,11 @@ static void programs_prewarm(void) {
                 int nsh = gfx_program_nosh(pi);
                 if (nsh >= 0) {
                     made++;
-                    if (gfx_program_inst(nsh) >= 0) twins++;
+                    if (gfx_program(nsh)->draw.param && gfx_program_inst(nsh) >= 0) twins++;
                     int ndp, ncp;
                     if (gfx_program_at_split(nsh, &ndp, &ncp))
-                        twins += (gfx_program_inst(ndp) >= 0) + (gfx_program_inst(ncp) >= 0);
+                        twins += (gfx_program(ndp)->draw.param && gfx_program_inst(ndp) >= 0) +
+                                 (gfx_program(ncp)->draw.param && gfx_program_inst(ncp) >= 0);
                 }
                 if (gfx_program_skin_nosh(pi) >= 0) made++;
                 int f = gfx_program_nm_far(pi);
@@ -1139,7 +1176,7 @@ static void programs_prewarm(void) {
                         int ffnsh = gfx_program_nosh(ff);
                         if (ffnsh >= 0) {
                             made++;
-                            if (gfx_program_inst(ffnsh) >= 0) twins++;
+                            if (gfx_program(ffnsh)->draw.param && gfx_program_inst(ffnsh) >= 0) twins++;
                         }
                         if (gfx_program_skin_nosh(ff) >= 0) made++;
                     }
@@ -1149,10 +1186,10 @@ static void programs_prewarm(void) {
                 int ns = gfx_program_no_spec(pi);
                 if (ns >= 0) {
                     made++;
-                    if (gfx_program_inst(ns) >= 0) twins++;
+                    if (gfx_program(ns)->draw.param && gfx_program_inst(ns) >= 0) twins++;
                     if (g_gfx.fast_frag) {
                         int nsf = gfx_program_fast_frag(ns);
-                        if (nsf >= 0 && gfx_program_inst(nsf) >= 0) twins++;
+                        if (nsf >= 0 && gfx_program(nsf)->draw.param && gfx_program_inst(nsf) >= 0) twins++;
                     }
                 }
             }

@@ -5,16 +5,6 @@
  *           colour): SPEC row = its 4 corners (0,0) (0,1) (1,0) (1,1) as (green, v), packed r * 65536 + g * 256 + b
  *           (osk/effpal.h). mul / add are graded here: the fragment needs no palette read and no grade.
  * mul.a = vertex alpha x material alpha x view-angle falloff, as effect_v / particle_v. */
-#ifdef OSK_FIT
-float3 osk_unpack24(float x)
-{
-    float r = floor(x * (1.0 / 65536.0));
-    float y = x - r * 65536.0;
-    float g = floor(y * (1.0 / 256.0));
-    return float3(r, g, y - g * 256.0) * (1.0 / 255.0);
-}
-#endif
-
 void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 vAdd)
 {
     half4 fog = osk_fog(cpos);
@@ -24,9 +14,16 @@ void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 v
     float w = uMat[OSK_M_PARAMS].w;
     float v = saturate(col.r / w);
     float4 q = uMat[OSK_M_SPEC];
-    float3 lo = lerp(osk_unpack24(q.x), osk_unpack24(q.y), v);
-    float3 hi = lerp(osk_unpack24(q.z), osk_unpack24(q.w), v);
-    k *= w;
+    float4 qr = floor(q * (1.0 / 65536.0));
+    float4 qy = q - qr * 65536.0;
+    float4 qg = floor(qy * (1.0 / 256.0));
+    float4 qb = qy - qg * 256.0;
+    float2 rl = lerp(qr.xz, qr.yw, v);
+    float2 gl = lerp(qg.xz, qg.yw, v);
+    float2 bl = lerp(qb.xz, qb.yw, v);
+    float3 lo = float3(rl.x, gl.x, bl.x);
+    float3 hi = float3(rl.y, gl.y, bl.y);
+    k *= (w * (1.0 / 255.0));
     vMul.rgb = osk_grade((half3)((hi - lo) * k));
     vAdd = osk_grade((half3)(lo * k + add));
 #else

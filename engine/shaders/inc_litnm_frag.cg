@@ -91,12 +91,13 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #endif
     half4 nm = (half4)tex2D(uNormal, vUV);
-#ifdef OSK_FAST_FRAG
+#if defined(OSK_FAST_FRAG) && !defined(OSK_SPEC)
     /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
-     * per-pixel normalize() saves 5 USSE instructions across every normal-mapped fragment. */
+     * per-pixel normalize() saves 5 USSE instructions across every diffuse normal-mapped fragment. For OSK_SPEC,
+     * normalizing n once here is 3 USSE instructions & 1 TMP cheaper than a second rsqrt(dot(n,n)) in specular. */
     half3 n = nm.xyz * (half)2.0 - (half)1.0;
 #else
-    half3 n = normalize(nm.xyz * 2.0 - 1.0);
+    half3 n = normalize(nm.xyz * (half)2.0 - (half)1.0);
 #endif
 #ifdef OSK_SNOW
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
@@ -140,12 +141,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_SPEC
     {
-#ifdef OSK_FAST_FRAG
-        /* some normal maps (Helgen's walls) are longer than 1: the whole slope would be one highlight */
-        half nh = saturate(dot(n, vHalfTS) * rsqrt(dot(n, n)));
-#else
-        half nh = saturate(dot(n, vHalfTS)); /* (about a unit vector: no normalize) */
-#endif
+        half nh = saturate(dot(n, vHalfTS)); /* n is already normalized when OSK_SPEC is active */
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a * sv;
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }

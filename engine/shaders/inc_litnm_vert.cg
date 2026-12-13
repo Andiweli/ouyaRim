@@ -43,7 +43,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_SUNV
           half4 aSun,
 #endif
+#ifdef OSK_MODEL_INST
+          float4 iD0, float4 iD1, float4 iD2,
+#else
           uniform float4 uModel[3],
+#endif
 #if !defined(OSK_NO_SHADOW) && (defined(OSK_SS) || (defined(OSK_SKIN) && !defined(OSK_EYE) && !defined(OSK_TINT) && !defined(OSK_MSN)))
 #define OSK_SKIN_VSH 1
           uniform sampler2D uShadowMap : TEXUNIT1,
@@ -88,6 +92,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
           )
 {
+#ifdef OSK_MODEL_INST
+    float4 uModel[3];
+    uModel[0] = iD0; uModel[1] = iD1; uModel[2] = iD2;
+#endif
 #ifdef OSK_SKIN
     float4 r0, r1, r2;
     osk_skin_rows(aBones, aWeights, r0, r1, r2);

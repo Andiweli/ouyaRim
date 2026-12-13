@@ -1,0 +1,4 @@
+/* lit_decal_at_nosh_f.cg - zero-discard step-alpha decal fragment shader (shadow-free / interiors). */
+#define OSK_DECAL_AT 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_frag.cg"

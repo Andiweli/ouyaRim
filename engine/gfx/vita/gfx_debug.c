@@ -36,8 +36,8 @@ static u32 s_remap_flags = 0xFFFFFFFFu;
 
 static void swap_name(char *s, const char *from, const char *to) {
     if (!strcmp(s, from)) {
-        strncpy(s, to, 31);
-        s[31] = 0;
+        strncpy(s, to, 39);
+        s[39] = 0;
     }
 }
 
@@ -63,26 +63,43 @@ static int build_variant(int idx, u32 f) {
     memcpy(fs, p->fname, sizeof fs);
     vs[39] = fs[39] = 0;
     if (f & OSK_GFX_DBG_NO_SPECULAR) {
-        swap_name(vs, "litnm_spec_v", "litnm_v");
-        swap_name(vs, "litnm_spec_plv_v", "litnm_plv_v");
-        swap_name(vs, "litnm_spec_pl2_v", "litnm_pl2_v");
-        swap_name(fs, "litnm_spec_pl2_f", "litnm_pl2_f");
-        swap_name(fs, "litnm_spec_pl2_fast_f", "litnm_pl2_fast_f");
-        swap_name(fs, "litnm_spec_f", "litnm_f");
-        swap_name(fs, "litnm_spec_fast_f", "litnm_fast_f");
+        /* Strip "_spec" from any litnm_spec_* vertex or fragment program name */
+        char *sp = strstr(vs, "litnm_spec_");
+        if (sp == vs) memmove(vs + 5, vs + 10, strlen(vs + 10) + 1);
+        sp = strstr(fs, "litnm_spec_");
+        if (sp == fs) memmove(fs + 5, fs + 10, strlen(fs + 10) + 1);
     }
     if (f & OSK_GFX_DBG_NO_NORMALMAP) { /* NM layouts carry everything the per-vertex lit programs read */
         swap_name(vs, "litnm_v", "lit_v");
+        swap_name(vs, "litnm_nosh_v", "lit_nosh_v");
         swap_name(vs, "litnm_spec_v", "lit_v");
+        swap_name(vs, "litnm_spec_nosh_v", "lit_nosh_v");
+        swap_name(vs, "litnm_pl1_v", "lit_pl1_v");
+        swap_name(vs, "litnm_pl1_nosh_v", "lit_pl1_nosh_v");
+        swap_name(vs, "litnm_pl1_o_nosh_v", "lit_pl1_o_nosh_v");
+        swap_name(vs, "litnm_spec_pl1_v", "lit_pl1_v");
+        swap_name(vs, "litnm_spec_pl1_nosh_v", "lit_pl1_nosh_v");
+        swap_name(vs, "litnm_spec_pl1_o_nosh_v", "lit_pl1_o_nosh_v");
         swap_name(vs, "litnm_pl2_v", "lit_pl4_v");
+        swap_name(vs, "litnm_pl2_nosh_v", "lit_pl4_nosh_v");
+        swap_name(vs, "litnm_pl2_o2_nosh_v", "lit_pl2_o_nosh_v");
+        swap_name(vs, "litnm_pl2_o4_nosh_v", "lit_pl4_o_nosh_v");
+        swap_name(vs, "litnm_spec_pl2_v", "lit_pl4_v");
+        swap_name(vs, "litnm_spec_pl2_nosh_v", "lit_pl4_nosh_v");
+        swap_name(vs, "litnm_spec_pl2_o2_nosh_v", "lit_pl2_o_nosh_v");
+        swap_name(vs, "litnm_spec_pl2_o4_nosh_v", "lit_pl4_o_nosh_v");
+        swap_name(vs, "litnm_plv_v", "lit_pl4_v");
+        swap_name(vs, "litnm_plv_nosh_v", "lit_pl4_nosh_v");
+        swap_name(vs, "litnm_plv_o_nosh_v", "lit_pl4_o_nosh_v");
+        swap_name(vs, "litnm_spec_plv_v", "lit_pl4_v");
+        swap_name(vs, "litnm_spec_plv_nosh_v", "lit_pl4_nosh_v");
+        swap_name(vs, "litnm_spec_plv_o_nosh_v", "lit_pl4_o_nosh_v");
         swap_name(vs, "litnm_skin_v", "lit_skin_v");
         swap_name(vs, "litnm_skin_pl2_v", "lit_skin_pl4_v");
-        swap_name(fs, "litnm_f", "lit_f");
-        swap_name(fs, "litnm_spec_f", "lit_f");
-        swap_name(fs, "litnm_pl2_f", "lit_f");
-        swap_name(fs, "litnm_fast_f", "lit_f");
-        swap_name(fs, "litnm_spec_fast_f", "lit_f");
-        swap_name(fs, "litnm_pl2_fast_f", "lit_f");
+        if (!strncmp(fs, "litnm_", 6)) {
+            if (strstr(fs, "_nosh_f")) strcpy(fs, "lit_nosh_f");
+            else strcpy(fs, "lit_f");
+        }
     }
     int discard = p->discard;
     if (f & OSK_GFX_DBG_NO_DISCARD) {

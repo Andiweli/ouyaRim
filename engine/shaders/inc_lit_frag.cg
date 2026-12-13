@@ -64,6 +64,10 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vFog : TEXCOO
 #ifdef OSK_ALPHA_TEST
     if (a <= (half)uMat[OSK_M_PARAMS].x)
         discard;
+#elif defined(OSK_DECAL_AT)
+    /* Zero-discard step-alpha decal: exact alpha-test cutout via SRC_ALPHA/INV_SRC_ALPHA with NO_ZWRITE,
+     * eliminating PowerVR SGX543 TBDR punch-through tile flushes while staying 100% pixel-identical. */
+    a = (a > (half)uMat[OSK_M_PARAMS].x) ? (half)1.0 : (half)0.0;
 #endif
 #ifdef OSK_SNOW
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vSun.a);

@@ -1,0 +1,3 @@
+/* lit_decal_at_f.cg - zero-discard step-alpha decal fragment shader (shadowed). */
+#define OSK_DECAL_AT 1
+#include "inc_lit_frag.cg"
