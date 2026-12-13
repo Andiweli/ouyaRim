@@ -153,8 +153,14 @@ class Vita:
         d, self.buf = self.buf[:n], self.buf[n:]
         return d
 
+    def write_cmd(self, cmd):
+        raw = cmd.encode() + b"\n"
+        if len(raw) % 64 == 0:
+            raw = cmd.encode() + b"\r\n"  # avoid exact USB bulk packet size (missing ZLP hangs Vita recv)
+        self.p.write(raw)
+
     def ask(self, cmd, timeout=10):
-        self.p.write(cmd.encode() + b"\n")
+        self.write_cmd(cmd)
         return self.line(timeout)
 
     def ok(self, cmd, timeout=10):
@@ -202,7 +208,7 @@ class Vita:
         raise LinkError("the game does not close")
 
     def ls(self, path):
-        self.p.write(f"ls {path}\n".encode())
+        self.write_cmd(f"ls {path}")
         out = {}
         while True:
             l = self.line(20)
