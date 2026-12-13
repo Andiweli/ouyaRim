@@ -24,7 +24,7 @@
 #include "core/profile.h"
 
 #define AI_EVAL_PERIOD 0.5f
-#define AI_EVALS_PER_UPDATE 16
+#define AI_EVALS_PER_UPDATE 8
 #define AI_SCAN_PERIOD 1.0f
 #define SCAN_NEAR 8192.f /* T-QUEST8: the last slots are for actors this near to the player */
 #define SCAN_NEAR_SLOTS 24
@@ -1274,7 +1274,16 @@ static int pkg_ok(OskQuestSys *qs, u32 pkg, u32 quest, u32 ref, int need_sched) 
 }
 
 /* Who acts in the running scenes: one walk over them per update (the intro's has 251 actions), not one per actor. */
-static struct { const OskQuestSys *qs; int valid; u32 n; struct { u32 ref; u16 k, i; } e[512]; } s_acting;
+static struct {
+    const OskQuestSys *qs;
+    int valid;
+    u32 n;
+    struct {
+        u32 ref, quest, scene, act_idx;
+        const OskRecList *sl;
+        u16 k, i;
+    } e[512];
+} s_acting;
 static void acting_list(OskQuestSys *qs) {
     s_acting.qs = qs;
     s_acting.valid = 1;
@@ -1283,10 +1292,16 @@ static void acting_list(OskQuestSys *qs) {
         const SceneRun *r = &qs->scenes[k];
         const OskRecScen *s = r->scene ? (const OskRecScen *)osk_rec_find(qs->t.scen, r->scene) : NULL;
         if (!s) continue;
+        const OskRecList *sl = (const OskRecList *)osk_rec_find(qs->t.scap, r->scene);
+        if (!sl) continue;
         const OskRecSceneAction *ac = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS && s_acting.n < OSK_ARRAY_COUNT(s_acting.e); i++) {
             if (r->act[i] != SA_RUNNING || ac[i].type != OSK_SCEN_ACT_PACKAGE || ac[i].actor < 0) continue;
             s_acting.e[s_acting.n].ref = osk_quest_alias_ref(qs, s->quest, (u32)ac[i].actor);
+            s_acting.e[s_acting.n].quest = s->quest;
+            s_acting.e[s_acting.n].scene = r->scene;
+            s_acting.e[s_acting.n].act_idx = ac[i].index;
+            s_acting.e[s_acting.n].sl = sl;
             s_acting.e[s_acting.n].k = (u16)k;
             s_acting.e[s_acting.n++].i = (u16)i;
         }
@@ -1303,15 +1318,14 @@ static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u
             if (s_acting.e[n].ref != a->ref) continue;
             const SceneRun *r = &qs->scenes[s_acting.e[n].k];
             const u32 i = s_acting.e[n].i;
-            const OskRecScen *s = r->scene ? (const OskRecScen *)osk_rec_find(qs->t.scen, r->scene) : NULL;
-            const OskRecList *sl = s ? (const OskRecList *)osk_rec_find(qs->t.scap, r->scene) : NULL;
-            if (!sl || i >= s->actions.count || r->act[i] != SA_RUNNING) continue;
-            const OskRecSceneAction *ac = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
+            if (r->scene != s_acting.e[n].scene || r->act[i] != SA_RUNNING) continue;
+            const OskRecList *sl = s_acting.e[n].sl;
             const u32 *e = osk_rec_list(qs->t.scap, *sl, 2);
-            if (ac[i].type != OSK_SCEN_ACT_PACKAGE || ac[i].actor < 0 || osk_quest_alias_ref(qs, s->quest, (u32)ac[i].actor) != a->ref) continue;
+            const u32 act_idx = s_acting.e[n].act_idx;
+            const u32 qf = s_acting.e[n].quest;
             for (u32 j = 0; j < sl->count; j++)
-                if (e[2 * j] == ac[i].index && pkg_ok(qs, e[2 * j + 1], s->quest, a->ref, 0)) {
-                    *quest = s->quest; *scene = r->scene; *act = (s16)i; *src = AI_SRC_SCENE;
+                if (e[2 * j] == act_idx && pkg_ok(qs, e[2 * j + 1], qf, a->ref, 0)) {
+                    *quest = qf; *scene = r->scene; *act = (s16)i; *src = AI_SRC_SCENE;
                     return e[2 * j + 1];
                 }
         }
@@ -1433,27 +1447,39 @@ static void scan(OskQuestSys *qs) {
             !osk_quest_ref_disabled(qs, a->ref)) want_add(want, &nwant, a->ref);
     }
     if (qs->player_ai_driven) want_add(want, &nwant, OSK_PLAYER_REF);
-    if (qs->t.qapk) {
-        /* running quests with alias packages, by priority (insertion sort, <= a few hundred) */
-        u32 order[512], n = 0;
-        for (u32 qi = 0; qi < qs->nquest && n < 512; qi++) {
-            if (!(qs->qstate[qi].flags & QS_RUNNING) || !osk_rec_find(qs->t.qapk, qs->qkeys[qi])) continue;
-            u32 k = n++;
-            while (k && qs->qrows[order[k - 1]].priority < qs->qrows[qi].priority) { order[k] = order[k - 1]; k--; }
-            order[k] = qi;
+    if (qs->nqapk) {
+        /* Walk the pre-flattened qs->qapk table grouped by running quest priority: avoids O(nquest) binary searches
+         * into qs->t.qapk and O(aliases) linear alias lookups on every 1-second scan! */
+        u32 q_first[512], q_cnt[512], order[512], n = 0;
+        for (u32 i = 0; i < qs->nqapk; ) {
+            const u32 qi = qs->qapk[i].qi;
+            u32 end_i = i + 1u;
+            while (end_i < qs->nqapk && qs->qapk[end_i].qi == qi) end_i++;
+            if ((qs->qstate[qi].flags & QS_RUNNING) && n < 512u) {
+                u32 k = n++;
+                while (k && qs->qrows[order[k - 1]].priority < qs->qrows[qi].priority) {
+                    order[k] = order[k - 1];
+                    q_first[k] = q_first[k - 1];
+                    q_cnt[k] = q_cnt[k - 1];
+                    k--;
+                }
+                order[k] = qi;
+                q_first[k] = i;
+                q_cnt[k] = end_i - i;
+            }
+            i = end_i;
         }
         /* T-QUEST8: late in the game more actors have packages than there are slots: by quest priority, the last ones
          * to those where the player is (Mercer, who should speak to the player, found no slot in TG08B) */
         u32 late[OSK_Q_AI_MAX], nlate = 0;
         for (u32 o = 0; o < n && nwant < OSK_Q_AI_MAX; o++) {
-            u32 qi = order[o];
-            const OskRecList *l = (const OskRecList *)osk_rec_find(qs->t.qapk, qs->qkeys[qi]);
-            const u32 *e = osk_rec_list(qs->t.qapk, *l, 2);
-            u32 last_alias = 0xFFFFFFFFu;
-            for (u32 j = 0; j < l->count; j++) {
-                if (e[2 * j] == last_alias) continue;
-                last_alias = e[2 * j];
-                u32 f = osk_quest_alias_ref(qs, qs->qkeys[qi], e[2 * j]);
+            const u32 first = q_first[o], cnt = q_cnt[o];
+            u32 last_slot = 0xFFFFFFFFu;
+            for (u32 j = 0; j < cnt; j++) {
+                const u32 slot = qs->qapk[first + j].slot;
+                if (slot == last_slot) continue;
+                last_slot = slot;
+                u32 f = qs->alias_fill[slot];
                 if (!f || (f == OSK_PLAYER_REF && !qs->player_ai_driven)) continue;
                 if (!is_actor(qs, f) || ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) continue;
                 if (nwant < OSK_Q_AI_MAX - SCAN_NEAR_SLOTS) { want_add(want, &nwant, f); continue; }
@@ -1524,7 +1550,7 @@ static void loc_step(OskQuestSys *qs, AiLoad *l, const OskRecRefLoc *rl) {
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE location %s alias %u ref %08X: %08X -> %08X", osk_quest_edid(qs, l->quest), l->alias, l->ref, (unsigned)old, (unsigned)loc);
 }
 #define LOAD_EVENTS_PER_SCAN 24 /* transitions per update (<= 3 VM events each): a new game loads ~300 at once */
-#define LOAD_PASS_FRAMES 8      /* T-QSPIKE: a load pass walks the quest list over this many updates */
+#define LOAD_PASS_FRAMES 24     /* T-QSPIKE: spread load pass across 24 frames (~0.4 s at 60 Hz) to eliminate 3-5 ms AI spikes */
 /* Starts a pass over the running quests' scripted aliases (every AI_SCAN_PERIOD); load_pass_step walks it. */
 static void load_pass_begin(OskQuestSys *qs) {
     if (!qs->bind) return;
@@ -1537,9 +1563,12 @@ static void load_pass_begin(OskQuestSys *qs) {
 static void load_pass_step(OskQuestSys *qs) {
     if (!qs->load_active) return;
     u32 sent = 0;
+    const u64 t_lp0 = osk_time_us();
     const u32 end = qs->load_qi + qs->nquest / LOAD_PASS_FRAMES + 1 < qs->nquest ? qs->load_qi + qs->nquest / LOAD_PASS_FRAMES + 1 : qs->nquest;
     u32 cur = qs->load_cur; /* entries were appended in this walk order: the next one usually matches */
-    for (u32 qi = qs->load_qi; qi < end; qi++) {
+    u32 qi = qs->load_qi;
+    for (; qi < end; qi++) {
+        if (qi > qs->load_qi && (osk_time_us() - t_lp0) >= 350u) break;
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, qs->qkeys[qi]);
         if (!bf) continue;
@@ -1574,9 +1603,9 @@ static void load_pass_step(OskQuestSys *qs) {
             }
         }
     }
-    qs->load_qi = end;
+    qs->load_qi = qi;
     qs->load_cur = cur;
-    if (end < qs->nquest) return;
+    if (qi < qs->nquest) return;
     for (u32 i = 0; i < qs->nload;) { /* entries of quests that stopped (or lost the script) */
         if (qs->load[i].seen) { i++; continue; }
         qs->load[i] = qs->load[--qs->nload];
@@ -3126,7 +3155,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             if (!a->ref) continue;
             a->eval_t -= dt;
             if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE &&
-                (evals == 0 || osk_time_us() - teval0 < 1200u)) {
+                (evals == 0 || osk_time_us() - teval0 < 450u)) {
                 evaluate_now(qs, a);
                 evals++;
                 engage_check(qs, a);

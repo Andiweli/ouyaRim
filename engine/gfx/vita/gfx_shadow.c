@@ -643,7 +643,7 @@ void gfx_shadow_render(void) {
      *   - Stationary camera & sun: 5 Hz background NPC refresh (min_gap = 11) -> zero idle hitching! */
     if (!sync_same_frame && S.active && S.quality <= 2u) {
         const int cam_still = (dc2 < 6.0f * 6.0f && ds < 0.002f);
-        const u32 min_gap = list->shadow_dynamic_near ? 6u : (cam_still ? 11u : 5u);
+        const u32 min_gap = list->shadow_dynamic_near ? 8u : (cam_still ? 15u : 6u);
         if ((g_gfx.frame - S.last_render_frame) < min_gap) {
             S.strength = str;
             g_gfx_extra_building.shadow_draws = 0;
@@ -715,16 +715,20 @@ void gfx_shadow_render(void) {
             bucket = 2;
             score = (is_large ? -80000.0f : -50000.0f) + dcam;
         } else if (it->pass == OSK_PASS_ALPHA_TEST && !(sd->program_solid > 0)) {
-            /* Only tall trees/eaves/arches (height >= 240 u) cast alpha-tested shadows; solid at_solid roofs
-             * (thatch03.dds, woodwalkway01.dds) belong in opaque bucket 0 so buildings always cast full roof shadows! */
+            /* Only tall trees/eaves/arches (height >= 240 u) cast shadows. Large building thatch eaves (r >= 220 u)
+             * are ~90% solid straw and cast an identical smooth blurred-EVSM porch shadow in opaque bucket 0 with
+             * zero TBDR discard/texture cost! Tall pine canopies stay in alpha-tested bucket 1. */
             if (!S.allow_at || r < 58.0f || mh < 240.0f || dcam > 850.0f) continue;
             if (sd->index_count < 18u) continue;
-            bucket = 1;
-            /* Building thatch overhangs/eaves (r >= 220 u) share building priority (-100000) so porch roofs are
-             * never evicted by walls/clutter; nearby pine canopies rank at -60000 above small props/distant rocks. */
             const f32 r_cap = r > 900.0f ? 900.0f : r;
             const f32 mh_cap = mh > 900.0f ? 900.0f : mh;
-            score = (r >= 220.0f ? -100000.0f : -60000.0f) + dcam - r_cap * 0.8f - mh_cap * 1.2f;
+            if (r >= 220.0f) {
+                bucket = 0;
+                score = -100000.0f + dcam - r_cap * 0.8f - mh_cap * 1.2f;
+            } else {
+                bucket = 1;
+                score = -60000.0f + dcam - r_cap * 0.8f - mh_cap * 1.2f;
+            }
         } else {
             /* Skip flat ground/road slabs (height < 24 u) and tiny trim submeshes (< 24 indices) or LOD-culled
              * submeshes so empty/tiny draws never consume caster cap slots! */
@@ -748,11 +752,11 @@ void gfx_shadow_render(void) {
         bcount[bucket]++;
     }
 
-    /* Keep generous caster budget (48 cart / 88 walking) so walls/roofs/porches/eaves shading clutter never get evicted. */
-    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 48u ? 48u : S.max_draws)
-                                                   : (S.max_draws > 88u ? 88u : S.max_draws);
-    const u32 skin_cap = list->shadow_dynamic_near ? 8u : 12u;
-    const u32 at_cap = 10u; /* tall canopies + farmhouse thatch eaves */
+    /* Pre-filtering empty LODs/tiny trims + capped size scoring keeps all nearby houses/eaves/canopies in top 44/64. */
+    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 44u ? 44u : S.max_draws)
+                                                   : (S.max_draws > 64u ? 64u : S.max_draws);
+    const u32 skin_cap = list->shadow_dynamic_near ? 8u : 10u;
+    const u32 at_cap = 6u; /* nearest 6 tall pine canopies (building eaves are now zero-discard bucket 0) */
     if (total_casters > 1u) {
         qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);
         u32 keep = 0, skin_kept = 0, at_kept = 0;

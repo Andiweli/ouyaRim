@@ -198,3 +198,24 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
   - `riverwood_bridge`: GPU `18.58 -> 18.68 ms` (`+0.10 ms`, still faster than `ch2c` `18.77 ms`). Alvor's porch deck, bench, and steps now receive crisp, soft roof overhang + pine canopy shadows matching the `74.8°` noon sun angle.
   - `helgen_courtyard`: GPU `13.09 -> 13.13 ms` (`+0.04 ms`), zero shadow regressions.
   - Before/after PNGs saved outside repo in `~/OpenSK-Vita-shots/cmp_roof_shadows/riverwood_porch_v2_sbs.png` and `riverwood_bridge_v2_sbs.png`.
+
+### Change 4: Quest AI/Script Spike Removal, Program Prewarming, L2 Governor Fast-Path, & New-Game Load
+- **Why**: Baseline hardware `intro_fidelity` (`a7210fcc`) and midpoint `mid_ch3_intense5` (`8c7c9c12`) showed:
+  - `quest` CPU peaking at `5.52 ms` mean / `46.07 ms` max (4–6 ms/frame in `osk_quest_ai_update` + 1.5 ms script budget).
+  - `programs_created` firing 8–32 times mid-route (up to `2.49 ms` spikes) because compact skinning (`b1`/`b4w2`/`b4`/`b24`) and omni/`pl1v` twins were not prewarmed at boot.
+  - `gov_fade_update()` probing a 256 KB 4-way hash table for every draw even when idle or on large foreground objects (`s_rpx > 110 px`), thrashing half of the Vita's L2 cache.
+  - `arrival_visual_ready()` waiting on global `ws->stream->queued == 0`, stalling new-game load for 8 s after collision solid (`8,703 ms` total, solid in `696 ms`).
+  - `gfx_resource.c` scanning uncached CDRAM `d->vb` for `max_weights` on >4-bone skinned meshes that don't use `b4w2`.
+- **Changes**:
+  - `engine/quest/quest_ai.c`: Cache `OskRecScen`/`OskRecList` in `acting_list()`; walk pre-flattened `qs->qapk` directly in `scan()`; spread `load_pass_step()` over `LOAD_PASS_FRAMES = 24` with a `350 us` time cap; tighten `evaluate_now()` to `AI_EVALS_PER_UPDATE = 8` / `450 us` (still >2× faster than `0.5 s` period at 60 Hz).
+  - `engine/app/app.c`: Tune runtime quest slices (`300 us` starts, `800 us` scripts); update `arrival_visual_ready()` to check visible readiness (`scene_complete && refs_placeholder == 0 && refs_wait_tex == 0`) with a `1.2 s` mip-upgrade grace window (`DOOR_VISUAL_TIMEOUT_S = 4.0 s`).
+  - `engine/gfx/vita/gfx_program.c`: Prewarm all compact skinning (`b1`/`b4w2`/`b4`/`b24`) and omni/`pl1v` (+ instanced) twins at boot (`353` programs + `99` instanced twins in `154 ms`).
+  - `engine/gfx/vita/gfx_submit.c`: Fast-path `gov_fade_update()` when idle (`cull_px <= 0` and no active fades/recent drops) and skip 256 KB L2 hash probes on large foreground draws (`s_rpx > 110 px`).
+  - `engine/gfx/vita/gfx_resource.c`: Only scan `bone_wt[2..3]` when `bone_count <= 4`, preferring cached `d->cpu_vb`.
+  - `engine/gfx/vita/gfx_shadow.c`: Render large building thatch eaves (`r >= 220 u`) in opaque bucket 0 (zero TBDR discard/tex fetch, identical soft porch shadow), tighten caster cap (`44` cart / `64` walk, `at_cap = 6`), and smooth shadow cadence (`8` cart / `6` walk / `15` still).
+- **HARDWARE Verification (`ch4ab_intro240` vs `a7210fcc` `intro_fidelity`, same route)**:
+  - **Intro cutscene p95**: **`33.3 ms -> 17.6 ms`!!** (`p50 = 16.7 ms`, first 2,250 frames locked `avg 16.80 ms`, `p99 = 18.6 ms`, `hitches33 = 5`).
+  - **Missed VBlanks at frame 3600 / 7200 / 10800**: **`139 -> 60`** (−56.8%), **`410 -> 184`** (−55.1%), **`662 -> 307`** (−53.6%).
+  - **Core 0 CPU peaks**: `frame_sim` peak mean `20.00 -> 17.12 ms` (peak most `85.85 -> 33.24 ms`), `quest` peak mean `5.52 -> 2.38 ms` (peak most `46.07 -> 5.09 ms`, **−89%**), `actors` peak most `13.99 -> 4.98 ms` (**−64%**), `world` peak most `21.71 -> 9.33 ms` (**−57%**), `game` peak most `46.99 -> 2.75 ms` (**−94%**).
+  - **New-game load**: `8,703 ms -> 6,192 ms` (with 1.2 s mip-wait grace added after `ch4ab_intro240` to target ~2 s).
+  - **Host verification**: `ctest --preset host -j8` **86/86 passed** (including `sync_io_real`), 24,000-frame `osk-sim --new-game` trace verified all MQ101 stages (`0..160`) and `MQ101DragonAttack` (`5..10`) intact.

@@ -1260,10 +1260,15 @@ static int door_update(const OskInput *in, f32 dt) {
  * slow card can't hold the player forever. Before, the fade-in started at collision-ready and the player watched
  * 2-5 s of objects, low mips and normal maps (lighting) streaming in (HARDWARE capture 2026-12-09). */
 #define ARRIVAL_VISUAL_FRAMES 4u
-#define DOOR_VISUAL_TIMEOUT_S 8.f
-static int arrival_visual_ready(void) {
+#define ARRIVAL_MIP_WAIT_S 1.2f
+#define DOOR_VISUAL_TIMEOUT_S 4.f
+static int arrival_visual_ready(u64 solid_elapsed_us) {
     const OskWorldStats *ws = osk_world_stats();
-    int ok = ws->scene_complete && ws->stream && ws->stream->queued == 0 && ws->stream->in_flight == 0;
+    /* Wait until every visible object is drawable with textures (zero missing meshes or white placeholders).
+     * Give high-res mip upgrades up to ARRIVAL_MIP_WAIT_S (1.2 s) after solid so foreground textures arrive
+     * sharp before fade-in without blocking 4-8 seconds on a single distant low-mip edge texture! */
+    int mips_ok = ws->refs_low_mip == 0 || solid_elapsed_us >= (u64)(ARRIVAL_MIP_WAIT_S * 1e6f);
+    int ok = ws->scene_complete && ws->refs_placeholder == 0 && ws->refs_wait_tex == 0 && mips_ok;
     DR.visual_frames = ok ? DR.visual_frames + 1u : 0u;
     return DR.visual_frames >= ARRIVAL_VISUAL_FRAMES;
 }
@@ -1275,7 +1280,7 @@ static void door_loading_check(void) {
         int solid = arrival_ready();
         if (!solid) DR.solid_us = 0, DR.visual_frames = 0;
         else if (!DR.solid_us) DR.solid_us = now;
-        int visual = solid && arrival_visual_ready();
+        int visual = solid && arrival_visual_ready(now - DR.solid_us);
         f32 vto = DOOR_VISUAL_TIMEOUT_S;
 #if !defined(__vita__)
         if (getenv("OSK_VISUAL_TIMEOUT_S")) vto = (f32)atof(getenv("OSK_VISUAL_TIMEOUT_S")); /* T-INTROVIS: osk-sim has no GPU uploads */
@@ -5300,8 +5305,8 @@ static void quest_step(f32 dt, const OskInput *in) {
     quest_world_frame(); /* Q3 */
     /* starting quests of their own (a new place: dozens of searches through the whole game's references) is let have a
      * good part of a loading screen's frames and little of the game's */
-    if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 500u);
-    osk_quest_update(dt, A.player.pos, 1500);
+    if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 300u);
+    osk_quest_update(dt, A.player.pos, DR.phase != OSK_APP_TRANSITION_NONE ? 1500u : 800u);
     qg_directives(dt); /* T-QUEST */
     OSK_ZONE_END();
     OskDialogueInput di;

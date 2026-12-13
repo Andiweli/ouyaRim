@@ -1268,6 +1268,26 @@ static void programs_prewarm(void) {
         if (lv && osk_shader_blob(lv, NULL) && gfx_program_get(lv, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0)
             made++;
     }
+    /* Prewarm compact skinned palette twins (b1/b4w2/b4/b24) and omni/pl1v point-light twins (+ instanced)
+     * so no lazy sceGxmShaderPatcher creations ever fire mid-frame during gameplay! */
+    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
+        if (!s_prog[i].used) continue;
+        if (s_prog[i].bones.param && s_prog[i].bones_cap == 0u) {
+            static const u32 k_bc[4] = {1u, 4u, 4u, 24u};
+            static const u32 k_mw[4] = {1u, 2u, 4u, 4u};
+            for (u32 t = 0; t < 4u; t++)
+                if (gfx_program_skin_compact(i, k_bc[t], k_mw[t]) >= 0) made++;
+        }
+        if (s_prog[i].abi && s_prog[i].pl_n > 0u) {
+            for (int two = 0; two <= 1; two++) {
+                int po = gfx_program_pl_omni(i, two);
+                if (po >= 0) {
+                    made++;
+                    if (gfx_program_inst(po) >= 0) twins++;
+                }
+            }
+        }
+    }
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
     g_gfx_programs_created = before;
     g_gfx_program_us = 0;

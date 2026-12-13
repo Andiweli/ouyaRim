@@ -177,6 +177,8 @@ static GovVisSlot s_gov_vis[GOV_VIS_SETS][GOV_VIS_WAYS];
 static GovVisSlot s_gov_vis_snap[GOV_VIS_SETS][GOV_VIS_WAYS];
 static f32 s_gov_vis_cam[3];
 static u32 s_gov_vis_grace_until;
+static u32 s_gov_active_fades;
+static u32 s_gov_drop_until;
 static int s_gov_vis_init;
 /* T-NEON: CPU-skinned submesh jobs for this frame (pre-skinned on job workers into g_gfx.cskin_seg, each with its own
  * uDraw[8] block built from its dynamic out_pos_scale). Separate from s_blk so static block runs stay untouched. */
@@ -2219,6 +2221,8 @@ static void gov_fade_update(const PrepCtx *c) {
     if (!s_gov_vis_init || dx * dx + dy * dy + dz * dz > 256.0f * 256.0f) {
         memset(s_gov_vis, 0, sizeof s_gov_vis);
         s_gov_vis_grace_until = fnow + 4u;
+        s_gov_active_fades = 0;
+        s_gov_drop_until = 0;
         s_gov_vis_init = 1;
     }
     s_gov_vis_cam[0] = cp[0];
@@ -2226,16 +2230,26 @@ static void gov_fade_update(const PrepCtx *c) {
     s_gov_vis_cam[2] = cp[2];
     const int in_grace = (fnow <= s_gov_vis_grace_until);
     const f32 cull_px = s_gov.on ? s_gov.cull_px : 0.0f;
+    /* Fast path: when governor is idle (cull_px <= 0) and no fades or recent drops are active, skip
+     * probing the 256 KB s_gov_vis L2 table completely! */
+    if (!s_gov.on || (cull_px <= 0.01f && !s_gov_active_fades && fnow > s_gov_drop_until)) {
+        memset(s_gov_drop, 0, c->n);
+        memset(s_gov_fade, 255, c->n);
+        return;
+    }
     const f32 drop_px = cull_px * 0.70f; /* wide hysteresis prevents fade-in -> fade-out bounce */
     const OskDrawItem *items = c->list->items;
+    u32 fades_now = 0, drops_now = 0;
 
     for (u32 i = 0; i < c->n; i++) {
         s_gov_drop[i] = 0;
         s_gov_fade[i] = 255u;
-        if (!s_gov.on || s_rpx[i] < 0.0f || !s_tris[i]) continue;
+        if (s_rpx[i] < 0.0f || !s_tris[i]) continue;
+        /* Large/foreground objects (s_rpx > 110 px) never drop or fade: skip 256 KB L2 hash probe! */
+        if (s_rpx[i] > 110.0f && s_rpx[i] > cull_px) continue;
         const OskDrawItem *it = &items[i];
         if (!it->world) {
-            if (s_rpx[i] < cull_px) s_gov_drop[i] = 1;
+            if (s_rpx[i] < cull_px) { s_gov_drop[i] = 1; drops_now++; }
             continue;
         }
         const u32 key = osk_meshlod_key(it->world, it->mesh);
@@ -2248,6 +2262,7 @@ static void gov_fade_update(const PrepCtx *c) {
         const f32 thr = was_vis ? drop_px : cull_px;
         if (!same_frame && !fade_locked && s_rpx[i] < thr) {
             s_gov_drop[i] = 1;
+            drops_now++;
             if (!match) {
                 v->key = key;
                 v->last_seen = 0;
@@ -2279,11 +2294,14 @@ static void gov_fade_update(const PrepCtx *c) {
                 if (a < 1u) a = 1u;
                 if (a > 254u) a = 254u;
                 s_gov_fade[i] = (u8)a;
+                fades_now++;
             } else {
                 v->appear_frame = 0;
             }
         }
     }
+    s_gov_active_fades = fades_now;
+    if (drops_now) s_gov_drop_until = fnow + 4u;
 }
 
 /* Serial prep (the pre-T-CPU60 loop order): returns the kept count, *nblk = blocks built, *ncskin = CPU-skin jobs. */
@@ -2488,7 +2506,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         memcpy(&s_lod_cache_snap, &s_lod_cache, sizeof s_lod_cache);
         memcpy(s_gov_vis_snap, s_gov_vis, sizeof s_gov_vis);
         const f32 gvc0 = s_gov_vis_cam[0], gvc1 = s_gov_vis_cam[1], gvc2 = s_gov_vis_cam[2];
-        const u32 gvg0 = s_gov_vis_grace_until;
+        const u32 gvg0 = s_gov_vis_grace_until, gvf0 = s_gov_active_fades, gvd0 = s_gov_drop_until;
         const int gvi0 = s_gov_vis_init;
         u32 nblk_s, ncskin_s;
         const u32 kept_s = prep_serial(&pc, &nblk_s, &ncskin_s);
@@ -2504,6 +2522,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         memcpy(s_gov_vis, s_gov_vis_snap, sizeof s_gov_vis);
         s_gov_vis_cam[0] = gvc0; s_gov_vis_cam[1] = gvc1; s_gov_vis_cam[2] = gvc2;
         s_gov_vis_grace_until = gvg0;
+        s_gov_active_fades = gvf0;
+        s_gov_drop_until = gvd0;
         s_gov_vis_init = gvi0;
         kept = prep_parallel(&pc, &nblk, &ncskin);
         osk_jobs_par_for_r(1, par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);

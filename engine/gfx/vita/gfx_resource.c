@@ -996,15 +996,17 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             d->bone_count = (u16)(bc > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : bc);
             if (d->bone_count <= 1u) {
                 d->max_weights = 1u;
-            } else {
-                /* Scan bone_wt[2..3] once at mesh load (OSK_VF_SKINNED stride 32, weights at +28) */
-                const u8 *svb = (const u8 *)d->vb;
+            } else if (d->bone_count <= 4u) {
+                /* Scan bone_wt[2..3] only for <=4-bone meshes (b4w2 vs b4), preferring cached CPU copy over uncached CDRAM */
+                const u8 *svb = d->cpu_vb ? (const u8 *)d->cpu_vb : (const u8 *)d->vb;
                 u8 mw = 2u;
                 for (u32 vi = 0; vi < sm[i].vertex_count; vi++) {
                     const u8 *wt = svb + (size_t)vi * 32u + 28u;
                     if (wt[2] | wt[3]) { mw = 4u; break; }
                 }
                 d->max_weights = mw;
+            } else {
+                d->max_weights = 4u;
             }
         }
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
