@@ -1,0 +1,5 @@
+/* lit_pl4_o_nosh_v.cg - generated point-light / shadow-free specialisation. */
+#define OSK_PL4 1
+#define OSK_PL_OMNI 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_vert.cg"

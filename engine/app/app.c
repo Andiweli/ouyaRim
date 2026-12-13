@@ -6754,6 +6754,13 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OSK_LOGI("app: object LOD switch cells %.1f %.1f %.1f, radius %.1f", (double)wc.lod_switch_cells[0],
              (double)wc.lod_switch_cells[1], (double)wc.lod_switch_cells[2], (double)wc.lod_radius_cells);
     if ((r = osk_world_init(&wc)) != OSK_OK) { OSK_LOGE("app: world init failed (%d)", (int)r); return r; }
+    { /* A/B toggle for interior room/portal culling (portal_cull.txt=0 or OSK_PORTAL_CULL=0 disables). */
+        char pc[8];
+        if (app_toggle_str("portal_cull.txt", "OSK_PORTAL_CULL", pc, sizeof pc) && pc[0] == '0') {
+            osk_world_set_portal_culling(0);
+            OSK_LOGI("app: interior portal culling OFF (portal_cull.txt=0)");
+        }
+    }
     if ((r = osk_world_open(osk_synth_key(OSK_ASSET_WORLD, cfg->world_form_id, 0, 0))) != OSK_OK) {
         OSK_LOGE("app: world %08x open failed (%d)", (unsigned)cfg->world_form_id, (int)r);
         return r;

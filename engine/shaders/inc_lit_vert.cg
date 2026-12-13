@@ -87,6 +87,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #ifdef OSK_PL1
     amb_part += osk_point_light1(wp, n);
+#elif defined(OSK_PL2)
+    amb_part += osk_point_light2(wp, n);
 #elif defined(OSK_PL4)
     amb_part += osk_point_lights(wp, n);
 #endif

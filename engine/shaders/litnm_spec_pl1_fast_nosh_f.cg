@@ -1,0 +1,6 @@
+/* litnm_spec_pl1_fast_nosh_f.cg - generated point-light / shadow-free specialisation. */
+#define OSK_SPEC 1
+#define OSK_PL1 1
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_frag.cg"

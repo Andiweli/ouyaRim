@@ -1,0 +1,4 @@
+/* litnm_plv_nosh_v.cg - generated point-light / shadow-free specialisation. */
+#define OSK_PLV 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

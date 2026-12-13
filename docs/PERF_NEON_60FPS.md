@@ -96,3 +96,26 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
 | `helgen_keep_2` | 19.66 ms (Base 41.34) | **19.31 ms** | **−0.35 ms** | 20.97 ms | 49.07 dB | 0.202 |
 
 - **Visual parity**: Screenshots in `~/OpenSK-Vita-shots/engine_20261213_1945_efcdf5e5+_ch2a_evsm_shaders/shot_60{0..5}00.bmp` match `a7210fcc` at **46.3–63.9 dB PSNR** (`mean_abs` 0.02–0.71 / 255).
+
+### Helgen Keep 16-Pose Room-Transition Walkthrough Verification (`portal_cull=1` vs `portal_cull=0`)
+- Verified Change 1 across 16 poses spanning the entire `helgen_keep_escape` path (`0x5DE24`: entrance, turn, doorway 1, barracks, look-back, hall door, trophy room, west hall, corner, stairs, torture room, pan, cavern, spider chamber, bear cave) on real Vita hardware (`keep_walk_cull_on` vs `keep_walk_cull_off2` with `portal_cull.txt=0`):
+  - **14/16 poses match at 41.7–58.0 dB PSNR** (`mean_abs` 0.06–0.98/255) while saving up to **−40.83 ms GPU** (`64.32 → 23.48 ms`) and **−2,409 draws** (`2,753 → 344`).
+  - The 2 remaining poses (`k15_bear` 37.23 dB, `k05_hall_door` 38.27 dB) were inspected via 8× amplified diffs: **zero missing walls/props/rooms** — 100% of pixel differences come from animated flowing water rapids, swaying hanging vines, and torch flicker.
+
+### Change 2b: Omni Point-Light Specialization, 2-Light Variants, Interior `_nosh_v` Twins, & `litnm_spec_pl1`
+- **Why**: In Helgen Keep and interiors, (1) `litnm_pl*` and `litnm_skin_*_pl*` had no `_nosh_v` vertex twins so they still executed full EVSM shadow projection / vertex `tex2Dlod` indoors, (2) every point light ran `osk_lamp_cone` / `osk_lamp_vec` spotlight divisions and `sqrt` even though >95% of lights are omni (`cone == 0`), (3) draws lit by 2 lights still looped over 4 lights (`lit_pl4_nosh_v` 169 instr, `litnm_pl2_v` 196 instr, 33 TMP), and (4) `litnm_spec_pl2` had no single-light `pl1` twin.
+- **What changed**:
+  - `engine/shaders/inc_common.cg`, `inc_lit_vert.cg`, `inc_litnm_vert.cg`, `inc_litnm_frag.cg` + 34 new specialization wrapper `.cg` files: Added `OSK_PL_OMNI` (zero cone/sqrt math when `cone == 0`), `OSK_PL2_ONLY` (skip lights 2..3 when `<= 2` active lights), `litnm_spec_pl1_*`, and missing `_nosh_v` vertex twins for all static, skinned, and terrain point-light shaders; simplified per-pixel point-light `saturate(dot*rsqrt)` to `max(dot, 0)*rsqrt`.
+  - `engine/gfx/vita/gfx_gxm.c`, `gfx_internal.h`, `gfx_debug.c`, `gfx_program.c`, `gfx_submit.c`: Bumped shader patcher buffer & USSE pools 256→512 KB, widened `vname`/`fname` to 40 chars, tracked per-draw `s_pl_spot[i]`, routed omni shadow-free draws to `gfx_program_pl_omni_q()`, wired all new `_nosh_v` / `litnm_spec_pl1` twins, and skipped specular when `sun_color == 0`.
+  - `engine/app/app.c`: Added `portal_cull.txt=0` / `OSK_PORTAL_CULL=0` A/B toggle after `osk_world_init()`.
+- **GXP instruction wins**: `litnm_pl2_v` 196→74 (`o2`, TMP 33→3) / 104 (`o4`), `litnm_spec_pl2_v` 204→79 (`pl1`) / 85 (`o2`) / 110 (`o4`), `lit_pl4_nosh_v` 169→77 (`pl2`, TMP 17→1) / 110 (`pl4`), `litnm_plv_v` 201→120 (`o`), `litnm_spec_pl1_fast_nosh_f` 30 (was 42), `litnm_pl2_fast_nosh_f` 32→31, `litnm_pl1_fast_nosh_f` 21→20, `lit_skin_pl4_v` 299→233, `litnm_skin_pl2_v` 302→240, `litnm_skin_msn_ss_pl2_v` 343→283.
+- **HARDWARE Results** (`gpu_matrix`, 6 Helgen Keep poses, `ch2b_pl_omni_keep` vs `keep_walk_cull_on`):
+
+| Pose | Ch 2a GPU | Ch 2b GPU | Delta | Ch 2b Scene | PSNR vs Ch 2a |
+|---|---:|---:|---:|---:|---:|
+| `helgen_keep_1` | 23.48 ms | **21.43 ms** | **−2.05 ms** | 26.00 ms | 48.58 dB |
+| `helgen_keep_2` | 19.23 ms | **16.80 ms** | **−2.43 ms** | 18.53 ms | 45.43 dB |
+| `k06_trophy` | 27.20 ms | **23.71 ms** | **−3.50 ms** | 30.30 ms | 43.14 dB |
+| `k07_west_mid` | 24.60 ms | **23.20 ms** | **−1.40 ms** | 28.12 ms | 42.27 dB |
+| `k14_spider` | 13.88 ms | **13.16 ms** | **−0.72 ms** | 14.17 ms | 39.60 dB |
+| `k15_bear` | 21.76 ms | **17.26 ms** | **−4.50 ms** | 21.77 ms | 37.94 dB |

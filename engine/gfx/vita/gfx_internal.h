@@ -110,7 +110,7 @@ typedef struct GfxUniform {
 } GfxUniform;
 
 typedef struct GfxProgram {
-    char vname[32], fname[32];
+    char vname[40], fname[40];
     u8 layout, used, fold_dequant;
     u16 blend;               /* GFX_BLEND_* or GFX_BLEND_NI(src, dst) */
     SceGxmShaderPatcherId vid, fid;
@@ -202,6 +202,9 @@ int gfx_program_nosh(int idx);
 int gfx_program_nosh_q(int idx, int lazy);
 int gfx_program_skin_nosh(int idx);
 int gfx_program_skin_nosh_q(int idx, int lazy);
+/* Omni (no spotlight cone) point-light specialisation of *_nosh point-light programs (two_only = <= 2 lights). */
+int gfx_program_pl_omni(int idx, int two_only);
+int gfx_program_pl_omni_q(int idx, int two_only, int lazy);
 /* T-SNOW (osk/snow.h): projected-snow twin of a static lit / normal-mapped program, opaque or alpha-tested; -1 when none. */
 int gfx_program_snow(int idx);
 int gfx_program_snow_q(int idx, int lazy);

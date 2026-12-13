@@ -58,10 +58,10 @@ const char *gfx_dbg_legacy_vs(const char *vs) {
 static int build_variant(int idx, u32 f) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used || !p->abi || !(f & GFX_DBG_PROGRAM_FLAGS)) return idx;
-    char vs[32], fs[32];
+    char vs[40], fs[40];
     memcpy(vs, p->vname, sizeof vs);
     memcpy(fs, p->fname, sizeof fs);
-    vs[31] = fs[31] = 0;
+    vs[39] = fs[39] = 0;
     if (f & OSK_GFX_DBG_NO_SPECULAR) {
         swap_name(vs, "litnm_spec_v", "litnm_v");
         swap_name(vs, "litnm_spec_plv_v", "litnm_plv_v");

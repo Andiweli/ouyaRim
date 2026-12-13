@@ -1,0 +1,4 @@
+/* terrain_pl4_nosh_v.cg - generated point-light / shadow-free specialisation. */
+#define OSK_PL4 1
+#define OSK_NO_SHADOW 1
+#include "terrain_v.cg"

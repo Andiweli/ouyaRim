@@ -108,6 +108,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
 static u64 s_keys[2][GFX_MAX_DRAWS];
 static u16 s_idx[2][GFX_MAX_DRAWS];
 static u8 s_pl[GFX_MAX_DRAWS]; /* T-E6: per draw-list item, a frame point light reaches the draw */
+static u8 s_pl_spot[GFX_MAX_DRAWS]; /* 1 = at least one active light on this draw has a spotlight cone (w != 0) */
 static u8 s_at[GFX_MAX_DRAWS]; /* T-NEON2 (Plan #7): alpha-tested (discard) item for governor at_us */
 static u8 s_nospec[GFX_MAX_DRAWS]; /* T-NEON2 (Plan #7): static specular draw dropped beyond spec_dist */
 static u8 s_nosh[GFX_MAX_DRAWS];   /* 1 = use shadow-free twin (interior / night / outside shadow box) */
@@ -318,6 +319,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         int nsh = gfx_program_nosh_q(p, lazy);
         if (nsh == -2) return -2;
         if (nsh >= 0) p = nsh;
+        if (s_pl[i] && !s_pl_spot[i]) { /* Omni lights (w==0): skip spotlight cone/sqrt divisions + unused slots 2..3 */
+            int om = gfx_program_pl_omni_q(p, (s_pl[i] & ~3u) == 0, lazy);
+            if (om == -2) return -2;
+            if (om >= 0) p = om;
+        }
     }
     if ((s_fade[i] & 0xFFu) < 255u) { /* Interleaved Gradient Noise (IGN) cross-fade at 1:1 scale */
         int dt = gfx_program_dither_q(p, lazy);
@@ -1617,6 +1623,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     s_at[i] = 0;
     s_pf[i] = 0;
     s_pl[i] = 0;
+    s_pl_spot[i] = 0;
     s_pl_shed[i] = 0;
     s_plv[i] = 0;
     s_lkey[i] = 0;
@@ -1661,14 +1668,22 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                 }
                 s_lkey[i] = key;
                 s_pl[i] = (u8)((1u << osk_lset_count(key)) - 1u); /* lights in slots 0.. */
-                if (!key) s_plv[i] = 0;
+                if (!key) {
+                    s_plv[i] = 0;
+                } else {
+                    for (OskLsetKey tk = key; tk; tk >>= 8)
+                        if (c->ls->cone[(u32)(tk & 255u) >> OSK_LSET_WSHIFT] != 0.0f) { s_pl_spot[i] = 1; break; }
+                }
             } else if (it->bones) {
                 s_actor_pl_culled[i] = 1;
             }
         }
-    } else if (c->npl && d->program_pl >= 0 && !skip_day_shv_pl)
+    } else if (c->npl && d->program_pl >= 0 && !skip_day_shv_pl) {
         s_pl[i] = c->pl_framewide ? (u8)((1u << c->npl) - 1u)
                                   : draw_point_lit(it, m, d, c->view, c->npl, c->actor_pl_cull, &s_actor_pl_culled[i]);
+        for (u32 l = 0; l < c->npl && !s_pl_spot[i]; l++)
+            if ((s_pl[i] >> l & 1u) && c->view->point_lights[l][8] != 0.0f) s_pl_spot[i] = 1;
+    }
     u32 tris = d->index_count / 3;
     if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
     s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u; /* T-NEON2 (Plan #7): governor at_us */
@@ -1677,8 +1692,10 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST ||
                             (pass == OSK_PASS_TRANSLUCENT && !it->particles && m->sphere[3] < 160.0f)) &&
                !it->lod && !it->bones && !d->vb2;
-    /* T-NEON2 (Plan #7, spec_dist.txt): drop specular on static meshes whose nearest sphere point exceeds spec_dist */
-    if (c->spec_dist > 0.0f && !it->bones && !d->vb2 && d->program >= 0) {
+    /* T-NEON2 (Plan #7, spec_dist.txt): drop specular on static meshes when directional light is black or beyond spec_dist */
+    if (!it->bones && !d->vb2 && d->program >= 0 &&
+        (c->spec_dist > 0.0f || (c->view->sun_color[0] + c->view->sun_color[1] + c->view->sun_color[2] < 1e-4f))) {
+        const int zero_sun = (c->view->sun_color[0] + c->view->sun_color[1] + c->view->sun_color[2] < 1e-4f);
         const int solid = at_solid_on(d) && s_at_solid == 2;
         int base_p = solid ? d->program_solid - 1 : d->program;
         if (s_pl[i]) {
@@ -1698,19 +1715,23 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             return 0;
         }
         if (ns >= 0) {
-            const f32 *W = it->world;
-            f32 cx = m->sphere[0], cy = m->sphere[1], cz = m->sphere[2], r = m->sphere[3];
-            if (W) {
-                f32 sx = W[0] * cx + W[1] * cy + W[2] * cz + W[3];
-                f32 sy = W[4] * cx + W[5] * cy + W[6] * cz + W[7];
-                f32 sz = W[8] * cx + W[9] * cy + W[10] * cz + W[11];
-                cx = sx; cy = sy; cz = sz;
-                f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
-                if (s2 > 0.0f) r *= sqrtf(s2);
+            if (zero_sun) {
+                s_nospec[i] = 1;
+            } else {
+                const f32 *W = it->world;
+                f32 cx = m->sphere[0], cy = m->sphere[1], cz = m->sphere[2], r = m->sphere[3];
+                if (W) {
+                    f32 sx = W[0] * cx + W[1] * cy + W[2] * cz + W[3];
+                    f32 sy = W[4] * cx + W[5] * cy + W[6] * cz + W[7];
+                    f32 sz = W[8] * cx + W[9] * cy + W[10] * cz + W[11];
+                    cx = sx; cy = sy; cz = sz;
+                    f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+                    if (s2 > 0.0f) r *= sqrtf(s2);
+                }
+                f32 dx = cx - c->view->cam_pos[0], dy = cy - c->view->cam_pos[1], dz = cz - c->view->cam_pos[2];
+                f32 lim = c->spec_dist + (r > 0.0f ? r : 0.0f);
+                if (dx * dx + dy * dy + dz * dz > lim * lim) s_nospec[i] = 1;
             }
-            f32 dx = cx - c->view->cam_pos[0], dy = cy - c->view->cam_pos[1], dz = cz - c->view->cam_pos[2];
-            f32 lim = c->spec_dist + (r > 0.0f ? r : 0.0f);
-            if (dx * dx + dy * dy + dz * dz > lim * lim) s_nospec[i] = 1;
         }
     }
     f32 ak_act = 0.0f;

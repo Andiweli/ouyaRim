@@ -607,7 +607,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     }
 
     /* ---- shader patcher ---- */
-    const u32 pbuf_size = 256u << 10, pusse_size = 256u << 10;
+    const u32 pbuf_size = 512u << 10, pusse_size = 512u << 10;
     GfxMem pbuf;
     if (gfx_mem_alloc(pbuf_size, 4096, GFX_POOL_MAIN, &pbuf)) return OSK_ERR_NOMEM;
     g_gfx.patcher_bytes = pbuf_size;

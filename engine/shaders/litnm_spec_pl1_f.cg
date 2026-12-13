@@ -1,0 +1,4 @@
+/* litnm_spec_pl1_f.cg - generated point-light / shadow-free specialisation. */
+#define OSK_SPEC 1
+#define OSK_PL1 1
+#include "inc_litnm_frag.cg"

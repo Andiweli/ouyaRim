@@ -319,7 +319,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     if ((p->model.param && (!p->model.f32 || p->model.comps < 12)) ||
         (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4 &&
                                             !cut_draw))) ||
-        (p->model.param && p->draw.param && strcmp(vname, "terrain_pl4_v")) || (cut_draw != (p->cut.param != NULL)) ||
+        (p->model.param && p->draw.param && strncmp(vname, "terrain_pl4_", 12)) || (cut_draw != (p->cut.param != NULL)) ||
         (p->cut.param && (!p->cut.f32 || p->cut.comps != 4))) {
         GFX_LOGE("program %s + %s: needs uModel float4[3] or uDraw float4[%d|%d] in the default uniform buffer (uDraw[%d] "
                  "with a fragment float4 uCut)", vname, fname, OSK_D_COUNT, OSK_D_COUNT_EYE, OSK_D_COUNT_CUT);
@@ -358,7 +358,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_")) ? 4u
               : (strstr(vname, "_pl2_") || strstr(fname, "_pl2_")) ? 2u
               : p->is_pl1 ? 1u : 0u;
-    p->fast_f = strstr(fname, "_fast_f") != NULL ? 1u : 0u;
+    p->fast_f = strstr(fname, "_fast_") != NULL ? 1u : 0u;
     p->dbg_skip = program_skip_bits(p);
     p->used = 1;
     GFX_LOGI("program %d: %s + %s layout %d blend %d (vdef %u B, fdef %u B%s%s)", free_slot, vname, fname, layout, blend,
@@ -445,6 +445,7 @@ static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON
 static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GFX_MAX_PROGRAMS]; /* T-NEON2 */
 static s16 s_nosh[GFX_MAX_PROGRAMS]; /* shadow-free twins for interiors / night / out-of-shadow-box */
 static s16 s_skin_nosh[GFX_MAX_PROGRAMS]; /* shadow-free vertex+frag twins for out-of-box / interior / night skinned actors */
+static s16 s_pl_omni[GFX_MAX_PROGRAMS], s_pl_omni2[GFX_MAX_PROGRAMS]; /* omni (w==0) point-light twins (4-light / 2-light) */
 static s16 s_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
 static s16 s_snow[GFX_MAX_PROGRAMS]; /* T-SNOW */
 
@@ -597,6 +598,7 @@ int gfx_program_fast_frag(int idx) {
             {"litnm_pl2_f", "litnm_pl2_fast_f"},
             {"litnm_spec_pl2_f", "litnm_spec_pl2_fast_f"},
             {"litnm_pl1_f", "litnm_pl1_fast_f"},
+            {"litnm_spec_pl1_f", "litnm_spec_pl1_fast_f"},
             {"litnm_tint_f", "litnm_tint_fast_f"},
             {"litnm_facegen_f", "litnm_facegen_fast_f"},
             {"litnm_tint_ss_f", "litnm_tint_ss_fast_f"},
@@ -635,6 +637,8 @@ int gfx_program_pl1(int idx) {
                 if (!strcmp(p->vname, "litnm_pl2_v")) { vs = "litnm_pl1_v"; fs = "litnm_pl1_f"; }
                 else if (!strcmp(p->vname, "litnm_skin_pl2_v")) { vs = "litnm_skin_pl1_v"; fs = "litnm_pl1_f"; }
                 else if (!strcmp(p->vname, "litnm_skin_msn_pl2_v")) { vs = "litnm_skin_msn_pl1_v"; fs = "litnm_pl1_f"; }
+            } else if (!strcmp(p->fname, "litnm_spec_pl2_f") && !strcmp(p->vname, "litnm_spec_pl2_v")) {
+                vs = "litnm_spec_pl1_v"; fs = "litnm_spec_pl1_f";
             }
         }
         int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;
@@ -746,24 +750,33 @@ int gfx_program_nosh(int idx) {
                 else if (!strcmp(p->fname, "lit_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_at_nosh_f"; }
             } else if (!strcmp(p->vname, "foliage_shv_v")) {
                 vs = "foliage_nosoft_v"; fs = p->fname;
-            } else if (!strcmp(p->vname, "terrain_v")) {
-                if (!strcmp(p->fname, "terrain_f")) { vs = "terrain_nosh_v"; fs = "terrain_nosh_f"; }
-                else if (!strcmp(p->fname, "terrain4_f")) { vs = "terrain_nosh_v"; fs = "terrain4_nosh_f"; }
-                else if (!strcmp(p->fname, "terrain3_f")) { vs = "terrain_nosh_v"; fs = "terrain3_nosh_f"; }
-                else if (!strcmp(p->fname, "terrain2_f")) { vs = "terrain_nosh_v"; fs = "terrain2_nosh_f"; }
-                else if (!strcmp(p->fname, "terrain1_f")) { vs = "terrain_nosh_v"; fs = "terrain1_nosh_f"; }
+            } else if (!strcmp(p->vname, "terrain_v") || !strcmp(p->vname, "terrain_pl4_v")) {
+                const char *tv = !strcmp(p->vname, "terrain_pl4_v") ? "terrain_pl4_nosh_v" : "terrain_nosh_v";
+                if (!strcmp(p->fname, "terrain_f")) { vs = tv; fs = "terrain_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain4_f")) { vs = tv; fs = "terrain4_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain3_f")) { vs = tv; fs = "terrain3_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain2_f")) { vs = tv; fs = "terrain2_nosh_f"; }
+                else if (!strcmp(p->fname, "terrain1_f")) { vs = tv; fs = "terrain1_nosh_f"; }
             } else if (!strcmp(p->fname, "litnm_fast_f")) {
-                vs = !strcmp(p->vname, "litnm_v") ? "litnm_nosh_v" : p->vname;
+                vs = !strcmp(p->vname, "litnm_v") ? "litnm_nosh_v"
+                   : !strcmp(p->vname, "litnm_plv_v") ? "litnm_plv_nosh_v" : p->vname;
                 fs = "litnm_fast_nosh_f";
             } else if (!strcmp(p->fname, "litnm_spec_fast_f")) {
-                vs = !strcmp(p->vname, "litnm_spec_v") ? "litnm_spec_nosh_v" : p->vname;
+                vs = !strcmp(p->vname, "litnm_spec_v") ? "litnm_spec_nosh_v"
+                   : !strcmp(p->vname, "litnm_spec_plv_v") ? "litnm_spec_plv_nosh_v" : p->vname;
                 fs = "litnm_spec_fast_nosh_f";
             } else if (!strcmp(p->fname, "litnm_pl1_fast_f")) {
-                vs = p->vname; fs = "litnm_pl1_fast_nosh_f";
+                vs = !strcmp(p->vname, "litnm_pl1_v") ? "litnm_pl1_nosh_v" : p->vname;
+                fs = "litnm_pl1_fast_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_spec_pl1_fast_f")) {
+                vs = !strcmp(p->vname, "litnm_spec_pl1_v") ? "litnm_spec_pl1_nosh_v" : p->vname;
+                fs = "litnm_spec_pl1_fast_nosh_f";
             } else if (!strcmp(p->fname, "litnm_pl2_fast_f")) {
-                vs = p->vname; fs = "litnm_pl2_fast_nosh_f";
+                vs = !strcmp(p->vname, "litnm_pl2_v") ? "litnm_pl2_nosh_v" : p->vname;
+                fs = "litnm_pl2_fast_nosh_f";
             } else if (!strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
-                vs = p->vname; fs = "litnm_spec_pl2_fast_nosh_f";
+                vs = !strcmp(p->vname, "litnm_spec_pl2_v") ? "litnm_spec_pl2_nosh_v" : p->vname;
+                fs = "litnm_spec_pl2_fast_nosh_f";
             } else if (p->bones.param && !strcmp(p->fname, "lit_f")) {
                 vs = p->vname; fs = "lit_nosh_f";
             } else if (p->bones.param && !strcmp(p->fname, "lit_at_f")) {
@@ -798,12 +811,26 @@ int gfx_program_skin_nosh(int idx) {
         const char *vs = NULL, *fs = p->fname;
         if (p->abi && p->bones.param) {
             if (!strcmp(p->vname, "litnm_skin_v")) vs = "litnm_skin_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_pl1_v")) vs = "litnm_skin_pl1_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_pl2_v")) vs = "litnm_skin_pl2_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_plv_v")) vs = "litnm_skin_plv_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_msn_ss_v")) vs = "litnm_skin_msn_ss_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_ss_pl2_v")) vs = "litnm_skin_msn_ss_pl2_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_ss_plv_v")) vs = "litnm_skin_msn_ss_plv_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_tint_ss_v")) vs = "litnm_skin_tint_ss_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_tint_ss_pl2_v")) vs = "litnm_skin_tint_ss_pl2_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_tint_ss_plv_v")) vs = "litnm_skin_tint_ss_plv_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_tint_ss_pl2_v")) vs = "litnm_skin_msn_tint_ss_pl2_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_tint_ss_plv_v")) vs = "litnm_skin_msn_tint_ss_plv_nosh_v";
             else if (!strcmp(p->vname, "lit_skin_v")) vs = "lit_skin_nosh_v";
+            else if (!strcmp(p->vname, "lit_skin_pl1_v")) vs = "lit_skin_pl1_nosh_v";
+            else if (!strcmp(p->vname, "lit_skin_pl4_v")) vs = "lit_skin_pl4_nosh_v";
             else if (!strcmp(p->vname, "lit_skin_hair_v")) vs = "lit_skin_hair_nosh_v";
+            else if (!strcmp(p->vname, "lit_skin_hair_pl4_v")) vs = "lit_skin_hair_pl4_nosh_v";
             if (vs) {
                 if (!strcmp(fs, "litnm_fast_f")) fs = "litnm_fast_nosh_f";
+                else if (!strcmp(fs, "litnm_pl1_fast_f")) fs = "litnm_pl1_fast_nosh_f";
+                else if (!strcmp(fs, "litnm_pl2_fast_f")) fs = "litnm_pl2_fast_nosh_f";
                 else if (!strcmp(fs, "lit_f")) fs = "lit_nosh_f";
                 else if (!strcmp(fs, "lit_at_f")) fs = "lit_at_nosh_f";
             }
@@ -819,6 +846,37 @@ int gfx_program_skin_nosh_q(int idx, int lazy) {
     if (!p || !p->used) return -1;
     if (!s_skin_nosh[idx] && !lazy) return -2;
     return gfx_program_skin_nosh(idx);
+}
+
+/* Omni (w==0, no spotlight cone) point-light twins of shadow-free static point-light programs. */
+int gfx_program_pl_omni(int idx, int two_only) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    s16 *tab = two_only ? s_pl_omni2 : s_pl_omni;
+    if (!tab[idx]) {
+        const char *vs = NULL;
+        if (p->abi) {
+            if (!strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_o_nosh_v";
+            else if (!strcmp(p->vname, "lit_pl4_nosh_v")) vs = two_only ? "lit_pl2_o_nosh_v" : "lit_pl4_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl1_nosh_v")) vs = "litnm_pl1_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = "litnm_plv_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = "litnm_spec_plv_o_nosh_v";
+        }
+        int t = vs ? twin_get(vs, p->fname, p->layout, p->blend) : -1;
+        tab[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return tab[idx] > 0 ? tab[idx] - 1 : -1;
+}
+
+int gfx_program_pl_omni_q(int idx, int two_only, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    s16 *tab = two_only ? s_pl_omni2 : s_pl_omni;
+    if (!tab[idx] && !lazy) return -2;
+    return gfx_program_pl_omni(idx, two_only);
 }
 
 /* T-SNOW: projected-snow twin. The per-vertex lit family gets lit_snow*_f, the
@@ -1173,5 +1231,7 @@ void gfx_programs_shutdown(void) {
     memset(s_no_spec, 0, sizeof s_no_spec);
     memset(s_nosh, 0, sizeof s_nosh);
     memset(s_skin_nosh, 0, sizeof s_skin_nosh);
+    memset(s_pl_omni, 0, sizeof s_pl_omni);
+    memset(s_pl_omni2, 0, sizeof s_pl_omni2);
     memset(s_snow, 0, sizeof s_snow);
 }
