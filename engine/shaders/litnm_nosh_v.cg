@@ -1,0 +1,3 @@
+/* Normal-mapped near tier without near shadow map (out-of-shadow-box / interiors / night). Pair with litnm_fast_nosh_f. */
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_obj.cg"

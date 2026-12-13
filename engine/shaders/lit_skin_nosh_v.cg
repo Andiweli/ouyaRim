@@ -1,0 +1,4 @@
+/* Skinned per-vertex lit shader without vertex shadow lookup (out-of-shadow-box / interiors / night). */
+#define OSK_SKIN 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_vert.cg"

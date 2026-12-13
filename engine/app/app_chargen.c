@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "game/player_body.h"
 #include "platform/file.h"
+#include "quest/quest.h"
 
 static struct {
     int ready;
@@ -50,6 +51,10 @@ void app_chargen_shutdown(void) {
 
 void osk_app_set_player_look(const OskCgLook *l) {
     if (!C.ready) return;
+    if (l && osk_cg_look_valid(l) && C.built.count && memcmp(&C.look, l, sizeof C.look) == 0) {
+        osk_quest_set_player_race(osk_quest_app_sys(), C.look.race, C.look.female);
+        return;
+    }
     OskCgBuilt old = C.built; /* keep the old meshes referenced until the body has switched (no flash of nothing) */
     memset(&C.built, 0, sizeof C.built);
     if (l && osk_cg_look_valid(l)) {
@@ -60,6 +65,7 @@ void osk_app_set_player_look(const OskCgLook *l) {
         memset(&C.look, 0, sizeof C.look);
     }
     C.rev++;
+    osk_quest_set_player_race(osk_quest_app_sys(), C.look.race, C.look.female);
     app_skills_set_race(C.look.race); /* T-SKILLS: the race's skill boosts (0 = the default race) */
     osk_app_refresh_body(); /* switches the body to the new keys (the old ones are released by the body) */
     for (u32 i = 0; i < old.count; i++) osk_body_alias_mesh(old.key[i], 0);
@@ -158,8 +164,10 @@ int osk_app_take_race_menu_request(int *new_game) {
 
 void osk_app_race_menu_closed(void) {
     RQ.open = 0;
+    osk_quest_set_player_race(osk_quest_app_sys(), C.look.race, C.look.female);
     osk_app_refresh_body(); /* worn head gear back on */
-    OSK_LOGI("chargen: race menu closed, look %s", C.look.race ? C.look.name : "(default)");
+    OSK_LOGI("chargen: race menu closed, look %s (race %08x, female %d)", C.look.race ? C.look.name : "(default)",
+             (unsigned)C.look.race, (int)C.look.female);
 }
 
 int osk_app_race_menu_open(void) { return RQ.open; }

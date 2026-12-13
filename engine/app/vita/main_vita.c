@@ -897,6 +897,9 @@ static void auto_run_check(OskRouteState route, int gm) {
     if (gm && !osk_gpu_matrix_done()) return;
     if (tour && !RM.tour_done) return;
     AUTO.done = 1;
+    osk_prof_export_csv("ux0:data/opensk/frames.csv");
+    osk_prof_export_json("ux0:data/opensk/frames.json");
+    osk_mem_report();
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
         fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\nmenus %d\n", OSK_BUILD_ID,
@@ -1328,6 +1331,11 @@ int main(void) {
     const OskAppFrame *F = NULL;
     OskUiContext ctx;
     memset(&ctx, 0, sizeof ctx);
+    unsigned dialogue_demo_ref = 0;
+    {
+        FILE *df = fopen("ux0:data/opensk/dialogue_demo.txt", "r");
+        if (df) { if (fscanf(df, "%x", &dialogue_demo_ref) != 1) dialogue_demo_ref = 0; fclose(df); }
+    }
     for (;;) {
         u64 now = osk_time_us();
         const f32 raw_ms = (f32)(now - last) * 1e-3f;
@@ -1359,8 +1367,9 @@ int main(void) {
             }
         }
 
-        /* T-RT: menus, loading and captures use gfx / the world outside osk_app_frame: serial frames */
-        if (osk_gfx_rt_on() && (osk_ui_active() || osk_app_magic_menu_open() || osk_app_race_menu_open() || RM.open || gm ||
+        /* T-RT: menus, loading and captures use gfx / the world outside osk_app_frame: serial frames
+         * (RaceMenu only reads/writes CPU UI state in rm_frame and syncs via osk_gfx_rt_record before rm_draw). */
+        if (osk_gfx_rt_on() && (osk_ui_active() || osk_app_magic_menu_open() || gm ||
                                 CAP.on || S.pending_slot >= 0 || (F && F->transition != OSK_APP_TRANSITION_NONE)))
             osk_gfx_rt_sync();
 
@@ -1495,13 +1504,8 @@ int main(void) {
 
         osk_prof_frame_begin();
         OSK_ZONE_BEGIN("frame_sim");
-        if (frame == 600 && !route_owns_input && !osk_app_combat_info()->autoplay) { /* Q2 demo (opt-in): talk to
-                                       * the ACHR named in dialogue_demo.txt (not during routes or G1 combat captures) */
-            FILE *df = fopen("ux0:data/opensk/dialogue_demo.txt", "r");
-            unsigned demo_ref = 0;
-            if (df) { if (fscanf(df, "%x", &demo_ref) != 1) demo_ref = 0; fclose(df); }
-            if (demo_ref) OSK_LOGI("dialogue demo: talk to %08x -> %d", demo_ref, osk_dialogue_begin(demo_ref));
-        }
+        if (frame == 600 && dialogue_demo_ref && !route_owns_input && !osk_app_combat_info()->autoplay) /* Q2 demo (opt-in) */
+            OSK_LOGI("dialogue demo: talk to %08x -> %d", dialogue_demo_ref, osk_dialogue_begin(dialogue_demo_ref));
         if (frame > 600 && !route_owns_input && osk_dialogue_active() && frame % 240 == 0) { /* demo: confirm (next line / first topic) */
             in.pressed |= OSK_BTN_CROSS;
             const OskDialogueView *dv = osk_dialogue_view();
@@ -1736,11 +1740,7 @@ int main(void) {
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
         }
-        if (route != OSK_ROUTE_RUNNING && !gm && frame == 1800) { /* one minute in: export the profile for regression tooling */
-            osk_prof_export_csv("ux0:data/opensk/frames.csv");
-            osk_prof_export_json("ux0:data/opensk/frames.json");
-            osk_mem_report();
-        }
+        /* Export profile at benchmark end (auto_run_check), not synchronously at frame 1800 (caused a 448ms stutter). */
     }
     return 0;
 }

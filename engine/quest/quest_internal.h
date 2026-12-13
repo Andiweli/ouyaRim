@@ -323,18 +323,20 @@ struct OskQuestSys {
     struct {
         u32 cart, horse;
         f32 heading;               /* drawn yaw of the cart (= rot[2]); riders turn with it */
+        f32 horse_heading;         /* live travel heading of the tethered horse */
         f32 tow;                   /* T-INTROVIS: path distance horse -> front axle (cart origin), fixed at tether time */
         f32 last[3];               /* horse position at the previous update (teleport check) */
         f32 rear[3];               /* tractor-trailer trailing rear axle world position */
         f32 pos[3], rot[3];        /* smoothed cart origin + REFR rotation (pitch, roll, yaw) */
+        f32 wheel_z[2];            /* last grounded front/rear axle Z (avoids path_z fallback on slopes) */
         f32 zv, rv[3];             /* spring velocities: height, rotation */
-        u8 settled, row, pad_t[2]; /* settled 0: snap the springs to their targets on the next update; row: whose ground is felt for next */
+        u8 settled, row, frozen, horse_moving; /* settled 0: snap springs; frozen: Motion_Keyframed/Fixed */
         f32 lie[3][2];             /* the ground under each row's left and right wheel, above the path's height there */
         f32 trail[OSK_Q_TRAIL][3]; /* the horse's walked path (ring, >= 16 units apart); both axles roll along it */
         u32 trail_n, trail_head;
     } tethers[OSK_Q_TETHERS];
     u32 ntethers;
-    struct { u32 ref, idle; } idle_play[OSK_Q_RIDERS]; /* T-INTROVIS: Actor.PlayIdle of riders (cart idles) */
+    struct { u32 ref, idle; f32 started; } idle_play[OSK_Q_RIDERS]; /* T-INTROVIS: Actor.PlayIdle of riders (cart idles) */
     u32 nidle_play;
     struct { u32 ref; f32 t, pos[3], rot[3]; u8 at; } pose[4]; /* Helgen's block: who plays what there */
     u32 npose;
@@ -417,6 +419,8 @@ const u32 *osk_q_flst_entries(const OskQuestSys *qs, u32 list, u32 *count);
 int osk_q_alias_faction(OskQuestSys *qs, u32 actor, u32 faction); /* QAFC (quest_ai.c) */
 void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle); /* Actor.SetVehicle (quest_ai.c), 0 = get off */
 void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse);        /* ObjectReference.TetherToHorse */
+void osk_q_untether_horse(OskQuestSys *qs, u32 horse);          /* remove tether when horse is disabled */
+void osk_q_ai_cond_state(const OskQuestSys *qs, u32 ref, int *moving, int *sitting, int *flying_state);
 u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
 void osk_q_bind_natives(OskQuestSys *qs);
 void osk_q_more_natives(OskQuestSys *qs);
@@ -509,6 +513,7 @@ void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimatio
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
 void osk_q_combat_over(OskQuestSys *qs, u32 actor);
 void osk_q_set_disabled(OskQuestSys *qs, u32 ref, int dis); /* ObjectReference.Disable / Enable */
+void osk_q_set_motion_type(OskQuestSys *qs, u32 ref, s32 mode); /* ObjectReference.SetMotionType (Keyframed/Fixed freezes cart) */
 int osk_q_destruction_stage(const OskQuestSys *qs, u32 ref);
 void osk_q_clear_destruction(OskQuestSys *qs, u32 ref);
 const OskRecActv *osk_q_actv(const OskQuestSys *qs, u32 ref); /* T-QUEST8: its base's 'ACTV' row */

@@ -286,7 +286,7 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
     return n;
 }
 
-static int visible(const f32 c[3]) { return c[0] > 1.0f / 255.0f || c[1] > 1.0f / 255.0f || c[2] > 1.0f / 255.0f; }
+static int visible(const f32 c[3]) { return c[0] > 0.03f || c[1] > 0.03f || c[2] > 0.03f; }
 
 /* The stars and the moons. The dome already carries the grade's offset, so these added layers get its matrix only: the
  * stars per channel as the clouds (they cover the sky, 2 instructions), the moons exactly: skymoon_f adds the luminance

@@ -39,9 +39,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           half4 aSun,
 #endif
           OSK_DRAW_PARAMS
-#if defined(OSK_TREE) || defined(OSK_VERT_SHADOW)
-          uniform sampler2D uSunMap : TEXUNIT0,
-#endif
 #ifdef OSK_VERT_SHADOW
           uniform sampler2D uShadowMap : TEXUNIT1,
 #endif
@@ -56,11 +53,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
           out half4 vFog : TEXCOORD2
-#ifdef OSK_SNOW
-          , out half vSnowW : TEXCOORD3 /* the share that is snow hereabouts (lit_snow_f) */
-#endif
 #if !defined(OSK_LOD_SNOW_PX) && !defined(OSK_NO_SHADOW)
+#ifdef OSK_SNOW
+          , out half4 vSun : TEXCOORD6 /* a = snow coverage (osk_snow_mean) */
+#else
           , out half3 vSun : TEXCOORD6
+#endif
           , out float3 vShPos : TEXCOORD7
 #endif
           )
@@ -133,10 +131,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     /* Low ground shrubs, ferns & Whiterun yellow tundra grass (non-casting, height < 240 u):
      * full real-time EVSM shadows per vertex (0 fragment cost, zero coarse sunmap mismatch inside shadow box!). */
     sun_part *= osk_shadow_vert_vis(cpos, uShadowMap);
-#elif defined(OSK_TREE)
-    /* Tall swaying trees (matches Skyrim bTreesReceiveShadows=0: zero pine self-shadow flicker!). */
-    sun_part *= osk_sunmap_vert_vis(cpos, uSunMap);
 #endif
+    /* Note: tall swaying trees (OSK_TREE) already receive macro mountain sun visibility via world.c sun_shade
+     * (osk_sunmap_sample), avoiding 30k-60k redundant per-vertex tex2Dlod(uSunMap) stalls and double-darkening! */
 #ifdef OSK_TREE
     alpha *= (half)osk_tree_near_fade(cpos.w); /* T-GLITCH3: no screen-filling leaf card at the camera */
 #endif
@@ -151,15 +148,23 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vLight = half4((half3)((amb_part + sun_part) * (1.0 - w)) * k, alpha);
 #elif defined(OSK_NO_SHADOW)
     half3 k = aColor.rgb * vFog.a;
+#ifdef OSK_SNOW
+    /* Fold projected snow into vFog/vLight in the vertex shader so shadow-free snow uses standard lit_nosh_f / lit_at_nosh_f (0 extra frag ops!). */
+    float sw = osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w);
+    vFog.rgb += (half3)((amb_part + sun_part) * OSK_SNOW_RGB * sw) * k;
+    vLight = half4((half3)((amb_part + sun_part) * (1.0 - sw)) * k, alpha);
+#else
     vLight = half4((half3)(amb_part + sun_part) * k, alpha);
+#endif
 #else
     half3 k = aColor.rgb * vFog.a;
     float k_sh;
     osk_shadow_vs_evsm_ndl(cpos, ndl, vShPos, k_sh);
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
+#ifdef OSK_SNOW
+    vSun = half4((half3)(sun_part * k_sh) * k, (half)(osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w)));
+#else
     vSun = (half3)(sun_part * k_sh) * k;
 #endif
-#ifdef OSK_SNOW
-    vSnowW = (half)(osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w));
 #endif
 }

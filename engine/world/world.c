@@ -1849,12 +1849,12 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     const int hourly = (sun & OSK_SUNSHADE_BY_HOUR) != 0;
     u8 shade = (u8)((hourly ? sun >> (2u * W.shade_hour) & 3u : sun & 3u) * 85u);
     if (W.mode == MODE_EXTERIOR && !lod && !shade) {
-        /* Dynamic Skyrim-style macro mountain/valley sun visibility (O(1) L1-cached grid lookup). */
+        /* Dynamic Skyrim-style macro mountain/valley sun visibility (smooth 15-level quantisation, O(1) L1 lookup). */
         f32 mvis = osk_sunmap_sample(world[3], world[7]);
-        if (mvis < 0.90f) {
-            u32 q = (u32)((1.0f - mvis) * 3.0f + 0.5f);
-            if (q > 3u) q = 3u;
-            shade = (u8)(q * 85u);
+        if (mvis < 0.96f) {
+            u32 q = (u32)((1.0f - mvis) * 15.0f + 0.5f);
+            if (q > 15u) q = 15u;
+            shade = (u8)(q * 17u);
         }
     }
     W.stats.refs_shaded += shade != 0;
@@ -2330,8 +2330,13 @@ static inline int pvs_hidden(u32 obj) {
 void osk_world_set_occ_neon(int enabled) { WO.neon_on = enabled != 0; }
 int osk_world_occ_neon_active(void) { return WO.neon_ready && WO.neon_on && !WO.off; }
 int osk_world_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]) {
-    if (!WO.neon_ready || !WO.neon_on || WO.off || W.cfg.occlusion_measure) return 0;
-    return osk_occ_neon_test_aabb(mn, mx);
+    if (WO.off || W.cfg.occlusion_measure) return 0;
+    if (WO.neon_ready && WO.neon_on) return osk_occ_neon_test_aabb(mn, mx);
+    if (OA.buf && OA.use) {
+        const int h = osk_occ_neon_test_pub_aabb(mn, mx, 1.5f);
+        return h == 1 || (h == 2 && OA.use_edge);
+    }
+    return 0;
 }
 
 static void occ_neon_load(void) {
@@ -2455,7 +2460,10 @@ static void oa_begin(const OskFrameView *v) {
     } else {
         if (OA.stall_frames >= 300u) OSK_LOGI("T-CORE3: the occlusion thread answers again");
         OA.stall_frames = 0;
-        if (st > 0) oa_take_results();
+        if (st > 0) {
+            oa_take_results();
+            osk_occ_neon_publish();
+        }
         if (W.hdr && W.hdr->lod_count > OA.lod_cap) {
             u32 *p = (u32 *)oskshim_alloc((size_t)W.hdr->lod_count * sizeof(u32)); /* zeroed */
             if (p) {

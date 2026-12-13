@@ -1,0 +1,4 @@
+/* T-SNOW: shadow-free lit_snow_v (3 varyings + vSnowW, full sun lighting, zero shadow math). */
+#define OSK_SNOW 1
+#define OSK_NO_SHADOW 1
+#include "lit_v.cg"

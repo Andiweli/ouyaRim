@@ -1,0 +1,4 @@
+/* T-SNOW: shadow-free twin of lit_snow_f (outside shadow box / interiors / night). */
+#define OSK_SNOW 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_frag.cg"

@@ -1,0 +1,4 @@
+/* Normal-mapped + sun specular without near shadow map (out-of-shadow-box / interiors / night). Pair with litnm_spec_fast_nosh_f. */
+#define OSK_SPEC 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_obj.cg"

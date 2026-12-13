@@ -29,7 +29,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
-#define GFX_MAX_PROGRAMS 384   /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2 twins add programs on demand */
+#define GFX_MAX_PROGRAMS 512   /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh twins (9-bit sort_prog = 0..511) */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -200,6 +200,8 @@ int gfx_program_no_spec(int idx);
 int gfx_program_no_spec_q(int idx, int lazy);
 int gfx_program_nosh(int idx);
 int gfx_program_nosh_q(int idx, int lazy);
+int gfx_program_skin_nosh(int idx);
+int gfx_program_skin_nosh_q(int idx, int lazy);
 /* T-SNOW (osk/snow.h): projected-snow twin of a static lit / normal-mapped program, opaque or alpha-tested; -1 when none. */
 int gfx_program_snow(int idx);
 int gfx_program_snow_q(int idx, int lazy);

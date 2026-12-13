@@ -193,8 +193,10 @@ float3 osk_point_lights(float3 wp, float3 n)
 }
 
 #ifdef OSK_SKIN
-/* Linear blend skinning (osk/skin.h): palette rows in the vertex default uniform buffer, written per draw
- * by gfx after uModel. The 4 bone matrices are blended first (12 dynamically indexed loads + 12 MADs)
+/* Linear blend skinning (osk/skin.h): palette rows in the vertex default uniform buffer, written
+ * by gfx after uModel (on PowerVR SGX543 default-buffer uniforms stay in fast on-chip USSE SA
+ * registers, whereas dynamically indexed BUFFER[2] compiles to uncached MAIN-RAM ldad loads).
+ * The 4 bone matrices are blended first (12 dynamically indexed loads + 12 MADs)
  * so position, normal and tangent each cost only 3 dot products. Weights sum to 1 (u8 sum 255). */
 uniform float4 uBones[OSK_SKIN_PALETTE * 3];
 
@@ -283,7 +285,8 @@ float osk_sunmap_vert_vis(float4 cpos, sampler2D uSunMap)
 half osk_shadow_evsm_raw(float3 sh, sampler2D uShadowMap)
 {
     half2 m = (half2)tex2D(uShadowMap, sh.xy).rg;
-    half inv_u = (half)exp2(clamp((half)sh.z, (half)-2.0, (half)2.0));
+    /* inv_u = exp2(clamp((z - bias)*4 - 2, -2, 2)) precomputed in vertex shader -> 0 scalar EX2 in fragment! */
+    half inv_u = (half)sh.z;
     half mx = m.x * inv_u;
     half my = (m.y * inv_u) * inv_u;
     half d = max(mx - (half)1.0, (half)0.0);
@@ -292,15 +295,15 @@ half osk_shadow_evsm_raw(float3 sh, sampler2D uShadowMap)
     return saturate(p * (half)1.14 - (half)0.14);
 }
 
-/* Compute linear shadow (u, v, biased_z * 4 - 2) and smooth shadow-box edge fade in the vertex shader.
- * Slope-scaled receiver bias (uFrame[OSK_F_SHADOW_PARAMS].y + .w * (1 - sat(ndl))^2):
+/* Compute shadow (u, v, exp2(clamp((biased_z)*4 - 2, -2, 2))) and smooth shadow-box edge fade in the vertex shader.
+ * Slope-scaled receiver bias (uFrame[OSK_F_SHADOW_PARAMS].y + .w * (1 - sat(ndl))):
  *   - Flat ground facing sun (ndl ~ 0.85): minimal ~4 u bias -> razor-tight boot/cart/building contact!
  *   - Grazing curved stone towers & stairs (ndl ~ 0.1..0.4): ~22 u bias -> ZERO blobby EVSM self-shadow acne! */
 void osk_shadow_vs_evsm_ndl(float4 cpos, float ndl, out float3 sh_out, out float k_sh)
 {
     float3 sh = osk_shadow_coord(cpos);
     float bias = uFrame[OSK_F_SHADOW_PARAMS].y + uFrame[OSK_F_SHADOW_PARAMS].w * (1.0 - saturate(ndl));
-    sh_out = float3(sh.x, sh.y, (sh.z - bias) * 4.0 - 2.0);
+    sh_out = float3(sh.x, sh.y, exp2(clamp((sh.z - bias) * 4.0 - 2.0, -2.0, 2.0)));
     float2 e2 = abs(sh.xy - 0.5);
     /* Wide 31% smooth shadow-box edge feather (~650 u) -> shadows melt gently into view with zero edge pop-in! */
     float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
@@ -308,6 +311,15 @@ void osk_shadow_vs_evsm_ndl(float4 cpos, float ndl, out float3 sh_out, out float
     k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
 }
 void osk_shadow_vs_evsm(float4 cpos, out float3 sh_out, out float k_sh)
+{
+    float3 sh = osk_shadow_coord(cpos);
+    sh_out = float3(sh.x, sh.y, exp2(clamp((sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 4.0 - 2.0, -2.0, 2.0)));
+    float2 e2 = abs(sh.xy - 0.5);
+    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
+    float zf = saturate((0.99 - sh.z) * 20.0) * saturate((sh.z + 0.05) * 20.0);
+    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
+}
+void osk_shadow_vs_evsm_rawz(float4 cpos, out float3 sh_out, out float k_sh)
 {
     float3 sh = osk_shadow_coord(cpos);
     sh_out = float3(sh.x, sh.y, (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y) * 4.0 - 2.0);

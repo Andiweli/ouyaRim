@@ -1,0 +1,5 @@
+/* T-SNOW: shadow-free twin of litnm_snow_fast_f (snowy normal-mapped statics outside shadow box). */
+#define OSK_SNOW 1
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_frag.cg"

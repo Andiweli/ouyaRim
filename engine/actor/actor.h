@@ -329,7 +329,9 @@ typedef struct OskActorDirective {
     f32 t;                  /* kind 2 with `once`: how far the clip is */
     u8 kind, speed, once, still; /* still (kind 1): he stands where he arrives, no wandering about; once (kind 2): the idle clip plays one time and its last pose stays, a killed actor's too;
                              * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
-                             * `heading` every frame, idle pose, no walking / ground snap (vehicle seat) */
+                             * `heading` every frame, idle pose, no walking / ground snap (vehicle seat),
+                             * 3 tethered cart horse: pinned to exact logical XY + heading with ground-snapped Z,
+                             * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
     f32 heading;            /* kind 2; kind 1 with `faces`: which way he turns once there */

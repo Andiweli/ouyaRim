@@ -26,6 +26,8 @@ struct OskRaceMenu {
     char name[OSK_CG_NAME_LEN];
     u32 key_r, key_c;
     OskRaceMenuStats st;
+    OskHudList cache;
+    int cache_valid;
 };
 
 /* Slider order per category (the vanilla menu's grouping; reconstructed, see INTERFACES.md T-CHARGEN). */
@@ -81,6 +83,7 @@ void osk_racemenu_destroy(OskRaceMenu *m) { free(m); }
 
 int osk_racemenu_set_art(OskRaceMenu *m, const void *file, u32 size, u32 image_base) {
     m->art = osk_hud_view_init(&m->v, file, size, image_base) == 0;
+    m->cache_valid = 0;
     return m->art ? 0 : -1;
 }
 
@@ -102,10 +105,11 @@ void osk_racemenu_open(OskRaceMenu *m, const OskCgLook *look, int new_game) {
     m->row[OSK_CG_CAT_RACE] = r < 0 ? 0 : (u32)r;
     memcpy(m->name, m->look.name, sizeof m->name);
     m->dirty = 1;
+    m->cache_valid = 0;
     m->ime_req = m->osk_on = 0;
 }
 
-void osk_racemenu_close(OskRaceMenu *m) { m->state = OSK_RM_CLOSED; }
+void osk_racemenu_close(OskRaceMenu *m) { m->state = OSK_RM_CLOSED; m->cache_valid = 0; }
 u32 osk_racemenu_state(const OskRaceMenu *m) { return m->state; }
 u32 osk_racemenu_category(const OskRaceMenu *m) { return m->cat; }
 const OskCgLook *osk_racemenu_look(const OskRaceMenu *m) { return &m->look; }
@@ -126,10 +130,12 @@ int osk_racemenu_take_ime_request(OskRaceMenu *m) {
 void osk_racemenu_use_osk(OskRaceMenu *m) {
     m->osk_on = 1;
     m->key_r = m->key_c = 0;
+    m->cache_valid = 0;
 }
 
 int osk_racemenu_name_result(OskRaceMenu *m, const char *name) {
     if (m->state != OSK_RM_NAME) return -1;
+    m->cache_valid = 0;
     if (!name) {
         m->state = OSK_RM_EDIT;
         m->osk_on = 0;
@@ -188,6 +194,7 @@ static void osk_type(OskRaceMenu *m, const OskRaceMenuInput *in, f32 dt) {
 
 void osk_racemenu_update(OskRaceMenu *m, const OskRaceMenuInput *in, f32 dt) {
     if (m->state == OSK_RM_CLOSED || m->state == OSK_RM_DONE) return;
+    if (in->pressed || in->held) m->cache_valid = 0;
     if (m->state == OSK_RM_NAME) {
         if (m->osk_on) osk_type(m, in, dt);
         return;
@@ -293,7 +300,8 @@ static void layout_categories(OskRaceMenu *m, OskHudList *o) {
         snprintf(tn, sizeof tn, "text_%s", sn);
         f32 a = slot_alpha(m, sn);
         if (a <= 0.01f) continue;
-        spr(m, o, sn, a);
+        /* In Skyrim's racesex_menu.gfx, each CenteredList entry contains equip/arrow icons hidden by ActionScript
+         * on category and race text lists (rm_cat_bar + L1/R1 hints frame the active category). */
         upper(label, sizeof label, osk_cg_label(OSK_CG_LABEL_CAT + (u32)c));
         osk_hud_view_anchor(&m->v, o, tn, 0, 1.f, 0, label);
     }
@@ -312,7 +320,8 @@ static void layout_races(OskRaceMenu *m, OskHudList *o) {
         snprintf(tn, sizeof tn, "text_%s", sn);
         f32 a = slot_alpha(m, sn);
         if (a <= 0.01f) continue;
-        spr(m, o, sn, a);
+        /* Do not draw rm_nar_* entry arrow sprites on every race row: rm_narrow_bg already carries the ornate
+         * selection chevron at the centred row (Skyrim hides per-entry equip arrows on the race list). */
         osk_hud_view_anchor(&m->v, o, tn, 0, 1.f, 0, osk_cg_str(osk_cg_race((u32)r)->name));
     }
     const OskCgRace *r = osk_cg_race(sel);
@@ -409,8 +418,22 @@ static void layout_name(OskRaceMenu *m, OskHudList *o) {
 
 void osk_racemenu_build(OskRaceMenu *m, OskHudList *o) {
     u64 t0 = osk_time_us();
+    if (m->state == OSK_RM_CLOSED || m->state == OSK_RM_DONE) {
+        o->quad_count = o->rect_count = o->text_count = 0;
+        return;
+    }
+    if (m->cache_valid) {
+        o->quad_count = m->cache.quad_count;
+        o->rect_count = m->cache.rect_count;
+        o->text_count = m->cache.text_count;
+        if (o->quad_count) memcpy(o->quads, m->cache.quads, o->quad_count * sizeof(o->quads[0]));
+        if (o->rect_count) memcpy(o->rects, m->cache.rects, o->rect_count * sizeof(o->rects[0]));
+        m->st.quads = o->quad_count;
+        m->st.rects = o->rect_count;
+        m->st.build_us = (u32)(osk_time_us() - t0);
+        return;
+    }
     o->quad_count = o->rect_count = o->text_count = 0;
-    if (m->state == OSK_RM_CLOSED || m->state == OSK_RM_DONE) return;
     layout_categories(m, o);
     /* the app draws rects under the quads: the dialogs (rect boxes) replace the side panel */
     if (m->state == OSK_RM_EDIT) {
@@ -420,6 +443,12 @@ void osk_racemenu_build(OskRaceMenu *m, OskHudList *o) {
     layout_bottom(m, o);
     if (m->state == OSK_RM_CONFIRM) layout_confirm(m, o);
     if (m->state == OSK_RM_NAME) layout_name(m, o);
+    m->cache.quad_count = o->quad_count;
+    m->cache.rect_count = o->rect_count;
+    m->cache.text_count = o->text_count;
+    if (o->quad_count) memcpy(m->cache.quads, o->quads, o->quad_count * sizeof(o->quads[0]));
+    if (o->rect_count) memcpy(m->cache.rects, o->rects, o->rect_count * sizeof(o->rects[0]));
+    m->cache_valid = 1;
     m->st.quads = o->quad_count;
     m->st.rects = o->rect_count;
     m->st.build_us = (u32)(osk_time_us() - t0);

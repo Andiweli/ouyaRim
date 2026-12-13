@@ -1,0 +1,3 @@
+/* Instanced twin of litnm_spec_nosh_v. */
+#define OSK_INST 1
+#include "litnm_spec_nosh_v.cg"

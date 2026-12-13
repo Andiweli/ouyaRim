@@ -26,10 +26,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
           uniform float4 uModel[3],
 #ifdef OSK_GRASS_FADE
-          uniform sampler2D uSunMap : TEXUNIT0,
           uniform sampler2D uShadowMap : TEXUNIT1,
-#elif defined(OSK_TREE)
-          uniform sampler2D uSunMap : TEXUNIT0,
+#elif defined(OSK_SKIN) && !defined(OSK_NO_SHADOW)
+          uniform sampler2D uShadowMap : TEXUNIT1,
 #endif
 #ifdef OSK_SNOW
           uniform float4 uSnow,
@@ -42,11 +41,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           out half4 vLight : TEXCOORD1,
           out half4 vFog : TEXCOORD2
 #ifndef OSK_NO_SHADOW
-          , out half3 vSun : TEXCOORD6
-          , out float3 vShPos : TEXCOORD7
-#endif
 #ifdef OSK_SNOW
-          , out half vSnowW : TEXCOORD3 /* the share that is snow hereabouts (lit_snow_f) */
+          , out half4 vSun : TEXCOORD6 /* a = snow coverage (osk_snow_mean) */
+#else
+          , out half3 vSun : TEXCOORD6
+#endif
+          , out float3 vShPos : TEXCOORD7
 #endif
           )
 {
@@ -103,7 +103,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     alpha *= (half)saturate(uMat[OSK_M_EXTRA0].x - length(wp) * uMat[OSK_M_EXTRA0].y);
 #endif
 #ifdef OSK_TREE
-    sun_part *= osk_sunmap_vert_vis(cpos, uSunMap);
     alpha *= (half)osk_tree_near_fade(cpos.w); /* T-GLITCH3: no screen-filling leaf card at the camera */
 #endif
     vFog = osk_fog(cpos);
@@ -115,6 +114,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #ifdef OSK_NO_SHADOW
     vLight = half4((half3)(amb_part + sun_part) * k, alpha);
+#elif defined(OSK_SKIN)
+    /* Skinned characters/horses/dragons: vertex EVSM shadows (0 fragment shadow cost, matches OSK_SS heads!). */
+    sun_part *= osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
+    vLight = half4((half3)(amb_part + sun_part) * k, alpha);
+    vSun = half3(0.0, 0.0, 0.0);
+    vShPos = float3(0.0, 0.0, 0.0);
 #else
     float k_sh;
 #if defined(OSK_PL1) || defined(OSK_PL4) || defined(OSK_SUNV)
@@ -123,9 +128,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     osk_shadow_vs_evsm_ndl(cpos, ndl, vShPos, k_sh);
 #endif
     vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
+#ifdef OSK_SNOW
+    vSun = half4((half3)(sun_part * k_sh) * k, (half)(osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y)));
+#else
     vSun = (half3)(sun_part * k_sh) * k;
 #endif
-#ifdef OSK_SNOW
-    vSnowW = (half)(osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y));
 #endif
 }

@@ -303,7 +303,17 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (sn == -2) return -2;
         if (sn >= 0) p = sn;
     }
-    if (s_nosh[i]) { /* Out-of-shadow-box / interior / night: zero shadow ALU & texture fetches */
+    if (s_nosh[i] == 2u) { /* Out-of-shadow-box / interior / night skinned actor: drop vertex tex2Dlod + exp2 too! */
+        int sn = gfx_program_skin_nosh_q(p, lazy);
+        if (sn == -2) return -2;
+        if (sn >= 0) {
+            p = sn;
+        } else {
+            int nsh = gfx_program_nosh_q(p, lazy);
+            if (nsh == -2) return -2;
+            if (nsh >= 0) p = nsh;
+        }
+    } else if (s_nosh[i]) { /* Out-of-shadow-box / interior / night: zero shadow ALU & texture fetches */
         int nsh = gfx_program_nosh_q(p, lazy);
         if (nsh == -2) return -2;
         if (nsh >= 0) p = nsh;
@@ -1232,7 +1242,6 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
     } else {
         write_model_rows((float *)vb + p->model.offset, it, m, view);
         if (p->bones.param) {
-            /* palette rows: uBones[j*3 + r] = row r of bone j (osk/skin.h); bind pose (identity) without a palette */
             float *bo = (float *)vb + p->bones.offset;
             u32 nb = d->bone_count ? d->bone_count : 1;
             if (it->bones) {
@@ -1691,13 +1700,38 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             if (dx * dx + dy * dy + dz * dz > lim * lim) s_nospec[i] = 1;
         }
     }
-    if (it->bones && m->lod_levels && c->actor_lod_px > 0.0f) {
-        /* T-ACTORLOD: actors' world matrices are new every frame, so no history (and nothing to write): safe on workers */
-        const u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, osk_meshlod_k(it->world, m->sphere, c->view->cam_pos, c->proj_scale),
-                                          c->actor_lod_px, ~0u);
-        if (lv) {
-            s_lod[i] = (u8)lv;
-            tris = lod_range_tris(c, m, it->submesh, lv);
+    f32 ak_act = 0.0f;
+    if (it->bones) {
+        ak_act = osk_meshlod_k(it->world, m->sphere, c->view->cam_pos, c->proj_scale);
+        /* Tiered anti-blob character LOD:
+         * - FaceGen heads & eyes (act_h_px > 50 px, ~1100 u): ALWAYS 100% crisp LOD0 (never blobby!).
+         * - Foreground / dialogue / melee bodies (act_h_px > 180 px, ~300 u: Ralof, Hadvar): 100% crisp LOD0.
+         * - Mid-range bodies (90..180 px, ~300..600 u: Cart 1, Horse 2, courtyard guards): cap at clean LOD1 (lv <= 1).
+         * - Distant bodies (< 90 px, > 600 u): full meshlod selection. */
+        const f32 act_h_px = 128.0f * ak_act;
+        const int is_face = (d->xtex == GFX_XTEX_FACEGEN || d->xtex == GFX_XTEX_EYE);
+        if (m->lod_levels && c->actor_lod_px > 0.0f) {
+            u32 lv = 0u;
+            if (act_h_px > 180.0f || (is_face && act_h_px > 50.0f)) {
+                lv = 0u;
+            } else {
+                lv = osk_meshlod_select(m->lod_err, m->lod_levels, ak_act, c->actor_lod_px, ~0u);
+                if (act_h_px >= 90.0f && lv > 1u) lv = 1u;
+            }
+            if (lv) {
+                s_lod[i] = (u8)lv;
+                tris = lod_range_tris(c, m, it->submesh, lv);
+            }
+        }
+        /* Keep normal-maps on faces >= 90 px (~600 u) and foreground armor >= 160 px (~340 u); drop on mid/far armor. */
+        const f32 nm_cut = is_face ? 90.0f : 160.0f;
+        if (c->nm_px > 0.0f && pass == OSK_PASS_OPAQUE && act_h_px < nm_cut && d->program >= 0) {
+            int f = gfx_program_nm_far_q(at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program, lazy);
+            if (f == -2) {
+                s_pf[i] = PF_DEF_A;
+                return 0;
+            }
+            if (f >= 0) s_nm[i] = 1;
         }
     }
     int want_lod = c->mesh_lod && m->lod_levels && !it->bones && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
@@ -1727,9 +1761,16 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                     if (s_lod_cache.key[slot] == key) prev = s_lod_cache.level[slot];
                 }
                 f32 eff_lod_px = item_lod_px;
-                /* Protect foreground hero architecture & close pine trees (r_px > 120 px) from aggressive LOD switches
-                 * so pine treetops & close buildings stay 100% crisp while trimming distant triangles for 60 FPS! */
-                if (!it->lod && m->sphere[3] * k > 120.0f && eff_lod_px > 2.2f) eff_lod_px = 2.2f;
+                /* Protect foreground opaque hero architecture (r_px > 120 px) at <=2.2 px; allow alpha-test pine canopy
+                 * cards (NON-character) up to 5.5 px to trim SGX543 TBDR punch-through overdraw without harming silhouettes. */
+                if (!it->lod) {
+                    const f32 rpx = m->sphere[3] * k;
+                    if (pass == OSK_PASS_ALPHA_TEST) {
+                        if (eff_lod_px > 7.0f) eff_lod_px = 7.0f;
+                    } else if (rpx > 120.0f && eff_lod_px > 2.2f) {
+                        eff_lod_px = 2.2f;
+                    }
+                }
                 u32 lv = osk_meshlod_select(m->lod_err, m->lod_levels, k, eff_lod_px, prev);
                 s_lod[i] = (u8)lv;
                 if (lv) tris = lod_range_tris(c, m, it->submesh, lv);
@@ -1741,7 +1782,8 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
              * - Medium rocks/fences/shrubs (80..180 u): 1.18x weight
              * - Tiny clutter (pebbles/flowers/pots < 80 u): 0.78x weight (trimmed first to lock 60.0 FPS!) */
             const f32 wr = m->sphere[3];
-            const f32 tier_w = wr >= 180.0f ? 1.85f : (wr >= 50.0f ? 1.15f : 0.72f);
+            const f32 tier_w = s_at[i] ? (wr >= 200.0f ? 1.50f : (wr < 140.0f ? 0.24f : 0.34f))
+                                       : (wr >= 200.0f ? 4.50f : (wr >= 50.0f ? 1.80f : 0.72f));
             s_rpx[i] = wr * k * tier_w;
         }
     }
@@ -1749,11 +1791,24 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         s_pl[i] = 0;
         s_pl_shed[i] = 1;
     }
-    /* Route interiors, night, distant LOD, out-of-box draws, and two-sided non-decal alpha-tested foliage/clutter
-     * (excluding vertex-shadowed shrubs `is_shv` and single-sided/decal road skirts) to *_nosh for locked 60 FPS. */
+    /* Route interiors, night, distant LOD, and non-decal alpha-tested foliage/fences (excluding vertex-shadowed shrubs
+     * `is_shv` and road-skirt decals) to *_nosh. For skinned actors: inside shadow box -> s_nosh=1 (vertex EVSM, frag
+     * nosh); outside shadow box / interior / night -> s_nosh=2 (full vertex+frag nosh, skipping tex2Dlod & exp2!). */
     const int is_shv = d->program >= 0 && gfx_program(d->program)->is_shv;
-    const int is_decal_at = (d->state & GFX_ST_DECAL) || !(d->state & GFX_ST_TWO_SIDED);
-    if (!gfx_shadow_active() || it->lod || (!it->bones && pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at)) {
+    const int is_decal_at = (d->state & GFX_ST_DECAL) != 0;
+    if (it->bones) {
+        if (!gfx_shadow_active() || (128.0f * ak_act) < 140.0f) {
+            /* Out-of-shadow-box, interior, night, or mid/far actors (<140 px, >380 u): use shadow-free vertex+frag
+             * twin (*_skin_nosh_v), skipping vertex tex2Dlod(uShadowMap) + exp2() stalls; shaded smoothly via sun_probe. */
+            s_nosh[i] = 2;
+        } else {
+            const f32 *W = it->world;
+            f32 wx = W ? W[3] : 0.0f, wy = W ? W[7] : 0.0f, wz = W ? W[11] : 0.0f;
+            f32 sr = m->sphere[3] > 64.0f ? m->sphere[3] : 128.0f;
+            s_nosh[i] = gfx_shadow_sphere_in_box(wx - c->view->cam_pos[0], wy - c->view->cam_pos[1],
+                                                 wz - c->view->cam_pos[2], sr) ? 1u : 2u;
+        }
+    } else if (!gfx_shadow_active() || it->lod || (pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at)) {
         s_nosh[i] = 1;
     } else {
         const f32 *sp = d->vb2 ? d->sphere : m->sphere;
@@ -1783,7 +1838,15 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         const OskDrawItem *it = &c->list->items[i];
         const GfxMeshObj *m = s_mesh_of[i];
         f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
-        if (!it->lod && m->sphere[3] * s_k[i] > 120.0f && item_lod_px > 2.2f) item_lod_px = 2.2f;
+        if (!it->lod) {
+            const u32 p0 = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
+            const f32 rpx = m->sphere[3] * s_k[i];
+            if (p0 == OSK_PASS_ALPHA_TEST && !at_solid_on(s_sub_of[i])) {
+                if (item_lod_px > 7.0f) item_lod_px = 7.0f;
+            } else if (rpx > 120.0f && item_lod_px > 2.2f) {
+                item_lod_px = 2.2f;
+            }
+        }
         u32 lv = draw_mesh_lod(it, m, s_k[i], item_lod_px);
         if (lv != s_lod[i]) {
             s_lod[i] = (u8)lv;

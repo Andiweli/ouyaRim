@@ -22,8 +22,8 @@
  *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
 #include "inc_common.cg"
 
-#ifdef OSK_SNOW_VERT
-#define OSK_VC half4 /* a = the snow weight */
+#ifdef OSK_SNOW
+#define OSK_VC half4 /* a = per-vertex snow coverage (osk_snow_mean) */
 #else
 #define OSK_VC half3
 #endif
@@ -45,13 +45,6 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_TINT
            half4 vTint : TEXCOORD7,
-#endif
-#if defined(OSK_SNOW) && !defined(OSK_SNOW_VERT)
-           half4 vUp : TEXCOORD7,
-#endif
-#ifdef OSK_SNOW
-           float2 vNoise : TEXCOORD8,
-           uniform sampler2D uNoise : TEXUNIT5, /* osk_gfx_set_snow_noise */
 #endif
 #ifdef OSK_SS
            half3 vSoft : TEXCOORD8, half3 vHalfSS : TEXCOORD9,
@@ -106,12 +99,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     half3 n = normalize(nm.xyz * 2.0 - 1.0);
 #endif
 #ifdef OSK_SNOW
-#ifdef OSK_SNOW_VERT
-    half ramp = vVC.a * (half)1.125 - (half)0.0625;
-#else
-    half ramp = dot(n, vUp.xyz) + vUp.w;
-#endif
-    d.rgb = lerp(d.rgb, OSK_SNOW_RGB, OSK_SNOW_CUT(ramp, (half)tex2D(uNoise, vNoise).r));
+    d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
 #endif
 #if defined(OSK_SS)
     half sv = vSunTS.a;
@@ -147,10 +135,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     {
 #ifdef OSK_FAST_FRAG
         half nh = saturate(dot(n, vHalfSS));
+        half gl = (half)uMat[OSK_M_SPEC].a;
+        half s = (nh / max(gl - gl * nh + nh, (half)0.001)) * ss.a * sv;
 #else
         half nh = saturate(dot(n, vHalfSS)); /* (about a unit vector: no normalize) */
-#endif
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a * sv;  /* MSN: _s only, no normal alpha */
+#endif
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif
@@ -159,10 +149,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_FAST_FRAG
         /* some normal maps (Helgen's walls) are longer than 1: the whole slope would be one highlight */
         half nh = saturate(dot(n, vHalfTS) * rsqrt(dot(n, n)));
+        half gl = (half)uMat[OSK_M_SPEC].a;
+        half s = (nh / max(gl - gl * nh + nh, (half)0.001)) * nm.a * sv;
 #else
         half nh = saturate(dot(n, vHalfTS)); /* (about a unit vector: no normalize) */
-#endif
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a * sv;
+#endif
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif

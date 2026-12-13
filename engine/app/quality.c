@@ -88,26 +88,26 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         /* native 960x544; tuned for locked 60 FPS with expanded Skyrim horizon, protected hero roofs & crisp textures */
         q->detail_radius = 1;   /* 3x3 drawn cells + 5x5 RAM/mesh preload halo + 2.5-cell velocity lead */
         q->terrain_radius = 1;  /* 3x3 full-detail terrain (matches detail_radius; clean L4 terrain LOD cut beyond -> -18k tris!) */
-        q->lod_switch_cells[0] = 2.4f; /* earlier L8->L4 split brings distant Whiterun walls/farms into view sooner */
-        q->lod_switch_cells[1] = 4.5f;
-        q->lod_switch_cells[2] = 10.0f;
-        q->lod_radius_cells = 16.f; /* ~930 m distant Skyrim peaks without excess horizon tri overhead */
-        q->tree_lod_cells = 10.f;   /* ~585 m distant pine forests */
-        q->min_screen_px = 2.0f;
-        q->grass_radius = 768.f;
-        q->grass_max_tris = 3200;
+        q->lod_switch_cells[0] = 1.0f; /* cuts distant mountain/valley L4 LOD tris while preserving full skyline */
+        q->lod_switch_cells[1] = 2.2f;
+        q->lod_switch_cells[2] = 5.0f;
+        q->lod_radius_cells = 9.0f;  /* ~525 m distant Skyrim peaks without excess horizon tri overhead */
+        q->tree_lod_cells = 4.5f;    /* ~265 m distant pine forests */
+        q->min_screen_px = 3.0f;
+        q->grass_radius = 640.f;
+        q->grass_max_tris = 2400;
         q->point_lights_max = 2;
         q->mesh_lod_px = 2.0f;  /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
         q->nm_lod_px = 512.f;   /* hero close-up normal maps outdoors; full 48px normal maps inside interiors */
-        q->gov_budget_ms = 15.4f;
-        q->ptc_max = 576;       /* crisp burning Helgen SmokeFX & brazier plumes while keeping Whiterun 60 FPS */
-        q->ptc_emitters = 36;
-        q->ptc_radius = 3072.f;
-        q->ptc_px = 36000.f;
-        q->ptc_birth = 0.75f;
+        q->gov_budget_ms = 13.5f;
+        q->ptc_max = 280;       /* crisp burning Helgen SmokeFX & brazier plumes with trimmed overdraw */
+        q->ptc_emitters = 18;
+        q->ptc_radius = 2560.f;
+        q->ptc_px = 14000.f;
+        q->ptc_birth = 0.70f;
         q->gov_base_ms = 5.6f;
-        q->gov_max_px = 25.f;   /* size-tiered: >=180u architecture stays to 13.5px (2x further!), >=50u props to 21px, <50u tiny clutter trims first */
-        q->gov_lod_max = 6.5f;  /* crisp mid/far silhouettes + >120px hero/tree protection <=2.2px at locked 60 FPS */
+        q->gov_max_px = 56.f;   /* size-tiered: >=200u solid buildings protected (4.5x -> 12px!), distant alpha-test weeds/canopies trim first */
+        q->gov_lod_max = 7.0f;  /* crisp mid/far silhouettes + >120px hero/tree protection <=2.2px at locked 60 FPS */
     }
 }
 

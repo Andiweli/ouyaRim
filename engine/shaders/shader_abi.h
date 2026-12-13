@@ -76,6 +76,7 @@
 /* ---- buffer indices ---- */
 #define OSK_UB_FRAME 0
 #define OSK_UB_MATERIAL 1
+#define OSK_UB_BONES 2
 
 /* ---- OskShFrame float4 slots (BUFFER[0]) ---- */
 #define OSK_F_VIEWPROJ 0      /* 0..3: rows of camera-relative view_proj */

@@ -17,6 +17,12 @@
 #endif
 #include "inc_common.cg"
 
+#ifdef OSK_SNOW
+#define OSK_VC half4 /* a = per-vertex snow coverage (osk_snow_mean) */
+#else
+#define OSK_VC half3
+#endif
+
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
 #ifdef OSK_SUNV
           half4 aSun,
@@ -25,17 +31,15 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
-          out half3 vVC : TEXCOORD2,
+          out OSK_VC vVC : TEXCOORD2,
           out half4 vSunTS : TEXCOORD3,
           out half4 vFog : TEXCOORD4
 #ifdef OSK_SPEC
           , out half3 vHalfTS : TEXCOORD5
 #endif
-#ifdef OSK_SNOW
-          , out half4 vUp : TEXCOORD7
-          , out float2 vNoise : TEXCOORD8
-#endif
+#ifndef OSK_NO_SHADOW
           , out float3 vShPos : TEXCOORD9
+#endif
           )
 {
     OSK_DRAW_LOAD
@@ -46,8 +50,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 t = aTangent.xyz;
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 l = uDraw[OSK_D_SUN].xyz;
+#ifdef OSK_NO_SHADOW
+    float k_sh = 0.0;
+#else
     float k_sh;
     osk_shadow_vs_evsm_ndl(cpos, dot(n, l), vShPos, k_sh);
+#endif
     float3 sun_ts = float3(dot(t, l), dot(b, l), dot(n, l));
 #ifdef OSK_SUNV
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
@@ -65,14 +73,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
     }
 #endif
-#ifdef OSK_SNOW
-    {
-        float3 up = uDraw[OSK_D_SNOW].xyz;
-        vUp = half4((half3)float3(dot(t, up), dot(b, up), dot(n, up)) * aColor.a, (half)uDraw[OSK_D_SNOW].w);
-        vNoise = OSK_SNOW_NOISE_UV(aPos.xyz * uMat[OSK_M_POS_SCALE].xyz + uMat[OSK_M_POS_BIAS].xyz);
-    }
-#endif
     vAmb = half4((half3)amb * aColor.rgb, aColor.a * (half)uMat[OSK_M_EMIT].a);
+#ifdef OSK_SNOW
+    vVC = half4(aColor.rgb, (half)osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w));
+#else
     vVC = aColor.rgb;
+#endif
     vFog = osk_fog(cpos);
 }

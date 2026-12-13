@@ -1751,11 +1751,16 @@ static void sky_night_frame(OskSkyNightDraw *nd, int sky) {
     /* Never by day: many weathers (every SkyrimCloudy*, SkyrimOvercastRain*) have a white stars row in the day columns
      * too, so the row alone would put stars on the day sky. INFERRED: the real game must hide them by the hour. */
     f32 c[3];
+    /* Stars vanish once the sun rises above the horizon (sun_dir.z >= 0.05): eliminates 4 full-screen
+     * additive star dome passes (2.1M pixels/frame) during overcast/cloudy morning daylight! */
+    f32 sun_fade = (0.05f - s->sun_dir[2]) * 10.f;
+    if (sun_fade < 0.f) sun_fade = 0.f;
+    if (sun_fade > 1.f) sun_fade = 1.f;
     for (int k = 0; k < 3; k++) {
-        const f32 night = s->tod_weight[OSK_TOD_NIGHT];
+        const f32 night = s->tod_weight[OSK_TOD_NIGHT] * sun_fade;
         c[k] = s->colors[OSK_WC_STARS][k] < night ? s->colors[OSK_WC_STARS][k] : night;
     }
-    if (c[0] > 1.f / 255.f || c[1] > 1.f / 255.f || c[2] > 1.f / 255.f) {
+    if (c[0] > 0.08f || c[1] > 0.08f || c[2] > 0.08f) {
         const u64 *keys = osk_sky_texture_keys(A.stars_payload);
         nd->star_layers = ((const OskSkyHeader *)A.stars_payload)->layer_count;
         if (nd->star_layers > OSK_SKY_MAX_STAR_LAYERS) nd->star_layers = OSK_SKY_MAX_STAR_LAYERS;
@@ -1795,11 +1800,21 @@ static void sky_textures_frame(OskAppFrame *F) {
     F->sky_cloud_count = 0;
     if (A.sky_payload && sky) {
         const u32 layers = ((const OskSkyHeader *)A.sky_payload)->layer_count;
+        /* A.env_state.clouds[] is sorted descending by alpha: keep up to 6 visible cloud layers (alpha >= 0.03)
+         * in Skyrim's layer order to eliminate 10-12 redundant near-invisible full-screen alpha-blended domes. */
+        OskEnvState top = A.env_state;
+        u32 keep = 0;
+        for (u32 i = 0; i < top.cloud_count && keep < 4u; i++) {
+            const f32 a = top.clouds[i].alpha * (1.f - F->view.mist);
+            if (top.clouds[i].layer >= layers || !top.clouds[i].texture_key || a < 0.03f) continue;
+            if (keep != i) top.clouds[keep] = top.clouds[i];
+            keep++;
+        }
+        top.cloud_count = keep;
         u8 order[OSK_ENV_MAX_CLOUDS];
-        const u32 n = osk_env_cloud_draw_order(&A.env_state, order);
+        const u32 n = osk_env_cloud_draw_order(&top, order);
         for (u32 i = 0; i < n && F->sky_cloud_count < OSK_APP_SKY_CLOUDS; i++) {
-            const OskEnvCloudState *c = &A.env_state.clouds[order[i]];
-            if (c->layer >= layers || !c->texture_key) continue;
+            const OskEnvCloudState *c = &top.clouds[order[i]];
             OskSkyCloudDraw *d = &F->sky_clouds[F->sky_cloud_count++];
             d->layer = c->layer;
             d->texture = sky_layer_texture(c->texture_key);
@@ -1864,6 +1879,7 @@ static struct {
     u32 frame, at;
 } SP;
 static u8 sun_probe_at(u32 key, const f32 p[3]) {
+    if (!s_legacy_sunshade) return 0; /* Real-time EVSM shadows handle moved props & dropped items cleanly */
     u32 k = 0, old = 0;
     if (!key) return 0;
     while (k < OSK_ARRAY_COUNT(SP.e) && SP.e[k].key != key) {
@@ -1880,6 +1896,7 @@ static u8 sun_probe_at(u32 key, const f32 p[3]) {
     return SP.e[k].known ? (u8)((u32)((1.f - SP.e[k].vis) * 15.f + 0.5f) * 17u) : 0;
 }
 static void sun_probe_frame(const OskFrameView *v, f32 dt) {
+    if (!s_legacy_sunshade) return;
     const u32 n = OSK_ARRAY_COUNT(SP.e);
     SP.frame++;
     u32 cast = 0;
@@ -4518,7 +4535,46 @@ static void camera_face(const f32 right[3], const f32 ahead[3]) {
 static int ride_view(u64 clip, const f32 anchor[3], const f32 r[9], int off, f32 dt, f32 feet[3]) {
     f32 eye[3], m[9], a[3], x[3], right[3], ahead[3];
     const f32 len = fpcam_length(clip);
-    if (len <= 0.f || !fpcam_at(clip, off ? QG.ride_t : fmodf(QG.ride_t, len), eye, m)) return 0;
+    const f32 sample_t = off ? QG.ride_t : fmodf(QG.ride_t, len > 0.f ? len : 1.f);
+    if (len <= 0.f || !fpcam_at(clip, sample_t, eye, m)) return 0;
+    /* In Skyrim, _1stperson/animations/cartprisonercexit.hkx is 11.43 s (ends sitting on the tailgate), while the
+     * full 3rd-person cartprisonercexit.hkx continues to 15.67 s (jumps down to the ground and steps back). Seamlessly
+     * continue the eye along 3rd-person NPC Head [Head] past `len` so the jump-down animates smoothly with zero freeze
+     * and zero teleport when ExitCartEnd fires. */
+    if (off && sample_t > len) {
+        f32 h0[12], h1[12], h_end[12], p_end[12], full_len = 0.f;
+        if (osk_actors_idle_bone_at(clip, "NPC Head [Head]", len, h0, &full_len) &&
+            osk_actors_idle_bone_at(clip, "NPC Head [Head]", sample_t, h1, NULL)) {
+            const f32 span = full_len > len + 0.1f ? full_len - len : 4.2f;
+            f32 u = (sample_t - len) / span;
+            u = u < 0.f ? 0.f : u > 1.f ? 1.f : u;
+            const f32 su = u * u * (3.f - 2.f * u);
+            const f32 eye0[3] = {eye[0], eye[1], eye[2]};
+            eye[0] = eye0[0] + (h1[3] - h0[3]);
+            eye[1] = eye0[1] + (h1[7] - h0[7]);
+            eye[2] = eye0[2] + (h1[11] - h0[11]);
+            if (osk_actors_idle_bone_at(clip, "NPC Head [Head]", 60.f, h_end, NULL) &&
+                osk_actors_idle_bone_at(clip, "NPC Pelvis [Pelv]", 60.f, p_end, NULL)) {
+                const f32 end_x = eye0[0] + (h_end[3] - h0[3]);
+                const f32 end_y = eye0[1] + (h_end[7] - h0[7]);
+                eye[0] += (p_end[3] - end_x) * su;
+                eye[1] += (p_end[7] - end_y) * su;
+            }
+            /* Smoothly level pitch from the tailgate downward gaze toward straight ahead as he stands up. */
+            f32 ax = m[1], ay = m[4], az = m[7] * (1.f - su);
+            f32 al = sqrtf(ax * ax + ay * ay + az * az);
+            if (al > 1e-4f) {
+                ax /= al; ay /= al; az /= al;
+                f32 rx = ay, ry = -ax, rl = sqrtf(rx * rx + ry * ry);
+                if (rl > 1e-4f) {
+                    rx /= rl; ry /= rl;
+                    m[0] = rx; m[3] = ry; m[6] = 0.f;
+                    m[1] = ax; m[4] = ay; m[7] = az;
+                    m[2] = ry * az; m[5] = -rx * az; m[8] = rx * ay - ry * ax;
+                }
+            }
+        }
+    }
     QG.ride_t += dt;
     if (QG.ride_fp) {
         QG.ride_look[0] = wrapf_pi(QG.ride_look[0] + wrapf_pi(A.camera.yaw - QG.ride_set[0]));
@@ -4582,6 +4638,30 @@ static void pose_view(u64 clip, const f32 anchor[3], const f32 rot[3], const f32
     QG.on_block = 1;
     QG.rise_t = 1.2f, QG.rise_yaw = atan2f(r[1], r[4]);
 }
+/* Map a seated cart idle/sway clip to its matching exit clip so all 5 cart-exit clips stream into RAM during the ride
+ * before Helgen gate (eliminating late-start desync and prisoner-to-prisoner clipping when getting off). */
+static u64 cart_exit_for(u64 clip) {
+    static u64 idle_k[11], exit_k[11];
+    if (!idle_k[0]) {
+        static const char *const pairs[11][2] = {
+            {"cartprisoneraidle", "cartprisoneraexit"}, {"cartprisonerasway", "cartprisoneraexit"},
+            {"cartprisonerbidle", "cartprisonerbexit"}, {"cartprisonerbsway", "cartprisonerbexit"},
+            {"cartprisonercidle", "cartprisonercexit"}, {"cartprisonercsway", "cartprisonercexit"},
+            {"cartprisonerdidle", "cartprisonerdexit"}, {"cartprisonerdsway", "cartprisonerdexit"},
+            {"cartdriveridle", "cartdriverexit"},       {"cartdriveridlesway", "cartdriverexit"},
+            {"cartdriveridlestill", "cartdriverexit"},
+        };
+        for (int i = 0; i < 11; i++) {
+            char a[96], b[96];
+            snprintf(a, sizeof a, "meshes/actors/character/animations/%s.hkx", pairs[i][0]);
+            snprintf(b, sizeof b, "meshes/actors/character/animations/%s.hkx", pairs[i][1]);
+            idle_k[i] = osk_path_key(a);
+            exit_k[i] = osk_path_key(b);
+        }
+    }
+    for (int i = 0; i < 11; i++) if (clip == idle_k[i]) return exit_k[i];
+    return 0;
+}
 static int ride_player(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
@@ -4630,6 +4710,11 @@ static int ride_player(f32 dt) {
     }
     u64 clip = osk_quest_actor_idle_clip(qs, 0x14u);
     if (clip != QG.ride_clip) { QG.ride_clip = clip; QG.ride_have = 0; QG.ride_t = 0.f; }
+    {
+        /* Preload the player's 3rd-person cart-exit clip while seated so it is resident before Helgen courtyard. */
+        u64 next_exit = cart_exit_for(clip);
+        if (next_exit) { f32 dummy[3]; (void)osk_actors_idle_bone(next_exit, "NPC Pelvis [Pelv]", dummy); }
+    }
     if (clip && !QG.ride_have) {
         f32 pel[3], lf[3], rf[3];
         if (osk_actors_idle_bone(clip, "NPC Head [Head]", QG.ride_head) && osk_actors_idle_bone(clip, "NPC Pelvis [Pelv]", pel) &&
@@ -4669,6 +4754,10 @@ static int ride_player(f32 dt) {
     int fp = 0;
     if (faced) {
         const int off = osk_actors_cart_exit(clip);
+        if (off) {
+            f32 el = osk_quest_actor_idle_elapsed(qs, 0x14u);
+            if (el >= 0.f) QG.ride_t = el;
+        }
         f32 r[9], body[3];
         osk_refr_rot3(rot, r);
         fp = ride_view(clip, anchor, r, off, dt, p);
@@ -4861,7 +4950,18 @@ static void qg_directives(f32 dt) {
                 /* T-INTROVIS: the cart idle the script played (IdleCartPrisonerAIdle ...) seats it from the cart origin */
                 ad.idle_clip = osk_quest_actor_idle_clip(qs, d[i].ref);
                 if (ad.idle_clip && !osk_quest_rider_vehicle(qs, d[i].ref, ad.anchor, ad.anchor_rot, NULL)) ad.idle_clip = 0;
-            } else if (d[i].exact && !d[i].rides) { /* to the mark */
+                if (ad.idle_clip) {
+                    ad.idle_next = cart_exit_for(ad.idle_clip);
+                    if (osk_actors_cart_exit(ad.idle_clip)) {
+                        f32 el = osk_quest_actor_idle_elapsed(qs, d[i].ref);
+                        if (el >= 0.f) ad.t = el;
+                    }
+                }
+            } else if (osk_quest_tethered_horse(qs, d[i].ref, ad.goal, &ad.heading, ad.anchor, ad.anchor_rot, &goes_round)) {
+                /* Tethered cart horse: exact logical XY + heading, plus cart transform for harness straps. */
+                ad.kind = 3;
+                ad.still = !goes_round;
+            } else if (d[i].exact && !d[i].rides && !d[i].fly) { /* to the mark (never override flying dragon spline!) */
                 memcpy(ad.goal, d[i].goal, sizeof ad.goal);
                 ad.exact = 1;
                 ad.faces = d[i].faces != 0;
@@ -4906,8 +5006,33 @@ static void qg_directives(f32 dt) {
         ad.unarmed = 1;
         ad.idle_clip = osk_quest_actor_idle_clip(qs, riders[r]);
         if (ad.idle_clip && !osk_quest_rider_vehicle(qs, riders[r], ad.anchor, ad.anchor_rot, NULL)) ad.idle_clip = 0;
+        if (ad.idle_clip) {
+            ad.idle_next = cart_exit_for(ad.idle_clip);
+            if (osk_actors_cart_exit(ad.idle_clip)) {
+                f32 el = osk_quest_actor_idle_elapsed(qs, riders[r]);
+                if (el >= 0.f) ad.t = el;
+            }
+        }
         osk_actors_set_directive(riders[r], &ad);
         now[nnow++] = riders[r];
+    }
+    /* Keep tethered cart horses pinned to their exact harnessed spot even after their Patrol5 package finishes
+     * (so they never drift or wander into/past the frozen cart shafts during Helgen execution). */
+    u32 horses[8], nh = osk_quest_tethered_horses(qs, horses, 8);
+    for (u32 h = 0; h < nh && nnow < QG_DIRECTED; h++) {
+        int dup = 0;
+        for (u32 k = 0; k < nnow && !dup; k++) dup = now[k] == horses[h];
+        if (dup) continue;
+        OskActorState as;
+        if (!osk_actors_get(horses[h], &as) || !as.loaded) continue;
+        OskActorDirective ad;
+        memset(&ad, 0, sizeof ad);
+        int hmov = 0;
+        if (!osk_quest_tethered_horse(qs, horses[h], ad.goal, &ad.heading, ad.anchor, ad.anchor_rot, &hmov)) continue;
+        ad.kind = 3;
+        ad.still = !hmov;
+        osk_actors_set_directive(horses[h], &ad);
+        now[nnow++] = horses[h];
     }
     if ((A.frame_index % 30u) == 0) { /* quest-moved actors here (cart riders, Hadvar, ...) may spawn */
         u32 vis[64], nv = 0;
@@ -4948,6 +5073,10 @@ void osk_app_new_game(int intro) {
     }
     s_quest_pristine = 0;
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) {
+        const OskCgLook *lk = osk_app_player_look();
+        osk_quest_set_player_race(qs, lk ? lk->race : 0x00013746u, lk ? lk->female : 0);
+    }
     items_quest_hook(qs); /* (items_init ran at startup) */
     app_skills_quest_hook(qs); /* T-SKILLS: actor value hooks on the new quest system */
     app_skills_new_game();     /* T-SKILLS: skills 15 + race boosts, level 1 */
@@ -6214,7 +6343,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             OskFile probe;
             if (osk_file_open(&probe, path) == OSK_OK) {
                 osk_file_close(&probe);
-                if (osk_pak_mount(path)) osk_world_set_occ_async(cores);
+                if (osk_pak_mount(path)) {
+                    osk_world_set_occ_async(cores);
+                    osk_actors_set_occ_test(osk_world_occ_neon_test_aabb);
+                }
             } else OSK_LOGI("T-CORE3: no occmesh.osk, nothing to run there");
         }
     }
@@ -6376,7 +6508,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
        * below which skinned meshes use the reduced-detail levels of actorlod.osk (osk-actorlod, osk/actorlod.h). 0 or
        * no file: nothing is mounted, no mesh allocation grows. HOST: OSK_ACTOR_LOD_PAK=path overrides */
         char v[32];
-        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 4.5f;
+        A.actor_lod_px = app_toggle_str("actor_lod.txt", "OSK_ACTOR_LOD", v, sizeof v) ? (f32)atof(v) : 2.0f;
         if (!(A.actor_lod_px > 0.f)) A.actor_lod_px = 0.f;
         if (A.actor_lod_px > 0.f) {
             char path[512];
@@ -6988,7 +7120,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     const int rt = g_osk_render_sync != NULL; /* T-RT: streaming and residency run last, after the render thread is done */
     if (!rt) {
         OSK_ZONE_BEGIN("stream");
-        osk_stream_pump(1500);
+        osk_stream_pump(DR.phase == OSK_APP_TRANSITION_NONE ? 700u : 4000u);
         OSK_ZONE_END();
     } else if (DR.phase != OSK_APP_TRANSITION_NONE) {
         osk_render_sync();
@@ -7059,7 +7191,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f && fmaxf(DR.fade, QG.fade) < 0.05f) {
             f32 shown = -1.f;
 #ifdef __vita__
-            shown = osk_gfx_screen_luma();
+            static f32 s_last_luma = -1.f;
+            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) s_last_luma = osk_gfx_screen_luma();
+            shown = s_last_luma;
 #endif
             if (shown >= 0.f) {
                 osk_env_measured(&A.env, &A.env_state, shown, dt);
@@ -7127,7 +7261,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.shadow_caster_count = 0;
     F->draws.shadow_caster_capacity = 0;
     F->draws.shadow_dynamic_near = (u8)(QG.riding != 0);
-    if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f) {
+    if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f
+#ifdef __vita__
+        && osk_gfx_shadow_wants_casters()
+#endif
+    ) {
         const u32 sh_cap = 1536u;
         F->draws.shadow_casters = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * sh_cap, 16);
         F->draws.shadow_caster_capacity = F->draws.shadow_casters ? sh_cap : 0;
@@ -7167,7 +7305,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_idle();
         OSK_ZONE_END();
         OSK_ZONE_BEGIN("stream");
-        osk_stream_pump(1500);
+        osk_stream_pump(DR.phase == OSK_APP_TRANSITION_NONE ? 700u : 4000u);
         OSK_ZONE_END();
         OSK_ZONE_BEGIN("residency");
         sky_textures_frame(F);

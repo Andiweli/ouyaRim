@@ -203,8 +203,7 @@ void osk_quest_scene_stop(OskQuestSys *qs, u32 scene) {
 }
 
 /* T-QUEST7: the phase completes on quest stages alone (GetStage / GetStageDone of running quests). Such a phase waits
- * for the player to get there: as long as a travelling scene (OSK_Q_SCENE_TRAVEL_CAP x the timeout; MQ203's Alduin's Wall scene waits for the talk that sets 280; a
- * timeout ended it early and skipped the stages after it). Anything else in the condition keeps the timeout. */
+ * for the player to get there (never times out). */
 static int phase_waits_on_stage(const OskQuestSys *qs, const OskRecScenePhase *p) {
     const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
     if (!c) return 0;
@@ -212,6 +211,54 @@ static int phase_waits_on_stage(const OskQuestSys *qs, const OskRecScenePhase *p
         if ((c[i].func != OSK_CF_GET_STAGE && c[i].func != OSK_CF_GET_STAGE_DONE && c[i].func != OSK_CF_GET_VM_QUEST_VARIABLE) ||
             !osk_quest_is_running(qs, c[i].param1)) return 0;
     return 1;
+}
+
+/* Player-driven phase wait (GetDistance, GetInCell, GetInCurrentLoc, IsInInterior, GetItemCount, GetEquipped, GetLocked,
+ * or mixed with stage checks): extend timeout to OSK_Q_SCENE_TRAVEL_CAP when the player is near a scene actor so
+ * exploring Helgen Tower / Keep / courtyard never prematurely skips a scene phase and softlocks the quest. */
+static int phase_waits_on_player(const OskQuestSys *qs, const OskRecScen *s, const OskRecScenePhase *p) {
+    const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
+    if (!c) return 0;
+    int has_player_cond = 0;
+    for (u32 i = 0; i < p->done.count; i++) {
+        switch (c[i].func) {
+        case OSK_CF_GET_STAGE:
+        case OSK_CF_GET_STAGE_DONE:
+        case OSK_CF_GET_VM_QUEST_VARIABLE:
+            if (!osk_quest_is_running(qs, c[i].param1)) return 0;
+            break;
+        case OSK_CF_GET_DISTANCE:
+        case OSK_CF_GET_IN_SAME_CELL:
+        case OSK_CF_GET_IN_CELL:
+        case OSK_CF_GET_IN_CURRENT_LOC:
+        case OSK_CF_GET_IN_CURRENT_LOC_ALIAS:
+        case OSK_CF_IS_IN_INTERIOR:
+        case OSK_CF_GET_ITEM_COUNT:
+        case OSK_CF_GET_EQUIPPED:
+        case OSK_CF_GET_LOCKED:
+        case OSK_CF_GET_OPEN_STATE:
+            has_player_cond = 1;
+            break;
+        default:
+            return 0;
+        }
+    }
+    if (!has_player_cond) return 0;
+    /* Only extend when this is a primary/MQ101 scene or an actor of the scene is in the player's space. */
+    if (s->quest == 0x0003372Bu || s->quest == 0x000D0593u) return 1;
+    f32 pp[3], ap[3];
+    u32 pw = 0, pc = 0, aw = 0, ac = 0;
+    if (!osk_quest_ref_position(qs, OSK_PLAYER_REF, pp, &pw, &pc)) return 0;
+    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    for (u32 i = 0; act && i < s->actors.count; i++) {
+        u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i]);
+        if (!ref || !osk_quest_ref_position(qs, ref, ap, &aw, &ac)) continue;
+        if (pc ? ac == pc : (!ac && aw == pw)) {
+            f32 dx = ap[0] - pp[0], dy = ap[1] - pp[1];
+            if (dx * dx + dy * dy <= 8192.f * 8192.f) return 1;
+        }
+    }
+    return 0;
 }
 
 static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
@@ -258,7 +305,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         int travelling = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 &&
                          r->phase_time >= qs->cfg.scene_phase_timeout &&
                          (phase_waits_on_stage(qs, p) /* on the player, as long as he likes */ ||
-                          (r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP && (greeting || osk_q_ai_quest_travelling(qs, s->quest))));
+                          (r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
+                           (greeting || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))));
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;

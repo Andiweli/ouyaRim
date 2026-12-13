@@ -148,6 +148,7 @@ void osk_quest_sys_destroy(OskQuestSys *qs);
 /* Replace the presentation/notification hooks (UI, audio and tools install theirs after create). */
 void osk_quest_sys_set_hooks(OskQuestSys *qs, const OskQuestHooks *hooks);
 void osk_quest_set_talking(OskQuestSys *qs, u32 actor); /* who the player talks to, 0 = nobody */
+void osk_quest_set_player_race(OskQuestSys *qs, u32 race, int female); /* GetPCIsRace / GetIsRace / GetRace / GetPCIsSex */
 void osk_quest_message_done(OskQuestSys *qs, u32 stack, int button);
 void osk_quest_sys_get_hooks(const OskQuestSys *qs, OskQuestHooks *out);
 
@@ -545,6 +546,11 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
 /* T-GLITCH3: every NPC riding a vehicle (Actor.SetVehicle), whether or not a package directs it (MQ101 Lokir has none:
  * he was never spawned, so the cart showed three prisoners). Returns the count written to `refs`. */
 u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap);
+/* Tethered cart horse: exact logical position + heading, plus cart world origin + REFR rotation (for harness bones)
+ * and whether the horse is currently pulling (0 when parked or cart is frozen). Returns 1 if tethered, 0 otherwise. */
+int osk_quest_tethered_horse(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading,
+                             f32 cart_pos[3], f32 cart_rot[3], int *moving);
+u32 osk_quest_tethered_horses(const OskQuestSys *qs, u32 *refs, u32 cap);
 /* T-INTROVIS: the vehicle `ref` (or the player, 0x14) rides: its form, logical position and rotation (REFR convention,
  * osk_refr_rot3: rot[2] = heading, 0 = +Y, clockwise; a tethered cart also pitches and rolls with the road) this update. Cart idles (IdleCartPrisonerAIdle ...) are authored with the root at the cart's origin, so
  * this is where a rider playing one is placed. 0 = not riding. */
@@ -552,6 +558,9 @@ int osk_quest_rider_vehicle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[
 /* T-INTROVIS: clip key (anims pak) of the idle a script last played on `ref` with Actor.PlayIdle (quest_ai.osk IDLC:
  * clip derived from the idle's animation event). 0 = none or unknown. Cleared when the actor leaves its vehicle. */
 u64 osk_quest_actor_idle_clip(const OskQuestSys *qs, u32 ref);
+/* Real seconds since the current Actor.PlayIdle clip on `ref` began (keeps cart-exit clips synchronised across all
+ * riders and the player even while a clip streams from disk). Returns -1 if `ref` has no active cart idle. */
+f32 osk_quest_actor_idle_elapsed(const OskQuestSys *qs, u32 ref);
 /* T-INTROVIS: non-actor references a script moved (tethered carts, MoveTo props): up to `max` form ids; the caller
  * reads their transform with osk_quest_ref_moved. Walks the reference table (~4096 slots): call it every few frames. */
 u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max);

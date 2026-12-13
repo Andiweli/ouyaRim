@@ -52,6 +52,11 @@ int osk_occ_neon_test_obb_pad(const f32 *world, const f32 mn[3], const f32 mx[3]
 /* Convenience wrapper for world-space AABB (e.g. actors). */
 int osk_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]);
 
+/* T-CORE3 lock-free snapshot: called on the game thread while async worker is idle to publish the finished Hi-Z
+ * buffer, allowing actors to query occlusion safely even while Core 3 rasterizes the next frame. */
+void osk_occ_neon_publish(void);
+int osk_occ_neon_test_pub_aabb(const f32 mn[3], const f32 mx[3], f32 pad);
+
 /* Test / debug: force scalar path (1) or use NEON when available (0, default). */
 void osk_occ_neon_set_scalar_force(int scalar);
 int osk_occ_neon_is_neon(void);

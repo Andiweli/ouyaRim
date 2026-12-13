@@ -332,8 +332,10 @@ static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
     if (!r) return 0;
     u32 prev = r->flags & (RS_DISABLED_SET | RS_DISABLED);
     r->flags |= RS_DISABLED_SET;
-    if (dis) r->flags |= RS_DISABLED;
-    else r->flags &= ~RS_DISABLED;
+    if (dis) {
+        r->flags |= RS_DISABLED;
+        osk_q_untether_horse(qs, ref);
+    } else r->flags &= ~RS_DISABLED;
     if ((r->flags & (RS_DISABLED_SET | RS_DISABLED)) != prev) osk_q_bump_enable_gen(qs);
     /* T-QUEST6: a ref enabled while its cell is loaded gets its 3D, and with it OnLoad. Scripts attached while the ref
      * was disabled (cell pass, a property touch) only got OnCellLoad, so a Trigger-derived script never set its
@@ -830,12 +832,17 @@ static int a_is_essential(OskScriptCall *c, void *u) {
 }
 static int a_is_bleeding(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_actor_bleeding(QS(u), sref(QS(u), c))); }
 static int a_race(OskScriptCall *c, void *u) {
-    const OskRecNpc *n = osk_q_traits_npc(QS(u), sref(QS(u), c));
+    OskQuestSys *qs = QS(u);
+    u32 ref = sref(qs, c);
+    if (ref == OSK_PLAYER_REF && qs->cfg.player_race) return ret_o(c, qs->cfg.player_race);
+    const OskRecNpc *n = osk_q_traits_npc(qs, ref);
     return ret_o(c, n ? n->race : 0);
 }
 static int ab_race(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    u32 b = osk_q_npc_part_form(qs, self_form(c), OSK_TPL_TRAITS);
+    u32 sf = self_form(c);
+    if (sf == 7u && qs->cfg.player_race) return ret_o(c, qs->cfg.player_race);
+    u32 b = osk_q_npc_part_form(qs, sf, OSK_TPL_TRAITS);
     const OskRecNpc *n = qs->t.npc && b ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
     return ret_o(c, n ? n->race : 0);
 }
@@ -957,6 +964,13 @@ static int a_set_vehicle(OskScriptCall *c, void *u) {
 static int r_tether(OskScriptCall *c, void *u) {
     u32 f = sref(QS(u), c);
     if (f) osk_q_tether(QS(u), f, aref(QS(u), c, 0));
+    return done(c);
+}
+static int r_set_motion_type(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c);
+    /* Skyrim ObjectReference motion types: 1 = Dynamic, 4 = Keyframed, 5 = Fixed. */
+    if (f) osk_q_set_motion_type(qs, f, ai(c, 0, 4));
     return done(c);
 }
 static int a_start_combat(OskScriptCall *c, void *u) {
@@ -1569,7 +1583,7 @@ static const NativeDef kNatives[] = {
     {"EffectShader", "Play", p_fx}, {"EffectShader", "Stop", p_fx}, {"VisualEffect", "Play", p_visual_play},
     {"VisualEffect", "Stop", p_visual_stop}, {"ObjectReference", "AddToMap", p_fx}, {"Actor", "EvaluatePackage", p_fx},
     {"Game", "SetSittingRotation", p_sit_turn}, {"Debug", "OpenUserLog", g_true}, {"Form", "RegisterForTrackedStatsEvent", p_ui},
-    {"ObjectReference", "SetDestroyed", p_fx}, {"ObjectReference", "SetMotionType", p_fx},
+    {"ObjectReference", "SetDestroyed", p_fx}, {"ObjectReference", "SetMotionType", r_set_motion_type},
     {"ObjectReference", "PushActorAway", p_fx}, {"Actor", "SetOutfit", p_fx}, {"Actor", "SetCrimeFaction", p_fx},
     {"ObjectReference", "GetEditorLocation", r_current_location},
     {"ObjectReference", "AddDependentAnimatedObjectReference", p_anim_bool},

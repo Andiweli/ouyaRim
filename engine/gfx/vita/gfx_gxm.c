@@ -513,7 +513,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     /* T-SPIKE A/B: ring sizes in KB from ux0:data/opensk/gfx_vdm_ring_kb / gfx_vertex_ring_kb / gfx_fragment_ring_kb
      * (HARDWARE: the approach's gxm_stall frames block in sceGxmDraw with the GPU still on the previous frame; larger
      * rings test whether ring space, rather than GPU throughput, is what blocks). Defaults unchanged. */
-    const u32 vdm_size = OSK_ALIGN_UP(diag_file_u32("gfx_vdm_ring_kb", SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE >> 10, NULL), 4) << 10;
+    const u32 vdm_size = OSK_ALIGN_UP(diag_file_u32("gfx_vdm_ring_kb", 256u, NULL), 4) << 10;
     const u32 vert_size = OSK_ALIGN_UP(diag_file_u32("gfx_vertex_ring_kb", 4096, NULL), 4) << 10; /* default uniform buffers */
     const u32 frag_size = OSK_ALIGN_UP(diag_file_u32("gfx_fragment_ring_kb", 1024, NULL), 4) << 10;
     if (vdm_size != SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE || vert_size != (4u << 20) || frag_size != (1u << 20))
@@ -790,7 +790,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 0, &ff) != 0; /* A/B: no trilinear */
             if (g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest ON (nearest mip, no trilinear)");
             ff = 0;
-            g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 1, &ff) & 3u);
+            g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 3, &ff) & 3u);
             GFX_LOGI("T-CPU60: bind filter %u (1 = only the changed vertex / fragment program, 2 = uniform buffers kept "
                      "across program changes)%s", (unsigned)g_gfx.bind_filter, ff ? " (gfx_bind_filter.txt)" : "");
             static const char *const k_pp[3] = {"serial", "parallel", "parallel + serial check"};
@@ -1002,7 +1002,7 @@ f32 osk_gfx_screen_luma(void) {
     if (!px || !w || !h) return -1.f;
     static u32 at;
     u32 r = 0, g = 0, bl = 0, full = 0;
-    enum { N = 96 };
+    enum { N = 32 };
     for (u32 i = 0; i < N; i++) { /* spread over the picture, elsewhere each frame */
         at++;
         const u32 x = (u32)(((u64)(at * 2654435769u) * w) >> 32), y = (u32)(((u64)(at * 1640531527u) * h) >> 32);

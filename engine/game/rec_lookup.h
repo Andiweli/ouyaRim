@@ -23,8 +23,8 @@ typedef struct OskRecLookup {
     int keys_shared;    /* keys point into the resident payload (not malloc'd) */
 } OskRecLookup;
 
-#define OSK_REC_RESIDENT_FULL_KB 512u
-#define OSK_REC_RESIDENT_ROWS_KB 1280u
+#define OSK_REC_RESIDENT_FULL_KB 1536u
+#define OSK_REC_RESIDENT_ROWS_KB 1536u
 /* Bytes held by resident tables (all lookups, shared copies counted once). */
 u32 osk_rec_lookup_resident_bytes(void);
 

@@ -30,8 +30,8 @@
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
 #include "inc_common.cg"
 
-#ifdef OSK_SNOW_VERT
-#define OSK_VC half4 /* a = the snow weight */
+#ifdef OSK_SNOW
+#define OSK_VC half4 /* a = per-vertex snow coverage (osk_snow_mean) */
 #else
 #define OSK_VC half3
 #endif
@@ -44,7 +44,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           half4 aSun,
 #endif
           uniform float4 uModel[3],
-#ifdef OSK_SS
+#if !defined(OSK_NO_SHADOW) && (defined(OSK_SS) || (defined(OSK_SKIN) && !defined(OSK_EYE) && !defined(OSK_TINT) && !defined(OSK_MSN)))
+#define OSK_SKIN_VSH 1
           uniform sampler2D uShadowMap : TEXUNIT1,
 #endif
 #ifdef OSK_SNOW
@@ -76,16 +77,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_TINT
           , out half4 vTint : TEXCOORD7
 #endif
-#if defined(OSK_SNOW) && !defined(OSK_SNOW_VERT)
-          , out half4 vUp : TEXCOORD7
-#endif
-#ifdef OSK_SNOW
-          , out float2 vNoise : TEXCOORD8
-#endif
 #ifdef OSK_SS
           , out half3 vSoft : TEXCOORD8
           , out half3 vHalfSS : TEXCOORD9
-#else
+#elif !defined(OSK_NO_SHADOW)
           , out float3 vShPos : TEXCOORD9
 #endif
 #ifdef OSK_EYE
@@ -109,13 +104,24 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float4 cpos = osk_clip(wp);
     oPos = cpos;
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
-#ifndef OSK_SS
+#if defined(OSK_SS) && defined(OSK_NO_SHADOW)
+    /* Out-of-shadow-box / interior / night skinned faces & skin: full sunlight, 0 vertex tex2Dlod / exp2! */
+    half sh_w = (half)1.0;
+#elif defined(OSK_SS)
+    /* Real-time EVSM shadows on all skinned faces/arms/hands via vertex TEXUNIT1 (0 extra varyings/frag cost!). */
+    half sh_w = (half)osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
+#elif defined(OSK_SKIN_VSH)
+    /* Real-time EVSM shadows on skinned armor/clothing/horses/dragons via vertex TEXUNIT1 (0 fragment shadow cost!). */
+    float vsh_vis = osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
+    half sh_w = (half)0.0;
+    vShPos = float3(0.0, 0.0, 0.0);
+#elif defined(OSK_NO_SHADOW)
+    /* Out-of-shadow-box / interior / night: 0 vertex shadow ALU/tex2Dlod & 0 vShPos varying traffic! */
+    half sh_w = (half)0.0;
+#else
     float k_sh;
     osk_shadow_vs_evsm(cpos, vShPos, k_sh);
     half sh_w = (half)k_sh;
-#else
-    /* Real-time EVSM shadows on all skinned faces/arms/hands via vertex TEXUNIT1 (0 extra varyings/frag cost!). */
-    half sh_w = (half)osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
 #endif
 
     /* T-E6: refs are uniformly scaled and bone matrices rigid, so the normal's length factor also normalises the
@@ -146,15 +152,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
     sun_ts *= (float)sun;
 #endif
+#if defined(OSK_SKIN_VSH) && !defined(OSK_SS)
+    sun_ts *= vsh_vis;
+#endif
     vSunTS = half4((half3)sun_ts, sh_w);
 
 #ifdef OSK_SNOW
-    vNoise = OSK_SNOW_NOISE_UV(aPos.xyz * uMat[OSK_M_POS_SCALE].xyz + uMat[OSK_M_POS_BIAS].xyz);
-#ifdef OSK_SNOW_VERT
-    vVC.a = (half)saturate(n.z * uSnow.x * aColor.a + uSnow.y);
-#else
-    vUp = half4((half3)float3(t.z, b.z, n.z) * (half)uSnow.x * aColor.a, (half)uSnow.y);
-#endif
+    vVC.a = (half)osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y);
 #endif
 
     float3 amb = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;

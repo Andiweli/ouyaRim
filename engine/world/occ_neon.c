@@ -55,8 +55,17 @@ typedef struct OccN {
     f32 vx[MAX_VERTS], vy[MAX_VERTS], vi[MAX_VERTS];
     u8 oc[MAX_VERTS];
 } OccN;
+typedef struct OccNPub {
+    f32 vp[16];
+    f32 near_w;
+    f32 sx, sy, ox, oy;
+    int valid;
+    f32 z[H * W] __attribute__((aligned(16)));
+    f32 tile_min[TH * TW] __attribute__((aligned(16)));
+} OccNPub;
 /* ~150 KB of buffers, heap-allocated by osk_occ_neon_init() (occmesh.osk loaded): nothing resident while occ_neon is off. */
 static OccN *s_n;
+static OccNPub *s_pub;
 #define N (*s_n)
 
 int osk_occ_neon_init(void) {
@@ -66,6 +75,8 @@ int osk_occ_neon_init(void) {
 void osk_occ_neon_shutdown(void) {
     oskshim_free(s_n);
     s_n = NULL;
+    oskshim_free(s_pub);
+    s_pub = NULL;
 }
 
 void osk_occ_neon_set_scalar_force(int scalar) {
@@ -616,4 +627,68 @@ int osk_occ_neon_test_obb_pad(const f32 *world, const f32 mn[3], const f32 mx[3]
 
 int osk_occ_neon_test_aabb(const f32 mn[3], const f32 mx[3]) {
     return osk_occ_neon_test_obb(NULL, mn, mx);
+}
+
+void osk_occ_neon_publish(void) {
+    if (!s_n) return;
+    if (!s_pub) s_pub = (OccNPub *)oskshim_alloc(sizeof *s_pub);
+    if (!s_pub) return;
+    memcpy(s_pub->vp, N.vp, sizeof s_pub->vp);
+    s_pub->near_w = N.near_w;
+    s_pub->sx = N.sx;
+    s_pub->sy = N.sy;
+    s_pub->ox = N.ox;
+    s_pub->oy = N.oy;
+    memcpy(s_pub->tile_min, N.tile_min, sizeof s_pub->tile_min);
+    memcpy(s_pub->z, N.z, sizeof s_pub->z);
+    s_pub->valid = 1;
+}
+
+int osk_occ_neon_test_pub_aabb(const f32 mn[3], const f32 mx[3], f32 pad) {
+    if (!s_pub || !s_pub->valid) return 0;
+    const OccNPub *P = s_pub;
+    const f32 *m = P->vp;
+    const f32 bx0 = m[0] * mn[0] + m[1] * mn[1] + m[2] * mn[2] + m[3];
+    const f32 by0 = m[4] * mn[0] + m[5] * mn[1] + m[6] * mn[2] + m[7];
+    const f32 bw0 = m[12] * mn[0] + m[13] * mn[1] + m[14] * mn[2] + m[15];
+    const f32 ex = mx[0] - mn[0], ey = mx[1] - mn[1], ez = mx[2] - mn[2];
+    const f32 ax0 = m[0] * ex, ay0 = m[4] * ex, aw0 = m[12] * ex;
+    const f32 ax1 = m[1] * ey, ay1 = m[5] * ey, aw1 = m[13] * ey;
+    const f32 ax2 = m[2] * ez, ay2 = m[6] * ez, aw2 = m[14] * ez;
+    f32 minx = 3.4e38f, maxx = -3.4e38f, miny = 3.4e38f, maxy = -3.4e38f, maxi = 0.0f;
+    for (int k = 0; k < 8; k++) {
+        f32 x = bx0 + ((k & 1) ? ax0 : 0.0f) + ((k & 2) ? ax1 : 0.0f) + ((k & 4) ? ax2 : 0.0f);
+        f32 y = by0 + ((k & 1) ? ay0 : 0.0f) + ((k & 2) ? ay1 : 0.0f) + ((k & 4) ? ay2 : 0.0f);
+        f32 w = bw0 + ((k & 1) ? aw0 : 0.0f) + ((k & 2) ? aw1 : 0.0f) + ((k & 4) ? aw2 : 0.0f);
+        if (w < P->near_w) return 0;
+        f32 iw = 1.0f / w;
+        f32 sx = x * iw * P->sx + P->ox;
+        f32 sy = y * iw * P->sy + P->oy;
+        if (sx < minx) minx = sx;
+        if (sx > maxx) maxx = sx;
+        if (sy < miny) miny = sy;
+        if (sy > maxy) maxy = sy;
+        if (iw > maxi) maxi = iw;
+    }
+    f32 fx0 = floorf(minx - pad), fx1 = floorf(maxx + pad), fy0 = floorf(miny - pad), fy1 = floorf(maxy + pad);
+    if (fx1 < 0.0f || fy1 < 0.0f || fx0 > (f32)(W - 1u) || fy0 > (f32)(H - 1u)) return 0;
+    s32 x0 = fx0 < 0.0f ? 0 : (s32)fx0;
+    s32 y0 = fy0 < 0.0f ? 0 : (s32)fy0;
+    s32 x1 = fx1 > (f32)(W - 1u) ? (s32)W - 1 : (s32)fx1;
+    s32 y1 = fy1 > (f32)(H - 1u) ? (s32)H - 1 : (s32)fy1;
+    const int hidden = fx0 < 0.0f || fy0 < 0.0f || fx1 > (f32)(W - 1u) || fy1 > (f32)(H - 1u) ? 2 : 1;
+    const f32 test_iw = maxi * DEPTH_BIAS;
+    u32 tx0 = (u32)x0 / OSK_OCCN_TILE, tx1 = (u32)x1 / OSK_OCCN_TILE;
+    u32 ty0 = (u32)y0 / OSK_OCCN_TILE, ty1 = (u32)y1 / OSK_OCCN_TILE;
+    int all = 1;
+    for (u32 ty = ty0; ty <= ty1 && all; ty++)
+        for (u32 tx = tx0; tx <= tx1; tx++)
+            if (!(P->tile_min[ty * TW + tx] > test_iw)) { all = 0; break; }
+    if (all) return hidden;
+    for (s32 y = y0; y <= y1; y++) {
+        const f32 *row = P->z + (u32)y * W;
+        for (s32 x = x0; x <= x1; x++)
+            if (!(row[x] > test_iw)) return 0;
+    }
+    return hidden;
 }

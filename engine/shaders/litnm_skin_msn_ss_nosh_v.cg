@@ -1,0 +1,6 @@
+/* FaceGen head skinned vertex shader without vertex shadow lookup (out-of-shadow-box / interiors / night). */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#define OSK_SS 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

@@ -1,0 +1,4 @@
+/* T-SNOW: instanced shadow-free lit_snow_v. */
+#define OSK_SNOW 1
+#define OSK_NO_SHADOW 1
+#include "lit_inst_v.cg"

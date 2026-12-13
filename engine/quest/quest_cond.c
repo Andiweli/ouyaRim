@@ -74,6 +74,11 @@ void osk_q2_init(OskQuestSys *qs) {
 }
 
 const OskRecCond *osk_quest_cond_at(const OskQuestSys *qs, u32 i) { return i < qs->ncond ? &qs->conds[i] : NULL; }
+void osk_quest_set_player_race(OskQuestSys *qs, u32 race, int female) {
+    if (!qs) return;
+    qs->cfg.player_race = race ? race : 0x00013746u;
+    qs->cfg.player_female = female ? 1 : 0;
+}
 void osk_quest_sys_set_player_location(OskQuestSys *qs, u32 loc) { qs->player_location = loc; }
 u32 osk_quest_player_location(const OskQuestSys *qs) { return qs->player_location; }
 void osk_quest_q2_stats(const OskQuestSys *qs, OskQuestQ2Stats *out) { *out = qs->q2; }
@@ -294,16 +299,42 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_GET_ALLOW_WORLD_INTERACTIONS: case OSK_CF_IS_ALLOWED_TO_FLY: case OSK_CF_IS_SMALL_BUMP: *v = 1.f; return 1;
     case OSK_CF_GET_OPEN_STATE: *v = 3.f; return 1; /* closed */
+    case OSK_CF_IS_MOVING: {
+        int mv = 0;
+        osk_q_ai_cond_state(qs, subj, &mv, NULL, NULL);
+        *v = (f32)mv;
+        return 1;
+    }
+    case OSK_CF_GET_SITTING: {
+        int sit = 0;
+        osk_q_ai_cond_state(qs, subj, NULL, &sit, NULL);
+        *v = (f32)sit;
+        return 1;
+    }
+    case OSK_CF_GET_IS_FLYING: {
+        int fly = 0;
+        osk_q_ai_cond_state(qs, subj, NULL, NULL, &fly);
+        *v = (f32)(fly != 0 && fly != 5);
+        return 1;
+    }
+    case OSK_CF_GET_FLYING_STATE: {
+        int fly = 0;
+        osk_q_ai_cond_state(qs, subj, NULL, NULL, &fly);
+        *v = (f32)fly;
+        return 1;
+    }
+    case OSK_CF_IS_TALKING:
+        *v = (f32)(subj && qs->talking == subj);
+        return 1;
     case OSK_CF_GET_DISEASE: case OSK_CF_GET_ALARMED: case OSK_CF_GET_SHOULD_ATTACK: case OSK_CF_GET_QUEST_VARIABLE:
     case OSK_CF_GET_TRESPASS_WARNING_LEVEL: case OSK_CF_IS_TRESPASSING: case OSK_CF_GET_DESTROYED: case OSK_CF_IS_SPELL_TARGET:
     case OSK_CF_GET_FRIEND_HIT: case OSK_CF_IS_ACTOR_A_VICTIM: case OSK_CF_IS_RIDING_MOUNT: case OSK_CF_IS_PLAYERS_LAST_RIDDEN_MOUNT:
     case OSK_CF_IS_PLAYER_MOVING_INTO_NEW_SPACE: case OSK_CF_IS_BRIBED_BY_PLAYER: case OSK_CF_IS_KILLER:
     case OSK_CF_GET_GROUP_MEMBER_COUNT: case OSK_CF_GET_DESTRUCTION_STAGE: case OSK_CF_GET_DAYS_IN_JAIL:
-    case OSK_CF_GET_EQUIPPED_SHOUT: case OSK_CF_IS_BLEEDING_OUT: case OSK_CF_GET_IS_FLYING: case OSK_CF_SPELL_HAS_KEYWORD:
-    case OSK_CF_IS_CASTING: case OSK_CF_GET_FLYING_STATE: case OSK_CF_IS_IN_FAVOR_STATE: case OSK_CF_IS_IN_FRIEND_STATE_WITH_PLAYER:
+    case OSK_CF_GET_EQUIPPED_SHOUT: case OSK_CF_IS_BLEEDING_OUT: case OSK_CF_SPELL_HAS_KEYWORD:
+    case OSK_CF_IS_CASTING: case OSK_CF_IS_IN_FAVOR_STATE: case OSK_CF_IS_IN_FRIEND_STATE_WITH_PLAYER:
     case OSK_CF_GET_ARRESTED_STATE: case OSK_CF_GET_ARRESTING_ACTOR: case OSK_CF_IS_COMMANDED_ACTOR: case OSK_CF_IS_SNEAKING:
-    case OSK_CF_IS_WEAPON_OUT: case OSK_CF_IS_WEAPON_MAGIC_OUT: case OSK_CF_IS_MOVING: case OSK_CF_GET_SITTING:
-    case OSK_CF_IS_TALKING: case OSK_CF_GET_SLEEPING:
+    case OSK_CF_IS_WEAPON_OUT: case OSK_CF_IS_WEAPON_MAGIC_OUT: case OSK_CF_GET_SLEEPING:
         *v = 0.f;
         return 1;
     default: return 0;
@@ -352,7 +383,15 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)(subj && osk_quest_voice_type(qs, subj) == p1);
         return 1;
     }
-    case OSK_CF_GET_IS_RACE: { const OskRecNpc *n = osk_q_traits_npc(qs, subj); *v = (f32)(n && n->race == p1); return 1; }
+    case OSK_CF_GET_IS_RACE: {
+        u32 race = subj == OSK_PLAYER_REF ? qs->cfg.player_race : 0u;
+        if (!race) {
+            const OskRecNpc *n = osk_q_traits_npc(qs, subj);
+            race = n ? n->race : 0u;
+        }
+        *v = (f32)(race == p1);
+        return 1;
+    }
     case OSK_CF_GET_IS_CLASS: { const OskRecNpc *n = npc_of(qs, subj); *v = (f32)(n && n->klass == p1); return 1; }
     case OSK_CF_GET_IS_SEX: {
         const OskRecNpc *n = osk_q_traits_npc(qs, subj);
