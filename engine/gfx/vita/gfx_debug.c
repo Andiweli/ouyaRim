@@ -80,6 +80,12 @@ static int build_variant(int idx, u32 f) {
         swap_name(vs, "litnm_spec_pl1_v", "lit_pl1_v");
         swap_name(vs, "litnm_spec_pl1_nosh_v", "lit_pl1_nosh_v");
         swap_name(vs, "litnm_spec_pl1_o_nosh_v", "lit_pl1_o_nosh_v");
+        swap_name(vs, "litnm_pl1v2_o_nosh_v", "lit_pl2_o_nosh_v");
+        swap_name(vs, "litnm_pl1v4_o_nosh_v", "lit_pl4_o_nosh_v");
+        swap_name(vs, "litnm_pl1v4_nosh_v", "lit_pl4_nosh_v");
+        swap_name(vs, "litnm_spec_pl1v2_o_nosh_v", "lit_pl2_o_nosh_v");
+        swap_name(vs, "litnm_spec_pl1v4_o_nosh_v", "lit_pl4_o_nosh_v");
+        swap_name(vs, "litnm_spec_pl1v4_nosh_v", "lit_pl4_nosh_v");
         swap_name(vs, "litnm_pl2_v", "lit_pl4_v");
         swap_name(vs, "litnm_pl2_nosh_v", "lit_pl4_nosh_v");
         swap_name(vs, "litnm_pl2_o2_nosh_v", "lit_pl2_o_nosh_v");

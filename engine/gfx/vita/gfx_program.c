@@ -395,6 +395,9 @@ static const char *inst_vs(const char *vs) {
                                        {"lit_pl1_v", "lit_pl1_inst_v"},
                                        {"lit_pl4_v", "lit_pl4_inst_v"},
                                        {"litnm_pl1_o_nosh_v", "litnm_pl1_o_nosh_inst_v"},
+                                       {"litnm_pl1v2_o_nosh_v", "litnm_pl1v2_o_nosh_inst_v"},
+                                       {"litnm_pl1v4_o_nosh_v", "litnm_pl1v4_o_nosh_inst_v"},
+                                       {"litnm_pl1v4_nosh_v", "litnm_pl1v4_nosh_inst_v"},
                                        {"litnm_pl2_o2_nosh_v", "litnm_pl2_o2_nosh_inst_v"},
                                        {"litnm_pl2_o4_nosh_v", "litnm_pl2_o4_nosh_inst_v"},
                                        {"litnm_plv_o_nosh_v", "litnm_plv_o_nosh_inst_v"},
@@ -405,6 +408,9 @@ static const char *inst_vs(const char *vs) {
                                        {"litnm_pl2_v", "litnm_pl2_inst_v"},
                                        {"litnm_plv_v", "litnm_plv_inst_v"},
                                        {"litnm_spec_pl1_o_nosh_v", "litnm_spec_pl1_o_nosh_inst_v"},
+                                       {"litnm_spec_pl1v2_o_nosh_v", "litnm_spec_pl1v2_o_nosh_inst_v"},
+                                       {"litnm_spec_pl1v4_o_nosh_v", "litnm_spec_pl1v4_o_nosh_inst_v"},
+                                       {"litnm_spec_pl1v4_nosh_v", "litnm_spec_pl1v4_nosh_inst_v"},
                                        {"litnm_spec_pl2_o2_nosh_v", "litnm_spec_pl2_o2_nosh_inst_v"},
                                        {"litnm_spec_pl2_o4_nosh_v", "litnm_spec_pl2_o4_nosh_inst_v"},
                                        {"litnm_spec_plv_o_nosh_v", "litnm_spec_plv_o_nosh_inst_v"},
@@ -808,11 +814,11 @@ int gfx_program_nosh(int idx) {
                 vs = !strcmp(p->vname, "litnm_spec_pl1_v") ? "litnm_spec_pl1_nosh_v" : p->vname;
                 fs = "litnm_spec_pl1_fast_nosh_f";
             } else if (!strcmp(p->fname, "litnm_pl2_fast_f")) {
-                vs = !strcmp(p->vname, "litnm_pl2_v") ? "litnm_pl2_nosh_v" : p->vname;
-                fs = "litnm_pl2_fast_nosh_f";
+                if (!strcmp(p->vname, "litnm_pl2_v")) { vs = "litnm_pl1v4_nosh_v"; fs = "litnm_pl1_fast_nosh_f"; }
+                else { vs = p->vname; fs = "litnm_pl2_fast_nosh_f"; }
             } else if (!strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
-                vs = !strcmp(p->vname, "litnm_spec_pl2_v") ? "litnm_spec_pl2_nosh_v" : p->vname;
-                fs = "litnm_spec_pl2_fast_nosh_f";
+                if (!strcmp(p->vname, "litnm_spec_pl2_v")) { vs = "litnm_spec_pl1v4_nosh_v"; fs = "litnm_spec_pl1_fast_nosh_f"; }
+                else { vs = p->vname; fs = "litnm_spec_pl2_fast_nosh_f"; }
             } else if (p->bones.param && !strcmp(p->fname, "lit_f")) {
                 vs = p->vname; fs = "lit_nosh_f";
             } else if (p->bones.param && !strcmp(p->fname, "lit_at_f")) {
@@ -884,24 +890,40 @@ int gfx_program_skin_nosh_q(int idx, int lazy) {
     return gfx_program_skin_nosh(idx);
 }
 
-/* Omni (w==0, no spotlight cone) point-light twins of shadow-free static point-light programs. */
+/* Omni (w==0, no spotlight cone) point-light twins of shadow-free static point-light programs.
+ * For normal-mapped 2-4 omni light draws, light 0 (dominant) stays per-pixel while secondary lights 1..3
+ * evaluate per-vertex (litnm_*_pl1_fast_nosh_f: 20/27 instr vs 31/39, -1 rsqrt, -2 PA, -1..2 TMP). */
 int gfx_program_pl_omni(int idx, int two_only) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
     s16 *tab = two_only ? s_pl_omni2 : s_pl_omni;
     if (!tab[idx]) {
-        const char *vs = NULL;
+        const char *vs = NULL, *fs = p->fname;
         if (p->abi) {
             if (!strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_o_nosh_v";
             else if (!strcmp(p->vname, "lit_pl4_nosh_v")) vs = two_only ? "lit_pl2_o_nosh_v" : "lit_pl4_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_pl1_nosh_v")) vs = "litnm_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
-            else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = "litnm_plv_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl1v4_nosh_v")) vs = two_only ? "litnm_pl1v2_o_nosh_v" : "litnm_pl1v4_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) {
+                if (!strcmp(fs, "litnm_pl2_fast_nosh_f")) {
+                    vs = two_only ? "litnm_pl1v2_o_nosh_v" : "litnm_pl1v4_o_nosh_v";
+                    fs = "litnm_pl1_fast_nosh_f";
+                } else {
+                    vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
+                }
+            } else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl1v4_nosh_v")) vs = two_only ? "litnm_spec_pl1v2_o_nosh_v" : "litnm_spec_pl1v4_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) {
+                if (!strcmp(fs, "litnm_spec_pl2_fast_nosh_f")) {
+                    vs = two_only ? "litnm_spec_pl1v2_o_nosh_v" : "litnm_spec_pl1v4_o_nosh_v";
+                    fs = "litnm_spec_pl1_fast_nosh_f";
+                } else {
+                    vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
+                }
+            } else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = "litnm_plv_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = "litnm_spec_plv_o_nosh_v";
         }
-        int t = vs ? twin_get(vs, p->fname, p->layout, p->blend) : -1;
+        int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;
         tab[idx] = (s16)(t >= 0 ? t + 1 : -1);
     }
     return tab[idx] > 0 ? tab[idx] - 1 : -1;

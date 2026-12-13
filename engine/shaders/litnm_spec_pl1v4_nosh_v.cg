@@ -1,0 +1,6 @@
+/* litnm_spec_pl1v4_nosh_v.cg: dominant point light 0 per-pixel (cone-aware), lights 1..3 per-vertex. */
+#define OSK_SPEC 1
+#define OSK_PL1 1
+#define OSK_PL1_REST 4
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

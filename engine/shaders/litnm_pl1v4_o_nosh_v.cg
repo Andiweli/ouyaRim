@@ -1,0 +1,6 @@
+/* litnm_pl1v4_o_nosh_v.cg: dominant omni point light 0 per-pixel, secondary lights per-vertex. */
+#define OSK_PL1 1
+#define OSK_PL1_REST 4
+#define OSK_PL_OMNI 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

@@ -151,3 +151,23 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
 | `whiterun_vista` | 10.49 ms | **10.35 ms** | **−0.14 ms** | **12.38 ms** | 43.78 dB (mean 0.09) |
 
 - **Host tests**: `ctest --preset host -j8`: **86/86 passed** (`sync_io_real`, `stream_readiness_real` green).
+
+
+### Change 2d — Dominant Point Light Per-Pixel + Secondary Lights Per-Vertex (`pl1v2` / `pl1v4`)
+
+- **What & why**:
+  - Previously, shadow-free interior draws touched by 2–4 point lights ran `litnm_pl2_fast_nosh_f` (`31` primary instr, `16 PA`, `2 TMP`, 2× `rsqrt`) or `litnm_spec_pl2_fast_nosh_f` (`39` primary instr, `18 PA`, `3 TMP`, 3× `rsqrt` + `pow`).
+  - Added `OSK_PL1_REST` (`2` or `4`) in `engine/shaders/inc_litnm_vert.cg` plus 12 vertex shader twins (`litnm{,_spec}_pl1v{2,4}_o_nosh*_v`, `litnm{,_spec}_pl1v4_nosh*_v`, including 48 B/instance `*_inst_v` twins) wired into `gfx_program_nosh()` and `gfx_program_pl_omni()`.
+  - Light 0 (the dominant/closest light) keeps full per-pixel tangent-space normal-map bump lighting while secondary lights 1..3 evaluate per-vertex (matching how lights 2..3 already evaluated and preserving smooth `osk_lset_mode` per-pixel/per-vertex crossfades), cutting fragment shading to `litnm_pl1_fast_nosh_f` (`20` instr, `14 PA`, `1 TMP`) / `litnm_spec_pl1_fast_nosh_f` (`27` instr, `16 PA`, `1 TMP`, −12 instr, −2 PA, −2 TMP, −1 `rsqrt`).
+- **HARDWARE results** (`bench/hardware/engine_20261213_2101_8d7bcfd4+_ch2d_pl1v_all_keep`, `shots 1`, compared vs Change 2c `ch2c_decal_step_keep`):
+
+| Pose | 2c GPU med | 2d GPU med | Delta (vs 2c) | Delta (vs `a7210fcc`) | 2d Scene med | PSNR (vs 2c) |
+|---|---:|---:|---:|---:|---:|---:|
+| `helgen_keep_1` | 20.06 ms | **17.16 ms** | **−2.90 ms** | **−46.78 ms (−73.2%)** | 21.67 ms | 41.89 dB (mean 0.71) |
+| `helgen_keep_2` | 15.93 ms | **12.97 ms** | **−2.97 ms** | **−28.37 ms (−68.6%)** | **14.68 ms** | 37.26 dB (mean 1.48) |
+| `k06_trophy` | 21.91 ms | **20.59 ms** | **−1.31 ms** | — | 26.87 ms | 40.75 dB (mean 1.03) |
+| `k07_west_mid` | 21.85 ms | **18.81 ms** | **−3.04 ms** | — | 23.63 ms | 42.53 dB (mean 0.72) |
+| `k14_spider` | 12.29 ms | **9.97 ms** | **−2.32 ms** | — | **10.95 ms** | 32.31 dB (mean 1.96, torch flicker) |
+| `k15_bear` | 17.03 ms | **17.13 ms** | +0.10 ms | — | 21.41 ms | 38.81 dB (mean 0.89) |
+
+- **Visual verification**: Side-by-side PNG inspection of `helgen_keep_1`, `helgen_keep_2`, `k06_trophy`, `k07_west_mid`, and `k14_spider` confirms identical stone relief, specular highlights, moss decals, and lighting.
