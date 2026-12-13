@@ -822,11 +822,11 @@ int gfx_program_nosh(int idx) {
                 vs = !strcmp(p->vname, "litnm_spec_pl1_v") ? "litnm_spec_pl1_nosh_v" : p->vname;
                 fs = "litnm_spec_pl1_fast_nosh_f";
             } else if (!strcmp(p->fname, "litnm_pl2_fast_f")) {
-                if (!strcmp(p->vname, "litnm_pl2_v")) { vs = "litnm_pl1v4_nosh_v"; fs = "litnm_pl1_fast_nosh_f"; }
-                else { vs = p->vname; fs = "litnm_pl2_fast_nosh_f"; }
+                vs = !strcmp(p->vname, "litnm_pl2_v") ? "litnm_pl2_nosh_v" : p->vname;
+                fs = "litnm_pl2_fast_nosh_f";
             } else if (!strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
-                if (!strcmp(p->vname, "litnm_spec_pl2_v")) { vs = "litnm_spec_pl1v4_nosh_v"; fs = "litnm_spec_pl1_fast_nosh_f"; }
-                else { vs = p->vname; fs = "litnm_spec_pl2_fast_nosh_f"; }
+                vs = !strcmp(p->vname, "litnm_spec_pl2_v") ? "litnm_spec_pl2_nosh_v" : p->vname;
+                fs = "litnm_spec_pl2_fast_nosh_f";
             } else if (p->bones.param && !strcmp(p->fname, "lit_f")) {
                 vs = p->vname; fs = "lit_nosh_f";
             } else if (p->bones.param && !strcmp(p->fname, "lit_at_f")) {
@@ -911,24 +911,9 @@ int gfx_program_pl_omni(int idx, int two_only) {
             if (!strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_o_nosh_v";
             else if (!strcmp(p->vname, "lit_pl4_nosh_v")) vs = two_only ? "lit_pl2_o_nosh_v" : "lit_pl4_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_pl1_nosh_v")) vs = "litnm_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_pl1v4_nosh_v")) vs = two_only ? "litnm_pl1v2_o_nosh_v" : "litnm_pl1v4_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) {
-                if (!strcmp(fs, "litnm_pl2_fast_nosh_f")) {
-                    vs = two_only ? "litnm_pl1v2_o_nosh_v" : "litnm_pl1v4_o_nosh_v";
-                    fs = "litnm_pl1_fast_nosh_f";
-                } else {
-                    vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
-                }
-            } else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl1v4_nosh_v")) vs = two_only ? "litnm_spec_pl1v2_o_nosh_v" : "litnm_spec_pl1v4_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) {
-                if (!strcmp(fs, "litnm_spec_pl2_fast_nosh_f")) {
-                    vs = two_only ? "litnm_spec_pl1v2_o_nosh_v" : "litnm_spec_pl1v4_o_nosh_v";
-                    fs = "litnm_spec_pl1_fast_nosh_f";
-                } else {
-                    vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
-                }
-            } else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = "litnm_plv_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v"; else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = "litnm_plv_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = "litnm_spec_plv_o_nosh_v";
         }
         int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;

@@ -290,7 +290,7 @@ typedef struct Actor {
      * upward-facing part (neck base, collar, shoulders) stayed sunlit while the vertical face, facing away from a high
      * sun, took ambient only: the dark-face / bright-neck seam. Probed with collision rays (head + chest), eased. */
     f32 sun_vis, sun_target;
-    u8 sun_probe_n, sun_hits, pad_c3[2];
+    u8 sun_probe_n, sun_hits, sun_was_vis, pad_c3;
     /* T-CHARS4: dragon fight (OSK_ASET_DRAGON sets, dragon_behave) */
     u8 dstate, d_sub, d_on, d_loop;   /* DS_*, sub-phase (breath: 0 inhale, 1 exhale), overlay on, overlay loops */
     s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
@@ -3849,9 +3849,18 @@ void osk_actors_set_event_callback(OskActorEventFn fn, void *user) {
 #define SUN_PROBE_LEN 4096.f
 #define SUN_FADE_RATE 3.f
 static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *col, u32 slot, f32 dt) {
-    if (!G.sun_probe_on || !col || v->interior || v->sun_dir[2] <= 0.02f) { a->sun_vis = a->sun_target = 1.f; return; }
-    if (!a->visible) return;
-    if (a->sun_vis < 0.f || ((G.frame + slot) % SUN_PROBE_FRAMES) == 0) {
+    if (!G.sun_probe_on || !col || v->interior || v->sun_dir[2] <= 0.02f) {
+        a->sun_vis = a->sun_target = 1.f;
+        a->sun_was_vis = 0;
+        return;
+    }
+    if (!a->visible) {
+        a->sun_was_vis = 0;
+        return;
+    }
+    const int just_entered = !a->sun_was_vis;
+    a->sun_was_vis = 1;
+    if (a->sun_vis < 0.f || just_entered || ((G.frame + slot) % SUN_PROBE_FRAMES) == 0) {
         const f32 top = (a->cap_top > 1.f ? a->cap_top : 120.f) * a->scale;
         static const f32 k_h[2] = {0.92f, 0.70f}; /* eyes, chest */
         u32 hits = 0;
@@ -3864,7 +3873,7 @@ static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *
         a->sun_probe_n++;
         a->sun_target = hits == 0 ? 1.f : hits == 1 ? 0.5f : 0.f;
         G.stats.sun_rays += 2;
-        if (a->sun_vis < 0.f) a->sun_vis = a->sun_target;
+        if (a->sun_vis < 0.f || just_entered) a->sun_vis = a->sun_target;
     }
     a->sun_vis = approach(a->sun_vis, a->sun_target, dt * SUN_FADE_RATE);
 }

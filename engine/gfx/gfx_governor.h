@@ -119,9 +119,9 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->pl_up = 1.0f;
     c->pl_down = 0.25f;
     c->pl_hold = 30;
-    c->auto_lo = 13.5f;
+    c->auto_lo = 12.5f;
     c->auto_hi = 0.0f;
-    c->auto_late_ms = 1.5f;
+    c->auto_late_ms = 1.2f;
     c->auto_up = 0.04f;
     c->auto_hold = 45;
 }

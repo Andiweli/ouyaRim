@@ -726,6 +726,8 @@ static struct {
 /* New game: the stage-0 MoveTo of MQ101 is the game's new-game load (loading screen, scripts wait as in menu mode);
  * 1 = the next player MoveTo loads, 2 = that load is running. */
 static int s_ng_load;
+static int s_route_active;
+void osk_app_set_route_active(int on) { s_route_active = on ? 1 : 0; }
 static int s_hide_fp_geometry; /* Game.ShowFirstPersonGeometry(false): no first-person arms */
 static OskEnvImod s_imod; /* imagespace modifiers in effect this frame (imod.c) */
 static void qg_hold_black(void);
@@ -4156,6 +4158,7 @@ static int activation_off(void) { return (QG.controls & OSK_QCTL_ACTIVATE) != 0;
 static void qg_hold_black(void) { QG.fade = QG.fade_to = 1.f; QG.fade_wait = 0.f; QG.fade_dark_t = 0.f; }
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
+    if (s_route_active) return; /* never let background quest MoveTo hijack an active benchmark route */
     QG.moves++;
     u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
     if (!cell && !world) world = DR.cur_world;

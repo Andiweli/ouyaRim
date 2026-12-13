@@ -1296,6 +1296,7 @@ static int start_route(const Route *r) {
     R.capacity = (u32)(secs / step) + 64;
     R.rows = (f32 *)malloc(sizeof(f32) * C_COUNT * R.capacity);
     if (!R.rows) R.capacity = 0;
+    osk_app_set_route_active(1);
     osk_app_set_free_camera(0);
     const Waypoint *w0 = &r->wp[0];
     f32 yaw, pitch;
@@ -1352,6 +1353,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
             free(R.rows);
             R.rows = NULL;
             R.phase = PH_DONE;
+            osk_app_set_route_active(0);
             OSK_LOGI("route: all done (%u run, %u skipped)", (unsigned)R.ran, (unsigned)R.skipped);
             osk_log_flush();
             return OSK_ROUTE_FINISHED;

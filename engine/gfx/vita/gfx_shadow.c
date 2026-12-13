@@ -93,6 +93,8 @@ static struct {
     u32 last_render_frame;
     f32 hold_sun[3];            /* quantized/held sun dir (Skyrim fSunUpdateThreshold) -> zero idle grid drift */
     f32 last_sun[3];
+    f32 last_fwd[2];            /* camera XY forward at last caster pass (detects in-place yaw turns) */
+    volatile int want_casters_now;
     f32 strength;
     f32 ndc_vp_crw[3][4];       /* camera-relative world -> (ndc_x, ndc_y, ndc_z) for current caster pass */
     f32 pend_tex_vp_crw[3][4];  /* transform of S.map_mem awaiting blur */
@@ -621,7 +623,13 @@ void gfx_shadow_render(void) {
     const f32 ds = S.active ? (fabsf(view->sun_dir[0] - S.last_sun[0]) +
                                fabsf(view->sun_dir[1] - S.last_sun[1]) +
                                fabsf(view->sun_dir[2] - S.last_sun[2])) : 9.0f;
-    const int jumped = (!S.active || dc2 > 600.0f * 600.0f || ds > 0.02f);
+    f32 fwd_x = -view->view[8], fwd_y = -view->view[9];
+    f32 fl = sqrtf(fwd_x * fwd_x + fwd_y * fwd_y);
+    if (fl > 1e-4f) { fwd_x /= fl; fwd_y /= fl; }
+    else { fwd_x = S.last_fwd[0]; fwd_y = S.last_fwd[1]; }
+    const f32 fdot = S.active ? (fwd_x * S.last_fwd[0] + fwd_y * S.last_fwd[1]) : 0.0f;
+    const int turned = S.active && (fdot < 0.985f); /* > ~10 deg yaw turn */
+    const int jumped = (!S.active || dc2 > 450.0f * 450.0f || ds > 0.02f);
     const int sync_same_frame = (jumped || S.quality >= 3u);
 
     if (S.pending_promote) promote_blur_slot();
@@ -637,13 +645,12 @@ void gfx_shadow_render(void) {
     }
     /* Smart world-locked temporal cadence (quality 1-2):
      *   - Boot / teleport / quality 3: immediate same-frame casters + blur.
-     *   - Dynamic cart ride (shadow_dynamic_near): 30 Hz staggered 2-frame cadence (Frame 0: 96 casters, Frame 1: blur)
-     *     -> shadows stay glued within 0.4 texel while cutting cart-ride GPU shadow cost ~4x for locked 60 FPS!
-     *   - Moving (walking/flying): smooth 20 Hz staggered cadence (min_gap = 3).
-     *   - Stationary camera & sun: 5 Hz background NPC refresh (min_gap = 11) -> zero idle hitching! */
+     *   - Camera turning (> 10 deg): fast 3-frame cadence so shadows never lag behind newly-visible items/NPCs!
+     *   - Moving (walking/flying): smooth staggered cadence (min_gap = 5; cart = 6).
+     *   - Truly stationary camera & sun: background NPC refresh (min_gap = 11). */
     if (!sync_same_frame && S.active && S.quality <= 2u) {
-        const int cam_still = (dc2 < 6.0f * 6.0f && ds < 0.002f);
-        const u32 min_gap = list->shadow_dynamic_near ? 8u : (cam_still ? 15u : 8u);
+        const int cam_still = (!turned && dc2 < 6.0f * 6.0f && ds < 0.002f);
+        const u32 min_gap = turned ? 3u : (list->shadow_dynamic_near ? 6u : (cam_still ? 11u : 5u));
         if ((g_gfx.frame - S.last_render_frame) < min_gap) {
             S.strength = str;
             g_gfx_extra_building.shadow_draws = 0;
@@ -652,6 +659,18 @@ void gfx_shadow_render(void) {
             return;
         }
     }
+
+    /* Never fall back to camera-frustum-culled list->items once a valid frustum-independent shadow map exists!
+     * Request frustum-independent casters for the very next frame and hold the valid shadow map for 1 frame. */
+    if (S.active && (!list->shadow_casters || list->shadow_caster_count == 0)) {
+        S.want_casters_now = 1;
+        S.strength = str;
+        g_gfx_extra_building.shadow_draws = 0;
+        g_gfx_extra_building.shadow_tris = 0;
+        g_gfx_extra_building.shadow_us = 0;
+        return;
+    }
+    S.want_casters_now = 0;
 
     u64 t0 = gfx_time_us();
     build_light_matrices(view, jumped);
@@ -752,11 +771,11 @@ void gfx_shadow_render(void) {
         bcount[bucket]++;
     }
 
-    /* Pre-filtering empty LODs/tiny trims + capped size scoring keeps all nearby houses/eaves/canopies in top 44/64. */
-    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 44u ? 44u : S.max_draws)
-                                                   : (S.max_draws > 64u ? 64u : S.max_draws);
-    const u32 skin_cap = list->shadow_dynamic_near ? 8u : 10u;
-    const u32 at_cap = 6u; /* nearest 6 tall pine canopies (building eaves are now zero-discard bucket 0) */
+    /* Generous caster budget (56 cart / 88 walking) so roofs/walls/eaves shading indoor rugs & porches never evict. */
+    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 56u ? 56u : S.max_draws)
+                                                   : (S.max_draws > 88u ? 88u : S.max_draws);
+    const u32 skin_cap = list->shadow_dynamic_near ? 8u : 12u;
+    const u32 at_cap = 8u; /* nearest 8 tall pine canopies (building eaves are zero-discard bucket 0) */
     if (total_casters > 1u) {
         qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);
         u32 keep = 0, skin_kept = 0, at_kept = 0;
@@ -961,6 +980,8 @@ void gfx_shadow_render(void) {
 
     S.last_render_frame = g_gfx.frame;
     memcpy(S.last_sun, view->sun_dir, sizeof S.last_sun);
+    S.last_fwd[0] = fwd_x;
+    S.last_fwd[1] = fwd_y;
     S.strength = str;
     if (sync_same_frame) {
         /* Immediate same-frame blur & promote on boot / teleport / quality 3 -> 0-frame lag! */
@@ -1053,10 +1074,10 @@ int gfx_shadow_active(void) {
 
 int osk_gfx_shadow_wants_casters(void) {
     if (!S.ready || !S.rt || S.quality == 0u) return 0;
-    if (!S.active || S.quality >= 3u) return 1;
+    if (S.want_casters_now || !S.active || S.quality >= 3u) return 1;
     if (S.pending_blur) return 0;
     /* Conservative +2 frame lead for 1-frame render-thread pipelining so caster frames are never starved. */
-    return (g_gfx.frame - S.last_render_frame) + 2u >= 5u;
+    return (g_gfx.frame - S.last_render_frame) + 2u >= 3u;
 }
 
 int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r) {
@@ -1064,7 +1085,7 @@ int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r) {
     const f32 dx = crw_x - S.center_crw[0];
     const f32 dy = crw_y - S.center_crw[1];
     const f32 dz = crw_z - S.center_crw[2];
-    const f32 lim = S.radius + r + 128.0f; /* +128 u slack for 30 Hz temporal reuse camera delta */
+    const f32 lim = S.radius + r + 280.0f; /* +280 u slack so turning camera never toggles s_nosh at box edge */
     const f32 lx = S.light_r[0] * dx + S.light_r[1] * dy + S.light_r[2] * dz;
     if (fabsf(lx) > lim) return 0;
     const f32 ly = S.light_u[0] * dx + S.light_u[1] * dy + S.light_u[2] * dz;

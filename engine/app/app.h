@@ -100,6 +100,7 @@ OskResult osk_app_fast_travel(u32 world_form_id, const f32 pos[3], f32 heading);
 /* Teleport (feet position); z <= -1e9 snaps to terrain once it is loaded. */
 void osk_app_teleport(const f32 pos[3], f32 heading);
 void osk_app_set_free_camera(int on);
+void osk_app_set_route_active(int on); /* suppresses background quest player MoveTo during benchmark routes */
 /* Fixed free camera at an eye position (capture mode, W2): yaw/pitch in radians, osk-view convention. */
 void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch);
 /* T-CHARGEN: the player's look (race, sex, face, name; engine/chargen). Set = morph + upload the head and race skin

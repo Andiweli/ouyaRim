@@ -1702,7 +1702,12 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                     key = pv >= 0 ? key : 0;
                 } else {
                     key = osk_lset_mode(c->ls, key, px, pv >= 0, &s_plv[i]);
-                    if (pv >= 0) s_lpx[i] = px;
+                    if (pv >= 0) {
+                        s_lpx[i] = px;
+                        /* In bright exterior daylight, mid/far point lights look identical per-vertex while
+                         * avoiding fragment point-light splits across busy courtyards (e.g. Helgen execution). */
+                        if (!c->view->interior && c->view->sun_dir[2] > 0.18f && px < 220.0f) s_plv[i] = 1;
+                    }
                 }
                 s_lkey[i] = key;
                 s_pl[i] = (u8)((1u << osk_lset_count(key)) - 1u); /* lights in slots 0.. */
@@ -1863,14 +1868,16 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
         s_pl[i] = 0;
         s_pl_shed[i] = 1;
     }
-    /* Route interiors, night, distant LOD, and non-decal alpha-tested foliage/fences (excluding vertex-shadowed shrubs
-     * `is_shv` and road-skirt decals) to *_nosh. For skinned actors: inside shadow box -> s_nosh=1 (vertex EVSM, frag
-     * nosh); outside shadow box / interior / night -> s_nosh=2 (full vertex+frag nosh, skipping tex2Dlod & exp2!). */
+    /* Route interiors, night, distant LOD, and tall exterior alpha-tested foliage/trees (excluding vertex-shadowed
+     * shrubs `is_shv`, decals `is_decal_at`, and low/flat alpha-tested props like rugs/pelts/curtains `mh < 160 u`
+     * which MUST receive roof/wall shadows!) to *_nosh. Keep foreground & mid-ground NPCs (>= 75 px) on real-time
+     * shadows so courtyard NPCs never pop between shadow-map and sun-probe modes. */
     const int is_shv = d->program >= 0 && gfx_program(d->program)->is_shv;
     const int is_decal_at = (d->state & GFX_ST_DECAL) != 0;
+    const f32 obj_h = m->bmax[2] - m->bmin[2];
     if (it->bones) {
-        if (!gfx_shadow_active() || (128.0f * ak_act) < 140.0f) {
-            /* Out-of-shadow-box, interior, night, or mid/far actors (<140 px, >380 u): use shadow-free vertex+frag
+        if (!gfx_shadow_active() || (128.0f * ak_act) < 75.0f) {
+            /* Out-of-shadow-box, interior, night, or distant actors (<75 px, >800 u): use shadow-free vertex+frag
              * twin (*_skin_nosh_v), skipping vertex tex2Dlod(uShadowMap) + exp2() stalls; shaded smoothly via sun_probe. */
             s_nosh[i] = 2;
         } else {
@@ -1880,7 +1887,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             s_nosh[i] = gfx_shadow_sphere_in_box(wx - c->view->cam_pos[0], wy - c->view->cam_pos[1],
                                                  wz - c->view->cam_pos[2], sr) ? 1u : 2u;
         }
-    } else if (!gfx_shadow_active() || it->lod || (pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at)) {
+    } else if (!gfx_shadow_active() || it->lod || (pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at && obj_h >= 160.0f)) {
         s_nosh[i] = 1;
     } else {
         const f32 *sp = d->vb2 ? d->sphere : m->sphere;
@@ -1915,8 +1922,8 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
             const f32 rpx = m->sphere[3] * s_k[i];
             if (p0 == OSK_PASS_ALPHA_TEST && !at_solid_on(s_sub_of[i])) {
                 if (item_lod_px > 7.0f) item_lod_px = 7.0f;
-            } else if (rpx > 120.0f && item_lod_px > 2.2f) {
-                item_lod_px = 2.2f;
+            } else if ((!it->bones && rpx > 120.0f) || (it->bones && rpx > 240.0f)) {
+                if (item_lod_px > 2.2f) item_lod_px = 2.2f;
             }
         }
         u32 lv = draw_mesh_lod(it, m, s_k[i], item_lod_px);
