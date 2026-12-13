@@ -358,6 +358,8 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
 void osk_world_set_portal_culling(int enabled);
 /* Form id of the room marker (REFR) around a point of the interior, the smallest of several; 0 = none. */
 u32 osk_world_room_at(const f32 pos[3]);
+/* Returns 1 if an interior sphere touches a visible room (or no room / exterior / culling off). */
+int osk_world_room_visible_sphere(const f32 pos[3], f32 radius);
 
 /* ---------------- reference enable state (W2, contract v1.4 XESP) ----------------
  * External state source (the app wires the quest system; world does not depend on it): return 1 when `form_id` is

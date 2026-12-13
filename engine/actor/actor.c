@@ -4410,6 +4410,9 @@ void osk_actors_set_far_cull_px(f32 px) { s_far_cull_px = px > 0.f ? px : 0.f; }
 static OskActorOccTestFn s_occ_test = NULL;
 void osk_actors_set_occ_test(OskActorOccTestFn fn) { s_occ_test = fn; }
 
+static OskActorRoomTestFn s_room_test = NULL;
+void osk_actors_set_room_test(OskActorRoomTestFn fn) { s_room_test = fn; }
+
 static OskShadowCap s_shadow[OSK_ACTOR_SHADOWS];
 static u32 s_shadow_n;
 static int s_shadows_on;
@@ -4457,6 +4460,14 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                     continue;
                 }
                 a_scale *= f;
+            }
+        }
+        if (v->interior && s_room_test) {
+            f32 center[3] = {a->pos[0], a->pos[1], a->pos[2] + body_h * 0.5f * a_scale};
+            f32 rad = (body_r > body_h * 0.5f ? body_r : body_h * 0.5f) * a_scale + 16.f;
+            if (!s_room_test(center, rad)) {
+                G.stats.occ_culled++;
+                continue;
             }
         }
         if (s_occ_test && a->q_dir != 2 && a->dist > 550.f) { /* (never let 1-2 frame stale 128x72 Hi-Z flicker close-up NPCs) */

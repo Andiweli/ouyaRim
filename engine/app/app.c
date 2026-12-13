@@ -1944,6 +1944,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         ac.world_form_id = A.cfg.world_form_id;
         ac.eager_sets = getenv("OSK_ACTOR_EAGER_SETS") != NULL; /* T-CHARS4 HOST: load + log every creature set at init */
         osk_actors_init(&ac);
+        osk_actors_set_room_test(osk_world_room_visible_sphere);
         { /* Legacy per-actor binary sun probe: OFF by default (real-time shadow map + dynamic macro sunmap handle actors);
            * opt in via sunshade.txt=1 or OSK_ACTOR_SUN_ON=1. */
             char path[512];

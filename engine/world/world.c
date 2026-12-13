@@ -71,6 +71,7 @@ typedef struct CellSlot {
     OskWorldCell info;
     /* R1: interior room/portal culling, ref -> room (0xFF = not in any room: always drawn) */
     u64 *ref_room;         /* nren sets of rooms (bit = room), parallel to the SoA (cell heap), NULL when unused */
+    u64 *light_room;       /* light_count sets of rooms touched by each interior light sphere (cell heap) */
     u64 t_request;         /* T-R2: OSKC request time (cell settle metric) */
     u8 settled;
     u64 t_vis_loading;     /* T-P5: first build with the cell's box in view while its detail was wanted, not ready */
@@ -205,12 +206,16 @@ typedef struct WorldState {
     /* interior rooms/portals (single interior cell) */
     u32 room_count, portal_count;
     int room_cull; /* the rooms are joined up, so they can hide each other */
+    int room_vis_ok; /* 1 when room_visible holds a valid cull set for the current frame */
     f32 room_volume[OSK_WORLD_MAX_ROOMS];
     u32 room_form[OSK_WORLD_MAX_ROOMS];
     f32 room_obb[OSK_WORLD_MAX_ROOMS][16]; /* centre[3], axis/len^2 x3 (9), half[3], pad */
     f32 room_aabb[OSK_WORLD_MAX_ROOMS][6];
+    f32 room_v[OSK_WORLD_MAX_ROOMS][8][3]; /* padded OBB corners for screen-space scissor bounds */
     u8 portal_rooms[OSK_WORLD_MAX_PORTALS][2]; /* room index or 0xFF (outside / unknown) */
+    f32 portal_obb[OSK_WORLD_MAX_PORTALS][16];
     f32 portal_aabb[OSK_WORLD_MAX_PORTALS][6];
+    f32 portal_v[OSK_WORLD_MAX_PORTALS][8][3]; /* padded portal OBB corners for 2D scissor narrowing */
     u64 room_links[OSK_WORLD_MAX_ROOMS]; /* XLRM: rooms that are one with this one (no portal between them) */
     u64 room_visible; /* bit = room */
     u32 shade_hour;   /* OSK_SUNSHADE_X: where the light is now */
@@ -401,8 +406,10 @@ static void free_detail_memory(CellSlot *s) {
     cell_free(s->payload);
     cell_free(s->ext);
     cell_free((u8 *)s->ref_room);
+    cell_free((u8 *)s->light_room);
     s->soa = s->payload = s->ext = NULL;
     s->ref_room = NULL;
+    s->light_room = NULL;
     s->ext_size = 0;
     s->ext_reading = 0;
     s->mesh_res = NULL;
@@ -1628,6 +1635,26 @@ static int obb_touches(const f32 o[16], f32 x, f32 y, f32 z, f32 radius) {
     return out2 <= radius * radius;
 }
 
+static void obb_corners(const f32 *m, const f32 ext[3], f32 pad, f32 out[8][3]) {
+    f32 u[3][3];
+    for (int a = 0; a < 3; a++) {
+        f32 cx = m[a], cy = m[4 + a], cz = m[8 + a];
+        f32 len = sqrtf(cx * cx + cy * cy + cz * cz);
+        f32 sc = len > 1e-6f ? (fabsf(ext[a]) + pad / len) : 0.f;
+        u[a][0] = cx * sc;
+        u[a][1] = cy * sc;
+        u[a][2] = cz * sc;
+    }
+    for (int i = 0; i < 8; i++) {
+        f32 sx = (i & 1) ? 1.f : -1.f;
+        f32 sy = (i & 2) ? 1.f : -1.f;
+        f32 sz = (i & 4) ? 1.f : -1.f;
+        out[i][0] = m[3] + sx * u[0][0] + sy * u[1][0] + sz * u[2][0];
+        out[i][1] = m[7] + sx * u[0][1] + sy * u[1][1] + sz * u[2][1];
+        out[i][2] = m[11] + sx * u[0][2] + sy * u[1][2] + sz * u[2][2];
+    }
+}
+
 static u32 room_index(u32 form) {
     for (u32 r = 0; r < W.room_count; r++)
         if (W.room_form[r] == form) return r;
@@ -1638,7 +1665,8 @@ static void build_rooms(u32 idx) {
     CellSlot *s = &W.cells[idx];
     const OskWorldCell *c = &s->info;
     W.room_count = W.portal_count = 0;
-    W.room_cull = 0;
+    W.room_cull = W.room_vis_ok = 0;
+    W.room_visible = 0;
     if (!c->prim_count) {
         OSK_LOGI("world: interior %08x: no room culling (no markers in the cell)", c->form_id);
         return;
@@ -1648,16 +1676,17 @@ static void build_rooms(u32 idx) {
         if (p->kind != OSK_PRIM_ROOM) continue;
         W.room_form[W.room_count] = p->ref_form_id;
         obb_from(p->world, p->extents, W.room_obb[W.room_count], W.room_aabb[W.room_count]);
+        obb_corners(p->world, p->extents, 32.0f, W.room_v[W.room_count]);
         W.room_volume[W.room_count] = fabsf(p->extents[0] * p->extents[1] * p->extents[2]);
         W.room_count++;
     }
     for (u32 i = 0; i < c->prim_count && W.portal_count < OSK_WORLD_MAX_PORTALS; i++) {
         const OskCellPrim *p = &c->prims[i];
         if (p->kind != OSK_PRIM_PORTAL) continue;
-        f32 tmp[16];
         W.portal_rooms[W.portal_count][0] = (u8)room_index(p->link_a);
         W.portal_rooms[W.portal_count][1] = (u8)room_index(p->link_b);
-        obb_from(p->world, p->extents, tmp, W.portal_aabb[W.portal_count]);
+        obb_from(p->world, p->extents, W.portal_obb[W.portal_count], W.portal_aabb[W.portal_count]);
+        obb_corners(p->world, p->extents, 24.0f, W.portal_v[W.portal_count]);
         W.portal_count++;
     }
     /* A portal to a room this cell's data does not hold (converted before room markers without XRMR were kept, or more
@@ -1709,6 +1738,19 @@ static void build_rooms(u32 idx) {
             if (obb_touches(W.room_obb[r], s->sx[k], s->sy[k], s->sz[k], s->sr[k] + 32.0f)) s->ref_room[k] |= (u64)1 << r;
         assigned += s->ref_room[k] != 0;
     }
+    if (c->light_count) {
+        s->light_room = (u64 *)oskshim_heap_alloc(W.cell_heap, c->light_count * sizeof(u64));
+        if (s->light_room) {
+            for (u32 k = 0; k < c->light_count; k++) {
+                const OskCellLight *l = &c->lights[k];
+                u64 mask = 0;
+                f32 rad = (l->radius > 0.f ? l->radius : 0.f) + 32.0f;
+                for (u32 r = 0; r < W.room_count; r++)
+                    if (obb_touches(W.room_obb[r], l->pos[0], l->pos[1], l->pos[2], rad)) mask |= (u64)1 << r;
+                s->light_room[k] = mask;
+            }
+        }
+    }
     OSK_LOGI("world: interior %08x rooms %u portals %u links %u, %u/%u refs in rooms", c->form_id, W.room_count,
              W.portal_count, linked, assigned, s->nren);
 }
@@ -1723,41 +1765,148 @@ u32 osk_world_room_at(const f32 pos[3]) {
     return best == ROOM_NONE ? 0 : W.room_form[best];
 }
 
-/* Returns 1 when room culling applies this frame (room_visible filled). */
-static int rooms_update(const f32 cam[3]) {
-    if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull) return 0;
-    u8 queue[OSK_WORLD_MAX_ROOMS];
+int osk_world_room_visible_sphere(const f32 pos[3], f32 radius) {
+    if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull || !W.room_vis_ok) return 1;
+    u64 mask = 0;
+    f32 rad = (radius > 0.f ? radius : 0.f) + 32.0f;
+    for (u32 r = 0; r < W.room_count; r++)
+        if (obb_touches(W.room_obb[r], pos[0], pos[1], pos[2], rad)) mask |= (u64)1 << r;
+    return !mask || (mask & W.room_visible) != 0;
+}
+
+static int project_obb_rect(const f32 v[8][3], const f32 obb[16], const f32 cam[3], f32 near_pad,
+                            const f32 vp[16], const f32 cur[4], f32 out[4]) {
+    static const u8 k_edges[12][2] = {
+        {0, 1}, {2, 3}, {4, 5}, {6, 7},
+        {0, 2}, {1, 3}, {4, 6}, {5, 7},
+        {0, 4}, {1, 5}, {2, 6}, {3, 7},
+    };
+    if (obb_touches(obb, cam[0], cam[1], cam[2], near_pad)) {
+        out[0] = cur[0]; out[1] = cur[1]; out[2] = cur[2]; out[3] = cur[3];
+        return 1;
+    }
+    f32 c[8][4];
+    int behind = 0, beyond_far = 0;
+    const f32 eps = 1e-3f;
+    for (int i = 0; i < 8; i++) {
+        f32 x = v[i][0], y = v[i][1], z = v[i][2];
+        c[i][0] = vp[0] * x + vp[1] * y + vp[2] * z + vp[3];
+        c[i][1] = vp[4] * x + vp[5] * y + vp[6] * z + vp[7];
+        c[i][2] = vp[8] * x + vp[9] * y + vp[10] * z + vp[11];
+        c[i][3] = vp[12] * x + vp[13] * y + vp[14] * z + vp[15];
+        if (c[i][3] <= eps) behind++;
+        if (c[i][2] > c[i][3]) beyond_far++;
+    }
+    if (behind == 8 || beyond_far == 8) return 0;
+
+    f32 x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (int i = 0; i < 8; i++) {
+        if (c[i][3] > eps) {
+            f32 invw = 1.f / c[i][3];
+            f32 nx = c[i][0] * invw, ny = c[i][1] * invw;
+            if (nx < x0) x0 = nx;
+            if (nx > x1) x1 = nx;
+            if (ny < y0) y0 = ny;
+            if (ny > y1) y1 = ny;
+        }
+    }
+    if (behind > 0) {
+        const f32 inv_eps = 1.f / eps;
+        for (int e = 0; e < 12; e++) {
+            int a = k_edges[e][0], b = k_edges[e][1];
+            int in_a = c[a][3] > eps, in_b = c[b][3] > eps;
+            if (in_a == in_b) continue;
+            f32 t = (eps - c[a][3]) / (c[b][3] - c[a][3]);
+            f32 nx = (c[a][0] + t * (c[b][0] - c[a][0])) * inv_eps;
+            f32 ny = (c[a][1] + t * (c[b][1] - c[a][1])) * inv_eps;
+            if (nx < x0) x0 = nx;
+            if (nx > x1) x1 = nx;
+            if (ny < y0) y0 = ny;
+            if (ny > y1) y1 = ny;
+        }
+    }
+    out[0] = x0 > cur[0] ? x0 : cur[0];
+    out[1] = y0 > cur[1] ? y0 : cur[1];
+    out[2] = x1 < cur[2] ? x1 : cur[2];
+    out[3] = y1 < cur[3] ? y1 : cur[3];
+    return out[0] < out[2] && out[1] < out[3];
+}
+
+/* Returns 1 when room culling applies this frame (room_visible filled).
+ * Traverses portals and XLRM links with exact 2D NDC scissor narrowing so rooms down winding corridors
+ * behind opaque walls are culled instead of flood-filling the entire dungeon. */
+static int rooms_update(const f32 cam[3], const f32 vp[16]) {
+    if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull || !vp) {
+        W.room_vis_ok = 0;
+        return 0;
+    }
+    u8 queue[256];
     u32 qh = 0, qt = 0;
-    u64 vis = 0;
+    u64 vis = 0, queued = 0;
+    f32 rect[OSK_WORLD_MAX_ROOMS][4];
     for (u32 r = 0; r < W.room_count; r++)
         if (obb_touches(W.room_obb[r], cam[0], cam[1], cam[2], 32.0f)) {
             vis |= (u64)1 << r;
+            queued |= (u64)1 << r;
+            rect[r][0] = -1.f; rect[r][1] = -1.f; rect[r][2] = 1.f; rect[r][3] = 1.f;
             queue[qt++] = (u8)r;
         }
-    if (!qt) return 0;
+    if (!qt) {
+        W.room_vis_ok = 0;
+        return 0;
+    }
     while (qh < qt) {
         u32 r = queue[qh++];
-        for (u32 o = 0; o < W.room_count; o++)
-            if ((W.room_links[r] & ~vis) >> o & 1u) {
+        queued &= ~((u64)1 << r);
+        const f32 cur[4] = {rect[r][0], rect[r][1], rect[r][2], rect[r][3]};
+        /* XLRM room links (open doorway/seam without explicit portal): narrow by target room OBB. */
+        u64 links = W.room_links[r];
+        for (u32 o = 0; links && o < W.room_count; o++) {
+            if (!(links >> o & 1u)) continue;
+            f32 nr[4];
+            if (!project_obb_rect(W.room_v[o], W.room_obb[o], cam, 64.f, vp, cur, nr)) continue;
+            if (!(vis >> o & 1u)) {
                 vis |= (u64)1 << o;
-                queue[qt++] = (u8)o;
+                rect[o][0] = nr[0]; rect[o][1] = nr[1]; rect[o][2] = nr[2]; rect[o][3] = nr[3];
+                if (qt < OSK_ARRAY_COUNT(queue)) { queued |= (u64)1 << o; queue[qt++] = (u8)o; }
+            } else {
+                int grew = 0;
+                if (nr[0] < rect[o][0] - 1e-3f) { rect[o][0] = nr[0]; grew = 1; }
+                if (nr[1] < rect[o][1] - 1e-3f) { rect[o][1] = nr[1]; grew = 1; }
+                if (nr[2] > rect[o][2] + 1e-3f) { rect[o][2] = nr[2]; grew = 1; }
+                if (nr[3] > rect[o][3] + 1e-3f) { rect[o][3] = nr[3]; grew = 1; }
+                if (grew && !(queued >> o & 1u) && qt < OSK_ARRAY_COUNT(queue)) {
+                    queued |= (u64)1 << o;
+                    queue[qt++] = (u8)o;
+                }
             }
+        }
+        /* Explicit portals: narrow the 2D visibility window through the padded portal OBB. */
         for (u32 p = 0; p < W.portal_count; p++) {
             u32 a = W.portal_rooms[p][0], b = W.portal_rooms[p][1];
             u32 other = a == r ? b : b == r ? a : ROOM_NONE;
-            if (other == ROOM_NONE || vis >> other & 1u) continue;
-            const f32 *bb = W.portal_aabb[p];
-            /* the portal the camera stands near is always open; +48 u margin eliminates portal-edge room stitches */
-            int near_cam = cam[0] >= bb[0] - 80.f && cam[0] <= bb[3] + 80.f && cam[1] >= bb[1] - 80.f &&
-                           cam[1] <= bb[4] + 80.f && cam[2] >= bb[2] - 80.f && cam[2] <= bb[5] + 80.f;
-            f32 pmn[3] = {bb[0] - 48.f, bb[1] - 48.f, bb[2] - 48.f};
-            f32 pmx[3] = {bb[3] + 48.f, bb[4] + 48.f, bb[5] + 48.f};
-            if (!near_cam && osk_frustum_aabb(&W.frustum, pmn, pmx) == OSK_CULL_OUT) continue;
-            vis |= (u64)1 << other;
-            queue[qt++] = (u8)other;
+            if (other == ROOM_NONE) continue;
+            f32 nr[4];
+            if (!project_obb_rect(W.portal_v[p], W.portal_obb[p], cam, 80.f, vp, cur, nr)) continue;
+            if (!(vis >> other & 1u)) {
+                vis |= (u64)1 << other;
+                rect[other][0] = nr[0]; rect[other][1] = nr[1]; rect[other][2] = nr[2]; rect[other][3] = nr[3];
+                if (qt < OSK_ARRAY_COUNT(queue)) { queued |= (u64)1 << other; queue[qt++] = (u8)other; }
+            } else {
+                int grew = 0;
+                if (nr[0] < rect[other][0] - 1e-3f) { rect[other][0] = nr[0]; grew = 1; }
+                if (nr[1] < rect[other][1] - 1e-3f) { rect[other][1] = nr[1]; grew = 1; }
+                if (nr[2] > rect[other][2] + 1e-3f) { rect[other][2] = nr[2]; grew = 1; }
+                if (nr[3] > rect[other][3] + 1e-3f) { rect[other][3] = nr[3]; grew = 1; }
+                if (grew && !(queued >> other & 1u) && qt < OSK_ARRAY_COUNT(queue)) {
+                    queued |= (u64)1 << other;
+                    queue[qt++] = (u8)other;
+                }
+            }
         }
     }
     W.room_visible = vis;
+    W.room_vis_ok = 1;
     return 1;
 }
 
@@ -2712,7 +2861,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     cp.cam[2] = v->cam_pos[2];
     cp.size_k = kpx * kpx;
 
-    int rooms_on = !v->local_map && rooms_update(v->cam_pos);
+    int rooms_on = !v->local_map && rooms_update(v->cam_pos, v->view_proj);
     {
         static const f32 xs[OSK_SUNSHADE_HOURS] = OSK_SUNSHADE_X;
         const f32 x = v->sun_dir[2] > 0.05f ? v->sun_dir[0] / v->sun_dir[2] * 150.f : 0.f;
@@ -3108,6 +3257,9 @@ void osk_world_close(void) {
     W.lods = NULL;
     W.grid = NULL;
     W.entry_slot = NULL;
+    W.room_count = W.portal_count = 0;
+    W.room_cull = W.room_vis_ok = 0;
+    W.room_visible = 0;
     W.mode = MODE_CLOSED;
 }
 
@@ -3787,12 +3939,18 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
     OskFrustum fr;
     if (!W.initialized) return 0;
     if (max > OSK_LSLOT_CAND) max = OSK_LSLOT_CAND;
-    if (view_proj) osk_frustum_from_matrix(&fr, view_proj);
+    if (view_proj) {
+        osk_frustum_from_matrix(&fr, view_proj);
+        if (W.mode == MODE_INTERIOR && !W.portal_culling_off && W.room_cull)
+            rooms_update(cam, view_proj);
+    }
+    const int rooms_on = W.mode == MODE_INTERIOR && !W.portal_culling_off && W.room_cull && W.room_vis_ok;
     for (u32 i = 0; i < W.max_cells; i++) {
         const CellSlot *s = &W.cells[i];
         if (!s->used || s->cstate != C_READY || !s->info.light_count) continue;
         const OskWorldCell *c = &s->info;
         for (u32 k = 0; k < c->light_count; k++) {
+            if (rooms_on && s->light_room && s->light_room[k] && !(s->light_room[k] & W.room_visible)) continue;
             const OskCellLight *l = &c->lights[k];
             /* negative / off by default (exterior cells have no ext table: the low byte of the LIGH flags) */
             if ((l->color[3] | (c->light_ext ? c->light_ext[k].flags : 0)) & (0x4u | 0x20u)) continue;

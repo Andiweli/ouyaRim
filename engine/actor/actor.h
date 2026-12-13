@@ -67,6 +67,10 @@ void osk_actors_set_far_cull_px(f32 px);
 typedef int (*OskActorOccTestFn)(const f32 mn[3], const f32 mx[3]);
 void osk_actors_set_occ_test(OskActorOccTestFn fn);
 
+/* Interior room/portal visibility callback (returns 1 = visible, 0 = strictly in culled rooms). */
+typedef int (*OskActorRoomTestFn)(const f32 pos[3], f32 radius);
+void osk_actors_set_room_test(OskActorRoomTestFn fn);
+
 typedef struct OskActorStats {
     u32 placements_world;    /* ACHR rows indexed for the world */
     u32 active;              /* spawned actors */
