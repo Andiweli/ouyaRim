@@ -307,7 +307,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (sn == -2) return -2;
         if (sn >= 0) p = sn;
     }
-    if (s_nosh[i] == 2u) { /* Out-of-shadow-box / interior / night skinned actor: drop vertex tex2Dlod + exp2 too! */
+    if (s_nosh[i] == 3u) { /* Distant terrain LOD outside 4-cell uSunMap: drop stalling vertex tex2Dlod(uSunMap)! */
+        int nsm = gfx_program_nosm_q(p, lazy);
+        if (nsm == -2) return -2;
+        if (nsm >= 0) p = nsm;
+    } else if (s_nosh[i] == 2u) { /* Out-of-shadow-box / interior / night skinned actor: drop vertex tex2Dlod + exp2 too! */
         int sn = gfx_program_skin_nosh_q(p, lazy);
         if (sn == -2) return -2;
         if (sn >= 0) {
@@ -1883,7 +1887,18 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             s_nosh[i] = gfx_shadow_sphere_in_box(wx - c->view->cam_pos[0], wy - c->view->cam_pos[1],
                                                  wz - c->view->cam_pos[2], sr) ? 1u : 2u;
         }
-    } else if (!gfx_shadow_active() || it->lod || (pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at && obj_h >= 160.0f)) {
+    } else if (it->lod) {
+        const f32 *W = it->world;
+        f32 wx = m->sphere[0], wy = m->sphere[1], sr = m->sphere[3];
+        if (W) {
+            f32 tx = W[0] * wx + W[1] * wy + W[2] * m->sphere[2] + W[3];
+            f32 ty = W[4] * wx + W[5] * wy + W[6] * m->sphere[2] + W[7];
+            wx = tx; wy = ty;
+            f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+            if (s2 > 0.0f) sr *= sqrtf(s2);
+        }
+        s_nosh[i] = (!s_cut_item[i] && !gfx_sunmap_sphere_in_box(wx, wy, sr)) ? 3u : 1u;
+    } else if (!gfx_shadow_active() || (pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at && obj_h >= 160.0f)) {
         s_nosh[i] = 1;
     } else {
         const f32 *sp = d->vb2 ? d->sphere : m->sphere;

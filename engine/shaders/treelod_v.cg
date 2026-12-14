@@ -7,7 +7,9 @@
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           uniform float4 uModel[3],
+#ifndef OSK_NO_SUNMAP
           uniform sampler2D uSunMap : TEXUNIT0,
+#endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
@@ -20,7 +22,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     oPos = cpos;
     vUV = aUV;
     vFog = osk_fog(cpos);
+#ifdef OSK_NO_SUNMAP
+    half3 total_l = (half3)uFrame[OSK_F_GRADE + 2].rgb * vFog.a;
+#else
     float mvis = osk_sunmap_vert_vis(cpos, uSunMap);
     half3 total_l = (half3)uFrame[OSK_F_GRADE + 2].rgb * (vFog.a * (half)(0.48 + 0.52 * mvis));
+#endif
     vLight = half4(total_l, (half)uMat[OSK_M_EMIT].a);
 }

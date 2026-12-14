@@ -1,0 +1,3 @@
+/* treelod_nosm_v.cg - distant tree LOD billboards outside the 4-cell uSunMap (zero vertex tex2Dlod stall). */
+#define OSK_NO_SUNMAP 1
+#include "treelod_v.cg"

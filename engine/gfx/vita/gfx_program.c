@@ -393,6 +393,7 @@ static const char *inst_vs(const char *vs) {
                                        {"lit_snow_nosh_v", "lit_snow_nosh_inst_v"},
                                        {"litnm_snow_v", "litnm_snow_inst_v"},
                                        {"lodmsn_v", "lodmsn_inst_v"},
+                                       {"lodmsn_nosm_v", "lodmsn_nosm_inst_v"},
                                        /* uModel[3] (48 B/instance) twins for point-light static shaders */
                                        {"lit_pl1_o_nosh_v", "lit_pl1_o_nosh_inst_v"},
                                        {"lit_pl2_o_nosh_v", "lit_pl2_o_nosh_inst_v"},
@@ -490,6 +491,7 @@ static s16 s_dither[GFX_MAX_PROGRAMS]; /* Screen-door dither fade twins */
 static s16 s_cpuskin[GFX_MAX_PROGRAMS], s_fast_frag[GFX_MAX_PROGRAMS]; /* T-NEON, same convention */
 static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GFX_MAX_PROGRAMS]; /* T-NEON2 */
 static s16 s_nosh[GFX_MAX_PROGRAMS]; /* shadow-free twins for interiors / night / out-of-shadow-box */
+static s16 s_nosm[GFX_MAX_PROGRAMS]; /* sunmap-free twins for distant L8/L16 LOD outside the 4-cell uSunMap */
 static s16 s_skin_nosh[GFX_MAX_PROGRAMS]; /* shadow-free vertex+frag twins for out-of-box / interior / night skinned actors */
 static s16 s_pl_omni[GFX_MAX_PROGRAMS], s_pl_omni2[GFX_MAX_PROGRAMS]; /* omni (w==0) point-light twins (4-light / 2-light) */
 static s16 s_skin_compact[4][GFX_MAX_PROGRAMS]; /* 0=b1, 1=b4w2, 2=b4, 3=b24 compact skinned palette twins */
@@ -857,6 +859,27 @@ int gfx_program_nosh_q(int idx, int lazy) {
     return gfx_program_nosh(idx);
 }
 
+int gfx_program_nosm(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_nosm[idx]) {
+        int t = -1;
+        if (p->abi && !strcmp(p->vname, "lodmsn_v") && !strcmp(p->fname, "lodmsn_f"))
+            t = twin_get("lodmsn_nosm_v", "lodmsn_f", p->layout, p->blend);
+        else if (p->abi && !strcmp(p->vname, "treelod_v"))
+            t = twin_get("treelod_nosm_v", p->fname, p->layout, p->blend);
+        s_nosm[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_nosm[idx] > 0 ? s_nosm[idx] - 1 : -1;
+}
+
+int gfx_program_nosm_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_nosm[idx] && !lazy) return -2;
+    return gfx_program_nosm(idx);
+}
+
 /* Shadow-free vertex+fragment twin for out-of-shadow-box / interior / night skinned actors:
  * skips the 30-instruction vertex tex2Dlod(uShadowMap) + exp2() + Chebyshev division! */
 int gfx_program_skin_nosh(int idx) {
@@ -1141,11 +1164,13 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_spec_v", "litnm_spec_glow_f", 2, 0},
     {"lit_v", "lit_glow_f", 1, 0},
     {"lodmsn_v", "lodmsn_f", 1, 0}, /* + its T-LODHOLE cut twin */
+    {"lodmsn_nosm_v", "lodmsn_f", 1, 0},
     {"lod_v", "lit_nosh_f", 1, 0}, {"lodsnow_v", "lit_nosh_f", 1, 0}, {"lodsnowpx_v", "lodsnowpx_f", 1, 0}, /* object LOD (T-LODSNOW) + their cut twins */
     {"terrain_v", "terrain_f", 4, 0},
     {"terrain_v", "terrain4_f", 4, 0}, {"terrain_v", "terrain3_f", 4, 0},
     {"terrain_v", "terrain2_f", 4, 0}, {"terrain_v", "terrain1_f", 4, 0},
     {"treelod_v", "lit_at_nosh_f", 1, 0},
+    {"treelod_nosm_v", "lit_at_nosh_f", 1, 0},
     {"treelod_v", "lit_nosh_f", 1, 0},
     {"water_v", "water_f", 1, 1},
     {"water_v", "water_f", 2, 1},
@@ -1161,6 +1186,7 @@ static void programs_prewarm(void) {
         int pi = gfx_program_get(k_prewarm[i].vs, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend);
         if (pi >= 0) made++;
         if (pi >= 0 && gfx_program(pi)->draw.param && gfx_program_inst(pi) >= 0) twins++; /* T-M2 instanced twin */
+        if (pi >= 0 && (!strcmp(k_prewarm[i].vs, "lodmsn_v") || !strcmp(k_prewarm[i].vs, "treelod_v"))) gfx_program_nosm(pi);
         if (pi >= 0) { /* T-ALPHA: depth / colour twins of alpha-tested programs, lit twins of normal-mapped ones */
             int dp, cp;
             if (gfx_program_at_split(pi, &dp, &cp)) {

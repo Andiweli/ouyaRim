@@ -1,0 +1,4 @@
+/* lodmsn_nosm_inst_v.cg - instanced twin of lodmsn_nosm_v. */
+#define OSK_INST 1
+#define OSK_NO_SUNMAP 1
+#include "lodmsn_v.cg"

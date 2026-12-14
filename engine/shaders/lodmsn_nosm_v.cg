@@ -1,0 +1,3 @@
+/* lodmsn_nosm_v.cg - distant terrain LOD (.btr) outside the 4-cell uSunMap radius (zero vertex tex2Dlod stall). */
+#define OSK_NO_SUNMAP 1
+#include "lodmsn_v.cg"

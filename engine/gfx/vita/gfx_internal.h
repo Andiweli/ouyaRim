@@ -200,6 +200,8 @@ int gfx_program_no_spec(int idx);
 int gfx_program_no_spec_q(int idx, int lazy);
 int gfx_program_nosh(int idx);
 int gfx_program_nosh_q(int idx, int lazy);
+int gfx_program_nosm(int idx);
+int gfx_program_nosm_q(int idx, int lazy);
 int gfx_program_skin_nosh(int idx);
 int gfx_program_skin_nosh_q(int idx, int lazy);
 /* Omni (no spotlight cone) point-light specialisation of *_nosh point-light programs (two_only = <= 2 lights). */
@@ -585,6 +587,7 @@ void gfx_shadow_fill_frame(struct OskShFrame *f, const OskFrameView *v);
 void gfx_shadow_bind_textures(void);
 int gfx_shadow_active(void);
 int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r);
+int gfx_sunmap_sphere_in_box(f32 world_x, f32 world_y, f32 r);
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);
 int gfx_text_record_begin(void);

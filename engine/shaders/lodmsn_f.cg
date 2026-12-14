@@ -16,6 +16,6 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vSunCol : TEXCO
         discard;
 #endif
     half3 c = d * (vAmb.rgb + vAmb.a * n.g + vSunCol * saturate(dot(n, vSunTex))); /* n = (x, z, y): n.g is up */
-    c = osk_grade(osk_apply_fog(c, vFog));
+    c = osk_grade(osk_add_fog(c, vFog));
     return half4(c, 1.0);
 }

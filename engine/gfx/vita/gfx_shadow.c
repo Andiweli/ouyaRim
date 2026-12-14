@@ -1091,3 +1091,10 @@ int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r) {
     const f32 ly = S.light_u[0] * dx + S.light_u[1] * dy + S.light_u[2] * dz;
     return fabsf(ly) <= lim;
 }
+
+int gfx_sunmap_sphere_in_box(f32 world_x, f32 world_y, f32 r) {
+    if (!S.sun_valid || S.sun_span < 1.0f) return 0;
+    const f32 pad = r + 512.0f;
+    return world_x >= S.sun_ox - pad && world_x <= S.sun_ox + S.sun_span + pad &&
+           world_y >= S.sun_oy - pad && world_y <= S.sun_oy + S.sun_span + pad;
+}

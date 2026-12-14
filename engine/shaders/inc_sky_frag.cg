@@ -7,6 +7,8 @@ half4 main(half3 vColor : TEXCOORD0, float3 vDir : TEXCOORD1
 #ifdef OSK_CLOUDS
            , float2 vCloud0 : TEXCOORD2, float2 vCloud1 : TEXCOORD3
            , uniform sampler2D uCloud0 : TEXUNIT0, uniform sampler2D uCloud1 : TEXUNIT1
+#else
+           , half3 vSunCol : TEXCOORD2
 #endif
            ) : COLOR
 {
@@ -15,8 +17,8 @@ half4 main(half3 vColor : TEXCOORD0, float3 vDir : TEXCOORD1
     float mu = dot(normalize(vDir), uFrame[OSK_F_SUN_DISC_DIR].xyz);
     half disc = (half)smoothstep(sp.z, sp.y, mu);
     half glow = (half)(pow(saturate(mu), uFrame[OSK_F_SUN_DISC].w) * sp.w);
-    half3 c = vColor + (half3)uFrame[OSK_F_SUN_DISC].rgb * (disc + glow);
 #ifdef OSK_CLOUDS
+    half3 c = vColor + (half3)uFrame[OSK_F_SUN_DISC].rgb * (disc + glow);
     {
         half4 c0 = (half4)tex2D(uCloud0, vCloud0);
         half4 c1 = (half4)tex2D(uCloud1, vCloud1);
@@ -25,6 +27,8 @@ half4 main(half3 vColor : TEXCOORD0, float3 vDir : TEXCOORD1
         c = lerp(c, c0.rgb * (half3)uFrame[OSK_F_CLOUD0].rgb + (half)uFrame[OSK_F_SKY_COLOR].w, a0);
         c = lerp(c, c1.rgb * (half3)uFrame[OSK_F_CLOUD1].rgb + (half)uFrame[OSK_F_SKY_COLOR].w, a1);
     }
-#endif
     return half4(osk_grade_full(c), 1.0);
+#else
+    return half4(vColor + vSunCol * (disc + glow), 1.0);
+#endif
 }
