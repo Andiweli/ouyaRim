@@ -26,12 +26,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #ifdef OSK_MODEL_INST
           float4 iD0, float4 iD1, float4 iD2,
-#else
+#elif !defined(OSK_SKIN)
           uniform float4 uModel[3],
 #endif
-#ifdef OSK_GRASS_FADE
-          uniform sampler2D uShadowMap : TEXUNIT1,
-#elif (defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)) && !defined(OSK_NO_SHADOW)
+#if defined(OSK_GRASS_FADE) || ((defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)) && !defined(OSK_NO_SHADOW))
+#define OSK_LIT_VERT_SH 1
           uniform sampler2D uShadowMap : TEXUNIT1,
 #endif
 #ifdef OSK_SNOW
@@ -44,7 +43,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
           out half4 vFog : TEXCOORD2
-#ifndef OSK_NO_SHADOW
+#if !defined(OSK_NO_SHADOW) && !defined(OSK_SKIN) && !defined(OSK_SKIN_1BONE)
 #ifdef OSK_SNOW
           , out half4 vSun : TEXCOORD6 /* a = snow coverage (osk_snow_mean) */
           , out float3 vShPos : TEXCOORD7
@@ -65,17 +64,20 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     p.xyz = osk_tree_sway(p.xyz, aNormal, aColor.a);
 #endif
 #ifdef OSK_SKIN
-    {
-        float4 r0, r1, r2;
-        osk_skin_rows(aBones, aWeights, r0, r1, r2);
-        p = float4(dot(r0, p), dot(r1, p), dot(r2, p), 1.0);
-        on = float3(dot(r0.xyz, on), dot(r1.xyz, on), dot(r2.xyz, on));
-    }
-#endif
+    float4 r0, r1, r2;
+    osk_skin_rows(aBones, aWeights, r0, r1, r2);
+    float3 wp = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+    float3 n = normalize(float3(dot(r0.xyz, on), dot(r1.xyz, on), dot(r2.xyz, on)));
+#else
     float3 wp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
     float3 n = normalize(osk_world_dir(on, uModel));
+#endif
     float4 cpos = osk_clip(wp);
     oPos = cpos;
+#ifdef OSK_LIT_VERT_SH
+    float2 sh_m;
+    float3 sh_v = osk_shadow_vert_fetch(cpos, uShadowMap, sh_m);
+#endif
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
 
     float3 amb_part = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
@@ -109,8 +111,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     half alpha = aColor.a * (half)uMat[OSK_M_EMIT].a;
 #endif
 #ifdef OSK_GRASS_FADE
-    /* Grass (768 u radius) sits 100% inside the 1350 u EVSM box: use real-time EVSM only (matches terrain & decals). */
-    sun_part *= osk_shadow_vert_vis(cpos, uShadowMap);
     alpha *= (half)saturate(uMat[OSK_M_EXTRA0].x - length(wp) * uMat[OSK_M_EXTRA0].y);
 #endif
 #ifdef OSK_TREE
@@ -123,18 +123,15 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
     half3 k = aColor.rgb * vFog.a;
 #endif
-#ifdef OSK_NO_SHADOW
+#ifdef OSK_GRASS_FADE
+    sun_part *= osk_shadow_vert_finish(sh_v, sh_m, 0.0085);
+#endif
+#if defined(OSK_NO_SHADOW)
     vLight = half4((half3)(amb_part + sun_part) * k, alpha);
 #elif defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)
-    /* Skinned characters/horses/dragons: vertex EVSM shadows (0 fragment shadow cost, matches OSK_SS heads!). */
-    sun_part *= osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
+    /* Skinned characters/horses/dragons: vertex EVSM shadows (0 fragment shadow cost, 0 dead shadow varyings!). */
+    sun_part *= osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
     vLight = half4((half3)(amb_part + sun_part) * k, alpha);
-    vSun = half4(0.0, 0.0, 0.0, 1.0);
-#ifdef OSK_SNOW
-    vShPos = float3(0.0, 0.0, 1.0);
-#else
-    vShUV = float2(0.0, 0.0);
-#endif
 #else
     float3 sh_tmp;
     float k_sh;

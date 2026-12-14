@@ -1242,6 +1242,39 @@ static void write_model_rows(float *u, const OskDrawItem *it, const GfxMeshObj *
     u[8] = W[8]; u[9] = W[9]; u[10] = W[10]; u[11] = t2;
 }
 
+/* Pre-compose camera-relative world matrix M (3x4) with bone palette B[0..nb) directly into uncached uniform ring. */
+static void mul34_palette(float *dst, const float *M, const float *bones, u32 nb) {
+#ifdef OSK_DRAWBLOCK_NEON
+    const float32x4_t m00 = vdupq_n_f32(M[0]), m01 = vdupq_n_f32(M[1]), m02 = vdupq_n_f32(M[2]);
+    const float32x4_t m10 = vdupq_n_f32(M[4]), m11 = vdupq_n_f32(M[5]), m12 = vdupq_n_f32(M[6]);
+    const float32x4_t m20 = vdupq_n_f32(M[8]), m21 = vdupq_n_f32(M[9]), m22 = vdupq_n_f32(M[10]);
+    const float32x4_t t0 = {0.0f, 0.0f, 0.0f, M[3]};
+    const float32x4_t t1 = {0.0f, 0.0f, 0.0f, M[7]};
+    const float32x4_t t2 = {0.0f, 0.0f, 0.0f, M[11]};
+    for (u32 j = 0; j < nb; j++) {
+        const float *B = bones + j * 12u;
+        const float32x4_t b0 = vld1q_f32(B + 0);
+        const float32x4_t b1 = vld1q_f32(B + 4);
+        const float32x4_t b2 = vld1q_f32(B + 8);
+        vst1q_f32(dst + j * 12u + 0, vmlaq_f32(vmlaq_f32(vmlaq_f32(t0, m00, b0), m01, b1), m02, b2));
+        vst1q_f32(dst + j * 12u + 4, vmlaq_f32(vmlaq_f32(vmlaq_f32(t1, m10, b0), m11, b1), m12, b2));
+        vst1q_f32(dst + j * 12u + 8, vmlaq_f32(vmlaq_f32(vmlaq_f32(t2, m20, b0), m21, b1), m22, b2));
+    }
+#else
+    for (u32 j = 0; j < nb; j++) {
+        const float *B = bones + j * 12u;
+        float *out = dst + j * 12u;
+        for (int r = 0; r < 3; r++) {
+            const float m0 = M[r * 4 + 0], m1 = M[r * 4 + 1], m2 = M[r * 4 + 2], m3 = M[r * 4 + 3];
+            out[r * 4 + 0] = m0 * B[0] + m1 * B[4] + m2 * B[8];
+            out[r * 4 + 1] = m0 * B[1] + m1 * B[5] + m2 * B[9];
+            out[r * 4 + 2] = m0 * B[2] + m1 * B[6] + m2 * B[10];
+            out[r * 4 + 3] = m0 * B[3] + m1 * B[7] + m2 * B[11] + m3;
+        }
+    }
+#endif
+}
+
 /* Per-draw vertex default uniform buffer: T-V3 block (cached copy or built here), or the legacy camera-relative uModel
  * [+ uBones palette]. Each call reserves a new buffer (one per sceGxmDraw). */
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
@@ -1270,31 +1303,40 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
         }
         if (p->model.param) write_model_rows((float *)vb + p->model.offset, it, m, view); /* terrain_pl4_v */
     } else {
-        if (d->bone_count == 1u && it->bones && !p->bones.param) {
-            /* 1-bone rigid actor fast path: pre-compose camera-relative world * bone[0] into uModel[3] (48 B, 0 uBones) */
+        if (p->bones.param && !p->model.param) {
+            /* OSK_SKIN_WORLD: pre-compose camera-relative world * bone[j] into uBones (0 uModel, 1 VS transform!) */
             float M[12];
             write_model_rows(M, it, m, view);
-            const float *B = it->bones;
-            float *out = (float *)vb + p->model.offset;
-            for (int r = 0; r < 3; r++) {
-                const float m0 = M[r * 4 + 0], m1 = M[r * 4 + 1], m2 = M[r * 4 + 2], m3 = M[r * 4 + 3];
-                out[r * 4 + 0] = m0 * B[0] + m1 * B[4] + m2 * B[8];
-                out[r * 4 + 1] = m0 * B[1] + m1 * B[5] + m2 * B[9];
-                out[r * 4 + 2] = m0 * B[2] + m1 * B[6] + m2 * B[10];
-                out[r * 4 + 3] = m0 * B[3] + m1 * B[7] + m2 * B[11] + m3;
-            }
-        } else {
-            write_model_rows((float *)vb + p->model.offset, it, m, view);
-        }
-        if (p->bones.param) {
             float *bo = (float *)vb + p->bones.offset;
             u32 cap = p->bones_cap ? p->bones_cap : OSK_SKIN_PALETTE;
             u32 nb = d->bone_count ? d->bone_count : 1;
             if (nb > cap) nb = cap;
             if (it->bones) {
-                memcpy(bo, it->bones, nb * 12 * sizeof(float));
+                mul34_palette(bo, M, it->bones, nb);
             } else {
-                for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
+                for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12u, M, sizeof M);
+            }
+        } else {
+            if (p->model.param) {
+                if (d->bone_count == 1u && it->bones && !p->bones.param) {
+                    /* 1-bone rigid actor fast path: pre-compose camera-relative world * bone[0] into uModel[3] (48 B, 0 uBones) */
+                    float M[12];
+                    write_model_rows(M, it, m, view);
+                    mul34_palette((float *)vb + p->model.offset, M, it->bones, 1u);
+                } else {
+                    write_model_rows((float *)vb + p->model.offset, it, m, view);
+                }
+            }
+            if (p->bones.param) {
+                float *bo = (float *)vb + p->bones.offset;
+                u32 cap = p->bones_cap ? p->bones_cap : OSK_SKIN_PALETTE;
+                u32 nb = d->bone_count ? d->bone_count : 1;
+                if (nb > cap) nb = cap;
+                if (it->bones) {
+                    memcpy(bo, it->bones, nb * 12 * sizeof(float));
+                } else {
+                    for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
+                }
             }
         }
         if (p->snow.param && it->snow && it->snow <= s_snow_n) { /* T-SNOW point-light twins */

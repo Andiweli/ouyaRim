@@ -313,7 +313,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
             p->bones_cap = (u8)(cap > OSK_SKIN_PALETTE ? OSK_SKIN_PALETTE : cap);
         }
     }
-    p->abi = p->model.param != NULL || p->draw.param != NULL || p->inst_rows != 0;
+    p->abi = p->model.param != NULL || p->draw.param != NULL || p->bones.param != NULL || p->inst_rows != 0;
     if (p->inst_rows && (p->model.param || p->draw.param || p->bones.param ||
                          (p->inst_rows != 3 && p->inst_rows != OSK_D_COUNT && p->inst_rows != OSK_D_COUNT_EYE))) {
         GFX_LOGE("program %s: instanced twin needs iD0..iD2|iD7|iD8 and no uModel / uDraw / uBones", vname);
@@ -556,17 +556,18 @@ int gfx_program_nm_far(int idx) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
     if (!s_nm_far[idx]) {
-        const char *vs = NULL;
+        const char *vs = NULL, *fs = "lit_f";
         if (p->abi && (!strcmp(p->fname, "litnm_f") || !strcmp(p->fname, "litnm_spec_f") ||
                        !strcmp(p->fname, "litnm_pl2_f") || !strcmp(p->fname, "litnm_fast_f") ||
+                       !strcmp(p->fname, "litnm_fast_nosh_f") || !strcmp(p->fname, "litnm_pl2_fast_nosh_f") ||
                        !strcmp(p->fname, "litnm_spec_fast_f") || !strcmp(p->fname, "litnm_pl2_fast_f") ||
                        !strcmp(p->fname, "litnm_spec_pl2_f") || !strcmp(p->fname, "litnm_spec_pl2_fast_f"))) {
             if (!strcmp(p->vname, "litnm_v") || !strcmp(p->vname, "litnm_spec_v")) vs = "lit_v";
             else if (!strcmp(p->vname, "litnm_pl2_v") || !strcmp(p->vname, "litnm_spec_pl2_v")) vs = "lit_pl4_v";
-            else if (!strcmp(p->vname, "litnm_skin_v")) vs = "lit_skin_v";
-            else if (!strcmp(p->vname, "litnm_skin_pl2_v")) vs = "lit_skin_pl4_v";
+            else if (!strcmp(p->vname, "litnm_skin_v")) { vs = "lit_skin_v"; fs = "lit_nosh_f"; }
+            else if (!strcmp(p->vname, "litnm_skin_pl2_v")) { vs = "lit_skin_pl4_v"; fs = "lit_nosh_f"; }
         }
-        int t = vs ? twin_get(vs, "lit_f", p->layout, p->blend) : -1;
+        int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;
         s_nm_far[idx] = (s16)(t >= 0 ? t + 1 : -1);
     }
     return s_nm_far[idx] > 0 ? s_nm_far[idx] - 1 : -1;
@@ -687,9 +688,11 @@ int gfx_program_pl1(int idx) {
             else if (!strcmp(p->vname, "foliage_pl4_v")) vs = "foliage_pl1_v";
             else if (!strcmp(p->vname, "lit_skin_pl4_v")) vs = "lit_skin_pl1_v";
             else if (!strcmp(p->vname, "lit_skin_hair_pl4_v")) vs = "lit_skin_hair_pl1_v";
-            else if (!strcmp(p->fname, "litnm_pl2_f")) {
+            else if (!strcmp(p->fname, "litnm_pl2_fast_nosh_f") && !strcmp(p->vname, "litnm_skin_pl2_v")) {
+                vs = "litnm_skin_pl1_v"; fs = "litnm_pl1_fast_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_pl2_f")) {
                 if (!strcmp(p->vname, "litnm_pl2_v")) { vs = "litnm_pl1_v"; fs = "litnm_pl1_f"; }
-                else if (!strcmp(p->vname, "litnm_skin_pl2_v")) { vs = "litnm_skin_pl1_v"; fs = "litnm_pl1_f"; }
+                else if (!strcmp(p->vname, "litnm_skin_pl2_v")) { vs = "litnm_skin_pl1_v"; fs = "litnm_pl1_fast_nosh_f"; }
                 else if (!strcmp(p->vname, "litnm_skin_msn_pl2_v")) { vs = "litnm_skin_msn_pl1_v"; fs = "litnm_pl1_f"; }
             } else if (!strcmp(p->fname, "litnm_spec_pl2_f") && !strcmp(p->vname, "litnm_spec_pl2_v")) {
                 vs = "litnm_spec_pl1_v"; fs = "litnm_spec_pl1_f";
@@ -718,6 +721,9 @@ int gfx_program_plv(int idx) {
         const char *v2 = strstr(p->vname, "_pl2_v"), *f2 = strstr(p->fname, "_pl2_f");
         int t = -1;
         if (!p->abi) {
+        } else if (v2 && !strcmp(p->fname, "litnm_pl2_fast_nosh_f")) {
+            snprintf(vs, sizeof vs, "%.*s_plv_v", (int)(v2 - p->vname), p->vname);
+            t = twin_get(vs, "litnm_fast_nosh_f", p->layout, p->blend);
         } else if (v2 && f2) {
             snprintf(vs, sizeof vs, "%.*s_plv_v", (int)(v2 - p->vname), p->vname);
             snprintf(fs, sizeof fs, "%.*s_f", (int)(f2 - p->fname), p->fname);
@@ -1109,29 +1115,29 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"lit_pl4_v", "lit_f", 1, 0},
     {"lit_pl4_v", "lit_f", 2, 0},
     {"lit_pl4_v", "lit_f", 2, 1},
-    {"lit_skin_pl4_v", "lit_at_f", 3, 0},
-    {"lit_skin_pl4_v", "lit_at_f", 3, 1},
-    {"lit_skin_pl4_v", "lit_f", 3, 0},
-    {"lit_skin_pl4_v", "lit_f", 3, 1},
-    {"lit_skin_v", "lit_at_f", 3, 0},
-    {"lit_skin_v", "lit_at_f", 3, 1},
-    {"lit_skin_v", "lit_f", 3, 0},
-    {"lit_skin_v", "lit_f", 3, 1},
+    {"lit_skin_pl4_v", "lit_at_nosh_f", 3, 0},
+    {"lit_skin_pl4_v", "lit_at_nosh_f", 3, 1},
+    {"lit_skin_pl4_v", "lit_nosh_f", 3, 0},
+    {"lit_skin_pl4_v", "lit_nosh_f", 3, 1},
+    {"lit_skin_v", "lit_at_nosh_f", 3, 0},
+    {"lit_skin_v", "lit_at_nosh_f", 3, 1},
+    {"lit_skin_v", "lit_nosh_f", 3, 0},
+    {"lit_skin_v", "lit_nosh_f", 3, 1},
     {"lit_v", "lit_at_f", 2, 0},
     {"lit_v", "lit_at_f", 2, 1},
     {"lit_v", "lit_f", 1, 0},
     {"lit_v", "lit_f", 2, 0},
     {"litnm_pl2_v", "litnm_pl2_f", 2, 0},
     {"litnm_pl2_v", "litnm_pl2_f", 2, 1},
-    {"litnm_skin_pl2_v", "litnm_pl2_f", 3, 0},
-    {"litnm_skin_pl2_v", "litnm_pl2_f", 3, 1},
-    {"litnm_skin_v", "litnm_f", 3, 0},
-    {"litnm_skin_v", "litnm_f", 3, 1},
+    {"litnm_skin_pl2_v", "litnm_pl2_fast_nosh_f", 3, 0},
+    {"litnm_skin_pl2_v", "litnm_pl2_fast_nosh_f", 3, 1},
+    {"litnm_skin_v", "litnm_fast_nosh_f", 3, 0},
+    {"litnm_skin_v", "litnm_fast_nosh_f", 3, 1},
     /* T-CHARS actor programs (gfx_resource.c abi_pair: HAIR, FACEGEN, SKIN tint, model-space normals) */
-    {"lit_skin_hair_v", "lit_at_f", 3, 0},
-    {"lit_skin_hair_v", "lit_at_f", 3, 1},
-    {"lit_skin_hair_pl4_v", "lit_at_f", 3, 0},
-    {"lit_skin_hair_pl4_v", "lit_at_f", 3, 1},
+    {"lit_skin_hair_v", "lit_at_nosh_f", 3, 0},
+    {"lit_skin_hair_v", "lit_at_nosh_f", 3, 1},
+    {"lit_skin_hair_pl4_v", "lit_at_nosh_f", 3, 0},
+    {"lit_skin_hair_pl4_v", "lit_at_nosh_f", 3, 1},
     {"litnm_skin_msn_v", "litnm_facegen_f", 3, 0},
     {"litnm_skin_msn_pl2_v", "litnm_facegen_pl2_f", 3, 0},
     {"litnm_skin_msn_v", "litnm_f", 3, 0},
@@ -1151,8 +1157,8 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_tint_ss_pl2_v", "litnm_tint_ss_pl2_f", 3, 0},
     {"litnm_skin_eye_v", "litnm_eye_f", 3, 1},
     /* T-CHARS3: normal-mapped hair tint (alpha-blended hair layers) */
-    {"litnm_skin_hair_v", "litnm_f", 3, 1},
-    {"litnm_skin_hair_pl2_v", "litnm_pl2_f", 3, 1},
+    {"litnm_skin_hair_v", "litnm_fast_nosh_f", 3, 1},
+    {"litnm_skin_hair_pl2_v", "litnm_pl2_fast_nosh_f", 3, 1},
     {"litnm_spec_v", "litnm_spec_f", 2, 0},
     {"litnm_spec_v", "litnm_spec_f", 2, 1},
     {"litnm_spec_pl2_v", "litnm_spec_pl2_f", 2, 0},
@@ -1300,7 +1306,7 @@ static void programs_prewarm(void) {
      * so no lazy sceGxmShaderPatcher creations ever fire mid-frame during gameplay! */
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
         if (!s_prog[i].used) continue;
-        if (s_prog[i].bones.param && s_prog[i].bones_cap == 0u) {
+        if (s_prog[i].bones.param && s_prog[i].bones_cap == OSK_SKIN_PALETTE) {
             static const u32 k_bc[4] = {1u, 4u, 4u, 24u};
             static const u32 k_mw[4] = {1u, 2u, 4u, 4u};
             for (u32 t = 0; t < 4u; t++)

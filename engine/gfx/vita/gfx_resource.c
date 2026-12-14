@@ -388,15 +388,15 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         /* hair tint only with v1.6 tint bytes: older paks keep the vertex-colour multiply (lit_skin_v) */
         if (!nm && !msn && osk_actorshade_hair_tinted(m)) {
             *vs = "lit_skin_hair_v";
-            *fs = at ? "lit_at_f" : "lit_f";
+            *fs = at ? "lit_at_nosh_f" : "lit_nosh_f";
             return;
         }
         /* T-CHARS3: normal-mapped HAIR layers (alpha-blended shells / hairlines: 3122 of 4754 NPC hair materials)
          * tint too; they drew the bare grey texture over the tinted alpha-tested strands */
-        if (nm && osk_actorshade_hair_tinted(m) && !s_hairnm_off) { *vs = "litnm_skin_hair_v"; *fs = "litnm_f"; return; }
+        if (nm && osk_actorshade_hair_tinted(m) && !s_hairnm_off) { *vs = "litnm_skin_hair_v"; *fs = "litnm_fast_nosh_f"; return; }
         if (msn) { *vs = "litnm_skin_msn_v"; *fs = "litnm_f"; return; }
         *vs = nm ? "litnm_skin_v" : "lit_skin_v";
-        *fs = nm ? "litnm_f" : (at ? "lit_at_f" : "lit_f");
+        *fs = nm ? "litnm_fast_nosh_f" : (at ? "lit_at_nosh_f" : "lit_nosh_f");
         return;
     }
     switch (m->shader_class) {
@@ -433,10 +433,10 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     if (!strcmp(vs, "lit_v") || !strcmp(vs, "lit_shv_v")) *pvs = "lit_pl4_v";
     else if (!strcmp(vs, "foliage_v") || !strcmp(vs, "foliage_shv_v")) *pvs = "foliage_pl4_v";
     else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
-    else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_fast_nosh_f"; }
     /* T-CHARS actor programs */
     else if (!strcmp(vs, "lit_skin_hair_v")) *pvs = "lit_skin_hair_pl4_v";
-    else if (!strcmp(vs, "litnm_skin_hair_v")) { *pvs = "litnm_skin_hair_pl2_v"; *pfs = "litnm_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_hair_v")) { *pvs = "litnm_skin_hair_pl2_v"; *pfs = "litnm_pl2_fast_nosh_f"; }
     else if (!strcmp(vs, "litnm_skin_msn_v")) {
         *pvs = "litnm_skin_msn_pl2_v";
         *pfs = !strcmp(fs, "litnm_facegen_f") ? "litnm_facegen_pl2_f" : "litnm_pl2_f";

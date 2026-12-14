@@ -79,6 +79,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
     float4 cpos = osk_d_clip(uDraw, q);
     oPos = cpos;
+#ifdef OSK_VERT_SHADOW
+    float2 sh_m;
+    float3 sh_v = osk_shadow_vert_fetch(cpos, uShadowMap, sh_m);
+#endif
 #ifdef OSK_LOD_CUT
     float4 p1 = float4(q, 1.0);
     vCut = float2(dot(uDraw[OSK_D_CUT], p1), dot(uDraw[OSK_D_CUT + 1], p1));
@@ -129,17 +133,15 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
     half alpha = aColor.a * (half)uMat[OSK_M_EMIT].a;
 #endif
-#ifdef OSK_VERT_SHADOW
-    /* Low ground shrubs, ferns & Whiterun yellow tundra grass (non-casting, height < 240 u):
-     * full real-time EVSM shadows per vertex (0 fragment cost, zero coarse sunmap mismatch inside shadow box!). */
-    sun_part *= osk_shadow_vert_vis(cpos, uShadowMap);
-#endif
-    /* Note: tall swaying trees (OSK_TREE) already receive macro mountain sun visibility via world.c sun_shade
-     * (osk_sunmap_sample), avoiding 30k-60k redundant per-vertex tex2Dlod(uSunMap) stalls and double-darkening! */
 #ifdef OSK_TREE
     alpha *= (half)osk_tree_near_fade(cpos.w); /* T-GLITCH3: no screen-filling leaf card at the camera */
 #endif
     vFog = osk_fog(cpos);
+#ifdef OSK_VERT_SHADOW
+    /* Low ground shrubs, ferns & Whiterun yellow tundra grass (non-casting, height < 240 u):
+     * full real-time EVSM shadows per vertex (0 fragment cost, latency hidden behind lighting & fog!). */
+    sun_part *= osk_shadow_vert_finish(sh_v, sh_m, 0.0085);
+#endif
 #ifdef OSK_LOD_SNOW_PX
     half3 k = aColor.rgb * vFog.a;
     vSnow = (half3)((osk_d_ambient(uDraw, n) + snowsun) * uMat[OSK_M_SPEC].rgb * (1.0 + uFrame[OSK_F_WIND].z)) * k;

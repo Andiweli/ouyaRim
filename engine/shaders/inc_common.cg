@@ -361,20 +361,34 @@ void osk_shadow_vs_evsm_rawz(float4 cpos, out float3 sh_out, out float k_sh)
     k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
 }
 
-/* Per-vertex near shadow lookup (used by grass_v and foliage_v -> full smooth ground grass & shrub shadows at 0 fragment cost). */
-float osk_shadow_vert_vis_bias(float4 cpos, sampler2D uShadowMap, float extra_bias)
+/* Split per-vertex EVSM shadow fetch + finish so vertex shaders can issue tex2Dlod(uShadowMap) right after osk_clip()
+ * and hide ~35-50 cycles of SGX543 TPU latency behind normal/TBN/ambient/fog ALU! */
+float3 osk_shadow_vert_fetch(float4 cpos, sampler2D uShadowMap, out float2 m_out)
 {
     float3 sh = osk_shadow_coord(cpos);
+    m_out = tex2Dlod(uShadowMap, float4(sh.xy, 0.0, 0.0)).rg;
+    return sh;
+}
+
+float osk_shadow_vert_finish(float3 sh, float2 m, float extra_bias)
+{
     float2 e2 = abs(sh.xy - 0.5);
     float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
     float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
     float k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
-    float2 m = tex2Dlod(uShadowMap, float4(sh.xy, 0.0, 0.0)).rg;
     float u_recv = exp2(2.0 - saturate(sh.z - uFrame[OSK_F_SHADOW_PARAMS].y - extra_bias) * 4.0);
     float diff = max(m.x - u_recv, 0.0);
     float var = max(m.y - m.x * m.x, 0.0005);
     float sv = saturate((var * 1.14) / (var + diff * diff) - 0.14);
     return lerp(1.0, sv, k_sh);
+}
+
+/* Per-vertex near shadow lookup (used by grass_v and foliage_v -> full smooth ground grass & shrub shadows at 0 fragment cost). */
+float osk_shadow_vert_vis_bias(float4 cpos, sampler2D uShadowMap, float extra_bias)
+{
+    float2 m;
+    float3 sh = osk_shadow_vert_fetch(cpos, uShadowMap, m);
+    return osk_shadow_vert_finish(sh, m, extra_bias);
 }
 float osk_shadow_vert_vis(float4 cpos, sampler2D uShadowMap)
 {

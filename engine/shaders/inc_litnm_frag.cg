@@ -153,6 +153,10 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         c += env * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
+#if !defined(OSK_SPEC) && !defined(OSK_SS) && !defined(OSK_EYE)
+    c = osk_grade(osk_add_fog(c, vFog));
+#else
     c = osk_grade(osk_apply_fog(c, vFog));
+#endif
     return half4(c, d.a * vAmb.a);
 }

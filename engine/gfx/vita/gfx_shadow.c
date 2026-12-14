@@ -961,7 +961,14 @@ void gfx_shadow_render(void) {
                     u32 cap = p->bones_cap ? p->bones_cap : OSK_SKIN_PALETTE;
                     u32 nb = d->bone_count ? d->bone_count : 1u;
                     if (nb > cap) nb = cap;
-                    if (it->bones) {
+                    if (!p->model.param) {
+                        /* Pre-compose LightNDC_CRW * M_crw * bone[j] directly into uBones (zero uModel!) */
+                        if (it->bones) {
+                            for (u32 j = 0; j < nb; j++) mul34_34((const f32 (*)[4])light_model, it->bones + j * 12u, bo + j * 12u);
+                        } else {
+                            for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12u, light_model, sizeof light_model);
+                        }
+                    } else if (it->bones) {
                         memcpy(bo, it->bones, nb * 12u * sizeof(float));
                     } else {
                         for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12u, k_id34, sizeof k_id34);

@@ -35,6 +35,9 @@
 #else
 #define OSK_VC half3
 #endif
+#if !defined(OSK_SPEC) && !defined(OSK_SS) && !defined(OSK_EYE)
+#define OSK_LITNM_PREFOG 1
+#endif
 
 void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
 #ifdef OSK_SKIN
@@ -45,7 +48,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
 #ifdef OSK_MODEL_INST
           float4 iD0, float4 iD1, float4 iD2,
-#else
+#elif !defined(OSK_SKIN)
           uniform float4 uModel[3],
 #endif
 #if !defined(OSK_NO_SHADOW) && (defined(OSK_SS) || ((defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)) && !defined(OSK_EYE) && !defined(OSK_TINT) && !defined(OSK_MSN)))
@@ -84,7 +87,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_SS
           , out half3 vSoft : TEXCOORD8
           , out half3 vHalfSS : TEXCOORD9
-#elif !defined(OSK_NO_SHADOW)
+#elif !defined(OSK_NO_SHADOW) && !defined(OSK_SKIN_VSH)
           , out float3 vShPos : TEXCOORD9
 #endif
 #ifdef OSK_EYE
@@ -97,61 +100,49 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     uModel[0] = iD0; uModel[1] = iD1; uModel[2] = iD2;
 #endif
 #ifdef OSK_SKIN
+    /* uBones holds pre-composed camera-relative world * bone[j] (OSK_SKIN_WORLD): single 3x4 transform! */
     float4 r0, r1, r2;
     osk_skin_rows(aBones, aWeights, r0, r1, r2);
     float4 op = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
-    op = float4(dot(r0, op), dot(r1, op), dot(r2, op), 1.0);
-    float3 on = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
-    float3 ot = float3(dot(r0.xyz, aTangent.xyz), dot(r1.xyz, aTangent.xyz), dot(r2.xyz, aTangent.xyz));
-    float3 wp = float3(dot(uModel[0], op), dot(uModel[1], op), dot(uModel[2], op));
+    float3 wp = float3(dot(r0, op), dot(r1, op), dot(r2, op));
+    float3 wn = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
+#ifndef OSK_MSN
+    float3 wt = float3(dot(r0.xyz, aTangent.xyz), dot(r1.xyz, aTangent.xyz), dot(r2.xyz, aTangent.xyz));
+#endif
 #else
-    float3 on = aNormal;
-    float3 ot = aTangent.xyz;
     float3 wp = osk_world_pos(aPos, uModel);
+    float3 wn = osk_world_dir(aNormal, uModel);
+#ifndef OSK_MSN
+    float3 wt = osk_world_dir(aTangent.xyz, uModel);
+#endif
 #endif
     float4 cpos = osk_clip(wp);
     oPos = cpos;
-    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
-#if defined(OSK_SS) && defined(OSK_NO_SHADOW)
-    /* Out-of-shadow-box / interior / night skinned faces & skin: full sunlight, 0 vertex tex2Dlod / exp2! */
-    half sh_w = (half)1.0;
-#elif defined(OSK_SS)
-    /* Real-time EVSM shadows on all skinned faces/arms/hands via vertex TEXUNIT1 (0 extra varyings/frag cost!). */
-    half sh_w = (half)osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
-#elif defined(OSK_SKIN_VSH)
-    /* Real-time EVSM shadows on skinned armor/clothing/horses/dragons via vertex TEXUNIT1 (0 fragment shadow cost!). */
-    float vsh_vis = osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0035);
-    half sh_w = (half)0.0;
-    vShPos = float3(0.0, 0.0, 0.0);
-#elif defined(OSK_NO_SHADOW)
-    /* Out-of-shadow-box / interior / night: 0 vertex shadow ALU/tex2Dlod & 0 vShPos varying traffic! */
-    half sh_w = (half)0.0;
-#else
-    float k_sh;
-    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
-    half sh_w = (half)k_sh;
+#ifdef OSK_SKIN_VSH
+    /* Issue vertex tex2Dlod(uShadowMap) right after osk_clip() so TPU latency hides behind TBN/ambient/fog ALU! */
+    float2 sh_m;
+    float3 sh_v = osk_shadow_vert_fetch(cpos, uShadowMap, sh_m);
 #endif
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
 
     /* T-E6: refs are uniformly scaled and bone matrices rigid, so the normal's length factor also normalises the
-     * tangent (the converter writes unit tangents; s8 quantisation leaves <0.5% length error). litnm_spec_v 69 -> 62
-     * USSE instructions, litnm_v 51 -> 50, litnm_pl2_v 93 -> 91, skinned variants -1 / -3. */
-    float3 wn = osk_world_dir(on, uModel);
+     * tangent (the converter writes unit tangents; s8 quantisation leaves <0.5% length error). */
     float inv = rsqrt(dot(wn, wn));
     float3 n = wn * inv;
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
 #ifdef OSK_MSN
-    /* model axes x, z, y (texture order) through the skin matrix and the ref's rotation (ambient keeps n) */
+    /* model axes x, z, y (texture order) directly from pre-composed world*skin columns (0 extra dot()s!) */
 #ifdef OSK_SKIN
-    float3 t = osk_world_dir(float3(r0.x, r1.x, r2.x), uModel) * inv;
-    float3 b = osk_world_dir(float3(r0.z, r1.z, r2.z), uModel) * inv;
-    float3 bn = osk_world_dir(float3(r0.y, r1.y, r2.y), uModel) * inv;
+    float3 t = float3(r0.x, r1.x, r2.x) * inv;
+    float3 b = float3(r0.z, r1.z, r2.z) * inv;
+    float3 bn = float3(r0.y, r1.y, r2.y) * inv;
 #else
     float3 t = float3(uModel[0].x, uModel[1].x, uModel[2].x) * inv;   /* column 0 = world image of model x */
     float3 b = float3(uModel[0].z, uModel[1].z, uModel[2].z) * inv;
     float3 bn = float3(uModel[0].y, uModel[1].y, uModel[2].y) * inv;
 #endif
 #else
-    float3 t = osk_world_dir(ot, uModel) * inv;
+    float3 t = wt * inv;
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 bn = n;
 #endif
@@ -160,10 +151,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
     sun_ts *= (float)sun;
 #endif
-#if defined(OSK_SKIN_VSH) && !defined(OSK_SS)
-    sun_ts *= vsh_vis;
-#endif
-    vSunTS = half4((half3)sun_ts, sh_w);
 
 #ifdef OSK_SNOW
     vVC.a = (half)osk_snow_mean(n.z * uSnow.x * aColor.a + uSnow.y);
@@ -233,10 +220,31 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #else
     half3 vc = aColor.rgb;
 #endif
+    vFog = osk_fog(cpos);
+#ifdef OSK_LITNM_PREFOG
+    half3 vc_f = vc * vFog.a;
+    vAmb = half4((half3)amb * vc_f, aColor.a * (half)uMat[OSK_M_EMIT].a);
+    vVC.rgb = vc_f;
+#else
     vAmb = half4((half3)amb * vc, aColor.a * (half)uMat[OSK_M_EMIT].a);
     vVC.rgb = vc;
+#endif
 #ifdef OSK_TINT
     vTint = (half4)uTint;
 #endif
-    vFog = osk_fog(cpos);
+#if defined(OSK_SS) && defined(OSK_NO_SHADOW)
+    half sh_w = (half)1.0;
+#elif defined(OSK_SS)
+    half sh_w = (half)osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
+#elif defined(OSK_SKIN_VSH)
+    sun_ts *= osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
+    half sh_w = (half)0.0;
+#elif defined(OSK_NO_SHADOW)
+    half sh_w = (half)0.0;
+#else
+    float k_sh;
+    osk_shadow_vs_evsm(cpos, vShPos, k_sh);
+    half sh_w = (half)k_sh;
+#endif
+    vSunTS = half4((half3)sun_ts, sh_w);
 }
