@@ -398,9 +398,9 @@ float osk_shadow_vert_finish(float3 sh, float2 m, float extra_bias)
     float k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
     float u_recv = exp2(2.0 - saturate(sh.z - uFrame[OSK_F_SHADOW_PARAMS].y - extra_bias) * 4.0);
     float diff = max(m.x - u_recv, 0.0);
+    float d2 = diff * diff;
     float var = max(m.y - m.x * m.x, 0.0005);
-    float sv = saturate((var * 1.14) / (var + diff * diff) - 0.14);
-    return lerp(1.0, sv, k_sh);
+    return 1.0 - k_sh * min((d2 * 1.14) / (var + d2), 1.0);
 }
 
 /* Per-vertex near shadow lookup (used by grass_v and foliage_v -> full smooth ground grass & shrub shadows at 0 fragment cost). */

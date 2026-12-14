@@ -38,7 +38,9 @@ typedef struct SkyVert { /* OSK_VF_STATIC, 20 B */
 } SkyVert;
 
 static OskGpuMesh s_dome;
-static int s_prog_plain = -1, s_prog_cloud = -1;
+static int s_prog_plain = -1, s_prog_cloud = -1, s_prog_sun = -1;
+static GfxSubDraw s_sun_sub;
+static f32 s_sun_world[12];
 static OskGpuTexture s_cloud[2];
 static GfxMem s_mem;
 
@@ -134,6 +136,8 @@ int gfx_sky_init(void) {
 
     if (osk_shader_blob("sky_v", NULL) && osk_shader_blob("sky_f", NULL))
         s_prog_plain = gfx_program_get("sky_v", "sky_f", GFX_VL_STATIC, GFX_BLEND_NONE);
+    if (osk_shader_blob("skysun_v", NULL) && osk_shader_blob("skysun_f", NULL))
+        s_prog_sun = gfx_program_get("skysun_v", "skysun_f", GFX_VL_STATIC, GFX_BLEND_ADD_ALPHA);
     if (osk_shader_blob("skycloud_v", NULL) && osk_shader_blob("skycloud_f", NULL))
         s_prog_cloud = gfx_program_get("skycloud_v", "skycloud_f", GFX_VL_STATIC, GFX_BLEND_NONE);
     if (osk_shader_blob("skylayer_v", NULL) && osk_shader_blob("skylayer_f", NULL))
@@ -261,6 +265,49 @@ static const f32 k_grade_id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
  * folded per layer: graded(t * K) = G (t * K) + g, and for a grey texel t = (s, s, s) that is s * (G K) + g, so the
  * fragment program is tex * (G K, alpha) + (g, 0): exact for the grey cloud textures, a per-channel approximation of
  * the grade for tinted texels. */
+u32 gfx_sky_sun_draw(const OskFrameView *view, const GfxSubDraw **out, const f32 **world) {
+    *out = &s_sun_sub;
+    *world = s_sun_world;
+    if (s_prog_sun < 0 || !s_dome) return 0;
+    /* Only needed when the plain sky dome is used (skycloud_f fallback computes the sun itself). */
+    if (!s_clayers && s_prog_cloud >= 0 && s_cloud[0] && s_cloud[1]) return 0;
+    const f32 *dir = view->env_valid ? view->sun_disc_dir : view->sun_dir;
+    const f32 *col = view->env_valid ? view->sun_disc : NULL;
+    if (col && col[0] <= 0.004f && col[1] <= 0.004f && col[2] <= 0.004f) return 0;
+    if (dir[2] < -0.25f) return 0; /* well below horizon */
+    /* Skip when sun + 28.8 deg glow cone is entirely behind camera (>95.7 deg from view forward). */
+    const f32 fwd[3] = {-view->view[8], -view->view[9], -view->view[10]};
+    if (dir[0] * fwd[0] + dir[1] * fwd[1] + dir[2] * fwd[2] < -0.10f) return 0;
+    const f32 h = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
+    f32 right[3], up[3];
+    if (h > 1e-3f) {
+        right[0] = dir[1] / h; right[1] = -dir[0] / h; right[2] = 0.0f;
+        up[0] = -dir[0] * dir[2] / h; up[1] = -dir[1] * dir[2] / h; up[2] = h;
+    } else {
+        right[0] = 1.0f; right[1] = 0.0f; right[2] = 0.0f;
+        up[0] = 0.0f; up[1] = 1.0f; up[2] = 0.0f;
+    }
+    const f32 half_size = 0.55f; /* tan(28.8 deg): cos^64(28.8 deg) = 0.0002 -> exact zero at quad edge */
+    for (int r = 0; r < 3; r++) {
+        s_sun_world[r * 4 + 0] = right[r] * half_size;
+        s_sun_world[r * 4 + 1] = up[r] * half_size;
+        s_sun_world[r * 4 + 2] = dir[r];
+        s_sun_world[r * 4 + 3] = 0.0f;
+    }
+    GfxMeshObj *dm = gfx_mesh_get(s_dome);
+    memset(&s_sun_sub, 0, sizeof s_sun_sub);
+    s_sun_sub.vb = s_moon_geo.vb;
+    s_sun_sub.ib = s_moon_geo.ib;
+    s_sun_sub.index_count = s_moon_geo.index_count;
+    s_sun_sub.program = (s16)s_prog_sun;
+    s_sun_sub.program_pl = s_sun_sub.program_pal = -1;
+    s_sun_sub.state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
+    s_sun_sub.mat_ub = dm ? dm->subs[0].mat_ub : NULL;
+    s_sun_sub.mat_slot = GFX_MAT_SLOT_NONE;
+    s_sun_sub.sphere[3] = -1.0f;
+    return s_sun_sub.mat_ub ? 1u : 0u;
+}
+
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
     *out = s_csub;
     if (!s_clayers || s_prog_layer < 0) return 0;

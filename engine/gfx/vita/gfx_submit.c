@@ -1430,7 +1430,9 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     g_gfx_extra_building.sky_draws++;
     const GfxSubDraw *d;
     const f32 *worlds;
-    u32 n = gfx_sky_night_draws(view, s_frame_cpu.v[OSK_F_GRADE + 1][3], &d, &worlds); /* stars, moons: additive */
+    u32 n = gfx_sky_sun_draw(view, &d, &worlds); /* localized additive sun disc + glow quad */
+    draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
+    n = gfx_sky_night_draws(view, s_frame_cpu.v[OSK_F_GRADE + 1][3], &d, &worlds); /* stars, moons: additive */
     draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
     /* T-SKY: the weather's cloud layers on their clouds.nif shapes, alpha blended over the dome in layer order */
     n = gfx_sky_cloud_draws(view, &d);

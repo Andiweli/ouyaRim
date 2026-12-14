@@ -10,13 +10,11 @@
 void main(float4 aPos, half4 aColor,
           uniform float4 uModel[3],
           out float4 oPos : POSITION,
-          out half3 vColor : TEXCOORD0,
-          out float3 vDir : TEXCOORD1
+          out half3 vColor : TEXCOORD0
 #ifdef OSK_CLOUDS
+          , out float3 vDir : TEXCOORD1
           , out float2 vCloud0 : TEXCOORD2
           , out float2 vCloud1 : TEXCOORD3
-#else
-          , out half3 vSunCol : TEXCOORD2
 #endif
           )
 {
@@ -28,15 +26,14 @@ void main(float4 aPos, half4 aColor,
     float3 col = uFrame[OSK_F_SKY_COLOR + 0].rgb * aColor.r + uFrame[OSK_F_SKY_COLOR + 1].rgb * aColor.g +
                  uFrame[OSK_F_SKY_COLOR + 2].rgb * aColor.b;
     half3 base = (half3)(col * uFrame[OSK_F_SKY_PARAMS].x + uFrame[OSK_F_SKY_COLOR].w); /* .w = sky scale */
-    vDir = d;
 #ifdef OSK_CLOUDS
+    vDir = d;
     vColor = base;
     float2 cuv = d.xy / (max(d.z, 0.0) + 0.15);
     vCloud0 = cuv * uMat[OSK_M_UV].xy + uFrame[OSK_F_CLOUD_UV].xy;
     vCloud1 = cuv * uMat[OSK_M_UV].zw + uFrame[OSK_F_CLOUD_UV].zw;
 #else
-    /* Affine grade folded into VS: osk_grade_full(base + sun * k) == osk_grade_full(base) + osk_grade(sun * scale) * k. */
+    /* Affine grade folded into VS; sun disc + glow drawn on a localized 2-triangle additive billboard (skysun)! */
     vColor = osk_grade_full(base);
-    vSunCol = osk_grade((half3)(uFrame[OSK_F_SUN_DISC].rgb * uFrame[OSK_F_GRADE + 1].w));
 #endif
 }
