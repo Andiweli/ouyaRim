@@ -1,3 +1,3 @@
 /* Instanced twin of lit_shv_v (low alpha-tested ground plants & Whiterun yellow grass). */
-#define OSK_INSTANCED 1
+#define OSK_INST 1
 #include "lit_shv_v.cg"

@@ -820,6 +820,8 @@ int gfx_program_nosh(int idx) {
                 else if (!strcmp(p->fname, "lit_decal_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_decal_at_nosh_f"; }
             } else if (!strcmp(p->vname, "foliage_shv_v")) {
                 vs = "foliage_nosoft_v"; fs = p->fname;
+            } else if (!strcmp(p->vname, "lit_shv_v")) {
+                vs = "lit_nosh_v"; fs = p->fname;
             } else if (!strcmp(p->vname, "terrain_v") || !strcmp(p->vname, "terrain_pl4_v")) {
                 const char *tv = !strcmp(p->vname, "terrain_pl4_v") ? "terrain_pl4_nosh_v" : "terrain_nosh_v";
                 if (!strcmp(p->fname, "terrain_f")) { vs = tv; fs = "terrain_nosh_f"; }
@@ -969,7 +971,9 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
             else if (one && !strcmp(p->vname, "terrain_pl4_v")) vs = "terrain_pl1_o_v";
             else if (one && !strcmp(p->vname, "terrain_pl4_nosh_v")) vs = "terrain_pl1_o_nosh_v";
             else if (one && !strcmp(p->vname, "lit_skin_pl1_v")) vs = "lit_skin_pl1_o_v";
+            else if (one && !strcmp(p->vname, "lit_skin_hair_pl1_v")) vs = "lit_skin_hair_pl1_o_v";
             else if (one && !strcmp(p->vname, "litnm_skin_plv_v")) vs = "litnm_skin_plv1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_hair_plv_v")) vs = "litnm_skin_hair_plv1_o_v";
             else if (one && !strcmp(p->vname, "litnm_skin_msn_ss_plv_v")) vs = "litnm_skin_msn_ss_plv1_o_v";
             else if (one && !strcmp(p->vname, "litnm_skin_tint_ss_plv_v")) vs = "litnm_skin_tint_ss_plv1_o_v";
             else if (one && !strcmp(p->vname, "litnm_skin_msn_tint_ss_plv_v")) vs = "litnm_skin_msn_tint_ss_plv1_o_v";

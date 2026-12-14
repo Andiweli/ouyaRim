@@ -47,6 +47,7 @@ static struct {
     SceGxmColorSurface blur_color[GFX_FRAMES_IN_FLIGHT]; /* triple-buffered -> ZERO GPU read/write shadow flicker! */
     SceGxmDepthStencilSurface depth;
     GfxMem map_mem;                                     /* 512x512 F16F16_GR caster EVSM buffer (1 MB) */
+    GfxMem depth_mem;                                   /* dedicated 256x256 S8D24 depth (never aliases main scene depth!) */
     GfxMem blur_mem[GFX_FRAMES_IN_FLIGHT];              /* 3x 256x256 F16F16_GR blurred EVSM buffers (768 KB) */
     SceGxmTexture map_tex;                              /* F16F16_00GR hardware LINEAR clamped */
     SceGxmTexture blur_tex[GFX_FRAMES_IN_FLIGHT];       /* F16F16_00GR hardware LINEAR clamped */
@@ -146,6 +147,10 @@ static void setup_rt(void) {
         gfx_mem_free_now(&S.map_mem);
         memset(&S.map_mem, 0, sizeof S.map_mem);
     }
+    if (S.depth_mem.ptr) {
+        gfx_mem_free_now(&S.depth_mem);
+        memset(&S.depth_mem, 0, sizeof S.depth_mem);
+    }
     for (u32 b = 0; b < GFX_FRAMES_IN_FLIGHT; b++) {
         if (S.blur_mem[b].ptr) {
             gfx_mem_free_now(&S.blur_mem[b]);
@@ -233,8 +238,12 @@ static void setup_rt(void) {
     }
 
     const u32 dw = OSK_ALIGN_UP(S.res, SCE_GXM_TILE_SIZEX);
+    const u32 dh = OSK_ALIGN_UP(S.res, SCE_GXM_TILE_SIZEY);
+    void *dptr = g_gfx.depth_mem.ptr;
+    if (gfx_mem_alloc(4u * dw * dh, SCE_GXM_DEPTHSTENCIL_SURFACE_ALIGNMENT, GFX_POOL_MAIN, &S.depth_mem) == 0)
+        dptr = S.depth_mem.ptr;
     sceGxmDepthStencilSurfaceInit(&S.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
-                                  SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, dw, g_gfx.depth_mem.ptr, NULL);
+                                  SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, dw, dptr, NULL);
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&S.depth, 1.0f);
     sceGxmDepthStencilSurfaceSetBackgroundStencil(&S.depth, 0);
 
@@ -1092,7 +1101,9 @@ int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r) {
     const f32 dx = crw_x - S.center_crw[0];
     const f32 dy = crw_y - S.center_crw[1];
     const f32 dz = crw_z - S.center_crw[2];
-    const f32 lim = S.radius + r + 280.0f; /* +280 u slack so turning camera never toggles s_nosh at box edge */
+    /* Shader edge feather reaches exactly 0 at 0.46 / (0.5 * 252/256) * radius = 0.9346 * radius;
+     * 0.96 * radius + r gives +25 u safety outside zero-edge while eliminating the old +280 u dead ring (~45% area). */
+    const f32 lim = S.radius * 0.96f + r;
     const f32 lx = S.light_r[0] * dx + S.light_r[1] * dy + S.light_r[2] * dz;
     if (fabsf(lx) > lim) return 0;
     const f32 ly = S.light_u[0] * dx + S.light_u[1] * dy + S.light_u[2] * dz;

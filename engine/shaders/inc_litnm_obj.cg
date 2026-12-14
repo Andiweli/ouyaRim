@@ -38,7 +38,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           , out half3 vHalfTS : TEXCOORD5
 #endif
 #ifndef OSK_NO_SHADOW
+#ifndef OSK_SPEC
+          , out float2 vShUV : TEXCOORD9 /* pure float2 for hardware-iterated tex2D; u_recv packed into vFog.a! */
+#else
           , out float3 vShPos : TEXCOORD9
+#endif
 #endif
           )
 {
@@ -54,7 +58,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float k_sh = 0.0;
 #else
     float k_sh;
-    osk_shadow_vs_evsm_ndl(cpos, dot(n, l), vShPos, k_sh);
+    float3 sh_tmp;
+    osk_shadow_vs_evsm_ndl(cpos, dot(n, l), sh_tmp, k_sh);
+#ifdef OSK_SPEC
+    vShPos = sh_tmp;
+#else
+    vShUV = sh_tmp.xy;
+#endif
 #endif
     float3 sun_ts = float3(dot(t, l), dot(b, l), dot(n, l));
 #ifdef OSK_SUNV
@@ -77,6 +87,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifndef OSK_SPEC
     half3 vc_f = aColor.rgb * vFog.a;
     vAmb = half4((half3)amb * vc_f, aColor.a * (half)uMat[OSK_M_EMIT].a);
+#ifndef OSK_NO_SHADOW
+    vFog.a = (half)sh_tmp.z;
+#endif
 #ifdef OSK_SNOW
     vVC = half4(vc_f, (half)osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w));
 #else

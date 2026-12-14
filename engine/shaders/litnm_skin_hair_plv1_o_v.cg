@@ -1,0 +1,6 @@
+/* Skinned hair 1 omni point light (litnm_skin_hair_plv1_o). */
+#define OSK_SKIN 1
+#define OSK_HAIR 1
+#define OSK_PLV1 1
+#define OSK_PL_OMNI 1
+#include "inc_litnm_vert.cg"

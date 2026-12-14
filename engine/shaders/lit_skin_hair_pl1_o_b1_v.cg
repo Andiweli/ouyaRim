@@ -1,0 +1,6 @@
+/* 1-bone rigid skinned hair 1 omni point light (lit_skin_hair_pl1_o). */
+#define OSK_SKIN_1BONE 1
+#define OSK_HAIR 1
+#define OSK_PL1 1
+#define OSK_PL_OMNI 1
+#include "inc_lit_vert.cg"
