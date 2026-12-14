@@ -204,9 +204,9 @@ int gfx_program_nosm(int idx);
 int gfx_program_nosm_q(int idx, int lazy);
 int gfx_program_skin_nosh(int idx);
 int gfx_program_skin_nosh_q(int idx, int lazy);
-/* Omni (no spotlight cone) point-light specialisation of *_nosh point-light programs (two_only = <= 2 lights). */
-int gfx_program_pl_omni(int idx, int two_only);
-int gfx_program_pl_omni_q(int idx, int two_only, int lazy);
+/* Omni (no spotlight cone) point-light specialisation (pl_mode: 0 = 3-4 lights, 1 = <=2 lights, 2 = 1 light in slot 0). */
+int gfx_program_pl_omni(int idx, int pl_mode);
+int gfx_program_pl_omni_q(int idx, int pl_mode, int lazy);
 /* Compact skinned palette twins (1-bone rigid / 4-bone 2-weight / 4-bone / 24-bone) */
 int gfx_program_skin_compact(int idx, u32 bone_count, u32 max_weights);
 int gfx_program_skin_compact_q(int idx, u32 bone_count, u32 max_weights, int lazy);

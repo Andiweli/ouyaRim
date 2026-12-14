@@ -34,6 +34,10 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TE
            ) : COLOR
 {
     half3 c = ((half4)tex2D(uLayer0, vUV)).rgb;
+#ifndef OSK_NO_SHADOW
+    /* Prefetch uShadowMap in parallel with uLayer0..uLayer4 so SGX543 TPU hides shadow fetch latency! */
+    half2 sh_m = (half2)tex2D(uShadowMap, vShUV).rg;
+#endif
 #if OSK_TLAYERS > 1
     half3 t1 = ((half4)tex2D(uLayer1, vUV)).rgb;
 #endif
@@ -59,7 +63,6 @@ half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half4 vWeights : TE
 #ifdef OSK_NO_SHADOW
     c = osk_grade(osk_add_fog(c * vLight.rgb, vFog));
 #else
-    half2 sh_m = (half2)tex2D(uShadowMap, vShUV).rg;
     half sv = osk_shadow_evsm_m(sh_m, vSun.a);
     c = osk_grade(osk_add_fog(c * (vLight.rgb + vSun.rgb * sv), vFog));
 #endif

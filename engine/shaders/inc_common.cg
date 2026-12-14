@@ -300,15 +300,27 @@ float3 osk_shadow_coord(float4 cpos)
 }
 
 /* Dynamic Skyrim-style macro sun visibility sampled ONCE PER VERTEX (vertex texture unit 0).
- * 128x128 heightfield + building canopy map = 256 u/texel (~3.65m), coarser than every mesh vertex grid,
- * so vertex sampling is visually identical to fragment sampling at ~10x lower GPU cost and 0 extra varyings! */
-float osk_sunmap_vert_vis(float4 cpos, sampler2D uSunMap)
+ * Split into fetch/finish so vertex shaders can hide ~35 cycles of TPU latency behind lighting & fog! */
+float2 osk_sunmap_vert_fetch(float4 cpos, sampler2D uSunMap, out float sm_raw)
 {
     float2 uv = float2(dot(uFrame[OSK_F_SUNMAP_M + 0], cpos),
                        dot(uFrame[OSK_F_SUNMAP_M + 1], cpos));
+    sm_raw = (float)tex2Dlod(uSunMap, float4(uv, 0.0, 0.0)).r;
+    return uv;
+}
+
+float osk_sunmap_vert_finish(float2 uv, float sm_raw)
+{
     float2 e2 = abs(uv - 0.5);
     float fade = saturate((0.49 - max(e2.x, e2.y)) * 16.0) * uFrame[OSK_F_SUNMAP_PARAMS].x;
-    return lerp(1.0, (float)tex2Dlod(uSunMap, float4(uv, 0.0, 0.0)).r, fade);
+    return lerp(1.0, sm_raw, fade);
+}
+
+float osk_sunmap_vert_vis(float4 cpos, sampler2D uSunMap)
+{
+    float sm_raw;
+    float2 uv = osk_sunmap_vert_fetch(cpos, uSunMap, sm_raw);
+    return osk_sunmap_vert_finish(uv, sm_raw);
 }
 
 /* Single-tap hardware-bilinear Negative Exponential Variance Shadow Map (EVSM) evaluation.

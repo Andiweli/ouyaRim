@@ -1,0 +1,5 @@
+/* Terrain + 1 omni point light per vertex (shadow-free). */
+#define OSK_NO_SHADOW 1
+#define OSK_PL1 1
+#define OSK_PL_OMNI 1
+#include "terrain_v.cg"

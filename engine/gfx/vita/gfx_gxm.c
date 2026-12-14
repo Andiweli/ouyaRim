@@ -607,13 +607,13 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     }
 
     /* ---- shader patcher ---- */
-    const u32 pbuf_size = 512u << 10, pusse_size = 512u << 10;
+    const u32 pbuf_size = 768u << 10, vusse_size = 1024u << 10, fusse_size = 256u << 10;
     GfxMem pbuf;
     if (gfx_mem_alloc(pbuf_size, 4096, GFX_POOL_MAIN, &pbuf)) return OSK_ERR_NOMEM;
     g_gfx.patcher_bytes = pbuf_size;
     unsigned int voff = 0, foff = 0;
-    void *vusse = usse_alloc(1, pusse_size, 0, &voff);
-    void *fusse2 = usse_alloc(2, pusse_size, 1, &foff);
+    void *vusse = usse_alloc(1, vusse_size, 0, &voff);
+    void *fusse2 = usse_alloc(2, fusse_size, 1, &foff);
     if (!vusse || !fusse2) return OSK_ERR_NOMEM;
     SceGxmShaderPatcherParams pp;
     memset(&pp, 0, sizeof pp);
@@ -622,10 +622,10 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     pp.bufferMem = pbuf.ptr;
     pp.bufferMemSize = pbuf_size;
     pp.vertexUsseMem = vusse;
-    pp.vertexUsseMemSize = pusse_size;
+    pp.vertexUsseMemSize = vusse_size;
     pp.vertexUsseOffset = voff;
     pp.fragmentUsseMem = fusse2;
-    pp.fragmentUsseMemSize = pusse_size;
+    pp.fragmentUsseMemSize = fusse_size;
     pp.fragmentUsseOffset = foff;
     CHECK(sceGxmShaderPatcherCreate(&pp, &g_gfx.patcher), "sceGxmShaderPatcherCreate");
 

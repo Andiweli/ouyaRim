@@ -1,0 +1,4 @@
+/* Compact 4-bone 2-weight (lit_skin_pl1_o). */
+#define OSK_SKIN_MAX_BONES 4
+#define OSK_SKIN_W2 1
+#include "lit_skin_pl1_o_v.cg"

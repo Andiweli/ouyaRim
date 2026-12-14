@@ -91,6 +91,10 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #endif
     half4 nm = (half4)tex2D(uNormal, vUV);
+#if !defined(OSK_SS) && !defined(OSK_NO_SHADOW)
+    /* Prefetch uShadowMap immediately beside uDiffuse/uNormal so SGX543 TPU issues all fetches in parallel! */
+    half2 sh_m = (half2)tex2D(uShadowMap, vShPos.xy).rg;
+#endif
 #if defined(OSK_FAST_FRAG) && !defined(OSK_SPEC)
     /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
      * per-pixel normalize() saves 5 USSE instructions across every diffuse normal-mapped fragment. For OSK_SPEC,
@@ -107,7 +111,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #elif defined(OSK_NO_SHADOW)
     half sv = (half)1.0;
 #else
-    half sv = osk_shadow_evsm_litnm(vShPos, vSunTS.a, uShadowMap);
+    half sv = (half)1.0 - vSunTS.a * ((half)1.0 - osk_shadow_evsm_m(sh_m, (half)vShPos.z));
 #endif
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * (saturate(dot(n, vSunTS.xyz)) * sv);
 #ifdef OSK_PL1

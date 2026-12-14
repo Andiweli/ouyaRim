@@ -1,0 +1,3 @@
+/* Compact 24-bone (litnm_skin_plv1_o). */
+#define OSK_SKIN_MAX_BONES 24
+#include "litnm_skin_plv1_o_v.cg"

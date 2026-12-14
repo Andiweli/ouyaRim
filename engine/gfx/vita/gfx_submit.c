@@ -326,8 +326,9 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (nsh == -2) return -2;
         if (nsh >= 0) p = nsh;
     }
-    if (s_pl[i] && !s_pl_spot[i]) { /* Omni lights (w==0): skip spotlight cone/sqrt divisions + unused slots 2..3 */
-        int om = gfx_program_pl_omni_q(p, (s_pl[i] & ~3u) == 0, lazy);
+    if (s_pl[i] && !s_pl_spot[i]) { /* Omni lights (w==0): skip spotlight cone/sqrt divisions + unused slots */
+        const int pl_mode = (s_pl[i] == 1u) ? 2 : ((s_pl[i] & ~3u) == 0 ? 1 : 0);
+        int om = gfx_program_pl_omni_q(p, pl_mode, lazy);
         if (om == -2) return -2;
         if (om >= 0) p = om;
     }

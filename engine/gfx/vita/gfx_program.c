@@ -326,7 +326,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     if ((p->model.param && (!p->model.f32 || p->model.comps < 12)) ||
         (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4 &&
                                             !cut_draw))) ||
-        (p->model.param && p->draw.param && strncmp(vname, "terrain_pl4_", 12)) || (cut_draw != (p->cut.param != NULL)) ||
+        (p->model.param && p->draw.param && strncmp(vname, "terrain_pl", 10)) || (cut_draw != (p->cut.param != NULL)) ||
         (p->cut.param && (!p->cut.f32 || p->cut.comps != 4))) {
         GFX_LOGE("program %s + %s: needs uModel float4[3] or uDraw float4[%d|%d] in the default uniform buffer (uDraw[%d] "
                  "with a fragment float4 uCut)", vname, fname, OSK_D_COUNT, OSK_D_COUNT_EYE, OSK_D_COUNT_CUT);
@@ -362,7 +362,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->is_pl1 = strstr(vname, "_pl1_") != NULL ? 1u : 0u;
     p->is_fol_nosoft = !strncmp(vname, "foliage_nosoft_", 15) ? 1u : 0u;
     p->is_shv = (!strcmp(vname, "lit_shv_v") || !strcmp(vname, "foliage_shv_v")) ? 1u : 0u;
-    p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_")) ? 4u
+    p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_") || strstr(vname, "_plv_") || strstr(vname, "_plv1_")) ? 4u
               : (strstr(vname, "_pl2_") || strstr(fname, "_pl2_")) ? 2u
               : p->is_pl1 ? 1u : 0u;
     p->fast_f = strstr(fname, "_fast_") != NULL ? 1u : 0u;
@@ -401,6 +401,7 @@ static const char *inst_vs(const char *vs) {
                                        {"lit_pl1_nosh_v", "lit_pl1_nosh_inst_v"},
                                        {"lit_pl4_nosh_v", "lit_pl4_nosh_inst_v"},
                                        {"lit_pl1_v", "lit_pl1_inst_v"},
+                                       {"lit_pl1_o_v", "lit_pl1_o_inst_v"},
                                        {"lit_pl4_v", "lit_pl4_inst_v"},
                                        {"litnm_pl1_o_nosh_v", "litnm_pl1_o_nosh_inst_v"},
                                        {"litnm_pl1v2_o_nosh_v", "litnm_pl1v2_o_nosh_inst_v"},
@@ -409,12 +410,15 @@ static const char *inst_vs(const char *vs) {
                                        {"litnm_pl2_o2_nosh_v", "litnm_pl2_o2_nosh_inst_v"},
                                        {"litnm_pl2_o4_nosh_v", "litnm_pl2_o4_nosh_inst_v"},
                                        {"litnm_plv_o_nosh_v", "litnm_plv_o_nosh_inst_v"},
+                                       {"litnm_plv1_o_nosh_v", "litnm_plv1_o_nosh_inst_v"},
                                        {"litnm_pl1_nosh_v", "litnm_pl1_nosh_inst_v"},
                                        {"litnm_pl2_nosh_v", "litnm_pl2_nosh_inst_v"},
                                        {"litnm_plv_nosh_v", "litnm_plv_nosh_inst_v"},
                                        {"litnm_pl1_v", "litnm_pl1_inst_v"},
+                                       {"litnm_pl1_o_v", "litnm_pl1_o_inst_v"},
                                        {"litnm_pl2_v", "litnm_pl2_inst_v"},
                                        {"litnm_plv_v", "litnm_plv_inst_v"},
+                                       {"litnm_plv1_o_v", "litnm_plv1_o_inst_v"},
                                        {"litnm_spec_pl1_o_nosh_v", "litnm_spec_pl1_o_nosh_inst_v"},
                                        {"litnm_spec_pl1v2_o_nosh_v", "litnm_spec_pl1v2_o_nosh_inst_v"},
                                        {"litnm_spec_pl1v4_o_nosh_v", "litnm_spec_pl1v4_o_nosh_inst_v"},
@@ -422,12 +426,15 @@ static const char *inst_vs(const char *vs) {
                                        {"litnm_spec_pl2_o2_nosh_v", "litnm_spec_pl2_o2_nosh_inst_v"},
                                        {"litnm_spec_pl2_o4_nosh_v", "litnm_spec_pl2_o4_nosh_inst_v"},
                                        {"litnm_spec_plv_o_nosh_v", "litnm_spec_plv_o_nosh_inst_v"},
+                                       {"litnm_spec_plv1_o_nosh_v", "litnm_spec_plv1_o_nosh_inst_v"},
                                        {"litnm_spec_pl1_nosh_v", "litnm_spec_pl1_nosh_inst_v"},
                                        {"litnm_spec_pl2_nosh_v", "litnm_spec_pl2_nosh_inst_v"},
                                        {"litnm_spec_plv_nosh_v", "litnm_spec_plv_nosh_inst_v"},
                                        {"litnm_spec_pl1_v", "litnm_spec_pl1_inst_v"},
+                                       {"litnm_spec_pl1_o_v", "litnm_spec_pl1_o_inst_v"},
                                        {"litnm_spec_pl2_v", "litnm_spec_pl2_inst_v"},
-                                       {"litnm_spec_plv_v", "litnm_spec_plv_inst_v"}};
+                                       {"litnm_spec_plv_v", "litnm_spec_plv_inst_v"},
+                                       {"litnm_spec_plv1_o_v", "litnm_spec_plv1_o_inst_v"}};
     for (unsigned i = 0; i < OSK_ARRAY_COUNT(k); i++)
         if (!strcmp(vs, k[i][0])) return k[i][1];
     return NULL;
@@ -493,7 +500,7 @@ static s16 s_pl1[GFX_MAX_PROGRAMS], s_fol_nosoft[GFX_MAX_PROGRAMS], s_no_spec[GF
 static s16 s_nosh[GFX_MAX_PROGRAMS]; /* shadow-free twins for interiors / night / out-of-shadow-box */
 static s16 s_nosm[GFX_MAX_PROGRAMS]; /* sunmap-free twins for distant L8/L16 LOD outside the 4-cell uSunMap */
 static s16 s_skin_nosh[GFX_MAX_PROGRAMS]; /* shadow-free vertex+frag twins for out-of-box / interior / night skinned actors */
-static s16 s_pl_omni[GFX_MAX_PROGRAMS], s_pl_omni2[GFX_MAX_PROGRAMS]; /* omni (w==0) point-light twins (4-light / 2-light) */
+static s16 s_pl_omni[3][GFX_MAX_PROGRAMS]; /* omni (w==0) point-light twins: 0=3..4 lights, 1=2 lights, 2=1 light */
 static s16 s_skin_compact[4][GFX_MAX_PROGRAMS]; /* 0=b1, 1=b4w2, 2=b4, 3=b24 compact skinned palette twins */
 static s16 s_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
 static s16 s_snow[GFX_MAX_PROGRAMS]; /* T-SNOW */
@@ -932,23 +939,40 @@ int gfx_program_skin_nosh_q(int idx, int lazy) {
     return gfx_program_skin_nosh(idx);
 }
 
-/* Omni (w==0, no spotlight cone) point-light twins of shadow-free static point-light programs.
- * For normal-mapped 2-4 omni light draws, light 0 (dominant) stays per-pixel while secondary lights 1..3
- * evaluate per-vertex (litnm_*_pl1_fast_nosh_f: 20/27 instr vs 31/39, -1 rsqrt, -2 PA, -1..2 TMP). */
-int gfx_program_pl_omni(int idx, int two_only) {
+/* Omni (w==0, no spotlight cone) point-light twins of interior, exterior, terrain, and skinned point-light programs.
+ * pl_mode: 0 = 3-4 lights, 1 = <=2 lights, 2 = 1 light in slot 0. */
+int gfx_program_pl_omni(int idx, int pl_mode) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
-    s16 *tab = two_only ? s_pl_omni2 : s_pl_omni;
+    if (pl_mode < 0) pl_mode = 0;
+    if (pl_mode > 2) pl_mode = 2;
+    s16 *tab = s_pl_omni[pl_mode];
     if (!tab[idx]) {
         const char *vs = NULL, *fs = p->fname;
+        const int one = (pl_mode == 2);
+        const int two_only = (pl_mode >= 1);
         if (p->abi) {
             if (!strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "lit_pl4_nosh_v")) vs = two_only ? "lit_pl2_o_nosh_v" : "lit_pl4_o_nosh_v";
+            else if (!strcmp(p->vname, "lit_pl1_v")) vs = "lit_pl1_o_v";
+            else if (!strcmp(p->vname, "foliage_pl1_v")) vs = "foliage_pl1_o_v";
+            else if (!strcmp(p->vname, "lit_pl4_nosh_v")) vs = one ? "lit_pl1_o_nosh_v" : (two_only ? "lit_pl2_o_nosh_v" : "lit_pl4_o_nosh_v");
             else if (!strcmp(p->vname, "litnm_pl1_nosh_v")) vs = "litnm_pl1_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl1_v")) vs = "litnm_pl1_o_v";
             else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v"; else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = "litnm_plv_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = "litnm_spec_plv_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl1_v")) vs = "litnm_spec_pl1_o_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = one ? "litnm_plv1_o_nosh_v" : "litnm_plv_o_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = one ? "litnm_spec_plv1_o_nosh_v" : "litnm_spec_plv_o_nosh_v";
+            else if (one && !strcmp(p->vname, "litnm_plv_v")) vs = "litnm_plv1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_spec_plv_v")) vs = "litnm_spec_plv1_o_v";
+            else if (one && !strcmp(p->vname, "terrain_pl4_v")) vs = "terrain_pl1_o_v";
+            else if (one && !strcmp(p->vname, "terrain_pl4_nosh_v")) vs = "terrain_pl1_o_nosh_v";
+            else if (one && !strcmp(p->vname, "lit_skin_pl1_v")) vs = "lit_skin_pl1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_plv_v")) vs = "litnm_skin_plv1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_msn_ss_plv_v")) vs = "litnm_skin_msn_ss_plv1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_tint_ss_plv_v")) vs = "litnm_skin_tint_ss_plv1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_msn_tint_ss_plv_v")) vs = "litnm_skin_msn_tint_ss_plv1_o_v";
         }
         int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;
         tab[idx] = (s16)(t >= 0 ? t + 1 : -1);
@@ -956,12 +980,14 @@ int gfx_program_pl_omni(int idx, int two_only) {
     return tab[idx] > 0 ? tab[idx] - 1 : -1;
 }
 
-int gfx_program_pl_omni_q(int idx, int two_only, int lazy) {
+int gfx_program_pl_omni_q(int idx, int pl_mode, int lazy) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
-    s16 *tab = two_only ? s_pl_omni2 : s_pl_omni;
+    if (pl_mode < 0) pl_mode = 0;
+    if (pl_mode > 2) pl_mode = 2;
+    s16 *tab = s_pl_omni[pl_mode];
     if (!tab[idx] && !lazy) return -2;
-    return gfx_program_pl_omni(idx, two_only);
+    return gfx_program_pl_omni(idx, pl_mode);
 }
 
 static inline int skin_compact_tier(u32 bone_count, u32 max_weights) {
@@ -1302,8 +1328,19 @@ static void programs_prewarm(void) {
         if (gfx_program_nosh(cur) >= 0) made++;
         if (gfx_program_skin_nosh(cur) >= 0) made++;
     }
-    /* Prewarm compact skinned palette twins (b1/b4w2/b4/b24) and omni/pl1v point-light twins (+ instanced)
-     * so no lazy sceGxmShaderPatcher creations ever fire mid-frame during gameplay! */
+    /* Prewarm omni/1-light point-light twins (+ instanced) BEFORE compact palette expansion so
+     * skinned 1-light omni shaders also get all b1/b4w2/b4/b24 twins prewarmed cleanly at init! */
+    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
+        if (!s_prog[i].used || !s_prog[i].abi || s_prog[i].pl_n == 0u) continue;
+        for (int mode = 0; mode <= 2; mode++) {
+            int po = gfx_program_pl_omni(i, mode);
+            if (po >= 0) {
+                made++;
+                if (gfx_program_inst(po) >= 0) twins++;
+            }
+        }
+    }
+    /* Prewarm compact skinned palette twins (b1/b4w2/b4/b24) so no lazy creations fire mid-frame! */
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
         if (!s_prog[i].used) continue;
         if (s_prog[i].bones.param && s_prog[i].bones_cap == OSK_SKIN_PALETTE) {
@@ -1311,15 +1348,6 @@ static void programs_prewarm(void) {
             static const u32 k_mw[4] = {1u, 2u, 4u, 4u};
             for (u32 t = 0; t < 4u; t++)
                 if (gfx_program_skin_compact(i, k_bc[t], k_mw[t]) >= 0) made++;
-        }
-        if (s_prog[i].abi && s_prog[i].pl_n > 0u) {
-            for (int two = 0; two <= 1; two++) {
-                int po = gfx_program_pl_omni(i, two);
-                if (po >= 0) {
-                    made++;
-                    if (gfx_program_inst(po) >= 0) twins++;
-                }
-            }
         }
     }
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
@@ -1392,7 +1420,6 @@ void gfx_programs_shutdown(void) {
     memset(s_nosh, 0, sizeof s_nosh);
     memset(s_skin_nosh, 0, sizeof s_skin_nosh);
     memset(s_pl_omni, 0, sizeof s_pl_omni);
-    memset(s_pl_omni2, 0, sizeof s_pl_omni2);
     memset(s_skin_compact, 0, sizeof s_skin_compact);
     memset(s_snow, 0, sizeof s_snow);
 }

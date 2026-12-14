@@ -19,7 +19,7 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
 #else
           uniform float4 uDraw[OSK_D_COUNT],
 #endif
-#ifdef OSK_PL4
+#if defined(OSK_PL4) || defined(OSK_PL1)
           uniform float4 uModel[3],
 #endif
           uniform sampler2D uSunMap : TEXUNIT0,
@@ -37,6 +37,8 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
 #ifdef OSK_VS_LEGACY
     float3 wp = osk_world_pos(aPos, uModel);
     float4 cpos = osk_clip(wp);
+    float sm_raw;
+    float2 sm_uv = osk_sunmap_vert_fetch(cpos, uSunMap, sm_raw);
     float4 q1 = float4(aPos.xyz, 1.0);
     vUV = float2(dot(uMat[OSK_M_EXTRA0], q1), dot(uMat[OSK_M_EXTRA1], q1));
     float3 n = normalize(osk_world_dir(aNormal, uModel));
@@ -45,19 +47,23 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
 #else
     float4 cpos = osk_d_clip(uDraw, aPos.xyz);
+    float sm_raw;
+    float2 sm_uv = osk_sunmap_vert_fetch(cpos, uSunMap, sm_raw);
     vUV = aPos.xy * float2(uMat[OSK_M_EXTRA0].x, uMat[OSK_M_EXTRA1].y) + float2(uMat[OSK_M_EXTRA0].w, uMat[OSK_M_EXTRA1].w);
     float3 n = normalize(aNormal);
     float3 amb_part = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
     float ndl = dot(n, uDraw[OSK_D_SUN].xyz);
     float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
-#ifdef OSK_PL4
-    amb_part += osk_point_lights(osk_world_pos(aPos, uModel), normalize(osk_world_dir(aNormal, uModel)));
+#ifdef OSK_PL1
+    amb_part += osk_point_light1(osk_world_pos(aPos, uModel), n);
+#elif defined(OSK_PL4)
+    amb_part += osk_point_lights(osk_world_pos(aPos, uModel), n);
 #endif
 #endif
     oPos = cpos;
     vWeights = aWeights;
     vFog = osk_fog(cpos);
-    float sm_vis = osk_sunmap_vert_vis(cpos, uSunMap);
+    float sm_vis = osk_sunmap_vert_finish(sm_uv, sm_raw);
     half3 k = aColor.rgb * vFog.a;
 #ifdef OSK_NO_SHADOW
     sun_part *= sm_vis;
