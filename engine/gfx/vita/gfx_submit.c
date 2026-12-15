@@ -350,7 +350,12 @@ static inline int item_prog(u32 i, const GfxSubDraw *d) { return item_prog_q(i, 
  * near-over-far TBDR HSR while slashing program/texture switches (~165 -> ~115) & doubling tree instancing runs. */
 static inline u32 at_band(u32 d24, f32 z_near, f32 z_range) {
     f32 dist = z_near + (f32)d24 * (1.0f / 16777215.0f) * z_range;
-    return dist < 650.0f ? 0u : 1u;
+    if (dist < 250.0f) return 0u;
+    if (dist < 500.0f) return 1u;
+    if (dist < 850.0f) return 2u;
+    if (dist < 1400.0f) return 3u;
+    if (dist < 2400.0f) return 4u;
+    return 5u;
 }
 
 /* ux0:data/opensk/gfx_governor.txt: "0" = off for the whole run, else "budget_ms [max_px [lod_max [min_px]]]" */
