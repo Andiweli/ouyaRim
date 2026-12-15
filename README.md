@@ -12,7 +12,8 @@ from your own copy of the game.**
 ![Status](https://img.shields.io/badge/status-work%20in%20progress-orange)
 
 [Where it stands](#where-it-stands) · [What you need](#what-you-need) · [Build](#build) ·
-[Convert the game](#convert-the-game) · [Run](#run) · [Layout](#where-things-are)
+[Convert the game](#convert-the-game) · [Run](#run) · [Layout](#where-things-are) ·
+[Discord](https://discord.gg/ezXdKug9Uj)
 
 </div>
 
