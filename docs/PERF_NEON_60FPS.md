@@ -275,50 +275,126 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
 
 ---
 
-## Hardware Certification Summary (HARDWARE, Native 960×544)
+### Change 10: Pre-Graded Sky Dome VS, `lodmsn_v` Fog Folding, & Far LOD/TreeLOD Sunmap Skip (`40206c4b`)
+- **Why**: Hardware exterior GPU attribution (`ch9_ext_attr`) showed sky dome fragment shading + far LOD/treeLOD sunmap fetches burning measurable fragment cycles on every exterior frame, while far LODs (`lodmsn` / `treelod`) sit well beyond the local sunmap shadow radius.
+- **What changed**:
+  - `engine/shaders/sky_v.cg`, `sky_f.cg`: Pre-graded the sky gradient in the vertex shader (`sky_v.cg`) so `sky_f.cg` evaluates only the horizon/sun terms per pixel.
+  - `engine/shaders/lodmsn_v.cg`, `lodmsn_f.cg`: Folded atmospheric distance fog into `lodmsn_v.cg`, removing redundant per-fragment fog math across distant mountain meshes.
+  - `engine/shaders/treelod_v.cg`, `treelod_f.cg`, `lod_v.cg`, `lod_f.cg`: Skipped local sunmap sampling on distant LOD/treeLOD fragments beyond the sunmap radius.
+- **HARDWARE delta (`ch10_intro600`)**:
+  - Full 600s total hitches: `2,621` (with strictly longer draw distances + zero particle budget cuts).
 
-### 1. `bench/routes_full` (`6864995a`, ALL THREE LOCKED 60 FPS / 0 HITCHES!)
-| Route | Avg FPS | Avg ms | p50 ms | p95 ms | p99 ms | Max ms | Hitches | Late % | CPU avg/p95 | Gov Cull/f | LOD mult |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `eastmarch_gallop` | **59.95** | **16.68** | **16.68** | **17.82** | **19.52** | 23.20 | **0** | 0.15% | 6.22 / 10.82 | **0.0** | **1.00×** |
-| `riften_city_flyover` | **59.95** | **16.68** | **16.68** | **17.41** | **19.09** | 21.23 | **0** | 0.06% | 8.49 / 11.53 | 128.7 | 2.17× |
-| `solitude_approach` | **59.95** | **16.68** | **16.68** | **18.05** | **19.82** | 23.05 | **0** | 0.32% | 5.85 / 8.84 | **0.0** | **1.00×** |
+### Change 11: CPU NEON Pre-Composed `world * bone` Palettes, Hidden Vertex EVSM Fetch, Dead Skin Varying Removal, & Pre-Folded `litnm` Fog (`8c23e8e9`)
+- **Why**: Skinned NPCs in Helgen Courtyard (`143–153` skinned draws/frame) were transforming every vertex by both bone palette AND `uModel` in the vertex shader, carrying unused varyings, and paying unhidden vertex texture-fetch latency on vertex EVSM (`shv`) draws.
+- **What changed**:
+  - `engine/gfx/vita/gfx_submit.c`: Pre-composed `uModel * uBones[i]` on CPU using ARM NEON 3×4 matrix multiply, removing per-vertex model transform from all skinned vertex shaders.
+  - `engine/shaders/inc_lit_vert.cg`, `inc_litnm_vert.cg`: Issued vertex EVSM (`tex2Dlod`) early to hide texture-fetch latency behind ALU work, dropped dead skinned varyings, and pre-folded `litnm` fog factors in VS.
+- **HARDWARE delta (`ch11_intro600` vs `ch10_intro600`)**:
+  - Total 600s hitches: **`2,621 → 1,887` (−28.0%)**.
 
-### 2. `bench/routes_intense` (`933c357f` vs `a7210fcc`, with strictly longer draw distances!)
-| Route | Base Avg / p95 / p99 | After Avg / p95 / p99 | Hitches | Gov Cull (Base → After) | LOD mult (Base → After) |
-|---|---|---|---|---|---|
-| `dense_forest_shadows` | 16.69 / 17.46 / 18.81 | **16.68 / 17.50 / 18.94** | **0** | 191.2 → **157** | 5.27× → **3.42×** |
-| `helgen_post_cutscene` | 16.68 / 17.20 / 19.44 | **16.69 / 17.31 / 19.45** | **2** | 28.7 → **26.9** | 4.42× → **3.21×** |
-| `whiterun_dragonsreach_spin` | 16.74 / 17.46 / 19.63 | **16.78 / 17.66 / 19.48** | — | 2× mountain horizon | improved |
-| `tamriel_highspeed_stream` | 16.79 / 18.70 / 22.52 | 16.87 / 19.20 / 32.35 | 19 | 133.3 → **113** | 6.31× → **4.17×** |
-| `helgen_keep_escape` (real `0x5DE24`!) | *(hijacked to exterior)* | **17.26 / 19.47** (p50 **16.68**) | 41 *(free-cam wall clips)* | 0.0 | 1.00× |
+### Change 12: 1-Light Omni Exterior/Terrain/Skinned Shaders, Prefetched Shadow/Sunmap Fetches, & 1 MB Vertex USSE Pool (`6af6f495`)
+- **Why**: Exterior scenes with 1 nearby omni light (torches, braziers, Helgen fire) were still executing 4-light point-light shader loops (`plv`/`pl2`), and shadow/sunmap texture reads stalled SGX543 ALU pipelines.
+- **What changed**:
+  - Added 1-light omni (`plv1_o` / `pl1_o`) exterior, terrain, and skinned shader specializations and wired them in `engine/gfx/vita/gfx_program.c` & `gfx_submit.c`.
+  - Hoisted/prefetched shadow map and sunmap texture fetches in `inc_lit_frag.cg` / `inc_litnm_frag.cg` to overlap TPU latency with ALU instructions.
+  - Raised vertex USSE code pool to `1 MB` in `engine/gfx/vita/gfx_init.c` to eliminate shader-heap pressure across prewarmed variants.
+- **HARDWARE delta (`ch12_intro600` vs `ch11_intro600`)**:
+  - Total 600s hitches: **`1,887 → 1,453` (−23.0%)**.
 
-### 3. 8-Pose GPU Matrix (`ch6_verify_8pose` / `ch6_keep_normals_verify` / `ch8_verify_5pose` vs `a7210fcc`, governor OFF)
-| Pose | Baseline `a7210fcc` GPU | Latest GPU | Delta | Notes |
-|---|---:|---:|---:|---|
-| `helgen_keep_1` (`0x5DE24`) | 63.94 ms | **20.20 ms** | **−68.4% (−43.74 ms)** | 35→3 rooms, 0 PB overflow, full 2-light per-pixel normals |
-| `helgen_keep_2` (`0x5DE24`) | 41.34 ms | **15.87 ms** | **−61.6% (−25.47 ms)** | 35→4 rooms, 1:1 wall normal relief verified |
-| `helgen_escape` | 12.01 ms | **11.58 ms** | **−0.43 ms** | Faster despite 2× horizon & sharper normal maps |
-| `whiterun_vista` | 10.49 ms | **11.11 ms** | +0.62 ms | 2× horizon (`lod_radius 9->18`), 160-tri ring-2 IB (`−8k` tris vs 512-tri) |
-| `helgen_road` | 12.54 ms | 13.55 ms | +1.01 ms | Longer draw distances (`terrain_radius=2`, `tree_lod=7.5`) |
-| `helgen_courtyard` | 14.15 ms | 14.74 ms | +0.59 ms | Longer draw distances |
-| `riverwood_bridge` | 18.77 ms *(ch2c)* | 19.70 ms | +0.93 ms | Alvor's house roof/eave & canopy shadows fixed + longer draw distances |
+### Change 13: Fix `shv` Instancing, Zero-Edge Shadow Box, Packed `litnm` `vShUV`, Dedicated Shadow Depth, & 1-Light Omni Hair (`3c2b56bd`)
+- **Why**: Vertex-shadow (`shv`) instanced draws had a uniform-packing bug preventing batching; shadow-box edges wasted fade math; `litnm` passed redundant `vShUV` components; sharing main depth with the shadow render target prevented TBDR memory optimizations; hair meshes lacked a 1-light omni specialization.
+- **What changed**:
+  - `engine/gfx/vita/gfx_submit.c`, `gfx_shadow.c`, `gfx_init.c`: Fixed `shv` instancing path, tightened the shadow box to zero-edge, gave the EVSM shadow target a dedicated depth surface, and added 1-light omni hair shaders (`litnm_skin_hair_plv1_o_*`).
+  - `engine/shaders/inc_litnm_vert.cg`, `inc_litnm_frag.cg`: Packed `vShUV` into a `float2` varying to reduce vertex-to-fragment bandwidth.
+- **HARDWARE delta (`ch13_intro600` vs `ch12_intro600`)**:
+  - Total 600s hitches: **`1,453 → 973` (−33.0%)**; Helgen Keep logged **1,803 consecutive 0-hitch frames** (`16.69 ms avg, p95 16.78, p99 16.82`).
 
-### 4. Full 600s Intro (`intro.txt=600`, `ch8_intro600` vs `a7210fcc_intro_fidelity`)
-| Segment / Metric | Baseline `a7210fcc` | `ch8_intro600` (`6864995a+`) | Notes |
-|---|---:|---:|---|
-| New-game load | 8,703 ms | **2,773 ms (−68.1%)** | 3.14× faster |
-| `particles.pool_full` | 135,027 | **0 (eliminated)** | Full 2,048 particle pool |
-| `particles.emitters_full` | 18,166 | **0 (eliminated)** | Full 64 emitters |
-| `governor.culled_draws` | 32,150 | **17,803 (−44.6%)** | Much gentler culling |
-| Helgen Keep (`f30600..f33116`) | *(not reached cleanly)* | **16.69 ms (59.92 fps), p95 16.78, p99 16.83, 0 hitches** | Locked 60 FPS! |
-| Cutscene cart ride (`f0..f18191`) | 18.13 ms, p95 33.3, h33=625 | **17.76 ms (56.3 fps)**, p95 33.3, h33=647 | Needs −1.5..2.0 ms exterior GPU to lock p95 ≤ 17.5 ms |
-| Getting off cart (`f20400..f24600`, 20 NPCs) | 19.8–20.2 ms | 20.7–21.2 ms | Needs −4.0 ms GPU (courtyard + 150 skinned draws) |
-| Alduin dragon attack (`f27600..f30000`) | 16.68 ms *(capped 280 ptc)* | 19.1–19.9 ms *(Ch9 `ADDITIVE_BUDGET=2.4 / ptc_px=11500` built in `c57578ab`, awaiting USB verification)* | Pure particle overdraw (only 167 draws / 88k tris!) |
+### Change 14: Localized Sun Disc/Glow Additive Quad (1-Instruction Sky Dome) & Simplified Vertex EVSM (`2cc21f07`)
+- **Why**: Computing sun disc + atmospheric sun glow per pixel across the full-screen `960×544` sky dome wasted ALU cycles on ~95% of sky pixels far from the sun.
+- **What changed**:
+  - `engine/gfx/vita/gfx_sky.c`, `engine/shaders/sky_f.cg`, `sky_sun_v.cg`, `sky_sun_f.cg`: Split the sun disc and glow into a localized additive billboard quad around the sun vector, collapsing `sky_f.cg` to a **1-instruction** pass-through of pre-graded VS color.
+  - Simplified vertex EVSM evaluation in `inc_lit_vert.cg`.
+- **HARDWARE delta (`ch14_intro600` vs `ch13_intro600`)**:
+  - Total 600s hitches: **`973 → 908` (−6.7%)**.
+
+### Change 15 (Tested & Reverted Split Shadow Pass; Kept `shadow_skin_v.cg` Fold)
+- **Hypothesis tested**: Splitting static vs dynamic EVSM shadow casters across 2 frames + merge pass (`ch15_verify`, `ch15_intro600`).
+- **HARDWARE result**: Adding 2 extra `sceGxmBeginScene`/`EndScene` TBDR passes per moving cycle **regressed** the cart ride by `+0.06 ms` (`524 → 594` hitches) while saving only `−0.17 ms` stationary (`17.80 → 17.63 ms`). Reverted the split-pass code and proved mathematically that remaining hitches are steady-state GPU time (`~17.06 ms` cart / `~17.6 ms` courtyard) filling the 3-buffer display queue every `16.67 / (GPU − 16.67)` frames, not shadow caster spikes. Kept the `−3 dot()` normal-offset fold in `shadow_skin_v.cg`.
+
+### Change 16: Single-Cycle Bilinear Nearest-Mip Filtering, 1-Light Omni Skinned SS Shaders, FaceGen Prefetch, & LOD Sunmap Hide (`0cae3d51` + `f28efeb5`)
+- **Why**: Trilinear mip filtering (`SCE_GXM_TEXTURE_MIP_FILTER_ENABLED`) doubles SGX543 TPU sample cycles on every `tex2D` across every terrain, prop, foliage, and actor pixel; skin subsurface (`ss`) meshes lacked 1-light omni specializations; unused non-`fast_frag` prewarms were pushing the program table near its 1,024 limit (`976/1024`).
+- **What changed**:
+  - `engine/gfx/vita/gfx_texture.c`, `gfx_internal.h`: Enabled single-cycle bilinear nearest-mip filtering (`g_gfx_mip_nearest = 1`) with hardware A/B proof (`ch16_ab_mip_nearest`: **−0.49 to −0.67 ms** across exterior scenes, pixel `mean_diff 0.45–0.80 / 255`, visually crisper pine needles & thatch with zero mip seams).
+  - `engine/shaders/litnm_skin_*_pl1_o_*`, `litnm_skin_*_plv1_o_*`, `engine/gfx/vita/gfx_program.c`: Added 1-light omni skinned SS/normal-mapped shaders (including `litnm_skin_pl1_o_*` committed in `f28efeb5`), prefetched FaceGen textures, hid LOD sunmap fetch latency, and skipped unused non-`fast_frag` compact skinned prewarms (`976 → 906 / 1024` programs, 118 free slots).
+- **HARDWARE delta (`ch16_intro600` vs `ch14_intro600`)**:
+  - Total 600s hitches: **`908 → 810` (−10.8%)**.
+
+### Change 17: 6 Front-to-Back Distance Bands for Alpha-Test Sorting on SGX543 (`c96adb62`)
+- **Why**: SGX543 TBDR defers punch-through (`discard`) depth writes; sorting alpha-test foliage/clutter into finer front-to-back distance bands lets foreground opaque/punch-through canopies reject hidden background foliage fragments earlier.
+- **What changed**:
+  - `engine/gfx/vita/gfx_submit.c`: Expanded alpha-test sort key to **6 front-to-back distance bands** (`at_band`).
+- **HARDWARE delta (`final_c96adb62_intro600` vs `ch16_intro600`)**:
+  - Total 600s hitches: **`810 → 781` (−3.6%)**, locking Alduin's dragon attack (`f28800`) at **`16.69 ms (59.9 fps), p50 16.68, p95 16.88, p99 17.97`** and Watchtower → Inn → Helgen Keep (`f32400`) at **`16.68 ms (59.95 fps), p50 16.68, p95 16.94, p99 18.69`**.
 
 ---
 
-## Commits on `perf/neon-60fps`
+## Final Hardware Certification Summary (`c96adb62`, HARDWARE, Native 960×544, Strictly Longer Draw Distances)
+
+All four hardware suites below were captured back-to-back on the real PS Vita over USB running clean build `c96adb62` (code-identical to `f28efeb5`, which adds the 5 already-compiled `litnm_skin_pl1_o*_v.cg` files to git) with native `960×544` resolution and strictly increased `m3` draw distances (`terrain_radius 1→2`, `lod_switch_cells 2→3`, `lod_radius_cells 9→18`, `tree_lod_cells 5→7.5`, `min_screen_px 5→4`, `grass_radius 1000→1500`, `nm_lod_px 240→384`, `ptc_max 280→2048`, `ptc_emitters 32→64`).
+
+### 1. Full 600s Intro (`bench/hardware/engine_20261215_1156_c96adb62_final_c96adb62_intro600/log.txt` vs Baseline `a7210fcc`)
+| Segment / Metric | Baseline `a7210fcc` | Final `c96adb62` | Delta / Notes |
+|---|---:|---:|---|
+| **New-game load** | 8,703 ms | **2,791 ms** | **−67.9% (3.12× faster)** |
+| **Cutscene cart ride** (18,981 f) | 18.13 ms (55.2 fps), p95 33.3, h25=1,133, h33=625 | **17.06 ms (58.6 fps), p50 16.7, p95 17.0, h25=426, h33=288** | **p95 −16.3 ms (−49%)**, h25 **−62.4%**, h33 **−53.9%** |
+| — Cart slices `f3600`..`f18000` | 18.0–19.2 ms, p95 33.3 | **16.85–17.10 ms, p50 16.68, p95 16.80–18.42** | `f3600`: 16.91 ms (p95 16.81); `f10800`: 16.85 ms (p99 21.88) |
+| **Post-cutscene total** (15,494 f) | 17.70 ms (56.5 fps), p95 33.3, h25=921, h33=545 | **17.07 ms (58.6 fps), p50 16.7, p95 16.9, h25=358, h33=213** | **p95 −16.4 ms (−49%)**, h25 **−61.1%**, h33 **−60.9%** |
+| — Helgen Courtyard (`f21600`/`f25200`, 20 NPCs) | 19.8–20.2 ms | **17.58–18.34 ms (p50 16.69)** | **−2.2 ms** despite 143–153 skinned draws & longer draw dists |
+| — **Alduin Dragon Attack** (`f28800`) | 16.68 ms *(capped 280 ptc)* | **16.69 ms (59.9 fps), p50 16.68, p95 16.88, p99 17.97** | **Locked 60 FPS** with full 2,048 particle pool (1% low 53.5 fps) |
+| — **Watchtower → Inn → Keep** (`f32400`) | *(stuttered)* | **16.68 ms (59.95 fps), p50 16.68, p95 16.94, p99 18.69** | **Locked 60 FPS**, smooth lighting & shadows |
+| — **Inside Helgen Keep** (`t = 591..612 s`) | *(not reached cleanly)* | **0 hitches** (`h25 358→358, h33 213→213`) | `ch13` CSV: 1,803 consec. 0-hitch frames (**16.69 ms, p95 16.78, p99 16.82**) |
+| **`particles.pool_full`** | 135,027 | **0** | **100% eliminated** |
+| **`particles.emitters_full`** | 18,166 | **0** | **100% eliminated** |
+| **`governor.culled_draws`** | 32,150 | **17,802** | **−44.6%** (far gentler culling) |
+| **Core 0 CPU sim time** | ~10–12 ms (with AI spikes) | **~8.4 ms** (`world 3.0–3.2, actors 1.6, quest 1.4–1.6, game 0.6, combat 0.6, ptc 0.6`) | **`> 8.2 ms` CPU headroom** reserved for future rigid-body dynamics |
+
+### 2. `bench/routes_full` (`bench/hardware/engine_20261215_1139_c96adb62_final_c96adb62_routes_full/`) — ALL THREE LOCKED 60 FPS / 0 HITCHES
+| Route | Avg FPS | Avg ms | p50 ms | p95 ms | p99 ms | Max ms | Hitches | Late | CPU avg/p95 | Gov Cull/f | LOD mult |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `eastmarch_gallop` | **59.95** | **16.68** | **16.68** | **17.90** | **19.54** | 23.77 | **0** | — | 6.21 / 10.86 | **0.0** | **1.00×** |
+| `riften_city_flyover` | **59.95** | **16.68** | **16.68** | **17.43** | **19.00** | 20.91 | **0** | **0** | 8.32 / 11.45 | **100.4** *(was 128.7)* | **1.66×** *(was 2.17×)* |
+| `solitude_approach` | **59.95** | **16.68** | **16.68** | **18.07** | **19.95** | 22.74 | **0** | — | 5.88 / 9.10 | **0.0** | **1.00×** |
+
+### 3. `bench/routes_intense` (`bench/hardware/engine_20261215_1144_c96adb62_final_c96adb62_routes_intense/` vs Baseline `a7210fcc`)
+| Route | Base Avg / p95 / p99 | Final `c96adb62` Avg / p95 / p99 | Hitches (Base → After) | Gov Cull (Base → After) | LOD mult (Base → After) |
+|---|---|---|---|---|---|
+| `dense_forest_shadows` | 16.69 / 17.46 / 18.81 | **16.68 / 17.56 / 19.17** (59.93 fps) | 1 | 191.2 → **165.6** | 5.27× → **3.30×** |
+| `helgen_post_cutscene` | 16.68 / 17.20 / 19.44 | **16.68 / 17.29 / 19.62** (59.94 fps) | **0** | 28.7 → **15.6 (−46%)** | 4.42× → **2.62×** |
+| `whiterun_dragonsreach_spin` | 16.74 / 17.46 / 19.63 (max 34.59) | **16.68 / 17.60 / 19.32 (max 21.08)** (59.94 fps) | **5 → 0** | 75.4 → **66.3** | 4.43× → **3.39×** |
+| `tamriel_highspeed_stream` | 16.79 / 18.70 / 22.52 | **16.70 / 18.80 / 20.46** (59.87 fps) | **12 → 2 (−83%)** | 133.3 → **122.6** | 6.31× → **4.34×** |
+| `helgen_keep_escape` (`0x5DE24`) | *(hijacked to exterior)* | **17.24 / 19.30** (p50 **16.68**, 58.01 fps) | *(free-cam wall clips)* | 93.4 | 4.55× |
+
+### 4. Final 8-Pose GPU Matrix (`bench/hardware/engine_20261215_1136_c96adb62_final_8pose_matrix/` vs Baseline `a7210fcc`, Governor OFF)
+**Every single pose is faster than baseline `a7210fcc` despite strictly increased draw distances (2× horizon, ring-2 terrain, denser foliage & normal maps):**
+
+| Pose | Baseline `a7210fcc` GPU | Final `c96adb62` GPU | Delta | Draws / Tris (Base → After) | Visual Comparison (`~/OpenSK-Vita-shots/final_sbs_c96adb62/`) |
+|---|---:|---:|---:|---|---|
+| `helgen_road` | 12.54 ms | **11.61 ms** | **−0.93 ms (−7.4%)** | 179→210 / 117k→139k | `helgen_road_before_vs_after.png` (denser distant pines, identical shading) |
+| `helgen_courtyard` | 14.15 ms | **13.41 ms** | **−0.74 ms (−5.3%)** | 223→291 / 121k→137k | `helgen_courtyard_before_vs_after.png` (identical shading/shadows) |
+| `helgen_escape` | 12.01 ms | **10.65 ms** | **−1.37 ms (−11.4%)** | 341→376 / 158k→159k | `helgen_escape_before_vs_after.png` (longer horizon, identical lighting) |
+| `whiterun_vista` | 10.49 ms | **9.34 ms** | **−1.14 ms (−10.9%)** | 169→199 / 120k→128k | `whiterun_vista_before_vs_after.png` (**2× mountain horizon + denser forest**) |
+| `helgen_keep_1` (`0x5DE24`) | 63.94 ms | **19.72 ms** | **−44.22 ms (−69.2%)** | 2,768→321 / 846k→152k | `helgen_keep_1_before_vs_after.png` (identical scene, 0 PB overflow) |
+| `helgen_keep_2` (`0x5DE24`) | 41.34 ms | **15.93 ms** | **−25.41 ms (−61.5%)** | 1,790→96 / 595k→79k | `helgen_keep_2_before_vs_after.png` (1:1 stone wall normal relief intact) |
+| `riverwood_bridge` | 18.77 ms *(ch2c)* | **17.87 ms** | **−0.90 ms (−4.8%)** | 386 draws / 214k tris (51 skin) | `riverwood_bridge_after.png` (Alvor's roof/eave & canopy shadows fixed) |
+| `riverwood_inn` (`0x133C6`) | — | **17.84 ms** | — | 300 draws / 85k tris | `riverwood_inn_after.png` |
+
+### 5. Host Verification (`c96adb62`)
+- `ctest --preset host -j8`: **86/86 passed** (including `sync_io_real`, `stream_readiness_real`, `save_roundtrip_real`).
+- 24,000-frame headless sim (`./build/host/engine/app/osk-sim --new-game --fast --race-accept 3 --frames 24000`): passed cleanly with zero errors.
+
+---
+
+## Commits on `perf/neon-60fps` (22 code commits since `a7210fcc`)
 - `9c41600e` — `vita_usb: avoid 64-byte bulk packet boundary hang on USB commands`
 - `efcdf5e5` — `world: add 2D portal scissor culling and interior light/actor room culling`
 - `f3c8e7c9` — `shaders: optimize EVSM receiver, prefetch alpha-test shadows, fix fast_frag specular`
@@ -332,12 +408,18 @@ Baseline screenshots: `~/OpenSK-Vita-shots/engine_20261213_1904_a7210fcc_base_a7
 - `933c357f` — `Fix rug/NPC shadow pop-in, restore 2-light normal maps, and guard interior routes`
 - `6864995a` — `Keep real-time EVSM shadows active during IGN dither fade-in`
 - `c57578ab` — `Add 160-tri ring-2 terrain IB, fix tower light/NPC LOD pop-in, and cap firestorm overdraw`
+- `df56a155` — `Update PERF_NEON_60FPS.md with Changes 5-9, hardware benchmarks, and USB pause status`
+- `40206c4b` — `Pre-grade sky dome in VS, fold fog into lodmsn_v, and skip sunmap on far LOD/treelod`
+- `8c23e8e9` — `Pre-compose world*bone palettes on CPU (NEON), hide vertex EVSM fetch latency, drop dead skin varyings, and pre-fold litnm fog`
+- `6af6f495` — `Add 1-light omni exterior/terrain/skinned shaders, prefetch shadow/sunmap fetches, and raise vertex USSE pool to 1 MB`
+- `3c2b56bd` — `Fix shv instancing, tighten shadow box to zero-edge, pack litnm vShUV float2, dedicate shadow depth, and add 1-light omni hair`
+- `2cc21f07` — `Split sun disc/glow into localized additive quad (1-instr sky dome) and simplify vertex EVSM`
+- `0cae3d51` — `Enable nearest-mip filtering, add 1-light omni skinned SS shaders, prefetch FaceGen textures, and hide LOD sunmap fetch`
+- `c96adb62` — `Use 6 front-to-back distance bands for alpha-test sorting on SGX543`
+- `f28efeb5` — `Add litnm_skin_pl1_o skinned 1-light omni vertex shader sources`
 
-## What Is Left (Stopped Hardware Testing Due to USB Link Drop at `00:48`)
-- **Vita USB link status**: At `00:48` (immediately after `ch8_ext_attr` completed), `vita_usb.py status` reported `No Vita on the link` (absent from macOS `ioreg -p IOUSB`). Per the hard rules, hardware testing paused here with clean EBOOT `c57578ab` built and ready to upload.
-- **Once Vita USB link is restored**:
-  1. Upload and verify **`c57578ab`** on real hardware (`intro.txt=600` + visual check of Helgen Watchtower climb & NPC LODs) to verify the tower lighting pop-in fix, people LOD fix, and Alduin firestorm particle overdraw fix (`ADDITIVE_BUDGET=2.4 / ptc_px=11500`).
-  2. Run the 3-pose exterior GPU attribution (`riverwood_bridge`, `helgen_courtyard`, `helgen_road` — 45 s) to pinpoint the remaining **`~1.8 ms` on the cart ride** and **`~4.0 ms` in Helgen courtyard ("getting off the cart", 20 NPCs / 150 skinned draws)**.
-  3. High-leverage zero-visual-loss GPU levers identified for that final exterior push:
-     - **Sky/cloud pass (`draw_sky`)**: `ch8_ext_attr` measured **`4.92 ms` GPU** for 11 fullscreen sky/cloud draws (`~0.45 ms` per cloud layer at 100% sky coverage); folding 2–4 cloud layers into a single multi-texture pass (`skycloud_v/f`-style or paired 2-layer `skylayer2_f`) cuts sky/cloud GPU cost in half (**−0.6 to −1.5 ms** on every exterior frame, up to **−2.5 ms** during weather transitions!) with zero visual difference.
-     - **Exterior alpha-test (`no_discard` Δ = −2.6..−3.2 ms)** & **skinned actor draw-call / vertex cost (`150` draws in Helgen courtyard)** once attributed cleanly on `riverwood_bridge` / `helgen_courtyard`.
+## What Is Left (Final 0.4–1.0 ms for Zero-Hitch Cart Ride & Helgen Courtyard)
+The Alduin dragon attack (`16.69 ms, p95 16.88`), Watchtower → Burned Inn → Helgen Keep (`16.68 ms, p95 16.94`, **0 hitches inside Keep**), and all three `bench/routes_full` flythroughs (`59.95 fps, 0 hitches`) are already locked at 60 FPS with `> 8.2 ms` of Core 0 CPU headroom. The remaining steady-state gap is only **`~0.4 ms` on the opening cart ride (`17.06 ms avg, p95 17.0 ms`)** and **`~1.0–1.6 ms` in Helgen Courtyard (`17.58–18.34 ms`, 20 simultaneous NPCs / 143–153 skinned draws)**:
+1. **Tighter alpha-cutout pine canopy polygons in `tools/oskc/`** *(highest impact — `no_discard` attribution saves **−5.77 ms** on `helgen_road`)*: Trimming transparent bounding-quad margin around pine-branch alpha cutouts in the mesh converter cuts SGX543 TBDR punch-through overdraw dramatically with zero visual change.
+2. **Merge static NPC clothing/armor/body submeshes in `tools/oskc/` or `engine/actor/`**: Helgen Courtyard currently submits `143–153` separate skinned draws for ~20 NPCs (~7–8 draws/NPC). Merging compatible opaque clothing/armor submeshes per actor cuts draw calls and per-draw uniform/bone uploads by ~40–50%.
+3. **Synchronous same-frame `occ_neon` occlusion for far LOD8+ behind close mountain occluders**: Eliminates far-mountain fragment work behind near ridge walls without async-lag mountain flash artifacts.
