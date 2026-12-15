@@ -77,24 +77,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
            uniform sampler2D uNormal : TEXUNIT1) : COLOR
 {
     half4 d = (half4)tex2D(uDiffuse, vUV);
-#ifdef OSK_FACEGEN
-    {
-        half3 ft = (half3)tex2D(uFaceTint, vUV).rgb;
-        half3 det = (half3)tex2D(uDetail, vUV).rgb;
-        det = lerp(half3(1.0, 1.0, 1.0), (half)3.984375 * (det + half3(0.00392156886, 0.0, 0.00392156886)),
-                   (half)uMat[OSK_M_EXTRA0].x);
-        d.rgb = d.rgb * (d.rgb + (half)2.0 * ft * ((half)1.0 - d.rgb)) * det;
-    }
-#endif
-#ifdef OSK_TINT
-#ifdef OSK_SS
-    d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)) *
-                            half3(1.01171875, 0.99609375, 1.01171875), vTint.a);
-#else
-    d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)), vTint.a);
-#endif
-#endif
     half4 nm = (half4)tex2D(uNormal, vUV);
+#ifdef OSK_FACEGEN
+    half3 ft = (half3)tex2D(uFaceTint, vUV).rgb;
+    half3 det = (half3)tex2D(uDetail, vUV).rgb;
+#endif
 #ifdef OSK_GLOW
     half3 glow_t = (half3)tex2D(uGlow, vUV).rgb;
 #endif
@@ -109,6 +96,19 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     half2 sh_m = (half2)tex2D(uShadowMap, vShPos.xy).rg;
 #endif
 #endif
+#ifdef OSK_FACEGEN
+    det = lerp(half3(1.0, 1.0, 1.0), (half)3.984375 * (det + half3(0.00392156886, 0.0, 0.00392156886)),
+               (half)uMat[OSK_M_EXTRA0].x);
+    d.rgb = d.rgb * (d.rgb + (half)2.0 * ft * ((half)1.0 - d.rgb)) * det;
+#endif
+#ifdef OSK_TINT
+#ifdef OSK_SS
+    d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)) *
+                            half3(1.01171875, 0.99609375, 1.01171875), vTint.a);
+#else
+    d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)), vTint.a);
+#endif
+#endif
 #if defined(OSK_FAST_FRAG) && !defined(OSK_SPEC)
     /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
      * per-pixel normalize() saves 5 USSE instructions across every diffuse normal-mapped fragment. For OSK_SPEC,
@@ -120,18 +120,16 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_SNOW
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
 #endif
-#if defined(OSK_SS)
-    half sv = vSunTS.a;
-#elif defined(OSK_NO_SHADOW)
-    half sv = (half)1.0;
+#if defined(OSK_SS) || defined(OSK_NO_SHADOW)
+    half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS.xyz));
 #else
 #if !defined(OSK_SPEC) && !defined(OSK_EYE)
     half sv = osk_shadow_evsm_litnm_m(sh_m, vFog.a, vSunTS.a);
 #else
     half sv = osk_shadow_evsm_litnm_m(sh_m, (half)vShPos.z, vSunTS.a);
 #endif
-#endif
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * (saturate(dot(n, vSunTS.xyz)) * sv);
+#endif
 #ifdef OSK_PL1
     {
         half d0 = dot(vL0, vL0);
@@ -150,20 +148,24 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     direct += (half3)uMat[OSK_M_EMIT].rgb * (glow_t - (half)1.0);
 #endif
 #ifdef OSK_SS
-    direct += vSoft * ss.rgb * sv;                  /* soft light through the subsurface map */
+    direct += vSoft * ss.rgb;                       /* soft light (sv pre-folded into vSoft in VS) */
 #endif
     half3 c = d.rgb * (vAmb.rgb + vVC.rgb * direct);
 #ifdef OSK_SS
     {
         half nh = saturate(dot(n, vHalfSS)); /* (about a unit vector: no normalize) */
-        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a * sv;  /* MSN: _s only, no normal alpha */
+        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * ss.a * vSunTS.a;  /* vSunTS.a = sv * vFog.a */
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif
 #ifdef OSK_SPEC
     {
         half nh = saturate(dot(n, vHalfTS)); /* n is already normalized when OSK_SPEC is active */
+#ifdef OSK_NO_SHADOW
+        half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a;
+#else
         half s = (half)pow((float)nh, uMat[OSK_M_SPEC].a) * nm.a * sv;
+#endif
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif
@@ -174,7 +176,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         c += env * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
-#if !defined(OSK_SPEC) && !defined(OSK_SS) && !defined(OSK_EYE)
+#if !defined(OSK_SPEC) && !defined(OSK_EYE)
     c = osk_grade(osk_add_fog(c, vFog));
 #else
     c = osk_grade(osk_apply_fog(c, vFog));

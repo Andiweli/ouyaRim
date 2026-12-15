@@ -51,6 +51,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #endif
     oPos = cpos;
+#ifndef OSK_NO_SUNMAP
+    float sm_raw;
+    float2 sm_uv = osk_sunmap_vert_fetch(cpos, uSunMap, sm_raw);
+#endif
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     vSunTex = (half3)lo.xzy;
     vFog = osk_fog(cpos);
@@ -61,7 +65,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_NO_SUNMAP
     vSunCol = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * scale) * kf;
 #else
-    float mvis = osk_sunmap_vert_vis(cpos, uSunMap);
+    float mvis = osk_sunmap_vert_finish(sm_uv, sm_raw);
     vSunCol = (half3)(uFrame[OSK_F_SUN_COLOR].rgb * (scale * mvis)) * kf;
 #endif
 }

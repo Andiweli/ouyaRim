@@ -1,0 +1,7 @@
+/* 1-bone rigid skinned 1 omni per-pixel point light (litnm_skin_msn_ss_pl1_o). */
+#define OSK_SKIN_1BONE 1
+#define OSK_MSN 1
+#define OSK_SS 1
+#define OSK_PL1 1
+#define OSK_PL_OMNI 1
+#include "inc_litnm_vert.cg"

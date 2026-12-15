@@ -665,6 +665,8 @@ int gfx_program_fast_frag(int idx) {
             {"litnm_facegen_f", "litnm_facegen_fast_f"},
             {"litnm_tint_ss_f", "litnm_tint_ss_fast_f"},
             {"litnm_facegen_ss_f", "litnm_facegen_ss_fast_f"},
+            {"litnm_tint_ss_pl2_f", "litnm_tint_ss_pl2_fast_f"},
+            {"litnm_facegen_ss_pl2_f", "litnm_facegen_ss_pl2_fast_f"},
         };
         int t = -1;
         for (unsigned i = 0; p->abi && i < OSK_ARRAY_COUNT(k); i++)
@@ -977,6 +979,11 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
             else if (one && !strcmp(p->vname, "litnm_skin_msn_ss_plv_v")) vs = "litnm_skin_msn_ss_plv1_o_v";
             else if (one && !strcmp(p->vname, "litnm_skin_tint_ss_plv_v")) vs = "litnm_skin_tint_ss_plv1_o_v";
             else if (one && !strcmp(p->vname, "litnm_skin_msn_tint_ss_plv_v")) vs = "litnm_skin_msn_tint_ss_plv1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_pl1_v")) vs = "litnm_skin_pl1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_msn_pl1_v")) vs = "litnm_skin_msn_pl1_o_v";
+            else if (one && !strcmp(p->vname, "litnm_skin_msn_ss_pl2_v")) { vs = "litnm_skin_msn_ss_pl1_o_v"; fs = "litnm_facegen_ss_pl1_fast_f"; }
+            else if (one && !strcmp(p->vname, "litnm_skin_tint_ss_pl2_v")) { vs = "litnm_skin_tint_ss_pl1_o_v"; fs = "litnm_tint_ss_pl1_fast_f"; }
+            else if (one && !strcmp(p->vname, "litnm_skin_msn_tint_ss_pl2_v")) { vs = "litnm_skin_msn_tint_ss_pl1_o_v"; fs = "litnm_tint_ss_pl1_fast_f"; }
         }
         int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;
         tab[idx] = (s16)(t >= 0 ? t + 1 : -1);
@@ -1336,6 +1343,7 @@ static void programs_prewarm(void) {
      * skinned 1-light omni shaders also get all b1/b4w2/b4/b24 twins prewarmed cleanly at init! */
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
         if (!s_prog[i].used || !s_prog[i].abi || s_prog[i].pl_n == 0u) continue;
+        if (g_gfx.fast_frag && gfx_program_fast_frag(i) >= 0) continue;
         for (int mode = 0; mode <= 2; mode++) {
             int po = gfx_program_pl_omni(i, mode);
             if (po >= 0) {
@@ -1348,6 +1356,7 @@ static void programs_prewarm(void) {
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
         if (!s_prog[i].used) continue;
         if (s_prog[i].bones.param && s_prog[i].bones_cap == OSK_SKIN_PALETTE) {
+            if (g_gfx.fast_frag && gfx_program_fast_frag(i) >= 0) continue;
             static const u32 k_bc[4] = {1u, 4u, 4u, 24u};
             static const u32 k_mw[4] = {1u, 2u, 4u, 4u};
             for (u32 t = 0; t < 4u; t++)

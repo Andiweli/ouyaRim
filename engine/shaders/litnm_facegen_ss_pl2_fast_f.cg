@@ -1,0 +1,6 @@
+/* T-NEON: litnm_facegen_ss_pl2_f without per-pixel normal normalize. */
+#define OSK_FACEGEN 1
+#define OSK_SS 1
+#define OSK_PL2 1
+#define OSK_FAST_FRAG 1
+#include "inc_litnm_frag.cg"

@@ -787,8 +787,8 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             g_gfx_lod_light = (int)diag_file_num("lod_light.txt", 3, &ff);
             GFX_LOGI("lod_light %d (1 = terrain LOD, 2 = tree LOD, 0 = before)", g_gfx_lod_light);
             g_gfx_tex_sharp = diag_toggle("tex_sharp.txt", "OSK_TEX_SHARP", 0, NULL, NULL);
-            g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 0, &ff) != 0; /* A/B: no trilinear */
-            if (g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest ON (nearest mip, no trilinear)");
+            g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 1, &ff) != 0; /* single-cycle bilinear nearest-mip on SGX543 TPU */
+            if (!g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest OFF (trilinear via tex_mip_nearest.txt)");
             ff = 0;
             g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 3, &ff) & 3u);
             GFX_LOGI("T-CPU60: bind filter %u (1 = only the changed vertex / fragment program, 2 = uniform buffers kept "

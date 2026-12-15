@@ -1,0 +1,6 @@
+/* T-NEON: 1-light fast FaceGen subsurface fragment shader. */
+#define OSK_FACEGEN 1
+#define OSK_SS 1
+#define OSK_PL1 1
+#define OSK_FAST_FRAG 1
+#include "inc_litnm_frag.cg"
