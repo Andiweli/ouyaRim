@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 
 namespace osk {
 namespace esm {
@@ -50,6 +51,20 @@ int StringTables::load_for_plugin(const std::string &dir, const std::string &plu
     for (int k = 0; k < 3; k++) {
         std::string path = dir + "/" + stem + "_" + lang + "." + ext[k];
         FILE *f = std::fopen(path.c_str(), "rb");
+        // Windows installations can use different filename casing on a case-sensitive host.
+        if (!f) {
+            DIR *d = opendir(dir.c_str());
+            if (d) {
+                const std::string wanted = lower(stem + "_" + lang + "." + ext[k]);
+                while (dirent *entry = readdir(d)) {
+                    if (lower(entry->d_name) == wanted) {
+                        f = std::fopen((dir + "/" + entry->d_name).c_str(), "rb");
+                        break;
+                    }
+                }
+                closedir(d);
+            }
+        }
         if (!f) continue;
         std::fseek(f, 0, SEEK_END);
         long sz = std::ftell(f);

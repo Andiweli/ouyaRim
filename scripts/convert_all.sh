@@ -7,6 +7,7 @@
 #   --data DIR         Skyrim's Data folder (default: Steam's usual Mac folder). Opened READ ONLY.
 #   --out DIR          where the converted files go (default ~/OpenSK-Vita-install). Never the Data folder.
 #   --bin DIR          the converters (default: bin/ of a release, else build/host/tools/oskc of a checkout)
+#   --lang LANGUAGE    text language (auto-detect English or German; choose explicitly if both are present)
 #   --no-extra-voices  leave out voices_generic.osk (about 840 MB: the lines of people outside the main quests)
 #   --threads N        converter threads (default: all cores)
 #   --redo A,B         run these stages again even if they finished before (--redo all = everything)
@@ -31,13 +32,14 @@ DATA="${SKYRIM_DATA:-$HOME/Library/Application Support/Steam/steamapps/common/Sk
 OUT="${OSK_INSTALL_OUT:-$HOME/OpenSK-Vita-install}"
 BIN="${OSK_BIN:-}"
 EXTRA_VOICES=1
-THREADS=""
+THREADS="" LANG_CHOICE=""
 REDO="" ONLY="" SKIP="" LIST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --data) DATA="$2"; shift ;;
     --out) OUT="$2"; shift ;;
     --bin) BIN="$2"; shift ;;
+    --lang) LANG_CHOICE="$2"; shift ;;
     --no-extra-voices) EXTRA_VOICES=0 ;;
     --threads) THREADS="$2"; shift ;;
     --redo) REDO="$2"; shift ;;
@@ -141,6 +143,29 @@ for f in Update.esm "Skyrim - Meshes.bsa" "Skyrim - Textures.bsa" "Skyrim - Anim
          "Skyrim - Misc.bsa" "Skyrim - Sounds.bsa" "Skyrim - Voices.bsa" Update.bsa; do
   [ -f "$DATA/$f" ] || die "\"$DATA\" has no \"$f\". OpenSK-Vita needs Skyrim (2011) with its original archives."
 done
+# Select the localized text tables before doing any expensive conversion. Skyrim's
+# English and German archives may coexist; allow an explicit choice in that case.
+has_strings() {
+  local f base target
+  target=$(printf 'skyrim_%s.strings' "$1" | tr '[:upper:]' '[:lower:]')
+  for f in "$DATA"/Strings/*; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+    [ "$base" != "$target" ] || return 0
+  done
+  return 1
+}
+if [ -z "$LANG_CHOICE" ]; then
+  if has_strings English; then
+    LANG_CHOICE=English
+    if has_strings German; then
+      echo "convert_all: English and German strings found; using English (pass --lang German to select German)" >&2
+    fi
+  elif has_strings German; then LANG_CHOICE=German
+  else die "no English or German Skyrim string table found in $DATA/Strings; specify --lang LANGUAGE if using another language"
+  fi
+fi
+has_strings "$LANG_CHOICE" || die "no Skyrim_${LANG_CHOICE}.STRINGS found in $DATA/Strings"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd -P)"
 [ "$OUT" != "$(cd "$DATA" && pwd -P)" ] || die "the output folder must not be the Data folder"
@@ -193,6 +218,16 @@ if [ "$free_gb" -lt 15 ]; then
 fi
 
 mkdir -p "$OUT/.stages" "$OUT/logs" "$OUT/.work"
+# Old runs always used English. Invalidate their stage markers when switching
+# languages, so interrupted or partial reruns cannot mix localized outputs.
+previous_lang=$(cat "$OUT/.stages/language" 2>/dev/null || printf English)
+if [ "$(printf '%s' "$previous_lang" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$LANG_CHOICE" | tr '[:upper:]' '[:lower:]')" ]; then
+  echo "convert_all: language changed from $previous_lang to $LANG_CHOICE; completed stages will be rebuilt"
+  for s in $STAGES; do rm -f "$OUT/.stages/$s.done"; done
+  rm -f "$OUT/opensk_manifest.txt"
+fi
+printf '%s\n' "$LANG_CHOICE" > "$OUT/.stages/language.tmp"
+mv -f "$OUT/.stages/language.tmp" "$OUT/.stages/language"
 W="$OUT/.work"
 T0=$(date +%s)
 
@@ -210,14 +245,14 @@ read_args() { ARGS=(); local a; while IFS= read -r a; do ARGS+=("$a"); done; }
 # ------------------------------------------------------------------------------------------------------------- the stages
 stage_records() {
   # records.osk + actor_records.osk (+ actors_meshes_needed.txt, actors_static_needed.txt): a full rewrite
-  run "$BIN/osk-records" --data "$DATA" --out "$OUT/records.osk" --no-keep-existing --allow-drop
+  run "$BIN/osk-records" --lang "$LANG_CHOICE" --data "$DATA" --out "$OUT/records.osk" --no-keep-existing --allow-drop
 }
 stage_scripts() {
   run "$BIN/osk-script" convert --data "$DATA" --out "$OUT/scripts.osk.tmp"
   publish scripts.osk
   [ -f "$OUT/scripts.osk.tmp_report.txt" ] && mv -f "$OUT/scripts.osk.tmp_report.txt" "$OUT/scripts_report.txt"; return 0
 }
-stage_questai() { run "$BIN/osk-questai" --data "$DATA" --out "$OUT/quest_ai.osk"; }
+stage_questai() { run "$BIN/osk-questai" --lang "$LANG_CHOICE" --data "$DATA" --out "$OUT/quest_ai.osk"; }
 stage_env() {
   run "$BIN/osk-env" --data "$DATA" --out "$OUT/env.osk.tmp"; publish env.osk
   run "$BIN/osk-env" --data "$DATA" --rooms "$OUT/roomenv.osk.tmp"; publish roomenv.osk
@@ -230,19 +265,19 @@ stage_env() {
 # the whole map: Tamriel, every other exterior worldspace (test / FX worlds left out), every interior, and three side
 # tables. Run twice: the second pass reads meshes.osk from OUT for the real reference bounds.
 world_passes() {
-  run "$BIN/osk-world" --data "$DATA" --mesh-variants "$OUT/mesh_variants.txt"
-  run "$BIN/osk-world" --data "$DATA" --world Tamriel --whole --out "$OUT/world_tamriel.osk.tmp"
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --mesh-variants "$OUT/mesh_variants.txt"
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --world Tamriel --whole --out "$OUT/world_tamriel.osk.tmp"
   publish world_tamriel.osk
-  run "$BIN/osk-world" --data "$DATA" --all-worlds --exclude-worlds "CWTestHold,CWSiegeTestWorld,FXLightWorldSpace,Tamriel" \
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --all-worlds --exclude-worlds "CWTestHold,CWSiegeTestWorld,FXLightWorldSpace,Tamriel" \
     --exclude-pak "$OUT/world_tamriel.osk" --out "$OUT/worlds.osk.tmp" | tee "$OUT/logs/worlds_list.txt"
   publish worlds.osk
   # exit 3 = a requested cell not found (never with --all-interiors)
-  run "$BIN/osk-world" --data "$DATA" --all-interiors --out "$OUT/interiors.osk.tmp"
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --all-interiors --out "$OUT/interiors.osk.tmp"
   publish interiors.osk
-  run "$BIN/osk-world" --data "$DATA" --land-hide "$OUT/landhide.osk.tmp"; publish landhide.osk
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --land-hide "$OUT/landhide.osk.tmp"; publish landhide.osk
   run "$BIN/osk-world" --cell-water "$OUT/cellwater.osk.tmp" --paks "$OUT/worlds.osk,$OUT/world_tamriel.osk"
   publish cellwater.osk
-  run "$BIN/osk-world" --data "$DATA" --lights "$OUT/lights.osk.tmp"; publish lights.osk
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --lights "$OUT/lights.osk.tmp"; publish lights.osk
 }
 stage_world() { world_passes; }
 stage_world2() { [ -f "$OUT/meshes.osk" ] || { echo "meshes.osk missing: run the meshes stage first"; exit 1; }; world_passes; }
@@ -336,7 +371,7 @@ stage_navmesh() {
 }
 stage_chargen() {
   local S; S=$(scratch chargen)
-  run "$BIN/osk-chargen" --data "$DATA" --out "$S" --anims "$OUT/anims.osk" ${TH[@]+"${TH[@]}"}
+  run "$BIN/osk-chargen" --lang "$LANG_CHOICE" --data "$DATA" --out "$S" --anims "$OUT/anims.osk" ${TH[@]+"${TH[@]}"}
   mv -f "$S/chargen.osk" "$OUT/chargen.osk"; mv -f "$S/chargen_tex.osk" "$OUT/chargen_tex.osk"
   rm -rf "$S"
 }
@@ -397,10 +432,10 @@ stage_ui() {
   run "$BIN/osk-oswz" "$S" "$S"/*.oswf
   for m in $UI_MOVIES; do mv -f "$S/$m.oswf" "$S/$m.oswz" "$OUT/"; done
   run "$BIN/osk-skillsky" --data "$DATA" --out "$OUT/skillsky.osk.tmp"; publish skillsky.osk
-  run "$BIN/osk-map" --data "$DATA" --out "$OUT/map.osk.tmp"; publish map.osk
+  run "$BIN/osk-map" --lang "$LANG_CHOICE" --data "$DATA" --out "$OUT/map.osk.tmp"; publish map.osk
   # what the menus read from the plugins, and the models only they show (items in the inventory, spells, loading
   # screens), with their textures
-  run "$BIN/osk-uirec" --data "$DATA" --out "$OUT/ui_records.osk.tmp" \
+  run "$BIN/osk-uirec" --lang "$LANG_CHOICE" --data "$DATA" --out "$OUT/ui_records.osk.tmp" \
     --have "$OUT/meshes.osk,$OUT/actors_static.osk,$OUT/actors.osk,$OUT/actors_npc.osk" --missing "$S/menu_missing.txt" \
     > "$S/uirec.txt"
   publish ui_records.osk
@@ -452,9 +487,9 @@ stage_occmesh() {
   # measured on, HARDWARE: Helgen to Riverwood and Whiterun (Tamriel 0..11 x -25..0) and the city of Whiterun, 800 KB. A table for
   # the whole map is 7 MB of memory and has never run on a Vita.
   local S; S=$(scratch occmesh)
-  run "$BIN/osk-world" --data "$DATA" --world Tamriel --min-x 0 --max-x 11 --min-y -25 --max-y 0 \
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --world Tamriel --min-x 0 --max-x 11 --min-y -25 --max-y 0 \
     --mesh-pak "$OUT/meshes.osk" --out "$S/world_tamriel.osk"
-  run "$BIN/osk-world" --data "$DATA" --world WhiterunWorld --min-x 4 --max-x 7 --min-y -3 --max-y 0 \
+  run "$BIN/osk-world" --lang "$LANG_CHOICE" --data "$DATA" --world WhiterunWorld --min-x 4 --max-x 7 --min-y -3 --max-y 0 \
     --mesh-pak "$OUT/meshes.osk" --out "$S/world_whiterun.osk"
   run "$BIN/osk-occmesh" --world "$S/world_tamriel.osk" --world "$S/world_whiterun.osk" --meshes "$OUT/meshes.osk" \
     --max-tris 48 --out "$OUT/occmesh.osk.tmp"
@@ -534,6 +569,7 @@ write_manifest() {
 n=0; for s in $STAGES; do want_stage "$s" && n=$((n + 1)); done
 echo "convert_all: Skyrim data  $DATA"
 echo "convert_all: output       $OUT"
+echo "convert_all: language     $LANG_CHOICE"
 echo "convert_all: converters   $BIN"
 echo "convert_all: ffmpeg       ${FFMPEG:-(not found)}"
 echo "@@ BEGIN $n"

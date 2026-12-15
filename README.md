@@ -71,6 +71,10 @@ cmake --build --preset vita
 
 ## Convert the game
 
+The converter detects English or German game text automatically. If both are installed, it uses English; run
+`scripts/convert_all.sh --lang German` to select German. Changing languages rebuilds previously completed stages.
+`Skyrim - VoicesExtra.bsa` is optional when it is absent from your installation.
+
 **Just want to play?** Download a release and follow [docs/INSTALL.md](docs/INSTALL.md): the installer converts your
 copy of Skyrim and copies everything to the Vita over USB.
 

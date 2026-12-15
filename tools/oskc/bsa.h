@@ -62,7 +62,8 @@ public:
     bool add(const std::string &path, std::string *err = nullptr);
     void add_archive(std::unique_ptr<BsaArchive> a);
     // Opens Skyrim - <names>.bsa then Update.bsa (if present) from a Data directory.
-    bool open_data_dir(const std::string &data_dir, const std::vector<std::string> &names, std::string *err);
+    bool open_data_dir(const std::string &data_dir, const std::vector<std::string> &names, std::string *err,
+                       const std::vector<std::string> &optional_names = {});
     const BsaFile *find(const std::string &path, const BsaArchive **owner = nullptr) const;
     bool extract(const std::string &path, std::vector<u8> &out, std::string *err = nullptr) const;
     // All visible (non-overridden) paths, sorted.

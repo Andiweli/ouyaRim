@@ -28,16 +28,17 @@ u32 rd32(const u8 *p) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    std::string data_dir, out, world_name = "Tamriel", plugins = "Skyrim.esm,Update.esm";
+    std::string data_dir, out, world_name = "Tamriel", plugins = "Skyrim.esm,Update.esm", lang = "English";
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
         if (a == "--data") data_dir = argv[i + 1];
         if (a == "--out") out = argv[i + 1];
         if (a == "--world") world_name = argv[i + 1];
         if (a == "--plugins") plugins = argv[i + 1];
+        if (a == "--lang") lang = argv[i + 1];
     }
     if (data_dir.empty() || out.empty()) {
-        std::fprintf(stderr, "usage: osk-map --data <Skyrim/Data> --out map.osk [--world Tamriel] [--plugins a.esm,b.esm]\n");
+        std::fprintf(stderr, "usage: osk-map --data <Skyrim/Data> --out map.osk [--world Tamriel] [--plugins a.esm,b.esm] [--lang English]\n");
         return 2;
     }
     LoadOrder lo;
@@ -51,7 +52,7 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "osk-map: %s\n", err.c_str());
             return 1;
         }
-        strings.load_for_plugin(data_dir + "/Strings", name, "English");
+        strings.load_for_plugin(data_dir + "/Strings", name, lang);
     }
     lo.set_strings(&strings);
     if (!lo.build(&err)) {

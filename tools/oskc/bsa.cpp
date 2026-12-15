@@ -4,6 +4,7 @@
 
 #include <osk/hash.h>
 
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -177,9 +178,16 @@ bool BsaSet::add(const std::string &path, std::string *err) {
 
 void BsaSet::add_archive(std::unique_ptr<BsaArchive> a) { arcs_.push_back(std::move(a)); }
 
-bool BsaSet::open_data_dir(const std::string &data_dir, const std::vector<std::string> &names, std::string *err) {
+bool BsaSet::open_data_dir(const std::string &data_dir, const std::vector<std::string> &names, std::string *err,
+                           const std::vector<std::string> &optional_names) {
     for (auto &n : names) {
         std::string p = data_dir + "/Skyrim - " + n + ".bsa";
+        if (!add(p, err)) return false;
+    }
+    for (const auto &n : optional_names) {
+        std::string p = data_dir + "/Skyrim - " + n + ".bsa";
+        struct stat st;
+        if (::lstat(p.c_str(), &st) != 0 && errno == ENOENT) continue;
         if (!add(p, err)) return false;
     }
     std::string up = data_dir + "/Update.bsa";

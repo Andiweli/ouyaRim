@@ -374,6 +374,19 @@ static void test_records() {
     tabl.insert(tabl.end(), strdata.begin(), strdata.end());
     esm::StringTables st;
     CHECK(st.add_table("Loc.esm", tabl.data(), tabl.size(), 0));
+    // A Windows copy can have different filename casing on a case-sensitive host.
+    char strings_dir[] = "/tmp/osk-strings-XXXXXX";
+    CHECK(mkdtemp(strings_dir) != nullptr);
+    const std::string path = std::string(strings_dir) + "/loc_german.strings";
+    FILE *sf = std::fopen(path.c_str(), "wb");
+    CHECK(sf != nullptr);
+    if (sf) { CHECK(std::fwrite(tabl.data(), 1, tabl.size(), sf) == tabl.size()); std::fclose(sf); }
+    esm::StringTables german;
+    CHECK(german.load_for_plugin(strings_dir, "Loc.esm", "German") == 1);
+    CHECK(german.lookup("Loc.esm", 1) == "Loc Sword");
+    std::remove(path.c_str());
+    rmdir(strings_dir);
+
     rec::Result r2;
     CHECK(rec::convert_records(lo2, &st, opt, r2, &err));
     CHECK(r2.string_failures == 1);

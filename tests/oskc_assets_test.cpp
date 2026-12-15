@@ -22,6 +22,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 using namespace oska;
 
@@ -133,6 +134,34 @@ static std::vector<u8> make_bsa(const std::vector<SynthFile> &files, bool defaul
         std::memcpy(&w.b[file_rec_pos[i] + 12], &off, 4);
     }
     return w.b;
+}
+
+static void test_optional_archives() {
+    char dir[] = "/tmp/osk-bsa-test-XXXXXX";
+    CHECK(mkdtemp(dir) != nullptr);
+    const std::string root(dir);
+    const auto write = [&](const char *name, const std::vector<u8> &bytes) {
+        FILE *f = std::fopen((root + "/" + name).c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) { CHECK(std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size()); std::fclose(f); }
+    };
+    auto archive = [&](char value) {
+        return make_bsa({{"sound", "test.wav", {(u8)value}, false}}, false, false);
+    };
+    write("Skyrim - Voices.bsa", archive('v'));
+    std::string err;
+    { BsaSet set; CHECK(set.open_data_dir(root, {"Voices"}, &err, {"VoicesExtra"}));
+      std::vector<u8> out; CHECK(set.extract("sound/test.wav", out) && out == std::vector<u8>{'v'}); }
+    write("Skyrim - VoicesExtra.bsa", archive('e'));
+    write("Update.bsa", archive('u'));
+    { BsaSet set; CHECK(set.open_data_dir(root, {"Voices"}, &err, {"VoicesExtra"}));
+      std::vector<u8> out; CHECK(set.extract("sound/test.wav", out) && out == std::vector<u8>{'u'}); }
+    write("Skyrim - VoicesExtra.bsa", {'x'});
+    { BsaSet set; CHECK(!set.open_data_dir(root, {"Voices"}, &err, {"VoicesExtra"})); }
+    std::remove((root + "/Skyrim - Voices.bsa").c_str());
+    std::remove((root + "/Skyrim - VoicesExtra.bsa").c_str());
+    std::remove((root + "/Update.bsa").c_str());
+    rmdir(root.c_str());
 }
 
 static void test_bsa() {
@@ -1157,6 +1186,7 @@ static void test_skin_subsurface() {
 int main() {
     test_util();
     test_bsa();
+    test_optional_archives();
     test_swizzle();
     test_texture();
     test_nif_and_mesh();

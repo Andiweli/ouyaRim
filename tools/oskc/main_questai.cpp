@@ -88,15 +88,16 @@ static void dump(const ai::Result &r, u32 form) {
 }
 
 int main(int argc, char **argv) {
-    std::string dumps, data_dir, out, plugins_arg = "Skyrim.esm,Update.esm";
+    std::string dumps, data_dir, out, plugins_arg = "Skyrim.esm,Update.esm", lang = "English";
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (a == "--data") data_dir = next();
         else if (a == "--out") out = next();
         else if (a == "--plugins") plugins_arg = next();
+        else if (a == "--lang") lang = next();
         else if (a == "--dump") dumps = next();
-        else { std::fprintf(stderr, "usage: osk-questai --data <Skyrim/Data> --out <dir>/quest_ai.osk [--plugins a.esm,b.esm]\n"); return 2; }
+        else { std::fprintf(stderr, "usage: osk-questai --data <Skyrim/Data> --out <dir>/quest_ai.osk [--plugins a.esm,b.esm] [--lang English]\n"); return 2; }
     }
     if (data_dir.empty() || out.empty()) { std::fprintf(stderr, "--data and --out required\n"); return 2; }
     auto t0 = std::chrono::steady_clock::now();
@@ -111,7 +112,7 @@ int main(int argc, char **argv) {
         p = c + 1;
         if (name.empty()) continue;
         if (!lo.add_file(data_dir + "/" + name, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-        st.load_for_plugin(data_dir + "/Strings", name, "English");
+        st.load_for_plugin(data_dir + "/Strings", name, lang);
     }
     lo.set_strings(&st);
     if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
