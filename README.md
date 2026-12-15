@@ -13,7 +13,7 @@ from your own copy of the game.**
 
 [Where it stands](#where-it-stands) · [What you need](#what-you-need) · [Build](#build) ·
 [Convert the game](#convert-the-game) · [Run](#run) · [Layout](#where-things-are) ·
-[Discord](https://discord.gg/ezXdKug9Uj)
+[Discord](https://discord.gg/ezXdKug9Uj) · [Sponsor](https://github.com/sponsors/j-w-i)
 
 </div>
 
