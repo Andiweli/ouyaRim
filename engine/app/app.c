@@ -443,17 +443,21 @@ static const OskCellPrim *scol_wall(const OskWorldCell *c, u32 i) {
         if (c->prims[k].ref_index == i && c->prims[k].ref_form_id == c->refs[i].form_id) return &c->prims[k];
     return NULL;
 }
-static u32 scol_wall_add(const OskWorldCell *c, u32 i) {
+static const OskColShape *scol_unit_box(void) {
     static u32 mem[512], scratch[16];
     static const OskColShape *box;
-    const OskCellPrim *p = scol_wall(c, i);
-    if (!p) return 0;
     if (!box) {
         static const f32 v[24] = {-1, -1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1};
         static const u16 t[36] = {0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5};
-        if (osk_colshape_size(8, 12) > sizeof mem || osk_colshape_scratch_size(12) > sizeof scratch ||
-            !(box = osk_colshape_build(mem, sizeof mem, v, 8, t, 12, scratch, sizeof scratch))) return 0;
+        if (osk_colshape_size(8, 12) <= sizeof mem && osk_colshape_scratch_size(12) <= sizeof scratch)
+            box = osk_colshape_build(mem, sizeof mem, v, 8, t, 12, scratch, sizeof scratch);
     }
+    return box;
+}
+static u32 scol_wall_add(const OskWorldCell *c, u32 i) {
+    const OskCellPrim *p = scol_wall(c, i);
+    const OskColShape *box = p ? scol_unit_box() : NULL;
+    if (!box) return 0;
     f32 m[12];
     memcpy(m, c->refs[i].world, sizeof m);
     for (int a = 0; a < 3; a++) {
@@ -464,6 +468,40 @@ static u32 scol_wall_add(const OskWorldCell *c, u32 i) {
     osk_collision_set_unseen(A.col, id);
     return id != 0;
 }
+/* Safeguard for pre-existing collision.osk packs built before the bhkConvexVerticesShape 3D hull fix: thin door leaves
+ * (e.g. farmhouseanimdoor01/02 in Sleeping Giant Inn) had only edge triangles and zero face area across the panel. */
+static u32 scol_door_hollow_box(const OskColShape *shape, const f32 world[12], u32 group, u32 owner) {
+    const f32 d[3] = {shape->max[0] - shape->min[0], shape->max[1] - shape->min[1], shape->max[2] - shape->min[2]};
+    int thin = d[1] < d[0] ? 1 : 0;
+    if (d[2] < d[thin]) thin = 2;
+    const int a1 = (thin + 1) % 3, a2 = (thin + 2) % 3;
+    const f32 lo = d[a1] < d[a2] ? d[a1] : d[a2], hi = d[a1] > d[a2] ? d[a1] : d[a2];
+    if (d[thin] >= 24.f || lo < 40.f || hi < 60.f) return 0;
+    const f32 *v = (const f32 *)((const u8 *)shape + shape->vert_offset);
+    const u16 *idx = (const u16 *)((const u8 *)shape + shape->index_offset);
+    f32 area = 0.f;
+    for (u32 t = 0; t < shape->tri_count; t++) {
+        const f32 *p0 = v + (u32)idx[t * 3 + 0] * 3u, *p1 = v + (u32)idx[t * 3 + 1] * 3u, *p2 = v + (u32)idx[t * 3 + 2] * 3u;
+        const f32 u0 = p1[a1] - p0[a1], u1 = p1[a2] - p0[a2], w0 = p2[a1] - p0[a1], w1 = p2[a2] - p0[a2];
+        area += 0.5f * fabsf(u0 * w1 - u1 * w0);
+    }
+    if (area >= 0.1f * lo * hi) return 0;
+    const OskColShape *box = scol_unit_box();
+    if (!box) return 0;
+    f32 c[3], h[3], m[12];
+    for (int a = 0; a < 3; a++) {
+        c[a] = 0.5f * (shape->min[a] + shape->max[a]);
+        h[a] = 0.5f * d[a];
+        if (h[a] < 2.f) h[a] = 2.f;
+    }
+    for (int r = 0; r < 3; r++) {
+        m[r * 4 + 0] = world[r * 4 + 0] * h[0];
+        m[r * 4 + 1] = world[r * 4 + 1] * h[1];
+        m[r * 4 + 2] = world[r * 4 + 2] * h[2];
+        m[r * 4 + 3] = world[r * 4 + 0] * c[0] + world[r * 4 + 1] * c[1] + world[r * 4 + 2] * c[2] + world[r * 4 + 3];
+    }
+    return osk_collision_add_instance(A.col, box, m, group, owner) != 0;
+}
 static int scol_ref_collides(const OskWorldCell *c, u32 i) {
     const OskCellRef *r = &c->refs[i];
     if (r->base_form_id == SCOL_WALL_BASE) return osk_world_ref_enabled(c->id, i) && scol_wall(c, i);
@@ -471,13 +509,14 @@ static int scol_ref_collides(const OskWorldCell *c, u32 i) {
            osk_world_ref_enabled(c->id, i) && !(((r->flags & OSK_REFF_DOOR) || s_swing_walls) && swing_open_at(c->id, i));
 }
 /* The parts of a payload. */
-static u32 scol_add(const SColMesh *sm, const f32 world[12], u32 group, u32 owner) {
+static u32 scol_add(const SColMesh *sm, const f32 world[12], u32 group, u32 owner, int is_door) {
     u32 n = 0;
     const u8 *part = sm->buf;
     for (u32 guard = 0; guard < 64; guard++) {
         const OskColShape *shape = (const OskColShape *)part;
         if (osk_collision_add_instance(A.col, shape, world, group, owner)) n++;
         else SC.add_failures++;
+        if (is_door && scol_door_hollow_box(shape, world, group, owner)) n++;
         const OskColShapeExt *x = shape->ext_offset ? (const OskColShapeExt *)(part + shape->ext_offset) : NULL;
         if (!x || x->magic != OSK_COLEXT_MAGIC || !x->next_part_offset) break;
         part += x->next_part_offset;
@@ -498,7 +537,7 @@ static void scol_ref_sync(SColCell *cc, u32 i) {
     }
     const SColMesh *sm = r->base_form_id == SCOL_WALL_BASE ? NULL : scol_find(cc->c->mesh_keys[r->mesh_index], 0);
     if (r->base_form_id != SCOL_WALL_BASE && (!sm || sm->state != SC_READY)) return;
-    cc->instances += sm ? scol_add(sm, r->world, cc->id, owner) : scol_wall_add(cc->c, i);
+    cc->instances += sm ? scol_add(sm, r->world, cc->id, owner, (r->flags & OSK_REFF_DOOR) != 0) : scol_wall_add(cc->c, i);
     cc->in[i >> 3] |= (u8)(1u << (i & 7u));
 }
 /* All refs of the cells in play, a few a frame. */
@@ -560,7 +599,7 @@ static int scol_cell_try_add(SColCell *cc, u64 t_end) {
         if (!scol_ref_collides(c, i)) continue;
         const SColMesh *sm = r->base_form_id == SCOL_WALL_BASE ? NULL : scol_find(c->mesh_keys[r->mesh_index], 0);
         if (r->base_form_id != SCOL_WALL_BASE && (!sm || sm->state != SC_READY)) continue;
-        n += sm ? scol_add(sm, r->world, cc->id, (cc->id << 16) | i) : scol_wall_add(c, i);
+        n += sm ? scol_add(sm, r->world, cc->id, (cc->id << 16) | i, (r->flags & OSK_REFF_DOOR) != 0) : scol_wall_add(c, i);
         cc->in[i >> 3] |= (u8)(1u << (i & 7u));
     }
     cc->instances += n;
@@ -936,7 +975,7 @@ static void swing_frame(f32 dt) {
                 if (!s->frame) scol_acquire(swing_frame_key(a)), s->frame = 1;
                 const SColMesh *m = scol_find(swing_frame_key(a), 0);
                 if (!m || m->state == SC_NONE || m->state == SC_BAD) s->frame = 3;
-                else if (m->state == SC_READY) scol_add(m, r->world, s->cell, (s->cell << 16) | s->idx), s->frame = 2;
+                else if (m->state == SC_READY) scol_add(m, r->world, s->cell, (s->cell << 16) | s->idx, 0), s->frame = 2;
             }
         }
         if (s->t <= 0.f || d2 > 12000.f * 12000.f || nd == OSK_WORLD_DOORS || !osk_world_ref_enabled(s->cell, s->idx)) continue;

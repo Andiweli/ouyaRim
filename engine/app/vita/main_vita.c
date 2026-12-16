@@ -1506,7 +1506,7 @@ int main(void) {
         OSK_ZONE_BEGIN("frame_sim");
         if (frame == 600 && dialogue_demo_ref && !route_owns_input && !osk_app_combat_info()->autoplay) /* Q2 demo (opt-in) */
             OSK_LOGI("dialogue demo: talk to %08x -> %d", dialogue_demo_ref, osk_dialogue_begin(dialogue_demo_ref));
-        if (frame > 600 && !route_owns_input && osk_dialogue_active() && frame % 240 == 0) { /* demo: confirm (next line / first topic) */
+        if (frame > 600 && dialogue_demo_ref && !route_owns_input && !osk_app_combat_info()->autoplay && osk_dialogue_active() && frame % 240 == 0) { /* demo: confirm (next line / first topic) */
             in.pressed |= OSK_BTN_CROSS;
             const OskDialogueView *dv = osk_dialogue_view();
             if (!dv->speaking && dv->nchoices > 1 && (frame / 240) % 2) in.pressed |= OSK_BTN_DOWN;

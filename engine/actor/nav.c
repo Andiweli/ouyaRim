@@ -52,6 +52,7 @@ enum { TK_FREE = 0, TK_QUEUED, TK_RUNNING, TK_DONE, TK_FAILED };
 
 typedef struct Ticket {
     u8 state;
+    u8 snapped;
     u16 gen;
     f32 from[3], to[3];
     u32 n;
@@ -203,21 +204,27 @@ static void tri_centroid(const Slot *s, u32 t, f32 out[3]) {
     for (int k = 0; k < 3; k++) out[k] = (vtx(s, tr->v[0])[k] + vtx(s, tr->v[1])[k] + vtx(s, tr->v[2])[k]) / 3.f;
 }
 
-/* Locate p: containing triangle with the closest height (within 160 u), else the nearest centroid within 128 u. */
-static int locate(const f32 p[3], u32 *id, f32 *zout) {
+/* Locate p: containing triangle with the closest height (within max_dz), else the nearest centroid within max_r.
+ * When max_r > 128 u (off-navmesh recovery), vertical distance is weighted heavily so ground-level navmesh beats an
+ * elevated deck or roof. */
+static int locate_within(const f32 p[3], f32 max_r, f32 max_dz, u32 *id, f32 *zout, f32 snap_out[3]) {
     u32 best = 0xFFFFFFFFu;
-    f32 best_dz = 160.f, best_z = p[2];
-    f32 near_d2 = 128.f * 128.f;
+    f32 best_dz = max_dz, best_z = p[2];
+    f32 max_r2 = max_r * max_r;
+    f32 near_score = 1e30f;
     u32 near_id = 0xFFFFFFFFu;
     for (u32 si = 0; si < N.cfg.max_cells; si++) {
         const Slot *s = &N.slots[si];
         if (s->state != SLOT_READY || !s->h->grid_w) continue;
         const OskNavHeader *h = s->h;
-        if (p[0] < h->bmin[0] - 128.f || p[1] < h->bmin[1] - 128.f || p[0] > h->bmax[0] + 128.f || p[1] > h->bmax[1] + 128.f) continue;
+        if (p[0] < h->bmin[0] - max_r || p[1] < h->bmin[1] - max_r || p[0] > h->bmax[0] + max_r || p[1] > h->bmax[1] + max_r) continue;
         s32 gx = (s32)floorf((p[0] - h->bmin[0]) / h->grid_cell), gy = (s32)floorf((p[1] - h->bmin[1]) / h->grid_cell);
-        for (s32 y = gy - 1; y <= gy + 1; y++)
-            for (s32 x = gx - 1; x <= gx + 1; x++) {
-                if (x < 0 || y < 0 || x >= h->grid_w || y >= h->grid_h) continue;
+        s32 gr = h->grid_cell > 1.f ? (s32)ceilf(max_r / h->grid_cell) : 1;
+        if (gr < 1) gr = 1;
+        s32 y0 = gy - gr < 0 ? 0 : gy - gr, y1 = gy + gr >= h->grid_h ? h->grid_h - 1 : gy + gr;
+        s32 x0 = gx - gr < 0 ? 0 : gx - gr, x1 = gx + gr >= h->grid_w ? h->grid_w - 1 : gx + gr;
+        for (s32 y = y0; y <= y1; y++)
+            for (s32 x = x0; x <= x1; x++) {
                 u32 b = (u32)y * h->grid_w + (u32)x;
                 int centre = x == gx && y == gy;
                 for (u32 k = s->grid[b]; k < s->grid[b + 1]; k++) {
@@ -231,7 +238,10 @@ static int locate(const f32 p[3], u32 *id, f32 *zout) {
                         tri_centroid(s, t, c);
                         f32 dx = c[0] - p[0], dy = c[1] - p[1], dz = c[2] - p[2];
                         f32 d2 = dx * dx + dy * dy;
-                        if (fabsf(dz) < 160.f && d2 < near_d2) { near_d2 = d2; near_id = (si << SLOT_SHIFT) | t; }
+                        if (fabsf(dz) < max_dz && d2 < max_r2) {
+                            f32 sc = max_r > 128.f ? d2 + 16.f * dz * dz : d2;
+                            if (sc < near_score) { near_score = sc; near_id = (si << SLOT_SHIFT) | t; }
+                        }
                     }
                 }
             }
@@ -241,11 +251,18 @@ static int locate(const f32 p[3], u32 *id, f32 *zout) {
         f32 c[3];
         tri_centroid(&N.slots[near_id >> SLOT_SHIFT], near_id & TRI_MASK, c);
         best_z = c[2];
+        if (snap_out) memcpy(snap_out, c, 12);
+    } else if (best != 0xFFFFFFFFu && snap_out) {
+        snap_out[0] = p[0]; snap_out[1] = p[1]; snap_out[2] = best_z;
     }
     if (best == 0xFFFFFFFFu) return 0;
     *id = best;
     if (zout) *zout = best_z;
     return 1;
+}
+
+static int locate(const f32 p[3], u32 *id, f32 *zout) {
+    return locate_within(p, 128.f, 160.f, id, zout, NULL);
 }
 
 /* Neighbour of triangle id across edge k (resolving external links to resident cells). */
@@ -741,7 +758,14 @@ static void stream_cells(const f32 focus[3]) {
 }
 
 static void ticket_finish(Ticket *t, const u32 *cor, u32 len) {
-    t->n = shortcut(cor[0], t->from, t->pts, funnel(cor, len, t->from, t->to, t->pts, OSK_NAV_MAX_PATH));
+    u32 n = shortcut(cor[0], t->from, t->pts, funnel(cor, len, t->from, t->to, t->pts, OSK_NAV_MAX_PATH));
+    if (t->snapped && n > 0 && !veq(t->pts[0], t->from)) {
+        u32 keep = n < OSK_NAV_MAX_PATH ? n : OSK_NAV_MAX_PATH - 1;
+        memmove(t->pts[1], t->pts[0], (size_t)keep * 12);
+        memcpy(t->pts[0], t->from, 12);
+        n = keep + 1;
+    }
+    t->n = n;
     t->state = t->n ? TK_DONE : TK_FAILED;
 }
 
@@ -758,9 +782,21 @@ void osk_nav_update(const f32 focus[3]) {
                 if (N.tickets[i].state == TK_QUEUED) { t = &N.tickets[i]; ti = i; break; }
             if (!t) break;
             u32 s, g;
-            f32 zs, zg;
+            f32 zs, zg, snap[3];
             N.stats.queries++;
-            if (!locate(t->from, &s, &zs) || !locate(t->to, &g, &zg)) { t->state = TK_FAILED; N.stats.queries_failed++; continue; }
+            t->snapped = 0;
+            int has_s = locate(t->from, &s, &zs);
+            if (!has_s && locate_within(t->from, 512.f, 160.f, &s, &zs, snap)) {
+                memcpy(t->from, snap, 12);
+                t->snapped = 1;
+                has_s = 1;
+            }
+            int has_g = locate(t->to, &g, &zg);
+            if (!has_g && locate_within(t->to, 256.f, 160.f, &g, &zg, snap)) {
+                memcpy(t->to, snap, 12);
+                has_g = 1;
+            }
+            if (!has_s || !has_g) { t->state = TK_FAILED; N.stats.queries_failed++; continue; }
             t->from[2] = zs;
             t->to[2] = zg;
             const CacheEntry *ce = cache_get(s, g);
@@ -801,11 +837,14 @@ int osk_nav_locate(const f32 p[3], f32 *out_z) {
 u32 osk_nav_request(const f32 from[3], const f32 to[3]) {
     if (!N.ok) return 0;
     u32 a, b;
-    if (!locate(from, &a, NULL) || !locate(to, &b, NULL)) return 0;
+    if ((!locate(from, &a, NULL) && !locate_within(from, 512.f, 160.f, &a, NULL, NULL)) ||
+        (!locate(to, &b, NULL) && !locate_within(to, 256.f, 160.f, &b, NULL, NULL)))
+        return 0;
     for (u32 i = 0; i < MAX_TICKETS; i++) {
         Ticket *t = &N.tickets[i];
         if (t->state != TK_FREE) continue;
         t->state = TK_QUEUED;
+        t->snapped = 0;
         t->gen++;
         if (!t->gen) t->gen = 1;
         memcpy(t->from, from, 12);
@@ -843,11 +882,23 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
     if (!N.ok) return 0;
     u64 t0 = osk_time_us();
     u32 s, g;
-    f32 a[3], b[3];
+    f32 a[3], b[3], snap[3];
     memcpy(a, from, 12);
     memcpy(b, to, 12);
     N.stats.queries++;
-    if (!locate(a, &s, &a[2]) || !locate(b, &g, &b[2])) { N.stats.queries_failed++; return 0; }
+    int snapped = 0;
+    int has_s = locate(a, &s, &a[2]);
+    if (!has_s && locate_within(a, 512.f, 160.f, &s, &a[2], snap)) {
+        memcpy(a, snap, 12);
+        snapped = 1;
+        has_s = 1;
+    }
+    int has_g = locate(b, &g, &b[2]);
+    if (!has_g && locate_within(b, 256.f, 160.f, &g, &b[2], snap)) {
+        memcpy(b, snap, 12);
+        has_g = 1;
+    }
+    if (!has_s || !has_g) { N.stats.queries_failed++; return 0; }
     u32 n = 0;
     if (s == g) {
         u32 c1[1] = {s};
@@ -861,6 +912,12 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
         while ((r = search_step(N.cfg.max_expansions, &used)) == 0) {}
         if (r > 0) n = shortcut(s, a, pts, funnel(N.corridor, N.corridor_len, a, b, pts, max));
         else N.stats.queries_failed++;
+    }
+    if (snapped && n > 0 && max > 0 && !veq(pts[0], a)) {
+        u32 keep = n < max ? n : max - 1;
+        if (keep) memmove(pts[1], pts[0], (size_t)keep * 12);
+        memcpy(pts[0], a, 12);
+        n = keep + 1;
     }
     u32 us = (u32)(osk_time_us() - t0);
     if (us > N.stats.max_query_us) N.stats.max_query_us = us;

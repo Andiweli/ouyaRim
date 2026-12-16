@@ -451,12 +451,65 @@ static void test_collision_split_and_order() {
     CHECK(collision_key(0x1234) == osk_synth_key(OSK_ASSET_COLLISION, 0x1234, 0, 0));
 }
 
+static void test_collision_convex_door_hull() {
+    // Regression: bhkConvexVerticesShape with slightly beveled door vertices (like farmhouseanimdoor01.nif in
+    // Sleeping Giant Inn) and incomplete/offset planes previously dropped the front/back faces, letting the
+    // player noclip straight through closed doors.
+    NifBuilder nb;
+    s32 root = nb.reserve("NiNode");
+    W cv;
+    cv.u32_(kMatWood);
+    cv.f(0.05f);
+    cv.zeros(24);
+    const f32 verts[10][3] = {
+        {-0.65f, -0.011f, 0.05f},  {0.64f, -0.011f, 0.05f},   {-0.65f, 0.010f, 0.05f},  {0.64f, 0.010f, 0.05f},
+        {-0.65f, -0.010f, 2.47f},  {0.64f, -0.010f, 2.47f},   {-0.65f, 0.010f, 2.47f},  {0.64f, 0.010f, 2.47f},
+        {0.00f,  -0.060f, 1.25f},  {0.00f,  0.060f, 1.25f},   // slight center bevel: only 1 vertex hits +/-Y plane
+    };
+    cv.u32_(10);
+    for (auto &v : verts) cv.v4(v[0], v[1], v[2], 0.f);
+    // Deliberately supply only 2 axis planes (mimicking rounded/partial planes in NIFs).
+    cv.u32_(2);
+    cv.v4(0, 1, 0, -0.06f);
+    cv.v4(0, -1, 0, -0.06f);
+    s32 cvb = nb.add("bhkConvexVerticesShape", cv);
+    const f32 kZero[3] = {0, 0, 0}, kQId[4] = {0, 0, 0, 1};
+    s32 body = add_body(nb, false, cvb, SKL_ANIMSTATIC, kMotionKeyframed, kZero, kQId);
+    s32 co = add_colobj(nb, "bhkCollisionObject", root, body);
+    W rn;
+    nb.node(rn, "DoorRoot", kZero, 1, co, {});
+    nb.set(root, rn);
+    std::vector<u8> nifb = nb.finish(root);
+
+    std::vector<u8> payload;
+    ColStats st;
+    std::string err;
+    CHECK(convert_collision(nifb.data(), nifb.size(), ColOptions(), payload, st, err));
+    CHECK(st.out_tris >= 12);
+    CHECK(validate_oskh(payload.data(), payload.size()).empty());
+
+    // Build a collision world with this door and sweep a player capsule straight through its center along +Y.
+    std::vector<u32> al((payload.size() + 3) / 4);
+    std::memcpy(al.data(), payload.data(), payload.size());
+    OskCollisionConfig cc = {1, 4, 32};
+    std::vector<u8> wmem(osk_collision_world_size(&cc));
+    OskCollisionWorld *w = osk_collision_world_init(wmem.data(), wmem.size(), &cc);
+    CHECK(w != nullptr);
+    CHECK(osk_collision_add_instance(w, (const OskColShape *)al.data(), nullptr, 1, 42) != 0);
+    OskCapsule cap = {22.f, 128.f};
+    f32 feet[3] = {0.f, -60.f, 10.f}, motion[3] = {0.f, 120.f, 0.f};
+    OskSweepHit hit;
+    CHECK(osk_collision_sweep_capsule(w, &cap, feet, motion, 0.5f, &hit) == 1);
+    CHECK(hit.owner == 42 && hit.t > 0.1f && hit.t < 0.6f);
+}
+
 void run_skin_tests(int &fails);
 
 int main() {
     test_collision_extract();
     test_collision_payload_runtime();
     test_collision_split_and_order();
+    test_collision_convex_door_hull();
     run_skin_tests(g_fail);
     if (g_fail) {
         std::fprintf(stderr, "%d failures\n", g_fail);

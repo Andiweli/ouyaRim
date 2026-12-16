@@ -777,17 +777,31 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
         if (vs == OSK_VOICE_PLAYING && !D.voice_seen_playing) {
             D.voice_seen_playing = 1;
             D.st.voices_started++;
+            /* Retime to the real clip length once the audio header is resident (start_response had to fall back to a
+             * text estimate before the async load completed, matching speech_update). */
+            f32 clip = D.view.voice_key ? osk_audio_clip_duration_cached(D.view.voice_key) : -1.f;
+            if (clip > 0.f) {
+                if (!D.view.line_timed_by_clip) {
+                    D.view.line_timed_by_clip = 1;
+                    D.st.timed_by_clip++;
+                    if (D.st.timed_by_text) D.st.timed_by_text--;
+                }
+                D.left = clip + D.cfg.voice_pad_seconds;
+                D.view.line_seconds = D.left;
+            }
             OSK_LOGI("dialogue: voice playing after %.0f ms (line %.2f s, %s)", (double)(D.wait * 1000.f), (double)D.view.line_seconds,
                      D.view.line_timed_by_clip ? "clip length" : "text estimate");
         }
-        /* the line clock starts with the audio: hold while the voice data is still loading (at most 1 s) */
-        int hold = vs == OSK_VOICE_PENDING && D.wait < 1.f;
+        /* the line clock starts with the audio: hold while the voice data is still loading (at most 2 s) */
+        int hold = vs == OSK_VOICE_PENDING && D.wait < 2.f;
         if (hold) D.wait += dt;
         else D.left -= dt;
         D.elapsed += dt;
         int voice_on = vs == OSK_VOICE_PENDING || vs == OSK_VOICE_PLAYING;
-        /* never cut an audible voice (pitch/latency); give up 3 s past the plan in case a voice never ends */
-        int next = (in && (in->skip || in->confirm)) || (D.left <= 0 && !voice_on) || D.left < -3.f;
+        /* never cut an audible voice (pitch/latency); give up 3 s past a clip-timed plan (15 s past a text estimate)
+         * in case a voice never ends */
+        f32 overrun = D.view.line_timed_by_clip ? -3.f : -15.f;
+        int next = (in && (in->skip || in->confirm)) || (D.left <= 0 && !voice_on) || D.left < overrun;
         if (in && in->cancel) { osk_dialogue_leave(); return; }
         if (next) {
             if (D.voice && voice_on) osk_audio_stop(D.voice, 0.05f);

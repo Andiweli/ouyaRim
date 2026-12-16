@@ -732,6 +732,52 @@ static void a1_checks(OskCollisionWorld *col) {
     CHECK(after_switch == 0 && st->furn_clip_sets >= 1);
     osk_actors_set_location(0x3C, 0);
     run_frames(2, v, player, col, &dl);
+    // 7. Regression: actor spawned/loaded buried below Riverwood's lumber mill ridge (20352, -43584, -160; terrain -96)
+    // pops onto the terrain surface and navigates off the off-navmesh ridge toward Gerdur's house.
+    {
+        struct BuriedRef { u32 ref; f32 pos[3]; u8 place; };
+        BuriedRef br = {0x13489u, {20352.f, -43584.f, -160.f}, 1};
+        auto ref_fn = [](void *user, u32 ref_id, OskActorRefState *out) {
+            const BuriedRef *b = (const BuriedRef *)user;
+            out->enable = -1;
+            out->moved = 0;
+            if (ref_id == b->ref) {
+                out->enable = 0;
+                out->moved = 1;
+                out->place = b->place;
+                std::memcpy(out->pos, b->pos, sizeof out->pos);
+                out->heading = 0.f;
+                out->world = 0x3Cu;
+                out->cell = 0;
+            }
+        };
+        osk_actors_set_ref_state_fn(ref_fn, &br);
+        u32 vis[1] = {0x13489u};
+        osk_actors_set_visitors(vis, 1);
+        f32 meye[3] = {20352.f, -43850.f, 40.f}, mat[3] = {20352.f, -43450.f, -40.f};
+        f32 mplayer[3] = {20352.f, -43850.f, -110.f};
+        OskFrameView mv;
+        make_view(mv, meye, mat);
+        run_frames(60, mv, mplayer, col, &dl);
+        OskActorState gs{};
+        CHECK(osk_actors_get(0x13489u, &gs) && gs.loaded);
+        std::printf("a1 buried recovery: Gerdur at (%.1f %.1f %.1f) (terrain ~-96)\n", (double)gs.pos[0], (double)gs.pos[1], (double)gs.pos[2]);
+        CHECK(gs.pos[2] > -110.f && gs.pos[2] < -70.f); // rescued onto the terrain ridge (not buried at -160)
+        OskActorDirective ad{};
+        ad.kind = 1;
+        ad.speed = 2;
+        ad.goal[0] = 21462.5f; ad.goal[1] = -42048.1f; ad.goal[2] = -122.f;
+        ad.radius = 64.f;
+        osk_actors_set_directive(0x13489u, &ad);
+        run_frames(300, mv, mplayer, col, &dl);
+        CHECK(osk_actors_get(0x13489u, &gs) && gs.loaded);
+        f32 moved = std::hypot(gs.pos[0] - 20352.f, gs.pos[1] - (-43584.f));
+        std::printf("a1 ridge escape: Gerdur moved %.1f u to (%.1f %.1f %.1f)\n", (double)moved, (double)gs.pos[0], (double)gs.pos[1], (double)gs.pos[2]);
+        CHECK(moved > 300.f);
+        osk_actors_set_directive(0x13489u, nullptr);
+        osk_actors_set_visitors(nullptr, 0);
+        osk_actors_set_ref_state_fn(nullptr, nullptr);
+    }
     osk_actors_shutdown();
 }
 

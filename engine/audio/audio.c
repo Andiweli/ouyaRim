@@ -477,6 +477,16 @@ static f32 clip_duration(u64 key, int allow_io)
         }
     }
     if (sec < 0.0f) {
+        for (u32 i = 0; i < a->cfg.streams; i++) { /* active stream: header already read by IO thread */
+            OskStream *s = &a->streams[i];
+            if (atomic_load_explicit(&s->state, memory_order_acquire) == STREAM_ACTIVE &&
+                s->pak == pak && s->offset == e->offset && s->size == e->size) {
+                sec = header_seconds(&s->hdr, s->size);
+                break;
+            }
+        }
+    }
+    if (sec < 0.0f) {
         if (!allow_io)
             return -1.0f;
         OskSoundHeader sh;

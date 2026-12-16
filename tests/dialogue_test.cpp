@@ -484,6 +484,50 @@ int main() {
         osk_audio_shutdown();
         std::remove(vp.c_str());
     }
+
+    // Regression: cold-cache long voice clip (resident and streamed) whose audio exceeds text_seconds + 3 s
+    // must retime on OSK_VOICE_PLAYING and finish cleanly rather than cutting off halfway.
+    for (int streamed = 0; streamed < 2; streamed++) {
+        const char *tmp = std::getenv("TMPDIR");
+        std::string vp = std::string(tmp ? tmp : ".") + "/osk_dialogue_long_voice_test.osk";
+        const char *hello = "sound/voice/q.esm/malenord/testdialoguequest_testhello_00000b60_1.fuz";
+        std::vector<u8> snd = silent_sound(22050, 132300); // 6.0 s (text "Need something?" estimates 1.5 s)
+        osk::PakWriter w;
+        CHECK(w.open(vp) && w.add(osk_path_key(hello), OSK_ASSET_SOUND, snd.data(), snd.size(), hello) && w.finish());
+        OskAudioConfig ac = {};
+        ac.memory_bytes = 2u << 20;
+        if (streamed) ac.stream_threshold = 4096; // force streaming path
+        CHECK(osk_audio_init(&ac) == OSK_OK && osk_audio_mount(vp.c_str()) == OSK_OK);
+        // Do NOT call osk_audio_clip_duration() beforehand: dur_cache is cold, as on first play in-game.
+        OskAudioListener l = {};
+        u32 lw, lc;
+        osk_quest_ref_position(qs, ACHR_A, l.pos, &lw, &lc);
+        l.pos[2] += 110.f;
+        l.forward[1] = 1.f;
+        l.up[2] = 1.f;
+        osk_audio_update(&l);
+        osk_dialogue_default_config(&dc);
+        CHECK(osk_dialogue_init(qs, &dc) == OSK_OK);
+        CHECK(osk_dialogue_begin(ACHR_A) == 1);
+        v = osk_dialogue_view();
+        CHECK(v->speaking && v->info == I_HELLO && v->line_timed_by_clip == 0 && v->voice_state == OSK_VOICE_PENDING);
+        audio_step(2);
+        osk_dialogue_update(0.f, nullptr);
+        CHECK(v->voice_state == OSK_VOICE_PLAYING && v->line_timed_by_clip == 1);
+        CHECK_NEAR(v->line_seconds, 6.0 + dc.voice_pad_seconds, 1e-3);
+        int frames = 0;
+        f32 t = 0.f;
+        while (osk_dialogue_view()->speaking && frames < 1200) {
+            osk_dialogue_update(1.f / 60.f, nullptr);
+            t += 1.f / 60.f;
+            while ((f32)frames * 512.f / 48000.f < t) { audio_step(1); frames++; }
+        }
+        CHECK(t > 5.95f + dc.voice_pad_seconds && t < 6.2f + dc.voice_pad_seconds);
+        osk_dialogue_end();
+        osk_dialogue_shutdown();
+        osk_audio_shutdown();
+        std::remove(vp.c_str());
+    }
     osk_script_vm_destroy(e.vm);
     std::printf("dialogue_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

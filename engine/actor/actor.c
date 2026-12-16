@@ -1354,22 +1354,50 @@ static int box_visible(const OskFrameView *v, const f32 w[12], const f32 c[3], c
  * boardwalks, floors) found by a down ray from a step above the feet. The terrain height alone put actors standing on
  * walkways up to ~38 units into them (HOST ground audit 2026-12-09); it stays the fallback when no collision is hit
  * (statics not streamed yet). */
-#define GROUND_STEP 32.f
+#define GROUND_STEP 48.f
 static f32 ground_any(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok);
+static int ground_ray(const OskCollisionWorld *col, f32 x, f32 y, f32 top, f32 len, OskRayHit *out) {
+    f32 o[3] = {x, y, top}, d[3] = {0, 0, -1};
+    for (int k = 0; k < 3 && osk_collision_raycast(col, o, d, len, out); k++) { /* skip steep hits (rails, walls) */
+        if (out->normal[2] > 0.5f) return 1;
+        len -= o[2] - (out->point[2] - 1.f);
+        o[2] = out->point[2] - 1.f;
+        if (len <= 0.f) break;
+    }
+    return 0;
+}
+static int nav_supports_z(f32 x, f32 y, f32 z) {
+    if (!G.nav_ok) return 0;
+    f32 p[3] = {x, y, z}, nz;
+    return osk_nav_locate(p, &nz) && fabsf(nz - z) < 24.f;
+}
 static f32 ground_z(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok) {
     *ok = 0;
     if (!col) return z_hint;
+    f32 tz = 0.f, tn[3];
+    const int has_tz = osk_collision_terrain_height(col, x, y, &tz, tn);
     OskRayHit hit;
-    f32 o[3] = {x, y, z_hint + GROUND_STEP}, d[3] = {0, 0, -1};
-    f32 len = GROUND_STEP + 256.f;
-    for (int k = 0; k < 3 && osk_collision_raycast(col, o, d, len, &hit); k++) { /* skip steep hits (rails, walls) */
-        if (hit.normal[2] > 0.5f) { *ok = 1; return hit.point[2]; }
-        len -= o[2] - (hit.point[2] - 1.f);
-        o[2] = hit.point[2] - 1.f;
-        if (len <= 0.f) break;
+    if (ground_ray(col, x, y, z_hint + GROUND_STEP, GROUND_STEP + 256.f, &hit)) {
+        /* A non-terrain static surface buried below exterior terrain (e.g. milllogpile's underground base) is only
+         * valid ground if navmesh actually runs at that lower height (a real sunken tunnel/stairwell). */
+        if (hit.terrain || !has_tz || hit.point[2] >= tz - 16.f || tz - hit.point[2] >= 256.f ||
+            nav_supports_z(x, y, hit.point[2])) {
+            *ok = 1;
+            return hit.point[2];
+        }
     }
-    f32 z, n[3];
-    if (osk_collision_terrain_height(col, x, y, &z, n) && z <= z_hint + GROUND_STEP) { *ok = 1; return z; }
+    if (has_tz) {
+        if (tz <= z_hint + GROUND_STEP) { *ok = 1; return tz; }
+        /* Buried beneath exterior terrain (e.g. loaded save or steep bank): recover onto the terrain or any deck on it. */
+        if (tz - z_hint < 256.f && !nav_supports_z(x, y, z_hint)) {
+            if (ground_ray(col, x, y, tz + GROUND_STEP, GROUND_STEP + 64.f, &hit) && hit.point[2] >= tz - 8.f) {
+                *ok = 1;
+                return hit.point[2];
+            }
+            *ok = 1;
+            return tz;
+        }
+    }
     return z_hint;
 }
 
@@ -1516,13 +1544,16 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->sched_t = 0.f;
     int ok = 0;
     f32 gz = ground_any(col, a->pos[0], a->pos[1], a->pos[2], &ok);
+    f32 tz = 0.f, tn[3];
+    const int buried = col && osk_collision_terrain_height(col, a->pos[0], a->pos[1], &tz, tn) &&
+                       tz > a->pos[2] + 8.f && tz - a->pos[2] < 256.f && !nav_supports_z(a->pos[0], a->pos[1], a->pos[2]);
     a->hover = 0.f;
     if ((G.sets[set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM)) && ok && a->pos[2] > gz - 8.f && a->pos[2] - gz < 1024.f) {
         a->hover = a->pos[2] > gz ? a->pos[2] - gz : 0.f; /* T-CHARS4: wisps, wraiths, fish keep their height */
         a->on_terrain = 1;
     } else if (ok && !(G.sets[set].set_flags & OSK_ASET_DRAGON) &&
-               ((gz >= a->pos[2] && gz - a->pos[2] < 48.f) || (gz < a->pos[2] && a->pos[2] - gz < 48.f))) {
-        /* Ground spawned actors cleanly on sloped terrain without pulling bridge/porch NPCs down onto terrain beneath. */
+               (buried || (gz >= a->pos[2] && gz - a->pos[2] < 48.f) || (gz < a->pos[2] && a->pos[2] - gz < 48.f))) {
+        /* Ground spawned actors cleanly on sloped terrain (and rescue buried saves) without pulling bridge/porch NPCs down. */
         a->on_terrain = 1;
     } else {
         a->on_terrain = ok && fabsf(gz - a->pos[2]) < 24.f;
@@ -1803,10 +1834,11 @@ static int path_next(Actor *a) {
 static f32 ground_any(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok) {
     f32 z = ground_z(col, x, y, z_hint, ok);
     if (!G.nav_ok) return z;
-    /* the navmesh also covers platforms, bridges and floors the terrain probe misses: trust it when it is close to
-     * where the actor stands and the terrain is not */
+    /* the navmesh also covers elevated platforms, bridges and floors whose static collision has not streamed yet:
+     * trust it only when there is no collision hit or the navmesh sits ABOVE the hit (never pull underground onto
+     * subterranean landscape navmesh triangles) */
     f32 p[3] = {x, y, z_hint}, nz;
-    if (osk_nav_locate(p, &nz) && fabsf(nz - z_hint) < 48.f && (!*ok || fabsf(z - nz) > 24.f)) { *ok = 1; return nz; }
+    if (osk_nav_locate(p, &nz) && fabsf(nz - z_hint) < 48.f && (!*ok || nz > z + 24.f)) { *ok = 1; return nz; }
     return *ok ? z : z_hint;
 }
 
@@ -3051,9 +3083,9 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                    (a->q_dir ? a->hidden_t > 2.f && a->dist > 4000.f && d > 64.f /* (a quest actor is expected on the way) */
                              : a->hidden_t > 1.0f || !can_walk || (a->blocked_t > 3.f && !a->visible));
         if (!snap && d < arrive && path_next(a)) break; /* next waypoint */
-        if (a->path_wait && !snap) { /* path not ready: stop here (give up after 2 s: straight walk) */
+        if (a->path_wait && !snap) { /* path not ready: wait instead of drifting off-navmesh toward a->goal */
             if ((a->path_t += dt) > 2.f) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; a->path_wait = 0; G.stats.nav_failed++; }
-            else if (a->walk_w < 0.05f) break;
+            else break;
         }
         else if (d < arrive || snap) {
             if (a->furn_state == FS_GOTO) { /* F5: at the enter pose (or skipped there out of view) */
@@ -3197,8 +3229,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         const f32 dz = gz + a->hover - a->pos[2];
         const int onpath = a->path_n && a->q_dir && dz > -170.f && dz < 64.f; /* (a ledge, a heap: the path goes there) */
         const int q_push = a->mode == MODE_TRAVEL && a->q_dir && a->blocked_t > 1.8f; /* sustained quest block: climb rubble/steps */
+        const int ray_hit = col && !a->path_n && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit);
+        /* q_push climbs sloped rubble/steps (normal.z > 0.25) without walking through solid vertical walls/log piles. */
         int blocked = !ok || (fabsf(dz) > (q_push ? 72.f : 40.f) && !onpath && !(q_push && dz > -120.f && dz < 72.f)) ||
-                      (col && !a->path_n && !q_push && osk_collision_raycast(col, o, dir, fwd + 24.f, &hit));
+                      (ray_hit && (!q_push || hit.normal[2] <= 0.25f));
         if (blocked && a->mode == MODE_TRAVEL) {
             /* Obstacle wall-sliding / lateral sidestep so travelling quest NPCs walk around corners, rocks & carts! */
             static const f32 kSteer[6] = {0.6f, -0.6f, 1.15f, -1.15f, 1.55f, -1.55f};
@@ -3228,9 +3262,27 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             }
             if (a->mode == MODE_TRAVEL) {
                 const f32 prev_b = a->blocked_t;
-                a->blocked_t += dt; /* keep trying (replan navmesh at 0.6s, relax step at 1.8s) */
-                if (prev_b < 0.6f && a->blocked_t >= 0.6f && !a->path_n && !a->path_wait && G.nav_ok)
+                a->blocked_t += dt; /* keep trying (replan navmesh at 0.6s, relax step at 1.8s, escape trap at 3.5s) */
+                if (!a->path_wait && G.nav_ok && ((prev_b < 0.6f && a->blocked_t >= 0.6f) || (prev_b < 2.4f && a->blocked_t >= 2.4f)))
                     move_to(a, a->goal[0], a->goal[1], a->goal[2]);
+                if (a->blocked_t >= 3.5f && a->path_n > 0 && a->path_i < a->path_n) {
+                    /* Escaped from an off-navmesh pocket / prop trap onto the nearest navmesh waypoint. */
+                    const f32 *wp = a->path[a->path_i];
+                    const f32 wdx = wp[0] - a->pos[0], wdy = wp[1] - a->pos[1];
+                    if (wdx * wdx + wdy * wdy <= 512.f * 512.f) {
+                        int gok = 0;
+                        f32 wgz = ground_any(col, wp[0], wp[1], wp[2], &gok);
+                        a->pos[0] = wp[0];
+                        a->pos[1] = wp[1];
+                        a->pos[2] = gok ? wgz + a->hover : wp[2];
+                        a->blocked_t = 0.f;
+                    }
+                } else if (a->blocked_t >= 4.0f && a->q_dir) {
+                    a->mode = MODE_IDLE;
+                    a->travel = TRAVEL_NONE;
+                    a->blocked_t = 0.f;
+                    a->timer = 1.f;
+                }
                 a->walk_w = 0.f;
             } else {
                 a->mode = MODE_IDLE; /* obstacle or unloaded terrain ahead */
@@ -3241,10 +3293,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             a->blocked_t = 0.f;
             a->pos[0] = nx;
             a->pos[1] = ny;
-            { /* down or up at no more than a run down a steep stair (a step in the ground is no jump) */
+            { /* down or up at no more than a run down a steep stair, never lagging underground on a steep rise */
                 const f32 adz = gz + a->hover - a->pos[2];
                 f32 up = adz, most = (adz < -40.f ? 420.f : v > 120.f ? v * 1.5f : 180.f) * dt;
-                a->pos[2] += up > most ? most : up < -most ? -most : up;
+                f32 step = up > most ? most : up < -most ? -most : up;
+                if (adz > 0.f && adz - step > 16.f) step = adz - 16.f;
+                a->pos[2] += step;
             }
             a->speed = v;
             a->blocked_t = 0.f;
@@ -4206,24 +4260,30 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         if (!a->combat_dead && ref_dead(a->ref_id)) osk_actors_command(a->ref_id, OSK_ACTOR_CMD_DIE); /* a script's doing */
         f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], dz = a->pos[2] - cam[2];
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (col && (a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n && !a->furn_state &&
-            !a->combat && !a->combat_dead && a->q_dir != 2 && !(a->q_dir == 1 && G.sets[a->set].flying) &&
+        if (col && (((a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n) ||
+                    (a->mode == MODE_TRAVEL && a->blocked_t > 0.25f)) &&
+            !a->furn_state && !a->combat && !a->combat_dead && a->q_dir != 2 && !(a->q_dir == 1 && G.sets[a->set].flying) &&
             (a->ground_t -= dt) <= 0.f) {
-            /* A1 + ground fix: standing actors re-probe once a second (staggered), because the statics they stand on
-             * (planks, docks, interior floors) can stream in after they were placed on the bare terrain */
+            /* A1 + ground fix: standing (or blocked) actors re-probe once a second (staggered), because the statics
+             * they stand on (planks, docks, interior floors) can stream in after they were placed on the bare terrain,
+             * and actors loaded from a save while buried under terrain must pop back onto the surface. */
             a->ground_t = 1.f;
             int gok = 0;
             /* near the placement spot probe from the placed z: an actor dropped onto the terrain before the dock / floor
              * it was placed on streamed in sits below that surface, out of reach of a probe from its feet */
             f32 hx = a->pos[0] - a->home[0], hy = a->pos[1] - a->home[1], zh = a->pos[2];
             if (hx * hx + hy * hy < 64.f * 64.f && a->home[2] > zh && a->home[2] - zh < 48.f) zh = a->home[2];
+            f32 tz = 0.f, tn[3];
+            const int buried = osk_collision_terrain_height(col, a->pos[0], a->pos[1], &tz, tn) &&
+                               tz > a->pos[2] + 8.f && tz - a->pos[2] < 256.f && !nav_supports_z(a->pos[0], a->pos[1], a->pos[2]);
             /* Use ground_any so actors on navmesh porches/bridges/upper floors are never pulled down onto terrain beneath. */
             f32 gz = ground_any(col, a->pos[0], a->pos[1], zh, &gok);
             if (gok) {
                 f32 target_z = gz + a->hover;
                 f32 dz = target_z - a->pos[2];
-                /* Snap up up to 96 u (newly streamed docks/bridges/floors); snap down up to 48 u (never drag through decks). */
-                if ((dz >= 0.f && dz < 96.f) || (dz < 0.f && dz > -48.f)) {
+                const f32 max_up = buried ? 256.f : 96.f;
+                /* Snap up up to 96 u (or 256 u when buried under terrain); snap down up to 48 u (never drag through decks). */
+                if ((dz >= 0.f && dz < max_up) || (dz < 0.f && dz > -48.f)) {
                     a->on_terrain = 1;
                     a->pos[2] = target_z;
                 }

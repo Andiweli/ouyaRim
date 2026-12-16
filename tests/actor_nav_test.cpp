@@ -289,6 +289,26 @@ static void real_data() {
     std::printf("riverwood HOST tickets: %zu requests drained in %d updates (budget %u expansions), update %.1f us mean, %.1f us max, "
                 "cache hits %u\n", tks.size(), frames, cfg.expansions_per_frame, frames ? upd_sum / frames : 0.0, upd_max, st->cache_hits);
     CHECK(pending == 0);
+
+    // Regression: off-navmesh recovery from the terrain ridge south of Riverwood's lumber mill log pile
+    // (20352, -43584, -96), where Gerdur & Ralof previously had no navmesh within 128 u and stayed stuck.
+    {
+        f32 stuck[3] = {20352.f, -43584.f, -96.f};
+        f32 house[3] = {21462.5f, -42048.1f, -122.f};
+        CHECK(!osk_nav_locate(stuck, nullptr)); // strict locate still reports off-navmesh
+        f32 pts[OSK_NAV_MAX_PATH][3];
+        u32 n = osk_nav_find_path(stuck, house, pts, OSK_NAV_MAX_PATH);
+        CHECK(n >= 2 && pts[0][2] < 0.f); // snaps to ground-level navmesh, not elevated mill deck (+90.6)
+        u32 tk = osk_nav_request(stuck, house);
+        CHECK(tk != 0);
+        int r = 0;
+        u32 tn = 0;
+        for (int f = 0; f < 120 && r == 0; f++) {
+            osk_nav_update(focus);
+            r = osk_nav_poll(tk, pts, OSK_NAV_MAX_PATH, &tn);
+        }
+        CHECK(r == 1 && tn >= 2 && pts[0][2] < 0.f);
+    }
     osk_nav_shutdown();
 }
 

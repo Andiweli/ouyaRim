@@ -273,37 +273,179 @@ private:
         for (int i = 0; i < seg; i++) emit(top, last[i], last[(i + 1) % seg], m, mat, layer_);
     }
 
-    // Convex hull from vertices + face planes (n.x + w = 0, n outward): per plane, take the vertices on
-    // the plane (furthest along n), order them around their centroid and fan.
+    // Convex hull from vertices: compute the watertight 3D convex hull directly from `vs` (Havok's stored
+    // planes in bhkConvexVerticesShape are offset/rounded and often have <3 vertices within a plane epsilon,
+    // which previously dropped main faces on thin shapes like farmhouseanimdoor01/02). Falls back to 2D hull
+    // when all vertices are coplanar.
     void convex(const std::vector<Vec3> &vs, const std::vector<std::array<f32, 4>> &planes, const M34 &m, u32 mat) {
-        if (vs.size() < 4) return;
-        f32 ext = 0;
-        for (auto &p : vs) ext = std::max({ext, std::fabs(p.x), std::fabs(p.y), std::fabs(p.z)});
-        f32 eps = 1e-3f * std::max(1.f, ext);
-        for (auto &pl : planes) {
-            Vec3 n = v3(pl[0], pl[1], pl[2]);
-            if (len(n) < 1e-6f) continue;
-            n = norm(n);
-            f32 mx = -1e30f;
-            for (auto &p : vs) mx = std::max(mx, dot(p, n));
-            std::vector<Vec3> on;
-            for (auto &p : vs)
-                if (dot(p, n) > mx - eps) on.push_back(p);
-            if (on.size() < 3) continue;
-            Vec3 c = v3(0, 0, 0);
-            for (auto &p : on) c = add(c, p);
-            c = mulv(c, 1.f / on.size());
-            Vec3 u = v3(0, 0, 0);
-            for (auto &p : on)
-                if (len(sub(p, c)) > len(u)) u = sub(p, c);
-            if (len(u) < 1e-9f) continue;
-            u = norm(u);
-            Vec3 w = cross(n, u);
-            std::sort(on.begin(), on.end(), [&](const Vec3 &A, const Vec3 &B) {
-                return std::atan2(dot(sub(A, c), w), dot(sub(A, c), u)) < std::atan2(dot(sub(B, c), w), dot(sub(B, c), u));
-            });
-            for (size_t i = 1; i + 1 < on.size(); i++) emit(on[0], on[i], on[i + 1], m, mat, layer_);
+        (void)planes;
+        if (vs.size() < 3) return;
+        struct D3 {
+            double x, y, z;
+        };
+        auto dsub = [](D3 a, D3 b) -> D3 { return {a.x - b.x, a.y - b.y, a.z - b.z}; };
+        auto dcross = [](D3 a, D3 b) -> D3 {
+            return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+        };
+        auto ddot = [](D3 a, D3 b) -> double { return a.x * b.x + a.y * b.y + a.z * b.z; };
+        auto dlen2 = [&](D3 a) -> double { return ddot(a, a); };
+
+        double ext = 0.0;
+        for (const auto &p : vs)
+            ext = std::max({ext, (double)std::fabs(p.x), (double)std::fabs(p.y), (double)std::fabs(p.z)});
+        const double scale = std::max(1.0, ext);
+        const double dup2 = (1e-5 * scale) * (1e-5 * scale);
+        std::vector<D3> pts;
+        pts.reserve(vs.size());
+        for (const auto &p : vs) {
+            D3 q{p.x, p.y, p.z};
+            bool dup = false;
+            for (const auto &e : pts)
+                if (dlen2(dsub(q, e)) <= dup2) { dup = true; break; }
+            if (!dup) pts.push_back(q);
         }
+        const int n = (int)pts.size();
+        if (n < 3) return;
+
+        // Pick initial non-collinear triangle (i0, i1, i2) maximizing span and area.
+        int i0 = 0;
+        for (int i = 1; i < n; i++)
+            if (pts[i].x < pts[i0].x) i0 = i;
+        int i1 = -1;
+        double best = 0.0;
+        for (int i = 0; i < n; i++) {
+            double d2 = dlen2(dsub(pts[i], pts[i0]));
+            if (d2 > best) { best = d2; i1 = i; }
+        }
+        if (i1 < 0 || best <= dup2) return;
+        D3 e01 = dsub(pts[i1], pts[i0]);
+        int i2 = -1;
+        best = 0.0;
+        for (int i = 0; i < n; i++) {
+            if (i == i0 || i == i1) continue;
+            double a2 = dlen2(dcross(e01, dsub(pts[i], pts[i0])));
+            if (a2 > best) { best = a2; i2 = i; }
+        }
+        if (i2 < 0 || best <= 1e-12 * scale * scale * scale * scale) return;
+
+        D3 n0 = dcross(e01, dsub(pts[i2], pts[i0]));
+        double n0len = std::sqrt(dlen2(n0));
+        n0 = {n0.x / n0len, n0.y / n0len, n0.z / n0len};
+
+        int i3 = -1;
+        best = 0.0;
+        for (int i = 0; i < n; i++) {
+            if (i == i0 || i == i1 || i == i2) continue;
+            double h = std::fabs(ddot(dsub(pts[i], pts[i0]), n0));
+            if (h > best) { best = h; i3 = i; }
+        }
+
+        auto emit_d = [&](int a, int b, int c) {
+            emit(v3((f32)pts[a].x, (f32)pts[a].y, (f32)pts[a].z),
+                 v3((f32)pts[b].x, (f32)pts[b].y, (f32)pts[b].z),
+                 v3((f32)pts[c].x, (f32)pts[c].y, (f32)pts[c].z), m, mat, layer_);
+        };
+
+        // Coplanar fallback: 2D convex hull in the plane of (i0, i1, i2).
+        if (i3 < 0 || best <= 1e-5 * scale) {
+            double e01len = std::sqrt(dlen2(e01));
+            D3 u = {e01.x / e01len, e01.y / e01len, e01.z / e01len};
+            D3 w = dcross(n0, u);
+            struct P2 { double x, y; int idx; };
+            std::vector<P2> p2(n);
+            for (int i = 0; i < n; i++) {
+                D3 d = dsub(pts[i], pts[i0]);
+                p2[i] = {ddot(d, u), ddot(d, w), i};
+            }
+            std::sort(p2.begin(), p2.end(), [](const P2 &a, const P2 &b) {
+                return a.x != b.x ? a.x < b.x : a.y < b.y;
+            });
+            auto cross2d = [](const P2 &o, const P2 &a, const P2 &b) {
+                return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+            };
+            std::vector<P2> hull;
+            for (const auto &p : p2) {
+                while (hull.size() >= 2 && cross2d(hull[hull.size() - 2], hull.back(), p) <= 0.0) hull.pop_back();
+                hull.push_back(p);
+            }
+            size_t lower = hull.size();
+            for (int i = n - 2; i >= 0; i--) {
+                while (hull.size() > lower && cross2d(hull[hull.size() - 2], hull.back(), p2[i]) <= 0.0) hull.pop_back();
+                hull.push_back(p2[i]);
+            }
+            if (hull.size() > 1) hull.pop_back();
+            for (size_t i = 1; i + 1 < hull.size(); i++) emit_d(hull[0].idx, hull[i].idx, hull[i + 1].idx);
+            return;
+        }
+
+        // Initial outward-oriented tetrahedron (i0, i1, i2, i3).
+        if (ddot(dsub(pts[i3], pts[i0]), n0) > 0.0) std::swap(i1, i2);
+        D3 interior = {(pts[i0].x + pts[i1].x + pts[i2].x + pts[i3].x) * 0.25,
+                       (pts[i0].y + pts[i1].y + pts[i2].y + pts[i3].y) * 0.25,
+                       (pts[i0].z + pts[i1].z + pts[i2].z + pts[i3].z) * 0.25};
+
+        struct Face {
+            int v[3];
+            D3 n;
+            double d;
+            bool alive;
+        };
+        std::vector<Face> faces;
+        faces.reserve((size_t)n * 4);
+        auto add_face = [&](int a, int b, int c) {
+            D3 cr = dcross(dsub(pts[b], pts[a]), dsub(pts[c], pts[a]));
+            double cl2 = dlen2(cr);
+            if (cl2 <= 1e-24 * scale * scale * scale * scale) return;
+            double cl = std::sqrt(cl2);
+            D3 fn = {cr.x / cl, cr.y / cl, cr.z / cl};
+            if (ddot(fn, dsub(interior, pts[a])) > 0.0) {
+                std::swap(b, c);
+                fn = {-fn.x, -fn.y, -fn.z};
+            }
+            faces.push_back({{a, b, c}, fn, ddot(fn, pts[a]), true});
+        };
+        add_face(i0, i1, i2);
+        add_face(i0, i3, i1);
+        add_face(i1, i3, i2);
+        add_face(i2, i3, i0);
+
+        // Process remaining vertices farthest-first for clean, monotonic hull expansion.
+        std::vector<int> order;
+        order.reserve((size_t)n);
+        for (int i = 0; i < n; i++)
+            if (i != i0 && i != i1 && i != i2 && i != i3) order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return dlen2(dsub(pts[a], interior)) > dlen2(dsub(pts[b], interior));
+        });
+
+        const double vis_eps = 1e-6 * scale;
+        std::vector<std::pair<int, int>> edges;
+        for (int idx : order) {
+            const D3 &p = pts[idx];
+            edges.clear();
+            bool any = false;
+            for (auto &f : faces) {
+                if (!f.alive) continue;
+                if (ddot(f.n, p) - f.d > vis_eps) {
+                    f.alive = false;
+                    any = true;
+                    edges.push_back({f.v[0], f.v[1]});
+                    edges.push_back({f.v[1], f.v[2]});
+                    edges.push_back({f.v[2], f.v[0]});
+                }
+            }
+            if (!any) continue;
+            // Horizon edges are directed edges (u, v) whose reverse (v, u) is not also in the deleted set.
+            for (const auto &e : edges) {
+                bool shared = false;
+                for (const auto &o : edges)
+                    if (o.first == e.second && o.second == e.first) { shared = true; break; }
+                if (!shared) add_face(e.first, e.second, idx);
+            }
+        }
+
+        for (const auto &f : faces)
+            if (f.alive) emit_d(f.v[0], f.v[1], f.v[2]);
     }
 
     static Vec3 rv3(Reader &r) {
