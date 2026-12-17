@@ -32,6 +32,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/collision.h"
+#include "game/scabbard.h"
 #include "platform/thread.h"
 #include "world/world.h"
 
@@ -215,6 +216,7 @@ typedef struct Actor {
     /* the weapon: what it is (AK_*), its attachment, in hand, being drawn (1) / in hand (2) / being put away (3) */
     u8 arm_kind, arm_out, arm_st, atk_clip, combat_soft, q_drawn;
     s8 arm_att;
+    u32 arm_scb; /* issue 4: the armed attachment's scabbard submeshes (osk_scabbard_mask), left on the sheath when drawn */
     u8 shod;                       /* something on the feet */
     u32 race, weapon;              /* RACE; the weapon carried (WEAP) */
     const OskAnimClip *ev_clip;    /* the clip whose events were last given out, and up to where */
@@ -1590,7 +1592,8 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             if (!osk_assets_find(key, NULL)) continue; /* weapon mesh not converted (actors_static.osk) */
             const int kind = arm_kind_of(al[i * 4 + 2]);
             if (kind && !a->weapon) a->weapon = al[i * 4 + 3];
-            if (kind && !a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)]) a->arm_kind = (u8)kind, a->arm_att = (s8)a->attach_count;
+            if (kind && !a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)])
+                a->arm_kind = (u8)kind, a->arm_att = (s8)a->attach_count, a->arm_scb = osk_scabbard_mask(key);
             a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
             a->att_bone[a->attach_count++] = (u16)b;
         }
@@ -4608,14 +4611,17 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) goto done;
-            u32 bone = a->att_bone[k];
+            u32 bone = a->att_bone[k], scb = 0;
             if (a->arm_out && a->arm_kind && (int)k == a->arm_att) {
                 const s16 hand = a->arm_kind == AK_BOW ? G.sets[a->set].off_bone : G.sets[a->set].hand_bone;
-                if (hand >= 0) bone = (u32)hand;
+                if (hand >= 0) bone = (u32)hand, scb = a->arm_scb;
             }
             mat34_mul(w, a->model[bone], aw);
+            f32 *sw = aw; /* issue 4: a drawn blade's scabbard stays on the sheath */
+            if (scb && (sw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16)) == NULL) goto done;
+            if (scb) mat34_mul(w, a->model[a->att_bone[k]], sw);
             for (u32 j = 0; j < n; j++) {
-                if (!emit(out, g, &subs[j], d, aw, NULL, NULL, shade)) goto done;
+                if (!emit(out, g, &subs[j], d, subs[j].submesh < 32 && (scb >> subs[j].submesh & 1) ? sw : aw, NULL, NULL, shade)) goto done;
                 attach++;
             }
         }
@@ -4732,14 +4738,18 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) return out->shadow_caster_count - start;
-            u32 bone = a->att_bone[k];
+            u32 bone = a->att_bone[k], scb = 0;
             if (a->arm_out && a->arm_kind && (int)k == a->arm_att) {
                 const s16 hand = a->arm_kind == AK_BOW ? G.sets[a->set].off_bone : G.sets[a->set].hand_bone;
-                if (hand >= 0) bone = (u32)hand;
+                if (hand >= 0) bone = (u32)hand, scb = a->arm_scb;
             }
             mat34_mul(w, a->model[bone], aw);
+            f32 *sw = aw; /* issue 4: as drawn */
+            if (scb && (sw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16)) == NULL) return out->shadow_caster_count - start;
+            if (scb) mat34_mul(w, a->model[a->att_bone[k]], sw);
             for (u32 j = 0; j < n; j++)
-                if (!emit_shadow_actor(out, g, &subs[j], aw, NULL)) return out->shadow_caster_count - start;
+                if (!emit_shadow_actor(out, g, &subs[j], subs[j].submesh < 32 && (scb >> subs[j].submesh & 1) ? sw : aw, NULL))
+                    return out->shadow_caster_count - start;
         }
     }
     return out->shadow_caster_count - start;

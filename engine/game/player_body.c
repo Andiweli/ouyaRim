@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "game/scabbard.h"
 #include "world/cull.h"
 
 #define BMAX_BONES 128
@@ -156,6 +157,7 @@ typedef struct BStatic {
     u64 key;
     OskResMesh res;
     f32 axis_tip[3]; /* blade tip in mesh space (largest bounds extent) */
+    u32 scb;         /* issue 4: the scabbard's submeshes (osk_scabbard_mask): left on the sheath while drawn */
     int ok;
 } BStatic;
 
@@ -527,6 +529,7 @@ static void static_load_key(BStatic *s, u64 key, const char *path) {
     }
     s->axis_tip[ax] = best;
     s->res = osk_res_mesh_acquire(key, 1e6f);
+    s->scb = osk_scabbard_mask(key);
     s->ok = 1;
     s->key = key;
 }
@@ -1057,7 +1060,8 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     return 1;
 }
 
-static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone, int solid) {
+/* `drop`: submesh bits left out (issue 4: the scabbard of a drawn weapon, or all but it) */
+static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone, int solid, u32 drop) {
     if (!s->ok || !s->res) return;
     const OskResSubmeshInfo *subs = NULL;
     u32 n = 0;
@@ -1067,7 +1071,9 @@ static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world
     if (!w) return;
     mat34_mul(rig_world, bone, w);
     for (u32 k = 0; k < n; k++)
-        if (!(solid && subs[k].pass == OSK_PASS_TRANSLUCENT) && emit(out, g, &subs[k], w, NULL)) B.st.draws++;
+        if (!(solid && subs[k].pass == OSK_PASS_TRANSLUCENT) && !(subs[k].submesh < 32 && (drop >> subs[k].submesh & 1)) &&
+            emit(out, g, &subs[k], w, NULL))
+            B.st.draws++;
 }
 
 u32 osk_body_shadows(OskShadowCap *out, u32 max) {
@@ -1108,11 +1114,13 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     }
     const int bow = B.stance == OSK_STANCE_BOW;
     int wb = B.weapon_drawn ? (bow ? r->shield_bone : r->weapon_bone) : r->sheath_bone; /* a bow is held in the left hand */
-    if (wb >= 0 && !(B.weapon_drawn && BH.magic[1])) emit_static(out, &B.weapon, w, r->model[wb], 0); /* M1: spell in hand */
-    if (r->shield_bone >= 0 && (B.weapon_drawn || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0);
-    if (bow && !fp && r->quiver_bone >= 0) emit_static(out, &B.quiver, w, r->model[r->quiver_bone], 0);
+    const u32 scb = B.weapon_drawn ? B.weapon.scb : 0; /* issue 4: the blade leaves its scabbard on the hip / back */
+    if (wb >= 0 && !(B.weapon_drawn && BH.magic[1])) emit_static(out, &B.weapon, w, r->model[wb], 0, scb); /* M1: spell in hand */
+    if (scb && !fp && r->sheath_bone >= 0) emit_static(out, &B.weapon, w, r->model[r->sheath_bone], 0, ~scb);
+    if (r->shield_bone >= 0 && (B.weapon_drawn || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0, 0);
+    if (bow && !fp && r->quiver_bone >= 0) emit_static(out, &B.quiver, w, r->model[r->quiver_bone], 0, 0);
     if (bow && B.weapon_drawn && r->weapon_bone >= 0 && (B.action == OSK_BODY_ACT_BOW_HOLD || (B.action == OSK_BODY_ACT_BOW_DRAW && B.action_t > 0.35f)))
-        emit_static(out, &B.arrow, w, r->model[r->weapon_bone], 1);
+        emit_static(out, &B.arrow, w, r->model[r->weapon_bone], 1, 0);
     B.st.build_us = (u32)(osk_time_us() - t0);
     return B.st.draws;
 }

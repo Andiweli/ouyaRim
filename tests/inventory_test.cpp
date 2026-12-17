@@ -11,8 +11,10 @@
 
 #include <osk/actors.h>
 #include <osk/records.h>
+#include <osk/records_ui.h>
 
 #include "asset/pak.h"
+#include "game/scabbard.h"
 #include "inventory/inventory.h"
 #include "ui/ui.h"
 #include "world/world.h"
@@ -105,7 +107,7 @@ static std::string build_pak() {
         misc(F("MISC"), sizeof(OskRecItem)), keym(F("KEYM"), sizeof(OskRecItem)), book(F("BOOK"), sizeof(OskRecBook)),
         alch(F("ALCH"), sizeof(OskRecAlch)), ingr(F("INGR"), sizeof(OskRecIngr)), slgm(F("SLGM"), sizeof(OskRecSlgm)),
         cont(F("CONT"), sizeof(OskRecCont)), lvli(F("LVLI"), sizeof(OskRecLvl)), otft(F("OTFT"), sizeof(OskRecOtft)),
-        npc(F("NPC_"), sizeof(OskRecNpc)), arma(F("ARMA"), sizeof(OskRecArma));
+        npc(F("NPC_"), sizeof(OskRecNpc)), arma(F("ARMA"), sizeof(OskRecArma)), invm(F("INVM"), sizeof(OskRecInvm));
     auto item = [&](const char *name, s32 value, f32 weight, const char *model = nullptr) {
         OskRecItem i{};
         i.name = strp.add(name);
@@ -188,10 +190,19 @@ static std::string build_pak() {
         t.inventory = npc.list({KEY, 1}, 2);
         npc.put(BANDIT_T, t);
     }
+    { /* issue 4: the inventory's scabbard bits, read by mesh key for the drawn weapons */
+        OskRecInvm r{};
+        r.model_key = osk_path_key("meshes/weapons/iron/longsword.nif"), r.hide = 1;
+        invm.put(IRON_SWORD, r);
+        r.model_key = osk_path_key("meshes/weapons/test.nif"), r.hide = 0;
+        invm.put(GREATSWORD, r);
+        r.model_key = osk_path_key("meshes/weapons/dagger.nif"), r.hide = 6;
+        invm.put(DAGGER, r);
+    }
     std::string path = test_tmp_path("inventory_records.osk");
     osk::PakWriter pw;
     CHECK(pw.open(path, 1));
-    for (Table *t : {&weap, &armo, &ammo, &misc, &keym, &book, &alch, &ingr, &slgm, &cont, &lvli, &otft, &npc, &arma}) {
+    for (Table *t : {&weap, &armo, &ammo, &misc, &keym, &book, &alch, &ingr, &slgm, &cont, &lvli, &otft, &npc, &arma, &invm}) {
         auto p = t->payload();
         CHECK(pw.add(osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, t->fourcc, 0), OSK_ASSET_RECORDS, p.data(), p.size()));
     }
@@ -869,6 +880,16 @@ static void test_real_data() {
                 st.tables, st.key_bytes >> 10, chest_n, t_chest, t_chest_warm, barrel_n, t_barrel, wolf_n, names);
 }
 
+static void test_scabbard() {
+    osk_scabbard_reset();
+    CHECK_EQ(osk_scabbard_mask(osk_path_key("meshes/weapons/iron/longsword.nif")), 1u);
+    CHECK_EQ(osk_scabbard_mask(osk_path_key("meshes/weapons/dagger.nif")), 6u);
+    CHECK_EQ(osk_scabbard_mask(osk_path_key("meshes/weapons/test.nif")), 0u); /* no scabbard: not kept */
+    CHECK_EQ(osk_scabbard_mask(osk_path_key("meshes/weapons/missing.nif")), 0u);
+    CHECK_EQ(osk_scabbard_mask(0), 0u);
+    osk_scabbard_reset();
+}
+
 int main() {
     std::string pak = build_pak();
     CHECK(osk_pak_mount(pak.c_str()) != nullptr);
@@ -880,6 +901,7 @@ int main() {
     test_world_items();
     test_ui_screens();
     test_timings();
+    test_scabbard();
     osk_items_shutdown();
     osk_pak_unmount_all();
     std::remove(pak.c_str());
