@@ -23,7 +23,8 @@
 #define SLEEP_W 0.25f
 #define SLEEP_S 0.5f
 #define MAX_TRIS 768
-#define CACHE_TRIS 64    /* triangles kept about an awake body */
+#define CACHE_TRIS 32    /* triangles kept about an awake body */
+#define CORNERS 16       /* of a hull's corners, the ones that touch the world */
 #define GATHER_US 300.f  /* triangle gathering a frame, at least one (over it a body keeps its old triangles; one with none waits) */
 #define FIND_US 900.f    /* contact finding a frame (over it a body keeps last frame's planes) */
 #define MAX_V 2400.f    /* units/s */
@@ -87,6 +88,7 @@ static struct {
     TriCache cache[OSK_PHYS_AWAKE];
     u32 gathers;              /* this frame */
     const OskCollisionWorld *col;
+    u32 frame_n;
 } P;
 
 /* ---------------------------------------------------------------- math */
@@ -261,12 +263,43 @@ u32 osk_phys_add(const OskPhysBody *def, const f32 world[12], u64 user, int wake
         b->ii[k] = 1.f / (I > lo ? I : (lo > 1e-6f ? lo : 1e-6f));
     }
     const f32 *v = P.verts + def->vert_first * 3u;
-    b->nc = (u8)def->vert_count;
-    for (u32 i = 0; i < def->vert_count; i++) {
+    f32 all[OSK_PHYS_MAX_VERTS][3];
+    const u32 nv = def->vert_count;
+    for (u32 i = 0; i < nv; i++) {
         const f32 o[3] = {v[i * 3] - def->com[0], v[i * 3 + 1] - def->com[1], v[i * 3 + 2] - def->com[2]};
-        mtv(b->rot, o, b->c[i]);
-        for (int k = 0; k < 3; k++) b->c[i][k] *= s;
+        mtv(b->rot, o, all[i]);
+        for (int k = 0; k < 3; k++) all[i][k] *= s;
     }
+    /* at most CORNERS of them touch the world: the extremes along each axis, then the farthest from those taken (the
+     * hull's shape, at half the cost of every corner on the Vita) */
+    u32 take[OSK_PHYS_MAX_VERTS], nt = 0;
+    u8 used[OSK_PHYS_MAX_VERTS] = {0};
+    if (nv <= CORNERS) for (u32 i = 0; i < nv; i++) take[nt++] = i;
+    else {
+        for (int a = 0; a < 6; a++) {
+            u32 m = 0;
+            for (u32 i = 1; i < nv; i++)
+                if ((a & 1) ? all[i][a >> 1] < all[m][a >> 1] : all[i][a >> 1] > all[m][a >> 1]) m = i;
+            if (!used[m]) used[m] = 1, take[nt++] = m;
+        }
+        while (nt < CORNERS) {
+            u32 m = 0;
+            f32 md = -1.f;
+            for (u32 i = 0; i < nv; i++) {
+                if (used[i]) continue;
+                f32 dmin = 1e30f;
+                for (u32 k = 0; k < nt; k++) {
+                    const f32 dx = all[i][0] - all[take[k]][0], dy = all[i][1] - all[take[k]][1], dz = all[i][2] - all[take[k]][2];
+                    const f32 d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < dmin) dmin = d2;
+                }
+                if (dmin > md) md = dmin, m = i;
+            }
+            used[m] = 1, take[nt++] = m;
+        }
+    }
+    b->nc = (u8)nt;
+    for (u32 i = 0; i < nt; i++) memcpy(b->c[i], all[take[i]], 12);
     b->r = def->radius * s, b->rr = 0.25f;
     b->fric = def->friction > 0.05f ? def->friction : 0.05f;
     b->rest = def->restitution < 0.f ? 0.f : def->restitution > 0.9f ? 0.9f : def->restitution;
@@ -755,6 +788,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     P.st.gather_us = P.st.find_us = 0.f;
     P.st.kept = P.st.reused = P.st.held = P.st.stale = 0;
     P.gathers = 0;
+    P.frame_n++;
     P.col = col;
     if (dt <= 0.f || !col) return;
     if (dt > 0.1f) dt = 0.1f;
@@ -784,7 +818,9 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 spd2 = dot3(b->v, b->v) * dt * dt;
         b->hold = 0;
         const int over = P.st.find_us >= FIND_US && b->cage; /* over budget: last frame's planes */
-        if (over || (b->cage && b->cage < 8 && dx * dx + dy * dy + dz * dz < 1.5f && spd2 < 0.6f && cqd > 0.99992f)) {
+        /* slow ones (resting, sliding, rolling) find their planes every other frame, half of them each frame */
+        const int slow = b->cage && b->cage < 2 && spd2 < 4.f && ((u32)(b - P.b) + P.frame_n) % 2u;
+        if (over || slow || (b->cage && b->cage < 8 && dx * dx + dy * dy + dz * dz < 1.5f && spd2 < 0.6f && cqd > 0.99992f)) {
             b->cage++;
             P.st.reused++;
         } else {
