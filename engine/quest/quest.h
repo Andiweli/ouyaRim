@@ -584,6 +584,10 @@ int osk_quest_rider_vehicle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[
 /* T-INTROVIS: clip key (anims pak) of the idle a script last played on `ref` with Actor.PlayIdle (quest_ai.osk IDLC:
  * clip derived from the idle's animation event). 0 = none or unknown. Cleared when the actor leaves its vehicle. */
 u64 osk_quest_actor_idle_clip(const OskQuestSys *qs, u32 ref);
+/* Issue #4: the package of `ref` uses floor furniture (a wounded / kneeling / lying marker): where its marker is (REFR
+ * convention: rot[2] = heading) and the loop clip (anims pak key) Skyrim plays there. 0 = not that kind of furniture. */
+int osk_quest_actor_furniture_idle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip);
+u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref); /* 0 = none */
 /* Real seconds since the current Actor.PlayIdle clip on `ref` began (keeps cart-exit clips synchronised across all
  * riders and the player even while a clip streams from disk). Returns -1 if `ref` has no active cart idle. */
 f32 osk_quest_actor_idle_elapsed(const OskQuestSys *qs, u32 ref);
