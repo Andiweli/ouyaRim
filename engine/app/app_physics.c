@@ -185,9 +185,24 @@ static void ref_world(const Cand *k, f32 out[12]) {
     if (c && k->ref_index < c->ref_count) memcpy(out, c->refs[k->ref_index].world, 48);
 }
 
+static u32 scripted[16], nscripted;
+static int is_scripted(u32 ref_form) {
+    for (u32 i = 0; i < nscripted; i++)
+        if (scripted[i] == ref_form) return 1;
+    return 0;
+}
+
+void app_phys_scripted(const u32 *ref_forms, u32 n) {
+    nscripted = n > 16u ? 16u : n;
+    if (nscripted) memcpy(scripted, ref_forms, nscripted * sizeof *scripted);
+    for (u32 i = M.nmv; i-- > 0;)
+        if (is_scripted(M.mv[i].ref_form)) moved_drop(i);
+}
+
 /* The body of candidate `ci` (made, asleep or awake, from where it lies). */
 static u32 body_of(u32 ci, int wake) {
     Cand *k = &M.cand[ci];
+    if (nscripted && is_scripted(k->ref_form)) return 0;
     if (k->moved < 0) {
         if (M.nmv >= MOVED_MAX) { /* forget the oldest thing that lies still out of reach (back to its placement) */
             u32 drop = MOVED_MAX;

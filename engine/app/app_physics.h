@@ -17,6 +17,9 @@ void app_phys_init(void);   /* after the paks are mounted: loads physics.osk (ab
 /* A shot's flight this frame (an arrow): the first loose thing it goes through is knocked along it (havok: the arrow's
  * momentum, about 0.1 kg at its speed, into the thing's mass). */
 void app_phys_through(const f32 from[3], const f32 to[3], const f32 vel[3]);
+/* Refs a script moves this frame (MoveTo, the intro's cart props): they follow the script, not physics (their bodies go,
+ * and none is made while they are listed). Replaces the list (max 16); call every frame. */
+void app_phys_scripted(const u32 *ref_forms, u32 n);
 int app_phys_near(void);
 void app_phys_shutdown(void);
 void app_phys_reset(void);  /* new game / load: every moved ref back to its placement */

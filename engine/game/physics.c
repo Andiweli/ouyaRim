@@ -23,6 +23,7 @@
 #define SLEEP_W 0.25f
 #define SLEEP_S 0.5f
 #define MAX_TRIS 768
+#define SPHERE_PL 3u     /* a ball keeps this many contact planes (the ground and a wall, a crate's floor and walls) */
 #define CACHE_TRIS 32    /* triangles kept about an awake body */
 #define CORNERS 16       /* of a hull's corners, the ones that touch the world */
 /* Work a frame, by count: the Vita's clock is a system call (~50 us), too dear to time each body with */
@@ -329,7 +330,7 @@ u32 osk_phys_add(const OskPhysBody *def, const f32 world[12], u64 user, int wake
 u32 osk_phys_add_sphere(f32 radius, f32 mass, const f32 world[12], u64 user) {
     Body *b = new_slot();
     if (!b) return OSK_PHYS_NONE;
-    b->user = user, b->sphere = 1, b->nc = 1;
+    b->user = user, b->sphere = 1, b->nc = SPHERE_PL; /* one point; its "corners" are the planes it touches at once */
     const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     memcpy(b->rot, I, sizeof I);
     place(b, world);
@@ -599,7 +600,10 @@ static int find_contacts(Body *b, f32 dt) {
         sz4[OSK_PHYS_MAX_VERTS] __attribute__((aligned(16)));
     q_to_mat(b->q, Rm);
     f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, vmax2 = 0.f;
-    for (u32 i = 0; i < b->nc; i++) {
+    const u32 ncp = b->sphere ? 1u : b->nc; /* (a ball: its middle, once) */
+    f32 spl[SPHERE_PL][4], svn[SPHERE_PL], sbest[SPHERE_PL];
+    u32 ns = 0;
+    for (u32 i = 0; i < ncp; i++) {
         f32 r[3];
         corner_world(b, Rm, i, r, p[i]);
         cross3(b->w, r, vc[i]);
@@ -611,8 +615,8 @@ static int find_contacts(Body *b, f32 dt) {
         sx4[i] = p[i][0], sy4[i] = p[i][1], sz4[i] = p[i][2];
         for (int k = 0; k < 3; k++) lo[k] = fminf(lo[k], p[i][k]), hi[k] = fmaxf(hi[k], p[i][k]);
     }
-    const u32 n4 = (b->nc + 3u) & ~3u;
-    for (u32 i = b->nc; i < n4; i++) sx4[i] = sx4[0], sy4[i] = sy4[0], sz4[i] = sz4[0]; /* (padding lanes, ignored) */
+    const u32 n4 = (ncp + 3u) & ~3u;
+    for (u32 i = ncp; i < n4; i++) sx4[i] = sx4[0], sy4[i] = sy4[0], sz4[i] = sz4[0]; /* (padding lanes, ignored) */
     /* a corner further than this above a plane cannot reach it this frame */
     const f32 bound = b->rr + SPEC + sqrtf(vmax2) * la, deep = b->rr + 24.f, pad = bound > deep ? bound : deep;
     for (int k = 0; k < 3; k++) lo[k] -= pad, hi[k] += pad;
@@ -644,47 +648,116 @@ static int find_contacts(Body *b, f32 dt) {
             vst1q_u32(mk, m4);
             lanes = (mk[0] & 1u) | (mk[1] & 2u) | (mk[2] & 4u) | (mk[3] & 8u);
 #endif
-            const u32 ge = g + 4u < b->nc ? g + 4u : b->nc;
+            const u32 ge = g + 4u < ncp ? g + 4u : ncp;
             for (u32 i = g; i < ge; i++) {
                 if (!(lanes >> (i - g) & 1u)) continue;
                 f32 s = dot3(ct->n, p[i]) - ct->d, sg = 1.f;
                 if (s < slo || s > shi) continue;
                 /* two-sided: the side the corner is on (a little behind still counts as in front: it sank, it did
-                 * not pass through); terrain only from above */
-                if (s < -(b->rr + 2.f) && !ct->terrain) s = -s, sg = -1.f;
+                 * not pass through); terrain only from above. A ball: its middle (one coming at a wall's back face is
+                 * not sunk through the front) */
+                if (s < -(b->sphere ? 2.f : b->rr + 2.f) && !ct->terrain) s = -s, sg = -1.f;
                 if (s < -deep || s >= best[i]) continue;
-                const f32 vn = dot3(vc[i], ct->n) * sg;
-                if (s > b->rr + SPEC + (vn < 0.f ? -vn * la : 0.f)) continue;
-                /* over the triangle (with the corner's radius to spare)? */
-                if (dot3(ct->e[0], p[i]) - ct->e[0][3] > slack || dot3(ct->e[1], p[i]) - ct->e[1][3] > slack ||
-                    dot3(ct->e[2], p[i]) - ct->e[2][3] > slack)
+                /* over the triangle (with the corner's radius to spare)? Not below its plane and past an edge: that corner
+                 * is beside the face, not on it (a head rolled against a block's side is not under its top: the
+                 * side's own face holds it; with the top's plane it went up 12 units in a substep) */
+                const f32 sk = s >= 0.f ? slack : 0.5f;
+                u32 ek = 3u;
+                f32 emax = 0.f;
+                for (u32 e = 0; e < 3u; e++) {
+                    const f32 ex = dot3(ct->e[e], p[i]) - ct->e[e][3];
+                    if (ex > emax) emax = ex, ek = e;
+                }
+                if (emax > sk) continue;
+                f32 nn[3] = {ct->n[0] * sg, ct->n[1] * sg, ct->n[2] * sg}, dist = s;
+                if (ek < 3u && s >= 0.f) { /* past an edge, above the face: it touches the edge, from the edge out (a ball
+                                            * rolls over a table's edge once its middle is past it) */
+                    dist = sqrtf(s * s + emax * emax);
+                    if (dist >= best[i]) continue;
+                    const f32 id = 1.f / dist;
+                    for (int k = 0; k < 3; k++) nn[k] = (nn[k] * s + ct->e[ek][k] * emax) * id;
+                }
+                const f32 vn = dot3(vc[i], nn);
+                if (dist > b->rr + SPEC + (vn < 0.f ? -vn * la : 0.f)) continue;
+                if (b->sphere) { /* the nearest planes that face different ways (one per wall it can touch) */
+                    u32 k = 0;
+                    while (k < ns && dot3(spl[k], nn) < 0.9f) k++;
+                    if (k == ns) { /* a new way: in place of the farthest when full */
+                        if (ns < SPHERE_PL) k = ns++;
+                        else {
+                            k = 0;
+                            for (u32 q = 1; q < ns; q++)
+                                if (sbest[q] > sbest[k]) k = q;
+                            if (dist >= sbest[k]) continue;
+                        }
+                    } else if (dist >= sbest[k]) continue;
+                    sbest[k] = dist, svn[k] = vn;
+                    spl[k][0] = nn[0], spl[k][1] = nn[1], spl[k][2] = nn[2], spl[k][3] = dot3(nn, p[i]) - dist + b->rr;
+                    if (ns == SPHERE_PL) { /* the farthest kept bounds what is still worth a look */
+                        f32 far = sbest[0];
+                        for (u32 q = 1; q < ns; q++) far = sbest[q] > far ? sbest[q] : far;
+                        best[i] = far;
+                    }
                     continue;
-                best[i] = s;
-                b->pl[i][0] = ct->n[0] * sg, b->pl[i][1] = ct->n[1] * sg, b->pl[i][2] = ct->n[2] * sg;
-                b->pl[i][3] = ct->d * sg + b->rr;
+                }
+                best[i] = dist;
+                b->pl[i][0] = nn[0], b->pl[i][1] = nn[1], b->pl[i][2] = nn[2];
+                b->pl[i][3] = dot3(nn, p[i]) - dist + b->rr;
                 b->vn[i] = vn;
             }
         }
     }
     b->pmask = 0;
+    if (b->sphere) {
+        for (u32 k = 0; k < ns; k++) memcpy(b->pl[k], spl[k], sizeof spl[k]), b->vn[k] = svn[k], b->pmask |= 1u << k;
+        return 1;
+    }
     for (u32 i = 0; i < b->nc; i++)
         if (best[i] < 1e29f) b->pmask |= 1u << i;
     return 1;
 }
 
-/* Is the point l (b's object space; a corner of radius rr) inside the convex planes pl[0..n)? Then which face it goes
- * out through and how deep: the face it came in by when lp (where it was a substep ago) shows one, else the nearest.
- * (A box's corner low on the ground driven into another's side is nearest that one's bottom and would be pushed down,
- * and the other box would drive over it.) */
-static int hull_in(const f32 *pl0, u32 n, const f32 l[3], const f32 *lp, f32 scale, f32 rr, u32 *mj, f32 *depth) {
-    f32 most = -1e30f;
-    u32 m = 0;
-    for (u32 j = 0; j < n; j++) {
-        const f32 *pl = pl0 + j * 4u, s = (pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * scale - rr;
-        if (s >= 0.f) return 0;
-        if (s > most) most = s, m = j;
+/* Is the point l (b's object space; a corner of radius rr) inside the convex planes pl[0..n)? Then the way out (on, unit,
+ * object space) and how deep.
+ * - The point outside some faces (within rr of them): it touches an edge or a corner, and the way out is from the
+ *   nearest point there, not along a face. (Each plane pushed out by rr makes a ball a cube: a head 11 units from a
+ *   crate wall's top edge sat on it.) For each two faces it is outside, the distance to their wedge (to the edge line
+ *   when it is between them): the most of those is the distance to the hull, or less, so a contact is never missed.
+ * - The centre inside every face: the face it came in by when lp (where it was a substep ago) shows one, else the
+ *   nearest. (A box's corner low on the ground driven into another's side is nearest that one's bottom and would be
+ *   pushed down, and the other box would drive over it.) */
+static int hull_in(const f32 *pl0, u32 n, const f32 l[3], const f32 *lp, f32 scale, f32 rr, f32 on[3], f32 *depth) {
+    f32 most = -1e30f, g[OSK_PHYS_MAX_PLANES];
+    u32 m = 0, out[8], nout = 0;
+    for (u32 j = 0; j < n && j < OSK_PHYS_MAX_PLANES; j++) {
+        const f32 *pl = pl0 + j * 4u;
+        g[j] = (pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * scale; /* the centre's height over face j */
+        if (g[j] >= rr) return 0;
+        if (g[j] > most) most = g[j], m = j;
+        if (g[j] > 0.f && nout < 8u) out[nout++] = j;
     }
-    *mj = m, *depth = -most;
+    if (nout) {
+        const f32 *pm = pl0 + m * 4u;
+        f32 dist = most, v[3] = {pm[0] * most, pm[1] * most, pm[2] * most};
+        for (u32 a = 0; a < nout; a++)
+            for (u32 b = a + 1u; b < nout; b++) {
+                const f32 *p1 = pl0 + out[a] * 4u, *p2 = pl0 + out[b] * 4u, g1 = g[out[a]], g2 = g[out[b]];
+                const f32 c = p1[0] * p2[0] + p1[1] * p2[1] + p1[2] * p2[2], s2 = 1.f - c * c;
+                if (s2 < 1e-4f) continue;
+                const f32 ka = (g1 - c * g2) / s2, kb = (g2 - c * g1) / s2; /* v = ka n1 + kb n2: n1.v = g1, n2.v = g2 */
+                if (ka <= 0.f || kb <= 0.f) continue;                        /* not between them: a face is nearest */
+                const f32 w[3] = {ka * p1[0] + kb * p2[0], ka * p1[1] + kb * p2[1], ka * p1[2] + kb * p2[2]};
+                const f32 d = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                if (d > dist) dist = d, v[0] = w[0], v[1] = w[1], v[2] = w[2];
+            }
+        if (dist >= rr) return 0;
+        const f32 iv = 1.f / dist;
+        on[0] = v[0] * iv, on[1] = v[1] * iv, on[2] = v[2] * iv;
+        *depth = rr - dist;
+        return 1;
+    }
+    const f32 *pm = pl0 + m * 4u;
+    on[0] = pm[0], on[1] = pm[1], on[2] = pm[2], *depth = rr - most;
     if (lp) { /* the face it crossed last on its way in: of those it moved inwards through, where it went in latest in
                * the substep (sp / (sp - sn): the fraction of the move at which it crossed) */
         f32 late = -1e30f;
@@ -698,7 +771,8 @@ static int hull_in(const f32 *pl0, u32 n, const f32 l[3], const f32 *lp, f32 sca
         }
         if (ej < n) {
             const f32 *pl = pl0 + ej * 4u;
-            *mj = ej, *depth = -((pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * scale - rr);
+            on[0] = pl[0], on[1] = pl[1], on[2] = pl[2];
+            *depth = -((pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * scale - rr);
         }
     }
     return 1;
@@ -710,7 +784,20 @@ static void pair(Body *a, Body *b) {
     q_to_mat(a->q, Ra), q_to_mat(b->q, Rb);
     const f32 *bp = b->def ? P.planes + b->def->plane_first * 4u : NULL;
     const u32 bn = b->def ? b->def->plane_count : 0u;
-    for (u32 i = 0; i < a->nc; i++) {
+    /* a hollow shape's pieces: a corner (a ball) may touch several at once (a crate's floor and a wall) */
+    u32 pfirst[8], pcount[8], npc = 1u;
+    pfirst[0] = 0u, pcount[0] = bn;
+    if (b->def && b->def->pieces > 1) {
+        npc = 0u;
+        for (u32 g = 0; g < bn && npc < 8u;) {
+            const u32 cnt = (u32)bp[g * 4u + 3];
+            if (!cnt || g + 1u + cnt > bn) break;
+            pfirst[npc] = g + 1u, pcount[npc++] = cnt;
+            g += 1u + cnt;
+        }
+    }
+    for (u32 i = 0; i < (a->sphere ? 1u : a->nc); i++)
+    for (u32 pc = 0; pc < (b->sphere ? 1u : npc); pc++) {
         f32 r[3], p[3], l[3], d[3] = {0};
         corner_world(a, Ra, i, r, p);
         f32 n[3], depth;
@@ -739,27 +826,10 @@ static void pair(Body *a, Body *b) {
                 mv(b->rot, ra, lp);
                 for (int k = 0; k < 3; k++) lp[k] = lp[k] / b->scale + b->com[k];
             }
-            /* inside the hull, or (a hollow shape) inside one of its pieces: the least deep */
-            u32 mj = 0;
-            depth = 1e30f;
-            if (b->def && b->def->pieces > 1) {
-                for (u32 g = 0; g < bn;) {
-                    const u32 cnt = (u32)bp[g * 4u + 3];
-                    if (!cnt || g + 1u + cnt > bn) break;
-                    u32 pj;
-                    f32 pd;
-                    if (hull_in(bp + (g + 1u) * 4u, cnt, l, have_lp ? lp : NULL, b->scale, a->rr, &pj, &pd) && pd < depth)
-                        depth = pd, mj = g + 1u + pj;
-                    g += 1u + cnt;
-                }
-            } else {
-                u32 pj;
-                f32 pd;
-                if (hull_in(bp, bn, l, have_lp ? lp : NULL, b->scale, a->rr, &pj, &pd)) depth = pd, mj = pj;
-            }
-            if (depth > 1e29f) continue;
-            const f32 *pl = bp + mj * 4u;
-            mtv(b->rot, pl, d); /* object -> inertia frame (rot^T n) */
+            /* inside the hull, or inside this piece of a hollow shape */
+            f32 on[3];
+            if (!hull_in(bp + pfirst[pc] * 4u, pcount[pc], l, have_lp ? lp : NULL, b->scale, a->rr, on, &depth)) continue;
+            mtv(b->rot, on, d); /* object -> inertia frame (rot^T n) */
             mv(Rb, d, n);
         }
         if (depth > 6.f) depth = 6.f;
@@ -834,7 +904,7 @@ static int shove(Body *b, const OskPhysChar *c, int apply) {
     f32 R[9];
     q_to_mat(b->q, R);
     int hit = 0;
-    for (u32 i = 0; i < b->nc; i++) {
+    for (u32 i = 0; i < (b->sphere ? 1u : b->nc); i++) {
         f32 r[3], p[3];
         corner_world(b, R, i, r, p);
         const f32 z = p[2] < lo ? lo : p[2] > hi ? hi : p[2];

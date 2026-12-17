@@ -1,5 +1,6 @@
 /* engine/game/physics: bodies fall, land flat, come to rest and sleep; tip over an edge; roll down a slope; stack;
- * are shoved by a walker; and cost little. */
+ * are shoved by a walker; balls touch edges as edges (a block's side, a table's edge, a crate's floor and wall at once);
+ * and cost little. */
 #include "game_test.h"
 
 #include "core/profile.h"
@@ -309,6 +310,64 @@ int main(void) {
         CHECK(fabsf(c[0] - 1500.f) < 12.f && fabsf(c[1] + 1500.f) < 12.f);
         osk_phys_matrix(crate, m);
         CHECK(m[10] > 0.95f); /* the crate stays upright */
+        /* 17: rolled across its floor into a wall it stays in: floor and wall hold it at once (one piece at a time, the
+         * wall it was pressed into let it in, then threw it out) */
+        osk_phys_remove(ball);
+        ident(m, 1500, -1500, 10.6f);
+        const u32 roll = osk_phys_add_sphere(8.f, 4.5f, m, 22);
+        osk_phys_push(roll, NULL, (const f32[3]){100.f, 0.f, 0.f});
+        f32 top = 0.f;
+        for (int fr = 0; fr < 120; fr++) {
+            osk_phys_step(w, 1.f / 60.f, NULL, 0);
+            osk_phys_sphere(roll, c, &r);
+            if (c[2] > top) top = c[2];
+        }
+        osk_phys_matrix(crate, m);
+        printf("physics: rolled into the crate's wall: at x %.1f (wall at %.1f), highest z %.1f\n", (double)(c[0] - m[3]),
+               18.0 - 8.0, (double)top);
+        CHECK(c[0] - m[3] < 18.f - 8.f + 1.f && top < 14.f);
+        CHECK(m[10] > 0.95f);
+        osk_phys_clear();
+    }
+    { /* 15: a ball rolled against a block's side stops there: it is beside the top face, not under it (Helgen's head went
+       * 12 units up through the block's top in a substep and flew) */
+        const f32 x0 = -1500, x1 = -1460, y0 = 1200, y1 = 1240, z1 = 30;
+        test_quad(w, (const f32[3]){x0, y0, z1}, (const f32[3]){x1, y0, z1}, (const f32[3]){x1, y1, z1}, (const f32[3]){x0, y1, z1}, 103);
+        test_quad(w, (const f32[3]){x0, y0, 0}, (const f32[3]){x0, y1, 0}, (const f32[3]){x0, y1, z1}, (const f32[3]){x0, y0, z1}, 103);
+        test_quad(w, (const f32[3]){x1, y0, 0}, (const f32[3]){x1, y1, 0}, (const f32[3]){x1, y1, z1}, (const f32[3]){x1, y0, z1}, 103);
+        test_quad(w, (const f32[3]){x0, y0, 0}, (const f32[3]){x1, y0, 0}, (const f32[3]){x1, y0, z1}, (const f32[3]){x0, y0, z1}, 103);
+        test_quad(w, (const f32[3]){x0, y1, 0}, (const f32[3]){x1, y1, 0}, (const f32[3]){x1, y1, z1}, (const f32[3]){x0, y1, z1}, 103);
+        f32 m[12], c[3], r, top = 0.f;
+        ident(m, -1560, 1220, 8.f);
+        const u32 h = osk_phys_add_sphere(8.f, 4.5f, m, 15);
+        osk_phys_push(h, NULL, (const f32[3]){150.f, 0.f, 0.f});
+        for (int fr = 0; fr < 90; fr++) {
+            osk_phys_step(w, 1.f / 60.f, NULL, 0);
+            osk_phys_sphere(h, c, &r);
+            if (c[2] > top) top = c[2];
+        }
+        printf("physics: a ball rolled into a block's side: highest z %.1f (on the ground: 8), x %.1f (side at %.1f)\n",
+               (double)top, (double)c[0], (double)(x0 - 8.f));
+        CHECK(top < 11.f && c[0] < x0 - 7.f);
+        osk_phys_remove(h);
+    }
+    { /* 16: a ball on a table top with its middle just past the edge rolls off; just inside, it stays */
+        test_quad(w, (const f32[3]){-1800, 1500, 40}, (const f32[3]){-1700, 1500, 40}, (const f32[3]){-1700, 1600, 40},
+                  (const f32[3]){-1800, 1600, 40}, 104);
+        f32 m[12], c[3], r;
+        ident(m, -1700 + 3.f, 1550, 48.05f);
+        const u32 off = osk_phys_add_sphere(8.f, 2.f, m, 16);
+        ident(m, -1700 - 3.f, 1520, 48.05f);
+        const u32 on = osk_phys_add_sphere(8.f, 2.f, m, 17);
+        run(w, 1.f, NULL, 0);
+        osk_phys_sphere(off, c, &r);
+        const f32 zoff = c[2];
+        osk_phys_sphere(on, c, &r);
+        printf("physics: on a table's edge: middle 3 past it, at z %.1f (fell: 8); 3 inside, at z %.1f (stays: 48)\n",
+               (double)zoff, (double)c[2]);
+        CHECK(zoff < 20.f);
+        CHECK_NEAR(c[2], 48.f, 1.f);
+        osk_phys_remove(off), osk_phys_remove(on);
     }
     TEST_REPORT();
     return g_failures != 0;

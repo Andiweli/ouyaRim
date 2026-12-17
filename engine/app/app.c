@@ -5074,6 +5074,9 @@ static void moved_props_frame(void) {
         }
     }
     osk_world_set_moved_refs(mr, n);
+    u32 ids[16];
+    for (u32 i = 0; i < n; i++) ids[i] = mr[i].form_id;
+    app_phys_scripted(ids, n); /* the script carries them (Skyrim keyframes the body): no physics of their own */
 }
 
 /* T-INTROVIS: the player riding a quest vehicle (MQ101 prisoner cart). Skyrim plays IdleCartPrisonerCIdle on the player:
