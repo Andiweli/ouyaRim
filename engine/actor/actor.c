@@ -3450,10 +3450,10 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if (a->q_dir) {
         f32 gx = a->q_goal[0] - a->pos[0], gy = a->q_goal[1] - a->pos[1];
         f32 rx = a->q_goal[0] - a->q_req[0], ry = a->q_goal[1] - a->q_req[1];
-        /* T-QUEST2: hysteresis over the travel arrival tolerance (48 units): with the 32-unit minimum radius an actor that
-         * arrived 32..48 units off went idle, was "far" again and restarted the walk every few frames (stop-start
-         * jitter in the MQ101 intro: thousands of re-directed walks per minute) */
-        f32 stay = a->q_radius + (a->q_exact ? 40.f : 64.f);
+        /* T-QUEST2: hysteresis over the travel arrival tolerance (12 exact / 48 non-exact): keep a 24 / 64 floor so
+         * tiny package radii don't stop-start jitter, while matching quest_ai.c's walker_step arrival tolerance
+         * (max(radius, 64)) for larger radii like 105..150 (MQ101 Hadvar/Ralof Keep courtyard packages). */
+        f32 stay = a->q_exact ? (a->q_radius > 24.f ? a->q_radius : 24.f) : (a->q_radius > 64.f ? a->q_radius : 64.f);
         int far = gx * gx + gy * gy > stay * stay;
         int moved = rx * rx + ry * ry > 128.f * 128.f; /* following a moving goal: re-plan every 128 units */
         if (!far) a->q_tries = 0;
@@ -4751,12 +4751,24 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                     continue;
                 }
                 if (a->rag) rag_drop(a), a->rag = RAG_NONE, a->model_valid = 0; /* a body put somewhere else falls there */
+                if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
                 memcpy(a->pos, qst.pos, sizeof a->pos);
                 memcpy(a->home, qst.pos, sizeof a->home);
                 memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
+                memcpy(a->goal, qst.pos, sizeof a->goal);
+                memcpy(a->target, qst.pos, sizeof a->target);
                 a->heading = qst.heading;
                 a->q_moved = 1;
                 a->path_n = 0;
+                a->path_i = 0;
+                a->path_wait = 0;
+                a->mode = MODE_IDLE;
+                a->travel = TRAVEL_NONE;
+                a->q_req[0] = a->q_req[1] = a->q_req[2] = 1e30f;
+                a->q_tries = 0;
+                a->q_retry_t = 0.f;
+                a->blocked_t = 0.f;
+                a->hidden_t = 0.f;
             }
         }
     }

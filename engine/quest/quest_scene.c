@@ -104,19 +104,38 @@ int osk_quest_actor_in_scene(const OskQuestSys *qs, u32 ref) {
     return 0;
 }
 
-/* First INFO of `topic` whose conditions pass for speaker. */
-static u32 pick_info(OskQuestSys *qs, u32 quest, u32 topic, u32 speaker) {
+/* First INFO of `topic` whose conditions pass for speaker; handles OSK_INFO_F_RANDOM / RANDOM_END groups
+ * and avoids repeating `avoid_info` back-to-back in looping scene dialogue when another candidate passes. */
+static u32 pick_info(OskQuestSys *qs, u32 quest, u32 topic, u32 speaker, u32 avoid_info) {
     const OskRecDial *d = qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, topic) : NULL;
     if (!d || !qs->t.info) return 0;
     const u32 *infos = osk_rec_list(qs->t.dial, d->infos, 1);
     OskCondCtx ctx = {d->quest ? d->quest : quest, speaker, OSK_PLAYER_REF, NULL, 0, 1};
+    u32 cand[32], ncand = 0;
     for (u32 i = 0; i < d->infos.count; i++) {
         const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, infos[i]);
         if (!in) continue;
-        if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(qs, infos[i])) continue;
-        if (osk_quest_cond_eval(qs, in->cond, &ctx)) return infos[i];
+        const int is_rand = (in->flags & OSK_INFO_F_RANDOM) != 0;
+        const int is_rand_end = (in->flags & OSK_INFO_F_RANDOM_END) != 0;
+        if (ncand && !is_rand) break;
+        if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(qs, infos[i])) {
+            if (ncand && is_rand_end) break;
+            continue;
+        }
+        if (osk_quest_cond_eval(qs, in->cond, &ctx)) {
+            if (!is_rand) return infos[i];
+            if (ncand < OSK_ARRAY_COUNT(cand)) cand[ncand++] = infos[i];
+            if (is_rand_end) break;
+        } else if (ncand && is_rand_end) {
+            break;
+        }
     }
-    return 0;
+    if (!ncand) return 0;
+    if (ncand == 1) return cand[0];
+    qs->rng = qs->rng * 1664525u + 1013904223u;
+    u32 idx = (qs->rng >> 8) % ncand;
+    if (avoid_info && cand[idx] == avoid_info) idx = (idx + 1u) % ncand;
+    return cand[idx];
 }
 
 u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref) {
@@ -130,7 +149,7 @@ u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref) {
 }
 
 void osk_q_say(OskQuestSys *qs, u32 speaker, u32 topic) {
-    const u32 info = speaker && topic ? pick_info(qs, 0, topic, speaker) : 0;
+    const u32 info = speaker && topic ? pick_info(qs, 0, topic, speaker, 0) : 0;
     if (!info) return;
     if (qs->cfg.hooks.scene_line) qs->cfg.hooks.scene_line(qs->cfg.hooks.user, speaker, topic, info);
     osk_quest_note_dialogue(qs, 0, info);
@@ -152,18 +171,37 @@ static f32 line_estimate(const OskQuestSys *qs, u32 info) {
     return t < 1.5f ? 1.5f : t;
 }
 
-static void start_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a) {
-    r->act[i] = SA_RUNNING;
-    r->act_left[i] = 0;
-    r->act_info[i] = 0;
-    if (a->type == OSK_SCEN_ACT_TIMER) { r->act_left[i] = a->timer > 0 ? a->timer : 1.f; return; }
-    if (a->type != OSK_SCEN_ACT_DIALOGUE) return; /* package: runs until its end phase */
+static f32 loop_delay(OskQuestSys *qs, const SceneRun *r, const OskRecScen *s, u32 i) {
+    f32 dmin = 3.f, dmax = 6.f;
+    const OskRecScax *x = qs->t.scax ? (const OskRecScax *)osk_rec_find(qs->t.scax, r->scene) : NULL;
+    if (x && x->actions.count == s->actions.count && i < x->actions.count) {
+        const OskRecSceneActionX *ax = (const OskRecSceneActionX *)osk_rec_list(qs->t.scax, x->actions, 4);
+        if (ax && ax[i].delay_min > 0.f) dmin = ax[i].delay_min;
+        if (ax && ax[i].delay_max >= dmin) dmax = ax[i].delay_max;
+        else dmax = dmin;
+    }
+    if (dmin < 0.5f) dmin = 0.5f;
+    if (dmax < dmin) dmax = dmin;
+    qs->rng = qs->rng * 1664525u + 1013904223u;
+    const f32 frac = (f32)((qs->rng >> 8) & 0xFFFFu) / 65535.f;
+    return dmin + frac * (dmax - dmin);
+}
+
+static int scene_dialogue_speaking(const SceneRun *r, const OskRecScen *s, const OskRecSceneAction *a, u32 except) {
+    for (u32 j = 0; j < s->actions.count && j < OSK_Q_SCENE_ACTIONS; j++)
+        if (j != except && r->act[j] == SA_RUNNING && a[j].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[j] != 0)
+            return 1;
+    return 0;
+}
+
+static void start_dialogue_line(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a, u32 avoid_info) {
     u32 speaker = a->actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a->actor) : 0;
-    u32 info = a->topic ? pick_info(qs, s->quest, a->topic, speaker) : 0;
-    if (!info) { r->act[i] = SA_DONE; return; }
+    u32 info = a->topic ? pick_info(qs, s->quest, a->topic, speaker, avoid_info) : 0;
+    if (!info) { r->act[i] = SA_DONE; r->act_info[i] = 0; return; }
     f32 dur = 0;
     if (qs->cfg.hooks.scene_line) dur = qs->cfg.hooks.scene_line(qs->cfg.hooks.user, speaker, a->topic, info);
     if (dur <= 0) { dur = line_estimate(qs, info); OSK_APPROX("scene.line_estimate"); }
+    r->act[i] = SA_RUNNING;
     r->act_left[i] = dur;
     osk_trace("line", "scene %08X act %u speaker %08X info %08X %.2fs", (unsigned)r->scene, (unsigned)a->index, (unsigned)speaker,
               (unsigned)info, (double)dur);
@@ -176,9 +214,30 @@ static void start_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 
     }
 }
 
+static void start_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a,
+                         const OskRecSceneAction *all, u32 *loop_n) {
+    r->act[i] = SA_RUNNING;
+    r->act_left[i] = 0;
+    r->act_info[i] = 0;
+    if (a->type == OSK_SCEN_ACT_TIMER) { r->act_left[i] = a->timer > 0 ? a->timer : 1.f; return; }
+    if (a->type != OSK_SCEN_ACT_DIALOGUE) return; /* package: runs until its end phase */
+    if ((a->flags & OSK_SCEN_AF_LOOPING) && a->topic) {
+        const u32 ord = loop_n ? (*loop_n)++ : 0;
+        if (ord > 0 || scene_dialogue_speaking(r, s, all, i)) {
+            /* Stagger concurrent looping speakers in the same phase (e.g. Hadvar & Ralof outside Helgen Keep) */
+            const f32 d = loop_delay(qs, r, s, i);
+            r->act[i] = SA_LOOP_WAIT;
+            r->act_left[i] = d * 0.5f + (f32)ord * 2.f;
+            return;
+        }
+    }
+    start_dialogue_line(qs, r, s, i, a, 0);
+}
+
 static void finish_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a) {
-    if (r->act[i] != SA_RUNNING) { r->act[i] = SA_DONE; return; }
+    const int was_running = r->act[i] == SA_RUNNING;
     r->act[i] = SA_DONE;
+    if (!was_running) return;
     if (a->type == OSK_SCEN_ACT_PACKAGE) osk_q_ai_scene_action_end(qs, r->scene, i);
     if (r->act_info[i] && qs->bind) {
         u32 speaker = a->actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a->actor) : 0;
@@ -192,8 +251,18 @@ static void enter_phase(OskQuestSys *qs, SceneRun *r, const OskRecScen *s) {
     r->phase_started = 1;
     if (qs->bind) osk_script_run_fragment(qs->vm, qs->bind, r->scene, OSK_SCR_FK_PHASE_BEGIN, (u16)r->phase);
     const OskRecSceneAction *a = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
-    for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
-        if (a[i].start_phase == (u32)r->phase && r->act[i] == SA_IDLE) start_action(qs, r, s, i, &a[i]);
+    u32 loop_n = 0;
+    for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
+        if (r->act[i] != SA_IDLE) continue;
+        const int starts_here = a[i].start_phase == (u32)r->phase;
+        /* When earlier phases were skipped by start conditions (e.g. MQ101DragonAttackSceneDToKeep phases 0..2
+         * skipped when stage 190 is already done), any package / looping dialogue / standing headtrack action whose
+         * [start_phase, end_phase] spans into this phase must still start so actors receive their scene packages. */
+        const int spans_from_skipped = a[i].start_phase < (u32)r->phase && a[i].end_phase >= (u32)r->phase &&
+            (a[i].type == OSK_SCEN_ACT_PACKAGE ||
+             (a[i].type == OSK_SCEN_ACT_DIALOGUE && ((a[i].flags & OSK_SCEN_AF_LOOPING) || !a[i].topic)));
+        if (starts_here || spans_from_skipped) start_action(qs, r, s, i, &a[i], a, &loop_n);
+    }
 }
 
 static void finish_scene(OskQuestSys *qs, SceneRun *r) {
@@ -338,6 +407,14 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         r->phase_time += dt;
         int busy = 0, busy_timed = 0, greeting = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
+            if (r->act[i] == SA_LOOP_WAIT) {
+                r->act_left[i] -= dt;
+                if (r->act_left[i] <= 0.f) {
+                    if (scene_dialogue_speaking(r, s, a, i)) r->act_left[i] = 1.f;
+                    else start_dialogue_line(qs, r, s, i, &a[i], r->act_info[i]);
+                }
+                continue;
+            }
             if (r->act[i] != SA_RUNNING) continue;
             if (a[i].type == OSK_SCEN_ACT_PACKAGE) {
                 int blocking = 0, st = osk_q_ai_scene_action(qs, r->scene, i, &a[i], &blocking);
@@ -350,16 +427,28 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 }
                 continue;
             }
+            const int looping = a[i].type == OSK_SCEN_ACT_DIALOGUE && (a[i].flags & OSK_SCEN_AF_LOOPING) != 0;
             r->act_left[i] -= dt;
             /* a line ends when its speaker stops talking (voice file + padding), at most 15 s past its plan */
             if (r->act_left[i] <= 0 && a[i].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[i] && r->act_left[i] > -15.f &&
                 qs->cfg.hooks.line_busy && a[i].actor >= 0 &&
                 qs->cfg.hooks.line_busy(qs->cfg.hooks.user, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) {
-                if (a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
+                if (!looping && a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
                 continue;
             }
-            if (r->act_left[i] <= 0) finish_action(qs, r, s, i, &a[i]);
-            else if (a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
+            if (r->act_left[i] <= 0) {
+                if (looping && a[i].topic) {
+                    if (r->act_info[i] && qs->bind) {
+                        u32 speaker = a[i].actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor) : 0;
+                        OskScriptValue arg = osk_script_obj(speaker, 0);
+                        osk_script_run_fragment_args(qs->vm, qs->bind, r->act_info[i], OSK_SCR_FK_END, 0, &arg, 1);
+                    }
+                    r->act[i] = SA_LOOP_WAIT;
+                    r->act_left[i] = loop_delay(qs, r, s, i);
+                } else {
+                    finish_action(qs, r, s, i, &a[i]);
+                }
+            } else if (!looping && a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
         }
         dt = 0;
         int done;
@@ -397,7 +486,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         }
         if (!done) return;
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
-            if (r->act[i] == SA_RUNNING && a[i].end_phase <= (u32)r->phase) finish_action(qs, r, s, i, &a[i]);
+            if ((r->act[i] == SA_RUNNING || r->act[i] == SA_LOOP_WAIT) && a[i].end_phase <= (u32)r->phase)
+                finish_action(qs, r, s, i, &a[i]);
         const u32 stack = qs->bind ? osk_script_run_fragment(qs->vm, qs->bind, r->scene, OSK_SCR_FK_PHASE_END, (u16)r->phase) : 0;
         if (!r->scene) return; /* the fragment stopped the scene */
         /* (MQ101: "the key is Ralof's" is set at the end of one phase, and the next two go by it) */

@@ -1385,7 +1385,7 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     if (n > 0 && qs->n_oninit != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oninit, NULL, 0);
     /* a placed ref first touched (trigger, activation, property) while its cell is loaded: its scripts get the OnLoad
      * the cell load would have sent (trigger scripts cache their quest there), queued before the touching event */
-    if (n > 0 && osk_q_refl(qs, form) && osk_q_ref_loaded(qs, form)) {
+    if (n > 0 && (osk_q_refl(qs, form) || osk_q_trig_row(qs, form) >= 0) && osk_q_ref_loaded(qs, form)) {
         /* T-QUEST2: + OnCellLoad (puzzle pieces set their state there; disabled refs get it too, not OnLoad) */
         if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, form))
             osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_onload, NULL, 0);

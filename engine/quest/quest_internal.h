@@ -75,7 +75,7 @@ int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
 /* Q2 scenes */
 #define OSK_Q_MAX_SCENES 32
 #define OSK_Q_SCENE_ACTIONS 320 /* MQ101 execution scene: 251 actions */
-enum { SA_IDLE = 0, SA_RUNNING = 1, SA_DONE = 2 };
+enum { SA_IDLE = 0, SA_RUNNING = 1, SA_DONE = 2, SA_LOOP_WAIT = 3 };
 typedef struct SceneRun {
     u32 scene;              /* 0 = free */
     s32 phase;              /* current phase index */
@@ -150,7 +150,7 @@ typedef struct AiActor {
     /* Swept trigger-volume tracking: last checked position and space so fast movement never tunnels thin triggers. */
     f32 trig_prev[3];
     u32 trig_prev_space;
-    u8 trig_prev_valid;
+    u8 trig_prev_valid, trig_prev_place;
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; u16 tick, inside; } AiTrigIn; /* T-QUEST8: tick: checks since the last OnTrigger; inside: a script wants OnTrigger */
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; f32 x, y, r2; } AiTrigCell; /* sorted by (space, gx, gy); a circle around the volume */
@@ -314,7 +314,7 @@ struct OskQuestSys {
     f32 player_trig_prev[3];
     u32 player_trig_space;
     u8 player_trig_valid;
-    struct { u32 trig, quest; s32 stage, prereq; f32 age; u8 was_disabled; } pending_trigs[24]; /* crossed before prereq or EnableNoWait */
+    struct { u32 trig, quest, actor; s32 stage, prereq; f32 age; u8 was_disabled; } pending_trigs[24]; /* crossed before prereq or EnableNoWait */
     u32 npending_trigs;
     AiTrigCell trig_grid[OSK_Q_TRIG_GRID];
     u32 ntrig_grid;

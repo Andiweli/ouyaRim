@@ -107,6 +107,7 @@ static int proc_completes(u8 proc) {
     case OSK_AIPROC_ACTIVATE: case OSK_AIPROC_ACQUIRE: case OSK_AIPROC_SAY: case OSK_AIPROC_SHOUT:
     case OSK_AIPROC_FORCE_GREET: case OSK_AIPROC_LOCK_DOORS: case OSK_AIPROC_UNLOCK_DOORS: case OSK_AIPROC_FIND:
     case OSK_AIPROC_FLEE: case OSK_AIPROC_USE_WEAPON: case OSK_AIPROC_USE_MAGIC: case OSK_AIPROC_DIALOGUE_ACTIVATE:
+    case OSK_AIPROC_FLIGHT_GRAB:
         return 1;
     default: return 0;
     }
@@ -560,6 +561,12 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         a->kind = OSK_QAI_DIR_GOTO;
         a->radius = rad > 512.f ? rad : 1400.f;
         break;
+    case OSK_AIPROC_FLIGHT_GRAB:
+        a->target = tgt_ref;
+        if (have_tgt) { memcpy(a->goal, tgt.pos, 12); a->goal_world = tgt.world; a->goal_cell = tgt.cell; a->kind = OSK_QAI_DIR_GOTO; }
+        else if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; a->kind = OSK_QAI_DIR_GOTO; }
+        a->radius = arrive;
+        break;
     case OSK_AIPROC_USE_WEAPON: case OSK_AIPROC_USE_MAGIC: case OSK_AIPROC_KEEP_EYE_ON:
         a->target = tgt_ref;
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; }
@@ -620,7 +627,7 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
         const u8 place = r ? (u8)RS_PLACE(r->flags) : 0;
         if (place != a->place) {
             a->place_t += dt;
-            if (dist2d(at, cur->pos) > 64.f && a->place_t < 1.f) return 0;
+            if (dist2d(at, cur->pos) > 64.f && a->place_t < 1.5f) return 0;
             a->place = place;
             a->place_t = 0.f;
         }
@@ -1172,10 +1179,29 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
                  * keep moving at run speed through the door instead of freezing outside! */
                 near = 1;
                 a->speed = 2;
-            } else if (same && dest_same && (!me.world || d < 4000.f) &&
-                       dist2d(them.pos, a->goal) < dist2d(me.pos, a->goal) + 256.f) {
-                near = 1;
-                a->speed = d > behind ? 2 : p ? p->speed : 0;
+            } else if (same && dest_same && (!me.world || d < 4000.f)) {
+                /* Escorted target is NOT behind when:
+                 *  1. closer to the escort destination than the escort (classic check), OR
+                 *  2. outside the rear cone relative to (me -> goal) (handles the player running PAST the escort
+                 *     destination into Helgen Keep courtyard or rounding a building corner like the Helgen wall bend
+                 *     at MQ101DragonAttack stages 164/170/190!), OR
+                 *  3. ahead along the escort's current path waypoint. */
+                const f32 gx = a->goal[0] - me.pos[0], gy = a->goal[1] - me.pos[1];
+                const f32 glen = sqrtf(gx * gx + gy * gy);
+                const f32 vx = them.pos[0] - me.pos[0], vy = them.pos[1] - me.pos[1];
+                int ahead = dist2d(them.pos, a->goal) < glen + 256.f;
+                if (!ahead && glen > 1.f && d > 1.f && (vx * gx + vy * gy) > -0.25f * d * glen) ahead = 1;
+                if (!ahead && a->iwp < a->nwp) {
+                    const f32 wx = a->wp[a->iwp][0] - me.pos[0], wy = a->wp[a->iwp][1] - me.pos[1];
+                    if (vx * wx + vy * wy > 0.f) ahead = 1;
+                }
+                if (ahead) {
+                    near = 1;
+                    a->speed = d > behind ? 2 : p ? p->speed : 0;
+                } else {
+                    near = d < wait;
+                    a->speed = p ? p->speed : 0;
+                }
             } else {
                 near = same && d < wait;
                 a->speed = p ? p->speed : 0;
@@ -1250,6 +1276,9 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         break;
     case OSK_AIPROC_FLEE:
         fin = a->t >= 10.f;
+        break;
+    case OSK_AIPROC_FLIGHT_GRAB:
+        fin = a->kind != OSK_QAI_DIR_GOTO || move_step(qs, a, dt, a->radius) || a->t >= 10.f;
         break;
     case OSK_AIPROC_FORCE_GREET: {
         /* T-QUEST8: until the player is at the trigger location the NPC hangs out at its wait location */
@@ -1792,9 +1821,19 @@ static int trig_wants_inside(OskQuestSys *qs, u32 trig) {
     return 0;
 }
 static const OskScrBindProp *bind_prop(const OskQuestSys *qs, u32 form, u32 name);
-static void pending_trig_record(OskQuestSys *qs, u32 form, u32 quest, s32 stage, s32 prereq, u8 was_disabled) {
+static int trig_actor_matches(OskQuestSys *qs, u32 form, u32 ref) {
+    if (ref == OSK_PLAYER_REF) return 1;
+    if (!qs->bind || !qs->vm) return 0;
+    const OskScrBindProp *pa = bind_prop(qs, form, osk_script_name(qs->vm, "triggeractor"));
+    if (!pa || pa->value.type != OSK_SCR_T_OBJECT || !pa->value.v.u) return 0;
+    const u32 want = pa->value.v.u;
+    if (want == ref) return 1;
+    const u32 base = osk_q_ref_base(qs, ref);
+    return base != 0 && want == base;
+}
+static void pending_trig_record(OskQuestSys *qs, u32 form, u32 quest, u32 actor, s32 stage, s32 prereq, u8 was_disabled) {
     for (u32 k = 0; k < qs->npending_trigs; k++) {
-        if (qs->pending_trigs[k].trig == form) {
+        if (qs->pending_trigs[k].trig == form && qs->pending_trigs[k].actor == actor) {
             qs->pending_trigs[k].age = 0.f;
             qs->pending_trigs[k].was_disabled = was_disabled;
             return;
@@ -1809,6 +1848,7 @@ static void pending_trig_record(OskQuestSys *qs, u32 form, u32 quest, s32 stage,
     }
     qs->pending_trigs[qs->npending_trigs].trig = form;
     qs->pending_trigs[qs->npending_trigs].quest = quest;
+    qs->pending_trigs[qs->npending_trigs].actor = actor;
     qs->pending_trigs[qs->npending_trigs].stage = stage;
     qs->pending_trigs[qs->npending_trigs].prereq = prereq;
     qs->pending_trigs[qs->npending_trigs].age = 0.f;
@@ -1830,9 +1870,9 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
     /* entering only: leaving (moved out, other space, disabled) is the sweep at the end of trig_check_ref */
     if (!trig_inside_seg(t, prev_pos, s->pos)) return;
     if (trig_disabled(qs, form, t)) {
-        /* If the player zoomed across a disabled stage trigger of a running quest right before an earlier stage
-         * fragment's EnableNoWait() ran (e.g. MQ101DragonAttack 000d9624/000e151b), remember briefly so Enable catches it. */
-        if (ref == OSK_PLAYER_REF && qs->bind && qs->vm) {
+        /* If the player or a specific-actor trigger's actor crossed a disabled stage trigger of a running quest
+         * right before an earlier stage fragment's EnableNoWait() ran, remember briefly so Enable catches it. */
+        if (qs->bind && qs->vm && trig_actor_matches(qs, form, ref)) {
             const OskScrBindProp *pq = bind_prop(qs, form, osk_script_name(qs->vm, "myquest"));
             const OskScrBindProp *ps = bind_prop(qs, form, osk_script_name(qs->vm, "stage"));
             if (pq && ps && pq->value.type == OSK_SCR_T_OBJECT && ps->value.type == OSK_SCR_T_INT &&
@@ -1840,7 +1880,7 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
                 !osk_quest_stage_done(qs, pq->value.v.u, (u32)ps->value.v.i)) {
                 const OskScrBindProp *pp = bind_prop(qs, form, osk_script_name(qs->vm, "prereqstageopt"));
                 s32 pre = (pp && pp->value.type == OSK_SCR_T_INT) ? pp->value.v.i : -1;
-                pending_trig_record(qs, form, pq->value.v.u, ps->value.v.i, pre, 1);
+                pending_trig_record(qs, form, pq->value.v.u, ref, ps->value.v.i, pre, 1);
             }
         }
         return;
@@ -1854,9 +1894,9 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
         qs->ai_st.trig_enter++;
         trig_event(qs, form, ref, qs->n_ontriggerenter);
         qs->trig_in[at].inside = (u16)trig_wants_inside(qs, form);
-        /* Remember if the player crossed a prereq-gated stage trigger before an NPC reached prereqStageOPT
-         * (e.g. zooming past Hadvar in Helgen): once prereqStageOPT is set, osk_q_ai_on_stage_set fires it! */
-        if (ref == OSK_PLAYER_REF && qs->bind && qs->vm) {
+        /* Remember if the player or a specific-actor trigger's NPC (e.g. Hadvar crossing dunCGHadvarSetStage158REF
+         * 0x0010326D before stage 151 sets) crossed a prereq-gated stage trigger before prereqStageOPT completed. */
+        if (qs->bind && qs->vm && trig_actor_matches(qs, form, ref)) {
             const OskScrBindProp *pq = bind_prop(qs, form, osk_script_name(qs->vm, "myquest"));
             const OskScrBindProp *ps = bind_prop(qs, form, osk_script_name(qs->vm, "stage"));
             const OskScrBindProp *pp = bind_prop(qs, form, osk_script_name(qs->vm, "prereqstageopt"));
@@ -1864,7 +1904,7 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
                 pp->value.type == OSK_SCR_T_INT && pp->value.v.i > 0 &&
                 !osk_quest_stage_done(qs, pq->value.v.u, (u32)ps->value.v.i) &&
                 !osk_quest_stage_done(qs, pq->value.v.u, (u32)pp->value.v.i)) {
-                pending_trig_record(qs, form, pq->value.v.u, ps->value.v.i, pp->value.v.i, 0);
+                pending_trig_record(qs, form, pq->value.v.u, ref, ps->value.v.i, pp->value.v.i, 0);
             }
         }
     }
@@ -1876,24 +1916,28 @@ void osk_q_ai_on_ref_enabled(OskQuestSys *qs, u32 ref) {
     if (row < 0) return;
     const OskRecTrig *t = trig_at(qs, (u32)row, NULL);
     if (!t || trig_disabled(qs, ref, t)) return;
-    /* 1. If the player is already inside this newly-enabled trigger volume, fire OnTriggerEnter right away (like Havok). */
-    Spot ps;
-    if (ref_spot(qs, OSK_PLAYER_REF, &ps) && same_space(t->world, t->cell, ps.world, ps.cell) && trig_inside(t, ps.pos)) {
-        if (trig_in_find(qs, ref, OSK_PLAYER_REF) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
-            qs->trig_in[qs->ntrig_in].trig = ref;
-            qs->trig_in[qs->ntrig_in].ref = OSK_PLAYER_REF;
-            qs->trig_in[qs->ntrig_in].tick = 0;
-            qs->trig_in[qs->ntrig_in].inside = 0;
-            const u32 at = qs->ntrig_in++;
-            qs->ai_st.trig_enter++;
-            trig_event(qs, ref, OSK_PLAYER_REF, qs->n_ontriggerenter);
-            qs->trig_in[at].inside = (u16)trig_wants_inside(qs, ref);
+    /* 1. If the player or a tracked NPC is already inside this newly-enabled trigger volume, fire OnTriggerEnter now. */
+    for (u32 slot = 0; slot <= OSK_Q_AI_MAX; slot++) {
+        const u32 who = slot == 0 ? OSK_PLAYER_REF : qs->ai[slot - 1].ref;
+        if (!who) continue;
+        Spot ps;
+        if (ref_spot(qs, who, &ps) && same_space(t->world, t->cell, ps.world, ps.cell) && trig_inside(t, ps.pos)) {
+            if (trig_in_find(qs, ref, who) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
+                qs->trig_in[qs->ntrig_in].trig = ref;
+                qs->trig_in[qs->ntrig_in].ref = who;
+                qs->trig_in[qs->ntrig_in].tick = 0;
+                qs->trig_in[qs->ntrig_in].inside = 0;
+                const u32 at = qs->ntrig_in++;
+                qs->ai_st.trig_enter++;
+                trig_event(qs, ref, who, qs->n_ontriggerenter);
+                qs->trig_in[at].inside = (u16)trig_wants_inside(qs, ref);
+            }
         }
     }
-    /* 2. If the player just crossed this trigger seconds before EnableNoWait() ran, fire it now if prereq is satisfied. */
+    /* 2. If the player/NPC just crossed this trigger seconds before EnableNoWait() ran, fire it now if prereq is satisfied. */
     for (u32 i = 0; i < qs->npending_trigs;) {
         if (qs->pending_trigs[i].trig != ref) { i++; continue; }
-        const u32 q = qs->pending_trigs[i].quest;
+        const u32 q = qs->pending_trigs[i].quest, actor = qs->pending_trigs[i].actor;
         const s32 st = qs->pending_trigs[i].stage, pre = qs->pending_trigs[i].prereq;
         if (osk_quest_stage_done(qs, q, (u32)st)) {
             qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
@@ -1905,7 +1949,7 @@ void osk_q_ai_on_ref_enabled(OskQuestSys *qs, u32 ref) {
             continue;
         }
         qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
-        trig_event(qs, ref, OSK_PLAYER_REF, qs->n_ontriggerenter);
+        trig_event(qs, ref, actor ? actor : OSK_PLAYER_REF, qs->n_ontriggerenter);
     }
 }
 
@@ -1928,7 +1972,7 @@ void osk_q_ai_on_stage_set(OskQuestSys *qs, u32 quest) {
         if (t && trig_disabled(qs, tf, t)) continue;
         trig_event(qs, tf, ref, qs->n_ontriggerenter);
     }
-    /* 2. Fire prereq-gated triggers the player already zoomed past once their prereq stage is now done. */
+    /* 2. Fire prereq-gated triggers the player or specific NPC already crossed once their prereq stage is now done. */
     for (u32 i = 0; i < qs->npending_trigs;) {
         if (qs->pending_trigs[i].quest != quest) { i++; continue; }
         if (osk_quest_stage_done(qs, quest, (u32)qs->pending_trigs[i].stage)) {
@@ -1936,12 +1980,12 @@ void osk_q_ai_on_stage_set(OskQuestSys *qs, u32 quest) {
             continue;
         }
         if (!osk_quest_stage_done(qs, quest, (u32)qs->pending_trigs[i].prereq)) { i++; continue; }
-        const u32 tf = qs->pending_trigs[i].trig;
+        const u32 tf = qs->pending_trigs[i].trig, actor = qs->pending_trigs[i].actor;
         int row = osk_q_trig_row(qs, tf);
         const OskRecTrig *t = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
         if (t && trig_disabled(qs, tf, t)) { i++; continue; }
         qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
-        trig_event(qs, tf, OSK_PLAYER_REF, qs->n_ontriggerenter);
+        trig_event(qs, tf, actor ? actor : OSK_PLAYER_REF, qs->n_ontriggerenter);
     }
     depth--;
 }
@@ -1979,12 +2023,16 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
     } else {
         AiActor *a = ai_find(qs, ref);
         if (a) {
-            if (a->trig_prev_valid && a->trig_prev_space == sp) {
+            const RefState *rs = osk_q_ref(qs, ref, 0);
+            const u8 place = rs ? (u8)RS_PLACE(rs->flags) : 0;
+            /* Do not sweep across intermediate trigger volumes when a script MoveTo teleported the actor. */
+            if (a->trig_prev_valid && a->trig_prev_space == sp && a->trig_prev_place == place) {
                 memcpy(prev_buf, a->trig_prev, sizeof prev_buf);
                 prev_pos = prev_buf;
             }
             memcpy(a->trig_prev, s.pos, sizeof a->trig_prev);
             a->trig_prev_space = sp;
+            a->trig_prev_place = place;
             a->trig_prev_valid = 1;
         }
     }

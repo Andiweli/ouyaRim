@@ -1458,7 +1458,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             bot_walk(qs, d.goal, d.world, d.cell, d.kind == OSK_QAI_DIR_FOLLOW ? 200.f : d.radius * 0.5f, kSp[d.speed & 3], dt);
         return;
     }
-    if (osk_quest_player_controls(qs) & OSK_QCTL_MOVEMENT) return;
+    if ((osk_quest_player_controls(qs) & OSK_QCTL_MOVEMENT) || osk_quest_player_ai_driven(qs)) return;
     if (osk_quest_race_menu_open(qs)) return;
     bot_equip_shout(qs, dt);
     bot_ward(qs, quest, dt);
