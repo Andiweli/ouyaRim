@@ -10,7 +10,7 @@
  * rigid body (meshes with several bodies, or a fixed body beside a dynamic one, are left out and stay where they are
  * placed). Its shape is the convex hull of the body's havok shape (at most OSK_PHYS_MAX_VERTS corners), in the mesh's
  * object space (Skyrim units, the same space as the OSKM mesh, so the REFR world matrix places both): planes are
- * n.p <= d inside, n unit length. Mass and inertia come from the havok body (kg, kg * unit^2 about the centre of mass,
+ * n.p <= d inside, n unit length (corners: the whole shape's hull; planes: the hull's, or a hollow shape's pieces). Mass and inertia come from the havok body (kg, kg * unit^2 about the centre of mass,
  * in the frame `rot` turns to object space). */
 #ifndef OSK_PHYSICS_FORMAT_H
 #define OSK_PHYSICS_FORMAT_H
@@ -19,7 +19,7 @@
 
 #define OSK_PHYSICS_KEY_PATH "physics/bodies.bin"
 #define OSK_PHYSICS_MAGIC OSK_FOURCC('O', 'S', 'K', 'Y')
-#define OSK_PHYSICS_VERSION 1u
+#define OSK_PHYSICS_VERSION 2u /* 2: compound bodies (pieces) */
 #define OSK_PHYS_MAX_VERTS 32u
 #define OSK_PHYS_MAX_PLANES 48u
 
@@ -39,7 +39,9 @@ typedef struct OskPhysBody {
     u32 vert_first, plane_first;
     u16 vert_count, plane_count;
     u32 material;            /* SkyrimHavokMaterial CRC (impact sounds) */
-    u8 layer, motion, quality, pad;
+    u8 layer, motion, quality;
+    u8 pieces;               /* 0: the planes are the hull's. N > 1: a hollow shape of N convex pieces (an open crate, a
+                              * bucket): its planes are N groups, each a marker {0, 0, 0, count} and then count planes */
 } OskPhysBody;
 OSK_STATIC_ASSERT(sizeof(OskPhysBody) == 112, "OskPhysBody size");
 

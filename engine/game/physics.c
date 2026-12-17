@@ -672,6 +672,38 @@ static int find_contacts(Body *b, f32 dt) {
     return 1;
 }
 
+/* Is the point l (b's object space; a corner of radius rr) inside the convex planes pl[0..n)? Then which face it goes
+ * out through and how deep: the face it came in by when lp (where it was a substep ago) shows one, else the nearest.
+ * (A box's corner low on the ground driven into another's side is nearest that one's bottom and would be pushed down,
+ * and the other box would drive over it.) */
+static int hull_in(const f32 *pl0, u32 n, const f32 l[3], const f32 *lp, f32 scale, f32 rr, u32 *mj, f32 *depth) {
+    f32 most = -1e30f;
+    u32 m = 0;
+    for (u32 j = 0; j < n; j++) {
+        const f32 *pl = pl0 + j * 4u, s = (pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * scale - rr;
+        if (s >= 0.f) return 0;
+        if (s > most) most = s, m = j;
+    }
+    *mj = m, *depth = -most;
+    if (lp) { /* the face it crossed last on its way in: of those it moved inwards through, where it went in latest in
+               * the substep (sp / (sp - sn): the fraction of the move at which it crossed) */
+        f32 late = -1e30f;
+        u32 ej = n;
+        for (u32 j = 0; j < n; j++) {
+            const f32 *pl = pl0 + j * 4u, sp = (pl[0] * lp[0] + pl[1] * lp[1] + pl[2] * lp[2] - pl[3]) * scale - rr,
+                      sn = (pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * scale - rr, ds = sp - sn;
+            if (ds < 0.05f || sp < -1.5f) continue; /* (not going in through this one, or deep behind it before) */
+            const f32 t = sp / ds;
+            if (t > late) late = t, ej = j;
+        }
+        if (ej < n) {
+            const f32 *pl = pl0 + ej * 4u;
+            *mj = ej, *depth = -((pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * scale - rr);
+        }
+    }
+    return 1;
+}
+
 /* Corners of a inside b's hull (or sphere) push both apart. */
 static void pair(Body *a, Body *b) {
     f32 Ra[9], Rb[9];
@@ -693,20 +725,10 @@ static void pair(Body *a, Body *b) {
             mtv(Rb, rel, li);
             mv(b->rot, li, l);
             for (int k = 0; k < 3; k++) l[k] = l[k] / b->scale + b->com[k];
-            f32 most = -1e30f;
-            u32 mj = 0;
-            int in = 1;
-            for (u32 j = 0; j < bn && in; j++) {
-                const f32 *pl = bp + j * 4u, s = (pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * b->scale - a->rr;
-                if (s >= 0.f) in = 0;
-                else if (s > most) most = s, mj = j;
-            }
-            if (!in) continue;
-            depth = -most;
-            if (!a->sphere) { /* out through the face it came in by (where it was a substep ago, against b then), not the
-                               * nearest: a box's corner low on the ground driven into another's side is nearest that
-                               * one's bottom and would be pushed down, and the other box would drive over it */
-                f32 Rpa[9], Rpb[9], ra[3], pp[3], lp[3];
+            f32 lp[3];
+            const int have_lp = !a->sphere;
+            if (have_lp) { /* where it was a substep ago, against b then (the face it came in by, below) */
+                f32 Rpa[9], Rpb[9], ra[3], pp[3];
                 q_to_mat(a->pq, Rpa);
                 mv(Rpa, a->c[i], ra);
                 const f32 *bx = b->awake ? b->px : b->x;
@@ -716,22 +738,26 @@ static void pair(Body *a, Body *b) {
                 mtv(Rpb, pp, ra);
                 mv(b->rot, ra, lp);
                 for (int k = 0; k < 3; k++) lp[k] = lp[k] / b->scale + b->com[k];
-                /* the face it crossed last on its way in: of those it moved inwards through, where it went in latest
-                 * in the substep (sp / (sp - sn): the fraction of the move at which it crossed) */
-                f32 late = -1e30f;
-                u32 ej = bn;
-                for (u32 j = 0; j < bn; j++) {
-                    const f32 *pl = bp + j * 4u, sp = (pl[0] * lp[0] + pl[1] * lp[1] + pl[2] * lp[2] - pl[3]) * b->scale - a->rr,
-                              sn = (pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * b->scale - a->rr, ds = sp - sn;
-                    if (ds < 0.05f || sp < -1.5f) continue; /* (not going in through this one, or deep behind it before) */
-                    const f32 t = sp / ds;
-                    if (t > late) late = t, ej = j;
-                }
-                if (ej < bn) {
-                    const f32 *pl = bp + ej * 4u;
-                    mj = ej, depth = -((pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * b->scale - a->rr);
-                }
             }
+            /* inside the hull, or (a hollow shape) inside one of its pieces: the least deep */
+            u32 mj = 0;
+            depth = 1e30f;
+            if (b->def && b->def->pieces > 1) {
+                for (u32 g = 0; g < bn;) {
+                    const u32 cnt = (u32)bp[g * 4u + 3];
+                    if (!cnt || g + 1u + cnt > bn) break;
+                    u32 pj;
+                    f32 pd;
+                    if (hull_in(bp + (g + 1u) * 4u, cnt, l, have_lp ? lp : NULL, b->scale, a->rr, &pj, &pd) && pd < depth)
+                        depth = pd, mj = g + 1u + pj;
+                    g += 1u + cnt;
+                }
+            } else {
+                u32 pj;
+                f32 pd;
+                if (hull_in(bp, bn, l, have_lp ? lp : NULL, b->scale, a->rr, &pj, &pd)) depth = pd, mj = pj;
+            }
+            if (depth > 1e29f) continue;
             const f32 *pl = bp + mj * 4u;
             mtv(b->rot, pl, d); /* object -> inertia frame (rot^T n) */
             mv(Rb, d, n);

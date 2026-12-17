@@ -101,7 +101,58 @@ struct Item {
     OskPhysBody body{};
     std::vector<V3> verts;
     std::vector<std::array<f32, 4>> planes;
+    std::vector<std::array<f32, 4>> pieces; // compound: per piece a marker {0,0,0,count} and its planes (else empty)
+    u32 npieces = 0;
 };
+
+// Is the shape made of several convex pieces (an open crate: a floor and four walls) hollow enough that its hull would
+// be wrong (things could not go into it)? Then the pieces' own planes, each led by a marker plane {0, 0, 0, count}.
+static u32 compound_of(const std::vector<std::vector<V3>> &parts, const std::vector<std::array<f32, 4>> &hull, f32 size,
+                       std::vector<std::array<f32, 4>> &out) {
+    std::vector<std::vector<std::array<f32, 4>>> pp;
+    V3 mn{1e30f, 1e30f, 1e30f}, mx{-1e30f, -1e30f, -1e30f};
+    for (const auto &pts : parts) {
+        if (pts.size() < 4) continue;
+        const std::vector<V3> c = corners(pts, 24);
+        auto pl = planes_of(c, std::max(0.05f, size * 0.002f));
+        if (pl.size() < 4) continue;
+        if (pl.size() > OSK_PHYS_MAX_PLANES) pl.resize(OSK_PHYS_MAX_PLANES);
+        for (const V3 &p : c)
+            for (int k = 0; k < 3; k++) mn[k] = std::min(mn[k], p[k]), mx[k] = std::max(mx[k], p[k]);
+        pp.push_back(std::move(pl));
+    }
+    if (pp.size() < 2 || pp.size() > 8) return 0;
+    // how much of the hull the pieces fill (a grid of samples)
+    u32 in_hull = 0, in_piece = 0;
+    const int G = 12;
+    for (int i = 0; i < G; i++)
+        for (int j = 0; j < G; j++)
+            for (int k = 0; k < G; k++) {
+                const V3 q{mn[0] + (mx[0] - mn[0]) * (i + 0.5f) / G, mn[1] + (mx[1] - mn[1]) * (j + 0.5f) / G,
+                           mn[2] + (mx[2] - mn[2]) * (k + 0.5f) / G};
+                bool h = true;
+                for (auto &p : hull) h &= p[0] * q[0] + p[1] * q[1] + p[2] * q[2] <= p[3];
+                if (!h) continue;
+                in_hull++;
+                bool any = false;
+                for (auto &pl : pp) {
+                    bool in = true;
+                    for (auto &p : pl) in &= p[0] * q[0] + p[1] * q[1] + p[2] * q[2] <= p[3] + size * 0.002f;
+                    any |= in;
+                }
+                in_piece += any;
+            }
+    if (!in_hull || in_piece > in_hull * 0.7f) return 0; /* (nearly solid: the hull is right) */
+    size_t total = 0;
+    for (auto &pl : pp) total += pl.size() + 1;
+    if (total > 255) return 0;
+    out.clear();
+    for (auto &pl : pp) {
+        out.push_back({0.f, 0.f, 0.f, (f32)pl.size()});
+        out.insert(out.end(), pl.begin(), pl.end());
+    }
+    return (u32)pp.size();
+}
 
 } // namespace
 
@@ -188,6 +239,18 @@ int main(int argc, char **argv) {
         it.planes = planes_of(it.verts, std::max(0.05f, size * 0.002f));
         if (it.planes.size() < 4) { it.skip = "flat"; return; }
         if (it.planes.size() > OSK_PHYS_MAX_PLANES) it.planes.resize(OSK_PHYS_MAX_PLANES); // round: the first faces do
+        { // hollow shapes made of pieces (crates, buckets, baskets): their pieces, not the hull, for what goes inside
+            std::map<u32, std::vector<V3>> by_part;
+            for (const ColSoup::Body &x : soup.bodies)
+                for (u32 t = x.tri_first; t < x.tri_first + x.tri_count; t++)
+                    for (int c = 0; c < 3; c++) {
+                        const f32 *v = &soup.verts[(t * 3 + c) * 3];
+                        by_part[t < soup.part.size() ? soup.part[t] : 0].push_back({v[0], v[1], v[2]});
+                    }
+            std::vector<std::vector<V3>> parts;
+            for (auto &kv : by_part) parts.push_back(std::move(kv.second));
+            it.npieces = compound_of(parts, it.planes, size, it.pieces);
+        }
         OskPhysBody &o = it.body;
         o.mesh_key = osk_path_key(it.path.c_str());
         o.mass = b.mass > 0.01f ? b.mass : 1.f;
@@ -219,6 +282,7 @@ int main(int argc, char **argv) {
         o.radius = r;
         o.material = b.material;
         o.layer = b.layer, o.motion = b.motion, o.quality = b.quality;
+        o.pieces = (u8)it.npieces;
     });
 
     std::vector<OskPhysBody> bodies;
@@ -234,9 +298,10 @@ int main(int argc, char **argv) {
             continue;
         }
         it.body.vert_first = (u32)(verts.size() / 3), it.body.vert_count = (u16)it.verts.size();
-        it.body.plane_first = (u32)(planes.size() / 4), it.body.plane_count = (u16)it.planes.size();
+        const auto &pl = it.npieces ? it.pieces : it.planes;
+        it.body.plane_first = (u32)(planes.size() / 4), it.body.plane_count = (u16)pl.size();
         for (auto &v : it.verts) verts.insert(verts.end(), v.begin(), v.end());
-        for (auto &p : it.planes) planes.insert(planes.end(), p.begin(), p.end());
+        for (auto &p : pl) planes.insert(planes.end(), p.begin(), p.end());
         bodies.push_back(it.body);
     }
     std::sort(bodies.begin(), bodies.end(), [](const OskPhysBody &a, const OskPhysBody &b) { return a.mesh_key < b.mesh_key; });
@@ -264,8 +329,8 @@ int main(int argc, char **argv) {
         for (auto &b : bodies) {
             const Item *it = nullptr;
             for (auto &x : items) if (x.skip.empty() && x.err.empty() && !x.missing && x.body.mesh_key == b.mesh_key) { it = &x; break; }
-            if (it) std::fprintf(f, "%-70s m %6.1f fr %.2f re %.2f r %5.1f v %2u p %2u layer %u\n", it->path.c_str(), b.mass,
-                                 b.friction, b.restitution, b.radius, b.vert_count, b.plane_count, b.layer);
+            if (it) std::fprintf(f, "%-70s m %6.1f fr %.2f re %.2f r %5.1f v %2u p %2u pieces %u layer %u\n", it->path.c_str(), b.mass,
+                                 b.friction, b.restitution, b.radius, b.vert_count, b.plane_count, (unsigned)b.pieces, b.layer);
         }
         std::fputs(skip_list.c_str(), f);
         std::fclose(f);

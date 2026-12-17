@@ -159,9 +159,11 @@ void app_phys_cell_event(int event, const OskWorldCell *c) {
     for (u32 i = 0; i < c->ref_count; i++) {
         const OskCellRef *r = &c->refs[i];
         if ((r->flags & (OSK_REFF_MARKER | OSK_REFF_BATCHED)) || r->mesh_index >= c->mesh_count || !(r->sphere[3] > 0.f)) continue;
-        const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]); /* (first: the quick no) */
+        /* Skyrim moves whatever its havok body says is dynamic, whatever the record (a loose item, or an open crate
+         * placed as a static: Bethesda made "static" copies of clutter meshes for what must stay put). Batched statics
+         * stay (a batch cannot lose one ref). */
+        const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]);
         if (!def) continue;
-        if (!osk_witems_ref_candidate(r)) continue; /* Skyrim simulates loose items; placed statics stay put */
         if (M.ncand >= CAND_MAX) {
             if (!M.overflow_logged++) OSK_LOGW("physics: more than %u loose things loaded", CAND_MAX);
             break;
@@ -218,6 +220,7 @@ void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]) 
     memcpy(c->vel, vel, 12);
 }
 
+static f32 lies_at(const Cand *k, f32 c[3]);
 static f32 lies_x(const Cand *k) { return k->moved >= 0 && M.mv[k->moved].off ? M.mv[k->moved].world[3] : k->c[0]; }
 
 /* The loose things about the player, sorted along x (a walker looks only at those across from it). */
@@ -274,6 +277,29 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
                 if (touched(k, ch)) body_of(M.near[i], 0);
             }
         }
+    if (dt > 0.f && M.nnear) { /* what moves runs into what lies still: a body for each (asleep) it could reach */
+        u32 hs[64];
+        const u32 nh = osk_phys_list(hs, 64);
+        for (u32 j = 0; j < nh; j++) {
+            f32 c[3], r;
+            if (!osk_phys_awake(hs[j]) || !osk_phys_sphere(hs[j], c, &r)) continue;
+            const f32 reach = r + M.near_rmax + 48.f + 64.f, x0 = c[0] - reach, x1 = c[0] + reach;
+            u32 lo = 0, hi = M.nnear;
+            while (lo < hi) {
+                const u32 m = (lo + hi) >> 1;
+                if (M.near_x[m] < x0) lo = m + 1;
+                else hi = m;
+            }
+            for (u32 i = lo; i < M.nnear && M.near_x[i] <= x1; i++) {
+                const Cand *k = &M.cand[M.near[i]];
+                if (k->moved >= 0 && M.mv[k->moved].body && osk_phys_user(M.mv[k->moved].body) == (u64)k->ref_form) continue;
+                f32 p[3];
+                lies_at(k, p);
+                const f32 dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2], rr = r + k->r + 48.f;
+                if (dx * dx + dy * dy + dz * dz < rr * rr) body_of(M.near[i], 0);
+            }
+        }
+    }
     const u64 t1 = osk_time_us();
     osk_phys_step(col, dt, M.ch, M.nch);
     M.st.step_us = (f32)(osk_time_us() - t1);

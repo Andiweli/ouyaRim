@@ -51,6 +51,31 @@ static f32 lowest(u32 h, const f32 he[3]) { /* lowest corner of a box body */
     return z;
 }
 
+/* an open crate (40 x 40 x 30, walls and floor 2 thick): a hollow body of five box pieces, its corners the outer box's */
+static u8 g_crate[8192];
+static u32 make_crate(void) {
+    OskPhysHeader *h = (OskPhysHeader *)(void *)g_crate;
+    memset(g_crate, 0, sizeof g_crate);
+    const f32 box[5][6] = {{-20, -20, 0, 20, 20, 2}, {-20, -20, 0, -18, 20, 30}, {18, -20, 0, 20, 20, 30},
+                           {-18, -20, 0, 18, -18, 30}, {-18, 18, 0, 18, 20, 30}};
+    h->magic = OSK_PHYSICS_MAGIC, h->version = OSK_PHYSICS_VERSION, h->body_count = 1, h->vert_count = 8, h->plane_count = 35;
+    OskPhysBody *d = (OskPhysBody *)(h + 1);
+    d->mesh_key = 2000, d->mass = 20.f, d->friction = 0.5f, d->restitution = 0.4f, d->ang_damp = 0.05f;
+    d->com[2] = 8.f;
+    d->inertia[0] = d->inertia[1] = 20.f * (40 * 40 + 30 * 30) / 12.f, d->inertia[2] = 20.f * (40 * 40 + 40 * 40) / 12.f;
+    d->rot[0] = d->rot[4] = d->rot[8] = 1.f;
+    d->radius = sqrtf(20 * 20 * 2 + 22 * 22);
+    d->vert_count = 8, d->plane_count = 35, d->pieces = 5;
+    f32 *v = (f32 *)(void *)(d + 1), *p = v + 24;
+    for (int c = 0; c < 8; c++) v[c * 3] = c & 1 ? 20.f : -20.f, v[c * 3 + 1] = c & 2 ? 20.f : -20.f, v[c * 3 + 2] = c & 4 ? 30.f : 0.f;
+    for (int b = 0; b < 5; b++) {
+        const f32 *x = box[b], pl[7][4] = {{0, 0, 0, 6}, {1, 0, 0, x[3]}, {-1, 0, 0, -x[0]}, {0, 1, 0, x[4]}, {0, -1, 0, -x[1]},
+                                         {0, 0, 1, x[5]}, {0, 0, -1, -x[2]}};
+        memcpy(p + b * 28, pl, sizeof pl);
+    }
+    return (u32)(sizeof *h + sizeof *d + 24 * 4 + 35 * 16);
+}
+
 int main(void) {
     OskCollisionWorld *w = test_world();
     test_floor(w, -2000, -2000, 2000, 2000, 0.f);
@@ -266,6 +291,24 @@ int main(void) {
             const u32 h = osk_phys_find(100 + i);
             CHECK(lowest(h, he[i & 3]) > -2.f);
         }
+    }
+    { /* 14: a hollow body (an open crate of five pieces, as havok's list shape): a ball dropped over it falls in and lies
+       * on its floor, not on a lid it does not have (Helgen's head into the crate) */
+        osk_phys_clear();
+        CHECK(osk_phys_set_table(g_crate, make_crate()));
+        f32 m[12];
+        ident(m, 1500, -1500, 0.5f);
+        const u32 crate = osk_phys_add(osk_phys_def(2000), m, 20, 0);
+        ident(m, 1503, -1498, 90.f);
+        const u32 ball = osk_phys_add_sphere(8.f, 4.5f, m, 21);
+        run(w, 3.f, NULL, 0);
+        f32 c[3], r;
+        osk_phys_sphere(ball, c, &r);
+        printf("physics: the ball came to rest at z %.1f in the crate (its floor + radius: %.1f)\n", (double)c[2], 0.5 + 2.0 + 8.0);
+        CHECK_NEAR(c[2], 10.5f, 2.f);
+        CHECK(fabsf(c[0] - 1500.f) < 12.f && fabsf(c[1] + 1500.f) < 12.f);
+        osk_phys_matrix(crate, m);
+        CHECK(m[10] > 0.95f); /* the crate stays upright */
     }
     TEST_REPORT();
     return g_failures != 0;

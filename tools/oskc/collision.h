@@ -50,6 +50,7 @@ struct ColSoup {
     std::vector<f32> verts;        // xyz per corner (3 corners per triangle)
     std::vector<u32> material;     // SkyrimHavokMaterial CRC per triangle
     std::vector<u8> layer;         // SkyrimLayer per triangle
+    std::vector<u32> part;         // convex piece per triangle (a box, a sphere, a hull of a list shape...)
     // physics (only_dynamic): one entry per dynamic rigid body, its triangles = [tri_first, tri_first + tri_count)
     struct Body {
         u32 tri_first = 0, tri_count = 0;

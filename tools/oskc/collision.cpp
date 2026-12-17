@@ -138,6 +138,7 @@ private:
     ColStats &st_;
     std::string desc_;
     u8 motion_ = 0;
+    u32 part_ = 0; // which convex piece (box, sphere, hull, mesh) the triangles come from
     u8 layer_ = 0;  // layer of the body being emitted (overridden per sub-part for CMS/packed data)
 
     Reader block(s32 b) const { return Reader(d_ + bt_.offs[(size_t)b], bt_.sizes[(size_t)b]); }
@@ -257,9 +258,11 @@ private:
         }
         out_.material.push_back(mat);
         out_.layer.push_back(layer);
+        out_.part.push_back(part_);
     }
 
     void box(const Vec3 &h, const M34 &m, u32 mat) {
+        part_++;
         Vec3 c[8];
         for (int i = 0; i < 8; i++) c[i] = v3(i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z);
         // faces CCW seen from outside
@@ -272,6 +275,7 @@ private:
 
     // Capsule (r > 0) between p0 and p1 (sphere when p0 == p1): latitude/longitude tessellation.
     void capsule(Vec3 p0, Vec3 p1, f32 r, const M34 &m, u32 mat) {
+        part_++;
         int seg = std::max(4, opt_.round_segments);
         int rings = std::max(2, seg / 4);  // per hemisphere
         Vec3 axis = sub(p1, p0);
@@ -318,6 +322,7 @@ private:
     // which previously dropped main faces on thin shapes like farmhouseanimdoor01/02). Falls back to 2D hull
     // when all vertices are coplanar.
     void convex(const std::vector<Vec3> &vs, const std::vector<std::array<f32, 4>> &planes, const M34 &m, u32 mat) {
+        part_++;
         (void)planes;
         if (vs.size() < 3) return;
         struct D3 {
@@ -692,6 +697,7 @@ private:
     }
 
     void packed_data(s32 b, const M34 &m) {
+        part_++;
         st_.shapes["hkPackedNiTriStripsData"]++;
         Reader r = block(b);
         u32 nt = r.u32_();
