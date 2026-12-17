@@ -708,6 +708,10 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         std::memcpy(p.bytes.data() + h.rows_offset, pool.data(), pool.size());
         out.payloads.push_back(std::move(p));
     }
+    // the gore a beheading shows (the neck stump and the cut under the head; engine/actor/actor.c sever_begin)
+    for (const char *g : {"decapitatedneck_1.nif", "decapitatedneckfemale_1.nif", "decapitatedheadgorehumanoidmale_1.nif",
+                          "decapitatedheadgorehumanoidfemale_1.nif"})
+        meshes_needed.insert(std::string("meshes/actors/character/character assets/") + g);
     out.meshes_needed.assign(meshes_needed.begin(), meshes_needed.end());
 
     appendf(rep, "\n== actors (F3) ==\n");

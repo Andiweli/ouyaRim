@@ -153,7 +153,7 @@ int main() {
         CHECK(L->hair_color[0] == 0x30 && L->hair_color[1] == 0x20 && L->hair_color[2] == 0x10 && L->hair_color[3] == 1);
     }
     CHECK(T && T->skin_color[3] == 1 && T->hair_color[0] == 0x30);
-    CHECK(res.meshes_needed.size() == 6);
+    CHECK(res.meshes_needed.size() == 6 + 4); /* + the four beheading gore meshes */
     std::printf("oskc_actor_test: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
