@@ -4899,6 +4899,28 @@ static u64 cart_exit_for(u64 clip) {
     for (int i = 0; i < 11; i++) if (clip == idle_k[i]) return exit_k[i];
     return 0;
 }
+/* Issue #4: the loaded NPCs near the player are solid to him (Skyrim's character controllers). Not the dead (one
+ * walks over bodies), dragons (their own fight code) or while a script walks him (MQ101's line to the block). */
+static u32 player_blockers(OskBlocker *out, u32 cap) {
+    OskActorState as[64];
+    const u32 na = osk_actors_list(as, 64);
+    u32 n = 0;
+    for (u32 i = 0; i < na && n < cap; i++) {
+        const OskActorState *a = &as[i];
+        if (!a->loaded || a->dead || a->dragon || a->cap_radius <= 0.f) continue;
+        if (DR.interior ? a->cell != DR.interior_cell : a->world != DR.cur_world) continue;
+        const f32 dx = a->pos[0] - A.player.pos[0], dy = a->pos[1] - A.player.pos[1];
+        if (dx * dx + dy * dy > 400.f * 400.f) continue;
+        f32 r = a->cap_radius * 0.75f; /* (the pose-fitted picking capsule holds the arms) */
+        r = r < 14.f ? 14.f : r > 60.f ? 60.f : r;
+        memcpy(out[n].pos, a->pos, sizeof out[n].pos);
+        out[n].radius = r;
+        out[n].height = a->cap_height;
+        n++;
+    }
+    return n;
+}
+
 static int ride_player(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
@@ -7435,7 +7457,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                 A.player.view_yaw = QG.walk_yaw;
                 mv = &auto_in;
             }
+            static OskBlocker blk[32]; /* issue #4 */
+            osk_player_set_blockers(&A.player, blk, QG.walk ? 0u : player_blockers(blk, 32));
             osk_player_update(&A.player, mv, dt, A.col);
+            osk_player_set_blockers(&A.player, NULL, 0);
             A.player.view_yaw = A.camera.yaw;
             if (in && (fabsf(in->rx) > 0.15f || fabsf(in->ry) > 0.15f)) QG.look_t = 2.f;
         }

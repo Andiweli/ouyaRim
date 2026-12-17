@@ -35,7 +35,20 @@ typedef struct OskPlayer {
     f32 blk_pos[3], blk_move[3], blk_out[3], blk_cap[2];
     /* T-QUEST6: Whirlwind Sprint: horizontal velocity forced for dash_t seconds (collision still slides / stops it) */
     f32 dash_v[2], dash_t;
+    /* Issue #4: other characters' capsules (osk_player_set_blockers), valid for the next osk_player_update */
+    const struct OskBlocker *blockers;
+    u32 blocker_count;
 } OskPlayer;
+
+/* Issue #4: a character the player cannot walk through (an NPC's controller capsule: vertical, feet at pos). The
+ * player's moves stop at it and slide round it; one that walks into the player pushes him aside, through the same
+ * collision slide as any move, so never into a wall. */
+typedef struct OskBlocker {
+    f32 pos[3];
+    f32 radius, height;
+} OskBlocker;
+/* The array is read during the following osk_player_update calls; n = 0 (or b = NULL) clears it. */
+void osk_player_set_blockers(OskPlayer *p, const OskBlocker *b, u32 n);
 
 void osk_player_init(OskPlayer *p, const OskGameSettings *s, const f32 pos[3], f32 heading);
 /* Teleport (cell change, door): clears velocity and interpolation. */

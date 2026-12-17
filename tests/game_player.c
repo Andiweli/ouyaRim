@@ -382,10 +382,45 @@ static void test_settings(void) {
     CHECK(g.move[OSK_MOVE_SNEAK].forward_run == 6 && g.move[OSK_MOVE_SNEAK].back_walk == 7);
 }
 
+/* Issue #4: NPC capsules: the player stops at one and slides round it; one that overlaps him pushes him aside, never
+ * through a wall. */
+static void test_blockers(void) {
+    OskCollisionWorld *w = flat();
+    OskBlocker b = { { 0, 300, 0.5f }, 24, 128 };
+    OskPlayer p = spawn(origin, w);
+    osk_player_set_blockers(&p, &b, 1);
+    OskInput in = test_forward(1);
+    test_run(&p, &in, 120, 1.0f / 60, w);
+    CHECK_NEAR(p.pos[1], 300 - 24 - 24, 1.5);  /* stopped at it */
+    CHECK(fabsf(p.pos[0]) < 1);
+    /* off centre: slides round it and goes on */
+    OskPlayer q = spawn((const f32[3]){ 10, 0, 0.5f }, w);
+    osk_player_set_blockers(&q, &b, 1);
+    test_run(&q, &in, 180, 1.0f / 30, w);
+    CHECK(q.pos[1] > 400);
+    /* overlapping (it walked into him): pushed out */
+    OskBlocker o = { { 10, 0, 0.5f }, 24, 128 };
+    OskPlayer r = spawn(origin, w);
+    osk_player_set_blockers(&r, &o, 1);
+    test_run(&r, NULL, 60, 1.0f / 60, w);
+    CHECK(sqrtf((r.pos[0] - 10) * (r.pos[0] - 10) + r.pos[1] * r.pos[1]) >= 47.5f);
+    /* pushed towards a wall: stops at the wall */
+    test_wall_y(w, 300, -3000, 3000, 0, 400);
+    OskPlayer t = spawn((const f32[3]){ 1000, 300 - 25, 0.5f }, w);
+    OskBlocker c = { { 1000, 300 - 40, 0.5f }, 24, 128 };
+    osk_player_set_blockers(&t, &c, 1);
+    test_run(&t, NULL, 120, 1.0f / 60, w);
+    CHECK(t.pos[1] <= 300 - 23.9f);
+    /* nobody there: nothing changes (other tests run without) */
+    osk_player_set_blockers(&t, NULL, 0);
+    CHECK(t.blocker_count == 0);
+}
+
 int main(void) {
     osk_game_settings_defaults(&s);
     test_speeds();
     test_jump();
+    test_blockers();
     test_steps();
     test_slopes();
     test_walls_and_tunnelling();

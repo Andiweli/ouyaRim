@@ -1,5 +1,6 @@
 #include "game/player.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "game/game_math.h"
@@ -43,6 +44,8 @@ void osk_player_render_pos(const OskPlayer *p, f32 out[3]) {
     gm_sub(d, p->pos, p->prev_pos);
     gm_madd(out, p->prev_pos, d, a);
 }
+
+static void blockers_clip(OskPlayer *p, const OskCapsule *cap, f32 move[3]);
 
 /* Stick as (right, forward), deadzone removed; returns magnitude 0..1. */
 static f32 move_stick(const OskGameSettings *s, const OskInput *in, f32 *right, f32 *fwd) {
@@ -234,6 +237,7 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
     OskCapsule cap = osk_player_capsule(p);
     f32 start_z = p->pos[2];
     f32 horiz[3] = { p->vel[0] * dt, p->vel[1] * dt, 0 };
+    if (p->blocker_count) blockers_clip(p, &cap, horiz);
     osk_collision_move_slide(w, &cap, p->pos, horiz, s->skin, walk_cos, 1, NULL);
 
     /* exact integration of constant gravity, so the jump apex matches fJumpHeightMin */
@@ -265,6 +269,57 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
     }
 }
 
+void osk_player_set_blockers(OskPlayer *p, const OskBlocker *b, u32 n) {
+    p->blockers = n ? b : NULL;
+    p->blocker_count = b ? n : 0;
+}
+
+/* Blocker k overlaps the capsule's height and is within `reach` of contact: its unit direction from the player (n)
+ * and the gap left before the two touch (negative: they overlap). */
+static int blocker_near(const OskPlayer *p, const OskCapsule *cap, u32 k, f32 reach, f32 n[2], f32 *gap) {
+    const OskBlocker *b = &p->blockers[k];
+    if (b->pos[2] > p->pos[2] + cap->height || b->pos[2] + b->height < p->pos[2]) return 0;
+    const f32 dx = b->pos[0] - p->pos[0], dy = b->pos[1] - p->pos[1], r = b->radius + cap->radius;
+    const f32 d2 = dx * dx + dy * dy;
+    if (d2 >= (r + reach) * (r + reach)) return 0;
+    const f32 d = sqrtf(d2);
+    if (d > 1e-3f) n[0] = dx / d, n[1] = dy / d;
+    else n[0] = sinf(p->heading), n[1] = cosf(p->heading); /* on top of each other: he goes back the way he faces */
+    *gap = d - r;
+    return 1;
+}
+
+/* A move stops where it would touch a blocker and keeps the part that goes round it; the velocity into it is gone. */
+static void blockers_clip(OskPlayer *p, const OskCapsule *cap, f32 move[3]) {
+    for (int pass = 0; pass < 2; pass++) /* (between two of them, the second pass catches what the first slid into) */
+        for (u32 k = 0; k < p->blocker_count; k++) {
+            const f32 len = sqrtf(move[0] * move[0] + move[1] * move[1]);
+            f32 n[2], gap;
+            if (!blocker_near(p, cap, k, len + 1.f, n, &gap)) continue;
+            const f32 along = move[0] * n[0] + move[1] * n[1], allow = gap > 0.f ? gap : 0.f;
+            if (along <= allow) continue;
+            move[0] -= n[0] * (along - allow), move[1] -= n[1] * (along - allow);
+            const f32 v = p->vel[0] * n[0] + p->vel[1] * n[1];
+            if (v > 0.f) p->vel[0] -= n[0] * v, p->vel[1] -= n[1] * v;
+        }
+}
+
+/* Overlapping a blocker (it walked into him, or both were placed so): pushed out sideways, at most BLOCK_PUSH a
+ * substep, through the world's collision. */
+#define BLOCK_PUSH 3.0f
+static void blockers_push(OskPlayer *p, const OskCollisionWorld *w, const OskCapsule *cap, f32 walk_cos) {
+    f32 push[3] = {0.f, 0.f, 0.f};
+    for (u32 k = 0; k < p->blocker_count; k++) {
+        f32 n[2], gap;
+        if (!blocker_near(p, cap, k, 0.f, n, &gap) || gap >= 0.f) continue;
+        push[0] += n[0] * gap, push[1] += n[1] * gap; /* (gap < 0: away from it) */
+    }
+    const f32 l = sqrtf(push[0] * push[0] + push[1] * push[1]);
+    if (l < 0.05f) return;
+    if (l > BLOCK_PUSH) push[0] *= BLOCK_PUSH / l, push[1] *= BLOCK_PUSH / l;
+    osk_collision_move_slide(w, cap, p->pos, push, p->settings->skin, walk_cos, 1, NULL);
+}
+
 static int has_headroom(const OskPlayer *p, const OskCollisionWorld *w) {
     const OskGameSettings *s = p->settings;
     OskCapsule low = osk_player_capsule(p); /* currently sneaking */
@@ -294,6 +349,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
 
     OskCapsule cap = osk_player_capsule(p);
     osk_collision_depenetrate(w, &cap, p->pos, s->skin);
+    if (p->blocker_count) blockers_push(p, w, &cap, walk_cos);
 
     f32 water, depth = -1e30f;
     if (osk_collision_water_height(w, p->pos[0], p->pos[1], &water)) depth = water - p->pos[2];
@@ -330,6 +386,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         f32 want = (water - swim_depth) - p->pos[2];
         f32 dz = gm_clampf(want, -s->swim_rise_speed * dt, s->swim_rise_speed * dt);
         f32 move[3] = { p->vel[0] * dt, p->vel[1] * dt, dz };
+        if (p->blocker_count) blockers_clip(p, &cap, move);
         p->vel[2] = 0;
         osk_collision_move_slide(w, &cap, p->pos, move, s->skin, walk_cos, 0, NULL);
         p->fall_peak_z = p->pos[2];
@@ -345,6 +402,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         }
         if (p->grounded) {
             f32 move[3] = { p->vel[0] * dt, p->vel[1] * dt, 0 };
+            if (p->blocker_count) blockers_clip(p, &cap, move);
             ground_move(p, w, move, walk_cos);
         } else {
             air_move(p, w, dt, walk_cos);
