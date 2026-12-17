@@ -373,7 +373,9 @@ def run(a):
     if a.matrix:
         triggers["gpu_matrix.txt"] = " "
     triggers.update(extra)
-    ending = {"route.txt", "gpu_matrix.txt", "intro.txt", "autoracemenu.txt", "capture.txt", "menus_demo.txt", "menu_script.txt"}
+    # autocombat.txt (with automagic.txt: the spell captures) never ends by itself: the run closes the game at --timeout
+    ending = {"route.txt", "gpu_matrix.txt", "intro.txt", "autoracemenu.txt", "capture.txt", "menus_demo.txt", "menu_script.txt",
+              "autocombat.txt"}
     if not ending & set(triggers):
         raise SystemExit("nothing to run: --routes, --matrix or a --file that runs something (" + ", ".join(sorted(ending)) + ")")
 
