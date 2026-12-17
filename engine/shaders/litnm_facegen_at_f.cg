@@ -1,0 +1,4 @@
+/* Issue 4: litnm_facegen_f + alpha test (Khajiit FaceGen heads). */
+#define OSK_FACEGEN 1
+#define OSK_ALPHA_TEST 1
+#include "inc_litnm_frag.cg"

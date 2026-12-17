@@ -374,15 +374,21 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         /* T-CHARS2 (mesh.h [v1.8]): soft light through the _sk subsurface map + _s specular when the derived texture
          * is present (older paks keep the T-CHARS programs) */
         int ss = osk_actorshade_subsurface(m) && !(g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_SS);
+        /* Issue 4: alpha-tested skin / FaceGen (Khajiit heads) keep their programs with an _at fragment twin */
+        const int sat = at && osk_actorshade_alpha_twin(m);
+        if (sat) {
+            msn = (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) != 0;
+            nm = !msn;
+        }
         if (m->shader_class == OSK_SHADER_FACEGEN && msn) {
             *vs = ss ? "litnm_skin_msn_ss_v" : "litnm_skin_msn_v";
-            *fs = ss ? "litnm_facegen_ss_f" : "litnm_facegen_f";
+            *fs = ss ? (sat ? "litnm_facegen_ss_at_f" : "litnm_facegen_ss_f") : (sat ? "litnm_facegen_at_f" : "litnm_facegen_f");
             return;
         }
         if (m->shader_class == OSK_SHADER_SKIN && (msn || nm)) {
             if (ss) *vs = msn ? "litnm_skin_msn_tint_ss_v" : "litnm_skin_tint_ss_v";
             else *vs = msn ? "litnm_skin_msn_tint_v" : "litnm_skin_tint_v";
-            *fs = ss ? "litnm_tint_ss_f" : "litnm_tint_f";
+            *fs = ss ? (sat ? "litnm_tint_ss_at_f" : "litnm_tint_ss_f") : (sat ? "litnm_tint_at_f" : "litnm_tint_f");
             return;
         }
         /* hair tint only with v1.6 tint bytes: older paks keep the vertex-colour multiply (lit_skin_v) */
@@ -430,6 +436,7 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     *pvs = NULL;
     *pfs = fs;
     if (strstr(fs, "_glow_f")) return; /* T-INTROVIS: glow-mapped materials keep their program (no point-light twin) */
+    const int at_twin = strstr(fs, "_at_f") != NULL; /* issue 4: alpha-tested actor skin keeps the test */
     if (!strcmp(vs, "lit_v") || !strcmp(vs, "lit_shv_v")) *pvs = "lit_pl4_v";
     else if (!strcmp(vs, "foliage_v") || !strcmp(vs, "foliage_shv_v")) *pvs = "foliage_pl4_v";
     else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
@@ -439,14 +446,14 @@ static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const 
     else if (!strcmp(vs, "litnm_skin_hair_v")) { *pvs = "litnm_skin_hair_pl2_v"; *pfs = "litnm_pl2_fast_nosh_f"; }
     else if (!strcmp(vs, "litnm_skin_msn_v")) {
         *pvs = "litnm_skin_msn_pl2_v";
-        *pfs = !strcmp(fs, "litnm_facegen_f") ? "litnm_facegen_pl2_f" : "litnm_pl2_f";
+        *pfs = !strcmp(fs, "litnm_facegen_f") ? "litnm_facegen_pl2_f" : !strcmp(fs, "litnm_facegen_at_f") ? "litnm_facegen_at_pl2_f" : "litnm_pl2_f";
     }
-    else if (!strcmp(vs, "litnm_skin_msn_tint_v")) { *pvs = "litnm_skin_msn_tint_pl2_v"; *pfs = "litnm_tint_pl2_f"; }
-    else if (!strcmp(vs, "litnm_skin_tint_v")) { *pvs = "litnm_skin_tint_pl2_v"; *pfs = "litnm_tint_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_msn_tint_v")) { *pvs = "litnm_skin_msn_tint_pl2_v"; *pfs = at_twin ? "litnm_tint_at_pl2_f" : "litnm_tint_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_tint_v")) { *pvs = "litnm_skin_tint_pl2_v"; *pfs = at_twin ? "litnm_tint_at_pl2_f" : "litnm_tint_pl2_f"; }
     /* T-CHARS2 */
-    else if (!strcmp(vs, "litnm_skin_msn_ss_v")) { *pvs = "litnm_skin_msn_ss_pl2_v"; *pfs = "litnm_facegen_ss_pl2_f"; }
-    else if (!strcmp(vs, "litnm_skin_msn_tint_ss_v")) { *pvs = "litnm_skin_msn_tint_ss_pl2_v"; *pfs = "litnm_tint_ss_pl2_f"; }
-    else if (!strcmp(vs, "litnm_skin_tint_ss_v")) { *pvs = "litnm_skin_tint_ss_pl2_v"; *pfs = "litnm_tint_ss_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_msn_ss_v")) { *pvs = "litnm_skin_msn_ss_pl2_v"; *pfs = at_twin ? "litnm_facegen_ss_at_pl2_f" : "litnm_facegen_ss_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_msn_tint_ss_v")) { *pvs = "litnm_skin_msn_tint_ss_pl2_v"; *pfs = at_twin ? "litnm_tint_ss_at_pl2_f" : "litnm_tint_ss_pl2_f"; }
+    else if (!strcmp(vs, "litnm_skin_tint_ss_v")) { *pvs = "litnm_skin_tint_ss_pl2_v"; *pfs = at_twin ? "litnm_tint_ss_at_pl2_f" : "litnm_tint_ss_pl2_f"; }
     else if (!strcmp(vs, "litnm_spec_v") && strcmp(fs, "litnm_spec_glow_f")) { *pvs = "litnm_spec_pl2_v"; *pfs = "litnm_spec_pl2_f"; }
     else if (!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) { *pvs = "litnm_pl2_v"; *pfs = "litnm_pl2_f"; }
 }

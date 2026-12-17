@@ -27,6 +27,27 @@ int main(void) {
     h.effect_lighting = h.sky_object = h.sky_layer = 0;
     CHECK(osk_actorshade_block(x, &h) == 1 && x[0] == 1.0f && x[2] == 1.0f);
     CHECK(!osk_actorshade_hair_tinted(&h));
+    /* issue 4: alpha-tested normal-mapped SKIN / FACEGEN (the Khajiit heads, chargen.osk: 0x04818139, alpha ref 73) take the
+     * _at twins of the actor programs; hair, effects and materials without a normal map keep their programs */
+    {
+        OskMaterial k;
+        memset(&k, 0, sizeof k);
+        k.flags = 0x04818139u;
+        k.alpha_ref = 73;
+        k.shader_class = OSK_SHADER_SKIN;
+        CHECK(osk_actorshade_alpha_twin(&k));
+        k.shader_class = OSK_SHADER_FACEGEN;
+        CHECK(osk_actorshade_alpha_twin(&k));
+        k.shader_class = OSK_SHADER_HAIR;
+        CHECK(!osk_actorshade_alpha_twin(&k));
+        k.shader_class = OSK_SHADER_SKIN;
+        k.flags &= ~(u32)OSK_MAT_ALPHA_TEST; /* the other races' heads (0x04818128): the plain programs */
+        CHECK(!osk_actorshade_alpha_twin(&k));
+        k.flags = OSK_MAT_ALPHA_TEST;
+        CHECK(!osk_actorshade_alpha_twin(&k));
+        k.flags = OSK_MAT_ALPHA_TEST | OSK_MAT_NORMAL_MAP | OSK_MAT_EFFECT;
+        CHECK(!osk_actorshade_alpha_twin(&k));
+    }
     /* EFFECT materials reuse the same bytes for effect lighting / sky fields: never touched */
     OskMaterial e;
     memset(&e, 0, sizeof e);

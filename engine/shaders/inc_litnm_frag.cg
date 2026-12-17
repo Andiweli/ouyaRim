@@ -17,6 +17,8 @@
  *   OSK_SNOW     the snow colour replaces w of the diffuse colour before lighting, w = sat(n . vUp.xyz + vUp.w) per pixel
  *                (Skyrim's single-pass projected material), cut by the game's noise texture.
  *                OSK_SNOW_VERT (the per-pixel point-light programs, where the dot costs 5-6 instructions): w per vertex
+ * Issue 4:
+ *   OSK_ALPHA_TEST discard unless diffuse alpha * vAmb.a > material PARAMS.x (alpha-tested skin: Khajiit heads)
  * T-INTROVIS:
  *   OSK_GLOW     glow map uGlow (unit 2): the emissive term is EMIT * glow.rgb instead of EMIT. The vertex program put
  *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
@@ -95,6 +97,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #else
     half2 sh_m = (half2)tex2D(uShadowMap, vShPos.xy).rg;
 #endif
+#endif
+#ifdef OSK_ALPHA_TEST
+    /* Issue 4: NiAlphaProperty GREATER test, as lit_at_f (Khajiit heads: the fur fringe of the diffuse alpha) */
+    if (d.a * vAmb.a <= (half)uMat[OSK_M_PARAMS].x)
+        discard;
 #endif
 #ifdef OSK_FACEGEN
     det = lerp(half3(1.0, 1.0, 1.0), (half)3.984375 * (det + half3(0.00392156886, 0.0, 0.00392156886)),

@@ -30,6 +30,15 @@ static inline int osk_actorshade_subsurface(const OskMaterial *m) {
            (m->shader_class == OSK_SHADER_SKIN || m->shader_class == OSK_SHADER_FACEGEN);
 }
 
+/* Issue 4: an alpha-tested SKIN / FACEGEN material with a normal map (Khajiit heads: the fur fringe in the diffuse alpha,
+ * alpha ref 73 / 82) draws with the alpha-tested twins of its actor programs (litnm_tint(_ss)_at(_pl2)_f,
+ * litnm_facegen(_ss)_at(_pl2)_f). Before, the alpha test dropped it to the vertex-lit lit_skin_v, which has neither the
+ * skin colour nor the facetint: a grey head on a tinted body that the skin tone slider did not change. */
+static inline int osk_actorshade_alpha_twin(const OskMaterial *m) {
+    return (m->flags & OSK_MAT_ALPHA_TEST) && (m->flags & OSK_MAT_NORMAL_MAP) && !(m->flags & OSK_MAT_EFFECT) &&
+           (m->shader_class == OSK_SHADER_SKIN || m->shader_class == OSK_SHADER_FACEGEN);
+}
+
 /* Material block EXTRA0 for the actor classes (shader_abi.h OSK_M_EXTRA0; other classes untouched, returns 0).
  *   HAIR    EXTRA0 = (NIF hair tint rgb, 0)                       (lit_skin_hair_v)
  *   FACEGEN EXTRA0 = (1 when a detail map is bound else 0, 0, 0, 0) (litnm_facegen_f) */
