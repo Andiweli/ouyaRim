@@ -1078,17 +1078,23 @@ static void ai_cast(OskQuestSys *qs, AiActor *a) {
     if (!p || a->leaf >= p->leaves.count) return;
     const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
     const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
-    u32 form = 0, target = 0;
+    u32 form = 0, target = 0, aim = 0;
     for (u32 i = 0; i < lf->input_count; i++) {
         if (in[i].kind != OSK_AIIN_SINGLE_REF && in[i].kind != OSK_AIIN_TARGET_SELECTOR) continue;
+        u32 r = 0;
         if (in[i].sub == OSK_AITGT_OBJECT_ID && !form) form = in[i].a; /* the spell / shout to use */
-        else if (in[i].sub == OSK_AITGT_REF && !target) target = in[i].a;
-        else if (in[i].sub == OSK_AITGT_ALIAS && !target) target = alias_target(qs, a, in[i].a);
-        else if (in[i].sub == OSK_AITGT_LINKED_REF && !target) target = linked_ref(qs, a->ref, in[i].a);
+        else if (in[i].sub == OSK_AITGT_REF) r = in[i].a;
+        else if (in[i].sub == OSK_AITGT_ALIAS) r = alias_target(qs, a, in[i].a);
+        else if (in[i].sub == OSK_AITGT_LINKED_REF) r = linked_ref(qs, a->ref, in[i].a);
         else if (in[i].sub == OSK_AITGT_SELF && !target) target = a->ref;
+        if (r && !target) target = r;
+        if (r && !aim) aim = r;
     }
     if (form) osk_quest_actor_cast(qs, a->ref, form, target);
-    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++, a->act_form = form;
+    /* issue #4: where it shouts. The dragons' perched-shout packages (dunCGAlduinPerchShoutTemplate) give "nearSelf"
+     * (Self) before "ShoutTarget": Helgen's tower shouts are aimed at MQ101AlduinTowerAttackTargetREF in the yard and scene
+     * C's fire at dunCGAlduinCShoutTarget01REF in the street; Self for both means straight ahead (the tower hole). */
+    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++, a->act_form = form, a->act_at = aim;
 }
 
 /* T-QUEST8: a follower (Follow procedure). Near its leader it walks behind it; when the leader goes through a door or
@@ -3391,6 +3397,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->act = a->act;
     d->act_n = a->act_n;
     d->act_form = a->act_form;
+    if (a->act_at && osk_q_ref_loc(qs, a->act_at, d->act_pos, NULL, NULL, NULL)) d->act_at = a->act_at;
     if (a->perch && perch_spot(qs, a->perch, d->perch_pos, &d->heading)) d->perch = perch_kind(qs, a->perch);
     d->fly = a->fly;
     d->fly_t = a->fly_t;
@@ -4365,7 +4372,7 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     }
     if (idle == 0x00107A96u || idle == 0x00107B9Bu) { /* the dragon's bite through the tower wall */
         AiActor *a = ai_find(qs, self);
-        if (a) a->act = OSK_QAI_ACT_BITE, a->act_n++;
+        if (a) a->act = OSK_QAI_ACT_BITE, a->act_n++, a->act_at = 0;
     }
     pose_idle(qs, self, idle);
     osk_q_ai_anim_sent(qs, self);

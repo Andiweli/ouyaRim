@@ -275,6 +275,11 @@ static const OskAnimSetDesc kOskAnimSets[] = {
 #define OSK_DRAGON_CLIP_WALL_LEAVE OSK_AS_P("dragon", "mttakeoffvertical_wordwall.hkx")
 #define OSK_DRAGON_CLIP_WALL_INHALE OSK_AS_P("dragon", "shout_wordwallinhale.hkx")
 #define OSK_DRAGON_CLIP_WALL_FLAME OSK_AS_P("dragon", "shout_wordwallexhaleflame.hkx")
+/* issue #4: a shout from a tower perch (DragonPerchTower: Helgen's keep top, scene C's wall), the behaviour graph's
+ * ST_Perch_Tower_Shout: inhale, then the exhale (the flame exhale for every shout but a fireball; Voice_SpellFire_Event at
+ * 0.333 s). The roar (special_perchalduintowerroar) is a state of its own that MQ101 never asks for. */
+#define OSK_DRAGON_CLIP_TOWER_INHALE OSK_AS_P("dragon", "shout_towerinhale.hkx")
+#define OSK_DRAGON_CLIP_TOWER_FLAME OSK_AS_P("dragon", "shout_towerexhaleflame.hkx")
 #define OSK_DRAGON_CLIP_DEATH_AIR OSK_AS_P("dragon", "mtdeathintro.hkx")
 #define OSK_DRAGON_CLIP_BLEEDOUT OSK_AS_P("dragon", "ground_bleedoutidle.hkx")
 

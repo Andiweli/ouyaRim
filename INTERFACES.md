@@ -2104,3 +2104,23 @@ named new field/flag rather than changing existing layouts.
 - **Draw distance:** `drawdist.txt` / `OSK_DRAWDIST` sets a multiplier: 1 is the old reach, up to 10, default 10
   (`engine/app/quality.h`). Its cost was measured with the compacted far LOD blocks from convert_all's `lodblk` stage,
   format 2. Older blocks draw, but cost more that far out.
+
+### Dragon pose rate and tower shouts (issue #4, 2026-12-17; additive)
+- **Animation rate (`osk_actors_update`, actor.c):** an actor of a set with `OSK_ASET_DRAGON` is posed every frame it is
+  seen. The distance tiers (`lod_dist`, every 2 / 4 / 8 / 16 frames) still apply to everyone else. A dragon's `radius` is
+  a human's (100 x scale), so the old large-body rule never applied to it: it was posed every 4-16 frames from 1000 units
+  out, and its wings stepped across the sky as it flew over Helgen.
+- **Tower and wall perch shouts (actor.c `perch_behave`):** a shout on a TOP perch plays `OSK_DRAGON_CLIP_TOWER_INHALE`
+  (shout_towerinhale, 1.0 s) and then `OSK_DRAGON_CLIP_TOWER_FLAME` (shout_towerexhaleflame, 3.0 s), the
+  ST_Perch_Tower_Shout states of dragonbehavior.hkx. The flame ticks from 0.333 s (Voice_SpellFire_Event) to 88 % of the
+  clip. The roar `OSK_DRAGON_CLIP_PERCH_ROAR` is now only a fallback for when those two clips are missing; in the
+  original game only MQ306's Dragon_PerchRoar idle asks for it. The clips come from the dragon's behaviour project, so
+  anims.osk already has them.
+- **Shout aim:**
+  - `OskQuestAiDirective.act_at` (form id) / `act_pos[3]` is the first non-Self ref among a Shout leaf's inputs (the
+    package's ShoutTarget, e.g. MQ101AlduinTowerAttackTargetREF 0xA700C, dunCGAlduinCShoutTarget01REF 0xD56A7), with its
+    position. It is 0 when the only target is Self.
+  - The spell still lands on the first target (the old rule, Self for the perch templates).
+  - `OskActorDirective.act_aim` / `act_at[3]` pass it to the actor.
+  - While a ground or perch breath has an aim ahead of the head (within about 100 degrees of the heading), the flame
+    points from the mouth at it. Otherwise it keeps the old fixed pitch.

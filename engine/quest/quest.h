@@ -557,6 +557,8 @@ typedef struct OskQuestAiDirective {
     f32 fly_t;
     u32 act, act_n;               /* OSK_QAI_ACT_* a script or a package made it do, and how many there were */
     u32 act_form;                 /* issue #4: the shout / spell of that act (a Shout package's), 0 none */
+    u32 act_at;                   /* issue #4: the ref it was aimed at (a Shout package's ShoutTarget), at `act_pos`; 0 none */
+    f32 act_pos[3];
     u32 walking;                  /* the game walks it: to `goal` (a door on the way when the place is elsewhere) */
 } OskQuestAiDirective;
 /* Directives of every tracked actor (the player included when AI-driven), up to cap. */
