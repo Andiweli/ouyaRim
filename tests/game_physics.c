@@ -59,6 +59,11 @@ int main(void) {
         const f32 a[3] = {2000, -500, 0}, b[3] = {3000, -500, 1000 * t}, c[3] = {3000, 500, 1000 * t}, d[3] = {2000, 500, 0};
         test_quad(w, a, b, c, d, 101);
     }
+    { /* a 35 degree ramp along +x, x 2000..3000, y 1000..2000 (steeper than the boxes' friction holds) */
+        const f32 t = tanf(35.f * 3.14159f / 180.f);
+        const f32 a[3] = {2000, 1000, 0}, b[3] = {3000, 1000, 1000 * t}, c[3] = {3000, 2000, 1000 * t}, d[3] = {2000, 2000, 0};
+        test_quad(w, a, b, c, d, 102);
+    }
     const f32 he[4][3] = {{10, 6, 4}, {3, 3, 20}, {15, 15, 5}, {6, 6, 6}};
     const f32 mass[4] = {5, 5, 20, 3};
     CHECK(osk_phys_set_table(g_table, make_table(he, mass, 4)));
@@ -73,6 +78,7 @@ int main(void) {
         CHECK_NEAR(lowest(h, he[0]), 0.f, 1.0f);
         osk_phys_matrix(h, m);
         CHECK_NEAR(m[10], 1.f, 0.01f); /* still upright */
+        if (!(fabsf(m[3]) < 2.f && fabsf(m[7]) < 2.f)) printf("drift %.2f %.2f\n", (double)m[3], (double)m[7]);
         CHECK(fabsf(m[3]) < 2.f && fabsf(m[7]) < 2.f);
         CHECK(!osk_phys_awake(h));
         osk_phys_remove(h);
@@ -134,6 +140,108 @@ int main(void) {
         CHECK(c[0] < 2700.f);
         osk_phys_remove(h);
     }
+    /* ---- against havok's rules (what Skyrim's clutter does): free fall, restitution, friction cone, damping ---- */
+    { /* 8: free fall: z0 - g t^2 / 2 (g = 9.8 m/s^2 at 70 units a metre = 686), untouched by damping 0 */
+        f32 m[12];
+        ident(m, -1500, 1500, 1000);
+        const u32 h = osk_phys_add(osk_phys_def(1000), m, 8, 1);
+        run(w, 0.5f, NULL, 0);
+        CHECK_NEAR(lowest(h, he[0]), 1000.f - 0.5f * 686.f * 0.25f, 3.f);
+        osk_phys_remove(h);
+    }
+    { /* 9: bounce: dropped flat from 200 units it comes back up to about e^2 * 200 (e = havok's mix of its 0.4 and the
+       * world's 0.4), then settles; never higher than it fell */
+        f32 m[12];
+        ident(m, -1500, 1000, 200);
+        const u32 h = osk_phys_add(osk_phys_def(1003), m, 9, 1);
+        f32 top = 0.f;
+        int landed = 0;
+        for (int i = 0; i < 180; i++) {
+            osk_phys_step(w, 1.f / 60.f, NULL, 0);
+            const f32 z = lowest(h, he[3]);
+            if (z < 3.f) landed = 1;
+            else if (landed && z > top) top = z;
+            if (landed && top > 3.f && z < 3.f) break; /* (down again) */
+        }
+        printf("physics: bounce from 200 rose to %.1f (havok: about %.1f)\n", (double)top, 0.4 * 0.4 * 200.0);
+        CHECK(top > 0.16f * 200.f * 0.5f && top < 0.16f * 200.f * 1.6f);
+        run(w, 4.f, NULL, 0);
+        CHECK(!osk_phys_awake(h));
+        osk_phys_remove(h);
+    }
+    { /* 10: friction cone: mu = sqrt(0.5 * 0.5) holds it on 20 degrees (tan 0.36), not on 35 (tan 0.70): there it
+       * slides, g (sin - mu cos) = 112 units/s^2, about 224 units in 2 s */
+        for (int ramp = 0; ramp < 2; ramp++) {
+            const f32 th = (ramp ? 35.f : 20.f) * 3.14159f / 180.f, c = cosf(th), s = sinf(th);
+            const f32 y = ramp ? 1500.f : 0.f, x = 2600.f, z = (x - 2000.f) * tanf(th);
+            /* box 1002 (15 x 15 x 5) lying on the slope: its up turned to the slope's normal (-sin, 0, cos) */
+            f32 m[12] = {c, 0, -s, x - s * 0.3f, 0, 1, 0, y, s, 0, c, z + c * 0.3f};
+            const u32 h = osk_phys_add(osk_phys_def(1002), m, 10 + ramp, 1);
+            for (int fr = 0; fr < 120; fr++) {
+                osk_phys_step(w, 1.f / 60.f, NULL, 0);
+            }
+            f32 e[12];
+            osk_phys_matrix(h, e);
+            const f32 moved = sqrtf((e[3] - m[3]) * (e[3] - m[3]) + (e[11] - m[11]) * (e[11] - m[11]));
+            printf("physics: on %.0f degrees it moved %.1f in 2 s (havok: %s)\n", ramp ? 35.0 : 20.0, (double)moved,
+                   ramp ? "about 224" : "0");
+            if (ramp) CHECK(moved > 224.f * 0.6f && moved < 224.f * 1.3f && e[3] < m[3]);
+            else CHECK(moved < 4.f);
+            CHECK(e[10] > 0.95f * c); /* it slid, it did not tumble */
+            osk_phys_remove(h);
+        }
+    }
+    { /* 11: linear damping: havok's v *= 1 - d dt a step; d = 1/s: thrown at 300 units/s it goes 300 (1 - e^-1) = 190
+       * across in the first second of flight */
+        OskPhysBody *d = (OskPhysBody *)(uintptr_t)osk_phys_def(1001);
+        const f32 keep = d->lin_damp;
+        d->lin_damp = 1.f;
+        f32 m[12];
+        ident(m, -1000, -1500, 5000);
+        const u32 h = osk_phys_add(d, m, 11, 1);
+        const f32 v[3] = {300.f, 0.f, 0.f};
+        osk_phys_push(h, NULL, v);
+        run(w, 1.f, NULL, 0);
+        f32 e[12];
+        osk_phys_matrix(h, e);
+        CHECK_NEAR(e[3] - m[3], 300.f * (1.f - expf(-1.f)), 8.f);
+        osk_phys_remove(h);
+        d->lin_damp = keep;
+    }
+    { /* 12: a ball rolls without slipping: its spin keeps up with its speed (w r = v) down the 20 degree ramp */
+        f32 m[12];
+        ident(m, 2900, -200, 1000 * tanf(0.349f) * 0.9f + 9.f);
+        const u32 h = osk_phys_add_sphere(8.f, 2.f, m, 12);
+        f32 c0[3], c1[3], r;
+        run(w, 0.5f, NULL, 0);
+        osk_phys_sphere(h, c0, &r);
+        run(w, 0.25f, NULL, 0);
+        osk_phys_sphere(h, c1, &r);
+        /* rolling: a = g sin / (1 + 2/5) = 5/7 g sin = 168 units/s^2 (sliding without friction would be 235) */
+        const f32 dist = sqrtf((c1[0] - c0[0]) * (c1[0] - c0[0]) + (c1[2] - c0[2]) * (c1[2] - c0[2]));
+        const f32 roll = 0.5f * 168.f * (0.75f * 0.75f - 0.5f * 0.5f), slide = 0.5f * 235.f * (0.75f * 0.75f - 0.5f * 0.5f);
+        printf("physics: ball rolled %.1f in the quarter second (rolling %.1f, sliding %.1f)\n", (double)dist, (double)roll, (double)slide);
+        CHECK(dist > roll * 0.8f && dist < (roll + slide) * 0.5f + 2.f);
+        osk_phys_remove(h);
+    }
+    { /* 13: momentum: a light box hit by a heavy one at 300 units/s goes off faster than the heavy one comes on */
+        f32 m[12];
+        ident(m, -500, -1000, 0.5f);
+        const u32 light = osk_phys_add(osk_phys_def(1003), m, 13, 1);
+        ident(m, -560, -1000, 0.5f);
+        const u32 heavy = osk_phys_add(osk_phys_def(1002), m, 14, 1);
+        const f32 v[3] = {300.f, 0.f, 0.f};
+        osk_phys_push(heavy, NULL, v);
+        for (int fr = 0; fr < 30; fr++) {
+            osk_phys_step(w, 1.f / 60.f, NULL, 0);
+        }
+        f32 a[12], b[12];
+        osk_phys_matrix(light, a), osk_phys_matrix(heavy, b);
+        printf("physics: hit, the light box went %.1f, the heavy one %.1f\n", (double)(a[3] + 500.f), (double)(b[3] + 560.f));
+        CHECK(a[3] > -500.f + 30.f);            /* it was driven along */
+        CHECK(a[3] - 6.f > b[3] + 15.f - 1.5f); /* ahead of the heavy one, not run over (no overlap) */
+        osk_phys_remove(light), osk_phys_remove(heavy);
+    }
     { /* 7: cost: 24 boxes tumbling onto each other for 2 s */
         osk_phys_clear();
         f32 m[12];
@@ -142,8 +250,13 @@ int main(void) {
             osk_phys_add(osk_phys_def(1000 + (i & 3)), m, 100 + i, 1);
         }
         const u64 t0 = osk_time_us();
-        run(w, 2.f, NULL, 0);
+        u32 aw = 0, ct = 0;
+        for (int fr = 0; fr < 120; fr++) {
+            osk_phys_step(w, 1.f / 60.f, NULL, 0);
+            aw += osk_phys_stats()->awake, ct += osk_phys_stats()->contacts;
+        }
         const double us = (double)(osk_time_us() - t0) / 120.0;
+        printf("physics: awake %.1f contacts %.1f a frame on average\n", aw / 120.0, ct / 120.0);
         printf("physics: %u bodies, %.1f us per 60 Hz step on this host (last %u awake, %u contacts)\n", OSK_PHYS_AWAKE, us,
                osk_phys_stats()->awake, osk_phys_stats()->contacts);
         CHECK(us < 1500.0);

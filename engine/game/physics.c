@@ -28,9 +28,12 @@
 /* Work a frame, by count: the Vita's clock is a system call (~50 us), too dear to time each body with */
 #define GATHER_TRIS 320u /* triangles gathered a frame, at least one gather (over it a body keeps its old triangles; one with none waits) */
 #define FIND_MAX 12u     /* contact findings a frame (over it a body keeps last frame's planes) */
+#define FIND_US 600u     /* and the time for them (Vita): over it the rest keep their planes, or wait (none yet) */
 #define MAX_V 2400.f    /* units/s */
 #define MAX_W 40.f      /* rad/s */
 #define BOUNCE_V 90.f   /* slower than this nothing bounces */
+#define WORLD_FRIC 0.5f /* the world's material (havok's hkpMaterial default, what Skyrim's statics and land have) */
+#define WORLD_REST 0.4f
 #define IMPACT_V 150.f
 
 typedef struct Body {
@@ -51,6 +54,7 @@ typedef struct Body {
     f32 com[3];         /* object space */
     f32 scale, r, rr;   /* placement scale; bounding radius about x; corner radius */
     f32 fric, rest, lin_damp, ang_damp;
+    f32 wfric, wrest;   /* against the world: havok's mix (geometric mean) with a static's default material */
     f32 still, age, impact_t;
     u32 material;
     u32 pmask;          /* corners with a contact plane this frame */
@@ -68,7 +72,7 @@ typedef struct CTri {
 } CTri;
 typedef struct TriCache {
     u32 owner;          /* handle of the body it is for */
-    f32 c[3], margin;   /* gathered about c: good while the body stays within margin of it */
+    f32 mn[3], mx[3];   /* the box gathered: good while the body's reach stays inside it */
     u32 n;
     CTri t[CACHE_TRIS];
 } TriCache;
@@ -305,6 +309,7 @@ u32 osk_phys_add(const OskPhysBody *def, const f32 world[12], u64 user, int wake
     b->fric = def->friction > 0.05f ? def->friction : 0.05f;
     b->rest = def->restitution < 0.f ? 0.f : def->restitution > 0.9f ? 0.9f : def->restitution;
     b->lin_damp = def->lin_damp, b->ang_damp = def->ang_damp > 0.02f ? def->ang_damp : 0.02f;
+    b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
     b->material = def->material;
     if (wake_it) wake(b);
     return handle_of(b);
@@ -322,6 +327,7 @@ u32 osk_phys_add_sphere(f32 radius, f32 mass, const f32 world[12], u64 user) {
     b->im = 1.f / m, b->ii[0] = b->ii[1] = b->ii[2] = ii;
     b->r = b->rr = radius;
     b->fric = 0.6f, b->rest = 0.15f, b->lin_damp = 0.05f, b->ang_damp = 0.4f;
+    b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
     wake(b);
     return handle_of(b);
 }
@@ -438,42 +444,62 @@ static int cache_fill(Body *b, f32 dt) {
     }
     if (!tc) return 0;
     tc->owner = me;
-    const f32 sp = sqrtf(dot3(b->v, b->v));
-    f32 margin = sp * dt * 3.f + 12.f;
-    margin = margin < 16.f ? 16.f : margin > 64.f ? 64.f : margin;
-    const f32 R = b->r + margin + b->rr + SPEC;
-    f32 mn[3], mx[3];
-    for (int k = 0; k < 3; k++) mn[k] = b->x[k] - R, mx[k] = b->x[k] + R;
+    /* the box it can reach in the next three frames (stretched along its motion only, so a fast one does not
+     * gather a big cube) with some room to spare */
+    const f32 T = 3.f * dt, ext = b->r + b->rr + SPEC + 12.f;
+    f32 mn[3], mx[3], go[3] = {b->v[0] * T, b->v[1] * T, b->v[2] * T - 0.5f * GRAVITY * T * T};
+    for (int k = 0; k < 3; k++)
+        mn[k] = b->x[k] - ext + (go[k] < 0.f ? go[k] : 0.f), mx[k] = b->x[k] + ext + (go[k] > 0.f ? go[k] : 0.f);
+    const f32 Rq = ext + sqrtf(dot3(go, go)); /* no corner gets further than this from x before it gathers again */
+    const u64 tg0 = osk_time_us();
     const u32 nt = osk_collision_gather(P.col, mn, mx, P.tris, MAX_TRIS);
+    const u64 tg1 = osk_time_us();
+    P.st.gather_us += (f32)(tg1 - tg0);
     P.st.tris += nt;
     u32 nk = 0;
     for (u32 t = 0; t < nt; t++) {
         const f32 *a = P.tris[t].v[0], *bb = P.tris[t].v[1], *c = P.tris[t].v[2];
         f32 e1[3] = {bb[0] - a[0], bb[1] - a[1], bb[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]}, n[3];
         cross3(e1, e2, n);
-        if (norm3(n) < 1e-6f) continue;
-        const f32 sx = dot3(n, b->x) - dot3(n, a);
-        const int terr = P.tris[t].owner == OSK_COL_OWNER_NONE;
-        if (fabsf(sx) > R + (terr ? 24.f : 0.f)) continue;
-        /* nearest first: how far the body's centre is from the triangle's box */
+        const f32 nn = dot3(n, n); /* (unnormalised: compared squared, no root) */
+        if (nn < 1e-12f) continue;
+        const f32 sx = n[0] * (b->x[0] - a[0]) + n[1] * (b->x[1] - a[1]) + n[2] * (b->x[2] - a[2]);
+        const f32 rs = Rq + (P.tris[t].owner == OSK_COL_OWNER_NONE ? 24.f : 0.f);
+        if (sx * sx > rs * rs * nn) continue;
+        /* nearest first: how far the body's centre is from the triangle's box (and the box is in the gathered one) */
         f32 dd = 0.f;
+        int out = 0;
         for (int k = 0; k < 3; k++) {
             const f32 lo = fminf(a[k], fminf(bb[k], c[k])), hi = fmaxf(a[k], fmaxf(bb[k], c[k]));
+            out |= lo > mx[k] || hi < mn[k];
             const f32 o = b->x[k] < lo ? lo - b->x[k] : b->x[k] > hi ? b->x[k] - hi : 0.f;
             dd += o * o;
         }
-        if (dd > R * R) continue;
+        if (out || dd > Rq * Rq) continue;
         P.tidx[nk] = (u16)t, P.tscore[nk] = dd, nk++;
     }
-    if (nk > CACHE_TRIS) { /* keep the nearest */
-        for (u32 x = 0; x < CACHE_TRIS; x++) {
-            u32 m = x;
-            for (u32 y = x + 1; y < nk; y++)
-                if (P.tscore[y] < P.tscore[m]) m = y;
-            const f32 sc = P.tscore[x];
-            const u16 ix = P.tidx[x];
-            P.tscore[x] = P.tscore[m], P.tidx[x] = P.tidx[m];
-            P.tscore[m] = sc, P.tidx[m] = ix;
+    if (nk > CACHE_TRIS) { /* keep the nearest (quickselect: the first CACHE_TRIS end up the nearest, in no order) */
+        u32 lo = 0, hi = nk - 1;
+        const u32 want = CACHE_TRIS - 1;
+        while (lo < hi) {
+            const f32 pv = P.tscore[(lo + hi) >> 1];
+            u32 i = lo, j = hi;
+            while (i <= j) {
+                while (P.tscore[i] < pv) i++;
+                while (P.tscore[j] > pv) j--;
+                if (i <= j) {
+                    const f32 sc = P.tscore[i];
+                    const u16 ix = P.tidx[i];
+                    P.tscore[i] = P.tscore[j], P.tidx[i] = P.tidx[j];
+                    P.tscore[j] = sc, P.tidx[j] = ix;
+                    i++;
+                    if (j == 0) break;
+                    j--;
+                }
+            }
+            if (want <= j) hi = j;
+            else if (want >= i) lo = i;
+            else break;
         }
         nk = CACHE_TRIS;
     }
@@ -482,19 +508,39 @@ static int cache_fill(Body *b, f32 dt) {
         CTri *ct = &tc->t[k];
         const f32 *v[3] = {src->v[0], src->v[1], src->v[2]};
         f32 e1[3] = {v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]}, e2[3] = {v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]};
-        cross3(e1, e2, ct->n);
-        norm3(ct->n);
+        /* the face normal and the three edge normals (in the face, across each edge) all from the unnormalised
+         * normal, then normalised together: one reciprocal square root for the four */
+        f32 n[3], en[3][3], l2[4] __attribute__((aligned(16))), il[4] __attribute__((aligned(16)));
+        cross3(e1, e2, n);
+        for (int e = 0; e < 3; e++) {
+            const f32 *u = v[e], *w = v[(e + 1) % 3];
+            const f32 ed[3] = {w[0] - u[0], w[1] - u[1], w[2] - u[2]};
+            cross3(ed, n, en[e]);
+            l2[1 + e] = dot3(en[e], en[e]);
+        }
+        l2[0] = dot3(n, n);
+#ifdef PHYS_NEON
+        {
+            const float32x4_t x = vmaxq_f32(vld1q_f32(l2), vdupq_n_f32(1e-30f));
+            float32x4_t r = vrsqrteq_f32(x);
+            r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(x, r), r));
+            r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(x, r), r));
+            vst1q_f32(il, r);
+        }
+#else
+        for (int q = 0; q < 4; q++) il[q] = l2[q] > 1e-30f ? 1.f / sqrtf(l2[q]) : 0.f;
+#endif
+        for (int k2 = 0; k2 < 3; k2++) ct->n[k2] = n[k2] * il[0];
         ct->terrain = src->owner == OSK_COL_OWNER_NONE;
         if (ct->terrain && ct->n[2] < 0.f) ct->n[0] = -ct->n[0], ct->n[1] = -ct->n[1], ct->n[2] = -ct->n[2]; /* terrain faces up */
         ct->d = dot3(ct->n, v[0]);
         for (int e = 0; e < 3; e++) {
-            const f32 *u = v[e], *w = v[(e + 1) % 3], *o = v[(e + 2) % 3];
-            f32 ed[3] = {w[0] - u[0], w[1] - u[1], w[2] - u[2]}, en[3];
-            cross3(ed, ct->n, en);
-            norm3(en);
-            f32 eo = dot3(en, u);
-            if (dot3(en, o) - eo > 0.f) en[0] = -en[0], en[1] = -en[1], en[2] = -en[2], eo = -eo; /* outwards */
-            memcpy(ct->e[e], en, 12), ct->e[e][3] = eo;
+            const f32 *u = v[e], *o = v[(e + 2) % 3];
+            f32 *E = ct->e[e];
+            E[0] = en[e][0] * il[1 + e], E[1] = en[e][1] * il[1 + e], E[2] = en[e][2] * il[1 + e];
+            f32 eo = dot3(E, u);
+            if (dot3(E, o) - eo > 0.f) E[0] = -E[0], E[1] = -E[1], E[2] = -E[2], eo = -eo; /* outwards */
+            E[3] = eo;
         }
         for (int a = 0; a < 3; a++) {
             ct->mn[a] = fminf(v[0][a], fminf(v[1][a], v[2][a]));
@@ -502,8 +548,7 @@ static int cache_fill(Body *b, f32 dt) {
         }
     }
     tc->n = nk;
-    memcpy(tc->c, b->x, 12);
-    tc->margin = margin;
+    memcpy(tc->mn, mn, 12), memcpy(tc->mx, mx, 12);
     P.st.kept += nk;
     return 1;
 }
@@ -516,8 +561,12 @@ static int find_contacts(Body *b, f32 dt) {
     TriCache *tc = b->cache >= 0 && P.cache[b->cache].owner == handle_of(b) ? &P.cache[b->cache] : NULL;
     int stale = 0;
     if (tc) {
-        const f32 d[3] = {b->x[0] - tc->c[0], b->x[1] - tc->c[1], b->x[2] - tc->c[2]};
-        stale = sqrtf(dot3(d, d)) + sp * dt + SPEC > tc->margin;
+        /* where its corners can get to before the next find (they look la ahead) must be inside the box */
+        const f32 ext = b->r + b->rr + SPEC;
+        for (int k = 0; k < 3 && !stale; k++) {
+            const f32 go = b->v[k] * la - (k == 2 ? 0.5f * GRAVITY * la * la : 0.f);
+            stale = b->x[k] - ext + (go < 0.f ? go : 0.f) < tc->mn[k] || b->x[k] + ext + (go > 0.f ? go : 0.f) > tc->mx[k];
+        }
     }
     if (stale && P.gathers && P.st.tris >= GATHER_TRIS) { /* over budget: the old ones a frame longer */
         P.st.stale++;
@@ -639,6 +688,35 @@ static void pair(Body *a, Body *b) {
             }
             if (!in) continue;
             depth = -most;
+            if (!a->sphere) { /* out through the face it came in by (where it was a substep ago, against b then), not the
+                               * nearest: a box's corner low on the ground driven into another's side is nearest that
+                               * one's bottom and would be pushed down, and the other box would drive over it */
+                f32 Rpa[9], Rpb[9], ra[3], pp[3], lp[3];
+                q_to_mat(a->pq, Rpa);
+                mv(Rpa, a->c[i], ra);
+                const f32 *bx = b->awake ? b->px : b->x;
+                if (b->awake) q_to_mat(b->pq, Rpb);
+                else memcpy(Rpb, Rb, sizeof Rpb);
+                for (int k = 0; k < 3; k++) pp[k] = a->px[k] + ra[k] - bx[k];
+                mtv(Rpb, pp, ra);
+                mv(b->rot, ra, lp);
+                for (int k = 0; k < 3; k++) lp[k] = lp[k] / b->scale + b->com[k];
+                /* the face it crossed last on its way in: of those it moved inwards through, where it went in latest
+                 * in the substep (sp / (sp - sn): the fraction of the move at which it crossed) */
+                f32 late = -1e30f;
+                u32 ej = bn;
+                for (u32 j = 0; j < bn; j++) {
+                    const f32 *pl = bp + j * 4u, sp = (pl[0] * lp[0] + pl[1] * lp[1] + pl[2] * lp[2] - pl[3]) * b->scale - a->rr,
+                              sn = (pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * b->scale - a->rr, ds = sp - sn;
+                    if (ds < 0.05f || sp < -1.5f) continue; /* (not going in through this one, or deep behind it before) */
+                    const f32 t = sp / ds;
+                    if (t > late) late = t, ej = j;
+                }
+                if (ej < bn) {
+                    const f32 *pl = bp + ej * 4u;
+                    mj = ej, depth = -((pl[0] * l[0] + pl[1] * l[1] + pl[2] * l[2] - pl[3]) * b->scale - a->rr);
+                }
+            }
             const f32 *pl = bp + mj * 4u;
             mtv(b->rot, pl, d); /* object -> inertia frame (rot^T n) */
             mv(Rb, d, n);
@@ -739,8 +817,35 @@ static int shove(Body *b, const OskPhysChar *c, int apply) {
 static void contacts(Body *b, f32 h, u32 pass) {
     f32 R[9];
     q_to_mat(b->q, R);
-    f32 Rp[9];
+    f32 Rp[9], press[OSK_PHYS_MAX_VERTS], lam[OSK_PHYS_MAX_VERTS]; /* each corner's depth, its share of the push out */
     q_to_mat(b->pq, Rp);
+    { /* the patch first: corners in (two or more) out together, at their depth-weighted middle, as havok's manifold
+       * does (one at a time, the first pushed tips it and a flat landing comes up tilted) */
+        f32 ra[3] = {0}, na[3] = {0}, ws = 0.f, ws2 = 0.f;
+        u32 nin = 0;
+        for (u32 i = 0; i < b->nc; i++) {
+            press[i] = lam[i] = 0.f;
+            if (!(b->pmask & (1u << i))) continue;
+            f32 r[3], p[3];
+            corner_world(b, R, i, r, p);
+            const f32 *n = b->pl[i], pen = n[3] - dot3(n, p);
+            if (pen <= 0.f) continue;
+            press[i] = pen;
+            for (int k = 0; k < 3; k++) ra[k] += r[k] * pen, na[k] += n[k] * pen;
+            ws += pen, ws2 += pen * pen, nin++;
+        }
+        if (nin >= 2 && norm3(na) > 1e-6f) {
+            const f32 iw = 1.f / ws, depth = ws2 * iw;
+            for (int k = 0; k < 3; k++) ra[k] *= iw;
+            const f32 w = inv_mass_at(b, R, ra, na);
+            if (w > 0.f) {
+                const f32 L = (depth > 8.f ? 8.f : depth) / w; /* (impulse * time: the push, shared by depth) */
+                shift(b, R, ra, na, L);
+                for (u32 i = 0; i < b->nc; i++) lam[i] = L * press[i] * iw;
+            }
+            q_to_mat(b->q, R);
+        }
+    }
     for (u32 ii = 0; ii < b->nc; ii++) {
         const u32 i = pass & 1u ? b->nc - 1u - ii : ii; /* each way in turn: one way only leans it */
         if (!(b->pmask & (1u << i))) continue;
@@ -751,7 +856,11 @@ static void contacts(Body *b, f32 h, u32 pass) {
         if (pen <= -SLOP) continue;
         if (pen > 0.f) { /* all the way out each substep: velocities come from positions, so this is rest */
             const f32 w = inv_mass_at(b, R, r, n);
-            if (w > 0.f) shift(b, R, r, n, (pen > 8.f ? 8.f : pen) / w);
+            if (w > 0.f) {
+                const f32 L = (pen > 8.f ? 8.f : pen) / w;
+                shift(b, R, r, n, L);
+                lam[i] += L;
+            }
             q_to_mat(b->q, R);
         }
         /* friction: the touching point may slide no further than mu * (how hard it was pressed) */
@@ -772,12 +881,14 @@ static void contacts(Body *b, f32 h, u32 pass) {
         const f32 sn = dot3(sl, n);
         for (int k = 0; k < 3; k++) sl[k] -= n[k] * sn;
         f32 l = norm3(sl);
-        const f32 press = (pen > 0.f ? pen : 0.f) + GRAVITY * h * h * 0.5f;
-        const f32 most = b->fric * press * 1.6f;
+        /* coulomb, as havok: the corner's friction is at most mu times its share of the push out of the surface (a box
+         * stays on a slope while tan(slope) < mu and slides down it, slowing at mu g cos, above) */
         if (l < 1e-6f) continue;
-        if (l > most) l = most;
         const f32 w = inv_mass_at(b, R, r, sl);
-        if (w > 0.f) shift(b, R, r, sl, l / w);
+        if (w <= 0.f) continue;
+        const f32 most = b->wfric * lam[i] * w;
+        if (l > most) l = most;
+        shift(b, R, r, sl, l / w);
         q_to_mat(b->q, R);
     }
 }
@@ -817,7 +928,14 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 cqd = fabsf(b->q[0] * b->cq[0] + b->q[1] * b->cq[1] + b->q[2] * b->cq[2] + b->q[3] * b->cq[3]);
         const f32 spd2 = dot3(b->v, b->v) * dt * dt;
         b->hold = 0;
-        const int over = P.finds >= FIND_MAX && b->cage == 1; /* over budget: last frame's planes (one frame) */
+        /* over budget (count, or time on a slow CPU): last frame's planes, for a frame (or a few when out of time) */
+        const int late = P.finds && (u32)(osk_time_us() - t0) > FIND_US;
+        if (late && (!b->cage || b->cage >= 4)) { /* none fit to keep: it waits a frame where it is */
+            b->hold = 1, P.st.held++;
+            for (u32 k = 0; k < b->nc; k++) P.st.contacts += (b->pmask >> k) & 1u;
+            continue;
+        }
+        const int over = (P.finds >= FIND_MAX && b->cage == 1) || late;
         /* slow ones (resting, sliding, rolling) find their planes every other frame, half of them each frame */
         const int slow = b->cage && b->cage < 2 && spd2 < 4.f && ((u32)(b - P.b) + P.frame_n) % 2u;
         if (over || slow || (b->cage && b->cage < 8 && dx * dx + dy * dy + dz * dz < 1.5f && spd2 < 0.6f && cqd > 0.99992f)) {
@@ -873,43 +991,50 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
                                -q[3] * p[2] + q[2] * p[3] - q[0] * p[1] + q[1] * p[0]};
             const f32 k2 = (dw < 0.f ? -2.f : 2.f) / h;
             for (int k = 0; k < 3; k++) b->w[k] = dq[k] * k2;
-            /* bounce: corners that came in fast leave at restitution times that speed; all of them at once from the
-             * same velocities (one at a time, a flat landing would set it spinning) */
-            f32 R[9], dv[3] = {0}, dwb[3] = {0};
+            /* bounce: the corners that came in fast leave at restitution times that speed, as one impulse at the
+             * middle of the patch they touch (havok solves a contact manifold together: a flat landing comes straight
+             * back up, a corner landing turns it; corners one at a time would set it spinning, and averaging each
+             * corner's own impulse loses most of the bounce) */
+            f32 R[9], ra[3] = {0}, na[3] = {0}, wsum = 0.f;
             q_to_mat(b->q, R);
             u32 nb = 0;
             for (u32 c = 0; c < b->nc; c++) {
                 if (!(b->pmask & (1u << c))) continue;
-                f32 r[3], pc[3], vc[3];
+                f32 r[3], pc[3];
                 corner_world(b, R, c, r, pc);
                 const f32 *pl = b->pl[c];
                 if (pl[3] - dot3(pl, pc) < -SLOP) continue;
-                cross3(b->w, r, vc);
-                for (int k = 0; k < 3; k++) vc[k] += b->v[k];
-                const f32 vin = b->vn[c], vn = dot3(vc, pl);
+                const f32 vin = b->vn[c];
                 if (vin < -IMPACT_V && P.impact && b->impact_t <= 0.f) {
                     P.impact(P.impact_user, handle_of(b), b->user, pc, -vin, b->material);
                     b->impact_t = 0.15f;
                 }
                 if (vin < -BOUNCE_V) {
-                    const f32 want = -vin * b->rest, w = inv_mass_at(b, R, r, pl);
-                    if (vn < want && w > 0.f) {
-                        const f32 j = (want - vn) / w;
-                        f32 rn[3], t[3];
-                        for (int k = 0; k < 3; k++) dv[k] += pl[k] * j * b->im;
-                        cross3(r, pl, rn);
-                        mtv(R, rn, t);
-                        for (int k = 0; k < 3; k++) t[k] *= b->ii[k] * j;
-                        mv(R, t, rn);
-                        for (int k = 0; k < 3; k++) dwb[k] += rn[k];
-                        nb++;
-                    }
+                    for (int k = 0; k < 3; k++) ra[k] += r[k], na[k] += pl[k];
+                    wsum += -vin * b->wrest;
+                    nb++;
                     b->vn[c] = 0.f; /* once */
                 }
             }
             if (nb) {
                 const f32 f = 1.f / (f32)nb;
-                for (int k = 0; k < 3; k++) b->v[k] += dv[k] * f, b->w[k] += dwb[k] * f;
+                for (int k = 0; k < 3; k++) ra[k] *= f;
+                if (norm3(na) > 1e-6f) {
+                    f32 vc[3];
+                    cross3(b->w, ra, vc);
+                    for (int k = 0; k < 3; k++) vc[k] += b->v[k];
+                    const f32 want = wsum * f, vn = dot3(vc, na), w = inv_mass_at(b, R, ra, na);
+                    if (vn < want && w > 0.f) {
+                        const f32 jn = (want - vn) / w;
+                        f32 rn[3], t[3];
+                        for (int k = 0; k < 3; k++) b->v[k] += na[k] * jn * b->im;
+                        cross3(ra, na, rn);
+                        mtv(R, rn, t);
+                        for (int k = 0; k < 3; k++) t[k] *= b->ii[k] * jn;
+                        mv(R, t, rn);
+                        for (int k = 0; k < 3; k++) b->w[k] += rn[k];
+                    }
+                }
             }
             /* havok's damping (per second) */
             const f32 lk = 1.f - b->lin_damp * h, ak = 1.f - b->ang_damp * h;
