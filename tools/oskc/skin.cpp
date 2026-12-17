@@ -108,7 +108,73 @@ struct Sub {
 struct MeshBone {
     std::string name;
     M ib;
+    std::string tail;  // bytes stored after the name's NUL (issue 4: the jaw's "OSKJAW" record)
 };
+
+/* Issue 4 lip sync: the jaw of a FaceGen head from its expression .tri. BigAah opens the mouth; fitted as a rotation
+ * about the mesh x axis (heads face +y, z up): dy = -a (z - z0), dz = a (y - y0), solved by least squares over the
+ * vertices that move most. Each vertex then takes the share of its BigAah delta the rotation explains. */
+struct JawFit {
+    bool ok = false;
+    f32 a = 0, y0 = 0, z0 = 0;
+};
+const TriMorph *big_aah(const TriFile *t, size_t nv) {
+    if (!t || t->vertex_count != nv) return nullptr;
+    for (const TriMorph &m : t->morphs)
+        if (m.name == "BigAah" && m.delta.size() == nv * 3) return &m;
+    return nullptr;
+}
+// BigAah deltas, nv * 3, in the shape's vertex space (the .tri's: FaceGen shapes are the .tri base plus face morphs)
+std::vector<f32> jaw_deltas(const TriMorph &m, size_t nv) {
+    std::vector<f32> d(nv * 3);
+    for (size_t i = 0; i < nv * 3; i++) d[i] = m.delta[i] * m.scale;
+    return d;
+}
+JawFit fit_jaw(const std::vector<f32> &pos, const std::vector<f32> &d) {
+    JawFit f;
+    size_t nv = pos.size() / 3;
+    f32 mx = 0;
+    for (size_t i = 0; i < nv; i++) mx = std::max(mx, std::sqrt(d[i * 3] * d[i * 3] + d[i * 3 + 1] * d[i * 3 + 1] + d[i * 3 + 2] * d[i * 3 + 2]));
+    if (mx < 0.1f) return f;
+    double A[3][3] = {{0}}, B[3] = {0};  // unknowns (a, a z0, a y0): dy = -a z + b, dz = a y - c
+    u32 n = 0;
+    for (size_t i = 0; i < nv; i++) {
+        const f32 *q = &d[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+        if (std::sqrt(q[1] * q[1] + q[2] * q[2]) < 0.4f * mx) continue;
+        const double r0[3] = {-z, 1, 0}, r1[3] = {y, 0, -1};
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) A[r][c] += r0[r] * r0[c] + r1[r] * r1[c];
+            B[r] += r0[r] * q[1] + r1[r] * q[2];
+        }
+        n++;
+    }
+    if (n < 6) return f;
+    // 3x3 solve (Cramer)
+    auto det3 = [](const double m[3][3]) {
+        return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+               m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    };
+    double dt = det3(A), x[3];
+    if (std::fabs(dt) < 1e-9) return f;
+    for (int k = 0; k < 3; k++) {
+        double m[3][3];
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++) m[r][c] = c == k ? B[r] : A[r][c];
+        x[k] = det3(m) / dt;
+    }
+    if (std::fabs(x[0]) < 0.02 || std::fabs(x[0]) > 1.2) return f;
+    f.a = (f32)x[0];
+    f.z0 = (f32)(x[1] / x[0]);
+    f.y0 = (f32)(x[2] / x[0]);
+    f.ok = true;
+    return f;
+}
+// share of delta d the fitted rotation explains at p, 0..1
+f32 jaw_share(const JawFit &f, const f32 *p, const f32 *d) {
+    const f32 ry = -f.a * (p[2] - f.z0), rz = f.a * (p[1] - f.y0), rr = ry * ry + rz * rz;
+    if (rr < 1e-6f || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 0.0004f) return 0.f;
+    return std::max(0.f, std::min(1.f, (d[1] * ry + d[2] * rz) / rr));
+}
 
 // Influences of one vertex -> 4 (mesh bone, u8 weight) pairs summing to 255.
 void quantise_weights(std::vector<std::pair<u16, f32>> inf, SV &v, SkinStats &st) {
@@ -216,6 +282,55 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
     double bind_err_sum = 0, skel_err_sum = 0;
     u64 bind_err_n = 0, skel_err_n = 0;
 
+    // issue 4: the jaw, fitted on the shape whose BigAah moves the most vertices (the head). Shapes bound to the head
+    // with different binds (FaceGen: the head skin sits ~120 units up, the mouth at its origin) each get their own jaw
+    // bone, with the hinge carried over through the head bone's space.
+    static const char *kHead = "NPC Head [Head]";
+    auto head_ib = [](const NifGeom &g, M &ib) {
+        auto it = std::find(g.skin.bone_names.begin(), g.skin.bone_names.end(), kHead);
+        size_t hb = (size_t)(it - g.skin.bone_names.begin());
+        M Winv;
+        if (it == g.skin.bone_names.end() || hb >= g.skin.skin_to_bone.size() || !inverse(from(g.skin.shape_world), Winv)) return false;
+        ib = mul(from(g.skin.skin_to_bone[hb].data()), Winv);
+        return true;
+    };
+    JawFit jaw;
+    M jaw_ib{};  // the fitted shape's head inverse bind
+    std::vector<std::pair<M, u16>> jaw_bones;  // head inverse bind -> its jaw mesh bone
+    if (opt.expression_tri) {
+        size_t best = 0;
+        for (const NifGeom &g : nif.geoms) {
+            if (!g.skinned || g.tris.empty()) continue;
+            size_t nv = g.pos.size() / 3;
+            const TriFile *t = opt.expression_tri(g.name);
+            const TriMorph *m = big_aah(t, nv);
+            M ib;
+            if (!m || !head_ib(g, ib)) continue;
+            // vertex order check: the FaceGen shape is the .tri base plus small face morphs, maybe moved as a whole
+            double off[3] = {0, 0, 0}, e = 0;
+            for (size_t i = 0; i < nv; i++)
+                for (int k = 0; k < 3; k++) off[k] += (g.pos[i * 3 + k] - t->pos[i * 3 + k]) / (double)nv;
+            for (size_t i = 0; i < nv; i++)
+                for (int k = 0; k < 3; k++) e += std::fabs(g.pos[i * 3 + k] - t->pos[i * 3 + k] - off[k]) / 3.0;
+            e /= (double)nv;
+            if (e > 1.5) continue;
+            std::vector<f32> d = jaw_deltas(*m, nv);
+            size_t moving = 0;
+            for (size_t i = 0; i < nv; i++) moving += d[i * 3] * d[i * 3] + d[i * 3 + 1] * d[i * 3 + 1] + d[i * 3 + 2] * d[i * 3 + 2] > 0.04f;
+            std::string ln = g.name;
+            for (char &c : ln) c = (char)std::tolower((unsigned char)c);
+            if (ln.find("head") != std::string::npos) moving += 1u << 24;  // the face itself (not a beard) when there is one
+            if (moving <= best) continue;
+            JawFit f = fit_jaw(g.pos, d);
+            if (!f.ok) continue;
+            best = moving;
+            jaw = f;
+            jaw_ib = ib;
+            st.jaw_tri_err = (f32)e;
+        }
+        if (jaw.ok) st.jaw_angle = jaw.a, st.jaw_hinge[0] = jaw.y0, st.jaw_hinge[1] = jaw.z0;
+    }
+
     for (const NifGeom &g : nif.geoms) {
         if (!g.skinned) { st.static_geoms_ignored++; continue; }
         if (g.tris.empty()) continue;
@@ -254,7 +369,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
             u16 found = 0xFFFF;
             bool same_name = false;
             for (size_t b = 0; b < bones.size(); b++) {
-                if (bones[b].name != sk.bone_names[i]) continue;
+                if (bones[b].name != sk.bone_names[i] || !bones[b].tail.empty()) continue;  // (not the jaw)
                 same_name = true;
                 if (max_diff(bones[b].ib, ib) < 1e-3f) { found = (u16)b; break; }
             }
@@ -262,7 +377,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
                 if (same_name) st.duplicate_bone_binds++;
                 if (bones.size() >= 0xFFFE) { err = "too many bones"; return false; }
                 found = (u16)bones.size();
-                bones.push_back({sk.bone_names[i], ib});
+                bones.push_back({sk.bone_names[i], ib, std::string()});
             }
             mesh_bone[i] = found;
         }
@@ -353,6 +468,43 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
             }
             u.tris = g.tris;
             units.push_back(std::move(u));
+        }
+        // issue 4: vertices the jaw moves share their weight with a jaw bone (bound like this shape's head)
+        M gib, gibinv;
+        const TriMorph *bm = jaw.ok ? big_aah(opt.expression_tri(g.name), nv) : nullptr;
+        if (bm && head_ib(g, gib) && inverse(gib, gibinv)) {
+            const M T = mul(gibinv, jaw_ib);  // the fitted shape's space -> this one's (the same head bone)
+            bool same_axes = true;
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++) same_axes = same_axes && std::fabs(T[r * 4 + c] - (r == c ? 1.f : 0.f)) < 1e-3f;
+            if (same_axes) {
+                JawFit fg = jaw;
+                const f32 h[3] = {0.f, jaw.y0, jaw.z0};
+                f32 hg[3];
+                xpoint(T, h, hg);
+                fg.y0 = hg[1], fg.z0 = hg[2];
+                u16 jb = 0xFFFF;
+                for (auto &e : jaw_bones)
+                    if (max_diff(e.first, gib) < 1e-3f) jb = e.second;
+                if (jb == 0xFFFF) {
+                    MeshBone b{kHead, gib, std::string("OSKJAW", 6)};
+                    const f32 rec[3] = {fg.a, fg.y0, fg.z0};
+                    b.tail.append((const char *)rec, sizeof rec);
+                    jb = (u16)bones.size();
+                    bones.push_back(b);
+                    jaw_bones.push_back({gib, jb});
+                }
+                std::vector<f32> d = jaw_deltas(*bm, nv);
+                for (Unit &u : units)
+                    for (size_t i = 0; i < u.gvert.size(); i++) {
+                        const f32 j = jaw_share(fg, &g.pos[u.gvert[i] * 3], &d[u.gvert[i] * 3]);
+                        if (j <= 0.02f) continue;
+                        f32 sum = 0;
+                        for (auto &bw : u.inf[i]) sum += bw.second, bw.second *= 1.f - j;
+                        u.inf[i].push_back({jb, j * (sum > 0 ? sum : 1.f)});
+                        st.jaw_vertices++;
+                    }
+            }
         }
         // bind-pose check: sum_i w_i * BoneWorld_i * InvBind_i * p == p (NiSkinData weights when present)
         {
@@ -543,7 +695,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
     sh.bone_name_offset = OSK_ALIGN_UP(sh.inv_bind_offset + 48u * (u32)bones.size(), 16u);
     u32 names_off = OSK_ALIGN_UP(sh.bone_name_offset + 4u * (u32)bones.size(), 16u);
     u32 names_size = 0;
-    for (auto &b : bones) names_size += (u32)b.name.size() + 1;
+    for (auto &b : bones) names_size += (u32)(b.name.size() + 1 + b.tail.size());
     sh.palette_offset = OSK_ALIGN_UP(names_off + names_size, 16u);
     sh.palette_index_offset = OSK_ALIGN_UP(sh.palette_offset + (u32)(sizeof(OskSkinSubmesh) * subs.size()), 16u);
     sh.palette_index_count = (u32)total_pal;
@@ -637,6 +789,8 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         std::memcpy(P + sh.bone_name_offset + b * 4, &np, 4);
         std::memcpy(P + np, bones[b].name.c_str(), bones[b].name.size() + 1);
         np += (u32)bones[b].name.size() + 1;
+        if (!bones[b].tail.empty()) std::memcpy(P + np, bones[b].tail.data(), bones[b].tail.size());
+        np += (u32)bones[b].tail.size();
         st.bone_names.push_back(bones[b].name);
     }
     if (!skel_bone.empty()) std::memcpy(P + sh.skel_bone_offset, skel_bone.data(), skel_bone.size() * 2);

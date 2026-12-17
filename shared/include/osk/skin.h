@@ -31,6 +31,14 @@
  * A mesh shared between skeletons (armour on male/female) is resolved against ONE skeleton (the converter's
  * pick, see actors_report); the runtime must re-resolve by hash when it binds to a different skeleton_key.
  *
+ * Jaw bones [issue 4, lip sync] (osk-skin --lip): FaceGen shapes whose head part's expression .tri has a "BigAah"
+ * morph share each vertex's weight with a jaw bone: the share of its BigAah movement that one rotation of the jaw (fitted
+ * on the face) explains. A jaw bone is a second mesh bone named "NPC Head [Head]" with that head bone's inv_bind (one
+ * per distinct head bind in the mesh), so runtimes that know nothing of jaws skin it as the head (rest pose, closed
+ * mouth). It is marked by 18 bytes after its name's NUL: "OSKJAW" + f32 {angle, hinge y, hinge z}: BigAah as a rotation
+ * about the x axis of that bone's mesh space (heads face +y) about (y, z). While the actor speaks the runtime opens it:
+ * M_jaw = M_head * T(h) * Rx(angle * open) * T(-h), open 0..1.
+ *
  * Palette limit: OSK_SKIN_MAX_PALETTE bones per draw (see docs/skin/README.md for the GXM rationale);
  * Skyrim partitions larger than that are split by triangles.
  */

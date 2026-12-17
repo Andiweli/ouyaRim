@@ -422,7 +422,7 @@ class Converter:
         self.echo("+ osk-skin actors_meshes_needed.txt")
         rc = self.call([self.t("osk-skin"), "--outdir", S, "--data", D, "--list", self.o("actors_meshes_needed.txt"),
                         "--anims", self.o("anims.osk"), "--out", self.o("actors_npc.osk.tmp"), "--report",
-                        self.o("actors_npc_report")] + self.th)
+                        self.o("actors_npc_report"), "--lip"] + self.th)  # issue 4: FaceGen jaws for lip sync
         if rc != 0:
             self.echo(f"(osk-skin exit {rc}: static NIFs skipped)")
         self.publish("actors_npc.osk")
