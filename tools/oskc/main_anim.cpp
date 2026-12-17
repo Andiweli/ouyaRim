@@ -186,9 +186,16 @@ static int cmd_dump(const HkxBsa &bsa, const std::string &path) {
             for (auto &an : a.annotation_tracks[i])
                 std::printf("  event track %zu '%s' t=%.4f '%s'\n", i, a.annotation_track_names[i].c_str(), an.time,
                             an.text.c_str());
-        for (u32 t = 0; t < a.num_tracks && t < 4; t++) {
+        // OSK_ANIM_DUMP_STEP=S: every track every S seconds (else the first four at start, middle, end)
+        const char *dstep = std::getenv("OSK_ANIM_DUMP_STEP");
+        const double step = dstep ? std::atof(dstep) : 0.0;
+        std::vector<double> times;
+        if (step > 0.0)
+            for (double x = 0.0; x <= (double)a.duration + 1e-6; x += step) times.push_back(x);
+        else times = {0.0, (double)a.duration * 0.5, (double)a.duration};
+        for (u32 t = 0; t < a.num_tracks && (step > 0.0 || t < 4); t++) {
             double tt[3], q[4], s[3];
-            for (double time : {0.0, (double)a.duration * 0.5, (double)a.duration}) {
+            for (double time : times) {
                 a.eval(t, time, tt, q, s);
                 std::printf("    track %u bone %d t=%.3f: T(%.3f %.3f %.3f) Q(%.4f %.4f %.4f %.4f) S %.3f\n", t,
                             b.track_to_bone.empty() ? (int)t : b.track_to_bone[t], time, tt[0], tt[1], tt[2], q[0], q[1],

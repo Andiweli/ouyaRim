@@ -5592,7 +5592,6 @@ static void qg_directives(f32 dt) {
                 ad.loop = (u8)goes_round;
                 ad.idle_next = osk_quest_ref_pose_next(qs, d[i].ref);
                 ad.beheaded = (u8)osk_quest_ref_beheaded(qs, d[i].ref);
-                if (ad.beheaded) osk_quest_ref_kick(qs, d[i].ref, ad.kick);
                 memcpy(ad.goal, ad.anchor, sizeof ad.goal);
                 ad.heading = ad.anchor_rot[2];
                 ad.kind = 2;

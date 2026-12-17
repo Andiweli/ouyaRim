@@ -24,6 +24,7 @@
 #define SPEC 4.f          /* contact planes are looked for this far beyond where a capsule will get to in the frame */
 #define PUSH_MAX 10.f     /* units a contact pushes out per substep (OUT_V keeps it from flying off after) */
 #define FLOOR_NZ 0.7f     /* a static face this upright is a floor: one-sided ... */
+#define FLOOR_UNDER 0.9f  /* ... lying under it (the way from the face to the axis this near straight down), not beside it */
 #define FLOOR_SINK 10.f   /* ... to a capsule whose axis is no deeper under it than its radius and this */
 #define HOLD 0.04f        /* units per substep (5 units/s) that static friction always holds */
 #define OUT_V 25.f        /* pushed out of something is not thrown off it */
@@ -425,8 +426,11 @@ static void add_contact(OskRagBody *b, const f32 *P, const f32 *C, const f32 *fn
         for (int k = 0; k < 3; k++) n[k] = fn[k] * s;
     }
     /* the land is one-sided: what is under it came through and goes back up; so is a floor (a face up, by its winding) a
-     * little under which the capsule lies (a deep one is a ceiling over it) */
-    if (dot3(n, fn) < 0.f && (terrain || (fn[2] > FLOOR_NZ && dot3(P, fn) - dot3(C, fn) > -(b->r + FLOOR_SINK))))
+     * little under which the capsule lies (a deep one is a ceiling over it). Under it: the nearest point of the face is
+     * straight above, not on its edge (beside a block, below its top's plane, is not under its top: Helgen's beheaded
+     * body, propped on the block's end, went up onto it) */
+    if (dot3(n, fn) < 0.f && (terrain || (fn[2] > FLOOR_NZ && dot3(n, fn) < -FLOOR_UNDER &&
+                                          dot3(P, fn) - dot3(C, fn) > -(b->r + FLOOR_SINK))))
         memcpy(n, fn, 12), dist = -dist;
     OskRagContact c;
     memcpy(c.n, n, 12);

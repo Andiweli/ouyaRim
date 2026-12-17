@@ -937,7 +937,8 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     draws every weapon bloody.
   - Deaths (branch t3/f08d7163 on physics, 2026-12-17; HOST + Vita build, Vita3K run below): ragdolls start with the
     animation's own motion and the blow, lie on the ground and stop by themselves. Helgen's prisoner loses his head
-    into the crate, and the guard's kick sends the body off the block 4.8 s later.
+    into the crate; the clip itself (aoexecutioneechop, to 17.5 s) draws the body back and the guard's kick puts it
+    down beside the block, where it goes limp (the extra kick of our own was removed 2026-12-17: it threw the body).
     - Host intro checks:
       - Lokir now pitches forward along his run (about 340 units/s) and slides about 3 m.
       - Every body's deepest point is 0.0 under the ground (old: 3-15 units).
@@ -952,3 +953,23 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - The head moves only once osk_phys_step runs each frame (the physics wiring). It lands on the CrateOpen's spot
       (15581, -81535). The crate is movable clutter with no static collision: once physics.osk's bodies are loaded it
       should catch the head (not checked yet). Without them the head rolls about 80 units and stops.
+  - Physics (branch physics, 2026-12-17). Contracts: INTERFACES.md "Physics: loose things move like Havok's".
+    - Data: physics.osk v2 (hollow bodies of pieces). convert_all redoes any stage made at an older format
+      (STAGE_FORMAT), so an install converted by v0.2.1 gets records, actors, player, meshes, lodblk, effects, ui,
+      audio, voices and physics again (and lodsnow, textail, relayout, atsolid after them).
+    - Everywhere it acts: the player, NPCs, falling ragdolls, arrows in flight, blasts, and moving bodies wake what
+      lies in their way. Refs a script moves (the intro cart's props) follow the script and get no body.
+    - Contact fixes found on Helgen's head:
+      - Balls touch edges as edges: a crate wall's top, a table's edge.
+      - Hollow bodies resolve every piece a corner touches.
+      - A ball keeps up to three contact planes.
+      - A ball is not sunk through a wall's back face.
+      - A corner below a face's plane and past its edge is beside the face, not under it.
+      - Tests 15-17 in tests/game_physics.c.
+    - Host intro: the head drops into the crate 0.4 s after the cut and lies on its floor (15579, -81534, 8209). The
+      crate does not move.
+    - Host cost test: 14.3 us a step (unchanged).
+    - Hardware (4465cf71, intro): the head lies in the crate; the cart ride has no awake bodies (worst physics frame
+      0.23 ms, was 1.8 ms); post-cutscene average 18.76 ms (earlier runs 20.00, 19.43).
+    - Ragdoll floors: a capsule is pushed up through a floor face only when it lies under it, not beside it (the beheaded
+      body propped on the block's end went up onto the block).

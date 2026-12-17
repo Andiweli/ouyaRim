@@ -2044,8 +2044,9 @@ named new field/flag rather than changing existing layouts.
     the blow kills it.
   - `osk_actors_set_killer_fn(fn)`: for a quest kill with no blow, the blow comes from the killer's side (2200 from
     more than 400 units away, else 3000).
-  - `OskActorDirective.kick[3]` (units/s, with `beheaded`): sent into the body when it goes limp at the end of the
-    clip, times about 40 kg.
+  - Helgen's block: the prisoner plays the whole of `aoexecutioneechop` (17.5 s): the chop at 11.84 s, the body drawn
+    back off the block, the guard's kick and the fall beside it (16.5-17.25 s). He goes limp where the clip leaves him,
+    with no push of our own (an added kick on top of the clip's threw him: removed 2026-12-17).
   - Bodies keep the last two poses of up to 32 ragdoll bones (`max_actors × 32 × 48 B`, allocated only with ragdoll
     data).
 - **Beheading:**
@@ -2062,7 +2063,6 @@ named new field/flag rather than changing existing layouts.
   - **Needs `osk_phys_step` in the frame**: without it the head hangs where it was cut. `-DOSK_DEATHS_TEST_STEP` steps
     it from actor.c, for tests only.
 - **Quest (`engine/quest/quest.h`):**
-  - `osk_quest_ref_kick(qs, ref, vel)`: guard mark to prisoner mark, 180 units/s plus 60 up, while in the chop.
   - `osk_quest_ref_killer(victim)`: the last 16 kills that had a killer.
 - **Physics (`engine/game/physics.h`):** `osk_phys_set_damping(h, lin, ang)`.
 - **oskc:**

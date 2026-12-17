@@ -2139,7 +2139,9 @@ enum {
 static const struct { const char *clip; f32 len; u8 next, loop; } kPose[] = { /* len 0: until something else */
     [PO_EE_ENTER] = {POSE_CLIP("eeenter"), 1.3f, PO_EE_IDLE, 0},
     [PO_EE_IDLE] = {POSE_CLIP("eeidle"), 0.f, 0, 1},
-    [PO_EE_CHOP] = {POSE_CLIP("eechop"), 16.606f, PO_DIES, 0},
+    /* the whole of it: the chop (11.84 s), the body drawn back off the block, the guard's kick and the fall beside it
+     * (16.5-17.25 s); it lies still from there, and goes limp where the clip leaves it (no push of our own) */
+    [PO_EE_CHOP] = {POSE_CLIP("eechop"), 17.5f, PO_DIES, 0},
     [PO_EE_PLAYER] = {POSE_CLIP("eechop"), 5.868f, PO_EE_BLOCK, 0},
     [PO_EE_BLOCK] = {POSE_CLIP("eeidleonblockplayer"), 0.f, 0, 1},
     [PO_EE_THROWN] = {POSE_CLIP("eealduinreaction"), 10.667f, PO_NONE, 0},
@@ -2255,20 +2257,6 @@ u64 osk_quest_ref_pose_next(const OskQuestSys *qs, u32 ref) {
 int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref) {
     const u32 k = pose_find(qs, ref);
     return k != qs->npose && qs->pose[k].at == PO_EE_CHOP && qs->pose[k].t >= POSE_AXE;
-}
-
-/* The guard's foot at the end of it: the body goes off the block away from her (units/s, world). 0 if not there. */
-int osk_quest_ref_kick(const OskQuestSys *qs, u32 ref, f32 vel[3]) {
-    const u32 k = pose_find(qs, ref);
-    f32 g[3], v[3], turn;
-    if (k == qs->npose || qs->pose[k].at != PO_EE_CHOP) return 0;
-    if (block_mark(qs, POSE_GUARD, g, &turn) != 2 || block_mark(qs, ref, v, &turn) != 1) return 0;
-    const f32 dx = v[0] - g[0], dy = v[1] - g[1], l = sqrtf(dx * dx + dy * dy);
-    if (l < 1.f) return 0;
-    vel[0] = dx / l * 180.f;
-    vel[1] = dy / l * 180.f;
-    vel[2] = 60.f;
-    return 1;
 }
 
 /* ---------------------------------------------------------------- animation events (emulated) */

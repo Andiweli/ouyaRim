@@ -315,7 +315,6 @@ typedef struct Actor {
     f32 hist_w[12], model_w[12];   /* the actor's world at that pose / at the last pose */
     f32 hist_t, model_t;           /* G.clock of those poses */
     f32 blow_at[3], blow[3], blow_t; /* the last blow it took (osk_actors_blow: world point, kg units/s, G.clock) */
-    f32 q_kick[3];                 /* beheaded at the block: the kick (units/s) that sends the body off it */
     f32 rag_wait;                  /* how long it has been waiting for that */
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
@@ -3026,12 +3025,6 @@ static int rag_begin(Actor *a) {
                 mo.blow[0] = d[0] / l * J, mo.blow[1] = d[1] / l * J;
                 how = "shot";
             }
-        }
-        if (a->beheaded && (a->q_kick[0] != 0.f || a->q_kick[1] != 0.f)) { /* the captain's foot sends it off the block */
-            const f32 kg = 40.f; /* the upper body she kicks */
-            memcpy(mo.blow_at, chest, sizeof chest);
-            for (int k = 0; k < 3; k++) mo.blow[k] += a->q_kick[k] * kg;
-            how = "kicked";
         }
     }
     OskRagdoll *r = &G.rags[slot];
@@ -5972,7 +5965,6 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
     a->q_idle_next = d->kind == 2 ? d->idle_next : 0;
     a->beheaded |= d->beheaded;
-    if (d->beheaded) memcpy(a->q_kick, d->kick, sizeof a->q_kick);
     a->q_once = a->q_idle && d->once;
     a->q_loop = d->loop;
     a->q_t = d->t;

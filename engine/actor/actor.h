@@ -362,7 +362,6 @@ typedef struct OskActorDirective {
      * then takes) and plays it looped instead of the standing idle; `goal` stays its logical seat. 0 = none. */
     u64 idle_clip, idle_next; /* idle_next: what follows it */
     u8 beheaded;
-    f32 kick[3];            /* beheaded at the block: the kick (units/s) that sends the body off it when it dies */
     f32 anchor[3], anchor_rot[3];
     /* kind 1, a dragon: 1 it perches on a tower's top, 2 at the hole in its side, 3 on a wall / rock, 4 on a word wall: at `anchor` facing `heading`. act: what it
      * does each time act_n changes (1 shouts, 2 bites); act_fire: the shout breathes fire (issue #4: the tower's Storm
