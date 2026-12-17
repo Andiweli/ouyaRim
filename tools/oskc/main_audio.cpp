@@ -36,6 +36,10 @@ struct Options {
     std::vector<std::string> voice_quests = {"dialogueriverwood", "dialoguewhiterun", "mq101", "mq102", "mq103",
                                              "freeformriverwood"};
     std::vector<std::string> voice_prefixes;
+    // issue #4: the shouts' words (VoicePowers quest lines) of the creatures that shout: dragons and draugr
+    // (Helgen's Alduin, Bleak Falls Barrow). Taken besides --voice-quest; the player's own are not wired yet.
+    std::vector<std::string> shout_voices = {"crdragonvoice", "cruniquealduin", "cruniqueodahviing",
+                                             "cruniquepaarthurnax", "crdraugrvoice"};
     // --slice-voices
     bool slice = false, dry_run = false, slice_lip = false;
     double budget_mb = 0; // --budget-mb: cap on the slice pak's sound payload bytes (0 = none)
@@ -216,6 +220,7 @@ int usage() {
                  "  --only sounds|music|voices     (repeatable; default all three)\n"
                  "  --prefix <p>                   only sources under this path (repeatable)\n"
                  "  --voice-quest <editor-id-pfx>  replaces the default Helgen/Riverwood/Whiterun set\n"
+                 "                                 (dragon and draugr VoicePowers shout words are always taken)\n"
                  "  --voice-prefix <path-pfx>      additionally take voice files under this path\n"
                  "  --all-voices\n"
                  "  --sfx-rate N (32000) --music-rate N (22050) --voice-rate N (22050)   maximum rates\n"
@@ -440,6 +445,11 @@ int main(int argc, char **argv) {
                         if (q == records.info_quest.end()) break;
                         std::string quest = lower(q->second);
                         for (const auto &x : o.voice_quests) take |= starts_with(quest, x);
+                        if (starts_with(quest, "voicepowers")) {
+                            const size_t vt = p.find('/', dir + 1);
+                            const std::string type = vt == std::string::npos ? "" : p.substr(dir + 1, vt - dir - 1);
+                            for (const auto &x : o.shout_voices) take |= type == x;
+                        }
                         break;
                     }
                 }
