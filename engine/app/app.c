@@ -5728,6 +5728,13 @@ static void quest_step(f32 dt, const OskInput *in) {
             }
         }
     }
+    { /* issue 4: lip sync - who speaks opens the jaw with the voice's level */
+        u32 sp[9], vo[9];
+        f32 lv[9];
+        const u32 n = osk_dialogue_voices(sp, vo, 9);
+        for (u32 i = 0; i < n; i++) lv[i] = osk_audio_voice_level((OskVoice)vo[i]);
+        osk_actors_set_speech(sp, lv, n, dt);
+    }
     { /* T-CHARS3: scene lines -> head tracking (the speaker addresses its partner, bystanders look at it) */
         u32 sp[8];
         f32 sec[8];
@@ -5949,7 +5956,12 @@ static void items_body_equipment(const OskInvEquipStats *es) {
         be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
     }
     const int beast = race == 0x00013740u || race == 0x00013745u;
-    u64 k1 = cuirass ? items_worn_mesh(cuirass, race, female, 1) : 0;
+    if (beast) { /* issue 4: the tail's bones (the clips stay the human rig's) */
+        u32 ns = 0;
+        if (female) be.skeletons_3rd[ns++] = osk_path_key("meshes/actors/character/character assets female/skeletonbeast_female.hkx");
+        be.skeletons_3rd[ns] = osk_path_key("meshes/actors/character/character assets/skeletonbeast.hkx");
+    }
+    u64 k1 =cuirass ? items_worn_mesh(cuirass, race, female, 1) : 0;
     if (!k1 && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
     if (!k1) k1 = items_bare_mesh(female ? ITEMS_CA "1stpersonfemalebody_1.nif" : NULL, ITEMS_CA "1stpersonmalebody_1.nif", NULL);
     be.meshes_1st[be.count_1st++] = k1;

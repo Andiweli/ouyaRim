@@ -324,6 +324,10 @@ int osk_actors_is_dead(u32 ref_id);
  * frame). One conversation at a time: a new ref ends the previous one. ref 0 / listener NULL ends it; the actor then
  * resumes its package (travel re-planned, schedule re-checked at once). */
 void osk_actors_set_talking(u32 ref_id, const f32 listener[3]);
+/* Issue 4 lip sync: once per frame, the actors saying a line now and their voices' levels (osk_audio_voice_level,
+ * 0..1). Each one's jaw (the jaw bones of its FaceGen head, osk-skin --lip, osk/skin.h) opens with its level, smoothed over
+ * ~30 ms up / ~80 ms down; the others close. Heads converted without --lip are unchanged. */
+void osk_actors_set_speech(const u32 *refs, const f32 *levels, u32 n, f32 dt);
 u32 osk_actors_talking(void); /* ref currently talking, 0 none */
 /* T-QUEST: quest AI package directives (engine/quest osk_quest_ai_directive) for loaded actors. While a directive is
  * set the actor's own schedule is suspended: it walks to `goal` (navmesh path, package speed 0 walk 1 jog 2 run 3 fast

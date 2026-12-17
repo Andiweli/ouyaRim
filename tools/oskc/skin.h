@@ -4,8 +4,10 @@
 
 #include "mesh.h"
 #include "nif.h"
+#include "tri.h"
 
 #include <array>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -32,6 +34,9 @@ struct SkinOptions {
     // Optional OSKS binding: fills OskSkinHeader.skel_bone_offset / skeleton_key (v1.3).
     const SkelBinding *skel_binding = nullptr;
     bool subsurface = true;  // T-CHARS2 [v1.8] MeshOptions::skin_subsurface (--no-subsurface)
+    // Issue 4 lip sync (--lip): a shape's expression .tri by shape name (FaceGen shapes are named after their HDPT),
+    // nullptr = none. Shapes whose .tri has a "BigAah" morph over the same vertices get a jaw bone (osk/skin.h).
+    std::function<const TriFile *(const std::string &shape)> expression_tri;
 };
 
 struct SkinStats {
@@ -50,6 +55,9 @@ struct SkinStats {
     f32 skel_check_max_err = -1;      // same check with the reference skeleton's bind pose (-1 = not run)
     f32 skel_check_mean_err = 0;
     u32 skel_missing_bones = 0;       // mesh bones absent from the reference skeleton
+    u32 jaw_vertices = 0;             // issue 4: vertices weighted onto jaw bones (0 = no jaw)
+    f32 jaw_angle = 0, jaw_hinge[2] = {0, 0};  // the BigAah fit: radians about x, hinge (y, z)
+    f32 jaw_tri_err = 0;              // mean |shape vertex - .tri vertex| of the fitted shape (vertex order check)
     u32 osks_resolved = 0, osks_unresolved = 0;  // mesh bones mapped to OSKS skeleton indices (v1.3)
     std::vector<std::string> osks_unresolved_names;
     f32 invbind_vs_node_max_err = 0;  // max |InvBind - inverse(BoneWorld)| element difference

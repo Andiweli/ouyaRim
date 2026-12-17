@@ -97,6 +97,8 @@ typedef struct OskBodyEquip {
     u64 weapon_key, shield_key;
     u32 weapon_anim;         /* WEAP animation type (0 = none) */
     u64 quiver_key, arrow_key; /* the arrows on the back, and the one on the string */
+    u64 skeletons_3rd[3];    /* issue 4: skeleton .hkx path keys for the 3rd-person body, the first the clips can play on
+                                wins (beast races: the tail bones); none / 0 = the clips' own human skeleton */
 } OskBodyEquip;
 void osk_body_set_equipment(const OskBodyEquip *e);
 /* T-CHARGEN: `key` (a mesh registered with osk_res_mesh_from_memory, e.g. a morphed head) takes its skin palette and

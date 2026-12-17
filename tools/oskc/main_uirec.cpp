@@ -518,6 +518,7 @@ int main(int argc, char **argv) {
     w.add(rec::table_key(h.rec_type), OSK_ASSET_RECORDS, b.data(), b.size(), "uirec:STRU");
     std::printf("STRU %zu bytes\n", g_pool.size());
     for (const std::string &b : books) std::printf("book %s\n", b.c_str());
+    for (const std::string &m : screens) std::printf("screen %s\n", m.c_str()); // posed art: osk-mesh --node-pose-list
     size_t cut = 0;
     for (auto &m : models) cut += m.second.hide != 0;
     std::printf("%zu models (%u missing), %zu with the scabbard left out, %u loading screen cameras not read\n", models.size(), (unsigned)no_model, cut, (unsigned)bad_cameras);

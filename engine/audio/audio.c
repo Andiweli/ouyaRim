@@ -448,6 +448,15 @@ int osk_audio_voice_state(OskVoice h)
                                                                                                  : OSK_VOICE_PENDING;
 }
 
+f32 osk_audio_voice_level(OskVoice h)
+{
+    OskAudio *a = osk_audio_state;
+    u32 slot;
+    if (!a || !h || !lookup(h, &slot))
+        return 0.0f;
+    return (f32)atomic_load_explicit(&a->level[slot], memory_order_relaxed) * (1.0f / 32767.0f);
+}
+
 static f32 header_seconds(const OskSoundHeader *h, u32 payload_size)
 {
     if (h->magic != OSK_SOUND_MAGIC || h->version != OSK_SOUND_VERSION || !h->sample_rate || !h->num_frames ||

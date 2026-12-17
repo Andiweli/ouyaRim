@@ -87,6 +87,9 @@ int osk_audio_is_playing(OskVoice v);
  * is DONE too). NONE: handle 0. Stays DONE for that handle forever, so polling once per frame is enough. */
 enum { OSK_VOICE_NONE = 0, OSK_VOICE_PENDING = 1, OSK_VOICE_PLAYING = 2, OSK_VOICE_DONE = 3 };
 int osk_audio_voice_state(OskVoice v);
+/* Issue 4 lip sync: peak of an OSK_SCAT_VOICE voice's signal over the last mixed grain (before volume and fades),
+ * 0..1; 0 for other categories, silent (unheard) voices and finished handles. Game thread. */
+f32 osk_audio_voice_level(OskVoice v);
 
 /* Length in seconds of a sound in a mounted pack (num_frames / sample_rate of its OskSoundHeader; no decode, loops
  * not expanded). < 0 if the key is in no mounted pack or its header is invalid. Answered from the resident cache when

@@ -986,6 +986,7 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
             else if (one && !strcmp(p->vname, "litnm_skin_tint_ss_pl2_v")) { vs = "litnm_skin_tint_ss_pl1_o_v"; fs = "litnm_tint_ss_pl1_fast_f"; }
             else if (one && !strcmp(p->vname, "litnm_skin_msn_tint_ss_pl2_v")) { vs = "litnm_skin_msn_tint_ss_pl1_o_v"; fs = "litnm_tint_ss_pl1_fast_f"; }
         }
+        if (fs != p->fname && p->discard) vs = NULL; /* issue 4: the alpha-tested skin twins have no 1-light program */
         int t = vs ? twin_get(vs, fs, p->layout, p->blend) : -1;
         tab[idx] = (s16)(t >= 0 ? t + 1 : -1);
     }
@@ -1194,6 +1195,11 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_tint_ss_v", "litnm_tint_ss_f", 3, 0},
     {"litnm_skin_tint_ss_pl2_v", "litnm_tint_ss_pl2_f", 3, 0},
     {"litnm_skin_eye_v", "litnm_eye_f", 3, 1},
+    /* issue 4: alpha-tested skin / FaceGen (Khajiit heads) */
+    {"litnm_skin_msn_tint_ss_v", "litnm_tint_ss_at_f", 3, 0},
+    {"litnm_skin_msn_tint_ss_pl2_v", "litnm_tint_ss_at_pl2_f", 3, 0},
+    {"litnm_skin_msn_ss_v", "litnm_facegen_ss_at_f", 3, 0},
+    {"litnm_skin_msn_ss_pl2_v", "litnm_facegen_ss_at_pl2_f", 3, 0},
     /* T-CHARS3: normal-mapped hair tint (alpha-blended hair layers) */
     {"litnm_skin_hair_v", "litnm_fast_nosh_f", 3, 1},
     {"litnm_skin_hair_pl2_v", "litnm_pl2_fast_nosh_f", 3, 1},

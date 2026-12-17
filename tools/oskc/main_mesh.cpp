@@ -2,7 +2,7 @@
 // followed by conversion of the referenced texture closure into textures.osk.
 //   osk-mesh [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
 //            [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]
-//            [--tangents auto|computed|source] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-lod-cell-ranges] [--no-weld] [--overdraw] [--no-matanim]
+//            [--tangents auto|computed|source] [--skinned-node-pose] [--node-pose-list file] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-lod-cell-ranges] [--no-weld] [--overdraw] [--no-matanim]
 //            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
 // Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
 #include "bsa.h"
@@ -37,7 +37,7 @@ static int usage() {
     std::fprintf(stderr,
                  "usage: osk-mesh [--outdir DIR] [--data DIR | --bsa a.bsa ...] [--list file]... [--prefix p]... [--all]\n"
                  "                [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]\n"
-                 "                [--tangents auto|computed|source]\n"
+                 "                [--tangents auto|computed|source] [--skinned-node-pose] [--node-pose-list file]\n"
                  "                [--textures] [--tex-out textures.osk] [--tex-list file]... [--tex-bsa t.bsa]...\n");
     return 2;
 }
@@ -80,6 +80,7 @@ int main(int argc, char **argv) {
     oskv::Variants variants;
     std::vector<std::string> bsas, tex_bsas, lists, tex_lists, prefixes;
     std::string pose_skeleton, pose_anim;
+    std::set<std::string> node_pose;
     bool all = false, textures = false;
     unsigned threads = std::thread::hardware_concurrency();
     MeshOptions opt;
@@ -113,6 +114,9 @@ int main(int argc, char **argv) {
         else if (a == "--lod-normal-weight") opt.lod_normal_weight = (f32)std::atof(next().c_str()); // T-E6
         else if (a == "--overdraw") opt.overdraw = true;                                 // T-E6: pre-E6 order
         else if (a == "--skinned-node-pose") opt.skinned_node_pose = true;
+        else if (a == "--node-pose-list") { // models whose skinned shapes take the NIF node pose (loading-screen art)
+            for (const std::string &m : read_lines(next())) node_pose.insert(norm_mesh_path(m));
+        }
         else if (a == "--pose") pose_skeleton = next(), pose_anim = next();  // .hkx files in Skyrim - Animations.bsa: as it ends
         else if (a == "--no-skinned") opt.bake_skinned = false;
         else if (a == "--textures") textures = true;
@@ -206,6 +210,7 @@ int main(int argc, char **argv) {
             it.path = paths[c0 + i];
             MeshOptions iopt = opt;
             const std::string model = oskv::model_of(it.path);
+            if (node_pose.count(model)) iopt.skinned_node_pose = true;
             if (model != it.path) {
                 auto v = variants.by_path.find(it.path);
                 if (v == variants.by_path.end()) { it.missing = true; return; }
@@ -442,7 +447,7 @@ int main(int argc, char **argv) {
     for (auto &kv : matanim.dropped_why) t += fmt("  dropped %-60s %u\n", kv.first.c_str(), kv.second);
     for (auto &kv : matanim.targets) t += fmt("  track %-24s %u\n", kv.first.c_str(), kv.second);
     t += fmt("skinned shapes baked to static (SKIN_BAKED, bind pose) %llu; NIF node pose vs bind: max %.3f units (%s); "
-             "meshes whose node pose is > 1 unit away from bind (%zu, applied to banners only):\n",
+             "meshes whose node pose is > 1 unit away from bind (%zu, applied to banners and --node-pose-list models only):\n",
              (unsigned long long)baked, baked_max_off, baked_max_path.c_str(), posed_list.size());
     for (auto &pl : posed_list) t += "  " + pl + "\n";
     t += "material flags (materials):\n";

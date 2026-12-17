@@ -1,8 +1,11 @@
 // osk-skin: skinned NIFs (characters, creatures, armour) -> actors.osk (OSKM, OSK_VF_SKINNED + skin extension,
 // docs/skin/skin_format.h) + report.
 //   osk-skin [--data DIR | --bsa a.bsa ...] [--list file]... [--prefix p]... [--default-set]
-//            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize]
+//            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize] [--lip]
+// --lip (issue 4): FaceGen shapes get jaw bones from their head part's expression .tri (HDPT NAM0 1, read
+//       from Skyrim.esm / Update.esm in --data): the runtime opens it while the actor speaks (osk/skin.h).
 #include "bsa.h"
+#include "esm_reader.h"
 #include "pak_read.h"
 #include "skin.h"
 #include "texture_driver.h"
@@ -17,11 +20,14 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <thread>
 
 using namespace oska;
+using namespace osk::esm;
 
 static const char *kDefaultSet[] = {
     "meshes/actors/character/character assets/malebody_0.nif",
@@ -66,6 +72,11 @@ static const char *kDefaultSet[] = {
     "meshes/actors/draugr/character assets/draugrmale01.nif",
 };
 
+static std::string lower(std::string s) {
+    for (char &c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
 static std::string norm_mesh_path(const std::string &s) {
     std::string p = norm_path(s);
     if (!starts_with(p, "meshes/")) p = "meshes/" + p;
@@ -75,7 +86,7 @@ static std::string norm_mesh_path(const std::string &s) {
 int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, report, anims;
     std::vector<std::string> bsas, lists, prefixes, paths;
-    bool default_set = false;
+    bool default_set = false, lip = false;
     unsigned threads = std::thread::hardware_concurrency();
     SkinOptions opt;
     for (int i = 1; i < argc; i++) {
@@ -97,10 +108,12 @@ int main(int argc, char **argv) {
         else if (a == "--threads") threads = std::max(1, std::atoi(next().c_str()));
         else if (a == "--no-optimize") opt.optimize = false;
         else if (a == "--no-subsurface") opt.subsurface = false;  // T-CHARS2: pre-v1.8 materials
+        else if (a == "--lip") lip = true;
         else if (a[0] != '-') paths.push_back(norm_mesh_path(a));
         else {
             std::fprintf(stderr, "usage: osk-skin [--outdir D] [--data D|--bsa B...] [--list F] [--prefix P] [--default-set] "
-                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--anims anims.osk] [mesh.nif ...]\n");
+                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--anims anims.osk] [--lip] "
+                                 "[mesh.nif ...]\n");
             return 2;
         }
     }
@@ -195,6 +208,45 @@ int main(int argc, char **argv) {
         }
     }
 
+    // --lip: HDPT editor id (lowercase) -> expression .tri; the .tri files parsed on first use (shared by the threads)
+    std::map<std::string, std::string> head_tri;
+    std::map<std::string, std::unique_ptr<TriFile>> tris;
+    std::mutex tri_mu;
+    if (lip) {
+        LoadOrder lo;
+        for (const char *p : {"Skyrim.esm", "Update.esm"}) {
+            std::string fp = data + "/" + p;
+            if (file_exists(fp) && !lo.add_file(fp, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        }
+        if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        RecordData d;
+        for (const Record &r : lo.records()) {
+            if (r.type != tag("HDPT") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            u32 nam0 = 0xFFFFFFFFu;
+            for (const auto &sr : d.subs()) {
+                if (sr.type == tag("NAM0") && sr.size >= 4) std::memcpy(&nam0, sr.data, 4);
+                else if (sr.type == tag("NAM1") && nam0 == 1) {
+                    std::string tp((const char *)sr.data, strnlen((const char *)sr.data, sr.size));
+                    head_tri[lower(d.zstring(tag("EDID")))] = normalize_asset_path(tp, "meshes/");
+                }
+            }
+        }
+        std::printf("lip: %zu head parts with an expression .tri\n", head_tri.size());
+        opt.expression_tri = [&](const std::string &shape) -> const TriFile * {
+            auto it = head_tri.find(lower(shape));
+            if (it == head_tri.end()) return nullptr;
+            std::lock_guard<std::mutex> g(tri_mu);
+            auto &slot = tris[it->second];
+            if (!slot) {
+                slot = std::make_unique<TriFile>();
+                std::vector<u8> td;
+                std::string te;
+                if (!set.extract(it->second, td, &te) || !tri_parse(td.data(), td.size(), *slot, te)) slot->vertex_count = 0;
+            }
+            return slot->vertex_count ? slot.get() : nullptr;
+        };
+    }
+
     Timer timer;
     struct Item {
         std::string path, err;
@@ -247,7 +299,7 @@ int main(int argc, char **argv) {
                  "overall!=I %u  bones w/o node %u  dup binds %u  weight quant err %.4f  pos quant err %.4f\n"
                  "  skeleton check (%s): max %.4f mean %.5f units, bones missing %u\n"
                  "  body parts (id:submeshes) %s  %zu bytes\n"
-                 "  OSKS binding (%s): resolved %u, unresolved %u%s%s\n",
+                 "  OSKS binding (%s): resolved %u, unresolved %u%s%s\n%s",
                  it.path.c_str(), s.skinned_geoms, s.static_geoms_ignored, s.partitions, s.partitions_split,
                  s.no_partition_geoms, s.submeshes, s.bones, s.max_palette, s.src_max_partition_bones, s.vertices,
                  s.src_vertices, s.indices / 3, s.src_triangles, s.max_weights_per_vertex, s.weights_truncated,
@@ -261,7 +313,9 @@ int main(int argc, char **argv) {
                      u.clear();
                      for (size_t k = 0; k < s.osks_unresolved_names.size(); k++) u += (k ? ", " : "") + s.osks_unresolved_names[k];
                      return u.c_str();
-                 }());
+                 }(),
+                 s.jaw_vertices ? fmt("  jaw (lip sync): %u vertices, BigAah %.3f rad about (y %.2f, z %.2f), .tri order err %.3f\n",
+                                      s.jaw_vertices, s.jaw_angle, s.jaw_hinge[0], s.jaw_hinge[1], s.jaw_tri_err).c_str() : "");
         std::string names;
         for (size_t b = 0; b < s.bone_names.size(); b++)
             names += (b ? ",\"" : "\"") + json_escape(s.bone_names[b]) + "\"";
