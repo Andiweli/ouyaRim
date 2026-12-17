@@ -48,6 +48,7 @@ typedef struct OskPhysStats {
     u32 bodies, awake, contacts, tris, woke, slept;
     u32 kept;                /* triangles near enough to test corners against */
     u32 reused;              /* bodies that kept last frame's contact planes (they hardly moved) */
+    u32 held;                /* bodies that waited a frame for their triangles (gather budget) */
     f32 us;                  /* last step */
     f32 gather_us, find_us;  /* of which: triangles gathered, contact planes found */
 } OskPhysStats;

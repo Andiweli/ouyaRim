@@ -19,6 +19,8 @@
 #define SLEEP_W 0.25f
 #define SLEEP_S 0.5f
 #define MAX_TRIS 768
+#define CACHE_TRIS 64    /* triangles kept about an awake body */
+#define GATHER_US 350.f  /* triangle gathering a frame, at least one (a body waiting for its turn holds still a frame) */
 #define MAX_V 2400.f    /* units/s */
 #define MAX_W 40.f      /* rad/s */
 #define BOUNCE_V 90.f   /* slower than this nothing bounces */
@@ -35,6 +37,8 @@ typedef struct Body {
     f32 fx[3], fq[4];   /* where it was when the frame began (rest is judged by the whole frame) */
     f32 cx[3], cq[4];   /* where it was when its contact planes were found */
     u8 cage;            /* frames since */
+    s8 cache;           /* its triangle cache (P.cache), -1 none */
+    u8 hold;            /* no contacts yet this frame: it waits */
     f32 im, ii[3];      /* inverse mass, inverse principal moments (inertia frame) */
     f32 rot[9];         /* inertia frame -> object space */
     f32 com[3];         /* object space */
@@ -48,6 +52,20 @@ typedef struct Body {
     f32 vn[OSK_PHYS_MAX_VERTS];     /* approach speed along it when found (restitution) */
 } Body;
 
+/* A triangle near an awake body, ready for its corners: plane (n.p = d) and the planes of its edges (e.p <= w inside). */
+typedef struct CTri {
+    f32 n[3], d;
+    f32 e[3][4];
+    f32 mn[3], mx[3];
+    u8 terrain, pad[3];
+} CTri;
+typedef struct TriCache {
+    u32 owner;          /* handle of the body it is for */
+    f32 c[3], margin;   /* gathered about c: good while the body stays within margin of it */
+    u32 n;
+    CTri t[CACHE_TRIS];
+} TriCache;
+
 static struct {
     const OskPhysHeader *h;
     const OskPhysBody *defs;
@@ -59,8 +77,11 @@ static struct {
     OskPhysImpactFn impact;
     void *impact_user;
     OskColTri tris[MAX_TRIS];
-    f32 tpl[MAX_TRIS][4];    /* plane of each gathered triangle */
-    f32 tmn[MAX_TRIS][3], tmx[MAX_TRIS][3];
+    f32 tscore[MAX_TRIS];
+    u16 tidx[MAX_TRIS];
+    TriCache cache[OSK_PHYS_AWAKE];
+    u32 gathers;              /* this frame */
+    const OskCollisionWorld *col;
 } P;
 
 /* ---------------------------------------------------------------- math */
@@ -201,6 +222,7 @@ static Body *new_slot(void) {
     memset(b, 0, offsetof(Body, c));
     b->gen = g;
     b->used = 1;
+    b->cache = -1;
     return b;
 }
 
@@ -363,94 +385,149 @@ static void corner_world(const Body *b, const f32 R[9], u32 i, f32 r[3], f32 p[3
     for (int k = 0; k < 3; k++) p[k] = b->x[k] + r[k];
 }
 
-/* Contact planes for b's corners from the triangles near it (once a frame). */
-static void find_contacts(Body *b, const OskCollisionWorld *col, f32 dt) {
-    f32 Rm[9];
-    q_to_mat(b->q, Rm);
-    const f32 sp = sqrtf(dot3(b->v, b->v)) + sqrtf(dot3(b->w, b->w)) * b->r, reach = sp * dt + SPEC + b->rr;
+static u32 handle_of(const Body *b);
+
+/* Gathers the triangles about b into a cache (the nearest CACHE_TRIS), with their planes and edge planes. */
+static int cache_fill(Body *b, f32 dt) {
+    TriCache *tc = NULL;
+    const u32 me = handle_of(b);
+    if (b->cache >= 0 && P.cache[b->cache].owner == me) tc = &P.cache[b->cache];
+    for (u32 k = 0; k < OSK_PHYS_AWAKE && !tc; k++) { /* a free one: its owner is gone or asleep */
+        const u32 o = P.cache[k].owner, oi = (o & 0xFFFFu) - 1u;
+        if (!o || oi >= OSK_PHYS_SLOTS || !P.b[oi].used || !P.b[oi].awake || P.b[oi].gen != (u16)(o >> 16) || P.b[oi].cache != (s8)k)
+            tc = &P.cache[k], b->cache = (s8)k;
+    }
+    if (!tc) return 0;
+    tc->owner = me;
+    const f32 sp = sqrtf(dot3(b->v, b->v));
+    f32 margin = sp * dt * 3.f + 12.f;
+    margin = margin < 16.f ? 16.f : margin > 64.f ? 64.f : margin;
+    const f32 R = b->r + margin + b->rr + SPEC;
     f32 mn[3], mx[3];
-    for (int k = 0; k < 3; k++) mn[k] = b->x[k] - b->r - reach, mx[k] = b->x[k] + b->r + reach;
-    mn[2] -= GRAVITY * dt * dt;
-    const u64 g0 = osk_time_us();
-    const u32 nt = osk_collision_gather(col, mn, mx, P.tris, MAX_TRIS);
-    P.st.gather_us += (f32)(osk_time_us() - g0);
+    for (int k = 0; k < 3; k++) mn[k] = b->x[k] - R, mx[k] = b->x[k] + R;
+    const u32 nt = osk_collision_gather(P.col, mn, mx, P.tris, MAX_TRIS);
     P.st.tris += nt;
-    /* triangles whose plane passes within reach of the body's bounding sphere, and whose box meets it: the few that
-     * matter (a bucket of a building's mesh brings hundreds that do not) */
-    const f32 R = b->r + reach + b->rr;
-    u32 keep = 0;
+    u32 nk = 0;
     for (u32 t = 0; t < nt; t++) {
         const f32 *a = P.tris[t].v[0], *bb = P.tris[t].v[1], *c = P.tris[t].v[2];
-        f32 lo[3], hi[3];
-        for (int k = 0; k < 3; k++) {
-            lo[k] = fminf(a[k], fminf(bb[k], c[k])) - 0.5f;
-            hi[k] = fmaxf(a[k], fmaxf(bb[k], c[k])) + 0.5f;
-        }
-        if (b->x[0] + R < lo[0] || b->x[0] - R > hi[0] || b->x[1] + R < lo[1] || b->x[1] - R > hi[1] ||
-            b->x[2] + R + GRAVITY * dt * dt < lo[2] || b->x[2] - R - GRAVITY * dt * dt > hi[2])
-            continue;
         f32 e1[3] = {bb[0] - a[0], bb[1] - a[1], bb[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]}, n[3];
         cross3(e1, e2, n);
         if (norm3(n) < 1e-6f) continue;
-        const f32 dpl = dot3(n, a), sx = dot3(n, b->x) - dpl;
-        if (sx > R || sx < -R - 24.f) continue;
-        if (P.tris[t].owner == OSK_COL_OWNER_NONE && n[2] < 0.f) n[0] = -n[0], n[1] = -n[1], n[2] = -n[2]; /* terrain faces up */
-        if (keep != t) P.tris[keep] = P.tris[t];
-        memcpy(P.tpl[keep], n, 12);
-        P.tpl[keep][3] = dot3(n, a);
-        memcpy(P.tmn[keep], lo, 12), memcpy(P.tmx[keep], hi, 12);
-        keep++;
+        const f32 sx = dot3(n, b->x) - dot3(n, a);
+        const int terr = P.tris[t].owner == OSK_COL_OWNER_NONE;
+        if (fabsf(sx) > R + (terr ? 24.f : 0.f)) continue;
+        /* nearest first: how far the body's centre is from the triangle's box */
+        f32 dd = 0.f;
+        for (int k = 0; k < 3; k++) {
+            const f32 lo = fminf(a[k], fminf(bb[k], c[k])), hi = fmaxf(a[k], fmaxf(bb[k], c[k]));
+            const f32 o = b->x[k] < lo ? lo - b->x[k] : b->x[k] > hi ? b->x[k] - hi : 0.f;
+            dd += o * o;
+        }
+        if (dd > R * R) continue;
+        P.tidx[nk] = (u16)t, P.tscore[nk] = dd, nk++;
     }
-    b->pmask = 0;
-    P.st.kept += keep;
-    if (!keep) return;
+    if (nk > CACHE_TRIS) { /* keep the nearest */
+        for (u32 x = 0; x < CACHE_TRIS; x++) {
+            u32 m = x;
+            for (u32 y = x + 1; y < nk; y++)
+                if (P.tscore[y] < P.tscore[m]) m = y;
+            const f32 sc = P.tscore[x];
+            const u16 ix = P.tidx[x];
+            P.tscore[x] = P.tscore[m], P.tidx[x] = P.tidx[m];
+            P.tscore[m] = sc, P.tidx[m] = ix;
+        }
+        nk = CACHE_TRIS;
+    }
+    for (u32 k = 0; k < nk; k++) {
+        const OskColTri *src = &P.tris[P.tidx[k]];
+        CTri *ct = &tc->t[k];
+        const f32 *v[3] = {src->v[0], src->v[1], src->v[2]};
+        f32 e1[3] = {v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]}, e2[3] = {v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]};
+        cross3(e1, e2, ct->n);
+        norm3(ct->n);
+        ct->terrain = src->owner == OSK_COL_OWNER_NONE;
+        if (ct->terrain && ct->n[2] < 0.f) ct->n[0] = -ct->n[0], ct->n[1] = -ct->n[1], ct->n[2] = -ct->n[2]; /* terrain faces up */
+        ct->d = dot3(ct->n, v[0]);
+        for (int e = 0; e < 3; e++) {
+            const f32 *u = v[e], *w = v[(e + 1) % 3], *o = v[(e + 2) % 3];
+            f32 ed[3] = {w[0] - u[0], w[1] - u[1], w[2] - u[2]}, en[3];
+            cross3(ed, ct->n, en);
+            norm3(en);
+            f32 eo = dot3(en, u);
+            if (dot3(en, o) - eo > 0.f) en[0] = -en[0], en[1] = -en[1], en[2] = -en[2], eo = -eo; /* outwards */
+            memcpy(ct->e[e], en, 12), ct->e[e][3] = eo;
+        }
+        for (int a = 0; a < 3; a++) {
+            ct->mn[a] = fminf(v[0][a], fminf(v[1][a], v[2][a]));
+            ct->mx[a] = fmaxf(v[0][a], fmaxf(v[1][a], v[2][a]));
+        }
+    }
+    tc->n = nk;
+    memcpy(tc->c, b->x, 12);
+    tc->margin = margin;
+    P.st.kept += nk;
+    return 1;
+}
+
+/* Contact planes for b's corners from the triangles near it (once a frame; the triangles from its cache, gathered
+ * again when it has gone too far from where they were). Returns 0 when it has to wait for a gather. */
+static int find_contacts(Body *b, f32 dt) {
+    const f32 sp = sqrtf(dot3(b->v, b->v)) + sqrtf(dot3(b->w, b->w)) * b->r, reach = sp * dt + SPEC + b->rr;
+    TriCache *tc = b->cache >= 0 && P.cache[b->cache].owner == handle_of(b) ? &P.cache[b->cache] : NULL;
+    if (tc) {
+        const f32 d[3] = {b->x[0] - tc->c[0], b->x[1] - tc->c[1], b->x[2] - tc->c[2]};
+        if (sqrtf(dot3(d, d)) + sp * dt + SPEC > tc->margin) tc = NULL;
+    }
+    if (!tc) {
+        if (P.gathers && P.st.gather_us >= GATHER_US) return 0;
+        P.gathers++;
+        const u64 g0 = osk_time_us();
+        const int ok = cache_fill(b, dt);
+        P.st.gather_us += (f32)(osk_time_us() - g0);
+        if (!ok) return 0;
+        tc = &P.cache[b->cache];
+    }
+    f32 Rm[9], p[OSK_PHYS_MAX_VERTS][3], vc[OSK_PHYS_MAX_VERTS][3], best[OSK_PHYS_MAX_VERTS];
+    q_to_mat(b->q, Rm);
     for (u32 i = 0; i < b->nc; i++) {
-        f32 r[3], p[3], vc[3];
-        corner_world(b, Rm, i, r, p);
-        cross3(b->w, r, vc);
-        for (int k = 0; k < 3; k++) vc[k] += b->v[k];
-        vc[2] -= GRAVITY * dt;
-        const f32 cr = sqrtf(dot3(vc, vc)) * dt + SPEC + b->rr;
-        f32 best = 1e30f;
-        for (u32 t = 0; t < keep; t++) {
-            if (p[0] + cr < P.tmn[t][0] || p[0] - cr > P.tmx[t][0] || p[1] + cr < P.tmn[t][1] || p[1] - cr > P.tmx[t][1] ||
-                p[2] + cr < P.tmn[t][2] || p[2] - cr > P.tmx[t][2])
-                continue;
-            f32 n[3] = {P.tpl[t][0], P.tpl[t][1], P.tpl[t][2]}, d = P.tpl[t][3];
-            f32 s = dot3(n, p) - d;
+        f32 r[3];
+        corner_world(b, Rm, i, r, p[i]);
+        cross3(b->w, r, vc[i]);
+        for (int k = 0; k < 3; k++) vc[i][k] += b->v[k];
+        vc[i][2] -= GRAVITY * dt;
+        best[i] = 1e30f;
+    }
+    const f32 Rb = b->r + reach;
+    for (u32 t = 0; t < tc->n; t++) {
+        const CTri *ct = &tc->t[t];
+        const f32 sx = dot3(ct->n, b->x) - ct->d;
+        if (sx > Rb || sx < -Rb - (ct->terrain ? 24.f : 0.f)) continue;
+        if (b->x[0] + Rb < ct->mn[0] || b->x[0] - Rb > ct->mx[0] || b->x[1] + Rb < ct->mn[1] || b->x[1] - Rb > ct->mx[1] ||
+            b->x[2] + Rb < ct->mn[2] || b->x[2] - Rb > ct->mx[2])
+            continue;
+        for (u32 i = 0; i < b->nc; i++) {
+            f32 s = dot3(ct->n, p[i]) - ct->d, sg = 1.f;
             /* two-sided: the side the corner is on (a little behind still counts as in front: it sank, it did not
              * pass through); terrain only from above */
-            if (s < -(b->rr + 2.f) && P.tris[t].owner != OSK_COL_OWNER_NONE) n[0] = -n[0], n[1] = -n[1], n[2] = -n[2], d = -d, s = -s;
-            if (s < -(b->rr + 24.f)) continue; /* far under terrain: not this one */
-            const f32 vn = dot3(vc, n);
+            if (s < -(b->rr + 2.f) && !ct->terrain) s = -s, sg = -1.f;
+            if (s < -(b->rr + 24.f) || s >= best[i]) continue;
+            const f32 vn = dot3(vc[i], ct->n) * sg;
             if (s > b->rr + SPEC + (vn < 0.f ? -vn * dt : 0.f)) continue;
-            /* over the triangle? (its projection inside, with the corner's radius to spare) */
-            const f32 *a = P.tris[t].v[0], *bb = P.tris[t].v[1], *c = P.tris[t].v[2];
-            const f32 q[3] = {p[0] - n[0] * s, p[1] - n[1] * s, p[2] - n[2] * s};
-            const f32 *vv[3] = {a, bb, c};
-            int out = 0;
-            for (int e = 0; e < 3 && !out; e++) {
-                const f32 *u = vv[e], *w = vv[(e + 1) % 3];
-                f32 ed[3] = {w[0] - u[0], w[1] - u[1], w[2] - u[2]}, en[3], uq[3] = {q[0] - u[0], q[1] - u[1], q[2] - u[2]};
-                cross3(ed, n, en);
-                const f32 l = norm3(en);
-                if (l < 1e-6f) { out = 1; break; }
-                const f32 dist = dot3(en, uq);
-                /* the third vertex is on the inside */
-                const f32 *o = vv[(e + 2) % 3];
-                const f32 od = (o[0] - u[0]) * en[0] + (o[1] - u[1]) * en[1] + (o[2] - u[2]) * en[2];
-                if ((od < 0.f ? dist : -dist) > b->rr + 0.5f) out = 1;
-            }
-            if (out) continue;
-            if (s < best) {
-                best = s;
-                memcpy(b->pl[i], n, 12);
-                b->pl[i][3] = d + b->rr;
-                b->vn[i] = vn;
-            }
+            /* over the triangle (with the corner's radius to spare)? */
+            const f32 slack = b->rr + 0.5f;
+            if (dot3(ct->e[0], p[i]) - ct->e[0][3] > slack || dot3(ct->e[1], p[i]) - ct->e[1][3] > slack ||
+                dot3(ct->e[2], p[i]) - ct->e[2][3] > slack)
+                continue;
+            best[i] = s;
+            b->pl[i][0] = ct->n[0] * sg, b->pl[i][1] = ct->n[1] * sg, b->pl[i][2] = ct->n[2] * sg;
+            b->pl[i][3] = ct->d * sg + b->rr;
+            b->vn[i] = vn;
         }
-        if (best < 1e29f) b->pmask |= 1u << i;
     }
+    b->pmask = 0;
+    for (u32 i = 0; i < b->nc; i++)
+        if (best[i] < 1e29f) b->pmask |= 1u << i;
+    return 1;
 }
 
 /* Corners of a inside b's hull (or sphere) push both apart. */
@@ -631,7 +708,9 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     const u64 t0 = osk_time_us();
     P.st.contacts = P.st.tris = 0;
     P.st.gather_us = P.st.find_us = 0.f;
-    P.st.kept = P.st.reused = 0;
+    P.st.kept = P.st.reused = P.st.held = 0;
+    P.gathers = 0;
+    P.col = col;
     if (dt <= 0.f || !col) return;
     if (dt > 0.1f) dt = 0.1f;
     /* sleeping bodies a character walks into wake */
@@ -646,8 +725,10 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         }
     }
     u32 n_awake = 0;
-    for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
-        Body *b = &P.b[i];
+    static u32 turn; /* who gathers first goes round (the budget is shared fairly) */
+    turn = (turn + 7u) % OSK_PHYS_SLOTS;
+    for (u32 ii = 0; ii < OSK_PHYS_SLOTS; ii++) {
+        Body *b = &P.b[(ii + turn) % OSK_PHYS_SLOTS];
         if (!b->used || !b->awake) continue;
         n_awake++;
         memcpy(b->fx, b->x, sizeof b->fx), memcpy(b->fq, b->q, sizeof b->fq);
@@ -656,15 +737,17 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 dx = b->x[0] - b->cx[0], dy = b->x[1] - b->cx[1], dz = b->x[2] - b->cx[2];
         const f32 cqd = fabsf(b->q[0] * b->cq[0] + b->q[1] * b->cq[1] + b->q[2] * b->cq[2] + b->q[3] * b->cq[3]);
         const f32 spd2 = dot3(b->v, b->v) * dt * dt;
+        b->hold = 0;
         if (b->cage && b->cage < 6 && dx * dx + dy * dy + dz * dz < 0.5f && spd2 < 0.25f && cqd > 0.99995f) {
             b->cage++;
             P.st.reused++;
         } else {
             const u64 f0 = osk_time_us();
-            find_contacts(b, col, dt);
+            if (find_contacts(b, dt)) {
+                memcpy(b->cx, b->x, sizeof b->cx), memcpy(b->cq, b->q, sizeof b->cq);
+                b->cage = 1;
+            } else b->hold = 1, P.st.held++;
             P.st.find_us += (f32)(osk_time_us() - f0);
-            memcpy(b->cx, b->x, sizeof b->cx), memcpy(b->cq, b->q, sizeof b->cq);
-            b->cage = 1;
         }
         for (u32 k = 0; k < b->nc; k++) P.st.contacts += (b->pmask >> k) & 1u;
     }
@@ -678,13 +761,14 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
             Body *b = &P.b[i];
             if (!b->used || !b->awake) continue;
             memcpy(b->px, b->x, sizeof b->px), memcpy(b->pq, b->q, sizeof b->pq);
+            if (b->hold) continue;
             b->v[2] -= GRAVITY * h;
             for (int k = 0; k < 3; k++) b->x[k] += b->v[k] * h;
             qturn(b->q, b->w[0] * h, b->w[1] * h, b->w[2] * h);
         }
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
             Body *a = &P.b[i];
-            if (!a->used || !a->awake) continue;
+            if (!a->used || !a->awake || a->hold) continue;
             for (u32 j = 0; j < OSK_PHYS_SLOTS; j++) {
                 Body *b = &P.b[j];
                 if (j == i || !b->used || (b->awake && j < i)) continue;
@@ -698,7 +782,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         }
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
             Body *b = &P.b[i];
-            if (!b->used || !b->awake) continue;
+            if (!b->used || !b->awake || b->hold) continue;
             for (int k = 0; k < 3; k++) b->v[k] = (b->x[k] - b->px[k]) / h;
             const f32 *q = b->q, *p = b->pq;
             const f32 dw = q[3] * p[3] + q[0] * p[0] + q[1] * p[1] + q[2] * p[2];
@@ -763,6 +847,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 cq = fabsf(b->q[0] * b->fq[0] + b->q[1] * b->fq[1] + b->q[2] * b->fq[2] + b->q[3] * b->fq[3]);
         const f32 ang = 2.f * acosf(cq > 1.f ? 1.f : cq), vv = dot3(d, d) / (dt * dt), ww = ang * ang / (dt * dt);
         const int resting = b->pmask != 0 || b->touch;
+        if (b->hold) continue; /* it waited: nothing to judge */
         b->still = vv < SLEEP_V * SLEEP_V && ww < SLEEP_W * SLEEP_W && resting ? b->still + dt : 0.f;
         /* lying on something, hardly moving, for a long time: rest (a sliver that rocks forever) */
         if (b->still > SLEEP_S || (b->age > 10.f && resting && vv < 30.f * 30.f) || b->age > 30.f) sleep_body(b);
