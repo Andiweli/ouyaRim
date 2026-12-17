@@ -691,6 +691,26 @@ static void for_triangles(const OskCollisionWorld *w, const f32 mn[3], const f32
     for_instances(w, mn, mx, visit_instance_tris, &tq);
 }
 
+typedef struct GatherQuery {
+    OskColTri *out;
+    u32 n, max;
+} GatherQuery;
+static void gather_tri(void *user, const f32 a[3], const f32 b[3], const f32 c[3], u32 owner, int terrain,
+                       const OskColShape *shape, u32 tri) {
+    GatherQuery *g = (GatherQuery *)user;
+    (void)terrain;
+    if (g->n >= g->max) return;
+    OskColTri *t = &g->out[g->n++];
+    gm_copy(t->v[0], a), gm_copy(t->v[1], b), gm_copy(t->v[2], c);
+    t->owner = owner, t->shape = shape, t->tri = tri;
+}
+u32 osk_collision_gather(const OskCollisionWorld *w, const f32 mn[3], const f32 mx[3], OskColTri *out, u32 max) {
+    GatherQuery g = {out, 0, max};
+    if (!w || !out || !max) return 0;
+    for_triangles(w, mn, mx, gather_tri, &g);
+    return g.n;
+}
+
 /* ======================== closest points ======================== */
 
 /* Ericson, Real-Time Collision Detection 5.1.5 */

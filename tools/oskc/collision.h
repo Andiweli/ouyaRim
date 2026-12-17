@@ -40,6 +40,7 @@ u64 default_solid_layers();
 struct ColOptions {
     u64 solid_layers = default_solid_layers();  // bit i = SkyrimLayer i is kept
     bool keep_dynamic = false;     // also keep bodies with a dynamic motion type (pushable clutter, props)
+    bool only_dynamic = false;     // physics: keep ONLY dynamic bodies, whatever their layer (ColSoup::bodies)
     bool include_hidden = true;    // collision objects whose owner node is hidden
     int round_segments = 8;        // sphere/capsule tessellation (around the axis)
 };
@@ -49,6 +50,17 @@ struct ColSoup {
     std::vector<f32> verts;        // xyz per corner (3 corners per triangle)
     std::vector<u32> material;     // SkyrimHavokMaterial CRC per triangle
     std::vector<u8> layer;         // SkyrimLayer per triangle
+    // physics (only_dynamic): one entry per dynamic rigid body, its triangles = [tri_first, tri_first + tri_count)
+    struct Body {
+        u32 tri_first = 0, tri_count = 0;
+        u8 layer = 0, motion = 0, quality = 0;
+        f32 mass = 0, friction = 0.5f, restitution = 0.4f, lin_damp = 0, ang_damp = 0.05f;
+        f32 com[3] = {0, 0, 0};    // object space (Skyrim units)
+        f32 inertia[3] = {0, 0, 0}; // diagonal of the havok inertia tensor, kg * unit^2 (body frame)
+        f32 rot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; // body frame -> object space (rotation part)
+        u32 material = 0;          // havok material CRC of its first triangle
+    };
+    std::vector<Body> bodies;
 };
 
 struct ColStats {

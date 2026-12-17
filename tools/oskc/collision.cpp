@@ -181,13 +181,35 @@ private:
         u8 layer = br.u8_();
         // bhkRigidBodyCInfo2010 (bsver 83): translation Vec4 @52, rotation quat xyzw @68, motion type @224
         M34 body_xf;
+        ColSoup::Body pb;
         if (br.size() >= 232) {
             br.seek(52);
             f32 tr[4], q[4];
             for (f32 &v : tr) v = br.f32_();
             for (f32 &v : q) v = br.f32_();
+            // bhkRigidBodyCInfo2010 continued: lin vel @84, ang vel @100, inertia hkMatrix3 @116 (3 x Vec4),
+            // center Vec4 @164, mass @180, lin damp @184, ang damp @188, time factor @192, gravity factor @196,
+            // friction @200, rolling friction @204, restitution @208, max lin/ang vel @212/216, penetration
+            // depth @220, motion system @224, deactivator @225, solver deactivation @226, quality @227
+            br.seek(116);
+            f32 I[12];
+            for (f32 &v : I) v = br.f32_();
+            f32 cen[4];
+            for (f32 &v : cen) v = br.f32_();
+            pb.mass = br.f32_();
+            pb.lin_damp = br.f32_();
+            pb.ang_damp = br.f32_();
+            br.f32_(), br.f32_();
+            pb.friction = br.f32_();
+            br.f32_();
+            pb.restitution = br.f32_();
+            const f32 h2 = kHavokScale * kHavokScale;
+            pb.inertia[0] = I[0] * h2, pb.inertia[1] = I[5] * h2, pb.inertia[2] = I[10] * h2;
+            pb.com[0] = cen[0], pb.com[1] = cen[1], pb.com[2] = cen[2]; // body space, havok units (placed below)
             br.seek(224);
             motion_ = br.u8_();
+            br.u8_(), br.u8_();
+            pb.quality = br.u8_();
             st_.motion_types[motion_]++;
             if (bty == "bhkRigidBodyT") body_xf = M34::quat_trans(q, tr);
         } else {
@@ -197,14 +219,32 @@ private:
         desc_ += fmt("%s layer %u(%s)", bty.c_str(), layer, skyrim_layer_name(layer));
         // object space = owner * havok_scale * body (* shape-local transforms)
         M34 m = M34::mul(owner, M34::mul(M34::scale(kHavokScale), body_xf));
+        const bool dyn = motion_ != 0 && motion_ != kMotionKeyframed && motion_ != kMotionFixed;
+        const u32 first = (u32)out_.material.size();
         shape_(shape, m, 0);
+        if (opt_.only_dynamic && dyn) {
+            pb.tri_first = first;
+            pb.tri_count = (u32)out_.material.size() - first;
+            pb.layer = layer, pb.motion = motion_;
+            if (pb.tri_count) pb.material = out_.material[first];
+            f32 c[3] = {pb.com[0], pb.com[1], pb.com[2]};
+            m.point(c, pb.com);
+            // rotation part of owner * body (unit scale): columns of m / its scale
+            const f32 sc = std::sqrt(m.m[0] * m.m[0] + m.m[4] * m.m[4] + m.m[8] * m.m[8]);
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++) pb.rot[i * 3 + j] = sc > 0 ? m.m[i * 4 + j] / sc : (i == j);
+            const f32 os = sc / kHavokScale; // the owner's own scale grows the inertia with its size
+            for (f32 &v : pb.inertia) v *= os * os;
+            if (pb.tri_count) out_.bodies.push_back(pb);
+        }
     }
 
     void emit(const Vec3 &a, const Vec3 &b, const Vec3 &c, const M34 &m, u32 mat, u8 layer) {
         st_.src_tris++;
         st_.layer_motion_tris[(u32)layer << 8 | motion_]++;
         bool dynamic = motion_ != 0 && motion_ != kMotionKeyframed && motion_ != kMotionFixed;
-        if (layer >= 64 || !(opt_.solid_layers & (1ull << layer)) || (dynamic && !opt_.keep_dynamic)) {
+        if (opt_.only_dynamic ? !dynamic
+                              : (layer >= 64 || !(opt_.solid_layers & (1ull << layer)) || (dynamic && !opt_.keep_dynamic))) {
             st_.layer_tris_dropped[layer]++;
             return;
         }

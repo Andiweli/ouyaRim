@@ -106,6 +106,16 @@ typedef struct OskRayHit {
 int osk_collision_raycast(const OskCollisionWorld *w, const f32 origin[3], const f32 dir[3], f32 max_dist,
                           OskRayHit *hit);
 
+/* Physics: every solid triangle (terrain and static instances, two-sided, world space) touching the box [mn, mx].
+ * Writes up to `max`; returns how many it wrote (== max: there may be more). */
+typedef struct OskColTri {
+    f32 v[3][3];
+    u32 owner;          /* OSK_COL_OWNER_NONE for terrain */
+    const OskColShape *shape; /* NULL for terrain */
+    u32 tri;            /* OSK_COL_TRI_NONE for terrain */
+} OskColTri;
+u32 osk_collision_gather(const OskCollisionWorld *w, const f32 mn[3], const f32 mx[3], OskColTri *out, u32 max);
+
 /* Vertical capsule positioned by its lowest point ("feet"). height >= 2*radius. */
 typedef struct OskCapsule {
     f32 radius, height;
