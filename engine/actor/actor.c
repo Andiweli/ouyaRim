@@ -181,6 +181,8 @@ typedef struct AnimSet {
     s16 com_bone;               /* the body's own: what hangs on it is the body */
     OskShadowRig shadow;
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
+    s16 mouth_bone;             /* dragon mouth origin ("NPC Head MagicNode [Hmag]", fallback "NPC Head"), -1 none */
+    u8 mouth_is_head;           /* 1 = mouth_bone fell back to "NPC Head" (needs snout offset) */
     u8 arm_bone[MAX_BONES];     /* from the collar bones down */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
     s16 rag_bone[RAG_HIST];     /* the bone of each ragdoll body (osk/ragdoll.h order), -1 none */
@@ -243,7 +245,7 @@ typedef struct Actor {
     f32 kb_vel[2], kb_t, kb_len;   /* M1: knockback slide (units/s), time left, total time */
     f32 combat_cool;               /* G1: seconds until the next attack */
     /* the weapon: what it is (AK_*), its attachment, in hand, being drawn (1) / in hand (2) / being put away (3) */
-    u8 arm_kind, arm_out, arm_st, atk_clip, combat_soft, q_drawn;
+    u8 arm_kind, arm_out, arm_st, atk_clip, combat_soft, q_drawn, arm_dropped;
     s8 arm_att;
     u32 arm_scb; /* issue 4: the armed attachment's scabbard submeshes (osk_scabbard_mask), left on the sheath when drawn */
     u8 shod;                       /* something on the feet */
@@ -942,6 +944,12 @@ static void look_bones(AnimSet *S) {
     S->off_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SHIELD"));
     S->chest_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Spine2 [Spn2]"));
     S->head_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Head [Head]"));
+    S->mouth_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Head MagicNode [Hmag]"));
+    S->mouth_is_head = 0;
+    if (S->mouth_bone < 0) {
+        S->mouth_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Head"));
+        if (S->mouth_bone >= 0) S->mouth_is_head = 1;
+    }
     {
         const int l = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC L Clavicle [LClv]"));
         const int r = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC R Clavicle [RClv]"));
@@ -1573,6 +1581,7 @@ static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f3
 static void capsule_from_pose(Actor *a, const AnimSet *S);
 static void armor_map_build(void);
 static int ref_dead(u32 ref);
+static const OskRagdollDef *rag_def_of(const AnimSet *S);
 static f32 clampf(f32 v, f32 lo, f32 hi);
 
 static void rag_drop(Actor *a) {
@@ -1763,10 +1772,16 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         }
     }
     a->active = 1;
-    if (ref_dead(ref_id)) { /* G1: killed actors come back lying on the ground */
+    if (ref_dead(ref_id)) { /* G1: killed & Start-Dead actors lie flat on the floor (never standing upright!) */
         a->combat = 2; a->combat_dead = 1; a->combat_t = 1e3f;
-        if (G.sets[set].have[CLIP_DEATH]) {
-            a->rag = RAG_LIES; /* already has a resting death pose at the saved/placed spot; do not re-tumble */
+        if (G.rag_data && !(G.sets[set].set_flags & OSK_ASET_DRAGON) && rag_def_of(&G.sets[set])) {
+            /* Rush ragdoll settle onto the floor: deathanimationa.hkx ends upright (pelvis Z=57.7, handing off to
+             * Havok ragdoll at t=1.0s), so skipping ragdoll left Start-Dead corpses standing upright like live NPCs. */
+            a->rag = RAG_NONE;
+            a->rag_placed = 1;
+            a->collapse = 0;
+        } else if (G.sets[set].have[CLIP_DEATH]) {
+            a->rag = RAG_LIES;
             a->rag_placed = 0;
             a->collapse = 0;
         } else {
@@ -1794,6 +1809,31 @@ static void cand_add(Cand *cand, u32 *nc, u32 id, f32 d2) {
     if (d2 < cand[worst].d2) { cand[worst].id = id; cand[worst].d2 = d2; }
 }
 
+/* Skyrim runtime enable check: explicit quest enable/disable on self, else walk XESP enable_parent
+ * (applying OSK_ACTOR_F_PARENT_OPPOSITE) if any script enabled/disabled the parent marker, else offline default. */
+static int actor_enabled(const OskRecActorRef *r, const OskActorRefState *qst) {
+    if (!r) return 0;
+    if (qst->enable == 0) return 1;
+    if (qst->enable == 1) return 0;
+    if (G.ref_fn && r->enable_parent) {
+        u32 cur = r->enable_parent;
+        int flip = (r->flags & OSK_ACTOR_F_PARENT_OPPOSITE) != 0;
+        for (int depth = 0; cur && depth < 8; depth++) {
+            OskActorRefState pst;
+            ref_state(cur, &pst);
+            if (pst.enable == 0 || pst.enable == 1) {
+                int pen = pst.enable == 0;
+                return flip ? !pen : pen;
+            }
+            const OskRecActorRef *pr = achr_row(cur);
+            if (!pr || !pr->enable_parent) break;
+            if (pr->flags & OSK_ACTOR_F_PARENT_OPPOSITE) flip = !flip;
+            cur = pr->enable_parent;
+        }
+    }
+    return (r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) != 0;
+}
+
 /* Non-scheduled placements of one ACTC row (scheduled actors spawn from their low state instead). */
 static void cand_from_list(const void *tab, const OskRecList *l, const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
     const u32 *ids = osk_rec_list(tab, *l, 1);
@@ -1802,7 +1842,7 @@ static void cand_from_list(const void *tab, const OskRecList *l, const f32 cam[3
         if (!r || !(r->flags & OSK_ACTOR_F_HAS_LOOK)) continue;
         OskActorRefState qst; /* Q3: scripts enable initially-disabled placements / disable or move actors */
         ref_state(ids[k], &qst);
-        if (!((r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) ? qst.enable != 1 : qst.enable == 0)) continue;
+        if (!actor_enabled(r, &qst)) continue;
         if (qst.moved && !ref_state_here(&qst)) continue; /* moved to another location */
         if (sim_index(ids[k]) >= 0) continue;
         const f32 *p = qst.moved ? qst.pos : r->pos;
@@ -1842,7 +1882,7 @@ static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
         OskActorRefState qst;
         ref_state(id, &qst);
         if (!qst.moved || !ref_state_here(&qst)) continue;
-        if (!((r->flags & OSK_ACTOR_F_DEFAULT_ENABLED) ? qst.enable != 1 : qst.enable == 0)) continue;
+        if (!actor_enabled(r, &qst)) continue;
         f32 dx = qst.pos[0] - cam[0], dy = qst.pos[1] - cam[1], d2 = dx * dx + dy * dy;
         int dup = 0;
         for (u32 i = 0; i < *nc && !dup; i++) dup = cand[i].id == id;
@@ -1884,7 +1924,12 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
     for (u32 i = 0; i < G.sim_count; i++) { /* scheduled actors whose low state is here */
         const OskSimActor *sm = &G.sims[i];
         if (!sm->row || sm->slot || !osk_sched_loc_eq(sm->loc, G.loc)) continue;
-        if (G.ref_fn) { OskActorRefState qst; ref_state(sm->ref, &qst); if (qst.enable == 1 || (qst.moved && !ref_state_here(&qst))) continue; } /* Q3 */
+        if (G.ref_fn) {
+            const OskRecActorRef *r = achr_row(sm->ref);
+            OskActorRefState qst;
+            ref_state(sm->ref, &qst);
+            if (!actor_enabled(r, &qst) || (qst.moved && !ref_state_here(&qst))) continue;
+        } /* Q3 */
         f32 dx = sm->pos[0] - cam[0], dy = sm->pos[1] - cam[1], d2 = dx * dx + dy * dy;
         if (d2 <= sr2) cand_add(cand, &nc, sm->ref, d2);
     }
@@ -2470,16 +2515,19 @@ static void d_ground_pose(Actor *a, f32 dt) {
     a->turn_w = 0.f;
     a->speed = 0.f;
 }
-/* Mouth (breath origin) and direction towards the target chest (uses live dragon head bone when animated). */
+/* Mouth (breath origin) and direction towards the target chest (uses live dragon mouth/head bone when animated). */
 static void d_breath_ray(const Actor *a, int air, f32 o[3], f32 dir[3]) {
     const AnimSet *S = &G.sets[a->set];
     f32 fx = sinf(a->heading), fy = cosf(a->heading);
-    if (a->model_valid && S->head_bone >= 0) {
-        const f32 *m = a->model[S->head_bone];
+    const s16 mb = S->mouth_bone >= 0 ? S->mouth_bone : S->head_bone;
+    if (a->model_valid && mb >= 0) {
+        const f32 *m = a->model[mb];
         const f32 sn = sinf(a->heading), cs = cosf(a->heading);
-        o[0] = a->pos[0] + (cs * m[3] + sn * m[7]) * a->scale + fx * 95.f * a->scale;
-        o[1] = a->pos[1] + (-sn * m[3] + cs * m[7]) * a->scale + fy * 95.f * a->scale;
-        o[2] = a->pos[2] + m[11] * a->scale - 18.f * a->scale;
+        const f32 snout = (S->mouth_bone >= 0 && !S->mouth_is_head) ? 0.f : 95.f;
+        const f32 dz = (S->mouth_bone >= 0 && !S->mouth_is_head) ? 0.f : -18.f;
+        o[0] = a->pos[0] + (cs * m[3] + sn * m[7]) * a->scale + fx * snout * a->scale;
+        o[1] = a->pos[1] + (-sn * m[3] + cs * m[7]) * a->scale + fy * snout * a->scale;
+        o[2] = a->pos[2] + m[11] * a->scale + dz * a->scale;
     } else {
         f32 fwd = (air ? 380.f : 460.f) * a->scale;
         o[0] = a->pos[0] + fx * fwd, o[1] = a->pos[1] + fy * fwd, o[2] = a->pos[2] + (air ? 60.f : 260.f) * a->scale;
@@ -2767,6 +2815,11 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
         else if (a->q_act == 1)
             d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : rock ? pc + 3 : top_in, 0), a->d_clip_t = 0.f;
     } else if (a->d_on && !a->d_loop && (a->q_fly & 1) && a->d_clip_t >= d_dur(S, a->d_clip, 1.f)) {
+        /* Flush any tail animation events (e.g. End_Tower_Smash at t=1.998s of 2.000s) before switching clips. */
+        if (G.event_fn && S->have[a->d_clip] && a->ev_clip == &S->clip[a->d_clip] && a->ev_t < S->clip[a->d_clip].duration) {
+            osk_anim_events(a->ev_clip, a->ev_t, a->ev_clip->duration - a->ev_t + 1e-3f, 0, anim_event, a);
+            a->ev_t = a->ev_clip->duration;
+        }
         if (a->d_clip == CLIP_D_FLYIN) d_play(a, CLIP_D_FLYOUT, 0);
         else if (a->d_clip == CLIP_D_HOLEIN) d_play(a, CLIP_D_HOLEOUT, 0);
         else if (a->d_clip == CLIP_D_RINHALE || a->d_clip == CLIP_D_WINHALE) d_play(a, a->d_clip + 1, 0);
@@ -3040,7 +3093,7 @@ static int rag_begin(Actor *a) {
             f32 d[2] = {chest[0] - (at ? from[0] : chest[0]), chest[1] - (at ? from[1] : chest[1])};
             const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1]);
             if (at && l > 1.f) {
-                const f32 J = l > 400.f ? 2200.f : 3000.f; /* an arrow; a blade */
+                const f32 J = l > 400.f ? 450.f : 600.f; /* an arrow; a blade (native Skyrim body masses 2..7 kg) */
                 memcpy(mo.blow_at, chest, sizeof chest);
                 mo.blow[0] = d[0] / l * J, mo.blow[1] = d[1] / l * J;
                 how = "shot";
@@ -4739,7 +4792,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             if (!a->active) continue;
             OskActorRefState qst;
             ref_state(a->ref_id, &qst);
-            if (qst.enable == 1 || (qst.moved && !ref_state_here(&qst))) { actor_release(a); continue; }
+            const OskRecActorRef *ar = achr_row(a->ref_id);
+            if ((ar ? !actor_enabled(ar, &qst) : qst.enable == 1) || (qst.moved && !ref_state_here(&qst))) { actor_release(a); continue; }
             const int placed = qst.place != a->q_place;
             if (a->combat_dead && !placed) continue; /* nobody walks any more */
             if (qst.moved && (placed || !a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
@@ -5210,8 +5264,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) goto done;
+            const int drop_blade = a->arm_dropped && a->arm_kind && (int)k == a->arm_att;
             u32 bone = a->att_bone[k], scb = 0;
-            if (a->arm_out && a->arm_kind && (int)k == a->arm_att) {
+            if (!a->combat_dead && a->arm_out && a->arm_kind && (int)k == a->arm_att) {
                 const s16 hand = a->arm_kind == AK_BOW ? G.sets[a->set].off_bone : G.sets[a->set].hand_bone;
                 if (hand >= 0) bone = (u32)hand, scb = a->arm_scb;
             }
@@ -5220,10 +5275,12 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (scb && (sw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16)) == NULL) goto done;
             if (scb) mat34_mul(w, a->model[a->att_bone[k]], sw);
             for (u32 j = 0; j < n; j++) {
+                /* If killed with weapon drawn, drop the blade instead of gluing it to the dead hand (keep empty scabbard). */
+                if (drop_blade && !(subs[j].submesh < 32 && (a->arm_scb >> subs[j].submesh & 1))) continue;
                 if (!emit(out, g, &subs[j], d, subs[j].submesh < 32 && (scb >> subs[j].submesh & 1) ? sw : aw, NULL, NULL, shade)) goto done;
                 attach++;
             }
-            const u32 bn = wba ? osk_res_mesh_blood_subs(a->att_res[k], &subs) : 0;
+            const u32 bn = (wba && !drop_blade) ? osk_res_mesh_blood_subs(a->att_res[k], &subs) : 0;
             if (bn && !a->wblood_seen) {
                 a->wblood_seen = 1;
                 OSK_LOGI("actor: %08x weapon blood drawn (%u submesh%s)", (unsigned)a->ref_id, bn, bn > 1 ? "es" : "");
@@ -5350,8 +5407,9 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) return out->shadow_caster_count - start;
+            const int drop_blade = a->arm_dropped && a->arm_kind && (int)k == a->arm_att;
             u32 bone = a->att_bone[k], scb = 0;
-            if (a->arm_out && a->arm_kind && (int)k == a->arm_att) {
+            if (!a->combat_dead && a->arm_out && a->arm_kind && (int)k == a->arm_att) {
                 const s16 hand = a->arm_kind == AK_BOW ? G.sets[a->set].off_bone : G.sets[a->set].hand_bone;
                 if (hand >= 0) bone = (u32)hand, scb = a->arm_scb;
             }
@@ -5359,9 +5417,11 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             f32 *sw = aw; /* issue 4: as drawn */
             if (scb && (sw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16)) == NULL) return out->shadow_caster_count - start;
             if (scb) mat34_mul(w, a->model[a->att_bone[k]], sw);
-            for (u32 j = 0; j < n; j++)
+            for (u32 j = 0; j < n; j++) {
+                if (drop_blade && !(subs[j].submesh < 32 && (a->arm_scb >> subs[j].submesh & 1))) continue;
                 if (!emit_shadow_actor(out, g, &subs[j], subs[j].submesh < 32 && (scb >> subs[j].submesh & 1) ? sw : aw, NULL))
                     return out->shadow_caster_count - start;
+            }
         }
     }
     return out->shadow_caster_count - start;
@@ -5603,6 +5663,8 @@ int osk_actors_command(u32 ref, u32 cmd) {
     case OSK_ACTOR_CMD_STAGGER: if (a->combat == 3 || a->combat <= 1 || a->combat == 4) { a->combat = 1; a->combat_t = 0.f; } return 1;
     case OSK_ACTOR_CMD_DIE:
         a->combat = 2; a->combat_dead = 1; a->combat_t = 0.f; a->combat_reach = 0.f;
+        if (a->arm_out) a->arm_dropped = 1;
+        a->arm_out = 0; a->arm_st = 0; a->arm_w = 0.f;
         a->collapse = !G.sets[a->set].have[CLIP_DEATH]; /* A1: creatures without a death clip topple over */
         if (a->talking) { a->talking = 0; G.talk_ref = 0; }
         return 1;
@@ -5699,7 +5761,9 @@ static int ref_dead(u32 ref) {
     if (!ref) return 0;
     for (u32 k = 0; k < 64; k++)
         if (G.dead_refs[k] == ref) return 1;
-    return s_dead_fn && s_dead_fn(ref);
+    if (s_dead_fn && s_dead_fn(ref)) return 1;
+    const OskRecActorRef *r = achr_row(ref);
+    return r && (r->flags & OSK_ACTOR_F_STARTS_DEAD) != 0;
 }
 void osk_actors_set_dead_fn(int (*fn)(u32)) { s_dead_fn = fn; }
 

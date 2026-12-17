@@ -2680,7 +2680,19 @@ static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3])
                 osk_dialogue_shout_release(ref);
                 return;
             }
-            if (!strcmp(e, "Open")) { cb_dragon_bite(ref, pos); return; }
+            if (!strcmp(e, "Open")) {
+                cb_dragon_bite(ref, pos);
+                OskQuestAiDirective d;
+                OskQuestSys *qs = osk_quest_app_sys();
+                if (qs && osk_quest_ai_directive(qs, ref, &d) && d.perch == OSK_QAI_PERCH_HOLE && d.target)
+                    osk_quest_activate(qs, d.target, ref);
+                return;
+            }
+            if (!strcmp(e, "End_Tower_Smash")) {
+                OskQuestSys *qs = osk_quest_app_sys();
+                if (qs) osk_quest_anim_event(qs, ref, "End_Tower_Smash");
+                return;
+            }
         }
     }
     OskActorHeard o;
@@ -2796,8 +2808,13 @@ typedef struct FxBreath {
     OskArtId fx; /* the stream: its particles and its glow cone (MAGdragonFireGlowLong), app/fx_art.h */
     f32 last, hit_t, haz_t;
 } FxBreath;
-/* the cone's material fade (AutoPlay 2.333 s, clamp): in over 1 s, held while the dragon breathes, out from 2 s */
-static const OskArtTime kFxeBreathTime = {1.0f, 2.0f, 0.333f};
+/* Dragon breath cone material animation (AutoPlay 2.333s, clamp):
+ * Fire (magdragonfire01.nif): Color/Alpha ramp [0, 0.067], hold 1.0 in [0.067, 2.0], fade [2.0, 2.333]; VOff scrolls
+ * 0->5 over 2.3333s -> looping [0.067, 1.9336667) spans 1.8666667s = exact 4.000 UV cycles with zero seam!
+ * Frost (magdragonfrost01.nif): Alpha ramp [0, 0.167], hold 1.0 in [0.167, 2.0], fade [2.0, 2.333]; VOff scrolls
+ * 0->9 over 2.3333s -> looping [0.167, 1.9818148) spans 1.8148148s = exact 7.000 UV cycles with zero seam! */
+static const OskArtTime kFxeBreathFireTime = {1.9336667f, 2.0f, 0.333f, 0.067f};
+static const OskArtTime kFxeBreathFrostTime = {1.9818148f, 2.0f, 0.333f, 0.167f};
 static struct {
     f32 clock;
     FxBreath breath[4];
@@ -2863,7 +2880,8 @@ static void fxe_breath_tick(u32 ref, const f32 o[3], const f32 dir[3]) {
     fxe_frame(m, o, dir, 1); /* projectile models point along +Y */
     if (b->fx && osk_art_alive(b->fx) && FXE.clock - b->last < 0.3f) osk_art_move(b->fx, m);
     else {
-        b->fx = osk_art_start(osk_path_key(b->frost ? FXM_BREATH_FROST : FXM_BREATH), m, 0.f, &kFxeBreathTime);
+        b->fx = osk_art_start(osk_path_key(b->frost ? FXM_BREATH_FROST : FXM_BREATH), m, 0.f,
+                              b->frost ? &kFxeBreathFrostTime : &kFxeBreathFireTime);
         OSK_LOGI("fx: dragon %08x %s breath %s at %.0f %.0f %.0f towards %.2f %.2f %.2f", (unsigned)ref, b->frost ? "frost" : "fire",
                  b->fx ? "started" : "had no room", (double)o[0], (double)o[1], (double)o[2], (double)dir[0], (double)dir[1], (double)dir[2]);
     }
@@ -2873,7 +2891,7 @@ static void fxe_breath_tick(u32 ref, const f32 o[3], const f32 dir[3]) {
     OskRayHit h;
     if (!A.col || !osk_collision_raycast(A.col, o, dir, 2600.f, &h)) return;
     if (b->frost) return; /* frost: no fire on the ground */
-    fxe_once(FXM_BREATH_HIT, h.point, h.normal, 2, 0.4f);
+    fxe_once(FXM_BREATH_HIT, h.point, h.normal, 2, 0.667f);
     if (h.normal[2] < 0.6f || FXE.clock - b->haz_t < 0.6f) return;
     for (u32 i = 0; i < FX_HAZARD_MAX; i++) { /* one patch per spot */
         const f32 *q = FXE.hazard_pos[i];
@@ -2987,12 +3005,13 @@ static void bleed_tick(OskQuestSys *qs) {
         BL.ref[i] = BL.ref[--BL.n];
     }
 }
-/* The blow's push on the body (the ragdoll takes it if it dies of it): an arrow where it went in, a blade at the chest. */
+/* The blow's push on the body (the ragdoll takes it if it dies of it): an arrow where it went in, a blade at the chest.
+ * Tuned to native Skyrim Havok human body masses (2..7 kg per limb, ~80 kg total) so kills collapse with weight. */
 static void cb_blow(u32 ref, const f32 feet[3], f32 height, const f32 from[3], int power) {
-    f32 at[3], d[3] = {feet[0] - from[0], feet[1] - from[1], 0.f}, j = power ? 6000.f : 3500.f;
+    f32 at[3], d[3] = {feet[0] - from[0], feet[1] - from[1], 0.f}, j = power ? 1200.f : 600.f;
     if (s_fx_hit_at && s_fx_hit_dir) {
         memcpy(at, s_fx_hit_at, sizeof at), memcpy(d, s_fx_hit_dir, sizeof d);
-        j = 2500.f;
+        j = 450.f;
     } else at[0] = feet[0], at[1] = feet[1], at[2] = feet[2] + height * 0.65f;
     const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (l < 1e-3f) return;

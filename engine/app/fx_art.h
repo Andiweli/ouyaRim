@@ -17,7 +17,11 @@ typedef u32 OskArtId; /* 0 = none */
 
 typedef struct OskArtTime {
     f32 hold, release, linger; /* see above; all 0: plain age, the mesh gone when stopped */
+    f32 loop_start;            /* > 0 and < hold: loop [loop_start, hold) seamlessly while alive instead of freezing at hold */
 } OskArtTime;
+
+/* Evaluates the material animation clock for an instance with `time`, current `age`, and `stopped` (< 0 while alive). */
+f32 osk_art_eval_time(const OskArtTime *time, f32 age, f32 stopped);
 
 /* 1 when the model has something to draw (particles or a mounted mesh). */
 int osk_art_has(u64 model);

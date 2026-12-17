@@ -17,8 +17,9 @@
 #define MAX_SUBSTEPS 6
 #define GRAVITY 686.f     /* units / s^2 (havok's 9.8 m/s^2) */
 #define MU 0.632f         /* friction against the world: havok mixes the ragdoll bodies' 0.8 with the world's 0.5 (sqrt) */
-#define LIN_DAMP 0.1f     /* 1/s */
-#define ANG_DAMP 0.8f     /* 1/s */
+#define LIN_DAMP 0.15f    /* 1/s */
+#define ANG_DAMP 2.4f     /* 1/s (Skyrim ragdoll limb angular damping) */
+#define JOINT_FRIC 12.f   /* 1/s relative angular damping across ragdoll joints (bhkRagdollConstraint MaxFriction) */
 #define REST_V 30.f       /* touching and slower than this: it is coming to rest (more damping, as havok's deactivator) */
 #define REST_DAMP 8.f     /* 1/s */
 #define SPEC 4.f          /* contact planes are looked for this far beyond where a capsule will get to in the frame */
@@ -202,7 +203,14 @@ void osk_ragdoll_blow(OskRagdoll *r, const f32 at[3], const f32 J[3]) {
     ends(b, a, c);
     closest_seg_seg(a, c, at, at, p, q, &s); /* on its axis: a blow through the middle does not spin it wildly */
     for (int k = 0; k < 3; k++) p[k] = p[k] * 0.5f + at[k] * 0.5f;
-    impulse(b, p, J);
+    if (i > 0) {
+        /* Split impact 50% hit limb + 50% pelvis COM so light arms/heads don't launch bodies at unrealistic speeds. */
+        const f32 Jh[3] = {J[0] * 0.5f, J[1] * 0.5f, J[2] * 0.5f};
+        impulse(b, p, Jh);
+        impulse(&r->b[0], r->b[0].x, Jh);
+    } else {
+        impulse(b, p, J);
+    }
 }
 
 int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const OskAnimSkeleton *skel,
@@ -664,6 +672,19 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
             for (int k = 0; k < 3; k++) b->v[k] *= lin, b->w[k] *= ang;
             if (sp > MAX_V * MAX_V) for (int k = 0; k < 3; k++) b->v[k] *= MAX_V / sqrtf(sp);
             if (ws > MAX_W * MAX_W) for (int k = 0; k < 3; k++) b->w[k] *= MAX_W / sqrtf(ws);
+        }
+        /* Joint angular friction (Skyrim bhkRagdollConstraint MaxFriction): damp relative parent-child spin. */
+        for (u32 i = 1; i < r->n; i++) {
+            OskRagBody *c = &r->b[i], *p = &r->b[c->parent];
+            const f32 wsum = p->ii + c->ii;
+            if (wsum <= 0.f) continue;
+            const f32 fk = JOINT_FRIC * h;
+            const f32 kp = fk * (p->ii / wsum), kc = fk * (c->ii / wsum);
+            for (int j = 0; j < 3; j++) {
+                const f32 dw = c->w[j] - p->w[j];
+                c->w[j] -= dw * kc;
+                p->w[j] += dw * kp;
+            }
         }
     }
     r->t += dt;

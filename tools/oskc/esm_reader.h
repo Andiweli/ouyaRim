@@ -27,6 +27,7 @@ enum : u32 {
     REC_MASTER = 0x00000001,       // TES4 only
     REC_DELETED = 0x00000020,
     REC_LOCALIZED = 0x00000080,    // TES4 only: lstrings via Strings/ files
+    REC_STARTS_DEAD = 0x00000200,  // ACHR: placed dead at game start
     REC_PERSISTENT = 0x00000400,
     REC_INITIALLY_DISABLED = 0x00000800,
     REC_IGNORED = 0x00001000,

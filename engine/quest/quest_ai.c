@@ -678,17 +678,13 @@ static f32 dist3d(const f32 a[3], const f32 b[3]) {
     const f32 x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
     return sqrtf(x * x + y * y + z * z);
 }
-/* Where a dragon's body is when it is on the perch, and which way it looks. */
+/* Where a dragon's body is when it is on the perch, and which way it looks.
+ * special_alduintower*.hkx clips are authored directly in the tower-hole REFR's origin space (LHand at Z=+206, RHand
+ * at Z=+402, Head at Z=+323..+422 matching the hole [Z+186..Z+536]), so no furniture-marker offset is added. */
 static int perch_spot(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading) {
     f32 rot[3];
     if (!ref || !osk_q_ref_loc(qs, ref, pos, rot, NULL, NULL)) return 0;
     *heading = rot[2];
-    if (perch_kind(qs, ref) == OSK_QAI_PERCH_HOLE) { /* the furniture's marker */
-        const f32 c = cosf(rot[2]), s = sinf(rot[2]);
-        pos[0] += c * 20.f + s * -31.f;
-        pos[1] += -s * 20.f + c * -31.f;
-        pos[2] += 223.f;
-    }
     return 1;
 }
 /* The game's own motions, from its animation data: it comes down on a perch from 2048 behind and 2048 over it, in 3.33 s
@@ -1232,10 +1228,18 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         if (a->kind == OSK_QAI_DIR_USE && !move_step(qs, a, dt, a->radius)) break;
         {   /* seated / at the marker: an idle marker completes after its idle time, furniture once in use */
             const OskRecAiRef *ar = a->target && qs->t.aref ? (const OskRecAiRef *)osk_rec_find(qs->t.aref, a->target) : NULL;
-            f32 need = a->proc == OSK_AIPROC_USE_IDLE_MARKER ? (ar && ar->param > 0 ? ar->param : 5.f) : 1.5f;
+            const int hole_wall = a->target && perch_kind(qs, a->target) == OSK_QAI_PERCH_HOLE;
+            const int already_perched = ai_flies(qs, a) && a->fly == OSK_QAI_FLY_SITS && a->fly_perch == a->target;
+            f32 need = a->proc == OSK_AIPROC_USE_IDLE_MARKER ? (ar && ar->param > 0 ? ar->param : 5.f)
+                     : already_perched ? 0.f : 1.5f;
             if (a->moving) { a->moving = 0; a->t = 0; }
-            /* getting into furniture activates it (chopping block, beds, levers used as markers...) */
-            if (!a->used && a->target) { a->used = 1; osk_quest_activate(qs, a->target, a->ref); if (a->target == POSE_BLOCK) pose_enter(qs, a->ref); }
+            /* getting into furniture activates it (chopping block, beds, levers used as markers...) EXCEPT a dragon
+             * tower-hole wall (OSK_DOORF_WALL), which must stay intact until PerchTowerAttackSmashBite fires 'Open'! */
+            if (!a->used && a->target) {
+                a->used = 1;
+                if (!hole_wall) osk_quest_activate(qs, a->target, a->ref);
+                if (a->target == POSE_BLOCK) pose_enter(qs, a->ref);
+            }
             fin = a->t >= need;
         }
         break;
@@ -4420,6 +4424,34 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     }
     if (idle == 0x00107A96u || idle == 0x00107B9Bu) { /* the dragon's bite through the tower wall */
         AiActor *a = ai_find(qs, self);
+        if (a && a->perch && perch_kind(qs, a->perch) == OSK_QAI_PERCH_HOLE) {
+            /* Return false while still flying/landing so MQ101AlduinScript retries cleanly via OnUpdate(1.0) once
+             * Alduin is actually perched on dunCGTowerHole01REF. */
+            if (a->live) {
+                Spot cur;
+                f32 ppos[3], ph;
+                if (live_pos(qs, self, &cur) && perch_spot(qs, a->perch, ppos, &ph) && dist3d(cur.pos, ppos) > 256.f) {
+                    c->ret = osk_script_bool(0);
+                    return OSK_SCRIPT_DONE;
+                }
+            } else if (a->fly != OSK_QAI_FLY_SITS && a->fly_perch != a->perch) {
+                c->ret = osk_script_bool(0);
+                return OSK_SCRIPT_DONE;
+            }
+            if (a->act != OSK_QAI_ACT_BITE) {
+                a->act = OSK_QAI_ACT_BITE;
+                a->act_n++;
+                a->act_at = 0;
+            }
+            /* Headless / replay fallback (no live actor firing 'Open' & 'End_Tower_Smash'): collapse wall and
+             * deliver End_Tower_Smash at the exact 2.0s clip end; when live, actor delivers at t=1.998s (2.5s safety). */
+            if (!a->live) osk_q_door_swing(qs, a->perch);
+            for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
+                if (qs->anim[i].name && qs->anim[i].sender == self && !strcmp(qs->anim_names[i], "End_Tower_Smash"))
+                    qs->anim[i].left = a->live ? 2.5f : 2.0f;
+            c->ret = osk_script_bool(1);
+            return OSK_SCRIPT_DONE;
+        }
         if (a) a->act = OSK_QAI_ACT_BITE, a->act_n++, a->act_at = 0;
     }
     pose_idle(qs, self, idle);

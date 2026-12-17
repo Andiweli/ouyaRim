@@ -16,6 +16,7 @@ extern "C" {
 #include "app/app.h"
 #include "app/app_magic.h"
 #include "app/app_skills.h"
+#include "app/fx_art.h"
 #include "asset/pak.h"
 #include "core/frame.h"
 #include "core/mem.h"
@@ -732,12 +733,28 @@ static void test_real_skyrim_1p_magic_clips() {
     std::remove(pak_path.c_str());
 }
 
+static void test_dragon_breath_art_time() {
+    // Fire breath: ramp [0, 0.067], seamless loop [0.067, 1.9336667) = exact 4 UV cycles, release fade [2.0, 2.333]
+    const OskArtTime fire = {1.9336667f, 2.0f, 0.333f, 0.067f};
+    CHECK(std::fabs(osk_art_eval_time(&fire, 0.03f, -1.f) - 0.03f) < 1e-5f);
+    CHECK(std::fabs(osk_art_eval_time(&fire, 1.0f, -1.f) - 1.0f) < 1e-5f);
+    // Past 1.0s it must KEEP advancing (never frozen at 1.0s!) and wrap seamlessly every 1.8666667s
+    CHECK(std::fabs(osk_art_eval_time(&fire, 1.5f, -1.f) - 1.5f) < 1e-5f);
+    CHECK(std::fabs(osk_art_eval_time(&fire, 0.067f + 1.8666667f + 0.5f, -1.f) - (0.067f + 0.5f)) < 1e-4f);
+    // On stop: plays release fade from 2.0s onwards
+    CHECK(std::fabs(osk_art_eval_time(&fire, 3.0f, 0.15f) - 2.15f) < 1e-5f);
+    // Plain clamp without loop_start still clamps at hold
+    const OskArtTime plain = {1.0f, 2.0f, 0.333f, 0.f};
+    CHECK(std::fabs(osk_art_eval_time(&plain, 5.0f, -1.f) - 1.0f) < 1e-5f);
+}
+
 int main() {
     static u8 frame_buf[512 * 1024];
     osk_frame_init(frame_buf, sizeof frame_buf);
     test_starting_spells_and_race_swap();
     test_fp_magic_hands_and_turning();
     test_real_skyrim_1p_magic_clips();
+    test_dragon_breath_art_time();
     std::printf("test_magic_hands: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -105,6 +105,14 @@ void osk_art_frame(f32 dt) {
     }
 }
 
+f32 osk_art_eval_time(const OskArtTime *time, f32 age, f32 stopped) {
+    if (!time || time->hold <= 0.f) return age;
+    if (stopped >= 0.f) return time->release + stopped;
+    if (time->loop_start > 0.f && time->hold > time->loop_start && age > time->loop_start)
+        return time->loop_start + fmodf(age - time->loop_start, time->hold - time->loop_start);
+    return fminf(age, time->hold);
+}
+
 void osk_art_draw(OskDrawList *out) {
     for (u32 k = 0; k < ART_MAX; k++) {
         Art *a = &S.a[k];
@@ -114,8 +122,7 @@ void osk_art_draw(OskDrawList *out) {
         u32 n = 0;
         OskGpuMesh g = osk_res_mesh_draw_info(a->mesh, &subs, &n, NULL);
         if (!g) continue;
-        f32 t = a->age;
-        if (a->time.hold > 0.f) t = a->stopped >= 0.f ? a->time.release + a->stopped : fminf(a->age, a->time.hold);
+        f32 t = osk_art_eval_time(&a->time, a->age, a->stopped);
 #ifdef __vita__
         osk_gfx_mesh_anim_time(g, t);
 #else

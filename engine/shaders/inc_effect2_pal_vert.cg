@@ -1,0 +1,17 @@
+/* inc_effect2_pal_vert.cg - folded palette-colour effect vertex helper. Not a program.
+ * Folds BaseColor scale (PARAMS.w), Effect_Lighting (lit, PARAMS.z), fog alpha (fog.a), and palette row
+ * v = saturate(col.r / PARAMS.w) per vertex so palette fragment shaders drop vLight, uniform branches, and
+ * per-pixel division with pixel-identical output to effect_pal_f / effect_pal_add_f.
+ *   vMul.rgb = w * lerp(1, lit, PARAMS.z) * fog.a
+ *   vMul.a   = col.a
+ *   vAdd.rgb = fog.rgb
+ *   vAdd.a   = saturate(col.r / w)
+ */
+void osk_effect2_pal(half4 col, float3 lit, float4 cpos, out half4 vMul, out half4 vAdd)
+{
+    half4 fog = osk_fog(cpos);
+    float w = max(uMat[OSK_M_PARAMS].w, 1e-4);
+    float3 k = lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z) * (w * (float)fog.a);
+    vMul = half4((half3)k, col.a);
+    vAdd = half4(fog.rgb, (half)saturate((float)col.r / w));
+}

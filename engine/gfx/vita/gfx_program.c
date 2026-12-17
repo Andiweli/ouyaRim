@@ -357,6 +357,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     strncpy(p->fname, fname, sizeof p->fname - 1);
     p->layout = (u8)layout;
     p->blend = (u16)blend;
+    p->is_lodsnowpx = !strcmp(vname, "lodsnowpx_v") ? 1u : 0u;
     p->cat = program_category(vname);
     p->is_snow = strstr(vname, "_snow_") != NULL ? 1u : 0u;
     p->is_pl1 = strstr(vname, "_pl1_") != NULL ? 1u : 0u;
@@ -1129,6 +1130,20 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect_v", "effect_pal_add_f", 2, 3},
     {"effect_v", "effect_pal_f", 1, 1},
     {"effect_v", "effect_pal_f", 2, 1},
+    {"effect2_pal_v", "effect2_pal_ca_f", 1, 1},
+    {"effect2_pal_v", "effect2_pal_ca_f", 2, 1},
+    {"effect2_pal_v", "effect2_pal_c_f", 1, 0},
+    {"effect2_pal_v", "effect2_pal_c_f", 2, 0},
+    {"effect2_pal_v", "effect2_pal_c_f", 1, 1},
+    {"effect2_pal_v", "effect2_pal_c_f", 2, 1},
+    {"effect2_pal_v", "effect2_pal_ca_add_f", 1, 3},
+    {"effect2_pal_v", "effect2_pal_ca_add_f", 2, 3},
+    {"effect2_pal_v", "effect2_pal_c_add_f", 1, 3},
+    {"effect2_pal_v", "effect2_pal_c_add_f", 2, 3},
+    {"particle2_pal_v", "effect2_pal_ca_f", 11, 1},
+    {"particle2_pal_v", "effect2_pal_c_f", 11, 1},
+    {"particle2_pal_v", "effect2_pal_ca_add_f", 11, 3},
+    {"particle2_pal_v", "effect2_pal_c_add_f", 11, 3},
     {"effect2_v", "effect2_f", 1, 1}, /* T-EFFECT2: with effect_fast only */
     {"effect2_v", "effect2_f", 1, 3},
     {"effect2_v", "effect2_pa_f", 1, 1},

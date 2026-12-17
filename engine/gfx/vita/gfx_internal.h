@@ -142,6 +142,7 @@ typedef struct GfxProgram {
     u8 is_shv;               /* 1 = per-vertex shadow program (lit_shv_v / foliage_shv_v); box-culled via s_nosh */
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
     u8 fast_f;               /* T-NEON2: fragment program is a *_fast_f twin (stats; no per-draw strstr) */
+    u8 is_lodsnowpx;         /* 1 = lodsnowpx_v (avoids per-draw strcmp in item_prog_q) */
     s16 sun_twin;            /* as inst_twin: the *_sun_v twin (OskDrawItem.sun_verts) */
     s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
 } GfxProgram;
@@ -480,6 +481,7 @@ typedef struct GfxState {
     int cur_program, cur_state;
     const void *cur_vp, *cur_fp; /* T-CPU60: programs last set on the context (gfx_bind_filter.txt bit 1) */
     const SceGxmTexture *cur_tex[5];
+    const void *cur_vb[2];
     const void *cur_mat_ub;
 
     /* built-in programs */

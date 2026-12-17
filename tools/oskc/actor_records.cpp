@@ -555,31 +555,33 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
         if (r->flags & esm::REC_INITIALLY_DISABLED) { a.flags |= OSK_ACTOR_F_INITIALLY_DISABLED; S.achr_disabled++; }
         if (r->flags & esm::REC_PERSISTENT) a.flags |= OSK_ACTOR_F_PERSISTENT;
-        {   // default enable state (no quests run yet): own flag, then the XESP chain of parents
+        if (r->flags & esm::REC_STARTS_DEAD) a.flags |= OSK_ACTOR_F_STARTS_DEAD;
+        {   // default enable state (no quests run yet): Skyrim ignores own InitiallyDisabled when XESP is present
+            // and evaluates recursively up the XESP parent chain (root_enabled XOR sum of opposite bits).
             bool en = !(r->flags & esm::REC_INITIALLY_DISABLED);
-            const Record *cur = r;
-            u32 parent = a.enable_parent;
-            bool opposite = (a.flags & OSK_ACTOR_F_PARENT_OPPOSITE) != 0;
-            for (int depth = 0; en && parent && depth < 8; depth++) {
-                const Record *p = lo.winner(parent);
-                if (!p) break;
-                bool pen = !(p->flags & esm::REC_INITIALLY_DISABLED);
-                RecordData pd;
-                u32 next = 0;
-                bool next_opp = false;
-                if (lo.read(*p, pd))
-                    if (const Subrecord *s = pd.find(tag("XESP")); s && s->size >= 8) {
-                        next = lo.resolve(p->plugin, rd32(s->data));
-                        next_opp = (rd32(s->data + 4) & 1) != 0;
+            if (a.enable_parent) {
+                bool flip = (a.flags & OSK_ACTOR_F_PARENT_OPPOSITE) != 0;
+                u32 parent = a.enable_parent;
+                for (int depth = 0; parent && depth < 16; depth++) {
+                    const Record *p = lo.winner(parent);
+                    if (!p) { en = !flip; break; }
+                    u32 next = 0;
+                    bool next_opp = false;
+                    RecordData pd;
+                    if (lo.read(*p, pd))
+                        if (const Subrecord *s = pd.find(tag("XESP")); s && s->size >= 8) {
+                            next = lo.resolve(p->plugin, rd32(s->data));
+                            next_opp = (rd32(s->data + 4) & 1) != 0;
+                        }
+                    if (!next) {
+                        bool root_en = !(p->flags & esm::REC_INITIALLY_DISABLED);
+                        en = flip ? !root_en : root_en;
+                        break;
                     }
-                // parent's own effective state depends on its parent: approximate by its own flag + one more level
-                en = opposite ? !pen : pen;
-                cur = p;
-                parent = next;
-                opposite = next_opp;
-                if (!pen) break;
+                    if (next_opp) flip = !flip;
+                    parent = next;
+                }
             }
-            (void)cur;
             if (en) { a.flags |= OSK_ACTOR_F_DEFAULT_ENABLED; S.achr_enabled++; }
         }
         a.cell = r->parent_cell;

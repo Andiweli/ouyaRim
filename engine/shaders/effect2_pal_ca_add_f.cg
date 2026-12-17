@@ -1,0 +1,4 @@
+/* Folded palette-colour + palette-alpha effect, additive. */
+#define OSK_PAL_ALPHA 1
+#define OSK_ADDITIVE 1
+#include "inc_effect2_pal_frag.cg"

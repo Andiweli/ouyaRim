@@ -202,6 +202,7 @@ void osk_gfx_set_snow_noise(OskGpuTexture t) { s_snow_noise = t; }
 static u8 s_snow[GFX_MAX_DRAWS], s_snow_blk[GFX_MAX_DRAWS];
 static u16 s_cskin_job_of[GFX_MAX_DRAWS]; /* 0 = GPU path, else 1 + index in s_cskin_jobs / s_cskin_blk */
 static s16 s_cskin_prog[GFX_MAX_DRAWS];
+static s16 s_prog_of[GFX_MAX_DRAWS];      /* cached item_prog() from parallel prep_b_item (-1 = not yet resolved) */
 static u8 s_actor_pl_culled[GFX_MAX_DRAWS];
 enum { GFX_AT_NONE = 0, GFX_AT_FULL = 1, GFX_AT_SPLIT = 2, GFX_AT_SPLIT_INST = 3 };
 static u8 s_at_mode[GFX_MAX_DRAWS], s_at_run[GFX_MAX_DRAWS];
@@ -309,7 +310,7 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (sn >= 0) p = sn;
     }
     if (s_nosh[i] >= 3u) { /* Distant LOD outside 8x8-cell uSunMap: drop vertex tex2Dlod(uSunMap) and far L8+ per-pixel snow */
-        if (s_nosh[i] == 4u || strcmp(gfx_program(p)->vname, "lodsnowpx_v") != 0) {
+        if (s_nosh[i] == 4u || !gfx_program(p)->is_lodsnowpx) {
             int nsm = gfx_program_nosm_q(p, lazy);
             if (nsm == -2) return -2;
             if (nsm >= 0) p = nsm;
@@ -486,6 +487,7 @@ void gfx_state_reset(void) {
     g_gfx.cur_state = -1;
     g_gfx.cur_vp = g_gfx.cur_fp = NULL;
     for (int i = 0; i < 5; i++) g_gfx.cur_tex[i] = NULL;
+    g_gfx.cur_vb[0] = g_gfx.cur_vb[1] = NULL;
     g_gfx.cur_mat_ub = NULL;
     if (g_gfx.ctx) {
         sceGxmSetFragmentTexture(g_gfx.ctx, 5, gfx_texture_get(s_snow_noise)); /* only the snow programs read it */
@@ -557,6 +559,12 @@ static void set_diffuse(const GfxSubDraw *d) {
     g_gfx.stats_building.texture_changes++;
 }
 
+static inline void set_vb(unsigned idx, const void *vb) {
+    if (g_gfx.cur_vb[idx] == vb) return;
+    sceGxmSetVertexStream(g_gfx.ctx, idx, vb);
+    g_gfx.cur_vb[idx] = vb;
+}
+
 /* ---- clear ------------------------------------------------------------------------------------ */
 
 void gfx_clear_screen(void) {
@@ -568,7 +576,7 @@ void gfx_clear_screen(void) {
     u32 c = g_gfx.cfg.clear_rgba;
     float col[4] = {(c & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f, (c >> 24) / 255.0f};
     gfx_uniform_write(fb, &p->fu[GFX_UF_CLEAR_COLOR], col, 4);
-    sceGxmSetVertexStream(g_gfx.ctx, 0, g_gfx.clear_tri);
+    set_vb(0, g_gfx.clear_tri);
     sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)g_gfx.clear_tri + 12, 3);
     s_frag_dirty = 1;
 }
@@ -594,7 +602,7 @@ static void overlay_quad(const float col[4]) {
     void *fb;
     sceGxmReserveFragmentDefaultUniformBuffer(g_gfx.ctx, &fb);
     gfx_uniform_write(fb, &p->fu[GFX_UF_CLEAR_COLOR], col, 4);
-    sceGxmSetVertexStream(g_gfx.ctx, 0, g_gfx.clear_tri);
+    set_vb(0, g_gfx.clear_tri);
     sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)g_gfx.clear_tri + 12, 3);
     s_frag_dirty = 1;
 }
@@ -1164,7 +1172,7 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         s_frag_dirty = 1; /* the bring-up path re-reserves its own fragment defaults */
         g_gfx_extra_building.lod_cut_draws++;
     }
-    sceGxmSetVertexStream(ctx, 0, d->vb);
+    set_vb(0, d->vb);
     if (p->layout == GFX_VL_PARTICLE) { /* T-PARTICLES: one instance per particle, copied into the frame ring */
         const OskParticleDraw *pd = it->particles;
         u32 n = pd ? pd->count : 0;
@@ -1175,7 +1183,7 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
             return;
         }
         memcpy(ibuf, pd->inst, n * 32u);
-        sceGxmSetVertexStream(ctx, 1, ibuf);
+        set_vb(1, ibuf);
         sceGxmDrawInstanced(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count * n, d->index_count);
         st->draw_calls++;
         st->triangles += d->index_count / 3 * n;
@@ -1185,11 +1193,11 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     }
     const u16 *ib = d->ib;
     if (sv) {
-        sceGxmSetVertexStream(ctx, 1, sv);
+        set_vb(1, sv);
         g_gfx_extra_building.sun_vert_draws++;
     }
     if (d->vb2) {
-        sceGxmSetVertexStream(ctx, 1, d->vb2);
+        set_vb(1, d->vb2);
         if (g_gfx.dbg & OSK_GFX_DBG_TERRAIN_ROWMAJOR) ib += d->index_count; /* pre-E6 row-major copy (gfx_resource.c) */
     }
     const u32 dd = g_gfx.dbg & (OSK_GFX_DBG_DRAW_DUP | OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD);
@@ -1511,7 +1519,7 @@ static void draw_shadows(const OskShadowDraw *sh) {
         sceGxmSetBackStencilFunc(c, SCE_GXM_STENCIL_FUNC_EQUAL, keep, zf ? up : keep, zf ? keep : down, GFX_STENCIL_BODY, 0x0F);
         if (sceGxmReserveVertexDefaultUniformBuffer(c, &ub) < 0) break;
         gfx_uniform_write(ub, &p->vu[GFX_UV_MVP], &s_frame_cpu.v[OSK_F_VIEWPROJ][0], 16);
-        sceGxmSetVertexStream(c, 0, vb + sh->batch[i].base * 3u);
+        set_vb(0, vb + sh->batch[i].base * 3u);
         sceGxmDraw(c, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib + sh->batch[i].first, sh->batch[i].count);
         g_gfx.stats_building.draw_calls++;
         g_gfx.stats_building.triangles += sh->batch[i].count / 3u;
@@ -1527,7 +1535,7 @@ static void draw_shadows(const OskShadowDraw *sh) {
     const float tint[4] = {sh->tint[0], sh->tint[1], sh->tint[2], 1.0f};
     if (sceGxmReserveFragmentDefaultUniformBuffer(c, &ub) >= 0) {
         gfx_uniform_write(ub, &p->fu[GFX_UF_CLEAR_COLOR], tint, 4);
-        sceGxmSetVertexStream(c, 0, g_gfx.clear_tri);
+        set_vb(0, g_gfx.clear_tri);
         sceGxmDraw(c, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)g_gfx.clear_tri + 12, 3);
         g_gfx.stats_building.draw_calls++;
     }
@@ -1596,8 +1604,8 @@ static int inst_draw(const OskDrawList *list, const u16 *ord, u32 r, int prog, c
     if (!s_lset[i0] && gfx_program(tw)->is_pl1 && s_pl[i0] > 1u)
         frame_ub = pl1_frame(frame_ub, s_pl[i0], it->sun_shade);
     abi_bind(d, tw, frame_ub, NULL); /* tinted draws are never instanced */
-    sceGxmSetVertexStream(ctx, 0, d->vb);
-    sceGxmSetVertexStream(ctx, 1, buf);
+    set_vb(0, d->vb);
+    set_vb(1, buf);
     sceGxmDrawInstanced(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, ic * r, ic);
     OskRenderStats *st = &g_gfx.stats_building;
     GfxExtraStats *ex = &g_gfx_extra_building;
@@ -2044,6 +2052,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     s_snow_blk[i] = 0;
     s_cskin_job_of[i] = 0;
     s_cskin_prog[i] = -1;
+    s_prog_of[i] = -1;
     s_pf[i] &= (u8)PF_WANT_LOD;
     if (s_lod[i] && !s_tris[i] && it->bones) { /* T-ACTORLOD: a hidden or merged piece at this level */
         s_pf[i] |= PF_DROP;
@@ -2159,6 +2168,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             if (t >= 0) s_pf[i] |= PF_INSTC;
         }
     }
+    if (prog >= 0) s_prog_of[i] = (s16)prog;
     s_keys[1][i] = key;
     return 1;
 defer:
@@ -2802,7 +2812,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             GfxProgram *p = gfx_program(d->program);
             if (p->abi) {
                 int pl = s_pl[ii];
-                int prog = item_prog(ii, d);
+                int prog = s_prog_of[ii] >= 0 ? (int)s_prog_of[ii] : item_prog(ii, d);
                 if (s_actor_pl_culled[ii] && at_phase == 0) g_gfx_extra_building.actor_pl_culled++;
                 if (g_gfx.fast_frag && at_phase == 0 && gfx_program(prog)->fast_f)
                     g_gfx_extra_building.fast_frag_draws++;
@@ -2930,7 +2940,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                             const OskDrawItem *itj = &list->items[ij];
                             const GfxSubDraw *dj = s_sub_of[ij];
                             if (!dj || dj->vb2 || itj->bones || itj->lod_cell_mask || itj->particles) break;
-                            if (r > 0 && (!same_ref_state_match(it, d, itj, dj) || item_prog(ij, dj) != prog)) break;
+                            if (r > 0) {
+                                int progj = s_prog_of[ij] >= 0 ? (int)s_prog_of[ij] : item_prog(ij, dj);
+                                if (!same_ref_state_match(it, d, itj, dj) || progj != prog) break;
+                            }
                             const u16 *ibj = dj->ib;
                             u32 icj = dj->index_count;
                             u32 lj = s_lod[ij];
@@ -3159,7 +3172,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 s_cur_alpha_ref = d->alpha_ref;
             }
 
-            sceGxmSetVertexStream(ctx, 0, d->vb);
+            set_vb(0, d->vb);
             sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, d->ib, d->index_count);
             st->draw_calls++;
             st->triangles += d->index_count / 3;

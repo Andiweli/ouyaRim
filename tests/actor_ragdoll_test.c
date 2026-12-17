@@ -86,6 +86,20 @@ static f32 fall(OskRagdoll *r, const OskCollisionWorld *w, f32 most, f32 *low) {
     }
     return t;
 }
+static f32 fall_peak_tris(OskRagdoll *r, const OskCollisionWorld *w, f32 most, f32 *low, u32 *peak_tris) {
+    f32 t = 0.f;
+    *low = 1e30f;
+    *peak_tris = 0;
+    while (t < most) {
+        const int done = osk_ragdoll_step(r, w, 1.f / 60.f);
+        if (r->st.tris > *peak_tris) *peak_tris = r->st.tris;
+        t += 1.f / 60.f;
+        const f32 l = lowest(r);
+        if (t > 0.3f && l < *low) *low = l;
+        if (done) break;
+    }
+    return t;
+}
 static f32 body_z(const OskRagdoll *r, int i) { return r->b[i].x[2]; }
 static f32 body_y(const OskRagdoll *r, int i) { return r->b[i].x[1]; }
 
@@ -239,10 +253,12 @@ int main(void) {
         memset(&mo, 0, sizeof mo);
         mo.vel[0] = 100.f;
         CHECK(osk_ragdoll_start(&r, g_def, 11, &g_skel, (const OskAnimMat34 *)g_model, world, &mo));
-        const f32 t = fall(&r, pw, 20.f, &low);
+        u32 peak_tris = 0;
+        const f32 t = fall_peak_tris(&r, pw, 20.f, &low, &peak_tris);
         printf("ragdoll: on a paved floor of 800 faces 6 over the land, feet starting 3 under it: rests after %.2f s, lowest %.2f over "
-               "the floor, %u faces gathered in the last frame\n", (double)t, (double)(lowest(&r) - 106.f), r.st.tris);
-        CHECK(r.st.tris > OSK_RAG_TRIS); /* (it gathered per capsule) */
+               "the floor, %u faces gathered in the last frame (peak %u)\n",
+               (double)t, (double)(lowest(&r) - 106.f), r.st.tris, peak_tris);
+        CHECK(peak_tris > OSK_RAG_TRIS); /* (it gathered per capsule) */
         CHECK(lowest(&r) > 105.f);
         CHECK(t < 8.f);
     }

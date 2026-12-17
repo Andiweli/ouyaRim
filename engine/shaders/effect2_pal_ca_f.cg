@@ -1,0 +1,3 @@
+/* Folded palette-colour + palette-alpha effect, alpha blended (fires, braziers, torches, dragon breath). */
+#define OSK_PAL_ALPHA 1
+#include "inc_effect2_pal_frag.cg"

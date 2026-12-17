@@ -34,8 +34,9 @@ enum {
     OSK_ACTOR_F_PARENT_OPPOSITE = 1u << 2,    /* XESP flag 0x1: enabled when the parent is DISABLED */
     OSK_ACTOR_F_HAS_LOOK = 1u << 3,           /* `npc` has an 'NPCA' row */
     OSK_ACTOR_F_LEVELLED = 1u << 4,           /* base is an LVLN; npc = deterministic pick (ref id hash) */
-    OSK_ACTOR_F_DEFAULT_ENABLED = 1u << 5     /* enabled at game start: own flag + XESP parent chain resolved offline
+    OSK_ACTOR_F_DEFAULT_ENABLED = 1u << 5,    /* enabled at game start: own flag + XESP parent chain resolved offline
                                                  (quest/script state can change it at runtime) */
+    OSK_ACTOR_F_STARTS_DEAD = 1u << 6         /* ACHR flag 0x200: placed dead at game start (even non-persistent) */
 };
 
 typedef struct OskRecActorRef {

@@ -33,9 +33,13 @@ void main(float4 aPos, half4 aColor,
     vFog = osk_fog(cpos);
     float d = (float)aColor.a;
     float m = 1.002 + (d - 1.0) * uMat[OSK_M_UV].w; /* never 0: water_f divides by the alpha */
-    vWater = half4((half3)(lerp(uMat[OSK_M_EMIT].rgb, uMat[OSK_M_SPEC].rgb, d) * uFrame[OSK_F_WATER].rgb), (half)m);
+    /* Premultiply vWater.rgb by m so water_f computes vWater.rgb * (1 - k) == orig * (a - k). */
+    vWater = half4((half3)(lerp(uMat[OSK_M_EMIT].rgb, uMat[OSK_M_SPEC].rgb, d) * (uFrame[OSK_F_WATER].rgb * m)), (half)m);
     float near = saturate((8192.0 - dist) * uMat[OSK_M_UV].z);
-    vRefl = half2((half)(1.0 - near), (half)(near * (1.0 + (d - 1.0) * uMat[OSK_M_SPEC].a)));
+    float r0 = uMat[OSK_M_EMIT].a;
+    float ry = near * (1.0 + (d - 1.0) * uMat[OSK_M_SPEC].a);
+    /* Fold r0 into vRefl: k = vRefl.x + vRefl.y * x^5 == (1 - near) + ry * (r0 + (1 - r0) * x^5). */
+    vRefl = half2((half)((1.0 - near) + ry * r0), (half)(ry * (1.0 - r0)));
     float e = -wp.z / dist;
     float h = saturate(1.1 - 3.8 * e), u = saturate(2.15 * e - 0.69);
     float3 sky = lerp(lerp(uFrame[OSK_F_SKY_COLOR + 2].rgb, uFrame[OSK_F_SKY_COLOR + 1].rgb, h), uFrame[OSK_F_SKY_COLOR].rgb, u);

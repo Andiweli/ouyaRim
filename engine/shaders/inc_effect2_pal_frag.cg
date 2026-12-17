@@ -1,0 +1,26 @@
+/* inc_effect2_pal_frag.cg - specialized branchless palette-colour effect fragment. Not a program.
+ * Pairs with effect2_pal_v / particle2_pal_v (inc_effect2_pal_vert.cg).
+ * Options: OSK_PAL_ALPHA  alpha also comes from uPalette (OSK_MAT_PALETTE_ALPHA).
+ *          OSK_ADDITIVE   additive blending (no fog add, no >1 alpha-blend rescale). */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half4 vAdd : TEXCOORD2,
+           uniform sampler2D uBase : TEXUNIT0,
+           uniform sampler2D uPalette : TEXUNIT1) : COLOR
+{
+    half4 b = (half4)tex2D(uBase, vUV);
+    half3 p = (half3)tex2D(uPalette, float2(b.g, vAdd.a)).rgb;
+#ifdef OSK_PAL_ALPHA
+    half a = (half)tex2D(uPalette, float2(b.a, saturate(vMul.a))).a * saturate(vMul.a * (half)4.0);
+#else
+    half a = b.a * vMul.a;
+#endif
+#ifdef OSK_ADDITIVE
+    return half4(osk_grade(p * vMul.rgb), a);
+#else
+    half3 c = osk_grade(p * vMul.rgb + vAdd.rgb);
+    half over = max((half)1.0, max(c.r, max(c.g, c.b)));
+    half inv_over = (half)1.0 / over;
+    return half4(c * inv_over, saturate(a * over));
+#endif
+}

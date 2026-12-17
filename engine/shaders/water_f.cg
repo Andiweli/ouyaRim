@@ -15,18 +15,19 @@ half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, half3 vEye : TEXCOO
     half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - 1.0;
     half3 n = normalize(t * ex1.y + half3(0.0, 0.0, 1.0));
     half3 v = normalize(vEye);
-    half x = 1.0 - saturate(dot(n, v));
+    half ndv = dot(n, v);
+    half x = (half)1.0 - saturate(ndv);
     half x2 = x * x;
-    half r0 = (half)uMat[OSK_M_EMIT].a;
-    half k = vRefl.x + vRefl.y * (r0 + (1.0 - r0) * (x2 * x2 * x));
+    half k = vRefl.x + vRefl.y * (x2 * x2 * x);
     half a = vWater.a + k - vWater.a * k;
     half3 l = (half3)uFrame[OSK_F_SUN_DIR].xyz;
     half3 sun = (half3)uFrame[OSK_F_SUN_DISC].rgb; /* the weather's Sun colour: no glints at night (as in the real game) */
-    half3 r = reflect(-v, n);
+    /* dot(reflect(-v, n), l) == 2 * dot(n, v) * dot(n, l) - dot(v, l) */
+    half rdl = (half)2.0 * ndv * dot(n, l) - dot(v, l);
     /* Skyrim's sparkle: waves tilted towards a fixed direction, pow(n.(-.099, -.099, .99), ~8000). As a Gaussian of the
      * tilt, which half floats can hold */
     half2 s = (n.xy + 0.099) * ex1.w;
-    half glint = ((half)pow(saturate((float)dot(r, l)), uMat[OSK_M_EXTRA1].x) + exp2(-dot(s, s))) * ex1.z;
-    half3 c = (vWater.rgb * (a - k) + vSky * k + sun * glint) / a;
+    half glint = ((half)pow(saturate((float)rdl), uMat[OSK_M_EXTRA1].x) + exp2(-dot(s, s))) * ex1.z;
+    half3 c = (vWater.rgb * ((half)1.0 - k) + vSky * k + sun * glint) / a;
     return half4(osk_grade(osk_apply_fog(c, vFog)), a);
 }

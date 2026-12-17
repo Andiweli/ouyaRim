@@ -1,0 +1,2 @@
+/* Folded palette-colour-only effect, alpha blended or opaque (hot coals, colour-only flames). */
+#include "inc_effect2_pal_frag.cg"

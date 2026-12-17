@@ -356,6 +356,7 @@ static void text_state(void) {
     sceGxmSetFrontDepthFunc(g_gfx.ctx, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(g_gfx.ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
     g_gfx.cur_tex[p->sampler_font >= 0 ? p->sampler_font : 0] = NULL;
+    g_gfx.cur_vb[0] = NULL;
 }
 static void text_draw(const GfxProgram *p, u32 first, u32 quads) {
     const float screen[4] = {2.0f / GFX_W, -2.0f / GFX_H, -1.0f, 1.0f};

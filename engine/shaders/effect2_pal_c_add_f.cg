@@ -1,0 +1,3 @@
+/* Folded palette-colour-only effect, additive (embers, sparks). */
+#define OSK_ADDITIVE 1
+#include "inc_effect2_pal_frag.cg"

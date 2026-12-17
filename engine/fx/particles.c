@@ -360,7 +360,7 @@ void osk_particles_cell_event(int event, const OskWorldCell *c) {
 /* ---------------------------------------------------------------- emitter activation */
 static f32 lifetime_mean(const OskPsysEmitter *e) { return e->life > 0.05f ? e->life : 0.05f; }
 
-static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale);
+static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale, const f32 (*frust)[4], int nplanes);
 
 static void activate(u32 ci, u32 rng_seed) {
     Cand *k = &P.cand[ci];
@@ -412,7 +412,7 @@ static void activate(u32 ci, u32 rng_seed) {
         if (pw > P.cfg.prewarm_s) pw = P.cfg.prewarm_s;
         for (f32 t = 0.f; t < pw; t += 0.1f) {
             s->allow = s->cap - s->n;
-            sim_slot(s, 0.1f, 0, NULL, 0.f);
+            sim_slot(s, 0.1f, 0, NULL, 0.f, NULL, 0);
         }
         P.st.activations++;
     }
@@ -652,12 +652,48 @@ static u32 ribbon(const Slot *s, u32 i, u32 ni) {
     return ni;
 }
 
+/* Frustum plane extraction (once per frame) and sphere test against clip planes of view_proj. */
+static int extract_frustum(const f32 *vp, f32 out[5][4]) {
+    static const int pl[5][2] = {{0, 1}, {0, -1}, {1, 1}, {1, -1}, {2, 0}};
+    int n = 0;
+    for (int i = 0; i < 5; i++) {
+        f32 p[4];
+        const f32 *w = &vp[12], *a = &vp[pl[i][0] * 4];
+        if (pl[i][1] == 0) memcpy(p, a, 16); /* near: z >= 0 */
+        else
+            for (int k = 0; k < 4; k++) p[k] = w[k] + (f32)pl[i][1] * a[k];
+        f32 l = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        if (l < 1e-12f) continue;
+        f32 inv = 1.f / l;
+        for (int k = 0; k < 4; k++) out[n][k] = p[k] * inv;
+        n++;
+    }
+    return n;
+}
+
+static inline int sphere_in_frustum(const f32 (*frust)[4], int nplanes, const f32 c[3], f32 r) {
+    for (int i = 0; i < nplanes; i++) {
+        const f32 *p = frust[i];
+        if (p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] < -r) return 0;
+    }
+    return 1;
+}
+
 /* One emitter step: births (up to s->allow), forces, deaths; with build: draw instances + bounds + fill estimate. */
-static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale) {
+static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale, const f32 (*frust)[4], int nplanes) {
     const OskPsysEmitter *e = &P.em[s->emitter];
     s->births = s->deaths = 0;
     s->clock += dt;
     f32 tc = ctl_time(e, s->clock);
+    /* Sustained gameplay FX (duration <= 0, e.g. dragon breath, Flames stream) stay active until osk_particles_fx_stop():
+     * NIF emitters authored with birth_cycle=CLAMP and EmitActive turning off at ~1.6s must hold in their active window
+     * while the stream is still live so breath particles do not stop spawning mid-stream. */
+    if (s->fx && !s->stopped && s->cand >= 0 && P.cand[s->cand].fx_left <= 0.f && e->birth_cycle == 2 &&
+        (e->flags & OSK_PSYS_F_VIS_KEYS) && e->vis_key_count >= 2 && e->vis_keys[0][1] > 0.5f && !emitting(e, tc)) {
+        f32 active_end = e->vis_keys[1][0] - 0.01f;
+        if (active_end < e->birth_start) active_end = e->birth_start;
+        tc = active_end;
+    }
     if (!s->stopped && emitting(e, tc)) {
         s->accum += birth_rate(e, tc) * s->rate_scale * s->lod_emit * (s->additive ? 1.f : P.cfg.birth_scale) * dt; /* flames keep their rate: few particles, a lower one flickers */
         u32 nb = (u32)s->accum;
@@ -726,8 +762,19 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
         }
         if (build) {
             const f32 t = q->age / q->life;
-            Inst *o = &s->inst[ni];
             f32 half = q->size * scale_at(e, t) * s->lod_size;
+            for (int k = 0; k < 3; k++) {
+                if (q->p[k] < mn[k]) mn[k] = q->p[k];
+                if (q->p[k] > mx[k]) mx[k] = q->p[k];
+            }
+            if (half > maxh) maxh = half;
+            /* Per-particle frustum & near-plane culling (skip off-screen/behind-camera sprites when close to large fires;
+             * ribbons keep their head because trail segments may extend into view). */
+            if (!s->trail && nplanes && !sphere_in_frustum(frust, nplanes, q->p, half * 1.42f)) {
+                i++;
+                continue;
+            }
+            Inst *o = &s->inst[ni];
             f32 d[3] = {q->p[0] - cam[0], q->p[1] - cam[1], q->p[2] - cam[2]};
             f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             f32 hp = dist > 1.f ? half * proj_scale / dist : cap_px;
@@ -754,8 +801,13 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
                 o->col[1] = to_u8(c[1]);
                 o->col[2] = to_u8(c[2]);
                 o->col[3] = to_u8(c[3]);
-                o->rot[0] = (s16)(cosf(q->rot) * 32767.f);
-                o->rot[1] = (s16)(sinf(q->rot) * 32767.f);
+                if (q->rot == 0.f) {
+                    o->rot[0] = 32767;
+                    o->rot[1] = 0;
+                } else {
+                    o->rot[0] = (s16)(cosf(q->rot) * 32767.f);
+                    o->rot[1] = (s16)(sinf(q->rot) * 32767.f);
+                }
                 u32 fr = q->frame;
                 if ((e->flags & OSK_PSYS_F_SUBTEX) && e->uv_count) {
                     u32 first = (u32)clampf(e->subtex[0], 0.f, (f32)(e->uv_count - 1));
@@ -781,11 +833,6 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
                 ni++;
                 if (s->trail) ni = ribbon(s, i, ni);
             }
-            for (int k = 0; k < 3; k++) {
-                if (q->p[k] < mn[k]) mn[k] = q->p[k];
-                if (q->p[k] > mx[k]) mx[k] = q->p[k];
-            }
-            if (half > maxh) maxh = half;
         }
         i++;
     }
@@ -807,11 +854,14 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
 typedef struct SimCtx {
     u32 *list;
     f32 dt, cam[3], proj_scale;
+    f32 frust[5][4];
+    int nplanes;
 } SimCtx;
 
 static void sim_range(void *vctx, u32 begin, u32 end) {
     SimCtx *c = (SimCtx *)vctx;
-    for (u32 i = begin; i < end; i++) sim_slot(&P.slot[c->list[i]], c->dt, 1, c->cam, c->proj_scale);
+    for (u32 i = begin; i < end; i++)
+        sim_slot(&P.slot[c->list[i]], c->dt, 1, c->cam, c->proj_scale, c->frust, c->nplanes);
 }
 
 /* ---------------------------------------------------------------- draw batching */
@@ -924,22 +974,6 @@ static u64 sort_key(f32 dist, const OskFrameView *v) {
     f32 t = clampf((dist - v->z_near) / range, 0.f, 1.f);
     u32 d = 0xFFFFFFu - (u32)(t * 16777215.f); /* back to front */
     return ((u64)OSK_PASS_TRANSLUCENT << OSK_SORT_PASS_SHIFT) | (u64)d;
-}
-
-/* Frustum test of a world sphere against the clip planes of view_proj (row-major, column vectors). */
-static int sphere_visible(const f32 *vp, const f32 c[3], f32 r) {
-    static const int planes[5][2] = {{0, 1}, {0, -1}, {1, 1}, {1, -1}, {2, 0}};
-    for (int i = 0; i < 5; i++) {
-        f32 p[4];
-        const f32 *w = &vp[12], *a = &vp[planes[i][0] * 4];
-        if (planes[i][1] == 0) memcpy(p, a, 16); /* near: z >= 0 */
-        else
-            for (int k = 0; k < 4; k++) p[k] = w[k] + (f32)planes[i][1] * a[k];
-        f32 l = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-        if (l < 1e-12f) continue;
-        if ((p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3]) / l < -r) return 0;
-    }
-    return 1;
 }
 
 /* releases material meshes unused for 300 frames */
@@ -1171,6 +1205,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     ctx.dt = dt;
     memcpy(ctx.cam, v->cam_pos, sizeof ctx.cam);
     ctx.proj_scale = 0.5f * P.cfg.viewport_h / tanf((v->fov_y > 0.1f ? v->fov_y : 1.13f) * 0.5f);
+    ctx.nplanes = extract_frustum(v->view_proj, ctx.frust);
     if (P.cfg.par_min && n >= P.cfg.par_min && osk_jobs_worker_count()) {
         osk_jobs_par_for(sim_range, &ctx, n, 4, osk_jobs_worker_count());
         P.st.par = 1;
@@ -1184,7 +1219,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         live += s->n;
         P.st.births += s->births;
         P.st.deaths += s->deaths;
-        s->visible = (u8)(s->nseen && sphere_visible(v->view_proj, s->center, s->bound));
+        s->visible = (u8)(s->nseen && sphere_in_frustum(ctx.frust, ctx.nplanes, s->center, s->bound));
         if (s->visible) list[nvis++] = list[i];
     }
     P.live = live;

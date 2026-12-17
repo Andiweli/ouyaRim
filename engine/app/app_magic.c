@@ -839,7 +839,7 @@ static struct {
     const OskMagicSpell *proj_spell[OSK_MAGIC_MAX_PROJ];
     f32 proj_age[OSK_MAGIC_MAX_PROJ];
 } MA;
-static const OskArtTime kArtImpact = {0.f, 0.f, 0.5f}, kArtBurst = {0.f, 0.f, 1.0f};
+static const OskArtTime kArtImpact = {0.f, 0.f, 0.5f, 0.f}, kArtBurst = {0.f, 0.f, 1.0f, 0.f};
 
 static void art_check(const OskMagicSpell *cs) {
     OskMagicSpell *s = (OskMagicSpell *)cs; /* ours (M.spells, M.shouts, M.power) */

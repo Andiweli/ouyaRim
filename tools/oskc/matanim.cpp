@@ -279,7 +279,12 @@ std::vector<MatAnimTrack> build_matanim_tracks(const NifMaterial &m, const OskMa
     };
     for (const NifShaderAnim &a : m.anims) {
         st.controllers++;
-        if (!a.active()) { drop("inactive controller"); continue; }
+        /* Effect impact/spell NIFs (e.g. fxdragonfireimpact.nif) carry manager-controlled BSEffectShaderProperty
+         * controllers with flags 0x0045 (bit 6 ManagerControlled, bit 3 Active clear) whose keys drive UV scroll &
+         * alpha fade when the effect plays; export them alongside active / sequence-bound controllers. */
+        const bool fx_mgr_ctlr = (a.flags & 0x40u) != 0 && a.key_count >= 2 &&
+                                 (a.source == NifShaderAnim::EFFECT_FLOAT || a.source == NifShaderAnim::EFFECT_COLOR);
+        if (!a.active() && a.sequence.empty() && !fx_mgr_ctlr) { drop("inactive controller"); continue; }
         int tgt = matanim_target(a);
         if (tgt < 0) { drop(fmt("%s variable %u (no runtime consumer)", a.ctlr_type.c_str(), a.variable)); continue; }
         if (m.kind == NifMaterial::OTHER) { drop("sky/other shader"); continue; }

@@ -1,0 +1,29 @@
+/* particle2_pal_v.cg - folded palette-colour particle vertex program (inc_effect2_pal_vert.cg).
+ * Pairs with effect2_pal_ca_f / effect2_pal_c_f / effect2_pal_ca_add_f / effect2_pal_c_add_f. */
+#include "inc_common.cg"
+#include "inc_effect2_pal_vert.cg"
+
+void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vMul : TEXCOORD1,
+          out half4 vAdd : TEXCOORD2)
+{
+    float3 c = iPos.xyz + float3(uModel[0].w, uModel[1].w, uModel[2].w);
+    float2 k = aPos.xy;
+    float2 r = float2(k.x * iRot.x - k.y * iRot.y, k.x * iRot.y + k.y * iRot.x) * iPos.w;
+    float3 wp = c + uFrame[OSK_F_CAM_RIGHT].xyz * r.x + uFrame[OSK_F_CAM_UP].xyz * r.y;
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    float len2 = max(dot(wp, wp), 1e-8);
+    float near = 1.0 - min(iPos.w * uMat[OSK_M_EXTRA1].y * rsqrt(len2), 0.5);
+    oPos.z = cpos.z + uFrame[OSK_F_VIEWPROJ + 2].w * (1.0 / near - 1.0);
+    float2 t = lerp(iUV.xy, iUV.zw, float2(0.5 + 0.5 * k.x, 0.5 - 0.5 * k.y));
+    vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    float3 nn = -c * rsqrt(max(dot(c, c), 1e-8));
+    float3 el = osk_ambient(nn) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(nn, uFrame[OSK_F_SUN_DIR].xyz));
+    half4 pcol = iColor * (half4)uMat[OSK_M_EMIT];
+    pcol.a *= (half)saturate(1.25 - 0.85 * dot(k, k));
+    osk_effect2_pal(pcol, el, cpos, vMul, vAdd);
+}

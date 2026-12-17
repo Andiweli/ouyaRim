@@ -54,7 +54,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   lodblk   compacted far LOD blocks (draw distance)                        effects magicfx paks
 #   ui       posed loading-screen models, HUD shadow                         audio, voices  shout words
 #   physics  hollow bodies of pieces (physics.osk v2; the engine turns physics off for v1)
-STAGE_FORMAT = {"records": 2, "actors": 2, "player": 3, "meshes": 2, "lodblk": 2, "effects": 2, "ui": 2, "audio": 2,
+STAGE_FORMAT = {"records": 3, "actors": 2, "player": 3, "meshes": 2, "lodblk": 2, "effects": 3, "ui": 2, "audio": 2,
                 "voices": 2, "physics": 2}
 
 
