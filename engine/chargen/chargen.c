@@ -785,6 +785,29 @@ static int skin_dress(OskMaterial *m, const SkinEnt *e) {
     return 1;
 }
 
+/* Which bare skin (body 0x4, hands 0x8) a worn mesh's SKIN material shows, by its diffuse texture: the human body /
+ * hands textures the clothes are made on, or any race's own skin texture of that slot. Issue 4: the beast races' 1st-person
+ * hands are one model (1stperson*handsargonian) with the Argonian hands texture; matched only against the human
+ * textures, a Khajiit kept the Argonian scales. 0 = none (the material is left as it is). */
+static u32 skin_slot_of(u64 diffuse) {
+    static const char *const part[4] = {"malebody_1", "femalebody_1", "malehands_1", "femalehands_1"};
+    for (u32 k = 0; k < 4; k++) {
+        char tp[96];
+        snprintf(tp, sizeof tp, "textures/actors/character/%s/%s.dds", k & 1 ? "female" : "male", part[k]);
+        if (diffuse == osk_path_key(tp)) return k < 2 ? 0x4u : 0x8u;
+    }
+    for (u32 r = 0; diffuse && G.ix && r < G.ix->race_count; r++)
+        for (u32 sx = 0; sx < 2; sx++) {
+            const OskCgRaceSex *rs = &G.races[r].sex[sx];
+            for (u32 k = 0; k < rs->skin_count; k++) {
+                SkinEnt e;
+                if (skin_entry(lst(rs->skin_first + k), &e) && e.tex[0] == diffuse && (e.slots & 0xCu))
+                    return e.slots & 0x4u ? 0x4u : 0x8u;
+            }
+        }
+    return 0;
+}
+
 /* Race skin (`e`) or worn mesh (`e` NULL): weight blend between the _0 and _1 variants, and the race's own skin where the
  * mesh has bare arms or legs of the one that clothes are made on. NULL: nothing of it changes. */
 static void *build_skin(const OskCgLook *l, const char *path1, const SkinEnt *e, u32 *size, u64 *src_key) {
@@ -822,13 +845,7 @@ static void *build_skin(const OskCgLook *l, const char *path1, const SkinEnt *e,
     for (u32 i = 0; i < h->material_count; i++) {
         if (e) { skin_dress(&mat[i], e); continue; }
         if (mat[i].shader_class != OSK_SHADER_SKIN) continue;
-        u32 slot = 0;
-        static const char *const part[4] = {"malebody_1", "femalebody_1", "malehands_1", "femalehands_1"};
-        for (u32 k = 0; k < 4; k++) {
-            char tp[96];
-            snprintf(tp, sizeof tp, "textures/actors/character/%s/%s.dds", k & 1 ? "female" : "male", part[k]);
-            if (mat[i].diffuse_key == osk_path_key(tp)) slot = k < 2 ? 0x4u : 0x8u;
-        }
+        u32 slot = skin_slot_of(mat[i].diffuse_key);
         const OskCgRaceSex *rs = rsex(l);
         SkinEnt s;
         for (u32 k = 0; slot && k < rs->skin_count; k++)
