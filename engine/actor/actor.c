@@ -312,7 +312,7 @@ typedef struct Actor {
     s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
     u8 q_fly, fly_init; f32 q_fly_t, fly_at[3], fly_v[3], lean[2]; /* quest flight: mode, last goal, smoothed vel, pitch & bank */
-    u8 q_perch, q_act, q_act_n, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
+    u8 q_perch, q_act, q_act_n, q_act_fire, d_fire, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
     f32 d_beat, q_retry_t;
     f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt; /* d_gt: time on the ground this landing */
     f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
@@ -2622,6 +2622,7 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
     } else if (a->perched && !a->d_on) d_play(a, idle, 1);
     if (a->act_seen != a->q_act_n && a->q_fly != 2 && a->q_fly != 4) {
         a->act_seen = a->q_act_n;
+        a->d_fire = a->q_act_fire;
         if (a->q_act == 2 && a->perched) d_play(a, CLIP_D_HOLEBITE, 0), a->d_clip_t = 0.f;
         else if (a->q_act == 1)
             d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : rock ? pc + 3 : CLIP_D_PROAR, 0), a->d_clip_t = 0.f;
@@ -2633,7 +2634,7 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
         else d_stop(a);
     }
     /* Emit visible dragon fire breath stream during Alduin's scripted Helgen tower/hole/strafe fire clips! */
-    if (a->d_on && (a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_HOLEOUT || a->d_clip == CLIP_D_PROAR || a->d_clip == CLIP_D_RFLAME ||
+    if (a->d_on && a->d_fire && (a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_HOLEOUT || a->d_clip == CLIP_D_PROAR || a->d_clip == CLIP_D_RFLAME ||
                     a->d_clip == CLIP_D_WFLAME)) {
         const f32 dur = d_dur(S, a->d_clip, 2.2f);
         if (a->d_clip_t >= 0.08f * dur && a->d_clip_t <= 0.88f * dur && (a->d_tick -= dt) <= 0.f) {
@@ -5405,6 +5406,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_fly_t = d->fly_t;
     a->q_act = d->act;
     a->q_act_n = d->act_n;
+    a->q_act_fire = d->act_fire;
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
     a->q_idle_next = d->kind == 2 ? d->idle_next : 0;
     a->beheaded |= d->beheaded;

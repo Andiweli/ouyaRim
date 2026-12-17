@@ -90,5 +90,7 @@ void app_magic_load(const OskSaveImage *img); /* no MAGC chunk = starting loadou
 /* One-line summary for logs / osk-sim (valid until the next call). */
 const char *app_magic_status(void);
 const OskMagic *app_magic_state(void);
+/* issue #4: SHOU `form` breathes fire (a spell of it does fire damage). 1 when it cannot be told, so no breath is lost. */
+int app_magic_shout_is_fire(u32 form);
 
 #endif

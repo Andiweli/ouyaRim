@@ -491,6 +491,21 @@ void app_magic_shutdown(void) {
 int app_magic_autoplay(void) { return M.autoplay; }
 const OskMagic *app_magic_state(void) { return &M.m; }
 
+int app_magic_shout_is_fire(u32 form) {
+    static struct { u32 form; u8 fire; } cache[8];
+    static u32 next;
+    static OskMagicShout sh; /* scratch: a few KiB, read once per shout */
+    for (u32 i = 0; i < 8; i++) if (cache[i].form == form) return cache[i].fire;
+    if (!M.data.ok || !osk_magic_load_shout(&M.data, form, &sh)) return 1;
+    int fire = 0;
+    for (u32 l = 0; l < 3 && !fire; l++)
+        for (u32 e = 0; e < sh.spells[l].effect_count && !fire; e++)
+            fire = osk_magic_resist_index(sh.spells[l].effects[e].resist_av) == OSK_MAGIC_RES_FIRE;
+    cache[next & 7].form = form, cache[next & 7].fire = (u8)fire, next++;
+    OSK_LOGI("magic: shout %08x (%s) %s", (unsigned)form, sh.name, fire ? "breathes fire" : "has no fire");
+    return fire;
+}
+
 /* ------------------------------------------------------------------ menu */
 static u32 menu_count(void) { return M.spell_n + shout_menu_n() + 1u; } /* spells, shouts, sword+shield */
 

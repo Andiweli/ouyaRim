@@ -5476,6 +5476,7 @@ static void qg_directives(f32 dt) {
         }
         ad.act = (u8)d[i].act;
         ad.act_n = (u8)d[i].act_n;
+        ad.act_fire = (u8)(d[i].act != OSK_QAI_ACT_SHOUT || !d[i].act_form || app_magic_shout_is_fire(d[i].act_form));
         ad.fly = (u8)d[i].fly;
         ad.fly_t = d[i].fly_t;
         if (d[i].perch && ad.kind == 1) {
