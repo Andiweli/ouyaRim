@@ -194,6 +194,24 @@ static const RmStep k_rm_tour[] = {
     {0.3f, OSK_RM_BTN_CROSS, 1, "TE"},       {1.f, OSK_RM_BTN_START, 1, "done"},
 };
 
+/* autoracemenu.txt "khajiit" (issue 4): a Khajiit, the skin tone up, the hair to its last entry (bald), then played */
+static const RmStep k_rm_tour_beast[] = {
+    {4.f, 0, 1, "race list (Nord)"},       {1.5f, OSK_RM_BTN_UP, 1, "race Khajiit"},
+    {1.5f, OSK_RM_BTN_RT, 0, "body"},      {1.f, OSK_RM_BTN_DOWN, 0, ""},    {1.f, OSK_RM_BTN_DOWN, 1, "skin tone row"},
+    {2.f, OSK_RM_BTN_RIGHT, 0, ""},        {0.5f, OSK_RM_BTN_RIGHT, 0, ""}, {0.5f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.5f, OSK_RM_BTN_RIGHT, 1, "skin tone 4"},
+    {3.f, OSK_RM_BTN_RT, 0, "head"},       {1.f, OSK_RM_BTN_RIGHT, 1, "hair 1"},
+    {2.f, OSK_RM_BTN_RIGHT, 0, ""},        {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.4f, OSK_RM_BTN_RIGHT, 0, ""},       {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.4f, OSK_RM_BTN_RIGHT, 0, ""},       {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.4f, OSK_RM_BTN_RIGHT, 0, ""},       {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 0, ""},
+    {0.4f, OSK_RM_BTN_RIGHT, 0, ""},       {0.4f, OSK_RM_BTN_RIGHT, 0, ""}, {0.4f, OSK_RM_BTN_RIGHT, 1, "hair last"},
+    {4.f, OSK_RM_BTN_START, 1, "confirm"}, {1.f, OSK_RM_BTN_CROSS, 1, "name entry"},
+    {0.5f, OSK_RM_BTN_CROSS, 0, "A"},      {1.f, OSK_RM_BTN_START, 1, "done"},
+};
+static const RmStep *s_rm_tour = k_rm_tour;
+static u32 s_rm_tour_n = OSK_ARRAY_COUNT(k_rm_tour);
+
 static u32 rm_buttons(u32 b) {
     u32 o = 0;
     if (b & OSK_BTN_UP) o |= OSK_RM_BTN_UP;
@@ -295,7 +313,7 @@ static int rm_frame(const OskInput *in, f32 dt) {
         RM.open = 1;
         RM.t = RM.dt_sum = RM.dt_max = 0.f;
         RM.frames = 0;
-        RM.next = RM.tour ? k_rm_tour[0].wait : 0.f;
+        RM.next = RM.tour ? s_rm_tour[0].wait : 0.f;
         RM.step = 0;
         OSK_LOGI("racemenu: open (%s)", new_game ? "new game" : "settings");
     }
@@ -314,12 +332,12 @@ static int rm_frame(const OskInput *in, f32 dt) {
     }
     ri.lx = in->lx;
     RM.t += dt;
-    if (RM.tour && RM.step < OSK_ARRAY_COUNT(k_rm_tour) && RM.t >= RM.next) {
-        const RmStep *st = &k_rm_tour[RM.step++];
+    if (RM.tour && RM.step < s_rm_tour_n && RM.t >= RM.next) {
+        const RmStep *st = &s_rm_tour[RM.step++];
         ri.pressed |= st->press;
         if (st->label[0]) OSK_LOGI("racemenu: tour %s (t=%.1f s)", st->label, (double)RM.t);
         if (st->shot) RM.shots |= 1u; /* taken after this frame is drawn */
-        RM.next = RM.t + (RM.step < OSK_ARRAY_COUNT(k_rm_tour) ? k_rm_tour[RM.step].wait : 0.f);
+        RM.next = RM.t + (RM.step < s_rm_tour_n ? s_rm_tour[RM.step].wait : 0.f);
     }
     osk_racemenu_update(s_rm, &ri, dt > 0.1f ? 0.1f : dt);
     if (osk_racemenu_take_ime_request(s_rm)) osk_racemenu_use_osk(s_rm);
@@ -1256,6 +1274,10 @@ int main(void) {
     if (!menus_demo) capture_load();
     if (!menus_demo && file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
         RM.tour = 1;
+        FILE *tf = fopen("ux0:data/opensk/autoracemenu.txt", "r");
+        char tw[16] = {0};
+        if (tf && fscanf(tf, "%15s", tw) == 1 && !strcmp(tw, "khajiit")) s_rm_tour = k_rm_tour_beast, s_rm_tour_n = OSK_ARRAY_COUNT(k_rm_tour_beast);
+        if (tf) fclose(tf);
         osk_app_request_race_menu(1);
         OSK_LOGI("racemenu: autoracemenu.txt -> scripted tour");
     }
