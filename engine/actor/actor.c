@@ -32,6 +32,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/collision.h"
+#include "game/physics.h"
 #include "game/scabbard.h"
 #include "platform/thread.h"
 #include "world/world.h"
@@ -50,6 +51,13 @@
 #define PATH_MAX_PTS 16       /* F5: navmesh waypoints kept per actor */
 #define MAX_RAGS 8            /* bodies falling at once; more: the oldest stays as it is */
 #define RAG_RUSH 4            /* bodies laid out unseen at once, and how many 1/30 s each falls per frame */
+#define RAG_HIST 32           /* ragdoll bodies whose bone's last pose is kept (the speed each has when it goes limp) */
+#define SEVER_MAX 2           /* severed heads at once */
+#define HEAD_R 8.5f           /* a severed head: a ball of this radius (units, scale 1) ... */
+#define HEAD_KG 4.5f          /* ... and mass */
+#define HEAD_LIN_DAMP 0.6f    /* ... and damping (1/s): it is no ball, it rolls a little and stops */
+#define HEAD_ANG_DAMP 5.f
+#define HEAD_SETTLE 2.5f      /* s: then it lies where it is (its ball is let go) */
 #define MAX_RESERVE 96        /* F5: furniture marker reservations */
 
 /* ------------------------------------------------------------------ animation sets (per skeleton) */
@@ -172,6 +180,8 @@ typedef struct AnimSet {
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
     u8 arm_bone[MAX_BONES];     /* from the collar bones down */
     u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
+    s16 rag_bone[RAG_HIST];     /* the bone of each ragdoll body (osk/ragdoll.h order), -1 none */
+    u8 rag_n, rag_res;          /* how many; 1 = looked up */
 } AnimSet;
 
 /* ------------------------------------------------------------------ skin cache (CPU side of a skinned mesh) */
@@ -199,6 +209,8 @@ typedef struct SkinSlot {
     s16 harness_l, harness_r; /* palette entry indices of HarnessLeftBone / HarnessRightBone (-1 = none) */
     u8 jaw_n;                 /* issue 4: palette entries of jaw bones (osk/skin.h "Jaw bones"), skinned as the head */
     JawEntry *jaw;            /* [JAW_ENTRIES] (heap) when jaw_n */
+    u64 head_mask;            /* submeshes that go with a severed head (head, hair, ears, helmet; bit = submesh) */
+    u8 head_res;              /* 1 = head_mask worked out */
 } SkinSlot;
 
 /* ------------------------------------------------------------------ actors */
@@ -297,6 +309,13 @@ typedef struct Actor {
     u8 beheaded;                   /* (until it is loaded again) */
     u8 decap_fx;                   /* issue #4: the neck's blood spray was raised ("BloodDecap" actor event) */
     u8 rag_placed;                 /* dead when it got here: lies there before it is seen */
+    u8 hist_ok, sever;             /* rag_hist holds a pose; 1 + its G.sever slot (its head is off and loose) */
+    u8 sever_tried, pad_sv;
+    f32 (*rag_hist)[12];           /* [RAG_HIST] the ragdoll bodies' bones one pose before the last (model space) */
+    f32 hist_w[12], model_w[12];   /* the actor's world at that pose / at the last pose */
+    f32 hist_t, model_t;           /* G.clock of those poses */
+    f32 blow_at[3], blow[3], blow_t; /* the last blow it took (osk_actors_blow: world point, kg units/s, G.clock) */
+    f32 q_kick[3];                 /* beheaded at the block: the kick (units/s) that sends the body off it */
     f32 rag_wait;                  /* how long it has been waiting for that */
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
@@ -383,6 +402,16 @@ static struct {
     void *rag_data;                /* osk/ragdoll.h */
     OskRagdoll *rags;              /* [MAX_RAGS] */
     u8 rag_used[MAX_RAGS];
+    f32 (*rag_hist_mem)[12];       /* RAG_HIST per actor slot */
+    u32 (*killer_fn)(u32 victim);  /* who killed it (quest kills), for the blow */
+    struct Sever {                 /* a severed head: the head's meshes drawn rigidly where its physics ball is */
+        u32 ref, phys;
+        u8 used, neck_m, gore_m, pad; /* 1 + mesh index of the neck stump / the head's gore cap (0 none) */
+        f32 t;                     /* seconds since the cut */
+        f32 W0[12], P0inv[12], P[12]; /* the actor's world and the ball's at the cut; the ball's now */
+        OskAnimMat34 *model0;      /* MAX_BONES: the pose at the cut */
+    } sever[SEVER_MAX];
+    OskAnimMat34 *sever_mem;
     const OskCollisionWorld *col;  /* this update's */
     f32 dt, clock;
     struct Fade *fades;            /* FADES of them (fade_into) */
@@ -1552,9 +1581,17 @@ static void fade_drop(Actor *a) {
     if (a->fade) __atomic_store_n(&G.fade_used[a->fade - 1], 0, __ATOMIC_RELEASE);
     a->fade = 0;
 }
+static void sever_drop(Actor *a) {
+    if (!a->sever) return;
+    struct Sever *sv = &G.sever[a->sever - 1];
+    if (sv->phys) osk_phys_remove(sv->phys);
+    sv->used = 0, sv->phys = 0;
+    a->sever = 0;
+}
 static void actor_release(Actor *a) {
     fade_drop(a);
     rag_drop(a);
+    sever_drop(a);
     reserve_drop(a);
     if (a->nav_ticket) osk_nav_cancel(a->nav_ticket);
     if (a->furn_state >= FS_ENTER && !a->combat_dead) { /* despawned while using furniture: the low state stands up at the marker */
@@ -1580,8 +1617,10 @@ static void actor_release(Actor *a) {
         r->heading = a->heading;
     }
     OskAnimMat34 *model = a->model;
+    f32(*hist)[12] = a->rag_hist;
     memset(a, 0, sizeof *a);
     a->model = model;
+    a->rag_hist = hist;
     a->sim = -1;
     a->furn_res = -1;
     a->qi_slot = -1; /* T-INTROVIS */
@@ -1616,8 +1655,10 @@ static int arm_kind_of(u32 bone_hash) {
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, int set,
                        const OskCollisionWorld *col) {
     OskAnimMat34 *model = a->model;
+    f32(*hist)[12] = a->rag_hist;
     memset(a, 0, sizeof *a);
     a->model = model;
+    a->rag_hist = hist;
     a->ref_id = ref_id;
     a->npc_id = r->npc;
     a->race = L ? L->race : 0;
@@ -2892,14 +2933,36 @@ static void actor_world(const Actor *a, f32 w[12]) {
     }
 }
 
-/* The dead go limp, as in Skyrim (from the pose they were in). 0: no ragdoll for it. */
+static void mat34_mul(const f32 *a, const f32 *b, f32 *o);
+/* The ragdoll bodies of a set (main thread, once): their bones, for the pose history (anim_job). */
+static const OskRagdollDef *rag_def_of(const AnimSet *S) {
+    const OskRagdollHeader *h = (const OskRagdollHeader *)G.rag_data;
+    if (!h) return NULL;
+    const OskRagdollDef *d = (const OskRagdollDef *)(h + 1);
+    for (u32 i = 0; i < h->def_count; i++)
+        if (d[i].skel_key == S->skel_key) return &d[i];
+    return NULL;
+}
+static const OskRagdollBody *rag_bodies(const OskRagdollDef *df) {
+    const OskRagdollHeader *h = (const OskRagdollHeader *)G.rag_data;
+    return (const OskRagdollBody *)((const OskRagdollDef *)(h + 1) + h->def_count) + df->body_first;
+}
+static void rag_set(AnimSet *S) {
+    S->rag_res = 1, S->rag_n = 0;
+    const OskRagdollDef *df = S->skel.bone_count && !(S->set_flags & OSK_ASET_DRAGON) ? rag_def_of(S) : NULL;
+    if (!df) return;
+    const OskRagdollBody *b = rag_bodies(df);
+    const u32 n = df->body_count < RAG_HIST ? df->body_count : RAG_HIST;
+    for (u32 i = 0; i < n; i++) S->rag_bone[i] = (s16)osk_anim_skeleton_find(&S->skel, b[i].bone);
+    S->rag_n = (u8)n;
+}
+
+/* The dead go limp, as in Skyrim: from the pose they were in, each part moving as it was (the bones' last two poses),
+ * struck where the blow landed. 0: no ragdoll for it. */
 static int rag_begin(Actor *a) {
     const AnimSet *S = &G.sets[a->set];
-    const OskRagdollHeader *h = (const OskRagdollHeader *)G.rag_data;
-    if (!h || !a->model_valid || (S->set_flags & OSK_ASET_DRAGON)) return 0;
-    const OskRagdollDef *d = (const OskRagdollDef *)(h + 1), *df = NULL;
-    for (u32 i = 0; i < h->def_count; i++)
-        if (d[i].skel_key == S->skel_key) df = &d[i];
+    if (!G.rag_data || !a->model_valid || (S->set_flags & OSK_ASET_DRAGON)) return 0;
+    const OskRagdollDef *df = rag_def_of(S);
     if (!df) return 0;
     { /* not before the floor under it is there (a cell still loading): it would fall out of the world */
         const f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 64.f}, dn[3] = {0.f, 0.f, -1.f};
@@ -2918,18 +2981,69 @@ static int rag_begin(Actor *a) {
     if (G.rag_used[slot])
         for (u32 i = 0; i < G.cfg.max_actors; i++)
             if (G.actors[i].rag_slot == slot + 1) G.actors[i].rag = RAG_LIES, rag_drop(&G.actors[i]);
-    f32 w[12], vel[3] = {0.f, 0.f, 0.f}, fall[2] = {0.f, 0.f};
-    if (!a->rag_placed) {
-        vel[0] = sinf(a->heading) * a->speed, vel[1] = cosf(a->heading) * a->speed;
-        /* struck from the front more often than not; who runs falls on his face */
-        const f32 tip = (a->speed > 60.f ? 70.f : -110.f) + 40.f * rng_f(&a->rng), side = a->heading + 1.2f * (rng_f(&a->rng) - 0.5f);
-        fall[0] = sinf(side) * tip, fall[1] = cosf(side) * tip;
-        if (a->kb_t > 0.f) vel[0] += a->kb_vel[0], vel[1] += a->kb_vel[1];
-    }
+    f32 w[12];
     actor_world(a, w);
+    OskRagdollMotion mo;
+    OskAnimMat34 prev[OSK_RAGDOLL_MAX_BODIES];
+    memset(&mo, 0, sizeof mo);
+    const OskRagdollBody *bodies = rag_bodies(df);
+    const char *how = "still";
+    if (!a->rag_placed) {
+        const f32 hdt = a->model_t - a->hist_t;
+        if (a->hist_ok && a->rag_hist && hdt > 0.004f && hdt < 0.25f && G.clock - a->model_t < 0.25f) {
+            /* the animation's own motion: a runner falls on, an arm swings on */
+            for (u32 i = 0; i < df->body_count && i < OSK_RAGDOLL_MAX_BODIES; i++) {
+                const int bone = i < S->rag_n ? S->rag_bone[i] : osk_anim_skeleton_find(&S->skel, bodies[i].bone);
+                memcpy(prev[i], i < S->rag_n ? a->rag_hist[i] : a->model[bone < 0 ? 0 : bone], sizeof prev[i]);
+            }
+            mo.prev = (const OskAnimMat34 *)prev;
+            memcpy(mo.prev_world, a->hist_w, sizeof mo.prev_world);
+            memcpy(w, a->model_w, sizeof w); /* where it was at that pose (it has walked on since: that is not twice the speed) */
+            mo.dt = hdt;
+            how = "moving";
+        } else {
+            mo.vel[0] = sinf(a->heading) * a->speed, mo.vel[1] = cosf(a->heading) * a->speed;
+        }
+        if (a->kb_t > 0.f) mo.vel[0] += a->kb_vel[0], mo.vel[1] += a->kb_vel[1];
+        const f32 chest[3] = {a->pos[0], a->pos[1], a->pos[2] + 95.f * a->scale};
+        if (a->blow_t > 0.f && G.clock - a->blow_t < 0.6f) { /* struck: there */
+            memcpy(mo.blow_at, a->blow_at, sizeof mo.blow_at), memcpy(mo.blow, a->blow, sizeof mo.blow);
+            how = "struck";
+        } else if (G.killer_fn) { /* killed by someone (a quest's archers): the blow came from them */
+            const u32 k = G.killer_fn(a->ref_id);
+            f32 from[3];
+            int at = 0;
+            if (k == 0x14u) memcpy(from, G.scene_player, sizeof from), at = 1;
+            else if (k) {
+                for (u32 i = 0; i < G.cfg.max_actors && !at; i++)
+                    if (G.actors[i].active && G.actors[i].ref_id == k) memcpy(from, G.actors[i].pos, sizeof from), at = 1;
+            }
+            f32 d[2] = {chest[0] - (at ? from[0] : chest[0]), chest[1] - (at ? from[1] : chest[1])};
+            const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1]);
+            if (at && l > 1.f) {
+                const f32 J = l > 400.f ? 2200.f : 3000.f; /* an arrow; a blade */
+                memcpy(mo.blow_at, chest, sizeof chest);
+                mo.blow[0] = d[0] / l * J, mo.blow[1] = d[1] / l * J;
+                how = "shot";
+            }
+        }
+        if (a->beheaded && (a->q_kick[0] != 0.f || a->q_kick[1] != 0.f)) { /* the captain's foot sends it off the block */
+            const f32 kg = 40.f; /* the upper body she kicks */
+            memcpy(mo.blow_at, chest, sizeof chest);
+            for (int k = 0; k < 3; k++) mo.blow[k] += a->q_kick[k] * kg;
+            how = "kicked";
+        }
+    }
     OskRagdoll *r = &G.rags[slot];
-    if (!osk_ragdoll_start(r, (const OskRagdollBody *)(d + h->def_count) + df->body_first, df->body_count, &S->skel, (const OskAnimMat34 *)a->model, w, vel, fall))
-        return 0;
+    if (!osk_ragdoll_start(r, bodies, df->body_count, &S->skel, (const OskAnimMat34 *)a->model, w, &mo)) return 0;
+    static int trace = -1;
+    if (trace < 0) trace = getenv("OSK_RAG_TRACE") != NULL;
+    if (trace)
+        OSK_LOGI("actor: %08x goes limp (%s) at (%.0f %.0f %.0f), pelvis at (%.0f %.0f %.0f) moving (%.0f %.0f %.0f), blow (%.0f %.0f %.0f), "
+                 "%u bodies %u pairs",
+                 (unsigned)a->ref_id, how, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)r->b[0].x[0],
+                 (double)r->b[0].x[1], (double)r->b[0].x[2], (double)r->b[0].v[0],
+                 (double)r->b[0].v[1], (double)r->b[0].v[2], (double)mo.blow[0], (double)mo.blow[1], (double)mo.blow[2], r->n, r->npair);
     G.rag_used[slot] = 1;
     a->rag_slot = (u8)(slot + 1);
     a->rag = RAG_FALLS;
@@ -2940,6 +3054,107 @@ static int rag_begin(Actor *a) {
     a->collapse = 0;
     a->hover = a->kb_t = 0.f;
     return 1;
+}
+
+/* ---------------------------------------------------------------- a severed head (Helgen's block) */
+/* The submeshes that go with the head when it comes off: dismember parts of the head, hair, ears, circlets, helmets,
+ * and unpartitioned ones skinned to the head alone (eyes, brows, mouth). The neck (230) stays on the body. */
+static u64 skin_head_mask(SkinSlot *s) {
+    if (s->head_res) return s->head_mask;
+    s->head_res = 1, s->head_mask = 0;
+    const AnimSet *S = &G.sets[s->set];
+    for (u32 k = 0; k < s->submesh_count && k < 64; k++) {
+        const OskSkinSubmesh *sub = &s->subs[k];
+        const u16 bp = sub->body_part;
+        int head;
+        if (bp == 0xFFFFu) {
+            head = S->head_bone >= 0 && sub->palette_count > 0;
+            for (u32 e = 0; head && e < sub->palette_count; e++) {
+                const u32 at = sub->palette_first + e;
+                const u16 sb = at < s->entries ? s->entry_skel[at] : (u16)0xFFFFu;
+                head = sb < MAX_BONES && S->look_sub[sb] == 2;
+            }
+        } else {
+            head = bp == 30 || bp == 31 || (bp >= 41 && bp <= 43) || bp == 130 || bp == 131 || (bp >= 141 && bp <= 143) || bp == 150;
+        }
+        if (head) s->head_mask |= 1ull << k;
+    }
+    return s->head_mask;
+}
+static int gore_mesh(Actor *a, const char *path) { /* the game's gore cap, when converted (actors_npc.osk): 1 + mesh index */
+    const u64 key = osk_path_key(path);
+    if (a->mesh_count >= MAX_MESHES || !osk_assets_find(key, NULL)) return 0;
+    a->res[a->mesh_count] = osk_res_mesh_acquire(key, 1.0f);
+    a->skin[a->mesh_count] = skin_acquire(key, a->set);
+    return ++a->mesh_count;
+}
+/* At the axe's fall (main thread): the head's meshes leave the body as one rigid thing on a physics ball, which drops off
+ * the block's far side; the neck keeps its stump. */
+static void sever_begin(Actor *a) {
+    a->sever_tried = 1;
+    const AnimSet *S = &G.sets[a->set];
+    u32 k = 0;
+    while (k < SEVER_MAX && G.sever[k].used) k++;
+    if (k == SEVER_MAX || !G.sever[k].model0 || S->head_bone < 0 || S->skel.bone_count > MAX_BONES) return;
+    struct Sever *sv = &G.sever[k];
+    memcpy(sv->model0, a->model, sizeof(OskAnimMat34) * S->skel.bone_count);
+    actor_world(a, sv->W0);
+    /* the middle of the head, from the head bone: where it is in the bind pose (a head stands about 13 units over its
+     * bone's root, a little forward) */
+    f32 c_local[3] = {0.f, 0.f, 0.f};
+    {
+        OskAnimPose *bp = G.batches[0].pa; /* (the jobs are not running: behave comes first) */
+        osk_anim_pose_bind(&S->skel, bp);
+        osk_anim_model_matrices(&S->skel, bp, G.scratch_model);
+        const f32 *hb = G.scratch_model[S->head_bone];
+        const f32 want[3] = {hb[3], hb[7] + 1.5f, hb[11] + 6.5f}, d[3] = {want[0] - hb[3], want[1] - hb[7], want[2] - hb[11]};
+        const f32 s2 = hb[0] * hb[0] + hb[4] * hb[4] + hb[8] * hb[8];
+        for (int i = 0; i < 3; i++) c_local[i] = (hb[i] * d[0] + hb[4 + i] * d[1] + hb[8 + i] * d[2]) / (s2 > 1e-8f ? s2 : 1.f);
+        static int once;
+        if (!once++) OSK_LOGI("actor: head bone %d bind at (%.1f %.1f %.1f)", S->head_bone, (double)hb[3], (double)hb[7], (double)hb[11]);
+    }
+    f32 hw[12], m[12];
+    mat34_mul(sv->W0, a->model[S->head_bone], hw);
+    const f32 hs = sqrtf(hw[0] * hw[0] + hw[4] * hw[4] + hw[8] * hw[8]), inv = hs > 1e-6f ? 1.f / hs : 1.f;
+    for (int r = 0; r < 3; r++) {
+        m[r * 4] = hw[r * 4] * inv, m[r * 4 + 1] = hw[r * 4 + 1] * inv, m[r * 4 + 2] = hw[r * 4 + 2] * inv;
+        m[r * 4 + 3] = hw[r * 4] * c_local[0] + hw[r * 4 + 1] * c_local[1] + hw[r * 4 + 2] * c_local[2] + hw[r * 4 + 3];
+    }
+    sv->phys = osk_phys_add_sphere(HEAD_R * a->scale, HEAD_KG, m, (u64)0x5EE4u << 32 | a->ref_id);
+    if (!sv->phys) return;
+    /* the blade's follow-through: off the far side of the block, tumbling forward */
+    const f32 fx = sinf(a->heading), fy = cosf(a->heading);
+    const f32 v0[3] = {fx * 75.f, fy * 75.f, -30.f}, w0[3] = {fy * 7.f, -fx * 7.f, 0.f};
+    osk_phys_set_damping(sv->phys, HEAD_LIN_DAMP, HEAD_ANG_DAMP); /* a head rolls a little, not like a ball */
+    osk_phys_push(sv->phys, NULL, v0);
+    osk_phys_spin(sv->phys, w0);
+    f32 P0[12];
+    if (!osk_phys_matrix(sv->phys, P0)) memcpy(P0, m, sizeof P0);
+    memcpy(sv->P, P0, sizeof sv->P);
+    /* inverse of a rotation + translation */
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) sv->P0inv[r * 4 + c] = P0[c * 4 + r];
+        sv->P0inv[r * 4 + 3] = -(P0[r] * P0[3] + P0[4 + r] * P0[7] + P0[8 + r] * P0[11]);
+    }
+    sv->used = 1, sv->ref = a->ref_id, sv->t = 0.f;
+    const int female = S->desc && S->desc->skeleton && strstr(S->desc->skeleton, "female") != NULL;
+    sv->neck_m = (u8)gore_mesh(a, female ? "meshes/actors/character/character assets/decapitatedneckfemale_1.nif"
+                                         : "meshes/actors/character/character assets/decapitatedneck_1.nif");
+    sv->gore_m = (u8)gore_mesh(a, female ? "meshes/actors/character/character assets/decapitatedheadgorehumanoidfemale_1.nif"
+                                         : "meshes/actors/character/character assets/decapitatedheadgorehumanoidmale_1.nif");
+    a->sever = (u8)(k + 1);
+    OSK_LOGI("actor: %08x beheaded: head loose at (%.0f %.0f %.0f), neck stump %s, head cap %s", (unsigned)a->ref_id, (double)m[3],
+             (double)m[7], (double)m[11], sv->neck_m ? "drawn" : "not converted", sv->gore_m ? "drawn" : "not converted");
+}
+/* The severed head's world now: ball now * ball at the cut^-1 * the actor's world then (frame memory). */
+static const f32 *sever_world(const Actor *a) {
+    if (!a->sever) return NULL;
+    struct Sever *sv = &G.sever[a->sever - 1];
+    f32 t[12], *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+    if (!w) return NULL;
+    mat34_mul(sv->P, sv->P0inv, t);
+    mat34_mul(t, sv->W0, w);
+    return w;
 }
 
 /* issue #4: the clip the bleedout pose samples now (NULL none) and where in it. */
@@ -3012,6 +3227,7 @@ static int bleed_behave_(Actor *a, AnimSet *S, f32 dt) {
 
 static int scene_face(const Actor *a, f32 *dh);
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
+    if (a->beheaded && !a->sever_tried && a->model_valid && G.rag_data) sever_begin(a); /* the axe has fallen */
     if (a->combat_dead) a->bl_on = 0, a->bl_st = BS_NONE, a->bl_w = 0.f; /* issue #4 */
     if (a->combat_dead) {
         if (a->rag == RAG_NONE && col && dt > 0.f) rag_begin(a);
@@ -3020,6 +3236,35 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             const f32 gz = col ? ground_z(col, a->pos[0], a->pos[1], a->pos[2], &gok) : 0.f;
             OSK_LOGI("actor: %08x lies dead at (%.0f %.0f %.0f), %.1f above the ground (%d), after %.1f s", (unsigned)a->ref_id, (double)a->pos[0],
                      (double)a->pos[1], (double)a->pos[2], (double)(a->pos[2] - gz), gok, (double)G.rags[a->rag_slot - 1].t);
+            if (getenv("OSK_RAG_TRACE") && col) { /* how deep the worst body is in the ground under it, and where the head lies */
+                const OskRagdoll *r = &G.rags[a->rag_slot - 1];
+                const AnimSet *S = &G.sets[a->set];
+                f32 worst = -1e9f;
+                for (u32 i = 0; i < r->n; i++)
+                    for (u32 e = 0; e < r->b[i].balls; e++) {
+                        const OskRagBody *b = &r->b[i];
+                        const f32 *q = b->q, *v = b->ball[e];
+                        const f32 t[3] = {2.f * (q[1] * v[2] - q[2] * v[1]), 2.f * (q[2] * v[0] - q[0] * v[2]), 2.f * (q[0] * v[1] - q[1] * v[0])};
+                        const f32 c[3] = {v[0] + q[3] * t[0] + q[1] * t[2] - q[2] * t[1], v[1] + q[3] * t[1] + q[2] * t[0] - q[0] * t[2],
+                                          v[2] + q[3] * t[2] + q[0] * t[1] - q[1] * t[0]};
+                        const f32 px = b->x[0] + c[0], py = b->x[1] + c[1], pz = b->x[2] + c[2] - b->r;
+                        int ok = 0;
+                        const f32 g = ground_z(col, px, py, pz + 40.f, &ok);
+                        if (ok && g - pz > worst) worst = g - pz;
+                        if (ok && g - pz > 3.f) {
+                            f32 tz = 0.f, tn[3];
+                            const int ht = osk_collision_terrain_height(col, px, py, &tz, tn);
+                            OSK_LOGI("actor:   body %u end %u at (%.0f %.0f %.1f) ground %.1f terrain %d %.1f", i, e, (double)px, (double)py,
+                                     (double)pz, (double)g, ht, (double)tz);
+                        }
+                    }
+                const int hb = S->head_bone >= 0 ? r->body_of[S->head_bone] : -1;
+                OSK_LOGI("actor: %08x at rest: pelvis at (%.0f %.0f %.0f), deepest body point %.1f under the ground beneath it; head at (%.0f %.0f %.0f) "
+                         "from the pelvis; %.1f us a frame (worst %u) over %u frames",
+                         (unsigned)a->ref_id, (double)r->b[0].x[0], (double)r->b[0].x[1], (double)r->b[0].x[2], (double)worst, hb >= 0 ? (double)(r->b[hb].x[0] - r->b[0].x[0]) : 0.0,
+                         hb >= 0 ? (double)(r->b[hb].x[1] - r->b[0].x[1]) : 0.0, hb >= 0 ? (double)(r->b[hb].x[2] - r->b[0].x[2]) : 0.0,
+                         (double)r->st.us / (double)(r->st.steps ? r->st.steps : 1), r->st.us_max, r->st.steps);
+            }
             rag_drop(a), a->rag = RAG_LIES;
         }
         if (a->rag) {
@@ -3663,8 +3908,16 @@ static void anim_job(void *arg) {
         if (a->rag == RAG_FALLS) {
             OskRagdoll *r = &G.rags[a->rag_slot - 1];
             f32 w[12];
+            static int timed = -1;
+            if (timed < 0) timed = getenv("OSK_RAG_TRACE") != NULL;
+            const u64 rt0 = timed ? osk_time_us() : 0;
             for (u32 n = a->rag_placed ? RAG_RUSH : 1; n && a->rag == RAG_FALLS; n--)
                 if (osk_ragdoll_step(r, G.col, a->rag_placed ? 1.f / 30.f : G.dt)) a->rag = RAG_LANDED;
+            if (timed) {
+                const u32 us = (u32)(osk_time_us() - rt0);
+                r->st.us += us, r->st.steps++;
+                if (us > r->st.us_max) r->st.us_max = us;
+            }
             f32 rp[3];
             osk_ragdoll_place(r, rp);
             if (a->rag_placed) a->pos[2] = rp[2];
@@ -3772,6 +4025,12 @@ static void anim_job(void *arg) {
             else if (a->furn_w > 0.f && a->furn_use < FU_COUNT) of = 100u + a->furn_use * FC_COUNT + a->furn_clip;
             if (a->d_clip_w > 0.01f) of += (1u + (u32)a->d_clip) << 16;
             fade_into(a, S, b, of, a->q_once && !a->q_loop ? a->qi_t : 1e9f);
+            if (a->rag_hist && S->rag_n && a->model_valid && a->model_t > 0.f) { /* the pose before: each body's speed should it go limp */
+                for (u32 k = 0; k < S->rag_n; k++)
+                    if (S->rag_bone[k] >= 0) memcpy(a->rag_hist[k], a->model[S->rag_bone[k]], sizeof a->rag_hist[k]);
+                memcpy(a->hist_w, a->model_w, sizeof a->hist_w);
+                a->hist_t = a->model_t, a->hist_ok = 1;
+            }
             osk_anim_model_matrices(&S->skel, b->pa, a->model);
             if (riding_clip(a) && S->head_bone >= 0 && S->chest_bone >= 0) {
                 const f32 *hm = a->model[S->head_bone], *cm = a->model[S->chest_bone];
@@ -3782,6 +4041,8 @@ static void anim_job(void *arg) {
             if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) + fabsf(a->look_pcur) > 0.01f) /* A1 + T-CHARS3 */
                 look_apply(S, a->model, a->look_cur * a->look_w, a->look_pcur * a->look_w, riding_clip(a) ? a->look_base[0] : 0.f);
             capsule_from_pose(a, S); /* A1: picking capsule */
+            actor_world(a, a->model_w);
+            a->model_t = G.clock;
 #ifndef OSK_VITA
             if (getenv("OSK_JERK")) jerk_report(a, S, of);
 #endif
@@ -3789,9 +4050,7 @@ static void anim_job(void *arg) {
             b->animated++;
         }
         if ((!a->visible && !a->shadow_near) || !a->model_valid) continue;
-        if (a->beheaded && S->head_bone >= 0) { /* what hangs on the head's bone draws together into the neck */
-            for (int k = 0; k < 12; k++)
-                if (k % 4 != 3) a->model[S->head_bone][k] *= 0.02f;
+        if (a->beheaded && S->head_bone >= 0) { /* the head's meshes are drawn apart (sever_begin, build_draws) */
             if (!a->decap_fx && G.event_fn) { /* ARTO BloodSprayDecap01 on the neck (issue #4) */
                 a->decap_fx = 1;
                 const f32 *m = a->model[S->head_bone], sn = sinf(a->heading), cs = cosf(a->heading);
@@ -4035,6 +4294,18 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.heap = osk_heap_create(G.heap_mem, SKIN_HEAP_BYTES);
     G.tracked += SKIN_HEAP_BYTES + sizeof(OskAnimMat34) * MAX_BONES * (G.cfg.max_actors + 1) + sizeof(OskAnimPose) * 2 * MAX_JOBS;
     for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].model = G.model_mem + (size_t)i * MAX_BONES;
+    if (G.rag_data) { /* each actor's last pose of its ragdoll bones; the heads a beheading cuts loose */
+        G.rag_hist_mem = (f32(*)[12])calloc((size_t)G.cfg.max_actors * RAG_HIST, sizeof *G.rag_hist_mem);
+        G.sever_mem = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES * SEVER_MAX + 16);
+        if (G.rag_hist_mem) {
+            G.tracked += sizeof *G.rag_hist_mem * G.cfg.max_actors * RAG_HIST;
+            for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].rag_hist = G.rag_hist_mem + (size_t)i * RAG_HIST;
+        }
+        if (G.sever_mem) {
+            G.tracked += sizeof(OskAnimMat34) * MAX_BONES * SEVER_MAX;
+            for (u32 i = 0; i < SEVER_MAX; i++) G.sever[i].model0 = G.sever_mem + (size_t)i * MAX_BONES;
+        }
+    }
     for (u32 j = 0; j < MAX_JOBS; j++) { G.batches[j].pa = &G.poses[2 * j]; G.batches[j].pb = &G.poses[2 * j + 1]; }
     /* index the placements of this world + interiors, load the animation sets they need */
     u32 set_n[MAX_SETS] = {0}, rej_n = 0, rej_cnt[16] = {0};
@@ -4114,6 +4385,7 @@ void osk_actors_shutdown(void) {
     furn_unload_all();
     for (u32 i = 0; i < G.set_count; i++) free(G.sets[i].furn);
     if (G.nav_ok) osk_nav_shutdown();
+    free(G.rag_hist_mem); free(G.sever_mem); free(G.rags); free(G.rag_data);
     free(G.heap_mem); free(G.model_mem); free(G.poses); free(G.fades); free(G.scratch_model); free(G.armor_map); free(G.anim_list);
     if (G.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.tracked);
     memset(&G, 0, sizeof G);
@@ -4534,6 +4806,27 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
+        if (a->sever) { /* its head where the physics has it (osk_phys_step, app frame); kept if the ball is gone */
+            struct Sever *sv = &G.sever[a->sever - 1];
+#ifdef OSK_DEATHS_TEST_STEP
+            static u32 stepped = ~0u; /* (test builds only: the app steps the physics) */
+            if (stepped != G.frame) stepped = G.frame, osk_phys_step(col, dt, NULL, 0);
+#endif
+            f32 P[12];
+            if (sv->phys && osk_phys_matrix(sv->phys, P)) memcpy(sv->P, P, sizeof sv->P);
+            else sv->phys = 0;
+            if ((sv->t += dt) > HEAD_SETTLE && sv->phys) osk_phys_remove(sv->phys), sv->phys = 0; /* where it lies, it stays */
+            static int trace = -1;
+            static u32 logged[SEVER_MAX];
+            if (trace < 0) trace = getenv("OSK_RAG_TRACE") != NULL;
+            if (trace && sv->phys && logged[a->sever - 1] < 12 && (G.frame & 7) == 0) {
+                logged[a->sever - 1]++;
+                int ok = 0;
+                const f32 g = col ? ground_z(col, sv->P[3], sv->P[7], sv->P[11] + 20.f, &ok) : 0.f;
+                OSK_LOGI("actor: %08x's head at (%.0f %.0f %.1f), ground %.1f (%d)", (unsigned)a->ref_id, (double)sv->P[3], (double)sv->P[7],
+                         (double)sv->P[11], (double)g, ok);
+            }
+        }
         actor_events(a);
         if (col && audit) { /* ground contact audit (stats only) */
             OskRayHit gh;
@@ -4610,6 +4903,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         } else {
             st->skipped_offscreen++;
         }
+        if (G.rag_data && !G.sets[a->set].rag_res && G.sets[a->set].ok) rag_set(&G.sets[a->set]); /* (main thread) */
         /* (a body that was dead when it got here has no pose yet: its death clip's last frame, once; it was never drawn) */
         if (a->rag) a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
         else if (a->visible && a->model_valid && a->bound[3] > 0.f &&
@@ -4827,13 +5121,25 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         const f32 h_px_act = a->dist > 1.f ? (128.f * a->scale * k_px / a->dist) : 9999.f;
         const int far = s_detail_px > 0.f && h_px_act < (s_detail_px > 165.f ? s_detail_px : 165.f);
         const int skip_att = !a->combat && !a->talking && h_px_act < 100.f;
+        /* beheaded: the head's submeshes are drawn where the loose head is (or not at all without one) */
+        const struct Sever *hsv = a->beheaded && a->sever ? &G.sever[a->sever - 1] : NULL;
+        const f32 *hw = hsv ? sever_world(a) : NULL;
+        const int stump = hsv && hsv->neck_m && a->pal[hsv->neck_m - 1]; /* the game's neck stump replaces the head's neck */
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
             if (!g) continue;
-            const SkinSlot *sk = &G.skins[a->skin[m]];
+            SkinSlot *sk = &G.skins[a->skin[m]];
+            const int gore = hsv && hsv->gore_m == m + 1; /* the head's cap: all of it goes with the head */
+            const u64 hm = gore ? ~0ull : a->beheaded ? skin_head_mask(sk) : 0;
+            const OskAnimMat34 *hp = NULL; /* the head's palette: the pose at the cut */
+            if (hm && hw) {
+                OskAnimMat34 *p = (OskAnimMat34 *)osk_frame_alloc(sizeof(OskAnimMat34) * (sk->entries ? sk->entries : 1), 16);
+                if (p) osk_anim_skin_matrices((const OskAnimMat34 *)hsv->model0, sk->entry_skel, (const OskAnimMat34 *)sk->entry_inv, sk->entries, p);
+                hp = p;
+            }
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
@@ -4841,6 +5147,11 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                     G.stats.detail_skipped++;
                     continue;
                 }
+                if (sm < 64 && (hm >> sm & 1)) {
+                    if (hp && !emit(out, g, &subs[k], d, hw, (const f32 *)hp[sk->subs[sm].palette_first], a, shade)) goto done;
+                    continue;
+                }
+                if (stump && sk->subs[sm].body_part == 230) continue;
                 if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a, shade)) goto done;
             }
         }
@@ -4976,11 +5287,13 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             u32 n = 0;
             OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
             if (!g) continue;
-            const SkinSlot *sk = &G.skins[a->skin[m]];
+            SkinSlot *sk = &G.skins[a->skin[m]];
+            if (a->sever && G.sever[a->sever - 1].gore_m == m + 1) continue; /* (the loose head casts none) */
+            const u64 hm = a->beheaded ? skin_head_mask(sk) : 0;
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
-                if (subs[k].shader == OSK_SHADER_EYE) continue;
+                if (subs[k].shader == OSK_SHADER_EYE || (sm < 64 && (hm >> sm & 1))) continue;
                 if (!emit_shadow_actor(out, g, &subs[k], w, (const f32 *)a->pal[m][sk->subs[sm].palette_first]))
                     return out->shadow_caster_count - start;
             }
@@ -5260,6 +5573,21 @@ int osk_actors_dragon_rend(u32 ref, f32 seconds) {
     a->d_rend_req = 1;
     return 1;
 }
+
+void osk_actors_blow(u32 ref, const f32 at[3], const f32 J[3]) {
+    Actor *a = find_actor(ref);
+    if (!a || !J) return;
+    const f32 chest[3] = {a->pos[0], a->pos[1], a->pos[2] + 95.f * a->scale};
+    if (a->rag == RAG_FALLS) {
+        osk_ragdoll_blow(&G.rags[a->rag_slot - 1], at ? at : chest, J);
+        return;
+    }
+    if (a->rag) return;
+    memcpy(a->blow_at, at ? at : chest, sizeof a->blow_at);
+    memcpy(a->blow, J, sizeof a->blow);
+    a->blow_t = G.clock > 0.f ? G.clock : 1e-3f;
+}
+void osk_actors_set_killer_fn(u32 (*fn)(u32 victim)) { G.killer_fn = fn; }
 
 int osk_actors_knockback(u32 ref, const f32 vel[2], f32 time) {
     Actor *a = find_actor(ref);
@@ -5610,6 +5938,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
     a->q_idle_next = d->kind == 2 ? d->idle_next : 0;
     a->beheaded |= d->beheaded;
+    if (d->beheaded) memcpy(a->q_kick, d->kick, sizeof a->q_kick);
     a->q_once = a->q_idle && d->once;
     a->q_loop = d->loop;
     a->q_t = d->t;

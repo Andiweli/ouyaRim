@@ -244,6 +244,11 @@ int osk_actors_heard(u32 ref_id, OskActorHeard *out);
 /* M1 magic: knockback slide of a loaded actor (alive or dead) on the ground: horizontal velocity (units/s) decaying
  * linearly to 0 over `time` s; stops at walls and ledges (> 60 units step). Returns 1 if the actor is loaded. */
 int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
+/* A blow (an arrow, a blade): impulse J (kg * units/s) at the world point `at` (NULL: the chest). A ragdoll takes it at
+ * once; a living actor keeps it a moment, for the ragdoll should the blow kill it. */
+void osk_actors_blow(u32 ref_id, const f32 at[3], const f32 J[3]);
+/* Who killed a ref (quest kills that no blow came with: the blow comes from the killer's side). NULL: none. */
+void osk_actors_set_killer_fn(u32 (*fn)(u32 victim));
 /* T-QUEST6: Dragonrend hit a dragon: an airborne one lands where it is, and it stays on the ground for `seconds`
  * (no takeoff). Returns 0 when ref is not a loaded, living dragon. */
 int osk_actors_dragon_rend(u32 ref_id, f32 seconds);
@@ -354,6 +359,7 @@ typedef struct OskActorDirective {
      * then takes) and plays it looped instead of the standing idle; `goal` stays its logical seat. 0 = none. */
     u64 idle_clip, idle_next; /* idle_next: what follows it */
     u8 beheaded;
+    f32 kick[3];            /* beheaded at the block: the kick (units/s) that sends the body off it when it dies */
     f32 anchor[3], anchor_rot[3];
     /* kind 1, a dragon: 1 it perches on a tower's top, 2 at the hole in its side, 3 on a wall / rock, 4 on a word wall: at `anchor` facing `heading`. act: what it
      * does each time act_n changes (1 shouts, 2 bites); act_fire: the shout breathes fire (issue #4: the tower's Storm

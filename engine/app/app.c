@@ -2885,6 +2885,18 @@ static void bleed_tick(OskQuestSys *qs) {
         BL.ref[i] = BL.ref[--BL.n];
     }
 }
+/* The blow's push on the body (the ragdoll takes it if it dies of it): an arrow where it went in, a blade at the chest. */
+static void cb_blow(u32 ref, const f32 feet[3], f32 height, const f32 from[3], int power) {
+    f32 at[3], d[3] = {feet[0] - from[0], feet[1] - from[1], 0.f}, j = power ? 6000.f : 3500.f;
+    if (s_fx_hit_at && s_fx_hit_dir) {
+        memcpy(at, s_fx_hit_at, sizeof at), memcpy(d, s_fx_hit_dir, sizeof d);
+        j = 2500.f;
+    } else at[0] = feet[0], at[1] = feet[1], at[2] = feet[2] + height * 0.65f;
+    const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (l < 1e-3f) return;
+    const f32 J[3] = {d[0] / l * j, d[1] / l * j, d[2] / l * j};
+    osk_actors_blow(ref, at, J);
+}
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs && osk_quest_actor_bleeding(qs, t->ref_id)) return; /* issue #4: down in bleedout: left alone, as in Skyrim */
@@ -2896,6 +2908,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     if (at >= 0) cb_blow_sound(c->ref_id, t->ref_id, 0, CB.caps[at].feet, CB.caps[at].height);
     const int ac = cb_cap(c->ref_id);
     if (at >= 0 && ac >= 0 && r.damage > 0.f) fxe_blood(CB.caps[at].feet, CB.caps[at].height, CB.caps[at].radius, CB.caps[ac].feet, t->ref_id);
+    if (at >= 0 && ac >= 0 && r.damage > 0.f) cb_blow(t->ref_id, CB.caps[at].feet, CB.caps[at].height, CB.caps[ac].feet, 0);
     if (r.damage > 0.f && !CB.by_arrow && fxe_blood_model(t->ref_id)) osk_actors_weapon_blood(c->ref_id); /* issue #4 */
     if (t->av.cur[0] <= 1.f && qs && (t->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, t->ref_id) & OSK_QACT_PROTECTED)) {
         killed = 0;
@@ -3116,6 +3129,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
     cb_blow_sound(0x14u, c->ref_id, 0, CB.caps[i].feet, CB.caps[i].height);
     if (r.damage > 0.f) fxe_blood(CB.caps[i].feet, CB.caps[i].height, CB.caps[i].radius, A.player.pos, c->ref_id);
+    if (r.damage > 0.f) cb_blow(c->ref_id, CB.caps[i].feet, CB.caps[i].height, A.player.pos, power);
     /* issue #4: a melee weapon (WEAP animation types 1-6) that cut flesh comes away bloody */
     if (r.damage > 0.f && !CB.by_arrow && CB.weapon_anim >= 1 && CB.weapon_anim <= 6 && fxe_blood_model(c->ref_id)) osk_body_weapon_blood();
     c->hits_taken++;
@@ -5467,6 +5481,7 @@ static void qg_directives(f32 dt) {
                 ad.loop = (u8)goes_round;
                 ad.idle_next = osk_quest_ref_pose_next(qs, d[i].ref);
                 ad.beheaded = (u8)osk_quest_ref_beheaded(qs, d[i].ref);
+                if (ad.beheaded) osk_quest_ref_kick(qs, d[i].ref, ad.kick);
                 memcpy(ad.goal, ad.anchor, sizeof ad.goal);
                 ad.heading = ad.anchor_rot[2];
                 ad.kind = 2;
@@ -5711,6 +5726,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_quest_sys_set_world_fns(osk_quest_app_sys(), &wf);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         osk_actors_set_dead_fn(q3_actor_dead);
+        osk_actors_set_killer_fn(osk_quest_ref_killer);
         memset(&Q3, 0, sizeof Q3);
         qg_install_hooks(); /* T-QUEST: before dialogue, which keeps them and adds its own */
         OskDialogueConfig dc;

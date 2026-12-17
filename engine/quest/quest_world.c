@@ -305,9 +305,23 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
     }
 }
 
+/* who killed whom, lately (the ragdoll takes the blow from the killer's side) */
+static struct { u32 victim, killer; } s_kills[16];
+static u32 s_kill_n;
+u32 osk_quest_ref_killer(u32 victim) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_kills); i++)
+        if (s_kills[i].victim == victim) return s_kills[i].killer;
+    return 0;
+}
+
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
     if (!victim) return 0;
     if (osk_q_ref_dead(qs, victim)) return 0;
+    if (killer) {
+        s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].victim = victim;
+        s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].killer = killer;
+        s_kill_n++;
+    }
     osk_q_actor_died(qs, victim, killer);
     qs->q3.kills++;
     const OskRecRefLoc *l = osk_q_refl(qs, victim);
