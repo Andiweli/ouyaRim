@@ -777,8 +777,9 @@ static void phys_frame(f32 dt) {
         if (ps.step_us > worst_step) {
             const OskPhysStats *pst = osk_phys_stats();
             if (ps.step_us > 200.f)
-                OSK_LOGI("physics: slow step %.0f us: awake %u tris %u kept %u contacts %u gather %.0f find %.0f", (double)ps.step_us, ps.awake, pst->tris, pst->kept,
-                         pst->contacts, (double)pst->gather_us, (double)pst->find_us);
+                OSK_LOGI("physics: slow step %.0f us: awake %u tris %u kept %u contacts %u gather %.0f find %.0f (held %u stale %u reused %u)",
+                         (double)ps.step_us, ps.awake, pst->tris, pst->kept, pst->contacts, (double)pst->gather_us, (double)pst->find_us,
+                         pst->held, pst->stale, pst->reused);
         }
         worst = fmaxf(worst, ps.us), worst_step = fmaxf(worst_step, ps.step_us);
         if (ps.awake > most) most = ps.awake;
@@ -5931,6 +5932,9 @@ static struct {
     OskInput in;
     OskResMesh drop_res[OSK_WITEMS_DROPPED_MAX];
     u64 drop_key[OSK_WITEMS_DROPPED_MAX];
+    u32 drop_serial[OSK_WITEMS_DROPPED_MAX], drop_body[OSK_WITEMS_DROPPED_MAX];
+    f32 drop_m[OSK_WITEMS_DROPPED_MAX][12];
+    u8 drop_has_m[OSK_WITEMS_DROPPED_MAX];
     u32 frame, activations;
     OskAppItemInfo info;
     f32 unarmed_damage, unarmed_reach;
@@ -6524,6 +6528,37 @@ static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
             if (IT.drop_res[i]) osk_res_release(IT.drop_res[i]);
             IT.drop_res[i] = key ? osk_res_mesh_acquire(key, 1e5f) : 0;
             IT.drop_key[i] = key;
+            if (IT.drop_body[i]) osk_phys_remove(IT.drop_body[i]);
+            IT.drop_body[i] = 0, IT.drop_has_m[i] = 0;
+        }
+        /* just dropped: it leaves the hands at chest height and falls, tumbling (Skyrim's dropped items are Havok
+         * bodies too) */
+        const u32 ser = osk_witems_drop_serial(i);
+        if (d && key && ser != IT.drop_serial[i]) {
+            const OskPhysBody *def = osk_phys_def(key);
+            if (def) {
+                const f32 h = A.player.heading, c = cosf(h), sn = sinf(h);
+                const f32 m0[12] = {c, sn, 0, d->pos[0], -sn, c, 0, d->pos[1], 0, 0, 1, d->pos[2] + 70.f};
+                if (IT.drop_body[i]) osk_phys_remove(IT.drop_body[i]);
+                IT.drop_body[i] = osk_phys_add(def, m0, (1ull << 40) | i, 1);
+                const f32 v[3] = {sn * 70.f, c * 70.f, 30.f}, at[3] = {d->pos[0], d->pos[1], d->pos[2] + 75.f};
+                if (IT.drop_body[i]) osk_phys_push(IT.drop_body[i], at, v);
+            }
+        }
+        if (d) IT.drop_serial[i] = ser;
+        if (IT.drop_body[i]) {
+            if (osk_phys_user(IT.drop_body[i]) != ((1ull << 40) | i)) IT.drop_body[i] = 0; /* its slot went to another */
+            else if (osk_phys_matrix(IT.drop_body[i], IT.drop_m[i])) {
+                IT.drop_has_m[i] = 1;
+                if (!osk_phys_awake(IT.drop_body[i])) { /* at rest: the pile is where it lies */
+                    f32 c[3];
+                    f32 r;
+                    if (osk_phys_sphere(IT.drop_body[i], c, &r)) {
+                        c[2] -= r * 0.5f;
+                        osk_witems_set_dropped_pos(i, c);
+                    }
+                }
+            }
         }
         if (!IT.drop_res[i] || !F->draws.items) continue;
         const OskResSubmeshInfo *subs = NULL;
@@ -6534,7 +6569,7 @@ static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
         f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
         if (!w) continue;
         const f32 m[12] = {1, 0, 0, d->pos[0], 0, 1, 0, d->pos[1], 0, 0, 1, d->pos[2]};
-        memcpy(w, m, sizeof m);
+        memcpy(w, IT.drop_has_m[i] ? IT.drop_m[i] : m, sizeof m);
         const f32 p[3] = {d->pos[0], d->pos[1], d->pos[2] + 20.f};
         const u8 shade = world ? sun_probe_at(0xD0000000u + i, p) : 0;
         for (u32 k = 0; k < n; k++)
@@ -6760,6 +6795,7 @@ static void items_load(const OskSaveImage *img) {
     if (s_books.n) memcpy(s_books.form, read, s_books.n * 4);
     osk_witems_reset(); /* taken set, dropped piles, container store */
     app_phys_reset();   /* everything loose back where it was placed */
+    memset(IT.drop_serial, 0, sizeof IT.drop_serial), memset(IT.drop_body, 0, sizeof IT.drop_body), memset(IT.drop_has_m, 0, sizeof IT.drop_has_m);
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MADE, &sz, NULL);
     osk_made_reset();
     if (p && osk_made_load(p, sz) != OSK_OK) OSK_LOGW("items: MADE chunk invalid (ignored)");

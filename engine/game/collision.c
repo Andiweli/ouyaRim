@@ -662,6 +662,13 @@ static void visit_instance_tris(void *user, const Instance *in) {
         }
         for (u32 t = n->first; t < n->first + n->count; t++) {
             f32 a[3], b[3], c[3];
+            { /* outside the query box in object space: not worth transforming (most of a leaf is) */
+                const f32 *va = &verts[idx[t * 3 + 0] * 3], *vb = &verts[idx[t * 3 + 1] * 3], *vc = &verts[idx[t * 3 + 2] * 3];
+                int out = 0;
+                for (int k = 0; k < 3 && !out; k++)
+                    out = gm_maxf(va[k], gm_maxf(vb[k], vc[k])) < mn[k] || gm_minf(va[k], gm_minf(vb[k], vc[k])) > mx[k];
+                if (out) continue;
+            }
             gm_xform_point(a, in->world, &verts[idx[t * 3 + 0] * 3]);
             gm_xform_point(b, in->world, &verts[idx[t * 3 + 1] * 3]);
             gm_xform_point(c, in->world, &verts[idx[t * 3 + 2] * 3]);

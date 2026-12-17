@@ -306,6 +306,10 @@ typedef struct OskDroppedItem {
     u16 used;
 } OskDroppedItem;
 const OskDroppedItem *osk_witems_dropped(u32 i); /* i < OSK_WITEMS_DROPPED_MAX, NULL if free */
+/* Changes each time something is dropped into pile i this session (the app lets it fall); 0 for loaded piles. */
+u32 osk_witems_drop_serial(u32 i);
+/* Pile i came to rest elsewhere (it fell): picked and saved there. */
+void osk_witems_set_dropped_pos(u32 i, const f32 pos[3]);
 /* The player's feet position, heading and space (world = exterior world or 0, cell = interior cell or 0): dropped
  * item placement and picking. The app calls it every frame. */
 void osk_witems_set_player(const f32 pos[3], f32 heading, u32 world, u32 cell);

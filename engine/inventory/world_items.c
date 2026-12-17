@@ -28,6 +28,7 @@ static struct {
     u32 ntaken;
     u32 revision;
     OskDroppedItem drop[OSK_WITEMS_DROPPED_MAX];
+    u32 drop_serial[OSK_WITEMS_DROPPED_MAX]; /* bumped by each drop into the pile (not saved) */
     u32 space_world, space_cell;
     f32 player_pos[3], player_heading;
     OskWitemsStats st;
@@ -264,11 +265,16 @@ s32 osk_witems_drop(u32 idx, s32 count) {
     }
     s32 n = osk_inv_remove(inv, s.form, count);
     d->count += n;
+    if (n > 0) W.drop_serial[d - W.drop]++;
     if (d->count <= 0) memset(d, 0, sizeof *d);
     W.revision++;
     return n;
 }
 
+u32 osk_witems_drop_serial(u32 i) { return i < OSK_WITEMS_DROPPED_MAX ? W.drop_serial[i] : 0u; }
+void osk_witems_set_dropped_pos(u32 i, const f32 pos[3]) {
+    if (i < OSK_WITEMS_DROPPED_MAX && W.drop[i].used) memcpy(W.drop[i].pos, pos, sizeof W.drop[i].pos);
+}
 const OskDroppedItem *osk_witems_dropped(u32 i) {
     return i < OSK_WITEMS_DROPPED_MAX && W.drop[i].used ? &W.drop[i] : NULL;
 }

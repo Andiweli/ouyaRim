@@ -6,6 +6,10 @@
 #include <string.h>
 
 #include "core/profile.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define PHYS_NEON 1
+#endif
 #ifdef OSK_PHYS_DEBUG
 #include <stdio.h>
 #endif
@@ -20,7 +24,8 @@
 #define SLEEP_S 0.5f
 #define MAX_TRIS 768
 #define CACHE_TRIS 64    /* triangles kept about an awake body */
-#define GATHER_US 350.f  /* triangle gathering a frame, at least one (a body waiting for its turn holds still a frame) */
+#define GATHER_US 300.f  /* triangle gathering a frame, at least one (over it a body keeps its old triangles; one with none waits) */
+#define FIND_US 900.f    /* contact finding a frame (over it a body keeps last frame's planes) */
 #define MAX_V 2400.f    /* units/s */
 #define MAX_W 40.f      /* rad/s */
 #define BOUNCE_V 90.f   /* slower than this nothing bounces */
@@ -474,12 +479,17 @@ static int cache_fill(Body *b, f32 dt) {
 static int find_contacts(Body *b, f32 dt) {
     const f32 sp = sqrtf(dot3(b->v, b->v)) + sqrtf(dot3(b->w, b->w)) * b->r, reach = sp * dt + SPEC + b->rr;
     TriCache *tc = b->cache >= 0 && P.cache[b->cache].owner == handle_of(b) ? &P.cache[b->cache] : NULL;
+    int stale = 0;
     if (tc) {
         const f32 d[3] = {b->x[0] - tc->c[0], b->x[1] - tc->c[1], b->x[2] - tc->c[2]};
-        if (sqrtf(dot3(d, d)) + sp * dt + SPEC > tc->margin) tc = NULL;
+        stale = sqrtf(dot3(d, d)) + sp * dt + SPEC > tc->margin;
     }
-    if (!tc) {
-        if (P.gathers && P.st.gather_us >= GATHER_US) return 0;
+    if (stale && P.gathers && P.st.gather_us >= GATHER_US) { /* over budget: the old ones a frame longer */
+        P.st.stale++;
+        stale = 0;
+    }
+    if (!tc || stale) {
+        if (!tc && P.gathers && P.st.gather_us >= GATHER_US) return 0;
         P.gathers++;
         const u64 g0 = osk_time_us();
         const int ok = cache_fill(b, dt);
@@ -488,40 +498,65 @@ static int find_contacts(Body *b, f32 dt) {
         tc = &P.cache[b->cache];
     }
     f32 Rm[9], p[OSK_PHYS_MAX_VERTS][3], vc[OSK_PHYS_MAX_VERTS][3], best[OSK_PHYS_MAX_VERTS];
+    f32 sx4[OSK_PHYS_MAX_VERTS] __attribute__((aligned(16))), sy4[OSK_PHYS_MAX_VERTS] __attribute__((aligned(16))),
+        sz4[OSK_PHYS_MAX_VERTS] __attribute__((aligned(16)));
     q_to_mat(b->q, Rm);
+    f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, vmax2 = 0.f;
     for (u32 i = 0; i < b->nc; i++) {
         f32 r[3];
         corner_world(b, Rm, i, r, p[i]);
         cross3(b->w, r, vc[i]);
         for (int k = 0; k < 3; k++) vc[i][k] += b->v[k];
         vc[i][2] -= GRAVITY * dt;
+        const f32 v2 = dot3(vc[i], vc[i]);
+        if (v2 > vmax2) vmax2 = v2;
         best[i] = 1e30f;
+        sx4[i] = p[i][0], sy4[i] = p[i][1], sz4[i] = p[i][2];
+        for (int k = 0; k < 3; k++) lo[k] = fminf(lo[k], p[i][k]), hi[k] = fmaxf(hi[k], p[i][k]);
     }
+    const u32 n4 = (b->nc + 3u) & ~3u;
+    for (u32 i = b->nc; i < n4; i++) sx4[i] = sx4[0], sy4[i] = sy4[0], sz4[i] = sz4[0]; /* (padding lanes, ignored) */
+    /* a corner further than this above a plane cannot reach it this frame */
+    const f32 bound = b->rr + SPEC + sqrtf(vmax2) * dt, deep = b->rr + 24.f, pad = bound > deep ? bound : deep;
+    for (int k = 0; k < 3; k++) lo[k] -= pad, hi[k] += pad;
     const f32 Rb = b->r + reach;
     for (u32 t = 0; t < tc->n; t++) {
         const CTri *ct = &tc->t[t];
-        const f32 sx = dot3(ct->n, b->x) - ct->d;
-        if (sx > Rb || sx < -Rb - (ct->terrain ? 24.f : 0.f)) continue;
-        if (b->x[0] + Rb < ct->mn[0] || b->x[0] - Rb > ct->mx[0] || b->x[1] + Rb < ct->mn[1] || b->x[1] - Rb > ct->mx[1] ||
-            b->x[2] + Rb < ct->mn[2] || b->x[2] - Rb > ct->mx[2])
+        const f32 sxc = dot3(ct->n, b->x) - ct->d;
+        if (sxc > Rb || sxc < -Rb - (ct->terrain ? 24.f : 0.f)) continue;
+        if (hi[0] < ct->mn[0] || lo[0] > ct->mx[0] || hi[1] < ct->mn[1] || lo[1] > ct->mx[1] || hi[2] < ct->mn[2] || lo[2] > ct->mx[2])
             continue;
-        for (u32 i = 0; i < b->nc; i++) {
-            f32 s = dot3(ct->n, p[i]) - ct->d, sg = 1.f;
-            /* two-sided: the side the corner is on (a little behind still counts as in front: it sank, it did not
-             * pass through); terrain only from above */
-            if (s < -(b->rr + 2.f) && !ct->terrain) s = -s, sg = -1.f;
-            if (s < -(b->rr + 24.f) || s >= best[i]) continue;
-            const f32 vn = dot3(vc[i], ct->n) * sg;
-            if (s > b->rr + SPEC + (vn < 0.f ? -vn * dt : 0.f)) continue;
-            /* over the triangle (with the corner's radius to spare)? */
-            const f32 slack = b->rr + 0.5f;
-            if (dot3(ct->e[0], p[i]) - ct->e[0][3] > slack || dot3(ct->e[1], p[i]) - ct->e[1][3] > slack ||
-                dot3(ct->e[2], p[i]) - ct->e[2][3] > slack)
-                continue;
-            best[i] = s;
-            b->pl[i][0] = ct->n[0] * sg, b->pl[i][1] = ct->n[1] * sg, b->pl[i][2] = ct->n[2] * sg;
-            b->pl[i][3] = ct->d * sg + b->rr;
-            b->vn[i] = vn;
+        /* corners near enough to the plane, four at a time */
+        const f32 slo = ct->terrain ? -deep : -pad, shi = ct->terrain ? bound : pad;
+        for (u32 g = 0; g < n4; g += 4) {
+#ifdef PHYS_NEON
+            const float32x4_t s4 = vsubq_f32(vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(vld1q_f32(sx4 + g), ct->n[0]), vld1q_f32(sy4 + g), ct->n[1]),
+                                                         vld1q_f32(sz4 + g), ct->n[2]),
+                                             vdupq_n_f32(ct->d));
+            const uint32x4_t m4 = vandq_u32(vcgeq_f32(s4, vdupq_n_f32(slo)), vcleq_f32(s4, vdupq_n_f32(shi)));
+            const uint32x2_t m2 = vorr_u32(vget_low_u32(m4), vget_high_u32(m4));
+            if (!(vget_lane_u32(m2, 0) | vget_lane_u32(m2, 1))) continue;
+#endif
+            const u32 ge = g + 4u < b->nc ? g + 4u : b->nc;
+            for (u32 i = g; i < ge; i++) {
+                f32 s = dot3(ct->n, p[i]) - ct->d, sg = 1.f;
+                if (s < slo || s > shi) continue;
+                /* two-sided: the side the corner is on (a little behind still counts as in front: it sank, it did
+                 * not pass through); terrain only from above */
+                if (s < -(b->rr + 2.f) && !ct->terrain) s = -s, sg = -1.f;
+                if (s < -deep || s >= best[i]) continue;
+                const f32 vn = dot3(vc[i], ct->n) * sg;
+                if (s > b->rr + SPEC + (vn < 0.f ? -vn * dt : 0.f)) continue;
+                /* over the triangle (with the corner's radius to spare)? */
+                const f32 slack = b->rr + 0.5f;
+                if (dot3(ct->e[0], p[i]) - ct->e[0][3] > slack || dot3(ct->e[1], p[i]) - ct->e[1][3] > slack ||
+                    dot3(ct->e[2], p[i]) - ct->e[2][3] > slack)
+                    continue;
+                best[i] = s;
+                b->pl[i][0] = ct->n[0] * sg, b->pl[i][1] = ct->n[1] * sg, b->pl[i][2] = ct->n[2] * sg;
+                b->pl[i][3] = ct->d * sg + b->rr;
+                b->vn[i] = vn;
+            }
         }
     }
     b->pmask = 0;
@@ -708,7 +743,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     const u64 t0 = osk_time_us();
     P.st.contacts = P.st.tris = 0;
     P.st.gather_us = P.st.find_us = 0.f;
-    P.st.kept = P.st.reused = P.st.held = 0;
+    P.st.kept = P.st.reused = P.st.held = P.st.stale = 0;
     P.gathers = 0;
     P.col = col;
     if (dt <= 0.f || !col) return;
@@ -738,7 +773,8 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 cqd = fabsf(b->q[0] * b->cq[0] + b->q[1] * b->cq[1] + b->q[2] * b->cq[2] + b->q[3] * b->cq[3]);
         const f32 spd2 = dot3(b->v, b->v) * dt * dt;
         b->hold = 0;
-        if (b->cage && b->cage < 6 && dx * dx + dy * dy + dz * dz < 0.5f && spd2 < 0.25f && cqd > 0.99995f) {
+        const int over = P.st.find_us >= FIND_US && b->cage; /* over budget: last frame's planes */
+        if (over || (b->cage && b->cage < 6 && dx * dx + dy * dy + dz * dz < 0.5f && spd2 < 0.25f && cqd > 0.99995f)) {
             b->cage++;
             P.st.reused++;
         } else {
