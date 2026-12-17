@@ -4,11 +4,13 @@
 #include "oskc_world_builders.h"
 #include "script_pex_builder.h"
 
+#include "oskc/ai_records.h"
 #include "oskc/pex.h"
 #include "oskc/records_convert.h"
 #include "oskc/script_compile.h"
 #include "oskc/script_vmad.h"
 
+#include <osk/records_dialogue.h>
 #include <osk/records_quest.h>
 #include <osk/records_ai.h>
 #include <osk/actor_values.h>
@@ -1002,6 +1004,518 @@ static void test_q8(Env &e) {
     qs->t.rakw = nullptr;
 }
 
+// ---------------------------------------------------------------- MQ101 intro triggers, Escort, scenes & looping lines
+namespace {
+struct MqLineEvt { u32 speaker, topic, info; f32 t; };
+struct MqLineLog {
+    std::vector<MqLineEvt> evts;
+    f32 clock = 0.f;
+};
+f32 mq_scene_line(void *user, u32 speaker, u32 topic, u32 info) {
+    auto *lg = (MqLineLog *)user;
+    lg->evts.push_back({speaker, topic, info, lg->clock});
+    return 1.5f;
+}
+}  // namespace
+
+static void test_mq101_triggers_and_scenes() {
+    enum : u32 {
+        Q_DA = 0x1100, NPC_HADVAR = 0x1110, NPC_RALOF = 0x1111, NPC_ALDUIN = 0x1112,
+        REF_HADVAR = 0x1120, REF_RALOF = 0x1121, REF_ALDUIN = 0x1122,
+        MARK_ESCORT = 0x1130, MARK_HADVAR_F = 0x1131, MARK_RALOF_F = 0x1132, MARK_BAIT = 0x1133,
+        TRIG_192 = 0x1140, TRIG_158 = 0x1141, TRIG_ONLOAD = 0x1142,
+        ACTI_TRIG = 0x1150, ACTI_TRIG_LOAD = 0x1152, STAT_M = 0x1151, WCELL_M = 0x1160,
+        PK_ESCORT = 0x1170, PK_HADVAR_F = 0x1171, PK_RALOF_F = 0x1172, PK_FGRAB = 0x1173,
+        SC_DKEEP = 0x1180, SC_FGRAB = 0x1181,
+        D_H4 = 0x1190, D_R5 = 0x1191, D_H6 = 0x1192, D_HLOOP = 0x1193, D_RLOOP = 0x1194,
+        I_H4 = 0x11A0, I_R5 = 0x11A1, I_H6 = 0x11A2,
+        I_HL1 = 0x11A3, I_HL2 = 0x11A4, I_RL1 = 0x11A5, I_RL2 = 0x11A6
+    };
+    auto ctda = [](u8 op_, u8 flags, f32 val, u16 fn, u32 p1, u32 p2 = 0) {
+        return sub("CTDA", cat({pod((u8)((op_ << 5) | flags)), Bytes(3, 0), pod(val), pod(fn), pod((u16)0), pod(p1), pod(p2),
+                                pod((u32)0), pod((u32)0), pod((s32)-1)}));
+    };
+    auto pkdt = [](u8 type, u8 speed) {
+        Bytes b(12, 0);
+        b[4] = type;
+        b[6] = speed;
+        return b;
+    };
+    auto psdt = []() {
+        Bytes b(12, 0);
+        b[0] = (u8)-1; b[1] = (u8)-1; b[2] = (u8)-1; b[3] = (u8)-1;
+        return b;
+    };
+    auto pldt = [](s32 type, u32 form, s32 rad) { return cat({pod(type), pod(form), pod(rad)}); };
+    auto ptda = [](s32 type, u32 form) { return cat({pod(type), pod(form), pod((s32)0)}); };
+    auto xprm = [](f32 hx, f32 hy, f32 hz) { return cat({floats({hx, hy, hz, 0, 0, 0, 0}), pod((u32)1)}); };
+    auto vmad_trig_spec = [](const char *scr, u32 qf, u32 actor_base, s32 stage, s32 prereq) {
+        auto prop_obj = [](const char *n, u32 f) {
+            return cat({wstr(n), pod((u8)1), pod((u8)1), vobj(f, -1)});
+        };
+        auto prop_int = [](const char *n, s32 v) {
+            return cat({wstr(n), pod((u8)3), pod((u8)1), pod(v)});
+        };
+        Bytes ps = cat({prop_obj("myQuest", qf), prop_obj("triggerActor", actor_base),
+                        prop_int("stage", stage), prop_int("prereqStageOPT", prereq)});
+        return cat({pod((u16)5), pod((u16)2), pod((u16)1), wstr(scr), pod((u8)0), pod((u16)4), ps});
+    };
+    auto vmad_simple = [](const char *scr) {
+        return cat({pod((u16)5), pod((u16)2), pod((u16)1), wstr(scr), pod((u8)0), pod((u16)0)});
+    };
+
+    // Synthetic PEX scripts:
+    //  1. MqSpecTrig: mimics defaultSetStageTRIGSpecificActor (checks triggerActor base match + prereqStageOPT + SetStage)
+    //  2. MqLoadTrig: mimics dunCGPlayerInSquareTriggerScript (sets loaded=1 in OnLoad, records entered_ok in OnTriggerEnter)
+    std::vector<Obj> scripts;
+    scripts.push_back(base("Form", "", {}));
+    scripts.push_back(base("ActorBase", "Form", {}));
+    scripts.push_back(base("ObjectReference", "Form", {}));
+    scripts.push_back(base("Actor", "ObjectReference", {native_fn("GetActorBase", "ActorBase", {})}));
+    scripts.push_back(base("Quest", "Form",
+                           {native_fn("SetCurrentStageID", "Bool", {{"Int", "aiStageID"}}),
+                            native_fn("GetStageDone", "Bool", {{"Int", "aiStage"}})}));
+    {
+        Obj o;
+        o.name = "MqSpecTrig";
+        o.parent = "ObjectReference";
+        o.vars = {{"Quest", "::myQuest_var", pexb::None()}, {"ActorBase", "::triggerActor_var", pexb::None()},
+                  {"Int", "::stage_var", N(0)}, {"Int", "::prereqStageOPT_var", N(-1)}};
+        for (auto &pr : std::vector<std::pair<std::string, std::string>>{{"myQuest", "Quest"}, {"triggerActor", "ActorBase"},
+                                                                         {"stage", "Int"}, {"prereqStageOPT", "Int"}}) {
+            Prop p; p.name = pr.first; p.type = pr.second; p.flags = 7; p.autovar = "::" + pr.first + "_var";
+            o.props.push_back(p);
+        }
+        State s;
+        Fn f;
+        f.name = "OnTriggerEnter";
+        f.params = {{"ObjectReference", "akActionRef"}};
+        f.locals = {{"Actor", "::act"}, {"ActorBase", "::ab"}, {"Bool", "::eq"}, {"Bool", "::ok"}, {"Bool", "::pre"}};
+        // if (akActionRef as Actor).GetActorBase() == triggerActor:
+        //   if prereqStageOPT < 0 || myQuest.GetStageDone(prereqStageOPT): myQuest.SetStage(stage)
+        f.code = {
+            op(pex::OP_CAST, {I("::act"), I("akActionRef")}),                             // 0
+            call(CALLMETHOD, {I("GetActorBase"), I("::act"), I("::ab")}, {}),             // 1
+            op(pex::OP_CMP_EQ, {I("::eq"), I("::ab"), I("::triggerActor_var")}),          // 2
+            op(pex::OP_JMPF, {I("::eq"), N(7)}),                                          // 3 -> 10 (ret)
+            op(pex::OP_CMP_LT, {I("::pre"), I("::prereqStageOPT_var"), N(0)}),            // 4
+            op(pex::OP_JMPT, {I("::pre"), N(4)}),                                         // 5 -> 9 (SetStage)
+            call(CALLMETHOD, {I("GetStageDone"), I("::myQuest_var"), I("::pre")}, {I("::prereqStageOPT_var")}),  // 6
+            op(pex::OP_JMPF, {I("::pre"), N(3)}),                                         // 7 -> 10
+            op(pex::OP_NOP, {}),                                                          // 8
+            call(CALLMETHOD, {I("SetCurrentStageID"), I("::myQuest_var"), I("::ok")}, {I("::stage_var")}),  // 9
+            op(RET, {pexb::None()})                                                       // 10
+        };
+        s.fns.push_back(f);
+        o.states.push_back(s);
+        scripts.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "MqLoadTrig";
+        o.parent = "ObjectReference";
+        o.vars = {{"Int", "loaded", N(0)}, {"Int", "entered_after_load", N(0)}};
+        State s;
+        Fn fl;
+        fl.name = "OnLoad";
+        fl.code = {op(pex::OP_ASSIGN, {I("loaded"), N(1)})};
+        Fn fe;
+        fe.name = "OnTriggerEnter";
+        fe.params = {{"ObjectReference", "akActionRef"}};
+        fe.locals = {{"Bool", "::ok"}};
+        fe.code = {op(pex::OP_CMP_EQ, {I("::ok"), I("loaded"), N(1)}),
+                   op(pex::OP_JMPF, {I("::ok"), N(2)}),
+                   op(pex::OP_ASSIGN, {I("entered_after_load"), N(1)}),
+                   op(RET, {pexb::None()})};
+        s.fns.push_back(fl);
+        s.fns.push_back(fe);
+        o.states.push_back(s);
+        scripts.push_back(o);
+    }
+
+    // Synthetic ESM matching MQ101DragonAttackSceneDToKeep geometry & triggers
+    Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, STAT_M, sub("EDID", zs("XMarker"))));
+    Bytes acti = group(label_tag("ACTI"), 0,
+                       cat({record("ACTI", 0, ACTI_TRIG, sub("EDID", zs("TriggerBox"))),
+                            record("ACTI", 0, ACTI_TRIG_LOAD,
+                                   cat({sub("EDID", zs("TriggerBoxLoad")), sub("VMAD", vmad_simple("MqLoadTrig"))}))}));
+    Bytes npcs = group(label_tag("NPC_"), 0,
+                       cat({record("NPC_", 0, NPC_HADVAR, cat({sub("EDID", zs("Hadvar")), sub("FULL", zs("Hadvar"))})),
+                            record("NPC_", 0, NPC_RALOF, cat({sub("EDID", zs("Ralof")), sub("FULL", zs("Ralof"))})),
+                            record("NPC_", 0, NPC_ALDUIN, cat({sub("EDID", zs("Alduin")), sub("FULL", zs("Alduin"))}))}));
+    Bytes q = cat({sub("EDID", zs("MQ101DATest")),
+                   sub("DNAM", cat({pod((u16)OSK_QUST_F_START_GAME_ENABLED), pod((u8)80), pod((u8)0), pod((u32)0), pod((u32)6)})),
+                   sub("INDX", cat({pod((u16)10), pod((u8)OSK_QSTAGE_F_START_UP), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                   sub("INDX", cat({pod((u16)151), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                   sub("INDX", cat({pod((u16)158), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                   sub("INDX", cat({pod((u16)190), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                   sub("INDX", cat({pod((u16)192), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                   sub("INDX", cat({pod((u16)200), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                   sub("ANAM", pod((u32)3)),
+                   sub("ALST", pod((u32)0)), sub("ALID", zs("Hadvar")), sub("FNAM", pod((u32)0)), sub("ALFR", pod((u32)REF_HADVAR)), sub("ALED", {}),
+                   sub("ALST", pod((u32)1)), sub("ALID", zs("Ralof")), sub("FNAM", pod((u32)0)), sub("ALFR", pod((u32)REF_RALOF)), sub("ALED", {}),
+                   sub("ALST", pod((u32)2)), sub("ALID", zs("Alduin")), sub("FNAM", pod((u32)0)), sub("ALFR", pod((u32)REF_ALDUIN)), sub("ALED", {})});
+    Bytes qust = group(label_tag("QUST"), 0, record("QUST", 0, Q_DA, q));
+
+    // Packages: Escort (wait=750, behind=500 -> MARK_ESCORT rad=150), Travel Hadvar->F, Travel Ralof->F, FlightGrab->BAIT
+    Bytes p_escort = record("PACK", 0, PK_ESCORT,
+                            cat({sub("EDID", zs("TestHadvarEscort")), sub("PKDT", pkdt(18, 0)), sub("PSDT", psdt()),
+                                 sub("PKCU", cat({pod((u32)6), pod((u32)0), pod((u32)0)})),
+                                 sub("ANAM", zs("SingleRef")), sub("PTDA", ptda(0, OSK_PLAYER_REF)),
+                                 sub("ANAM", zs("Location")), sub("PLDT", pldt(0, MARK_ESCORT, 150)),
+                                 sub("ANAM", zs("Float")), sub("CNAM", pod(750.f)),
+                                 sub("ANAM", zs("Float")), sub("CNAM", pod(120.f)),
+                                 sub("ANAM", zs("Float")), sub("CNAM", pod(256.f)),
+                                 sub("ANAM", zs("Float")), sub("CNAM", pod(500.f)),
+                                 sub("XNAM", {}), sub("ANAM", zs("Procedure")), sub("PNAM", zs("Escort")),
+                                 sub("PKC2", pod((u8)0)), sub("PKC2", pod((u8)1)), sub("PKC2", pod((u8)2)),
+                                 sub("PKC2", pod((u8)3)), sub("PKC2", pod((u8)4)), sub("PKC2", pod((u8)5))}));
+    Bytes p_hf = record("PACK", 0, PK_HADVAR_F,
+                        cat({sub("EDID", zs("TestHadvarF")), sub("PKDT", pkdt(18, 2)), sub("PSDT", psdt()),
+                             sub("PKCU", cat({pod((u32)1), pod((u32)0), pod((u32)0)})),
+                             sub("ANAM", zs("Location")), sub("PLDT", pldt(0, MARK_HADVAR_F, 105)),
+                             sub("XNAM", {}), sub("ANAM", zs("Procedure")), sub("PNAM", zs("Travel")),
+                             sub("PKC2", pod((u8)0))}));
+    Bytes p_rf = record("PACK", 0, PK_RALOF_F,
+                        cat({sub("EDID", zs("TestRalofF")), sub("PKDT", pkdt(18, 2)), sub("PSDT", psdt()),
+                             sub("PKCU", cat({pod((u32)1), pod((u32)0), pod((u32)0)})),
+                             sub("ANAM", zs("Location")), sub("PLDT", pldt(0, MARK_RALOF_F, 105)),
+                             sub("XNAM", {}), sub("ANAM", zs("Procedure")), sub("PNAM", zs("Travel")),
+                             sub("PKC2", pod((u8)0))}));
+    Bytes p_fg = record("PACK", 0, PK_FGRAB,
+                        cat({sub("EDID", zs("TestFlightGrab")), sub("PKDT", pkdt(18, 2)), sub("PSDT", psdt()),
+                             sub("PKCU", cat({pod((u32)1), pod((u32)0), pod((u32)0)})),
+                             sub("ANAM", zs("SingleRef")), sub("PTDA", ptda(0, MARK_BAIT)),
+                             sub("XNAM", {}), sub("ANAM", zs("Procedure")), sub("PNAM", zs("FlightGrab")),
+                             sub("PKC2", pod((u8)0))}));
+    Bytes packs = group(label_tag("PACK"), 0, cat({p_escort, p_hf, p_rf, p_fg}));
+
+    // Dialogue topics for Hadvar/Ralof talk + looping Phase 7
+    auto dial = [&](u32 id, const char *edid) {
+        return record("DIAL", 0, id,
+                      cat({sub("EDID", zs(edid)), sub("PNAM", pod(50.f)), sub("QNAM", pod((u32)Q_DA)),
+                           sub("DATA", cat({pod((u8)0), pod((u8)OSK_DIAL_CAT_SCENE), pod((u16)0)})),
+                           sub("SNAM", Bytes{'S', 'C', 'E', 'N'})}));
+    };
+    auto info = [](u32 id, const char *txt, u16 fl) {
+        return record("INFO", 0, id,
+                      cat({sub("ENAM", cat({pod(fl), pod((u16)0)})),
+                           sub("TRDT", cat({pod((u32)0), pod((u32)50), pod((u32)0), pod((u8)1), Bytes(3, 0), pod((u32)0), pod((u8)0), Bytes(3, 0)})),
+                           sub("NAM1", zs(txt))}));
+    };
+    Bytes dgroup = group(label_tag("DIAL"), 0, cat({
+        dial(D_H4, "MqH4"), group(D_H4, esm::GRP_TOPIC_CHILDREN, info(I_H4, "Ralof!", 0)),
+        dial(D_R5, "MqR5"), group(D_R5, esm::GRP_TOPIC_CHILDREN, info(I_R5, "Hadvar!", 0)),
+        dial(D_H6, "MqH6"), group(D_H6, esm::GRP_TOPIC_CHILDREN, info(I_H6, "Come with me!", 0)),
+        dial(D_HLOOP, "MqHLoop"), group(D_HLOOP, esm::GRP_TOPIC_CHILDREN,
+                                        cat({info(I_HL1, "Inside the keep!", OSK_INFO_F_RANDOM),
+                                             info(I_HL2, "Follow me!", OSK_INFO_F_RANDOM | OSK_INFO_F_RANDOM_END)})),
+        dial(D_RLOOP, "MqRLoop"), group(D_RLOOP, esm::GRP_TOPIC_CHILDREN,
+                                        cat({info(I_RL1, "This way!", OSK_INFO_F_RANDOM),
+                                             info(I_RL2, "Into the keep!", OSK_INFO_F_RANDOM | OSK_INFO_F_RANDOM_END)}))
+    }));
+
+    // Scene SC_DKEEP:
+    //  Phase 0..2: start cond GetStageDone(Q_DA, 190) != 1 (all skipped when 190 is already done!)
+    //  Phase 3: done cond GetStageDone(Q_DA, 190) == 1 AND GetStageDone(Q_DA, 192) == 1
+    //  Phase 4..6: Hadvar & Ralof travel to MarkerF (Start=4, End=6) + alternating dialogue lines
+    //  Phase 7: looping Hadvar & Ralof lines (OSK_SCEN_AF_LOOPING, DMIN=2.0, DMAX=3.0), done cond Stage 200 == 1
+    //  Action 1 (Package PK_ESCORT) has Start=0, End=3 -> tests skipped-phase spanning action startup!
+    Bytes not190 = ctda(OSK_COND_NE, 0, 1.f, OSK_CF_GET_STAGE_DONE, Q_DA, 190);
+    Bytes done3 = cat({ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_STAGE_DONE, Q_DA, 190),
+                       ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_STAGE_DONE, Q_DA, 192)});
+    Bytes done7 = ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_STAGE_DONE, Q_DA, 200);
+    auto phase = [](const char *name, Bytes start_c, Bytes done_c) {
+        return cat({sub("HNAM", {}), sub("NAM0", zs(name)), start_c, sub("NEXT", {}), done_c, sub("NEXT", {}), sub("HNAM", {})});
+    };
+    auto act_pkg = [](s32 alias, u32 idx, u32 sp, u32 ep, u32 pk) {
+        return cat({sub("ANAM", pod((u16)OSK_SCEN_ACT_PACKAGE)), sub("ALID", pod(alias)), sub("INAM", pod(idx)),
+                    sub("FNAM", pod((u32)0)), sub("SNAM", pod(sp)), sub("ENAM", pod(ep)), sub("PNAM", pod(pk)), sub("ANAM", {})});
+    };
+    auto act_dlg = [](s32 alias, u32 idx, u32 fl, u32 sp, u32 ep, u32 top, f32 dmin, f32 dmax) {
+        return cat({sub("ANAM", pod((u16)OSK_SCEN_ACT_DIALOGUE)), sub("ALID", pod(alias)), sub("INAM", pod(idx)),
+                    sub("FNAM", pod(fl)), sub("SNAM", pod(sp)), sub("ENAM", pod(ep)), sub("DATA", pod(top)),
+                    sub("DMIN", pod(dmin)), sub("DMAX", pod(dmax)), sub("ANAM", {})});
+    };
+    Bytes sc_dkeep = record("SCEN", 0, SC_DKEEP, cat({
+        sub("EDID", zs("TestSceneDToKeep")), sub("FNAM", pod((u32)0)),
+        phase("P0", not190, {}), phase("P1", not190, {}), phase("P2", not190, {}),
+        phase("P3", {}, done3), phase("P4", {}, {}), phase("P5", {}, {}), phase("P6", {}, {}),
+        phase("P7", {}, done7),
+        sub("ALID", pod((u32)0)), sub("LNAM", pod((u32)0)),
+        sub("ALID", pod((u32)1)), sub("LNAM", pod((u32)0)),
+        act_pkg(0, 1, 0, 3, PK_ESCORT),
+        act_pkg(0, 2, 4, 6, PK_HADVAR_F),
+        act_pkg(1, 3, 4, 6, PK_RALOF_F),
+        act_dlg(0, 4, 0x8000u, 4, 4, D_H4, 1.f, 2.f),
+        act_dlg(1, 5, 0x8000u, 5, 5, D_R5, 1.f, 2.f),
+        act_dlg(0, 6, 0x8000u, 6, 6, D_H6, 1.f, 2.f),
+        act_dlg(0, 7, OSK_SCEN_AF_LOOPING | 0x28000u, 7, 7, D_HLOOP, 2.f, 3.f),
+        act_dlg(1, 8, OSK_SCEN_AF_LOOPING | 0x28000u, 7, 7, D_RLOOP, 2.f, 3.f),
+        sub("PNAM", pod((u32)Q_DA))
+    }));
+    Bytes sc_fgrab = record("SCEN", 0, SC_FGRAB, cat({
+        sub("EDID", zs("TestSceneFlightGrab")), sub("FNAM", pod((u32)0)),
+        phase("P0", {}, {}),
+        sub("ALID", pod((u32)2)), sub("LNAM", pod((u32)0)),
+        act_pkg(2, 1, 0, 0, PK_FGRAB),
+        sub("PNAM", pod((u32)Q_DA))
+    }));
+    Bytes sgroup = group(label_tag("SCEN"), 0, cat({sc_dkeep, sc_fgrab}));
+
+    // World: exact Helgen coordinates for Hadvar failsafe, Stage 192 rotated box, Escort goal, MarkerF, Ralof!
+    Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_M, cat({sub("DATA", pod((u16)0))}));
+    Bytes r_hadvar = record("ACHR", esm::REC_PERSISTENT, REF_HADVAR,
+                            cat({sub("NAME", pod((u32)NPC_HADVAR)), sub("DATA", floats({18300.f, -78570.f, 8352.f, 0, 0, 0}))}));
+    Bytes r_ralof = record("ACHR", esm::REC_PERSISTENT, REF_RALOF,
+                           cat({sub("NAME", pod((u32)NPC_RALOF)), sub("DATA", floats({15451.f, -79968.f, 8188.f, 0, 0, 0}))}));
+    Bytes r_alduin = record("ACHR", esm::REC_PERSISTENT, REF_ALDUIN,
+                            cat({sub("NAME", pod((u32)NPC_ALDUIN)), sub("DATA", floats({16500.f, -79000.f, 9200.f, 0, 0, 0}))}));
+    Bytes m_esc = record("REFR", esm::REC_PERSISTENT, MARK_ESCORT,
+                         cat({sub("NAME", pod((u32)STAT_M)), sub("DATA", floats({16897.f, -78566.f, 8191.f, 0, 0, 0}))}));
+    Bytes m_hf = record("REFR", esm::REC_PERSISTENT, MARK_HADVAR_F,
+                        cat({sub("NAME", pod((u32)STAT_M)), sub("DATA", floats({16024.f, -79220.f, 8196.f, 0, 0, 0}))}));
+    Bytes m_rf = record("REFR", esm::REC_PERSISTENT, MARK_RALOF_F,
+                        cat({sub("NAME", pod((u32)STAT_M)), sub("DATA", floats({15756.f, -79164.f, 8202.f, 0, 0, 0}))}));
+    Bytes m_bait = record("REFR", esm::REC_PERSISTENT, MARK_BAIT,
+                          cat({sub("NAME", pod((u32)STAT_M)), sub("DATA", floats({16100.f, -79100.f, 8300.f, 0, 0, 0}))}));
+    // Non-persistent TRIG-only volumes (NOT in REFL!) in temporary exterior cell:
+    //  - TRIG_192: rotated box (rotZ = 5.883 rad, same as dunCGsetStage192REF 0x0010D966)
+    //  - TRIG_158: prereq-gated NPC trigger (prereq=151, stage=158, Hadvar)
+    //  - TRIG_ONLOAD: TRIG-only volume testing OnLoad before OnTriggerEnter
+    Bytes ecell = record("CELL", 0, WCELL_M + 1, cat({sub("DATA", pod((u16)0)), sub("XCLC", cat({pod((s32)4), pod((s32)-20), pod((u32)0)}))}));
+    Bytes t_192 = record("REFR", 0, TRIG_192,
+                         cat({sub("VMAD", vmad_trig_spec("MqSpecTrig", Q_DA, NPC_HADVAR, 192, -1)),
+                              sub("NAME", pod((u32)ACTI_TRIG)), sub("XPRM", xprm(238.f, 572.f, 256.f)),
+                              sub("DATA", floats({17683.f, -78271.f, 8352.f, 0, 0, 5.883f}))}));
+    Bytes t_158 = record("REFR", 0, TRIG_158,
+                         cat({sub("VMAD", vmad_trig_spec("MqSpecTrig", Q_DA, NPC_HADVAR, 158, 151)),
+                              sub("NAME", pod((u32)ACTI_TRIG)), sub("XPRM", xprm(224.f, 64.f, 272.f)),
+                              sub("DATA", floats({17968.f, -80528.f, 8352.f, 0, 0, 0.f}))}));
+    Bytes t_load = record("REFR", 0, TRIG_ONLOAD,
+                          cat({sub("NAME", pod((u32)ACTI_TRIG_LOAD)), sub("XPRM", xprm(128.f, 128.f, 256.f)),
+                               sub("DATA", floats({15488.f, -79504.f, 8200.f, 0, 0, 0.f}))}));
+    Bytes pchildren = group(WCELL_M, esm::GRP_CELL_CHILDREN,
+                            group(WCELL_M, esm::GRP_CELL_PERSISTENT, cat({r_hadvar, r_ralof, r_alduin, m_esc, m_hf, m_rf, m_bait})));
+    Bytes echildren = group(WCELL_M + 1, esm::GRP_CELL_CHILDREN,
+                            group(WCELL_M + 1, esm::GRP_CELL_TEMPORARY, cat({t_192, t_158, t_load})));
+    Bytes block = group(grid_label(4, -20), esm::GRP_EXTERIOR_BLOCK,
+                        group(grid_label(4, -20), esm::GRP_EXTERIOR_SUBBLOCK, cat({ecell, echildren})));
+    Bytes wrld = record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel")));
+    Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren, block}))}));
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), stat, acti, npcs, qust, packs, dgroup, sgroup, wgroup});
+
+    esm::LoadOrder lo;
+    std::string err;
+    CHECK(lo.add_bytes("mq101.esm", std::move(plugin), &err) && lo.build(&err));
+    rec::Result rr;
+    rec::Options ro;
+    CHECK(rec::convert_records(lo, nullptr, ro, rr, &err));
+    ai::Result ar;
+    CHECK(ai::convert_ai(lo, ar, &err));
+    script::Compiler comp;
+    for (auto &sc : scripts) {
+        pexb::Writer w;
+        auto bytes = w.build(sc);
+        auto f = std::make_unique<pex::File>();
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        comp.add(std::move(f));
+    }
+    CHECK(comp.compile(&err));
+    script::VmadStats vs;
+    std::vector<u8> bind_blob = script::build_bindings(lo, comp, vs);
+    std::map<u32, const script::ClassInfo *> by_id;
+    for (auto *c : comp.classes()) by_id[c->name_id] = c;
+    std::vector<u8> index = comp.index_payload();
+
+    std::vector<u8> vm_mem(2u << 20), qs_mem;
+    OskQuestVmUser vmu{};
+    OskScriptConfig vc{};
+    vc.mem = vm_mem.data();
+    vc.mem_size = vm_mem.size();
+    vc.max_instances = 64;
+    vc.max_stacks = 16;
+    vc.max_strings = 256;
+    vc.max_arrays = 16;
+    vc.load_class = [](void *u, u32 name, u64, u32 *sz) -> const void * {
+        auto *m = (std::map<u32, const script::ClassInfo *> *)u;
+        auto it = m->find(name);
+        if (it == m->end()) return nullptr;
+        *sz = (u32)it->second->payload.size();
+        return it->second->payload.data();
+    };
+    vc.loader_user = &by_id;
+    vc.form_is_a = osk_quest_vm_form_is_a;
+    vc.attach_on_demand = osk_quest_vm_attach_on_demand;
+    vc.host_user = &vmu;
+    OskScriptVM *vm = osk_script_vm_create(&vc, index.data(), (u32)index.size());
+    CHECK(vm != nullptr);
+
+    auto find_tab = [&](const std::vector<world::Payload> &pl, const char *tag4) -> const void * {
+        u64 k = rec::table_key(OSK_FOURCC(tag4[0], tag4[1], tag4[2], tag4[3]));
+        for (const auto &p : pl) if (p.key == k) return p.bytes.data();
+        return nullptr;
+    };
+    MqLineLog log;
+    OskQuestConfig qc;
+    osk_quest_default_config(&qc);
+    qc.vm = vm;
+    qc.bindings = bind_blob.data();
+    qc.tables.qust = find_tab(rr.payloads, "QUST");
+    qc.tables.strp = find_tab(rr.payloads, "STRP");
+    qc.tables.strd = find_tab(rr.payloads, "STRD");
+    qc.tables.refl = find_tab(rr.payloads, "REFL");
+    qc.tables.fdir = find_tab(rr.payloads, "FDIR");
+    qc.tables.npc  = find_tab(rr.payloads, "NPC_");
+    qc.tables.cndp = find_tab(rr.payloads, "CNDP");
+    qc.tables.qcnd = find_tab(rr.payloads, "QCND");
+    qc.tables.dial = find_tab(rr.payloads, "DIAL");
+    qc.tables.info = find_tab(rr.payloads, "INFO");
+    qc.tables.scen = find_tab(rr.payloads, "SCEN");
+    qc.tables.scax = find_tab(rr.payloads, "SCAX");
+    qc.tables.pkai = find_tab(ar.payloads, "PKAI");
+    qc.tables.aicn = find_tab(ar.payloads, "AICN");
+    qc.tables.scap = find_tab(ar.payloads, "SCAP");
+    qc.tables.trig = find_tab(ar.payloads, "TRIG");
+    qc.tables.aref = find_tab(ar.payloads, "AREF");
+    qc.max_refs = 64;
+    qc.max_values = 64;
+    qc.scene_phase_timeout = 20.f;
+    qc.hooks.scene_line = mq_scene_line;
+    qc.hooks.user = &log;
+    qs_mem.resize(osk_quest_sys_mem_size(&qc));
+    qc.mem = qs_mem.data();
+    qc.mem_size = qs_mem.size();
+    OskQuestSys *qs = osk_quest_sys_create(&qc);
+    CHECK(qs != nullptr);
+    vmu.sys = qs;
+
+    auto step = [&](int frames) {
+        for (int i = 0; i < frames; i++) {
+            osk_quest_sys_update(qs, 1.f / 60.f, 0);
+            log.clock += 1.f / 60.f;
+        }
+    };
+
+    // Verify TRIG_ONLOAD is TRIG-only (NOT in REFL), then walk player into it -> OnLoad MUST fire before OnTriggerEnter!
+    CHECK(osk_q_refl(qs, TRIG_ONLOAD) == nullptr && osk_q_trig_row(qs, TRIG_ONLOAD) >= 0);
+    osk_quest_sys_set_player(qs, (const f32[3]){15488.f, -79504.f, 8200.f}, 0x3C, 0);
+    step(30);
+    {
+        OskScriptValue vl{}, ve{};
+        CHECK(osk_script_form_get_var(vm, TRIG_ONLOAD, 0, osk_script_name(vm, "loaded"), &vl) == OSK_OK && vl.v.i == 1);
+        CHECK(osk_script_form_get_var(vm, TRIG_ONLOAD, 0, osk_script_name(vm, "entered_after_load"), &ve) == OSK_OK && ve.v.i == 1);
+    }
+
+    auto place_ref = [&](u32 ref, const f32 pos[3], u32 w, u32 c) {
+        RefState *r = osk_q_ref(qs, ref, 1);
+        CHECK(r != nullptr);
+        if (!r) return;
+        std::memcpy(r->pos, pos, 12);
+        std::memset(r->rot, 0, 12);
+        r->world = w;
+        r->cell = c;
+        r->flags = RS_PLACE_NEXT(r->flags | RS_MOVED);
+    };
+
+    // Subtest A: Skipped Phases 0..2 still start spanning PK_ESCORT (Start=0, End=3), AND NPC-specific prereq-gated
+    // trigger (TRIG_158, prereq=151) crossed by Hadvar before Stage 151 sets fires as soon as Stage 151 is set!
+    {
+        const f32 p_before[3] = {17968.f, -80528.f, 8352.f}, p_after[3] = {17968.f, -80200.f, 8352.f};
+        osk_quest_set_stage(qs, Q_DA, 190);  // Stage 190 already done BEFORE SceneDToKeep starts!
+        CHECK(osk_quest_scene_start(qs, SC_DKEEP) == 1);
+        // Place player genuinely BEHIND Hadvar (east at 19800) so Hadvar waits on Escort
+        osk_quest_sys_set_player(qs, (const f32[3]){19800.f, -78570.f, 8352.f}, 0x3C, 0);
+        step(10);
+        // Phases 0..2 were skipped (Stage 190 done), yet Phase 3 STILL started Action 1 (PK_ESCORT, Start=0, End=3)!
+        CHECK(osk_quest_ai_current_package(qs, REF_HADVAR) == PK_ESCORT);
+        // Move Hadvar across TRIG_158 while Stage 151 is NOT done yet, then past it
+        place_ref(REF_HADVAR, p_before, 0x3C, 0);
+        step(25);
+        CHECK(!osk_quest_stage_done(qs, Q_DA, 158));
+        place_ref(REF_HADVAR, p_after, 0x3C, 0);
+        step(25);
+        // Now set Stage 151 -> pending NPC trigger fires with akActionRef=Hadvar and sets Stage 158!
+        osk_quest_set_stage(qs, Q_DA, 151);
+        step(10);
+        CHECK(osk_quest_stage_done(qs, Q_DA, 158));
+    }
+
+    // Subtest B: Escort waiting when player is behind vs running when player is PAST goal in Keep courtyard!
+    {
+        const f32 h_start[3] = {18300.f, -78570.f, 8352.f};
+        place_ref(REF_HADVAR, h_start, 0x3C, 0);
+        // Player behind Hadvar (east at 19800, d=1500 > 750, cos=-1.0): Hadvar MUST wait and not reach Stage 192
+        osk_quest_sys_set_player(qs, (const f32[3]){19800.f, -78570.f, 8352.f}, 0x3C, 0);
+        step(120);
+        f32 hp[3];
+        CHECK(osk_quest_ref_position(qs, REF_HADVAR, hp, nullptr, nullptr) && hp[0] > 18150.f);
+        CHECK(!osk_quest_stage_done(qs, Q_DA, 192));
+
+        // Player runs PAST the escort goal (16897, -78566) into Helgen Keep courtyard (15488, -79504):
+        // Hadvar MUST run (speed=2), cross rotated TRIG_192 -> Stage 192 sets -> Phase 3 completes!
+        osk_quest_sys_set_player(qs, (const f32[3]){15488.f, -79504.f, 8200.f}, 0x3C, 0);
+        step(60 * 15);
+        CHECK(osk_quest_stage_done(qs, Q_DA, 192));
+    }
+
+    // Subtest C: Phases 4..6 Hadvar & Ralof travel to MarkerF & dialogue exchange -> Phase 7 looping lines!
+    {
+        step(60 * 25);
+        // Both Hadvar and Ralof must have arrived near their MarkerF spots
+        f32 hp[3], rp[3];
+        CHECK(osk_quest_ref_position(qs, REF_HADVAR, hp, nullptr, nullptr));
+        CHECK(osk_quest_ref_position(qs, REF_RALOF, rp, nullptr, nullptr));
+        CHECK(std::hypotf(hp[0] - 16024.f, hp[1] + 79220.f) <= 150.f);
+        CHECK(std::hypotf(rp[0] - 15756.f, rp[1] + 79164.f) <= 150.f);
+        // Phases 4, 5, 6 dialogue lines fired in order: H4 -> R5 -> H6
+        int idx_h4 = -1, idx_r5 = -1, idx_h6 = -1;
+        int n_hloop = 0, n_rloop = 0;
+        u32 prev_h = 0, prev_r = 0;
+        bool h_repeat = false, r_repeat = false, loop_overlap = false;
+        f32 last_loop_end = -10.f;
+        for (size_t i = 0; i < log.evts.size(); i++) {
+            const auto &ev = log.evts[i];
+            if (ev.info == I_H4) idx_h4 = (int)i;
+            if (ev.info == I_R5) idx_r5 = (int)i;
+            if (ev.info == I_H6) idx_h6 = (int)i;
+            if (ev.topic == D_HLOOP || ev.topic == D_RLOOP) {
+                if (ev.t < last_loop_end - 0.05f) loop_overlap = true;
+                last_loop_end = ev.t + 1.5f;
+                if (ev.topic == D_HLOOP) { n_hloop++; if (prev_h == ev.info) h_repeat = true; prev_h = ev.info; }
+                if (ev.topic == D_RLOOP) { n_rloop++; if (prev_r == ev.info) r_repeat = true; prev_r = ev.info; }
+            }
+        }
+        CHECK(idx_h4 >= 0 && idx_r5 > idx_h4 && idx_h6 > idx_r5);
+        // Phase 7 looping lines: both Hadvar & Ralof spoke >= 2 times, never overlapped, never repeated back-to-back!
+        CHECK(n_hloop >= 2 && n_rloop >= 2 && !loop_overlap && !h_repeat && !r_repeat);
+        CHECK(osk_quest_scene_playing(qs, SC_DKEEP));
+        // Stage 200 completes Phase 7 and ends SC_DKEEP cleanly
+        osk_quest_set_stage(qs, Q_DA, 200);
+        step(10);
+        CHECK(!osk_quest_scene_playing(qs, SC_DKEEP));
+    }
+
+    // Subtest D: OSK_AIPROC_FLIGHT_GRAB completes cleanly without scene phase timeout!
+    {
+        OskQuestQ2Stats q2_before, q2_after;
+        osk_quest_q2_stats(qs, &q2_before);
+        CHECK(osk_quest_scene_start(qs, SC_FGRAB) == 1);
+        step(60 * 12);
+        CHECK(!osk_quest_scene_playing(qs, SC_FGRAB));
+        osk_quest_q2_stats(qs, &q2_after);
+        CHECK(q2_after.scene_phase_timeouts == q2_before.scene_phase_timeouts);
+    }
+
+    // Subtest E: Zero VM errors across the entire MQ101 sequence!
+    OskScriptStats vst;
+    osk_script_stats(vm, &vst);
+    CHECK(vst.errors == 0);
+
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(vm);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -1015,6 +1529,7 @@ int main() {
     test_q6(e);
     test_q7(e);
     test_q8(e);
+    test_mq101_triggers_and_scenes();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

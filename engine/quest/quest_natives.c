@@ -342,14 +342,15 @@ static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
      * was disabled (cell pass, a property touch) only got OnCellLoad, so a Trigger-derived script never set its
      * targetRef (Trigger.OnLoad): MQ106's inn room trigger (0003fb03, enabled by stage 10) ignored the player and
      * stage 20 was never set. Refs not attached yet get OnLoad from their first attach. */
-    if (!dis && was && !(r->flags & (1u << 31)) && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref)) {
+    const int placed_ref = osk_q_refl(qs, ref) != NULL || osk_q_trig_row(qs, ref) >= 0;
+    if (!dis && was && !(r->flags & (1u << 31)) && placed_ref && osk_q_ref_loaded(qs, ref)) {
         /* T-QUEST7: not attached yet and already loaded: no cell pass is coming, so attach now (OnInit, OnLoad). The
          * Clear Skies words (MQ204, 000b39c1) are enabled in front of the player and play their shout from OnLoad. */
         osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
         osk_q_ai_on_ref_enabled(qs, ref);
         return 1;
     }
-    if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && osk_q_refl(qs, ref) && osk_q_ref_loaded(qs, ref))
+    if (!dis && was && (r->flags & (1u << 31)) && qs->n_onload != OSK_SCR_NONE && placed_ref && osk_q_ref_loaded(qs, ref))
         osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_onload, NULL, 0);
     if (!dis && was) osk_q_ai_on_ref_enabled(qs, ref);
     return 1;
@@ -465,11 +466,18 @@ static int r_set_angle(OskScriptCall *c, void *u) {
 }
 static int r_linked_ref(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    const OskRecRefLoc *l = osk_q_refl(qs, sref(qs, c));
+    u32 ref = sref(qs, c);
     u32 kw = aform(c, 0);
-    if (!l) return ret_o(c, 0);
-    const u32 *e = osk_q_list(qs->t.refl, l->linked, 2);
-    for (u32 i = 0; i < l->linked.count; i++) if (e[2 * i] == kw) return ret_o(c, e[2 * i + 1]);
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    if (l && l->linked.count) {
+        const u32 *e = osk_q_list(qs->t.refl, l->linked, 2);
+        for (u32 i = 0; i < l->linked.count; i++) if (e[2 * i] == kw) return ret_o(c, e[2 * i + 1]);
+    }
+    const OskRecAiRef *a = qs->t.aref ? (const OskRecAiRef *)osk_rec_find(qs->t.aref, ref) : NULL;
+    if (a && a->linked.count) {
+        const u32 *e = osk_rec_list(qs->t.aref, a->linked, 2);
+        for (u32 i = 0; i < a->linked.count; i++) if (e[2 * i] == kw) return ret_o(c, e[2 * i + 1]);
+    }
     return ret_o(c, 0);
 }
 static int r_base_object(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }

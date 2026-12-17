@@ -93,7 +93,7 @@ void osk_dialogue_default_config(OskDialogueConfig *cfg) {
     cfg->chars_per_second = 14.f;
     cfg->min_line_seconds = 1.5f;
     cfg->voice_pad_seconds = 0.5f; /* Skyrim GMST fGameplayVoiceFilePadding */
-    cfg->scene_hearing_radius = 1500.f;
+    cfg->scene_hearing_radius = 2800.f;
 }
 
 void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell) {
@@ -116,7 +116,7 @@ static int scene_audible(u32 speaker) {
         if (!osk_quest_ref_position(D.qs, speaker, p, &w, &c)) return 0;
         if (D.listener_cell ? c != D.listener_cell : (c || w != D.listener_world)) return 0;
     }
-    f32 r = D.cfg.scene_hearing_radius > 0 ? D.cfg.scene_hearing_radius : 1500.f;
+    f32 r = D.cfg.scene_hearing_radius > 0 ? D.cfg.scene_hearing_radius : 2800.f;
     f32 dx = p[0] - D.listener[0], dy = p[1] - D.listener[1], dz = p[2] - D.listener[2];
     return dx * dx + dy * dy + dz * dz <= r * r;
 }
