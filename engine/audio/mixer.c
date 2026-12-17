@@ -52,6 +52,7 @@ static void release_voice(OskAudio *a, u32 slot)
     }
     v->cache = NULL;
     v->stream = NULL;
+    atomic_store_explicit(&a->level[slot], 0u, memory_order_relaxed);
     v->state = VOICE_IDLE;
     atomic_store_explicit(&a->done_gen[slot], v->gen, memory_order_release);
 }
@@ -215,7 +216,8 @@ static void mix_voice(OskAudio *a, u32 slot, u32 n)
         v->fade = v->fade - step <= v->fade_target ? v->fade_target : v->fade - step;
     f32 f = v->fade >= 1.0f ? 1.0f : sqrtf(v->fade); /* equal power crossfades */
     s32 gl = (s32)((f32)v->tl * f), gr = (s32)((f32)v->tr * f);
-    int silent = !(v->gl | v->gr | gl | gr);
+    /* issue 4: voice lines are decoded even when unheard (muted, far): their level moves the speaker's mouth */
+    int silent = !(v->gl | v->gr | gl | gr) && v->category != OSK_SCAT_VOICE;
 
     u64 total = v->phase + v->step * n;
     u32 consumed = (u32)(total >> 32);
@@ -248,6 +250,14 @@ static void mix_voice(OskAudio *a, u32 slot, u32 n)
             osk_mix_resample(a->res[c], a->src[c], n, v->phase, v->step);
             v->carry[c][0] = a->src[c][consumed];
             v->carry[c][1] = top > consumed ? a->src[c][consumed + 1] : 0;
+        }
+        if (v->category == OSK_SCAT_VOICE) { /* issue 4: the speaker's mouth follows this peak */
+            s32 pk = 0;
+            for (u32 i = 0; i < n; i++) {
+                const s32 x = a->res[0][i] < 0 ? -a->res[0][i] : a->res[0][i];
+                if (x > pk) pk = x;
+            }
+            atomic_store_explicit(&a->level[slot], (u32)pk, memory_order_relaxed);
         }
         osk_mix_add(a->acc[0], a->res[0], n, v->gl, gl);
         osk_mix_add(a->acc[1], a->res[channels - 1], n, v->gr, gr);

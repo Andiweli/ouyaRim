@@ -5459,6 +5459,13 @@ static void quest_step(f32 dt, const OskInput *in) {
             }
         }
     }
+    { /* issue 4: lip sync - who speaks opens the jaw with the voice's level */
+        u32 sp[9], vo[9];
+        f32 lv[9];
+        const u32 n = osk_dialogue_voices(sp, vo, 9);
+        for (u32 i = 0; i < n; i++) lv[i] = osk_audio_voice_level((OskVoice)vo[i]);
+        osk_actors_set_speech(sp, lv, n, dt);
+    }
     { /* T-CHARS3: scene lines -> head tracking (the speaker addresses its partner, bystanders look at it) */
         u32 sp[8];
         f32 sec[8];

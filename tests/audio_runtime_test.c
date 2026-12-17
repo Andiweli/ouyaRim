@@ -287,6 +287,27 @@ static void test_duration_and_voice_state(const char *pak)
     step();
     CHECK(osk_audio_voice_state(w) == OSK_VOICE_DONE);
     CHECK(osk_audio_voice_state(v) == OSK_VOICE_DONE); /* old handle stays DONE after slot reuse */
+    /* issue 4 lip sync: a voice-category voice's peak before its volume (DC 8000), 0 for other categories / done */
+    OskPlayParams vp;
+    osk_audio_default_params(&vp);
+    vp.category = OSK_SCAT_VOICE;
+    vp.volume = 0.3f;
+    OskVoice lv = osk_audio_play(KEY_DC, &vp), sv = osk_audio_play(KEY_DC, NULL);
+    CHECK(osk_audio_voice_level(lv) == 0.0f); /* not mixed yet */
+    step();
+    NEAR(osk_audio_voice_level(lv), 8000.0 / 32767.0, 0.01);
+    CHECK(osk_audio_voice_level(sv) == 0.0f);
+    for (int i = 0; i < 10; i++)
+        step();
+    CHECK(osk_audio_voice_level(lv) == 0.0f);
+    CHECK(osk_audio_voice_level(0) == 0.0f);
+    osk_audio_set_master_volume(0.0f); /* muted: the mouth still follows the line */
+    lv = osk_audio_play(KEY_DC, &vp);
+    step();
+    NEAR(osk_audio_voice_level(lv), 8000.0 / 32767.0, 0.01);
+    for (int i = 0; i < 10; i++)
+        step();
+    osk_audio_set_master_volume(1.0f);
     osk_audio_shutdown();
     CHECK(osk_audio_clip_duration(KEY_DC) < 0); /* no audio state */
 }

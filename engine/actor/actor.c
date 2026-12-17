@@ -170,6 +170,11 @@ typedef struct AnimSet {
 /* ------------------------------------------------------------------ skin cache (CPU side of a skinned mesh) */
 enum { SKIN_FREE = 0, SKIN_HDR, SKIN_DATA, SKIN_READY, SKIN_FAILED, SKIN_RETRY };
 
+#define JAW_ENTRIES 12 /* FaceGen heads have 2..9: a jaw per head bind, in every palette that holds it */
+typedef struct JawEntry {
+    u16 entry;                /* palette entry */
+    f32 a, y, z;              /* BigAah angle about x, hinge (y, z) in that bone's mesh space */
+} JawEntry;
 typedef struct SkinSlot {
     u64 key;
     u8 set;
@@ -185,6 +190,8 @@ typedef struct SkinSlot {
     OskAnimMat34 *entry_inv;  /* [entries] inverse bind per palette entry */
     u32 unmapped;             /* mesh bones whose name is not in the skeleton (bound to root) */
     s16 harness_l, harness_r; /* palette entry indices of HarnessLeftBone / HarnessRightBone (-1 = none) */
+    u8 jaw_n;                 /* issue 4: palette entries of jaw bones (osk/skin.h "Jaw bones"), skinned as the head */
+    JawEntry *jaw;            /* [JAW_ENTRIES] (heap) when jaw_n */
 } SkinSlot;
 
 /* ------------------------------------------------------------------ actors */
@@ -280,6 +287,7 @@ typedef struct Actor {
     f32 rag_wait;                  /* how long it has been waiting for that */
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
     f32 look_cur;                  /* smoothed head yaw */
+    f32 jaw;                       /* issue 4: mouth opening 0..1 (osk_actors_set_speech) */
     /* T-CHARS3 head tracking: pitch, the chosen target, the player-attention timer, a scene line being spoken */
     f32 look_body, look_base[2];   /* riders: where the clip has the chest (yaw) and the head (yaw, pitch), model space */
     f32 look_pitch, look_pcur;     /* target / smoothed pitch (rad, + = up) */
@@ -1186,6 +1194,20 @@ static void skin_fail(SkinSlot *s) {
     s->state = SKIN_FAILED;
 }
 
+/* Issue 4: the speaking actor's jaw entries turn about the hinge: M_jaw = M_head * T(h) Rx(angle * open) T(-h). */
+static void jaw_open(const SkinSlot *s, OskAnimMat34 *pal, f32 open) {
+    for (u32 k = 0; k < s->jaw_n; k++) {
+        const JawEntry *e = &s->jaw[k];
+        const f32 an = e->a * open, c = cosf(an), sn = sinf(an), y = e->y, z = e->z;
+        const f32 q[12] = {1.f, 0.f, 0.f, 0.f, 0.f, c, -sn, y - c * y + sn * z, 0.f, sn, c, z - sn * y - c * z};
+        f32 *m = (f32 *)&pal[e->entry], r[12];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 4; j++)
+                r[i * 4 + j] = m[i * 4] * q[j] + m[i * 4 + 1] * q[4 + j] + m[i * 4 + 2] * q[8 + j] + (j == 3 ? m[i * 4 + 3] : 0.f);
+        memcpy(m, r, sizeof r);
+    }
+}
+
 static void skin_parse(SkinSlot *s) {
     const u8 *raw = s->raw;
     u32 base = s->skin_off, n = s->skin_size;
@@ -1213,11 +1235,20 @@ static void skin_parse(SkinSlot *s) {
     int horse_spine = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("HorseSpine2"));
     s->unmapped = 0;
     s->harness_l = s->harness_r = -1;
+    s->jaw_n = 0;
     for (u32 j = 0; j < s->entries; j++) {
         u32 b = mesh_bone[j];
         u16 skel = root;
         if (b < sh->bone_count && name_off[b] >= base && name_off[b] - base < n) {
             const char *nm = (const char *)(raw + (name_off[b] - base));
+            const u32 nl = (u32)strnlen(nm, n - (name_off[b] - base));
+            if (name_off[b] - base + nl + 19u <= n && !memcmp(nm + nl + 1, "OSKJAW", 6) && s->jaw_n < JAW_ENTRIES &&
+                (s->jaw || (s->jaw = (JawEntry *)osk_heap_alloc(G.heap, sizeof(JawEntry) * JAW_ENTRIES, 4)))) { /* issue 4 */
+                f32 rec[3];
+                memcpy(rec, nm + nl + 7, sizeof rec);
+                s->jaw[s->jaw_n] = (JawEntry){(u16)j, rec[0], rec[1], rec[2]};
+                s->jaw_n++;
+            }
             int k = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(nm));
             if (k >= 0) skel = (u16)k;
             else {
@@ -1290,6 +1321,7 @@ static s16 skin_acquire(u64 key, u8 set) {
                 if (s->subs) osk_heap_free(G.heap, s->subs);
                 if (s->entry_skel) osk_heap_free(G.heap, s->entry_skel);
                 if (s->entry_inv) osk_heap_free(G.heap, s->entry_inv);
+                if (s->jaw) osk_heap_free(G.heap, s->jaw);
                 if (s->raw) osk_heap_free(G.heap, s->raw);
                 memset(s, 0, sizeof *s);
                 free_i = (s16)i;
@@ -3566,6 +3598,7 @@ static void anim_job(void *arg) {
             const SkinSlot *s = &G.skins[a->skin[m]];
             osk_anim_skin_matrices((const OskAnimMat34 *)a->model, s->entry_skel, (const OskAnimMat34 *)s->entry_inv,
                                    s->entries, a->pal[m]);
+            if (s->jaw_n && a->jaw > 0.004f) jaw_open(s, a->pal[m], a->jaw); /* issue 4: lip sync */
             /* Skyrim FUN_005800c0: attach HarnessLeftBone / HarnessRightBone onto the cart's FrontHorseCarriage01
              * shaft node at local (±fTetherOffsetX=50, fTetherOffsetY=163, fTetherOffsetZ=13). In prisonerCarriage01.nif
              * FrontBar=(0,0,52.71) -> FrontHorseCarriage01=(0,69.43,-7.13) pitched +15 deg -> cart local (±50, 223.51, 100.32). */
@@ -5236,6 +5269,21 @@ static void talk_stop(Actor *a) {
     if (m == MODE_IDLE) a->timer = 1.f + 2.f * rng_f(&a->rng);
     a->sched_t = 0.f;
     a->blocked_t = a->hidden_t = 0.f;
+}
+
+void osk_actors_set_speech(const u32 *refs, const f32 *levels, u32 n, f32 dt) {
+    const f32 up = 1.f - expf(-dt / 0.03f), down = 1.f - expf(-dt / 0.08f);
+    for (u32 i = 0; i < G.cfg.max_actors; i++) {
+        Actor *a = &G.actors[i];
+        if (!a->active) continue;
+        f32 t = 0.f;
+        for (u32 k = 0; k < n; k++)
+            if (refs[k] == a->ref_id) t = levels[k] > 0.03f ? (levels[k] - 0.03f) * (1.f / 0.35f) : 0.f;
+        if (t > 1.f) t = 1.f;
+        if (a->combat_dead) t = 0.f;
+        a->jaw += (t - a->jaw) * (t > a->jaw ? up : down);
+        if (a->jaw < 0.002f) a->jaw = 0.f;
+    }
 }
 
 void osk_actors_set_talking(u32 ref, const f32 listener[3]) {

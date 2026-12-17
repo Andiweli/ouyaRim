@@ -112,6 +112,7 @@ typedef struct OskAudio {
     OskGameVoice game[OSK_AUDIO_VOICES];
     atomic_uint done_gen[OSK_AUDIO_VOICES]; /* mixer: last finished generation per slot */
     atomic_uint start_gen[OSK_AUDIO_VOICES]; /* mixer: last generation that reached PLAY per slot */
+    atomic_uint level[OSK_AUDIO_VOICES];     /* mixer: OSK_SCAT_VOICE peak of the last grain, 0..32767 (issue 4 lip sync) */
     struct { u64 key; f32 seconds; } dur_cache[OSK_AUDIO_DUR_CACHE]; /* main thread: clip durations */
     u32 dur_reads; /* main thread: header reads done by osk_audio_clip_duration */
     OskVoice music;

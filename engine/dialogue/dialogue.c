@@ -751,6 +751,14 @@ void osk_dialogue_end(void) {
 
 int osk_dialogue_active(void) { return D.state != ST_IDLE; }
 
+u32 osk_dialogue_voices(u32 *speakers, u32 *voices, u32 cap) { /* issue 4: lip sync */
+    u32 n = 0;
+    if (D.state != ST_IDLE && D.voice && D.speaker && n < cap) speakers[n] = D.speaker, voices[n++] = D.voice;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech) && n < cap; i++)
+        if (D.speech[i].speaker && D.speech[i].voice) speakers[n] = D.speech[i].speaker, voices[n++] = D.speech[i].voice;
+    return n;
+}
+
 int osk_dialogue_choose(u32 index) {
     if (D.state != ST_CHOOSING || index >= D.view.nchoices) return 0;
     u32 topic = D.view.choice_topic[index];
