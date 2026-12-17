@@ -1,0 +1,386 @@
+/* engine/app/app_physics: see app_physics.h. */
+#include "app/app_physics.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <osk/hash.h>
+#include <osk/physics.h>
+#include <osk/world.h>
+
+#include "asset/pak.h"
+#include "core/log.h"
+#include "core/profile.h"
+#include "game/physics.h"
+#include "inventory/inventory.h"
+#include "world/world.h"
+
+#define CAND_MAX 3072u    /* loose things in the loaded cells */
+#define NEAR_MAX 256u     /* of those, near the player (re-gathered every NEAR_EVERY frames) */
+#define NEAR_RADIUS 2600.f
+#define NEAR_EVERY 8u
+#define MOVED_MAX OSK_WORLD_PHYS_REFS
+#define CHARS_MAX 16u
+
+typedef struct Cand {
+    u32 cell_id, ref_index;
+    u32 cell_form, ref_form;
+    const OskPhysBody *def;
+    f32 c[3], r;          /* placement sphere */
+    s32 moved;            /* index into M.mv, -1 = at its placement */
+} Cand;
+
+typedef struct Moved {
+    u32 cell_form, ref_form;
+    u32 cand;             /* index into M.cand + 1 while its cell is loaded, 0 = not loaded */
+    u32 body;             /* physics handle, 0 = none (asleep and its slot given away: it lies at `world`) */
+    f32 world[12];        /* object -> world, scale included */
+    u8 off;               /* left its placement (drawn at `world`) */
+} Moved;
+
+static struct {
+    void *payload;
+    u32 size;
+    int ok;
+    Cand cand[CAND_MAX];
+    u32 ncand;
+    u32 near[NEAR_MAX];
+    u32 nnear;
+    Moved mv[MOVED_MAX];
+    u32 nmv;
+    OskPhysChar ch[CHARS_MAX];
+    u32 nch;
+    u32 frame;
+    AppPhysStats st;
+    u32 overflow_logged;
+} M;
+
+static void *load_payload(u64 key, u32 *size_out) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    if (!e) return NULL;
+    void *p = malloc(e->size + 16);
+    if (!p) return NULL;
+    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) {
+        free(p);
+        return NULL;
+    }
+    *size_out = e->size;
+    return p;
+}
+
+static void impact(void *user, u32 h, u64 body_user, const f32 at[3], f32 speed, u32 material) {
+    (void)user, (void)h, (void)body_user, (void)at, (void)speed, (void)material; /* sounds: app_phys_set_impact_sound */
+}
+
+void app_phys_init(void) {
+    app_phys_shutdown();
+    M.payload = load_payload(osk_path_key(OSK_PHYSICS_KEY_PATH), &M.size);
+    M.ok = M.payload && osk_phys_set_table(M.payload, M.size);
+    osk_phys_set_impact_fn(impact, NULL);
+    if (M.ok) OSK_LOGI("physics: %u movable meshes (%u KB)", (unsigned)osk_phys_def_count(), (unsigned)(M.size >> 10));
+    else {
+        OSK_LOGW("physics: no physics.osk, loose things stay where they are placed");
+        free(M.payload);
+        M.payload = NULL;
+    }
+}
+
+void app_phys_shutdown(void) {
+    osk_phys_clear();
+    osk_phys_set_table(NULL, 0);
+    free(M.payload);
+    memset(&M, 0, sizeof M);
+}
+
+void app_phys_reset(void) {
+    osk_phys_clear();
+    M.nmv = 0;
+    for (u32 i = 0; i < M.ncand; i++) M.cand[i].moved = -1;
+    osk_world_set_phys_refs(NULL, 0);
+}
+
+/* ------------------------------------------------------------------ candidates */
+static s32 moved_find(u32 ref_form) {
+    for (u32 i = 0; i < M.nmv; i++)
+        if (M.mv[i].ref_form == ref_form) return (s32)i;
+    return -1;
+}
+
+static void moved_drop(u32 i) {
+    Moved *m = &M.mv[i];
+    if (m->body) osk_phys_remove(m->body);
+    if (m->cand) M.cand[m->cand - 1].moved = -1;
+    if (i != --M.nmv) {
+        M.mv[i] = M.mv[M.nmv];
+        if (M.mv[i].cand) M.cand[M.mv[i].cand - 1].moved = (s32)i;
+    }
+}
+
+void app_phys_cell_event(int event, const OskWorldCell *c) {
+    if (!M.ok || !c) return;
+    /* the cell's entries go (also on READY: the id may be reused) */
+    u32 w = 0;
+    for (u32 i = 0; i < M.ncand; i++) {
+        Cand *k = &M.cand[i];
+        if (k->cell_id == c->id) {
+            if (k->moved >= 0) { /* it stays where it lies, unloaded: no body, no draw */
+                Moved *m = &M.mv[k->moved];
+                if (m->body) osk_phys_remove(m->body);
+                m->body = 0, m->cand = 0;
+            }
+            continue;
+        }
+        if (w != i) {
+            M.cand[w] = *k;
+            if (k->moved >= 0) M.mv[k->moved].cand = w + 1;
+        }
+        w++;
+    }
+    M.ncand = w;
+    M.nnear = 0, M.frame = 0; /* gathered again */
+    if (event != OSK_WORLD_CELL_READY) return;
+    for (u32 i = 0; i < c->ref_count; i++) {
+        const OskCellRef *r = &c->refs[i];
+        if ((r->flags & (OSK_REFF_MARKER | OSK_REFF_BATCHED)) || r->mesh_index >= c->mesh_count || !(r->sphere[3] > 0.f)) continue;
+        if (!osk_witems_ref_candidate(r)) continue; /* Skyrim simulates loose items; placed statics stay put */
+        const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]);
+        if (!def) continue;
+        if (M.ncand >= CAND_MAX) {
+            if (!M.overflow_logged++) OSK_LOGW("physics: more than %u loose things loaded", CAND_MAX);
+            break;
+        }
+        Cand *k = &M.cand[M.ncand++];
+        k->cell_id = c->id, k->ref_index = i;
+        k->cell_form = c->form_id, k->ref_form = r->form_id;
+        k->def = def;
+        memcpy(k->c, r->sphere, 12);
+        k->r = r->sphere[3];
+        k->moved = moved_find(r->form_id);
+        if (k->moved >= 0) M.mv[k->moved].cand = M.ncand;
+    }
+}
+
+/* ------------------------------------------------------------------ bodies */
+static void ref_world(const Cand *k, f32 out[12]) {
+    const OskWorldCell *c = osk_world_cell(k->cell_id);
+    if (c && k->ref_index < c->ref_count) memcpy(out, c->refs[k->ref_index].world, 48);
+}
+
+/* The body of candidate `ci` (made, asleep or awake, from where it lies). */
+static u32 body_of(u32 ci, int wake) {
+    Cand *k = &M.cand[ci];
+    if (k->moved < 0) {
+        if (M.nmv >= MOVED_MAX) { /* forget the oldest thing that lies still out of reach (back to its placement) */
+            u32 drop = MOVED_MAX;
+            for (u32 i = 0; i < M.nmv && drop == MOVED_MAX; i++)
+                if (!M.mv[i].cand) drop = i;
+            for (u32 i = 0; i < M.nmv && drop == MOVED_MAX; i++)
+                if (!M.mv[i].body || !osk_phys_awake(M.mv[i].body)) drop = i;
+            if (drop == MOVED_MAX) return 0;
+            moved_drop(drop);
+        }
+        Moved *m = &M.mv[M.nmv];
+        memset(m, 0, sizeof *m);
+        m->cell_form = k->cell_form, m->ref_form = k->ref_form;
+        m->cand = ci + 1;
+        ref_world(k, m->world);
+        k->moved = (s32)M.nmv++;
+    }
+    Moved *m = &M.mv[k->moved];
+    if (m->body && osk_phys_user(m->body) != (u64)k->ref_form) m->body = 0; /* its slot went to another */
+    if (!m->body) m->body = osk_phys_add(k->def, m->world, (u64)k->ref_form, wake);
+    else if (wake) osk_phys_spin(m->body, (const f32[3]){0, 0, 0}); /* wakes it */
+    return m->body;
+}
+
+void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]) {
+    if (M.nch >= CHARS_MAX) return;
+    OskPhysChar *c = &M.ch[M.nch++];
+    memcpy(c->feet, feet, 12);
+    c->radius = radius, c->height = height;
+    memcpy(c->vel, vel, 12);
+}
+
+static void gather_near(const f32 p[3]) {
+    M.nnear = 0;
+    for (u32 i = 0; i < M.ncand && M.nnear < NEAR_MAX; i++) {
+        const Cand *k = &M.cand[i];
+        const f32 dx = k->c[0] - p[0], dy = k->c[1] - p[1], dz = k->c[2] - p[2], r = NEAR_RADIUS + k->r;
+        if (dx * dx + dy * dy + dz * dz < r * r) M.near[M.nnear++] = i;
+    }
+}
+
+/* Is `k` (or where it lies now) in reach of a moving character? */
+static int touched(const Cand *k) {
+    f32 c[3];
+    memcpy(c, k->c, 12);
+    if (k->moved >= 0 && M.mv[k->moved].off) {
+        const f32 *w = M.mv[k->moved].world;
+        c[0] = w[3], c[1] = w[7], c[2] = w[11];
+    }
+    for (u32 j = 0; j < M.nch; j++) {
+        const OskPhysChar *ch = &M.ch[j];
+        if (ch->vel[0] * ch->vel[0] + ch->vel[1] * ch->vel[1] < 25.f) continue;
+        const f32 dx = c[0] - ch->feet[0], dy = c[1] - ch->feet[1], rr = k->r + ch->radius + 16.f;
+        if (dx * dx + dy * dy > rr * rr) continue;
+        if (c[2] + k->r < ch->feet[2] - 8.f || c[2] - k->r > ch->feet[2] + ch->height) continue;
+        return 1;
+    }
+    return 0;
+}
+
+
+void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3]) {
+    const u64 t0 = osk_time_us();
+    if (!M.ok || !col) { M.nch = 0; return; }
+    OSK_ZONE_BEGIN("physics");
+    if (player_pos && (M.frame++ % NEAR_EVERY) == 0u) gather_near(player_pos);
+    /* characters walking into loose things: a body for each (asleep: the solver wakes it if the capsule really
+     * reaches it) */
+    if (dt > 0.f && M.nch)
+        for (u32 i = 0; i < M.nnear; i++) {
+            const Cand *k = &M.cand[M.near[i]];
+            if (k->moved >= 0 && M.mv[k->moved].body && osk_phys_user(M.mv[k->moved].body) == (u64)k->ref_form) continue;
+            if (touched(k)) body_of(M.near[i], 0);
+        }
+    const u64 t1 = osk_time_us();
+    osk_phys_step(col, dt, M.ch, M.nch);
+    M.st.step_us = (f32)(osk_time_us() - t1);
+    M.nch = 0;
+    /* where they are now: drawn there, picked there; taken ones are gone */
+    OskWorldPhysRef out[MOVED_MAX];
+    u32 n = 0;
+    for (u32 i = 0; i < M.nmv;) {
+        Moved *m = &M.mv[i];
+        if (osk_witems_is_taken(m->ref_form)) {
+            moved_drop(i);
+            continue;
+        }
+        if (m->body && osk_phys_user(m->body) != (u64)m->ref_form) m->body = 0;
+        if (m->body && osk_phys_awake(m->body)) {
+            osk_phys_matrix(m->body, m->world);
+            if (!m->off && m->cand) { /* moved at all? (a body that only woke and slept again is not "off") */
+                f32 rw[12] = {0};
+                ref_world(&M.cand[m->cand - 1], rw);
+                f32 d = 0.f;
+                for (int k = 0; k < 12; k++) d += fabsf(m->world[k] - rw[k]);
+                m->off = d > 0.5f;
+            }
+            if (m->off && m->cand) {
+                const Cand *k = &M.cand[m->cand - 1];
+                f32 rw[12] = {0}, lo[3], c[3];
+                ref_world(k, rw);
+                /* the pick sphere's centre goes along */
+                const f32 *pl = rw, d[3] = {k->c[0] - pl[3], k->c[1] - pl[7], k->c[2] - pl[11]};
+                const f32 s2 = pl[0] * pl[0] + pl[4] * pl[4] + pl[8] * pl[8];
+                for (int a = 0; a < 3; a++) lo[a] = (pl[a] * d[0] + pl[4 + a] * d[1] + pl[8 + a] * d[2]) / (s2 > 1e-8f ? s2 : 1.f);
+                for (int a = 0; a < 3; a++) c[a] = m->world[a * 4] * lo[0] + m->world[a * 4 + 1] * lo[1] + m->world[a * 4 + 2] * lo[2] + m->world[a * 4 + 3];
+                osk_witems_move_ref(k->cell_id, k->ref_index, c);
+            }
+        }
+        if (m->off && m->cand && n < MOVED_MAX) {
+            const Cand *k = &M.cand[m->cand - 1];
+            out[n].cell_id = k->cell_id, out[n].ref_index = k->ref_index;
+            memcpy(out[n].world, m->world, 48);
+            n++;
+        }
+        i++;
+    }
+    osk_world_set_phys_refs(out, n);
+    const OskPhysStats *ps = osk_phys_stats();
+    M.st.candidates = M.ncand, M.st.near = M.nnear, M.st.moved = n, M.st.bodies = ps->bodies, M.st.awake = ps->awake;
+    M.st.us = (f32)(osk_time_us() - t0);
+    OSK_ZONE_END();
+}
+
+/* ------------------------------------------------------------------ blows */
+static f32 lies_at(const Cand *k, f32 c[3]) {
+    memcpy(c, k->c, 12);
+    if (k->moved >= 0 && M.mv[k->moved].off) {
+        const f32 *w = M.mv[k->moved].world;
+        c[0] = w[3], c[1] = w[7], c[2] = w[11] + k->r * 0.5f;
+    }
+    return k->r;
+}
+
+u32 app_phys_blast(const f32 c[3], f32 radius, const f32 dir[3], f32 speed, f32 lift) {
+    if (!M.ok) return 0;
+    u32 hit = 0;
+    for (u32 i = 0; i < M.ncand; i++) {
+        const Cand *k = &M.cand[i];
+        f32 p[3];
+        lies_at(k, p);
+        f32 d[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]};
+        const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (l > radius + k->r) continue;
+        const u32 h = body_of(i, 1);
+        if (!h) continue;
+        /* the same push moves a heavy thing less (Havok takes it as an impulse); Skyrim's clutter is 0.1-50 kg */
+        const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f, mk = fminf(1.5f, fmaxf(0.15f, sqrtf(4.f / mass)));
+        const f32 f = speed * mk * (1.f - 0.5f * (l / (radius > 1.f ? radius : 1.f)));
+        f32 v[3];
+        if (dir) for (int a = 0; a < 3; a++) v[a] = dir[a] * f;
+        else {
+            const f32 il = l > 1e-3f ? 1.f / l : 0.f;
+            for (int a = 0; a < 3; a++) v[a] = d[a] * il * f;
+        }
+        v[2] += lift;
+        f32 at[3] = {p[0] - (dir ? dir[0] : d[0] / (l > 1e-3f ? l : 1.f)) * k->r * 0.3f, p[1], p[2] + k->r * 0.2f}; /* low and near side: it tumbles */
+        osk_phys_push(h, at, v);
+        hit++;
+    }
+    return hit;
+}
+
+u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f32 half, f32 speed, f32 lift) {
+    if (!M.ok || to_d <= from_d) return 0;
+    u32 hit = 0;
+    const f32 ch = cosf(half);
+    for (u32 i = 0; i < M.ncand; i++) {
+        const Cand *k = &M.cand[i];
+        f32 p[3];
+        lies_at(k, p);
+        const f32 to[3] = {p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]};
+        const f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+        if (d <= from_d || d > to_d + k->r || d < 1.f) continue;
+        const f32 ca = (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) / d, widen = asinf(k->r < d ? k->r / d : 1.f);
+        if (ca < cosf(fminf(half + widen, 3.1f)) && ca < ch) continue;
+        const u32 h = body_of(i, 1);
+        if (!h) continue;
+        const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f, mk = fminf(1.5f, fmaxf(0.15f, sqrtf(4.f / mass)));
+        /* along the wave, spreading from its axis, nearer ones harder */
+        const f32 f = speed * mk * (1.f - 0.4f * fminf(1.f, d / (to_d > 1.f ? to_d : 1.f)));
+        f32 v[3];
+        for (int a = 0; a < 3; a++) v[a] = (dir[a] * 0.7f + to[a] / d * 0.3f) * f;
+        v[2] += lift * mk;
+        const f32 at[3] = {p[0] - dir[0] * k->r * 0.3f, p[1] - dir[1] * k->r * 0.3f, p[2] + k->r * 0.3f};
+        osk_phys_push(h, at, v);
+        hit++;
+    }
+    return hit;
+}
+
+int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach) {
+    if (!M.ok) return 0;
+    s32 best = -1;
+    f32 bd = 1e30f;
+    for (u32 i = 0; i < M.ncand; i++) {
+        f32 p[3];
+        const f32 r = lies_at(&M.cand[i], p);
+        const f32 dx = p[0] - at[0], dy = p[1] - at[1], dz = p[2] - at[2], d = sqrtf(dx * dx + dy * dy + dz * dz) - r;
+        if (d < reach && d < bd) bd = d, best = (s32)i;
+    }
+    if (best < 0) return 0;
+    const u32 h = body_of((u32)best, 1);
+    if (!h) return 0;
+    /* a blow carries a share of the striking thing's momentum: Skyrim's arrows knock a cup off a table, not across
+     * the room */
+    const f32 mass = M.cand[best].def->mass > 0.1f ? M.cand[best].def->mass : 0.1f, k = fminf(0.6f, 0.35f * sqrtf(2.f / mass));
+    const f32 v[3] = {vel[0] * k, vel[1] * k, vel[2] * k + 40.f};
+    osk_phys_push(h, at, v);
+    return 1;
+}
+
+void app_phys_stats(AppPhysStats *out) { *out = M.st; }

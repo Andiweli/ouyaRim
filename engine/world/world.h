@@ -396,6 +396,12 @@ int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
  * while it is not empty, with count 0 to clear. Only persistent refs of the open worldspace are found. */
 typedef struct OskWorldMovedRef { u32 form_id; f32 pos[3], rot[3]; } OskWorldMovedRef;
 void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count);
+/* Refs the physics moved (engine/app/app_physics.c): drawn at `world` (object -> world, the placement's scale included)
+ * instead of their placement, which is hidden from the draws and the shadow casters. Keyed by ready cell id and
+ * OskCellRef index; batched refs are ignored. Replaces the list; call every frame while it is not empty. */
+#define OSK_WORLD_PHYS_REFS 256
+typedef struct OskWorldPhysRef { u32 cell_id, ref_index; f32 world[12]; } OskWorldPhysRef;
+void osk_world_set_phys_refs(const OskWorldPhysRef *refs, u32 count);
 /* Doors that stand open or swing: each is drawn as these meshes instead of its placement, as soon as all of them are
  * loaded. Replaces the list (max OSK_WORLD_DOORS); call every frame. */
 #define OSK_WORLD_DOORS 24

@@ -46,7 +46,10 @@ typedef struct OskPhysChar {
 
 typedef struct OskPhysStats {
     u32 bodies, awake, contacts, tris, woke, slept;
-    f32 us; /* last step */
+    u32 kept;                /* triangles near enough to test corners against */
+    u32 reused;              /* bodies that kept last frame's contact planes (they hardly moved) */
+    f32 us;                  /* last step */
+    f32 gather_us, find_us;  /* of which: triangles gathered, contact planes found */
 } OskPhysStats;
 
 /* Steps the awake bodies by dt (s). Impacts (a body hitting something faster than ~150 units/s) are reported. */

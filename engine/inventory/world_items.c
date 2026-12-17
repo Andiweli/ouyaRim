@@ -129,6 +129,15 @@ void osk_witems_cell_event(int ready, const OskWorldCell *c) {
     W.st.last_index_us = (u32)(osk_time_us() - t0);
 }
 
+/* The physics moved a ref: its pick sphere goes along (until the cell is indexed again). */
+void osk_witems_move_ref(u32 cell_id, u32 ref_index, const f32 c[3]) {
+    for (u32 i = 0; i < W.nidx; i++)
+        if (W.idx[i].cell_id == cell_id && W.idx[i].ref_index == ref_index) {
+            memcpy(W.idx[i].sphere, c, 12);
+            return;
+        }
+}
+
 /* ------------------------------------------------------------------ picking */
 void osk_witems_set_player(const f32 pos[3], f32 heading, u32 world, u32 cell) {
     memcpy(W.player_pos, pos, sizeof W.player_pos);

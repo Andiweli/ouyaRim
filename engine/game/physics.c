@@ -33,6 +33,8 @@ typedef struct Body {
     f32 x[3], q[4], v[3], w[3];
     f32 px[3], pq[4];
     f32 fx[3], fq[4];   /* where it was when the frame began (rest is judged by the whole frame) */
+    f32 cx[3], cq[4];   /* where it was when its contact planes were found */
+    u8 cage;            /* frames since */
     f32 im, ii[3];      /* inverse mass, inverse principal moments (inertia frame) */
     f32 rot[9];         /* inertia frame -> object space */
     f32 com[3];         /* object space */
@@ -182,7 +184,7 @@ static void make_room(void) {
 static void wake(Body *b) {
     if (b->awake) return;
     make_room();
-    b->awake = 1, b->still = 0.f, b->age = 0.f;
+    b->awake = 1, b->still = 0.f, b->age = 0.f, b->cage = 0;
     P.st.woke++;
 }
 
@@ -363,38 +365,54 @@ static void corner_world(const Body *b, const f32 R[9], u32 i, f32 r[3], f32 p[3
 
 /* Contact planes for b's corners from the triangles near it (once a frame). */
 static void find_contacts(Body *b, const OskCollisionWorld *col, f32 dt) {
-    f32 R[9];
-    q_to_mat(b->q, R);
+    f32 Rm[9];
+    q_to_mat(b->q, Rm);
     const f32 sp = sqrtf(dot3(b->v, b->v)) + sqrtf(dot3(b->w, b->w)) * b->r, reach = sp * dt + SPEC + b->rr;
     f32 mn[3], mx[3];
     for (int k = 0; k < 3; k++) mn[k] = b->x[k] - b->r - reach, mx[k] = b->x[k] + b->r + reach;
     mn[2] -= GRAVITY * dt * dt;
+    const u64 g0 = osk_time_us();
     const u32 nt = osk_collision_gather(col, mn, mx, P.tris, MAX_TRIS);
+    P.st.gather_us += (f32)(osk_time_us() - g0);
     P.st.tris += nt;
+    /* triangles whose plane passes within reach of the body's bounding sphere, and whose box meets it: the few that
+     * matter (a bucket of a building's mesh brings hundreds that do not) */
+    const f32 R = b->r + reach + b->rr;
+    u32 keep = 0;
     for (u32 t = 0; t < nt; t++) {
         const f32 *a = P.tris[t].v[0], *bb = P.tris[t].v[1], *c = P.tris[t].v[2];
+        f32 lo[3], hi[3];
+        for (int k = 0; k < 3; k++) {
+            lo[k] = fminf(a[k], fminf(bb[k], c[k])) - 0.5f;
+            hi[k] = fmaxf(a[k], fmaxf(bb[k], c[k])) + 0.5f;
+        }
+        if (b->x[0] + R < lo[0] || b->x[0] - R > hi[0] || b->x[1] + R < lo[1] || b->x[1] - R > hi[1] ||
+            b->x[2] + R + GRAVITY * dt * dt < lo[2] || b->x[2] - R - GRAVITY * dt * dt > hi[2])
+            continue;
         f32 e1[3] = {bb[0] - a[0], bb[1] - a[1], bb[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]}, n[3];
         cross3(e1, e2, n);
-        if (norm3(n) < 1e-6f) { P.tpl[t][3] = NAN; continue; }
+        if (norm3(n) < 1e-6f) continue;
+        const f32 dpl = dot3(n, a), sx = dot3(n, b->x) - dpl;
+        if (sx > R || sx < -R - 24.f) continue;
         if (P.tris[t].owner == OSK_COL_OWNER_NONE && n[2] < 0.f) n[0] = -n[0], n[1] = -n[1], n[2] = -n[2]; /* terrain faces up */
-        memcpy(P.tpl[t], n, 12);
-        P.tpl[t][3] = dot3(n, a);
-        for (int k = 0; k < 3; k++) {
-            P.tmn[t][k] = fminf(a[k], fminf(bb[k], c[k])) - 0.5f;
-            P.tmx[t][k] = fmaxf(a[k], fmaxf(bb[k], c[k])) + 0.5f;
-        }
+        if (keep != t) P.tris[keep] = P.tris[t];
+        memcpy(P.tpl[keep], n, 12);
+        P.tpl[keep][3] = dot3(n, a);
+        memcpy(P.tmn[keep], lo, 12), memcpy(P.tmx[keep], hi, 12);
+        keep++;
     }
     b->pmask = 0;
+    P.st.kept += keep;
+    if (!keep) return;
     for (u32 i = 0; i < b->nc; i++) {
         f32 r[3], p[3], vc[3];
-        corner_world(b, R, i, r, p);
+        corner_world(b, Rm, i, r, p);
         cross3(b->w, r, vc);
         for (int k = 0; k < 3; k++) vc[k] += b->v[k];
         vc[2] -= GRAVITY * dt;
         const f32 cr = sqrtf(dot3(vc, vc)) * dt + SPEC + b->rr;
         f32 best = 1e30f;
-        for (u32 t = 0; t < nt; t++) {
-            if (P.tpl[t][3] != P.tpl[t][3]) continue;
+        for (u32 t = 0; t < keep; t++) {
             if (p[0] + cr < P.tmn[t][0] || p[0] - cr > P.tmx[t][0] || p[1] + cr < P.tmn[t][1] || p[1] - cr > P.tmx[t][1] ||
                 p[2] + cr < P.tmn[t][2] || p[2] - cr > P.tmx[t][2])
                 continue;
@@ -414,7 +432,7 @@ static void find_contacts(Body *b, const OskCollisionWorld *col, f32 dt) {
             for (int e = 0; e < 3 && !out; e++) {
                 const f32 *u = vv[e], *w = vv[(e + 1) % 3];
                 f32 ed[3] = {w[0] - u[0], w[1] - u[1], w[2] - u[2]}, en[3], uq[3] = {q[0] - u[0], q[1] - u[1], q[2] - u[2]};
-                cross3(ed, n, en); /* points out of the triangle for the n we use (either winding: check sign) */
+                cross3(ed, n, en);
                 const f32 l = norm3(en);
                 if (l < 1e-6f) { out = 1; break; }
                 const f32 dist = dot3(en, uq);
@@ -612,6 +630,8 @@ static void contacts(Body *b, f32 h, u32 pass) {
 void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *chars, u32 nchar) {
     const u64 t0 = osk_time_us();
     P.st.contacts = P.st.tris = 0;
+    P.st.gather_us = P.st.find_us = 0.f;
+    P.st.kept = P.st.reused = 0;
     if (dt <= 0.f || !col) return;
     if (dt > 0.1f) dt = 0.1f;
     /* sleeping bodies a character walks into wake */
@@ -632,7 +652,20 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         n_awake++;
         memcpy(b->fx, b->x, sizeof b->fx), memcpy(b->fq, b->q, sizeof b->fq);
         b->touch = 0;
-        find_contacts(b, col, dt);
+        /* the world does not move: planes found while it lies (nearly) where it is now still hold, for a few frames */
+        const f32 dx = b->x[0] - b->cx[0], dy = b->x[1] - b->cx[1], dz = b->x[2] - b->cx[2];
+        const f32 cqd = fabsf(b->q[0] * b->cq[0] + b->q[1] * b->cq[1] + b->q[2] * b->cq[2] + b->q[3] * b->cq[3]);
+        const f32 spd2 = dot3(b->v, b->v) * dt * dt;
+        if (b->cage && b->cage < 6 && dx * dx + dy * dy + dz * dz < 0.5f && spd2 < 0.25f && cqd > 0.99995f) {
+            b->cage++;
+            P.st.reused++;
+        } else {
+            const u64 f0 = osk_time_us();
+            find_contacts(b, col, dt);
+            P.st.find_us += (f32)(osk_time_us() - f0);
+            memcpy(b->cx, b->x, sizeof b->cx), memcpy(b->cq, b->q, sizeof b->cq);
+            b->cage = 1;
+        }
         for (u32 k = 0; k < b->nc; k++) P.st.contacts += (b->pmask >> k) & 1u;
     }
     P.carry += dt;

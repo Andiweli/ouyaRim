@@ -1,5 +1,6 @@
 /* App glue for engine/magic (Agent M1). See app_magic.h. */
 #include "app/app_magic.h"
+#include "app/app_physics.h"
 #include "app/app.h"
 
 #include <osk/records.h>
@@ -821,6 +822,34 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     if (M.m.shout) for (int k = 0; k < 3; k++) art_check(&M.m.shout->spells[k]);
     osk_magic_update(&M.m, &in);
     art_frame(&M.m, in.ready);
+    { /* loose things: a shout's wave throws what its front passes, a bolt knocks what it strikes, a blast scatters */
+        static f32 travel[OSK_MAGIC_MAX_PROJ];
+        static u8 live[OSK_MAGIC_MAX_PROJ];
+        for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
+            const OskMagicProjectile *p = &M.m.proj[i];
+            if (p->live && !live[i]) travel[i] = 0.f;
+            if ((p->live || live[i]) && p->spell) {
+                const OskMagicSpell *s = p->spell;
+                f32 push = 0.f; /* the stagger's knockback speed (magic.c: magnitude * impact force * 8) */
+                for (u32 e = 0; e < s->effect_count; e++)
+                    if (s->effects[e].archetype == OSK_MGEF_ARCH_STAGGER)
+                        push = fmaxf(push, s->effects[e].magnitude * (s->proj.impact_force > 0.f ? s->proj.impact_force : 10.f) * 8.f);
+                if (p->kind == 1 && push > 0.f) {
+                    const f32 half = (s->proj.cone_spread > 0.f ? s->proj.cone_spread : 15.f) * 0.0174533f;
+                    app_phys_wave(p->origin, p->dir, travel[i], p->travelled, half, push * 2.5f, push * 0.6f);
+                } else if (p->kind == 0 && !p->live && live[i] && p->struck) {
+                    const f32 sp = s->proj.speed > 0.f ? s->proj.speed : 1500.f;
+                    if (s->art_expl) app_phys_blast(p->pos, 192.f, NULL, 520.f + push, 220.f);
+                    else {
+                        const f32 v[3] = {p->dir[0] * sp * 0.15f, p->dir[1] * sp * 0.15f, p->dir[2] * sp * 0.15f};
+                        app_phys_hit(p->pos, v, 28.f);
+                    }
+                }
+                travel[i] = p->travelled;
+            }
+            live[i] = p->live;
+        }
+    }
     /* issue #4: the player's shout words (VoicePowers lines of their race's voice type), as in the original: a held shout
      * says its first word drawn out ("Fus...") as it passes the second word, the release says the rest */
     if (M.m.shout_hold <= 0.f) M.shout_long_said = 0;

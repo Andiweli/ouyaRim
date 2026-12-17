@@ -278,6 +278,8 @@ void osk_witems_reset(void);              /* clears the taken set, dropped items
 void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
 /* engine/world candidate predicate: 1 when the ref is a pickable item (world then asks the ref-state callback). */
 int osk_witems_ref_candidate(const struct OskCellRef *r);
+/* The physics moved ref `ref_index` of ready cell `cell_id`: its pick sphere centre is now `c`. */
+void osk_witems_move_ref(u32 cell_id, u32 ref_index, const f32 c[3]);
 /* Kind (> 0, OskWorldItemTarget.kind) of a base form the player can use, 0 = not such a thing. Set before cells load. */
 void osk_witems_set_use_fn(u8 (*fn)(u32 base));
 int osk_witems_is_taken(u32 ref);

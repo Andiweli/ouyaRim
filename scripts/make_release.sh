@@ -79,7 +79,7 @@ done
 
 step "converters (universal: arm64 + x86_64, macOS 12+)"
 TOOLS="osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
-osk-combatsnd osk-collision osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance osk-snow
+osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance osk-snow
 osk-effpal osk-particles osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh osk-pvs
 osk-actorlod osk-textail osk-pakorder osk-bsa osk-nifdump"
 HB="$ROOT/build/release-host"

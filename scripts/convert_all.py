@@ -43,7 +43,7 @@ EXE = ".exe" if WINDOWS else ""
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
 STAGES = ("records scripts questai env world anims actors player meshes world2 lodblk collision navmesh chargen audio "
-          "voices doors effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs").split()
+          "voices doors effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 STAGE_DESC = {
     "records": "Game records: items, people, factions, dialogue",
@@ -58,6 +58,7 @@ STAGE_DESC = {
     "world2": "The world again, with the real model bounds",
     "lodblk": "Distant land and objects",
     "collision": "Collision",
+    "physics": "Rigid bodies of the loose things (physics)",
     "navmesh": "Navigation meshes",
     "chargen": "Character creation",
     "audio": "Sounds, music, main-quest voices (needs ffmpeg)",
@@ -79,7 +80,7 @@ UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu f
              "sleepwaitmenu startmenu statsmenu titles trainingmenu tweenmenu").split()
 WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk cellwater.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
-osk-combatsnd osk-collision osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
+osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
 osk-snow osk-effpal osk-particles osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
 osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # The paks the game mounts after textures.osk that hold meshes or textures, in its mount order (engine/app/app.c, then
@@ -114,6 +115,7 @@ def stage_outs(s, extra_voices=True):
         "meshes": "meshes.osk textures.osk",
         "lodblk": "meshes_lodblk.osk",
         "collision": "collision.osk",
+        "physics": "physics.osk",
         "navmesh": "navmesh.osk navroute.osk",
         "chargen": "chargen.osk chargen_tex.osk",
         "audio": "sounds.osk music.osk voices.osk soundscape.osk",
@@ -495,6 +497,10 @@ class Converter:
         self.run(self.t("osk-collision"), "--outdir", self.out, "--data", self.data, *self.mesh_lists(), "--out",
                  self.o("collision.osk.tmp"), *self.th)
         self.publish("collision.osk")
+
+    def stage_physics(self):
+        self.run(self.t("osk-physics"), "--data", self.data, *self.mesh_lists(), "--out", self.o("physics.osk.tmp"), *self.th)
+        self.publish("physics.osk")
 
     def stage_navmesh(self):
         WA = ["--world", "Tamriel:-128:127:-128:127"]

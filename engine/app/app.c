@@ -7,6 +7,8 @@
 #include "app/strike_sounds.h"
 #include "app/mover_shadows.h"
 #include "app/app_magic.h" /* M1 */
+#include "app/app_physics.h"
+#include "game/physics.h"
 #include "app/quality.h"   /* T-M3 */
 #include "world/light_slots.h"
 
@@ -709,10 +711,95 @@ static void scol_listener(void *user, int event, const OskWorldCell *c) {
 
 /* World cell listener (one per world): static collision + soundscape interior attach/detach. */
 static void swing_cell_event(int event, const OskWorldCell *c);
+/* Characters for the physics (the player, the NPCs near him that live and walk) and its step. Their velocities come
+ * from where they were last frame. */
+static int app_paused(void);
+static void phys_frame(f32 dt) {
+    static struct { u32 ref; f32 pos[3]; } last[32];
+    static u32 nlast;
+    const int paused = app_paused();
+    if (!paused && A.camera.mode != OSK_CAMERA_FREE) {
+        const OskGameSettings *gs = A.player.settings;
+        app_phys_char(A.player.pos, gs ? gs->radius : 22.f, gs ? gs->height : 128.f, A.player.vel);
+    }
+    if (!paused && dt > 0.f) {
+        OskActorState as[64];
+        const u32 na = osk_actors_list(as, 64);
+        u32 nl = 0;
+        static struct { u32 ref; f32 pos[3]; } now[32];
+        for (u32 i = 0; i < na && nl < 32; i++) {
+            if (!as[i].loaded || as[i].dead || !(as[i].cap_radius > 0.f)) continue;
+            const f32 dx = as[i].pos[0] - A.player.pos[0], dy = as[i].pos[1] - A.player.pos[1];
+            if (dx * dx + dy * dy > 2600.f * 2600.f) continue;
+            now[nl].ref = as[i].ref_id;
+            memcpy(now[nl].pos, as[i].pos, 12);
+            f32 v[3] = {0, 0, 0};
+            for (u32 k = 0; k < nlast; k++)
+                if (last[k].ref == as[i].ref_id) {
+                    for (int a = 0; a < 3; a++) v[a] = (as[i].pos[a] - last[k].pos[a]) / dt;
+                    break;
+                }
+            if (v[0] * v[0] + v[1] * v[1] > 2000.f * 2000.f) v[0] = v[1] = v[2] = 0.f; /* a teleport */
+            app_phys_char(as[i].pos, as[i].cap_radius, as[i].cap_height, v);
+            nl++;
+        }
+        memcpy(last, now, sizeof(now[0]) * nl);
+        nlast = nl;
+    }
+    { /* physblast.txt "PERIOD [RADIUS [SPEED]]" (captures, stress): every PERIOD s everything loose about the player is
+       * thrown, as by a blast at his feet */
+        static int read;
+        static f32 period, radius = 900.f, speed = 600.f, t;
+        if (!read) {
+            read = 1;
+            char path[512];
+            snprintf(path, sizeof path, "%sphysblast.txt", A.cfg.data_root);
+            FILE *f = fopen(path, "rb");
+            if (f) {
+                float a = 0, b = 900, c = 600;
+                if (fscanf(f, "%f %f %f", &a, &b, &c) >= 1) period = a, radius = b, speed = c;
+                fclose(f);
+                OSK_LOGI("physics: physblast every %.1f s, radius %.0f, %.0f units/s", (double)period, (double)radius, (double)speed);
+            }
+        }
+        if (period > 0.f && !paused && (t += dt) >= period) {
+            t = 0.f;
+            const u32 n = app_phys_blast(A.player.pos, radius, NULL, speed, speed * 0.5f);
+            OSK_LOGI("physics: physblast threw %u things", (unsigned)n);
+        }
+    }
+    app_phys_frame(A.col, paused ? 0.f : dt, A.player.pos);
+    { /* every 10 s: what the physics did */
+        static f32 t, worst, worst_step;
+        static u32 most;
+        AppPhysStats ps;
+        app_phys_stats(&ps);
+        if (ps.step_us > worst_step) {
+            const OskPhysStats *pst = osk_phys_stats();
+            if (ps.step_us > 200.f)
+                OSK_LOGI("physics: slow step %.0f us: awake %u tris %u kept %u contacts %u gather %.0f find %.0f", (double)ps.step_us, ps.awake, pst->tris, pst->kept,
+                         pst->contacts, (double)pst->gather_us, (double)pst->find_us);
+        }
+        worst = fmaxf(worst, ps.us), worst_step = fmaxf(worst_step, ps.step_us);
+        if (ps.awake > most) most = ps.awake;
+        if ((t += dt) >= 10.f) {
+            t = 0.f;
+            const OskPhysStats *pst = osk_phys_stats();
+            if (ps.candidates)
+                OSK_LOGI("physics: last step %u tris %u contacts, gather %.0f us find %.0f us", pst->tris, pst->contacts, (double)pst->gather_us, (double)pst->find_us);
+            if (ps.candidates)
+                OSK_LOGI("physics: loose %u (near %u) | moved %u bodies %u awake %u (most %u) | frame %.0f us (worst %.0f, step %.0f)",
+                         ps.candidates, ps.near, ps.moved, ps.bodies, ps.awake, most, (double)ps.us, (double)worst, (double)worst_step);
+            worst = worst_step = 0.f, most = 0;
+        }
+    }
+}
+
 static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
     scol_listener(user, event, c);
     swing_cell_event(event, c);
     osk_witems_cell_event(event == OSK_WORLD_CELL_READY, c); /* I1: pickable item / container index */
+    app_phys_cell_event(event, c);                            /* loose things as rigid bodies */
     osk_particles_cell_event(event, c);                       /* T-PARTICLES: refs with particle systems */
     if (c->interior) {
         if (event == OSK_WORLD_CELL_READY) osk_soundscape_on_cell_attached(c->form_id);
@@ -3218,6 +3305,8 @@ static int cb_arrow_hit(void *user, const OskArrowHit *h) {
     if (h->wall) {
         u16 m = osk_strike_mat_of(A.col, h->wall);
         osk_strike_hit(osk_strike_arrow_set(), m != OSK_CSND_NONE ? m : osk_strike_plain(h->wall->terrain), h->pos, 1.f);
+        const f32 v[3] = {h->dir[0] * OSK_ARROW_SPEED, h->dir[1] * OSK_ARROW_SPEED, h->dir[2] * OSK_ARROW_SPEED};
+        app_phys_hit(h->pos, v, 20.f); /* the cup on the table it struck beside */
         return 1;
     }
     CB.by_arrow = 1;
@@ -3600,6 +3689,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         { /* T-QUEST8: what breaks in front of the player (the swing hit nobody) */
             const f32 qd[2] = {sinf(A.player.heading), cosf(A.player.heading)};
             if (osk_quest_app_sys()) osk_quest_swing_object(osk_quest_app_sys(), A.player.pos, qd, osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f);
+            /* and what lies loose there is knocked along the swing */
+            const f32 reach = osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.75f;
+            const f32 at[3] = {A.player.pos[0] + qd[0] * reach, A.player.pos[1] + qd[1] * reach, A.player.pos[2] + 70.f};
+            const f32 sv = CB.swing_power ? 420.f : 260.f, v[3] = {qd[0] * sv + qd[1] * sv * 0.5f, qd[1] * sv - qd[0] * sv * 0.5f, 60.f};
+            app_phys_hit(at, v, reach * 0.6f);
         }
         osk_combat_arc_hits(o, A.player.heading, osk_pcombat_reach(&CB.pc, &CB.gmst), 0.87f, CB.caps, CB.cap_n, hit);
         cb_apply_hits(hit, CB.swing_power);
@@ -6665,6 +6759,7 @@ static void items_load(const OskSaveImage *img) {
     s_books.n = !read ? 0 : sz / 4u < OSK_ARRAY_COUNT(s_books.form) ? sz / 4u : (u32)OSK_ARRAY_COUNT(s_books.form);
     if (s_books.n) memcpy(s_books.form, read, s_books.n * 4);
     osk_witems_reset(); /* taken set, dropped piles, container store */
+    app_phys_reset();   /* everything loose back where it was placed */
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MADE, &sz, NULL);
     osk_made_reset();
     if (p && osk_made_load(p, sz) != OSK_OK) OSK_LOGW("items: MADE chunk invalid (ignored)");
@@ -7108,6 +7203,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     mount("collision.osk");      /* OSKH static collision (B4) */
+    { /* rigid bodies of the loose things (osk-physics); optional */
+        char path[512];
+        snprintf(path, sizeof path, "%sphysics.osk", A.cfg.data_root);
+        if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s", path);
+    }
 
     OskStreamConfig sc;
     osk_stream_default_config(&sc);
@@ -7234,6 +7334,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     A.col_mem = malloc(col_bytes);
     A.col = A.col_mem ? osk_collision_world_init(A.col_mem, col_bytes, &cc) : NULL;
     if (!A.col) { OSK_LOGE("app: collision world alloc failed (%u bytes)", (unsigned)col_bytes); return OSK_ERR_NOMEM; }
+    app_phys_init(); /* physics.osk (mounted above) */
     osk_collision_set_exterior(A.col, 1);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     osk_sunmap_init();
@@ -7883,6 +7984,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
+    phys_frame(dt);      /* loose things: shoved, thrown, fallen */
     osk_world_build_draws(&F->view, &F->draws);
     if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, 1650.0f, &F->draws);
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior);
@@ -7992,6 +8094,7 @@ void osk_app_shutdown(void) {
     for (u32 i = 0; i < SKY_TEX_SLOTS; i++) /* T-SKY cloud, star and moon textures */
         if (A.sky_cache[i].res) osk_res_release(A.sky_cache[i].res), A.sky_cache[i].res = 0;
     items_shutdown();
+    app_phys_shutdown();
     combat_shutdown();
     app_chargen_shutdown(); /* after the body: the morphed meshes' last references */
     osk_actors_shutdown();
