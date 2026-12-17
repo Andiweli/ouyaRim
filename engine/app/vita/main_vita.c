@@ -1101,8 +1101,8 @@ int main(void) {
             fclose(qf);
         }
         osk_quality_parse(&Q, qf ? qt : "m3");
-        { /* Runtime A/B draw-distance multiplier: ux0:data/opensk/drawdist.txt ("1" = legacy m3, "10" = default 10x). */
-            f32 dd = Q.id == OSK_QUALITY_M3 ? 10.f : 1.f;
+        { /* Runtime A/B draw-distance multiplier: ux0:data/opensk/drawdist.txt, default 1, up to 10. */
+            f32 dd = 1.f;
             FILE *df = fopen("ux0:data/opensk/drawdist.txt", "r");
             if (df) {
                 char dt[32] = {0};

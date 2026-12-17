@@ -696,8 +696,8 @@ int main(int argc, char **argv) {
     /* T-M3 quality profile: OSK_QUALITY="m1" | "m2" | "m3" [key=value ...] (app/quality.h); absent = m1 */
     static OskQuality q;
     osk_quality_parse(&q, getenv("OSK_QUALITY"));
-    { /* Runtime A/B draw-distance multiplier: OSK_DRAWDIST or <data_root>/drawdist.txt ("1" = legacy, "10" = 10x). */
-        f32 dd = q.id == OSK_QUALITY_M3 ? 10.f : 1.f;
+    { /* Runtime A/B draw-distance multiplier: OSK_DRAWDIST or <data_root>/drawdist.txt ("1" = default, up to "10"). */
+        f32 dd = 1.f;
         const char *de = getenv("OSK_DRAWDIST");
         if (de && *de) {
             osk_quality_parse_drawdist(de, &dd);

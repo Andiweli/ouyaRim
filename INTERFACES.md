@@ -2101,9 +2101,10 @@ named new field/flag rather than changing existing layouts.
   - `physics.txt` / `OSK_PHYSICS` set to `0` turns physics off (for A/B runs).
 - **Ragdolls (`engine/actor/ragdoll.c`):** ground friction `MU` is 0.632, Havok's mix of the body's 0.8 and the
   world's 0.5.
-- **Draw distance:** `drawdist.txt` / `OSK_DRAWDIST` sets a multiplier: 1 is the old reach, up to 10, default 10
-  (`engine/app/quality.h`). Its cost was measured with the compacted far LOD blocks from convert_all's `lodblk` stage,
-  format 2. Older blocks draw, but cost more that far out.
+- **Draw distance:** `drawdist.txt` / `OSK_DRAWDIST` sets a multiplier: 1 is the old reach, up to 10, default 1
+  (`engine/app/quality.h`). On the Vita, with the compacted far LOD blocks (convert_all's `lodblk` stage, format 2),
+  the Helgen cart ride's first 450 frames average 16.69 ms (p95 18.5) at 1, 16.95 ms (p95 19.7) at 3, and about
+  18.9 ms (p95 24, 55 frames over 25 ms) at 10, so the default stays 1 until the far drawing is cheaper.
 
 ### Dragon pose rate and tower shouts (issue #4, 2026-12-17; additive)
 - **Animation rate (`osk_actors_update`, actor.c):** an actor of a set with `OSK_ASET_DRAGON` is posed every frame it is
