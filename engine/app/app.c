@@ -1299,7 +1299,12 @@ static int door_go(const OskDoorLink *l) {
             lv = (s32)ref_lock(l->ref_form_id);
             if (!unlock(l->ref_form_id, lv > 0 ? (u32)lv : 50u)) return 0;
         }
-        osk_quest_activate(qs, l->ref_form_id, 0x14u);
+        /* issue #4: a script's BlockActivation holds the door shut (MQ101 stage 250 on Helgen Keep's doors: the
+         * alias script shows "The door is blocked from the other side."); the scripts heard it, nobody goes through */
+        if (!osk_quest_activate(qs, l->ref_form_id, 0x14u)) {
+            OSK_LOGI("app: door %08x: activation blocked", (unsigned)l->ref_form_id);
+            return 0;
+        }
     }
     OSK_LOGI("app: door %08x -> %s cell %08x (dest door %08x)", (unsigned)l->ref_form_id,
              d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
