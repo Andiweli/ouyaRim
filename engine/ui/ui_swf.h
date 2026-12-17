@@ -28,11 +28,12 @@ void osk_ui_swf_tick(void);
  * Returns 1 while the movie is up: the buttons it uses are taken out of `in`. */
 int osk_ui_swf_overlay(OskUiScreen s, int wanted, OskInput *in, const OskUiContext *ctx, f32 dt);
 void osk_ui_swf_draw_box(void);        /* the message box, over everything */
-int osk_ui_swf_draw(void);             /* 1 = the current screen is a movie (drawn, or still loading) */
+int osk_ui_swf_draw(void);             /* 1 = the current screen is a movie (drawn, still loading, or starting next frame) */
 /* The opening's titles (ui_swf_titles.c): the movie up or away; a sequence by name; every frame, over the game. */
 void osk_ui_titles(int show);
 void osk_ui_title(const char *name);
 void osk_ui_titles_draw(f32 dt);
+int osk_ui_swf_has(OskUiScreen s);    /* 1 = s has a movie (not yet found missing or broken) */
 u32 osk_ui_swf_item(void);             /* form of the item (a spell: the STAT it is shown by) the movie wants shown in 3D, 0 none */
 
 #ifdef __cplusplus

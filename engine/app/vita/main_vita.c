@@ -1656,8 +1656,8 @@ int main(void) {
                 osk_gfx_debug_text(408, 420, 0xffffffffu, "X  Open door");
             if (!quiet) { /* Q2 (hidden in capture mode): conversation panel (speaker, line wrapped at 76 chars, topic list with D-pad selection) / scene subtitle */
                 const OskDialogueView *dv = osk_dialogue_view();
-                if (osk_ui_swf_draw()) {
-                    /* Skyrim's own conversation menu */
+                if (osk_ui_swf_draw() || (dv->active && osk_ui_swf_has(OSK_UI_TALK))) {
+                    /* Skyrim's own conversation menu (from the frame after the conversation starts) */
                 } else if (dv->active) {
                     int y = 330;
                     osk_gfx_debug_text(16, y, 0xff40e0ffu, "%s", dv->speaker_name);

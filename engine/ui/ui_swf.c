@@ -334,7 +334,10 @@ static void emit(void *user, const SwfQuad *q) {
     L.host.poly(q->img >= 0 && (u32)q->img < M.nimg ? M.img[q->img] : 0, q);
 }
 int osk_ui_swf_draw(void) {
-    if (M.cur < 0 || on_screen() != k_menus[M.cur].screen) return 0;
+    const OskUiScreen s = on_screen();
+    /* a screen opened (or switched to) after this frame's update: its movie starts next frame. Nothing until then, not a
+       frame of the built-in menu. */
+    if (M.cur < 0 || s != k_menus[M.cur].screen) return menu_of(s) >= 0;
     if (W.p && W.menu->draw) W.menu->draw();
     if (W.p) swf_draw(W.p, emit, NULL);
     return 1;
@@ -345,6 +348,7 @@ void osk_ui_swf_draw_box(void) {
     if (W.p) swf_draw(W.p, emit, NULL);
     turn_to(0);
 }
+int osk_ui_swf_has(OskUiScreen s) { return menu_of(s) >= 0; }
 u32 osk_ui_swf_item(void) { return W.p ? W.item : 0; }
 
 /* ---- helpers for the menus ---- */

@@ -970,8 +970,9 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
             else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = one ? "litnm_spec_plv1_o_nosh_v" : "litnm_spec_plv_o_nosh_v";
             else if (one && !strcmp(p->vname, "litnm_plv_v")) vs = "litnm_plv1_o_v";
             else if (one && !strcmp(p->vname, "litnm_spec_plv_v")) vs = "litnm_spec_plv1_o_v";
-            else if (one && !strcmp(p->vname, "terrain_pl4_v")) vs = "terrain_pl1_o_v";
-            else if (one && !strcmp(p->vname, "terrain_pl4_nosh_v")) vs = "terrain_pl1_o_nosh_v";
+            /* terrain keeps terrain_pl4_v with one light: the terrain_pl1_o twins drew the lit ground as one flat colour
+               (one texel of the base layer, over-lit) whenever a single light was on it, e.g. the hand's light while
+               casting Flames (seen in Vita3K, 2026-12-17) */
             else if (one && !strcmp(p->vname, "lit_skin_pl1_v")) vs = "lit_skin_pl1_o_v";
             else if (one && !strcmp(p->vname, "lit_skin_hair_pl1_v")) vs = "lit_skin_hair_pl1_o_v";
             else if (one && !strcmp(p->vname, "litnm_skin_plv_v")) vs = "litnm_skin_plv1_o_v";
