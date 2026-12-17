@@ -900,7 +900,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - Card data for this branch (install layout): ~/OpenSK-Vita-data-issue4-cvt (records, particles, particles_tex,
     magicfx, magicfx_tex, atsolid, menu_meshes, actors_npc with jaws, actorlod rebuilt for them) +
     ~/OpenSK-Vita-data-issue4-game/audio/voices.osk. All are on the Vita now.
-  - Vita3K only: the 4-bone skinning variant (lit_skin*_b4_v) throws hair vertices into long spikes; not on hardware.
+  - Fixed in 4cb5d712: Vita3K threw skin and hair vertices of the 4-bone skinning variants (lit_skin*_b4_v, shadow, hair) into long spikes.
+    Vita3K mistranslates indexed reads of the small uBones array kept in SA registers. osk_skin_rows now picks the four bone slots by compare
+    instead of a dynamic index (fewer instructions overall); the palette tail past the actor's bones is zeroed. Clean in Vita3K at 200 s and 326 s.
+    Hardware frame time of the new b4 shaders is not yet measured. Switch: ux0:data/opensk/gfx_skin_compact_off turns compact skinning off.
   - Seen on hardware, not from this branch: frosted shrubs at the execution block draw bright white and glittery
     (original: muted grey); the headsman's axe has no blood after the chop.
   - Effects: engine/app/fx_art.c plays the original effect NIFs (particles + mesh parts on their own material clock).
