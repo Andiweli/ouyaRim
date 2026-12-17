@@ -15,7 +15,7 @@
 
 #define OSK_CSND_KEY_PATH "combat/sounds.bin"
 #define OSK_CSND_MAGIC OSK_FOURCC('O', 'C', 'S', 'N')
-#define OSK_CSND_VERSION 1u
+#define OSK_CSND_VERSION 2u /* v2: havok_offset (v1 paks still read: no object impacts) */
 #define OSK_CSND_NONE 0xffffu
 
 typedef struct OskCsndHeader {
@@ -32,7 +32,10 @@ typedef struct OskCsndHeader {
     u16 arrow_set;                    /* what arrows do to things */
     u16 mat_dirt, mat_wood, mat_stone; /* ground with no material of its own */
     u16 feet_default, feet_light, feet_bare, pad;
+    u32 havok_offset;                 /* v2: u16 set[mat_count]: what a loose thing of that material does to what it
+                                       * falls on (MATT HNAM, the Havok impact data set; OSK_CSND_NONE) */
 } OskCsndHeader;
+OSK_STATIC_ASSERT(sizeof(OskCsndHeader) == 96, "OskCsndHeader size");
 
 typedef struct OskCsndWeapon {
     u32 form;

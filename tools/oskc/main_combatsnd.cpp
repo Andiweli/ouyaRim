@@ -201,6 +201,24 @@ int main(int argc, char **argv) {
     });
     std::sort(races.begin(), races.end(), [](auto &x, auto &y) { return x.form < y.form; });
 
+    // what a loose thing of each material does to what it lands on (MATT HNAM)
+    std::vector<u16> havok(b.mats.size(), (u16)OSK_CSND_NONE);
+    u32 havok_n = 0;
+    b.each("MATT", [&](const Record &r, const RecordData &d) {
+        const u16 m = b.mat(r.form_id);
+        if (m == OSK_CSND_NONE) return;
+        havok[m] = b.set(b.ref(r, d, "HNAM"));
+        havok_n += havok[m] != OSK_CSND_NONE;
+    });
+    for (size_t m = 0; m < b.mats.size(); m++) { // a material without its own takes its parent's
+        u32 f = b.mats[m];
+        for (int depth = 0; havok[m] == OSK_CSND_NONE && f && depth < 8; depth++) {
+            auto p = b.mat_parent.find(f);
+            f = p == b.mat_parent.end() ? 0 : p->second;
+            if (f && b.mat(f) != OSK_CSND_NONE) havok[m] = havok[b.mat(f)];
+        }
+    }
+
     std::vector<OskCsndGround> ground;
     for (const auto &[crc, name] : ossc::havok_materials()) {
         const u16 m = b.mat_by(name.c_str());
@@ -235,7 +253,7 @@ int main(int argc, char **argv) {
     h.feet_default = feet("DefaultFootstepSet");
     h.feet_light = feet("FSTArmorLightFootstepSet");
     h.feet_bare = feet("FSTBarefootFootstepSet");
-    h.set_count = (u32)b.sets.size();
+    h.set_count = (u32)b.sets.size(); // (after the havok sets were added above)
     h.mat_count = (u32)b.mats.size();
     std::vector<u16> matrix;
     for (auto &r : b.sets) matrix.insert(matrix.end(), r.begin(), r.end());
@@ -254,6 +272,8 @@ int main(int argc, char **argv) {
     put(h.ground_offset, &h.ground_count, ground.data(), sizeof ground[0], ground.size());
     put(h.land_offset, &h.land_count, land.data(), sizeof land[0], land.size());
     put(h.step_offset, &h.step_count, steps.data(), sizeof steps[0], steps.size());
+    put(h.havok_offset, nullptr, havok.data(), 2, havok.size());
+    std::printf("loose things: %u of %zu materials have a Havok impact set\n", havok_n, b.mats.size());
     std::memcpy(blob.data(), &h, sizeof h);
 
     const std::string tmp = out + ".tmp";

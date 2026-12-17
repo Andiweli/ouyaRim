@@ -12,6 +12,7 @@
 #include "asset/pak.h"
 #include "core/log.h"
 #include "core/profile.h"
+#include "app/strike_sounds.h"
 #include "game/physics.h"
 #include "inventory/inventory.h"
 #include "world/world.h"
@@ -70,8 +71,18 @@ static void *load_payload(u64 key, u32 *size_out) {
     return p;
 }
 
+/* A thing lands or strikes hard: the sound of its material on what it hit (Skyrim: MATT HNAM, the Havok impact data
+ * set), louder the harder. A few a frame at most. */
+static const OskCollisionWorld *s_col;
+static u32 s_impacts;
 static void impact(void *user, u32 h, u64 body_user, const f32 at[3], f32 speed, u32 material) {
-    (void)user, (void)h, (void)body_user, (void)at, (void)speed, (void)material; /* sounds: app_phys_set_impact_sound */
+    (void)user, (void)h, (void)body_user;
+    if (s_impacts >= 3u || !s_col) return;
+    s_impacts++;
+    const f32 g = fminf(1.f, fmaxf(0.15f, (speed - 120.f) / 650.f));
+    u16 on = osk_strike_ground(s_col, at);
+    if (on == OSK_CSND_NONE) on = osk_strike_plain(0);
+    osk_strike_object(material, on, at, g);
 }
 
 void app_phys_init(void) {
@@ -236,6 +247,7 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
     const u64 t0 = osk_time_us();
     if (!M.ok || !col) { M.nch = 0; return; }
     OSK_ZONE_BEGIN("physics");
+    s_col = col, s_impacts = 0;
     if (player_pos && (M.frame++ % NEAR_EVERY) == 0u) gather_near(player_pos);
     /* characters walking into loose things: a body for each (asleep: the solver wakes it if the capsule really
      * reaches it) */

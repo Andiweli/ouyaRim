@@ -24,8 +24,10 @@ static struct {
     const OskCsndGround *ground;
     const OskCsndLand *land;
     const OskCsndStep *step;
+    const u16 *havok; /* v2 */
 } T;
 
+static u16 mat_of_crc(u32 crc);
 static int fits(u32 off, u64 n, u64 elem, u64 size) { return off >= sizeof(OskCsndHeader) && (u64)off + n * elem <= size; }
 
 void osk_strike_sounds_init(void) {
@@ -37,7 +39,7 @@ void osk_strike_sounds_init(void) {
     if (!b) return;
     const OskCsndHeader *h = (const OskCsndHeader *)(const void *)b;
     const u64 z = e->size;
-    if (osk_pak_read_sync(pak, e, 0, b, e->size) != (s64)e->size || h->magic != OSK_CSND_MAGIC || h->version != OSK_CSND_VERSION ||
+    if (osk_pak_read_sync(pak, e, 0, b, e->size) != (s64)e->size || h->magic != OSK_CSND_MAGIC || (h->version != 1u && h->version != OSK_CSND_VERSION) ||
         !fits(h->matrix_offset, (u64)h->set_count * h->mat_count, 2, z) || !fits(h->sound_offset, h->sound_count, 4, z) ||
         !fits(h->weapon_offset, h->weapon_count, sizeof *T.weapon, z) || !fits(h->armor_offset, h->armor_count, sizeof *T.armor, z) ||
         !fits(h->race_offset, h->race_count, sizeof *T.race, z) || !fits(h->ground_offset, h->ground_count, sizeof *T.ground, z) ||
@@ -57,6 +59,8 @@ void osk_strike_sounds_init(void) {
     T.ground = (const OskCsndGround *)(const void *)(b + h->ground_offset);
     T.land = (const OskCsndLand *)(const void *)(b + h->land_offset);
     T.step = (const OskCsndStep *)(const void *)(b + h->step_offset);
+    /* v1 headers are 92 bytes: their first section starts at 96, where havok_offset would be */
+    T.havok = h->version >= 2u && fits(h->havok_offset, h->mat_count, 2, z) ? (const u16 *)(const void *)(b + h->havok_offset) : NULL;
     OSK_LOGI("sounds: %u impact sets, %u weapons, %u steps", h->set_count, h->weapon_count, h->step_count);
 }
 
@@ -95,6 +99,12 @@ void osk_strike_play(u16 sound, const f32 *pos, f32 gain) {
     if (getenv("OSK_SOUND_TRACE")) OSK_LOGI("sounds: %08x%s at %.0f %.0f", (unsigned)T.sound[sound], d ? "" : " (none)", pos ? (double)pos[0] : 0.0, pos ? (double)pos[1] : 0.0);
 #endif
     if (d) osk_audio_play_desc(d, pos, gain);
+}
+void osk_strike_object(u32 crc, u16 on, const f32 *pos, f32 gain) {
+    if (!T.havok) return;
+    const u16 m = mat_of_crc(crc);
+    const u16 set = m != OSK_CSND_NONE ? T.havok[m] : (u16)OSK_CSND_NONE;
+    if (set != OSK_CSND_NONE) osk_strike_hit(set, on, pos, gain);
 }
 void osk_strike_hit(u16 set, u16 mat, const f32 *pos, f32 gain) {
     if (T.h && set < T.h->set_count && mat < T.h->mat_count) osk_strike_play(T.matrix[(size_t)set * T.h->mat_count + mat], pos, gain);
