@@ -157,9 +157,9 @@ void app_phys_cell_event(int event, const OskWorldCell *c) {
     for (u32 i = 0; i < c->ref_count; i++) {
         const OskCellRef *r = &c->refs[i];
         if ((r->flags & (OSK_REFF_MARKER | OSK_REFF_BATCHED)) || r->mesh_index >= c->mesh_count || !(r->sphere[3] > 0.f)) continue;
-        if (!osk_witems_ref_candidate(r)) continue; /* Skyrim simulates loose items; placed statics stay put */
-        const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]);
+        const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]); /* (first: the quick no) */
         if (!def) continue;
+        if (!osk_witems_ref_candidate(r)) continue; /* Skyrim simulates loose items; placed statics stay put */
         if (M.ncand >= CAND_MAX) {
             if (!M.overflow_logged++) OSK_LOGW("physics: more than %u loose things loaded", CAND_MAX);
             break;

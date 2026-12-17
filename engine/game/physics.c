@@ -94,6 +94,7 @@ static struct {
     u32 gathers, finds;       /* this frame */
     const OskCollisionWorld *col;
     u32 frame_n;
+    u32 keybits[512];         /* 16384 bits: osk_phys_def's quick no */
 } P;
 
 /* ---------------------------------------------------------------- math */
@@ -156,6 +157,9 @@ static void qturn(f32 *q, f32 dx, f32 dy, f32 dz) {
 }
 
 /* ---------------------------------------------------------------- table */
+/* a bit per hashed mesh key: a cell's every ref asks, and almost none have a body */
+static inline u32 key_bit(u64 k) { return (u32)((k ^ (k >> 29) ^ (k >> 47)) & 16383u); }
+
 int osk_phys_set_table(const void *payload, u32 size) {
     memset(&P.h, 0, sizeof P.h), P.defs = NULL, P.verts = P.planes = NULL;
     const OskPhysHeader *h = (const OskPhysHeader *)payload;
@@ -174,11 +178,18 @@ int osk_phys_set_table(const void *payload, u32 size) {
             return 0;
         }
     }
+    memset(P.keybits, 0, sizeof P.keybits);
+    for (u32 i = 0; i < h->body_count; i++) {
+        const u32 k = key_bit(P.defs[i].mesh_key);
+        P.keybits[k >> 5] |= 1u << (k & 31u);
+    }
     return 1;
 }
 u32 osk_phys_def_count(void) { return P.h ? P.h->body_count : 0u; }
 const OskPhysBody *osk_phys_def(u64 key) {
     if (!P.h) return NULL;
+    const u32 kb = key_bit(key);
+    if (!(P.keybits[kb >> 5] >> (kb & 31u) & 1u)) return NULL; /* (most meshes a cell asks about have none) */
     u32 lo = 0, hi = P.h->body_count;
     while (lo < hi) {
         const u32 m = (lo + hi) / 2;
