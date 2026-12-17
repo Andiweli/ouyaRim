@@ -893,7 +893,16 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - Remaining grey on shaded faces is lighting: cyan DALC ambient and the unapplied HDR sunlight scale (env).
 
 - **Issue #4 (branch issue4/fx-alduin): the game's own effect models (fire, blood, spells), dragon perches, menu
-  flicker, flat-lime terrain under one light. HOST + EMULATOR verified; HARDWARE pending. Not merged.**
+  flicker, flat-lime terrain under one light, character fixes (agent branch t3/35ea20e0 merged). HOST + EMULATOR +
+  HARDWARE (intro, routes_full) verified. Not merged to main.**
+  - HARDWARE 2026-12-17: performance equal to main within run noise (BENCHMARK_RESULTS.md "Issue #4 branch vs main").
+    Intro plays to the keep; Alduin perches on the tower, shout and knock-down as in the original; NPC hair clean.
+  - Card data for this branch (install layout): ~/OpenSK-Vita-data-issue4-cvt (records, particles, particles_tex,
+    magicfx, magicfx_tex, atsolid, menu_meshes, actors_npc with jaws, actorlod rebuilt for them) +
+    ~/OpenSK-Vita-data-issue4-game/audio/voices.osk. All are on the Vita now.
+  - Vita3K only: the 4-bone skinning variant (lit_skin*_b4_v) throws hair vertices into long spikes; not on hardware.
+  - Seen on hardware, not from this branch: frosted shrubs at the execution block draw bright white and glittery
+    (original: muted grey); the headsman's axe has no blood after the chop.
   - Effects: engine/app/fx_art.c plays the original effect NIFs (particles + mesh parts on their own material clock).
     Spells take their MGEF casting art / projectile / impact (IPDS) / explosion models; dragon breath and the
     beheading blood are the original models. New paks from the effects stage: magicfx.osk + magicfx_tex.osk
