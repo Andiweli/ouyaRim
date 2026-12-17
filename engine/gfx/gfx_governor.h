@@ -190,6 +190,14 @@ static inline int osk_gov_pl_keep(const OskGov *g, int eligible, f32 r_px) {
 }
 static inline void osk_gov_pl_shed(OskGov *g) { g->cur.pl_shed++; }
 
+/* Issue #4 (pop-in close to the player): the governor drops, shrinks and coarsens only objects farther than this
+ * from the camera (bounding-sphere surface distance, world units; about 21 m). Its thresholds are screen sizes, and
+ * small clutter weighted down to a few pixels was dropped a few metres away. Nearer objects keep the detail the
+ * player sees; the threshold for the farther ones rises to make up the cost. */
+#define OSK_GOV_NEAR_UNITS 1500.0f
+/* k = osk_meshlod_k of the object (scale x proj_scale / distance): 1 = far enough for the governor to touch. */
+static inline int osk_gov_far(f32 k, f32 proj_scale) { return k * OSK_GOV_NEAR_UNITS < proj_scale; }
+
 /* Per-mesh LOD threshold to use this frame (base = the renderer's normal threshold). */
 static inline f32 osk_gov_lod_px(const OskGov *g, f32 base) { return g->on ? base * g->lod_mult : base; }
 

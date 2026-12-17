@@ -771,7 +771,10 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
                     s_pl[i] = (u8)((1u << osk_lset_count(lk)) - 1u);
                 }
             }
-            u32 lv = mock_mesh_lod_px(it, h, lt, it->bones ? g_actor_lod_px : (it->lod && gov_lodblk > 0.f) ? gov_lodblk : gov_lod);
+            const f32 mk = g_view ? osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale()) : 0.f;
+            const int gov_far = !g_view || osk_gov_far(mk, mock_proj_scale()); /* issue #4: near objects keep their detail */
+            u32 lv = mock_mesh_lod_px(it, h, lt, it->bones ? g_actor_lod_px : (it->lod && gov_lodblk > 0.f) ? gov_lodblk
+                                                                          : gov_far ? gov_lod : mock_lod_px());
             s_lv[i] = (u8)lv;
             u32 tris = sm->index_count / 3;
             if (lv) tris = osk_meshlod_ranges(lt)[(lv - 1) * h->submesh_count + it->submesh].index_count / 3;
@@ -785,8 +788,8 @@ void mock_submit_frame(const OskDrawList *list, MockSubmitStats *out) {
             s_tris[i] = tris;
             u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
             s_at[i] = pass == OSK_PASS_ALPHA_TEST ? 1u : 0u;
-            if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones)
-                s_r[i] = h->sphere[3] * osk_meshlod_k(it->world, h->sphere, g_view->cam_pos, mock_proj_scale());
+            if (g_view && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST) && !it->lod && !it->bones && gov_far)
+                s_r[i] = h->sphere[3] * mk;
             if (s_pl[i] && !lsets && !osk_gov_pl_keep(&g_gov, s_r[i] >= 0.f, s_r[i])) { /* T-GOVPL third lever */
                 s_pl[i] = 0;
                 pl_shed++;

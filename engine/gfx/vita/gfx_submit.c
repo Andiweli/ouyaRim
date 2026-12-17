@@ -1645,7 +1645,7 @@ typedef struct PrepCtx {
     const OskDrawList *list;
     const OskFrameView *view;
     u32 n, npl, dbg_b, inst_max;
-    f32 proj_scale, lod_px, lodblk_lod_px, actor_lod_px, nm_px, spec_dist, z_range;
+    f32 proj_scale, lod_px, lod_px_base, lodblk_lod_px, actor_lod_px, nm_px, spec_dist, z_range;
     int mesh_lod, pf, lodcpu, pl_framewide, rekey, legacy, at_bands, blk_cache;
     int actor_pl_cull, cpu_skin;
     const OskLightSets *ls; /* T-LIGHTSETS: this frame's lights, NULL = the frame-wide point lights */
@@ -1875,6 +1875,8 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
     }
     if (want_lod || elig || want_nm) {
         f32 k = osk_meshlod_k(it->world, m->sphere, c->view->cam_pos, c->proj_scale);
+        const int gov_far = osk_gov_far(k, c->proj_scale); /* issue #4: near objects keep their detail */
+        if (!gov_far && !it->lod) item_lod_px = c->lod_px_base;
         if (want_nm) s_nm[i] = m->sphere[3] * k < c->nm_px;
         if (want_lod) {
             if (it->lod) k = osk_meshlod_k_block(it->world, m->sphere, m->bmin, m->bmax, c->view->cam_pos, c->proj_scale);
@@ -1902,7 +1904,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
                 if (lv) tris = lod_range_tris(c, m, it->submesh, lv);
             }
         }
-        if (elig) {
+        if (elig && gov_far) {
             /* Size-tiered screen-size weighting for exact governor cost solving:
              * - Structural geometry (walls/cliffs/towers/houses/trees >= 180 u): 1.80x weight (stays visible ~2x further!)
              * - Medium rocks/fences/shrubs (80..180 u): 1.18x weight
@@ -2534,6 +2536,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.dbg_b = g_gfx.dbg;
     pc.proj_scale = proj_scale;
     pc.lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
+    pc.lod_px_base = g_gfx.mesh_lod_px;
     pc.lodblk_lod_px = g_gfx.lodblk_lod_px; /* not the governor's: the mountains would change shape with the frame time */
     pc.actor_lod_px = (g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF) ? 0.0f : g_gfx.actor_lod_px; /* T-ACTORLOD: without the governor's multiplier (x5 in m3), which would reach people close to the camera */
     /* Full normal maps in interiors (zero shadow cost -> locked 60 FPS with rich stone/wood relief!);
