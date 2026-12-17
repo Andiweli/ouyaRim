@@ -2909,7 +2909,14 @@ u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref) {
 }
 int osk_quest_actor_furniture_idle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip) {
     const AiActor *a = qs ? ai_find((OskQuestSys *)qs, ref) : NULL;
-    if (!a || !a->pkg || a->kind != OSK_QAI_DIR_USE || !a->target) return 0;
+    if (!a || !a->pkg || !a->target) return 0;
+    /* in it while going there, and after: a sit / idle-marker package is complete once the actor is in the furniture
+     * (package_done drops the directive to HOLD), but the actor stays in it until another package takes over, as in
+     * the original (Helgen's wounded lay down for 1.5 s and stood up again) */
+    const int in_it = a->done && a->used &&
+                      (a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_SLEEP || a->proc == OSK_AIPROC_EAT ||
+                       a->proc == OSK_AIPROC_USE_IDLE_MARKER);
+    if (a->kind != OSK_QAI_DIR_USE && !in_it) return 0;
     const u64 c = osk_quest_furniture_floor_clip(qs, a->target);
     if (!c || !osk_q_ref_loc(qs, a->target, pos, rot, NULL, NULL)) return 0;
     *clip = c;

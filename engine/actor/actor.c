@@ -162,6 +162,8 @@ typedef struct AnimSet {
     void *mem[CLIP_COUNT + 1];
     FurnClip *furn;             /* F5: [FU_COUNT][FC_COUNT] for human sets, NULL otherwise */
     FurnClip qidle[QIDLE_MAX];  /* T-INTROVIS: quest idles of vehicle riders (cart idles), by key, loaded on first use */
+    FurnClip bleed[3];          /* issue #4: bleedout enter / idle / exit of the skeleton (BL_*), read on first use */
+    u8 bleed_keys;              /* 1 = bleed[].key resolved from the set's folder */
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
     s16 hand_bone, off_bone;    /* a weapon / a bow in hand */
@@ -274,6 +276,9 @@ typedef struct Actor {
     f32 q_ease[4], q_ease_t;  /* stepping into its place: what is left of the way there (x y z, heading) */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
     u64 q_idle_next;          /* the one after it (loaded ahead) */
+    /* issue #4: bleedout (osk_actors_set_bleedout): down on a knee until it ends, then up again */
+    u8 bl_on, bl_st;          /* wanted; BS_* */
+    f32 bl_t, bl_w;           /* time in the state; weight of the bleedout pose over everything else */
     /* one animation runs into the next (fade_into) */
     u32 fade_of;              /* which one it is in */
     f32 fade_at, fade_seen;   /* how far that was; when it was last posed (G.clock) */
@@ -727,6 +732,75 @@ static int qidle_get(AnimSet *S, u64 key) {
     return -1;
 }
 
+/* ---- issue #4: bleedout ----
+ * The clips Skyrim's behaviour graphs play for an actor in bleedout, by skeleton folder: going down, the loop on one
+ * knee, getting up. Humans have no going-down clip (0_Master blends into bleedout_idle) and get up with
+ * bleedout_transout. A folder whose clips are not in the mounted paks plays nothing (the actor only stays put). */
+enum { BL_ENTER = 0, BL_IDLE, BL_EXIT };
+enum { BS_NONE = 0, BS_ENTER, BS_DOWN, BS_EXIT };
+#define BLEED_BLEND_S 0.35f /* [ASSUMED] blend into / out of the bleedout pose */
+static const struct { const char *dir, *clip[3]; } kBleedClips[] = {
+    {"character", {NULL, "bleedout_idle", "bleedout_transout"}},
+    {"draugr", {"bleedout_enter", "bleedout_idle", "bleedout_exit"}},
+    {"giant", {"bleedout_start", "bleedout_idle", "bleedout_getup"}},
+    {"troll", {"bleedoutstart", "bleedoutidle", "bleedoutgetup"}},
+    {"spriggan", {"bleedout_start", "bleedout_idle", "bleedout_end"}},
+    {"werewolfbeast", {"ww_bleedoutstart", "ww_bleedoutidle", "ww_bleedoutgetup"}},
+    {"sabrecat", {"bleedoutenter", "bleedoutidle", NULL}},
+};
+/* Clip `k` (BL_*) of the set's bleedout, NULL while it is not bound (its read is started here) or there is none. */
+static FurnClip *bleed_clip(AnimSet *S, int k) {
+    if (!S->bleed_keys) {
+        S->bleed_keys = 1;
+        const char *sk = S->desc ? S->desc->skeleton : NULL, *d = sk ? strstr(sk, "actors/") : NULL;
+        const char *e = d ? strchr(d + 7, '/') : NULL;
+        for (u32 i = 0; e && i < OSK_ARRAY_COUNT(kBleedClips); i++) {
+            if (strlen(kBleedClips[i].dir) != (size_t)(e - d - 7) || strncmp(d + 7, kBleedClips[i].dir, (size_t)(e - d - 7))) continue;
+            for (int c = 0; c < 3; c++) {
+                if (!kBleedClips[i].clip[c]) continue;
+                char path[128];
+                snprintf(path, sizeof path, "meshes/actors/%s/animations/%s.hkx", kBleedClips[i].dir, kBleedClips[i].clip[c]);
+                const u64 key = osk_path_key(path);
+                if (osk_assets_find(key, NULL)) S->bleed[c].key = key;
+            }
+        }
+    }
+    FurnClip *fc = &S->bleed[k];
+    if (!fc->key || fc->pend_state == FP_FAILED) return NULL;
+    if (fc->ok) return fc;
+    if (fc->pend_state == FP_READY) {
+        void *p = fc->pend;
+        fc->pend = NULL;
+        fc->pend_state = FP_NONE;
+        furn_clip_bind(S, fc, p, fc->pend_size);
+        if (!fc->ok) fc->pend_state = FP_FAILED;
+        return fc->ok ? fc : NULL;
+    }
+    if (fc->pend_state == FP_NONE) furn_clip_request(S, fc);
+    return NULL;
+}
+static int bleed_none(const AnimSet *S, int k) { return !S->bleed[k].key || S->bleed[k].pend_state == FP_FAILED; }
+/* Drops the set's bleedout clips (location change, set unload): reads in flight are cancelled. Never shared. */
+static void bleed_drop(AnimSet *S) {
+    for (int c = 0; c < 3; c++) {
+        FurnClip *fc = &S->bleed[c];
+        if (fc->pend_state == FP_READY) { free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
+        else if (fc->pend_state == FP_FLIGHT) {
+            const int r = osk_stream_cancel(fc->pend_id);
+            if (r == 1 || r < 0) { if (r == 1) free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
+            else fc->pend_drop = 1; /* the callback frees it */
+        } else fc->pend_state = FP_NONE;
+        if (!fc->ok) continue;
+        free(fc->mem);
+        free(fc->clip.remap);
+        track(-(ptrdiff_t)fc->bytes);
+        fc->mem = NULL;
+        fc->ok = 0;
+        fc->bytes = 0;
+        memset(&fc->clip, 0, sizeof fc->clip);
+    }
+}
+
 /* Getting off a cart happens once; every other cart clip goes on. */
 static int cart_exit(u64 key) {
     static u64 k[5];
@@ -764,6 +838,7 @@ static void clip_moves(const OskAnimClip *c, const OskAnimSkeleton *s, f32 t, Os
 static void furn_cancel_pending(int wait) {
     for (u32 i = 0; i < G.set_count; i++) {
         AnimSet *S = &G.sets[i];
+        bleed_drop(S); /* issue #4 (every set) */
         if (!S->furn) continue;
         for (int k = 0; k < FU_COUNT * FC_COUNT + QIDLE_MAX; k++) {
             FurnClip *fc = k < FU_COUNT * FC_COUNT ? &S->furn[k] : &S->qidle[k - FU_COUNT * FC_COUNT];
@@ -782,6 +857,8 @@ static void furn_cancel_pending(int wait) {
             for (int k = 0; G.sets[i].furn && k < FU_COUNT * FC_COUNT && !busy; k++) busy = G.sets[i].furn[k].pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; k < QIDLE_MAX && !busy; k++) busy = G.sets[i].qidle[k].pend_state == FP_FLIGHT;
+        for (u32 i = 0; i < G.set_count && !busy; i++)
+            for (int k = 0; k < 3 && !busy; k++) busy = G.sets[i].bleed[k].pend_state == FP_FLIGHT;
         if (!busy) return;
         osk_stream_pump(1000);
         osk_thread_sleep_us(100);
@@ -790,6 +867,7 @@ static void furn_cancel_pending(int wait) {
 
 /* Location change (no actor loaded): drop every furniture clip. Shared copies go first, then the owners. */
 static void furn_unload_all(void) {
+    for (u32 i = 0; i < G.set_count; i++) bleed_drop(&G.sets[i]); /* issue #4 */
     for (int pass = 0; pass < 2; pass++)
         for (u32 i = 0; i < G.set_count; i++) {
             AnimSet *S = &G.sets[i];
@@ -1158,6 +1236,7 @@ static void set_bind_loaded(AnimSet *S) {
 }
 
 static void set_unload(AnimSet *S) {
+    bleed_drop(S); /* issue #4 */
     set_free_clips(S);
     track(-(ptrdiff_t)S->bytes);
     OSK_LOGI("actor: anim set %s unloaded (%u KB)", S->desc->skeleton, S->bytes >> 10);
@@ -2860,8 +2939,77 @@ static int rag_begin(Actor *a) {
     return 1;
 }
 
+/* issue #4: the clip the bleedout pose samples now (NULL none) and where in it. */
+static const OskAnimClip *bleed_pose_clip(const AnimSet *S, const Actor *a, f32 *t, int *loop) {
+    const int k = a->bl_st == BS_ENTER ? BL_ENTER : a->bl_st == BS_EXIT ? BL_EXIT : BL_IDLE;
+    *loop = k == BL_IDLE;
+    *t = a->bl_st == BS_NONE ? 0.f : a->bl_t;
+    return S->bleed[k].ok ? &S->bleed[k].clip : NULL;
+}
+/* issue #4: bleedout (osk_actors_set_bleedout): goes down (enter clip, else a blend), stays down on the loop without
+ * moving or fighting, gets up (exit clip, else a blend) once it ends. 1 = it holds the actor this frame. Nothing to do
+ * (two compares) for an actor that is not and was not in bleedout. */
+static int bleed_behave_(Actor *a, AnimSet *S, f32 dt);
+static int bleed_behave(Actor *a, AnimSet *S, f32 dt) {
+    static int trace = -1;
+    if (trace < 0) trace = getenv("OSK_BLEED_TRACE") != NULL;
+    if (!trace) return bleed_behave_(a, S, dt);
+    const u8 st = a->bl_st;
+    const int r = bleed_behave_(a, S, dt);
+    if (st != a->bl_st)
+        OSK_LOGI("actor: %08x bleedout state %u -> %u (w %.2f, clips bound %d %d %d)", (unsigned)a->ref_id, st, a->bl_st, (double)a->bl_w,
+                 S->bleed[0].ok, S->bleed[1].ok, S->bleed[2].ok);
+    return r;
+}
+static int bleed_behave_(Actor *a, AnimSet *S, f32 dt) {
+    if (!a->bl_on && a->bl_st == BS_NONE) {
+        if (a->bl_w > 0.f && (a->bl_w -= dt / BLEED_BLEND_S) < 0.f) a->bl_w = 0.f;
+        return 0;
+    }
+    if (a->bl_st == BS_NONE) a->bl_st = bleed_none(S, BL_ENTER) ? BS_DOWN : BS_ENTER, a->bl_t = 0.f;
+    FurnClip *cur = NULL;
+    if (a->bl_st == BS_ENTER) {
+        cur = bleed_clip(S, BL_ENTER);
+        bleed_clip(S, BL_IDLE); /* read ahead */
+        if (cur && (a->bl_t += dt) >= cur->clip.duration) a->bl_st = BS_DOWN, a->bl_t = 0.f, cur = bleed_clip(S, BL_IDLE);
+        else if (!cur && bleed_none(S, BL_ENTER)) a->bl_st = BS_DOWN, a->bl_t = 0.f;
+    } else if (a->bl_st == BS_DOWN) {
+        cur = bleed_clip(S, BL_IDLE);
+        a->bl_t += dt;
+        if (cur && cur->clip.duration > 0.f && a->bl_t > cur->clip.duration) a->bl_t -= cur->clip.duration;
+        if (!a->bl_on) {
+            a->bl_t = 0.f;
+            a->bl_st = bleed_none(S, BL_EXIT) ? BS_NONE : BS_EXIT;
+            if (a->bl_st == BS_NONE) return 0; /* no getting-up clip: the pose blends back */
+        } else {
+            bleed_clip(S, BL_EXIT); /* read ahead */
+        }
+    }
+    if (a->bl_st == BS_EXIT) {
+        cur = bleed_clip(S, BL_EXIT);
+        if (cur) a->bl_t += dt;
+        if (cur ? a->bl_t >= cur->clip.duration : bleed_none(S, BL_EXIT)) { a->bl_st = BS_NONE, a->bl_t = 0.f, a->bl_w = 0.f; return 0; }
+        if (cur) { /* stands at its end: out of the pose over the last moments */
+            const f32 left = (cur->clip.duration - a->bl_t) / 0.25f;
+            a->bl_w = left < 1.f ? (left > 0.f ? left : 0.f) : 1.f;
+        }
+    } else if (cur && (a->bl_w += dt / BLEED_BLEND_S) > 1.f) {
+        a->bl_w = 1.f;
+    }
+    if (a->furn_state) furn_cancel(a);
+    if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
+    a->mode = MODE_IDLE;
+    a->path_n = 0;
+    a->speed = 0.f;
+    a->walk_w = approach(a->walk_w, 0.f, dt * 6.f);
+    a->run_w = approach(a->run_w, 0.f, dt * 6.f);
+    a->turn_w = 0.f;
+    return 1;
+}
+
 static int scene_face(const Actor *a, f32 *dh);
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
+    if (a->combat_dead) a->bl_on = 0, a->bl_st = BS_NONE, a->bl_w = 0.f; /* issue #4 */
     if (a->combat_dead) {
         if (a->rag == RAG_NONE && col && dt > 0.f) rag_begin(a);
         if (a->rag == RAG_LANDED) {
@@ -2886,6 +3034,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         (a->combat_reach > 0.f || a->combat_dead || a->q_dir != 1 || a->dstate)) {
         if (dragon_behave(a, S, player, col, dt)) return; /* T-CHARS4 */
     }
+    if (!a->combat_dead && bleed_behave(a, &G.sets[a->set], dt)) return; /* issue #4: down in bleedout */
     if (!(a->q_once && a->qi_slot >= 0) && combat_behave(a, col, dt)) return; /* G1: death / stagger / attack / chase */
     if (a->q_tied) a->tied_slot = (s8)qidle_get(&G.sets[a->set], osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx"));
     if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
@@ -3598,6 +3747,16 @@ static void anim_job(void *arg) {
                 osk_anim_pose_bind(&S->skel, b->pb);
                 osk_anim_sample(&S->clip[c], osk_anim_time(&S->clip[c], ct, 0), b->pb);
                 osk_anim_blend(b->pa, b->pa, b->pb, w < 0.f ? 0.f : w > 1.f ? 1.f : w, S->skel.bone_count);
+            }
+            if (a->bl_w > 0.01f) { /* issue #4: bleedout over the rest of the pose */
+                f32 bt;
+                int bl;
+                const OskAnimClip *bc = bleed_pose_clip(S, a, &bt, &bl);
+                if (bc) {
+                    osk_anim_pose_bind(&S->skel, b->pb);
+                    osk_anim_sample(bc, osk_anim_time(bc, bt, bl), b->pb);
+                    osk_anim_blend(b->pa, b->pa, b->pb, a->bl_w > 1.f ? 1.f : a->bl_w, S->skel.bone_count);
+                }
             }
             if (a->d_clip_w > 0.01f && S->have[a->d_clip]) { /* T-CHARS4: dragon fight clip over everything */
                 const OskAnimClip *dc = &S->clip[a->d_clip];
@@ -5368,6 +5527,14 @@ static void cart_left(Actor *a) {
     a->bound[3] = 0.f;
     a->fade_seen = -10.f;
     fade_drop(a);
+}
+void osk_actors_set_bleedout(u32 ref, int on) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead || a->bl_on == (on != 0)) return;
+    a->bl_on = (u8)(on != 0);
+    const AnimSet *S = &G.sets[a->set];
+    OSK_LOGI("actor: %08x %s (bleedout clips %d %d %d)", (unsigned)ref, on ? "goes down in bleedout" : "gets up", S->bleed[0].key != 0,
+             S->bleed[1].key != 0, S->bleed[2].key != 0);
 }
 void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     Actor *a = find_actor(ref);

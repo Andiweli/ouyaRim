@@ -2863,8 +2863,28 @@ static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
     if (d2 > rr * rr || fabsf(q[2] - p[2]) > 160.f) return;
     cb_npc_strikes(c, t);
 }
+/* issue #4: actors the quest has in bleedout go down (osk_actors_set_bleedout) and get up when it ends. Work only while
+ * someone is down: a check every 15 frames over at most BLEED_MAX refs. */
+#define BLEED_MAX 16
+static struct { u32 ref[BLEED_MAX]; u32 n; } BL;
+static void app_bleedout(OskQuestSys *qs, u32 ref) {
+    osk_quest_actor_bleedout(qs, ref);
+    if (!osk_quest_actor_bleeding(qs, ref)) return;
+    osk_actors_set_bleedout(ref, 1);
+    for (u32 i = 0; i < BL.n; i++) if (BL.ref[i] == ref) return;
+    if (BL.n < BLEED_MAX) BL.ref[BL.n++] = ref;
+}
+static void bleed_tick(OskQuestSys *qs) {
+    for (u32 i = 0; i < BL.n;) {
+        const int down = qs && osk_quest_actor_bleeding(qs, BL.ref[i]);
+        osk_actors_set_bleedout(BL.ref[i], down); /* again after a respawn */
+        if (down) { i++; continue; }
+        BL.ref[i] = BL.ref[--BL.n];
+    }
+}
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && osk_quest_actor_bleeding(qs, t->ref_id)) return; /* issue #4: down in bleedout: left alone, as in Skyrim */
     cb_essential(t);
     const OskHitResult r = osk_combat_resolve(&c->attack, &t->def, &t->av, &CB.gmst);
     int killed = r.killed;
@@ -2876,7 +2896,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     if (t->av.cur[0] <= 1.f && qs && (t->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, t->ref_id) & OSK_QACT_PROTECTED)) {
         killed = 0;
         t->av.cur[0] = t->av.base[0] * 0.35f;
-        osk_quest_actor_bleedout(qs, t->ref_id);
+        app_bleedout(qs, t->ref_id);
     }
     quest_npc_hit(t->ref_id, c->ref_id);
     if (getenv("OSK_FIGHT_TRACE"))
@@ -3490,6 +3510,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!CB.ok) return;
     OSK_ZONE_BEGIN("combat");
     CB.frame++;
+    if (BL.n && (CB.frame % 15u) == 0) bleed_tick(osk_quest_app_sys()); /* issue #4 */
     if (CB.have_in) in = &CB.in; /* filtered this frame by combat_filter_input */
     CB.have_in = 0;
     int free_cam = A.camera.mode == OSK_CAMERA_FREE, frozen = DR.phase != OSK_APP_TRANSITION_NONE;
@@ -3599,7 +3620,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
             cb_essential(c);
-            if (qs && (c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 1.f) osk_quest_actor_bleedout(qs, c->ref_id);
+            if (qs && (c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 1.f && !osk_quest_actor_bleeding(qs, c->ref_id)) {
+                c->av.cur[0] = c->av.base[0] * 0.35f; /* up again with this, as when another actor beat it (cb_npc_strikes) */
+                app_bleedout(qs, c->ref_id);
+            }
         }
         /* T-CHARS4: dragons spot the player from the air: 4096 units to start, 9000 to keep fighting [ASSUMED] */
         f32 eng = CB.cap_dragon[i] ? 4096.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
