@@ -799,25 +799,26 @@ static void spine_keep(const BRig *r, const OskAnimPose *legs, OskAnimPose *act)
     act->qw[s] = aw * w - ax * x - ay * y - az * z;
 }
 
-/* Issue 4: Skyrim swings a beast tail by physics (the clips have no tail tracks): a travelling side-to-side wave about
- * the body's up axis, each joint turning the rest of the tail, a little wider and quicker on the move. 5 bones,
- * ~15 matrix updates a frame. */
-static void tail_sway(BRig *r) {
+/* Issue 4: Skyrim moves a beast tail by physics; the clips have no tail tracks and the bind pose holds it straight out
+ * behind. Each tail bone turns in its own frame (x = across the body, y = the tail's up, z = along it): down at the root
+ * and curling back out along the tail, lifted on the move and in the air, with a side-to-side wave travelling down it.
+ * 5 bones, two quaternion products each, before the model matrices. */
+static void quat_post(OskAnimPose *p, int b, f32 x, f32 y, f32 z, f32 w) { /* local(b) = local(b) * (x y z w) */
+    const f32 ax = p->qx[b], ay = p->qy[b], az = p->qz[b], aw = p->qw[b];
+    p->qx[b] = aw * x + ax * w + ay * z - az * y;
+    p->qy[b] = aw * y - ax * z + ay * w + az * x;
+    p->qz[b] = aw * z + ax * y - ay * x + az * w;
+    p->qw[b] = aw * w - ax * x - ay * y - az * z;
+}
+static void tail_pose(const BRig *r, OskAnimPose *p) {
     if (!r->tail_n) return;
-    const f32 move = B.walk_w, amp = 0.10f + 0.08f * move, w = 2.f * 3.14159265f * (0.45f + 0.55f * move);
+    const f32 move = B.walk_w, air = B.air_w;
+    const f32 amp = 0.10f + 0.10f * move, w = 2.f * 3.14159265f * (0.40f + 0.50f * move);
     for (u32 i = 0; i < r->tail_n; i++) {
-        const f32 a = amp * sinf(w * B.t_idle - 0.8f * (f32)i), c = cosf(a), sn = sinf(a);
-        const f32 *pj = r->model[r->tail[i]];
-        const f32 px = pj[3], py = pj[7];
-        for (u32 j = i; j < r->tail_n; j++) {
-            f32 *m = r->model[r->tail[j]];
-            for (int col = 0; col < 4; col++) {
-                f32 x = m[col], y = m[4 + col];
-                if (col == 3) x -= px, y -= py;
-                m[col] = c * x - sn * y + (col == 3 ? px : 0.f);
-                m[4 + col] = sn * x + c * y + (col == 3 ? py : 0.f);
-            }
-        }
+        const f32 pitch = i == 0 ? 1.20f - 0.45f * move - 0.50f * air : -0.10f - 0.04f * move;
+        const f32 yaw = amp * sinf(w * B.t_idle - 0.8f * (f32)i);
+        quat_post(p, r->tail[i], sinf(0.5f * pitch), 0.f, 0.f, cosf(0.5f * pitch));
+        quat_post(p, r->tail[i], 0.f, sinf(0.5f * yaw), 0.f, cosf(0.5f * yaw));
     }
 }
 
@@ -869,8 +870,8 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed) {
             }
         }
     }
+    tail_pose(r, B.pa);
     osk_anim_model_matrices(&r->skel, B.pa, r->model);
-    tail_sway(r);
     r->model_valid = 1;
 }
 
