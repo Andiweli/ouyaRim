@@ -891,3 +891,21 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - Data: ~/OpenSK-Vita-data-chars2 (actors_npc, actors_npc_tex, actors, player_skin, textures_tail) + T-CHARS'
     actor_records.osk. Old engines must not get these paks (class 10).
   - Remaining grey on shaded faces is lighting: cyan DALC ambient and the unapplied HDR sunlight scale (env).
+
+- **Issue #4 (branch issue4/fx-alduin): the game's own effect models (fire, blood, spells), dragon perches, menu
+  flicker, flat-lime terrain under one light. HOST + EMULATOR verified; HARDWARE pending. Not merged.**
+  - Effects: engine/app/fx_art.c plays the original effect NIFs (particles + mesh parts on their own material clock).
+    Spells take their MGEF casting art / projectile / impact (IPDS) / explosion models; dragon breath and the
+    beheading blood are the original models. New paks from the effects stage: magicfx.osk + magicfx_tex.osk
+    (convert_all.py; atsolid order: after particles_tex). records.osk gains the IPDS table. atsolid.osk must be
+    rebuilt for release.
+  - Dragon: Helgen's scene perches (DragonPerchTower) play land / idle / roar with breath / leave; the inn jump plays
+    the hole clips (land, bite, in, out, leave). OSK_DRAGON_TRACE=1 logs clips and any ground-clearance climb (none in
+    a 19,490-frame host run).
+  - Menus: no frame of the pixel-art menu before Skyrim's own movie starts (osk_ui_swf_draw / osk_ui_swf_has).
+  - Terrain: the terrain_pl1_o shaders drew lit ground one flat lime colour when exactly one light was on it (the
+    hand light while casting Flames; on main too, seen in Vita3K). Removed; terrain keeps terrain_pl4_v.
+  - Open: breath and Flames cores clip to white where the original's HDR keeps them orange (additive stacking in
+    LDR); a stretched skinning spike from the player's back in 3rd person (on main too; character owner); pop-in near
+    the player needs a hardware measurement; the player's shout words, bleedout poses, voices.osk regeneration
+    (osk-audio --only voices).
