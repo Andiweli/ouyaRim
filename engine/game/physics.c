@@ -528,17 +528,28 @@ static int find_contacts(Body *b, f32 dt) {
             continue;
         /* corners near enough to the plane, four at a time */
         const f32 slo = ct->terrain ? -deep : -pad, shi = ct->terrain ? bound : pad;
+        const f32 slack = b->rr + 0.5f;
         for (u32 g = 0; g < n4; g += 4) {
+            u32 lanes = 0xFu; /* which of the four may touch it (plane and edges, as below) */
 #ifdef PHYS_NEON
-            const float32x4_t s4 = vsubq_f32(vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(vld1q_f32(sx4 + g), ct->n[0]), vld1q_f32(sy4 + g), ct->n[1]),
-                                                         vld1q_f32(sz4 + g), ct->n[2]),
-                                             vdupq_n_f32(ct->d));
-            const uint32x4_t m4 = vandq_u32(vcgeq_f32(s4, vdupq_n_f32(slo)), vcleq_f32(s4, vdupq_n_f32(shi)));
+            const float32x4_t X = vld1q_f32(sx4 + g), Y = vld1q_f32(sy4 + g), Z = vld1q_f32(sz4 + g);
+            const float32x4_t s4 = vsubq_f32(vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(X, ct->n[0]), Y, ct->n[1]), Z, ct->n[2]), vdupq_n_f32(ct->d));
+            uint32x4_t m4 = vandq_u32(vcgeq_f32(s4, vdupq_n_f32(slo)), vcleq_f32(s4, vdupq_n_f32(shi)));
+            const float32x4_t sl4 = vdupq_n_f32(slack);
+            for (int e = 0; e < 3; e++) {
+                const float32x4_t d4 = vsubq_f32(vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(X, ct->e[e][0]), Y, ct->e[e][1]), Z, ct->e[e][2]),
+                                                 vdupq_n_f32(ct->e[e][3]));
+                m4 = vandq_u32(m4, vcleq_f32(d4, sl4));
+            }
             const uint32x2_t m2 = vorr_u32(vget_low_u32(m4), vget_high_u32(m4));
             if (!(vget_lane_u32(m2, 0) | vget_lane_u32(m2, 1))) continue;
+            u32 mk[4];
+            vst1q_u32(mk, m4);
+            lanes = (mk[0] & 1u) | (mk[1] & 2u) | (mk[2] & 4u) | (mk[3] & 8u);
 #endif
             const u32 ge = g + 4u < b->nc ? g + 4u : b->nc;
             for (u32 i = g; i < ge; i++) {
+                if (!(lanes >> (i - g) & 1u)) continue;
                 f32 s = dot3(ct->n, p[i]) - ct->d, sg = 1.f;
                 if (s < slo || s > shi) continue;
                 /* two-sided: the side the corner is on (a little behind still counts as in front: it sank, it did
@@ -548,7 +559,6 @@ static int find_contacts(Body *b, f32 dt) {
                 const f32 vn = dot3(vc[i], ct->n) * sg;
                 if (s > b->rr + SPEC + (vn < 0.f ? -vn * dt : 0.f)) continue;
                 /* over the triangle (with the corner's radius to spare)? */
-                const f32 slack = b->rr + 0.5f;
                 if (dot3(ct->e[0], p[i]) - ct->e[0][3] > slack || dot3(ct->e[1], p[i]) - ct->e[1][3] > slack ||
                     dot3(ct->e[2], p[i]) - ct->e[2][3] > slack)
                     continue;
@@ -774,7 +784,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 spd2 = dot3(b->v, b->v) * dt * dt;
         b->hold = 0;
         const int over = P.st.find_us >= FIND_US && b->cage; /* over budget: last frame's planes */
-        if (over || (b->cage && b->cage < 6 && dx * dx + dy * dy + dz * dz < 0.5f && spd2 < 0.25f && cqd > 0.99995f)) {
+        if (over || (b->cage && b->cage < 8 && dx * dx + dy * dy + dz * dz < 1.5f && spd2 < 0.6f && cqd > 0.99992f)) {
             b->cage++;
             P.st.reused++;
         } else {
@@ -868,6 +878,8 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
             const f32 lk = 1.f - b->lin_damp * h, ak = 1.f - b->ang_damp * h;
             f32 vv = 0.f, ww = 0.f;
             for (int k = 0; k < 3; k++) b->v[k] *= lk, b->w[k] *= ak, vv += b->v[k] * b->v[k], ww += b->w[k] * b->w[k];
+            if (vv < 1e-6f) b->v[0] = b->v[1] = b->v[2] = 0.f; /* (no denormals: the Vita's VFP traps on them) */
+            if (ww < 1e-8f) b->w[0] = b->w[1] = b->w[2] = 0.f;
             if (vv > MAX_V * MAX_V) for (int k = 0; k < 3; k++) b->v[k] *= MAX_V / sqrtf(vv);
             if (ww > MAX_W * MAX_W) for (int k = 0; k < 3; k++) b->w[k] *= MAX_W / sqrtf(ww);
         }
