@@ -72,7 +72,9 @@ enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK
        CLIP_D_HOLEIN, CLIP_D_HOLEOUT, CLIP_D_HOLELEAVE, CLIP_D_FLYIN, CLIP_D_FLYOUT, CLIP_D_COMES,
        /* issue #4: perches with their own clips, 5 per kind (OSK_QAI_PERCH_ROCK, _WORDWALL): idle, land, leave, inhale, flame */
        CLIP_D_RIDLE, CLIP_D_RLAND, CLIP_D_RLEAVE, CLIP_D_RINHALE, CLIP_D_RFLAME,
-       CLIP_D_WIDLE, CLIP_D_WLAND, CLIP_D_WLEAVE, CLIP_D_WINHALE, CLIP_D_WFLAME, CLIP_D_END,
+       CLIP_D_WIDLE, CLIP_D_WLAND, CLIP_D_WLEAVE, CLIP_D_WINHALE, CLIP_D_WFLAME,
+       CLIP_D_TINHALE, CLIP_D_TFLAME, /* issue #4: a shout from a tower perch: inhale, exhale */
+       CLIP_D_END,
        CLIP_ARM = CLIP_D_END, CLIP_COUNT = CLIP_ARM + 3 * 6 }; /* weapon in hand: AK_* x AC_*, human sets */
 /* What is carried, by the node it hangs from when put away, and the clips of fighting with it. */
 enum { AK_NONE = 0, AK_1H, AK_2H, AK_BOW };
@@ -93,7 +95,8 @@ static const char *const kDragonClips[CLIP_D_END - CLIP_BASE_COUNT] = {
     OSK_DRAGON_CLIP_PERCH_LEAVE, OSK_DRAGON_CLIP_HOLE, OSK_DRAGON_CLIP_HOLE_LAND, OSK_DRAGON_CLIP_HOLE_BITE, OSK_DRAGON_CLIP_HOLE_INHALE,
     OSK_DRAGON_CLIP_HOLE_BREATH, OSK_DRAGON_CLIP_HOLE_LEAVE, OSK_DRAGON_CLIP_FLY_INHALE, OSK_DRAGON_CLIP_FLY_BREATH, OSK_DRAGON_CLIP_APPROACH,
     OSK_DRAGON_CLIP_ROCK_IDLE, OSK_DRAGON_CLIP_ROCK_LAND, OSK_DRAGON_CLIP_ROCK_LEAVE, OSK_DRAGON_CLIP_ROCK_INHALE, OSK_DRAGON_CLIP_ROCK_FLAME,
-    OSK_DRAGON_CLIP_WALL_IDLE, OSK_DRAGON_CLIP_WALL_LAND, OSK_DRAGON_CLIP_WALL_LEAVE, OSK_DRAGON_CLIP_WALL_INHALE, OSK_DRAGON_CLIP_WALL_FLAME};
+    OSK_DRAGON_CLIP_WALL_IDLE, OSK_DRAGON_CLIP_WALL_LAND, OSK_DRAGON_CLIP_WALL_LEAVE, OSK_DRAGON_CLIP_WALL_INHALE, OSK_DRAGON_CLIP_WALL_FLAME,
+    OSK_DRAGON_CLIP_TOWER_INHALE, OSK_DRAGON_CLIP_TOWER_FLAME};
 enum { SL_NONE = 0, SL_FLIGHT, SL_READY, SL_FAILED }; /* T-CHARS4 on-demand set load state */
 typedef struct SetRead { u8 set, slot; } SetRead;
 
@@ -338,6 +341,7 @@ typedef struct Actor {
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
     u8 q_fly, fly_init; f32 q_fly_t, fly_at[3], fly_v[3], lean[2]; /* quest flight: mode, last goal, smoothed vel, pitch & bank */
     u8 q_perch, q_act, q_act_n, q_act_fire, d_fire, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
+    u8 q_act_aim, d_aim; f32 q_act_at[3], d_aim_at[3]; /* issue #4: where the shout goes (its ShoutTarget), for this shout */
     f32 d_beat, q_retry_t;
     f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt; /* d_gt: time on the ground this landing */
     f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
@@ -2480,6 +2484,15 @@ static void d_breath_ray(const Actor *a, int air, f32 o[3], f32 dir[3]) {
         f32 fwd = (air ? 380.f : 460.f) * a->scale;
         o[0] = a->pos[0] + fx * fwd, o[1] = a->pos[1] + fy * fwd, o[2] = a->pos[2] + (air ? 60.f : 260.f) * a->scale;
     }
+    if (a->d_aim && a->combat_reach <= 0.f) { /* issue #4: a scripted shout at its ShoutTarget, when that is ahead of it
+                                                 * (the graph's look-at turns the head at most ~100 degrees) */
+        const f32 v[3] = {a->d_aim_at[0] - o[0], a->d_aim_at[1] - o[1], a->d_aim_at[2] - o[2]};
+        const f32 lv = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), lh = sqrtf(v[0] * v[0] + v[1] * v[1]);
+        if (lv > 1.f && v[0] * fx + v[1] * fy > -0.17f * lh) {
+            dir[0] = v[0] / lv, dir[1] = v[1] / lv, dir[2] = v[2] / lv;
+            return;
+        }
+    }
     f32 t[3] = {a->combat_target[0] - o[0], a->combat_target[1] - o[1], a->combat_target[2] + 90.f - o[2]};
     f32 l = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
     if (l < 1.f || a->combat_reach <= 0.f) {
@@ -2741,27 +2754,34 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
                a->d_clip == CLIP_D_RLEAVE || a->d_clip == CLIP_D_WLEAVE) {
         if (a->d_on) { if (a->perched) d_play(a, idle, 1); else d_stop(a); }
     } else if (a->perched && !a->d_on) d_play(a, idle, 1);
+    /* issue #4: a shout from a tower perch is the graph's ST_Perch_Tower_Shout (inhale, exhale), as on the rock and word
+     * wall perches; it used to be the Alduin tower roar, so Helgen's keep top and scene C's wall roared where the game
+     * draws breath and shouts (scene C: fire down into the street). The roar is kept for data without the two clips. */
+    const int top_in = S->have[CLIP_D_TINHALE] && S->have[CLIP_D_TFLAME] ? CLIP_D_TINHALE : CLIP_D_PROAR;
     if (a->act_seen != a->q_act_n && a->q_fly != 2 && a->q_fly != 4) {
         a->act_seen = a->q_act_n;
         a->d_fire = a->q_act_fire;
+        a->d_aim = a->q_act_aim && a->q_act == 1;
+        memcpy(a->d_aim_at, a->q_act_at, sizeof a->d_aim_at);
         if (a->q_act == 2 && a->perched) d_play(a, CLIP_D_HOLEBITE, 0), a->d_clip_t = 0.f;
         else if (a->q_act == 1)
-            d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : rock ? pc + 3 : CLIP_D_PROAR, 0), a->d_clip_t = 0.f;
+            d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : rock ? pc + 3 : top_in, 0), a->d_clip_t = 0.f;
     } else if (a->d_on && !a->d_loop && (a->q_fly & 1) && a->d_clip_t >= d_dur(S, a->d_clip, 1.f)) {
         if (a->d_clip == CLIP_D_FLYIN) d_play(a, CLIP_D_FLYOUT, 0);
         else if (a->d_clip == CLIP_D_HOLEIN) d_play(a, CLIP_D_HOLEOUT, 0);
         else if (a->d_clip == CLIP_D_RINHALE || a->d_clip == CLIP_D_WINHALE) d_play(a, a->d_clip + 1, 0);
+        else if (a->d_clip == CLIP_D_TINHALE) d_play(a, CLIP_D_TFLAME, 0);
         else if (a->perched) d_play(a, idle, 1);
         else d_stop(a);
     }
-    /* Emit visible dragon fire breath stream during Alduin's scripted Helgen tower/hole/strafe fire clips! */
+    /* The flame of a fire shout: from the exhale's Voice_SpellFire_Event (0.333 s of every 3 s exhale clip) to 88%. */
     if (a->d_on && a->d_fire && (a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_HOLEOUT || a->d_clip == CLIP_D_PROAR || a->d_clip == CLIP_D_RFLAME ||
-                    a->d_clip == CLIP_D_WFLAME)) {
-        const f32 dur = d_dur(S, a->d_clip, 2.2f);
-        if (a->d_clip_t >= 0.08f * dur && a->d_clip_t <= 0.88f * dur && (a->d_tick -= dt) <= 0.f) {
+                    a->d_clip == CLIP_D_WFLAME || a->d_clip == CLIP_D_TFLAME)) {
+        const f32 dur = d_dur(S, a->d_clip, 2.2f), from = a->d_clip == CLIP_D_PROAR ? 0.08f * dur : 0.111f * dur;
+        if (a->d_clip_t >= from && a->d_clip_t <= 0.88f * dur && (a->d_tick -= dt) <= 0.f) {
             a->d_tick = 0.05f;
             f32 o[3], dir[3];
-            d_breath_ray(a, a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_RFLAME || a->d_clip == CLIP_D_WFLAME, o, dir); /* down from a wall */
+            d_breath_ray(a, a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_RFLAME || a->d_clip == CLIP_D_WFLAME || a->d_clip == CLIP_D_TFLAME, o, dir); /* down from a wall */
             if (G.dragon_fn) G.dragon_fn(G.dragon_user, a->ref_id, OSK_DRAGON_EV_BREATH_TICK, o, dir);
         }
     }
@@ -2870,7 +2890,7 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
  * the tower roar; the exhale's Voice_SpellFire_Event lets them out), and it roars now and then in flight (the clips
  * have no roar of their own; mtflight_roar, which has, is never played). */
 static void dragon_voice(Actor *a, const AnimSet *S, const OskAnimClip *c) {
-    static const s8 kDraw[] = {CLIP_D_INHALE, CLIP_D_HINHALE, CLIP_D_HOLEIN, CLIP_D_FLYIN, CLIP_D_PROAR};
+    static const s8 kDraw[] = {CLIP_D_INHALE, CLIP_D_HINHALE, CLIP_D_HOLEIN, CLIP_D_FLYIN, CLIP_D_PROAR, CLIP_D_RINHALE, CLIP_D_WINHALE, CLIP_D_TINHALE};
     if (c && c != a->ev_clip && a->d_on && c == &S->clip[a->d_clip])
         for (u32 i = 0; i < sizeof kDraw; i++)
             if (a->d_clip == kDraw[i]) { anim_event(a, NULL, "BeginCastVoice"); break; }
@@ -4871,8 +4891,12 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < 6.f) a->visible = 0, a->rag_wait += dt;
         sun_probe(a, v, col, i, dt);
-        const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist; /* a dragon is large from far off */
-        u32 interval = seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u :
+        const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist;
+        /* issue #4: a dragon is posed every frame it is seen, as the game's own (always in high process). Its radius is a
+         * human's (100 x scale) while its body spans 1400 units: as a human it was posed every 4 / 8 / 16 frames from 1000 /
+         * 2000 / 4000 units, and its wings beat at 4-15 poses a second across the whole sky as it flew over Helgen. */
+        const u32 every = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? 1u : 0u;
+        u32 interval = every ? every : seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u :
                        seen < G.cfg.lod_dist[2] ? 4u : seen < 6000.f ? 8u : 16u;
         a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1150.f &&
                               !(a->q_dir == 2 && a->qi_slot >= 0 && !a->q_once));
@@ -5962,6 +5986,8 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_act = d->act;
     a->q_act_n = d->act_n;
     a->q_act_fire = d->act_fire;
+    a->q_act_aim = d->act_aim;
+    memcpy(a->q_act_at, d->act_at, sizeof a->q_act_at);
     a->q_idle = d->kind == 2 ? d->idle_clip : 0; /* T-INTROVIS */
     a->q_idle_next = d->kind == 2 ? d->idle_next : 0;
     a->beheaded |= d->beheaded;

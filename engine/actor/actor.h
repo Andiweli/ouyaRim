@@ -369,6 +369,8 @@ typedef struct OskActorDirective {
     u8 perch, act, act_n, act_fire;
     u8 fly; /* a dragon in the air: 1 flies, 2 comes down on the perch, 3 sits on it, 4 leaves it, for fly_t seconds */
     f32 fly_t;
+    u8 act_aim; /* issue #4: the shout is aimed at `act_at` (its package's ShoutTarget); 0 = straight ahead */
+    f32 act_at[3];
 } OskActorDirective;
 /* T-INTROVIS: model-space position (x right, y forward, z up; unscaled) of `bone` ("NPC Head [Head]") at t = 0 of an
  * idle clip on the human (male) skeleton, for placing the first-person camera of the player riding the cart. Loads the

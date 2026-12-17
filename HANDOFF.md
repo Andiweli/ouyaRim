@@ -973,3 +973,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       0.23 ms, was 1.8 ms); post-cutscene average 18.76 ms (earlier runs 20.00, 19.43).
     - Ragdoll floors: a capsule is pushed up through a floor face only when it lies under it, not beside it (the beheaded
       body propped on the block's end went up onto the block).
+  - Dragon animation (branch t3/a0a9674c on physics, 2026-12-17; HOST + Vita build, hardware pending). Contracts:
+    INTERFACES.md "Dragon pose rate and tower shouts".
+    - The fly-over "decimation" was the anim-rate LOD: Alduin counted as a human (radius 100), so he was posed every
+      4-16 frames from 1000 units out. A seen dragon is now posed every frame (host actors_ms unchanged; about 1 us a
+      pose on the host).
+    - The tower top and scene C's wall perch used the roar clip with a flat flame along the heading. They now play
+      shout_towerinhale, then shout_towerexhaleflame, aimed at the package's ShoutTarget, as the original's
+      ST_Perch_Tower_Shout.
+    - The hole sequence (land, bite, inhale, flame, leave) was already right and is unchanged.
+    - No pak rebuild: anims.osk already has both clips.

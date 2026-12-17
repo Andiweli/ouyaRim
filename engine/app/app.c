@@ -2862,8 +2862,8 @@ static void fxe_breath_tick(u32 ref, const f32 o[3], const f32 dir[3]) {
     if (b->fx && osk_art_alive(b->fx) && FXE.clock - b->last < 0.3f) osk_art_move(b->fx, m);
     else {
         b->fx = osk_art_start(osk_path_key(b->frost ? FXM_BREATH_FROST : FXM_BREATH), m, 0.f, &kFxeBreathTime);
-        OSK_LOGI("fx: dragon %08x %s breath %s at %.0f %.0f %.0f", (unsigned)ref, b->frost ? "frost" : "fire", b->fx ? "started" : "had no room", (double)o[0],
-                 (double)o[1], (double)o[2]);
+        OSK_LOGI("fx: dragon %08x %s breath %s at %.0f %.0f %.0f towards %.2f %.2f %.2f", (unsigned)ref, b->frost ? "frost" : "fire",
+                 b->fx ? "started" : "had no room", (double)o[0], (double)o[1], (double)o[2], (double)dir[0], (double)dir[1], (double)dir[2]);
     }
     b->last = FXE.clock;
     if (FXE.clock - b->hit_t < 0.2f) return;
@@ -5639,6 +5639,8 @@ static void qg_directives(f32 dt) {
         ad.act = (u8)d[i].act;
         ad.act_n = (u8)d[i].act_n;
         ad.act_fire = (u8)(d[i].act != OSK_QAI_ACT_SHOUT || !d[i].act_form || app_magic_shout_is_fire(d[i].act_form));
+        ad.act_aim = (u8)(d[i].act == OSK_QAI_ACT_SHOUT && d[i].act_at != 0);
+        memcpy(ad.act_at, d[i].act_pos, sizeof ad.act_at);
         ad.fly = (u8)d[i].fly;
         ad.fly_t = d[i].fly_t;
         if (d[i].perch && ad.kind == 1) {
