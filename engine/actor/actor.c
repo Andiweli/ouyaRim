@@ -4367,7 +4367,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         } else {
             st->skipped_offscreen++;
         }
-        if (a->rag) a->anim_due = a->rag == RAG_FALLS;
+        /* (a body that was dead when it got here has no pose yet: its death clip's last frame, once; it was never drawn) */
+        if (a->rag) a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
         else if (a->visible && a->model_valid && a->bound[3] > 0.f &&
                  !(a->q_dir == 2 && a->qi_slot >= 0 && cart_exit(G.sets[a->set].qidle[a->qi_slot].key))) {
             /* Frustum-cull offscreen actors (including seated cart riders behind the camera, while keeping
