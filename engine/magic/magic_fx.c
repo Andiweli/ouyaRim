@@ -212,8 +212,8 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
         if (art && !(c->state == OSK_MAGIC_ST_CASTING && (c->spell->proj.type & OSK_PROJ_BEAM))) continue;
         u8 fx = c->spell->fx;
         f32 pulse = 1.f + 0.15f * sinf(X.t * 13.f + (f32)h);
-        if (c->state == OSK_MAGIC_ST_IDLE) { /* readied spell: faint glow in the hand */
-            cand(c->origin, 3.5f * pulse, fx, 1, 0);
+        if (c->state == OSK_MAGIC_ST_IDLE) { /* readied spell: faint glow in the hand only while raised */
+            if (m->ready) cand(c->origin, 3.5f * pulse, fx, 1, 0);
             continue;
         }
         f32 charge = c->state == OSK_MAGIC_ST_CHARGING && c->spell->charge_time > 0.f ? c->t / c->spell->charge_time : 1.f;

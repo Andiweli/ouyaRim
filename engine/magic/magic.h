@@ -176,7 +176,7 @@ enum { OSK_MAGIC_ST_IDLE = 0, OSK_MAGIC_ST_CHARGING, OSK_MAGIC_ST_READY, OSK_MAG
 
 typedef struct OskMagicCaster {
     const OskMagicSpell *spell;
-    u8 state, held, fizzled, pad;
+    u8 state, held, fizzled, want_cast; /* want_cast: latched press while hands raise or recover */
     f32 t;                   /* time in state */
     f32 cast_t;              /* concentration: seconds cast this hold */
     u32 loop_voice;
@@ -242,7 +242,7 @@ typedef struct OskMagic {
     u32 words_known;         /* 0..3 (T-QUEST5: 0 = no word unlocked yet) */
     f32 shout_cooldown;      /* seconds left */
     f32 shout_hold;          /* seconds the shout input has been held */
-    u8 shout_level_last, pad[3];
+    u8 shout_level_last, ready, pad[2];
     u32 shouts;
     OskMagicActive active[OSK_MAGIC_MAX_ACTIVE];
     OskMagicProjectile proj[OSK_MAGIC_MAX_PROJ];

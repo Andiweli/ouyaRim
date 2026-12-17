@@ -26,12 +26,21 @@
 #include "app/fx_art.h"
 #include "platform/file.h"
 
-/* starter set (Skyrim.esm forms, records.osk v1.5) */
+/* Native Skyrim LE starting spells: NPC_ Player (0x00000007) SPLO = Flames + Healing (+ PCHealRateCombat ability);
+ * MQ101QuestScript.AddRaceSpells grants Breton -> Conjure Familiar, Dark Elf -> Sparks, High Elf -> Fury.
+ * Firebolt and Candlelight are NOT starting spells (used only on demand by automagic capture scenarios). */
+#define NPC_PLAYER 0x00000007u
+#define RACE_BRETON 0x00013741u
+#define RACE_DARK_ELF 0x00013742u
+#define RACE_HIGH_ELF 0x00013743u
+#define RACE_NORD 0x00013746u
 #define SPL_FLAMES 0x00012FCDu
 #define SPL_SPARKS 0x0002DD2Au
 #define SPL_FIREBOLT 0x00012FD0u
 #define SPL_HEALING 0x00012FCCu
 #define SPL_CANDLELIGHT 0x00043324u
+#define SPL_FURY 0x0004DEEBu
+#define SPL_CONJURE_FAMILIAR 0x000640B6u
 #define SHO_UNRELENTING_FORCE 0x00013E07u
 /* T-QUEST6: the main quest's shouts (Skyrim.esm SHOU) */
 #define SHO_WHIRLWIND_SPRINT 0x0002F7BAu
@@ -42,7 +51,7 @@
 #define SHO_CALL_DRAGON 0x00046B8Cu
 static const u32 kShouts[] = {SHO_UNRELENTING_FORCE, SHO_WHIRLWIND_SPRINT, SHO_DRAGONREND, SHO_CLEAR_SKIES, SHO_FIRE_BREATH, SHO_CALL_DRAGON};
 #define MAX_SHOUTS 6
-static const u32 kStarter[] = {SPL_FLAMES, SPL_SPARKS, SPL_FIREBOLT, SPL_HEALING, SPL_CANDLELIGHT};
+static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define MAX_SPELLS 16
 #define SHOUT_TAP_S 0.25f   /* SQUARE shorter than this = draw / sheathe */
 #define RES_CACHE 48
@@ -63,6 +72,7 @@ static struct {
     int have_shout;          /* any shout loaded */
     u32 powers[4], power_n;  /* SPEL forms: the race's */
     u32 abilities[8], ability_n;
+    u32 player_race, race_spell; /* active RACE form and racial bonus starting spell (if any) */
     OskMagicShout power;     /* the one in the voice slot: a shout of one word, ready again after a day */
     f32 other_cooldown;      /* of shouts while a power is in the slot, and the other way round */
     u32 shouts_seen;         /* OskMagic.shouts already reported to on_shout */
@@ -345,8 +355,144 @@ int app_magic_learn(u32 spell) { /* 1 = it is new */
     return 1;
 }
 
+static void body_hands(void);
+static void equip(int hand, int idx);
+static void loadout_default(void);
+
+int app_magic_unlearn(u32 spell) {
+    if ((!M.ok && !M.data.ok) || !spell) return 0;
+    int idx = -1;
+    for (u32 i = 0; i < M.spell_n; i++)
+        if (M.spells[i].form_id == spell) { idx = (int)i; break; }
+    if (idx < 0) return 0;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++)
+        if (M.equipped[h] == idx) equip(h, -1);
+    for (u32 i = (u32)idx; i + 1 < M.spell_n; i++) M.spells[i] = M.spells[i + 1];
+    M.spell_n--;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+        if (M.equipped[h] > idx) M.equipped[h]--;
+        if (M.equipped[h] >= 0) M.m.hand[h].spell = &M.spells[M.equipped[h]];
+    }
+    if (M.race_spell == spell) M.race_spell = 0;
+    OSK_LOGI("magic: unlearnt %08x (%u known)", (unsigned)spell, (unsigned)M.spell_n);
+    return 1;
+}
+
+static u32 race_bonus_spell(u32 race) {
+    switch (race) {
+    case RACE_BRETON: return SPL_CONJURE_FAMILIAR;
+    case RACE_DARK_ELF: return SPL_SPARKS;
+    case RACE_HIGH_ELF: return SPL_FURY;
+    default: return 0u;
+    }
+}
+
+/* Native Skyrim LE: Player NPC_ (0x00000007) SPLO spells (Flames, Healing), fallback when NPC_ row is absent. */
+static void load_player_base_spells(void) {
+    u32 loaded = 0;
+    OskRecNpc pn;
+    if (M.npc.ok && osk_rec_lookup_row(&M.npc, NPC_PLAYER, &pn, sizeof pn)) {
+        u32 forms[12];
+        u32 k = osk_rec_lookup_list(&M.npc, pn.spells, 1, forms, 12);
+        for (u32 i = 0; i < k; i++) {
+            OskRecSpel sp;
+            if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp) || sp.type != OSK_SPEL_SPELL) continue;
+            if (spell_index(forms[i]) >= 0) loaded++;
+        }
+    }
+    if (!loaded) {
+        for (u32 i = 0; i < sizeof kPlayerFallback / sizeof kPlayerFallback[0]; i++)
+            if (spell_index(kPlayerFallback[i]) < 0) OSK_LOGW("magic: starter spell %08x not loaded", (unsigned)kPlayerFallback[i]);
+    }
+}
+
+void app_magic_set_race(u32 race) {
+    if (!M.ok && !M.data.ok) return;
+    if (!race) race = RACE_NORD;
+    const u32 old_bonus = M.race_spell;
+    const u32 new_bonus = race_bonus_spell(race);
+    M.player_race = race;
+    memset(M.player_res, 0, sizeof M.player_res);
+    M.power_n = M.ability_n = 0;
+    OskRecRace r;
+    if (M.race.ok && osk_rec_lookup_row(&M.race, race, &r, sizeof r)) {
+        u32 forms[12];
+        u32 k = osk_rec_lookup_list(&M.race, r.spells, 1, forms, 12);
+        osk_magic_resist_from_spells(&M.data, forms, k, M.player_res);
+        for (u32 i = 0; i < k; i++) {
+            OskRecSpel sp;
+            if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp)) continue;
+            if ((sp.type == OSK_SPEL_POWER || sp.type == OSK_SPEL_LESSER_POWER) && M.power_n < 4) M.powers[M.power_n++] = forms[i];
+            else if (sp.type == OSK_SPEL_ABILITY && M.ability_n < 8) M.abilities[M.ability_n++] = forms[i];
+            else if (sp.type == OSK_SPEL_SPELL) spell_index(forms[i]);
+        }
+    }
+    if (power_on()) {
+        int keep = 0;
+        for (u32 i = 0; i < M.power_n; i++) keep |= M.powers[i] == M.power.form_id;
+        if (!keep) {
+            if (M.have_shout) shout_equip(0);
+            else osk_magic_set_shout(&M.m, NULL, 0);
+        }
+    }
+    if (old_bonus && old_bonus != new_bonus) app_magic_unlearn(old_bonus);
+    M.race_spell = 0;
+    if (new_bonus) {
+        int already = 0;
+        for (u32 i = 0; i < M.spell_n; i++) already |= M.spells[i].form_id == new_bonus;
+        if (spell_index(new_bonus) >= 0 && !already) M.race_spell = new_bonus;
+    }
+    OSK_LOGI("magic: race %08x -> %u spells, %u powers, %u abilities, resist F/S/Fr/M %.0f/%.0f/%.0f/%.0f%%",
+             (unsigned)race, (unsigned)M.spell_n, (unsigned)M.power_n, (unsigned)M.ability_n,
+             (double)M.player_res[0], (double)M.player_res[1], (double)M.player_res[2], (double)M.player_res[3]);
+}
+
+void app_magic_new_game(u32 race) {
+    if (!M.ok) return;
+    osk_magic_cancel(&M.m);
+    M.menu = 0;
+    equip(0, -1);
+    equip(1, -1);
+    M.spell_n = 0;
+    M.race_spell = 0;
+    load_player_base_spells();
+    app_magic_set_race(race ? race : RACE_NORD);
+    loadout_default();
+}
+
+static u8 spell_body_kind(const OskMagicSpell *s) {
+    if (!s) return OSK_BODY_MAG_AIMED_CONC;
+    const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
+    const int self = s->delivery == OSK_DELIVERY_SELF;
+    if (conc) {
+        if (self) {
+            for (u32 i = 0; i < s->effect_count; i++)
+                if (!s->effects[i].skipped && s->effects[i].archetype == OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE)
+                    return OSK_BODY_MAG_WARD;
+            return OSK_BODY_MAG_SELF_CONC;
+        }
+        return OSK_BODY_MAG_AIMED_CONC;
+    }
+    return self ? OSK_BODY_MAG_SELF_FF : OSK_BODY_MAG_AIMED_FF;
+}
+
 static void body_hands(void) {
-    osk_body_set_magic_hands(M.equipped[0] >= 0, M.equipped[1] >= 0);
+    OskBodyMagicHand hands[OSK_MAGIC_HANDS];
+    memset(hands, 0, sizeof hands);
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+        const OskMagicCaster *c = &M.m.hand[h];
+        if (M.equipped[h] < 0 || !c->spell) continue;
+        hands[h].kind = spell_body_kind(c->spell);
+        switch (c->state) {
+        case OSK_MAGIC_ST_CHARGING: hands[h].state = OSK_BODY_MAG_CHARGING; break;
+        case OSK_MAGIC_ST_READY: hands[h].state = OSK_BODY_MAG_READY; break;
+        case OSK_MAGIC_ST_CASTING: hands[h].state = OSK_BODY_MAG_CASTING; break;
+        case OSK_MAGIC_ST_RELEASE: hands[h].state = OSK_BODY_MAG_RELEASE; break;
+        default: hands[h].state = OSK_BODY_MAG_IDLE; break;
+        }
+        hands[h].t = c->t;
+    }
+    osk_body_set_magic_state(hands);
 }
 
 static void equip(int hand, int idx) {
@@ -430,8 +576,7 @@ void app_magic_init(const AppMagicInit *in) {
     }
     osk_rec_lookup_open(&M.npc, OSK_FOURCC('N', 'P', 'C', '_'));
     osk_rec_lookup_open(&M.race, OSK_FOURCC('R', 'A', 'C', 'E'));
-    for (u32 i = 0; i < sizeof kStarter / sizeof kStarter[0]; i++)
-        if (spell_index(kStarter[i]) < 0) OSK_LOGW("magic: starter spell %08x not loaded", (unsigned)kStarter[i]);
+    load_player_base_spells();
     for (int i = 0; i < MAX_SHOUTS; i++) { /* T-QUEST6: the main quest's shouts */
         OskRecShou sr;
         M.shout_ok[i] = (u8)osk_magic_load_shout(&M.data, kShouts[i], &M.shouts[i]);
@@ -439,19 +584,8 @@ void app_magic_init(const AppMagicInit *in) {
             memcpy(M.shout_woops[i], sr.words, sizeof M.shout_woops[i]);
         M.have_shout |= M.shout_ok[i];
     }
-    /* skills: the player's (app_skills, T-SKILLS); ability resistances from the race spells (Nord: Resist Frost 50%) */
-    OskRecRace r;
-    if (in->player_race && osk_rec_lookup_row(&M.race, in->player_race, &r, sizeof r)) {
-        u32 forms[12];
-        u32 k = osk_rec_lookup_list(&M.race, r.spells, 1, forms, 12);
-        osk_magic_resist_from_spells(&M.data, forms, k, M.player_res);
-        for (u32 i = 0; i < k; i++) {
-            OskRecSpel sp;
-            if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp)) continue;
-            if ((sp.type == OSK_SPEL_POWER || sp.type == OSK_SPEL_LESSER_POWER) && M.power_n < 4) M.powers[M.power_n++] = forms[i];
-            if (sp.type == OSK_SPEL_ABILITY && M.ability_n < 8) M.abilities[M.ability_n++] = forms[i];
-        }
-    }
+    /* skills: the player's (app_skills, T-SKILLS); abilities, powers, resistances & racial starting spell from RACE */
+    app_magic_set_race(in->player_race ? in->player_race : RACE_NORD);
     OskMagicFxConfig fc;
     osk_magic_fx_default_config(&fc);
     osk_magic_fx_init(in->gpu, &fc);
@@ -484,6 +618,7 @@ void app_magic_shutdown(void) {
         if (M.rc[i].pending && M.rc[i].sid && osk_stream_cancel(M.rc[i].sid) == 0)
             for (int spin = 0; M.rc[i].pending && spin < 100000; spin++) osk_stream_pump(1000);
     osk_magic_cancel(&M.m);
+    osk_body_set_magic_hands(0, 0);
     osk_magic_fx_shutdown();
     osk_rec_lookup_close(&M.npc);
     osk_rec_lookup_close(&M.race);
@@ -515,7 +650,10 @@ static u32 menu_count(void) { return M.spell_n + shout_menu_n() + 1u; } /* spell
 void app_magic_menu_toggle(void) {
     if (!M.ok) return;
     M.menu = !M.menu;
-    if (M.menu) osk_magic_cancel(&M.m);
+    if (M.menu) {
+        osk_magic_cancel(&M.m);
+        body_hands();
+    }
     OSK_LOGI("magic: menu %s", M.menu ? "open" : "closed");
 }
 int app_magic_menu_open(void) { return M.menu; }
@@ -821,6 +959,7 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) art_check(M.m.hand[h].spell);
     if (M.m.shout) for (int k = 0; k < 3; k++) art_check(&M.m.shout->spells[k]);
     osk_magic_update(&M.m, &in);
+    body_hands();
     art_frame(&M.m, in.ready);
     { /* loose things: a shout's wave throws what its front passes, a bolt knocks what it strikes, a blast scatters */
         static f32 travel[OSK_MAGIC_MAX_PROJ];
@@ -1019,6 +1158,12 @@ void app_magic_load(const OskSaveImage *img) {
     if (!M.ok) return;
     osk_magic_cancel(&M.m);
     M.menu = 0;
+    equip(0, -1);
+    equip(1, -1);
+    M.spell_n = 0;
+    M.race_spell = 0;
+    load_player_base_spells();
+    app_magic_set_race(M.player_race ? M.player_race : RACE_NORD);
     u32 sz = 0;
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MAGIC, &sz, NULL);
     OskMagicSave s;
@@ -1028,7 +1173,11 @@ void app_magic_load(const OskSaveImage *img) {
         loadout_default();
         return;
     }
-    for (u32 i = 0; i < s.known_count; i++) spell_index(s.known[i]); /* learnt spells beyond the starter set */
+    for (u32 i = 0; i < s.known_count; i++) { /* learnt spells beyond the starter set */
+        OskRecSpel sp;
+        if (s.known[i] && osk_rec_lookup_row(&M.data.spel, s.known[i], &sp, sizeof sp) && sp.type == OSK_SPEL_SPELL)
+            spell_index(s.known[i]);
+    }
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) equip(h, s.equipped[h] ? spell_index(s.equipped[h]) : -1);
     { /* T-QUEST5: the words come from the quest state (resynced); T-QUEST6: any of the app's shouts */
         int si = -1;

@@ -7,8 +7,9 @@
  * attacking / blocking; SQUARE tap = draw / sheathe (raise hands), SQUARE hold >= 0.25 s = shout (hold longer for
  * more words); SELECT + SQUARE opens the magic menu (D-pad up/down pick, L / R put the spell in that hand,
  * CROSS = right hand (shout entry: sets the shout, "Sword and shield" restores melee), CIRCLE / START / SELECT close).
- * Starting loadout: sword and shield in hand (G1), Flames, Sparks, Firebolt, Healing, Candlelight known, Unrelenting
- * Force (3 words) in the voice slot.
+ * Starting loadout: sword and shield in hand (G1), Player NPC_ (0x00000007) starting spells (Flames, Healing) plus
+ * the chosen RACE's starting spell (Breton: Conjure Familiar, Dark Elf: Sparks, High Elf: Fury), abilities and powers,
+ * and Unrelenting Force in the voice slot.
  *
  * Capture mode: <data_root>automagic.txt ("flames|sparks|firebolt|healing|force|candle|all [seconds_per_step]")
  * together with autocombat.txt (spawn + approach the nearest actor) scripts casting for emulator captures. */
@@ -67,7 +68,10 @@ typedef struct AppMagicFrame {
 
 void app_magic_init(const AppMagicInit *init);
 void app_magic_shutdown(void);
-int app_magic_learn(u32 spell); /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
+int app_magic_learn(u32 spell);   /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
+int app_magic_unlearn(u32 spell); /* Actor.RemoveSpell / chargen race change: removes a known spell */
+void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */
+void app_magic_new_game(u32 race); /* resets known/equipped spells to NPC_ Player + race starting spells */
 int app_magic_autoplay(void); /* automagic.txt present */
 /* Raw pad -> casting state. Runs on the (possibly autoplay) input before osk_pcombat_filter_input: removes the
  * attack / block bits of spell hands and the SQUARE hold, injects the draw press on a SQUARE tap, owns all input while

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app/app.h"
+#include "app/app_magic.h"
 #include "app/app_skills.h"
 #include "asset/pak.h"
 #include "core/log.h"
@@ -67,6 +68,7 @@ void osk_app_set_player_look(const OskCgLook *l) {
     C.rev++;
     osk_quest_set_player_race(osk_quest_app_sys(), C.look.race, C.look.female);
     app_skills_set_race(C.look.race); /* T-SKILLS: the race's skill boosts (0 = the default race) */
+    app_magic_set_race(C.look.race);  /* racial resistances, powers, abilities, and starting spell */
     osk_app_refresh_body(); /* switches the body to the new keys (the old ones are released by the body) */
     for (u32 i = 0; i < old.count; i++) osk_body_alias_mesh(old.key[i], 0);
     osk_cg_built_release(&old);
