@@ -916,5 +916,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     hand light while casting Flames; on main too, seen in Vita3K). Removed; terrain keeps terrain_pl4_v.
   - Open: breath and Flames cores clip to white where the original's HDR keeps them orange (additive stacking in
     LDR); a stretched skinning spike from the player's back in 3rd person (on main too; character owner); pop-in near
-    the player needs a hardware measurement; the player's shout words, bleedout poses, voices.osk regeneration
-    (osk-audio --only voices).
+    the player needs a hardware measurement.
+  - Second pass (2026-12-17, HOST + Vita build; not on hardware or Vita3K): the player's shout words (VoicePowers of the
+    race's voice type), wounded / bleedout poses (floor markers keep their idle; general bleedout clips), weapon blood
+    (the headsman's axe BloodFx after the chop; a shell on every melee weapon after a bleeding hit), and
+    pf_duncgalduincshoutstrafe01p's error logged as the original script's defect (OskScriptStats.script_defects).
+    Contracts: INTERFACES.md "Issue #4, second pass". Paks to rebuild: records.osk + actor_records.osk (records stage),
+    voices.osk (osk-audio --only voices), actors_static.osk + actors_static_tex.osk (actors stage), then atsolid.osk
+    (its offsets for actors_static moved: "atsolid.osk does not match" until rebuilt). meshes.osk only for weapons that no
+    NPC carries (actors_static.osk, mounted later, wins for the rest). An older engine with the new actors_static.osk
+    draws every weapon bloody.
