@@ -222,6 +222,7 @@ typedef struct OskCondCtx {
     const struct OskStoryEvent *event; /* run on event data / GetEventData (may be NULL) */
     u32 dialogue_actor; /* IsInDialogueWithPlayer: the actor currently talking with the player */
     int strict;         /* 1: functions the evaluator does not know FAIL (dialogue selection); 0: cfg.cond_unknown_pass */
+    u32 shout;          /* issue #4: GetEquippedShout of the subject while it shouts this (0: its equipped one) */
 } OskCondCtx;
 /* Evaluates a condition run with Skyrim semantics (OR binds to the next condition, groups AND-ed). Empty = true. */
 int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx);
@@ -550,6 +551,7 @@ typedef struct OskQuestAiDirective {
     u32 fly;                      /* a dragon in the air: OSK_QAI_FLY_*, for `fly_t` seconds */
     f32 fly_t;
     u32 act, act_n;               /* OSK_QAI_ACT_* a script or a package made it do, and how many there were */
+    u32 act_form;                 /* issue #4: the shout / spell of that act (a Shout package's), 0 none */
     u32 walking;                  /* the game walks it: to `goal` (a door on the way when the place is elsewhere) */
 } OskQuestAiDirective;
 /* Directives of every tracked actor (the player included when AI-driven), up to cap. */
@@ -585,6 +587,10 @@ int osk_quest_rider_vehicle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[
 /* T-INTROVIS: clip key (anims pak) of the idle a script last played on `ref` with Actor.PlayIdle (quest_ai.osk IDLC:
  * clip derived from the idle's animation event). 0 = none or unknown. Cleared when the actor leaves its vehicle. */
 u64 osk_quest_actor_idle_clip(const OskQuestSys *qs, u32 ref);
+/* Issue #4: the package of `ref` uses floor furniture (a wounded / kneeling / lying marker): where its marker is (REFR
+ * convention: rot[2] = heading) and the loop clip (anims pak key) Skyrim plays there. 0 = not that kind of furniture. */
+int osk_quest_actor_furniture_idle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip);
+u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref); /* 0 = none */
 /* Real seconds since the current Actor.PlayIdle clip on `ref` began (keeps cart-exit clips synchronised across all
  * riders and the player even while a clip streams from disk). Returns -1 if `ref` has no active cart idle. */
 f32 osk_quest_actor_idle_elapsed(const OskQuestSys *qs, u32 ref);

@@ -34,7 +34,7 @@ enum : u32 {
     Q_MAIN = 0xB00, Q_EVENT = 0xB01, NPC_A = 0xB10, NPC_B = 0xB11, VT_MALE = 0xB20, ACHR_A = 0xB30, ACHR_B = 0xB31,
     FAC = 0xB40, GLB = 0xB41, D_HELLO = 0xB50, D_TOPIC = 0xB51, D_SCENE = 0xB52, I_HELLO = 0xB60, I_TOPIC = 0xB61,
     I_TOPIC_LATE = 0xB62, I_SCENE = 0xB63, BR = 0xB70, SC = 0xB80, SM_EV = 0xB90, SM_Q = 0xB91, KW_EV = 0xBA0, WCELL = 0xBB0,
-    STAT = 0xBC0, FL_A = 0xBD0
+    STAT = 0xBC0, FL_A = 0xBD0, D_SHOUT = 0xB53, I_SHOUT = 0xB64, SHOU_A = 0xBE0, SHOU_B = 0xBE1
 };
 
 static Bytes ctda(u8 op, u8 flags, f32 value, u16 func, u32 p1, u32 p2 = 0, u32 run_on = 0, u32 ref = 0, s32 p3 = -1) {
@@ -97,6 +97,11 @@ static Bytes make_plugin() {
                                    info(I_TOPIC, "Talk to the jarl.", cat({ctda(OSK_COND_EQ, OSK_COND_F_OR, 1.f, OSK_CF_GET_IS_ID, NPC_B),
                                                                               ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_IS_ID, NPC_A)}),
                                         OSK_INFO_F_GOODBYE)})),
+                        // issue #4: a shout's words (VoicePowers): the voice type's line for the shout it shouts
+                        dial(D_SHOUT, "Shout01a", "", "VPSS", 0, OSK_DIAL_CAT_MISC),
+                        group(D_SHOUT, esm::GRP_TOPIC_CHILDREN,
+                              info(I_SHOUT, "Yol.", cat({ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_IS_VOICE_TYPE, VT_MALE),
+                                                         ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EQUIPPED_SHOUT, SHOU_A)}), 0)),
                         dial(D_SCENE, "TestSceneTopic", "", "SCEN", 0, OSK_DIAL_CAT_SCENE),
                         group(D_SCENE, esm::GRP_TOPIC_CHILDREN, info(I_SCENE, "Scene words.", {}, 0))});
     Bytes dgroup = group(label_tag("DIAL"), 0, topics);
@@ -180,6 +185,7 @@ int main() {
     if (!e.lo.add_bytes("Q.esm", make_plugin(), &err) || !e.lo.build(&err)) { std::printf("esm: %s\n", err.c_str()); return 1; }
     rec::Options opt;
     opt.archive_files = {"sound/voice/q.esm/malenord/testdialoguequest_testtopic_00000b61_1.fuz",
+                         "sound/voice/q.esm/malenord/testdialoguequest_shout01a_00000b64_1.fuz",
                          "sound/voice/q.esm/malenord/testdialoguequest_testhello_00000b60_1.fuz"};
     if (!rec::convert_records(e.lo, nullptr, opt, e.rec, &err)) { std::printf("records: %s\n", err.c_str()); return 1; }
 
@@ -256,6 +262,17 @@ int main() {
         CHECK(osk_quest_cond_eval(qs, qc->dialogue, &ctx) == 0);
         osk_quest_set_global(qs, GLB, 2.f);
         CHECK(osk_quest_voice_type(qs, ACHR_A) == VT_MALE);
+        // issue #4: GetEquippedShout: the shout being shouted (ctx.shout) for its subject, else the equipped one (none)
+        const OskRecInfo *is = (const OskRecInfo *)osk_rec_find(infot, I_SHOUT);
+        CHECK(is && is->cond.count == 2);
+        if (is) {
+            OskCondCtx sc = {Q_MAIN, ACHR_A, 0x14, nullptr, ACHR_A, 1, SHOU_A};
+            CHECK(osk_quest_cond_eval(qs, is->cond, &sc) == 1);
+            sc.shout = SHOU_B;
+            CHECK(osk_quest_cond_eval(qs, is->cond, &sc) == 0);
+            sc.shout = 0;
+            CHECK(osk_quest_cond_eval(qs, is->cond, &sc) == 0);
+        }
         CHECK(std::strcmp(osk_quest_ref_name(qs, ACHR_B), "Sigrid") == 0);
     }
     // start: the condition alias picks the faction member; the scene starts (begin on quest start)

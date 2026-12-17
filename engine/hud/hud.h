@@ -20,7 +20,7 @@ extern "C" {
 #define OSK_HUD_TEXT_LEN 64
 #define OSK_HUD_GLYPH_W 12  /* osk_gfx_debug_text: 6x8 cells at 2x */
 #define OSK_HUD_GLYPH_H 16
-#define OSK_HUD_MAX_QUADS 640 /* T-HUD baked art: sprites + Skyrim-font glyphs */
+#define OSK_HUD_MAX_QUADS 1024 /* T-HUD baked art: sprites + Skyrim-font glyphs (+ 2 shadow copies of subtitle glyphs) */
 
 /* Compass markers ('Compass Marker' frames in hudmenu.gfx): quest target, quest target behind a load door, enemy dot,
  * map location (discovered art 4 + type, undiscovered 71 + type) and the player-set marker. Quest kinds pin to the
@@ -200,6 +200,11 @@ void osk_hud_messages(OskHud *h, f32 dt, OskHudList *o);
 /* T-HUD2: subtitle in the original box (text_subtitle): words wrapped to the box, the block bottom-aligned
  * (SubtitleText.verticalAutoSize "bottom"). Returns the lines drawn, -1 without art. */
 int osk_hud_subtitle(OskHudList *o, const char *s);
+/* Issue #4: the HUD's size (compass, enemy bar, prompt, notes, messages; the meters stop at 1.3, where they would meet)
+ * and the subtitles' (a larger baked font, wrapped to a box as much wider, up to 760 px), 1 = the original's. Process-wide. */
+#define OSK_HUD_SCALE_MAX 1.6f
+#define OSK_HUD_SUBTITLE_SCALE_MAX 1.75f
+void osk_hud_set_scale(f32 hud, f32 subtitles);
 /* T-HUD2 cost: GPU draws the list needs (one per run of quads on the same image, one per rect, one per text) and the
  * blended pixels (sum of quad / rect areas, clipped to the screen). */
 void osk_hud_list_cost(const OskHudList *l, u32 *draws, u32 *quads, f32 *fill_px);

@@ -25,7 +25,9 @@
 enum {
     CL_IDLE = 0, CL_IDLE_ARMED, CL_WALK, CL_WALK_ARMED, CL_RUN, CL_RUN_ARMED, CL_SPRINT, CL_JUMP, CL_FALL, CL_LAND,
     CL_ATT_R, CL_ATT_L, CL_POWER, CL_BLOCK, CL_BLOCK_HIT, CL_STAGGER, CL_EQUIP, CL_UNEQUIP, CL_DEATH,
-    CL_DRAW, CL_HOLD, CL_LOOSE, CL_COUNT
+    CL_DRAW, CL_HOLD, CL_LOOSE,
+    CL_SNEAK_IDLE, CL_SNEAK_IDLE_ARMED, CL_SNEAK_IDLE_FISTS, CL_SNEAK_WALK, CL_SNEAK_RUN, /* issue #4: crouched (sneak) */
+    CL_COUNT
 };
 /* action -> clip */
 static const int kActClip[OSK_BODY_ACT_COUNT] = {-1, CL_ATT_R, CL_ATT_L, CL_POWER, CL_BLOCK, CL_BLOCK_HIT, CL_STAGGER,
@@ -42,6 +44,10 @@ static const char *const kClips3[CL_COUNT][3] = {
     {H3 "1hm_attackpower.hkx", NULL, NULL}, {H3 "1hm_blockidle.hkx", NULL, NULL}, {H3 "1hm_blockhit.hkx", NULL, NULL},
     {H3 "1hm_staggerbacksmall.hkx", NULL, NULL}, {H3 "1hm_equip.hkx", NULL, NULL}, {H3 "1hm_unequip.hkx", NULL, NULL},
     {H3 "deathanimationa.hkx", H3 "1hm_staggerbacklargest.hkx", NULL},
+    {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* bow draw / hold / loose: stance clips */
+    /* sneaking: Skyrim's sneak behaviour state (SneakRoot / SneakStart) plays these in the third person */
+    {H3 "sneakmtidle.hkx", NULL, NULL}, {H3 "sneak1hm_idle.hkx", NULL, NULL}, {H3 "sneakh2h_idle.hkx", NULL, NULL},
+    {H3 "sneakwalk_forward.hkx", NULL, NULL}, {H3 "sneakrun_forward.hkx", NULL, NULL},
 };
 static const char *const kClips1[CL_COUNT][3] = {
     {H1 "mt_idle.hkx", NULL, NULL}, {H1 "1hm_idle.hkx", NULL, NULL}, {H1 "1hm_1stp_walk.hkx", NULL, NULL},
@@ -51,6 +57,8 @@ static const char *const kClips1[CL_COUNT][3] = {
     {H1 "1hm_attackleft.hkx", NULL, NULL}, {H1 "1hm_attackpower.hkx", NULL, NULL}, {H1 "1hm_blockidle.hkx", NULL, NULL},
     {H1 "1hm_blockhit.hkx", NULL, NULL}, {H1 "1hm_staggerbacksmall.hkx", NULL, NULL}, {H1 "1hm_equip.hkx", NULL, NULL},
     {H1 "1hm_unequip.hkx", NULL, NULL}, {NULL, NULL, NULL},
+    {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (bow: stance clips) */
+    {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (sneak: the eye only) */
 };
 /* The clips that go with what is fought with (CL_*), by name in each rig's folder; NULL = there is none. */
 enum { SC_COUNT = 14 };
@@ -139,7 +147,7 @@ typedef struct BRig {
     u8 upper[BMAX_BONES], lower[BMAX_BONES];
     int spine;
     int weapon_bone, shield_bone, sheath_bone, cam_bone, quiver_bone;
-    f32 walk_speed, run_speed;
+    f32 walk_speed, run_speed, sneak_walk_speed, sneak_run_speed;
     BSkin skin[BMAX_MESH];
     u32 skin_count;
     OskAnimMat34 model[BMAX_BONES];
@@ -164,7 +172,7 @@ static struct {
     u32 action;
     f32 action_t;
     OskAnimPose *pa, *pb, *pc;
-    f32 t_idle, phase, t_air, t_land, walk_w, run_w, sprint_w, air_w, land_w, act_w;
+    f32 t_idle, phase, t_air, t_land, walk_w, run_w, sprint_w, air_w, land_w, act_w, sneak_w;
     u32 last_action;
     u8 was_grounded, first_person, hidden, weapon_drawn;
     f32 hilt[3], tip[3];
@@ -307,11 +315,16 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
     r->run_speed = r->have[CL_RUN] ? clip_speed(&r->clip[CL_RUN], &r->skel) : 0.f;
     if (r->walk_speed < 10.f) r->walk_speed = 82.5f; /* male mt_walkforward root motion (docs/anim) */
     if (r->run_speed < r->walk_speed * 1.2f) r->run_speed = 351.f;
+    r->sneak_walk_speed = r->have[CL_SNEAK_WALK] ? clip_speed(&r->clip[CL_SNEAK_WALK], &r->skel) : 0.f;
+    r->sneak_run_speed = r->have[CL_SNEAK_RUN] ? clip_speed(&r->clip[CL_SNEAK_RUN], &r->skel) : 0.f;
+    if (r->sneak_walk_speed < 10.f) r->sneak_walk_speed = r->walk_speed * 0.5f;
+    if (r->sneak_run_speed < r->sneak_walk_speed * 1.2f) r->sneak_run_speed = r->sneak_walk_speed * 2.5f;
     u32 n = 0;
     for (int c = 0; c < CL_COUNT; c++) n += r->have[c];
     r->ok = 1;
-    OSK_LOGI("body: %s: %u bones, %u/%d clips, walk %.0f run %.0f u/s, weapon bone %d shield %d cam %d", skeleton,
-             r->skel.bone_count, n, CL_COUNT, (double)r->walk_speed, (double)r->run_speed, r->weapon_bone, r->shield_bone,
+    OSK_LOGI("body: %s: %u bones, %u/%d clips, walk %.0f run %.0f u/s, sneak %.0f / %.0f u/s, weapon bone %d shield %d cam %d",
+             skeleton, r->skel.bone_count, n, CL_COUNT, (double)r->walk_speed, (double)r->run_speed,
+             (double)r->sneak_walk_speed, (double)r->sneak_run_speed, r->weapon_bone, r->shield_bone,
              r->cam_bone);
     return (int)n;
 }
@@ -740,6 +753,21 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed) {
             }
         }
     }
+    if (B.sneak_w > 0.f && r->have[CL_SNEAK_IDLE]) { /* crouched: the same gait weights on the sneak clips */
+        OskAnimPose *s = B.pc;
+        const int si = armed && B.stance == OSK_STANCE_FISTS && r->have[CL_SNEAK_IDLE_FISTS] ? CL_SNEAK_IDLE_FISTS
+                       : armed && r->have[CL_SNEAK_IDLE_ARMED] ? CL_SNEAK_IDLE_ARMED : CL_SNEAK_IDLE;
+        sample_into(r, si, B.t_idle, 1, s);
+        if (r->have[CL_SNEAK_WALK] && B.walk_w > 0.f) {
+            sample_into(r, CL_SNEAK_WALK, B.phase * r->clip[CL_SNEAK_WALK].duration, 1, B.pb);
+            osk_anim_blend(s, s, B.pb, B.walk_w, n);
+            if (r->have[CL_SNEAK_RUN] && B.run_w > 0.f) {
+                sample_into(r, CL_SNEAK_RUN, B.phase * r->clip[CL_SNEAK_RUN].duration, 1, B.pb);
+                osk_anim_blend(s, s, B.pb, B.run_w * B.walk_w, n);
+            }
+        }
+        osk_anim_blend(B.pa, B.pa, s, B.sneak_w, n);
+    }
     if (B.air_w > 0.f && (r->have[CL_JUMP] || r->have[CL_FALL])) {
         int c = (B.t_air < (r->have[CL_JUMP] ? r->clip[CL_JUMP].duration : 0.f) || !r->have[CL_FALL]) ? CL_JUMP : CL_FALL;
         f32 t = c == CL_JUMP ? B.t_air : B.t_air - (r->have[CL_JUMP] ? r->clip[CL_JUMP].duration : 0.f);
@@ -829,10 +857,14 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     B.action_t = f->action_t;
     /* locomotion weights from ground speed (3rd-person clip speeds) */
     const BRig *L = B.r3.ok ? &B.r3 : &B.r1;
-    f32 ws = L->walk_speed, rs = L->run_speed, sp = f->grounded ? f->speed : 0.f;
+    const int sneak = f->sneaking && f->grounded && L->have[CL_SNEAK_IDLE];
+    B.sneak_w = approach(B.sneak_w, sneak ? 1.f : 0.f, 5.f, dt);
+    /* gait speeds: the sneak clips' while crouched (blended through the crouch) */
+    f32 ws = L->walk_speed + (L->sneak_walk_speed - L->walk_speed) * B.sneak_w;
+    f32 rs = L->run_speed + (L->sneak_run_speed - L->run_speed) * B.sneak_w, sp = f->grounded ? f->speed : 0.f;
     f32 want_walk = sp < 5.f ? 0.f : sp >= ws ? 1.f : sp / ws;
     f32 want_run = sp <= ws ? 0.f : sp >= rs ? 1.f : (sp - ws) / (rs - ws);
-    f32 want_sprint = f->sprinting && sp > rs ? 1.f : 0.f;
+    f32 want_sprint = f->sprinting && !sneak && sp > rs ? 1.f : 0.f;
     B.walk_w = approach(B.walk_w, want_walk, 6.f, dt);
     B.run_w = approach(B.run_w, want_run, 4.f, dt);
     B.sprint_w = approach(B.sprint_w, want_sprint, 4.f, dt);
@@ -848,6 +880,10 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     const OskAnimClip *wc = L->have[CL_WALK] ? &L->clip[CL_WALK] : &L->clip[CL_IDLE];
     const OskAnimClip *rc = L->have[CL_RUN] ? &L->clip[CL_RUN] : wc;
     f32 cycle = wc->duration + (rc->duration - wc->duration) * B.run_w;
+    if (B.sneak_w > 0.f && L->have[CL_SNEAK_WALK]) { /* the crouched gait's own cycle */
+        const f32 sw = L->clip[CL_SNEAK_WALK].duration, sr = L->have[CL_SNEAK_RUN] ? L->clip[CL_SNEAK_RUN].duration : sw;
+        cycle += (sw + (sr - sw) * B.run_w - cycle) * B.sneak_w;
+    }
     if (cycle > 0.f && B.walk_w > 0.f) {
         /* playback rate follows actual speed vs the blended clip speed so feet do not slide */
         f32 clip_v = ws + (rs - ws) * B.run_w;

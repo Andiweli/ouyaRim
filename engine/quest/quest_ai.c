@@ -1088,7 +1088,7 @@ static void ai_cast(OskQuestSys *qs, AiActor *a) {
         else if (in[i].sub == OSK_AITGT_SELF && !target) target = a->ref;
     }
     if (form) osk_quest_actor_cast(qs, a->ref, form, target);
-    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++;
+    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++, a->act_form = form;
 }
 
 /* T-QUEST8: a follower (Follow procedure). Near its leader it walks behind it; when the leader goes through a door or
@@ -2888,6 +2888,33 @@ u64 osk_quest_actor_idle_clip(const OskQuestSys *qs, u32 ref) {
     }
     return 0;
 }
+/* Issue #4: furniture used on the floor (Skyrim.esm FURN, no seat the furniture clips know): the loop its idle tree
+ * plays once the actor is in it (IdleWounded01FloorMarkerRoot -> IdleWounded_01 -> mt_wounded_01.hkx ...). The marker
+ * is at the reference's origin, facing its way. */
+static const struct { u32 furn; const char *clip; } kFloorIdle[] = {
+    {0x000D8738u, "mt_wounded_01"}, {0x000D873Du, "mt_wounded_02"}, {0x00107EFAu, "mt_wounded_02"},
+    {0x000D873Eu, "mt_wounded_03"}, {0x000E8E4Eu, "idlekneelidle"}, {0x000F11F1u, "idleblessingkneel_loop"},
+    {0x000F9AA1u, "idleblessingkneel_loop"}, {0x000C4EFDu, "idlesit_crosslegged"}, {0x00108D3Cu, "idlesit_crosslegged"},
+    {0x000C482Eu, "idlelaydown"}, {0x000E605Cu, "idlelaydown"},
+};
+u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref) {
+    const u32 base = furn_ref ? osk_q_ref_base(qs, furn_ref) : 0;
+    for (u32 k = 0; base && k < OSK_ARRAY_COUNT(kFloorIdle); k++)
+        if (kFloorIdle[k].furn == base) {
+            char path[96];
+            snprintf(path, sizeof path, "meshes/actors/character/animations/%s.hkx", kFloorIdle[k].clip);
+            return osk_path_key(path);
+        }
+    return 0;
+}
+int osk_quest_actor_furniture_idle(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip) {
+    const AiActor *a = qs ? ai_find((OskQuestSys *)qs, ref) : NULL;
+    if (!a || !a->pkg || a->kind != OSK_QAI_DIR_USE || !a->target) return 0;
+    const u64 c = osk_quest_furniture_floor_clip(qs, a->target);
+    if (!c || !osk_q_ref_loc(qs, a->target, pos, rot, NULL, NULL)) return 0;
+    *clip = c;
+    return 1;
+}
 f32 osk_quest_actor_idle_elapsed(const OskQuestSys *qs, u32 ref) {
     if (!qs) return -1.f;
     for (u32 i = 0; i < qs->nidle_play; i++)
@@ -3354,6 +3381,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     memcpy(d->goal, a->goal, 12);
     d->act = a->act;
     d->act_n = a->act_n;
+    d->act_form = a->act_form;
     if (a->perch && perch_spot(qs, a->perch, d->perch_pos, &d->heading)) d->perch = perch_kind(qs, a->perch);
     d->fly = a->fly;
     d->fly_t = a->fly_t;

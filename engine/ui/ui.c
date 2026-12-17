@@ -158,6 +158,7 @@ void osk_ui_init(void) {
     /* Skyrim's defaults (Skyrim.ini bDialogueSubtitles=0, bGeneralSubtitles=0): no subtitles until turned on */
     U.settings.subtitles_dialogue = U.settings.subtitles_general = 0;
     U.settings.hud_opacity = U.settings.master_volume = U.settings.effects_volume = U.settings.voice_volume = 1.f;
+    U.settings.hud_scale = U.settings.subtitle_scale = 1.f;
     U.map_scale = 3;
     U.map_follow = 1;
     U.confirm_slot = -1;
@@ -849,6 +850,8 @@ int osk_ui_settings_from_image(const void *data, u32 size) {
     OskUiSettings s = U.settings; /* a file from before the newer settings keeps their defaults */
     memcpy(&s, p, n < sizeof s ? n : sizeof s);
     if (!(s.timescale >= 0.f && s.timescale <= 10000.f) || !(s.music_volume >= 0.f && s.music_volume <= 1.f)) return 0;
+    if (!(s.hud_scale >= 1.f && s.hud_scale <= 4.f)) s.hud_scale = 1.f; /* osk_hud_set_scale clamps the rest */
+    if (!(s.subtitle_scale >= 1.f && s.subtitle_scale <= 4.f)) s.subtitle_scale = 1.f;
     U.settings = s;
     return 1;
 }

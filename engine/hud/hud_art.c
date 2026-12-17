@@ -93,6 +93,25 @@ static const OskHudSprite *sprite(const char *name) {
 
 static f32 stage_scale(void) { return A.hdr->stage_scale > 0.f ? A.hdr->stage_scale : 0.75f; }
 
+/* Issue #4: the player's HUD and subtitle sizes (Settings > Display), 1 = the original's. */
+static f32 s_hud_scale = 1.f, s_sub_scale = 1.f;
+#define HUD_METER_SCALE_MAX 1.3f /* magicka / health / stamina meet above this */
+static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+void osk_hud_set_scale(f32 hud, f32 subtitles) {
+    s_hud_scale = hud == hud ? clampf(hud, 1.f, OSK_HUD_SCALE_MAX) : 1.f;
+    s_sub_scale = subtitles == subtitles ? clampf(subtitles, 1.f, OSK_HUD_SUBTITLE_SCALE_MAX) : 1.f;
+}
+/* Scales the quads appended since `i0` by `k` about the screen point (px, py): an element group grows from the
+ * edge / corner the original locks it to. */
+static void grow(OskHudList *o, u32 i0, f32 px, f32 py, f32 k) {
+    if (k == 1.f) return;
+    for (u32 i = i0; i < o->quad_count; i++) {
+        OskHudQuad *q = &o->quads[i];
+        q->x = px + (q->x - px) * k, q->y = py + (q->y - py) * k;
+        q->w *= k, q->h *= k;
+    }
+}
+
 static const OskHudFont *font(const char *sym, f32 px) {
     const OskHudFont *best = NULL;
     f32 bd = 1e9f;
@@ -170,6 +189,7 @@ typedef struct TextStyle {
     const OskHudFont *f;
     f32 spacing; /* screen px */
     int kern;
+    int shadow; /* the field's DropShadowFilter (subtitles, the activation prompt): see run_shadow */
 } TextStyle;
 
 static f32 run_width(const TextStyle *ts, const char *s, u32 n) {
@@ -199,9 +219,33 @@ static void run_draw(OskHudList *o, const TextStyle *ts, f32 pen, f32 base, u32 
     }
 }
 
+/* The DropShadowFilter hudmenu.gfx puts on SubtitleTextHolder.textField and the RolloverName / RolloverInfo fields:
+ * black, distance 2 stage px at 41 degrees (+1.5, +1.3), blur 2 stage px, strength 1.5. Drawn as two black copies
+ * of the run half a blur apart around the offset (the glyph atlas is bilinear, so the copies blend into a soft edge;
+ * their overlap is about the filter's strength-boosted core). Same glyph atlas as the text: no extra draw. */
+static void run_shadow(OskHudList *o, const TextStyle *ts, f32 pen, f32 base, u32 rgba, const char *s, u32 n) {
+    const f32 k = stage_scale(), dx = 1.5f * k, dy = 1.3f * k, b = 0.5f * k;
+    const u32 col = alpha_mul(0xFF000000u, (f32)(rgba >> 24) / 255.f * 0.62f);
+    if (o->quad_count + 3u * n > OSK_HUD_MAX_QUADS) return; /* no room for the run and its shadow: the text first */
+    for (int i = -1; i <= 1; i += 2) {
+        const f32 ox = dx + b * (f32)i, oy = dy + b * (f32)i;
+        u32 prev = 0;
+        f32 p = pen; /* the text's own pen (run_draw), each glyph moved by the offset */
+        for (u32 j = 0; j < n && s[j]; j++) {
+            u32 c = (unsigned char)s[j];
+            const OskHudGlyph *g = glyph(ts->f, c);
+            if (!g) continue;
+            if (prev && ts->kern) p += kerning(ts->f, prev, c);
+            if (g->w) quad(o, ts->f->image, floorf(p + 0.5f) + ox + g->x_off, base + oy + g->y_off, g->w, g->h, g->u, g->v, g->w, g->h, col);
+            p += g->advance_q4 / 16.f + ts->spacing;
+            prev = c;
+        }
+    }
+}
+
 f32 osk_hud_text_width(const char *fname, f32 px, const char *s) {
     if (!A.hdr || !s) return 0.f;
-    TextStyle ts = {font(fname, px), 0.f, 0};
+    TextStyle ts = {font(fname, px), 0.f, 0, 0};
     return ts.f ? run_width(&ts, s, 0xFFFFFFFFu) : 0.f;
 }
 
@@ -214,12 +258,13 @@ static f32 line_box(OskHudList *o, const TextStyle *ts, f32 x, f32 y, f32 w, int
     if (align == 2) pen = x + (w - tw) * 0.5f;
     pen = floorf(pen + 0.5f);
     f32 base = floorf(y + 1.5f + ts->f->ascent + 0.5f);
+    if (ts->shadow) run_shadow(o, ts, pen, base, rgba, s, n);
     run_draw(o, ts, pen, base, rgba, s, n);
     return pen;
 }
 
 static f32 text_box(OskHudList *o, const char *fname, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s) {
-    TextStyle ts = {font(fname, px), 0.f, 0};
+    TextStyle ts = {font(fname, px), 0.f, 0, 0};
     return s ? line_box(o, &ts, x, y, w, align, rgba, s, (u32)strlen(s)) : x;
 }
 
@@ -238,6 +283,7 @@ static TextStyle anchor_style(const OskHudSprite *a, const char *fname, f32 px_o
     ts.f = font(fname, px_override > 0.f ? px_override : a->aux[2]);
     ts.spacing = isfinite(a->fill_x1) ? a->fill_x1 : 0.f;
     ts.kern = (a->flags & OSK_HUD_SPRITE_KERN) != 0;
+    ts.shadow = 0;
     return ts;
 }
 
@@ -296,16 +342,25 @@ int osk_hud_subtitle(OskHudList *o, const char *s) {
     const OskHudSprite *a = A.hdr ? sprite("text_subtitle") : NULL;
     if (!a) return -1;
     if (!s || !*s) return 0;
-    TextStyle ts = anchor_style(a, MEDIUM, 0.f);
+    /* a larger size takes the baked font closest to it (crisp glyphs: 24 px at 1.5), the rest is a scale of the
+     * block about its bottom centre; the box widens with it, up to 760 px (longer lines are hard to follow) */
+    const f32 want = a->aux[2] * s_sub_scale;
+    TextStyle ts = anchor_style(a, MEDIUM, s_sub_scale > 1.f ? want : 0.f);
     if (!ts.f) return -1;
+    ts.shadow = 1;
+    const f32 k = s_sub_scale > 1.f ? want / (f32)ts.f->size_px : 1.f;
+    const f32 cx = a->x + a->aux[0] * 0.5f, bottom = a->y + a->aux[1];
+    const f32 bw = fminf(a->aux[0] * s_sub_scale, 760.f) / k, bx = cx - bw * 0.5f;
     const char *st[8];
     u32 ln[8];
-    u32 n = wrap_lines(&ts, a->aux[0] - 4.f * stage_scale(), s, st, ln, 8);
+    u32 n = wrap_lines(&ts, bw - 4.f * stage_scale(), s, st, ln, 8);
     /* verticalAutoSize "bottom": the field keeps its bottom edge and grows upwards (2 stage px gutters) */
-    f32 lh = ts.f->line_height, bottom = a->y + a->aux[1];
+    f32 lh = ts.f->line_height;
     f32 y = bottom - 4.f * stage_scale() - lh * (f32)n;
     u32 col = anchor_colour(a, 0, 1.f);
-    for (u32 k = 0; k < n; k++) line_box(o, &ts, a->x, y + lh * (f32)k, a->aux[0], (int)a->aux[3], col, st[k], ln[k]);
+    const u32 i0 = o->quad_count;
+    for (u32 j = 0; j < n; j++) line_box(o, &ts, bx, y + lh * (f32)j, bw, (int)a->aux[3], col, st[j], ln[j]);
+    grow(o, i0, cx, bottom, k);
     return (int)n;
 }
 
@@ -534,7 +589,14 @@ static void messages(OskHud *h, f32 dt, OskHudList *o, f32 *acc) {
         text_anchor_at(o, a, MEDIUM, 0, msg_alpha(h->msg_shown[i].frame), h->msg_shown[i].y * stage_scale(), h->msg_shown[i].text);
 }
 
-void osk_hud_messages(OskHud *h, f32 dt, OskHudList *o) { messages(h, dt, o, &h->msg_acc); }
+/* top-left messages, grown from the corner they are locked to */
+static void messages_at(OskHud *h, f32 dt, OskHudList *o) {
+    const u32 i0 = o->quad_count;
+    const OskHudSprite *a = sprite("text_messages");
+    messages(h, dt, o, &h->msg_acc);
+    if (a) grow(o, i0, a->x, a->y, s_hud_scale);
+}
+void osk_hud_messages(OskHud *h, f32 dt, OskHudList *o) { messages_at(h, dt, o); }
 
 static f32 wrap_pi(f32 a) {
     while (a > PI_F) a -= 2.f * PI_F;
@@ -646,9 +708,17 @@ static void item_info(OskHudList *o, f32 weight, s32 value) {
 void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 bar_alpha[3]) {
     (void)bar_alpha;
     const f32 fr = in->dt * FPS; /* 24 fps movie frames this tick */
+    /* issue #4: element groups grow by the HUD size about the screen point the original locks them to: the compass,
+     * enemy bar and quest notes about the compass's top centre, the crosshair group about its centre, the meters
+     * about their bottom edges (left / centre / right), the corners' text about their corners */
+    const f32 hs = s_hud_scale, ms = fminf(hs, HUD_METER_SCALE_MAX);
+    const OskHudSprite *cf = sprite("compass_frame"), *ch = sprite("crosshair");
+    const f32 top_x = cf ? cf->x + cf->w * 0.5f : OSK_HUD_W * 0.5f, top_y = cf ? cf->y : 16.f;
+    const f32 mid_x = ch ? ch->x + ch->w * 0.5f : OSK_HUD_W * 0.5f, mid_y = ch ? ch->y + ch->h * 0.5f : OSK_HUD_H * 0.5f;
+    u32 g0 = o->quad_count;
     /* ---- compass */
     const OskHudSprite *strip = sprite("compass_strip");
-    spr_full(o, sprite("compass_frame"), 1.f);
+    spr_full(o, cf, 1.f);
     if (strip) {
         f32 wx0 = strip->aux[0], wx1 = strip->aux[1], centre = (wx0 + wx1) * 0.5f;
         f32 ppr = A.hdr->compass_px_per_rad, period = 2.f * PI_F * ppr, north = A.hdr->compass_north_x;
@@ -707,6 +777,8 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     }
     if (in->shout_flash) h->flash_f[2] = 0.f;
     spr_full(o, sprite("shout_warning"), flash_alpha(&h->flash_f[2], kShoutWarning, 26, fr));
+    grow(o, g0, top_x, top_y, hs);
+    g0 = o->quad_count;
     /* ---- enemy (EnemyHealthMeter: eased; brackets sized to the name: BracketsInstance frame by the name width) */
     if (in->enemy_name) {
         f32 target = clamp01(in->enemy_health) * 100.f;
@@ -735,14 +807,18 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     } else {
         h->enemy_last[0] = 0;
     }
+    grow(o, g0, top_x, top_y, hs);
     /* ---- floating quest markers: the tip over the target */
     const OskHudSprite *fm = in->float_count ? sprite("marker_quest") : NULL;
     for (u32 i = 0; fm && i < in->float_count; i++) {
         const OskHudFloat *f = &in->floats[i];
         spr(o, fm, f->x - fm->x - fm->w * 0.5f, f->y - fm->y - fm->h, 0, fm->w, f->alpha);
     }
+    g0 = o->quad_count;
     /* ---- crosshair */
     if (in->crosshair && !in->dead) spr_full(o, sprite(in->prompt && in->prompt[0] == '~' ? "crosshair_target" : "crosshair"), 1.f);
+    grow(o, g0, mid_x, mid_y, hs);
+    g0 = o->quad_count; /* the prompt grows down from its top, clear of the subtitles below for as long as it can */
     /* ---- activation prompt "~ Verb Name" or "~ Verb\nName\nmore" (HUDMenu.SetCrosshairTarget): RolloverText holds two centred lines, the
      * verb then the name; RolloverButton_tf (a 100 stage-px box, right-aligned button art) goes to
      * RolloverText._x + getLineMetrics(0).x - 103, i.e. its right edge 5 stage px left of the first line. */
@@ -761,6 +837,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             verb[n] = 0;
             while (*p == ' ' || *p == '\n') p++;
             TextStyle ts = anchor_style(ra, MEDIUM, 0.f);
+            ts.shadow = 1;
             f32 line_h = ts.f ? ts.f->line_height : ra->aux[2] * 1.2f;
             f32 x1 = line_box(o, &ts, ra->x, ra->y, ra->aux[0], 2, verb_col, verb, (u32)strlen(verb));
             for (f32 ly = ra->y + line_h; *p; ly += line_h) {
@@ -778,6 +855,10 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             }
             if (in->item_info) item_info(o, in->item_weight, in->item_value);
         }
+    }
+    {
+        const OskHudSprite *ra = sprite("text_rollover");
+        grow(o, g0, mid_x, ra ? ra->y : mid_y, hs);
     }
     /* ---- meters: health / magicka / stamina / charge (clip fade timeline + Meter.Update easing) */
     {
@@ -808,15 +889,23 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             h->pct[i] = ease_pct(h->pct[i], clamp01(v[i]) * 100.f, fr);
             h->last_v[i] = v[i];
         }
+        const OskHudSprite *me = sprite("magicka_empty"), *he = sprite("health_empty"), *se = sprite("stamina_empty");
+        g0 = o->quad_count;
         meter(o, "magicka", h->pct[1] / 100.f, al[1]);
-        meter(o, "health", h->pct[0] / 100.f, al[0]);
-        meter(o, "stamina", h->pct[2] / 100.f, al[2]);
         meter(o, "charge_l", h->pct[3] / 100.f, al[3]);
-        meter(o, "charge_r", h->pct[4] / 100.f, al[4]);
         spr_full(o, sprite("flash_magicka"), flash_alpha(&h->flash_f[0], kFlashMagicka, 30, fr));
+        if (me) grow(o, g0, me->x, me->y + me->h, ms);
+        g0 = o->quad_count;
+        meter(o, "health", h->pct[0] / 100.f, al[0]);
+        if (he) grow(o, g0, he->x + he->w * 0.5f, he->y + he->h, ms);
+        g0 = o->quad_count;
+        meter(o, "stamina", h->pct[2] / 100.f, al[2]);
+        meter(o, "charge_r", h->pct[4] / 100.f, al[4]);
         spr_full(o, sprite("flash_stamina"), flash_alpha(&h->flash_f[1], kFlashStamina, 30, fr));
+        if (se) grow(o, g0, se->x + se->w, se->y + se->h, ms);
     }
     /* ---- arrow count (ShowArrowCount; ArrowInfoInstance: 0..14 fade in, PlayReverse at 299; hide = reverse from 15) */
+    g0 = o->quad_count;
     {
         const char *an = in->ammo_shown && in->ammo_name ? in->ammo_name : NULL;
         if (an && (!h->arrow_shown || strncmp(an, h->arrow_last, sizeof h->arrow_last - 1) || in->ammo_count != h->arrow_last_count)) {
@@ -842,10 +931,13 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             spr_full(o, sprite("arrow_icon"), a);
             text_anchor(o, "text_arrows", MEDIUM, 0, a, t);
         }
+        const OskHudSprite *ai = sprite("arrow_icon");
+        if (ai) grow(o, g0, ai->x + ai->w, ai->y + ai->h, hs);
     }
     /* ---- sneak eye above the crosshair: SneakAnimInstance 'invisible' .. 'visible' by detection; the meter fades in
      * / out over 5 frames; the label (SneakTextHolder) fades in over 4 frames on every change, holds to frame 40 and
      * fades out by frame 44 */
+    g0 = o->quad_count;
     {
         f32 target = in->sneaking && !in->dead ? 1.f : 0.f, rate = fr / 4.f;
         h->sneak_a = h->sneak_a < target ? fminf(target, h->sneak_a + rate) : fmaxf(target, h->sneak_a - rate);
@@ -865,10 +957,13 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             if (h->sneak_last[0] && ta > 0.f) text_anchor(o, "text_sneak", MEDIUM, 0, h->sneak_a * clamp01(ta), h->sneak_last);
         }
     }
+    grow(o, g0, mid_x, mid_y, hs);
     /* ---- quest updates / skill increases (centre top) */
+    g0 = o->quad_count;
     quest_notes(h, in->dt, o);
+    grow(o, g0, top_x, top_y, hs);
     /* ---- top-left messages */
-    messages(h, in->dt, o, &h->msg_acc);
+    messages_at(h, in->dt, o);
     /* ---- location banner (SetLocationName -> LocationNameBase.gotoAndPlay(1): 170 frames, 0..9 fade in, 161..169 out) */
     const char *loc = in->location ? in->location : "";
     if (strncmp(loc, h->last_location, sizeof h->last_location - 1)) {
@@ -884,7 +979,10 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         size_t i = 0;
         for (; loc[i] && i < sizeof up - 1; i++) up[i] = (char)(loc[i] >= 'a' && loc[i] <= 'z' ? loc[i] - 32 : loc[i]);
         up[i] = 0;
+        const OskHudSprite *la = sprite("text_location");
+        g0 = o->quad_count;
         text_anchor(o, "text_location", MEDIUM, 0, a, up);
+        if (la) grow(o, g0, la->x + la->aux[0], la->y, hs);
     }
     /* ---- help message (ShowAsHelpMessage): the help slot, left of centre at mid height, as the game draws it */
     if (in->help && in->help[0] && in->help_alpha > 0.f) {

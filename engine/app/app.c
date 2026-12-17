@@ -1300,7 +1300,12 @@ static int door_go(const OskDoorLink *l) {
             lv = (s32)ref_lock(l->ref_form_id);
             if (!unlock(l->ref_form_id, lv > 0 ? (u32)lv : 50u)) return 0;
         }
-        osk_quest_activate(qs, l->ref_form_id, 0x14u);
+        /* issue #4: a script's BlockActivation holds the door shut (MQ101 stage 250 on Helgen Keep's doors: the
+         * alias script shows "The door is blocked from the other side."); the scripts heard it, nobody goes through */
+        if (!osk_quest_activate(qs, l->ref_form_id, 0x14u)) {
+            OSK_LOGI("app: door %08x: activation blocked", (unsigned)l->ref_form_id);
+            return 0;
+        }
     }
     OSK_LOGI("app: door %08x -> %s cell %08x (dest door %08x)", (unsigned)l->ref_form_id,
              d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
@@ -2502,16 +2507,27 @@ static void cb_named_sound(const char *name, const f32 *at) {
         snprintf(sd, sizeof sd, "%sSD", name);
         d = osk_audio_find_desc_by_name(sd);
     }
+    const OskVoice v = d ? osk_audio_play_desc(d, at, 1.f) : 0;
 #ifdef OSK_HOST
-    if (getenv("OSK_SOUND_TRACE")) OSK_LOGI("sounds: %s%s", name, d ? "" : " (none)");
+    if (getenv("OSK_SOUND_TRACE")) OSK_LOGI("sounds: %s%s", name, !d ? " (none)" : v ? "" : " (not played)");
 #endif
-    if (d) osk_audio_play_desc(d, at, 1.f);
+    (void)v;
 }
 static const char *event_sound(const char *e) { /* the SNDR a clip's event asks for */
     if (!strncmp(e, "SoundPlay.", 10)) return e + 10;
     return NULL;
 }
-/* Something in the clip an actor plays makes a sound. */
+/* issue #4: a dragon's bite (NPCDragonAttackBite: its jaws, at the head end of the body). At most one a second: the
+ * tower clip's 'Open' and the attack callback can both ask for the same bite. */
+static void cb_dragon_bite(u32 ref, const f32 pos[3]) {
+    static u32 last_ref;
+    static f32 last_t = -10.f;
+    const f32 now = A.env_state.time_seconds;
+    if (ref == last_ref && now - last_t < 1.f && now >= last_t) return;
+    last_ref = ref, last_t = now;
+    const f32 at[3] = {pos[0], pos[1], pos[2] + 300.f};
+    cb_named_sound("NPCDragonAttackBite", at);
+}
 #define FXM_BREATH "meshes/magic/magdragonfire01.nif"
 #define FXM_BREATH_FROST "meshes/magic/magdragonfrost01.nif" /* frost dragons (AbDragonFrost): DragonFrostBreath PROJ model */
 #define FXM_BREATH_HIT "meshes/effects/impacteffects/fxdragonfireimpact.nif"
@@ -2523,8 +2539,12 @@ static const char *event_sound(const char *e) { /* the SNDR a clip's event asks 
 #define FX_HAZARD_LIFE 7.f  /* FireDragonHazard DATA lifetime */
 #define FX_HAZARD_MAX 6
 static OskArtId fxe_once(const char *model, const f32 p[3], const f32 axis[3], int col, f32 dur);
+/* Something in the clip an actor plays makes a sound (or an effect). */
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]) {
     (void)user;
+#ifdef OSK_HOST
+    if (getenv("OSK_EVENT_TRACE")) OSK_LOGI("event: %08x %s", (unsigned)ref, e);
+#endif
     if (!strcmp(e, "BloodDecap")) { /* issue #4: the neck of a beheaded actor (pos = the neck); once a session, not again
                                      * when the body is loaded again */
         static u32 s_done[16], s_n;
@@ -2540,6 +2560,23 @@ static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3])
         const f32 at[3] = {pos[0], pos[1], pos[2] + 90.f};
         cb_named_sound(snd, at);
         return;
+    }
+    { /* issue #4: a dragon's shout (its words, from the dialogue's VoicePowers lines) and the bite in its tower clip */
+        const int k = cb_cap(ref);
+        if (k >= 0 && CB.cap_dragon[k]) {
+            if (!strcmp(e, "BeginCastVoice")) {
+                OskQuestAiDirective d;
+                OskQuestSys *qs = osk_quest_app_sys();
+                const u32 shout = qs && osk_quest_ai_directive(qs, ref, &d) && d.act == OSK_QAI_ACT_SHOUT ? d.act_form : 0u;
+                osk_dialogue_shout_begin(ref, shout);
+                return;
+            }
+            if (!strncmp(e, "Voice_Spell", 11) && (e[11] == 'F' || e[11] == 'f') && !strcmp(e + 12, "ire_Event")) {
+                osk_dialogue_shout_release(ref);
+                return;
+            }
+            if (!strcmp(e, "Open")) { cb_dragon_bite(ref, pos); return; }
+        }
     }
     OskActorHeard o;
     if (!osk_actors_heard(ref, &o)) return;
@@ -2902,6 +2939,10 @@ static void cb_npc_hit_player(void *user, u32 ref) {
     (void)user;
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || (c->flags & OSK_CBT_F_DEAD)) return;
+    { /* issue #4: a dragon's bite is heard whomever it is at */
+        const int k = cb_cap(ref);
+        if (k >= 0 && CB.cap_dragon[k]) cb_dragon_bite(ref, CB.caps[k].feet);
+    }
     if (c->target == 2) {
         const int k = cb_cap(ref);
         if (k >= 0) cb_npc_hit_npc(c, (u32)k);
@@ -3470,6 +3511,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.grounded = A.player.grounded || A.player.wedged;
     bf.jumped = A.player.jumped;
     bf.sprinting = A.player.sprinting;
+    bf.sneaking = A.player.sneaking; /* issue #4: the crouched clips in the third person */
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     bf.weapon_drawn = CB.pc.weapon_drawn;
     memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
@@ -5095,6 +5137,28 @@ static u64 cart_exit_for(u64 clip) {
     for (int i = 0; i < 11; i++) if (clip == idle_k[i]) return exit_k[i];
     return 0;
 }
+/* Issue #4: the loaded NPCs near the player are solid to him (Skyrim's character controllers). Not the dead (one
+ * walks over bodies), dragons (their own fight code) or while a script walks him (MQ101's line to the block). */
+static u32 player_blockers(OskBlocker *out, u32 cap) {
+    OskActorState as[64];
+    const u32 na = osk_actors_list(as, 64);
+    u32 n = 0;
+    for (u32 i = 0; i < na && n < cap; i++) {
+        const OskActorState *a = &as[i];
+        if (!a->loaded || a->dead || a->dragon || a->cap_radius <= 0.f) continue;
+        if (DR.interior ? a->cell != DR.interior_cell : a->world != DR.cur_world) continue;
+        const f32 dx = a->pos[0] - A.player.pos[0], dy = a->pos[1] - A.player.pos[1];
+        if (dx * dx + dy * dy > 400.f * 400.f) continue;
+        f32 r = a->cap_radius * 0.75f; /* (the pose-fitted picking capsule holds the arms) */
+        r = r < 14.f ? 14.f : r > 60.f ? 60.f : r;
+        memcpy(out[n].pos, a->pos, sizeof out[n].pos);
+        out[n].radius = r;
+        out[n].height = a->cap_height;
+        n++;
+    }
+    return n;
+}
+
 static int ride_player(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 seat[3], anchor[3], rot[3] = {0.f, 0.f, 0.f};
@@ -5370,6 +5434,14 @@ static void qg_directives(f32 dt) {
                 ad.heading = ad.anchor_rot[2];
                 ad.kind = 2;
                 ad.once = 1;
+            } else if (osk_quest_actor_furniture_idle(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip)) {
+                /* issue #4: on the floor marker (Helgen's wounded, the one kneeling by them): its loop once he is
+                 * there, walked to the mark before */
+                const f32 fx = ad.anchor[0] - ap[0], fy = ad.anchor[1] - ap[1];
+                memcpy(ad.goal, ad.anchor, sizeof ad.goal);
+                ad.heading = ad.anchor_rot[2];
+                if (fx * fx + fy * fy < 64.f * 64.f) ad.kind = 2;
+                else ad.idle_clip = 0, ad.exact = 1, ad.faces = 1;
             } else if (osk_quest_rider_seat(qs, d[i].ref, ad.goal, &ad.heading)) {
                 /* T-QUEST2: a cart rider sits in its seat (before: it walked after the moving cart on the ground,
                  * re-planned every 128 units and snapped when it fell behind) */
@@ -7624,7 +7696,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                 A.player.view_yaw = QG.walk_yaw;
                 mv = &auto_in;
             }
+            static OskBlocker blk[32]; /* issue #4 */
+            osk_player_set_blockers(&A.player, blk, QG.walk ? 0u : player_blockers(blk, 32));
             osk_player_update(&A.player, mv, dt, A.col);
+            osk_player_set_blockers(&A.player, NULL, 0);
             A.player.view_yaw = A.camera.yaw;
             if (in && (fabsf(in->rx) > 0.15f || fabsf(in->ry) > 0.15f)) QG.look_t = 2.f;
         }
@@ -8049,6 +8124,7 @@ void osk_app_apply_options(const OskAppOptions *o) {
     CB.hud_fade = 1.f - o->hud_opacity;
     CB.no_crosshair = !o->crosshair;
     CB.no_floats = !o->floating_markers;
+    osk_hud_set_scale(o->hud_scale > 0.f ? o->hud_scale : 1.f, o->subtitle_scale > 0.f ? o->subtitle_scale : 1.f); /* issue #4 */
     if (A.audio_ok) {
         static const struct { u8 cat, vol; } k[] = {{OSK_SCAT_MUSIC, 0}, {OSK_SCAT_SFX, 1}, {OSK_SCAT_AMBIENT, 1}, {OSK_SCAT_UI, 1}, {OSK_SCAT_VOICE, 2}};
         const f32 vol[3] = {o->music_volume, o->effects_volume, o->voice_volume};

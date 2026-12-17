@@ -114,6 +114,15 @@ u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap);
 #define OSK_DIALOGUE_BARK_US 200u
 int osk_dialogue_bark(u32 speaker, u32 subtype, int now);
 int osk_dialogue_speaking(u32 ref); /* a line of theirs is being heard */
+/* Issue #4: a shout's words, the VoicePowers lines for the speaker's voice type and the shout (GetEquippedShout):
+ * shout_begin as it draws breath ('VPSS', else 'VPSL': Alduin's "Yol"), shout_release as it lets the shout out ('VPES' /
+ * 'VPEL': "Toor Shul"; by itself OSK_SHOUT_RELEASE_S after the beginning when nothing calls it). Heard at once and over
+ * any scene, out to 9000 units. shout 0: the first shout in the speaker's spell list with words. Returns 1 when a line
+ * started. */
+enum { OSK_SHOUT_BEGIN = 0, OSK_SHOUT_BEGIN_LONG, OSK_SHOUT_RELEASE, OSK_SHOUT_RELEASE_LONG };
+#define OSK_SHOUT_RELEASE_S 1.6f
+int osk_dialogue_shout_begin(u32 speaker, u32 shout);
+int osk_dialogue_shout_release(u32 speaker);
 
 /* Helpers (also used by tools/tests). */
 u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing INFO of topic for speaker */

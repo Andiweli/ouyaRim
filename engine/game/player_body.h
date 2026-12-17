@@ -9,7 +9,8 @@
  * piece (the module logs once and keeps running).
  *
  * Frame: osk_body_update(&frame, dt) after the player/camera update, osk_body_build_draws() after the world draws.
- * Animation: locomotion (idle / walk / run / sprint, phase-synchronised, blended by ground speed; jump / fall / land)
+ * Animation: locomotion (idle / walk / run / sprint, phase-synchronised, blended by ground speed; sneak idle / walk / run
+ * while crouched; jump / fall / land)
  * on the whole body, actions (attack, power attack, block, stagger, equip) on the upper body (bones under
  * "NPC Spine [Spn0]"), death on the whole body. Combat timing (osk_body_action_*) comes from the 3rd-person clips so
  * gameplay does not depend on the camera mode. */
@@ -61,7 +62,7 @@ typedef struct OskBodyFrame {
     f32 heading;             /* body facing, radians (0 = +Y, clockwise) */
     f32 speed;               /* horizontal ground speed, units/s */
     u8 grounded, jumped, sprinting, first_person;
-    u8 weapon_drawn, hidden, pad[2];
+    u8 weapon_drawn, hidden, sneaking, pad; /* sneaking: crouched (3rd-person sneak clips) */
     f32 eye[3];              /* camera eye (first person arms) */
     f32 yaw, pitch;          /* camera angles (first person arms) */
     u32 action;              /* OskBodyAction */

@@ -306,6 +306,7 @@ typedef struct Actor {
     f32 d_beat, q_retry_t;
     f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt; /* d_gt: time on the ground this landing */
     f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
+    f32 d_roar;          /* issue #4: seconds to its next roar in flight */
     u8 d_rend_req;       /* T-QUEST6: Dragonrend hit: land now (handled in dragon_behave, which has the collision) */
     f32 d_home[3], d_land[3];         /* patrol centre; landing point */
 } Actor;
@@ -2229,6 +2230,7 @@ enum { DS_NONE = 0, DS_PATROL, DS_TAKEOFF, DS_CIRCLE, DS_HOVER_BREATH, DS_APPROA
 #define DRAGON_GROUND_S 25.f
 #define DRAGON_BREATH_RANGE 2000.f
 #define DRAGON_SOUL_RANGE 1500.f
+#define DRAGON_EVENT_R 12000.f /* issue #4: its clips' events (sounds) reach the app from this far */
 
 static void d_play(Actor *a, int clip, int loop) {
     static int trace = -1;
@@ -2707,12 +2709,32 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
 }
 
 /* What the clip being played says happens (a swing, a step, a sound): given out as it gets there. */
+/* issue #4: what a dragon says that its clips do not: the shout's words begin as it draws breath (the inhale clips and
+ * the tower roar; the exhale's Voice_SpellFire_Event lets them out), and it roars now and then in flight (the clips
+ * have no roar of their own; mtflight_roar, which has, is never played). */
+static void dragon_voice(Actor *a, const AnimSet *S, const OskAnimClip *c) {
+    static const s8 kDraw[] = {CLIP_D_INHALE, CLIP_D_HINHALE, CLIP_D_HOLEIN, CLIP_D_FLYIN, CLIP_D_PROAR};
+    if (c && c != a->ev_clip && a->d_on && c == &S->clip[a->d_clip])
+        for (u32 i = 0; i < sizeof kDraw; i++)
+            if (a->d_clip == kDraw[i]) { anim_event(a, NULL, "BeginCastVoice"); break; }
+    const int air = (a->q_fly && !a->perched) || (a->dstate >= DS_TAKEOFF && a->dstate < DS_GROUND);
+    if (!air) { a->d_roar = 3.f + 4.f * rng_f(&a->rng); return; }
+    a->d_roar -= G.dt;
+    if (a->d_roar <= 0.f) {
+        a->d_roar = 8.f + 7.f * rng_f(&a->rng);
+        anim_event(a, NULL, "SoundPlay.NPCDragonFlightRoarDistantBSD");
+    }
+}
+
 static void actor_events(Actor *a) {
     const AnimSet *S = &G.sets[a->set];
     const OskAnimClip *c = NULL;
     f32 t = a->combat_t, end = 0.f;
     int loop = 0;
-    if (!G.event_fn || a->dist > G.cfg.event_radius || a->rag) { a->ev_clip = NULL; return; }
+    /* issue #4: a dragon is heard much farther away (its wing beats, roars and shouts carry for thousands of units;
+     * Alduin over Helgen is rarely within the usual radius) */
+    const f32 radius = S->set_flags & OSK_ASET_DRAGON ? DRAGON_EVENT_R : G.cfg.event_radius;
+    if (!G.event_fn || a->dist > radius || a->rag) { a->ev_clip = NULL; return; }
     const int k = combat_clip(a, S, &t, &end);
     if (a->d_on && S->have[a->d_clip]) c = &S->clip[a->d_clip], t = a->d_clip_t, loop = a->d_loop;
     else if (k >= 0 && !(a->q_once && a->qi_slot >= 0)) c = &S->clip[k];
@@ -2725,6 +2747,7 @@ static void actor_events(Actor *a) {
         c = &S->clip[a->run_w > 0.5f && S->have[CLIP_RUN] ? CLIP_RUN : CLIP_WALK];
         t = a->phase * c->duration, loop = 1;
     }
+    if (S->set_flags & OSK_ASET_DRAGON) dragon_voice(a, S, c);
     if (c != a->ev_clip) a->ev_clip = c, a->ev_t = loop ? t : 0.f;
     if (!c || t == a->ev_t) return;
     if (t > a->ev_t) osk_anim_events(c, a->ev_t, t - a->ev_t, 0, anim_event, a);
@@ -4389,7 +4412,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         } else {
             st->skipped_offscreen++;
         }
-        if (a->rag) a->anim_due = a->rag == RAG_FALLS;
+        /* (a body that was dead when it got here has no pose yet: its death clip's last frame, once; it was never drawn) */
+        if (a->rag) a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
         else if (a->visible && a->model_valid && a->bound[3] > 0.f &&
                  !(a->q_dir == 2 && a->qi_slot >= 0 && cart_exit(G.sets[a->set].qidle[a->qi_slot].key))) {
             /* Frustum-cull offscreen actors (including seated cart riders behind the camera, while keeping
