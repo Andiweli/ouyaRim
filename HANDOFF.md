@@ -935,6 +935,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     (its offsets for actors_static moved: "atsolid.osk does not match" until rebuilt). meshes.osk only for weapons that no
     NPC carries (actors_static.osk, mounted later, wins for the rest). An older engine with the new actors_static.osk
     draws every weapon bloody.
+    - Weapon blood colour (2026-12-18, HARDWARE blood_dragon): bloodedge01.dds holds masks (g = where, b = how much),
+      not colour; drawn raw it was a rainbow. osk-tex bakes Skyrim's BLOOD maths for "<source>|blood" (subspec.h
+      build_weapon_blood_dds) and weapon-blood materials draw alpha-blended. Paks: actors_static(_tex), meshes +
+      textures (the meshes stage), menu_meshes (ui); all are STAGE_FORMAT 2 on this branch already.
+    - Scabbards (issue #5): a drawn blade leaves its Scb* shapes on the sheath (e9e3d6fa; not in v0.2.0-beta, where the
+      report came from). The mesh builder now keeps Scb* shapes in submeshes of their own, so a scabbard sharing the
+      blade's material (Mehrunes' Razor) is left behind too; osk-uirec marks them by shape (MeshResult::sub_scabbard).
   - Deaths (branch t3/f08d7163 on physics, 2026-12-17; HOST + Vita build, Vita3K run below): ragdolls start with the
     animation's own motion and the blow, lie on the ground and stop by themselves. Helgen's prisoner loses his head
     into the crate; the clip itself (aoexecutioneechop, to 17.5 s) draws the body back and the guard's kick puts it
