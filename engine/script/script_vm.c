@@ -817,6 +817,34 @@ static void rt_error(OskScriptVM *vm, const Frame *fr, const char *what, u32 nam
     }
 }
 
+/* A None receiver read from a local register that the function never writes (only ever used as a receiver):
+ * the original script has the same defect (e.g. PF_dunCGAlduinCShoutStrafe01P_0010158D.Fragment_2 sets
+ * `myQuest.dragonInScene1Ready` on a declared but never assigned local), so Skyrim's VM fails it the same way.
+ * Reported apart from engine errors. Runs only on the error path (scans the one function's code). */
+static int local_never_set(const Frame *fr, u32 w) {
+    if (OSK_SCR_OPERAND_KIND(w) != OSK_SCR_OPK_REG || OSK_SCR_OPERAND_INDEX(w) < fr->fn->param_count) return 0;
+    const u32 *c = code(fr->cls) + fr->fn->code_start, *end = c + fr->fn->code_words;
+    while (c < end) {
+        const u32 op = c[0] & 0xFF, argc = (c[0] >> 8) & 0xFF;
+        const int recv = op == OSK_SCR_OP_PROPGET || op == OSK_SCR_OP_PROPSET || op == OSK_SCR_OP_CALLMETHOD;
+        for (u32 j = 0; j < argc && c + 1 + j < end; j++)
+            if (c[1 + j] == w && !(recv && j == 1)) return 0;
+        c += 1 + argc;
+    }
+    return 1;
+}
+static void rt_error_recv(OskScriptVM *vm, const Frame *fr, const char *what, u32 name, u32 w) {
+    if (!local_never_set(fr, w)) { rt_error(vm, fr, what, name); return; }
+    vm->st.script_defects++;
+    if (vm->err_logged < 32) {
+        vm->err_logged++;
+        OSK_LOGI("script: %s '%s' in %s.%s @%u through local %u that the function never assigns (the original script "
+                 "fails the same way)", what, name != OSK_SCR_NONE ? osk_script_name_str(vm, name) : "",
+                 osk_script_name_str(vm, fr->cls->name), osk_script_name_str(vm, fr->fn->name), fr->pc,
+                 (unsigned)OSK_SCR_OPERAND_INDEX(w));
+    }
+}
+
 static inline OskScriptValue rd(OskScriptVM *vm, Stack *st, Frame *fr, u32 w) {
     u32 i = OSK_SCR_OPERAND_INDEX(w);
     switch (OSK_SCR_OPERAND_KIND(w)) {
@@ -1142,7 +1170,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
             if (op == OSK_SCR_OP_CALLMETHOD) {
                 self = rd(vm, st, fr, a[1]);
                 if (self.type != OSK_SCR_T_OBJECT || !self.v.u) {
-                    rt_error(vm, fr, "method call on None", fname);
+                    rt_error_recv(vm, fr, "method call on None", fname, a[1]);
                     finish_call(vm, st, osk_script_none());
                     continue;
                 }
@@ -1188,7 +1216,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
             u32 pname = OSK_SCR_OPERAND_INDEX(a[0]);
             OskScriptValue obj = rd(vm, st, fr, a[1]);
             if (obj.type != OSK_SCR_T_OBJECT || !obj.v.u) {
-                rt_error(vm, fr, "property access on None", pname);
+                rt_error_recv(vm, fr, "property access on None", pname, a[1]);
                 if (op == OSK_SCR_OP_PROPGET) wr(vm, st, fr, a[2], osk_script_none());
                 break;
             }
