@@ -4233,6 +4233,12 @@ static void quest_on_equip_shout(u32 shout) {
 /* words of a shout the player may use: unlocked ones from the first; before the quests taught its first word the slice
  * keeps the full shout (-1) */
 static int quest_shout_words(const u32 words[3]) {
+#if defined(OSK_HOST)
+    { /* osk-sim captures (OSK_AUTOMAGIC=force): the player knows the first N words of every shout */
+        const char *e = getenv("OSK_SHOUT_WORDS");
+        if (e && *e) return atoi(e) < 0 ? 0 : atoi(e) > 3 ? 3 : atoi(e);
+    }
+#endif
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs || !words[0] || !osk_quest_word_state(qs, words[0])) return -1;
     int n = 0;

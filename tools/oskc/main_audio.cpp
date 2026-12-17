@@ -37,7 +37,8 @@ struct Options {
                                              "freeformriverwood"};
     std::vector<std::string> voice_prefixes;
     // issue #4: the shouts' words (VoicePowers quest lines) of the creatures that shout: dragons and draugr
-    // (Helgen's Alduin, Bleak Falls Barrow). Taken besides --voice-quest; the player's own are not wired yet.
+    // (Helgen's Alduin, Bleak Falls Barrow). Taken besides --voice-quest, with the player's: the VoicePowers lines of the
+    // playable races' default voice types (RACE VTCK, SoundRecords::player_voice_types).
     std::vector<std::string> shout_voices = {"crdragonvoice", "cruniquealduin", "cruniqueodahviing",
                                              "cruniquepaarthurnax", "crdraugrvoice"};
     // --slice-voices
@@ -220,7 +221,7 @@ int usage() {
                  "  --only sounds|music|voices     (repeatable; default all three)\n"
                  "  --prefix <p>                   only sources under this path (repeatable)\n"
                  "  --voice-quest <editor-id-pfx>  replaces the default Helgen/Riverwood/Whiterun set\n"
-                 "                                 (dragon and draugr VoicePowers shout words are always taken)\n"
+                 "                                 (dragon, draugr and player VoicePowers shout words are always taken)\n"
                  "  --voice-prefix <path-pfx>      additionally take voice files under this path\n"
                  "  --all-voices\n"
                  "  --sfx-rate N (32000) --music-rate N (22050) --voice-rate N (22050)   maximum rates\n"
@@ -449,6 +450,7 @@ int main(int argc, char **argv) {
                             const size_t vt = p.find('/', dir + 1);
                             const std::string type = vt == std::string::npos ? "" : p.substr(dir + 1, vt - dir - 1);
                             for (const auto &x : o.shout_voices) take |= type == x;
+                            for (const auto &x : records.player_voice_types) take |= type == x; // the player's
                         }
                         break;
                     }

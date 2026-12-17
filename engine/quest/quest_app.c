@@ -450,6 +450,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.flst = table(OSK_FOURCC('F', 'L', 'S', 'T')); /* T-QUEST3 (newer records.osk) */
     qc.tables.xapr = table(OSK_FOURCC('X', 'A', 'P', 'R')); /* T-QUEST7 (newer records.osk; absent: levers move nothing) */
     qc.tables.scax = table(OSK_FOURCC('S', 'C', 'A', 'X')); /* optional (records.osk from 2026-12-13) */
+    qc.tables.race = table(OSK_FOURCC('R', 'A', 'C', 'E')); /* issue #4: the player's voice type (optional) */
     qc.tables.xloc = table(OSK_FOURCC('X', 'L', 'O', 'C')); /* T-QUEST7 (newer records.osk; absent: slice cells only) */
     { /* T-QUEST6 (absent: HasKeyword on effects is false, packages conjure nothing) */
         if (!g_magic[0]) build_magic_index(&g_magic[0], &g_magic[1], &g_magic[2]);

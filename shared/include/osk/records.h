@@ -268,7 +268,9 @@ typedef struct OskRecRace {
     u16 pad0;
     OskRecList keywords;  /* entry = 1 u32 */
     OskRecList spells;    /* entry = 1 u32 (SPLO) */
-} OskRecRace;             /* 160 B */
+    /* ---- appended issue #4 (2026-12-17): present only when the table's row_size >= 168 ---- */
+    u32 voice[2];         /* VTCK: default voice type (VTYP) male, female; the player's voice files and GetIsVoiceType */
+} OskRecRace;             /* 168 B (160 before issue #4) */
 
 /* ---------------- NPCs ---------------- */
 typedef struct OskRecNpc {

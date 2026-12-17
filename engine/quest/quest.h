@@ -60,6 +60,9 @@ typedef struct OskQuestTables {
     /* scene action extras: headtrack target, emotion, looping delays (records.osk 'SCAX', optional: without it scene
      * actors look by the app's heuristics) */
     const void *scax;
+    /* issue #4: races (records.osk 'RACE', optional): the player's voice type is its race's VTCK for the player's sex
+     * (rows of 168 B and more; older paks: the Player NPC_'s own voice) */
+    const void *race;
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */

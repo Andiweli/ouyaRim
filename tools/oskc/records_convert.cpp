@@ -356,6 +356,10 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         for (int i = 0; i < 6; i++) x.movt[i] = c.sub_ref(r, d, *(const char(*)[5])mv[i]);
         x.skin = c.sub_ref(r, d, "WNAM");
         x.armor_race = c.sub_ref(r, d, "RNAM");
+        if (const Subrecord *s = d.find(tag("VTCK")); s && s->size >= 8) {
+            x.voice[0] = c.ref(r, rd32(s->data), "VTCK");
+            x.voice[1] = c.ref(r, rd32(s->data + 4), "VTCK");
+        }
         // Skeletons: the first ANAM after the first MNAM (male) / FNAM (female) marker.
         int state = -1;
         bool got[2] = {false, false};

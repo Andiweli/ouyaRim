@@ -21,6 +21,7 @@
 #include "ui/ui.h"
 #include <osk/records_magic.h>
 #include "magic/magic_fx.h"
+#include "dialogue/dialogue.h"
 #include "app/fx_art.h"
 #include "platform/file.h"
 
@@ -79,6 +80,7 @@ static struct {
     const OskCollisionWorld *col;
     /* input */
     u8 held[OSK_MAGIC_HANDS], shout_held, sq_down;
+    u8 shout_long_said;      /* issue #4: the held shout's "Fus..." was said */
     f32 sq_t;
     /* T-HUD2 HUD events, latched until app_magic_hud_state() reads them */
     u8 ev_magicka, ev_shout;
@@ -804,9 +806,21 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     if (M.m.shout) for (int k = 0; k < 3; k++) art_check(&M.m.shout->spells[k]);
     osk_magic_update(&M.m, &in);
     art_frame(&M.m, in.ready);
+    /* issue #4: the player's shout words (VoicePowers lines of their race's voice type), as in the original: a held shout
+     * says its first word drawn out ("Fus...") as it passes the second word, the release says the rest */
+    if (M.m.shout_hold <= 0.f) M.shout_long_said = 0;
+    else if (!M.shout_long_said && M.m.shout_hold >= OSK_MAGIC_SHOUT_WORD2_S && M.m.shout && M.m.shout_cooldown <= 0.f &&
+             M.m.shout->word_count >= 2 && M.m.words_known >= 2) {
+        M.shout_long_said = 1;
+        osk_dialogue_shout_say(0x14u /* the player */, M.m.shout->form_id, OSK_SHOUT_BEGIN_LONG);
+    }
     if (M.m.shouts != M.shouts_seen) { /* T-QUEST6: a shout left the voice slot: its own effect (sprint, rend, sky) */
         M.shouts_seen = M.m.shouts;
         u32 lv = M.m.shout_level_last, reached[16], nr = 0;
+        if (M.m.shout && lv >= 1 && lv <= 3) {
+            static const int kTopic[3] = {OSK_SHOUT_BEGIN, OSK_SHOUT_RELEASE, OSK_SHOUT_RELEASE_LONG};
+            osk_dialogue_shout_say(0x14u /* the player */, M.m.shout->form_id, kTopic[lv - 1]);
+        }
         if (M.m.shout && M.on_shout && lv >= 1 && lv <= 3) 
             nr = M.on_shout(M.m.shout->form_id, lv, M.m.shout->spells[lv - 1].form_id, in.aim_dir, reached, 16);
         const OskMagicSpell *sp = nr ? &M.m.shout->spells[lv - 1] : NULL;

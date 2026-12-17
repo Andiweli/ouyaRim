@@ -297,6 +297,10 @@ u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
 /* ---------------------------------------------------------------- voice */
 u32 osk_dialogue_voice_type(u32 speaker) {
     if (!D.ok) return 0;
+    if (speaker == PLAYER_REF) { /* issue #4: the race's voice for the player's sex (the Player NPC_ says MaleEvenToned) */
+        const u32 vt = osk_quest_voice_type(D.qs, speaker);
+        if (vt) return vt;
+    }
     if (D.cfg.actor_traits_npc && D.t->npc) {
         u32 n = D.cfg.actor_traits_npc(D.cfg.user, speaker);
         const OskRecNpc *r = n ? (const OskRecNpc *)osk_rec_find(D.t->npc, n) : NULL;
@@ -464,6 +468,10 @@ int osk_dialogue_shout_release(u32 speaker) {
         shout = known_shout(speaker); /* let out with no beginning heard (out of reach then) */
     }
     return shout && shout_say(OSK_SHOUT_RELEASE, speaker, shout) != 0;
+}
+int osk_dialogue_shout_say(u32 speaker, u32 shout, int topic) {
+    if (!D.ok || !speaker || !shout || topic < OSK_SHOUT_BEGIN || topic > OSK_SHOUT_RELEASE_LONG) return 0;
+    return shout_say(topic, speaker, shout) != 0;
 }
 static void shouts_update(f32 dt) { /* a shout whose clip has no release event is let out after a moment */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(D.shouting); i++) {

@@ -22,6 +22,8 @@ struct SoundRecords {
     std::vector<std::pair<u32, u32>> aliases;  // SOUN form id -> SNDR form id
     // (plugin load index << 24 | local id) of INFO -> quest editor id
     std::unordered_map<u32, std::string> info_quest;
+    // issue #4: editor ids (lower case) of the default voice types (VTCK) of the playable races: the player's voice
+    std::vector<std::string> player_voice_types;
 };
 
 // "data\\Sound\\FX\\a.wav" or "fx/a.wav" -> "sound/fx/a.wav"; "music/..." is kept.
