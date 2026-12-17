@@ -47,6 +47,8 @@ static struct {
     Cand cand[CAND_MAX];
     u32 ncand;
     u32 near[NEAR_MAX];
+    f32 near_x[NEAR_MAX];     /* where each lies along x (near[] is sorted by it), and the biggest of them */
+    f32 near_rmax;
     u32 nnear;
     Moved mv[MOVED_MAX];
     u32 nmv;
@@ -216,32 +218,34 @@ void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]) 
     memcpy(c->vel, vel, 12);
 }
 
+static f32 lies_x(const Cand *k) { return k->moved >= 0 && M.mv[k->moved].off ? M.mv[k->moved].world[3] : k->c[0]; }
+
+/* The loose things about the player, sorted along x (a walker looks only at those across from it). */
 static void gather_near(const f32 p[3]) {
-    M.nnear = 0;
+    M.nnear = 0, M.near_rmax = 0.f;
     for (u32 i = 0; i < M.ncand && M.nnear < NEAR_MAX; i++) {
         const Cand *k = &M.cand[i];
         const f32 dx = k->c[0] - p[0], dy = k->c[1] - p[1], dz = k->c[2] - p[2], r = NEAR_RADIUS + k->r;
-        if (dx * dx + dy * dy + dz * dz < r * r) M.near[M.nnear++] = i;
+        if (dx * dx + dy * dy + dz * dz >= r * r) continue;
+        const f32 x = lies_x(k);
+        u32 j = M.nnear++;
+        for (; j > 0 && M.near_x[j - 1] > x; j--) M.near[j] = M.near[j - 1], M.near_x[j] = M.near_x[j - 1];
+        M.near[j] = i, M.near_x[j] = x;
+        if (k->r > M.near_rmax) M.near_rmax = k->r;
     }
 }
 
 /* Is `k` (or where it lies now) in reach of a moving character? */
-static int touched(const Cand *k) {
+static int touched(const Cand *k, const OskPhysChar *ch) {
     f32 c[3];
     memcpy(c, k->c, 12);
     if (k->moved >= 0 && M.mv[k->moved].off) {
         const f32 *w = M.mv[k->moved].world;
         c[0] = w[3], c[1] = w[7], c[2] = w[11];
     }
-    for (u32 j = 0; j < M.nch; j++) {
-        const OskPhysChar *ch = &M.ch[j];
-        if (ch->vel[0] * ch->vel[0] + ch->vel[1] * ch->vel[1] < 25.f) continue;
-        const f32 dx = c[0] - ch->feet[0], dy = c[1] - ch->feet[1], rr = k->r + ch->radius + 16.f;
-        if (dx * dx + dy * dy > rr * rr) continue;
-        if (c[2] + k->r < ch->feet[2] - 8.f || c[2] - k->r > ch->feet[2] + ch->height) continue;
-        return 1;
-    }
-    return 0;
+    const f32 dx = c[0] - ch->feet[0], dy = c[1] - ch->feet[1], rr = k->r + ch->radius + 16.f;
+    if (dx * dx + dy * dy > rr * rr) return 0;
+    return !(c[2] + k->r < ch->feet[2] - 8.f || c[2] - k->r > ch->feet[2] + ch->height);
 }
 
 
@@ -253,11 +257,22 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
     if (player_pos && (M.frame++ % NEAR_EVERY) == 0u) gather_near(player_pos);
     /* characters walking into loose things: a body for each (asleep: the solver wakes it if the capsule really
      * reaches it) */
-    if (dt > 0.f && M.nch)
-        for (u32 i = 0; i < M.nnear; i++) {
-            const Cand *k = &M.cand[M.near[i]];
-            if (k->moved >= 0 && M.mv[k->moved].body && osk_phys_user(M.mv[k->moved].body) == (u64)k->ref_form) continue;
-            if (touched(k)) body_of(M.near[i], 0);
+    if (dt > 0.f && M.nnear)
+        for (u32 j = 0; j < M.nch; j++) {
+            const OskPhysChar *ch = &M.ch[j];
+            if (ch->vel[0] * ch->vel[0] + ch->vel[1] * ch->vel[1] < 25.f) continue; /* standing still */
+            const f32 reach = M.near_rmax + ch->radius + 16.f + 64.f, x0 = ch->feet[0] - reach, x1 = ch->feet[0] + reach;
+            u32 lo = 0, hi = M.nnear; /* (+64: what moved since the sort) */
+            while (lo < hi) {
+                const u32 m = (lo + hi) >> 1;
+                if (M.near_x[m] < x0) lo = m + 1;
+                else hi = m;
+            }
+            for (u32 i = lo; i < M.nnear && M.near_x[i] <= x1; i++) {
+                const Cand *k = &M.cand[M.near[i]];
+                if (k->moved >= 0 && M.mv[k->moved].body && osk_phys_user(M.mv[k->moved].body) == (u64)k->ref_form) continue;
+                if (touched(k, ch)) body_of(M.near[i], 0);
+            }
         }
     const u64 t1 = osk_time_us();
     osk_phys_step(col, dt, M.ch, M.nch);
