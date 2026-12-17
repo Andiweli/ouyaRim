@@ -511,7 +511,8 @@ static int cache_fill(Body *b, f32 dt) {
 /* Contact planes for b's corners from the triangles near it (once a frame; the triangles from its cache, gathered
  * again when it has gone too far from where they were). Returns 0 when it has to wait for a gather. */
 static int find_contacts(Body *b, f32 dt) {
-    const f32 sp = sqrtf(dot3(b->v, b->v)) + sqrtf(dot3(b->w, b->w)) * b->r, reach = sp * dt + SPEC + b->rr;
+    const f32 la = 2.f * dt; /* planes look two frames ahead: a body may keep them a frame (budget, slow) */
+    const f32 sp = sqrtf(dot3(b->v, b->v)) + sqrtf(dot3(b->w, b->w)) * b->r, reach = sp * la + SPEC + b->rr;
     TriCache *tc = b->cache >= 0 && P.cache[b->cache].owner == handle_of(b) ? &P.cache[b->cache] : NULL;
     int stale = 0;
     if (tc) {
@@ -549,7 +550,7 @@ static int find_contacts(Body *b, f32 dt) {
     const u32 n4 = (b->nc + 3u) & ~3u;
     for (u32 i = b->nc; i < n4; i++) sx4[i] = sx4[0], sy4[i] = sy4[0], sz4[i] = sz4[0]; /* (padding lanes, ignored) */
     /* a corner further than this above a plane cannot reach it this frame */
-    const f32 bound = b->rr + SPEC + sqrtf(vmax2) * dt, deep = b->rr + 24.f, pad = bound > deep ? bound : deep;
+    const f32 bound = b->rr + SPEC + sqrtf(vmax2) * la, deep = b->rr + 24.f, pad = bound > deep ? bound : deep;
     for (int k = 0; k < 3; k++) lo[k] -= pad, hi[k] += pad;
     const f32 Rb = b->r + reach;
     for (u32 t = 0; t < tc->n; t++) {
@@ -589,7 +590,7 @@ static int find_contacts(Body *b, f32 dt) {
                 if (s < -(b->rr + 2.f) && !ct->terrain) s = -s, sg = -1.f;
                 if (s < -deep || s >= best[i]) continue;
                 const f32 vn = dot3(vc[i], ct->n) * sg;
-                if (s > b->rr + SPEC + (vn < 0.f ? -vn * dt : 0.f)) continue;
+                if (s > b->rr + SPEC + (vn < 0.f ? -vn * la : 0.f)) continue;
                 /* over the triangle (with the corner's radius to spare)? */
                 if (dot3(ct->e[0], p[i]) - ct->e[0][3] > slack || dot3(ct->e[1], p[i]) - ct->e[1][3] > slack ||
                     dot3(ct->e[2], p[i]) - ct->e[2][3] > slack)
@@ -816,7 +817,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 cqd = fabsf(b->q[0] * b->cq[0] + b->q[1] * b->cq[1] + b->q[2] * b->cq[2] + b->q[3] * b->cq[3]);
         const f32 spd2 = dot3(b->v, b->v) * dt * dt;
         b->hold = 0;
-        const int over = P.finds >= FIND_MAX && b->cage; /* over budget: last frame's planes */
+        const int over = P.finds >= FIND_MAX && b->cage == 1; /* over budget: last frame's planes (one frame) */
         /* slow ones (resting, sliding, rolling) find their planes every other frame, half of them each frame */
         const int slow = b->cage && b->cage < 2 && spd2 < 4.f && ((u32)(b - P.b) + P.frame_n) % 2u;
         if (over || slow || (b->cage && b->cage < 8 && dx * dx + dy * dy + dz * dz < 1.5f && spd2 < 0.6f && cqd > 0.99992f)) {
