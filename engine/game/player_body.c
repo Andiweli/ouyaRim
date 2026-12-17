@@ -126,8 +126,12 @@ typedef struct BSkinCacheEntry {
 
 typedef struct BRig {
     int ok;
-    OskAnimSkeleton skel;
+    OskAnimSkeleton skel;  /* the skeleton the body is posed and drawn on */
+    OskAnimSkeleton base;  /* the one the clips were converted against (skel_mem); skel is base or extends / matches it */
     void *skel_mem;
+    void *alt_mem;         /* skel's payload when it is not base (issue 4: beast tails, the female rig) */
+    s16 tail[8];           /* TailBone01.. of skel, root first (procedural sway) */
+    u32 tail_n;
     OskAnimClip clip[CL_COUNT];
     void *clip_mem[CL_COUNT];
     u32 clip_size[CL_COUNT];
@@ -204,7 +208,7 @@ static int clip_load(BRig *r, int c, const char *path) {
     u32 size = 0;
     void *p = load_payload(osk_path_key(path), &size);
     if (!p) return 0;
-    if (osk_anim_clip_bind(&r->clip[c], p, size) != OSK_OK || !osk_anim_clip_matches(&r->clip[c], &r->skel, &r->skel)) {
+    if (osk_anim_clip_bind(&r->clip[c], p, size) != OSK_OK || !osk_anim_clip_matches(&r->clip[c], &r->base, &r->base)) {
         B.tracked -= size;
         free(p);
         return 0;
@@ -229,7 +233,7 @@ static void rig_stance_prewarm(BRig *r, u32 stance, const char *dir, const char 
         u32 size = 0;
         void *p = load_payload(osk_path_key(path), &size);
         if (!p) continue;
-        if (osk_anim_clip_bind(&sc->clip[k], p, size) != OSK_OK || !osk_anim_clip_matches(&sc->clip[k], &r->skel, &r->skel)) {
+        if (osk_anim_clip_bind(&sc->clip[k], p, size) != OSK_OK || !osk_anim_clip_matches(&sc->clip[k], &r->base, &r->base)) {
             B.tracked -= size;
             free(p);
             continue;
@@ -255,6 +259,31 @@ static void rig_stance(BRig *r, u32 stance, const char *dir, const char *const n
     }
 }
 
+/* Bone indices and the upper / lower body masks of r->skel. */
+static void rig_bones(BRig *r) {
+    r->weapon_bone = find_bone(&r->skel, "WEAPON");
+    r->shield_bone = find_bone(&r->skel, "SHIELD");
+    r->sheath_bone = find_bone(&r->skel, "WeaponSword");
+    r->cam_bone = find_bone(&r->skel, "Camera1st [Cam1]");
+    r->quiver_bone = find_bone(&r->skel, "QUIVER");
+    /* upper body = descendants of the first spine bone (parents are stored before children) */
+    int spine = find_bone(&r->skel, "NPC Spine [Spn0]");
+    for (u32 b = 0; b < r->skel.bone_count; b++) {
+        int p = r->skel.parent[b];
+        r->upper[b] = (u8)((int)b == spine || (p >= 0 && r->upper[p]));
+        r->lower[b] = !r->upper[b];
+    }
+    r->spine = spine;
+    r->tail_n = 0;
+    for (u32 i = 1; i <= 8; i++) {
+        char nm[16];
+        snprintf(nm, sizeof nm, "TailBone%02u", i);
+        int b = find_bone(&r->skel, nm);
+        if (b < 0) break;
+        r->tail[r->tail_n++] = (s16)b;
+    }
+}
+
 static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3]) {
     memset(r, 0, sizeof *r);
     r->weapon_bone = r->shield_bone = r->sheath_bone = r->cam_bone = -1;
@@ -267,6 +296,7 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
         r->skel_mem = NULL;
         return 0;
     }
+    r->base = r->skel;
     for (int c = 0; c < CL_COUNT; c++) {
         r->hit_t[c] = -1.f;
         for (int k = 0; k < 3 && clips[c][k]; k++) {
@@ -290,21 +320,9 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
         r->clip_mem[c] = NULL;
         r->clip_size[c] = 0;
     }
-    r->weapon_bone = find_bone(&r->skel, "WEAPON");
-    r->shield_bone = find_bone(&r->skel, "SHIELD");
-    r->sheath_bone = find_bone(&r->skel, "WeaponSword");
-    r->cam_bone = find_bone(&r->skel, "Camera1st [Cam1]");
-    r->quiver_bone = find_bone(&r->skel, "QUIVER");
-    /* upper body = descendants of the first spine bone (parents are stored before children) */
-    int spine = find_bone(&r->skel, "NPC Spine [Spn0]");
-    for (u32 b = 0; b < r->skel.bone_count; b++) {
-        int p = r->skel.parent[b];
-        r->upper[b] = (u8)((int)b == spine || (p >= 0 && r->upper[p]));
-        r->lower[b] = !r->upper[b];
-    }
-    r->spine = spine;
-    r->walk_speed = r->have[CL_WALK] ? clip_speed(&r->clip[CL_WALK], &r->skel) : 0.f;
-    r->run_speed = r->have[CL_RUN] ? clip_speed(&r->clip[CL_RUN], &r->skel) : 0.f;
+    rig_bones(r);
+    r->walk_speed = r->have[CL_WALK] ? clip_speed(&r->clip[CL_WALK], &r->base) : 0.f;
+    r->run_speed = r->have[CL_RUN] ? clip_speed(&r->clip[CL_RUN], &r->base) : 0.f;
     if (r->walk_speed < 10.f) r->walk_speed = 82.5f; /* male mt_walkforward root motion (docs/anim) */
     if (r->run_speed < r->walk_speed * 1.2f) r->run_speed = 351.f;
     u32 n = 0;
@@ -436,6 +454,61 @@ static void rig_meshes(BRig *r, const char *const *list) {
     }
 }
 
+static void skin_cache_clear(BRig *r) {
+    for (u32 i = 0; i < r->skin_cache_n; i++) {
+        BSkinCacheEntry *ce = &r->skin_cache[i];
+        B.tracked -= ce->entries * (2 + sizeof(OskAnimMat34)) + sizeof(OskSkinSubmesh) * ce->submesh_count;
+        free(ce->subs); free(ce->entry_skel); free(ce->entry_inv);
+    }
+    memset(r->skin_cache, 0, sizeof r->skin_cache);
+    r->skin_cache_n = 0;
+}
+
+/* Issue 4: the skeleton the body is drawn on, by path key (0 = the one the clips were made for). Beast races have
+ * TailBone01..05 appended (skeletonbeast(_female).hkx, OSK_SKEL_F_EXTENDS): on the human rig the tail's bones were
+ * missing, so its vertices hung on the root bone (on the ground, left behind in a jump). A skeleton the clips cannot
+ * play on is refused (returns 0, the rig is unchanged). Load time only (synchronous read). */
+static int rig_use_skeleton(BRig *r, u64 key) {
+    if (!r->ok) return 0;
+    if (!key) key = r->base.key;
+    if (r->skel.key == key) return 1;
+    OskAnimSkeleton s;
+    void *mem = NULL;
+    if (key == r->base.key) {
+        s = r->base;
+    } else {
+        u32 size = 0;
+        mem = load_payload(key, &size);
+        int ok = mem && osk_anim_skeleton_bind(&s, mem, size, key) == OSK_OK && s.bone_count <= BMAX_BONES &&
+                 r->have[CL_IDLE] && osk_anim_clip_matches(&r->clip[CL_IDLE], &r->base, &s);
+        if (!ok) {
+            if (mem) B.tracked -= size;
+            free(mem);
+            return 0;
+        }
+    }
+    if (r->alt_mem) {
+        OskPak *pak = NULL;
+        const OskPakEntry *e = osk_assets_find(r->skel.key, &pak);
+        if (e) B.tracked -= e->size;
+        free(r->alt_mem);
+    }
+    r->alt_mem = mem;
+    r->skel = s;
+    rig_bones(r);
+    memset(&r->shadow, 0, sizeof r->shadow);
+    r->model_valid = 0;
+    /* the skins' bones by name again (a bone the old skeleton lacked was bound to the root) */
+    skin_cache_clear(r);
+    for (u32 i = 0; i < r->skin_count; i++) {
+        BSkin *sk = &r->skin[i];
+        const BSkinCacheEntry *ce = skin_cache_get(r, alias_src(sk->key));
+        if (ce && ce->entries == sk->entries) memcpy(sk->entry_skel, ce->entry_skel, 2u * sk->entries);
+    }
+    OSK_LOGI("body: drawn on %u bones (%016llx), %u tail bones", r->skel.bone_count, (unsigned long long)key, r->tail_n);
+    return 1;
+}
+
 static void static_load_key(BStatic *s, u64 key, const char *path) {
     memset(s, 0, sizeof *s);
     if (!key) return;
@@ -540,6 +613,7 @@ static void rig_free(BRig *r) {
         free(r->skin_cache[i].subs); free(r->skin_cache[i].entry_skel); free(r->skin_cache[i].entry_inv);
     }
     free(r->skel_mem);
+    free(r->alt_mem);
 }
 
 void osk_body_shutdown(void) {
@@ -597,6 +671,11 @@ static u32 rig_set(BRig *r, const u64 *keys, u32 n) {
 void osk_body_set_equipment(const OskBodyEquip *e) {
     if (!B.ok || !e) return;
     size_t before = B.tracked;
+    const u64 was_skel = B.r3.skel.key;
+    int skel_ok = 0; /* issue 4: the race's / sex's skeleton (beast tails), the first the clips play on */
+    for (u32 i = 0; i < 3 && e->skeletons_3rd[i] && !skel_ok; i++) skel_ok = rig_use_skeleton(&B.r3, e->skeletons_3rd[i]);
+    if (!skel_ok) rig_use_skeleton(&B.r3, 0);
+    const int reskel = B.r3.skel.key != was_skel;
     u32 l3 = rig_set(&B.r3, e->meshes_3rd, e->count_3rd < BMAX_MESH ? e->count_3rd : BMAX_MESH);
     u32 l1 = rig_set(&B.r1, e->meshes_1st, e->count_1st < BMAX_MESH ? e->count_1st : BMAX_MESH);
     if (B.weapon.key != e->weapon_key) {
@@ -621,7 +700,7 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
         rig_stance(&B.r3, stance, kDir3, kStance3[stance]);
         rig_stance(&B.r1, stance, kDir1, kStance1[stance]);
     }
-    if (e->weapon_anim != B.weapon_anim) { /* where it hangs when put away */
+    if (e->weapon_anim != B.weapon_anim || reskel) { /* where it hangs when put away */
         static const char *const kSheath[10] = {"WeaponSword", "WeaponSword", "WeaponDagger", "WeaponAxe", "WeaponMace", "WeaponBack", "WeaponBack", "WeaponBow", "WeaponSword", "WeaponBow"};
         B.weapon_anim = e->weapon_anim;
         const char *nm = kSheath[e->weapon_anim < 10 ? e->weapon_anim : 1];
@@ -720,6 +799,28 @@ static void spine_keep(const BRig *r, const OskAnimPose *legs, OskAnimPose *act)
     act->qw[s] = aw * w - ax * x - ay * y - az * z;
 }
 
+/* Issue 4: Skyrim swings a beast tail by physics (the clips have no tail tracks): a travelling side-to-side wave about
+ * the body's up axis, each joint turning the rest of the tail, a little wider and quicker on the move. 5 bones,
+ * ~15 matrix updates a frame. */
+static void tail_sway(BRig *r) {
+    if (!r->tail_n) return;
+    const f32 move = B.walk_w, amp = 0.10f + 0.08f * move, w = 2.f * 3.14159265f * (0.45f + 0.55f * move);
+    for (u32 i = 0; i < r->tail_n; i++) {
+        const f32 a = amp * sinf(w * B.t_idle - 0.8f * (f32)i), c = cosf(a), sn = sinf(a);
+        const f32 *pj = r->model[r->tail[i]];
+        const f32 px = pj[3], py = pj[7];
+        for (u32 j = i; j < r->tail_n; j++) {
+            f32 *m = r->model[r->tail[j]];
+            for (int col = 0; col < 4; col++) {
+                f32 x = m[col], y = m[4 + col];
+                if (col == 3) x -= px, y -= py;
+                m[col] = c * x - sn * y + (col == 3 ? px : 0.f);
+                m[4 + col] = sn * x + c * y + (col == 3 ? py : 0.f);
+            }
+        }
+    }
+}
+
 /* Pose of one rig into r->model. scale_t: 1st-person action clips are played over the 3rd-person clip's duration. */
 static void rig_pose(BRig *r, const OskBodyFrame *f, int armed) {
     u32 n = r->skel.bone_count;
@@ -769,6 +870,7 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed) {
         }
     }
     osk_anim_model_matrices(&r->skel, B.pa, r->model);
+    tail_sway(r);
     r->model_valid = 1;
 }
 

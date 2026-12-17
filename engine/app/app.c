@@ -5680,7 +5680,12 @@ static void items_body_equipment(const OskInvEquipStats *es) {
         be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
     }
     const int beast = race == 0x00013740u || race == 0x00013745u;
-    u64 k1 = cuirass ? items_worn_mesh(cuirass, race, female, 1) : 0;
+    if (beast) { /* issue 4: the tail's bones (the clips stay the human rig's) */
+        u32 ns = 0;
+        if (female) be.skeletons_3rd[ns++] = osk_path_key("meshes/actors/character/character assets female/skeletonbeast_female.hkx");
+        be.skeletons_3rd[ns] = osk_path_key("meshes/actors/character/character assets/skeletonbeast.hkx");
+    }
+    u64 k1 =cuirass ? items_worn_mesh(cuirass, race, female, 1) : 0;
     if (!k1 && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
     if (!k1) k1 = items_bare_mesh(female ? ITEMS_CA "1stpersonfemalebody_1.nif" : NULL, ITEMS_CA "1stpersonmalebody_1.nif", NULL);
     be.meshes_1st[be.count_1st++] = k1;
