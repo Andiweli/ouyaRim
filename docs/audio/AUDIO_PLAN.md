@@ -52,7 +52,9 @@ only about 0.3 dB (HOST).
 
 Voice selection: INFO → DIAL → quest editor id, default prefixes `DialogueRiverwood`,
 `DialogueWhiterun`, `MQ101`, `MQ102`, `MQ103`, `FreeformRiverwood` (`--voice-quest`,
-`--voice-prefix`, `--all-voices` change it). Generic NPC dialogue is **not** included by default in voices.osk; the slice's generic lines are in voices_generic.osk (section 8).
+`--voice-prefix`, `--all-voices` change it). The shout words (`VoicePowers` lines) of the dragon and draugr voice
+types (`crdragonvoice`, `cruniquealduin`, `cruniqueodahviing`, `cruniquepaarthurnax`, `crdraugrvoice`: 278 files,
++5.4 MB) are always taken; the engine speaks them with `osk_dialogue_shout_begin/_release` (issue #4). Generic NPC dialogue is **not** included by default in voices.osk; the slice's generic lines are in voices_generic.osk (section 8).
 
 ```
 osk-audio --data "<Skyrim>/Data" --out ~/OpenSK-Vita-data
