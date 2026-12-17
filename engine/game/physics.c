@@ -25,8 +25,9 @@
 #define MAX_TRIS 768
 #define CACHE_TRIS 32    /* triangles kept about an awake body */
 #define CORNERS 16       /* of a hull's corners, the ones that touch the world */
-#define GATHER_US 300.f  /* triangle gathering a frame, at least one (over it a body keeps its old triangles; one with none waits) */
-#define FIND_US 900.f    /* contact finding a frame (over it a body keeps last frame's planes) */
+/* Work a frame, by count: the Vita's clock is a system call (~50 us), too dear to time each body with */
+#define GATHER_TRIS 320u /* triangles gathered a frame, at least one gather (over it a body keeps its old triangles; one with none waits) */
+#define FIND_MAX 12u     /* contact findings a frame (over it a body keeps last frame's planes) */
 #define MAX_V 2400.f    /* units/s */
 #define MAX_W 40.f      /* rad/s */
 #define BOUNCE_V 90.f   /* slower than this nothing bounces */
@@ -86,7 +87,7 @@ static struct {
     f32 tscore[MAX_TRIS];
     u16 tidx[MAX_TRIS];
     TriCache cache[OSK_PHYS_AWAKE];
-    u32 gathers;              /* this frame */
+    u32 gathers, finds;       /* this frame */
     const OskCollisionWorld *col;
     u32 frame_n;
 } P;
@@ -517,16 +518,14 @@ static int find_contacts(Body *b, f32 dt) {
         const f32 d[3] = {b->x[0] - tc->c[0], b->x[1] - tc->c[1], b->x[2] - tc->c[2]};
         stale = sqrtf(dot3(d, d)) + sp * dt + SPEC > tc->margin;
     }
-    if (stale && P.gathers && P.st.gather_us >= GATHER_US) { /* over budget: the old ones a frame longer */
+    if (stale && P.gathers && P.st.tris >= GATHER_TRIS) { /* over budget: the old ones a frame longer */
         P.st.stale++;
         stale = 0;
     }
     if (!tc || stale) {
-        if (!tc && P.gathers && P.st.gather_us >= GATHER_US) return 0;
+        if (!tc && P.gathers && P.st.tris >= GATHER_TRIS) return 0;
         P.gathers++;
-        const u64 g0 = osk_time_us();
         const int ok = cache_fill(b, dt);
-        P.st.gather_us += (f32)(osk_time_us() - g0);
         if (!ok) return 0;
         tc = &P.cache[b->cache];
     }
@@ -787,7 +786,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     P.st.contacts = P.st.tris = 0;
     P.st.gather_us = P.st.find_us = 0.f;
     P.st.kept = P.st.reused = P.st.held = P.st.stale = 0;
-    P.gathers = 0;
+    P.gathers = P.finds = 0;
     P.frame_n++;
     P.col = col;
     if (dt <= 0.f || !col) return;
@@ -817,22 +816,23 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         const f32 cqd = fabsf(b->q[0] * b->cq[0] + b->q[1] * b->cq[1] + b->q[2] * b->cq[2] + b->q[3] * b->cq[3]);
         const f32 spd2 = dot3(b->v, b->v) * dt * dt;
         b->hold = 0;
-        const int over = P.st.find_us >= FIND_US && b->cage; /* over budget: last frame's planes */
+        const int over = P.finds >= FIND_MAX && b->cage; /* over budget: last frame's planes */
         /* slow ones (resting, sliding, rolling) find their planes every other frame, half of them each frame */
         const int slow = b->cage && b->cage < 2 && spd2 < 4.f && ((u32)(b - P.b) + P.frame_n) % 2u;
         if (over || slow || (b->cage && b->cage < 8 && dx * dx + dy * dy + dz * dz < 1.5f && spd2 < 0.6f && cqd > 0.99992f)) {
             b->cage++;
             P.st.reused++;
         } else {
-            const u64 f0 = osk_time_us();
+            P.finds++;
             if (find_contacts(b, dt)) {
                 memcpy(b->cx, b->x, sizeof b->cx), memcpy(b->cq, b->q, sizeof b->cq);
                 b->cage = 1;
             } else b->hold = 1, P.st.held++;
-            P.st.find_us += (f32)(osk_time_us() - f0);
         }
         for (u32 k = 0; k < b->nc; k++) P.st.contacts += (b->pmask >> k) & 1u;
     }
+    const u64 t_found = n_awake ? osk_time_us() : t0;
+    P.st.find_us = (f32)(t_found - t0);
     P.carry += dt;
     u32 n = (u32)(P.carry / SUBSTEP + 0.5f);
     if (n > MAX_SUBSTEPS) n = MAX_SUBSTEPS, P.carry = 0.f;
