@@ -297,6 +297,12 @@ int cmd_timeline(Interface &ui, const char *movie, const char *what) {
                      p.name.empty() ? "" : " ", p.name.c_str(), p.m.tx / 20, p.m.ty / 20, std::sqrt(p.m.a * p.m.a + p.m.b * p.m.b),
                      std::sqrt(p.m.c * p.m.c + p.m.d * p.m.d), p.cx.mul[3], p.cx.add[3]);
             line += buf;
+            for (u8 k : p.filters) {  // filters: f<kind>; a drop shadow with its colour, offset, blur and strength
+                if (k == 0 && p.shadow) snprintf(buf, sizeof buf, " f0(%08x %+.1f,%+.1f b%.1f s%.2f)", p.shadow, p.shadow_x, p.shadow_y,
+                                                 p.shadow_blur, p.shadow_strength);
+                else snprintf(buf, sizeof buf, " f%u", k);
+                line += buf;
+            }
         }
         auto l = lab.find((u32)f);
         if (line != prev || l != lab.end())

@@ -308,13 +308,21 @@ int main(void) {
         while (hud.note_count) osk_hud_build(&hud, &b, &list);
     }
     for (int i = 0; i < 30; i++) osk_hud_build(&hud, &in, &list); /* the sample frame again for the preview */
+    if (getenv("OSK_HUD_PREVIEW_SUBTITLE")) { /* the sample frame with a subtitle, over a light (snow) and a dark half */
+        OskHudInput s = in;
+        s.subtitle = "Hey, you. You're finally awake. You were trying to cross the border, right? Walked right into that "
+                     "Imperial ambush, same as us, and that thief over there.";
+        for (int i = 0; i < 30; i++) osk_hud_build(&hud, &s, &list);
+    }
     const char *pv = getenv("OSK_HUD_PREVIEW");
     if (pv) {
         float *img = (float *)malloc(sizeof(float) * OSK_HUD_W * OSK_HUD_H * 3);
+        const int light = getenv("OSK_HUD_PREVIEW_SUBTITLE") != NULL;
         for (int i = 0; i < OSK_HUD_W * OSK_HUD_H; i++) {
-            img[i * 3 + 0] = 0.36f;
-            img[i * 3 + 1] = 0.42f;
-            img[i * 3 + 2] = 0.47f;
+            const float k = light && i % OSK_HUD_W < OSK_HUD_W / 2 ? 2.f : 1.f;
+            img[i * 3 + 0] = 0.36f * k;
+            img[i * 3 + 1] = 0.42f * k;
+            img[i * 3 + 2] = 0.47f * k;
         }
         composite(file, &list, img);
         FILE *f = fopen(pv, "wb");

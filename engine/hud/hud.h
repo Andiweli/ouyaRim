@@ -20,7 +20,7 @@ extern "C" {
 #define OSK_HUD_TEXT_LEN 64
 #define OSK_HUD_GLYPH_W 12  /* osk_gfx_debug_text: 6x8 cells at 2x */
 #define OSK_HUD_GLYPH_H 16
-#define OSK_HUD_MAX_QUADS 640 /* T-HUD baked art: sprites + Skyrim-font glyphs */
+#define OSK_HUD_MAX_QUADS 1024 /* T-HUD baked art: sprites + Skyrim-font glyphs (+ 2 shadow copies of subtitle glyphs) */
 
 /* Compass markers ('Compass Marker' frames in hudmenu.gfx): quest target, quest target behind a load door, enemy dot,
  * map location (discovered art 4 + type, undiscovered 71 + type) and the player-set marker. Quest kinds pin to the

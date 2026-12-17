@@ -170,6 +170,7 @@ typedef struct TextStyle {
     const OskHudFont *f;
     f32 spacing; /* screen px */
     int kern;
+    int shadow; /* the field's DropShadowFilter (subtitles, the activation prompt): see run_shadow */
 } TextStyle;
 
 static f32 run_width(const TextStyle *ts, const char *s, u32 n) {
@@ -199,9 +200,33 @@ static void run_draw(OskHudList *o, const TextStyle *ts, f32 pen, f32 base, u32 
     }
 }
 
+/* The DropShadowFilter hudmenu.gfx puts on SubtitleTextHolder.textField and the RolloverName / RolloverInfo fields:
+ * black, distance 2 stage px at 41 degrees (+1.5, +1.3), blur 2 stage px, strength 1.5. Drawn as two black copies
+ * of the run half a blur apart around the offset (the glyph atlas is bilinear, so the copies blend into a soft edge;
+ * their overlap is about the filter's strength-boosted core). Same glyph atlas as the text: no extra draw. */
+static void run_shadow(OskHudList *o, const TextStyle *ts, f32 pen, f32 base, u32 rgba, const char *s, u32 n) {
+    const f32 k = stage_scale(), dx = 1.5f * k, dy = 1.3f * k, b = 0.5f * k;
+    const u32 col = alpha_mul(0xFF000000u, (f32)(rgba >> 24) / 255.f * 0.62f);
+    if (o->quad_count + 3u * n > OSK_HUD_MAX_QUADS) return; /* no room for the run and its shadow: the text first */
+    for (int i = -1; i <= 1; i += 2) {
+        const f32 ox = dx + b * (f32)i, oy = dy + b * (f32)i;
+        u32 prev = 0;
+        f32 p = pen; /* the text's own pen (run_draw), each glyph moved by the offset */
+        for (u32 j = 0; j < n && s[j]; j++) {
+            u32 c = (unsigned char)s[j];
+            const OskHudGlyph *g = glyph(ts->f, c);
+            if (!g) continue;
+            if (prev && ts->kern) p += kerning(ts->f, prev, c);
+            if (g->w) quad(o, ts->f->image, floorf(p + 0.5f) + ox + g->x_off, base + oy + g->y_off, g->w, g->h, g->u, g->v, g->w, g->h, col);
+            p += g->advance_q4 / 16.f + ts->spacing;
+            prev = c;
+        }
+    }
+}
+
 f32 osk_hud_text_width(const char *fname, f32 px, const char *s) {
     if (!A.hdr || !s) return 0.f;
-    TextStyle ts = {font(fname, px), 0.f, 0};
+    TextStyle ts = {font(fname, px), 0.f, 0, 0};
     return ts.f ? run_width(&ts, s, 0xFFFFFFFFu) : 0.f;
 }
 
@@ -214,12 +239,13 @@ static f32 line_box(OskHudList *o, const TextStyle *ts, f32 x, f32 y, f32 w, int
     if (align == 2) pen = x + (w - tw) * 0.5f;
     pen = floorf(pen + 0.5f);
     f32 base = floorf(y + 1.5f + ts->f->ascent + 0.5f);
+    if (ts->shadow) run_shadow(o, ts, pen, base, rgba, s, n);
     run_draw(o, ts, pen, base, rgba, s, n);
     return pen;
 }
 
 static f32 text_box(OskHudList *o, const char *fname, f32 px, f32 x, f32 y, f32 w, int align, u32 rgba, const char *s) {
-    TextStyle ts = {font(fname, px), 0.f, 0};
+    TextStyle ts = {font(fname, px), 0.f, 0, 0};
     return s ? line_box(o, &ts, x, y, w, align, rgba, s, (u32)strlen(s)) : x;
 }
 
@@ -238,6 +264,7 @@ static TextStyle anchor_style(const OskHudSprite *a, const char *fname, f32 px_o
     ts.f = font(fname, px_override > 0.f ? px_override : a->aux[2]);
     ts.spacing = isfinite(a->fill_x1) ? a->fill_x1 : 0.f;
     ts.kern = (a->flags & OSK_HUD_SPRITE_KERN) != 0;
+    ts.shadow = 0;
     return ts;
 }
 
@@ -298,6 +325,7 @@ int osk_hud_subtitle(OskHudList *o, const char *s) {
     if (!s || !*s) return 0;
     TextStyle ts = anchor_style(a, MEDIUM, 0.f);
     if (!ts.f) return -1;
+    ts.shadow = 1;
     const char *st[8];
     u32 ln[8];
     u32 n = wrap_lines(&ts, a->aux[0] - 4.f * stage_scale(), s, st, ln, 8);
@@ -761,6 +789,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             verb[n] = 0;
             while (*p == ' ' || *p == '\n') p++;
             TextStyle ts = anchor_style(ra, MEDIUM, 0.f);
+            ts.shadow = 1;
             f32 line_h = ts.f ? ts.f->line_height : ra->aux[2] * 1.2f;
             f32 x1 = line_box(o, &ts, ra->x, ra->y, ra->aux[0], 2, verb_col, verb, (u32)strlen(verb));
             for (f32 ly = ra->y + line_h; *p; ly += line_h) {
