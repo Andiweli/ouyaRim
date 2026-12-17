@@ -33,6 +33,8 @@ u64 osk_phys_user(u32 h);
 /* Speed (units/s) at `at` more; wakes it. at NULL: through the centre of mass. */
 void osk_phys_push(u32 h, const f32 at[3], const f32 vel[3]);
 void osk_phys_spin(u32 h, const f32 w[3]); /* rad/s more */
+/* Havok's damping (1/s) of a body (a ball that is no ball, e.g. a head, rolls only a little: high angular damping). */
+void osk_phys_set_damping(u32 h, f32 lin, f32 ang);
 /* Object -> world now (the mesh's own space, as placed). 0: no such body. */
 int osk_phys_matrix(u32 h, f32 world[12]);
 int osk_phys_awake(u32 h);

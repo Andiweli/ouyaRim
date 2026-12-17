@@ -460,6 +460,8 @@ void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);
  * R2 victim, L1 the victim's location (player location fallback)). Returns the quests the event started; a victim
  * that is already dead does nothing. */
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer);
+/* who killed a ref lately (the last 16 kills with a killer); 0 if not known */
+u32 osk_quest_ref_killer(u32 victim);
 
 /* Game clock <-> GameHour / GameDay / GameMonth / GameYear / GameDaysPassed globals and GetCurrentGameTime.
  * *game_days = days passed (day + hour / 24, the env clock). If scripts wrote GameHour or GameDaysPassed since the
@@ -692,6 +694,8 @@ int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u
 /* The axe has come down on this one. */
 u64 osk_quest_ref_pose_next(const OskQuestSys *qs, u32 ref); /* the clip that follows it, 0 none */
 int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref);
+/* The kick that sends a beheaded body off the block when the clip ends (units/s, world); 0 if none. */
+int osk_quest_ref_kick(const OskQuestSys *qs, u32 ref, f32 vel[3]);
 /* issue #4: the actor's NPC_ record lists that spell / ability (SPLO), e.g. AbDragonFrost 0xF77F9 for a frost dragon. */
 int osk_quest_npc_has_spell(OskQuestSys *qs, u32 ref, u32 spell);
 u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref); /* what it was made of */

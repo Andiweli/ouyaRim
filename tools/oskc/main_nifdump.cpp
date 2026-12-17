@@ -100,6 +100,24 @@ int main(int argc, char **argv) {
                             lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3], sum[0] / nv, sum[1] / nv, sum[2] / nv,
                             sum[3] / nv);
             }
+            if (g.skinned && getenv("OSK_NIFDUMP_PARTS")) /* dismember partitions: body part, flags, size, height, bones */
+                for (const NifSkinPartition &sp : g.skin.parts) {
+                    f32 zlo = 1e30f, zhi = -1e30f;
+                    std::map<std::string, f32> bw;
+                    for (size_t v = 0; v < sp.vmap.size(); v++) {
+                        const f32 z = g.pos[sp.vmap[v] * 3 + 2];
+                        zlo = std::fmin(zlo, z), zhi = std::fmax(zhi, z);
+                        for (u32 k = 0; k < sp.weights_per_vertex; k++) {
+                            const size_t i = v * sp.weights_per_vertex + k;
+                            if (i < sp.weights.size() && sp.bone_idx[i] < sp.bones.size())
+                                bw[g.skin.bone_names[sp.bones[sp.bone_idx[i]]]] += sp.weights[i];
+                        }
+                    }
+                    std::printf("    part %u flags %04x v %zu t %zu z %.1f..%.1f:", sp.body_part, sp.part_flags, sp.vmap.size(),
+                                sp.tris.size() / 3, zlo, zhi);
+                    for (auto &kv : bw) std::printf(" %s %.0f", kv.first.c_str(), kv.second);
+                    std::printf("\n");
+                }
             std::printf("    shader %s type %u f1 %08x f2 %08x ctlr %d clamp %u alpha %.3f\n",
                         m.shader_block.empty() ? "<none>" : m.shader_block.c_str(), m.shader_type, m.flags1, m.flags2,
                         m.has_controller, m.clamp_mode, m.alpha);

@@ -380,6 +380,10 @@ void osk_phys_push(u32 h, const f32 at[3], const f32 vel[3]) {
         for (int k = 0; k < 3; k++) b->w[k] += L[k];
     }
 }
+void osk_phys_set_damping(u32 h, f32 lin, f32 ang) {
+    Body *b = body_of(h);
+    if (b) b->lin_damp = lin > 0.f ? lin : 0.f, b->ang_damp = ang > 0.02f ? ang : 0.02f;
+}
 void osk_phys_spin(u32 h, const f32 w[3]) {
     Body *b = body_of(h);
     if (!b) return;

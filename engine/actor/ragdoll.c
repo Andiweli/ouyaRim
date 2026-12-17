@@ -1,5 +1,12 @@
 /* engine/actor/ragdoll: see ragdoll.h. Rigid capsules, position based (small substeps, each joint and contact solved
- * once per substep by moving and turning the bodies; velocities follow from where they went). */
+ * once per substep by moving and turning the bodies; velocities follow from where they went).
+ *
+ * Contacts: once a frame the triangles about the body are gathered (osk_collision_gather: terrain and static shapes),
+ * and for each capsule the nearest points of its axis to the near triangles become contact planes (speculative: found
+ * a little beyond where the capsule is, so a fast limb meets them in the frame's substeps). Each substep pushes a
+ * capsule out of its planes where it sinks in and holds the touching point against sliding (Coulomb friction: no more
+ * than mu times the push). No more time-based slowing: bodies lose speed to friction and a little damping, and the body
+ * is done once every part has been nearly still for a moment. */
 #include "actor/ragdoll.h"
 
 #include <math.h>
@@ -8,11 +15,26 @@
 
 #define SUBSTEP (1.f / 120.f)
 #define MAX_SUBSTEPS 6
-#define GRAVITY 686.f     /* units / s^2 */
-#define RUB 0.7f          /* friction against the world */
-#define SPIN_DAMP 2.5f
-#define STILL_V 7.f
-#define STILL_W 0.5f
+#define GRAVITY 686.f     /* units / s^2 (havok's 9.8 m/s^2) */
+#define MU 0.8f           /* friction against the world (Skyrim's ragdoll bodies: 0.8) */
+#define LIN_DAMP 0.1f     /* 1/s */
+#define ANG_DAMP 0.8f     /* 1/s */
+#define REST_V 30.f       /* touching and slower than this: it is coming to rest (more damping, as havok's deactivator) */
+#define REST_DAMP 8.f     /* 1/s */
+#define SPEC 4.f          /* contact planes are looked for this far beyond where a capsule will get to in the frame */
+#define PUSH_MAX 10.f     /* units a contact pushes out per substep (OUT_V keeps it from flying off after) */
+#define FLOOR_NZ 0.7f     /* a static face this upright is a floor: one-sided ... */
+#define FLOOR_SINK 10.f   /* ... to a capsule whose axis is no deeper under it than its radius and this */
+#define HOLD 0.04f        /* units per substep (5 units/s) that static friction always holds */
+#define OUT_V 25.f        /* pushed out of something is not thrown off it */
+#define MAX_V 1500.f
+#define MAX_W 25.f
+#define STILL_V 10.f      /* units/s, the fastest part, averaged */
+#define STILL_W 0.8f      /* rad/s */
+#define STILL_S 0.4f
+#define MAX_T 20.f        /* in any case (a body wedged somewhere that never quite stops) */
+#define CREEP_T 8.f       /* after this, slow creeping counts as still */
+#define CREEP_V 30.f
 
 static inline f32 dot3(const f32 *a, const f32 *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static inline void cross3(const f32 *a, const f32 *b, f32 *o) {
@@ -84,8 +106,106 @@ static void inv34(const f32 *m, f32 *o) {
     }
 }
 
+static inline void sub3(const f32 *a, const f32 *b, f32 *o) { o[0] = a[0] - b[0], o[1] = a[1] - b[1], o[2] = a[2] - b[2]; }
+static inline void madd3(const f32 *a, const f32 *b, f32 s, f32 *o) { o[0] = a[0] + b[0] * s, o[1] = a[1] + b[1] * s, o[2] = a[2] + b[2] * s; }
+static inline f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* Ericson, Real-Time Collision Detection 5.1.5: the point of triangle abc nearest p */
+static void closest_on_tri(const f32 *p, const f32 *a, const f32 *b, const f32 *c, f32 *out) {
+    f32 ab[3], ac[3], ap[3], bp[3], cp[3];
+    sub3(b, a, ab), sub3(c, a, ac), sub3(p, a, ap);
+    const f32 d1 = dot3(ab, ap), d2 = dot3(ac, ap);
+    if (d1 <= 0.f && d2 <= 0.f) { memcpy(out, a, 12); return; }
+    sub3(p, b, bp);
+    const f32 d3 = dot3(ab, bp), d4 = dot3(ac, bp);
+    if (d3 >= 0.f && d4 <= d3) { memcpy(out, b, 12); return; }
+    const f32 vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.f && d1 >= 0.f && d3 <= 0.f) { madd3(a, ab, d1 / (d1 - d3), out); return; }
+    sub3(p, c, cp);
+    const f32 d5 = dot3(ab, cp), d6 = dot3(ac, cp);
+    if (d6 >= 0.f && d5 <= d6) { memcpy(out, c, 12); return; }
+    const f32 vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.f && d2 >= 0.f && d6 <= 0.f) { madd3(a, ac, d2 / (d2 - d6), out); return; }
+    const f32 va = d3 * d6 - d5 * d4;
+    if (va <= 0.f && d4 - d3 >= 0.f && d5 - d6 >= 0.f) {
+        f32 bc[3];
+        sub3(c, b, bc);
+        madd3(b, bc, (d4 - d3) / ((d4 - d3) + (d5 - d6)), out);
+        return;
+    }
+    const f32 den = 1.f / (va + vb + vc);
+    madd3(a, ab, vb * den, out);
+    madd3(out, ac, vc * den, out);
+}
+/* Ericson 5.1.9: segments p1q1, p2q2; their nearest points and the parameter on the first. Returns the squared distance. */
+static f32 closest_seg_seg(const f32 *p1, const f32 *q1, const f32 *p2, const f32 *q2, f32 *c1, f32 *c2, f32 *ps) {
+    f32 d1[3], d2[3], rr[3], s = 0.f, t = 0.f;
+    sub3(q1, p1, d1), sub3(q2, p2, d2), sub3(p1, p2, rr);
+    const f32 a = dot3(d1, d1), e = dot3(d2, d2), f = dot3(d2, rr);
+    if (a <= 1e-10f && e <= 1e-10f) {
+    } else if (a <= 1e-10f) {
+        t = clampf(f / e, 0.f, 1.f);
+    } else {
+        const f32 c = dot3(d1, rr);
+        if (e <= 1e-10f) s = clampf(-c / a, 0.f, 1.f);
+        else {
+            const f32 b = dot3(d1, d2), den = a * e - b * b;
+            s = den > 1e-10f ? clampf((b * f - c * e) / den, 0.f, 1.f) : 0.f;
+            t = (b * s + f) / e;
+            if (t < 0.f) t = 0.f, s = clampf(-c / a, 0.f, 1.f);
+            else if (t > 1.f) t = 1.f, s = clampf((b - c) / a, 0.f, 1.f);
+        }
+    }
+    madd3(p1, d1, s, c1);
+    madd3(p2, d2, t, c2);
+    *ps = s;
+    f32 d[3];
+    sub3(c1, c2, d);
+    return dot3(d, d);
+}
+
+/* the capsule's axis in the world now */
+static void ends(const OskRagBody *b, f32 *a, f32 *c) {
+    f32 t[3];
+    qrot(b->q, b->ball[0], t);
+    for (int k = 0; k < 3; k++) a[k] = b->x[k] + t[k];
+    if (b->balls < 2) { memcpy(c, a, 12); return; }
+    qrot(b->q, b->ball[1], t);
+    for (int k = 0; k < 3; k++) c[k] = b->x[k] + t[k];
+}
+
+/* an impulse J at world point p on b */
+static void impulse(OskRagBody *b, const f32 *p, const f32 *J) {
+    f32 rr[3], L[3];
+    sub3(p, b->x, rr);
+    cross3(rr, J, L);
+    for (int k = 0; k < 3; k++) b->v[k] += J[k] * b->im, b->w[k] += L[k] * b->ii;
+}
+
+int osk_ragdoll_nearest(const OskRagdoll *r, const f32 at[3]) {
+    int best = -1;
+    f32 bd = 1e30f;
+    for (u32 i = 0; i < r->n; i++) {
+        f32 a[3], c[3], p[3], q[3], s;
+        ends(&r->b[i], a, c);
+        const f32 d = sqrtf(closest_seg_seg(a, c, at, at, p, q, &s)) - r->b[i].r;
+        if (d < bd) bd = d, best = (int)i;
+    }
+    return best;
+}
+void osk_ragdoll_blow(OskRagdoll *r, const f32 at[3], const f32 J[3]) {
+    const int i = osk_ragdoll_nearest(r, at);
+    if (i < 0) return;
+    OskRagBody *b = &r->b[i];
+    f32 a[3], c[3], p[3], q[3], s;
+    ends(b, a, c);
+    closest_seg_seg(a, c, at, at, p, q, &s); /* on its axis: a blow through the middle does not spin it wildly */
+    for (int k = 0; k < 3; k++) p[k] = p[k] * 0.5f + at[k] * 0.5f;
+    impulse(b, p, J);
+}
+
 int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const OskAnimSkeleton *skel,
-                      const OskAnimMat34 *model, const f32 world[12], const f32 vel[3], const f32 fall[2]) {
+                      const OskAnimMat34 *model, const f32 world[12], const OskRagdollMotion *mo) {
     memset(r, 0, offsetof(OskRagdoll, local));
     if (!count || count > OSK_RAGDOLL_MAX_BODIES || skel->bone_count > OSK_RAGDOLL_BONES) return 0;
     r->def = def;
@@ -93,6 +213,7 @@ int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const
     r->bones = skel->bone_count;
     memset(r->body_of, -1, sizeof r->body_of);
     const f32 ws = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]);
+    const int hist = mo && mo->prev && mo->dt > 0.004f && mo->dt < 0.25f;
     for (u32 i = 0; i < count; i++) {
         const OskRagdollBody *d = &def[i];
         OskRagBody *b = &r->b[i];
@@ -116,7 +237,25 @@ int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const
         }
         b->r = d->radius * s;
         qrot(b->q, b->com, c);
-        for (int k = 0; k < 3; k++) b->x[k] = m[k * 4 + 3] + c[k], b->v[k] = vel ? vel[k] : 0.f;
+        for (int k = 0; k < 3; k++) b->x[k] = m[k * 4 + 3] + c[k], b->v[k] = mo ? mo->vel[k] : 0.f;
+        if (hist) { /* the speed it had in the animation: where its bone was a moment ago */
+            f32 pm[12], pR[9], pq[4], pc[3];
+            mul34(mo->prev_world, mo->prev[i], pm);
+            const f32 ps = sqrtf(pm[0] * pm[0] + pm[4] * pm[4] + pm[8] * pm[8]);
+            if (ps > 1e-4f) {
+                for (int k = 0; k < 9; k++) pR[k] = pm[(k / 3) * 4 + k % 3] / ps;
+                mat_to_q(pR, pq);
+                qrot(pq, b->com, pc);
+                for (int k = 0; k < 3; k++) b->v[k] += (b->x[k] - pm[k * 4 + 3] - pc[k]) / mo->dt;
+                /* q * conj(pq) */
+                const f32 *q = b->q, *p = pq;
+                const f32 dw = q[3] * p[3] + q[0] * p[0] + q[1] * p[1] + q[2] * p[2];
+                const f32 dq[3] = {-q[3] * p[0] + q[0] * p[3] - q[1] * p[2] + q[2] * p[1], -q[3] * p[1] + q[1] * p[3] - q[2] * p[0] + q[0] * p[2],
+                                   -q[3] * p[2] + q[2] * p[3] - q[0] * p[1] + q[1] * p[0]};
+                const f32 k2 = (dw < 0.f ? -2.f : 2.f) / mo->dt;
+                for (int k = 0; k < 3; k++) b->w[k] = dq[k] * k2;
+            }
+        }
         if (b->parent >= 0) {
             const f32 ps = r->b[b->parent].scale * ws;
             for (int k = 0; k < 3; k++) b->jp[k] = (d->joint_parent[k] - def[b->parent].com[k]) * ps;
@@ -125,16 +264,44 @@ int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const
         const f32 len = sqrtf(dot3(ab, ab));
         b->balls = len > b->r ? 2 : 1;
         if (b->balls == 1) for (int k = 0; k < 3; k++) b->ball[0][k] += ab[k] * 0.5f;
+        {   /* the centre of mass may sit off the capsule's middle: half the length from it to the farther end */
+            const f32 e0 = sqrtf(dot3(b->ball[0], b->ball[0])), e1 = b->balls == 2 ? sqrtf(dot3(b->ball[1], b->ball[1])) : e0;
+            b->half = (e0 > e1 ? e0 : e1) + b->r;
+        }
         const f32 mass = d->mass > 0.5f ? d->mass : 0.5f, jl = sqrtf(dot3(b->jc, b->jc));
         b->im = 1.f / mass;
         /* about the middle, from its size; a light body on a long arm would spin wild */
         const f32 R2 = b->r * b->r * 0.4f + len * len / 12.f;
         b->ii = 1.f / (mass * (R2 > jl * jl * 0.25f ? R2 : jl * jl * 0.25f));
     }
+    if (hist) { /* the limbs keep what they did, within reason (a blend's jump is no throw) */
+        const f32 *v0 = r->b[0].v;
+        for (u32 i = 0; i < count; i++) {
+            OskRagBody *b = &r->b[i];
+            f32 dv[3] = {b->v[0] - v0[0], b->v[1] - v0[1], b->v[2] - v0[2]};
+            const f32 l = sqrtf(dot3(dv, dv)), w = sqrtf(dot3(b->w, b->w));
+            if (i && l > 500.f) for (int k = 0; k < 3; k++) b->v[k] = v0[k] + dv[k] * 500.f / l;
+            if (w > 12.f) for (int k = 0; k < 3; k++) b->w[k] *= 12.f / w;
+        }
+        f32 sp = sqrtf(dot3(r->b[0].v, r->b[0].v));
+        if (sp > 1200.f) for (u32 i = 0; i < count; i++) for (int k = 0; k < 3; k++) r->b[i].v[k] *= 1200.f / sp;
+    }
+    if (mo && dot3(mo->blow, mo->blow) > 1e-6f) osk_ragdoll_blow(r, mo->blow_at, mo->blow);
     memcpy(r->safe, r->b[0].x, sizeof r->safe);
-    if (fall)
-        for (u32 i = 0; i < count; i++) /* the higher up, the faster it tips over */
-            for (int k = 0; k < 2; k++) r->b[i].v[k] += fall[k] * (r->b[i].x[2] - world[11]) * 0.01f;
+    /* limbs that may meet: not joined, not touching in the pose it died in (a hand on a hip stays where it is) */
+    for (u32 i = 0; i < count; i++)
+        for (u32 j = i + 1; j < count && r->npair < OSK_RAG_PAIRS; j++) {
+            const OskRagBody *a = &r->b[i], *b = &r->b[j];
+            if (b->parent == (s16)i || a->parent == (s16)j || (a->parent >= 0 && a->parent == b->parent)) continue;
+            if (b->parent >= 0 && r->b[b->parent].parent == (s16)i) continue; /* two joints apart: they always touch */
+            f32 a0[3], a1[3], b0[3], b1[3], p[3], q[3], s;
+            ends(a, a0, a1);
+            ends(b, b0, b1);
+            const f32 rs = a->r + b->r + 2.f;
+            if (closest_seg_seg(a0, a1, b0, b1, p, q, &s) < rs * rs) continue;
+            r->pair[r->npair][0] = (u8)i, r->pair[r->npair][1] = (u8)j;
+            r->npair++;
+        }
     for (u32 i = 0; i < skel->bone_count; i++) {
         const s16 p = skel->parent[i];
         if (p < 0) memcpy(r->local[i], model[i], sizeof r->local[i]);
@@ -244,82 +411,189 @@ static void joint(OskRagdoll *r, u32 i) {
     pull(p, rp, c, rc, g);
 }
 
-static void contact(OskRagBody *b) {
-    for (u32 e = 0; e < b->balls; e++) {
-        if (!b->has[e]) continue;
-        for (u32 s = 0; s < 2; s++) {
-            if (!(b->has[e] & (1u << s))) continue;
-            const f32 *pl = b->plane[e][s];
-            f32 rr[3];
-            qrot(b->q, b->ball[e], rr);
-            f32 at[3] = {b->x[0] + rr[0], b->x[1] + rr[1], b->x[2] + rr[2]};
-            f32 in = pl[3] + b->r - dot3(pl, at);
-            if (in <= 0.f) continue;
-            if (in > 5.f) in = 5.f;
-            b->touch |= (u8)(1u << (e * 2 + s));
-            f32 up[3] = {pl[0] * in, pl[1] * in, pl[2] * in};
-            f32 arm[3] = {rr[0] - pl[0] * b->r, rr[1] - pl[1] * b->r, rr[2] - pl[2] * b->r};
-            pull(b, arm, NULL, NULL, up);
-            /* rubbing: where the touching point has slid to since the substep began */
-            f32 la[3], was[3], iq[4] = {-b->q[0], -b->q[1], -b->q[2], b->q[3]};
-            qrot(b->q, b->ball[e], rr);
-            for (int k = 0; k < 3; k++) arm[k] = rr[k] - pl[k] * b->r;
-            qrot(iq, arm, la);
-            qrot(b->pq, la, was);
-            f32 sl[3];
-            for (int k = 0; k < 3; k++) sl[k] = b->px[k] + was[k] - b->x[k] - arm[k];
-            const f32 nn = dot3(sl, pl);
-            for (int k = 0; k < 3; k++) sl[k] -= pl[k] * nn;
-            const f32 l = sqrtf(dot3(sl, sl)), most = RUB * in;
-            if (l > most && l > 1e-6f) for (int k = 0; k < 3; k++) sl[k] *= most / l;
-            pull(b, arm, NULL, NULL, sl);
-        }
+/* ---------------------------------------------------------------- the world */
+/* One contact plane on b: its axis point P (world) is nearest C on a triangle (face normal fn, terrain or not). */
+static void add_contact(OskRagBody *b, const f32 *P, const f32 *C, const f32 *fn, int terrain, f32 dist) {
+    f32 n[3];
+    sub3(P, C, n);
+    const f32 l = sqrtf(dot3(n, n));
+    if (l > 1e-3f) for (int k = 0; k < 3; k++) n[k] /= l;
+    else { /* on the triangle (sunk to its axis): out the way the centre of mass is */
+        f32 to[3];
+        sub3(b->x, C, to);
+        const f32 s = dot3(to, fn) < 0.f ? -1.f : 1.f;
+        for (int k = 0; k < 3; k++) n[k] = fn[k] * s;
     }
+    /* the land is one-sided: what is under it came through and goes back up; so is a floor (a face up, by its winding) a
+     * little under which the capsule lies (a deep one is a ceiling over it) */
+    if (dot3(n, fn) < 0.f && (terrain || (fn[2] > FLOOR_NZ && dot3(P, fn) - dot3(C, fn) > -(b->r + FLOOR_SINK))))
+        memcpy(n, fn, 12), dist = -dist;
+    OskRagContact c;
+    memcpy(c.n, n, 12);
+    c.d = dot3(n, C);
+    f32 rel[3], iq[4] = {-b->q[0], -b->q[1], -b->q[2], b->q[3]};
+    sub3(P, b->x, rel);
+    qrot(iq, rel, c.l);
+    for (u32 k = 0; k < b->nc; k++) { /* the same plane again (a neighbouring triangle) */
+        const OskRagContact *o = &b->c[k];
+        f32 dl[3];
+        sub3(o->l, c.l, dl);
+        if (dot3(o->n, n) > 0.98f && fabsf(o->d - c.d) < 0.5f && dot3(dl, dl) < 4.f) return;
+    }
+    if (b->nc < OSK_RAG_CONTACTS) { b->c[b->nc++] = c; return; }
+    /* full: it replaces the one farthest off */
+    u32 worst = 0;
+    f32 wd = -1e30f;
+    for (u32 k = 0; k < b->nc; k++) {
+        f32 p[3];
+        qrot(b->q, b->c[k].l, p);
+        for (int j = 0; j < 3; j++) p[j] += b->x[j];
+        const f32 sep = dot3(b->c[k].n, p) - b->c[k].d;
+        if (sep > wd) wd = sep, worst = k;
+    }
+    if (dist < wd) b->c[worst] = c;
 }
 
-/* What each end of each body is above, and what stands between it and the body it hangs on. */
-static void look(OskRagdoll *r, const OskCollisionWorld *col) {
-    const u32 odd = r->frame++ & 1u;
-    OskRayHit h;
-    { /* the root first: the way it came must be free */
-        OskRagBody *b = &r->b[0];
-        f32 d[3] = {b->x[0] - r->safe[0], b->x[1] - r->safe[1], b->x[2] - r->safe[2]};
-        const f32 l = norm3(d);
-        if (l > 0.01f && osk_collision_raycast(col, r->safe, d, l + 1.f, &h)) {
-            for (int k = 0; k < 3; k++) b->x[k] = h.point[k] + h.normal[k] * (b->r > 4.f ? b->r * 0.5f : 2.f);
-        }
-        memcpy(r->safe, b->x, sizeof r->safe);
-    }
+/* Once a frame: the triangles about the body, and each capsule's contact planes with them. */
+static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame_dt) {
+    OskColTri tri[OSK_RAG_TRIS];
+    f32 tn[OSK_RAG_TRIS][3], tmn[OSK_RAG_TRIS][3], tmx[OSK_RAG_TRIS][3];
+    f32 e[OSK_RAGDOLL_MAX_BODIES][2][3], bmn[OSK_RAGDOLL_MAX_BODIES][3], bmx[OSK_RAGDOLL_MAX_BODIES][3], reach[OSK_RAGDOLL_MAX_BODIES];
+    f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
     for (u32 i = 0; i < r->n; i++) {
         OskRagBody *b = &r->b[i];
-        for (u32 e = 0; e < b->balls; e++) {
-            f32 c[3];
-            qrot(b->q, b->ball[e], c);
-            for (int k = 0; k < 3; k++) c[k] += b->x[k];
-            if (!odd || i == 0) {
-                const f32 up = b->r > 8.f ? b->r : 8.f, o[3] = {c[0], c[1], c[2] + up}, dn[3] = {0.f, 0.f, -1.f};
-                b->has[e] &= 2;
-                f32 z, n[3];
-                if (osk_collision_raycast(col, o, dn, up + b->r + 24.f, &h) && h.normal[2] > 0.1f) {
-                    memcpy(b->plane[e][0], h.normal, 12);
-                    b->plane[e][0][3] = dot3(h.normal, h.point);
-                    b->has[e] |= 1;
-                } else if (osk_collision_terrain_height(col, c[0], c[1], &z, n) && c[2] < z && c[2] > z - 96.f) {
-                    b->plane[e][0][0] = b->plane[e][0][1] = 0.f, b->plane[e][0][2] = 1.f, b->plane[e][0][3] = z;
-                    b->has[e] |= 1;
-                }
-            } else {
-                const f32 *f = r->b[b->parent].x;
-                f32 d[3] = {c[0] - f[0], c[1] - f[1], c[2] - f[2]};
-                const f32 l = norm3(d);
-                b->has[e] &= 1;
-                if (l > 0.5f && osk_collision_raycast(col, f, d, l + b->r, &h)) {
-                    memcpy(b->plane[e][1], h.normal, 12);
-                    b->plane[e][1][3] = dot3(h.normal, h.point);
-                    b->has[e] |= 2;
+        b->nc = 0;
+        ends(b, e[i][0], e[i][1]);
+        reach[i] = b->r + SPEC + sqrtf(dot3(b->v, b->v)) * frame_dt + sqrtf(dot3(b->w, b->w)) * frame_dt * b->half;
+        for (int k = 0; k < 3; k++) {
+            const f32 lo = e[i][0][k] < e[i][1][k] ? e[i][0][k] : e[i][1][k], hi = e[i][0][k] < e[i][1][k] ? e[i][1][k] : e[i][0][k];
+            bmn[i][k] = lo - reach[i], bmx[i][k] = hi + reach[i];
+            if (bmn[i][k] < mn[k]) mn[k] = bmn[i][k];
+            if (bmx[i][k] > mx[k]) mx[k] = bmx[i][k];
+        }
+    }
+    u32 nt = osk_collision_gather(col, mn, mx, tri, OSK_RAG_TRIS);
+    /* more about the whole body than it holds (a big body, a cluttered place): each capsule gathers its own */
+    const int each = nt == OSK_RAG_TRIS;
+    r->st.tris = nt;
+    u32 total = 0;
+    for (u32 i = 0; i < r->n; i++) {
+        OskRagBody *b = &r->b[i];
+        if (each || i == 0) {
+            if (each) nt = osk_collision_gather(col, bmn[i], bmx[i], tri, OSK_RAG_TRIS), r->st.tris += nt;
+            for (u32 t = 0; t < nt; t++) {
+                const f32 *a = tri[t].v[0], *bb = tri[t].v[1], *c = tri[t].v[2];
+                f32 ab[3], ac[3];
+                sub3(bb, a, ab), sub3(c, a, ac);
+                cross3(ab, ac, tn[t]);
+                norm3(tn[t]);
+                if (tri[t].owner == OSK_COL_OWNER_NONE && !tri[t].shape && tn[t][2] < 0.f) for (int k = 0; k < 3; k++) tn[t][k] = -tn[t][k];
+                for (int k = 0; k < 3; k++) {
+                    tmn[t][k] = a[k] < bb[k] ? (a[k] < c[k] ? a[k] : c[k]) : (bb[k] < c[k] ? bb[k] : c[k]);
+                    tmx[t][k] = a[k] > bb[k] ? (a[k] > c[k] ? a[k] : c[k]) : (bb[k] > c[k] ? bb[k] : c[k]);
                 }
             }
         }
+        const f32 *A = e[i][0], *B = e[i][1];
+        for (u32 t = 0; t < nt; t++) {
+            if (tmn[t][0] > bmx[i][0] || tmx[t][0] < bmn[i][0] || tmn[t][1] > bmx[i][1] || tmx[t][1] < bmn[i][1] ||
+                tmn[t][2] > bmx[i][2] || tmx[t][2] < bmn[i][2])
+                continue;
+            const f32 *ta = tri[t].v[0], *tb = tri[t].v[1], *tc = tri[t].v[2];
+            const int terrain = tri[t].owner == OSK_COL_OWNER_NONE && !tri[t].shape;
+            f32 cA[3], d[3];
+            closest_on_tri(A, ta, tb, tc, cA);
+            sub3(A, cA, d);
+            const f32 dA = sqrtf(dot3(d, d));
+            f32 dB = dA, cB[3];
+            if (b->balls == 2) {
+                closest_on_tri(B, ta, tb, tc, cB);
+                sub3(B, cB, d);
+                dB = sqrtf(dot3(d, d));
+            }
+            /* the axis crossing the face, or passing nearer an edge than either end */
+            f32 best = 1e30f, P[3], C[3];
+            if (b->balls == 2) {
+                const f32 sa = dot3(A, tn[t]) - dot3(ta, tn[t]), sb = dot3(B, tn[t]) - dot3(ta, tn[t]);
+                if ((sa < 0.f) != (sb < 0.f)) {
+                    const f32 k = sa / (sa - sb);
+                    f32 X[3], cX[3];
+                    for (int j = 0; j < 3; j++) X[j] = A[j] + (B[j] - A[j]) * k;
+                    closest_on_tri(X, ta, tb, tc, cX);
+                    sub3(X, cX, d);
+                    if (dot3(d, d) < 1e-4f) best = 0.f, memcpy(P, X, 12), memcpy(C, cX, 12);
+                }
+                const f32 *edge[3][2] = {{ta, tb}, {tb, tc}, {tc, ta}};
+                for (int k = 0; k < 3 && best > 0.f; k++) {
+                    f32 p[3], q[3], s;
+                    const f32 d2 = closest_seg_seg(A, B, edge[k][0], edge[k][1], p, q, &s);
+                    if (s > 0.01f && s < 0.99f && d2 < best * best) best = sqrtf(d2), memcpy(P, p, 12), memcpy(C, q, 12);
+                }
+            }
+            if (dA < reach[i]) add_contact(b, A, cA, tn[t], terrain, dA);
+            if (b->balls == 2 && dB < reach[i]) add_contact(b, B, cB, tn[t], terrain, dB);
+            if (best < reach[i] && best < (dA < dB ? dA : dB) - 0.5f) add_contact(b, P, C, tn[t], terrain, best);
+        }
+        total += b->nc;
+    }
+    r->st.contacts = total;
+}
+
+/* Each substep: out of the planes it sank into, and held where it touches (then out once more: holding one point turns
+ * the body, which may press another into its plane). */
+static void contact(OskRagBody *b, int rub) {
+    for (u32 k = 0; k < b->nc; k++) {
+        const OskRagContact *c = &b->c[k];
+        f32 rl[3];
+        qrot(b->q, c->l, rl);
+        const f32 p[3] = {b->x[0] + rl[0], b->x[1] + rl[1], b->x[2] + rl[2]};
+        f32 in = c->d + b->r - dot3(c->n, p);
+        if (in <= 0.f) continue;
+        if (in > PUSH_MAX) in = PUSH_MAX;
+        b->touch |= (u8)(1u << k);
+        const f32 up[3] = {c->n[0] * in, c->n[1] * in, c->n[2] * in};
+        f32 arm[3] = {rl[0] - c->n[0] * b->r, rl[1] - c->n[1] * b->r, rl[2] - c->n[2] * b->r};
+        pull(b, arm, NULL, NULL, up);
+        if (!rub) continue;
+        /* friction: where the touching point has slid since the substep began, held back by no more than mu * push */
+        f32 la[3], was[3], iq[4] = {-b->q[0], -b->q[1], -b->q[2], b->q[3]}, sl[3];
+        qrot(b->q, c->l, rl);
+        for (int j = 0; j < 3; j++) arm[j] = rl[j] - c->n[j] * b->r;
+        qrot(iq, arm, la);
+        qrot(b->pq, la, was);
+        for (int j = 0; j < 3; j++) sl[j] = b->px[j] + was[j] - b->x[j] - arm[j];
+        const f32 nn = dot3(sl, c->n);
+        for (int j = 0; j < 3; j++) sl[j] -= c->n[j] * nn;
+        /* (a body at rest is held: the joints' small tugs do not make it creep) */
+        const f32 l = sqrtf(dot3(sl, sl)), most = MU * in > HOLD ? MU * in : HOLD;
+        if (l < 1e-6f) continue;
+        if (l > most) for (int j = 0; j < 3; j++) sl[j] *= most / l;
+        pull(b, arm, NULL, NULL, sl);
+    }
+}
+
+/* Limbs do not pass through each other. */
+static void self_collide(OskRagdoll *r) {
+    f32 e[OSK_RAGDOLL_MAX_BODIES][2][3];
+    for (u32 i = 0; i < r->n; i++) ends(&r->b[i], e[i][0], e[i][1]);
+    for (u32 k = 0; k < r->npair; k++) {
+        const u32 i = r->pair[k][0], j = r->pair[k][1];
+        OskRagBody *a = &r->b[i], *b = &r->b[j];
+        f32 d[3];
+        sub3(a->x, b->x, d);
+        const f32 far = a->half + b->half;
+        if (dot3(d, d) > far * far) continue;
+        f32 p[3], q[3], s;
+        const f32 rs = a->r + b->r, d2 = closest_seg_seg(e[i][0], e[i][1], e[j][0], e[j][1], p, q, &s);
+        if (d2 >= rs * rs || d2 < 1e-8f) continue;
+        const f32 l = sqrtf(d2), in = (rs - l) * 0.5f;
+        f32 n[3], ra[3], rb[3];
+        sub3(p, q, n);
+        for (int c = 0; c < 3; c++) n[c] /= l;
+        for (int c = 0; c < 3; c++) ra[c] = p[c] - n[c] * a->r - a->x[c], rb[c] = q[c] + n[c] * b->r - b->x[c];
+        const f32 g[3] = {n[0] * in, n[1] * in, n[2] * in};
+        pull(a, ra, b, rb, g);
+        r->st.pairs++;
     }
 }
 
@@ -334,14 +608,22 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
             return r->t > 8.f;
         }
     }
-    look(r, col);
     r->carry += dt;
     u32 n = (u32)(r->carry / SUBSTEP + 0.5f);
     if (n > MAX_SUBSTEPS) n = MAX_SUBSTEPS, r->carry = 0.f;
     else r->carry -= (f32)n * SUBSTEP;
+    r->st.substeps = n, r->st.pairs = 0, r->st.touching = 0;
+    if (n) { /* the root first: the way it came must be free (a body thrown through a wall comes back) */
+        OskRayHit h;
+        OskRagBody *b = &r->b[0];
+        f32 d[3] = {b->x[0] - r->safe[0], b->x[1] - r->safe[1], b->x[2] - r->safe[2]};
+        const f32 l = norm3(d);
+        if (l > 0.01f && osk_collision_raycast(col, r->safe, d, l + 1.f, &h))
+            for (int k = 0; k < 3; k++) b->x[k] = h.point[k] + h.normal[k] * (b->r > 4.f ? b->r * 0.5f : 2.f);
+        memcpy(r->safe, b->x, sizeof r->safe);
+        find_contacts(r, col, (f32)n * SUBSTEP);
+    }
     const f32 h = SUBSTEP;
-    /* it comes to rest: the longer it lies the less it stirs */
-    const f32 spin = 1.f - (SPIN_DAMP + (r->t > 1.2f ? 6.f * (r->t - 1.2f) : 0.f)) * h, slow = 1.f - (0.1f + (r->t > 1.2f ? 3.f * (r->t - 1.2f) : 0.f)) * h;
     for (u32 s = 0; s < n; s++) {
         for (u32 i = 0; i < r->n; i++) {
             OskRagBody *b = &r->b[i];
@@ -353,44 +635,58 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
         }
         for (u32 i = 1; i < r->n; i++) joint(r, i);
         for (u32 i = r->n - 1; i > 0; i--) joint(r, i);
-        for (u32 i = 0; i < r->n; i++) contact(&r->b[i]);
+        if (r->npair) self_collide(r);
+        for (u32 i = 0; i < r->n; i++) contact(&r->b[i], 1), contact(&r->b[i], 0);
         for (u32 i = 0; i < r->n; i++) {
             OskRagBody *b = &r->b[i];
             const f32 *q = b->q, *p = b->pq;
-            f32 sp = 0.f;
             for (int k = 0; k < 3; k++) b->v[k] = (b->x[k] - b->px[k]) / h;
-            for (u32 t = 0; t < 4; t++) { /* pushed out of something is not thrown off it */
+            for (u32 t = 0; t < b->nc; t++) { /* pushed out of something is not thrown off it */
                 if (!(b->touch & (1u << t))) continue;
-                const f32 *pl = b->plane[t >> 1][t & 1], off = dot3(b->v, pl) - 25.f;
+                const f32 *pl = b->c[t].n, off = dot3(b->v, pl) - OUT_V;
                 if (off > 0.f) for (int k = 0; k < 3; k++) b->v[k] -= pl[k] * off;
             }
-            b->touch = 0;
-            for (int k = 0; k < 3; k++) sp += b->v[k] * b->v[k];
-            if (sp > 1200.f * 1200.f) for (int k = 0; k < 3; k++) b->v[k] *= 1200.f / sqrtf(sp);
             /* q * conj(p) */
-            f32 dw = q[3] * p[3] + q[0] * p[0] + q[1] * p[1] + q[2] * p[2];
-            f32 dq[3] = {-q[3] * p[0] + q[0] * p[3] - q[1] * p[2] + q[2] * p[1], -q[3] * p[1] + q[1] * p[3] - q[2] * p[0] + q[0] * p[2],
-                         -q[3] * p[2] + q[2] * p[3] - q[0] * p[1] + q[1] * p[0]};
+            const f32 dw = q[3] * p[3] + q[0] * p[0] + q[1] * p[1] + q[2] * p[2];
+            const f32 dq[3] = {-q[3] * p[0] + q[0] * p[3] - q[1] * p[2] + q[2] * p[1], -q[3] * p[1] + q[1] * p[3] - q[2] * p[0] + q[0] * p[2],
+                               -q[3] * p[2] + q[2] * p[3] - q[0] * p[1] + q[1] * p[0]};
             const f32 k2 = (dw < 0.f ? -2.f : 2.f) / h;
-            f32 ws = 0.f;
-            for (int k = 0; k < 3; k++) b->w[k] = dq[k] * k2 * spin, ws += b->w[k] * b->w[k], b->v[k] *= slow;
-            if (ws > 20.f * 20.f) for (int k = 0; k < 3; k++) b->w[k] *= 20.f / sqrtf(ws);
+            for (int k = 0; k < 3; k++) b->w[k] = dq[k] * k2;
+            f32 lin = 1.f - LIN_DAMP * h, ang = 1.f - ANG_DAMP * h;
+            const f32 sp = dot3(b->v, b->v), ws = dot3(b->w, b->w);
+            if (b->touch && sp < REST_V * REST_V) lin -= REST_DAMP * h, ang -= REST_DAMP * h; /* coming to rest on something */
+            if (b->touch) r->st.touching++;
+            b->touch = 0;
+            for (int k = 0; k < 3; k++) b->v[k] *= lin, b->w[k] *= ang;
+            if (sp > MAX_V * MAX_V) for (int k = 0; k < 3; k++) b->v[k] *= MAX_V / sqrtf(sp);
+            if (ws > MAX_W * MAX_W) for (int k = 0; k < 3; k++) b->w[k] *= MAX_W / sqrtf(ws);
         }
     }
     r->t += dt;
-    f32 v = 0.f, w = 0.f;
-    for (u32 i = 0; i < r->n; i++) {
-        const f32 a = dot3(r->b[i].v, r->b[i].v), c = dot3(r->b[i].w, r->b[i].w);
-        if (a > v) v = a;
-        if (c > w) w = c;
+    f32 v, w;
+    osk_ragdoll_speed(r, &v, &w);
+    { /* judged on the speeds over the last moments: one twitch of a resting limb does not wake it */
+        const f32 k = dt / (dt + 0.15f);
+        r->avg_v += (v - r->avg_v) * k, r->avg_w += (w - r->avg_w) * k;
     }
-    r->still = v < STILL_V * STILL_V && w < STILL_W * STILL_W ? r->still + dt : 0.f;
-    return r->still > 0.35f || r->t > 8.f || (r->t > 4.f && v < 900.f);
+    r->still = r->avg_v < STILL_V && r->avg_w < STILL_W ? r->still + dt : 0.f;
+    return r->still > STILL_S || r->t > MAX_T || (r->t > CREEP_T && r->avg_v < CREEP_V && r->avg_w < 3.f * STILL_W);
+}
+
+void osk_ragdoll_speed(const OskRagdoll *r, f32 *v, f32 *w) {
+    f32 a = 0.f, c = 0.f;
+    for (u32 i = 0; i < r->n; i++) {
+        const f32 x = dot3(r->b[i].v, r->b[i].v), y = dot3(r->b[i].w, r->b[i].w);
+        if (x > a) a = x;
+        if (y > c) c = y;
+    }
+    *v = sqrtf(a), *w = sqrtf(c);
 }
 
 void osk_ragdoll_push(OskRagdoll *r, const f32 vel[3]) {
     for (u32 i = 0; i < r->n; i++)
         for (int k = 0; k < 3; k++) r->b[i].v[k] += vel[k];
+    r->still = 0.f;
 }
 
 void osk_ragdoll_place(const OskRagdoll *r, f32 pos[3]) {

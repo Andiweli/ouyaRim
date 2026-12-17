@@ -118,6 +118,7 @@ static u8 s_pl_shed[GFX_MAX_DRAWS]; /* T-GOVPL: a point light reaches it but the
 static OskLightSets s_ls;
 static OskLightSetTable s_lst;
 static OskLightCap s_lcap;
+extern u32 g_gfx_skin_compact_off;
 static int s_lset_on = 1; /* osk_gfx_set_light_sets */
 static OskLsetKey s_lkey[GFX_MAX_DRAWS];
 static u8 s_lset[GFX_MAX_DRAWS];
@@ -332,7 +333,7 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (om == -2) return -2;
         if (om >= 0) p = om;
     }
-    if (d->bone_count && gfx_program(p)->bones.param) { /* Compact 1/4/24-bone actor shaders */
+    if (d->bone_count && !g_gfx_skin_compact_off && gfx_program(p)->bones.param) { /* Compact 1/4/24-bone actor shaders */
         int sc = gfx_program_skin_compact_q(p, d->bone_count, d->max_weights, lazy);
         if (sc == -2) return -2;
         if (sc >= 0) p = sc;
@@ -1323,6 +1324,7 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
             } else {
                 for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12u, M, sizeof M);
             }
+            if (cap <= 4u && nb < cap) memset(bo + nb * 12u, 0, (cap - nb) * 12u * sizeof(float)); /* inc_common: unused slots */
         } else {
             if (p->model.param) {
                 if (d->bone_count == 1u && it->bones && !p->bones.param) {
@@ -1344,6 +1346,7 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
                 } else {
                     for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12, k_identity34, sizeof k_identity34);
                 }
+                if (cap <= 4u && nb < cap) memset(bo + nb * 12u, 0, (cap - nb) * 12u * sizeof(float)); /* inc_common: unused slots */
             }
         }
         if (p->snow.param && it->snow && it->snow <= s_snow_n) { /* T-SNOW point-light twins */

@@ -900,7 +900,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
   - Card data for this branch (install layout): ~/OpenSK-Vita-data-issue4-cvt (records, particles, particles_tex,
     magicfx, magicfx_tex, atsolid, menu_meshes, actors_npc with jaws, actorlod rebuilt for them) +
     ~/OpenSK-Vita-data-issue4-game/audio/voices.osk. All are on the Vita now.
-  - Vita3K only: the 4-bone skinning variant (lit_skin*_b4_v) throws hair vertices into long spikes; not on hardware.
+  - Fixed in 4cb5d712: Vita3K threw skin and hair vertices of the 4-bone skinning variants (lit_skin*_b4_v, shadow, hair) into long spikes.
+    Vita3K mistranslates indexed reads of the small uBones array kept in SA registers. osk_skin_rows now picks the four bone slots by compare
+    instead of a dynamic index (fewer instructions overall); the palette tail past the actor's bones is zeroed. Clean in Vita3K at 200 s and 326 s.
+    Hardware frame time of the new b4 shaders is not yet measured. Switch: ux0:data/opensk/gfx_skin_compact_off turns compact skinning off.
   - Seen on hardware, not from this branch: frosted shrubs at the execution block draw bright white and glittery
     (original: muted grey); the headsman's axe has no blood after the chop.
   - Effects: engine/app/fx_art.c plays the original effect NIFs (particles + mesh parts on their own material clock).
@@ -932,3 +935,20 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     (its offsets for actors_static moved: "atsolid.osk does not match" until rebuilt). meshes.osk only for weapons that no
     NPC carries (actors_static.osk, mounted later, wins for the rest). An older engine with the new actors_static.osk
     draws every weapon bloody.
+  - Deaths (branch t3/f08d7163 on physics, 2026-12-17; HOST + Vita build, Vita3K run below): ragdolls start with the
+    animation's own motion and the blow, lie on the ground and stop by themselves. Helgen's prisoner loses his head
+    into the crate, and the guard's kick sends the body off the block 4.8 s later.
+    - Host intro checks:
+      - Lokir now pitches forward along his run (about 340 units/s) and slides about 3 m.
+      - Every body's deepest point is 0.0 under the ground (old: 3-15 units).
+      - Host cost per ragdoll-frame: 24-32 us for an 18-body human, 164 us for the horse unseen at 4 steps a frame
+        (old ragdoll: 23-27 / 143).
+    - Contracts: INTERFACES.md "Deaths like Skyrim's".
+    - Paks:
+      - Gore: rebuild records (actors_meshes_needed.txt), then actors_npc + actors_npc_tex.
+      - Or ship actors_gore.osk + actors_gore_tex.osk: osk-skin / osk-tex over the four decapitated*_1.nif,
+        30 KB + 1.1 MB. Then rebuild atsolid.osk.
+      - Without them the neck shows no stump; nothing else changes.
+    - The head moves only once osk_phys_step runs each frame (the physics wiring). It lands on the CrateOpen's spot
+      (15581, -81535). The crate is movable clutter with no static collision: once physics.osk's bodies are loaded it
+      should catch the head (not checked yet). Without them the head rolls about 80 units and stops.

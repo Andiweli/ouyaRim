@@ -982,6 +982,7 @@ void gfx_shadow_render(void) {
                     } else {
                         for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12u, k_id34, sizeof k_id34);
                     }
+                    if (cap <= 4u && nb < cap) memset(bo + nb * 12u, 0, (cap - nb) * 12u * sizeof(float)); /* inc_common: unused slots */
                 }
 
                 sceGxmSetVertexStream(ctx, 0, d->vb);

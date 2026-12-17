@@ -2257,6 +2257,20 @@ int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref) {
     return k != qs->npose && qs->pose[k].at == PO_EE_CHOP && qs->pose[k].t >= POSE_AXE;
 }
 
+/* The guard's foot at the end of it: the body goes off the block away from her (units/s, world). 0 if not there. */
+int osk_quest_ref_kick(const OskQuestSys *qs, u32 ref, f32 vel[3]) {
+    const u32 k = pose_find(qs, ref);
+    f32 g[3], v[3], turn;
+    if (k == qs->npose || qs->pose[k].at != PO_EE_CHOP) return 0;
+    if (block_mark(qs, POSE_GUARD, g, &turn) != 2 || block_mark(qs, ref, v, &turn) != 1) return 0;
+    const f32 dx = v[0] - g[0], dy = v[1] - g[1], l = sqrtf(dx * dx + dy * dy);
+    if (l < 1.f) return 0;
+    vel[0] = dx / l * 180.f;
+    vel[1] = dy / l * 180.f;
+    vel[2] = 60.f;
+    return 1;
+}
+
 /* ---------------------------------------------------------------- animation events (emulated) */
 /* Paired kill animations the game raises on the victim: the event means the sender dies (MQ101: "Decapitate" on the
  * prisoner in the chopping block; no script calls Kill). Emulated once the victim sits in its furniture. */
