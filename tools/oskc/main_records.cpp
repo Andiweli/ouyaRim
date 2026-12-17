@@ -188,6 +188,7 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FF(OskRecLigh, flicker_period), FF(OskRecLigh, flicker_intensity), FF(OskRecLigh, flicker_movement),
                              FF(OskRecLigh, fade), FX(OskRecLigh, sound)}},
         {fourcc_of("ARTO"), {FS(OskRecArto, model), FU(OskRecArto, art_type)}},
+        {fourcc_of("IPDS"), {FS(OskRecIpds, model), FU(OskRecIpds, materials)}},
         {fourcc_of("EXPL"), {FS(OskRecExpl, name), FS(OskRecExpl, model), FX(OskRecExpl, enchantment), FX(OskRecExpl, light),
                              FX(OskRecExpl, sound1), FX(OskRecExpl, sound2), FX(OskRecExpl, spawn_projectile), FF(OskRecExpl, force),
                              FF(OskRecExpl, damage), FF(OskRecExpl, radius), FX(OskRecExpl, flags)}},

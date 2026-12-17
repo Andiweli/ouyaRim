@@ -177,6 +177,7 @@ typedef struct OskWorldStats {
     u32 refs_tested, refs_visible, refs_culled_frustum, refs_culled_size, refs_pending;
     u32 draws, draws_overflow, draws_terrain, draws_lod;
     u32 draws_emit;           /* draws tinted by external emittance (last build_draws) */
+    u32 billboards;           /* issue #4: billboard submeshes turned to the camera (last build_draws) */
     u32 refs_shaded;          /* refs drawn out of the sun (sunshade.osk) */
     u32 emit_batched;         /* cumulative: emittance refs inside static batches (drawn untinted) */
     u32 lod_active, lod_selected, lod_hidden, lod_culled;

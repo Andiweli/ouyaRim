@@ -109,7 +109,8 @@ typedef struct OskResSubmeshInfo {
     u8 pass;           /* OskPass derived from material flags */
     u8 shader;         /* OskShaderClass */
     u8 no_sun;         /* OSK_SUBMESH_NO_SUN */
-    u8 pad[3];
+    u8 billboard;      /* osk/mesh.h [v1.10]: 1 + index into osk_res_mesh_billboards(), 0 = drawn as stored */
+    u8 pad[2];
 } OskResSubmeshInfo;
 
 typedef struct OskResTypeStats {
@@ -209,6 +210,9 @@ OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
 /* Draw info for a resident mesh: returns the gpu handle (0 if not resident) and its submeshes.
  * sphere (optional) receives the object-space bounding sphere from the mesh header. */
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]);
+/* osk/mesh.h [v1.10] camera-facing frames of a resident mesh's billboard submeshes (CPU copy), NULL when it has none
+ * (OskResSubmeshInfo.billboard indexes it). */
+const OskMeshBillboard *osk_res_mesh_billboards(OskResMesh h, u32 *count);
 /* T-L1: object-space AABB from the mesh header; 0 until the mesh's metadata is parsed. */
 /* v1.9: metadata has a validated object LOD cell table. */
 int osk_res_mesh_has_lod_cells(OskResMesh h);

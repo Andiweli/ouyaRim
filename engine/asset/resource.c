@@ -44,6 +44,8 @@ typedef struct ResMeta {
     f32 sphere[4];
     f32 bounds[6]; /* T-L1: object-space AABB (min xyz, max xyz) from the mesh header */
     OskResSubmeshInfo *subs;
+    OskMeshBillboard *bb; /* osk/mesh.h [v1.10] CPU copy, NULL = none */
+    u32 bb_count;
     u32 *deps; /* texture handles: mesh = material_count*RES_MAT_DEPS (diffuse, normal, glow, env, extra); terrain = 20 */
 } ResMeta;
 
@@ -523,6 +525,16 @@ OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, 
     return s->gpu;
 }
 
+const OskMeshBillboard *osk_res_mesh_billboards(OskResMesh h, u32 *count) {
+    ResSlot *s = slot_of(h, NULL);
+    if (!s || s->type != OSK_RES_MESH || !s->meta || !s->meta->bb) {
+        if (count) *count = 0;
+        return NULL;
+    }
+    if (count) *count = s->meta->bb_count;
+    return s->meta->bb;
+}
+
 int osk_res_mesh_has_lod_cells(OskResMesh h) {
     ResSlot *s = slot_of(h, NULL);
     return s && s->type == OSK_RES_MESH && s->meta && s->meta->lod_cells;
@@ -775,8 +787,11 @@ static int on_mesh_payload(u32 idx) {
         (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) > size ||
         (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size)
         return 0;
-    u32 nsub = h->submesh_count, nmat = h->material_count;
-    size_t bytes = sizeof(ResMeta) + nsub * sizeof(OskResSubmeshInfo) + nmat * RES_MAT_DEPS * sizeof(u32);
+    u32 nsub = h->submesh_count, nmat = h->material_count, nbb = 0;
+    const OskMeshBillboard *bb = osk_mesh_billboards(h, size, &nbb);
+    if (nbb > 255) nbb = 255; /* OskResSubmeshInfo.billboard is a byte */
+    size_t bytes = sizeof(ResMeta) + nsub * sizeof(OskResSubmeshInfo) + nmat * RES_MAT_DEPS * sizeof(u32) +
+                   nbb * sizeof(OskMeshBillboard);
     ResMeta *m = (ResMeta *)oskshim_heap_alloc(R.meta_heap, bytes);
     if (!m) {
         OSK_LOGE("res: meta heap exhausted (%u used)", (u32)oskshim_heap_used(R.meta_heap));
@@ -804,6 +819,11 @@ static int on_mesh_payload(u32 idx) {
     memcpy(m->bounds + 3, h->bounds_max, sizeof(f32) * 3);
     m->subs = (OskResSubmeshInfo *)(m + 1);
     m->deps = (u32 *)(m->subs + nsub);
+    if (nbb) { /* after the deps: u32 aligned, the records hold only u16/u8/f32 */
+        m->bb = (OskMeshBillboard *)(void *)(m->deps + nmat * RES_MAT_DEPS);
+        memcpy(m->bb, bb, nbb * sizeof *bb);
+        m->bb_count = nbb;
+    }
     s->meta = m;
     if (R.ls_count) lod_snow_patch(s->key, (u8 *)s->dst, size);
     if (R.at_count) at_solid_patch(s->key, (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
@@ -828,6 +848,9 @@ static int on_mesh_payload(u32 idx) {
         m->subs[i].pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
         m->subs[i].shader = mt ? mt->shader_class : OSK_SHADER_LIT;
         m->subs[i].no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
+        m->subs[i].billboard = 0;
+        for (u32 b = 0; b < nbb; b++)
+            if (m->bb[b].submesh == i) m->subs[i].billboard = (u8)(b + 1);
         m->subs[i].material_sort = ((tex & 0xFFFFFu) << 10) | (idx & 0x3FFu);
     }
     return 1;

@@ -4,6 +4,23 @@
 #include <math.h>
 #include <string.h>
 
+/* issue #4: the models the game shows for an effect (records.osk ARTO / PROJ / IPDS / EXPL; tables that are missing
+ * leave 0). The explosion's own impact set stands in when the effect has none. */
+static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
+    OskRecArto a;
+    if (m->casting_art && osk_rec_lookup_row(&d->arto, m->casting_art, &a, sizeof a)) out->art_hand = a.model_key;
+    OskRecProj p;
+    if (m->projectile && osk_rec_lookup_row(&d->proj, m->projectile, &p, sizeof p)) out->art_proj = p.model_key;
+    OskRecExpl e;
+    u32 ip = m->impact_data;
+    if (m->explosion && osk_rec_lookup_row(&d->expl, m->explosion, &e, sizeof e)) {
+        out->art_expl = e.model_key;
+        if (!ip) ip = e.impact_data;
+    }
+    OskRecIpds i;
+    if (ip && osk_rec_lookup_row(&d->ipds, ip, &i, sizeof i)) out->art_impact = i.model_key;
+}
+
 int osk_magic_data_open(OskMagicData *d) {
     memset(d, 0, sizeof *d);
     osk_rec_lookup_open(&d->spel, OSK_FOURCC('S', 'P', 'E', 'L'));
@@ -13,6 +30,9 @@ int osk_magic_data_open(OskMagicData *d) {
     osk_rec_lookup_open(&d->shou, OSK_FOURCC('S', 'H', 'O', 'U'));
     osk_rec_lookup_open(&d->woop, OSK_FOURCC('W', 'O', 'O', 'P'));
     osk_rec_lookup_open(&d->strp, OSK_FOURCC('S', 'T', 'R', 'P'));
+    osk_rec_lookup_open(&d->arto, OSK_FOURCC('A', 'R', 'T', 'O'));
+    osk_rec_lookup_open(&d->expl, OSK_FOURCC('E', 'X', 'P', 'L'));
+    osk_rec_lookup_open(&d->ipds, OSK_FOURCC('I', 'P', 'D', 'S'));
     d->ok = d->spel.ok && d->mgef.ok;
     return d->ok;
 }
@@ -25,6 +45,9 @@ void osk_magic_data_close(OskMagicData *d) {
     osk_rec_lookup_close(&d->shou);
     osk_rec_lookup_close(&d->woop);
     osk_rec_lookup_close(&d->strp);
+    osk_rec_lookup_close(&d->arto);
+    osk_rec_lookup_close(&d->expl);
+    osk_rec_lookup_close(&d->ipds);
     d->ok = 0;
 }
 
@@ -116,6 +139,7 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
             memcpy(out->sounds, m.sounds, sizeof out->sounds);
             osk_magic_load_light(d, m.casting_light, &out->hand_light);
             if (m.archetype == OSK_MGEF_ARCH_LIGHT) osk_magic_load_light(d, m.assoc_item, &out->effect_light);
+            art_of(d, &m, out);
         }
         OskRecProj p; /* projectile: first applied effect that has one */
         if (!out->proj.form && m.projectile && osk_rec_lookup_row(&d->proj, m.projectile, &p, sizeof p)) {

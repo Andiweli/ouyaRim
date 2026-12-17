@@ -62,6 +62,8 @@ struct Ctx {
     bool particle = false;   // under NiBSParticleNode / BSMasterParticleSystem
     bool billboard = false;  // under NiBillboardNode
     f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    u16 billboard_mode = 0;  // nif.xml BillboardMode of that node
+    s32 billboard_node = -1; // its block index (one camera-facing frame per node)
     std::string parent;
     std::string moving;
 };
@@ -408,6 +410,8 @@ private:
         u32 neff = r.u32_();
         r.skip((size_t)neff * 4);
         const std::string &t = type(b);
+        u16 bb_mode = 0;
+        if (t == "NiBillboardNode") bb_mode = r.u16_(); // Billboard Mode (since 10.1.0.0)
         if (t == "NiSwitchNode" || t == "NiLODNode") {
             r.u16_();
             u32 idx = r.u32_();
@@ -436,7 +440,6 @@ private:
             }
             if (unhide >= 0) ch.swap(keep);
         }
-        if (t == "NiBillboardNode" && !hidden) out_.stats.unhandled["NiBillboardNode(children kept static)"]++;
         Ctx ctx = pctx;
         ctx.parent = o.name;
         ctx.moving = moving;
@@ -446,6 +449,8 @@ private:
         if (t == "NiBillboardNode") {
             ctx.billboard = true;
             std::copy(w.m, w.m + 12, ctx.billboard_xf);
+            ctx.billboard_mode = bb_mode;
+            ctx.billboard_node = b;
         }
         for (s32 c : ch) {
             s32 prev = unhide_;
@@ -499,6 +504,8 @@ private:
         g.under_particle_node = ctx.particle;
         g.billboard = ctx.billboard;
         std::copy(ctx.billboard_xf, ctx.billboard_xf + 12, g.billboard_xf);
+        g.billboard_mode = ctx.billboard_mode;
+        g.billboard_node = ctx.billboard_node;
         g.parent_name = ctx.parent;
         g.moving = moving;
         if (g.editor_marker) out_.stats.editor_markers++;

@@ -422,10 +422,12 @@ static int near_player(const OskQuestSys *qs, u32 ref) {
     return same_space(me.world, me.cell, pl.world, pl.cell) && dist2d(me.pos, pl.pos) <= AI_PLAYER_NEAR;
 }
 
-/* The dragon perch a package uses (Alduin's towers at Helgen). */
+/* The dragon perch a package uses (Alduin's towers at Helgen; issue #4: the walls he lands on as the player follows
+ * Hadvar are DragonPerchRockL02 markers, which were taken for goals on the ground: he flew into the ground there). */
 static u32 perch_kind(const OskQuestSys *qs, u32 ref) {
     const u32 base = ref && ref != OSK_PLAYER_REF ? osk_q_ref_base(qs, ref) : 0;
-    return base == 0x0001E595u ? OSK_QAI_PERCH_TOP : base == 0x0006CF46u ? OSK_QAI_PERCH_HOLE : OSK_QAI_PERCH_NONE;
+    return base == 0x0001E595u ? OSK_QAI_PERCH_TOP : base == 0x0006CF46u ? OSK_QAI_PERCH_HOLE
+         : base == 0x000AA934u ? OSK_QAI_PERCH_ROCK : base == 0x0001CC4Au ? OSK_QAI_PERCH_WORDWALL : OSK_QAI_PERCH_NONE;
 }
 static u32 perch_ref(OskQuestSys *qs, const AiActor *a, const OskRecPkai *p) {
     const OskRecPkaiLeaf *lf = leaves_of(qs, p);
@@ -684,6 +686,31 @@ static int perch_spot(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading) 
 }
 /* The game's own motions, from its animation data: it comes down on a perch from 2048 behind and 2048 over it, in 3.33 s
  * (1.33 s at the hole in the tower's side); it leaves a tower's top straight up, 2048 in 4 s, and the hole backwards. */
+/* issue #4: in free flight a dragon keeps above the ground (Alduin flew through Helgen's ground and houses on his way to
+ * a goal on the ground). The game's dragons fly with a minimum height over the land [ASSUMED 900: over Helgen's roofs];
+ * the ground under it and a second ahead is looked at, and it climbs (no teleport: the height comes up quickly). */
+#define DRAGON_CLEAR 900.f
+static void fly_clear_ground(OskQuestSys *qs, AiActor *a, Spot *cur, f32 clear, f32 dt) {
+    if (!qs->wf.ground || dt <= 0.f) return;
+    f32 want = -1e30f;
+    for (int k = 0; k < 2; k++) {
+        const f32 x = cur->pos[0] + a->fly_v[0] * (f32)k, y = cur->pos[1] + a->fly_v[1] * (f32)k;
+        f32 gz;
+        if (qs->wf.ground(qs->wf.user, x, y, cur->pos[2] + 4000.f, cur->world, cur->cell, &gz) && gz + clear > want) want = gz + clear;
+    }
+    if (cur->pos[2] >= want) return;
+    static int trace = -1;
+    static f32 trace_t;
+    if (trace < 0) trace = getenv("OSK_DRAGON_TRACE") != NULL;
+    if (trace && (trace_t += dt) > 1.f) { /* the path would have taken it under the clearance */
+        trace_t = 0.f;
+        OSK_LOGI("dragon %08x climbs: at %.0f %.0f %.0f, %.0f under the clearance", (unsigned)a->ref, (double)cur->pos[0], (double)cur->pos[1],
+                 (double)cur->pos[2], (double)(want - cur->pos[2]));
+    }
+    const f32 rise = (want - cur->pos[2]) * (dt * 4.f < 1.f ? dt * 4.f : 1.f);
+    cur->pos[2] += rise;
+    if (a->fly_v[2] < rise / dt) a->fly_v[2] = rise / dt;
+}
 #define PERCH_OFF 2048.f
 #define DRAGON_PULL 1800.f /* [ASSUMED] how hard it can turn, units per second squared */
 static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) {
@@ -739,6 +766,12 @@ static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) 
         const f32 end[3] = {sinf(h) * 500.f, cosf(h) * 500.f, -500.f};
         for (int i = 0; i < 3; i++)
             cur->pos[i] = a->fly_from[i] * (1.f - h01) + P[i] * h01 + a->fly_v[i] * len * h1 + end[i] * len * h11;
+        if (u < 0.8f) { /* the curve's dip (its start velocity) stays above the ground; the perch itself is above it anyway */
+            f32 gz;
+            if (qs->wf.ground && qs->wf.ground(qs->wf.user, cur->pos[0], cur->pos[1], cur->pos[2] + 4000.f, cur->world, cur->cell, &gz) &&
+                cur->pos[2] < gz + 250.f && P[2] > gz + 100.f)
+                cur->pos[2] = gz + 250.f;
+        }
         set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
         return 0;
     }
@@ -750,6 +783,9 @@ static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) 
         memcpy(to, a->goal, sizeof to);
         const f32 over = dist2d(cur->pos, to) * 0.3f - 400.f;
         to[2] += over < 0.f ? 0.f : over > 2000.f ? 2000.f : over; /* high while it is far */
+        f32 gz; /* a goal on the ground: it gets there over it (fly_clear_ground) */
+        if (qs->wf.ground && qs->wf.ground(qs->wf.user, to[0], to[1], to[2] + 4000.f, cur->world, cur->cell, &gz) && to[2] < gz + DRAGON_CLEAR)
+            to[2] = gz + DRAGON_CLEAR;
     }
     const f32 d = dist3d(cur->pos, to), reach = perch ? 300.f : radius > 200.f ? radius : 200.f;
     if (d <= reach) {
@@ -772,6 +808,7 @@ static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) 
     const f32 pull = (DRAGON_PULL + (d < 2500.f ? 300.f * a->fly_t : 0.f)) * dt; /* it does not circle for ever */
     const f32 f = k > pull ? pull / k : 1.f;
     for (int i = 0; i < 3; i++) a->fly_v[i] += dv[i] * f, cur->pos[i] += a->fly_v[i] * dt;
+    fly_clear_ground(qs, a, cur, DRAGON_CLEAR, dt);
     set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
     return 0;
 }

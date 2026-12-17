@@ -61,6 +61,8 @@ int main(int argc, char **argv) {
     bool keep_event_fx = false;
     std::string menu_list; // only these models, for the menus (menu_particles.osk)
     std::vector<std::string> extra_meshes;
+    std::string magic_out; // --magic-art LIST: every magic effect's art models (issue #4), written to LIST for osk-mesh
+    std::set<std::string> magic_art; // ... the ones that came from it (many are meshes only: no warning)
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) data_dir = argv[++i];
@@ -70,10 +72,12 @@ int main(int argc, char **argv) {
         else if (a == "--only-meshes" && i + 1 < argc) only_list = argv[++i];
         else if (a == "--menu" && i + 1 < argc) menu_list = argv[++i];
         else if (a == "--keep-event-fx") keep_event_fx = true;
+        else if (a == "--magic-art" && i + 1 < argc) magic_out = argv[++i];
         else {
             std::fprintf(stderr,
                          "usage: osk-particles --data <Skyrim Data dir> [--out particles.osk] [--plugins a,b] [--mesh m.nif]...\n"
-                         "                     [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]\n");
+                         "                     [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]\n"
+                         "                     [--magic-art models_out.txt]\n");
             return a == "-h" || a == "--help" ? 0 : 2;
         }
     }
@@ -259,11 +263,65 @@ int main(int argc, char **argv) {
             base_types[esm::tag_str(r.type)]++;
         }
     }
+    if (!magic_out.empty()) { // the models the game shows for magic effects: MGEF casting / hit art (ARTO), projectile
+        // (PROJ), explosion (EXPL), and the impact set's (IPDS -> IPCT) model most materials get; the app draws them
+        // where spells are cast, fly and land (engine/app/app_magic.c, app/fx_art.h)
+        std::map<u32, std::string> model_of; // ARTO / PROJ / EXPL / IPCT -> model
+        std::map<u32, std::vector<u32>> ipds; // IPDS -> IPCT per material
+        for (const auto &r : lo.records()) {
+            const bool art = r.type == tag("ARTO") || r.type == tag("PROJ") || r.type == tag("EXPL") || r.type == tag("IPCT");
+            if ((!art && r.type != tag("IPDS")) || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            if (art) {
+                std::string m = d.zstring(tag("MODL"));
+                if (!m.empty()) model_of[r.form_id] = esm::normalize_asset_path(m, "meshes/");
+                continue;
+            }
+            for (const auto &x : d.subs())
+                if (x.type == tag("PNAM") && x.size >= 8) ipds[r.form_id].push_back(lo.resolve(r.plugin, rd_u32(x.data + 4)));
+        }
+        std::set<std::string> art;
+        auto add = [&](u32 form) {
+            auto it = model_of.find(form);
+            if (it != model_of.end()) art.insert(it->second);
+        };
+        for (const auto &r : lo.records()) {
+            if (r.type != tag("MGEF") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(tag("DATA"));
+            if (!x || x->size < 120) continue;
+            auto ref = [&](u32 off) { const u32 v = rd_u32(x->data + off); return v ? lo.resolve(r.plugin, v) : 0u; };
+            add(ref(72)), add(ref(76)), add(ref(92)), add(ref(96)), add(ref(116)); // projectile, explosion, casting / hit / enchant art
+            auto ip = ipds.find(ref(100));
+            if (ip != ipds.end()) { // the model most materials get (osk-records OskRecIpds)
+                std::map<std::string, int> n;
+                for (u32 c : ip->second)
+                    if (model_of.count(c)) n[model_of[c]]++;
+                const std::string *best = nullptr;
+                int most = 0;
+                for (const auto &kv : n)
+                    if (kv.second > most) best = &kv.first, most = kv.second;
+                if (best) art.insert(*best);
+            }
+        }
+        FILE *f = std::fopen(magic_out.c_str(), "wb");
+        if (!f) { std::fprintf(stderr, "error: cannot write %s\n", magic_out.c_str()); return 1; }
+        for (const std::string &m : art) {
+            std::fprintf(f, "%s\n", m.c_str());
+            extra_meshes.push_back(m);
+        }
+        magic_art = art;
+        std::fclose(f);
+        std::printf("osk-particles: %zu magic effect models -> %s\n", art.size(), magic_out.c_str());
+    }
     keep_event_fx = true; // --mesh is explicit (magic FX, tests): never filtered
     for (std::string m : extra_meshes) {
         m = norm_path(m);
         if (m.compare(0, 7, "meshes/") != 0) m = "meshes/" + m;
-        if (!build_set(m) && menu_list.empty()) std::fprintf(stderr, "warning: --mesh %s has no convertible particle system\n", m.c_str());
+        mesh_has.erase(m); // a world model met above was judged with the event filter on: judge it again
+        if (!build_set(m) && menu_list.empty() && !magic_art.count(m)) std::fprintf(stderr, "warning: --mesh %s has no convertible particle system\n", m.c_str());
     }
 
     // ---- write ----

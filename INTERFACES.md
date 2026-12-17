@@ -1923,3 +1923,60 @@ named new field/flag rather than changing existing layouts.
 - **Switches:** `actor_lod.txt` (pak folder, then ux0:data/opensk) = threshold in px, 0 / no file = off: nothing is mounted and no
   allocation grows. HOST `OSK_ACTOR_LOD`, `OSK_ACTOR_LOD_PAK`. gpu_matrix `actor_lod_off`, `actor_lod_3`.
 - Tests: `test_asset_actorlod`.
+
+## Billboard nodes, gameplay effects, dragon perches (issue #4, 2026-12-17; additive)
+- **Contract `shared/include/osk/mesh.h` [v1.10]:** header flag `OSK_MESH_F_BILLBOARDS` (0x0010). The payload ends with an
+  `OskMeshBillboardFooter` (16 B, magic 'OSKN', offset, count) that points at `OskMeshBillboard[count]` (40 B each: submesh, mode
+  FACE / UP, the NIF mode, pivot, facing axis, up axis, all in mesh space). `osk_mesh_billboards()` validates and returns the table.
+  Every listed submesh also has `OSK_SUBMESH_BILLBOARD`. The version is unchanged: old readers ignore the flag and the bytes.
+- **Builder:** osk-mesh keeps NiBillboardNode shapes in batches of their own, one per node (`MeshStats.billboard_submeshes`). The
+  facing axis is the node's thinnest axis over its vertices (signed by the normals), up is node Z (Y if Z faces), the pivot is
+  the node's translation. NIF modes 1 / 5 / 9 (rotate about up) become UP, every other mode becomes FACE. Rebuild meshes.osk,
+  and with it atsolid.osk (convert_all.py keeps that order).
+- **Runtime:** `osk_res_mesh_billboards(mesh, &n)`, `OskResSubmeshInfo.billboard` (1 + table index). world.c turns such a
+  submesh about its pivot each frame (`world/billboard.h osk_billboard_world`), with the matrix in frame memory. Stat
+  `OskWorldStats.billboards`. Effect: Helgen's fires (FXfireWithEmbers01: flame cards with palette and UV scroll), campfires
+  and braziers face the camera as in the game, where they used to be flat or seen edge-on.
+- **Gameplay effects, `engine/fx/particles.h`:** `osk_particles_fx_start(mesh_key, world, duration)` returns an `OskFxId`, used
+  by `fx_move`, `fx_stop`, `fx_alive`; `fx_has(mesh_key)` reports whether a model has particles. These are dynamic candidates (cell
+  id 0xFFFFFFFE) that start at once: one-shot bursts play, there is no prewarm, and they take the least seen ambient slots if all
+  are in use. Births stop after `duration` (or at `fx_stop`), and the candidate goes away once its last particle is dead. Their
+  batches come after the ambient ones and are never thinned. Their own fill share is `FX_BUDGET` (200k px), past which they
+  shrink; their sprites keep the plain 96 px cap (a first-person hand is 40 units from the eye).
+  - Models (`osk-particles --mesh`, the `fx` list next to osk-particles in convert_all.py): magdragonfire01 / magdragonfrost01 (breath, local +Y),
+    fxdragonfireimpact, fxfire01new (FireDragonHazard, 7 s), bloodsprayimpact01 / bloodsprayalduinimpact /
+    bloodspraylargeimpact01 (hits, +Z = surface normal), bloodspraydecap01 (beheading).
+  - App (`app.c`, `fxe_*`): dragon BREATH_TICK (now every 0.05 s, damage still 4 / s) moves one breath effect along the mouth.
+    Where the flame meets the ground (ray), an impact plays every 0.2 s and a burning patch every 0.6 s (at most 6, 150 units
+    apart). Frost dragons (NPC_ SPLO `AbDragonFrost` 0xF77F9, `osk_quest_npc_has_spell`) use frost and leave no fire. Blood
+    plays on melee hits (struck capsule, facing the striker), arrow hits (entry point), the player in third person, and the
+    beheading (actor event "BloodDecap" at the neck, once per ref). The blood is chosen by race: Alduin, dragons, skeletons none,
+    red. Without the models it falls back to `osk_magic_fx_dragon_breath`.
+  - Dev check: `ux0:data/opensk/fxtest.txt` "MODEL DIST PERIOD DURATION MODE" plays a model in front of the camera (use with
+    capture.txt).
+- **Dragon perches (quest_ai.c / actor.c):** `OSK_QAI_PERCH_ROCK` (DragonPerchRockL02 0xAA934, 159 refs, e.g. Helgen's walls) and
+  `OSK_QAI_PERCH_WORDWALL` (DragonPerchWordwall 0x1CC4A, 47 refs) join TOP and HOLE. They used to count as plain goals, so the
+  dragon flew into the ground at the marker and never landed. Each kind has five clips (`OSK_DRAGON_CLIP_ROCK_*` / `_WALL_*`
+  in anim_sets.h: idle, land, leave, inhale, flame). A shout on the perch plays inhale, then flame (breath ticks). Free flight
+  keeps `DRAGON_CLEAR` (900) above the ground (`wf.ground`) under itself and one second ahead, and a ground goal is reached
+  from above it. The landing curve's dip stays 250 over the ground.
+- **The game's effect models with their mesh parts, `engine/app/fx_art.h` (app-local):** `osk_art_start(model, world, life,
+  time)` / `move` / `stop` / `alive` / `has` drive one instance = the model's particles (`osk_particles_fx_*`) + its mesh parts
+  (glow cones, fireball cores, hand glows) from `magicfx.osk`, drawn by `osk_art_draw` with the material animation on the
+  instance's own clock (`OskArtTime` hold / release / linger). Vita renderer: `osk_gfx_mesh_anim_time(mesh, seconds)`
+  (gfx.h; < 0 = back to the global clock) gives one GPU mesh's T-FXANIM slots their own time. The dragon breath uses it: the
+  cone MAGdragonFireGlowLong fades in over 1 s, holds while the dragon breathes, fades out (2.0 → 2.333 s of its 2.333 s
+  clamp animation).
+- **Spell art (app_magic.c, engine/magic):** `OskMagicSpell.art_hand / art_proj / art_impact / art_expl` (osk_path_key of the
+  first applied effect's casting art ARTO, projectile PROJ, impact set IPDS, explosion EXPL) and `art` (`OSK_MAGIC_ART_ON` when
+  the app can draw them). The app shows the casting art in a readied or casting hand, the projectile model along a
+  concentration stream (Flames, Frostbite; beams keep magic_fx's bolt) and on missiles in flight, the impact where a stream
+  lands (every 0.15 s) and the explosion or impact where a missile strikes (`OskMagicProjectile.struck`, was `pad`). For such
+  spells magic_fx's stand-in glow and flashes are off.
+- **Contract `shared/include/osk/records_magic.h`:** new optional table `'IPDS'` `OskRecIpds` (16 B: model_key, model, materials
+  = the IPCT model most of the set's materials get). records.osk from osk-records of 2026-12-17 has it (220 sets).
+- **Converter:** `osk-particles --magic-art LIST` adds every MGEF's art models (ARTO casting / hit / enchant, PROJ, EXPL, the IPDS
+  model) to the particle table (event-filtered world models are judged again) and writes them to LIST. convert_all.py
+  (effects stage) builds `magicfx.osk` (osk-mesh over that list + the fx list) and `magicfx_tex.osk` (only textures that
+  textures.osk and particles_tex.osk lack); the app mounts both after particles_tex.osk (ATSOLID_LATE order kept).
+  Vanilla: 220 models, 446 particle sets (889 KB), magicfx.osk 3.0 MB, magicfx_tex.osk 4.2 MB.

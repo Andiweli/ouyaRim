@@ -3,6 +3,7 @@
 #include "core/fidelity.h"
 #include "app/imod.h"
 #include "app/arrows.h"
+#include "app/fx_art.h"
 #include "app/strike_sounds.h"
 #include "app/mover_shadows.h"
 #include "app/app_magic.h" /* M1 */
@@ -2511,8 +2512,29 @@ static const char *event_sound(const char *e) { /* the SNDR a clip's event asks 
     return NULL;
 }
 /* Something in the clip an actor plays makes a sound. */
+#define FXM_BREATH "meshes/magic/magdragonfire01.nif"
+#define FXM_BREATH_FROST "meshes/magic/magdragonfrost01.nif" /* frost dragons (AbDragonFrost): DragonFrostBreath PROJ model */
+#define FXM_BREATH_HIT "meshes/effects/impacteffects/fxdragonfireimpact.nif"
+#define FXM_BREATH_HAZARD "meshes/effects/fxfire01new.nif"
+#define FXM_BLOOD "meshes/effects/impacteffects/bloodsprayimpact01.nif"
+#define FXM_BLOOD_ALDUIN "meshes/effects/impacteffects/bloodsprayalduinimpact.nif"
+#define FXM_BLOOD_DECAP "meshes/effects/bloodspraydecap01.nif"
+#define FXM_BLOOD_LARGE "meshes/effects/impacteffects/bloodspraylargeimpact01.nif"
+#define FX_HAZARD_LIFE 7.f  /* FireDragonHazard DATA lifetime */
+#define FX_HAZARD_MAX 6
+static OskArtId fxe_once(const char *model, const f32 p[3], const f32 axis[3], int col, f32 dur);
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]) {
     (void)user;
+    if (!strcmp(e, "BloodDecap")) { /* issue #4: the neck of a beheaded actor (pos = the neck); once a session, not again
+                                     * when the body is loaded again */
+        static u32 s_done[16], s_n;
+        for (u32 i = 0; i < s_n && i < 16; i++)
+            if (s_done[i] == ref) return;
+        s_done[s_n++ % 16] = ref;
+        const f32 up[3] = {0.f, 0.f, 1.f};
+        OSK_LOGI("fx: %08x beheaded: blood spray %s", (unsigned)ref, fxe_once(FXM_BLOOD_DECAP, pos, up, 2, 1.2f) ? "started" : "had no room");
+        return;
+    }
     const char *snd = event_sound(e);
     if (snd) {
         const f32 at[3] = {pos[0], pos[1], pos[2] + 90.f};
@@ -2623,6 +2645,174 @@ static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up)
     for (int k = 0; k < 3; k++) from[k] += d[k] * 40.f;
     osk_arrow_loose(c->ref_id, 0, CB_ARROW_MESH, from, d, OSK_ARROW_SPEED, c->attack.weapon_damage, cb_place());
 }
+/* ---- issue #4: the game's own effect models at gameplay events (fx/particles.h osk_particles_fx_*): Alduin's fire breath
+ * (PROJ DragonFireProjectile02 -> magic/magdragonfire01.nif, IPCT MAGDragonFireImpact01, HAZD FireDragonHazard), blood
+ * (IPCT BloodSprayImpactRed, ARTO BloodSprayDecap01). osk-particles converts them (convert_all.py --mesh list). */
+typedef struct FxBreath {
+    u32 ref;
+    u8 frost;
+    OskArtId fx; /* the stream: its particles and its glow cone (MAGdragonFireGlowLong), app/fx_art.h */
+    f32 last, hit_t, haz_t;
+} FxBreath;
+/* the cone's material fade (AutoPlay 2.333 s, clamp): in over 1 s, held while the dragon breathes, out from 2 s */
+static const OskArtTime kFxeBreathTime = {1.0f, 2.0f, 0.333f};
+static struct {
+    f32 clock;
+    FxBreath breath[4];
+    OskArtId hazard[FX_HAZARD_MAX];
+    f32 hazard_pos[FX_HAZARD_MAX][3];
+    u32 hazard_next;
+} FXE;
+
+#define fxe_frame osk_art_frame_at
+static OskArtId fxe_once(const char *model, const f32 p[3], const f32 axis[3], int col, f32 dur) {
+    f32 m[12];
+    fxe_frame(m, p, axis, col);
+    return osk_art_start(osk_path_key(model), m, dur, NULL);
+}
+/* The blood a race sprays when struck (the game's IPCT per race material): Alduin his own, dragons the large spray,
+ * skeletons none; everyone else red. NULL = none. */
+static const char *fxe_blood_model(u32 ref) {
+    OskActorHeard o;
+    const u32 race = ref == 0x14u ? 0u : osk_actors_heard(ref, &o) ? o.race : 0u;
+    switch (race) {
+    case 0x000E7713u: return FXM_BLOOD_ALDUIN;                    /* AlduinRace */
+    case 0x00012E82u: case 0x001052A3u: return FXM_BLOOD_LARGE;   /* DragonRace, UndeadDragonRace */
+    case 0x000B7998u: case 0x000B9FD7u: case 0x000EB872u: case 0x000EBE18u: return NULL; /* skeletons */
+    default: return FXM_BLOOD;
+    }
+}
+/* An arrow's blow: the blood comes where it went in (cb_arrow_hit), not on the capsule's side. */
+static const f32 *s_fx_hit_at, *s_fx_hit_dir;
+/* Blood where a blow lands: on the struck capsule's side that faces the striker, at chest height. */
+static void fxe_blood(const f32 feet[3], f32 height, f32 radius, const f32 from[3], u32 victim) {
+    const char *model = fxe_blood_model(victim);
+    if (!model) return;
+    if (s_fx_hit_at && s_fx_hit_dir) {
+        const f32 n[3] = {-s_fx_hit_dir[0], -s_fx_hit_dir[1], -s_fx_hit_dir[2]};
+        fxe_once(model, s_fx_hit_at, n, 2, 0.35f);
+        return;
+    }
+    f32 d[3] = {from[0] - feet[0], from[1] - feet[1], 0.f};
+    f32 l = sqrtf(d[0] * d[0] + d[1] * d[1]);
+    if (l < 1.f) d[0] = 0.f, d[1] = 1.f, l = 1.f;
+    d[0] /= l, d[1] /= l;
+    const f32 p[3] = {feet[0] + d[0] * radius * 0.8f, feet[1] + d[1] * radius * 0.8f, feet[2] + height * 0.7f};
+    const f32 n[3] = {d[0] * 0.8f, d[1] * 0.8f, 0.6f};
+    fxe_once(model, p, n, 2, 0.35f);
+}
+/* One fire-breath tick of a dragon: the flame stream follows the mouth; where it meets the ground, impact flames and,
+ * every so often, a burning patch that lasts the hazard's lifetime. */
+static void fxe_breath_tick(u32 ref, const f32 o[3], const f32 dir[3]) {
+    FxBreath *b = NULL, *free_b = NULL;
+    for (int i = 0; i < 4; i++) {
+        if (FXE.breath[i].ref == ref) { b = &FXE.breath[i]; break; }
+        if (!FXE.breath[i].fx && !free_b) free_b = &FXE.breath[i];
+    }
+    if (!b) {
+        if (!free_b) return;
+        b = free_b;
+        memset(b, 0, sizeof *b);
+        b->ref = ref;
+        OskQuestSys *qs = osk_quest_app_sys();
+        b->frost = (u8)(qs && osk_quest_npc_has_spell(qs, ref, 0x000F77F9u) && osk_art_has(osk_path_key(FXM_BREATH_FROST)));
+    }
+    f32 m[12];
+    fxe_frame(m, o, dir, 1); /* projectile models point along +Y */
+    if (b->fx && osk_art_alive(b->fx) && FXE.clock - b->last < 0.3f) osk_art_move(b->fx, m);
+    else {
+        b->fx = osk_art_start(osk_path_key(b->frost ? FXM_BREATH_FROST : FXM_BREATH), m, 0.f, &kFxeBreathTime);
+        OSK_LOGI("fx: dragon %08x %s breath %s at %.0f %.0f %.0f", (unsigned)ref, b->frost ? "frost" : "fire", b->fx ? "started" : "had no room", (double)o[0],
+                 (double)o[1], (double)o[2]);
+    }
+    b->last = FXE.clock;
+    if (FXE.clock - b->hit_t < 0.2f) return;
+    b->hit_t = FXE.clock;
+    OskRayHit h;
+    if (!A.col || !osk_collision_raycast(A.col, o, dir, 2600.f, &h)) return;
+    if (b->frost) return; /* frost: no fire on the ground */
+    fxe_once(FXM_BREATH_HIT, h.point, h.normal, 2, 0.4f);
+    if (h.normal[2] < 0.6f || FXE.clock - b->haz_t < 0.6f) return;
+    for (u32 i = 0; i < FX_HAZARD_MAX; i++) { /* one patch per spot */
+        const f32 *q = FXE.hazard_pos[i];
+        if (FXE.hazard[i] && osk_art_alive(FXE.hazard[i]) &&
+            (q[0] - h.point[0]) * (q[0] - h.point[0]) + (q[1] - h.point[1]) * (q[1] - h.point[1]) < 150.f * 150.f)
+            return;
+    }
+    b->haz_t = FXE.clock;
+    const u32 k = FXE.hazard_next++ % FX_HAZARD_MAX;
+    if (FXE.hazard[k]) osk_art_stop(FXE.hazard[k]);
+    FXE.hazard[k] = fxe_once(FXM_BREATH_HAZARD, h.point, h.normal, 2, FX_HAZARD_LIFE);
+    memcpy(FXE.hazard_pos[k], h.point, sizeof h.point);
+}
+static int fxe_breath_ready(void) { return osk_art_has(osk_path_key(FXM_BREATH)); }
+/* Dev check (issue #4): ux0:data/opensk/fxtest.txt "MODEL DIST PERIOD DURATION MODE" plays an effect model before the
+ * camera every PERIOD s (with capture.txt for a pinned view): MODE 0 = a stream crossing the view from the left (local +Y,
+ * like a dragon's breath), 1 = on the ground point DIST ahead, +Z up (impacts, blood, burning ground), 2 = a dragon's
+ * exhale for DURATION s from above the view down onto the ground DIST ahead (the whole breath path: stream, cone, impacts,
+ * burning ground; MODEL unused). */
+static struct { int read, on, mode; char model[160]; f32 dist, period, dur, t, left; } FXT;
+static void fxe_test(f32 dt, const OskFrameView *v) {
+    if (!FXT.read) {
+        FXT.read = 1;
+        char path[256];
+        snprintf(path, sizeof path, "%sfxtest.txt", osk_data_root());
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            FXT.on = fscanf(f, "%159s %f %f %f %d", FXT.model, &FXT.dist, &FXT.period, &FXT.dur, &FXT.mode) == 5;
+            fclose(f);
+            OSK_LOGI("fxtest: %s %s every %.1f s (%s)", FXT.on ? "playing" : "bad line in fxtest.txt", FXT.model, (double)FXT.period,
+                     osk_particles_fx_has(osk_path_key(FXT.model)) ? "has particles" : "NO particles for it");
+        }
+    }
+    if (!FXT.on || !v) return;
+    const f32 *r = v->view, fw[3] = {-r[8], -r[9], -r[10]};
+    f32 p[3], d[3];
+    if (FXT.mode == 2 && FXT.left > 0.f) { /* the mouth up and to the left, breathing down onto the ground ahead */
+        FXT.left -= dt;
+        f32 g[3];
+        for (int k = 0; k < 3; k++) g[k] = v->cam_pos[k] + fw[k] * FXT.dist;
+        f32 gz, n[3];
+        if (A.col && osk_collision_terrain_height(A.col, g[0], g[1], &gz, n)) g[2] = gz;
+        for (int k = 0; k < 3; k++) p[k] = v->cam_pos[k] + fw[k] * FXT.dist * 0.45f - r[k] * FXT.dist * 0.45f + r[4 + k] * 450.f;
+        for (int k = 0; k < 3; k++) d[k] = g[k] - p[k];
+        const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        for (int k = 0; k < 3; k++) d[k] /= l;
+        fxe_breath_tick(0xFF000001u, p, d);
+    }
+    if ((FXT.t -= dt) > 0.f) return;
+    FXT.t = FXT.period;
+    if (FXT.mode == 2) {
+        FXT.left = FXT.dur;
+    } else if (FXT.mode == 0) {
+        for (int k = 0; k < 3; k++) p[k] = v->cam_pos[k] + fw[k] * FXT.dist - r[k] * FXT.dist * 0.6f + r[4 + k] * 150.f;
+        for (int k = 0; k < 3; k++) d[k] = r[k] * 0.85f + fw[k] * 0.35f - r[4 + k] * 0.25f;
+        f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        for (int k = 0; k < 3; k++) d[k] /= l;
+        f32 m[12];
+        fxe_frame(m, p, d, 1);
+        osk_art_start(osk_path_key(FXT.model), m, FXT.dur, NULL);
+    } else {
+        for (int k = 0; k < 3; k++) p[k] = v->cam_pos[k] + fw[k] * FXT.dist;
+        f32 gz, n[3];
+        if (A.col && osk_collision_terrain_height(A.col, p[0], p[1], &gz, n)) p[2] = gz;
+        const f32 up[3] = {0.f, 0.f, 1.f};
+        fxe_once(FXT.model, p, up, 2, FXT.dur);
+    }
+}
+static void fxe_frame_update(f32 dt, const OskFrameView *v) {
+    fxe_test(dt, v);
+    FXE.clock += dt;
+    for (int i = 0; i < 4; i++) {
+        FxBreath *b = &FXE.breath[i];
+        if (b->fx && FXE.clock - b->last > 0.3f) { /* the exhale ended: no more flames, the last ones fly on, the cone fades */
+            osk_art_stop(b->fx);
+            b->fx = 0;
+        }
+    }
+    osk_art_frame(dt);
+}
+
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t);
 /* One character's blow lands on another. */
 static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
@@ -2644,6 +2834,8 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     t->last_hit_t = 0.f;
     const int at = cb_cap(t->ref_id);
     if (at >= 0) cb_blow_sound(c->ref_id, t->ref_id, 0, CB.caps[at].feet, CB.caps[at].height);
+    const int ac = cb_cap(c->ref_id);
+    if (at >= 0 && ac >= 0 && r.damage > 0.f) fxe_blood(CB.caps[at].feet, CB.caps[at].height, CB.caps[at].radius, CB.caps[ac].feet, t->ref_id);
     if (t->av.cur[0] <= 1.f && qs && (t->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, t->ref_id) & OSK_QACT_PROTECTED)) {
         killed = 0;
         t->av.cur[0] = t->av.base[0] * 0.35f;
@@ -2735,6 +2927,7 @@ static void cb_npc_hit_player(void *user, u32 ref) {
 static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
     cb_blow_sound(c->ref_id, 0x14u, r.blocked > 0.f, A.player.pos, 128.f);
+    if (r.damage > 0.f && A.camera.mode != OSK_CAMERA_FIRST) fxe_blood(A.player.pos, 128.f, 24.f, p, 0x14u); /* seen from behind */
     /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
      * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
     if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
@@ -2754,7 +2947,8 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
     switch (ev) {
     case OSK_DRAGON_EV_BREATH_TICK: {
         /* Always emit blazing fire & billowing dark smoke from Alduin/dragon jaws (including scripted Helgen attacks!). */
-        osk_magic_fx_dragon_breath(pos, dir, 1.0f);
+        if (fxe_breath_ready()) fxe_breath_tick(ref, pos, dir); /* issue #4: the game's fire breath model */
+        else osk_magic_fx_dragon_breath(pos, dir, 1.0f);
         static f32 s_last_breath_dmg_t = -10.f;
         if (A.env_state.time_seconds - s_last_breath_dmg_t < 0.24f) return;
         const OskCombatant *c = osk_combatant_get(ref);
@@ -2855,6 +3049,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
     if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
     cb_blow_sound(0x14u, c->ref_id, 0, CB.caps[i].feet, CB.caps[i].height);
+    if (r.damage > 0.f) fxe_blood(CB.caps[i].feet, CB.caps[i].height, CB.caps[i].radius, A.player.pos, c->ref_id);
     c->hits_taken++;
     if (!cb_forgives(c)) cb_angers(c); /* attacked: fights back */
     c->last_hit_t = 0.f;
@@ -2958,7 +3153,9 @@ static int cb_arrow_hit(void *user, const OskArrowHit *h) {
         return 1;
     }
     CB.by_arrow = 1;
+    s_fx_hit_at = h->pos, s_fx_hit_dir = h->dir;
     const int r = cb_arrow_lands(h);
+    s_fx_hit_at = s_fx_hit_dir = NULL;
     CB.by_arrow = 0;
     return r;
 }
@@ -6725,8 +6922,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             else dir[0] = 0;
         }
 #endif
-        static const char *const kPtc[] = {"particles.osk", "particles_tex.osk"};
-        for (u32 k = 0; k < 2; k++) {
+        /* + issue #4: the mesh parts of the game's effect models (spell art, dragon breath cones) and their textures */
+        static const char *const kPtc[] = {"particles.osk", "particles_tex.osk", "magicfx.osk", "magicfx_tex.osk"};
+        for (u32 k = 0; k < 4; k++) {
             snprintf(path, sizeof path, "%s%s", dir, kPtc[k]);
             OskFile probe;
             if (osk_file_open(&probe, path) != OSK_OK) continue;
@@ -7568,6 +7766,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES */
+    if (!app_paused()) fxe_frame_update(dt, &F->view);
+    osk_art_draw(&F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
     osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
 

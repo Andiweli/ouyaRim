@@ -60,7 +60,10 @@ enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK
        /* T-CHARS4: dragon-only clips (OSK_ASET_DRAGON sets; OSK_DRAGON_CLIP_* in osk/anim_sets.h) */
        CLIP_D_GIDLE, CLIP_D_GWALK, CLIP_D_LAND, CLIP_D_TAKEOFF, CLIP_D_INHALE, CLIP_D_BREATH, CLIP_D_HINHALE, CLIP_D_HBREATH,
        CLIP_D_TAIL, CLIP_D_DEATHAIR, CLIP_D_PERCH, CLIP_D_PROAR, CLIP_D_PLAND, CLIP_D_PLEAVE, CLIP_D_HOLE, CLIP_D_HOLELAND, CLIP_D_HOLEBITE,
-       CLIP_D_HOLEIN, CLIP_D_HOLEOUT, CLIP_D_HOLELEAVE, CLIP_D_FLYIN, CLIP_D_FLYOUT, CLIP_D_COMES, CLIP_D_END,
+       CLIP_D_HOLEIN, CLIP_D_HOLEOUT, CLIP_D_HOLELEAVE, CLIP_D_FLYIN, CLIP_D_FLYOUT, CLIP_D_COMES,
+       /* issue #4: perches with their own clips, 5 per kind (OSK_QAI_PERCH_ROCK, _WORDWALL): idle, land, leave, inhale, flame */
+       CLIP_D_RIDLE, CLIP_D_RLAND, CLIP_D_RLEAVE, CLIP_D_RINHALE, CLIP_D_RFLAME,
+       CLIP_D_WIDLE, CLIP_D_WLAND, CLIP_D_WLEAVE, CLIP_D_WINHALE, CLIP_D_WFLAME, CLIP_D_END,
        CLIP_ARM = CLIP_D_END, CLIP_COUNT = CLIP_ARM + 3 * 6 }; /* weapon in hand: AK_* x AC_*, human sets */
 /* What is carried, by the node it hangs from when put away, and the clips of fighting with it. */
 enum { AK_NONE = 0, AK_1H, AK_2H, AK_BOW };
@@ -79,7 +82,9 @@ static const char *const kDragonClips[CLIP_D_END - CLIP_BASE_COUNT] = {
     OSK_DRAGON_CLIP_INHALE, OSK_DRAGON_CLIP_BREATH, OSK_DRAGON_CLIP_HOVER_INHALE, OSK_DRAGON_CLIP_HOVER_BREATH,
     OSK_DRAGON_CLIP_TAILWHIP, OSK_DRAGON_CLIP_DEATH_AIR, OSK_DRAGON_CLIP_PERCH, OSK_DRAGON_CLIP_PERCH_ROAR, OSK_DRAGON_CLIP_PERCH_LAND,
     OSK_DRAGON_CLIP_PERCH_LEAVE, OSK_DRAGON_CLIP_HOLE, OSK_DRAGON_CLIP_HOLE_LAND, OSK_DRAGON_CLIP_HOLE_BITE, OSK_DRAGON_CLIP_HOLE_INHALE,
-    OSK_DRAGON_CLIP_HOLE_BREATH, OSK_DRAGON_CLIP_HOLE_LEAVE, OSK_DRAGON_CLIP_FLY_INHALE, OSK_DRAGON_CLIP_FLY_BREATH, OSK_DRAGON_CLIP_APPROACH};
+    OSK_DRAGON_CLIP_HOLE_BREATH, OSK_DRAGON_CLIP_HOLE_LEAVE, OSK_DRAGON_CLIP_FLY_INHALE, OSK_DRAGON_CLIP_FLY_BREATH, OSK_DRAGON_CLIP_APPROACH,
+    OSK_DRAGON_CLIP_ROCK_IDLE, OSK_DRAGON_CLIP_ROCK_LAND, OSK_DRAGON_CLIP_ROCK_LEAVE, OSK_DRAGON_CLIP_ROCK_INHALE, OSK_DRAGON_CLIP_ROCK_FLAME,
+    OSK_DRAGON_CLIP_WALL_IDLE, OSK_DRAGON_CLIP_WALL_LAND, OSK_DRAGON_CLIP_WALL_LEAVE, OSK_DRAGON_CLIP_WALL_INHALE, OSK_DRAGON_CLIP_WALL_FLAME};
 enum { SL_NONE = 0, SL_FLIGHT, SL_READY, SL_FAILED }; /* T-CHARS4 on-demand set load state */
 typedef struct SetRead { u8 set, slot; } SetRead;
 
@@ -274,6 +279,7 @@ typedef struct Actor {
     u8 talking, collapse, talk_mode;
     u8 rag, rag_slot;              /* RAG_*; 1 + its place in G.rags while it falls */
     u8 beheaded;                   /* (until it is loaded again) */
+    u8 decap_fx;                   /* issue #4: the neck's blood spray was raised ("BloodDecap" actor event) */
     u8 rag_placed;                 /* dead when it got here: lies there before it is seen */
     f32 rag_wait;                  /* how long it has been waiting for that */
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
@@ -2344,7 +2350,7 @@ static int d_breath(Actor *a, const AnimSet *S, int air, f32 dt) {
     }
     f32 dur = d_dur(S, ce, 2.5f), t = a->d_clip_t;
     if (t >= 0.15f * dur && t <= 0.8f * dur && (a->d_tick -= dt) <= 0.f) {
-        a->d_tick = 0.25f;
+        a->d_tick = 0.05f; /* the flame model follows the mouth (issue #4); the app limits the damage to 4 hits / s */
         f32 o[3], dir[3];
         d_breath_ray(a, air, o, dir);
         if (G.dragon_fn) G.dragon_fn(G.dragon_user, a->ref_id, OSK_DRAGON_EV_BREATH_TICK, o, dir);
@@ -2554,7 +2560,10 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
 /* A dragon a quest flies (OskActorDirective.fly): the quest moves it, the same way the game's own motions do; here are its
  * clips, which way it looks and how it leans. Far behind (> 6000) while unseen: placed there. */
 static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
-    const int hole = a->q_perch == 2, idle = hole ? CLIP_D_HOLE : CLIP_D_PERCH, was = a->perched;
+    /* rock / word wall perches: their own five clips (pc = the first), on the perch they were for */
+    const int hole = a->q_perch == 2, rock = a->q_perch >= 3, pc = a->q_perch == 4 ? CLIP_D_WIDLE : CLIP_D_RIDLE;
+    const int idle = hole ? CLIP_D_HOLE : rock ? pc : CLIP_D_PERCH;
+    const int was = a->perched, wpc = was == 4 ? CLIP_D_WIDLE : CLIP_D_RIDLE;
     a->perched = a->q_fly == 3 ? a->q_perch : 0;
     if (a->d_on || a->d_clip_w > 0.01f) a->d_clip_t += dt;
     if (a->q_fly == 2) {
@@ -2563,32 +2572,37 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
         d_play(a, lc, 0);
         a->d_clip_t = a->q_fly_t * (dur / len);
     } else if (a->q_fly == 4) {
-        const int tc = was == 2 || a->d_clip == CLIP_D_HOLELEAVE ? CLIP_D_HOLELEAVE : CLIP_D_PLEAVE;
+        const int tc = was == 2 || a->d_clip == CLIP_D_HOLELEAVE ? CLIP_D_HOLELEAVE
+                     : was >= 3 ? wpc + 2 : a->d_clip == CLIP_D_RLEAVE || a->d_clip == CLIP_D_WLEAVE ? a->d_clip : CLIP_D_PLEAVE;
         const f32 len = tc == CLIP_D_HOLELEAVE ? 1.67f : 4.f, dur = d_dur(S, tc, len);
         d_play(a, tc, 0);
         a->d_clip_t = a->q_fly_t * (dur / len);
     } else if (a->perched && !was && a->q_fly_t < 1.f && !hole) {
-        d_play(a, CLIP_D_PLAND, 0); /* touches down */
-    } else if (a->d_clip == CLIP_D_COMES || a->d_clip == CLIP_D_HOLELAND || a->d_clip == CLIP_D_PLEAVE || a->d_clip == CLIP_D_HOLELEAVE) {
+        d_play(a, rock ? pc + 1 : CLIP_D_PLAND, 0); /* touches down */
+    } else if (a->d_clip == CLIP_D_COMES || a->d_clip == CLIP_D_HOLELAND || a->d_clip == CLIP_D_PLEAVE || a->d_clip == CLIP_D_HOLELEAVE ||
+               a->d_clip == CLIP_D_RLEAVE || a->d_clip == CLIP_D_WLEAVE) {
         if (a->d_on) { if (a->perched) d_play(a, idle, 1); else d_stop(a); }
     } else if (a->perched && !a->d_on) d_play(a, idle, 1);
     if (a->act_seen != a->q_act_n && a->q_fly != 2 && a->q_fly != 4) {
         a->act_seen = a->q_act_n;
         if (a->q_act == 2 && a->perched) d_play(a, CLIP_D_HOLEBITE, 0), a->d_clip_t = 0.f;
-        else if (a->q_act == 1) d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : CLIP_D_PROAR, 0), a->d_clip_t = 0.f;
+        else if (a->q_act == 1)
+            d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : rock ? pc + 3 : CLIP_D_PROAR, 0), a->d_clip_t = 0.f;
     } else if (a->d_on && !a->d_loop && (a->q_fly & 1) && a->d_clip_t >= d_dur(S, a->d_clip, 1.f)) {
         if (a->d_clip == CLIP_D_FLYIN) d_play(a, CLIP_D_FLYOUT, 0);
         else if (a->d_clip == CLIP_D_HOLEIN) d_play(a, CLIP_D_HOLEOUT, 0);
+        else if (a->d_clip == CLIP_D_RINHALE || a->d_clip == CLIP_D_WINHALE) d_play(a, a->d_clip + 1, 0);
         else if (a->perched) d_play(a, idle, 1);
         else d_stop(a);
     }
     /* Emit visible dragon fire breath stream during Alduin's scripted Helgen tower/hole/strafe fire clips! */
-    if (a->d_on && (a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_HOLEOUT || a->d_clip == CLIP_D_PROAR)) {
+    if (a->d_on && (a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_HOLEOUT || a->d_clip == CLIP_D_PROAR || a->d_clip == CLIP_D_RFLAME ||
+                    a->d_clip == CLIP_D_WFLAME)) {
         const f32 dur = d_dur(S, a->d_clip, 2.2f);
         if (a->d_clip_t >= 0.08f * dur && a->d_clip_t <= 0.88f * dur && (a->d_tick -= dt) <= 0.f) {
             a->d_tick = 0.05f;
             f32 o[3], dir[3];
-            d_breath_ray(a, a->d_clip == CLIP_D_FLYOUT, o, dir);
+            d_breath_ray(a, a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_RFLAME || a->d_clip == CLIP_D_WFLAME, o, dir); /* down from a wall */
             if (G.dragon_fn) G.dragon_fn(G.dragon_user, a->ref_id, OSK_DRAGON_EV_BREATH_TICK, o, dir);
         }
     }
@@ -3555,9 +3569,17 @@ static void anim_job(void *arg) {
             b->animated++;
         }
         if ((!a->visible && !a->shadow_near) || !a->model_valid) continue;
-        if (a->beheaded && S->head_bone >= 0) /* what hangs on the head's bone draws together into the neck */
+        if (a->beheaded && S->head_bone >= 0) { /* what hangs on the head's bone draws together into the neck */
             for (int k = 0; k < 12; k++)
                 if (k % 4 != 3) a->model[S->head_bone][k] *= 0.02f;
+            if (!a->decap_fx && G.event_fn) { /* ARTO BloodSprayDecap01 on the neck (issue #4) */
+                a->decap_fx = 1;
+                const f32 *m = a->model[S->head_bone], sn = sinf(a->heading), cs = cosf(a->heading);
+                const f32 neck[3] = {a->pos[0] + (cs * m[3] + sn * m[7]) * a->scale, a->pos[1] + (-sn * m[3] + cs * m[7]) * a->scale,
+                                     a->pos[2] + m[11] * a->scale};
+                G.event_fn(G.event_user, a->ref_id, "BloodDecap", neck);
+            }
+        }
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const SkinSlot *s = &G.skins[a->skin[m]];

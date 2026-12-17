@@ -8,7 +8,7 @@
 #include "magic/magic.h"
 
 typedef struct OskMagicData {
-    OskRecLookup spel, mgef, proj, ligh, shou, woop, strp;
+    OskRecLookup spel, mgef, proj, ligh, shou, woop, strp, arto, expl, ipds; /* arto, expl, ipds: issue #4 art (optional) */
     int ok;                  /* SPEL + MGEF tables found */
 } OskMagicData;
 

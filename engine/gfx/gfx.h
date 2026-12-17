@@ -336,6 +336,9 @@ void osk_gfx_set_debug(u32 flags);
  * A/B 2026-12-08: -1.0 ms bridge/overlook vs 1.0, PSNR 42.8-52.8 dB; 3.0 rejected: 37.2 dB at the bridge);
  * ux0:data/opensk/gfx_mesh_lod_px holds tenths of a pixel (e.g. 5 = 0.5 px); 0 = full detail only. */
 void osk_gfx_set_mesh_lod(f32 px);
+/* issue #4: the material animations of `mesh` run at `seconds` (its own clock; < 0: the world clock again). For effect
+ * models the game starts (dragon breath): their AutoPlay fade in / hold / fade out from the moment they start. */
+void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds);
 /* T-ACTORLOD: the same for skinned meshes whose levels come from actorlod.osk (osk/actorlod.h); no hysteresis. 0 (default)
  * = full detail. Independent of the static threshold and of the governor's LOD multiplier (up to x5 in m3: too coarse for
  * people near the camera); MESH_LOD_OFF turns both off. */

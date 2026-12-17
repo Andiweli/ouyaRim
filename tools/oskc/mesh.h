@@ -68,6 +68,7 @@ struct MeshOptions {
 
 struct MeshStats {
     u32 geoms = 0, submeshes = 0, materials = 0, vertices = 0, indices = 0, vertex_format = 0;
+    u32 billboard_submeshes = 0;  // [v1.10] submeshes with a camera-facing frame
     u32 src_vertices = 0, src_triangles = 0;
     u32 degenerate_dropped = 0;   // degenerate triangles removed (strips/lists)
     u32 zero_area_tris = 0;       // non-degenerate-index triangles with ~0 area (kept)

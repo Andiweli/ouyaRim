@@ -21,6 +21,7 @@
 #include "ui/ui.h"
 #include <osk/records_magic.h>
 #include "magic/magic_fx.h"
+#include "app/fx_art.h"
 #include "platform/file.h"
 
 /* starter set (Skyrim.esm forms, records.osk v1.5) */
@@ -671,6 +672,87 @@ static void merge_lights(OskFrameView *v, f32 fade) {
     }
 }
 
+/* ---- issue #4: the game's own art for spells (app/fx_art.h): the casting art in a readied hand, the projectile's model
+ * along a stream (Flames, Frostbite) or on a missile in flight, the impact set's model where a stream or missile lands,
+ * the explosion's model where one bursts. A spell with art has magic_fx's stand-in glow turned off (OSK_MAGIC_ART_ON). */
+static struct {
+    OskArtId hand[OSK_MAGIC_HANDS], stream[OSK_MAGIC_HANDS];
+    const OskMagicSpell *hand_spell[OSK_MAGIC_HANDS], *stream_spell[OSK_MAGIC_HANDS];
+    f32 hit_t[OSK_MAGIC_HANDS];
+    OskArtId proj[OSK_MAGIC_MAX_PROJ];
+    const OskMagicSpell *proj_spell[OSK_MAGIC_MAX_PROJ];
+    f32 proj_age[OSK_MAGIC_MAX_PROJ];
+} MA;
+static const OskArtTime kArtImpact = {0.f, 0.f, 0.5f}, kArtBurst = {0.f, 0.f, 1.0f};
+
+static void art_check(const OskMagicSpell *cs) {
+    OskMagicSpell *s = (OskMagicSpell *)cs; /* ours (M.spells, M.shouts, M.power) */
+    if (!s || (s->art & OSK_MAGIC_ART_CHECKED)) return;
+    const int on = osk_art_has(s->art_hand) || osk_art_has(s->art_proj);
+    s->art = (u8)(OSK_MAGIC_ART_CHECKED | (on ? OSK_MAGIC_ART_ON : 0));
+    OSK_LOGI("magic: %s art %s (hand %d, projectile %d, impact %d, explosion %d)", s->name, on ? "from the game's models" : "stand-in glow",
+             osk_art_has(s->art_hand), osk_art_has(s->art_proj), osk_art_has(s->art_impact), osk_art_has(s->art_expl));
+}
+static void art_burst(u64 model, const f32 pos[3], const f32 dir[3], f32 life, const OskArtTime *t) {
+    if (!model) return;
+    f32 m[12];
+    const f32 back[3] = {-dir[0], -dir[1], -dir[2]}; /* impact models face out of what was struck: +Z */
+    osk_art_frame_at(m, pos, back, 2);
+    osk_art_start(model, m, life, t);
+}
+static void art_hold(OskArtId *id, const OskMagicSpell **cur, const OskMagicSpell *s, u64 model, const f32 m[12]) {
+    if (*id && (*cur != s || !osk_art_alive(*id))) osk_art_stop(*id), *id = 0;
+    if (!model) return;
+    if (*id) osk_art_move(*id, m);
+    else *id = osk_art_start(model, m, 0.f, NULL), *cur = s;
+}
+static void art_release(OskArtId *id) {
+    if (*id) osk_art_stop(*id), *id = 0;
+}
+static void art_frame(const OskMagic *m, int ready) {
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+        const OskMagicCaster *c = &m->hand[h];
+        const OskMagicSpell *s = c->spell;
+        const int on = s && (s->art & OSK_MAGIC_ART_ON);
+        f32 w[12];
+        if (on) osk_art_frame_at(w, c->origin, c->dir, 1);
+        if (on && (ready || c->state != OSK_MAGIC_ST_IDLE)) art_hold(&MA.hand[h], &MA.hand_spell[h], s, s->art_hand, w);
+        else art_release(&MA.hand[h]);
+        const int stream = on && c->state == OSK_MAGIC_ST_CASTING && s->cast_type == OSK_CAST_CONCENTRATION &&
+                           s->delivery != OSK_DELIVERY_SELF && !(s->proj.type & OSK_PROJ_BEAM);
+        if (stream) art_hold(&MA.stream[h], &MA.stream_spell[h], s, s->art_proj, w);
+        else art_release(&MA.stream[h]);
+        /* where a stream or a beam lands: the impact, a few times a second */
+        const f32 range = s ? (s->delivery == OSK_DELIVERY_CONTACT ? 192.f : (s->proj.range > 0.f ? s->proj.range : 1024.f)) : 0.f;
+        MA.hit_t[h] -= 1.f / 60.f;
+        if (on && c->state == OSK_MAGIC_ST_CASTING && s->delivery != OSK_DELIVERY_SELF && c->stream_len > 1.f &&
+            c->stream_len < range - 1.f && MA.hit_t[h] <= 0.f) {
+            MA.hit_t[h] = 0.15f;
+            f32 p[3];
+            for (int k = 0; k < 3; k++) p[k] = c->origin[k] + c->dir[k] * c->stream_len;
+            art_burst(s->art_impact, p, c->dir, 0.3f, &kArtImpact);
+        }
+    }
+    for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
+        const OskMagicProjectile *p = &m->proj[i];
+        const int on = p->live && p->spell && (p->spell->art & OSK_MAGIC_ART_ON);
+        if (MA.proj[i] && (!p->live || p->spell != MA.proj_spell[i] || p->age < MA.proj_age[i])) { /* it ended */
+            art_release(&MA.proj[i]);
+            const OskMagicSpell *e = MA.proj_spell[i];
+            if (!p->live && p->struck && e) {
+                if (e->art_expl) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
+                else art_burst(e->art_impact, p->pos, p->dir, 0.4f, &kArtImpact);
+            }
+        }
+        if (on) {
+            f32 w[12];
+            osk_art_frame_at(w, p->pos, p->dir, 1);
+            art_hold(&MA.proj[i], &MA.proj_spell[i], p->spell, p->spell->art_proj, w);
+        }
+        MA.proj_age[i] = p->live ? p->age : 0.f;
+    }
+}
+
 void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws) {
     if (!M.ok) return;
     OSK_ZONE_BEGIN("magic");
@@ -718,7 +800,10 @@ void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *dr
     in.caster_height = f->eye_height;
     for (int k = 0; k < 5; k++) in.skill[k] = app_skill_value(OSK_AVI_ALTERATION + k); /* T-SKILLS */
     in.caster_av = M.pav;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) art_check(M.m.hand[h].spell);
+    if (M.m.shout) for (int k = 0; k < 3; k++) art_check(&M.m.shout->spells[k]);
     osk_magic_update(&M.m, &in);
+    art_frame(&M.m, in.ready);
     if (M.m.shouts != M.shouts_seen) { /* T-QUEST6: a shout left the voice slot: its own effect (sprint, rend, sky) */
         M.shouts_seen = M.m.shouts;
         u32 lv = M.m.shout_level_last, reached[16], nr = 0;

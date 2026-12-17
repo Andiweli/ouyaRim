@@ -8,7 +8,7 @@ namespace osk {
 namespace rec {
 
 struct MagicStats {
-    int spel = 0, mgef = 0, ench = 0, shou = 0, woop = 0, proj = 0, ligh = 0, arto = 0, expl = 0;
+    int spel = 0, mgef = 0, ench = 0, shou = 0, woop = 0, proj = 0, ligh = 0, arto = 0, expl = 0, ipds = 0;
     int cost_checked = 0, cost_match = 0;   // auto-calculated spells whose stored SPIT cost the formula reproduces (+-1)
 };
 

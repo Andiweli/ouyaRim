@@ -207,6 +207,9 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
         const OskMagicCaster *c = &m->hand[h];
         if (!c->spell || !c->spell->fx) continue;
+        /* art: the app draws the game's own models (app/fx_art.h), all but a beam's bolt */
+        const int art = (c->spell->art & OSK_MAGIC_ART_ON) != 0;
+        if (art && !(c->state == OSK_MAGIC_ST_CASTING && (c->spell->proj.type & OSK_PROJ_BEAM))) continue;
         u8 fx = c->spell->fx;
         f32 pulse = 1.f + 0.15f * sinf(X.t * 13.f + (f32)h);
         if (c->state == OSK_MAGIC_ST_IDLE) { /* readied spell: faint glow in the hand */
@@ -214,7 +217,7 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
             continue;
         }
         f32 charge = c->state == OSK_MAGIC_ST_CHARGING && c->spell->charge_time > 0.f ? c->t / c->spell->charge_time : 1.f;
-        cand(c->origin, (3.f + 4.f * charge) * pulse, fx, 0, 0);
+        if (!art) cand(c->origin, (3.f + 4.f * charge) * pulse, fx, 0, 0);
         if (c->state != OSK_MAGIC_ST_CASTING) continue;
         const OskMagicSpell *s = c->spell;
         if (s->delivery == OSK_DELIVERY_SELF) { /* healing: motes rising around the hand */
@@ -249,7 +252,7 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
     /* projectiles and shout waves */
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];
-        if (!p->live) continue;
+        if (!p->live || (p->spell && (p->spell->art & OSK_MAGIC_ART_ON))) continue;
         if (p->kind == 0) {
             cand(p->pos, 10.f, p->fx, 0, 1);
             for (int k = 1; k <= 2; k++) {

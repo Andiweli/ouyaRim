@@ -216,6 +216,47 @@ int main() {
         osk_particles_frame(1.f / 30.f, &v, &dl);
         TCHECK(osk_particles_stats()->candidates == 0 && osk_particles_stats()->active == 0);
     }
+    // issue #4: a gameplay effect: starts at once, moves, stops its births after `duration`, goes once its particles died
+    {
+        TCHECK(osk_particles_fx_has(0x1234) && !osk_particles_fx_has(0x9999));
+        TCHECK(osk_particles_fx_start(0x9999, nullptr, 1.f) == 0);
+        f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        OskFxId id = osk_particles_fx_start(0x1234, w, 0.5f);
+        TCHECK(id != 0 && osk_particles_fx_alive(id));
+        OskFrameView v = make_view(0, -500, 100, 1.5707963f, 0);
+        OskDrawItem items[4];
+        OskDrawList dl = {items, 0, 4};
+        u32 live_max = 0, drawn = 0;
+        for (int f = 0; f < 30; f++) { // 1 s: births for 0.5 s, then none
+            osk_frame_next();
+            dl.count = 0;
+            if (f == 5) w[3] = 50.f, osk_particles_fx_move(id, w);
+            osk_particles_frame(1.f / 30.f, &v, &dl);
+            const OskParticlesStats *st = osk_particles_stats();
+            live_max = st->live > live_max ? st->live : live_max;
+            drawn += st->drawn;
+            if (f >= 20) TCHECK(st->births == 0);
+            osk_res_update();
+        }
+        TCHECK(live_max > 0 && drawn > 0 && osk_particles_fx_alive(id));
+        for (int f = 0; f < 120 && osk_particles_fx_alive(id); f++) { // life 2 +- 0.5 s
+            osk_frame_next();
+            dl.count = 0;
+            osk_particles_frame(1.f / 30.f, &v, &dl);
+            osk_res_update();
+        }
+        TCHECK(!osk_particles_fx_alive(id) && osk_particles_stats()->candidates == 0);
+        OskFxId id2 = osk_particles_fx_start(0x1234, w, 0.f); // until stopped
+        osk_frame_next();
+        osk_particles_frame(1.f / 30.f, &v, &dl);
+        osk_particles_fx_stop(id2);
+        for (int f = 0; f < 120 && osk_particles_fx_alive(id2); f++) {
+            osk_frame_next();
+            osk_particles_frame(1.f / 30.f, &v, &dl);
+        }
+        TCHECK(id2 != id && !osk_particles_fx_alive(id2));
+        std::printf("fx: live max %u, drawn %u\n", live_max, drawn);
+    }
     osk_particles_shutdown();
     osk_res_update();
     osk_res_shutdown();

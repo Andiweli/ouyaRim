@@ -91,6 +91,7 @@ struct Batch {
     u16 subflags;  // OSK_SUBMESH_*
     std::vector<V> verts;
     std::vector<u32> idx;
+    s32 bb = -1;   // [v1.10] billboard node (index into the mesh's billboard list), -1 = none
 };
 
 void sphere_of(const V *v, size_t n, const f32 *mn_in, const f32 *mx_in, f32 *out) {
@@ -648,6 +649,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     struct Pending { const NifGeom *g; u16 batch; };
     std::vector<Pending> pend;
     std::map<std::tuple<u16, u16, u16>, u16> batch_of;  // (material, submesh flags, moving part) -> batch
+    std::vector<const NifGeom *> bb_nodes;              // [v1.10] one per NiBillboardNode (its first shape)
     const bool parts = path.find("interface/lockpicking/") != std::string::npos;  // the menu turns its shapes one by one
     u32 cloud_shapes = 0;                          // BSSkyShaderProperty cloud shapes seen (sky_layer)
     for (const NifGeom &g : nif.geoms) {
@@ -708,11 +710,17 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             }
             uv_shift_ok.push_back(ok);
         }
-        auto bk = std::make_tuple(mi, subflags, (u16)(parts ? pend.size() : 0));
+        s32 bb = -1;  // [v1.10] each billboard node turns on its own: its shapes get submeshes of their own
+        if (g.billboard && !lod) {
+            for (size_t k = 0; k < bb_nodes.size(); k++)
+                if (bb_nodes[k]->billboard_node == g.billboard_node) bb = (s32)k;
+            if (bb < 0 && bb_nodes.size() < 0x7FFF) bb = (s32)bb_nodes.size(), bb_nodes.push_back(&g);
+        }
+        auto bk = std::make_tuple(mi, subflags, (u16)(parts ? pend.size() : bb >= 0 ? 0x8000u | (u32)bb : 0u));
         auto bi = batch_of.find(bk);
         if (bi == batch_of.end()) {
             bi = batch_of.emplace(bk, (u16)batches.size()).first;
-            batches.push_back(Batch{mi, subflags, {}, {}});
+            batches.push_back(Batch{mi, subflags, {}, {}, bb});
         }
         for (auto &t : tex) out.textures.insert(t);
         // Model-space LOD normal maps need no tangents (the mesh stays STATIC); everything else with a normal map
@@ -818,7 +826,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         auto bi = dark_of.find(bk);
         if (bi == dark_of.end()) {
             bi = dark_of.emplace(bk, (u16)batches.size()).first;
-            batches.push_back(Batch{batches[pg.batch].material, bk.second, {}, {}});
+            batches.push_back(Batch{batches[pg.batch].material, bk.second, {}, {}, batches[pg.batch].bb});
         }
         Batch &src = batches[pg.batch], &db = batches[bi->second]; // (push_back moved them)
         const u32 dbase = (u32)db.verts.size();
@@ -827,20 +835,20 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     }
 
     // ---- split + optimise
-    struct Sub { u16 mat; u16 subflags; std::vector<V> verts; std::vector<u32> idx; };
+    struct Sub { u16 mat; u16 subflags; std::vector<V> verts; std::vector<u32> idx; s32 bb = -1; };
     std::vector<Sub> subs;
     const u32 kMaxV = 65535;
     for (Batch &b : batches) {
         if (b.idx.empty()) continue;
         std::vector<u32> remap(b.verts.size(), 0xFFFFFFFFu);
-        Sub cur{b.material, b.subflags, {}, {}};
+        Sub cur{b.material, b.subflags, {}, {}, b.bb};
         std::vector<u32> touched;
         for (size_t i = 0; i + 2 < b.idx.size(); i += 3) {
             u32 need = 0;
             for (int k = 0; k < 3; k++) need += remap[b.idx[i + k]] == 0xFFFFFFFFu;
             if (cur.verts.size() + need > kMaxV) {
                 subs.push_back(std::move(cur));
-                cur = Sub{b.material, b.subflags, {}, {}};
+                cur = Sub{b.material, b.subflags, {}, {}, b.bb};
                 for (u32 t : touched) remap[t] = 0xFFFFFFFFu;
                 touched.clear();
             }
@@ -1125,6 +1133,56 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         h.reserved[1] = anim_off;
         for (const auto &v : mat_anim) st.matanim_materials += !v.empty();
     }
+    // [v1.10] billboard frames: one per billboard submesh, then the footer as the payload's last 16 bytes
+    std::vector<OskMeshBillboard> bbs;
+    for (size_t si = 0; si < subs.size(); si++) {
+        const Sub &sb = subs[si];
+        if (sb.bb < 0) continue;
+        const NifGeom &g = *bb_nodes[(size_t)sb.bb];
+        const f32 *m = g.billboard_xf;
+        OskMeshBillboard r{};
+        r.submesh = (u16)si;
+        r.nif_mode = (u8)std::min<u16>(g.billboard_mode, 255);
+        r.mode = (g.billboard_mode == 1 || g.billboard_mode == 5 || g.billboard_mode == 9) ? OSK_BILLBOARD_UP : OSK_BILLBOARD_FACE;
+        r.pivot[0] = m[3], r.pivot[1] = m[7], r.pivot[2] = m[11];
+        f32 ax[3][3], ext[3] = {0, 0, 0}, nsum[3] = {0, 0, 0};
+        for (int k = 0; k < 3; k++) {
+            f32 a[3] = {m[k], m[4 + k], m[8 + k]};
+            if (!norm3(a)) a[0] = k == 0, a[1] = k == 1, a[2] = k == 2;
+            std::memcpy(ax[k], a, sizeof a);
+        }
+        for (int k = 0; k < 3; k++) {  // the node's extent along each axis over every submesh of this node
+            f32 lo = 1e30f, hi = -1e30f;
+            for (const Sub &o : subs)
+                if (o.bb == sb.bb)
+                    for (const V &v : o.verts) {
+                        f32 d[3] = {v.p[0] - r.pivot[0], v.p[1] - r.pivot[1], v.p[2] - r.pivot[2]};
+                        f32 t = dot3(d, ax[k]);
+                        lo = std::min(lo, t), hi = std::max(hi, t);
+                        if (!k) for (int c = 0; c < 3; c++) nsum[c] += v.n[c];
+                    }
+            ext[k] = hi - lo;
+        }
+        int f = 0;
+        for (int k = 1; k < 3; k++)
+            if (ext[k] < ext[f] - 1e-4f) f = k;
+        f32 fa[3] = {ax[f][0], ax[f][1], ax[f][2]};
+        if (dot3(nsum, fa) < 0.f) for (int c = 0; c < 3; c++) fa[c] = -fa[c];
+        f32 ua[3] = {ax[f == 2 ? 1 : 2][0], ax[f == 2 ? 1 : 2][1], ax[f == 2 ? 1 : 2][2]};
+        f32 d = dot3(ua, fa);
+        for (int c = 0; c < 3; c++) ua[c] -= fa[c] * d;
+        if (!norm3(ua)) any_perp(fa, ua);
+        std::memcpy(r.facing, fa, sizeof fa);
+        std::memcpy(r.up, ua, sizeof ua);
+        bbs.push_back(r);
+        st.billboard_submeshes++;
+    }
+    u32 bb_off = 0;
+    if (!bbs.empty()) {
+        bb_off = total;
+        total = OSK_ALIGN_UP(total + (u32)(bbs.size() * sizeof(OskMeshBillboard)), 16u) + (u32)sizeof(OskMeshBillboardFooter);
+        h.flags |= OSK_MESH_F_BILLBOARDS;
+    }
     for (int k = 0; k < 3; k++) { h.pos_scale[k] = scale[k]; h.pos_bias[k] = bias[k]; }
     out.payload.assign(total, 0);
     u8 *P = out.payload.data();
@@ -1227,6 +1285,11 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     }
     if (cell_off) std::memcpy(P + cell_off, cell_table.data(), cell_table.size() * sizeof(OskMeshCellRange));
     if (anim_off) std::memcpy(P + anim_off, anim_table.data(), anim_table.size());
+    if (bb_off) {  // [v1.10]
+        std::memcpy(P + bb_off, bbs.data(), bbs.size() * sizeof(OskMeshBillboard));
+        OskMeshBillboardFooter ft{OSK_MESH_BILLBOARD_MAGIC, bb_off, (u32)bbs.size(), 0};
+        std::memcpy(P + total - sizeof ft, &ft, sizeof ft);
+    }
     std::memcpy(P, &h, sizeof h);
     std::memcpy(P + h.material_offset, mats.data(), sizeof(OskMaterial) * mats.size());
     out.materials = mats;
@@ -1274,6 +1337,16 @@ std::string validate_oskm(const u8 *p, size_t n) {
     }
     if ((h.flags & OSK_MESH_F_LODCELLS) && !osk_mesh_cell_table((const OskMeshHeader *)p, (u32)n))
         return "bad cell ranges";
+    if (h.flags & OSK_MESH_F_BILLBOARDS) {  // [v1.10]
+        u32 nb = 0;
+        const OskMeshBillboard *bb = osk_mesh_billboards((const OskMeshHeader *)p, (u32)n, &nb);
+        if (!bb) return "bad billboard table";
+        for (u32 i = 0; i < nb; i++) {
+            OskSubmesh sm;
+            std::memcpy(&sm, p + h.submesh_offset + bb[i].submesh * sizeof sm, sizeof sm);
+            if (!(sm.flags & OSK_SUBMESH_BILLBOARD)) return "billboard frame on a plain submesh";
+        }
+    }
     if (h.flags & OSK_MESH_F_LODS) {  // [v1.5]
         if (h.flags & OSK_MESH_F_SKINNED) return "lods on a skinned mesh";
         u32 to = h.reserved[0];

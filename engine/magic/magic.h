@@ -105,7 +105,13 @@ typedef struct OskMagicSpell {
     OskMagicLightDef hand_light;   /* casting light of the first applied effect */
     OskMagicLightDef effect_light; /* Light archetype: the LIGH placed on the caster */
     u32 sounds[OSK_MGEF_SND_COUNT];
+    /* issue #4: the game's own art for the first applied effect, osk_path_key of the models (0 none): casting art in the
+     * hand, the projectile's model, the impact set's model, the explosion's model. `art` (set by the app when it can
+     * draw them) turns magic_fx's stand-in glow off for this spell. */
+    u64 art_hand, art_proj, art_impact, art_expl;
+    u8 art;                  /* OSK_MAGIC_ART_* */
 } OskMagicSpell;
+enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
 
 typedef struct OskMagicShout {
     u32 form_id;
@@ -194,7 +200,7 @@ typedef struct OskMagicActive {
 
 typedef struct OskMagicProjectile {
     const OskMagicSpell *spell;
-    u8 live, kind, fx, pad;  /* kind: 0 missile, 1 cone wave */
+    u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor or the world (pos = there) */
     f32 pos[3], vel[3], dir[3], origin[3];
     f32 travelled, range, age;
     u32 hit_ids[OSK_MAGIC_WAVE_HITS];

@@ -16,6 +16,7 @@
 #include <osk/world.h>
 
 #include "asset/asset_shim.h"
+#include "world/billboard.h"
 #include "world/cull.h"
 #include "world/light_slots.h"
 #include "world/lod_select.h"
@@ -2061,9 +2062,21 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
         }
     }
     W.stats.refs_shaded += shade != 0;
+    u32 nbb = 0;
+    const OskMeshBillboard *bb = NULL;
     for (u32 i = 0; i < n; i++) {
+        const f32 *wi = world;
+        if (subs[i].billboard && v) { /* issue #4: flame cards, glows and haze planes turn to the camera */
+            if (!bb) bb = osk_res_mesh_billboards(m, &nbb);
+            f32 *bw = subs[i].billboard <= nbb ? (f32 *)osk_frame_alloc(12 * sizeof(f32), 16) : NULL;
+            if (bw) {
+                osk_billboard_world(bw, world, &bb[subs[i].billboard - 1], v->cam_pos, v->view + 4);
+                wi = bw;
+                W.stats.billboards++;
+            }
+        }
         if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,
-                       subs[i].submesh, subs[i].pass, world))
+                       subs[i].submesh, subs[i].pass, wi))
             return 1;
         out->items[out->count - 1].lod = lod;
         if (!lod) out->items[out->count - 1].dither_fade = dither_fade;
@@ -2882,7 +2895,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     OskWorldStats *st = &W.stats;
     st->cells_tested = st->cells_culled = st->cells_inside = st->cells_ring_hidden = 0;
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
-    st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = st->draws_emit = 0;
+    st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = st->draws_emit = st->billboards = 0;
     st->lod_cut_draws = 0;
     W.stats.refs_shaded = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;

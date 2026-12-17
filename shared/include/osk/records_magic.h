@@ -9,6 +9,7 @@
  *   'LIGH' lights (radius / colour for casting and Light effects, projectile lights)   OskRecLigh
  *   'ARTO' art objects (casting / hit / enchant art models) OskRecArto
  *   'EXPL' explosions                                       OskRecExpl
+ *   'IPDS' impact data sets: the impact model a spell or explosion leaves (optional table, 2026-12-17)  OskRecIpds
  * Strings are 'STRP' offsets. Effect lists use the ALCH/INGR entry layout (4 u32: MGEF form id, f32 magnitude bits,
  * u32 area, u32 duration seconds; EFID + EFIT, conditions not stored).
  * Field offsets name the source subrecord (UESP "Skyrim Mod:Mod File Format/<TYPE>", checked against Skyrim.esm by
@@ -234,6 +235,14 @@ typedef struct OskRecExpl {
     u32 flags;             /* DATA @44 (when present) */
 } OskRecExpl;              /* 64 B */
 
+/* IPDS (optional table, records.osk from 2026-12-17, issue #4): the impact (IPCT) model a set leaves on most materials
+ * (its PNAM pairs material -> IPCT; for magic sets they are nearly all one model). Drawn by the app where a spell lands. */
+typedef struct OskRecIpds {
+    u64 model_key;         /* osk_path_key(model), 0 none */
+    OskRecStr model;       /* the IPCT's MODL */
+    u32 materials;         /* PNAM pairs whose IPCT has this model */
+} OskRecIpds;              /* 16 B */
+
 /* ---------------- IMAD: imagespace modifiers (optional table, records.osk from 2026-12-13) ----------------
  * Key frames at normalized time 0..1 of `duration`. Only the tracks that change something are kept (a multiplier that
  * stays 1, an add that stays 0, a colour whose alpha stays 0 are dropped). Animatable (flags bit 0): the modifier plays
@@ -274,6 +283,7 @@ static_assert(sizeof(OskRecProj) == 72, "OskRecProj");
 static_assert(sizeof(OskRecLigh) == 64, "OskRecLigh");
 static_assert(sizeof(OskRecArto) == 16, "OskRecArto");
 static_assert(sizeof(OskRecExpl) == 64, "OskRecExpl");
+static_assert(sizeof(OskRecIpds) == 16, "OskRecIpds");
 #endif
 
 #endif

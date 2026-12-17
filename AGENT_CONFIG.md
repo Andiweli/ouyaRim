@@ -5,9 +5,9 @@ lead "Switch to SOLO/ECONOMY/PARALLEL/ULTRA mode", "Disable subagents", "Use max
 changes apply at the next safe scheduling boundary (running agents finish or checkpoint first).
 
 ```yaml
-execution_mode: SOLO
-parallel_agents: false  # user, 2026-12-11: "Switch to SOLO mode"
-max_concurrent_agents: 0
+execution_mode: ECONOMY
+parallel_agents: true   # user, 2026-12-17: "you can use up to 2 subagents"
+max_concurrent_agents: 2
 parallel_research: true
 parallel_implementation: true
 parallel_testing: true

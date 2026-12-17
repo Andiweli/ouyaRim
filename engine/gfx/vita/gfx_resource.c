@@ -99,6 +99,8 @@ typedef struct GfxMatAnimSlot {
     const void *ub;               /* block of frame `frame` (frame ring) */
     u32 frame;
     u16 track_count, next_free;   /* next_free: 1 + next free slot, 0 = end */
+    u8 own_clock;                 /* issue #4: osk_gfx_mesh_anim_time: `clock` instead of the global one */
+    f32 clock;
 } GfxMatAnimSlot;
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
 static u16 s_anim_free;           /* 1 + first free slot, 0 = none */
@@ -129,6 +131,8 @@ static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, cons
     a->ub = NULL;
     a->frame = 0;
     a->next_free = 0;
+    a->own_clock = 0;
+    a->clock = 0.f;
     s_anim_live++;
     return id;
 }
@@ -154,7 +158,7 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     if (!b) return fallback;
     f32 tmp[8][4]; /* built in cached memory, written to the uncached ring once */
     memcpy(tmp, a->base, sizeof tmp);
-    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, s_anim_clock);
+    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, a->own_clock ? a->clock : s_anim_clock);
     memcpy(b, tmp, sizeof tmp);
     a->ub = b;
     a->frame = g_gfx.frame;
@@ -1178,6 +1182,22 @@ void osk_gfx_set_water_types(const OskWaterHeader *table) {
 GfxMeshObj *gfx_mesh_get(OskGpuMesh h) {
     int i = gfx_handles_index(&s_mesh_h, h);
     return i < 0 ? NULL : &s_mesh[i];
+}
+
+/* issue #4: an effect model the game starts (dragon breath) runs its material animations (an AutoPlay sequence that fades
+ * in, holds, fades out: clamp cycle) from its own start, not on the world clock that leaves it at its last key. */
+void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds) {
+    GfxMeshObj *m = gfx_mesh_get(mesh);
+    if (!m) return;
+    for (u32 i = 0; i < m->sub_count; i++) {
+        const u16 id = m->subs[i].anim;
+        if (!id || id > GFX_MAX_MATANIM) continue;
+        GfxMatAnimSlot *a = &s_anim[id - 1];
+        const u8 own = seconds >= 0.f;
+        if (a->own_clock != own || a->clock != seconds) a->frame = 0; /* evaluated again this frame */
+        a->own_clock = own;
+        a->clock = own ? seconds : 0.f;
+    }
 }
 
 /* ---- textures -------------------------------------------------------------------------------- */

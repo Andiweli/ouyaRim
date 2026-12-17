@@ -263,6 +263,18 @@ static const OskAnimSetDesc kOskAnimSets[] = {
 #define OSK_DRAGON_CLIP_FLY_INHALE OSK_AS_P("dragon", "shout_flightinhale.hkx")
 #define OSK_DRAGON_CLIP_FLY_BREATH OSK_AS_P("dragon", "shout_flightexhaleflame.hkx")
 #define OSK_DRAGON_CLIP_APPROACH OSK_AS_P("dragon", "mtland45approach.hkx")
+/* a wall or rock perch (DragonPerchRockL02: Helgen's walls, issue #4) */
+#define OSK_DRAGON_CLIP_ROCK_IDLE OSK_AS_P("dragon", "special_perchrockl02idle.hkx")
+#define OSK_DRAGON_CLIP_ROCK_LAND OSK_AS_P("dragon", "mtlandvertical_rockl02.hkx")
+#define OSK_DRAGON_CLIP_ROCK_LEAVE OSK_AS_P("dragon", "mttakeoffvertical_rockl02.hkx")
+#define OSK_DRAGON_CLIP_ROCK_INHALE OSK_AS_P("dragon", "shout_rockl02inhale.hkx")
+#define OSK_DRAGON_CLIP_ROCK_FLAME OSK_AS_P("dragon", "shout_rockl02exhaleflame.hkx")
+/* a word wall perch (DragonPerchWordwall); the game has no word wall idle of its own: the generic perch idle */
+#define OSK_DRAGON_CLIP_WALL_IDLE OSK_AS_P("dragon", "special_perchidle.hkx")
+#define OSK_DRAGON_CLIP_WALL_LAND OSK_AS_P("dragon", "mtlandvertical_wordwall.hkx")
+#define OSK_DRAGON_CLIP_WALL_LEAVE OSK_AS_P("dragon", "mttakeoffvertical_wordwall.hkx")
+#define OSK_DRAGON_CLIP_WALL_INHALE OSK_AS_P("dragon", "shout_wordwallinhale.hkx")
+#define OSK_DRAGON_CLIP_WALL_FLAME OSK_AS_P("dragon", "shout_wordwallexhaleflame.hkx")
 #define OSK_DRAGON_CLIP_DEATH_AIR OSK_AS_P("dragon", "mtdeathintro.hkx")
 #define OSK_DRAGON_CLIP_BLEEDOUT OSK_AS_P("dragon", "ground_bleedoutidle.hkx")
 

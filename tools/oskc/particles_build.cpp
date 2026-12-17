@@ -136,6 +136,28 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
             out.points.insert(out.points.end(), {p[0], p[1], p[2], w});
         }
         std::memcpy(e.xform, place, sizeof e.xform);  // points are placed already; the frame only orients velocity
+        if (ps.mesh_velocity_type == 2) {
+            // NI_VELOCITY_USE_DIRECTION: the particles leave along the emitter's Emission Axis (declination spreads them
+            // about it), not along the frame's Z (issue #4: the dragon breath's flame array rose as a cloud). The frame's
+            // Z becomes the axis.
+            f32 a[3];
+            m34_dir(place, ps.mesh_axis, a);
+            const f32 l = len3(a);
+            if (l > 1e-6f) {
+                for (f32 &v : a) v /= l;
+                f32 h[3] = {0.f, 0.f, 1.f};
+                if (std::fabs(a[2]) > 0.9f) h[0] = 1.f, h[2] = 0.f;
+                f32 x[3] = {h[1] * a[2] - h[2] * a[1], h[2] * a[0] - h[0] * a[2], h[0] * a[1] - h[1] * a[0]};
+                const f32 lx = len3(x);
+                for (f32 &v : x) v /= lx;
+                const f32 y[3] = {a[1] * x[2] - a[2] * x[1], a[2] * x[0] - a[0] * x[2], a[0] * x[1] - a[1] * x[0]};
+                for (int r = 0; r < 3; r++) e.xform[r * 4 + 0] = x[r], e.xform[r * 4 + 1] = y[r], e.xform[r * 4 + 2] = a[r];
+            }
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "mesh emitter: along its emission axis (%.2f %.2f %.2f)", (double)ps.mesh_axis[0],
+                          (double)ps.mesh_axis[1], (double)ps.mesh_axis[2]);
+            out.notes.push_back(buf);
+        }
         e.point_count = (u32)take;
         if (ps.mesh_velocity_type != 2 && !(e.flags & OSK_PSYS_F_NORMALS)) out.notes.push_back("mesh emitter: velocity from declination (normals not kept)");
     }

@@ -105,7 +105,7 @@ double magic_effect_cost(double base_cost, double magnitude, double duration, bo
 void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector<world::Payload> &out,
                           std::map<std::string, int> &counts, std::string &rep, MagicStats *stats_out) {
     MagicStats st;
-    static const char *kTypes[] = {"SPEL", "MGEF", "ENCH", "SHOU", "WOOP", "PROJ", "LIGH", "ARTO", "EXPL"};
+    static const char *kTypes[] = {"SPEL", "MGEF", "ENCH", "SHOU", "WOOP", "PROJ", "LIGH", "ARTO", "EXPL", "IPDS", "IPCT"};
     std::unordered_map<u32, std::vector<const Record *>> by_type;
     for (const char *t : kTypes) by_type[tag(*(const char(*)[5])t)];
     for (const Record &r : lo.records()) {
@@ -411,6 +411,32 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         st.expl++;
     });
 
+    // ---- IPDS: the impact model most materials get (issue #4: spell impacts) ----
+    std::unordered_map<u32, std::string> ipct_model;
+    each("IPCT", [&](const Record &r, const RecordData &d, const std::string &) {
+        std::string m = d.zstring(tag("MODL"));
+        if (!m.empty()) ipct_model[r.form_id] = esm::normalize_asset_path(m, "meshes/");
+    });
+    TableB ipds(tag("IPDS"), sizeof(OskRecIpds));
+    each("IPDS", [&](const Record &r, const RecordData &d, const std::string &) {
+        std::map<std::string, u32> n;
+        for (const auto &x : d.subs())
+            if (x.type == tag("PNAM") && x.size >= 8) {
+                auto it = ipct_model.find(sink.ref(r, rd32(x.data + 4), "PNAM.impact"));
+                if (it != ipct_model.end()) n[it->second]++;
+            }
+        OskRecIpds e{};
+        const std::string *best = nullptr;
+        for (const auto &kv : n)
+            if (!best || kv.second > e.materials) best = &kv.first, e.materials = kv.second;
+        if (best) {
+            e.model_key = osk_path_key(best->c_str());
+            e.model = sink.strp(*best);
+        }
+        ipds.add(r.form_id, e);
+        st.ipds++;
+    });
+
     // ---- IMAD (imagespace modifiers: Apply / PopTo / ApplyCrossFade from scripts, magic effects, explosions) ----
     TableB imad(tag("IMAD"), sizeof(OskRecImad));
     int imad_n = 0, imad_keys = 0;
@@ -525,8 +551,9 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     push(ligh, "records:LIGH", st.ligh);
     push(arto, "records:ARTO", st.arto);
     push(expl, "records:EXPL", st.expl);
-    appendf(rep, "\nmagic (M1): SPEL %d, MGEF %d, ENCH %d, SHOU %d, WOOP %d, PROJ %d, LIGH %d, ARTO %d, EXPL %d\n", st.spel,
-            st.mgef, st.ench, st.shou, st.woop, st.proj, st.ligh, st.arto, st.expl);
+    push(ipds, "records:IPDS", st.ipds);
+    appendf(rep, "\nmagic (M1): SPEL %d, MGEF %d, ENCH %d, SHOU %d, WOOP %d, PROJ %d, LIGH %d, ARTO %d, EXPL %d, IPDS %d\n", st.spel,
+            st.mgef, st.ench, st.shou, st.woop, st.proj, st.ligh, st.arto, st.expl, st.ipds);
     appendf(rep, "  spell cost formula vs stored SPIT cost (auto-calc spells): %d / %d within +-1\n", st.cost_match,
             st.cost_checked);
     for (const auto &s : cost_samples) appendf(rep, "      differs: %s\n", s.c_str());

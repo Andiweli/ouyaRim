@@ -87,7 +87,7 @@ osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # from actors_static.osk with actors_static_tex.osk, not the copies in meshes.osk and textures.osk. Keep in step with the
 # engine: a mesh scanned from another copy than the game's is ignored at runtime ("atsolid.osk does not match").
 ATSOLID_LATE = """menu_meshes menu_textures menu_lock menu_lock_tex menu_books menu_books_tex menu_notes menu_notes_tex
-  stars_tex particles_tex actors actors_npc actors_npc_tex actors_static actors_static_tex arrows player_skin""".split()
+  stars_tex particles_tex magicfx magicfx_tex actors actors_npc actors_npc_tex actors_static actors_static_tex arrows player_skin""".split()
 
 
 def stage_outs(s, extra_voices=True):
@@ -118,7 +118,7 @@ def stage_outs(s, extra_voices=True):
         "chargen": "chargen.osk chargen_tex.osk",
         "audio": "sounds.osk music.osk voices.osk soundscape.osk",
         "doors": "doors.osk",
-        "effects": "emittance.osk snow.osk snow_tex.osk effpal.osk particles.osk particles_tex.osk",
+        "effects": "emittance.osk snow.osk snow_tex.osk effpal.osk particles.osk particles_tex.osk magicfx.osk magicfx_tex.osk",
         "worldmap": "worldmap.osk",
         "lodsnow": "lodsnow.osk",
         "occmesh": "occmesh.osk",
@@ -560,7 +560,14 @@ class Converter:
         self.publish("snow_tex.osk")
         self.run(self.t("osk-effpal"), "--data", D, "--out", self.o("effpal.osk.tmp"))
         self.publish("effpal.osk")
-        self.run(self.t("osk-particles"), "--data", D, "--out", self.o("particles.osk.tmp"))
+        # the effect models the game starts itself (engine/app/app.c FXM_*): dragon fire breath, its impact and burning
+        # ground, blood sprays; and every magic effect's art (--magic-art: hand, projectile, impact, explosion models,
+        # engine/app/app_magic.c) (issue #4)
+        fx = ["magic/magdragonfire01.nif", "magic/magdragonfrost01.nif", "effects/impacteffects/fxdragonfireimpact.nif", "effects/fxfire01new.nif",
+              "effects/impacteffects/bloodsprayimpact01.nif", "effects/impacteffects/bloodsprayalduinimpact.nif",
+              "effects/impacteffects/bloodspraylargeimpact01.nif", "effects/bloodspraydecap01.nif"]
+        self.run(self.t("osk-particles"), "--data", D, "--out", self.o("particles.osk.tmp"), "--magic-art",
+                 S + "/magic_models.txt", *[a for m in fx for a in ("--mesh", m)])
         self.publish("particles.osk")
         if not os.path.isfile(self.o("particles_textures_needed.txt")):
             self.echo("osk-particles wrote no texture list")
@@ -568,6 +575,20 @@ class Converter:
         self.run(self.t("osk-tex"), "--outdir", S, "--data", D, "--list", self.o("particles_textures_needed.txt"),
                  "--out", self.o("particles_tex.osk.tmp"), *self.th)
         self.publish("particles_tex.osk")
+        # the mesh parts of those models (glow cones, fireball cores, hand glows) and the textures no other pak has
+        self.write_lines(S + "/magicfx.txt", self.read_lines(S + "/magic_models.txt") + ["meshes/" + m for m in fx])
+        M = S + "/magicfx"
+        os.makedirs(M, exist_ok=True)
+        self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--out",
+                 self.o("magicfx.osk.tmp"), *self.th)
+        with open(M + "/tex_new.raw", "wb") as f:
+            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/textures_referenced.txt",
+                     self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)
+        self.write_lines(M + "/tex_new.txt", self.read_lines(M + "/tex_new.raw"))  # LF ends (Windows prints CRLF)
+        self.run(self.t("osk-tex"), "--outdir", M, "--data", D, "--list", M + "/tex_new.txt", "--out",
+                 self.o("magicfx_tex.osk.tmp"), *self.th)
+        self.publish("magicfx.osk")
+        self.publish("magicfx_tex.osk")
         self.rmtree(S)
 
     def stage_ui(self):

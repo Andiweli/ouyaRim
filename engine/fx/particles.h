@@ -98,6 +98,19 @@ const OskParticlesStats *osk_particles_stats(void);
  * live / drawn particles, estimated fill). */
 void osk_particles_log_slots(void);
 
+/* issue #4: effects started by gameplay: the particle systems of one NIF (a set of the OSPS table; osk-particles converts
+ * the spell, impact, breath and blood models the game spawns) at a transform the caller may move every frame. The
+ * effect's emitters start at once (one-shot bursts included, no prewarm); if the slots are full, the least seen ambient
+ * emitters give theirs up. duration > 0: births stop after that many seconds; <= 0: until osk_particles_fx_stop. Live
+ * particles always finish their life (they are in world space). Returns 0 when the model has no particles, the module is
+ * off, or there is no room. Main thread. */
+typedef u32 OskFxId;
+OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration);
+void osk_particles_fx_move(OskFxId id, const f32 world[12]);
+void osk_particles_fx_stop(OskFxId id);
+int osk_particles_fx_alive(OskFxId id); /* until its last particle is gone */
+int osk_particles_fx_has(u64 mesh_key);  /* the table has particles for this model */
+
 /* A second set of emitters for the one model a menu shows (OSK_PSYS_MENU_KEY_PATH): its own table and small pools. */
 OskResult osk_particles_menu_init(const void *payload, u32 size);
 void osk_particles_menu_shutdown(void);

@@ -140,6 +140,8 @@ struct NifGeom {
     bool under_particle_node = false; // ancestor is NiBSParticleNode / BSMasterParticleSystem
     bool billboard = false;          // ancestor is NiBillboardNode
     f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // that node -> object space
+    u16 billboard_mode = 0;          // its nif.xml BillboardMode (0 always face camera, 1 rotate about up, ...)
+    s32 billboard_node = -1;         // its block index
     std::string parent_name;         // direct parent node name
     std::string moving;              // the topmost of NifParseOptions::moving it hangs on, or is ("" = none)
     NifMaterial mat;

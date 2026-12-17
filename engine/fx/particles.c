@@ -43,7 +43,12 @@ typedef struct Cand {
     f32 prio;          /* last scan: dist over the set's size (activation / eviction order, small = first) */
     u16 slots;         /* active emitter slots */
     u8 enabled;
+    u8 fx;             /* issue #4: started by gameplay (osk_particles_fx_start), not a ref of a cell */
+    u8 fx_stop;        /* births stopped; removed once its particles are gone */
+    u32 fx_id;
+    f32 fx_left;       /* seconds until the births stop (<= 0 with fx_stop 0: until osk_particles_fx_stop) */
 } Cand;
+#define FX_CELL 0xFFFFFFFEu /* Cand.cell_id of gameplay effects */
 
 enum { TRAIL = 32, TRAIL_PARTS = 32, TRAIL_SLOTS = 2, TRAIL_TILES = 1024 };
 #define TRAIL_STEP (1.f / 15.f)
@@ -64,6 +69,8 @@ typedef struct Slot {
     u32 serial;
     f32 est_px;
     u8 visible, additive;
+    u8 stopped;        /* issue #4: no more births (a stopped gameplay effect) */
+    u8 fx;             /* issue #4: a gameplay effect's emitter: its own fill share (FX_BUDGET), never thinned */
     Particle *pt;
     Inst *inst;
     f32 (*trail)[TRAIL][3]; /* strips in a menu: each particle's way, newest first */
@@ -360,7 +367,7 @@ static void activate(u32 ci, u32 rng_seed) {
     const OskPsysSet *set = &P.sets[k->set];
     for (u32 j = 0; j < set->emitter_count; j++) {
         const OskPsysEmitter *e = &P.em[set->emitter_first + j];
-        if (e->flags & OSK_PSYS_F_BURST) continue; /* one-shot effects need their gameplay trigger */
+        if ((e->flags & OSK_PSYS_F_BURST) && !k->fx) continue; /* one-shot effects need their gameplay trigger */
         Slot *s = NULL;
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand < 0) { s = &P.slot[i]; break; }
@@ -369,6 +376,7 @@ static void activate(u32 ci, u32 rng_seed) {
         s->pt = P.pool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
         s->inst = P.ipool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
         s->cand = (s32)ci;
+        s->fx = k->fx;
         s->emitter = set->emitter_first + j;
         memcpy(s->W, k->world, sizeof s->W);
         m34_mul(s->E, s->W, e->xform);
@@ -400,7 +408,7 @@ static void activate(u32 ci, u32 rng_seed) {
         s->bound = k->radius;
         k->slots++;
         /* prewarm: the emitter has been running for a while when it comes into range */
-        f32 pw = e->life + 0.5f * e->life_var;
+        f32 pw = k->fx ? 0.f : e->life + 0.5f * e->life_var; /* a gameplay effect starts now */
         if (pw > P.cfg.prewarm_s) pw = P.cfg.prewarm_s;
         for (f32 t = 0.f; t < pw; t += 0.1f) {
             s->allow = s->cap - s->n;
@@ -438,6 +446,7 @@ static void scan(const f32 cam[3]) {
         k->dist = k->dist_c - (k->radius < 1024.f ? k->radius : 1024.f);
         if (k->dist < 0.f) k->dist = 0.f;
         k->prio = cand_prio(k);
+        if (k->fx) continue; /* gameplay effects own their slots from start to end */
         k->enabled = (u8)(s_enable_fn(k->cell_id, k->ref_index) != 0);
         if (k->slots && (!k->enabled || k->dist > R * 1.15f)) {
             for (u32 s = 0; s < P.cfg.max_emitters; s++)
@@ -458,7 +467,7 @@ static void scan(const f32 cam[3]) {
             f32 fd = P.cand[ci].prio + 256.f;
             for (u32 s = 0; s < P.cfg.max_emitters; s++) {
                 s32 c = P.slot[s].cand;
-                if (c >= 0 && P.cand[c].prio > fd) { fd = P.cand[c].prio; far = c; }
+                if (c >= 0 && !P.cand[c].fx && P.cand[c].prio > fd) { fd = P.cand[c].prio; far = c; }
             }
             if (far < 0) break;
             for (u32 s = 0; s < P.cfg.max_emitters; s++)
@@ -649,7 +658,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     s->births = s->deaths = 0;
     s->clock += dt;
     f32 tc = ctl_time(e, s->clock);
-    if (emitting(e, tc)) {
+    if (!s->stopped && emitting(e, tc)) {
         s->accum += birth_rate(e, tc) * s->rate_scale * s->lod_emit * (s->additive ? 1.f : P.cfg.birth_scale) * dt; /* flames keep their rate: few particles, a lower one flickers */
         u32 nb = (u32)s->accum;
         s->accum -= (f32)nb;
@@ -671,13 +680,15 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const f32 drag = e->drag > 0.f ? (e->drag < 0.99f ? powf(1.f - e->drag, 30.f * dt) : 0.f) : 1.f;
     const int sph = (e->flags & OSK_PSYS_F_SPHERICAL_GRAVITY) && e->gravity_sph != 0.f;
     const f32 turb = e->turbulence * s->scale;
-    const f32 cap_px = s->additive ? 2.f * P.cfg.max_px : P.cfg.max_px; /* a fire the player stands at is not cut down */
+    /* a fire the player stands at is not cut down; a gameplay effect in the first-person hand (40 units from the eye) keeps
+     * the plain cap (issue #4) */
+    const f32 cap_px = s->additive && !s->fx ? 2.f * P.cfg.max_px : P.cfg.max_px;
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
     const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
     u32 ni = 0, seen = 0;
     /* fill budget (the last frame's decision): only `keep` of a blended material's particles is drawn, each one denser */
     const MatMesh *mm = &P.mm[e->material];
-    const f32 keep = s->additive || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
+    const f32 keep = s->additive || s->fx || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
     int step = 0;
     if (s->trail) {
         s->trail_t += dt;
@@ -868,11 +879,17 @@ typedef struct Batch {
     u32 first, count; /* into the slot list sorted by (material, band) */
     u32 ninst;
     f32 dist_min, dist_sum, est_px;
-    u8 additive;
+    u8 additive, fx;
 } Batch;
+/* issue #4: what gameplay effects (dragon breath, impacts, blood) may fill, past the ambient budget: they last seconds, the
+ * game draws them whole, and a breath sprite near the camera alone is ~35k px (m3's ambient budget is 11.5k). ~120k px is
+ * m1.s whole budget (~0.7-1.6 ms PREDICTED, BENCHMARK_RESULTS T-PARTICLES); 200k lets a spell in the hand and a breath show
+ * together (their sprites keep the plain 96 px cap); beyond it they shrink, never thin out. */
+#define FX_BUDGET 200000.f
 
 static int slot_key_cmp(const void *a, const void *b) {
     const Slot *x = &P.slot[*(const u32 *)a], *y = &P.slot[*(const u32 *)b];
+    if (x->fx != y->fx) return x->fx < y->fx ? -1 : 1; /* gameplay effects last, in batches of their own */
     u32 mx = P.em[x->emitter].material, my = P.em[y->emitter].material;
     if (mx != my) return mx < my ? -1 : 1;
     u32 bx = (u32)(x->dist * (1.f / 1024.f)), by = (u32)(y->dist * (1.f / 1024.f));
@@ -960,6 +977,137 @@ void osk_particles_idle(void) {
     s_p = s_state;
 }
 
+/* ---------------------------------------------------------------- gameplay effects (issue #4) */
+static void remove_cand(u32 i) {
+    for (u32 k = 0; k < P.cfg.max_emitters; k++)
+        if (P.slot[k].cand == (s32)i) free_slot(&P.slot[k]);
+    u32 last = --P.ncand;
+    if (i != last) {
+        P.cand[i] = P.cand[last];
+        for (u32 k = 0; k < P.cfg.max_emitters; k++)
+            if (P.slot[k].cand == (s32)last) P.slot[k].cand = (s32)i;
+    }
+}
+static s32 fx_find(OskFxId id) {
+    if (!id) return -1;
+    for (u32 i = 0; i < P.ncand; i++)
+        if (P.cand[i].fx && P.cand[i].fx_id == id) return (s32)i;
+    return -1;
+}
+static void fx_stop_cand(Cand *k) {
+    k->fx_stop = 1;
+    for (u32 s = 0; s < P.cfg.max_emitters; s++)
+        if (P.slot[s].cand == (s32)(k - P.cand)) P.slot[s].stopped = 1;
+}
+static void fx_update(f32 dt) {
+    for (u32 i = 0; i < P.ncand;) {
+        Cand *k = &P.cand[i];
+        if (!k->fx) { i++; continue; }
+        if (!k->fx_stop && k->fx_left > 0.f && (k->fx_left -= dt) <= 0.f) fx_stop_cand(k);
+        u32 live = 0;
+        for (u32 s = 0; s < P.cfg.max_emitters; s++)
+            if (P.slot[s].cand == (s32)i) live += P.slot[s].n;
+        if ((k->fx_stop && !live) || !k->slots) { remove_cand(i); continue; } /* done, or it got no slot at all */
+        i++;
+    }
+}
+static int set_find(u64 key) {
+    u32 lo = 0, hi = P.h ? P.h->set_count : 0;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (P.sets[mid].mesh_key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return P.h && lo < P.h->set_count && P.sets[lo].mesh_key == key ? (int)lo : -1;
+}
+int osk_particles_fx_has(u64 mesh_key) { return P.ok && s_p == s_state && set_find(mesh_key) >= 0; }
+
+OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration) {
+    State *saved = s_p;
+    s_p = s_state;
+    OskFxId id = 0;
+    int si = P.ok && P.enabled && world ? set_find(mesh_key) : -1;
+    if (si >= 0 && P.ncand < P.cfg.max_candidates) {
+        const OskPsysSet *set = &P.sets[si];
+        u32 nfree = 0;
+        for (u32 s = 0; s < P.cfg.max_emitters; s++) nfree += P.slot[s].cand < 0;
+        while (nfree < set->emitter_count) { /* a gameplay effect is seen now: take the least seen ambient emitters' slots */
+            s32 far = -1;
+            f32 fd = -1.f;
+            for (u32 s = 0; s < P.cfg.max_emitters; s++) {
+                s32 c = P.slot[s].cand;
+                if (c >= 0 && !P.cand[c].fx && P.cand[c].prio > fd) { fd = P.cand[c].prio; far = c; }
+            }
+            if (far < 0) break;
+            for (u32 s = 0; s < P.cfg.max_emitters; s++)
+                if (P.slot[s].cand == far) { free_slot(&P.slot[s]); nfree++; }
+            P.rescan = 1;
+        }
+        static u32 s_fx_serial;
+        Cand *k = &P.cand[P.ncand++];
+        memset(k, 0, sizeof *k);
+        k->cell_id = FX_CELL;
+        k->fx = 1;
+        k->fx_id = id = ++s_fx_serial ? s_fx_serial : ++s_fx_serial;
+        k->ref_index = id;
+        k->form_id = id;
+        k->set = (u32)si;
+        k->fx_left = duration;
+        memcpy(k->world, world, sizeof k->world);
+        k->scale = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]);
+        m34_point(world, set->sphere, k->center);
+        k->radius = set->sphere[3] * k->scale;
+        k->enabled = 1;
+        activate(P.ncand - 1, P.frame * 0x27D4EB2Du + id * 0x9E3779B1u);
+        if (!P.cand[P.ncand - 1].slots) { /* nothing it could emit */
+            P.ncand--;
+            id = 0;
+        }
+    }
+    s_p = saved;
+    return id;
+}
+
+void osk_particles_fx_move(OskFxId id, const f32 world[12]) {
+    State *saved = s_p;
+    s_p = s_state;
+    s32 ci = world ? fx_find(id) : -1;
+    if (ci >= 0) {
+        Cand *k = &P.cand[ci];
+        memcpy(k->world, world, sizeof k->world);
+        const OskPsysSet *set = &P.sets[k->set];
+        m34_point(world, set->sphere, k->center);
+        for (u32 i = 0; i < P.cfg.max_emitters; i++) {
+            Slot *s = &P.slot[i];
+            if (s->cand != ci) continue;
+            const OskPsysEmitter *e = &P.em[s->emitter];
+            memcpy(s->W, world, sizeof s->W);
+            m34_mul(s->E, s->W, e->xform);
+            if (!(e->flags & OSK_PSYS_F_GRAVITY_WORLD)) {
+                m34_dir(s->W, e->gravity, s->grav);
+                m34_point(s->W, e->gravity_center, s->gcenter);
+            }
+        }
+    }
+    s_p = saved;
+}
+
+void osk_particles_fx_stop(OskFxId id) {
+    State *saved = s_p;
+    s_p = s_state;
+    s32 ci = fx_find(id);
+    if (ci >= 0) fx_stop_cand(&P.cand[ci]);
+    s_p = saved;
+}
+
+int osk_particles_fx_alive(OskFxId id) {
+    State *saved = s_p;
+    s_p = s_state;
+    int r = fx_find(id) >= 0;
+    s_p = saved;
+    return r;
+}
+
 u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     P.st.live = P.st.drawn = P.st.draws = P.st.dropped_budget = P.st.shrunk = P.st.visible = P.st.births = P.st.deaths = 0;
     P.st.est_px = 0.f;
@@ -973,6 +1121,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
     u64 t0 = osk_time_us();
+    if (!MENU) fx_update(dt);
     if (!MENU && (P.rescan || (P.frame % P.cfg.scan_frames) == 0)) {
         P.rescan = 0;
         scan(v->cam_pos);
@@ -1059,6 +1208,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         b->count = j - i;
         b->dist_min = 1e30f;
         b->additive = s0->additive;
+        b->fx = s0->fx;
         for (u32 k = i; k < j; k++) {
             const Slot *s = &P.slot[list[k]];
             b->ninst += s->ninst;
@@ -1070,18 +1220,22 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     }
     const f32 budget = P.cfg.fill_budget_px;
     f32 fit[2] = {1.f, 1.f}; /* blended, additive */
-    if (budget > 0.f && nb) {
+    u32 nb0 = nb; /* the ambient batches; gameplay effects' after them (slot_key_cmp) */
+    f32 fx_px = 0.f, fx_fit = 1.f;
+    while (nb0 && bt[nb0 - 1].fx) fx_px += bt[--nb0].est_px;
+    if (fx_px > FX_BUDGET) fx_fit = sqrtf(FX_BUDGET / fx_px);
+    if (budget > 0.f && nb0) {
         MatCost *mc = (MatCost *)osk_frame_alloc(nb * sizeof(MatCost), 8);
         if (!mc) return 0;
         u32 nm = 0;
         const f32 k = dt < 0.5f ? dt * 2.f : 1.f;
-        for (u32 i = 0; i < nb;) { /* batches are sorted by material */
+        for (u32 i = 0; i < nb0;) { /* batches are sorted by material */
             MatCost *c = &mc[nm++];
             memset(c, 0, sizeof *c);
             c->material = bt[i].material;
             c->first = i;
             c->additive = bt[i].additive;
-            for (; i < nb && bt[i].material == c->material; i++) c->est += bt[i].est_px;
+            for (; i < nb0 && bt[i].material == c->material; i++) c->est += bt[i].est_px;
             c->count = i - c->first;
             MatMesh *m = &P.mm[c->material];
             if (m->budget_frame + 1 != P.frame) m->cost = c->est, m->scale = -1.f;
@@ -1113,7 +1267,8 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     for (u32 bi = 0; bi < nb; bi++) {
         Batch *b = &bt[bi];
         f32 shrink = 1.f;
-        if (budget > 0.f) {
+        if (b->fx) shrink = fx_fit;
+        else if (budget > 0.f) {
             const f32 scale = P.mm[b->material].scale;
             shrink = fit[b->additive != 0] * (b->additive ? scale : 1.f);
             if (scale < (b->additive ? 0.05f : 0.01f)) { P.st.dropped_budget++; continue; }

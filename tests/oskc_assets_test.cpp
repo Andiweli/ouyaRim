@@ -801,6 +801,10 @@ static s32 add_node(NifBuilder &nb, const std::string &type, const std::string &
     n.u32_((u32)ch.size());
     for (s32 c : ch) n.s32_(c);
     n.u32_(0);
+    if (type == "NiBillboardNode") { // Billboard Mode (u16, since 10.1.0.0): 1 ROTATE_ABOUT_UP
+        n.b.push_back(1);
+        n.b.push_back(0);
+    }
     return nb.add(type, n);
 }
 
@@ -902,6 +906,9 @@ static void test_v13_materials() {
             CHECK(sm.flags == OSK_SUBMESH_ANIMATED);
         } else if (sm.flags & OSK_SUBMESH_BILLBOARD) {
             seen |= 8;
+            u32 nbb = 0; // issue #4: the billboard table names it, about-up (NIF mode 1), pivot at the node
+            const OskMeshBillboard *bb = osk_mesh_billboards((const OskMeshHeader *)mr.payload.data(), (u32)mr.payload.size(), &nbb);
+            CHECK(bb && nbb == 1 && bb[0].submesh == (u16)(&sm - subs.data()) && bb[0].mode == OSK_BILLBOARD_UP && bb[0].nif_mode == 1);
         } else if (m.diffuse_key == osk_path_key("textures/clutter/test/door.dds")) {
             seen |= 16;
             CHECK(sm.flags == 0);  // sequence manager only: not ANIMATED

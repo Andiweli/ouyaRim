@@ -149,8 +149,9 @@ static u32 play(OskMagic *m, u32 sndr, const f32 pos[3], int loop) {
     return m->hooks.sound(m->hooks.user, sndr, pos, loop);
 }
 
-static void flash(OskMagic *m, u8 fx, const f32 pos[3]) {
-    if (fx >= OSK_MAGIC_FX_COUNT) return;
+static void flash(OskMagic *m, const OskMagicSpell *s, const f32 pos[3]) {
+    const u8 fx = s->fx;
+    if (fx >= OSK_MAGIC_FX_COUNT || (s->art & OSK_MAGIC_ART_ON)) return; /* the app draws the spell's own impact */
     m->flash[fx] = 1;
     memcpy(m->flash_pos[fx], pos, sizeof m->flash_pos[fx]);
 }
@@ -371,7 +372,7 @@ static void cast_release(OskMagic *m, OskMagicCaster *c, const OskMagicFrameIn *
     if (m->hooks.cast) m->hooks.cast(m->hooks.user, s->form_id); /* T-QUEST5 */
     if (s->delivery == OSK_DELIVERY_SELF) {
         osk_magic_apply_spell(m, s, 0, 1.f, in->caster_pos, NULL, 1);
-        flash(m, s->fx, c->origin);
+        flash(m, s, c->origin);
         return;
     }
     u16 t = s->proj.form ? s->proj.type : 0;
@@ -386,7 +387,7 @@ static void cast_release(OskMagic *m, OskMagicCaster *c, const OskMagicFrameIn *
             f32 hp[3];
             madd(hp, c->origin, c->dir, d);
             osk_magic_apply_spell(m, s, m->cap_ids[i], 1.f, hp, c->dir, 1);
-            flash(m, s->fx, hp);
+            flash(m, s, hp);
         }
         c->stream_len = d;
     }
@@ -412,7 +413,7 @@ static void cast_concentrate(OskMagic *m, OskMagicCaster *c, const OskMagicFrame
         madd(hp, c->origin, c->dir, d);
         u32 id = m->cap_ids[i];
         osk_magic_apply_spell(m, s, id, in->dt, hp, c->dir, id != c->last_target);
-        if (id != c->last_target) flash(m, s->fx, hp);
+        if (id != c->last_target) flash(m, s, hp);
         c->last_target = id;
     } else {
         c->last_target = 0;
@@ -593,9 +594,10 @@ static void update_projectiles(OskMagic *m, f32 dt) {
                 m->st.projectile_hits++;
             }
             play(m, s->sounds[OSK_MGEF_SND_HIT], hp, 0);
-            flash(m, p->fx, hp);
+            flash(m, s, hp);
             memcpy(p->pos, hp, sizeof p->pos);
             p->live = 0;
+            p->struck = 1;
             continue;
         }
         madd(p->pos, p->pos, p->dir, step);

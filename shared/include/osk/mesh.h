@@ -343,6 +343,59 @@ OSK_STATIC_ASSERT(sizeof(OskMeshCellRange) == 68, "OskMeshCellRange size");
  * Unsupported controlled variables (refraction strength, environment map scale) are dropped by the converter and
  * counted in its report. */
 #define OSK_MESH_F_MATANIM 0x0004u   /* OskMeshHeader.flags: reserved[1] = OskMatAnimTable offset */
+/* ---- [v1.10] camera-facing billboards (issue #4, 2026-12-17) ----
+ * Shapes under a NiBillboardNode (fire flame cards, glows, smoke planes, light shafts) turn to the camera in Skyrim; the
+ * geometry is stored at the node's rest transform (OSK_SUBMESH_BILLBOARD). Since v1.10 the converter puts the shapes of
+ * each billboard node in submeshes of their own and records the node's frame, so a renderer can turn them:
+ *   OskMeshHeader.flags & OSK_MESH_F_BILLBOARDS => the LAST 16 bytes of the payload are an OskMeshBillboardFooter; its
+ *   offset (16-byte aligned) points to OskMeshBillboard[count], sorted by submesh, one per billboard submesh.
+ * The footer needs no header slot (reserved[0..1] are taken), so it combines with every other table. Readers that do not
+ * know the flag draw the shapes at rest, as before.
+ * Turning (object space, about `pivot`; R maps the rest frame to the turned one; the stored vertices are already in object
+ * space, so the draw's matrix becomes world * T(pivot) * R * T(-pivot)):
+ *   OSK_BILLBOARD_FACE      (ALWAYS_FACE_CAMERA 0, RIGID_FACE_CAMERA 2, ALWAYS_FACE_CENTER 3, RIGID_FACE_CENTER 4):
+ *                           `facing` turns to the camera, `up` stays as close to the camera's up as it can.
+ *   OSK_BILLBOARD_UP        (ROTATE_ABOUT_UP 1, BSROTATE_ABOUT_UP 5, 9): a turn about the world's vertical (Skyrim's
+ *                           flames stay upright) that brings `facing`'s horizontal part to the camera's.
+ * `facing` is the node axis along which its shapes are thinnest, signed like their mean normal (effect cards are flat);
+ * `up` is the node's Z (Y when Z is the facing axis), made orthogonal to `facing`. */
+#define OSK_MESH_F_BILLBOARDS 0x0010u
+#define OSK_MESH_BILLBOARD_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
+enum { OSK_BILLBOARD_FACE = 0, OSK_BILLBOARD_UP = 1 };
+
+typedef struct OskMeshBillboard {
+    u16 submesh;        /* index into OskSubmesh[] (OSK_SUBMESH_BILLBOARD set) */
+    u8 mode;            /* OSK_BILLBOARD_* */
+    u8 nif_mode;        /* the NIF's BillboardMode (information) */
+    f32 pivot[3];       /* node origin, object space */
+    f32 facing[3];      /* unit, object space */
+    f32 up[3];          /* unit, object space, orthogonal to facing */
+} OskMeshBillboard;     /* 40 B */
+OSK_STATIC_ASSERT(sizeof(OskMeshBillboard) == 40, "OskMeshBillboard size");
+
+typedef struct OskMeshBillboardFooter {
+    u32 magic;          /* OSK_MESH_BILLBOARD_MAGIC */
+    u32 offset;         /* payload offset of OskMeshBillboard[count] */
+    u32 count;
+    u32 reserved;
+} OskMeshBillboardFooter; /* 16 B, the last bytes of the payload */
+OSK_STATIC_ASSERT(sizeof(OskMeshBillboardFooter) == 16, "OskMeshBillboardFooter size");
+
+/* Validated billboard table of an OSKM payload of `size` bytes (NULL when absent or malformed), count in *n. */
+static inline const OskMeshBillboard *osk_mesh_billboards(const OskMeshHeader *h, u32 size, u32 *n) {
+    *n = 0;
+    if (!(h->flags & OSK_MESH_F_BILLBOARDS) || size < sizeof *h + sizeof(OskMeshBillboardFooter)) return 0;
+    const OskMeshBillboardFooter *f = (const OskMeshBillboardFooter *)((const u8 *)h + size - sizeof *f);
+    if (f->magic != OSK_MESH_BILLBOARD_MAGIC || (f->offset & 15u) || !f->count ||
+        (u64)f->offset + (u64)f->count * sizeof(OskMeshBillboard) > size - sizeof *f)
+        return 0;
+    const OskMeshBillboard *b = (const OskMeshBillboard *)((const u8 *)h + f->offset);
+    for (u32 i = 0; i < f->count; i++)
+        if (b[i].submesh >= h->submesh_count) return 0;
+    *n = f->count;
+    return b;
+}
+
 /* OskMeshHeader.flags, RUNTIME ONLY (T-ACTORLOD, never stored by a converter): reserved[1] = payload offset of the
  * OskMeshLodTable of the attached osk/actorlod.h sidecar entry of a skinned mesh. */
 #define OSK_MESH_F_ACTORLOD 0x0100u
