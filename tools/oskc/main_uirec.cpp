@@ -166,25 +166,20 @@ void inv_marker(const Model &m, OskRecInvm &x) {
     }
 }
 
-/* A weapon's scabbard: the submeshes whose material only its shapes have. */
+/* A weapon's scabbard: the submeshes made of its Scb* shapes (the mesh builder keeps them apart from the blade, whose
+   material they mostly share). */
 u32 scabbard(const oska::NifFile &nif, const std::string &path) {
-    auto is = [](const oska::NifGeom &g) { return !strncasecmp(g.name.c_str(), "scb", 3); };
-    if (std::none_of(nif.geoms.begin(), nif.geoms.end(), is)) return 0;
+    if (std::none_of(nif.geoms.begin(), nif.geoms.end(),
+                     [](const oska::NifGeom &g) { return !strncasecmp(g.name.c_str(), "scb", 3); }))
+        return 0;
     oska::MeshOptions mo;
     mo.lod_levels = 0;
-    oska::MeshResult all, bare;
-    oska::NifFile cut = nif;
+    oska::MeshResult all;
     std::string err;
-    cut.geoms.erase(std::remove_if(cut.geoms.begin(), cut.geoms.end(), is), cut.geoms.end());
-    if (!oska::build_mesh(nif, path, mo, all, err) || !oska::build_mesh(cut, path, mo, bare, err)) return 0;
-    const OskMeshHeader *h = (const OskMeshHeader *)all.payload.data(), *c = (const OskMeshHeader *)bare.payload.data();
-    const OskSubmesh *sm = (const OskSubmesh *)(all.payload.data() + h->submesh_offset);
-    const OskMaterial *ma = (const OskMaterial *)(all.payload.data() + h->material_offset);
-    const OskMaterial *mb = (const OskMaterial *)(bare.payload.data() + c->material_offset);
+    if (!oska::build_mesh(nif, path, mo, all, err)) return 0;
     u32 hide = 0;
-    for (u32 k = 0; k < h->submesh_count && k < 32; k++)
-        if (std::none_of(mb, mb + c->material_count, [&](const OskMaterial &m) { return !std::memcmp(&m, &ma[sm[k].material], sizeof m); }))
-            hide |= 1u << k;
+    for (size_t k = 0; k < all.sub_scabbard.size() && k < 32; k++)
+        if (all.sub_scabbard[k]) hide |= 1u << k;
     return hide;
 }
 

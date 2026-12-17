@@ -122,6 +122,7 @@ struct MeshResult {
     std::vector<u8> payload;
     std::set<std::string> textures;  // normalised texture paths referenced by materials
     std::vector<OskMaterial> materials;
+    std::vector<u8> sub_scabbard;    // per submesh: 1 = made of a weapon's Scb* shapes
     MeshStats stats;
 };
 

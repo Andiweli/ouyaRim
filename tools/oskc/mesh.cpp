@@ -4,6 +4,7 @@
 
 #include "util.h"
 
+#include <strings.h>
 #include <unordered_map>
 #include <vector>
 #include <osk/hash.h>
@@ -92,6 +93,7 @@ struct Batch {
     std::vector<V> verts;
     std::vector<u32> idx;
     s32 bb = -1;   // [v1.10] billboard node (index into the mesh's billboard list), -1 = none
+    bool scb = false;  // a weapon's scabbard (Scb* shapes): kept apart from the blade (MeshResult::sub_scabbard)
 };
 
 void sphere_of(const V *v, size_t n, const f32 *mn_in, const f32 *mx_in, f32 *out) {
@@ -798,11 +800,14 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
                 if (bb_nodes[k]->billboard_node == g.billboard_node) bb = (s32)k;
             if (bb < 0 && bb_nodes.size() < 0x7FFF) bb = (s32)bb_nodes.size(), bb_nodes.push_back(&g);
         }
-        auto bk = std::make_tuple(mi, subflags, (u16)(parts ? pend.size() : bb >= 0 ? 0x8000u | (u32)bb : 0u));
+        // a weapon's scabbard shares the blade's material: its own batch, so a drawn blade can leave it on the sheath
+        const bool scb = !lod && !strncasecmp(g.name.c_str(), "scb", 3);
+        auto bk = std::make_tuple(mi, subflags,
+                                  (u16)(parts ? pend.size() : bb >= 0 ? 0x8000u | (u32)bb : scb ? 0x4000u : 0u));
         auto bi = batch_of.find(bk);
         if (bi == batch_of.end()) {
             bi = batch_of.emplace(bk, (u16)batches.size()).first;
-            batches.push_back(Batch{mi, subflags, {}, {}, bb});
+            batches.push_back(Batch{mi, subflags, {}, {}, bb, scb});
         }
         for (auto &t : tex) out.textures.insert(t);
         // Model-space LOD normal maps need no tangents (the mesh stays STATIC); everything else with a normal map
@@ -909,7 +914,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         auto bi = dark_of.find(bk);
         if (bi == dark_of.end()) {
             bi = dark_of.emplace(bk, (u16)batches.size()).first;
-            batches.push_back(Batch{batches[pg.batch].material, bk.second, {}, {}, batches[pg.batch].bb});
+            batches.push_back(Batch{batches[pg.batch].material, bk.second, {}, {}, batches[pg.batch].bb,
+                                    batches[pg.batch].scb});
         }
         Batch &src = batches[pg.batch], &db = batches[bi->second]; // (push_back moved them)
         const u32 dbase = (u32)db.verts.size();
@@ -918,20 +924,20 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     }
 
     // ---- split + optimise
-    struct Sub { u16 mat; u16 subflags; std::vector<V> verts; std::vector<u32> idx; s32 bb = -1; };
+    struct Sub { u16 mat; u16 subflags; std::vector<V> verts; std::vector<u32> idx; s32 bb = -1; bool scb = false; };
     std::vector<Sub> subs;
     const u32 kMaxV = 65535;
     for (Batch &b : batches) {
         if (b.idx.empty()) continue;
         std::vector<u32> remap(b.verts.size(), 0xFFFFFFFFu);
-        Sub cur{b.material, b.subflags, {}, {}, b.bb};
+        Sub cur{b.material, b.subflags, {}, {}, b.bb, b.scb};
         std::vector<u32> touched;
         for (size_t i = 0; i + 2 < b.idx.size(); i += 3) {
             u32 need = 0;
             for (int k = 0; k < 3; k++) need += remap[b.idx[i + k]] == 0xFFFFFFFFu;
             if (cur.verts.size() + need > kMaxV) {
                 subs.push_back(std::move(cur));
-                cur = Sub{b.material, b.subflags, {}, {}, b.bb};
+                cur = Sub{b.material, b.subflags, {}, {}, b.bb, b.scb};
                 for (u32 t : touched) remap[t] = 0xFFFFFFFFu;
                 touched.clear();
             }
@@ -1463,6 +1469,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     std::memcpy(P, &h, sizeof h);
     std::memcpy(P + h.material_offset, mats.data(), sizeof(OskMaterial) * mats.size());
     out.materials = mats;
+    out.sub_scabbard.clear();
+    for (const Sub &sb : subs) out.sub_scabbard.push_back(sb.scb);
     st.submeshes = (u32)subs.size();
     st.materials = (u32)mats.size();
     st.vertices = (u32)total_v;
