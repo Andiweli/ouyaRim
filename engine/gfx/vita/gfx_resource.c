@@ -169,6 +169,7 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
 /* T-CHARS2 A/B (mesh.h [v1.8]): ux0:data/opensk/gfx_skinss_off draws skin with the T-CHARS programs (no soft light /
  * specular), gfx_eyeenv_off draws eyes without the cube map. Read before any mesh is created. */
 u32 g_gfx_actorshade_flags;
+u32 g_gfx_skin_compact_off; /* A/B: ux0:data/opensk/gfx_skin_compact_off = every skinned draw uses the full palette program */
 void gfx_actorshade_init(void) {
     SceIoStat st;
     g_gfx_actorshade_flags = 0;
@@ -176,6 +177,8 @@ void gfx_actorshade_init(void) {
     if (sceIoGetstat("ux0:data/opensk/gfx_eyeenv_off", &st) >= 0) g_gfx_actorshade_flags |= OSK_GFX_ACTORSHADE_NO_EYE;
     s_glowmap_off = sceIoGetstat("ux0:data/opensk/gfx_glowmap_off", &st) >= 0;
     GFX_LOGI("T-INTROVIS glow maps %s", s_glowmap_off ? "OFF (gfx_glowmap_off)" : "on");
+    g_gfx_skin_compact_off = sceIoGetstat("ux0:data/opensk/gfx_skin_compact_off", &st) >= 0;
+    GFX_LOGI("compact 1/4/24-bone skinning %s", g_gfx_skin_compact_off ? "OFF (gfx_skin_compact_off)" : "on");
     s_hairnm_off = sceIoGetstat("ux0:data/opensk/gfx_hairnm_off", &st) >= 0;
     GFX_LOGI("T-CHARS3 normal-mapped hair tint %s", s_hairnm_off ? "OFF (gfx_hairnm_off)" : "on");
     GFX_LOGI("T-CHARS2 skin soft light + specular %s, eye env map %s",

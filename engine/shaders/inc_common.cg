@@ -228,7 +228,27 @@ uniform float4 uBones[OSK_SKIN_MAX_BONES * 3];
 
 void osk_skin_rows(float4 aBones, float4 aWeights, out float4 r0, out float4 r1, out float4 r2)
 {
+#if OSK_SKIN_MAX_BONES == 1
+    /* one bone: every vertex is all its (no index at all) */
+    r0 = uBones[0];
+    r1 = uBones[1];
+    r2 = uBones[2];
+#elif OSK_SKIN_MAX_BONES <= 4
+    /* Up to 4 bones: each palette slot's share of the vertex by comparison, not by indexing uBones with a vertex
+     * attribute. A small palette lives in secondary attribute registers, and an index into them is an indexed
+     * register read, which Vita3K's USSE translator gets wrong (spikes from heads, hair and hands); the full palette
+     * is read from memory and is unaffected. Unused slots of a palette are written as zeros (gfx_submit). */
 #ifdef OSK_SKIN_W2
+    const float4 bx = aBones.xxxx, by = aBones.yyyy;
+    const float4 w = (float4)(bx == float4(0.0, 1.0, 2.0, 3.0)) * aWeights.x + (float4)(by == float4(0.0, 1.0, 2.0, 3.0)) * aWeights.y;
+#else
+    const float4 w = float4(dot((float4)(aBones == float4(0.0, 0.0, 0.0, 0.0)), aWeights), dot((float4)(aBones == float4(1.0, 1.0, 1.0, 1.0)), aWeights),
+                            dot((float4)(aBones == float4(2.0, 2.0, 2.0, 2.0)), aWeights), dot((float4)(aBones == float4(3.0, 3.0, 3.0, 3.0)), aWeights));
+#endif
+    r0 = uBones[0] * w.x + uBones[3] * w.y + uBones[6] * w.z + uBones[9] * w.w;
+    r1 = uBones[1] * w.x + uBones[4] * w.y + uBones[7] * w.z + uBones[10] * w.w;
+    r2 = uBones[2] * w.x + uBones[5] * w.y + uBones[8] * w.z + uBones[11] * w.w;
+#elif defined(OSK_SKIN_W2)
     int2 i = (int2)aBones.xy * 3;
     r0 = uBones[i.x] * aWeights.x + uBones[i.y] * aWeights.y;
     r1 = uBones[i.x + 1] * aWeights.x + uBones[i.y + 1] * aWeights.y;
