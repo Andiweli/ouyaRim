@@ -3273,6 +3273,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.grounded = A.player.grounded || A.player.wedged;
     bf.jumped = A.player.jumped;
     bf.sprinting = A.player.sprinting;
+    bf.sneaking = A.player.sneaking; /* issue #4: the crouched clips in the third person */
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     bf.weapon_drawn = CB.pc.weapon_drawn;
     memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
