@@ -90,13 +90,6 @@ void app_phys_init(void) {
     M.payload = load_payload(osk_path_key(OSK_PHYSICS_KEY_PATH), &M.size);
     M.ok = M.payload && osk_phys_set_table(M.payload, M.size);
     osk_phys_set_impact_fn(impact, NULL);
-    { /* what the clock costs here (it is read per frame by the stats) */
-        const u64 a = osk_time_us();
-        u64 x = 0;
-        for (int i = 0; i < 1000; i++) x += osk_time_us();
-        const u64 b = osk_time_us();
-        OSK_LOGI("physics: the clock costs %.2f us a read (%u)", (double)(b - a) / 1000.0, (unsigned)(x & 1u));
-    }
     if (M.ok) OSK_LOGI("physics: %u movable meshes (%u KB)", (unsigned)osk_phys_def_count(), (unsigned)(M.size >> 10));
     else {
         OSK_LOGW("physics: no physics.osk, loose things stay where they are placed");
@@ -104,6 +97,8 @@ void app_phys_init(void) {
         M.payload = NULL;
     }
 }
+
+int app_phys_near(void) { return M.ok && M.nnear > 0; }
 
 void app_phys_shutdown(void) {
     osk_phys_clear();

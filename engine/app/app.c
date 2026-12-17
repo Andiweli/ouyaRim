@@ -722,7 +722,7 @@ static void phys_frame(f32 dt) {
         const OskGameSettings *gs = A.player.settings;
         app_phys_char(A.player.pos, gs ? gs->radius : 22.f, gs ? gs->height : 128.f, A.player.vel);
     }
-    if (!paused && dt > 0.f) {
+    if (!paused && dt > 0.f && app_phys_near()) { /* (nothing loose about: no need to list them) */
         OskActorState as[64];
         const u32 na = osk_actors_list(as, 64);
         u32 nl = 0;
@@ -7370,7 +7370,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     A.col_mem = malloc(col_bytes);
     A.col = A.col_mem ? osk_collision_world_init(A.col_mem, col_bytes, &cc) : NULL;
     if (!A.col) { OSK_LOGE("app: collision world alloc failed (%u bytes)", (unsigned)col_bytes); return OSK_ERR_NOMEM; }
-    app_phys_init(); /* physics.osk (mounted above) */
+    { /* physics.txt "0": loose things stay put (A/B runs) */
+        char v[8];
+        if (app_toggle_str("physics.txt", "OSK_PHYSICS", v, sizeof v) && v[0] == '0') OSK_LOGI("physics: off (physics.txt)");
+        else app_phys_init(); /* physics.osk (mounted above) */
+    }
     osk_collision_set_exterior(A.col, 1);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     osk_sunmap_init();

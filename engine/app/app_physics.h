@@ -13,6 +13,8 @@
 struct OskWorldCell;
 
 void app_phys_init(void);   /* after the paks are mounted: loads physics.osk (absent: everything stays put) */
+/* 1 when there are loose things about the player (else the characters need not be fed to it) */
+int app_phys_near(void);
 void app_phys_shutdown(void);
 void app_phys_reset(void);  /* new game / load: every moved ref back to its placement */
 void app_phys_cell_event(int event, const struct OskWorldCell *c);
