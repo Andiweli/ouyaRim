@@ -1051,7 +1051,7 @@ static void ai_cast(OskQuestSys *qs, AiActor *a) {
         else if (in[i].sub == OSK_AITGT_SELF && !target) target = a->ref;
     }
     if (form) osk_quest_actor_cast(qs, a->ref, form, target);
-    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++;
+    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++, a->act_form = form;
 }
 
 /* T-QUEST8: a follower (Follow procedure). Near its leader it walks behind it; when the leader goes through a door or
@@ -3344,6 +3344,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     memcpy(d->goal, a->goal, 12);
     d->act = a->act;
     d->act_n = a->act_n;
+    d->act_form = a->act_form;
     if (a->perch && perch_spot(qs, a->perch, d->perch_pos, &d->heading)) d->perch = perch_kind(qs, a->perch);
     d->fly = a->fly;
     d->fly_t = a->fly_t;

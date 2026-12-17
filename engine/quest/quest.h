@@ -222,6 +222,7 @@ typedef struct OskCondCtx {
     const struct OskStoryEvent *event; /* run on event data / GetEventData (may be NULL) */
     u32 dialogue_actor; /* IsInDialogueWithPlayer: the actor currently talking with the player */
     int strict;         /* 1: functions the evaluator does not know FAIL (dialogue selection); 0: cfg.cond_unknown_pass */
+    u32 shout;          /* issue #4: GetEquippedShout of the subject while it shouts this (0: its equipped one) */
 } OskCondCtx;
 /* Evaluates a condition run with Skyrim semantics (OR binds to the next condition, groups AND-ed). Empty = true. */
 int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx);
@@ -549,6 +550,7 @@ typedef struct OskQuestAiDirective {
     u32 fly;                      /* a dragon in the air: OSK_QAI_FLY_*, for `fly_t` seconds */
     f32 fly_t;
     u32 act, act_n;               /* OSK_QAI_ACT_* a script or a package made it do, and how many there were */
+    u32 act_form;                 /* issue #4: the shout / spell of that act (a Shout package's), 0 none */
     u32 walking;                  /* the game walks it: to `goal` (a door on the way when the place is elsewhere) */
 } OskQuestAiDirective;
 /* Directives of every tracked actor (the player included when AI-driven), up to cap. */

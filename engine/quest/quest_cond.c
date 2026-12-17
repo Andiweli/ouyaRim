@@ -298,6 +298,11 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_ALLOW_WORLD_INTERACTIONS: case OSK_CF_IS_ALLOWED_TO_FLY: case OSK_CF_IS_SMALL_BUMP: *v = 1.f; return 1;
+    case OSK_CF_GET_EQUIPPED_SHOUT: { /* issue #4: the shout it has in its voice slot (VoicePowers lines pick by it) */
+        const u32 eq = ctx && ctx->shout && (subj == ctx->subject) ? ctx->shout : osk_quest_equipped_shout(qs, subj);
+        *v = (f32)(p1 && eq == p1);
+        return 1;
+    }
     case OSK_CF_GET_OPEN_STATE: *v = 3.f; return 1; /* closed */
     case OSK_CF_IS_MOVING: {
         int mv = 0;
@@ -331,7 +336,7 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_FRIEND_HIT: case OSK_CF_IS_ACTOR_A_VICTIM: case OSK_CF_IS_RIDING_MOUNT: case OSK_CF_IS_PLAYERS_LAST_RIDDEN_MOUNT:
     case OSK_CF_IS_PLAYER_MOVING_INTO_NEW_SPACE: case OSK_CF_IS_BRIBED_BY_PLAYER: case OSK_CF_IS_KILLER:
     case OSK_CF_GET_GROUP_MEMBER_COUNT: case OSK_CF_GET_DESTRUCTION_STAGE: case OSK_CF_GET_DAYS_IN_JAIL:
-    case OSK_CF_GET_EQUIPPED_SHOUT: case OSK_CF_IS_BLEEDING_OUT: case OSK_CF_SPELL_HAS_KEYWORD:
+    case OSK_CF_IS_BLEEDING_OUT: case OSK_CF_SPELL_HAS_KEYWORD:
     case OSK_CF_IS_CASTING: case OSK_CF_IS_IN_FAVOR_STATE: case OSK_CF_IS_IN_FRIEND_STATE_WITH_PLAYER:
     case OSK_CF_GET_ARRESTED_STATE: case OSK_CF_GET_ARRESTING_ACTOR: case OSK_CF_IS_COMMANDED_ACTOR: case OSK_CF_IS_SNEAKING:
     case OSK_CF_IS_WEAPON_OUT: case OSK_CF_IS_WEAPON_MAGIC_OUT: case OSK_CF_GET_SLEEPING:

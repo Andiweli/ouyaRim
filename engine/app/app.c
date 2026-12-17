@@ -2506,23 +2506,55 @@ static void cb_named_sound(const char *name, const f32 *at) {
         snprintf(sd, sizeof sd, "%sSD", name);
         d = osk_audio_find_desc_by_name(sd);
     }
+    const OskVoice v = d ? osk_audio_play_desc(d, at, 1.f) : 0;
 #ifdef OSK_HOST
-    if (getenv("OSK_SOUND_TRACE")) OSK_LOGI("sounds: %s%s", name, d ? "" : " (none)");
+    if (getenv("OSK_SOUND_TRACE")) OSK_LOGI("sounds: %s%s", name, !d ? " (none)" : v ? "" : " (not played)");
 #endif
-    if (d) osk_audio_play_desc(d, at, 1.f);
+    (void)v;
 }
 static const char *event_sound(const char *e) { /* the SNDR a clip's event asks for */
     if (!strncmp(e, "SoundPlay.", 10)) return e + 10;
     return NULL;
 }
+/* issue #4: a dragon's bite (NPCDragonAttackBite: its jaws, at the head end of the body). At most one a second: the
+ * tower clip's 'Open' and the attack callback can both ask for the same bite. */
+static void cb_dragon_bite(u32 ref, const f32 pos[3]) {
+    static u32 last_ref;
+    static f32 last_t = -10.f;
+    const f32 now = A.env_state.time_seconds;
+    if (ref == last_ref && now - last_t < 1.f && now >= last_t) return;
+    last_ref = ref, last_t = now;
+    const f32 at[3] = {pos[0], pos[1], pos[2] + 300.f};
+    cb_named_sound("NPCDragonAttackBite", at);
+}
 /* Something in the clip an actor plays makes a sound. */
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]) {
     (void)user;
+#ifdef OSK_HOST
+    if (getenv("OSK_EVENT_TRACE")) OSK_LOGI("event: %08x %s", (unsigned)ref, e);
+#endif
     const char *snd = event_sound(e);
     if (snd) {
         const f32 at[3] = {pos[0], pos[1], pos[2] + 90.f};
         cb_named_sound(snd, at);
         return;
+    }
+    { /* issue #4: a dragon's shout (its words, from the dialogue's VoicePowers lines) and the bite in its tower clip */
+        const int k = cb_cap(ref);
+        if (k >= 0 && CB.cap_dragon[k]) {
+            if (!strcmp(e, "BeginCastVoice")) {
+                OskQuestAiDirective d;
+                OskQuestSys *qs = osk_quest_app_sys();
+                const u32 shout = qs && osk_quest_ai_directive(qs, ref, &d) && d.act == OSK_QAI_ACT_SHOUT ? d.act_form : 0u;
+                osk_dialogue_shout_begin(ref, shout);
+                return;
+            }
+            if (!strncmp(e, "Voice_Spell", 11) && (e[11] == 'F' || e[11] == 'f') && !strcmp(e + 12, "ire_Event")) {
+                osk_dialogue_shout_release(ref);
+                return;
+            }
+            if (!strcmp(e, "Open")) { cb_dragon_bite(ref, pos); return; }
+        }
     }
     OskActorHeard o;
     if (!osk_actors_heard(ref, &o)) return;
@@ -2715,6 +2747,10 @@ static void cb_npc_hit_player(void *user, u32 ref) {
     (void)user;
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || (c->flags & OSK_CBT_F_DEAD)) return;
+    { /* issue #4: a dragon's bite is heard whomever it is at */
+        const int k = cb_cap(ref);
+        if (k >= 0 && CB.cap_dragon[k]) cb_dragon_bite(ref, CB.caps[k].feet);
+    }
     if (c->target == 2) {
         const int k = cb_cap(ref);
         if (k >= 0) cb_npc_hit_npc(c, (u32)k);

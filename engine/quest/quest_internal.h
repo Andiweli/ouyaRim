@@ -139,6 +139,7 @@ typedef struct AiActor {
     u8 walking, ghost, place;  /* walking: to `walk`; ghost: it got stuck, the logical walk goes on alone; place: RefState placement seen */
     u8 here, here_place;       /* here: the package is "where it is" (no location): a ride or a MoveTo takes that place along */
     u8 act, act_n;             /* OSK_QAI_ACT_*, how many */
+    u32 act_form;              /* issue #4: the shout / spell of the last act (0 none) */
     u32 perch;                 /* a dragon's perch in the package */
     u8 nwp, iwp, wp_none, flies; /* points, next point, 1 = no path for this goal (walk straight) */
     /* a dragon's flight: OSK_QAI_FLY_*, how long, from where, how fast; the perch it comes down on, sits on or leaves */

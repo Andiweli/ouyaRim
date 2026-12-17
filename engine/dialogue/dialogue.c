@@ -72,6 +72,9 @@ static struct {
     struct { int on; u32 at, info, cand[24], n; } look; /* for ask[0] */
     struct { u32 info; f32 hour; } lately[128];
     u32 nlately, rnd;
+    /* issue #4: a shout's words (VoicePowers): the topics by OSK_SHOUT_* (DIAL rows, -1 none) and the shouts under way */
+    s32 vp_row[4];
+    struct { u32 speaker, shout; f32 left; u8 out; } shouting[4]; /* out: let out (kept for a moment: no second release) */
     /* Q3: listener for scene lines */
     int have_listener;
     f32 listener[3];
@@ -149,8 +152,13 @@ OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg) {
     D.idle = (u32 *)malloc(sizeof(u32) * MAX_HELLO);
     D.blocking = (u32 *)malloc(sizeof(u32) * MAX_BLOCKING);
     if (!D.toplevel || !D.hello || !D.idle || !D.blocking) { osk_dialogue_shutdown(); return OSK_ERR_NOMEM; }
+    for (int k = 0; k < 4; k++) D.vp_row[k] = -1;
     for (u32 i = 0; i < n; i++) {
         const OskRecDial *d = dial_row(i);
+        static const u32 kVp[4] = {OSK_FOURCC('V', 'P', 'S', 'S'), OSK_FOURCC('V', 'P', 'S', 'L'), OSK_FOURCC('V', 'P', 'E', 'S'),
+                                   OSK_FOURCC('V', 'P', 'E', 'L')};
+        for (int k = 0; k < 4; k++)
+            if (d->subtype == kVp[k] && D.vp_row[k] < 0) D.vp_row[k] = (s32)i;
         if (d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') && D.nhello < MAX_HELLO) D.hello[D.nhello++] = i;
         else if (d->subtype == OSK_FOURCC('I', 'D', 'L', 'E') && D.nidle < MAX_HELLO) D.idle[D.nidle++] = i;
         else if (d->subtype == OSK_FOURCC('C', 'U', 'S', 'T') && (d->branch_flags & OSK_DIAL_BRANCH_START) && (d->branch_flags & 0x1) &&
@@ -378,6 +386,91 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
     OSK_LOGI("dialogue: voice start %s (%.2f s) at (%.0f %.0f %.0f) -> %s", path, (double)clip, (double)p.pos[0], (double)p.pos[1],
              (double)p.pos[2], v ? "queued" : clip < 0 ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
     return v;
+}
+
+/* ---------------------------------------------------------------- a shout's words (issue #4) */
+/* The VoicePowers line of topic `k` (OSK_SHOUT_*) for `speaker` shouting `shout` (GetIsVoiceType, GetEquippedShout),
+ * 0 none. */
+static u32 shout_line(int k, u32 speaker, u32 shout) {
+    if (D.vp_row[k] < 0 || !shout) return 0;
+    const OskRecDial *d = dial_row((u32)D.vp_row[k]);
+    const u32 *infos = osk_rec_list(D.t->dial, d->infos, 1);
+    for (u32 i = 0; i < d->infos.count; i++) {
+        const OskRecInfo *in = info_of(infos[i]);
+        OskCondCtx ctx = {d->quest, speaker, PLAYER_REF, NULL, speaker, 1, shout};
+        if (in && in->responses.count && osk_quest_cond_eval(D.qs, in->cond, &ctx)) return infos[i];
+    }
+    return 0;
+}
+/* The shout `speaker` knows that it has words for: its NPC_'s spell list in order (a dragon: its breath first). */
+static u32 known_shout(u32 speaker) {
+    const u32 n = D.cfg.actor_traits_npc && D.t->npc ? D.cfg.actor_traits_npc(D.cfg.user, speaker) : 0;
+    const OskRecNpc *r = n ? (const OskRecNpc *)osk_rec_find(D.t->npc, n) : NULL;
+    if (r && !r->spells.count && r->template_form) r = (const OskRecNpc *)osk_rec_find(D.t->npc, r->template_form);
+    const u32 *sp = r ? osk_rec_list(D.t->npc, r->spells, 1) : NULL;
+    for (u32 i = 0; sp && i < r->spells.count; i++)
+        if (shout_line(OSK_SHOUT_BEGIN, speaker, sp[i]) || shout_line(OSK_SHOUT_BEGIN_LONG, speaker, sp[i])) return sp[i];
+    return 0;
+}
+/* Says the line at once, over anything (a dragon is heard across a scene), as loud as the original's dragon shouts
+ * (VOCShoutDragon*: SOMStereoRad09000Linear, 800 .. 9000 units). */
+static OskVoice shout_say(int k, u32 speaker, u32 shout) {
+    u32 info = shout_line(k, speaker, shout);
+    if (!info) info = shout_line(k ^ 1, speaker, shout); /* the short / long one */
+    const OskRecInfo *in = info ? info_of(info) : NULL;
+    if (!in || !D.cfg.use_audio) return 0;
+    const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, in->responses, 4);
+    char path[256];
+    const u64 key = osk_dialogue_voice_key(info, r->number, speaker, path, sizeof path);
+    if (!key) return 0;
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.category = OSK_SCAT_VOICE;
+    p.priority = 220;
+    p.loop = 0;
+    p.positional = 1;
+    p.atten.min_distance = 800.f, p.atten.max_distance = 9000.f;
+    static const u8 kLinear[5] = {100, 75, 50, 25, 0};
+    memcpy(p.atten.curve, kLinear, sizeof kLinear);
+    speaker_pos(speaker, p.pos);
+    p.pos[2] += 110.f;
+    const OskVoice v = osk_audio_play(key, &p);
+    if (v) D.st.voiced_lines++;
+    else D.st.voice_missing++;
+    OSK_LOGI("dialogue: %s shouts %08x: %s -> %s", osk_quest_ref_name(D.qs, speaker), (unsigned)shout, path,
+             v ? "queued" : !osk_audio_clip_exists(key) ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
+    return v;
+}
+int osk_dialogue_shout_begin(u32 speaker, u32 shout) {
+    if (!D.ok || !speaker) return 0;
+    if (!shout || !shout_line(OSK_SHOUT_BEGIN, speaker, shout)) shout = known_shout(speaker);
+    if (!shout) return 0;
+    u32 at = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.shouting); i++) {
+        if (D.shouting[i].speaker == speaker) { at = i; break; }
+        if (!D.shouting[i].speaker || D.shouting[i].left < D.shouting[at].left) at = i;
+    }
+    D.shouting[at].speaker = speaker, D.shouting[at].shout = shout, D.shouting[at].left = OSK_SHOUT_RELEASE_S, D.shouting[at].out = 0;
+    return shout_say(OSK_SHOUT_BEGIN, speaker, shout) != 0;
+}
+int osk_dialogue_shout_release(u32 speaker) {
+    if (!D.ok || !speaker) return 0;
+    u32 shout = 0, i = 0;
+    for (; i < OSK_ARRAY_COUNT(D.shouting) && D.shouting[i].speaker != speaker; i++) {}
+    if (i < OSK_ARRAY_COUNT(D.shouting)) {
+        if (D.shouting[i].out) return 0; /* let out a moment ago (the clip's event after the timer) */
+        shout = D.shouting[i].shout, D.shouting[i].out = 1, D.shouting[i].left = 2.f;
+    } else {
+        shout = known_shout(speaker); /* let out with no beginning heard (out of reach then) */
+    }
+    return shout && shout_say(OSK_SHOUT_RELEASE, speaker, shout) != 0;
+}
+static void shouts_update(f32 dt) { /* a shout whose clip has no release event is let out after a moment */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.shouting); i++) {
+        if (!D.shouting[i].speaker || (D.shouting[i].left -= dt) > 0.f) continue;
+        if (D.shouting[i].out) D.shouting[i].speaker = 0;
+        else osk_dialogue_shout_release(D.shouting[i].speaker);
+    }
 }
 
 /* ---------------------------------------------------------------- lines outside a conversation */
@@ -770,6 +863,7 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
         if (D.sub_left <= 0) { D.sub_text[0] = 0; D.sub_speaker[0] = 0; }
     }
     speech_update(dt);
+    shouts_update(dt);
     bark_look();
     if (D.state == ST_SAYING) {
         int vs = D.voice ? osk_audio_voice_state(D.voice) : OSK_VOICE_NONE;
