@@ -77,15 +77,21 @@
 #include <osk/sky.h>
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
- * terrain lives in GPU memory). Fixed slots, no per-frame allocation. */
+ * terrain lives in GPU memory). Hysteresis keeps cells up to COL_KEEP_RADIUS away (5x5 = 25 cells),
+ * so COL_SLOTS and OskCollisionConfig.max_cells must cover that full keep window plus in-flight/stale
+ * reads; otherwise crossing two orthogonal cell borders exhausts slots and leaves ahead cells
+ * permanently unloaded (invisible walls at cell edges). Read buffers are pooled and held only while
+ * an IO request is in flight. */
 #define COL_RADIUS 1
-#define COL_SLOTS ((2 * COL_RADIUS + 1) * (2 * COL_RADIUS + 1) + 4)
+#define COL_KEEP_RADIUS (COL_RADIUS + 1)
+#define COL_IO_BUFS 12
+#define COL_SLOTS ((2 * COL_KEEP_RADIUS + 1) * (2 * COL_KEEP_RADIUS + 1) + COL_IO_BUFS)
 #define COL_PAYLOAD_MAX (64 * 1024)
 
 typedef struct ColSlot {
     s32 gx, gy;
-    u8 state; /* 0 free, 1 loading, 2 added, 3 missing, 4 loading but stale (location changed) */
-    u8 *buf;
+    u8 state;  /* 0 free, 1 loading, 2 added, 3 missing, 4 loading but stale (location changed) */
+    s8 io_buf; /* index into A.col_io_bufs while state == 1 || state == 4, else -1 */
     OskStreamId req;
 } ColSlot;
 
@@ -98,6 +104,8 @@ static struct {
     OskCollisionWorld *col;
     void *col_mem;
     ColSlot col_slots[COL_SLOTS];
+    u8 *col_io_bufs[COL_IO_BUFS];
+    u8 col_io_used[COL_IO_BUFS];
     void *frame_mem;
     void *prof_mem;
     OskAppFrame frame;
@@ -173,50 +181,114 @@ static u64 terrain_key(s32 gx, s32 gy) {
     return osk_synth_key(OSK_ASSET_TERRAIN, tw ? tw : A.cfg.world_form_id, (u32)gx, (u32)gy);
 }
 
+static s8 col_io_acquire(void) {
+    for (int i = 0; i < COL_IO_BUFS; i++) {
+        if (!A.col_io_used[i] && A.col_io_bufs[i]) {
+            A.col_io_used[i] = 1;
+            return (s8)i;
+        }
+    }
+    return -1;
+}
+
+static void col_io_release(ColSlot *s) {
+    if (s->io_buf >= 0 && s->io_buf < COL_IO_BUFS) A.col_io_used[s->io_buf] = 0;
+    s->io_buf = -1;
+}
+
 static void col_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
     ColSlot *s = (ColSlot *)user;
     (void)id;
-    if (s->state == 4) { s->state = 0; return; } /* location changed while reading: drop */
-    if (r != OSK_OK || s->state != 1) { s->state = r == OSK_OK ? s->state : 3; return; }
-    if (osk_collision_add_terrain(A.col, dst, size) == OSK_OK) s->state = 2;
-    else s->state = 3;
+    if (s->state == 4) {
+        col_io_release(s);
+        s->state = 0;
+        return; /* location changed while reading: drop */
+    }
+    if (s->state != 1) {
+        col_io_release(s);
+        return;
+    }
+    if (r != OSK_OK) {
+        col_io_release(s);
+        s->state = (r == OSK_ERR_BUSY || r == OSK_ERR_NOMEM) ? 0 : 3;
+        return;
+    }
+    const int ar = osk_collision_add_terrain(A.col, dst, size);
+    col_io_release(s);
+    if (ar == OSK_OK) {
+        s->state = 2;
+    } else if (ar == OSK_ERR_NOMEM) {
+        OSK_LOGW("app: collision terrain cell table full for (%d,%d), retrying", (int)s->gx, (int)s->gy);
+        s->state = 0;
+    } else {
+        s->state = 3;
+    }
 }
 
 static void col_update(const f32 pos[3], int sync) {
     s32 pgx = (s32)floorf(pos[0] / OSK_CELL_SIZE), pgy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
-    /* evict slots out of range (hysteresis +1) */
+    /* evict slots outside the hysteresis keep window */
     for (u32 i = 0; i < COL_SLOTS; i++) {
         ColSlot *s = &A.col_slots[i];
-        if (s->state == 0 || s->state == 1 || s->state == 4) continue;
-        if (abs(s->gx - pgx) > COL_RADIUS + 1 || abs(s->gy - pgy) > COL_RADIUS + 1) {
+        if (s->state != 2 && s->state != 3) continue;
+        if (abs(s->gx - pgx) > COL_KEEP_RADIUS || abs(s->gy - pgy) > COL_KEEP_RADIUS) {
             if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
             s->state = 0;
         }
     }
-    for (s32 dy = -COL_RADIUS; dy <= COL_RADIUS; dy++) {
-        for (s32 dx = -COL_RADIUS; dx <= COL_RADIUS; dx++) {
-            s32 gx = pgx + dx, gy = pgy + dy;
-            int have = 0;
-            ColSlot *free_slot = NULL;
-            for (u32 i = 0; i < COL_SLOTS; i++) {
-                ColSlot *s = &A.col_slots[i];
-                if (s->state != 0 && s->state != 4 && s->gx == gx && s->gy == gy) { have = 1; break; }
-                if (s->state == 0 && !free_slot) free_slot = s;
-            }
-            if (have || !free_slot) continue;
-            u64 key = terrain_key(gx, gy);
-            OskPak *pak = NULL;
-            const OskPakEntry *e = osk_assets_find(key, &pak);
-            free_slot->gx = gx;
-            free_slot->gy = gy;
-            if (!e || e->size > COL_PAYLOAD_MAX) { free_slot->state = 3; continue; }
-            free_slot->state = 1;
-            if (sync) {
-                s64 n = osk_pak_read_sync(pak, e, 0, free_slot->buf, e->size);
-                col_done(free_slot, 0, n == (s64)e->size ? OSK_OK : OSK_ERR_IO, free_slot->buf, e->size);
-            } else {
-                free_slot->req = osk_stream_request(key, free_slot->buf, e->size, 0x7fffff00u, col_done, free_slot);
-                if (!free_slot->req) free_slot->state = 0; /* pool full: retry next frame */
+    /* request cells in the active 3x3 ring: center first, then cardinal borders, then corners */
+    for (s32 manhattan = 0; manhattan <= 2 * COL_RADIUS; manhattan++) {
+        for (s32 dy = -COL_RADIUS; dy <= COL_RADIUS; dy++) {
+            for (s32 dx = -COL_RADIUS; dx <= COL_RADIUS; dx++) {
+                if (abs(dx) + abs(dy) != manhattan) continue;
+                s32 gx = pgx + dx, gy = pgy + dy;
+                int have = 0;
+                ColSlot *free_slot = NULL;
+                for (u32 i = 0; i < COL_SLOTS; i++) {
+                    ColSlot *s = &A.col_slots[i];
+                    if (s->state != 0 && s->state != 4 && s->gx == gx && s->gy == gy) { have = 1; break; }
+                    if (s->state == 0 && !free_slot) free_slot = s;
+                }
+                if (have) continue;
+                if (!free_slot) {
+                    /* defensive fallback: reclaim the furthest hysteresis cell outside COL_RADIUS */
+                    s32 best_d2 = -1;
+                    for (u32 i = 0; i < COL_SLOTS; i++) {
+                        ColSlot *s = &A.col_slots[i];
+                        if (s->state != 2 && s->state != 3) continue;
+                        if (abs(s->gx - pgx) <= COL_RADIUS && abs(s->gy - pgy) <= COL_RADIUS) continue;
+                        s32 d2 = (s->gx - pgx) * (s->gx - pgx) + (s->gy - pgy) * (s->gy - pgy);
+                        if (d2 > best_d2) { best_d2 = d2; free_slot = s; }
+                    }
+                    if (!free_slot) continue;
+                    if (free_slot->state == 2) osk_collision_remove_cell(A.col, free_slot->gx, free_slot->gy);
+                    free_slot->state = 0;
+                }
+                u64 key = terrain_key(gx, gy);
+                OskPak *pak = NULL;
+                const OskPakEntry *e = osk_assets_find(key, &pak);
+                if (!e || e->size > COL_PAYLOAD_MAX) {
+                    free_slot->gx = gx;
+                    free_slot->gy = gy;
+                    free_slot->state = 3;
+                    continue;
+                }
+                s8 io = col_io_acquire();
+                if (io < 0) continue; /* all IO buffers in flight: retry next frame */
+                free_slot->gx = gx;
+                free_slot->gy = gy;
+                free_slot->io_buf = io;
+                free_slot->state = 1;
+                if (sync) {
+                    s64 n = osk_pak_read_sync(pak, e, 0, A.col_io_bufs[io], e->size);
+                    col_done(free_slot, 0, n == (s64)e->size ? OSK_OK : OSK_ERR_IO, A.col_io_bufs[io], e->size);
+                } else {
+                    free_slot->req = osk_stream_request(key, A.col_io_bufs[io], e->size, 0x7fffff00u, col_done, free_slot);
+                    if (!free_slot->req) {
+                        col_io_release(free_slot);
+                        free_slot->state = 0; /* pool full: retry next frame */
+                    }
+                }
             }
         }
     }
@@ -6837,7 +6909,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     menu_particles_init();
     if (!cfg->no_audio) audio_init();
 
-    OskCollisionConfig cc = {.max_cells = 16, .max_instances = 8192, .max_bucket_nodes = 32768};
+    OskCollisionConfig cc = {.max_cells = COL_SLOTS, .max_instances = 8192, .max_bucket_nodes = 32768};
     size_t col_bytes = osk_collision_world_size(&cc);
     A.col_mem = malloc(col_bytes);
     A.col = A.col_mem ? osk_collision_world_init(A.col_mem, col_bytes, &cc) : NULL;
@@ -6846,8 +6918,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     osk_sunmap_init();
     osk_sunmap_set_height_fn(app_sunmap_height, NULL);
-    for (u32 i = 0; i < COL_SLOTS; i++) A.col_slots[i].buf = (u8 *)malloc(COL_PAYLOAD_MAX);
-    osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)(COL_SLOTS * COL_PAYLOAD_MAX));
+    for (u32 i = 0; i < COL_SLOTS; i++) A.col_slots[i].io_buf = -1;
+    for (u32 i = 0; i < COL_IO_BUFS; i++) A.col_io_bufs[i] = (u8 *)malloc(COL_PAYLOAD_MAX);
+    osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)(COL_IO_BUFS * COL_PAYLOAD_MAX));
     if ((r = scol_init(cfg->budget_collision_mb)) != OSK_OK) { OSK_LOGE("app: static collision heap alloc failed"); return r; }
     memset(&DR, 0, sizeof DR);
     DR.cur_world = cfg->world_form_id;
@@ -7615,7 +7688,7 @@ void osk_app_shutdown(void) {
     osk_res_shutdown();
     osk_stream_shutdown();
     osk_pak_unmount_all();
-    for (u32 i = 0; i < COL_SLOTS; i++) free(A.col_slots[i].buf);
+    for (u32 i = 0; i < COL_IO_BUFS; i++) { free(A.col_io_bufs[i]); A.col_io_bufs[i] = NULL; A.col_io_used[i] = 0; }
     free(A.col_mem);
     free(A.prof_mem);
     free(A.env_payload);

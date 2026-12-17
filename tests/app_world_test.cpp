@@ -210,13 +210,13 @@ static void build_paks(const std::string &dir) {
         w.add(osk_collision_key(FLOOR), OSK_ASSET_COLLISION, floor.data(), floor.size());
         w.finish();
     }
-    // world: 3x3 cells, flat terrain at z = 0
+    // world: 6x6 cells, flat terrain at z = 0 (large enough to exercise multi-cell hysteresis + L-turns)
     {
         osk::PakWriter w;
         w.open(dir + "world_tamriel.osk");
         std::vector<OskWorldCellEntry> cells;
-        for (int y = 0; y < 3; y++)
-            for (int x = 0; x < 3; x++) {
+        for (int y = 0; y < 6; y++)
+            for (int x = 0; x < 6; x++) {
                 OskWorldCellEntry e{};
                 e.grid_x = (s16)x, e.grid_y = (s16)y;
                 e.flags = OSK_CELLF_EXTERIOR | OSK_CELLF_HAS_TERRAIN | (x == 1 && y == 1 ? OSK_CELLF_HAS_EXT : 0);
@@ -228,7 +228,7 @@ static void build_paks(const std::string &dir) {
         h.version = OSK_WORLD_VERSION;
         h.world_form_id = WORLD;
         std::strcpy(h.editor_id, "R1Test");
-        h.min_x = 0, h.min_y = 0, h.max_x = 2, h.max_y = 2;
+        h.min_x = 0, h.min_y = 0, h.max_x = 5, h.max_y = 5;
         std::vector<u8> b(sizeof h);
         pad16(b);
         h.cell_count = (u32)cells.size();
@@ -238,8 +238,8 @@ static void build_paks(const std::string &dir) {
         h.lod_offset = (u32)b.size();
         std::memcpy(b.data(), &h, sizeof h);
         w.add(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0), OSK_ASSET_WORLD, b.data(), b.size());
-        for (int y = 0; y < 3; y++)
-            for (int x = 0; x < 3; x++) {
+        for (int y = 0; y < 6; y++)
+            for (int x = 0; x < 6; x++) {
                 std::vector<TestRef> refs;
                 u64 ck = osk_synth_key(OSK_ASSET_CELL, WORLD, (u32)x, (u32)y);
                 u64 tk = osk_synth_key(OSK_ASSET_TERRAIN, WORLD, (u32)x, (u32)y);
@@ -482,6 +482,69 @@ int main() {
     // 6. travel API: unknown interior is rejected without leaving
     f32 p0[3] = {0, 0, 0};
     CHECK_EQ(osk_app_travel(0, 0xDEAD, p0, 0.f), OSK_ERR_NOT_FOUND);
+
+    // 7. Regression: crossing orthogonal cell borders (L-turn / diagonal trail) must never starve collision terrain
+    //    slots in the hysteresis window and create invisible walls at cell boundaries.
+    {
+        // Starting in cell (1,1), step north into (1,2), east into (2,2), then walk east across x=12288 into (3,2)
+        // and north across y=12288 into (3,3) -> east into (4,3) -> north into (4,4).
+        f32 p[3] = {8000.f, 8000.f, 2.f};
+        osk_app_teleport(p, 0.f); // (1,1) near NE corner, facing north
+        F = run(&in, 15);
+        in.ly = 1.f;
+        F = run(&in, 40); // cross y=8192 into (1,2)
+        in.ly = 0.f;
+        CHECK(F->player_pos[1] > 8300.f);
+        F = run(&in, 15);
+
+        // Turn east and cross x=8192 into (2,2)
+        f32 p2[3] = {F->player_pos[0], F->player_pos[1], F->player_pos[2]};
+        osk_app_teleport(p2, 1.5707963f);
+        in.ly = 1.f;
+        F = run(&in, 40); // cross x=8192 into (2,2)
+        in.ly = 0.f;
+        CHECK(F->player_pos[0] > 8300.f);
+        F = run(&in, 20);
+
+        // Move near the east edge of (2,2) and walk east across x=12288 into (3,2) — previously blocked by an
+        // invisible wall because COL_SLOTS (13) and OskCollisionConfig.max_cells (16) < 5x5 hysteresis window (25).
+        f32 p3[3] = {12150.f, 8400.f, 2.f};
+        osk_app_teleport(p3, 1.5707963f);
+        F = run(&in, 20);
+        in.ly = 1.f;
+        F = run(&in, 40);
+        in.ly = 0.f;
+        std::printf("L-turn east border (x=12288): reached x=%.1f\n", F->player_pos[0]);
+        CHECK(F->player_pos[0] > 12400.f);
+
+        // Continue zigzagging: north into (3,3), east into (4,3), north into (4,4)
+        f32 p4[3] = {12500.f, 12150.f, 2.f};
+        osk_app_teleport(p4, 0.f);
+        F = run(&in, 20);
+        in.ly = 1.f;
+        F = run(&in, 40);
+        in.ly = 0.f;
+        std::printf("L-turn north border (y=12288): reached y=%.1f\n", F->player_pos[1]);
+        CHECK(F->player_pos[1] > 12400.f);
+
+        f32 p5[3] = {16250.f, 12500.f, 2.f};
+        osk_app_teleport(p5, 1.5707963f);
+        F = run(&in, 20);
+        in.ly = 1.f;
+        F = run(&in, 40);
+        in.ly = 0.f;
+        std::printf("L-turn east border (x=16384): reached x=%.1f\n", F->player_pos[0]);
+        CHECK(F->player_pos[0] > 16500.f);
+
+        f32 p6[3] = {16600.f, 16250.f, 2.f};
+        osk_app_teleport(p6, 0.f);
+        F = run(&in, 20);
+        in.ly = 1.f;
+        F = run(&in, 40);
+        in.ly = 0.f;
+        std::printf("L-turn north border (y=16384): reached y=%.1f\n", F->player_pos[1]);
+        CHECK(F->player_pos[1] > 16500.f);
+    }
 
     osk_app_shutdown();
     for (const char *n : {"meshes.osk", "collision.osk", "world_tamriel.osk", "interiors.osk"}) std::remove((dir + n).c_str());
