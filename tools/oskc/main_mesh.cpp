@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
                                        "REFRACTION", "EFFECT_FALLOFF", "SOFT_EFFECT", "EFFECT_LIT", "PALETTE_COLOR",
                                        "PALETTE_ALPHA", "SOFT_LIGHT", "RIM_LIGHT", "SHADER_ANIM"};
     const int kFlagNames = (int)(sizeof flag_names / sizeof flag_names[0]);
-    u64 skip_editor = 0, skip_emitter = 0, skip_noshader = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0, baked = 0;
+    u64 skip_editor = 0, skip_emitter = 0, skip_noshader = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0, baked = 0, blood_own = 0, blood_made = 0;
     MatAnimStats matanim;  // T-FXANIM [v1.7]
     u64 matanim_meshes = 0, matanim_materials = 0;
     f32 baked_max_off = 0;
@@ -280,6 +280,7 @@ int main(int argc, char **argv) {
             matanim_meshes += s.matanim_materials > 0;
             matanim_materials += s.matanim_materials;
             billboard += s.billboard_shapes;
+            blood_own += s.weapon_blood_shapes, blood_made += s.weapon_blood_made; // issue #4
             baked += s.skinned_baked;
             if (s.skinned_pose_max_offset > baked_max_off) { baked_max_off = s.skinned_pose_max_offset; baked_max_path = it.path; }
             if (s.skinned_pose_max_offset > 1.f) posed_list.push_back(it.path + fmt(" (%.1f)", s.skinned_pose_max_offset));
@@ -440,6 +441,8 @@ int main(int argc, char **argv) {
              nonrender_list.size());
     t += fmt("refraction materials %llu, shapes in ANIMATED submeshes %llu, BILLBOARD shapes %llu\n",
              (unsigned long long)refraction, (unsigned long long)animated, (unsigned long long)billboard);
+    t += fmt("issue #4 weapon blood (OSK_SUBMESH_WEAPON_BLOOD): %llu Weapon_Blood shapes of the NIFs, %llu blade shells made\n",
+             (unsigned long long)blood_own, (unsigned long long)blood_made);
     t += fmt("T-FXANIM [v1.7] material animation: %llu meshes, %llu materials, %u tracks, %u keys (%u resampled, %u needed a "
              "coarser tolerance) from %u controllers; dropped %u:\n",
              (unsigned long long)matanim_meshes, (unsigned long long)matanim_materials, matanim.tracks, matanim.keys,

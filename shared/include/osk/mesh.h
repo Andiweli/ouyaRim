@@ -129,9 +129,18 @@ enum {
                                         it. Informational: draw at the bind pose unless the runtime animates it. */
     OSK_SUBMESH_NO_SUN = 1u << 3,    /* the model's own walls and roof keep the sun off it (osk-mesh --sun-split):
                                         outdoors, drawn without the sun */
-    OSK_SUBMESH_SKIN_BAKED = 1u << 2 /* [v1.3] from a skinned shape in a static NIF (pine-tree wind bones, cloth
+    OSK_SUBMESH_SKIN_BAKED = 1u << 2, /* [v1.3] from a skinned shape in a static NIF (pine-tree wind bones, cloth
                                         banners, cobwebs, dead animals): baked at the skin BIND pose into static
                                         geometry. Draw as static. */
+    OSK_SUBMESH_WEAPON_BLOOD = 1u << 4 /* issue #4: weapon blood. A shape whose shader has SLSF2 Weapon_Blood (bit 17;
+                                        the executioner's anim-object axe, BloodFx), or, for a model under
+                                        meshes/weapons/ without one, a shell the converter makes over the blade / head
+                                        (the far 55% of the +Y length, UVs projected on XY) with the same material as
+                                        BloodFx (effect, textures/blood/bloodedge01.dds; Skyrim's engine puts that
+                                        texture on a weapon that struck flesh, no record names it). Drawn only while
+                                        the weapon is bloody, its alpha scaled per draw (OskDrawItem.tint[3]). A
+                                        runtime without weapon blood must SKIP it (the resource layer lists these
+                                        submeshes apart: osk_res_mesh_blood_subs). */
 };
 
 /* Shapes the converter DROPS since v1.3 (never drawn by Skyrim in game, counted in meshes_report):

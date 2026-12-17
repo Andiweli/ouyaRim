@@ -374,6 +374,12 @@ void osk_actors_set_directive(u32 ref_id, const OskActorDirective *d);
  * down without moving or fighting, and gets up once turned off. The clips are read on first use and dropped at a
  * location change. A loaded actor only (call again after it spawns). */
 void osk_actors_set_bleedout(u32 ref_id, int on);
+/* issue #4: weapon blood. The actor's weapon struck flesh: its attachments' weapon-blood submeshes (osk/mesh.h
+ * OSK_SUBMESH_WEAPON_BLOOD) draw from now, fading as game/scabbard.h osk_weapon_blood_alpha says. Loaded actors only. */
+void osk_actors_weapon_blood(u32 ref_id);
+/* The same for the nearest living loaded actor with an attachment within `radius` of `pos`, not `except` (a beheading:
+ * the one who swung). Returns its ref, 0 = none. */
+u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except);
 /* T-QUEST: refs a quest moved into the current location from another one (the ref state reports them moved here):
  * spawn candidates like the location's own placements. The list is copied (max 64); replace it whenever it changes. */
 /* An actor a script made (PlaceActorAtMe; form ids FFxxxxxx) of this NPC_: it can be a visitor now. */

@@ -181,6 +181,8 @@ static struct {
     f32 t_idle, phase, t_air, t_land, walk_w, run_w, sprint_w, air_w, land_w, act_w, sneak_w;
     u32 last_action;
     u8 was_grounded, first_person, hidden, weapon_drawn;
+    u8 wblood_on;    /* issue #4: the weapon drew blood wblood_t seconds ago (osk_body_weapon_blood) */
+    f32 wblood_t;
     f32 hilt[3], tip[3];
     int blade_ok;
     OskBodyStats st;
@@ -695,6 +697,7 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
     u32 l3 = rig_set(&B.r3, e->meshes_3rd, e->count_3rd < BMAX_MESH ? e->count_3rd : BMAX_MESH);
     u32 l1 = rig_set(&B.r1, e->meshes_1st, e->count_1st < BMAX_MESH ? e->count_1st : BMAX_MESH);
     if (B.weapon.key != e->weapon_key) {
+        B.wblood_on = 0; /* issue #4: another weapon, clean */
         if (B.weapon.res) osk_res_release(B.weapon.res);
         static_load_key(&B.weapon, e->weapon_key, NULL);
     }
@@ -932,6 +935,10 @@ static struct {
     f32 pos[2][3];
 } BH;
 
+void osk_body_weapon_blood(void) {
+    if (!B.wblood_on) OSK_LOGI("body: weapon bloody (blood submeshes %u)", B.weapon.res ? osk_res_mesh_blood_subs(B.weapon.res, &(const OskResSubmeshInfo *){NULL}) : 0u);
+    B.wblood_on = 1, B.wblood_t = 0.f;
+}
 void osk_body_set_magic_hands(int left, int right) { BH.magic[0] = left != 0, BH.magic[1] = right != 0; }
 
 int osk_body_hand_pos(int hand, f32 out[3]) {
@@ -961,6 +968,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     B.weapon_drawn = f->weapon_drawn;
     B.action = f->action;
     B.action_t = f->action_t;
+    if (B.wblood_on && !osk_weapon_blood_alpha(B.wblood_t += dt)) B.wblood_on = 0; /* issue #4: dried off */
     /* locomotion weights from ground speed (3rd-person clip speeds) */
     const BRig *L = B.r3.ok ? &B.r3 : &B.r1;
     const int sneak = f->sneaking && f->grounded && L->have[CL_SNEAK_IDLE];
@@ -1096,8 +1104,9 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     return 1;
 }
 
-/* `drop`: submesh bits left out (issue 4: the scabbard of a drawn weapon, or all but it) */
-static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone, int solid, u32 drop) {
+/* `drop`: submesh bits left out (issue 4: the scabbard of a drawn weapon, or all but it); `blood`: the weapon blood's
+ * alpha (issue #4), 0 = none */
+static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone, int solid, u32 drop, u8 blood) {
     if (!s->ok || !s->res) return;
     const OskResSubmeshInfo *subs = NULL;
     u32 n = 0;
@@ -1110,6 +1119,13 @@ static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world
         if (!(solid && subs[k].pass == OSK_PASS_TRANSLUCENT) && !(subs[k].submesh < 32 && (drop >> subs[k].submesh & 1)) &&
             emit(out, g, &subs[k], w, NULL))
             B.st.draws++;
+    const u32 bn = blood ? osk_res_mesh_blood_subs(s->res, &subs) : 0;
+    for (u32 k = 0; k < bn; k++)
+        if (emit(out, g, &subs[k], w, NULL)) {
+            OskDrawItem *it = &out->items[out->count - 1];
+            it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = blood;
+            B.st.draws++;
+        }
 }
 
 u32 osk_body_shadows(OskShadowCap *out, u32 max) {
@@ -1151,12 +1167,13 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     const int bow = B.stance == OSK_STANCE_BOW;
     int wb = B.weapon_drawn ? (bow ? r->shield_bone : r->weapon_bone) : r->sheath_bone; /* a bow is held in the left hand */
     const u32 scb = B.weapon_drawn ? B.weapon.scb : 0; /* issue 4: the blade leaves its scabbard on the hip / back */
-    if (wb >= 0 && !(B.weapon_drawn && BH.magic[1])) emit_static(out, &B.weapon, w, r->model[wb], 0, scb); /* M1: spell in hand */
-    if (scb && !fp && r->sheath_bone >= 0) emit_static(out, &B.weapon, w, r->model[r->sheath_bone], 0, ~scb);
-    if (r->shield_bone >= 0 && (B.weapon_drawn || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0, 0);
-    if (bow && !fp && r->quiver_bone >= 0) emit_static(out, &B.quiver, w, r->model[r->quiver_bone], 0, 0);
+    const u8 blood = B.wblood_on ? osk_weapon_blood_alpha(B.wblood_t) : 0; /* issue #4 */
+    if (wb >= 0 && !(B.weapon_drawn && BH.magic[1])) emit_static(out, &B.weapon, w, r->model[wb], 0, scb, blood); /* M1: spell in hand */
+    if (scb && !fp && r->sheath_bone >= 0) emit_static(out, &B.weapon, w, r->model[r->sheath_bone], 0, ~scb, 0);
+    if (r->shield_bone >= 0 && (B.weapon_drawn || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0, 0, 0);
+    if (bow && !fp && r->quiver_bone >= 0) emit_static(out, &B.quiver, w, r->model[r->quiver_bone], 0, 0, 0);
     if (bow && B.weapon_drawn && r->weapon_bone >= 0 && (B.action == OSK_BODY_ACT_BOW_HOLD || (B.action == OSK_BODY_ACT_BOW_DRAW && B.action_t > 0.35f)))
-        emit_static(out, &B.arrow, w, r->model[r->weapon_bone], 1, 0);
+        emit_static(out, &B.arrow, w, r->model[r->weapon_bone], 1, 0, 0);
     B.st.build_us = (u32)(osk_time_us() - t0);
     return B.st.draws;
 }

@@ -278,6 +278,8 @@ typedef struct Actor {
     u64 q_idle_next;          /* the one after it (loaded ahead) */
     /* issue #4: bleedout (osk_actors_set_bleedout): down on a knee until it ends, then up again */
     u8 bl_on, bl_st;          /* wanted; BS_* */
+    f32 wblood_at;            /* issue #4: G.clock when its weapon last drew blood (osk_actors_weapon_blood); 0 = clean */
+    u8 wblood_seen;           /* its blood was drawn (logged once) */
     f32 bl_t, bl_w;           /* time in the state; weight of the bleedout pose over everything else */
     /* one animation runs into the next (fade_into) */
     u32 fade_of;              /* which one it is in */
@@ -4842,6 +4844,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             }
         }
         /* rigid attachments: world = actor_world * model[bone] (skip tiny distant sheathed gear on non-combat NPCs) */
+        u8 wba = 0; /* issue #4: its weapon's blood, while it lasts */
+        if (a->wblood_at > 0.f && !(wba = osk_weapon_blood_alpha(G.clock - a->wblood_at))) a->wblood_at = 0.f;
         for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed) && !skip_att; k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
@@ -4860,6 +4864,17 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (scb) mat34_mul(w, a->model[a->att_bone[k]], sw);
             for (u32 j = 0; j < n; j++) {
                 if (!emit(out, g, &subs[j], d, subs[j].submesh < 32 && (scb >> subs[j].submesh & 1) ? sw : aw, NULL, NULL, shade)) goto done;
+                attach++;
+            }
+            const u32 bn = wba ? osk_res_mesh_blood_subs(a->att_res[k], &subs) : 0;
+            if (bn && !a->wblood_seen) {
+                a->wblood_seen = 1;
+                OSK_LOGI("actor: %08x weapon blood drawn (%u submesh%s)", (unsigned)a->ref_id, bn, bn > 1 ? "es" : "");
+            }
+            for (u32 j = 0; j < bn; j++) {
+                if (!emit(out, g, &subs[j], d, aw, NULL, NULL, shade)) goto done;
+                OskDrawItem *it = &out->items[out->count - 1];
+                it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = wba;
                 attach++;
             }
         }
@@ -5535,6 +5550,24 @@ void osk_actors_set_bleedout(u32 ref, int on) {
     const AnimSet *S = &G.sets[a->set];
     OSK_LOGI("actor: %08x %s (bleedout clips %d %d %d)", (unsigned)ref, on ? "goes down in bleedout" : "gets up", S->bleed[0].key != 0,
              S->bleed[1].key != 0, S->bleed[2].key != 0);
+}
+void osk_actors_weapon_blood(u32 ref) {
+    Actor *a = find_actor(ref);
+    if (a) a->wblood_at = G.clock > 0.f ? G.clock : 1e-3f, a->wblood_seen = 0;
+}
+u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except) {
+    if (!G.ok) return 0;
+    Actor *best = NULL;
+    f32 bd = radius * radius;
+    for (u32 i = 0; i < G.cfg.max_actors; i++) {
+        Actor *a = &G.actors[i];
+        if (!a->active || a->ref_id == except || a->combat_dead || !a->attach_count) continue;
+        const f32 dx = a->pos[0] - pos[0], dy = a->pos[1] - pos[1], dz = a->pos[2] - pos[2], d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) bd = d, best = a;
+    }
+    if (!best) return 0;
+    best->wblood_at = G.clock > 0.f ? G.clock : 1e-3f, best->wblood_seen = 0;
+    return best->ref_id;
 }
 void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     Actor *a = find_actor(ref);

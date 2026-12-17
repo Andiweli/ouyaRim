@@ -210,6 +210,9 @@ OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
 /* Draw info for a resident mesh: returns the gpu handle (0 if not resident) and its submeshes.
  * sphere (optional) receives the object-space bounding sphere from the mesh header. */
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]);
+/* issue #4: the weapon-blood submeshes (osk/mesh.h OSK_SUBMESH_WEAPON_BLOOD) of a drawable mesh, which
+ * osk_res_mesh_draw_info leaves out: their count (0 = none, *subs untouched). Drawn with the same gpu handle. */
+u32 osk_res_mesh_blood_subs(OskResMesh h, const OskResSubmeshInfo **subs);
 /* osk/mesh.h [v1.10] camera-facing frames of a resident mesh's billboard submeshes (CPU copy), NULL when it has none
  * (OskResSubmeshInfo.billboard indexes it). */
 const OskMeshBillboard *osk_res_mesh_billboards(OskResMesh h, u32 *count);

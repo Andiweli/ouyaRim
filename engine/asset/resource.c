@@ -37,7 +37,8 @@ enum {
 };
 
 typedef struct ResMeta {
-    u16 submesh_count;
+    u16 submesh_count; /* drawn ones; issue #4: the OSK_SUBMESH_WEAPON_BLOOD ones follow them in subs (blood_count) */
+    u16 blood_count;
     u16 material_count;
     u16 dep_count;
     u16 lod_cells;
@@ -525,6 +526,15 @@ OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, 
     return s->gpu;
 }
 
+u32 osk_res_mesh_blood_subs(OskResMesh h, const OskResSubmeshInfo **subs) {
+    ResSlot *s = slot_of(h, NULL);
+    if (!s || s->type != OSK_RES_MESH || s->state != OSK_RES_RESIDENT || !s->meta || !s->meta->blood_count ||
+        (R.cfg.draw_gate && s->ready < OSK_RES_DRAW_LOW_MIP))
+        return 0;
+    *subs = s->meta->subs + s->meta->submesh_count;
+    return s->meta->blood_count;
+}
+
 const OskMeshBillboard *osk_res_mesh_billboards(OskResMesh h, u32 *count) {
     ResSlot *s = slot_of(h, NULL);
     if (!s || s->type != OSK_RES_MESH || !s->meta || !s->meta->bb) {
@@ -840,19 +850,25 @@ static int on_mesh_payload(u32 idx) {
         if (pal && (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA))) R.slots[pal & IDX_MASK].whole = 1;
     }
     const OskSubmesh *subs = (const OskSubmesh *)(p + h->submesh_offset);
-    for (u32 i = 0; i < nsub; i++) {
+    u32 nblood = 0;
+    for (u32 i = 0; i < nsub; i++) nblood += (subs[i].flags & OSK_SUBMESH_WEAPON_BLOOD) != 0;
+    for (u32 i = 0, at = 0, bt = nsub - nblood; i < nsub; i++) {
+        /* issue #4: weapon blood is listed after the rest, out of what osk_res_mesh_draw_info gives */
+        OskResSubmeshInfo *o = &m->subs[(subs[i].flags & OSK_SUBMESH_WEAPON_BLOOD) ? bt++ : at++];
         u32 mi = subs[i].material < nmat ? subs[i].material : 0;
         const OskMaterial *mt = nmat ? &mats[mi] : NULL;
         u32 tex = nmat ? (m->deps[mi * RES_MAT_DEPS] & IDX_MASK) : IDX_MASK;
-        m->subs[i].submesh = (u16)i;
-        m->subs[i].pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
-        m->subs[i].shader = mt ? mt->shader_class : OSK_SHADER_LIT;
-        m->subs[i].no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
-        m->subs[i].billboard = 0;
+        o->submesh = (u16)i;
+        o->pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
+        o->shader = mt ? mt->shader_class : OSK_SHADER_LIT;
+        o->no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
+        o->billboard = 0;
         for (u32 b = 0; b < nbb; b++)
-            if (m->bb[b].submesh == i) m->subs[i].billboard = (u8)(b + 1);
-        m->subs[i].material_sort = ((tex & 0xFFFFFu) << 10) | (idx & 0x3FFu);
+            if (m->bb[b].submesh == i) o->billboard = (u8)(b + 1);
+        o->material_sort = ((tex & 0xFFFFFu) << 10) | (idx & 0x3FFu);
     }
+    m->submesh_count = (u16)(nsub - nblood);
+    m->blood_count = (u16)nblood;
     return 1;
 }
 

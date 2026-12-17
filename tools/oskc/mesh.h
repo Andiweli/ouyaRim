@@ -113,6 +113,8 @@ struct MeshStats {
     std::map<std::string, u32> unhandled_blocks;
     std::map<std::string, u32> block_types;
     u32 sun_tris = 0;                 // triangles in OSK_SUBMESH_NO_SUN submeshes (--sun-split)
+    u32 weapon_blood_shapes = 0;      // issue #4: OSK_SUBMESH_WEAPON_BLOOD shapes (the NIF's own Weapon_Blood ones)
+    u32 weapon_blood_made = 0;        // issue #4: blade / head shells made for weapon models without one
     std::vector<std::string> warnings;
 };
 

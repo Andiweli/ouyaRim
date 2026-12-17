@@ -306,6 +306,7 @@ enum : u32 {
     SLSF2_VERTEX_COLORS = 1u << 5,
     SLSF2_GLOW_MAP = 1u << 6,
     SLSF2_BILLBOARD = 1u << 13,
+    SLSF2_WEAPON_BLOOD = 1u << 17,  // issue #4: shown only while the weapon is bloody (osk/mesh.h OSK_SUBMESH_WEAPON_BLOOD)
     SLSF2_CLOUD_LOD = 1u << 20,
     SLSF2_SOFT_LIGHTING = 1u << 25,
     SLSF2_RIM_LIGHTING = 1u << 26,

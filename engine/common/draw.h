@@ -64,7 +64,8 @@ typedef struct OskDrawItem {
                                * NULL, lod 0): the emitter's live particles; NULL = nothing drawn */
     };
     u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
-                           * (emissive / effect base colour) is multiplied by tint[0..2] / 255. Producers zero it. */
+                           * (emissive / effect base colour) is multiplied by tint[0..2] / 255 and its alpha by
+                           * tint[3] / 255 (emittance: 255; issue #4 weapon blood: its fade). Producers zero it. */
     union {
     u8 actor_tint[4];     /* T-CHARS actor colour for SKIN / HAIR class materials (osk/mesh.h [v1.6]): [3] = 0 none, else
                            * colour = actor_tint[0..2] * actor_tint[3] / 255 (skin: QNAM, scale 1; hair: HCLF, scale 2).
