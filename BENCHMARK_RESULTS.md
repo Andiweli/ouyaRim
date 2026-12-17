@@ -6610,3 +6610,30 @@ bare ones 11 -> 5 and 2 -> 1; terrain LOD 11 -> 12. PREDICTED: about neutral. HA
 cheaper form (5 instructions, 1 texture; smooth snow).
 
 **Memory:** `lodsnow.osk` 29,360 B, resident. **Tests:** ctest 85/85 (HOST), Vita build.
+
+## 2026-12-17 — Issue #4 branch vs main (HARDWARE A/B, same card data)
+
+Builds: main `4b846108` and `issue4/fx-alduin` `a20f5999` (effect models, spell art, dragon perches, character fixes, lip
+jaw, menu flicker, terrain single-light shader removed). Both ran on the same card with the issue #4 paks (records,
+particles, particles_tex, magicfx, magicfx_tex, atsolid, menu_meshes, actors_npc with jaws, voices). Main reads them too
+(no format version changes). Runs: `vita_usb.py run`, muted. Folders: bench/hardware/engine_20261217_1847_*_issue4_routes_full,
+_1900_*_MAIN_4b846108_routes_full, _1857_*_issue4_intro_perf, _1910_*_MAIN_4b846108_intro_perf.
+
+routes_full (frame time is held at 16.68 ms by vsync on both; CPU per frame is the comparison):
+
+| route | build | p99 ms | CPU mean ms | CPU p95 ms | draws | k tris | hitches |
+|---|---|---|---|---|---|---|---|
+| eastmarch_gallop | main | 19.61 | 6.18 | 10.79 | 153 | 85.1 | 0 |
+| eastmarch_gallop | branch | 19.51 | 6.25 | 10.87 | 154 | 85.1 | 0 |
+| riften_city_flyover | main | 18.59 | 8.30 | 11.71 | 374 | 145.9 | 0 |
+| riften_city_flyover | branch | 18.79 | 8.32 | 11.61 | 377 | 148.2 | 0 |
+| solitude_approach | main | 19.93 | 5.87 | 8.87 | 116 | 60.0 | 0 |
+| solitude_approach | branch | 19.83 | 6.02 | 9.29 | 116 | 59.9 | 0 |
+
+Intro (intro.txt 600 s, fps per 2400 frames from the `intro: frame` lines; same stages at the same frames on both):
+every segment within 0.4 fps of main; the dragon attack (frames 21600-26400) 57.7/57.8 main, 57.5/57.4 branch. Whole
+cutscene 57.3 vs 57.2 fps; after it 59.0 vs 58.9 fps, frames over 25 ms 260 vs 275. Verdict: no regression beyond run noise.
+
+Notes: a BMP screenshot stalls its frame for about 3.4 s, so runs with many shots.txt frames are not timing runs. The
+jaw-enabled actors_npc.osk makes the old actorlod.osk stale for a mesh (full detail); rebuild it with the actors
+(`convert_all.py --only actorlod --redo actorlod`).
