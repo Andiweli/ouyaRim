@@ -908,7 +908,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     beheading blood are the original models. New paks from the effects stage: magicfx.osk + magicfx_tex.osk
     (convert_all.py; atsolid order: after particles_tex). records.osk gains the IPDS table. atsolid.osk must be
     rebuilt for release.
-  - Dragon: Helgen's scene perches (DragonPerchTower) play land / idle / roar with breath / leave; the inn jump plays
+  - Governor (`8365f793`): nothing within OSK_GOV_NEAR_UNITS (1500) of the camera is dropped, shrunk or coarsened
+    (pop-in close to the player); hardware cost within run noise (BENCHMARK_RESULTS.md "governor near-camera").
+  - A scripted dragon shout breathes fire only when it is a fire shout (app_magic_shout_is_fire, OskActorDirective
+    act_fire): the tower's dunCGDragonStormCallShout and MQ101DragonUnrelentingForceShout are roars without flame,
+    as in the original. HARDWARE: breath test (capture + fxtest mode 2) and Flames (autocombat + automagic flames;
+    `vita_usb.py run` accepts autocombat.txt and closes the game at --timeout) render on the Vita.
+  - Dragon: Helgen's scene perches (DragonPerchTower) play land / idle / roar (fire only for a fire shout) / leave; the inn jump plays
     the hole clips (land, bite, in, out, leave). OSK_DRAGON_TRACE=1 logs clips and any ground-clearance climb (none in
     a 19,490-frame host run).
   - Menus: no frame of the pixel-art menu before Skyrim's own movie starts (osk_ui_swf_draw / osk_ui_swf_has).

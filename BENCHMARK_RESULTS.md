@@ -6637,3 +6637,21 @@ cutscene 57.3 vs 57.2 fps; after it 59.0 vs 58.9 fps, frames over 25 ms 260 vs 2
 Notes: a BMP screenshot stalls its frame for about 3.4 s, so runs with many shots.txt frames are not timing runs. The
 jaw-enabled actors_npc.osk makes the old actorlod.osk stale for a mesh (full detail); rebuild it with the actors
 (`convert_all.py --only actorlod --redo actorlod`).
+
+### 2026-12-17 — governor near-camera protection (`8365f793`, HARDWARE)
+
+The frame-cost governor no longer drops, shrinks or coarsens anything within 1500 units of the camera (issue #4 pop-in).
+Same card data as above (actorlod.osk rebuilt). Folders: bench/hardware/engine_20261217_1943_8365f793_issue4_govnear_routes_full,
+_1953_8365f793_issue4_govnear_intro_perf2.
+
+| route | build | p99 ms | CPU mean ms | CPU p95 ms | draws | k tris | hitches |
+|---|---|---|---|---|---|---|---|
+| eastmarch_gallop | main | 19.61 | 6.18 | 10.79 | 153 | 85.1 | 0 |
+| eastmarch_gallop | near | 19.66 | 6.24 | 10.99 | 154 | 85.1 | 0 |
+| riften_city_flyover | main | 18.59 | 8.30 | 11.71 | 374 | 145.9 | 0 |
+| riften_city_flyover | near | 18.88 | 8.38 | 11.70 | 366 | 139.4 | 0 |
+| solitude_approach | main | 19.93 | 5.87 | 8.87 | 116 | 60.0 | 0 |
+| solitude_approach | near | 19.87 | 5.86 | 9.05 | 116 | 60.0 | 0 |
+
+Intro (intro_bench totals): cutscene 57.7 fps (main 57.3, branch before 57.2), frames over 25 ms 297 (main 484); after the
+cutscene 58.8 fps (main 59.0, branch before 58.9), over 25 ms 310 (main 260). Verdict: no regression beyond run noise.
