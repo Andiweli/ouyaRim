@@ -1020,10 +1020,74 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
                                (s.idx.size() / 3);
     }
 
+    // Parse LOD block level (4 / 8 / 16 / 32) from filename when --lod-blocks is active.
+    int block_level = 0, block_x = 0, block_y = 0, block_name_end = 0;
+    const std::string filename = path.substr(path.find_last_of('/') + 1);
+    const bool is_btr = ends_with(path, ".btr");
+    const bool is_bto = ends_with(path, ".bto");
+    const bool block = lod && opt.lod_blocks && (is_btr || is_bto);  // T-D1
+    if (block) {
+        int lv = 0, bx = 0, by = 0, ne = 0;
+        if (std::sscanf(filename.c_str(), is_btr ? "%*[^.].%d.%d.%d.btr%n" : "%*[^.].%d.%d.%d.bto%n", &lv, &bx, &by, &ne) == 3 &&
+            ne == (int)filename.size()) {
+            block_level = lv; block_x = bx; block_y = by; block_name_end = ne;
+        }
+    }
+    // Far horizon LOD blocks (L16 .bto and L32 .btr) are only viewed from >= 7..18 cells away: pre-simplify and compact
+    // their base geometry so CDRAM footprint drops ~70% while keeping every surviving vertex exact for osk-lodsnow.
+    // On .bto blocks, meshopt_SimplifyPrune removes tiny sub-pixel disconnected rocks/props while preserving mountains/castles.
+    if (opt.optimize && block && ((is_bto && block_level >= 16) || (is_btr && block_level >= 32))) {
+        const unsigned base_flags = meshopt_SimplifyErrorAbsolute |
+                                    (is_btr ? meshopt_SimplifyLockBorder : meshopt_SimplifyPrune);
+        const f32 base_ratio = is_bto ? 0.25f : 0.30f;
+        const f32 base_err_frac = is_bto ? 0.03f : 0.035f;
+        const f32 base_nw = 0.004f; /* ext is 65k..131k u; keep normal weight proportional so error stays geometric */
+        for (Sub &s : subs) {
+            if (s.idx.size() < 96) continue;
+            u32 mf = s.mat < mats.size() ? mats[s.mat].flags : 0;
+            const bool is_water = (mf & OSK_MAT_WATER) != 0;
+            if ((mf & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT)) && !is_water) continue;
+            f32 bmn[3] = {1e30f, 1e30f, 1e30f}, bmx[3] = {-1e30f, -1e30f, -1e30f};
+            std::vector<f32> pos(s.verts.size() * 3), att(s.verts.size() * 6);
+            for (size_t vi = 0; vi < s.verts.size(); vi++) {
+                for (int k = 0; k < 3; k++) {
+                    pos[vi * 3 + k] = s.verts[vi].p[k];
+                    att[vi * 6 + k] = s.verts[vi].n[k];
+                    att[vi * 6 + 3 + k] = s.verts[vi].c[k];
+                    bmn[k] = std::min(bmn[k], s.verts[vi].p[k]);
+                    bmx[k] = std::max(bmx[k], s.verts[vi].p[k]);
+                }
+            }
+            f32 ext = std::max(bmx[0] - bmn[0], std::max(bmx[1] - bmn[1], bmx[2] - bmn[2]));
+            if (!(ext > 0.f)) continue;
+            size_t tgt = (size_t)(s.idx.size() * (is_water ? 0.05f : base_ratio)) / 3 * 3;
+            if (tgt < 12) tgt = 12;
+            std::vector<u32> outi(s.idx.size());
+            f32 e = 0;
+            const f32 nw[6] = {base_nw, base_nw, base_nw, base_nw, base_nw, base_nw};
+            size_t r = (!is_water && opt.lod_normal_weight > 0)
+                           ? meshopt_simplifyWithAttributes(outi.data(), s.idx.data(), s.idx.size(), pos.data(), s.verts.size(), 12,
+                                                            att.data(), 24, nw, 6, nullptr, tgt, base_err_frac * ext, base_flags, &e)
+                           : meshopt_simplify(outi.data(), s.idx.data(), s.idx.size(), pos.data(), s.verts.size(), 12, tgt,
+                                              (is_water ? 0.005f : base_err_frac) * ext, base_flags, &e);
+            if (r >= 3 && r < s.idx.size()) {
+                outi.resize(r);
+                std::vector<u32> vc(r);
+                meshopt_optimizeVertexCache(vc.data(), outi.data(), r, s.verts.size());
+                std::vector<V> nv(s.verts.size());
+                size_t n = meshopt_optimizeVertexFetch(nv.data(), vc.data(), r, s.verts.data(), s.verts.size(), sizeof(V));
+                nv.resize(n);
+                s.verts.swap(nv);
+                s.idx.swap(vc);
+            }
+        }
+    }
+
     // ---- [v1.5] per-mesh LOD levels (T-E6): all submeshes simplified together over their final vertices.
     // Translucent submeshes (alpha blend / effect / water: glow cards, light shafts, haze) are not simplified: their
     // look depends on texture falloff over the whole card, not on geometric error, so every level repeats their base
-    // indices (osk-view diff: simplified glow cards vanished at 1 px).
+    // indices (osk-view diff: simplified glow cards vanished at 1 px). Exception: flat .btr LOD water planes simplify
+    // cleanly with LockBorder (zero geometric error, eliminates 1000-tri flat water grids at L32).
     std::vector<std::vector<u32>> lod_idx[OSK_MESH_MAX_LODS];  // [level][submesh] submesh-local indices
     u32 nlod = 0;
     f32 lod_err[OSK_MESH_MAX_LODS] = {0, 0};
@@ -1033,14 +1097,36 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         for (size_t si = 0; si < subs.size(); si++) {
             const Sub &s = subs[si];
             u32 mf = s.mat < mats.size() ? mats[s.mat].flags : 0;
-            keep[si] = (mf & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER)) != 0;
+            const bool keep_water = !(block && is_btr);
+            keep[si] = (mf & (OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | (keep_water ? OSK_MAT_WATER : 0u))) != 0;
             if (!keep[si]) tot_tris += s.idx.size() / 3;
             else kept_tris += s.idx.size() / 3;
             tot_v += s.verts.size();
         }
-        const bool block = lod && opt.lod_blocks && (ends_with(path, ".btr") || ends_with(path, ".bto"));  // T-D1
-        const unsigned simp_flags = meshopt_SimplifyErrorAbsolute | (block && ends_with(path, ".btr") ? meshopt_SimplifyLockBorder : 0u);
+        const unsigned simp_flags = meshopt_SimplifyErrorAbsolute | (block && is_btr ? meshopt_SimplifyLockBorder : 0u);
         const f32 min_gain = block ? opt.lod_block_min_gain : opt.lod_min_gain;
+        f32 blk_ratio[2] = {opt.lod_block_ratio[0], opt.lod_block_ratio[1]};
+        f32 blk_err[2] = {opt.lod_error[0], opt.lod_error[1]};
+        f32 blk_nw = opt.lod_normal_weight;
+        if (block) {
+            if (block_level <= 4) {
+                blk_ratio[0] = 0.60f; blk_ratio[1] = 0.35f;
+                blk_err[0] = 0.02f;   blk_err[1] = 0.06f;
+                blk_nw = is_btr ? 0.02f : 0.04f;
+            } else if (block_level == 8) {
+                blk_ratio[0] = 0.45f; blk_ratio[1] = 0.20f;
+                blk_err[0] = 0.03f;   blk_err[1] = 0.08f;
+                blk_nw = is_btr ? 0.01f : 0.02f;
+            } else if (block_level == 16 && is_btr) {
+                blk_ratio[0] = 0.45f; blk_ratio[1] = 0.20f;
+                blk_err[0] = 0.04f;   blk_err[1] = 0.10f;
+                blk_nw = 0.005f;
+            } else { /* L16 .bto or L32 .btr (already base-compacted above) */
+                blk_ratio[0] = 0.50f; blk_ratio[1] = 0.25f;
+                blk_err[0] = 0.05f;   blk_err[1] = 0.12f;
+                blk_nw = 0.003f;
+            }
+        }
         if (opt.optimize && opt.lod_levels && (!lod || block) && !subs.empty() && tot_tris >= opt.lod_min_tris) {
             std::vector<f32> pos(tot_v * 3), att(tot_v * 6);  // att: normal xyz + vertex colour rgb (baked AO)
             std::vector<u32> owner(tot_v), base(subs.size()), idx;
@@ -1066,14 +1152,16 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             u32 levels = std::min<u32>(opt.lod_levels, OSK_MESH_MAX_LODS);
             for (u32 L = 0; L < levels && ext > 0; L++) {
                 f32 e = 0;
-                size_t tgt = (size_t)(idx.size() * (block ? opt.lod_block_ratio[L] : opt.lod_ratio[L])) / 3 * 3;
-                const f32 w = opt.lod_normal_weight, nw[6] = {w, w, w, w, w, w};
-                size_t r = opt.lod_normal_weight > 0
+                size_t tgt = (size_t)(idx.size() * (block ? blk_ratio[L] : opt.lod_ratio[L])) / 3 * 3;
+                const f32 err_lim = (block ? blk_err[L] : opt.lod_error[L]) * ext;
+                const f32 w = block ? blk_nw : opt.lod_normal_weight, nw[6] = {w, w, w, w, w, w};
+                const unsigned lf = simp_flags | (block && is_bto && (block_level >= 8 || L >= 1) ? meshopt_SimplifyPrune : 0u);
+                size_t r = w > 0
                                ? meshopt_simplifyWithAttributes(outi.data(), prev.data(), prev.size(), pos.data(), tot_v, 12,
-                                                                att.data(), 24, nw, 6, nullptr, tgt, opt.lod_error[L] * ext,
-                                                                simp_flags, &e)
+                                                                att.data(), 24, nw, 6, nullptr, tgt, err_lim,
+                                                                lf, &e)
                                : meshopt_simplify(outi.data(), prev.data(), prev.size(), pos.data(), tot_v, 12, tgt,
-                                                  opt.lod_error[L] * ext, simp_flags, &e);
+                                                  err_lim, lf, &e);
                 if ((f32)r > (1.0f - min_gain) * (f32)prev.size()) break;  // not worth a level
                 std::vector<std::vector<u32>> per(subs.size());
                 bool cross = false;
@@ -1122,11 +1210,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     }
     // v1.9: partition the already simplified lists: preserves v1.5 error bounds, topology, and material seams.
     // Cache optimize within each cell AFTER partitioning; never reorder across a cell boundary afterwards.
-    int block_level = 0, block_x = 0, block_y = 0, block_name_end = 0;
-    const std::string filename = path.substr(path.find_last_of('/') + 1);
-    const bool cell_ranges = opt.lod_cell_ranges && ends_with(path, ".bto") &&
-        std::sscanf(filename.c_str(), "%*[^.].%d.%d.%d.bto%n", &block_level, &block_x, &block_y, &block_name_end) == 3 &&
-        block_name_end == (int)filename.size() && block_level == 4;
+    if (!block) {
+        std::sscanf(filename.c_str(), "%*[^.].%d.%d.%d.bto%n", &block_level, &block_x, &block_y, &block_name_end);
+    }
+    const bool cell_ranges = opt.lod_cell_ranges && is_bto && block_name_end == (int)filename.size() && block_level == 4;
     std::vector<OskMeshCellRange> cell_table;
     if (cell_ranges) {
         cell_table.resize((1u + nlod) * subs.size());

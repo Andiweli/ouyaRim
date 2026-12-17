@@ -105,6 +105,17 @@ static void run_case(const f32 sw[3], f32 cam_x, f32 cam_y, s32 px, s32 py, int 
     }
 }
 
+static int has_tamriel_cb(void *u, u32 level, s32 x, s32 y, u32 kind) {
+    (void)u; (void)x; (void)y;
+    return !(level == 32u && kind == 1u); /* Tamriel ships .btr up to L32, .bto up to L16 only */
+}
+static u32 g_decoupled_l16, g_decoupled_other;
+static void emit_decoupled_cb(void *u, u32 level, s32 x, s32 y, f32 d) {
+    (void)u; (void)x; (void)y; (void)d;
+    if (level == 16u) g_decoupled_l16++;
+    else g_decoupled_other++;
+}
+
 int main(void) {
     static const f32 fixed[][3] = {{8, 16, 32}, {6, 12, 32}, {5, 8, 32}, {0, 0, 0}, {1, 2, 4}, {100, 100, 100}, {4, 8, 16}, {1.0f, 2.5f, 6.0f}};
     u32 cases = 0, leaves = 0, l4_near = 0;
@@ -127,6 +138,39 @@ int main(void) {
         if (T.leaves[i].level == 4 && overlaps(T.leaves[i].x, T.leaves[i].y, 4, 0, 0, 0, 0)) l4_at_cam = 1;
     CHECK(l4_at_cam);
     CHECK(g_kept_whole > 0); /* the hole-avoidance path was exercised by the sparse cases */
+    /* Decoupled L16 object LOD (.bto) under unsplit L32 terrain: emitted only when L32 stays whole & L32 .bto absent */
+    {
+        static u32 obj_n, obj_l16;
+        struct ObjCtx { u32 *n, *l16; } octx = {&obj_n, &obj_l16};
+        (void)octx;
+        OskLodSelect ds;
+        memset(&ds, 0, sizeof ds);
+        ds.cam_x = 0.5f; ds.cam_y = 0.5f;
+        ds.switch_cells[0] = 1.25f; ds.switch_cells[1] = 2.8f; ds.switch_cells[2] = 7.0f;
+        ds.obj_radius_cells = 70.0f;
+        ds.near_x0 = -1; ds.near_y0 = -1; ds.near_x1 = 1; ds.near_y1 = 1;
+        /* Use static helper callbacks: emulate Tamriel (L32 kind 1 missing, L16 kind 1 present). */
+        memset(&T, 0, sizeof T);
+        T.sparse = 0;
+        ds.has = has_cb;
+        ds.emit = emit_cb;
+        /* When has_cb returns 1 for L32 kind 1, emit_obj must NOT fire (L32 .bto exists). */
+        ds.emit_obj = emit_cb;
+        for (s32 by = -64; by < 64; by += 32)
+            for (s32 bx = -64; bx < 64; bx += 32) osk_lod_select_block(&ds, 32, bx, by);
+        for (int y = 0; y < SPAN; y++)
+            for (int x = 0; x < SPAN; x++) CHECK(T.cover[y][x] == 1); /* exact tiling, zero duplicate emissions */
+        /* When L32 kind 1 is missing (Tamriel), decoupled L16 .bto fires for unsplit L32 blocks within obj_radius_cells */
+        g_decoupled_l16 = g_decoupled_other = 0;
+        memset(&T, 0, sizeof T);
+        ds.has = has_tamriel_cb;
+        ds.emit_obj = emit_decoupled_cb;
+        for (s32 by = -64; by < 64; by += 32)
+            for (s32 bx = -64; bx < 64; bx += 32) osk_lod_select_block(&ds, 32, bx, by);
+        CHECK(g_decoupled_l16 > 0 && g_decoupled_other == 0);
+        for (int y = 0; y < SPAN; y++)
+            for (int x = 0; x < SPAN; x++) CHECK(T.cover[y][x] == 1); /* terrain tiling stays exact */
+    }
     printf("lod_select: %u cases, %u leaves (%u L4, %u kept whole over missing terrain), invariants hold\n", cases, leaves,
            l4_near, g_kept_whole);
     return 0;

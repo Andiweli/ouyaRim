@@ -42,12 +42,23 @@ typedef struct OskQuality {
     u32 terrain_radius;       /* terrain-only ring (4) */
     f32 lod_switch_cells[3];  /* object LOD switch distances; 0 = world default {5, 8, 32} */
     f32 lod_radius_cells;     /* 0 = world default (LOD roots over the converted grid) */
-    f32 tree_lod_cells;       /* tree LOD billboard distance (16) */
+    f32 lod_obj_radius_cells; /* > 0: decoupled L16 .bto object LOD reach (cells); 0 = coupled to lod_switch_cells[2] */
+    f32 tree_lod_cells;       /* full-density 4x4 tree LOD billboard distance (16) */
+    f32 tree_far_cells;       /* > tree_lod_cells: merged thinned 16x16 far tree super-blocks (cells); 0 = off */
+    f32 tree_far_density;     /* far tree super-block density fraction (0.25..0.30) */
+    f32 fade_range_mult;      /* static ref fade range multiplier (5.0) */
     f32 min_screen_px;        /* world size culling: projected radius threshold (1.0) */
+    f32 z_far;                /* camera far clip plane (131072) */
     /* grass (engine/grass OskGrassConfig) */
     f32 grass_radius;         /* units (1280) */
     f32 grass_density;        /* density_scale multiplier (1) */
+    f32 grass_far_density;    /* far-chunk grass tier-0 density (0.35) */
     u32 grass_max_tris;       /* per-frame triangle cap (12000) */
+    /* actors */
+    f32 actor_far_cull_px;    /* non-combat/dialogue far cull height in px (25.0) */
+    f32 actor_spawn_radius;   /* exterior actor spawn radius in units (6000.0) */
+    /* draw distance A/B multiplier (drawdist.txt / OSK_DRAWDIST; 1.0 = legacy baseline, up to 10.0) */
+    f32 drawdist_mult;
     /* lights */
     u32 point_lights_max;     /* frame point lights (<= 4) */
     /* renderer (engine/gfx: OskGfxConfig defaults; switch files still win) */
@@ -76,6 +87,11 @@ void osk_quality_preset(OskQuality *q, OskQualityId id);
  * atsolid=N atorder=N gov=BUDGET gov_base=MS gov_px=PX gov_lod=X ptc_max=N ptc_emitters=N ptc_radius=UNITS ptc_px=PX
  * ptc_birth=K. */
 int osk_quality_parse(OskQuality *q, const char *text);
+/* Applies drawdist.txt / OSK_DRAWDIST multiplier (1.0 = exact legacy baseline; >1.0 up to 10.0 = expanded far
+ * rendering using decoupled L16 .bto, merged 16x16 far tree super-blocks, far clip extension, etc.). */
+void osk_quality_apply_drawdist(OskQuality *q, f32 mult);
+/* Parses drawdist.txt / OSK_DRAWDIST text into a multiplier (>= 1.0). Returns 1 on valid float, 0 otherwise. */
+int osk_quality_parse_drawdist(const char *text, f32 *out_mult);
 /* The supported render sizes: 960x544, 720x408, 640x368 (sceDisplay framebuffer sizes). Anything else -> 960x544. */
 void osk_quality_snap_res(u32 *w, u32 *h);
 /* One log line with every knob (call once at start). */

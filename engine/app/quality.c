@@ -3,6 +3,7 @@
 #include "app/quality.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,11 +33,20 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->terrain_radius = 4;
     q->lod_switch_cells[0] = q->lod_switch_cells[1] = q->lod_switch_cells[2] = 0.f; /* world default {5, 8, 32} */
     q->lod_radius_cells = 0.f;
+    q->lod_obj_radius_cells = 0.f;
     q->tree_lod_cells = 16.f;
+    q->tree_far_cells = 0.f;
+    q->tree_far_density = 0.30f;
+    q->fade_range_mult = 5.f;
     q->min_screen_px = 1.f;
+    q->z_far = 131072.f;
     q->grass_radius = 1280.f;
     q->grass_density = 1.f;
+    q->grass_far_density = 0.35f;
     q->grass_max_tris = 12000;
+    q->actor_far_cull_px = 25.f;
+    q->actor_spawn_radius = 6000.f;
+    q->drawdist_mult = 1.f;
     q->point_lights_max = 4;
     q->mesh_lod_px = 2.0f;
     q->nm_lod_px = 0.f;
@@ -200,19 +210,77 @@ int osk_quality_parse(OskQuality *q, const char *text) {
     return known;
 }
 
+int osk_quality_parse_drawdist(const char *text, f32 *out_mult) {
+    if (!text || !out_mult) return 0;
+    while (*text && isspace((unsigned char)*text)) text++;
+    if (!*text) return 0;
+    char *end = NULL;
+    f32 v = (f32)strtod(text, &end);
+    if (end == text || !(v > 0.f)) return 0;
+    if (v < 1.f) v = 1.f;
+    if (v > 10.f) v = 10.f;
+    *out_mult = v;
+    return 1;
+}
+
+void osk_quality_apply_drawdist(OskQuality *q, f32 mult) {
+    if (!q) return;
+    if (!(mult > 1.f)) {
+        q->drawdist_mult = 1.f;
+        return;
+    }
+    const f32 m = mult > 10.f ? 10.f : mult;
+    const f32 t = (m - 1.f) / 9.f;
+    q->drawdist_mult = m;
+    /* 1. Far clip plane: up to 655,360 u (160 cells, covers full Tamriel diagonal without clipping). */
+    {
+        f32 zf = q->z_far * m;
+        q->z_far = zf > 655360.f ? 655360.f : zf;
+    }
+    /* 2. Distant terrain LOD (.btr): scale lod_radius_cells by m (18 -> 180 cells = full Tamriel). */
+    if (q->lod_radius_cells > 0.f) q->lod_radius_cells *= m;
+    /* 3. Distant object LOD (.bto): decouple L16 .bto from L32 .btr splitting -> 10x reach (7 -> 70 cells) at 0 extra tex RAM. */
+    {
+        f32 base_obj = q->lod_switch_cells[2] > 0.f ? q->lod_switch_cells[2] : 32.f;
+        q->lod_obj_radius_cells = base_obj * m;
+    }
+    /* 4. Tree LOD (.btt): keep crisp near 4x4 blocks, add merged thinned 32x32 far super-blocks out to m x tree_lod_cells. */
+    q->tree_far_cells = q->tree_lod_cells * m;
+    q->tree_far_density = 0.18f;
+    /* 5. Static object fade range & small-object culling (protected by T-SPIKE governor on heavy routes). */
+    q->fade_range_mult *= m;
+    {
+        f32 mp = q->min_screen_px / sqrtf(m);
+        if (mp < 0.8f) mp = 0.8f;
+        q->min_screen_px = mp;
+    }
+    /* 6. Actors: up to 2x visual far-cull distance (25 px -> 12.5 px, 1-draw silhouette below 22 px) + 3x spawn radius. */
+    q->actor_far_cull_px = q->actor_far_cull_px / (1.f + 1.0f * t);
+    q->actor_spawn_radius = q->actor_spawn_radius * (1.f + 2.f * t);
+    /* 7. Grass: up to 2.5x radius (768 -> 1920 u) with sparser far tier keeping the exact same triangle cap. */
+    q->grass_radius = q->grass_radius * (1.f + 1.5f * t);
+    q->grass_far_density = 0.35f - 0.10f * t;
+    /* 8. Particles: 10x activation radius (3200 -> 32000 u), fillrate still strictly capped by ptc_px. */
+    q->ptc_radius *= m;
+}
+
 void osk_quality_log(const OskQuality *q, const char *source) {
     OSK_LOGI("quality: profile %s (%s): %s, budget %.1f ms, dt %.4f, render %ux%u, detail %u terrain %u, LOD switch "
-             "%.1f %.1f %.1f radius %.1f, tree LOD %.0f cells, min %.1f px, grass r %.0f x%.2f cap %u, point lights %u, "
-             "mesh LOD %.1f px, NM LOD %.0f px, at_solid %u at_order %u, governor %.1f ms (base %.1f, <= %.1f px, LOD x%.2f)",
+             "%.1f %.1f %.1f radius %.1f obj_rad %.1f, tree LOD %.1f far %.1f (x%.2f), min %.2f px, fade x%.1f, zfar %.0f, "
+             "grass r %.0f x%.2f far %.2f cap %u, point lights %u, mesh LOD %.1f px, NM LOD %.0f px, at_solid %u at_order %u, "
+             "governor %.1f ms (base %.1f, <= %.1f px, LOD x%.2f)",
              q->name, source ? source : "default",
              q->pacing == OSK_QUALITY_PACING_40 ? "40 fps (2/1 vblank)" : (q->vblank_interval == 1 ? "vblank 1" : "vblank 2"),
              (double)q->frame_budget_ms, (double)q->frame_dt, (unsigned)q->render_w, (unsigned)q->render_h,
              (unsigned)q->detail_radius, (unsigned)q->terrain_radius, (double)q->lod_switch_cells[0],
              (double)q->lod_switch_cells[1], (double)q->lod_switch_cells[2], (double)q->lod_radius_cells,
-             (double)q->tree_lod_cells, (double)q->min_screen_px, (double)q->grass_radius, (double)q->grass_density,
+             (double)q->lod_obj_radius_cells, (double)q->tree_lod_cells, (double)q->tree_far_cells,
+             (double)q->tree_far_density, (double)q->min_screen_px, (double)q->fade_range_mult, (double)q->z_far,
+             (double)q->grass_radius, (double)q->grass_density, (double)q->grass_far_density,
              (unsigned)q->grass_max_tris, (unsigned)q->point_lights_max, (double)q->mesh_lod_px, (double)q->nm_lod_px,
              (unsigned)q->at_solid, (unsigned)q->at_order, (double)q->gov_budget_ms, (double)q->gov_base_ms,
              (double)q->gov_max_px, (double)q->gov_lod_max);
-    OSK_LOGI("quality: particles max %u, emitters %u, radius %.0f, fill %.0f px, birth x%.2f", (unsigned)q->ptc_max,
+    OSK_LOGI("quality: drawdist x%.2f, actors spawn %.0f far_cull %.2f px, particles max %u, emitters %u, radius %.0f, fill %.0f px, birth x%.2f",
+             (double)q->drawdist_mult, (double)q->actor_spawn_radius, (double)q->actor_far_cull_px, (unsigned)q->ptc_max,
              (unsigned)q->ptc_emitters, (double)q->ptc_radius, (double)q->ptc_px, (double)q->ptc_birth);
 }

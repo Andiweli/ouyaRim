@@ -54,6 +54,7 @@ typedef struct OskWorldConfig {
                                  above L4 that overlap the loaded cells always split (world/lod_select.h) */
     f32 lod_radius_cells;     /* T-L1: 0 (default) = LOD roots are the L32 blocks over the converted grid; > 0 = every
                                  L32 block whose nearest xy distance is below this (cells), i.e. LOD beyond the grid */
+    f32 lod_obj_radius_cells; /* > 0: decouple L16 .bto object LOD from L32 .btr splitting out to this distance (cells) */
     u32 update_every;         /* default 1; outside, streaming and distant-land choices are made every so many updates (a jump: at once) */
     u32 lod_linger_frames;    /* unselected LOD blocks are released after this many updates */
     u32 max_lod_active;       /* default 512 */
@@ -70,7 +71,9 @@ typedef struct OskWorldConfig {
      * through `gpu`; NULL disables tree LOD and water planes. */
     const OskGpuApi *gpu;
     u32 tree_lod_enabled;     /* default 1: OSKB tree billboards (OskWorldLodEntry kind 2) */
-    f32 tree_lod_cells;       /* load tree LOD blocks closer than this (cells, xy); default 16 */
+    f32 tree_lod_cells;       /* load full-density 4x4 tree LOD blocks closer than this (cells, xy); default 16 */
+    f32 tree_far_cells;       /* > tree_lod_cells: merged thinned 16x16 far tree super-blocks out to this (cells); 0 = off */
+    f32 tree_far_density;     /* fraction of trees kept in far 16x16 super-blocks (default 0.30) */
     u32 water_enabled;        /* default 1: cell water planes with OSKQ water types */
     u32 landscape_heap_bytes; /* staging heap for OSKB reads; default 512 KB */
     /* T-S1: appearance of streamed refs. A ref whose mesh just became drawable is scaled in about its sphere centre

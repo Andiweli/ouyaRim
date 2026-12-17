@@ -1003,8 +1003,9 @@ def main(argv):
         if not want_stage(s):
             continue
         # the tail table and the access-order layout record offsets in the big paks: redo them when one was rewritten
-        if s in ("textail", "relayout") and ran & {"world", "world2", "meshes", "collision", "actors", "lodblk"}:
-            redo.add(s)
+        if s in ("lodsnow", "textail", "relayout") and ran & {"world", "world2", "meshes", "collision", "actors", "lodblk"}:
+            if s != "lodsnow" or ("meshes" in ran or "lodblk" in ran):
+                redo.add(s)
         # the alpha table records where each mesh is in the paks the game reads it from
         if s == "atsolid" and ran & {"env", "actors", "player", "meshes", "lodblk", "effects", "ui", "relayout"}:
             redo.add(s)

@@ -308,10 +308,12 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (sn == -2) return -2;
         if (sn >= 0) p = sn;
     }
-    if (s_nosh[i] == 3u) { /* Distant terrain LOD outside 4-cell uSunMap: drop stalling vertex tex2Dlod(uSunMap)! */
-        int nsm = gfx_program_nosm_q(p, lazy);
-        if (nsm == -2) return -2;
-        if (nsm >= 0) p = nsm;
+    if (s_nosh[i] >= 3u) { /* Distant LOD outside 8x8-cell uSunMap: drop vertex tex2Dlod(uSunMap) and far L8+ per-pixel snow */
+        if (s_nosh[i] == 4u || strcmp(gfx_program(p)->vname, "lodsnowpx_v") != 0) {
+            int nsm = gfx_program_nosm_q(p, lazy);
+            if (nsm == -2) return -2;
+            if (nsm >= 0) p = nsm;
+        }
     } else if (s_nosh[i] == 2u) { /* Out-of-shadow-box / interior / night skinned actor: drop vertex tex2Dlod + exp2 too! */
         int sn = gfx_program_skin_nosh_q(p, lazy);
         if (sn == -2) return -2;
@@ -1953,7 +1955,9 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
             if (s2 > 0.0f) sr *= sqrtf(s2);
         }
-        s_nosh[i] = (!s_cut_item[i] && !gfx_sunmap_sphere_in_box(wx, wy, sr)) ? 3u : 1u;
+        /* Outside the 8x8-cell sunmap: 3 drops uSunMap vertex fetch (lodmsn/treelod); 4 (L8+) also drops per-pixel snow. */
+        const int far_nosm = !s_cut_item[i] && !gfx_sunmap_sphere_in_box(wx, wy, sr);
+        s_nosh[i] = far_nosm ? (it->lod >= 8u ? 4u : 3u) : 1u;
     } else if (!gfx_shadow_active() || (pass == OSK_PASS_ALPHA_TEST && !is_shv && !is_decal_at && obj_h >= 160.0f)) {
         s_nosh[i] = 1;
     } else {

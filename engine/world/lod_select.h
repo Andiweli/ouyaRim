@@ -21,10 +21,12 @@
 typedef struct OskLodSelect {
     f32 cam_x, cam_y;          /* camera position in cells (world units / OSK_CELL_SIZE) */
     f32 switch_cells[3];       /* split L8 / L16 / L32 blocks closer than this (cells, nearest xy distance) */
+    f32 obj_radius_cells;      /* > 0: emit L16 object LOD (.bto, kind 1) under unsplit L32 terrain up to this distance */
     s32 near_x0, near_y0, near_x1, near_y1; /* inclusive loaded-cell rect; empty when near_x0 > near_x1 */
     int (*has)(void *user, u32 level, s32 x, s32 y, u32 kind); /* block exists in the world index (NULL: all exist) */
     int (*split_ready)(void *user, u32 level, s32 x, s32 y, f32 dist_cells); /* optional: 1 when children ready (NULL: always 1) */
     void (*emit)(void *user, u32 level, s32 x, s32 y, f32 dist_cells);
+    void (*emit_obj)(void *user, u32 level, s32 x, s32 y, f32 dist_cells); /* optional: kind-1-only emit for decoupled L16 .bto */
     void *user;
 } OskLodSelect;
 
@@ -70,6 +72,16 @@ static inline void osk_lod_select_block(const OskLodSelect *s, u32 level, s32 x,
         return;
     }
     s->emit(s->user, level, x, y, d);
+    /* Decoupled distant object LOD: Skyrim ships .bto up to L16 only (0 L32 .bto). When an L32 block stays unsplit
+     * (cheap L32 .btr terrain), emit its L16 .bto quadrants within obj_radius_cells so mountains/castles stay visible. */
+    if (level == 32u && s->obj_radius_cells > 0.0f && s->emit_obj && !osk_lod_has(s, 32u, x, y, 1u)) {
+        for (u32 c = 0; c < 4u; c++) {
+            s32 cx = x + (c & 1u ? 16 : 0), cy = y + (c & 2u ? 16 : 0);
+            if (!osk_lod_has(s, 16u, cx, cy, 1u)) continue;
+            f32 cd = osk_lod_block_dist(s->cam_x, s->cam_y, cx, cy, 16u);
+            if (cd < s->obj_radius_cells) s->emit_obj(s->user, 16u, cx, cy, cd);
+        }
+    }
 }
 
 #endif

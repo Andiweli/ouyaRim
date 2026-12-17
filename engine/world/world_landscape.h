@@ -24,6 +24,8 @@ int w_cell_hides_lod(s32 x, s32 y);
 u8 w_cell_lod_fade(s32 x, s32 y);
 /* world.c: 1 if LOD table entry `entry` with AABB [bmin, bmax] is occluded (PVS / NEON / Core-3 OA). */
 int w_lod_occluded(u32 entry, const f32 bmin[3], const f32 bmax[3]);
+/* world.c: 1 if a far horizon block (> 16 cells) lies strictly below the conservative nearby terrain ridge. */
+int w_horizon_occluded(const f32 bmin[3], const f32 bmax[3]);
 /* world.c: the draws of a distant mesh. Returns 1 when drawable. */
 int w_emit_lod(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist, const OskFrameView *v, u8 level);
 
