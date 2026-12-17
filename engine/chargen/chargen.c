@@ -225,9 +225,14 @@ static u32 tint_default(const OskCgTint *t) {
     return 0;
 }
 
-/* Head parts of `type` usable by the look (playable, sex, race, mesh present). */
-static int part_ok(const OskCgPart *p, const OskCgLook *l, int type) {
-    if (p->type != type || !(p->flags & OSK_CG_HPF_PLAYABLE) || !(p->flags & OSK_CG_HPF_HAS_MESH)) return 0;
+/* Head parts of `type` usable by the look (playable, sex, race), in list order: pass 0 the parts with a mesh, pass 1
+ * the playable parts without a model, which are the game's own "none" entries (HairKhajiit00, HairArgonianMale00,
+ * BrowsMaleHumanoid12NoBrow: issue 4, no bald Khajiit). They come last so that the indices saved looks hold keep their
+ * part; facial hair and scars have the menu's own "none" (index 0) instead. */
+static int part_ok(const OskCgPart *p, const OskCgLook *l, int type, int pass) {
+    if (p->type != type || !(p->flags & OSK_CG_HPF_PLAYABLE)) return 0;
+    if (!(p->flags & OSK_CG_HPF_HAS_MESH) != (pass == 1)) return 0;
+    if (pass == 1 && (type == OSK_CG_HP_FACIAL_HAIR || type == OSK_CG_HP_SCAR)) return 0;
     if (p->flags & (OSK_CG_HPF_MALE | OSK_CG_HPF_FEMALE))
         if (!(p->flags & (l->female ? OSK_CG_HPF_FEMALE : OSK_CG_HPF_MALE))) return 0;
     for (u32 i = 0; i < p->races_count; i++)
@@ -235,22 +240,25 @@ static int part_ok(const OskCgPart *p, const OskCgLook *l, int type) {
     return 0;
 }
 static const OskCgPart *part_nth(const OskCgLook *l, int type, u32 k) {
-    for (u32 i = 0; G.ix && i < G.ix->part_count; i++)
-        if (part_ok(&G.parts[i], l, type) && k-- == 0) return &G.parts[i];
+    for (int pass = 0; pass < 2; pass++)
+        for (u32 i = 0; G.ix && i < G.ix->part_count; i++)
+            if (part_ok(&G.parts[i], l, type, pass) && k-- == 0) return &G.parts[i];
     return NULL;
 }
 static int part_index(const OskCgLook *l, int type, u32 form) {
     u32 k = 0;
-    for (u32 i = 0; G.ix && i < G.ix->part_count; i++)
-        if (part_ok(&G.parts[i], l, type)) {
-            if (G.parts[i].form == form) return (int)k;
-            k++;
-        }
+    for (int pass = 0; pass < 2; pass++)
+        for (u32 i = 0; G.ix && i < G.ix->part_count; i++)
+            if (part_ok(&G.parts[i], l, type, pass)) {
+                if (G.parts[i].form == form) return (int)k;
+                k++;
+            }
     return -1;
 }
 static u32 part_count(const OskCgLook *l, int type) {
     u32 n = 0;
-    for (u32 i = 0; G.ix && i < G.ix->part_count; i++) n += (u32)part_ok(&G.parts[i], l, type);
+    for (int pass = 0; pass < 2; pass++)
+        for (u32 i = 0; G.ix && i < G.ix->part_count; i++) n += (u32)part_ok(&G.parts[i], l, type, pass);
     return n;
 }
 
