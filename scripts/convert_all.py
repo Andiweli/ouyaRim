@@ -625,10 +625,14 @@ class Converter:
         self.write_lines(S + "/books_all.txt", books)
         self.write_lines(S + "/notes.txt", [b for b in books if "/note" in b])
         self.write_lines(S + "/books.txt", [b for b in books if "/note" not in b])
+        # loading-screen models are posed through their nodes; their skinned parts keep a standing bind pose (issue 4)
+        self.write_lines(S + "/screens.txt", [line[7:] for line in self.read_lines(S + "/uirec.txt")
+                                              if line.startswith("screen ")])
         self.write_lines(S + "/lock.txt", ["meshes/interface/lockpicking/lockpick01.nif",
                                            "meshes/interface/lockpicking/lockpicklock01.nif",
                                            "meshes/interface/lockpicking/lockpickshiv01.nif"])
-        self.menu_pak("menu_meshes.osk", "menu_textures.osk", S + "/menu_missing.txt", only_new=True)
+        self.menu_pak("menu_meshes.osk", "menu_textures.osk", S + "/menu_missing.txt", "--node-pose-list",
+                      S + "/screens.txt", only_new=True)
         self.menu_pak("menu_lock.osk", "menu_lock_tex.osk", S + "/lock.txt")
         # books and notes as they lie open (the end of their opening animation)
         self.menu_pak("menu_books.osk", "menu_books_tex.osk", S + "/books.txt", "--pose",
