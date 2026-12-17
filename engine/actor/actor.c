@@ -4238,6 +4238,9 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_opt("actors_chars4.osk");
         mount_opt("actors_chars4_tex.osk");
         mount_opt("actors_chars4_static.osk");
+        /* the beheading's gore (neck stump, head cap: decapitated*_1.nif) without rebuilding actors_npc.osk */
+        mount_opt("actors_gore.osk");
+        mount_opt("actors_gore_tex.osk");
         mount_opt("actors_made.osk"); /* people only scripts make (PlaceActorAtMe) */
         mount_opt("actors_made_tex.osk");
         mount_opt("actors_made_static.osk");

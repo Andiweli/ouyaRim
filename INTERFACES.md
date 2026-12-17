@@ -2017,3 +2017,54 @@ named new field/flag rather than changing existing layouts.
 - **Script VM (`engine/script/script_vm.h`):** `OskScriptStats.script_defects`: a call or property access on None through
   a local the function never assigns is the original script's own defect (e.g. PF_dunCGAlduinCShoutStrafe01P
   Fragment_2's `myQuest`); it is logged once as info and counted here, not in `errors`.
+
+### Deaths like Skyrim's (2026-12-17): ragdoll contact and momentum, the Helgen beheading
+- **Ragdoll (`engine/actor/ragdoll.h`):**
+  - Start: `osk_ragdoll_start(r, def, count, skel, model, world, const OskRagdollMotion *mo)`. It replaces the old
+    vel / fall arguments.
+  - `OskRagdollMotion`:
+    - `prev` + `prev_world` + `dt`: the bodies' bones a moment before (body order), so each body starts with its own
+      speed and spin.
+    - `vel`: used when there is no history.
+    - `blow_at` / `blow`: an impulse (kg units/s) at a world point; it goes to the nearest body.
+  - `osk_ragdoll_blow(r, at, J)` strikes a body already limp. `osk_ragdoll_speed(r, &v, &w)` returns the fastest body.
+  - World contact:
+    - Each frame, up to `OSK_RAG_CONTACTS` (4) planes per capsule against `osk_collision_gather` triangles
+      (`OSK_RAG_TRIS` 96; when one gather of the whole body fills it, each capsule gathers its own).
+    - Coulomb friction, mu 0.8.
+    - Terrain is one-sided, and so is a static face whose winding points up (n.z > 0.7) when the capsule axis is no
+      deeper than its radius + 10 under it.
+  - Self-collision: up to `OSK_RAG_PAIRS` (128) capsule pairs, fixed at the start (not joined, not siblings, not
+    already overlapping).
+  - Done once the averaged speeds stay under 10 units/s and 0.8 rad/s for 0.4 s, after 8 s of slow creeping, or at
+    20 s.
+  - `OskRagdoll` is 20,048 B; `OskRagdollStats.us/steps/us_max` are the caller's timing.
+- **Actors (`engine/actor/actor.h`):**
+  - `osk_actors_blow(ref, at, J)`: a ragdoll takes it at once. A living actor keeps it for 0.6 s, for the ragdoll if
+    the blow kills it.
+  - `osk_actors_set_killer_fn(fn)`: for a quest kill with no blow, the blow comes from the killer's side (2200 from
+    more than 400 units away, else 3000).
+  - `OskActorDirective.kick[3]` (units/s, with `beheaded`): sent into the body when it goes limp at the end of the
+    clip, times about 40 kg.
+  - Bodies keep the last two poses of up to 32 ragdoll bones (`max_actors × 32 × 48 B`, allocated only with ragdoll
+    data).
+- **Beheading:**
+  - When `beheaded` is first seen, the head's submeshes leave the body:
+    - dismember parts 130/131/141-143/150, and plain parts skinned only to the head subtree;
+    - drawn rigidly from the cut's pose (`world = P(t) · P0⁻¹ · W0`);
+    - carried by a `osk_phys_add_sphere` ball (8.5 units, 4.5 kg, damping 0.6 / 5);
+    - let go after 2.5 s, where it lies.
+  - The neck draws `decapitatedneck(female)_1.nif` in place of part 230. The head shows
+    `decapitatedheadgorehumanoid(male|female)_1.nif`.
+  - Both are found in any mounted actor pak: actors_npc.osk once rebuilt, or the optional
+    `actors_gore.osk` + `actors_gore_tex.osk`.
+  - At most 2 heads at once (`SEVER_MAX`).
+  - **Needs `osk_phys_step` in the frame**: without it the head hangs where it was cut. `-DOSK_DEATHS_TEST_STEP` steps
+    it from actor.c, for tests only.
+- **Quest (`engine/quest/quest.h`):**
+  - `osk_quest_ref_kick(qs, ref, vel)`: guard mark to prisoner mark, 180 units/s plus 60 up, while in the chop.
+  - `osk_quest_ref_killer(victim)`: the last 16 kills that had a killer.
+- **Physics (`engine/game/physics.h`):** `osk_phys_set_damping(h, lin, ang)`.
+- **oskc:**
+  - actors_meshes_needed.txt (records stage) lists the four `decapitated*_1.nif`.
+  - `OSK_NIFDUMP_PARTS=1 osk-nifdump` prints the dismember partitions.

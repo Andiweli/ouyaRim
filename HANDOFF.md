@@ -932,3 +932,20 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     (its offsets for actors_static moved: "atsolid.osk does not match" until rebuilt). meshes.osk only for weapons that no
     NPC carries (actors_static.osk, mounted later, wins for the rest). An older engine with the new actors_static.osk
     draws every weapon bloody.
+  - Deaths (branch t3/f08d7163 on physics, 2026-12-17; HOST + Vita build, Vita3K run below): ragdolls start with the
+    animation's own motion and the blow, lie on the ground and stop by themselves. Helgen's prisoner loses his head
+    into the crate, and the guard's kick sends the body off the block 4.8 s later.
+    - Host intro checks:
+      - Lokir now pitches forward along his run (about 340 units/s) and slides about 3 m.
+      - Every body's deepest point is 0.0 under the ground (old: 3-15 units).
+      - Host cost per ragdoll-frame: 24-32 us for an 18-body human, 164 us for the horse unseen at 4 steps a frame
+        (old ragdoll: 23-27 / 143).
+    - Contracts: INTERFACES.md "Deaths like Skyrim's".
+    - Paks:
+      - Gore: rebuild records (actors_meshes_needed.txt), then actors_npc + actors_npc_tex.
+      - Or ship actors_gore.osk + actors_gore_tex.osk: osk-skin / osk-tex over the four decapitated*_1.nif,
+        30 KB + 1.1 MB. Then rebuild atsolid.osk.
+      - Without them the neck shows no stump; nothing else changes.
+    - The head moves only once osk_phys_step runs each frame (the physics wiring). It lands on the CrateOpen's spot
+      (15581, -81535). The crate is movable clutter with no static collision: once physics.osk's bodies are loaded it
+      should catch the head (not checked yet). Without them the head rolls about 80 units and stops.
