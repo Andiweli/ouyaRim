@@ -21,4 +21,14 @@ std::vector<u8> rgba_resize(const std::vector<u8> &src, u32 sw, u32 sh, u32 w, u
 bool build_subspec_dds(const u8 *sk, size_t sk_size, const u8 *s, size_t s_size, u32 max_dim, std::vector<u8> &dds,
                        std::string &err);
 
+// issue #4: weapon blood. Skyrim's effect shader (BLOOD) reads textures/blood/bloodedge01.dds as masks, not colour:
+// green = where (alpha test), blue = how much blood (thinned near the edge of the green), and the colour
+// saturate((2,1,1) - blood) * (1 - blood * REF_Z) multiplies the weapon (REF = the engine's AlphaTestRef for blood).
+// Built by osk-tex for "<source>|blood" as an uncompressed RGBA8 DDS (level 0 size) to draw alpha-blended (the mesh
+// builder gives weapon-blood materials SRC_ALPHA / INV_SRC_ALPHA, so the draw's alpha fades it); drawn as it is
+// stored, it was a rainbow. kBloodUnder: the weapon brightness the multiply is matched at.
+constexpr f32 kBloodRefX = 0.f, kBloodRefY = 0.2f, kBloodRefZ = 0.5f, kBloodUnder = 0.45f;
+inline const char *weapon_blood_suffix() { return "|blood"; }
+bool build_weapon_blood_dds(const u8 *src, size_t size, std::vector<u8> &dds, std::string &err);
+
 }  // namespace oska

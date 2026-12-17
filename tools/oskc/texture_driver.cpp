@@ -71,7 +71,14 @@ TexBatchSummary convert_textures(const BsaSet &bsa, std::vector<std::string> pat
             it.path = paths[c0 + i];
             std::vector<u8> d;
             size_t bar = it.path.find('|');
-            if (bar != std::string::npos) {
+            if (bar != std::string::npos && it.path.compare(bar, std::string::npos, weapon_blood_suffix()) == 0) {
+                const std::string part = it.path.substr(0, bar);  // issue #4: weapon blood, its masks made colour
+                std::vector<u8> src;
+                if (!bsa.find(part)) { it.missing = true; return; }
+                if (!bsa.extract(part, src, &it.err)) return;
+                it.src = src.size();
+                if (!build_weapon_blood_dds(src.data(), src.size(), d, it.err)) return;
+            } else if (bar != std::string::npos) {
                 // T-CHARS2 [v1.8] derived skin texture "<sk>|<s>" (osk/mesh.h "[v1.8] skin subsurface / specular")
                 std::string part[2] = {it.path.substr(0, bar), it.path.substr(bar + 1)};
                 std::vector<u8> src[2];

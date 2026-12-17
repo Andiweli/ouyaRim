@@ -3,6 +3,7 @@
 #include "dds.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace oska {
@@ -108,22 +109,7 @@ static u32 pot_floor(u32 v) {
     return p;
 }
 
-bool build_subspec_dds(const u8 *sk, size_t sk_size, const u8 *s, size_t s_size, u32 max_dim, std::vector<u8> &dds,
-                       std::string &err) {
-    u32 skw = 0, skh = 0, sw = 0, sh = 0;
-    std::vector<u8> a, b;
-    if (sk && sk_size && !dds_decode_rgba(sk, sk_size, skw, skh, a, err)) return false;
-    if (s && s_size && !dds_decode_rgba(s, s_size, sw, sh, b, err)) return false;
-    if (a.empty() && b.empty()) { err = "subspec: no source"; return false; }
-    u32 w = pot_floor(std::max(skw, sw)), h = pot_floor(std::max(skh, sh));
-    while (max_dim && (w > max_dim || h > max_dim)) { w = std::max(1u, w / 2); h = std::max(1u, h / 2); }
-    if (!a.empty()) a = rgba_resize(a, skw, skh, w, h);
-    if (!b.empty()) b = rgba_resize(b, sw, sh, w, h);
-    std::vector<u8> px((size_t)w * h * 4);
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-        for (int c = 0; c < 3; c++) px[i * 4 + c] = a.empty() ? 0 : a[i * 4 + c];
-        px[i * 4 + 3] = b.empty() ? 0 : b[i * 4 + 0];
-    }
+static void write_rgba_dds(const std::vector<u8> &px, u32 w, u32 h, std::vector<u8> &dds) {
     // legacy DX9 header, 32-bit RGB + alpha, masks R 0xFF (byte 0) .. A 0xFF000000 (byte 3)
     u32 hdr[32] = {};
     hdr[0] = 0x20534444u;  // "DDS "
@@ -143,6 +129,53 @@ bool build_subspec_dds(const u8 *sk, size_t sk_size, const u8 *s, size_t s_size,
     dds.resize(sizeof hdr + px.size());
     std::memcpy(dds.data(), hdr, sizeof hdr);
     std::memcpy(dds.data() + sizeof hdr, px.data(), px.size());
+}
+
+bool build_subspec_dds(const u8 *sk, size_t sk_size, const u8 *s, size_t s_size, u32 max_dim, std::vector<u8> &dds,
+                       std::string &err) {
+    u32 skw = 0, skh = 0, sw = 0, sh = 0;
+    std::vector<u8> a, b;
+    if (sk && sk_size && !dds_decode_rgba(sk, sk_size, skw, skh, a, err)) return false;
+    if (s && s_size && !dds_decode_rgba(s, s_size, sw, sh, b, err)) return false;
+    if (a.empty() && b.empty()) { err = "subspec: no source"; return false; }
+    u32 w = pot_floor(std::max(skw, sw)), h = pot_floor(std::max(skh, sh));
+    while (max_dim && (w > max_dim || h > max_dim)) { w = std::max(1u, w / 2); h = std::max(1u, h / 2); }
+    if (!a.empty()) a = rgba_resize(a, skw, skh, w, h);
+    if (!b.empty()) b = rgba_resize(b, sw, sh, w, h);
+    std::vector<u8> px((size_t)w * h * 4);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        for (int c = 0; c < 3; c++) px[i * 4 + c] = a.empty() ? 0 : a[i * 4 + c];
+        px[i * 4 + 3] = b.empty() ? 0 : b[i * 4 + 0];
+    }
+    write_rgba_dds(px, w, h, dds);
+    return true;
+}
+
+bool build_weapon_blood_dds(const u8 *src, size_t size, std::vector<u8> &dds, std::string &err) {
+    u32 w = 0, h = 0;
+    std::vector<u8> a;
+    if (!dds_decode_rgba(src, size, w, h, a, err)) return false;
+    u32 ow = pot_floor(w), oh = pot_floor(h); // uncompressed: half size keeps the BC source's bytes (256 x 512 -> 128 x 256)
+    while (ow > 128 || oh > 256) ow = std::max(1u, ow / 2), oh = std::max(1u, oh / 2);
+    if (ow != w || oh != h) a = rgba_resize(a, w, h, ow, oh), w = ow, h = oh;
+    std::vector<u8> px((size_t)w * h * 4);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        // Skyrim's effect shader, BLOOD: blood = b, thinned where g is within REF_Y of REF_X; colour m =
+        // saturate((2, 1, 1) - blood) * (1 - blood * REF_Z), multiplied into the weapon (NiAlphaProperty 0x1243:
+        // ZERO, SRC_COLOR, alpha test g > 0). Here as an alpha blend whose fade the draw's alpha can scale: a = how
+        // much m darkens (1 - m.g), rgb = the red m keeps over a steel-grey weapon (kBloodUnder).
+        const f32 g = a[i * 4 + 1] / 255.f, d = std::min(1.f, std::max(0.f, g - kBloodRefX));
+        f32 blood = a[i * 4 + 2] / 255.f;
+        if (d < kBloodRefY) blood *= d / kBloodRefY;
+        const f32 dark = 1.f - blood * kBloodRefZ;
+        const f32 mr = std::min(1.f, 2.f - blood) * dark, mg = std::max(0.f, 1.f - blood) * dark;
+        const f32 al = a[i * 4 + 1] ? 1.f - mg : 0.f;
+        const f32 r = al > 1e-3f ? std::min(1.f, std::max(0.f, kBloodUnder * (mr - mg) / al)) : 0.f;
+        px[i * 4 + 0] = (u8)std::lround(r * 255.f);
+        px[i * 4 + 1] = px[i * 4 + 2] = 0;
+        px[i * 4 + 3] = (u8)std::lround(al * 255.f);
+    }
+    write_rgba_dds(px, w, h, dds);
     return true;
 }
 

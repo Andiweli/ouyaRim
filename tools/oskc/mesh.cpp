@@ -1,5 +1,6 @@
 #include "mesh.h"
 #include "nif_seq.h"
+#include "subspec.h"
 #include "sun_bake.h"
 
 #include "util.h"
@@ -382,6 +383,10 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
     } else if (m.kind == NifMaterial::EFFECT) {
         flags |= OSK_MAT_EFFECT;
         r.diffuse_key = key(m.effect_source);
+        if ((f2 & SLSF2_WEAPON_BLOOD) && r.diffuse_key) {  // issue #4: its masks made colour (subspec.h)
+            tex.back() += weapon_blood_suffix();
+            r.diffuse_key = osk_path_key(tex.back().c_str());
+        }
         for (int k = 0; k < 3; k++) r.emissive[k] = m.effect_emissive[k];
         r.emissive[3] = m.emissive_mult;
         r.alpha = m.effect_emissive[3];
@@ -440,6 +445,12 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
             flags |= OSK_MAT_ALPHA_TEST;
             r.alpha_ref = m.alpha_threshold;
         }
+    }
+    if ((flags & OSK_MAT_EFFECT) && (f2 & SLSF2_WEAPON_BLOOD)) {
+        // issue #4: Skyrim multiplies the blood in (0x1243: ZERO, SRC_COLOR, test > 0); its texture is baked for an
+        // alpha blend instead (subspec.h build_weapon_blood_dds), which the draw's alpha fades as the blood dries
+        flags = (flags | OSK_MAT_ALPHA_BLEND) & ~(u32)OSK_MAT_ALPHA_TEST;
+        r.blend_src = 6, r.blend_dst = 7;
     }
     if (cls == OSK_SHADER_LIT || cls == OSK_SHADER_LIT_NM) {
         if ((flags & OSK_MAT_ALPHA_TEST) && ((flags & OSK_MAT_TWO_SIDED) || (flags & OSK_MAT_TREE_ANIM)))
@@ -670,7 +681,7 @@ static std::vector<NifGeom> weapon_blood_shells(const NifFile &nif, const std::s
     m.effect_falloff[0] = m.effect_falloff[1] = 1.f, m.effect_falloff[2] = m.effect_falloff[3] = 0.f;
     m.effect_soft_depth = 100.f;
     m.has_alpha_prop = true;
-    m.alpha_flags = 1243;
+    m.alpha_flags = 0x1243; // (nifdump prints it in hex)
     m.alpha_threshold = 0;
     for (const NifGeom *g : src) {
         std::vector<s32> remap(g->pos.size() / 3, -1);
