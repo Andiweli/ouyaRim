@@ -4583,7 +4583,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < 6.f) a->visible = 0, a->rag_wait += dt;
         sun_probe(a, v, col, i, dt);
         const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist; /* a dragon is large from far off */
-        u32 interval = seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u : seen < G.cfg.lod_dist[2] ? 4u : 8u;
+        u32 interval = seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u :
+                       seen < G.cfg.lod_dist[2] ? 4u : seen < 6000.f ? 8u : 16u;
         a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1150.f &&
                               !(a->q_dir == 2 && a->qi_slot >= 0 && !a->q_once));
         a->anim_due = 0;
@@ -4827,6 +4828,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         const f32 h_px_act = a->dist > 1.f ? (128.f * a->scale * k_px / a->dist) : 9999.f;
         const int far = s_detail_px > 0.f && h_px_act < (s_detail_px > 165.f ? s_detail_px : 165.f);
         const int skip_att = !a->combat && !a->talking && h_px_act < 100.f;
+        /* Far silhouette LOD (< 25 px tall, non-combat/non-dialogue/non-dragon): skip tiny hands/feet/jewelry/hair
+         * detail meshes so far NPCs cost 1-2 draws instead of 6-8 draws while staying visible from much farther away. */
+        const int far_sil = !a->combat && !a->talking && !(G.sets[a->set].set_flags & OSK_ASET_DRAGON) && h_px_act < 25.f;
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const OskResSubmeshInfo *subs = NULL;
@@ -4840,6 +4844,15 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 if (far && (subs[k].shader == OSK_SHADER_EYE || subs[k].pass == OSK_PASS_TRANSLUCENT)) {
                     G.stats.detail_skipped++;
                     continue;
+                }
+                if (far_sil && m > 0) {
+                    /* Below 22 px height: torso/primary mesh only (1 draw per distant NPC -> 5x fewer draws!). */
+                    const u16 bp = sk->subs[sm].body_part;
+                    const int keep_part = (h_px_act >= 22.f) && (bp == 30 || bp == 130 || bp == 230);
+                    if (!keep_part) {
+                        G.stats.detail_skipped++;
+                        continue;
+                    }
                 }
                 if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a, shade)) goto done;
             }

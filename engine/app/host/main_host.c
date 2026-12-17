@@ -696,6 +696,25 @@ int main(int argc, char **argv) {
     /* T-M3 quality profile: OSK_QUALITY="m1" | "m2" | "m3" [key=value ...] (app/quality.h); absent = m1 */
     static OskQuality q;
     osk_quality_parse(&q, getenv("OSK_QUALITY"));
+    { /* Runtime A/B draw-distance multiplier: OSK_DRAWDIST or <data_root>/drawdist.txt ("1" = legacy, "10" = 10x). */
+        f32 dd = q.id == OSK_QUALITY_M3 ? 10.f : 1.f;
+        const char *de = getenv("OSK_DRAWDIST");
+        if (de && *de) {
+            osk_quality_parse_drawdist(de, &dd);
+        } else {
+            char dp[512];
+            snprintf(dp, sizeof dp, "%sdrawdist.txt", data);
+            FILE *df = fopen(dp, "r");
+            if (df) {
+                char dt[32] = {0};
+                size_t dn = fread(dt, 1, sizeof dt - 1, df);
+                dt[dn] = 0;
+                fclose(df);
+                osk_quality_parse_drawdist(dt, &dd);
+            }
+        }
+        osk_quality_apply_drawdist(&q, dd);
+    }
     osk_quality_log(&q, getenv("OSK_QUALITY") ? "OSK_QUALITY" : "default");
     osk_app_apply_quality(&cfg, &q); /* after OSK_LOD_SWITCH (the env var wins) */
     osk_route_set_quality(q.name, q.frame_budget_ms, q.frame_dt);

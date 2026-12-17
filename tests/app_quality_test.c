@@ -58,6 +58,28 @@ int main(void) {
     /* only overrides: m1 base */
     CHECK(osk_quality_parse(&q, "pacing=40 dt=0.025") == 1);
     CHECK(q.id == OSK_QUALITY_M1 && q.pacing == OSK_QUALITY_PACING_40 && feq(q.frame_dt, 0.025f));
+
+    /* drawdist.txt / OSK_DRAWDIST A/B multiplier parsing & scaling */
+    f32 dd = 0.f;
+    CHECK(osk_quality_parse_drawdist("1", &dd) == 1 && feq(dd, 1.f));
+    CHECK(osk_quality_parse_drawdist("  10.0 \n", &dd) == 1 && feq(dd, 10.f));
+    CHECK(osk_quality_parse_drawdist("4", &dd) == 1 && feq(dd, 4.f));
+    CHECK(osk_quality_parse_drawdist("0.5", &dd) == 1 && feq(dd, 1.f));  /* clamped >= 1 */
+    CHECK(osk_quality_parse_drawdist("25", &dd) == 1 && feq(dd, 10.f));  /* clamped <= 10 */
+    CHECK(osk_quality_parse_drawdist("bad", &dd) == 0);
+    CHECK(osk_quality_parse_drawdist("", &dd) == 0);
+
+    OskQuality q1, q10;
+    osk_quality_preset(&q1, OSK_QUALITY_M3);
+    q10 = q1;
+    osk_quality_apply_drawdist(&q1, 1.f);
+    CHECK(feq(q1.drawdist_mult, 1.f) && feq(q1.z_far, 131072.f) && feq(q1.lod_radius_cells, 18.f));
+    CHECK(feq(q1.lod_obj_radius_cells, 0.f) && feq(q1.tree_far_cells, 0.f) && feq(q1.actor_far_cull_px, 25.f));
+    osk_quality_apply_drawdist(&q10, 10.f);
+    CHECK(feq(q10.drawdist_mult, 10.f) && feq(q10.z_far, 655360.f) && feq(q10.lod_radius_cells, 180.f));
+    CHECK(feq(q10.lod_obj_radius_cells, 70.f) && feq(q10.tree_far_cells, 75.f) && feq(q10.ptc_radius, 32000.f));
+    CHECK(feq(q10.actor_far_cull_px, 12.5f) && feq(q10.actor_spawn_radius, 18000.f) && feq(q10.grass_radius, 1920.f));
+    CHECK(q10.render_w == 960 && q10.render_h == 544 && q10.vblank_interval == 1); /* never lowers res or 60fps */
     printf("test_app_quality: ok\n");
     return 0;
 }

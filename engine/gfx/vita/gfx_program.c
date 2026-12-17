@@ -885,6 +885,8 @@ int gfx_program_nosm(int idx) {
             t = twin_get("lodmsn_nosm_v", "lodmsn_f", p->layout, p->blend);
         else if (p->abi && !strcmp(p->vname, "treelod_v"))
             t = twin_get("treelod_nosm_v", p->fname, p->layout, p->blend);
+        else if (p->abi && !strcmp(p->vname, "lodsnowpx_v") && !strcmp(p->fname, "lodsnowpx_f"))
+            t = twin_get("lodsnow_v", "lit_nosh_f", p->layout, p->blend);
         s_nosm[idx] = (s16)(t >= 0 ? t + 1 : -1);
     }
     return s_nosm[idx] > 0 ? s_nosm[idx] - 1 : -1;

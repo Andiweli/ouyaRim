@@ -1101,6 +1101,18 @@ int main(void) {
             fclose(qf);
         }
         osk_quality_parse(&Q, qf ? qt : "m3");
+        { /* Runtime A/B draw-distance multiplier: ux0:data/opensk/drawdist.txt ("1" = legacy m3, "10" = default 10x). */
+            f32 dd = Q.id == OSK_QUALITY_M3 ? 10.f : 1.f;
+            FILE *df = fopen("ux0:data/opensk/drawdist.txt", "r");
+            if (df) {
+                char dt[32] = {0};
+                size_t dn = fread(dt, 1, sizeof dt - 1, df);
+                dt[dn] = 0;
+                fclose(df);
+                osk_quality_parse_drawdist(dt, &dd);
+            }
+            osk_quality_apply_drawdist(&Q, dd);
+        }
         osk_quality_log(&Q, qf ? "quality.txt" : "default");
     }
     { /* T-CPU60 job workers (INTERFACES.md "T-CPU60"): ux0:data/opensk/jobs.txt = "<workers> [nopin]", default "2".

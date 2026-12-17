@@ -2154,6 +2154,10 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_default_config(&ac);
         ac.data_root = A.cfg.data_root;
         ac.world_form_id = A.cfg.world_form_id;
+        if (A.quality.actor_spawn_radius > 0.f) {
+            ac.spawn_radius = A.quality.actor_spawn_radius;
+            ac.despawn_radius = ac.spawn_radius + 1000.f;
+        }
         ac.eager_sets = getenv("OSK_ACTOR_EAGER_SETS") != NULL; /* T-CHARS4 HOST: load + log every creature set at init */
         osk_actors_init(&ac);
         osk_actors_set_room_test(osk_world_room_visible_sphere);
@@ -6876,15 +6880,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         osk_world_enable_set_gen_gate(cpu_opt);
         if (cpu_opt) OSK_LOGI("T-NEON2: cpu_opt ON (anim_neon, cull_1xfer, refl_256, we_gen_gate)");
     }
-    { /* T-NEON2 (default 25 px height, ~4.6% of 544p): actor_far_cull.txt / OSK_ACTOR_FAR_CULL = px, "0" = off */
+    { /* T-NEON2 (default from quality/drawdist): actor_far_cull.txt / OSK_ACTOR_FAR_CULL = px, "0" = off */
         char abuf[32];
-        f32 afc = 25.0f;
+        f32 afc = A.quality.actor_far_cull_px > 0.f ? A.quality.actor_far_cull_px : 25.0f;
         if (app_toggle_str("actor_far_cull.txt", "OSK_ACTOR_FAR_CULL", abuf, sizeof abuf)) {
             f32 v = (f32)atof(abuf);
             afc = v <= 0.0f ? 0.0f : v == 1.0f ? 25.0f : v;
         }
         osk_actors_set_far_cull_px(afc);
-        if (afc > 0.0f) OSK_LOGI("T-NEON2: actor_far_cull ON (%.1f px height)", (double)afc);
+        if (afc > 0.0f) OSK_LOGI("T-NEON2: actor_far_cull ON (%.2f px height)", (double)afc);
     }
 
     osk_mem_set_budget(OSK_MEM_TEMP, 4u << 20);
@@ -7292,10 +7296,14 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.preload_seconds = 3.2f;
     wc.preload_max_cells = 2.5f;
     wc.tree_lod_cells = A.quality.tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
+    wc.tree_far_cells = A.quality.tree_far_cells;
+    if (A.quality.tree_far_density > 0.0f) wc.tree_far_density = A.quality.tree_far_density;
+    if (A.quality.fade_range_mult > 0.0f) wc.fade_range_mult = A.quality.fade_range_mult;
     wc.min_screen_px = A.quality.min_screen_px;
     for (int k = 0; k < 3; k++)
         if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
     if (cfg->lod_radius_cells > 0.0f) wc.lod_radius_cells = cfg->lod_radius_cells;
+    if (A.quality.lod_obj_radius_cells > 0.0f) wc.lod_obj_radius_cells = A.quality.lod_obj_radius_cells;
     { /* T-NEON2 (Plan #4, default OFF): lodblk_opt.txt / OSK_LODBLK_OPT = "1" (12 px + tighter m3 switch cells
        * {1.0, 2.5, 6.0}) or "px [s0 s1 s2 [rad]]". Explicit lod_switch_cells.txt / OSK_LOD_SWITCH still wins over
        * the implicit m3 tightening. */
@@ -7345,6 +7353,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     osk_grass_default_config(&grc);
     grc.gpu = cfg->gpu;
     grc.radius = A.quality.grass_radius; /* T-M3 profile (m1 = the grass defaults 1280, x1, 12000) */
+    if (A.quality.grass_far_density > 0.f) grc.far_density = A.quality.grass_far_density;
     grc.density_scale *= A.quality.grass_density;
     grc.max_tris_drawn = A.quality.grass_max_tris;
     if (osk_grass_init(&grc) != OSK_OK) OSK_LOGW("app: grass disabled (no memory)");
@@ -7383,6 +7392,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     DR.cur_world = cfg->world_form_id;
 
     osk_game_settings_defaults(&A.settings);
+    if (A.quality.z_far > 0.f) A.settings.z_far = A.quality.z_far;
     A.settings.stick_y_down_positive = 0; /* platform input: +y = up */
 
     f32 spawn[3] = {cfg->spawn[0], cfg->spawn[1], cfg->spawn[2]};

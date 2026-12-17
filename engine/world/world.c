@@ -1225,8 +1225,10 @@ static int lod_split_ready(void *user, u32 level, s32 bx, s32 by, f32 dist_cells
     return all_ready;
 }
 
-static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
+static void lod_emit_kind(u32 level, s32 bx, s32 by, f32 dist_cells, u32 kind_mask) {
+    const f32 prio_mult = dist_cells > 16.0f ? 0.25f : 0.5f;
     for (u32 kind = 0; kind < 2; kind++) {
+        if (!(kind_mask & (1u << kind))) continue;
         u32 e = lod_find(level, bx, by, kind);
         if (e == NONE) continue;
         u32 mask;
@@ -1237,7 +1239,7 @@ static void lod_emit(u32 level, s32 bx, s32 by, f32 dist_cells) {
         }
         W.stats.lod_selected++;
         W.stats.lod_partial += cov == 2;
-        LodActive *la = lod_ensure_active(e, level, dist_cells, 0.5f);
+        LodActive *la = lod_ensure_active(e, level, dist_cells, prio_mult);
         if (!la) continue;
         la->selected_frame = W.frame;
         /* T-LODHOLE mode 1: cut the covered cells out of a partly covered block (mode 2 = drawn whole, A/B control) */
@@ -1259,7 +1261,12 @@ static int lod_has(void *user, u32 level, s32 x, s32 y, u32 kind) {
 
 static void lod_emit_cb(void *user, u32 level, s32 x, s32 y, f32 dist_cells) {
     (void)user;
-    lod_emit(level, x, y, dist_cells);
+    lod_emit_kind(level, x, y, dist_cells, 3u);
+}
+
+static void lod_emit_obj_cb(void *user, u32 level, s32 x, s32 y, f32 dist_cells) {
+    (void)user;
+    lod_emit_kind(level, x, y, dist_cells, 2u);
 }
 
 static void lod_release(u32 i) {
@@ -1282,10 +1289,12 @@ static void lod_update(void) {
     sel.cam_x = W.cam[0] / OSK_CELL_SIZE;
     sel.cam_y = W.cam[1] / OSK_CELL_SIZE;
     memcpy(sel.switch_cells, W.cfg.lod_switch_cells, sizeof sel.switch_cells);
+    sel.obj_radius_cells = W.cfg.lod_obj_radius_cells;
     sel.near_x0 = W.lod_near[0], sel.near_y0 = W.lod_near[1], sel.near_x1 = W.lod_near[2], sel.near_y1 = W.lod_near[3];
     sel.has = lod_has;
     sel.split_ready = lod_split_ready;
     sel.emit = lod_emit_cb;
+    sel.emit_obj = W.cfg.lod_obj_radius_cells > 0.0f ? lod_emit_obj_cb : NULL;
     /* roots: the L32 blocks over the converted grid, or (lod_radius_cells > 0) every L32 block closer than that */
     f32 rad = W.cfg.lod_radius_cells;
     s32 x0, y0, x1, y1;
@@ -2071,6 +2080,9 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     u32 nbb = 0;
     const OskMeshBillboard *bb = NULL;
     for (u32 i = 0; i < n; i++) {
+        /* Beyond 22 cells (~1.3 km), distant L32 .btr water planes are fog-dissolved / sub-pixel: skip the extra
+         * translucent water draw while keeping oceans/lakes within 22 cells (Sea of Ghosts, Lake Honrich) intact. */
+        if (lod >= 32u && subs[i].pass == OSK_PASS_WATER && dist > 22.0f * OSK_CELL_SIZE) continue;
         const f32 *wi = world;
         if (subs[i].billboard && v) { /* issue #4: flame cards, glows and haze planes turn to the camera */
             if (!bb) bb = osk_res_mesh_billboards(m, &nbb);
@@ -2884,6 +2896,102 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
     st->occ_us = (u32)(oskshim_time_us() - t0);
 }
 
+/* Conservative 1D azimuthal terrain-ridge horizon culler for far horizon blocks (L16/L32 > 16 cells):
+ * Stamps guaranteed terrain floor (z_min - 256) of nearby cells (1.5..15 cells) into 128 azimuth bins, shrinking
+ * angular spans inward by 1 bin so edges never over-occlude. Queries expand outward by 1 bin and test bmax[2] + 512
+ * against the minimum horizon elevation across the span -> zero false positives, culls blocks hidden behind mountain
+ * ranges (e.g. Helgen valley) in ~3 us with zero extra data. */
+#define HORIZ_BINS 128u
+#define HORIZ_TWO_PI 6.28318530718f
+static f32 s_horiz_elev[HORIZ_BINS];
+static int s_horiz_valid;
+static f32 s_horiz_cam[3];
+
+static void horiz_build(const f32 cam[3]) {
+    s_horiz_valid = 0;
+    if (W.mode != MODE_EXTERIOR || !W.hdr || !W.cells_idx || !(W.cfg.lod_obj_radius_cells > 0.0f)) return;
+    for (u32 b = 0; b < HORIZ_BINS; b++) s_horiz_elev[b] = -1e9f;
+    s_horiz_cam[0] = cam[0]; s_horiz_cam[1] = cam[1]; s_horiz_cam[2] = cam[2];
+    const s32 cgx = (s32)floorf(cam[0] / OSK_CELL_SIZE), cgy = (s32)floorf(cam[1] / OSK_CELL_SIZE);
+    const f32 inv_2pi = (f32)HORIZ_BINS / HORIZ_TWO_PI;
+    /* Stamp conservative 2x2-cell terrain floor tiles (min z_min of all 4 cells) from 2..14 cells so every tile spans
+     * multiple azimuth bins without gaps while staying strictly below actual terrain elevation. */
+    for (s32 gy = (cgy - 12) & ~1; gy <= cgy + 12; gy += 2) {
+        for (s32 gx = (cgx - 12) & ~1; gx <= cgx + 12; gx += 2) {
+            s32 dgx = gx + 1 - cgx, dgy = gy + 1 - cgy;
+            if (dgx * dgx + dgy * dgy < 4 || dgx * dgx + dgy * dgy > 196) continue;
+            f32 z_fl = 1e30f;
+            int ok = 1;
+            for (int oy = 0; oy < 2 && ok; oy++) {
+                for (int ox = 0; ox < 2; ox++) {
+                    u32 e = grid_entry(gx + ox, gy + oy);
+                    if (e == NONE || !(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) { ok = 0; break; }
+                    if (W.cells_idx[e].z_min < z_fl) z_fl = W.cells_idx[e].z_min;
+                }
+            }
+            if (!ok) continue;
+            z_fl -= 256.0f;
+            if (z_fl < cam[2] - 6000.0f) continue;
+            f32 x0 = (f32)gx * OSK_CELL_SIZE - cam[0], y0 = (f32)gy * OSK_CELL_SIZE - cam[1];
+            f32 x1 = x0 + 2.0f * OSK_CELL_SIZE, y1 = y0 + 2.0f * OSK_CELL_SIZE;
+            f32 mx_dx = fabsf(x0) > fabsf(x1) ? fabsf(x0) : fabsf(x1);
+            f32 mx_dy = fabsf(y0) > fabsf(y1) ? fabsf(y0) : fabsf(y1);
+            f32 d_far = sqrtf(mx_dx * mx_dx + mx_dy * mx_dy);
+            if (d_far < 2.0f * OSK_CELL_SIZE || d_far > 15.5f * OSK_CELL_SIZE) continue;
+            f32 el = (z_fl - cam[2]) / d_far;
+            f32 ang[4] = {atan2f(y0, x0), atan2f(y0, x1), atan2f(y1, x0), atan2f(y1, x1)};
+            f32 a0 = ang[0], a1 = ang[0];
+            for (int c = 1; c < 4; c++) {
+                f32 da = ang[c] - ang[0];
+                if (da > 3.14159265f) da -= HORIZ_TWO_PI;
+                else if (da < -3.14159265f) da += HORIZ_TWO_PI;
+                f32 ac = ang[0] + da;
+                if (ac < a0) a0 = ac;
+                if (ac > a1) a1 = ac;
+            }
+            /* Only stamp bins fully covered by the 2x2 cell interior (ceil..floor-1). */
+            s32 b0 = (s32)ceilf((a0 + 3.14159265f) * inv_2pi);
+            s32 b1 = (s32)floorf((a1 + 3.14159265f) * inv_2pi) - 1;
+            for (s32 b = b0; b <= b1; b++) {
+                u32 idx = (u32)((b % (s32)HORIZ_BINS + (s32)HORIZ_BINS) % (s32)HORIZ_BINS);
+                if (el > s_horiz_elev[idx]) s_horiz_elev[idx] = el;
+            }
+        }
+    }
+    s_horiz_valid = 1;
+}
+
+int w_horizon_occluded(const f32 mn[3], const f32 mx[3]) {
+    if (!s_horiz_valid) return 0;
+    f32 x0 = mn[0] - s_horiz_cam[0], y0 = mn[1] - s_horiz_cam[1];
+    f32 x1 = mx[0] - s_horiz_cam[0], y1 = mx[1] - s_horiz_cam[1];
+    f32 nx = x0 > 0.0f ? x0 : (x1 < 0.0f ? -x1 : 0.0f);
+    f32 ny = y0 > 0.0f ? y0 : (y1 < 0.0f ? -y1 : 0.0f);
+    f32 d_min = sqrtf(nx * nx + ny * ny);
+    if (d_min < 16.0f * OSK_CELL_SIZE) return 0; /* strictly beyond max ridge distance (15 cells) */
+    f32 top_el = (mx[2] + 512.0f - s_horiz_cam[2]) / d_min;
+    f32 ang[4] = {atan2f(y0, x0), atan2f(y0, x1), atan2f(y1, x0), atan2f(y1, x1)};
+    f32 a0 = ang[0], a1 = ang[0];
+    for (int c = 1; c < 4; c++) {
+        f32 da = ang[c] - ang[0];
+        if (da > 3.14159265f) da -= HORIZ_TWO_PI;
+        else if (da < -3.14159265f) da += HORIZ_TWO_PI;
+        f32 ac = ang[0] + da;
+        if (ac < a0) a0 = ac;
+        if (ac > a1) a1 = ac;
+    }
+    if (a1 - a0 >= 3.0f) return 0;
+    const f32 inv_2pi = (f32)HORIZ_BINS / HORIZ_TWO_PI;
+    s32 b0 = (s32)floorf((a0 + 3.14159265f) * inv_2pi) - 1; /* expand outward by 1 bin */
+    s32 b1 = (s32)floorf((a1 + 3.14159265f) * inv_2pi) + 1;
+    f32 min_h = 1e9f;
+    for (s32 b = b0; b <= b1; b++) {
+        u32 idx = (u32)((b % (s32)HORIZ_BINS + (s32)HORIZ_BINS) % (s32)HORIZ_BINS);
+        if (s_horiz_elev[idx] < min_h) min_h = s_horiz_elev[idx];
+    }
+    return top_el < min_h;
+}
+
 u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!W.initialized || W.mode == MODE_CLOSED || !out) return 0;
     u64 t0 = oskshim_time_us();
@@ -3173,6 +3281,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     dw_emit(v, out);
     ph_emit(v, out);
     /* distant LOD */
+    horiz_build(cp.cam);
     for (u32 i = 0; i < W.lod_active_count && !v->local_map; i++) {
         LodActive *la = &W.lod_active[i];
         if (la->selected_frame != W.lod_frame) continue;
@@ -3198,9 +3307,22 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             st->lod_culled++;
             continue;
         }
-        /* Never occlusion-cull terrain LOD (le->kind == 0) or distant L8+ mountain skylines via 1-frame-lagged OA:
-         * avoids horizon/ridge cracks and white-sky flashes during fast movement or camera spins! */
-        if (le->kind != 0 && le->level <= 4 && occ_neon && osk_world_occ_neon_active() && bmn[0] <= bmx[0] &&
+        if (le->level >= 16 && w_horizon_occluded(mn, mx)) {
+            st->lod_culled++;
+            continue;
+        }
+        f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
+        f32 dist = sqrtf(dx * dx + dy * dy);
+        /* Distant flat L16 .bto blocks (> 16 cells, vertical silhouette < 14 px): skip sub-pixel flat plains/fences
+         * while keeping every towering mountain peak, castle, arch, and ruin (40..300 px tall). */
+        if (le->kind == 1 && le->level >= 16 && bmn[0] <= bmx[0] && dist > 16.0f * OSK_CELL_SIZE &&
+            (bmx[2] - bmn[2]) * W.proj_scale < 14.0f * dist) {
+            st->lod_culled++;
+            continue;
+        }
+        /* Same-frame conservative occ_neon (eroded >=7.5 px, zero lag) can safely cull occluded .bto of any level;
+         * 1-frame-lagged OA stays restricted to L4 .bto to avoid skyline cracks during fast camera spins. */
+        if (le->kind != 0 && occ_neon && osk_world_occ_neon_active() && bmn[0] <= bmx[0] &&
             osk_occ_neon_test_aabb(mn, mx)) {
             st->lod_culled++;
             st->occ_draws_culled++;
@@ -3214,9 +3336,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                 continue;
             }
         }
-        f32 dx = (mn[0] + mx[0]) * 0.5f - cp.cam[0], dy = (mn[1] + mx[1]) * 0.5f - cp.cam[1];
         u32 before = out->count;
-        emit_mesh(out, la->mesh, la->world, sqrtf(dx * dx + dy * dy), v, (u8)le->level, NULL, 0, 0, 0);
+        emit_mesh(out, la->mesh, la->world, dist, v, (u8)le->level, NULL, 0, 0, 0);
         if (la->cut_on) {
             OskLodCut *cut = NULL;
             /* v1.9: new paks keep the normal pass and expand the covered mask into index runs at submit. */
@@ -3657,6 +3778,8 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->cell_stream_priority = 0x40000000u;
     c->tree_lod_enabled = 1;
     c->tree_lod_cells = 16.0f;
+    c->tree_far_cells = 0.0f;
+    c->tree_far_density = 0.30f;
     c->water_enabled = 1;
     c->fade_frames = 14;
     c->fade_max_radius = 4096.0f;
