@@ -232,6 +232,14 @@ static std::vector<Obj> make_scripts() {
                       call(CALLSTATIC, {I("Test"), I("ReportS"), I("::NoneVar")}, {I("::st")})};
             d.fns.push_back(f);
         }
+        {
+            Fn f;  // a declared local that is never assigned used as receiver (PF_dunCGAlduinCShoutStrafe01P's defect)
+            f.name = "Defect";
+            f.locals = {{"Int", "::temp0"}, {"TestScript", "myQuest"}};
+            f.code = {op(ASSIGN, {I("::temp0"), N(1)}), op(PROPSET, {I("Count"), I("myQuest"), I("::temp0")}),
+                      report(N(5))};
+            d.fns.push_back(f);
+        }
         o.states.push_back(d);
         State idle;
         idle.name = "idle";
@@ -549,9 +557,16 @@ static void test_vm(Env &e) {
     osk_script_run(e2.vm, 0.6f, 0, 0);  // restored timer fires OnUpdate
     CHECK(var_i(e2, in2, "total") == 2002);
 
+    // the original script's own None defect: the function goes on, counted apart from engine errors
+    e.reports.clear();
+    osk_script_call(e.vm, in, nm(e, "Defect"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 1 && e.reports[0] == 5);
+
     OskScriptStats st;
     osk_script_stats(e.vm, &st);
     CHECK(st.errors == 0);
+    CHECK(st.script_defects == 1);
     std::printf("vm: %llu instructions, %llu native calls, %u classes loaded, heap %zu B\n",
                 (unsigned long long)st.instructions, (unsigned long long)st.native_calls, st.classes_loaded, st.heap_used);
 }

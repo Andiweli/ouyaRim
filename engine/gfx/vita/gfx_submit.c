@@ -1089,6 +1089,7 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         if (t) {
             memcpy(t, mat_ub, sizeof *t);
             for (int c = 0; c < 3; c++) t->v[OSK_M_EMIT][c] *= (f32)tint[c] * (1.0f / 255.0f);
+            t->v[OSK_M_EMIT][3] *= (f32)tint[3] * (1.0f / 255.0f); /* issue #4: weapon blood fades (emittance: 255) */
             mat_ub = t;
         }
     }

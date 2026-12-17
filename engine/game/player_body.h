@@ -117,6 +117,9 @@ u32 osk_body_action_events(u32 action, f32 t0, f32 t1, OskAnimEventFn fn, void *
 int osk_body_blade(f32 hilt[3], f32 tip[3]);
 /* M1 magic: a hand holding a spell hides the drawn weapon (right) / the shield (left). */
 void osk_body_set_magic_hands(int left, int right);
+/* issue #4: the player's weapon struck flesh: its weapon-blood submeshes draw from now, fading (game/scabbard.h
+ * osk_weapon_blood_alpha); a weapon change cleans it. */
+void osk_body_weapon_blood(void);
 /* World position of hand 0 = left (SHIELD bone) / 1 = right (WEAPON bone) of the rig drawn last update (1st-person
  * arms or 3rd-person body). Returns 0 when unavailable (rig not loaded / first person with arms hidden). */
 int osk_body_hand_pos(int hand, f32 out[3]);

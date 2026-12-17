@@ -2553,6 +2553,9 @@ static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3])
         s_done[s_n++ % 16] = ref;
         const f32 up[3] = {0.f, 0.f, 1.f};
         OSK_LOGI("fx: %08x beheaded: blood spray %s", (unsigned)ref, fxe_once(FXM_BLOOD_DECAP, pos, up, 2, 1.2f) ? "started" : "had no room");
+        /* issue #4: the blade that did it (Helgen's headsman: his axe's BloodFx) */
+        const u32 by = osk_actors_weapon_blood_near(pos, 220.f, ref);
+        if (by) OSK_LOGI("fx: %08x's weapon is bloody", (unsigned)by);
         return;
     }
     const char *snd = event_sound(e);
@@ -2863,8 +2866,28 @@ static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
     if (d2 > rr * rr || fabsf(q[2] - p[2]) > 160.f) return;
     cb_npc_strikes(c, t);
 }
+/* issue #4: actors the quest has in bleedout go down (osk_actors_set_bleedout) and get up when it ends. Work only while
+ * someone is down: a check every 15 frames over at most BLEED_MAX refs. */
+#define BLEED_MAX 16
+static struct { u32 ref[BLEED_MAX]; u32 n; } BL;
+static void app_bleedout(OskQuestSys *qs, u32 ref) {
+    osk_quest_actor_bleedout(qs, ref);
+    if (!osk_quest_actor_bleeding(qs, ref)) return;
+    osk_actors_set_bleedout(ref, 1);
+    for (u32 i = 0; i < BL.n; i++) if (BL.ref[i] == ref) return;
+    if (BL.n < BLEED_MAX) BL.ref[BL.n++] = ref;
+}
+static void bleed_tick(OskQuestSys *qs) {
+    for (u32 i = 0; i < BL.n;) {
+        const int down = qs && osk_quest_actor_bleeding(qs, BL.ref[i]);
+        osk_actors_set_bleedout(BL.ref[i], down); /* again after a respawn */
+        if (down) { i++; continue; }
+        BL.ref[i] = BL.ref[--BL.n];
+    }
+}
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && osk_quest_actor_bleeding(qs, t->ref_id)) return; /* issue #4: down in bleedout: left alone, as in Skyrim */
     cb_essential(t);
     const OskHitResult r = osk_combat_resolve(&c->attack, &t->def, &t->av, &CB.gmst);
     int killed = r.killed;
@@ -2873,10 +2896,11 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     if (at >= 0) cb_blow_sound(c->ref_id, t->ref_id, 0, CB.caps[at].feet, CB.caps[at].height);
     const int ac = cb_cap(c->ref_id);
     if (at >= 0 && ac >= 0 && r.damage > 0.f) fxe_blood(CB.caps[at].feet, CB.caps[at].height, CB.caps[at].radius, CB.caps[ac].feet, t->ref_id);
+    if (r.damage > 0.f && !CB.by_arrow && fxe_blood_model(t->ref_id)) osk_actors_weapon_blood(c->ref_id); /* issue #4 */
     if (t->av.cur[0] <= 1.f && qs && (t->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, t->ref_id) & OSK_QACT_PROTECTED)) {
         killed = 0;
         t->av.cur[0] = t->av.base[0] * 0.35f;
-        osk_quest_actor_bleedout(qs, t->ref_id);
+        app_bleedout(qs, t->ref_id);
     }
     quest_npc_hit(t->ref_id, c->ref_id);
     if (getenv("OSK_FIGHT_TRACE"))
@@ -2969,6 +2993,7 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
     cb_blow_sound(c->ref_id, 0x14u, r.blocked > 0.f, A.player.pos, 128.f);
     if (r.damage > 0.f && A.camera.mode != OSK_CAMERA_FIRST) fxe_blood(A.player.pos, 128.f, 24.f, p, 0x14u); /* seen from behind */
+    if (r.damage > 0.f && !CB.by_arrow) osk_actors_weapon_blood(c->ref_id); /* issue #4: the blade that cut the player */
     /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
      * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
     if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
@@ -3091,6 +3116,8 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
     cb_blow_sound(0x14u, c->ref_id, 0, CB.caps[i].feet, CB.caps[i].height);
     if (r.damage > 0.f) fxe_blood(CB.caps[i].feet, CB.caps[i].height, CB.caps[i].radius, A.player.pos, c->ref_id);
+    /* issue #4: a melee weapon (WEAP animation types 1-6) that cut flesh comes away bloody */
+    if (r.damage > 0.f && !CB.by_arrow && CB.weapon_anim >= 1 && CB.weapon_anim <= 6 && fxe_blood_model(c->ref_id)) osk_body_weapon_blood();
     c->hits_taken++;
     if (!cb_forgives(c)) cb_angers(c); /* attacked: fights back */
     c->last_hit_t = 0.f;
@@ -3490,6 +3517,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!CB.ok) return;
     OSK_ZONE_BEGIN("combat");
     CB.frame++;
+    if (BL.n && (CB.frame % 15u) == 0) bleed_tick(osk_quest_app_sys()); /* issue #4 */
     if (CB.have_in) in = &CB.in; /* filtered this frame by combat_filter_input */
     CB.have_in = 0;
     int free_cam = A.camera.mode == OSK_CAMERA_FREE, frozen = DR.phase != OSK_APP_TRANSITION_NONE;
@@ -3599,7 +3627,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
             cb_essential(c);
-            if (qs && (c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 1.f) osk_quest_actor_bleedout(qs, c->ref_id);
+            if (qs && (c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 1.f && !osk_quest_actor_bleeding(qs, c->ref_id)) {
+                c->av.cur[0] = c->av.base[0] * 0.35f; /* up again with this, as when another actor beat it (cb_npc_strikes) */
+                app_bleedout(qs, c->ref_id);
+            }
         }
         /* T-CHARS4: dragons spot the player from the air: 4096 units to start, 9000 to keep fighting [ASSUMED] */
         f32 eng = CB.cap_dragon[i] ? 4096.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
@@ -4233,6 +4264,12 @@ static void quest_on_equip_shout(u32 shout) {
 /* words of a shout the player may use: unlocked ones from the first; before the quests taught its first word the slice
  * keeps the full shout (-1) */
 static int quest_shout_words(const u32 words[3]) {
+#if defined(OSK_HOST)
+    { /* osk-sim captures (OSK_AUTOMAGIC=force): the player knows the first N words of every shout */
+        const char *e = getenv("OSK_SHOUT_WORDS");
+        if (e && *e) return atoi(e) < 0 ? 0 : atoi(e) > 3 ? 3 : atoi(e);
+    }
+#endif
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs || !words[0] || !osk_quest_word_state(qs, words[0])) return -1;
     int n = 0;

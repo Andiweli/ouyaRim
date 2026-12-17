@@ -596,7 +596,9 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     for (u32 npc : armed) {
         if (!att_done.insert(npc).second) continue;
         if (npc == 0x000AA7D6u) {  // Helgen's headsman: his axe comes with his clips (ANIO) in the game
-            const char *axe = "meshes/weapons/executioner/executioneraxe.nif";
+            // issue #4: ANIO AnimObjectExecutionerAxe's own model: the same axe (vertex for vertex as
+            // weapons/executioner/executioneraxe.nif) plus BloodFx, its blood after the chop (SLSF2 Weapon_Blood)
+            const char *axe = "meshes/animobjects/animobjectexecutioneraxeroot.nif";
             u64 k = osk_path_key(axe);
             std::vector<u32> flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash("AnimObjectR"), 0xBE25Eu};
             att_t.add(npc, att_t.list(flat, 4));

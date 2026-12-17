@@ -86,6 +86,24 @@ SoundRecords read_sound_records(const osk::esm::LoadOrder &lo) {
             sndr[r.form_id] = &r;
         } else if (r.type == tag("SOUN")) {
             soun[r.form_id] = &r;
+        } else if (r.type == tag("RACE")) {
+            // issue #4: a playable race's voice types are the player's (shout words)
+            if (!lo.read(r, d)) continue;
+            const auto *data = d.find(tag("DATA"));
+            const auto *vtck = d.find(tag("VTCK"));
+            if (!data || data->size < 36 || !(data->data[32] & 1) || !vtck || vtck->size < 8) continue;
+            for (int k = 0; k < 2; k++) {
+                u32 v = 0;
+                std::memcpy(&v, vtck->data + 4 * k, 4);
+                const Record *t = v ? lo.winner(lo.resolve(r.plugin, v)) : nullptr;
+                RecordData td;
+                if (!t || !lo.read(*t, td)) continue;
+                std::string e = td.zstring(tag("EDID"));
+                for (auto &ch : e) ch = (char)std::tolower((unsigned char)ch);
+                if (!e.empty() && std::find(out.player_voice_types.begin(), out.player_voice_types.end(), e) ==
+                                      out.player_voice_types.end())
+                    out.player_voice_types.push_back(e);
+            }
         }
     }
 

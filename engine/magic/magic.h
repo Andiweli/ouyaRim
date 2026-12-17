@@ -229,6 +229,11 @@ typedef struct OskMagicFrameIn {
     OskActorValues *caster_av;
 } OskMagicFrameIn;
 
+/* A held shout has its second word after this long held, its third after OSK_MAGIC_SHOUT_WORD3_S (the player's "Fus..."
+ * is said as the hold passes the second word, issue #4). */
+#define OSK_MAGIC_SHOUT_WORD2_S 0.45f
+#define OSK_MAGIC_SHOUT_WORD3_S 0.9f
+
 typedef struct OskMagic {
     OskMagicGmst gmst;
     OskMagicHooks hooks;

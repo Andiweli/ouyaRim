@@ -540,7 +540,7 @@ static void update_shout(OskMagic *m, const OskMagicFrameIn *in) {
     } else if (m->shout_hold <= 0.f) {
         return;
     }
-    u32 level = 1 + (m->shout_hold >= 0.45f) + (m->shout_hold >= 0.9f);
+    u32 level = 1 + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD2_S) + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD3_S);
     if (level > maxl) level = maxl;
     m->shout_hold = in->shout_held ? -1e9f : 0.f; /* fired: ignore the rest of this hold */
     if (m->shout_cooldown > 0.f) { m->st.fizzles++; return; }

@@ -627,6 +627,77 @@ static std::vector<std::vector<u8>> sun_hidden(const NifFile &nif) {
     return out;
 }
 
+// issue #4: weapon blood. Skyrim's engine lays textures/blood/bloodedge01.dds over a weapon that struck flesh (no record
+// names it; GMST fWeaponBloodLifetime / fWeaponBloodFadeDuration time it). Only one vanilla NIF draws it with a shape of
+// its own (meshes/animobjects/animobjectexecutioneraxeroot.nif, BloodFx: SLSF2 Weapon_Blood). Every other model under
+// meshes/weapons/ gets a shell like it here: the triangles of its lit shapes (not the scabbard, 'Scb*') whose centre
+// lies on the far 55% of the +Y length (weapons hold the grip at the origin, the blade or head along +Y, flat in XY)
+// and that face the flat sides (|face normal z| > 0.35), pushed 0.05 units out along the normal, UVs projected on XY (v down the length, u across at the texture's 1:2
+// aspect), with BloodFx's material. Bows, arrows, bolts, quivers and staves strike nothing in melee: none.
+static std::vector<NifGeom> weapon_blood_shells(const NifFile &nif, const std::string &path) {
+    std::vector<NifGeom> out;
+    std::string p = path;
+    for (char &c : p) c = (char)std::tolower((unsigned char)c), c = c == '\\' ? '/' : c;
+    if (!starts_with(p, "meshes/weapons/")) return out;
+    for (const char *no : {"bow", "arrow", "bolt", "quiver", "staff", "ammo"})
+        if (p.find(no) != std::string::npos) return out;
+    std::vector<const NifGeom *> src;
+    f32 ymax = 0.f;
+    for (const NifGeom &g : nif.geoms) {
+        if (g.mat.flags2 & SLSF2_WEAPON_BLOOD) return {}; // its own
+        std::string n = g.name;
+        for (char &c : n) c = (char)std::tolower((unsigned char)c);
+        if (g.tris.empty() || g.mat.kind != NifMaterial::LIGHTING || starts_with(n, "scb") || classify_shape(g) != ShapeClass::Render)
+            continue;
+        src.push_back(&g);
+        for (size_t v = 1; v < g.pos.size(); v += 3) ymax = std::max(ymax, g.pos[v]);
+    }
+    if (src.empty() || ymax < 8.f) return out;
+    const f32 ycut = ymax * 0.45f, h = ymax - ycut, FLAT_NZ = 0.35f;
+    NifGeom b;
+    b.name = "WeaponBloodShell";
+    b.block_type = "NiTriShape";
+    NifMaterial &m = b.mat; // BloodFx's (animobjectexecutioneraxeroot.nif block 11 + NiAlphaProperty 12)
+    m.kind = NifMaterial::EFFECT;
+    m.shader_block = "BSEffectShaderProperty";
+    m.flags1 = 0x8C000000u; // ZBuffer_Test, Decal, Dynamic_Decal
+    m.flags2 = SLSF2_WEAPON_BLOOD;
+    m.clamp_mode = 3;
+    m.effect_source = "textures\\blood\\BloodEdge01.dds";
+    m.effect_lighting_influence = 255;
+    m.effect_falloff[0] = m.effect_falloff[1] = 1.f, m.effect_falloff[2] = m.effect_falloff[3] = 0.f;
+    m.effect_soft_depth = 100.f;
+    m.has_alpha_prop = true;
+    m.alpha_flags = 1243;
+    m.alpha_threshold = 0;
+    for (const NifGeom *g : src) {
+        std::vector<s32> remap(g->pos.size() / 3, -1);
+        for (size_t t = 0; t + 2 < g->tris.size(); t += 3) {
+            const u32 *ix = &g->tris[t];
+            if ((g->pos[ix[0] * 3 + 1] + g->pos[ix[1] * 3 + 1] + g->pos[ix[2] * 3 + 1]) < 3.f * ycut) continue;
+            f32 e1[3], e2[3], fn[3]; // the flat of the blade / head only (|n.z| > 0.35): where the smear shows
+            for (int c = 0; c < 3; c++) e1[c] = g->pos[ix[1] * 3 + c] - g->pos[ix[0] * 3 + c], e2[c] = g->pos[ix[2] * 3 + c] - g->pos[ix[0] * 3 + c];
+            cross3(e1, e2, fn);
+            if (!norm3(fn) || std::fabs(fn[2]) <= FLAT_NZ) continue;
+            for (int k = 0; k < 3; k++) {
+                const u32 v = ix[k];
+                if (remap[v] < 0) {
+                    remap[v] = (s32)(b.pos.size() / 3);
+                    f32 n[3] = {0.f, 0.f, 1.f};
+                    if (!g->nrm.empty()) std::memcpy(n, &g->nrm[v * 3], 12);
+                    if (!norm3(n)) n[0] = n[1] = 0.f, n[2] = 1.f;
+                    for (int c = 0; c < 3; c++) b.pos.push_back(g->pos[v * 3 + c] + n[c] * 0.05f), b.nrm.push_back(n[c]);
+                    b.uv.push_back(0.5f + g->pos[v * 3] * 2.f / h);
+                    b.uv.push_back((ymax - g->pos[v * 3 + 1]) / h);
+                }
+                b.tris.push_back((u32)remap[v]);
+            }
+        }
+    }
+    if (!b.tris.empty()) out.push_back(std::move(b));
+    return out;
+}
+
 bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &opt, MeshResult &out, std::string &err) {
     out = MeshResult();
     MeshStats &st = out.stats;
@@ -652,7 +723,14 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
     std::vector<const NifGeom *> bb_nodes;              // [v1.10] one per NiBillboardNode (its first shape)
     const bool parts = path.find("interface/lockpicking/") != std::string::npos;  // the menu turns its shapes one by one
     u32 cloud_shapes = 0;                          // BSSkyShaderProperty cloud shapes seen (sky_layer)
-    for (const NifGeom &g : nif.geoms) {
+    const std::vector<NifGeom> blood = lod ? std::vector<NifGeom>() : weapon_blood_shells(nif, path); // issue #4
+    std::vector<const NifGeom *> geoms;
+    geoms.reserve(nif.geoms.size() + blood.size());
+    for (const NifGeom &g : nif.geoms) geoms.push_back(&g);
+    for (const NifGeom &g : blood) geoms.push_back(&g);
+    st.weapon_blood_made = (u32)blood.size();
+    for (const NifGeom *gp : geoms) {
+        const NifGeom &g = *gp;
         if (g.tris.empty()) continue;
         if (opt.skip_non_render) {
             ShapeClass sc = classify_shape(g, lod);
@@ -664,6 +742,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         if (g.billboard) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes++; }
         if (g.has_controller || g.parent_animated) { subflags |= OSK_SUBMESH_ANIMATED; st.animated_shapes++; }
         if (g.skinned) subflags |= OSK_SUBMESH_SKIN_BAKED;
+        if (g.mat.kind == NifMaterial::EFFECT && (g.mat.flags2 & SLSF2_WEAPON_BLOOD)) {
+            subflags |= OSK_SUBMESH_WEAPON_BLOOD;
+            st.weapon_blood_shapes += &g >= nif.geoms.data() && &g < nif.geoms.data() + nif.geoms.size();
+        }
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
         if (lod && !ends_with(path, ".btr") && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS) &&
@@ -812,7 +894,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             }
             b.verts.push_back(v);
         }
-        const u8 *hid = sun.empty() || sun[(size_t)(&g - nif.geoms.data())].empty() ? nullptr : sun[(size_t)(&g - nif.geoms.data())].data();
+        const bool own = &g >= nif.geoms.data() && &g < nif.geoms.data() + nif.geoms.size(); // not a made shell
+        const u8 *hid = !own || sun.empty() || sun[(size_t)(&g - nif.geoms.data())].empty() ? nullptr : sun[(size_t)(&g - nif.geoms.data())].data();
         if (!hid) {
             for (u32 ix : g.tris) b.idx.push_back(base + ix);
             continue;

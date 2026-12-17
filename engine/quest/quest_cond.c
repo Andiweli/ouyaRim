@@ -14,6 +14,7 @@
 #include <osk/actor_values.h>
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 static int cmp_pair(const void *a, const void *b) { /* (ref type, ref) */
@@ -98,6 +99,11 @@ static const OskRecNpc *npc_of(const OskQuestSys *qs, u32 ref) {
 /* Q3: traits (race, sex, voice type) come from the traits NPC_: osk_actors_traits_npc through the world fns
  * (levelled actors such as guards, LVLN traits templates), else the base NPC_ with its TPLT "use traits" chain. */
 u32 osk_quest_voice_type(const OskQuestSys *qs, u32 ref) {
+    if (ref == OSK_PLAYER_REF && qs->t.race && hdr(qs->t.race)->row_size >= offsetof(OskRecRace, voice) + sizeof(u32) * 2) {
+        /* issue #4: the player speaks (shouts) with the default voice of their race and sex, as in the original */
+        const OskRecRace *r = (const OskRecRace *)osk_rec_find(qs->t.race, qs->cfg.player_race);
+        if (r && r->voice[qs->cfg.player_female ? 1 : 0]) return r->voice[qs->cfg.player_female ? 1 : 0];
+    }
     const OskRecNpc *n = osk_q_traits_npc(qs, ref);
     if (n) return n->voice;
     const OskRecActv *a = osk_q_actv(qs, ref); /* T-QUEST8: a talking activator's own voice */

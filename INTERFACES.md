@@ -1980,3 +1980,40 @@ named new field/flag rather than changing existing layouts.
   (effects stage) builds `magicfx.osk` (osk-mesh over that list + the fx list) and `magicfx_tex.osk` (only textures that
   textures.osk and particles_tex.osk lack); the app mounts both after particles_tex.osk (ATSOLID_LATE order kept).
   Vanilla: 220 models, 446 particle sets (889 KB), magicfx.osk 3.0 MB, magicfx_tex.osk 4.2 MB.
+
+### Issue #4, second pass (2026-12-17): wounded NPCs, the player's shout words, weapon blood, a script defect
+- **Contract `shared/include/osk/mesh.h`:** `OSK_SUBMESH_WEAPON_BLOOD` (1 << 4). The shape's shader has SLSF2 Weapon_Blood
+  (bit 17; vanilla: only `meshes/animobjects/animobjectexecutioneraxeroot.nif`, BloodFx), or osk-mesh made it for a model
+  under `meshes/weapons/` without one (not bows, arrows, bolts, quivers, staves): a shell over the blade / head (triangles on
+  the far 55% of +Y facing the flat sides, |n.z| > 0.35, pushed 0.05 out) with BloodFx's material (effect,
+  `textures/blood/bloodedge01.dds`, the texture Skyrim's engine puts on a weapon that struck flesh). It is appended after
+  the model's own submeshes, so their indices (OskRecInvm.hide scabbard masks) do not move. Engines without weapon blood
+  must skip it: an older engine draws it always (a weapon that is always bloody). Vanilla actors_static.osk: 61 shells +
+  BloodFx, +679 KB (3.43 -> 4.11 MB), actors_static_tex.osk +131 KB (bloodedge01).
+- **Resource (`engine/asset/resource.h`):** `osk_res_mesh_draw_info` no longer lists the weapon-blood submeshes;
+  `osk_res_mesh_blood_subs(h, &subs)` returns them (count, 0 = none) for the same gpu handle.
+- **Draw contract (`engine/common/draw.h`):** `OskDrawItem.tint[3]`, when non-zero, also scales the material alpha
+  (EMIT.a) by tint[3] / 255. External emittance writes 255 (unchanged); weapon blood writes its fade.
+- **Actors (`engine/actor/actor.h`):** `osk_actors_weapon_blood(ref)` (its weapon struck flesh) and
+  `osk_actors_weapon_blood_near(pos, radius, except)` (a beheading: the nearest armed actor). Player:
+  `osk_body_weapon_blood()` (player_body.h; a weapon change cleans it). Fade: game/scabbard.h `osk_weapon_blood_alpha`
+  (GMST fWeaponBloodLifetime 10 s full, then fWeaponBloodFadeDuration 60 s fading; [ASSUMED] reading). The app calls them
+  on melee hits that bleed (`fxe_blood_model` not NULL; not arrows; the player's WEAP animation types 1-6) and on
+  "BloodDecap". Cost: one compare per actor per frame while clean; one extra draw per bloody weapon (its shell, 30-700
+  triangles, translucent).
+- **Helgen's headsman:** his ATTA (osk-records, package_records.cpp) is now the ANIO model
+  `meshes/animobjects/animobjectexecutioneraxeroot.nif` (the same axe vertex for vertex + BloodFx) in place of
+  `meshes/weapons/executioner/executioneraxe.nif`. Needs records.osk/actor_records.osk + actors_static(.tex).osk rebuilt.
+- **Bleedout (`engine/actor/actor.h`):** `osk_actors_set_bleedout(ref, on)`: the skeleton's bleedout clips (humans:
+  bleedout_idle, bleedout_transout; draugr: bleedout_enter / _idle / _exit; giant, troll, spriggan, werewolf, sabrecat when
+  anims.osk has them) over everything else; read on first use, dropped at a location change. The app puts an actor in it
+  when the quest system does (`app_bleedout`) and checks every 15 frames, only while someone bleeds. A finished
+  sit / sleep / eat / idle-marker package on a floor marker keeps its furniture idle (Helgen's wounded).
+- **Records (`shared/include/osk/records.h`):** `OskRecRace.voice[2]` (VTCK male / female), present when the RACE table's
+  row_size >= 168 (was 160). `osk_quest_voice_type(PLAYER)` answers from the player's race and sex.
+- **Dialogue / magic:** `osk_dialogue_shout_say(speaker, shout, topic)` says a VoicePowers line (VPSS / VPSL / VPES /
+  VPEL); the app says the first word when the hold reaches `OSK_MAGIC_SHOUT_WORD2_S` and the shout's words when it fires.
+  osk-audio takes the VoicePowers lines of every playable race's voice type (voices.osk +870 lines, +22 MB).
+- **Script VM (`engine/script/script_vm.h`):** `OskScriptStats.script_defects`: a call or property access on None through
+  a local the function never assigns is the original script's own defect (e.g. PF_dunCGAlduinCShoutStrafe01P
+  Fragment_2's `myQuest`); it is logged once as info and counted here, not in `errors`.

@@ -126,6 +126,11 @@ enum { OSK_SHOUT_BEGIN = 0, OSK_SHOUT_BEGIN_LONG, OSK_SHOUT_RELEASE, OSK_SHOUT_R
 #define OSK_SHOUT_RELEASE_S 1.6f
 int osk_dialogue_shout_begin(u32 speaker, u32 shout);
 int osk_dialogue_shout_release(u32 speaker);
+/* One VoicePowers topic (OSK_SHOUT_*, else its short / long twin) of `shout` for `speaker`, now and without a timer:
+ * the player's own shout (issue #4): OSK_SHOUT_BEGIN_LONG "Fus..." as a held shout passes its second word, then on
+ * release OSK_SHOUT_BEGIN "Fus!" (one word), OSK_SHOUT_RELEASE "Ro!" (two) or OSK_SHOUT_RELEASE_LONG "Ro...Da!" (three).
+ * Returns 1 when a line started. */
+int osk_dialogue_shout_say(u32 speaker, u32 shout, int topic);
 
 /* Helpers (also used by tools/tests). */
 u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing INFO of topic for speaker */
