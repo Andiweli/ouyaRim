@@ -50,11 +50,11 @@ OPTIONAL_STAGES = ["pvs"]
 # follow from those files: lodsnow, textail, relayout, atsolid). Raise a stage's number when its converter's output
 # changes in a way the engine depends on. Since v0.2.1-beta (2026-12-17):
 #   records  magic tables (effect art, shout words), weapon-blood packages   actors  gore meshes, FaceGen jaws (--lip)
-#   player   combatsnd v2 (impact sets), weapon blood                        meshes  weapon blood, billboards (v1.10)
+#   player   combatsnd v2 (impact sets), weapon blood, 1P magic clips (v3)   meshes  weapon blood, billboards (v1.10)
 #   lodblk   compacted far LOD blocks (draw distance)                        effects magicfx paks
 #   ui       posed loading-screen models, HUD shadow                         audio, voices  shout words
 #   physics  hollow bodies of pieces (physics.osk v2; the engine turns physics off for v1)
-STAGE_FORMAT = {"records": 2, "actors": 2, "player": 2, "meshes": 2, "lodblk": 2, "effects": 2, "ui": 2, "audio": 2,
+STAGE_FORMAT = {"records": 2, "actors": 2, "player": 3, "meshes": 2, "lodblk": 2, "effects": 2, "ui": 2, "audio": 2,
                 "voices": 2, "physics": 2}
 
 

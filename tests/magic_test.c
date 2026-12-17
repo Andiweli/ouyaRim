@@ -494,6 +494,52 @@ static void test_fx_budget(void) {
     osk_magic_fx_shutdown();
 }
 
+static void test_cast_on_raise_and_ready(void) {
+    OskMagicSpell h, b;
+    make_healing(&h);
+    make_firebolt(&b);
+    setup();
+    g_av[0].cur[0] = 50.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &h);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &b);
+    /* Pressing & holding Healing while hands are lowered (!ready) latches want_cast and casts as soon as hands rise */
+    g_in.ready = 0;
+    g_in.held[0] = 1;
+    run(0.25f);
+    CHECK(g_m.hand[0].state == OSK_MAGIC_ST_IDLE && g_m.hand[0].want_cast == 1);
+    CHECK(g_av[0].cur[0] == 50.f);
+    g_in.ready = 1;
+    run(1.0f);
+    CHECK(g_m.hand[0].state == OSK_MAGIC_ST_CASTING && g_av[0].cur[0] > 59.f);
+    /* Sheathing (!ready) mid-cast immediately stops concentration casting even while button stays held */
+    g_in.ready = 0;
+    f32 mp_before = g_av[0].cur[1];
+    run(0.3f);
+    CHECK(g_m.hand[0].state == OSK_MAGIC_ST_IDLE && g_av[0].cur[1] >= mp_before - 0.1f);
+    g_in.held[0] = 0;
+    run(0.1f);
+    /* Tapping and releasing while !ready clears want_cast so raising hands later stays idle */
+    g_in.held[0] = 1;
+    run(0.05f);
+    g_in.held[0] = 0;
+    run(0.05f);
+    g_in.ready = 1;
+    run(0.2f);
+    CHECK(g_m.hand[0].state == OSK_MAGIC_ST_IDLE && g_m.hand[0].want_cast == 0);
+    /* Fire-and-forget: hold while !ready -> charges on ready -> sheathing before release cancels without firing */
+    g_in.ready = 0;
+    g_in.held[1] = 1;
+    run(0.1f);
+    g_in.ready = 1;
+    run(0.6f);
+    CHECK(g_m.hand[1].state == OSK_MAGIC_ST_READY && g_m.st.projectiles_fired == 0);
+    g_in.ready = 0;
+    run(0.1f);
+    g_in.held[1] = 0;
+    run(0.1f);
+    CHECK(g_m.hand[1].state == OSK_MAGIC_ST_IDLE && g_m.st.projectiles_fired == 0);
+}
+
 static void bench(void) {
     OskMagicSpell f, b;
     make_flames(&f);
@@ -538,6 +584,7 @@ int main(void) {
     test_quest_hooks();
     test_save();
     test_fx_budget();
+    test_cast_on_raise_and_ready();
     bench();
     printf("test_magic: OK\n");
     return 0;

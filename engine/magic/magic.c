@@ -137,6 +137,7 @@ void osk_magic_cancel(OskMagic *m) {
         OskMagicCaster *c = &m->hand[h];
         stop_loop(m, c);
         c->state = OSK_MAGIC_ST_IDLE;
+        c->want_cast = 0;
         c->t = c->cast_t = 0.f;
         c->stream_len = 0.f;
         c->last_target = 0;
@@ -426,10 +427,12 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
     int held = in->held[h] != 0;
     int pressed = held && !c->held, released = !held && c->held;
     c->held = (u8)held;
+    if (pressed) c->want_cast = 1;
+    if (!held) c->want_cast = 0;
     c->fizzled = 0;
     memcpy(c->origin, in->hand[h], sizeof c->origin);
     memcpy(c->dir, in->aim_dir, sizeof c->dir);
-    if (!s) { c->state = OSK_MAGIC_ST_IDLE; return; }
+    if (!s) { c->state = OSK_MAGIC_ST_IDLE; c->want_cast = 0; return; }
     if (s->delivery != OSK_DELIVERY_SELF) { /* aim from the hand to where the camera ray points (1500 u) */
         f32 tgt[3], d[3];
         madd(tgt, in->aim_origin, in->aim_dir, 1500.f);
@@ -447,7 +450,8 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         if (c->state == OSK_MAGIC_ST_RELEASE && c->t < 0.25f) break;
         c->state = OSK_MAGIC_ST_IDLE;
         c->stream_len = 0.f;
-        if (!pressed || !in->ready) break;
+        if (!c->want_cast || !in->ready) break;
+        c->want_cast = 0;
         if (mp < (conc ? cost * 0.1f : cost) || mp <= 0.f) { /* not enough magicka (Skyrim: the bar flashes) */
             c->fizzled = 1;
             m->st.fizzles++;
@@ -461,7 +465,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         /* zero charge time casts this frame */
         /* fall through */
     case OSK_MAGIC_ST_CHARGING:
-        if (!held) { c->state = OSK_MAGIC_ST_IDLE; break; }
+        if (!held || !in->ready) { c->state = OSK_MAGIC_ST_IDLE; break; }
         if (c->t < s->charge_time) break;
         if (conc) {
             c->state = OSK_MAGIC_ST_CASTING;
@@ -478,7 +482,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         }
         /* fallthrough */
     case OSK_MAGIC_ST_CASTING:
-        if (!held || mp < cost * in->dt || (in->caster_av && mp <= 0.f)) {
+        if (!held || !in->ready || mp < cost * in->dt || (in->caster_av && mp <= 0.f)) {
             stop_loop(m, c);
             c->state = OSK_MAGIC_ST_RELEASE;
             c->t = 0.f;
@@ -491,6 +495,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         cast_concentrate(m, c, in);
         break;
     case OSK_MAGIC_ST_READY:
+        if (!in->ready) { c->state = OSK_MAGIC_ST_IDLE; break; }
         if (released) {
             if (mp >= cost) cast_release(m, c, in);
             else { c->fizzled = 1; m->st.fizzles++; }
@@ -662,6 +667,7 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
 void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
     u64 t0 = osk_time_us();
     memset(m->flash, 0, sizeof m->flash);
+    m->ready = in->ready;
     if (in->dt > 0.f) {
         for (int h = 0; h < OSK_MAGIC_HANDS; h++) update_hand(m, h, in);
         update_shout(m, in);

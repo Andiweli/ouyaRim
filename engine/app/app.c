@@ -2410,8 +2410,10 @@ static void combat_init(void) {
     if (getenv("OSK_AUTOCOMBAT")) CB.autoplay = 1;
 #endif
     {   /* M1 magic (engine/app/app_magic.c): spells + shout; automagic.txt implies combat autoplay */
-        AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, CB_FORM_NORD_RACE, A.audio_ok, cb_magic_hit,
-                           quest_on_cast, quest_on_effect, quest_on_equip_shout, quest_shout_words, app_on_shout};
+        const OskCgLook *mlook = osk_app_player_look();
+        AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, mlook && mlook->race ? mlook->race : CB_FORM_NORD_RACE,
+                           A.audio_ok, cb_magic_hit, quest_on_cast, quest_on_effect, quest_on_equip_shout,
+                           quest_shout_words, app_on_shout};
         app_magic_init(&mi);
         osk_ui_set_book_hook(read_book);
         osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
@@ -4980,6 +4982,7 @@ static void qg_presentation_reset(void) {
 static void qg_player_spell(void *user, u32 spell, int add) {
     (void)user;
     if (add) app_magic_learn(spell);
+    else app_magic_unlearn(spell);
 }
 static struct { int menu; u32 ref; } s_actor_menu;
 static void qg_actor_menu(void *user, int menu, u32 actor) {
@@ -5745,6 +5748,10 @@ void osk_app_new_game(int intro) {
     items_quest_hook(qs); /* (items_init ran at startup) */
     app_skills_quest_hook(qs); /* T-SKILLS: actor value hooks on the new quest system */
     app_skills_new_game();     /* T-SKILLS: skills 15 + race boosts, level 1 */
+    {
+        const OskCgLook *lk = osk_app_player_look();
+        app_magic_new_game(lk && lk->race ? lk->race : 0x00013746u);
+    }
     if (intro && qs) {
         s_ng_load = 1; /* MQ101's stage-0 MoveTo is the new game's load */
         osk_quest_start(qs, 0x0003372Bu); /* MQ101 "Unbound": stage 0 fragments move the player onto the cart */
@@ -8071,15 +8078,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("grass");
     osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
     OSK_ZONE_END();
-    OSK_ZONE_BEGIN("particles"); /* T-PARTICLES */
+    actors_frame(F, dt); /* F3: living NPCs (update + skinned draws) */
+    in = items_frame(F, in, dt); /* I1: equipment/effects, item + container + corpse activation (consumes CROSS) */
+    combat_frame(F, in, dt); /* G1: player body + combat + HUD */
+
+    OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
     if (!app_paused()) fxe_frame_update(dt, &F->view);
     osk_art_draw(&F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
     osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
-
-    actors_frame(F, dt); /* F3: living NPCs (update + skinned draws) */
-    in = items_frame(F, in, dt); /* I1: equipment/effects, item + container + corpse activation (consumes CROSS) */
-    combat_frame(F, in, dt); /* G1: player body + combat + HUD */
 
     OSK_ZONE_BEGIN("audio");
     audio_frame(&F->view, F->hour, CB.pc.in_combat);
@@ -8484,8 +8491,8 @@ OskResult osk_app_load_state(const void *data, u32 size) {
     memset(&QN, 0, sizeof QN); /* HUD quest updates: the loaded journal is not news */
     combat_load(&img); /* A1: actors despawn now; the travel below respawns them with the saved state */
     items_load(&img);  /* I1: inventory, taken refs, opened containers (re-applies equipment) */
+    app_chargen_load(&img); /* T-CHARGEN: CHGN (absent = the default body); before magic so race powers/spells match */
     app_magic_load(&img); /* M1: MAGC (absent = starting loadout) */
-    app_chargen_load(&img); /* T-CHARGEN: CHGN (absent = the default body) */
     {
         u32 n = 0;
         const void *st = osk_save_find(&img, OSK_STATS_CHUNK, &n, NULL);

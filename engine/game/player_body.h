@@ -115,13 +115,39 @@ u32 osk_body_action_events(u32 action, f32 t0, f32 t1, OskAnimEventFn fn, void *
 /* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).
  * Returns 0 when unavailable. */
 int osk_body_blade(f32 hilt[3], f32 tip[3]);
-/* M1 magic: a hand holding a spell hides the drawn weapon (right) / the shield (left). */
+/* M1 magic: a hand holding a spell hides the drawn weapon (right) / the shield (left) and drives per-hand magic poses. */
+typedef enum OskBodyMagicState {
+    OSK_BODY_MAG_NONE = 0,     /* no spell equipped in this hand */
+    OSK_BODY_MAG_IDLE,         /* spell equipped and readied (open-palm idle) */
+    OSK_BODY_MAG_CHARGING,     /* fire-and-forget charging */
+    OSK_BODY_MAG_READY,        /* fire-and-forget charged and held ready */
+    OSK_BODY_MAG_CASTING,      /* concentration casting (Flames / Healing / Ward) */
+    OSK_BODY_MAG_RELEASE,      /* release recoil / follow-through */
+} OskBodyMagicState;
+
+typedef enum OskBodyMagicKind {
+    OSK_BODY_MAG_AIMED_FF = 0, /* Firebolt, Ice Spike, Fury, Conjure Familiar, Contact FF */
+    OSK_BODY_MAG_SELF_FF,      /* Fast Healing, Oakflesh, Candlelight */
+    OSK_BODY_MAG_AIMED_CONC,   /* Flames, Sparks, Frostbite */
+    OSK_BODY_MAG_SELF_CONC,    /* Healing */
+    OSK_BODY_MAG_WARD,         /* Lesser / Steadfast / Greater Ward */
+} OskBodyMagicKind;
+
+typedef struct OskBodyMagicHand {
+    u8 state;                  /* OskBodyMagicState */
+    u8 kind;                   /* OskBodyMagicKind */
+    u8 pad[2];
+    f32 t;                     /* seconds in current state */
+    f32 duration;              /* charge time (for CHARGING) or 0 */
+} OskBodyMagicHand;
+
 void osk_body_set_magic_hands(int left, int right);
+void osk_body_set_magic_state(const OskBodyMagicHand hands[2]);
 /* issue #4: the player's weapon struck flesh: its weapon-blood submeshes draw from now, fading (game/scabbard.h
  * osk_weapon_blood_alpha); a weapon change cleans it. */
 void osk_body_weapon_blood(void);
-/* World position of hand 0 = left (SHIELD bone) / 1 = right (WEAPON bone) of the rig drawn last update (1st-person
- * arms or 3rd-person body). Returns 0 when unavailable (rig not loaded / first person with arms hidden). */
+/* World position of hand 0 = left (NPC L MagicNode [LMag] for spells, else SHIELD) / 1 = right (NPC R MagicNode [RMag]
+ * for spells, else WEAPON) of the rig drawn last update. Returns 0 when unavailable. */
 int osk_body_hand_pos(int hand, f32 out[3]);
 
 #ifdef __cplusplus
