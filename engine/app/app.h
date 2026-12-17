@@ -201,6 +201,7 @@ typedef struct OskAppOptions {
     f32 hud_opacity;
     int difficulty;    /* 0..5, 2 = adept */
     int crosshair, floating_markers;
+    f32 hud_scale, subtitle_scale; /* issue #4: 1 = the original's size (0 = 1) */
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
 /* G1: player combat + HUD. The HUD list (screen-space rects + text, engine/hud) for this frame; NULL before init. */

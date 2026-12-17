@@ -436,7 +436,8 @@ static void apply_settings(void) {
     const OskUiSettings *st = osk_ui_settings();
     OskAppOptions o = {.timescale = st->timescale, .invert_y = st->invert_y, .music_volume = st->music_volume, .effects_volume = st->effects_volume,
                        .voice_volume = st->voice_volume, .master_volume = file_present("ux0:data/opensk/mute.txt") ? 0.f : st->master_volume, .look = st->look, .hud_opacity = st->hud_opacity,
-                       .difficulty = st->difficulty, .crosshair = st->crosshair, .floating_markers = st->floating_markers};
+                       .difficulty = st->difficulty, .crosshair = st->crosshair, .floating_markers = st->floating_markers,
+                       .hud_scale = st->hud_scale, .subtitle_scale = st->subtitle_scale};
     osk_app_apply_options(&o);
 }
 
@@ -943,8 +944,10 @@ static void hud_art_load(const char *pak_root) {
     const OskHudFile *h = (const OskHudFile *)buf;
     const OskHudImage *im = (const OskHudImage *)(buf + h->images_off);
     for (u32 i = 0; i < h->image_count && i < 4; i++) {
+        /* issue #4: the glyph atlas bilinear too (a grown HUD's text, the subtitle shadow's half-pixel copies); a glyph
+         * drawn at its size sits on whole pixels, where bilinear samples what point does */
         s_hud_img[i] = osk_gfx_ui_image(buf + im[i].data_off, im[i].width, im[i].height, im[i].format == OSK_HUD_IMG_A8,
-                                        im[i].filter);
+                                        im[i].filter || im[i].format == OSK_HUD_IMG_A8);
         if (s_hud_img[i] <= 0) {
             OSK_LOGW("hud: image %u upload failed, rect HUD", (unsigned)i);
             osk_hud_set_art(NULL, 0);

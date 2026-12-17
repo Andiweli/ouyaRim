@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "game/rec_lookup.h"
+#include "hud/hud.h"
 #include "game/skills.h"
 #include "game/stats.h"
 #include "inventory/inventory.h"
@@ -230,7 +231,11 @@ static void save_load(int saving, SwfVal list) {
 }
 
 /* ---- settings ---- */
-enum { OPT_INVERT = 1, OPT_LOOK, OPT_DIFFICULTY, OPT_FLOATING, OPT_HUD, OPT_CROSSHAIR, OPT_SUB_DIALOGUE, OPT_SUB_GENERAL, OPT_VOLUME };
+enum { OPT_INVERT = 1, OPT_LOOK, OPT_DIFFICULTY, OPT_FLOATING, OPT_HUD, OPT_CROSSHAIR, OPT_SUB_DIALOGUE, OPT_SUB_GENERAL, OPT_VOLUME,
+       OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE };
+/* issue #4: HUD and subtitle size sliders (0..1 on the slider = 1 .. the largest size) */
+static double size_to_slider(f32 v, f32 max) { return v > 1.f ? (double)((v - 1.f) / (max - 1.f)) : 0.0; }
+static f32 slider_to_size(double v, f32 max) { return 1.f + (f32)(v < 0 ? 0 : v > 1 ? 1 : v) * (max - 1.f); }
 static const char *const k_volume[] = {"$Master", "$Music", "$Effects", "$Voice"};
 static double opt_get(int id) {
     const OskUiSettings *s = osk_ui_settings();
@@ -247,6 +252,8 @@ static double opt_get(int id) {
     case OPT_VOLUME + 1: return (double)s->music_volume;
     case OPT_VOLUME + 2: return (double)s->effects_volume;
     case OPT_VOLUME + 3: return (double)s->voice_volume;
+    case OPT_HUD_SIZE: return size_to_slider(s->hud_scale, OSK_HUD_SCALE_MAX);
+    case OPT_SUB_SIZE: return size_to_slider(s->subtitle_scale, OSK_HUD_SUBTITLE_SCALE_MAX);
     default: return 0;
     }
 }
@@ -266,6 +273,8 @@ static void opt_set(int id, double v) {
     case OPT_VOLUME + 1: s->music_volume = f; break;
     case OPT_VOLUME + 2: s->effects_volume = f; break;
     case OPT_VOLUME + 3: s->voice_volume = f; break;
+    case OPT_HUD_SIZE: s->hud_scale = slider_to_size(v, OSK_HUD_SCALE_MAX); break;
+    case OPT_SUB_SIZE: s->subtitle_scale = slider_to_size(v, OSK_HUD_SUBTITLE_SCALE_MAX); break;
     default: return;
     }
     if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
@@ -299,6 +308,20 @@ static void audio_options(SwfVal list) {
         swfm_setn(e, "ID", OPT_VOLUME + i);
         swfm_setn(e, "value", opt_get(OPT_VOLUME + i));
         swfm_setn(e, "defaultVal", 1);
+        swf_push(W.p, list, e);
+    }
+}
+/* The display page with this port's own rows after the original's: sliders, the original's size at the left */
+static void display_options(SwfVal list) {
+    static const struct { const char *text; int id; } k[] = {{"HUD Size", OPT_HUD_SIZE}, {"Subtitle Size", OPT_SUB_SIZE}};
+    options(list);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) {
+        SwfVal e = swf_object(W.p);
+        swfm_sets(e, "text", k[i].text);
+        swfm_setn(e, "movieType", 0);
+        swfm_setn(e, "ID", k[i].id);
+        swfm_setn(e, "value", opt_get(k[i].id));
+        swfm_setn(e, "defaultVal", 0);
         swf_push(W.p, list, e);
     }
 }
@@ -393,8 +416,10 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
     } else if (!strcmp(n, "QuitToMainMenu")) {
         swfm_go(OSK_UI_TITLE);
         if (W.out) W.out->ev.action = OSK_UI_ACT_QUIT_TITLE;
-    } else if (!strcmp(n, "RequestGameplayOptions") || !strcmp(n, "RequestDisplayOptions")) {
+    } else if (!strcmp(n, "RequestGameplayOptions")) {
         options(a0);
+    } else if (!strcmp(n, "RequestDisplayOptions")) {
+        display_options(a0);
     } else if (!strcmp(n, "RequestAudioOptions")) {
         audio_options(a0);
     } else if (!strcmp(n, "OptionChange") && argc > 1) {

@@ -86,6 +86,7 @@ typedef struct OskUiSettings {
     int difficulty;    /* 0 novice .. 5 legendary, 2 = adept */
     int floating_markers, crosshair, subtitles_dialogue, subtitles_general;
     f32 hud_opacity, master_volume, effects_volume, voice_volume; /* 0..1 */
+    f32 hud_scale, subtitle_scale; /* issue #4: 1 = the original's size .. OSK_HUD_SCALE_MAX / OSK_HUD_SUBTITLE_SCALE_MAX */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };

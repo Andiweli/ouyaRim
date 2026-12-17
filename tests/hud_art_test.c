@@ -271,6 +271,32 @@ int main(void) {
         f32 fill = 0.f;
         osk_hud_list_cost(&sub, &draws, &nq, &fill);
         CHECK(draws == 1 && nq == sub.quad_count && fill > 0.f);
+        /* issue #4: larger subtitles (a larger baked font, a wider box, the same bottom centre) and HUD */
+        const f32 h1 = sy1 - sy0;
+        osk_hud_set_scale(1.5f, 1.5f);
+        memset(&sub, 0, sizeof sub);
+        const int lines = osk_hud_subtitle(&sub, "Hey, you. You're finally awake. You were trying to cross the border, right? "
+                                                 "Walked right into that Imperial ambush, same as us, and that thief over there.");
+        CHECK(lines >= 2 && lines <= 3);
+        sx0 = 1e9f, sx1 = -1e9f, sy0 = 1e9f, sy1 = -1e9f;
+        for (u32 i = 0; i < sub.quad_count; i++) {
+            const OskHudQuad *q = &sub.quads[i];
+            sx0 = fminf(sx0, q->x), sx1 = fmaxf(sx1, q->x + q->w), sy0 = fminf(sy0, q->y), sy1 = fmaxf(sy1, q->y + q->h);
+        }
+        printf("subtitle x1.5: %d lines, x %.1f..%.1f y %.1f..%.1f\n", lines, sx0, sx1, sy0, sy1);
+        CHECK(sx0 >= 0.f && sx1 <= OSK_HUD_W && fabsf((sx0 + sx1) * 0.5f - OSK_HUD_W * 0.5f) < 16.f);
+        CHECK(sy1 < 475.f && (sy1 - sy0) / (f32)lines > h1 / 2.f * 1.3f); /* taller lines, still above the meters */
+        {
+            static OskHudList big;
+            OskHudInput b = in;
+            osk_hud_build(&hud, &b, &big);
+            f32 cx0 = 1e9f, cx1 = -1e9f;
+            for (u32 i = 0; i < big.quad_count; i++)
+                if (big.quads[i].image == 0 && big.quads[i].y < 60.f) cx0 = fminf(cx0, big.quads[i].x), cx1 = fmaxf(cx1, big.quads[i].x + big.quads[i].w);
+            printf("compass x1.5: x %.1f..%.1f\n", cx0, cx1);
+            CHECK(cx1 - cx0 > 274.f * 1.4f && fabsf((cx0 + cx1) * 0.5f - OSK_HUD_W * 0.5f) < 4.f);
+        }
+        if (!getenv("OSK_HUD_PREVIEW_SCALE")) osk_hud_set_scale(1.f, 1.f);
     }
     { /* HOST cost of a busy frame: every element + subtitle + 4 messages + a quest note (printed, not checked) */
         OskHudInput b = in;

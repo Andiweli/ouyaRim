@@ -7888,6 +7888,7 @@ void osk_app_apply_options(const OskAppOptions *o) {
     CB.hud_fade = 1.f - o->hud_opacity;
     CB.no_crosshair = !o->crosshair;
     CB.no_floats = !o->floating_markers;
+    osk_hud_set_scale(o->hud_scale > 0.f ? o->hud_scale : 1.f, o->subtitle_scale > 0.f ? o->subtitle_scale : 1.f); /* issue #4 */
     if (A.audio_ok) {
         static const struct { u8 cat, vol; } k[] = {{OSK_SCAT_MUSIC, 0}, {OSK_SCAT_SFX, 1}, {OSK_SCAT_AMBIENT, 1}, {OSK_SCAT_UI, 1}, {OSK_SCAT_VOICE, 2}};
         const f32 vol[3] = {o->music_volume, o->effects_volume, o->voice_volume};
