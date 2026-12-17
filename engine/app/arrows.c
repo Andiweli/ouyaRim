@@ -93,6 +93,10 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
         OskRayHit rh;
         const int wall = w->col && osk_collision_raycast(w->col, a->pos, a->dir, l, &rh);
         if (wall) end = rh.distance / l;
+        if (w->through) {
+            const f32 to[3] = {a->pos[0] + d[0] * end, a->pos[1] + d[1] * end, a->pos[2] + d[2] * end};
+            w->through(a->pos, to, a->vel);
+        }
         /* whoever stands nearest on the way to there */
         u8 passed[64] = {0};
         for (;;) {

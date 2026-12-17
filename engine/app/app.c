@@ -746,6 +746,14 @@ static void phys_frame(f32 dt) {
         memcpy(last, now, sizeof(now[0]) * nl);
         nlast = nl;
     }
+    if (!paused && dt > 0.f && app_phys_near()) { /* the dead falling limp knock what lies about (as in Skyrim) */
+        OskActorRagBall rb[24];
+        const u32 n = osk_actors_ragdoll_balls(rb, 24);
+        for (u32 i = 0; i < n; i++) {
+            const f32 feet[3] = {rb[i].c[0], rb[i].c[1], rb[i].c[2] - rb[i].r};
+            app_phys_char(feet, rb[i].r * 0.6f, rb[i].r * 2.f, rb[i].v);
+        }
+    }
     { /* physblast.txt "PERIOD [RADIUS [SPEED]]" (captures, stress): every PERIOD s everything loose about the player is
        * thrown, as by a blast at his feet */
         static int read;
@@ -3398,7 +3406,8 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         if (osk_inv_count(inv, CB.ammo_form) <= 0) items_next_ammo();
     }
     const OskCombatCapsule me = {{A.player.pos[0], A.player.pos[1], A.player.pos[2]}, 22.f, 128.f * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f), 0x14u};
-    const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, cb_place()};
+    const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, cb_place(),
+                             app_phys_through};
     osk_arrows_update(&w, dt, cb_arrow_hit, NULL);
     osk_arrows_draw(&F->view, &F->draws);
 }

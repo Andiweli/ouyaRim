@@ -319,6 +319,9 @@ int osk_actors_get(u32 ref_id, OskActorState *out);
 /* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first
  * pose). Combat target gathering uses this instead of walking osk_actors_debug_info slots. */
 u32 osk_actors_list(OskActorState *out, u32 cap);
+/* The parts of the dead falling limp (ragdolls), as balls about each body's centre: what they knock (loose things). */
+typedef struct OskActorRagBall { f32 c[3], r, v[3]; } OskActorRagBall;
+u32 osk_actors_ragdoll_balls(OskActorRagBall *out, u32 cap);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */

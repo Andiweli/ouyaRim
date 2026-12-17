@@ -14,6 +14,9 @@ struct OskWorldCell;
 
 void app_phys_init(void);   /* after the paks are mounted: loads physics.osk (absent: everything stays put) */
 /* 1 when there are loose things about the player (else the characters need not be fed to it) */
+/* A shot's flight this frame (an arrow): the first loose thing it goes through is knocked along it (havok: the arrow's
+ * momentum, about 0.1 kg at its speed, into the thing's mass). */
+void app_phys_through(const f32 from[3], const f32 to[3], const f32 vel[3]);
 int app_phys_near(void);
 void app_phys_shutdown(void);
 void app_phys_reset(void);  /* new game / load: every moved ref back to its placement */

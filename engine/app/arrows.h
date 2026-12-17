@@ -29,6 +29,8 @@ typedef struct OskArrowWorld {
     u32 cap_n;
     const OskCombatCapsule *player; /* NULL: cannot be hit */
     u64 place;                      /* where this is (worldspace or cell): arrows do not follow elsewhere */
+    /* NULL, or told each frame of each arrow's flight from -> to (at vel): loose things on the way are knocked */
+    void (*through)(const f32 from[3], const f32 to[3], const f32 vel[3]);
 } OskArrowWorld;
 
 /* An arrow leaves `from` along `dir` (unit length) at `speed`. `mesh`: what flies (path key). */

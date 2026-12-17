@@ -16,7 +16,7 @@
 #define SUBSTEP (1.f / 120.f)
 #define MAX_SUBSTEPS 6
 #define GRAVITY 686.f     /* units / s^2 (havok's 9.8 m/s^2) */
-#define MU 0.8f           /* friction against the world (Skyrim's ragdoll bodies: 0.8) */
+#define MU 0.632f         /* friction against the world: havok mixes the ragdoll bodies' 0.8 with the world's 0.5 (sqrt) */
 #define LIN_DAMP 0.1f     /* 1/s */
 #define ANG_DAMP 0.8f     /* 1/s */
 #define REST_V 30.f       /* touching and slower than this: it is coming to rest (more damping, as havok's deactivator) */

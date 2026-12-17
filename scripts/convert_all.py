@@ -45,6 +45,31 @@ EXE = ".exe" if WINDOWS else ""
 STAGES = ("records scripts questai env world anims actors player meshes world2 lodblk collision navmesh chargen audio "
           "voices doors effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
+# The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
+# runs again, so an install converted by an older release gets every file the engine now needs (and the stages that
+# follow from those files: lodsnow, textail, relayout, atsolid). Raise a stage's number when its converter's output
+# changes in a way the engine depends on. Since v0.2.1-beta (2026-12-17):
+#   records  magic tables (effect art, shout words), weapon-blood packages   actors  gore meshes, FaceGen jaws (--lip)
+#   player   combatsnd v2 (impact sets), weapon blood                        meshes  weapon blood, billboards (v1.10)
+#   lodblk   compacted far LOD blocks (draw distance)                        effects magicfx paks
+#   ui       posed loading-screen models, HUD shadow                         audio, voices  shout words
+#   physics  hollow bodies of pieces (physics.osk v2; the engine turns physics off for v1)
+STAGE_FORMAT = {"records": 2, "actors": 2, "player": 2, "meshes": 2, "lodblk": 2, "effects": 2, "ui": 2, "audio": 2,
+                "voices": 2, "physics": 2}
+
+
+def stage_format_done(mark):
+    """The format the stage's mark records (1 when it predates formats)."""
+    try:
+        with open(mark, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("format "):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return 1
+
+
 STAGE_DESC = {
     "records": "Game records: items, people, factions, dialogue",
     "scripts": "Papyrus scripts",
@@ -1013,6 +1038,8 @@ def main(argv):
         say(f"@@ STAGE {i} {n} {s} {STAGE_DESC[s]}")
         mark = os.path.join(stages_dir, s + ".done")
         outs = stage_outs(s, a["extra_voices"])
+        if os.path.isfile(mark) and stage_format_done(mark) < STAGE_FORMAT.get(s, 1):
+            redo.add(s)  # made by an older converter format
         if not ("all" in redo or s in redo) and os.path.isfile(mark):
             if all(os.path.isfile(os.path.join(out, f)) and os.path.getsize(os.path.join(out, f)) > 0 for f in outs):
                 say(f"@@ SKIP {s}")
@@ -1053,6 +1080,7 @@ def main(argv):
             return 1
         with open(mark, "w", newline="\n") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
+            f.write(f"format {STAGE_FORMAT.get(s, 1)}\n")
         ran.add(s)
         write_manifest()
         say(f"@@ DONE {s} {int(time.time() - t)}")

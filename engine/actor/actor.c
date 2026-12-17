@@ -5790,6 +5790,24 @@ int osk_actors_get(u32 ref, OskActorState *o) {
     return 1;
 }
 
+u32 osk_actors_ragdoll_balls(OskActorRagBall *out, u32 cap) {
+    u32 n = 0;
+    if (!G.ok || !G.rags) return 0;
+    for (u32 i = 0; i < G.cfg.max_actors && n < cap; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active || a->rag != RAG_FALLS || !a->rag_slot) continue;
+        const OskRagdoll *r = &G.rags[a->rag_slot - 1];
+        for (u32 k = 0; k < r->n && n < cap; k++) {
+            const OskRagBody *b = &r->b[k];
+            if (b->half < 6.f) continue; /* (fingers, toes: the limbs and trunk do the knocking) */
+            OskActorRagBall *o = &out[n++];
+            memcpy(o->c, b->x, sizeof o->c), memcpy(o->v, b->v, sizeof o->v);
+            o->r = b->half;
+        }
+    }
+    return n;
+}
+
 u32 osk_actors_list(OskActorState *out, u32 cap) {
     u32 n = 0;
     if (!G.ok) return 0;

@@ -22,7 +22,7 @@
 #define NEAR_RADIUS 2600.f
 #define NEAR_EVERY 8u
 #define MOVED_MAX OSK_WORLD_PHYS_REFS
-#define CHARS_MAX 16u
+#define CHARS_MAX 64u
 
 typedef struct Cand {
     u32 cell_id, ref_index;
@@ -415,6 +415,37 @@ u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f
         hit++;
     }
     return hit;
+}
+
+void app_phys_through(const f32 from[3], const f32 to[3], const f32 vel[3]) {
+    if (!M.ok || !M.nnear) return;
+    const f32 d[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]}, dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if (dd < 1e-6f) return;
+    const f32 x0 = fminf(from[0], to[0]) - M.near_rmax - 64.f, x1 = fmaxf(from[0], to[0]) + M.near_rmax + 64.f;
+    u32 lo = 0, hi = M.nnear;
+    while (lo < hi) {
+        const u32 m = (lo + hi) >> 1;
+        if (M.near_x[m] < x0) lo = m + 1;
+        else hi = m;
+    }
+    s32 best = -1;
+    f32 bt = 2.f;
+    for (u32 i = lo; i < M.nnear && M.near_x[i] <= x1; i++) {
+        const Cand *k = &M.cand[M.near[i]];
+        f32 p[3];
+        lies_at(k, p);
+        f32 t = ((p[0] - from[0]) * d[0] + (p[1] - from[1]) * d[1] + (p[2] - from[2]) * d[2]) / dd;
+        t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+        const f32 q[3] = {from[0] + d[0] * t - p[0], from[1] + d[1] * t - p[1], from[2] + d[2] * t - p[2]}, rr = k->r * 0.6f;
+        if (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < rr * rr && t < bt) bt = t, best = (s32)M.near[i];
+    }
+    if (best < 0) return;
+    const Cand *k = &M.cand[best];
+    const u32 h = body_of((u32)best, 1);
+    if (!h) return;
+    const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f, f = fminf(1.f, 0.1f / mass);
+    const f32 v[3] = {vel[0] * f, vel[1] * f, vel[2] * f}, at[3] = {from[0] + d[0] * bt, from[1] + d[1] * bt, from[2] + d[2] * bt};
+    osk_phys_push(h, at, v);
 }
 
 int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach) {

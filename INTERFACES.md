@@ -2068,3 +2068,39 @@ named new field/flag rather than changing existing layouts.
 - **oskc:**
   - actors_meshes_needed.txt (records stage) lists the four `decapitated*_1.nif`.
   - `OSK_NIFDUMP_PARTS=1 osk-nifdump` prints the dismember partitions.
+
+## Physics: loose things move like Havok's (branch physics, 2026-12-17; additive)
+
+- **Data:** `physics.osk` (convert_all stage `physics`, `osk-physics`). Format: `shared/include/osk/physics.h`, OSKY v2.
+  - One body per mesh whose Havok collision is one dynamic body, and every mesh Skyrim's Havok calls dynamic (not only
+    items). Its shape is a convex hull of at most 32 corners.
+  - v2 adds `pieces`. A hollow shape (an open crate, a bucket, a bowl) is 2 to 8 convex pieces. Its planes come as N
+    groups, each led by a marker plane `{0,0,0,count}`.
+  - The engine reads only v2. A v1 file turns physics off; convert_all redoes the stage
+    (`STAGE_FORMAT`: a stage mark records its format, and an older format runs again).
+- **Solver (`engine/game/physics.h`, `physics.c`, built `-O3 -ffast-math`):**
+  - Position-based, 1/120 s steps, gravity 686 units/s².
+  - Contacts:
+    - Contact planes are found once a frame, two frames ahead, from a per-body triangle cache: a swept box, the
+      nearest 32 triangles.
+    - Push-out and bounce act on the whole contact patch.
+    - Coulomb friction comes from each corner's share of the normal impulse.
+    - World material: friction 0.5 and restitution 0.4, mixed with the body's by geometric mean, like Havok.
+    - Body against body: entry face, compound pieces.
+  - Budget: contact finding stops after 600 µs a frame. A late body reuses last frame's planes, or holds if it is
+    unsupported.
+  - `osk_phys_list(out, max)` lists the awake bodies.
+- **App (`engine/app/app_physics.h`):**
+  - References with a physics def get a body when something comes near: the player, an NPC, a falling ragdoll, an
+    arrow, a blast, or a moving body (a moving body wakes what lies in its way).
+  - `app_phys_char(feet, r, h, vel)`: walkers. Ragdoll balls (`osk_actors_ragdoll_balls`) are fed as walkers too.
+    At most 64 walkers (`CHARS_MAX`).
+  - `app_phys_through(from, to, vel)`: an arrow in flight knocks the first loose thing whose 0.6 r sphere its segment
+    crosses, with impulse `vel · min(1, 0.1 / mass)` (`OskArrowWorld.through`).
+  - `app_phys_near()`: 0 when no body is awake or near, so the frame skips the walker list.
+  - `physics.txt` / `OSK_PHYSICS` set to `0` turns physics off (for A/B runs).
+- **Ragdolls (`engine/actor/ragdoll.c`):** ground friction `MU` is 0.632, Havok's mix of the body's 0.8 and the
+  world's 0.5.
+- **Draw distance:** `drawdist.txt` / `OSK_DRAWDIST` sets a multiplier: 1 is the old reach, up to 10, default 10
+  (`engine/app/quality.h`). Its cost was measured with the compacted far LOD blocks from convert_all's `lodblk` stage,
+  format 2. Older blocks draw, but cost more that far out.
