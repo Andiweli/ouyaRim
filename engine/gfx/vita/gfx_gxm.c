@@ -123,7 +123,8 @@ static void wait_frame(u32 frame);
  * unsubmitted frame, which cannot reference a block released before it begins). Frame f's fence covers every scene
  * submitted before it (scenes retire in order). */
 u32 gfx_release_frame(void) {
-    return (g_gfx.frame_open || g_gfx.in_scene) ? g_gfx.frame : g_gfx.frame - 1u;
+    if (g_gfx.frame_open || g_gfx.in_scene) return g_gfx.frame;
+    return g_gfx.frame > 0u ? g_gfx.frame - 1u : 0u;
 }
 
 void gfx_mem_free_deferred(const GfxMem *m) {

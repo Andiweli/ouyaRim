@@ -610,7 +610,7 @@ void gfx_clear_screen(void) {
 void osk_gfx_fade(f32 alpha) { g_gfx.fade = alpha < 0.0f ? 0.0f : (alpha > 1.0f ? 1.0f : alpha); }
 
 void osk_gfx_black(void) {
-    if (!g_gfx.in_scene) return;
+    if (!g_gfx.in_scene || !gfx_rt_render_side()) return;
     const f32 fade = g_gfx.fade;
     g_gfx.fade = 1.0f;
     gfx_fade_screen();

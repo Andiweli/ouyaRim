@@ -204,6 +204,7 @@ void gfx_text_shutdown(void) {
     s_verts = NULL;
     s_quads = 0;
     s_recording = s_recorded = 0;
+    s_cur_img = 0;
 }
 
 void gfx_text_begin_frame(void) {
@@ -450,7 +451,7 @@ int osk_gfx_backdrop_grab(void) {
 }
 
 void osk_gfx_backdrop_draw(u32 rgba) {
-    if (!g_gfx.in_scene || s_bd_img <= 0) return;
+    if (!g_gfx.in_scene || !gfx_rt_render_side() || s_bd_img <= 0) return;
     TextVertex *v = (TextVertex *)gfx_frame_alloc(4 * sizeof(TextVertex), 16);
     if (!v) return;
     v[0] = (TextVertex){0.f, 0.f, 0.f, 0.f, rgba, 0};

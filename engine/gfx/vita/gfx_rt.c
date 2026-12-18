@@ -18,7 +18,7 @@ static struct {
     int on;
     atomic_int busy;
     atomic_int publish;        /* end_frame ran on the render thread: the game thread publishes its stats (gfx_publish_frame) */
-    SceUID tid;
+    _Atomic SceUID tid;
     OskSemaphore go;
     OskEvent idle;
     OskFrameView view;
@@ -29,7 +29,7 @@ static struct {
 
 static int rt_main(void *arg) {
     (void)arg;
-    RT.tid = sceKernelGetThreadId();
+    atomic_store_explicit(&RT.tid, sceKernelGetThreadId(), memory_order_release);
     for (;;) {
         osk_sem_wait(&RT.go);
         u64 t0 = gfx_time_us();
@@ -57,18 +57,26 @@ int osk_gfx_rt_start(u32 core_mask, int priority) {
 
 int osk_gfx_rt_on(void) { return RT.on; }
 
-/* 1 on the thread that owns the open scene: the render thread under T-RT, else the (only) game thread */
-int gfx_rt_render_side(void) { return !RT.on || sceKernelGetThreadId() == RT.tid; }
+/* 1 on the thread that owns the open scene: when T-RT is off or idle (RT.busy == 0, after osk_gfx_rt_sync), serial
+ * frames (title/startup menu, pause/inventory/map/magic/skills/loading/boot splash) run directly on the game thread;
+ * while a kicked T-RT frame is in flight (RT.busy != 0), only the render thread (RT.tid) owns the scene. */
+int gfx_rt_render_side(void) {
+    if (!RT.on) return 1;
+    if (!atomic_load_explicit(&RT.busy, memory_order_acquire)) return 1;
+    return sceKernelGetThreadId() == atomic_load_explicit(&RT.tid, memory_order_acquire);
+}
 
 void gfx_rt_frame_done(void) {
-    if (RT.on && sceKernelGetThreadId() == RT.tid) atomic_store_explicit(&RT.publish, 1, memory_order_relaxed);
-    else gfx_publish_frame();
+    if (RT.on && sceKernelGetThreadId() == atomic_load_explicit(&RT.tid, memory_order_acquire))
+        atomic_store_explicit(&RT.publish, 1, memory_order_relaxed);
+    else
+        gfx_publish_frame();
 }
 
 void osk_gfx_rt_sync(void) {
     if (!RT.on) return;
     if (atomic_load_explicit(&RT.busy, memory_order_acquire)) {
-        if (sceKernelGetThreadId() == RT.tid) return;
+        if (sceKernelGetThreadId() == atomic_load_explicit(&RT.tid, memory_order_acquire)) return;
         u64 t0 = gfx_time_us();
         while (atomic_load_explicit(&RT.busy, memory_order_acquire)) osk_event_wait(&RT.idle);
         RT.wait_acc += (u32)(gfx_time_us() - t0);
