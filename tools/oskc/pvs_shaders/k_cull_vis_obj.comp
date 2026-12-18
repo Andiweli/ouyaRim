@@ -1,0 +1,87 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC {
+    uint num_samples;
+    uint vis_first;
+    uint vis_count;
+    uint res;
+    uint words_per_view;
+    uint max_work;
+    uint max_surv;
+} pc;
+layout(std430, set = 0, binding = 0) readonly buffer BSamples  { SampleIn samples[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BObjs     { GpuObj objs[]; };
+layout(std430, set = 0, binding = 2) readonly buffer BClusters { GpuCluster clusters[]; };
+layout(std430, set = 0, binding = 3) readonly buffer BVisObjs  { uint vis_objs[]; };
+layout(std430, set = 0, binding = 4) buffer BVisBits           { uint vis_bits[]; };
+layout(std430, set = 0, binding = 5) buffer BTestBits          { uint tested_bits[]; };
+layout(std430, set = 0, binding = 6) buffer BIndVis            { DrawIndirect ind_vis[]; };
+layout(std430, set = 0, binding = 7) buffer BDisp              { uvec4 disp[5]; };
+layout(std430, set = 0, binding = 8) writeonly buffer BWorkV   { WorkItem work_vis[]; };
+layout(std430, set = 0, binding = 9) writeonly buffer BSurv    { CandItem surv_objs[]; };
+layout(std430, set = 0, binding = 10) buffer BOvf              { uint ovf[]; };
+layout(set = 0, binding = 11) uniform sampler2D depthTex;
+layout(set = 0, binding = 12, r32f) readonly uniform image2D hiz4;
+layout(set = 0, binding = 13, r32f) readonly uniform image2D hiz16;
+#include "hiz_util.glsl"
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint s = gl_GlobalInvocationID.y;
+    if (idx >= pc.vis_count || s >= pc.num_samples) return;
+    uint oi = vis_objs[pc.vis_first + idx];
+    GpuObj o = objs[oi];
+    if (o.bit < 0) return;
+    uint view_idx = samples[s].view_idx;
+    uint word_idx = view_idx * pc.words_per_view + (oi >> 5u);
+    uint bit_mask = 1u << (oi & 31u);
+    if ((vis_bits[word_idx] & bit_mask) != 0u) return;
+
+    vec3 eye = samples[s].eye;
+    bool is_lod = (o.flags & 2u) != 0u;
+    if (!is_lod) {
+        int ecx = int(floor(eye.x * (1.0 / 4096.0)));
+        int ecy = int(floor(eye.y * (1.0 / 4096.0)));
+        if (abs(o.cx - ecx) > 2 || abs(o.cy - ecy) > 2) return;
+    }
+    atomicOr(tested_bits[word_idx], bit_mask);
+    float dist = length(o.center - eye);
+    if (!is_lod && dist <= o.radius + 64.0) {
+        atomicOr(vis_bits[word_idx], bit_mask);
+        return;
+    }
+    if (!is_lod && (o.radius / max(1.0, dist)) * float(pc.res) * 0.5 < 8.0) {
+        if (sphere_visible_exact(o.center, o.radius, eye, s, pc.res)) {
+            atomicOr(vis_bits[word_idx], bit_mask);
+            return;
+        }
+    }
+    const float z_scale_vis = 4.0 / 0.997;
+    uint ofm = sphere_faces(o.center, o.radius, eye);
+    uint ovis_faces = 0u;
+    for (uint f = 0u; f < 6u; f++) {
+        if (((ofm >> f) & 1u) != 0u && aabb_visible_face(o.bmin, o.bmax, eye, f, s, pc.res, z_scale_vis))
+            ovis_faces |= (1u << f);
+    }
+    if (ovis_faces == 0u) return;
+    if (o.cl_count == 1u) {
+        uint cid = o.cl_first;
+        uint ic = clusters[cid].idx_count;
+        for (uint f = 0u; f < 6u; f++) {
+            if (((ovis_faces >> f) & 1u) == 0u) continue;
+            uint wi = atomicAdd(disp[2].x, 1u);
+            if (wi < pc.max_work) {
+                uint tile = s * 6u + f;
+                uint loff = atomicAdd(ind_vis[tile].vertexCount, ic);
+                work_vis[wi] = WorkItem(tile, cid, loff, oi);
+            } else atomicAdd(ovf[2], 1u);
+        }
+    } else if (o.cl_count > 1u) {
+        uint si = atomicAdd(disp[4].x, 1u);
+        if (si < pc.max_surv) {
+            surv_objs[si] = CandItem(s, oi, ovis_faces, 0u);
+        } else atomicAdd(ovf[2], 1u);
+    }
+}

@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer BClusters { GpuCluster clusters[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BIndices  { uint src_indices[]; };
+layout(std430, set = 0, binding = 2) readonly buffer BIndVis   { DrawIndirect ind_vis[]; };
+layout(std430, set = 0, binding = 3) readonly buffer BWorkV    { WorkItem work_vis[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer BDstV    { VisVert dst_vis[]; };
+void main() {
+    WorkItem w = work_vis[gl_WorkGroupID.x];
+    GpuCluster cl = clusters[w.cid];
+    uint base = ind_vis[w.tile].firstVertex + w.dst_off;
+    for (uint k = gl_LocalInvocationID.x; k < cl.idx_count; k += 64u)
+        dst_vis[base + k] = VisVert(src_indices[cl.idx_first + k], w.obj_idx);
+}

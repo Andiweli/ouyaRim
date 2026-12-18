@@ -1,0 +1,67 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC {
+    uint num_samples;
+    uint occ_first;
+    uint occ_count;
+    uint max_work;
+    uint max_far;
+    float near_dist;
+    float near_angle;
+} pc;
+layout(std430, set = 0, binding = 0) readonly buffer BSamples  { SampleIn samples[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BObjs     { GpuObj objs[]; };
+layout(std430, set = 0, binding = 2) readonly buffer BClusters { GpuCluster clusters[]; };
+layout(std430, set = 0, binding = 3) readonly buffer BOccCids  { uint occ_cids[]; };
+layout(std430, set = 0, binding = 4) buffer BIndOcc            { DrawIndexedIndirect ind_occ[]; };
+layout(std430, set = 0, binding = 5) buffer BDisp              { uvec4 disp[5]; };
+layout(std430, set = 0, binding = 6) writeonly buffer BWork1   { WorkItem work1[]; };
+layout(std430, set = 0, binding = 7) writeonly buffer BFarCand { CandItem far_cand[]; };
+layout(std430, set = 0, binding = 8) buffer BOvf               { uint ovf[]; };
+
+void main() {
+    uint oi = gl_GlobalInvocationID.x;
+    uint s = gl_GlobalInvocationID.y;
+    if (oi >= pc.occ_count || s >= pc.num_samples) return;
+    uint cid = occ_cids[pc.occ_first + oi];
+    GpuCluster cl = clusters[cid];
+    GpuObj o = objs[cl.obj_idx];
+    vec3 eye = samples[s].eye;
+    if (!surely_loaded(eye.x, o.cx) || !surely_loaded(eye.y, o.cy)) return;
+    float odist = length(o.center - eye);
+    if (o.bit >= 0 && odist > o.fade) return;
+    if (cl.cone_cutoff < 1.0) {
+        vec3 v = cl.cone_apex - eye;
+        float vl = length(v);
+        if (vl > 1e-4 && dot(v, cl.cone_axis) >= cl.cone_cutoff * vl) return;
+    }
+    uint fm = sphere_faces(cl.center, cl.radius, eye);
+    if (fm == 0u) return;
+
+    if (pc.near_dist > 0.0 || pc.near_angle > 0.0) {
+        float cd = length(cl.center - eye);
+        bool is_near = (pc.near_dist > 0.0 && (cd - cl.radius < pc.near_dist)) ||
+                       (pc.near_angle > 0.0 && (cl.radius >= pc.near_angle * max(1.0, cd)));
+        if (!is_near) {
+            uint fi = atomicAdd(disp[3].w, 1u);
+            if (fi < pc.max_far) {
+                far_cand[fi] = CandItem(s, cid, fm, 0u);
+            } else {
+                atomicAdd(ovf[0], 1u);
+            }
+            return;
+        }
+    }
+
+    for (uint f = 0u; f < 6u; f++) {
+        if (((fm >> f) & 1u) == 0u) continue;
+        uint tile = s * 6u + f;
+        uint wi = atomicAdd(disp[0].x, 1u);
+        if (wi < pc.max_work) {
+            uint loff = atomicAdd(ind_occ[tile].indexCount, cl.idx_count);
+            work1[wi] = WorkItem(tile, cid, loff, 0u);
+        } else atomicAdd(ovf[0], 1u);
+    }
+}

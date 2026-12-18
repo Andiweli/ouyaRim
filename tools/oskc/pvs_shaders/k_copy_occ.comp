@@ -1,0 +1,16 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer BClusters { GpuCluster clusters[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BIndices  { uint src_indices[]; };
+layout(std430, set = 0, binding = 2) readonly buffer BIndOcc   { DrawIndexedIndirect ind_occ[]; };
+layout(std430, set = 0, binding = 3) readonly buffer BWork     { WorkItem work[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer BDst     { uint dst[]; };
+void main() {
+    WorkItem w = work[gl_WorkGroupID.x];
+    GpuCluster cl = clusters[w.cid];
+    uint base = ind_occ[w.tile].firstIndex + w.dst_off;
+    for (uint k = gl_LocalInvocationID.x; k < cl.idx_count; k += 64u)
+        dst[base + k] = src_indices[cl.idx_first + k];
+}

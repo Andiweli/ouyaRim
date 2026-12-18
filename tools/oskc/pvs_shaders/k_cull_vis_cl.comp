@@ -1,0 +1,44 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 32) in;
+layout(push_constant) uniform PC { uint res; uint max_work; uint max_surv; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer BSamples  { SampleIn samples[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BObjs     { GpuObj objs[]; };
+layout(std430, set = 0, binding = 2) readonly buffer BClusters { GpuCluster clusters[]; };
+layout(std430, set = 0, binding = 3) readonly buffer BSurv     { CandItem surv_objs[]; };
+layout(std430, set = 0, binding = 4) buffer BIndVis            { DrawIndirect ind_vis[]; };
+layout(std430, set = 0, binding = 5) buffer BDisp              { uvec4 disp[5]; };
+layout(std430, set = 0, binding = 6) writeonly buffer BWorkV   { WorkItem work_vis[]; };
+layout(std430, set = 0, binding = 7) buffer BOvf               { uint ovf[]; };
+layout(set = 0, binding = 8) uniform sampler2D depthTex;
+layout(set = 0, binding = 9, r32f) readonly uniform image2D hiz4;
+layout(set = 0, binding = 10, r32f) readonly uniform image2D hiz16;
+#include "hiz_util.glsl"
+
+void main() {
+    if (gl_WorkGroupID.x >= pc.max_surv) return;
+    CandItem so = surv_objs[gl_WorkGroupID.x];
+    uint s = so.sample_idx;
+    uint oi = so.id;
+    uint ofm = so.face_mask;
+    GpuObj o = objs[oi];
+    vec3 eye = samples[s].eye;
+    const float z_scale_vis = 4.0 / 0.997;
+    for (uint k = gl_LocalInvocationID.x; k < o.cl_count; k += 32u) {
+        uint cid = o.cl_first + k;
+        GpuCluster cl = clusters[cid];
+        uint fm = sphere_faces(cl.center, cl.radius, eye) & ofm;
+        if (fm == 0u) continue;
+        for (uint f = 0u; f < 6u; f++) {
+            if (((fm >> f) & 1u) == 0u) continue;
+            if (!aabb_visible_face(cl.bmin, cl.bmax, eye, f, s, pc.res, z_scale_vis)) continue;
+            uint wi = atomicAdd(disp[2].x, 1u);
+            if (wi < pc.max_work) {
+                uint tile = s * 6u + f;
+                uint loff = atomicAdd(ind_vis[tile].vertexCount, cl.idx_count);
+                work_vis[wi] = WorkItem(tile, cid, loff, oi);
+            } else atomicAdd(ovf[2], 1u);
+        }
+    }
+}

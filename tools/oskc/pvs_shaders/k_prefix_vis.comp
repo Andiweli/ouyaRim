@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 1) in;
+layout(push_constant) uniform PC { uint num_tiles; uint capv; uint max_work; } pc;
+layout(std430, set = 0, binding = 0) buffer BIndVis { DrawIndirect ind_vis[]; };
+layout(std430, set = 0, binding = 1) buffer BDisp   { uvec4 disp[5]; };
+layout(std430, set = 0, binding = 2) buffer BOvf    { uint ovf[]; };
+void main() {
+    uint sv = 0u;
+    for (uint t = 0u; t < pc.num_tiles; t++) {
+        uint cv = ind_vis[t].vertexCount;
+        ind_vis[t].firstVertex = sv;
+        ind_vis[t].instanceCount = (cv > 0u) ? 1u : 0u;
+        sv += cv;
+    }
+    if (sv > pc.capv) {
+        atomicAdd(ovf[3], 1u);
+        disp[2].x = 0u;
+        for (uint t = 0u; t < pc.num_tiles; t++) { ind_vis[t].vertexCount = 0u; ind_vis[t].instanceCount = 0u; }
+    } else if (disp[2].x > pc.max_work) {
+        disp[2].x = pc.max_work;
+    }
+}

@@ -1,0 +1,44 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC { uint res; uint skip_empty; } pc;
+layout(set = 0, binding = 0) uniform sampler2D depthTex;
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D hiz4;
+layout(set = 0, binding = 2, r32f) writeonly uniform image2D hiz16;
+layout(std430, set = 0, binding = 3) readonly buffer BIndOcc { DrawIndexedIndirect ind_occ[]; };
+shared float sh[8][8];
+void main() {
+    ivec2 wg = ivec2(gl_WorkGroupID.xy);
+    if (pc.skip_empty != 0u) {
+        uint f = uint(wg.x * 16) / pc.res;
+        uint s = uint(wg.y * 16) / pc.res;
+        if (ind_occ[s * 6u + f].indexCount == 0u) return;
+    }
+    ivec2 sz = textureSize(depthTex, 0);
+    vec2 inv_sz = 1.0 / vec2(sz);
+    ivec2 p0 = ivec2(gl_GlobalInvocationID.xy) * 2;
+    vec2 uv = (vec2(p0) + vec2(1.0)) * inv_sz;
+    vec4 g = textureGather(depthTex, uv, 0);
+    float m2 = min(min(g.x, g.y), min(g.z, g.w));
+    uvec2 lid = gl_LocalInvocationID.xy;
+    sh[lid.y][lid.x] = m2;
+    barrier();
+    if ((lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
+        float m4 = min(min(sh[lid.y][lid.x], sh[lid.y][lid.x + 1u]),
+                       min(sh[lid.y + 1u][lid.x], sh[lid.y + 1u][lid.x + 1u]));
+        sh[lid.y][lid.x] = m4;
+        ivec2 h4 = p0 >> 2;
+        ivec2 h4s = imageSize(hiz4);
+        if (h4.x < h4s.x && h4.y < h4s.y) imageStore(hiz4, h4, vec4(m4, 0.0, 0.0, 0.0));
+    }
+    barrier();
+    if (lid.x == 0u && lid.y == 0u) {
+        float m16 = 1.0;
+        for (uint dy = 0u; dy < 8u; dy += 2u)
+            for (uint dx = 0u; dx < 8u; dx += 2u)
+                m16 = min(m16, sh[dy][dx]);
+        ivec2 h16s = imageSize(hiz16);
+        if (wg.x < h16s.x && wg.y < h16s.y) imageStore(hiz16, wg, vec4(m16, 0.0, 0.0, 0.0));
+    }
+}

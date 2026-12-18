@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC { uint res; uint max_work; uint max_far; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer BSamples  { SampleIn samples[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BClusters { GpuCluster clusters[]; };
+layout(std430, set = 0, binding = 2) readonly buffer BFarCand  { CandItem far_cand[]; };
+layout(std430, set = 0, binding = 3) buffer BIndOcc            { DrawIndexedIndirect ind_occ[]; };
+layout(std430, set = 0, binding = 4) buffer BDisp              { uvec4 disp[5]; };
+layout(std430, set = 0, binding = 5) writeonly buffer BWork1   { WorkItem work1[]; };
+layout(std430, set = 0, binding = 6) buffer BOvf               { uint ovf[]; };
+layout(set = 0, binding = 7) uniform sampler2D depthTex;
+layout(set = 0, binding = 8, r32f) readonly uniform image2D hiz4;
+layout(set = 0, binding = 9, r32f) readonly uniform image2D hiz16;
+#include "hiz_util.glsl"
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint nfar = min(disp[3].w, pc.max_far);
+    if (idx >= nfar) return;
+    CandItem fc = far_cand[idx];
+    uint s = fc.sample_idx;
+    uint cid = fc.id;
+    uint fm = fc.face_mask;
+    GpuCluster cl = clusters[cid];
+    vec3 eye = samples[s].eye;
+    const float z_scale_occ = 4.0 / 0.999;
+    for (uint f = 0u; f < 6u; f++) {
+        if (((fm >> f) & 1u) == 0u) continue;
+        if (!aabb_visible_face(cl.bmin, cl.bmax, eye, f, s, pc.res, z_scale_occ)) continue;
+        uint tile = s * 6u + f;
+        uint wi = atomicAdd(disp[0].x, 1u);
+        if (wi < pc.max_work) {
+            uint loff = atomicAdd(ind_occ[tile].indexCount, cl.idx_count);
+            work1[wi] = WorkItem(tile, cid, loff, 0u);
+        } else atomicAdd(ovf[0], 1u);
+    }
+}
