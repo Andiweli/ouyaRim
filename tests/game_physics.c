@@ -369,6 +369,117 @@ int main(void) {
         CHECK_NEAR(c[2], 48.f, 1.f);
         osk_phys_remove(off), osk_phys_remove(on);
     }
+    { /* 18: Helgen execution basket (CrateOpen01.nif at scale 0.66, 20 kg) + severed head (r=8.5, 4.5 kg):
+       * the head dropping into the basket (even grazing the wall/rim, and even when the basket starts 2 units sunk
+       * into cobblestones) must NEVER make the basket jump up! */
+        osk_phys_clear();
+        CHECK(osk_phys_set_table(g_crate, make_crate()));
+        for (int sunk = 0; sunk < 3; sunk++) {
+            const f32 sc = 0.66f, z0 = sunk ? -2.0f : 0.0f;
+            const int start_awake = sunk == 2; /* also test waking a crate sunk -2.0 into cobblestones! */
+            f32 m[12] = {sc, 0, 0, 1500.f, 0, sc, 0, -1500.f, 0, 0, sc, z0};
+            const u32 crate = osk_phys_add(osk_phys_def(2000), m, 30 + (u32)sunk, start_awake);
+            ident(m, 1495.f, -1500.f, 45.f);
+            const u32 head = osk_phys_add_sphere(8.5f, 4.5f, m, 40 + (u32)sunk);
+            osk_phys_set_damping(head, 0.6f, 5.f);
+            osk_phys_push(head, NULL, (const f32[3]){75.f, 0.f, -30.f});
+            f32 max_cz = -1e9f;
+            for (int fr = 0; fr < 180; fr++) {
+                osk_phys_step(w, 1.f / 60.f, NULL, 0);
+                osk_phys_matrix(crate, m);
+                if (m[11] > max_cz) max_cz = m[11];
+            }
+            printf("physics: Helgen basket (%s) max z %.2f (must stay planted near 0, never jump)\n",
+                   sunk == 2 ? "sunk -2.0 awake" : sunk ? "sunk -2.0 asleep" : "flush 0.0", (double)max_cz);
+            CHECK(max_cz < 1.2f);
+            CHECK(m[10] > 0.60f); /* stays upright (scale 0.66) */
+            osk_phys_remove(crate), osk_phys_remove(head);
+        }
+    }
+    { /* 19: Native Skyrim player-object interaction (TESV.exe 0x00d1a160 / 0x00d63540 / 0x00d313e0):
+       * - Light clutter is kicked cleanly aside and does NOT stick to the player capsule.
+       * - Walking AWAY from an object never drags or wakes it.
+       * - Objects >= fMoveLimitMass (95 kg) or on L_DEBRIS_SMALL (19) / L_PROJECTILE (6) are never moved by walking. */
+        osk_phys_clear();
+        const f32 he2[4][3] = {{8, 8, 6}, {15, 15, 10}, {6, 6, 4}, {6, 6, 4}};
+        const f32 m2[4] = {5.f, 100.f, 3.f, 3.f};
+        CHECK(osk_phys_set_table(g_table, make_table(he2, m2, 4)));
+        /* Set layers on defs 1000..1003 */
+        OskPhysBody *d0 = (OskPhysBody *)(uintptr_t)osk_phys_def(1000);
+        OskPhysBody *d1 = (OskPhysBody *)(uintptr_t)osk_phys_def(1001);
+        OskPhysBody *d2 = (OskPhysBody *)(uintptr_t)osk_phys_def(1002);
+        OskPhysBody *d3 = (OskPhysBody *)(uintptr_t)osk_phys_def(1003);
+        d0->layer = OSK_PHYS_LAYER_CLUTTER;
+        d1->layer = OSK_PHYS_LAYER_CLUTTER;      /* 100 kg >= 95 kg fMoveLimitMass */
+        d2->layer = OSK_PHYS_LAYER_DEBRIS_SMALL; /* layer 19: no collision with CHARCONTROLLER */
+        d3->layer = OSK_PHYS_LAYER_PROJECTILE;   /* layer 6: mult = 0 */
+        CHECK(osk_phys_char_can_push(d0) == 1);
+        CHECK(osk_phys_char_can_push(d1) == 0);
+        CHECK(osk_phys_char_can_push(d2) == 0);
+        CHECK(osk_phys_char_can_push(d3) == 0);
+
+        /* 19a: Walk straight through a 5 kg clutter box for 2 s: it clears out of the path (no sticking!). */
+        f32 m[12];
+        ident(m, 0, 0, 0.2f);
+        const u32 light = osk_phys_add(d0, m, 50, 0);
+        OskPhysChar ch = {{-60, 0, 0}, 22.f, 128.f, {250.f, 0.f, 0.f}};
+        for (int fr = 0; fr < 120; fr++) {
+            ch.feet[0] += 250.f / 60.f;
+            osk_phys_step(w, 1.f / 60.f, &ch, 1);
+        }
+        osk_phys_matrix(light, m);
+        const f32 sep = sqrtf((m[3] - ch.feet[0]) * (m[3] - ch.feet[0]) + (m[7] - ch.feet[1]) * (m[7] - ch.feet[1]));
+        printf("physics: after player walked 500u past 5kg clutter: obj at (%.1f, %.1f), player at (%.1f, %.1f), sep %.1f\n",
+               (double)m[3], (double)m[7], (double)ch.feet[0], (double)ch.feet[1], (double)sep);
+        CHECK(fabsf(m[3]) > 5.f || fabsf(m[7]) > 5.f); /* was pushed */
+        CHECK(sep > 80.f);                              /* did NOT stick to the player! */
+        osk_phys_remove(light);
+
+        /* 19b: Walking AWAY from a nearby object never drags or wakes it. */
+        ident(m, 200, 0, 0.2f);
+        const u32 behind = osk_phys_add(d0, m, 51, 0);
+        OskPhysChar away = {{215, 0, 0}, 22.f, 128.f, {250.f, 0.f, 0.f}};
+        for (int fr = 0; fr < 30; fr++) {
+            away.feet[0] += 250.f / 60.f;
+            osk_phys_step(w, 1.f / 60.f, &away, 1);
+        }
+        osk_phys_matrix(behind, m);
+        CHECK(!osk_phys_awake(behind) && fabsf(m[3] - 200.f) < 0.01f);
+        osk_phys_remove(behind);
+
+        /* 19c: Heavy (>= 95 kg), L_DEBRIS_SMALL (19), and L_PROJECTILE (6) never move when walked into. */
+        ident(m, 400, 0, 0.2f);
+        const u32 hvy = osk_phys_add(d1, m, 52, 0);
+        ident(m, 440, 0, 0.2f);
+        const u32 deb = osk_phys_add(d2, m, 53, 0);
+        ident(m, 480, 0, 0.2f);
+        const u32 prj = osk_phys_add(d3, m, 54, 0);
+        OskPhysChar walk = {{360, 0, 0}, 22.f, 128.f, {250.f, 0.f, 0.f}};
+        for (int fr = 0; fr < 45; fr++) {
+            walk.feet[0] += 250.f / 60.f;
+            osk_phys_step(w, 1.f / 60.f, &walk, 1);
+        }
+        CHECK(!osk_phys_awake(hvy) && !osk_phys_awake(deb) && !osk_phys_awake(prj));
+        osk_phys_clear();
+    }
+    { /* 20: v3 physics.osk fixed_bases (STAT/SCOL) and fixed_refs (DisableHavokOnLoad) binary search tables. */
+        const f32 he3[1][3] = {{8, 8, 6}};
+        const f32 m3[1] = {5.f};
+        u32 sz = make_table(he3, m3, 1);
+        OskPhysHeader *h = (OskPhysHeader *)(void *)g_table;
+        h->version = OSK_PHYSICS_VERSION;
+        h->fixed_base_count = 3;
+        h->fixed_ref_count = 2;
+        u32 *fb = (u32 *)(void *)(g_table + sz);
+        fb[0] = 0x0003fa65u, fb[1] = 0x0009151cu, fb[2] = 0x000b1b70u; /* antlers, lantern, ruinspot01 static */
+        fb[3] = 0x00012345u, fb[4] = 0x000d56d1u;                      /* DisableHavokOnLoad refs */
+        CHECK(osk_phys_set_table(g_table, sz + 5u * 4u));
+        CHECK(osk_phys_is_fixed_base(0x0009151cu) == 1);
+        CHECK(osk_phys_is_fixed_base(0x0003fa65u) == 1);
+        CHECK(osk_phys_is_fixed_base(0x0004138du) == 0); /* MSTT CrateOpen: NOT fixed */
+        CHECK(osk_phys_is_fixed_ref(0x000d56d1u) == 1);
+        CHECK(osk_phys_is_fixed_ref(0x0010fb27u) == 0);  /* Helgen basket: NOT fixed */
+    }
     TEST_REPORT();
     return g_failures != 0;
 }

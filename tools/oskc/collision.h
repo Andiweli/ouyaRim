@@ -31,9 +31,18 @@ enum SkyrimLayer : u8 {
     SKL_CUSTOMPICK2 = 44, SKL_SPELLEXPLOSION = 45, SKL_DROPPINGPICK = 46, SKL_COUNT = 47
 };
 const char *skyrim_layer_name(u32 layer);
-// hkpMotion::MotionType (Havok 2010, as stored by Skyrim LE): verified by correlation with layers on the
-// whole default set (L_STATIC -> 5, L_ANIMSTATIC -> 4, L_CLUTTER -> 2/3).
-enum : u8 { kMotionSphereInertia = 2, kMotionBoxInertia = 3, kMotionKeyframed = 4, kMotionFixed = 5 };
+// hkpMotion::MotionType (Havok 2010, as stored by Skyrim LE): verified from TESV.exe 0x00d34930
+// (isDynamicMotion returns true iff motion in {1, 2, 3, 6}; 4=KEYFRAMED, 5=FIXED, 7=CHARACTER are non-dynamic).
+enum : u8 {
+    kMotionDynamic = 1,
+    kMotionSphereInertia = 2,
+    kMotionBoxInertia = 3,
+    kMotionKeyframed = 4,
+    kMotionFixed = 5,
+    kMotionThinBoxInertia = 6,
+    kMotionCharacter = 7
+};
+inline bool is_dynamic_motion(u8 m) { return (m >= kMotionDynamic && m <= kMotionBoxInertia) || m == kMotionThinBoxInertia; }
 // Default player-solid layer set (see docs/collision/README.md for the rationale).
 u64 default_solid_layers();
 
