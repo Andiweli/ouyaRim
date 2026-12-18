@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <execinfo.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -54,7 +55,10 @@ static OskResult open_file(OskFile *f, const char *path)
 {
     f->fd = -1;
     f->size = 0;
-    int fd = open(path, O_RDONLY);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0)
         return errno == ENOENT ? OSK_ERR_NOT_FOUND : OSK_ERR_IO;
     struct stat st;
@@ -116,20 +120,58 @@ void osk_file_close(OskFile *f)
     f->fd = -1;
 }
 
+static atomic_uint s_tmp_seq;
+
 OskResult osk_file_write_all(const char *path, const void *data, size_t size)
 {
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    char tmp[1024];
+    unsigned seq = atomic_fetch_add_explicit(&s_tmp_seq, 1u, memory_order_relaxed);
+    int use_tmp = snprintf(tmp, sizeof tmp, "%s.tmp.%u.%u", path, (unsigned)getpid(), seq) < (int)sizeof tmp;
+    const char *wpath = use_tmp ? tmp : path;
+    int fd;
+    do {
+        fd = open(wpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0)
         return OSK_ERR_IO;
     const u8 *p = data;
     while (size) {
         ssize_t w = write(fd, p, size);
-        if (w <= 0) {
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
             close(fd);
+            if (use_tmp)
+                unlink(tmp);
+            return OSK_ERR_IO;
+        }
+        if (w == 0) {
+            close(fd);
+            if (use_tmp)
+                unlink(tmp);
             return OSK_ERR_IO;
         }
         p += w;
         size -= (size_t)w;
     }
-    return close(fd) == 0 ? OSK_OK : OSK_ERR_IO;
+    int ok = 1;
+    while (fsync(fd) < 0) {
+        if (errno == EINTR)
+            continue;
+        if (errno != EINVAL && errno != EROFS)
+            ok = 0;
+        break;
+    }
+    if (close(fd) != 0)
+        ok = 0;
+    if (!ok) {
+        if (use_tmp)
+            unlink(tmp);
+        return OSK_ERR_IO;
+    }
+    if (use_tmp && rename(tmp, path) != 0) {
+        unlink(tmp);
+        return OSK_ERR_IO;
+    }
+    return OSK_OK;
 }

@@ -858,6 +858,309 @@ static void bench(Env &e) {
                 (unsigned long long)n, s * 1000, n / s / 1e6);
 }
 
+static void test_audit_fixes() {
+    // Tests for:
+    //  - Item 8: save/load of arrays with > 128 elements (no stream desync) + corrupt huge array length rejection
+    //  - Item 9: loop_cap enforced on backward OP_JMPT / OP_JMPF loops
+    //  - Item 10: repeating real-time timer catches up after large dt without burst firing
+    //  - Item 11: signed int overflow wrap (IADD/ISUB/IMUL/INEG) + STK2 nregs lower-bound validation
+    //  - Item 18: OP_CALLMETHOD does NOT wrongly devirtualize when a subclass overrides a native method
+    enum : u8 { ISUB = 0x03, INEG = 0x0B };
+    std::vector<Obj> objs;
+    {
+        Obj o;
+        o.name = "Form";
+        State s;
+        s.fns.push_back(native_fn("RegisterForUpdate", "None", {{"Float", "afInterval"}}, false));
+        s.fns.push_back(native_fn("DoAction", "Int", {}, false));
+        s.fns.push_back(empty_fn("OnUpdate"));
+        o.states.push_back(s);
+        objs.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "Utility";
+        State s;
+        s.fns.push_back(native_fn("Wait", "None", {{"Float", "afSeconds"}}, true));
+        o.states.push_back(s);
+        objs.push_back(o);
+    }
+    {
+        // SubOverride overrides Form.DoAction (native) with a Papyrus script method returning 777!
+        Obj o;
+        o.name = "SubOverride";
+        o.parent = "Form";
+        State s;
+        Fn f;
+        f.name = "DoAction";
+        f.ret = "Int";
+        f.code = {op(RET, {N(777)})};
+        s.fns.push_back(f);
+        o.states.push_back(s);
+        objs.push_back(o);
+    }
+    {
+        Obj o;
+        o.name = "AuditScript";
+        o.parent = "Form";
+        o.vars = {{"Int[]", "::BigArr_var", None()}, {"Int", "::Sentinel_var", N(0)}, {"Int", "ticks", N(0)},
+                  {"Int", "ov_add", N(0)}, {"Int", "ov_sub", N(0)}, {"Int", "ov_mul", N(0)}, {"Int", "ov_neg", N(0)},
+                  {"Int", "call_res", N(0)}, {"Int", "wait_done", N(0)}};
+        {
+            Prop p; p.type = "Int[]"; p.name = "BigArr"; p.flags = 7; p.autovar = "::BigArr_var";
+            o.props.push_back(p);
+        }
+        {
+            Prop p; p.type = "Int"; p.name = "Sentinel"; p.flags = 7; p.autovar = "::Sentinel_var";
+            o.props.push_back(p);
+        }
+        State s;
+        {
+            Fn f;  // OnUpdate: ticks += 1
+            f.name = "OnUpdate";
+            f.code = {op(IADD, {I("ticks"), I("ticks"), N(1)})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f;  // StartRepeating(interval)
+            f.name = "StartRepeating";
+            f.params = {{"Float", "iv"}};
+            f.locals = {{"None", "::n"}};
+            f.code = {call(CALLMETHOD, {I("RegisterForUpdate"), I("self"), I("::n")}, {I("iv")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f;  // LoopJmpt(): tight infinite loop using backward JMPT
+            f.name = "LoopJmpt";
+            f.locals = {{"Bool", "b"}};
+            f.code = {op(ASSIGN, {I("b"), B(true)}), op(JMPT, {I("b"), N(0)})};  // offset 0 -> jumps to itself
+            s.fns.push_back(f);
+        }
+        {
+            Fn f;  // LoopJmpf(): tight infinite loop using backward JMPF
+            f.name = "LoopJmpf";
+            f.locals = {{"Bool", "b"}};
+            f.code = {op(ASSIGN, {I("b"), B(false)}), op(JMPF, {I("b"), N(0)})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f;  // TestOverflow(): exercises INT32_MAX+1, INT32_MIN-1, INT32_MIN*-1, -INT32_MIN
+            f.name = "TestOverflow";
+            f.locals = {{"Int", "mx"}, {"Int", "mn"}};
+            f.code = {op(ASSIGN, {I("mx"), N(2147483647)}),
+                      op(IADD, {I("ov_add"), I("mx"), N(1)}),
+                      op(ASSIGN, {I("mn"), I("ov_add")}),  // INT32_MIN
+                      op(ISUB, {I("ov_sub"), I("mn"), N(1)}),
+                      op(IMUL, {I("ov_mul"), I("mn"), N(-1)}),
+                      op(INEG, {I("ov_neg"), I("mn")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f;  // CallVirt(Form target): static type is Form, runtime may be SubOverride!
+            f.name = "CallVirt";
+            f.params = {{"Form", "target"}};
+            f.code = {call(CALLMETHOD, {I("DoAction"), I("target"), I("call_res")}, {})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f;  // WaitOne(): Utility.Wait(1.0); wait_done = 1
+            f.name = "WaitOne";
+            f.locals = {{"None", "::n"}, {"Int", "a"}, {"Int", "b"}};
+            f.code = {op(ASSIGN, {I("a"), N(11)}), op(ASSIGN, {I("b"), N(22)}),
+                      call(CALLSTATIC, {I("Utility"), I("Wait"), I("::n")}, {F(1.f)}),
+                      op(ASSIGN, {I("wait_done"), N(1)})};
+            s.fns.push_back(f);
+        }
+        o.states.push_back(s);
+        objs.push_back(o);
+    }
+
+    script::Compiler comp;
+    for (auto &o : objs) {
+        Writer w;
+        auto bytes = w.build(o);
+        auto pf = std::make_unique<pex::File>();
+        std::string err;
+        CHECK(pex::parse(bytes.data(), bytes.size(), *pf, &err));
+        comp.add(std::move(pf));
+    }
+    std::string err;
+    CHECK(comp.compile(&err));
+    auto index_bytes = comp.index_payload();
+    std::map<u32, std::vector<u8>> class_blobs;
+    for (auto *c : comp.classes()) class_blobs[c->name_id] = c->payload;
+
+    auto make_vm = [&]() -> std::pair<OskScriptVM *, std::vector<u8>> {
+        std::vector<u8> mem(2u << 20);
+        OskScriptConfig cfg{};
+        cfg.mem = mem.data();
+        cfg.mem_size = mem.size();
+        cfg.max_instances = 64;
+        cfg.max_stacks = 16;
+        cfg.max_strings = 256;
+        cfg.max_arrays = 64;
+        cfg.max_timers = 32;
+        cfg.load_class = [](void *u, u32 cid, u64, u32 *sz) -> const void * {
+            auto *m = (std::map<u32, std::vector<u8>> *)u;
+            auto it = m->find(cid);
+            if (it == m->end()) return nullptr;
+            *sz = (u32)it->second.size();
+            return it->second.data();
+        };
+        cfg.loader_user = &class_blobs;
+        OskScriptVM *vm = osk_script_vm_create(&cfg, index_bytes.data(), (u32)index_bytes.size());
+        CHECK(vm != nullptr);
+        osk_script_bind_native(vm, "Form", "DoAction", [](OskScriptCall *c, void *) -> int {
+            c->ret = osk_script_int(111);
+            return OSK_SCRIPT_DONE;
+        }, nullptr);
+        return {vm, std::move(mem)};
+    };
+
+    // 1. Item 18: OP_CALLMETHOD devirtualization
+    {
+        auto [vm, mem] = make_vm();
+        OskScriptInst host = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        OskScriptInst sub = osk_script_instance_create(vm, 0x200, 0, osk_script_name(vm, "SubOverride"));
+        CHECK(host && sub);
+        // Calling CallVirt(0x200) must invoke SubOverride.DoAction -> 777!
+        OskScriptValue arg = osk_script_obj(0x200, 0);
+        osk_script_call(vm, host, osk_script_name(vm, "CallVirt"), &arg, 1);
+        osk_script_run(vm, 0.f, 0, 0);
+        OskScriptValue r{};
+        CHECK(osk_script_instance_get_var(vm, host, osk_script_name(vm, "call_res"), &r) == OSK_OK && r.v.i == 777);
+        // Calling CallVirt(0x300) (plain Form without SubOverride) falls back to native Form.DoAction -> 111!
+        arg = osk_script_obj(0x300, 0);
+        osk_script_call(vm, host, osk_script_name(vm, "CallVirt"), &arg, 1);
+        osk_script_run(vm, 0.f, 0, 0);
+        CHECK(osk_script_instance_get_var(vm, host, osk_script_name(vm, "call_res"), &r) == OSK_OK && r.v.i == 111);
+        osk_script_vm_destroy(vm);
+    }
+
+    // 2. Item 8: Array > 128 save/load round-trip (no stream corruption)
+    {
+        auto [vm, mem] = make_vm();
+        OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        OskScriptValue arr = osk_script_array_new(vm, OSK_SCR_T_INT, 200);
+        u32 alen = 0;
+        OskScriptValue *ad = osk_script_array_data(vm, arr, &alen);
+        CHECK(ad && alen == 200);
+        for (u32 i = 0; i < 200; i++) ad[i] = osk_script_int((s32)(i * 3 + 7));
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "BigArr"), arr) == OSK_OK);
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Sentinel"), osk_script_int(987654)) == OSK_OK);
+        std::vector<u8> blob(64 * 1024);
+        u32 n = osk_script_save(vm, blob.data(), (u32)blob.size());
+        CHECK(n > 0);
+        osk_script_vm_destroy(vm);
+
+        auto [vm2, mem2] = make_vm();
+        CHECK(osk_script_load(vm2, blob.data(), n) == OSK_OK);
+        OskScriptInst in2 = osk_script_instance_find(vm2, 0x100, 0, osk_script_name(vm2, "AuditScript"));
+        CHECK(in2 != 0);
+        OskScriptValue s2{}, a2{};
+        CHECK(osk_script_instance_get_var(vm2, in2, osk_script_name(vm2, "::Sentinel_var"), &s2) == OSK_OK && s2.v.i == 987654);
+        CHECK(osk_script_instance_get_var(vm2, in2, osk_script_name(vm2, "::BigArr_var"), &a2) == OSK_OK);
+        u32 alen2 = 0;
+        OskScriptValue *ad2 = osk_script_array_data(vm2, a2, &alen2);
+        CHECK(ad2 && alen2 == 200 && ad2[0].v.i == 7 && ad2[199].v.i == 199 * 3 + 7);
+        osk_script_vm_destroy(vm2);
+    }
+
+    // 3. Item 9: Loop cap on backward OP_JMPT and OP_JMPF
+    {
+        auto [vm, mem] = make_vm();
+        OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        osk_script_call(vm, in, osk_script_name(vm, "LoopJmpt"), nullptr, 0);
+        osk_script_run(vm, 0.f, 50000, 0);
+        OskScriptStats st{};
+        osk_script_stats(vm, &st);
+        CHECK(st.loop_yields >= 1);
+        osk_script_vm_destroy(vm);
+
+        auto [vm2, mem2] = make_vm();
+        OskScriptInst in2 = osk_script_instance_create(vm2, 0x100, 0, osk_script_name(vm2, "AuditScript"));
+        osk_script_call(vm2, in2, osk_script_name(vm2, "LoopJmpf"), nullptr, 0);
+        osk_script_run(vm2, 0.f, 50000, 0);
+        osk_script_stats(vm2, &st);
+        CHECK(st.loop_yields >= 1);
+        osk_script_vm_destroy(vm2);
+    }
+
+    // 4. Item 10: Repeating real-time timer catches up after large dt without burst firing
+    {
+        auto [vm, mem] = make_vm();
+        OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        OskScriptValue iv = osk_script_float(0.1f);
+        osk_script_call(vm, in, osk_script_name(vm, "StartRepeating"), &iv, 1);
+        osk_script_run(vm, 0.f, 0, 0);
+        // Simulate a 5-second hitch: timer fires ONCE and re-arms ahead of vm->time (not 50 backlog fires!)
+        osk_script_run(vm, 5.0f, 0, 0);
+        OskScriptValue t{};
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "ticks"), &t) == OSK_OK && t.v.i == 1);
+        // Next small frame (0.016s < 0.1s interval): must NOT burst-fire!
+        osk_script_run(vm, 0.016f, 0, 0);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "ticks"), &t) == OSK_OK && t.v.i == 1);
+        // After full interval elapses (0.1s): fires again cleanly (ticks == 2)
+        osk_script_run(vm, 0.1f, 0, 0);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "ticks"), &t) == OSK_OK && t.v.i == 2);
+        osk_script_vm_destroy(vm);
+    }
+
+    // 5. Item 11: Signed integer overflow wrapping + STK2 nregs lower-bound rejection
+    {
+        auto [vm, mem] = make_vm();
+        OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        osk_script_call(vm, in, osk_script_name(vm, "TestOverflow"), nullptr, 0);
+        osk_script_run(vm, 0.f, 0, 0);
+        OskScriptValue v{};
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "ov_add"), &v) == OSK_OK && (u32)v.v.i == 0x80000000u);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "ov_sub"), &v) == OSK_OK && v.v.i == 2147483647);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "ov_mul"), &v) == OSK_OK && (u32)v.v.i == 0x80000000u);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "ov_neg"), &v) == OSK_OK && (u32)v.v.i == 0x80000000u);
+
+        // Save a waiting stack and tamper nregs down to 0 -> load_stack must drop it safely (stacks_restored == 0)
+        osk_script_call(vm, in, osk_script_name(vm, "WaitOne"), nullptr, 0);
+        osk_script_run(vm, 0.f, 0, 0);
+        std::vector<u8> blob(64 * 1024);
+        u32 n = osk_script_save(vm, blob.data(), (u32)blob.size());
+        CHECK(n > 0);
+        // Find STK2 section and locate WaitOne's nregs (at the end of the single STK2 entry, which is also the end of blob)
+        // Because WaitOne has 3 regs (all 1-byte or 5-byte values) at the tail, truncate nregs to 0 in a copy of STK2:
+        u32 stk_pos = 0;
+        for (u32 p = 0; p + 8 <= n; p++)
+            if (blob[p] == 'S' && blob[p + 1] == 'T' && blob[p + 2] == 'K' && blob[p + 3] == '2') { stk_pos = p; break; }
+        CHECK(stk_pos > 0);
+        // Sanity check: unmodified blob restores 1 stack
+        {
+            auto [vm2, mem2] = make_vm();
+            CHECK(osk_script_load(vm2, blob.data(), n) == OSK_OK);
+            OskScriptStats st{};
+            osk_script_stats(vm2, &st);
+            CHECK(st.stacks_restored == 1);
+            osk_script_vm_destroy(vm2);
+        }
+        // Find nregs = 3 (u32) followed by 3 values (None/Int/Int) right at end of blob:
+        // WaitOne has 3 locals (::n = None 1B, a = Int 5B, b = Int 5B -> 11 bytes after nregs).
+        if (n >= 15) {
+            u32 nregs_val = 0;
+            std::memcpy(&nregs_val, blob.data() + n - 15, 4);
+            CHECK(nregs_val == 3u);
+            if (nregs_val == 3u) {
+                std::vector<u8> bad(blob.begin(), blob.begin() + (n - 11));
+                u32 zero = 0;
+                std::memcpy(bad.data() + n - 15, &zero, 4);
+                auto [vm3, mem3] = make_vm();
+                CHECK(osk_script_load(vm3, bad.data(), (u32)bad.size()) == OSK_OK);
+                OskScriptStats st{};
+                osk_script_stats(vm3, &st);
+                CHECK(st.stacks_restored == 0 && st.stacks_live == 0);
+                osk_script_vm_destroy(vm3);
+            }
+        }
+        osk_script_vm_destroy(vm);
+    }
+}
+
 int main() {
     test_reader();
     Env e;
@@ -869,6 +1172,7 @@ int main() {
     test_threads(e);
     test_parity(e);
     test_async_classes();
+    test_audit_fixes();
     bench(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");

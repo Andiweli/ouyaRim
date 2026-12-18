@@ -2294,6 +2294,633 @@ static void test_cart_ai_and_natives_fixes() {
     osk_script_vm_destroy(vm);
 }
 
+// Ghidra audit regressions for quest engine, natives, conditions, scenes & cart AI (Items 1-7).
+static void test_ghidra_audit_quest_fixes() {
+    using namespace pexb;
+    enum : u8 { IADD = 0x01, ASSIGN = 0x0D, CAST = 0x0E, CALLSTATIC = 0x19 };
+    auto mk_vmad_script = [](const char *sname) {
+        Bytes vm;
+        auto w16 = [&](u16 v) { vm.push_back((u8)v); vm.push_back((u8)(v >> 8)); };
+        w16(5); w16(2); w16(1);
+        u16 n = (u16)std::strlen(sname);
+        w16(n); vm.insert(vm.end(), sname, sname + n);
+        vm.push_back(0); w16(0);
+        return sub("VMAD", vm);
+    };
+    const u32 WRLD_T   = 0x0000003Cu;
+    const u32 CELL_E   = 0x00000D74u;
+    const u32 LOC_A    = 0x00090001u;
+    const u32 LOC_B    = 0x00090002u;
+    const u32 SPEL_ST  = 0x00090010u; // Player starting spell & NPC base spell
+    const u32 WEAP_SW  = 0x00090020u; // Weapon form
+    const u32 FACT_A   = 0x00090030u; // Base NPC faction
+    const u32 FACT_B   = 0x00090031u; // Dynamically added faction
+    const u32 ITEM_A   = 0x00090040u;
+    const u32 ITEM_B   = 0x00090041u;
+    const u32 STAT_BOX = 0x00090050u;
+    const u32 STAT_DYN = 0x00090051u; // Only placed dynamically via PlaceAtMe (not in REFL)
+    const u32 NPC_PLR  = 0x00000007u; // Player base NPC_
+    const u32 NPC_A    = 0x00090060u;
+    const u32 NPC_B    = 0x00090061u;
+    const u32 REF_CYC1 = 0x00090101u; // Cyclic enable-parent chain A <-> B
+    const u32 REF_CYC2 = 0x00090102u;
+    const u32 REF_LOCK = 0x00090103u; // XLOC-locked ref (no runtime override)
+    const u32 REF_NPC1 = 0x00090104u; // Actor in LOC_A
+    const u32 REF_NPC2 = 0x00090105u; // Actor in LOC_B
+    const u32 REF_CART = 0x00090106u;
+    const u32 REF_HORS = 0x00090107u;
+    const u32 Q_HOST   = 0x00090200u; // Harness quest
+    const u32 Q_FAIL   = 0x00090201u; // Quest with impossible required alias (for deferred Quest.Start abort)
+    const u32 Q_EXT    = 0x00090202u; // External quest with alias 0
+    const u32 Q_LIVE   = 0x00090203u; // Quest with OSK_QFILL_EXTERNAL & OSK_QFILL_LOC_OF_ALIAS
+    const u32 Q_ALFI   = 0x00090204u; // Quest with ALFI (alias 0 forces into alias 1)
+    const u32 SC_TEST  = 0x00090300u; // Scene for Scene.Stop AI notification
+    const u32 PK_SCEN  = 0x00090400u; // Scene package (Hold Position)
+
+    std::vector<Obj> objs;
+    {
+        Obj o; o.name = "Form"; State s;
+        s.fns.push_back(native_fn("GetFormID", "Int", {}, false));
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "ObjectReference"; o.parent = "Form"; State s;
+        s.fns.push_back(native_fn("IsLocked", "Bool", {}, false));
+        s.fns.push_back(native_fn("Lock", "None", {{"Bool", "abLock"}}, false));
+        s.fns.push_back(native_fn("PlaceAtMe", "ObjectReference", {{"Form", "akFormToPlace"}}, false));
+        s.fns.push_back(native_fn("AddInventoryEventFilter", "None", {{"Form", "akFilter"}}, false));
+        s.fns.push_back(native_fn("RemoveAllInventoryEventFilters", "None", {}, false));
+        {
+            Fn f; f.name = "OnItemAdded";
+            f.params = {{"Form", "b"}, {"Int", "c"}, {"ObjectReference", "r"}, {"ObjectReference", "src"}};
+            s.fns.push_back(f);
+        }
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "Actor"; o.parent = "ObjectReference"; State s;
+        s.fns.push_back(native_fn("RemoveSpell", "Bool", {{"Form", "akSpell"}}, false));
+        s.fns.push_back(native_fn("HasSpell", "Bool", {{"Form", "akSpell"}}, false));
+        s.fns.push_back(native_fn("DamageActorValue", "None", {{"String", "av"}, {"Float", "v"}}, false));
+        s.fns.push_back(native_fn("GetActorValue", "Float", {{"String", "av"}}, false));
+        s.fns.push_back(native_fn("GetBaseActorValue", "Float", {{"String", "av"}}, false));
+        s.fns.push_back(native_fn("ResetHealthAndLimbs", "None", {}, false));
+        s.fns.push_back(native_fn("Kill", "None", {{"Actor", "akKiller"}}, false));
+        s.fns.push_back(native_fn("Resurrect", "None", {}, false));
+        s.fns.push_back(native_fn("IsDead", "Bool", {}, false));
+        s.fns.push_back(native_fn("AddToFaction", "None", {{"Form", "f"}}, false));
+        s.fns.push_back(native_fn("IsInFaction", "Bool", {{"Form", "f"}}, false));
+        s.fns.push_back(native_fn("RemoveFromAllFactions", "None", {}, false));
+        s.fns.push_back(native_fn("GetEquippedWeapon", "Form", {{"Bool", "abLeftHand"}}, false));
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "Location"; o.parent = "Form"; State s;
+        s.fns.push_back(native_fn("SetCleared", "None", {{"Bool", "abCleared"}}, false));
+        s.fns.push_back(native_fn("IsCleared", "Bool", {}, false));
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "Quest"; o.parent = "Form"; State s;
+        s.fns.push_back(native_fn("Start", "Bool", {}, false));
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "Utility"; State s;
+        s.fns.push_back(native_fn("WaitGameTime", "None", {{"Float", "afHours"}}, true));
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "Game"; State s;
+        s.fns.push_back(native_fn("GetPlayer", "Actor", {}, true));
+        s.fns.push_back(native_fn("FindClosestReferenceOfType", "ObjectReference",
+                                  {{"Form", "b"}, {"Float", "x"}, {"Float", "y"}, {"Float", "z"}, {"Float", "r"}}, true));
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "AuditHarness"; o.parent = "Quest";
+        o.vars = {{"Int", "start_res", N(-1)}, {"Int", "loc_clr1", N(-1)}, {"Int", "loc_clr2", N(-1)},
+                  {"Int", "locked1", N(-1)}, {"Int", "locked2", N(-1)},
+                  {"Int", "has_sp1", N(-1)}, {"Int", "has_sp2", N(-1)}, {"Int", "rem_sp", N(-1)},
+                  {"Int", "wait_done", N(0)}, {"Int", "in_fac1", N(-1)}, {"Int", "in_fac2", N(-1)},
+                  {"Int", "eq_weap", N(0)}, {"Int", "found_ref", N(0)}, {"Int", "items_heard", N(0)}};
+        State s;
+        {
+            Fn f; f.name = "StartFailQuest"; f.params = {{"Quest", "q"}}; f.locals = {{"Bool", "r"}};
+            f.code = {call(CALLMETHOD, {I("Start"), I("q"), I("r")}, {}),
+                      op(CAST, {I("start_res"), I("r")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestLocClear"; f.params = {{"Location", "loc"}}; f.locals = {{"None", "::n"}, {"Bool", "b"}};
+            f.code = {call(CALLMETHOD, {I("SetCleared"), I("loc"), I("::n")}, {B(true)}),
+                      call(CALLMETHOD, {I("IsCleared"), I("loc"), I("b")}, {}),
+                      op(CAST, {I("loc_clr1"), I("b")}),
+                      call(CALLMETHOD, {I("SetCleared"), I("loc"), I("::n")}, {B(false)}),
+                      call(CALLMETHOD, {I("IsCleared"), I("loc"), I("b")}, {}),
+                      op(CAST, {I("loc_clr2"), I("b")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestLock"; f.params = {{"ObjectReference", "r"}}; f.locals = {{"None", "::n"}, {"Bool", "b"}};
+            f.code = {call(CALLMETHOD, {I("IsLocked"), I("r"), I("b")}, {}),
+                      op(CAST, {I("locked1"), I("b")}),
+                      call(CALLMETHOD, {I("Lock"), I("r"), I("::n")}, {B(false)}),
+                      call(CALLMETHOD, {I("IsLocked"), I("r"), I("b")}, {}),
+                      op(CAST, {I("locked2"), I("b")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestSpell"; f.params = {{"Actor", "a"}, {"Form", "sp"}}; f.locals = {{"Bool", "b"}};
+            f.code = {call(CALLMETHOD, {I("HasSpell"), I("a"), I("b")}, {I("sp")}),
+                      op(CAST, {I("has_sp1"), I("b")}),
+                      call(CALLMETHOD, {I("RemoveSpell"), I("a"), I("b")}, {I("sp")}),
+                      op(CAST, {I("rem_sp"), I("b")}),
+                      call(CALLMETHOD, {I("HasSpell"), I("a"), I("b")}, {I("sp")}),
+                      op(CAST, {I("has_sp2"), I("b")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestWaitGame"; f.locals = {{"None", "::n"}};
+            f.code = {call(CALLSTATIC, {I("Utility"), I("WaitGameTime"), I("::n")}, {F(2.f)}),
+                      op(ASSIGN, {I("wait_done"), N(1)})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestHealAndRes"; f.params = {{"Actor", "a"}}; f.locals = {{"None", "::n"}};
+            f.code = {call(CALLMETHOD, {I("DamageActorValue"), I("a"), I("::n")}, {S("Health"), F(60.f)}),
+                      call(CALLMETHOD, {I("ResetHealthAndLimbs"), I("a"), I("::n")}, {})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestKillAndRes"; f.params = {{"Actor", "a"}}; f.locals = {{"None", "::n"}};
+            f.code = {call(CALLMETHOD, {I("DamageActorValue"), I("a"), I("::n")}, {S("Health"), F(80.f)}),
+                      call(CALLMETHOD, {I("Kill"), I("a"), I("::n")}, {I("a")}),
+                      call(CALLMETHOD, {I("Resurrect"), I("a"), I("::n")}, {})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestFactions"; f.params = {{"Actor", "a"}, {"Form", "fb"}}; f.locals = {{"None", "::n"}, {"Bool", "b"}};
+            f.code = {call(CALLMETHOD, {I("AddToFaction"), I("a"), I("::n")}, {I("fb")}),
+                      call(CALLMETHOD, {I("IsInFaction"), I("a"), I("b")}, {I("fb")}),
+                      op(CAST, {I("in_fac1"), I("b")}),
+                      call(CALLMETHOD, {I("RemoveFromAllFactions"), I("a"), I("::n")}, {}),
+                      call(CALLMETHOD, {I("IsInFaction"), I("a"), I("b")}, {I("fb")}),
+                      op(CAST, {I("in_fac2"), I("b")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestEqWeap"; f.locals = {{"Actor", "p"}, {"Form", "w"}};
+            f.code = {call(CALLSTATIC, {I("Game"), I("GetPlayer"), I("p")}, {}),
+                      call(CALLMETHOD, {I("GetEquippedWeapon"), I("p"), I("w")}, {B(false)}),
+                      call(CALLMETHOD, {I("GetFormID"), I("w"), I("eq_weap")}, {})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestPlaceAndFind"; f.params = {{"Form", "base"}};
+            f.locals = {{"Actor", "p"}, {"ObjectReference", "r"}, {"ObjectReference", "f"}};
+            f.code = {call(CALLSTATIC, {I("Game"), I("GetPlayer"), I("p")}, {}),
+                      call(CALLMETHOD, {I("PlaceAtMe"), I("p"), I("r")}, {I("base")}),
+                      call(CALLSTATIC, {I("Game"), I("FindClosestReferenceOfType"), I("f")},
+                           {I("base"), F(0.f), F(0.f), F(0.f), F(500.f)}),
+                      call(CALLMETHOD, {I("GetFormID"), I("f"), I("found_ref")}, {})};
+            s.fns.push_back(f);
+        }
+        o.states.push_back(s); objs.push_back(o);
+    }
+    {
+        Obj o; o.name = "FilterPlayer"; o.parent = "Actor";
+        o.vars = {{"Int", "heard", N(0)}};
+        State s;
+        {
+            Fn f; f.name = "SetupFilters"; f.params = {{"Form", "ia"}, {"Form", "ib"}}; f.locals = {{"None", "::n"}};
+            f.code = {call(CALLMETHOD, {I("AddInventoryEventFilter"), I("self"), I("::n")}, {I("ia")}),
+                      call(CALLMETHOD, {I("RemoveAllInventoryEventFilters"), I("self"), I("::n")}, {}),
+                      call(CALLMETHOD, {I("AddInventoryEventFilter"), I("self"), I("::n")}, {I("ib")})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "OnItemAdded";
+            f.params = {{"Form", "b"}, {"Int", "c"}, {"ObjectReference", "r"}, {"ObjectReference", "src"}};
+            f.code = {op(IADD, {I("heard"), I("heard"), N(1)})};
+            s.fns.push_back(f);
+        }
+        o.states.push_back(s); objs.push_back(o);
+    }
+
+    auto mk_xesp = [](u32 parent, u8 flags) -> Bytes {
+        Bytes b(8, 0);
+        std::memcpy(&b[0], &parent, 4);
+        b[4] = flags;
+        return sub("XESP", b);
+    };
+    auto mk_acbs = [](u32 flags, u16 level) -> Bytes {
+        Bytes b(24, 0);
+        std::memcpy(&b[0], &flags, 4);
+        std::memcpy(&b[8], &level, 2);
+        return sub("ACBS", b);
+    };
+    auto mk_dnam = [](u16 hp, u16 mp, u16 sp) -> Bytes {
+        Bytes b(52, 0);
+        std::memcpy(&b[36], &hp, 2);
+        std::memcpy(&b[38], &mp, 2);
+        std::memcpy(&b[40], &sp, 2);
+        return sub("DNAM", b);
+    };
+    auto mk_snam = [](u32 fac, s8 rank) -> Bytes {
+        Bytes b(8, 0);
+        std::memcpy(&b[0], &fac, 4);
+        b[4] = (u8)rank;
+        return sub("SNAM", b);
+    };
+    auto mk_ref = [&](const char *t, u32 fid, u32 base, f32 x, f32 y, f32 z, Bytes extra = {}) -> Bytes {
+        return record(t, esm::REC_PERSISTENT, fid,
+                      cat({sub("NAME", pod(base)), extra, sub("DATA", floats({x, y, z, 0, 0, 0}))}));
+    };
+
+    Bytes g_lctn = group(label_tag("LCTN"), 0, cat({record("LCTN", 0, LOC_A, sub("EDID", zs("LocA"))),
+                                                    record("LCTN", 0, LOC_B, sub("EDID", zs("LocB")))}));
+    Bytes g_spel = group(label_tag("SPEL"), 0, record("SPEL", 0, SPEL_ST, sub("EDID", zs("StartSpell"))));
+    Bytes g_weap = group(label_tag("WEAP"), 0, record("WEAP", 0, WEAP_SW, sub("EDID", zs("TestSword"))));
+    Bytes g_fact = group(label_tag("FACT"), 0, cat({record("FACT", 0, FACT_A, sub("EDID", zs("FactA"))),
+                                                    record("FACT", 0, FACT_B, sub("EDID", zs("FactB")))}));
+    Bytes g_misc = group(label_tag("MISC"), 0, cat({record("MISC", 0, ITEM_A, sub("EDID", zs("ItemA"))),
+                                                    record("MISC", 0, ITEM_B, sub("EDID", zs("ItemB")))}));
+    Bytes g_stat = group(label_tag("STAT"), 0, cat({record("STAT", 0, STAT_BOX, sub("EDID", zs("BoxStat"))),
+                                                    record("STAT", 0, STAT_DYN, sub("EDID", zs("DynStat")))}));
+    Bytes g_npc  = group(label_tag("NPC_"), 0, cat({
+        record("NPC_", 0, NPC_PLR, cat({sub("EDID", zs("Player")), mk_acbs(0, 1), mk_dnam(50, 50, 50), sub("SPLO", pod(SPEL_ST))})),
+        record("NPC_", 0, NPC_A, cat({sub("EDID", zs("NpcA")), mk_acbs(0, 1), mk_dnam(50, 50, 50), sub("SPLO", pod(SPEL_ST)), mk_snam(FACT_A, 0)})),
+        record("NPC_", 0, NPC_B, cat({sub("EDID", zs("NpcB")), mk_acbs(0, 1), mk_dnam(50, 50, 50)})),
+    }));
+    Bytes flst_empty = group(label_tag("FLST"), 0, record("FLST", 0, 0x00090090u, sub("EDID", zs("DummyFlst"))));
+    // Hold-position package for Scene.Stop AI test
+    Bytes pkdt(12, 0);
+    pkdt[4] = 18; // Hold Position
+    Bytes g_pack = group(label_tag("PACK"), 0, record("PACK", 0, PK_SCEN, cat({sub("EDID", zs("SceneHold")), sub("PKDT", pkdt)})));
+
+    Bytes qdnam(12, 0);
+    Bytes ctda_impossible(32, 0);
+    {
+        // GetIsID(0x00099999) == 1 (no ref matches -> required alias stays empty -> Quest.Start aborts!)
+        u16 fn = OSK_CF_GET_IS_ID;
+        f32 one = 1.f;
+        u32 p1 = 0x00099999u;
+        std::memcpy(&ctda_impossible[4], &one, 4);
+        std::memcpy(&ctda_impossible[8], &fn, 2);
+        std::memcpy(&ctda_impossible[12], &p1, 4);
+    }
+    Bytes g_qust = group(label_tag("QUST"), 0, cat({
+        record("QUST", 0, Q_HOST, cat({sub("EDID", zs("AuditQ")), sub("DNAM", qdnam), mk_vmad_script("AuditHarness"),
+                                       sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALED", Bytes{})})),
+        record("QUST", 0, Q_FAIL, cat({sub("EDID", zs("FailQ")), sub("DNAM", qdnam),
+                                       sub("ALST", pod((u32)0)), sub("CTDA", ctda_impossible), sub("ALED", Bytes{})})),
+        record("QUST", 0, Q_EXT, cat({sub("EDID", zs("ExtQ")), sub("DNAM", qdnam),
+                                      sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALED", Bytes{})})),
+        // Q_LIVE: alias 0 = external Q_EXT.0 (converter statically resolves to REF_NPC1), alias 1 = loc of alias 0 (statically LOC_A)
+        record("QUST", 0, Q_LIVE, cat({sub("EDID", zs("LiveQ")), sub("DNAM", qdnam),
+                                       sub("ALST", pod((u32)0)), sub("ALEQ", pod(Q_EXT)), sub("ALEA", pod((u32)0)), sub("ALED", Bytes{}),
+                                       sub("ALLS", pod((u32)1)), sub("ALFA", pod((u32)0)), sub("ALED", Bytes{})})),
+        // Q_ALFI: alias 0 forces into alias 1 (ALFI)
+        record("QUST", 0, Q_ALFI, cat({sub("EDID", zs("AlfiQ")), sub("DNAM", qdnam),
+                                       sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALFI", pod((u32)1)), sub("ALED", Bytes{}),
+                                       sub("ALST", pod((u32)1)), sub("FNAM", pod((u32)OSK_QALIAS_F_OPTIONAL)), sub("ALED", Bytes{})})),
+    }));
+    // Scene on Q_HOST with 1 phase, 1 package action (PK_SCEN) on alias 0 (REF_NPC1), and 1 timer action (10s)
+    Bytes g_scen = group(label_tag("SCEN"), 0,
+                         record("SCEN", 0, SC_TEST,
+                                cat({sub("EDID", zs("AuditScene")), sub("PNAM", pod(Q_HOST)),
+                                     sub("ALID", pod((u32)0)), sub("LNAM", pod((u32)0)), sub("DNAM", pod((u32)0)),
+                                     sub("HNAM", Bytes{}), sub("NAM0", zs("P0")), sub("HNAM", Bytes{}),
+                                     sub("ANAM", pod((u16)OSK_SCEN_ACT_PACKAGE)), sub("ALID", pod((u32)0)),
+                                     sub("INAM", pod((u32)1)), sub("SNAM", pod((u32)0)), sub("ENAM", pod((u32)0)),
+                                     sub("PNAM", pod(PK_SCEN)), sub("ANAM", Bytes{}),
+                                     sub("ANAM", pod((u16)OSK_SCEN_ACT_TIMER)), sub("INAM", pod((u32)2)),
+                                     sub("SNAM", pod((u32)0)), sub("ENAM", pod((u32)0)), sub("SNAM", pod(10.f)),
+                                     sub("ANAM", Bytes{})})));
+
+    Bytes xloc20(20, 0); xloc20[0] = 25;
+    Bytes pcell = record("CELL", esm::REC_PERSISTENT, CELL_E, sub("DATA", pod((u16)0)));
+    Bytes children = cat({
+        mk_ref("REFR", REF_CYC1, STAT_BOX, 0, 0, 0, mk_xesp(REF_CYC2, 1)),
+        mk_ref("REFR", REF_CYC2, STAT_BOX, 0, 0, 0, mk_xesp(REF_CYC1, 1)),
+        mk_ref("REFR", REF_LOCK, STAT_BOX, 0, 0, 0, sub("XLOC", xloc20)),
+        mk_ref("ACHR", REF_NPC1, NPC_A, 10, 0, 0, sub("XLCN", pod(LOC_A))),
+        mk_ref("ACHR", REF_NPC2, NPC_B, 20, 0, 0, sub("XLCN", pod(LOC_B))),
+        mk_ref("REFR", REF_CART, STAT_BOX, 100, 100, 0),
+        mk_ref("ACHR", REF_HORS, NPC_B, 100, 260, 0),
+    });
+    Bytes pchildren = group(CELL_E, esm::GRP_CELL_CHILDREN, group(CELL_E, esm::GRP_CELL_PERSISTENT, children));
+    Bytes wrld = record("WRLD", 0, WRLD_T, sub("EDID", zs("Tamriel")));
+    Bytes g_wrld = group(label_tag("WRLD"), 0, cat({wrld, group(WRLD_T, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), g_lctn, g_spel, g_weap, g_fact, g_misc, g_stat, g_npc, flst_empty, g_pack, g_qust, g_scen, g_wrld});
+
+    esm::LoadOrder lo;
+    std::string err;
+    CHECK(lo.add_bytes("audit.esm", std::move(plugin), &err) && lo.build(&err));
+    rec::Result rr;
+    rec::Options ro;
+    CHECK(rec::convert_records(lo, nullptr, ro, rr, &err));
+    ai::Result ar;
+    CHECK(ai::convert_ai(lo, ar, &err));
+
+    script::Compiler comp;
+    for (auto &o : objs) {
+        pexb::Writer w;
+        auto bytes = w.build(o);
+        auto f = std::make_unique<pex::File>();
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        comp.add(std::move(f));
+    }
+    CHECK(comp.compile(&err));
+    script::VmadStats vs;
+    std::vector<u8> bind = script::build_bindings(lo, comp, vs);
+    std::map<u32, const script::ClassInfo *> by_id;
+    for (auto *c : comp.classes()) by_id[c->name_id] = c;
+    auto index = comp.index_payload();
+
+    std::vector<u8> vm_mem(2u << 20);
+    OskQuestVmUser vmu{nullptr};
+    OskScriptConfig scfg{};
+    scfg.mem = vm_mem.data(); scfg.mem_size = vm_mem.size();
+    scfg.max_instances = 64; scfg.max_stacks = 16; scfg.max_strings = 256; scfg.max_arrays = 16;
+    scfg.load_class = [](void *u, u32 cid, u64, u32 *sz) -> const void * {
+        auto *m = (std::map<u32, const script::ClassInfo *> *)u;
+        auto it = m->find(cid);
+        if (it == m->end()) return nullptr;
+        *sz = (u32)it->second->payload.size();
+        return it->second->payload.data();
+    };
+    scfg.loader_user = &by_id;
+    scfg.form_is_a = osk_quest_vm_form_is_a;
+    scfg.attach_on_demand = osk_quest_vm_attach_on_demand;
+    scfg.host_user = &vmu;
+    OskScriptVM *vm = osk_script_vm_create(&scfg, index.data(), (u32)index.size());
+    CHECK(vm != nullptr);
+
+    auto find_tab = [&](const std::vector<world::Payload> &pl, const char *tag4) -> const void * {
+        u64 k = rec::table_key(OSK_FOURCC(tag4[0], tag4[1], tag4[2], tag4[3]));
+        for (const auto &p : pl) if (p.key == k) return p.bytes.data();
+        return nullptr;
+    };
+    OskQuestConfig qc{};
+    osk_quest_default_config(&qc);
+    qc.vm = vm;
+    qc.bindings = bind.data();
+    qc.instant_scenes = 0;
+    qc.start_slice_us = 10000;
+    qc.tables.qust = find_tab(rr.payloads, "QUST");
+    qc.tables.refl = find_tab(rr.payloads, "REFL");
+    qc.tables.lctn = find_tab(rr.payloads, "LCTN");
+    qc.tables.fdir = find_tab(rr.payloads, "FDIR");
+    qc.tables.npc  = find_tab(rr.payloads, "NPC_");
+    qc.tables.fact = find_tab(rr.payloads, "FACT");
+    qc.tables.flst = find_tab(rr.payloads, "FLST");
+    qc.tables.strp = find_tab(rr.payloads, "STRP");
+    qc.tables.cndp = find_tab(rr.payloads, "CNDP");
+    qc.tables.qcnd = find_tab(rr.payloads, "QCND");
+    qc.tables.scen = find_tab(rr.payloads, "SCEN");
+    qc.tables.strd = find_tab(rr.payloads, "STRD");
+    qc.tables.pkai = find_tab(ar.payloads, "PKAI");
+    qc.tables.scap = find_tab(ar.payloads, "SCAP");
+    qc.tables.qafi = find_tab(ar.payloads, "QAFI");
+    std::vector<u8> qmem(osk_quest_sys_mem_size(&qc));
+    qc.mem = qmem.data(); qc.mem_size = qmem.size();
+    OskQuestSys *qs = osk_quest_sys_create(&qc);
+    CHECK(qs != nullptr);
+    vmu.sys = qs;
+
+    f32 p0[3] = {0.f, 0.f, 0.f};
+    osk_quest_sys_set_player(qs, p0, WRLD_T, 0);
+    CHECK(osk_quest_start(qs, Q_HOST));
+    osk_quest_sys_update(qs, 0.05f, 0);
+    OskScriptInst hi = osk_script_instance_find(vm, Q_HOST, 0, osk_script_name(vm, "AuditHarness"));
+    CHECK(hi != 0);
+    auto get_i = [&](OskScriptInst in, const char *vn) -> s32 {
+        OskScriptValue v{};
+        return osk_script_instance_get_var(vm, in, osk_script_name(vm, vn), &v) == OSK_OK ? v.v.i : -999;
+    };
+
+    // Item 1: cyclic enable-parent chain must terminate cleanly without stack overflow
+    int cyc_dis = osk_quest_ref_disabled(qs, REF_CYC1);
+    CHECK(cyc_dis == 0 || cyc_dis == 1);
+
+    // Item 2: deferred Quest.Start() returning false on abort (both sync-in-slice and latent across updates)
+    {
+        CHECK(osk_q_start_deferred(qs, Q_FAIL, nullptr) == 0);
+        CHECK(!osk_quest_is_running(qs, Q_FAIL));
+        // Now via Papyrus Quest.Start() with 0 remaining slice budget -> truly latent, aborted on next update!
+        qs->start_left_us = 0;
+        OskScriptValue qarg = osk_script_obj(Q_FAIL, 0);
+        osk_script_call(vm, hi, osk_script_name(vm, "StartFailQuest"), &qarg, 1);
+        osk_script_run(vm, 0.f, 0, 0);
+        CHECK(get_i(hi, "start_res") == -1); // still waiting latently
+        osk_quest_sys_update(qs, 0.05f, 0);  // runs job, aborts Q_FAIL, resumes waiter with false!
+        CHECK(get_i(hi, "start_res") == 0);
+        CHECK(!osk_quest_is_running(qs, Q_FAIL));
+    }
+
+    // Item 3: quest save load does NOT clobber alias via force_into, and guards truncated saves against OOB/spin
+    {
+        CHECK(osk_quest_start(qs, Q_ALFI));
+        CHECK(osk_quest_alias_ref(qs, Q_ALFI, 0) == REF_NPC1);
+        CHECK(osk_quest_alias_ref(qs, Q_ALFI, 1) == REF_NPC1); // forced by ALFI on start
+        // Explicitly force alias 1 to REF_NPC2 after start
+        osk_quest_alias_force(qs, Q_ALFI, 1, REF_NPC2);
+        CHECK(osk_quest_alias_ref(qs, Q_ALFI, 1) == REF_NPC2);
+        std::vector<u8> sbuf(256 * 1024);
+        u32 sn = osk_quest_save(qs, sbuf.data(), (u32)sbuf.size());
+        CHECK(sn > 0);
+        CHECK(osk_quest_load(qs, sbuf.data(), sn) == OSK_OK);
+        // Alias 1 MUST still be REF_NPC2 (not clobbered back to REF_NPC1 by ALFI force_into!)
+        CHECK(osk_quest_alias_ref(qs, Q_ALFI, 0) == REF_NPC1);
+        CHECK(osk_quest_alias_ref(qs, Q_ALFI, 1) == REF_NPC2);
+        // Re-fetch harness instance after load
+        hi = osk_script_instance_find(vm, Q_HOST, 0, osk_script_name(vm, "AuditHarness"));
+        CHECK(hi != 0);
+        // Truncated save with huge nd count must fail fast with OSK_ERR_FORMAT
+        std::vector<u8> corrupt(sbuf.begin(), sbuf.begin() + 48);
+        u32 magic = OSK_FOURCC('O', 'S', 'Q', 'S'), ver = 2, tot = (u32)corrupt.size();
+        std::memcpy(&corrupt[0], &magic, 4);
+        std::memcpy(&corrupt[4], &ver, 4);
+        std::memcpy(&corrupt[8], &tot, 4);
+        u32 one = 1, huge = 0xFFFFFFFFu;
+        std::memcpy(&corrupt[32], &one, 4);  // nt = 1
+        std::memcpy(&corrupt[44], &huge, 4); // truncated / huge count
+        CHECK(osk_quest_load(qs, corrupt.data(), (u32)corrupt.size()) == OSK_ERR_FORMAT);
+        // Reload valid save to continue remaining tests cleanly
+        CHECK(osk_quest_load(qs, sbuf.data(), sn) == OSK_OK);
+        hi = osk_script_instance_find(vm, Q_HOST, 0, osk_script_name(vm, "AuditHarness"));
+    }
+
+    // Item 4: live OSK_QFILL_EXTERNAL and OSK_QFILL_LOC_OF_ALIAS override stale static resolved
+    {
+        CHECK(osk_quest_start(qs, Q_EXT));
+        osk_quest_alias_force(qs, Q_EXT, 0, REF_NPC2); // change external quest's alias from static REF_NPC1 -> REF_NPC2 (in LOC_B)
+        CHECK(osk_quest_start(qs, Q_LIVE));
+        CHECK(osk_quest_alias_ref(qs, Q_LIVE, 0) == REF_NPC2); // NOT stale static REF_NPC1!
+        CHECK(osk_quest_alias_ref(qs, Q_LIVE, 1) == LOC_B);    // NOT stale static LOC_A!
+    }
+
+    // Item 5: osk_q_tether failed re-tether preserves slot + osk_q_cart_matrix zero-length guard
+    {
+        osk_q_tether(qs, REF_CART, REF_HORS);
+        CHECK(qs->ntethers == 1 && qs->tethers[0].cart == REF_CART && qs->tethers[0].horse == REF_HORS);
+        osk_q_tether(qs, REF_CART, 0x00099999u); // invalid horse: must fail without corrupting slot or ntethers!
+        CHECK(qs->ntethers == 1 && qs->tethers[0].cart == REF_CART && qs->tethers[0].horse == REF_HORS);
+        // Set collinear pitch=pi/2, roll=pi/2 and run update: resulting RefState rot must stay finite (no NaN)
+        qs->tethers[0].rot[0] = 1.5707963f;
+        qs->tethers[0].rot[1] = 1.5707963f;
+        qs->tethers[0].rot[2] = 0.f;
+        osk_quest_sys_update(qs, 0.016f, 0);
+        RefState *cr = osk_q_ref(qs, REF_CART, 0);
+        CHECK(cr && std::isfinite(cr->rot[0]) && std::isfinite(cr->rot[1]) && std::isfinite(cr->rot[2]));
+    }
+
+    // Item 6: ActorValue base flag in osk_quest_actor_value, OSK_CF_GET_BASE_ACTOR_VALUE, and ResetHealthAndLimbs
+    {
+        f32 cur = 0.f, base = 0.f;
+        osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 60.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 1, &base) && std::fabs(base - 100.f) < 1e-3f);
+        // Condition OSK_CF_GET_BASE_ACTOR_VALUE == 100 must pass even while current health is 60!
+        OskRecCond c{};
+        c.op = OSK_COND_EQ; c.func = OSK_CF_GET_BASE_ACTOR_VALUE; c.value.f = 100.f; c.param1 = OSK_AV_IDX_HEALTH;
+        OskCondCtx ctx{Q_HOST, REF_NPC1, OSK_PLAYER_REF, nullptr, 0, 0, 0};
+        CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 1);
+        // ResetHealthAndLimbs restores damaged health back to base (100)
+        OskScriptValue a1 = osk_script_obj(REF_NPC1, 0);
+        osk_script_call(vm, hi, osk_script_name(vm, "TestHealAndRes"), &a1, 1);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 100.f) < 1e-3f);
+    }
+
+    // Item 7a: RemoveSpell removes starting/base spells (player + NPC, native + condition)
+    {
+        OskScriptValue args[2] = {osk_script_obj(OSK_PLAYER_REF, 0), osk_script_obj(SPEL_ST, 0)};
+        osk_script_call(vm, hi, osk_script_name(vm, "TestSpell"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(hi, "has_sp1") == 1 && get_i(hi, "rem_sp") == 1 && get_i(hi, "has_sp2") == 0);
+        // Also for NPC_A's base spell + OSK_CF_HAS_SPELL condition
+        args[0] = osk_script_obj(REF_NPC1, 0);
+        osk_script_call(vm, hi, osk_script_name(vm, "TestSpell"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(hi, "has_sp1") == 1 && get_i(hi, "rem_sp") == 1 && get_i(hi, "has_sp2") == 0);
+        OskRecCond c{};
+        c.op = OSK_COND_EQ; c.func = OSK_CF_HAS_SPELL; c.value.f = 0.f; c.param1 = SPEL_ST;
+        OskCondCtx ctx{Q_HOST, REF_NPC1, OSK_PLAYER_REF, nullptr, 0, 0, 0};
+        CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 1);
+    }
+
+    // Item 7b: Location.SetCleared(false) clears the cleared flag
+    {
+        OskScriptValue a1 = osk_script_obj(LOC_A, 0);
+        osk_script_call(vm, hi, osk_script_name(vm, "TestLocClear"), &a1, 1);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(hi, "loc_clr1") == 1 && get_i(hi, "loc_clr2") == 0);
+    }
+
+    // Item 7c: RemoveAllInventoryEventFilters clears individual filter entries
+    {
+        OskScriptInst fp = osk_script_instance_create(vm, OSK_PLAYER_REF, 0, osk_script_name(vm, "FilterPlayer"));
+        CHECK(fp != 0);
+        OskScriptValue args[2] = {osk_script_obj(ITEM_A, 0), osk_script_obj(ITEM_B, 0)};
+        osk_script_call(vm, fp, osk_script_name(vm, "SetupFilters"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        // ItemA was cleared before ItemB was added -> must NOT trigger OnItemAdded!
+        osk_q_item_move(qs, ITEM_A, 1, 0, OSK_PLAYER_REF);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(fp, "heard") == 0);
+        // ItemB IS filtered -> MUST trigger OnItemAdded!
+        osk_q_item_move(qs, ITEM_B, 1, 0, OSK_PLAYER_REF);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(fp, "heard") == 1);
+    }
+
+    // Item 7d: IsLocked / GetLocked falls back to ESM XLOC lock data, still honors Lock(false)
+    {
+        OskRecCond c{};
+        c.op = OSK_COND_EQ; c.func = OSK_CF_GET_LOCKED; c.value.f = 1.f;
+        OskCondCtx ctx{Q_HOST, REF_LOCK, OSK_PLAYER_REF, nullptr, 0, 0, 0};
+        CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 1);
+        OskScriptValue a1 = osk_script_obj(REF_LOCK, 0);
+        osk_script_call(vm, hi, osk_script_name(vm, "TestLock"), &a1, 1);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(hi, "locked1") == 1 && get_i(hi, "locked2") == 0);
+        CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 0);
+    }
+
+    // Item 7e: Utility.WaitGameTime waits against game clock (wakes on osk_quest_wait, not short dt)
+    {
+        osk_script_call(vm, hi, osk_script_name(vm, "TestWaitGame"), nullptr, 0);
+        osk_quest_sys_update(qs, 0.1f, 0);
+        CHECK(get_i(hi, "wait_done") == 0);
+        osk_quest_wait(qs, 2.0f); // advance game clock by 2 hours!
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(hi, "wait_done") == 1);
+    }
+
+    // Item 7f: Actor.Resurrect restores alive state + health + clears bleedout
+    {
+        osk_quest_actor_bleedout(qs, REF_NPC2);
+        OskScriptValue a1 = osk_script_obj(REF_NPC2, 0);
+        osk_script_call(vm, hi, osk_script_name(vm, "TestKillAndRes"), &a1, 1);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        f32 hp = 0.f;
+        CHECK(!osk_quest_ref_dead(qs, REF_NPC2));
+        CHECK(!osk_quest_actor_bleeding(qs, REF_NPC2));
+        CHECK(osk_quest_actor_value(qs, REF_NPC2, OSK_AV_IDX_HEALTH, 0, &hp) && std::fabs(hp - 100.f) < 1e-3f);
+    }
+
+    // Item 7g: RemoveFromAllFactions clears dynamic KV_FACTION entries as well as base factions
+    {
+        OskScriptValue args[2] = {osk_script_obj(REF_NPC1, 0), osk_script_obj(FACT_B, 0)};
+        osk_script_call(vm, hi, osk_script_name(vm, "TestFactions"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(hi, "in_fac1") == 1 && get_i(hi, "in_fac2") == 0);
+        CHECK(!osk_quest_in_faction(qs, REF_NPC1, FACT_A));
+        CHECK(!osk_quest_in_faction(qs, REF_NPC1, FACT_B));
+    }
+
+    // Item 7h: GetEquippedWeapon checks player equipped inventory
+    {
+        struct EqCtx { u32 weap; } eq{WEAP_SW};
+        OskQuestItemFns itf{};
+        itf.user = &eq;
+        itf.equipped = [](void *u, u32 actor, u32 item) -> int {
+            if (actor != OSK_PLAYER_REF) return -1;
+            return item == ((EqCtx *)u)->weap ? 1 : 0;
+        };
+        osk_quest_sys_set_item_fns(qs, &itf);
+        osk_script_call(vm, hi, osk_script_name(vm, "TestEqWeap"), nullptr, 0);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK((u32)get_i(hi, "eq_weap") == WEAP_SW);
+        osk_quest_sys_set_item_fns(qs, nullptr);
+    }
+
+    // Item 7i: FindClosestReferenceOfType scans qs->refs[] and finds PlaceAtMe dynamic refs
+    {
+        OskScriptValue a1 = osk_script_obj(STAT_DYN, 0);
+        osk_script_call(vm, hi, osk_script_name(vm, "TestPlaceAndFind"), &a1, 1);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK((u32)get_i(hi, "found_ref") >= OSK_DYN_REF_BASE);
+    }
+
+    // Item 7j: Scene.Stop() notifies actor AI so actors don't stay stuck in scene packages
+    {
+        CHECK(osk_quest_scene_start(qs, SC_TEST) == 1);
+        osk_quest_sys_update(qs, 0.1f, 0);
+        osk_quest_ai_evaluate(qs, REF_NPC1);
+        CHECK(osk_quest_ai_current_package(qs, REF_NPC1) == PK_SCEN);
+        osk_quest_scene_stop(qs, SC_TEST);
+        // Immediately after Scene.Stop(), REF_NPC1 must no longer be running PK_SCEN!
+        CHECK(osk_quest_ai_current_package(qs, REF_NPC1) != PK_SCEN);
+    }
+
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(vm);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -2311,6 +2938,7 @@ int main() {
     test_mq101_triggers_and_scenes();
     test_issue10_greeters_and_world_acti();
     test_cart_ai_and_natives_fixes();
+    test_ghidra_audit_quest_fixes();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

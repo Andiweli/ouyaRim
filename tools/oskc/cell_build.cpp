@@ -191,7 +191,19 @@ bool decode_ref(const esm::LoadOrder &lo, const Record &r, const RecordData &d, 
         std::memcpy(ro.tel_rot, s->data + 16, 12);
         if (s->size >= 32) ro.tel_flags = rd32(s->data + 28);
     }
-    ro.locked = d.find(tag("XLOC")) != nullptr;
+    if (const auto *s = d.find(tag("XLOC")); s) {
+        ro.locked = true;
+        if (s->size >= 1) ro.lock_level = s->data[0];
+        if (s->size >= 8) ro.lock_key = lo.resolve(r.plugin, rd32(s->data + 4));
+        if (s->size >= 9) ro.lock_flags = s->data[8];
+    }
+    for (const auto &s : d.subs()) {
+        if (s.type != tag("XLKR")) continue;
+        if (s.size >= 8)
+            ro.linked_refs.emplace_back(lo.resolve(r.plugin, rd32(s.data)), lo.resolve(r.plugin, rd32(s.data + 4)));
+        else if (s.size >= 4)
+            ro.linked_refs.emplace_back(0u, lo.resolve(r.plugin, rd32(s.data)));
+    }
     if (const auto *s = d.find(tag("XPRM")); s && s->size >= 12) {
         ro.has_prim = true;
         std::memcpy(ro.prim_bounds, s->data, 12);

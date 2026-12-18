@@ -146,6 +146,13 @@ static int a_set_crime_faction(OskScriptCall *c, void *u) {
 static int a_leave_factions(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     const u32 a = self_of(qs, c);
+    if (!a) return done(c);
+    /* Clear dynamically added KV_FACTION entries as well as base NPC_ factions */
+    for (u32 i = 0; i < qs->kv_cap; i++) {
+        u32 fac = 0;
+        if (qs->kv[i].kind && osk_q_kv_slot_ab(&qs->kv[i], KV_FACTION, a, &fac))
+            qs->kv[i].val = 999u; /* rank -1: no member */
+    }
     const OskRecNpc *n = osk_q_actor_npc_part(qs, a, OSK_TPL_FACTIONS);
     const u32 *e = n ? osk_q_list(qs->t.npc, n->factions, 2) : NULL;
     for (u32 i = 0; e && i < n->factions.count; i++) {
@@ -569,7 +576,15 @@ static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 ra
         } else if (d2_ <= best_d2) { best = (ref); best_d2 = d2_; }                                                \
     } while (0)
     FIND_TRY(OSK_PLAYER_REF);
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai_ref[i]) FIND_TRY(qs->ai_ref[i]);
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
+        if (qs->ai_ref[i] && qs->ai_ref[i] != OSK_PLAYER_REF) FIND_TRY(qs->ai_ref[i]);
+    for (u32 i = 0; i < qs->ref_cap; i++) {
+        u32 rf = qs->refs[i].form;
+        if (!rf || rf == OSK_PLAYER_REF) continue;
+        int tracked = 0;
+        for (u32 k = 0; k < OSK_Q_AI_MAX && !tracked; k++) tracked = qs->ai_ref[k] == rf;
+        if (!tracked) FIND_TRY(rf);
+    }
     if (qs->t.refl) {
         const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
         const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
@@ -577,6 +592,7 @@ static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 ra
         for (u32 i = 0; i < h->count; i++) {
             if (rows[i].cell != cell || (!cell && rows[i].world != world)) continue; /* placed elsewhere (moved refs: their RefState) */
             if (what == FIND_ACTOR && !(rows[i].flags & OSK_REFL_ACTOR)) continue;
+            if (keys[i] == OSK_PLAYER_REF || osk_q_ref(qs, keys[i], 0) != NULL) continue; /* already scanned above */
             int tracked = 0;
             for (u32 k = 0; what == FIND_ACTOR && k < OSK_Q_AI_MAX && !tracked; k++) tracked = qs->ai_ref[k] == keys[i];
             if (!tracked) FIND_TRY(keys[i]);
@@ -623,15 +639,46 @@ static int a_hostile_to(OskScriptCall *c, void *u) {
     return ret_b(c, osk_quest_actors_hostile(qs, a, 0, b, 0) || osk_q_actor_relation(qs, a, b) == 1);
 }
 static int a_is_guard(OskScriptCall *c, void *u) { return ret_b(c, osk_q_faction_rank(QS(u), self_of(QS(u), c), 0x86EEEu) >= 0); }
-static u32 equipped_of_type(OskQuestSys *qs, u32 actor, u32 type) {
-    for (u32 i = 0; actor && i < qs->kv_cap; i++) {
+static u32 equipped_of_type(OskQuestSys *qs, u32 actor, u32 type, int left_hand) {
+    if (!actor) return 0;
+    if (type == OSK_FOURCC('W', 'E', 'A', 'P') && qs->itf.equipped_weapon) {
+        u32 w = qs->itf.equipped_weapon(qs->itf.user, actor, left_hand);
+        if (w) return w;
+    }
+    for (u32 i = 0; i < qs->kv_cap; i++) {
         u32 item = 0;
         if (!qs->kv[i].kind || !osk_q_kv_slot_ab(&qs->kv[i], KV_EQUIP, actor, &item) || !item || !qs->kv[i].val) continue;
-        if (osk_q_form_type(qs, item) == type) return item;
+        if (osk_q_form_type(qs, item) != type) continue;
+        if (qs->itf.equipped && qs->itf.equipped(qs->itf.user, actor, item) == 0) continue;
+        return item;
+    }
+    /* Player (or hook-backed actor): check real equipped inventory when equipped via UI (not in KV_EQUIP) */
+    if (qs->itf.equipped) {
+        if (type == OSK_FOURCC('W', 'E', 'A', 'P') && qs->itf.equipped_type) {
+            int et = qs->itf.equipped_type(qs->itf.user, actor, left_hand ? 0 : 1);
+            if (et == 0 || et == 9 || et == 10 || et == 11) return 0; /* fists / spell / shield / torch */
+        }
+        if (qs->t.fdir) {
+            const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.fdir;
+            const u32 *keys = (const u32 *)((const u8 *)qs->t.fdir + h->keys_offset);
+            const u32 *rows = (const u32 *)((const u8 *)qs->t.fdir + h->rows_offset);
+            for (u32 i = 0; i < h->count; i++) {
+                if (rows[i] != type) continue;
+                if (qs->itf.equipped(qs->itf.user, actor, keys[i]) > 0) return keys[i];
+            }
+        }
+        for (u32 i = 0; i < qs->kv_cap; i++) {
+            u32 item = 0;
+            if (!qs->kv[i].kind || !osk_q_kv_slot_ab(&qs->kv[i], KV_ITEM, actor, &item) || !item) continue;
+            if ((!qs->t.fdir || osk_q_form_type(qs, item) == type) && qs->itf.equipped(qs->itf.user, actor, item) > 0)
+                return item;
+        }
     }
     return 0;
 }
-static int a_eq_weapon(OskScriptCall *c, void *u) { return ret_o(c, equipped_of_type(QS(u), self_of(QS(u), c), OSK_FOURCC('W', 'E', 'A', 'P'))); }
+static int a_eq_weapon(OskScriptCall *c, void *u) {
+    return ret_o(c, equipped_of_type(QS(u), self_of(QS(u), c), OSK_FOURCC('W', 'E', 'A', 'P'), ab(c, 0, 0)));
+}
 static int a_eq_spell(OskScriptCall *c, void *u) { /* GetEquippedSpell(source 0 left, 1 right, 2 other, 3 instant) */
     const u32 *k = osk_q_kv(QS(u), KV_EQSPELL, self_of(QS(u), c), (u32)ai(c, 0, 0) + 1u, 0);
     return ret_o(c, k ? *k : 0);

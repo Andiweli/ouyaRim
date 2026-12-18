@@ -287,6 +287,7 @@ static void finish_scene_ex(OskQuestSys *qs, SceneRun *r, int stopped) {
     OSK_LOGI("quest: scene %08X done", (unsigned)sc);
     osk_trace("scene", "%08X done", (unsigned)sc);
     memset(r, 0, sizeof *r);
+    osk_q_ai_scene_end(qs, sc);
     qs->q2.scenes_finished++;
     /* T-QUEST8: "Stop Quest on End": the quest is there for this scene only (720 of the game's quests: the talk between
      * two people of a town, a warning, the distress at a killing). They never ended: hundreds were running after a few

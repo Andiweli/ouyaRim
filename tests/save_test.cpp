@@ -201,6 +201,14 @@ static void worker_tests(const std::string &dir) {
     CHECK_EQ(r.op, OSK_SAVE_OP_READ);
     CHECK_EQ(r.result, OSK_OK);
     CHECK(r.data && r.size == n);
+    // Regression: submitting a new READ after polling must NOT overwrite the previous poll's r.data buffer
+    std::vector<u8> snap((const u8 *)r.data, (const u8 *)r.data + r.size);
+    CHECK_EQ(osk_save_io_read(0), OSK_OK);
+    for (int i = 0; i < 50 && osk_save_io_busy(); i++) osk_thread_sleep_us(100);
+    CHECK(std::memcmp(r.data, snap.data(), snap.size()) == 0);
+    OskSaveIoResult r_next = wait_io();
+    CHECK_EQ(r_next.op, OSK_SAVE_OP_READ);
+    CHECK_EQ(r_next.result, OSK_OK);
     // corrupt payload in slot 1 on disk -> the scan reads headers only (still listed), the read rejects it
     std::string p1 = dir + "slot1.oss";
     std::vector<u8> bad = img;

@@ -755,12 +755,19 @@ private:
             r.u32_();  // user data
             r.f32_();  // radius
             r.f32_();
-            rv4(r);    // scale
+            Vec3 sc = rv4(r);    // scale
             r.f32_();
-            rv4(r);
+            Vec3 sc2 = rv4(r);   // scale copy
             s32 data = r.s32_();
             check_consumed(r, b);
-            if (valid(data) && type(data) == "bhkCompressedMeshShapeData") cms_data(data, m);
+            if (sc.x == 0 && sc.y == 0 && sc.z == 0) sc = sc2;
+            M34 ms = m;
+            if (sc.x != 0 && sc.y != 0 && sc.z != 0) {
+                M34 s;
+                s.m[0] = sc.x; s.m[5] = sc.y; s.m[10] = sc.z;
+                ms = M34::mul(ms, s);
+            }
+            if (valid(data) && type(data) == "bhkCompressedMeshShapeData") cms_data(data, ms);
             else unsupported("bhkCompressedMeshShape(no data)");
         } else {
             unsupported(t);

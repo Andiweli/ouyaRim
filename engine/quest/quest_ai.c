@@ -2663,14 +2663,20 @@ void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse) {
     }
     u32 i = 0;
     while (i < qs->ntethers && qs->tethers[i].cart != cart) i++;
-    if (i == qs->ntethers) {
-        if (qs->ntethers >= OSK_Q_TETHERS) { OSK_LOGW("quest: tether table full (%u)", (unsigned)OSK_Q_TETHERS); return; }
-        qs->ntethers++;
+    int is_new = (i == qs->ntethers);
+    if (is_new && qs->ntethers >= OSK_Q_TETHERS) {
+        OSK_LOGW("quest: tether table full (%u)", (unsigned)OSK_Q_TETHERS);
+        return;
     }
     f32 cp[3], hp[3], ch, hh;
     u32 cw, cc, hw, hc;
-    qs->tethers[i].cart = 0; /* (veh_loc of the cart: its own heading) */
-    if (!veh_loc(qs, cart, cp, &ch, &cw, &cc) || !veh_loc(qs, horse, hp, &hh, &hw, &hc)) { qs->ntethers--; return; }
+    u32 saved_cart = is_new ? 0u : qs->tethers[i].cart;
+    if (!is_new) qs->tethers[i].cart = 0; /* (veh_loc of the cart: its own heading) */
+    if (!veh_loc(qs, cart, cp, &ch, &cw, &cc) || !veh_loc(qs, horse, hp, &hh, &hw, &hc)) {
+        if (!is_new) qs->tethers[i].cart = saved_cart;
+        return;
+    }
+    if (is_new) qs->ntethers++;
     qs->tethers[i].cart = cart;
     qs->tethers[i].horse = horse;
     qs->tethers[i].frozen = 0;
@@ -2993,7 +2999,17 @@ static void osk_q_cart_matrix(const OskQuestSys *qs, u32 i, f32 r[9]) {
     f32 d = rt[0] * f[0] + rt[1] * f[1] + rt[2] * f[2]; /* Gram-Schmidt: right orthogonal to forward */
     for (int k = 0; k < 3; k++) rt[k] -= d * f[k];
     f32 l = sqrtf(rt[0] * rt[0] + rt[1] * rt[1] + rt[2] * rt[2]);
-    for (int k = 0; k < 3; k++) rt[k] /= l;
+    if (l > 1e-6f) {
+        for (int k = 0; k < 3; k++) rt[k] /= l;
+    } else {
+        /* Degenerate collinear pitch/roll: fall back to yaw-based horizontal right vector */
+        rt[0] = cy; rt[1] = -sy; rt[2] = 0.f;
+        d = rt[0] * f[0] + rt[1] * f[1] + rt[2] * f[2];
+        for (int k = 0; k < 3; k++) rt[k] -= d * f[k];
+        l = sqrtf(rt[0] * rt[0] + rt[1] * rt[1] + rt[2] * rt[2]);
+        if (l > 1e-6f) { for (int k = 0; k < 3; k++) rt[k] /= l; }
+        else { rt[0] = 1.f; rt[1] = 0.f; rt[2] = 0.f; }
+    }
     f32 up[3] = {rt[1] * f[2] - rt[2] * f[1], rt[2] * f[0] - rt[0] * f[2], rt[0] * f[1] - rt[1] * f[0]}; /* right x fwd */
     r[0] = rt[0], r[3] = rt[1], r[6] = rt[2];
     r[1] = f[0], r[4] = f[1], r[7] = f[2];
@@ -3630,6 +3646,16 @@ void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 row) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
         if (qs->ai[i].ref && qs->ai[i].src == AI_SRC_SCENE && qs->ai[i].scene == scene && qs->ai[i].scene_act == (s16)row)
             qs->ai[i].eval_t = 0.f;
+}
+void osk_q_ai_scene_end(OskQuestSys *qs, u32 scene) {
+    if (!qs || !scene) return;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        AiActor *a = &qs->ai[i];
+        if (!a->ref || a->src != AI_SRC_SCENE || a->scene != scene) continue;
+        a->eval_t = 0.f;
+        if (qs->t.pkai) evaluate(qs, a);
+        else { a->pkg = 0; a->src = 0; a->scene = 0; a->scene_act = -1; }
+    }
 }
 
 void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap) {
@@ -4527,7 +4553,7 @@ static int activate_ref(OskQuestSys *qs, u32 target, u32 actor) {
     RefState *r = osk_q_ref(qs, target, 0);
     int blocked = r && (r->flags & RS_BLOCK_ACT);
     qs->ai_st.activations++;
-    const int was_open = osk_quest_door_open(qs, target), locked = r && (r->flags & RS_LOCKED_SET) && (r->flags & RS_LOCKED);
+    const int was_open = osk_quest_door_open(qs, target), locked = osk_q_ref_is_locked(qs, target);
     if (!blocked) osk_q_activate_children(qs, target);
     if (!blocked && !(locked && is_actor(qs, actor))) osk_q_door_swing(qs, target);
     if (qs->n_onactivate == OSK_SCR_NONE) return !blocked;

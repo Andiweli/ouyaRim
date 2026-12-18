@@ -455,6 +455,8 @@ typedef struct OskQuestItemFns {
     /* Actor.GetEquippedItemType(hand 0 left / 1 right): the game's item type code (0 fists .. 12 crossbow); -1 = not
      * handled (an NPC: 0) */
     int (*equipped_type)(void *user, u32 actor, int hand);
+    /* Actor.GetEquippedWeapon(left_hand 0 right / 1 left): equipped WEAP base form id, 0 if none / not handled */
+    u32 (*equipped_weapon)(void *user, u32 actor, int left_hand);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
 /* T-SKILLS: actor values the game owns (the player's skills and character level, engine/game/skills.h via the app).

@@ -186,6 +186,8 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
 OskResult osk_script_resume(OskScriptVM *vm, u32 stack, OskScriptValue ret);
 /* From inside a native: suspend the calling stack for `seconds` of VM time; return its result. */
 int osk_script_call_wait(OskScriptCall *call, f32 seconds);
+/* From inside a native: suspend the calling stack for `hours` of game clock time (Utility.WaitGameTime). */
+int osk_script_call_wait_game(OskScriptCall *call, f32 hours);
 int osk_script_stack_alive(const OskScriptVM *vm, u32 stack);
 /* Real clock: advances with osk_script_run's dt and, while the game is paused in a menu (osk_script_run not called or
  * called with dt 0), with osk_script_tick_real. Utility.WaitMenuMode and GetCurrentRealTime use it. */

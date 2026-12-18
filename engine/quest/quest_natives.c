@@ -321,8 +321,9 @@ static int glob_get(OskScriptCall *c, void *u) { return ret_f(c, osk_quest_globa
 static int glob_set(OskScriptCall *c, void *u) { osk_quest_set_global(QS(u), self_form(c), af(c, 0, 0)); return done(c); }
 static int g_game_time(OskScriptCall *c, void *u) { return ret_f(c, (f32)QS(u)->game_days); }
 static int g_wait_game_time(OskScriptCall *c, void *u) {
-    f32 ts = QS(u)->cfg.timescale > 0 ? QS(u)->cfg.timescale : 20.f;
-    return osk_script_call_wait(c, af(c, 0, 0) * 3600.f / ts);
+    OskQuestSys *qs = QS(u);
+    osk_script_set_game_hours(qs->vm, qs->game_days * 24.0);
+    return osk_script_call_wait_game(c, af(c, 0, 0.f));
 }
 static int g_true(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 1); }
 
@@ -589,8 +590,7 @@ static int r_lock(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int r_is_locked(OskScriptCall *c, void *u) {
-    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 0);
-    return ret_b(c, r && (r->flags & RS_LOCKED));
+    return ret_b(c, osk_q_ref_is_locked(QS(u), sref(QS(u), c)));
 }
 static int r_set_lock_level(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
@@ -652,8 +652,18 @@ static int inv_filter_remove(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int inv_filter_clear(OskScriptCall *c, void *u) {
-    u32 *k = osk_q_kv(QS(u), KV_INVFILT, self_form(c), 0, 0);
-    if (k) *k = 0; /* no filters: no inventory events */
+    OskQuestSys *qs = QS(u);
+    u32 obj = self_form(c);
+    if (obj) {
+        /* Clear every individual (obj, filter) entry as well as the (obj, 0) has-filters marker */
+        for (u32 i = 0; i < qs->kv_cap; i++) {
+            u32 f = 0;
+            if (qs->kv[i].kind && osk_q_kv_slot_ab(&qs->kv[i], KV_INVFILT, obj, &f))
+                qs->kv[i].val = 0;
+        }
+        u32 *k = osk_q_kv(qs, KV_INVFILT, obj, 0, 0);
+        if (k) *k = 0;
+    }
     return done(c);
 }
 static int r_add_item(OskScriptCall *c, void *u) {
@@ -820,10 +830,11 @@ int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out
     if (!qs || !actor) return 0;
     if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, out)) return 1;
     if (av < 0 || av >= OSK_AV_NAMED_COUNT) return 0;
-    u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, NULL), 0);
+    u32 h = av_hash(av, NULL);
+    u32 *v = base ? osk_q_kv(qs, KV_AVBASE, actor, h, 0) : osk_q_kv(qs, KV_AV, actor, h, 0);
+    if (!v && !base) v = osk_q_kv(qs, KV_AVBASE, actor, h, 0);
     if (v) { memcpy(out, v, 4); return 1; }
-    u32 b = osk_q_ref_base(qs, actor);
-    const OskRecNpc *n = b && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+    const OskRecNpc *n = osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
     osk_q_av_record_default(n, av, out);
     return 1; /* named and not stored: the engine default (0 unless the record says otherwise) */
 }
@@ -944,8 +955,23 @@ static int a_kill(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int a_resurrect(OskScriptCall *c, void *u) {
-    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
-    if (r) r->flags = (r->flags & ~(u32)RS_DEAD) | RS_ALIVE_SET; /* T-QUEST4: also undoes "Starts Dead" */
+    OskQuestSys *qs = QS(u);
+    u32 f = sref(qs, c);
+    RefState *r = f ? osk_q_ref(qs, f, 1) : NULL;
+    if (r) {
+        r->flags = (r->flags & ~(u32)RS_DEAD) | RS_ALIVE_SET; /* T-QUEST4: also undoes "Starts Dead" */
+        /* Sync runtime vitals (Health / Magicka / Stamina) back to base, clear bleedout/combat, re-evaluate AI */
+        const int avs[3] = {OSK_AV_IDX_HEALTH, OSK_AV_IDX_MAGICKA, OSK_AV_IDX_STAMINA};
+        for (int k = 0; k < 3; k++) {
+            f32 cur = 0.f, full = 0.f;
+            if (osk_quest_actor_value(qs, f, avs[k], 0, &cur) && osk_quest_actor_value(qs, f, avs[k], 1, &full) && full > cur)
+                osk_q_av_mod(qs, f, avs[k], full - cur);
+        }
+        osk_q_kv_remove(qs, KV_BLEED, f, 0);
+        osk_q_combat_over(qs, f);
+        osk_quest_ai_evaluate(qs, f);
+        osk_q_bump_enable_gen(qs);
+    }
     return done(c);
 }
 /* T-QUEST7: ActorBase.SetEssential / SetProtected / SetInvulnerable: the app spares those actors (a base a script made
@@ -1272,7 +1298,14 @@ static int loc_is_child(OskScriptCall *c, void *u) {
 }
 static int loc_is_cleared(OskScriptCall *c, void *u) { return ret_b(c, osk_q_kv(QS(u), KV_CLEARED, self_form(c), 0, 0) != NULL); }
 static int loc_set_cleared(OskScriptCall *c, void *u) {
-    if (ab(c, 0, 1)) osk_q_kv(QS(u), KV_CLEARED, self_form(c), 0, 1);
+    u32 loc = self_form(c);
+    if (!loc) return done(c);
+    if (ab(c, 0, 1)) {
+        u32 *k = osk_q_kv(QS(u), KV_CLEARED, loc, 0, 1);
+        if (k) *k = 1u;
+    } else {
+        osk_q_kv_remove(QS(u), KV_CLEARED, loc, 0);
+    }
     return done(c);
 }
 
@@ -1327,8 +1360,11 @@ static int kw_send_story_event(OskScriptCall *c, void *u) { story_from_call(c, Q
 /* SendStoryEventAndWait is latent in the game: it returns once the started quests are up (aliases filled). */
 static int kw_send_story_event_wait(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
+    u32 def0 = qs->q2.starts_deferred;
     u32 n = story_from_call(c, qs);
-    if (n && osk_q_start_wait(qs, c->stack)) return OSK_SCRIPT_LATENT; /* resumed with true by the start queue */
+    u32 def_added = qs->q2.starts_deferred - def0;
+    int sync_ok = n > def_added;
+    if (n && osk_q_start_wait_ex(qs, c->stack, sync_ok)) return OSK_SCRIPT_LATENT;
     return ret_b(c, n != 0);
 }
 
@@ -1547,16 +1583,22 @@ static int g_is_word_unlocked(OskScriptCall *c, void *u) {
     return ret_b(c, (osk_quest_word_state(QS(u), aform(c, 0)) & OSK_QWORD_UNLOCKED) != 0);
 }
 int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell) {
-    const u32 *v = qs && actor && spell ? osk_q_kv(qs, KV_SPELL, actor, spell, 0) : NULL;
-    if (!v && qs && actor == OSK_PLAYER_REF && qs->t.npc) { /* T-QUEST8: the starting spells (the player's NPC_ record) */
-        const OskRecNpc *n = (const OskRecNpc *)osk_rec_find(qs->t.npc, 0x7u /* Player */);
+    if (!qs || !actor || !spell) return 0;
+    const u32 *v = osk_q_kv(qs, KV_SPELL, actor, spell, 0);
+    if (v) return *v != 0;
+    if (qs->t.npc) { /* T-QUEST8: starting / base spells (player's NPC_ record or actor's NPC_ spell list) */
+        const OskRecNpc *n = actor == OSK_PLAYER_REF
+            ? (const OskRecNpc *)osk_rec_find(qs->t.npc, 0x7u /* Player */)
+            : osk_q_actor_npc_part(qs, actor, OSK_TPL_SPELL_LIST);
         const u32 *sp = n ? osk_rec_list(qs->t.npc, n->spells, 1) : NULL;
         for (u32 i = 0; sp && i < n->spells.count; i++) if (sp[i] == spell) return 1;
     }
-    return v && *v;
+    return 0;
 }
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell, int add) {
-    u32 *v = qs && actor && spell ? osk_q_kv(qs, KV_SPELL, actor, spell, add) : NULL;
+    if (!qs || !actor || !spell) return;
+    int create = add != 0 || osk_quest_has_spell(qs, actor, spell);
+    u32 *v = osk_q_kv(qs, KV_SPELL, actor, spell, create);
     if (v) *v = add ? 1u : 0u;
     if (v && actor == OSK_PLAYER_REF && qs->cfg.hooks.player_spell) qs->cfg.hooks.player_spell(qs->cfg.hooks.user, spell, add);
 }

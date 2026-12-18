@@ -648,9 +648,65 @@ static void test_collision_inertia_principal() {
     NEAR(det, 1, 1e-4);
 }
 
+static void test_collision_cms_scale() {
+    // Regression: bhkCompressedMeshShape scale must be applied to extracted vertices
+    NifBuilder nb;
+    s32 root = nb.reserve("NiNode");
+    W cd;
+    cd.u32_(17); cd.u32_(18); cd.u32_(0x3ffff); cd.u32_(0x1ffff);
+    cd.f(0.01f);
+    cd.v4(0, 0, 0); cd.v4(2, 2, 2);
+    cd.u8_(0); cd.u8_(1);
+    cd.u32_(0); cd.u32_(0); cd.u32_(0);
+    cd.u32_(1);
+    cd.u32_(kMatStone); cd.u8_(0); cd.u8_(0); cd.u16_(0);
+    cd.u32_(0);
+    cd.u32_(0);
+    cd.u32_(3);
+    cd.v4(0, 0, 0); cd.v4(1, 0, 0); cd.v4(0, 1, 0);
+    cd.u32_(1);
+    cd.u16_(0); cd.u16_(1); cd.u16_(2); cd.u32_(0); cd.u16_(0);
+    cd.u32_(0);  // chunks
+    cd.u32_(0);  // convex piece A
+    s32 cmsd = nb.add("bhkCompressedMeshShapeData", cd);
+    W cms;
+    cms.s32_(root); cms.u32_(0); cms.f(0.005f); cms.f(0);
+    cms.v4(2.f, 3.f, 1.f);  // non-unit scale!
+    cms.f(0.005f);
+    cms.v4(2.f, 3.f, 1.f);
+    cms.s32_(cmsd);
+    s32 cmsb = nb.add("bhkCompressedMeshShape", cms);
+    s32 body = add_body(nb, true, cmsb, SKL_STATIC, kMotionFixed, kZero, kQId);
+    s32 col = add_colobj(nb, "bhkCollisionObject", root, body);
+    W rn;
+    nb.node(rn, "root", kZero, 1, col, {});
+    nb.set(root, rn);
+    std::vector<u8> nifb = nb.finish(root);
+    NifFile nif;
+    NifParseOptions po;
+    po.collision = true;
+    std::string err;
+    CHECK(nif_parse(nifb.data(), nifb.size(), po, nif, err));
+    ColOptions opt;
+    ColSoup soup;
+    ColStats st;
+    CHECK(extract_collision(nif, nifb.data(), nifb.size(), opt, soup, st, err));
+    CHECK(soup.verts.size() == 9);
+    if (soup.verts.size() == 9) {
+        f32 max_x = 0.f, max_y = 0.f;
+        for (int i = 0; i < 3; i++) {
+            max_x = std::max(max_x, soup.verts[i * 3 + 0]);
+            max_y = std::max(max_y, soup.verts[i * 3 + 1]);
+        }
+        NEAR(max_x, 2.f * kHavokScale, 0.05f);
+        NEAR(max_y, 3.f * kHavokScale, 0.05f);
+    }
+}
+
 int main() {
     test_collision_phantoms();
     test_collision_inertia_principal();
+    test_collision_cms_scale();
     test_collision_extract();
     test_collision_payload_runtime();
     test_collision_split_and_order();

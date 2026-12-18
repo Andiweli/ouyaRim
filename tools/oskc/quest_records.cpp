@@ -208,7 +208,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if (r.type == T_LCTN) lctn.push_back(&r);
         else if (r.type == T_ACHR) achr.push_back(&r);
         else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); else if (!(r.flags & 0x400)) ext_cells.push_back(&r); }
-        else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD)) refr.push_back(&r);
+        else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD) || body_has(r, tag("XESP")) ||
+                 body_has(r, tag("XLKR")) || body_has(r, tag("XLOC"))) refr.push_back(&r);
         else if (!shout_bases.empty() && shout_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
         else if (r.parent_world && !fx_bases.empty() && fx_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
         else if (!scripted_acti.empty() && scripted_acti.count(ref_base(r))) refr.push_back(&r);
@@ -285,7 +286,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         x.scale = 1.f;
         if (const Subrecord *s = d.find(tag("XSCL")); s && s->size >= 4) x.scale = rdf(s->data);
         x.flags = (r.flags & (OSK_REFL_PERSISTENT | OSK_REFL_INITIALLY_DISABLED)) | (r.type == T_ACHR ? OSK_REFL_ACTOR : 0u) |
-                  (r.type == T_ACHR && (r.flags & OSK_REFL_STARTS_DEAD) ? OSK_REFL_STARTS_DEAD : 0u); /* T-QUEST4 */
+                  (r.type == T_ACHR && (r.flags & OSK_REFL_STARTS_DEAD) ? OSK_REFL_STARTS_DEAD : 0u) |
+                  (d.find(tag("XLOC")) != nullptr ? 0x00004000u : 0u); /* T-QUEST4 + XLOC locked flag */
         if (r.type == T_REFR && x.base && scripted_acti.count(x.base)) {
             x.flags |= OSK_REFL_BASE_SCRIPT;
             base_script_refs++;
@@ -484,7 +486,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
                 else if (t == tag("ALCO") && s.size >= 4) al->create_obj = sink.ref(*r, rd32(s.data), "ALCO");
                 else if (t == tag("ALCA") && s.size >= 4) al->create_at = rd32(s.data);
                 else if (t == tag("ALDN") && s.size >= 4) al->display_name = sink.ref(*r, rd32(s.data), "ALDN");
-                else if (t == tag("ALFE")) al->fill = OSK_QFILL_FROM_EVENT;
+                else if (t == tag("ALFE") || t == tag("ALFD")) al->fill = OSK_QFILL_FROM_EVENT;
                 else if (t == tag("ALSP") && s.size >= 4) add_extra(*al, OSK_QALX_SPELL, sink.ref(*r, rd32(s.data), "ALSP"), 1);
                 else if (t == tag("CNTO") && s.size >= 8)
                     add_extra(*al, OSK_QALX_ITEM, sink.ref(*r, rd32(s.data), "CNTO"), (s32)rd32(s.data + 4));
@@ -561,12 +563,13 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
                 } else if (a.ext_quest) a.fill = OSK_QFILL_EXTERNAL;
                 else if (a.alias_ref >= 0 && a.ref_type) a.fill = OSK_QFILL_LOC_ALIAS_REF;
                 else if (a.create_obj) a.fill = OSK_QFILL_CREATED;
+                else if (a.fill == OSK_QFILL_FROM_EVENT) {}
                 else a.fill = OSK_QFILL_CONDITIONS;
             } else {
-                if (a.fill == OSK_QFILL_FROM_EVENT) {}
-                else if (a.forced) { a.fill = OSK_QFILL_SPECIFIC_LOC; a.resolved = a.forced; }
+                if (a.forced) { a.fill = OSK_QFILL_SPECIFIC_LOC; a.resolved = a.forced; }
                 else if (a.ext_quest) a.fill = OSK_QFILL_EXTERNAL;
                 else if (a.alias_ref >= 0) a.fill = OSK_QFILL_LOC_OF_ALIAS;
+                else if (a.fill == OSK_QFILL_FROM_EVENT) {}
                 else a.fill = OSK_QFILL_CONDITIONS;
             }
         }

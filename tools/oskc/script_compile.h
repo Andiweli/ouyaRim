@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace script {
@@ -105,6 +106,8 @@ private:
     NameTable names_;
     std::vector<NativeInfo> natives_;
     std::map<std::pair<u32, u32>, u32> native_ids_;
+    // (class_name_id << 32) | func_name_id: methods overridden in a non-default state or by any subclass
+    std::unordered_set<u64> overridden_methods_;
     Stats stats_;
 };
 

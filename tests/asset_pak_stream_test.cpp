@@ -349,6 +349,20 @@ static void test_coalesce() {
     drain();
     CHECK(osk_stream_stats()->reads_total >= 3 && osk_stream_stats()->reads_total < 12);
     for (u64 k = 1; k <= 12; k++) CHECK(bufs[k] == pattern(k, sizes[k]));
+    /* Cancel one member of an in-flight coalesced batch (exercises atomic StreamReq.cancelled) */
+    osk_stream_pause(1);
+    log = CbLog{};
+    OskStreamId cids[4];
+    for (u64 k = 1; k <= 4; k++) {
+        std::fill(bufs[k].begin(), bufs[k].end(), 0);
+        ctx[k] = {&log, (int)k};
+        cids[k - 1] = osk_stream_request(k, bufs[k].data(), 0, 1, on_done, &ctx[k]);
+    }
+    osk_stream_pause(0);
+    oskshim_sleep_us(200);
+    osk_stream_cancel(cids[1]);
+    drain();
+    CHECK(bufs[1] == pattern(1, sizes[1]) && bufs[3] == pattern(3, sizes[3]) && bufs[4] == pattern(4, sizes[4]));
     osk_stream_shutdown();
     cfg.debug_read_delay_us = 0;
     cfg.coalesce_gap = 0;

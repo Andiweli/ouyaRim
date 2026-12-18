@@ -111,6 +111,21 @@ bool Compiler::compile(std::string *err) {
     for (const char *b : {"onbeginstate", "onendstate", "oninit", "onupdate", "onactivate", "onload", "oncellload",
                           "ontriggerenter", "ontriggerleave", "gotostate", "getstate", "onupdategametime"})
         names_.intern(b);
+    // 2.5. track methods overridden in non-default states or subclasses so OP_CALLMETHOD is never wrongly devirtualized
+    overridden_methods_.clear();
+    for (const ClassInfo *c : order_) {
+        for (const auto &s : c->obj->states) {
+            bool is_default = (s.name == 0 || c->file->str(s.name).empty());
+            for (const auto &nf : s.functions) {
+                if (nf.fn.is_global()) continue;
+                u32 fname = names_.intern(c->file->str(nf.name));
+                if (!is_default) overridden_methods_.insert(((u64)c->name_id << 32) | fname);
+                int depth = 0;
+                for (const ClassInfo *anc = c->parent; anc && depth < 64; anc = anc->parent, depth++)
+                    overridden_methods_.insert(((u64)anc->name_id << 32) | fname);
+            }
+        }
+    }
     // 3. classes
     for (auto *c : order_) {
         stats_.classes++;
@@ -123,6 +138,8 @@ bool Compiler::compile(std::string *err) {
 }
 
 int Compiler::resolve_method(const ClassInfo *c, u32 name_id, bool want_global) const {
+    if (!want_global && c && overridden_methods_.count(((u64)c->name_id << 32) | name_id))
+        return -1;  // overridden in a non-default state or subclass: must dispatch dynamically
     for (int depth = 0; c && depth < 64; c = c->parent, depth++) {
         for (auto &s : c->obj->states) {
             if (s.name != 0 && !c->file->str(s.name).empty()) continue;  // default state only

@@ -454,6 +454,18 @@ int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
     return (r->flags & RS_LOCKED) != 0;
 }
 
+int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref) {
+    if (!qs || !ref) return 0;
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
+    if (r && (r->flags & RS_LOCKED_SET)) return (r->flags & RS_LOCKED) != 0;
+    if (qs->t.door) {
+        const OskRecDoor *d = (const OskRecDoor *)osk_rec_find(qs->t.door, ref);
+        if (d && (d->flags & 0x100u)) return 1;
+    }
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    return l && (l->flags & OSK_REFL_LOCKED_BIT) != 0;
+}
+
 int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner) {
     const u32 *k = qs && form ? osk_q_kv(qs, KV_OWNER, form, 0, 0) : NULL;
     if (k) *owner = *k;
@@ -482,18 +494,19 @@ void osk_quest_door_set_open(OskQuestSys *qs, u32 ref, int open) {
 u32 osk_quest_door_gen(const OskQuestSys *qs) { return qs->door_gen; }
 
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref) {
+    int invert = 0;
     for (int depth = 0; ref && depth < 8; depth++) {
         const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
-        if (r && (r->flags & RS_DELETED)) return 1;
-        if (r && (r->flags & RS_DISABLED_SET)) return (r->flags & RS_DISABLED) != 0;
+        if (r && (r->flags & RS_DELETED)) return invert ? 0 : 1;
+        if (r && (r->flags & RS_DISABLED_SET)) return ((r->flags & RS_DISABLED) != 0) ^ invert;
         const OskRecRefLoc *l = osk_q_refl(qs, ref);
-        if (!l) return 0;
-        if (!l->enable_parent) return (l->flags & OSK_REFL_INITIALLY_DISABLED) != 0;
+        if (!l) return invert;
+        if (!l->enable_parent) return ((l->flags & OSK_REFL_INITIALLY_DISABLED) != 0) ^ invert;
         /* enable parent: same state as the parent, or the opposite with flag 0x1 */
-        int parent = osk_quest_ref_disabled(qs, l->enable_parent);
-        return (l->enable_flags & 1) ? !parent : parent;
+        invert ^= (int)(l->enable_flags & 1u);
+        ref = l->enable_parent;
     }
-    return 0;
+    return invert;
 }
 
 /* T-QUEST2: current location. The player: what the game reported (CLOC). An NPC that moved (logical AI walk, MoveTo)
@@ -743,20 +756,26 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
             if (deadline && !j->scan.active && osk_time_us() >= deadline) return 0;
             u32 f = a[i].resolved;
             if (a[i].fill == OSK_QFILL_LOC_ALIAS_REF && qs->t.lctn && osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref)) f = 0; /* T-QUEST8: the converter's is the first of its type, not one of its own */
-            if (!f) {
+            if (a[i].fill == OSK_QFILL_EXTERNAL) {
+                /* Live external quest alias takes precedence over static converter guess */
+                u32 ext = osk_quest_alias_ref(qs, a[i].ext_quest, (u32)a[i].alias_ref);
+                if (ext || osk_quest_is_running(qs, a[i].ext_quest)) f = ext;
+            } else if (a[i].fill == OSK_QFILL_LOC_OF_ALIAS) {
+                /* Live location of referenced alias takes precedence over static converter guess */
+                const u32 r = osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref);
+                if (r) {
+                    const OskRecRefLoc *l = osk_q_refl(qs, r);
+                    u32 loc = osk_q_ref_location(qs, r);
+                    if (!loc && l) loc = l->location;
+                    if (loc || qs->t.refl || qs->wf.location) f = loc;
+                }
+            }
+            if (!f && a[i].fill != OSK_QFILL_EXTERNAL && a[i].fill != OSK_QFILL_LOC_OF_ALIAS) {
                 switch (a[i].fill) {
                 case OSK_QFILL_UNIQUE_ACTOR: if (a[i].unique_actor == 0x7u) f = OSK_PLAYER_REF; break; /* T-QUEST8: the player's record has no placed ref */
-                case OSK_QFILL_EXTERNAL: f = osk_quest_alias_ref(qs, a[i].ext_quest, (u32)a[i].alias_ref); break;
                 case OSK_QFILL_LOC_ALIAS_REF:
                     f = lctn_ref_of_type(qs, osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref), q, &a[i]);
                     break;
-                case OSK_QFILL_LOC_OF_ALIAS: { /* its persistent location, else where it is now */
-                    const u32 r = osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref);
-                    const OskRecRefLoc *l = osk_q_refl(qs, r);
-                    f = l ? l->location : 0;
-                    if (!f && r) f = osk_q_ref_location(qs, r);
-                    break;
-                }
                 case OSK_QFILL_CREATED:
                     if (j->pass == 1 && a[i].create_obj) {
                         s16 at = (s16)(a[i].create_at & 0xFFFF);
@@ -859,6 +878,7 @@ static void start_begin(OskQuestSys *qs, int qi, QStartJob *j, const OskStoryEve
     const u16 prev = qs->qstate[qi].flags;
     if (qs->qstate[qi].flags & QS_CLEARING) clear_fills(qs, (u32)qi); /* T-QUEST8: the last run's fills */
     if (qs->qstate[qi].flags & QS_STARTED) restart_reset(qs, (u32)qi);
+    qs->qstate[qi].start_aborted = 0;
     qs->qstate[qi].flags |= QS_RUNNING | QS_STARTED | QS_TOUCHED;
     qs->journal_gen++;
     qs->st.quests_started++;
@@ -894,6 +914,7 @@ static void start_abort(OskQuestSys *qs, int qi, u16 prev_flags, u32 missing) {
     clear_fills(qs, (u32)qi);
     osk_q_bump_enable_gen(qs);
     qs->qstate[qi].flags = prev_flags;
+    qs->qstate[qi].start_aborted = 1;
     qs->journal_gen++;
     qs->st.quests_started--;
     qs->q2.starts_failed++;
@@ -942,8 +963,9 @@ static void start_waiters_check(OskQuestSys *qs) {
         for (u32 k = 0; k < qs->nstart_jobs && !pending; k++) pending = (s32)(qs->start_jobs[k].seq - qs->start_waiters[w].seq) <= 0;
         if (pending) { w++; continue; }
         u32 stack = qs->start_waiters[w].stack;
+        int ok = qs->start_waiters[w].ok;
         qs->start_waiters[w] = qs->start_waiters[--qs->nstart_waiters];
-        osk_script_resume(qs->vm, stack, osk_script_bool(1));
+        osk_script_resume(qs->vm, stack, osk_script_bool(ok));
     }
 }
 
@@ -955,10 +977,18 @@ static void job_done(OskQuestSys *qs, u32 k, int finish) {
     if (j.us > qs->q2.start_us_max) qs->q2.start_us_max = j.us;
     if (j.updates > 1)
         OSK_LOGI("quest: %s start finished over %u updates (alias fills %u us)", osk_quest_edid(qs, qs->qkeys[j.qi]), j.updates, j.us);
+    int ok = 0;
     if (finish) {
         u32 miss = required_alias_missing(qs, j.qi);
         if (miss) start_abort(qs, j.qi, j.prev_flags, miss);
-        else start_finish(qs, j.qi, j.has_ev ? &j.ev : NULL);
+        else { start_finish(qs, j.qi, j.has_ev ? &j.ev : NULL); ok = 1; }
+    }
+    for (u32 w = 0; w < qs->nstart_waiters; w++) {
+        if (qs->start_waiters[w].quest) {
+            if (qs->start_waiters[w].quest == qs->qkeys[j.qi]) qs->start_waiters[w].ok = (u8)ok;
+        } else if (ok && (s32)(j.seq - qs->start_waiters[w].seq) <= 0) {
+            qs->start_waiters[w].ok = 1;
+        }
     }
     start_waiters_check(qs);
 }
@@ -1015,7 +1045,18 @@ int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev) {
     s->flags |= QS_STARTING;
     /* as much as the update period's budget allows right away: cheap starts finish inside the event, as before */
     osk_q_start_jobs_run(qs);
-    if (s->flags & QS_STARTING) qs->q2.starts_deferred++;
+    if (s->flags & QS_STARTING) { qs->q2.starts_deferred++; return 1; }
+    return !s->start_aborted && osk_quest_is_running(qs, quest);
+}
+
+static int start_wait_add(OskQuestSys *qs, u32 stack, u32 seq, u32 quest, int initial_ok) {
+    if (!qs->nstart_jobs) return 0;
+    if (qs->nstart_waiters >= OSK_Q_START_WAITERS) { osk_q_start_complete_all(qs); return 0; }
+    qs->start_waiters[qs->nstart_waiters].stack = stack;
+    qs->start_waiters[qs->nstart_waiters].seq = seq;
+    qs->start_waiters[qs->nstart_waiters].quest = quest;
+    qs->start_waiters[qs->nstart_waiters].ok = (u8)(initial_ok != 0);
+    qs->nstart_waiters++;
     return 1;
 }
 
@@ -1024,18 +1065,24 @@ int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack) {
     const OskRecQust *q = qrow(qs, quest, &qi);
     if (!q) return 0;
     QState *s = &qs->qstate[qi];
-    if ((s->flags & QS_STARTING) && osk_q_start_wait(qs, stack)) return -1; /* already starting: wait with it */
+    if (s->flags & QS_STARTING) { /* already starting: wait with it */
+        u32 wseq = qs->start_seq;
+        for (u32 k = 0; k < qs->nstart_jobs; k++)
+            if (qs->start_jobs[k].qi == qi) { wseq = qs->start_jobs[k].seq; break; }
+        return start_wait_add(qs, stack, wseq, quest, 0) ? -1 : !s->start_aborted;
+    }
     if (!qs->cfg.start_slice_us || qs->nstart_jobs >= OSK_Q_START_JOBS || qs->nstart_waiters >= OSK_Q_START_WAITERS ||
         (s->flags & QS_RUNNING) || ((q->flags & OSK_QUST_F_RUN_ONCE) && (s->flags & QS_STARTED)))
         return osk_quest_start(qs, quest);
     QStartJob *j = &qs->start_jobs[qs->nstart_jobs++];
     start_begin(qs, qi, j, NULL);
-    j->seq = ++qs->start_seq;
+    u32 jseq = ++qs->start_seq;
+    j->seq = jseq;
     s->flags |= QS_STARTING;
     osk_q_start_jobs_run(qs);
-    if (!(s->flags & QS_STARTING)) return 1;
+    if (!(s->flags & QS_STARTING)) return !s->start_aborted;
     qs->q2.starts_deferred++;
-    return osk_q_start_wait(qs, stack) ? -1 : 1;
+    return start_wait_add(qs, stack, jseq, quest, 0) ? -1 : !s->start_aborted;
 }
 
 void osk_q_start_jobs_run(OskQuestSys *qs) {
@@ -1067,13 +1114,12 @@ void osk_q_start_complete_all(OskQuestSys *qs) {
     while (qs->nstart_jobs) osk_q_start_complete(qs, qs->start_jobs[0].qi);
 }
 
+int osk_q_start_wait_ex(OskQuestSys *qs, u32 stack, int initial_ok) {
+    return start_wait_add(qs, stack, qs->start_seq, 0, initial_ok);
+}
+
 int osk_q_start_wait(OskQuestSys *qs, u32 stack) {
-    if (!qs->nstart_jobs) return 0;
-    if (qs->nstart_waiters >= OSK_Q_START_WAITERS) { osk_q_start_complete_all(qs); return 0; }
-    qs->start_waiters[qs->nstart_waiters].stack = stack;
-    qs->start_waiters[qs->nstart_waiters].seq = qs->start_seq;
-    qs->nstart_waiters++;
-    return 1;
+    return start_wait_add(qs, stack, qs->start_seq, 0, 1);
 }
 
 void osk_quest_sys_set_start_slice(OskQuestSys *qs, u32 us) {
@@ -1891,7 +1937,7 @@ u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap) {
 
 typedef struct { const u8 *p; u32 n, pos; int bad; } QR;
 static void qr(QR *r, void *d, u32 k) {
-    if (r->pos + k > r->n) { r->bad = 1; memset(d, 0, k); return; }
+    if (r->bad || k > r->n - r->pos) { r->bad = 1; memset(d, 0, k); return; }
     memcpy(d, r->p + r->pos, k);
     r->pos += k;
 }
@@ -1946,10 +1992,10 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
         if (q) {
             qs->qstate[qi].flags = (u16)(flags & ~(u32)QS_CLEARING);
             qs->qstate[qi].stage = (s32)stage;
-            if (flags & QS_CLEARING) clearing[nclearing < OSK_Q_STOP_CLEARS ? nclearing++ : 0] = (u32)qi;
+            if ((flags & QS_CLEARING) && nclearing < OSK_Q_STOP_CLEARS) clearing[nclearing++] = (u32)qi;
         }
         u32 nd = qr32(&r);
-        for (u32 k = 0; k < nd; k++) {
+        for (u32 k = 0; k < nd && !r.bad; k++) {
             u32 si = qr32(&r);
             if (!q) continue;
             const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, q->stages, 4);
@@ -1957,16 +2003,17 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
                 if (sg[j].index == si) { u32 b = q->stages.first + j; qs->stage_done[b >> 3] |= (u8)(1u << (b & 7)); }
         }
         u32 no = qr32(&r);
-        for (u32 k = 0; k < no; k++) {
+        for (u32 k = 0; k < no && !r.bad; k++) {
             u32 oi = qr32(&r), os = qr32(&r);
             if (!q) continue;
             int ix = obj_index(qs, q, oi);
             if (ix >= 0) qs->obj_state[q->objectives.first + (u32)ix] = (u8)os;
         }
         u32 na = qr32(&r);
-        for (u32 k = 0; k < na; k++) {
+        for (u32 k = 0; k < na && !r.bad; k++) {
             u32 id = qr32(&r), f = qr32(&r);
-            if (q) osk_quest_alias_force(qs, form, id, f);
+            u32 ak;
+            if (q && osk_q_alias_filled_index(qs, form, id, &ak)) qs->alias_fill[ak] = f;
         }
     }
     for (u32 i = 0; i < nclearing; i++) stop_clear_later(qs, clearing[i]);
@@ -2002,7 +2049,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
         if (qs->kv_used * 4 < qs->kv_cap * 3) kv_insert_raw(qs, &s);
     }
     u32 vm_bytes = qr32(&r);
-    if (r.bad || r.pos + vm_bytes > size || r.pos + vm_bytes > total) return OSK_ERR_FORMAT;
+    if (r.bad || r.pos > size || r.pos > total || vm_bytes > size - r.pos || vm_bytes > total - r.pos) return OSK_ERR_FORMAT;
     if (version >= 2) {
         load_ext(qs, r.p + r.pos + vm_bytes, total - (r.pos + vm_bytes));
         osk_q_ai_after_load(qs);

@@ -1,6 +1,7 @@
 #include "platform/file.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,11 +38,14 @@ OskResult osk_file_open(OskFile *f, const char *path)
  * file, the one read longest ago gives its up. */
 #define MAX_FILES 256
 #define MAX_OPEN 40
+#define MAX_RETIRED_FDS 4
 typedef struct Slot {
     char *path;
     SceUID fd;      /* -1: not open just now */
     u32 users;      /* reads going on */
     u32 last;
+    SceUID retired[MAX_RETIRED_FDS]; /* stale FDs waiting until users == 0 to close safely */
+    u32 nretired;
 } Slot;
 static Slot s_slot[MAX_FILES];
 static u32 s_open_count, s_clock;
@@ -51,6 +55,15 @@ static void lock(void) { sceKernelLockMutex(s_lock, 1, NULL); }
 static void unlock(void) { sceKernelUnlockMutex(s_lock, 1); }
 
 /* (locked) */
+static void slot_drain_retired(Slot *s)
+{
+    for (u32 i = 0; i < s->nretired; i++) {
+        if (s->retired[i] >= 0)
+            sceIoClose(s->retired[i]);
+    }
+    s->nretired = 0;
+}
+
 static void slot_shut(Slot *s)
 {
     if (s->fd < 0)
@@ -58,6 +71,23 @@ static void slot_shut(Slot *s)
     sceIoClose(s->fd);
     s->fd = -1;
     s_open_count--;
+}
+
+/* (locked) Detach a stale FD so slot_open opens a fresh one immediately even when other readers are active. */
+static void slot_retire_stale(Slot *s, SceUID stale_fd)
+{
+    if (s->fd != stale_fd || stale_fd < 0)
+        return;
+    if (s->users <= 1) {
+        slot_shut(s);
+        return;
+    }
+    s->fd = -1;
+    s_open_count--;
+    if (s->nretired < MAX_RETIRED_FDS)
+        s->retired[s->nretired++] = stale_fd;
+    else
+        sceIoClose(stale_fd);
 }
 
 /* (locked) A real file for the slot: >= 0, or the system's error. */
@@ -101,6 +131,7 @@ static OskResult open_file(OskFile *f, const char *path)
     s->path = copy;
     s->fd = -1;
     s->users = 0;
+    s->nretired = 0;
     SceIoStat st;
     SceUID fd = slot_open(s);
     int bad = fd < 0 ? (int)fd : sceIoGetstatByFd(fd, &st);
@@ -169,11 +200,10 @@ static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
             done += (size_t)r;
             continue;
         }
-        if (again) { /* a file that went stale (the Vita slept): opened anew, once */
+        if (again) { /* a file that went stale (the Vita slept): opened anew, once, even with multiple readers */
             again = 0;
             lock();
-            if (s->users == 1 && s->fd == fd)
-                slot_shut(s);
+            slot_retire_stale(s, fd);
             fd = slot_open(s);
             unlock();
             continue;
@@ -185,6 +215,8 @@ static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
                  (unsigned)size, (unsigned long long)(offset + done), s->path);
     lock();
     s->users--;
+    if (s->users == 0 && s->nretired)
+        slot_drain_retired(s);
     unlock();
     return result;
 }
@@ -195,6 +227,7 @@ void osk_file_close(OskFile *f)
         Slot *s = &s_slot[f->fd];
         lock();
         slot_shut(s);
+        slot_drain_retired(s);
         free(s->path);
         s->path = NULL;
         unlock();
@@ -204,18 +237,61 @@ void osk_file_close(OskFile *f)
 
 OskResult osk_file_write_all(const char *path, const void *data, size_t size)
 {
-    SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    char tmp[512], bak[512];
+    int use_tmp = snprintf(tmp, sizeof tmp, "%s.tmp", path) < (int)sizeof tmp &&
+                  snprintf(bak, sizeof bak, "%s.bak", path) < (int)sizeof bak;
+    const char *wpath = use_tmp ? tmp : path;
+    SceUID fd = sceIoOpen(wpath, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0 && s_lock >= 0) {
+        /* Evict an idle read slot if we hit the Vita open-FD limit and retry once */
+        lock();
+        Slot *old = NULL;
+        for (u32 i = 0; i < MAX_FILES; i++)
+            if (s_slot[i].path && s_slot[i].fd >= 0 && !s_slot[i].users && (!old || s_slot[i].last < old->last))
+                old = &s_slot[i];
+        if (old)
+            slot_shut(old);
+        unlock();
+        fd = sceIoOpen(wpath, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    }
     if (fd < 0)
         return OSK_ERR_IO;
     const u8 *p = data;
     while (size) {
-        int w = sceIoWrite(fd, p, size);
+        size_t chunk = size > (1u << 20) ? (1u << 20) : size;
+        int w = sceIoWrite(fd, p, chunk);
         if (w <= 0) {
             sceIoClose(fd);
+            if (use_tmp)
+                sceIoRemove(tmp);
             return OSK_ERR_IO;
         }
         p += w;
         size -= (size_t)w;
     }
-    return sceIoClose(fd) >= 0 ? OSK_OK : OSK_ERR_IO;
+    if (sceIoClose(fd) < 0) {
+        if (use_tmp)
+            sceIoRemove(tmp);
+        return OSK_ERR_IO;
+    }
+    if (!use_tmp)
+        return OSK_OK;
+    SceIoStat st;
+    int had = sceIoGetstat(path, &st) >= 0;
+    if (had) {
+        sceIoRemove(bak);
+        if (sceIoRename(path, bak) < 0) {
+            sceIoRemove(tmp);
+            return OSK_ERR_IO;
+        }
+    }
+    if (sceIoRename(tmp, path) < 0) {
+        if (had)
+            sceIoRename(bak, path);
+        sceIoRemove(tmp);
+        return OSK_ERR_IO;
+    }
+    if (had)
+        sceIoRemove(bak);
+    return OSK_OK;
 }
