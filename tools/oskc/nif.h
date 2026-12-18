@@ -136,6 +136,7 @@ struct NifGeom {
     bool parent_animated = false;    // an ancestor has one (or is a NiBSAnimationNode); sequence managers
                                      // (NiControllerManager / NiMultiTargetTransformController) do not count
     bool editor_marker = false;      // the shape or an ancestor is named "EditorMarker*" (CK-only geometry)
+    bool scabbard = false;           // the shape or an ancestor is the weapon's "Scb" node (see nif.cpp)
     bool emitter_mesh = false;       // referenced by a NiPSysMeshEmitter (emitter source shape)
     bool under_particle_node = false; // ancestor is NiBSParticleNode / BSMasterParticleSystem
     bool billboard = false;          // ancestor is NiBillboardNode

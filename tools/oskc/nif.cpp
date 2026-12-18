@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <strings.h>
 #include <set>
 
 /* T-INTROVIS: vanilla meshes carry placeholder texture slots "\x08ERR" / "\x08NOR" (blacksmithforge01, ferngrass01,
@@ -66,9 +67,17 @@ struct Ctx {
     u16 billboard_mode = 0;  // nif.xml BillboardMode of that node
     s32 billboard_node = -1; // its block index (one camera-facing frame per node)
     bool mps_root = false;   // direct child of root BSMasterParticleSystem
+    bool scb_level = false;  // children may be the weapon's scabbard node (root, or a "FadeNode " child chain of it)
+    bool scb = false;        // inside the "Scb" subtree
     std::string parent;
     std::string moving;
 };
+
+// Skyrim finds a weapon's scabbard (004739e0) among the root's children: the child named exactly "Scb" (case
+// insensitive), descending through a child named "FadeNode *". That whole subtree is the scabbard, whatever its
+// shapes are called.
+bool is_scb_name(const std::string &n) { return !strcasecmp(n.c_str(), "Scb"); }
+bool is_fadenode_name(const std::string &n) { return !strncasecmp(n.c_str(), "FadeNode ", 9); }
 
 bool is_editor_marker_name(const std::string &n) {
     static const char kEM[] = "editormarker";
@@ -526,6 +535,8 @@ private:
         ctx.moving = moving;
         if (animates_self(o.controller) || t == "NiBSAnimationNode") ctx.animated = true;
         if (is_editor_marker_name(o.name)) ctx.editor = true;
+        if (pctx.scb_level && is_scb_name(o.name)) ctx.scb = true;
+        ctx.scb_level = depth == 0 || (pctx.scb_level && is_fadenode_name(o.name));
         if (t == "NiBSParticleNode" || t == "BSMasterParticleSystem") ctx.particle = true;
         ctx.mps_root = (depth == 0 && t == "BSMasterParticleSystem");
         if (t == "NiBillboardNode") {
@@ -582,6 +593,7 @@ private:
         g.has_controller = animates_self(o.controller);
         g.parent_animated = ctx.animated;
         g.editor_marker = ctx.editor || is_editor_marker_name(o.name);
+        g.scabbard = ctx.scb || (ctx.scb_level && is_scb_name(o.name));
         g.emitter_mesh = emitter_meshes_.count(b) != 0;
         g.under_particle_node = ctx.particle;
         g.billboard = ctx.billboard;

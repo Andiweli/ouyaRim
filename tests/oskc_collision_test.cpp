@@ -584,8 +584,73 @@ static void test_collision_phantoms() {
 
 void run_skin_tests(int &fails);
 
+// A dynamic body whose havok inertia tensor has products of inertia (principal moments 1, 2, 3 about axes turned
+// 45 degrees about z): the moments come out as the eigenvalues and the body's inertia frame (rot) as the principal
+// axes, not the tensor's diagonal in the body frame.
+static void test_collision_inertia_principal() {
+    NifBuilder nb;
+    s32 root = nb.reserve("NiNode");
+    W bx;
+    bx.u32_(kMatWood); bx.f(0.05f); bx.zeros(8); bx.v4(0.5f, 0.25f, 0.125f); bx.f(0);
+    s32 box = nb.add("bhkBoxShape", bx);
+    const f32 c = std::sqrt(0.5f);
+    const f32 R[9] = {c, -c, 0, c, c, 0, 0, 0, 1};  // row major, columns = principal axes
+    const f32 m[3] = {1, 2, 3};
+    f32 A[9];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            A[i * 3 + j] = 0;
+            for (int k = 0; k < 3; k++) A[i * 3 + j] += R[i * 3 + k] * m[k] * R[j * 3 + k];
+        }
+    W w;
+    w.s32_(box);
+    w.u8_(SKL_CLUTTER); w.u8_(0); w.u16_(0);
+    w.zeros(52 - w.b.size());
+    w.v4(0, 0, 0); w.v4(0, 0, 0, 1);
+    w.zeros(116 - w.b.size());
+    for (int col = 0; col < 3; col++) w.v4(A[0 * 3 + col], A[1 * 3 + col], A[2 * 3 + col]);
+    w.v4(0, 0, 0);  // centre
+    w.f(10.f);      // mass
+    w.zeros(224 - w.b.size());
+    w.u8_(kMotionDynamic);
+    w.zeros(250 - w.b.size());
+    s32 body = nb.add("bhkRigidBody", w);
+    s32 co = add_colobj(nb, "bhkCollisionObject", root, body);
+    W rn;
+    nb.node(rn, "Crate", kZero, 1, co, {});
+    nb.set(root, rn);
+    std::vector<u8> nifb = nb.finish(root);
+    NifFile nif;
+    NifParseOptions po;
+    po.collision = true;
+    std::string err;
+    CHECK(nif_parse(nifb.data(), nifb.size(), po, nif, err));
+    ColOptions opt;
+    opt.only_dynamic = true;
+    ColSoup soup;
+    ColStats st;
+    CHECK(extract_collision(nif, nifb.data(), nifb.size(), opt, soup, st, err));
+    CHECK(soup.bodies.size() == 1);
+    if (soup.bodies.empty()) return;
+    const ColSoup::Body &b = soup.bodies[0];
+    const f32 h2 = kHavokScale * kHavokScale;
+    f32 sorted[3] = {b.inertia[0] / h2, b.inertia[1] / h2, b.inertia[2] / h2};
+    std::sort(sorted, sorted + 3);
+    NEAR(sorted[0], 1, 1e-4); NEAR(sorted[1], 2, 1e-4); NEAR(sorted[2], 3, 1e-4);
+    for (int k = 0; k < 3; k++) {  // rot column k is a unit principal axis: A v = lambda v
+        const f32 v[3] = {b.rot[k], b.rot[3 + k], b.rot[6 + k]};
+        NEAR(v[0] * v[0] + v[1] * v[1] + v[2] * v[2], 1, 1e-4);
+        for (int i = 0; i < 3; i++)
+            NEAR(A[i * 3] * v[0] + A[i * 3 + 1] * v[1] + A[i * 3 + 2] * v[2], b.inertia[k] / h2 * v[i], 1e-4);
+    }
+    const f32 *r = b.rot;  // a proper rotation
+    const f32 det = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
+    NEAR(det, 1, 1e-4);
+}
+
 int main() {
     test_collision_phantoms();
+    test_collision_inertia_principal();
     test_collision_extract();
     test_collision_payload_runtime();
     test_collision_split_and_order();

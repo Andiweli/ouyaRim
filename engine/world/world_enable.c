@@ -262,9 +262,17 @@ static int ext_state(u32 form) {
     int v = E.fn(E.user, form);
     return v == 0 || v == 1 ? v : -1;
 }
-static int ext_disabled(u32 form) { return ext_state(form) == 1; }
 
 int we_has_state_fn(void) { return E.fn != NULL; }
+
+int we_ref_state_known(void) { return E.fn != NULL || E.parent_fn != NULL; }
+
+int we_ref_state(u32 form) {
+    int v = ext_state(form); /* explicit script state first (Enable() of an initially disabled ref) */
+    if (v >= 0 || !E.parent_fn || !form) return v;
+    v = E.parent_fn(E.parent_user, form); /* else its resolved initial state (quest REFL table) */
+    return v == 0 || v == 1 ? v : -1;
+}
 
 static int ref_hidden(u32 ci, u32 ri, int depth) {
     const EnableCell *ec = &E.cells[ci];
@@ -274,12 +282,12 @@ static int ref_hidden(u32 ci, u32 ri, int depth) {
     if ((r->flags & OSK_REFF_ENABLE_PARENT) && depth < WE_MAX_DEPTH) {
         const OskCellEnableParent *ep = find_ep(ec, ri);
         if (ep) {
-            int opposite = (ep->flags & OSK_ENABLE_PARENT_OPPOSITE) != 0, parent;
+            int opposite = (ep->flags & OSK_ENABLE_PARENT_OPPOSITE) != 0, parent, pext;
             u32 pci = ci, pri = ep->parent_ref_index;
             if (pri < ec->cell->ref_count || find_ref(ep->parent_form_id, &pci, &pri))
                 parent = ref_hidden(pci, pri, depth + 1);
-            else if (ext_disabled(ep->parent_form_id))
-                parent = 1;
+            else if ((pext = ext_state(ep->parent_form_id)) >= 0)
+                parent = pext; /* unloaded parent with an explicit script state: enabled (0) wins over its ESM flag */
             else if ((parent = E.parent_fn ? E.parent_fn(E.parent_user, ep->parent_form_id) : -1) < 0)
                 return (r->flags & OSK_REFF_DISABLED) != 0; /* parent unknown: initial state */
             return parent ^ opposite;

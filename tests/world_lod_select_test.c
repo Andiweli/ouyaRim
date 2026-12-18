@@ -116,6 +116,88 @@ static void emit_decoupled_cb(void *u, u32 level, s32 x, s32 y, f32 d) {
     else g_decoupled_other++;
 }
 
+/* Horizon culler bounds: for random rects and heights, the ridge floor never exceeds and the target top never falls below
+ * dz / d at any point of the rect (sampled on a grid incl. corners and edges). With the old far-only floor (and
+ * near-only top) negative heights broke both. */
+static void horizon_bounds(void) {
+    u32 seed = 12345u;
+    for (int it = 0; it < 2000; it++) {
+        seed = seed * 1664525u + 1013904223u;
+        f32 x0 = (f32)((s32)(seed >> 8) % 120000 - 60000);
+        seed = seed * 1664525u + 1013904223u;
+        f32 y0 = (f32)((s32)(seed >> 8) % 120000 - 60000);
+        seed = seed * 1664525u + 1013904223u;
+        f32 w = 1000.0f + (f32)((seed >> 8) % 16000);
+        seed = seed * 1664525u + 1013904223u;
+        f32 dz = (f32)((s32)(seed >> 8) % 12000 - 6000);
+        f32 x1 = x0 + w, y1 = y0 + w;
+        f32 dn, df;
+        osk_rect_dist_range(x0, y0, x1, y1, &dn, &df);
+        if (dn < 64.0f) continue; /* the camera inside / on the rect: both callers skip it */
+        const f32 lo = osk_horiz_elev_floor(dz, dn, df), hi = osk_horiz_elev_top(dz, dn, df);
+        for (int sy = 0; sy <= 8; sy++)
+            for (int sx = 0; sx <= 8; sx++) {
+                f32 px = x0 + w * (f32)sx / 8.0f, py = y0 + w * (f32)sy / 8.0f;
+                f32 el = dz / sqrtf(px * px + py * py);
+                CHECK(lo <= el + 1e-6f);
+                CHECK(hi >= el - 1e-6f);
+            }
+    }
+    /* a valley floor 2000 below, 4..6 cells away: the floor is the near edge's elevation, not the far edge's */
+    CHECK(fabsf(osk_horiz_elev_floor(-2000.0f, 16384.0f, 24576.0f) - (-2000.0f / 16384.0f)) < 1e-6f);
+    /* a block top 3000 below the camera, 16..24 cells away: its top is the far edge's elevation */
+    CHECK(fabsf(osk_horiz_elev_top(-3000.0f, 65536.0f, 98304.0f) - (-3000.0f / 98304.0f)) < 1e-6f);
+}
+
+/* Skyrim's fade range (00472d50 + 00c6b620 + 00c6ba40). */
+static void fade_range(void) {
+    const f32 grid = 2048.0f * 4.0f; /* detail_radius 2: N = 5 */
+    /* r = 200: far = 10 r = 2000, near = 1200; exit (score 0.3) = 1200 + 0.7 * 800, enter (0.7) = 1200 + 0.3 * 800 */
+    OskFadeRange f = osk_fade_range(200.0f, grid, 0, 5.0f, 0.0f);
+    CHECK(fabsf(f.exit - 5.0f * 1760.0f) < 0.01f && fabsf(f.enter - 5.0f * 1440.0f) < 0.01f);
+    CHECK(fabsf(f.exit - 5.0f * 0.88f * 2000.0f) < 0.01f && fabsf(f.enter - 5.0f * 0.72f * 2000.0f) < 0.01f);
+    /* tiny ref: near floored at 500, far raised to 1000 */
+    f = osk_fade_range(20.0f, grid, 0, 1.0f, 0.0f);
+    CHECK(fabsf(f.exit - 850.0f) < 0.01f && fabsf(f.enter - 650.0f) < 0.01f);
+    /* far 900 (r = 90): near 540 >= 500, far stays */
+    f = osk_fade_range(90.0f, grid, 0, 1.0f, 0.0f);
+    CHECK(fabsf(f.exit - (540.0f + 0.7f * 360.0f)) < 0.01f);
+    /* big ref: the grid caps far at 2048 (N - 1) - r */
+    f = osk_fade_range(2000.0f, grid, 0, 1.0f, 0.0f);
+    CHECK(fabsf(f.exit - 0.88f * (grid - 2000.0f)) < 0.05f);
+    /* Visible When Distant: no 10 r cap, only the grid */
+    OskFadeRange capped = osk_fade_range(100.0f, grid, 0, 1.0f, 0.0f), vwd = osk_fade_range(100.0f, grid, 1, 1.0f, 0.0f);
+    CHECK(fabsf(capped.exit - 0.88f * 1000.0f) < 0.05f);
+    CHECK(fabsf(vwd.exit - 0.88f * (grid - 100.0f)) < 0.05f);
+    /* explicit range_hyst override: enter = hyst * exit */
+    f = osk_fade_range(200.0f, grid, 0, 5.0f, 0.84f);
+    CHECK(fabsf(f.enter - 0.84f * f.exit) < 0.01f);
+    for (f32 r = 1.0f; r < 9000.0f; r *= 1.3f) {
+        f = osk_fade_range(r, grid, r > 3000.0f, 5.0f, 0.0f);
+        CHECK(f.enter < f.exit && f.enter > 0.0f);
+    }
+}
+
+/* Fade-in clock: dt based (1.2 s whatever the frame rate), and a ref coming back while fading out in the first frames
+ * after boot (clock still small) gets a valid stamp — the old W.frame + 1 - age underflowed into RANGE_FO_BIT. */
+static void fade_in_clock(void) {
+    const f32 dts[3] = {1.0f / 60.0f, 1.0f / 30.0f, 1.0f / 20.0f};
+    for (int k = 0; k < 3; k++) {
+        u32 clock = 0, stamp = osk_fade_in_stamp(clock, 0u), n = 0;
+        while (osk_fade_in_progress(clock, stamp) < 65536u && n < 1000u) clock += osk_fade_clock_step(dts[k], 1.2f), n++;
+        const f32 t = (f32)n * dts[k];
+        CHECK(t > 1.15f && t < 1.25f);
+    }
+    CHECK(osk_fade_clock_step(1.0f, 1.2f) == 6554u); /* a 1 s hitch moves at most 0.1 */
+    for (u32 clock = 0; clock < 70000u; clock += 997u)
+        for (u32 vis = 0; vis < 65536u; vis += 4099u) {
+            const u32 st = osk_fade_in_stamp(clock, vis);
+            CHECK(!(st & 0x80000000u) && st >= 2u);
+            const u32 p = osk_fade_in_progress(clock, st);
+            CHECK(p + 2u >= vis && p <= vis + 2u); /* resumes at the visibility it had */
+        }
+}
+
 int main(void) {
     static const f32 fixed[][3] = {{8, 16, 32}, {6, 12, 32}, {5, 8, 32}, {0, 0, 0}, {1, 2, 4}, {100, 100, 100}, {4, 8, 16}, {1.0f, 2.5f, 6.0f}};
     u32 cases = 0, leaves = 0, l4_near = 0;
@@ -171,6 +253,9 @@ int main(void) {
         for (int y = 0; y < SPAN; y++)
             for (int x = 0; x < SPAN; x++) CHECK(T.cover[y][x] == 1); /* terrain tiling stays exact */
     }
+    horizon_bounds();
+    fade_range();
+    fade_in_clock();
     printf("lod_select: %u cases, %u leaves (%u L4, %u kept whole over missing terrain), invariants hold\n", cases, leaves,
            l4_near, g_kept_whole);
     return 0;

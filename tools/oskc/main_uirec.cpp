@@ -166,11 +166,11 @@ void inv_marker(const Model &m, OskRecInvm &x) {
     }
 }
 
-/* A weapon's scabbard: the submeshes made of its Scb* shapes (the mesh builder keeps them apart from the blade, whose
-   material they mostly share). */
+/* A weapon's scabbard: the submeshes made of the shapes in its "Scb" node subtree (the mesh builder keeps them apart
+   from the blade, whose material they mostly share). */
 u32 scabbard(const oska::NifFile &nif, const std::string &path) {
     if (std::none_of(nif.geoms.begin(), nif.geoms.end(),
-                     [](const oska::NifGeom &g) { return !strncasecmp(g.name.c_str(), "scb", 3); }))
+                     [](const oska::NifGeom &g) { return g.scabbard; }))
         return 0;
     oska::MeshOptions mo;
     mo.lod_levels = 0;

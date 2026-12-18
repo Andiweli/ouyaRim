@@ -16,6 +16,8 @@ void wl_close(void);
 void wl_update(const f32 cam[3], u32 frame);
 /* Appends tree LOD and water draws (tree cells whose full detail covers their LOD are skipped, w_cell_hides_lod). */
 void wl_build_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st);
+/* Tree LOD instances left out as disabled refs (OSKB ref_form_id table + we_ref_state), cumulative since wl_init. */
+u32 wl_tree_lod_hidden(void);
 /* world.c, T-LODHOLE: the exterior cell (x, y) hides its tree LOD: drawn + every mesh drawable (lod_cell_hide 1/2), or
  * ready (0, pre-T-LODHOLE). */
 int w_cell_hides_lod(s32 x, s32 y);
@@ -40,5 +42,9 @@ u32 we_hidden_count(void);
 const u8 *we_cand(u32 cell_id); /* per OskCellRef index: 0 = no candidate, 1 = candidate, 2 = pickable item; or NULL */
 int we_ref_off(u32 cell_id, u32 ref_index); /* 1 = the ref is disabled now (its own state, its enable parent or a script) */
 int we_has_state_fn(void); /* Q3: an external ref state source is installed (persistent disabled refs may appear) */
+/* State of a ref that need not be in a loaded cell (tree LOD instances): the script state, else the resolved initial
+ * state from the parent source; 1 = disabled, 0 = enabled, -1 = unknown. we_ref_state_known: either source installed. */
+int we_ref_state(u32 form_id);
+int we_ref_state_known(void);
 
 #endif

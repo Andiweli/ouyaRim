@@ -519,7 +519,8 @@ static void test_convert(const std::string &tmpdir) {
     CHECK(res.meshes.count("meshes/terrain/tamriel/objects/tamriel.4.0.-4.bto"));
     CHECK(!res.meshes.count("meshes/terrain/tamriel/tamriel.8.0.-8.btr")); // T-WORLD: no diffuse -> not indexed
     CHECK(res.report.find("terrain LOD blocks dropped: diffuse texture not in the archives: 1") != std::string::npos);
-    CHECK(res.textures.count("textures/landscape/grass01.dds") && res.textures.count("textures/landscape/grass01_n.dds"));
+    // landscape diffuse only: the TXST normal map (TX01) is not sampled by the terrain shader and is not packed
+    CHECK(res.textures.count("textures/landscape/grass01.dds") && !res.textures.count("textures/landscape/grass01_n.dds"));
     CHECK(res.refs_csv.find("0x01000001,0x00000102,TREE") != std::string::npos);
 
     // --mesh-pak refinement: a meshes.osk with a sphere for house2.nif

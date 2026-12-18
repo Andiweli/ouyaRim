@@ -417,12 +417,14 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
     appendf(rep, "\n");
 
     // ---- LTEX resolution ----------------------------------------------------------------------
-    std::unordered_map<u32, std::pair<std::string, std::string>> ltex_cache;  // diffuse, normal
+    // Only the diffuse (TX00) is packed: the terrain shader samples no landscape normal map (TX01), so listing it
+    // would pull an unused texture into the pak.
+    std::unordered_map<u32, std::string> ltex_cache;  // diffuse
     int ltex_default_used = 0, ltex_missing_txst = 0;
-    auto ltex_paths = [&](u32 ltex) -> const std::pair<std::string, std::string> & {
+    auto ltex_path = [&](u32 ltex) -> const std::string & {
         auto it = ltex_cache.find(ltex);
         if (it != ltex_cache.end()) return it->second;
-        std::pair<std::string, std::string> p{opt.default_land_texture, ""};
+        std::string p = opt.default_land_texture;
         const Record *lr = ltex ? lo.winner(ltex) : nullptr;
         if (!lr) {
             ltex_default_used++;
@@ -433,9 +435,8 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
                 const Record *tr = lo.winner(lo.resolve(lr->plugin, txst));
                 RecordData td;
                 if (tr && lo.read(*tr, td)) {
-                    std::string t0 = td.zstring(tag("TX00")), t1 = td.zstring(tag("TX01"));
-                    if (!t0.empty()) p.first = esm::normalize_asset_path(t0, "textures/");
-                    if (!t1.empty()) p.second = esm::normalize_asset_path(t1, "textures/");
+                    std::string t0 = td.zstring(tag("TX00"));
+                    if (!t0.empty()) p = esm::normalize_asset_path(t0, "textures/");
                 }
             } else {
                 ltex_missing_txst++;
@@ -444,10 +445,9 @@ bool convert_world(const esm::LoadOrder &lo, const Options &opt, Result &out, st
         return ltex_cache[ltex] = p;
     };
     LtexResolver resolver = [&](u32 ltex) {
-        const auto &p = ltex_paths(ltex);
-        out.textures.insert(p.first);
-        if (!p.second.empty()) out.textures.insert(p.second);
-        return p.first;
+        const std::string &p = ltex_path(ltex);
+        out.textures.insert(p);
+        return p;
     };
 
     // ---- terrain + cells ---------------------------------------------------------------------

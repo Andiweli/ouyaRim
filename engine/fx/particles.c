@@ -264,10 +264,13 @@ OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload,
     OSK_LOGI("particles: %u sets, %u bases, %u emitters, %u materials; pools %u emitters x %u particles (%u KB)",
              P.h->set_count, P.h->base_count, P.h->emitter_count, P.h->material_count, ne, P.cfg.max_per_emitter,
              (unsigned)((size_t)np * (sizeof(Particle) + sizeof(Inst)) >> 10));
-    /* cells that are already ready (the listener does not replay them) */
-    const OskWorldCell *cells[256];
-    u32 nc = osk_world_ready_cells(cells, 256);
-    for (u32 i = 0; i < nc; i++) osk_particles_cell_event(OSK_WORLD_CELL_READY, cells[i]);
+    /* cells that are already ready (the listener does not replay them); the menu's model has no world cells, and
+     * replaying them into its single-candidate table would fill it with the world's emitters */
+    if (!MENU) {
+        const OskWorldCell *cells[256];
+        u32 nc = osk_world_ready_cells(cells, 256);
+        for (u32 i = 0; i < nc; i++) osk_particles_cell_event(OSK_WORLD_CELL_READY, cells[i]);
+    }
     return OSK_OK;
 }
 
@@ -750,8 +753,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     if (s->trail) {
         s->trail_t += dt;
         if ((step = s->trail_t >= TRAIL_STEP)) s->trail_t = fmodf(s->trail_t, TRAIL_STEP);
-        if (build && MENU && !(s->inst = (Inst *)osk_frame_alloc(TRAIL_TILES * sizeof(Inst), 16))) build = 0, s->ninst = 0;
-        else if (build && !s->inst) build = 0, s->ninst = 0;
+        /* the slab is allocated once per frame on the main thread (osk_particles_frame), menu model included */
+        if (build && !s->inst) build = 0, s->ninst = 0;
     }
     for (u32 i = 0; i < s->n;) {
         Particle *q = &s->pt[i];
@@ -793,6 +796,11 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             /* Per-particle frustum & near-plane culling (skip off-screen/behind-camera sprites when close to large fires;
              * ribbons keep their head because trail segments may extend into view). */
             if (!s->trail && nplanes && !sphere_in_frustum(frust, nplanes, q->p, half * 1.42f)) {
+                i++;
+                continue;
+            }
+            /* a ribbon slab holds TRAIL_TILES instances: once full, keep simulating but stop writing */
+            if (s->trail && ni >= TRAIL_TILES) {
                 i++;
                 continue;
             }
@@ -1433,6 +1441,7 @@ void osk_particles_menu_shutdown(void) {
 u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f32 alpha, f32 dt, const OskFrameView *v, OskDrawList *out) {
     s_p = &s_state[1];
     u32 n = 0;
+    P.menu_alpha = alpha; /* the menu fades its model every frame, not only when the model changes */
     if (P.ok && mesh_key != P.menu_key) {
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand >= 0) free_slot(&P.slot[i]);
@@ -1449,7 +1458,6 @@ u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f
             m34_point(world, P.sets[i].sphere, k->center);
             k->radius = P.sets[i].sphere[3] * k->scale;
             P.cfg.prewarm_s = prewarm_s;
-            P.menu_alpha = alpha;
             activate(0, P.st.activations + 1);
         }
     }

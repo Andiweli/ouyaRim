@@ -87,7 +87,8 @@ typedef struct CellSlot {
     u32 *occ_hid;          /* T-CORE3 per SoA entry: (result id << 2) | hidden class of the last result that hid it; NULL = off */
     s32 occ_terr;          /* T-NEON2 (occ_neon): OskOccTerrainCell index, -1 = none */
     u32 *range_in;         /* T-FADERANGE per SoA entry: 0 = not judged yet, RANGE_OUT = beyond its fade range, 1 = in
-                            * range (drawn at full size), else W.frame + 1 when it came back into range (scale-in) */
+                            * range (drawn at full size), RANGE_FO_BIT | fade_clock = fading out, else the W.fade_in_clock
+                            * value (>= 2, 31 bits) its fade-in ramp started at */
     u32 ref_total;
     u32 *ref_look;         /* n4 entries (inside soa): OskDrawItem.snow | osk_world_shade_lookup << 8 of the ref; NULL = no ref of the cell has any */
     u32 pvs_gen, pvs_bit;  /* T-PVS: first bit of this cell's refs, valid while pvs_gen == PV.gen (bit NONE = no data) */
@@ -105,7 +106,8 @@ typedef struct CellSlot {
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
     u8 drawn;              /* T-FLICKER: full detail drawn (exterior): set inside the wanted squares, kept while inside the
                             * keep region (see cell_drawn_update) */
-    u16 drawn_out;         /* exterior_due updates continuously outside wanted squares before retiring s->drawn */
+    u16 drawn_out;         /* 1 while continuously outside the wanted squares (since drawn_out_t) before retiring s->drawn */
+    double drawn_out_t;    /* W.lod_sim_time it left the wanted squares */
 } CellSlot;
 
 typedef struct LodActive {
@@ -145,6 +147,8 @@ typedef struct WorldState {
     double lod_sim_time;
     f32 sim_dt;
     u32 fade_clock;         /* range fade-out clock: + min(dt / 2, 0.1) * 65536 per update (Skyrim's fade-out step) */
+    u32 fade_in_clock;      /* range fade-in clock: + min(dt / fFadeInTime 1.2, 0.1) * 65536 per update */
+    f32 due_at[2];          /* exterior_due: camera xy of the last streaming update (reset on every open) */
     int initialized;
     WorldIdx widx[WIDX_MAX];
     u32 widx_count, widx_prefetched;
@@ -1189,8 +1193,28 @@ static LodActive *lod_ensure_active(u32 e, u32 level, f32 dist_cells, f32 prio_m
 /* Seamless parent-hold LOD split: while a currently resident parent block (L8/L16/L32) wants to split into its 4
  * children, prefetch all existing children in parallel and keep drawing the parent until every child is GPU-drawable
  * (or fully covered by loaded cells / failed). Eliminates bright sky flashes through distant mountains during travel. */
+/* 1 when any loaded cell inside block (level, bx, by) already draws its real terrain or covers its object LOD. Only the
+ * loaded-cell rect (W.lod_near) can hold such cells, so the scan is that small intersection, not level^2 cells. */
+static int lod_block_any_covered(u32 level, s32 bx, s32 by) {
+    s32 x0 = bx > W.lod_near[0] ? bx : W.lod_near[0], y0 = by > W.lod_near[1] ? by : W.lod_near[1];
+    s32 x1 = bx + (s32)level - 1 < W.lod_near[2] ? bx + (s32)level - 1 : W.lod_near[2];
+    s32 y1 = by + (s32)level - 1 < W.lod_near[3] ? by + (s32)level - 1 : W.lod_near[3];
+    for (s32 y = y0; y <= y1; y++)
+        for (s32 x = x0; x <= x1; x++) {
+            u32 e = grid_entry(x, y);
+            if (e == NONE || !W.entry_slot[e]) continue;
+            const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
+            if ((W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN) && s->terrain && osk_res_terrain_gpu(s->terrain)) return 1;
+            if (!W.cfg.lod_cell_hide ? (s->cstate == C_READY && cell_detail_drawn(s)) : s->lod_object_cov) return 1;
+        }
+    return 0;
+}
+
 static int lod_split_ready(void *user, u32 level, s32 bx, s32 by, f32 dist_cells) {
     (void)user;
+    /* An L8+ parent cannot be cut per cell (lod_block_cover: L4 only), so holding it whole over loaded cells drew it
+     * through their buildings and terrain (Z-fighting): split at once, the children stream in like on a cold start. */
+    if (level > 4u && lod_block_any_covered(level, bx, by)) return 1;
     int parent_drawable = 0;
     for (u32 kind = 0; kind < 2; kind++) {
         u32 pe = lod_find(level, bx, by, kind);
@@ -1364,9 +1388,13 @@ static void cell_drawn_update(const Rect *wd_c, const Rect *wd_p, const Rect *kd
             s->drawn = 0;
             s->drawn_out = 0;
         } else if (s->drawn) {
-            /* Retire stale outer-ring cells after ~3 s continuously outside active 3x3 + velocity draw window
-             * (cell remains resident in RAM via kd_c hysteresis; prevents 15-21 cells staying drawn while idle). */
-            if (++s->drawn_out >= 90u) {
+            /* Retire stale outer-ring cells after 3 simulation seconds continuously outside active 3x3 + velocity draw
+             * window (cell remains resident in RAM via kd_c hysteresis; prevents 15-21 cells staying drawn while idle).
+             * Timed, not counted: this runs every cfg.update_every updates (and on jumps), so 90 ticks were 6 s at 2. */
+            if (!s->drawn_out) {
+                s->drawn_out = 1;
+                s->drawn_out_t = W.lod_sim_time;
+            } else if (W.lod_sim_time - s->drawn_out_t >= 3.0) {
                 s->drawn = 0;
                 s->drawn_out = 0;
             }
@@ -1457,23 +1485,20 @@ static void lod_cover_update(void) {
 
 /* Streaming and the choice of distant land blocks follow the camera, which hardly moves in a frame: cfg.update_every. */
 static int exterior_due(const f32 cam[3]) {
-    static f32 at[2];
-    const f32 dx = cam[0] - at[0], dy = cam[1] - at[1];
+    const f32 dx = cam[0] - W.due_at[0], dy = cam[1] - W.due_at[1];
     if (W.cfg.update_every > 1u && W.frame % W.cfg.update_every && W.grid_valid && dx * dx + dy * dy < 512.f * 512.f) return 0;
-    at[0] = cam[0], at[1] = cam[1];
+    W.due_at[0] = cam[0], W.due_at[1] = cam[1];
     return 1;
 }
 
 f32 osk_world_fade_range_limit(f32 radius, int category) {
     if (!W.initialized || W.mode != MODE_EXTERIOR || W.cfg.fade_range <= 0.0f) return 0.0f;
     const f32 grid = 2048.0f * (f32)(2u * W.cfg.detail_radius);
-    f32 far = 10.0f * radius, gcap = grid - radius;
-    if (far > gcap) far = gcap;
-    if (far < 1000.0f) far = 1000.0f;
     f32 mult = category == OSK_WORLD_FADE_ITEM ? W.cfg.fade_range_mult_items
              : category == OSK_WORLD_FADE_ACTOR ? W.cfg.fade_range_mult_actors : 5.0f;
     if (mult <= 0.0f) mult = 5.0f;
-    return W.cfg.fade_range * W.cfg.fade_range_mult * (mult / 5.0f) * far;
+    /* the distance a drawn ref leaves its range (Skyrim's fade score 0.3) */
+    return osk_fade_range(radius, grid, 0, W.cfg.fade_range * W.cfg.fade_range_mult * (mult / 5.0f), W.cfg.range_hyst).exit;
 }
 
 void osk_world_set_frame_dt(f32 dt) { W.sim_dt = dt >= 0.f && dt <= 1.f ? dt : 1.f / 30.f; }
@@ -1482,6 +1507,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     if (!W.initialized) return;
     W.lod_sim_time += W.sim_dt;
     W.fade_clock += (u32)(fminf(W.sim_dt * 0.5f, 0.1f) * 65536.0f + 0.5f);
+    W.fade_in_clock += osk_fade_clock_step(W.sim_dt, 1.2f); /* fFadeInTime */
     u64 t0 = oskshim_time_us();
     W.frame++;
     memcpy(W.cam, cam_pos, sizeof W.cam);
@@ -1610,9 +1636,10 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             if (!s->used) continue;
             int keep_d = in_rect(&kd_c, s->gx, s->gy) || in_rect(&wd_draw_p, s->gx, s->gy) ||
                          in_rect(&wd_p, s->gx, s->gy) || in_rect(&wd_halo, s->gx, s->gy);
-            /* T-INTROVIS: terrain refs are held for the wanted draw/terrain regions only (never preload halo). */
+            /* T-INTROVIS: terrain refs are held for the wanted draw/terrain regions only (never preload halo), plus the
+             * terrain keep square kt_c (terrain_radius + hysteresis) so a step back over an edge does not reload them. */
             int keep_t = in_rect(&wd_c, s->gx, s->gy) || in_rect(&wd_draw_p, s->gx, s->gy) ||
-                         in_rect(&wt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy);
+                         in_rect(&wt_c, s->gx, s->gy) || in_rect(&wt_p, s->gx, s->gy) || in_rect(&kt_c, s->gx, s->gy);
             if (!keep_d && s->cstate != C_NONE && s->cstate != C_DYING) {
                 /* one ready cell per update: a step over a cell edge drops a row of them, 2-4 ms each */
                 if (s->cstate == C_READY && unloaded++) continue;
@@ -2300,14 +2327,16 @@ static u8 fade_alpha(CellSlot *s, u32 i, u32 mi) {
     return (u8)a;
 }
 
-/* T-FADERANGE: screen-door dither fade-in over cfg.range_fade_frames (1:1 scale, zero zoom-in!). */
+/* T-FADERANGE: screen-door dither fade-in (1:1 scale, zero zoom-in!) by Skyrim's min(dt / fFadeInTime 1.2, 0.1) per update:
+ * range_in holds the W.fade_in_clock value (31 bits, >= 2) the ramp started at. */
+static inline u32 range_fade_in_stamp(u32 progress) { return osk_fade_in_stamp(W.fade_in_clock, progress); }
 static u8 range_fade_alpha(CellSlot *s, u32 i) {
-    u32 age = W.frame + 1u - s->range_in[i];
-    if (age >= W.cfg.range_fade_frames) {
+    const u32 p = osk_fade_in_progress(W.fade_in_clock, s->range_in[i]);
+    if (p >= 65536u) {
         s->range_in[i] = 1u;
         return 0;
     }
-    f32 k = (f32)(age + 1u) / (f32)(W.cfg.range_fade_frames + 1u);
+    f32 k = (f32)p * (1.0f / 65536.0f);
     u32 a = (u32)(k * 253.0f + 1.5f);
     if (a > 254u) a = 254u;
     W.stats.refs_range_fading++;
@@ -2964,11 +2993,11 @@ static void horiz_build(const f32 cam[3]) {
             if (z_fl < cam[2] - 6000.0f) continue;
             f32 x0 = (f32)gx * OSK_CELL_SIZE - cam[0], y0 = (f32)gy * OSK_CELL_SIZE - cam[1];
             f32 x1 = x0 + 2.0f * OSK_CELL_SIZE, y1 = y0 + 2.0f * OSK_CELL_SIZE;
-            f32 mx_dx = fabsf(x0) > fabsf(x1) ? fabsf(x0) : fabsf(x1);
-            f32 mx_dy = fabsf(y0) > fabsf(y1) ? fabsf(y0) : fabsf(y1);
-            f32 d_far = sqrtf(mx_dx * mx_dx + mx_dy * mx_dy);
+            f32 d_near, d_far;
+            osk_rect_dist_range(x0, y0, x1, y1, &d_near, &d_far);
             if (d_far < 2.0f * OSK_CELL_SIZE || d_far > 15.5f * OSK_CELL_SIZE) continue;
-            f32 el = (z_fl - cam[2]) / d_far;
+            /* floor elevation: a floor below the camera is lowest (most negative) at the tile's NEAR edge */
+            f32 el = osk_horiz_elev_floor(z_fl - cam[2], d_near, d_far);
             f32 ang[4] = {atan2f(y0, x0), atan2f(y0, x1), atan2f(y1, x0), atan2f(y1, x1)};
             f32 a0 = ang[0], a1 = ang[0];
             for (int c = 1; c < 4; c++) {
@@ -2995,11 +3024,11 @@ int w_horizon_occluded(const f32 mn[3], const f32 mx[3]) {
     if (!s_horiz_valid) return 0;
     f32 x0 = mn[0] - s_horiz_cam[0], y0 = mn[1] - s_horiz_cam[1];
     f32 x1 = mx[0] - s_horiz_cam[0], y1 = mx[1] - s_horiz_cam[1];
-    f32 nx = x0 > 0.0f ? x0 : (x1 < 0.0f ? -x1 : 0.0f);
-    f32 ny = y0 > 0.0f ? y0 : (y1 < 0.0f ? -y1 : 0.0f);
-    f32 d_min = sqrtf(nx * nx + ny * ny);
+    f32 d_min, d_max;
+    osk_rect_dist_range(x0, y0, x1, y1, &d_min, &d_max);
     if (d_min < 16.0f * OSK_CELL_SIZE) return 0; /* strictly beyond max ridge distance (15 cells) */
-    f32 top_el = (mx[2] + 512.0f - s_horiz_cam[2]) / d_min;
+    /* top elevation: a top below the camera (downhill) is highest (least negative) at the block's FAR edge */
+    f32 top_el = osk_horiz_elev_top(mx[2] + 512.0f - s_horiz_cam[2], d_min, d_max);
     f32 ang[4] = {atan2f(y0, x0), atan2f(y0, x1), atan2f(y1, x0), atan2f(y1, x1)};
     f32 a0 = ang[0], a1 = ang[0];
     for (int c = 1; c < 4; c++) {
@@ -3091,7 +3120,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     /* Skyrim's category multipliers (Objects 5, Items 3) relative to the objects one, so the quality scale of
      * fade_range_mult carries over to items */
     f32 fr_k_item = fr_k * (W.cfg.fade_range_mult_items > 0.0f ? W.cfg.fade_range_mult_items / 5.0f : 1.0f);
-    f32 fr_hyst = W.cfg.range_hyst > 0.0f && W.cfg.range_hyst <= 1.0f ? W.cfg.range_hyst : 0.84f;
+    f32 fr_hyst = W.cfg.range_hyst; /* 0 (default): Skyrim's 0.3 / 0.7 fade score band (osk_fade_range) */
     f32 fr_grid = 2048.0f * (f32)(2u * W.cfg.detail_radius); /* 2048 (N - 1), N = 2 * detail_radius + 1 */
     st->rooms_total = rooms_on ? W.room_count : 0;
     st->rooms_visible = 0;
@@ -3221,15 +3250,16 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
                         u8 fo_a = 0; /* range fade-out dither (0 = not fading out) */
                         if (fr_on) { /* T-FADERANGE: Skyrim's per-object fade range (dither cross-fade) */
-                            f32 r = s->sr[i], far = 10.0f * r, gcap = fr_grid - r;
-                            if (far > gcap) far = gcap;
-                            if (far < 1000.0f) far = 1000.0f;
-                            f32 thr = (cat && cat[s->ref_src[i]] == 2u ? fr_k_item : fr_k) * far;
+                            /* Visible-When-Distant / Is-Full-LOD refs bypass the 10 r cap (00472d50 param_3) */
+                            const OskFadeRange frg = osk_fade_range(
+                                s->sr[i], fr_grid, (s->refs[s->ref_src[i]].flags & OSK_REFF_VISIBLE_DISTANT) != 0,
+                                cat && cat[s->ref_src[i]] == 2u ? fr_k_item : fr_k, fr_hyst);
+                            const f32 thr = frg.exit, r = s->sr[i];
                             u32 *ri = &s->range_in[i];
                             const int fading_out = *ri != RANGE_OUT && (*ri & RANGE_FO_BIT);
-                            /* hysteresis: leave beyond thr, come back inside range_hyst * thr (default 0.84: Skyrim's
-                             * 0.7 / 0.3 fade score band over 0.6 far..far, 16%; 3% flickered at the edge) */
-                            if (*ri == RANGE_OUT || fading_out ? dist > fr_hyst * thr : dist > thr) {
+                            /* hysteresis: a drawn ref leaves beyond frg.exit (score 0.3), one out of range (or fading
+                             * out) comes back inside frg.enter (score 0.7) */
+                            if (*ri == RANGE_OUT || fading_out ? dist > frg.enter : dist > thr) {
                                 if (*ri != RANGE_OUT && *ri && W.cfg.range_fade_out && m && osk_res_mesh_gpu(m)) {
                                     if (!fading_out) *ri = RANGE_FO_BIT | (W.fade_clock & 0x7FFFFFFEu);
                                     fo_a = range_fade_out_alpha(*ri & 0x7FFFFFFFu);
@@ -3244,13 +3274,12 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                 }
                             } else if (fading_out) { /* back inside while fading out: fade in from where it is */
                                 const u32 p = (W.fade_clock - *ri) & 0x7FFFFFFFu;
-                                const u32 fr = W.cfg.range_fade_frames;
-                                const f32 vis = p >= 65536u ? 0.0f : 1.0f - (f32)p / 65536.0f;
-                                const u32 age = (u32)(vis * (f32)(fr + 1u));
-                                *ri = fr && age < fr ? W.frame + 1u - age : 1u;
-                                if (*ri <= 1u) *ri = 1u;
+                                const u32 vis = p >= 65536u ? 0u : 65536u - p; /* 0..65536 */
+                                /* the fade-in clock carries the visibility as progress: no frame arithmetic, which
+                                 * underflowed into RANGE_FO_BIT in the first frames after boot */
+                                *ri = W.cfg.range_fade_frames && vis < 65536u ? range_fade_in_stamp(vis) : 1u;
                             } else if (*ri == RANGE_OUT) {
-                                *ri = W.cfg.range_fade_frames ? W.frame + 1u : 1u;
+                                *ri = W.cfg.range_fade_frames ? range_fade_in_stamp(0u) : 1u;
                             } else if (!*ri) {
                                 *ri = 1u; /* first judged in range (cell load, turning): no fade-in */
                             }
@@ -3662,6 +3691,7 @@ OskResult osk_world_open(u64 world_key) {
     W.vel_s[0] = W.vel_s[1] = 0.0f; /* T-FLICKER: no prediction carried over from the previous place */
     W.look_fwd[0] = W.look_fwd[1] = 0.0f;
     W.grid_valid = 0;               /* T-GRIDHYST */
+    W.due_at[0] = W.due_at[1] = 0.0f;
     if (W.cfg.drop_cache_on_switch && W.last_world_key && W.last_world_key != world_key) {
         const u64 t_drop = oskshim_time_us();
         u32 n = osk_res_drop_cached();
@@ -3785,6 +3815,7 @@ OskResult osk_world_open(u64 world_key) {
 OskResult osk_world_open_interior(u32 cell_form_id) {
     if (!W.initialized) return OSK_ERR_GENERIC;
     osk_world_close();
+    W.due_at[0] = W.due_at[1] = 0.0f;
     W.mode = MODE_INTERIOR;
     W.open_frame = W.frame;
     W.incomplete_t0 = 0;
@@ -3846,7 +3877,7 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->range_fade_frames = 30;
     c->fade_range_mult_items = 3.0f;
     c->fade_range_mult_actors = 6.0f;
-    c->range_hyst = 0.84f;
+    c->range_hyst = 0.0f; /* Skyrim's fade score band (osk_fade_range); (0, 1] = legacy enter = hyst * exit */
     c->range_fade_out = 1;
     c->lod_cover_timeout = 2.0f;
 #ifndef __vita__

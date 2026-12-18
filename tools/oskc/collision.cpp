@@ -91,6 +91,42 @@ struct M34 {
 struct Vec3 {
     f32 x, y, z;
 };
+// Symmetric 3x3 eigen-decomposition by cyclic Jacobi rotations: A (row major) = V diag(e) V^T, V's columns the
+// principal axes (a proper rotation: a product of plane rotations). A diagonal A keeps V = identity and its order.
+static void jacobi3(const f32 a_in[9], f32 e[3], f32 v_out[9]) {
+    double a[3][3], v[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) a[i][j] = 0.5 * ((double)a_in[i * 3 + j] + (double)a_in[j * 3 + i]);
+    for (int sweep = 0; sweep < 32; sweep++) {
+        const double off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
+        const double diag = a[0][0] * a[0][0] + a[1][1] * a[1][1] + a[2][2] * a[2][2];
+        if (off <= 1e-24 * diag || off == 0.0) break;
+        for (int p = 0; p < 2; p++)
+            for (int q = p + 1; q < 3; q++) {
+                if (a[p][q] == 0.0) continue;
+                const double th = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+                const double t = (th >= 0 ? 1.0 : -1.0) / (std::fabs(th) + std::sqrt(th * th + 1.0));
+                const double c = 1.0 / std::sqrt(t * t + 1.0), sn = t * c;
+                for (int k = 0; k < 3; k++) {  // A <- A J
+                    const double kp = a[k][p], kq = a[k][q];
+                    a[k][p] = c * kp - sn * kq, a[k][q] = sn * kp + c * kq;
+                }
+                for (int k = 0; k < 3; k++) {  // A <- J^T A
+                    const double pk = a[p][k], qk = a[q][k];
+                    a[p][k] = c * pk - sn * qk, a[q][k] = sn * pk + c * qk;
+                }
+                for (int k = 0; k < 3; k++) {  // V <- V J
+                    const double kp = v[k][p], kq = v[k][q];
+                    v[k][p] = c * kp - sn * kq, v[k][q] = sn * kp + c * kq;
+                }
+            }
+    }
+    for (int i = 0; i < 3; i++) {
+        e[i] = (f32)a[i][i];
+        for (int j = 0; j < 3; j++) v_out[i * 3 + j] = (f32)v[i][j];
+    }
+}
+
 static Vec3 v3(f32 x, f32 y, f32 z) { return {x, y, z}; }
 static Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 static Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -191,6 +227,7 @@ private:
         // bhkRigidBodyCInfo2010 (bsver 83): translation Vec4 @52, rotation quat xyzw @68, motion type @224
         M34 body_xf;
         ColSoup::Body pb;
+        f32 inertia_axes[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // principal axes in the body frame (columns)
         if (br.size() >= 232) {
             br.seek(52);
             f32 tr[4], q[4];
@@ -212,8 +249,15 @@ private:
             pb.friction = br.f32_();
             br.f32_();
             pb.restitution = br.f32_();
+            // hkMatrix3 = three column Vec4s; a tensor with products of inertia is diagonalised, its principal
+            // axes folded into the body's inertia frame (pb.rot below)
             const f32 h2 = kHavokScale * kHavokScale;
-            pb.inertia[0] = I[0] * h2, pb.inertia[1] = I[5] * h2, pb.inertia[2] = I[10] * h2;
+            f32 A[9];
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 3; c++) A[r * 3 + c] = I[c * 4 + r];
+            f32 e[3];
+            jacobi3(A, e, inertia_axes);
+            for (int k = 0; k < 3; k++) pb.inertia[k] = e[k] * h2;
             pb.com[0] = cen[0], pb.com[1] = cen[1], pb.com[2] = cen[2]; // body space, havok units (placed below)
             br.seek(224);
             motion_ = br.u8_();
@@ -241,8 +285,12 @@ private:
             m.point(c, pb.com);
             // rotation part of owner * body (unit scale): columns of m / its scale
             const f32 sc = std::sqrt(m.m[0] * m.m[0] + m.m[4] * m.m[4] + m.m[8] * m.m[8]);
+            f32 br[9];
             for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++) pb.rot[i * 3 + j] = sc > 0 ? m.m[i * 4 + j] / sc : (i == j);
+                for (int j = 0; j < 3; j++) br[i * 3 + j] = sc > 0 ? m.m[i * 4 + j] / sc : (i == j);
+            for (int i = 0; i < 3; i++)  // inertia frame -> object space = body rotation * principal axes
+                for (int j = 0; j < 3; j++)
+                    pb.rot[i * 3 + j] = br[i * 3] * inertia_axes[j] + br[i * 3 + 1] * inertia_axes[3 + j] + br[i * 3 + 2] * inertia_axes[6 + j];
             const f32 os = sc / kHavokScale; // the owner's own scale grows the inertia with its size
             for (f32 &v : pb.inertia) v *= os * os;
             if (pb.tri_count) out_.bodies.push_back(pb);
