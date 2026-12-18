@@ -36,6 +36,7 @@
 #include "core/profile.h"
 #include "actor/nav.h"
 #include "actor/actor.h"
+#include "actor/schedule.h"
 #include "anim/anim.h"
 #include "audio/audio.h"
 #include "audio/soundscape.h"
@@ -69,6 +70,7 @@
 #include "save/save.h"
 #include "ui/ui.h" /* T-QUEST6: book hook */
 #include "ui/ui_data.h"
+#include "ui/ui_model.h"
 #include "ui/ui_swf.h"
 #ifdef __vita__
 #include "gfx/gfx.h"
@@ -1433,6 +1435,7 @@ static int travel_switch(const Travel *d) {
             r = osk_world_open(osk_synth_key(OSK_ASSET_WORLD, d->world, 0, 0));
         col_reset_terrain();
         osk_collision_set_exterior(A.col, 1);
+    osk_collision_set_hole_fn(A.col, osk_world_land_hole, NULL);
         DR.interior = 0;
         DR.interior_cell = 0;
         DR.cur_world = d->world;
@@ -5555,6 +5558,7 @@ static void quest_world_frame(void) {
             u32 day = (u32)floor(d);
             osk_env_set_time(&A.env, (f32)((d - (double)day) * 24.0), day);
         }
+        osk_sched_set_date((int)osk_quest_global(qs, 0x00000036u), (int)osk_quest_global(qs, 0x00000037u));
     }
     u32 loc = 0;
     if (DR.phase == OSK_APP_TRANSITION_NONE && (A.frame_index % 10u) == 0 && q3_player_location(&loc) &&
@@ -7340,9 +7344,16 @@ static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remov
 static int items_candidate(void *u, const OskCellRef *r) { (void)u; return osk_witems_ref_candidate(r); }
 /* the quest system's item hooks (I1). T-INTROVIS: also after New Game re-creates the quest system -- without this the
  * intro's AddItem / RemoveAllItems / EquipItem on the player never reached the inventory. */
+static u32 items_q_equipped_weapon(void *u, u32 actor, int left_hand) {
+    (void)u;
+    if (actor != OSK_FORM_PLAYER) return 0;
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    return left_hand ? es.offhand_weapon : es.weapon;
+}
 static void items_quest_hook(OskQuestSys *qs) {
     if (!qs) return;
-    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all, items_q_equipped, items_q_equipped_type};
+    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all, items_q_equipped, items_q_equipped_type, items_q_equipped_weapon};
     osk_quest_sys_set_item_fns(qs, &f);
 }
 
@@ -8780,6 +8791,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         else app_phys_init(); /* physics.osk (mounted above) */
     }
     osk_collision_set_exterior(A.col, 1);
+    osk_collision_set_hole_fn(A.col, osk_world_land_hole, NULL);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     osk_sunmap_init();
     osk_sunmap_set_height_fn(app_sunmap_height, NULL);
@@ -8808,6 +8820,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     OSK_LOGI("app: spawn %.0f %.0f %.0f", spawn[0], spawn[1], spawn[2]);
     actors_frame(NULL, 0.f); /* F3: actors init */
+    osk_nav_set_ref_state_fn(osk_world_ref_form_state, NULL);
     quest_step(-1.f, NULL);  /* Q1: quests init (+ Q2 dialogue) */
     combat_init();           /* G1: player body, combat, HUD */
     items_init();            /* I1: item tables, starting inventory, world item hooks */
@@ -9379,6 +9392,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                 }
                 static OskBlocker blk[32]; /* issue #4 */
                 osk_player_set_blockers(&A.player, blk, QG.walk ? 0u : player_blockers(blk, 32));
+                A.player.health_max = CB.pc.av.base[0];
                 osk_player_update(&A.player, mv, dt, A.col);
                 osk_player_set_blockers(&A.player, NULL, 0);
                 A.player.view_yaw = A.camera.yaw;
@@ -9403,6 +9417,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         OskInput none;
         memset(&none, 0, sizeof none);
         A.player.view_yaw = A.player.heading;
+        A.player.health_max = CB.pc.av.base[0];
         if (!frozen) osk_player_update(&A.player, &none, dt, A.col);
     } else {
         scol_update(A.camera.pos);
@@ -9666,6 +9681,7 @@ void osk_app_shutdown(void) {
         if (SC.inflight) osk_thread_sleep_us(100);
     }
     scol_shutdown();
+    osk_ui_model_shutdown();
     osk_res_shutdown();
     osk_stream_shutdown();
     osk_pak_unmount_all();

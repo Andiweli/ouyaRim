@@ -16,6 +16,7 @@ extern "C" {
 /* Once a frame after osk_ui_swf_tick: which model, the right stick turns it, keeps it streaming. game: the frame's view;
  * the light around the player falls on the item too. */
 void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt);
+void osk_ui_model_shutdown(void);
 /* A model on black with the fog around it, for a camera at the origin looking along -y (right is -x): the loading screens;
  * the title has its own. Kept by the caller, NULL = none. model 0: only the fog. */
 typedef struct OskUiScene {

@@ -204,6 +204,11 @@ static void scene(const OskUiScene *c, f32 dt) {
     if (subs || !c->model) osk_particles_menu_frame(osk_path_key("meshes/interface/intmenufogparticles.nif"), c->fog, FOG_RUNS, FOG_ALPHA, dt, &M.view, &M.list);
 }
 void osk_ui_model_scene(const OskUiScene *c) { M.scene = c; }
+void osk_ui_model_shutdown(void) {
+    let_go();
+    M.scene = NULL;
+    M.alone = 0;
+}
 
 /* ---- the lock being picked: the lock, what turns in it with the shiv (one model, shape by shape), and the pick. Where they
  * stand when they are in is the end of the models' own "Intro" movements; looked at along +y, x to the right, z up. ---- */

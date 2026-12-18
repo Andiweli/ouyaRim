@@ -1,2 +1,3 @@
 /* T-V3 A/B twin of lit_v (pre-T-V3 uModel path, OSK_GFX_DBG_VS_LEGACY). Static lit, per-vertex sun + directional ambient + fog (far/mid tier BSLightingShader). */
+#define OSK_NO_SLOPE_BIAS 1 /* psp2cgc D403S ICE with slope-scaled shadow bias (inc_lit_vert.cg) */
 #include "inc_lit_vert.cg"
