@@ -1834,6 +1834,466 @@ static void test_parity(Env &e) {
     run(e);
 }
 
+// ---------------------------------------------------------------- Verified bug & Skyrim LE parity tests (Issues 1-9, 15)
+struct ParityCbState {
+    u32 ground_calls = 0;
+    f32 last_z_hint = 0.f;
+    f32 ground_ret_z = 0.f;
+    u32 motion_calls = 0;
+    u32 last_motion_ref = 0;
+    s32 last_motion_mode = 0;
+    u32 sound_play_calls = 0;
+    u32 last_sound_form = 0;
+    u32 last_sound_ref = 0;
+    s32 sound_stop_inst = 0;
+    u32 push_calls = 0;
+    u32 push_src = 0, push_actor = 0;
+    f32 push_force = 0.f;
+    u32 outfit_calls = 0;
+    u32 outfit_actor = 0, outfit_form = 0;
+    int outfit_sleep = -1;
+};
+
+static int parity_ground_cb(void *u, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z) {
+    (void)x; (void)y; (void)world; (void)cell;
+    auto *st = (ParityCbState *)u;
+    st->ground_calls++;
+    st->last_z_hint = z_hint;
+    *z = st->ground_ret_z;
+    return 1;
+}
+static void parity_motion_cb(void *u, u32 ref, s32 mode) {
+    auto *st = (ParityCbState *)u;
+    st->motion_calls++;
+    st->last_motion_ref = ref;
+    st->last_motion_mode = mode;
+}
+static s32 parity_sound_play_cb(void *u, u32 form, u32 ref) {
+    auto *st = (ParityCbState *)u;
+    st->sound_play_calls++;
+    st->last_sound_form = form;
+    st->last_sound_ref = ref;
+    return 42;
+}
+static void parity_sound_stop_cb(void *u, s32 inst) {
+    auto *st = (ParityCbState *)u;
+    st->sound_stop_inst = inst;
+}
+static void parity_push_cb(void *u, u32 src, u32 actor, f32 force) {
+    auto *st = (ParityCbState *)u;
+    st->push_calls++;
+    st->push_src = src;
+    st->push_actor = actor;
+    st->push_force = force;
+}
+static void parity_outfit_cb(void *u, u32 actor, u32 outfit, int sleep) {
+    auto *st = (ParityCbState *)u;
+    st->outfit_calls++;
+    st->outfit_actor = actor;
+    st->outfit_form = outfit;
+    st->outfit_sleep = sleep;
+}
+
+static void test_cart_ai_and_natives_fixes() {
+    enum : u32 {
+        Q_MQ101 = 0x0003372Bu,
+        SC_COND = 0x00089001u,
+        G_GATE = 0x00089002u,
+        WRLD_T = 0x0000003Cu,
+        CELL_E = 0x00089010u,
+        NPC_H = 0x00089020u,
+        NPC_R = 0x00089021u,
+        STAT_C = 0x00089022u,
+        REF_CART = 0x00089030u,
+        REF_HORSE = 0x00089031u,
+        REF_RIDER = 0x00089032u,
+        REF_PROP = 0x00089033u,
+        REF_CAR1 = 0x00089040u,
+        REF_CAR2 = 0x00089041u,
+        REF_CAR3 = 0x00089042u,
+        SND_CART = 0x00089050u,
+        OTFT_A = 0x00089051u,
+    };
+
+    // Scripts: native bases + TestHarness (invokes GetSitState, SetVehicle, TetherToHorse, SetRestrained,
+    // EnableAI, SetMotionType, Sound.Play/StopInstance, PushActorAway, SetOutfit) + CartAndHorseTether/CartDriverScript
+    std::vector<Obj> objs;
+    objs.push_back(base("Form", "", {}));
+    objs.push_back(base("Outfit", "Form", {}));
+    objs.push_back(base("Sound", "Form", {
+        native_fn("Play", "Int", {{"ObjectReference", "akSource"}}),
+        native_fn("StopInstance", "None", {{"Int", "aiPlaybackInstance"}}, true),
+    }));
+    objs.push_back(base("ObjectReference", "Form", {
+        native_fn("TetherToHorse", "None", {{"ObjectReference", "akHorse"}}),
+        native_fn("SetMotionType", "None", {{"Int", "aiMotionType"}, {"Bool", "abAllowActivate"}}),
+        native_fn("PushActorAway", "None", {{"Actor", "akActorToPush"}, {"Float", "afKnockbackForce"}}),
+    }));
+    objs.push_back(base("Actor", "ObjectReference", {
+        native_fn("SetVehicle", "None", {{"ObjectReference", "akVehicle"}}),
+        native_fn("GetSitState", "Int", {}),
+        native_fn("SetRestrained", "None", {{"Bool", "abRestrained"}}),
+        native_fn("EnableAI", "None", {{"Bool", "abEnable"}}),
+        native_fn("SetOutfit", "None", {{"Outfit", "akOutfit"}, {"Bool", "abSleepOutfit"}}),
+    }));
+    objs.push_back(base("Quest", "Form", {}));
+
+    // Harness script on Q_MQ101 to call Papyrus natives directly and capture return values
+    {
+        Obj h;
+        h.name = "ParityHarness";
+        h.parent = "Quest";
+        h.vars = {{"Int", "sit_player", N(0)}, {"Int", "sit_npc", N(0)}, {"Int", "snd_handle", N(0)}};
+        State st;
+        {
+            Fn f;
+            f.name = "CheckSit";
+            f.params = {{"Actor", "p"}, {"Actor", "n"}};
+            f.code = {
+                call(CALLMETHOD, {I("GetSitState"), I("p"), I("sit_player")}, {}),
+                call(CALLMETHOD, {I("GetSitState"), I("n"), I("sit_npc")}, {}),
+            };
+            st.fns.push_back(f);
+        }
+        {
+            Fn f;
+            f.name = "CheckAudioAndActions";
+            f.params = {{"Sound", "snd"}, {"ObjectReference", "src"}, {"Actor", "act"}, {"Outfit", "otft"}};
+            f.locals = {{"None", "::nv"}};
+            f.code = {
+                call(CALLMETHOD, {I("Play"), I("snd"), I("snd_handle")}, {I("src")}),
+                call(0x19 /* CALLSTATIC */, {I("Sound"), I("StopInstance"), I("::nv")}, {I("snd_handle")}),
+                call(CALLMETHOD, {I("PushActorAway"), I("src"), I("::nv")}, {I("act"), F(7.5f)}),
+                call(CALLMETHOD, {I("SetOutfit"), I("act"), I("::nv")}, {I("otft"), B(false)}),
+                call(CALLMETHOD, {I("SetMotionType"), I("src"), I("::nv")}, {N(1), B(true)}),
+            };
+            st.fns.push_back(f);
+        }
+        {
+            Fn f;
+            f.name = "CheckRestrain";
+            f.params = {{"Actor", "act"}, {"Bool", "restrain"}};
+            f.locals = {{"None", "::nv"}};
+            f.code = {
+                call(CALLMETHOD, {I("SetRestrained"), I("act"), I("::nv")}, {I("restrain")}),
+            };
+            st.fns.push_back(f);
+        }
+        {
+            Fn f;
+            f.name = "CheckEnableAI";
+            f.params = {{"Actor", "act"}, {"Bool", "en"}};
+            f.locals = {{"None", "::nv"}};
+            f.code = {
+                call(CALLMETHOD, {I("EnableAI"), I("act"), I("::nv")}, {I("en")}),
+            };
+            st.fns.push_back(f);
+        }
+        h.states.push_back(st);
+        objs.push_back(h);
+    }
+    // Exterior carriage scripts (Issue 9)
+    for (const char *cname : {"CartAndHorseTether", "CartDriverScript"}) {
+        Obj co;
+        co.name = cname;
+        co.parent = "ObjectReference";
+        co.vars = {{"Int", "cell_loads", N(0)}};
+        State st;
+        Fn f;
+        f.name = "OnCellLoad";
+        f.code = {op(pex::OP_IADD, {I("cell_loads"), I("cell_loads"), N(1)})};
+        st.fns.push_back(f);
+        co.states.push_back(st);
+        objs.push_back(co);
+    }
+
+    // Build synthetic ESM with MQ101 quest, a conditional scene on MQ101, cart/horse/rider/prop/carriage refs
+    auto mk_vmad_script = [](const char *sname) {
+        Bytes vm;
+        auto w16 = [&](u16 v) { vm.push_back((u8)v); vm.push_back((u8)(v >> 8)); };
+        w16(5); w16(2); w16(1);
+        u16 n = (u16)std::strlen(sname);
+        w16(n); vm.insert(vm.end(), sname, sname + n);
+        vm.push_back(0); w16(0);
+        return vm;
+    };
+    auto mk_ref = [&](const char *t, u32 id, u32 base_id, f32 x, f32 y, f32 z, const char *scr = nullptr) {
+        Bytes body = cat({sub("NAME", pod(base_id)), sub("DATA", floats({x, y, z, 0.f, 0.f, 0.f}))});
+        if (scr) body = cat({body, sub("VMAD", mk_vmad_script(scr))});
+        return record(t, 0x400u /* persistent */, id, body);
+    };
+
+    Bytes g_glob = group(label_tag("GLOB"), 0,
+                         record("GLOB", 0, G_GATE, cat({sub("EDID", zs("GateGlob")), sub("FNAM", pod((u8)'f')), sub("FLTV", pod(0.f))})));
+    Bytes g_stat = group(label_tag("STAT"), 0, record("STAT", 0, STAT_C, sub("EDID", zs("CartStat"))));
+    auto npc_r = [&](u32 id, const char *edid) {
+        Bytes acbs(24, 0), aidt(20, 0);
+        return record("NPC_", 0, id, cat({sub("EDID", zs(edid)), sub("ACBS", acbs), sub("AIDT", aidt), sub("FULL", zs(edid))}));
+    };
+    Bytes g_npc = group(label_tag("NPC_"), 0, cat({npc_r(NPC_H, "CartHorse"), npc_r(NPC_R, "CartRider")}));
+
+    Bytes qdnam(12, 0);
+    qdnam[0] = 0x01; qdnam[4] = 80;
+    Bytes g_qust = group(label_tag("QUST"), 0,
+                         record("QUST", 0, Q_MQ101, cat({sub("EDID", zs("MQ101")), sub("VMAD", mk_vmad_script("ParityHarness")), sub("DNAM", qdnam)})));
+
+    // Scene SC_COND on Q_MQ101 with a scene-level CTDA condition: GetGlobalValue(G_GATE) == 1.0
+    Bytes g_scen;
+    {
+        Bytes ctda(32, 0);
+        ctda[0] = 0x00; // ==
+        f32 one = 1.f;
+        std::memcpy(&ctda[4], &one, 4);
+        u16 fn = (u16)OSK_CF_GET_GLOBAL_VALUE;
+        std::memcpy(&ctda[8], &fn, 2);
+        u32 p1 = G_GATE;
+        std::memcpy(&ctda[12], &p1, 4);
+        g_scen = group(label_tag("SCEN"), 0, record("SCEN", 0, SC_COND, cat({
+            sub("EDID", zs("MQ101CondScene")),
+            sub("FNAM", pod((u32)0)),
+            sub("PNAM", pod((u32)Q_MQ101)),
+            sub("CTDA", ctda),
+            sub("HNAM", {}),
+            sub("NAM0", zs("Phase0")),
+            sub("HNAM", {}),
+        })));
+    }
+
+    Bytes pcell = record("CELL", 0, CELL_E, cat({sub("EDID", zs("ExtPersist")), sub("DATA", pod((u16)0))}));
+    Bytes cell_children = cat({
+        mk_ref("REFR", REF_CART, STAT_C, 100.f, 100.f, 100.f),
+        mk_ref("ACHR", REF_HORSE, NPC_H, 100.f, 300.f, 100.f),
+        mk_ref("ACHR", REF_RIDER, NPC_R, 100.f, 100.f, 100.f),
+        mk_ref("REFR", REF_PROP, STAT_C, 200.f, 200.f, 100.f),
+        // 3 exterior carriage refs in cell (0,0) to verify time-sliced OnCellLoad budget (max 2 per frame!)
+        mk_ref("REFR", REF_CAR1, STAT_C, 500.f, 500.f, 100.f, "CartAndHorseTether"),
+        mk_ref("REFR", REF_CAR2, STAT_C, 600.f, 500.f, 100.f, "CartDriverScript"),
+        mk_ref("REFR", REF_CAR3, STAT_C, 700.f, 500.f, 100.f, "CartAndHorseTether"),
+    });
+    Bytes pchildren = group(CELL_E, esm::GRP_CELL_CHILDREN, group(CELL_E, esm::GRP_CELL_PERSISTENT, cell_children));
+    Bytes wrld = record("WRLD", 0, WRLD_T, sub("EDID", zs("Tamriel")));
+    Bytes g_wrld = group(label_tag("WRLD"), 0, cat({wrld, group(WRLD_T, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), g_glob, g_stat, g_npc, g_qust, g_scen, g_wrld});
+
+    esm::LoadOrder lo;
+    std::string err;
+    CHECK(lo.add_bytes("parity.esm", std::move(plugin), &err) && lo.build(&err));
+    rec::Result rr;
+    rec::Options ro;
+    CHECK(rec::convert_records(lo, nullptr, ro, rr, &err));
+    ai::Result ar;
+    CHECK(ai::convert_ai(lo, ar, &err));
+
+    script::Compiler comp;
+    for (auto &o : objs) {
+        pexb::Writer w;
+        auto bytes = w.build(o);
+        auto f = std::make_unique<pex::File>();
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        comp.add(std::move(f));
+    }
+    CHECK(comp.compile(&err));
+    script::VmadStats vs;
+    std::vector<u8> bind = script::build_bindings(lo, comp, vs);
+    std::map<u32, const script::ClassInfo *> by_id;
+    for (auto *c : comp.classes()) by_id[c->name_id] = c;
+    auto index = comp.index_payload();
+
+    std::vector<u8> vm_mem(2u << 20);
+    OskQuestVmUser vmu{nullptr};
+    OskScriptConfig scfg{};
+    scfg.mem = vm_mem.data(); scfg.mem_size = vm_mem.size();
+    scfg.max_instances = 64; scfg.max_stacks = 16; scfg.max_strings = 256; scfg.max_arrays = 16;
+    scfg.load_class = [](void *u, u32 cid, u64, u32 *sz) -> const void * {
+        auto *m = (std::map<u32, const script::ClassInfo *> *)u;
+        auto it = m->find(cid);
+        if (it == m->end()) return nullptr;
+        *sz = (u32)it->second->payload.size();
+        return it->second->payload.data();
+    };
+    scfg.loader_user = &by_id;
+    scfg.form_is_a = osk_quest_vm_form_is_a;
+    scfg.attach_on_demand = osk_quest_vm_attach_on_demand;
+    scfg.host_user = &vmu;
+    OskScriptVM *vm = osk_script_vm_create(&scfg, index.data(), (u32)index.size());
+    CHECK(vm != nullptr);
+
+    auto find_tab = [&](const std::vector<world::Payload> &pl, const char *tag4) -> const void * {
+        u64 k = rec::table_key(OSK_FOURCC(tag4[0], tag4[1], tag4[2], tag4[3]));
+        for (const auto &p : pl) if (p.key == k) return p.bytes.data();
+        return nullptr;
+    };
+    OskQuestConfig qc{};
+    osk_quest_default_config(&qc);
+    qc.vm = vm;
+    qc.bindings = bind.data();
+    qc.instant_scenes = 0;
+    qc.tables.qust = find_tab(rr.payloads, "QUST");
+    qc.tables.glob = find_tab(rr.payloads, "GLOB");
+    qc.tables.refl = find_tab(rr.payloads, "REFL");
+    qc.tables.npc  = find_tab(rr.payloads, "NPC_");
+    qc.tables.strp = find_tab(rr.payloads, "STRP");
+    qc.tables.cndp = find_tab(rr.payloads, "CNDP");
+    qc.tables.scen = find_tab(rr.payloads, "SCEN");
+    qc.tables.strd = find_tab(rr.payloads, "STRD");
+    qc.tables.pkai = find_tab(ar.payloads, "PKAI");
+    qc.tables.trig = find_tab(ar.payloads, "TRIG");
+    std::vector<u8> qmem(osk_quest_sys_mem_size(&qc));
+    qc.mem = qmem.data(); qc.mem_size = qmem.size();
+    OskQuestSys *qs = osk_quest_sys_create(&qc);
+    CHECK(qs != nullptr);
+    vmu.sys = qs;
+
+    ParityCbState cb{};
+    OskQuestWorldFns wf{};
+    wf.user = &cb;
+    wf.ground = parity_ground_cb;
+    wf.set_motion_type = parity_motion_cb;
+    wf.sound_play = parity_sound_play_cb;
+    wf.sound_stop = parity_sound_stop_cb;
+    wf.push_actor_away = parity_push_cb;
+    wf.set_outfit = parity_outfit_cb;
+    osk_quest_sys_set_world_fns(qs, &wf);
+
+    // Put player far away first so exterior carriage pass doesn't fire prematurely
+    f32 far_p[3] = {40000.f, 40000.f, 100.f};
+    osk_quest_sys_set_player(qs, far_p, WRLD_T, 0);
+    CHECK(osk_quest_start(qs, Q_MQ101));
+    osk_quest_sys_update(qs, 0.05f, 0);
+
+    OskScriptInst h_inst = osk_script_instance_find(vm, Q_MQ101, 0, osk_script_name(vm, "ParityHarness"));
+    CHECK(h_inst != 0);
+
+    // Issue 15: MQ101 scene conditions are evaluated (not bypassed)
+    CHECK(osk_quest_scene_start(qs, SC_COND) == 0);
+    CHECK(!osk_quest_scene_playing(qs, SC_COND));
+    osk_quest_set_global(qs, G_GATE, 1.f);
+    CHECK(osk_quest_scene_start(qs, SC_COND) == 1);
+    CHECK(osk_quest_scene_playing(qs, SC_COND));
+    osk_quest_scene_stop(qs, SC_COND);
+
+    // Issue 4: TetherToHorse + TetherToHorse(0) must NOT untether existing cart!
+    osk_q_tether(qs, REF_CART, REF_HORSE);
+    CHECK(qs->ntethers == 1);
+    osk_q_tether(qs, REF_CART, 0); // TESV.exe 0x00908060: logs warning, keeps tether intact
+    CHECK(qs->ntethers == 1 && qs->tethers[0].horse == REF_HORSE);
+
+    // Issue 2: Cart wheel ground check passes ref_z + 32 (not +128) and rejects overhead hits beyond CART_PROBE_TOL (96)
+    cb.ground_calls = 0;
+    cb.ground_ret_z = 220.f; // +120 u overhead arch -> MUST be rejected (> 96 u tol)
+    osk_quest_sys_update(qs, 0.033f, 0);
+    CHECK(cb.ground_calls > 0);
+    CHECK(std::fabs(cb.last_z_hint - 132.f) < 1.f); // 100 + 32 = 132 (NOT 228!)
+    CHECK(std::fabs(qs->tethers[0].pos[2] - 100.f) < 1.f); // did not snap up to 220 overhead arch!
+    cb.ground_ret_z = 140.f; // +40 u slope -> accepted (< 96 u tol)
+    for (int i = 0; i < 30; i++) osk_quest_sys_update(qs, 0.033f, 0);
+    CHECK(qs->tethers[0].pos[2] > 125.f && qs->tethers[0].pos[2] <= 141.f);
+
+    // Issue 5: Cart yaw spring clamp zeros rv[2] when clamped (no velocity windup)
+    qs->tethers[0].rv[2] = 50.f; // inject huge angular velocity
+    osk_quest_sys_update(qs, 0.033f, 0);
+    CHECK(std::fabs(qs->tethers[0].rv[2]) < 1e-4f);
+
+    // Issue 3 + Issue 1 + Issue 4: SetVehicle, Actor.GetSitState, ExitCartEnd, SetVehicle(self)
+    osk_q_set_vehicle(qs, OSK_PLAYER_REF, REF_CART);
+    osk_q_set_vehicle(qs, REF_RIDER, REF_CART);
+    {
+        OskScriptValue args[2] = {osk_script_obj(OSK_PLAYER_REF, 0), osk_script_obj(REF_RIDER, 0)};
+        osk_script_call(vm, h_inst, osk_script_name(vm, "CheckSit"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        OskScriptValue vp{}, vn{};
+        CHECK(osk_script_instance_get_var(vm, h_inst, osk_script_name(vm, "sit_player"), &vp) == OSK_OK && vp.v.i == 3);
+        CHECK(osk_script_instance_get_var(vm, h_inst, osk_script_name(vm, "sit_npc"), &vn) == OSK_OK && vn.v.i == 3);
+    }
+    // Issue 1: osk_quest_anim_event("ExitCartEnd") detaches rider
+    osk_quest_anim_event(qs, REF_RIDER, "ExitCartEnd");
+    f32 seat[3];
+    CHECK(!osk_quest_rider_seat(qs, REF_RIDER, seat, nullptr));
+    // Issue 4: SetVehicle(self) detaches player just like SetVehicle(0)
+    osk_q_set_vehicle(qs, OSK_PLAYER_REF, OSK_PLAYER_REF);
+    CHECK(!osk_quest_player_vehicle(qs, seat));
+    {
+        OskScriptValue args[2] = {osk_script_obj(OSK_PLAYER_REF, 0), osk_script_obj(REF_RIDER, 0)};
+        osk_script_call(vm, h_inst, osk_script_name(vm, "CheckSit"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        OskScriptValue vp{}, vn{};
+        CHECK(osk_script_instance_get_var(vm, h_inst, osk_script_name(vm, "sit_player"), &vp) == OSK_OK && vp.v.i == 0);
+        CHECK(osk_script_instance_get_var(vm, h_inst, osk_script_name(vm, "sit_npc"), &vn) == OSK_OK && vn.v.i == 0);
+    }
+
+    // Issue 6: SetRestrained(true) & EnableAI(false) halt actor via HOLD directive + ignore combat
+    {
+        OskScriptValue args[2] = {osk_script_obj(REF_RIDER, 0), osk_script_bool(1)};
+        osk_script_call(vm, h_inst, osk_script_name(vm, "CheckRestrain"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_quest_actor_restrained(qs, REF_RIDER) == 1);
+        CHECK(osk_quest_ignores_combat(qs, REF_RIDER) == 1);
+        OskQuestAiDirective dir{};
+        CHECK(osk_quest_ai_directive(qs, REF_RIDER, &dir) == 1);
+        CHECK(dir.kind == OSK_QAI_DIR_HOLD && dir.walking == 0 && dir.ignores == 1);
+        // Unrestrain
+        args[1] = osk_script_bool(0);
+        osk_script_call(vm, h_inst, osk_script_name(vm, "CheckRestrain"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_quest_actor_restrained(qs, REF_RIDER) == 0);
+        // EnableAI(false) -> restrained; EnableAI(true) -> cleared
+        args[1] = osk_script_bool(0);
+        osk_script_call(vm, h_inst, osk_script_name(vm, "CheckEnableAI"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_quest_actor_restrained(qs, REF_RIDER) == 1);
+        args[1] = osk_script_bool(1);
+        osk_script_call(vm, h_inst, osk_script_name(vm, "CheckEnableAI"), args, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_quest_actor_restrained(qs, REF_RIDER) == 0);
+    }
+
+    // Issue 7 & Issue 8: SetMotionType on non-cart prop, Sound.Play -> StopInstance, PushActorAway, SetOutfit
+    {
+        OskScriptValue args[4] = {osk_script_obj(SND_CART, 0), osk_script_obj(REF_PROP, 0),
+                                  osk_script_obj(REF_RIDER, 0), osk_script_obj(OTFT_A, 0)};
+        osk_script_call(vm, h_inst, osk_script_name(vm, "CheckAudioAndActions"), args, 4);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        OskScriptValue sh{};
+        CHECK(osk_script_instance_get_var(vm, h_inst, osk_script_name(vm, "snd_handle"), &sh) == OSK_OK && sh.v.i == 42);
+        CHECK(cb.sound_play_calls == 1 && cb.last_sound_form == SND_CART && cb.last_sound_ref == REF_PROP);
+        CHECK(cb.sound_stop_inst == 42);
+        CHECK(cb.push_calls == 1 && cb.push_src == REF_PROP && cb.push_actor == REF_RIDER && std::fabs(cb.push_force - 7.5f) < 1e-3f);
+        CHECK(cb.outfit_calls == 1 && cb.outfit_actor == REF_RIDER && cb.outfit_form == OTFT_A && cb.outfit_sleep == 0);
+        CHECK(osk_quest_actor_outfit(qs, REF_RIDER, 0) == OTFT_A);
+        CHECK(cb.motion_calls == 1 && cb.last_motion_ref == REF_PROP && cb.last_motion_mode == 1);
+        // Tethered cart SetMotionType freezes the cart and does NOT forward to non-cart callback
+        osk_q_set_motion_type(qs, REF_CART, 4);
+        CHECK(qs->tethers[0].frozen == 1 && cb.motion_calls == 1);
+    }
+
+    // Issue 9: Time-sliced exterior OnCellLoad for Hold carriages (no OSK_EXT_CELL_PASS=1 required, <= 2/frame)
+    {
+        f32 near_p[3] = {500.f, 500.f, 100.f};
+        osk_quest_sys_set_player(qs, near_p, WRLD_T, 0);
+        // Frame 1: at most 2 of the 3 carriage scripts fire OnCellLoad
+        osk_quest_sys_update(qs, 0.033f, 0);
+        auto car_loads = [&](u32 ref, const char *cls) -> s32 {
+            OskScriptInst ins = osk_script_instance_find(vm, ref, 0, osk_script_name(vm, cls));
+            if (!ins) return 0;
+            OskScriptValue v{};
+            return osk_script_instance_get_var(vm, ins, osk_script_name(vm, "cell_loads"), &v) == OSK_OK ? v.v.i : 0;
+        };
+        s32 c1 = car_loads(REF_CAR1, "CartAndHorseTether");
+        s32 c2 = car_loads(REF_CAR2, "CartDriverScript");
+        s32 c3 = car_loads(REF_CAR3, "CartAndHorseTether");
+        CHECK(c1 + c2 + c3 == 2); // strictly time-sliced to 2 scripts/frame!
+        // Frame 2: the 3rd carriage script fires
+        osk_quest_sys_update(qs, 0.033f, 0);
+        c1 = car_loads(REF_CAR1, "CartAndHorseTether");
+        c2 = car_loads(REF_CAR2, "CartDriverScript");
+        c3 = car_loads(REF_CAR3, "CartAndHorseTether");
+        CHECK(c1 == 1 && c2 == 1 && c3 == 1);
+    }
+
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(vm);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -1850,6 +2310,7 @@ int main() {
     test_parity(e);
     test_mq101_triggers_and_scenes();
     test_issue10_greeters_and_world_acti();
+    test_cart_ai_and_natives_fixes();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

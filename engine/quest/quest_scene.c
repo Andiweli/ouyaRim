@@ -323,8 +323,8 @@ int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
     const OskRecScen *s = scen(qs, scene);
     if (!s || run_of(qs, scene)) return s != NULL;
     if (!osk_quest_is_running(qs, s->quest)) return 0; /* T-QUEST8: WIDragonKilled's end fragment starts its scene again, for ever */
-    /* the scene's own conditions decide whether it may start (MQ101's opening scenes are trusted as they are) */
-    if (s->quest != 0x0003372Bu && !scene_conditions(qs, s)) return 0;
+    /* the scene's own conditions decide whether it may start */
+    if (!scene_conditions(qs, s)) return 0;
     SceneRun *r = NULL;
     for (u32 i = 0; i < OSK_Q_MAX_SCENES && !r; i++) if (!qs->scenes[i].scene) r = &qs->scenes[i];
     if (!r) { OSK_LOGW("quest: no free scene slot for %08X", scene); return 0; }

@@ -23,14 +23,22 @@
 #define NEAR_EVERY 8u
 #define MOVED_MAX OSK_WORLD_PHYS_REFS
 #define CHARS_MAX 64u
+#define SCRIPTED_MAX 64u
+#define MOTION_OV_MAX 64u
 
 typedef struct Cand {
     u32 cell_id, ref_index;
     u32 cell_form, ref_form;
     const OskPhysBody *def;
     f32 c[3], r;          /* placement sphere */
+    f32 local_c[3];       /* sphere centre in object space (unified across touched / lies_at / frame) */
     s32 moved;            /* index into M.mv, -1 = at its placement */
 } Cand;
+
+typedef struct MotionOv {
+    u32 ref_form;
+    u8 dynamic;           /* 1 = dynamic/inertia/character, 0 = keyframed/fixed */
+} MotionOv;
 
 typedef struct Moved {
     u32 cell_form, ref_form;
@@ -52,6 +60,8 @@ static struct {
     u32 nnear;
     Moved mv[MOVED_MAX];
     u32 nmv;
+    MotionOv motion_ov[MOTION_OV_MAX];
+    u32 nmotion_ov;
     OskPhysChar ch[CHARS_MAX];
     u32 nch;
     u32 frame;
@@ -112,11 +122,30 @@ void app_phys_shutdown(void) {
 void app_phys_reset(void) {
     osk_phys_clear();
     M.nmv = 0;
+    M.nmotion_ov = 0;
     for (u32 i = 0; i < M.ncand; i++) M.cand[i].moved = -1;
     osk_world_set_phys_refs(NULL, 0);
 }
 
 /* ------------------------------------------------------------------ candidates */
+static int motion_ov_get(u32 ref_form) {
+    for (u32 i = 0; i < M.nmotion_ov; i++)
+        if (M.motion_ov[i].ref_form == ref_form) return (int)M.motion_ov[i].dynamic;
+    return -1;
+}
+
+static void cand_compute_local_c(Cand *k, const f32 pl[12]) {
+    const f32 d[3] = {k->c[0] - pl[3], k->c[1] - pl[7], k->c[2] - pl[11]};
+    const f32 s2 = pl[0] * pl[0] + pl[4] * pl[4] + pl[8] * pl[8];
+    const f32 inv = s2 > 1e-8f ? 1.f / s2 : 1.f;
+    for (int a = 0; a < 3; a++) k->local_c[a] = (pl[a] * d[0] + pl[4 + a] * d[1] + pl[8 + a] * d[2]) * inv;
+}
+
+static s32 cand_find(u32 ref_form) {
+    for (u32 i = 0; i < M.ncand; i++)
+        if (M.cand[i].ref_form == ref_form) return (s32)i;
+    return -1;
+}
 static s32 moved_find(u32 ref_form) {
     for (u32 i = 0; i < M.nmv; i++)
         if (M.mv[i].ref_form == ref_form) return (s32)i;
@@ -160,15 +189,18 @@ void app_phys_cell_event(int event, const OskWorldCell *c) {
         const OskCellRef *r = &c->refs[i];
         /* Native Skyrim LE movable filtering (TESV.exe 0x004e522c + ESM audit):
          * - STAT/SCOL bases are forced to MOTION_FIXED even if their NIF has a dynamic body (fixed_bases in v3).
-         * - REFRs with defaultDisableHavokOnLoad script are keyframed on load (fixed_refs in v3).
-         * - DOOR, ACTI (falling rock traps, carriages, quest activators), CONT (spider-webbed/desecrated corpse
-         *   containers), markers and batched statics are never loose movable clutter. */
-        if ((r->flags & (OSK_REFF_MARKER | OSK_REFF_BATCHED | OSK_REFF_DOOR | OSK_REFF_ACTIVATOR | OSK_REFF_CONTAINER)) ||
+         * - REFRs with defaultDisableHavokOnLoad script are keyframed on load (fixed_refs in v3) unless a script
+         *   later calls SetMotionType(Motion_Dynamic).
+         * - DOOR, CONT, markers and batched statics are never loose movable clutter; ACTI is skipped unless its
+         *   Havok body is a dynamic trap (OSK_PHYS_LAYER_TRAP) or explicitly overridden to dynamic. */
+        if ((r->flags & (OSK_REFF_MARKER | OSK_REFF_BATCHED | OSK_REFF_DOOR | OSK_REFF_CONTAINER)) ||
             r->mesh_index >= c->mesh_count || !(r->sphere[3] > 0.f))
             continue;
-        if (osk_phys_is_fixed_base(r->base_form_id) || osk_phys_is_fixed_ref(r->form_id)) continue;
+        const int ov = motion_ov_get(r->form_id);
+        if (ov != 1 && (osk_phys_is_fixed_base(r->base_form_id) || osk_phys_is_fixed_ref(r->form_id))) continue;
         const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]);
         if (!def) continue;
+        if ((r->flags & OSK_REFF_ACTIVATOR) && def->layer != OSK_PHYS_LAYER_TRAP && ov != 1) continue;
         if (M.ncand >= CAND_MAX) {
             if (!M.overflow_logged++) OSK_LOGW("physics: more than %u loose things loaded", CAND_MAX);
             break;
@@ -179,6 +211,7 @@ void app_phys_cell_event(int event, const OskWorldCell *c) {
         k->def = def;
         memcpy(k->c, r->sphere, 12);
         k->r = r->sphere[3];
+        cand_compute_local_c(k, r->world);
         k->moved = moved_find(r->form_id);
         if (k->moved >= 0) M.mv[k->moved].cand = M.ncand;
     }
@@ -190,7 +223,7 @@ static void ref_world(const Cand *k, f32 out[12]) {
     if (c && k->ref_index < c->ref_count) memcpy(out, c->refs[k->ref_index].world, 48);
 }
 
-static u32 scripted[16], nscripted;
+static u32 scripted[SCRIPTED_MAX], nscripted;
 static int is_scripted(u32 ref_form) {
     for (u32 i = 0; i < nscripted; i++)
         if (scripted[i] == ref_form) return 1;
@@ -198,7 +231,7 @@ static int is_scripted(u32 ref_form) {
 }
 
 void app_phys_scripted(const u32 *ref_forms, u32 n) {
-    nscripted = n > 16u ? 16u : n;
+    nscripted = n > SCRIPTED_MAX ? SCRIPTED_MAX : n;
     if (nscripted) memcpy(scripted, ref_forms, nscripted * sizeof *scripted);
     for (u32 i = M.nmv; i-- > 0;)
         if (is_scripted(M.mv[i].ref_form)) moved_drop(i);
@@ -208,6 +241,7 @@ void app_phys_scripted(const u32 *ref_forms, u32 n) {
 static u32 body_of(u32 ci, int wake) {
     Cand *k = &M.cand[ci];
     if (nscripted && is_scripted(k->ref_form)) return 0;
+    if (motion_ov_get(k->ref_form) == 0) return 0; /* Motion_Keyframed / Motion_Fixed override */
     if (k->moved < 0) {
         if (M.nmv >= MOVED_MAX) { /* forget the oldest thing that lies still out of reach (back to its placement) */
             u32 drop = MOVED_MAX;
@@ -232,6 +266,63 @@ static u32 body_of(u32 ci, int wake) {
     return m->body;
 }
 
+/* ObjectReference.SetMotionType for non-cart Havok clutter/props (1/2/3/6/7 dynamic, 4/5 keyframed/fixed).
+ * Dynamic wakes/unfreezes even fixed_refs (defaultDisableHavokOnLoad) props in loaded cells; Keyframed freezes/removes
+ * any active body so the prop stays put. */
+void app_phys_set_motion_type(u32 ref_form, s32 mode) {
+    if (!ref_form) return;
+    const u8 dyn = (mode == 1 || mode == 2 || mode == 3 || mode == 6 || mode == 7) ? 1u : 0u;
+    u32 slot = M.nmotion_ov;
+    for (u32 i = 0; i < M.nmotion_ov; i++)
+        if (M.motion_ov[i].ref_form == ref_form) { slot = i; break; }
+    if (slot == M.nmotion_ov) {
+        if (M.nmotion_ov < MOTION_OV_MAX) M.nmotion_ov++;
+        else {
+            memmove(&M.motion_ov[0], &M.motion_ov[1], (MOTION_OV_MAX - 1u) * sizeof M.motion_ov[0]);
+            slot = MOTION_OV_MAX - 1u;
+        }
+    }
+    M.motion_ov[slot].ref_form = ref_form;
+    M.motion_ov[slot].dynamic = dyn;
+    if (!M.ok) return;
+    if (!dyn) {
+        const s32 mi = moved_find(ref_form);
+        if (mi >= 0 && M.mv[mi].body) {
+            osk_phys_remove(M.mv[mi].body);
+            M.mv[mi].body = 0;
+        }
+        return;
+    }
+    s32 ci = cand_find(ref_form);
+    if (ci < 0 && M.ncand < CAND_MAX) {
+        const OskWorldCell *cells[64];
+        const u32 nc = osk_world_ready_cells(cells, 64);
+        for (u32 c_i = 0; c_i < nc && ci < 0; c_i++) {
+            const OskWorldCell *c = cells[c_i];
+            for (u32 r_i = 0; r_i < c->ref_count; r_i++) {
+                const OskCellRef *r = &c->refs[r_i];
+                if (r->form_id != ref_form) continue;
+                if (r->mesh_index >= c->mesh_count || !(r->sphere[3] > 0.f)) break;
+                const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]);
+                if (!def) break;
+                Cand *k = &M.cand[M.ncand];
+                k->cell_id = c->id, k->ref_index = r_i;
+                k->cell_form = c->form_id, k->ref_form = r->form_id;
+                k->def = def;
+                memcpy(k->c, r->sphere, 12);
+                k->r = r->sphere[3];
+                cand_compute_local_c(k, r->world);
+                k->moved = moved_find(r->form_id);
+                ci = (s32)M.ncand++;
+                if (k->moved >= 0) M.mv[k->moved].cand = (u32)ci + 1u;
+                M.nnear = 0, M.frame = 0;
+                break;
+            }
+        }
+    }
+    if (ci >= 0) body_of((u32)ci, 1);
+}
+
 void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]) {
     if (M.nch >= CHARS_MAX) return;
     OskPhysChar *c = &M.ch[M.nch++];
@@ -242,31 +333,61 @@ void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]) 
 
 static f32 lies_at(const Cand *k, f32 c[3]);
 
-/* The loose things about the player, sorted along x (a walker looks only at those across from it). */
+/* The NEAR_MAX nearest loose things about the player, sorted along x (a walker looks only at those across from it). */
 static void gather_near(const f32 p[3]) {
-    M.nnear = 0, M.near_rmax = 0.f;
-    for (u32 i = 0; i < M.ncand && M.nnear < NEAR_MAX; i++) {
+    f32 near_d2[NEAR_MAX];
+    u32 n = 0, worst = 0;
+    f32 worst_d2 = -1.f;
+    for (u32 i = 0; i < M.ncand; i++) {
         const Cand *k = &M.cand[i];
         f32 cur[3];
         lies_at(k, cur);
         const f32 dx = cur[0] - p[0], dy = cur[1] - p[1], dz = cur[2] - p[2], r = NEAR_RADIUS + k->r;
-        if (dx * dx + dy * dy + dz * dz >= r * r) continue;
-        const f32 x = cur[0];
-        u32 j = M.nnear++;
-        for (; j > 0 && M.near_x[j - 1] > x; j--) M.near[j] = M.near[j - 1], M.near_x[j] = M.near_x[j - 1];
-        M.near[j] = i, M.near_x[j] = x;
-        if (k->r > M.near_rmax) M.near_rmax = k->r;
+        const f32 d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= r * r) continue;
+        if (n < NEAR_MAX) {
+            M.near[n] = i;
+            M.near_x[n] = cur[0];
+            near_d2[n] = d2;
+            if (d2 > worst_d2) worst_d2 = d2, worst = n;
+            n++;
+        } else if (d2 < worst_d2) {
+            M.near[worst] = i;
+            M.near_x[worst] = cur[0];
+            near_d2[worst] = d2;
+            worst = 0;
+            worst_d2 = near_d2[0];
+            for (u32 j = 1; j < NEAR_MAX; j++)
+                if (near_d2[j] > worst_d2) worst_d2 = near_d2[j], worst = j;
+        }
     }
+    /* Sort the retained nearest set along x for sweep-and-prune binary search. */
+    static const u32 kGaps[] = {109u, 41u, 19u, 5u, 1u};
+    for (u32 g = 0; g < sizeof kGaps / sizeof kGaps[0]; g++) {
+        const u32 gap = kGaps[g];
+        for (u32 i = gap; i < n; i++) {
+            const u32 ci = M.near[i];
+            const f32 x = M.near_x[i];
+            u32 j = i;
+            for (; j >= gap && M.near_x[j - gap] > x; j -= gap) {
+                M.near[j] = M.near[j - gap];
+                M.near_x[j] = M.near_x[j - gap];
+            }
+            M.near[j] = ci;
+            M.near_x[j] = x;
+        }
+    }
+    f32 rmax = 0.f;
+    for (u32 i = 0; i < n; i++)
+        if (M.cand[M.near[i]].r > rmax) rmax = M.cand[M.near[i]].r;
+    M.nnear = n;
+    M.near_rmax = rmax;
 }
 
 /* Is `k` (or where it lies now) in reach of a moving character? */
 static int touched(const Cand *k, const OskPhysChar *ch) {
     f32 c[3];
-    memcpy(c, k->c, 12);
-    if (k->moved >= 0 && M.mv[k->moved].off) {
-        const f32 *w = M.mv[k->moved].world;
-        c[0] = w[3], c[1] = w[7], c[2] = w[11];
-    }
+    lies_at(k, c);
     const f32 dx = c[0] - ch->feet[0], dy = c[1] - ch->feet[1], rr = k->r + ch->radius + 16.f;
     if (dx * dx + dy * dy > rr * rr) return 0;
     return !(c[2] + k->r < ch->feet[2] - 8.f || c[2] - k->r > ch->feet[2] + ch->height);
@@ -347,13 +468,8 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
             }
             if (m->off && m->cand) {
                 const Cand *k = &M.cand[m->cand - 1];
-                f32 rw[12] = {0}, lo[3], c[3];
-                ref_world(k, rw);
-                /* the pick sphere's centre goes along */
-                const f32 *pl = rw, d[3] = {k->c[0] - pl[3], k->c[1] - pl[7], k->c[2] - pl[11]};
-                const f32 s2 = pl[0] * pl[0] + pl[4] * pl[4] + pl[8] * pl[8];
-                for (int a = 0; a < 3; a++) lo[a] = (pl[a] * d[0] + pl[4 + a] * d[1] + pl[8 + a] * d[2]) / (s2 > 1e-8f ? s2 : 1.f);
-                for (int a = 0; a < 3; a++) c[a] = m->world[a * 4] * lo[0] + m->world[a * 4 + 1] * lo[1] + m->world[a * 4 + 2] * lo[2] + m->world[a * 4 + 3];
+                f32 c[3];
+                lies_at(k, c);
                 osk_witems_move_ref(k->cell_id, k->ref_index, c);
             }
         }
@@ -374,11 +490,14 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
 
 /* ------------------------------------------------------------------ blows */
 static f32 lies_at(const Cand *k, f32 c[3]) {
-    memcpy(c, k->c, 12);
     if (k->moved >= 0 && M.mv[k->moved].off) {
         const f32 *w = M.mv[k->moved].world;
-        c[0] = w[3], c[1] = w[7], c[2] = w[11] + k->r * 0.5f;
+        const f32 *lo = k->local_c;
+        for (int a = 0; a < 3; a++)
+            c[a] = w[a * 4] * lo[0] + w[a * 4 + 1] * lo[1] + w[a * 4 + 2] * lo[2] + w[a * 4 + 3];
+        return k->r;
     }
+    memcpy(c, k->c, 12);
     return k->r;
 }
 

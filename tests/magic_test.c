@@ -956,6 +956,37 @@ static void test_parity_archetypes_and_save(void) {
     NEAR(osk_magic_time_scale(&g_m), 0.3f, 1e-3f);
 }
 
+static u32 g_summon_on, g_summon_off, g_summon_assoc;
+static void t_summon_special(void *u, u32 id, const OskMagicSpecialEvent *e) {
+    (void)u; (void)id;
+    if (!e || e->kind != OSK_MSPEC_SUMMON) return;
+    if (e->active) { g_summon_on++; g_summon_assoc = e->assoc; }
+    else g_summon_off++;
+}
+
+static void test_summon_lifecycle(void) {
+    setup();
+    g_summon_on = g_summon_off = g_summon_assoc = 0;
+    g_m.hooks.special = t_summon_special;
+
+    OskMagicSpell conj;
+    memset(&conj, 0, sizeof conj);
+    conj.form_id = 0x640B6;
+    conj.cast_type = OSK_CAST_FIRE_AND_FORGET;
+    conj.delivery = OSK_DELIVERY_SELF;
+    conj.skill = OSK_AV_CONJURATION;
+    conj.effect_count = 1;
+    conj.effects[0].mgef = 0x640B4;
+    conj.effects[0].archetype = OSK_MGEF_ARCH_SUMMON;
+    conj.effects[0].assoc = 0x640B6;
+    conj.effects[0].duration = 1.0f;
+
+    CHECK(osk_magic_apply_spell(&g_m, &conj, 0, 1.f, g_in.caster_pos, NULL, 1) == 1);
+    CHECK(g_summon_on == 1 && g_summon_assoc == 0x640B6 && g_summon_off == 0);
+    run(1.2f);
+    CHECK(g_summon_off == 1);
+}
+
 int main(void) {
     test_formulas();
     test_flames();
@@ -969,6 +1000,7 @@ int main(void) {
     test_cast_on_raise_and_ready();
     test_dual_cast_and_new_spells();
     test_parity_archetypes_and_save();
+    test_summon_lifecycle();
     bench();
     printf("test_magic: OK\n");
     return 0;

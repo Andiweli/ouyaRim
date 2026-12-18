@@ -171,8 +171,7 @@ static int a_to_package(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int a_enable_ai(OskScriptCall *c, void *u) {
-    RefState *r = osk_q_ref(QS(u), self_of(QS(u), c), 1);
-    if (r) r->flags = ab(c, 0, 1) ? r->flags & ~(u32)RS_RESTRAINED : r->flags | RS_RESTRAINED;
+    osk_q_set_restrained(QS(u), self_of(QS(u), c), !ab(c, 0, 1));
     return done(c);
 }
 static int a_heal(OskScriptCall *c, void *u) {

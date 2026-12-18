@@ -1650,6 +1650,7 @@ int main(void) {
             osk_gfx_decal_add(&gd);
         }
         osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
+        osk_art_flush_anim_times(); /* RT-safe: flush deferred fx_art mesh anim times after osk_gfx_rt_record/sync */
         const OskFrameView *mvw;
         OskDrawList *ml;
         if (s_under_local) osk_gfx_ui_quad(s_under_local, 0.f, 0.f, 960.f, 544.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
@@ -1662,7 +1663,14 @@ int main(void) {
             osk_gfx_submit(mvw, ml);
         } else if (!rt_frame) osk_gfx_submit(&F->view, (OskDrawList *)&F->draws);
         /* door / loading transitions: black overlay under the HUD; menus dim the paused world */
+        extern f32 osk_ui_wait_fade(void);
+        extern f32 osk_ui_map_loop_fade_s(void);
+        osk_app_map_audio(osk_ui_screen() == OSK_UI_MAP, osk_ui_map_loop_fade_s());
         f32 fade = F->fade;
+        if (osk_ui_screen() == OSK_UI_WAIT) {
+            const f32 wf = osk_ui_wait_fade();
+            if (wf > fade) fade = wf;
+        }
         if (osk_ui_screen() != OSK_UI_NONE && s_backdrop <= 0 && !map && fade < 0.45f) fade = 0.45f;
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
         if (osk_ui_model_alone()) fade = 0.f;

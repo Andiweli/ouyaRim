@@ -1069,7 +1069,10 @@ static int a_get_rel(OskScriptCall *c, void *u) {
     u32 *v = osk_q_kv(QS(u), KV_REL, sref(QS(u), c), aref(QS(u), c, 0), 0);
     return ret_i(c, v ? (s32)*v - 1000 : 0);
 }
-static int a_restrained(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_RESTRAINED, ab(c, 0, 1)); }
+static int a_restrained(OskScriptCall *c, void *u) {
+    osk_q_set_restrained(QS(u), sref(QS(u), c), ab(c, 0, 1));
+    return done(c);
+}
 static int a_ignore_friend(OskScriptCall *c, void *u) { return r_flag_set(c, u, RS_IGNORE_FRIEND, ab(c, 0, 1)); }
 static int a_ghost(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
@@ -1131,8 +1134,12 @@ static int a_stop_combat_alarm(OskScriptCall *c, void *u) {
     osk_q_stop_combat_alarm(QS(u), sref(QS(u), c));
     return done(c);
 }
-/* T-QUEST8: 3 = sitting, of the player (seat of osk_quest_activate) */
-static int a_sit_state(OskScriptCall *c, void *u) { return ret_i(c, sref(QS(u), c) == OSK_PLAYER_REF && QS(u)->player_seat ? 3 : 0); }
+/* T-QUEST8: 3 = sitting (player seat/vehicle, cart riders, and NPCs running a Sit/UseIdleMarker package; matches GetSitting) */
+static int a_sit_state(OskScriptCall *c, void *u) {
+    int sit = 0;
+    osk_q_ai_cond_state(QS(u), sref(QS(u), c), NULL, &sit, NULL);
+    return ret_i(c, sit);
+}
 /* T-QUEST8: Register / UnregisterForSleep (OnSleepStart / OnSleepStop: osk_quest_sleep). Kept in the value table, so saved. */
 static int n_reg_sleep(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -1413,8 +1420,42 @@ static int p_fade(OskScriptCall *c, void *u) {
 static int p_sound_play(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_SOUND, c);
-    if (HOOK(qs, sound)) HOOK(qs, sound)(qs->cfg.hooks.user, self_form(c), aref(qs, c, 0));
-    return ret_i(c, 1);
+    const u32 form = self_form(c), ref = aref(qs, c, 0);
+    s32 inst = 1;
+    if (qs->wf.sound_play) inst = qs->wf.sound_play(qs->wf.user, form, ref);
+    else if (HOOK(qs, sound)) HOOK(qs, sound)(qs->cfg.hooks.user, form, ref);
+    return ret_i(c, inst);
+}
+static int p_sound_stop(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_SOUND, c);
+    const s32 inst = ai(c, 0, 0);
+    if (inst > 0 && qs->wf.sound_stop) qs->wf.sound_stop(qs->wf.user, inst);
+    return done(c);
+}
+static int r_push_actor_away(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    present_log(qs, PK_FX, c);
+    const u32 src = sref(qs, c), actor = aref(qs, c, 0);
+    const f32 force = af(c, 1, 0.f);
+    if (actor && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, src, actor, force);
+    return done(c);
+}
+u32 osk_quest_actor_outfit(const OskQuestSys *qs, u32 actor, int sleep_outfit) {
+    if (!qs || !actor) return 0;
+    const u32 *v = osk_q_kv((OskQuestSys *)qs, KV_OUTFIT, actor, sleep_outfit ? 1u : 0u, 0);
+    return v ? *v : 0;
+}
+static int a_set_outfit(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 actor = sref(qs, c), outfit = aform(c, 0);
+    const int sleep = ab(c, 1, 0);
+    if (actor) {
+        u32 *v = osk_q_kv(qs, KV_OUTFIT, actor, sleep ? 1u : 0u, 1);
+        if (v) *v = outfit;
+        if (qs->wf.set_outfit) qs->wf.set_outfit(qs->wf.user, actor, outfit, sleep);
+    }
+    return done(c);
 }
 static int p_music_add(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -1731,8 +1772,6 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "RemoveAllItems", r_remove_all_items}, {"Actor", "EquipItem", a_equip_item},
     {"Actor", "UnequipItem", a_unequip_item}, {"Actor", "SetLookAt", a_set_look_at},
     {"Actor", "ClearLookAt", a_clear_look_at}, {"Actor", "SetHeadTracking", a_set_head_tracking},
-    {"ObjectReference", "PlayAnimationAndWait", p_anim_bool}, {"ObjectReference", "PlayAnimation", p_anim_bool},
-    {"ObjectReference", "PlayGamebryoAnimation", p_anim_bool}, {"Actor", "PlayIdle", p_anim_bool},
     {"Actor", "GetActorValue", a_get_av}, {"Actor", "SetActorValue", a_set_av}, {"Actor", "ModActorValue", a_mod_av},
     {"Actor", "DamageActorValue", a_damage_av}, {"Actor", "RestoreActorValue", a_restore_av},
     {"Actor", "GetBaseActorValue", a_get_base_av}, {"Actor", "ForceActorValue", a_force_av},
@@ -1762,7 +1801,7 @@ static const NativeDef kNatives[] = {
     {"Debug", "Notification", p_notification}, {"Debug", "MessageBox", p_messagebox},
     {"Message", "Show", p_message_show}, {"Message", "ShowAsHelpMessage", p_message_help},
     {"Message", "ResetHelpMessage", p_message_help_reset}, {"Game", "FadeOutGame", p_fade},
-    {"Sound", "Play", p_sound_play}, {"Sound", "PlayAndWait", p_sound_play_wait}, {"Sound", "StopInstance", p_fx},
+    {"Sound", "Play", p_sound_play}, {"Sound", "PlayAndWait", p_sound_play_wait}, {"Sound", "StopInstance", p_sound_stop},
     {"MusicType", "Add", p_music_add}, {"MusicType", "Remove", p_music_remove},
     {"ImageSpaceModifier", "Apply", p_imod_apply}, {"ImageSpaceModifier", "ApplyCrossFade", p_imod_xfade},
     {"ImageSpaceModifier", "PopTo", p_imod_popto}, {"ImageSpaceModifier", "Remove", p_imod_remove},
@@ -1773,14 +1812,12 @@ static const NativeDef kNatives[] = {
     {"Game", "ShowTitleSequenceMenu", p_titles_show}, {"Game", "HideTitleSequenceMenu", p_titles_hide}, {"Game", "StartTitleSequence", p_title},
     {"Game", "SetHudCartMode", p_cart_hud}, {"Game", "ShowFirstPersonGeometry", p_fp_geometry}, {"Game", "AddAchievement", p_ui},
     {"Game", "RequestAutoSave", p_ui}, {"Game", "RequestSave", p_ui}, {"Game", "PrecacheCharGen", p_ui},
-    {"Game", "PrecacheCharGenClear", p_ui}, {"Game", "SetInChargen", p_ui}, {"Game", "EnablePlayerControls", p_ui},
-    {"Game", "DisablePlayerControls", p_ui}, {"Game", "SetPlayerAIDriven", p_ui}, {"Game", "ForceFirstPerson", p_ui},
-    {"Game", "ForceThirdPerson", p_ui}, {"Game", "ShowRaceMenu", p_ui},
+    {"Game", "PrecacheCharGenClear", p_ui}, {"Game", "SetInChargen", p_ui},
     {"EffectShader", "Play", p_fx}, {"EffectShader", "Stop", p_fx}, {"VisualEffect", "Play", p_visual_play},
-    {"VisualEffect", "Stop", p_visual_stop}, {"ObjectReference", "AddToMap", p_fx}, {"Actor", "EvaluatePackage", p_fx},
-    {"Game", "SetSittingRotation", p_sit_turn}, {"Debug", "OpenUserLog", g_true}, {"Form", "RegisterForTrackedStatsEvent", p_ui},
+    {"VisualEffect", "Stop", p_visual_stop},
+    {"Game", "SetSittingRotation", p_sit_turn}, {"Debug", "OpenUserLog", g_true},
     {"ObjectReference", "SetDestroyed", p_fx}, {"ObjectReference", "SetMotionType", r_set_motion_type},
-    {"ObjectReference", "PushActorAway", p_fx}, {"Actor", "SetOutfit", p_fx}, {"Actor", "SetCrimeFaction", p_fx},
+    {"ObjectReference", "PushActorAway", r_push_actor_away}, {"Actor", "SetOutfit", a_set_outfit},
     {"ObjectReference", "GetEditorLocation", r_editor_location},
     {"ObjectReference", "AddDependentAnimatedObjectReference", p_anim_bool},
     {"ObjectReference", "RemoveDependentAnimatedObjectReference", p_anim_bool},

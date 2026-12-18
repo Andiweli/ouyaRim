@@ -122,7 +122,7 @@ static struct {
     f32 notice_t;
     struct { u32 ref; f32 remaining; } soul_trapped[MAX_SOUL_TRAPPED];
     u32 summon_spell, summon_npc;
-    f32 summon_remaining;
+    f32 summon_remaining, summon_fade_out; /* fSummonedCreatureFadeOutSeconds = 1.5 s */
     u32 bound_weapon;
     f32 bound_remaining;
     f32 detect_life_radius, detect_life_remaining;
@@ -319,6 +319,17 @@ int app_magic_consume_soul_trap(u32 ref) {
     return 0;
 }
 
+#define SUMMON_FADE_OUT_S 1.5f      /* fSummonedCreatureFadeOutSeconds (Skyrim.esm GMST) */
+#define SUMMON_FAMILIAR_NPC 0x000640B6u /* EncFamiliar fallback when MGEF assoc is 0 */
+
+int app_magic_summon_state(u32 *npc_out, f32 *rem_out, f32 *fade_out) {
+    if (!M.ok) return 0;
+    if (npc_out) *npc_out = M.summon_npc;
+    if (rem_out) *rem_out = M.summon_remaining;
+    if (fade_out) *fade_out = M.summon_fade_out;
+    return M.summon_npc != 0;
+}
+
 static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     (void)user;
     if (!e) return;
@@ -326,14 +337,15 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     case OSK_MSPEC_SUMMON:
         if (e->active) {
             M.summon_spell = e->spell;
-            M.summon_npc = e->assoc;
+            M.summon_npc = e->assoc ? e->assoc : SUMMON_FAMILIAR_NPC;
             M.summon_remaining = e->duration > 0.f ? e->duration : 60.f;
-            OSK_LOGI("magic: summon NPC %08x from spell %08x (%.0f s)", (unsigned)e->assoc, (unsigned)e->spell, (double)M.summon_remaining);
+            M.summon_fade_out = 0.f;
+            OSK_LOGI("magic: summon NPC %08x from spell %08x (%.0f s)", (unsigned)M.summon_npc, (unsigned)e->spell, (double)M.summon_remaining);
             magic_notice("Conjured creature summoned.");
         } else {
-            M.summon_spell = M.summon_npc = 0;
             M.summon_remaining = 0.f;
-            OSK_LOGI("magic: summon ended (spell %08x)", (unsigned)e->spell);
+            M.summon_fade_out = M.summon_npc ? SUMMON_FADE_OUT_S : 0.f;
+            OSK_LOGI("magic: summon fading out (spell %08x, %.1f s)", (unsigned)e->spell, (double)M.summon_fade_out);
             magic_notice("Conjured creature vanished.");
         }
         break;
@@ -875,7 +887,7 @@ void app_magic_new_game(u32 race) {
     M.race_spell = 0;
     memset(M.soul_trapped, 0, sizeof M.soul_trapped);
     M.summon_spell = M.summon_npc = M.bound_weapon = 0;
-    M.summon_remaining = M.bound_remaining = M.detect_life_remaining = 0.f;
+    M.summon_remaining = M.summon_fade_out = M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
     app_magic_set_race(race ? race : RACE_NORD);
     /* New Game (Helgen): start with both hands and the voice slot empty (never equip Unrelenting Force at level 1). */
@@ -1685,7 +1697,13 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     /* Tick Soul Trap & special timers */
     if (in.dt > 0.f) {
         if (M.notice_t > 0.f) M.notice_t = fmaxf(0.f, M.notice_t - in.dt);
-        if (M.summon_remaining > 0.f) M.summon_remaining = fmaxf(0.f, M.summon_remaining - in.dt);
+        if (M.summon_remaining > 0.f) {
+            M.summon_remaining = fmaxf(0.f, M.summon_remaining - in.dt);
+            if (M.summon_remaining <= 0.f && M.summon_npc && M.summon_fade_out <= 0.f) M.summon_fade_out = SUMMON_FADE_OUT_S;
+        } else if (M.summon_fade_out > 0.f) {
+            M.summon_fade_out = fmaxf(0.f, M.summon_fade_out - in.dt);
+            if (M.summon_fade_out <= 0.f) M.summon_spell = M.summon_npc = 0;
+        }
         if (M.bound_remaining > 0.f) M.bound_remaining = fmaxf(0.f, M.bound_remaining - in.dt);
         if (M.detect_life_remaining > 0.f) M.detect_life_remaining = fmaxf(0.f, M.detect_life_remaining - in.dt);
         for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
@@ -1935,7 +1953,7 @@ void app_magic_load(const OskSaveImage *img) {
     M.race_spell = 0;
     memset(M.soul_trapped, 0, sizeof M.soul_trapped);
     M.summon_spell = M.summon_npc = M.bound_weapon = 0;
-    M.summon_remaining = M.bound_remaining = M.detect_life_remaining = 0.f;
+    M.summon_remaining = M.summon_fade_out = M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
     app_magic_set_race(M.player_race ? M.player_race : RACE_NORD);
     /* Restore saved dynamic abilities & powers BEFORE restoring the voice slot so saved powers can re-equip cleanly. */
