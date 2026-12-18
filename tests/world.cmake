@@ -25,3 +25,5 @@ osk_add_test(test_world_sunmap world_sunmap_test.c LIBS osk_world)
 osk_add_test(test_world_fx_particles world_fx_particles_test.cpp LIBS osk_fx osk_asset osk_platform osk_core)
 # Tree LOD: disabled TREE refs (script state / resolved initial state) built as zero-area quads (world_landscape.c)
 osk_add_test(test_world_treelod world_treelod_test.cpp LIBS osk_world osk_asset)
+# Grass rules that read the world (water height rule, colour range, hoisted per-group z range); includes grass.c itself
+osk_add_test(test_world_grass world_grass_test.c LIBS osk_world osk_asset osk_platform osk_core)
