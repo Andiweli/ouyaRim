@@ -152,7 +152,11 @@ static void set_grounded(OskPlayer *p) {
         p->landed = 1;
         p->last_fall_height = gm_maxf(0, p->fall_peak_z - p->pos[2]);
         p->last_land_vz = p->vel[2];
-        if (p->settings && p->settings->jump_delay > 0.f && p->jump_cd < p->settings->jump_delay)
+        /* fJumpAnimDelay follows a jump's landing (or a real fall: higher than a stair step can take), not every
+         * step off a kerb or a stair edge, which used to lock the jump button for 0.75 s after walking down stairs */
+        const f32 step = p->settings && p->settings->step_height > 0.f ? p->settings->step_height : 40.f;
+        if ((p->in_jump || p->last_fall_height > 2.f * step) && p->settings && p->settings->jump_delay > 0.f &&
+            p->jump_cd < p->settings->jump_delay)
             p->jump_cd = p->settings->jump_delay;
     }
     p->grounded = 1;
@@ -495,10 +499,16 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         p->submersion = 0.f;
         p->underwater = 0;
     }
-    f32 bmax = s->breath_max > 0.f ? s->breath_max : 20.0f;
+    f32 bmax = s->breath_max > 0.f ? s->breath_max : OSK_SWIM_BREATH_BASE;
     if (p->underwater && !p->waterbreathing) {
         p->breath = gm_maxf(0.f, p->breath - dt);
-        if (p->breath <= 0.f) p->drown_damage += (s->drown_dps > 0.f ? s->drown_dps : 15.0f) * dt;
+        if (p->breath <= 0.f) {
+            /* Skyrim LE: fActorSwimBreathDamage (0.2) x maximum health per second, so drowning takes ~5 s at any
+             * level (a flat 15 HP/s killed a level-1 character in 7 s and a level-50 one in 30+ s) */
+            const f32 dps = p->health_max > 0.f ? OSK_SWIM_BREATH_DAMAGE * p->health_max
+                                                : (s->drown_dps > 0.f ? s->drown_dps : 15.0f);
+            p->drown_damage += dps * dt;
+        }
     } else {
         p->breath = gm_minf(bmax, p->breath + bmax * 0.5f * dt);
     }
@@ -511,8 +521,9 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     }
 
     /* safety net: the capsule axis is never below the heightfield */
-    f32 ground;
-    if (osk_collision_terrain_height(w, p->pos[0], p->pos[1], &ground, NULL) && p->pos[2] < ground - 2.0f) {
+    f32 ground; /* (not in land the game does not draw: a cave mouth or a city's sunken floor lies below it) */
+    if (osk_collision_terrain_height(w, p->pos[0], p->pos[1], &ground, NULL) && p->pos[2] < ground - 2.0f &&
+        !osk_collision_terrain_hole(w, p->pos[0], p->pos[1])) {
         p->pos[2] = ground + s->skin;
         set_grounded(p);
     }

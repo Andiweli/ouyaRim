@@ -8,6 +8,7 @@
 #include "core/profile.h"
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
+#include "core/neon_cmp.h"
 #define PHYS_NEON 1
 #endif
 #ifdef OSK_PHYS_DEBUG
@@ -100,6 +101,7 @@ static struct {
     u64 step_t0;              /* start timestamp of current osk_phys_step (for FIND_US budget) */
     const OskCollisionWorld *col;
     u32 frame_n;
+    u8 in_step;  /* inside the substep loop: make_room defers (a body integrated this substep must not be put to sleep) */
     u32 keybits[512];         /* 16384 bits: osk_phys_def's quick no */
 } P;
 
@@ -256,6 +258,10 @@ static void sleep_body(Body *b) {
 }
 /* Room for one more awake body: the one awake longest goes to sleep. */
 static void make_room(void) {
+    /* wake_with_contacts runs inside the substep loop: sleeping the oldest body there zeroed the velocity of a body
+     * that had already integrated this substep (x moved, v = 0, its own end-of-substep velocity pass skipped). The
+     * cap is enforced once the step is over instead (osk_phys_step: over-cap bodies sleep after their final pose). */
+    if (P.in_step) return;
     if (awake_count() < OSK_PHYS_AWAKE) return;
     Body *old = NULL;
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++)
@@ -720,12 +726,12 @@ static int find_contacts(Body *b, f32 dt) {
 #ifdef PHYS_NEON
             const float32x4_t X = vld1q_f32(sx4 + g), Y = vld1q_f32(sy4 + g), Z = vld1q_f32(sz4 + g);
             const float32x4_t s4 = vsubq_f32(vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(X, ct->n[0]), Y, ct->n[1]), Z, ct->n[2]), vdupq_n_f32(ct->d));
-            uint32x4_t m4 = vandq_u32(vcgeq_f32(s4, vdupq_n_f32(slo)), vcleq_f32(s4, vdupq_n_f32(shi)));
+            uint32x4_t m4 = vandq_u32(osk_vcgeq_f32(s4, vdupq_n_f32(slo)), osk_vcleq_f32(s4, vdupq_n_f32(shi)));
             const float32x4_t sl4 = vdupq_n_f32(slack);
             for (int e = 0; e < 3; e++) {
                 const float32x4_t d4 = vsubq_f32(vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(X, ct->e[e][0]), Y, ct->e[e][1]), Z, ct->e[e][2]),
                                                  vdupq_n_f32(ct->e[e][3]));
-                m4 = vandq_u32(m4, vcleq_f32(d4, sl4));
+                m4 = vandq_u32(m4, osk_vcleq_f32(d4, sl4));
             }
             const uint32x2_t m2 = vorr_u32(vget_low_u32(m4), vget_high_u32(m4));
             if (!(vget_lane_u32(m2, 0) | vget_lane_u32(m2, 1))) continue;
@@ -1327,6 +1333,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     } else {
         P.carry -= (f32)n * SUBSTEP;
     }
+    P.in_step = 1;
     for (u32 s = 0; s < n && n_awake; s++) {
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
             Body *b = &P.b[i];
@@ -1432,6 +1439,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
             if (ww > MAX_W * MAX_W) for (int k = 0; k < 3; k++) b->w[k] *= MAX_W / sqrtf(ww);
         }
     }
+    P.in_step = 0;
     /* rest */
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
         Body *b = &P.b[i];
@@ -1449,6 +1457,14 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         if (b->still > SLEEP_S || (b->age > 10.f && resting && vv < 30.f * 30.f) || b->age > 30.f) sleep_body(b);
         /* fell out of the world */
         if (b->x[2] < -60000.f) b->used = 0, b->awake = 0;
+    }
+    /* bodies woken mid-substep may have taken the count over the cap: the oldest sleep now, at their final pose */
+    while (awake_count() > OSK_PHYS_AWAKE) {
+        Body *old = NULL;
+        for (u32 i = 0; i < OSK_PHYS_SLOTS; i++)
+            if (P.b[i].used && P.b[i].awake && (!old || P.b[i].age > old->age)) old = &P.b[i];
+        if (!old) break;
+        sleep_body(old);
     }
     P.st.bodies = 0, P.st.awake = 0;
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) P.st.bodies += P.b[i].used, P.st.awake += P.b[i].used && P.b[i].awake;

@@ -90,6 +90,7 @@ typedef struct CellSlot {
                             * range (drawn at full size), RANGE_FO_BIT | fade_clock = fading out, else the W.fade_in_clock
                             * value (>= 2, 31 bits) its fade-in ramp started at */
     u32 ref_total;
+    u32 fr_frame;          /* T-FADERANGE: W.frame of the last build that judged this cell's fade ranges (0 = never) */
     u32 *ref_look;         /* n4 entries (inside soa): OskDrawItem.snow | osk_world_shade_lookup << 8 of the ref; NULL = no ref of the cell has any */
     u32 pvs_gen, pvs_bit;  /* T-PVS: first bit of this cell's refs, valid while pvs_gen == PV.gen (bit NONE = no data) */
     u8 has_emit;           /* some unbatched ref is in the external-emittance table (world_emit.c) */
@@ -97,6 +98,7 @@ typedef struct CellSlot {
     u32 drawn_frame;
     u8 reentered;
     double lod_cov_time;    /* simulation time when drawn detail first became drawable */
+    double lod_fade_time;   /* simulation time of lod_fade_frame (the .bto overlap window counts from it) */
     double lod_ready_time;  /* T-BLOTCH: simulation time when the cell was first ready and drawn */
     u32 lod_ready_frame;    /* T-BLOTCH: W.frame + 1 then (0 = not ready and drawn now) */
     u32 lod_fade_frame;     /* W.frame + 1 when structural meshes became drawable (atomic tree/obj cross-fade start) */
@@ -148,6 +150,8 @@ typedef struct WorldState {
     f32 sim_dt;
     u32 fade_clock;         /* range fade-out clock: + min(dt / 2, 0.1) * 65536 per update (Skyrim's fade-out step) */
     u32 fade_in_clock;      /* range fade-in clock: + min(dt / fFadeInTime 1.2, 0.1) * 65536 per update */
+    u32 dfade_clock;        /* T-S1 detail / LOD cross-fade clock: + min(dt / (fade_frames / 30 Hz), 0.1) * 65536 per update */
+    u32 dfade_ring[512];    /* dfade_clock at each stamp (W.frame + 1) & 511: fade progress from a frame stamp, in time */
     f32 due_at[2];          /* exterior_due: camera xy of the last streaming update (reset on every open) */
     int initialized;
     WorldIdx widx[WIDX_MAX];
@@ -217,6 +221,8 @@ typedef struct WorldState {
     u32 room_count, portal_count;
     int room_cull; /* the rooms are joined up, so they can hide each other */
     int room_vis_ok; /* 1 when room_visible holds a valid cull set for the current frame */
+    u32 room_cache_frame;   /* W.frame + 1 of the last rooms_update traversal (0 = none) */
+    f32 room_cache_in[19];  /* its camera + view-projection: a second call with the same inputs reuses the result */
     f32 room_volume[OSK_WORLD_MAX_ROOMS];
     u32 room_form[OSK_WORLD_MAX_ROOMS];
     f32 room_obb[OSK_WORLD_MAX_ROOMS][16]; /* centre[3], axis/len^2 x3 (9), half[3], pad */
@@ -302,6 +308,26 @@ static void dw_clear(void);
 
 /* ---------------- helpers ---------------- */
 static inline s32 floor_div_cell(f32 v) { return (s32)floorf(v / OSK_CELL_SIZE); }
+/* T-GRIDHYST: the cell of coordinate v, held at the retained grid centre c while v is within lim of that centre
+ * cell's middle (lim <= 0: plain floor_div_cell). */
+static inline s32 hyst_cell(f32 v, s32 c, f32 lim) {
+    if (lim > 0.0f && fabsf(v - ((f32)c + 0.5f) * OSK_CELL_SIZE) < lim) return c;
+    return floor_div_cell(v);
+}
+
+/* T-S1 fade progress (0..65536 = done) since the frame stamp `stamp` (W.frame + 1 when the fade began), measured on the
+ * time clock dfade_clock rather than in frames: fade_frames is the length at 30 Hz, so at 20 fps a fade no longer
+ * takes 50 % longer (and at 60 fps half as long). Older than the ring: done. */
+static inline u32 dfade_progress(u32 stamp) {
+    if (W.frame + 1u - stamp >= 511u) return 65536u;
+    const u32 p = W.dfade_clock - W.dfade_ring[stamp & 511u];
+    return p > 65536u ? 65536u : p;
+}
+/* fade parameter t in (0, 1] matching the frame-based (age + 1) / (fade_frames + 1) exactly at 30 Hz */
+static inline f32 dfade_t(u32 p) {
+    const f32 n = (f32)W.cfg.fade_frames;
+    return ((f32)p * (1.0f / 65536.0f) * n + 1.0f) / (n + 1.0f);
+}
 static inline s32 align_down(s32 v, s32 a) { return v & ~(a - 1); }
 
 static u32 grid_entry(s32 gx, s32 gy) {
@@ -440,6 +466,7 @@ static void free_detail_memory(CellSlot *s) {
     s->occ_hid = NULL;
     s->occ_terr = -1;
     s->ref_total = s->occ_first = s->occ_count = 0;
+    s->fr_frame = 0;
     memset(&s->info, 0, sizeof s->info);
 }
 
@@ -1082,9 +1109,9 @@ u8 w_cell_lod_fade(s32 x, s32 y) {
     const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
     if (W.cfg.lod_cell_hide ? s->lod_cov : (s->cstate == C_READY)) return 255u;
     if (W.cfg.fade_frames && s->lod_fade_frame && W.frame - W.open_frame >= W.cfg.fade_grace_frames) {
-        u32 age = W.frame + 1u - s->lod_fade_frame;
-        if (age < W.cfg.fade_frames) {
-            f32 t = (f32)(age + 1u) / (f32)(W.cfg.fade_frames + 1u);
+        const u32 p = dfade_progress(s->lod_fade_frame);
+        if (p < 65536u) {
+            f32 t = dfade_t(p);
             f32 k = (1.0f - t) * (1.0f - t); /* exact complement of incoming ease-out 1-(1-t)^2! */
             u32 a = (u32)(k * 253.0f + 1.5f);
             if (a > 254u) a = 254u;
@@ -1466,14 +1493,16 @@ static void lod_cover_update(void) {
         if (!s->lod_fade_frame && W.frame + 1u >= s->lod_ready_frame + 3u &&
             (cell_meshes_drawable(s) || age >= W.cfg.lod_cover_timeout * (cell_waits_visible(s) ? 5.0 : 1.0))) {
             s->lod_fade_frame = W.frame + 1u;
+            s->lod_fade_time = W.lod_sim_time;
         }
-        if (!s->lod_cov && s->lod_fade_frame &&
-            (!use_fade || W.frame + 1u >= s->lod_fade_frame + W.cfg.fade_frames)) {
+        if (!s->lod_cov && s->lod_fade_frame && (!use_fade || dfade_progress(s->lod_fade_frame) >= 65536u)) {
             s->lod_cov = 1;
             s->lod_cov_time = W.lod_sim_time;
         }
+        /* The .bto overlap window (fFadeInTime 1.2 s) runs from the handoff start, concurrently with the cross-fade:
+         * counting it from lod_cov (= after the fade finished) kept object LOD over finished detail for fade + 1.2 s. */
         s->lod_object_cov = s->lod_cov &&
-            W.lod_sim_time - s->lod_cov_time + 1e-6 >= W.cfg.lod_object_delay;
+            W.lod_sim_time - s->lod_fade_time + 1e-6 >= W.cfg.lod_object_delay;
         cov += s->lod_cov;
         streaming += !s->lod_cov;
     }
@@ -1508,14 +1537,17 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     W.lod_sim_time += W.sim_dt;
     W.fade_clock += (u32)(fminf(W.sim_dt * 0.5f, 0.1f) * 65536.0f + 0.5f);
     W.fade_in_clock += osk_fade_clock_step(W.sim_dt, 1.2f); /* fFadeInTime */
+    if (W.cfg.fade_frames) W.dfade_clock += osk_fade_clock_step(W.sim_dt, (f32)W.cfg.fade_frames * (1.0f / 30.0f));
     u64 t0 = oskshim_time_us();
     W.frame++;
+    W.dfade_ring[(W.frame + 1u) & 511u] = W.dfade_clock;
     memcpy(W.cam, cam_pos, sizeof W.cam);
     if (W.mode == MODE_INTERIOR) {
         CellSlot *s = &W.cells[W.interior_slot];
         if (s->used && s->cstate == C_NONE) request_detail(W.interior_slot, 1000.0f);
     } else if (W.mode == MODE_EXTERIOR && exterior_due(cam_pos)) {
         s32 cx = floor_div_cell(cam_pos[0]), cy = floor_div_cell(cam_pos[1]);
+        f32 hlim = 0.0f; /* > 0: the hysteresis band the predicted cells below are held to as well */
         /* T-GRIDHYST (clean-room behaviour report: Skyrim keeps its loaded-grid centre until the camera is a full cell
          * (5x5 grid) / 0.75 cell (3x3 grid) from the centre cell's middle on X or Y, i.e. 2048 / 1024 units past the
          * edge; before, the detail / terrain squares followed the camera cell at once, so a path along a cell edge
@@ -1532,6 +1564,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
                 W.grid_valid = 1;
             }
             cx = W.gcx, cy = W.gcy;
+            hlim = lim;
         }
         /* T-FLICKER: the prediction uses a smoothed velocity so frame-to-frame speed changes do not flip squares */
         if (cam_vel) {
@@ -1549,7 +1582,10 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         f32 vox = vx * W.cfg.prefetch_seconds, voy = vy * W.cfg.prefetch_seconds;
         f32 vol = sqrtf(vox * vox + voy * voy);
         if (vol > maxl) vox *= maxl / vol, voy *= maxl / vol;
-        s32 vpx = floor_div_cell(cam_pos[0] + vox), vpy = floor_div_cell(cam_pos[1] + voy);
+        /* T-GRIDHYST: a predicted point still inside the retained centre's band maps to that centre, not to the raw
+         * cell under it: standing (or idling) next to a border used to put wd_draw_p on the camera's raw cell, which
+         * re-loaded and re-drew the far row on every crossing and undid the hysteresis above. */
+        s32 vpx = hyst_cell(cam_pos[0] + vox, cx, hlim), vpy = hyst_cell(cam_pos[1] + voy, cy, hlim);
 
         f32 psec = W.cfg.preload_seconds > W.cfg.prefetch_seconds ? W.cfg.preload_seconds : W.cfg.prefetch_seconds;
         f32 pmaxl = (W.cfg.preload_max_cells > W.cfg.prefetch_max_cells ? W.cfg.preload_max_cells : W.cfg.prefetch_max_cells) * OSK_CELL_SIZE;
@@ -1565,7 +1601,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         }
         f32 ol = sqrtf(ox * ox + oy * oy);
         if (ol > pmaxl) ox *= pmaxl / ol, oy *= pmaxl / ol;
-        s32 px = floor_div_cell(cam_pos[0] + ox), py = floor_div_cell(cam_pos[1] + oy);
+        s32 px = hyst_cell(cam_pos[0] + ox, cx, hlim), py = hyst_cell(cam_pos[1] + oy, cy, hlim);
         f32 dirx = vl > 1.0f ? vx / vl : W.look_fwd[0], diry = vl > 1.0f ? vy / vl : W.look_fwd[1];
         W.cx = cx, W.cy = cy, W.px = vpx, W.py = vpy;
         s32 rd = (s32)W.cfg.detail_radius, rt = (s32)W.cfg.terrain_radius, hy = (s32)W.cfg.hysteresis;
@@ -1781,6 +1817,7 @@ static void build_rooms(u32 idx) {
     CellSlot *s = &W.cells[idx];
     const OskWorldCell *c = &s->info;
     W.room_count = W.portal_count = 0;
+    W.room_cache_frame = 0;
     W.room_cull = W.room_vis_ok = 0;
     W.room_visible = 0;
     if (!c->prim_count) {
@@ -1954,10 +1991,21 @@ static int project_obb_rect(const f32 v[8][3], const f32 obb[16], const f32 cam[
 static int rooms_update(const f32 cam[3], const f32 vp[16]) {
     if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull || !vp) {
         W.room_vis_ok = 0;
+        W.room_cache_frame = 0;
         return 0;
     }
-    u8 queue[256];
-    u32 qh = 0, qt = 0;
+    /* build_draws and the light pick both ask in the same frame with the same view: traverse once */
+    if (W.room_cache_frame == W.frame + 1u && !memcmp(W.room_cache_in, cam, 3 * sizeof(f32)) &&
+        !memcmp(W.room_cache_in + 3, vp, 16 * sizeof(f32)))
+        return W.room_vis_ok;
+    W.room_cache_frame = W.frame + 1u;
+    memcpy(W.room_cache_in, cam, 3 * sizeof(f32));
+    memcpy(W.room_cache_in + 3, vp, 16 * sizeof(f32));
+    /* Ring queue: `queued` keeps a room in it at most once, so <= 64 entries are ever pending. The old linear 256-slot
+     * queue stopped propagating a widened scissor once 256 pushes had happened (rooms behind wrongly culled). */
+    u8 queue[OSK_WORLD_MAX_ROOMS];
+#define RQ_PUSH(x) (queue[qt++ & (OSK_WORLD_MAX_ROOMS - 1u)] = (u8)(x))
+    u32 qh = 0, qt = 0, pops = 0;
     u64 vis = 0, queued = 0;
     f32 rect[OSK_WORLD_MAX_ROOMS][4];
     for (u32 r = 0; r < W.room_count; r++)
@@ -1965,14 +2013,14 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
             vis |= (u64)1 << r;
             queued |= (u64)1 << r;
             rect[r][0] = -1.f; rect[r][1] = -1.f; rect[r][2] = 1.f; rect[r][3] = 1.f;
-            queue[qt++] = (u8)r;
+            RQ_PUSH(r);
         }
     if (!qt) {
         W.room_vis_ok = 0;
         return 0;
     }
-    while (qh < qt) {
-        u32 r = queue[qh++];
+    while (qh != qt && pops++ < 64u * OSK_WORLD_MAX_ROOMS) { /* rects only grow (by > 1e-3): bounded anyway */
+        u32 r = queue[qh++ & (OSK_WORLD_MAX_ROOMS - 1u)];
         queued &= ~((u64)1 << r);
         const f32 cur[4] = {rect[r][0], rect[r][1], rect[r][2], rect[r][3]};
         /* XLRM room links (open doorway/seam without explicit portal): narrow by target room OBB. */
@@ -1984,16 +2032,17 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
             if (!(vis >> o & 1u)) {
                 vis |= (u64)1 << o;
                 rect[o][0] = nr[0]; rect[o][1] = nr[1]; rect[o][2] = nr[2]; rect[o][3] = nr[3];
-                if (qt < OSK_ARRAY_COUNT(queue)) { queued |= (u64)1 << o; queue[qt++] = (u8)o; }
+                queued |= (u64)1 << o;
+                RQ_PUSH(o);
             } else {
                 int grew = 0;
                 if (nr[0] < rect[o][0] - 1e-3f) { rect[o][0] = nr[0]; grew = 1; }
                 if (nr[1] < rect[o][1] - 1e-3f) { rect[o][1] = nr[1]; grew = 1; }
                 if (nr[2] > rect[o][2] + 1e-3f) { rect[o][2] = nr[2]; grew = 1; }
                 if (nr[3] > rect[o][3] + 1e-3f) { rect[o][3] = nr[3]; grew = 1; }
-                if (grew && !(queued >> o & 1u) && qt < OSK_ARRAY_COUNT(queue)) {
+                if (grew && !(queued >> o & 1u)) {
                     queued |= (u64)1 << o;
-                    queue[qt++] = (u8)o;
+                    RQ_PUSH(o);
                 }
             }
         }
@@ -2007,20 +2056,22 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
             if (!(vis >> other & 1u)) {
                 vis |= (u64)1 << other;
                 rect[other][0] = nr[0]; rect[other][1] = nr[1]; rect[other][2] = nr[2]; rect[other][3] = nr[3];
-                if (qt < OSK_ARRAY_COUNT(queue)) { queued |= (u64)1 << other; queue[qt++] = (u8)other; }
+                queued |= (u64)1 << other;
+                RQ_PUSH(other);
             } else {
                 int grew = 0;
                 if (nr[0] < rect[other][0] - 1e-3f) { rect[other][0] = nr[0]; grew = 1; }
                 if (nr[1] < rect[other][1] - 1e-3f) { rect[other][1] = nr[1]; grew = 1; }
                 if (nr[2] > rect[other][2] + 1e-3f) { rect[other][2] = nr[2]; grew = 1; }
                 if (nr[3] > rect[other][3] + 1e-3f) { rect[other][3] = nr[3]; grew = 1; }
-                if (grew && !(queued >> other & 1u) && qt < OSK_ARRAY_COUNT(queue)) {
+                if (grew && !(queued >> other & 1u)) {
                     queued |= (u64)1 << other;
-                    queue[qt++] = (u8)other;
+                    RQ_PUSH(other);
                 }
             }
         }
     }
+#undef RQ_PUSH
     W.room_visible = vis;
     W.room_vis_ok = 1;
     return 1;
@@ -2068,6 +2119,17 @@ static u32 land_hide_mask(s32 gx, s32 gy) {
     for (u32 i = 0; i < LH.n; i++)
         if (LH.e[LH.first + i].grid_x == gx && LH.e[LH.first + i].grid_y == gy) return LH.e[LH.first + i].quads;
     return 0;
+}
+
+int osk_world_land_hole(void *user, f32 x, f32 y) {
+    (void)user;
+    if (!W.initialized || W.mode != MODE_EXTERIOR || !LH.count) return 0;
+    const s32 gx = floor_div_cell(x), gy = floor_div_cell(y);
+    const u32 m = land_hide_mask(gx, gy);
+    if (!m) return 0;
+    const f32 hs = OSK_CELL_SIZE * 0.5f;
+    const u32 q = (x - (f32)gx * OSK_CELL_SIZE >= hs ? 1u : 0u) | (y - (f32)gy * OSK_CELL_SIZE >= hs ? 2u : 0u);
+    return (m >> q) & 1u;
 }
 
 static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pass, const f32 *world) {
@@ -2317,9 +2379,9 @@ static u8 fade_alpha(CellSlot *s, u32 i, u32 mi) {
         }
     }
     if (*rf == 1u || s->sr[i] > W.cfg.fade_max_radius) return 0;
-    u32 age = W.frame + 1u - *rf;
-    if (age >= W.cfg.fade_frames) return 0;
-    f32 t = (f32)(age + 1u) / (f32)(W.cfg.fade_frames + 1u);
+    const u32 p = dfade_progress(*rf);
+    if (p >= 65536u) return 0;
+    f32 t = dfade_t(p);
     f32 k = 1.0f - (1.0f - t) * (1.0f - t); /* ease-out dither dissolve */
     u32 a = (u32)(k * 253.0f + 1.5f);
     if (a > 254u) a = 254u;
@@ -3083,6 +3145,9 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     WO.neon_ready = 0;
     if (++WO.build == 0) WO.build = 1;
     int occ_neon = W.mode == MODE_EXTERIOR && WO.neon_on && !WO.off && (WO.nm_mesh_count || WO.nm_terr_count) && WO.cand;
+    /* T-CORE3 -> T-NEON2 switch: the async job rasterises into the same occ_neon buffers on its own thread. While one
+     * is still in flight the same-frame test stays off (nothing here waits for it); its result is dropped. */
+    if (occ_neon && OA.buf && osk_occ_async_poll() < 0) occ_neon = 0;
     int occ_box = !occ_neon && W.mode == MODE_EXTERIOR && WO.box_count && !WO.off && W.cfg.occlusion_enabled && WO.cand;
     if (v->local_map) occ_neon = occ_box = 0;
     int occ_on = occ_neon || occ_box;
@@ -3178,6 +3243,13 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             } else {
                 st->cells_inside += c == OSK_CULL_IN;
                 cp.test_planes = c == OSK_CULL_IN ? 0 : 6;
+                /* T-FADERANGE stale reset (Skyrim drops a fade state not updated for 20 frames): a cell out of view
+                 * for longer comes back judged afresh (0 = no fade-in / fade-out), not resuming a ramp from long ago
+                 * or fading out refs that were last seen in range. */
+                if (fr_on) {
+                    if (s->fr_frame && W.frame - s->fr_frame > 20u) memset(s->range_in, 0, (size_t)s->n4 * sizeof(u32));
+                    s->fr_frame = W.frame;
+                }
                 /* O1 static batches: draw resident batches; a batch that is not drawable yet (loading) hides its
                  * refs like any loading mesh, a failed one falls back to its refs. */
                 u32 any_fallback = 0;
@@ -3540,6 +3612,7 @@ void osk_world_close(void) {
     W.grid = NULL;
     W.entry_slot = NULL;
     W.room_count = W.portal_count = 0;
+    W.room_cache_frame = 0;
     W.room_cull = W.room_vis_ok = 0;
     W.room_visible = 0;
     W.mode = MODE_CLOSED;
@@ -3822,6 +3895,7 @@ OskResult osk_world_open_interior(u32 cell_form_id) {
     W.interior_form = cell_form_id;
     W.terrain_world = 0;
     W.room_count = W.portal_count = 0;
+    W.room_cache_frame = 0;
     u32 idx = slot_alloc();
     if (idx == NONE) return OSK_ERR_GENERIC;
     W.interior_slot = idx;
@@ -4181,7 +4255,9 @@ const OskDoorLink *osk_world_pick_door(const f32 o[3], const f32 d[3], f32 reach
             const OskDoorLink *l = &c->doors[k];
             if (l->ref_index >= c->ref_count || (l->flags & OSK_DOORLINK_DEST_UNRESOLVED)) continue;
             const OskCellRef *r = &c->refs[l->ref_index];
-            if (r->flags & OSK_REFF_DISABLED) continue;
+            /* the live enable state (Enable()/Disable(), enable parents, opposite-of-parent), not the plugin flag; the
+             * static flag still applies when the enable tracker has no state for this cell */
+            if (we_cand(i + 1u) ? we_ref_off(i + 1u, l->ref_index) : (r->flags & OSK_REFF_DISABLED) != 0) continue;
             f32 rad = door_radius(r);
             f32 v[3] = {r->sphere[0] - o[0], r->sphere[1] - o[1], r->sphere[2] - o[2]};
             f32 t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
@@ -4322,6 +4398,8 @@ static struct {
         u32 form;
         f32 pos[3], rot[3];
         u8 found, tried, snow;
+        u8 dead;        /* dropped: kept in place (the render thread may still read world[]) until reclaimed */
+        u32 dead_frame; /* W.frame it was dropped at */
         u64 key;
         OskResMesh mesh;
         f32 scale, center[3], radius; /* placement scale, sphere centre in the ref's local frame (unscaled), radius */
@@ -4333,9 +4411,14 @@ static struct {
 static int wm_hidden(const OskCellRef *r) {
     if (!WM.n || !(r->flags & OSK_REFF_PERSISTENT)) return 0;
     for (u32 i = 0; i < WM.n; i++)
-        if (WM.e[i].found && WM.e[i].form == r->form_id) return 1;
+        if (WM.e[i].found && !WM.e[i].dead && WM.e[i].form == r->form_id) return 1;
     return 0;
 }
+
+/* T-RT: a dropped moved-ref / door entry is not swap-deleted while a submitted draw list may still point at its world[]
+ * matrices (the render thread draws the last build while the game thread runs the next frame): it is tombstoned and
+ * its slot (and mesh reference) reclaimed two updates later, or at once without a render thread. */
+static inline int rt_reclaimable(u32 dead_frame) { return !g_osk_render_sync || W.frame - dead_frame >= 2u; }
 
 static void wm_matrix(const f32 pos[3], const f32 rot[3], f32 scale, f32 out[12]) {
     f32 cx = cosf(rot[0]), sx = sinf(rot[0]), cy = cosf(rot[1]), sy = sinf(rot[1]), cz = cosf(rot[2]), sz = sinf(rot[2]);
@@ -4355,6 +4438,7 @@ static void wm_matrix(const f32 pos[3], const f32 rot[3], f32 scale, f32 out[12]
 static void wm_resolve(void) {
     int want = 0;
     for (u32 i = 0; i < WM.n; i++) {
+        if (WM.e[i].dead) continue;
         want |= !WM.e[i].found;
         if (!WM.e[i].tried) {
             WM.e[i].tried = 1;
@@ -4372,7 +4456,7 @@ static void wm_resolve(void) {
             const OskCellRef *r = &s->refs[j];
             if (!(r->flags & OSK_REFF_PERSISTENT) || r->mesh_index >= h->mesh_count || !keys[r->mesh_index]) continue;
             for (u32 i = 0; i < WM.n; i++) {
-                if (WM.e[i].found || WM.e[i].form != r->form_id) continue;
+                if (WM.e[i].found || WM.e[i].dead || WM.e[i].form != r->form_id) continue;
                 f32 sc = r->scale > 0.f ? r->scale : 1.f, d[3] = {r->sphere[0] - r->pos[0], r->sphere[1] - r->pos[1], r->sphere[2] - r->pos[2]};
                 for (int a = 0; a < 3; a++) /* local = M^T d / s^2 (M = s R) */
                     WM.e[i].center[a] = (r->world[a] * d[0] + r->world[4 + a] * d[1] + r->world[8 + a] * d[2]) / (sc * sc);
@@ -4390,22 +4474,38 @@ static void wm_resolve(void) {
     }
 }
 
+static void wm_reclaim(u32 i) {
+    if (WM.e[i].mesh) osk_res_release(WM.e[i].mesh);
+    memset(&WM.e[i], 0, sizeof WM.e[0]);
+}
+
 void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count) {
     if (count > WM_MAX) count = WM_MAX;
-    for (u32 i = 0; i < WM.n;) { /* drop entries no longer listed */
+    for (u32 i = 0; i < WM.n; i++) { /* drop entries no longer listed (tombstone, see rt_reclaimable) */
+        if (WM.e[i].dead) continue;
         u32 k = 0;
         while (k < count && refs[k].form_id != WM.e[i].form) k++;
-        if (k < count) { i++; continue; }
-        if (WM.e[i].mesh) osk_res_release(WM.e[i].mesh);
-        WM.e[i] = WM.e[--WM.n];
+        if (k < count) continue;
+        WM.e[i].dead = 1;
+        WM.e[i].found = 0;
+        WM.e[i].dead_frame = W.frame;
     }
+    while (WM.n && WM.e[WM.n - 1].dead && rt_reclaimable(WM.e[WM.n - 1].dead_frame)) wm_reclaim(--WM.n);
     for (u32 k = 0; k < count; k++) {
         u32 i = 0;
-        while (i < WM.n && WM.e[i].form != refs[k].form_id) i++;
+        while (i < WM.n && (WM.e[i].dead || WM.e[i].form != refs[k].form_id)) i++;
         if (i == WM.n) {
-            if (WM.n >= WM_MAX) break;
-            memset(&WM.e[WM.n], 0, sizeof WM.e[0]);
-            WM.e[WM.n++].form = refs[k].form_id;
+            u32 f = 0; /* a reclaimable tombstone first, else a new slot */
+            while (f < WM.n && !(WM.e[f].dead && rt_reclaimable(WM.e[f].dead_frame))) f++;
+            if (f < WM.n) {
+                wm_reclaim(f);
+                i = f;
+            } else {
+                if (WM.n >= WM_MAX) break;
+                memset(&WM.e[WM.n], 0, sizeof WM.e[0]);
+                WM.n++;
+            }
+            WM.e[i].form = refs[k].form_id;
         }
         memcpy(WM.e[i].pos, refs[k].pos, sizeof WM.e[i].pos);
         memcpy(WM.e[i].rot, refs[k].rot, sizeof WM.e[i].rot);
@@ -4416,7 +4516,7 @@ static void wm_emit(const OskFrameView *v, OskDrawList *out) {
     if (!WM.n) return;
     wm_resolve();
     for (u32 i = 0; i < WM.n; i++) {
-        if (!WM.e[i].found) continue;
+        if (!WM.e[i].found || WM.e[i].dead) continue;
         f32 *m = WM.e[i].world[W.mtx_flip];
         wm_matrix(WM.e[i].pos, WM.e[i].rot, WM.e[i].scale, m);
         f32 c[3];
@@ -4515,6 +4615,8 @@ static struct {
     struct {
         u32 form, parts, look;
         u8 ready;
+        u8 dead;        /* dropped: tombstoned until rt_reclaimable (render thread may read world[]) */
+        u32 dead_frame;
         OskResMesh mesh[OSK_WORLD_DOOR_PARTS];
         f32 sphere[OSK_WORLD_DOOR_PARTS][4];
         f32 at[OSK_WORLD_DOOR_PARTS][12];
@@ -4525,7 +4627,7 @@ static struct {
 static int dw_hidden(const OskCellRef *r) {
     if (!DW.n || !((r->flags & OSK_REFF_DOOR) || DW.walls)) return 0;
     for (u32 i = 0; i < DW.n; i++)
-        if (DW.e[i].form == r->form_id) return DW.e[i].ready;
+        if (!DW.e[i].dead && DW.e[i].form == r->form_id) return DW.e[i].ready;
     return 0;
 }
 static void dw_drop(u32 i) {
@@ -4535,20 +4637,31 @@ static void dw_drop(u32 i) {
 }
 void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
     if (count > OSK_WORLD_DOORS) count = OSK_WORLD_DOORS;
-    for (u32 i = 0; i < DW.n;) {
+    for (u32 i = 0; i < DW.n; i++) { /* tombstone dropped doors (see rt_reclaimable) */
+        if (DW.e[i].dead) continue;
         u32 k = 0;
         while (k < count && d[k].form_id != DW.e[i].form) k++;
-        if (k < count) { i++; continue; }
-        dw_drop(i);
-        if (i != --DW.n) DW.e[i] = DW.e[DW.n], memset(&DW.e[DW.n], 0, sizeof DW.e[0]);
+        if (k < count) continue;
+        DW.e[i].dead = 1;
+        DW.e[i].ready = 0;
+        DW.e[i].dead_frame = W.frame;
     }
+    while (DW.n && DW.e[DW.n - 1].dead && rt_reclaimable(DW.e[DW.n - 1].dead_frame)) dw_drop(--DW.n);
     DW.walls = 0;
     for (u32 k = 0; k < count; k++) {
         u32 i = 0;
         DW.walls += d[k].wall;
-        while (i < DW.n && DW.e[i].form != d[k].form_id) i++;
+        while (i < DW.n && (DW.e[i].dead || DW.e[i].form != d[k].form_id)) i++;
         if (i == DW.n) {
-            DW.n++;
+            u32 f = 0;
+            while (f < DW.n && !(DW.e[f].dead && rt_reclaimable(DW.e[f].dead_frame))) f++;
+            if (f < DW.n) {
+                dw_drop(f);
+                i = f;
+            } else {
+                if (DW.n >= OSK_WORLD_DOORS) break;
+                DW.n++;
+            }
             DW.e[i].form = d[k].form_id;
             DW.e[i].parts = d[k].parts < OSK_WORLD_DOOR_PARTS ? d[k].parts : OSK_WORLD_DOOR_PARTS;
             DW.e[i].look = (u32)osk_world_snow_lookup(d[k].base_form_id) | osk_world_shade_lookup(d[k].form_id) << 8;
@@ -4562,6 +4675,7 @@ void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
 }
 static void dw_emit(const OskFrameView *v, OskDrawList *out) {
     for (u32 i = 0; i < DW.n; i++) {
+        if (DW.e[i].dead) continue;
         u8 ready = 1;
         memcpy(DW.e[i].world[W.mtx_flip], DW.e[i].at, sizeof DW.e[i].at);
         for (u32 p = 0; p < DW.e[i].parts; p++) ready &= DW.e[i].mesh[p] && osk_res_mesh_gpu(DW.e[i].mesh[p]);
@@ -4586,8 +4700,8 @@ static const OskOccTerrainCell *sunmap_find_terr(u32 tw, s32 gx, s32 gy) {
         u32 mid = lo + (hi - lo) / 2u;
         const OskOccTerrainCell *tc = &WO.nm_terr[mid];
         int cmp = (tc->world_form_id < tw) ? -1 : (tc->world_form_id > tw) ? 1
-                  : (tc->grid_x < gx) ? -1 : (tc->grid_x > gx) ? 1
-                  : (tc->grid_y < gy) ? -1 : (tc->grid_y > gy) ? 1 : 0;
+                  : (tc->grid_y < gy) ? -1 : (tc->grid_y > gy) ? 1 /* OSOM is sorted (world, grid_y, grid_x) */
+                  : (tc->grid_x < gx) ? -1 : (tc->grid_x > gx) ? 1 : 0;
         if (cmp < 0) lo = mid + 1u;
         else hi = mid;
     }
@@ -4603,7 +4717,7 @@ void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *
         for (u32 i = 0; i < size * size; i++) h_terr[i] = h_canopy[i] = 0.0f;
         return;
     }
-    const u32 tw = W.terrain_world;
+    const u32 tw = W.terrain_world ? W.terrain_world : W.world_form; /* same key as cell_load's occ_terr lookup */
     const f32 span = (f32)size * step;
     const s32 gx0 = floor_div_cell(origin_x);
     const s32 gy0 = floor_div_cell(origin_y);
@@ -4676,7 +4790,9 @@ void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *
         const CellSlot *s = &W.cells[ci];
         if (!s->used || s->cstate != C_READY || !s->nren) continue;
         const u8 *hid = we_mask(ci + 1u);
-        for (u32 i = 0; i < s->nren; i++) {
+        /* The SoA is [unbatched | pad][batched | pad] (n4 entries): i < nren read pad slots and missed the batched
+         * tail. Pad slots carry OSK_CULL_PAD_RADIUS, rejected by the size test below. */
+        for (u32 i = 0; i < s->n4; i++) {
             const f32 sr = s->sr[i];
             if (sr < 1400.0f) continue; /* only colossal mountain/citadel-scale landmarks (local towers/walls use EVSM) */
             const u32 ri = s->ref_src[i];
@@ -4752,7 +4868,10 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
 
     for (u32 ci = 0; ci < W.max_cells; ci++) {
         const CellSlot *s = &W.cells[ci];
-        if (!s->used || s->cstate != C_READY || !s->nren) continue;
+        if (!s->used) continue;
+        /* Terrain-only cells (no OSKC detail loaded: the outer terrain ring) still put their ground in the shadow map,
+         * or EVSM compared casters against cleared depth there (a hard shadow edge where the detail ring ends). */
+        if (s->cstate != C_READY || !s->nren) goto terrain;
         /* Fast light-space AABB reject for the whole cell */
         const f32 cc[3] = {0.5f * (s->bmin[0] + s->bmax[0]) - cen[0],
                            0.5f * (s->bmin[1] + s->bmax[1]) - cen[1],
@@ -4762,10 +4881,10 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
                            0.5f * (s->bmax[2] - s->bmin[2])};
         const f32 clx = R[0] * cc[0] + R[1] * cc[1] + R[2] * cc[2];
         const f32 er = aR[0] * he[0] + aR[1] * he[1] + aR[2] * he[2];
-        if (fabsf(clx) > rad + er) continue;
+        if (fabsf(clx) > rad + er) goto terrain;
         const f32 cly = U[0] * cc[0] + U[1] * cc[1] + U[2] * cc[2];
         const f32 eu = aU[0] * he[0] + aU[1] * he[1] + aU[2] * he[2];
-        if (fabsf(cly) > rad + eu) continue;
+        if (fabsf(cly) > rad + eu) goto terrain;
 
         u32 any_fallback = 0;
         for (u32 b = 0; b < s->nbatch; b++) {
@@ -4806,7 +4925,9 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
             }
         }
         /* Emit nearby terrain quadrants into shadow map so EVSM blurs casters against real ground depth
-         * (giving exact linear 1-f anti-aliased penumbra on grass/roads + real-time hillside self-shadowing!). */
+         * (giving exact linear 1-f anti-aliased penumbra on grass/roads + real-time hillside self-shadowing!).
+         * Each quadrant is tested on its own light-space box, so terrain-only cells far from the shadow box cost 4 tests. */
+    terrain:
         if (s->terrain) {
             OskGpuMesh tg = osk_res_terrain_gpu(s->terrain);
             if (tg) {
@@ -4844,6 +4965,28 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
         if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + r) continue;
         if (fabsf(U[0] * dx + U[1] * dy + U[2] * dz) > rad + r) continue;
         emit_shadow_mesh(out, WM.e[i].mesh, m);
+    }
+
+    /* Refs the physics moved (knocked-over props, thrown items): their placement is hidden (ph_hidden) above, so
+     * without this they cast no shadow at all. Same sphere transform as ph_emit; the matrix slot is the one this
+     * build's draw items use. */
+    for (u32 i = 0; i < PHW.n; i++) {
+        const CellSlot *s = ph_cell(PHW.e[i].cell);
+        if (!s) continue;
+        const OskCellRef *r = &s->refs[PHW.e[i].ref];
+        if (r->mesh_index >= s->mesh_count || r->sphere[3] < 32.0f) continue;
+        const OskResMesh m = s->mesh_res[r->mesh_index];
+        if (!m || !osk_res_mesh_gpu(m)) continue;
+        f32 *w = PHW.e[i].world[W.mtx_flip];
+        memcpy(w, PHW.e[i].at, sizeof PHW.e[i].at); /* identical to what ph_emit wrote this build */
+        f32 d[3] = {r->sphere[0] - r->pos[0], r->sphere[1] - r->pos[1], r->sphere[2] - r->pos[2]}, lo[3], c[3];
+        const f32 sc = r->scale > 0.f ? r->scale : 1.f;
+        for (int a = 0; a < 3; a++) lo[a] = (r->world[a] * d[0] + r->world[4 + a] * d[1] + r->world[8 + a] * d[2]) / (sc * sc);
+        for (int a = 0; a < 3; a++) c[a] = w[a * 4] * lo[0] + w[a * 4 + 1] * lo[1] + w[a * 4 + 2] * lo[2] + w[a * 4 + 3] - cen[a];
+        const f32 pr = r->sphere[3];
+        if (fabsf(R[0] * c[0] + R[1] * c[1] + R[2] * c[2]) > rad + pr) continue;
+        if (fabsf(U[0] * c[0] + U[1] * c[1] + U[2] * c[2]) > rad + pr) continue;
+        emit_shadow_mesh(out, m, w);
     }
 
     /* Swinging / open doors */

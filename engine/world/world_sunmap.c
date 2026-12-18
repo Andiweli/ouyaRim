@@ -25,13 +25,31 @@ static struct {
     u32 generation;
     OskSunMapHeightFn height_fn;
     void *height_user;
-    f32 h_terr[N * N];        /* active terrain elevation */
-    f32 h_canopy[N * N];      /* active max(terrain, landmark canopy top) */
-    u8 vis[N * N];            /* active 0..255 sun visibility */
-    f32 next_h_terr[N * N];   /* staged rebuild buffers (eliminates 38 ms recenter spikes) */
-    f32 next_h_canopy[N * N];
-    u8 next_vis[N * N];
+    u32 sweep_dirty;     /* the in-flight drift sweep changed at least one texel (publish at sweep end) */
+    u32 cur;             /* active bank; the other bank is the staged rebuild (eliminates 38 ms recenter spikes) */
+    f32 *h_terr;         /* active terrain elevation (bank[cur]) */
+    f32 *h_canopy;       /* active max(terrain, landmark canopy top) */
+    u8 *vis;             /* active 0..255 sun visibility */
+    f32 *next_h_terr;    /* staged rebuild buffers (bank[cur ^ 1]) */
+    f32 *next_h_canopy;
+    u8 *next_vis;
+    struct {
+        f32 h_terr[N * N];
+        f32 h_canopy[N * N];
+        u8 vis[N * N];
+    } bank[2];
 } SM;
+
+/* Commits are a pointer swap of the two banks (was 3 memcpy = 144 KiB per recenter). */
+static void bind_banks(void) {
+    const u32 a = SM.cur & 1u, b = a ^ 1u;
+    SM.h_terr = SM.bank[a].h_terr;
+    SM.h_canopy = SM.bank[a].h_canopy;
+    SM.vis = SM.bank[a].vis;
+    SM.next_h_terr = SM.bank[b].h_terr;
+    SM.next_h_canopy = SM.bank[b].h_canopy;
+    SM.next_vis = SM.bank[b].vis;
+}
 
 /* 24 accelerating raymarch steps in texels starting at 2.5 texels (640 u..33,280 u) so local terrain
  * bumps right next to roads/houses never falsely self-shadow; near shadows cover 0..2300 u cleanly. */
@@ -43,7 +61,8 @@ static const f32 k_steps[24] = {
 
 void osk_sunmap_init(void) {
     memset(&SM, 0, sizeof SM);
-    memset(SM.vis, 255, sizeof SM.vis);
+    bind_banks();
+    memset(SM.vis, 255, N * N);
     SM.init = 1;
     SM.height_dirty = 1;
     SM.generation = 1;
@@ -51,6 +70,7 @@ void osk_sunmap_init(void) {
 
 void osk_sunmap_shutdown(void) {
     memset(&SM, 0, sizeof SM);
+    bind_banks();
 }
 
 void osk_sunmap_reset(void) {
@@ -60,8 +80,9 @@ void osk_sunmap_reset(void) {
     SM.stage = 0;
     SM.stage_row = 0;
     SM.row_cursor = 0;
+    SM.sweep_dirty = 0;
     SM.strength = 0.0f;
-    memset(SM.vis, 255, sizeof SM.vis);
+    memset(SM.vis, 255, N * N);
     SM.generation++;
 }
 
@@ -187,7 +208,7 @@ void osk_sunmap_update(const f32 cam_pos[3], const f32 sun_dir[3], int interior)
             SM.ox = want_ox;
             SM.oy = want_oy;
             memcpy(SM.sun, sun_dir, sizeof SM.sun);
-            memset(SM.vis, 255, sizeof SM.vis);
+            memset(SM.vis, 255, N * N);
             SM.valid = 1;
             SM.generation++;
         }
@@ -221,12 +242,12 @@ void osk_sunmap_update(const f32 cam_pos[3], const f32 sun_dir[3], int interior)
             SM.ox = SM.next_ox;
             SM.oy = SM.next_oy;
             memcpy(SM.sun, SM.next_sun, sizeof SM.sun);
-            memcpy(SM.h_terr, SM.next_h_terr, sizeof SM.h_terr);
-            memcpy(SM.h_canopy, SM.next_h_canopy, sizeof SM.h_canopy);
-            memcpy(SM.vis, SM.next_vis, sizeof SM.vis);
+            SM.cur ^= 1u; /* swap banks: the staged map becomes active, the old one is the next staging area */
+            bind_banks();
             SM.stage = 0;
             SM.stage_row = 0;
             SM.row_cursor = 0;
+            SM.sweep_dirty = 0;
             SM.generation++;
         }
         return;
@@ -236,11 +257,28 @@ void osk_sunmap_update(const f32 cam_pos[3], const f32 sun_dir[3], int interior)
     const int sun_drifted = sdot < 0.99995f; /* ~0.6 deg */
     if (SM.row_cursor == 0 && !sun_drifted) return;
 
-    if (SM.row_cursor == 0) memcpy(SM.sun, sun_dir, sizeof SM.sun);
-    march_rows_buf(SM.h_terr, SM.h_canopy, SM.vis, SM.row_cursor, ROWS_PER_FRAME, SM.sun);
+    if (SM.row_cursor == 0) {
+        memcpy(SM.sun, sun_dir, sizeof SM.sun);
+        SM.sweep_dirty = 0;
+    }
+    /* March into the idle staging bank's rows (free while stage == 0: a rebuild rewrites every row), then copy
+     * only rows that really changed. The generation (= the renderer's texture re-upload) moves once per sweep
+     * when something changed, not on each of its 16 frames. */
+    const u32 y0 = SM.row_cursor;
+    const u32 cnt = (y0 + ROWS_PER_FRAME <= N) ? ROWS_PER_FRAME : (N - y0);
+    march_rows_buf(SM.h_terr, SM.h_canopy, SM.next_vis, y0, cnt, SM.sun);
+    for (u32 y = y0; y < y0 + cnt; y++) {
+        if (memcmp(SM.vis + y * N, SM.next_vis + y * N, N) != 0) {
+            memcpy(SM.vis + y * N, SM.next_vis + y * N, N);
+            SM.sweep_dirty = 1;
+        }
+    }
     SM.row_cursor += ROWS_PER_FRAME;
-    if (SM.row_cursor >= N) SM.row_cursor = 0;
-    SM.generation++;
+    if (SM.row_cursor >= N) {
+        SM.row_cursor = 0;
+        if (SM.sweep_dirty) SM.generation++;
+        SM.sweep_dirty = 0;
+    }
 }
 
 void osk_sunmap_get_view(OskSunMapView *out) {

@@ -122,20 +122,35 @@ static void closest_on_tri(const f32 *p, const f32 *a, const f32 *b, const f32 *
     const f32 d3 = dot3(ab, bp), d4 = dot3(ac, bp);
     if (d3 >= 0.f && d4 <= d3) { memcpy(out, b, 12); return; }
     const f32 vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.f && d1 >= 0.f && d3 <= 0.f) { madd3(a, ab, d1 / (d1 - d3), out); return; }
+    /* (degenerate triangles: a zero-length edge makes these denominators 0 -> the vertex itself, never NaN) */
+    if (vc <= 0.f && d1 >= 0.f && d3 <= 0.f) {
+        const f32 dd = d1 - d3;
+        if (dd > 1e-12f) madd3(a, ab, d1 / dd, out);
+        else memcpy(out, a, 12);
+        return;
+    }
     sub3(p, c, cp);
     const f32 d5 = dot3(ab, cp), d6 = dot3(ac, cp);
     if (d6 >= 0.f && d5 <= d6) { memcpy(out, c, 12); return; }
     const f32 vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.f && d2 >= 0.f && d6 <= 0.f) { madd3(a, ac, d2 / (d2 - d6), out); return; }
+    if (vb <= 0.f && d2 >= 0.f && d6 <= 0.f) {
+        const f32 dd = d2 - d6;
+        if (dd > 1e-12f) madd3(a, ac, d2 / dd, out);
+        else memcpy(out, a, 12);
+        return;
+    }
     const f32 va = d3 * d6 - d5 * d4;
     if (va <= 0.f && d4 - d3 >= 0.f && d5 - d6 >= 0.f) {
         f32 bc[3];
         sub3(c, b, bc);
-        madd3(b, bc, (d4 - d3) / ((d4 - d3) + (d5 - d6)), out);
+        const f32 dd = (d4 - d3) + (d5 - d6);
+        if (dd > 1e-12f) madd3(b, bc, (d4 - d3) / dd, out);
+        else memcpy(out, b, 12);
         return;
     }
-    const f32 den = 1.f / (va + vb + vc);
+    const f32 sum = va + vb + vc;
+    if (!(fabsf(sum) > 1e-20f)) { memcpy(out, a, 12); return; } /* zero-area (collinear) triangle */
+    const f32 den = 1.f / sum;
     madd3(a, ab, vb * den, out);
     madd3(out, ac, vc * den, out);
 }
@@ -620,8 +635,11 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
             return r->t > 8.f;
         }
     }
+    if (!(dt > 0.f) || !isfinite(dt)) dt = 0.f; /* (a negative / NaN dt must not reach the u32 cast below) */
     r->carry += dt;
-    u32 n = (u32)(r->carry / SUBSTEP + 0.5f);
+    if (!(r->carry > -SUBSTEP) || !isfinite(r->carry)) r->carry = 0.f; /* (rounding leaves it down to -SUBSTEP / 2) */
+    const f32 nsub = r->carry / SUBSTEP + 0.5f;
+    u32 n = nsub > 0.f ? (u32)nsub : 0u;
     if (n > MAX_SUBSTEPS) n = MAX_SUBSTEPS, r->carry = 0.f;
     else r->carry -= (f32)n * SUBSTEP;
     r->st.substeps = n, r->st.pairs = 0, r->st.touching = 0;

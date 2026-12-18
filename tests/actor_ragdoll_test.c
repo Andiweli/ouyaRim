@@ -3,6 +3,8 @@
  * friction holds it on a slope; a wall stops it; limbs do not pass through each other; and the cost of a fall. */
 #include "game_test.h"
 
+#include <math.h>
+
 #include <osk/anim.h>
 
 #include "actor/ragdoll.h"
@@ -123,6 +125,18 @@ int main(void) {
         CHECK(lowest(&r) < 3.f);  /* on the floor, not floating */
         CHECK(body_z(&r, 1) < 30.f); /* the chest came down */
         CHECK(r.npair > 10);
+    }
+    { /* 1b. a bad dt (negative, NaN, huge) neither explodes nor spins forever: bodies stay finite */
+        place(world, 0, 0, 0);
+        CHECK(osk_ragdoll_start(&r, g_def, 11, &g_skel, (const OskAnimMat34 *)g_model, world, NULL));
+        osk_ragdoll_step(&r, w, -1.f);
+        osk_ragdoll_step(&r, w, NAN);
+        osk_ragdoll_step(&r, w, 1e9f);
+        osk_ragdoll_step(&r, w, 1.f / 60.f);
+        int finite = 1;
+        for (int i = 0; i < 11; i++)
+            for (int k = 0; k < 3; k++) finite &= isfinite(r.b[i].x[k]) && fabsf(r.b[i].x[k]) < 1e5f;
+        CHECK(finite);
     }
     { /* 2. the same on terrain (heightfield triangles) */
         OskCollisionWorld *tw = test_world();

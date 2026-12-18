@@ -561,8 +561,89 @@ static void test_landing_vz_jump_delay_and_unsupported(void) {
     CHECK(left_ledge && drop_after_10 > 25.f);
 }
 
+/* Skyrim LE drowning: 20 s of breath, then fActorSwimBreathDamage 0.2 x maximum health per second */
+static void test_drowning_formula(void) {
+    static f32 bed[33 * 33];
+    for (int i = 0; i < 33 * 33; i++) bed[i] = -1000;
+    OskCollisionWorld *sea = test_world();
+    osk_collision_add_terrain_heights(sea, 0, 0, bed, NULL);
+    osk_collision_set_water(sea, 0, 0, 0);
+    const f32 deep[3] = { 1000, 1000, -400 };
+    OskPlayer p;
+    osk_player_init(&p, &s, deep, 0);
+    p.health_max = 250.f;
+    f32 dmg = 0.f;
+    int t_first = -1;
+    for (int i = 0; i < 60 * 25; i++) {
+        osk_player_update(&p, NULL, 1.0f / 60, sea);
+        if (p.drown_damage > 0.f && t_first < 0) t_first = i;
+        if (t_first >= 0) dmg += p.drown_damage;
+    }
+    CHECK(p.underwater);
+    CHECK(t_first >= 60 * 19 && t_first <= 60 * 21); /* fActorSwimBreathBase 20 s */
+    const f32 secs = (f32)(60 * 25 - t_first) / 60.f;
+    CHECK_NEAR(dmg / secs, 0.2f * 250.f, 2.0); /* 50 HP/s for a 250 HP character */
+    /* without a maximum the flat OskGameSettings.drown_dps fallback stays */
+    OskPlayer q;
+    osk_player_init(&q, &s, deep, 0);
+    q.breath = 0.f;
+    osk_player_update(&q, NULL, 1.0f / 30, sea);
+    osk_player_update(&q, NULL, 1.0f / 30, sea);
+    CHECK_NEAR(q.drown_damage, s.drown_dps / 30.f, 0.5);
+}
+
+/* Stepping off a kerb (no jump, a drop well under two step heights) must not start fJumpAnimDelay */
+static void test_kerb_no_jump_delay(void) {
+    OskCollisionWorld *w = test_world();
+    test_floor(w, -500, -500, 500, 100, 48); /* 48 u ledge (over a 32 u step, under two) ending at y = 100 */
+    test_floor(w, -500, -500, 500, 1000, 0);
+    OskPlayer p = spawn((const f32[3]){ 0, 80, 48.5f }, w);
+    OskInput fwd = test_forward(1);
+    int landed = 0;
+    for (int i = 0; i < 120 && !landed; i++) {
+        osk_player_update(&p, &fwd, 1.0f / 60, w);
+        landed = p.landed;
+    }
+    CHECK(landed); /* it fell (more than the step-down snap) */
+    CHECK(p.jump_cd == 0.f);
+    CHECK(p.pos[1] > 100.f && p.pos[2] < 5.f); /* walked off and is down */
+    OskInput j = test_forward(0);
+    j.pressed = s.btn_jump;
+    osk_player_update(&p, &j, 1.0f / 60, w);
+    CHECK(p.jumped); /* can jump straight away */
+}
+
+static int hole_everywhere(void *user, f32 x, f32 y) {
+    (void)user; (void)x; (void)y;
+    return 1;
+}
+
+/* landhide.osk quadrants / cave mouths: the heightfield safety net must not lift the player out of them */
+static void test_terrain_hole_no_snap(void) {
+    static f32 hill[33 * 33];
+    for (int i = 0; i < 33 * 33; i++) hill[i] = 0.f;
+    OskCollisionWorld *w = test_world();
+    osk_collision_add_terrain_heights(w, 0, 0, hill, NULL);
+    osk_collision_set_exterior(w, 1);
+    test_floor(w, 0, 0, 4096, 4096, -300); /* the cave floor below the land */
+    const f32 in_cave[3] = { 2000, 2000, -299.5f };
+    OskPlayer p;
+    osk_player_init(&p, &s, in_cave, 0);
+    osk_collision_set_hole_fn(w, hole_everywhere, NULL);
+    CHECK(osk_collision_terrain_hole(w, 2000, 2000));
+    test_run(&p, NULL, 30, 1.0f / 60, w);
+    CHECK(p.pos[2] < -250.f); /* stays on the cave floor */
+    osk_collision_set_hole_fn(w, NULL, NULL);
+    CHECK(!osk_collision_terrain_hole(w, 2000, 2000));
+    test_run(&p, NULL, 2, 1.0f / 60, w);
+    CHECK(p.pos[2] > -5.f); /* no hole: the safety net lifts it onto the heightfield, as before */
+}
+
 int main(void) {
     osk_game_settings_defaults(&s);
+    test_drowning_formula();
+    test_kerb_no_jump_delay();
+    test_terrain_hole_no_snap();
     test_speeds();
     test_jump();
     test_blockers();

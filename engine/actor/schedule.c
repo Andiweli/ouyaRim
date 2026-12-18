@@ -4,7 +4,17 @@
 #include <math.h>
 #include <string.h>
 
+/* The calendar date the PSDT month / date filters are matched against (osk_sched_set_date); unknown = not filtered. */
+static int s_month = -1, s_date = 0;
+void osk_sched_set_date(int month, int date) {
+    s_month = month >= 0 && month <= 11 ? month : -1;
+    s_date = date >= 1 && date <= 31 ? date : 0;
+}
+
 int osk_sched_window_active(const OskRecPackage *p, f32 hour, int dow) {
+    /* PSDT month (-1 any) and date (0 any): a festival / once-a-month package runs only then */
+    if (p->month >= 0 && s_month >= 0 && p->month != s_month) return 0;
+    if (p->date != 0 && s_date > 0 && p->date != s_date) return 0;
     if (p->day_of_week >= 0 && dow >= 0) {
         int d = p->day_of_week, ok;
         switch (d) {
@@ -18,7 +28,10 @@ int osk_sched_window_active(const OskRecPackage *p, f32 hour, int dow) {
     }
     if (p->hour < 0) return 1;
     f32 start = (f32)p->hour + (p->minute > 0 ? (f32)p->minute / 60.f : 0.f);
-    f32 len = p->duration > 0 ? (f32)p->duration / 60.f : 1.f;
+    /* duration 0 = open-ended ("until something else wins", as Skyrim's packages): from the start hour to the end of
+     * that day, not a single hour (a 0-length package used to drop out an hour after it began) */
+    if (p->duration <= 0) return hour >= start && hour < 24.f;
+    f32 len = (f32)p->duration / 60.f;
     if (len >= 24.f) return 1;
     f32 rel = hour - start;
     while (rel < 0.f) rel += 24.f;

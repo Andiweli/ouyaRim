@@ -4,6 +4,7 @@
 
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
+#include "core/neon_cmp.h"
 #endif
 
 OskMat4 osk_mat4_identity(void)
@@ -295,7 +296,7 @@ static inline u32 cull4(const OskFrustum *f, const OskSphere *s)
         d = vmlaq_lane_f32(d, v.val[0], vget_low_f32(plane), 0);
         d = vmlaq_lane_f32(d, v.val[1], vget_low_f32(plane), 1);
         d = vmlaq_lane_f32(d, v.val[2], vget_high_f32(plane), 0);
-        inside = vandq_u32(inside, vcgeq_f32(d, neg_r));
+        inside = vandq_u32(inside, osk_vcgeq_f32(d, neg_r));
     }
     static const uint32_t bits[4] = { 1, 2, 4, 8 };
     uint32x4_t m = vandq_u32(inside, vld1q_u32(bits));
