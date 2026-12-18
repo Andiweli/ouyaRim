@@ -193,6 +193,23 @@ static void settle(const float pos[3], float yaw) {
     frame(pos, zero, yaw);
 }
 
+// An L8+ terrain LOD block (kind 0: translated to its SW corner) drawn over a cell that is detail-ready: it cannot be cut
+// per cell, so it would Z-fight through the cell's terrain and buildings (parent held while its children stream in).
+static u32 l8_over_detail() {
+    u32 n = 0;
+    for (u32 i = 0; i < g_list.count; i++) {
+        const OskDrawItem &it = g_list.items[i];
+        if (it.lod < 8 || !it.world || (it.world[3] == 0.f && it.world[7] == 0.f)) continue; // kind 1 sits at 0
+        const int bx = (int)(it.world[3] / OSK_CELL_SIZE), by = (int)(it.world[7] / OSK_CELL_SIZE);
+        if (bx + it.lod > GW || by + it.lod > GH) continue; // children past the world edge: kept whole (no hole), by design
+        bool hit = false;
+        for (int y = by; y < by + it.lod && !hit; y++)
+            for (int x = bx; x < bx + it.lod && !hit; x++) hit = (osk_world_cell_state(x, y) & 2) != 0;
+        n += hit;
+    }
+    return n;
+}
+
 static int cheb(int ax, int ay, int bx, int by) { return std::max(std::abs(ax - bx), std::abs(ay - by)); }
 static int al4(int v) { return v & ~3; }
 
@@ -303,10 +320,13 @@ int main() {
             double dx = r.x - pos[0], dy = r.y - pos[1], dz = r.z - pos[2];
             double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
             double size_margin = r.r * ps - 1.0 * dist;
-            // T-FADERANGE: Skyrim's per-object fade range (exterior): far = max(1000, min(2048 (N - 1) - r, 10 r))
+            // T-FADERANGE: Skyrim's per-object fade range (exterior, 00472d50 / 00c6b620 / 00c6ba40): far =
+            // min(2048 (N - 1) - r, 10 r), near = max(500, 0.6 far) (far >= 1000 when floored); a ref first judged in
+            // range is drawn up to the score-0.3 point near + 0.7 (far - near), scaled by fade_range * mult.
             double far = std::min(2048.0 * 2.0 * wc.detail_radius - r.r, 10.0 * r.r);
-            if (far < 1000.0) far = 1000.0;
-            double range_margin = wc.fade_range > 0.f ? wc.fade_range * wc.fade_range_mult * far - dist : 1e9;
+            double near = 0.6 * far;
+            if (near < 500.0) { near = 500.0; if (far < 1000.0) far = 1000.0; }
+            double range_margin = wc.fade_range > 0.f ? wc.fade_range * wc.fade_range_mult * (near + 0.7 * (far - near)) - dist : 1e9;
             if (std::fabs(m) < 0.05 || std::fabs(size_margin) < 0.01 || std::fabs(range_margin) < 0.5) { boundary++; continue; }
             auto key = std::make_pair((int)std::lround(r.x * 8), (int)std::lround(r.y * 8));
             bool vis = m >= 0 && size_margin >= 0 && range_margin >= 0;
@@ -388,12 +408,31 @@ int main() {
         (void)unloads; (void)loads;
     }
 
+    // 5b. terrain hysteresis: after a 3-cell step east the column the terrain square left (x 0..3) is still inside the
+    //     terrain keep square (terrain_radius + hysteresis) and keeps its terrain instead of being released at once.
+    {
+        float a[3] = {5.5f * OSK_CELL_SIZE, 5.5f * OSK_CELL_SIZE, 300.f}, b[3] = {8.5f * OSK_CELL_SIZE, 5.5f * OSK_CELL_SIZE, 300.f};
+        settle(a, 0.f);
+        int had = 0, kept = 0;
+        for (int y = 0; y <= 11; y++)
+            for (int x = 0; x <= 3; x++) had += cell_exists(x, y) && (osk_world_cell_state(x, y) & 1);
+        settle(b, 0.f);
+        const float still[3] = {0, 0, 0};
+        for (int i = 0; i < 64; i++) frame(b, still, 0.f); // ready cells unload one per update
+        for (int y = 0; y <= 11; y++)
+            for (int x = 0; x <= 3; x++) kept += cell_exists(x, y) && (osk_world_cell_state(x, y) & 1);
+        check_regions(8, 5, "terrain hysteresis");
+        CHECK(had > 0);
+        CHECK_EQ(kept, had);
+        std::printf("terrain hysteresis: %d of %d terrain cells kept behind the step\n", kept, had);
+    }
+
     // 6. fly across the world (diagonal + turn), checking regions at waypoints, with prefetch
     {
         float p[3] = {6.f * OSK_CELL_SIZE, 5.5f * OSK_CELL_SIZE, 300.f};
         const float speed = 1500.f, dt = 1.f / 30.f;  // ~ fast horse
         float waypoints[][2] = {{18.5f, 16.5f}, {18.5f, 3.5f}, {3.5f, 20.5f}};
-        u32 frames_total = 0, popin = 0;
+        u32 frames_total = 0, popin = 0, lod_overlap = 0;
         for (auto &wp : waypoints) {
             float tx = wp[0] * OSK_CELL_SIZE, ty = wp[1] * OSK_CELL_SIZE;
             for (;;) {
@@ -403,6 +442,7 @@ int main() {
                 p[0] += vel[0] * dt; p[1] += vel[1] * dt;
                 frame(p, vel, std::atan2(dy, dx));
                 frames_total++;
+                lod_overlap += l8_over_detail();
                 // pop-in metric: the camera cell itself must be detail-loaded
                 int cx = (int)std::floor(p[0] / OSK_CELL_SIZE), cy = (int)std::floor(p[1] / OSK_CELL_SIZE);
                 if (cell_exists(cx, cy) && !(osk_world_cell_state(cx, cy) & 2)) popin++;
@@ -417,6 +457,23 @@ int main() {
                     s->res->type[OSK_RES_MESH].evictions, s->stream->max_queue_depth);
         CHECK(s->cell_unloads > 0);
         CHECK_EQ(gpu.errors, 0);
+        std::printf("flight: %u frame-blocks of L8+ terrain LOD drawn over detail-ready cells\n", lod_overlap);
+        CHECK_EQ(lod_overlap, 0u);
+    }
+
+    // 6b. teleport into distant land drawn as whole L8+ blocks: while the children stream in, a parent block must not stay
+    //     drawn over cells that already show their real terrain / buildings.
+    {
+        const float zero[3] = {0, 0, 0};
+        float a[3] = {2.5f * OSK_CELL_SIZE, 2.5f * OSK_CELL_SIZE, 300.f}, b[3] = {14.5f * OSK_CELL_SIZE, 10.5f * OSK_CELL_SIZE, 300.f};
+        settle(a, 0.8f);
+        u32 over = 0;
+        for (int i = 0; i < 400; i++) {
+            frame(b, zero, 0.8f, false);
+            over += l8_over_detail();
+        }
+        std::printf("teleport: %u frame-blocks of L8+ terrain LOD drawn over detail-ready cells\n", over);
+        CHECK_EQ(over, 0u);
     }
 
     // 7. interior
@@ -473,6 +530,34 @@ int main() {
     osk_world_set_frame_dt(0.f);
     settle(pos, 0.3f);
     CHECK(osk_world_stats()->lod_cut_draws > 0);
+
+    // Stale outer-ring cells retire after 3 simulation seconds whatever cfg.update_every is (90 ticks were 6 s at 2).
+    osk_world_shutdown();
+    wc.update_every = 2;
+    CHECK_EQ(osk_world_init(&wc), OSK_OK);
+    CHECK_EQ(osk_world_open(osk_synth_key(OSK_ASSET_WORLD, WORLD, 0, 0)), OSK_OK);
+    g_gc_valid = false;
+    osk_world_set_frame_dt(1.f / 30.f);
+    settle(pos, 0.3f);
+    for (int i = 0; i < 120; i++) frame(pos, stop, 0.3f); // every drawn cell covers its LOD
+    {
+        const u32 cov_start = osk_world_stats()->lod_cells_covered;
+        float east[3] = {6.5f * OSK_CELL_SIZE, 5.5f * OSK_CELL_SIZE, 300.f}; // the grid recentres on cell 6
+        u32 cov_max = 0;
+        int dropped_at = -1;
+        for (int i = 1; i <= 300 && dropped_at < 0; i++) {
+            frame(east, stop, 0.3f);
+            const u32 c = osk_world_stats()->lod_cells_covered;
+            if (c > cov_max) cov_max = c;
+            else if (c < cov_max) dropped_at = i; // the column x = 3 left the drawn set
+        }
+        std::printf("drawn retire: covered %u, max %u after the step, the stale column retired after %d frames at "
+                    "update_every 2\n", cov_start, cov_max, dropped_at);
+        CHECK(cov_max > cov_start);
+        CHECK(dropped_at >= 86 && dropped_at <= 100); // 3 s at 30 fps, not 6 s
+    }
+    osk_world_set_frame_dt(1.f / 30.f);
+    wc.update_every = 1;
 
     osk_world_shutdown();
     osk_res_shutdown();

@@ -104,15 +104,17 @@ typedef struct OskWorldConfig {
      * 0.75 cell (detail_radius 1) from its middle (Skyrim's loaded-grid recentre rule). Switch: host
      * OSK_WORLD_GRID_HYST=0, Vita ux0:data/opensk/world_grid_hyst.txt containing 0. */
     u32 grid_hyst;            /* default 1 */
-    /* T-FADERANGE (clean-room behaviour report: Skyrim's per-object fade range): an exterior ref of world radius r is
-     * not drawn beyond fade_range * fade_range_mult * max(1000, min(2048 * (N - 1) - r, 10 r)), N = 2 * detail_radius
-     * + 1 (Skyrim: far = min(2048(N-1) - r, fLODBoundRadiusMult 10 * r), far floor 2 * iFadeNodeMinNearDistance 500,
-     * compared distance d / fLODFadeOutMultObjects 5). HOST env OSK_WORLD_FADE_RANGE, Vita
-     * ux0:data/opensk/world_fade_range.txt (a number: 0 = off, 1 = cut at the far end). */
+    /* T-FADERANGE (clean-room behaviour report / 00472d50 + 00c6b620 + 00c6ba40: Skyrim's per-object fade range): an
+     * exterior ref of world radius r has far = min(2048 * (N - 1) - r, 10 r) (no 10 r cap for Visible-When-Distant refs),
+     * near = 0.6 far (near floor 500, raising far below 1000 to 1000), N = 2 * detail_radius + 1; with k = fade_range *
+     * fade_range_mult it stops being drawn beyond k (near + 0.7 (far - near)) (fade score 0.3) and comes back inside
+     * k (near + 0.3 (far - near)) (score 0.7) — engine/world/lod_select.h osk_fade_range. HOST env OSK_WORLD_FADE_RANGE,
+     * Vita ux0:data/opensk/world_fade_range.txt (a number: 0 = off, 1 = Skyrim's range). */
     f32 fade_range;           /* default 1 (cut at the far end); 0 = off */
     f32 fade_range_mult;      /* default 5 (fLODFadeOutMultObjects) */
     f32 lod_cover_timeout;    /* T-BLOTCH: s after a cell is ready + drawn when its LOD is hidden even if meshes still wait (2) */
-    u32 range_fade_frames;    /* default 30: a ref coming back inside its range scales in linearly (0 = pops) */
+    u32 range_fade_frames;    /* default 30 (non-zero): a ref coming back inside its range dissolves in linearly by Skyrim's
+                               * min(dt / fFadeInTime 1.2 s, 0.1) per update (frame-rate independent); 0 = pops */
     /* T-WORLD: osk_world_open of a different exterior worldspace than the last one frees every cached residency item
      * (osk_res_drop_cached) once the old cells are released, so the new world starts from coalesced GPU pools.
      * Interiors and re-opening the same world keep the cache. Switch: host OSK_WORLD_KEEP_CACHE=1, Vita
@@ -135,7 +137,8 @@ typedef struct OskWorldConfig {
      * drawn by the actor system, which can ask osk_world_fade_range_limit(radius, OSK_WORLD_FADE_ACTOR). */
     f32 fade_range_mult_items;  /* default 3 */
     f32 fade_range_mult_actors; /* default 6 */
-    /* A ref out of range comes back inside range_hyst * its threshold (default 0.84: Skyrim's 16% band). */
+    /* 0 (default): a ref out of range comes back at Skyrim's fade score 0.7 (osk_fade_range enter); (0, 1]: override, it
+     * comes back inside range_hyst * its leave distance. */
     f32 range_hyst;
     /* 1 (default): a ref leaving its range dissolves out by min(dt / 2, 0.1) per update (Skyrim) instead of popping. */
     u32 range_fade_out;

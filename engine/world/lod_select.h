@@ -84,4 +84,74 @@ static inline void osk_lod_select_block(const OskLodSelect *s, u32 level, s32 x,
     }
 }
 
+/* ---------------------------------------------------------------- horizon culler bounds (world.c horiz_build /
+ * w_horizon_occluded). The elevation of a height dz seen over an xy rect at distances [d_near, d_far] from the camera is
+ * dz / d: for dz >= 0 it is largest at d_near, for dz < 0 (a valley floor, a downhill target) largest at d_far. The ridge
+ * must be UNDER-estimated (a floor) and the target OVER-estimated (its top) so nothing visible is ever culled. */
+
+/* Nearest and farthest xy distance from the camera (origin) to the rect [x0, x1] x [y0, y1] (camera-relative). */
+static inline void osk_rect_dist_range(f32 x0, f32 y0, f32 x1, f32 y1, f32 *d_near, f32 *d_far) {
+    const f32 nx = x0 > 0.0f ? x0 : (x1 < 0.0f ? -x1 : 0.0f);
+    const f32 ny = y0 > 0.0f ? y0 : (y1 < 0.0f ? -y1 : 0.0f);
+    const f32 fx = fabsf(x0) > fabsf(x1) ? fabsf(x0) : fabsf(x1);
+    const f32 fy = fabsf(y0) > fabsf(y1) ? fabsf(y0) : fabsf(y1);
+    *d_near = sqrtf(nx * nx + ny * ny);
+    *d_far = sqrtf(fx * fx + fy * fy);
+}
+
+/* Lowest elevation (dz / d) over [d_near, d_far]: the ridge floor a terrain tile stamps. */
+static inline f32 osk_horiz_elev_floor(f32 dz, f32 d_near, f32 d_far) {
+    const f32 d = dz >= 0.0f ? d_far : (d_near > 1.0f ? d_near : 1.0f);
+    return dz / d;
+}
+
+/* Highest elevation (dz / d) over [d_near, d_far]: the top a culled target may reach. */
+static inline f32 osk_horiz_elev_top(f32 dz, f32 d_near, f32 d_far) {
+    const f32 d = dz >= 0.0f ? (d_near > 1.0f ? d_near : 1.0f) : d_far;
+    return dz / d;
+}
+
+/* ---------------------------------------------------------------- per-object fade range (T-FADERANGE, world.c)
+ * Skyrim (clean-room 00472d50 + 00c6b620 + 00c6ba40): far = 2048 (N - 1) - r, capped at fLODBoundRadiusMult 10 * r unless
+ * the caller bypasses the cap (a Visible-When-Distant / Is-Full-LOD ref: param_3 != 0); near = fLODFadeOutPercent 0.6 *
+ * far; the range setter floors near at 500 and, when it does, raises far below 1000 to 1000. The fade score is 1 before
+ * near and falls linearly to 0 at far, on the distance d / M (M = fLODFadeOutMult*, here folded into k = fade_range *
+ * mult): a visible ref leaves below score 0.3 (near + 0.7 (far - near)) and an invisible one enters above 0.7
+ * (near + 0.3 (far - near)). hyst in (0, 1] keeps the older single-threshold band: enter = hyst * exit. */
+typedef struct OskFadeRange {
+    f32 exit;  /* drawn refs leave beyond this distance */
+    f32 enter; /* refs out of range come back inside this distance */
+} OskFadeRange;
+
+static inline OskFadeRange osk_fade_range(f32 radius, f32 grid, int no_radius_cap, f32 k, f32 hyst) {
+    f32 far = grid - radius;
+    if (!no_radius_cap && radius > 0.0f && far > 10.0f * radius) far = 10.0f * radius;
+    f32 near = 0.6f * far;
+    if (near < 500.0f) {
+        near = 500.0f;
+        if (far < 1000.0f) far = 1000.0f;
+    }
+    OskFadeRange fr;
+    fr.exit = k * (near + 0.7f * (far - near));
+    fr.enter = hyst > 0.0f && hyst <= 1.0f ? hyst * fr.exit : k * (near + 0.3f * (far - near));
+    return fr;
+}
+
+/* Fade clocks (Skyrim's linear fade scalar: + min(dt / time, 0.1) per update, 1.0 = 65536 ticks): the per-update step,
+ * and the fade-in stamp a ramp starting at `progress` (0..65536) gets — 31 bits so it never reads as RANGE_FO_BIT /
+ * RANGE_OUT, and >= 2 so it never reads as "not judged" (0) or "fully in" (1). */
+static inline u32 osk_fade_clock_step(f32 dt, f32 time) {
+    const f32 k = dt / time;
+    return (u32)((k < 0.1f ? (k > 0.0f ? k : 0.0f) : 0.1f) * 65536.0f + 0.5f);
+}
+static inline u32 osk_fade_in_stamp(u32 clock, u32 progress) {
+    const u32 st = (clock - progress) & 0x7FFFFFFFu;
+    return st < 2u ? 2u : st;
+}
+/* Ticks since the stamp; a stamp ahead of the clock (clamped up to 2 right after boot) reads as 0, not as ~2^31. */
+static inline u32 osk_fade_in_progress(u32 clock, u32 stamp) {
+    const u32 p = (clock - stamp) & 0x7FFFFFFFu;
+    return p >= 0x40000000u ? 0u : p;
+}
+
 #endif
