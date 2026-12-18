@@ -54,6 +54,8 @@ struct OskCollisionWorld {
     f32 default_water;
     u32 heads[BUCKET_HEADS];
     u32 revision; /* bumped whenever terrain or instances change (osk_collision_revision) */
+    OskCollisionHoleFn hole_fn; /* land not drawn (osk_collision_set_hole_fn), NULL = none */
+    void *hole_user;
 };
 
 /* ======================== shapes ======================== */
@@ -437,6 +439,15 @@ int osk_collision_terrain_height(const OskCollisionWorld *w, f32 x, f32 y, f32 *
         gm_normalize(normal, n);
     }
     return 1;
+}
+
+void osk_collision_set_hole_fn(OskCollisionWorld *w, OskCollisionHoleFn fn, void *user) {
+    w->hole_fn = fn;
+    w->hole_user = user;
+}
+
+int osk_collision_terrain_hole(const OskCollisionWorld *w, f32 x, f32 y) {
+    return w && w->exterior && w->hole_fn && w->hole_fn(w->hole_user, x, y);
 }
 
 int osk_collision_is_blocked_unloaded(const OskCollisionWorld *w, f32 x, f32 y) {
@@ -1243,11 +1254,20 @@ void osk_collision_move_slide(const OskCollisionWorld *w, const OskCapsule *cap,
                 if (j != i && gm_dot(v, planes[j]) < -1e-4f) ok = 0;
         }
         if (!ok) {
-            if (nplanes != 2) break;
-            f32 crease[3];
-            gm_cross(crease, planes[0], planes[1]);
-            gm_normalize(crease, crease);
-            gm_scale(v, crease, gm_dot(rem, crease));
+            /* No single-plane slide fits: slide along a crease (the line two planes share) that runs into none of
+             * the others. Two planes: their crease. Three or more (a corner, or a crease plus a small step / seam
+             * triangle): every pair's crease is tried; only a true corner, where none fits, stops the motion. */
+            for (int i = 0; i < nplanes && !ok; i++)
+                for (int j = i + 1; j < nplanes && !ok; j++) {
+                    f32 crease[3];
+                    gm_cross(crease, planes[i], planes[j]);
+                    if (gm_normalize(crease, crease) < 1e-3f) continue; /* (nearly) the same plane twice */
+                    gm_scale(v, crease, gm_dot(rem, crease));
+                    ok = 1;
+                    for (int k = 0; k < nplanes; k++)
+                        if (k != i && k != j && gm_dot(v, planes[k]) < -1e-4f) ok = 0;
+                }
+            if (!ok) break;
         }
         if (gm_dot(v, motion) <= 0) break; /* never turn back on the requested motion */
         gm_copy(rem, v);

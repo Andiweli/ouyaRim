@@ -178,9 +178,11 @@ static int raster_tri_screen(f32 x0, f32 y0, f32 i0, f32 x1, f32 y1, f32 i1, f32
 
 #if OCCN_HAVE_NEON
     if (!N.force_scalar) {
+        /* Quads start 4-aligned at or below bx0 and the last one is the one that contains bx1 (px <= bx1): the old
+         * bound px <= round_up4(bx1) ran one extra, fully-outside quad on 3 of every 4 scanline end alignments.
+         * The last quad may still touch up to bx1 + 3 <= W + 3 < RW = W + 4, inside the padded row. */
         s32 px0 = bx0 & ~3;
-        s32 px1 = (bx1 + 3) & ~3;
-        if (px1 > (s32)W) px1 = (s32)W; /* RW = W + 4 = 132, so px = W accesses W..W+3 safely */
+        s32 px1 = bx1;
         f32 cx0 = (f32)px0;
         f32 cy0 = (f32)by0;
         f32 re0 = (x1 - x0) * (cy0 - y0) - (y1 - y0) * (cx0 - x0);
@@ -335,11 +337,11 @@ u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, co
             /* outcodes in NEON (as the scalar loop: 1 = behind near, else 2/4/8/16 = outside x-/x+/y-/y+): reading the
              * just-stored cx/cy/cw back into VFP registers stalled on store forwarding every 4 vertices */
             const float32x4_t nwv = vnegq_f32(w);
-            uint32x4_t c = vandq_u32(vcltq_f32(x, nwv), b2);
-            c = vorrq_u32(c, vandq_u32(vcgtq_f32(x, w), b4));
-            c = vorrq_u32(c, vandq_u32(vcltq_f32(y, nwv), b8));
-            c = vorrq_u32(c, vandq_u32(vcgtq_f32(y, w), b16));
-            c = vbslq_u32(vcltq_f32(w, vnw), b1, c);
+            uint32x4_t c = vandq_u32(osk_vcltq_f32(x, nwv), b2);
+            c = vorrq_u32(c, vandq_u32(osk_vcgtq_f32(x, w), b4));
+            c = vorrq_u32(c, vandq_u32(osk_vcltq_f32(y, nwv), b8));
+            c = vorrq_u32(c, vandq_u32(osk_vcgtq_f32(y, w), b16));
+            c = vbslq_u32(osk_vcltq_f32(w, vnw), b1, c);
             const uint16x4_t c16 = vmovn_u32(c);
             vst1_lane_u32((uint32_t *)(void *)(oc + i), vreinterpret_u32_u8(vmovn_u16(vcombine_u16(c16, c16))), 0);
         }

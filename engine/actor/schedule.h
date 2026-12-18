@@ -55,8 +55,11 @@ const OskSchedHooks *osk_sched_hooks(void);       /* NULL when none */
 /* Convenience: only the condition callback (keeps a registered target hook). NULL fn clears it. */
 void osk_sched_set_cond_fn(int (*fn)(void *user, u32 pack_form, u32 actor_ref), void *user);
 
-/* Day of week 0 = Sundas .. 6 = Loredas. */
+/* Day of week 0 = Sundas .. 6 = Loredas. Month / date filters (PSDT) apply once osk_sched_set_date has been given the
+ * calendar; duration 0 = open-ended (from the start hour to the end of the day). */
 int osk_sched_window_active(const OskRecPackage *p, f32 hour, int day_of_week);
+/* Today's calendar date for the PSDT filters: month 0 (Morning Star) .. 11, date 1..31; out of range = unknown. */
+void osk_sched_set_date(int month, int date);
 
 /* Index of the active entry in row->entries, or -1 (no runnable package: keep doing what you do). */
 int osk_sched_pick(const OskSchedTables *t, const OskRecActorSched *row, f32 hour, int day_of_week, u32 allow);

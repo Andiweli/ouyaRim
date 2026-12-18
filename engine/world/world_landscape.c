@@ -74,6 +74,7 @@ typedef struct TreeSuper {
     u32 instances;
     f32 bmin[3], bmax[3];
     OskGpuMesh mesh;
+    OskGpuTexture bound;                 /* atlas handle the mesh samples (rebound when the atlas mips change) */
 } TreeSuper;
 
 typedef struct TreeBlock {
@@ -90,6 +91,11 @@ typedef struct TreeBlock {
     f32 bmin[3], bmax[3];
     s16 cell_x[TL_MAX_CELLS], cell_y[TL_MAX_CELLS];
     u32 cell_inst[TL_MAX_CELLS];
+    OskGpuTexture bound;    /* atlas handle the mesh samples: the handle changes on a mip upgrade / downgrade */
+    u32 *refs;              /* copy of the payload's ref_form_id table (L.heap, nrefs entries), NULL = none */
+    u32 nrefs;
+    u32 hid_sig;            /* signature of the instances built hidden (disabled refs) */
+    u8 refresh;             /* 1 = re-reading the payload to rebuild with the current enable states (mesh kept) */
 } TreeBlock;
 
 typedef struct ShoreCell {
@@ -158,7 +164,9 @@ static struct {
     u32 nwtypes;
     f32 water_mats[WL_MAX_WATER_DRAWS][12];
     ShoreCell shore[SHORE_CACHE];
-    u32 shore_inflight;
+    u32 shore_inflight;     /* live shoreline terrain reads */
+    u32 shore_orphans;      /* reads dropped after they started: their callbacks still come (they only free) */
+    u32 tl_refresh_cursor;  /* round-robin block whose enable states are re-checked this update */
     void *cw_mem;           /* cellwater.osk: water of the cells drawn as terrain alone */
     const OskCellWaterEntry *cw;
     u32 cw_count;
@@ -216,8 +224,15 @@ static u32 atlas_slot(u64 key) {
 
 static void block_release(u32 bi) {
     TreeBlock *b = &L.blocks[bi];
-    if (b->state == TB_READING) {
+    if (b->refs) {
+        oskshim_heap_free(L.heap, b->refs);
+        b->refs = NULL;
+        b->nrefs = 0;
+    }
+    if (b->state == TB_READING || (b->state == TB_READY && b->refresh && b->stream)) {
         if (osk_stream_cancel(b->stream) != 1) {
+            if (b->mesh && L.gpu) L.gpu->mesh_destroy(L.gpu->user, b->mesh);
+            b->mesh = 0;
             b->state = TB_DYING; /* freed by the read callback */
             if (L.tl_entry_block) L.tl_entry_block[b->entry] = 0;
             return;
@@ -242,9 +257,11 @@ static void on_block_read(void *user, OskStreamId id, OskResult result, void *ds
         oskshim_heap_free(L.heap, b->payload);
         b->payload = NULL;
         if (dying) memset(b, 0, sizeof *b);
+        else if (b->refresh) b->refresh = 0; /* refresh read failed: keep drawing the mesh it has */
         else b->state = TB_FAILED;
         return;
     }
+    if (b->refresh) return; /* TB_READY keeps drawing its old mesh; tree_update rebuilds from b->payload */
     b->state = TB_PAYLOAD;
 }
 
@@ -256,6 +273,17 @@ static const u32 *tree_refs(const OskTreeLodHeader *h, u32 n) {
     return (const u32 *)((const u8 *)h + h->ref_offset);
 }
 static int tree_ref_off(u32 form) { return form && we_ref_state(form) == 1; }
+/* Signature of the hidden instances of a ref table (order-dependent FNV over hidden indices + count). */
+static u32 tree_hid_sig(const u32 *refs, u32 n) {
+    u32 h = 2166136261u, cnt = 0;
+    if (!refs) return 0;
+    for (u32 k = 0; k < n; k++)
+        if (tree_ref_off(refs[k])) {
+            h = (h ^ k) * 16777619u;
+            cnt++;
+        }
+    return cnt ? h ^ cnt : 0;
+}
 u32 wl_tree_lod_hidden(void) { return L.trees_hidden; }
 
 /* Validates the OSKB payload and builds the GPU mesh. 1 = done, 0 = retry later (atlas / GPU memory), -1 = bad. */
@@ -405,10 +433,22 @@ static int block_build(TreeBlock *b) {
         L.gpu->mesh_alloc_cancel(L.gpu->user, cookie);
         return -1;
     }
+    if (b->mesh) L.gpu->mesh_destroy(L.gpu->user, b->mesh); /* refresh: the rebuilt mesh replaces the old one */
     b->mesh = g;
     b->atlas = (u8)ai;
+    b->bound = atlas;
     b->instances = ni;
     L.trees_hidden += hidden;
+    /* Keep the ref table (4 B per tree, only for payloads that have one) so a later Enable()/Disable() of a tree ref
+     * is noticed by the round-robin check in tree_update and the block rebuilt. */
+    if (refs && !b->refs) {
+        b->refs = (u32 *)oskshim_heap_alloc(L.heap, ni * sizeof(u32));
+        if (b->refs) {
+            memcpy(b->refs, refs, ni * sizeof(u32));
+            b->nrefs = ni;
+        }
+    }
+    b->hid_sig = tree_hid_sig(b->refs, b->nrefs);
     memcpy(b->bmin, mn, sizeof mn);
     memcpy(b->bmax, mx, sizeof mx);
     return 1;
@@ -658,6 +698,7 @@ static int super_finish_mesh(TreeSuper *sb) {
     }
     sb->mesh = g;
     sb->atlas = (u8)ai;
+    sb->bound = atlas;
     sb->instances = ni;
     memcpy(sb->bmin, mn, sizeof mn);
     memcpy(sb->bmax, mx, sizeof mx);
@@ -750,12 +791,84 @@ static void tree_super_update(void) {
     }
 }
 
+/* The atlas' GPU handle changes when its full mips arrive or it is downgraded to its tail under budget pressure: the
+ * synthetic tree meshes were bound to the handle of the moment they were built, so rebind them (and keep the atlas
+ * warm while blocks draw it). */
+static void tree_atlas_rebind(void) {
+    OskGpuTexture cur[TL_MAX_ATLAS];
+    for (u32 a = 0; a < TL_MAX_ATLAS; a++) {
+        cur[a] = 0;
+        if (!L.atlas_res[a]) continue;
+        osk_res_touch(L.atlas_res[a], 1000.0f);
+        cur[a] = osk_res_texture_gpu(L.atlas_res[a]);
+    }
+    if (!L.gpu || !L.gpu->mesh_set_textures) return;
+    for (u32 i = 0; i < TL_MAX_BLOCKS; i++) {
+        TreeBlock *b = &L.blocks[i];
+        if (b->state != TB_READY || !b->mesh || b->atlas >= TL_MAX_ATLAS) continue;
+        const OskGpuTexture t = cur[b->atlas];
+        if (!t || t == b->bound) continue;
+        OskMaterialTextures mt = {t, 0, 0, 0, 0};
+        L.gpu->mesh_set_textures(L.gpu->user, b->mesh, &mt);
+        b->bound = t;
+    }
+    for (u32 i = 0; i < L.nsuper; i++) {
+        TreeSuper *sb = &L.supers[i];
+        if (sb->state != TB_READY || !sb->mesh || sb->atlas >= TL_MAX_ATLAS) continue;
+        const OskGpuTexture t = cur[sb->atlas];
+        if (!t || t == sb->bound) continue;
+        OskMaterialTextures mt = {t, 0, 0, 0, 0};
+        L.gpu->mesh_set_textures(L.gpu->user, sb->mesh, &mt);
+        sb->bound = t;
+    }
+}
+
+/* Dynamic Enable()/Disable() of tree refs: one ready block with a ref table is re-checked per update (a few hundred
+ * state lookups); when its hidden set changed, its payload is re-read and the mesh rebuilt while the old one keeps
+ * drawing (no hole). Far super-blocks keep the state they were assembled with (thinned, far away). */
+static void tree_refresh_enable(void) {
+    if (!we_ref_state_known() || L.inflight >= TL_MAX_INFLIGHT) return;
+    for (u32 tries = 0; tries < TL_MAX_BLOCKS; tries++) {
+        const u32 i = L.tl_refresh_cursor++ % TL_MAX_BLOCKS;
+        TreeBlock *b = &L.blocks[i];
+        if (b->state != TB_READY || !b->refs || b->refresh) continue;
+        if (tree_hid_sig(b->refs, b->nrefs) == b->hid_sig) return;
+        OskPak *pak;
+        const OskPakEntry *pe = osk_assets_find(L.lods[b->entry].mesh_key, &pak);
+        if (!pe || pe->type != OSK_ASSET_WORLD || pe->size < sizeof(OskTreeLodHeader)) return;
+        u8 *buf = (u8 *)oskshim_heap_alloc(L.heap, pe->size);
+        if (!buf) return;
+        b->payload = buf;
+        b->payload_size = pe->size;
+        b->refresh = 1;
+        b->stream = osk_stream_request_entry(pak, pe, 0, buf, pe->size, L.cfg.cell_stream_priority + 5000u, on_block_read,
+                                             (void *)(uintptr_t)i);
+        if (!b->stream) {
+            oskshim_heap_free(L.heap, buf);
+            b->payload = NULL;
+            b->refresh = 0;
+            return;
+        }
+        L.inflight++;
+        return;
+    }
+}
+
 static void tree_update(void) {
     if (!L.gpu || !L.hdr || !L.cfg.tree_lod_enabled || !L.tl_entry_block) return;
     const f32 want = L.cfg.tree_lod_cells, keep = L.cfg.tree_lod_cells + 2.0f;
     /* finish payloads that arrived */
     for (u32 i = 0; i < TL_MAX_BLOCKS; i++) {
         TreeBlock *b = &L.blocks[i];
+        if (b->state == TB_READY && b->refresh && !b->stream && b->payload) {
+            const int r = block_build(b); /* 0 = retry next update; -1 keeps the old mesh */
+            if (r != 0) {
+                oskshim_heap_free(L.heap, b->payload);
+                b->payload = NULL;
+                b->refresh = 0;
+            }
+            continue;
+        }
         if (b->state != TB_PAYLOAD) continue;
         int r = block_build(b);
         if (r != 0) {
@@ -764,6 +877,8 @@ static void tree_update(void) {
             b->state = r > 0 ? TB_READY : TB_FAILED;
         }
     }
+    tree_atlas_rebind();
+    tree_refresh_enable();
     /* select / request */
     u32 nlod = L.hdr->lod_count;
     for (u32 e = 0; e < nlod; e++) {
@@ -886,7 +1001,9 @@ static void tree_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList 
             st->tree_blocks_culled++;
             continue;
         }
-        if (osk_world_occ_neon_active() && osk_world_occ_neon_test_aabb(sb->bmin, sb->bmax)) {
+        /* Same-frame occ_neon when it runs, else the depth buffer the T-CORE3 thread last published (game-thread copy,
+         * swapped in oa_begin only while the thread is idle; pads by 1.5 px and honours the age/turn gates). */
+        if (osk_world_occ_neon_test_aabb(sb->bmin, sb->bmax)) {
             st->tree_blocks_culled++;
             st->occ_draws_culled++;
             continue;
@@ -1090,10 +1207,9 @@ static void shore_free(ShoreCell *c) {
     if (c->state == 1 && c->id) {
         OskStreamId id = c->id;
         c->id = 0; /* the callback of a read that already started sees a stale id and frees the buffer */
-        if (osk_stream_cancel(id) == 1) {
-            oskshim_free(c->buf);
-            if (L.shore_inflight) L.shore_inflight--;
-        }
+        if (L.shore_inflight) L.shore_inflight--;
+        if (osk_stream_cancel(id) == 1) oskshim_free(c->buf);
+        else L.shore_orphans++; /* its callback frees the buffer and drains the orphan count */
         c->buf = NULL;
     }
     if (c->mesh && L.gpu) L.gpu->mesh_destroy(L.gpu->user, c->mesh);
@@ -1103,12 +1219,13 @@ static void shore_free(ShoreCell *c) {
 
 static void on_shore_terrain(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
     (void)size;
-    if (L.shore_inflight) L.shore_inflight--;
     ShoreCell *c = &L.shore[(u32)(uintptr_t)user];
-    if (c->state != 1 || c->id != id || c->buf != dst) { /* dropped meanwhile */
+    if (c->state != 1 || c->id != id || c->buf != dst) { /* dropped meanwhile (counted as an orphan by shore_free) */
+        if (L.shore_orphans) L.shore_orphans--;
         oskshim_free(dst);
         return;
     }
+    if (L.shore_inflight) L.shore_inflight--;
     c->id = 0;
     const OskTerrainHeader *th = (const OskTerrainHeader *)c->buf;
     const u32 nq = OSK_TERRAIN_QUAD_VERTS;
@@ -1153,7 +1270,7 @@ static ShoreCell *shore_get(s32 gx, s32 gy, f32 z, u32 form) {
         if (!c->state) free_slot = free_slot ? free_slot : c;
         else if (c->state != 1 && c->last != L.frame && (!lru || c->last < lru->last)) lru = c;
     }
-    if (L.shore_inflight >= SHORE_INFLIGHT) return NULL;
+    if (L.shore_inflight + L.shore_orphans >= SHORE_INFLIGHT) return NULL;
     const u32 tw = osk_world_terrain_world();
     if (!tw) return NULL;
     ShoreCell *c = free_slot ? free_slot : lru;
@@ -1192,7 +1309,14 @@ static ShoreCell *shore_get(s32 gx, s32 gy, f32 z, u32 form) {
 static void shore_release_all(void) {
     for (u32 i = 0; i < SHORE_CACHE; i++)
         if (L.shore[i].state) shore_free(&L.shore[i]);
+    /* every live read was cancelled or turned into an orphan: drain the orphans' callbacks so a read of this world can
+     * never be counted against (or free a buffer of) the next one */
+    for (int spin = 0; L.shore_orphans && spin < 100000; spin++) {
+        osk_stream_pump(1000);
+        if (L.shore_orphans) oskshim_sleep_us(100);
+    }
     L.shore_inflight = 0;
+    L.shore_orphans = 0;
 }
 
 /* Returns 0 when the frame has no room for another plane. */

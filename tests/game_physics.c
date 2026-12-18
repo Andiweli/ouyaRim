@@ -592,6 +592,27 @@ int main(void) {
         CHECK(m[11] < 50.f); /* fell once switched back to dynamic */
         osk_phys_clear();
     }
+    { /* awake cap: sleeping boxes woken by falling ones during a step never leave more than OSK_PHYS_AWAKE awake */
+        u32 hs[OSK_PHYS_AWAKE + 8];
+        f32 m[12];
+        for (int i = 0; i < 8; i++) { /* asleep on the floor */
+            ident(m, -1500.f + (f32)i * 100.f, -1500.f, 4.f);
+            hs[OSK_PHYS_AWAKE + i] = osk_phys_add(osk_phys_def(1000), m, 100u + (u32)i, 0);
+        }
+        for (int i = 0; i < OSK_PHYS_AWAKE; i++) { /* falling: the first 8 land on the sleepers */
+            ident(m, -1500.f + (f32)i * 100.f, -1500.f, 30.f + (f32)i);
+            hs[i] = osk_phys_add(osk_phys_def(1000), m, 200u + (u32)i, 1);
+        }
+        int max_awake = 0;
+        for (int f = 0; f < 120; f++) {
+            osk_phys_step(w, 1.f / 60.f, NULL, 0);
+            int n = 0;
+            for (int i = 0; i < OSK_PHYS_AWAKE + 8; i++) n += hs[i] != OSK_PHYS_NONE && osk_phys_awake(hs[i]);
+            if (n > max_awake) max_awake = n;
+        }
+        CHECK(max_awake <= OSK_PHYS_AWAKE);
+        osk_phys_clear();
+    }
     TEST_REPORT();
     return g_failures != 0;
 }

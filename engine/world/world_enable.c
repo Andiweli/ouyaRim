@@ -267,6 +267,11 @@ int we_has_state_fn(void) { return E.fn != NULL; }
 
 int we_ref_state_known(void) { return E.fn != NULL || E.parent_fn != NULL; }
 
+int osk_world_ref_form_state(void *user, u32 form_id) {
+    (void)user;
+    return we_ref_state(form_id);
+}
+
 int we_ref_state(u32 form) {
     int v = ext_state(form); /* explicit script state first (Enable() of an initially disabled ref) */
     if (v >= 0 || !E.parent_fn || !form) return v;

@@ -17,6 +17,7 @@
 #define SLOT_SHIFT 20
 #define TRI_MASK ((1u << SLOT_SHIFT) - 1u)
 #define NODE_CAP 4096           /* A* nodes per search (hash table 2x) */
+#define HEAP_CAP (NODE_CAP * 3) /* open-list entries (N.heap) */
 #define HASH_CAP 8192
 #define MAX_TICKETS 32
 #define CACHE_ENTRIES 16
@@ -99,12 +100,53 @@ static struct {
 } N;
 
 /* ------------------------------------------------------------------ slots */
+/* [off, off + n * elem) lies in the payload and off is 4-aligned (every table is read as u32 / f32) */
+static int span_ok(u32 off, u64 n, u64 elem, u32 size) { return !(off & 3u) && (u64)off + n * elem <= size; }
+
 static void slot_bind(Slot *s) {
     const OskNavHeader *h = (const OskNavHeader *)s->data;
+    /* Every table the queries index is checked against the payload size before it is dereferenced (a truncated or
+     * corrupt cell payload used to be read past its end: only the grid triangle list was checked). */
     if (s->size < sizeof(OskNavHeader) || h->magic != OSK_NAV_MAGIC || h->version != OSK_NAV_VERSION ||
-        h->tri_count > TRI_MASK || h->grid_tris_offset + 4ull * h->grid_tri_count > s->size) {
+        h->tri_count > TRI_MASK || !span_ok(h->grid_tris_offset, h->grid_tri_count, 4u, s->size) ||
+        !span_ok(h->verts_offset, h->vert_count, 12u, s->size) ||
+        !span_ok(h->tris_offset, h->tri_count, sizeof(OskNavTri), s->size) ||
+        !span_ok(h->links_offset, h->link_count, sizeof(OskNavLink), s->size) ||
+        !span_ok(h->furn_offset, h->furn_count, sizeof(OskNavFurn), s->size) ||
+        !span_ok(h->markers_offset, h->marker_count, sizeof(OskNavMarker), s->size) ||
+        (h->grid_w && (!(h->grid_cell > 0.f) ||
+                       !span_ok(h->grid_offset, (u64)h->grid_w * h->grid_h + 1u, 4u, s->size)))) {
         s->state = SLOT_FAILED;
         return;
+    }
+    {
+        const OskNavTri *t = (const OskNavTri *)(s->data + h->tris_offset);
+        for (u32 i = 0; i < h->tri_count; i++)
+            if (t[i].v[0] >= h->vert_count || t[i].v[1] >= h->vert_count || t[i].v[2] >= h->vert_count ||
+                t[i].n[0] >= (s32)h->tri_count || t[i].n[1] >= (s32)h->tri_count || t[i].n[2] >= (s32)h->tri_count) {
+                s->state = SLOT_FAILED;
+                return;
+            }
+        if (h->grid_w) {
+            const u32 *g = (const u32 *)(s->data + h->grid_offset), *gt = (const u32 *)(s->data + h->grid_tris_offset);
+            const u32 nb = (u32)h->grid_w * h->grid_h;
+            for (u32 b = 0; b < nb; b++)
+                if (g[b] > g[b + 1] || g[b + 1] > h->grid_tri_count) {
+                    s->state = SLOT_FAILED;
+                    return;
+                }
+            for (u32 k = 0; k < h->grid_tri_count; k++)
+                if (gt[k] >= h->tri_count) {
+                    s->state = SLOT_FAILED;
+                    return;
+                }
+        }
+        const OskNavFurn *f = (const OskNavFurn *)(s->data + h->furn_offset);
+        for (u32 i = 0; i < h->furn_count; i++)
+            if ((u32)f[i].marker_first + f[i].marker_count > h->marker_count) {
+                s->state = SLOT_FAILED;
+                return;
+            }
     }
     s->h = h;
     s->verts = (const f32 *)(s->data + h->verts_offset);
@@ -336,6 +378,9 @@ static s32 node_find(u32 id, int create) {
 }
 
 static void heap_push(u32 ni) {
+    /* re-pushes (a node whose cost improved) can outnumber the nodes: past the array the push is dropped (the node
+     * keeps its improved g; if it is already queued its older entry is popped with it) */
+    if (N.heap_n >= HEAP_CAP) return;
     u32 i = N.heap_n++;
     N.heap[i] = ni;
     while (i > 0) {
@@ -983,7 +1028,18 @@ int osk_nav_poll(u32 tk, f32 pts[][3], u32 max, u32 *n) {
 
 void osk_nav_cancel(u32 tk) {
     Ticket *t = ticket_of(tk);
-    if (t) t->state = TK_FREE;
+    if (!t) return;
+    /* the ticket whose search is running: stop that search too, or osk_nav_update kept expanding it and then wrote
+     * its result into a ticket that may since have been handed out again */
+    if (N.search_active && t == &N.tickets[N.search_ticket]) N.search_active = 0;
+    t->state = TK_FREE;
+}
+
+static OskNavRefStateFn s_ref_state_fn; /* outside N: survives osk_nav_init */
+static void *s_ref_state_user;
+void osk_nav_set_ref_state_fn(OskNavRefStateFn fn, void *user) {
+    s_ref_state_fn = fn;
+    s_ref_state_user = user;
 }
 
 u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max) {
@@ -1042,7 +1098,9 @@ u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView 
         if (s->state != SLOT_READY) continue;
         for (u32 i = 0; i < s->h->furn_count && n < max; i++) {
             const OskNavFurn *f = &s->furn[i];
-            if (f->flags & OSK_FURNF_DISABLED) continue;
+            /* the live state (Enable()/Disable() by a script, enable parents) wins over the converter's flag */
+            const int st = s_ref_state_fn && f->ref ? s_ref_state_fn(s_ref_state_user, f->ref) : -1;
+            if (st == 1 || (st != 0 && (f->flags & OSK_FURNF_DISABLED))) continue;
             if (kind_mask && !(kind_mask & (1u << f->kind))) continue;
             f32 dx = f->pos[0] - p[0], dy = f->pos[1] - p[1], dz = f->pos[2] - p[2];
             if (dx * dx + dy * dy > r2 || fabsf(dz) > 384.f) continue;

@@ -129,12 +129,12 @@ u32 osk_cull_spheres(const f32 *x, const f32 *y, const f32 *z, const f32 *r, u32
     for (u32 i = 0; i < n4; i += 4) {
         float32x4_t vx = vld1q_f32(x + i), vy = vld1q_f32(y + i), vz = vld1q_f32(z + i), vr = vld1q_f32(r + i);
         float32x4_t nr = vnegq_f32(vr);
-        uint32x4_t m = vcgtq_f32(vr, padr);
+        uint32x4_t m = osk_vcgtq_f32(vr, padr);
         for (u32 k = 0; k < np; k++) {
             float32x4_t d = vmlaq_f32(pd[k], pa[k], vx);
             d = vmlaq_f32(d, pb[k], vy);
             d = vmlaq_f32(d, pc[k], vz);
-            m = vandq_u32(m, vcgeq_f32(d, nr));
+            m = vandq_u32(m, osk_vcgeq_f32(d, nr));
         }
         /* one NEON->core transfer per group (expensive on Cortex-A9): narrow the mask to 4x16 bits */
         u64 mb = vget_lane_u64(vreinterpret_u64_u16(vmovn_u32(m)), 0);
@@ -143,7 +143,7 @@ u32 osk_cull_spheres(const f32 *x, const f32 *y, const f32 *z, const f32 *r, u32
         float32x4_t d2 = vmulq_f32(dx, dx);
         d2 = vmlaq_f32(d2, dy, dy);
         d2 = vmlaq_f32(d2, dz, dz);
-        uint32x4_t vis = vandq_u32(m, vcgeq_f32(vmulq_f32(vr, vr), vmulq_f32(sk, d2)));
+        uint32x4_t vis = vandq_u32(m, osk_vcgeq_f32(vmulq_f32(vr, vr), vmulq_f32(sk, d2)));
         u64 vb = vget_lane_u64(vreinterpret_u64_u16(vmovn_u32(vis)), 0);
         u64 cb = mb & ~vb;
         sc += (u32)((cb & 1) + ((cb >> 16) & 1) + ((cb >> 32) & 1) + ((cb >> 48) & 1));

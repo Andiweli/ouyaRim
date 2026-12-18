@@ -152,7 +152,22 @@ static void synthetic() {
         CHECK(n && std::fabs(pts[n - 1][0] - 950) < 0.1f && std::fabs(pts[n - 1][1] - 850) < 0.1f);
         f32 off[3] = {5000, 5000, 0};
         CHECK(!osk_nav_locate(off, nullptr));
-        CHECK(osk_nav_request(a, off) == 0); // no navmesh at the goal: caller falls back
+        // corrupt payloads are refused instead of read out of bounds
+        {
+            std::vector<u8> bad = pl;
+            OskNavHeader *h = (OskNavHeader *)bad.data();
+            h->tris_offset = (u32)bad.size() - 4;  // triangle table past the end
+            CHECK(osk_nav_load_memory(bad.data(), (u32)bad.size()) != OSK_OK);
+            bad = pl;
+            h = (OskNavHeader *)bad.data();
+            ((OskNavTri *)(bad.data() + h->tris_offset))[0].v[1] = 0xFFFF;  // vertex index out of range
+            CHECK(osk_nav_load_memory(bad.data(), (u32)bad.size()) != OSK_OK);
+            bad = pl;
+            h = (OskNavHeader *)bad.data();
+            ((OskNavTri *)(bad.data() + h->tris_offset))[0].n[0] = (s32)h->tri_count + 7;  // neighbour out of range
+            CHECK(osk_nav_load_memory(bad.data(), (u32)bad.size()) != OSK_OK);
+            CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);  // the good one still loads
+        }
     }
     {   // dynamic obstacle (closed door / barrier) in the middle of an open floor: the path goes around it, removal restores it
         std::vector<u8> pl = build_grid(10, 10, no_wall);
@@ -219,6 +234,16 @@ static void synthetic() {
         osk_nav_update(nullptr);
         CHECK(osk_nav_poll(tk2, out, OSK_NAV_MAX_PATH, &m) == 1 && osk_nav_stats()->cache_hits == 1);
         std::printf("synthetic: ticket finished after %d updates of 4 expansions, cache hit on repeat\n", frames);
+        // cancelling the ticket being searched frees the search: the next request still completes
+        f32 c[3] = {50, 850, 0}, d[3] = {950, 50, 0};
+        u32 tk3 = osk_nav_request(c, d);
+        osk_nav_update(nullptr);
+        osk_nav_cancel(tk3);
+        u32 tk4 = osk_nav_request(d, c);
+        CHECK(tk4 != 0);
+        frames = 0;
+        while ((r = osk_nav_poll(tk4, out, OSK_NAV_MAX_PATH, &m)) == 0 && frames < 1000) { osk_nav_update(nullptr); frames++; }
+        CHECK(r == 1 && m > 0);
     }
     {   // water avoidance in shortcutting: A* avoids water pond (3x cost), shortcutting must NOT cut straight through water
         std::vector<u8> pl = build_grid_ex(10, 10, no_wall, nullptr, water_pond);

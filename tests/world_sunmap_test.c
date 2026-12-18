@@ -120,10 +120,36 @@ static void retarget_mid_rebuild(void) {
     osk_sunmap_shutdown();
 }
 
+/* A sun that keeps drifting (the clock running) re-uploads the map only when a sweep changed texels: with no world
+ * loaded the ground is flat and nothing shades, so a drifting sun must not bump the generation (it used to every frame
+ * of every sweep, a 16 KB texture upload per frame), and at most once per sweep in any case. */
+static void drift_publishes_once_per_sweep(void) {
+    osk_sunmap_init();
+    f32 sun[3] = {0.7f, 0.1f, 0.45f};
+    norm(sun);
+    const f32 cam[3] = {3000.0f, 2000.0f, 0.0f};
+    settle(cam, sun);
+    OskSunMapView v0, v;
+    osk_sunmap_get_view(&v0);
+    u32 last = v0.generation, bumps = 0;
+    const u32 sweeps = 4u, frames = sweeps * (OSK_SUNMAP_SIZE / 8u);
+    for (u32 f = 0; f < frames; f++) {
+        const f32 a = 0.004f * (f32)(f + 1); /* ~0.23 deg a frame: drifts past 0.6 deg each sweep, never a 5 deg jump */
+        f32 s[3] = {0.7f * cosf(a) - 0.1f * sinf(a), 0.7f * sinf(a) + 0.1f * cosf(a), 0.45f};
+        norm(s);
+        osk_sunmap_update(cam, s, 0);
+        osk_sunmap_get_view(&v);
+        if (v.generation != last) bumps++, last = v.generation;
+    }
+    CHECK(bumps == 0u);
+    osk_sunmap_shutdown();
+}
+
 int main(void) {
     teleport_completes();
     sun_jump_completes();
     retarget_mid_rebuild();
+    drift_publishes_once_per_sweep();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

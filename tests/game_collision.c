@@ -216,7 +216,49 @@ static void test_edge_guards(void) {
     CHECK(isfinite(feet[0]) && isfinite(feet[1]) && isfinite(feet[2]));
 }
 
+/* osk_collision_move_slide with three contact planes: walking along a wall (A) on a floor (F) onto a ramp (S). The
+ * floor / wall crease runs into the ramp and every single-plane slide into one of the others, but the wall / ramp
+ * crease is free: the capsule goes on up the ramp along the wall (it used to stop dead on any third plane, e.g. at the
+ * foot of a stair run against a wall). */
+static void test_slide_three_planes(void) {
+    /* floor and ramp both fall 0.215 per unit towards the wall (a road cambered into a retaining wall): z = 0.215 y on
+     * the floor (x < 300), z = 0.215 y + 0.3226 (x - 300) on the ramp */
+    OskCollisionWorld *w = test_world();
+    {
+        const f32 a[3] = { -2000, 0, 0 }, b[3] = { 300, 0, 0 }, c[3] = { 300, 1000, 215.f }, d[3] = { -2000, 1000, 215.f };
+        test_quad(w, a, b, c, d, 100);
+    }
+    {
+        const f32 a[3] = { 300, 0, 0 }, b[3] = { 1300, 0, 322.6f }, c[3] = { 1300, 1000, 537.6f }, d[3] = { 300, 1000, 215.f };
+        test_quad(w, a, b, c, d, 300);
+    }
+    test_wall_y(w, 0, -2000, 2000, -10, 800); /* wall A: y = 0, the capsule on its +y side */
+    const OskCapsule cap = { 20, 120 };
+    f32 feet[3] = { 250, 21, 0.215f * 21 + 0.6f };
+    const f32 motion[3] = { 300, -40, -3 };
+    OskSlideResult r;
+    osk_collision_move_slide(w, &cap, feet, motion, 0.5f, 0.7f, 0, &r);
+    CHECK(r.hit_wall && r.hit_ground);
+    CHECK(feet[0] > 330.f);          /* went on past the foot of the ramp */
+    CHECK(feet[2] > 0.215f * feet[1] + 5.f); /* and up it */
+    CHECK(feet[1] >= 20.f);          /* never into the wall */
+
+    /* a true corner (two walls at right angles, into both) still stops: no crease is free */
+    OskCollisionWorld *c2 = test_world();
+    test_floor(c2, -2000, -2000, 2000, 2000, 0);
+    test_wall_y(c2, 0, -2000, 2000, -10, 400);
+    {
+        const f32 a[3] = { 300, -2000, -10 }, b[3] = { 300, 2000, -10 }, c[3] = { 300, 2000, 400 }, d[3] = { 300, -2000, 400 };
+        test_quad(c2, a, b, c, d, 300);
+    }
+    f32 f2[3] = { 200, 60, 0.6f };
+    const f32 m2[3] = { 400, -400, -40 };
+    osk_collision_move_slide(c2, &cap, f2, m2, 0.5f, 0.7f, 1, &r);
+    CHECK(f2[0] <= 300.f - 19.f && f2[1] >= 19.f);
+}
+
 int main(void) {
+    test_slide_three_planes();
     test_terrain();
     test_shapes_and_instances();
     test_sweep();

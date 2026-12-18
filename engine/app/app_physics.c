@@ -46,6 +46,7 @@ typedef struct Moved {
     u32 body;             /* physics handle, 0 = none (asleep and its slot given away: it lies at `world`) */
     f32 world[12];        /* object -> world, scale included */
     u8 off;               /* left its placement (drawn at `world`) */
+    u8 was_awake;         /* its body was awake after the last step (the step that puts it to sleep moves it too) */
 } Moved;
 
 static struct {
@@ -422,8 +423,8 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
             }
         }
     if (dt > 0.f && M.nnear) { /* what moves runs into what lies still: a body for each (asleep) it could reach */
-        u32 hs[64];
-        const u32 nh = osk_phys_list(hs, 64);
+        u32 hs[OSK_PHYS_SLOTS]; /* every body (64 missed awake ones in slots 64..95) */
+        const u32 nh = osk_phys_list(hs, OSK_PHYS_SLOTS);
         for (u32 j = 0; j < nh; j++) {
             f32 c[3], r;
             if (!osk_phys_awake(hs[j]) || !osk_phys_sphere(hs[j], c, &r)) continue;
@@ -458,7 +459,12 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
             continue;
         }
         if (m->body && osk_phys_user(m->body) != (u64)m->ref_form) m->body = 0;
-        if (m->body && osk_phys_awake(m->body)) {
+        const int awake = m->body && osk_phys_awake(m->body);
+        /* also on the step it fell asleep in: that step still moved it, and its pose was otherwise left one step
+         * behind (drawn and picked a little off where the body lies) */
+        const int sync = awake || (m->body && m->was_awake);
+        m->was_awake = (u8)awake;
+        if (sync) {
             osk_phys_matrix(m->body, m->world);
             if (!m->off && m->cand) { /* moved at all? (a body that only woke and slept again is not "off") */
                 f32 rw[12] = {0};
@@ -592,9 +598,13 @@ void app_phys_through(const f32 from[3], const f32 to[3], const f32 vel[3]) {
     }
     if (best < 0) return;
     const Cand *k = &M.cand[best];
+    /* what nothing light can move (>= fMoveLimitMass, small debris, non-collidable / projectile layers) stays put */
+    if (!osk_phys_char_can_push(k->def)) return;
     const u32 h = body_of((u32)best, 1);
     if (!h) return;
-    const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f, f = fminf(1.f, 0.1f / mass);
+    /* havok: the arrow's momentum (~0.1 kg) into the thing's mass, times Skyrim's per-layer gameplay impulse factor */
+    const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f,
+              f = fminf(1.f, 0.1f / mass) * fminf(1.f, gameplay_impulse_scale(k->def));
     const f32 v[3] = {vel[0] * f, vel[1] * f, vel[2] * f}, at[3] = {from[0] + d[0] * bt, from[1] + d[1] * bt, from[2] + d[2] * bt};
     osk_phys_push(h, at, v);
 }

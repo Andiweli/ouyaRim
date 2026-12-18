@@ -353,6 +353,9 @@ u32 osk_world_current_form(void);
 /* World id used for terrain keys (WhiterunWorld uses Tamriel's LAND: OskWorldHeader.reserved[0] when
  * reserved[1] (PNAM) has bit 0). Equals osk_world_current_form() otherwise; 0 for interiors. */
 u32 osk_world_terrain_world(void);
+/* 1 when (x, y) lies in a land quadrant the game does not draw (landhide.osk) in the open exterior world: an
+ * OskCollisionHoleFn (osk_collision_set_hole_fn(col, osk_world_land_hole, NULL)), user unused. */
+int osk_world_land_hole(void *user, f32 x, f32 y);
 /* 1 when the cell containing pos (exterior) or the interior cell is ready (refs + OSKX). Exterior cells that
  * do not exist in the world index count as ready (nothing to load). */
 int osk_world_ready_at(const f32 pos[3]);
@@ -395,6 +398,9 @@ void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user);
  * answers -1, such a child keeps its own initial flag (before: Whiterun drew the intact and the Civil War destroyed
  * variant of ~90 refs on top of each other while their markers' cell was not loaded). */
 void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user);
+/* The resolved state of any ref by form id (loaded or not): the script state, else its initial state from the parent
+ * source; 1 = disabled, 0 = enabled, -1 = unknown. Signature of an OskWorldRefStateFn / OskNavRefStateFn (user unused). */
+int osk_world_ref_form_state(void *user, u32 form_id);
 /* I1: extra refs for which the state callback is consulted besides persistent / enable-parent refs (pickable
  * items: taken refs report disabled). Evaluated once per ref when its cell becomes ready (and for loaded cells when
  * either callback is installed). */

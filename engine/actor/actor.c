@@ -52,6 +52,7 @@
 #define DEAD_HASH 1024        /* open-addressing index over dead_refs (power of two, > 2 * DEAD_MAX) */
 #define DEAD_OLD_MAX 64       /* ACTR version 1 saves hold at most this many */
 #define PATH_MAX_PTS 16       /* F5: navmesh waypoints kept per actor */
+#define CPATH_MAX 8           /* waypoints of a melee chase detour (re-planned when used up or stale) */
 #define MAX_RAGS 8            /* bodies falling at once; more: the oldest stays as it is */
 #define RAG_RUSH 4            /* bodies laid out unseen at once, and how many 1/30 s each falls per frame */
 #define RAG_HIST 32           /* ragdoll bodies whose bone's last pose is kept (the speed each has when it goes limp) */
@@ -277,6 +278,11 @@ typedef struct Actor {
     f32 path[PATH_MAX_PTS][3];
     f32 goal[3];                   /* final destination of the current move */
     f32 path_t;                    /* time waiting for the path */
+    /* melee chase around obstacles: a navmesh detour, used when the straight run at the target is blocked */
+    u32 cnav_ticket;               /* pending detour request, 0 none */
+    u8 cpath_n, cpath_i;
+    f32 cpath[CPATH_MAX][3];
+    f32 cpath_age, cpath_retry;    /* seconds the detour has been followed; cooldown before asking again */
     /* F5: furniture use */
     u8 furn_use, furn_marker, furn_kind, pending_apply;
     u8 proc;                       /* procedure class of the active package (0 none) */
@@ -1711,6 +1717,8 @@ static void actor_release(Actor *a) {
     sever_drop(a);
     reserve_drop(a);
     if (a->nav_ticket) osk_nav_cancel(a->nav_ticket);
+    if (a->cnav_ticket) osk_nav_cancel(a->cnav_ticket);
+    a->cnav_ticket = 0;
     if (a->furn_state >= FS_ENTER && !a->combat_dead) { /* despawned while using furniture: the low state stands up at the marker */
         memcpy(a->pos, a->furn_from, sizeof a->pos);
         a->heading = a->furn_from_h;
@@ -4473,10 +4481,14 @@ static void anim_job(void *arg) {
              * shaft node at local (±fTetherOffsetX=50, fTetherOffsetY=163, fTetherOffsetZ=13). In prisonerCarriage01.nif
              * FrontBar=(0,0,52.71) -> FrontHorseCarriage01=(0,69.43,-7.13) pitched +15 deg -> cart local (±50, 223.51, 100.32). */
             if (a->q_dir == 3 && (s->harness_l >= 0 || s->harness_r >= 0)) {
-                f32 rc[9];
+                f32 rc[9], aw[12], wr[9];
                 osk_refr_rot3(a->q_anchor_rot, rc);
-                const f32 ch = cosf(a->heading), sh = sinf(a->heading);
                 const f32 inv_s = a->scale > 1e-4f ? 1.f / a->scale : 1.f;
+                /* the horse's frame as drawn (actor_world: heading and the quadruped slope pitch lean[0]): the harness
+                 * world pose goes through its inverse, or on a slope the shafts sat lean[0] off the cart */
+                actor_world(a, aw);
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 3; c++) wr[r * 3 + c] = aw[r * 4 + c] * inv_s;
                 const s16 hidx[2] = {s->harness_l, s->harness_r};
                 const f32 hx[2] = {-50.0f, 50.0f};
                 const u16 zero = 0;
@@ -4486,14 +4498,13 @@ static void anim_job(void *arg) {
                     const f32 wx = a->q_anchor[0] + rc[0] * lx + rc[1] * ly + rc[2] * lz;
                     const f32 wy = a->q_anchor[1] + rc[3] * lx + rc[4] * ly + rc[5] * lz;
                     const f32 wz = a->q_anchor[2] + rc[6] * lx + rc[7] * ly + rc[8] * lz;
-                    const f32 dx = wx - a->pos[0], dy = wy - a->pos[1], dz = wz - a->pos[2];
-                    OskAnimMat34 bm;
-                    bm[0] = ch * rc[0] - sh * rc[3]; bm[1] = ch * rc[1] - sh * rc[4]; bm[2] = ch * rc[2] - sh * rc[5];
-                    bm[3] = (ch * dx - sh * dy) * inv_s;
-                    bm[4] = sh * rc[0] + ch * rc[3]; bm[5] = sh * rc[1] + ch * rc[4]; bm[6] = sh * rc[2] + ch * rc[5];
-                    bm[7] = (sh * dx + ch * dy) * inv_s;
-                    bm[8] = rc[6];                   bm[9] = rc[7];                   bm[10] = rc[8];
-                    bm[11] = dz * inv_s;
+                    const f32 d[3] = {wx - a->pos[0], wy - a->pos[1], wz - a->pos[2]};
+                    OskAnimMat34 bm; /* model = Wr^T * (world rotation rc | world offset d / scale) */
+                    for (int i = 0; i < 3; i++) {
+                        for (int c = 0; c < 3; c++)
+                            bm[i * 4 + c] = wr[0 * 3 + i] * rc[0 * 3 + c] + wr[1 * 3 + i] * rc[1 * 3 + c] + wr[2 * 3 + i] * rc[2 * 3 + c];
+                        bm[i * 4 + 3] = (wr[0 * 3 + i] * d[0] + wr[1 * 3 + i] * d[1] + wr[2 * 3 + i] * d[2]) * inv_s;
+                    }
                     osk_anim_skin_matrices((const OskAnimMat34 *)&bm, &zero, &s->entry_inv[hidx[side]], 1,
                                            &a->pal[m][hidx[side]]);
                 }
@@ -4935,19 +4946,24 @@ static void foot_probe(Actor *a, const OskCollisionWorld *col, f32 dt) {
             want_pelvis = (1.f - IK_PELVIS_UP_DOWN_BIAS) * lo;
         }
     }
+    /* Framerate-independent: the Skyrim gains are per 60 Hz update, so over dt the remaining error shrinks by
+     * (1 - gain)^(dt * 60) (was gain * dt * 60: twice as stiff per second at 30 fps as at 60, and snapping at 1.0
+     * below 24 fps). The ease-out counts 60 Hz updates the same way. */
     const f32 step_scale = dt * 60.f;
     f32 ease_rate = 1.f;
     if (!a->ik_sel) {
         if (a->ik_ease_out > 0) {
-            ease_rate = 1.f / (f32)a->ik_ease_out;
-            a->ik_ease_out--;
+            u32 steps = (u32)(step_scale + 0.5f);
+            if (steps < 1u) steps = 1u;
+            ease_rate = steps >= a->ik_ease_out ? 1.f : (f32)steps / (f32)a->ik_ease_out;
+            a->ik_ease_out = (u8)(steps >= a->ik_ease_out ? 0u : a->ik_ease_out - steps);
         }
     }
     for (int k = 0; k < 2; k++) {
         f32 rate;
         if (a->ik_sel) {
             const f32 gain = want[k] >= a->ik_dz[k] ? IK_GROUND_ASC_GAIN : IK_GROUND_DESC_GAIN;
-            rate = gain * step_scale;
+            rate = 1.f - powf(1.f - gain, step_scale);
             if (rate > 1.f) rate = 1.f;
         } else {
             rate = ease_rate;
@@ -4958,7 +4974,7 @@ static void foot_probe(Actor *a, const OskCollisionWorld *col, f32 dt) {
         if (a->ik_n[k][2] < 0.5f) a->ik_n[k][0] = a->ik_n[k][1] = 0.f, a->ik_n[k][2] = 1.f;
     }
     {
-        f32 prate = a->ik_sel ? IK_PELVIS_DAMPING * step_scale : ease_rate;
+        f32 prate = a->ik_sel ? 1.f - powf(1.f - IK_PELVIS_DAMPING, step_scale) : ease_rate;
         if (prate > 1.f) prate = 1.f;
         a->ik_pelvis_dz += (want_pelvis - a->ik_pelvis_dz) * prate;
         if (fabsf(a->ik_pelvis_dz) < 0.05f && want_pelvis == 0.f) a->ik_pelvis_dz = 0.f;
@@ -6318,7 +6334,40 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
         return 1;
     }
-    f32 dh = wrap_pi(atan2f(dx, dy) - a->heading), turn = 5.f * dt;
+    /* navmesh detour (asked for below when the straight run is blocked): head for its next waypoint instead */
+    f32 ax = dx, ay = dy;
+    if (a->cpath_retry > 0.f) a->cpath_retry -= dt;
+    if (a->cnav_ticket) {
+        f32 pts[OSK_NAV_MAX_PATH][3];
+        u32 pn = 0;
+        const int r = osk_nav_poll(a->cnav_ticket, pts, OSK_NAV_MAX_PATH, &pn);
+        if (r != 0) {
+            a->cnav_ticket = 0;
+            if (r > 0 && pn) {
+                if (pn > CPATH_MAX) pn = CPATH_MAX;
+                memcpy(a->cpath, pts, (size_t)pn * 12);
+                a->cpath_n = (u8)pn, a->cpath_i = 0, a->cpath_age = 0.f;
+                G.stats.nav_paths++;
+            } else {
+                G.stats.nav_failed++;
+            }
+        }
+    }
+    if (a->cpath_n) {
+        const f32 *end = a->cpath[a->cpath_n - 1];
+        const f32 ex = a->combat_target[0] - end[0], ey = a->combat_target[1] - end[1];
+        a->cpath_age += dt;
+        /* stale: the target moved well away from where the detour leads, or it has run long enough to re-plan */
+        if (d <= a->combat_reach || a->cpath_age > 4.f || ex * ex + ey * ey > 256.f * 256.f) a->cpath_n = 0;
+        while (a->cpath_n && a->cpath_i < a->cpath_n) {
+            const f32 wx = a->cpath[a->cpath_i][0] - a->pos[0], wy = a->cpath[a->cpath_i][1] - a->pos[1];
+            if (wx * wx + wy * wy > 48.f * 48.f) break;
+            a->cpath_i++;
+        }
+        if (a->cpath_i >= a->cpath_n) a->cpath_n = 0;
+        if (a->cpath_n) ax = a->cpath[a->cpath_i][0] - a->pos[0], ay = a->cpath[a->cpath_i][1] - a->pos[1];
+    }
+    f32 dh = wrap_pi(atan2f(ax, ay) - a->heading), turn = 5.f * dt;
     a->heading = wrap_pi(a->heading + (dh > turn ? turn : dh < -turn ? -turn : dh));
     a->mode = MODE_FACE;
     if (d <= a->combat_reach) {
@@ -6365,7 +6414,19 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     f32 gz = ground_any(col, nx, ny, a->pos[2], &ok); /* A1: static floors / navmesh (interiors), not terrain only */
     OskRayHit hit;
     f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + 40.f * a->scale}, dir[3] = {sx, cy, 0.f};
-    if (!ok || fabsf(gz + a->hover - a->pos[2]) > 40.f || osk_collision_raycast(col, o, dir, step + 24.f, &hit)) { a->speed = 0.f; return 1; }
+    if (!ok || fabsf(gz + a->hover - a->pos[2]) > 40.f || osk_collision_raycast(col, o, dir, step + 24.f, &hit)) {
+        a->speed = 0.f;
+        /* blocked (a table, a wall, a ledge between them): ask the navmesh for a way round instead of running on the
+         * spot into it; the straight run resumes when the detour is used up */
+        if (G.nav_ok && !a->cnav_ticket && a->cpath_retry <= 0.f) {
+            if (a->cpath_n) a->cpath_n = 0; /* the detour itself is blocked: re-plan from here */
+            const f32 to[3] = {a->combat_target[0], a->combat_target[1], a->combat_target[2]};
+            a->cnav_ticket = osk_nav_request(a->pos, to);
+            a->cpath_retry = 1.5f;
+            if (a->cnav_ticket) G.stats.nav_requests++;
+        }
+        return 1;
+    }
     a->pos[0] = nx, a->pos[1] = ny, a->pos[2] = gz + a->hover;
     a->speed = v;
     return 1;
@@ -6393,7 +6454,14 @@ static void dead_reindex(void) {
 }
 static void dead_add(u32 ref) {
     if (!ref || dead_known(ref)) return;
-    const u32 k = G.dead_next++ % DEAD_MAX;
+    /* the ring forgets its oldest entry when full, but never a unique actor's (it would come back to life: a named NPC
+     * killed early stood up again after DEAD_MAX later kills); only when every slot holds one does the oldest go */
+    u32 k = G.dead_next % DEAD_MAX;
+    for (u32 n = 0; n < DEAD_MAX && G.dead_refs[k] && (G.dead_flags[k] & DEAD_F_UNIQUE); n++) {
+        G.dead_next++;
+        k = G.dead_next % DEAD_MAX;
+    }
+    G.dead_next++;
     const int evict = G.dead_refs[k] != 0;
     G.dead_refs[k] = ref;
     G.dead_hours[k] = G.game_hours;
@@ -7296,6 +7364,7 @@ static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], f3
     for (int k = 0; k < 2; k++) {
         f32 lift = dz[k] - drop;
         if (lift > IK_MAX_DZ) lift = IK_MAX_DZ;
+        else if (lift < -IK_MAX_DZ) lift = -IK_MAX_DZ;
         const f32 *hm = m[S->ik_thigh[k]], *km = m[S->ik_calf[k]], *fm = m[S->ik_foot[k]];
         const f32 H[3] = {hm[3], hm[7], hm[11]}, K[3] = {km[3], km[7], km[11]}, F[3] = {fm[3], fm[7], fm[11]};
         const f32 T[3] = {F[0], F[1], F[2] + lift};
@@ -7303,7 +7372,9 @@ static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], f3
         const f32 l1 = sqrtf(hk[0] * hk[0] + hk[1] * hk[1] + hk[2] * hk[2]), l2 = sqrtf(kf[0] * kf[0] + kf[1] * kf[1] + kf[2] * kf[2]);
         if (l1 < 1.f || l2 < 1.f) continue;
         f32 Rfoot[9], Racc[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-        if (lift > 0.25f) {
+        /* raise, and also reach down (the downhill foot when the pelvis drop is held back by the uphill one): the two-bone
+         * solve clamps the reach to the leg's length, so a foot short of the ground ends with the leg straight */
+        if (fabsf(lift) > 0.25f) {
             f32 u[3] = {T[0] - H[0], T[1] - H[1], T[2] - H[2]};
             f32 d = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
             if (d < 1e-3f) continue;
@@ -7519,7 +7590,15 @@ typedef struct ActrHeader { u32 magic, version, dead_count, pos_count; } ActrHea
 typedef struct ActrPos { u32 ref, world, cell; f32 pos[3], heading; } ActrPos; /* 28 B */
 #define ACTR_MAX_POS (MAX_ACTORS + REMEMBER + DEAD_MAX)
 
-u32 osk_actors_save_bound(void) { return (u32)(sizeof(ActrHeader) + DEAD_MAX * 4 + ACTR_MAX_POS * sizeof(ActrPos)); }
+/* Trailer after the positions (any version; older builds read up to the positions and ignore it): the kill time and
+ * flags of each dead ref, so respawn timers (and uniques) survive a reload instead of restarting at load time. */
+#define ACTR_DEAD_MAGIC OSK_FOURCC('D', 'H', 'R', 'S')
+typedef struct ActrDeadTrailer { u32 magic, count; } ActrDeadTrailer; /* + f32 hours[count] + u8 flags[count] (pad 4) */
+#define ACTR_TRAILER_BOUND (sizeof(ActrDeadTrailer) + DEAD_MAX * 4u + ((DEAD_MAX + 3u) & ~3u))
+
+u32 osk_actors_save_bound(void) {
+    return (u32)(sizeof(ActrHeader) + DEAD_MAX * 4 + ACTR_MAX_POS * sizeof(ActrPos) + ACTR_TRAILER_BOUND);
+}
 
 static void actr_add(ActrPos *p, u32 *n, u32 ref, u32 world, u32 cell, const f32 pos[3], f32 heading) {
     if (!ref || *n >= ACTR_MAX_POS) return;
@@ -7534,10 +7613,15 @@ static void actr_add(ActrPos *p, u32 *n, u32 ref, u32 world, u32 cell, const f32
 u32 osk_actors_save(void *buf, u32 cap) {
     static ActrPos pos[ACTR_MAX_POS]; /* ~18 KB: off the (Vita) stack; main thread only */
     static u32 dead[DEAD_MAX];
+    static f32 dead_h[DEAD_MAX];
+    static u8 dead_f[DEAD_MAX];
     u32 np = 0, nd = 0;
     for (u32 k = 0; k < DEAD_MAX; k++) { /* oldest first, so a reload keeps the ring order */
-        const u32 r = G.dead_refs[(G.dead_next + k) % DEAD_MAX];
-        if (r) dead[nd++] = r;
+        const u32 idx = (G.dead_next + k) % DEAD_MAX, r = G.dead_refs[idx];
+        if (!r) continue;
+        dead_h[nd] = G.dead_hours[idx];
+        dead_f[nd] = G.dead_flags[idx];
+        dead[nd++] = r;
     }
     if (G.ok) {
         for (u32 i = 0; i < G.cfg.max_actors; i++) { /* loaded: unscheduled ones, and the dead where they fell */
@@ -7556,13 +7640,23 @@ u32 osk_actors_save(void *buf, u32 cap) {
                 actr_add(pos, &np, dead[k], G.sims[si].loc.world, G.sims[si].loc.cell, G.sims[si].pos, G.sims[si].heading);
         }
     }
-    u32 need = (u32)(sizeof(ActrHeader) + nd * 4u + np * sizeof(ActrPos));
+    const u32 body = (u32)(sizeof(ActrHeader) + nd * 4u + np * sizeof(ActrPos));
+    const u32 tsize = nd ? (u32)(sizeof(ActrDeadTrailer) + nd * 4u + ((nd + 3u) & ~3u)) : 0u;
+    u32 need = body + tsize;
     if (!buf || cap < need) return 0;
     ActrHeader h = {ACTR_MAGIC, nd <= DEAD_OLD_MAX ? 1u : ACTR_VERSION, nd, np};
     u8 *o = (u8 *)buf;
     memcpy(o, &h, sizeof h);
     memcpy(o + sizeof h, dead, nd * 4u);
     memcpy(o + sizeof h + nd * 4u, pos, np * sizeof(ActrPos));
+    if (tsize) {
+        const ActrDeadTrailer t = {ACTR_DEAD_MAGIC, nd};
+        u8 *q = o + body;
+        memcpy(q, &t, sizeof t);
+        memcpy(q + sizeof t, dead_h, nd * 4u);
+        memset(q + sizeof t + nd * 4u, 0, (nd + 3u) & ~3u);
+        memcpy(q + sizeof t + nd * 4u, dead_f, nd);
+    }
     return need;
 }
 
@@ -7625,6 +7719,27 @@ OskResult osk_actors_load(const void *data, u32 size) {
             r->ref = e.ref;
             memcpy(r->pos, e.pos, sizeof r->pos);
             r->heading = e.heading;
+        }
+    }
+    { /* kill times + flags (saves without the trailer: the kill counts from the load, as before) */
+        const u64 at = sizeof h + h.dead_count * 4ull + h.pos_count * (u64)sizeof(ActrPos);
+        ActrDeadTrailer t;
+        if (h.dead_count && size >= at + sizeof t) {
+            memcpy(&t, (const u8 *)data + at, sizeof t);
+            const u64 tn = sizeof t + t.count * 4ull + ((t.count + 3ull) & ~3ull);
+            if (t.magic == ACTR_DEAD_MAGIC && t.count == h.dead_count && size >= at + tn) {
+                const u8 *q = (const u8 *)data + at + sizeof t, *refs = (const u8 *)data + sizeof h;
+                for (u32 k = 0; k < t.count; k++) {
+                    u32 ref;
+                    f32 hr;
+                    memcpy(&ref, refs + k * 4u, 4);
+                    memcpy(&hr, q + k * 4u, 4);
+                    const int idx = dead_index(ref);
+                    if (idx < 0) continue;
+                    if (isfinite(hr)) G.dead_hours[idx] = hr;
+                    G.dead_flags[idx] |= q[t.count * 4u + k] & (DEAD_F_UNIQUE | DEAD_F_CLEARED);
+                }
+            }
         }
     }
     OSK_LOGI("actor: loaded %u dead, %u positions", (unsigned)h.dead_count, (unsigned)h.pos_count);

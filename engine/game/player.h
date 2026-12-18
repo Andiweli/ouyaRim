@@ -61,7 +61,14 @@ typedef struct OskPlayer {
     /* Landing impact velocity and jump animation delay (additive; 0-init safe) */
     f32 last_land_vz;     /* vertical velocity (< 0) captured in set_grounded() before vel[2] is zeroed */
     f32 jump_cd;          /* fJumpAnimDelay countdown (seconds remaining while grounded before next jump) */
+    /* Skyrim LE drowning (FUN_0059b080): once breath (fActorSwimBreathBase 20 s) runs out, fActorSwimBreathDamage
+     * 0.2 x maximum health per second. The app sets the player's maximum health here; 0 = unknown -> the flat
+     * OskGameSettings.drown_dps fallback. */
+    f32 health_max;
 } OskPlayer;
+
+#define OSK_SWIM_BREATH_BASE 20.0f  /* fActorSwimBreathBase: seconds of breath (fActorSwimBreathMult 0) */
+#define OSK_SWIM_BREATH_DAMAGE 0.2f /* fActorSwimBreathDamage: share of maximum health lost per second */
 
 /* Issue #4: a character the player cannot walk through (an NPC's controller capsule: vertical, feet at pos). The
  * player's moves stop at it and slide round it; one that walks into the player pushes him aside, through the same

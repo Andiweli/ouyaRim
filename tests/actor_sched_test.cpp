@@ -230,6 +230,29 @@ int main() {
     s.slot = 1;
     CHECK(osk_sched_sim_step(&t, &s, hr + 6.f, 0, allow, house, nullptr, nullptr) == 0 && s.last_hour == hr + 6.f);
 
+    // ---- PSDT windows: duration 0 runs to the end of the day; month / date filters once the date is known ----
+    {
+        OskRecPackage w{};
+        w.month = -1;
+        w.day_of_week = -1;
+        w.hour = 8;
+        w.duration = 0;
+        CHECK(osk_sched_window_active(&w, 8.5f, 0) && osk_sched_window_active(&w, 20.f, 0));  // not just one hour
+        CHECK(!osk_sched_window_active(&w, 7.f, 0));
+        w.duration = 120;
+        CHECK(osk_sched_window_active(&w, 9.9f, 0) && !osk_sched_window_active(&w, 10.1f, 0));
+        w.month = 3;
+        w.date = 12;
+        CHECK(osk_sched_window_active(&w, 9.f, 0));  // date unknown: filters off
+        osk_sched_set_date(3, 12);
+        CHECK(osk_sched_window_active(&w, 9.f, 0));
+        osk_sched_set_date(4, 12);
+        CHECK(!osk_sched_window_active(&w, 9.f, 0));
+        osk_sched_set_date(3, 13);
+        CHECK(!osk_sched_window_active(&w, 9.f, 0));
+        osk_sched_set_date(-1, 0);
+    }
+
     osk_sched_set_hooks(nullptr);
     std::printf("test_actor_sched: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
