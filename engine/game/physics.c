@@ -43,6 +43,7 @@ typedef struct Body {
     u16 gen;
     u8 used, awake, sphere, nc;
     u8 touch;           /* lying on another body this frame */
+    u8 layer;           /* SkyrimLayer (OSK_PHYS_LAYER_*) */
     f32 x[3], q[4], v[3], w[3];
     f32 px[3], pq[4];
     f32 fx[3], fq[4];   /* where it was when the frame began (rest is judged by the whole frame) */
@@ -82,6 +83,8 @@ static struct {
     const OskPhysHeader *h;
     const OskPhysBody *defs;
     const f32 *verts, *planes;
+    const u32 *fixed_bases, *fixed_refs;
+    u32 nfixed_bases, nfixed_refs;
     Body b[OSK_PHYS_SLOTS];
     u16 gen;
     f32 carry;
@@ -163,19 +166,29 @@ static inline u32 key_bit(u64 k) { return (u32)((k ^ (k >> 29) ^ (k >> 47)) & 16
 
 int osk_phys_set_table(const void *payload, u32 size) {
     memset(&P.h, 0, sizeof P.h), P.defs = NULL, P.verts = P.planes = NULL;
+    P.fixed_bases = P.fixed_refs = NULL, P.nfixed_bases = P.nfixed_refs = 0u;
     const OskPhysHeader *h = (const OskPhysHeader *)payload;
-    if (!h || size < sizeof *h || h->magic != OSK_PHYSICS_MAGIC || h->version != OSK_PHYSICS_VERSION) return 0;
-    const u64 need = sizeof *h + (u64)h->body_count * sizeof(OskPhysBody) + (u64)h->vert_count * 12u + (u64)h->plane_count * 16u;
+    if (!h || size < sizeof *h || h->magic != OSK_PHYSICS_MAGIC ||
+        (h->version != 2u && h->version != OSK_PHYSICS_VERSION))
+        return 0;
+    const u32 nfb = h->version >= 3u ? h->fixed_base_count : 0u;
+    const u32 nfr = h->version >= 3u ? h->fixed_ref_count : 0u;
+    const u64 need = sizeof *h + (u64)h->body_count * sizeof(OskPhysBody) + (u64)h->vert_count * 12u +
+                     (u64)h->plane_count * 16u + (u64)nfb * 4u + (u64)nfr * 4u;
     if (need > size) return 0;
     P.h = h;
     P.defs = (const OskPhysBody *)(h + 1);
     P.verts = (const f32 *)(const void *)(P.defs + h->body_count);
     P.planes = P.verts + h->vert_count * 3u;
+    P.fixed_bases = (const u32 *)(const void *)(P.planes + h->plane_count * 4u);
+    P.fixed_refs = P.fixed_bases + nfb;
+    P.nfixed_bases = nfb, P.nfixed_refs = nfr;
     for (u32 i = 0; i < h->body_count; i++) {
         const OskPhysBody *d = &P.defs[i];
         if (d->vert_first + d->vert_count > h->vert_count || d->plane_first + d->plane_count > h->plane_count ||
             d->vert_count > OSK_PHYS_MAX_VERTS || !d->vert_count) {
             P.h = NULL;
+            P.fixed_bases = P.fixed_refs = NULL, P.nfixed_bases = P.nfixed_refs = 0u;
             return 0;
         }
     }
@@ -186,6 +199,27 @@ int osk_phys_set_table(const void *payload, u32 size) {
     }
     return 1;
 }
+static int u32_sorted_has(const u32 *arr, u32 n, u32 v) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        const u32 m = (lo + hi) >> 1;
+        if (arr[m] < v) lo = m + 1;
+        else hi = m;
+    }
+    return lo < n && arr[lo] == v;
+}
+int osk_phys_is_fixed_base(u32 base_form) { return P.h ? u32_sorted_has(P.fixed_bases, P.nfixed_bases, base_form) : 0; }
+int osk_phys_is_fixed_ref(u32 ref_form) { return P.h ? u32_sorted_has(P.fixed_refs, P.nfixed_refs, ref_form) : 0; }
+static int layer_mass_char_pushable(u8 layer, f32 mass) {
+    /* TESV.exe 0x00d1a206 & 0x00d635c1 (fMoveLimitMass = 95 kg), 0x00d313e0 (bhkCollisionFilter:
+     * L_DEBRIS_SMALL does not collide with CHARCONTROLLER), 0x00d1a21c (L_PROJECTILE mult = 0). */
+    if (mass <= 0.f || mass >= OSK_PHYS_MOVE_LIMIT_MASS) return 0;
+    if (layer == OSK_PHYS_LAYER_DEBRIS_SMALL || layer == OSK_PHYS_LAYER_PROJECTILE ||
+        layer == OSK_PHYS_LAYER_NONCOLLIDABLE)
+        return 0;
+    return 1;
+}
+int osk_phys_char_can_push(const OskPhysBody *def) { return def ? layer_mass_char_pushable(def->layer, def->mass) : 0; }
 u32 osk_phys_def_count(void) { return P.h ? P.h->body_count : 0u; }
 const OskPhysBody *osk_phys_def(u64 key) {
     if (!P.h) return NULL;
@@ -229,7 +263,9 @@ static void make_room(void) {
 static void wake(Body *b) {
     if (b->awake) return;
     make_room();
-    b->awake = 1, b->still = 0.f, b->age = 0.f, b->cage = 0;
+    b->awake = 1, b->still = 0.f, b->age = 0.f, b->cage = 0, b->pmask = 0, b->hold = 0;
+    memcpy(b->px, b->x, sizeof b->px), memcpy(b->pq, b->q, sizeof b->pq);
+    memcpy(b->fx, b->x, sizeof b->fx), memcpy(b->fq, b->q, sizeof b->fq);
     P.st.woke++;
 }
 
@@ -323,6 +359,7 @@ u32 osk_phys_add(const OskPhysBody *def, const f32 world[12], u64 user, int wake
     b->lin_damp = def->lin_damp, b->ang_damp = def->ang_damp > 0.02f ? def->ang_damp : 0.02f;
     b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
     b->material = def->material;
+    b->layer = def->layer ? def->layer : (u8)OSK_PHYS_LAYER_CLUTTER;
     if (wake_it) wake(b);
     return handle_of(b);
 }
@@ -340,6 +377,7 @@ u32 osk_phys_add_sphere(f32 radius, f32 mass, const f32 world[12], u64 user) {
     b->r = b->rr = radius;
     b->fric = 0.6f, b->rest = 0.15f, b->lin_damp = 0.05f, b->ang_damp = 0.4f;
     b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
+    b->layer = (u8)OSK_PHYS_LAYER_CLUTTER;
     wake(b);
     return handle_of(b);
 }
@@ -433,6 +471,17 @@ static void shift(Body *b, const f32 R[9], const f32 *r, const f32 *n, f32 lambd
     for (int k = 0; k < 3; k++) t[k] *= b->ii[k] * lambda;
     mv(R, t, rn);
     qturn(b->q, rn[0], rn[1], rn[2]);
+}
+/* Split-impulse mirror of shift() on (px, pq): resolves pre-existing static overlap without turning it into
+ * spurious velocity (v = (x - px) / h) when a body wakes slightly sunk into cobblestones/floors. */
+static void shift_prev(Body *b, const f32 Rp[9], const f32 *r, const f32 *n, f32 lambda) {
+    f32 rn[3], t[3];
+    for (int k = 0; k < 3; k++) b->px[k] += n[k] * lambda * b->im;
+    cross3(r, n, rn);
+    mtv(Rp, rn, t);
+    for (int k = 0; k < 3; k++) t[k] *= b->ii[k] * lambda;
+    mv(Rp, t, rn);
+    qturn(b->pq, rn[0], rn[1], rn[2]);
 }
 static f32 inv_mass_at(const Body *b, const f32 R[9], const f32 *r, const f32 *n) {
     f32 rn[3], t[3];
@@ -778,8 +827,21 @@ static int hull_in(const f32 *pl0, u32 n, const f32 l[3], const f32 *lp, f32 sca
     return 1;
 }
 
+/* Wakes a sleeping body mid-step and immediately gathers its static world contact planes so it never falls
+ * through the floor with pmask == 0 on the frame it is struck. */
+static void wake_with_contacts(Body *b, f32 dt) {
+    if (b->awake) return;
+    wake(b);
+    if (P.col && find_contacts(b, dt)) {
+        memcpy(b->cx, b->x, sizeof b->cx), memcpy(b->cq, b->q, sizeof b->cq);
+        b->cage = 1;
+    } else {
+        b->hold = 1;
+    }
+}
+
 /* Corners of a inside b's hull (or sphere) push both apart. */
-static void pair(Body *a, Body *b) {
+static void pair(Body *a, Body *b, f32 dt) {
     f32 Ra[9], Rb[9];
     q_to_mat(a->q, Ra), q_to_mat(b->q, Rb);
     const f32 *bp = b->def ? P.planes + b->def->plane_first * 4u : NULL;
@@ -816,12 +878,14 @@ static void pair(Body *a, Body *b) {
             const int have_lp = !a->sphere;
             if (have_lp) { /* where it was a substep ago, against b then (the face it came in by, below) */
                 f32 Rpa[9], Rpb[9], ra[3], pp[3];
-                q_to_mat(a->pq, Rpa);
+                if (a->awake) q_to_mat(a->pq, Rpa);
+                else memcpy(Rpa, Ra, sizeof Rpa);
                 mv(Rpa, a->c[i], ra);
+                const f32 *ax = a->awake ? a->px : a->x;
                 const f32 *bx = b->awake ? b->px : b->x;
                 if (b->awake) q_to_mat(b->pq, Rpb);
                 else memcpy(Rpb, Rb, sizeof Rpb);
-                for (int k = 0; k < 3; k++) pp[k] = a->px[k] + ra[k] - bx[k];
+                for (int k = 0; k < 3; k++) pp[k] = ax[k] + ra[k] - bx[k];
                 mtv(Rpb, pp, ra);
                 mv(b->rot, ra, lp);
                 for (int k = 0; k < 3; k++) lp[k] = lp[k] / b->scale + b->com[k];
@@ -834,22 +898,34 @@ static void pair(Body *a, Body *b) {
         }
         if (depth > 6.f) depth = 6.f;
         f32 rb[3] = {p[0] - b->x[0], p[1] - b->x[1], p[2] - b->x[2]};
-        const f32 wa = inv_mass_at(a, Ra, r, n), wb = b->awake ? inv_mass_at(b, Rb, rb, n) : 0.f;
-        if (wa + wb <= 0.f) continue;
+        const int a_mob = a->awake && !a->hold, b_mob = b->awake && !b->hold;
+        const f32 wa = a_mob ? inv_mass_at(a, Ra, r, n) : 0.f;
+        const f32 wb = b_mob ? inv_mass_at(b, Rb, rb, n) : 0.f;
+        if (wa + wb <= 0.f) {
+            if (!a->awake && depth > 1.f) wake_with_contacts(a, dt);
+            if (!b->awake && depth > 1.f) wake_with_contacts(b, dt);
+            continue;
+        }
         const f32 lam = depth / (wa + wb);
-        shift(a, Ra, r, n, lam);
-        if (b->awake) {
+        if (a_mob) shift(a, Ra, r, n, lam);
+        else if (!a->awake && depth > 1.f) wake_with_contacts(a, dt);
+        if (b_mob) {
             const f32 m[3] = {-n[0], -n[1], -n[2]};
             shift(b, Rb, rb, m, lam);
-        } else if (depth > 1.f) wake(b);
-        q_to_mat(a->q, Ra);
-        if (b->awake) q_to_mat(b->q, Rb);
+        } else if (!b->awake && depth > 1.f) {
+            /* A light object landing straight down onto a heavier body's floor is absorbed by the ground beneath it;
+             * only wake a sleeping body when struck laterally or by comparable mass. */
+            if (!(n[2] > 0.7f && a->im > b->im * 1.5f)) wake_with_contacts(b, dt);
+        }
+        if (a_mob) q_to_mat(a->q, Ra);
+        if (b_mob) q_to_mat(b->q, Rb);
         if (n[2] > 0.5f) a->touch = 1;
         if (n[2] < -0.5f) b->touch = 1;
         /* friction: a's touching point may slip over b's surface no further than mu * depth */
         {
             f32 Rpa[9], Rpb[9], ra0[3], p0a[3], pb0[3], li[3], sl[3];
-            q_to_mat(a->pq, Rpa);
+            if (a_mob) q_to_mat(a->pq, Rpa);
+            else memcpy(Rpa, Ra, sizeof Rpa);
             if (a->sphere) {
                 const f32 down[3] = {-n[0] * a->rr, -n[1] * a->rr, -n[2] * a->rr};
                 f32 lo[3];
@@ -861,11 +937,12 @@ static void pair(Body *a, Body *b) {
                 mv(Rpa, a->c[i], ra0);
                 corner_world(a, Ra, i, r, p);
             }
-            for (int k = 0; k < 3; k++) p0a[k] = a->px[k] + ra0[k];
+            const f32 *ax0 = a_mob ? a->px : a->x;
+            for (int k = 0; k < 3; k++) p0a[k] = ax0[k] + ra0[k];
             /* the point of b under it, where that point of b was a substep ago */
             const f32 rel[3] = {p[0] - b->x[0], p[1] - b->x[1], p[2] - b->x[2]};
             mtv(Rb, rel, li);
-            if (b->awake) {
+            if (b_mob) {
                 q_to_mat(b->pq, Rpb);
                 mv(Rpb, li, pb0);
                 for (int k = 0; k < 3; k++) pb0[k] += b->px[k];
@@ -878,12 +955,15 @@ static void pair(Body *a, Body *b) {
             if (l > 1e-6f) {
                 if (l > most) l = most;
                 rb[0] = p[0] - b->x[0], rb[1] = p[1] - b->x[1], rb[2] = p[2] - b->x[2];
-                const f32 fa = inv_mass_at(a, Ra, r, sl), fb = b->awake ? inv_mass_at(b, Rb, rb, sl) : 0.f;
+                const f32 fa = a_mob ? inv_mass_at(a, Ra, r, sl) : 0.f;
+                const f32 fb = b_mob ? inv_mass_at(b, Rb, rb, sl) : 0.f;
                 if (fa + fb > 0.f) {
                     const f32 lt = l / (fa + fb);
-                    shift(a, Ra, r, sl, lt);
-                    q_to_mat(a->q, Ra);
-                    if (b->awake) {
+                    if (a_mob) {
+                        shift(a, Ra, r, sl, lt);
+                        q_to_mat(a->q, Ra);
+                    }
+                    if (b_mob) {
                         const f32 m[3] = {-sl[0], -sl[1], -sl[2]};
                         shift(b, Rb, rb, m, lt);
                         q_to_mat(b->q, Rb);
@@ -894,67 +974,155 @@ static void pair(Body *a, Body *b) {
     }
 }
 
-/* A character's capsule shoves the body's corners out of it (sideways mostly; it walks through clutter). */
+/* Native Skyrim LE character-object interaction (TESV.exe 0x00d1a160 objectInteractionCallback,
+ * 0x00d63540 processConstraintsCallback, 0x00d313e0 bhkCollisionFilter):
+ * - Layers 19 (DEBRIS_SMALL), 6 (PROJECTILE), 15 (NONCOLLIDABLE) are never pushed by characters.
+ * - Bodies with mass >= fMoveLimitMass (95.0 kg) get zero impulse and are not woken.
+ * - A single velocity impulse is applied along the outward normal ONLY when the character approaches
+ *   the body (no per-substep corner pinning, no velocity dragging, so objects never stick to the player). */
 static int shove(Body *b, const OskPhysChar *c, int apply) {
+    const f32 mass = b->im > 0.f ? 1.f / b->im : 1e9f;
+    if (!layer_mass_char_pushable(b->layer, mass)) return 0;
+    const f32 spd2 = c->vel[0] * c->vel[0] + c->vel[1] * c->vel[1];
+    if (spd2 < 25.f) return 0; /* standing still: never wake or push */
     const f32 lo = c->feet[2] + c->radius, hi = c->feet[2] + c->height - c->radius;
-    f32 dx = b->x[0] - c->feet[0], dy = b->x[1] - c->feet[1];
-    if (dx * dx + dy * dy > (b->r + c->radius) * (b->r + c->radius) || b->x[2] + b->r < c->feet[2] ||
-        b->x[2] - b->r > c->feet[2] + c->height)
+    const f32 dx0 = b->x[0] - c->feet[0], dy0 = b->x[1] - c->feet[1];
+    const f32 br = b->r + c->radius;
+    if (dx0 * dx0 + dy0 * dy0 > br * br || b->x[2] + b->r < c->feet[2] || b->x[2] - b->r > c->feet[2] + c->height)
         return 0;
     f32 R[9];
     q_to_mat(b->q, R);
-    int hit = 0;
-    for (u32 i = 0; i < (b->sphere ? 1u : b->nc); i++) {
+    f32 best_depth = 0.f, best_p[3] = {b->x[0], b->x[1], b->x[2]};
+    const u32 npts = b->sphere ? 1u : b->nc;
+    for (u32 i = 0; i < npts; i++) {
         f32 r[3], p[3];
         corner_world(b, R, i, r, p);
         const f32 z = p[2] < lo ? lo : p[2] > hi ? hi : p[2];
-        f32 n[3] = {p[0] - c->feet[0], p[1] - c->feet[1], p[2] - z};
-        const f32 len = norm3(n), depth = c->radius + b->rr - len;
-        if (depth <= 0.f || len < 1e-4f) continue;
-        hit = 1;
-        if (!apply) return 1;
-        const f32 w = inv_mass_at(b, R, r, n);
-        if (w <= 0.f) continue;
-        shift(b, R, r, n, (depth > 4.f ? 4.f : depth) / w);
-        q_to_mat(b->q, R);
+        const f32 dx = p[0] - c->feet[0], dy = p[1] - c->feet[1], dz = p[2] - z;
+        const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        const f32 depth = c->radius + b->rr - dist;
+        if (depth > best_depth) {
+            best_depth = depth;
+            memcpy(best_p, p, sizeof best_p);
+        }
     }
-    if (hit && apply) { /* it is carried along with the walker, a little */
-        const f32 k = 0.15f;
-        for (int a = 0; a < 2; a++) b->x[a] += c->vel[a] * k * SUBSTEP;
+    /* Also test COM against capsule (catches hollow bodies like crates/baskets straddling the capsule). */
+    {
+        const f32 z = b->x[2] < lo ? lo : b->x[2] > hi ? hi : b->x[2];
+        const f32 dx = b->x[0] - c->feet[0], dy = b->x[1] - c->feet[1], dz = b->x[2] - z;
+        const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        const f32 depth = c->radius + b->r * 0.5f - dist;
+        if (depth > best_depth) {
+            best_depth = depth;
+            memcpy(best_p, b->x, sizeof best_p);
+        }
     }
-    return hit;
+    if (best_depth <= 0.f) return 0;
+
+    f32 n[3] = {dx0, dy0, 0.f};
+    const f32 nlen = norm3(n);
+    const f32 spd = sqrtf(spd2);
+    const f32 vdir[2] = {c->vel[0] / spd, c->vel[1] / spd};
+    if (nlen < 1e-3f) {
+        n[0] = -vdir[1], n[1] = vdir[0], n[2] = 0.f;
+    } else {
+        /* Gentle sideways glance on dead-on hits so clutter clears off to the side of the capsule. */
+        const f32 side = vdir[0] * n[1] - vdir[1] * n[0];
+        if (fabsf(side) < 0.35f && (vdir[0] * n[0] + vdir[1] * n[1]) > 0.f) {
+            const f32 sgn = side >= 0.f ? 1.f : -1.f;
+            n[0] += -vdir[1] * sgn * 0.35f;
+            n[1] += vdir[0] * sgn * 0.35f;
+            norm3(n);
+        }
+    }
+    /* Only push when the character is actually moving toward the object (never drag/pull behind). */
+    const f32 v_char_n = c->vel[0] * n[0] + c->vel[1] * n[1];
+    if (v_char_n <= 10.f) return 0;
+    if (!apply) return 1;
+
+    /* TESV.exe 0x00d1a219..0x00d1a264 layer multipliers (relative to L_CLUTTER/L_WEAPON = 2.0f). */
+    f32 lmult = 1.0f;
+    if (b->layer == OSK_PHYS_LAYER_TRAP) lmult = 0.05f;
+    else if (b->layer == OSK_PHYS_LAYER_PROPS) lmult = mass > (OSK_PHYS_MOVE_LIMIT_MASS * 0.5f) ? 0.05f : 1.5f;
+
+    f32 r_arm[3] = {(best_p[0] - b->x[0]) * 0.5f, (best_p[1] - b->x[1]) * 0.5f, (best_p[2] - b->x[2]) * 0.5f};
+    f32 v_at[3];
+    cross3(b->w, r_arm, v_at);
+    for (int k = 0; k < 3; k++) v_at[k] += b->v[k];
+    const f32 v_obj_n = dot3(v_at, n);
+
+    const f32 m_scale = 1.f - mass / OSK_PHYS_MOVE_LIMIT_MASS;
+    const f32 target_v = v_char_n * (0.35f + 0.9f * m_scale) * lmult;
+    if (v_obj_n >= target_v) return 1; /* already moving away fast enough */
+
+    const f32 w_obj = inv_mass_at(b, R, r_arm, n);
+    const f32 char_im = 1.f / OSK_PHYS_MOVE_LIMIT_MASS;
+    if (w_obj <= 0.f) return 1;
+    f32 jn = (target_v - v_obj_n) / (w_obj + char_im);
+    const f32 max_dv = fminf(target_v, 450.f);
+    if (jn * b->im > max_dv) jn = max_dv / b->im;
+
+    for (int k = 0; k < 3; k++) b->v[k] += n[k] * jn * b->im;
+    if (!b->sphere) {
+        f32 rn[3], t[3];
+        cross3(r_arm, n, rn);
+        mtv(R, rn, t);
+        for (int k = 0; k < 3; k++) t[k] *= b->ii[k] * jn;
+        mv(R, t, rn);
+        for (int k = 0; k < 3; k++) b->w[k] += rn[k];
+    }
+    b->still = 0.f;
+    return 1;
 }
 
 static void contacts(Body *b, f32 h, u32 pass) {
-    f32 R[9];
+    (void)h;
+    f32 R[9], Rp[9];
     q_to_mat(b->q, R);
-    f32 Rp[9], press[OSK_PHYS_MAX_VERTS], lam[OSK_PHYS_MAX_VERTS]; /* each corner's depth, its share of the push out */
     q_to_mat(b->pq, Rp);
+    f32 press[OSK_PHYS_MAX_VERTS], lam[OSK_PHYS_MAX_VERTS]; /* each corner's depth, its share of the push out */
     { /* the patch first: corners in (two or more) out together, at their depth-weighted middle, as havok's manifold
-       * does (one at a time, the first pushed tips it and a flat landing comes up tilted) */
-        f32 ra[3] = {0}, na[3] = {0}, ws = 0.f, ws2 = 0.f;
+       * does (one at a time, the first pushed tips it and a flat landing comes up tilted).
+       * Split-impulse: any overlap that already existed before this substep (e.g. a crate placed slightly sunk into
+       * cobblestones) is shifted on (px, pq) too so depenetration never injects phantom upward launch velocity. */
+        f32 ra[3] = {0}, ra0[3] = {0}, na[3] = {0}, ws = 0.f, ws2 = 0.f, ws0 = 0.f;
         u32 nin = 0;
         for (u32 i = 0; i < b->nc; i++) {
             press[i] = lam[i] = 0.f;
             if (!(b->pmask & (1u << i))) continue;
-            f32 r[3], p[3];
+            f32 r[3], p[3], rp[3], pp[3];
             corner_world(b, R, i, r, p);
             const f32 *n = b->pl[i], pen = n[3] - dot3(n, p);
             if (pen <= 0.f) continue;
+            if (b->sphere) rp[0] = rp[1] = rp[2] = 0.f;
+            else mv(Rp, b->c[i], rp);
+            for (int k = 0; k < 3; k++) pp[k] = b->px[k] + rp[k];
+            const f32 pen0 = n[3] - dot3(n, pp);
+            const f32 dep = pen0 > 0.f ? (pen0 < pen ? pen0 : pen) : 0.f;
             press[i] = pen;
-            for (int k = 0; k < 3; k++) ra[k] += r[k] * pen, na[k] += n[k] * pen;
-            ws += pen, ws2 += pen * pen, nin++;
+            for (int k = 0; k < 3; k++) ra[k] += r[k] * pen, ra0[k] += rp[k] * pen, na[k] += n[k] * pen;
+            ws += pen, ws2 += pen * pen, ws0 += pen * dep, nin++;
         }
         if (nin >= 2 && norm3(na) > 1e-6f) {
-            const f32 iw = 1.f / ws, depth = ws2 * iw;
-            for (int k = 0; k < 3; k++) ra[k] *= iw;
+            const f32 iw = 1.f / ws, depth = ws2 * iw, pre = ws0 * iw;
+            for (int k = 0; k < 3; k++) ra[k] *= iw, ra0[k] *= iw;
             const f32 w = inv_mass_at(b, R, ra, na);
             if (w > 0.f) {
-                const f32 L = (depth > 8.f ? 8.f : depth) / w; /* (impulse * time: the push, shared by depth) */
+                const f32 dcap = depth > 8.f ? 8.f : depth;
+                const f32 pcap = pre > dcap ? dcap : pre;
+                const f32 L = dcap / w;
                 shift(b, R, ra, na, L);
-                for (u32 i = 0; i < b->nc; i++) lam[i] = L * press[i] * iw;
+                q_to_mat(b->q, R);
+                if (pcap > 0.f) {
+                    const f32 w0 = inv_mass_at(b, Rp, ra0, na);
+                    if (w0 > 0.f) {
+                        shift_prev(b, Rp, ra0, na, pcap / w0);
+                        q_to_mat(b->pq, Rp);
+                    }
+                }
+                const f32 Lvel = (dcap - pcap) / w;
+                for (u32 i = 0; i < b->nc; i++) lam[i] = Lvel * press[i] * iw;
             }
-            q_to_mat(b->q, R);
         }
     }
     for (u32 ii = 0; ii < b->nc; ii++) {
@@ -965,14 +1133,27 @@ static void contacts(Body *b, f32 h, u32 pass) {
         const f32 *n = b->pl[i];
         const f32 pen = n[3] - dot3(n, p);
         if (pen <= -SLOP) continue;
-        if (pen > 0.f) { /* all the way out each substep: velocities come from positions, so this is rest */
+        if (pen > 0.f) { /* all the way out each substep; pre-existing overlap split onto (px, pq) */
+            f32 rp[3], pp[3];
+            if (b->sphere) rp[0] = rp[1] = rp[2] = 0.f;
+            else mv(Rp, b->c[i], rp);
+            for (int k = 0; k < 3; k++) pp[k] = b->px[k] + rp[k];
+            const f32 pen0 = n[3] - dot3(n, pp);
+            const f32 dcap = pen > 8.f ? 8.f : pen;
+            const f32 pcap = pen0 > 0.f ? (pen0 < dcap ? pen0 : dcap) : 0.f;
             const f32 w = inv_mass_at(b, R, r, n);
             if (w > 0.f) {
-                const f32 L = (pen > 8.f ? 8.f : pen) / w;
-                shift(b, R, r, n, L);
-                lam[i] += L;
+                shift(b, R, r, n, dcap / w);
+                q_to_mat(b->q, R);
+                if (pcap > 0.f) {
+                    const f32 w0 = inv_mass_at(b, Rp, rp, n);
+                    if (w0 > 0.f) {
+                        shift_prev(b, Rp, rp, n, pcap / w0);
+                        q_to_mat(b->pq, Rp);
+                    }
+                }
+                lam[i] += (dcap - pcap) / w;
             }
-            q_to_mat(b->q, R);
         }
         /* friction: the touching point may slide no further than mu * (how hard it was pressed) */
         f32 r0[3], p0[3], sl[3];
@@ -1014,16 +1195,21 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     P.col = col;
     if (dt <= 0.f || !col) return;
     if (dt > 0.1f) dt = 0.1f;
-    /* sleeping bodies a character walks into wake */
+    /* sleeping bodies a character walks into wake, then take a single velocity impulse this frame */
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
         Body *b = &P.b[i];
         if (!b->used) continue;
         b->age += dt;
         if (b->awake) continue;
         for (u32 c = 0; c < nchar; c++) {
-            const f32 sp = chars[c].vel[0] * chars[c].vel[0] + chars[c].vel[1] * chars[c].vel[1];
-            if (sp > 25.f && shove(b, &chars[c], 0)) { wake(b); break; }
+            if (shove(b, &chars[c], 0)) { wake(b); break; }
         }
+    }
+    /* Apply character impulses once per frame (velocity-based, matching Havok hkpCharacterRigidBody). */
+    for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
+        Body *b = &P.b[i];
+        if (!b->used || !b->awake) continue;
+        for (u32 c = 0; c < nchar; c++) shove(b, &chars[c], 1);
     }
     u32 n_awake = 0;
     static u32 turn; /* who gathers first goes round (the budget is shared fairly) */
@@ -1078,6 +1264,8 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
             for (int k = 0; k < 3; k++) b->x[k] += b->v[k] * h;
             qturn(b->q, b->w[0] * h, b->w[1] * h, b->w[2] * h);
         }
+        /* Pass 1: body-body pair constraints. Never test a hollow/convex hull's outer corners against a sphere
+         * redundantly (sphere-vs-hull already tests exact faces/pieces; hull-vs-sphere lifts a hollow crate by its rim). */
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
             Body *a = &P.b[i];
             if (!a->used || !a->awake || a->hold) continue;
@@ -1086,10 +1274,23 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
                 if (j == i || !b->used || (b->awake && j < i)) continue;
                 const f32 d[3] = {a->x[0] - b->x[0], a->x[1] - b->x[1], a->x[2] - b->x[2]}, rr = a->r + b->r + 1.f;
                 if (dot3(d, d) > rr * rr) continue;
-                pair(a, b);
-                if (b->awake) pair(b, a);
+                if (a->sphere && b->sphere) {
+                    pair(a, b, dt);
+                } else if (a->sphere) {
+                    pair(a, b, dt);
+                } else if (b->sphere) {
+                    pair(b, a, dt);
+                } else {
+                    pair(a, b, dt);
+                    if (b->awake && !b->hold) pair(b, a, dt);
+                }
             }
-            for (u32 c = 0; c < nchar; c++) shove(a, &chars[c], 1);
+        }
+        /* Pass 2: body-world static contacts for ALL awake bodies AFTER pair(), so no body ends a substep pushed
+         * below the ground by another body. */
+        for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
+            Body *a = &P.b[i];
+            if (!a->used || !a->awake || a->hold) continue;
             contacts(a, h, s);
         }
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {

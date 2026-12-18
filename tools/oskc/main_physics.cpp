@@ -6,6 +6,7 @@
 // inertia): its shape becomes a convex hull of at most OSK_PHYS_MAX_VERTS corners. Everything else stays fixed.
 #include "bsa.h"
 #include "collision.h"
+#include "esm_reader.h"
 #include "mesh_variants.h"
 #include "texture_driver.h"
 #include "util.h"
@@ -18,11 +19,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <sys/stat.h>
 #include <thread>
+#include <unordered_set>
 
 using namespace oska;
 
@@ -154,6 +158,20 @@ static u32 compound_of(const std::vector<std::vector<V3>> &parts, const std::vec
     return (u32)pp.size();
 }
 
+// Case-insensitive substring check in raw VMAD bytes for defaultDisableHavokOnLoad.
+bool vmad_disables_havok(const u8 *buf, u32 sz) {
+    static const char needle[] = "defaultdisablehavokonload";
+    const size_t nlen = sizeof(needle) - 1;
+    if (!buf || sz < nlen) return false;
+    for (size_t i = 0; i + nlen <= sz; i++) {
+        size_t j = 0;
+        for (; j < nlen; j++)
+            if (std::tolower((unsigned char)buf[i + j]) != (unsigned char)needle[j]) break;
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -209,6 +227,7 @@ int main(int argc, char **argv) {
         if (soup.bodies.size() != st.bodies) { it.skip = "fixed+movable"; return; } // hanging signs, lanterns
         // several movable bodies (a book's covers, a skull and its jaw): one rigid body of them all
         ColSoup::Body b = soup.bodies[0];
+        if (b.layer == SKL_NONCOLLIDABLE) { it.skip = "noncollidable"; return; }
         const bool merged = soup.bodies.size() > 1;
         if (merged) {
             f32 m = 0, c[3] = {0, 0, 0};
@@ -305,22 +324,76 @@ int main(int argc, char **argv) {
         bodies.push_back(it.body);
     }
     std::sort(bodies.begin(), bodies.end(), [](const OskPhysBody &a, const OskPhysBody &b) { return a.mesh_key < b.mesh_key; });
+
+    // Native Skyrim LE immovable overrides from ESMs (TESV.exe 0x004e522c + Papyrus defaultDisableHavokOnLoad):
+    //   - fixed_bases: STAT / SCOL base forms whose NIF has a dynamic body (TESV.exe forces these to MOTION_FIXED).
+    //   - fixed_refs:  REFR formIDs with defaultDisableHavokOnLoad script attached (keyframed on load).
+    std::vector<u32> fixed_bases, fixed_refs;
+    {
+        std::unordered_set<u64> body_keys;
+        body_keys.reserve(bodies.size() * 2 + 1);
+        for (const auto &b : bodies) body_keys.insert(b.mesh_key);
+
+        struct stat sb;
+        const std::string skyrim_esm = data + "/Skyrim.esm";
+        if (!stat(skyrim_esm.c_str(), &sb)) {
+            osk::esm::LoadOrder lo;
+            std::string eerr;
+            if (lo.add_file(skyrim_esm, &eerr)) {
+                const std::string upd_esm = data + "/Update.esm";
+                if (!stat(upd_esm.c_str(), &sb)) lo.add_file(upd_esm, &eerr);
+                if (lo.build(&eerr)) {
+                    const u32 tSTAT = osk::esm::tag("STAT"), tSCOL = osk::esm::tag("SCOL");
+                    const u32 tREFR = osk::esm::tag("REFR"), tMODL = osk::esm::tag("MODL");
+                    const u32 tVMAD = osk::esm::tag("VMAD");
+                    for (const auto &rec : lo.records()) {
+                        if (rec.deleted()) continue;
+                        if (lo.winner(rec.form_id) != &rec) continue;
+                        if (rec.type == tSTAT || rec.type == tSCOL) {
+                            osk::esm::RecordData rd;
+                            if (!lo.read(rec, rd)) continue;
+                            std::string modl = rd.zstring(tMODL);
+                            if (modl.empty()) continue;
+                            const u64 k = osk_path_key(norm_mesh_path(modl).c_str());
+                            if (body_keys.count(k)) fixed_bases.push_back(rec.form_id);
+                        } else if (rec.type == tREFR) {
+                            osk::esm::RecordData rd;
+                            if (!lo.read(rec, rd)) continue;
+                            const osk::esm::Subrecord *vm = rd.find(tVMAD);
+                            if (vm && vmad_disables_havok(vm->data, vm->size)) fixed_refs.push_back(rec.form_id);
+                        }
+                    }
+                    std::sort(fixed_bases.begin(), fixed_bases.end());
+                    fixed_bases.erase(std::unique(fixed_bases.begin(), fixed_bases.end()), fixed_bases.end());
+                    std::sort(fixed_refs.begin(), fixed_refs.end());
+                    fixed_refs.erase(std::unique(fixed_refs.begin(), fixed_refs.end()), fixed_refs.end());
+                } else {
+                    std::fprintf(stderr, "osk-physics: warning: ESM load failed (%s), skipping fixed tables\n", eerr.c_str());
+                }
+            }
+        }
+    }
+
     OskPhysHeader h{};
     h.magic = OSK_PHYSICS_MAGIC, h.version = OSK_PHYSICS_VERSION;
     h.body_count = (u32)bodies.size(), h.vert_count = (u32)(verts.size() / 3), h.plane_count = (u32)(planes.size() / 4);
-    std::vector<u8> payload(sizeof h + bodies.size() * sizeof(OskPhysBody) + verts.size() * 4 + planes.size() * 4);
+    h.fixed_base_count = (u32)fixed_bases.size(), h.fixed_ref_count = (u32)fixed_refs.size();
+    std::vector<u8> payload(sizeof h + bodies.size() * sizeof(OskPhysBody) + verts.size() * 4 + planes.size() * 4 +
+                            fixed_bases.size() * 4 + fixed_refs.size() * 4);
     u8 *w = payload.data();
     std::memcpy(w, &h, sizeof h), w += sizeof h;
     if (!bodies.empty()) std::memcpy(w, bodies.data(), bodies.size() * sizeof(OskPhysBody)), w += bodies.size() * sizeof(OskPhysBody);
     if (!verts.empty()) std::memcpy(w, verts.data(), verts.size() * 4), w += verts.size() * 4;
-    if (!planes.empty()) std::memcpy(w, planes.data(), planes.size() * 4);
+    if (!planes.empty()) std::memcpy(w, planes.data(), planes.size() * 4), w += planes.size() * 4;
+    if (!fixed_bases.empty()) std::memcpy(w, fixed_bases.data(), fixed_bases.size() * 4), w += fixed_bases.size() * 4;
+    if (!fixed_refs.empty()) std::memcpy(w, fixed_refs.data(), fixed_refs.size() * 4);
     osk::PakWriter pak;
     if (!pak.open(out + ".tmp")) { std::fprintf(stderr, "error: cannot create %s\n", out.c_str()); return 1; }
     pak.add(osk_path_key(OSK_PHYSICS_KEY_PATH), OSK_ASSET_RAW, payload.data(), payload.size(), OSK_PHYSICS_KEY_PATH);
     if (!pak.finish()) { std::fprintf(stderr, "error: cannot write %s\n", out.c_str()); return 1; }
     std::rename((out + ".tmp").c_str(), out.c_str());
-    std::string rep = fmt("osk-physics: %zu meshes, %zu movable bodies (%u corners, %u planes, %zu bytes), missing %u, failed %u\n",
-                          paths.size(), bodies.size(), h.vert_count, h.plane_count, payload.size(), missing, failed);
+    std::string rep = fmt("osk-physics: %zu meshes, %zu movable bodies (%u corners, %u planes, %u fixed STAT/SCOL bases, %u DisableHavok refs, %zu bytes), missing %u, failed %u\n",
+                          paths.size(), bodies.size(), h.vert_count, h.plane_count, h.fixed_base_count, h.fixed_ref_count, payload.size(), missing, failed);
     for (auto &kv : skipped) rep += fmt("  left fixed (%s): %u\n", kv.first.c_str(), kv.second);
     std::printf("%s", rep.c_str());
     const std::string rp = out.substr(0, out.rfind('.')) + "_report.txt";

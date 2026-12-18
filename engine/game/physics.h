@@ -20,6 +20,13 @@
 int osk_phys_set_table(const void *payload, u32 size);
 const OskPhysBody *osk_phys_def(u64 mesh_key);
 u32 osk_phys_def_count(void);
+/* Native Skyrim LE immovable overrides carried in physics.osk v3 (0 when absent / v2):
+ * - fixed_base: STAT/SCOL base formIDs whose NIF has a dynamic body (TESV.exe 0x004e522c forces MOTION_FIXED).
+ * - fixed_ref:  REFR formIDs with defaultDisableHavokOnLoad script (keyframed on load).
+ * - char_can_push: whether a character capsule can push this body (TESV.exe 0x00d1a160 / 0x00d63540 / 0x00d313e0). */
+int osk_phys_is_fixed_base(u32 base_form);
+int osk_phys_is_fixed_ref(u32 ref_form);
+int osk_phys_char_can_push(const OskPhysBody *def);
 
 /* A body of `def` placed by `world` (3x4, uniform scale), asleep unless `wake`. user: the caller's (e.g. ref).
  * Returns a handle, OSK_PHYS_NONE when every slot is taken by an awake body. */

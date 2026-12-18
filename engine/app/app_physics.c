@@ -158,10 +158,15 @@ void app_phys_cell_event(int event, const OskWorldCell *c) {
     if (event != OSK_WORLD_CELL_READY) return;
     for (u32 i = 0; i < c->ref_count; i++) {
         const OskCellRef *r = &c->refs[i];
-        if ((r->flags & (OSK_REFF_MARKER | OSK_REFF_BATCHED)) || r->mesh_index >= c->mesh_count || !(r->sphere[3] > 0.f)) continue;
-        /* Skyrim moves whatever its havok body says is dynamic, whatever the record (a loose item, or an open crate
-         * placed as a static: Bethesda made "static" copies of clutter meshes for what must stay put). Batched statics
-         * stay (a batch cannot lose one ref). */
+        /* Native Skyrim LE movable filtering (TESV.exe 0x004e522c + ESM audit):
+         * - STAT/SCOL bases are forced to MOTION_FIXED even if their NIF has a dynamic body (fixed_bases in v3).
+         * - REFRs with defaultDisableHavokOnLoad script are keyframed on load (fixed_refs in v3).
+         * - DOOR, ACTI (falling rock traps, carriages, quest activators), CONT (spider-webbed/desecrated corpse
+         *   containers), markers and batched statics are never loose movable clutter. */
+        if ((r->flags & (OSK_REFF_MARKER | OSK_REFF_BATCHED | OSK_REFF_DOOR | OSK_REFF_ACTIVATOR | OSK_REFF_CONTAINER)) ||
+            r->mesh_index >= c->mesh_count || !(r->sphere[3] > 0.f))
+            continue;
+        if (osk_phys_is_fixed_base(r->base_form_id) || osk_phys_is_fixed_ref(r->form_id)) continue;
         const OskPhysBody *def = osk_phys_def(c->mesh_keys[r->mesh_index]);
         if (!def) continue;
         if (M.ncand >= CAND_MAX) {
@@ -288,6 +293,7 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
             }
             for (u32 i = lo; i < M.nnear && M.near_x[i] <= x1; i++) {
                 const Cand *k = &M.cand[M.near[i]];
+                if (!osk_phys_char_can_push(k->def)) continue;
                 if (k->moved >= 0 && M.mv[k->moved].body && osk_phys_user(M.mv[k->moved].body) == (u64)k->ref_form) continue;
                 if (touched(k, ch)) body_of(M.near[i], 0);
             }
@@ -375,6 +381,16 @@ static f32 lies_at(const Cand *k, f32 c[3]) {
     return k->r;
 }
 
+/* Native Skyrim LE fGameplayImpulse* layer multipliers (TESV.exe 0x00588260 & Skyrim.esm GMSTs):
+ * fGameplayImpulseMinMass = 5.0, MultClutter = 1.0, MultDebrisLarge = 1.0, MultProp = 0.1, MultTrap = 0.15. */
+static f32 gameplay_impulse_scale(const OskPhysBody *def) {
+    const f32 mass = def->mass > 5.f ? def->mass : 5.f;
+    f32 lmult = 1.f;
+    if (def->layer == OSK_PHYS_LAYER_PROPS) lmult = 0.1f;
+    else if (def->layer == OSK_PHYS_LAYER_TRAP) lmult = 0.15f;
+    return fminf(1.5f, fmaxf(0.05f, lmult * sqrtf(5.f / mass)));
+}
+
 u32 app_phys_blast(const f32 c[3], f32 radius, const f32 dir[3], f32 speed, f32 lift) {
     if (!M.ok) return 0;
     u32 hit = 0;
@@ -387,8 +403,7 @@ u32 app_phys_blast(const f32 c[3], f32 radius, const f32 dir[3], f32 speed, f32 
         if (l > radius + k->r) continue;
         const u32 h = body_of(i, 1);
         if (!h) continue;
-        /* the same push moves a heavy thing less (Havok takes it as an impulse); Skyrim's clutter is 0.1-50 kg */
-        const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f, mk = fminf(1.5f, fmaxf(0.15f, sqrtf(4.f / mass)));
+        const f32 mk = gameplay_impulse_scale(k->def);
         const f32 f = speed * mk * (1.f - 0.5f * (l / (radius > 1.f ? radius : 1.f)));
         f32 v[3];
         if (dir) for (int a = 0; a < 3; a++) v[a] = dir[a] * f;
@@ -419,7 +434,7 @@ u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f
         if (ca < cosf(fminf(half + widen, 3.1f)) && ca < ch) continue;
         const u32 h = body_of(i, 1);
         if (!h) continue;
-        const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f, mk = fminf(1.5f, fmaxf(0.15f, sqrtf(4.f / mass)));
+        const f32 mk = gameplay_impulse_scale(k->def);
         /* along the wave, spreading from its axis, nearer ones harder */
         const f32 f = speed * mk * (1.f - 0.4f * fminf(1.f, d / (to_d > 1.f ? to_d : 1.f)));
         f32 v[3];

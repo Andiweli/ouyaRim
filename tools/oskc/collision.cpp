@@ -165,10 +165,11 @@ private:
         if (t == "bhkBlendCollisionObject") st_.blend_objects++;
         Reader r = block(b);
         r.s32_();  // target
-        r.u16_();  // flags
+        u16 obj_flags = r.u16_();  // flags (bit 0 = ACTIVE)
         s32 body = r.s32_();
         if (t == "bhkBlendCollisionObject") { r.f32_(); r.f32_(); }  // heir gain, vel gain
         check_consumed(r, b);
+        if (opt_.only_dynamic && !(obj_flags & 0x0001u)) return;
         if (!valid(body)) return;
         const std::string &bty = type(body);
         if (bty != "bhkRigidBody" && bty != "bhkRigidBodyT") {
@@ -220,7 +221,8 @@ private:
         desc_ += fmt("%s layer %u(%s)", bty.c_str(), layer, skyrim_layer_name(layer));
         // object space = owner * havok_scale * body (* shape-local transforms)
         M34 m = M34::mul(owner, M34::mul(M34::scale(kHavokScale), body_xf));
-        const bool dyn = motion_ != 0 && motion_ != kMotionKeyframed && motion_ != kMotionFixed;
+        // TESV.exe 0x00d34930 (isDynamicMotion: 1, 2, 3, 6) + 0x00d1a1c9 (mass > 0)
+        const bool dyn = is_dynamic_motion(motion_) && (!opt_.only_dynamic || pb.mass > 0.f);
         const u32 first = (u32)out_.material.size();
         shape_(shape, m, 0);
         if (opt_.only_dynamic && dyn) {
@@ -243,7 +245,7 @@ private:
     void emit(const Vec3 &a, const Vec3 &b, const Vec3 &c, const M34 &m, u32 mat, u8 layer) {
         st_.src_tris++;
         st_.layer_motion_tris[(u32)layer << 8 | motion_]++;
-        bool dynamic = motion_ != 0 && motion_ != kMotionKeyframed && motion_ != kMotionFixed;
+        bool dynamic = is_dynamic_motion(motion_);
         if (opt_.only_dynamic ? !dynamic
                               : (layer >= 64 || !(opt_.solid_layers & (1ull << layer)) || (dynamic && !opt_.keep_dynamic))) {
             st_.layer_tris_dropped[layer]++;
