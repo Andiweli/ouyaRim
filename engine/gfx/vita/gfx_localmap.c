@@ -65,6 +65,7 @@ int osk_gfx_local_map(const OskFrameView *view, OskDrawList *list, const u8 *fog
 int osk_gfx_local_map_under(const OskFrameView *view, OskDrawList *list) { return picture(WORLD, view, list); }
 
 void osk_gfx_local_map_close(void) {
+    osk_gfx_rt_sync(); /* T-RT: the render thread may be drawing the pictures (gfx_localmap_render) */
     if (!L.rt) return;
     for (u32 i = 0; i < PICTURES; i++) osk_gfx_ui_image_free(L.pic[i].image);
     osk_gfx_wait_frame(g_gfx.frame - 1);
@@ -84,7 +85,9 @@ void gfx_localmap_render(void) {
         gfx_clear_screen();
         g_gfx.cfg.clear_rgba = clear;
         g_gfx.in_scene = 1;
+        g_gfx.in_localmap = 1; /* osk_gfx_submit leaves the main scene's governor, decals and frame pacing alone */
         osk_gfx_submit(L.pic[i].view, L.pic[i].list);
+        g_gfx.in_localmap = 0;
         g_gfx.in_scene = 0;
         sceGxmEndScene(g_gfx.ctx, NULL, NULL);
         L.pic[i].list = NULL;

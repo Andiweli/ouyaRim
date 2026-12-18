@@ -1,13 +1,16 @@
-/* shadow_v.cg - real-time directional shadow map caster (opaque static meshes). */
+/* shadow_v.cg - real-time directional shadow map caster (opaque static meshes).
+ * uShBias: the inward normal offset in object units (gfx_shadow.c: the world offset / the ref's uniform scale), so
+ * scaled refs get the same offset in the world as unscaled ones. */
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal,
           uniform float4 uModel[3],
+          uniform float uShBias,
           out float4 oPos : POSITION,
           out float vDepth : TEXCOORD0)
 {
     float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
-    p.xyz -= aNormal * uFrame[OSK_F_SHADOW_PARAMS].w;
+    p.xyz -= aNormal * uShBias;
     float3 lp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
     float zc = max(lp.z, 0.0);
     oPos = float4(lp.x, lp.y, zc, 1.0);

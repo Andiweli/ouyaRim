@@ -17,6 +17,7 @@
 static struct {
     int on;
     atomic_int busy;
+    atomic_int publish;        /* end_frame ran on the render thread: the game thread publishes its stats (gfx_publish_frame) */
     SceUID tid;
     OskSemaphore go;
     OskEvent idle;
@@ -56,12 +57,22 @@ int osk_gfx_rt_start(u32 core_mask, int priority) {
 
 int osk_gfx_rt_on(void) { return RT.on; }
 
+void gfx_rt_frame_done(void) {
+    if (RT.on && sceKernelGetThreadId() == RT.tid) atomic_store_explicit(&RT.publish, 1, memory_order_relaxed);
+    else gfx_publish_frame();
+}
+
 void osk_gfx_rt_sync(void) {
-    if (!RT.on || !atomic_load_explicit(&RT.busy, memory_order_acquire)) return;
-    if (sceKernelGetThreadId() == RT.tid) return;
-    u64 t0 = gfx_time_us();
-    while (atomic_load_explicit(&RT.busy, memory_order_acquire)) osk_event_wait(&RT.idle);
-    RT.wait_acc += (u32)(gfx_time_us() - t0);
+    if (!RT.on) return;
+    if (atomic_load_explicit(&RT.busy, memory_order_acquire)) {
+        if (sceKernelGetThreadId() == RT.tid) return;
+        u64 t0 = gfx_time_us();
+        while (atomic_load_explicit(&RT.busy, memory_order_acquire)) osk_event_wait(&RT.idle);
+        RT.wait_acc += (u32)(gfx_time_us() - t0);
+    }
+    /* the render thread is idle (its busy = 0 store released the frame): publish what it finished */
+    if (atomic_load_explicit(&RT.publish, memory_order_relaxed) && atomic_exchange_explicit(&RT.publish, 0, memory_order_acquire))
+        gfx_publish_frame();
 }
 
 int osk_gfx_rt_record(void) {

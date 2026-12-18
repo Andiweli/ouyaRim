@@ -201,8 +201,11 @@ void gfx_text_begin_frame(void) {
 
 static void emit_quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 color) {
     if (!s_verts) {
-        s_verts = (TextVertex *)gfx_frame_alloc(MAX_TEXT_QUADS * 4 * sizeof(TextVertex), 16);
-        if (!s_verts) return;
+        /* quads are staged in cached memory and gfx_text_flush copies just those into the frame ring (reserving room for
+         * MAX_TEXT_QUADS there up front took 144 KiB of the 256 KiB ring from every later user) */
+        if (!s_rec) s_rec = (TextVertex *)malloc(MAX_TEXT_QUADS * 4 * sizeof(TextVertex));
+        if (!s_rec) return;
+        s_verts = s_rec;
     }
     if (s_quads >= MAX_TEXT_QUADS) return;
     TextVertex *v = s_verts + s_quads * 4;
@@ -269,7 +272,11 @@ int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear) {
     /* A8: white * coverage (alpha = R) */
     OskGpuTexture t = gfx_texture_create_raw(m->ptr, a8 ? SCE_GXM_TEXTURE_FORMAT_U8_R111 : SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR,
                                              stride, h, 1, 0);
-    if (!t) return -1;
+    if (!t) {
+        gfx_mem_free_now(m); /* the GPU never saw it */
+        m->node = GFX_NONE;
+        return -1;
+    }
     SceGxmTexture *tx = (SceGxmTexture *)gfx_texture_get(t);
     SceGxmTextureFilter f = bilinear ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT;
     sceGxmTextureSetMinFilter(tx, f);
@@ -301,7 +308,11 @@ int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h) {
     if (gfx_mem_alloc(size, 256, GFX_POOL_MAIN, m) < 0 && gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, m) < 0) return -1;
     memcpy(m->ptr, blocks, size);
     OskGpuTexture t = gfx_texture_create_raw(m->ptr, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR, w, h, 1, 1);
-    if (!t) return -1;
+    if (!t) {
+        gfx_mem_free_now(m); /* the GPU never saw it */
+        m->node = GFX_NONE;
+        return -1;
+    }
     SceGxmTexture *tx = (SceGxmTexture *)gfx_texture_get(t);
     sceGxmTextureSetMinFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
     sceGxmTextureSetMagFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
@@ -442,12 +453,10 @@ void osk_gfx_backdrop_draw(u32 rgba) {
 }
 
 void gfx_text_flush(void) {
-    if (s_recorded) {
-        s_recorded = 0;
-        if (s_quads) {
-            s_verts = (TextVertex *)gfx_frame_alloc(s_quads * 4 * sizeof(TextVertex), 16);
-            if (s_verts) memcpy(s_verts, s_rec, s_quads * 4 * sizeof(TextVertex));
-        }
+    s_recorded = 0;
+    if (s_quads && s_verts == s_rec) { /* staged (T-RT recording or this frame's emit_quad): exactly these into the ring */
+        s_verts = (TextVertex *)gfx_frame_alloc(s_quads * 4 * sizeof(TextVertex), 16);
+        if (s_verts) memcpy(s_verts, s_rec, s_quads * 4 * sizeof(TextVertex));
     }
     if (!s_quads || !s_verts) return;
     text_state();

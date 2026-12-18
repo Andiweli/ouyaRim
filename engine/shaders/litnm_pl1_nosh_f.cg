@@ -1,0 +1,5 @@
+/* Shadow-free twin of litnm_pl1_f (OSK_NO_SHADOW): what gfx_program_get builds when a skinned non-SS vertex program
+ * (no TEXCOORD9 shadow coordinate: the shadow is in its vertex sun term) is paired with litnm_pl1_f. */
+#define OSK_PL1 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_frag.cg"

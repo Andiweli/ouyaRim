@@ -1,0 +1,8 @@
+/* SKIN class, model-space normals + actor colour + soft light / specular, without the vertex shadow lookup
+ * (out-of-shadow-box / interiors / night): shadow-free twin of litnm_skin_msn_tint_ss_v. Pair with litnm_tint_ss_f. */
+#define OSK_SKIN 1
+#define OSK_MSN 1
+#define OSK_TINT 1
+#define OSK_SS 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

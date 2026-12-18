@@ -13,7 +13,7 @@ void main(float4 aPos, half4 aColor,
           out float4 oPos : POSITION,
           out float2 vUV0 : TEXCOORD0,
           out float2 vUV1 : TEXCOORD1,
-          out half3 vEye : TEXCOORD2,
+          out float3 vEye : TEXCOORD2,
           out half4 vFog : TEXCOORD3,
           out half4 vWater : TEXCOORD4,
           out half2 vRefl : TEXCOORD5,
@@ -29,7 +29,8 @@ void main(float4 aPos, half4 aColor,
     vUV0 = abs_xy * uMat[OSK_M_UV].x + uMat[OSK_M_EXTRA0].xy * t;
     vUV1 = abs_xy * uMat[OSK_M_UV].y + uMat[OSK_M_EXTRA0].zw * t;
     float dist = max(length(wp), 1e-4); /* a vertex at the camera: no 0 / 0 in the elevation below */
-    vEye = (half3)(wp * (-1.0 / 4096.0)); /* not normalised: the planes' quads are large (and half floats end at 65504) */
+    vEye = -wp; /* not normalised: the planes' quads are large. float: as halves (/ 4096) the pixels next to the camera
+                 * underflowed to 0 and normalize(0) gave NaN (swimming at the surface) */
     vFog = osk_fog(cpos);
     float d = (float)aColor.a;
     float m = 1.002 + (d - 1.0) * uMat[OSK_M_UV].w; /* never 0: water_f divides by the alpha */

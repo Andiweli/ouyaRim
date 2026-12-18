@@ -5,14 +5,25 @@
 
 #define NONE GFX_MATPOOL_NONE
 
+/* Four independent FNV-style lanes (one serial multiply chain per word took ~4x the latency on the Cortex-A9), combined
+ * and finished with murmur3's fmix32 so the low bits the buckets use depend on every input bit. */
 u32 gfx_matpool_hash(const void *data, u32 bytes) {
     const u32 *w = (const u32 *)data;
-    u32 h = 2166136261u;
-    for (u32 i = 0; i < bytes / 4; i++) {
-        h ^= w[i];
-        h *= 16777619u;
-        h ^= h >> 15;
+    const u32 n = bytes / 4;
+    u32 h0 = 2166136261u, h1 = 0x9E3779B9u, h2 = 0x85EBCA6Bu, h3 = 0xC2B2AE35u, i = 0;
+    for (; i + 4 <= n; i += 4) {
+        h0 = (h0 ^ w[i]) * 16777619u;
+        h1 = (h1 ^ w[i + 1]) * 16777619u;
+        h2 = (h2 ^ w[i + 2]) * 16777619u;
+        h3 = (h3 ^ w[i + 3]) * 16777619u;
     }
+    for (; i < n; i++) h0 = (h0 ^ w[i]) * 16777619u;
+    u32 h = h0 ^ ((h1 << 8) | (h1 >> 24)) ^ ((h2 << 16) | (h2 >> 16)) ^ ((h3 << 24) | (h3 >> 8)) ^ bytes;
+    h ^= h >> 16;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    h *= 0xC2B2AE35u;
+    h ^= h >> 16;
     return h;
 }
 

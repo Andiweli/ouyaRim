@@ -31,6 +31,25 @@ static u32 s_seq;
 static int s_prog = -2;
 static GfxSubDraw s_sub[DECAL_DRAWS];
 static u16 s_quad_ib[OSK_GFX_MAX_DECALS * 6];
+static GfxMem s_ib_mem = {.node = GFX_NONE}; /* s_quad_ib in GPU memory, made once (gfx_decal_init) */
+
+static void quad_indices(u16 *ib) {
+    for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++) {
+        const u16 b = (u16)(i * 4u);
+        u16 *q = ib + i * 6u;
+        q[0] = b, q[1] = (u16)(b + 1), q[2] = (u16)(b + 3), q[3] = b, q[4] = (u16)(b + 3), q[5] = (u16)(b + 2);
+    }
+}
+
+/* osk_gfx_init (game thread): the static quad index buffer in GPU memory, so a frame with decals copies none into the
+ * ring (pools change only off the render thread) */
+void gfx_decal_init(void) {
+    quad_indices(s_quad_ib);
+    s_ib_mem.ptr = NULL; /* fresh pools (an earlier init's block went with them) */
+    s_ib_mem.node = GFX_NONE;
+    if (gfx_mem_alloc(sizeof s_quad_ib, 16, GFX_POOL_MAIN, &s_ib_mem) == 0) memcpy(s_ib_mem.ptr, s_quad_ib, sizeof s_quad_ib);
+    else s_ib_mem.ptr = NULL;
+}
 
 u32 osk_gfx_decal_add(const OskGfxDecal *d) {
     if (!d || !(d->size > 0.01f)) return 0;
@@ -83,21 +102,18 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out) {
     if (s_prog == -2) {
         s_prog = -1;
         if (osk_shader_blob("decal_v", NULL) && osk_shader_blob("decal_f", NULL))
-            s_prog = gfx_program_get("decal_v", "decal_f", GFX_VL_STATIC, GFX_BLEND_ALPHA);
-        for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++) {
-            const u16 b = (u16)(i * 4u);
-            u16 *q = s_quad_ib + i * 6u;
-            q[0] = b, q[1] = (u16)(b + 1), q[2] = (u16)(b + 3), q[3] = b, q[4] = (u16)(b + 3), q[5] = (u16)(b + 2);
-        }
+            s_prog = gfx_program_get("decal_v", "decal_f", GFX_VL_STATIC, GFX_BLEND_ALPHA); /* prewarmed (k_prewarm) */
+        quad_indices(s_quad_ib);
         if (s_prog < 0) GFX_LOGE("decal: decal_v/decal_f unavailable, no decals");
     }
     if (s_prog < 0) return 0;
-    /* index buffer in the frame ring too: the static array is CPU memory the GPU may not read */
-    u16 *ib = (u16 *)gfx_frame_alloc(sizeof s_quad_ib, 16);
+    /* index buffer: GPU memory made at init, else (no memory then) a frame-ring copy: the static array is CPU memory the
+     * GPU may not read */
+    u16 *ib = s_ib_mem.ptr ? (u16 *)s_ib_mem.ptr : (u16 *)gfx_frame_alloc(sizeof s_quad_ib, 16);
     DecalVert *vb = (DecalVert *)gfx_frame_alloc(live * 4u * (u32)sizeof(DecalVert), 16);
     OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(2u * sizeof(OskShMaterial), 16);
     if (!ib || !vb || !mb) return 0;
-    memcpy(ib, s_quad_ib, sizeof s_quad_ib);
+    if (ib != s_ib_mem.ptr) memcpy(ib, s_quad_ib, sizeof s_quad_ib);
     memset(mb, 0, 2u * sizeof *mb);
     for (int k = 0; k < 2; k++) { /* [0] textured, [1] soft round (no texture) */
         for (int a = 0; a < 3; a++) mb[k].v[OSK_M_POS_SCALE][a] = DECAL_RANGE / 32767.0f;

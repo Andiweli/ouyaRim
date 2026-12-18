@@ -126,6 +126,7 @@ typedef struct GfxProgram {
     GfxUniform snow;         /* T-SNOW point-light snow twins: vertex default-buffer uSnow (ramp scale, ramp bias) */
     GfxUniform cut;          /* T-LODHOLE cut twins: FRAGMENT default-buffer uCut (OskLodCut.rows); with uDraw[10] */
     GfxUniform fade;         /* Screen-door dither fade twins: FRAGMENT default-buffer uFade (0..1) */
+    GfxUniform shbias;       /* shadow casters: vertex default-buffer uShBias (normal offset in object units) */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */
     s8 sampler_subspec, sampler_env, sampler_envmask; /* T-CHARS2: uSubSpec (layer[2]), uEnv (cube, layer[3]),
@@ -176,6 +177,7 @@ int gfx_program_nm_far(int idx);
 /* T-CPU60: the same lookups without creating anything (job workers): -2 = not resolved yet (call the lazy one on the
  * game thread) */
 int gfx_program_inst_q(int idx, int lazy);
+int gfx_program_sun_q(int idx, int lazy); /* gfx_program_sun, -2 = not resolved yet and lazy 0 (job workers) */
 int gfx_program_nm_far_q(int idx, int lazy);
 int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy);
 /* T-LODHOLE: cell-cut twin of an object-LOD program (lodmsn_v + lodmsn_f -> lodmsn_cut_v + lodmsn_cut_f, lod_v + lit_f /
@@ -273,7 +275,12 @@ typedef struct GfxExtraStats {
     u32 shadow_draws, shadow_tris, shadow_us;
     u32 fp_draws, decal_draws, precip_draws; /* 1st-person isolation switches, dynamic decal draws, rain/snow draws */
 } GfxExtraStats;
-extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
+extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
+/* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,
+ * osk_gfx_screen_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
+void gfx_publish_frame(void);
+/* gfx_rt.c: end_frame's publish request (on the render thread: deferred to the game thread's osk_gfx_rt_sync) */
+void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
 extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
@@ -293,7 +300,8 @@ static inline void gfx_uniform_write(void *buf, const GfxUniform *u, const float
 
 /* ---- Resources -------------------------------------------------------------------------------- */
 enum { GFX_ST_TWO_SIDED = 1, GFX_ST_NO_ZWRITE = 2, GFX_ST_NO_ZTEST = 4, GFX_ST_DECAL = 8,
-       GFX_ST_DEPTH_EQUAL = 16 /* T-ALPHA colour pass after the depth pre-pass (never stored in GfxSubDraw.state) */ };
+       GFX_ST_DEPTH_EQUAL = 16, /* T-ALPHA colour pass after the depth pre-pass (never stored in GfxSubDraw.state) */
+       GFX_ST_LOD_BIAS = 32     /* partially covered L4 LOD runs pushed back in depth (never stored in GfxSubDraw.state) */ };
 
 typedef struct GfxSubDraw {
     const void *vb;          /* vertex stream pointer (vertex_first applied) */
@@ -439,6 +447,7 @@ void gfx_weather_grass_wind(f32 out[4], f32 time_seconds);
 u32 gfx_weather_precip_draw(const OskFrameView *view, const GfxSubDraw **out);
 /* gfx_decal.c: this frame's decal draws (camera-relative, no world matrix); count returned. */
 u32 gfx_decal_draws(const OskFrameView *view, const GfxSubDraw **out);
+void gfx_decal_init(void); /* osk_gfx_init: the decal quads' static index buffer in GPU memory */
 /* gfx_gxm.c: main-scene viewport with depth range [0, zscale] (1 = normal, 0.1 = 1st-person isolation). */
 void gfx_viewport_depth(f32 zscale);
 
@@ -472,6 +481,10 @@ typedef struct GfxState {
     u32 frame;           /* frame being built (>= 1) */
     u32 completed;       /* last frame the GPU finished */
     int in_scene;
+    int in_localmap;     /* gfx_localmap_render's osk_gfx_submit calls: no main-scene governor / decal / flip state */
+    int shadow_wait;     /* this frame's shadow blur set a fragment dependency: the main scene's vertex work waits on it */
+    /* published at the T-RT sync point (gfx_publish_frame): what the game thread reads while the next frame renders */
+    u32 pub_front, pub_w, pub_h, pub_stride;
 
     /* frame ring */
     GfxMem ring_mem;
@@ -482,7 +495,7 @@ typedef struct GfxState {
     GfxDefer defer;
 
     /* per-frame stats */
-    OskRenderStats stats, stats_building;
+    OskRenderStats stats, stats_building, stats_pub;
     u64 frame_t0;
     u64 end_scene_us;
 
@@ -599,7 +612,7 @@ struct OskShFrame;
 void gfx_shadow_fill_frame(struct OskShFrame *f, const OskFrameView *v);
 void gfx_shadow_bind_textures(void);
 int gfx_shadow_active(void);
-int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r);
+int gfx_shadow_sphere_in_box(f32 world_x, f32 world_y, f32 world_z, f32 r); /* world position (not camera-relative) */
 int gfx_sunmap_sphere_in_box(f32 world_x, f32 world_y, f32 r);
 void gfx_text_flush(void);
 void gfx_text_begin_frame(void);

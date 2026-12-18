@@ -243,6 +243,8 @@ static void *usse_alloc(int idx, u32 size, int fragment, unsigned int *offset) {
     int err = fragment ? sceGxmMapFragmentUsseMemory(mem, size, offset) : sceGxmMapVertexUsseMemory(mem, size, offset);
     if (err < 0) {
         GFX_LOGE("USSE map failed: 0x%08X", err);
+        sceKernelFreeMemBlock(s_usse_uid[idx]); /* not mapped: usse_free must not unmap it */
+        s_usse_uid[idx] = -1;
         return NULL;
     }
     return mem;
@@ -683,6 +685,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (gfx_programs_init() < 0) return OSK_ERR_GPU;
     if (gfx_resources_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_text_init() < 0) return OSK_ERR_GPU;
+    gfx_decal_init();
     if (gfx_sky_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_shadow_init() < 0) GFX_LOGE("shadow: init failed, continuing without near shadows");
     {   /* diagnostics: A/B the state sort without rebuilding (file presence = producer order) */
@@ -814,6 +817,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     }
     g_gfx.stats.gpu_frame_ms = -1.0f;
     g_gfx_extra.scene_ms = -1.0f;
+    gfx_publish_frame();
     g_gfx.initialised = 1;
     cdram2_create(); /* T-VMEM: last, after every fixed GXM / gfx allocation */
     g_gfx.os_free_cdram_kb[1] = os_free_cdram_kb();
@@ -830,6 +834,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
 
 void osk_gfx_shutdown(void) {
     if (!g_gfx.initialised) return;
+    osk_gfx_rt_sync(); /* T-RT: the render thread's frame finishes before anything it uses goes away */
     /* Shutdown is the one place a full GPU drain is allowed. */
     sceGxmDisplayQueueFinish();
     sceGxmFinish(g_gfx.ctx);
@@ -862,16 +867,15 @@ void osk_gfx_shutdown(void) {
 void osk_gfx_begin_frame(void) {
     if (!g_gfx.initialised || g_gfx.in_scene) return;
     g_gfx.frame_t0 = gfx_time_us();
-    u64 wait_t0 = g_gfx.frame_t0, dbg_us = 0;
+    /* T-P3 wait_begin_us: only the waits (this frame's ring segment, a GPU timing drain, sceGxmBeginScene's display
+     * buffer sync), not the local map / shadow scenes rendered in between */
+    u64 wait_us = 0;
     poll_completed();
     /* The ring segment for this frame was last used by frame - GFX_FRAMES_IN_FLIGHT. */
     if (g_gfx.frame > GFX_FRAMES_IN_FLIGHT) wait_frame(g_gfx.frame - GFX_FRAMES_IN_FLIGHT);
+    wait_us += gfx_time_us() - g_gfx.frame_t0;
     retire_frees();
-    {
-        u64 d0 = gfx_time_us();
-        gfx_dbg_begin_frame(); /* E5 debug variants: switch state between frames (waits for the GPU only on a change) */
-        dbg_us = gfx_time_us() - d0;
-    }
+    gfx_dbg_begin_frame(); /* E5 debug variants: switch state between frames (waits for the GPU only on a change) */
     g_gfx.ring_seg = (u8 *)g_gfx.ring_mem.ptr + (g_gfx.frame % GFX_FRAMES_IN_FLIGHT) * g_gfx.ring_seg_size;
     g_gfx.ring_used = 0;
     if (g_gfx.cskin_base) {
@@ -883,9 +887,11 @@ void osk_gfx_begin_frame(void) {
     g_gfx.gpu_timing_frame = 0;
     if (g_gfx.gpu_timing_period && !(g_gfx.cfg.flags & OSK_GFX_F_GPU_SYNC_TIMING) &&
         g_gfx.frame % g_gfx.gpu_timing_period == 0) {
+        const u64 w0 = gfx_time_us();
         wait_frame(g_gfx.frame - 1);
         /* clean samples (E5): no queued flips either, so the scene never waits for a display buffer */
         if (g_gfx.gpu_timing_clean) sceGxmDisplayQueueFinish();
+        wait_us += gfx_time_us() - w0;
         g_gfx.gpu_timing_frame = 1;
     }
 
@@ -894,10 +900,16 @@ void osk_gfx_begin_frame(void) {
     res_apply(g_gfx.res_next); /* T-M3 render size (no-op unless it or the back buffer's surface changes) */
     gfx_localmap_render();
     g_gfx.begin_scene_us = gfx_time_us();
+    g_gfx.shadow_wait = 0;
     gfx_shadow_render();
-    sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
+    /* a same-frame shadow blur (FRAGMENT_SET_DEPENDENCY): this scene's vertex shaders sample it, so they wait for it */
+    const unsigned scene_flags = g_gfx.shadow_wait ? SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY : 0u;
+    g_gfx.shadow_wait = 0;
+    const u64 b0 = gfx_time_us();
+    sceGxmBeginScene(g_gfx.ctx, scene_flags, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back],
                      &g_gfx.depth);
-    g_gfx_extra_building.wait_begin_us = (u32)(gfx_time_us() - wait_t0 - dbg_us); /* T-P3 */
+    wait_us += gfx_time_us() - b0;
+    g_gfx_extra_building.wait_begin_us = (u32)wait_us; /* T-P3 */
     g_gfx.in_scene = 1;
     /* D3D-style clip z (D-007): NDC z in [0, 1] maps 1:1 to depth; y flipped for window space */
     if (g_gfx.dbg & OSK_GFX_DBG_QUARTER_VIEWPORT) /* E5: same geometry into a 480x272 corner (fill vs vertex split) */
@@ -963,6 +975,7 @@ void osk_gfx_end_frame(void) {
     s->gpu_mem_total_kb = total >> 10;
     g_gfx.stats = *s;
     g_gfx_extra = g_gfx_extra_building;
+    gfx_rt_frame_done(); /* T-RT: publish for game-thread readers (here, or at the next osk_gfx_rt_sync) */
     if (g_gfx.frame % g_osk_stats_period == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
         u32 mb_u, mb_r, mb_z, mb_p;
         gfx_matblock_stats(&mb_u, &mb_r, &mb_z, &mb_p);
@@ -1001,8 +1014,19 @@ void osk_gfx_end_frame(void) {
     if (g_gfx.frame % (g_osk_stats_period * 6u) == 0) osk_gfx_audit(NULL, g_gfx.frame == g_osk_stats_period * 6u);
 }
 
+void gfx_publish_frame(void) {
+    g_gfx.stats_pub = g_gfx.stats;
+    g_gfx_extra_pub = g_gfx_extra;
+    const u32 b = g_gfx.front;
+    g_gfx.pub_front = b;
+    g_gfx.pub_w = g_gfx.disp_w[b];
+    g_gfx.pub_h = g_gfx.disp_h[b];
+    g_gfx.pub_stride = g_gfx.disp_stride[b];
+}
+
 f32 osk_gfx_screen_luma(void) {
-    const u32 b = g_gfx.front, w = g_gfx.disp_w[b], h = g_gfx.disp_h[b], stride = g_gfx.disp_stride[b];
+    /* the published front buffer: end_frame on the render thread changes g_gfx.front meanwhile */
+    const u32 b = g_gfx.pub_front, w = g_gfx.pub_w, h = g_gfx.pub_h, stride = g_gfx.pub_stride;
     const u32 *px = (const u32 *)g_gfx.disp_mem[b].ptr;
     if (!px || !w || !h) return -1.f;
     static u32 at;
@@ -1020,7 +1044,7 @@ f32 osk_gfx_screen_luma(void) {
     return (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N) + 0.5f * (f32)full / N;
 }
 
-const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats; }
+const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats_pub; }
 
 void osk_gfx_set_gpu_timing(u32 period) { osk_gfx_set_gpu_timing_ex(period, 0); }
 

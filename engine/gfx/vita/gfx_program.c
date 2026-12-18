@@ -205,15 +205,49 @@ static u32 program_skip_bits(const GfxProgram *p) {
 }
 
 u32 g_gfx_programs_created, g_gfx_program_us;
-static int program_create(int free_slot, const char *vname, const char *fname, int layout, int blend);
+static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend);
+
+/* (vname, fname, layout, blend) -> program: open addressing, 1 + index (0 = empty). Programs are only released by
+ * gfx_programs_shutdown, which clears it. */
+#define GFX_PROG_HASH (GFX_MAX_PROGRAMS * 2)
+static s16 s_prog_hash[GFX_PROG_HASH];
+
+static u32 prog_hash(const char *vname, const char *fname, int layout, int blend) {
+    u32 h = 2166136261u ^ ((u32)layout * 0x9E3779B1u) ^ ((u32)blend << 16);
+    for (const char *c = vname; *c; c++) h = (h ^ (u8)*c) * 16777619u;
+    h = (h ^ 0xFFu) * 16777619u;
+    for (const char *c = fname; *c; c++) h = (h ^ (u8)*c) * 16777619u;
+    return h ^ (h >> 15);
+}
+
+/* Skinned non-SS vertex programs (litnm_skin_*: OSK_SKIN_VSH, or OSK_NO_SHADOW) fold the shadow into the vertex sun and
+ * write no TEXCOORD9; a litnm fragment program that samples uShadowMap at TEXCOORD9 (vShUV) would read an unwritten
+ * varying. Such pairs are built with the fragment's shadow-free twin (`<name>_nosh_f`), which computes the same
+ * colour (the vertex programs set the shadow weight vSunTS.a to 0). The program keeps the requested names, so every
+ * twin table keyed by them still applies. NULL: the fragment program as requested. */
+static const char *skin_frag_blob(const char *vname, const char *fname, char *buf, size_t cap) {
+    if (strncmp(vname, "litnm_skin_", 11) || strstr(vname, "_ss_") || strstr(vname, "_eye")) return NULL;
+    if (strncmp(fname, "litnm_", 6) || strstr(fname, "_ss_") || strstr(fname, "_nosh_") || strstr(fname, "_eye")) return NULL;
+    const size_t n = strlen(fname);
+    if (n < 3 || strcmp(fname + n - 2, "_f") || n + 6 > cap) return NULL;
+    snprintf(buf, cap, "%.*s_nosh_f", (int)(n - 2), fname);
+    if (osk_shader_blob(buf, NULL)) return buf;
+    static u32 logged;
+    if (logged++ < 8) GFX_LOGE("program %s + %s: no %s (the fragment program reads an unwritten TEXCOORD9)", vname, fname, buf);
+    return NULL;
+}
 
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend) {
-    int free_slot = -1;
-    for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
-        GfxProgram *p = &s_prog[i];
-        if (!p->used) { if (free_slot < 0) free_slot = i; continue; }
-        if (p->layout == layout && p->blend == blend && !strcmp(p->vname, vname) && !strcmp(p->fname, fname)) return i;
+    const u32 h = prog_hash(vname, fname, layout, blend);
+    u32 slot = h & (GFX_PROG_HASH - 1u);
+    for (u32 probe = 0; probe < GFX_PROG_HASH && s_prog_hash[slot]; probe++, slot = (slot + 1u) & (GFX_PROG_HASH - 1u)) {
+        const int i = s_prog_hash[slot] - 1;
+        const GfxProgram *p = &s_prog[i];
+        if (p->used && p->layout == layout && p->blend == blend && !strcmp(p->vname, vname) && !strcmp(p->fname, fname)) return i;
     }
+    int free_slot = -1;
+    for (int i = 0; i < GFX_MAX_PROGRAMS && free_slot < 0; i++)
+        if (!s_prog[i].used) free_slot = i;
     if (free_slot < 0) {
         static int logged_full;
         if (!logged_full) { logged_full = 1; GFX_LOGE("program table full (%d) for %s + %s", GFX_MAX_PROGRAMS, vname, fname); }
@@ -222,16 +256,27 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
     if (layout <= 0 || layout >= GFX_VL_COUNT || !k_layouts[layout].stride) return -1;
     /* T-P3: lazy creations run on the game thread (residency zone): count and time them */
     u64 t0 = gfx_time_us();
-    int r = program_create(free_slot, vname, fname, layout, blend);
+    char nosh[sizeof s_prog[0].fname + 8];
+    const char *fblob = skin_frag_blob(vname, fname, nosh, sizeof nosh);
+    int r = program_create(free_slot, vname, fname, fblob ? fblob : fname, layout, blend);
     g_gfx_program_us += (u32)(gfx_time_us() - t0);
-    if (r >= 0) g_gfx_programs_created++;
+    if (r >= 0) {
+        g_gfx_programs_created++;
+        /* names the table cannot hold (> 47 chars) would never match: leave them out of the hash too */
+        if (strlen(vname) < sizeof s_prog[0].vname && strlen(fname) < sizeof s_prog[0].fname) {
+            u32 at = h & (GFX_PROG_HASH - 1u);
+            while (s_prog_hash[at]) at = (at + 1u) & (GFX_PROG_HASH - 1u); /* never full: 2x the program table */
+            s_prog_hash[at] = (s16)(r + 1);
+        }
+    }
     return r;
 }
 
-static int program_create(int free_slot, const char *vname, const char *fname, int layout, int blend) {
+static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend) {
     GfxProgram *p = &s_prog[free_slot];
     memset(p, 0, sizeof *p);
-    if (register_blob(vname, &p->vgxp, &p->vid) < 0 || register_blob(fname, &p->fgxp, &p->fid) < 0) return -1;
+    if (register_blob(vname, &p->vgxp, &p->vid) < 0 || register_blob(fblob, &p->fgxp, &p->fid) < 0) return -1;
+    if (fblob != fname) GFX_LOGI("program %s + %s: fragment %s (no TEXCOORD9 shadow coordinate)", vname, fname, fblob);
 
     const VLayout *L = &k_layouts[layout];
     SceGxmVertexAttribute va[16];
@@ -303,6 +348,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     resolve_uniform(p->vgxp, "uSnow", &p->snow); /* T-SNOW */
     resolve_uniform(p->fgxp, "uCut", &p->cut);   /* T-LODHOLE (fragment default buffer) */
     resolve_uniform(p->fgxp, "uFade", &p->fade); /* Screen-door dither fade (fragment default buffer) */
+    resolve_uniform(p->vgxp, "uShBias", &p->shbias); /* shadow casters' normal offset (vertex default buffer) */
     if (p->tint.param && (!p->tint.f32 || p->tint.comps < 4)) {
         GFX_LOGE("program %s: uTint must be a float4 in the default uniform buffer", vname);
         p->tint.param = NULL;
@@ -372,7 +418,8 @@ static int program_create(int free_slot, const char *vname, const char *fname, i
     p->is_pl1 = strstr(vname, "_pl1_") != NULL ? 1u : 0u;
     p->is_fol_nosoft = !strncmp(vname, "foliage_nosoft_", 15) ? 1u : 0u;
     p->is_shv = (!strcmp(vname, "lit_shv_v") || !strcmp(vname, "foliage_shv_v")) ? 1u : 0u;
-    p->pl_n = (strstr(vname, "_pl4_") || strstr(fname, "_pl4_") || strstr(vname, "_plv_") || strstr(vname, "_plv1_")) ? 4u
+    p->pl_n = strstr(vname, "_plv1_") ? 1u /* one light per vertex (checked first: "_plv1_" is not "_plv_") */
+              : (strstr(vname, "_pl4_") || strstr(fname, "_pl4_") || strstr(vname, "_plv_")) ? 4u
               : (strstr(vname, "_pl2_") || strstr(fname, "_pl2_")) ? 2u
               : p->is_pl1 ? 1u : 0u;
     p->fast_f = strstr(fname, "_fast_") != NULL ? 1u : 0u;
@@ -472,9 +519,10 @@ int gfx_program_sun(int idx) {
     if (!p || !p->used) return -1;
     if (!p->sun_twin) {
         const size_t n = strlen(p->vname);
-        char tv[40];
+        char tv[sizeof p->vname];
         int t = -1;
-        if ((p->layout == GFX_VL_STATIC || p->layout == GFX_VL_STATIC_NM) && n > 2 && n + 4 < sizeof p->vname && !strcmp(p->vname + n - 2, "_v")) {
+        /* "<base>_sun_v" from "<base>_v": n + 4 characters and the terminator */
+        if ((p->layout == GFX_VL_STATIC || p->layout == GFX_VL_STATIC_NM) && n > 2 && n + 4 < sizeof tv && !strcmp(p->vname + n - 2, "_v")) {
             snprintf(tv, sizeof tv, "%.*s_sun_v", (int)(n - 2), p->vname);
             if (osk_shader_blob(tv, NULL))
                 t = gfx_program_get(tv, p->fname, p->layout == GFX_VL_STATIC ? GFX_VL_STATIC_SUN : GFX_VL_STATIC_NM_SUN, p->blend);
@@ -494,6 +542,13 @@ void osk_gfx_sunverts_prewarm(void) {
 
 /* T-CPU60: the twin when already resolved, -2 when it is not and `lazy` is 0 (callers on job workers must not create
  * programs: the shader patcher is game-thread only). */
+int gfx_program_sun_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!p->sun_twin && !lazy) return -2;
+    return gfx_program_sun(idx);
+}
+
 int gfx_program_inst_q(int idx, int lazy) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
@@ -529,9 +584,9 @@ int gfx_program_at_split(int idx, int *depth, int *colour) {
          * TEXCOORD1.a opacity are what lit_at_f tests; effects (effect_at_f) keep their own discard program */
         if (p->abi && p->blend == GFX_BLEND_NONE &&
             (!strcmp(p->fname, "lit_at_f") || !strcmp(p->fname, "lit_at_nosh_f") || !strcmp(p->fname, "lit_snow_at_f"))) {
-            char vs[32];
+            char vs[sizeof p->vname];
             memcpy(vs, p->vname, sizeof vs);
-            vs[31] = 0;
+            vs[sizeof vs - 1] = 0;
             int layout = p->layout;
             const char *cf = !strcmp(p->fname, "lit_snow_at_f") ? "lit_snow_f"
                              : !strcmp(p->fname, "lit_at_nosh_f") ? "lit_nosh_f" : "lit_f";
@@ -631,14 +686,14 @@ int gfx_program_dither(int idx) {
             const char *vs = NULL;
             const int shadowed = !strstr(p->vname, "_nosh_") && !strstr(p->fname, "_nosh_") &&
                                  strncmp(p->vname, "foliage_", 8) && strcmp(p->vname, "treelod_v") &&
-                                 strcmp(p->vname, "lit_shv_v");
+                                 strcmp(p->vname, "treelod_nosm_v") && strcmp(p->vname, "lit_shv_v");
             if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = shadowed ? "lit_v" : "lit_nosh_v";
             else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v")) vs = shadowed ? "lit_pl4_v" : "lit_pl4_nosh_v";
             else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v")) vs = shadowed ? "lit_pl1_v" : "lit_pl1_nosh_v";
             else if (!strcmp(p->vname, "foliage_v") || !strcmp(p->vname, "foliage_nosoft_v") ||
                      !strcmp(p->vname, "foliage_shv_v") || !strcmp(p->vname, "lit_shv_v") ||
                      !strcmp(p->vname, "foliage_pl1_v") || !strcmp(p->vname, "foliage_pl4_v") ||
-                     !strcmp(p->vname, "treelod_v")) vs = p->vname;
+                     !strcmp(p->vname, "treelod_v") || !strcmp(p->vname, "treelod_nosm_v")) vs = p->vname;
             else if (!strncmp(p->vname, "litnm_", 6)) vs = shadowed ? "lit_v" : "lit_nosh_v";
             else if (!strncmp(p->vname, "lit_snow", 8) || !strncmp(p->vname, "lit_glow", 8) ||
                      !strncmp(p->vname, "lit_env", 7)) vs = shadowed ? "lit_v" : "lit_nosh_v";
@@ -941,6 +996,7 @@ int gfx_program_skin_nosh(int idx) {
             else if (!strcmp(p->vname, "litnm_skin_tint_ss_v")) vs = "litnm_skin_tint_ss_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_tint_ss_pl2_v")) vs = "litnm_skin_tint_ss_pl2_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_tint_ss_plv_v")) vs = "litnm_skin_tint_ss_plv_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_tint_ss_v")) vs = "litnm_skin_msn_tint_ss_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_msn_tint_ss_pl2_v")) vs = "litnm_skin_msn_tint_ss_pl2_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_msn_tint_ss_plv_v")) vs = "litnm_skin_msn_tint_ss_plv_nosh_v";
             else if (!strcmp(p->vname, "lit_skin_v")) vs = "lit_skin_nosh_v";
@@ -1268,6 +1324,8 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"treelod_v", "lit_nosh_f", 1, 0},
     {"water_v", "water_f", 1, 1},
     {"water_v", "water_f", 2, 1},
+    {"decal_v", "decal_f", 1, 1},   /* gfx_decal.c (GFX_VL_STATIC, GFX_BLEND_ALPHA): not created on the first decal */
+    {"precip_v", "precip_f", 1, 1}, /* gfx_weather.c, same: not on the first rain */
 };
 
 static void programs_prewarm(void) {
@@ -1486,4 +1544,6 @@ void gfx_programs_shutdown(void) {
     memset(s_pl_omni, 0, sizeof s_pl_omni);
     memset(s_skin_compact, 0, sizeof s_skin_compact);
     memset(s_snow, 0, sizeof s_snow);
+    memset(s_nosm, 0, sizeof s_nosm);
+    memset(s_prog_hash, 0, sizeof s_prog_hash);
 }

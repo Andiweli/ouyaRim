@@ -14,6 +14,7 @@
 #define SH_SUNMAP_MAX  128u
 
 static const f32 k_id34[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+static const f32 k_sh_bias = 0.85f; /* casters' inward normal offset, world units */
 
 typedef struct ShCaster {
     u32 item_idx;
@@ -104,6 +105,7 @@ static struct {
     f32 tex_vp_crw[3][4];       /* live transform matching S.blur_tex (used by main scene) */
     f32 cam_pos[3];
     f32 light_r[3], light_u[3], light_l[3], center_crw[3];
+    f32 center_world[3]; /* promoted box centre in world space (cam_pos + center_crw): gfx_shadow_sphere_in_box */
     f32 z_min, z_max;
 } S;
 
@@ -542,6 +544,7 @@ static void promote_blur_slot(void) {
     memcpy(S.light_r, S.pend_light_r, sizeof S.light_r);
     memcpy(S.light_u, S.pend_light_u, sizeof S.light_u);
     memcpy(S.center_crw, S.pend_center_crw, sizeof S.center_crw);
+    for (int a = 0; a < 3; a++) S.center_world[a] = S.cam_pos[a] + S.center_crw[a];
     S.active = 1;
     S.pending_promote = 0;
 }
@@ -561,7 +564,12 @@ static void run_blur_pass(int promote_now) {
     b_ub->v[OSK_F_SHADOW_PARAMS][2] = 0.5f;
 
     const u32 next_blur = (S.cur_blur + 1u) % GFX_FRAMES_IN_FLIGHT;
-    sceGxmBeginScene(ctx, 0, S.blur_rt, NULL, NULL, NULL, &S.blur_color[next_blur], NULL);
+    /* Promoted now: this frame's main scene samples the result in its vertex shaders (uShadowMap), whose work may start
+     * before this scene's fragments finish. The dependency makes the main scene's vertex work wait for them
+     * (osk_gfx_begin_frame: SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY); deferred promotion needs no wait. */
+    sceGxmBeginScene(ctx, promote_now ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0u, S.blur_rt, NULL, NULL, NULL,
+                     &S.blur_color[next_blur], NULL);
+    if (promote_now) g_gfx.shadow_wait = 1;
     sceGxmSetViewport(ctx, S.blur_res * 0.5f, S.blur_res * 0.5f, S.blur_res * 0.5f, -(f32)S.blur_res * 0.5f, 0.0f, 1.0f);
     sceGxmSetTwoSidedEnable(ctx, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetCullMode(ctx, SCE_GXM_CULL_NONE);
@@ -603,6 +611,7 @@ void gfx_shadow_render(void) {
         (g_gfx.dbg & OSK_GFX_DBG_SKIP_ALL)) {
         S.active = 0;
         S.strength = 0.0f;
+        S.pending_blur = S.pending_promote = 0; /* a stale map is never blurred or promoted after a pause */
         return;
     }
 
@@ -611,6 +620,7 @@ void gfx_shadow_render(void) {
     const f32 sun_lum = view->sun_color[0] + view->sun_color[1] + view->sun_color[2];
     if (sz <= 0.05f || sun_lum <= 0.02f) {
         S.active = 0;
+        S.pending_blur = S.pending_promote = 0;
         return;
     }
     f32 str = (sz - 0.05f) * (1.0f / 0.11f);
@@ -624,9 +634,12 @@ void gfx_shadow_render(void) {
     }
     if (str <= 0.01f) {
         S.active = 0;
+        S.pending_blur = S.pending_promote = 0;
         return;
     }
 
+    /* last frame's blur first: the movement tests below compare with the box it was rendered for */
+    if (S.pending_promote) promote_blur_slot();
     /* Double-buffered staggered EVSM cadence (quality 1-2):
      *   - During dynamic vehicle/cart riding (shadow_dynamic_near), boot, teleport, or quality 3:
      *     render casters + 5-tap blur in the SAME frame (0-frame lag -> shadows glued tightly to moving cart & riders!).
@@ -647,7 +660,6 @@ void gfx_shadow_render(void) {
     const int jumped = (!S.active || dc2 > 450.0f * 450.0f || ds > 0.02f);
     const int sync_same_frame = (jumped || S.quality >= 3u);
 
-    if (S.pending_promote) promote_blur_slot();
     if (S.pending_blur && !sync_same_frame && S.quality <= 2u) {
         u64 t0 = gfx_time_us();
         run_blur_pass(0);
@@ -714,8 +726,8 @@ void gfx_shadow_render(void) {
         }
         if (m->layout != GFX_VL_STATIC && m->layout != GFX_VL_STATIC_NM && m->layout != GFX_VL_SKINNED) continue;
 
-        /* World sphere bounds for fast light-frustum & minimum-size culling */
-        const f32 *W = it->world;
+        /* World sphere bounds for fast light-frustum & minimum-size culling (no world: identity, as the draw loop) */
+        const f32 *W = it->world ? it->world : k_id34;
         f32 sx = sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]);
         f32 r = m->sphere[3] * (sx > 0.01f ? sx : 1.0f);
         if (m->layout == GFX_VL_SKINNED) {
@@ -828,7 +840,8 @@ void gfx_shadow_render(void) {
         return;
     }
     memset(sh_ub, 0, sizeof *sh_ub);
-    sh_ub->v[OSK_F_SHADOW_PARAMS][3] = 0.85f; /* subtle inward normal-offset keeps thin planks solid with zero wall acne */
+    sh_ub->v[OSK_F_SHADOW_PARAMS][3] = k_sh_bias; /* subtle inward normal-offset keeps thin planks solid with zero wall acne
+                                                   * (shadow_skin_b1_v; the other casters take uShBias: per-ref scale) */
     sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
     sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
 
@@ -842,8 +855,10 @@ void gfx_shadow_render(void) {
         sceGxmSetFrontDepthWriteEnable(ctx, SCE_GXM_DEPTH_WRITE_DISABLED);
         sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, S.clear_mat);
         void *vb = NULL;
-        if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb) >= 0 && vb && cp->model.param)
+        if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb) >= 0 && vb && cp->model.param) {
             memcpy((float *)vb + cp->model.offset, k_id34, sizeof k_id34);
+            gfx_uniform_write(vb, &cp->shbias, &k_sh_bias, 1);
+        }
         sceGxmSetVertexStream(ctx, 0, S.clear_vb);
         sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, S.clear_ib, 3);
     }
@@ -886,6 +901,9 @@ void gfx_shadow_render(void) {
             mcrw[11] -= cam2;
             f32 light_model[12];
             mul34_34(S.ndc_vp_crw, mcrw, light_model);
+            /* normal offset in object units: k_sh_bias in the world whatever the ref's scale (0 for a degenerate one) */
+            const f32 osc = sqrtf(mcrw[0] * mcrw[0] + mcrw[4] * mcrw[4] + mcrw[8] * mcrw[8]);
+            const f32 sh_bias = osc > 1e-4f ? k_sh_bias / osc : 0.0f;
 
             /* Distance-based caster LOD: 256x256 blurred EVSM (~7 u/texel) uses coarsest LOD for shadow silhouettes. */
             const OskMeshLodRange *lod_row = NULL;
@@ -959,6 +977,7 @@ void gfx_shadow_render(void) {
 
                 void *vb = NULL;
                 if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb) < 0 || !vb) continue;
+                gfx_uniform_write(vb, &p->shbias, &sh_bias, 1);
                 if (p->model.param) {
                     if (b == 2 && d->bone_count == 1u && it->bones && !p->bones.param) {
                         const float *B = it->bones;
@@ -1107,11 +1126,13 @@ int osk_gfx_shadow_wants_casters(void) {
     return (g_gfx.frame - S.last_render_frame) + 2u >= 4u;
 }
 
-int gfx_shadow_sphere_in_box(f32 crw_x, f32 crw_y, f32 crw_z, f32 r) {
+/* World position: the box is the promoted one (S.center_crw is relative to S.cam_pos, the camera of the frame it was
+ * rendered for, not this frame's) */
+int gfx_shadow_sphere_in_box(f32 world_x, f32 world_y, f32 world_z, f32 r) {
     if (!S.active || S.res == 0) return 0;
-    const f32 dx = crw_x - S.center_crw[0];
-    const f32 dy = crw_y - S.center_crw[1];
-    const f32 dz = crw_z - S.center_crw[2];
+    const f32 dx = world_x - S.center_world[0];
+    const f32 dy = world_y - S.center_world[1];
+    const f32 dz = world_z - S.center_world[2];
     /* Shader edge feather reaches exactly 0 at 0.46 / (0.5 * 252/256) * radius = 0.9346 * radius;
      * 0.96 * radius + r gives +25 u safety outside zero-edge while eliminating the old +280 u dead ring (~45% area). */
     const f32 lim = S.radius * 0.96f + r;

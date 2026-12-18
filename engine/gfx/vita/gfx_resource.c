@@ -99,9 +99,12 @@ typedef struct GfxMatAnimSlot {
     const void *ub;               /* block of frame `frame` (frame ring) */
     u32 frame;
     u16 track_count, next_free;   /* next_free: 1 + next free slot, 0 = end */
-    u8 own_clock;                 /* issue #4: osk_gfx_mesh_anim_time: `clock` instead of the global one */
-    f32 clock;
+    /* issue #4: osk_gfx_mesh_anim_time's clock (f32 bits) instead of the global one, MATANIM_GLOBAL = none. Written by
+     * the game thread while the render thread reads it (T-RT): one atomic word, read once per evaluation. */
+    u32 clock_bits;
+    u32 ub_bits;                  /* clock_bits `ub` was evaluated with */
 } GfxMatAnimSlot;
+#define MATANIM_GLOBAL 0xFFFFFFFFu /* a NaN pattern: never the bits of a clock >= 0 */
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
 static u16 s_anim_free;           /* 1 + first free slot, 0 = none */
 static u32 s_anim_init, s_anim_live, s_anim_full_logged, s_anim_off;
@@ -132,8 +135,8 @@ static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, cons
     a->ub = NULL;
     a->frame = 0;
     a->next_free = 0;
-    a->own_clock = 0;
-    a->clock = 0.f;
+    __atomic_store_n(&a->clock_bits, MATANIM_GLOBAL, __ATOMIC_RELAXED);
+    a->ub_bits = MATANIM_GLOBAL;
     s_anim_live++;
     return id;
 }
@@ -154,14 +157,18 @@ u32 gfx_matanim_live(void) { return s_anim_live; }
 const void *gfx_matanim_ub(u16 id, const void *fallback) {
     if (!id || id > GFX_MAX_MATANIM || s_anim_off) return fallback;
     GfxMatAnimSlot *a = &s_anim[id - 1];
-    if (a->frame == g_gfx.frame && a->ub) return a->ub;
+    const u32 cb = __atomic_load_n(&a->clock_bits, __ATOMIC_RELAXED);
+    if (a->frame == g_gfx.frame && a->ub && a->ub_bits == cb) return a->ub;
     OskShMaterial *b = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
     if (!b) return fallback;
+    f32 clock = s_anim_clock;
+    if (cb != MATANIM_GLOBAL) memcpy(&clock, &cb, sizeof clock);
     f32 tmp[8][4]; /* built in cached memory, written to the uncached ring once */
     memcpy(tmp, a->base, sizeof tmp);
-    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, a->own_clock ? a->clock : s_anim_clock);
+    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock);
     memcpy(b, tmp, sizeof tmp);
     a->ub = b;
+    a->ub_bits = cb;
     a->frame = g_gfx.frame;
     g_gfx_extra_building.matanim_evals++;
     return b;
@@ -862,8 +869,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             h->bounds_min[0] >= -512.0f && h->bounds_min[1] >= -512.0f)
             btr_l4 = 1;
     }
-    const u32 cell_levels = ct ? (1u + ((const OskMeshLodTable *)((const u8 *)h + h->reserved[0]))->level_count)
-                               : (btr_l4 ? (1u + (lt ? (u32)lt->level_count : 0u)) : 0u);
+    /* levels with cell ranges: full detail + the LOD table's (reserved[0] is that table only when lt says so) */
+    u32 cell_levels = (ct || btr_l4) ? 1u + (lt ? (u32)lt->level_count : 0u) : 0u;
     const u32 cell_bytes = cell_levels ? cell_levels * h->submesh_count * (u32)sizeof(OskMeshCellRange) : 0u;
     const u32 anim_bytes = at ? osk_matanim_data_bytes(at) : 0u;
     GfxSubDraw *subs = h->submesh_count ? subs_alloc(h->submesh_count, &node, lod_bytes + anim_bytes + cell_bytes) : NULL;
@@ -912,13 +919,14 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                 if ((u64)h->index_offset + ((u64)m->lod_ranges[l].index_first + m->lod_ranges[l].index_count) * 2 > p->size) {
                     GFX_LOGE("mesh_create: LOD range outside the payload, LODs ignored");
                     m->lod_levels = 0;
+                    cell_levels = 0; /* the cell ranges index those levels: none */
                     break;
                 }
         }
     }
     const u8 *base = (const u8 *)h;
     const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
-    if (ct && subs) {
+    if (ct && subs && cell_levels) {
         OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
         memcpy(cpu, ct, cell_bytes);
         m->lod_cells = cpu;
@@ -1052,12 +1060,24 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             if (d->bone_count <= 1u) {
                 d->max_weights = 1u;
             } else if (d->bone_count <= 4u) {
-                /* Scan bone_wt[2..3] only for <=4-bone meshes (b4w2 vs b4), preferring cached CPU copy over uncached CDRAM */
-                const u8 *svb = d->cpu_vb ? (const u8 *)d->cpu_vb : (const u8 *)d->vb;
+                /* Scan bone_wt[2..3] only for <=4-bone meshes (b4w2 vs b4), preferring cached CPU copy over uncached CDRAM;
+                 * from CDRAM in 4 KiB bursts into cached memory (two uncached byte loads per vertex took ~100x longer) */
                 u8 mw = 2u;
-                for (u32 vi = 0; vi < sm[i].vertex_count; vi++) {
-                    const u8 *wt = svb + (size_t)vi * 32u + 28u;
-                    if (wt[2] | wt[3]) { mw = 4u; break; }
+                if (d->cpu_vb) {
+                    const u8 *svb = (const u8 *)d->cpu_vb;
+                    for (u32 vi = 0; vi < sm[i].vertex_count; vi++) {
+                        const u8 *wt = svb + (size_t)vi * 32u + 28u;
+                        if (wt[2] | wt[3]) { mw = 4u; break; }
+                    }
+                } else {
+                    u32 chunk[128 * 8]; /* 128 vertices of 32 B */
+                    const u8 *svb = (const u8 *)d->vb;
+                    for (u32 v0 = 0; v0 < sm[i].vertex_count && mw == 2u; v0 += 128u) {
+                        const u32 nv = sm[i].vertex_count - v0 < 128u ? sm[i].vertex_count - v0 : 128u;
+                        memcpy(chunk, svb + (size_t)v0 * 32u, (size_t)nv * 32u);
+                        for (u32 vi = 0; vi < nv; vi++)
+                            if (chunk[vi * 8u + 7u] & 0xFFFF0000u) { mw = 4u; break; } /* bytes 30..31: bone_wt[2..3] (LE) */
+                    }
                 }
                 d->max_weights = mw;
             } else {
@@ -1243,10 +1263,11 @@ void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds) {
         const u16 id = m->subs[i].anim;
         if (!id || id > GFX_MAX_MATANIM) continue;
         GfxMatAnimSlot *a = &s_anim[id - 1];
-        const u8 own = seconds >= 0.f;
-        if (a->own_clock != own || a->clock != seconds) a->frame = 0; /* evaluated again this frame */
-        a->own_clock = own;
-        a->clock = own ? seconds : 0.f;
+        u32 cb = MATANIM_GLOBAL;
+        if (seconds >= 0.f) memcpy(&cb, &seconds, sizeof cb);
+        /* the render thread may be evaluating it (T-RT): only this word changes; gfx_matanim_ub evaluates again
+         * whenever it differs from the bits its block was built with */
+        __atomic_store_n(&a->clock_bits, cb, __ATOMIC_RELAXED);
     }
 }
 
@@ -1339,7 +1360,8 @@ static OskGpuTexture tex_register(const SceGxmTexture *t, const GfxMem *mem, u32
 
 /* A cube map's faces, for the GPU: each face has room for all its levels down to 1 x 1 and, unless it is tiny, starts at
  * a multiple of 2048 bytes (packed, as the pak has them, the GPU read most faces from whatever came next: the eyes shone
- * yellow or white, depending on which way they looked). 0 = they already are where they should be, or no memory. */
+ * yellow or white, depending on which way they looked). 1 = repacked into *out, 0 = they already are where they should
+ * be, -1 = no memory for the repacked copy (the packed one would sample the wrong faces). */
 static int cube_faces(const OskTextureHeader *h, const u8 *data, u32 w, u32 hh, u32 mips, GfxMem *out) {
     const u32 chain = gfx_tl_chain_size(h->format, w, hh, mips);
     u32 bw, bh, full = 1, bytes = gfx_tl_element(h->format, &bw, &bh);
@@ -1347,7 +1369,8 @@ static int cube_faces(const OskTextureHeader *h, const u8 *data, u32 w, u32 hh, 
     u32 face = gfx_tl_chain_size(h->format, w, hh, full);
     const u32 side = bw > 1 || bytes == 1u ? 32u : bytes <= 4u ? 16u : 8u;
     if (w >= side && hh >= side) face = (face + 2047u) & ~2047u;
-    if (face == chain || gfx_mem_alloc(face * 6u, 128, GFX_POOL_CDRAM, out) < 0) return 0;
+    if (face == chain) return 0;
+    if (gfx_mem_alloc(face * 6u, 128, GFX_POOL_CDRAM, out) < 0) return -1;
     for (u32 f = 0; f < 6; f++) memcpy((u8 *)out->ptr + f * face, data + f * chain, chain);
     return 1;
 }
@@ -1393,7 +1416,12 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
             return 0;
         }
         GfxMem cube;
-        if (is_cube && cube_faces(h, data, w, hh, mips, &cube)) {
+        const int faces = is_cube ? cube_faces(h, data, w, hh, mips, &cube) : 0;
+        if (faces < 0) {
+            GFX_LOGE("texture_create: no memory to align the faces of a %ux%u cube map", w, hh);
+            return 0;
+        }
+        if (faces > 0) {
             if (sceGxmTextureInitCube(&t, cube.ptr, f, w, hh, mips) < 0) { gfx_mem_free_now(&cube); return 0; }
             tex_sampling(&t, mips);
             OskGpuTexture handle = tex_register(&t, &cube, w, hh, mips, h->format);
@@ -1403,10 +1431,16 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
             return handle;
         }
         err = is_cube ? sceGxmTextureInitCube(&t, data, f, w, hh, mips) : sceGxmTextureInitSwizzled(&t, data, f, w, hh, mips);
-    } else if (h->layout == OSK_TEX_LAYOUT_TILED) {
-        err = sceGxmTextureInitTiled(&t, data, f, w, hh, mips);
     } else {
-        err = sceGxmTextureInitLinear(&t, data, f, w, hh, mips);
+        /* tiled / linear: at least the packed chain (GXM's tile and row padding only add to it) */
+        const u32 need = gfx_tl_chain_size(h->format, w, hh, mips) * (is_cube ? 6u : 1u);
+        if (need > avail) {
+            GFX_LOGE("texture_create: %s %ux%u fmt %u x%u mips needs >= %u B, payload has %u",
+                     h->layout == OSK_TEX_LAYOUT_TILED ? "tiled" : "linear", w, hh, h->format, mips, need, avail);
+            return 0;
+        }
+        err = h->layout == OSK_TEX_LAYOUT_TILED ? sceGxmTextureInitTiled(&t, data, f, w, hh, mips)
+                                                : sceGxmTextureInitLinear(&t, data, f, w, hh, mips);
     }
     if (err < 0) { GFX_LOGE("texture_create: sceGxmTextureInit 0x%08X", err); return 0; }
     tex_sampling(&t, mips);

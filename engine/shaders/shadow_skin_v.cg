@@ -4,13 +4,14 @@
 #include "inc_common.cg"
 
 void main(float4 aPos, float3 aNormal, float4 aBones, float4 aWeights,
+          uniform float uShBias, /* shadow_v.cg (the actor's world scale) */
           out float4 oPos : POSITION,
           out float vDepth : TEXCOORD0)
 {
     float4 r0, r1, r2;
     osk_skin_rows(aBones, aWeights, r0, r1, r2);
     float4 op = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
-    op.xyz -= aNormal * (uFrame[OSK_F_SHADOW_PARAMS].w * 0.5);
+    op.xyz -= aNormal * (uShBias * 0.5);
     float3 lp = float3(dot(r0, op), dot(r1, op), dot(r2, op));
     float zc = max(lp.z, 0.0);
     oPos = float4(lp.x, lp.y, zc, 1.0);
