@@ -36,3 +36,7 @@ osk_add_test(test_world_occ_neon_outcode world_occ_neon_outcode_test.c LIBS osk_
 if(TARGET oskc_lib)
   osk_add_test(test_oskc_ragdoll oskc_ragdoll_test.cpp LIBS oskc_lib)
 endif()
+# osk-physics fixed_refs: base-form VMADs, havokOn* props not baked fixed (tools/oskc/main_physics.cpp)
+if(TARGET oskc_lib)
+  osk_add_test(test_oskc_physics_vmad oskc_physics_vmad_test.cpp LIBS oskc_lib)
+endif()

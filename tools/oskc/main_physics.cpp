@@ -27,6 +27,8 @@
 #include <map>
 #include <sys/stat.h>
 #include <thread>
+#include <strings.h>
+#include <unordered_map>
 #include <unordered_set>
 
 using namespace oska;
@@ -171,6 +173,84 @@ bool vmad_disables_havok(const u8 *buf, u32 sz) {
         if (j == nlen) return true;
     }
     return false;
+}
+
+// defaultDisableHavokOnLoad on a record: attached, and its havokOn* properties (-1 = not set, 0 / 1 = bool value).
+struct HavokScript {
+    bool attached = false;
+    int on_hit = -1, on_activate = -1, on_zkey = -1;
+};
+
+// Parses a VMAD for the defaultDisableHavokOnLoad script and its bool properties havokOnHit / havokOnActivate /
+// havokOnZKey (layout: script_vmad.h). A property with status 3 (removed) is left unset. When the VMAD does not parse,
+// falls back to the name appearing anywhere in it (attached, properties unknown).
+HavokScript vmad_havok_script(const u8 *buf, u32 sz) {
+    HavokScript out;
+    size_t o = 0;
+    bool bad = false;
+    auto need = [&](size_t n) { if (o + n > sz) bad = true; return !bad; };
+    auto rd16 = [&]() -> u16 { if (!need(2)) return 0; u16 v; std::memcpy(&v, buf + o, 2); o += 2; return v; };
+    auto rd8 = [&]() -> u8 { if (!need(1)) return 0; return buf[o++]; };
+    auto wstr = [&]() -> std::string {
+        const u16 n = rd16();
+        if (!need(n)) return {};
+        std::string r((const char *)buf + o, n);
+        o += n;
+        return r;
+    };
+    auto skip_value = [&](u8 type) {
+        auto skip = [&](size_t n) { if (need(n)) o += n; };
+        auto count = [&]() -> u32 { if (!need(4)) return 0; u32 v; std::memcpy(&v, buf + o, 4); o += 4; return v; };
+        switch (type) {
+        case 1: skip(8); break;
+        case 2: wstr(); break;
+        case 3: case 4: skip(4); break;
+        case 5: skip(1); break;
+        case 11: { const u32 n = count(); skip((size_t)n * 8); break; }
+        case 12: { const u32 n = count(); for (u32 i = 0; i < n && !bad; i++) wstr(); break; }
+        case 13: case 14: { const u32 n = count(); skip((size_t)n * 4); break; }
+        case 15: { const u32 n = count(); skip(n); break; }
+        default: bad = true;
+        }
+    };
+    const s16 version = (s16)rd16();
+    rd16();  // object format
+    const u16 nscripts = rd16();
+    for (u16 i = 0; i < nscripts && !bad; i++) {
+        const std::string name = wstr();
+        if (version >= 4) rd8();
+        const u16 nprops = rd16();
+        const bool ours = !strcasecmp(name.c_str(), "defaultDisableHavokOnLoad");
+        if (ours && !bad) out.attached = true;
+        for (u16 k = 0; k < nprops && !bad; k++) {
+            const std::string pn = wstr();
+            const u8 type = rd8();
+            const u8 status = version >= 4 ? rd8() : 1;
+            if (ours && type == 5 && need(1)) {
+                int *slot = !strcasecmp(pn.c_str(), "havokOnHit")        ? &out.on_hit
+                            : !strcasecmp(pn.c_str(), "havokOnActivate") ? &out.on_activate
+                            : !strcasecmp(pn.c_str(), "havokOnZKey")     ? &out.on_zkey
+                                                                         : nullptr;
+                if (slot && status != 3) *slot = buf[o] != 0;
+            }
+            skip_value(type);
+        }
+    }
+    if (bad) {
+        out = HavokScript();
+        out.attached = vmad_disables_havok(buf, sz);
+    }
+    return out;
+}
+
+// A reference gets its base form's scripts; its own VMAD entry for the script overrides the properties it sets.
+// Keyframed for good (fixed_refs) only when nothing would wake it: a havokOnHit / havokOnActivate / havokOnZKey
+// prop turns dynamic in the game, so it is not baked as fixed.
+bool havok_fixed_ref(const HavokScript &base, const HavokScript &ref) {
+    if (!base.attached && !ref.attached) return false;
+    auto pick = [&](int b, int r) { return ref.attached && r >= 0 ? r : base.attached ? b : -1; };
+    return pick(base.on_hit, ref.on_hit) != 1 && pick(base.on_activate, ref.on_activate) != 1 &&
+           pick(base.on_zkey, ref.on_zkey) != 1;
 }
 
 } // namespace
@@ -328,7 +408,8 @@ int main(int argc, char **argv) {
 
     // Native Skyrim LE immovable overrides from ESMs (TESV.exe 0x004e522c + Papyrus defaultDisableHavokOnLoad):
     //   - fixed_bases: STAT / SCOL base forms whose NIF has a dynamic body (TESV.exe forces these to MOTION_FIXED).
-    //   - fixed_refs:  REFR formIDs with defaultDisableHavokOnLoad script attached (keyframed on load).
+    //   - fixed_refs:  REFR formIDs with defaultDisableHavokOnLoad attached, on the reference or its base form, and none
+    //                  of havokOnHit / havokOnActivate / havokOnZKey set (those wake up in the game).
     std::vector<u32> fixed_bases, fixed_refs;
     {
         std::unordered_set<u64> body_keys;
@@ -347,7 +428,18 @@ int main(int argc, char **argv) {
                 if (lo.build(&eerr)) {
                     const u32 tSTAT = osk::esm::tag("STAT"), tSCOL = osk::esm::tag("SCOL");
                     const u32 tREFR = osk::esm::tag("REFR"), tMODL = osk::esm::tag("MODL");
-                    const u32 tVMAD = osk::esm::tag("VMAD");
+                    const u32 tVMAD = osk::esm::tag("VMAD"), tNAME = osk::esm::tag("NAME");
+                    std::unordered_map<u32, HavokScript> base_cache;  // base form -> its script
+                    auto base_script = [&](u32 form) -> HavokScript {
+                        auto it = base_cache.find(form);
+                        if (it != base_cache.end()) return it->second;
+                        HavokScript hs;
+                        osk::esm::RecordData bd;
+                        const osk::esm::Record *br = lo.winner(form);
+                        if (br && !br->deleted() && lo.read(*br, bd))
+                            if (const osk::esm::Subrecord *bv = bd.find(tVMAD)) hs = vmad_havok_script(bv->data, bv->size);
+                        return base_cache[form] = hs;
+                    };
                     for (const auto &rec : lo.records()) {
                         if (rec.deleted()) continue;
                         if (lo.winner(rec.form_id) != &rec) continue;
@@ -362,7 +454,11 @@ int main(int argc, char **argv) {
                             osk::esm::RecordData rd;
                             if (!lo.read(rec, rd)) continue;
                             const osk::esm::Subrecord *vm = rd.find(tVMAD);
-                            if (vm && vmad_disables_havok(vm->data, vm->size)) fixed_refs.push_back(rec.form_id);
+                            const HavokScript ref = vm ? vmad_havok_script(vm->data, vm->size) : HavokScript();
+                            u32 base_local = 0;
+                            const HavokScript base = rd.get(tNAME, base_local) ? base_script(lo.resolve(rec.plugin, base_local))
+                                                                               : HavokScript();
+                            if (havok_fixed_ref(base, ref)) fixed_refs.push_back(rec.form_id);
                         }
                     }
                     std::sort(fixed_bases.begin(), fixed_bases.end());
