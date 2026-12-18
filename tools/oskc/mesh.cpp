@@ -94,7 +94,7 @@ struct Batch {
     std::vector<V> verts;
     std::vector<u32> idx;
     s32 bb = -1;   // [v1.10] billboard node (index into the mesh's billboard list), -1 = none
-    bool scb = false;  // a weapon's scabbard (Scb* shapes): kept apart from the blade (MeshResult::sub_scabbard)
+    bool scb = false;  // a weapon's scabbard (its "Scb" node subtree): kept apart from the blade (MeshResult::sub_scabbard)
 };
 
 void sphere_of(const V *v, size_t n, const f32 *mn_in, const f32 *mx_in, f32 *out) {
@@ -643,7 +643,7 @@ static std::vector<std::vector<u8>> sun_hidden(const NifFile &nif) {
 // issue #4: weapon blood. Skyrim's engine lays textures/blood/bloodedge01.dds over a weapon that struck flesh (no record
 // names it; GMST fWeaponBloodLifetime / fWeaponBloodFadeDuration time it). Only one vanilla NIF draws it with a shape of
 // its own (meshes/animobjects/animobjectexecutioneraxeroot.nif, BloodFx: SLSF2 Weapon_Blood). Every other model under
-// meshes/weapons/ gets a shell like it here: the triangles of its lit shapes (not the scabbard, 'Scb*') whose centre
+// meshes/weapons/ gets a shell like it here: the triangles of its lit shapes (not the scabbard, the "Scb" subtree) whose centre
 // lies on the far 55% of the +Y length (weapons hold the grip at the origin, the blade or head along +Y, flat in XY)
 // and that face the flat sides (|face normal z| > 0.35), pushed 0.05 units out along the normal, UVs projected on XY (v down the length, u across at the texture's 1:2
 // aspect), with BloodFx's material. Bows, arrows, bolts, quivers and staves strike nothing in melee: none.
@@ -660,7 +660,7 @@ static std::vector<NifGeom> weapon_blood_shells(const NifFile &nif, const std::s
         if (g.mat.flags2 & SLSF2_WEAPON_BLOOD) return {}; // its own
         std::string n = g.name;
         for (char &c : n) c = (char)std::tolower((unsigned char)c);
-        if (g.tris.empty() || g.mat.kind != NifMaterial::LIGHTING || starts_with(n, "scb") || classify_shape(g) != ShapeClass::Render)
+        if (g.tris.empty() || g.mat.kind != NifMaterial::LIGHTING || g.scabbard || classify_shape(g) != ShapeClass::Render)
             continue;
         src.push_back(&g);
         for (size_t v = 1; v < g.pos.size(); v += 3) ymax = std::max(ymax, g.pos[v]);
@@ -812,7 +812,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             if (bb < 0 && bb_nodes.size() < 0x7FFF) bb = (s32)bb_nodes.size(), bb_nodes.push_back(&g);
         }
         // a weapon's scabbard shares the blade's material: its own batch, so a drawn blade can leave it on the sheath
-        const bool scb = !lod && !strncasecmp(g.name.c_str(), "scb", 3);
+        const bool scb = !lod && g.scabbard;
         auto bk = std::make_tuple(mi, subflags,
                                   (u16)(parts ? pend.size() : bb >= 0 ? 0x8000u | (u32)bb : scb ? 0x4000u : 0u));
         auto bi = batch_of.find(bk);

@@ -815,6 +815,53 @@ static s32 add_ctlr(NifBuilder &nb, const std::string &type, s32 next) {
     return nb.add(type, c);
 }
 
+// Skyrim's scabbard is the root child named exactly "Scb" (through "FadeNode *" children), its whole subtree
+// (004739e0): shapes under it count whatever their names; a shape merely named "Scb*" elsewhere does not.
+static void test_scabbard_subtree() {
+    NifBuilder nb;
+    nb.blocks.push_back({nb.type_index("BSFadeNode"), {}});
+    s32 lit = add_shader(nb, "textures\\weapons\\iron\\sword.dds", "", 0, SLSF2_ZBUFFER_WRITE);
+    s32 blade = add_quad(nb, "IronSword", lit, -1);
+    s32 sheath = add_quad(nb, "IronSwordSheath", lit, -1, -1, 20);           // no "scb" prefix, under Scb
+    s32 deep = add_quad(nb, "Strap", lit, -1, -1, 40);
+    s32 n_deep = add_node(nb, "NiNode", "StrapNode", {deep});
+    s32 n_scb = add_node(nb, "NiNode", "SCB", {sheath, n_deep});
+    s32 stray = add_quad(nb, "ScbDecor", lit, -1, -1, 60);                    // name prefix only: not the scabbard
+    s32 n_other = add_node(nb, "NiNode", "Hilt", {add_node(nb, "NiNode", "Scb", {add_quad(nb, "Gem", lit, -1, -1, 80)})});
+    W root;
+    {
+        std::vector<s32> ch = {blade, n_scb, stray, n_other};
+        nb.net(root, "IronSword");
+        root.u32_(0x0E);
+        for (int i = 0; i < 3; i++) root.f(0);
+        const f32 I[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (f32 v : I) root.f(v);
+        root.f(1); root.s32_(-1);
+        root.u32_((u32)ch.size());
+        for (s32 c : ch) root.s32_(c);
+        root.u32_(0);
+    }
+    nb.blocks[0].data = root.b;
+    std::vector<u8> bytes = nb.finish(0);
+    NifFile nf;
+    std::string err;
+    CHECK(nif_parse(bytes.data(), bytes.size(), nf, err));
+    CHECK(nf.geoms.size() == 5);
+    for (const NifGeom &g : nf.geoms) {
+        const bool want = g.name == "IronSwordSheath" || g.name == "Strap";  // "Gem": an "Scb" deeper than the root's children
+        if (g.scabbard != want) std::fprintf(stderr, "  scabbard flag wrong on %s\n", g.name.c_str());
+        CHECK(g.scabbard == want);
+    }
+    MeshOptions opt;
+    opt.lod_levels = 0;
+    MeshResult mr;
+    CHECK(build_mesh(nf, "meshes/weapons/iron/longsword.nif", opt, mr, err));
+    int scb_subs = 0;
+    for (u8 b : mr.sub_scabbard) scb_subs += b != 0;
+    CHECK(scb_subs == 1);                // sheath + strap share the material: one scabbard batch
+    CHECK(mr.sub_scabbard.size() >= 2);  // blade, stray and gem elsewhere (plus the weapon's blood shell)
+}
+
 static void test_v13_materials() {
     NifBuilder nb;
     nb.blocks.push_back({nb.type_index("BSFadeNode"), {}});
@@ -1199,6 +1246,7 @@ int main() {
     test_nif_and_mesh();
     test_lod_cells();
     test_v13_materials();
+    test_scabbard_subtree();
     test_shape_classes();
     test_actor_materials();
     test_skin_subsurface();
