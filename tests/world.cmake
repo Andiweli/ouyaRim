@@ -23,3 +23,5 @@ osk_add_test(test_world_sunmap world_sunmap_test.c LIBS osk_world)
 # Particles fed by the world: ribbon slab overflow (guarded frame allocator), menu fade alpha, menu init without world cells.
 # The test supplies its own osk_frame_* (guard bands), so core/frame.c is not linked.
 osk_add_test(test_world_fx_particles world_fx_particles_test.cpp LIBS osk_fx osk_asset osk_platform osk_core)
+# Tree LOD: disabled TREE refs (script state / resolved initial state) built as zero-area quads (world_landscape.c)
+osk_add_test(test_world_treelod world_treelod_test.cpp LIBS osk_world osk_asset)

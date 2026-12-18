@@ -265,6 +265,15 @@ static int ext_state(u32 form) {
 
 int we_has_state_fn(void) { return E.fn != NULL; }
 
+int we_ref_state_known(void) { return E.fn != NULL || E.parent_fn != NULL; }
+
+int we_ref_state(u32 form) {
+    int v = ext_state(form); /* explicit script state first (Enable() of an initially disabled ref) */
+    if (v >= 0 || !E.parent_fn || !form) return v;
+    v = E.parent_fn(E.parent_user, form); /* else its resolved initial state (quest REFL table) */
+    return v == 0 || v == 1 ? v : -1;
+}
+
 static int ref_hidden(u32 ci, u32 ri, int depth) {
     const EnableCell *ec = &E.cells[ci];
     const OskCellRef *r = &ec->cell->refs[ri];
