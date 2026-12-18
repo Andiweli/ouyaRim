@@ -25,9 +25,55 @@ static struct {
     u8 occluder[OSK_OCC_ASYNC_MAX];
 } S;
 
+static const OskOccAsyncObj *s_sort_obj; /* by_score's objects (the worker thread only) */
 static int by_score(const void *x, const void *y) {
-    const f32 a = S.b->obj[*(const u16 *)x].score, b = S.b->obj[*(const u16 *)y].score;
-    return (a < b) - (a > b);
+    const u16 i = *(const u16 *)x, j = *(const u16 *)y;
+    const f32 a = s_sort_obj[i].score, b = s_sort_obj[j].score;
+    if (a != b) return (a < b) - (a > b);
+    return (i > j) - (i < j); /* equal scores: submission order (deterministic) */
+}
+
+static int pick_less(const OskOccAsyncObj *obj, u16 i, u16 j) { /* heap order: lower score, later submission first */
+    return obj[i].score < obj[j].score || (obj[i].score == obj[j].score && i > j);
+}
+
+/* The best MAX_PICKS occluder candidates (score >= 0.008) of ALL b->count objects, best first: a min-heap of the kept
+ * ones, the weakest replaced by any better candidate (the first 256 qualifying objects in submission order used to be
+ * kept, whatever came after them). */
+static u32 pick_top(const OskOccAsync *b, u16 *pick) {
+    const OskOccAsyncObj *obj = b->obj;
+    u32 n = 0;
+    for (u32 k = 0; k < b->count; k++) {
+        if (!(obj[k].score >= 0.008f)) continue;
+        u32 c;
+        if (n < MAX_PICKS) { /* sift up */
+            c = n++;
+            while (c && pick_less(obj, (u16)k, pick[(c - 1u) / 2u])) {
+                pick[c] = pick[(c - 1u) / 2u];
+                c = (c - 1u) / 2u;
+            }
+            pick[c] = (u16)k;
+            continue;
+        }
+        if (!pick_less(obj, pick[0], (u16)k)) continue; /* not better than the weakest kept */
+        c = 0; /* replace the root, sift down */
+        for (;;) {
+            const u32 l = 2u * c + 1u, r = l + 1u;
+            u32 m = c;
+            u16 mv = (u16)k;
+            if (l < n && pick_less(obj, pick[l], mv)) m = l, mv = pick[l];
+            if (r < n && pick_less(obj, pick[r], mv)) m = r, mv = pick[r];
+            if (m == c) break;
+            pick[c] = pick[m];
+            c = m;
+        }
+        pick[c] = (u16)k;
+    }
+    if (n > 1u) {
+        s_sort_obj = obj;
+        qsort(pick, n, sizeof pick[0], by_score);
+    }
+    return n;
 }
 
 static void run_job(void) {
@@ -37,9 +83,7 @@ static void run_job(void) {
     b->meshes = b->hidden = 0;
     memset(S.occluder, 0, sizeof S.occluder);
     osk_occ_neon_begin(b->vp, b->cam, b->near_w);
-    for (u32 k = 0; k < b->count && picks < MAX_PICKS; k++)
-        if (b->obj[k].score >= 0.008f) S.pick[picks++] = (u16)k;
-    if (picks > 1u) qsort(S.pick, picks, sizeof S.pick[0], by_score);
+    picks = pick_top(b, S.pick);
     for (u32 p = 0; p < picks && b->meshes < MAX_OCCLUDERS && tris < MAX_TRIS; p++) {
         const OskOccAsyncObj *o = &b->obj[S.pick[p]];
         if (tris + o->tri_count > MAX_TRIS && b->meshes >= 8u) continue;

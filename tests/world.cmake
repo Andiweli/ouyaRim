@@ -27,3 +27,7 @@ osk_add_test(test_world_fx_particles world_fx_particles_test.cpp LIBS osk_fx osk
 osk_add_test(test_world_treelod world_treelod_test.cpp LIBS osk_world osk_asset)
 # Grass rules that read the world (water height rule, colour range, hoisted per-group z range); includes grass.c itself
 osk_add_test(test_world_grass world_grass_test.c LIBS osk_world osk_asset osk_platform osk_core)
+# T-CORE3 occluder choice: the best 256 candidates of all submitted objects (occ_async.c included for pick_top)
+osk_add_test(test_world_occ_async world_occ_async_test.c LIBS osk_world osk_asset osk_platform osk_core)
+# T-NEON2: NEON clip outcodes == scalar (occ_neon.c included)
+osk_add_test(test_world_occ_neon_outcode world_occ_neon_outcode_test.c LIBS osk_world osk_asset osk_platform osk_core)

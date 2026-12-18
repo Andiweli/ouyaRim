@@ -53,7 +53,7 @@ typedef struct OccN {
     /* Vertex transform scratch (BSS, avoids stack blowup on Vita) */
     f32 cx[MAX_VERTS], cy[MAX_VERTS], cw[MAX_VERTS];
     f32 vx[MAX_VERTS], vy[MAX_VERTS], vi[MAX_VERTS];
-    u8 oc[MAX_VERTS];
+    u8 oc[MAX_VERTS] __attribute__((aligned(16))); /* NEON stores 4 outcodes at a time (vst1_lane_u32) */
 } OccN;
 typedef struct OccNPub {
     f32 vp[16];
@@ -317,6 +317,8 @@ u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, co
         float32x4_t vsx = vdupq_n_f32(N.sx), vox = vdupq_n_f32(N.ox);
         float32x4_t vsy = vdupq_n_f32(N.sy), voy = vdupq_n_f32(N.oy);
         float32x4_t vnw = vdupq_n_f32(nw);
+        const uint32x4_t b1 = vdupq_n_u32(1u), b2 = vdupq_n_u32(2u), b4 = vdupq_n_u32(4u), b8 = vdupq_n_u32(8u),
+                         b16 = vdupq_n_u32(16u);
         for (; i + 4u <= vert_count; i += 4u) {
             float32x4x3_t vp = vld3q_f32(verts + i * 3u);
             float32x4_t x = vmlaq_f32(vmlaq_f32(vmlaq_f32(m03, m00, vp.val[0]), m01, vp.val[1]), m02, vp.val[2]);
@@ -330,18 +332,16 @@ u32 osk_occ_neon_add_mesh(const f32 *world, const f32 *verts, u32 vert_count, co
             vst1q_f32(sx + i, vmlaq_f32(vox, vmulq_f32(x, iw), vsx));
             vst1q_f32(sy + i, vmlaq_f32(voy, vmulq_f32(y, iw), vsy));
             vst1q_f32(si + i, iw);
-            for (u32 k = 0; k < 4u; k++) {
-                f32 wk = cw[i + k], xk = cx[i + k], yk = cy[i + k];
-                u8 c = 0;
-                if (wk < nw) c |= 1u;
-                else {
-                    if (xk < -wk) c |= 2u;
-                    if (xk > wk) c |= 4u;
-                    if (yk < -wk) c |= 8u;
-                    if (yk > wk) c |= 16u;
-                }
-                oc[i + k] = c;
-            }
+            /* outcodes in NEON (as the scalar loop: 1 = behind near, else 2/4/8/16 = outside x-/x+/y-/y+): reading the
+             * just-stored cx/cy/cw back into VFP registers stalled on store forwarding every 4 vertices */
+            const float32x4_t nwv = vnegq_f32(w);
+            uint32x4_t c = vandq_u32(vcltq_f32(x, nwv), b2);
+            c = vorrq_u32(c, vandq_u32(vcgtq_f32(x, w), b4));
+            c = vorrq_u32(c, vandq_u32(vcltq_f32(y, nwv), b8));
+            c = vorrq_u32(c, vandq_u32(vcgtq_f32(y, w), b16));
+            c = vbslq_u32(vcltq_f32(w, vnw), b1, c);
+            const uint16x4_t c16 = vmovn_u32(c);
+            vst1_lane_u32((uint32_t *)(void *)(oc + i), vreinterpret_u32_u8(vmovn_u16(vcombine_u16(c16, c16))), 0);
         }
     }
 #endif
