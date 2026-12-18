@@ -40,7 +40,8 @@ extern "C" {
 enum { OSK_MAGIC_HAND_LEFT = 0, OSK_MAGIC_HAND_RIGHT = 1, OSK_MAGIC_HANDS = 2 };
 /* visual families (magic_fx palettes) */
 enum { OSK_MAGIC_FX_NONE = 0, OSK_MAGIC_FX_FIRE, OSK_MAGIC_FX_FROST, OSK_MAGIC_FX_SHOCK, OSK_MAGIC_FX_HEAL,
-       OSK_MAGIC_FX_LIGHT, OSK_MAGIC_FX_FORCE, OSK_MAGIC_FX_GENERIC, OSK_MAGIC_FX_COUNT };
+       OSK_MAGIC_FX_LIGHT, OSK_MAGIC_FX_FORCE, OSK_MAGIC_FX_WARD, OSK_MAGIC_FX_ALTERATION, OSK_MAGIC_FX_CONJURE,
+       OSK_MAGIC_FX_ILLUSION, OSK_MAGIC_FX_GENERIC, OSK_MAGIC_FX_COUNT };
 /* resistances (Skyrim actor values 41 fire, 42 shock, 43 frost, 44 magic: the MGEF resist_av of the starter set) */
 enum { OSK_MAGIC_RES_FIRE = 0, OSK_MAGIC_RES_SHOCK = 1, OSK_MAGIC_RES_FROST = 2, OSK_MAGIC_RES_MAGIC = 3, OSK_MAGIC_RES_COUNT = 4 };
 #define OSK_AVI_HEALTH 24
@@ -58,6 +59,11 @@ typedef struct OskMagicGmst {
     f32 knockback_time;      /* fKnockbackTime 0.3 */
     f32 light_forward, light_side, light_height; /* fMagicLightForwardOffset 13, SideOffset -28, HeightOffset -60 */
     f32 magicka_regen_delay; /* fDamagedMagickaRegenDelay 0.5 (regen pause while casting) */
+    f32 dual_cost_mult;      /* fMagicDualCastingCostMult 2.8 */
+    f32 dual_effect_mult;    /* fMagicDualCastingEffectivenessMult 2.2 */
+    f32 npc_cost_mult;       /* fMagicCasterSkillCostMult 0.5 */
+    f32 npc_cost_base;       /* fMagicCasterSkillCostBase 0.005 */
+    f32 npc_cost_scale;      /* fMagicSkillCostScale 0.5 */
     u32 loaded;
 } OskMagicGmst;
 void osk_magic_gmst_defaults(OskMagicGmst *g);
@@ -100,16 +106,19 @@ typedef struct OskMagicSpell {
     f32 base_cost;           /* SPIT cost (concentration: per second); formula when SPIT is 0 */
     s16 skill;               /* governing skill actor value of the first applied effect (-1 none) */
     u16 effect_count;
+    u32 min_skill;           /* MGEF minimum skill tier (0 Novice, 25 Apprentice, 50 Adept, 75 Expert, 100 Master) */
     OskMagicEffect effects[OSK_MAGIC_MAX_EFFECTS];
     OskMagicProjDef proj;    /* first applied effect's projectile (form 0: none) */
     OskMagicLightDef hand_light;   /* casting light of the first applied effect */
     OskMagicLightDef effect_light; /* Light archetype: the LIGH placed on the caster */
     u32 sounds[OSK_MGEF_SND_COUNT];
     /* issue #4: the game's own art for the first applied effect, osk_path_key of the models (0 none): casting art in the
-     * hand, the projectile's model, the impact set's model, the explosion's model. `art` (set by the app when it can
-     * draw them) turns magic_fx's stand-in glow off for this spell. */
-    u64 art_hand, art_proj, art_impact, art_expl;
+     * hand, hit art (self/ward/aura), the projectile's model, the impact set's model, the explosion's model. `art` (set
+     * by the app when it can draw them) turns magic_fx's stand-in glow off for this spell. */
+    u64 art_hand, art_hit, art_proj, art_impact, art_expl;
+    f32 dual_scale;          /* MGEF dual_cast_scale (default 1.0) */
     u8 art;                  /* OSK_MAGIC_ART_* */
+    u8 is_ward;              /* 1 = Accumulate Magnitude ward spell */
 } OskMagicSpell;
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
 
@@ -125,27 +134,68 @@ typedef struct OskMagicShout {
 /* ---- formulas ---- */
 /* MGEF base cost * max(mag,1)^1.1 * max(dur/10,1)^1.1 (concentration: per second, duration ignored) */
 f32 osk_magic_effect_cost(f32 base_cost, f32 magnitude, f32 duration, int concentration);
-/* Effective cost at a skill level (0..100): base * (1 - (skill * cost_base) ^ cost_scale), never negative. */
+/* Effective PC cost at a skill level (0..100): base * (1 - (skill * cost_base) ^ cost_scale), never negative. */
 f32 osk_magic_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g);
+/* Effective NPC cost at a skill level: base * 0.5 * (1 - pow(skill * 0.005, 0.5)), never negative. */
+f32 osk_magic_npc_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g);
 f32 osk_magic_resist_mult(const f32 resist[OSK_MAGIC_RES_COUNT], s32 resist_av, const OskMagicGmst *g);
 int osk_magic_resist_index(s32 actor_value); /* AV 41..44 -> OSK_MAGIC_RES_*, else -1 */
 
 /* ---- hooks ---- */
+enum {
+    OSK_MTGT_UNDEAD = 1u << 0,
+    OSK_MTGT_SUMMONED = 1u << 1,
+    OSK_MTGT_UNARMORED = 1u << 2, /* 0 worn armor pieces -> Mage Armor perk applies */
+    OSK_MTGT_TYPED = 1u << 3      /* caller populated UNDEAD/SUMMONED bits accurately */
+};
+
 typedef struct OskMagicTargetInfo {
     OskActorValues *av;      /* live values (modified in place) */
     f32 resist[OSK_MAGIC_RES_COUNT]; /* percent */
-    u8 dead, essential, pad[2];
+    u8 dead, essential, type_flags, pad_t;
+    f32 absorb_chance;       /* Spell Absorption % (0..100; AV AbsorbChance) */
+    f32 level;               /* actor level for Illusion/Turn Undead/Banish caps (0 = level 1) */
 } OskMagicTargetInfo;
 
 typedef struct OskMagicHitEvent {
     u32 spell, mgef;
     u8 archetype, killed, hostile, first; /* first: first contact of this cast / projectile with the target */
+    u8 absorbed, resisted, ward_broke, pad_h;
     f32 damage;              /* health removed this event (after resistance) */
-    f32 restored;            /* health/magicka/stamina added (restore effects) */
+    f32 restored;            /* health/magicka/stamina added (restore/absorb effects) */
     f32 magnitude;           /* stagger: MGEF magnitude */
     f32 push[3];             /* stagger: knockback velocity (units/s, horizontal) for knockback_time */
     f32 pos[3];              /* impact point */
 } OskMagicHitEvent;
+
+typedef enum OskMagicSpecialKind {
+    OSK_MSPEC_NONE = 0,
+    OSK_MSPEC_SUMMON,
+    OSK_MSPEC_REANIMATE,
+    OSK_MSPEC_BOUND_WEAPON,
+    OSK_MSPEC_PARALYZE,
+    OSK_MSPEC_INVISIBILITY,
+    OSK_MSPEC_ETHEREALIZE,
+    OSK_MSPEC_SOUL_TRAP,
+    OSK_MSPEC_ILLUSION,      /* archetype = CALM / DEMORALIZE / FRENZY / RALLY */
+    OSK_MSPEC_TURN_UNDEAD,
+    OSK_MSPEC_BANISH,
+    OSK_MSPEC_DETECT_LIFE,
+    OSK_MSPEC_SLOW_TIME,
+    OSK_MSPEC_DISPEL,
+    OSK_MSPEC_CURE,          /* archetype = CURE_DISEASE / CURE_POISON / CURE_PARALYSIS */
+    OSK_MSPEC_HAZARD,        /* TargetLocation / Rune / SpawnHazard */
+    OSK_MSPEC_CLOAK_TICK,
+    OSK_MSPEC_SCRIPT
+} OskMagicSpecialKind;
+
+typedef struct OskMagicSpecialEvent {
+    OskMagicSpecialKind kind;
+    u32 spell, mgef, assoc;  /* assoc: NPC_ (summon), WEAP (bound), HAZD/SPEL (hazard/cloak) */
+    u8 archetype, active, dual, pad; /* active: 1 = effect started, 0 = effect ended */
+    f32 magnitude, duration, area;
+    f32 pos[3];
+} OskMagicSpecialEvent;
 
 typedef struct OskMagicHooks {
     void *user;
@@ -158,17 +208,18 @@ typedef struct OskMagicHooks {
     /* SNDR playback: returns a voice handle (0 none). loop: keep until stop. */
     u32 (*sound)(void *user, u32 sndr, const f32 pos[3], int loop);
     void (*sound_stop)(void *user, u32 voice);
-    /* T-SKILLS (optional, appended): the player used a spell of skill `skill_av` (actor value 18..22) worth `base_xp`
-     * (the spell's base cost: fire and forget on release, concentration per second while it casts). Shouts train
-     * nothing. */
+    /* T-SKILLS (optional, appended): the player used a spell of skill `skill_av` (actor value 18..22) worth `base_xp`. */
     void (*skill_use)(void *user, s16 skill_av, f32 base_xp);
-    /* T-QUEST5 (optional, appended): the caster cast `spell` (fire and forget on release, concentration when it starts,
-     * shouts: the SPEL of the shouted level) -> Papyrus OnSpellCast */
+    /* T-QUEST5 (optional, appended): Papyrus OnSpellCast */
     void (*cast)(void *user, u32 spell);
-    /* T-QUEST5 (optional, appended): at the first contact of a cast with target `id` (0 = the caster), once per effect
-     * of the spell that is not perk-gated, including archetypes the slice does not simulate (Whirlwind Sprint,
-     * Dragonrend: scripts react to them) -> Papyrus OnMagicEffectApply */
+    /* T-QUEST5 (optional, appended): Papyrus OnMagicEffectApply */
     void (*effect)(void *user, u32 id, u32 spell, u32 mgef);
+    /* Optional perk predicate (Skyrim PERK FormID -> 1 if caster owns it). */
+    int (*has_perk)(void *user, u32 perk);
+    /* Optional non-vital / Recover AV modifier callback: +delta on apply, -delta on expiry/dispel. */
+    void (*av_mod)(void *user, u32 id, s32 skyrim_av, f32 delta);
+    /* Optional world/actor side-effect callback (Summon, Reanimate, Bound, Illusion, Paralyze, Invis, Hazard, etc.). */
+    void (*special)(void *user, u32 id, const OskMagicSpecialEvent *e);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -177,30 +228,45 @@ enum { OSK_MAGIC_ST_IDLE = 0, OSK_MAGIC_ST_CHARGING, OSK_MAGIC_ST_READY, OSK_MAG
 typedef struct OskMagicCaster {
     const OskMagicSpell *spell;
     u8 state, held, fizzled, want_cast; /* want_cast: latched press while hands raise or recover */
+    u8 dual, beam_flash_dual, pad_c[2]; /* dual: hand is part of an active synchronized dual cast */
     f32 t;                   /* time in state */
     f32 cast_t;              /* concentration: seconds cast this hold */
     u32 loop_voice;
     u32 last_target;         /* stream/beam: target of the previous frame (first-contact detection) */
     f32 stream_len;          /* stream/beam visible length this frame */
     f32 origin[3], dir[3];   /* this frame's cast origin / aim */
+    f32 beam_flash_t;        /* FF beam (Lightning Bolt) post-release visual bolt timer */
+    f32 beam_flash_len;
+    f32 beam_flash_origin[3], beam_flash_dir[3];
     u32 casts;
 } OskMagicCaster;
 
-enum { OSK_MAGIC_ACT_VALUE = 0, OSK_MAGIC_ACT_TAPER = 1, OSK_MAGIC_ACT_LIGHT = 2 };
+enum {
+    OSK_MAGIC_ACT_VALUE = 0,
+    OSK_MAGIC_ACT_TAPER = 1,
+    OSK_MAGIC_ACT_LIGHT = 2,
+    OSK_MAGIC_ACT_RECOVER = 3, /* temporary AV modifier (Flesh, Fortify, Drain, Weakness) undone on expiry */
+    OSK_MAGIC_ACT_STATUS = 4,  /* Paralyze, Invisibility, Etherealize, SoulTrap, Illusion, DetectLife, SlowTime, Summon */
+    OSK_MAGIC_ACT_CLOAK = 5    /* Cloak aura ticking nearby targets */
+};
 
 typedef struct OskMagicActive {
     u32 target;              /* 0 = player */
-    u32 spell, mgef;
+    u32 spell, mgef, assoc;
     u8 kind, av, second_av, hostile; /* av: OSK_AV_* index (255 none) */
-    f32 rate;                /* VALUE: per second (signed); TAPER: amount left */
+    u8 archetype, pad_a[3];
+    s16 skyrim_av, resist_av; /* full Skyrim AV index for RECOVER / CLOAK */
+    f32 rate;                /* VALUE: per second (signed); TAPER: amount left; RECOVER: applied delta; STATUS: mag/range */
     f32 second_w;
     f32 remaining;           /* seconds */
+    f32 area;                /* CLOAK radius */
     OskMagicLightDef light;  /* LIGHT */
 } OskMagicActive;
 
 typedef struct OskMagicProjectile {
     const OskMagicSpell *spell;
     u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor or the world (pos = there) */
+    u8 dual, pad_p[3];       /* dual: fired from a synchronized dual cast (2.2x effect, scaled art) */
     f32 pos[3], vel[3], dir[3], origin[3];
     f32 travelled, range, age;
     u32 hit_ids[OSK_MAGIC_WAVE_HITS];
@@ -211,6 +277,7 @@ typedef struct OskMagicStats {
     u32 casts, fizzles, projectiles_fired, projectile_hits, wave_hits, effects_applied, effects_skipped;
     u32 unsupported;         /* effects of an archetype this runtime does not implement */
     u32 active, live_projectiles;
+    u32 absorbed, ward_blocks, ward_breaks;
     f32 damage_dealt, healed;
     u32 update_us;
 } OskMagicStats;
@@ -242,7 +309,10 @@ typedef struct OskMagic {
     u32 words_known;         /* 0..3 (T-QUEST5: 0 = no word unlocked yet) */
     f32 shout_cooldown;      /* seconds left */
     f32 shout_hold;          /* seconds the shout input has been held */
-    u8 shout_level_last, ready, pad[2];
+    u8 shout_level_last, ready, dual_cast, pad;
+    f32 dual_origin[3], dual_dir[3]; /* converged palm midpoint & aim while dual_cast is active */
+    f32 dual_sync_t;                 /* elapsed since one hand started casting same-spell (0.25 s sync window) */
+    s8 dual_sync_hand;               /* -1 none, 0 left, 1 right */
     u32 shouts;
     OskMagicActive active[OSK_MAGIC_MAX_ACTIVE];
     OskMagicProjectile proj[OSK_MAGIC_MAX_PROJ];
@@ -250,12 +320,21 @@ typedef struct OskMagic {
     OskCombatCapsule caps[OSK_MAGIC_MAX_TARGETS];
     u32 cap_ids[OSK_MAGIC_MAX_TARGETS], cap_n;
     f32 light_pos[3];        /* Candlelight orb position (valid while a LIGHT effect is active on the player) */
+    /* Functional Ward state (Accumulate Magnitude) */
+    f32 ward_power;          /* current accumulated ward pool (absorbs incoming spell dmg + grants ward armor) */
+    f32 ward_max;            /* max pool of active ward */
+    u8 ward_active, ward_broken, pad_w[2];
+    u32 rng;                 /* deterministic PRNG for Spell Absorption rolls */
     OskMagicStats st;
     u8 flash[OSK_MAGIC_FX_COUNT]; /* impacts this frame per fx family (magic_fx bursts) */
     f32 flash_pos[OSK_MAGIC_FX_COUNT][3];
 } OskMagic;
 
 void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst *g);
+/* Effective spell cost including skill reduction AND matching Novice..Master cost-halving perk (0.5x). */
+f32 osk_magic_spell_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill);
+/* 1 when both hands hold the same dual-castable spell AND the caster owns that school's Dual Casting perk. */
+int osk_magic_can_dual_cast(const OskMagic *m);
 /* hand: OSK_MAGIC_HAND_*; spell NULL unequips. Returns 0 when the spell cannot go in that hand (ETYP). */
 int osk_magic_equip(OskMagic *m, int hand, const OskMagicSpell *spell);
 void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_known);
@@ -274,6 +353,19 @@ u32 osk_magic_lights(const OskMagic *m, f32 (*out)[8], u32 cap);
 f32 osk_magic_light_remaining(const OskMagic *m, u32 *spell);
 /* Restores a Light effect (save/load). */
 void osk_magic_restore_light(OskMagic *m, const OskMagicSpell *s, f32 remaining);
+/* Ward absorption: absorbs incoming hostile spell damage into active ward pool. Returns residual damage (>0 if ward
+ * broke or inactive), sets *ward_broke if ward shattered, and *magicka_restored if Ward Absorb perk triggered. */
+f32 osk_magic_ward_absorb(OskMagic *m, f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
+/* Sum of active OSK_MAGIC_ACT_RECOVER modifiers for `target` and `skyrim_av` (e.g., DamageResist from Oakflesh). */
+f32 osk_magic_av_bonus(const OskMagic *m, u32 target, s32 skyrim_av);
+/* 1 when `target` has an active status effect of `archetype` (Paralyze, Invisibility, Etherealize, SoulTrap, etc.). */
+int osk_magic_has_status(const OskMagic *m, u32 target, u8 archetype);
+/* Active Slow Time scale (1.0 normally, < 1.0 while Slow Time is active). */
+f32 osk_magic_time_scale(const OskMagic *m);
+/* Breaks active Invisibility on `target` (attack / activate / cast). */
+void osk_magic_break_invisibility(OskMagic *m, u32 target);
+/* Dispels active magic effects on `target` (reversing RECOVER AV mods and emitting end events). Returns count dispelled. */
+u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag);
 static inline int osk_magic_hand_busy(const OskMagic *m, int hand) {
     return m->hand[hand].state != OSK_MAGIC_ST_IDLE;
 }
@@ -283,9 +375,22 @@ static inline f32 osk_magic_shout_progress(const OskMagic *m) {
 }
 
 /* ---- save blob (chunk 'MAGC', docs/save/SAVE_FORMAT.md) ---- */
-#define OSK_MAGIC_SAVE_KNOWN 16
+#define OSK_MAGIC_SAVE_KNOWN_V1 16
+#define OSK_MAGIC_SAVE_KNOWN 128
+#define OSK_MAGIC_SAVE_ACTIVE 24
+#define OSK_MAGIC_SAVE_VERSION_V1 1
+#define OSK_MAGIC_SAVE_VERSION 2
+
+typedef struct OskMagicSavedEffect {
+    u32 target, spell, mgef, assoc;
+    u8 kind, av, second_av, hostile;
+    u8 archetype, pad[3];
+    s16 skyrim_av, resist_av;
+    f32 rate, second_w, remaining, area;
+} OskMagicSavedEffect; /* 44 B */
+
 typedef struct OskMagicSave {
-    u32 version;             /* 1 */
+    u32 version;             /* OSK_MAGIC_SAVE_VERSION (v1 loaded compatibly) */
     u32 equipped[OSK_MAGIC_HANDS]; /* SPEL forms (0 empty) */
     u32 shout;               /* SHOU form */
     u32 words_known;
@@ -295,17 +400,14 @@ typedef struct OskMagicSave {
     f32 light_remaining;
     u32 known_count;
     u32 known[OSK_MAGIC_SAVE_KNOWN]; /* SPEL forms known */
-} OskMagicSave;              /* 104 B */
-#define OSK_MAGIC_SAVE_VERSION 1
-#ifndef __cplusplus
-_Static_assert(sizeof(OskMagicSave) == 104, "MAGC layout (docs/save/SAVE_FORMAT.md)");
-#endif
-/* Snapshot of the runtime part (hands, shout, cooldown, Light) + the caller's known-spell list (truncated to 16). */
+    u32 active_count;
+    OskMagicSavedEffect active[OSK_MAGIC_SAVE_ACTIVE]; /* active timed effects (non-Light) */
+} OskMagicSave;
+/* Snapshot of the runtime part (hands, shout, cooldown, Light, active effects) + the caller's known-spell list. */
 void osk_magic_save_fill(const OskMagic *m, const u32 *known, u32 known_n, OskMagicSave *out);
-/* Validates a chunk payload (size, version, known_count, finite cooldown/remaining). Returns 1 and fills `out`. */
+/* Validates a chunk payload (accepts both v1 16-known saves and v2 128-known + active effects). Returns 1 and fills `out`. */
 int osk_magic_save_parse(const void *data, u32 size, OskMagicSave *out);
-/* Restores cooldown / last level (clamped to the shout's recovery) and the Light effect (light_spell = the SPEL named
- * by s->light_spell, NULL = none). Equipping s->equipped / s->shout is the caller's job (it owns the spells). */
+/* Restores cooldown / last level (clamped to the shout's recovery), active effects, and the Light effect. */
 void osk_magic_save_apply(OskMagic *m, const OskMagicSave *s, const OskMagicSpell *light_spell);
 
 #ifdef __cplusplus

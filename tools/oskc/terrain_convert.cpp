@@ -5,10 +5,14 @@
 //  ATXT: u32 LTEX, u8 quadrant, u8 pad, u16 layer; followed by VTXT: {u16 position (0..288 within the 17x17
 //        quadrant grid), u16 pad, f32 opacity}[n]
 //  Quadrants: 0 = SW (bottom-left), 1 = SE, 2 = NW, 3 = NE.
-// Layer blending assumption: additional layers are composited in ascending layer order over the base,
-// each with its own opacity ("alpha over"). Effective weights: e_i = a_i * prod_{j>i}(1 - a_j), base =
-// prod_j(1 - a_j); these sum to 1. We keep the 4 layers with the largest total effective weight over the
-// quadrant (preserving their draw order) and renormalise base + kept weights per vertex.
+// Layer blending (default, clean-room behaviour notes): Skyrim sums the layers linearly, each weighted by its VTXT
+// opacity as authored, and the base takes the unclamped rest, base = 1 - sum(overlays) (terrain_f computes it from
+// the stored weights). No renormalisation. We keep the 4 layers with the largest total weight over the quadrant
+// (preserving their draw order); a dropped layer's share falls to the base.
+// Legacy model (OSKC_TERRAIN_BLEND=over): layers composited in ascending layer order over the base, each with its
+// own opacity ("alpha over"): e_i = a_i * prod_{j>i}(1 - a_j), base = prod_j(1 - a_j), kept weights renormalised.
+// Triangulation: Skyrim's alternating checkerboard diagonals, (x + y) & 1 (odd quads split SE-NW); the engine reads
+// the diagonals back from these indices (collision, renderer IB choice).
 #include "terrain_convert.h"
 
 #include <osk/hash.h>
@@ -24,12 +28,11 @@ namespace world {
 
 using esm::tag;
 
-// T-INTROVIS: OSKC_TERRAIN_BLEND=sum selects the raw-sum layer model (clean-room behaviour notes): each layer
-// weight is its VTXT opacity as authored (absent = 0, not normalised; a legacy opacity > 1 is a percentage),
-// the base takes 1 - sum unclamped (terrain_f), duplicate LTEX layers of a quadrant are merged by adding.
-// Default (unset) = the alpha-over model above, byte-identical to earlier output.
+// Raw-sum layer model (default): each layer weight is its VTXT opacity as authored (absent = 0, not normalised;
+// a legacy opacity > 1 is a percentage), the base takes 1 - sum unclamped (terrain_f), duplicate LTEX layers of a
+// quadrant are merged by adding. OSKC_TERRAIN_BLEND=over selects the pre-parity alpha-over model.
 static bool terrain_blend_sum() {
-    static const int v = [] { const char *e = std::getenv("OSKC_TERRAIN_BLEND"); return e && !std::strcmp(e, "sum") ? 1 : 0; }();
+    static const int v = [] { const char *e = std::getenv("OSKC_TERRAIN_BLEND"); return e && !std::strcmp(e, "over") ? 0 : 1; }();
     return v != 0;
 }
 
@@ -92,7 +95,9 @@ bool parse_land(const esm::LoadOrder &lo, const esm::Record &rec, const esm::Rec
                     std::memcpy(&pos, v.data + k, 2);
                     std::memcpy(&op, v.data + k + 4, 4);
                     if (op > 1.f && terrain_blend_sum()) op /= 100.f;
-                    if (pos < kQuadVerts) L.opacity[pos] = std::min(1.f, std::max(0.f, op));
+                    if (!(op == op)) op = 0.f;  // NaN
+                    // sum model: as authored (only negatives dropped); over model: an alpha in 0..1
+                    if (pos < kQuadVerts) L.opacity[pos] = terrain_blend_sum() ? std::max(0.f, op) : std::min(1.f, std::max(0.f, op));
                 }
                 i++;
             }
@@ -110,8 +115,11 @@ void terrain_quad_indices(std::vector<u16> &out) {
         for (int x = 0; x < kQuadGrid - 1; x++) {
             u16 i00 = (u16)(y * kQuadGrid + x), i10 = (u16)(i00 + 1);
             u16 i01 = (u16)(i00 + kQuadGrid), i11 = (u16)(i01 + 1);
-            // CCW seen from +Z (x east, y north): (0,0) -> (1,0) -> (1,1), (0,0) -> (1,1) -> (0,1)
-            out.insert(out.end(), {i00, i10, i11, i00, i11, i01});
+            // CCW seen from +Z (x east, y north). Checkerboard: even quads (0,0) -> (1,0) -> (1,1), (0,0) -> (1,1) ->
+            // (0,1) (SW-NE diagonal); odd quads (0,0) -> (1,0) -> (0,1), (1,0) -> (1,1) -> (0,1) (SE-NW diagonal).
+            // Quadrants start at multiples of 16, so the local parity is the cell's.
+            if ((x + y) & 1) out.insert(out.end(), {i00, i10, i01, i10, i11, i01});
+            else out.insert(out.end(), {i00, i10, i11, i00, i11, i01});
         }
 }
 
@@ -174,13 +182,13 @@ bool build_terrain_payload(const LandData &land, u32 world_form_id, int gx, int 
         for (const auto &L : lq.layers) layers.push_back(&L);
         std::stable_sort(layers.begin(), layers.end(), [](const LandLayer *a, const LandLayer *b) { return a->layer < b->layer; });
         const bool sum_model = terrain_blend_sum();
-        std::vector<LandLayer> merged;  // sum model: one entry per LTEX (opacities added, capped at 1)
+        std::vector<LandLayer> merged;  // sum model: one entry per LTEX (opacities added, as Skyrim sums them)
         if (sum_model) {
             for (const LandLayer *L : layers) {
                 LandLayer *m = nullptr;
                 for (LandLayer &x : merged) if (x.ltex == L->ltex) m = &x;
                 if (!m) { merged.push_back(*L); continue; }
-                for (int v = 0; v < kQuadVerts; v++) m->opacity[v] = std::min(1.f, m->opacity[v] + L->opacity[v]);
+                for (int v = 0; v < kQuadVerts; v++) m->opacity[v] += L->opacity[v];
             }
             layers.clear();
             for (const LandLayer &x : merged) layers.push_back(&x);

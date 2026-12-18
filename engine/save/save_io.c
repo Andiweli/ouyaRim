@@ -45,12 +45,13 @@ static void scan_slots(void) {
         OskSaveSlotInfo *si = &IO.slots_work[s];
         memset(si, 0, sizeof *si);
         osk_save_slot_path(s, path, sizeof path);
-        s64 n = osk_save_read_file(path, IO.rbuf, IO.rcap); /* full validation: CRC of every chunk */
-        if (n >= 0) {
-            si->valid = 1;
-            memcpy(&si->hdr, IO.rbuf, sizeof si->hdr);
-        } else if (n != OSK_ERR_NOT_FOUND) {
-            si->corrupt = 1;
+        /* the header only (its CRC, the file size): listing 24 slots no longer reads every save whole; a load still
+         * checks every chunk (osk_save_read_file) */
+        OskResult r = osk_save_read_header(path, &si->hdr);
+        if (r == OSK_OK) si->valid = 1;
+        else {
+            memset(&si->hdr, 0, sizeof si->hdr);
+            if (r != OSK_ERR_NOT_FOUND) si->corrupt = 1;
         }
     }
 }

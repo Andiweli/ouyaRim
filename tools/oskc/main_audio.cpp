@@ -1,6 +1,7 @@
 // osk-audio: Skyrim sounds, music and voices -> sounds.osk / music.osk / voices.osk (IMA ADPCM).
 // --slice-voices (H3): voices_generic.osk = every voice line the slice's actors can speak (voice_select.h), minus the
 // files already in voices.osk, same codec/rate as voices.osk.
+#include "plugin_list.h"
 #include "audio_encode.h"
 #include "bsa.h"
 #include "common/pak_writer.h"
@@ -398,13 +399,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     osk::esm::LoadOrder lo;
-    if (!lo.add_file(o.data + "/Skyrim.esm", &err)) {
-        std::fprintf(stderr, "ESM: %s\n", err.c_str());
-        return 1;
-    }
-    struct stat sb;
-    if (!stat((o.data + "/Update.esm").c_str(), &sb) && !lo.add_file(o.data + "/Update.esm", &err))
-        std::fprintf(stderr, "Update.esm skipped: %s\n", err.c_str());
+    for (const std::string &pl : osk::esm::default_plugins(o.data))  // OSKC_PLUGINS (DLC / mods) or Skyrim + Update
+        if (!lo.add_file(o.data + "/" + pl, &err)) {
+            std::fprintf(stderr, "ESM: %s\n", err.c_str());
+            return 1;
+        }
     if (!lo.build(&err)) {
         std::fprintf(stderr, "ESM: %s\n", err.c_str());
         return 1;

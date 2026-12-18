@@ -9,6 +9,12 @@
 #include <osk/records_ai.h>
 
 #define OSK_PLAYER_REF 0x14u
+/* alias FNAM flags the shared header does not name (Creation Kit alias flags) */
+#define OSK_QALIAS_F_RESERVES_RT 0x0001u       /* "Reserves Location/Reference" */
+#define OSK_QALIAS_F_ALLOW_DEAD_RT 0x0010u
+#define OSK_QALIAS_F_STORES_TEXT_RT 0x0100u
+#define OSK_QALIAS_F_ALLOW_RESERVED_RT 0x0200u /* may take a reference another quest's alias reserved */
+#define OSK_QALIAS_F_PROTECTED_RT 0x0400u      /* the actor is protected while in the alias */
 #define OSK_DYN_REF_BASE 0xFF000000u
 
 enum { /* QState.flags */
@@ -34,6 +40,7 @@ enum { /* RefState.flags */
 };
 
 #define OSK_Q_NEAR_USE 128
+#define OSK_Q_GREETERS 128 /* issue #10: non-alias force greet NPCs remembered (Skyrim has ~70) */
 typedef struct RefState {
     u32 form;           /* 0 = free slot */
     u32 flags;
@@ -65,7 +72,14 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_SMSTART /* T-QUEST8: (QUST, 0) = game minute + 1 the story manager last started it (quests with hours until reset) */,
        KV_OWNER = KV_BASEFLAG /* (REFR or CELL, 0) = owner set by SetActorOwner / SetFactionOwner (never an NPC_: shares its kind) */,
        KV_PERK = KV_SMSTART + 1 /* T-QUEST8: (actor, PERK) = 1 added by Actor.AddPerk, 0 removed again */,
-       KV_SPEECH /* T-QUEST8: (actor, 1; the key packs kinds mod 16: 0 is KV_TALKED's) = 1 bribed | 2 intimidated (Actor.SetBribed / SetIntimidated) */ };
+       KV_SPEECH /* T-QUEST8: (actor, 1) = 1 bribed | 2 intimidated (Actor.SetBribed / SetIntimidated) */,
+       KV_AVBASE /* (actor, actor value name hash) = f32 base set by SetActorValue (KV_AV holds the current value) */,
+       KV_INSTGLOB /* (quest, GLOB) = f32 value shown in its texts (Quest.UpdateCurrentInstanceGlobal) */,
+       KV_ANIMVAR /* (ref, variable name hash) = value bits (SetAnimationVariableBool / Int / Float) */,
+       KV_EQSPELL /* (actor, slot 0 left / 1 right / 2 voice) = spell equipped by Actor.EquipSpell */,
+       KV_RACE /* (actor, 0) = race set by Actor.SetRace */,
+       KV_GHOSTSET /* reserved */,
+       KV_CRIMEFLAGS /* reserved */ };
 s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor); /* T-QUEST8: the gold a bribe of `actor` takes */
 s32 osk_q_actor_level(OskQuestSys *qs, u32 actor);
 int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
@@ -193,16 +207,46 @@ typedef struct QStartJob {
     OskStoryEvent ev;   /* event that started the quest (fill-from-event aliases, event conditions) */
     u8 has_ev, pass;
     u16 alias;          /* next alias (fill_aliases order: pass, index) */
+    u16 prev_flags;     /* QState.flags before the start (a start that fails puts them back) */
     u32 updates;        /* frames (job runs) it took */
     u32 us;             /* time spent filling */
     QFillScan scan;
 } QStartJob;
 
+/* Generic key-value slot: the full (kind, a, b) triple is the key (no packing, so kinds >= 16 and dynamic 0xFF...
+ * forms never collide). kind 0 = free. KV_LEGACY slots come from version 1 quest saves, whose key was a packed u64
+ * (a = its low half, b = its high half); osk_q_kv moves one into the new form the first time its key is looked up. */
+#define KV_LEGACY 0xFFFFu
 typedef struct KvSlot {
-    u64 key;
+    u32 a, b;
+    u16 kind;
+    u16 pad;
     u32 val;
-    u32 pad;
 } KvSlot;
+OSK_STATIC_ASSERT(sizeof(KvSlot) == 16, "KvSlot size");
+/* the packed key version 1 saves used (kept only to find their slots) */
+static inline u64 osk_q_kv_legacy_key(u32 kind, u32 a, u32 b) {
+    u64 key = ((u64)kind << 60) ^ ((u64)a << 28) ^ (u64)b ^ ((u64)b << 32);
+    return key ? key : 1;
+}
+/* Iteration helpers (both slot forms). 1 = slot s holds (kind, a, *b). */
+static inline int osk_q_kv_slot_ab(const KvSlot *s, u32 kind, u32 a, u32 *b) {
+    if (s->kind == kind && s->a == a) { *b = s->b; return 1; }
+    if (s->kind != KV_LEGACY) return 0;
+    u64 rest = ((u64)s->b << 32 | s->a) ^ ((u64)kind << 60) ^ ((u64)a << 28);
+    if ((u32)(rest >> 32) != (u32)rest) return 0;
+    *b = (u32)rest;
+    return 1;
+}
+/* 1 = slot s holds (kind, *a, 0) */
+static inline int osk_q_kv_slot_a0(const KvSlot *s, u32 kind, u32 *a) {
+    if (s->kind == kind && !s->b) { *a = s->a; return 1; }
+    if (s->kind != KV_LEGACY) return 0;
+    u64 rest = ((u64)s->b << 32 | s->a) ^ ((u64)kind << 60);
+    if ((rest & 0x0FFFFFFFu) || (rest >> 60)) return 0;
+    *a = (u32)(rest >> 28);
+    return 1;
+}
 
 struct OskQuestSys {
     OskQuestConfig cfg;
@@ -222,6 +266,7 @@ struct OskQuestSys {
     u32 ref_cap, ref_used;
     KvSlot *kv;
     u32 kv_cap, kv_used;
+    u32 kv_legacy;          /* KV_LEGACY slots still in the table (version 1 save) */
     u32 next_dyn;
     u32 alias_gen;          /* bumped on every alias_fill change (AiActor qapk lists) */
     /* condition alias fill: candidates shared by the aliases of one quest start with identical conditions
@@ -299,7 +344,7 @@ struct OskQuestSys {
     f32 ai_scan_t;
     u32 ai_rr;               /* round-robin cursor for time slicing */
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
-    struct { u32 target, mgef, caster; f32 until; u8 scripted; } fx_recent[OSK_Q_FX_RECENT]; /* T-QUEST7: caster, scripted */
+    struct { u32 target, mgef, caster; f32 until; u8 scripted; f32 duration, magnitude; } fx_recent[OSK_Q_FX_RECENT]; /* T-QUEST7: caster, scripted */
     u32 nfx_scripted;        /* T-QUEST7: fx_recent slots whose effect's ActiveMagicEffect scripts started */
     struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
     u32 nxact;
@@ -363,6 +408,18 @@ struct OskQuestSys {
     struct { u32 ref; f32 pos[3]; u32 use, breaks; } near_use[OSK_Q_NEAR_USE];
     u32 nnear, near_next, near_cell, near_world;
     f32 near_at[2];
+    /* issue #10: NPCs that are in no alias whose own (NPC_) package list has a force greet: placed actors found in
+     * 'REFL' a slice at a time (fg_next; fg_built once walked), and the loaded ones the game reports (near_actors_fn) */
+    u32 fg_refs[OSK_Q_GREETERS];
+    u32 nfg, fg_next;
+    u8 fg_built, pad_fg[3];
+    u32 (*near_actors_fn)(void *user, OskQuestNearActor *out, u32 cap);
+    void *near_actors_user;
+    /* issue #9: activators of the loaded cells that are not in 'REFL' (non-persistent REFRs whose script is on the
+     * base ACTI: standing stones, shrines), reported by the game (world_acti_fn) */
+    u32 (*world_acti_fn)(void *user, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap);
+    void *world_acti_user;
+    u32 wacti_frame;
     /* T-QUEST4 experiment (OSK_EXT_CELL_PASS=1): exterior 5 x 5 grid window around the player, the previous one */
     s32 cx_gx, cx_gy, cx_ogx, cx_ogy;
     u32 cx_world, cx_oworld, cx_next;
@@ -383,6 +440,10 @@ struct OskQuestSys {
     struct { OskScriptValue self; u32 who, what; u8 once, sees; } los[OSK_Q_LOS]; /* RegisterForLOS */
     f32 los_t;
     u32 talking; /* who the player talks to */
+    /* osk_quest_set_save_extra: another module's state (dialogue) inside the quest blob */
+    u32 (*xsave)(void *user, void *out, u32 cap);
+    void (*xload)(void *user, const void *data, u32 size);
+    void *xsave_user;
 };
 enum { QCLK_YEAR = 0, QCLK_MONTH, QCLK_DAY, QCLK_HOUR, QCLK_DAYS_PASSED, QCLK_TIMESCALE };
 
@@ -415,6 +476,7 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
+void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b); /* frees the slot (and a version 1 slot of the key) */
 /* T-QUEST3 form lists ('FLST' table + FormList.AddForm): `form` (or a reference's base) is in `list`, nested lists
  * followed (4 levels). osk_q_flst_entries: the static entries (NULL when `list` is no FLST). */
 int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form);
@@ -459,6 +521,8 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 #define OSK_TPL_AI_DATA 0x10u
 #define OSK_Q_AV_WARD 63 /* actor value WardPower */
 int osk_q_is_equipped(OskQuestSys *qs, u32 actor, u32 item); /* T-QUEST8: worn item / voice slot */
+u32 osk_q_magic_form_type(const OskQuestSys *qs, u32 form); /* SPEL / SHOU / MGEF from the spell index, 0 unknown */
+u32 osk_q_form_type(const OskQuestSys *qs, u32 form); /* record type of any form (REFR / ACHR for references), 0 unknown */
 u32 osk_q_spell_flags(const OskQuestSys *qs, u32 spell); /* OSK_QSPELL_* (0: not in the spell index) */
 void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target); /* T-QUEST8: its effects and hit, for scripts */
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
@@ -478,6 +542,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
 int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* story manager start; 1 = starting */
 u32 osk_q_reftype_count(OskQuestSys *qs, u32 loc, u32 ref_type, int dead); /* T-QUEST8: alive / dead actors of a location ref type */
 int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw);
+int osk_q_form_has_keyword(OskQuestSys *qs, u32 form, u32 kw); /* any form: own, base, race keywords */
 int osk_q_npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw); /* the NPC's own keywords and its race's */
 int osk_q_quest_ran(const OskQuestSys *qs, u32 quest); /* T-QUEST3: started at least once (QS_STARTED) */
 void osk_q_start_jobs_run(OskQuestSys *qs);            /* runs queued starts until start_left_us is used up */
@@ -488,15 +553,23 @@ int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start():
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
 int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev);
+void osk_q_story_script_event(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* OnStory* to the started quest */
 
 /* T-QUEST */
 s32 osk_q_bounty(OskQuestSys *qs, u32 faction, int violent);
 u32 osk_q_crime_faction(OskQuestSys *qs, u32 actor);
 int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b); /* 0 neutral 1 enemy 2 ally 3 friend */
+int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b); /* GetFactionRelation between two actors */
+void osk_q_anim_waiters(OskQuestSys *qs, u32 sender, const char *name); /* WaitForAnimationEvent: the event came */
+void osk_q_tracked_register(OskQuestSys *qs, OskScriptValue self, int on); /* RegisterForTrackedStatsEvent */
+void osk_q_more_step(OskQuestSys *qs, f32 dt); /* quest_more.c timers (WaitForAnimationEvent give-up) */
+void osk_q_weather_note(OskQuestSys *qs, OskScriptCall *c, int mode); /* Weather.*Active: GetCurrentWeather */
 int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const OskCondCtx *ctx);
 void osk_q_ai_bind_natives(OskQuestSys *qs);
 /* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it (quest_ai.c). */
 void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc);
+void osk_q_alias_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc); /* alias scripts only */
+int osk_q_ref_is_quest_item(const OskQuestSys *qs, u32 ref); /* held by a running quest's "Quest Object" alias */
 /* T-QUEST2: `loc` is `anc` or one of its descendants (LCTN parent chain) */
 int osk_q_door_swing(OskQuestSys *qs, u32 ref);
 void osk_q_activate_children(OskQuestSys *qs, u32 parent); /* T-QUEST7: activate parents (XAPR) */
@@ -505,6 +578,7 @@ u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref); /* current LCTN (player:
 int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);
 void osk_q_ai_reset(OskQuestSys *qs);
+void osk_q_ai_after_load(OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
 int osk_q_ai_greeting(OskQuestSys *qs, u32 ref);
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);

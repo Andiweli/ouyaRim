@@ -31,6 +31,8 @@
 #define OSK_WORLD_MAX_PORTALS 512
 #define ROOM_NONE 0xFFu
 #define RANGE_OUT 0xFFFFFFFFu
+/* range_in with this bit (and not RANGE_OUT): fading out since fade_clock value (low 31 bits) */
+#define RANGE_FO_BIT 0x80000000u
 #define FADE_MTX_MAX 512u /* T-S1: fading refs per build (more draw unscaled) */
 
 enum { C_NONE = 0, C_QUEUED, C_READY, C_MISSING, C_DYING };
@@ -142,6 +144,7 @@ typedef struct WorldIdx {
 typedef struct WorldState {
     double lod_sim_time;
     f32 sim_dt;
+    u32 fade_clock;         /* range fade-out clock: + min(dt / 2, 0.1) * 65536 per update (Skyrim's fade-out step) */
     int initialized;
     WorldIdx widx[WIDX_MAX];
     u32 widx_count, widx_prefetched;
@@ -1461,11 +1464,24 @@ static int exterior_due(const f32 cam[3]) {
     return 1;
 }
 
+f32 osk_world_fade_range_limit(f32 radius, int category) {
+    if (!W.initialized || W.mode != MODE_EXTERIOR || W.cfg.fade_range <= 0.0f) return 0.0f;
+    const f32 grid = 2048.0f * (f32)(2u * W.cfg.detail_radius);
+    f32 far = 10.0f * radius, gcap = grid - radius;
+    if (far > gcap) far = gcap;
+    if (far < 1000.0f) far = 1000.0f;
+    f32 mult = category == OSK_WORLD_FADE_ITEM ? W.cfg.fade_range_mult_items
+             : category == OSK_WORLD_FADE_ACTOR ? W.cfg.fade_range_mult_actors : 5.0f;
+    if (mult <= 0.0f) mult = 5.0f;
+    return W.cfg.fade_range * W.cfg.fade_range_mult * (mult / 5.0f) * far;
+}
+
 void osk_world_set_frame_dt(f32 dt) { W.sim_dt = dt >= 0.f && dt <= 1.f ? dt : 1.f / 30.f; }
 
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     if (!W.initialized) return;
     W.lod_sim_time += W.sim_dt;
+    W.fade_clock += (u32)(fminf(W.sim_dt * 0.5f, 0.1f) * 65536.0f + 0.5f);
     u64 t0 = oskshim_time_us();
     W.frame++;
     memcpy(W.cam, cam_pos, sizeof W.cam);
@@ -1480,7 +1496,10 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
          * shifted the grid back and forth). Jumps (teleports) recentre at once. world_grid_hyst.txt / OSK_WORLD_GRID_HYST=0:
          * off. */
         if (W.cfg.grid_hyst) {
-            const f32 lim = OSK_CELL_SIZE * (W.cfg.detail_radius <= 1 ? (W.cfg.preload_halo ? 0.54f : 0.75f) : 1.0f);
+            /* The preload halo does not change the rule: it used to shrink the 3x3 band to 0.54 cell (164 units past the
+             * edge), so pacing along a cell border re-centred the grid back and forth. The halo already holds the next
+             * ring resident, so a full 0.75 cell (1024 units past the edge) costs no extra loads. */
+            const f32 lim = OSK_CELL_SIZE * (W.cfg.detail_radius <= 1 ? 0.75f : 1.0f);
             if (!W.grid_valid || fabsf(cam_pos[0] - ((f32)W.gcx + 0.5f) * OSK_CELL_SIZE) >= lim ||
                 fabsf(cam_pos[1] - ((f32)W.gcy + 0.5f) * OSK_CELL_SIZE) >= lim) {
                 W.gcx = cx, W.gcy = cy;
@@ -2295,6 +2314,17 @@ static u8 range_fade_alpha(CellSlot *s, u32 i) {
     return (u8)a;
 }
 
+/* Range fade-out (Skyrim fades objects out linearly by min(dt / 2, 0.1) per frame instead of popping them): dither
+ * opacity of a ref fading out since clock value `start`; 0 = finished (now out of range). */
+static u8 range_fade_out_alpha(u32 start) {
+    const u32 p = (W.fade_clock - start) & 0x7FFFFFFFu;
+    if (p >= 65536u) return 0;
+    u32 a = (u32)((f32)(65536u - p) * (253.0f / 65536.0f) + 1.0f);
+    if (a > 254u) a = 254u;
+    W.stats.refs_range_fading++;
+    return (u8)a;
+}
+
 /* ---------------- T-O1 occlusion (osk/occluder.h runtime rules) ---------------- */
 /* Smallest world-space LOD error the renderer may draw for ref r: a level with error e (x ref scale) is drawn only when
  * e * scale * proj_scale / distance < lod_px, and that distance (to the mesh sphere's surface) is at most
@@ -3058,6 +3088,10 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->refs_culled_range = 0;
     int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR && !v->local_map;
     f32 fr_k = W.cfg.fade_range * W.cfg.fade_range_mult;
+    /* Skyrim's category multipliers (Objects 5, Items 3) relative to the objects one, so the quality scale of
+     * fade_range_mult carries over to items */
+    f32 fr_k_item = fr_k * (W.cfg.fade_range_mult_items > 0.0f ? W.cfg.fade_range_mult_items / 5.0f : 1.0f);
+    f32 fr_hyst = W.cfg.range_hyst > 0.0f && W.cfg.range_hyst <= 1.0f ? W.cfg.range_hyst : 0.84f;
     f32 fr_grid = 2048.0f * (f32)(2u * W.cfg.detail_radius); /* 2048 (N - 1), N = 2 * detail_radius + 1 */
     st->rooms_total = rooms_on ? W.room_count : 0;
     st->rooms_visible = 0;
@@ -3154,6 +3188,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                 /* refs: the unbatched segment always, the batched segment only when some batch fell back */
                 const u8 *hid = we_mask(ci + 1); /* W2: enable parents / quest-disabled refs */
                 const u32 pv_bit = PV.bits ? pvs_cell_bit(s) : NONE;
+                const u8 *cat = fr_on ? we_cand(ci + 1) : NULL; /* 2 = pickable item (fLODFadeOutMultItems) */
                 u32 seg_n4[2] = {s->n4a, any_fallback ? s->n4 - s->n4a : 0};
                 u32 seg_off[2] = {0, s->n4a};
                 for (u32 sg = 0; sg < 2; sg++) {
@@ -3184,23 +3219,41 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         OskResMesh m = s->mesh_res[mi];
                         f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
                         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                        u8 fo_a = 0; /* range fade-out dither (0 = not fading out) */
                         if (fr_on) { /* T-FADERANGE: Skyrim's per-object fade range (dither cross-fade) */
                             f32 r = s->sr[i], far = 10.0f * r, gcap = fr_grid - r;
                             if (far > gcap) far = gcap;
                             if (far < 1000.0f) far = 1000.0f;
-                            f32 thr = fr_k * far;
+                            f32 thr = (cat && cat[s->ref_src[i]] == 2u ? fr_k_item : fr_k) * far;
                             u32 *ri = &s->range_in[i];
-                            /* hysteresis: leave beyond thr, come back inside 0.97 thr (no toggling at the edge) */
-                            if (*ri == RANGE_OUT ? dist > 0.97f * thr : dist > thr) {
-                                *ri = RANGE_OUT;
-                                st->refs_culled_range++;
-                                /* Pre-warm meshes & textures up to 1.75x draw threshold so they are resident before fade-in! */
-                                if (m && dist <= thr * 1.75f)
-                                    osk_res_touch_ahead(m, osk_res_priority(dist, r, W.proj_scale, 0.75f));
-                                continue;
+                            const int fading_out = *ri != RANGE_OUT && (*ri & RANGE_FO_BIT);
+                            /* hysteresis: leave beyond thr, come back inside range_hyst * thr (default 0.84: Skyrim's
+                             * 0.7 / 0.3 fade score band over 0.6 far..far, 16%; 3% flickered at the edge) */
+                            if (*ri == RANGE_OUT || fading_out ? dist > fr_hyst * thr : dist > thr) {
+                                if (*ri != RANGE_OUT && *ri && W.cfg.range_fade_out && m && osk_res_mesh_gpu(m)) {
+                                    if (!fading_out) *ri = RANGE_FO_BIT | (W.fade_clock & 0x7FFFFFFEu);
+                                    fo_a = range_fade_out_alpha(*ri & 0x7FFFFFFFu);
+                                }
+                                if (!fo_a) {
+                                    *ri = RANGE_OUT;
+                                    st->refs_culled_range++;
+                                    /* Pre-warm meshes & textures up to 1.75x draw threshold so they are resident before fade-in! */
+                                    if (m && dist <= thr * 1.75f)
+                                        osk_res_touch_ahead(m, osk_res_priority(dist, r, W.proj_scale, 0.75f));
+                                    continue;
+                                }
+                            } else if (fading_out) { /* back inside while fading out: fade in from where it is */
+                                const u32 p = (W.fade_clock - *ri) & 0x7FFFFFFFu;
+                                const u32 fr = W.cfg.range_fade_frames;
+                                const f32 vis = p >= 65536u ? 0.0f : 1.0f - (f32)p / 65536.0f;
+                                const u32 age = (u32)(vis * (f32)(fr + 1u));
+                                *ri = fr && age < fr ? W.frame + 1u - age : 1u;
+                                if (*ri <= 1u) *ri = 1u;
+                            } else if (*ri == RANGE_OUT) {
+                                *ri = W.cfg.range_fade_frames ? W.frame + 1u : 1u;
+                            } else if (!*ri) {
+                                *ri = 1u; /* first judged in range (cell load, turning): no fade-in */
                             }
-                            if (*ri == RANGE_OUT) *ri = W.cfg.range_fade_frames ? W.frame + 1u : 1u;
-                            else if (!*ri) *ri = 1u; /* first judged in range (cell load, turning): no fade-in */
                         }
                         const int pv_hid = pv_bit != NONE && pvs_hidden(pv_bit + s->ref_src[i]);
                         const f32 rprio = osk_res_priority(dist, s->sr[i], W.proj_scale, 1.0f);
@@ -3210,7 +3263,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         u8 dither_a = 0;
                         if (m && osk_res_mesh_gpu(m)) {
                             dither_a = fade_alpha(s, i, mi);
-                            if (!dither_a && fr_on && s->range_in[i] > 1u && s->range_in[i] != RANGE_OUT)
+                            if (fo_a) dither_a = dither_a && dither_a < fo_a ? dither_a : fo_a;
+                            else if (!dither_a && fr_on && s->range_in[i] > 1u && !(s->range_in[i] & RANGE_FO_BIT))
                                 dither_a = range_fade_alpha(s, i);
                         }
                         else if (m && !s->mesh_ready_frame[mi] && !pv_hid) {
@@ -3790,6 +3844,10 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->fade_range = 1.0f;
     c->fade_range_mult = 5.0f;
     c->range_fade_frames = 30;
+    c->fade_range_mult_items = 3.0f;
+    c->fade_range_mult_actors = 6.0f;
+    c->range_hyst = 0.84f;
+    c->range_fade_out = 1;
     c->lod_cover_timeout = 2.0f;
 #ifndef __vita__
     {

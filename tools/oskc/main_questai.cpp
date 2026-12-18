@@ -5,6 +5,7 @@
 //   osk-questai --data <Skyrim/Data> --out <dir>/quest_ai.osk [--plugins Skyrim.esm,Update.esm]
 //       Writes quest_ai.osk (atomic temp + rename) and quest_ai_report.txt next to it.
 //   --dump 0xFORM[,0xFORM...]  also prints the PKAI / TRIG / DOOR / AREF rows of those forms (debug).
+#include "plugin_list.h"
 #include "ai_records.h"
 #include "esm_reader.h"
 
@@ -105,6 +106,7 @@ int main(int argc, char **argv) {
     esm::StringTables st;  // T-QUEST8: names of activators
     std::string err;
     size_t p = 0;
+    plugins_arg = osk::esm::resolve_plugins_or_die(data_dir, plugins_arg);  // auto / @plugins.txt / masters first
     while (p <= plugins_arg.size()) {
         size_t c = plugins_arg.find(',', p);
         if (c == std::string::npos) c = plugins_arg.size();

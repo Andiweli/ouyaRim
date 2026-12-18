@@ -89,6 +89,9 @@ static struct {
     size_t tracked;
     u8 *route;                  /* OskNavRoute* of the world (NULL: none) */
     u32 route_size;
+    /* dynamic obstacles (closed / locked doors, osk_nav_add_obstacle): A* does not cross an edge inside one */
+    struct { f32 c[3], r, hh; u32 gen; u8 used; } obst[OSK_NAV_MAX_OBSTACLES];
+    u32 obst_n, obst_gen;
 } N;
 
 /* ------------------------------------------------------------------ slots */
@@ -290,6 +293,16 @@ static void edge_points(u32 id, int k, f32 a[3], f32 b[3]) {
     memcpy(b, vtx(s, t->v[(k + 1) % 3]), 12);
 }
 
+/* An edge midpoint inside a dynamic obstacle (horizontal circle, +-hh vertically) is not crossed. */
+static int obst_blocks(const f32 p[3]) {
+    for (u32 i = 0; i < N.obst_n; i++) {
+        if (!N.obst[i].used) continue;
+        const f32 dx = p[0] - N.obst[i].c[0], dy = p[1] - N.obst[i].c[1];
+        if (dx * dx + dy * dy <= N.obst[i].r * N.obst[i].r && fabsf(p[2] - N.obst[i].c[2]) <= N.obst[i].hh) return 1;
+    }
+    return 0;
+}
+
 static f32 cost_factor(u32 id) {
     u16 f = N.slots[id >> SLOT_SHIFT].tris[id & TRI_MASK].flags;
     return (f & OSK_NAVT_WATER) ? 3.f : (f & OSK_NAVT_PREFERRED) ? 0.8f : 1.f;
@@ -396,6 +409,7 @@ static int search_step(u32 budget, u32 *used) {
             f32 a[3], b[3], mid[3];
             edge_points(cid, k, a, b);
             for (int j = 0; j < 3; j++) mid[j] = 0.5f * (a[j] + b[j]);
+            if (N.obst_n && obst_blocks(mid)) continue; /* a closed door */
             f32 g = cg + dist3(cpos, mid) * cost_factor(cid);
             s32 ni = node_find(nb, 1);
             if (ni < 0) { N.search_active = 0; *used += done; return -1; } /* node pool exhausted */
@@ -510,6 +524,20 @@ static int seg_on_mesh(u32 start, const f32 a[3], const f32 b[3]) {
     return 0;
 }
 
+/* A straight segment passing through a dynamic obstacle (2D closest point inside the circle, height overlap). */
+static int seg_obst(const f32 a[3], const f32 b[3]) {
+    const f32 dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    for (u32 i = 0; i < N.obst_n; i++) {
+        if (!N.obst[i].used) continue;
+        const f32 *c = N.obst[i].c;
+        f32 t = l2 > 1e-6f ? ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / l2 : 0.f;
+        t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+        const f32 px = a[0] + dx * t - c[0], py = a[1] + dy * t - c[1], pz = a[2] + (b[2] - a[2]) * t - c[2];
+        if (px * px + py * py <= N.obst[i].r * N.obst[i].r && fabsf(pz) <= N.obst[i].hh) return 1;
+    }
+    return 0;
+}
+
 /* Drops waypoints that a straight walk on the navmesh can skip (corridors from A* over edge midpoints are not always
  * the one that contains the straight line). */
 static u32 shortcut(u32 start_tri, const f32 from[3], f32 pts[][3], u32 n) {
@@ -521,7 +549,7 @@ static u32 shortcut(u32 start_tri, const f32 from[3], f32 pts[][3], u32 n) {
     while (i < n) {
         u32 far = i;
         for (u32 j = n - 1; j > i; j--)
-            if (seg_on_mesh(cur_tri, cur, pts[j])) { far = j; break; }
+            if (seg_on_mesh(cur_tri, cur, pts[j]) && !(N.obst_n && seg_obst(cur, pts[j]))) { far = j; break; }
         memcpy(pts[out], pts[far], 12);
         memcpy(cur, pts[far], 12);
         out++;
@@ -703,6 +731,8 @@ u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max) {
 void osk_nav_set_location(u32 world, u32 cell) {
     if (!N.ok) return;
     if (N.world == world && N.cell == (world ? 0u : cell) && (world || cell)) return;
+    memset(N.obst, 0, sizeof N.obst); /* the old location's doors */
+    N.obst_n = 0;
     for (u32 i = 0; i < N.cfg.max_cells; i++)
         if (N.slots[i].state != SLOT_FREE) slot_free(&N.slots[i]);
     for (u32 i = 0; i < MAX_TICKETS; i++)
@@ -947,3 +977,47 @@ u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView 
 }
 
 const OskNavStats *osk_nav_stats(void) { return &N.stats; }
+
+/* ------------------------------------------------------------------ dynamic obstacles, water */
+u32 osk_nav_add_obstacle(const f32 pos[3], f32 radius, f32 half_height) {
+    if (!pos || radius <= 0.f) return 0;
+    u32 i = 0;
+    while (i < N.obst_n && N.obst[i].used) i++;
+    if (i >= OSK_NAV_MAX_OBSTACLES) return 0;
+    if (i == N.obst_n) N.obst_n++;
+    memcpy(N.obst[i].c, pos, 12);
+    N.obst[i].r = radius;
+    N.obst[i].hh = half_height > 0.f ? half_height : 128.f;
+    N.obst[i].gen = ++N.obst_gen;
+    N.obst[i].used = 1;
+    cache_clear(); /* cached corridors may run through it */
+    return (i + 1u) | ((N.obst[i].gen & 0xFFFFu) << 16);
+}
+void osk_nav_remove_obstacle(u32 h) {
+    const u32 i = (h & 0xFFFFu) - 1u;
+    if (!h || i >= N.obst_n || !N.obst[i].used || (N.obst[i].gen & 0xFFFFu) != (h >> 16)) return;
+    N.obst[i].used = 0;
+    while (N.obst_n && !N.obst[N.obst_n - 1].used) N.obst_n--;
+    cache_clear();
+}
+void osk_nav_clear_obstacles(void) {
+    if (!N.obst_n) return;
+    memset(N.obst, 0, sizeof N.obst);
+    N.obst_n = 0;
+    cache_clear();
+}
+u32 osk_nav_obstacle_count(void) {
+    u32 n = 0;
+    for (u32 i = 0; i < N.obst_n; i++) n += N.obst[i].used;
+    return n;
+}
+int osk_nav_blocked(const f32 p[3]) { return p && N.obst_n && obst_blocks(p); }
+
+int osk_nav_water(const f32 p[3], f32 *surface_z) {
+    u32 id;
+    f32 z;
+    if (!p || !locate_within(p, 64.f, 512.f, &id, &z, NULL)) return 0;
+    if (!(N.slots[id >> SLOT_SHIFT].tris[id & TRI_MASK].flags & OSK_NAVT_WATER)) return 0;
+    if (surface_z) *surface_z = z;
+    return 1;
+}

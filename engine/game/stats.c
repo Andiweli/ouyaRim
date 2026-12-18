@@ -71,3 +71,22 @@ void osk_stats_load(const void *data, u32 bytes) {
     osk_stats_reset();
     if (data) memcpy(g_v, data, bytes < sizeof g_v ? bytes : sizeof g_v);
 }
+
+void osk_stat_record_kill(OskStatKillKind kind) {
+    static const char *const kNames[] = {
+        "People Killed", "Animals Killed", "Creatures Killed", "Undead Killed",
+        "Daedra Killed", "Automatons Killed", "Bunnies Slaughtered",
+    };
+    if ((u32)kind < OSK_ARRAY_COUNT(kNames)) osk_stat_add(kNames[kind], 1);
+}
+
+void osk_stat_record_hit(int critical, int sneak_attack, int backstab, int disarmed) {
+    if (critical) osk_stat_add("Critical Strikes", 1);
+    if (sneak_attack) osk_stat_add("Sneak Attacks", 1);
+    if (backstab) osk_stat_add("Backstabs", 1);
+    if (disarmed) osk_stat_add("Weapons Disarmed", 1);
+}
+
+void osk_stat_record_brawl_won(void) {
+    osk_stat_add("Brawls Won", 1);
+}

@@ -187,6 +187,11 @@ static f32 loop_delay(OskQuestSys *qs, const SceneRun *r, const OskRecScen *s, u
     return dmin + frac * (dmax - dmin);
 }
 
+static int scene_dialogue_any_speaking(const SceneRun *r, const OskRecScen *s) {
+    for (u32 j = 0; j < s->actions.count && j < OSK_Q_SCENE_ACTIONS; j++)
+        if (r->act[j] == SA_RUNNING && r->act_info[j] != 0 && r->act_left[j] > 0.f) return 1;
+    return 0;
+}
 static int scene_dialogue_speaking(const SceneRun *r, const OskRecScen *s, const OskRecSceneAction *a, u32 except) {
     for (u32 j = 0; j < s->actions.count && j < OSK_Q_SCENE_ACTIONS; j++)
         if (j != except && r->act[j] == SA_RUNNING && a[j].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[j] != 0)
@@ -194,6 +199,7 @@ static int scene_dialogue_speaking(const SceneRun *r, const OskRecScen *s, const
     return 0;
 }
 
+static int scene_dialogue_any_speaking(const SceneRun *r, const OskRecScen *s);
 static void start_dialogue_line(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a, u32 avoid_info) {
     u32 speaker = a->actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a->actor) : 0;
     u32 info = a->topic ? pick_info(qs, s->quest, a->topic, speaker, avoid_info) : 0;
@@ -265,7 +271,16 @@ static void enter_phase(OskQuestSys *qs, SceneRun *r, const OskRecScen *s) {
     }
 }
 
-static void finish_scene(OskQuestSys *qs, SceneRun *r) {
+#define SCEN_F_REPEAT 0x8u          /* "Repeat Conditions While True" */
+#define SCEN_F_INTERRUPTIBLE 0x10u   /* "Interruptible": pauses while the player talks to one of its actors */
+#define SR_PAUSED(r) ((r)->pad[0])
+static int scene_conditions(OskQuestSys *qs, const OskRecScen *s) {
+    OskCondCtx ctx = {s->quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0};
+    return !s->cond.count || osk_quest_cond_eval(qs, s->cond, &ctx);
+}
+static void finish_scene_ex(OskQuestSys *qs, SceneRun *r, int stopped);
+static void finish_scene(OskQuestSys *qs, SceneRun *r) { finish_scene_ex(qs, r, 0); }
+static void finish_scene_ex(OskQuestSys *qs, SceneRun *r, int stopped) {
     u32 sc = r->scene;
     const u32 end = qs->bind ? osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_END, 0) : 0;
     osk_q_kv(qs, KV_SCENE_DONE, sc, 0, 1);
@@ -277,6 +292,12 @@ static void finish_scene(OskQuestSys *qs, SceneRun *r) {
      * two people of a town, a warning, the distress at a killing). They never ended: hundreds were running after a few
      * hours, their actors kept in them (a blocking greeting that never went away, DA11) */
     const OskRecScen *s = scen(qs, sc);
+    /* "Repeat While True": the scene plays again while its conditions hold (not after Scene.Stop) */
+    if (s && !stopped && (s->flags & SCEN_F_REPEAT) && !(s->flags & 0x2) && osk_quest_is_running(qs, s->quest) &&
+        s->cond.count && scene_conditions(qs, s)) {
+        osk_quest_scene_start(qs, sc);
+        return;
+    }
     if (!s || !(s->flags & 0x2) || !osk_quest_is_running(qs, s->quest)) return;
     /* not before its end fragment ran: a SetStage in it (MQSkyHavenSparring) started the stopped quest again, and its
      * scene with it, over and over */
@@ -302,6 +323,8 @@ int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
     const OskRecScen *s = scen(qs, scene);
     if (!s || run_of(qs, scene)) return s != NULL;
     if (!osk_quest_is_running(qs, s->quest)) return 0; /* T-QUEST8: WIDragonKilled's end fragment starts its scene again, for ever */
+    /* the scene's own conditions decide whether it may start (MQ101's opening scenes are trusted as they are) */
+    if (s->quest != 0x0003372Bu && !scene_conditions(qs, s)) return 0;
     SceneRun *r = NULL;
     for (u32 i = 0; i < OSK_Q_MAX_SCENES && !r; i++) if (!qs->scenes[i].scene) r = &qs->scenes[i];
     if (!r) { OSK_LOGW("quest: no free scene slot for %08X", scene); return 0; }
@@ -321,7 +344,28 @@ int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
 
 void osk_quest_scene_stop(OskQuestSys *qs, u32 scene) {
     SceneRun *r = run_of(qs, scene);
-    if (r) finish_scene(qs, r);
+    if (r) finish_scene_ex(qs, r, 1);
+}
+
+/* Interruptible scenes hold still (timers, lines, phase clocks) while paused; others never pause. */
+int osk_quest_scene_pause(OskQuestSys *qs, u32 scene, int paused) {
+    SceneRun *r = run_of(qs, scene);
+    const OskRecScen *s = r ? scen(qs, scene) : NULL;
+    if (!s || !(s->flags & SCEN_F_INTERRUPTIBLE)) return 0;
+    SR_PAUSED(r) = (u8)(paused != 0);
+    return 1;
+}
+int osk_quest_scene_paused(const OskQuestSys *qs, u32 scene) {
+    const SceneRun *r = run_of(qs, scene);
+    return r && SR_PAUSED(r);
+}
+/* the player talks to an actor of the scene (osk_quest_set_talking) */
+static int scene_actor_talking(const OskQuestSys *qs, const OskRecScen *s) {
+    if (!qs->talking) return 0;
+    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    for (u32 i = 0; act && i < s->actors.count; i++)
+        if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == qs->talking) return 1;
+    return 0;
 }
 
 /* T-QUEST7: the phase completes on quest stages alone (GetStage / GetStageDone of running quests). Such a phase waits
@@ -386,6 +430,11 @@ static int phase_waits_on_player(const OskQuestSys *qs, const OskRecScen *s, con
 static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
     const OskRecScen *s = scen(qs, r->scene);
     if (!s) { memset(r, 0, sizeof *r); return; }
+    if (s->flags & SCEN_F_INTERRUPTIBLE) { /* paused by script / while the player talks to one of its actors */
+        if (SR_PAUSED(r) == 2 && !scene_actor_talking(qs, s)) SR_PAUSED(r) = 0;
+        else if (!SR_PAUSED(r) && scene_actor_talking(qs, s) && !scene_dialogue_any_speaking(r, s)) SR_PAUSED(r) = 2;
+        if (SR_PAUSED(r)) return;
+    }
     const OskRecScenePhase *ph = (const OskRecScenePhase *)osk_rec_list(qs->t.scen, s->phases, 6);
     const OskRecSceneAction *a = (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8);
     OskCondCtx ctx = {s->quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0};
@@ -405,7 +454,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
             if (!r->scene) return;
         }
         r->phase_time += dt;
-        int busy = 0, busy_timed = 0, greeting = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
+        int busy = 0, busy_timed = 0, greeting = 0, busy_line = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
+        int busy_pkg = 0; /* a blocking package of this phase still working (no wall-clock kill while it is) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
             if (r->act[i] == SA_LOOP_WAIT) {
                 r->act_left[i] -= dt;
@@ -421,7 +471,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 /* complete: the actor keeps its (finished) package until the action's end phase, as in Skyrim */
                 if (st == 1) r->act_left[i] = -1.f;
                 else if (st == 0 && blocking && a[i].end_phase == (u32)r->phase) {
-                    busy = 1;
+                    busy = busy_pkg = 1;
                     /* T-QUEST8: a force greet waits for the player to come */
                     if (a[i].actor >= 0 && osk_q_ai_greeting(qs, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) greeting = 1;
                 }
@@ -433,7 +483,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
             if (r->act_left[i] <= 0 && a[i].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[i] && r->act_left[i] > -15.f &&
                 qs->cfg.hooks.line_busy && a[i].actor >= 0 &&
                 qs->cfg.hooks.line_busy(qs->cfg.hooks.user, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) {
-                if (!looping && a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
+                if (!looping && a[i].end_phase == (u32)r->phase) busy = busy_timed = busy_line = 1;
                 continue;
             }
             if (r->act_left[i] <= 0) {
@@ -448,11 +498,15 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 } else {
                     finish_action(qs, r, s, i, &a[i]);
                 }
-            } else if (!looping && a[i].end_phase == (u32)r->phase) busy = busy_timed = 1;
+            } else if (!looping && a[i].end_phase == (u32)r->phase) {
+                busy = busy_timed = 1;
+                if (a[i].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[i]) busy_line = 1;
+            }
         }
         dt = 0;
         int done;
-        if (p->done.count) done = osk_quest_cond_eval(qs, p->done, &ctx);
+        /* completion conditions end the phase, but a line ending in it is said to the end first (never cut off) */
+        if (p->done.count) done = !busy_line && osk_quest_cond_eval(qs, p->done, &ctx);
         else done = !busy;
         /* the quest's actors still travelling (the cart ride waits on its horses reaching road triggers): no timeout,
          * up to OSK_Q_SCENE_TRAVEL_CAP x the timeout */
@@ -460,7 +514,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                          r->phase_time >= qs->cfg.scene_phase_timeout &&
                          (phase_waits_on_stage(qs, p) /* on the player, as long as he likes */ ||
                           (r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
-                           (greeting || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))));
+                           (greeting || busy_pkg || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))));
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;

@@ -50,6 +50,7 @@ u64 default_solid_layers() {
 }
 
 u64 collision_key(u64 mesh_key) { return osk_collision_key(mesh_key); }
+u64 phantom_collision_key(u64 mesh_key) { return osk_synth_key(OSK_ASSET_COLLISION, (u32)mesh_key, (u32)(mesh_key >> 32), 1); }
 
 namespace {
 
@@ -140,6 +141,7 @@ private:
     u8 motion_ = 0;
     u32 part_ = 0; // which convex piece (box, sphere, hull, mesh) the triangles come from
     u8 layer_ = 0;  // layer of the body being emitted (overridden per sub-part for CMS/packed data)
+    bool phantom_ = false;  // emitting a phantom shape (ColSoup::phantom_*)
 
     Reader block(s32 b) const { return Reader(d_ + bt_.offs[(size_t)b], bt_.sizes[(size_t)b]); }
     const std::string &type(s32 b) const { return bt_.type(b); }
@@ -157,9 +159,14 @@ private:
         if (!valid(b)) return;
         const std::string &t = type(b);
         st_.objects++;
+        if (t == "bhkSPCollisionObject" || t == "bhkPCollisionObject") {
+            st_.phantoms++;  // phantoms (triggers, acoustic / actor zones): never solid, own soup
+            if (!opt_.phantoms) { unsupported(t); return; }
+            phantom(b, owner);
+            return;
+        }
         if (t != "bhkCollisionObject" && t != "bhkBlendCollisionObject") {
-            unsupported(t);  // bhkSPCollisionObject / bhkPCollisionObject: phantoms (triggers), never solid
-            if (t == "bhkSPCollisionObject" || t == "bhkPCollisionObject") st_.phantoms++;
+            unsupported(t);
             return;
         }
         if (t == "bhkBlendCollisionObject") st_.blend_objects++;
@@ -242,7 +249,66 @@ private:
         }
     }
 
+    // bhkSPCollisionObject / bhkPCollisionObject {target, u16 flags, body} -> bhkSimpleShapePhantom {shape, havok
+    // filter (layer @4), world object cinfo, 8 unused bytes, hkTransform as 4 column Vec4 (last 64 bytes)} or
+    // bhkAabbPhantom {..., 8 unused bytes, hkAabb min / max Vec4 (last 32 bytes)}. Havok units.
+    void phantom(s32 b, const M34 &owner) {
+        Reader r = block(b);
+        r.s32_();  // target
+        r.u16_();  // flags
+        s32 body = r.s32_();
+        if (!valid(body)) return;
+        const std::string &bty = type(body);
+        Reader br = block(body);
+        const u8 saved_motion = motion_;
+        motion_ = kMotionFixed;
+        phantom_ = true;
+        if (bty == "bhkSimpleShapePhantom" && br.size() >= 8 + 64) {
+            s32 shape = br.s32_();
+            layer_ = br.u8_();
+            br.seek(br.size() - 64);
+            f32 f[16];
+            for (f32 &v : f) v = br.f32_();
+            M34 xf;  // columns: x axis, y axis, z axis, translation
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) xf.m[i * 4 + j] = f[j * 4 + i];
+                xf.m[i * 4 + 3] = f[12 + i];
+            }
+            desc_ += fmt("%s layer %u(%s) ", bty.c_str(), layer_, skyrim_layer_name(layer_));
+            shape_(shape, M34::mul(owner, M34::mul(M34::scale(kHavokScale), xf)), 0);
+        } else if (bty == "bhkAabbPhantom" && br.size() >= 8 + 32) {
+            br.s32_();
+            layer_ = br.u8_();
+            br.seek(br.size() - 32);
+            f32 mn[4], mx[4];
+            for (f32 &v : mn) v = br.f32_();
+            for (f32 &v : mx) v = br.f32_();
+            const f32 q_id[4] = {0, 0, 0, 1};
+            const f32 centre[3] = {(mn[0] + mx[0]) * 0.5f, (mn[1] + mx[1]) * 0.5f, (mn[2] + mx[2]) * 0.5f};
+            M34 t = M34::quat_trans(q_id, centre);
+            desc_ += fmt("%s layer %u(%s) ", bty.c_str(), layer_, skyrim_layer_name(layer_));
+            box(v3((mx[0] - mn[0]) * 0.5f, (mx[1] - mn[1]) * 0.5f, (mx[2] - mn[2]) * 0.5f),
+                M34::mul(owner, M34::mul(M34::scale(kHavokScale), t)), 0);
+        } else {
+            unsupported(bty);
+        }
+        phantom_ = false;
+        motion_ = saved_motion;
+    }
+
     void emit(const Vec3 &a, const Vec3 &b, const Vec3 &c, const M34 &m, u32 mat, u8 layer) {
+        if (phantom_) {
+            f32 p[3][3] = {{a.x, a.y, a.z}, {b.x, b.y, b.z}, {c.x, c.y, c.z}};
+            for (auto &v : p) {
+                f32 o[3];
+                m.point(v, o);
+                out_.phantom_verts.insert(out_.phantom_verts.end(), {o[0], o[1], o[2]});
+            }
+            out_.phantom_layer.push_back(layer);
+            st_.phantom_tris++;
+            (void)mat;
+            return;
+        }
         st_.src_tris++;
         st_.layer_motion_tris[(u32)layer << 8 | motion_]++;
         bool dynamic = is_dynamic_motion(motion_);
@@ -1073,6 +1139,43 @@ bool convert_collision(const u8 *data, size_t size, const ColOptions &opt, std::
     if (!extract_collision(nif, data, size, opt, soup, st, err)) return false;
     st.kept_tris = (u32)soup.material.size();
     return build_collision_payload(soup, payload, st, err);
+}
+
+bool convert_collision_phantoms(const u8 *data, size_t size, const ColOptions &opt, std::vector<u8> &payload,
+                                std::vector<u8> &phantom_payload, ColStats &st, std::string &err, NifFile *nif_out) {
+    NifFile local;
+    NifFile &nif = nif_out ? *nif_out : local;
+    NifParseOptions po;
+    po.collision = true;
+    phantom_payload.clear();
+    if (!nif_parse(data, size, po, nif, err)) return false;
+    ColSoup soup;
+    if (!extract_collision(nif, data, size, opt, soup, st, err)) return false;
+    st.kept_tris = (u32)soup.material.size();
+    if (!build_collision_payload(soup, payload, st, err)) return false;
+    return build_phantom_payload(soup, phantom_payload, err);
+}
+
+bool build_phantom_payload(const ColSoup &soup, std::vector<u8> &payload, std::string &err) {
+    payload.clear();
+    if (soup.phantom_layer.empty()) return true;
+    ColSoup ph;
+    ph.verts = soup.phantom_verts;
+    ph.layer = soup.phantom_layer;
+    ph.material.assign(soup.phantom_layer.size(), 0u);
+    ph.part.assign(soup.phantom_layer.size(), 0u);
+    ColStats pst;
+    if (!build_collision_payload(ph, payload, pst, err)) return false;
+    // flag every part
+    for (size_t off = 0; off + sizeof(OskColShape) <= payload.size();) {
+        const OskColShape *s = (const OskColShape *)(payload.data() + off);
+        if (!s->ext_offset || off + s->ext_offset + sizeof(OskColShapeExt) > payload.size()) break;
+        OskColShapeExt *x = (OskColShapeExt *)(payload.data() + off + s->ext_offset);
+        x->flags |= kColxPhantom;
+        if (!x->next_part_offset) break;
+        off += x->next_part_offset;
+    }
+    return true;
 }
 
 std::string validate_oskh(const u8 *p, size_t n, u32 *total_tris) {

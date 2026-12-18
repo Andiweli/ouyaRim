@@ -51,13 +51,13 @@ typedef struct OskStream {
     u8 *buf;
 } OskStream;
 
-enum { CMD_START, CMD_STOP, CMD_GAIN, CMD_PITCH, CMD_PAUSE };
+enum { CMD_START, CMD_STOP, CMD_GAIN, CMD_PITCH, CMD_PAUSE, CMD_REVERB };
 typedef struct OskCmd {
     u8 type, slot, category;
     s8 loop;
     u32 gen;
     s16 cache, stream; /* index or -1 */
-    f32 a, b, c, d;    /* START: volume, pan, pitch, fade_in. STOP: fade. GAIN: volume, pan. */
+    f32 a, b, c, d;    /* START: volume, pan, pitch, fade_in. STOP: fade. GAIN: volume, pan, lpf. REVERB: wet, decay, damp, delay_ms */
 } OskCmd;
 
 enum { VOICE_IDLE = 0, VOICE_WAIT, VOICE_PLAY };
@@ -74,10 +74,11 @@ typedef struct OskMixVoice { /* mixer thread only */
     u32 frame, end, loop_start;
     int decoded;
     u64 phase, step;
-    f32 volume, pan, pitch;
+    f32 volume, pan, pitch, lpf;
     f32 fade, fade_target, fade_rate; /* rate per output frame */
     s32 gl, gr;                       /* current Q15 gains */
     s32 tl, tr;                       /* target Q15 gains before fade */
+    s32 lpf_state[2];                 /* 1-pole occlusion low-pass state */
     u32 ncarry;
     s16 carry[2][2];
     u8 blk_copy[OSK_SOUND_MAX_CHANNELS * OSK_SOUND_BLOCK_BYTES];
@@ -88,10 +89,12 @@ typedef struct OskGameVoice { /* main thread only */
     u32 gen;
     u8 category, priority, positional, stopping;
     f32 volume, pan, pitch;
-    f32 pos[3];
+    f32 pos[3], vel[3];
     OskAttenuation atten;
-    f32 sent_volume, sent_pan;
+    f32 sent_volume, sent_pan, sent_lpf, sent_pitch;
 } OskGameVoice;
+
+#define OSK_AUDIO_REVERB_MAX_SAMPLES 3072u /* 64 ms @ 48 kHz */
 
 typedef struct OskAudio {
     OskAudioConfig cfg;
@@ -119,10 +122,19 @@ typedef struct OskAudio {
     u64 music_key;
     f32 master, category_volume[OSK_SCAT_COUNT];
     OskAudioListener listener;
+    f32 listener_vel[3];
+    OskAudioReverb reverb_game;
+    OskAudioOcclusionFn occ_fn;
+    void *occ_user;
     u32 rng;
 
     OskMixVoice mix[OSK_AUDIO_VOICES];
     u32 pause_mask; /* mixer */
+    /* mixer-thread lightweight interior reverb delay line (fixed storage, 0 heap alloc) */
+    OskAudioReverb reverb_mix;
+    s16 rev_buf[2][OSK_AUDIO_REVERB_MAX_SAMPLES];
+    s32 rev_lpf[2];
+    u32 rev_pos;
     s16 src[2][OSK_AUDIO_SCRATCH];
     s16 res[2][OSK_AUDIO_MAX_GRAIN];
     s32 acc[2][OSK_AUDIO_MAX_GRAIN];

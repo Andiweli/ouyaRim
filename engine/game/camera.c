@@ -12,7 +12,8 @@ void osk_camera_init(OskCamera *c, const OskGameSettings *s, f32 yaw) {
 }
 
 void osk_camera_basis(const OskCamera *c, f32 forward[3], f32 right[3], f32 up[3]) {
-    f32 sy = sinf(c->yaw), cy = cosf(c->yaw), sp = sinf(c->pitch), cp = cosf(c->pitch);
+    f32 eff_yaw = c->yaw + (c->mode != OSK_CAMERA_FREE && c->vanity_active ? c->vanity_yaw : 0.f);
+    f32 sy = sinf(eff_yaw), cy = cosf(eff_yaw), sp = sinf(c->pitch), cp = cosf(c->pitch);
     f32 f[3] = { sy * cp, cy * cp, sp };
     f32 r[3] = { cy, -sy, 0 }, u[3];
     gm_cross(u, r, f);
@@ -37,9 +38,60 @@ static f32 look_curve(const OskGameSettings *s, f32 v) {
     return v < 0 ? -a : a;
 }
 
+static int has_any_input(const OskGameSettings *s, const OskInput *in) {
+    if (!in) return 0;
+    if (in->buttons || in->pressed) return 1;
+    f32 dz = s ? s->stick_deadzone : 0.2f;
+    return fabsf(in->lx) > dz || fabsf(in->ly) > dz || fabsf(in->rx) > dz || fabsf(in->ry) > dz;
+}
+
+static void vanity_exit(OskCamera *c) {
+    if (!c->vanity_active) return;
+    c->vanity_active = 0;
+    c->vanity_yaw = 0.f;
+    c->mode = (OskCameraMode)c->vanity_saved_mode;
+}
+
+void osk_camera_vanity_reset(OskCamera *c, int restore_mode) {
+    if (!c) return;
+    c->idle_t = 0.f;
+    if (c->vanity_active) {
+        c->vanity_active = 0;
+        c->vanity_yaw = 0.f;
+        if (restore_mode && c->mode != OSK_CAMERA_FREE) c->mode = (OskCameraMode)c->vanity_saved_mode;
+    }
+}
+
+void osk_camera_vanity_tick(OskCamera *c, const OskInput *in, f32 dt) {
+    if (!c || !c->settings || c->mode == OSK_CAMERA_FREE) return;
+    const OskGameSettings *s = c->settings;
+    if (has_any_input(s, in)) {
+        c->idle_t = 0.f;
+        vanity_exit(c);
+        return;
+    }
+    if (!(dt > 0.f) || !(s->vanity_delay > 0.f)) return;
+    c->idle_t += dt;
+    if (!c->vanity_active && c->idle_t >= s->vanity_delay) {
+        c->vanity_saved_mode = (u8)c->mode;
+        c->vanity_active = 1;
+        c->vanity_yaw = 0.f;
+        c->mode = OSK_CAMERA_THIRD;
+    }
+    if (c->vanity_active) {
+        f32 spd = s->vanity_speed > 0.f ? s->vanity_speed : 0.25f;
+        c->vanity_yaw += spd * dt;
+        c->vanity_yaw -= floorf((c->vanity_yaw + GM_PI) / (2.f * GM_PI)) * (2.f * GM_PI);
+    }
+}
+
 void osk_camera_look(OskCamera *c, const OskInput *in, f32 dt) {
     const OskGameSettings *s = c->settings;
     if (!in) return;
+    if (has_any_input(s, in)) {
+        c->idle_t = 0.f;
+        vanity_exit(c);
+    }
     f32 x = look_curve(s, in->rx);
     f32 y = look_curve(s, s->stick_y_down_positive ? -in->ry : in->ry);
     if (s->invert_y) y = -y;
@@ -129,8 +181,11 @@ void osk_camera_frame_view(const OskCamera *c, OskFrameView *v) {
         -f[0], -f[1], -f[2], gm_dot(f, c->pos),
         0,     0,     0,     1,
     };
-    /* the FOV setting is horizontal at 4:3; wider screens keep the vertical FOV (Hor+) */
-    f32 tan_y = tanf(s->fov_4_3 * 0.5f) * 0.75f;
+    /* the FOV setting is horizontal at 4:3; wider screens keep the vertical FOV (Hor+).
+     * Supports separate 1st-person FOV (fov_1st_4_3) and temporary zoom multiplier (fov_mult, e.g. Eagle Eye). */
+    f32 fov_4_3 = (c->mode == OSK_CAMERA_FIRST && s->fov_1st_4_3 > 0.f) ? s->fov_1st_4_3 : s->fov_4_3;
+    if (c->fov_mult > 0.05f && c->fov_mult < 2.0f) fov_4_3 *= c->fov_mult;
+    f32 tan_y = tanf(fov_4_3 * 0.5f) * 0.75f;
     f32 tan_x = tan_y * s->aspect;
     f32 n = s->z_near, far = s->z_far;
     f32 a, b;
@@ -163,11 +218,30 @@ int osk_camera_activate_ray(const OskCamera *c, const OskPlayer *p, const OskCol
     gm_copy(eye, p->pos);
     eye[2] += osk_player_eye_height(p);
     if (c->mode == OSK_CAMERA_THIRD) {
-        /* aim along the crosshair: start where the view ray passes the player's head */
-        f32 rel[3];
+        /* Aim along the crosshair from the plane of the player's head, but clamp the ray origin so it
+         * can never originate inside a wall (either along camera->start or player_eye->start). */
+        f32 rel[3], start[3];
         gm_sub(rel, eye, c->pos);
-        f32 along = gm_maxf(0, gm_dot(rel, fwd));
-        gm_madd(eye, c->pos, fwd, along);
+        f32 along = gm_maxf(0.f, gm_dot(rel, fwd));
+        gm_madd(start, c->pos, fwd, along);
+        OskRayHit wall;
+        if (w && along > 1e-3f && osk_collision_raycast(w, c->pos, fwd, along, &wall)) {
+            f32 safe = gm_maxf(0.f, wall.distance - 0.5f);
+            gm_madd(start, c->pos, fwd, safe);
+        } else if (w) {
+            f32 side[3];
+            gm_sub(side, start, eye);
+            f32 slen = gm_len(side);
+            if (slen > 1e-3f) {
+                f32 sdir[3];
+                gm_scale(sdir, side, 1.f / slen);
+                if (osk_collision_raycast(w, eye, sdir, slen, &wall)) {
+                    f32 safe = gm_maxf(0.f, wall.distance - 0.5f);
+                    gm_madd(start, eye, sdir, safe);
+                }
+            }
+        }
+        gm_copy(eye, start);
     }
     return osk_collision_raycast(w, eye, fwd, reach, hit);
 }

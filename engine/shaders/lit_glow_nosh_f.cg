@@ -1,0 +1,4 @@
+/* Glow-mapped per-vertex-lit fragment without the shadow map (skinned glow materials, lit_skin_v). */
+#define OSK_NO_SHADOW 1
+#define OSK_GLOW 1
+#include "inc_lit_frag.cg"

@@ -270,11 +270,12 @@ static void test_starting_spells_and_race_swap() {
     n = ui->list(list, 32);
     CHECK(count_ui_spells(list, n, OSK_UI_SPELL) == 2 && !has_ui_spell(list, n, SPL_FIREBOLT, OSK_UI_SPELL));
 
-    // New game resets to player base + race
+    // New game resets to player base + race and leaves the voice slot unequipped (no Unrelenting Force at level 1!)
     CHECK(app_magic_learn(SPL_FIREBOLT) == 1);
     app_magic_new_game(RACE_NORD);
     n = ui->list(list, 32);
     CHECK(count_ui_spells(list, n, OSK_UI_SPELL) == 2 && !has_ui_spell(list, n, SPL_FIREBOLT, OSK_UI_SPELL));
+    CHECK(app_magic_state()->shout == nullptr);
 
     app_magic_shutdown();
     osk_pak_unmount_all();
@@ -396,6 +397,7 @@ static void test_fp_magic_hands_and_turning() {
     const f32 R_FF_CHG[3] = {22, 28, -4}, R_FF_RDY[3] = {18, 34, 0}, R_FF_REL[3] = {8, 52, -2};
     const f32 L_SFF_CHG[3] = {-22, 30, 2}, L_SFF_RDY[3] = {-16, 34, 8}, L_SFF_REL[3] = {-10, 40, 12};
     const f32 L_WARD_CHG[3] = {-14, 34, -4}, L_WARD_LOOP[3] = {-8, 42, 2};
+    const f32 L_DUAL_CON[3] = {-5, 42, -4}, R_DUAL_CON[3] = {5, 42, -4};   // converged dmagaimconloop!
     const f32 L_WALK0[3] = {-20, 32, -16}, L_WALK1[3] = {-20, 32, -6}; // +10 units over 8.0 s
 
     add_c("mt_idle", 2.f, L_MT, L_MT, R_MT, R_MT);
@@ -423,6 +425,7 @@ static void test_fp_magic_hands_and_turning() {
     add_c("mlh_equip", 0.5f, L_MT, L_MAG, R_MT, R_MT);
     add_c("mrh_equip", 0.5f, L_MT, L_MT, R_MT, R_MAG);
     add_c("mrh_and_mlh_equip", 0.5f, L_MT, L_MAG, R_MT, R_MAG);
+    add_c("dmagaimconloop", 2.f, L_DUAL_CON, L_DUAL_CON, R_DUAL_CON, R_DUAL_CON);
 
     CHECK(pw.finish());
 
@@ -502,7 +505,7 @@ static void test_fp_magic_hands_and_turning() {
     step_body(20);
     CHECK(osk_body_hand_pos(0, pL) && osk_body_hand_pos(1, pR));
     CHECK_NEAR(pL[2] - bf.eye[2], L_SFF_RDY[2], 0.5f);
-    CHECK_NEAR(pR[2] - bf.eye[2], R_FF_RDY[2], 0.5f);
+    CHECK_NEAR(pR[2] - bf.eye[2], R_FF_CHG[2], 0.5f); /* Aimed FF ready uses cupped chargeloop (Skyrim LE) */
 
     hands[0].state = OSK_BODY_MAG_RELEASE;
     hands[1].state = OSK_BODY_MAG_RELEASE;
@@ -526,6 +529,22 @@ static void test_fp_magic_hands_and_turning() {
     step_body(20);
     CHECK(osk_body_hand_pos(0, pL));
     CHECK_NEAR(pL[2] - bf.eye[2], L_WARD_LOOP[2], 0.5f);
+
+    // 5b. Synchronized Dual-Cast (AIMED_CONC with dual=1): both hands converge to dmagaimconloop!
+    hands[0].kind = OSK_BODY_MAG_AIMED_CONC;
+    hands[0].state = OSK_BODY_MAG_CASTING;
+    hands[0].dual = 1;
+    hands[0].t = 0.6f;
+    hands[1].kind = OSK_BODY_MAG_AIMED_CONC;
+    hands[1].state = OSK_BODY_MAG_CASTING;
+    hands[1].dual = 1;
+    hands[1].t = 0.6f;
+    osk_body_set_magic_state(hands);
+    step_body(20);
+    CHECK(osk_body_hand_pos(0, pL) && osk_body_hand_pos(1, pR));
+    CHECK_NEAR(pL[0] - bf.eye[0], L_DUAL_CON[0], 0.5f);
+    CHECK_NEAR(pR[0] - bf.eye[0], R_DUAL_CON[0], 0.5f);
+    hands[0].dual = hands[1].dual = 0;
 
     // 6. 360-degree Turn & Pitch Stability: camera-space hand coords must be strictly invariant (no vertical flick!)
     hands[0].kind = OSK_BODY_MAG_SELF_CONC;
@@ -627,6 +646,7 @@ static void test_real_skyrim_1p_magic_clips() {
         "mt_idle", "1hm_idle", "h2h_idle", "mlh_idle", "mrh_idle", "dualmagic_idle",
         "mlh_preselfcon", "mlh_selfconcentration", "mrh_preaimedcon", "mrh_aimedconcentration",
         "mlh_selfrelease", "mrh_release", "mlh_equip", "mrh_equip", "mrh_and_mlh_equip",
+        "dmagaimconloop", "dmagaimconcharge", "dmagaimrelease",
     };
     for (const char *c : clips) {
         std::string p = std::string(H1) + c + ".hkx";
@@ -683,9 +703,19 @@ static void test_real_skyrim_1p_magic_clips() {
     CHECK(pL_idle[1] - bf.eye[1] > 25.f && pR_idle[1] - bf.eye[1] > 25.f); // in front of camera
 
     // Cast Healing (Left) + Flames (Right): Healing hand raises significantly higher into view!
+    // Also verify Frame-0 responsiveness (moves on the very first 1/60s step — zero 1-frame dead freeze!).
     hands[0].state = OSK_BODY_MAG_CASTING;
-    hands[0].t = 0.8f;
+    hands[0].t = 0.2f;
     hands[1].state = OSK_BODY_MAG_CASTING;
+    hands[1].t = 0.2f;
+    osk_body_set_magic_state(hands);
+    osk_body_update(&bf, 1.f / 60.f);
+    f32 pL_f0[3]{}, pR_f0[3]{};
+    CHECK(osk_body_hand_pos(0, pL_f0) && osk_body_hand_pos(1, pR_f0));
+    const f32 d0_L = std::hypot(pL_f0[0] - pL_idle[0], std::hypot(pL_f0[1] - pL_idle[1], pL_f0[2] - pL_idle[2]));
+    const f32 d0_R = std::hypot(pR_f0[0] - pR_idle[0], std::hypot(pR_f0[1] - pR_idle[1], pR_f0[2] - pR_idle[2]));
+    CHECK(d0_L > 0.05f || d0_R > 0.05f); // moves on frame 0 (no dead frozen snapshot frame!)
+    hands[0].t = 0.8f;
     hands[1].t = 0.8f;
     osk_body_set_magic_state(hands);
     for (int i = 0; i < 20; i++) osk_body_update(&bf, 1.f / 60.f);
@@ -693,9 +723,27 @@ static void test_real_skyrim_1p_magic_clips() {
     CHECK(osk_body_hand_pos(0, pL_cast) && osk_body_hand_pos(1, pR_cast));
     f32 z_heal_cast = pL_cast[2] - bf.eye[2];
     CHECK(z_heal_cast > z_heal_idle + 5.f); // Healing raises left palm prominently up into camera view!
-    std::printf("real Skyrim 1P magic: 1hm L.z=%.1f -> Healing idle L.z=%.1f -> Healing cast L.z=%.1f, Flames cast R=(%.1f, %.1f, %.1f)\n",
-                (double)z_1hm, (double)z_heal_idle, (double)z_heal_cast,
+    std::printf("real Skyrim 1P magic: 1hm L.z=%.1f -> Healing idle L.z=%.1f -> Healing cast L.z=%.1f (frame0 dL=%.2f dR=%.2f), Flames cast R=(%.1f, %.1f, %.1f)\n",
+                (double)z_1hm, (double)z_heal_idle, (double)z_heal_cast, (double)d0_L, (double)d0_R,
                 (double)(pR_cast[0] - bf.eye[0]), (double)(pR_cast[1] - bf.eye[1]), (double)(pR_cast[2] - bf.eye[2]));
+
+    // Dual-cast Flames (real dmagaimconloop): hands converge closer together than idle!
+    hands[0].kind = hands[1].kind = OSK_BODY_MAG_AIMED_CONC;
+    hands[0].state = hands[1].state = OSK_BODY_MAG_CASTING;
+    hands[0].dual = hands[1].dual = 1;
+    hands[0].t = hands[1].t = 0.8f;
+    osk_body_set_magic_state(hands);
+    for (int i = 0; i < 20; i++) osk_body_update(&bf, 1.f / 60.f);
+    f32 pL_dual[3]{}, pR_dual[3]{};
+    CHECK(osk_body_hand_pos(0, pL_dual) && osk_body_hand_pos(1, pR_dual));
+    f32 sep_idle = std::fabs(pR_idle[0] - pL_idle[0]);
+    f32 sep_dual = std::fabs(pR_dual[0] - pL_dual[0]);
+    CHECK(sep_dual < sep_idle - 3.f);
+    std::printf("real Skyrim 1P dual-cast: idle hand sep=%.1f -> dmagaimconloop sep=%.1f\n", (double)sep_idle, (double)sep_dual);
+    hands[0].dual = hands[1].dual = 0;
+    hands[0].kind = OSK_BODY_MAG_SELF_CONC;
+    osk_body_set_magic_state(hands);
+    for (int i = 0; i < 20; i++) osk_body_update(&bf, 1.f / 60.f);
 
     // 360-degree yaw + pitch turn check on real Skyrim clips
     OskGameSettings gs{};
@@ -748,6 +796,304 @@ static void test_dragon_breath_art_time() {
     CHECK(std::fabs(osk_art_eval_time(&plain, 5.0f, -1.f) - 1.0f) < 1e-5f);
 }
 
+static struct {
+    u32 last_ab;
+    int last_added;
+    int cb_count;
+    char last_notice[96];
+} g_ab_cb;
+
+static void on_ab_cb(u32 spell, int added) {
+    g_ab_cb.last_ab = spell;
+    g_ab_cb.last_added = added;
+    g_ab_cb.cb_count++;
+}
+
+static void on_notice_cb(const char *msg) {
+    if (msg) std::snprintf(g_ab_cb.last_notice, sizeof g_ab_cb.last_notice, "%s", msg);
+}
+
+static void test_dynamic_abilities_powers_save_and_cost() {
+    enum : u32 {
+        NPC_PLAYER = 0x00000007u,
+        RACE_NORD = 0x00013746u,
+        RACE_BRETON = 0x00013741u,
+        SPL_FLAMES = 0x00012FCDu,
+        SPL_HEALING = 0x00012FCCu,
+        SPL_FIREBOLT = 0x00012FD0u,
+        SPL_NORD_RESIST_FROST = 0x000AA020u,
+        SPL_NORD_BATTLE_CRY = 0x000E40C4u,
+        SPL_LORD_STONE = 0x000E5F58u,       // Standing Stone ability (+25% magic resist)
+        SPL_WARRIOR_STONE = 0x000E5F4Cu,    // Standing Stone ability (+50 DamageResist AV 39)
+        SPL_SHADOW_POWER = 0x000E5F5Du,     // Standing Stone power (equippable in voice slot)
+        SPL_LESSER_POWER = 0x000E5F5Eu,     // Lesser power
+        SPL_DISEASE_ATAXIA = 0x000B877Eu,   // Disease ability
+        SPL_CURE_DISEASE = 0x000EE5C3u,     // Cure Disease spell
+        MGEF_FLAMES = 0x00012F03u,
+        MGEF_HEALING = 0x00012F04u,
+        MGEF_FIREBOLT = 0x00012F05u,
+        MGEF_RESIST_FROST = 0x00012F0Au,
+        MGEF_RESIST_MAG = 0x00012F0Bu,
+        MGEF_ARMOR_BONUS = 0x00012F0Du,
+        MGEF_BATTLE_CRY = 0x00012F0Cu,
+        MGEF_INVIS = 0x00012F0Eu,
+        MGEF_DISEASE = 0x00012F0Fu,
+        MGEF_CURE_DISEASE = 0x00012F10u,
+    };
+
+    Bytes mgefs = group(
+        label_tag("MGEF"), 0,
+        cat({mgef_rec(MGEF_FLAMES, "FireDamageConcAimed", "Fire Damage", OSK_MGEF_F_HOSTILE | OSK_MGEF_F_DETRIMENTAL,
+                      1.5f, 20, 41, OSK_MGEF_ARCH_VALUE_MOD, 24, OSK_CAST_CONCENTRATION, OSK_DELIVERY_AIMED),
+             mgef_rec(MGEF_HEALING, "RestoreHealthConcSelf", "Restore Health", 0, 1.2f, 22, -1,
+                      OSK_MGEF_ARCH_VALUE_MOD, 24, OSK_CAST_CONCENTRATION, OSK_DELIVERY_SELF),
+             mgef_rec(MGEF_FIREBOLT, "FireDamageFFAimed", "Fire Damage", OSK_MGEF_F_HOSTILE | OSK_MGEF_F_DETRIMENTAL,
+                      1.5f, 20, 41, OSK_MGEF_ARCH_VALUE_MOD, 24, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED),
+             mgef_rec(MGEF_RESIST_FROST, "AbResistFrost", "Resist Frost", 0, 0.f, -1, -1,
+                      OSK_MGEF_ARCH_VALUE_MOD, 43, OSK_CAST_CONSTANT, OSK_DELIVERY_SELF),
+             mgef_rec(MGEF_RESIST_MAG, "AbResistMagic", "Resist Magic", 0, 0.f, -1, -1,
+                      OSK_MGEF_ARCH_VALUE_MOD, 44, OSK_CAST_CONSTANT, OSK_DELIVERY_SELF),
+             mgef_rec(MGEF_ARMOR_BONUS, "AbDamageResist", "Armor Bonus", 0, 0.f, -1, -1,
+                      OSK_MGEF_ARCH_VALUE_MOD, 39, OSK_CAST_CONSTANT, OSK_DELIVERY_SELF),
+             mgef_rec(MGEF_BATTLE_CRY, "NordBattleCry", "Battle Cry", OSK_MGEF_F_HOSTILE, 0.f, -1, -1,
+                      OSK_MGEF_ARCH_DEMORALIZE, -1, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF),
+             mgef_rec(MGEF_INVIS, "InvisSelf", "Invisibility", 0, 0.f, 21, -1,
+                      OSK_MGEF_ARCH_INVISIBILITY, -1, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF),
+             mgef_rec(MGEF_DISEASE, "AtaxiaEffect", "Ataxia", OSK_MGEF_F_DETRIMENTAL, 0.f, -1, -1,
+                      OSK_MGEF_ARCH_VALUE_MOD, 13, OSK_CAST_CONSTANT, OSK_DELIVERY_SELF),
+             mgef_rec(MGEF_CURE_DISEASE, "CureDiseaseSelf", "Cure Disease", 0, 0.f, 22, -1,
+                      OSK_MGEF_ARCH_CURE_DISEASE, -1, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF)}));
+
+    Bytes spels = group(
+        label_tag("SPEL"), 0,
+        cat({spel_rec(SPL_FLAMES, "Flames", "Flames", 14, OSK_SPEL_SPELL, 0.f, OSK_CAST_CONCENTRATION, OSK_DELIVERY_AIMED,
+                      OSK_EQUP_EITHER_HAND, MGEF_FLAMES, 8.f, 0),
+             spel_rec(SPL_HEALING, "Healing", "Healing", 12, OSK_SPEL_SPELL, 0.f, OSK_CAST_CONCENTRATION, OSK_DELIVERY_SELF,
+                      OSK_EQUP_EITHER_HAND, MGEF_HEALING, 10.f, 0),
+             spel_rec(SPL_FIREBOLT, "Firebolt", "Firebolt", 40, OSK_SPEL_SPELL, 0.f, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED,
+                      OSK_EQUP_EITHER_HAND, MGEF_FIREBOLT, 25.f, 0),
+             spel_rec(SPL_NORD_RESIST_FROST, "AbNordResistFrost", "Resist Frost", 0, OSK_SPEL_ABILITY, 0.f, OSK_CAST_CONSTANT,
+                      OSK_DELIVERY_SELF, 0, MGEF_RESIST_FROST, 50.f, 0),
+             spel_rec(SPL_NORD_BATTLE_CRY, "RaceNordBattleCry", "Battle Cry", 0, OSK_SPEL_POWER, 0.f, OSK_CAST_FIRE_AND_FORGET,
+                      OSK_DELIVERY_SELF, OSK_EQUP_VOICE, MGEF_BATTLE_CRY, 99.f, 30),
+             spel_rec(SPL_LORD_STONE, "doomLordAbility", "The Lord Stone", 0, OSK_SPEL_ABILITY, 0.f, OSK_CAST_CONSTANT,
+                      OSK_DELIVERY_SELF, 0, MGEF_RESIST_MAG, 25.f, 0),
+             spel_rec(SPL_WARRIOR_STONE, "doomWarriorAbility", "The Warrior Stone", 0, OSK_SPEL_ABILITY, 0.f, OSK_CAST_CONSTANT,
+                      OSK_DELIVERY_SELF, 0, MGEF_ARMOR_BONUS, 50.f, 0),
+             spel_rec(SPL_SHADOW_POWER, "doomShadowPower", "The Shadow Stone", 0, OSK_SPEL_POWER, 0.f, OSK_CAST_FIRE_AND_FORGET,
+                      OSK_DELIVERY_SELF, OSK_EQUP_VOICE, MGEF_INVIS, 1.f, 60),
+             spel_rec(SPL_LESSER_POWER, "LesserPowerTest", "Night Eye", 0, OSK_SPEL_LESSER_POWER, 0.f, OSK_CAST_FIRE_AND_FORGET,
+                      OSK_DELIVERY_SELF, OSK_EQUP_VOICE, MGEF_INVIS, 1.f, 30),
+             spel_rec(SPL_DISEASE_ATAXIA, "DiseaseAtaxia", "Ataxia", 0, OSK_SPEL_DISEASE, 0.f, OSK_CAST_CONSTANT,
+                      OSK_DELIVERY_SELF, 0, MGEF_DISEASE, 25.f, 0),
+             spel_rec(SPL_CURE_DISEASE, "CureDiseaseSpell", "Cure Disease", 10, OSK_SPEL_SPELL, 0.f, OSK_CAST_FIRE_AND_FORGET,
+                      OSK_DELIVERY_SELF, OSK_EQUP_EITHER_HAND, MGEF_CURE_DISEASE, 1.f, 0)}));
+
+    Bytes npcs = group(label_tag("NPC_"), 0, npc_rec(NPC_PLAYER, "Player", RACE_NORD, {SPL_FLAMES, SPL_HEALING}));
+    Bytes races = group(label_tag("RACE"), 0,
+                        cat({race_rec(RACE_NORD, "NordRace", "Nord", {SPL_NORD_BATTLE_CRY, SPL_NORD_RESIST_FROST}),
+                             race_rec(RACE_BRETON, "BretonRace", "Breton", {})}));
+
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), mgefs, spels, npcs, races});
+    std::string pak_path = tmp_path("abilities_powers.osk");
+
+    esm::LoadOrder lo;
+    std::string err;
+    CHECK(lo.add_bytes("magic_ap.esm", plugin, &err));
+    CHECK(lo.build(&err));
+    rec::Options ropt{};
+    rec::Result rres;
+    CHECK(rec::convert_records(lo, nullptr, ropt, rres, &err));
+
+    PakWriter pw;
+    CHECK(pw.open(pak_path));
+    for (const auto &p : rres.payloads) pw.add(p.key, p.type, p.bytes.data(), p.bytes.size());
+    CHECK(pw.finish());
+
+    osk_pak_unmount_all();
+    OskPak *pak = osk_pak_mount(pak_path.c_str());
+    CHECK(pak != nullptr);
+
+    OskActorValues av{};
+    av.base[OSK_AV_HEALTH] = av.cur[OSK_AV_HEALTH] = 100.f;
+    av.base[OSK_AV_MAGICKA] = av.cur[OSK_AV_MAGICKA] = 100.f;
+    av.base[OSK_AV_STAMINA] = av.cur[OSK_AV_STAMINA] = 100.f;
+
+    std::memset(&g_ab_cb, 0, sizeof g_ab_cb);
+    AppMagicInit mi{};
+    mi.player_av = &av;
+    mi.player_race = RACE_NORD;
+    mi.on_ability_changed = on_ab_cb;
+    mi.on_notice = on_notice_cb;
+    app_magic_init(&mi);
+
+    const OskUiMagic *ui = osk_app_ui_magic();
+    OskUiSpell list[64];
+
+    // 1. Dynamic Ability learning (Standing Stones) -> deduplicated, recomputes passive resist & AV bonus, fires callback
+    CHECK(app_magic_has_ability(SPL_NORD_RESIST_FROST) == 1);
+    CHECK(app_magic_has_ability(SPL_LORD_STONE) == 0);
+    CHECK_NEAR(app_magic_player_resist()[OSK_MAGIC_RES_MAGIC], 0.f, 1e-3f);
+
+    CHECK(app_magic_learn(SPL_LORD_STONE) == 1);
+    CHECK(app_magic_learn(SPL_LORD_STONE) == 0); // deduplicated
+    CHECK(app_magic_has_ability(SPL_LORD_STONE) == 1);
+    CHECK(g_ab_cb.cb_count == 1 && g_ab_cb.last_ab == SPL_LORD_STONE && g_ab_cb.last_added == 1);
+    CHECK_NEAR(app_magic_player_resist()[OSK_MAGIC_RES_MAGIC], 25.f, 1e-3f);
+    CHECK_NEAR(app_magic_player_resist()[OSK_MAGIC_RES_FROST], 50.f, 1e-3f);
+
+    CHECK(app_magic_learn(SPL_WARRIOR_STONE) == 1);
+    CHECK_NEAR(app_magic_av_bonus(0, 39), 50.f, 1e-3f);
+    u32 abs[32];
+    u32 ab_n = app_magic_abilities(abs, 32);
+    CHECK(ab_n == 3);
+
+    // Dynamic abilities survive race swap!
+    app_magic_set_race(RACE_BRETON);
+    CHECK(app_magic_has_ability(SPL_NORD_RESIST_FROST) == 0);
+    CHECK(app_magic_has_ability(SPL_LORD_STONE) == 1);
+    CHECK(app_magic_has_ability(SPL_WARRIOR_STONE) == 1);
+    CHECK_NEAR(app_magic_player_resist()[OSK_MAGIC_RES_MAGIC], 25.f, 1e-3f);
+    app_magic_set_race(RACE_NORD);
+    CHECK(app_magic_has_ability(SPL_NORD_RESIST_FROST) == 1);
+    CHECK(app_magic_has_ability(SPL_LORD_STONE) == 1);
+
+    // 2. Dynamic Power & Lesser Power learning + voice-slot equip + unlearn unequip
+    CHECK(app_magic_learn(SPL_SHADOW_POWER) == 1);
+    CHECK(app_magic_learn(SPL_SHADOW_POWER) == 0); // deduplicated
+    CHECK(app_magic_learn(SPL_LESSER_POWER) == 1);
+    CHECK(app_magic_has_power(SPL_SHADOW_POWER) == 1);
+    CHECK(app_magic_has_power(SPL_LESSER_POWER) == 1);
+    ui->select(SPL_SHADOW_POWER, 0); // equip power into voice slot
+    CHECK(app_magic_state()->shout != nullptr && app_magic_state()->shout->form_id == SPL_SHADOW_POWER);
+
+    u32 n = ui->list(list, 64);
+    CHECK(has_ui_spell(list, n, SPL_LORD_STONE, OSK_UI_ACTIVE));
+    CHECK(has_ui_spell(list, n, SPL_WARRIOR_STONE, OSK_UI_ACTIVE));
+    CHECK(has_ui_spell(list, n, SPL_SHADOW_POWER, OSK_UI_POWER));
+    CHECK(has_ui_spell(list, n, SPL_LESSER_POWER, OSK_UI_POWER));
+
+    // 3. Save / Load persistence (ABLP + MAGC chunks)
+    static u8 save_buf[64 * 1024];
+    OskSaveWriter w;
+    osk_save_writer_init(&w, save_buf, sizeof save_buf);
+    app_magic_save(&w);
+    OskSaveMeta meta{};
+    meta.label = "Test";
+    u32 save_sz = osk_save_finish(&w, &meta);
+    CHECK(save_sz > 0);
+
+    // Wipe via new_game, confirm dynamic abilities & powers are gone
+    app_magic_new_game(RACE_NORD);
+    CHECK(app_magic_has_ability(SPL_LORD_STONE) == 0);
+    CHECK(app_magic_has_ability(SPL_WARRIOR_STONE) == 0);
+    CHECK(app_magic_has_power(SPL_SHADOW_POWER) == 0);
+    CHECK_NEAR(app_magic_player_resist()[OSK_MAGIC_RES_MAGIC], 0.f, 1e-3f);
+
+    // Load save -> dynamic abilities, powers, resistances, AND equipped power in voice slot are restored!
+    OskSaveImage img{};
+    CHECK(osk_save_parse(save_buf, save_sz, &img) == OSK_OK);
+    app_magic_load(&img);
+    CHECK(app_magic_has_ability(SPL_LORD_STONE) == 1);
+    CHECK(app_magic_has_ability(SPL_WARRIOR_STONE) == 1);
+    CHECK(app_magic_has_power(SPL_SHADOW_POWER) == 1);
+    CHECK(app_magic_has_power(SPL_LESSER_POWER) == 1);
+    CHECK_NEAR(app_magic_player_resist()[OSK_MAGIC_RES_MAGIC], 25.f, 1e-3f);
+    CHECK_NEAR(app_magic_av_bonus(0, 39), 50.f, 1e-3f);
+    CHECK(app_magic_state()->shout != nullptr && app_magic_state()->shout->form_id == SPL_SHADOW_POWER);
+
+    // Unlearn dynamic ability -> removes it, recomputes resist, notifies callback
+    CHECK(app_magic_unlearn(SPL_LORD_STONE) == 1);
+    CHECK(app_magic_has_ability(SPL_LORD_STONE) == 0);
+    CHECK_NEAR(app_magic_player_resist()[OSK_MAGIC_RES_MAGIC], 0.f, 1e-3f);
+    CHECK(g_ab_cb.last_ab == SPL_LORD_STONE && g_ab_cb.last_added == 0);
+
+    // Unlearn equipped dynamic power -> unequips voice slot cleanly
+    CHECK(app_magic_unlearn(SPL_SHADOW_POWER) == 1);
+    CHECK(app_magic_has_power(SPL_SHADOW_POWER) == 0);
+    CHECK(app_magic_state()->shout == nullptr || app_magic_state()->shout->form_id != SPL_SHADOW_POWER);
+
+    // 4. Fortify <School> cost reduction (displayed in spell_list() AND live casting magicka consumption)
+    CHECK(app_magic_learn(SPL_FIREBOLT) == 1);
+    ui->select(SPL_FIREBOLT, 0); // equip Firebolt in right hand
+
+    auto find_cost = [&](u32 form) -> f32 {
+        u32 cnt = ui->list(list, 64);
+        for (u32 i = 0; i < cnt; i++)
+            if (list[i].form == form && list[i].kind == OSK_UI_SPELL) return list[i].cost;
+        return -1.f;
+    };
+
+    const f32 cost_0 = find_cost(SPL_FIREBOLT);
+    CHECK(cost_0 > 20.f);
+
+    // Push 50% Fortify Destruction via AppMagicFrame (index 2 = Destruction)
+    AppMagicFrame mf{};
+    mf.dt = 1.f / 60.f;
+    mf.controllable = 1;
+    mf.ready = 1;
+    mf.fwd[1] = 1.f;
+    mf.right[0] = 1.f;
+    mf.school_cost_pct[2] = 50.f;
+    app_magic_pre_body(&mf);
+
+    const f32 cost_50 = find_cost(SPL_FIREBOLT);
+    CHECK_NEAR(cost_50, cost_0 * 0.5f, 0.25f);
+
+    // Cast Firebolt at 50% Fortify Destruction: drains ~cost_50 magicka (NOT cost_0!)
+    OskGameSettings gs{};
+    osk_game_settings_defaults(&gs);
+    av.cur[OSK_AV_MAGICKA] = 100.f;
+    OskInput in_press{}, in_rel{};
+    in_press.buttons = gs.btn_attack;
+    in_press.pressed = gs.btn_attack;
+    app_magic_filter_input(&in_press, &gs, mf.dt, 1, 0);
+    app_magic_pre_body(&mf); // enters CHARGING -> READY (charge_time == 0)
+    app_magic_filter_input(&in_rel, &gs, mf.dt, 1, 0);
+    app_magic_pre_body(&mf); // releases Firebolt!
+    const f32 drained_50 = 100.f - av.cur[OSK_AV_MAGICKA];
+    CHECK_NEAR(drained_50, cost_50, 0.5f);
+
+    // Push 120% Fortify Destruction (capped at 100% -> 0 cost free casting!)
+    mf.school_cost_pct[2] = 120.f;
+    for (int k = 0; k < 20; k++) { // let RELEASE recovery (0.22s) finish
+        app_magic_filter_input(&in_rel, &gs, mf.dt, 1, 0);
+        app_magic_pre_body(&mf);
+    }
+    CHECK_NEAR(find_cost(SPL_FIREBOLT), 0.f, 1e-4f);
+
+    av.cur[OSK_AV_MAGICKA] = 100.f;
+    in_press.buttons = gs.btn_attack;
+    in_press.pressed = gs.btn_attack;
+    app_magic_filter_input(&in_press, &gs, mf.dt, 1, 0);
+    app_magic_pre_body(&mf);
+    app_magic_filter_input(&in_rel, &gs, mf.dt, 1, 0);
+    app_magic_pre_body(&mf);
+    CHECK_NEAR(av.cur[OSK_AV_MAGICKA], 100.f, 1e-3f); // 0 magicka consumed!
+
+    // 5. Disease + Cure Disease special effect
+    CHECK(app_magic_learn(SPL_DISEASE_ATAXIA) == 1);
+    CHECK(app_magic_has_ability(SPL_DISEASE_ATAXIA) == 1);
+    CHECK(app_magic_learn(SPL_CURE_DISEASE) == 1);
+    ui->select(SPL_CURE_DISEASE, 0);
+    for (int k = 0; k < 20; k++) {
+        app_magic_filter_input(&in_rel, &gs, mf.dt, 1, 0);
+        app_magic_pre_body(&mf);
+    }
+    in_press.buttons = gs.btn_attack;
+    in_press.pressed = gs.btn_attack;
+    app_magic_filter_input(&in_press, &gs, mf.dt, 1, 0);
+    app_magic_pre_body(&mf);
+    app_magic_filter_input(&in_rel, &gs, mf.dt, 1, 0);
+    app_magic_pre_body(&mf);
+    CHECK(app_magic_has_ability(SPL_DISEASE_ATAXIA) == 0);
+    CHECK(std::strcmp(g_ab_cb.last_notice, "All diseases cured.") == 0);
+
+    app_magic_shutdown();
+    osk_pak_unmount_all();
+    std::remove(pak_path.c_str());
+}
+
 int main() {
     static u8 frame_buf[512 * 1024];
     osk_frame_init(frame_buf, sizeof frame_buf);
@@ -755,6 +1101,7 @@ int main() {
     test_fp_magic_hands_and_turning();
     test_real_skyrim_1p_magic_clips();
     test_dragon_breath_art_time();
+    test_dynamic_abilities_powers_save_and_cost();
     std::printf("test_magic_hands: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -29,7 +29,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
-#define GFX_MAX_PROGRAMS 1024  /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh/inst/skin twins (10-bit sort_prog = 0..1023) */
+#define GFX_MAX_PROGRAMS 2048  /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh/inst/skin twins (11-bit sort_prog = 0..2047) */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -271,6 +271,7 @@ typedef struct GfxExtraStats {
     s32 flip_late_us;
     f32 gov_budget_ms;
     u32 shadow_draws, shadow_tris, shadow_us;
+    u32 fp_draws, decal_draws, precip_draws; /* 1st-person isolation switches, dynamic decal draws, rain/snow draws */
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 int gfx_flip_late_take(void);
@@ -432,6 +433,14 @@ u32 gfx_sky_sun_draw(const OskFrameView *view, const GfxSubDraw **out, const f32
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
 /* This frame's stars and moons (after the dome, before the clouds): 3x4 world i * 12 goes with draw i. */
 u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **worlds);
+
+/* gfx_weather.c: grass wind row (OSK_F_GRASS_WIND) of the frame block, and this frame's precipitation draw (0 = none). */
+void gfx_weather_grass_wind(f32 out[4], f32 time_seconds);
+u32 gfx_weather_precip_draw(const OskFrameView *view, const GfxSubDraw **out);
+/* gfx_decal.c: this frame's decal draws (camera-relative, no world matrix); count returned. */
+u32 gfx_decal_draws(const OskFrameView *view, const GfxSubDraw **out);
+/* gfx_gxm.c: main-scene viewport with depth range [0, zscale] (1 = normal, 0.1 = 1st-person isolation). */
+void gfx_viewport_depth(f32 zscale);
 
 /* ---- Global state ----------------------------------------------------------------------------- */
 typedef struct GfxState {

@@ -1,6 +1,7 @@
 /* Audio runtime: codec-independent maths, streaming ring, and the whole mixer driven synchronously
  * (threaded = 0) plus one threaded smoke run. */
 #include "audio/audio.h"
+#include "audio/soundscape.h"
 #include "audio/mix.h"
 #include "audio/stream_ring.h"
 #include "audio_fixture.h"
@@ -447,6 +448,48 @@ static void test_threaded(const char *pak)
     osk_audio_shutdown();
 }
 
+static f32 test_occ_cb(void *u, const f32 l[3], const f32 e[3])
+{
+    (void)l; (void)e;
+    return *(const f32 *)u;
+}
+
+static void test_parity_spatial_reverb_doppler(void)
+{
+    /* Doppler pitch: approaching > 1.0, receding < 1.0, stationary == 1.0 */
+    const f32 lp[3] = { 0, 0, 0 }, ep[3] = { 1000, 0, 0 };
+    const f32 zero[3] = { 0, 0, 0 };
+    const f32 toward[3] = { -4000, 0, 0 }, away[3] = { 4000, 0, 0 };
+    CHECK(fabsf(osk_audio_doppler_pitch(lp, zero, ep, zero, 1.0f) - 1.0f) < 1e-4f);
+    CHECK(osk_audio_doppler_pitch(lp, zero, ep, toward, 1.0f) > 1.15f);
+    CHECK(osk_audio_doppler_pitch(lp, zero, ep, away, 1.0f) < 0.88f);
+    /* Occlusion gain & low-pass smoothing */
+    CHECK(fabsf(osk_audio_occlusion_gain(0.0f) - 1.0f) < 1e-4f);
+    CHECK(osk_audio_occlusion_gain(1.0f) < 0.4f);
+    CHECK(fabsf(osk_audio_occlusion_lpf(0.0f) - 1.0f) < 1e-4f);
+    CHECK(osk_audio_occlusion_lpf(1.0f) < 0.2f);
+    /* Heavy / Light / Bare armor footstep names */
+    CHECK(strcmp(osk_soundscape_armor_footstep_name(OSK_FOOT_HEAVY, 0), "FSTArmorHeavyWalk") == 0);
+    CHECK(strcmp(osk_soundscape_armor_footstep_name(OSK_FOOT_HEAVY, 1), "FSTArmorHeavyRun") == 0);
+    CHECK(strcmp(osk_soundscape_armor_footstep_name(OSK_FOOT_LIGHT, 2), "FSTArmorLightSneak") == 0);
+    CHECK(osk_soundscape_armor_footstep_name(OSK_FOOT_BARE, 0) == NULL);
+    /* Runtime reverb & occlusion hooks */
+    OskAudioConfig cfg = { 0 };
+    cfg.threaded = 0;
+    CHECK(osk_audio_init(&cfg) == OSK_OK);
+    OskAudioReverb r = { 0.3f, 0.5f, 0.4f, 30.0f }, got = { 0 };
+    osk_audio_set_reverb(&r);
+    osk_audio_get_reverb(&got);
+    CHECK(fabsf(got.wet - 0.3f) < 1e-4f && fabsf(got.decay - 0.5f) < 1e-4f);
+    f32 occ_val = 0.8f;
+    osk_audio_set_occlusion_fn(test_occ_cb, &occ_val);
+    osk_audio_set_listener_velocity(away);
+    osk_audio_render(g_out, 512);
+    osk_audio_set_occlusion_fn(NULL, NULL);
+    osk_audio_set_reverb(NULL);
+    osk_audio_shutdown();
+}
+
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -461,6 +504,7 @@ int main(void)
     test_stream_matches_resident(pak);
     test_voices_music_descriptors(pak);
     test_threaded(pak);
+    test_parity_spatial_reverb_doppler();
     remove(pak);
     printf("audio runtime: ok\n");
     return 0;

@@ -128,7 +128,7 @@ static OskHudList s_rm_list;
 static struct {
     int open, art, tour, tour_done;
     f32 t, dt_sum, dt_max;
-    u32 frames, step, shots;
+    u32 frames, step, shots, drain_buttons;
     f32 next;
 } RM;
 
@@ -357,8 +357,9 @@ static int rm_frame(const OskInput *in, f32 dt) {
         osk_app_race_menu_camera(0);
         osk_app_race_menu_closed();
         RM.open = 0;
+        RM.drain_buttons = in ? in->buttons : 0u; /* swallow closing press/hold until physically released */
         if (RM.tour) RM.tour = 0, RM.tour_done = 1; /* counts as a finished benchmark (run_done.txt, autoexit) */
-        return 0;
+        return 1; /* keep input zeroed on the close frame so START/CROSS/SQUARE never leak into gameplay */
     }
     osk_app_race_menu_camera(1);
     return 1;
@@ -425,6 +426,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->map_heading = F->map_heading;
     c->map_world = F->map_world;
     c->no_travel = F->interior ? "You cannot fast travel from this location."
+                   : osk_app_overencumbered() ? "You cannot fast travel while over-encumbered."
                    : osk_app_combat_info()->in_combat ? "You cannot fast travel when enemies are nearby." : NULL;
     c->hour = F->hour;
     c->day = F->day;
@@ -448,6 +450,10 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     memcpy(c->av, ci->av, sizeof c->av);
     memcpy(c->av_max, ci->av_max, sizeof c->av_max);
     c->io_busy = osk_save_io_busy() || S.pending_slot >= 0 || S.pending_save >= 0;
+    c->dragon_souls = osk_app_dragon_souls();
+    c->player_race = osk_app_player_race();
+    c->in_faction = osk_app_player_in_faction;
+    c->get_av = osk_app_player_get_av;
 }
 
 static void apply_settings(void) {
@@ -455,7 +461,10 @@ static void apply_settings(void) {
     OskAppOptions o = {.timescale = st->timescale, .invert_y = st->invert_y, .music_volume = st->music_volume, .effects_volume = st->effects_volume,
                        .voice_volume = st->voice_volume, .master_volume = file_present("ux0:data/opensk/mute.txt") ? 0.f : st->master_volume, .look = st->look, .hud_opacity = st->hud_opacity,
                        .difficulty = st->difficulty, .crosshair = st->crosshair, .floating_markers = st->floating_markers,
-                       .hud_scale = st->hud_scale, .subtitle_scale = st->subtitle_scale};
+                       .hud_scale = st->hud_scale, .subtitle_scale = st->subtitle_scale,
+                       .autosave_rest = st->autosave_rest, .autosave_wait = st->autosave_wait,
+                       .autosave_travel = st->autosave_travel, .autosave_character = st->autosave_character,
+                       .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object};
     osk_app_apply_options(&o);
 }
 
@@ -541,24 +550,28 @@ static void ui_item_acquired(void *u, u32 form, s32 count, u32 ref, int stolen) 
     osk_app_item_acquired(form, count, ref, stolen);
 }
 
-static int open_train(u32 npc) {
+static int open_train(u32 ref, u32 npc) {
     OskRecNpc n;
     OskRecClas k;
     if (!ui_row("NPC_", npc, &n, sizeof n) || !ui_row("CLAS", n.klass, &k, sizeof k) || k.teaches < 0 || k.teaches >= OSK_SKILL_COUNT || !k.max_training) return 0;
-    osk_ui_open_train(k.teaches, k.max_training, app_skills_name(k.teaches));
+    osk_ui_open_train_npc(k.teaches, k.max_training, app_skills_name(k.teaches), ref, npc);
     return 1;
 }
 
 /* A menu with somebody: 1 = opened. */
 static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
     if (menu == OSK_QMENU_CARRY) return osk_ui_open_container(ref, npc, OSK_CONT_KIND_CORPSE, 0, name, 0.f);
-    if (menu == OSK_QMENU_TRAIN) return open_train(npc);
+    if (menu == OSK_QMENU_TRAIN) return open_train(ref, npc);
     if (menu != OSK_QMENU_BARTER) return 0;
     const OskRecLookup *t = ui_tab("VEND");
+    OskRecNpc nr;
+    const OskCgLook *look = osk_app_player_look();
+    const int p_fem = look ? (look->female != 0) : 0;
+    const int m_fem = ui_row("NPC_", npc, &nr, sizeof nr) ? ((nr.acbs_flags & 1u) != 0) : 0;
     for (u32 i = 0; t && i < t->hdr.count; i++) { /* the faction that makes them a merchant */
         OskRecVend v;
         if (!osk_quest_in_faction(osk_quest_app_sys(), ref, t->keys[i]) || !osk_rec_lookup_row_at(t, i, &v, sizeof v) || !v.base) continue;
-        const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name};
+        const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name, (u8)(p_fem != m_fem), 0, {0, 0}};
         return osk_ui_open_barter(&b);
     }
     OSK_LOGW("menu: %08x has nothing to sell", (unsigned)ref);
@@ -1472,6 +1485,11 @@ int main(void) {
             if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
         }
 
+        if (RM.drain_buttons) {
+            RM.drain_buttons &= in.buttons;
+            in.buttons &= ~RM.drain_buttons;
+            in.pressed &= ~RM.drain_buttons;
+        }
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() &&
             F && F->transition == OSK_APP_TRANSITION_NONE && !route_owns_input);
@@ -1594,6 +1612,8 @@ int main(void) {
         if (!osk_app_is_paused()) {
             osk_ui_map_update(F->player_pos, F->location_form, (int)F->interior);
             S.played = 1;
+        } else if (osk_ui_active()) {
+            osk_app_menu_tick(dt);
         }
 
         OSK_ZONE_BEGIN("gfx");
@@ -1617,6 +1637,19 @@ int main(void) {
         osk_gfx_set_sky_clouds(seen->sky_clouds, seen->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_sky_night(&seen->sky_night);                  /* stars, moons (with stars.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
+        {
+            const OskGfxWeather gw = {{seen->weather_wind_dir[0], seen->weather_wind_dir[1]}, seen->weather_wind_speed,
+                                      map ? 0.f : seen->weather_rain, map ? 0.f : seen->weather_snow, seen->weather_cover};
+            osk_gfx_set_weather(&gw);
+        }
+        if (F->decal_clear) osk_gfx_decal_clear();
+        for (u32 di = 0; di < F->decal_add_count; di++) {
+            const OskAppDecal *ad = &F->decal_adds[di];
+            const OskGfxDecal gd = {{ad->pos[0], ad->pos[1], ad->pos[2]}, {ad->normal[0], ad->normal[1], ad->normal[2]},
+                                    ad->size, ad->angle, {ad->color[0], ad->color[1], ad->color[2], ad->color[3]}, 0, ad->life};
+            osk_gfx_decal_add(&gd);
+        }
+        osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
         const OskFrameView *mvw;
         OskDrawList *ml;
         if (s_under_local) osk_gfx_ui_quad(s_under_local, 0.f, 0.f, 960.f, 544.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);

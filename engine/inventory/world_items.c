@@ -246,9 +246,11 @@ s32 osk_witems_drop(u32 idx, s32 count) {
     OskInvStack s = inv->s[idx];
     if (s.flags & OSK_INVF_QUEST) return 0;
     if (count > s.count) count = s.count;
+    const u16 drop_flags = (u16)(s.flags & OSK_INVF_STOLEN);
     OskDroppedItem *d = NULL;
-    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX && !d; i++) /* merge with a pile of the same item right here */
-        if (W.drop[i].used && W.drop[i].form == s.form && W.drop[i].world == world && W.drop[i].cell == cell &&
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX && !d; i++) /* merge with a pile of the same item & stolen flag right here */
+        if (W.drop[i].used && W.drop[i].form == s.form && W.drop[i].flags == drop_flags &&
+            W.drop[i].world == world && W.drop[i].cell == cell &&
             fabsf(W.drop[i].pos[0] - pos[0]) < 1.f && fabsf(W.drop[i].pos[1] - pos[1]) < 1.f)
             d = &W.drop[i];
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX && !d; i++)
@@ -261,9 +263,9 @@ s32 osk_witems_drop(u32 idx, s32 count) {
         memcpy(d->pos, pos, sizeof d->pos);
         d->world = world;
         d->cell = cell;
-        d->flags = (u16)(s.flags & OSK_INVF_STOLEN);
+        d->flags = drop_flags;
     }
-    s32 n = osk_inv_remove(inv, s.form, count);
+    s32 n = osk_inv_remove_at(inv, idx, count);
     d->count += n;
     if (n > 0) W.drop_serial[d - W.drop]++;
     if (d->count <= 0) memset(d, 0, sizeof *d);

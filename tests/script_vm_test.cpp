@@ -24,7 +24,7 @@ static int g_fail = 0;
     } while (0)
 
 enum : u8 {
-    IADD = 0x01, FADD = 0x02, IMUL = 0x05, NOT_ = 0x0A, ASSIGN = 0x0D, CAST = 0x0E, CMP_EQ = 0x0F, CMP_LE = 0x11,
+    IADD = 0x01, FADD = 0x02, IMUL = 0x05, IDIV = 0x07, FDIV = 0x08, NOT_ = 0x0A, CMP_LT = 0x10, CMP_GT = 0x12, CMP_GE = 0x13, ASSIGN = 0x0D, CAST = 0x0E, CMP_EQ = 0x0F, CMP_LE = 0x11,
     JMP = 0x14, JMPT = 0x15, JMPF = 0x16, CALLMETHOD = 0x17, CALLPARENT = 0x18, CALLSTATIC = 0x19, RET = 0x1A,
     STRCAT = 0x1B, PROPGET = 0x1C, PROPSET = 0x1D, ACREATE = 0x1E, ALEN = 0x1F, AGET = 0x20, ASET = 0x21, AFIND = 0x22
 };
@@ -155,6 +155,22 @@ static std::vector<Obj> make_scripts() {
             f.name = "CallAdd";
             f.locals = {{"Int", "::temp0"}};
             f.code = {call(CALLMETHOD, {I("Add"), I("self"), I("::temp0")}, {N(3), N(4)}), report(I("::temp0"))};
+            d.fns.push_back(f);
+        }
+        {
+            Fn f;  // parity: object comparisons are unordered, division by zero and INT_MIN / -1 do not trap
+            f.name = "Cmps";
+            f.locals = {{"Bool", "b"}, {"ObjectReference", "r1"}, {"ObjectReference", "r2"}, {"Int", "i"}, {"Float", "x"},
+                        {"None", "::NoneVar"}};
+            f.code = {call(CALLSTATIC, {I("Game"), I("GetPlayer"), I("r1")}, {}),
+                      op(CMP_LT, {I("b"), I("r1"), I("r2")}), report(I("b")),
+                      op(CMP_GT, {I("b"), I("r1"), I("r2")}), report(I("b")),
+                      op(CMP_LE, {I("b"), I("r1"), I("r2")}), report(I("b")),
+                      op(CMP_GE, {I("b"), I("r1"), I("r2")}), report(I("b")),
+                      op(CMP_EQ, {I("b"), I("r1"), I("r2")}), report(I("b")),
+                      op(CMP_LE, {I("b"), I("r2"), I("r2")}), report(I("b")), // None <= None: equal
+                      op(FDIV, {I("x"), F(1.f), F(0.f)}), op(CAST, {I("i"), I("x")}), report(I("i")),
+                      op(IDIV, {I("i"), N((s32)0x80000000), N(-1)}), report(I("i"))};
             d.fns.push_back(f);
         }
         {
@@ -695,6 +711,43 @@ static void test_threads(Env &e) {
     CHECK(e3.reports.size() == 1 && e3.reports[0] == 55);
 }
 
+static void test_parity(Env &e) {
+    OskScriptInst in = osk_script_instance_find(e.vm, 0x1000, 0, nm(e, "TestScript"));
+    CHECK(in != 0);
+    e.reports.clear();
+    osk_script_call(e.vm, in, nm(e, "Cmps"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(e.reports.size() == 8);
+    if (e.reports.size() == 8) {
+        CHECK(e.reports[0] == 0 && e.reports[1] == 0 && e.reports[2] == 0 && e.reports[3] == 0); // player vs None: unordered
+        CHECK(e.reports[4] == 0);
+        CHECK(e.reports[5] == 1);
+        CHECK(e.reports[6] == 0);           // 1.0 / 0.0: an error, 0
+        CHECK(e.reports[7] == (s32)0x80000000); // INT_MIN / -1 wraps instead of trapping
+    }
+    // seeded random numbers, real clock and menu mode survive a save (VMST)
+    osk_script_seed(e.vm, 1234);
+    const u32 rs = osk_script_rng_state(e.vm);
+    osk_script_tick_real(e.vm, 2.5f);
+    const double rt = osk_script_real_time(e.vm);
+    CHECK(rt >= 2.5);
+    osk_script_set_menu_mode(e.vm, 1);
+    CHECK(osk_script_menu_mode(e.vm) == 1);
+    osk_script_set_menu_mode(e.vm, 0);
+    CHECK(osk_script_menu_mode(e.vm) == 0);
+    std::vector<u8> save(64 * 1024);
+    u32 n = osk_script_save(e.vm, save.data(), (u32)save.size());
+    CHECK(n > 0);
+    Env e2;
+    CHECK(setup(e2));
+    CHECK(osk_script_load(e2.vm, save.data(), n) == OSK_OK);
+    CHECK(osk_script_rng_state(e2.vm) == rs);
+    CHECK(osk_script_real_time(e2.vm) == rt);
+    OskScriptStats st;
+    osk_script_stats(e.vm, &st);
+    CHECK(st.errors >= 1); // the division by zero was reported
+}
+
 // T-P4: async class loading. Engine calls on an object whose classes are loading queue in order (attach -> OnInit ->
 // stage fragment) and run once the whole parent chain has arrived; a thread whose instruction needs a missing class
 // is suspended and re-runs it; a save flushes the queue with synchronous loads.
@@ -814,6 +867,7 @@ int main() {
     test_q8(e);
     test_gc(e);
     test_threads(e);
+    test_parity(e);
     test_async_classes();
     bench(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }

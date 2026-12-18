@@ -1,0 +1,6 @@
+/* litnm_skin_tint_plv_nosh_v.cg - shadow-free twin (out-of-shadow-box / interiors / night), see gfx_program_skin_nosh. */
+#define OSK_SKIN 1
+#define OSK_TINT 1
+#define OSK_PLV 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

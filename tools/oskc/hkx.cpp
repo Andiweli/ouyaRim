@@ -240,6 +240,47 @@ void hkx_quat_threecomp40(const u8 *b, double out[4]) {
     insert_largest(c, (int)((v >> 36) & 3), (v >> 38) & 1, out);
 }
 
+// Smallest-three family at `bits` per component (THREECOMP24: 7, STRAIGHT16: 4); see hkx.h.
+static void smallest3_decode(u32 v, int bits, double out[4]) {
+    const int mask = (1 << bits) - 1, half = mask >> 1;
+    const double frac = kInvSqrt2 / half;
+    double c[3];
+    for (int i = 0; i < 3; i++) c[i] = ((int)((v >> (bits * i)) & (u32)mask) - half) * frac;
+    insert_largest(c, (int)((v >> (3 * bits)) & 3), (v >> (3 * bits + 2)) & 1, out);
+}
+static u32 smallest3_encode(const double q[4], int bits) {
+    double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (n < 1e-12) n = 1;
+    int big = 0;
+    for (int i = 1; i < 4; i++)
+        if (std::fabs(q[i]) > std::fabs(q[big])) big = i;
+    const int mask = (1 << bits) - 1, half = mask >> 1;
+    u32 v = 0;
+    int k = 0;
+    for (int i = 0; i < 4; i++) {
+        if (i == big) continue;
+        double x = q[i] / n / kInvSqrt2 * half + half;
+        long c = std::lround(x);
+        c = std::max(0L, std::min((long)mask, c));
+        v |= (u32)c << (bits * k++);
+    }
+    v |= (u32)big << (3 * bits);
+    if (q[big] < 0) v |= 1u << (3 * bits + 2);
+    return v;
+}
+void hkx_quat_threecomp24(const u8 *b, double out[4]) {
+    smallest3_decode((u32)b[0] | (u32)b[1] << 8 | (u32)b[2] << 16, 7, out);
+}
+void hkx_quat_straight16(const u8 *b, double out[4]) { smallest3_decode((u32)b[0] | (u32)b[1] << 8, 4, out); }
+void hkx_quat_encode_threecomp24(const double q[4], u8 out[3]) {
+    u32 v = smallest3_encode(q, 7);
+    out[0] = (u8)v, out[1] = (u8)(v >> 8), out[2] = (u8)(v >> 16);
+}
+void hkx_quat_encode_straight16(const double q[4], u8 out[2]) {
+    u32 v = smallest3_encode(q, 4);
+    out[0] = (u8)v, out[1] = (u8)(v >> 8);
+}
+
 void hkx_quat_polar32(const u8 *b, double out[4]) {
     u32 v;
     std::memcpy(&v, b, 4);
@@ -336,8 +377,10 @@ static bool read_quat(Cursor &c, int quant, double q[4]) {
     case 0: hkx_quat_polar32(b, q); break;
     case 1: hkx_quat_threecomp40(b, q); break;
     case 2: hkx_quat_threecomp48(b, q); break;
+    case 3: hkx_quat_threecomp24(b, q); break;
+    case 4: hkx_quat_straight16(b, q); break;
     case 5: for (int k = 0; k < 4; k++) { f32 f; std::memcpy(&f, b + 4 * k, 4); q[k] = f; } break;
-    default: return false;  // THREECOMP24 / STRAIGHT16 unsupported
+    default: return false;
     }
     c.p += kRotSize[quant];
     return true;
@@ -345,7 +388,7 @@ static bool read_quat(Cursor &c, int quant, double q[4]) {
 
 static bool read_rotation(Cursor &c, u8 mask, int quant, HkxCurve &cv, std::string *err) {
     cv.dims = 4;
-    if (quant > 5 || quant == 3 || quant == 4) {
+    if (quant < 0 || quant > 5) {
         if (err) *err = "unsupported rotation quantisation " + std::to_string(quant);
         return false;
     }

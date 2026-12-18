@@ -7,6 +7,7 @@
 
 #include <osk/actor_values.h>
 #include <osk/hash.h>
+#include <osk/records_ext.h>
 #include <osk/pak.h>
 
 #include <algorithm>
@@ -263,7 +264,9 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     appendf(rep, "== OSK records conversion report ==\n");
 
     static const char *kTypes[] = {"GMST", "KYWD", "MOVT", "RACE", "NPC_", "WEAP", "ARMO", "MISC", "BOOK", "ALCH", "INGR",
-                                   "KEYM", "AMMO", "SLGM", "CONT", "OTFT", "LVLI", "LVLN", "FACT", "CLAS", "AVIF"};
+                                   "KEYM", "AMMO", "SLGM", "CONT", "OTFT", "LVLI", "LVLN", "FACT", "CLAS", "AVIF",
+                                   // records contract v1.6 (osk/records_ext.h)
+                                   "SCRL", "LVSP", "CSTY", "ECZN", "SPGD", "ASPC", "REVB", "EQUP", "PERK"};
     std::unordered_map<u32, std::vector<const Record *>> by_type;
     for (const char *t : kTypes) by_type[tag(*(const char(*)[5])t)];
     int deleted = 0;
@@ -765,6 +768,249 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         convert_magic_tables(lo, qs, quest_payloads, out.counts, rep);
     }
 
+    // ---- records contract v1.6 (osk/records_ext.h): scrolls, leveled spells, combat styles, encounter zones,
+    // precipitation geometry, acoustic spaces + reverb, equip slots, perk entry points. Converted after the quest /
+    // magic tables so the editor ids registered before keep their EDHX collision winners. ----
+    auto spit = [&](const Record &r, const RecordData &d, u32 &base_cost, u32 &flags, u8 &type, u8 &cast_type, u8 &delivery,
+                    f32 &charge, f32 &dur, f32 &range, u32 &perk) {
+        const Subrecord *x = d.find(tag("SPIT"));
+        if (!x || x->size < 36) return;
+        const u8 *p = x->data;
+        base_cost = rd32(p);
+        flags = rd32(p + 4);
+        type = (u8)rd32(p + 8);
+        charge = rdf(p + 12);
+        cast_type = (u8)rd32(p + 16);
+        delivery = (u8)rd32(p + 20);
+        dur = rdf(p + 24);
+        range = rdf(p + 28);
+        perk = c.ref(r, rd32(p + 32), "SPIT.perk");
+    };
+    Table<OskRecScrl> scrl(fourcc("SCRL"));
+    each("SCRL", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecScrl x{};
+        c.item_common(r, d, x.item);
+        x.item.keywords = scrl.list(c.keywords(r, d), 1);
+        spit(r, d, x.base_cost, x.flags, x.type, x.cast_type, x.delivery, x.charge_time, x.cast_duration, x.range, x.half_cost_perk);
+        x.equip_type = c.sub_ref(r, d, "ETYP");
+        x.menu_object = c.sub_ref(r, d, "MDOB");
+        x.desc = c.strp.add(c.lstr(r, d, tag("DESC")));
+        std::vector<u32> fx;
+        c.effects(r, d, fx);
+        x.effects = scrl.list(fx, 4);
+        // conditioned effects: a CTDA after an effect's EFIT (before the next EFID)
+        u32 n = 0;
+        bool in_eff = false;
+        for (const auto &s : d.subs()) {
+            if (s.type == tag("EFID")) in_eff = false;
+            else if (s.type == tag("EFIT")) { n++; in_eff = true; }
+            else if (s.type == tag("CTDA") && in_eff && n >= 1 && n <= 32) x.cond_mask |= 1u << (n - 1);
+        }
+        scrl.add(r.form_id, x);
+        note(r, edid);
+    });
+    Table<OskRecLvsp> lvsp(fourcc("LVSP"));
+    each("LVSP", [&](const Record &r, const RecordData &d, const std::string &e) { lvl(lvsp, r, d, e); });
+
+    Table<OskRecCsty> csty(fourcc("CSTY"));
+    each("CSTY", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecCsty x{};
+        auto floats = [&](const char (&t)[5], f32 *dst, u32 n) {
+            if (const Subrecord *s = d.find(tag(t)))
+                for (u32 i = 0; i < n && (i + 1) * 4 <= s->size; i++) dst[i] = rdf(s->data + i * 4);
+        };
+        f32 gd[10] = {};
+        floats("CSGD", gd, 10);
+        x.offensive_mult = gd[0]; x.defensive_mult = gd[1]; x.group_offensive_mult = gd[2];
+        x.equip_melee = gd[3]; x.equip_magic = gd[4]; x.equip_ranged = gd[5]; x.equip_shout = gd[6];
+        x.equip_unarmed = gd[7]; x.equip_staff = gd[8]; x.avoid_threat_chance = gd[9];
+        floats("CSMD", x.melee, OSK_CSTY_MELEE_COUNT);
+        f32 cr[4] = {};
+        floats("CSCR", cr, 4);
+        x.close_circle_mult = cr[0]; x.close_fallback_mult = cr[1]; x.close_flank_distance = cr[2]; x.close_stalk_time = cr[3];
+        floats("CSLR", &x.long_range_strafe_mult, 1);
+        floats("CSFL", x.flight, OSK_CSTY_FLIGHT_COUNT);
+        d.get(tag("DATA"), x.flags);
+        csty.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecEczn> eczn(fourcc("ECZN"));
+    each("ECZN", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecEczn x{};
+        if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 8) {
+            x.owner = c.ref(r, rd32(s->data), "DATA.owner");
+            x.location = c.ref(r, rd32(s->data + 4), "DATA.location");
+            if (s->size >= 9) x.rank = (s8)s->data[8];
+            if (s->size >= 10) x.min_level = s->data[9];
+            if (s->size >= 11) x.flags = s->data[10];
+            if (s->size >= 12) x.max_level = s->data[11];
+        }
+        eczn.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecSpgd> spgd(fourcc("SPGD"));
+    each("SPGD", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecSpgd x{};
+        if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 40) {
+            const u8 *p = s->data;
+            x.gravity_velocity = rdf(p); x.rotation_velocity = rdf(p + 4);
+            x.particle_size_x = rdf(p + 8); x.particle_size_y = rdf(p + 12);
+            x.center_offset_min = rdf(p + 16); x.center_offset_max = rdf(p + 20);
+            x.initial_rotation = rdf(p + 24);
+            x.subtex_x = rd32(p + 28); x.subtex_y = rd32(p + 32); x.type = rd32(p + 36);
+            if (s->size >= 44) x.box_size = rd32(p + 40);
+            if (s->size >= 48) x.density = rdf(p + 44);
+        }
+        std::string t = c.asset(d.zstring(tag("ICON")), "textures/", "texture");
+        x.texture = c.strp.add(t);
+        x.texture_key = t.empty() ? 0 : osk_path_key(t.c_str());
+        spgd.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecAspc> aspc(fourcc("ASPC"));
+    each("ASPC", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecAspc x{};
+        x.ambient_sound = c.sub_ref(r, d, "SNAM");
+        x.region = c.sub_ref(r, d, "RDAT");
+        x.reverb = c.sub_ref(r, d, "BNAM");
+        aspc.add(r.form_id, x);
+        note(r, edid);
+    });
+    Table<OskRecRevb> revb(fourcc("REVB"));
+    each("REVB", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecRevb x{};
+        if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 13) {
+            const u8 *p = s->data;
+            x.decay_time_ms = rd16(p);
+            x.hf_reference_hz = rd16(p + 2);
+            x.room_filter = (s8)p[4];
+            x.room_hf_filter = (s8)p[5];
+            x.reflect_gain = (s8)p[6];
+            x.reverb_gain = (s8)p[7];
+            x.hf_ratio = (f32)p[8] / 100.f;
+            x.reflect_delay_ms = p[9];
+            x.reverb_delay_ms = p[10];
+            x.diffusion = p[11];
+            x.density = p[12];
+        }
+        revb.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecEqup> equp(fourcc("EQUP"));
+    each("EQUP", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecEqup x{};
+        d.get(tag("DATA"), x.flags);
+        std::vector<u32> par;
+        if (const Subrecord *s = d.find(tag("PNAM")))
+            for (u32 i = 0; i + 4 <= s->size; i += 4) par.push_back(c.ref(r, rd32(s->data + i), "PNAM"));
+        x.parents = equp.list(par, 1);
+        equp.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    // PERK entry points ('PRKE', keyed by the PERK; its EDID / FDIR stay with ui_records.osk's 'PERK' table, so no
+    // note() here: FDIR must name a table of this pak).
+    // localized string of one specific subrecord occurrence (EPF2 / EPFD repeat per entry)
+    auto lstr_at = [&](const Record &r, const Subrecord &s) -> std::string {
+        const esm::Plugin &pl = *lo.plugins()[r.plugin];
+        if (!pl.localized()) return std::string((const char *)s.data, strnlen((const char *)s.data, s.size));
+        std::string o;
+        if (s.size >= 4 && rd32(s.data) && st) st->find(pl.name, rd32(s.data), o);
+        return o;
+    };
+    Table<OskRecPerkEntries> prke(fourcc("PRKE"));
+    int prke_entries = 0, prke_conds = 0;
+    each("PERK", [&](const Record &r, const RecordData &d, const std::string &) {
+        OskRecPerkEntries x{};
+        std::vector<OskRecPerkEntry> ents;
+        std::vector<OskRecPerkCond> conds;
+        std::vector<OskRecCond> pconds;
+        if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 4) x.data = rd32(s->data);
+        x.next_perk = c.sub_ref(r, d, "NNAM");
+        OskRecPerkEntry *e = nullptr;
+        bool data_done = false;
+        s32 tab = -1;
+        for (const auto &s : d.subs()) {
+            const u32 t = s.type;
+            if (t == tag("PRKE") && s.size >= 3) {
+                OskRecPerkEntry n{};
+                n.type = s.data[0];
+                n.rank = s.data[1];
+                n.priority = s.data[2];
+                ents.push_back(n);
+                e = &ents.back();
+                e->cond_first = (u16)conds.size();
+                data_done = false;
+                tab = -1;
+            } else if (!e) {
+                if (t == tag("CTDA")) {
+                    OskRecCond cd;
+                    if (ctda_to_cond(lo, r, s, cd)) pconds.push_back(cd);
+                }
+            } else if (t == tag("PRKF")) {
+                e = nullptr;
+            } else if (t == tag("DATA") && !data_done) {
+                data_done = true;
+                if (e->type == OSK_PERK_ENTRY_QUEST && s.size >= 4) {
+                    e->form = c.ref(r, rd32(s.data), "PRKE.quest");
+                    if (s.size >= 5) e->stage_or_flags = s.data[4];
+                } else if (e->type == OSK_PERK_ENTRY_ABILITY && s.size >= 4) {
+                    e->form = c.ref(r, rd32(s.data), "PRKE.ability");
+                } else if (e->type == OSK_PERK_ENTRY_POINT && s.size >= 3) {
+                    e->entry_point = s.data[0];
+                    e->function = s.data[1];
+                    e->cond_tabs = s.data[2];
+                }
+            } else if (t == tag("PRKC") && s.size >= 1) {
+                tab = (s8)s.data[0];
+            } else if (t == tag("CTDA")) {
+                OskRecPerkCond pc{};
+                pc.tab = (u32)(tab < 0 ? 0 : tab);
+                if (ctda_to_cond(lo, r, s, pc.cond)) { conds.push_back(pc); e->cond_count++; }
+            } else if (t == tag("EPFT") && s.size >= 1) {
+                e->param_type = s.data[0];
+            } else if (t == tag("EPF2")) {
+                e->label = c.strp.add(lstr_at(r, s));
+            } else if (t == tag("EPF3") && s.size >= 2) {
+                e->stage_or_flags = rd16(s.data);
+            } else if (t == tag("EPFD")) {
+                switch (e->param_type) {
+                case OSK_PERK_PARAM_FLOAT: if (s.size >= 4) e->value[0] = rdf(s.data); break;
+                case OSK_PERK_PARAM_FLOAT2: if (s.size >= 8) { e->value[0] = rdf(s.data); e->value[1] = rdf(s.data + 4); } break;
+                case OSK_PERK_PARAM_LVLI:
+                case OSK_PERK_PARAM_SPEL: if (s.size >= 4) e->form = c.ref(r, rd32(s.data), "EPFD"); break;
+                case OSK_PERK_PARAM_AV_FLOAT:
+                    if (s.size >= 8) { e->form = rd32(s.data); e->value[0] = rdf(s.data + 4); }
+                    break;
+                case OSK_PERK_PARAM_TEXT:
+                    e->label = c.strp.add(std::string((const char *)s.data, strnlen((const char *)s.data, s.size)));
+                    break;
+                case OSK_PERK_PARAM_LSTRING: e->label = c.strp.add(lstr_at(r, s)); break;
+                default: if (s.size >= 4) e->form = rd32(s.data); break;
+                }
+            }
+        }
+        if (ents.empty() && pconds.empty()) return;
+        std::vector<u32> fe(ents.size() * 8), fc(conds.size() * 9), fp(pconds.size() * 8);
+        if (!ents.empty()) std::memcpy(fe.data(), ents.data(), fe.size() * 4);
+        if (!conds.empty()) std::memcpy(fc.data(), conds.data(), fc.size() * 4);
+        if (!pconds.empty()) std::memcpy(fp.data(), pconds.data(), fp.size() * 4);
+        x.entries = prke.list(fe, 8);
+        x.conds = prke.list(fc, 9);
+        x.perk_conds = prke.list(fp, 8);
+        prke.add(r.form_id, x);
+        prke_entries += (int)ents.size();
+        prke_conds += (int)conds.size();
+    });
+    appendf(rep, "\nrecords v1.6: SCRL %zu, LVSP %zu, CSTY %zu, ECZN %zu, SPGD %zu, ASPC %zu, REVB %zu, EQUP %zu, PRKE %zu perks "
+                 "(%d entries, %d entry conditions)\n",
+            scrl.rows.size(), lvsp.rows.size(), csty.rows.size(), eczn.rows.size(), spgd.rows.size(), aspc.rows.size(),
+            revb.rows.size(), equp.rows.size(), prke.rows.size(), prke_entries, prke_conds);
+
     // ---- aux tables ----
     Table<u32> edid_t(fourcc("EDID")), edhx(fourcc("EDHX")), fdir(fourcc("FDIR"));
     edhx.key_kind = OSK_REC_KEY_EDID_HASH;
@@ -804,6 +1050,15 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     push(edid_t.payload("records:EDID"), "EDID", edid_t.rows.size());
     push(edhx.payload("records:EDHX"), "EDHX", edhx.rows.size());
     push(fdir.payload("records:FDIR"), "FDIR", fdir.rows.size());
+    push(scrl.payload("records:SCRL"), "SCRL", scrl.rows.size());
+    push(lvsp.payload("records:LVSP"), "LVSP", lvsp.rows.size());
+    push(csty.payload("records:CSTY"), "CSTY", csty.rows.size());
+    push(eczn.payload("records:ECZN"), "ECZN", eczn.rows.size());
+    push(spgd.payload("records:SPGD"), "SPGD", spgd.rows.size());
+    push(aspc.payload("records:ASPC"), "ASPC", aspc.rows.size());
+    push(revb.payload("records:REVB"), "REVB", revb.rows.size());
+    push(equp.payload("records:EQUP"), "EQUP", equp.rows.size());
+    push(prke.payload("records:PRKE"), "PRKE", prke.rows.size());
     for (auto &qp : quest_payloads) out.payloads.push_back(std::move(qp));
     auto pool = [&](u32 t, const char *name, const StrPool &p) {
         world::Payload pl;

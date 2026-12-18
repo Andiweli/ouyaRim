@@ -22,6 +22,7 @@
 #ifndef OSK_INVENTORY_H
 #define OSK_INVENTORY_H
 
+#include <osk/actor_values.h>
 #include <osk/types.h>
 
 #ifdef __cplusplus
@@ -49,6 +50,8 @@ typedef enum OskItemKind {
     OSK_ITEM_SOULGEM,
     OSK_ITEM_MISC,
     OSK_ITEM_GOLD,
+    OSK_ITEM_LIGHT,      /* carryable LIGH (torches, flag 0x2) */
+    OSK_ITEM_SCROLL,     /* SCRL */
     OSK_ITEM_KIND_COUNT
 } OskItemKind;
 
@@ -92,6 +95,7 @@ typedef struct OskItemInfo {
     u32 addon;           /* first ARMA (3rd-person model) */
     u64 model_key;       /* world model */
     OskItemEffect effects[OSK_ITEM_EFFECTS];
+    u32 enchantment;     /* WEAP/ARMO EITM or OskMadeItem.ench (0 = none) */
 } OskItemInfo;
 
 /* Opens the record tables from the mounted paks (records.osk, actor_records.osk). Returns OSK_OK even when tables
@@ -121,7 +125,7 @@ int osk_items_armor_path(u32 armo_form, u32 race, int female, int first_person, 
 /* ---- things the player made: potions, improved and enchanted gear. Each has a form id of its own that the item
  * database knows like any other; osk_item_base() is the record it was made from. */
 #define OSK_FORM_MADE 0xFF800000u
-#define OSK_MADE_MAX 256
+#define OSK_MADE_MAX 1024
 typedef struct OskMadeItem { /* compared as bytes: clear it first */
     u32 base;
     u8 kind;             /* OskItemKind, 0 = the base's */
@@ -130,6 +134,9 @@ typedef struct OskMadeItem { /* compared as bytes: clear it first */
     s32 value;           /* 0 = the base's */
     OskItemEffect fx[OSK_ITEM_EFFECTS];
     u32 ench;            /* ENCH put on it, 0 = the base's */
+    u32 ench2;           /* second ENCH (Extra Effect perk), 0 = none */
+    f32 max_charge;      /* weapon enchantment max charge (0 = default from ENCH) */
+    f32 charge_cost;     /* weapon enchantment charge cost per strike (0 = auto) */
     char name[44];       /* "" = the base's */
 } OskMadeItem;
 u32 osk_items_make(const OskMadeItem *m);   /* its form (the same thing made twice has one form); 0 = no room */
@@ -158,7 +165,9 @@ void osk_items_stats(OskItemDbStats *out);
 enum {
     OSK_INVF_EQUIPPED = 1u << 0,
     OSK_INVF_QUEST = 1u << 1,  /* quest item: cannot be dropped / stored */
-    OSK_INVF_STOLEN = 1u << 2  /* taken from an owned container / ref (no crime system yet: marker only) */
+    OSK_INVF_STOLEN = 1u << 2, /* taken from an owned container / ref */
+    OSK_INVF_EQUIP_R = 1u << 3,/* equipped in right hand (weapons / scrolls) */
+    OSK_INVF_EQUIP_L = 1u << 4 /* equipped in left hand (offhand weapon / shield / torch / scroll) */
 };
 
 typedef struct OskInvStack {
@@ -181,6 +190,8 @@ void osk_inv_clear(OskInventory *inv);
 s32 osk_inv_add(OskInventory *inv, u32 form, s32 count, u16 flags);
 /* Removes up to count; unequips and drops the stack at 0. Returns the count removed. */
 s32 osk_inv_remove(OskInventory *inv, u32 form, s32 count);
+/* Removes up to count from exact stack index `idx` (preserving stolen/plain separation). Returns count removed. */
+s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count);
 s32 osk_inv_count(const OskInventory *inv, u32 form);
 int osk_inv_find(const OskInventory *inv, u32 form); /* first stack index, -1 */
 f32 osk_inv_weight(const OskInventory *inv);         /* gold weighs 0 */
@@ -190,13 +201,16 @@ u32 osk_inv_list(const OskInventory *inv, u32 category, u16 *out, u32 cap);
 s32 osk_inv_transfer(OskInventory *src, u32 idx, s32 count, OskInventory *dst, u16 add_flags);
 
 /* ---- the player ---- */
-#define OSK_INV_PLAYER_CAP 256
+#define OSK_INV_PLAYER_CAP 1024
+#define OSK_INV_WORN_MAX 16
 OskInventory *osk_inv_player(void);
 /* Starting gear (G1's set): Iron Sword, Iron Armor, Iron Gauntlets, Iron Boots, Iron Helmet, Iron Shield, all equipped. */
 void osk_inv_player_reset(void);
+/* Optional perk predicate for inventory runtime (Experimenter, Concentrated Poison, etc.). */
+void osk_inv_set_perk_fn(int (*fn)(u32 perk));
 
 typedef struct OskInvEquipStats {
-    u32 weapon;          /* WEAP form (0 = unarmed) */
+    u32 weapon;          /* right-hand WEAP form (0 = unarmed) */
     f32 weapon_damage, weapon_weight, weapon_reach, weapon_speed;
     u32 weapon_anim;
     u32 shield;          /* ARMO form with biped bit 9 (0 none) */
@@ -205,27 +219,87 @@ typedef struct OskInvEquipStats {
     f32 equip_weight;    /* weapon + worn apparel */
     u32 ammo, ammo_count; /* AMMO form (0 none) */
     f32 ammo_damage;
-    u32 worn[8];         /* worn ARMO forms (excluding the shield) */
+    u32 worn[OSK_INV_WORN_MAX]; /* worn ARMO forms (excluding the shield) */
     u32 worn_count;
     u32 revision;
+    /* Extended dual-wield / torch / scroll slots */
+    u32 offhand_weapon;  /* left-hand 1H WEAP form (0 none) */
+    f32 offhand_damage, offhand_weight, offhand_reach, offhand_speed;
+    u32 offhand_anim;
+    u32 torch;           /* equipped carryable LIGH form in left hand (0 none) */
+    u32 scroll;          /* equipped SCRL form (0 none) */
+    u8 dual_wield;       /* 1 = both weapon and offhand_weapon equipped */
+    u8 pad_e[3];
 } OskInvEquipStats;
 
-/* Equips (on = 1) or unequips a stack's form. Weapons: all but crossbows (OSK_ERR_UNSUPPORTED);
- * two-handed weapons unequip the shield and the reverse. Armour: anything sharing a biped slot is unequipped.
+/* Equips (on = 1) or unequips a stack's form. Weapons (including crossbows), shields, armour, ammo, torches, scrolls.
+ * Two-handed weapons unequip the shield/offhand/torch and the reverse. Armour sharing a biped slot is unequipped.
  * Returns OSK_OK, OSK_ERR_NOT_FOUND (not carried) or OSK_ERR_UNSUPPORTED. */
 OskResult osk_inv_equip(u32 form, int on);
+/* Hand-targeted equip: hand 0 = right (default), hand 1 = left (dual-wield 1H weapons, shields, torches, scrolls). */
+OskResult osk_inv_equip_hand(u32 form, int hand, int on);
 int osk_inv_is_equipped(u32 form);
 void osk_inv_equip_stats(OskInvEquipStats *out);
 u32 osk_inv_equip_revision(void); /* changes whenever the equipped set changes */
 
-/* Consumables: drinks/eats one (potion, food, ingredient) and starts its restore effects. Returns OSK_OK,
- * OSK_ERR_NOT_FOUND, or OSK_ERR_UNSUPPORTED (not consumable). */
+/* Consumables: drinks/eats one (potion, food, ingredient) or applies a poison to the equipped weapon.
+ * Returns OSK_OK, OSK_ERR_NOT_FOUND, or OSK_ERR_UNSUPPORTED (not consumable / no weapon equipped for poison). */
 OskResult osk_inv_use(u32 form);
-/* Advances active restore effects; adds this frame's health/magicka/stamina restore amounts to delta[3]. Instant
+/* Advances active restore/damage/buff effects; adds this frame's health/magicka/stamina delta to delta[3]. Instant
  * effects are returned on the first tick (dt may be 0, e.g. while the menu is open). Returns the active count. */
 u32 osk_inv_effects_tick(f32 dt, f32 delta[3]);
 /* Restore actor value of a magic effect: 0 health, 1 magicka, 2 stamina, -1 not a restore effect. */
 int osk_item_effect_av(u32 mgef);
+
+/* Aggregated runtime bonuses from worn armor enchantments and/or active consumable buffs. */
+typedef struct OskInvEnchBonuses {
+    f32 av_mod[OSK_AV_NAMED_COUNT]; /* flat AV modifiers (Health, Magicka, Stamina, CarryWeight, Resist*, Skills, etc.) */
+    f32 school_cost_pct[5];         /* Alteration..Restoration spell cost reduction % (e.g. 25 = 25% cheaper) */
+    f32 weapon_dmg_pct[3];          /* One-Handed, Two-Handed, Archery Fortify damage % */
+    f32 fortify_smithing;           /* +% Smithing improvement */
+    f32 fortify_alchemy;            /* +% Alchemy potion strength */
+    f32 fortify_enchanting;         /* +% Enchanting strength */
+    f32 fortify_barter;             /* +% Barter better prices */
+    f32 fortify_block;              /* +% Block */
+    f32 fortify_sneak;              /* +% Sneak */
+    f32 fortify_lockpicking;        /* +% Lockpicking */
+    f32 fortify_pickpocket;         /* +% Pickpocket */
+    f32 regen_mult_pct[3];          /* +% Health/Magicka/Stamina regen rate */
+    f32 muffle;                     /* 0..1 noise reduction (1 = silent) */
+    u8 waterbreathing;
+    u8 invisibility;
+    u8 pad[2];
+} OskInvEnchBonuses;
+
+void osk_inv_ench_bonuses(OskInvEnchBonuses *out);       /* worn armor enchantments only */
+void osk_inv_consumable_bonuses(OskInvEnchBonuses *out); /* active timed potion/food buffs only */
+void osk_inv_total_bonuses(OskInvEnchBonuses *out);      /* worn armor enchantments + active consumable buffs */
+/* Reads and clears pending instant cure flags triggered by Cure Disease / Cure Poison potions. */
+void osk_inv_consume_cures(u32 *cured_disease, u32 *cured_poison);
+/* Breaks active consumable Invisibility (e.g. on attack/activate). */
+void osk_inv_break_invisibility(void);
+
+/* Active weapon poison queries & consumption. */
+u32 osk_inv_weapon_poison(u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx);
+u32 osk_inv_weapon_consume_poison(OskItemEffect *out_fx, u32 max_fx);
+
+/* Weapon enchantment charge & strike-trigger API. */
+typedef struct OskWeaponStrikeResult {
+    f32 health_dmg, magicka_dmg, stamina_dmg;
+    f32 absorb_health, absorb_magicka, absorb_stamina;
+    f32 fire_dmg, frost_dmg, shock_dmg;
+    f32 soul_trap_s, paralyze_s, fear_level, turn_undead_level;
+    u8 triggered_ench, triggered_poison, depleted, pad;
+    u32 effect_count;
+    OskItemEffect effects[OSK_ITEM_EFFECTS * 2];
+} OskWeaponStrikeResult;
+
+/* Returns 1 when `weapon_form` has an enchantment with charge tracking. */
+int osk_inv_weapon_charge(u32 weapon_form, f32 *cur, f32 *max_charge, f32 *cost_per_use);
+/* Triggers weapon enchantment (draining charge) and/or active weapon poison on strike. Returns 1 if anything triggered. */
+int osk_inv_weapon_strike(u32 weapon_form, OskWeaponStrikeResult *out);
+/* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
+OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
 
 /* ------------------------------------------------------------------ loot (CONT / NPC_ / OTFT / LVLI) */
 u32 osk_loot_seed(u32 ref);  /* deterministic per-ref seed */
@@ -238,13 +312,20 @@ u32 osk_loot_resolve_container(u32 cont_form, u32 seed, u32 level, OskInventory 
 u32 osk_loot_resolve_npc(u32 npc_form, u32 seed, u32 level, OskInventory *out);
 
 /* Container / corpse store: only contents that were opened live here; untouched containers are re-resolved. */
-#define OSK_CONT_MAX 96
+#define OSK_CONT_MAX 256
 #define OSK_CONT_STACKS 48
 enum { OSK_CONT_KIND_CONTAINER = 0, OSK_CONT_KIND_CORPSE = 1, OSK_CONT_KIND_PILE = 2 };
+/* Sets/reads the player/encounter level used by osk_loot_open() (default 1). */
+void osk_loot_set_level(u32 level);
+u32 osk_loot_level(void);
+/* Optional global evaluator for LVLI LVLG chance-none globals. */
+typedef f32 (*OskLootGlobalFn)(u32 global_form);
+void osk_loot_set_global_fn(OskLootGlobalFn fn);
 /* Opens (resolving on first use) the contents of a container ref (base = CONT form) or a dead actor (base = NPC_).
- * NULL when the store is full of modified containers. */
+ * Evicts LRU untouched/empty/oldest non-quest containers when full. */
 int osk_loot_emptied(u32 ref); /* opened before, with nothing (left) in it */
 OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind);
+OskInventory *osk_loot_open_level(u32 ref, u32 base, u32 kind, u32 level);
 /* Adds what a quest put in a container or on an actor, when its contents are first looked up. */
 typedef void (*OskLootExtraFn)(u32 ref, OskInventory *inv, u32 *seed);
 void osk_loot_set_extra(OskLootExtraFn fn);
@@ -255,7 +336,7 @@ u32 osk_loot_stored(void);   /* modified containers in the store */
 /* ------------------------------------------------------------------ world items */
 #define OSK_WITEMS_TAKEN_MAX 4096
 #define OSK_WITEMS_INDEX_MAX 2560
-#define OSK_WITEMS_DROPPED_MAX 64
+#define OSK_WITEMS_DROPPED_MAX 256
 
 enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4,
        OSK_WTARGET_USE = 5 /* a bed or a workbench (osk_witems_set_use_fn) */ };

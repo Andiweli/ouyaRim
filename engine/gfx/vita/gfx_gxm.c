@@ -607,7 +607,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     }
 
     /* ---- shader patcher ---- */
-    const u32 pbuf_size = 768u << 10, vusse_size = 1024u << 10, fusse_size = 256u << 10;
+    const u32 pbuf_size = 1024u << 10, vusse_size = 1280u << 10, fusse_size = 256u << 10;
     GfxMem pbuf;
     if (gfx_mem_alloc(pbuf_size, 4096, GFX_POOL_MAIN, &pbuf)) return OSK_ERR_NOMEM;
     g_gfx.patcher_bytes = pbuf_size;
@@ -907,6 +907,11 @@ void osk_gfx_begin_frame(void) {
     gfx_state_reset();
     gfx_text_begin_frame();
     if (!(g_gfx.cfg.flags & OSK_GFX_F_NO_CLEAR)) gfx_clear_screen();
+}
+
+void gfx_viewport_depth(f32 zscale) {
+    const f32 k = (g_gfx.dbg & OSK_GFX_DBG_QUARTER_VIEWPORT) ? 0.25f : 0.5f;
+    sceGxmSetViewport(g_gfx.ctx, g_gfx.rw * k, g_gfx.rw * k, g_gfx.rh * k, -(f32)g_gfx.rh * k, 0.0f, zscale);
 }
 
 void osk_gfx_end_frame(void) {

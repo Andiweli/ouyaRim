@@ -615,7 +615,13 @@ void gfx_shadow_render(void) {
     }
     f32 str = (sz - 0.05f) * (1.0f / 0.11f);
     if (str > 1.0f) str = 1.0f;
-    if (sun_lum < 0.15f) str *= sun_lum * (1.0f / 0.15f);
+    /* Night: the directional light is moonlight (env keeps it >= 37 degrees up) and still casts. Its shadows are
+     * already faint in absolute terms, so the strength only eases toward 0.6 with the light rather than to zero;
+     * near-black light (sum <= 0.02) still skips the pass. */
+    if (sun_lum < 0.15f) {
+        const f32 k = sun_lum * (1.0f / 0.15f);
+        str *= 0.6f + 0.4f * k;
+    }
     if (str <= 0.01f) {
         S.active = 0;
         return;
@@ -736,12 +742,16 @@ void gfx_shadow_render(void) {
         u8 bucket;
         f32 score;
         if (m->layout == GFX_VL_SKINNED) {
-            /* Only major torso/armor/horse/dragon submeshes cast shadows (skip eyes/hair/hands/boots/trims so
-             * actors never steal shadow slots from buildings or overload shadow vertex skinning!). */
+            /* Near actors cast with every visible part (head, hair, hands, helmets: a 450-index floor dropped the
+             * FaceGen head and drew headless shadows); farther ones keep only the major torso/armour/horse
+             * submeshes so actors never steal shadow slots from buildings. Eyes never cast. */
             const int is_large = r > 180.0f; /* dragon/giant/mammoth */
-            if (!is_large && (dcam > 920.0f || sd->index_count < 450u)) continue;
+            if (sd->xtex == GFX_XTEX_EYE) continue;
+            const u32 min_idx = dcam < 640.0f ? 72u : 450u;
+            if (!is_large && (dcam > 920.0f || sd->index_count < min_idx)) continue;
             bucket = 2;
-            score = (is_large ? -80000.0f : -50000.0f) + dcam;
+            /* small parts (head, hands, hair) rank as if 250 u farther: a nearby actor's body still wins the slot */
+            score = (is_large ? -80000.0f : -50000.0f) + dcam + (sd->index_count < 450u ? 250.0f : 0.0f);
         } else if (it->pass == OSK_PASS_ALPHA_TEST && !(sd->program_solid > 0)) {
             /* Only tall trees/eaves/arches (height >= 240 u) cast shadows. Large building thatch eaves (r >= 220 u)
              * are ~90% solid straw and cast an identical smooth blurred-EVSM porch shadow in opaque bucket 0 with
@@ -783,7 +793,7 @@ void gfx_shadow_render(void) {
     /* Focused caster budget (52 cart / 72 walking): buildings/roofs/eaves rank in top 40 via -100000 priority. */
     const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 52u ? 52u : S.max_draws)
                                                    : (S.max_draws > 72u ? 72u : S.max_draws);
-    const u32 skin_cap = list->shadow_dynamic_near ? 8u : 10u;
+    const u32 skin_cap = list->shadow_dynamic_near ? 12u : 16u; /* room for heads / hands of the 3-4 nearest actors */
     const u32 at_cap = 6u; /* nearest 6 tall pine canopies (building eaves are zero-discard bucket 0) */
     if (total_casters > 1u) {
         qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);

@@ -42,8 +42,21 @@ static void show_parts(u32 cobj) {
     }
     craft_list("Requires", c, n, 1);
 }
-static int holds(const u32 c[OSK_REC_COND_U32], int enchanted) {
-    f32 v, want;
+static int item_has_kw(u32 form, u32 kw) {
+    u32 list[24];
+    const u32 n = ui_item_keywords(osk_item_base(form), list, OSK_ARRAY_COUNT(list));
+    for (u32 i = 0; i < n; i++)
+        if (list[i] == kw) return 1;
+    return 0;
+}
+static int worn_has_kw(u32 kw) {
+    const OskInventory *inv = osk_inv_player();
+    for (u32 i = 0; i < inv->n; i++)
+        if ((inv->s[i].flags & OSK_INVF_EQUIPPED) && item_has_kw(inv->s[i].form, kw)) return 1;
+    return 0;
+}
+static int holds(const u32 c[OSK_REC_COND_U32], int enchanted, u32 item_form) {
+    f32 v = 0.f, want = 0.f;
     memcpy(&want, &c[1], 4);
     switch (c[2] & 0xffff) {
     case 448: v = (f32)craft_perk(c[3]); break;                                            /* HasPerk */
@@ -51,7 +64,32 @@ static int holds(const u32 c[OSK_REC_COND_U32], int enchanted) {
     case 659: v = (f32)enchanted; break;                                                   /* EPTemperingItemIsEnchanted */
     case 74: v = W.ctx->quests ? osk_quest_global(W.ctx->quests, c[3]) : 0.f; break;        /* GetGlobalValue */
     case 59: v = W.ctx->quests ? (f32)osk_quest_stage_done(W.ctx->quests, c[3], (s32)c[4]) : 0.f; break; /* GetStageDone */
+    case 58: v = W.ctx->quests ? (f32)osk_quest_get_stage(W.ctx->quests, c[3]) : 0.f; break; /* GetStage */
     case 543: v = W.ctx->quests ? (f32)osk_quest_is_completed(W.ctx->quests, c[3]) : 0.f; break; /* GetQuestCompleted */
+    case 560: v = (f32)(item_form ? item_has_kw(item_form, c[3]) : 0); break;              /* HasKeyword */
+    case 566: v = (f32)worn_has_kw(c[3]); break;                                           /* WornHasKeyword */
+    case 80: v = W.ctx->skills ? (f32)W.ctx->skills->level : 1.f; break;                   /* GetLevel */
+    case 71: v = (f32)(W.ctx->in_faction ? W.ctx->in_faction(c[3]) : 0); break;            /* GetInFaction */
+    case 69: v = (f32)(W.ctx->player_race && W.ctx->player_race == c[3]); break;           /* GetPCIsRace */
+    case 14: {                                                                             /* GetActorValue */
+        const int av = (int)c[3];
+        if (W.ctx->get_av) v = W.ctx->get_av(av);
+        else if (W.ctx->skills && osk_av_is_skill(av)) v = osk_skills_value(W.ctx->skills, av - OSK_AV_FIRST_SKILL);
+        else v = 0.f;
+        break;
+    }
+    case 277: {                                                                            /* GetBaseActorValue */
+        const int av = (int)c[3];
+        v = (W.ctx->skills && osk_av_is_skill(av)) ? osk_skills_base(W.ctx->skills, av - OSK_AV_FIRST_SKILL) : 0.f;
+        break;
+    }
+    case 494: v = (f32)osk_inv_is_equipped(c[3]); break;                                   /* GetEquipped */
+    case 367: {                                                                            /* IsWeaponInList */
+        OskInvEquipStats es;
+        osk_inv_equip_stats(&es);
+        v = (f32)(es.weapon ? ui_item_in_list(osk_item_base(es.weapon), "WEAP", c[3]) : 0);
+        break;
+    }
     default: return 0;
     }
     switch ((c[0] & 0xff) >> 5) {
@@ -63,12 +101,12 @@ static int holds(const u32 c[OSK_REC_COND_U32], int enchanted) {
     default: return v <= want;
     }
 }
-static int allowed(const OskRecCobj *r, int enchanted) {
+static int allowed(const OskRecCobj *r, int enchanted, u32 item_form) {
     u32 c[16][OSK_REC_COND_U32];
     const u32 n = osk_rec_lookup_list(ui_tab("COBJ"), r->conds, OSK_REC_COND_U32, c[0], 16);
     int any = 0;
     for (u32 i = 0; i < n; i++) {
-        any |= holds(c[i], enchanted);
+        any |= holds(c[i], enchanted, item_form);
         if (c[i][0] & 1 && i + 1 < n) continue; /* OR the next one */
         if (!any) return 0;
         any = 0;
@@ -82,7 +120,8 @@ static const struct { const char *name; u32 perk, keyword[4]; } k_metal[] = {
     {"IRON", 0, {0x6BBE3, 0x6BBE4, 0x1E718}},
     {"STUDDED", 0, {0x6BBDF}},
     {"IMPERIAL", 0xCB40D, {0x6BBE2, 0x6BBE1, 0x6BBE0, 0xC5C00}},
-    {"STEEL", 0xCB40D, {0x6BBE6, 0x6BBE7, 0x1E719, 0x6BBDE}},
+    {"STEEL", 0xCB40D, {0x6BBE6, 0x6BBE7, 0x1E719}},
+    {"ADVANCED", 0xCB414, {0x6BBDE, 0x6BBE8}},
     {"LEATHER", 0, {0x6BBDB}},
     {"DRAUGR", 0xCB40D, {0xC5C01, 0xC5C02}},
     {"DWARVEN", 0xCB40E, {0x6BBD7, 0x1E71A}},
@@ -128,7 +167,7 @@ static void make_rows(void) {
     const OskRecLookup *t = ui_tab("COBJ");
     for (u32 i = 0; t && i < t->hdr.count; i++) {
         OskRecCobj c;
-        if (!osk_rec_lookup_row_at(t, i, &c, sizeof c) || c.bench != craft.f.keyword || !allowed(&c, 0)) continue;
+        if (!osk_rec_lookup_row_at(t, i, &c, sizeof c) || c.bench != craft.f.keyword || !allowed(&c, 0, c.created)) continue;
         CraftRow *r = craft_add(c.created, c.count, craft.f.keyword == COOKING_POT ? FLAG_FOOD : 1u << metal_of(c.created));
         if (!r) break;
         r->rec = i;
@@ -141,10 +180,12 @@ static void make_show(const CraftRow *r) {
     show_item(r->form, r->count);
     show_parts(r->rec);
 }
-static f32 make_xp(u32 form) { /* 3 x the thing's value ^ 0.65 + 25 */
+static f32 make_xp(u32 form, u32 count) { /* Skyrim LE: 3 * (value * count)^0.65 + 25 */
     OskItemInfo it;
     osk_items_get(form, &it);
-    return 3.f * powf((f32)it.value, 0.65f) + 25.f;
+    f32 total = (f32)it.value * (f32)(count ? count : 1u);
+    if (total < 1.f) total = 1.f;
+    return 3.f * powf(total, 0.65f) + 25.f;
 }
 static void make(void *user, int button) {
     (void)user, (void)button;
@@ -153,7 +194,7 @@ static void make(void *user, int button) {
     if (!have_parts(r.rec)) return;
     use_parts(r.rec);
     osk_inv_add(osk_inv_player(), r.form, (s32)r.count, 0);
-    craft_done(make_xp(r.form), r.form, (s32)r.count);
+    craft_done(make_xp(r.form, r.count), r.form, (s32)r.count);
 }
 static void make_choose(CraftRow *r) {
     if (r->ok) craft_ask("Do you want to create this item?", make);
@@ -171,7 +212,10 @@ static u32 quality_of(u32 form) {
 }
 static u32 reachable(u32 form) {
     const u32 m = metal_of(form);
-    return osk_item_quality(craft_skill(), m < METALS && k_metal[m].perk && craft_perk(k_metal[m].perk));
+    OskInvEnchBonuses eb;
+    osk_inv_total_bonuses(&eb);
+    const f32 eff_skill = craft_skill() * (1.f + eb.fortify_smithing * 0.01f);
+    return osk_item_quality(eff_skill, m < METALS && k_metal[m].perk && craft_perk(k_metal[m].perk));
 }
 static OskMadeItem improved(u32 form) {
     const OskMadeItem *was = osk_item_made(form);
@@ -194,9 +238,9 @@ static void improve_rows(void) {
             CraftRow *r = craft_add(form, (u32)inv->s[i].count, osk_items_kind(form) == OSK_ITEM_WEAPON ? FLAG_WEAPON : FLAG_ARMOR);
             if (!r) break;
             r->rec = k;
-            r->what = (u8)(!allowed(&c, enchanted(form)) ? enchanted(form) && !craft_perk(ARCANE_BLACKSMITH) ? NO_ARCANE : NO_PERK
-                           : !have_parts(k)                                                                  ? NO_PARTS
-                                                                                                             : CAN);
+            r->what = (u8)(!allowed(&c, enchanted(form), form) ? enchanted(form) && !craft_perk(ARCANE_BLACKSMITH) ? NO_ARCANE : NO_PERK
+                           : !have_parts(k)                                                                        ? NO_PARTS
+                                                                                                                   : CAN);
             r->ok = r->what == CAN;
         }
     }
@@ -227,18 +271,26 @@ static void improve(void *user, int button) {
     const CraftRow r = *picked();
     craft_can(0);
     if (!r.ok || !have_parts(r.rec)) return;
+    const u32 old_q = quality_of(r.form);
     const OskMadeItem m = improved(r.form);
     const u32 form = osk_items_make(&m);
-    OskItemInfo was, now;
+    OskItemInfo base_it;
     if (!form) return;
-    osk_items_get(r.form, &was);
-    osk_items_get(form, &now);
+    osk_items_get(osk_item_base(r.form), &base_it);
+    OskInventory *inv = osk_inv_player();
+    const int sidx = osk_inv_find(inv, r.form);
+    const u16 keep_flags = sidx >= 0 ? (u16)(inv->s[sidx].flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) : 0;
     const int worn = osk_inv_is_equipped(r.form);
     use_parts(r.rec);
-    osk_inv_remove(osk_inv_player(), r.form, 1);
-    osk_inv_add(osk_inv_player(), form, 1, 0);
+    if (sidx >= 0) osk_inv_remove_at(inv, (u32)sidx, 1);
+    else osk_inv_remove(inv, r.form, 1);
+    osk_inv_add(inv, form, 1, keep_flags);
     if (worn) osk_inv_equip(form, 1);
-    craft_done(25.f + 3.f * powf((f32)now.value, 0.65f) * (f32)(m.quality - quality_of(r.form)) * 0.25f, 0, 0);
+    /* Skyrim LE tempering XP: (newQ - oldQ) * (8.0 * pow(max(baseVal, 1.0), 0.6) + 25.0) */
+    const f32 base_val = base_it.value > 1 ? (f32)base_it.value : 1.f;
+    const f32 dq = m.quality > old_q ? (f32)(m.quality - old_q) : 1.f;
+    const f32 xp = dq * (8.0f * powf(base_val, 0.6f) + 25.0f);
+    craft_done(xp, 0, 0);
 }
 static void improve_choose(CraftRow *r) {
     static const char *const no[] = {"", "You lack the required components to improve this item", "You lack the required skill to improve this item",

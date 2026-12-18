@@ -51,9 +51,23 @@ typedef struct OskActorConfig {
     u32 sim_per_frame;       /* low-simulation actors re-evaluated per update (default 24; all on a time jump) */
     f32 event_radius;        /* anim events (footsteps) are dispatched for actors closer than this (default 2048) */
     int start_day_of_week;   /* day of week of GameDaysPassed 0 (0 Sundas..6 Loredas; default 0, unverified) */
-    int run_conditional_packages; /* 0 (default): skip packages with conditions (not evaluated yet) */
+    int run_conditional_packages; /* -1 (default): packages with conditions run once a condition callback evaluates them
+                                     (osk_actors_set_cond_fn), else they are skipped; 0: always skipped; 1: always run
+                                     (evaluated when a callback is set, else unconditionally) */
     int eager_sets;          /* T-CHARS4: 1 = load every creature animation set at init (tests); 0 (default): on demand */
+    int sched_travel_time;   /* issue #10: 1 (default): unloaded actors take walking time between package locations
+                                (actor/schedule.h OSK_SCHED_TRAVEL_TIME); 0: they appear there at once (v1) */
 } OskActorConfig;
+
+/* Issue #10: AI package conditions and destinations from the quest system (app: engine/quest
+ * osk_quest_package_conditions / osk_quest_package_target). cond: 1 true, 0 false, -1 unknown (skipped). target: where a
+ * package whose location is a quest alias or lives in its procedure tree (Travel / Patrol / Carry) sends the actor:
+ * 1 and world (exterior, cell 0) or cell (interior, world 0) + pos. Either may be NULL. Process-wide; may be called
+ * before init. */
+typedef int (*OskActorPackCondFn)(void *user, u32 pack_form, u32 actor_ref);
+typedef int (*OskActorPackTargetFn)(void *user, u32 pack_form, u32 actor_ref, u32 *world, u32 *cell, f32 pos[3]);
+void osk_actors_set_cond_fn(OskActorPackCondFn fn, void *user);
+void osk_actors_set_pack_target_fn(OskActorPackTargetFn fn, void *user);
 
 /* T-ACTLOD: far actors (projected height under px) skip eye and translucent submeshes (eyes, lashes, blended hair
  * layers): HARDWARE m3_matrix3 actors cost 43 us per draw (3.4 ms for 79 draws at approach_peak). 0 = off. */
@@ -129,6 +143,10 @@ typedef struct OskActorStats {
     u32 set_loads, set_unloads; /* on-demand loads started / sets dropped since init */
     u32 dragon_breaths, dragon_landings, dragon_souls; /* T-CHARS4 dragon fight events since init */
     u32 dragon_rends;        /* T-QUEST6: airborne dragons forced down by Dragonrend */
+    u32 foot_ik;             /* FootIK: actors whose feet were planted this update (<= 6) */
+    u32 blocks, casts, heals, retreats, killmoves; /* NPC combat AI decisions since init */
+    u32 dragon_crashes, dragon_perches, dragon_wings, dragon_tails;
+    u32 swimming;            /* humanoids held at swimming depth this update */
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
@@ -152,6 +170,9 @@ const OskActorStats *osk_actors_stats(void);
 /* T-CHARS3: per-actor sun visibility (collision rays towards the sun, exteriors; OskDrawItem.sun_shade). Default on;
  * 0 = every actor fully sunlit (the pre-T-CHARS3 look, A/B). */
 void osk_actors_set_sun_probe(int on);
+/* FootIK (default on): the 6 nearest visible standing humanoids within 700 units plant their feet on slopes and stairs
+ * (two foot rays each, pelvis lowered to the lower foot, the other leg bent, feet pitched with the ground). */
+void osk_actors_set_foot_ik(int on);
 /* T-CHARS3 head tracking. A scene line started (dialogue drain): the speaker addresses the nearest actor / the player
  * (player may be NULL) and actors around look at it for `seconds`. Script overrides (Papyrus Actor.SetHeadTracking /
  * SetLookAt / ClearLookAt) are kept per ref, also for actors not loaded: target 0 clears, 0x14 = the player, pos = where
@@ -203,7 +224,8 @@ typedef struct OskActorInfo {
     u32 dragon_state;        /* T-CHARS4: dragon fight state: 0 none (ground idle / quest flight), 1 patrol (circling its
                                 spawn point), 2 takeoff, 3 circling the target, 4 hover breath, 5 approach, 6 landing,
                                 7 ground fight, 8 ground breath, 9 bite, 10 falling (killed in the air), 11 dead,
-                                12 soul absorbed */
+                                12 soul absorbed, 13 wing buffet, 14 tail slap, 15 crash landing (skid),
+                                16 flying to a perch, 17 on a perch (rooftop / word wall) */
 } OskActorInfo;
 int osk_actors_debug_info(u32 i, OskActorInfo *out);
 
@@ -223,7 +245,7 @@ u32 osk_actors_traits_npc(u32 ref_id);
 
 /* ---- Combat hooks (Agent G1). Combat maths and state live in engine/combat; these only drive the actor's body:
  * reaction clips (stagger, death, attack: per-skeleton clip table in actor.c), chasing a target and the attack hit
- * event. Killed actors are remembered (64 refs) and respawn dead. */
+ * event. Killed actors are remembered (512 refs, saved) and respawn dead. */
 enum { OSK_ACTOR_CMD_NONE = 0, OSK_ACTOR_CMD_STAGGER = 1, OSK_ACTOR_CMD_DIE = 2, OSK_ACTOR_CMD_ATTACK = 3 };
 /* Plays a reaction on a loaded actor (DIE is also remembered for unloaded refs). NONE clears combat. Returns 1 if the
  * actor is loaded and alive. */
@@ -259,11 +281,103 @@ void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
  * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit), SOUL = towards the player. Bites
  * use the attack callback. Main thread, during osk_actors_update. */
 enum { OSK_DRAGON_EV_TAKEOFF = 1, OSK_DRAGON_EV_LAND = 2, OSK_DRAGON_EV_BREATH = 3, OSK_DRAGON_EV_BREATH_TICK = 4,
-       OSK_DRAGON_EV_CRASH = 5, OSK_DRAGON_EV_SOUL = 6 };
+       OSK_DRAGON_EV_CRASH = 5, OSK_DRAGON_EV_SOUL = 6,
+       /* wing buffet (pos = the wing's sweep centre, dir = push direction), tail slap (pos = the tail, dir = push),
+        * crash landing at ~45% health (CRASH_SKID every 0.1 s of the skid: pos = the furrow point, dir = travel) */
+       OSK_DRAGON_EV_WING = 7, OSK_DRAGON_EV_TAIL = 8, OSK_DRAGON_EV_CRASH_LAND = 9, OSK_DRAGON_EV_CRASH_SKID = 10,
+       OSK_DRAGON_EV_PERCH = 11 };
 typedef void (*OskActorDragonFn)(void *user, u32 ref_id, u32 event, const f32 pos[3], const f32 dir[3]);
 void osk_actors_set_dragon_callback(OskActorDragonFn fn, void *user);
 /* Forgets killed actors and clears combat state (debug / new game). */
 void osk_actors_revive_all(void);
+
+/* ---- NPC combat AI: combat styles (CSTY), blocking, strafing / flanking, retreat, healing, spellcasting, searching.
+ * Loaded actors only (call again after an actor spawns); combat maths stays in engine/combat: the actor decides and
+ * reports what it does through the combat event callback, the app applies damage / healing / spell effects. */
+typedef struct OskCombatStyle {
+    f32 offensive, defensive; /* 0..1 (CSTY general offensive / defensive multipliers, normalised) */
+    f32 block;               /* 0..1 chance to raise the guard against a blow it sees coming */
+    f32 strafe;              /* 0..1 how much it circles the target between attacks */
+    f32 flee_health;         /* health fraction under which it backs off (0 = never) */
+    f32 magic;               /* 0..1 preference for spells over the weapon */
+    f32 ranged;              /* 0..1 preference for keeping its distance */
+    u8 flank;                /* circles round to the target's side instead of straight at it */
+    u8 heals;                /* drinks potions / casts healing spells when hurt */
+    u8 pad[2];
+} OskCombatStyle;
+void osk_actors_default_combat_style(OskCombatStyle *cs);
+void osk_actors_set_combat_style(u32 ref_id, const OskCombatStyle *cs); /* NULL = default */
+enum { OSK_ASPELL_ATTACK = 0, OSK_ASPELL_HEAL = 1, OSK_ASPELL_WARD = 2 };
+typedef struct OskActorSpell {
+    u32 form;                /* SPEL */
+    f32 base_cost;           /* SPIT cost (magicka) */
+    f32 range;               /* units it is cast from (attack spells), 0 = 2048 */
+    u8 kind, skill, pad[2];  /* OSK_ASPELL_*; the caster's skill in its school (0..100) */
+} OskActorSpell;
+#define OSK_ACTOR_SPELLS 4
+void osk_actors_set_combat_spells(u32 ref_id, const OskActorSpell *spells, u32 n); /* up to OSK_ACTOR_SPELLS */
+/* Magicka an NPC pays for a spell of base_cost at `skill` (0..100): base_cost * (1 - (skill / 400) ^ 0.65), the
+ * game's skill-based cost reduction without perks. */
+f32 osk_actors_npc_spell_cost(f32 base_cost, f32 skill);
+/* What the combat module knows: health (fraction of max), magicka now and its max, healing potions carried. Magicka is
+ * then tracked here (spent on casts, regenerating 3% of max a second, a third of that in combat) until set again. */
+void osk_actors_set_combat_vitals(u32 ref_id, f32 health_frac, f32 magicka, f32 magicka_max, u32 potions);
+enum { OSK_TACTIC_NONE = 0, OSK_TACTIC_CLOSE, OSK_TACTIC_STRAFE, OSK_TACTIC_FLANK, OSK_TACTIC_RETREAT, OSK_TACTIC_CAST,
+       OSK_TACTIC_BLOCK, OSK_TACTIC_SEARCH, OSK_TACTIC_HEAL, OSK_TACTIC_KILLMOVE };
+typedef struct OskActorCombatInfo {
+    u8 combat_state;         /* Actor.GetCombatState: 0 not in combat, 1 in combat, 2 searching */
+    u8 tactic;               /* OSK_TACTIC_* */
+    u8 blocking, potions;
+    f32 health, magicka, magicka_max;
+} OskActorCombatInfo;
+int osk_actors_combat_info(u32 ref_id, OskActorCombatInfo *out);
+int osk_actors_is_blocking(u32 ref_id);
+/* `attacker` (feet at attacker_pos) swings at actor `ref_id`: it may raise its guard (its style's block chance, facing
+ * the blow, a weapon in hand). Returns 1 when it blocks. */
+int osk_actors_incoming_attack(u32 ref_id, u32 attacker, const f32 attacker_pos[3]);
+/* Search / alert (combat state 2): lost the target, goes to where it was last seen and looks around for `seconds`.
+ * last_seen NULL or seconds <= 0 ends it. */
+void osk_actors_set_search(u32 ref_id, const f32 last_seen[3], f32 seconds);
+enum { OSK_ACTOR_CEV_BLOCK = 1, OSK_ACTOR_CEV_BLOCK_END, OSK_ACTOR_CEV_CAST, OSK_ACTOR_CEV_HEAL, OSK_ACTOR_CEV_RETREAT,
+       OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_KILLMOVE, OSK_ACTOR_CEV_KILLMOVE_HIT,
+       OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL };
+/* form: CAST / HEAL the spell (HEAL 0 = a potion); KILLMOVE*: the victim. pos: CAST the target point, else the actor. */
+typedef void (*OskActorCombatEvFn)(void *user, u32 ref_id, u32 ev, u32 form, const f32 pos[3]);
+void osk_actors_set_combat_event_callback(OskActorCombatEvFn fn, void *user);
+
+/* ---- Killmoves: `attacker` finishes `victim` with a paired animation: both stand at the attacker's place facing the
+ * way it faces and play their clips (anims pak keys; 0 = the attacker's normal attack, the victim's death) once; at
+ * 60% KILLMOVE_HIT fires, at the end the victim dies (osk_actors_command DIE) and KILLMOVE_END fires. Returns 0 when
+ * either is not loaded and alive. */
+int osk_actors_trigger_killmove(u32 attacker, u32 victim, u64 attacker_clip, u64 victim_clip);
+int osk_actors_in_killmove(u32 ref_id);
+
+/* ---- Companions / followers (CurrentFollowerFaction, teammate). FOLLOW: keeps near the player (walks / runs to catch
+ * up), WAIT: stays where it is now, DISMISS: back to its own schedule. A quest package directive on the actor wins
+ * while it is set. Up to 8 followers. */
+enum { OSK_FOLLOW_CMD_FOLLOW = 1, OSK_FOLLOW_CMD_WAIT = 2, OSK_FOLLOW_CMD_DISMISS = 3 };
+int osk_actors_follower_cmd(u32 ref_id, u32 cmd); /* 0: table full / unknown command */
+/* Protected teammate: never killed by osk_actors_command DIE from the player's side (the app checks this before it
+ * kills); also reported by osk_actors_follower_state. */
+void osk_actors_follower_set_protected(u32 ref_id, int on);
+int osk_actors_is_protected(u32 ref_id);
+/* 0 not a follower, else OSK_FOLLOW_CMD_FOLLOW / _WAIT */
+int osk_actors_follower_state(u32 ref_id);
+u32 osk_actors_followers(u32 *refs, u32 cap);
+/* The player went through a load door to (world, cell) at pos facing heading: following followers come along (placed
+ * behind the player; scheduled ones leave their schedule while they follow). Returns how many. */
+u32 osk_actors_followers_teleport(const f32 pos[3], f32 heading, u32 world, u32 cell);
+
+/* ---- Dragon perches: rooftops and word walls a fighting dragon may land on (registered by the app from the loaded
+ * cells; kind = OskActorDirective.perch: 1 tower / roof top, 3 rock / wall, 4 word wall). Cleared at a location
+ * change. Returns 0 when the table (16) is full. */
+int osk_actors_dragon_add_perch(const f32 pos[3], f32 heading, u8 kind);
+void osk_actors_dragon_clear_perches(void);
+
+/* ---- Lip sync from .lip phoneme tracks: weights of the 16 phonemes (Aah BigAah BMP ChJSh DST Eee Eh FV I K N Oh OohQ R
+ * Th W) now; the jaw opens with their openness (wins over the voice-level jaw of osk_actors_set_speech for ~0.2 s). */
+#define OSK_LIP_PHONEMES 16
+void osk_actors_set_lip_weights(u32 ref_id, const f32 *weights, u32 n);
 
 /* ---- Quest reference state (Agent Q3; app wires engine/quest, actor does not depend on it) ----
  * enable: -1 default (ACHR initially-disabled flag applies), 0 enabled by a script, 1 disabled by a script.

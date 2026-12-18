@@ -1,0 +1,39 @@
+/* precip_v.cg - rain streaks and falling snow around the camera (gfx_weather.c): one static batch of quads whose
+ * corners carry a random seed (aPos, 0..32767) and the corner (aUV 0/1). Each particle lives in a box of size B
+ * that wraps around the camera, displaced by the weather's fall + drift (world-stable, so walking through the
+ * rain does not drag it along). Pair with precip_f.
+ * Material block (per frame):
+ *   EXTRA0 xyz = displacement of the field (world units, each wrapped by B on the CPU), w = B
+ *   EXTRA1 xyz = unit fall direction (down + wind), w = streak length (0 = snow flakes)
+ *   PARAMS x = streak width / flake size, y = clock (seconds), z = 1 snow / 0 rain
+ *   EMIT   rgb = lit colour, a = opacity */
+#include "inc_common.cg"
+
+void main(float4 aPos, float2 aUV, half4 aColor,
+          uniform float4 uModel[3], /* drawn with no world matrix: the translation column is -camera */
+          out float4 oPos : POSITION,
+          out half4 vShape : TEXCOORD0,
+          out half4 vColor : TEXCOORD1)
+{
+    float4 e0 = uMat[OSK_M_EXTRA0], e1 = uMat[OSK_M_EXTRA1], pr = uMat[OSK_M_PARAMS];
+    float B = e0.w;
+    float3 seed = aPos.xyz * (1.0 / 32767.0);
+    /* camera-relative particle centre in [-B/2, B/2]^3 */
+    float3 rel = (frac(seed + (e0.xyz + float3(uModel[0].w, uModel[1].w, uModel[2].w)) / B) - 0.5) * B;
+    float snow = pr.z;
+    /* snow flutters sideways */
+    float ph = pr.y * 1.7 + seed.z * 37.0;
+    rel.xy += float2(sin(ph), cos(ph * 0.8)) * (6.0 * snow);
+    float2 c = aUV - 0.5;
+    /* rain: a streak along the fall direction, widened across the view; snow: a camera-facing flake */
+    float3 side = normalize(cross(e1.xyz, rel) + float3(1e-4, 0.0, 0.0));
+    float3 streak = rel + e1.xyz * (aUV.y * e1.w) + side * (c.x * pr.x);
+    float3 flake = rel + uFrame[OSK_F_CAM_RIGHT].xyz * (c.x * pr.x) + uFrame[OSK_F_CAM_UP].xyz * (c.y * pr.x);
+    float3 wp = lerp(streak, flake, snow);
+    oPos = osk_clip(wp);
+    /* fade out towards the box edge (no visible wrap) and right at the camera (no screen-sized flakes) */
+    float d = length(rel);
+    float fade = saturate(2.2 - d * (4.0 / B)) * saturate(d * (1.0 / 40.0) - 0.4);
+    vShape = half4((half2)(c * 2.0), (half)(1.0 - snow), (half)snow);
+    vColor = half4((half3)uMat[OSK_M_EMIT].rgb, (half)(uMat[OSK_M_EMIT].a * fade) * aColor.a);
+}

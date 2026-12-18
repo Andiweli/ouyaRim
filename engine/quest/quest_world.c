@@ -45,9 +45,8 @@ void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container) {
 /* a reference of `base` that `container` holds (a quest item); 0 = none */
 static u32 carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
     for (u32 i = 0; i < qs->kv_cap; i++) {
-        u64 key = qs->kv[i].key;
-        u32 a = (u32)(key >> 28);
-        if (!key || qs->kv[i].val != container || key != (((u64)KV_INCONT << 60) ^ ((u64)a << 28))) continue;
+        u32 a;
+        if (!qs->kv[i].kind || qs->kv[i].val != container || !osk_q_kv_slot_a0(&qs->kv[i], KV_INCONT, &a)) continue;
         if (osk_q_ref_base(qs, a) == base) return a;
     }
     return 0;
@@ -119,9 +118,9 @@ int osk_quest_ref_dead(const OskQuestSys *qs, u32 actor) { return qs && osk_q_re
 u32 osk_quest_held_items(const OskQuestSys *qs, u32 ref, u32 *items, s32 *counts, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; ref && i < qs->kv_cap && n < cap; i++) {
-        const u64 b = qs->kv[i].key ^ ((u64)KV_ITEM << 60) ^ ((u64)ref << 28);
-        if (!qs->kv[i].key || !qs->kv[i].val || !b || (u32)(b >> 32) != (u32)b) continue;
-        items[n] = (u32)b, counts[n++] = (s32)qs->kv[i].val;
+        u32 b;
+        if (!qs->kv[i].kind || !qs->kv[i].val || !osk_q_kv_slot_ab(&qs->kv[i], KV_ITEM, ref, &b) || !b) continue;
+        items[n] = b, counts[n++] = (s32)qs->kv[i].val;
     }
     return n;
 }
@@ -326,9 +325,18 @@ u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
     qs->q3.kills++;
     const OskRecRefLoc *l = osk_q_refl(qs, victim);
     u32 loc = l && l->location ? l->location : qs->player_location;
-    /* 'KILL' event data (CK "Kill Actor"): R1 victim, R2 killer, L1 location; V1 crime status, V2 relationship rank
-     * (not simulated: 0) */
+    /* 'KILL' event data (CK "Kill Actor"): R1 victim, R2 killer, L1 location; V1 crime status (1: the killing was a
+     * crime: the victim was no enemy of the killer and not fighting them), V2 the victim's relationship rank to the
+     * killer */
     OskStoryEvent ev = {OSK_FOURCC('K', 'I', 'L', 'L'), victim, killer, loc, 0, 0, 0, 0};
+    if (killer) {
+        const u32 *rel = osk_q_kv(qs, KV_REL, victim, killer, 0);
+        ev.value2 = rel ? (s32)*rel - 1000 : 0;
+        const u32 *tgt = osk_q_kv(qs, KV_COMBAT, victim, 0, 0);
+        const int fighting = tgt && *tgt == killer;
+        const int enemy = (killer == OSK_PLAYER_REF && osk_quest_actor_hostile(qs, victim)) || ev.value2 <= -3;
+        ev.value1 = !fighting && !enemy && killer == OSK_PLAYER_REF;
+    }
     qs->q3.kill_events++;
     u32 n = osk_quest_story_event(qs, &ev);
     qs->q3.kill_quests_started += n;

@@ -24,6 +24,7 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <map>
 #include <memory>
 
@@ -1397,8 +1398,9 @@ static void test_mq101_triggers_and_scenes() {
         }
     };
 
-    // Verify TRIG_ONLOAD is TRIG-only (NOT in REFL), then walk player into it -> OnLoad MUST fire before OnTriggerEnter!
-    CHECK(osk_q_refl(qs, TRIG_ONLOAD) == nullptr && osk_q_trig_row(qs, TRIG_ONLOAD) >= 0);
+    // TRIG_ONLOAD is a non-persistent base-scripted ACTI (TRIG + OSK_REFL_BASE_SCRIPT), and OnLoad MUST fire before OnTriggerEnter!
+    CHECK((osk_q_refl(qs, TRIG_ONLOAD) == nullptr || (osk_q_refl(qs, TRIG_ONLOAD)->flags & OSK_REFL_BASE_SCRIPT)) &&
+          osk_q_trig_row(qs, TRIG_ONLOAD) >= 0);
     osk_quest_sys_set_player(qs, (const f32[3]){15488.f, -79504.f, 8200.f}, 0x3C, 0);
     step(30);
     {
@@ -1516,6 +1518,322 @@ static void test_mq101_triggers_and_scenes() {
     osk_script_vm_destroy(vm);
 }
 
+// ---------------------------------------------------------------- issue #10 / #9: non-alias force greeters, package
+// conditions for the schedules, world activators the tables do not hold
+namespace {
+struct FgLog {
+    std::vector<std::pair<u32, u32>> greets;  // (actor, topic)
+};
+int fg_hook(void *user, u32 actor, u32 topic) {
+    ((FgLog *)user)->greets.push_back({actor, topic});
+    return 1;
+}
+constexpr u32 FG_STONE_REF = 0xFF000801u, FG_STONE_BASE = 0x2160;
+u32 fg_world_acti(void *, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap) {
+    if (world != 0x3C || cell || cap < 1) return 0;
+    out[0].ref = FG_STONE_REF;  // a non-persistent standing stone: not in 'REFL'
+    out[0].base = FG_STONE_BASE;
+    out[0].pos[0] = 3000.f, out[0].pos[1] = 0.f, out[0].pos[2] = 0.f;
+    return std::hypotf(pos[0] - 3000.f, pos[1]) <= radius ? 1u : 0u;
+}
+}  // namespace
+
+static void test_issue10_greeters_and_world_acti() {
+    enum : u32 {
+        Q_GATE = 0x2100, NPC_GUARD = 0x2110, REF_GUARD = 0x2120, PK_GATE = 0x2130, PK_IDLE = 0x2131, D_GATE = 0x2140,
+        WCELL_G = 0x2150, ACTI_STONE = FG_STONE_BASE
+    };
+    auto ctda = [](u8 op_, f32 val, u16 fn, u32 p1) {
+        return sub("CTDA", cat({pod((u8)(op_ << 5)), Bytes(3, 0), pod(val), pod(fn), pod((u16)0), pod(p1), pod((u32)0),
+                                pod((u32)0), pod((u32)0), pod((s32)-1)}));
+    };
+    auto pkdt = []() { Bytes b(12, 0); b[4] = 18; return b; };
+    auto psdt = []() { Bytes b(12, 0); b[0] = b[1] = b[2] = b[3] = (u8)-1; return b; };
+
+    std::vector<Obj> scripts;
+    scripts.push_back(base("Form", "", {}));
+    scripts.push_back(base("ObjectReference", "Form", {}));
+    scripts.push_back(base("Actor", "ObjectReference", {}));
+    scripts.push_back(base("Quest", "Form", {}));
+    {
+        Obj o;  // on the stone's base ACTI: OnActivate counts the uses
+        o.name = "FgStone";
+        o.parent = "ObjectReference";
+        o.vars = {{"Int", "used", N(0)}};
+        State st;
+        Fn f;
+        f.name = "OnActivate";
+        f.params = {{"ObjectReference", "akActionRef"}};
+        f.code = {op(pex::OP_IADD, {I("used"), I("used"), N(1)}), op(RET, {pexb::None()})};
+        st.fns.push_back(f);
+        o.states.push_back(st);
+        scripts.push_back(o);
+    }
+    auto vmad_one = [](const char *scr) { return cat({pod((u16)5), pod((u16)2), pod((u16)1), wstr(scr), pod((u8)0), pod((u16)0)}); };
+
+    // The gate quest: stage 0 at start, 10 opens the gate. No aliases: the guard is in none (Whiterun's gate guard).
+    Bytes qust = group(label_tag("QUST"), 0,
+                       record("QUST", 0, Q_GATE,
+                              cat({sub("EDID", zs("FgGateQuest")),
+                                   sub("DNAM", cat({pod((u16)OSK_QUST_F_START_GAME_ENABLED), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)0)})),
+                                   sub("INDX", cat({pod((u16)0), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                                   sub("INDX", cat({pod((u16)10), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)),
+                                   sub("ANAM", pod((u32)0))})));
+    // The guard's own packages: ForceGreet while GetStage(gate) < 10, then a sandbox at his post.
+    Bytes p_gate = record("PACK", 0, PK_GATE,
+                          cat({sub("EDID", zs("FgGateForceGreet")), sub("PKDT", pkdt()), sub("PSDT", psdt()),
+                               ctda(OSK_COND_LT, 10.f, OSK_CF_GET_STAGE, Q_GATE),
+                               sub("PKCU", cat({pod((u32)1), pod((u32)0), pod((u32)0)})),
+                               sub("ANAM", zs("Topic")), sub("PDTO", cat({pod((u32)0), pod((u32)D_GATE)})),
+                               sub("XNAM", {}), sub("ANAM", zs("Procedure")), sub("PNAM", zs("ForceGreet")), sub("PKC2", pod((u8)0))}));
+    Bytes p_idle = record("PACK", 0, PK_IDLE,
+                          cat({sub("EDID", zs("FgGuardSandbox")), sub("PKDT", pkdt()), sub("PSDT", psdt()),
+                               sub("PKCU", cat({pod((u32)1), pod((u32)0), pod((u32)0)})),
+                               sub("ANAM", zs("Location")), sub("PLDT", cat({pod((s32)12), pod((u32)0), pod((s32)300)})),
+                               sub("XNAM", {}), sub("ANAM", zs("Procedure")), sub("PNAM", zs("Sandbox")), sub("PKC2", pod((u8)0))}));
+    Bytes packs = group(label_tag("PACK"), 0, cat({p_gate, p_idle}));
+    Bytes npcs = group(label_tag("NPC_"), 0,
+                       record("NPC_", 0, NPC_GUARD, cat({sub("EDID", zs("FgGateGuard")), sub("FULL", zs("Guard")),
+                                                         sub("PKID", pod((u32)PK_GATE)), sub("PKID", pod((u32)PK_IDLE))})));
+    Bytes acti = group(label_tag("ACTI"), 0,
+                       record("ACTI", 0, ACTI_STONE, cat({sub("EDID", zs("FgStandingStone")), sub("VMAD", vmad_one("FgStone")),
+                                                          sub("FULL", zs("The Warrior Stone"))})));
+    Bytes wrld = record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel")));
+    Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_G, cat({sub("DATA", pod((u16)0))}));
+    Bytes r_guard = record("ACHR", esm::REC_PERSISTENT, REF_GUARD,
+                           cat({sub("NAME", pod((u32)NPC_GUARD)), sub("DATA", floats({1000.f, 0.f, 0.f, 0, 0, 0}))}));
+    Bytes pchildren = group(WCELL_G, esm::GRP_CELL_CHILDREN, group(WCELL_G, esm::GRP_CELL_PERSISTENT, r_guard));
+    Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), acti, npcs, qust, packs, wgroup});
+
+    esm::LoadOrder lo;
+    std::string err;
+    CHECK(lo.add_bytes("fg.esm", std::move(plugin), &err) && lo.build(&err));
+    rec::Result rr;
+    rec::Options ro;
+    CHECK(rec::convert_records(lo, nullptr, ro, rr, &err));
+    ai::Result ar;
+    CHECK(ai::convert_ai(lo, ar, &err));
+    script::Compiler comp;
+    for (auto &sc : scripts) {
+        pexb::Writer w;
+        auto bytes = w.build(sc);
+        auto f = std::make_unique<pex::File>();
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        comp.add(std::move(f));
+    }
+    CHECK(comp.compile(&err));
+    script::VmadStats vs;
+    std::vector<u8> bind_blob = script::build_bindings(lo, comp, vs);
+    std::map<u32, const script::ClassInfo *> by_id;
+    for (auto *c : comp.classes()) by_id[c->name_id] = c;
+    std::vector<u8> index = comp.index_payload();
+    std::vector<u8> vm_mem(2u << 20), qs_mem;
+    OskQuestVmUser vmu{};
+    OskScriptConfig vc{};
+    vc.mem = vm_mem.data();
+    vc.mem_size = vm_mem.size();
+    vc.max_instances = 64;
+    vc.max_stacks = 16;
+    vc.max_strings = 256;
+    vc.max_arrays = 16;
+    vc.load_class = [](void *u, u32 name, u64, u32 *sz) -> const void * {
+        auto *m = (std::map<u32, const script::ClassInfo *> *)u;
+        auto it = m->find(name);
+        if (it == m->end()) return nullptr;
+        *sz = (u32)it->second->payload.size();
+        return it->second->payload.data();
+    };
+    vc.loader_user = &by_id;
+    vc.form_is_a = osk_quest_vm_form_is_a;
+    vc.attach_on_demand = osk_quest_vm_attach_on_demand;
+    vc.host_user = &vmu;
+    OskScriptVM *vm = osk_script_vm_create(&vc, index.data(), (u32)index.size());
+    CHECK(vm != nullptr);
+    if (!vm) return;
+    auto find_tab = [&](const std::vector<world::Payload> &pl, const char *t4) -> const void * {
+        u64 k = rec::table_key(OSK_FOURCC(t4[0], t4[1], t4[2], t4[3]));
+        for (const auto &p : pl) if (p.key == k) return p.bytes.data();
+        return nullptr;
+    };
+    FgLog log;
+    OskQuestConfig qc;
+    osk_quest_default_config(&qc);
+    qc.vm = vm;
+    qc.bindings = bind_blob.data();
+    qc.tables.qust = find_tab(rr.payloads, "QUST");
+    qc.tables.strp = find_tab(rr.payloads, "STRP");
+    qc.tables.refl = find_tab(rr.payloads, "REFL");
+    qc.tables.fdir = find_tab(rr.payloads, "FDIR");
+    qc.tables.npc = find_tab(rr.payloads, "NPC_");
+    qc.tables.pkai = find_tab(ar.payloads, "PKAI");
+    qc.tables.aicn = find_tab(ar.payloads, "AICN");
+    qc.tables.npkg = find_tab(ar.payloads, "NPKG");
+    qc.tables.actv = find_tab(ar.payloads, "ACTV");
+    qc.tables.aist = find_tab(ar.payloads, "AIST");
+    qc.max_refs = 64;
+    qc.max_values = 64;
+    qc.hooks.force_greet = fg_hook;
+    qc.hooks.user = &log;
+    qs_mem.resize(osk_quest_sys_mem_size(&qc));
+    qc.mem = qs_mem.data();
+    qc.mem_size = qs_mem.size();
+    OskQuestSys *qs = osk_quest_sys_create(&qc);
+    CHECK(qs != nullptr);
+    if (!qs) { osk_script_vm_destroy(vm); return; }
+    vmu.sys = qs;
+    CHECK(qc.tables.npkg && qc.tables.pkai && qc.tables.actv);
+    auto step = [&](int frames) { for (int i = 0; i < frames; i++) osk_quest_sys_update(qs, 1.f / 60.f, 0); };
+
+    // Package conditions for the schedules (OskActorPackCondFn): true at stage 0, false once the gate is open.
+    CHECK(osk_quest_package_conditions(qs, PK_GATE, REF_GUARD) == 1);
+    CHECK(osk_quest_package_conditions(qs, PK_IDLE, REF_GUARD) == 1);
+    CHECK(osk_quest_package_conditions(qs, 0xDEAD, REF_GUARD) == -1);  // unknown package: the schedule skips it
+
+    // The player walks up to the gate: the guard (in no alias) is enrolled and force-greets with the package topic.
+    osk_quest_sys_set_player(qs, (const f32[3]){2500.f, 0.f, 0.f}, 0x3C, 0);
+    step(120);
+    u32 known = 0;
+    osk_quest_ai_greeters(qs, &known);
+    CHECK(known == 1);
+    CHECK(osk_quest_ai_current_package(qs, REF_GUARD) == PK_GATE);
+    step(60 * 20);  // he walks over (player > 256 away) and talks
+    bool greeted = false;
+    for (auto &g : log.greets) greeted |= g.first == REF_GUARD && g.second == D_GATE;
+    CHECK(greeted);
+    std::printf("issue #10: gate guard greeted %zu time(s), %u greeter(s) known\n", log.greets.size(), (unsigned)known);
+
+    // Stage 10 (the conversation lets the player in): the condition fails, the guard is released to his schedule.
+    CHECK(osk_quest_set_stage(qs, Q_GATE, 10) == 1);
+    CHECK(osk_quest_package_conditions(qs, PK_GATE, REF_GUARD) == 0);
+    step(120);
+    CHECK(osk_quest_ai_current_package(qs, REF_GUARD) != PK_GATE);
+    CHECK(osk_quest_ai_greeters(qs, nullptr) == 0);
+    const size_t n_greets = log.greets.size();
+    step(60 * 5);
+    CHECK(log.greets.size() == n_greets);  // no second intercept
+
+    // Issue #9: a standing stone the tables do not place: offered with its ACTV name and activated (OnActivate on the
+    // base's script).
+    osk_quest_set_world_acti_fn(qs, fg_world_acti, nullptr);
+    osk_quest_sys_set_player(qs, (const f32[3]){2900.f, 0.f, 0.f}, 0x3C, 0);
+    step(40);
+    char prompt[64] = {};
+    const f32 eye[3] = {2900.f, 0.f, 100.f}, fwd[3] = {1.f, 0.f, 0.f};
+    CHECK(osk_quest_use_target(qs, eye, fwd, 200.f, prompt, sizeof prompt) == FG_STONE_REF);
+    std::printf("issue #9: world activator prompt \"%s\"\n", prompt);
+    CHECK(std::strstr(prompt, "Warrior Stone") != nullptr);
+    CHECK(osk_quest_activate(qs, FG_STONE_REF, OSK_PLAYER_REF) == 1);
+    step(4);
+    OskScriptValue v{};
+    CHECK(osk_script_form_get_var(vm, FG_STONE_REF, 0, osk_script_name(vm, "used"), &v) == OSK_OK && v.v.i == 1);
+    const f32 away[3] = {0.f, 1.f, 0.f};
+    CHECK(osk_quest_use_target(qs, eye, away, 200.f, nullptr, 0) == 0);  // looking elsewhere
+    osk_quest_set_world_acti_fn(qs, nullptr, nullptr);
+
+    OskScriptStats vst;
+    osk_script_stats(vm, &vst);
+    CHECK(vst.errors == 0);
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(vm);
+}
+
+// Skyrim LE parity (Wave 1): KV removal, the save's extension chunks and extra layer, text tags, conditions
+static std::vector<u8> g_xsaved;
+static int g_xloads, g_xresets;
+static u32 x_save(void *, void *out, u32 cap) {
+    static const u8 k[4] = {'D', 'L', 'G', '!'};
+    if (!out) return 4;
+    if (cap < 4) return 0;
+    std::memcpy(out, k, 4);
+    return 4;
+}
+static void x_load(void *, const void *data, u32 size) {
+    if (!data) { g_xresets++; return; }
+    g_xloads++;
+    g_xsaved.assign((const u8 *)data, (const u8 *)data + size);
+}
+static u32 edid_form(void *, const char *e) { return !strcasecmp(e, "MyGlobal") ? (u32)GLOBV : 0u; }
+static bool cond1(Env &e, u16 func, u8 op, f32 value, u32 subj, u32 p1 = 0, u32 p2 = 0, u8 run_on = OSK_COND_RUN_SUBJECT) {
+    OskRecCond c{};
+    c.func = func;
+    c.op = op;
+    c.value.f = value;
+    c.param1 = p1;
+    c.param2 = p2;
+    c.run_on = run_on;
+    c.param3 = -1;
+    OskCondCtx ctx{};
+    ctx.quest = QUEST;
+    ctx.subject = subj;
+    ctx.target = OSK_PLAYER_REF;
+    ctx.strict = 1;
+    return osk_quest_cond_eval_list(e.qs, &c, 1, &ctx) != 0;
+}
+static void test_parity(Env &e) {
+    OskQuestSys *qs = e.qs;
+    // KV: insert, remove (backward shift keeps the other keys reachable), reinsert
+    for (u32 i = 1; i <= 8; i++) { u32 *v = osk_q_kv(qs, KV_ANIMVAR, 0x777, i, 1); CHECK(v); if (v) *v = i * 3; }
+    for (u32 i = 1; i <= 8; i += 2) osk_q_kv_remove(qs, KV_ANIMVAR, 0x777, i);
+    int ok = 1;
+    for (u32 i = 1; i <= 8; i++) {
+        const u32 *v = osk_q_kv(qs, KV_ANIMVAR, 0x777, i, 0);
+        ok &= (i & 1) ? v == nullptr : (v && *v == i * 3);
+    }
+    CHECK(ok);
+    for (u32 i = 2; i <= 8; i += 2) osk_q_kv_remove(qs, KV_ANIMVAR, 0x777, i);
+    CHECK(!osk_q_kv(qs, KV_ANIMVAR, 0x777, 2, 0));
+
+    // text tags: alias names, a global by editor id (wf.edid_form), unknown tags kept
+    if (!osk_quest_is_running(qs, QUEST)) CHECK(osk_quest_start(qs, QUEST));
+    run(e);
+    OskQuestWorldFns wf = {};
+    wf.edid_form = edid_form;
+    osk_quest_sys_set_world_fns(qs, &wf);
+    char out[160], want[160];
+    osk_quest_subst_text(qs, QUEST, 0, "<Alias=Boss> of <Alias=Loc>: <Global=MyGlobal> <Foo> <Alias=Nobody>", out, sizeof out);
+    std::snprintf(want, sizeof want, "Bandit Chief of Test Dungeon: %d <Foo> <Alias=Nobody>", (int)osk_quest_global(qs, GLOBV));
+    CHECK(!std::strcmp(out, want));
+    if (std::strcmp(out, want)) std::printf("  subst = '%s'\n", out);
+    osk_quest_subst_text(qs, QUEST, 0, "abcdefgh", out, 4); // truncated, terminated
+    CHECK(!std::strcmp(out, "abc"));
+    osk_quest_sys_set_world_fns(qs, nullptr);
+
+    // conditions with live state
+    osk_quest_door_set_open(qs, REF_CHEST, 1);
+    CHECK(cond1(e, OSK_CF_GET_OPEN_STATE, OSK_COND_EQ, 1.f, REF_CHEST));
+    osk_quest_door_set_open(qs, REF_CHEST, 0);
+    CHECK(cond1(e, OSK_CF_GET_OPEN_STATE, OSK_COND_EQ, 3.f, REF_CHEST));
+    CHECK(cond1(e, OSK_CF_HAS_KEYWORD, OSK_COND_EQ, 0.f, REF_CHEST, KW)); // a non-actor is answered (no keyword)
+    CHECK(cond1(e, OSK_CF_IS_BLEEDING_OUT, OSK_COND_EQ, 0.f, ACHR_BOSS));
+    CHECK(cond1(e, OSK_CF_GET_FACTION_RELATION, OSK_COND_LE, 3.f, ACHR_BOSS, OSK_PLAYER_REF));
+    // run on combat target: the subject's target answers
+    u32 *ct = osk_q_kv(qs, KV_COMBAT, ACHR_BOSS, 0, 1);
+    if (ct) *ct = OSK_PLAYER_REF;
+    CHECK(cond1(e, OSK_CF_GET_IS_REFERENCE, OSK_COND_EQ, 1.f, ACHR_BOSS, OSK_PLAYER_REF, 0, OSK_COND_RUN_COMBAT_TARGET));
+    CHECK(cond1(e, OSK_CF_GET_FACTION_RELATION, OSK_COND_EQ, 1.f, ACHR_BOSS, OSK_PLAYER_REF)); // fighting: enemies
+    osk_q_kv_remove(qs, KV_COMBAT, ACHR_BOSS, 0);
+    CHECK(cond1(e, OSK_CF_GET_IS_REFERENCE, OSK_COND_EQ, 0.f, ACHR_BOSS, OSK_PLAYER_REF, 0, OSK_COND_RUN_COMBAT_TARGET));
+    // bribed
+    u32 *sp = osk_q_kv(qs, KV_SPEECH, ACHR_BOSS, 1, 1);
+    if (sp) *sp = 1;
+    CHECK(cond1(e, OSK_CF_IS_BRIBED_BY_PLAYER, OSK_COND_EQ, 1.f, ACHR_BOSS));
+    osk_q_kv_remove(qs, KV_SPEECH, ACHR_BOSS, 1);
+    CHECK(cond1(e, OSK_CF_IS_BRIBED_BY_PLAYER, OSK_COND_EQ, 0.f, ACHR_BOSS));
+
+    // the save: version 2 with extension chunks and the extra layer (dialogue); a load forgets the extra layer first
+    osk_quest_set_save_extra(qs, x_save, x_load, nullptr);
+    std::vector<u8> buf(1 << 20);
+    u32 n = osk_quest_save(qs, buf.data(), (u32)buf.size());
+    CHECK(n > 0);
+    g_xloads = g_xresets = 0;
+    CHECK(osk_quest_load(qs, buf.data(), n) == OSK_OK);
+    CHECK(g_xresets == 1 && g_xloads == 1 && g_xsaved.size() == 4 && g_xsaved[0] == 'D');
+    CHECK(osk_quest_is_running(qs, QUEST));
+    osk_quest_set_save_extra(qs, nullptr, nullptr, nullptr);
+    run(e);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -1529,7 +1847,9 @@ int main() {
     test_q6(e);
     test_q7(e);
     test_q8(e);
+    test_parity(e);
     test_mq101_triggers_and_scenes();
+    test_issue10_greeters_and_world_acti();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

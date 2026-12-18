@@ -1,0 +1,4 @@
+/* Point-light twin of litnm_glow_f (glow maps in interiors): litnm_pl2_v, 2 lights per pixel. */
+#define OSK_PL2 1
+#define OSK_GLOW 1
+#include "inc_litnm_frag.cg"

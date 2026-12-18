@@ -198,13 +198,25 @@ static void eval_bodies(const OskEnv *env, const OskEnvClimate *c, OskEnvState *
     /* the disc fades over half an hour at each end of the window */
     s->sun_visibility = ramp(hour, rise, rise + 0.5f) * (1.0f - ramp(hour, set - 0.5f, set));
 
-    /* moons: west-moving arcs during the night, Secunda trailing Masser */
-    const f32 mt = theta - PI_F;
-    s->masser_dir[0] = cosf(mt) * x; s->masser_dir[1] = -y * 2.0f; s->masser_dir[2] = sinf(mt) * z;
-    s->secunda_dir[0] = cosf(mt - 0.25f) * x; s->secunda_dir[1] = -y * 3.0f; s->secunda_dir[2] = sinf(mt - 0.25f) * z;
+    /* moons: west-moving arcs, Secunda trailing Masser. Each moon has its own orbit: it rises later every day (a lunar
+     * day longer than the solar one), so over the phase cycle it is up by day as well as by night and is drawn
+     * whenever it is above the horizon. A full moon (phase 0) stands opposite the sun, a new one (4) with it; Secunda
+     * keeps its own, 7% longer period, half a cycle from Masser's. */
+    {
+        const f32 pd = c->moon_phase_days ? (f32)c->moon_phase_days : 3.0f; /* days per phase, 8 phases */
+        const f32 days = (f32)env->day + hour / 24.0f;
+        /* angle behind the sun: pi at full (phase 0, opposite the sun), 2 pi at new (phase 4, with the sun) */
+        const f32 lag_m = PI_F + 2.0f * PI_F * fmodf(days / (8.0f * pd), 1.0f);
+        const f32 lag_s = PI_F + 2.0f * PI_F * fmodf(days / (8.0f * pd * 1.07f) + 0.5f, 1.0f);
+        const f32 sun_a = 2.0f * PI_F * hour / 24.0f;
+        const f32 am = sun_a - lag_m, as = sun_a - lag_s - 0.25f;
+        s->masser_dir[0] = -sinf(am) * x; s->masser_dir[1] = -y * 2.0f; s->masser_dir[2] = -cosf(am) * z;
+        s->secunda_dir[0] = -sinf(as) * x; s->secunda_dir[1] = -y * 3.0f; s->secunda_dir[2] = -cosf(as) * z;
+    }
     normalize3(s->masser_dir);
     normalize3(s->secunda_dir);
     s->moon_phase = c->moon_phase_days ? (env->day / c->moon_phase_days) % 8u : 0;
+    s->secunda_phase = c->moon_phase_days ? (u32)((f32)env->day / ((f32)c->moon_phase_days * 1.07f) + 4.0f) % 8u : 0;
     s->moons = c->moons;
     osk_env_star_rotation(hour, s->stars_rot);
 }
@@ -342,7 +354,8 @@ static void finish_grade(OskEnvState *s, int legacy, f32 scale, f32 exp_scale)
          * estimate with the scaled directional light (point lights, which dominate many interiors, are not in it). */
         if (s->interior) pivot = 0.35f * (luma(s->ambient) + 0.35f * luma(s->sun_color));
         else pivot = 0.26f * luma(s->ambient) + 0.33f * luma(s->fog_far_color) + 0.06f * luma(s->sun_color);
-        if (p->white > 0.05f) tone = (1.0f + pivot / p->white) / (1.0f + pivot);
+        /* Reinhard with a white point: the tonemap's constant is white squared (docs/visual/SKYRIM_RENDERING.md 8) */
+        if (p->white > 0.05f) tone = (1.0f + pivot / (p->white * p->white)) / (1.0f + pivot);
     }
     if (scale > 0.0f) pivot *= scale;
     s->grade_avg_luma = pivot;
@@ -775,19 +788,40 @@ static u64 splitmix64(u64 x)
     return x ^ (x >> 31);
 }
 
-u32 osk_env_pick(const OskEnvChance *list, u32 count, u64 random)
+/* Chance of an entry: an entry with a GLOB takes the global's current value as its chance (Skyrim's region weather
+ * lists: quest stages switch weathers on and off this way); without a global source such entries are skipped. */
+static u32 entry_chance(const OskEnvChance *e, OskEnvGlobalFn get_global, void *user)
+{
+    if (!e->global) return e->chance > 0 ? (u32)e->chance : 0u;
+    if (!get_global) return 0u;
+    const f32 g = get_global(user, e->global);
+    return g > 0.0f && g < 1e6f ? (u32)(g + 0.5f) : 0u;
+}
+
+u32 osk_env_pick_ex(const OskEnvChance *list, u32 count, u64 random, OskEnvGlobalFn get_global, void *user)
 {
     u64 total = 0;
-    for (u32 i = 0; i < count; i++)
-        if (list[i].chance > 0 && !list[i].global) total += (u32)list[i].chance;
+    for (u32 i = 0; i < count; i++) total += entry_chance(&list[i], get_global, user);
     if (!total) return count ? list[0].weather : OSK_ENV_NONE;
     u64 r = random % total;
     for (u32 i = 0; i < count; i++) {
-        if (list[i].chance <= 0 || list[i].global) continue;
-        if (r < (u32)list[i].chance) return list[i].weather;
-        r -= (u32)list[i].chance;
+        const u32 c = entry_chance(&list[i], get_global, user);
+        if (!c) continue;
+        if (r < c) return list[i].weather;
+        r -= c;
     }
     return OSK_ENV_NONE;
+}
+
+u32 osk_env_pick(const OskEnvChance *list, u32 count, u64 random)
+{
+    return osk_env_pick_ex(list, count, random, NULL, NULL);
+}
+
+void osk_env_set_global_fn(OskEnv *env, OskEnvGlobalFn fn, void *user)
+{
+    env->get_global = fn;
+    env->global_user = user;
 }
 
 static int point_in_poly(const OskEnvPoint *p, u32 n, f32 x, f32 y)
@@ -877,7 +911,8 @@ static void select_weather(OskEnv *env)
     const OskEnvChance *list;
     u32 count, id;
     current_list(env, &list, &count, &id);
-    const u32 next = osk_env_pick(list, count, splitmix64(env->seed ^ splitmix64((u64)slot ^ ((u64)id << 32))));
+    const u32 next = osk_env_pick_ex(list, count, splitmix64(env->seed ^ splitmix64((u64)slot ^ ((u64)id << 32))),
+                                     env->get_global, env->global_user);
     start_weather(env, next, env->slot == -1);
     env->slot = slot;
 }

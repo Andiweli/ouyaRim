@@ -67,14 +67,18 @@ typedef struct Registered {
     SceGxmShaderPatcherId id;
 } Registered;
 
-static Registered s_reg[512];
+static Registered s_reg[1024];
 static u32 s_reg_count;
 static GfxProgram s_prog[GFX_MAX_PROGRAMS];
 
 static int register_blob(const char *name, const SceGxmProgram **gxp, SceGxmShaderPatcherId *id) {
     for (u32 i = 0; i < s_reg_count; i++)
         if (strcmp(s_reg[i].name, name) == 0) { *gxp = s_reg[i].gxp; *id = s_reg[i].id; return 0; }
-    if (s_reg_count == OSK_ARRAY_COUNT(s_reg)) return -1;
+    if (s_reg_count == OSK_ARRAY_COUNT(s_reg)) {
+        static int logged_reg_full;
+        if (!logged_reg_full) { logged_reg_full = 1; GFX_LOGE("shader blob registry full (%u) for '%s'", s_reg_count, name); }
+        return -1;
+    }
     u32 size = 0;
     const void *blob = osk_shader_blob(name, &size);
     if (!blob) { GFX_LOGE("shader blob '%s' not embedded", name); return -1; }
@@ -210,7 +214,12 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
         if (!p->used) { if (free_slot < 0) free_slot = i; continue; }
         if (p->layout == layout && p->blend == blend && !strcmp(p->vname, vname) && !strcmp(p->fname, fname)) return i;
     }
-    if (free_slot < 0 || layout <= 0 || layout >= GFX_VL_COUNT || !k_layouts[layout].stride) return -1;
+    if (free_slot < 0) {
+        static int logged_full;
+        if (!logged_full) { logged_full = 1; GFX_LOGE("program table full (%d) for %s + %s", GFX_MAX_PROGRAMS, vname, fname); }
+        return -1;
+    }
+    if (layout <= 0 || layout >= GFX_VL_COUNT || !k_layouts[layout].stride) return -1;
     /* T-P3: lazy creations run on the game thread (residency zone): count and time them */
     u64 t0 = gfx_time_us();
     int r = program_create(free_slot, vname, fname, layout, blend);
@@ -565,7 +574,10 @@ int gfx_program_nm_far(int idx) {
     if (!p || !p->used) return -1;
     if (!s_nm_far[idx]) {
         const char *vs = NULL, *fs = "lit_f";
-        if (p->abi && (!strcmp(p->fname, "litnm_f") || !strcmp(p->fname, "litnm_spec_f") ||
+        if (p->abi && !strcmp(p->vname, "litnm_skin_spec_v")) { vs = "lit_skin_v"; fs = "lit_nosh_f"; }
+        else if (p->abi && !strcmp(p->fname, "litnm_glow_nosh_f") && !strcmp(p->vname, "litnm_skin_v")) {
+            vs = "lit_skin_v"; fs = "lit_glow_nosh_f"; /* far skinned glow keeps its glow map */
+        } else if (p->abi && (!strcmp(p->fname, "litnm_f") || !strcmp(p->fname, "litnm_spec_f") ||
                        !strcmp(p->fname, "litnm_pl2_f") || !strcmp(p->fname, "litnm_fast_f") ||
                        !strcmp(p->fname, "litnm_fast_nosh_f") || !strcmp(p->fname, "litnm_pl2_fast_nosh_f") ||
                        !strcmp(p->fname, "litnm_spec_fast_f") || !strcmp(p->fname, "litnm_pl2_fast_f") ||
@@ -912,6 +924,17 @@ int gfx_program_skin_nosh(int idx) {
             else if (!strcmp(p->vname, "litnm_skin_pl1_v")) vs = "litnm_skin_pl1_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_pl2_v")) vs = "litnm_skin_pl2_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_plv_v")) vs = "litnm_skin_plv_nosh_v";
+            /* Skinned armour specular, SKIN-class tint and model-space-normal programs sample the vertex shadow too */
+            else if (!strcmp(p->vname, "litnm_skin_spec_v")) vs = "litnm_skin_spec_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_tint_v")) vs = "litnm_skin_tint_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_tint_pl2_v")) vs = "litnm_skin_tint_pl2_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_tint_plv_v")) vs = "litnm_skin_tint_plv_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_v")) vs = "litnm_skin_msn_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_pl2_v")) vs = "litnm_skin_msn_pl2_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_plv_v")) vs = "litnm_skin_msn_plv_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_tint_v")) vs = "litnm_skin_msn_tint_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_tint_pl2_v")) vs = "litnm_skin_msn_tint_pl2_nosh_v";
+            else if (!strcmp(p->vname, "litnm_skin_msn_tint_plv_v")) vs = "litnm_skin_msn_tint_plv_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_msn_ss_v")) vs = "litnm_skin_msn_ss_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_msn_ss_pl2_v")) vs = "litnm_skin_msn_ss_pl2_nosh_v";
             else if (!strcmp(p->vname, "litnm_skin_msn_ss_plv_v")) vs = "litnm_skin_msn_ss_plv_nosh_v";
@@ -1095,6 +1118,7 @@ int gfx_program_cpuskin(int idx) {
         const char *vs = NULL;
         if (p->abi && p->layout == GFX_VL_SKINNED) {
             if (!strcmp(p->vname, "litnm_skin_v") || !strcmp(p->vname, "litnm_skin_hair_v")) vs = "litnm_v";
+            else if (!strcmp(p->vname, "litnm_skin_spec_v")) vs = "litnm_spec_v";
             else if (!strcmp(p->vname, "lit_skin_v") || !strcmp(p->vname, "lit_skin_hair_v")) vs = "lit_v";
         }
         int t = vs ? twin_get(vs, p->fname, GFX_VL_STATIC_NM, p->blend) : -1;
@@ -1189,6 +1213,9 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_pl2_v", "litnm_pl2_fast_nosh_f", 3, 1},
     {"litnm_skin_v", "litnm_fast_nosh_f", 3, 0},
     {"litnm_skin_v", "litnm_fast_nosh_f", 3, 1},
+    /* skinned armour specular + its shadow-free twin (abi_pair, gfx_program_skin_nosh) */
+    {"litnm_skin_spec_v", "litnm_spec_fast_nosh_f", 3, 0},
+    {"litnm_skin_spec_nosh_v", "litnm_spec_fast_nosh_f", 3, 0},
     /* T-CHARS actor programs (gfx_resource.c abi_pair: HAIR, FACEGEN, SKIN tint, model-space normals) */
     {"lit_skin_hair_v", "lit_at_nosh_f", 3, 0},
     {"lit_skin_hair_v", "lit_at_nosh_f", 3, 1},

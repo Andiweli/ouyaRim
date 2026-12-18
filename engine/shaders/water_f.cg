@@ -3,8 +3,9 @@
  *   k = reflected share (F near the camera, 1 at 8192 units); m = the water's own share over the bed (depth fog)
  *   colour = lerp(lerp(bed, water, m), reflection, k) + sun specular + sparkle
  * Vita: no refraction texture, so the bed shows through the alpha blend: alpha = 1 - (1 - m)(1 - k). Two of the three
- * normal layers; the reflection cube map is the sky dome's colour (vSky). Nothing here is lit: the weather's water
- * multiplier carries the time of day (water_v applies it to the water colour, vWater.rgb). */
+ * normal layers; the reflection cube map is the sky dome's colour (vSky). The weather's water multiplier carries the
+ * time of day (water_v applies it to the water colour, vWater.rgb); the water's own colour also takes Skyrim's sun
+ * diffuse term sat(L.n) over the waves, normalised so a flat surface under a high sun keeps its old brightness. */
 #include "inc_common.cg"
 
 half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, half3 vEye : TEXCOORD2,
@@ -28,6 +29,7 @@ half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, half3 vEye : TEXCOO
      * tilt, which half floats can hold */
     half2 s = (n.xy + 0.099) * ex1.w;
     half glint = ((half)pow(saturate((float)rdl), uMat[OSK_M_EXTRA1].x) + exp2(-dot(s, s))) * ex1.z;
-    half3 c = (vWater.rgb * ((half)1.0 - k) + vSky * k + sun * glint) / a;
+    half diff = (half)0.75 + (half)0.35 * saturate(dot(n, l)); /* shallow / deep colour lit by the sun over the waves */
+    half3 c = (vWater.rgb * (diff * ((half)1.0 - k)) + vSky * k + sun * glint) / a;
     return half4(osk_grade(osk_apply_fog(c, vFog)), a);
 }

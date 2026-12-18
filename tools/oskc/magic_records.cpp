@@ -3,6 +3,7 @@
 
 #include <osk/hash.h>
 #include <osk/pak.h>
+#include <osk/records_ext.h>
 #include <osk/records_magic.h>
 
 #include <algorithm>
@@ -105,7 +106,7 @@ double magic_effect_cost(double base_cost, double magnitude, double duration, bo
 void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector<world::Payload> &out,
                           std::map<std::string, int> &counts, std::string &rep, MagicStats *stats_out) {
     MagicStats st;
-    static const char *kTypes[] = {"SPEL", "MGEF", "ENCH", "SHOU", "WOOP", "PROJ", "LIGH", "ARTO", "EXPL", "IPDS", "IPCT"};
+    static const char *kTypes[] = {"SPEL", "MGEF", "ENCH", "SHOU", "WOOP", "PROJ", "LIGH", "ARTO", "EXPL", "IPDS", "IPCT", "HAZD", "DEBR"};
     std::unordered_map<u32, std::vector<const Record *>> by_type;
     for (const char *t : kTypes) by_type[tag(*(const char(*)[5])t)];
     for (const Record &r : lo.records()) {
@@ -436,6 +437,66 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         ipds.add(r.form_id, e);
         st.ipds++;
     });
+
+    // ---- HAZD (records v1.6, osk/records_ext.h): hazards spawned by Spawn Hazard effects and explosions ----
+    TableB hazd(tag("HAZD"), sizeof(OskRecHazd));
+    int hazd_n = 0;
+    each("HAZD", [&](const Record &r, const RecordData &d, const std::string &) {
+        OskRecHazd h{};
+        h.model = model(d, h.model_key);
+        h.name = lstr(r, d, tag("FULL"));
+        h.image_space = sref(r, d, "MNAM");
+        if (const Subrecord *x = d.find(tag("DATA")); x && x->size >= 24) {
+            const u8 *q = x->data;
+            h.limit = rd32(q);
+            h.radius = rdf(q + 4);
+            h.lifetime = rdf(q + 8);
+            h.image_space_radius = rdf(q + 12);
+            h.target_interval = rdf(q + 16);
+            h.flags = rd32(q + 20);
+            if (x->size >= 28) h.spell = sink.ref(r, rd32(q + 24), "DATA.spell");
+            if (x->size >= 32) h.light = sink.ref(r, rd32(q + 28), "DATA.light");
+            if (x->size >= 36) h.impact_set = sink.ref(r, rd32(q + 32), "DATA.impact");
+            if (x->size >= 40) h.sound = sink.ref(r, rd32(q + 36), "DATA.sound");
+        }
+        hazd.add(r.form_id, h);
+        hazd_n++;
+    });
+
+    // ---- DEBR (records v1.6): debris model sets; DATA = {u8 percentage, zstring model, u8 flags}, repeated ----
+    TableB debr(tag("DEBR"), sizeof(OskRecDebr));
+    int debr_n = 0, debr_models = 0;
+    each("DEBR", [&](const Record &r, const RecordData &d, const std::string &) {
+        (void)r;
+        std::vector<u32> flat;
+        for (const auto &x : d.subs()) {
+            if (x.type != tag("DATA") || x.size < 2) continue;
+            OskRecDebrModel m{};
+            m.percentage = x.data[0];
+            size_t n = strnlen((const char *)x.data + 1, x.size - 1);
+            std::string path((const char *)x.data + 1, n);
+            if (1 + n + 1 < x.size) m.flags = x.data[1 + n + 1];
+            if (!path.empty()) {
+                path = esm::normalize_asset_path(path, "meshes/");
+                const u64 k = osk_path_key(path.c_str());
+                m.model = sink.strp(path);
+                m.model_key_lo = (u32)k;
+                m.model_key_hi = (u32)(k >> 32);
+            }
+            const u32 *u = (const u32 *)&m;
+            flat.insert(flat.end(), u, u + 5);
+            debr_models++;
+        }
+        OskRecDebr e{};
+        e.models = debr.list(flat, 5);
+        debr.add(r.form_id, e);
+        debr_n++;
+    });
+    counts["HAZD"] = hazd_n;
+    counts["DEBR"] = debr_n;
+    out.push_back(hazd.payload("records:HAZD"));
+    out.push_back(debr.payload("records:DEBR"));
+    appendf(rep, "\nhazards / debris (records v1.6): HAZD %d, DEBR %d (%d models)\n", hazd_n, debr_n, debr_models);
 
     // ---- IMAD (imagespace modifiers: Apply / PopTo / ApplyCrossFade from scripts, magic effects, explosions) ----
     TableB imad(tag("IMAD"), sizeof(OskRecImad));

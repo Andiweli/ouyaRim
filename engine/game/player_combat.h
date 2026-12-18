@@ -38,9 +38,45 @@ typedef struct OskPlayerCombat {
     f32 dead_t;
     f32 last_fall_damage;
     u32 hits_dealt, hits_taken, attacks;
+    /* Extended Skyrim LE combat, archery, bash & death/reload state (0 = safe defaults): */
+    f32 death_cam_s;         /* ragdoll / death camera duration before reload_requested (default 3.5 s) */
+    f32 zoom_fov_mult;       /* 1.0 normal, ~0.55 while Eagle Eye zoom is active */
+    f32 time_scale;          /* 1.0 normal, 0.75 / 0.50 while Steady Hand slow-time is active */
+    f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye (default 15) */
+    f32 bash_hold_t;
+    u8 reload_requested;     /* 1 = death camera elapsed; app should reload last save */
+    u8 debug_auto_revive;    /* 0 = Skyrim LE death/reload; 1 = debug auto-revive after 6 s */
+    u8 power_dir;            /* OskPowerAttackDir of current/last power attack */
+    u8 bash_event;           /* event for caller (clear after handling): 1=bash, 2=power bash, 3=shield charge */
+    u8 bash_held;
+    u8 shield_charging;      /* 1 = sprinting while blocking with Shield Charge perk */
+    u8 eagle_zoom;           /* 1 = Eagle Eye active */
+    u8 shot_power_shot;      /* 1 = arrow shot qualifies for Power Shot stagger */
+    u8 shot_bullseye;        /* 1 = arrow shot qualifies for Bullseye paralyze check */
+    u8 wearing_heavy_armor;  /* 1 = wearing Heavy Armor (for Cushioned fall perk) */
+    /* Combat / Archery / Block perk hooks */
+    u8 perk_eagle_eye;
+    u8 perk_steady_hand;     /* 0, 1 (25% slow), 2 (50% slow) */
+    u8 perk_quick_shot;      /* +30% bow draw speed */
+    u8 perk_ranger;          /* full movement speed while drawing a bow */
+    u8 perk_power_shot;      /* stagger on >= 50% draw arrows */
+    u8 perk_bullseye;        /* 15% paralyze chance on arrows */
+    u8 perk_power_bash;      /* hold attack while blocking for Power Bash */
+    u8 perk_deadly_bash;     /* 5x shield bash damage */
+    u8 perk_disarming_bash;  /* chance to disarm target on Power Bash */
+    u8 perk_shield_charge;   /* sprint while blocking knocks down targets */
+    u8 perk_cushioned;       /* halves fall damage when wearing Heavy Armor */
 } OskPlayerCombat;
 
 void osk_pcombat_init(OskPlayerCombat *pc);
+/* Exact Skyrim LE bow draw power curve:
+ *   t = draw_time - 0.8; if t <= 0 => 0.35; else maxSpan = (1.6667 - 0.8) / bow_speed;
+ *   return t >= maxSpan ? 1.0 : 0.35 + 0.65 * (t / maxSpan). */
+f32 osk_pcombat_bow_power(f32 draw_time, f32 bow_speed);
+/* Builds an OskHit for a bash / power bash (caller clears pc->bash_event after resolving). */
+OskHit osk_pcombat_make_bash_hit(const OskPlayerCombat *pc, int power_bash);
+/* Synchronizes combat movement flags (blocking, attacking, bow_drawn, perks) onto OskPlayer. */
+void osk_pcombat_sync_player(const OskPlayerCombat *pc, OskPlayer *player);
 /* Masks inputs the player controller must not see (sprint at 0 stamina, everything while dead/staggered). */
 void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *s, OskInput *in);
 /* After osk_player_update: actions, stamina, regen, fall damage. */

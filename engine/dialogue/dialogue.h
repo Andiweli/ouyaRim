@@ -25,7 +25,7 @@
 extern "C" {
 #endif
 
-#define OSK_DIALOGUE_MAX_CHOICES 16
+#define OSK_DIALOGUE_MAX_CHOICES 64 /* the line's own choices and the top-level topics (the menu scrolls) */
 
 typedef struct OskDialogueConfig {
     int use_audio;        /* 1: play voice lines with engine/audio (osk_audio_play) */
@@ -69,6 +69,9 @@ typedef struct OskDialogueView {
     int selected;
     /* subtitle of a scene line (shown while no conversation is active) */
     const char *subtitle_speaker, *subtitle;
+    /* OSK_INFO_F_* of the line being said: CAN_MOVE (the player may walk while it plays), WALK_AWAY_INVIS, FORCE_SUBTITLE,
+     * NO_LIP, SPENDS_FAVOR (a follower's favour is used up: the caller ends the favour state) */
+    u32 line_flags;
 } OskDialogueView;
 
 typedef struct OskDialogueStats {
@@ -131,6 +134,13 @@ int osk_dialogue_shout_release(u32 speaker);
  * release OSK_SHOUT_BEGIN "Fus!" (one word), OSK_SHOUT_RELEASE "Ro!" (two) or OSK_SHOUT_RELEASE_LONG "Ro...Da!" (three).
  * Returns 1 when a line started. */
 int osk_dialogue_shout_say(u32 speaker, u32 shout, int topic);
+
+/* Save / load of what the conversation layer remembers (lines heard, lines said lately, rumour turn). Signatures fit
+ * osk_quest_set_save_extra(qs, osk_dialogue_save, osk_dialogue_load, NULL): save(NULL, NULL, 0) returns the size
+ * needed. load with data NULL (or a v1 quest save without the chunk) forgets everything: new game / old save. */
+u32 osk_dialogue_save(void *user, void *out, u32 cap);
+void osk_dialogue_load(void *user, const void *data, u32 size);
+void osk_dialogue_reset_memory(void);
 
 /* Helpers (also used by tools/tests). */
 u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing INFO of topic for speaker */

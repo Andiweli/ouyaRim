@@ -1,0 +1,5 @@
+/* 1-bone rigid fast-path twin of litnm_skin_msn_nosh_v. */
+#define OSK_SKIN_1BONE 1
+#define OSK_MSN 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

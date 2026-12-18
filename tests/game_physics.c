@@ -480,6 +480,18 @@ int main(void) {
         CHECK(osk_phys_is_fixed_ref(0x000d56d1u) == 1);
         CHECK(osk_phys_is_fixed_ref(0x0010fb27u) == 0);  /* Helgen basket: NOT fixed */
     }
+    { /* 21: Degenerate sphere radius=0 and negative/tiny dt carry guards (no Div0 / NaN / negative-to-u32 UB). */
+        f32 m[12];
+        ident(m, 0, 0, 50);
+        const u32 sh = osk_phys_add_sphere(0.f, 0.f, m, 999);
+        CHECK(sh != OSK_PHYS_NONE);
+        osk_phys_step(w, -0.05f, NULL, 0);
+        osk_phys_step(w, 0.f, NULL, 0);
+        run(w, 1.f, NULL, 0);
+        osk_phys_matrix(sh, m);
+        CHECK(isfinite(m[3]) && isfinite(m[7]) && isfinite(m[11]));
+        osk_phys_remove(sh);
+    }
     TEST_REPORT();
     return g_failures != 0;
 }

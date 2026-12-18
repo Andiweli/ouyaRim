@@ -133,11 +133,20 @@ static void objectives(void) {
 }
 
 /* ---- statistics ---- */
+extern s32 osk_q_bounty(OskQuestSys *qs, u32 faction, int violent); /* engine/quest/quest_more.c */
+
 static void stats(SwfVal id) {
     OskQuestSys *qs = W.ctx->quests;
     static const char *const by_type[] = {NULL, "Main Quests Completed", "College of Winterhold Quests Completed", "Thieves' Guild Quests Completed",
                                           "The Dark Brotherhood Quests Completed", "The Companions Quests Completed", "Misc Objectives Completed",
                                           "Daedric Quests Completed", "Side Quests Completed", "Civil War Quests Completed"};
+    static const struct { const char *name; u32 faction; } k_holds[] = {
+        {"Eastmarch Bounty", 0x000267E3u},   {"Falkreath Bounty", 0x00028170u},
+        {"Haafingar Bounty", 0x00029DB0u},   {"Hjaalmarch Bounty", 0x0002816Du},
+        {"The Pale Bounty", 0x0002816Eu},    {"The Reach Bounty", 0x0002816Cu},
+        {"The Rift Bounty", 0x0002816Bu},    {"Whiterun Bounty", 0x000267EAu},
+        {"Winterhold Bounty", 0x0002816Fu},
+    };
     int n_type[10] = {0}, quests = 0;
     if (qs) {
         static u32 forms[2048];
@@ -149,17 +158,39 @@ static void stats(SwfVal id) {
             quests += t != 6;
         }
     }
+    s32 hold_bounty[OSK_ARRAY_COUNT(k_holds)] = {0};
+    s32 total_bounty = 0;
+    if (qs) {
+        for (u32 h = 0; h < OSK_ARRAY_COUNT(k_holds); h++) {
+            s32 b = osk_q_bounty(qs, k_holds[h].faction, 0) + osk_q_bounty(qs, k_holds[h].faction, 1);
+            if (b < 0) b = 0;
+            hold_bounty[h] = b;
+            total_bounty += b;
+            osk_stat_max("Largest Bounty", b);
+        }
+        osk_stat_max("Total Lifetime Bounty", total_bounty);
+    }
     const OskUiMarker *mk;
     u32 nm = osk_ui_map_markers(&mk), found = 0;
     for (u32 i = 0; i < nm; i++) found += mk[i].discovered;
     osk_stat_max("Locations Discovered", (s32)found);
     osk_stat_max("Days Passed", (s32)W.ctx->day);
     osk_stat_max("Most Gold Carried", osk_inv_count(osk_inv_player(), OSK_FORM_GOLD));
-    SwfVal a[4 * 96];
-    int n = 0, cat;
+    SwfVal a[4 * 128];
+    int n = 0, cat, holds_emitted = 0;
     const char *name;
     s32 v;
     for (u32 i = 0; n + 4 <= (int)OSK_ARRAY_COUNT(a) && (cat = osk_stat_at(i, &name, &v)) >= 0; i++) {
+        if (cat == 5 && !holds_emitted) {
+            holds_emitted = 1;
+            for (u32 h = 0; h < OSK_ARRAY_COUNT(k_holds) && n + 4 <= (int)OSK_ARRAY_COUNT(a); h++) {
+                a[n++] = swfm_str(k_holds[h].name);
+                a[n++] = swf_num(hold_bounty[h]);
+                a[n++] = swf_num(5);
+                a[n++] = swf_num(0);
+            }
+            if (n + 4 > (int)OSK_ARRAY_COUNT(a)) break;
+        }
         for (int t = 1; t < 10; t++)
             if (!strcmp(name, by_type[t])) v = n_type[t];
         if (!strcmp(name, "Quests Completed")) v = quests;
@@ -231,12 +262,20 @@ static void save_load(int saving, SwfVal list) {
 }
 
 /* ---- settings ---- */
-enum { OPT_INVERT = 1, OPT_LOOK, OPT_DIFFICULTY, OPT_FLOATING, OPT_HUD, OPT_CROSSHAIR, OPT_SUB_DIALOGUE, OPT_SUB_GENERAL, OPT_VOLUME,
-       OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE };
+enum {
+    OPT_INVERT = 1, OPT_LOOK, OPT_DIFFICULTY, OPT_FLOATING, OPT_HUD, OPT_CROSSHAIR, OPT_SUB_DIALOGUE, OPT_SUB_GENERAL,
+    OPT_VOLUME,
+    OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE,
+    OPT_SAVE_REST, OPT_SAVE_WAIT, OPT_SAVE_TRAVEL, OPT_SAVE_CHAR,
+    OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT
+};
 /* issue #4: HUD and subtitle size sliders (0..1 on the slider = 1 .. the largest size) */
+static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
 static double size_to_slider(f32 v, f32 max) { return v > 1.f ? (double)((v - 1.f) / (max - 1.f)) : 0.0; }
 static f32 slider_to_size(double v, f32 max) { return 1.f + (f32)(v < 0 ? 0 : v > 1 ? 1 : v) * (max - 1.f); }
-static const char *const k_volume[] = {"$Master", "$Music", "$Effects", "$Voice"};
+static const struct { const char *text; double def; } k_volume[] = {
+    {"$Master", 1.0}, {"$Music", 0.8}, {"$Effects", 1.0}, {"$Voice", 1.0},
+};
 static double opt_get(int id) {
     const OskUiSettings *s = osk_ui_settings();
     switch (id) {
@@ -254,16 +293,23 @@ static double opt_get(int id) {
     case OPT_VOLUME + 3: return (double)s->voice_volume;
     case OPT_HUD_SIZE: return size_to_slider(s->hud_scale, OSK_HUD_SCALE_MAX);
     case OPT_SUB_SIZE: return size_to_slider(s->subtitle_scale, OSK_HUD_SUBTITLE_SCALE_MAX);
+    case OPT_SAVE_REST: return s->autosave_rest != 0;
+    case OPT_SAVE_WAIT: return s->autosave_wait != 0;
+    case OPT_SAVE_TRAVEL: return s->autosave_travel != 0;
+    case OPT_SAVE_CHAR: return s->autosave_character != 0;
+    case OPT_FADE_ACTOR: return (double)s->fade_actor;
+    case OPT_FADE_ITEM: return (double)s->fade_item;
+    case OPT_FADE_OBJECT: return (double)s->fade_object;
     default: return 0;
     }
 }
 static void opt_set(int id, double v) {
     OskUiSettings *s = osk_ui_settings();
-    const f32 f = (f32)v;
+    const f32 f = clamp01((f32)v);
     switch (id) {
     case OPT_INVERT: s->invert_y = v != 0; break;
     case OPT_LOOK: s->look = f; break;
-    case OPT_DIFFICULTY: s->difficulty = (int)v; break;
+    case OPT_DIFFICULTY: s->difficulty = (int)v < 0 ? 0 : (int)v > 5 ? 5 : (int)v; break;
     case OPT_FLOATING: s->floating_markers = v != 0; break;
     case OPT_HUD: s->hud_opacity = f; break;
     case OPT_CROSSHAIR: s->crosshair = v != 0; break;
@@ -275,15 +321,54 @@ static void opt_set(int id, double v) {
     case OPT_VOLUME + 3: s->voice_volume = f; break;
     case OPT_HUD_SIZE: s->hud_scale = slider_to_size(v, OSK_HUD_SCALE_MAX); break;
     case OPT_SUB_SIZE: s->subtitle_scale = slider_to_size(v, OSK_HUD_SUBTITLE_SCALE_MAX); break;
+    case OPT_SAVE_REST: s->autosave_rest = v != 0; break;
+    case OPT_SAVE_WAIT: s->autosave_wait = v != 0; break;
+    case OPT_SAVE_TRAVEL: s->autosave_travel = v != 0; break;
+    case OPT_SAVE_CHAR: s->autosave_character = v != 0; break;
+    case OPT_FADE_ACTOR: s->fade_actor = f; break;
+    case OPT_FADE_ITEM: s->fade_item = f; break;
+    case OPT_FADE_OBJECT: s->fade_object = f; break;
     default: return;
     }
     if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
+}
+static int opt_name_eq(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    if (!strcmp(a, b)) return 1;
+    if (a[0] == '$') a++;
+    if (b[0] == '$') b++;
+    return !strcmp(a, b);
+}
+static int list_has_text(SwfVal list, const char *want) {
+    const int n = (int)swf_tonum(W.p, swf_get(W.p, list, "length"));
+    for (int i = 0; i < n; i++) {
+        char key[8];
+        snprintf(key, sizeof key, "%d", i);
+        SwfVal e = swf_get(W.p, list, key);
+        const char *t = swf_tostr(W.p, swf_get(W.p, e, "text"));
+        if (opt_name_eq(t, want)) return 1;
+    }
+    return 0;
+}
+static void ensure_opt(SwfVal list, const char *text, int movie_type, int id, double def) {
+    if (list_has_text(list, text)) return;
+    SwfVal e = swf_object(W.p);
+    swfm_sets(e, "text", text);
+    swfm_setn(e, "movieType", movie_type);
+    swfm_setn(e, "ID", id);
+    swfm_setn(e, "value", opt_get(id));
+    swfm_setn(e, "defaultVal", def);
+    swf_push(W.p, list, e);
 }
 static void options(SwfVal list) { /* the movie drops the rows that get no ID */
     static const struct { const char *text; int id; double def; } k[] = {
         {"$Invert Y", OPT_INVERT, 0}, {"$Look Sensitivity", OPT_LOOK, 0.5}, {"$Difficulty", OPT_DIFFICULTY, 2},
         {"$Show Floating Markers", OPT_FLOATING, 1}, {"$HUD Opacity", OPT_HUD, 1}, {"$Crosshair", OPT_CROSSHAIR, 1},
-        {"$Dialogue Subtitles", OPT_SUB_DIALOGUE, 1}, {"$General Subtitles", OPT_SUB_GENERAL, 1}, {"$Master", OPT_VOLUME, 1},
+        {"$Dialogue Subtitles", OPT_SUB_DIALOGUE, 0}, {"$General Subtitles", OPT_SUB_GENERAL, 0},
+        {"$Master", OPT_VOLUME, 1}, {"$Music", OPT_VOLUME + 1, 0.8}, {"$Effects", OPT_VOLUME + 2, 1}, {"$Voice", OPT_VOLUME + 3, 1},
+        {"$Save on Rest", OPT_SAVE_REST, 1}, {"$Save on Wait", OPT_SAVE_WAIT, 1},
+        {"$Save on Travel", OPT_SAVE_TRAVEL, 1}, {"$Save on Character Menu", OPT_SAVE_CHAR, 1},
+        {"$Actor Fade", OPT_FADE_ACTOR, 1}, {"$Item Fade", OPT_FADE_ITEM, 1}, {"$Object Fade", OPT_FADE_OBJECT, 1},
     };
     const int n = (int)swf_tonum(W.p, swf_get(W.p, list, "length"));
     for (int i = 0; i < n; i++) {
@@ -292,38 +377,33 @@ static void options(SwfVal list) { /* the movie drops the rows that get no ID */
         SwfVal e = swf_get(W.p, list, key);
         const char *t = swf_tostr(W.p, swf_get(W.p, e, "text"));
         for (u32 j = 0; j < OSK_ARRAY_COUNT(k); j++)
-            if (!strcmp(t, k[j].text)) {
+            if (opt_name_eq(t, k[j].text)) {
                 swfm_setn(e, "ID", k[j].id);
                 swfm_setn(e, "value", opt_get(k[j].id));
                 swfm_setn(e, "defaultVal", k[j].def);
             }
     }
 }
+static void gameplay_options(SwfVal list) {
+    options(list);
+    ensure_opt(list, "$Save on Rest", 1, OPT_SAVE_REST, 1);
+    ensure_opt(list, "$Save on Wait", 1, OPT_SAVE_WAIT, 1);
+    ensure_opt(list, "$Save on Travel", 1, OPT_SAVE_TRAVEL, 1);
+    ensure_opt(list, "$Save on Character Menu", 1, OPT_SAVE_CHAR, 1);
+}
 static void audio_options(SwfVal list) {
     options(list);
-    for (int i = 1; i < (int)OSK_ARRAY_COUNT(k_volume); i++) {
-        SwfVal e = swf_object(W.p);
-        swfm_sets(e, "text", k_volume[i]);
-        swfm_setn(e, "movieType", 0);
-        swfm_setn(e, "ID", OPT_VOLUME + i);
-        swfm_setn(e, "value", opt_get(OPT_VOLUME + i));
-        swfm_setn(e, "defaultVal", 1);
-        swf_push(W.p, list, e);
-    }
+    for (int i = 0; i < (int)OSK_ARRAY_COUNT(k_volume); i++)
+        ensure_opt(list, k_volume[i].text, 0, OPT_VOLUME + i, k_volume[i].def);
 }
-/* The display page with this port's own rows after the original's: sliders, the original's size at the left */
+/* The display page with fade sliders + this port's own HUD/subtitle size rows. */
 static void display_options(SwfVal list) {
-    static const struct { const char *text; int id; } k[] = {{"HUD Size", OPT_HUD_SIZE}, {"Subtitle Size", OPT_SUB_SIZE}};
     options(list);
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) {
-        SwfVal e = swf_object(W.p);
-        swfm_sets(e, "text", k[i].text);
-        swfm_setn(e, "movieType", 0);
-        swfm_setn(e, "ID", k[i].id);
-        swfm_setn(e, "value", opt_get(k[i].id));
-        swfm_setn(e, "defaultVal", 0);
-        swf_push(W.p, list, e);
-    }
+    ensure_opt(list, "$Actor Fade", 0, OPT_FADE_ACTOR, 1);
+    ensure_opt(list, "$Item Fade", 0, OPT_FADE_ITEM, 1);
+    ensure_opt(list, "$Object Fade", 0, OPT_FADE_OBJECT, 1);
+    ensure_opt(list, "HUD Size", 0, OPT_HUD_SIZE, 0);
+    ensure_opt(list, "Subtitle Size", 0, OPT_SUB_SIZE, 0);
 }
 static void mappings(SwfVal list) {
     static const struct { const char *what, *art; } k[] = {
@@ -417,7 +497,7 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
         swfm_go(OSK_UI_TITLE);
         if (W.out) W.out->ev.action = OSK_UI_ACT_QUIT_TITLE;
     } else if (!strcmp(n, "RequestGameplayOptions")) {
-        options(a0);
+        gameplay_options(a0);
     } else if (!strcmp(n, "RequestDisplayOptions")) {
         display_options(a0);
     } else if (!strcmp(n, "RequestAudioOptions")) {
@@ -425,6 +505,7 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
     } else if (!strcmp(n, "OptionChange") && argc > 1) {
         opt_set((int)swf_tonum(W.p, a0), swf_tonum(W.p, argv[1]));
     } else if (!strcmp(n, "SaveSettings") || !strcmp(n, "SaveControls")) {
+        if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
         swf_delegate(W.p, "SettingsSaved", 0, NULL);
     } else if (!strcmp(n, "RequestInputMappings")) {
         mappings(a0);

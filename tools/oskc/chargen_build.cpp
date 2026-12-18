@@ -1,4 +1,5 @@
 // T-CHARGEN converter (see chargen_build.h and shared/include/osk/chargen.h).
+#include "plugin_list.h"
 #include "chargen_build.h"
 
 #include "bsa.h"
@@ -138,7 +139,7 @@ struct Db {
 
     bool load(const ChargenOptions &o) {
         std::string err;
-        for (const char *p : {"Skyrim.esm", "Update.esm"}) {
+        for (const std::string &p : osk::esm::default_plugins(o.data_dir)) {  // OSKC_PLUGINS or Skyrim + Update
             std::string path = o.data_dir + "/" + p;
             if (!file_exists(path)) continue;
             if (!lo.add_file(path, &err)) {

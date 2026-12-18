@@ -49,6 +49,8 @@ static struct {
     OskDialogueView view;
     char name[64];
     char choice_text[OSK_DIALOGUE_MAX_CHOICES][96];
+    u32 choice_info[OSK_DIALOGUE_MAX_CHOICES]; /* INFO picked when the choice was listed (fallback if re-pick fails) */
+    char line_text[512];                /* the response with its text tags filled in (<Alias=...>, <Global=...>) */
     /* scene subtitle */
     char sub_speaker[64];
     char sub_text[256];
@@ -126,6 +128,12 @@ static int line_busy_hook(void *user, u32 speaker);
 static int force_greet_hook(void *user, u32 actor, u32 topic);
 
 static int bark_topic(const OskRecDial *d) {
+    /* and the miscellaneous reactions: goodbye, bumped into, trespass, stealing, assault, murder, observing a corpse,
+     * time to go */
+    static const u32 kMisc[] = {OSK_FOURCC('G', 'B', 'Y', 'E'), OSK_FOURCC('B', 'U', 'M', 'P'), OSK_FOURCC('T', 'R', 'E', 'S'),
+                                OSK_FOURCC('S', 'T', 'O', 'L'), OSK_FOURCC('A', 'S', 'S', 'A'), OSK_FOURCC('M', 'U', 'R', 'D'),
+                                OSK_FOURCC('O', 'B', 'S', 'V'), OSK_FOURCC('T', 'I', 'M', 'E')};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kMisc); i++) if (d->subtype == kMisc[i]) return 1;
     return d->category == OSK_DIAL_CAT_COMBAT || d->category == OSK_DIAL_CAT_DETECTION || d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') ||
            d->subtype == OSK_FOURCC('I', 'D', 'L', 'E');
 }
@@ -237,18 +245,36 @@ static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) 
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);
 }
 
+static int said_lately(u32 info, f32 within);
+static f32 game_hour(void);
+static void subst(u32 info, u32 speaker, const char *text, char *out, u32 cap);
+static void note_lately(u32 info);
+static u32 rnd_next(void) { D.rnd = D.rnd * 1664525u + 1013904223u; return D.rnd >> 8; }
+/* The first line of the topic that fits, as the game does: a line said within its reset hours is left out; when the first
+ * that fits is marked Random, it and the Random lines after it that fit (up to and with the one marked Random End) are
+ * drawn from by chance. */
 static u32 pick_info(u32 topic, u32 speaker, const u32 *skip, u32 nskip) {
     if (!D.ok) return 0;
     const OskRecDial *d = dial_of(topic);
     if (!d || !quest_ok(d->quest, speaker)) return 0;
     const u32 *infos = osk_rec_list(D.t->dial, d->infos, 1);
+    u32 cand[32], n = 0;
     for (u32 i = 0; i < d->infos.count; i++) {
         const OskRecInfo *in = info_of(infos[i]);
+        if (!in) continue;
+        if (n && !(in->flags & OSK_INFO_F_RANDOM)) break; /* the random group is over */
         int skipped = 0;
         for (u32 k = 0; k < nskip && !skipped; k++) skipped = skip[k] == infos[i];
-        if (in && !skipped && info_ok(infos[i], in, d->quest, speaker)) return infos[i];
+        int ok = !skipped && !(in->reset_hours && said_lately(infos[i], (f32)in->reset_hours)) && info_ok(infos[i], in, d->quest, speaker);
+        if (ok && !n && !(in->flags & OSK_INFO_F_RANDOM)) return infos[i];
+        if (ok && n < OSK_ARRAY_COUNT(cand)) cand[n++] = infos[i];
+        if (n && (in->flags & OSK_INFO_F_RANDOM_END)) break;
     }
-    return 0;
+    if (!n) return 0;
+    if (n == 1) return cand[0];
+    const u32 k = rnd_next() % n; /* not the one said a moment ago, if there is another */
+    for (u32 i = 0; i < n; i++) if (!said_lately(cand[(k + i) % n], 0.f)) return cand[(k + i) % n];
+    return cand[k];
 }
 u32 osk_dialogue_pick_info(u32 topic, u32 speaker) { return pick_info(topic, speaker, NULL, 0); }
 
@@ -271,6 +297,24 @@ static u32 pick_from_set(const u32 *set, u32 n, u32 speaker, u32 *topic_out) {
     return best;
 }
 
+/* The game lists topics by their quest's priority, then the topic's own priority (PNAM), highest first; stable. */
+static void sort_topics(u32 *topics, u32 n) {
+    for (u32 i = 1; i < n; i++) {
+        const u32 t = topics[i];
+        const OskRecDial *d = dial_of(t);
+        const s32 qp = d ? (s32)osk_quest_priority(D.qs, d->quest) : 0;
+        const f32 dp = d ? d->priority : 0.f;
+        u32 j = i;
+        while (j > 0) {
+            const OskRecDial *e = dial_of(topics[j - 1]);
+            const s32 eq = e ? (s32)osk_quest_priority(D.qs, e->quest) : 0;
+            if (eq > qp || (eq == qp && (e ? e->priority : 0.f) >= dp)) break;
+            topics[j] = topics[j - 1];
+            j--;
+        }
+        topics[j] = t;
+    }
+}
 u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
     u64 t0 = osk_time_us();
     u32 n = 0;
@@ -278,6 +322,7 @@ u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
         u32 f = dial_key(D.toplevel[i]);
         if (osk_dialogue_pick_info(f, speaker)) topics[n++] = f;
     }
+    sort_topics(topics, n);
     /* T-QUEST4: one rumours choice: the next rumour topic (in turn, an unheard line first) with a line for the speaker */
     u32 rumor = 0, rumor_heard = 0;
     for (u32 k = 0; k < D.nrumor && n < cap && !rumor; k++) {
@@ -493,7 +538,7 @@ static void speech_say(struct Speech *s) {
     s->wait = 0.f;
     s->started = 0;
     if (s->scene) {
-        snprintf(D.sub_text, sizeof D.sub_text, "%s", osk_quest_strd(D.qs, r->text));
+        subst(s->info, s->speaker, osk_quest_strd(D.qs, r->text), D.sub_text, sizeof D.sub_text);
         snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, s->speaker));
         D.sub_left = s->left;
     }
@@ -574,8 +619,7 @@ static void bark_say(u32 speaker, u32 info) {
     if (!in->responses.count && in->shared && info_of(in->shared)) src = info_of(in->shared);
     const struct Speech *s = speech_of(speaker);
     if (D.state != ST_IDLE || !scene_audible(speaker) || !src->responses.count || (s && s->scene)) return;
-    D.lately[D.nlately % OSK_ARRAY_COUNT(D.lately)].info = info;
-    D.lately[D.nlately++ % OSK_ARRAY_COUNT(D.lately)].hour = game_hour();
+    note_lately(info);
     if (in->flags & OSK_INFO_F_SAY_ONCE) osk_quest_note_dialogue(D.qs, 0, info);
     const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, src->responses, 4);
     fragment(info, speaker, OSK_SCR_FK_BEGIN);
@@ -636,9 +680,22 @@ static void bark_look(void) {
 }
 
 /* ---------------------------------------------------------------- conversation */
+static u32 info_quest(u32 info) {
+    const OskRecInfo *in = info_of(info);
+    const OskRecDial *d = in ? dial_of(in->topic) : NULL;
+    return d ? d->quest : 0;
+}
+static void subst(u32 info, u32 speaker, const char *text, char *out, u32 cap) {
+    osk_quest_subst_text(D.qs, info_quest(info), speaker, text ? text : "", out, cap);
+}
+static void note_lately(u32 info) {
+    D.lately[D.nlately % OSK_ARRAY_COUNT(D.lately)].info = info;
+    D.lately[D.nlately++ % OSK_ARRAY_COUNT(D.lately)].hour = game_hour();
+}
 static void start_response(void) {
     const OskRecInfoResponse *r = &D.resps[D.resp];
-    D.view.line = osk_quest_strd(D.qs, r->text);
+    subst(D.info, D.speaker, osk_quest_strd(D.qs, r->text), D.line_text, sizeof D.line_text);
+    D.view.line = D.line_text;
     D.left = response_seconds(D.info, r, D.speaker, &D.view.line_timed_by_clip, 1);
     D.view.line_seconds = D.left;
     if (D.view.line_timed_by_clip) D.st.timed_by_clip++;
@@ -676,10 +733,14 @@ static void build_choices(const u32 *topics, u32 n) {
         const char *p = in && in->prompt ? osk_quest_strp(D.qs, in->prompt) : d ? osk_quest_strp(D.qs, d->name) : "";
         if (!p[0] && d && d->subtype == OSK_FOURCC('R', 'U', 'M', 'O') && D.rumor_prompt) p = osk_quest_strp(D.qs, D.rumor_prompt);
         if (!p[0]) { if (!D.textless) D.textless = topics[i]; continue; }
+        u32 dup = 0;
+        for (u32 j = 0; j < D.view.nchoices && !dup; j++) dup = D.view.choice_topic[j] == topics[i];
+        if (dup) continue;
         u32 k = D.view.nchoices++;
-        snprintf(D.choice_text[k], sizeof D.choice_text[k], "%s", p);
+        subst(info, D.speaker, p, D.choice_text[k], sizeof D.choice_text[k]);
         D.view.choices[k] = D.choice_text[k];
         D.view.choice_topic[k] = topics[i];
+        D.choice_info[k] = info;
         D.view.choice_new[k] = (u8)!heard(info);
     }
     D.view.selected = 0;
@@ -688,20 +749,27 @@ static void build_choices(const u32 *topics, u32 n) {
 
 static int say(u32 topic, u32 info);
 static void enter_choosing(const OskRecInfo *last) {
-    u32 topics[64];
+    u32 topics[OSK_DIALOGUE_MAX_CHOICES];
     u32 n = 0;
     if (last) {
         const u32 *c = osk_rec_list(D.t->info, last->choices, 1);
-        for (u32 i = 0; i < last->choices.count && n < 64; i++) topics[n++] = c[i];
+        for (u32 i = 0; i < last->choices.count && n < OSK_DIALOGUE_MAX_CHOICES; i++) topics[n++] = c[i];
     }
     build_choices(topics, n);
     if (!D.view.nchoices && D.textless) { /* only topics the player has no line for: the speaker goes on */
         u32 info = osk_dialogue_pick_info(D.textless, D.speaker);
         if (info && say(D.textless, info)) return;
     }
-    if (!D.view.nchoices) {
-        n = osk_dialogue_list_topics(D.speaker, topics, 64);
-        build_choices(topics, n);
+    /* the line's own choices come first; the top-level topics follow unless the branch is exclusive (DLBR 0x4: only its
+     * own topics while the player is in it) */
+    const OskRecDial *ld = last ? dial_of(last->topic) : NULL;
+    const int exclusive = ld && (ld->branch_flags & 0x4) && D.view.nchoices;
+    if (!exclusive) {
+        u32 all[OSK_DIALOGUE_MAX_CHOICES];
+        u32 m = 0;
+        for (u32 i = 0; i < D.view.nchoices; i++) all[m++] = D.view.choice_topic[i];
+        m += osk_dialogue_list_topics(D.speaker, all + m, OSK_DIALOGUE_MAX_CHOICES - m);
+        if (m > D.view.nchoices) build_choices(all, m);
     }
     if (!D.view.nchoices) { osk_dialogue_end(); return; }
     D.state = ST_CHOOSING;
@@ -718,6 +786,8 @@ static int say(u32 topic, u32 info) {
     const OskRecInfo *src = in;
     if (!in->responses.count && in->shared) { const OskRecInfo *sh = info_of(in->shared); if (sh) src = sh; }
     if (!heard(info)) s_heard[s_heard_at++ % OSK_ARRAY_COUNT(s_heard)] = info;
+    note_lately(info);
+    D.view.line_flags = in->flags;
     D.info = info;
     D.topic = topic;
     D.resps = (const OskRecInfoResponse *)osk_rec_list(D.t->info, src->responses, 4);
@@ -734,7 +804,7 @@ static int say(u32 topic, u32 info) {
         OskScriptValue arg = osk_script_obj(D.speaker, 0);
         if (osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, info, OSK_SCR_FK_BEGIN, 0, &arg, 1)) D.st.fragments++;
     }
-    if (!D.nresp) { D.view.line = ""; D.left = 0.1f; return 1; }
+    if (!D.nresp) { D.view.line = ""; D.left = 0.1f; D.view.turn++; return 1; }
     start_response();
     return 1;
 }
@@ -788,7 +858,9 @@ void osk_dialogue_leave(void) {
             if (say(c[i], next)) return;
         }
     }
+    const u32 who = D.state != ST_IDLE ? D.speaker : 0;
     osk_dialogue_end();
+    if (who) osk_dialogue_bark(who, OSK_FOURCC('G', 'B', 'Y', 'E'), 1); /* "Farewell." as the player turns away */
 }
 
 int osk_dialogue_begin(u32 actor) {
@@ -854,9 +926,15 @@ int osk_dialogue_active(void) { return D.state != ST_IDLE; }
 
 u32 osk_dialogue_voices(u32 *speakers, u32 *voices, u32 cap) { /* issue 4: lip sync */
     u32 n = 0;
-    if (D.state != ST_IDLE && D.voice && D.speaker && n < cap) speakers[n] = D.speaker, voices[n++] = D.voice;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech) && n < cap; i++)
-        if (D.speech[i].speaker && D.speech[i].voice) speakers[n] = D.speech[i].speaker, voices[n++] = D.speech[i].voice;
+    /* lines marked No LIP File move no lips */
+    const OskRecInfo *ci = D.state != ST_IDLE ? info_of(D.info) : NULL;
+    if (D.state != ST_IDLE && D.voice && D.speaker && n < cap && !(ci && (ci->flags & OSK_INFO_F_NO_LIP)))
+        speakers[n] = D.speaker, voices[n++] = D.voice;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech) && n < cap; i++) {
+        const OskRecInfo *si = D.speech[i].speaker ? info_of(D.speech[i].info) : NULL;
+        if (D.speech[i].speaker && D.speech[i].voice && !(si && (si->flags & OSK_INFO_F_NO_LIP)))
+            speakers[n] = D.speech[i].speaker, voices[n++] = D.speech[i].voice;
+    }
     return n;
 }
 
@@ -864,6 +942,7 @@ int osk_dialogue_choose(u32 index) {
     if (D.state != ST_CHOOSING || index >= D.view.nchoices) return 0;
     u32 topic = D.view.choice_topic[index];
     u32 info = osk_dialogue_pick_info(topic, D.speaker);
+    if (!info) info = D.choice_info[index];
     if (!info) return 0;
     return say(topic, info);
 }
@@ -954,6 +1033,7 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
     (void)topic;
     if (!D.ok) return 0;
     const OskRecInfo *in = info_of(info);
+    const u16 iflags = in ? in->flags : 0;
     if (in && !in->responses.count && in->shared) in = info_of(in->shared);
     if (!in || !in->responses.count) return 0;
     const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, in->responses, 4);
@@ -966,6 +1046,11 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
      * voiced. */
     if (!heard) {
         D.st.scene_unheard++;
+        if (iflags & OSK_INFO_F_FORCE_SUBTITLE) { /* Force Subtitle: shown however far the speaker is */
+            subst(info, speaker, osk_quest_strd(D.qs, r[0].text), D.sub_text, sizeof D.sub_text);
+            snprintf(D.sub_speaker, sizeof D.sub_speaker, "%s", osk_quest_ref_name(D.qs, speaker));
+            D.sub_left = total;
+        }
         return total;
     }
     D.st.scene_heard++;
@@ -974,4 +1059,60 @@ static f32 scene_line_hook(void *user, u32 speaker, u32 topic, u32 info) {
      * text estimate of a clip not resident yet does not hold the scene */
     if (D.cfg.use_audio && speech_of(speaker) && speech_of(speaker)->voice) return 0.25f;
     return total;
+}
+
+/* ---------------------------------------------------------------- save / load */
+/* What the conversation layer remembers across a save: the lines heard (new-topic marks), the lines said lately (reset
+ * hours, barks not repeated) and the rumour turn. Versioned, little endian, fixed size. */
+#define DLG_SAVE_MAGIC 0x31474C44u /* "DLG1" */
+typedef struct DlgSave {
+    u32 magic, nheard, heard_at, nlately_total, rumor_next, rnd;
+    u32 heard[512];
+    struct { u32 info; f32 hour; } lately[128];
+} DlgSave;
+u32 osk_dialogue_save(void *user, void *out, u32 cap) {
+    (void)user;
+    if (!out) return (u32)sizeof(DlgSave);
+    if (cap < sizeof(DlgSave)) return 0;
+    DlgSave *sv = (DlgSave *)out;
+    memset(sv, 0, sizeof *sv);
+    sv->magic = DLG_SAVE_MAGIC;
+    sv->nheard = OSK_ARRAY_COUNT(s_heard);
+    sv->heard_at = s_heard_at;
+    sv->nlately_total = D.nlately;
+    sv->rumor_next = D.rumor_next;
+    sv->rnd = D.rnd;
+    memcpy(sv->heard, s_heard, sizeof sv->heard);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.lately); i++) sv->lately[i].info = D.lately[i].info, sv->lately[i].hour = D.lately[i].hour;
+    return (u32)sizeof(DlgSave);
+}
+void osk_dialogue_load(void *user, const void *data, u32 size) {
+    (void)user;
+    osk_dialogue_reset_memory();
+    if (!data || size < sizeof(DlgSave)) return;
+    DlgSave sv;
+    memcpy(&sv, data, sizeof sv);
+    if (sv.magic != DLG_SAVE_MAGIC) return;
+    memcpy(s_heard, sv.heard, sizeof s_heard);
+    s_heard_at = sv.heard_at;
+    D.nlately = sv.nlately_total;
+    D.rumor_next = D.nrumor ? sv.rumor_next % D.nrumor : 0;
+    if (sv.rnd) D.rnd = sv.rnd;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.lately); i++) D.lately[i].info = sv.lately[i].info, D.lately[i].hour = sv.lately[i].hour;
+}
+void osk_dialogue_reset_memory(void) {
+    if (D.state != ST_IDLE) osk_dialogue_end();
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech); i++) {
+        if (D.speech[i].voice) osk_audio_stop(D.speech[i].voice, 0.05f);
+        D.speech[i].speaker = 0;
+        D.speech[i].voice = 0;
+    }
+    memset(s_heard, 0, sizeof s_heard);
+    s_heard_at = 0;
+    memset(D.lately, 0, sizeof D.lately);
+    D.nlately = 0;
+    D.rumor_next = 0;
+    D.nask = 0;
+    D.look.on = 0;
+    D.sub_text[0] = 0, D.sub_speaker[0] = 0, D.sub_left = 0.f;
 }

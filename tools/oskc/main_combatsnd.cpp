@@ -1,6 +1,7 @@
 // osk-combatsnd: the sounds of blows, weapons and footsteps -> combatsnd.osk (osk/combatsnd.h).
 //   osk-combatsnd --data "<Skyrim>/Data" [--out combatsnd.osk]
 // Opens the install READ-ONLY.
+#include "plugin_list.h"
 #include "esm_reader.h"
 #include "soundscape_convert.h"
 
@@ -107,10 +108,8 @@ int main(int argc, char **argv) {
     if (data.empty()) { std::fprintf(stderr, "usage: osk-combatsnd --data <Skyrim Data dir> [--out combatsnd.osk]\n"); return 2; }
     Builder b;
     std::string err;
-    if (!b.lo.add_file(data + "/Skyrim.esm", &err)) { std::fprintf(stderr, "Skyrim.esm: %s\n", err.c_str()); return 1; }
-    struct stat sb;
-    if (!stat((data + "/Update.esm").c_str(), &sb) && !b.lo.add_file(data + "/Update.esm", &err))
-        std::fprintf(stderr, "Update.esm skipped: %s\n", err.c_str());
+    for (const std::string &pl : osk::esm::default_plugins(data))  // OSKC_PLUGINS (DLC / mods) or Skyrim + Update
+        if (!b.lo.add_file(data + "/" + pl, &err)) { std::fprintf(stderr, "%s: %s\n", pl.c_str(), err.c_str()); return 1; }
     if (!b.lo.build(&err)) { std::fprintf(stderr, "load order: %s\n", err.c_str()); return 1; }
 
     b.each("MATT", [&](const Record &r, const RecordData &d) {

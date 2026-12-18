@@ -58,5 +58,7 @@ void craft_ask(const char *text, OskUiBoxFn yes);    /* Yes / No */
 f32 craft_skill(void);
 int craft_perk(u32 perk);
 void craft_done(f32 xp, u32 form, s32 count);
+void craft_enchant_set_slider(f32 ratio);
+void craft_enchant_set_name(const char *name);
 
 #endif

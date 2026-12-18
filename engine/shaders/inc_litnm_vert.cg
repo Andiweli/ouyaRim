@@ -51,7 +51,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #elif !defined(OSK_SKIN)
           uniform float4 uModel[3],
 #endif
-#if !defined(OSK_NO_SHADOW) && (defined(OSK_SS) || ((defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)) && !defined(OSK_EYE) && !defined(OSK_TINT) && !defined(OSK_MSN)))
+/* Skinned programs receive the sun's shadow per vertex (one vertex texture read): armour, skin-tinted bodies and
+ * model-space-normal heads / bodies alike (eyes excepted). */
+#if !defined(OSK_NO_SHADOW) && (defined(OSK_SS) || ((defined(OSK_SKIN) || defined(OSK_SKIN_1BONE)) && !defined(OSK_EYE)))
 #define OSK_SKIN_VSH 1
           uniform sampler2D uShadowMap : TEXUNIT1,
 #endif
@@ -246,7 +248,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     vSoft *= (half)sv_f;
     half sh_w = (half)sv_f * vFog.a;
 #elif defined(OSK_SKIN_VSH)
-    sun_ts *= osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
+    {
+        float sv_f = osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
+        sun_ts *= sv_f;
+#ifdef OSK_SPEC
+        vHalfTS *= (half)sv_f; /* no sun glint in the shade (the fragment program has no shadow term) */
+#endif
+    }
     half sh_w = (half)0.0;
 #elif defined(OSK_NO_SHADOW)
     half sh_w = (half)0.0;

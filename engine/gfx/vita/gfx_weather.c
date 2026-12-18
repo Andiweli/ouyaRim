@@ -1,0 +1,165 @@
+/* Weather the renderer animates by itself: Skyrim's grass wind and visual rain / falling snow.
+ *
+ * Grass wind: the frame row OSK_F_GRASS_WIND (shader_abi.h) feeds grass_v's sway, offset = sin(((x + y) / 128 + phase)
+ * 2 pi) * amplitude * vertex alpha^2 along the wind. The phase advances with the wind speed; the amplitude grows with it.
+ *
+ * Precipitation: one static batch of PRECIP_N quads in GPU memory, each with a random seed. precip_v places them in a
+ * box around the camera that wraps (world-stable: the field moves by the weather's fall + drift, not with the camera)
+ * and shapes them as streaks along the fall direction (rain) or camera-facing flakes (snow); precip_f draws the shape
+ * without a texture. One draw per frame, alpha blended after the translucent pass, depth tested (walls, roofs and the
+ * ground hide it), index count scaled with the intensity: a drizzle costs a fraction of a storm. Nothing indoors, on
+ * the maps, under cover (OskGfxWeather.cover from the producer's upward ray) or without precipitation. */
+#include <math.h>
+#include <string.h>
+
+#include "gfx_internal.h"
+#include "shaders/embed_shaders.h"
+#include "shaders/shader_abi.h"
+
+#define PRECIP_N 480u
+#define RAIN_BOX 1100.0f
+#define SNOW_BOX 1400.0f
+#define RAIN_SPEED 1500.0f  /* units / s */
+#define SNOW_SPEED 110.0f
+#define RAIN_STREAK 72.0f
+#define RAIN_WIDTH 0.9f
+#define SNOW_SIZE 3.2f
+#define GRASS_SWAY 9.0f     /* amplitude at full wind, world units (blades are ~40-60 tall) */
+
+typedef struct PrecipVert { /* OSK_VF_STATIC, 20 B */
+    s16 pos[4];
+    s8 nrm[4];
+    u16 uv[2];
+    u8 col[4];
+} PrecipVert;
+
+static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, 0.f};
+static GfxMem s_mem;
+static int s_prog = -2;   /* -2 = not tried, -1 = unavailable */
+static const u16 *s_ib;
+static GfxSubDraw s_sub;
+static f32 s_disp[3], s_last_t = -1.0f, s_phase, s_phase_t = -1.0f;
+
+void osk_gfx_set_weather(const OskGfxWeather *w) {
+    if (!w) return;
+    s_w = *w;
+    const f32 l = sqrtf(s_w.wind_dir[0] * s_w.wind_dir[0] + s_w.wind_dir[1] * s_w.wind_dir[1]);
+    if (l > 1e-4f) s_w.wind_dir[0] /= l, s_w.wind_dir[1] /= l;
+    else s_w.wind_dir[0] = 1.0f, s_w.wind_dir[1] = 0.0f;
+}
+
+static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
+
+void gfx_weather_grass_wind(f32 out[4], f32 t) {
+    const f32 sp = clamp01(s_w.wind_speed);
+    /* phase in cycles, integrated so a change of wind speed does not jump the blades */
+    f32 dt = s_phase_t < 0.f ? 0.f : t - s_phase_t;
+    if (dt < 0.f || dt > 0.25f) dt = 0.f;
+    s_phase_t = t;
+    s_phase = fmodf(s_phase + dt * (0.35f + 0.9f * sp), 1.0f);
+    out[0] = s_w.wind_dir[0];
+    out[1] = s_w.wind_dir[1];
+    out[2] = GRASS_SWAY * (0.15f + 0.85f * sp);
+    out[3] = s_phase;
+}
+
+static u32 rnd(u32 *s) {
+    *s = *s * 1664525u + 1013904223u;
+    return *s >> 8;
+}
+
+static int precip_init(void) {
+    if (s_prog != -2) return s_prog >= 0;
+    s_prog = -1;
+    if (!osk_shader_blob("precip_v", NULL) || !osk_shader_blob("precip_f", NULL)) return 0;
+    const u32 vbytes = PRECIP_N * 4u * (u32)sizeof(PrecipVert), ibytes = PRECIP_N * 6u * 2u;
+    if (gfx_mem_alloc(vbytes + ibytes, 16, GFX_POOL_CDRAM, &s_mem) < 0) return 0;
+    PrecipVert *v = (PrecipVert *)s_mem.ptr;
+    u16 *ib = (u16 *)((u8 *)s_mem.ptr + vbytes);
+    u32 seed = 0x5EEDu;
+    for (u32 i = 0; i < PRECIP_N; i++) {
+        s16 p[3];
+        for (int a = 0; a < 3; a++) p[a] = (s16)(rnd(&seed) % 32768u);
+        const u8 alpha = (u8)(140u + rnd(&seed) % 116u);
+        for (u32 c = 0; c < 4; c++) {
+            PrecipVert *o = &v[i * 4u + c];
+            memset(o, 0, sizeof *o);
+            o->pos[0] = p[0], o->pos[1] = p[1], o->pos[2] = p[2];
+            o->uv[0] = (c & 1u) ? 0x3C00 : 0; /* f16 1.0 */
+            o->uv[1] = (c & 2u) ? 0x3C00 : 0;
+            o->col[0] = o->col[1] = o->col[2] = 255;
+            o->col[3] = alpha;
+        }
+        const u16 b = (u16)(i * 4u);
+        u16 *q = ib + i * 6u;
+        q[0] = b, q[1] = (u16)(b + 1), q[2] = (u16)(b + 2), q[3] = (u16)(b + 2), q[4] = (u16)(b + 1), q[5] = (u16)(b + 3);
+    }
+    s_ib = ib;
+    s_prog = gfx_program_get("precip_v", "precip_f", GFX_VL_STATIC, GFX_BLEND_ALPHA);
+    if (s_prog < 0) {
+        gfx_mem_free_deferred(&s_mem);
+        memset(&s_mem, 0, sizeof s_mem);
+        GFX_LOGE("weather: precip_v/precip_f unavailable, no rain or snow");
+        return 0;
+    }
+    GFX_LOGI("weather: precipitation batch %u quads", PRECIP_N);
+    return 1;
+}
+
+static f32 wrap(f32 v, f32 b) {
+    v = fmodf(v, b);
+    return v < 0.f ? v + b : v;
+}
+
+u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
+    *out = &s_sub;
+    const f32 t = v->time_seconds;
+    f32 dt = s_last_t < 0.f ? 0.f : t - s_last_t;
+    if (dt < 0.f || dt > 0.25f) dt = 0.f;
+    s_last_t = t;
+    const int snow = s_w.snow > s_w.rain;
+    const f32 amount = clamp01(snow ? s_w.snow : s_w.rain) * (1.0f - clamp01(s_w.cover));
+    if (v->interior || v->local_map || v->world_map || amount < 0.02f) return 0;
+    if (!precip_init()) return 0;
+    const f32 box = snow ? SNOW_BOX : RAIN_BOX;
+    const f32 sp = clamp01(s_w.wind_speed);
+    /* fall direction: down, leaning with the wind (rain a little, snow a lot) */
+    const f32 lean = snow ? 0.9f * sp : 0.25f * sp;
+    f32 fd[3] = {s_w.wind_dir[0] * lean, s_w.wind_dir[1] * lean, -1.0f};
+    const f32 fl = sqrtf(fd[0] * fd[0] + fd[1] * fd[1] + 1.0f);
+    for (int a = 0; a < 3; a++) fd[a] /= fl;
+    const f32 speed = snow ? SNOW_SPEED * (1.0f + 0.6f * sp) : RAIN_SPEED;
+    for (int a = 0; a < 3; a++) s_disp[a] = wrap(s_disp[a] + fd[a] * speed * dt, box);
+    OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+    if (!mb) return 0;
+    memset(mb, 0, sizeof *mb);
+    for (int a = 0; a < 3; a++) {
+        mb->v[OSK_M_EXTRA0][a] = s_disp[a];
+        mb->v[OSK_M_EXTRA1][a] = fd[a];
+    }
+    mb->v[OSK_M_EXTRA0][3] = box;
+    mb->v[OSK_M_EXTRA1][3] = snow ? 0.0f : RAIN_STREAK;
+    mb->v[OSK_M_PARAMS][0] = snow ? SNOW_SIZE : RAIN_WIDTH;
+    mb->v[OSK_M_PARAMS][1] = fmodf(t, 1000.0f);
+    mb->v[OSK_M_PARAMS][2] = snow ? 1.0f : 0.0f;
+    /* lit by the frame's light: ambient + some sun (pre-grade, like the scene) */
+    for (int c = 0; c < 3; c++) {
+        const f32 light = v->ambient_color[c] + 0.45f * v->sun_color[c];
+        mb->v[OSK_M_EMIT][c] = snow ? 0.95f * light : (0.55f + 0.05f * (f32)c) * light;
+    }
+    mb->v[OSK_M_EMIT][3] = snow ? 0.85f : 0.30f + 0.25f * amount;
+    memset(&s_sub, 0, sizeof s_sub);
+    s_sub.vb = s_mem.ptr;
+    s_sub.ib = s_ib;
+    u32 quads = (u32)(PRECIP_N * (0.25f + 0.75f * amount));
+    if (quads > PRECIP_N) quads = PRECIP_N;
+    s_sub.index_count = quads * 6u;
+    s_sub.vertex_count = quads * 4u;
+    s_sub.program = (s16)s_prog;
+    s_sub.program_pl = s_sub.program_pal = -1;
+    s_sub.state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
+    s_sub.mat_ub = mb;
+    s_sub.mat_slot = GFX_MAT_SLOT_NONE;
+    s_sub.sphere[3] = -1.0f;
+    return 1;
+}

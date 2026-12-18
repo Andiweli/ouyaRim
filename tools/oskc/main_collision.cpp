@@ -2,7 +2,9 @@
 // osk_collision_key(mesh key)) + validation report (collision vs render triangle counts and bounds).
 //   osk-collision [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
 //                 [--default-set] [--out collision.osk] [--report PREFIX] [--threads N]
-//                 [--layers all|default] [--no-hidden]
+//                 [--layers all|default] [--no-hidden] [--no-phantoms]
+// Phantoms (bhkSPCollisionObject -> bhkSimpleShapePhantom / bhkAabbPhantom: triggers, acoustic / actor zones) are
+// written as separate entries under phantom_collision_key(mesh key) (collision.h), never into the solid payload.
 // --default-set = OpenSK-Vita-data/meshes_needed.txt + meshes/architecture/whiterun + meshes/landscape.
 #include "bsa.h"
 #include "collision.h"
@@ -34,7 +36,7 @@ static int usage() {
     std::fprintf(stderr,
                  "usage: osk-collision [--outdir DIR] [--data DIR | --bsa a.bsa ...] [--list file]... [--prefix p]...\n"
                  "                     [--all] [--default-set] [--out collision.osk] [--report PREFIX] [--threads N]\n"
-                 "                     [--layers default|all] [--no-hidden] [--keep-dynamic] [--dump mesh]\n");
+                 "                     [--layers default|all] [--no-hidden] [--no-phantoms] [--keep-dynamic] [--dump mesh]\n");
     return 2;
 }
 
@@ -62,6 +64,7 @@ int main(int argc, char **argv) {
         else if (a == "--report") report = next();
         else if (a == "--threads") threads = std::max(1, std::atoi(next().c_str()));
         else if (a == "--no-hidden") opt.include_hidden = false;
+        else if (a == "--no-phantoms") opt.phantoms = false;
         else if (a == "--keep-dynamic") opt.keep_dynamic = true;
         else if (a == "--dump") {  // print per-object details of one mesh and exit
             std::string p = norm_mesh_path(next());
@@ -130,7 +133,7 @@ int main(int argc, char **argv) {
         std::string path, err;
         bool missing = false, ok = false;
         u64 src = 0;
-        std::vector<u8> payload;
+        std::vector<u8> payload, phantom_payload;
         ColStats st;
         u32 render_tris = 0;
         f32 rmin[3] = {0, 0, 0}, rmax[3] = {0, 0, 0};
@@ -140,6 +143,7 @@ int main(int argc, char **argv) {
     size_t ok = 0, failed = 0, missing = 0, no_collision = 0, emitted = 0, multi_part = 0;
     u64 src_bytes = 0, out_bytes = 0, tot_tris = 0, tot_verts = 0, tot_src = 0, tot_render = 0, tot_dropped = 0;
     u64 tot_degenerate = 0, tot_mismatch = 0, phantoms = 0, hidden_objs = 0, blend = 0, bodies = 0, objects = 0;
+    u64 phantom_meshes = 0, phantom_tris = 0, phantom_bytes = 0;
     std::map<std::string, u64> shapes, unsupported, motion, mismatch_types;
     std::map<u32, u64> layer_motion, layer_kept, layer_dropped, materials;
     std::vector<std::string> fail_list, missing_list, flagged, no_col_list, warn_list;
@@ -158,7 +162,7 @@ int main(int argc, char **argv) {
             if (!set.extract(model, d, &it.err)) return;
             it.src = d.size();
             NifFile nif;
-            it.ok = convert_collision(d.data(), d.size(), opt, it.payload, it.st, it.err, &nif);
+            it.ok = convert_collision_phantoms(d.data(), d.size(), opt, it.payload, it.phantom_payload, it.st, it.err, &nif);
             if (!it.ok) return;
             it.collision_refs = (u32)nif.collisions.size();
             for (auto &g : nif.geoms) {
@@ -234,9 +238,17 @@ int main(int argc, char **argv) {
                 }
                 if (it.render_tris && s.out_tris > 2 * it.render_tris + 64) flags += "more_collision_than_render_tris ";
             }
+            if (!it.phantom_payload.empty()) {  // triggers / zones: own key, never solid
+                pak.add(phantom_collision_key(osk_path_key(it.path.c_str())), OSK_ASSET_COLLISION, it.phantom_payload.data(),
+                        it.phantom_payload.size(), it.path + "#phantom");
+                phantom_meshes++;
+                phantom_tris += s.phantom_tris;
+                phantom_bytes += it.phantom_payload.size();
+            }
             if (!s.unsupported.empty()) {
                 for (auto &kv : s.unsupported)
-                    if (kv.first != "bhkSPCollisionObject" && kv.first != "bhkSimpleShapePhantom") flags += "unsupported:" + kv.first + " ";
+                    if (!opt.phantoms && (kv.first == "bhkSPCollisionObject" || kv.first == "bhkPCollisionObject")) continue;
+                    else flags += "unsupported:" + kv.first + " ";
             }
             if (!flags.empty()) flagged.push_back(it.path + ": " + flags);
             std::string lay;
@@ -282,6 +294,8 @@ int main(int argc, char **argv) {
     t += fmt("collision objects %llu (bodies %llu, phantoms %llu, blend %llu, under hidden nodes %llu)\n",
              (unsigned long long)objects, (unsigned long long)bodies, (unsigned long long)phantoms,
              (unsigned long long)blend, (unsigned long long)hidden_objs);
+    t += fmt("phantom (trigger) collision: %llu meshes, %llu triangles, %.2f MB (phantom_collision_key)\n",
+             (unsigned long long)phantom_meshes, (unsigned long long)phantom_tris, phantom_bytes / 1048576.0);
     t += fmt("triangles: havok %llu -> layer-dropped %llu -> degenerate dropped %llu -> out %llu (verts %llu, welded)\n",
              (unsigned long long)tot_src, (unsigned long long)tot_dropped, (unsigned long long)tot_degenerate,
              (unsigned long long)tot_tris, (unsigned long long)tot_verts);

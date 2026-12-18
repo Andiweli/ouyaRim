@@ -131,6 +131,30 @@ static void synthetic() {
         CHECK(!osk_nav_locate(off, nullptr));
         CHECK(osk_nav_request(a, off) == 0); // no navmesh at the goal: caller falls back
     }
+    {   // dynamic obstacle (closed door / barrier) in the middle of an open floor: the path goes around it, removal restores it
+        std::vector<u8> pl = build_grid(10, 10, no_wall);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        f32 a[3] = {50, 450, 0}, b[3] = {950, 450, 0}, ob[3] = {500, 450, 0}, pts[OSK_NAV_MAX_PATH][3];
+        CHECK(osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH) == 1);
+        u32 h = osk_nav_add_obstacle(ob, 160.f, 100.f);
+        CHECK(h != 0 && osk_nav_obstacle_count() == 1);
+        CHECK(osk_nav_blocked(ob));
+        f32 far_p[3] = {500, 900, 0};
+        CHECK(!osk_nav_blocked(far_p));
+        u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
+        CHECK(n >= 2);
+        bool inside = false;
+        for (u32 i = 0; i < n; i++) inside |= osk_nav_blocked(pts[i]) != 0;
+        CHECK(!inside);
+        std::printf("synthetic: obstacle path %u points, length %.0f\n", n, (double)path_len(a, pts, n));
+        osk_nav_remove_obstacle(h);
+        CHECK(osk_nav_obstacle_count() == 0 && !osk_nav_blocked(ob));
+        osk_nav_remove_obstacle(h);  // stale handle: no-op
+        CHECK(osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH) == 1);
+        osk_nav_add_obstacle(ob, 50.f, 50.f);
+        osk_nav_clear_obstacles();
+        CHECK(osk_nav_obstacle_count() == 0);
+    }
     {   // wall: path bends around (550, 800) corner, roughly the optimal length
         std::vector<u8> pl = build_grid(10, 10, wall_x5);
         CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);

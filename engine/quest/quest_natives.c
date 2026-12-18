@@ -226,13 +226,38 @@ static int q_reset(OskScriptCall *c, void *u) {
     qs->journal_gen++;
     qs->qstate[qi].stage = 0;
     qs->qstate[qi].flags &= (u16)~(QS_COMPLETED | QS_FAILED);
+    /* the quest's scripts (and its aliases') start over: initial variables, auto state, VMAD property values */
+    if (qs->bind && (qs->qstate[qi].flags & QS_ATTACHED)) {
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        osk_script_reinit_object(qs->vm, qs->qkeys[qi], 0);
+        for (u32 i = 0; i < q->aliases.count; i++) osk_script_reinit_object(qs->vm, qs->qkeys[qi], (u16)(a[i].id + 1));
+        osk_script_reapply_bound(qs->vm, qs->bind, qs->qkeys[qi]);
+    }
+    const u32 *gl = osk_q_list(qs->t.qust, q->globals, 1);
+    for (u32 i = 0; i < q->globals.count; i++) osk_q_kv_remove(qs, KV_INSTGLOB, qs->qkeys[qi], gl[i]);
     return done(c);
 }
 static int q_priority(OskScriptCall *c, void *u) {
     int qi = osk_q_index(QS(u), self_form(c));
     return ret_i(c, qi >= 0 ? QS(u)->qrows[qi].priority : 0);
 }
-static int q_update_instance_global(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 1); }
+/* the quest's texts show `glob` as it is now (<Global=...> in objectives); false when the quest does not list it (QTGL) */
+static int q_update_instance_global(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 quest = self_form(c), g = aform(c, 0);
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0 || !g) return ret_b(c, 0);
+    const OskRecQust *q = &qs->qrows[qi];
+    const u32 *gl = osk_q_list(qs->t.qust, q->globals, 1);
+    int listed = 0;
+    for (u32 i = 0; i < q->globals.count && !listed; i++) listed = gl[i] == g;
+    if (!listed) return ret_b(c, 0);
+    f32 v = osk_quest_global(qs, g);
+    u32 *k = osk_q_kv(qs, KV_INSTGLOB, quest, g, 1);
+    if (k) memcpy(k, &v, 4);
+    qs->journal_gen++; /* objective texts change */
+    return ret_b(c, 1);
+}
 /* Q2: scenes and topic infos belong to a quest (SCEN PNAM, INFO -> DIAL QNAM); quests/aliases are their own. */
 static int owning_quest(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -273,10 +298,24 @@ static int g_get_form_from_file(OskScriptCall *c, void *u) {
     (void)u;
     const char *file = c->argc > 1 ? osk_script_string_get(c->vm, c->args[1]) : "";
     u32 id = (u32)ai(c, 0, 0) & 0x00FFFFFFu;
-    /* load order: Skyrim.esm = 0x00, Update.esm = 0x01; other plugins are not loaded */
-    if (!strcmp(file, "Skyrim.esm") || !strcmp(file, "skyrim.esm")) return ret_o(c, id);
-    if (!strcmp(file, "Update.esm") || !strcmp(file, "update.esm")) return ret_o(c, 0x01000000u | id);
-    return ret_o(c, 0);
+    OskQuestSys *qs = QS(u);
+    /* load order: the game's own (world fns), else the standard one: Skyrim.esm 00, Update.esm 01, Dawnguard.esm 02,
+     * HearthFires.esm 03, Dragonborn.esm 04. A plugin's form is returned only when the tables know it (a plugin that is
+     * not loaded gives None, as in the game). */
+    s32 idx = qs->wf.plugin_index ? qs->wf.plugin_index(qs->wf.user, file) : -2;
+    if (idx == -2) {
+        static const char *const order[] = {"skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm"};
+        char lc[64];
+        u32 n = 0;
+        for (; file[n] && n + 1 < sizeof lc; n++) lc[n] = (char)(file[n] >= 'A' && file[n] <= 'Z' ? file[n] + 32 : file[n]);
+        lc[n] = 0;
+        idx = -1;
+        for (u32 i = 0; i < 5; i++) if (!strcmp(lc, order[i])) idx = (s32)i;
+    }
+    if (idx < 0 || idx > 0xFE) return ret_o(c, 0);
+    const u32 form = ((u32)idx << 24) | id;
+    if (idx <= 1) return ret_o(c, form);
+    return ret_o(c, osk_q_form_type(qs, form) ? form : 0);
 }
 static int glob_get(OskScriptCall *c, void *u) { return ret_f(c, osk_quest_global(QS(u), self_form(c))); }
 static int glob_set(OskScriptCall *c, void *u) { osk_quest_set_global(QS(u), self_form(c), af(c, 0, 0)); return done(c); }
@@ -302,6 +341,24 @@ static int form_keywords(const OskQuestSys *qs, u32 form, const u32 **out, u32 *
         if (r) { *out = osk_q_list(qs->t.lctn, r->keywords, 1); *n = r->keywords.count; return 1; }
     }
     if (t == OSK_FOURCC('M', 'G', 'E', 'F') || t == OSK_FOURCC('S', 'P', 'E', 'L')) return 1; /* no keywords, no base */
+    return 0;
+}
+/* Any form's keywords: its own, its base's, an actor's race keywords (Form.HasKeyword and condition HasKeyword). */
+int osk_q_form_has_keyword(OskQuestSys *qs, u32 f, u32 kw) {
+    if (!f || !kw) return 0;
+    const u32 *k = NULL;
+    u32 n = 0;
+    if (!form_keywords(qs, f, &k, &n)) {
+        u32 base = osk_q_ref_base(qs, f);
+        if (base) form_keywords(qs, base, &k, &n);
+    }
+    for (u32 i = 0; i < n; i++) if (k[i] == kw) return 1;
+    if (qs->t.rakw && osk_q_race_has_keyword(qs, f, kw)) return 1;
+    if (qs->t.npc) {
+        const OskRecNpc *np = (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f));
+        if (!np) np = (const OskRecNpc *)osk_rec_find(qs->t.npc, f);
+        if (np && osk_q_npc_has_keyword(qs, np, kw)) return 1;
+    }
     return 0;
 }
 static int f_has_keyword(OskScriptCall *c, void *u) {
@@ -499,6 +556,15 @@ int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc) {
     return 0;
 }
 static int r_current_location(OskScriptCall *c, void *u) { return ret_o(c, ref_location(QS(u), sref(QS(u), c))); }
+/* where the reference was placed: its persistent location (XLCN), else the location of its editor cell / position */
+static int r_editor_location(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 ref = sref(qs, c);
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    if (!l) return ret_o(c, ref == OSK_PLAYER_REF ? 0 : ref_location(qs, ref));
+    if (l->location) return ret_o(c, l->location);
+    return ret_o(c, qs->wf.location ? qs->wf.location(qs->wf.user, l->pos, l->world, l->cell) : 0);
+}
 static int r_is_in_location(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 anc = aform(c, 0);
@@ -561,6 +627,7 @@ static int r_activate(OskScriptCall *c, void *u) {
         osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
         if (who.v.u == f) osk_script_send_event_handled(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1); /* itself */
         else osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
+        osk_q_alias_event(qs, f, qs->n_onactivate, &who, 1); /* the scripts of aliases holding it hear it too */
     }
     if (f && (!blocked || ab(c, 1, 0))) {
         osk_q_activate_children(qs, f); /* T-QUEST7 */
@@ -644,7 +711,25 @@ static int r_remove_all_items(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 to = c->argc > 0 && c->args[0].type == OSK_SCR_T_OBJECT ? c->args[0].v.u : 0; /* akTransferTo */
     if (getenv("OSK_QG_TRACE")) OSK_LOGI("native RemoveAllItems %08x -> %08x", (unsigned)sref(qs, c), (unsigned)to);
-    if (qs->itf.remove_all) qs->itf.remove_all(qs->itf.user, sref(qs, c), to, ab(c, 2, 0));
+    const u32 self = sref(qs, c);
+    if (!self || (qs->itf.remove_all && qs->itf.remove_all(qs->itf.user, self, to, ab(c, 2, 0)))) return done(c);
+    /* not the game's inventory (an NPC, a container): the quest-side items move (or go), with their events */
+    u32 items[64];
+    s32 counts[64];
+    const u32 n = osk_quest_held_items(qs, self, items, counts, 64);
+    for (u32 i = 0; i < n; i++) {
+        if (counts[i] <= 0) continue;
+        if (to) osk_q_item_move(qs, items[i], counts[i], self, to);
+        else osk_q_item_add(qs, self, items[i], -counts[i]);
+    }
+    /* object references inside (quest items only with abRemoveQuestItems) */
+    for (u32 i = 0; i < qs->kv_cap; i++) {
+        u32 r;
+        if (!qs->kv[i].kind || qs->kv[i].val != self || !osk_q_kv_slot_a0(&qs->kv[i], KV_INCONT, &r)) continue;
+        if (!ab(c, 2, 0) && osk_q_ref_is_quest_item(qs, r)) continue;
+        if (to) osk_q_ref_set_container(qs, r, to);
+        else osk_q_ref_set_container(qs, r, 0);
+    }
     return done(c);
 }
 static int r_item_count(OskScriptCall *c, void *u) {
@@ -686,8 +771,14 @@ static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base
     f32 f;
     if (av == OSK_Q_AV_WARD && osk_quest_ward_up(qs, actor)) return 40.f; /* T-QUEST8: WardPower */
     if (qs->avf.get && qs->avf.get(qs->avf.user, actor, av, base, &f)) return f;
-    u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
+    u32 *v = base ? osk_q_kv(qs, KV_AVBASE, actor, av_hash(av, name), 0) : NULL;
     if (v) { memcpy(&f, v, 4); return f; }
+    v = base ? NULL : osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
+    if (v) { memcpy(&f, v, 4); return f; }
+    if (!base) { /* no current value stored: the base (SetActorValue, else the record) */
+        v = osk_q_kv(qs, KV_AVBASE, actor, av_hash(av, name), 0);
+        if (v) { memcpy(&f, v, 4); return f; }
+    }
     /* T-QUEST5: AI values come from the "use AI data" template, stats and skills from "use stats" */
     const OskRecNpc *n = osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
     osk_q_av_record_default(n, av, &f);
@@ -696,9 +787,30 @@ static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av) { return av_get(qs, actor, av, NULL, 0); }
 static void av_set(OskQuestSys *qs, u32 actor, int av, const char *name, int op, f32 f) {
     if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, op, f)) return;
-    if (op == OSK_QAV_MOD) f += av_get(qs, actor, av, name, 0);
+    if (op == OSK_QAV_SET) { /* SetActorValue sets the base: the current value moves with it (damage / buffs stay) */
+        f32 old_base = av_get(qs, actor, av, name, 1), cur = av_get(qs, actor, av, name, 0);
+        u32 *b = osk_q_kv(qs, KV_AVBASE, actor, av_hash(av, name), 1);
+        if (b) memcpy(b, &f, 4);
+        f = cur + (f - old_base);
+    } else if (op == OSK_QAV_MOD) f += av_get(qs, actor, av, name, 0);
     u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 1);
     if (v) memcpy(v, &f, 4);
+}
+/* RestoreActorValue: heals damage only, never above the base / maximum */
+static void av_restore(OskQuestSys *qs, u32 actor, int av, const char *name, f32 amount) {
+    if (amount <= 0.f || !actor) return;
+    f32 cur = av_get(qs, actor, av, name, 0), base = av_get(qs, actor, av, name, 1);
+    f32 room = base - cur;
+    if (room <= 0.f) return;
+    av_set(qs, actor, av, name, OSK_QAV_MOD, amount < room ? amount : room);
+}
+/* ForceActorValue: the current value becomes `value` through the modifier; the base stays */
+static void av_force(OskQuestSys *qs, u32 actor, int av, const char *name, f32 value) {
+    if (!actor) return;
+    f32 cur = av_get(qs, actor, av, name, 0);
+    if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, OSK_QAV_MOD, value - cur)) return;
+    u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 1);
+    if (v) memcpy(v, &value, 4);
 }
 
 void osk_q_av_mod(OskQuestSys *qs, u32 actor, int av, f32 by) { if (actor) av_set(qs, actor, av, NULL, OSK_QAV_MOD, by); }
@@ -732,6 +844,16 @@ static int a_set_av(OskScriptCall *c, void *u) {
 static int a_mod_av(OskScriptCall *c, void *u) {
     const char *nm = av_name_arg(c);
     av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, OSK_QAV_MOD, af(c, 1, 0));
+    return done(c);
+}
+static int a_restore_av(OskScriptCall *c, void *u) {
+    const char *nm = av_name_arg(c);
+    av_restore(QS(u), sref(QS(u), c), osk_av_index(nm), nm, af(c, 1, 0));
+    return done(c);
+}
+static int a_force_av(OskScriptCall *c, void *u) {
+    const char *nm = av_name_arg(c);
+    av_force(QS(u), sref(QS(u), c), osk_av_index(nm), nm, af(c, 1, 0));
     return done(c);
 }
 static int a_damage_av(OskScriptCall *c, void *u) {
@@ -843,6 +965,8 @@ static int a_is_bleeding(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_
 static int a_race(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 ref = sref(qs, c);
+    const u32 *sr = ref ? osk_q_kv(qs, KV_RACE, ref, 0, 0) : NULL; /* Actor.SetRace */
+    if (sr && *sr) return ret_o(c, *sr);
     if (ref == OSK_PLAYER_REF && qs->cfg.player_race) return ret_o(c, qs->cfg.player_race);
     const OskRecNpc *n = osk_q_traits_npc(qs, ref);
     return ret_o(c, n ? n->race : 0);
@@ -864,7 +988,16 @@ static int a_is_teammate(OskScriptCall *c, void *u) {
     const u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 0);
     return ret_b(c, k && *k);
 }
-static int c_is_attached(OskScriptCall *c, void *u) { return ret_b(c, self_form(c) && QS(u)->player_cell == self_form(c)); }
+int osk_q_cell_is_interior(const OskQuestSys *qs, u32 cell);
+/* an interior is attached while the player is in it; an exterior cell while the player is outside (the loaded grid
+ * around them: exterior cell coordinates are not in the tables) */
+static int c_is_attached(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 cell = self_form(c);
+    if (!cell) return ret_b(c, 0);
+    if (qs->player_cell == cell) return ret_b(c, 1);
+    return ret_b(c, !qs->player_cell && !osk_q_cell_is_interior(qs, cell));
+}
 static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
 /* faction rank: override store (rank + 1000, 0 = no override; 999 = removed), else NPC_ SNAM */
 static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
@@ -1310,6 +1443,7 @@ static int p_weather(OskScriptCall *c, void *u, int mode) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_WEATHER, c);
     if (HOOK(qs, weather)) HOOK(qs, weather)(qs->cfg.hooks.user, self_form(c), mode);
+    osk_q_weather_note(qs, c, mode);
     return done(c);
 }
 static int p_weather_force(OskScriptCall *c, void *u) { return p_weather(c, u, 1); }
@@ -1447,8 +1581,30 @@ static int a_av_percentage(OskScriptCall *c, void *u) {
     }
     return ret_f(c, base > 0.f ? cur / base : 1.f);
 }
-static int a_flying_state(OskScriptCall *c, void *u) { (void)u; return ret_i(c, 0); } /* the slice has no flight: landed */
-static int c_is_interior(OskScriptCall *c, void *u) { (void)u; return ret_b(c, self_form(c) != 0); } /* exteriors: cell 0 */
+static int a_flying_state(OskScriptCall *c, void *u) { /* the quest AI's flight (dragons): 0 not flying .. 5 perched */
+    int fly = 0;
+    osk_q_ai_cond_state(QS(u), sref(QS(u), c), NULL, NULL, &fly);
+    return ret_i(c, fly);
+}
+/* An interior cell: placed references name it (exterior placements keep cell 0), or the player is in it. */
+int osk_q_cell_is_interior(const OskQuestSys *qs, u32 cell) {
+    static struct { u32 cell; u8 in; } memo[8];
+    static u32 memo_next;
+    if (!cell) return 0;
+    if (cell == qs->player_cell) return 1;
+    for (u32 i = 0; i < 8; i++) if (memo[i].cell == cell) return memo[i].in;
+    int in = 0;
+    if (qs->t.refl) {
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+        const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+        for (u32 i = 0; i < h->count && !in; i++) in = rows[i].cell == cell;
+    }
+    for (u32 i = 0; i < qs->ref_cap && !in; i++) in = qs->refs[i].form && qs->refs[i].cell == cell;
+    memo[memo_next].cell = cell, memo[memo_next].in = (u8)in;
+    memo_next = (memo_next + 1) & 7u;
+    return in;
+}
+static int c_is_interior(OskScriptCall *c, void *u) { return ret_b(c, osk_q_cell_is_interior(QS(u), self_form(c))); }
 static int r_world_space(OskScriptCall *c, void *u) {
     u32 cl = 0, w = 0;
     osk_q_ref_loc(QS(u), sref(QS(u), c), NULL, NULL, &w, &cl);
@@ -1578,8 +1734,8 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "PlayAnimationAndWait", p_anim_bool}, {"ObjectReference", "PlayAnimation", p_anim_bool},
     {"ObjectReference", "PlayGamebryoAnimation", p_anim_bool}, {"Actor", "PlayIdle", p_anim_bool},
     {"Actor", "GetActorValue", a_get_av}, {"Actor", "SetActorValue", a_set_av}, {"Actor", "ModActorValue", a_mod_av},
-    {"Actor", "DamageActorValue", a_damage_av}, {"Actor", "RestoreActorValue", a_mod_av},
-    {"Actor", "GetBaseActorValue", a_get_base_av}, {"Actor", "ForceActorValue", a_set_av},
+    {"Actor", "DamageActorValue", a_damage_av}, {"Actor", "RestoreActorValue", a_restore_av},
+    {"Actor", "GetBaseActorValue", a_get_base_av}, {"Actor", "ForceActorValue", a_force_av},
     {"Actor", "GetLevel", a_get_level}, {"Game", "AdvanceSkill", g_advance_skill},
     {"Game", "IncrementSkill", g_increment_skill}, {"Game", "IncrementSkillBy", g_increment_skill_by}, {"Actor", "IsDead", a_is_dead}, {"Actor", "Kill", a_kill},
     {"Actor", "KillEssential", a_kill}, {"Actor", "Resurrect", a_resurrect}, {"Actor", "GetActorBase", a_actor_base},
@@ -1625,7 +1781,7 @@ static const NativeDef kNatives[] = {
     {"Game", "SetSittingRotation", p_sit_turn}, {"Debug", "OpenUserLog", g_true}, {"Form", "RegisterForTrackedStatsEvent", p_ui},
     {"ObjectReference", "SetDestroyed", p_fx}, {"ObjectReference", "SetMotionType", r_set_motion_type},
     {"ObjectReference", "PushActorAway", p_fx}, {"Actor", "SetOutfit", p_fx}, {"Actor", "SetCrimeFaction", p_fx},
-    {"ObjectReference", "GetEditorLocation", r_current_location},
+    {"ObjectReference", "GetEditorLocation", r_editor_location},
     {"ObjectReference", "AddDependentAnimatedObjectReference", p_anim_bool},
     {"ObjectReference", "RemoveDependentAnimatedObjectReference", p_anim_bool},
 };

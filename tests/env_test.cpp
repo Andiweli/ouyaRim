@@ -362,7 +362,7 @@ static void test_hdr_light(OskEnv &e) {
     for (int c = 0; c < 3; c++) CHECK_NEAR(s.sun_color[c], s.sunlight[c] * 2.5, 1e-5);
     const double pivot = 0.26 * lu(s.ambient) + 0.33 * lu(s.fog_far_color) + 0.06 * lu(s.sun_color);
     CHECK_NEAR(s.grade_avg_luma, pivot, 1e-5);
-    const double tone = (1.0 + pivot / 0.9) / (1.0 + pivot);
+    const double tone = (1.0 + pivot / (0.9 * 0.9)) / (1.0 + pivot); // Reinhard white point: white squared
     CHECK_NEAR(s.grade_tone, tone, 1e-5);
     // grey 0.5 through saturation (no effect on grey), tint 0.4 x (0.9, 0.8, 0.7), brightness 1.2, contrast 1.3
     const double tint[3] = {0.9, 0.8, 0.7};
@@ -462,8 +462,22 @@ static void test_selection(const Payload &p) {
         n7 += w == 7;
         n8 += w == 8;
     }
-    CHECK(n7 == 25 && n8 == 75); // the global-gated entry is never picked
+    CHECK(n7 == 25 && n8 == 75); // the global-gated entry is never picked without a global source
     CHECK(osk_env_pick(list, 0, 1) == OSK_ENV_NONE);
+    // with a global source the GLOB's value is the entry's chance (0 = off)
+    struct G { static f32 fn(void *u, u32 form) { return form == 0x123 ? *(const f32 *)u : -1.0f; } };
+    f32 gval = 100.0f;
+    int n9 = 0;
+    n7 = n8 = 0;
+    for (u64 r = 0; r < 200; r++) {
+        u32 w = osk_env_pick_ex(list, 3, r, G::fn, &gval);
+        n7 += w == 7, n8 += w == 8, n9 += w == 9;
+    }
+    CHECK(n7 == 25 && n8 == 75 && n9 == 100);
+    gval = 0.0f;
+    n9 = 0;
+    for (u64 r = 0; r < 100; r++) n9 += osk_env_pick_ex(list, 3, r, G::fn, &gval) == 9;
+    CHECK(n9 == 0);
 
     OskEnv a, b, c;
     OskEnv *all[3] = {&a, &b, &c};
@@ -503,6 +517,30 @@ static void test_selection(const Payload &p) {
     CHECK(s.weather_form_id == ID_RAIN || s.weather_form_id == ID_SNOW);
     CHECK(s.transition == 1.0f);
     CHECK(osk_env_set_exterior(&b, 0xDEAD) == OSK_ERR_NOT_FOUND);
+}
+
+// Masser and Secunda: own phases, full moon opposite the sun (up at midnight), new moon with it (up by day).
+static void test_moons(OskEnv &e) {
+    // climate of the fixture: 3 days per phase; day 0 = Masser full
+    osk_env_set_time(&e, 0.0f, 0);
+    OskEnvState s;
+    osk_env_evaluate(&e, &s);
+    CHECK(s.moon_phase == 0);
+    CHECK(s.masser_dir[2] > 0.5f);  // full moon high at midnight
+    osk_env_set_time(&e, 12.0f, 0);
+    osk_env_evaluate(&e, &s);
+    CHECK(s.masser_dir[2] < -0.3f); // and below the horizon at noon
+    osk_env_set_time(&e, 12.0f, 12); // 12 days = 4 phases: new moon
+    osk_env_evaluate(&e, &s);
+    CHECK(s.moon_phase == 4);
+    CHECK(s.masser_dir[2] > 0.3f);  // up by day
+    CHECK(s.secunda_phase != s.moon_phase);
+    for (u32 d = 0; d < 64; d++) { // directions stay unit and phases in range
+        osk_env_set_time(&e, 6.0f, d);
+        osk_env_evaluate(&e, &s);
+        CHECK(s.moon_phase < 8 && s.secunda_phase < 8);
+        CHECK_NEAR(s.masser_dir[0] * s.masser_dir[0] + s.masser_dir[1] * s.masser_dir[1] + s.masser_dir[2] * s.masser_dir[2], 1.0, 1e-4);
+    }
 }
 
 static void test_interior(OskEnv &e) {
@@ -545,6 +583,7 @@ int main() {
     test_hdr_light(e);
     test_transition(e);
     test_selection(p);
+    test_moons(e);
     test_interior(e);
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

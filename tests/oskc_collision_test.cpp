@@ -146,7 +146,7 @@ static const u32 kMatStone = 0xDF02F237u, kMatWood = 500811281u;
 //     1 big triangle + 1 chunk (strip of 4 verts = 2 tris + 1 list tri), chunk transform = translate (0,0,1)
 //  B) child node (translation 0,100,0) -> bhkCollisionObject -> bhkRigidBody (CLUTTER, dynamic) -> box (dropped)
 //  C) child node -> bhkCollisionObject -> bhkRigidBody (STATIC, fixed) -> bhkConvexTransformShape(translate 0,0,2) -> box
-//  D) child node -> bhkSPCollisionObject (phantom, skipped)
+//  D) child node -> bhkSPCollisionObject (truncated phantom: counted, never solid)
 //  E) child node -> bhkRigidBody (STATIC) -> bhkPackedNiTriStripsShape (2 subshapes, 2nd = NONCOLLIDABLE)
 static std::vector<u8> make_collision_nif() {
     NifBuilder nb;
@@ -296,7 +296,9 @@ static void test_collision_extract() {
     CHECK(st.layer_tris_dropped[SKL_NONCOLLIDABLE] == 1);
     CHECK(soup.material.size() == 4 + 12 + 1);
     CHECK(st.phantoms == 1);
-    CHECK(st.unsupported["bhkSPCollisionObject"] == 1);
+    // D's phantom block is truncated (no transform): counted, reported, never solid (full phantoms:
+    // test_collision_phantoms)
+    CHECK(st.unsupported["bhkSimpleShapePhantom"] == 1 && st.phantom_tris == 0 && soup.phantom_layer.empty());
     const f32 S = kHavokScale, e = 1e-3f;
     // big tri: havok (0,0,0),(2,0,0),(0,2,0) + body translation (1,0,0) havok, the root's own +10 units not applied (T-ROOTXF: the
     // reference's transform replaces it)
@@ -503,9 +505,87 @@ static void test_collision_convex_door_hull() {
     CHECK(hit.owner == 42 && hit.t > 0.1f && hit.t < 0.6f);
 }
 
+// Phantoms: bhkSPCollisionObject -> bhkSimpleShapePhantom (TRIGGER, box translated by (0,0,1) havok) and
+// bhkSPCollisionObject -> bhkAabbPhantom (ACTORZONE); plus one solid STATIC box. Phantom triangles never reach the solid
+// soup; they get their own payload with every part flagged kColxPhantom.
+static void test_collision_phantoms() {
+    NifBuilder nb;
+    s32 root = nb.reserve("NiNode");
+    auto box_shape = [&](f32 hx, f32 hy, f32 hz) {
+        W w;
+        w.u32_(kMatStone); w.f(0.05f); w.zeros(8); w.f(hx); w.f(hy); w.f(hz); w.f(0);
+        return nb.add("bhkBoxShape", w);
+    };
+    // solid
+    s32 solid_body = add_body(nb, false, box_shape(1, 1, 1), SKL_STATIC, kMotionFixed, kZero, kQId);
+    s32 solid_co = add_colobj(nb, "bhkCollisionObject", root, solid_body);
+    // simple shape phantom: shape, havok filter, world object cinfo (20 B), 8 unused, transform (4 column vec4)
+    W ph;
+    ph.s32_(box_shape(0.5f, 0.5f, 0.5f));
+    ph.u8_(SKL_TRIGGER); ph.u8_(0); ph.u16_(0);
+    ph.zeros(20 + 8);
+    ph.v4(1, 0, 0, 0); ph.v4(0, 1, 0, 0); ph.v4(0, 0, 1, 0); ph.v4(0, 0, 1, 1);
+    s32 ph_body = nb.add("bhkSimpleShapePhantom", ph);
+    W pco;
+    pco.s32_(root); pco.u16_(1); pco.s32_(ph_body);
+    s32 ph_co = nb.add("bhkSPCollisionObject", pco);
+    // AABB phantom: min (2,2,2) max (4,4,4) havok
+    W ab;
+    ab.s32_(-1);
+    ab.u8_(SKL_ACTORZONE); ab.u8_(0); ab.u16_(0);
+    ab.zeros(20 + 8);
+    ab.v4(2, 2, 2, 0); ab.v4(4, 4, 4, 0);
+    s32 ab_body = nb.add("bhkAabbPhantom", ab);
+    W aco;
+    aco.s32_(root); aco.u16_(1); aco.s32_(ab_body);
+    s32 ab_co = nb.add("bhkSPCollisionObject", aco);
+    // three child nodes carry the three collision objects
+    std::vector<s32> kids;
+    for (s32 co : {solid_co, ph_co, ab_co}) {
+        W n;
+        s32 b = nb.reserve("NiNode");
+        nb.node(n, "Part" + std::to_string(b), kZero, 1, co, {});
+        nb.set(b, n);
+        kids.push_back(b);
+    }
+    W rn;
+    nb.node(rn, "Root", kZero, 1, -1, kids);
+    nb.set(root, rn);
+    std::vector<u8> nifb = nb.finish(root);
+
+    std::vector<u8> payload, phantom;
+    ColStats st;
+    std::string err;
+    CHECK(convert_collision_phantoms(nifb.data(), nifb.size(), ColOptions(), payload, phantom, st, err));
+    CHECK(st.phantoms == 2 && st.phantom_tris == 24);
+    CHECK(st.unsupported.count("bhkSPCollisionObject") == 0);
+    CHECK(st.out_tris == 12);  // the solid box only
+    NEAR(st.max[2], kHavokScale, 0.01);
+    CHECK(!phantom.empty() && validate_oskh(phantom.data(), phantom.size()).empty());
+    if (!phantom.empty()) {
+        const OskColShape *s = (const OskColShape *)phantom.data();
+        const OskColShapeExt *x = (const OskColShapeExt *)(phantom.data() + s->ext_offset);
+        CHECK((x->flags & kColxPhantom) != 0);
+        CHECK((x->layer_mask_lo & (1u << SKL_TRIGGER)) && (x->layer_mask_lo & (1u << SKL_ACTORZONE)));
+        CHECK(x->total_tri_count == 24);
+        NEAR(x->total_min[2], 0.5f * kHavokScale, 0.01);  // shape phantom: z in [0.5, 1.5] havok
+        NEAR(x->total_max[2], 4.f * kHavokScale, 0.01);   // aabb phantom: up to 4 havok
+        NEAR(x->total_min[0], -0.5f * kHavokScale, 0.01);
+    }
+    CHECK(phantom_collision_key(42) != collision_key(42));
+    // disabled: phantoms counted as unsupported, no phantom payload, solid output unchanged
+    ColOptions off;
+    off.phantoms = false;
+    ColStats st2;
+    std::vector<u8> p2, ph2;
+    CHECK(convert_collision_phantoms(nifb.data(), nifb.size(), off, p2, ph2, st2, err));
+    CHECK(ph2.empty() && st2.unsupported["bhkSPCollisionObject"] == 2 && p2 == payload);
+}
+
 void run_skin_tests(int &fails);
 
 int main() {
+    test_collision_phantoms();
     test_collision_extract();
     test_collision_payload_runtime();
     test_collision_split_and_order();

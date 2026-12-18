@@ -6,7 +6,8 @@
  *                            aliases (definition + statically resolved fill), quest globals (QTGL)
  *   'GLOB' OskRecGlob        global variables (FNAM type, FLTV value, constant flag)
  *   'REFL' OskRecRefLoc      script-relevant references: persistent REFR/ACHR, every ACHR, every REFR with VMAD,
- *                            refs used by quest aliases / location data, shout triggers (T-QUEST7). Placement, base, enable parent, linked
+ *                            refs used by quest aliases / location data, shout triggers (T-QUEST7), every REFR whose
+ *                            base ACTI has a script (issue #9, OSK_REFL_BASE_SCRIPT). Placement, base, enable parent, linked
  *                            refs (XLKR), persistent location (XLCN).
  *   'LCTN' OskRecLctn        locations: name, parent, keywords, location-ref-type refs (LCSR/ACSR),
  *                            unique actors (LCUN/ACUN), world location marker
@@ -138,6 +139,8 @@ enum {
     OSK_REFL_PERSISTENT = 0x00000400,    /* record flags (low bits kept as stored) */
     OSK_REFL_INITIALLY_DISABLED = 0x00000800,
     OSK_REFL_FX_ONLOAD = 0x00001000,     /* exterior ref of an FX* presentation script (own or base): OnLoad when near */
+    OSK_REFL_BASE_SCRIPT = 0x00002000,   /* issue #9 (records v1.6): non-persistent REFR whose base ACTI carries a script
+                                            (Standing Stones, shrines); attach the base's VMAD scripts to the ref */
     OSK_REFL_ACTOR = 0x80000000u         /* ACHR */
 };
 typedef struct OskRecRefLoc {

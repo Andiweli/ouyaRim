@@ -1,0 +1,5 @@
+/* Skinned normal-mapped + sun specular (worn metal armour, shields, dragons, automatons: OSK_MAT_SPECULAR on
+ * OSK_VF_SKINNED). Shadow per vertex (OSK_SKIN_VSH), also on the half vector. Pair with litnm_spec_fast_nosh_f. */
+#define OSK_SKIN 1
+#define OSK_SPEC 1
+#include "inc_litnm_vert.cg"

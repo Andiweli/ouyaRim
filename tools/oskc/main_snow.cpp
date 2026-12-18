@@ -5,6 +5,7 @@
 // Opens the install READ-ONLY. For every STAT whose DNAM names a MATO, keeps the snow ones (single-pass MATOs whose
 // colour is neutral to blue, plus the glacier pair) and writes one OSKP entry (OSK_SNOW_KEY_PATH) and snow_dump.txt
 // next to --out. Skipped MATOs (ice shader, Falmer glow, tundra moss, sulfur) are listed in the dump.
+#include "plugin_list.h"
 #include "esm_reader.h"
 
 #include "common/pak_writer.h"
@@ -94,6 +95,7 @@ int main(int argc, char **argv) {
     }
     esm::LoadOrder lo;
     std::string err;
+    plugins = osk::esm::resolve_plugins_or_die(data_dir, plugins);  // auto / @plugins.txt / masters first
     for (size_t p = 0; p <= plugins.size();) {
         size_t c = plugins.find(',', p);
         if (c == std::string::npos) c = plugins.size();

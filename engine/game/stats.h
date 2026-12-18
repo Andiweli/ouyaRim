@@ -16,4 +16,20 @@ void osk_stats_reset(void);
 const s32 *osk_stats_data(u32 *bytes); /* to save */
 void osk_stats_load(const void *data, u32 bytes);
 
+/* Typed Combat stat helpers (category 2: People/Animals/Creatures/Undead/Daedra/Automatons/Bunnies Killed,
+ * Critical Strikes, Sneak Attacks, Backstabs, Weapons Disarmed, Brawls Won). */
+typedef enum OskStatKillKind {
+    OSK_STAT_KILL_PERSON = 0,
+    OSK_STAT_KILL_ANIMAL,
+    OSK_STAT_KILL_CREATURE,
+    OSK_STAT_KILL_UNDEAD,
+    OSK_STAT_KILL_DAEDRA,
+    OSK_STAT_KILL_AUTOMATON,
+    OSK_STAT_KILL_BUNNY,
+} OskStatKillKind;
+
+void osk_stat_record_kill(OskStatKillKind kind);
+void osk_stat_record_hit(int critical, int sneak_attack, int backstab, int disarmed);
+void osk_stat_record_brawl_won(void);
+
 #endif

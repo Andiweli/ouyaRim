@@ -22,6 +22,7 @@ void osk_strike_object(u32 crc, u16 on, const f32 *pos, f32 gain);
  * event is no step of those feet. */
 int osk_strike_step(u16 feet, u32 gait, const char *event, u16 mat, const f32 *pos, f32 gain);
 u16 osk_strike_feet(const OskCsndRace *r, int shod);
+u16 osk_strike_feet_ex(const OskCsndRace *r, int armor_weight); /* 0 bare, 1 light, 2 heavy */
 
 /* The material of what is struck or stood on (OSK_CSND_NONE: not known), and of the ground under a point. */
 u16 osk_strike_mat_of(const OskCollisionWorld *w, const OskRayHit *h);

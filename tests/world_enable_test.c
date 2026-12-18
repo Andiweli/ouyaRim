@@ -176,6 +176,29 @@ int main(void) {
         osk_world_set_ref_state_fn(NULL, NULL);
         we_cell_event(1, &cell, 0, 0);
     }
+    /* Repeated ready events for a loaded cell (re-stream without an unload) must free the previous mask: 40000 reloads
+     * of a 5-ref cell would fill the 192 KB enable heap many times over if the mask leaked. */
+    {
+        we_cell_event(1, &cell, 1, sizeof buf);
+        for (int k = 0; k < 40000; k++) we_cell_event(1, &cell, 1, sizeof buf);
+        we_update(++frame);
+        CHECK(hidden(1, 2)); /* mask still allocated: the child of the enabled parent (opposite) stays hidden */
+        we_cell_event(1, &cell, 0, 0);
+    }
+    /* Fallback poll without a state-changed call: re-evaluated within WE_REEVAL_FRAMES (8) updates. */
+    {
+        memset(g_state, 0, sizeof g_state);
+        osk_world_set_ref_state_fn(state_fn, NULL);
+        we_cell_event(1, &cell, 1, sizeof buf);
+        we_update(++frame);
+        CHECK(!hidden(1, 1));
+        set_state(R_PERS_ON, 1);
+        frame += 8;
+        we_update(frame);
+        CHECK(hidden(1, 1));
+        osk_world_set_ref_state_fn(NULL, NULL);
+        we_cell_event(1, &cell, 0, 0);
+    }
     we_shutdown();
     printf("world enable tests ok\n");
     return 0;

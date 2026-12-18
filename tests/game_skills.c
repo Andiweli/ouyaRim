@@ -3,6 +3,7 @@
  * (round trip, saves without the chunk, corrupt / short / newer chunks). No Bethesda data: the race boosts are the
  * published RACE DATA boosts (UESP Skyrim:Races) written as raw bytes. */
 #include "game_test.h"
+#include "game/perks.h"
 #include "game/skills.h"
 #include "save/save.h"
 
@@ -262,10 +263,148 @@ static void test_actions(void) {
     CHECK_NEAR(c[SMITH].use_mult, 1.f, 1e-6);
 }
 
+static int skill_has_perk_cb(void *u, u32 perk) {
+    return osk_skills_has_perk((const OskPlayerSkills *)u, perk);
+}
+
+static void test_perks_and_legendary(void) {
+    OskPlayerSkills s, b;
+    make(&s, 0x13746, kNord);
+    CHECK(!osk_skills_has_perk(&s, OSK_PERK_DEST_DUAL_CAST));
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_DEST_NOVICE));
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_DEST_DUAL_CAST));
+    CHECK(!osk_skills_add_perk(&s, OSK_PERK_DEST_DUAL_CAST)); /* duplicate rejected */
+    CHECK(s.perk_count == 2 && osk_skills_has_perk(&s, OSK_PERK_DEST_DUAL_CAST));
+
+    /* Pure perks.h helpers */
+    CHECK(osk_perk_dual_cast_for_skill(OSK_AV_DESTRUCTION) == OSK_PERK_DEST_DUAL_CAST);
+    CHECK(osk_perk_dual_cast_for_skill(OSK_AV_RESTORATION) == OSK_PERK_REST_DUAL_CAST);
+    CHECK(osk_perk_dual_cast_for_skill(OSK_AV_ONE_HANDED) == 0u);
+    CHECK_NEAR(osk_perk_spell_cost_mult(skill_has_perk_cb, &s, OSK_AV_DESTRUCTION, 0), 0.5f, 1e-6);
+    CHECK_NEAR(osk_perk_spell_cost_mult(skill_has_perk_cb, &s, OSK_AV_DESTRUCTION, 25), 1.f, 1e-6);
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_ARMSMAN_1) && osk_skills_add_perk(&s, OSK_PERK_ARMSMAN_2));
+    CHECK_NEAR(osk_perk_weapon_damage_mult(skill_has_perk_cb, &s, OSK_AV_ONE_HANDED), 1.4f, 1e-6);
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_JUGGERNAUT_1));
+    CHECK_NEAR(osk_perk_armor_mult(skill_has_perk_cb, &s, OSK_AV_HEAVY_ARMOR), 1.2f, 1e-6);
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_SHIELD_WALL_1) && osk_skills_add_perk(&s, OSK_PERK_SHIELD_WALL_2));
+    CHECK_NEAR(osk_perk_block_mult(skill_has_perk_cb, &s), 1.25f, 1e-6);
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_STEALTH_1));
+    CHECK_NEAR(osk_perk_stealth_detect_mult(skill_has_perk_cb, &s), 0.80f, 1e-6);
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_HAGGLING_1));
+    CHECK_NEAR(osk_perk_haggling_bonus(skill_has_perk_cb, &s), 0.10f, 1e-6);
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_RECOVERY_1) && osk_skills_add_perk(&s, OSK_PERK_RECOVERY_2));
+    CHECK_NEAR(osk_perk_magicka_regen_mult(skill_has_perk_cb, &s), 1.50f, 1e-6);
+    CHECK(osk_skills_add_perk(&s, OSK_PERK_MAGIC_RES_1) && osk_skills_add_perk(&s, OSK_PERK_MAGIC_RES_2));
+    CHECK_NEAR(osk_perk_magic_resist_bonus(skill_has_perk_cb, &s), 20.f, 1e-6);
+
+    /* Legendary reset requires skill >= 100, refunds tree perks, resets skill to 15 */
+    const u32 dest_tree[] = {OSK_PERK_DEST_NOVICE, OSK_PERK_DEST_DUAL_CAST, OSK_PERK_IMPACT};
+    CHECK(!osk_skills_make_legendary(&s, DEST, dest_tree, 3));
+    osk_skills_set_base(&s, DEST, 100.f);
+    CHECK(osk_skills_make_legendary(&s, DEST, dest_tree, 3));
+    CHECK(s.base[DEST] == 15.f && s.legendary[DEST] == 1 && s.perk_points == 2);
+    CHECK(!osk_skills_has_perk(&s, OSK_PERK_DEST_NOVICE) && !osk_skills_has_perk(&s, OSK_PERK_DEST_DUAL_CAST));
+    CHECK(osk_skills_has_perk(&s, OSK_PERK_ARMSMAN_1)); /* other tree untouched */
+
+    /* PERK save chunk round-trip */
+    u32 buf[1 + OSK_SKILLS_MAX_PERKS + OSK_SKILL_COUNT];
+    u32 bytes = osk_skills_perks_save_fill(&s, buf, (u32)(sizeof buf / sizeof buf[0]));
+    CHECK(bytes > 0);
+    osk_skills_init(&b);
+    CHECK(osk_skills_perks_save_apply(&b, buf, bytes));
+    CHECK(b.perk_count == s.perk_count && b.legendary[DEST] == 1);
+    CHECK(osk_skills_has_perk(&b, OSK_PERK_ARMSMAN_1) && osk_skills_has_perk(&b, OSK_PERK_RECOVERY_2));
+
+    /* New character clears perks & legendary counts */
+    osk_skills_new_character(&s, 0x13746, kNord);
+    CHECK(s.perk_count == 0 && s.legendary[DEST] == 0);
+}
+
+static void test_xp_multipliers(void) {
+    OskPlayerSkills s;
+    make(&s, 0, NULL);
+
+    /* Default multiplier is 1.0 across all 18 skills. */
+    for (int k = 0; k < OSK_SKILL_COUNT; k++) CHECK_NEAR(osk_skills_xp_mult(&s, k), 1.0f, 1e-6);
+
+    /* Verify Skyrim LE 6/6/6 Standing Stone skill groups (Archery = Warrior, Light Armor..Speech = Thief, Magic = Mage). */
+    for (int k = 0; k < 6; k++) CHECK(osk_skills_stone_group(k) == OSK_SKILL_STONE_WARRIOR);
+    for (int k = 6; k < 12; k++) CHECK(osk_skills_stone_group(k) == OSK_SKILL_STONE_THIEF);
+    for (int k = 12; k < 18; k++) CHECK(osk_skills_stone_group(k) == OSK_SKILL_STONE_MAGE);
+    CHECK(osk_skills_stone_group(ARCH) == OSK_SKILL_STONE_WARRIOR);
+    CHECK(osk_skills_stone_group(-1) == 0u && osk_skills_stone_group(OSK_SKILL_COUNT) == 0u);
+
+    /* Warrior / Mage / Thief stones: +20% on their 6 skills, 1.0x on the other 12. */
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_WARRIOR, OSK_SKILL_RESTED_NONE, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.20f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ARCH), 1.20f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, SNEAK), 1.00f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.00f, 1e-5);
+    CHECK_NEAR(osk_skills_use(&s, ONE, 10.f), 10.f * s.curve[ONE].use_mult * 1.20f, 1e-3);
+
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_THIEF, OSK_SKILL_RESTED_NONE, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, SNEAK), 1.20f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ALCH), 1.20f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.00f, 1e-5);
+
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_MAGE, OSK_SKILL_RESTED_NONE, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.20f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ENCH), 1.20f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, SNEAK), 1.00f, 1e-5);
+
+    /* Lover Stone: +15% on all 18 skills. */
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_LOVER, OSK_SKILL_RESTED_NONE, 0);
+    for (int k = 0; k < OSK_SKILL_COUNT; k++) CHECK_NEAR(osk_skills_xp_mult(&s, k), 1.15f, 1e-5);
+
+    /* Rested (+5%), Well Rested (+10%), Lover's Comfort (+15%). */
+    osk_skills_set_xp_flags(&s, 0, OSK_SKILL_RESTED, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.05f, 1e-5);
+    osk_skills_set_xp_flags(&s, 0, OSK_SKILL_WELL_RESTED, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.10f, 1e-5);
+    osk_skills_set_xp_flags(&s, 0, OSK_SKILL_LOVERS_COMFORT, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.15f, 1e-5);
+
+    /* Guardian Stone + Well Rested stacks multiplicatively (1.20 * 1.10 = 1.32x). */
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_WARRIOR, OSK_SKILL_WELL_RESTED, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.32f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.10f, 1e-5);
+
+    /* Lover Stone is mutually exclusive with Rested / Well Rested / Lover's Comfort. */
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_LOVER, OSK_SKILL_LOVERS_COMFORT, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.15f, 1e-5);
+
+    /* Aetherial Crown: Warrior + Lover stacks (1.20 * 1.15 = 1.38x), Rested still suppressed. */
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_WARRIOR | OSK_SKILL_STONE_LOVER, OSK_SKILL_WELL_RESTED, 0);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.38f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.15f, 1e-5);
+
+    /* Werewolf (Beast Blood) disables all Rested bonuses while preserving Standing Stone bonuses. */
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_WARRIOR, OSK_SKILL_LOVERS_COMFORT, 1);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.20f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.00f, 1e-5);
+
+    /* Custom per-skill and global XP multiplier helper. */
+    osk_skills_set_xp_flags(&s, 0, OSK_SKILL_RESTED_NONE, 0);
+    osk_skills_set_xp_mult(&s, SMITH, 1.15f); /* e.g. Ancient Knowledge */
+    CHECK_NEAR(osk_skills_xp_mult(&s, SMITH), 1.15f, 1e-5);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.00f, 1e-5);
+    osk_skills_set_xp_mult(&s, -1, 1.25f);
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.25f, 1e-5);
+    osk_skills_set_xp_mult(&s, -1, 0.f); /* <= 0 resets to 1.0 */
+    CHECK_NEAR(osk_skills_xp_mult(&s, ONE), 1.00f, 1e-5);
+
+    /* New character clears XP flags & multipliers. */
+    osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_MAGE, OSK_SKILL_WELL_RESTED, 1);
+    osk_skills_new_character(&s, 0x13746, kNord);
+    CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.00f, 1e-6);
+}
+
 int main(void) {
     test_start_values();
     test_curve();
     test_save();
     test_actions();
+    test_perks_and_legendary();
+    test_xp_multipliers();
     TEST_REPORT();
 }

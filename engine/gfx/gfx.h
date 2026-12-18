@@ -186,6 +186,9 @@ typedef struct OskGfxExtraStats {
     u32 lset_lights, lset_sets, lset_blocks, lset_lit, lset_boxes; /* boxes: gfx_lightbox.h builds since start */
     f32 lset_px;
     u32 shadow_draws, shadow_tris, shadow_us; /* real-time directional shadow map pass */
+    u32 fp_draws;        /* 1st-person depth-isolated draw runs (osk_gfx_set_first_person) */
+    u32 decal_draws;     /* dynamic decal draws (osk_gfx_decal_add) */
+    u32 precip_draws;    /* rain / snow batch draws (osk_gfx_set_weather) */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -205,6 +208,45 @@ void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count);
 int osk_gfx_set_sky_star_mesh(const void *payload, u32 size);
 /* This frame's night sky (copied). */
 void osk_gfx_set_sky_night(const OskSkyNightDraw *night);
+
+/* Weather the renderer animates by itself (gfx_weather.c): the wind sways the grass (Skyrim's grass wind, frame row
+ * OSK_F_GRASS_WIND) and rain / snow fall around the camera as one batched draw of camera-local streaks or flakes
+ * (<= 480 quads, drawn after the translucent pass, scaled down with the intensity; nothing indoors, on the maps or
+ * under cover). Copied; call once per frame (from engine/env OskEnvState: wind_dir, wind_speed, rain, snow).
+ * Never called: a light breeze, no precipitation. */
+typedef struct OskGfxWeather {
+    f32 wind_dir[2];   /* unit xy the wind blows towards */
+    f32 wind_speed;    /* 0..1 */
+    f32 rain, snow;    /* precipitation intensity 0..1 */
+    f32 cover;         /* 0 open sky .. 1 under a roof / overhang (the producer's upward ray, eased) */
+} OskGfxWeather;
+void osk_gfx_set_weather(const OskGfxWeather *w);
+
+/* 1st-person depth isolation: items [first, first + count) of `list` (the 1st-person arms, weapon, shield and hand
+ * spells) are drawn with their depth compressed into [0, 0.1] of the depth range, so they never clip into the walls
+ * and props in front of the camera (they still sort and occlude among themselves). For the next osk_gfx_submit of
+ * that list only; count 0 = none. */
+void osk_gfx_set_first_person(const OskDrawList *list, u32 first, u32 count);
+
+/* Dynamic decals (gfx_decal.c): a pool of up to OSK_GFX_MAX_DECALS small quads laid on surfaces (blood splatters,
+ * scorch marks, frost patches), drawn in one or a few alpha-blended draws after the solid passes, lit by the frame's
+ * ambient and sun, depth-biased onto the surface. The oldest decal is replaced when the pool is full. */
+#define OSK_GFX_MAX_DECALS 48
+typedef struct OskGfxDecal {
+    f32 pos[3];          /* world centre on the surface */
+    f32 normal[3];       /* surface normal (unit) */
+    f32 size;            /* half extent, world units */
+    f32 angle;           /* rotation about the normal, radians */
+    f32 color[4];        /* tint rgb, alpha */
+    OskGpuTexture texture; /* 0 = a soft round splat (no texture) */
+    f32 life;            /* seconds until gone (fades out over the last quarter); <= 0 = until replaced */
+} OskGfxDecal;
+/* Adds a decal (copied); returns its slot + 1, or 0 when it cannot be placed (degenerate normal / size). */
+u32 osk_gfx_decal_add(const OskGfxDecal *d);
+void osk_gfx_decal_clear(void); /* e.g. on a cell or worldspace change */
+u32 osk_gfx_decal_count(void);
+/* Advances decal lifetimes by dt seconds (osk_gfx_submit calls it with the view's clock). */
+void osk_gfx_decal_update(f32 dt);
 
 /* Water types (W2, contract v1.4 OSKQ): water materials (cell planes from engine/world and converted .btr water
  * shapes) take shallow/deep/reflection colours, fresnel, opacity, normal scroll and sun specular from this table

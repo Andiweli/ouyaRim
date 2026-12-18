@@ -4,6 +4,7 @@
 //   osk-doors --out doors.osk [--data <Skyrim/Data>] [--plugins Skyrim.esm,Update.esm] [--variants mesh_variants.txt] [-v]
 //
 // Opens the install READ-ONLY.
+#include "plugin_list.h"
 #include "bsa.h"
 #include "collision.h"
 #include "esm_reader.h"
@@ -139,6 +140,7 @@ int main(int argc, char **argv) {
     oskv::Variants variants;
     if (!variants_file.empty() && !variants.load(variants_file)) { std::fprintf(stderr, "cannot read %s\n", variants_file.c_str()); return 1; }
     esm::LoadOrder lo;
+    plugins = osk::esm::resolve_plugins_or_die(data, plugins);  // auto / @plugins.txt / masters first
     for (size_t p = 0; p < plugins.size();) {
         const size_t c = std::min(plugins.find(',', p), plugins.size());
         if (!lo.add_file(data + "/" + plugins.substr(p, c - p), &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }

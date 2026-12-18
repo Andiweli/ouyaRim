@@ -87,6 +87,9 @@ typedef struct OskUiSettings {
     int floating_markers, crosshair, subtitles_dialogue, subtitles_general;
     f32 hud_opacity, master_volume, effects_volume, voice_volume; /* 0..1 */
     f32 hud_scale, subtitle_scale; /* issue #4: 1 = the original's size .. OSK_HUD_SCALE_MAX / OSK_HUD_SUBTITLE_SCALE_MAX */
+    /* Autosave toggles and fade sliders (0..1) */
+    int autosave_rest, autosave_wait, autosave_travel, autosave_character;
+    f32 fade_actor, fade_item, fade_object;
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
@@ -101,6 +104,7 @@ typedef struct OskUiSpell {
 typedef struct OskUiMagic { /* the app's magic (app_magic.c) */
     u32 (*list)(OskUiSpell *out, u32 cap);
     void (*select)(u32 form, int left); /* into that hand or the voice slot; again = out of it */
+    int (*unlock_shout)(u32 shout_form); /* spend 1 Dragon Soul to unlock next learned word; 1 on success */
 } OskUiMagic;
 
 typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
@@ -155,6 +159,17 @@ typedef struct OskUiContext {
     void (*picked)(u32 ref);          /* its lock is open */
     void (*pick_broke)(void);
     void (*take_book)(u32 ref);       /* the one being read */
+    /* Optional extended hooks/state (zero-initialized by older callers) */
+    u32 dragon_souls;                 /* unspent Dragon Souls */
+    u32 player_race;                  /* player RACE form (COBJ GetPCIsRace) */
+    int (*in_faction)(u32 faction);   /* COBJ GetInFaction */
+    f32 (*get_av)(int av);            /* COBJ GetActorValue */
+    int (*barter_opposite_sex)(void); /* Allure: 1 if current merchant is opposite sex */
+    int (*barter_invested)(u32 chest);/* Fence: 1 if player invested in merchant */
+    void (*barter_refresh)(u32 chest, u32 base, f32 game_hours); /* 48h merchant gold/stock refresh */
+    int (*lock_has_key)(u32 ref, u32 *key_form); /* Wax Key: 1 + key form if lock has a key */
+    void (*lock_quick_hands)(u32 ref, int has_perk); /* Quick Hands lockpicking hook */
+    int (*rename_item)(char *buf, u32 cap); /* Enchanting custom item rename hook (1 = renamed) */
 } OskUiContext;
 
 typedef struct OskUiDraw {
@@ -247,8 +262,12 @@ void osk_ui_set_item_listener(const OskUiItemListener *l);
 enum { OSK_UI_HOUR_ASLEEP = 1, OSK_UI_HOUR_FIRST = 2, OSK_UI_HOUR_LAST = 4 };
 void osk_ui_open_wait(int sleep);
 void osk_ui_open_lock(u32 ref, u32 level); /* pick a lock of that level (1..100) */
+void osk_ui_open_lock_ex(u32 ref, u32 level, u32 key_form); /* with optional key form for Wax Key */
 void osk_ui_open_train(int skill, int max, const char *name); /* a trainer teaches the skill up to level max */
+void osk_ui_open_train_npc(int skill, int max, const char *name, u32 trainer_ref, u32 trainer_base);
 int osk_ui_open_craft(u32 furniture); /* a workbench; 0 = it is none */
+/* Recharges `weapon_form` using the smallest available filled soul gem in player inventory. Returns 1 on success. */
+int osk_ui_recharge_weapon(u32 weapon_form);
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
  * Elder Scroll at the Time-Wound). 0 = there is nothing to read (a spell tome is used up). NULL = no hook. */
@@ -264,9 +283,16 @@ typedef struct OskUiBarter {
     u32 list, not_list;   /* FLST of what they buy, 0 = anything (not_list: anything else) */
     u32 only_stolen;
     const char *name;
+    u8 opposite_sex;      /* 1 = merchant is opposite sex of player (Allure) */
+    u8 invested;          /* 1 = player invested in this merchant (Fence) */
+    u8 pad_b[2];
 } OskUiBarter;
 int osk_ui_open_barter(const OskUiBarter *b);
 int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *name, f32 auto_close_s);
+struct OskItemInfo;
+int osk_ui_pickpocket_chance(const struct OskItemInfo *item, s32 count, int target_skill, int target_sleeping, int player_detected);
+void osk_ui_set_pickpocket(int active, u32 target_ref, int target_skill, int target_sleeping, int player_detected);
+int osk_ui_is_pickpocket(void);
 typedef struct OskUiInvStats {
     u32 builds;        /* list rebuilds (on inventory revision / category change) */
     u32 last_build_us, max_build_us;

@@ -1,0 +1,13 @@
+/* decal_f.cg - dynamic decal: texture x lit tint, soft round edge (material PARAMS.x = 1, e.g. textureless frost and
+ * scorch decals), fog and grade. Pair with decal_v. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOORD2,
+           uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
+{
+    half4 t = (half4)tex2D(uDiffuse, vUV);
+    half2 d = (half2)(vUV * 2.0 - 1.0);
+    half edge = lerp((half)1.0, saturate(((half)1.0 - dot(d, d)) * (half)2.5), (half)uMat[OSK_M_PARAMS].x);
+    half3 c = t.rgb * vColor.rgb;
+    return half4(osk_grade(osk_add_fog(c, vFog)), t.a * vColor.a * edge);
+}

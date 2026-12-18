@@ -6,6 +6,9 @@
 #include "ui/menu_art.h"
 #include "ui/menu_input.h"
 extern "C" {
+#include "asset/pak.h"
+#include "game/perks.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 }
 #include <osk/oswz.h>
@@ -246,6 +249,79 @@ int main() {
                 }
                 for (int i = 1; i < 16; i++) CHECK(got[n + (size_t)i] == 0xA5);
             }
+    }
+    { // real Skyrim ui_records.osk perk gating (CTDA AND/OR, skill level, NNAM multi-rank order) when present
+        static OskPlayerSkills s_sk;
+        auto has_fn = +[](u32 p) -> int { return osk_skills_has_perk(&s_sk, p); };
+        const char *home = getenv("HOME");
+        std::string uirec = home ? std::string(home) + "/OpenSK-Vita-data/ui_records.osk" : "";
+        OskPak *upak = !uirec.empty() && access(uirec.c_str(), R_OK) == 0 ? osk_pak_mount(uirec.c_str()) : nullptr;
+        if (upak) {
+            osk_skills_init(&s_sk);
+            f32 need = 0.f;
+            u32 need_p = 0u;
+            // Novice Destruction: open at skill 15
+            CHECK(ui_perk_check(OSK_PERK_DEST_NOVICE, &s_sk, has_fn, &need, &need_p) == 1);
+            // Destruction Dual Casting: locked at Destruction 15, locked at 20 without Novice, OPEN at 20 with Novice
+            CHECK(ui_perk_check(OSK_PERK_DEST_DUAL_CAST, &s_sk, has_fn, &need, &need_p) == 0 && need == 20.f);
+            osk_skills_set_base(&s_sk, OSK_AV_DESTRUCTION - OSK_AV_FIRST_SKILL, 20.f);
+            CHECK(ui_perk_check(OSK_PERK_DEST_DUAL_CAST, &s_sk, has_fn, &need, &need_p) == 0 && need_p == OSK_PERK_DEST_NOVICE);
+            osk_skills_add_perk(&s_sk, OSK_PERK_DEST_NOVICE);
+            CHECK(ui_perk_check(OSK_PERK_DEST_DUAL_CAST, &s_sk, has_fn, &need, &need_p) == 1);
+            // Impact: needs Destruction 40 AND Destruction Dual Casting
+            osk_skills_set_base(&s_sk, OSK_AV_DESTRUCTION - OSK_AV_FIRST_SKILL, 40.f);
+            CHECK(ui_perk_check(OSK_PERK_IMPACT, &s_sk, has_fn, &need, &need_p) == 0 && need_p == OSK_PERK_DEST_DUAL_CAST);
+            osk_skills_add_perk(&s_sk, OSK_PERK_DEST_DUAL_CAST);
+            CHECK(ui_perk_check(OSK_PERK_IMPACT, &s_sk, has_fn, &need, &need_p) == 1);
+            // Dragon Armor (OR branch): locked at Smithing 100 without Glass/Daedric, open with EITHER
+            osk_skills_set_base(&s_sk, OSK_AV_SMITHING - OSK_AV_FIRST_SKILL, 100.f);
+            CHECK(ui_perk_check(0x00052190u, &s_sk, has_fn, &need, &need_p) == 0);
+            osk_skills_add_perk(&s_sk, 0x000CB411u); // Glass Smithing
+            CHECK(ui_perk_check(0x00052190u, &s_sk, has_fn, &need, &need_p) == 1);
+            osk_skills_remove_perk(&s_sk, 0x000CB411u);
+            osk_skills_add_perk(&s_sk, 0x000CB413u); // Daedric Smithing
+            CHECK(ui_perk_check(0x00052190u, &s_sk, has_fn, &need, &need_p) == 1);
+            // Experimenter Rank 3 (0x105F2B): Skyrim.esm CTDA checks Rank 1 (0x58218), NNAM chain enforces Rank 2 (0x105F2A)!
+            osk_skills_set_base(&s_sk, OSK_AV_ALCHEMY - OSK_AV_FIRST_SKILL, 90.f);
+            osk_skills_add_perk(&s_sk, 0x00058218u); // Rank 1 only
+            CHECK(ui_perk_check(0x00105F2Bu, &s_sk, has_fn, &need, &need_p) == 0 && need_p == 0x00105F2Au);
+            osk_skills_add_perk(&s_sk, 0x00105F2Au); // Rank 2
+            CHECK(ui_perk_check(0x00105F2Bu, &s_sk, has_fn, &need, &need_p) == 1);
+            // Armsman multi-rank thresholds: Rank 1 at 15, Rank 2 at 20, Rank 3 at 40
+            osk_skills_set_base(&s_sk, OSK_AV_ONE_HANDED - OSK_AV_FIRST_SKILL, 15.f);
+            CHECK(ui_perk_check(OSK_PERK_ARMSMAN_1, &s_sk, has_fn, &need, &need_p) == 1);
+            osk_skills_add_perk(&s_sk, OSK_PERK_ARMSMAN_1);
+            CHECK(ui_perk_check(OSK_PERK_ARMSMAN_2, &s_sk, has_fn, &need, &need_p) == 0 && need == 20.f);
+            osk_skills_set_base(&s_sk, OSK_AV_ONE_HANDED - OSK_AV_FIRST_SKILL, 20.f);
+            CHECK(ui_perk_check(OSK_PERK_ARMSMAN_2, &s_sk, has_fn, &need, &need_p) == 1);
+            osk_pak_unmount(upak);
+            puts("menus: real Skyrim ui_records.osk perk gating (CTDA AND/OR + NNAM chains) passed");
+        }
+    }
+    /* Verify HUD underwater breath bar, charge bars, poison badge, and red Steal prompt styling */
+    {
+        OskHud hud;
+        osk_hud_init(&hud);
+        OskHudInput hi{};
+        hi.dt = 1.f / 30.f;
+        hi.av[0] = hi.av[1] = hi.av[2] = 0.8f;
+        hi.breath = 0.5f;
+        hi.breath_shown = 1;
+        hi.charge_shown[1] = 1;
+        hi.charge[1] = 0.6f;
+        hi.poisoned[1] = 1;
+        hi.prompt = "~ Steal Iron Sword";
+        hi.prompt_steal = 1;
+        OskHudList hl{};
+        osk_hud_set_art(nullptr, 0);
+        osk_hud_build(&hud, &hi, &hl);
+        bool saw_breath = false, saw_poison = false, saw_red_steal = false;
+        for (u32 i = 0; i < hl.text_count; i++) {
+            if (std::strcmp(hl.texts[i].text, "BREATH") == 0) saw_breath = true;
+            if (std::strcmp(hl.texts[i].text, "POISON") == 0) saw_poison = true;
+            if (std::strstr(hl.texts[i].text, "Steal") && hl.texts[i].rgba == 0xFF3838FFu) saw_red_steal = true;
+        }
+        CHECK(saw_breath && saw_poison && saw_red_steal);
     }
     puts("menus: synthetic bake, anchors, navigation and fallback passed");
     return 0;

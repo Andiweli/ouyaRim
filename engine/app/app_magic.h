@@ -50,6 +50,16 @@ typedef struct AppMagicInit {
      * capsule targets (airborne dragons, quest-only conjured actors): they get on_effect for every effect of the level's
      * spell. */
     u32 (*on_shout)(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap);
+    /* Optional perk predicate (Skyrim PERK FormID -> 1 if owned): gates dual casting, spell cost perks, etc. */
+    int (*has_perk)(u32 perk);
+    /* Optional Dragon Soul shout word unlock: spends 1 soul & unlocks next learned word of `shout_form`. 1 on success. */
+    int (*unlock_shout)(u32 shout_form, const u32 words[3]);
+    /* Optional special magic effect callback (Summon, Reanimate, Bound, Paralyze, Illusion, Turn Undead, Soul Trap, Hazard). */
+    void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
+    /* Optional notification when a dynamic ability is learned or unlearned (Standing Stones, Shrines, Diseases). */
+    void (*on_ability_changed)(u32 spell, int added);
+    /* Optional HUD notice callback (e.g., osk_ui_notice) for special magic events (Soul Trap, Cure, Dispel, etc.). */
+    void (*on_notice)(const char *msg);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -57,6 +67,10 @@ typedef struct AppMagicFrame {
     int controllable;        /* player in control: not frozen / free camera / dialogue / dead */
     int ready;               /* hands raised (G1 weapon_drawn) */
     int dead;
+    int swimming;            /* player swimming: blocks casting/shouting */
+    int unarmored;           /* 0 worn armor pieces (Mage Armor perk) */
+    f32 absorb_chance;       /* player Spell Absorption % */
+    f32 school_cost_pct[5];  /* Fortify <School> enchantment cost reductions (%) */
     f32 fade;                /* location fade (magic lights darken with it) */
     f32 feet[3], heading, eye_height;
     f32 eye[3], fwd[3], right[3]; /* camera */
@@ -81,6 +95,11 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
 void app_magic_menu_toggle(void);
 int app_magic_menu_open(void);
 void app_magic_weapon_taken(void); /* a weapon came into the hand: the spell there goes */
+/* Split-frame update (zero 1-frame hand/FX lag): call app_magic_pre_body() before osk_body_update() so the skeleton
+ * poses the new cast state on frame 0, then app_magic_post_body() after osk_body_update() so FX anchor to the fresh
+ * hand bone positions. app_magic_frame() runs both sequentially for callers without a split body pass. */
+void app_magic_pre_body(const AppMagicFrame *f);
+void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws);
 /* Simulation + visuals + magic point lights (merged into view->point_lights, max 4). */
 void app_magic_frame(const AppMagicFrame *f, OskFrameView *view, OskDrawList *draws);
 /* Equipped spell names, shout cooldown, menu (appended to the G1 HUD list). */
@@ -94,6 +113,20 @@ void app_magic_load(const OskSaveImage *img); /* no MAGC chunk = starting loadou
 /* One-line summary for logs / osk-sim (valid until the next call). */
 const char *app_magic_status(void);
 const OskMagic *app_magic_state(void);
+f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
+f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
+f32 app_magic_time_scale(void);
+int app_magic_has_status(u32 target, u8 archetype);
+void app_magic_break_invisibility(u32 target);
+/* Dynamic ability / power queries (Standing Stones, Shrines, Quest powers, Diseases). */
+int app_magic_has_ability(u32 form);
+u32 app_magic_abilities(u32 *out, u32 cap);
+int app_magic_has_power(u32 form);
+u32 app_magic_powers(u32 *out, u32 cap);
+const f32 *app_magic_player_resist(void); /* OSK_MAGIC_RES_COUNT floats: Fire, Shock, Frost, Magic (%) */
+/* Soul Trap target tracking (app_magic_consume_soul_trap returns 1 and clears ref when a soul-trapped actor dies). */
+int app_magic_is_soul_trapped(u32 ref);
+int app_magic_consume_soul_trap(u32 ref);
 /* issue #4: SHOU `form` breathes fire (a spell of it does fire damage). 1 when it cannot be told, so no breath is lost. */
 int app_magic_shout_is_fire(u32 form);
 

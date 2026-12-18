@@ -74,6 +74,20 @@ u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max);
 u32 osk_nav_furniture(const f32 p[3], f32 radius, u32 kind_mask, OskNavFurnView *out, u32 max);
 
 const OskNavStats *osk_nav_stats(void);
+
+/* Dynamic obstacles (closed / locked doors, barricades): A* does not cross a navmesh edge whose midpoint lies within
+ * `radius` (horizontal) and `half_height` (vertical, <= 0: 128) of pos. Path cache entries are dropped on every change.
+ * Returns a handle (0 = table full). Obstacles belong to the location: osk_nav_set_location clears them, so the app
+ * registers a location's closed doors after entering it. */
+#define OSK_NAV_MAX_OBSTACLES 32
+u32 osk_nav_add_obstacle(const f32 pos[3], f32 radius, f32 half_height);
+void osk_nav_remove_obstacle(u32 handle);
+void osk_nav_clear_obstacles(void);
+u32 osk_nav_obstacle_count(void);
+int osk_nav_blocked(const f32 p[3]); /* p inside an obstacle */
+/* Swimming: p (within 64 u horizontally, 512 u vertically) is over a water navmesh triangle (water navmesh lies on the
+ * surface): 1 and the surface height. */
+int osk_nav_water(const f32 p[3], f32 *surface_z);
 /* Tests: load a payload from memory as the only resident cell (copied). */
 OskResult osk_nav_load_memory(const void *payload, u32 size);
 

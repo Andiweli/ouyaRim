@@ -372,9 +372,11 @@ u32 osk_phys_add_sphere(f32 radius, f32 mass, const f32 world[12], u64 user) {
     memcpy(b->rot, I, sizeof I);
     place(b, world);
     b->scale = 1.f;
-    const f32 m = mass > 0.05f ? mass : 0.05f, ii = 1.f / (0.4f * m * radius * radius);
+    const f32 r_safe = (isfinite(radius) && radius > 0.05f) ? radius : 0.05f;
+    const f32 m = (isfinite(mass) && mass > 0.05f) ? mass : 0.05f;
+    const f32 ii = 1.f / (0.4f * m * r_safe * r_safe);
     b->im = 1.f / m, b->ii[0] = b->ii[1] = b->ii[2] = ii;
-    b->r = b->rr = radius;
+    b->r = b->rr = r_safe;
     b->fric = 0.6f, b->rest = 0.15f, b->lin_damp = 0.05f, b->ang_damp = 0.4f;
     b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
     b->layer = (u8)OSK_PHYS_LAYER_CLUTTER;
@@ -723,8 +725,10 @@ static int find_contacts(Body *b, f32 dt) {
                                             * rolls over a table's edge once its middle is past it) */
                     dist = sqrtf(s * s + emax * emax);
                     if (dist >= best[i]) continue;
-                    const f32 id = 1.f / dist;
-                    for (int k = 0; k < 3; k++) nn[k] = (nn[k] * s + ct->e[ek][k] * emax) * id;
+                    if (dist > 1e-6f) {
+                        const f32 id = 1.f / dist;
+                        for (int k = 0; k < 3; k++) nn[k] = (nn[k] * s + ct->e[ek][k] * emax) * id;
+                    }
                 }
                 const f32 vn = dot3(vc[i], nn);
                 if (dist > b->rr + SPEC + (vn < 0.f ? -vn * la : 0.f)) continue;
@@ -1249,8 +1253,10 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     }
     const u64 t_found = n_awake ? osk_time_us() : t0;
     P.st.find_us = (f32)(t_found - t0);
-    P.carry += dt;
-    u32 n = (u32)(P.carry / SUBSTEP + 0.5f);
+    if (isfinite(dt) && dt > 0.f) P.carry += dt;
+    if (!(P.carry > -0.5f * SUBSTEP) || !isfinite(P.carry)) P.carry = 0.f;
+    const f32 nf = floorf(P.carry / SUBSTEP + 0.5f);
+    u32 n = nf > 0.f ? (u32)nf : 0u;
     if (n > MAX_SUBSTEPS) n = MAX_SUBSTEPS, P.carry = 0.f;
     else P.carry -= (f32)n * SUBSTEP;
     const f32 h = SUBSTEP;

@@ -9,6 +9,7 @@
 // of the converted region, so the texture list stays small); --mesh adds a mesh without a base (magic FX, tests).
 // Event FX (furniture in use, traps, collapses, animated doors, spells; kEventFx) are left out unless --keep-event-fx.
 // Writes next to --out: particles_report.txt, particles_dump.txt, particles_textures_needed.txt (for osk-tex --list).
+#include "plugin_list.h"
 #include "bsa.h"
 #include "cell_build.h"
 #include "esm_reader.h"
@@ -109,6 +110,7 @@ int main(int argc, char **argv) {
     }
     esm::LoadOrder lo;
     std::string err;
+    plugins = osk::esm::resolve_plugins_or_die(data_dir, plugins);  // auto / @plugins.txt / masters first
     for (size_t p = 0; p <= plugins.size();) {
         size_t c = plugins.find(',', p);
         if (c == std::string::npos) c = plugins.size();

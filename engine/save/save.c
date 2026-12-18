@@ -84,8 +84,15 @@ void osk_save_put(OskSaveWriter *w, u32 fourcc, u32 version, const void *data, u
     osk_save_end(w, size);
 }
 
-const char *osk_save_name(const OskSaveHeader *h) { return memchr(h->label, 0, 32) ? h->label + 32 : ""; }
-u32 osk_save_level(const OskSaveHeader *h) { return h->flags >> 8 & 255u; }
+const char *osk_save_name(const OskSaveHeader *h) {
+    if (h->flags & OSK_SAVEF_PACKED_LABEL) { /* "place\0name\0" packed into the 48 bytes */
+        const char *e = (const char *)memchr(h->label, 0, sizeof h->label);
+        return e && e + 1 < h->label + sizeof h->label && memchr(e + 1, 0, (size_t)(h->label + sizeof h->label - (e + 1))) ? e + 1 : "";
+    }
+    return memchr(h->label, 0, 32) && memchr(h->label + 32, 0, sizeof h->label - 32) ? h->label + 32 : "";
+}
+/* the full level is in `reserved` (saves before: the low 8 bits in flags only) */
+u32 osk_save_level(const OskSaveHeader *h) { return h->reserved ? h->reserved : h->flags >> 8 & 255u; }
 u32 osk_save_race(const OskSaveHeader *h) { return h->flags >> 16 & 255u ? 0x13740u + (h->flags >> 16 & 255u) - 1u : 0; }
 
 u32 osk_save_finish(OskSaveWriter *w, const OskSaveMeta *m) {
@@ -108,9 +115,26 @@ u32 osk_save_finish(OskSaveWriter *w, const OskSaveMeta *m) {
         h.game_hour = m->game_hour;
         h.game_day = m->game_day;
         h.save_index = m->save_index;
-        if (m->label) snprintf(h.label, 32, "%s", m->label);
-        if (m->name) snprintf(h.label + 32, sizeof h.label - 32, "%s", m->name);
-        h.flags |= (m->level & 255u) << 8;
+        const char *place = m->label ? m->label : "", *name = m->name ? m->name : "";
+        size_t lp = strlen(place), ln = strlen(name);
+        if (lp > 31) lp = 31;
+        if (ln > 15 && lp + 1 + ln + 1 <= sizeof h.label) { /* a long name: packed right after the place */
+            memcpy(h.label, place, lp);
+            memcpy(h.label + lp + 1, name, ln);
+            h.flags |= OSK_SAVEF_PACKED_LABEL;
+        } else if (ln > 15) { /* both long: the place gives way to the name (up to 31 characters of it) */
+            if (ln > 31) ln = 31;
+            size_t keep = sizeof h.label - 2 - ln;
+            if (lp > keep) lp = keep;
+            memcpy(h.label, place, lp);
+            memcpy(h.label + lp + 1, name, ln);
+            h.flags |= OSK_SAVEF_PACKED_LABEL;
+        } else {
+            snprintf(h.label, 32, "%s", place);
+            snprintf(h.label + 32, sizeof h.label - 32, "%s", name);
+        }
+        h.flags |= (m->level > 255u ? 255u : m->level) << 8; /* older readers: capped */
+        h.reserved = m->level;
         if (m->race >= 0x13740u && m->race < 0x13740u + 255u) h.flags |= (m->race - 0x13740u + 1u) << 16;
     }
     h.header_crc = 0;

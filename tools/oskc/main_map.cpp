@@ -3,6 +3,7 @@
 //   osk-map --data <Skyrim/Data> --out DIR/map.osk [--world Tamriel] [--plugins Skyrim.esm,Update.esm]
 //
 // Opens the install READ-ONLY.
+#include "plugin_list.h"
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_convert.h"
@@ -44,6 +45,7 @@ int main(int argc, char **argv) {
     LoadOrder lo;
     StringTables strings;
     std::string err;
+    plugins = osk::esm::resolve_plugins_or_die(data_dir, plugins);  // auto / @plugins.txt / masters first
     for (size_t p = 0; p <= plugins.size();) {
         size_t c = std::min(plugins.find(',', p), plugins.size());
         const std::string name = plugins.substr(p, c - p);

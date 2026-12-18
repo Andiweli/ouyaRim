@@ -1,0 +1,6 @@
+/* Point-light twin of litnm_glow_nosh_f (skinned glow maps in interiors): litnm_skin_pl2_v. */
+#define OSK_PL2 1
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#define OSK_GLOW 1
+#include "inc_litnm_frag.cg"

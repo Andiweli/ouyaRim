@@ -130,6 +130,17 @@ bool hkx_read_animation(const HkxPack &pk, HkxSplineAnim &anim, HkxBinding &bind
 void hkx_quat_polar32(const u8 *b, double out[4]);
 void hkx_quat_threecomp40(const u8 *b, double out[4]);
 void hkx_quat_threecomp48(const u8 *b, double out[4]);
-// THREECOMP24 / STRAIGHT16 are not implemented (not used by Skyrim LE; the reader reports them).
+// THREECOMP24 (3 bytes) and STRAIGHT16 (2 bytes): the smallest-three layout of the THREECOMP40 codec at lower
+// precision, little-endian bit field v:
+//   THREECOMP24: components 3 x 7 bits (bits 0..20, unsigned, centre 63), largest-component index bits 21..22, sign 23
+//   STRAIGHT16:  components 3 x 4 bits (bits 0..11, centre 7), index bits 12..13, sign bit 14 (bit 15 unused)
+// Each component c maps to (c - centre) * (1/sqrt2) / centre; the largest one is sqrt(1 - sum of squares).
+// Skyrim LE's exporter does not use them (the anim report counts tracks per quantisation); these decoders keep such
+// tracks instead of dropping the rotation channel.
+void hkx_quat_threecomp24(const u8 *b, double out[4]);
+void hkx_quat_straight16(const u8 *b, double out[4]);
+// Encoders for the same layouts (tests / tools).
+void hkx_quat_encode_threecomp24(const double q[4], u8 out[3]);
+void hkx_quat_encode_straight16(const double q[4], u8 out[2]);
 
 }  // namespace oskanim

@@ -9,6 +9,8 @@
 static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecArto a;
     if (m->casting_art && osk_rec_lookup_row(&d->arto, m->casting_art, &a, sizeof a)) out->art_hand = a.model_key;
+    if (m->hit_art && osk_rec_lookup_row(&d->arto, m->hit_art, &a, sizeof a)) out->art_hit = a.model_key;
+    out->dual_scale = m->dual_cast_scale > 0.01f ? m->dual_cast_scale : 1.f;
     OskRecProj p;
     if (m->projectile && osk_rec_lookup_row(&d->proj, m->projectile, &p, sizeof p)) out->art_proj = p.model_key;
     OskRecExpl e;
@@ -65,6 +67,7 @@ int osk_magic_load_light(OskMagicData *d, u32 form, OskMagicLightDef *out) {
 static u8 fx_family(const OskRecMgef *m) {
     if (m->archetype == OSK_MGEF_ARCH_LIGHT) return OSK_MAGIC_FX_LIGHT;
     if (m->archetype == OSK_MGEF_ARCH_STAGGER) return OSK_MAGIC_FX_FORCE;
+    if (m->archetype == OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE) return OSK_MAGIC_FX_WARD;
     switch (m->resist_av) {
     case 41: return OSK_MAGIC_FX_FIRE;
     case 42: return OSK_MAGIC_FX_SHOCK;
@@ -72,6 +75,10 @@ static u8 fx_family(const OskRecMgef *m) {
     default: break;
     }
     if (!(m->flags & OSK_MGEF_F_DETRIMENTAL) && m->actor_value == OSK_AVI_HEALTH) return OSK_MAGIC_FX_HEAL;
+    if (m->skill == OSK_AVI_ALTERATION) return OSK_MAGIC_FX_ALTERATION;
+    if (m->skill == OSK_AVI_ALTERATION + 1) return OSK_MAGIC_FX_CONJURE;
+    if (m->skill == OSK_AVI_ALTERATION + 3) return OSK_MAGIC_FX_ILLUSION;
+    if (m->skill == OSK_AVI_RESTORATION) return OSK_MAGIC_FX_HEAL;
     return OSK_MAGIC_FX_GENERIC;
 }
 
@@ -132,9 +139,11 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
         fx->skipped = (u8)cond;
         formula += osk_magic_effect_cost(m.base_cost, fx->magnitude, fx->duration, s.cast_type == OSK_CAST_CONCENTRATION);
         if (fx->skipped) continue;
+        if (m.archetype == OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE) out->is_ward = 1;
         if (first < 0) { /* skill, visuals, sounds, lights: first applied effect */
             first = (int)out->effect_count - 1;
             out->skill = fx->skill;
+            out->min_skill = m.min_skill;
             out->fx = fx_family(&m);
             memcpy(out->sounds, m.sounds, sizeof out->sounds);
             osk_magic_load_light(d, m.casting_light, &out->hand_light);
@@ -154,6 +163,35 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
             out->proj.impact_force = p.impact_force;
             out->proj.sound = p.sound;
             osk_magic_load_light(d, p.light, &out->proj.light);
+        }
+    }
+    /* Spells whose every effect carries target-level/type conditions (Fury, Calm, Fear, Turn Undead, etc.) still need
+     * their primary MGEF's art, sounds, visual family, light, and projectile so hand/cast visuals render authentically. */
+    if (first < 0 && out->effect_count > 0) {
+        OskRecMgef m;
+        if (osk_rec_lookup_row(&d->mgef, out->effects[0].mgef, &m, sizeof m)) {
+            if (m.archetype == OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE) out->is_ward = 1;
+            out->skill = m.skill;
+            out->min_skill = m.min_skill;
+            out->fx = fx_family(&m);
+            memcpy(out->sounds, m.sounds, sizeof out->sounds);
+            osk_magic_load_light(d, m.casting_light, &out->hand_light);
+            if (m.archetype == OSK_MGEF_ARCH_LIGHT) osk_magic_load_light(d, m.assoc_item, &out->effect_light);
+            art_of(d, &m, out);
+            OskRecProj p;
+            if (!out->proj.form && m.projectile && osk_rec_lookup_row(&d->proj, m.projectile, &p, sizeof p)) {
+                out->proj.form = m.projectile;
+                out->proj.flags = p.flags;
+                out->proj.type = p.type;
+                out->proj.speed = p.speed;
+                out->proj.range = p.range;
+                out->proj.gravity = p.gravity;
+                out->proj.radius = p.collision_radius;
+                out->proj.cone_spread = p.cone_spread;
+                out->proj.impact_force = p.impact_force;
+                out->proj.sound = p.sound;
+                osk_magic_load_light(d, p.light, &out->proj.light);
+            }
         }
     }
     out->base_cost = s.base_cost > 0 ? (f32)s.base_cost : formula;

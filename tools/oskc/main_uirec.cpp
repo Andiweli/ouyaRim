@@ -369,6 +369,8 @@ int main(int argc, char **argv) {
                 if (s.type != tag("CTDA") || s.size < 32) continue;
                 u32 w[8];
                 std::memcpy(w, s.data, 32);
+                for (int k : {3, 4, 6})
+                    if (w[k] >> 24 && w[k] != 0xFFFFFFFFu && lo.winner(form(r, w[k]))) w[k] = form(r, w[k]);
                 v.insert(v.end(), w, w + 8);
             }
             x.conds = perk.list(v, OSK_REC_COND_U32);

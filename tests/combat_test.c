@@ -52,11 +52,47 @@ static void test_formulas(void) {
     /* sprint: 7 * (1 + 0.02 * 9) = 8.26 /s; power attack: 20 + 9 = 29 stamina */
     NEAR(osk_combat_sprint_drain(9.f, &g), 8.26f, 1e-4f);
     NEAR(osk_combat_power_attack_cost(9.f, &g), 29.f, 1e-4f);
-    /* block */
-    NEAR(osk_combat_block_fraction(0.f, 1, 0, &g), 0.3f, 1e-5f);
-    NEAR(osk_combat_block_fraction(100.f, 1, 0, &g), 0.7f, 1e-5f);    /* capped by fBlockMax */
-    NEAR(osk_combat_block_fraction(50.f, 0, 0, &g), 0.4f, 1e-5f);     /* weapon: 0.3 + 0.2 * 0.5 */
-    NEAR(osk_combat_block_fraction(100.f, 1, 1, &g), 0.7f * 0.66f, 1e-5f);
+    /* block (exact Skyrim LE formula: skillFactor = 1.0 + 1.5 * skill/100; shield AR 20, weapon dmg 7 defaults) */
+    NEAR(osk_combat_block_fraction(0.f, 1, 0, &g), 0.45f + 0.20f * 1.0f * 0.20f, 1e-5f);
+    NEAR(osk_combat_block_fraction(100.f, 1, 0, &g), 0.45f + 0.20f * 2.5f * 0.20f, 1e-5f);
+    NEAR(osk_combat_block_fraction(50.f, 0, 0, &g), 0.30f + 0.20f * 1.75f * 0.07f, 1e-5f);
+    /* Shield Wall perk applied without clamping block_skill to 100; power attack * 0.66 BEFORE clamping to 0.85 */
+    f32 daedric_sw = osk_combat_block_fraction_ex(100.f, 1, 36.f, 0.f, 1.40f, 0, &g);
+    NEAR(daedric_sw, 0.85f, 1e-5f); /* raw = (0.45 + 0.20 * 2.5 * 0.36) * 1.40 = 0.882 -> capped at 0.85 */
+    f32 daedric_pa = osk_combat_block_fraction_ex(100.f, 1, 36.f, 0.f, 1.40f, 1, &g);
+    NEAR(daedric_pa, (0.45f + 0.20f * 2.5f * 0.36f) * 1.40f * 0.66f, 1e-5f); /* * 0.66 BEFORE cap, NOT 0.85 * 0.66! */
+    CHECK(osk_combat_block_fraction_ex(100.f, 1, 20.f, 0.f, 1.40f, 0, &g) >
+          osk_combat_block_fraction_ex(100.f, 1, 20.f, 0.f, 1.00f, 0, &g)); /* Shield Wall still helps at Block 100 */
+    /* fall damage extended: deep water (>= 0.7 submersion), height_scale, Cushioned perk */
+    NEAR(osk_combat_fall_damage_ex(2000.f, 0, 1.0f, 0.7f, 0, &g), 0.f, 1e-6f);
+    CHECK(osk_combat_fall_damage_ex(2000.f, 0, 1.0f, 0.5f, 0, &g) > 100.f);
+    NEAR(osk_combat_fall_damage_ex(650.f, 0, 1.2f, 0.f, 0, &g), 0.f, 1e-6f); /* minHeight = 600 * 1.2 = 720 */
+    NEAR(osk_combat_fall_damage_ex(1000.f, 0, 1.0f, 0.f, 1, &g),
+         0.5f * osk_combat_fall_damage(1000.f, 0, &g), 1e-3f); /* Cushioned halves */
+    /* racial unarmed + Fists of Steel decoupled from One-Handed */
+    NEAR(osk_combat_race_unarmed_base(0x00013745u), 22.f, 1e-5f); /* Khajiit */
+    NEAR(osk_combat_race_unarmed_base(0x00013740u), 10.f, 1e-5f); /* Argonian */
+    NEAR(osk_combat_race_unarmed_base(0x00013746u), 4.f, 1e-5f);  /* Nord */
+    NEAR(osk_combat_unarmed_damage(22.f, 18.f, 1, 10.f), 50.f, 1e-5f);
+    /* per-piece Heavy/Light armor scaling + Matching Set + Tower of Strength + Reflect Blows + Deft Movement */
+    OskArmorPiece mixed[4] = {
+        {30.f, 1, 0, 0, 1}, {15.f, 1, 0, 1, 1}, {12.f, 0, 0, 0, 2}, {10.f, 0, 0, 0, 2},
+    };
+    OskArmorCalcIn ai;
+    memset(&ai, 0, sizeof ai);
+    ai.heavy_skill = 100.f; ai.light_skill = 50.f; ai.juggernaut_mult = 2.0f; ai.agile_def_mult = 1.4f;
+    OskArmorCalcOut ao;
+    osk_combat_calc_armor(mixed, 4, &ai, &ao);
+    NEAR(ao.total_ar, 45.f * 1.4f * 2.0f + 22.f * 1.2f * 1.4f, 1e-3f);
+    NEAR(ao.heavy_gauntlet_base_ar, 15.f, 1e-5f);
+    CHECK(!ao.full_heavy && !ao.full_light);
+    OskArmorPiece full_h[4] = {{40.f, 1, 0, 0, 7}, {18.f, 1, 0, 1, 7}, {18.f, 1, 0, 0, 7}, {20.f, 1, 0, 0, 7}};
+    ai.well_fitted = 1; ai.match_heavy = 1; ai.tower_of_strength = 1; ai.reflect_blows = 1;
+    osk_combat_calc_armor(full_h, 4, &ai, &ao);
+    CHECK(ao.full_heavy && ao.matching_heavy);
+    NEAR(ao.stagger_resist, 0.50f, 1e-5f);
+    NEAR(ao.reflect_chance, 0.10f, 1e-5f);
+    NEAR(ao.total_ar, 96.f * 1.4f * 2.0f * 1.25f * 1.25f, 1e-2f);
 }
 
 static void test_regen(void) {
@@ -72,12 +108,23 @@ static void test_regen(void) {
     NEAR(v.cur[0], 57.f, 1e-2f);
     NEAR(v.cur[1], 80.f, 1e-2f);
     NEAR(v.cur[2], 100.f, 1e-2f);
-    /* in combat: health x0, magicka x0.33, stamina x0.35 */
+    /* in combat: health uses AV CombatHealthRegenMult (0.7 => 0.49%/s), NOT dead fCombatHealthRegenRateMult=0;
+     * magicka x0.33, stamina x0.35. */
+    CHECK(osk_combat_gmst_set(&g, "fCombatHealthRegenRateMult", 0.0f) == 1); /* dead GMST must not zero health regen */
     v.cur[0] = 50.f, v.cur[1] = 50.f, v.cur[2] = 50.f;
     for (int i = 0; i < 100; i++) osk_av_regen(&v, 1, 0.1f, &g);
-    NEAR(v.cur[0], 50.f, 1e-4f);
+    NEAR(v.cur[0], 50.f + 7.f * 0.7f, 1e-2f); /* 0.49%/s * 10s = +4.9 HP */
     NEAR(v.cur[1], 50.f + 30.f * 0.33f, 1e-2f);
     NEAR(v.cur[2], 50.f + 50.f * 0.35f, 1e-2f);
+    /* shared dt mutation bug regression: Health delay expiring mid-step must NOT truncate Magicka/Stamina dt */
+    osk_av_init(&v, 100.f, 100.f, 100.f);
+    v.cur[0] = 50.f; v.cur[1] = 50.f; v.cur[2] = 50.f;
+    v.delay[0] = 0.1f; v.delay[1] = 0.5f; v.delay[2] = 0.5f;
+    osk_av_regen(&v, 0, 0.3f, &g);
+    NEAR(v.delay[0], 0.f, 1e-5f);
+    NEAR(v.cur[0], 50.f + 0.7f * 0.2f, 1e-4f);
+    NEAR(v.delay[1], 0.2f, 1e-5f); /* full 0.3s subtracted, NOT 0.2s */
+    NEAR(v.delay[2], 0.2f, 1e-5f);
     /* damage pauses regen for fDamaged*RegenDelay (0.5 s) */
     osk_av_init(&v, 100.f, 100.f, 100.f);
     CHECK(osk_av_damage(&v, OSK_AV_STAMINA, 40.f, &g) == 0);
@@ -104,7 +151,7 @@ static void test_resolve(void) {
     osk_combat_gmst_defaults(&g);
     OskActorValues t;
     osk_av_init(&t, 100.f, 50.f, 100.f);
-    OskHit h = {7.f, 20.f, 0, 0, {0, 0}};
+    OskHit h = {.weapon_damage = 7.f, .skill = 20.f};
     OskDefense d;
     memset(&d, 0, sizeof d);
     d.armor_rating = 80.f, d.armor_pieces = 5;
@@ -117,24 +164,64 @@ static void test_resolve(void) {
     h.power = 1;
     r = osk_combat_resolve(&h, &d, &t, &g);
     CHECK(r.stagger && !r.block_hit);
-    /* blocked with a shield (skill 20): 0.38 blocked, then armour; stamina 0.25 * blocked */
-    d.blocking = 1, d.shield = 1, d.block_skill = 20.f;
+    /* blocked with a shield (skill 20, Iron Shield base AR 20): exact Skyrim LE block + stamina cost */
+    d.blocking = 1, d.shield = 1, d.block_skill = 20.f, d.shield_base_ar = 20.f;
     h.power = 0;
+    h.stagger = 0.75f;
     f32 st = t.cur[2];
+    f32 exp_bf = osk_combat_block_fraction_ex(20.f, 1, 20.f, 0.f, 1.f, 0, &g);
     r = osk_combat_resolve(&h, &d, &t, &g);
-    CHECK(r.block_hit && !r.stagger);
-    NEAR(r.blocked, 7.7f * 0.38f, 1e-3f);
-    NEAR(r.damage, 7.7f * 0.62f * (1.f - 0.246f), 1e-3f);
-    NEAR(r.stamina, r.blocked * 0.25f, 1e-4f);
+    CHECK(r.block_hit && !r.stagger && !r.guard_break);
+    NEAR(r.blocked, 7.7f * exp_bf, 1e-3f);
+    NEAR(r.damage, 7.7f * (1.f - exp_bf) * (1.f - 0.246f), 1e-3f);
+    NEAR(r.stamina, 5.0f * 0.75f + 0.25f * r.blocked * exp_bf, 1e-4f);
     NEAR(t.cur[2], st - r.stamina, 1e-4f);
-    /* blocked power attack: block_hit, no stagger */
+    /* guard-break: blocking when stamina hits 0 triggers stagger + guard_break */
+    t.cur[2] = 1.0f;
+    r = osk_combat_resolve(&h, &d, &t, &g);
+    CHECK(r.block_hit && r.guard_break && r.stagger && t.cur[2] == 0.f);
+    t.cur[2] = 100.f;
+    /* blocked power attack: block_hit, no stagger (when stamina remains) */
     h.power = 1;
     r = osk_combat_resolve(&h, &d, &t, &g);
     CHECK(r.block_hit && !r.stagger);
+    /* arrows: weapon block CANNOT block arrows; shield + Deflect Arrows = 0 damage */
+    OskHit arr = {.weapon_damage = 20.f, .kind = OSK_HIT_ARROW};
+    OskDefense wdef;
+    memset(&wdef, 0, sizeof wdef);
+    wdef.blocking = 1; wdef.shield = 0; wdef.block_skill = 100.f;
+    OskActorValues a_hp;
+    osk_av_init(&a_hp, 100.f, 50.f, 100.f);
+    r = osk_combat_resolve(&arr, &wdef, &a_hp, &g);
+    CHECK(!r.block_hit && r.blocked == 0.f && r.damage == 20.f);
+    wdef.shield = 1; wdef.deflect_arrows = 1;
+    r = osk_combat_resolve(&arr, &wdef, &a_hp, &g);
+    CHECK(r.block_hit && r.damage == 0.f && r.blocked == 20.f);
+    /* dragon fire breath (OSK_HIT_FIRE): ignores physical armor & weapon block, uses Magic/Fire resist + Ward + Elemental Protection */
+    OskHit fire = {.weapon_damage = 40.f, .npc_attacker = 1, .kind = OSK_HIT_FIRE};
+    OskDefense fdef;
+    memset(&fdef, 0, sizeof fdef);
+    fdef.armor_rating = 600.f; fdef.armor_pieces = 4; fdef.blocking = 1; fdef.shield = 0; /* weapon + max armor */
+    osk_av_init(&a_hp, 100.f, 50.f, 100.f);
+    r = osk_combat_resolve(&fire, &fdef, &a_hp, &g);
+    NEAR(r.damage, 40.f, 1e-4f); /* zero reduction from physical armor or weapon block */
+    fdef.shield = 1; fdef.elem_protection = 1; fdef.ward_power = 10.f; fdef.magic_resist = 25.f; fdef.fire_resist = 50.f;
+    r = osk_combat_resolve(&fire, &fdef, &a_hp, &g);
+    /* (40 - 10 ward) * 0.5 elem_prot * 0.75 magic * 0.5 fire = 5.625 */
+    NEAR(r.damage, 5.625f, 1e-4f);
+    /* critical hit (CRDT) + unarmed decoupled from 1H skill */
+    OskHit crit = {.weapon_damage = 10.f, .skill = 100.f, .crit_damage = 8.f, .crit_chance = 1.0f, .crit_mult = 1.5f};
+    osk_av_init(&a_hp, 100.f, 50.f, 100.f);
+    r = osk_combat_resolve(&crit, NULL, &a_hp, &g);
+    CHECK(r.critical);
+    NEAR(r.raw, 15.f + 12.f, 1e-4f);
+    OskHit unarm = {.weapon_damage = 22.f, .skill = 100.f, .unarmed = 1};
+    r = osk_combat_resolve(&unarm, NULL, &a_hp, &g);
+    NEAR(r.raw, 22.f, 1e-4f); /* unaffected by skill=100 */
     /* big hit (>= 25% base health) staggers; lethal hit kills once */
     OskActorValues w;
     osk_av_init(&w, 22.f, 0.f, 50.f); /* wolf */
-    OskHit big = {7.f, 20.f, 0, 0, {0, 0}};
+    OskHit big = {.weapon_damage = 7.f, .skill = 20.f};
     r = osk_combat_resolve(&big, NULL, &w, &g);
     CHECK(r.stagger && !r.killed); /* 7.7 >= 5.5 */
     r = osk_combat_resolve(&big, NULL, &w, &g);
@@ -228,11 +315,34 @@ static void test_detection(void) {
     CHECK(osk_combat_seg_capsule(c, d, 12.f, &t1[0]));     /* thick blade reaches */
     f32 e[3] = {-50, 100, 200}, f[3] = {50, 100, 200};
     CHECK(!osk_combat_seg_capsule(e, f, 1.f, &t1[0]));     /* above the head (top 140) */
-    /* facing */
+    /* facing (including wrap_pi safety against +/-Inf, NaN, and huge floats) */
     f32 from[3] = {0, 0, 0}, ahead[3] = {10, 100, 0}, side[3] = {100, 0, 0};
     CHECK(osk_combat_facing(from, 0.f, ahead, 1.05f));
     CHECK(!osk_combat_facing(from, 0.f, side, 1.05f));
     CHECK(osk_combat_facing(from, 1.5708f, side, 1.05f));
+    (void)osk_combat_facing(from, INFINITY, ahead, 1.05f);
+    (void)osk_combat_facing(from, -INFINITY, ahead, 1.05f);
+    (void)osk_combat_facing(from, NAN, ahead, 1.05f);
+    CHECK(osk_combat_facing(from, 6.2831853f * 10000.f, ahead, 1.05f));
+
+    /* 3D pitch-aware melee hit check */
+    f32 eye[3] = {0, 0, 118};
+    OskCombatCapsule standing = cap(0, 100, 0, 24, 128, 10);
+    OskCombatCapsule mudcrab = cap(0, 80, 0, 20, 24, 11);
+    OskCombatCapsule dragon_head = cap(0, 100, 200, 30, 60, 12);
+    u8 h3d[1] = {0};
+    /* level aim hits standing enemy, misses mudcrab below and dragon head above */
+    CHECK(osk_combat_arc_hits_3d(eye, 0.f, 0.f, 141.f, 0.6f, 0.45f, &standing, 1, h3d) == 1);
+    h3d[0] = 0;
+    CHECK(osk_combat_arc_hits_3d(eye, 0.f, 1.3f, 141.f, 0.6f, 0.45f, &standing, 1, h3d) == 0); /* looking up misses */
+    h3d[0] = 0;
+    CHECK(osk_combat_arc_hits_3d(eye, 0.f, 0.f, 141.f, 0.6f, 0.45f, &mudcrab, 1, h3d) == 0);
+    h3d[0] = 0;
+    CHECK(osk_combat_arc_hits_3d(eye, 0.f, -0.8f, 141.f, 0.6f, 0.45f, &mudcrab, 1, h3d) == 1); /* looking down hits */
+    h3d[0] = 0;
+    CHECK(osk_combat_arc_hits_3d(eye, 0.f, 0.f, 160.f, 0.6f, 0.45f, &dragon_head, 1, h3d) == 0);
+    h3d[0] = 0;
+    CHECK(osk_combat_arc_hits_3d(eye, 0.f, 0.9f, 160.f, 0.6f, 0.45f, &dragon_head, 1, h3d) == 1); /* looking up hits */
 }
 
 static void test_registry(void) {
@@ -295,7 +405,7 @@ static void bench(void) {
     double sweep_us = (now_s() - t) * 1e6 / iters;
     OskCombatGmst g;
     osk_combat_gmst_defaults(&g);
-    OskHit h = {7.f, 20.f, 0, 0, {0, 0}};
+    OskHit h = {.weapon_damage = 7.f, .skill = 20.f};
     OskDefense d;
     memset(&d, 0, sizeof d);
     t = now_s();

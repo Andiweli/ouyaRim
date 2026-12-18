@@ -55,12 +55,18 @@ void osk_skills_new_character(OskPlayerSkills *s, u32 race, const u8 boost[OSK_S
         s->base[i] = clampf(OSK_SKILL_START + (f32)s->boost[i], 0.f, OSK_SKILL_MAX);
         s->mod[i] = 0.f;
         s->xp[i] = 0.f;
+        s->xp_mult[i] = 1.f;
     }
+    s->xp_stone_mask = 0;
+    s->xp_rested = OSK_SKILL_RESTED_NONE;
+    s->xp_werewolf = 0;
     s->race = race;
     s->level = 1;
     s->level_xp = 0.f;
     s->uses = s->skill_ups = s->level_ups = s->perk_points = 0;
     memset(s->attribute_ups, 0, sizeof s->attribute_ups);
+    memset(s->legendary, 0, sizeof s->legendary);
+    s->perk_count = 0;
     s->trained = 0;
     s->rev++;
 }
@@ -125,9 +131,54 @@ void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp) {
     s->rev++;
 }
 
+u32 osk_skills_stone_group(int skill) {
+    if (skill >= 0 && skill < 6) return OSK_SKILL_STONE_WARRIOR;
+    if (skill >= 6 && skill < 12) return OSK_SKILL_STONE_THIEF;
+    if (skill >= 12 && skill < OSK_SKILL_COUNT) return OSK_SKILL_STONE_MAGE;
+    return 0u;
+}
+
+void osk_skills_set_xp_flags(OskPlayerSkills *s, u32 stone_mask, int rested_tier, int is_werewolf) {
+    if (!s) return;
+    s->xp_stone_mask = stone_mask & (OSK_SKILL_STONE_WARRIOR | OSK_SKILL_STONE_THIEF | OSK_SKILL_STONE_MAGE | OSK_SKILL_STONE_LOVER);
+    if (rested_tier < OSK_SKILL_RESTED_NONE) rested_tier = OSK_SKILL_RESTED_NONE;
+    if (rested_tier > OSK_SKILL_LOVERS_COMFORT) rested_tier = OSK_SKILL_LOVERS_COMFORT;
+    s->xp_rested = (u8)rested_tier;
+    s->xp_werewolf = (u8)(is_werewolf ? 1 : 0);
+    s->rev++;
+}
+
+void osk_skills_set_xp_mult(OskPlayerSkills *s, int skill, f32 mult) {
+    if (!s) return;
+    if (!(mult > 0.f) || mult != mult) mult = 1.f;
+    if (skill < 0) {
+        for (int i = 0; i < OSK_SKILL_COUNT; i++) s->xp_mult[i] = mult;
+    } else if (!bad(skill)) {
+        s->xp_mult[skill] = mult;
+    } else {
+        return;
+    }
+    s->rev++;
+}
+
+f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill) {
+    if (!s || bad(skill)) return 1.f;
+    f32 mult = (s->xp_mult[skill] > 0.f && s->xp_mult[skill] == s->xp_mult[skill]) ? s->xp_mult[skill] : 1.f;
+    const u32 grp = osk_skills_stone_group(skill);
+    if (grp && (s->xp_stone_mask & grp)) mult *= 1.20f;
+    const int has_lover = (s->xp_stone_mask & OSK_SKILL_STONE_LOVER) != 0;
+    if (has_lover) mult *= 1.15f;
+    if (!has_lover && !s->xp_werewolf) {
+        static const f32 kRested[4] = {1.00f, 1.05f, 1.10f, 1.15f};
+        const u8 tier = s->xp_rested <= OSK_SKILL_LOVERS_COMFORT ? s->xp_rested : 0;
+        mult *= kRested[tier];
+    }
+    return mult;
+}
+
 f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp) {
     if (bad(skill) || !(base_xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return 0.f;
-    f32 xp = base_xp * s->curve[skill].use_mult + s->curve[skill].use_offset;
+    f32 xp = (base_xp * s->curve[skill].use_mult + s->curve[skill].use_offset) * osk_skills_xp_mult(s, skill);
     s->uses++;
     osk_skills_add_xp(s, skill, xp);
     return xp;
@@ -242,6 +293,44 @@ int osk_skills_train(OskPlayerSkills *s, int skill) {
     return 1;
 }
 
+int osk_skills_has_perk(const OskPlayerSkills *s, u32 perk) {
+    if (!s || !perk) return 0;
+    for (u32 i = 0; i < s->perk_count; i++)
+        if (s->perks[i] == perk) return 1;
+    return 0;
+}
+
+int osk_skills_add_perk(OskPlayerSkills *s, u32 perk) {
+    if (!s || !perk || osk_skills_has_perk(s, perk) || s->perk_count >= OSK_SKILLS_MAX_PERKS) return 0;
+    s->perks[s->perk_count++] = perk;
+    s->rev++;
+    return 1;
+}
+
+int osk_skills_remove_perk(OskPlayerSkills *s, u32 perk) {
+    if (!s || !perk) return 0;
+    for (u32 i = 0; i < s->perk_count; i++) {
+        if (s->perks[i] == perk) {
+            s->perks[i] = s->perks[--s->perk_count];
+            s->rev++;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int osk_skills_make_legendary(OskPlayerSkills *s, int skill, const u32 *tree_perks, u32 tree_perk_count) {
+    if (!s || bad(skill) || s->base[skill] < OSK_SKILL_MAX) return 0;
+    s->base[skill] = OSK_SKILL_START;
+    s->xp[skill] = 0.f;
+    s->legendary[skill]++;
+    for (u32 i = 0; i < tree_perk_count; i++) {
+        if (osk_skills_remove_perk(s, tree_perks[i])) s->perk_points++;
+    }
+    s->rev++;
+    return 1;
+}
+
 /* ---- save */
 void osk_skills_save_fill(const OskPlayerSkills *s, OskSkillsSave *out) {
     memset(out, 0, sizeof *out);
@@ -285,6 +374,38 @@ int osk_skills_save_apply(OskPlayerSkills *s, const void *chunk, u32 size) {
     s->perk_points = v.version >= 2 ? v.perk_points : v.level - 1; /* nobody could spend one before version 2 */
     memcpy(s->attribute_ups, v.attribute_ups, sizeof s->attribute_ups);
     s->trained = v.trained;
+    s->rev++;
+    return 1;
+}
+
+u32 osk_skills_perks_save_fill(const OskPlayerSkills *s, u32 *out, u32 cap_u32) {
+    if (!s || !out || cap_u32 < 1u + OSK_SKILL_COUNT) return 0;
+    u32 n = s->perk_count;
+    if (n > OSK_SKILLS_MAX_PERKS) n = OSK_SKILLS_MAX_PERKS;
+    if (1u + n + OSK_SKILL_COUNT > cap_u32) n = cap_u32 - 1u - OSK_SKILL_COUNT;
+    out[0] = n;
+    for (u32 i = 0; i < n; i++) out[1u + i] = s->perks[i];
+    for (u32 i = 0; i < OSK_SKILL_COUNT; i++) out[1u + n + i] = s->legendary[i];
+    return (1u + n + OSK_SKILL_COUNT) * (u32)sizeof(u32);
+}
+
+int osk_skills_perks_save_apply(OskPlayerSkills *s, const void *chunk, u32 size) {
+    if (!s || !chunk || size < sizeof(u32)) return 0;
+    u32 n = 0;
+    memcpy(&n, chunk, sizeof n);
+    if (n > OSK_SKILLS_MAX_PERKS || size < (1u + n) * sizeof(u32)) return 0;
+    const u8 *b = (const u8 *)chunk;
+    s->perk_count = 0;
+    for (u32 i = 0; i < n; i++) {
+        u32 fid = 0;
+        memcpy(&fid, b + (1u + i) * sizeof(u32), sizeof fid);
+        if (fid) osk_skills_add_perk(s, fid);
+    }
+    memset(s->legendary, 0, sizeof s->legendary);
+    if (size >= (1u + n + OSK_SKILL_COUNT) * sizeof(u32)) {
+        for (u32 i = 0; i < OSK_SKILL_COUNT; i++)
+            memcpy(&s->legendary[i], b + (1u + n + i) * sizeof(u32), sizeof(u32));
+    }
     s->rev++;
     return 1;
 }

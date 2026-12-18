@@ -1,0 +1,23 @@
+/* decal_v.cg - dynamic decals (gfx_decal.c: blood splatters, scorch marks, frost patches): quads laid on surfaces,
+ * built per frame on the CPU, camera-relative positions quantised with the material block's POS_SCALE (uModel: the
+ * identity, the draw's world matrix is translated to the camera).
+ * Lit per vertex by the ambient and the sun with the surface normal. Pair with decal_f.
+ *   aColor rgba = tint * fade over life */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vColor : TEXCOORD1,
+          out half4 vFog : TEXCOORD2)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    vUV = aUV;
+    float3 n = normalize(aNormal);
+    float3 light = osk_ambient(n) + uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
+    vFog = osk_fog(cpos);
+    vColor = half4((half3)light * aColor.rgb * vFog.a, aColor.a);
+}

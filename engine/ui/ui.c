@@ -159,6 +159,8 @@ void osk_ui_init(void) {
     U.settings.subtitles_dialogue = U.settings.subtitles_general = 0;
     U.settings.hud_opacity = U.settings.master_volume = U.settings.effects_volume = U.settings.voice_volume = 1.f;
     U.settings.hud_scale = U.settings.subtitle_scale = 1.f;
+    U.settings.autosave_rest = U.settings.autosave_wait = U.settings.autosave_travel = U.settings.autosave_character = 1;
+    U.settings.fade_actor = U.settings.fade_item = U.settings.fade_object = 1.f;
     U.map_scale = 3;
     U.map_follow = 1;
     U.confirm_slot = -1;
@@ -320,6 +322,12 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         }
         break;
     case OSK_UI_SKILLS:
+        if (c->level_up && c->skills && osk_skills_level_waiting(c->skills)) {
+            if (pressed & OSK_BTN_LEFT && m->sel > 0) m->sel--;
+            if (pressed & OSK_BTN_RIGHT && m->sel < 2) m->sel++;
+            if (m->sel < 0 || m->sel > 2) m->sel = 0;
+            if (ok) c->level_up(m->sel);
+        }
         if (back) enter(U.root);
         break;
     case OSK_UI_TITLE: {
@@ -686,7 +694,17 @@ int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
             else if (lp > 0.f)
                 osk_hud_rect(o, meter->x, meter->y + meter->h + 1.f, (f32)meter->w * lp, 2.f, 0xc0e0e0e0u);
         }
-        ui_menu_anchor(o, "text_sys_hint", .6f, "Circle: Back");
+        if (c->level_up && c->skills && osk_skills_level_waiting(c->skills)) {
+            static const char *const kAttr[3] = {"HEALTH", "MAGICKA", "STAMINA"};
+            const int sel = (U.m[OSK_UI_SKILLS].sel >= 0 && U.m[OSK_UI_SKILLS].sel < 3) ? U.m[OSK_UI_SKILLS].sel : 0;
+            char hint[96];
+            snprintf(hint, sizeof hint, "LEVEL UP (+10 %s)  L/R: Pick  Cross: Confirm  Circle: Back", kAttr[sel]);
+            ui_menu_anchor(o, "text_sys_hint", 1.f, hint);
+        } else {
+            char hint[64];
+            snprintf(hint, sizeof hint, "Perks: %u   Circle: Back", c->skills ? (unsigned)c->skills->perk_points : 0u);
+            ui_menu_anchor(o, "text_sys_hint", .6f, hint);
+        }
         return 1;
     }
     if (U.screen == OSK_UI_TITLE && osk_hud_view_sprite(v, "title_logo") &&
@@ -852,6 +870,9 @@ int osk_ui_settings_from_image(const void *data, u32 size) {
     if (!(s.timescale >= 0.f && s.timescale <= 10000.f) || !(s.music_volume >= 0.f && s.music_volume <= 1.f)) return 0;
     if (!(s.hud_scale >= 1.f && s.hud_scale <= 4.f)) s.hud_scale = 1.f; /* osk_hud_set_scale clamps the rest */
     if (!(s.subtitle_scale >= 1.f && s.subtitle_scale <= 4.f)) s.subtitle_scale = 1.f;
+    if (!(s.fade_actor >= 0.f && s.fade_actor <= 1.f)) s.fade_actor = 1.f;
+    if (!(s.fade_item >= 0.f && s.fade_item <= 1.f)) s.fade_item = 1.f;
+    if (!(s.fade_object >= 0.f && s.fade_object <= 1.f)) s.fade_object = 1.f;
     U.settings = s;
     return 1;
 }

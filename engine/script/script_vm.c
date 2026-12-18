@@ -47,7 +47,8 @@ typedef struct Frame {
     OskScriptValue self;
 } Frame;
 
-enum { ST_FREE = 0, ST_READY, ST_WAIT_TIME, ST_WAIT_LATENT, ST_WAIT_CLASS /* T-P4: re-runs its instruction */ };
+enum { ST_FREE = 0, ST_READY, ST_WAIT_TIME, ST_WAIT_LATENT, ST_WAIT_CLASS /* T-P4: re-runs its instruction */,
+       ST_WAIT_REAL /* Utility.WaitMenuMode: on the real clock, which runs in menus too (osk_script_tick_real) */ };
 
 typedef struct Stack {
     u8 state;
@@ -59,6 +60,11 @@ typedef struct Stack {
     OskScriptValue *regs;
     double wake;
     OskScriptValue pending; /* result delivered when a wait completes */
+    /* Papyrus object lock: a thread cut off in the middle of a function (instruction slice / loop cap, not a wait or a
+     * latent call) keeps the object it runs on; other threads on that object wait until it gives it up */
+    u32 lock_form;
+    u16 lock_alias;
+    u8 locked;
 } Stack;
 
 typedef struct Str {
@@ -140,6 +146,10 @@ struct OskScriptVM {
     Native *natives;
     Native default_native;
     double time;
+    double real_time;   /* seconds, also while the game is paused in a menu (Utility.WaitMenuMode, GetCurrentRealTime) */
+    u32 rng;            /* Utility.Random* state (seeded at create, saved) */
+    u32 nlocked;        /* stacks holding an object lock */
+    int menu_mode;      /* osk_script_set_menu_mode: a menu pauses the game (Utility.IsInMenuMode) */
     double game_hours;  /* T-QUEST2: game clock for game-time timers (osk_script_set_game_hours) */
     OskScriptStats st;
     u32 err_logged;
@@ -523,12 +533,18 @@ static const OskScrFunc *state_method(const ClassRT *c, const OskScrState *s, u3
     return (lo < s->method_count && m[lo].name == name) ? &funcs(c)[m[lo].func] : NULL;
 }
 
-/* State-aware lookup: for each class from most derived: current state, then default state. */
+/* State-aware lookup (Papyrus): the current state is looked for through the whole class chain (a parent's state of
+ * that name overrides a derived class's empty-state function), then the empty state from the most derived class. */
 static const OskScrFunc *find_method(ClassRT *c, u32 state, u32 name, ClassRT **owner) {
+    if (state) {
+        ClassRT *k = c;
+        for (int d = 0; k && d < 64; k = k->parent, d++) {
+            const OskScrFunc *f = state_method(k, find_state(k, state), name);
+            if (f) { *owner = k; return f; }
+        }
+    }
     for (int d = 0; c && d < 64; c = c->parent, d++) {
-        const OskScrFunc *f = NULL;
-        if (state) f = state_method(c, find_state(c, state), name);
-        if (!f) f = state_method(c, find_state(c, 0), name);
+        const OskScrFunc *f = state_method(c, find_state(c, 0), name);
         if (f) { *owner = c; return f; }
     }
     return NULL;
@@ -752,7 +768,9 @@ static int ci_cmp(const char *a, const char *b) {
 
 static inline int is_num(u8 t) { return t == OSK_SCR_T_INT || t == OSK_SCR_T_FLOAT || t == OSK_SCR_T_BOOL; }
 
-/* <0, 0, >0 ; for non-orderable types returns 0 when equal else 1 */
+/* <0, 0, >0 ; for non-orderable types returns 0 when equal else CMP_UNORDERED (neither less nor greater: `a > b` and
+ * `a >= b` of two different objects are false, as `<` and `<=` are) */
+#define CMP_UNORDERED 0x40000000
 static int compare(OskScriptVM *vm, OskScriptValue a, OskScriptValue b) {
     /* T-QUEST8: what a failed call gave (None) counts as 0 next to a number: MG04's Quaranir script asks an unset quest
      * for its stage, and None >= 40 made him vanish for good */
@@ -767,11 +785,15 @@ static int compare(OskScriptVM *vm, OskScriptValue a, OskScriptValue b) {
     }
     if (a.type == OSK_SCR_T_STRING && b.type == OSK_SCR_T_STRING) return ci_cmp(str_of(vm, a), str_of(vm, b));
     if (is_none(a) && is_none(b)) return 0;
-    if (is_none(a) || is_none(b)) return 1;
-    if (a.type == OSK_SCR_T_OBJECT && b.type == OSK_SCR_T_OBJECT) return !(a.v.u == b.v.u && a.aux == b.aux);
-    if (a.type == OSK_SCR_T_ARRAY && b.type == OSK_SCR_T_ARRAY) return a.v.u != b.v.u;
-    return 1;
+    if (is_none(a) || is_none(b)) return CMP_UNORDERED;
+    if (a.type == OSK_SCR_T_OBJECT && b.type == OSK_SCR_T_OBJECT) return a.v.u == b.v.u && a.aux == b.aux ? 0 : CMP_UNORDERED;
+    if (a.type == OSK_SCR_T_ARRAY && b.type == OSK_SCR_T_ARRAY) return a.v.u == b.v.u ? 0 : CMP_UNORDERED;
+    return CMP_UNORDERED;
 }
+static inline int cmp_lt(int r) { return r < 0; }
+static inline int cmp_le(int r) { return r <= 0; }
+static inline int cmp_gt(int r) { return r > 0 && r != CMP_UNORDERED; }
+static inline int cmp_ge(int r) { return r >= 0 && r != CMP_UNORDERED; }
 
 /* Text of a value without allocating: strings point into the string store, everything else is formatted into buf.
  * STRCAT reads both operands this way: a temporary string from converting the first operand is not rooted, and
@@ -1069,12 +1091,19 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
             x = rd(vm, st, fr, a[1]);
             y = rd(vm, st, fr, a[2]);
             if (!as_i(y)) { rt_error(vm, fr, "integer division by zero", OSK_SCR_NONE); wr(vm, st, fr, a[0], osk_script_int(0)); }
+            else if (as_i(y) == -1) /* INT_MIN / -1 overflows: wrap as the game's 32-bit arithmetic does */
+                wr(vm, st, fr, a[0], osk_script_int(op == OSK_SCR_OP_IDIV ? (s32)(0u - (u32)as_i(x)) : 0));
             else wr(vm, st, fr, a[0], osk_script_int(op == OSK_SCR_OP_IDIV ? as_i(x) / as_i(y) : as_i(x) % as_i(y)));
             break;
         case OSK_SCR_OP_FADD: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) + as_f(y))); break;
         case OSK_SCR_OP_FSUB: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) - as_f(y))); break;
         case OSK_SCR_OP_FMUL: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) * as_f(y))); break;
-        case OSK_SCR_OP_FDIV: x = rd(vm, st, fr, a[1]); y = rd(vm, st, fr, a[2]); wr(vm, st, fr, a[0], osk_script_float(as_f(x) / as_f(y))); break;
+        case OSK_SCR_OP_FDIV:
+            x = rd(vm, st, fr, a[1]);
+            y = rd(vm, st, fr, a[2]);
+            if (as_f(y) == 0.0f) { rt_error(vm, fr, "float division by zero", OSK_SCR_NONE); wr(vm, st, fr, a[0], osk_script_float(0.0f)); }
+            else wr(vm, st, fr, a[0], osk_script_float(as_f(x) / as_f(y)));
+            break;
         case OSK_SCR_OP_NOT: wr(vm, st, fr, a[0], osk_script_bool(!truthy(vm, rd(vm, st, fr, a[1])))); break;
         case OSK_SCR_OP_INEG: wr(vm, st, fr, a[0], osk_script_int(-as_i(rd(vm, st, fr, a[1])))); break;
         case OSK_SCR_OP_FNEG: wr(vm, st, fr, a[0], osk_script_float(-as_f(rd(vm, st, fr, a[1])))); break;
@@ -1106,17 +1135,34 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                         y = x;
                 }
                 break;
-            case OSK_SCR_T_ARRAY: y = x.type == OSK_SCR_T_ARRAY ? x : type_default(OSK_SCR_T_ARRAY, t->elem); break;
+            case OSK_SCR_T_ARRAY: {
+                /* an array casts to an array of its own element type (object arrays: elements of that class or None) */
+                y = type_default(OSK_SCR_T_ARRAY, t->elem);
+                Arr *ar = x.type == OSK_SCR_T_ARRAY ? arr_get(vm, x) : NULL;
+                if (!ar || (t->elem && ar->elem && ar->elem != t->elem)) break;
+                int ok = 1;
+                if (t->elem == OSK_SCR_T_OBJECT && t->class_name && t->class_name != OSK_SCR_NONE) {
+                    const OskScrClassDir *d = class_dir(vm, t->class_name);
+                    for (u32 i = 0; ok && i < ar->len; i++) {
+                        OskScriptValue e = ar->data[i];
+                        if (e.type != OSK_SCR_T_OBJECT || !e.v.u || find_instance_rt(vm, e.v.u, e.aux, t->class_name)) continue;
+                        ok = d && (d->flags & OSK_SCR_CF_NATIVE_BASE) &&
+                             (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, e.v.u, e.aux, t->class_name));
+                    }
+                }
+                if (ok) y = x;
+                break;
+            }
             default: y = x; break;
             }
             wr(vm, st, fr, a[0], y);
             break;
         }
         case OSK_SCR_OP_CMP_EQ: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) == 0)); break;
-        case OSK_SCR_OP_CMP_LT: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) < 0)); break;
-        case OSK_SCR_OP_CMP_LE: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) <= 0)); break;
-        case OSK_SCR_OP_CMP_GT: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) > 0)); break;
-        case OSK_SCR_OP_CMP_GE: wr(vm, st, fr, a[0], osk_script_bool(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2])) >= 0)); break;
+        case OSK_SCR_OP_CMP_LT: wr(vm, st, fr, a[0], osk_script_bool(cmp_lt(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2]))))); break;
+        case OSK_SCR_OP_CMP_LE: wr(vm, st, fr, a[0], osk_script_bool(cmp_le(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2]))))); break;
+        case OSK_SCR_OP_CMP_GT: wr(vm, st, fr, a[0], osk_script_bool(cmp_gt(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2]))))); break;
+        case OSK_SCR_OP_CMP_GE: wr(vm, st, fr, a[0], osk_script_bool(cmp_ge(compare(vm, rd(vm, st, fr, a[1]), rd(vm, st, fr, a[2]))))); break;
         case OSK_SCR_OP_JMP: {
             const u32 to = OSK_SCR_OPERAND_INDEX(a[0]);
             const int back = to <= fr->pc;
@@ -1494,24 +1540,40 @@ static int n_trace(OskScriptCall *c, void *u) {
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;
 }
-static u32 g_rng = 0x12345678u;
-static u32 rng(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5; return g_rng; }
+static u32 rng(OskScriptVM *vm) {
+    u32 x = vm->rng ? vm->rng : 0x12345678u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return vm->rng = x;
+}
+void osk_script_seed(OskScriptVM *vm, u32 seed) { if (vm) vm->rng = seed ? seed : 0x12345678u; }
+u32 osk_script_rng_state(const OskScriptVM *vm) { return vm ? vm->rng : 0; }
 static int n_randint(OskScriptCall *c, void *u) {
     s32 lo = c->argc > 0 ? as_i(c->args[0]) : 0, hi = c->argc > 1 ? as_i(c->args[1]) : 100;
-    c->ret = osk_script_int(hi >= lo ? lo + (s32)(rng() % (u32)(hi - lo + 1)) : lo);
+    c->ret = osk_script_int(hi >= lo ? lo + (s32)(rng(c->vm) % (u32)(hi - lo + 1)) : lo);
     return OSK_SCRIPT_DONE;
 }
 static int n_randf(OskScriptCall *c, void *u) {
     f32 lo = c->argc > 0 ? as_f(c->args[0]) : 0, hi = c->argc > 1 ? as_f(c->args[1]) : 1;
-    c->ret = osk_script_float(lo + (hi - lo) * (f32)(rng() & 0xFFFFFF) / (f32)0xFFFFFF);
+    c->ret = osk_script_float(lo + (hi - lo) * (f32)(rng(c->vm) & 0xFFFFFF) / (f32)0xFFFFFF);
     return OSK_SCRIPT_DONE;
 }
-static int n_realtime(OskScriptCall *c, void *u) { c->ret = osk_script_float((f32)c->vm->time); return OSK_SCRIPT_DONE; }
+static int n_realtime(OskScriptCall *c, void *u) { c->ret = osk_script_float((f32)c->vm->real_time); return OSK_SCRIPT_DONE; }
+static int n_wait_menu(OskScriptCall *c, void *u) {
+    f32 s = c->argc ? as_f(c->args[0]) : 0;
+    Stack *st = stack_get(c->vm, c->stack);
+    if (!st) return OSK_SCRIPT_DONE;
+    st->state = ST_WAIT_REAL;
+    st->wake = c->vm->real_time + (s > 0 ? s : 0);
+    st->pending = c->ret;
+    return OSK_SCRIPT_LATENT;
+}
+static int n_menu_mode(OskScriptCall *c, void *u) { c->ret = osk_script_bool(c->vm->menu_mode); return OSK_SCRIPT_DONE; }
 static int n_formid(OskScriptCall *c, void *u) { c->ret = osk_script_int((s32)c->self.v.u); return OSK_SCRIPT_DONE; }
 
 static void bind_builtins(OskScriptVM *vm) {
     osk_script_bind_native(vm, "Utility", "Wait", n_wait, NULL);
-    osk_script_bind_native(vm, "Utility", "WaitMenuMode", n_wait, NULL);
+    osk_script_bind_native(vm, "Utility", "WaitMenuMode", n_wait_menu, NULL);
+    osk_script_bind_native(vm, "Utility", "IsInMenuMode", n_menu_mode, NULL);
     osk_script_bind_native(vm, "Utility", "RandomInt", n_randint, NULL);
     osk_script_bind_native(vm, "Utility", "RandomFloat", n_randf, NULL);
     osk_script_bind_native(vm, "Utility", "GetCurrentRealTime", n_realtime, NULL);
@@ -1592,8 +1654,58 @@ u32 osk_script_flush_deferred(OskScriptVM *vm) {
     return n;
 }
 
+static void wake_real(OskScriptVM *vm) {
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        Stack *st = &vm->stacks[i];
+        if (st->state == ST_WAIT_REAL && st->wake <= vm->real_time) {
+            st->state = ST_READY;
+            finish_call(vm, st, st->pending);
+        }
+    }
+}
+void osk_script_tick_real(OskScriptVM *vm, f32 dt) {
+    if (!vm || dt <= 0) return;
+    vm->real_time += dt;
+    wake_real(vm);
+}
+void osk_script_set_menu_mode(OskScriptVM *vm, int on) { if (vm) vm->menu_mode = on != 0; }
+int osk_script_menu_mode(const OskScriptVM *vm) { return vm && vm->menu_mode; }
+double osk_script_real_time(const OskScriptVM *vm) { return vm ? vm->real_time : 0; }
+
+/* the object the thread's current function runs on (its lock) */
+static int stack_object(const Stack *st, u32 *form, u16 *alias) {
+    if (!st->nframes) return 0;
+    const Frame *fr = &st->frames[st->nframes - 1];
+    if (fr->self.type != OSK_SCR_T_OBJECT || !fr->self.v.u) return 0;
+    *form = fr->self.v.u, *alias = fr->self.aux;
+    return 1;
+}
+/* 1 when another thread holds the lock of the object `st` would run on */
+static int stack_blocked(const OskScriptVM *vm, const Stack *st) {
+    u32 f;
+    u16 al;
+    if (!vm->nlocked || st->locked || !stack_object(st, &f, &al)) return 0;
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        const Stack *o = &vm->stacks[i];
+        if (o != st && o->locked && o->lock_form == f && o->lock_alias == al) return 1;
+    }
+    return 0;
+}
+static void stack_set_lock(OskScriptVM *vm, Stack *st) {
+    u32 f = 0;
+    u16 al = 0;
+    /* cut off mid-function (still ready): it keeps the object; a wait, a latent call or the end gives it up */
+    int keep = st->state == ST_READY && stack_object(st, &f, &al);
+    if (st->locked && !keep) vm->nlocked--;
+    if (!st->locked && keep) vm->nlocked++;
+    st->locked = (u8)keep;
+    st->lock_form = f, st->lock_alias = al;
+}
+
 u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions) {
     vm->time += dt;
+    if (dt > 0) vm->real_time += dt;
+    wake_real(vm);
     u64 t0 = budget_us ? osk_time_us() : 0;
     if (vm->defer_count) process_deferred(vm, t0, budget_us);
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
@@ -1642,9 +1754,11 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
             u32 i = (vm->rr + n) % vm->cfg.max_stacks;
             Stack *st = &vm->stacks[i];
             if (st->state != ST_READY || st->yielded) continue;
+            if (stack_blocked(vm, st)) continue;
             u64 slice = budget < SLICE_INSTRUCTIONS ? budget : SLICE_INSTRUCTIONS;
             u64 left = slice;
             exec(vm, st, ((u32)st->gen << 16) | (i + 1), &left);
+            stack_set_lock(vm, st);
             budget -= slice - left;
             ran = 1;
             if (budget_us && osk_time_us() - t0 >= budget_us) { vm->rr = i + 1; goto out; }
@@ -1878,8 +1992,16 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
     u32 ngt = 0; /* T-QUEST2: game-time timers go to an extra 'TIMG' section, written only when there are any (saves without
                   * them keep the 3-section layout older builds read) */
     for (u32 i = 0; i < vm->cfg.max_timers; i++) ngt += vm->timers[i].used && vm->timers[i].game;
-    OskScrSaveHeader h = {OSK_SCR_MAGIC_SAVE, OSK_SCR_VERSION, 0, ngt ? 4u : 3u};
+    u32 nev = 0; /* queued events (dispatched after the load) */
+    for (u32 i = 0; i < vm->ev_count; i++) nev += inst_get(vm, vm->events[(vm->ev_head + i) % vm->cfg.max_events].inst) != NULL;
+    OskScrSaveHeader h = {OSK_SCR_MAGIC_SAVE, OSK_SCR_VERSION, 0, (ngt ? 4u : 3u) + 1u + (nev ? 1u : 0u)};
     w_bytes(&w, &h, sizeof h);
+    /* VMST (first: the timers and waits below are relative to its clock): VM clock, real clock, random state */
+    w_u32(&w, OSK_FOURCC('V', 'M', 'S', 'T'));
+    w_u32(&w, 1);
+    w_bytes(&w, &vm->time, 8);
+    w_bytes(&w, &vm->real_time, 8);
+    w_u32(&w, vm->rng);
     /* INST */
     w_u32(&w, OSK_FOURCC('I', 'N', 'S', 'T'));
     w_u32(&w, vm->inst_used);
@@ -1940,8 +2062,10 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
         Stack *st = &vm->stacks[i];
         if (st->state == ST_FREE || !st->nframes) continue;
-        w_u8(&w, st->state);
-        f32 left = st->state == ST_WAIT_TIME ? (f32)(st->wake - vm->time) : 0.f;
+        /* a WaitMenuMode wait comes back as an ordinary wait of what was left */
+        w_u8(&w, st->state == ST_WAIT_REAL ? (u8)ST_WAIT_TIME : st->state);
+        f32 left = st->state == ST_WAIT_TIME ? (f32)(st->wake - vm->time)
+                   : st->state == ST_WAIT_REAL ? (f32)(st->wake - vm->real_time) : 0.f;
         w_bytes(&w, &left, 4);
         w_value(&w, vm, st->pending);
         w_u32(&w, st->nframes);
@@ -1962,6 +2086,21 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
         u32 nregs = top->base + top->fn->reg_count;
         w_u32(&w, nregs);
         for (u32 k = 0; k < nregs; k++) w_value(&w, vm, st->regs[k]);
+    }
+    if (nev) { /* EVNT: (form, alias, class) of the receiving instance, event name, arguments */
+        w_u32(&w, OSK_FOURCC('E', 'V', 'N', 'T'));
+        w_u32(&w, nev);
+        for (u32 i = 0; i < vm->ev_count; i++) {
+            const Event *e = &vm->events[(vm->ev_head + i) % vm->cfg.max_events];
+            Instance *in = inst_get(vm, e->inst);
+            if (!in) continue;
+            w_u32(&w, in->form);
+            w_u16(&w, in->alias);
+            w_str(&w, osk_script_name_str(vm, in->cls->name));
+            w_str(&w, osk_script_name_str(vm, e->name));
+            w_u8(&w, (u8)e->argc);
+            for (u32 k = 0; k < e->argc; k++) w_value(&w, vm, e->args[k]);
+        }
     }
     if (w.overflow) return 0;
     ((OskScrSaveHeader *)out)->size = w.n;
@@ -2135,6 +2274,32 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 u32 cls = name_lookup(vm, cn, l);
                 OskScriptInst inst = cls != OSK_SCR_NONE ? find_instance(vm, form, alias, cls) : 0;
                 if (inst) timer_set(vm, inst, rem, iv, tag == OSK_FOURCC('T', 'I', 'M', 'G'));
+            } else if (tag == OSK_FOURCC('V', 'M', 'S', 'T')) {
+                double t, rt;
+                r_bytes(&r, &t, 8);
+                r_bytes(&r, &rt, 8);
+                u32 seed = r_u32(&r);
+                if (!r.bad) {
+                    vm->time = t;
+                    vm->real_time = rt;
+                    if (seed) vm->rng = seed;
+                }
+            } else if (tag == OSK_FOURCC('E', 'V', 'N', 'T')) {
+                u32 form = r_u32(&r);
+                u16 alias = r_u16(&r), l;
+                const char *cn = r_str(&r, &l);
+                u32 cls = name_lookup(vm, cn, l);
+                const char *en = r_str(&r, &l);
+                u32 ev = name_lookup(vm, en, l);
+                u8 argc = r_u8(&r);
+                OskScriptValue args[OSK_SCRIPT_MAX_EVENT_ARGS];
+                for (u32 k = 0; k < argc && !r.bad; k++) {
+                    OskScriptValue v = r_value(&r, vm);
+                    if (k < OSK_SCRIPT_MAX_EVENT_ARGS) args[k] = v;
+                }
+                OskScriptInst inst = cls != OSK_SCR_NONE ? find_instance(vm, form, alias, cls) : 0;
+                if (inst && ev != OSK_SCR_NONE && !r.bad)
+                    osk_script_send_event_to(vm, inst, ev, args, argc < OSK_SCRIPT_MAX_EVENT_ARGS ? argc : OSK_SCRIPT_MAX_EVENT_ARGS);
             } else if (tag == OSK_FOURCC('S', 'T', 'K', '2')) {
                 if (!load_stack(vm, &r)) vm->st.stacks_dropped_on_load++;
             } else if (tag == OSK_FOURCC('S', 'T', 'A', 'K')) {
@@ -2176,10 +2341,12 @@ void osk_script_reset(OskScriptVM *vm) {
         st->nframes = 0;
         st->wake = 0;
         st->pending = osk_script_none();
+        st->locked = 0;
         st->gen = (u16)(st->gen + 1);
         if (!st->gen) st->gen = 1;
     }
     vm->rr = 0;
+    vm->nlocked = 0;
     vm->ev_head = vm->ev_count = 0;
     vm->defer_count = 0; /* T-P4 */
     memset(vm->timers, 0, sizeof(Timer) * vm->cfg.max_timers);
@@ -2253,6 +2420,12 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     for (u32 i = 0; i < OSK_SCR_BN_COUNT; i++) vm->bn[i] = ix->builtin_names[i];
     osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)c.mem_size);
     bind_builtins(vm);
+    { /* Utility.Random*: a different sequence every session (the game's are not repeatable either); OSK_SCRIPT_SEED=n
+       * fixes it for replays / comparisons */
+        const char *e = getenv("OSK_SCRIPT_SEED");
+        u32 seed = e && *e ? (u32)strtoul(e, NULL, 0) : (u32)(osk_time_us() * 2654435761ull) ^ (u32)(uintptr_t)vm;
+        osk_script_seed(vm, seed);
+    }
     return vm;
 }
 

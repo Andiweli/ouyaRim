@@ -94,6 +94,7 @@ static struct {
     f32 step_dist;
     f32 log_timer;
     u8 step_foot, was_grounded;
+    int last_interior;
     OskSoundscapeStats st;
 } S;
 
@@ -817,6 +818,15 @@ static const OskSscFootstep *footstep_row(u32 crc)
     return S.step_count && S.steps[0].material_crc == 0 ? &S.steps[0] : NULL;
 }
 
+const char *osk_soundscape_armor_footstep_name(u8 armor_weight, int gait)
+{
+    if (armor_weight == OSK_FOOT_HEAVY)
+        return gait == 2 ? "FSTArmorHeavySneak" : gait == 1 ? "FSTArmorHeavyRun" : "FSTArmorHeavyWalk";
+    if (armor_weight == OSK_FOOT_LIGHT)
+        return gait == 2 ? "FSTArmorLightSneak" : gait == 1 ? "FSTArmorLightRun" : "FSTArmorLightWalk";
+    return NULL;
+}
+
 static void play_step(const OskSoundscapeInput *in, int gait)
 {
     const OskSscFootstep *row = footstep_row(in->ground_material);
@@ -827,8 +837,21 @@ static void play_step(const OskSoundscapeInput *in, int gait)
     if (!d)
         return;
     f32 pos[3] = {in->player_pos[0], in->player_pos[1], in->player_pos[2]};
-    if (osk_audio_play_desc(d, pos, gait == 2 ? 0.5f : 1.0f))
+    const f32 base_vol = gait == 2 ? 0.5f : 1.0f;
+    const f32 wt_vol = in->armor_weight == OSK_FOOT_HEAVY ? 1.15f : in->armor_weight == OSK_FOOT_BARE ? 0.85f : 1.0f;
+    OskVoice v = osk_audio_play_desc(d, pos, base_vol * wt_vol);
+    if (v) {
+        if (in->armor_weight == OSK_FOOT_HEAVY)
+            osk_audio_set_pitch(v, 0.88f); /* heavier boot thud */
         S.st.footsteps++;
+    }
+    /* Optional armor clank/foley layer for Heavy / Light armor */
+    const char *armor_edid = osk_soundscape_armor_footstep_name(in->armor_weight, gait);
+    if (armor_edid) {
+        const OskSoundDesc *ad = osk_audio_find_desc_by_name(armor_edid);
+        if (ad)
+            osk_audio_play_desc(ad, pos, gait == 2 ? 0.4f : 0.85f);
+    }
     S.step_foot ^= 1u;
 }
 
@@ -876,6 +899,20 @@ void osk_soundscape_update(const OskSoundscapeInput *in)
         cell = find_ext_cell(in->world_form_id, (s32)floorf(lp[0] / 4096.0f), (s32)floorf(lp[1] / 4096.0f));
     else
         cell = find_int_cell(in->interior_cell ? in->interior_cell : S.attached_interior);
+
+    const int is_interior = in->world_form_id == 0;
+    if (is_interior != S.last_interior) {
+        S.last_interior = is_interior;
+        if (is_interior) {
+            /* Lightweight interior acoustic space / reverb (ASPC/REVB defaults: stone/room hall) */
+            const OskAudioReverb rev = { .wet = 0.28f, .decay = 0.45f, .damping = 0.35f, .delay_ms = 32.0f };
+            osk_audio_set_reverb(&rev);
+        } else {
+            osk_audio_set_reverb(NULL);
+        }
+    }
+    if (in->player_active)
+        osk_audio_set_listener_velocity(in->player_vel);
 
     music_update(in, cell, hb);
     ambience_update(in, cell, hb);

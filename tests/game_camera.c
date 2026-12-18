@@ -127,5 +127,61 @@ int main(void) {
     test_wall_y(w, 150, -50, 50, 0, 200);
     CHECK(osk_camera_activate_ray(&c, &p, w, &hit) && hit.owner == 200);
     CHECK_NEAR(hit.distance, 150, 0.1);
+
+    /* 3rd-person activate ray must NOT originate inside a wall to the player's right */
+    OskCollisionWorld *rw = test_world();
+    test_floor(rw, -500, -500, 500, 500, 0);
+    /* wall along x = 10 separating player (x=0) from right shoulder offset (x=30) */
+    f32 wa[3] = { 10, -200, 0 }, wb[3] = { 10, 200, 0 }, wc[3] = { 10, 200, 300 }, wd[3] = { 10, -200, 300 };
+    test_quad(rw, wa, wb, wc, wd, 55);
+    /* target object behind the wall at x = 30, y = 100 */
+    test_wall_y(rw, 100, 15, 50, 0, 200);
+    osk_camera_init(&c, &s, 0);
+    c.mode = OSK_CAMERA_THIRD;
+    c.pos[0] = 30; c.pos[1] = -150; c.pos[2] = p.pos[2] + s.eye_height;
+    /* with wall between camera/shoulder and player, start clamps to player's side (x < 10), so it does NOT hit target behind x=10 */
+    CHECK(!osk_camera_activate_ray(&c, &p, rw, &hit) || hit.owner != 200);
+
+    /* separate 1st-person FOV and Eagle Eye fov_mult */
+    s.fov_1st_4_3 = 80.0f * 3.14159265f / 180.0f;
+    osk_camera_init(&c, &s, 0);
+    c.mode = OSK_CAMERA_FIRST;
+    osk_camera_frame_view(&c, &v);
+    f32 fov_1st = v.fov_y;
+    c.mode = OSK_CAMERA_THIRD;
+    osk_camera_frame_view(&c, &v);
+    CHECK(fov_1st > v.fov_y + 0.1f);
+    c.fov_mult = 0.55f;
+    osk_camera_frame_view(&c, &v);
+    CHECK(v.fov_y < fov_1st * 0.7f);
+    s.fov_1st_4_3 = 0.f;
+
+    /* idle vanity orbit camera activates after vanity_delay and cancels on input */
+    s.vanity_delay = 2.0f;
+    osk_camera_init(&c, &s, 0);
+    c.mode = OSK_CAMERA_FIRST;
+    osk_camera_vanity_tick(&c, NULL, 1.5f);
+    CHECK(!c.vanity_active && c.mode == OSK_CAMERA_FIRST);
+    osk_camera_vanity_tick(&c, NULL, 1.0f);
+    CHECK(c.vanity_active && c.mode == OSK_CAMERA_THIRD && c.vanity_yaw > 0.f);
+    OskInput wake;
+    memset(&wake, 0, sizeof wake);
+    wake.pressed = 0x4000;
+    osk_camera_vanity_tick(&c, &wake, 0.016f);
+    CHECK(!c.vanity_active && c.mode == OSK_CAMERA_FIRST && c.vanity_yaw == 0.f);
+
+    /* vanity orbit must NEVER corrupt OSK_CAMERA_FREE (character creator camera) and vanity_reset clears it cleanly */
+    osk_camera_vanity_tick(&c, NULL, 3.0f);
+    CHECK(c.vanity_active && c.vanity_yaw > 0.f);
+    c.mode = OSK_CAMERA_FREE;
+    c.yaw = 0.f;
+    c.pitch = 0.f;
+    f32 free_fwd[3];
+    osk_camera_basis(&c, free_fwd, NULL, NULL);
+    CHECK_NEAR(free_fwd[0], 0.f, 1e-4);
+    CHECK_NEAR(free_fwd[1], 1.f, 1e-4);
+    c.mode = OSK_CAMERA_THIRD;
+    osk_camera_vanity_reset(&c, 1);
+    CHECK(!c.vanity_active && c.mode == OSK_CAMERA_FIRST && c.vanity_yaw == 0.f && c.idle_t == 0.f);
     TEST_REPORT();
 }

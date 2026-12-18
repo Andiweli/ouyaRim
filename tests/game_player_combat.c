@@ -2,6 +2,7 @@
  * facing, stagger, death + revive, sprint drain, fall damage. Synthetic input; the body is not initialised, so action
  * durations are the built-in fallbacks (light 0.9 s, power 1.5 s). */
 #include "game/player_combat.h"
+#include "game/stats.h"
 #include "core_check.h"
 
 #include <math.h>
@@ -90,7 +91,7 @@ int main(void) {
     pl.heading = 0.f;
     step(&pc, &pl, S.btn_block, S.btn_block);
     CHECK(pc.action == OSK_BODY_ACT_BLOCK && pc.def.blocking);
-    OskHit wolf = {6.f, 0.f, 0, 1, {0, 0}};
+    OskHit wolf = {.weapon_damage = 6.f, .npc_attacker = 1};
     f32 front[3] = {0, 80, 0}, back[3] = {0, -80, 0};
     OskHitResult r = osk_pcombat_take_hit(&pc, &wolf, front, &pl, &G);
     CHECK(r.block_hit && r.blocked > 0.f);
@@ -134,25 +135,112 @@ int main(void) {
     CHECK(pc.action == OSK_BODY_ACT_ATTACK_R || pc.action == OSK_BODY_ACT_ATTACK_L);
     idle(&pc, &pl, 70.f);
 
-    /* fall damage: 1000 units => (400 * 0.1)^1.45 ~ 210 => dead; revive after 6 s */
+    /* fall damage: 1000 units => (400 * 0.1)^1.45 ~ 210 => dead; signals reload_requested (no auto-revive by default) */
     pl.landed = 1;
     pl.last_fall_height = 700.f;
+    pl.submersion = 0.8f; /* deep water (>= 0.7) -> 0 fall damage */
     step(&pc, &pl, 0, 0);
     pl.landed = 0;
-    CHECK(fabsf(pc.last_fall_damage - powf(10.f, 1.45f)) < 0.05f && !pc.dead);
+    pl.submersion = 0.f;
+    CHECK(pc.last_fall_damage == 0.f && !pc.dead);
+
+    pl.landed = 1;
+    pl.last_fall_height = 700.f;
+    pc.perk_cushioned = 1;
+    pc.wearing_heavy_armor = 1;
+    step(&pc, &pl, 0, 0);
+    pl.landed = 0;
+    CHECK(fabsf(pc.last_fall_damage - 0.5f * powf(10.f, 1.45f)) < 0.05f && !pc.dead);
+    pc.perk_cushioned = 0;
+
     pl.landed = 1;
     pl.last_fall_height = 1000.f;
     step(&pc, &pl, 0, 0);
     pl.landed = 0;
-    CHECK(pc.dead && pc.action == OSK_BODY_ACT_DEATH);
+    CHECK(pc.dead && pc.action == OSK_BODY_ACT_DEATH && !pc.reload_requested);
     in.buttons = S.btn_attack;
     in.lx = 1.f;
     osk_pcombat_filter_input(&pc, &S, &in);
     CHECK(in.buttons == 0 && in.lx == 0.f);
     r = osk_pcombat_take_hit(&pc, &wolf, front, &pl, &G);
     CHECK(r.damage == 0.f); /* no hits on the dead */
-    idle(&pc, &pl, 6.5f);
+    idle(&pc, &pl, 4.0f);
+    CHECK(pc.dead && pc.reload_requested); /* stays dead and requests save reload */
+    /* optional debug auto-revive override */
+    pc.debug_auto_revive = 1;
+    idle(&pc, &pl, 3.0f);
     CHECK(!pc.dead && pc.av.cur[OSK_AV_HEALTH] == pc.av.base[OSK_AV_HEALTH]);
+    pc.debug_auto_revive = 0;
+
+    /* bow draw power formula, quick-release, draw-cancel, Eagle Eye + Steady Hand, Quick Shot, Ranger */
+    CHECK(fabsf(osk_pcombat_bow_power(0.2f, 1.0f) - 0.35f) < 1e-5f);
+    CHECK(fabsf(osk_pcombat_bow_power(0.8f, 1.0f) - 0.35f) < 1e-5f);
+    CHECK(fabsf(osk_pcombat_bow_power(0.8f + 0.5f * (1.6667f - 0.8f), 1.0f) - 0.675f) < 1e-3f);
+    CHECK(fabsf(osk_pcombat_bow_power(1.6667f, 1.0f) - 1.0f) < 1e-5f);
+    CHECK(fabsf(osk_pcombat_bow_power(0.8f + (1.6667f - 0.8f) / 1.3f, 1.3f) - 1.0f) < 1e-4f);
+
+    osk_pcombat_init(&pc);
+    pc.weapon_drawn = 1;
+    pc.ranged = 1;
+    pc.has_ammo = 1;
+    pc.perk_eagle_eye = 1;
+    pc.perk_steady_hand = 2;
+    pc.perk_ranger = 1;
+    /* quick release (< 0.8s) fires at 0.35f power */
+    hold(&pc, &pl, S.btn_attack, 0.2f);
+    step(&pc, &pl, 0, 0);
+    CHECK(pc.shot == 1 && fabsf(pc.shot_power - 0.35f) < 1e-4f);
+    pc.shot = 0;
+    idle(&pc, &pl, 1.5f);
+    /* draw + Eagle Eye + Steady Hand + Ranger filter + draw-cancel keeps bow drawn */
+    step(&pc, &pl, S.btn_attack, S.btn_attack);
+    step(&pc, &pl, S.btn_attack | S.btn_block, S.btn_block);
+    CHECK(pc.eagle_zoom == 1 && pc.zoom_fov_mult < 0.7f && fabsf(pc.time_scale - 0.50f) < 1e-4f);
+    OskInput rin = {0, 0, 1.f, -1.f, 0.f, 0.f};
+    osk_pcombat_filter_input(&pc, &S, &rin);
+    CHECK(fabsf(rin.lx - 1.f) < 1e-4f); /* Ranger keeps full speed */
+    step(&pc, &pl, S.btn_attack | S.btn_ready, S.btn_ready);
+    CHECK(pc.action == OSK_BODY_ACT_NONE && pc.weapon_drawn && !pc.shot); /* draw cancelled, NOT sheathed */
+
+    /* swimming forbids attacking, shooting, and blocking */
+    pl.swimming = 1;
+    step(&pc, &pl, S.btn_attack, S.btn_attack);
+    CHECK(pc.action == OSK_BODY_ACT_NONE);
+    pc.ranged = 0;
+    step(&pc, &pl, S.btn_block, S.btn_block);
+    CHECK(!pc.def.blocking);
+    pl.swimming = 0;
+
+    /* directional power attacks + bashing (Bash / Power Bash / Deadly Bash / Disarming Bash) */
+    osk_pcombat_init(&pc);
+    pc.weapon_drawn = 1;
+    pc.perk_power_bash = 1;
+    pc.perk_deadly_bash = 1;
+    pc.perk_disarming_bash = 1;
+    step(&pc, &pl, S.btn_block, S.btn_block);
+    step(&pc, &pl, S.btn_block | S.btn_attack, S.btn_attack);
+    for (int i = 0; i < 25; i++) step(&pc, &pl, S.btn_block | S.btn_attack, 0);
+    CHECK(pc.bash_event == 2); /* Power Bash triggered */
+    OskHit bh = osk_pcombat_make_bash_hit(&pc, 1);
+    CHECK(bh.kind == OSK_HIT_BASH && bh.disarm == 1 && bh.weapon_damage > 20.f);
+    pc.bash_event = 0;
+    idle(&pc, &pl, 0.5f);
+    /* forward power attack classification */
+    OskInput fwd_pa = {S.btn_attack, S.btn_attack, 0.f, -1.f, 0.f, 0.f};
+    osk_pcombat_update(&pc, &fwd_pa, &S, &pl, DT, &G);
+    fwd_pa.pressed = 0;
+    for (int i = 0; i < 25; i++) osk_pcombat_update(&pc, &fwd_pa, &S, &pl, DT, &G);
+    CHECK(pc.action == OSK_BODY_ACT_POWER && pc.power_dir == OSK_PATK_FORWARD);
+
+    /* combat stats helpers */
+    osk_stats_reset();
+    osk_stat_record_kill(OSK_STAT_KILL_PERSON);
+    osk_stat_record_hit(1, 1, 1, 1);
+    osk_stat_record_brawl_won();
+    CHECK(osk_stat_get("People Killed") == 1 && osk_stat_get("Critical Strikes") == 1 &&
+          osk_stat_get("Sneak Attacks") == 1 && osk_stat_get("Backstabs") == 1 &&
+          osk_stat_get("Weapons Disarmed") == 1 && osk_stat_get("Brawls Won") == 1);
+
     CHECK(fabsf(osk_pcombat_reach(&pc, &G) - 141.f) < 1e-3f);
     printf("player combat ok\n");
     return 0;

@@ -51,6 +51,8 @@ struct ColOptions {
     bool keep_dynamic = false;     // also keep bodies with a dynamic motion type (pushable clutter, props)
     bool only_dynamic = false;     // physics: keep ONLY dynamic bodies, whatever their layer (ColSoup::bodies)
     bool include_hidden = true;    // collision objects whose owner node is hidden
+    bool phantoms = true;          // bhkSPCollisionObject / bhkPCollisionObject phantoms (triggers, acoustic / actor
+                                   // zones) -> ColSoup::phantom_* (never the solid soup)
     int round_segments = 8;        // sphere/capsule tessellation (around the axis)
 };
 
@@ -71,10 +73,14 @@ struct ColSoup {
         u32 material = 0;          // havok material CRC of its first triangle
     };
     std::vector<Body> bodies;
+    // phantoms (ColOptions::phantoms): bhkSimpleShapePhantom shapes / bhkAabbPhantom boxes, object space, not solid
+    std::vector<f32> phantom_verts;  // xyz per corner
+    std::vector<u8> phantom_layer;   // SkyrimLayer of the phantom's havok filter, per triangle
 };
 
 struct ColStats {
     u32 objects = 0, bodies = 0, phantoms = 0, hidden_objects = 0, blend_objects = 0;
+    u32 phantom_tris = 0;                    // triangles of converted phantoms (ColSoup::phantom_*)
     std::map<std::string, u32> shapes;       // shape block types met (count)
     std::map<std::string, u32> unsupported;  // shape/body/object types not converted (count)
     std::map<u32, u32> layer_tris_kept, layer_tris_dropped;  // SkyrimLayer -> triangles
@@ -102,6 +108,17 @@ bool build_collision_payload(const ColSoup &soup, std::vector<u8> &payload, ColS
 // NIF bytes -> payload (parse + extract + build).
 bool convert_collision(const u8 *data, size_t size, const ColOptions &opt, std::vector<u8> &payload, ColStats &st,
                        std::string &err, NifFile *nif_out = nullptr);
+// Same, plus the phantom payload (empty when the NIF has no phantom triangles).
+bool convert_collision_phantoms(const u8 *data, size_t size, const ColOptions &opt, std::vector<u8> &payload,
+                                std::vector<u8> &phantom_payload, ColStats &st, std::string &err, NifFile *nif_out = nullptr);
+
+// Phantom (trigger) collision: the same OSKH part layout as the solid payload, built from ColSoup::phantom_*, every
+// part's OskColShapeExt.flags carrying kColxPhantom, stored under phantom_collision_key(mesh key) so a runtime that only
+// looks up osk_collision_key() never treats it as solid. (Mirror into shared/include/osk/collision.h as OSK_COLX_PHANTOM
+// / osk_collision_phantom_key when the runtime consumes it.)
+constexpr u32 kColxPhantom = 1u << 2;
+u64 phantom_collision_key(u64 mesh_key);
+bool build_phantom_payload(const ColSoup &soup, std::vector<u8> &payload, std::string &err);
 // Structural validation of an OSKH payload (all parts). Empty string when valid.
 std::string validate_oskh(const u8 *p, size_t n, u32 *total_tris = nullptr);
 // Collision payload key for a mesh key (docs/collision/collision_format.h).

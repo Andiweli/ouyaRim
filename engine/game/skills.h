@@ -29,6 +29,7 @@ extern "C" {
 #define OSK_SKILL_START 15.f
 #define OSK_SKILL_MAX 100.f
 #define OSK_SKILLS_TRAININGS 5u /* lessons a character level */
+#define OSK_SKILLS_MAX_PERKS 256u /* fits all 251 vanilla Skyrim LE playable perks */
 
 typedef struct OskSkillCurve {
     f32 use_mult, use_offset;         /* AVSK @0, @4 */
@@ -69,8 +70,17 @@ typedef struct OskPlayerSkills {
     u32 perk_points;             /* not spent yet */
     u32 attribute_ups[3];        /* levels put into health, magicka, stamina */
     u32 trained;                 /* lessons paid for at this character level */
+    u32 legendary[OSK_SKILL_COUNT]; /* times each skill was made Legendary at 100 */
+    u32 perks[OSK_SKILLS_MAX_PERKS]; /* owned player PERK FormIDs (authoritative, mirrored with OskQuestSys) */
+    u32 perk_count;
     u32 uses, skill_ups, level_ups; /* counters (logs, tests) */
     u32 rev;                     /* bumped on every change */
+    /* Issue #9 (Part 3): Mod Skill Advance XP multipliers (persisted via BLES chunk; SKIL stays 100% compatible). */
+    f32 xp_mult[OSK_SKILL_COUNT]; /* extra per-skill multiplier (<= 0 counts as 1.0) */
+    u32 xp_stone_mask;            /* OSK_SKILL_STONE_* bitmask */
+    u8 xp_rested;                 /* OSK_SKILL_RESTED_* */
+    u8 xp_werewolf;               /* 1 = Lycanthropy (disables rested bonuses) */
+    u8 xp_pad[2];
 } OskPlayerSkills;
 
 /* Skyrim.esm curves and GMSTs (the values osk-records reports for 'AVIF' / GMST; used without the table). */
@@ -93,8 +103,31 @@ f32 osk_skills_xp_needed(const OskPlayerSkills *s, int skill); /* at the current
 f32 osk_skills_level_xp_needed(const OskPlayerSkills *s);
 
 /* A use worth `base_xp` (Skyrim's per-action base: weapon damage, magicka cost, damage blocked...). Returns the skill
- * XP gained (0 at 100 or for a bad skill). Fires on_event per increase. */
+ * XP gained (0 at 100 or for a bad skill). Applies active Standing Stone / Rested / custom XP multipliers.
+ * Fires on_event per increase. */
 f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp);
+
+/* Issue #9 (Part 3): Standing Stone & Rested skill XP multipliers (Skyrim LE Mod Skill Advance). */
+enum {
+    OSK_SKILL_STONE_WARRIOR = 1u << 0, /* One-Handed, Two-Handed, Archery, Block, Smithing, Heavy Armor (+20%) */
+    OSK_SKILL_STONE_THIEF   = 1u << 1, /* Light Armor, Pickpocket, Lockpicking, Sneak, Alchemy, Speech (+20%) */
+    OSK_SKILL_STONE_MAGE    = 1u << 2, /* Alteration, Conjuration, Destruction, Illusion, Restoration, Enchanting (+20%) */
+    OSK_SKILL_STONE_LOVER   = 1u << 3, /* All 18 skills (+15%), mutually exclusive with Rested bonuses */
+};
+enum {
+    OSK_SKILL_RESTED_NONE = 0,
+    OSK_SKILL_RESTED = 1,         /* +5% */
+    OSK_SKILL_WELL_RESTED = 2,    /* +10% */
+    OSK_SKILL_LOVERS_COMFORT = 3, /* +15% */
+};
+/* Standing Stone group bit for skill 0..17 (WARRIOR / THIEF / MAGE, or 0 if invalid). */
+u32 osk_skills_stone_group(int skill);
+/* Sets Standing Stone bitmask, Rested tier, and Werewolf flag used by osk_skills_use(). */
+void osk_skills_set_xp_flags(OskPlayerSkills *s, u32 stone_mask, int rested_tier, int is_werewolf);
+/* Sets an extra XP multiplier for one skill (0..17) or all skills (skill < 0). Values <= 0 or NaN reset to 1.0. */
+void osk_skills_set_xp_mult(OskPlayerSkills *s, int skill, f32 mult);
+/* Effective Mod Skill Advance XP multiplier for `skill` (combines stones, rested/werewolf rules, and extra xp_mult). */
+f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill);
 /* ---- T-QUEST6: skill-use actions. Each action names its skill and Skyrim's base XP rule; the use mult / offset of
  * the skill's AVSK (records) then apply as in osk_skills_use. Base values are the Skyrim.esm / Update.esm GMSTs (loaded from
  * records by the app; osk_skill_usage_defaults holds the same values for runs without the table). */
@@ -149,6 +182,14 @@ int osk_skills_level_up(OskPlayerSkills *s, int attribute);
 /* A paid lesson. Returns 0 at 100 or after the character level's fifth. */
 int osk_skills_train(OskPlayerSkills *s, int skill);
 
+/* Authoritative player perk storage (independent of OskQuestSys KV capacity; mirrored into OskQuestSys by app.c). */
+int osk_skills_has_perk(const OskPlayerSkills *s, u32 perk);
+int osk_skills_add_perk(OskPlayerSkills *s, u32 perk);    /* 1 if added, 0 if invalid/duplicate/full */
+int osk_skills_remove_perk(OskPlayerSkills *s, u32 perk); /* 1 if removed, 0 if not owned */
+/* Legendary skill reset at 100: resets skill to 15, clears skill XP, refunds perk points for owned perks in
+ * `tree_perks`, and increments legendary[skill]. Returns 1 on success, 0 if skill < 100. */
+int osk_skills_make_legendary(OskPlayerSkills *s, int skill, const u32 *tree_perks, u32 tree_perk_count);
+
 /* ---- save chunk 'SKIL' (OSKV container, engine/save). Absent (saves before T-SKILLS) = new character values for the
  * current race. Fields are appended in later versions; readers take the v1 prefix of a newer chunk. */
 #define OSK_SKILLS_SAVE_CHUNK OSK_FOURCC('S', 'K', 'I', 'L')
@@ -171,6 +212,13 @@ typedef struct OskSkillsSave {
 void osk_skills_save_fill(const OskPlayerSkills *s, OskSkillsSave *out);
 /* Validates (version >= 1, size >= v1, finite values, level >= 1) and applies. Returns 1, 0 = rejected (unchanged). */
 int osk_skills_save_apply(OskPlayerSkills *s, const void *chunk, u32 size);
+
+/* Optional companion save chunk 'PERK' (version 1: u32 perk_count, u32 perks[perk_count], u32 legendary[18]).
+ * Absent on older saves -> perks stay synced from QUST KV_PERK. */
+#define OSK_SKILLS_PERK_CHUNK OSK_FOURCC('P', 'E', 'R', 'K')
+#define OSK_SKILLS_PERK_VERSION 1u
+u32 osk_skills_perks_save_fill(const OskPlayerSkills *s, u32 *out, u32 cap_u32);
+int osk_skills_perks_save_apply(OskPlayerSkills *s, const void *chunk, u32 size);
 
 #ifdef __cplusplus
 }

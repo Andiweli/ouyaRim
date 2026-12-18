@@ -25,6 +25,9 @@ GfxExtraStats g_gfx_extra, g_gfx_extra_building;
 const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     static OskGfxExtraStats out;
     out.skipped_submeshes = g_gfx_skipped_submeshes;
+    out.fp_draws = g_gfx_extra.fp_draws;
+    out.decal_draws = g_gfx_extra.decal_draws;
+    out.precip_draws = g_gfx_extra.precip_draws;
     out.sky_draws = g_gfx_extra.sky_draws;
     out.skinned_draws = g_gfx_extra.skinned_draws;
     out.translucent_draws = g_gfx_extra.translucent_draws;
@@ -172,8 +175,13 @@ typedef struct GovVisSlot {
     u32 key;
     u32 last_seen;    /* frame+1 when last drawn visible */
     u32 last_drop;    /* frame+1 when last dropped by governor */
-    u32 appear_frame; /* frame+1 when object began IGN fade-in; 0 = solid opaque */
+    u32 appear_frame; /* frame+1 when object began IGN fade-in; 0 = solid opaque; GOV_FO_BIT | frame+1: fading out */
 } GovVisSlot;
+/* A visible small/medium object the governor drops dissolves out over GOV_FADE_OUT_FRAMES instead of vanishing in one
+ * frame (Skyrim fades objects out as well as in). Short on purpose: the governor drops to save GPU time, and a fade
+ * keeps paying for the draw until it ends. */
+#define GOV_FADE_OUT_FRAMES 8u
+#define GOV_FO_BIT 0x80000000u
 static GovVisSlot s_gov_vis[GOV_VIS_SETS][GOV_VIS_WAYS];
 static GovVisSlot s_gov_vis_snap[GOV_VIS_SETS][GOV_VIS_WAYS];
 static f32 s_gov_vis_cam[3];
@@ -258,9 +266,11 @@ static inline int at_solid_on(const GfxSubDraw *d) { return s_at_solid && d->pro
  * normal-map program LOD picked it in pass A. */
 static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
     int p = gfx_sub_program(d, s_pl[i]);
+    if (p < 0) return -1;
     if (at_solid_on(d)) { /* T-ALPHA: alpha test that never discards */
         if (s_at_solid == 2) {
             p = (s_pl[i] && d->program_solid_pl > 0 ? d->program_solid_pl : d->program_solid) - 1;
+            if (p < 0) return -1;
         } else {
             int dp, cp, r = gfx_program_at_split_q(p, &dp, &cp, lazy);
             if (r == -2) return -2; /* T-CPU60: twin not resolved yet (job worker) */
@@ -294,10 +304,13 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
     }
     /* T-NEON2 (Plan #5): single-light _pl1 twin. The base program reads lights 0..pl_n-1 (pl4 4, litnm pl2 2), so a
      * single light it would not have read (litnm and light 2 or 3) keeps the base program: same image as off. */
-    if (g_gfx.pl1_spec && s_pl[i] && !(s_pl[i] & (s_pl[i] - 1u)) && s_pl[i] < (1u << gfx_program(p)->pl_n)) {
-        int p1 = gfx_program_pl1_q(p, lazy);
-        if (p1 == -2) return -2;
-        if (p1 >= 0) p = p1;
+    if (g_gfx.pl1_spec && s_pl[i] && !(s_pl[i] & (s_pl[i] - 1u))) {
+        const GfxProgram *gp = gfx_program(p);
+        if (gp && s_pl[i] < (1u << gp->pl_n)) {
+            int p1 = gfx_program_pl1_q(p, lazy);
+            if (p1 == -2) return -2;
+            if (p1 >= 0) p = p1;
+        }
     }
     if (g_gfx.fast_frag) { /* T-NEON: trimmed *_fast_f normal-map fragment twins */
         int ff = gfx_program_fast_frag_q(p, lazy);
@@ -310,7 +323,8 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (sn >= 0) p = sn;
     }
     if (s_nosh[i] >= 3u) { /* Distant LOD outside 8x8-cell uSunMap: drop vertex tex2Dlod(uSunMap) and far L8+ per-pixel snow */
-        if (s_nosh[i] == 4u || !gfx_program(p)->is_lodsnowpx) {
+        const GfxProgram *gp = gfx_program(p);
+        if (s_nosh[i] == 4u || (gp && !gp->is_lodsnowpx)) {
             int nsm = gfx_program_nosm_q(p, lazy);
             if (nsm == -2) return -2;
             if (nsm >= 0) p = nsm;
@@ -336,10 +350,13 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (om == -2) return -2;
         if (om >= 0) p = om;
     }
-    if (d->bone_count && !g_gfx_skin_compact_off && gfx_program(p)->bones.param) { /* Compact 1/4/24-bone actor shaders */
-        int sc = gfx_program_skin_compact_q(p, d->bone_count, d->max_weights, lazy);
-        if (sc == -2) return -2;
-        if (sc >= 0) p = sc;
+    if (d->bone_count && !g_gfx_skin_compact_off) { /* Compact 1/4/24-bone actor shaders */
+        const GfxProgram *gp = gfx_program(p);
+        if (gp && gp->bones.param) {
+            int sc = gfx_program_skin_compact_q(p, d->bone_count, d->max_weights, lazy);
+            if (sc == -2) return -2;
+            if (sc >= 0) p = sc;
+        }
     }
     if ((s_fade[i] & 0xFFu) < 255u) { /* Interleaved Gradient Noise (IGN) cross-fade at 1:1 scale */
         int dt = gfx_program_dither_q(p, lazy);
@@ -793,6 +810,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     }
     f->v[OSK_F_FOG_PARAMS][2] = 1.0f;
     f->v[OSK_F_WIND][0] = f->v[OSK_F_WIND][3] = v->time_seconds;
+    gfx_weather_grass_wind(f->v[OSK_F_GRASS_WIND], v->time_seconds); /* grass_v sway (osk_gfx_set_weather) */
     if (v->world_map) f->v[OSK_F_WIND][1] = GFX_MAP_SNOW_EDGE, f->v[OSK_F_WIND][2] = GFX_MAP_SNOW_WHITE;
     static const float sky[3][4] = {{0.30f, 0.45f, 0.70f, 0}, {0.70f, 0.75f, 0.80f, 0}, {0.45f, 0.50f, 0.55f, 0}};
     memcpy(f->v[OSK_F_SKY_COLOR], sky, sizeof sky);
@@ -1134,9 +1152,30 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
     return p;
 }
 
+/* 1st-person depth isolation (osk_gfx_set_first_person): the items of this range draw with depth in [0, 0.1]. */
+static const OskDrawList *s_fp_list;
+static u32 s_fp_first, s_fp_count;
+static const OskDrawItem *s_fp_lo, *s_fp_hi;
+static int s_fp_vp; /* the viewport currently compressed */
+
+void osk_gfx_set_first_person(const OskDrawList *list, u32 first, u32 count) {
+    s_fp_list = count ? list : NULL;
+    s_fp_first = first;
+    s_fp_count = count;
+}
+
+static void fp_viewport(const OskDrawItem *it) {
+    const int fp = it >= s_fp_lo && it < s_fp_hi;
+    if (fp == s_fp_vp) return;
+    gfx_viewport_depth(fp ? 0.1f : 1.0f);
+    s_fp_vp = fp;
+    if (fp) g_gfx_extra_building.fp_draws++;
+}
+
 static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, int prog, const OskFrameView *view,
                      const OskShFrame *frame_ub, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
+    if (s_fp_lo) fp_viewport(it);
     OskRenderStats *st = &g_gfx.stats_building;
     u8 shade = it->sun_shade;
     const void *sv = it->sun_verts ? gfx_sun_verts(it, m, d->vb) : NULL;
@@ -1433,7 +1472,46 @@ static void draw_sky_layers(OskDrawItem *it, const GfxMeshObj *m, const GfxSubDr
     }
 }
 
+/* Dynamic decals (gfx_decal.c), after the solid passes (from draw_sky, at the start of the sky pass). */
+static void draw_decals(const OskFrameView *view, const OskShFrame *frame_ub) {
+    const GfxSubDraw *d;
+    u32 n = gfx_decal_draws(view, &d);
+    if (!n) return;
+    static f32 w[12];
+    memset(w, 0, sizeof w);
+    w[0] = w[5] = w[10] = 1.0f; /* identity translated to the camera: uModel = identity (camera-relative vertices) */
+    w[3] = view->cam_pos[0], w[7] = view->cam_pos[1], w[11] = view->cam_pos[2];
+    OskDrawItem it = {0};
+    it.pass = OSK_PASS_TRANSLUCENT;
+    it.world = w;
+    for (u32 i = 0; i < n; i++) {
+        int prog = d[i].program;
+        if (g_gfx.dbg) {
+            if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
+            prog = gfx_dbg_program(prog);
+        }
+        abi_draw(&it, NULL, &d[i], prog, view, frame_ub, NULL);
+        g_gfx_extra_building.decal_draws++;
+    }
+}
+
+/* Rain / snow (gfx_weather.c), after everything else of the scene. */
+static void draw_weather(const OskFrameView *view, const OskShFrame *frame_ub) {
+    const GfxSubDraw *d;
+    if (!gfx_weather_precip_draw(view, &d)) return;
+    int prog = d->program;
+    if (g_gfx.dbg) {
+        if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; return; }
+        prog = gfx_dbg_program(prog);
+    }
+    OskDrawItem it = {0};
+    it.pass = OSK_PASS_TRANSLUCENT;
+    abi_draw(&it, NULL, d, prog, view, frame_ub, NULL); /* no world: uModel's translation is -camera */
+    g_gfx_extra_building.precip_draws++;
+}
+
 static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
+    draw_decals(view, frame_ub);
     int prog;
     OskGpuMesh h = gfx_sky_mesh(&prog);
     GfxMeshObj *m = gfx_mesh_get(h);
@@ -2108,24 +2186,24 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             prog = item_prog_q(i, d, lazy);
             if (prog == -2) goto defer;
         }
-        int sort_prog = (s_pf[i] & PF_CSKIN) ? (int)s_cskin_prog[i] : prog;
-        /* pass(4) | program(10) | diffuse(13) | group(13) | producer depth(24): 10 program bits (0..1023) */
-        u64 hi = ((u64)pass << 60) | ((u64)((u32)sort_prog & 0x3FFu) << 50) | ((u64)(d->diffuse & 0x1FFFu) << 37);
+        int sort_prog = (s_pf[i] & PF_CSKIN) ? (int)s_cskin_prog[i] : (prog >= 0 ? prog : 0);
+        /* pass(4) | program(11) | diffuse(13) | group(12) | producer depth(24): 11 program bits (0..2047) */
+        u64 hi = ((u64)pass << 60) | ((u64)((u32)sort_prog & 0x7FFu) << 49) | ((u64)(d->diffuse & 0x1FFFu) << 36);
         if (c->legacy) {
-            key = hi | ((u64)(it->mesh & 0x1FFFu) << 24) | (key & 0xFFFFFFu);
+            key = hi | ((u64)(it->mesh & 0xFFFu) << 24) | (key & 0xFFFFFFu);
         } else if (d->vb2) {
             u32 l34 = (d->layer[2] & 0x1FFFu) * 0x9E37u ^ (d->layer[3] & 0x1FFFu);
-            key = hi | ((u64)(d->layer[0] & 0x1FFFu) << 24) | ((u64)(d->layer[1] & 0xFFFu) << 12) |
+            key = hi | ((u64)(d->layer[0] & 0xFFFu) << 24) | ((u64)(d->layer[1] & 0xFFFu) << 12) |
                   (u64)((l34 ^ (l34 >> 14)) & 0xFFFu);
         } else if (c->at_bands && pass == OSK_PASS_ALPHA_TEST) {
-            /* T-ALPHA: pass(4) | band(4) | program(10) | diffuse(13) | material group(9) | producer depth(24) */
+            /* T-ALPHA: pass(4) | band(3) | program(11) | diffuse(13) | material group(9) | producer depth(24) */
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x100u | (it->mesh & 0xFFu));
             u32 band = at_band((u32)(key & 0xFFFFFFu), c->view->z_near, c->z_range);
-            key = ((u64)pass << 60) | ((u64)band << 56) | ((u64)((u32)sort_prog & 0x3FFu) << 46) |
+            key = ((u64)pass << 60) | ((u64)(band & 7u) << 57) | ((u64)((u32)sort_prog & 0x7FFu) << 46) |
                   ((u64)(d->diffuse & 0x1FFFu) << 33) | ((u64)(grp & 0x1FFu) << 24) | (key & 0xFFFFFFu);
         } else {
-            u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x1000u | (it->mesh & 0xFFFu));
-            key = hi | ((u64)(grp & 0x1FFFu) << 24) | (key & 0xFFFFFFu);
+            u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x800u | (it->mesh & 0x7FFu));
+            key = hi | ((u64)(grp & 0xFFFu) << 24) | (key & 0xFFFFFFu);
         }
     }
     if (s_lset[i] && c->rekey && pass < OSK_PASS_SKY && !(d && d->vb2)) /* T-LIGHTSETS: equal sets adjacent within a material group */
@@ -2139,7 +2217,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             if (prog == -2) goto defer;
         }
         const GfxProgram *p = gfx_program(prog);
-        if (p->abi && c->dbg_b) {
+        if (p && p->abi && c->dbg_b) {
             if (p->dbg_skip & c->dbg_b) {
                 p = NULL;
             } else {
@@ -2162,7 +2240,8 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
          * before, matrix *_off variants still drew instanced items of the skipped category) */
         const int dp = c->dbg_b ? gfx_dbg_program_q(prog, lazy) : prog;
         if (dp == -2) goto defer;
-        if (!c->dbg_b || (dp == prog && !(gfx_program(prog)->dbg_skip & c->dbg_b))) {
+        const GfxProgram *pg = gfx_program(prog);
+        if (pg && (!c->dbg_b || (dp == prog && !(pg->dbg_skip & c->dbg_b)))) {
             int t = gfx_program_inst_q(prog, lazy);
             if (t == -2) goto defer;
             if (t >= 0) s_pf[i] |= PF_INSTC;
@@ -2329,9 +2408,13 @@ static void gov_fade_update(const PrepCtx *c) {
         memset(s_gov_fade, 255, c->n);
         return;
     }
-    const f32 drop_px = cull_px * 0.70f; /* wide hysteresis prevents fade-in -> fade-out bounce */
+    const f32 drop_px = cull_px * 0.60f;            /* wide hysteresis prevents fade-in -> fade-out bounce */
+    const f32 enter_px = cull_px <= 1.5f ? 0.0f : (cull_px * 1.15f + 2.0f);
+    const f32 rejoin_px = cull_px * 1.35f + 6.0f;   /* clear growth required to cut short a drop dwell */
+    const f32 cancel_fo_px = cull_px * 1.40f + 8.0f;
     const OskDrawItem *items = c->list->items;
     u32 fades_now = 0, drops_now = 0;
+    enum { GOV_LOCK_FRAMES = 90u, GOV_DROP_DWELL = 90u };
 
     for (u32 i = 0; i < c->n; i++) {
         s_gov_drop[i] = 0;
@@ -2344,14 +2427,75 @@ static void gov_fade_update(const PrepCtx *c) {
             if (s_rpx[i] < cull_px) { s_gov_drop[i] = 1; drops_now++; }
             continue;
         }
-        const u32 key = osk_meshlod_key(it->world, it->mesh);
+        /* Key per (world, mesh, submesh): opaque and alpha-test submeshes of the same rock/tree have different tier_w
+         * screen weights and must never fight over a shared GovVisSlot (which caused an 18-frame fade-out/in strobe). */
+        const u32 key = osk_meshlod_key(it->world, it->mesh) ^ ((u32)(it->submesh + 1u) * 0x9E3779B1u);
         int match = 0;
         GovVisSlot *v = gov_vis_find(key, &match);
         const int same_frame = match && (v->last_seen == fnow);
-        const int was_vis = match && (v->last_seen + 1u >= fnow);
-        /* Lock visible while actively fading in (or for 12 frames after) so it NEVER fades in then back out! */
-        const int fade_locked = was_vis && v->appear_frame && (fnow - v->appear_frame < GOV_FADE_FRAMES + 12u);
+        const int was_vis = match && v->last_seen && (v->last_seen + 1u >= fnow);
+        const int recently_vis = match && !v->last_drop && v->last_seen && (fnow - v->last_seen <= 45u);
+        if (match && (v->appear_frame & GOV_FO_BIT)) { /* fading out after a governor drop */
+            const u32 start = v->appear_frame & ~GOV_FO_BIT;
+            const u32 age = fnow - start;
+            if (!same_frame && s_rpx[i] >= cancel_fo_px) {
+                /* Clearly back inside range: reverse smoothly into a fade-in from the current opacity instead of snapping. */
+                const f32 cur_k = age >= GOV_FADE_OUT_FRAMES ? 0.0f
+                                  : 1.0f - (f32)(age + 1u) / (f32)(GOV_FADE_OUT_FRAMES + 1u);
+                const u32 in_age = (u32)(cur_k * (f32)GOV_FADE_FRAMES);
+                v->appear_frame = fnow > in_age ? fnow - in_age : 1u;
+                v->last_seen = fnow;
+                if (in_age < GOV_FADE_FRAMES) {
+                    const f32 t = (f32)(in_age + 1u) / (f32)(GOV_FADE_FRAMES + 1u);
+                    const f32 k = 1.0f - (1.0f - t) * (1.0f - t);
+                    u32 a = (u32)(k * 253.0f + 1.5f);
+                    s_gov_fade[i] = (u8)(a < 1u ? 1u : a > 254u ? 254u : a);
+                    fades_now++;
+                }
+                continue;
+            }
+            if (age >= GOV_FADE_OUT_FRAMES) { /* dissolved: dropped from now on */
+                s_gov_drop[i] = 1;
+                drops_now++;
+                if (!same_frame) {
+                    v->appear_frame = 0;
+                    v->last_drop = fnow;
+                    v->last_seen = 0;
+                }
+                continue;
+            }
+            const f32 k = 1.0f - (f32)(age + 1u) / (f32)(GOV_FADE_OUT_FRAMES + 1u);
+            u32 a = (u32)(k * 253.0f + 1.5f);
+            s_gov_fade[i] = (u8)(a < 1u ? 1u : a > 254u ? 254u : a);
+            fades_now++;
+            if (!same_frame) v->last_seen = fnow;
+            continue;
+        }
+        /* Once dropped by the governor, stay dropped until clearly above cull_px (wide hysteresis + 1.5 s dwell).
+         * Prevents closed-loop budget jitter or punch-through fade cost from bouncing distant rocks on/off/on/off. */
+        if (!was_vis && match && v->last_drop) {
+            const f32 need_px = (fnow - v->last_drop < GOV_DROP_DWELL) ? rejoin_px : enter_px;
+            if (s_rpx[i] < need_px) {
+                s_gov_drop[i] = 1;
+                drops_now++;
+                continue;
+            }
+        }
+        /* Lock visible while actively fading in AND for GOV_LOCK_FRAMES (1.5 s) after so it NEVER fades in then out! */
+        const int fade_locked = was_vis && v->appear_frame && (fnow - v->appear_frame < GOV_FADE_FRAMES + GOV_LOCK_FRAMES);
         const f32 thr = was_vis ? drop_px : cull_px;
+        if (!same_frame && !fade_locked && s_rpx[i] < thr && was_vis && !in_grace && s_rpx[i] <= 110.0f) {
+            const GfxMeshObj *m = s_mesh_of[i];
+            if (!(m && m->sphere[3] > 420.0f)) { /* was on screen: dissolve out instead of popping */
+                v->appear_frame = GOV_FO_BIT | fnow;
+                v->last_seen = fnow;
+                const f32 k = 1.0f - 1.0f / (f32)(GOV_FADE_OUT_FRAMES + 1u);
+                u32 a = (u32)(k * 253.0f + 1.5f);
+                s_gov_fade[i] = (u8)(a < 1u ? 1u : a > 254u ? 254u : a);
+                fades_now++;
+                continue;
+            }
+        }
         if (!same_frame && !fade_locked && s_rpx[i] < thr) {
             s_gov_drop[i] = 1;
             drops_now++;
@@ -2365,12 +2509,12 @@ static void gov_fade_update(const PrepCtx *c) {
         }
         if (!same_frame) {
             if (!was_vis) {
-                /* IGN-fade small/medium objects that were governor-dropped OR entered near the governor threshold
-                 * (catches fast-flyover arrivals in 16k-slot 4-way LRU cache without touching large roads/buildings!). */
+                /* IGN-fade only objects that were genuinely governor-dropped or newly arrived near the horizon.
+                 * Never restart fade-in after a brief occlusion/frustum gap (recently_vis && !last_drop). */
                 const GfxMeshObj *m = s_mesh_of[i];
                 const int is_large = (m && m->sphere[3] > 420.0f) || (s_rpx[i] > 110.0f);
-                const int was_dropped = match && v->last_drop && (v->last_drop + 4u >= fnow);
-                const int near_edge = (cull_px > 2.0f && s_rpx[i] <= cull_px * 1.85f + 8.0f);
+                const int was_dropped = match && v->last_drop != 0;
+                const int near_edge = !recently_vis && (cull_px > 2.0f && s_rpx[i] <= cull_px * 1.35f + 6.0f);
                 v->key = key;
                 v->appear_frame = (!in_grace && !is_large && (was_dropped || near_edge)) ? fnow : 0u;
                 v->last_drop = 0;
@@ -2387,13 +2531,14 @@ static void gov_fade_update(const PrepCtx *c) {
                 if (a > 254u) a = 254u;
                 s_gov_fade[i] = (u8)a;
                 fades_now++;
-            } else {
+            } else if (age >= GOV_FADE_FRAMES + GOV_LOCK_FRAMES) {
+                /* Keep appear_frame nonzero through the lock window so fade_locked actually holds for GOV_LOCK_FRAMES! */
                 v->appear_frame = 0;
             }
         }
     }
     s_gov_active_fades = fades_now;
-    if (drops_now) s_gov_drop_until = fnow + 4u;
+    if (drops_now) s_gov_drop_until = fnow + GOV_DROP_DWELL + 30u;
 }
 
 /* Serial prep (the pre-T-CPU60 loop order): returns the kept count, *nblk = blocks built, *ncskin = CPU-skin jobs. */
@@ -2510,6 +2655,16 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     if (!g_gfx.in_scene || !list || !list->count) return;
     u64 t0 = gfx_time_us();
     OskRenderStats *st = &g_gfx.stats_building;
+    s_fp_lo = s_fp_hi = NULL;
+    if (s_fp_list == list && s_fp_count && s_fp_first < list->count) {
+        s_fp_lo = list->items + s_fp_first;
+        s_fp_hi = list->items + (s_fp_first + s_fp_count < list->count ? s_fp_first + s_fp_count : list->count);
+    }
+    { /* decal lifetimes follow the view's clock */
+        static f32 s_decal_t = -1.0f;
+        if (s_decal_t >= 0.0f) osk_gfx_decal_update(view->time_seconds - s_decal_t);
+        s_decal_t = view->time_seconds;
+    }
     u32 n = list->count < GFX_MAX_DRAWS ? list->count : GFX_MAX_DRAWS;
     u32 npl = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     int pl_framewide = (g_gfx.dbg & OSK_GFX_DBG_PL_FRAMEWIDE) != 0;
@@ -3180,6 +3335,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     }
     draw_shadows(shadow);
     if (!sky_done && frame_ub) draw_sky(view, frame_ub);
+    if (frame_ub) draw_weather(view, frame_ub);
+    if (s_fp_vp) gfx_viewport_depth(1.0f), s_fp_vp = 0;
+    s_fp_lo = s_fp_hi = NULL;
+    s_fp_list = NULL;
     g_gfx_extra_building.draw_us += (u32)(gfx_time_us() - t_draw);
     st->visible_objects += n_all;
     st->cpu_submit_ms += (float)(gfx_time_us() - t0) / 1000.0f;

@@ -36,6 +36,13 @@ typedef struct OskAppConfig {
 
 #define OSK_APP_SKY_CLOUDS 32 /* = OSK_ENV_MAX_CLOUDS */
 
+typedef struct OskAppDecal {
+    f32 pos[3], normal[3];
+    f32 size, angle;
+    f32 color[4];
+    f32 life;
+} OskAppDecal;
+
 typedef struct OskAppFrame {
     OskFrameView view;
     OskDrawList draws;         /* frame-allocator memory: valid until the next osk_app_frame */
@@ -66,6 +73,13 @@ typedef struct OskAppFrame {
     u32 sky_cloud_count;
     OskSkyCloudDraw sky_clouds[OSK_APP_SKY_CLOUDS];
     OskSkyNightDraw sky_night; /* stars and moons (osk_gfx_set_sky_night); all zero by day, indoors, without stars.osk */
+    /* Weather / precipitation / grass wind forwarded to osk_gfx_set_weather */
+    f32 weather_wind_dir[2], weather_wind_speed, weather_rain, weather_snow, weather_cover;
+    /* 1st-person depth-isolated draw range inside draws (osk_gfx_set_first_person) */
+    u32 fp_first, fp_count;
+    /* Per-frame dynamic decal commands forwarded to osk_gfx_decal_* */
+    u8 decal_clear, decal_add_count;
+    OskAppDecal decal_adds[8];
 } OskAppFrame;
 
 enum {
@@ -181,6 +195,7 @@ void osk_app_shutdown(void);
  * no input reaches the player/camera/doors, env clock, weather, actors and door fades get dt 0, quests/scripts do
  * not run. Play time only accumulates while unpaused. */
 void osk_app_pause(int paused);
+void osk_app_menu_tick(f32 real_dt); /* advances WaitMenuMode script timers while an interactive UI menu is open */
 int osk_app_is_paused(void);
 u64 osk_app_playtime_ms(void);
 /* Extra chunks (e.g. UI map discoveries) appended after the app's PLYR/LOCN/ENVT/QUST chunks. */
@@ -202,8 +217,15 @@ typedef struct OskAppOptions {
     int difficulty;    /* 0..5, 2 = adept */
     int crosshair, floating_markers;
     f32 hud_scale, subtitle_scale; /* issue #4: 1 = the original's size (0 = 1) */
+    int autosave_rest, autosave_wait, autosave_travel, autosave_character;
+    f32 fade_actor, fade_item, fade_object;
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
+u32 osk_app_dragon_souls(void);
+int osk_app_overencumbered(void);
+u32 osk_app_player_race(void);
+int osk_app_player_in_faction(u32 faction);
+f32 osk_app_player_get_av(int av);
 /* G1: player combat + HUD. The HUD list (screen-space rects + text, engine/hud) for this frame; NULL before init. */
 struct OskHudList;
 const struct OskHudList *osk_app_hud(void);

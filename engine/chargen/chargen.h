@@ -93,6 +93,29 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *p, u32 *size, u32 *
 
 const OskCgPart *osk_cg_part_find(u32 form);
 
+/* Racial gameplay stats of a playable race (the game's racial rules; values marked [ASSUMED] in chargen.c are not
+ * verified against the game data, which chargen.osk does not carry). Skill bonuses: +10 to one skill, +5 to five. */
+#define OSK_CG_RACE_SKILLS 6
+typedef struct OskCgRaceStats {
+    f32 height[2];            /* model scale, male / female */
+    f32 health, magicka, stamina; /* starting base values (racial bonuses included: High Elf +50 magicka) */
+    f32 magicka_bonus;        /* the racial part of `magicka` */
+    f32 unarmed_damage;       /* hand-to-hand base damage (Khajiit claws included) */
+    f32 unarmed_reach;        /* units */
+    f32 resist_fire, resist_frost, resist_shock, resist_magic, resist_poison, resist_disease; /* percent */
+    u8 water_breathing, night_eye, claws, pad;
+    const char *power;        /* the racial greater power (once a day) */
+    const char *abilities[3]; /* constant racial abilities, NULL-terminated */
+    const char *spells[2];    /* starting spells (every race: Flames, Healing) */
+    struct { const char *skill; s8 bonus; } skills[OSK_CG_RACE_SKILLS];
+} OskCgRaceStats;
+/* By RACE form (chargen.osk loaded; vampire variants map to their race) or by race EDID ("NordRace", "HighElfRace",
+ * "NordRaceVampire"). Returns 0 (and the human defaults in *out) for a race it does not know. */
+int osk_chargen_race_stats(u32 race_form, OskCgRaceStats *out);
+int osk_chargen_race_stats_edid(const char *edid, OskCgRaceStats *out);
+/* Tests: NPC_ NAM9 entry i -> RaceSex menu slider (-1 none) and the sign the preset value is multiplied by. */
+int osk_cg_nam9_map(u32 i, int *slider, int *sign);
+
 /* Save chunk payload (fixed size, little endian): the look as-is. */
 #define OSK_CG_SAVE_CHUNK OSK_FOURCC('C', 'H', 'G', 'N')
 

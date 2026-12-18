@@ -4,6 +4,7 @@
 //            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize] [--lip]
 // --lip (issue 4): FaceGen shapes get jaw bones from their head part's expression .tri (HDPT NAM0 1, read
 //       from Skyrim.esm / Update.esm in --data): the runtime opens it while the actor speaks (osk/skin.h).
+#include "plugin_list.h"
 #include "bsa.h"
 #include "esm_reader.h"
 #include "pak_read.h"
@@ -214,7 +215,7 @@ int main(int argc, char **argv) {
     std::mutex tri_mu;
     if (lip) {
         LoadOrder lo;
-        for (const char *p : {"Skyrim.esm", "Update.esm"}) {
+        for (const std::string &p : osk::esm::default_plugins(data)) {  // OSKC_PLUGINS or Skyrim + Update
             std::string fp = data + "/" + p;
             if (file_exists(fp) && !lo.add_file(fp, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
         }

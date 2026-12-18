@@ -4,6 +4,7 @@
 //   osk-script dumpall --data <dir> <outdir>               disassemble every script into <outdir>/<name>.txt
 //   osk-script convert --data <dir> [--out scripts.osk]       compile all scripts (+ ESM VMAD bindings) into a pak,
 //                                                           write scripts_report.txt next to it
+#include "plugin_list.h"
 #include "bsa.h"
 #include "pex.h"
 #include "script_compile.h"
@@ -217,7 +218,7 @@ static int cmd_convert() {
     {
         std::string e2;
         bool ok = true;
-        for (const char *pl : {"Skyrim.esm", "Update.esm"})
+        for (const std::string &pl : osk::esm::default_plugins(g_data))  // OSKC_PLUGINS or Skyrim + Update
             if (!lo.add_file(g_data + "/" + pl, &e2)) { std::fprintf(stderr, "esm: %s\n", e2.c_str()); ok = false; }
         if (ok && lo.build(&e2)) {
             bind = script::build_bindings(lo, c, vs);

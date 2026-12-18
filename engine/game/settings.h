@@ -65,7 +65,21 @@ typedef struct OskGameSettings {
     u32 btn_zoom_in, btn_zoom_out, btn_free_up, btn_free_down, btn_free_fast;
     u32 btn_attack, btn_block, btn_ready; /* G1 combat: R, L, square (the Vita app also moves sprint to circle and the
                                              view toggle to d-pad left, see main_vita.c) */
+    /* Extended Skyrim LE parity settings */
+    f32 fall_gravity_mult;    /* GMST fInAirFallingCharGravityMult (1.35) */
+    f32 breath_max;           /* underwater breath seconds before drowning (default 20 s) */
+    f32 drown_dps;            /* HP/s lost once underwater breath hits 0 (default 15 HP/s) */
+    f32 fov_1st_4_3;          /* optional separate 1st-person 4:3 horizontal FOV (0 => inherit fov_4_3) */
+    f32 vanity_delay;         /* idle seconds before vanity orbit camera starts (INI fAutoVanityModeDelay 120 s) */
+    f32 vanity_speed;         /* vanity orbit angular speed rad/s (default 0.25) */
+    u32 btn_shout;            /* dedicated Shout/Power bit (0x0800 = Vita rear top-right / DS4 R2) */
 } OskGameSettings;
+
+/* Extended Vita rear-touchpad / PSTV DS4 button bits (non-overlapping with OSK_BTN_* 0x0001..0x8000): */
+#define OSK_BTN_EXT_L3 0x0002u /* rear bottom-left / DS4 L3 (Sneak) */
+#define OSK_BTN_EXT_R3 0x0004u /* rear bottom-right / DS4 R3 (View toggle) */
+#define OSK_BTN_EXT_L2 0x0400u /* rear top-left / DS4 L2 (Sprint) */
+#define OSK_BTN_EXT_R2 0x0800u /* rear top-right / DS4 R2 (Shout / Power) */
 
 void osk_game_settings_defaults(OskGameSettings *s);
 /* Apply a converted float GMST by editor id. Returns 1 if the name is used by the game module. */

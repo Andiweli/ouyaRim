@@ -12,6 +12,7 @@
 // is opened READ-ONLY to veto refs that can change at runtime: only STAT and non-harvestable TREE bases (no PFIG),
 // no scripts (VMAD on ref or base), no enable parent (XESP). Without --data only the OskCellRef flags are used.
 // The output is written to <out>.tmp and renamed into place when complete.
+#include "plugin_list.h"
 #include "batch_build.h"
 #include "esm_reader.h"
 #include "pak_read.h"
@@ -97,6 +98,7 @@ int main(int argc, char **argv) {
     if (!data_dir.empty()) {
         size_t p = 0;
         bool ok = true;
+        plugins = osk::esm::resolve_plugins_or_die(data_dir, plugins);  // auto / @plugins.txt / masters first
         while (p <= plugins.size() && ok) {
             size_t c = plugins.find(',', p);
             if (c == std::string::npos) c = plugins.size();

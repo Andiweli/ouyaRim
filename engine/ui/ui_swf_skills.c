@@ -27,8 +27,8 @@ static const u8 k_ring[SKILLS] = {17, 4, 5, 3, 1, 0, 2, 6, 9, 8, 7, 11, 10, 15, 
 
 typedef struct Node {
     u32 perk[MAX_RANKS];
-    u8 ranks, owned, open, pad; /* open: the next rank's requirements are met */
-    f32 right, out, up;         /* up: grid units */
+    u8 ranks, owned, next, open; /* next: first unowned rank (0..ranks); open: next rank's requirements are met */
+    f32 right, out, up;          /* up: grid units */
 } Node;
 typedef struct Tree {
     Node n[MAX_NODES];
@@ -45,6 +45,7 @@ static struct {
     f32 r, o, u; /* the star the camera is at */
     u32 rev;
     u32 ask;    /* the perk of the open question */
+    int (*take_fn)(u32 perk); /* captured when opening confirmation box (safe across frames) */
     int shown;  /* names are up */
 } V;
 
@@ -113,42 +114,27 @@ static void sky_close(void) {
 }
 
 /* ---- perks ---- */
-static f32 skill_base(int av) {
-    const OskPlayerSkills *s = W.ctx->skills;
-    return s && osk_av_is_skill(av) ? osk_skills_base(s, av - OSK_AV_FIRST_SKILL) : 15.f;
+static int owned(u32 perk) { return W.ctx && W.ctx->has_perk && W.ctx->has_perk(perk); }
+static void skill_display_name(int k, char *out, size_t cap) {
+    OskRecTree row;
+    out[0] = 0;
+    if (ui_row("PTRE", 0x44Cu + (u32)k, &row, sizeof row) && row.name) ui_stru(row.name, out, cap);
+    if (!out[0] && k >= 0 && k < SKILLS) snprintf(out, cap, "%s", osk_av_skill_display[k]);
 }
-static int owned(u32 perk) { return W.ctx->has_perk && W.ctx->has_perk(perk); }
-/* The conditions of a perk: the skill it needs and whether the player may take it. */
-static int perk_open(u32 perk, f32 *need) {
-    OskRecPerk p;
-    u32 c[16][OSK_REC_COND_U32];
-    *need = 0;
-    if (!ui_row("PERK", perk, &p, sizeof p)) return 0;
-    const u32 n = osk_rec_lookup_list(ui_tab("PERK"), p.conds, OSK_REC_COND_U32, c[0], 16);
-    int ok = 1, any = 0;
-    for (u32 i = 0; i < n; i++) {
-        f32 v, want;
-        memcpy(&want, &c[i][1], 4);
-        switch (c[i][2] & 0xffff) {
-        case 277: /* GetBaseActorValue */
-            v = skill_base((int)c[i][3]);
-            if (want > *need) *need = want;
-            break;
-        case 448: v = (f32)owned(c[i][3]); break; /* HasPerk */
-        default: v = want; break;
-        }
-        static const int lt[] = {0, 1, 0, 0, 1, 1}, eq[] = {1, 0, 0, 1, 0, 1}, gt[] = {0, 1, 1, 1, 0, 0};
-        const u32 op = (c[i][0] & 0xff) >> 5 < 6 ? (c[i][0] & 0xff) >> 5 : 0;
-        any |= v < want ? lt[op] : v > want ? gt[op] : eq[op];
-        if (!(c[i][0] & 1) || i + 1 == n) ok &= any, any = 0; /* the end of a row of ORs */
-    }
-    return ok;
+/* The conditions of a perk: the skill and prerequisite perk it needs, and whether the player may take it. */
+static int perk_open(u32 perk, f32 *need, u32 *need_perk) {
+    const int r = ui_perk_check(perk, W.ctx ? W.ctx->skills : NULL, W.ctx ? W.ctx->has_perk : NULL, need, need_perk);
+    return r > 0;
 }
 static void node_state(Node *n) {
     f32 need;
     n->owned = 0;
-    while (n->owned < n->ranks && owned(n->perk[n->owned])) n->owned++;
-    n->open = (u8)(n->owned < n->ranks && perk_open(n->perk[n->owned], &need));
+    n->next = n->ranks;
+    for (u8 r = 0; r < n->ranks; r++) {
+        if (owned(n->perk[r])) n->owned++;
+        else if (n->next == n->ranks) n->next = r;
+    }
+    n->open = (u8)(n->next < n->ranks && perk_open(n->perk[n->next], &need, NULL));
 }
 static void load_trees(void) {
     const OskRecLookup *t = ui_tab("PTRE");
@@ -179,7 +165,8 @@ static void load_trees(void) {
         }
         for (u32 i = 1; i < q->nn; i++)
             if (q->n[i].up < q->n[q->first].up) q->first = i;
-        for (u32 i = 0; i < q->nn; i++) q->n[i].right = (0.5f * (lo + hi) - q->n[i].right) * 4.95f;
+        const f32 mid = 0.5f * (lo + hi);
+        for (u32 i = 0; i < q->nn; i++) q->n[i].right = (mid - q->n[i].right) * 4.95f;
         for (u32 i = 0; i < nl; i++) {
             u32 a = MAX_NODES, b = MAX_NODES;
             for (u32 j = 0; j < q->nn; j++) {
@@ -216,11 +203,13 @@ static void refresh_ring(void) {
     for (int i = 0; i < SKILLS; i++) {
         const int k = k_ring[i];
         const f32 v = s ? osk_skills_value(s, k) : 15.f, b = s ? osk_skills_base(s, k) : 15.f;
+        char sname[64];
+        skill_display_name(k, sname, sizeof sname);
         swf_push(W.p, list, swf_num(floorf(v)));
-        swf_push(W.p, list, swfm_str(osk_av_skill_display[k]));
+        swf_push(W.p, list, swfm_str(sname));
         swf_push(W.p, list, swf_num(s ? 100.0 * (double)osk_skills_progress(s, k) : 0));
         swf_push(W.p, list, swfm_str(v > b ? "#189515" : v < b ? "#FF0000" : "#FFFFFF"));
-        swf_push(W.p, list, swf_num(0));
+        swf_push(W.p, list, swf_num(s ? s->legendary[k] : 0));
     }
     swf_set(W.p, swf_path(W.p, "_global.StatsMenu"), "SkillStatsA", list);
     swf_delegate(W.p, "UpdateSkillList", 0, NULL);
@@ -232,25 +221,47 @@ static Node *selected(void) {
 static void card(void) {
     const int k = k_ring[V.at];
     const OskPlayerSkills *s = W.ctx->skills;
+    const f32 base = s ? osk_skills_base(s, k) : 15.f;
     const int level = (int)floorf(s ? osk_skills_value(s, k) : 15.f);
-    char desc[600] = "", name[96] = "", req[200] = "", skill[200];
+    char desc[600] = "", name[128] = "", req[200] = "", skill[200], sname[64];
+    skill_display_name(k, sname, sizeof sname);
     const Node *n = selected();
-    snprintf(skill, sizeof skill, "%s", osk_av_skill_display[k]);
+    snprintf(skill, sizeof skill, "%s", sname);
     if (n) {
         OskRecPerk p;
-        f32 need;
-        const u32 form = n->perk[n->owned < n->ranks ? n->owned : n->ranks - 1];
-        perk_open(form, &need);
-        if (ui_row("PERK", form, &p, sizeof p)) ui_stru(p.desc, desc, sizeof desc), ui_stru(p.name, name, sizeof name);
-        snprintf(skill, sizeof skill, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%d</font>", osk_av_skill_display[k], level);
-        if (need > 0) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+        f32 need = 0.f;
+        u32 need_perk = 0u;
+        const int maxed = n->next >= n->ranks;
+        const u32 form = n->perk[maxed ? n->ranks - 1 : n->next];
+        if (!maxed) perk_open(form, &need, &need_perk);
+        if (ui_row("PERK", form, &p, sizeof p)) {
+            char raw_name[96] = "";
+            ui_stru(p.desc, desc, sizeof desc);
+            ui_stru(p.name, raw_name, sizeof raw_name);
+            if (n->ranks > 1) snprintf(name, sizeof name, "%s (%d/%d)", raw_name, n->owned, n->ranks);
+            else snprintf(name, sizeof name, "%s", raw_name);
+        }
+        snprintf(skill, sizeof skill, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%d</font>", sname, level);
+        if (!maxed) {
+            if (need > 0.f && base < need) {
+                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", (double)need);
+            } else if (need_perk) {
+                OskRecPerk pp;
+                char pn[96] = "";
+                if (ui_row("PERK", need_perk, &pp, sizeof pp)) ui_stru(pp.name, pn, sizeof pn);
+                if (pn[0]) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='22' color='#FF4444'>%s</font>", pn);
+                else if (need > 0.f) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+            } else if (need > 0.f) {
+                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+            }
+        }
     } else {
         OskRecTree row;
         if (ui_row("PTRE", 0x44Cu + (u32)k, &row, sizeof row)) ui_stru(row.desc, desc, sizeof desc);
-        snprintf(name, sizeof name, "%s", osk_av_skill_display[k]);
+        snprintf(name, sizeof name, "%s", sname);
     }
     SwfVal a[8] = {swf_bool(n != NULL), swfm_str(name), swf_num(s ? 100.0 * (double)osk_skills_progress(s, k) : 0), swfm_str(desc),
-                   swfm_str(req), swf_num(level), swfm_str(skill), swf_num(0)};
+                   swfm_str(req), swf_num(level), swfm_str(skill), swf_num(s ? s->legendary[k] : 0)};
     swf_delegate(W.p, "SetDescriptionCard", 8, a);
 }
 static void refresh(void) {
@@ -310,7 +321,7 @@ static int step_to(f32 x, f32 y) {
 }
 static void take(void *user, int button) {
     (void)user;
-    if (button != 0 || !W.ctx || !W.ctx->take_perk || !W.ctx->take_perk(V.ask)) return;
+    if (button != 0 || !V.take_fn || !V.take_fn(V.ask)) return;
     ui_swf_sound("UISkillsPerkSelect2D");
     V.rev = ~0u; /* shown anew */
 }
@@ -321,8 +332,9 @@ static int skills_buttons(u32 pressed) {
     }
     if (!V.perks) {
         const int d = (pressed & OSK_BTN_RIGHT ? 1 : 0) - (pressed & OSK_BTN_LEFT ? 1 : 0);
+        const int wait_lv = W.ctx && W.ctx->level_up && W.ctx->skills && osk_skills_level_waiting(W.ctx->skills);
         if (pressed & OSK_BTN_CIRCLE) swfm_go(OSK_UI_TWEEN);
-        else if (pressed & (OSK_BTN_UP | OSK_BTN_CROSS)) to_perks(1);
+        else if ((pressed & (OSK_BTN_UP | OSK_BTN_CROSS)) && !wait_lv) to_perks(1);
         else if (d) {
             V.at = (V.at + d + SKILLS) % SKILLS;
             card();
@@ -338,14 +350,24 @@ static int skills_buttons(u32 pressed) {
         if (to >= 0) {
             V.sel = to;
             card();
-        } else if (pressed & OSK_BTN_DOWN)
+        } else if (pressed & OSK_BTN_DOWN) {
             to_perks(0);
+        } else if (pressed & (OSK_BTN_LEFT | OSK_BTN_RIGHT)) {
+            const int d = (pressed & OSK_BTN_RIGHT) ? 1 : -1;
+            V.at = (V.at + d + SKILLS) % SKILLS;
+            to_perks(1);
+        }
     }
     const Node *n = selected();
-    if (pressed & OSK_BTN_CROSS && n && n->open && W.ctx->skills && W.ctx->skills->perk_points) {
-        static const char *const b[] = {"Yes", "No"};
-        V.ask = n->perk[n->owned];
-        osk_ui_box("Are you sure you want this perk?", b, 2, take, NULL);
+    if (pressed & OSK_BTN_CROSS) {
+        if (n && n->open && n->next < n->ranks && W.ctx && W.ctx->skills && W.ctx->skills->perk_points) {
+            static const char *const b[] = {"Yes", "No"};
+            V.ask = n->perk[n->next];
+            V.take_fn = W.ctx->take_perk;
+            osk_ui_box("Are you sure you want this perk?", b, 2, take, NULL);
+        } else {
+            ui_swf_sound("UIMenuCancel");
+        }
     }
     return 1;
 }
@@ -500,7 +522,8 @@ static void names(void) {
             if (x < -0.1f || x > 1.1f || y < 0.f || y > 0.8f) continue;
             OskRecPerk r;
             char name[96] = "", html[200];
-            if (ui_row("PERK", n->perk[0], &r, sizeof r)) ui_stru(r.name, name, sizeof name);
+            const u32 disp_form = n->perk[n->next < n->ranks ? n->next : n->ranks - 1];
+            if (ui_row("PERK", disp_form, &r, sizeof r)) ui_stru(r.name, name, sizeof name);
             char of[16] = "";
             if (n->ranks > 1) snprintf(of, sizeof of, " (%d/%d)", n->owned, n->ranks);
             snprintf(html, sizeof html, "<font color='%s'>%s%s</font>", n->open || n->owned ? "#FFFFFF" : "#999999", name, of);
@@ -558,7 +581,15 @@ static void levelup_request(const char *n, SwfVal id, int argc, const SwfVal *ar
     (void)id, (void)argc, (void)argv;
     static const char *const k[] = {"addHealth", "addMagicka", "addStamina"};
     for (int i = 0; i < 3; i++)
-        if (!strcmp(n, k[i])) W.ctx->level_up(i);
+        if (!strcmp(n, k[i])) {
+            if (W.ctx && W.ctx->level_up && W.ctx->level_up(i)) {
+                V.rev = ~0u;
+                if (W.ctx->skills && osk_skills_level_waiting(W.ctx->skills)) {
+                    s_attribute = 1;
+                    levelup_focus();
+                }
+            }
+        }
 }
 static int levelup_buttons(u32 pressed) {
     static const char *const k[] = {"LevelUpMenu_mc.addMagicka", "LevelUpMenu_mc.addHealth", "LevelUpMenu_mc.addStamina"};

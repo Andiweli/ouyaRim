@@ -166,6 +166,15 @@ static const s8 kNam9Slider[OSK_CG_FACE_MORPHS] = {
     OSK_CG_S_BROW_WIDTH,  OSK_CG_S_BROW_FORWARD, OSK_CG_S_MOUTH_HEIGHT, OSK_CG_S_MOUTH_FORWARD, OSK_CG_S_CHIN_WIDTH,
     OSK_CG_S_CHIN_LENGTH, OSK_CG_S_CHIN_FORWARD, OSK_CG_S_EYE_DEPTH, -1};
 static const s8 kNam9Sign[OSK_CG_FACE_MORPHS] = {1, 1, 1, -1, 1, 1, -1, 1, -1, 1, -1, 1, 1, -1, -1, -1, 1, 1, 0};
+/* Consistency: a NAM9 entry with a slider has sign +-1, the unused last one 0 (checked at compile time where possible,
+ * and by tests/actor_race_stats_test.cpp through osk_cg_nam9_map). */
+typedef char osk_cg_nam9_size_check[(sizeof kNam9Sign == OSK_CG_FACE_MORPHS && sizeof kNam9Slider == OSK_CG_FACE_MORPHS) ? 1 : -1];
+int osk_cg_nam9_map(u32 i, int *slider, int *sign) {
+    if (i >= OSK_CG_FACE_MORPHS) return 0;
+    if (slider) *slider = kNam9Slider[i];
+    if (sign) *sign = kNam9Sign[i];
+    return 1;
+}
 
 /* Tint colour sliders -> tint type. */
 static int tint_type_of(u32 s) {
@@ -967,4 +976,89 @@ u32 osk_cg_build(const OskCgLook *l, OskCgBuilt *out) {
              out->count, out->vertices, out->bytes >> 10, out->morphs_applied, morph_us, up_us,
              (unsigned)(osk_time_us() - t0));
     return out->count;
+}
+
+/* ------------------------------------------------------------------ racial stats */
+typedef struct RaceRow {
+    const char *edid;
+    f32 hm, hf, magicka, claws, rfire, rfrost, rmagic, rpoison, rdisease;
+    u8 water, night;
+    const char *power, *ab[3];
+    const char *s10, *s5[5];
+} RaceRow;
+/* Skyrim's racial rules (UESP-documented gameplay facts). Heights [ASSUMED] where not 1.0. */
+static const RaceRow kRaces[] = {
+    {"HighElfRace", 1.10f, 1.10f, 50.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Highborn", {"Magicka +50", NULL, NULL},
+     "Illusion", {"Alteration", "Conjuration", "Destruction", "Enchanting", "Restoration"}},
+    {"ArgonianRace", 1.00f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 1, 0, "Histskin", {"Waterbreathing", "Resist Disease", NULL},
+     "Lockpicking", {"Alteration", "Light Armor", "Pickpocket", "Restoration", "Sneak"}},
+    {"WoodElfRace", 0.88f, 0.88f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 50.f, 0, 0, "Command Animal", {"Resist Poison", "Resist Disease", NULL},
+     "Archery", {"Alchemy", "Light Armor", "Lockpicking", "Pickpocket", "Sneak"}},
+    {"BretonRace", 1.00f, 0.95f, 0.f, 0.f, 0.f, 0.f, 25.f, 0.f, 0.f, 0, 0, "Dragonskin", {"Magic Resistance", NULL, NULL},
+     "Conjuration", {"Alchemy", "Alteration", "Illusion", "Restoration", "Speech"}},
+    {"DarkElfRace", 1.00f, 1.00f, 0.f, 0.f, 50.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Ancestor's Wrath", {"Resist Fire", NULL, NULL},
+     "Destruction", {"Alchemy", "Alteration", "Illusion", "Light Armor", "Sneak"}},
+    {"ImperialRace", 1.00f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Voice of the Emperor", {"Imperial Luck", NULL, NULL},
+     "Restoration", {"Block", "Destruction", "Enchanting", "Heavy Armor", "One-Handed"}},
+    {"KhajiitRace", 1.05f, 0.95f, 0.f, 15.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 1, "Night Eye", {"Claws", NULL, NULL},
+     "Sneak", {"Alchemy", "Archery", "Lockpicking", "One-Handed", "Pickpocket"}},
+    {"NordRace", 1.03f, 1.03f, 0.f, 0.f, 0.f, 50.f, 0.f, 0.f, 0.f, 0, 0, "Battle Cry", {"Resist Frost", NULL, NULL},
+     "Two-Handed", {"Block", "Light Armor", "One-Handed", "Smithing", "Speech"}},
+    {"OrcRace", 1.05f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Berserker Rage", {NULL, NULL, NULL},
+     "Heavy Armor", {"Block", "Enchanting", "One-Handed", "Smithing", "Two-Handed"}},
+    {"RedguardRace", 1.03f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 0.f, 0, 0, "Adrenaline Rush", {"Resist Poison", NULL, NULL},
+     "One-Handed", {"Alteration", "Archery", "Block", "Destruction", "Smithing"}},
+};
+#define CG_BASE_VITAL 100.f    /* health / magicka / stamina at level 1 */
+#define CG_UNARMED_DAMAGE 4.f  /* [ASSUMED] hand-to-hand base damage */
+#define CG_UNARMED_REACH 96.f  /* [ASSUMED] RACE unarmed reach */
+
+static void race_defaults(OskCgRaceStats *o) {
+    memset(o, 0, sizeof *o);
+    o->height[0] = o->height[1] = 1.f;
+    o->health = o->magicka = o->stamina = CG_BASE_VITAL;
+    o->unarmed_damage = CG_UNARMED_DAMAGE;
+    o->unarmed_reach = CG_UNARMED_REACH;
+    o->spells[0] = "Flames";
+    o->spells[1] = "Healing";
+}
+/* Editor ids compare without case (as the game's do). */
+static int prefix_nocase(const char *s, const char *p, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char a = s[i], b = p[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b || !a) return 0;
+    }
+    return 1;
+}
+int osk_chargen_race_stats_edid(const char *edid, OskCgRaceStats *o) {
+    if (!o) return 0;
+    race_defaults(o);
+    if (!edid) return 0;
+    for (u32 i = 0; i < sizeof kRaces / sizeof kRaces[0]; i++) {
+        const RaceRow *r = &kRaces[i];
+        const size_t n = strlen(r->edid);
+        /* "NordRace", "NordRaceVampire" (and any other suffix of the same race) */
+        if (!prefix_nocase(edid, r->edid, n)) continue;
+        o->height[0] = r->hm, o->height[1] = r->hf;
+        o->magicka_bonus = r->magicka;
+        o->magicka = CG_BASE_VITAL + r->magicka;
+        o->unarmed_damage = CG_UNARMED_DAMAGE + r->claws;
+        o->claws = r->claws > 0.f;
+        o->resist_fire = r->rfire, o->resist_frost = r->rfrost, o->resist_magic = r->rmagic;
+        o->resist_poison = r->rpoison, o->resist_disease = r->rdisease;
+        o->water_breathing = r->water, o->night_eye = r->night;
+        o->power = r->power;
+        for (int k = 0; k < 3; k++) o->abilities[k] = r->ab[k];
+        o->skills[0].skill = r->s10, o->skills[0].bonus = 10;
+        for (int k = 0; k < 5; k++) o->skills[1 + k].skill = r->s5[k], o->skills[1 + k].bonus = 5;
+        return 1;
+    }
+    return 0;
+}
+int osk_chargen_race_stats(u32 race_form, OskCgRaceStats *o) {
+    const int ri = race_form ? osk_cg_race_find(race_form) : -1;
+    const OskCgRace *r = ri >= 0 ? osk_cg_race((u32)ri) : NULL;
+    return osk_chargen_race_stats_edid(r ? osk_cg_str(r->edid) : NULL, o);
 }

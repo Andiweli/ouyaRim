@@ -187,6 +187,16 @@ OskResult osk_script_resume(OskScriptVM *vm, u32 stack, OskScriptValue ret);
 /* From inside a native: suspend the calling stack for `seconds` of VM time; return its result. */
 int osk_script_call_wait(OskScriptCall *call, f32 seconds);
 int osk_script_stack_alive(const OskScriptVM *vm, u32 stack);
+/* Real clock: advances with osk_script_run's dt and, while the game is paused in a menu (osk_script_run not called or
+ * called with dt 0), with osk_script_tick_real. Utility.WaitMenuMode and GetCurrentRealTime use it. */
+void osk_script_tick_real(OskScriptVM *vm, f32 dt);
+double osk_script_real_time(const OskScriptVM *vm);
+/* Utility.IsInMenuMode */
+void osk_script_set_menu_mode(OskScriptVM *vm, int on);
+int osk_script_menu_mode(const OskScriptVM *vm);
+/* Utility.RandomInt / RandomFloat state (saved with the VM; seeded at create, or from OSK_SCRIPT_SEED) */
+void osk_script_seed(OskScriptVM *vm, u32 seed);
+u32 osk_script_rng_state(const OskScriptVM *vm);
 double osk_script_time(const OskScriptVM *vm);
 /* T-QUEST2: game clock (hours) for RegisterFor(Single)UpdateGameTime timers; the quest system sets it every update.
  * next_game_timer: the earliest pending game-time timer (game hours), -1 = none (a player "waits" until then). */

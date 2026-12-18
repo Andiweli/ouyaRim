@@ -16,6 +16,15 @@
 static inline u32 dead0_hash(u32 form) { return ((form * 0x9E3779B1u) >> 19) & 8191u; } /* T-QUEST4: dead0_bits */
 static void stop_clear_step(OskQuestSys *qs, f32 dt); /* T-QUEST8 */
 static void clear_fills(OskQuestSys *qs, u32 qi);
+static int osk_name_ieq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        char x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
 static size_t align16(size_t v) { return (v + 15) & ~(size_t)15; }
 static u32 pow2_at_least(u32 v, u32 def) {
     if (!v) v = def;
@@ -262,26 +271,86 @@ int osk_q_ref_dead(OskQuestSys *qs, u32 form) {
     return l && (l->flags & OSK_REFL_ACTOR) && (l->flags & OSK_REFL_STARTS_DEAD);
 }
 
-u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create) {
-    u64 key = ((u64)kind << 60) ^ ((u64)a << 28) ^ (u64)b ^ ((u64)b << 32);
-    if (!key) key = 1;
+static u32 kv_hash(u32 kind, u32 a, u32 b) { return hash32(a ^ hash32(b ^ hash32(kind * 0x9E3779B9u))); }
+static u32 kv_slot_hash(const KvSlot *s) {
+    return s->kind == KV_LEGACY ? hash32(s->a ^ hash32(s->b)) : kv_hash(s->kind, s->a, s->b);
+}
+
+/* Removes slot i (linear probing: the probe chain behind it moves up, so no tombstones are needed). */
+static void kv_remove_at(OskQuestSys *qs, u32 i) {
     u32 m = qs->kv_cap - 1;
-    for (u32 i = hash32((u32)key ^ hash32((u32)(key >> 32))) & m, n = 0; n < qs->kv_cap; i = (i + 1) & m, n++) {
+    if (qs->kv[i].kind == KV_LEGACY && qs->kv_legacy) qs->kv_legacy--;
+    memset(&qs->kv[i], 0, sizeof qs->kv[i]);
+    qs->kv_used--;
+    for (u32 j = (i + 1) & m; qs->kv[j].kind; j = (j + 1) & m) {
+        u32 h = kv_slot_hash(&qs->kv[j]) & m;
+        /* the slot at j may move to the hole at i when its home h is not cyclically within (i, j] */
+        int stay = i <= j ? (i < h && h <= j) : (i < h || h <= j);
+        if (stay) continue;
+        qs->kv[i] = qs->kv[j];
+        memset(&qs->kv[j], 0, sizeof qs->kv[j]);
+        i = j;
+    }
+}
+
+static KvSlot *kv_insert_raw(OskQuestSys *qs, const KvSlot *src) {
+    u32 m = qs->kv_cap - 1;
+    for (u32 j = kv_slot_hash(src) & m, n = 0; n < qs->kv_cap; j = (j + 1) & m, n++)
+        if (!qs->kv[j].kind) {
+            qs->kv[j] = *src;
+            qs->kv_used++;
+            if (src->kind == KV_LEGACY) qs->kv_legacy++;
+            return &qs->kv[j];
+        }
+    return NULL;
+}
+
+/* A version 1 save's slot of this key (packed u64 key), taken out of the table: 1 = found (*val set). */
+static int kv_take_legacy(OskQuestSys *qs, u32 kind, u32 a, u32 b, u32 *val) {
+    u64 key = osk_q_kv_legacy_key(kind, a, b);
+    u32 lo = (u32)key, hi = (u32)(key >> 32), m = qs->kv_cap - 1;
+    for (u32 i = hash32(lo ^ hash32(hi)) & m, n = 0; n < qs->kv_cap && qs->kv[i].kind; i = (i + 1) & m, n++) {
         KvSlot *s = &qs->kv[i];
-        if (s->key == key) return &s->val;
-        if (!s->key) {
-            if (!create) return NULL;
+        if (s->kind == KV_LEGACY && s->a == lo && s->b == hi) {
+            *val = s->val;
+            kv_remove_at(qs, i);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create) {
+    if (!kind || kind >= KV_LEGACY) return NULL;
+    u32 m = qs->kv_cap - 1;
+    for (u32 i = kv_hash(kind, a, b) & m, n = 0; n < qs->kv_cap; i = (i + 1) & m, n++) {
+        KvSlot *s = &qs->kv[i];
+        if (s->kind == kind && s->a == a && s->b == b) return &s->val;
+        if (!s->kind) {
+            u32 old = 0;
+            int had = qs->kv_legacy && kv_take_legacy(qs, kind, a, b, &old);
+            if (!create && !had) return NULL;
             if (qs->kv_used * 4 >= qs->kv_cap * 3) {
                 OSK_LOGW("quest: value table full (%u)", qs->kv_used);
                 return NULL;
             }
-            s->key = key;
-            s->val = 0;
-            qs->kv_used++;
-            return &s->val;
+            KvSlot ns;
+            memset(&ns, 0, sizeof ns);
+            ns.kind = (u16)kind, ns.a = a, ns.b = b, ns.val = old;
+            KvSlot *d = had ? kv_insert_raw(qs, &ns) : s; /* the removal may have moved the chain */
+            if (!had) { *s = ns; qs->kv_used++; }
+            return d ? &d->val : NULL;
         }
     }
     return NULL;
+}
+
+void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b) {
+    if (!kind || kind >= KV_LEGACY) return;
+    u32 m = qs->kv_cap - 1, v;
+    for (u32 i = kv_hash(kind, a, b) & m, n = 0; n < qs->kv_cap && qs->kv[i].kind; i = (i + 1) & m, n++)
+        if (qs->kv[i].kind == kind && qs->kv[i].a == a && qs->kv[i].b == b) { kv_remove_at(qs, i); break; }
+    if (qs->kv_legacy) kv_take_legacy(qs, kind, a, b, &v);
 }
 
 u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
@@ -530,8 +599,16 @@ void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 
     qs->player_cell = interior_cell;
 }
 
+u64 osk_quest_sys_menu_update(OskQuestSys *qs, f32 real_dt, u32 budget_us) {
+    if (!qs) return 0;
+    osk_script_set_menu_mode(qs->vm, 1);
+    osk_script_tick_real(qs->vm, real_dt); /* Utility.WaitMenuMode threads wake; Utility.Wait ones stay put (dt 0) */
+    return osk_script_run(qs->vm, 0.f, budget_us, 0);
+}
+
 u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     u64 t0 = osk_time_us();
+    if (dt > 0) osk_script_set_menu_mode(qs->vm, 0);
     if (!qs->clock_external) qs->game_days += (double)dt * qs->cfg.timescale / 86400.0; /* else the game's clock (sync_clock) */
     qs->fx_clock += dt; /* T-QUEST6: real seconds (recent magic effects) */
     if (qs->nstop_clear) stop_clear_step(qs, dt);
@@ -542,6 +619,7 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     osk_q_start_jobs_run(qs);
     u64 t2 = osk_time_us();
     osk_q_slides_step(qs, dt);
+    osk_q_more_step(qs, dt);
     osk_q_los_step(qs, dt);
     osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
     u64 t3 = osk_time_us();
@@ -672,9 +750,11 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                 case OSK_QFILL_LOC_ALIAS_REF:
                     f = lctn_ref_of_type(qs, osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref), q, &a[i]);
                     break;
-                case OSK_QFILL_LOC_OF_ALIAS: {
-                    const OskRecRefLoc *l = osk_q_refl(qs, osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref));
+                case OSK_QFILL_LOC_OF_ALIAS: { /* its persistent location, else where it is now */
+                    const u32 r = osk_quest_alias_ref(qs, quest, (u32)a[i].alias_ref);
+                    const OskRecRefLoc *l = osk_q_refl(qs, r);
                     f = l ? l->location : 0;
+                    if (!f && r) f = osk_q_ref_location(qs, r);
                     break;
                 }
                 case OSK_QFILL_CREATED:
@@ -776,6 +856,7 @@ static void restart_reset(OskQuestSys *qs, u32 qi) {
 
 /* The quest is running from here on (conditions, IsRunning, the story manager's "not running" check). */
 static void start_begin(OskQuestSys *qs, int qi, QStartJob *j, const OskStoryEvent *ev) {
+    const u16 prev = qs->qstate[qi].flags;
     if (qs->qstate[qi].flags & QS_CLEARING) clear_fills(qs, (u32)qi); /* T-QUEST8: the last run's fills */
     if (qs->qstate[qi].flags & QS_STARTED) restart_reset(qs, (u32)qi);
     qs->qstate[qi].flags |= QS_RUNNING | QS_STARTED | QS_TOUCHED;
@@ -784,11 +865,46 @@ static void start_begin(OskQuestSys *qs, int qi, QStartJob *j, const OskStoryEve
     memset(j, 0, sizeof *j);
     j->qi = qi;
     j->gen = ++qs->fill_gen_next; /* new candidate cache (osk_q2_fill_alias) */
+    j->prev_flags = (u16)(prev & ~(u16)(QS_CLEARING | QS_STARTING));
     if (ev) { j->ev = *ev; j->has_ev = 1; }
 }
 
-/* Aliases are filled: scripts attach, OnInit, start-with-quest scenes, the startup stage. */
-static void start_finish(OskQuestSys *qs, int qi) {
+/* A required alias (not "Optional") that stayed empty: the quest does not start (Quest.Start() returns false, the story
+ * manager tries its next node). Returns that alias's index + 1, 0 = all filled. MQ101 is exempt (the opening must run:
+ * some of its fills are the converter's best guess), and OskQuestConfig.lenient_alias_fill turns the check off. */
+static u32 required_alias_missing(const OskQuestSys *qs, int qi) {
+    if (qs->cfg.lenient_alias_fill || qs->qkeys[qi] == 0x0003372Bu) return 0;
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    for (u32 i = 0; i < q->aliases.count; i++)
+        if (!(a[i].flags & OSK_QALIAS_F_OPTIONAL) && !qs->alias_fill[q->aliases.first + i]) return i + 1;
+    return 0;
+}
+
+/* Undoes start_begin + the fills of a start whose required alias stayed empty. */
+static void start_abort(OskQuestSys *qs, int qi, u16 prev_flags, u32 missing) {
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    for (u32 i = 0; i < q->aliases.count; i++) { /* refs the start created go again */
+        u32 f = qs->alias_fill[q->aliases.first + i];
+        if (!f || a[i].fill != OSK_QFILL_CREATED || f < OSK_DYN_REF_BASE) continue;
+        RefState *r = osk_q_ref(qs, f, 0);
+        if (r) r->flags |= RS_DELETED | RS_DISABLED_SET | RS_DISABLED;
+    }
+    clear_fills(qs, (u32)qi);
+    osk_q_bump_enable_gen(qs);
+    qs->qstate[qi].flags = prev_flags;
+    qs->journal_gen++;
+    qs->st.quests_started--;
+    qs->q2.starts_failed++;
+    OSK_LOGI("quest: %s does not start: required alias %u is empty", osk_quest_edid(qs, qs->qkeys[qi]),
+             (unsigned)a[missing - 1].id);
+    osk_trace("quest", "%s start failed alias %u", osk_quest_edid(qs, qs->qkeys[qi]), (unsigned)a[missing - 1].id);
+}
+
+/* Aliases are filled: scripts attach, OnInit, the story manager's OnStory* event (ev: the event that started it),
+ * start-with-quest scenes, the startup stage. */
+static void start_finish(OskQuestSys *qs, int qi, const OskStoryEvent *ev) {
     QState *s = &qs->qstate[qi];
     u32 quest = qs->qkeys[qi];
     const OskRecQust *q = &qs->qrows[qi];
@@ -798,6 +914,7 @@ static void start_finish(OskQuestSys *qs, int qi) {
         s->flags |= QS_ATTACHED;
     }
     send_oninit(qs, qi);
+    if (ev) osk_q_story_script_event(qs, quest, ev);
     osk_q2_quest_started(qs, quest);
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, q->stages, 4);
     for (u32 i = 0; i < q->stages.count; i++)
@@ -838,7 +955,11 @@ static void job_done(OskQuestSys *qs, u32 k, int finish) {
     if (j.us > qs->q2.start_us_max) qs->q2.start_us_max = j.us;
     if (j.updates > 1)
         OSK_LOGI("quest: %s start finished over %u updates (alias fills %u us)", osk_quest_edid(qs, qs->qkeys[j.qi]), j.updates, j.us);
-    if (finish) start_finish(qs, j.qi);
+    if (finish) {
+        u32 miss = required_alias_missing(qs, j.qi);
+        if (miss) start_abort(qs, j.qi, j.prev_flags, miss);
+        else start_finish(qs, j.qi, j.has_ev ? &j.ev : NULL);
+    }
     start_waiters_check(qs);
 }
 
@@ -852,7 +973,7 @@ int osk_quest_start(OskQuestSys *qs, u32 quest) {
     const OskRecQust *q = qrow(qs, quest, &qi);
     if (!q) return 0;
     QState *s = &qs->qstate[qi];
-    if (s->flags & QS_STARTING) { osk_q_start_complete(qs, qi); return 1; }
+    if (s->flags & QS_STARTING) { osk_q_start_complete(qs, qi); return (s->flags & QS_RUNNING) != 0; }
     if (s->flags & QS_RUNNING) return 1;
     if ((q->flags & OSK_QUST_F_RUN_ONCE) && (s->flags & QS_STARTED)) return 0;
     QStartJob j;
@@ -866,7 +987,12 @@ int osk_quest_start(OskQuestSys *qs, u32 quest) {
     qs->fill_gen = j.gen;
     fill_aliases_run(qs, &j, 0);
     qs->fill_gen = saved_gen;
-    start_finish(qs, qi);
+    u32 miss = required_alias_missing(qs, qi);
+    if (miss) {
+        start_abort(qs, qi, j.prev_flags, miss);
+        return 0;
+    }
+    start_finish(qs, qi, qs->cur_event);
     return 1;
 }
 
@@ -1011,10 +1137,11 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     /* Log entries (QSDT + CTDA): every entry whose conditions pass happens -- its flags and its fragment, in order.
      * MQ101 needs this: stage 250 log 0 (no conditions) displays "Escape Helgen", log 1 / 2 (FactionPath == 1 / 2)
      * start the Hadvar / Ralof keep scene; stage 10 log 0 (MQQuickstart == 0) is the normal cart, log 2 the shared
-     * part. A stage with one entry runs its fragment whatever index the binding recorded (log -1). */
+     * part. A stage with one entry runs its fragment whatever index the binding recorded (log -1), when its conditions
+     * pass (a single entry has conditions too). */
     u32 pass_mask = 1; /* bit per log entry (stages have a handful) */
     u32 nlog = sg[k].log_count;
-    if (nlog > 1) {
+    if (nlog >= 1) {
         pass_mask = 0;
         const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
         const OskRecQuestLogCond *lc = qc ? (const OskRecQuestLogCond *)osk_rec_list(qs->t.qcnd, qc->logs, 4) : NULL;
@@ -1035,7 +1162,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     if (qs->cfg.hooks.stage) qs->cfg.hooks.stage(qs->cfg.hooks.user, quest, stage);
     const int trace = getenv("OSK_QUEST_TRACE") != NULL;
     if (nlog < 2) {
-        u32 sid = qs->bind ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, -1) : 0;
+        u32 sid = qs->bind && (pass_mask & 1u) ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, -1) : 0;
         if (sid) qs->st.fragments_started++;
         if (trace) OSK_LOGI("TRACE stage %s %u fragment %u", osk_quest_edid(qs, quest), stage, sid);
     } else {
@@ -1053,6 +1180,13 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
         stop_clear_later(qs, (u32)qi);
     }
     osk_q_ai_on_stage_set(qs, quest);
+    /* a log entry's "Next Quest" (NAM0) starts when the entry completes this quest */
+    for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
+        if (!(pass_mask & (1u << lg))) continue;
+        const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first + lg;
+        if (e->next_quest && e->next_quest != quest && (e->flags & OSK_QLOG_F_COMPLETE_QUEST) && !osk_quest_is_running(qs, e->next_quest))
+            osk_quest_start(qs, e->next_quest);
+    }
     return 1;
 }
 
@@ -1202,6 +1336,7 @@ const char *osk_quest_edid(const OskQuestSys *qs, u32 quest) {
 }
 
 /* Name shown for an alias token: the filled ref's base NPC name / the location name / the alias name. */
+static const char *ref_name(const OskQuestSys *qs, u32 ref, int base_only);
 static const char *alias_display(const OskQuestSys *qs, u32 quest, const char *alias_name, u32 len) {
     const OskRecQust *q = qrow(qs, quest, NULL);
     if (!q) return NULL;
@@ -1221,6 +1356,14 @@ static const char *alias_display(const OskQuestSys *qs, u32 quest, const char *a
             if (j != len) continue;
         }
         u32 f = qs->alias_fill[q->aliases.first + i];
+        if (a[i].display_name && qs->wf.form_name) { /* ALDN: the alias shows this message's text */
+            const char *dn = qs->wf.form_name(qs->wf.user, a[i].display_name);
+            if (dn && *dn) return dn;
+        }
+        if (a[i].kind == OSK_QALIAS_REF && f) {
+            const char *rn = ref_name(qs, f, 0);
+            if (rn) return rn;
+        }
         if (a[i].kind == OSK_QALIAS_LOC && qs->t.lctn && f) {
             const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, f);
             if (l && l->name) return osk_q_str(qs, l->name);
@@ -1234,16 +1377,80 @@ static const char *alias_display(const OskQuestSys *qs, u32 quest, const char *a
     return NULL;
 }
 
-void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap) {
+static int tok_ieq(const char *a, u32 alen, const char *b) {
+    u32 n = (u32)strlen(b);
+    if (alen != n) return 0;
+    for (u32 i = 0; i < n; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+/* the name a reference shows: the game's (world fns), else its NPC_ record's */
+static const char *ref_name(const OskQuestSys *qs, u32 ref, int base_only) {
+    if (!ref) return NULL;
+    const char *n = NULL;
+    if (!base_only && qs->wf.form_name) n = qs->wf.form_name(qs->wf.user, ref);
+    u32 base = osk_q_ref_base(qs, ref);
+    if ((!n || !*n) && base && qs->wf.form_name) n = qs->wf.form_name(qs->wf.user, base);
+    if ((!n || !*n) && base && qs->t.npc) {
+        const OskRecNpc *npc = (const OskRecNpc *)osk_rec_find(qs->t.npc, base);
+        if (npc && npc->name) n = osk_q_str(qs, npc->name);
+    }
+    return n && *n ? n : NULL;
+}
+
+/* <Global=Name>: the quest's instance copy (UpdateCurrentInstanceGlobal), else the global itself */
+static int global_text(const OskQuestSys *qs, u32 quest, const char *name, u32 len, char *buf, u32 cap) {
+    char e[96];
+    if (!qs->wf.edid_form || len + 1 > sizeof e) return 0;
+    memcpy(e, name, len);
+    e[len] = 0;
+    u32 g = qs->wf.edid_form(qs->wf.user, e);
+    if (!g) return 0;
+    f32 v = osk_quest_global(qs, g);
+    const u32 *k = quest ? osk_q_kv((OskQuestSys *)qs, KV_INSTGLOB, quest, g, 0) : NULL;
+    if (k) memcpy(&v, k, 4);
+    snprintf(buf, cap, "%d", (int)(v >= 0 ? v + 0.0001f : v - 0.0001f));
+    return 1;
+}
+
+/* Text replacement tags in journal / objective / dialogue text (Creation Kit "text replacement"):
+ *   <Alias=Name> <Alias.ShortName=Name> ...  the alias fill's name (ALDN display name first), a location's name
+ *   <Global=Name>                            a global's value (the quest's instance copy)
+ *   <BribeCost>                              the speaker's bribe price
+ *   <BaseName>                               the speaker's base name
+ * Unknown tags are kept as written. */
+void osk_quest_subst_text(const OskQuestSys *qs, u32 quest, u32 speaker, const char *in, char *out, u32 cap) {
     u32 o = 0;
+    if (!cap) return;
+    if (!in) in = "";
     while (*in && o + 1 < cap) {
         if (*in == '<') {
-            const char *eq = strchr(in, '=');
             const char *end = strchr(in, '>');
-            if (eq && end && eq < end && (strncmp(in + 1, "Alias", 5) == 0 || strncmp(in + 1, "alias", 5) == 0)) {
-                const char *name = alias_display(qs, quest, eq + 1, (u32)(end - eq - 1));
-                if (!name) name = "";
-                while (*name && o + 1 < cap) out[o++] = *name++;
+            const char *eq = end ? memchr(in, '=', (size_t)(end - in)) : NULL;
+            const char *rep = NULL;
+            char num[24];
+            if (end && eq) {
+                const u32 klen = (u32)(eq - in - 1), vlen = (u32)(end - eq - 1);
+                if (klen >= 5 && tok_ieq(in + 1, 5, "alias") && (klen == 5 || in[6] == '.'))
+                    rep = alias_display(qs, quest, eq + 1, vlen);
+                else if (tok_ieq(in + 1, klen, "global") && global_text(qs, quest, eq + 1, vlen, num, sizeof num))
+                    rep = num;
+            } else if (end) {
+                const u32 klen = (u32)(end - in - 1);
+                if (tok_ieq(in + 1, klen, "bribecost") && speaker) {
+                    snprintf(num, sizeof num, "%d", (int)osk_q_bribe_amount(qs, speaker));
+                    rep = num;
+                } else if (tok_ieq(in + 1, klen, "basename") && speaker) {
+                    rep = ref_name(qs, speaker, 1);
+                }
+            }
+            if (rep) {
+                while (*rep && o + 1 < cap) out[o++] = *rep++;
                 in = end + 1;
                 continue;
             }
@@ -1251,6 +1458,10 @@ void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char 
         out[o++] = *in++;
     }
     out[o] = 0;
+}
+
+void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap) {
+    osk_quest_subst_text(qs, quest, 0, in, out, cap);
 }
 
 u32 osk_quest_journal_gen(const OskQuestSys *qs) { return qs->journal_gen; }
@@ -1331,26 +1542,112 @@ u32 osk_quest_sys_start_game(OskQuestSys *qs, u32 new_game_quest) {
 }
 
 /* ---------------------------------------------------------------- VM hooks */
+#define FCC(s) OSK_FOURCC(s[0], s[1], s[2], s[3])
+static u32 table_has(const void *t, u32 form) { return t && osk_rec_find(t, form) != NULL; }
+
+u32 osk_q_form_type(const OskQuestSys *qs, u32 form) {
+    if (!form) return 0;
+    if (form == OSK_PLAYER_REF) return FCC("ACHR");
+    const OskRecRefLoc *l = osk_q_refl(qs, form);
+    if (l) return (l->flags & OSK_REFL_ACTOR) ? FCC("ACHR") : FCC("REFR");
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);
+    if (r && r->base) {
+        u32 bt = osk_q_fdir(qs, r->base);
+        return bt == FCC("NPC_") || bt == FCC("LVLN") ? FCC("ACHR") : FCC("REFR");
+    }
+    if (form >= OSK_DYN_REF_BASE) return FCC("REFR"); /* created references */
+    if ((qs->t.aref && osk_rec_find(qs->t.aref, form)) || osk_q_trig_row(qs, form) >= 0) return FCC("REFR");
+    u32 t = osk_q_fdir(qs, form);
+    if (t) return t;
+    if (osk_q_index(qs, form) >= 0) return FCC("QUST");
+    if (table_has(qs->t.glob, form)) return FCC("GLOB");
+    if (table_has(qs->t.lctn, form)) return FCC("LCTN");
+    if (table_has(qs->t.flst, form)) return FCC("FLST");
+    if (table_has(qs->t.dial, form)) return FCC("DIAL");
+    if (table_has(qs->t.info, form)) return FCC("INFO");
+    if (table_has(qs->t.scen, form)) return FCC("SCEN");
+    if (table_has(qs->t.vtyp, form)) return FCC("VTYP");
+    if (table_has(qs->t.pkai, form)) return FCC("PACK");
+    if (table_has(qs->t.furn, form)) return FCC("FURN");
+    if (table_has(qs->t.idlc, form)) return FCC("IDLE");
+    if (table_has(qs->t.race, form)) return FCC("RACE");
+    if (table_has(qs->t.fact, form)) return FCC("FACT");
+    if (table_has(qs->t.npc, form)) return FCC("NPC_");
+    if (table_has(qs->t.door, form)) return FCC("DOOR");
+    if (r) return FCC("REFR"); /* a reference a script touched (no table knows its base) */
+    return osk_q_magic_form_type(qs, form);
+}
+
+/* Papyrus class -> the record types whose forms are of it (subclasses included). */
+static const struct { const char *cls; const char *types; } kClassTypes[] = {
+    {"objectreference", "REFRACHR"}, {"actor", "ACHR"}, {"quest", "QUST"},
+    {"actorbase", "NPC_"}, {"weapon", "WEAP"}, {"armor", "ARMO"}, {"armoraddon", "ARMA"}, {"potion", "ALCH"},
+    {"ingredient", "INGR"}, {"miscobject", "MISCKEYMSLGMAPPA"}, {"key", "KEYM"}, {"soulgem", "SLGM"},
+    {"apparatus", "APPA"}, {"book", "BOOK"}, {"ammo", "AMMO"}, {"scroll", "SCRL"}, {"light", "LIGH"},
+    {"spell", "SPEL"}, {"shout", "SHOU"}, {"wordofpower", "WOOP"}, {"magiceffect", "MGEF"},
+    {"activemagiceffect", "MGEF"}, {"enchantment", "ENCH"}, {"perk", "PERK"}, {"faction", "FACT"},
+    {"keyword", "KYWDLCRT"}, {"locationreftype", "LCRT"}, {"location", "LCTN"}, {"cell", "CELL"},
+    {"worldspace", "WRLD"}, {"race", "RACE"}, {"formlist", "FLST"}, {"globalvariable", "GLOB"}, {"idle", "IDLE"},
+    {"package", "PACK"}, {"scene", "SCEN"}, {"sound", "SOUN"}, {"sounddescriptor", "SNDR"}, {"weather", "WTHR"},
+    {"activator", "ACTIFLORFURNTACT"}, {"flora", "FLOR"}, {"talkingactivator", "TACT"}, {"container", "CONT"},
+    {"door", "DOOR"}, {"furniture", "FURN"}, {"static", "STAT"}, {"tree", "TREE"}, {"leveleditem", "LVLI"},
+    {"leveledactor", "LVLN"}, {"leveledspell", "LVSP"}, {"topic", "DIAL"}, {"topicinfo", "INFO"},
+    {"visualeffect", "RFCT"}, {"effectshader", "EFSH"}, {"imagespacemodifier", "IMAD"}, {"impactdataset", "IPDS"},
+    {"projectile", "PROJ"}, {"outfit", "OTFT"}, {"class", "CLAS"}, {"voicetype", "VTYP"},
+    {"associationtype", "ASTP"}, {"message", "MESG"}, {"musictype", "MUSC"}, {"explosion", "EXPL"},
+    {"hazard", "HAZD"}, {"encounterzone", "ECZN"}, {"constructibleobject", "COBJ"}, {"colorform", "CLFM"},
+    {"combatstyle", "CSTY"}, {"equipslot", "EQUP"}, {"headpart", "HDPT"}, {"textureset", "TXST"},
+    {"art", "ARTO"}, {"actorvalueinfo", "AVIF"}, {"camerashot", "CAMS"}, {"shaderparticlegeometry", "SPGD"},
+};
+
+static int types_has(const char *types, u32 t) {
+    for (; types[0]; types += 4) if (FCC(types) == t) return 1;
+    return 0;
+}
+
+static int alias_kind_of(const OskQuestSys *qs, u32 quest, u16 alias_obj) {
+    int qi = osk_q_index(qs, quest);
+    if (qi < 0) return -1;
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    for (u32 i = 0; i < q->aliases.count; i++) if (a[i].id + 1u == alias_obj) return (int)a[i].kind;
+    return -1;
+}
+
+/* A cast to a native class: 1 when the object is of that class (or one derived from it). Forms whose record type no
+ * table knows are let through (the engine cannot tell; the cast used to succeed for everything). */
 int osk_quest_vm_form_is_a(void *user, u32 form, u16 alias, u32 cls) {
     OskQuestSys *qs = ((OskQuestVmUser *)user)->sys;
     if (!qs) return 1;
-    if (alias) return cls == qs->cls_referencealias || cls == qs->cls_locationalias || cls == qs->cls_alias ? 1 : 1;
+    if (!form) return 0;
+    const char *cn = osk_script_name_str(qs->vm, cls);
+    if (!cn) cn = "";
+    if (alias) { /* (quest, alias id + 1): ReferenceAlias / LocationAlias / Alias, never a form class */
+        if (cls == qs->cls_alias) return 1;
+        int k = alias_kind_of(qs, form, alias);
+        if (cls == qs->cls_referencealias) return k < 0 || k == OSK_QALIAS_REF;
+        if (cls == qs->cls_locationalias) return k < 0 || k == OSK_QALIAS_LOC;
+        return 0;
+    }
+    if (cls == qs->cls_alias || cls == qs->cls_referencealias || cls == qs->cls_locationalias) return 0;
+    if (osk_name_ieq(cn, "form")) return 1;
+    u32 t = osk_q_form_type(qs, form);
     if (cls == qs->cls_actor) {
-        if (form == OSK_PLAYER_REF) return 1;
-        const OskRecRefLoc *l = osk_q_refl(qs, form);
-        if (l) return (l->flags & OSK_REFL_ACTOR) != 0;
-        const RefState *r = osk_q_ref(qs, form, 0);
-        if (r && r->base) return osk_q_fdir(qs, r->base) == OSK_FOURCC('N', 'P', 'C', '_');
-        u32 t = osk_q_fdir(qs, form);
-        return t == 0; /* known base forms are not actors; unknown forms: assume yes */
+        if (t == FCC("ACHR")) return 1;
+        if (t == FCC("REFR")) { /* a reference whose base is an actor (spawned by the game, no RefState base) */
+            if (osk_q_refl(qs, form)) return 0; /* placed: the REFL actor flag said no */
+            if (qs->wf.actor_traits_npc && qs->wf.actor_traits_npc(qs->wf.user, form)) return 1;
+            u32 b = osk_q_ref_base(qs, form), bt = osk_q_fdir(qs, b);
+            return bt == FCC("NPC_") || bt == FCC("LVLN") || (!b && form >= OSK_DYN_REF_BASE);
+        }
+        return t == 0;
     }
-    if (cls == qs->cls_objectreference) {
-        if (form == OSK_PLAYER_REF || osk_q_refl(qs, form) || osk_q_ref(qs, form, 0)) return 1;
-        return osk_q_fdir(qs, form) == 0;
-    }
-    if (cls == qs->cls_quest) return osk_q_index(qs, form) >= 0 || !qs->nquest;
-    return 1;
+    if (cls == qs->cls_quest) return t == FCC("QUST") || (!t && !qs->nquest);
+    for (u32 i = 0; i < sizeof kClassTypes / sizeof kClassTypes[0]; i++)
+        if (osk_name_ieq(cn, kClassTypes[i].cls)) return t ? types_has(kClassTypes[i].types, t) : 1;
+    return 1; /* a native class this table does not list: no way to check */
 }
+#undef FCC
 
 int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 alias) {
     OskQuestSys *qs = ((OskQuestVmUser *)user)->sys;
@@ -1398,7 +1695,21 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
 
 /* ---------------------------------------------------------------- persistence */
 #define QSAVE_MAGIC OSK_FOURCC('O', 'S', 'Q', 'S')
-#define QSAVE_VERSION 1
+#define QSAVE_VERSION 2 /* 2: KvSlot (kind, a, b) keys; runtime extension chunks after the VM blob */
+#define QSAVE_VERSION_MIN 1
+
+/* Version 2 extension chunks (tag, size, bytes): runtime state that used to be dropped on load. A chunk whose size
+ * does not match this build's struct is skipped (that table starts empty, as before). */
+#define QEXT_SCENES OSK_FOURCC('S', 'C', 'N', 'R')
+#define QEXT_RUNTIME OSK_FOURCC('R', 'T', 'M', 'E')
+#define QEXT_DIALOGUE OSK_FOURCC('D', 'L', 'G', 'S')
+typedef struct QRuntimeSave { /* fixed-size tables of OskQuestSys (raw: form ids, floats, VM name ids) */
+    f32 fx_clock, los_t;
+    u32 player_controls, ntied, npose, ntrig_in, nriders, ntethers, nidle_play, nsummons_rr, nbreak, nxact, npending;
+    u32 player_seat, player_vehicle, once_at, nscene_stop;
+    u8 camera, race_menu_open, pad[2];
+    f32 player_seat_pos[3], player_vehicle_pos[3];
+} QRuntimeSave;
 
 typedef struct { u8 *p; u32 n, cap; int over; } QW;
 static void qw(QW *w, const void *d, u32 k) {
@@ -1407,6 +1718,113 @@ static void qw(QW *w, const void *d, u32 k) {
     w->n += k;
 }
 static void qw32(QW *w, u32 v) { qw(w, &v, 4); }
+
+#define QEXT_TABLES(X)                                                                                         \
+    X(OSK_FOURCC('O', 'N', 'C', 'E'), qs->once) X(OSK_FOURCC('P', 'O', 'S', 'E'), qs->pose)                            \
+    X(OSK_FOURCC('T', 'I', 'E', 'D'), qs->tied) X(OSK_FOURCC('T', 'R', 'I', 'N'), qs->trig_in)                         \
+    X(OSK_FOURCC('A', 'N', 'I', 'M'), qs->anim) X(OSK_FOURCC('A', 'N', 'M', 'S'), qs->anim_names)                      \
+    X(OSK_FOURCC('S', 'L', 'I', 'D'), qs->slides) X(OSK_FOURCC('L', 'O', 'S', '_'), qs->los)                           \
+    X(OSK_FOURCC('R', 'I', 'D', 'R'), qs->riders) X(OSK_FOURCC('T', 'E', 'T', 'H'), qs->tethers)                       \
+    X(OSK_FOURCC('I', 'D', 'L', 'P'), qs->idle_play) X(OSK_FOURCC('F', 'X', 'R', 'C'), qs->fx_recent)                  \
+    X(OSK_FOURCC('S', 'U', 'M', 'N'), qs->summons) X(OSK_FOURCC('B', 'R', 'K', 'S'), qs->breaks)                       \
+    X(OSK_FOURCC('X', 'A', 'C', 'T'), qs->xact) X(OSK_FOURCC('P', 'T', 'R', 'G'), qs->pending_trigs)                   \
+    X(OSK_FOURCC('S', 'C', 'S', 'T'), qs->scene_stop)
+
+static void qw_chunk(QW *w, u32 tag, const void *d, u32 k) {
+    qw32(w, tag);
+    qw32(w, k);
+    qw(w, d, k);
+}
+
+static void save_ext(OskQuestSys *qs, QW *w) {
+    /* running scenes (phase, action states, timers): a save in the middle of a scene goes on from there */
+    u32 nsc = 0;
+    for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) nsc += qs->scenes[i].scene != 0;
+    qw32(w, QEXT_SCENES);
+    qw32(w, 8 + nsc * (u32)sizeof(SceneRun));
+    qw32(w, nsc);
+    qw32(w, (u32)sizeof(SceneRun));
+    for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) if (qs->scenes[i].scene) qw(w, &qs->scenes[i], sizeof(SceneRun));
+    QRuntimeSave rt;
+    memset(&rt, 0, sizeof rt);
+    rt.fx_clock = qs->fx_clock, rt.los_t = qs->los_t;
+    rt.player_controls = qs->player_controls, rt.ntied = qs->ntied, rt.npose = qs->npose, rt.ntrig_in = qs->ntrig_in;
+    rt.nriders = qs->nriders, rt.ntethers = qs->ntethers, rt.nidle_play = qs->nidle_play, rt.nsummons_rr = qs->summon_rr;
+    rt.nbreak = qs->break_rr | qs->nbreak_self << 16, rt.nxact = qs->nxact, rt.npending = qs->npending_trigs;
+    rt.player_seat = qs->player_seat, rt.player_vehicle = qs->player_vehicle, rt.once_at = qs->once_at;
+    rt.nscene_stop = qs->nscene_stop;
+    rt.camera = qs->camera, rt.race_menu_open = qs->race_menu_open;
+    memcpy(rt.player_seat_pos, qs->player_seat_pos, 12);
+    memcpy(rt.player_vehicle_pos, qs->player_vehicle_pos, 12);
+    qw_chunk(w, QEXT_RUNTIME, &rt, sizeof rt);
+#define QEXT_PUT(tag, field) qw_chunk(w, tag, &field, (u32)sizeof(field));
+    QEXT_TABLES(QEXT_PUT)
+#undef QEXT_PUT
+    if (qs->xsave) {
+        u32 at = w->n;
+        qw32(w, QEXT_DIALOGUE);
+        qw32(w, 0);
+        if (!w->over) {
+            u32 k = qs->xsave(qs->xsave_user, w->p + w->n, w->cap - w->n);
+            w->n += k;
+            memcpy(w->p + at + 4, &k, 4);
+        }
+    }
+}
+
+static void load_ext(OskQuestSys *qs, const u8 *p, u32 n) {
+    u32 pos = 0;
+    while (pos + 8 <= n) {
+        u32 tag, k;
+        memcpy(&tag, p + pos, 4);
+        memcpy(&k, p + pos + 4, 4);
+        pos += 8;
+        if (k > n - pos) break;
+        const u8 *d = p + pos;
+        pos += k;
+        if (tag == QEXT_SCENES && k >= 8) {
+            u32 nsc, sz;
+            memcpy(&nsc, d, 4);
+            memcpy(&sz, d + 4, 4);
+            if (sz != sizeof(SceneRun) || 8 + (u64)nsc * sz > k) continue;
+            for (u32 i = 0, at = 0; i < nsc && at < OSK_Q_MAX_SCENES; i++) {
+                SceneRun sr;
+                memcpy(&sr, d + 8 + i * sz, sz);
+                sr.settle_stack = 0; /* the fragment thread it waited on is not the restored one */
+                if (sr.scene) qs->scenes[at++] = sr;
+            }
+        } else if (tag == QEXT_RUNTIME && k == sizeof(QRuntimeSave)) {
+            QRuntimeSave rt;
+            memcpy(&rt, d, sizeof rt);
+            qs->fx_clock = rt.fx_clock, qs->los_t = rt.los_t;
+            qs->player_controls = rt.player_controls;
+#define QCLAMP(v, arr) ((v) <= sizeof(arr) / sizeof((arr)[0]) ? (v) : (u32)(sizeof(arr) / sizeof((arr)[0])))
+            qs->ntied = QCLAMP(rt.ntied, qs->tied), qs->npose = QCLAMP(rt.npose, qs->pose);
+            qs->ntrig_in = QCLAMP(rt.ntrig_in, qs->trig_in), qs->nriders = QCLAMP(rt.nriders, qs->riders);
+            qs->ntethers = QCLAMP(rt.ntethers, qs->tethers), qs->nidle_play = QCLAMP(rt.nidle_play, qs->idle_play);
+            qs->nxact = QCLAMP(rt.nxact, qs->xact), qs->npending_trigs = QCLAMP(rt.npending, qs->pending_trigs);
+            qs->nscene_stop = QCLAMP(rt.nscene_stop, qs->scene_stop);
+#undef QCLAMP
+            qs->summon_rr = rt.nsummons_rr % OSK_Q_SUMMONS;
+            qs->break_rr = (rt.nbreak & 0xFFFFu) % OSK_Q_BREAK, qs->nbreak_self = rt.nbreak >> 16;
+            qs->player_seat = rt.player_seat, qs->player_vehicle = rt.player_vehicle, qs->once_at = rt.once_at;
+            qs->camera = rt.camera, qs->race_menu_open = 0; /* a menu is never open in a loaded game */
+            memcpy(qs->player_seat_pos, rt.player_seat_pos, 12);
+            memcpy(qs->player_vehicle_pos, rt.player_vehicle_pos, 12);
+        } else if (tag == QEXT_DIALOGUE) {
+            if (qs->xload) qs->xload(qs->xsave_user, d, k);
+        }
+#define QEXT_GET(t, field) else if (tag == (t) && k == sizeof(field)) memcpy(&field, d, k);
+        QEXT_TABLES(QEXT_GET)
+#undef QEXT_GET
+    }
+}
+
+void osk_quest_set_save_extra(OskQuestSys *qs, u32 (*save)(void *user, void *out, u32 cap),
+                              void (*load)(void *user, const void *data, u32 size), void *user) {
+    if (!qs) return;
+    qs->xsave = save, qs->xload = load, qs->xsave_user = user;
+}
 
 u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap) {
     osk_q_start_complete_all(qs); /* T-QSPIKE: no half-started quests in a save (saving blocks anyway) */
@@ -1456,7 +1874,7 @@ u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap) {
     qw32(&w, qs->ref_used);
     for (u32 i = 0; i < qs->ref_cap; i++) if (qs->refs[i].form) qw(&w, &qs->refs[i], sizeof(RefState));
     qw32(&w, qs->kv_used);
-    for (u32 i = 0; i < qs->kv_cap; i++) if (qs->kv[i].key) qw(&w, &qs->kv[i], sizeof(KvSlot));
+    for (u32 i = 0; i < qs->kv_cap; i++) if (qs->kv[i].kind) qw(&w, &qs->kv[i], sizeof(KvSlot));
     /* VM blob */
     u32 vm_at = w.n;
     qw32(&w, 0);
@@ -1465,6 +1883,8 @@ u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap) {
     if (!vm_bytes) return 0;
     memcpy(w.p + vm_at, &vm_bytes, 4);
     w.n += vm_bytes;
+    save_ext(qs, &w);
+    if (w.over) return 0;
     memcpy(w.p + size_at, &w.n, 4);
     return w.n;
 }
@@ -1479,13 +1899,17 @@ static u32 qr32(QR *r) { u32 v; qr(r, &v, 4); return v; }
 
 OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     QR r = {(const u8 *)data, size, 0, 0};
-    if (qr32(&r) != QSAVE_MAGIC || qr32(&r) != QSAVE_VERSION) return OSK_ERR_FORMAT;
-    if (qr32(&r) > size) return OSK_ERR_FORMAT;
+    if (qr32(&r) != QSAVE_MAGIC) return OSK_ERR_FORMAT;
+    u32 version = qr32(&r);
+    if (version < QSAVE_VERSION_MIN || version > QSAVE_VERSION) return OSK_ERR_FORMAT;
+    u32 total = qr32(&r);
+    if (total > size) return OSK_ERR_FORMAT;
     /* reset dynamic state: quests, ref/value stores, running scenes, globals (back to their GLOB record values, so
      * globals changed after the save do not survive), the story event in flight, then the script VM (instances,
      * timers, suspended threads and queued events of the session being replaced) before its blob is loaded */
-    memset(qs->scenes, 0, sizeof qs->scenes);
+    memset(qs->scenes, 0, sizeof qs->scenes); /* (version 2 saves bring the running ones back below) */
     memset(qs->once, 0, sizeof qs->once);
+    qs->once_at = 0;
     qs->nstop_clear = 0;
     qs->nscene_stop = 0;
     qs->nstart_jobs = qs->nstart_waiters = 0; /* T-QSPIKE: starts in flight belong to the replaced session */
@@ -1496,6 +1920,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
         for (u32 i = 0, ng = hdr(qs->t.glob)->count; i < ng; i++) qs->glob_val[i] = g[i].value;
     }
     osk_script_reset(qs->vm);
+    if (qs->xload) qs->xload(qs->xsave_user, NULL, 0); /* the extra layer forgets the replaced session (old saves too) */
     qs->q3.loads++;
     qs->q3.vm_resets++;
     memset(qs->qstate, 0, (size_t)qs->nquest * sizeof(QState));
@@ -1505,7 +1930,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     qs->alias_gen++;
     memset(qs->refs, 0, (size_t)qs->ref_cap * sizeof(RefState));
     memset(qs->kv, 0, (size_t)qs->kv_cap * sizeof(KvSlot));
-    qs->ref_used = qs->kv_used = 0;
+    qs->ref_used = qs->kv_used = qs->kv_legacy = 0;
     osk_q_bump_enable_gen(qs);
     qs->door_gen++;
     qr(&r, &qs->game_days, 8);
@@ -1564,13 +1989,24 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     u32 nkv = qr32(&r);
     for (u32 i = 0; i < nkv && !r.bad; i++) {
         KvSlot s;
-        qr(&r, &s, sizeof s);
-        u32 m = qs->kv_cap - 1;
-        for (u32 j = hash32((u32)s.key ^ hash32((u32)(s.key >> 32))) & m, n = 0; n < qs->kv_cap; j = (j + 1) & m, n++)
-            if (!qs->kv[j].key) { qs->kv[j] = s; qs->kv_used++; break; }
+        if (version == 1) { /* packed u64 key: kept as is until its key is looked up (osk_q_kv) */
+            struct { u64 key; u32 val, pad; } old;
+            qr(&r, &old, sizeof old);
+            memset(&s, 0, sizeof s);
+            s.kind = KV_LEGACY, s.a = (u32)old.key, s.b = (u32)(old.key >> 32), s.val = old.val;
+            if (!old.key) continue;
+        } else {
+            qr(&r, &s, sizeof s);
+            if (!s.kind) continue;
+        }
+        if (qs->kv_used * 4 < qs->kv_cap * 3) kv_insert_raw(qs, &s);
     }
     u32 vm_bytes = qr32(&r);
-    if (r.bad || r.pos + vm_bytes > size) return OSK_ERR_FORMAT;
+    if (r.bad || r.pos + vm_bytes > size || r.pos + vm_bytes > total) return OSK_ERR_FORMAT;
+    if (version >= 2) {
+        load_ext(qs, r.p + r.pos + vm_bytes, total - (r.pos + vm_bytes));
+        osk_q_ai_after_load(qs);
+    }
     /* script instances of running quests come back from the VM blob */
     for (u32 i = 0; i < qs->nquest; i++) if (qs->qstate[i].flags & QS_STARTED) qs->qstate[i].flags |= QS_ATTACHED;
     osk_script_set_game_hours(qs->vm, qs->game_days * 24.0); /* T-QUEST2: game-time timers restore against the saved clock */

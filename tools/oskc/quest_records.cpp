@@ -4,6 +4,7 @@
 #include <cctype>
 #include <osk/hash.h>
 #include <osk/pak.h>
+#include <osk/records_ext.h>
 #include <osk/records_quest.h>
 
 #include <algorithm>
@@ -154,6 +155,7 @@ struct QuestW {
     OskRecQust q{};
     std::vector<u32> stages, logs, objs, targets, globals;
     std::vector<OskRecQuestAlias> aliases;
+    std::vector<u32> extras;  // OskRecQuestAliasExtra (4 u32): ALSP / CNTO / ALFC / ALPC / KWDA of the aliases
 };
 
 }  // namespace
@@ -173,6 +175,11 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     // weather on its OnLoad). Placed non-persistent: their refs go into REFL flagged OSK_REFL_FX_ONLOAD, and the engine
     // sends OnLoad when the player comes near (scripts that only present: no quest state).
     std::unordered_set<u32> fx_bases;
+    // Issue #9: every activator whose base carries a script (VMAD): Guardian / Standing Stones, shrines of the Divines,
+    // levers, chests of puzzles... Placed non-persistent, nothing else put their refs in REFL, so the engine had no
+    // placement to attach the base's script to and offered no activation. Their refs go into REFL flagged
+    // OSK_REFL_BASE_SCRIPT.
+    std::unordered_set<u32> scripted_acti;
     {
         RecordData bd;
         for (const Record &r : lo.records()) {
@@ -180,8 +187,17 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             const Subrecord *v = bd.find(T_VMAD);
             if (v && vmad_names(*v, "shouttrigger")) shout_bases.insert(r.form_id);
             if (v && vmad_first_script(*v).rfind("fx", 0) == 0) fx_bases.insert(r.form_id);
+            if (v && !vmad_first_script(*v).empty()) scripted_acti.insert(r.form_id);
         }
     }
+    int base_script_refs = 0;
+    RecordData rb;
+    auto ref_base = [&](const Record &r) -> u32 {
+        if (u32 b = body_base(r)) return lo.resolve(r.plugin, b);
+        if (!lo.read(r, rb)) return 0;  // compressed or XXXX body
+        const Subrecord *nm = rb.find(tag("NAME"));
+        return nm && nm->size >= 4 ? lo.resolve(r.plugin, rd32(nm->data)) : 0;
+    };
     for (const Record &r : lo.records()) {
         if (r.type != T_QUST && r.type != T_GLOB && r.type != T_LCTN && r.type != T_ACHR && r.type != T_REFR &&
             r.type != T_CELL)
@@ -195,6 +211,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD)) refr.push_back(&r);
         else if (!shout_bases.empty() && shout_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
         else if (r.parent_world && !fx_bases.empty() && fx_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
+        else if (!scripted_acti.empty() && scripted_acti.count(ref_base(r))) refr.push_back(&r);
     }
     RecordData d;
     for (const Record *r : cells) {
@@ -269,6 +286,10 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         if (const Subrecord *s = d.find(tag("XSCL")); s && s->size >= 4) x.scale = rdf(s->data);
         x.flags = (r.flags & (OSK_REFL_PERSISTENT | OSK_REFL_INITIALLY_DISABLED)) | (r.type == T_ACHR ? OSK_REFL_ACTOR : 0u) |
                   (r.type == T_ACHR && (r.flags & OSK_REFL_STARTS_DEAD) ? OSK_REFL_STARTS_DEAD : 0u); /* T-QUEST4 */
+        if (r.type == T_REFR && x.base && scripted_acti.count(x.base)) {
+            x.flags |= OSK_REFL_BASE_SCRIPT;
+            base_script_refs++;
+        }
         if (r.parent_world && r.type == T_REFR) {
             const Subrecord *v = d.find(T_VMAD);
             if ((v && vmad_first_script(*v).rfind("fx", 0) == 0) || (!v && fx_bases.count(x.base))) {
@@ -399,6 +420,10 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         std::vector<OskRecQuestObjective> objs;
         std::vector<OskRecQuestTarget> targets;
         OskRecQuestAlias *al = nullptr;
+        auto add_extra = [&](const OskRecQuestAlias &a, u32 kind, u32 form, s32 count) {
+            if (!form) return;
+            w.extras.insert(w.extras.end(), {a.id, kind, form, (u32)count});
+        };
         for (const Subrecord &s : d.subs()) {
             const u32 t = s.type;
             if (t == tag("INDX") && s.size >= 2) {
@@ -460,6 +485,13 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
                 else if (t == tag("ALCA") && s.size >= 4) al->create_at = rd32(s.data);
                 else if (t == tag("ALDN") && s.size >= 4) al->display_name = sink.ref(*r, rd32(s.data), "ALDN");
                 else if (t == tag("ALFE")) al->fill = OSK_QFILL_FROM_EVENT;
+                else if (t == tag("ALSP") && s.size >= 4) add_extra(*al, OSK_QALX_SPELL, sink.ref(*r, rd32(s.data), "ALSP"), 1);
+                else if (t == tag("CNTO") && s.size >= 8)
+                    add_extra(*al, OSK_QALX_ITEM, sink.ref(*r, rd32(s.data), "CNTO"), (s32)rd32(s.data + 4));
+                else if (t == tag("ALFC") && s.size >= 4) add_extra(*al, OSK_QALX_FACTION, sink.ref(*r, rd32(s.data), "ALFC"), 1);
+                else if (t == tag("ALPC") && s.size >= 4) add_extra(*al, OSK_QALX_PACKAGE, sink.ref(*r, rd32(s.data), "ALPC"), 1);
+                else if (t == tag("KWDA"))
+                    for (u32 i = 0; i + 4 <= s.size; i += 4) add_extra(*al, OSK_QALX_KEYWORD, sink.ref(*r, rd32(s.data + i), "KWDA"), 1);
                 else if (t == tag("ALED")) { state = TOP; al = nullptr; }
             } else if (state == TOP || state == STAGE || state == LOG || state == OBJ) {
                 if (t == tag("DNAM") && s.size >= 12) {
@@ -589,6 +621,16 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     }
     st.quests = (int)tq.rows.size();
     st.refs = (int)trefl.rows.size();
+    // QALX (records v1.6): alias spells / inventory / factions / packages / keywords, keyed by QUST
+    TableB tqalx(tag("QALX"), sizeof(OskRecQuestAliasExtras));
+    int qalx_kind[5] = {};
+    for (auto &w : quests) {
+        if (w.extras.empty()) continue;
+        for (size_t i = 1; i < w.extras.size(); i += 4) if (w.extras[i] < 5) qalx_kind[w.extras[i]]++;
+        OskRecQuestAliasExtras x{};
+        x.extras = tqalx.list(w.extras, 4);
+        tqalx.add(w.form, x);
+    }
 
     counts["QUST"] = st.quests;
     counts["GLOB"] = st.globals;
@@ -600,6 +642,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     out.push_back(tlctn.payload("records:LCTN"));
     out.push_back(txloc.payload("records:XLOC"));
     out.push_back(txapr.payload("records:XAPR"));
+    counts["QALX"] = (int)tqalx.rows.size();
+    out.push_back(tqalx.payload("records:QALX"));
 
     static const char *kFill[] = {"conditions/runtime", "forced ref", "unique actor", "location alias ref", "external alias",
                                   "created ref", "specific location", "from event", "location of alias"};
@@ -610,6 +654,10 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     for (int k = 0; k < OSK_QFILL_COUNT; k++)
         appendf(rep, "    %-20s %6d  resolved %6d\n", kFill[k], st.fill_kind[k], st.fill_resolved[k]);
     appendf(rep, "  FX presentation refs (OnLoad when near, exteriors): %d\n", st.fx_onload);
+    appendf(rep, "  refs of scripted activator bases (issue #9, OSK_REFL_BASE_SCRIPT): %d (%zu scripted ACTI bases)\n",
+            base_script_refs, scripted_acti.size());
+    appendf(rep, "  alias extras (QALX): %zu quests; spells %d, items %d, factions %d, packages %d, keywords %d\n",
+            tqalx.rows.size(), qalx_kind[0], qalx_kind[1], qalx_kind[2], qalx_kind[3], qalx_kind[4]);
     appendf(rep, "  globals %d, locations %d, script-relevant refs (REFL) %d (persistent REFR + ACHR + VMAD REFR + alias/location refs)\n",
             st.globals, st.locations, st.refs);
     if (stats_out) *stats_out = st;

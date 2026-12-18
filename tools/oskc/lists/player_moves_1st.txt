@@ -86,3 +86,20 @@ anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mrh_selfrelease.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mrh_wardcharge.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mrh_wardloop.hkx
+# First-person dual casting (dmag*) and ward/ready transitions
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagpreaimcon.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagpreaimconcharge.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagaimconcharge.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagaimconloop.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagaimrelease.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagpreselfcon.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagpreselfconcharge.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagselfconcharge.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagselfconloop.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dmagselfrelease.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mlhmrh_aimedconcentrationloop.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mlh_prewardcharge.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mlh_prewardloop.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mrh_prewardcharge.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mrh_prewardloop.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mlh_preready.hkx

@@ -107,6 +107,7 @@ static u16 s_anim_free;           /* 1 + first free slot, 0 = none */
 static u32 s_anim_init, s_anim_live, s_anim_full_logged, s_anim_off;
 static u32 s_hairnm_off;  /* T-CHARS3 A/B: ux0:data/opensk/gfx_hairnm_off = normal-mapped hair untinted (pre-T-CHARS3) */
 static u32 s_glowmap_off; /* T-INTROVIS A/B: ux0:data/opensk/gfx_glowmap_off = uniform EMIT (pre-T-INTROVIS look) */
+static u32 s_skinspec_off; /* A/B: ux0:data/opensk/gfx_skinspec_off = skinned armour without sun specular */
 static f32 s_anim_clock;
 
 static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, const OskMatAnimTrack *tracks, u32 n,
@@ -181,6 +182,8 @@ void gfx_actorshade_init(void) {
     GFX_LOGI("compact 1/4/24-bone skinning %s", g_gfx_skin_compact_off ? "OFF (gfx_skin_compact_off)" : "on");
     s_hairnm_off = sceIoGetstat("ux0:data/opensk/gfx_hairnm_off", &st) >= 0;
     GFX_LOGI("T-CHARS3 normal-mapped hair tint %s", s_hairnm_off ? "OFF (gfx_hairnm_off)" : "on");
+    s_skinspec_off = sceIoGetstat("ux0:data/opensk/gfx_skinspec_off", &st) >= 0;
+    GFX_LOGI("skinned specular %s", s_skinspec_off ? "OFF (gfx_skinspec_off)" : "on");
     GFX_LOGI("T-CHARS2 skin soft light + specular %s, eye env map %s",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_SS) ? "OFF (gfx_skinss_off)" : "on",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_EYE) ? "OFF (gfx_eyeenv_off)" : "on");
@@ -308,7 +311,10 @@ static f32 half_to_f32(u16 h) {
  * instead of a uniform EMIT, which drew burnt planks / rubble flat orange. Skinned FACEGEN reuses glow_key for the
  * facetint and is excluded by the layout. */
 static int glow_mapped(const OskMaterial *m, int layout) {
-    return (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM) && (m->flags & OSK_MAT_GLOW) && m->glow_key &&
+    /* skinned glow (Draugr eyes, Daedric armour, atronachs, dragon priest masks) draws with the *_glow_nosh_f twins;
+     * only the plain LIT / LIT_NM classes (FACEGEN / SKIN / HAIR reuse their extra texture slots) */
+    return (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM || layout == OSK_VF_SKINNED) &&
+           (m->flags & OSK_MAT_GLOW) && m->glow_key &&
            !(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |
                          OSK_MAT_TREE_ANIM)) &&
            (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM) &&
@@ -408,6 +414,17 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
          * tint too; they drew the bare grey texture over the tinted alpha-tested strands */
         if (nm && osk_actorshade_hair_tinted(m) && !s_hairnm_off) { *vs = "litnm_skin_hair_v"; *fs = "litnm_fast_nosh_f"; return; }
         if (msn) { *vs = "litnm_skin_msn_v"; *fs = "litnm_f"; return; }
+        if (!at && glow_mapped(m, layout)) { /* skinned glow map (emissive * glow texture on unit 2) */
+            *vs = nm ? "litnm_skin_v" : "lit_skin_v";
+            *fs = nm ? "litnm_glow_nosh_f" : "lit_glow_nosh_f";
+            return;
+        }
+        /* worn metal armour, shields, dragons, automatons: sun specular like the static litnm_spec pair */
+        if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f && !s_skinspec_off) {
+            *vs = "litnm_skin_spec_v";
+            *fs = "litnm_spec_fast_nosh_f";
+            return;
+        }
         *vs = nm ? "litnm_skin_v" : "lit_skin_v";
         *fs = nm ? "litnm_fast_nosh_f" : (at ? "lit_at_nosh_f" : "lit_nosh_f");
         return;
@@ -442,12 +459,25 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
 static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const char **pfs) {
     *pvs = NULL;
     *pfs = fs;
-    if (strstr(fs, "_glow_f")) return; /* T-INTROVIS: glow-mapped materials keep their program (no point-light twin) */
+    /* Glow-mapped materials keep the glow sampler in their point-light twins (lit glow fragments are per-vertex lit,
+     * so the lit_pl4_v family feeds them unchanged; the normal-mapped ones take the pl2 glow fragments). */
+    if (strstr(fs, "_glow_f") || strstr(fs, "_glow_nosh_f")) {
+        if (!strcmp(vs, "lit_v") && !strcmp(fs, "lit_glow_f")) *pvs = "lit_pl4_v";
+        else if (!strcmp(vs, "lit_skin_v") && !strcmp(fs, "lit_glow_nosh_f")) *pvs = "lit_skin_pl4_v";
+        else if ((!strcmp(vs, "litnm_v") || !strcmp(vs, "litnm_spec_v")) && strstr(fs, "_glow_f")) {
+            *pvs = "litnm_pl2_v";
+            *pfs = "litnm_pl2_glow_f";
+        } else if (!strcmp(vs, "litnm_skin_v") && !strcmp(fs, "litnm_glow_nosh_f")) {
+            *pvs = "litnm_skin_pl2_v";
+            *pfs = "litnm_pl2_glow_nosh_f";
+        }
+        return;
+    }
     const int at_twin = strstr(fs, "_at_f") != NULL; /* issue 4: alpha-tested actor skin keeps the test */
     if (!strcmp(vs, "lit_v") || !strcmp(vs, "lit_shv_v")) *pvs = "lit_pl4_v";
     else if (!strcmp(vs, "foliage_v") || !strcmp(vs, "foliage_shv_v")) *pvs = "foliage_pl4_v";
     else if (!strcmp(vs, "lit_skin_v")) *pvs = "lit_skin_pl4_v";
-    else if (!strcmp(vs, "litnm_skin_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_fast_nosh_f"; }
+    else if (!strcmp(vs, "litnm_skin_v") || !strcmp(vs, "litnm_skin_spec_v")) { *pvs = "litnm_skin_pl2_v"; *pfs = "litnm_pl2_fast_nosh_f"; }
     /* T-CHARS actor programs */
     else if (!strcmp(vs, "lit_skin_hair_v")) *pvs = "lit_skin_hair_pl4_v";
     else if (!strcmp(vs, "litnm_skin_hair_v")) { *pvs = "litnm_skin_hair_pl2_v"; *pfs = "litnm_pl2_fast_nosh_f"; }
@@ -1060,6 +1090,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             if (mt->shader_class == OSK_SHADER_FACEGEN) d->xtex = GFX_XTEX_FACEGEN;
             else if (mt->shader_class == OSK_SHADER_SKIN && osk_actorshade_subsurface(mt)) d->xtex = GFX_XTEX_SKIN;
             else if (d->program_pal >= 0 && mt->shader_class == OSK_SHADER_EYE) d->xtex = GFX_XTEX_EYE;
+            else if (d->program >= 0 && glow_mapped(mt, h->vertex_format)) d->xtex = GFX_XTEX_GLOW;
         } else if (h->material_count && d->program >= 0 && glow_mapped(mt, h->vertex_format)) {
             d->xtex = GFX_XTEX_GLOW;
         } else if (is_water(mt)) d->xtex = GFX_XTEX_WATER;
@@ -1456,6 +1487,16 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
             GFX_LOGE("terrain_create: quadrant %d out of range", q);
             return 0;
         }
+    /* Diagonal of quad (1,0) in the pak's row-major indices: without both its SW (1) and NE (1 + 17 + 1) corner it is
+     * split SE-NW, i.e. the pak uses checkerboard diagonals. */
+    int checker = 0;
+    if (h->index_count >= 12u && !(h->index_offset & 1u) && (u64)h->index_offset + 24u <= p->size) {
+        const u16 *pi = (const u16 *)((const u8 *)h + h->index_offset) + 6;
+        const u16 sw = 1u, ne = (u16)(1u + OSK_TERRAIN_QUAD_VERTS + 1u);
+        int has_sw = 0, has_ne = 0;
+        for (int k = 0; k < 6; k++) has_sw |= pi[k] == sw, has_ne |= pi[k] == ne;
+        checker = !(has_sw && has_ne);
+    }
     u32 node;
     GfxSubDraw *subs = subs_alloc(4, &node, 0);
     if (!subs) return 0;
@@ -1510,7 +1551,7 @@ static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTextu
         GfxSubDraw *d = &subs[q];
         d->vb = (const u8 *)h + h->quad[q].vertex_offset;
         d->vb2 = (const u8 *)h + h->quad[q].weight_offset;
-        d->ib = (const u16 *)s_terrain_ib_mem.ptr;
+        d->ib = (const u16 *)s_terrain_ib_mem.ptr + (checker ? 2u * s_terrain_ib_count : 0u);
         d->index_count = s_terrain_ib_count;
         d->vertex_count = nverts;
         osk_lset_terrain_sphere(h, (u32)q, d->sphere); /* T-LIGHTSETS */
@@ -1645,22 +1686,32 @@ int gfx_resources_init(void) {
      * row-major (the 17-vertex rows do not fit a 16-entry cache). The row-major copy follows at +index_count
      * (OSK_GFX_DBG_TERRAIN_ROWMAJOR A/B). */
     const u32 n = OSK_TERRAIN_QUAD_VERTS, quads = n - 1;
+    /* Two topologies follow each other: uniform SW-NE diagonals (paks converted before the checkerboard change) and
+     * Skyrim's alternating checkerboard ((x + y) & 1: odd quads split SE-NW), each as banded + row-major copy.
+     * api_terrain_create picks the one matching the pak's own OSKL indices, so the drawn triangles always equal the
+     * collision triangles (collision.c reads the diagonals from those indices). */
     s_terrain_ib_count = quads * quads * 6;
-    if (gfx_mem_alloc(s_terrain_ib_count * 2 * 2, 16, GFX_POOL_CDRAM, &s_terrain_ib_mem) < 0) return -1;
+    if (gfx_mem_alloc(s_terrain_ib_count * 2 * 4, 16, GFX_POOL_CDRAM, &s_terrain_ib_mem) < 0) return -1;
     u16 *ib = (u16 *)s_terrain_ib_mem.ptr;
-    for (u32 x0 = 0; x0 < quads; x0 += 4)
+    for (u32 checker = 0; checker < 2; checker++) {
+#define TERR_QUAD(x, y)                                                                          \
+    do {                                                                                         \
+        u16 a = (u16)((y) * n + (x)), b = (u16)(a + 1), c = (u16)(a + n), d = (u16)(c + 1);       \
+        if (checker && (((x) + (y)) & 1u)) { /* SE-NW diagonal, CCW from +Z */                   \
+            *ib++ = a; *ib++ = b; *ib++ = c;                                                     \
+            *ib++ = b; *ib++ = d; *ib++ = c;                                                     \
+        } else {                                                                                 \
+            *ib++ = a; *ib++ = b; *ib++ = d;                                                     \
+            *ib++ = a; *ib++ = d; *ib++ = c;                                                     \
+        }                                                                                        \
+    } while (0)
+        for (u32 x0 = 0; x0 < quads; x0 += 4)
+            for (u32 y = 0; y < quads; y++)
+                for (u32 x = x0; x < x0 + 4 && x < quads; x++) TERR_QUAD(x, y);
         for (u32 y = 0; y < quads; y++)
-            for (u32 x = x0; x < x0 + 4 && x < quads; x++) {
-                u16 a = (u16)(y * n + x), b = (u16)(a + 1), c = (u16)(a + n), d = (u16)(c + 1);
-                *ib++ = a; *ib++ = b; *ib++ = d;
-                *ib++ = a; *ib++ = d; *ib++ = c;
-            }
-    for (u32 y = 0; y < quads; y++)
-        for (u32 x = 0; x < quads; x++) {
-            u16 a = (u16)(y * n + x), b = (u16)(a + 1), c = (u16)(a + n), d = (u16)(c + 1);
-            *ib++ = a; *ib++ = b; *ib++ = d;
-            *ib++ = a; *ib++ = d; *ib++ = c;
-        }
+            for (u32 x = 0; x < quads; x++) TERR_QUAD(x, y);
+#undef TERR_QUAD
+    }
     /* Watertight half-res ring-2 terrain IB (160 tris = 480 indices, -68.75% vs 512 tris):
      * preserves all 17 vertices on every border edge (0 T-junctions / 0 seams against full-res ring-1
      * neighbours) while stepping 2x2 across the interior 6x6 grid (72 inner + 72 side + 16 corner = 160 tris). */

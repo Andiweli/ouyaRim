@@ -10,7 +10,7 @@
  *
  * Per ready cell with candidate refs (refs with an enable parent; with a callback also persistent refs) a hidden
  * mask indexed by OskCellRef index is kept in a small heap. Masks are re-evaluated when the set of ready cells
- * changes and, with a callback installed, every 30 updates (quest scripts enable/disable refs). Refs that are
+ * changes, when osk_world_ref_state_changed() is called and, with a callback installed, every WE_REEVAL_FRAMES updates (quest scripts enable/disable refs). Refs that are
  * initially disabled but have an enable parent are kept renderable by world.c's parse_cell so they can appear.
  */
 #include <string.h>
@@ -19,13 +19,16 @@
 #include "world/world_landscape.h"
 
 #define WE_HEAP_BYTES (192u << 10)
-#define WE_REEVAL_FRAMES 30
+/* Fallback poll for script enable/disable when the quest side does not call osk_world_ref_state_changed() (that call,
+ * and the generation gate, re-evaluate on the next update). 30 updates was up to a second of visible lag; the eval
+ * itself is one pass over candidate refs of the ready cells. */
+#define WE_REEVAL_FRAMES 8
 #define WE_MAX_DEPTH 8
 
 typedef struct EnableCell {
     const OskWorldCell *cell;
     u8 *mask;                       /* ref_count bytes, 1 = hidden; NULL when the cell has no candidates */
-    u8 *cand;                       /* I1: ref_count bytes after mask, 1 = candidate (computed once per cell) */
+    u8 *cand;                       /* I1: ref_count bytes after mask, 1 = candidate, 2 = item (computed once per cell) */
     const OskCellEnableParent *ep;  /* enable parent table (bounds-checked) */
     u32 ep_count;
     u32 hidden;
@@ -123,11 +126,12 @@ void we_shutdown(void) {
     memset(&E, 0, sizeof E);
 }
 
+/* 0 = not a candidate, 1 = candidate, 2 = candidate that is a pickable item (world.c: item fade range) */
 static int candidate(const OskCellRef *r) {
     if ((r->flags & OSK_REFF_MARKER) && r->base_form_id != 0x21u) return 0; /* 21: CollisionMarker, the invisible walls */
+    if (E.fn && E.cand_fn && E.cand_fn(E.cand_user, r)) return 2;
     if (r->flags & OSK_REFF_ENABLE_PARENT) return 1;
-    if (E.fn && (r->flags & OSK_REFF_PERSISTENT)) return 1;
-    return E.fn && E.cand_fn && E.cand_fn(E.cand_user, r);
+    return E.fn && (r->flags & OSK_REFF_PERSISTENT);
 }
 
 /* Candidate flags + hidden mask of a ready cell (once per cell, or when the callbacks change). */
@@ -139,13 +143,14 @@ static void cell_setup(EnableCell *ec) {
     u32 n = 0, rc = c->ref_count ? c->ref_count : 1;
     u8 *tmp = NULL;
     for (u32 i = 0; i < c->ref_count; i++) {
-        if (!candidate(&c->refs[i])) continue;
+        const int cd = candidate(&c->refs[i]);
+        if (!cd) continue;
         if (!tmp) {
             tmp = (u8 *)oskshim_heap_alloc(E.heap, 2u * rc);
             if (!tmp) { OSK_LOGW("world: enable-state heap full (cell %08x)", (unsigned)c->form_id); return; }
             memset(tmp, 0, 2u * rc);
         }
-        tmp[rc + i] = 1;
+        tmp[rc + i] = (u8)cd;
         n++;
     }
     if (n) ec->mask = tmp, ec->cand = tmp + rc;
@@ -160,6 +165,9 @@ void we_cell_event(u32 id, const OskWorldCell *c, int ready, u32 payload_size) {
         E.dirty = 1;
         return;
     }
+    /* A cell can be reported ready again (reload / re-stream) while its previous mask is still allocated: free it
+     * before the entry is cleared, or every reload leaks 2*ref_count bytes of the small enable heap until it fills. */
+    if (ec->mask) oskshim_heap_free(E.heap, ec->mask);
     memset(ec, 0, sizeof *ec);
     ec->cell = c;
     const OskCellHeader *h = c->hdr;
@@ -323,6 +331,11 @@ int we_ref_off(u32 id, u32 ri) {
 }
 
 u32 we_hidden_count(void) { return E.hidden_total; }
+
+const u8 *we_cand(u32 id) {
+    if (!E.init || !id || id > E.max_cells) return NULL;
+    return E.cells[id - 1].cand;
+}
 
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index) {
     const OskWorldCell *c = osk_world_cell(cell_id);

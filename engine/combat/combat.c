@@ -7,10 +7,21 @@
 
 static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+static u32 s_cbt_rng = 0x51A9C3E7u;
+static f32 cbt_roll(f32 override_roll) {
+    if (override_roll > 0.f && isfinite(override_roll)) return override_roll;
+    u32 x = s_cbt_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_cbt_rng = x ? x : 0x51A9C3E7u;
+    return (f32)((s_cbt_rng & 0x00FFFFFFu) + 1u) / 16777217.f;
+}
+
 /* ------------------------------------------------------------------ GMST */
 void osk_combat_gmst_defaults(OskCombatGmst *g) {
     memset(g, 0, sizeof *g);
-    g->damage_skill_min = 1.0f;  /* [ENGINE] not in Skyrim.esm; (1 + skill/200) at min 1.0 / max 1.5 */
+    g->damage_skill_min = 1.0f;  /* (1 + skill/200) at min 1.0 / max 1.5 */
     g->damage_skill_max = 1.5f;
     g->power_attack_bonus = 1.0f;
     g->armor_scaling = 0.12f;
@@ -18,17 +29,25 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->armor_base = 0.03f;
     g->fall_min = 600.0f, g->fall_mult = 0.1f, g->fall_exp = 1.45f;
     g->fall_min_npc = 450.0f, g->fall_mult_npc = 0.1f, g->fall_exp_npc = 1.65f;
-    g->combat_regen_mult[OSK_AV_HEALTH] = 0.0f;
+    /* Health uses AV CombatHealthRegenMult (default 0.7 -> 0.49%/s in combat); Magicka 0.33, Stamina 0.35. */
+    g->combat_regen_mult[OSK_AV_HEALTH] = 0.7f;
     g->combat_regen_mult[OSK_AV_MAGICKA] = 0.33f;
     g->combat_regen_mult[OSK_AV_STAMINA] = 0.35f;
     g->damaged_regen_delay[0] = g->damaged_regen_delay[1] = g->damaged_regen_delay[2] = 0.5f;
-    g->stamina_regen_delay_max = 5.0f; /* [ENGINE] UESP Skyrim:Stamina */
+    g->stamina_regen_delay_max = 5.0f;
     g->sprint_drain = 7.0f, g->sprint_weight_base = 1.0f, g->sprint_weight_mult = 0.02f;
     g->stamina_attack_base = 20.0f, g->stamina_attack_mult = 1.0f;
     g->block_max = 0.7f, g->block_weapon_base = 0.3f, g->block_weapon_scaling = 0.2f, g->block_weapon_mult = 1.0f;
     g->block_power_mult = 0.66f;
     g->stamina_block_base = 0.0f, g->stamina_block_mult = 0.25f;
     g->combat_distance = 141.0f;
+    g->armor_rating_base = 1.0f;
+    g->armor_rating_max = 2.5f;
+    g->shield_base_factor = 0.45f;
+    g->shield_scaling_factor = 0.20f;
+    g->player_max_resistance = 85.0f;
+    g->stamina_block_stagger_mult = 5.0f;
+    g->dead_combat_health_regen = 0.0f;
 }
 
 typedef struct GmstField { const char *name; size_t off; } GmstField;
@@ -39,7 +58,7 @@ static const GmstField kFields[] = {
     F("fMaxArmorRating", armor_max), F("fArmorBaseFactor", armor_base), F("fJumpFallHeightMin", fall_min),
     F("fJumpFallHeightMult", fall_mult), F("fJumpFallHeightExponent", fall_exp), F("fJumpFallHeightMinNPC", fall_min_npc),
     F("fJumpFallHeightMultNPC", fall_mult_npc), F("fJumpFallHeightExponentNPC", fall_exp_npc),
-    F("fCombatHealthRegenRateMult", combat_regen_mult[0]), F("fCombatMagickaRegenRateMult", combat_regen_mult[1]),
+    F("fCombatHealthRegenRateMult", dead_combat_health_regen), F("fCombatMagickaRegenRateMult", combat_regen_mult[1]),
     F("fCombatStaminaRegenRateMult", combat_regen_mult[2]), F("fDamagedHealthRegenDelay", damaged_regen_delay[0]),
     F("fDamagedMagickaRegenDelay", damaged_regen_delay[1]), F("fDamagedStaminaRegenDelay", damaged_regen_delay[2]),
     F("fStaminaRegenDelayMax", stamina_regen_delay_max), F("fSprintStaminaDrainMult", sprint_drain),
@@ -48,6 +67,9 @@ static const GmstField kFields[] = {
     F("fBlockMax", block_max), F("fBlockWeaponBase", block_weapon_base), F("fBlockWeaponScaling", block_weapon_scaling),
     F("fBlockAmountWeaponMult", block_weapon_mult), F("fBlockPowerAttackMult", block_power_mult),
     F("fStaminaBlockBase", stamina_block_base), F("fStaminaBlockDmgMult", stamina_block_mult),
+    F("fStaminaBlockStaggerMult", stamina_block_stagger_mult), F("fArmorRatingBase", armor_rating_base),
+    F("fArmorRatingMax", armor_rating_max), F("fShieldBaseFactor", shield_base_factor),
+    F("fShieldScalingFactor", shield_scaling_factor), F("fPlayerMaxResistance", player_max_resistance),
     F("fCombatDistance", combat_distance),
 };
 #undef F
@@ -75,20 +97,37 @@ void osk_av_init(OskActorValues *v, f32 health, f32 magicka, f32 stamina) {
     v->rate[0] = 0.7f;
     v->rate[1] = 3.0f;
     v->rate[2] = 5.0f;
+    v->combat_health_regen_mult = 0.7f;
+    v->combat_health_regen_set = 1;
+}
+
+void osk_av_set_combat_health_regen(OskActorValues *v, f32 mult) {
+    if (!v || !isfinite(mult)) return;
+    v->combat_health_regen_mult = mult < 0.f ? 0.f : mult;
+    v->combat_health_regen_set = 1;
 }
 
 void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst *g) {
+    if (!v || !g || !(dt > 0.f) || !isfinite(dt)) return;
     for (int i = 0; i < OSK_AV_COUNT; i++) {
+        f32 step_dt = dt;
         if (v->delay[i] > 0.f) {
-            v->delay[i] -= dt;
+            v->delay[i] -= step_dt;
             if (v->delay[i] > 0.f) continue;
-            dt = -v->delay[i]; /* regen only for the part of the step after the delay */
+            step_dt = -v->delay[i]; /* regen only for the part of the step after the delay */
             v->delay[i] = 0.f;
         }
         if (i == OSK_AV_HEALTH && v->cur[i] <= 0.f) continue; /* dead stays dead */
         f32 r = v->rate[i] * 0.01f * v->base[i];
-        if (in_combat) r *= g->combat_regen_mult[i];
-        v->cur[i] = clampf(v->cur[i] + r * dt, 0.f, v->base[i]);
+        if (in_combat) {
+            if (i == OSK_AV_HEALTH) {
+                f32 hm = v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f;
+                r *= hm;
+            } else {
+                r *= g->combat_regen_mult[i];
+            }
+        }
+        v->cur[i] = clampf(v->cur[i] + r * step_dt, 0.f, v->base[i]);
     }
 }
 
@@ -110,16 +149,40 @@ f32 osk_combat_weapon_damage(f32 base, f32 skill, int power, const OskCombatGmst
     return base * skill_mult * (1.f + (power ? g->power_attack_bonus : 0.f));
 }
 
+f32 osk_combat_race_unarmed_base(u32 race_form_id) {
+    if (race_form_id == 0x00013745u || race_form_id == 0x00088845u) return 22.0f; /* Khajiit / Vampire */
+    if (race_form_id == 0x00013740u || race_form_id == 0x0008883Au) return 10.0f; /* Argonian / Vampire */
+    return 4.0f;
+}
+
+f32 osk_combat_unarmed_damage(f32 race_unarmed_base, f32 heavy_gauntlet_base_ar, int fists_of_steel, f32 fortify_unarmed) {
+    f32 d = race_unarmed_base > 0.f ? race_unarmed_base : 4.0f;
+    if (fists_of_steel && heavy_gauntlet_base_ar > 0.f) d += heavy_gauntlet_base_ar;
+    if (fortify_unarmed > 0.f) d += fortify_unarmed;
+    return d;
+}
+
 f32 osk_combat_armor_reduction(f32 ar, u32 pieces, const OskCombatGmst *g) {
     f32 pct = (ar > 0.f ? ar : 0.f) * g->armor_scaling + (f32)pieces * g->armor_base * 100.f;
     return clampf(pct, 0.f, g->armor_max) * 0.01f;
 }
 
-f32 osk_combat_fall_damage(f32 h, int npc, const OskCombatGmst *g) {
-    f32 mn = npc ? g->fall_min_npc : g->fall_min, mu = npc ? g->fall_mult_npc : g->fall_mult;
+f32 osk_combat_fall_damage_ex(f32 h, int npc, f32 height_scale, f32 water_submersion, int cushioned_heavy_armor,
+                              const OskCombatGmst *g) {
+    if (!g || !isfinite(h)) return 0.f;
+    if (water_submersion >= 0.7f) return 0.f; /* deep water negates fall damage */
+    f32 hs = (isfinite(height_scale) && height_scale > 0.1f) ? height_scale : 1.0f;
+    f32 mn = (npc ? g->fall_min_npc : g->fall_min) * hs;
+    f32 mu = npc ? g->fall_mult_npc : g->fall_mult;
     f32 ex = npc ? g->fall_exp_npc : g->fall_exp;
     if (!(h > mn)) return 0.f;
-    return powf((h - mn) * mu, ex);
+    f32 dmg = powf((h - mn) * mu, ex);
+    if (cushioned_heavy_armor) dmg *= 0.5f;
+    return dmg;
+}
+
+f32 osk_combat_fall_damage(f32 h, int npc, const OskCombatGmst *g) {
+    return osk_combat_fall_damage_ex(h, npc, 1.0f, 0.0f, 0, g);
 }
 
 f32 osk_combat_sprint_drain(f32 w, const OskCombatGmst *g) {
@@ -130,13 +193,98 @@ f32 osk_combat_power_attack_cost(f32 w, const OskCombatGmst *g) {
     return g->stamina_attack_base + (w > 0.f ? w : 0.f) * g->stamina_attack_mult;
 }
 
+f32 osk_combat_block_fraction_ex(f32 skill, int shield, f32 base_ar_or_dmg, f32 shield_bonus, f32 shield_wall_mult,
+                                 int power_hit, const OskCombatGmst *g) {
+    if (!g) return 0.f;
+    f32 sk = (isfinite(skill) && skill > 0.f) ? skill : 0.f; /* do NOT pre-clamp to 100 before formula */
+    f32 item = (isfinite(base_ar_or_dmg) && base_ar_or_dmg > 0.f) ? base_ar_or_dmg : 0.f;
+    f32 bonus = (isfinite(shield_bonus) && shield_bonus > 0.f) ? shield_bonus : 0.f;
+    f32 sw = (isfinite(shield_wall_mult) && shield_wall_mult > 0.f) ? shield_wall_mult : 1.0f;
+    f32 ar_base = g->armor_rating_base > 0.f ? g->armor_rating_base : 1.0f;
+    f32 ar_max = g->armor_rating_max > ar_base ? g->armor_rating_max : 2.5f;
+    f32 skill_factor = ar_base + (ar_max - ar_base) * (sk * 0.01f);
+    f32 f;
+    if (shield) {
+        f32 sb = g->shield_base_factor > 0.f ? g->shield_base_factor : 0.45f;
+        f32 ss = g->shield_scaling_factor > 0.f ? g->shield_scaling_factor : 0.20f;
+        f = sb + ss * (skill_factor + bonus) * (item * 0.01f);
+    } else {
+        f = g->block_weapon_base + g->block_weapon_scaling * skill_factor * (item * 0.01f);
+    }
+    f *= sw;
+    if (power_hit) f *= g->block_power_mult; /* power attack mult applied BEFORE capping at 85% */
+    f32 cap = (g->player_max_resistance > 0.f ? g->player_max_resistance : 85.0f) * 0.01f;
+    return clampf(f, 0.f, cap);
+}
+
 f32 osk_combat_block_fraction(f32 skill, int shield, int power_hit, const OskCombatGmst *g) {
-    f32 s = clampf(skill, 0.f, 100.f) * 0.01f, f;
-    if (shield) f = 0.3f + 0.4f * s; /* [ASSUMED] */
-    else f = (g->block_weapon_base + g->block_weapon_scaling * s) * g->block_weapon_mult;
-    f = clampf(f, 0.f, g->block_max);
-    if (power_hit) f *= g->block_power_mult;
-    return f;
+    return osk_combat_block_fraction_ex(skill, shield, shield ? 20.0f : 7.0f, 0.0f, 1.0f, power_hit, g);
+}
+
+f32 osk_combat_bash_damage(int shield, int bow, f32 shield_base_ar, int power_bash, int deadly_bash) {
+    f32 dmg;
+    if (shield) {
+        dmg = 3.0f + (shield_base_ar > 0.f ? shield_base_ar * 0.1f : 0.f);
+        if (deadly_bash) dmg *= 5.0f;
+    } else if (bow) {
+        dmg = 1.0f;
+    } else {
+        dmg = 2.0f;
+    }
+    if (power_bash) dmg *= 2.0f;
+    return dmg;
+}
+
+f32 osk_combat_bash_cost(int power_bash) {
+    return power_bash ? 45.0f : 15.0f;
+}
+
+void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmorCalcIn *in, OskArmorCalcOut *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!pieces || !count || !in) return;
+    f32 h_skill = in->heavy_skill > 0.f ? in->heavy_skill : 0.f;
+    f32 l_skill = in->light_skill > 0.f ? in->light_skill : 0.f;
+    f32 h_perk = in->juggernaut_mult > 0.f ? in->juggernaut_mult : 1.0f;
+    f32 l_perk = in->agile_def_mult > 0.f ? in->agile_def_mult : 1.0f;
+    f32 h_ar = 0.f, l_ar = 0.f;
+    u8 h_tag = 0, l_tag = 0;
+    int h_match = 1, l_match = 1;
+    for (u32 i = 0; i < count; i++) {
+        const OskArmorPiece *p = &pieces[i];
+        f32 ar = p->base_ar > 0.f ? p->base_ar : 0.f;
+        out->total_pieces++;
+        if (p->is_heavy) {
+            h_ar += ar * (1.0f + 0.004f * h_skill) * h_perk;
+            if (!p->is_shield) {
+                out->heavy_pieces++;
+                if (p->set_tag == 0) h_match = 0;
+                else if (h_tag == 0) h_tag = p->set_tag;
+                else if (h_tag != p->set_tag) h_match = 0;
+            }
+            if (p->is_gauntlet && ar > out->heavy_gauntlet_base_ar) out->heavy_gauntlet_base_ar = ar;
+        } else {
+            l_ar += ar * (1.0f + 0.004f * l_skill) * l_perk;
+            if (!p->is_shield) {
+                out->light_pieces++;
+                if (p->set_tag == 0) l_match = 0;
+                else if (l_tag == 0) l_tag = p->set_tag;
+                else if (l_tag != p->set_tag) l_match = 0;
+            }
+        }
+    }
+    out->full_heavy = (u8)(out->heavy_pieces >= 4);
+    out->full_light = (u8)(out->light_pieces >= 4);
+    out->matching_heavy = (u8)(out->full_heavy && h_match && h_tag != 0);
+    out->matching_light = (u8)(out->full_light && l_match && l_tag != 0);
+    if (out->full_heavy && in->well_fitted) h_ar *= 1.25f;
+    if (out->matching_heavy && in->match_heavy) h_ar *= 1.25f;
+    if (out->full_light && in->custom_fit) l_ar *= 1.25f;
+    if (out->matching_light && in->match_light) l_ar *= 1.25f;
+    out->total_ar = h_ar + l_ar;
+    if (out->full_heavy && in->tower_of_strength) out->stagger_resist = 0.50f;
+    if (out->full_heavy && in->reflect_blows) out->reflect_chance = 0.10f;
+    if (out->full_light && in->deft_movement) out->dodge_chance = 0.10f;
 }
 
 f32 osk_difficulty_dealt = 1.f, osk_difficulty_taken = 1.f;
@@ -144,20 +292,138 @@ f32 osk_difficulty_dealt = 1.f, osk_difficulty_taken = 1.f;
 OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskActorValues *t, const OskCombatGmst *g) {
     OskHitResult r;
     memset(&r, 0, sizeof r);
-    r.raw = osk_combat_weapon_damage(hit->weapon_damage, hit->skill, hit->power, g);
-    f32 d = r.raw;
-    if (def && def->blocking) {
-        f32 bf = osk_combat_block_fraction(def->block_skill, def->shield, hit->power, g);
-        r.blocked = d * bf;
-        d -= r.blocked;
-        r.block_hit = 1;
-        r.stamina = g->stamina_block_base + r.blocked * g->stamina_block_mult;
-        osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g);
+    if (!hit || !t || !g) return r;
+    const u8 kind = hit->kind;
+    const int is_elem = (kind >= OSK_HIT_FIRE && kind <= OSK_HIT_MAGIC);
+
+    /* 1. Raw damage */
+    if (is_elem || kind == OSK_HIT_BASH) {
+        r.raw = hit->weapon_damage > 0.f ? hit->weapon_damage : 0.f;
+    } else if (hit->unarmed) {
+        r.raw = (hit->weapon_damage > 0.f ? hit->weapon_damage : 0.f) * (1.f + (hit->power ? g->power_attack_bonus : 0.f));
+    } else {
+        r.raw = osk_combat_weapon_damage(hit->weapon_damage, hit->skill, hit->power, g);
     }
-    if (def) d *= 1.f - osk_combat_armor_reduction(def->armor_rating, def->armor_pieces, g);
+
+    /* 2. Critical hits (WEAP CRDT + Bladesman / Deep Wounds / Critical Shot / Critical Charge) */
+    if ((kind == OSK_HIT_MELEE || kind == OSK_HIT_ARROW) && hit->crit_chance > 0.f) {
+        f32 cc = clampf(hit->crit_chance, 0.f, 1.f);
+        if (cc >= 1.f || cbt_roll(hit->rng_roll) < cc) {
+            f32 cm = hit->crit_mult > 0.f ? hit->crit_mult : 1.0f;
+            f32 cbonus = (hit->crit_damage > 0.f ? hit->crit_damage : hit->weapon_damage * 0.5f) * cm;
+            r.raw += cbonus;
+            r.critical = 1;
+        }
+    }
+
+    f32 d = r.raw;
+
+    /* 3. Deft Movement (dodge) & Reflect Blows (melee only) */
+    if (def && kind == OSK_HIT_MELEE) {
+        if (def->dodge_chance > 0.f && cbt_roll(hit->rng_roll) < clampf(def->dodge_chance, 0.f, 1.f)) {
+            r.dodged = 1;
+            r.damage = 0.f;
+            return r;
+        }
+        if (def->reflect_chance > 0.f && cbt_roll(hit->rng_roll) < clampf(def->reflect_chance, 0.f, 1.f)) {
+            r.reflected = 1;
+            r.reflect_damage = r.raw;
+            r.damage = 0.f;
+            return r;
+        }
+    }
+
+    /* 4. Elemental / Magic damage path: Wards + Elemental Protection + Magic/Elemental Resist (NO physical armor/weapon block) */
+    if (is_elem) {
+        if (def) {
+            if (def->ward_power > 0.f) {
+                f32 absorbed = d < def->ward_power ? d : def->ward_power;
+                r.blocked += absorbed;
+                d -= absorbed;
+            }
+            if (def->blocking && def->shield && def->elem_protection && kind != OSK_HIT_MAGIC && d > 0.f) {
+                f32 eb = d * 0.5f;
+                r.blocked += eb;
+                d -= eb;
+                r.block_hit = 1;
+            }
+            f32 cap = g->player_max_resistance > 0.f ? g->player_max_resistance : 85.0f;
+            f32 mr = clampf(def->magic_resist, 0.f, cap) * 0.01f;
+            d *= (1.f - mr);
+            f32 er_pct = kind == OSK_HIT_FIRE ? def->fire_resist
+                       : kind == OSK_HIT_FROST ? def->frost_resist
+                       : kind == OSK_HIT_SHOCK ? def->shock_resist : 0.f;
+            f32 er = clampf(er_pct, 0.f, cap) * 0.01f;
+            d *= (1.f - er);
+        }
+        r.damage = d;
+        r.killed = (u8)(t->cur[OSK_AV_HEALTH] > 0.f && osk_av_damage(t, OSK_AV_HEALTH, d, g));
+        if (d >= 0.25f * t->base[OSK_AV_HEALTH]) {
+            r.stagger = 1;
+            r.stagger_mag = 0.8f * (def ? (1.f - clampf(def->stagger_resist, 0.f, 0.9f)) : 1.f);
+        }
+        return r;
+    }
+
+    /* 5. Physical damage path (Melee, Arrow, Bash) */
+    if (def && def->blocking) {
+        if (kind == OSK_HIT_ARROW) {
+            /* Weapons CANNOT block arrows; only shields can block arrows (0 dmg with Deflect Arrows). */
+            if (def->shield) {
+                r.block_hit = 1;
+                if (def->deflect_arrows) {
+                    r.blocked = d;
+                    d = 0.f;
+                } else {
+                    f32 sar = def->shield_base_ar > 0.f ? def->shield_base_ar : 20.0f;
+                    f32 sw = def->shield_wall_mult > 0.f ? def->shield_wall_mult : 1.0f;
+                    f32 bf = osk_combat_block_fraction_ex(def->block_skill, 1, sar, def->shield_bonus, sw, 0, g);
+                    r.blocked = d * bf;
+                    d -= r.blocked;
+                    f32 hs = hit->stagger > 0.f ? hit->stagger : 0.f;
+                    r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
+                                g->stamina_block_mult * r.blocked * bf;
+                    if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
+                }
+            }
+        } else {
+            f32 item = def->shield ? (def->shield_base_ar > 0.f ? def->shield_base_ar : 20.0f)
+                                   : (def->weapon_base_dmg > 0.f ? def->weapon_base_dmg : 7.0f);
+            f32 sw = def->shield_wall_mult > 0.f ? def->shield_wall_mult : 1.0f;
+            f32 bf = osk_combat_block_fraction_ex(def->block_skill, def->shield, item, def->shield_bonus, sw, hit->power, g);
+            r.blocked = d * bf;
+            d -= r.blocked;
+            r.block_hit = 1;
+            f32 hs = hit->stagger > 0.f ? hit->stagger : (hit->power ? 1.0f : 0.f);
+            r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
+                        g->stamina_block_mult * r.blocked * bf;
+            if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
+        }
+    }
+
+    if (def) {
+        f32 ap = clampf(hit->armor_pen, 0.f, 0.75f);
+        f32 eff_ar = def->armor_rating * (1.f - ap);
+        d *= 1.f - osk_combat_armor_reduction(eff_ar, def->armor_pieces, g);
+    }
+
     r.damage = d;
     r.killed = (u8)(t->cur[OSK_AV_HEALTH] > 0.f && osk_av_damage(t, OSK_AV_HEALTH, d, g));
-    r.stagger = (u8)((hit->power && !r.block_hit) || d >= 0.25f * t->base[OSK_AV_HEALTH]);
+
+    f32 sres = def ? (1.f - clampf(def->stagger_resist, 0.f, 0.9f)) : 1.f;
+    if (r.guard_break) {
+        r.stagger = 1;
+        r.stagger_mag = 1.2f * sres;
+    } else if (kind == OSK_HIT_BASH) {
+        r.stagger = 1;
+        r.stagger_mag = (hit->power ? 1.5f : 0.8f) * sres;
+        if (hit->disarm) r.disarmed = 1;
+    } else if ((hit->power && !r.block_hit) || (!r.block_hit && hit->stagger >= 1.0f) ||
+               d >= 0.25f * t->base[OSK_AV_HEALTH]) {
+        r.stagger = 1;
+        r.stagger_mag = (hit->stagger > 0.f ? hit->stagger : 1.0f) * sres;
+    }
+    if (hit->disarm && !r.block_hit && kind != OSK_HIT_BASH) r.disarmed = 1;
     return r;
 }
 
@@ -227,9 +493,12 @@ u32 osk_combat_sweep_blade(const f32 h0[3], const f32 t0[3], const f32 h1[3], co
 }
 
 static f32 wrap_pi(f32 a) {
-    while (a > 3.14159265f) a -= 6.28318531f;
-    while (a < -3.14159265f) a += 6.28318531f;
-    return a;
+    if (!isfinite(a)) return 0.f;
+    const f32 pi = 3.14159265358979323846f;
+    const f32 two_pi = 6.28318530717958647692f;
+    a = fmodf(a + pi, two_pi);
+    if (a < 0.f) a += two_pi;
+    return a - pi;
 }
 
 int osk_combat_facing(const f32 from[3], f32 heading, const f32 target[3], f32 half_angle) {
@@ -245,13 +514,50 @@ u32 osk_combat_arc_hits(const f32 o[3], f32 heading, f32 reach, f32 half_angle, 
         if (hit[j]) continue;
         const OskCombatCapsule *c = &caps[j];
         f32 dx = c->feet[0] - o[0], dy = c->feet[1] - o[1];
-        f32 d = sqrtf(dx * dx + dy * dy) - c->radius;
+        f32 dist = sqrtf(dx * dx + dy * dy);
+        f32 d = dist - c->radius;
         if (d > reach) continue;
         if (o[2] + 96.f < c->feet[2] || o[2] - 96.f > c->feet[2] + c->height) continue;
         /* angular test against the capsule's silhouette: widen by asin(radius / distance) */
-        f32 dist = sqrtf(dx * dx + dy * dy);
         f32 widen = dist > c->radius ? asinf(c->radius / dist) : 3.14159265f;
         if (fabsf(wrap_pi(atan2f(dx, dy) - heading)) > half_angle + widen) continue;
+        hit[j] = 1;
+        count++;
+    }
+    return count;
+}
+
+u32 osk_combat_arc_hits_3d(const f32 o[3], f32 heading, f32 pitch, f32 reach, f32 yaw_half_angle,
+                           f32 pitch_half_angle, const OskCombatCapsule *caps, u32 n, u8 *hit) {
+    if (!o || !caps || !hit || !isfinite(heading) || !isfinite(pitch)) return 0;
+    const f32 ph = pitch_half_angle > 0.f ? pitch_half_angle : 0.45f;
+    const f32 aim_lo = pitch - ph, aim_hi = pitch + ph;
+    u32 count = 0;
+    for (u32 j = 0; j < n; j++) {
+        if (hit[j]) continue;
+        const OskCombatCapsule *c = &caps[j];
+        f32 dx = c->feet[0] - o[0], dy = c->feet[1] - o[1];
+        f32 dist_xy = sqrtf(dx * dx + dy * dy);
+        f32 z_lo = c->feet[2] + c->radius;
+        f32 z_hi = c->feet[2] + (c->height > 2.f * c->radius ? c->height - c->radius : c->radius);
+        f32 cz = clampf(o[2], z_lo, z_hi);
+        f32 dz = cz - o[2];
+        f32 dist_3d = sqrtf(dx * dx + dy * dy + dz * dz) - c->radius;
+        if (dist_3d > reach) continue;
+        /* Horizontal yaw cone (widened by capsule silhouette) */
+        f32 widen = dist_xy > c->radius ? asinf(c->radius / dist_xy) : 3.14159265f;
+        if (fabsf(wrap_pi(atan2f(dx, dy) - heading)) > yaw_half_angle + widen) continue;
+        /* Vertical pitch cone against capsule vertical span [feet.z, feet.z + height] */
+        if (dist_xy > c->radius) {
+            f32 d_eff = dist_xy - c->radius;
+            f32 cap_lo = atan2f(c->feet[2] - o[2], d_eff);
+            f32 cap_hi = atan2f(c->feet[2] + c->height - o[2], d_eff);
+            if (aim_hi < cap_lo || aim_lo > cap_hi) continue;
+        } else {
+            /* Directly above/below: require pitch to roughly point toward capsule if outside vertical span */
+            if (o[2] > c->feet[2] + c->height && aim_lo > 0.f) continue;
+            if (o[2] < c->feet[2] && aim_hi < 0.f) continue;
+        }
         hit[j] = 1;
         count++;
     }
@@ -306,12 +612,21 @@ void osk_combatant_touch(OskCombatant *c) {
     if (c) c->seen = s_tick;
 }
 
+void osk_combatant_apply_hit_stagger(OskCombatant *c, const OskHitResult *r) {
+    if (!c || !r || !r->stagger) return;
+    f32 dur = r->stagger_mag > 0.f ? r->stagger_mag : 0.8f;
+    if (dur > c->stagger_t) c->stagger_t = dur;
+}
+
 void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
     s_tick++;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
         OskCombatant *c = &s_cbt[i];
         if (!c->ref_id) continue;
-        if (c->stagger_t > 0.f) c->stagger_t -= dt;
+        if (c->stagger_t > 0.f) {
+            c->stagger_t -= dt;
+            if (c->stagger_t < 0.f) c->stagger_t = 0.f;
+        }
         if (c->last_hit_t < 1e8f) c->last_hit_t += dt;
         if (c->flags & OSK_CBT_F_DEAD) continue;
         if ((c->flags & OSK_CBT_F_IN_COMBAT) && c->last_hit_t > 20.f && !(c->flags & OSK_CBT_F_HOSTILE))

@@ -120,7 +120,9 @@
 #define OSK_F_SHADOW_PARAMS 58 /* x pcf texel offset, y depth bias, z near shadow strength (0..1), w caster normal bias */
 #define OSK_F_SUNMAP_M 59      /* 59..60: 2x4 rows of SunMapUV_CRW * Inv(ViewProj_CRW): cpos -> macro (u, v) */
 #define OSK_F_SUNMAP_PARAMS 61 /* x macro sun-visibility strength (0..1), y..w reserved */
-#define OSK_F_LAST 61          /* the last row any program reads */
+#define OSK_F_GRASS_WIND 62    /* grass_v sway (Skyrim's grass wind): xy unit direction the wind blows towards, z amplitude
+                                * (world units), w phase (cycles); offset = sin(((x + y) / 128 + w) 2 pi) z vc.a^2 along xy */
+#define OSK_F_LAST 62          /* the last row any program reads */
 #define OSK_F_COUNT 64         /* reserved size (1 KiB) */
 
 /* ---- T-V3 per-draw block uDraw[] float4 slots (vertex default buffer), see PER-DRAW BLOCK above ---- */

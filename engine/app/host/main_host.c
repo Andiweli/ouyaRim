@@ -563,7 +563,7 @@ static int save_test(const char *dir, int realtime, int frames) {
         if (ss.stacks_dropped_on_load) { printf("FAIL: script threads dropped on load\n"); fails++; }
     }
     osk_app_pause(0);
-    /* 6. corruption: flip one byte in the middle of the file -> rejected (file and in-memory) */
+    /* 6. corruption: body byte flip -> rejected on load; header corruption -> flagged by fast header-only scan */
     char path[512];
     snprintf(path, sizeof path, "%sslot1.oss", dir);
     g_save_buf[n / 2] ^= 0x5A;
@@ -576,6 +576,10 @@ static int save_test(const char *dir, int realtime, int frames) {
     printf("corruption: in-memory %s, file read -> %d (%s)\n", mem_rejected ? "rejected" : "ACCEPTED", (int)rr,
            rr == OSK_ERR_FORMAT ? "rejected" : "ACCEPTED");
     if (!mem_rejected || rr != OSK_ERR_FORMAT) fails++;
+    /* Corrupt the header magic to verify header-only slot scan flags damaged headers without reading multi-MB bodies. */
+    g_save_buf[0] ^= 0xFF;
+    if (osk_savefs_write(path, g_save_buf, n) != OSK_OK) fails++;
+    osk_savefs_remove(bak);
     osk_save_io_scan();
     while (!osk_save_io_poll(&res)) osk_thread_sleep_us(200);
     if (!osk_save_io_slot(1)->corrupt) { printf("FAIL: scan did not flag the corrupt slot\n"); fails++; }

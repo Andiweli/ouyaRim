@@ -68,6 +68,17 @@ static void run_commands(OskAudio *a)
             a->pause_mask = c->gen;
             continue;
         }
+        if (c->type == CMD_REVERB) {
+            a->reverb_mix.wet = c->a;
+            a->reverb_mix.decay = c->b;
+            a->reverb_mix.damping = c->c;
+            a->reverb_mix.delay_ms = c->d;
+            if (c->a <= 0.0f) {
+                memset(a->rev_buf, 0, sizeof a->rev_buf);
+                a->rev_lpf[0] = a->rev_lpf[1] = 0;
+            }
+            continue;
+        }
         if (c->type == CMD_START) {
             release_voice(a, c->slot); /* stolen */
             v->state = VOICE_WAIT;
@@ -79,6 +90,8 @@ static void run_commands(OskAudio *a)
             v->volume = c->a;
             v->pan = c->b;
             v->pitch = c->c;
+            v->lpf = 1.0f;
+            v->lpf_state[0] = v->lpf_state[1] = 0;
             v->fade_target = 1.0f;
             v->fade = c->d > 0.0f ? 0.0f : 1.0f;
             v->fade_rate = c->d > 0.0f ? 1.0f / (c->d * (f32)OSK_AUDIO_RATE) : 0.0f;
@@ -98,6 +111,8 @@ static void run_commands(OskAudio *a)
         case CMD_GAIN:
             v->volume = c->a;
             v->pan = c->b;
+            if (c->c > 0.0f)
+                v->lpf = c->c;
             if (v->state == VOICE_PLAY)
                 set_targets(v);
             break;
@@ -250,6 +265,16 @@ static void mix_voice(OskAudio *a, u32 slot, u32 n)
             osk_mix_resample(a->res[c], a->src[c], n, v->phase, v->step);
             v->carry[c][0] = a->src[c][consumed];
             v->carry[c][1] = top > consumed ? a->src[c][consumed + 1] : 0;
+            /* Lightweight 1-pole wall-occlusion low-pass filter when occluded (lpf < 0.999) */
+            if (v->lpf < 0.999f) {
+                const s32 alpha = (s32)(v->lpf * 32768.0f);
+                s32 y = v->lpf_state[c];
+                for (u32 i = 0; i < n; i++) {
+                    y += ((a->res[c][i] - y) * alpha) >> 15;
+                    a->res[c][i] = (s16)y;
+                }
+                v->lpf_state[c] = y;
+            }
         }
         if (v->category == OSK_SCAT_VOICE) { /* issue 4: the speaker's mouth follows this peak */
             s32 pk = 0;
@@ -294,6 +319,34 @@ void osk_audio_render(s16 *out, u32 frames)
             streaming |= v->stream != NULL;
             mix_voice(a, i, n);
             active++;
+        }
+        /* Lightweight stereo feedback comb + low-pass interior reverb (ASPC/REVB) */
+        if (a->reverb_mix.wet > 0.001f) {
+            u32 delay = (u32)(a->reverb_mix.delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
+            if (delay < 256u) delay = 256u;
+            if (delay >= OSK_AUDIO_REVERB_MAX_SAMPLES) delay = OSK_AUDIO_REVERB_MAX_SAMPLES - 1u;
+            const s32 wet_q15 = (s32)(a->reverb_mix.wet * 32767.0f);
+            const s32 dec_q15 = (s32)(a->reverb_mix.decay * 32767.0f);
+            const s32 damp_q15 = (s32)((1.0f - a->reverb_mix.damping * 0.75f) * 32767.0f);
+            u32 wp = a->rev_pos;
+            for (u32 i = 0; i < n; i++) {
+                const u32 rp0 = (wp + OSK_AUDIO_REVERB_MAX_SAMPLES - delay) % OSK_AUDIO_REVERB_MAX_SAMPLES;
+                const u32 rp1 = (wp + OSK_AUDIO_REVERB_MAX_SAMPLES - (delay - 97u)) % OSK_AUDIO_REVERB_MAX_SAMPLES;
+                const s32 tap0 = a->rev_buf[0][rp0], tap1 = a->rev_buf[1][rp1];
+                a->rev_lpf[0] += ((tap0 - a->rev_lpf[0]) * damp_q15) >> 15;
+                a->rev_lpf[1] += ((tap1 - a->rev_lpf[1]) * damp_q15) >> 15;
+                s32 dry0 = a->acc[0][i] >> 15, dry1 = a->acc[1][i] >> 15;
+                s32 fb0 = dry0 + ((a->rev_lpf[1] * dec_q15) >> 15);
+                s32 fb1 = dry1 + ((a->rev_lpf[0] * dec_q15) >> 15);
+                if (fb0 > 32767) fb0 = 32767; else if (fb0 < -32768) fb0 = -32768;
+                if (fb1 > 32767) fb1 = 32767; else if (fb1 < -32768) fb1 = -32768;
+                a->rev_buf[0][wp] = (s16)fb0;
+                a->rev_buf[1][wp] = (s16)fb1;
+                a->acc[0][i] += a->rev_lpf[0] * wet_q15;
+                a->acc[1][i] += a->rev_lpf[1] * wet_q15;
+                wp = (wp + 1u) % OSK_AUDIO_REVERB_MAX_SAMPLES;
+            }
+            a->rev_pos = wp;
         }
         osk_mix_output(out, a->acc[0], a->acc[1], n);
         out += 2 * n;

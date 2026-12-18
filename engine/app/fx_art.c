@@ -6,6 +6,7 @@
 #include "core/frame.h"
 #include "fx/particles.h"
 #include "gfx/gfx.h"
+#include "world/billboard.h"
 
 #include <math.h>
 #include <string.h>
@@ -20,6 +21,7 @@ typedef struct Art {
     OskArtTime time;
     f32 m[12];
     f32 age, life, stopped; /* stopped: seconds since it stopped, < 0 while it lives */
+    u8 flags;
 } Art;
 
 static struct {
@@ -113,7 +115,17 @@ f32 osk_art_eval_time(const OskArtTime *time, f32 age, f32 stopped) {
     return fminf(age, time->hold);
 }
 
-void osk_art_draw(OskDrawList *out) {
+void osk_art_set_flags(OskArtId id, u8 flags) {
+    Art *a = find(id);
+    if (a) a->flags = flags;
+}
+
+void osk_art_scale(f32 m[12], f32 s) {
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 3; c++) m[r * 4 + c] *= s;
+}
+
+void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
     for (u32 k = 0; k < ART_MAX; k++) {
         Art *a = &S.a[k];
         if (!a->id || !a->mesh) continue;
@@ -128,10 +140,24 @@ void osk_art_draw(OskDrawList *out) {
 #else
         (void)t;
 #endif
+        const OskMeshBillboard *bb = NULL;
+        u32 nbb = 0;
         f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
         if (!w) return;
         memcpy(w, a->m, sizeof a->m);
         for (u32 i = 0; i < n && out->count < out->capacity; i++) {
+            if ((a->flags & OSK_ART_F_BILLBOARD_ONLY) && !subs[i].billboard) continue;
+            f32 *mw = w;
+            if (subs[i].billboard && view) {
+                if (!bb) bb = osk_res_mesh_billboards(a->mesh, &nbb);
+                if (subs[i].billboard <= nbb) {
+                    f32 *bw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+                    if (bw) {
+                        osk_billboard_world(bw, a->m, &bb[subs[i].billboard - 1], view->cam_pos, view->view + 4);
+                        mw = bw;
+                    }
+                }
+            }
             const u32 pass = subs[i].pass;
             OskDrawItem *it = &out->items[out->count++];
             memset(it, 0, sizeof *it);
@@ -141,7 +167,7 @@ void osk_art_draw(OskDrawList *out) {
             it->submesh = subs[i].submesh;
             it->pass = (u8)pass;
             it->snow = OSK_DRAW_BODY;
-            it->world = w;
+            it->world = mw;
         }
     }
 }

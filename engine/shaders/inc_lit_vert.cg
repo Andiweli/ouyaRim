@@ -6,7 +6,7 @@
  *          OSK_NO_VALPHA  vertex alpha not used as opacity (LOD)
  *          OSK_SNOW     T-SNOW projected snow, as inc_lit_obj.cg: uniform uSnow (x ramp scale, y ramp bias)
  *          OSK_SKIN     OSK_VF_SKINNED: palette skinning (uBones, inc_common.cg) before uModel
- *          OSK_GRASS_FADE  distance fade into the alpha test (grass_v, material EXTRA0.xy)
+ *          OSK_GRASS_FADE  distance fade into the alpha test (grass_v, material EXTRA0.xy) + wind sway (OSK_F_GRASS_WIND)
  *          OSK_HAIR     T-CHARS hair tint (BSLightingShaderProperty type 6, mesh.h [v1.6]): the vertex colour is the
  *                       tint mask, colour *= lerp(1, tint, vertex green) instead of * vertex rgb (Community Shaders
  *                       Lighting.hlsl HAIR path). tint = material EXTRA0.rgb (NIF hair tint), replaced by the per-draw
@@ -71,6 +71,16 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #else
     float3 wp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
     float3 n = normalize(osk_world_dir(on, uModel));
+#endif
+#ifdef OSK_GRASS_FADE
+    { /* Skyrim's grass wind sway: blade tips (vertex alpha = weight) swing along the wind, the phase rolling across the
+       * meadow every 128 units. 4 ALU ops; the normal is the instance's up axis (baked by engine/grass). */
+        float4 gw = uFrame[OSK_F_GRASS_WIND];
+        float2 axy = wp.xy + uFrame[OSK_F_CAM_POS].xy;
+        float a = (float)aColor.a;
+        float sway = sin(((axy.x + axy.y) * (1.0 / 128.0) + gw.w) * 6.2831853) * gw.z * (a * a);
+        wp.xy += gw.xy * sway;
+    }
 #endif
     float4 cpos = osk_clip(wp);
     oPos = cpos;

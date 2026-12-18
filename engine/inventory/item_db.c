@@ -4,6 +4,8 @@
 
 #include <osk/actors.h>
 #include <osk/records.h>
+#include <osk/records_magic.h>
+#include <osk/records_quest.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -12,9 +14,10 @@
 #include "game/rec_lookup.h"
 
 enum { T_WEAP, T_ARMO, T_AMMO, T_MISC, T_KEYM, T_BOOK, T_ALCH, T_INGR, T_SLGM, T_CONT, T_LVLI, T_OTFT, T_NPC, T_STRP,
-       T_ARMA, T_ASTR, T_COUNT };
+       T_ARMA, T_ASTR, T_LIGH, T_SCRL, T_ENCH, T_MGEF, T_GLOB, T_COUNT };
 static const char kTab[T_COUNT][5] = {"WEAP", "ARMO", "AMMO", "MISC", "KEYM", "BOOK", "ALCH", "INGR", "SLGM",
-                                      "CONT", "LVLI", "OTFT", "NPC_", "STRP", "ARMA", "ASTR"};
+                                      "CONT", "LVLI", "OTFT", "NPC_", "STRP", "ARMA", "ASTR", "LIGH", "SCRL",
+                                      "ENCH", "MGEF", "GLOB"};
 
 #define CACHE_N 512u /* power of two */
 
@@ -83,6 +86,10 @@ const OskRecLookup *inv_tab(int which) {
     case INV_TAB_LVLI: return &D.t[T_LVLI];
     case INV_TAB_OTFT: return &D.t[T_OTFT];
     case INV_TAB_NPC: return &D.t[T_NPC];
+    case INV_TAB_ENCH: return &D.t[T_ENCH];
+    case INV_TAB_MGEF: return &D.t[T_MGEF];
+    case INV_TAB_SLGM: return &D.t[T_SLGM];
+    case INV_TAB_GLOB: return &D.t[T_GLOB];
     default: return NULL;
     }
 }
@@ -107,6 +114,11 @@ u8 osk_items_kind(u32 form) {
     if (inv_tab_has(T_AMMO, form)) return OSK_ITEM_AMMO;
     if (inv_tab_has(T_KEYM, form)) return OSK_ITEM_KEY;
     if (inv_tab_has(T_SLGM, form)) return OSK_ITEM_SOULGEM;
+    if (inv_tab_has(T_LIGH, form)) {
+        OskRecLigh lg;
+        if (osk_rec_lookup_row(&D.t[T_LIGH], form, &lg, sizeof lg) && (lg.flags & 0x2u)) return OSK_ITEM_LIGHT;
+    }
+    if (inv_tab_has(T_SCRL, form)) return OSK_ITEM_SCROLL;
     return OSK_ITEM_NONE;
 }
 
@@ -158,12 +170,14 @@ static int load_info(u32 form, OskItemInfo *o) {
         fill_common(o, &u.w.item);
         o->fourcc = fcc("WEAP"), o->kind = OSK_ITEM_WEAPON;
         o->damage = (f32)u.w.damage, o->reach = u.w.reach, o->speed = u.w.speed, o->anim_type = u.w.anim_type;
+        o->enchantment = u.w.enchantment;
         return 1;
     }
     if (inv_tab_has(T_ARMO, form) && osk_rec_lookup_row(&D.t[T_ARMO], form, &u.a, sizeof u.a)) {
         fill_common(o, &u.a.item);
         o->fourcc = fcc("ARMO"), o->kind = OSK_ITEM_ARMOR;
         o->armor_rating = u.a.armor_rating, o->biped = u.a.biped_flags, o->armor_type = u.a.armor_type;
+        o->enchantment = u.a.enchantment;
         u32 addon = 0;
         if (u.a.addons.count && osk_rec_lookup_list(&D.t[T_ARMO], u.a.addons, 1, &addon, 1)) o->addon = addon;
         return 1;
@@ -206,6 +220,23 @@ static int load_info(u32 form, OskItemInfo *o) {
     if (inv_tab_has(T_SLGM, form) && osk_rec_lookup_row(&D.t[T_SLGM], form, &u.sg, sizeof u.sg)) {
         fill_common(o, &u.sg.item);
         o->fourcc = fcc("SLGM"), o->kind = OSK_ITEM_SOULGEM;
+        return 1;
+    }
+    if (inv_tab_has(T_LIGH, form)) {
+        OskRecLigh lg;
+        if (osk_rec_lookup_row(&D.t[T_LIGH], form, &lg, sizeof lg) && (lg.flags & 0x2u)) {
+            str_of(T_STRP, lg.name, o->name, sizeof o->name);
+            o->fourcc = fcc("LIGH"), o->kind = OSK_ITEM_LIGHT;
+            o->model_key = lg.model_key;
+            o->weight = 0.5f;
+            o->value = 2;
+            o->flags = lg.flags;
+            return 1;
+        }
+    }
+    if (inv_tab_has(T_SCRL, form) && osk_rec_lookup_row(&D.t[T_SCRL], form, &u.m, sizeof u.m)) {
+        fill_common(o, &u.m);
+        o->fourcc = fcc("SCRL"), o->kind = OSK_ITEM_SCROLL;
         return 1;
     }
     D.st.row_reads--;
@@ -334,7 +365,8 @@ u64 osk_items_armor_model(u32 armo, int first_person) {
 
 const char *osk_item_kind_name(u8 k) {
     static const char *const n[OSK_ITEM_KIND_COUNT] = {"", "WEAPON", "APPAREL", "AMMO", "POTION", "FOOD", "POISON",
-                                                       "INGREDIENT", "BOOK", "KEY", "SOUL GEM", "MISC", "GOLD"};
+                                                       "INGREDIENT", "BOOK", "KEY", "SOUL GEM", "MISC", "GOLD",
+                                                       "TORCH", "SCROLL"};
     return k < OSK_ITEM_KIND_COUNT ? n[k] : "";
 }
 
@@ -349,20 +381,66 @@ int osk_item_in_category(u8 k, u32 c) {
     case OSK_ICAT_ALL: return 1;
     case OSK_ICAT_WEAPONS: return k == OSK_ITEM_WEAPON || k == OSK_ITEM_AMMO;
     case OSK_ICAT_APPAREL: return k == OSK_ITEM_ARMOR;
-    case OSK_ICAT_POTIONS: return k == OSK_ITEM_POTION || k == OSK_ITEM_POISON;
+    case OSK_ICAT_POTIONS: return k == OSK_ITEM_POTION || k == OSK_ITEM_POISON || k == OSK_ITEM_SCROLL;
     case OSK_ICAT_FOOD: return k == OSK_ITEM_FOOD;
     case OSK_ICAT_INGREDIENTS: return k == OSK_ITEM_INGREDIENT;
     case OSK_ICAT_BOOKS: return k == OSK_ITEM_BOOK;
     case OSK_ICAT_KEYS: return k == OSK_ITEM_KEY;
-    case OSK_ICAT_MISC: return k == OSK_ITEM_MISC || k == OSK_ITEM_SOULGEM || k == OSK_ITEM_GOLD || k == OSK_ITEM_NONE;
+    case OSK_ICAT_MISC: return k == OSK_ITEM_MISC || k == OSK_ITEM_SOULGEM || k == OSK_ITEM_GOLD || k == OSK_ITEM_LIGHT || k == OSK_ITEM_NONE;
     default: return 0;
     }
 }
 
-/* Restore effects of the slice's potions/food (MGEF forms read from Skyrim.esm ALCH rows, 2026-12-08:
- * RestoreHealth01 -> 0003EB15, RestoreStamina01 -> 0003EB16, RestoreMagicka01 -> 0003EB17, food (Sweet Roll, Apple,
- * Cabbage) -> 000F33CB). MGEF records are not converted, so other effects are ignored. */
+int inv_read_ench(u32 ench_form, OskRecEnch *out, OskItemEffect *fx, u32 max_fx, u32 *fx_count) {
+    if (fx_count) *fx_count = 0;
+    if (!ench_form || !D.init || !inv_tab_has(T_ENCH, ench_form)) return 0;
+    OskRecEnch e;
+    if (!osk_rec_lookup_row(&D.t[T_ENCH], ench_form, &e, sizeof e)) return 0;
+    if (out) *out = e;
+    if (fx && max_fx > 0) {
+        u32 raw[OSK_ITEM_EFFECTS * 4];
+        u32 cap = max_fx > OSK_ITEM_EFFECTS ? OSK_ITEM_EFFECTS : max_fx;
+        u32 n = osk_rec_lookup_list(&D.t[T_ENCH], e.effects, 4, raw, cap);
+        for (u32 i = 0; i < n; i++) {
+            fx[i].mgef = raw[i * 4];
+            memcpy(&fx[i].magnitude, &raw[i * 4 + 1], 4);
+            fx[i].duration = raw[i * 4 + 3];
+        }
+        if (fx_count) *fx_count = n;
+    }
+    return 1;
+}
+
+int inv_read_mgef(u32 mgef_form, OskRecMgef *out) {
+    if (!mgef_form || !D.init || !inv_tab_has(T_MGEF, mgef_form)) return 0;
+    return osk_rec_lookup_row(&D.t[T_MGEF], mgef_form, out, sizeof *out);
+}
+
+int inv_read_slgm(u32 form, OskRecSlgm *out) {
+    if (!form || !D.init || !inv_tab_has(T_SLGM, form)) return 0;
+    return osk_rec_lookup_row(&D.t[T_SLGM], form, out, sizeof *out);
+}
+
+int inv_read_glob(u32 form, f32 *out) {
+    if (!form || !D.init || !inv_tab_has(T_GLOB, form)) return 0;
+    OskRecGlob g;
+    if (!osk_rec_lookup_row(&D.t[T_GLOB], form, &g, sizeof g)) return 0;
+    if (out) *out = g.value;
+    return 1;
+}
+
+/* Restore effects of potions/food: checks mounted MGEF table first, with fallback for the core Skyrim.esm IDs. */
 int osk_item_effect_av(u32 mgef) {
+    OskRecMgef gm;
+    if (inv_read_mgef(mgef, &gm)) {
+        if ((gm.archetype == OSK_MGEF_ARCH_VALUE_MOD || gm.archetype == OSK_MGEF_ARCH_PEAK_VALUE_MOD) &&
+            !(gm.flags & (OSK_MGEF_F_DETRIMENTAL | OSK_MGEF_F_RECOVER))) {
+            if (gm.actor_value == OSK_AV_IDX_HEALTH) return 0;
+            if (gm.actor_value == OSK_AV_IDX_MAGICKA) return 1;
+            if (gm.actor_value == OSK_AV_IDX_STAMINA) return 2;
+        }
+        return -1;
+    }
     switch (mgef) {
     case 0x0003EB15u: case 0x000F33CBu: return 0;
     case 0x0003EB17u: return 1;

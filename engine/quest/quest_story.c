@@ -54,13 +54,21 @@ void osk_q_story_index(OskQuestSys *qs, s16 *mem) {
 }
 
 /* returns 1 when the event was consumed */
+static u32 sm_rand(OskQuestSys *qs, u32 n) {
+    qs->rng = qs->rng * 1664525u + 1013904223u;
+    return n ? (qs->rng >> 8) % n : 0;
+}
+
 static int run_node(OskQuestSys *qs, const SmView *v, u32 node_row, const OskStoryEvent *ev, u32 *started, int depth) {
     if (depth > 12) return 0;
-    int ci = qs->sm_first[node_row];
-    for (int guard = 0; guard < 256 && ci >= 0; guard++) {
-        const OskRecSmnd *c = &v->rows[ci];
-        const u32 row = (u32)ci;
-        ci = qs->sm_next[ci];
+    /* the children in sibling order; a "Random" branch / event node (flag 0x1) tries them from a random one on */
+    s16 kids[256];
+    u32 nk = 0;
+    for (int ci = qs->sm_first[node_row]; ci >= 0 && nk < 256; ci = qs->sm_next[ci]) kids[nk++] = (s16)ci;
+    const u32 first_kid = (v->rows[node_row].type != OSK_SM_QUEST && (v->rows[node_row].flags & 0x1u) && nk > 1) ? sm_rand(qs, nk) : 0;
+    for (u32 kk = 0; kk < nk; kk++) {
+        const u32 row = (u32)kids[(first_kid + kk) % nk];
+        const OskRecSmnd *c = &v->rows[row];
         OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0, 0};
         if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
         if (c->type == OSK_SM_BRANCH) {
@@ -72,10 +80,7 @@ static int run_node(OskQuestSys *qs, const SmView *v, u32 node_row, const OskSto
         u32 n_here = 0, nq = c->quests.count, qf = c->flags >> 16;
         u32 limit = (qf & 0x4) ? (c->max_quests ? c->max_quests : nq) : 1;
         u32 first = 0;
-        if ((c->flags & 0x1) && nq > 1) {
-            qs->rng = qs->rng * 1664525u + 1013904223u;
-            first = (qs->rng >> 8) % nq;
-        }
+        if ((c->flags & 0x1) && nq > 1) first = sm_rand(qs, nq);
         int fresh_only = 0; /* do all before repeating: some quest of the node has not run yet */
         if (qf & 0x1)
             for (u32 i = 0; i < nq && !fresh_only; i++) fresh_only = !osk_q_quest_ran(qs, q[i]);
@@ -142,4 +147,87 @@ u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc)
     qs->q3.loc_quests_started += n;
     OSK_LOGI("quest: player location %08x -> %08x: CLOC event started %u quests", (unsigned)old_loc, (unsigned)new_loc, (unsigned)n);
     return n;
+}
+
+/* ---- OnStory* events: a quest the story manager started hears the event that started it (after OnInit) ----
+ * Argument layout per event type: r = R1, R = R2, l = L1, L = L2, k = the event's form (K1 / item / spell), v = V1,
+ * V = V2 (Papyrus Quest event signatures). */
+static const struct { u32 type; const char *event, *args; } kStoryEvents[] = {
+    {OSK_FOURCC('K', 'I', 'L', 'L'), "onstorykillactor", "rRlvV"},
+    {OSK_FOURCC('C', 'L', 'O', 'C'), "onstorychangelocation", "rlL"},
+    {OSK_FOURCC('S', 'C', 'P', 'T'), "onstoryscript", "klrRvV"},
+    {OSK_FOURCC('A', 'D', 'I', 'A'), "onstorydialogue", "lrR"},
+    {OSK_FOURCC('A', 'I', 'P', 'L'), "onstoryaddtoplayer", "rRlkv"},
+    {OSK_FOURCC('R', 'E', 'M', 'P'), "onstoryremovefromplayer", "rRlkv"},
+    {OSK_FOURCC('L', 'E', 'V', 'L'), "onstoryincreaselevel", "v"},
+    {OSK_FOURCC('C', 'A', 'S', 'T'), "onstorycastmagic", "rRlk"},
+    {OSK_FOURCC('C', 'R', 'F', 'T'), "onstorycraftitem", "rlk"},
+    {OSK_FOURCC('J', 'A', 'I', 'L'), "onstoryjail", "rklv"},
+    {OSK_FOURCC('A', 'S', 'S', 'U'), "onstoryassaultactor", "rRlv"},
+    {OSK_FOURCC('A', 'R', 'R', 'T'), "onstoryarrest", "rRlv"},
+    {OSK_FOURCC('T', 'R', 'E', 'S'), "onstorytrespass", "rRlv"},
+    {OSK_FOURCC('P', 'F', 'I', 'N'), "onstorypayfine", "rRkv"},
+    {OSK_FOURCC('B', 'R', 'I', 'B'), "onstorybribenpc", "r"},
+    {OSK_FOURCC('I', 'N', 'T', 'M'), "onstoryintimidatenpc", "r"},
+    {OSK_FOURCC('F', 'L', 'A', 'T'), "onstoryflatternpc", "r"},
+    {OSK_FOURCC('P', 'R', 'F', 'V'), "onstoryplayergetsfavor", "r"},
+    {OSK_FOURCC('N', 'V', 'P', 'E'), "onstorynewvoicepower", "rk"},
+    {OSK_FOURCC('D', 'E', 'A', 'D'), "onstorydiscoverdeadbody", "rRl"},
+    {OSK_FOURCC('E', 'S', 'J', 'A'), "onstoryescapejail", "lk"},
+    {OSK_FOURCC('S', 'T', 'I', 'J'), "onstoryservedtime", "lkvV"},
+    {OSK_FOURCC('C', 'H', 'R', 'R'), "onstoryrelationshipchange", "rRvV"},
+    {OSK_FOURCC('L', 'O', 'C', 'K'), "onstorypicklock", "rR"},
+    {OSK_FOURCC('A', 'F', 'A', 'V'), "onstoryactivateactor", "lr"},
+    {OSK_FOURCC('A', 'H', 'E', 'L'), "onstoryhello", "lrR"},
+};
+
+void osk_q_story_script_event(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev) {
+    if (!qs || !ev || !quest) return;
+    for (u32 i = 0; i < sizeof kStoryEvents / sizeof kStoryEvents[0]; i++) {
+        if (kStoryEvents[i].type != ev->type) continue;
+        const u32 name = osk_script_name(qs->vm, kStoryEvents[i].event);
+        if (name == OSK_SCR_NONE) return; /* no script handles it */
+        OskScriptValue a[OSK_SCRIPT_MAX_EVENT_ARGS];
+        u32 n = 0;
+        for (const char *p = kStoryEvents[i].args; *p && n < OSK_SCRIPT_MAX_EVENT_ARGS; p++) {
+            switch (*p) {
+            case 'r': a[n++] = osk_script_obj(ev->ref1, 0); break;
+            case 'R': a[n++] = osk_script_obj(ev->ref2, 0); break;
+            case 'l': a[n++] = osk_script_obj(ev->loc1, 0); break;
+            case 'L': a[n++] = osk_script_obj(ev->loc2, 0); break;
+            case 'k': a[n++] = osk_script_obj(ev->keyword, 0); break;
+            case 'v': a[n++] = osk_script_int(ev->value1); break;
+            case 'V': a[n++] = osk_script_int(ev->value2); break;
+            default: break;
+            }
+        }
+        osk_script_send_event(qs->vm, osk_script_obj(quest, 0), name, a, n);
+        return;
+    }
+}
+
+/* Story manager events the game raises (convenience: one call with the event's data). */
+u32 osk_quest_story_send(OskQuestSys *qs, u32 type, u32 ref1, u32 ref2, u32 loc1, u32 loc2, u32 form, s32 v1, s32 v2) {
+    if (!qs) return 0;
+    OskStoryEvent ev = {type, ref1, ref2, loc1, loc2, form, v1, v2};
+    if (!ev.loc1 && (type == OSK_FOURCC('C', 'A', 'S', 'T') || type == OSK_FOURCC('C', 'R', 'F', 'T') ||
+                     type == OSK_FOURCC('A', 'S', 'S', 'U') || type == OSK_FOURCC('T', 'R', 'E', 'S') ||
+                     type == OSK_FOURCC('A', 'R', 'R', 'T') || type == OSK_FOURCC('D', 'E', 'A', 'D')))
+        ev.loc1 = qs->player_location;
+    return osk_quest_story_event(qs, &ev);
+}
+u32 osk_quest_story_level_up(OskQuestSys *qs, s32 new_level) {
+    return osk_quest_story_send(qs, OSK_FOURCC('L', 'E', 'V', 'L'), OSK_PLAYER_REF, 0, 0, 0, 0, new_level, 0);
+}
+u32 osk_quest_story_cast(OskQuestSys *qs, u32 caster, u32 target, u32 spell) {
+    return osk_quest_story_send(qs, OSK_FOURCC('C', 'A', 'S', 'T'), caster, target, 0, 0, spell, 0, 0);
+}
+u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item) {
+    return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, 0, 0, item, 0, 0);
+}
+u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime) {
+    return osk_quest_story_send(qs, OSK_FOURCC('A', 'S', 'S', 'U'), victim, attacker, 0, 0, 0, crime, 0);
+}
+u32 osk_quest_story_dead_body(OskQuestSys *qs, u32 finder, u32 body) {
+    return osk_quest_story_send(qs, OSK_FOURCC('D', 'E', 'A', 'D'), finder, body, 0, 0, 0, 0, 0);
 }

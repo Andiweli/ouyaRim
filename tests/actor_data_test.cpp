@@ -716,6 +716,19 @@ static void a1_checks(OskCollisionWorld *col) {
             CHECK(k && sm.loaded && d < 30.f);
         }
         osk_actors_revive_all();
+        // the killed-actor memory holds 512 refs (was 64) and they survive a save: 300 far-away refs killed by command
+        for (u32 i = 0; i < 300; i++) osk_actors_command(0x7F000000u + i, OSK_ACTOR_CMD_DIE);
+        CHECK(osk_actors_is_dead(0x7F000000u) && osk_actors_is_dead(0x7F000000u + 299));
+        u32 bytes2 = osk_actors_save(blob.data(), (u32)blob.size());
+        CHECK(bytes2 > bytes);
+        osk_actors_revive_all();
+        CHECK(!osk_actors_is_dead(0x7F000000u + 150));
+        CHECK(osk_actors_load(blob.data(), bytes2) == OSK_OK);
+        u32 still = 0;
+        for (u32 i = 0; i < 300; i++) still += osk_actors_is_dead(0x7F000000u + i) ? 1u : 0u;
+        std::printf("a1 save: %u of 300 commanded deaths remembered after save / load (%u bytes)\n", still, bytes2);
+        CHECK(still == 300);
+        osk_actors_revive_all();
     }
     // 6. furniture clips follow the location (dropped on the way in, loaded again on use)
     osk_actors_set_location(0, 0x133C6);

@@ -74,6 +74,7 @@ void inv_made_info(const OskMadeItem *m, OskItemInfo *o) {
     if (o->kind == OSK_ITEM_WEAPON || o->kind == OSK_ITEM_AMMO) o->damage += up;
     if (o->kind == OSK_ITEM_ARMOR) o->armor_rating += o->biped & (1u << 2) ? 2.f * up : up;
     if (m->value) o->value = m->value;
+    if (m->ench) o->enchantment = m->ench;
     if (m->n) {
         o->effect_count = m->n;
         memcpy(o->effects, m->fx, sizeof o->effects);
@@ -92,7 +93,18 @@ u32 osk_item_quality(f32 skill, int perk) {
     return q < 1.f ? 0u : q > 200.f ? 200u : (u32)q;
 }
 
-#define MADE_VERSION 1u
+#define MADE_VERSION_V1 1u
+#define MADE_VERSION 2u
+
+typedef struct MadeItemV1 {
+    u32 base;
+    u8 kind, quality, n, pad;
+    s32 value;
+    OskItemEffect fx[OSK_ITEM_EFFECTS];
+    u32 ench;
+    char name[44];
+} MadeItemV1;
+
 u32 osk_made_save(void *dst, u32 cap) {
     const u32 head[4] = {MADE_VERSION, M.n, M.nench, M.ningr};
     const u32 a = M.n * (u32)sizeof *M.m, b = M.nench * (u32)sizeof *M.ench, c = M.ningr * (u32)sizeof *M.ingr, size = sizeof head + a + b + c;
@@ -110,10 +122,30 @@ OskResult osk_made_load(const void *src, u32 size) {
     osk_made_reset();
     if (size < sizeof head) return OSK_ERR_FORMAT;
     memcpy(head, p, sizeof head);
-    if (head[0] != MADE_VERSION || head[1] > OSK_MADE_MAX || head[2] > ENCH_MAX || head[3] > INGR_MAX) return OSK_ERR_FORMAT;
-    const u32 a = head[1] * (u32)sizeof *M.m, b = head[2] * (u32)sizeof *M.ench, c = head[3] * (u32)sizeof *M.ingr;
+    if ((head[0] != MADE_VERSION && head[0] != MADE_VERSION_V1) || head[1] > OSK_MADE_MAX || head[2] > ENCH_MAX || head[3] > INGR_MAX)
+        return OSK_ERR_FORMAT;
+    const u32 rec_sz = head[0] == MADE_VERSION_V1 ? (u32)sizeof(MadeItemV1) : (u32)sizeof *M.m;
+    const u32 a = head[1] * rec_sz, b = head[2] * (u32)sizeof *M.ench, c = head[3] * (u32)sizeof *M.ingr;
     if (size < sizeof head + a + b + c) return OSK_ERR_FORMAT;
-    memcpy(M.m, p + sizeof head, a);
+    if (head[0] == MADE_VERSION_V1) {
+        const u8 *q = p + sizeof head;
+        for (u32 i = 0; i < head[1]; i++, q += sizeof(MadeItemV1)) {
+            MadeItemV1 v1;
+            memcpy(&v1, q, sizeof v1);
+            OskMadeItem *m = &M.m[i];
+            memset(m, 0, sizeof *m);
+            m->base = v1.base;
+            m->kind = v1.kind;
+            m->quality = v1.quality;
+            m->n = v1.n;
+            m->value = v1.value;
+            memcpy(m->fx, v1.fx, sizeof m->fx);
+            m->ench = v1.ench;
+            memcpy(m->name, v1.name, sizeof m->name);
+        }
+    } else {
+        memcpy(M.m, p + sizeof head, a);
+    }
     for (u32 i = 0; i < head[1]; i++) {
         OskMadeItem *m = &M.m[i];
         m->name[sizeof m->name - 1] = 0;

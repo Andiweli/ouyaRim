@@ -52,3 +52,48 @@ void osk_audio_spatialize(const OskAudioListener *l, const f32 pos[3], const Osk
     f32 p = side / denom;
     *pan = p < -1.0f ? -1.0f : (p > 1.0f ? 1.0f : p);
 }
+
+f32 osk_audio_doppler_pitch(const f32 listener_pos[3], const f32 listener_vel[3],
+                            const f32 emitter_pos[3], const f32 emitter_vel[3], f32 doppler_scale)
+{
+    if (!listener_pos || !emitter_pos || doppler_scale <= 0.0f)
+        return 1.0f;
+    f32 d[3] = { emitter_pos[0] - listener_pos[0], emitter_pos[1] - listener_pos[1], emitter_pos[2] - listener_pos[2] };
+    f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dist < 1.0f)
+        return 1.0f;
+    f32 inv = 1.0f / dist;
+    f32 u[3] = { d[0] * inv, d[1] * inv, d[2] * inv };
+    f32 vl = listener_vel ? (listener_vel[0] * u[0] + listener_vel[1] * u[1] + listener_vel[2] * u[2]) : 0.0f;
+    f32 ve = emitter_vel ? (emitter_vel[0] * u[0] + emitter_vel[1] * u[1] + emitter_vel[2] * u[2]) : 0.0f;
+    const f32 c = OSK_AUDIO_SPEED_OF_SOUND;
+    f32 num = c + vl * doppler_scale;
+    f32 den = c + ve * doppler_scale;
+    if (den < c * 0.25f)
+        den = c * 0.25f;
+    f32 r = num / den;
+    if (r < 0.5f)
+        r = 0.5f;
+    if (r > 2.0f)
+        r = 2.0f;
+    return r;
+}
+
+f32 osk_audio_occlusion_gain(f32 occlusion)
+{
+    if (occlusion <= 0.0f)
+        return 1.0f;
+    if (occlusion >= 1.0f)
+        return 0.35f;
+    return 1.0f - 0.65f * occlusion;
+}
+
+f32 osk_audio_occlusion_lpf(f32 occlusion)
+{
+    if (occlusion <= 0.0f)
+        return 1.0f; /* bypass */
+    if (occlusion > 1.0f)
+        occlusion = 1.0f;
+    /* 1-pole LPF alpha: 1.0 (unmuffled) down to 0.12 (~950 Hz cutoff at 48 kHz) */
+    return 1.0f - 0.88f * occlusion;
+}

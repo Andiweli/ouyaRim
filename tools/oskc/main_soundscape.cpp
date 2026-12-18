@@ -1,5 +1,6 @@
 // osk-soundscape: Skyrim MUSC/MUST/REGN/WTHR/CELL/REFR/FSTS records -> soundscape.osk (OSSC table). Owner: H2.
 //   osk-soundscape --data "<Skyrim>/Data" [--out ~/OpenSK-Vita-data] [--music music.osk]
+#include "plugin_list.h"
 #include "common/pak_writer.h"
 #include "soundscape_convert.h"
 
@@ -43,10 +44,8 @@ int main(int argc, char **argv) {
 
     osk::esm::LoadOrder lo;
     std::string err;
-    if (!lo.add_file(data + "/Skyrim.esm", &err)) { std::fprintf(stderr, "Skyrim.esm: %s\n", err.c_str()); return 1; }
-    struct stat sb;
-    if (!stat((data + "/Update.esm").c_str(), &sb) && !lo.add_file(data + "/Update.esm", &err))
-        std::fprintf(stderr, "Update.esm skipped: %s\n", err.c_str());
+    for (const std::string &pl : osk::esm::default_plugins(data))  // OSKC_PLUGINS (DLC / mods) or Skyrim + Update
+        if (!lo.add_file(data + "/" + pl, &err)) { std::fprintf(stderr, "%s: %s\n", pl.c_str(), err.c_str()); return 1; }
     if (!lo.build(&err)) { std::fprintf(stderr, "load order: %s\n", err.c_str()); return 1; }
 
     std::unordered_set<u64> music_keys;

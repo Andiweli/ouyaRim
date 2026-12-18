@@ -184,6 +184,9 @@ void app_skills_save(OskSaveWriter *w) {
     OskSkillsSave v;
     osk_skills_save_fill(&SK.s, &v);
     osk_save_put(w, OSK_SKILLS_SAVE_CHUNK, OSK_SKILLS_SAVE_VERSION, &v, (u32)sizeof v);
+    u32 pbuf[1u + OSK_SKILLS_MAX_PERKS + OSK_SKILL_COUNT];
+    const u32 pb = osk_skills_perks_save_fill(&SK.s, pbuf, (u32)OSK_ARRAY_COUNT(pbuf));
+    if (pb) osk_save_put(w, OSK_SKILLS_PERK_CHUNK, OSK_SKILLS_PERK_VERSION, pbuf, pb);
 }
 
 void app_skills_load(const OskSaveImage *img) {
@@ -191,8 +194,14 @@ void app_skills_load(const OskSaveImage *img) {
     u32 sz = 0;
     const void *p = osk_save_find(img, OSK_SKILLS_SAVE_CHUNK, &sz, NULL);
     if (p && osk_skills_save_apply(&SK.s, p, sz)) {
-        OSK_LOGI("skills: loaded SKIL (level %u, %.0f/%.0f xp, race %08x)", (unsigned)SK.s.level, (double)SK.s.level_xp,
-                 (double)osk_skills_level_xp_needed(&SK.s), (unsigned)SK.s.race);
+        SK.s.perk_count = 0;
+        memset(SK.s.legendary, 0, sizeof SK.s.legendary);
+        u32 psz = 0;
+        const void *pp = osk_save_find(img, OSK_SKILLS_PERK_CHUNK, &psz, NULL);
+        if (pp) osk_skills_perks_save_apply(&SK.s, pp, psz);
+        OSK_LOGI("skills: loaded SKIL (level %u, %.0f/%.0f xp, race %08x, %u perks)", (unsigned)SK.s.level,
+                 (double)SK.s.level_xp, (double)osk_skills_level_xp_needed(&SK.s), (unsigned)SK.s.race,
+                 (unsigned)SK.s.perk_count);
         return;
     }
     if (p) OSK_LOGW("skills: SKIL chunk invalid (ignored): starting skills");

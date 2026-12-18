@@ -994,6 +994,16 @@ static const OskQuestSpellRow *spell_row(const OskQuestSys *qs, u32 form) {
     }
     return x && lo < x->count && r[lo].form == form ? &r[lo] : NULL;
 }
+/* 'SPEL' / 'SHOU' when the spell index lists the form, 'MGEF' for an effect of a listed spell, else 0 */
+u32 osk_q_magic_form_type(const OskQuestSys *qs, u32 form) {
+    const OskQuestSpellRow *r = spell_row(qs, form);
+    if (r) return (r->flags & OSK_QSPELL_SHOUT) ? OSK_FOURCC('S', 'H', 'O', 'U') : OSK_FOURCC('S', 'P', 'E', 'L');
+    const OskQuestSpellFx *x = (const OskQuestSpellFx *)qs->t.sfx;
+    if (!x || !form) return 0;
+    const u32 *fx = (const u32 *)((const OskQuestSpellRow *)(x + 1) + x->count);
+    for (u32 i = 0; i < x->fx_count + x->ward_count; i++) if (fx[i] == form) return OSK_FOURCC('M', 'G', 'E', 'F');
+    return 0;
+}
 u32 osk_q_spell_flags(const OskQuestSys *qs, u32 spell) {
     const OskQuestSpellRow *r = spell_row(qs, spell);
     return r ? r->flags : 0;
@@ -1493,6 +1503,155 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     pkg_fragment(qs, a, pkg, OSK_SCR_FK_BEGIN);
 }
 
+/* ---------------------------------------------------------------- issue #10: non-alias force greeters */
+static int want_add(u32 *want, u32 *n, u32 ref);
+/* The first of the NPC's own packages that may run now (pick's third tier): what the game would have it do. */
+static u32 npc_first_pkg(OskQuestSys *qs, u32 ref, u32 base) {
+    const OskRecList *l = qs->t.npkg && base ? (const OskRecList *)osk_rec_find(qs->t.npkg, base) : NULL;
+    if (!l) return 0;
+    const u32 *e = osk_rec_list(qs->t.npkg, *l, 1);
+    for (u32 j = 0; j < l->count; j++)
+        if (!done_today(qs, ref, e[j]) && pkg_ok(qs, e[j], 0, ref, 1)) return e[j];
+    return 0;
+}
+static int pkg_greets(const OskQuestSys *qs, u32 pkg) {
+    const OskRecPkai *p = pkai_of(qs, pkg);
+    if (!p) return 0;
+    if (p->proc == OSK_AIPROC_FORCE_GREET) return 1;
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    for (u32 i = 0; i < p->leaves.count; i++) if (l[i].proc == OSK_AIPROC_FORCE_GREET) return 1;
+    return 0;
+}
+static int base_greets(const OskQuestSys *qs, u32 base) {
+    const OskRecList *l = qs->t.npkg && base ? (const OskRecList *)osk_rec_find(qs->t.npkg, base) : NULL;
+    if (!l) return 0;
+    const u32 *e = osk_rec_list(qs->t.npkg, *l, 1);
+    for (u32 j = 0; j < l->count; j++) if (pkg_greets(qs, e[j])) return 1;
+    return 0;
+}
+static void greeter_add(OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; i < qs->nfg; i++) if (qs->fg_refs[i] == ref) return;
+    if (qs->nfg < OSK_Q_GREETERS) qs->fg_refs[qs->nfg++] = ref;
+}
+/* Placed actors with a force greet among their own packages: 'REFL' walked a slice per update, once. */
+#define FG_ROWS 8192
+static void greeters_step(OskQuestSys *qs) {
+    if (qs->fg_built || !qs->t.npkg || !qs->t.pkai) return;
+    if (!qs->t.refl) { qs->fg_built = 1; return; }
+    const OskRecTableHeader *h = th(qs->t.refl);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    const u32 end = qs->fg_next + FG_ROWS < h->count ? qs->fg_next + FG_ROWS : h->count;
+    for (u32 i = qs->fg_next; i < end; i++)
+        if ((rows[i].flags & OSK_REFL_ACTOR) && base_greets(qs, rows[i].base)) greeter_add(qs, keys[i]);
+    qs->fg_next = end;
+    if (end >= h->count) {
+        qs->fg_built = 1;
+        OSK_LOGI("quest: %u NPCs in no alias have a force greet package", (unsigned)qs->nfg);
+    }
+}
+/* Enrol the greeters around the player whose current own package is the force greet (into want, slots allowing). */
+#define GREET_SCAN 6144.f
+static void greeters_want(OskQuestSys *qs, u32 *want, u32 *nwant) {
+    if (!qs->t.npkg || !qs->t.pkai) return;
+    u32 cand[OSK_Q_GREETERS + 64], nc = 0;
+    for (u32 i = 0; i < qs->nfg && nc < OSK_ARRAY_COUNT(cand); i++) cand[nc++] = qs->fg_refs[i];
+    if (qs->near_actors_fn) { /* loaded non-persistent actors the tables do not place */
+        OskQuestNearActor na[64];
+        u32 n = qs->near_actors_fn(qs->near_actors_user, na, 64);
+        if (n > 64) n = 64;
+        for (u32 i = 0; i < n && nc < OSK_ARRAY_COUNT(cand); i++) {
+            if (!na[i].ref || na[i].ref == OSK_PLAYER_REF) continue;
+            u32 base = osk_q_ref_base(qs, na[i].ref);
+            if (!base && na[i].base) { /* its base, for conditions and topics (GetIsID, the package list) */
+                RefState *r = osk_q_ref(qs, na[i].ref, 1);
+                if (r && !r->base) r->base = na[i].base;
+                base = na[i].base;
+            }
+            if (base && base_greets(qs, base)) cand[nc++] = na[i].ref;
+        }
+    }
+    for (u32 i = 0; i < nc && *nwant < OSK_Q_AI_MAX; i++) {
+        const u32 ref = cand[i];
+        if (ref_dead(qs, ref) || osk_quest_ref_disabled(qs, ref)) continue;
+        Spot sp;
+        if (!ref_spot(qs, ref, &sp) || !same_space(sp.world, sp.cell, qs->player_world, qs->player_cell) ||
+            dist2d(sp.pos, qs->player_pos) > GREET_SCAN)
+            continue;
+        const AiActor *cur = ai_find(qs, ref);
+        const int greeting = cur && cur->pkg && cur->src == AI_SRC_NPC && pkg_greets(qs, cur->pkg) && !cur->done;
+        const u32 pkg = greeting ? cur->pkg : npc_first_pkg(qs, ref, osk_q_ref_base(qs, ref));
+        if (!pkg || !pkg_greets(qs, pkg)) continue; /* its conditions say no (a quest stage moved on): the schedule has it */
+        if (greeting && !pkg_ok(qs, pkg, 0, ref, 1)) continue;
+        want_add(want, nwant, ref);
+    }
+}
+u32 osk_quest_ai_greeters(const OskQuestSys *qs, u32 *known) {
+    if (known) *known = qs ? qs->nfg : 0;
+    u32 n = 0;
+    for (u32 i = 0; qs && i < OSK_Q_AI_MAX; i++) {
+        const AiActor *a = &qs->ai[i];
+        if (a->ref && a->src == AI_SRC_NPC && a->pkg && pkg_greets(qs, a->pkg)) n++;
+    }
+    return n;
+}
+void osk_quest_set_near_actors_fn(OskQuestSys *qs, OskQuestNearActorsFn fn, void *user) {
+    if (!qs) return;
+    qs->near_actors_fn = fn;
+    qs->near_actors_user = user;
+}
+
+/* ---------------------------------------------------------------- issue #10: package conditions / targets for the schedules */
+int osk_quest_package_conditions(void *user, u32 pack, u32 actor) {
+    OskQuestSys *qs = (OskQuestSys *)user;
+    if (!qs || !pkai_of(qs, pack)) return -1;
+    return pkg_ok(qs, pack, 0, actor, 0) ? 1 : 0;
+}
+int osk_quest_package_target(void *user, u32 pack, u32 actor, u32 *world, u32 *cell, f32 pos[3]) {
+    OskQuestSys *qs = (OskQuestSys *)user;
+    const OskRecPkai *p = qs ? pkai_of(qs, pack) : NULL;
+    if (!p || !actor) return 0;
+    AiActor tmp; /* the package as this actor would run it (aliases of the package's quest) */
+    memset(&tmp, 0, sizeof tmp);
+    tmp.ref = actor;
+    tmp.quest = p->quest;
+    tmp.pkg = pack;
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    const OskRecPkaiInput *in0 = inputs_of(qs, p);
+    for (u32 i = 0; i < p->leaves.count; i++) {
+        const u8 pr = l[i].proc;
+        /* destinations: travel / patrol / escort / follow-to, the place of a sandbox, seat, bed, marker, guard post, and
+         * carry-like ones (acquire / activate / the rest) */
+        if (pr != OSK_AIPROC_TRAVEL && pr != OSK_AIPROC_PATROL && pr != OSK_AIPROC_ESCORT && pr != OSK_AIPROC_SANDBOX &&
+            pr != OSK_AIPROC_FOLLOW_TO && pr != OSK_AIPROC_SIT && pr != OSK_AIPROC_SLEEP && pr != OSK_AIPROC_EAT &&
+            pr != OSK_AIPROC_USE_IDLE_MARKER && pr != OSK_AIPROC_ACTIVATE && pr != OSK_AIPROC_ACQUIRE &&
+            pr != OSK_AIPROC_GUARD && pr != OSK_AIPROC_HOLD_POSITION && pr != OSK_AIPROC_OTHER)
+            continue;
+        if (!leaf_runnable(qs, &tmp, &l[i])) continue;
+        const OskRecPkaiInput *in = in0 + l[i].input_first;
+        for (int pass = 0; pass < 2; pass++) /* a location first, then a reference to go to */
+            for (u32 j = 0; j < l[i].input_count; j++) {
+                if (in[j].role != OSK_AIIN_ROLE_NONE) continue;
+                if (pass == 0 ? in[j].kind != OSK_AIIN_LOCATION
+                              : in[j].kind != OSK_AIIN_SINGLE_REF && in[j].kind != OSK_AIIN_TARGET_SELECTOR)
+                    continue;
+                Spot sp;
+                u32 r;
+                f32 rad;
+                if (in[j].kind == OSK_AIIN_LOCATION && in[j].sub != OSK_PLOC_NEAR_REF && in[j].sub != OSK_PLOC_IN_CELL &&
+                    in[j].sub != 6 && in[j].sub != 8)
+                    continue; /* near self / current location: no destination */
+                if (!input_spot(qs, &tmp, &in[j], &sp, &r, &rad)) continue;
+                if (r == actor) continue;
+                if (world) *world = sp.cell ? 0u : sp.world;
+                if (cell) *cell = sp.cell;
+                if (pos) memcpy(pos, sp.pos, 12);
+                return 1;
+            }
+    }
+    return 0;
+}
+
 /* Tracked set: scene package actors first, then alias actors of running quests by quest priority (highest first),
  * up to OSK_Q_AI_MAX. Actors no longer wanted are dropped (OnPackageEnd when a package was running). */
 static int want_add(u32 *want, u32 *n, u32 ref) {
@@ -1568,6 +1727,8 @@ static void scan(OskQuestSys *qs) {
         }
         for (u32 k = 0; k < nlate; k++) if (!want_add(want, &nwant, late[k])) break;
     }
+    /* issue #10: NPCs in no alias whose own package is a force greet now (Whiterun's gate guard) */
+    greeters_want(qs, want, &nwant);
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         AiActor *a = &qs->ai[i];
         if (!a->ref) continue;
@@ -2390,7 +2551,9 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
 }
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name) {
     u32 n = 0;
-    if (!qs || !sender || !name || qs->n_onanimationevent == OSK_SCR_NONE) return 0;
+    if (!qs || !sender || !name) return 0;
+    osk_q_anim_waiters(qs, sender, name); /* WaitForAnimationEvent callers go on (true) */
+    if (qs->n_onanimationevent == OSK_SCR_NONE) return 0;
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
         AiAnimReg *g = &qs->anim[i];
         if (!g->name || g->sender != sender || strcmp(qs->anim_names[i], name)) continue;
@@ -2463,7 +2626,7 @@ static int veh_loc(OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading, u32 *worl
  * the horse's heading changed (up to 315 units / frame) and took the height of a path sample (up to 65 units / frame). */
 #define CART_WHEELBASE 220.f /* prisonercarriage01.nif: axles at y 0 and y -220 */
 #define CART_TRACK 140.f     /* wheels at x -70 / +70 */
-#define CART_TOW_DIST 200.f  /* Skyrim fHorseOffsetY:Cart = 200 (TESV.exe default; Cart2 editor spawn is 415 u behind Horse2) */
+#define CART_TOW_DIST 200.f  /* game setting fHorseOffsetY:Cart = 200 (Cart2 editor spawn is 415 u behind Horse2) */
 #define CART_W_Z 18.f        /* responsive suspension stiffness (rad/s): height, pitch / roll, yaw */
 #define CART_W_TILT 12.f
 #define CART_W_YAW 32.f
@@ -2507,8 +2670,8 @@ void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse) {
     qs->tethers[i].horse = horse;
     qs->tethers[i].frozen = 0;
     qs->tethers[i].horse_moving = 0;
-    /* Skyrim FUN_00581690(cart, horse): the CART stays fixed at (cp, ch) and the HORSE is placed at
-     * cp.xy + rot(ch)*(0, fHorseOffsetY=200, 0), keeping the horse's own Z and taking the cart's heading ch. */
+    /* TetherToHorse: the CART stays fixed at (cp, ch) and the HORSE is placed at cp.xy + rot(ch)*(0, fHorseOffsetY, 0),
+     * keeping the horse's own Z and taking the cart's heading ch (observed in game). */
     qs->tethers[i].tow = CART_TOW_DIST;
     qs->tethers[i].heading = ch;
     qs->tethers[i].horse_heading = ch;
@@ -3252,6 +3415,7 @@ void osk_q_clear_destruction(OskQuestSys *qs, u32 ref) {
 }
 
 static void near_step(OskQuestSys *qs);
+static void wacti_step(OskQuestSys *qs);
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     player_seat_step(qs);
     if (qs->nxact) osk_q_activate_children_step(qs, dt);
@@ -3263,6 +3427,8 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     fx_onload_step(qs);
     ext_cell_pass_step(qs);
     near_step(qs);
+    wacti_step(qs);
+    greeters_step(qs);
     if (qs->t.pkai) {
         u64 ts = osk_time_us();
         int ran = 1;
@@ -3636,6 +3802,24 @@ void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *a
     if (!ref || name == OSK_SCR_NONE) return;
     if (ref != OSK_PLAYER_REF) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
     osk_script_send_event(qs->vm, osk_script_obj(ref, 0), name, args, argc);
+    osk_q_alias_event(qs, ref, name, args, argc);
+}
+/* 1 while a running quest holds `ref` in a "Quest Object" alias (it cannot be dropped, sold or taken away) */
+int osk_q_ref_is_quest_item(const OskQuestSys *qs, u32 ref) {
+    if (!ref) return 0;
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_QUEST_OBJECT) && qs->alias_fill[q->aliases.first + i] == ref)
+                return 1;
+    }
+    return 0;
+}
+int osk_quest_is_quest_item(const OskQuestSys *qs, u32 ref) { return qs && osk_q_ref_is_quest_item(qs, ref); }
+void osk_q_alias_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc) {
+    if (!ref || name == OSK_SCR_NONE) return;
     for (u32 qi = 0; qi < qs->nquest; qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskRecQust *q = &qs->qrows[qi];
@@ -3646,13 +3830,16 @@ void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *a
     }
 }
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon) {
+    osk_quest_actor_hit_ex(qs, victim, aggressor, weapon, 0, 0);
+}
+void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 projectile, u32 flags) {
     /* OnHit(akAggressor, akSource, akProjectile, abPowerAttack, abSneakAttack, abBashAttack, abHitBlocked) */
     OskScriptValue a[7];
     memset(a, 0, sizeof a);
     a[0] = osk_script_obj(aggressor, 0);
-    a[1] = osk_script_obj(weapon, 0);
-    a[2] = osk_script_obj(0, 0);
-    for (int i = 3; i < 7; i++) a[i].type = OSK_SCR_T_BOOL;
+    a[1] = osk_script_obj(source, 0);
+    a[2] = osk_script_obj(projectile, 0);
+    for (int i = 3; i < 7; i++) a[i] = osk_script_bool((flags >> (i - 3)) & 1u);
     qs->ai_st.hits++;
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
     if (qs->t.dest) osk_quest_damage_object(qs, victim, OSK_QUEST_OBJECT_HIT_DAMAGE);
@@ -3737,13 +3924,17 @@ u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
     if (k) f = (f & ~(*k >> 8)) | (*k & (*k >> 8) & 0xFFu);
     const RefState *gr = osk_q_ref(qs, actor, 0);
     if (gr && (gr->flags & RS_GHOST_SET)) f = (f & ~OSK_QACT_GHOST) | ((gr->flags & RS_GHOST) ? OSK_QACT_GHOST : 0u);
+    /* a running quest's alias makes its actor essential (FNAM 0x40) or protected (0x400) while it holds it */
     for (u32 qi = 0; qi < qs->nquest && !(f & OSK_QACT_ESSENTIAL); qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskRecQust *q = &qs->qrows[qi];
         const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
-        for (u32 i = 0; i < q->aliases.count; i++)
-            if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_ESSENTIAL) && qs->alias_fill[q->aliases.first + i] == actor)
-                f |= OSK_QACT_ESSENTIAL;
+        for (u32 i = 0; i < q->aliases.count; i++) {
+            if (a[i].kind != OSK_QALIAS_REF || !(a[i].flags & (OSK_QALIAS_F_ESSENTIAL | OSK_QALIAS_F_PROTECTED_RT))) continue;
+            if (qs->alias_fill[q->aliases.first + i] != actor) continue;
+            if (a[i].flags & OSK_QALIAS_F_ESSENTIAL) f |= OSK_QACT_ESSENTIAL;
+            if (a[i].flags & OSK_QALIAS_F_PROTECTED_RT) f |= OSK_QACT_PROTECTED;
+        }
     }
     return f;
 }
@@ -3789,6 +3980,9 @@ static void fx_scripts_step(OskQuestSys *qs) {
         if (qs->fx_recent[i].scripted && qs->fx_recent[i].until < qs->fx_clock) fx_script_finish(qs, i);
 }
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef) {
+    osk_quest_magic_effect_applied_ex(qs, target, caster, mgef, 0.f, 0.f);
+}
+void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, u32 mgef, f32 duration, f32 magnitude) {
     if (!qs || !target || !mgef) return;
     OskScriptValue a[2] = {osk_script_obj(caster, 0), osk_script_obj(mgef, 0)};
     qs->ai_st.magic_events++;
@@ -3802,7 +3996,10 @@ void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32
     qs->fx_recent[slot].target = target;
     qs->fx_recent[slot].mgef = mgef;
     qs->fx_recent[slot].caster = caster;
-    qs->fx_recent[slot].until = qs->fx_clock + OSK_Q_FX_SECONDS;
+    /* the effect's own duration when the game gives it (0: OSK_Q_FX_SECONDS; an instant effect still counts a moment) */
+    qs->fx_recent[slot].duration = duration > 0.f ? duration : 0.f;
+    qs->fx_recent[slot].magnitude = magnitude;
+    qs->fx_recent[slot].until = qs->fx_clock + (duration > 0.f ? duration : OSK_Q_FX_SECONDS);
     if (!qs->fx_recent[slot].scripted && qs->bind && osk_script_bindings_find(qs->bind, mgef)) {
         qs->fx_recent[slot].scripted = 1; /* a concentration spell's next ticks only refresh it */
         qs->nfx_scripted++;
@@ -3823,6 +4020,41 @@ void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell) {
     OskScriptValue a[1] = {osk_script_obj(spell, 0)};
     qs->ai_st.magic_events++;
     osk_q_ref_event(qs, caster, osk_script_name(qs->vm, "onspellcast"), a, 1);
+}
+/* More of the game's object events, each to the ref's own scripts and its alias scripts. */
+static void ref_ev(OskQuestSys *qs, u32 ref, const char *ev, const OskScriptValue *a, u32 n) {
+    if (qs && ref && qs->vm) osk_q_ref_event(qs, ref, osk_script_name(qs->vm, ev), a, n);
+}
+void osk_quest_object_unequipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
+    if (!qs || !actor || !base) return;
+    OskScriptValue a[2] = {osk_script_obj(base, 0), osk_script_obj(ref, 0)};
+    ref_ev(qs, actor, "onobjectunequipped", a, 2);
+    OskScriptValue w = osk_script_obj(actor, 0);
+    if (ref) ref_ev(qs, ref, "onunequipped", &w, 1);
+}
+void osk_quest_ref_closed(OskQuestSys *qs, u32 ref, u32 actor) { OskScriptValue a = osk_script_obj(actor, 0); ref_ev(qs, ref, "onclose", &a, 1); }
+void osk_quest_ref_lock_changed(OskQuestSys *qs, u32 ref) { ref_ev(qs, ref, "onlockstatechanged", NULL, 0); }
+void osk_quest_ref_reset(OskQuestSys *qs, u32 ref) { ref_ev(qs, ref, "onreset", NULL, 0); }
+void osk_quest_ref_grabbed(OskQuestSys *qs, u32 ref, int grabbed) { ref_ev(qs, ref, grabbed ? "ongrab" : "onrelease", NULL, 0); }
+void osk_quest_item_sold(OskQuestSys *qs, u32 item_ref, u32 seller) { OskScriptValue a = osk_script_obj(seller, 0); ref_ev(qs, item_ref, "onsell", &a, 1); }
+void osk_quest_player_load_game(OskQuestSys *qs) { ref_ev(qs, OSK_PLAYER_REF, "onplayerloadgame", NULL, 0); }
+/* RegisterForTrackedStatsEvent receivers: KV_GLOBAL_EXTRA (form, OSK_Q_TRACKED_KEY) = alias id + 1 (saved with the game) */
+#define OSK_Q_TRACKED_KEY 5u
+void osk_q_tracked_register(OskQuestSys *qs, OskScriptValue self, int on) {
+    if (!qs || self.type != OSK_SCR_T_OBJECT || !self.v.u) return;
+    if (!on) { osk_q_kv_remove(qs, KV_GLOBAL_EXTRA, self.v.u, OSK_Q_TRACKED_KEY); return; }
+    u32 *k = osk_q_kv(qs, KV_GLOBAL_EXTRA, self.v.u, OSK_Q_TRACKED_KEY, 1);
+    if (k) *k = (u32)self.aux + 1u;
+}
+void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value) {
+    if (!qs || !qs->vm || !stat) return;
+    const u32 name = osk_script_name(qs->vm, "ontrackedstatsevent");
+    if (name == OSK_SCR_NONE) return;
+    OskScriptValue a[2] = {osk_script_string(qs->vm, stat), osk_script_int(value)};
+    for (u32 i = 0; i < qs->kv_cap; i++) {
+        if (qs->kv[i].kind != KV_GLOBAL_EXTRA || qs->kv[i].b != OSK_Q_TRACKED_KEY || !qs->kv[i].val) continue;
+        osk_script_send_event(qs->vm, osk_script_obj(qs->kv[i].a, (u16)(qs->kv[i].val - 1u)), name, a, 2);
+    }
 }
 void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout) {
     if (!qs || !actor || !base) return;
@@ -4004,6 +4236,56 @@ static void near_step(OskQuestSys *qs) {
     }
     qs->near_next = end;
 }
+/* Issue #9: activators of the loaded cells the tables do not hold (non-persistent REFRs, script on the base ACTI):
+ * the game reports them (world_acti_fn) a few times a second; the scripted ones join the use list. */
+#define WACTI_PERIOD 15u     /* updates */
+#define WACTI_RADIUS 3072.f
+void osk_quest_set_world_acti_fn(OskQuestSys *qs, OskQuestWorldActiFn fn, void *user) {
+    if (!qs) return;
+    qs->world_acti_fn = fn;
+    qs->world_acti_user = user;
+    qs->wacti_frame = 0;
+}
+static void wacti_step(OskQuestSys *qs) {
+    if (!qs->world_acti_fn || !qs->t.actv || !qs->bind || (qs->wacti_frame++ % WACTI_PERIOD) != 0) return;
+    const u32 world = qs->player_cell ? 0 : qs->player_world;
+    if (qs->player_cell != qs->near_cell || world != qs->near_world) { /* near_step did not see this space yet */
+        if (qs->t.refl) return;
+        qs->near_cell = qs->player_cell, qs->near_world = world, qs->nnear = 0;
+    }
+    OskQuestWorldActi wa[64];
+    u32 n = qs->world_acti_fn(qs->world_acti_user, world, qs->player_cell, qs->player_pos, WACTI_RADIUS, wa, 64);
+    if (n > 64) n = 64;
+    for (u32 i = 0; i < n; i++) {
+        const u32 ref = wa[i].ref;
+        if (!ref || !wa[i].base || osk_q_refl(qs, ref)) continue; /* the 'REFL' ones are near_step's */
+        const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, wa[i].base);
+        if (!a) continue;
+        u32 k = 0;
+        while (k < qs->nnear && qs->near_use[k].ref != ref) k++;
+        if (k < qs->nnear) { memcpy(qs->near_use[k].pos, wa[i].pos, 12); continue; }
+        if (qs->nnear >= OSK_Q_NEAR_USE) break;
+        RefState *r = osk_q_ref(qs, ref, 1); /* its base, for the scripts (bindings by base), the name and the verb */
+        if (!r) break;
+        if (!r->base) r->base = wa[i].base;
+        OskRecRefLoc l;
+        memset(&l, 0, sizeof l);
+        l.base = wa[i].base;
+        memcpy(l.pos, wa[i].pos, 12);
+        l.world = world, l.cell = qs->player_cell;
+        const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, wa[i].base) != NULL;
+        const int use = use_matters(qs, ref, &l, a);
+        if (!use && !breaks) continue;
+        qs->near_use[qs->nnear].ref = ref;
+        qs->near_use[qs->nnear].use = (u32)use;
+        qs->near_use[qs->nnear].breaks = (u32)breaks;
+        memcpy(qs->near_use[qs->nnear++].pos, wa[i].pos, 12);
+        if (getenv("OSK_QUEST_TRACE"))
+            OSK_LOGI("TRACE world activator %08X (base %08X) at (%.0f %.0f %.0f) usable", (unsigned)ref, (unsigned)wa[i].base,
+                     (double)wa[i].pos[0], (double)wa[i].pos[1], (double)wa[i].pos[2]);
+    }
+}
+
 u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {
     if (!qs || (qs->player_cell != qs->near_cell)) return 0;
     const f32 fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
@@ -4221,6 +4503,24 @@ static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap
     for (u32 k = 0, held = alias_factions(qs); k < held && n < cap; k++)
         if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING)) out[n++] = qs->qafc[s_held.e[k].i].faction;
     return n;
+}
+/* GetFactionRelation: what `a`'s factions make of `b`'s. 1 enemy (or fighting it) wins over 3 friend, 2 ally (a shared
+ * faction counts as allies), 0 neutral. */
+int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
+    if (!qs || !a || !b || a == b) return 0;
+    const u32 *ct = osk_q_kv(qs, KV_COMBAT, a, 0, 0), *cb = osk_q_kv(qs, KV_COMBAT, b, 0, 0);
+    if ((ct && *ct == b) || (cb && *cb == a)) return 1;
+    if (b == OSK_PLAYER_REF && osk_quest_actor_hostile(qs, a)) return 1;
+    u32 fa[32], fb[32];
+    const u32 na = actor_factions(qs, a, 0, fa, 32), nb = actor_factions(qs, b, 0, fb, 32);
+    int best = 0;
+    for (u32 i = 0; i < na; i++)
+        for (u32 k = 0; k < nb; k++) {
+            int re = fa[i] == fb[k] ? 2 : osk_q_faction_reaction(qs, fa[i], fb[k]);
+            if (re == 1) return 1;
+            if (re > best) best = re;
+        }
+    return best;
 }
 u32 osk_quest_stats_npc(const OskQuestSys *qs, u32 actor, u32 npc) {
     if (!qs || !qs->t.npc) return npc;
@@ -4524,6 +4824,45 @@ static int n_ref_length(OskScriptCall *c, void *u) { return n_ref_dim(c, u, 1); 
 static int n_ref_height(OskScriptCall *c, void *u) { return n_ref_dim(c, u, 2); }
 
 static int n_fx_target(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 0); }
+/* ActiveMagicEffect.Dispel / GetDuration / GetTimeElapsed / GetMagnitude: of the latest application of the effect */
+static s32 fx_latest(const OskQuestSys *qs, const OskScriptCall *c) {
+    const u32 mgef = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0;
+    s32 best = -1;
+    for (u32 i = 0; mgef && i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].mgef == mgef && qs->fx_recent[i].until >= qs->fx_clock && (best < 0 || qs->fx_recent[i].until > qs->fx_recent[best].until))
+            best = (s32)i;
+    return best;
+}
+static int n_fx_dispel(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const s32 i = fx_latest(qs, c);
+    if (i >= 0) {
+        qs->fx_recent[i].until = qs->fx_clock - 1.f;
+        fx_script_finish(qs, (u32)i);
+    }
+    return OSK_SCRIPT_DONE;
+}
+static int n_fx_duration(OskScriptCall *c, void *u) {
+    const s32 i = fx_latest(QS(u), c);
+    c->ret = osk_script_float(i >= 0 ? QS(u)->fx_recent[i].duration : 0.f);
+    return OSK_SCRIPT_DONE;
+}
+static int n_fx_elapsed(OskScriptCall *c, void *u) {
+    const OskQuestSys *qs = QS(u);
+    const s32 i = fx_latest(qs, c);
+    f32 t = 0.f;
+    if (i >= 0) {
+        const f32 len = qs->fx_recent[i].duration > 0.f ? qs->fx_recent[i].duration : OSK_Q_FX_SECONDS;
+        t = qs->fx_clock - (qs->fx_recent[i].until - len);
+    }
+    c->ret = osk_script_float(t > 0.f ? t : 0.f);
+    return OSK_SCRIPT_DONE;
+}
+static int n_fx_magnitude(OskScriptCall *c, void *u) {
+    const s32 i = fx_latest(QS(u), c);
+    c->ret = osk_script_float(i >= 0 ? QS(u)->fx_recent[i].magnitude : 0.f);
+    return OSK_SCRIPT_DONE;
+}
 static int n_fx_caster(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 1); }
 
 typedef struct AiNative { const char *cls, *fn; OskScriptNativeFn f; } AiNative;
@@ -4538,6 +4877,8 @@ static const AiNative kAiNatives[] = {
     {"ActiveMagicEffect", "RegisterForAnimationEvent", n_register_anim},
     {"ActiveMagicEffect", "UnregisterForAnimationEvent", n_unregister_anim},
     {"ActiveMagicEffect", "GetTargetActor", n_fx_target}, {"ActiveMagicEffect", "GetCasterActor", n_fx_caster},
+    {"ActiveMagicEffect", "Dispel", n_fx_dispel}, {"ActiveMagicEffect", "GetDuration", n_fx_duration},
+    {"ActiveMagicEffect", "GetTimeElapsed", n_fx_elapsed}, {"ActiveMagicEffect", "GetMagnitude", n_fx_magnitude},
     {"Actor", "PlayIdle", n_play_idle}, {"ObjectReference", "PlayAnimation", n_play_anim},
     {"ObjectReference", "PlayAnimationAndWait", n_play_anim}, {"ObjectReference", "PlayGamebryoAnimation", n_play_anim},
     {"Debug", "SendAnimationEvent", n_send_anim_event},
@@ -4616,6 +4957,42 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->race_menu_open = 0;
     qs->camera = 0;
     qs->ai_st.tracked = 0;
+    /* every other cross-session table: a load must not inherit the replaced session's riders, carts, idles, recent
+     * effects, summons, damaged objects, pending activations / triggers or seat (version 2 saves restore them) */
+    memset(qs->anim_names, 0, sizeof qs->anim_names);
+    memset(qs->riders, 0, sizeof qs->riders);
+    memset(qs->tethers, 0, sizeof qs->tethers);
+    memset(qs->idle_play, 0, sizeof qs->idle_play);
+    memset(qs->pose, 0, sizeof qs->pose);
+    memset(qs->tied, 0, sizeof qs->tied);
+    memset(qs->fx_recent, 0, sizeof qs->fx_recent);
+    memset(qs->summons, 0, sizeof qs->summons);
+    memset(qs->breaks, 0, sizeof qs->breaks);
+    memset(qs->xact, 0, sizeof qs->xact);
+    memset(qs->pending_trigs, 0, sizeof qs->pending_trigs);
+    memset(qs->near_use, 0, sizeof qs->near_use);
+    qs->nriders = qs->ntethers = qs->nidle_play = qs->nxact = qs->npending_trigs = 0;
+    qs->nfx_scripted = qs->fx_next = 0;
+    qs->summon_rr = qs->break_rr = qs->nbreak_self = 0;
+    qs->fx_clock = 0.f;
+    qs->los_t = 0.f;
+    qs->player_seat = 0;
+    memset(qs->player_seat_pos, 0, sizeof qs->player_seat_pos);
+    qs->player_vehicle = 0;
+    memset(qs->player_vehicle_pos, 0, sizeof qs->player_vehicle_pos);
+    qs->player_move_pending = 0;
+    qs->player_trig_valid = 0;
+    qs->nnear = qs->near_next = qs->near_cell = qs->near_world = 0;
+    qs->cl_active = qs->cx_active = 0;
+    qs->sleep_stop = 0;
+}
+
+/* After a version 2 load restored the runtime tables: values that point into the replaced session are rebuilt. */
+void osk_q_ai_after_load(OskQuestSys *qs) {
+    for (u32 i = 0; i < qs->ntethers; i++) qs->tethers[i].settled = 0; /* snap the cart springs to the saved pose */
+    u32 nfx = 0;
+    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++) nfx += qs->fx_recent[i].scripted && qs->fx_recent[i].until > qs->fx_clock;
+    qs->nfx_scripted = nfx;
 }
 
 /* Alias factions (QAFC): `actor` fills an alias of a running quest that lists `faction` (rank 0). */

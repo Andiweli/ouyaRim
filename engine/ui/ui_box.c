@@ -93,7 +93,7 @@ const SwfMenu swf_menu_box = {show, box_request, box_buttons, NULL, NULL, NULL};
 int ui_box_update(const OskInput *in, u32 pressed, const OskUiContext *c, f32 dt) {
     const OskUiScreen s = ui_box_wanted(c);
     if (s != OSK_UI_BOX) {
-        ui_swf_box(s, in, pressed, c, dt);
+        if (!ui_swf_box(s, in, pressed, c, dt)) return 0; /* missing movie (e.g. levelupmenu.oswf): never softlock */
         return s != OSK_UI_NONE;
     }
     if (!ui_swf_box(s, in, pressed, c, dt)) { /* no movie: nothing to ask with */

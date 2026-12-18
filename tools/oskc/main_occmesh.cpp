@@ -2,10 +2,12 @@
 //
 //   osk-occmesh --world world_whiterun.osk [--world world_tamriel.osk ...] --meshes meshes.osk --out occmesh.osk
 //               [--min-extent 200] [--min-area 25000] [--max-tris 96] [--inward 6.0] [--border-inset 4.0]
+//               [--terrain-split both|fixed|checkerboard]
 //
 // Reads converted world + mesh paks (no Bethesda source files required). Produces a compact OSOM pak keyed by
 // mesh asset key (so instanced walls/houses/towers/cliffs are stored once) plus conservative 5x5 coarse terrain
 // heightfields per exterior cell.
+#include "occ_terrain.h"
 #include "pak_read.h"
 
 #include <common/pak_writer.h>
@@ -276,6 +278,10 @@ static bool build_occ_mesh(u64 key, const u8 *pl, size_t sz, float min_extent, f
     return true;
 }
 
+// Coarse terrain split the cells must be conservative for (--terrain-split): Both by default, so the cells stay valid
+// for the runtime's fixed k_terr_tris and for a checkerboard index list matching the fine terrain.
+static oska::OccTerrainSplit g_terrain_split = oska::OccTerrainSplit::Both;
+
 static bool build_occ_terrain(const u8 *pl, size_t sz, u32 world_form_id, s16 gx, s16 gy, OskOccTerrainCell &out) {
     if (sz < sizeof(OskTerrainHeader)) return false;
     const OskTerrainHeader *th = (const OskTerrainHeader *)pl;
@@ -304,35 +310,10 @@ static bool build_occ_terrain(const u8 *pl, size_t sz, u32 world_form_id, s16 gx
         for (u32 ix = 0; ix < 5u; ix++)
             C[iy][ix] = H[iy * 8u][ix * 8u] - 8.0f;
 
-    // Lower coarse vertices iteratively until EVERY coarse triangle lies >= 8 u BELOW every fine vertex in its quad
-    const float safety = 8.0f;
-    for (int iter = 0; iter < 16; iter++) {
-        bool changed = false;
-        for (u32 qy = 0; qy < 4u; qy++) {
-            for (u32 qx = 0; qx < 4u; qx++) {
-                float &h00 = C[qy][qx], &h10 = C[qy][qx + 1u], &h01 = C[qy + 1u][qx], &h11 = C[qy + 1u][qx + 1u];
-                for (u32 dy = 0; dy <= 8u; dy++) {
-                    for (u32 dx = 0; dx <= 8u; dx++) {
-                        float u = (float)dx * 0.125f, v = (float)dy * 0.125f;
-                        float fine_z = H[qy * 8u + dy][qx * 8u + dx] - safety;
-                        // Same diagonal split as k_terr_tris: (00, 10, 11) for u >= v, (00, 11, 01) for u < v
-                        float interp;
-                        if (u >= v) interp = h00 + (h10 - h00) * u + (h11 - h10) * v;
-                        else interp = h00 + (h11 - h01) * u + (h01 - h00) * v;
-                        if (interp > fine_z) {
-                            float excess = interp - fine_z + 0.25f;
-                            h00 -= excess;
-                            h11 -= excess;
-                            if (u >= v) h10 -= excess;
-                            else h01 -= excess;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        if (!changed) break;
-    }
+    // Lower coarse vertices until EVERY coarse triangle lies >= 8 u BELOW every fine vertex in its quad. The fine
+    // terrain uses Skyrim's checkerboard diagonals ((x + y) & 1, terrain_convert.cpp), so testing the fine vertices is
+    // exact for either coarse split (occ_terrain.h); g_terrain_split picks which coarse split(s) must hold.
+    oska::occ_terrain_lower(H, C, 8.0f, g_terrain_split);
 
     out.world_form_id = world_form_id;
     out.grid_x = gx;
@@ -354,7 +335,7 @@ static void usage() {
     std::fprintf(stderr,
                  "usage: osk-occmesh --world in.osk [--world ...] --meshes meshes.osk --out occmesh.osk\n"
                  "                   [--min-extent 200] [--min-area 25000] [--min-alt 18] [--max-tris 96]\n"
-                 "                   [--inward 6.0] [--border-inset 4.0]\n");
+                 "                   [--inward 6.0] [--border-inset 4.0] [--terrain-split both|fixed|checkerboard]\n");
 }
 
 } // namespace
@@ -379,6 +360,13 @@ int main(int argc, char **argv) {
         else if (a == "--max-tris") max_tris = (u32)std::atoi(next());
         else if (a == "--inward") inward = (float)std::atof(next());
         else if (a == "--border-inset") border_inset = (float)std::atof(next());
+        else if (a == "--terrain-split") {
+            std::string v = next();
+            if (v == "both") g_terrain_split = oska::OccTerrainSplit::Both;
+            else if (v == "fixed") g_terrain_split = oska::OccTerrainSplit::Fixed;
+            else if (v == "checkerboard") g_terrain_split = oska::OccTerrainSplit::Checkerboard;
+            else { usage(); return 2; }
+        }
         else { usage(); return 2; }
     }
     if (worlds.empty() || meshes_path.empty() || out_path.empty()) { usage(); return 2; }

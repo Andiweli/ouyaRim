@@ -116,6 +116,9 @@ u16 osk_strike_feet(const OskCsndRace *r, int shod) {
     if (f == OSK_CSND_NONE) return T.h->feet_default;
     return f == T.h->feet_bare && shod ? T.h->feet_light : f;
 }
+u16 osk_strike_feet_ex(const OskCsndRace *r, int armor_weight) {
+    return osk_strike_feet(r, armor_weight > 0 ? 1 : 0);
+}
 int osk_strike_step(u16 feet, u32 gait, const char *event, u16 mat, const f32 *pos, f32 gain) {
     if (!T.h || feet == OSK_CSND_NONE) return 0;
     const u64 key = ((u64)feet << 48) | ((u64)gait << 40) | osk_csnd_tag(event);
@@ -143,8 +146,16 @@ u32 osk_strike_ground_crc(u16 mat) {
 }
 u16 osk_strike_mat_of(const OskCollisionWorld *w, const OskRayHit *h) {
     if (!T.h) return OSK_CSND_NONE;
-    if (!h->terrain) /* (the shapes were checked when they were loaded: the part's size is not known here) */
-        return h->shape && h->tri != OSK_COL_TRI_NONE ? mat_of_crc(osk_soundscape_colshape_material(h->shape, 0x7fffffffu, h->tri)) : (u16)OSK_CSND_NONE;
+    if (!h->terrain) {
+        if (!h->shape || h->tri == OSK_COL_TRI_NONE) return OSK_CSND_NONE;
+        /* Compute bounded minimum shape size from header offsets instead of passing unbounded 0x7fffffffu. */
+        u32 bound = h->shape->index_offset + h->shape->tri_count * 6u;
+        if (h->shape->ext_offset) {
+            const u32 ext_end = h->shape->ext_offset + 16u + h->shape->tri_count * 4u;
+            if (ext_end > bound) bound = ext_end;
+        }
+        return mat_of_crc(osk_soundscape_colshape_material(h->shape, bound, h->tri));
+    }
     const u64 key = osk_collision_terrain_texture(w, h->point[0], h->point[1]);
     u32 lo = 0, hi = key ? T.h->land_count : 0;
     while (lo < hi) {

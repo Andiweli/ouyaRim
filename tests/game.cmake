@@ -12,3 +12,8 @@ osk_add_test(test_game_skills game_skills.c LIBS osk_game osk_save)
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_game_skills PRIVATE m)
 endif()
+# World systems: Standing Stones, Shrines, Diseases/Vampirism/Lycanthropy, Crime/Pickpocket, Horses/Sitting/Grab
+osk_add_test(test_game_world_systems game_world_systems.c LIBS osk_game osk_save)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(test_game_world_systems PRIVATE m)
+endif()

@@ -12,11 +12,14 @@
 
 static struct {
     int skill, max;
+    u32 trainer_ref, trainer_base;
     char name[32];
 } V;
 
-static s32 cost(f32 level) { /* fTrainingMultCost, iTrainingExpertCost, iTrainingMasterCost */
-    return (s32)level * 10 * (level < 50.f ? 1 : level < 75.f ? 3 : 5);
+static s32 cost(f32 level) { /* Skyrim LE: mult = (skill <= 50 ? 1 : skill <= 75 ? 3 : 5); cost = mult * 10 * skill + 50 */
+    const s32 lv = (s32)level;
+    const s32 mult = lv <= 50 ? 1 : lv <= 75 ? 3 : 5;
+    return mult * 10 * lv + 50;
 }
 static void text(const char *field, const char *t) {
     char path[64];
@@ -53,6 +56,13 @@ static void train(void) {
     else if (osk_inv_count(osk_inv_player(), OSK_FORM_GOLD) < price) osk_ui_notice("You have insufficient gold to train.");
     else if (W.ctx->train && W.ctx->train(V.skill)) {
         osk_inv_remove(osk_inv_player(), OSK_FORM_GOLD, price);
+        if (V.trainer_ref) {
+            OskInventory *ti = osk_loot_open(V.trainer_ref, V.trainer_base, OSK_CONT_KIND_CORPSE);
+            if (ti) {
+                osk_inv_add(ti, OSK_FORM_GOLD, price, 0);
+                osk_loot_touch(V.trainer_ref);
+            }
+        }
         meter(100.0);
         fill();
     }
@@ -69,9 +79,14 @@ static int train_buttons(u32 pressed) {
 }
 const SwfMenu swf_menu_train = {train_open, train_request, train_buttons, NULL, NULL, NULL};
 
-void osk_ui_open_train(int skill, int max, const char *name) {
+void osk_ui_open_train_npc(int skill, int max, const char *name, u32 trainer_ref, u32 trainer_base) {
     V.skill = skill;
     V.max = max;
-    snprintf(V.name, sizeof V.name, "%s", name);
+    V.trainer_ref = trainer_ref;
+    V.trainer_base = trainer_base;
+    snprintf(V.name, sizeof V.name, "%s", name ? name : "");
     osk_ui_open(OSK_UI_TRAIN);
+}
+void osk_ui_open_train(int skill, int max, const char *name) {
+    osk_ui_open_train_npc(skill, max, name, 0, 0);
 }

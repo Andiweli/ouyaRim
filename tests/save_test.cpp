@@ -44,6 +44,46 @@ static std::vector<u8> make_image(u32 payload_bytes, u32 *size_out) {
     return buf;
 }
 
+static OskSaveHeader meta_header(const char *label, const char *name, u32 level) {
+    std::vector<u8> buf(4096);
+    OskSaveWriter w;
+    osk_save_writer_init(&w, buf.data(), (u32)buf.size());
+    OskSaveMeta m{};
+    m.label = label;
+    m.name = name;
+    m.level = level;
+    m.race = 0x13746u;
+    CHECK(osk_save_finish(&w, &m) > 0);
+    OskSaveHeader h;
+    std::memcpy(&h, buf.data(), sizeof h);
+    CHECK_EQ(osk_save_check_header(&h, sizeof h), OSK_OK);
+    return h;
+}
+static void header_meta_tests() {
+    OskSaveHeader h = meta_header("Riverwood", "Lydia", 12);
+    CHECK(!std::strcmp(h.label, "Riverwood"));
+    CHECK(!std::strcmp(osk_save_name(&h), "Lydia"));
+    CHECK_EQ(osk_save_level(&h), 12u);
+    CHECK_EQ(osk_save_race(&h), 0x13746u);
+    CHECK(!(h.flags & OSK_SAVEF_PACKED_LABEL));
+    // a name over 15 characters is packed after the place
+    h = meta_header("Whiterun", "Dovahkiin of the North", 300);
+    CHECK(h.flags & OSK_SAVEF_PACKED_LABEL);
+    CHECK(!std::strcmp(h.label, "Whiterun"));
+    CHECK(!std::strcmp(osk_save_name(&h), "Dovahkiin of the North"));
+    CHECK_EQ(osk_save_level(&h), 300u); // the full level (flags keep 255 for older readers)
+    CHECK_EQ((h.flags >> 8) & 255u, 255u);
+    // both long: the place gives way, the name survives (31 characters at most)
+    h = meta_header("Bleak Falls Barrow, Sanctum Antechamber", "Abcdefghijklmnopqrstuvwxyz0123456789", 5);
+    CHECK(h.flags & OSK_SAVEF_PACKED_LABEL);
+    CHECK_EQ(std::strlen(osk_save_name(&h)), 31u);
+    CHECK(std::strlen(h.label) + 1 + 31 + 1 <= sizeof h.label);
+    // an older header: level in flags only, name at byte 32
+    h = meta_header("Helgen", "Ralof", 7);
+    h.reserved = 0;
+    CHECK_EQ(osk_save_level(&h), 7u);
+}
+
 static void format_tests() {
     u32 n = 0;
     std::vector<u8> img = make_image(1000, &n);
@@ -161,17 +201,29 @@ static void worker_tests(const std::string &dir) {
     CHECK_EQ(r.op, OSK_SAVE_OP_READ);
     CHECK_EQ(r.result, OSK_OK);
     CHECK(r.data && r.size == n);
-    // corrupt slot 1 on disk -> scan flags it, read rejects it
+    // corrupt payload in slot 1 on disk -> the scan reads headers only (still listed), the read rejects it
     std::string p1 = dir + "slot1.oss";
     std::vector<u8> bad = img;
     bad[sizeof(OskSaveHeader) + 40] ^= 0xFF;
     CHECK_EQ(osk_savefs_write(p1.c_str(), bad.data(), n), OSK_OK);
     CHECK_EQ(osk_save_io_scan(), OSK_OK);
     wait_io();
-    CHECK(osk_save_io_slot(1)->corrupt && !osk_save_io_slot(1)->valid);
+    CHECK(osk_save_io_slot(1)->valid && !osk_save_io_slot(1)->corrupt);
     CHECK_EQ(osk_save_io_read(1), OSK_OK);
     r = wait_io();
     CHECK_EQ(r.result, OSK_ERR_FORMAT);
+    // corrupt header -> the scan flags it
+    bad = img;
+    bad[20] ^= 0xFF;
+    CHECK_EQ(osk_savefs_write(p1.c_str(), bad.data(), n), OSK_OK);
+    CHECK_EQ(osk_save_io_scan(), OSK_OK);
+    wait_io();
+    CHECK(osk_save_io_slot(1)->corrupt && !osk_save_io_slot(1)->valid);
+    // truncated file (header claims more) -> flagged too
+    CHECK_EQ(osk_savefs_write(p1.c_str(), img.data(), n - 4), OSK_OK);
+    CHECK_EQ(osk_save_io_scan(), OSK_OK);
+    wait_io();
+    CHECK(osk_save_io_slot(1)->corrupt && !osk_save_io_slot(1)->valid);
     // settings file slot is not listed by scans
     CHECK_EQ(osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, img.data(), n), OSK_OK);
     wait_io();
@@ -327,6 +379,7 @@ int main() {
     std::string dir = test_tmp_path("saves/");
     mkdir(dir.c_str(), 0755);
     format_tests();
+    header_meta_tests();
     file_tests(dir);
     worker_tests(dir);
     ui_tests(dir);

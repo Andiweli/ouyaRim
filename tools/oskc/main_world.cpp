@@ -26,6 +26,7 @@
 //   osk-world --cell-water cellwater.osk --paks worlds.osk,world_tamriel.osk  the water heights (osk/cellwater.h).
 //   osk-world --data <Data> --lights lights.osk  the placed lights' radius and brightness (osk/lightfix.h).
 //   osk-world --data <Data> --land-hide landhide.osk  the cells' "force hide land" quadrants (osk/landhide.h).
+#include "plugin_list.h"
 #include "esm_reader.h"
 #include "strings_table.h"
 #include "world_bsa_list.h"
@@ -500,6 +501,7 @@ int main(int argc, char **argv) {
     esm::StringTables st;
     std::string err;
     size_t p = 0;
+    plugins_arg = osk::esm::resolve_plugins_or_die(data_dir, plugins_arg);  // auto / @plugins.txt / masters first
     while (p <= plugins_arg.size()) {
         size_t c = plugins_arg.find(',', p);
         if (c == std::string::npos) c = plugins_arg.size();

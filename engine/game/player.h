@@ -38,6 +38,26 @@ typedef struct OskPlayer {
     /* Issue #4: other characters' capsules (osk_player_set_blockers), valid for the next osk_player_update */
     const struct OskBlocker *blockers;
     u32 blocker_count;
+    /* Extended Skyrim LE movement, swimming, survival & combat slowdown state (0 = safe defaults): */
+    f32 view_pitch;       /* radians (> 0 looks up; copied from camera for swimming/diving & 3D melee) */
+    f32 water_depth;      /* water surface Z - feet Z (0 when dry) */
+    f32 submersion;       /* water_depth / capsule height (0..1+; >= 0.7 negates fall damage) */
+    f32 breath;           /* underwater breath remaining in seconds */
+    f32 drown_damage;     /* drowning HP damage accumulated during the last osk_player_update */
+    f32 move_mult;        /* extra movement speed multiplier (0 => 1.0) */
+    f32 armor_weight;     /* worn armor weight for movement slowdown (0 when Conditioning/Unhindered) */
+    u8 overencumbered;    /* 1 = forced walk, no sprint, no fast travel */
+    u8 underwater;        /* 1 = eyes below water surface */
+    u8 waterbreathing;    /* 1 = Argonian / Waterbreathing effect: no breath loss or drowning */
+    u8 blocking;          /* 1 = currently blocking (slows move unless perk_block_runner) */
+    u8 attacking;         /* 1 = mid melee swing (slows move) */
+    u8 bow_drawn;         /* 1 = drawing/holding bow (slows move unless perk_ranger) */
+    u8 perk_block_runner; /* Block Runner: full movement speed while blocking */
+    u8 perk_ranger;       /* Ranger: full movement speed while drawing a bow */
+    u8 perk_conditioning; /* Conditioning / Unhindered: armor causes no movement penalty */
+    u8 perk_shield_charge;/* Shield Charge: allows sprinting while blocking with a shield */
+    u8 lock_heading;      /* 1 = do not sync heading = view_yaw (e.g. vanity camera orbit) */
+    u8 p_pad;
 } OskPlayer;
 
 /* Issue #4: a character the player cannot walk through (an NPC's controller capsule: vertical, feet at pos). The
@@ -59,6 +79,9 @@ void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCol
 void osk_player_render_pos(const OskPlayer *p, f32 out[3]);
 /* T-QUEST6: dash along `heading` (radians, 0 = +Y) at `speed` units/s for `seconds` (Whirlwind Sprint). */
 void osk_player_dash(OskPlayer *p, f32 heading, f32 speed, f32 seconds);
+void osk_player_set_height_scale(OskPlayer *p, f32 scale);
+static inline int osk_player_can_fast_travel(const OskPlayer *p) { return p && !p->overencumbered; }
+static inline int osk_player_can_combat(const OskPlayer *p) { return p && !p->swimming; }
 f32 osk_player_eye_height(const OskPlayer *p);
 OskCapsule osk_player_capsule(const OskPlayer *p);
 

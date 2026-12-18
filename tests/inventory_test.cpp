@@ -419,9 +419,21 @@ static void test_player() {
     osk_inv_add(p, POISON, 1, 0);
     CHECK_EQ(osk_inv_use(FOOD), OSK_OK);
     CHECK_EQ(osk_inv_use(STAMINA_FX), OSK_OK);
+    /* Poisons require an equipped weapon; unarmed fails, armed applies poison to weapon. */
+    CHECK_EQ(osk_inv_equip(BOW, 0), OSK_OK);
     CHECK_EQ(osk_inv_use(POISON), OSK_ERR_UNSUPPORTED);
-    CHECK_EQ(osk_inv_use(GEM), OSK_ERR_NOT_FOUND);
     CHECK_EQ(osk_inv_count(p, POISON), 1);
+    CHECK_EQ(osk_inv_equip(BOW, 1), OSK_OK);
+    CHECK_EQ(osk_inv_use(POISON), OSK_OK);
+    CHECK_EQ(osk_inv_count(p, POISON), 0);
+    {
+        u32 pf = 0, pch = 0;
+        CHECK(osk_inv_weapon_poison(&pf, &pch, nullptr, 0) > 0 && pf == POISON && pch == 1);
+        OskWeaponStrikeResult sr;
+        CHECK(osk_inv_weapon_strike(BOW, &sr) && sr.triggered_poison);
+        CHECK_EQ(osk_inv_weapon_poison(&pf, &pch, nullptr, 0), 0u);
+    }
+    CHECK_EQ(osk_inv_use(GEM), OSK_ERR_NOT_FOUND);
     std::memset(d, 0, sizeof d);
     CHECK_EQ(osk_inv_effects_tick(4.f, d), 1); // instant ones done, stamina keeps going
     CHECK(std::fabs(d[0] - 30.f) < 1e-3f && d[1] == 0.f && std::fabs(d[2] - 8.f) < 1e-3f);
@@ -684,8 +696,8 @@ static void test_ui_screens() {
     s32 before = osk_inv_count(p, POTION) + osk_inv_count(p, POISON) + osk_inv_count(p, STAMINA_FX);
     for (int i = 0; i < 6; i++) { press(OSK_BTN_CROSS); press(OSK_BTN_DOWN); } // CROSS on every potion row
     s32 after = osk_inv_count(p, POTION) + osk_inv_count(p, POISON) + osk_inv_count(p, STAMINA_FX);
-    CHECK(after < before);                 // potions were drunk
-    CHECK_EQ(osk_inv_count(p, POISON), 3); // poisons are not usable
+    CHECK(after < before);                 // potions drunk & poison applied to equipped weapon
+    CHECK(osk_inv_count(p, POISON) < 3);   // poison usable when armed
     // APPAREL: equip the helmet from the list
     press(OSK_BTN_LEFT);
     for (int i = 0; i < 12 && !osk_inv_is_equipped(HELMET); i++) { press(OSK_BTN_CROSS); if (!osk_inv_is_equipped(HELMET)) { press(OSK_BTN_CROSS); press(OSK_BTN_DOWN); } }
@@ -890,6 +902,122 @@ static void test_scabbard() {
     osk_scabbard_reset();
 }
 
+static u32 s_test_perks[8];
+static u32 s_test_perk_n = 0;
+static int test_has_perk(u32 p) {
+    for (u32 i = 0; i < s_test_perk_n; i++)
+        if (s_test_perks[i] == p) return 1;
+    return 0;
+}
+static f32 s_lvlg_val = 0.f;
+static f32 test_lvlg(u32 g) { (void)g; return s_lvlg_val; }
+
+static void test_parity_fixes() {
+    /* 1. Dual-wielding weapons (right hand + left hand) */
+    osk_inv_player_reset();
+    OskInventory *p = osk_inv_player();
+    osk_inv_add(p, DAGGER, 1, 0);
+    CHECK_EQ(osk_inv_equip_hand(DAGGER, 1, 1), OSK_OK);
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    CHECK_EQ(es.weapon, IRON_SWORD);
+    CHECK_EQ(es.offhand_weapon, DAGGER);
+    CHECK_EQ(es.dual_wield, 1);
+    CHECK_EQ(es.shield, 0u); /* offhand weapon unequips shield */
+    CHECK_EQ(osk_inv_equip_hand(DAGGER, 1, 0), OSK_OK);
+    osk_inv_equip_stats(&es);
+    CHECK_EQ(es.dual_wield, 0);
+    CHECK_EQ(es.weapon, IRON_SWORD);
+
+    /* 2. Concentrated Poison (2 charges) & Experimenter perk ranks */
+    s_test_perks[0] = 0x00105F2Fu; /* Concentrated Poison */
+    s_test_perks[1] = 0x00058218u; /* Experimenter 1 */
+    s_test_perks[2] = 0x00105F2Au; /* Experimenter 2 */
+    s_test_perk_n = 3;
+    osk_inv_set_perk_fn(test_has_perk);
+    osk_inv_add(p, POISON, 1, 0);
+    CHECK_EQ(osk_inv_use(POISON), OSK_OK);
+    u32 pf = 0, pch = 0;
+    CHECK(osk_inv_weapon_poison(&pf, &pch, nullptr, 0) > 0 && pch == 2);
+    OskWeaponStrikeResult sr;
+    CHECK(osk_inv_weapon_strike(IRON_SWORD, &sr) && sr.triggered_poison);
+    CHECK(osk_inv_weapon_poison(&pf, &pch, nullptr, 0) > 0 && pch == 1);
+    CHECK(osk_inv_weapon_strike(IRON_SWORD, &sr) && sr.triggered_poison);
+    CHECK_EQ(osk_inv_weapon_poison(&pf, &pch, nullptr, 0), 0u);
+
+    osk_made_reset();
+    osk_inv_add(p, INGR, 1, 0);
+    CHECK_EQ(osk_inv_use(INGR), OSK_OK);
+    CHECK_EQ(osk_ingr_known(INGR), 0x7u & ((1u << 1) - 1u)); /* synthetic INGR has 1 effect -> mask 0x1 */
+    osk_inv_set_perk_fn(nullptr);
+
+    /* 3. Stolen-flag drop preservation (no laundering) */
+    osk_witems_reset();
+    osk_inv_player_reset();
+    osk_inv_add(p, GEM, 2, 0);
+    osk_inv_add(p, GEM, 2, OSK_INVF_STOLEN);
+    int stolen_idx = -1, plain_idx = -1;
+    for (u32 i = 0; i < p->n; i++) {
+        if (p->s[i].form == GEM && (p->s[i].flags & OSK_INVF_STOLEN)) stolen_idx = (int)i;
+        if (p->s[i].form == GEM && !(p->s[i].flags & OSK_INVF_STOLEN)) plain_idx = (int)i;
+    }
+    CHECK(stolen_idx >= 0 && plain_idx >= 0);
+    CHECK_EQ(osk_witems_drop((u32)stolen_idx, 1), 1);
+    /* Plain stack must remain untouched at 2, stolen stack drops to 1 */
+    s32 plain_left = 0, stolen_left = 0;
+    for (u32 i = 0; i < p->n; i++) {
+        if (p->s[i].form == GEM && (p->s[i].flags & OSK_INVF_STOLEN)) stolen_left = p->s[i].count;
+        if (p->s[i].form == GEM && !(p->s[i].flags & OSK_INVF_STOLEN)) plain_left = p->s[i].count;
+    }
+    CHECK_EQ(plain_left, 2);
+    CHECK_EQ(stolen_left, 1);
+    CHECK(osk_witems_dropped(0) && (osk_witems_dropped(0)->flags & OSK_INVF_STOLEN));
+    /* Dropping a plain gem next to a stolen gem creates a SEPARATE pile (no stolen-flag merge!) */
+    for (u32 i = 0; i < p->n; i++)
+        if (p->s[i].form == GEM && !(p->s[i].flags & OSK_INVF_STOLEN)) plain_idx = (int)i;
+    CHECK_EQ(osk_witems_drop((u32)plain_idx, 1), 1);
+    CHECK(osk_witems_dropped(1) && !(osk_witems_dropped(1)->flags & OSK_INVF_STOLEN));
+
+    /* 4. Loot level setter + container store eviction beyond OSK_CONT_MAX modified containers */
+    osk_witems_reset();
+    osk_loot_set_level(20);
+    CHECK_EQ(osk_loot_level(), 20u);
+    osk_loot_set_global_fn(test_lvlg);
+    s_lvlg_val = 0.f;
+    for (u32 i = 0; i < OSK_CONT_MAX + 12; i++) {
+        OskInventory *ci = osk_loot_open(0x50000 + i, CHEST, OSK_CONT_KIND_CONTAINER);
+        CHECK(ci != nullptr);
+        osk_loot_touch(0x50000 + i);
+    }
+    osk_loot_set_level(1);
+    osk_loot_set_global_fn(nullptr);
+
+    /* 5. Weapon enchantment charge tracking, strike drain & OskMadeItem v2 save round-trip */
+    osk_made_reset();
+    OskMadeItem m{};
+    m.base = IRON_SWORD;
+    m.ench = 0x0004605Au;
+    m.n = 1;
+    m.fx[0] = {0x00046059u, 15.f, 0};
+    m.max_charge = 500.f;
+    m.charge_cost = 100.f;
+    std::snprintf(m.name, sizeof m.name, "Flameblade");
+    u32 made_sword = osk_items_make(&m);
+    CHECK(made_sword >= OSK_FORM_MADE);
+    f32 cur = 0.f, mx = 0.f, cst = 0.f;
+    CHECK(osk_inv_weapon_charge(made_sword, &cur, &mx, &cst));
+    CHECK(std::fabs(cur - 500.f) < 1e-2f && std::fabs(mx - 500.f) < 1e-2f && std::fabs(cst - 100.f) < 1e-2f);
+    CHECK(osk_inv_weapon_strike(made_sword, &sr) && sr.triggered_ench && sr.health_dmg > 0.f);
+    CHECK(osk_inv_weapon_charge(made_sword, &cur, &mx, &cst) && std::fabs(cur - 400.f) < 1e-2f);
+    std::vector<u8> mblob(65536);
+    u32 msz = osk_made_save(mblob.data(), (u32)mblob.size());
+    CHECK(msz > 0);
+    osk_made_reset();
+    CHECK_EQ(osk_made_load(mblob.data(), msz), OSK_OK);
+    const OskMadeItem *rm = osk_item_made(made_sword);
+    CHECK(rm && std::fabs(rm->max_charge - 500.f) < 1e-2f && std::strcmp(rm->name, "Flameblade") == 0);
+}
+
 int main() {
     std::string pak = build_pak();
     CHECK(osk_pak_mount(pak.c_str()) != nullptr);
@@ -902,6 +1030,7 @@ int main() {
     test_ui_screens();
     test_timings();
     test_scabbard();
+    test_parity_fixes();
     osk_items_shutdown();
     osk_pak_unmount_all();
     std::remove(pak.c_str());

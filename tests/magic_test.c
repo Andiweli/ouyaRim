@@ -2,6 +2,7 @@
  * starter spells (values copied from `osk-records dump` of records.osk v1.5), casting state machines, projectiles,
  * shout cooldown, taper (burn), Light, save blob round trip, fx budget. Synthetic targets, no data files. */
 #include "core_check.h"
+#include "game/perks.h"
 #include "magic/magic.h"
 #include "magic/magic_fx.h"
 #include "save/save.h"
@@ -19,6 +20,17 @@ static u32 g_hits[3], g_kills[3], g_first[3];
 static f32 g_push[3];
 static u32 g_sounds, g_loops, g_stops;
 static f32 g_wall = 1e9f; /* static raycast: wall distance along +Y */
+static u32 g_perks[16], g_perk_n, g_staggers[3];
+
+static int t_has_perk(void *u, u32 perk) {
+    (void)u;
+    for (u32 i = 0; i < g_perk_n; i++)
+        if (g_perks[i] == perk) return 1;
+    return 0;
+}
+static void give_perk(u32 perk) {
+    if (g_perk_n < 16 && !t_has_perk(NULL, perk)) g_perks[g_perk_n++] = perk;
+}
 
 static int idx_of(u32 id) { return id == 0 ? 0 : id == 0x1000 ? 1 : id == 0x2000 ? 2 : -1; }
 static int t_target(void *u, u32 id, OskMagicTargetInfo *o) {
@@ -37,7 +49,10 @@ static void t_hit(void *u, u32 id, const OskMagicHitEvent *e) {
     g_hits[i]++;
     g_kills[i] += e->killed;
     g_first[i] += e->first;
-    if (e->archetype == OSK_MGEF_ARCH_STAGGER) g_push[i] = sqrtf(e->push[0] * e->push[0] + e->push[1] * e->push[1]);
+    if (e->archetype == OSK_MGEF_ARCH_STAGGER) {
+        g_staggers[i]++;
+        g_push[i] = sqrtf(e->push[0] * e->push[0] + e->push[1] * e->push[1]);
+    }
 }
 static int t_ray(void *u, const f32 o[3], const f32 d[3], f32 len, f32 *t) {
     (void)u;
@@ -56,6 +71,8 @@ static void reset_world(void) {
     memset(g_kills, 0, sizeof g_kills);
     memset(g_first, 0, sizeof g_first);
     memset(g_push, 0, sizeof g_push);
+    memset(g_staggers, 0, sizeof g_staggers);
+    g_perk_n = 0;
     g_sounds = g_loops = g_stops = 0;
     g_wall = 1e9f;
 }
@@ -166,7 +183,7 @@ static void t_effect(void *u, u32 id, u32 spell, u32 mgef) {
 static void setup(void) {
     reset_world();
     g_ncast = g_neff = 0;
-    OskMagicHooks h = {NULL, t_target, t_hit, t_ray, t_sound, t_stop, NULL, t_cast, t_effect};
+    OskMagicHooks h = {NULL, t_target, t_hit, t_ray, t_sound, t_stop, NULL, t_cast, t_effect, t_has_perk};
     osk_magic_init(&g_m, &h, NULL);
     memset(&g_in, 0, sizeof g_in);
     g_in.dt = 1.f / 30.f;
@@ -461,13 +478,35 @@ static void test_save(void) {
     CHECK(memcmp(&again, &a, sizeof a) == 0);
     /* corrupt / foreign payloads are rejected */
     OskMagicSave bad = a;
-    bad.version = 2;
+    bad.version = 99;
     CHECK(!osk_magic_save_parse(&bad, sizeof bad, &b));
-    bad = a, bad.known_count = 99;
+    bad = a, bad.known_count = OSK_MAGIC_SAVE_KNOWN + 1;
     CHECK(!osk_magic_save_parse(&bad, sizeof bad, &b));
     bad = a, bad.shout_cooldown = NAN;
     CHECK(!osk_magic_save_parse(&bad, sizeof bad, &b));
     CHECK(!osk_magic_save_parse(&a, sizeof a - 4, &b));
+    /* backward-compatible loading of legacy v1 (104-byte, 16-known) MAGC chunk */
+    {
+        struct {
+            u32 version, equipped[2], shout, words_known;
+            f32 shout_cooldown;
+            u32 shout_level_last, light_spell;
+            f32 light_remaining;
+            u32 known_count, known[16];
+        } v1;
+        memset(&v1, 0, sizeof v1);
+        v1.version = OSK_MAGIC_SAVE_VERSION_V1;
+        v1.equipped[1] = 0x12FCD;
+        v1.shout = 0x13E07;
+        v1.words_known = 2;
+        v1.known_count = 2;
+        v1.known[0] = 0x12FCD;
+        v1.known[1] = 0x43324;
+        OskMagicSave parsed_v1;
+        CHECK(osk_magic_save_parse(&v1, sizeof v1, &parsed_v1));
+        CHECK(parsed_v1.version == OSK_MAGIC_SAVE_VERSION && parsed_v1.known_count == 2 &&
+              parsed_v1.known[1] == 0x43324 && parsed_v1.active_count == 0);
+    }
     buf[size - 3] ^= 0x5A; /* chunk CRC catches a flipped payload byte */
     CHECK(osk_save_parse(buf, size, &img) != OSK_OK);
     /* cooldown longer than the shout's recovery is clamped */
@@ -574,6 +613,349 @@ static void bench(void) {
     osk_magic_fx_shutdown();
 }
 
+static void test_dual_cast_and_new_spells(void) {
+    OskMagicSpell f, b, h, c;
+    make_flames(&f);
+    make_firebolt(&b);
+    make_healing(&h);
+    make_candlelight(&c);
+
+    /* 1a. WITHOUT Destruction Dual Casting perk: holding L+R on Flames casts BOTH hands independently (NEVER dual_cast) */
+    setup();
+    g_av[0].cur[1] = g_av[0].base[1] = 500.f;
+    g_av[1].cur[0] = g_av[1].base[0] = 500.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &f);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &f);
+    CHECK(!osk_magic_can_dual_cast(&g_m));
+    g_in.held[0] = g_in.held[1] = 1;
+    run(1.0f);
+    CHECK(g_m.dual_cast == 0 && g_m.hand[0].dual == 0 && g_m.hand[1].dual == 0);
+    CHECK(g_m.hand[0].state == OSK_MAGIC_ST_CASTING && g_m.hand[1].state == OSK_MAGIC_ST_CASTING);
+
+    /* 1b. Wrong school's Dual Casting perk (Restoration Dual Casting on Flames): STILL locked */
+    give_perk(OSK_PERK_REST_DUAL_CAST);
+    CHECK(!osk_magic_can_dual_cast(&g_m));
+
+    /* 1c. WITH Destruction Dual Casting perk (0x153CF): dual-cast Concentration Flames -> 2.2x damage, 2.8x cost, 1 point light */
+    setup();
+    give_perk(OSK_PERK_DEST_DUAL_CAST);
+    g_av[0].cur[1] = g_av[0].base[1] = 500.f;
+    g_av[1].cur[0] = g_av[1].base[0] = 500.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &f);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &f);
+    CHECK(osk_magic_can_dual_cast(&g_m));
+    g_in.held[0] = 1;
+    run(0.05f); /* stagger within 0.15s sync window */
+    g_in.held[1] = 1;
+    run(1.0f);
+    CHECK(g_m.dual_cast == 1 && g_m.hand[0].dual == 1 && g_m.hand[1].dual == 1);
+    const f32 dual_dmg = 500.f - g_av[1].cur[0];
+    const f32 dual_mp = 500.f - g_av[0].cur[1];
+    CHECK(dual_dmg > 14.f && dual_dmg < 26.f); /* ~2.2x of single ~8/s */
+    CHECK(dual_mp > 25.f && dual_mp < 45.f);   /* ~2.8x of single ~12/s */
+    f32 dlights[4][8];
+    CHECK(osk_magic_lights(&g_m, dlights, 4) == 1); /* dual cast uses 1 point light, not 2 */
+
+    /* 1d. Responsive concentration release: releasing L while holding R transitions smoothly to R single cast;
+     * releasing both returns IMMEDIATELY to IDLE on the release frame (no 0.25s lockout!) and re-press resumes immediately */
+    g_in.held[0] = 0;
+    run(1.f / 30.f);
+    CHECK(g_m.dual_cast == 0 && g_m.hand[0].state == OSK_MAGIC_ST_IDLE);
+    run(1.f / 30.f);
+    CHECK(g_m.hand[1].state == OSK_MAGIC_ST_CASTING);
+    g_in.held[1] = 0;
+    run(1.f / 30.f);
+    CHECK(g_m.hand[1].state == OSK_MAGIC_ST_IDLE); /* immediate return to idle, zero 0.25s hang */
+    g_in.held[1] = 1;
+    run(1.f / 30.f);
+    CHECK(g_m.hand[1].state == OSK_MAGIC_ST_CASTING); /* immediate re-cast on next frame */
+
+    /* 1e. Out-of-magicka dual cast does NOT auto-stutter while triggers stay held */
+    setup();
+    give_perk(OSK_PERK_DEST_DUAL_CAST);
+    g_av[0].cur[1] = 2.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &f);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &f);
+    g_in.held[0] = g_in.held[1] = 1;
+    run(0.3f);
+    CHECK(g_m.dual_cast == 0 && g_m.hand[0].state == OSK_MAGIC_ST_IDLE && g_m.hand[1].state == OSK_MAGIC_ST_IDLE);
+    g_av[0].cur[1] = 100.f; /* regen returns while triggers remain held */
+    run(0.3f);
+    CHECK(g_m.dual_cast == 0); /* requires fresh press, no stutter loop */
+
+    /* 2a. Firebolt WITHOUT Destruction Dual Casting: fires 2 independent projectiles */
+    setup();
+    g_av[0].cur[1] = g_av[0].base[1] = 500.f;
+    g_av[1].cur[0] = g_av[1].base[0] = 200.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &b);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &b);
+    g_in.held[0] = g_in.held[1] = 1;
+    run(0.6f);
+    CHECK(g_m.dual_cast == 0 && g_m.hand[0].state == OSK_MAGIC_ST_READY && g_m.hand[1].state == OSK_MAGIC_ST_READY);
+    g_in.held[0] = g_in.held[1] = 0;
+    run(1.f / 30.f);
+    CHECK(g_m.st.projectiles_fired == 2);
+
+    /* 2b. Firebolt WITH Destruction Dual Casting + Impact: 1 supercharged p->dual projectile (2.2x dmg) + stagger */
+    setup();
+    give_perk(OSK_PERK_DEST_DUAL_CAST);
+    give_perk(OSK_PERK_IMPACT);
+    g_av[0].cur[1] = g_av[0].base[1] = 500.f;
+    g_av[1].cur[0] = g_av[1].base[0] = 200.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &b);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &b);
+    g_in.held[0] = g_in.held[1] = 1;
+    run(0.6f);
+    CHECK(g_m.dual_cast == 1 && g_m.hand[0].state == OSK_MAGIC_ST_READY && g_m.hand[1].state == OSK_MAGIC_ST_READY);
+    g_in.held[0] = g_in.held[1] = 0;
+    run(1.f / 30.f);
+    CHECK(g_m.st.projectiles_fired == 1);
+    int found_dual = 0;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
+        if (g_m.proj[i].live && g_m.proj[i].dual) found_dual = 1;
+    CHECK(found_dual == 1);
+    run(0.5f);
+    CHECK(g_av[1].cur[0] < 150.f); /* 25 * 2.2 = 55 damage (plus taper) */
+    CHECK(g_staggers[1] >= 1);     /* Impact perk staggered target */
+
+    /* 2c. Magic school perks: Novice Destruction (0.5x cost), Augmented Flames (1.5x dmg), Regeneration + Respite, Stability */
+    setup();
+    const f32 base_cost = osk_magic_spell_cost(&g_m, &f, 15.f);
+    give_perk(OSK_PERK_DEST_NOVICE);
+    NEAR(osk_magic_spell_cost(&g_m, &f, 15.f), base_cost * 0.5f, 1e-3f);
+    give_perk(OSK_PERK_AUG_FLAMES_1);
+    give_perk(OSK_PERK_AUG_FLAMES_2);
+    g_av[0].cur[1] = g_av[0].base[1] = 500.f;
+    g_av[1].cur[0] = g_av[1].base[0] = 500.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &f);
+    g_in.held[1] = 1;
+    run(1.0f);
+    CHECK(500.f - g_av[1].cur[0] > 11.f); /* 8 * 1.5 = 12/s + taper */
+    /* Regeneration (+50% healing) + Respite (restores Stamina) */
+    setup();
+    give_perk(OSK_PERK_REGENERATION);
+    give_perk(OSK_PERK_RESPITE);
+    g_av[0].cur[0] = 20.f;
+    g_av[0].cur[2] = 20.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &h);
+    g_in.held[0] = 1;
+    run(1.0f);
+    CHECK(g_av[0].cur[0] > 34.f && g_av[0].cur[0] < 37.f); /* 10 * 1.5 = 15 HP restored */
+    CHECK(g_av[0].cur[2] > 34.f && g_av[0].cur[2] < 37.f); /* Respite restored 15 Stamina too */
+    /* Stability (+50% Alteration duration) + Alteration Dual Casting (2.2x duration) on Candlelight */
+    setup();
+    give_perk(OSK_PERK_STABILITY);
+    give_perk(OSK_PERK_ALT_DUAL_CAST);
+    g_av[0].cur[1] = g_av[0].base[1] = 500.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &c);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &c);
+    g_in.held[0] = g_in.held[1] = 1;
+    run(0.6f);
+    g_in.held[0] = g_in.held[1] = 0;
+    run(0.1f);
+    const f32 cl_rem = osk_magic_light_remaining(&g_m, NULL);
+    CHECK(cl_rem > 190.f && cl_rem <= 198.f); /* 60 * 2.2 * 1.5 = 198 s */
+
+    /* 3. Fire-and-Forget Beam (Lightning Bolt): triggers post-release beam_flash_t visual timer */
+    OskMagicSpell lb = b;
+    lb.form_id = 0x2DD29;
+    lb.fx = OSK_MAGIC_FX_SHOCK;
+    lb.proj.type = OSK_PROJ_BEAM;
+    lb.proj.range = 1500.f;
+    setup();
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &lb);
+    g_in.held[1] = 1;
+    run(0.6f);
+    g_in.held[1] = 0;
+    run(1.f / 30.f);
+    CHECK(g_m.hand[1].beam_flash_t > 0.15f && g_m.hand[1].beam_flash_len > 100.f);
+
+    /* 4. Lesser Ward (Accumulate Magnitude): supported archetype, does not bump unsupported count */
+    OskMagicSpell w;
+    memset(&w, 0, sizeof w);
+    w.form_id = 0x13018;
+    w.type = OSK_SPEL_SPELL;
+    w.cast_type = OSK_CAST_CONCENTRATION;
+    w.delivery = OSK_DELIVERY_SELF;
+    w.fx = OSK_MAGIC_FX_WARD;
+    w.is_ward = 1;
+    w.base_cost = 15.f;
+    w.skill = OSK_AVI_RESTORATION;
+    w.effect_count = 1;
+    w.effects[0] = (OskMagicEffect){.mgef = 0x13017, .archetype = OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, .magnitude = 40.f};
+    setup();
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &w);
+    g_in.held[0] = 1;
+    run(0.5f);
+    CHECK(g_m.hand[0].state == OSK_MAGIC_ST_CASTING && g_m.st.unsupported == 0 && g_m.st.effects_applied > 0);
+
+    /* 5. Mixed hands (Healing L + Flames R): NEVER enters dual_cast, both cast independently */
+    setup();
+    give_perk(OSK_PERK_DEST_DUAL_CAST);
+    give_perk(OSK_PERK_REST_DUAL_CAST);
+    g_av[0].cur[0] = 50.f;
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &h);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &f);
+    g_in.held[0] = g_in.held[1] = 1;
+    run(0.6f);
+    CHECK(g_m.dual_cast == 0 && g_m.hand[0].dual == 0 && g_m.hand[1].dual == 0);
+    CHECK(g_m.hand[0].state == OSK_MAGIC_ST_CASTING && g_m.hand[1].state == OSK_MAGIC_ST_CASTING);
+    CHECK(g_av[0].cur[0] > 54.f && g_av[1].cur[0] < 97.f);
+}
+
+static f32 g_av_mod_sum = 0.f;
+static u32 g_spec_count = 0;
+static OskMagicSpecialKind g_last_spec = OSK_MSPEC_NONE;
+static f32 g_tgt_absorb = 0.f;
+static f32 g_tgt_level = 1.f;
+static u8 g_tgt_flags = 0;
+
+static int t_target_ext(void *u, u32 id, OskMagicTargetInfo *o) {
+    if (!t_target(u, id, o)) return 0;
+    o->absorb_chance = (id == 0x1000) ? g_tgt_absorb : 0.f;
+    o->level = g_tgt_level;
+    o->type_flags = g_tgt_flags;
+    return 1;
+}
+static void t_av_mod(void *u, u32 id, s32 av, f32 delta) {
+    (void)u; (void)id; (void)av;
+    g_av_mod_sum += delta;
+}
+static void t_special(void *u, u32 id, const OskMagicSpecialEvent *e) {
+    (void)u; (void)id;
+    g_spec_count++;
+    g_last_spec = e->kind;
+}
+
+static void test_parity_archetypes_and_save(void) {
+    /* 1. NPC magic skill cost curve: base * 0.5 * (1 - sqrt(skill * 0.005)) */
+    OskMagicGmst g;
+    osk_magic_gmst_defaults(&g);
+    NEAR(osk_magic_npc_skill_cost(100.f, 0.f, &g), 50.f, 1e-3f);
+    NEAR(osk_magic_npc_skill_cost(100.f, 50.f, &g), 25.f, 1e-3f);
+    NEAR(osk_magic_npc_skill_cost(100.f, 100.f, &g), 50.f * (1.f - sqrtf(0.5f)), 1e-3f);
+
+    /* 2. RECOVER (Oakflesh +40 DamageResist, Mage Armor 3 -> +120, cleanly reversed on expiry) */
+    setup();
+    g_m.hooks.target = t_target_ext;
+    g_m.hooks.av_mod = t_av_mod;
+    g_m.hooks.special = t_special;
+    g_av_mod_sum = 0.f;
+    g_spec_count = 0;
+    g_tgt_absorb = 0.f;
+    g_tgt_level = 1.f;
+    g_tgt_flags = OSK_MTGT_UNARMORED;
+    give_perk(OSK_PERK_MAGE_ARMOR_1);
+    give_perk(OSK_PERK_MAGE_ARMOR_2);
+    give_perk(OSK_PERK_MAGE_ARMOR_3);
+
+    OskMagicSpell flesh;
+    memset(&flesh, 0, sizeof flesh);
+    flesh.form_id = 0x5AD5C;
+    flesh.cast_type = OSK_CAST_FIRE_AND_FORGET;
+    flesh.delivery = OSK_DELIVERY_SELF;
+    flesh.skill = OSK_AVI_ALTERATION;
+    flesh.effect_count = 1;
+    flesh.effects[0] = (OskMagicEffect){
+        .mgef = 0x5AD5E, .flags = OSK_MGEF_F_RECOVER, .archetype = OSK_MGEF_ARCH_VALUE_MOD,
+        .av = 39, .second_av = -1, .resist_av = -1, .skill = OSK_AVI_ALTERATION,
+        .magnitude = 40.f, .duration = 1.0f
+    };
+    CHECK(osk_magic_apply_spell(&g_m, &flesh, 0, 1.f, g_in.caster_pos, NULL, 1) == 1);
+    NEAR(g_av_mod_sum, 120.f, 1e-2f);
+    NEAR(osk_magic_av_bonus(&g_m, 0, 39), 120.f, 1e-2f);
+    run(1.2f); /* expires -> cleanly undone */
+    NEAR(g_av_mod_sum, 0.f, 1e-2f);
+    NEAR(osk_magic_av_bonus(&g_m, 0, 39), 0.f, 1e-2f);
+
+    /* 3. ABSORB heals caster on damage dealt */
+    g_av[0].cur[OSK_AV_HEALTH] = 50.f;
+    g_av[1].cur[OSK_AV_HEALTH] = 100.f;
+    OskMagicSpell vamp;
+    memset(&vamp, 0, sizeof vamp);
+    vamp.form_id = 0x8D5BF;
+    vamp.cast_type = OSK_CAST_FIRE_AND_FORGET;
+    vamp.delivery = OSK_DELIVERY_AIMED;
+    vamp.effect_count = 1;
+    vamp.effects[0] = (OskMagicEffect){
+        .mgef = 0x8D5B0, .flags = OSK_MGEF_F_HOSTILE | OSK_MGEF_F_DETRIMENTAL,
+        .archetype = OSK_MGEF_ARCH_ABSORB, .av = OSK_AVI_HEALTH, .second_av = -1, .resist_av = -1,
+        .magnitude = 20.f, .duration = 0.f
+    };
+    CHECK(osk_magic_apply_spell(&g_m, &vamp, 0x1000, 1.f, g_in.caster_pos, NULL, 1) == 1);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 80.f, 1e-2f);
+    NEAR(g_av[0].cur[OSK_AV_HEALTH], 70.f, 1e-2f);
+
+    /* 4. Functional Ward absorbs spell damage and shatters when exceeded */
+    OskMagicSpell ward;
+    memset(&ward, 0, sizeof ward);
+    ward.form_id = 0x13018;
+    ward.cast_type = OSK_CAST_CONCENTRATION;
+    ward.delivery = OSK_DELIVERY_SELF;
+    ward.is_ward = 1;
+    ward.base_cost = 10.f;
+    ward.skill = OSK_AVI_RESTORATION;
+    ward.effect_count = 1;
+    ward.effects[0] = (OskMagicEffect){.mgef = 0x13017, .archetype = OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, .magnitude = 40.f};
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &ward);
+    g_in.held[0] = 1;
+    run(0.6f);
+    CHECK(g_m.ward_active && g_m.ward_power >= 39.f);
+    int broke = 0;
+    f32 mp_gain = 0.f;
+    NEAR(osk_magic_ward_absorb(&g_m, 25.f, &broke, &mp_gain), 0.f, 1e-2f);
+    CHECK(!broke && g_m.ward_power <= 16.f);
+    f32 resid = osk_magic_ward_absorb(&g_m, 30.f, &broke, &mp_gain);
+    CHECK(broke && resid >= 14.f && !g_m.ward_active);
+    g_in.held[0] = 0;
+
+    /* 5. Spell Absorption (100% chance negates spell and restores Magicka) */
+    g_tgt_absorb = 100.f;
+    g_av[1].cur[OSK_AV_HEALTH] = 100.f;
+    g_av[1].cur[OSK_AV_MAGICKA] = 20.f;
+    vamp.base_cost = 35.f;
+    CHECK(osk_magic_apply_spell(&g_m, &vamp, 0x1000, 1.f, g_in.caster_pos, NULL, 1) == 0);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 100.f, 1e-2f);
+    NEAR(g_av[1].cur[OSK_AV_MAGICKA], 55.f, 1e-2f);
+    g_tgt_absorb = 0.f;
+
+    /* 6. Illusion level cap, Invisibility break on cast, Slow Time, Dispel, Save > 16 known + active effects */
+    OskMagicSpell calm;
+    memset(&calm, 0, sizeof calm);
+    calm.form_id = 0x4DEEB;
+    calm.cast_type = OSK_CAST_FIRE_AND_FORGET;
+    calm.delivery = OSK_DELIVERY_AIMED;
+    calm.effect_count = 1;
+    calm.effects[0] = (OskMagicEffect){.mgef = 0x4DEEC, .archetype = OSK_MGEF_ARCH_CALM, .magnitude = 10.f, .duration = 30.f};
+    g_tgt_level = 15.f;
+    CHECK(osk_magic_apply_spell(&g_m, &calm, 0x1000, 1.f, g_in.caster_pos, NULL, 1) == 0); /* resisted */
+    CHECK(osk_magic_apply_spell(&g_m, &calm, 0x1000, 2.2f, g_in.caster_pos, NULL, 1) == 1); /* dual-cast 22 >= 15 */
+    CHECK(osk_magic_has_status(&g_m, 0x1000, OSK_MGEF_ARCH_CALM));
+
+    OskMagicSpell slow;
+    memset(&slow, 0, sizeof slow);
+    slow.form_id = 0x48ACA;
+    slow.cast_type = OSK_CAST_FIRE_AND_FORGET;
+    slow.delivery = OSK_DELIVERY_SELF;
+    slow.effect_count = 1;
+    slow.effects[0] = (OskMagicEffect){.mgef = 0x48ACB, .archetype = OSK_MGEF_ARCH_SLOW_TIME, .magnitude = 0.3f, .duration = 10.f};
+    CHECK(osk_magic_apply_spell(&g_m, &slow, 0, 1.f, g_in.caster_pos, NULL, 1) == 1);
+    NEAR(osk_magic_time_scale(&g_m), 0.3f, 1e-3f);
+
+    /* Save v2 with 40 known spells + active effects round-trip */
+    u32 many[40];
+    for (u32 i = 0; i < 40; i++) many[i] = 0x10000u + i;
+    OskMagicSave sv, sv2;
+    osk_magic_save_fill(&g_m, many, 40, &sv);
+    CHECK(sv.known_count == 40 && sv.known[39] == 0x10027u && sv.active_count >= 2);
+    CHECK(osk_magic_save_parse(&sv, sizeof sv, &sv2));
+    CHECK(sv2.known_count == 40 && sv2.active_count == sv.active_count);
+    CHECK(osk_magic_dispel(&g_m, 0, 0.f) >= 1);
+    NEAR(osk_magic_time_scale(&g_m), 1.0f, 1e-3f);
+    osk_magic_save_apply(&g_m, &sv2, NULL);
+    NEAR(osk_magic_time_scale(&g_m), 0.3f, 1e-3f);
+}
+
 int main(void) {
     test_formulas();
     test_flames();
@@ -585,6 +967,8 @@ int main(void) {
     test_save();
     test_fx_budget();
     test_cast_on_raise_and_ready();
+    test_dual_cast_and_new_spells();
+    test_parity_archetypes_and_save();
     bench();
     printf("test_magic: OK\n");
     return 0;

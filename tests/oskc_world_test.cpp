@@ -473,7 +473,8 @@ static void test_convert(const std::string &tmpdir) {
         CHECK(th->quad[q].layer_keys[0] == osk_path_key("textures/landscape/grass01.dds") || q >= 2);
     }
     CHECK(th->quad[0].layer_count == 2 && th->quad[0].dropped_layers == 0);
-    CHECK(th->quad[1].layer_count == 5 && th->quad[1].dropped_layers == 1);
+    /* In raw-sum mode (default), duplicate LTEX 0x200 overlays on quad 1 merge into one overlay. */
+    CHECK(th->quad[1].layer_count == 2 && th->quad[1].dropped_layers == 0);
     CHECK(th->quad[2].layer_count == 1 && th->quad[2].layer_keys[0] == osk_path_key("textures/landscape/dirt02.dds"));
     // dequantised vertex position of quad 3 (NE) corner (16,16) = global (32,32)
     auto vpos = [&](int q, int v, f32 out[3]) {

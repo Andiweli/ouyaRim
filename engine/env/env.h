@@ -67,7 +67,7 @@ typedef struct OskEnvState {
     f32 sun_dir[3];          /* sun disc position; below the horizon at night */
     f32 sun_visibility;      /* sun disc fade 0..1 */
     f32 masser_dir[3], secunda_dir[3];
-    u32 moon_phase;          /* 0..7 */
+    u32 moon_phase;          /* 0..7 (Masser) */
     u32 moons;               /* bit0 Masser, bit1 Secunda */
     f32 stars_rot[9];        /* star dome rotation, row-major (osk_env_star_rotation) */
 
@@ -110,7 +110,11 @@ typedef struct OskEnvState {
     f32 grade_avg_luma;      /* contrast pivot used for `grade` (CPU estimate of Skyrim's adapted scene luminance) */
     f32 grade_tone;          /* T-LIGHT: HDR tonemap gain folded into `grade` (Reinhard-white ratio at the pivot) */
     f32 grade[3][4];         /* affine colour grade rows; ABI OSK_F_GRADE */
+    u32 secunda_phase;       /* 0..7: Secunda's own phase (its period is 7% longer than Masser's, half a cycle apart) */
 } OskEnvState;
+
+/* Current value of a GLOB (form id), for region weather entries conditioned on a global. */
+typedef f32 (*OskEnvGlobalFn)(void *user, u32 global_form_id);
 
 typedef struct OskEnv {
     const u8 *base;
@@ -149,6 +153,8 @@ typedef struct OskEnv {
     f32 adapt_luma;          /* adapted scene luminance tracker (IMGS eye_adapt_speed) */
     f32 fast_luma;           /* fast target luminance tracker */
     OskEnvImod imod;         /* osk_env_set_imod */
+    OskEnvGlobalFn get_global; /* osk_env_set_global_fn; NULL = GLOB-conditioned weather entries are never picked */
+    void *global_user;
 } OskEnv;
 
 /* `payload` must be 8-byte aligned and stay valid while `env` is used. */
@@ -207,6 +213,10 @@ f32 osk_env_day_factor(const OskEnvClimate *c, f32 hour);
 u32 osk_env_cloud_draw_order(const OskEnvState *s, u8 out[OSK_ENV_MAX_CLOUDS]);
 /* Weighted pick over `count` entries using `random`; returns a weather index or OSK_ENV_NONE. */
 u32 osk_env_pick(const OskEnvChance *list, u32 count, u64 random);
+/* As osk_env_pick; entries with a GLOB take the global's value (get_global) as their chance (NULL: skipped). */
+u32 osk_env_pick_ex(const OskEnvChance *list, u32 count, u64 random, OskEnvGlobalFn get_global, void *user);
+/* Installs the GLOB value source used by weather selection (quest globals). */
+void osk_env_set_global_fn(OskEnv *env, OskEnvGlobalFn fn, void *user);
 
 #ifdef __cplusplus
 }

@@ -7,6 +7,7 @@
 //   REGN -> the RDWT weather list of its weather data block (RDAT type 3), chance-weighted mean of each weather's
 //           Effect Lighting row (NAM0 row 9) for the four times of day.
 // Writes one OSKP entry (OSK_EMIT_KEY_PATH) and emittance_dump.txt next to --out.
+#include "plugin_list.h"
 #include "bsa.h"
 #include "esm_reader.h"
 #include "nif.h"
@@ -129,6 +130,7 @@ int main(int argc, char **argv) {
     }
     esm::LoadOrder lo;
     std::string err;
+    plugins = osk::esm::resolve_plugins_or_die(data_dir, plugins);  // auto / @plugins.txt / masters first
     for (size_t p = 0; p <= plugins.size();) {
         size_t c = plugins.find(',', p);
         if (c == std::string::npos) c = plugins.size();

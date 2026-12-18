@@ -130,7 +130,22 @@ typedef struct OskWorldConfig {
      * Switch: host OSK_LOD_CELL_HIDE=0|1|2|3, Vita ux0:data/opensk/lod_cell_hide.txt (first digit). */
     f32 lod_object_delay; /* v1.9: sim seconds after drawable/drawn, default 1.2; 0 = immediate A/B */
     u32 lod_cell_hide;        /* default 1 */
+    /* T-FADERANGE parity: Skyrim's separate fade multipliers (fLODFadeOutMultObjects 5 = fade_range_mult, Items 3,
+     * Actors 6). Items (pickable refs, see osk_world_set_ref_candidate_fn) use fade_range_mult * items / 5; actors are
+     * drawn by the actor system, which can ask osk_world_fade_range_limit(radius, OSK_WORLD_FADE_ACTOR). */
+    f32 fade_range_mult_items;  /* default 3 */
+    f32 fade_range_mult_actors; /* default 6 */
+    /* A ref out of range comes back inside range_hyst * its threshold (default 0.84: Skyrim's 16% band). */
+    f32 range_hyst;
+    /* 1 (default): a ref leaving its range dissolves out by min(dt / 2, 0.1) per update (Skyrim) instead of popping. */
+    u32 range_fade_out;
 } OskWorldConfig;
+
+/* Fade-range categories for osk_world_fade_range_limit */
+enum { OSK_WORLD_FADE_OBJECT = 0, OSK_WORLD_FADE_ITEM = 1, OSK_WORLD_FADE_ACTOR = 2 };
+/* Distance beyond which an exterior thing of world radius `radius` of the given category is not drawn (Skyrim's fade
+ * range with the category multiplier); 0 when fade ranges are off or the world is not exterior. */
+f32 osk_world_fade_range_limit(f32 radius, int category);
 
 /* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
  * into consecutive phases from the request timeline (OskResTimeline). Every boundary is clamped to >= the first-visible

@@ -339,14 +339,26 @@ int osk_collision_add_terrain(OskCollisionWorld *w, const void *payload, size_t 
     return r;
 }
 u64 osk_collision_terrain_texture(const OskCollisionWorld *w, f32 x, f32 y) {
+    if (!w || !isfinite(x) || !isfinite(y)) return 0;
     const s32 gx = (s32)floorf(x / OSK_CELL_SIZE), gy = (s32)floorf(y / OSK_CELL_SIZE);
     const Cell *c = find_cell(w, gx, gy);
     if (!c || !c->has_terrain) return 0;
-    s32 i = (s32)((x - (f32)gx * OSK_CELL_SIZE) / OSK_TERRAIN_SPACING + 0.5f), j = (s32)((y - (f32)gy * OSK_CELL_SIZE) / OSK_TERRAIN_SPACING + 0.5f);
+    s32 i = (s32)floorf((x - (f32)gx * OSK_CELL_SIZE) / OSK_TERRAIN_SPACING + 0.5f);
+    s32 j = (s32)floorf((y - (f32)gy * OSK_CELL_SIZE) / OSK_TERRAIN_SPACING + 0.5f);
+    if (i < 0) i = 0;
+    else if (i > 32) i = 32;
+    if (j < 0) j = 0;
+    else if (j > 32) j = 32;
     const u32 q = (i >= 16 ? 1u : 0u) | (j >= 16 ? 2u : 0u);
     if (q & 1u) i -= 16;
     if (q & 2u) j -= 16;
-    return c->texture[q * OSK_TERRAIN_QUAD_LAYERS + c->top[q][j * (s32)OSK_TERRAIN_QUAD_VERTS + i]];
+    if (i < 0) i = 0;
+    else if (i > 16) i = 16;
+    if (j < 0) j = 0;
+    else if (j > 16) j = 16;
+    u8 layer = c->top[q][j * (s32)OSK_TERRAIN_QUAD_VERTS + i];
+    if (layer >= OSK_TERRAIN_QUAD_LAYERS) layer = 0;
+    return c->texture[q * OSK_TERRAIN_QUAD_LAYERS + layer];
 }
 
 void osk_collision_remove_cell(OskCollisionWorld *w, s32 gx, s32 gy) {
@@ -732,20 +744,30 @@ static void closest_on_tri(f32 out[3], const f32 p[3], const f32 a[3], const f32
     f32 d3 = gm_dot(ab, bp), d4 = gm_dot(ac, bp);
     if (d3 >= 0 && d4 <= d3) { gm_copy(out, b); return; }
     f32 vc = d1 * d4 - d3 * d2;
-    if (vc <= 0 && d1 >= 0 && d3 <= 0) { gm_madd(out, a, ab, d1 / (d1 - d3)); return; }
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        f32 d13 = d1 - d3;
+        gm_madd(out, a, ab, d13 > 1e-12f ? d1 / d13 : 0.f);
+        return;
+    }
     gm_sub(cp, p, c);
     f32 d5 = gm_dot(ab, cp), d6 = gm_dot(ac, cp);
     if (d6 >= 0 && d5 <= d6) { gm_copy(out, c); return; }
     f32 vb = d5 * d2 - d1 * d6;
-    if (vb <= 0 && d2 >= 0 && d6 <= 0) { gm_madd(out, a, ac, d2 / (d2 - d6)); return; }
-    f32 va = d3 * d6 - d5 * d4;
-    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
-        f32 bc[3];
-        gm_sub(bc, c, b);
-        gm_madd(out, b, bc, (d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        f32 d26 = d2 - d6;
+        gm_madd(out, a, ac, d26 > 1e-12f ? d2 / d26 : 0.f);
         return;
     }
-    f32 denom = 1.0f / (va + vb + vc);
+    f32 va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        f32 bc[3], den = (d4 - d3) + (d5 - d6);
+        gm_sub(bc, c, b);
+        gm_madd(out, b, bc, den > 1e-12f ? (d4 - d3) / den : 0.f);
+        return;
+    }
+    f32 sum = va + vb + vc;
+    if (!(sum > 1e-12f) || !isfinite(sum)) { gm_copy(out, a); return; }
+    f32 denom = 1.0f / sum;
     gm_madd(out, a, ab, vb * denom);
     gm_madd(out, out, ac, vc * denom);
 }

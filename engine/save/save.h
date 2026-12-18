@@ -44,12 +44,14 @@ typedef struct OskSaveHeader {
     u32 game_day;
     char label[48];     /* human readable location, NUL terminated; the character's name from byte 32 on */
     u32 save_index;     /* monotonically increasing per session/profile (newest wins for "Continue") */
-    u32 reserved;
+    u32 reserved;       /* the character's level (0 in older saves: see osk_save_level) */
     u32 header_crc;     /* CRC32 of the header with this field = 0 */
 } OskSaveHeader;
 OSK_STATIC_ASSERT(sizeof(OskSaveHeader) == 128, "OskSaveHeader size");
 
-enum { OSK_SAVEF_QUICK = 1u << 0, OSK_SAVEF_NEW_GAME = 1u << 1 }; /* bits 8..15 level, 16..23 race (form - 13740h + 1) */
+/* bits 8..15 level (capped at 255; the full level is in `reserved`), 16..23 race (form - 13740h + 1).
+ * PACKED_LABEL: label holds "place\0name\0" back to back (a name longer than 15 characters). */
+enum { OSK_SAVEF_QUICK = 1u << 0, OSK_SAVEF_NEW_GAME = 1u << 1, OSK_SAVEF_PACKED_LABEL = 1u << 2 };
 
 typedef struct OskSaveChunk {
     u32 fourcc;
@@ -97,7 +99,7 @@ typedef struct OskSaveMeta {
     u32 flags;
     u32 save_index;
     const char *label;  /* place, 31 characters */
-    const char *name;   /* the character, 15 characters */
+    const char *name;   /* the character (15 characters; up to 31 packed after a short place name) */
     u32 level, race;    /* race: RACE form of a playable race */
 } OskSaveMeta;
 

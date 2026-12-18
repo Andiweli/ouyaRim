@@ -67,8 +67,11 @@ static void test_jump(void) {
             landed = p.landed;
         }
         CHECK(landed);
-        CHECK_NEAR(peak - z0, 76.0, 1.5);                    /* fJumpHeightMin */
-        CHECK_NEAR(air, 2 * sqrt(2 * 76.0 / 686.7), 0.07);   /* flight time */
+        CHECK_NEAR(peak - z0, 76.0, 1.5); /* fJumpHeightMin */
+        /* Asymmetric jump arc: ascent at g, descent at 1.35 * g (fInAirFallingCharGravityMult) */
+        f32 t_up = sqrtf(2.0f * 76.0f / 686.7f);
+        f32 t_dn = sqrtf(2.0f * 76.0f / (686.7f * 1.35f));
+        CHECK_NEAR(air, t_up + t_dn, 0.05);
         CHECK_NEAR(p.last_fall_height, 76.0, 2.0);
         CHECK_NEAR(p.pos[2], 0.5, 0.3);
     }
@@ -416,6 +419,78 @@ static void test_blockers(void) {
     CHECK(t.blocker_count == 0);
 }
 
+static void test_parity_movement_survival(void) {
+    OskCollisionWorld *w = flat();
+    /* 1. Turning in place updates player->heading even when stick mag == 0 */
+    OskPlayer p = spawn(origin, w);
+    p.view_yaw = 1.23f;
+    osk_player_update(&p, NULL, 1.0f / 60, w);
+    CHECK_NEAR(p.heading, 1.23f, 1e-5);
+
+    /* 2. Overencumbrance forces walk speed, disables sprint, and blocks fast travel */
+    OskPlayer enc = spawn(origin, w);
+    enc.overencumbered = 1;
+    CHECK(!osk_player_can_fast_travel(&enc));
+    OskInput sp = test_forward(1);
+    sp.buttons = s.btn_sprint;
+    test_run(&enc, &sp, 60, 1.0f / 60, w);
+    f32 y0 = enc.pos[1];
+    test_run(&enc, &sp, 60, 1.0f / 60, w);
+    CHECK(!enc.sprinting);
+    CHECK_NEAR(enc.pos[1] - y0, 80.1f, 3.0); /* forced walk speed */
+
+    /* 3. Jumping while sneaking keeps sneaking (does NOT force un-sneak) */
+    OskPlayer sn = spawn(origin, w);
+    sn.sneaking = 1;
+    OskInput jmp = test_forward(0);
+    jmp.pressed = s.btn_jump;
+    osk_player_update(&sn, &jmp, 1.0f / 60, w);
+    CHECK(sn.jumped && sn.sneaking);
+
+    /* 4. Blocking / heavy armor slow movement; Block Runner & Conditioning remove penalties */
+    OskPlayer blk = spawn(origin, w);
+    blk.blocking = 1;
+    OskInput run = test_forward(1);
+    test_run(&blk, &run, 60, 1.0f / 60, w);
+    f32 by0 = blk.pos[1];
+    test_run(&blk, &run, 60, 1.0f / 60, w);
+    CHECK(blk.pos[1] - by0 < 230.f); /* slowed while blocking */
+    blk.perk_block_runner = 1;
+    test_run(&blk, &run, 60, 1.0f / 60, w);
+    by0 = blk.pos[1];
+    test_run(&blk, &run, 60, 1.0f / 60, w);
+    CHECK_NEAR(blk.pos[1] - by0, 370.f, 5.0); /* Block Runner restores full speed */
+
+    /* 5. Swimming speed distinct from land run, diving, underwater breath & drowning, Waterbreathing bypass */
+    static f32 bed[33 * 33];
+    for (int i = 0; i < 33 * 33; i++) bed[i] = -1000;
+    OskCollisionWorld *sea = test_world();
+    osk_collision_add_terrain_heights(sea, 0, 0, bed, NULL);
+    osk_collision_set_water(sea, 0, 0, 0);
+    const f32 start[3] = { 1000, 1000, -100 };
+    OskPlayer sw;
+    osk_player_init(&sw, &s, start, 0);
+    test_run(&sw, &run, 60, 1.0f / 60, sea);
+    f32 sy0 = sw.pos[1];
+    test_run(&sw, &run, 60, 1.0f / 60, sea);
+    CHECK(sw.swimming && (sw.pos[1] - sy0) < 200.f); /* swim speed ~160 u/s, NOT land 370 u/s */
+    /* dive down with negative pitch */
+    sw.view_pitch = -0.8f;
+    test_run(&sw, &run, 90, 1.0f / 60, sea);
+    CHECK(sw.underwater && sw.breath < s.breath_max);
+    /* exhaust breath -> drowning damage */
+    f32 dmg = 0.f;
+    for (int i = 0; i < 1500; i++) {
+        osk_player_update(&sw, NULL, 1.0f / 60, sea);
+        dmg += sw.drown_damage;
+    }
+    CHECK(sw.breath == 0.f && dmg > 10.f);
+    /* Waterbreathing recovers breath & stops drowning */
+    sw.waterbreathing = 1;
+    osk_player_update(&sw, NULL, 0.5f, sea);
+    CHECK(sw.drown_damage == 0.f && sw.breath > 0.f);
+}
+
 int main(void) {
     osk_game_settings_defaults(&s);
     test_speeds();
@@ -430,5 +505,6 @@ int main(void) {
     test_sneak();
     test_determinism();
     test_settings();
+    test_parity_movement_survival();
     TEST_REPORT();
 }

@@ -4,6 +4,7 @@
 //
 // One OskPhysBody per mesh whose havok collision is exactly ONE rigid body with a dynamic motion type (sphere / box
 // inertia): its shape becomes a convex hull of at most OSK_PHYS_MAX_VERTS corners. Everything else stays fixed.
+#include "plugin_list.h"
 #include "bsa.h"
 #include "collision.h"
 #include "esm_reader.h"
@@ -339,9 +340,10 @@ int main(int argc, char **argv) {
         if (!stat(skyrim_esm.c_str(), &sb)) {
             osk::esm::LoadOrder lo;
             std::string eerr;
-            if (lo.add_file(skyrim_esm, &eerr)) {
-                const std::string upd_esm = data + "/Update.esm";
-                if (!stat(upd_esm.c_str(), &sb)) lo.add_file(upd_esm, &eerr);
+            bool added = true;
+            for (const std::string &pl : osk::esm::default_plugins(data))  // OSKC_PLUGINS or Skyrim + Update
+                added = added && lo.add_file(data + "/" + pl, &eerr);
+            if (added) {
                 if (lo.build(&eerr)) {
                     const u32 tSTAT = osk::esm::tag("STAT"), tSCOL = osk::esm::tag("SCOL");
                     const u32 tREFR = osk::esm::tag("REFR"), tMODL = osk::esm::tag("MODL");

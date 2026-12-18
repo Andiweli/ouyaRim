@@ -54,7 +54,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   lodblk   compacted far LOD blocks (draw distance)                        effects magicfx paks
 #   ui       posed loading-screen models, HUD shadow                         audio, voices  shout words
 #   physics  v3: STAT/SCOL fixed base table + DisableHavokOnLoad ref table (TESV.exe 0x004e522c) + v2 compound pieces
-STAGE_FORMAT = {"records": 3, "actors": 2, "player": 3, "meshes": 2, "lodblk": 2, "effects": 3, "ui": 2, "audio": 2,
+STAGE_FORMAT = {"records": 3, "actors": 2, "player": 4, "meshes": 2, "lodblk": 2, "effects": 4, "ui": 2, "audio": 2,
                 "voices": 2, "physics": 3}
 
 

@@ -7,6 +7,7 @@
 #include <osk/records_ui.h>
 
 #include "game/rec_lookup.h"
+#include "game/skills.h"
 #include "ui/ui.h"
 
 typedef struct UiEffect { u32 mgef; f32 mag; u32 area, dur; } UiEffect;
@@ -31,5 +32,12 @@ u32 ui_item_ench(u32 item);
 u32 ui_ench_effects(u32 ench, UiEffect *out, u32 cap);
 void ui_spell_name(const OskUiSpell *s, char *out, u32 cap);
 void ui_mgef_name(u32 mgef, char *out, u32 cap);
+
+/* Authoritative Skyrim perk requirement check (used by both the Skills UI and osk_app_take_perk):
+ * evaluates PERK CTDA conditions (GetBaseActorValue, GetActorValue, HasPerk, GetLevel; AND/OR chaining)
+ * AND enforces multi-rank NNAM chain order via PTRE.
+ * Returns: 1 = all requirements met, 0 = locked / invalid, -1 = PERK table not mounted.
+ * Optional outputs: *need_skill = highest required skill level, *need_perk = first unmet prerequisite PERK FormID. */
+int ui_perk_check(u32 perk, const OskPlayerSkills *skills, int (*has_perk)(u32), f32 *need_skill, u32 *need_perk);
 
 #endif

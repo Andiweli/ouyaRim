@@ -155,6 +155,9 @@ typedef struct OskQuestConfig {
      * osk_quest_sys_update period (the event's own call included); the quest is running at once, OnInit and the
      * startup stage follow when its aliases are filled. 0 (default) = synchronous, as before. */
     u32 start_slice_us;
+    /* 1: a quest starts even when a required (non-optional) alias stays empty (the behaviour before the parity fix;
+     * MQ101 always starts). 0 (default): as in the game, the start fails. */
+    int lenient_alias_fill;
 } OskQuestConfig;
 
 void osk_quest_default_config(OskQuestConfig *cfg);
@@ -186,6 +189,10 @@ u32 osk_quest_sys_start_game(OskQuestSys *qs, u32 new_game_quest);
 void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 interior_cell);
 /* Runs scripts: VM clock += dt, budget in microseconds (0 = unlimited). Returns instructions executed. */
 u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us);
+/* While a menu pauses the game (instead of, or as well as, osk_quest_sys_update with dt 0): the real clock advances by
+ * real_dt so Utility.WaitMenuMode threads go on, Utility.IsInMenuMode is true until the next update with dt > 0, and
+ * ready threads run (game time, Utility.Wait, packages and scenes stay paused). */
+u64 osk_quest_sys_menu_update(OskQuestSys *qs, f32 real_dt, u32 budget_us);
 
 /* ---- quest API (also what the natives call) ---- */
 int osk_quest_start(OskQuestSys *qs, u32 quest);
@@ -200,11 +207,15 @@ int osk_quest_objective_state(const OskQuestSys *qs, u32 quest, u32 objective); 
 int osk_quest_ref_dead(const OskQuestSys *qs, u32 actor);
 /* What scripts added to (> 0) or took from a container or actor whose contents the game does not keep itself. */
 u32 osk_quest_held_items(const OskQuestSys *qs, u32 ref, u32 *items, s32 *counts, u32 cap);
+int osk_quest_is_quest_item(const OskQuestSys *qs, u32 ref); /* a running quest's "Quest Object" alias holds it */
 u32 osk_quest_alias_ref(const OskQuestSys *qs, u32 quest, u32 alias_id);        /* filled form, 0 = empty */
 void osk_quest_alias_force(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form);
 f32 osk_quest_global(const OskQuestSys *qs, u32 glob);
 void osk_quest_set_global(OskQuestSys *qs, u32 glob, f32 v);
 const char *osk_quest_name(const OskQuestSys *qs, u32 quest);   /* FULL or editor id, "" */
+/* Text replacement for journal / objective / dialogue text: <Alias=X> (and <Alias.ShortName=X>...), <Global=X>,
+ * <BribeCost>, <BaseName> (speaker: the actor talking, 0 = none). Unknown tags stay as written. */
+void osk_quest_subst_text(const OskQuestSys *qs, u32 quest, u32 speaker, const char *in, char *out, u32 cap);
 const char *osk_quest_edid(const OskQuestSys *qs, u32 quest);
 /* Journal: DNAM quest type (0 none, 1 main, 2 mages, 3 thieves, 4 dark brotherhood, 5 companions, 6 misc, 7 daedric,
  * 8 side, 9 civil war, 10/11 add-ons), the entry of the last stage reached (offset into 'STRL', 0 none), the player's
@@ -255,6 +266,16 @@ typedef struct OskStoryEvent {
 u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev);
 /* Convenience: the player entered `new_loc`: OnLocationChange on the player's (alias) scripts (T-QUEST2), then CLOC. */
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc);
+/* Further story manager events (SMEN types; the started quest also gets the matching OnStory* event after OnInit).
+ * osk_quest_story_send: any type with its data (form = K1 / item / spell; loc1 0 = the player's location for events
+ * that happen where the player is). Wrappers: 'LEVL' level up, 'CAST' cast magic, 'CRFT' craft item, 'ASSU' assault,
+ * 'DEAD' a body found. Return the number of quests started. */
+u32 osk_quest_story_send(OskQuestSys *qs, u32 type, u32 ref1, u32 ref2, u32 loc1, u32 loc2, u32 form, s32 v1, s32 v2);
+u32 osk_quest_story_level_up(OskQuestSys *qs, s32 new_level);
+u32 osk_quest_story_cast(OskQuestSys *qs, u32 caster, u32 target, u32 spell);
+u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item);
+u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime);
+u32 osk_quest_story_dead_body(OskQuestSys *qs, u32 finder, u32 body);
 /* T-QUEST7: the LCTN of exterior cell (gx, gy) of `world` from records.osk 'XLOC' (every world in full, unlike the
  * world / soundscape paks which only cover the slice); 0 when the cell has no location or the table is absent.
  * Binary search, no allocation. */
@@ -275,6 +296,10 @@ f32 osk_quest_next_game_timer_hours(const OskQuestSys *qs, u32 form);
 int osk_quest_scene_start(OskQuestSys *qs, u32 scene);
 void osk_quest_scene_stop(OskQuestSys *qs, u32 scene);
 int osk_quest_scene_playing(const OskQuestSys *qs, u32 scene);
+/* "Interruptible" scenes (FNAM 0x10) pause (1) / go on (0); they also pause by themselves while the player talks to one
+ * of their actors. Returns 0 for scenes that are not playing or not interruptible. */
+int osk_quest_scene_pause(OskQuestSys *qs, u32 scene, int paused);
+int osk_quest_scene_paused(const OskQuestSys *qs, u32 scene);
 /* Scene headtracking (SCAX): every actor of a running scene with an action active in the current phase that names a
  * headtrack target (HTID alias, or the player), then the scenes' other actors with target 0 (in a scene, no target).
  * Writes up to `cap` entries; face = 1 when the action also turns the actor's body to the target (Face Target). */
@@ -307,6 +332,7 @@ typedef struct OskQuestQ2Stats {
     u32 start_updates_max;      /* most update periods one start took */
     u32 start_us_max;           /* longest total fill time of one start (all slices) */
     u32 start_run_us_max;       /* longest single run of the start queue (one slice) */
+    u32 starts_failed;          /* starts undone: a required alias stayed empty */
 } OskQuestQ2Stats;
 void osk_quest_q2_stats(const OskQuestSys *qs, OskQuestQ2Stats *out);
 /* T-QSPIKE: change OskQuestConfig.start_slice_us after create, from the next osk_quest_sys_update on (0 = synchronous;
@@ -392,6 +418,13 @@ typedef struct OskQuestWorldFns {
     /* Line-of-sight check (Actor.HasLOS / RegisterForLOS): FOV cone + collision raycast. Return 1 if `from_ref`
      * clearly sees `to_ref`, 0 if occluded / out of FOV / out of range, -1 = fallback to quest distance estimate. */
     int (*has_los)(void *user, u32 from_ref, u32 to_ref);
+    /* (appended, optional) load-order index of a plugin file ("Dawnguard.esm"), -1 = not loaded; NULL: the standard
+     * order Skyrim, Update, Dawnguard, HearthFires, Dragonborn (Game.GetFormFromFile) */
+    s32 (*plugin_index)(void *user, const char *file);
+    /* (appended, optional) display name of any form (FULL; MESG text for alias display names ALDN), NULL = unknown */
+    const char *(*form_name)(void *user, u32 form);
+    /* (appended, optional) form of an editor id (<Global=Name> in quest and dialogue texts), 0 = unknown */
+    u32 (*edid_form)(void *user, const char *edid);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 
@@ -616,6 +649,31 @@ int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor);
  * (OnHit, its destruction stages). Returns it, 0 = none. */
 u32 osk_quest_swing_object(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach);
 u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap);
+/* Issue #9: activators of the loaded cells that 'REFL' does not hold (non-persistent REFRs whose VMAD script sits on
+ * the base ACTI: the 13 standing stones, the shrines of the Divines), so current paks need no new records.osk. The game
+ * reports the activator references (OSK_REFF_ACTIVATOR) of its loaded cells near pos: up to cap of (ref, base ACTI,
+ * position). They are offered by osk_quest_use_target (prompt from the base's ACTV name / verb) and activated through
+ * osk_quest_activate (the base's script runs: OnActivate). Asked a few times a second. NULL clears. */
+typedef struct OskQuestWorldActi { u32 ref, base; f32 pos[3]; } OskQuestWorldActi;
+typedef u32 (*OskQuestWorldActiFn)(void *user, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out,
+                                   u32 cap);
+void osk_quest_set_world_acti_fn(OskQuestSys *qs, OskQuestWorldActiFn fn, void *user);
+/* Issue #10: the loaded actors near the player (ref, base NPC_ or LVLN-resolved traits NPC_, position): non-persistent
+ * NPCs the quest tables do not place, so the AI scan can enroll the ones whose own packages hold a force greet. NULL
+ * clears. */
+typedef struct OskQuestNearActor { u32 ref, base; f32 pos[3]; } OskQuestNearActor;
+typedef u32 (*OskQuestNearActorsFn)(void *user, OskQuestNearActor *out, u32 cap);
+void osk_quest_set_near_actors_fn(OskQuestSys *qs, OskQuestNearActorsFn fn, void *user);
+/* Issue #10: NPCs in no alias whose current NPC_ package is a force greet (Whiterun's gate guard and ~70 more) are
+ * tracked by the quest AI like alias actors (OSK_Q_AI_MAX slots): how many of them are tracked now / known. */
+u32 osk_quest_ai_greeters(const OskQuestSys *qs, u32 *known);
+/* Issue #10: an AI package's CTDA conditions for `actor` (the schedule packages of engine/actor): 1 true, 0 false,
+ * -1 unknown (no 'PKAI' row). Signature fits osk_actors_set_cond_fn with user = the OskQuestSys. */
+int osk_quest_package_conditions(void *qs, u32 pack, u32 actor);
+/* Issue #10: where a package sends `actor` when the schedule tables cannot say (an alias location, the destination of a
+ * Travel / Patrol / Escort / Carry procedure in its tree): 1 and world (exterior; cell 0) or cell (interior; world 0) +
+ * pos. Signature fits osk_actors_set_pack_target_fn with user = the OskQuestSys. */
+int osk_quest_package_target(void *qs, u32 pack, u32 actor, u32 *world, u32 *cell, f32 pos[3]);
 int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a TACT reference (a shrine that speaks) */
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
@@ -641,6 +699,12 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap);
 /* Combat events from the game (or the replay's abstract fights): OnHit on the victim, OnCombatStateChanged
  * (0 not in combat, 1 in combat, 2 searching) on the actor; both reach its alias scripts too. */
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon);
+/* The same with all of OnHit's arguments: the projectile (PROJ, 0 none) and flags OSK_QHIT_* */
+#define OSK_QHIT_POWER 1u
+#define OSK_QHIT_SNEAK 2u
+#define OSK_QHIT_BASH 4u
+#define OSK_QHIT_BLOCKED 8u
+void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 projectile, u32 flags);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
 /* T-QUEST7: a shout (spell `spell`) blown from `pos` along `dir` (NULL: all around): OnHit with the spell as the source
  * on every enabled scripted object (not actors: the magic module hits those) within `range` in the player's space, about
@@ -679,6 +743,22 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor);
  * (shouts: the SPEL of the shouted level), OnObjectEquipped(akBaseObject, akReference) on the actor that equipped a
  * shout, spell or item. Equipping a shout also records it as the actor's voice slot (GetEquippedShout). */
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef);
+/* With the effect's real duration (seconds, 0 = OSK_Q_FX_SECONDS) and magnitude: HasMagicEffect lasts as long as the
+ * effect, ActiveMagicEffect.GetDuration / GetTimeElapsed / GetMagnitude answer from them. */
+void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, u32 mgef, f32 duration, f32 magnitude);
+/* More object events from the game (each to the ref's scripts and its alias scripts): an item taken off (OnObjectUnequipped
+ * on the actor, OnUnequipped on the item ref), a container / door closed (OnClose), a lock changed (OnLockStateChanged),
+ * a reset (OnReset), picked up / let go with the grab key (OnGrab / OnRelease), sold by the player (OnSell on the item),
+ * a game loaded (OnPlayerLoadGame on the player: call after osk_quest_load), a tracked stat changed (OnTrackedStatsEvent
+ * to the forms that called RegisterForTrackedStatsEvent). */
+void osk_quest_object_unequipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref);
+void osk_quest_ref_closed(OskQuestSys *qs, u32 ref, u32 actor);
+void osk_quest_ref_lock_changed(OskQuestSys *qs, u32 ref);
+void osk_quest_ref_reset(OskQuestSys *qs, u32 ref);
+void osk_quest_ref_grabbed(OskQuestSys *qs, u32 ref, int grabbed);
+void osk_quest_item_sold(OskQuestSys *qs, u32 item_ref, u32 seller);
+void osk_quest_player_load_game(OskQuestSys *qs);
+void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value);
 /* T-QUEST6: `target` had `mgef` (or, mgef 0, an effect with `keyword`) applied in the last 10 s (durations are not
  * tracked). Backs Actor.HasMagicEffect / HasMagicEffectWithKeyword and the matching condition functions. */
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword);
@@ -756,6 +836,11 @@ void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out);
 /* ---- persistence: quest state + globals + ref/value stores + the VM blob (osk_script_save) ---- */
 u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap);         /* bytes written, 0 if too small */
 OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size);
+/* Another module's state saved inside the quest blob (version 2+): `save` writes at most cap bytes and returns the
+ * count; `load` gets them back (it is not called for older saves: reset that state before osk_quest_load).
+ * The dialogue system uses it for its heard / said-lately memory (osk_dialogue_save / osk_dialogue_load). */
+void osk_quest_set_save_extra(OskQuestSys *qs, u32 (*save)(void *user, void *out, u32 cap),
+                              void (*load)(void *user, const void *data, u32 size), void *user);
 
 /* ---- app singleton (quest_app.c) ---- */
 typedef struct OskQuestAppConfig {

@@ -33,8 +33,11 @@ void osk_art_stop(OskArtId id);
 int osk_art_alive(OskArtId id); /* until it stopped (its particles and mesh may still show) */
 /* Once a frame (paused: not called) */
 void osk_art_frame(f32 dt);
-/* The live meshes into the frame's draws */
-void osk_art_draw(OskDrawList *out);
+enum { OSK_ART_F_BILLBOARD_ONLY = 0x1 }; /* skip non-billboard submeshes (e.g. WardShieldHand01 while idle) */
+void osk_art_set_flags(OskArtId id, u8 flags);
+void osk_art_scale(f32 m[12], f32 s); /* uniformly scales the 3x3 basis of m, keeping translation */
+/* The live meshes into the frame's draws (billboards turned to view when non-NULL) */
+void osk_art_draw(const OskFrameView *view, OskDrawList *out);
 /* A 3x4 frame at p whose local axis `col` (1 = Y, 2 = Z) is a (unit). */
 void osk_art_frame_at(f32 m[12], const f32 p[3], const f32 a[3], int col);
 

@@ -6,6 +6,7 @@
 //   interior cell present in interiors.osk (entry names "cell:interior:<EDID>"), plus the interiors whose teleport doors
 //   lead out of those cells (2 hops; --no-door-interiors disables). Writes <out> directly (callers
 //   publish via temp + rename) and navmesh_report.txt next to it.
+#include "plugin_list.h"
 #include "bsa.h"
 #include "esm_reader.h"
 #include "navmesh_convert.h"
@@ -86,6 +87,7 @@ int main(int argc, char **argv) {
     auto t0 = std::chrono::steady_clock::now();
     esm::LoadOrder lo;
     std::string err;
+    plugins = osk::esm::resolve_plugins_or_die(data, plugins);  // auto / @plugins.txt / masters first
     for (auto &p : split(plugins, ','))
         if (!lo.add_file(data + "/" + p, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }

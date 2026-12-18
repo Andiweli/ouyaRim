@@ -1,6 +1,7 @@
 /* See ui_data.h. */
 #include "ui/ui_data.h"
 
+#include "game/skills.h"
 #include "inventory/inventory.h"
 
 #include <stdio.h>
@@ -174,4 +175,89 @@ u32 ui_ench_effects(u32 ench, UiEffect *out, u32 cap) {
         out[i].dur = raw[i * 4 + 3];
     }
     return n;
+}
+
+static u32 perk_prev_rank(u32 perk) {
+    const OskRecLookup *pt = ui_tab("PTRE");
+    if (!pt || !perk) return 0;
+    for (u32 k = 0; k < OSK_SKILL_COUNT; k++) {
+        OskRecTree row;
+        u32 raw[24][6];
+        if (!ui_row("PTRE", 0x44Cu + k, &row, sizeof row)) continue;
+        const u32 n = osk_rec_lookup_list(pt, row.nodes, 6, raw[0], 24);
+        for (u32 i = 0; i < n; i++) {
+            u32 cur = raw[i][1], prev = 0;
+            for (int r = 0; cur && r < 8; r++) {
+                if (cur == perk) return prev;
+                OskRecPerk p;
+                if (!ui_row("PERK", cur, &p, sizeof p)) break;
+                prev = cur;
+                cur = p.next;
+            }
+        }
+    }
+    return 0;
+}
+
+int ui_perk_check(u32 perk, const OskPlayerSkills *skills, int (*has_perk)(u32), f32 *need_skill, u32 *need_perk) {
+    if (need_skill) *need_skill = 0.f;
+    if (need_perk) *need_perk = 0u;
+    const OskRecLookup *tab = ui_tab("PERK");
+    if (!tab) return -1;
+    OskRecPerk p;
+    if (!perk || !ui_row("PERK", perk, &p, sizeof p)) return 0;
+    /* Enforce multi-rank NNAM chain order (fixes Skyrim.esm quirks like Experimenter Rank 3 checking Rank 1). */
+    const u32 prev = perk_prev_rank(perk);
+    int ok = 1;
+    if (prev && !(has_perk && has_perk(prev))) {
+        ok = 0;
+        if (need_perk) *need_perk = prev;
+    }
+    u32 c[16][OSK_REC_COND_U32];
+    const u32 n = osk_rec_lookup_list(tab, p.conds, OSK_REC_COND_U32, c[0], 16);
+    int any = 0;
+    u32 group_unmet_perk = 0;
+    for (u32 i = 0; i < n; i++) {
+        f32 v = 0.f, want = 0.f;
+        memcpy(&want, &c[i][1], 4);
+        const u32 fn = c[i][2] & 0xffffu;
+        int handled = 1;
+        switch (fn) {
+        case 277: { /* GetBaseActorValue */
+            const int av = (int)c[i][3];
+            v = (skills && osk_av_is_skill(av)) ? osk_skills_base(skills, av - OSK_AV_FIRST_SKILL) : 15.f;
+            if (need_skill && want > *need_skill) *need_skill = want;
+            break;
+        }
+        case 14: { /* GetActorValue */
+            const int av = (int)c[i][3];
+            v = (skills && osk_av_is_skill(av)) ? osk_skills_value(skills, av - OSK_AV_FIRST_SKILL) : 15.f;
+            if (need_skill && want > *need_skill) *need_skill = want;
+            break;
+        }
+        case 448: /* HasPerk */
+            v = (f32)((has_perk && has_perk(c[i][3])) ? 1 : 0);
+            break;
+        case 80: /* GetLevel */
+            v = skills ? (f32)skills->level : 1.f;
+            break;
+        default:
+            handled = 0;
+            break;
+        }
+        static const int lt[] = {0, 1, 0, 0, 1, 1}, eq[] = {1, 0, 0, 1, 0, 1}, gt[] = {0, 1, 1, 1, 0, 0};
+        const u32 op = ((c[i][0] & 0xffu) >> 5) < 6 ? ((c[i][0] & 0xffu) >> 5) : 0;
+        const int pass = handled ? (v < want ? lt[op] : v > want ? gt[op] : eq[op]) : 1;
+        any |= pass;
+        if (!pass && fn == 448 && !group_unmet_perk) group_unmet_perk = c[i][3];
+        if (!(c[i][0] & 1u) || i + 1 == n) { /* end of an OR group */
+            if (!any) {
+                ok = 0;
+                if (need_perk && !*need_perk && group_unmet_perk) *need_perk = group_unmet_perk;
+            }
+            any = 0;
+            group_unmet_perk = 0;
+        }
+    }
+    return ok;
 }

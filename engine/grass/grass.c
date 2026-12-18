@@ -414,12 +414,28 @@ static void terr_normal(const TerrSample *s, f32 n[3]) {
     if (l > 1e-6f) n[0] /= l, n[1] /= l, n[2] /= l;
     else n[0] = n[1] = 0, n[2] = 1;
 }
+/* 1 when the terrain's own indices split quad (1,0) SE-NW, i.e. the pak uses Skyrim's checkerboard diagonals. */
+static int terr_checker(const OskTerrainHeader *th) {
+    if (th->index_count < 12u || (th->index_offset & 1u)) return 0;
+    const u16 *pi = (const u16 *)((const u8 *)th + th->index_offset) + 6;
+    int sw = 0, ne = 0;
+    for (int k = 0; k < 6; k++) sw |= pi[k] == 1u, ne |= pi[k] == 19u;
+    return !(sw && ne);
+}
+/* Height on the drawn triangle (not bilinear), so a blade's root sits on the rendered and collision surface. */
 static f32 terr_height(const TerrSample *s) {
     int x = s->ix, y = s->iy;
     const OskTerrainHeader *th = s->th;
 #define Z(xx, yy) ((f32)((const s16 *)TV(s, xx, yy))[2] * th->pos_scale[2] + th->pos_bias[2])
-    return bil(s, Z(x, y), Z(x + 1, y), Z(x, y + 1), Z(x + 1, y + 1));
+    const f32 sw = Z(x, y), se = Z(x + 1, y), nw = Z(x, y + 1), ne = Z(x + 1, y + 1);
 #undef Z
+    const f32 fx = s->fx, fy = s->fy;
+    if (((x + y) & 1) && terr_checker(th)) { /* SE-NW diagonal */
+        if (fx + fy <= 1.0f) return sw + (se - sw) * fx + (nw - sw) * fy;
+        return ne - (ne - nw) * (1.0f - fx) - (ne - se) * (1.0f - fy);
+    }
+    if (fx >= fy) return sw + (se - sw) * fx + (ne - se) * fy; /* SW-NE diagonal */
+    return sw + (ne - nw) * fx + (nw - sw) * fy;
 }
 
 /* Rotation taking +Z to n (Rodrigues), times rz (z rotation) and uniform scale: m = Tilt * Rz * s. */
@@ -733,6 +749,28 @@ static void chunk_build_instance(u32 gi, u32 ii) {
     f32 isc = 1.f / sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
     u32 vo = BS.vo, io = BS.io;
     u32 local = (vo - g->vfirst);
+    /* Skyrim lights grass with the instance's up axis, not the bent blade normals (smooth meadow shading): every
+     * vertex gets the instance's local +Z in world space. */
+    s8 up[3];
+    for (int a = 0; a < 3; a++) {
+        f32 w = m[a * 4 + 2] * isc * 127.f;
+        up[a] = (s8)(w > 127.f ? 127 : w < -127.f ? -127 : (int)w);
+    }
+    /* Wind sway weight (grass_v: vertex alpha squared). Grass with vertex colours carries it in the alpha as authored;
+     * without them the weight rises with the height in the blade (0 at the root, 1 at the top). */
+    const OskMaterial *srcm = &((const OskMaterial *)(mb + mh->material_offset))[sm->material];
+    const int vc = (srcm->flags & OSK_MAT_VERTEX_COLOR) != 0;
+    f32 z0 = 0.f, zs = 0.f;
+    if (!vc) {
+        f32 lo = 1e30f, hi = -1e30f;
+        for (u32 v = 0; v < sm->vertex_count; v++) {
+            const f32 z = ((const s16 *)(sv + (size_t)v * stride))[2] * ps[2] + pb[2];
+            lo = z < lo ? z : lo;
+            hi = z > hi ? z : hi;
+        }
+        z0 = lo;
+        zs = hi - lo > 1e-3f ? 1.f / (hi - lo) : 0.f;
+    }
     for (u32 v = 0; v < sm->vertex_count; v++) {
         const u8 *s0 = sv + (size_t)v * stride;
         const s16 *q = (const s16 *)s0;
@@ -743,14 +781,14 @@ static void chunk_build_instance(u32 gi, u32 ii) {
             o->pos[a] = osk_synth_q16(w, BS.bias[a], BS.inv[a]);
         }
         o->pos[3] = 0;
-        const s8 *sn = (const s8 *)(s0 + 8);
-        for (int a = 0; a < 3; a++) {
-            f32 w = (m[a * 4] * sn[0] + m[a * 4 + 1] * sn[1] + m[a * 4 + 2] * sn[2]) * isc;
-            o->nrm[a] = (s8)(w > 127.f ? 127 : w < -127.f ? -127 : (int)w);
-        }
+        for (int a = 0; a < 3; a++) o->nrm[a] = up[a];
         o->nrm[3] = 0;
         memcpy(o->uv, s0 + 12, 4);
         memcpy(o->col, s0 + 16, 4);
+        if (!vc) {
+            f32 t = (p[2] - z0) * zs;
+            o->col[3] = (u8)((t < 0.f ? 0.f : t > 1.f ? 1.f : t) * 255.f + 0.5f);
+        }
     }
     for (u32 x = 0; x < sm->index_count; x++) oi[io++] = (u16)(si[x] + local);
     BS.vo = vo;

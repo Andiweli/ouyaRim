@@ -136,7 +136,8 @@ typedef enum OskBodyMagicKind {
 typedef struct OskBodyMagicHand {
     u8 state;                  /* OskBodyMagicState */
     u8 kind;                   /* OskBodyMagicKind */
-    u8 pad[2];
+    u8 dual;                   /* 1 = synchronized dual cast across both hands */
+    u8 pad;
     f32 t;                     /* seconds in current state */
     f32 duration;              /* charge time (for CHARGING) or 0 */
 } OskBodyMagicHand;
@@ -149,6 +150,8 @@ void osk_body_weapon_blood(void);
 /* World position of hand 0 = left (NPC L MagicNode [LMag] for spells, else SHIELD) / 1 = right (NPC R MagicNode [RMag]
  * for spells, else WEAPON) of the rig drawn last update. Returns 0 when unavailable. */
 int osk_body_hand_pos(int hand, f32 out[3]);
+/* Full 3x4 world transform of hand 0 / 1 (LMag/RMag for spells, else SHIELD/WEAPON). Returns 0 when unavailable. */
+int osk_body_hand_xform(int hand, f32 out[12]);
 
 #ifdef __cplusplus
 }

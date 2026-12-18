@@ -39,6 +39,14 @@
 #define WL_MAX_WATER_DRAWS 96
 #define WL_MAX_READY 160
 #define WATER_GRID 8
+/* Shoreline water: per-cell planes whose vertex alpha (water_f's depth d) is the real water depth over the terrain,
+ * saturate((water z - ground z) / SHORE_DEPTH), so the water fades into the shore instead of ending in a hard opaque
+ * edge. Built from the cell's OSKL heights (land vertex every 2 = 256 units) once per cell; cells deep everywhere keep
+ * the shared plane, cells dry everywhere draw no water. */
+#define SHORE_GRID 16
+#define SHORE_CACHE 40
+#define SHORE_DEPTH 256.0f
+#define SHORE_INFLIGHT 2
 
 enum { TB_FREE = 0, TB_READING, TB_PAYLOAD, TB_READY, TB_DYING, TB_FAILED };
 
@@ -83,6 +91,21 @@ typedef struct TreeBlock {
     s16 cell_x[TL_MAX_CELLS], cell_y[TL_MAX_CELLS];
     u32 cell_inst[TL_MAX_CELLS];
 } TreeBlock;
+
+typedef struct ShoreCell {
+    s16 gx, gy;
+    u32 form;
+    f32 z;
+    u8 state;            /* 0 free, 1 terrain read in flight, 2 depths known, 3 no terrain */
+    u8 kind;             /* state 2: 0 shore mesh, 1 deep everywhere (shared plane), 2 dry everywhere (no water) */
+    u32 last;            /* L.frame when last drawn */
+    OskStreamId id;
+    u8 *buf;
+    u32 size;
+    OskGpuMesh mesh;
+    OskGpuTexture bound;
+    u8 alpha[(SHORE_GRID + 1) * (SHORE_GRID + 1)];
+} ShoreCell;
 
 typedef struct WaterType {
     u32 form;
@@ -133,6 +156,8 @@ static struct {
     WaterType wtypes[WL_MAX_WATER_TYPES];
     u32 nwtypes;
     f32 water_mats[WL_MAX_WATER_DRAWS][12];
+    ShoreCell shore[SHORE_CACHE];
+    u32 shore_inflight;
     void *cw_mem;           /* cellwater.osk: water of the cells drawn as terrain alone */
     const OskCellWaterEntry *cw;
     u32 cw_count;
@@ -941,36 +966,10 @@ static void water_types_release(void) {
     L.nwtypes = 0;
 }
 
-/* Water plane mesh for a WATR type, built once its noise (normal) texture is resident. */
-static OskGpuMesh water_mesh(u32 form) {
-    WaterType *w = NULL;
-    for (u32 i = 0; i < L.nwtypes; i++)
-        if (L.wtypes[i].form == form) w = &L.wtypes[i];
-    if (!w) {
-        if (L.nwtypes >= WL_MAX_WATER_TYPES) return 0;
-        w = &L.wtypes[L.nwtypes++];
-        memset(w, 0, sizeof *w);
-        w->form = form;
-        const OskWaterType *t = water_type(form);
-        u64 key = t ? t->noise_texture_key[0] : 0;
-        if (!key) key = osk_path_key("textures/water/defaultwater.dds");
-        w->tex = osk_res_texture_acquire(key, 2000.0f);
-    }
-    if (w->failed || !L.gpu) return w->mesh;
-    OskGpuTexture tex = osk_res_texture_gpu(w->tex);
-    if (w->mesh) {
-        if (tex != w->bound && L.gpu->mesh_set_textures) {
-            OskMaterialTextures mt = {tex, tex, 0, 0, 0};
-            L.gpu->mesh_set_textures(L.gpu->user, w->mesh, &mt);
-            w->bound = tex;
-        }
-        return w->mesh;
-    }
-    if (!tex) {
-        if (!w->tex || osk_res_state(w->tex) == OSK_RES_FAILED) tex = 0; /* no texture: flat normal */
-        else return 0;
-    }
-    const u32 nv = (WATER_GRID + 1) * (WATER_GRID + 1), ni = WATER_GRID * WATER_GRID * 6;
+/* A water plane over one cell, grid x grid quads. alpha: (grid + 1)^2 vertex alphas (water depth 0..255), NULL = 255. */
+static OskGpuMesh water_mesh_build(u32 form, OskGpuTexture tex, u32 grid, const u8 *alpha, int *create_failed) {
+    *create_failed = 0;
+    const u32 nv = (grid + 1) * (grid + 1), ni = grid * grid * 6;
     OskSynthLayout lay = osk_synth_layout(1, 1, nv, ni);
     void *cookie = NULL;
     u8 *mem = (u8 *)L.gpu->mesh_alloc(L.gpu->user, lay.size, &cookie);
@@ -1000,30 +999,176 @@ static OskGpuMesh water_mesh(u32 form) {
     m->shader_class = OSK_SHADER_WATER;
     m->env_mask_key = form;
     OskSynthVert *vt = (OskSynthVert *)(mem + lay.vertex_offset);
-    for (u32 j = 0; j <= WATER_GRID; j++)
-        for (u32 i = 0; i <= WATER_GRID; i++) {
-            OskSynthVert *o = &vt[j * (WATER_GRID + 1) + i];
+    for (u32 j = 0; j <= grid; j++)
+        for (u32 i = 0; i <= grid; i++) {
+            OskSynthVert *o = &vt[j * (grid + 1) + i];
             memset(o, 0, sizeof *o);
-            o->pos[0] = osk_synth_q16((f32)i / WATER_GRID * OSK_CELL_SIZE, half, 32767.0f / half);
-            o->pos[1] = osk_synth_q16((f32)j / WATER_GRID * OSK_CELL_SIZE, half, 32767.0f / half);
+            o->pos[0] = osk_synth_q16((f32)i / (f32)grid * OSK_CELL_SIZE, half, 32767.0f / half);
+            o->pos[1] = osk_synth_q16((f32)j / (f32)grid * OSK_CELL_SIZE, half, 32767.0f / half);
             o->nrm[2] = 127;
-            o->col[0] = o->col[1] = o->col[2] = o->col[3] = 255;
+            o->col[0] = o->col[1] = o->col[2] = 255;
+            o->col[3] = alpha ? alpha[j * (grid + 1) + i] : 255;
         }
     u16 *ib = (u16 *)(mem + lay.index_offset);
-    for (u32 j = 0; j < WATER_GRID; j++)
-        for (u32 i = 0; i < WATER_GRID; i++) {
-            u16 a = (u16)(j * (WATER_GRID + 1) + i), b = (u16)(a + 1), c = (u16)(a + WATER_GRID + 1), d = (u16)(c + 1);
+    for (u32 j = 0; j < grid; j++)
+        for (u32 i = 0; i < grid; i++) {
+            u16 a = (u16)(j * (grid + 1) + i), b = (u16)(a + 1), c = (u16)(a + grid + 1), d = (u16)(c + 1);
             *ib++ = a; *ib++ = b; *ib++ = d;
             *ib++ = a; *ib++ = d; *ib++ = c;
         }
     OskMaterialTextures mt = {tex, tex, 0, 0, 0};
-    w->mesh = L.gpu->mesh_create(L.gpu->user, cookie, &mt);
-    w->bound = tex;
-    if (!w->mesh) {
+    OskGpuMesh h = L.gpu->mesh_create(L.gpu->user, cookie, &mt);
+    if (!h) {
         L.gpu->mesh_alloc_cancel(L.gpu->user, cookie);
-        w->failed = 1;
+        *create_failed = 1;
     }
+    return h;
+}
+
+/* Water plane mesh for a WATR type, built once its noise (normal) texture is resident. */
+static OskGpuMesh water_mesh(u32 form) {
+    WaterType *w = NULL;
+    for (u32 i = 0; i < L.nwtypes; i++)
+        if (L.wtypes[i].form == form) w = &L.wtypes[i];
+    if (!w) {
+        if (L.nwtypes >= WL_MAX_WATER_TYPES) return 0;
+        w = &L.wtypes[L.nwtypes++];
+        memset(w, 0, sizeof *w);
+        w->form = form;
+        const OskWaterType *t = water_type(form);
+        u64 key = t ? t->noise_texture_key[0] : 0;
+        if (!key) key = osk_path_key("textures/water/defaultwater.dds");
+        w->tex = osk_res_texture_acquire(key, 2000.0f);
+    }
+    if (w->failed || !L.gpu) return w->mesh;
+    OskGpuTexture tex = osk_res_texture_gpu(w->tex);
+    if (w->mesh) {
+        if (tex != w->bound && L.gpu->mesh_set_textures) {
+            OskMaterialTextures mt = {tex, tex, 0, 0, 0};
+            L.gpu->mesh_set_textures(L.gpu->user, w->mesh, &mt);
+            w->bound = tex;
+        }
+        return w->mesh;
+    }
+    if (!tex) {
+        if (!w->tex || osk_res_state(w->tex) == OSK_RES_FAILED) tex = 0; /* no texture: flat normal */
+        else return 0;
+    }
+    int create_failed;
+    w->mesh = water_mesh_build(form, tex, WATER_GRID, NULL, &create_failed);
+    w->bound = tex;
+    if (create_failed) w->failed = 1;
     return w->mesh;
+}
+
+/* ---- shoreline water (per-cell depth alpha) ---- */
+static void shore_free(ShoreCell *c) {
+    if (c->state == 1 && c->id) {
+        OskStreamId id = c->id;
+        c->id = 0; /* the callback of a read that already started sees a stale id and frees the buffer */
+        if (osk_stream_cancel(id) == 1) {
+            oskshim_free(c->buf);
+            if (L.shore_inflight) L.shore_inflight--;
+        }
+        c->buf = NULL;
+    }
+    if (c->mesh && L.gpu) L.gpu->mesh_destroy(L.gpu->user, c->mesh);
+    oskshim_free(c->buf);
+    memset(c, 0, sizeof *c);
+}
+
+static void on_shore_terrain(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
+    (void)size;
+    if (L.shore_inflight) L.shore_inflight--;
+    ShoreCell *c = &L.shore[(u32)(uintptr_t)user];
+    if (c->state != 1 || c->id != id || c->buf != dst) { /* dropped meanwhile */
+        oskshim_free(dst);
+        return;
+    }
+    c->id = 0;
+    const OskTerrainHeader *th = (const OskTerrainHeader *)c->buf;
+    const u32 nq = OSK_TERRAIN_QUAD_VERTS;
+    int ok = r == OSK_OK && c->size >= sizeof *th && th->magic == OSK_TERRAIN_MAGIC && nq == 17u;
+    for (int q = 0; ok && q < 4; q++)
+        ok = (u64)th->quad[q].vertex_offset + nq * nq * 16u <= c->size;
+    if (!ok) {
+        c->state = 3;
+    } else {
+        u32 n255 = 0, n0 = 0;
+        const u32 g = SHORE_GRID + 1, step = 32u / SHORE_GRID;
+        for (u32 j = 0; j < g; j++)
+            for (u32 i = 0; i < g; i++) {
+                const u32 X = i * step, Y = j * step, qx = X < 16u ? 0u : 1u, qy = Y < 16u ? 0u : 1u;
+                const u32 lx = X - 16u * qx, ly = Y - 16u * qy, q = qx + 2u * qy;
+                const s16 *pq = (const s16 *)(c->buf + th->quad[q].vertex_offset + (size_t)(ly * nq + lx) * 16u);
+                const f32 ground = (f32)pq[2] * th->pos_scale[2] + th->pos_bias[2];
+                f32 d = (c->z - ground) * (1.0f / SHORE_DEPTH);
+                d = d < 0.0f ? 0.0f : d > 1.0f ? 1.0f : d;
+                const u8 a = (u8)(d * 255.0f + 0.5f);
+                c->alpha[j * g + i] = a;
+                n255 += a == 255u;
+                n0 += a == 0u;
+            }
+        c->kind = n255 == g * g ? 1u : n0 == g * g ? 2u : 0u;
+        c->state = 2;
+    }
+    oskshim_free(c->buf);
+    c->buf = NULL;
+    c->size = 0;
+}
+
+/* The shoreline state of a water cell: NULL = not known (yet): draw the shared plane. */
+static ShoreCell *shore_get(s32 gx, s32 gy, f32 z, u32 form) {
+    ShoreCell *free_slot = NULL, *lru = NULL;
+    for (u32 i = 0; i < SHORE_CACHE; i++) {
+        ShoreCell *c = &L.shore[i];
+        if (c->state && c->gx == gx && c->gy == gy && c->form == form && c->z == z) {
+            c->last = L.frame;
+            return c;
+        }
+        if (!c->state) free_slot = free_slot ? free_slot : c;
+        else if (c->state != 1 && c->last != L.frame && (!lru || c->last < lru->last)) lru = c;
+    }
+    if (L.shore_inflight >= SHORE_INFLIGHT) return NULL;
+    const u32 tw = osk_world_terrain_world();
+    if (!tw) return NULL;
+    ShoreCell *c = free_slot ? free_slot : lru;
+    if (!c) return NULL;
+    if (c->state) shore_free(c);
+    c->gx = (s16)gx;
+    c->gy = (s16)gy;
+    c->form = form;
+    c->z = z;
+    c->last = L.frame;
+    OskPak *pak;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_TERRAIN, tw, (u32)gx, (u32)gy), &pak);
+    if (!e || e->type != OSK_ASSET_TERRAIN || e->size < sizeof(OskTerrainHeader)) {
+        c->state = 3;
+        return c;
+    }
+    c->buf = (u8 *)oskshim_alloc(e->size);
+    if (!c->buf) {
+        memset(c, 0, sizeof *c);
+        return NULL;
+    }
+    c->size = e->size;
+    c->state = 1;
+    L.shore_inflight++;
+    c->id = osk_stream_request_entry(pak, e, 0, c->buf, e->size, 0x30000000u, on_shore_terrain,
+                                     (void *)(uintptr_t)(c - L.shore));
+    if (!c->id) {
+        L.shore_inflight--;
+        oskshim_free(c->buf);
+        memset(c, 0, sizeof *c);
+        return NULL;
+    }
+    return NULL;
+}
+
+static void shore_release_all(void) {
+    for (u32 i = 0; i < SHORE_CACHE; i++)
+        if (L.shore[i].state) shore_free(&L.shore[i]);
+    L.shore_inflight = 0;
 }
 
 /* Returns 0 when the frame has no room for another plane. */
@@ -1034,6 +1179,26 @@ static int water_plane(const OskFrameView *v, const OskFrustum *fr, OskDrawList 
     if (osk_frustum_aabb(fr, mn, mx) == OSK_CULL_OUT) return 1;
     OskGpuMesh m = water_mesh(form);
     if (!m) return 1;
+    ShoreCell *sc = shore_get(gx, gy, z, form);
+    if (sc && sc->state == 2) {
+        if (sc->kind == 2) return 1; /* the ground is above the water everywhere: nothing to see */
+        if (sc->kind == 0) {
+            const WaterType *wt = NULL;
+            for (u32 i = 0; i < L.nwtypes; i++)
+                if (L.wtypes[i].form == form) wt = &L.wtypes[i];
+            if (wt && !sc->mesh) {
+                int create_failed;
+                sc->mesh = water_mesh_build(form, wt->bound, SHORE_GRID, sc->alpha, &create_failed);
+                sc->bound = wt->bound;
+                if (create_failed) sc->kind = 1; /* cannot be made: the shared plane */
+            } else if (wt && sc->mesh && sc->bound != wt->bound && L.gpu->mesh_set_textures) {
+                OskMaterialTextures mt = {wt->bound, wt->bound, 0, 0, 0};
+                L.gpu->mesh_set_textures(L.gpu->user, sc->mesh, &mt);
+                sc->bound = wt->bound;
+            }
+            if (sc->mesh) m = sc->mesh;
+        }
+    }
     f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
     if (!w) return 0;
     w[0] = 1; w[1] = 0; w[2] = 0; w[3] = x0;
@@ -1133,6 +1298,7 @@ void wl_close(void) {
         L.atlas_res[i] = 0;
         L.atlas_key[i] = 0;
     }
+    shore_release_all();
     water_types_release();
     if (L.water_req) {
         OskStreamId id = L.water_req;

@@ -453,9 +453,284 @@ static const struct { const char *cls, *fn; OskScriptNativeFn f; } kMore[] = {
     {"Game", "SetPlayerReportCrime", nothing}, {"Sound", "SetInstanceVolume", nothing},
 };
 
+/* ---------------------------------------------------------------- Skyrim parity natives (bound after kMore) */
+/* ---- math ---- */
+static int m_d2r(OskScriptCall *c, void *u) { (void)u; return ret_f(c, af(c, 0, 0.f) / DEG); }
+static int m_r2d(OskScriptCall *c, void *u) { (void)u; return ret_f(c, af(c, 0, 0.f) * DEG); }
+static u32 au(const OskScriptCall *c, u32 i) { return (u32)ai(c, i, 0); }
+static int m_lsh(OskScriptCall *c, void *u) { (void)u; const u32 n = au(c, 1); return ret_i(c, n >= 32 ? 0 : (s32)(au(c, 0) << n)); }
+static int m_rsh(OskScriptCall *c, void *u) { (void)u; const u32 n = au(c, 1); return ret_i(c, n >= 32 ? 0 : (s32)(au(c, 0) >> n)); }
+static int m_and(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)(au(c, 0) & au(c, 1))); }
+static int m_or(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)(au(c, 0) | au(c, 1))); }
+static int m_xor(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)(au(c, 0) ^ au(c, 1))); }
+static int m_not(OskScriptCall *c, void *u) { (void)u; return ret_i(c, (s32)~au(c, 0)); }
+
+/* ---- animation graph variables: what scripts set is what they read back (the graph itself is the game's) ---- */
+static u32 *anim_var(OskQuestSys *qs, OskScriptCall *c, int create) {
+    const u32 ref = self_of(qs, c);
+    const char *name = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
+    return ref && name[0] ? osk_q_kv(qs, KV_ANIMVAR, ref, osk_rec_edid_hash(name), create) : NULL;
+}
+static int r_anim_get_f(OskScriptCall *c, void *u) {
+    const u32 *k = anim_var(QS(u), c, 0);
+    f32 f = 0.f;
+    if (k) memcpy(&f, k, 4);
+    return ret_f(c, f);
+}
+static int r_anim_get_i(OskScriptCall *c, void *u) {
+    const u32 *k = anim_var(QS(u), c, 0);
+    f32 f = 0.f;
+    if (k) memcpy(&f, k, 4);
+    return ret_i(c, (s32)f);
+}
+static int r_anim_get_b(OskScriptCall *c, void *u) {
+    const u32 *k = anim_var(QS(u), c, 0);
+    f32 f = 0.f;
+    if (k) memcpy(&f, k, 4);
+    return ret_b(c, f != 0.f);
+}
+static int r_anim_set(OskScriptCall *c, void *u) {
+    u32 *k = anim_var(QS(u), c, 1);
+    if (k) {
+        const OskScriptValue v = c->argc > 1 ? c->args[1] : osk_script_float(0.f);
+        const f32 f = v.type == OSK_SCR_T_FLOAT ? v.v.f : (f32)v.v.i;
+        memcpy(k, &f, 4);
+    }
+    return done(c);
+}
+
+/* ---- WaitForAnimationEvent: the caller waits for the event (true), or gives up after a moment (false) ---- */
+#define ANIM_WAITERS 16
+#define ANIM_WAIT_S 1.f /* as before: the graphs that would send most events are not ours */
+static struct { u32 stack, sender, name, loads; f32 left; } s_anim_wait[ANIM_WAITERS];
+static int anim_wait_ev(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 ref = self_of(qs, c);
+    const char *name = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
+    for (u32 i = 0; ref && name[0] && i < ANIM_WAITERS; i++)
+        if (!s_anim_wait[i].stack || s_anim_wait[i].loads != qs->q3.loads) {
+            s_anim_wait[i].stack = c->stack;
+            s_anim_wait[i].sender = ref;
+            s_anim_wait[i].name = osk_rec_edid_hash(name);
+            s_anim_wait[i].loads = qs->q3.loads; /* a load drops the waits (the VM completes the stacks itself) */
+            s_anim_wait[i].left = ANIM_WAIT_S;
+            return OSK_SCRIPT_LATENT;
+        }
+    return osk_script_call_wait(c, ANIM_WAIT_S); /* no room: a moment, as before */
+}
+void osk_q_anim_waiters(OskQuestSys *qs, u32 sender, const char *name) {
+    const u32 h = name ? osk_rec_edid_hash(name) : 0;
+    for (u32 i = 0; i < ANIM_WAITERS; i++) {
+        if (!s_anim_wait[i].stack || s_anim_wait[i].loads != qs->q3.loads || s_anim_wait[i].sender != sender || s_anim_wait[i].name != h)
+            continue;
+        const u32 st = s_anim_wait[i].stack;
+        s_anim_wait[i].stack = 0;
+        osk_script_resume(qs->vm, st, osk_script_bool(1));
+    }
+}
+static void anim_waiters_step(OskQuestSys *qs, f32 dt) {
+    for (u32 i = 0; i < ANIM_WAITERS; i++) {
+        if (!s_anim_wait[i].stack) continue;
+        if (s_anim_wait[i].loads != qs->q3.loads) { s_anim_wait[i].stack = 0; continue; }
+        if ((s_anim_wait[i].left -= dt) > 0.f) continue;
+        const u32 st = s_anim_wait[i].stack;
+        s_anim_wait[i].stack = 0;
+        osk_script_resume(qs->vm, st, osk_script_bool(0));
+    }
+}
+
+/* ---- Game.FindClosest* / FindRandom*: references in the player's space (loaded area) ---- */
+enum { FIND_ACTOR = 0, FIND_BASE = 1, FIND_LIST = 2 };
+static int find_match(OskQuestSys *qs, u32 ref, int what, u32 form, const u32 *list, u32 nlist) {
+    if (!ref || osk_quest_ref_disabled(qs, ref)) return 0;
+    if (what == FIND_ACTOR) return ref == OSK_PLAYER_REF || osk_q_form_type(qs, ref) == OSK_FOURCC('A', 'C', 'H', 'R');
+    const u32 base = osk_q_ref_base(qs, ref);
+    if (what == FIND_BASE) return base == form;
+    for (u32 i = 0; i < nlist; i++) if (list[i] == base) return 1;
+    return 0;
+}
+static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 radius, int random) {
+    u32 nlist = 0;
+    const u32 *list = what == FIND_LIST ? osk_q_flst_entries(qs, form, &nlist) : NULL;
+    if (what == FIND_LIST && !list) return 0;
+    u32 best = 0, seen = 0;
+    f32 best_d2 = radius * radius;
+    const u32 world = qs->player_world, cell = qs->player_cell;
+#define FIND_TRY(ref)                                                                                              \
+    do {                                                                                                           \
+        f32 p_[3];                                                                                                 \
+        u32 w_ = 0, c_ = 0;                                                                                        \
+        if (!find_match(qs, (ref), what, form, list, nlist) || !osk_q_ref_loc(qs, (ref), p_, NULL, &w_, &c_)) break; \
+        if (c_ != cell || (!c_ && w_ != world)) break;                                                             \
+        const f32 dx_ = p_[0] - at[0], dy_ = p_[1] - at[1], dz_ = p_[2] - at[2], d2_ = dx_ * dx_ + dy_ * dy_ + dz_ * dz_; \
+        if (d2_ > radius * radius) break;                                                                          \
+        if (random) { /* reservoir: each one found as likely */                                                    \
+            qs->rng = qs->rng * 1664525u + 1013904223u;                                                            \
+            if ((qs->rng >> 8) % ++seen == 0) best = (ref);                                                        \
+        } else if (d2_ <= best_d2) { best = (ref); best_d2 = d2_; }                                                \
+    } while (0)
+    FIND_TRY(OSK_PLAYER_REF);
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai_ref[i]) FIND_TRY(qs->ai_ref[i]);
+    if (qs->t.refl) {
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+        const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+        for (u32 i = 0; i < h->count; i++) {
+            if (rows[i].cell != cell || (!cell && rows[i].world != world)) continue; /* placed elsewhere (moved refs: their RefState) */
+            if (what == FIND_ACTOR && !(rows[i].flags & OSK_REFL_ACTOR)) continue;
+            int tracked = 0;
+            for (u32 k = 0; what == FIND_ACTOR && k < OSK_Q_AI_MAX && !tracked; k++) tracked = qs->ai_ref[k] == keys[i];
+            if (!tracked) FIND_TRY(keys[i]);
+        }
+    }
+#undef FIND_TRY
+    return best;
+}
+static int find_at(OskScriptCall *c, OskQuestSys *qs, int what, u32 first, int random, u32 form) {
+    const f32 at[3] = {af(c, first, 0.f), af(c, first + 1, 0.f), af(c, first + 2, 0.f)};
+    return ret_o(c, find_ref(qs, what, form, at, af(c, first + 3, 0.f), random));
+}
+static int find_from(OskScriptCall *c, OskQuestSys *qs, int what, u32 ref_arg, int random, u32 form) {
+    f32 at[3];
+    const u32 from = arg_of(qs, c, ref_arg);
+    if (!from || !osk_q_ref_loc(qs, from, at, NULL, NULL, NULL)) return ret_o(c, 0);
+    return ret_o(c, find_ref(qs, what, form, at, af(c, ref_arg + 1, 0.f), random));
+}
+static int g_closest_actor(OskScriptCall *c, void *u) { return find_at(c, QS(u), FIND_ACTOR, 0, 0, 0); }
+static int g_random_actor(OskScriptCall *c, void *u) { return find_at(c, QS(u), FIND_ACTOR, 0, 1, 0); }
+static int g_closest_actor_ref(OskScriptCall *c, void *u) { return find_from(c, QS(u), FIND_ACTOR, 0, 0, 0); }
+static int g_random_actor_ref(OskScriptCall *c, void *u) { return find_from(c, QS(u), FIND_ACTOR, 0, 1, 0); }
+static int g_closest_type(OskScriptCall *c, void *u) { return find_at(c, QS(u), FIND_BASE, 1, 0, arg_of(QS(u), c, 0)); }
+static int g_random_type(OskScriptCall *c, void *u) { return find_at(c, QS(u), FIND_BASE, 1, 1, arg_of(QS(u), c, 0)); }
+static int g_closest_type_ref(OskScriptCall *c, void *u) { return find_from(c, QS(u), FIND_BASE, 1, 0, arg_of(QS(u), c, 0)); }
+static int g_random_type_ref(OskScriptCall *c, void *u) { return find_from(c, QS(u), FIND_BASE, 1, 1, arg_of(QS(u), c, 0)); }
+static int g_closest_list(OskScriptCall *c, void *u) { return find_at(c, QS(u), FIND_LIST, 1, 0, arg_of(QS(u), c, 0)); }
+static int g_random_list(OskScriptCall *c, void *u) { return find_at(c, QS(u), FIND_LIST, 1, 1, arg_of(QS(u), c, 0)); }
+static int g_closest_list_ref(OskScriptCall *c, void *u) { return find_from(c, QS(u), FIND_LIST, 1, 0, arg_of(QS(u), c, 0)); }
+static int g_random_list_ref(OskScriptCall *c, void *u) { return find_from(c, QS(u), FIND_LIST, 1, 1, arg_of(QS(u), c, 0)); }
+
+/* ---- actors ---- */
+static int a_cond(OskQuestSys *qs, u32 ref, u32 func) {
+    f32 v = 0.f;
+    return qs->wf.condition && qs->wf.condition(qs->wf.user, func, ref, 0, 0, &v) && v != 0.f;
+}
+static int a_sneaking(OskScriptCall *c, void *u) { return ret_b(c, a_cond(QS(u), self_of(QS(u), c), OSK_CF_IS_SNEAKING)); }
+static int a_hostile_to(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 a = self_of(qs, c), b = arg_of(qs, c, 0);
+    if (!a || !b) return ret_b(c, 0);
+    if (b == OSK_PLAYER_REF) return ret_b(c, osk_quest_actor_hostile(qs, a));
+    if (a == OSK_PLAYER_REF) return ret_b(c, osk_quest_actor_hostile(qs, b));
+    return ret_b(c, osk_quest_actors_hostile(qs, a, 0, b, 0) || osk_q_actor_relation(qs, a, b) == 1);
+}
+static int a_is_guard(OskScriptCall *c, void *u) { return ret_b(c, osk_q_faction_rank(QS(u), self_of(QS(u), c), 0x86EEEu) >= 0); }
+static u32 equipped_of_type(OskQuestSys *qs, u32 actor, u32 type) {
+    for (u32 i = 0; actor && i < qs->kv_cap; i++) {
+        u32 item = 0;
+        if (!qs->kv[i].kind || !osk_q_kv_slot_ab(&qs->kv[i], KV_EQUIP, actor, &item) || !item || !qs->kv[i].val) continue;
+        if (osk_q_form_type(qs, item) == type) return item;
+    }
+    return 0;
+}
+static int a_eq_weapon(OskScriptCall *c, void *u) { return ret_o(c, equipped_of_type(QS(u), self_of(QS(u), c), OSK_FOURCC('W', 'E', 'A', 'P'))); }
+static int a_eq_spell(OskScriptCall *c, void *u) { /* GetEquippedSpell(source 0 left, 1 right, 2 other, 3 instant) */
+    const u32 *k = osk_q_kv(QS(u), KV_EQSPELL, self_of(QS(u), c), (u32)ai(c, 0, 0) + 1u, 0);
+    return ret_o(c, k ? *k : 0);
+}
+static int a_equip_spell(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 a = self_of(qs, c), sp = arg_of(qs, c, 0);
+    u32 *k = a ? osk_q_kv(qs, KV_EQSPELL, a, (u32)ai(c, 1, 0) + 1u, 1) : NULL;
+    if (k) *k = sp;
+    return done(c);
+}
+static int a_unequip_spell(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 a = self_of(qs, c), sp = arg_of(qs, c, 0), src = (u32)ai(c, 1, 0) + 1u;
+    const u32 *k = a ? osk_q_kv(qs, KV_EQSPELL, a, src, 0) : NULL;
+    if (k && (!sp || *k == sp)) osk_q_kv_remove(qs, KV_EQSPELL, a, src);
+    return done(c);
+}
+static int a_set_race(OskScriptCall *c, void *u) { /* SetRace(race): None = back to its own; OnRaceSwitchComplete */
+    OskQuestSys *qs = QS(u);
+    const u32 a = self_of(qs, c), race = arg_of(qs, c, 0);
+    if (!a) return done(c);
+    if (race) {
+        u32 *k = osk_q_kv(qs, KV_RACE, a, 0, 1);
+        if (k) *k = race;
+    } else osk_q_kv_remove(qs, KV_RACE, a, 0);
+    const u32 name = osk_script_name(qs->vm, "onraceswitchcomplete");
+    if (name != OSK_SCR_NONE) osk_q_ref_event(qs, a, name, NULL, 0);
+    return done(c);
+}
+static int sc_action_done(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 sc = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0;
+    return ret_b(c, sc && osk_quest_scene_action_done(qs, sc, (u32)ai(c, 0, 0)));
+}
+static int fa_pay_bounty_ex(OskScriptCall *c, void *u) { /* PlayerPayCrimeGold(abRemoveStolenItems = true, abGoToJail = true) */
+    OskQuestSys *qs = QS(u);
+    const u32 f = self_of(qs, c);
+    fa_pay_bounty(c, u);
+    /* stolen items are not told apart from the rest here: abRemoveStolenItems takes nothing */
+    if (ab(c, 1, 1)) {
+        const OskRecFact *r = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, f) : NULL;
+        if (r) place_at(qs, OSK_PLAYER_REF, r->jail_marker);
+    }
+    return done(c);
+}
+/* ---- weather: what scripts forced (the sky itself is the game's) ---- */
+static int w_current(OskScriptCall *c, void *u) {
+    const u32 *k = osk_q_kv(QS(u), KV_GLOBAL_EXTRA, 0, WEATHER_KEY, 0);
+    return ret_o(c, k ? *k : 0);
+}
+static int w_note(OskScriptCall *c, void *u, int on) {
+    OskQuestSys *qs = QS(u);
+    const u32 w = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0;
+    if (on && w) {
+        u32 *k = osk_q_kv(qs, KV_GLOBAL_EXTRA, 0, WEATHER_KEY, 1);
+        if (k) *k = w;
+    } else if (!on) osk_q_kv_remove(qs, KV_GLOBAL_EXTRA, 0, WEATHER_KEY);
+    return OSK_SCRIPT_DONE;
+}
+static int w_classification(OskScriptCall *c, void *u) { (void)u; return ret_i(c, -1); } /* no WTHR data: none */
+static int n_tracked_on(OskScriptCall *c, void *u) { osk_q_tracked_register(QS(u), c->self, 1); return done(c); }
+static int n_tracked_off(OskScriptCall *c, void *u) { osk_q_tracked_register(QS(u), c->self, 0); return done(c); }
+
+static const struct { const char *cls, *fn; OskScriptNativeFn f; } kParity[] = {
+    {"Math", "DegreesToRadians", m_d2r}, {"Math", "RadiansToDegrees", m_r2d}, {"Math", "LeftShift", m_lsh},
+    {"Math", "RightShift", m_rsh}, {"Math", "LogicalAnd", m_and}, {"Math", "LogicalOr", m_or}, {"Math", "LogicalXor", m_xor},
+    {"Math", "LogicalNot", m_not},
+    {"ObjectReference", "GetAnimationVariableFloat", r_anim_get_f}, {"ObjectReference", "GetAnimationVariableInt", r_anim_get_i},
+    {"ObjectReference", "GetAnimationVariableBool", r_anim_get_b}, {"ObjectReference", "SetAnimationVariableFloat", r_anim_set},
+    {"ObjectReference", "SetAnimationVariableInt", r_anim_set}, {"ObjectReference", "SetAnimationVariableBool", r_anim_set},
+    {"ObjectReference", "WaitForAnimationEvent", anim_wait_ev},
+    {"Game", "FindClosestActor", g_closest_actor}, {"Game", "FindRandomActor", g_random_actor},
+    {"Game", "FindClosestActorFromRef", g_closest_actor_ref}, {"Game", "FindRandomActorFromRef", g_random_actor_ref},
+    {"Game", "FindClosestReferenceOfType", g_closest_type}, {"Game", "FindRandomReferenceOfType", g_random_type},
+    {"Game", "FindClosestReferenceOfTypeFromRef", g_closest_type_ref}, {"Game", "FindRandomReferenceOfTypeFromRef", g_random_type_ref},
+    {"Game", "FindClosestReferenceOfAnyTypeInList", g_closest_list}, {"Game", "FindRandomReferenceOfAnyTypeInList", g_random_list},
+    {"Game", "FindClosestReferenceOfAnyTypeInListFromRef", g_closest_list_ref},
+    {"Game", "FindRandomReferenceOfAnyTypeInListFromRef", g_random_list_ref},
+    {"Actor", "IsSneaking", a_sneaking}, {"Actor", "IsHostileToActor", a_hostile_to}, {"Actor", "IsGuard", a_is_guard},
+    {"Actor", "GetEquippedWeapon", a_eq_weapon}, {"Actor", "GetEquippedSpell", a_eq_spell}, {"Actor", "EquipSpell", a_equip_spell},
+    {"Actor", "UnequipSpell", a_unequip_spell}, {"Actor", "SetRace", a_set_race},
+    {"Scene", "IsActionComplete", sc_action_done}, {"Faction", "PlayerPayCrimeGold", fa_pay_bounty_ex},
+    {"Weather", "GetCurrentWeather", w_current}, {"Weather", "GetClassification", w_classification},
+    {"Form", "RegisterForTrackedStatsEvent", n_tracked_on}, {"Form", "UnregisterForTrackedStatsEvent", n_tracked_off},
+    {"Alias", "RegisterForTrackedStatsEvent", n_tracked_on}, {"Alias", "UnregisterForTrackedStatsEvent", n_tracked_off},
+    {"ActiveMagicEffect", "RegisterForTrackedStatsEvent", n_tracked_on},
+    {"ActiveMagicEffect", "UnregisterForTrackedStatsEvent", n_tracked_off},
+};
+/* Weather.ForceActive / SetActive / ReleaseOverride also remember the weather for GetCurrentWeather */
+void osk_q_weather_note(OskQuestSys *qs, OskScriptCall *c, int mode) { (void)w_note(c, qs, mode != 0); }
+void osk_q_more_step(OskQuestSys *qs, f32 dt) { anim_waiters_step(qs, dt); }
+
 void osk_q_more_natives(OskQuestSys *qs) {
     u32 bound = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kMore); i++)
         bound += osk_script_bind_native(qs->vm, kMore[i].cls, kMore[i].fn, kMore[i].f, qs) == OSK_OK;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kParity); i++)
+        bound += osk_script_bind_native(qs->vm, kParity[i].cls, kParity[i].fn, kParity[i].f, qs) == OSK_OK;
     OSK_LOGI("quest: %u more natives", bound);
 }

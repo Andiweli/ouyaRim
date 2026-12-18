@@ -540,6 +540,28 @@ int main() {
             while ((f32)frames * 512.f / 48000.f < t) { audio_step(1); frames++; }
         }
         CHECK(t > 5.95f + dc.voice_pad_seconds && t < 6.2f + dc.voice_pad_seconds);
+        // what the conversation layer remembers (lines heard, said lately) goes with the quest save (DLGS)
+        const u32 dsz = osk_dialogue_save(nullptr, nullptr, 0);
+        CHECK(dsz > 0);
+        std::vector<u8> da(dsz), db(dsz), dc2(dsz);
+        CHECK(osk_dialogue_save(nullptr, da.data(), dsz) == dsz);
+        CHECK(osk_dialogue_save(nullptr, da.data(), dsz - 1) == 0); // too small: nothing
+        CHECK(osk_dialogue_save(nullptr, da.data(), dsz) == dsz);
+        osk_dialogue_reset_memory();
+        osk_dialogue_save(nullptr, db.data(), dsz);
+        CHECK(da != db);
+        osk_dialogue_load(nullptr, da.data(), dsz);
+        osk_dialogue_save(nullptr, dc2.data(), dsz);
+        CHECK(da == dc2);
+        osk_quest_set_save_extra(qs, osk_dialogue_save, osk_dialogue_load, nullptr);
+        std::vector<u8> qb(1 << 20);
+        const u32 qn = osk_quest_save(qs, qb.data(), (u32)qb.size());
+        CHECK(qn > dsz);
+        osk_dialogue_reset_memory();
+        CHECK(osk_quest_load(qs, qb.data(), qn) == OSK_OK);
+        osk_dialogue_save(nullptr, dc2.data(), dsz);
+        CHECK(da == dc2);
+        osk_quest_set_save_extra(qs, nullptr, nullptr, nullptr);
         osk_dialogue_end();
         osk_dialogue_shutdown();
         osk_audio_shutdown();

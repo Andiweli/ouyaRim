@@ -21,3 +21,9 @@ osk_add_test(test_actor_ragdoll ${CMAKE_CURRENT_SOURCE_DIR}/actor_ragdoll_test.c
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_actor_ragdoll PRIVATE m)
 endif()
+# Issue #10: schedule condition / target hooks, multi-hop door routing, off-screen travel time (hand-built tables).
+osk_add_test(test_actor_sched ${CMAKE_CURRENT_SOURCE_DIR}/actor_sched_test.cpp ${OSK_ROOT}/engine/actor/schedule.c LIBS osk_core)
+# Racial stats for actors / the player (engine/chargen osk_chargen_race_stats) and the NAM9 slider table's shape.
+if(TARGET osk_chargen)
+  osk_add_test(test_actor_race_stats ${CMAKE_CURRENT_SOURCE_DIR}/actor_race_stats_test.cpp LIBS osk_chargen osk_asset osk_platform osk_core)
+endif()

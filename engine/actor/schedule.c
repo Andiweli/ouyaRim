@@ -35,25 +35,90 @@ const OskRecSchedEntry *osk_sched_entry(const OskSchedTables *t, const OskRecAct
     return (const OskRecSchedEntry *)osk_rec_list(t->asch, row->entries, 8) + i;
 }
 
-int osk_sched_pick(const OskSchedTables *t, const OskRecActorSched *row, f32 hour, int dow, u32 allow) {
+static OskSchedHooks s_hooks;
+static int s_hooks_on;
+
+void osk_sched_set_hooks(const OskSchedHooks *h) {
+    if (h) s_hooks = *h;
+    else memset(&s_hooks, 0, sizeof s_hooks);
+    s_hooks_on = s_hooks.cond || s_hooks.target;
+}
+const OskSchedHooks *osk_sched_hooks(void) { return s_hooks_on ? &s_hooks : 0; }
+void osk_sched_set_cond_fn(int (*fn)(void *user, u32 pack_form, u32 actor_ref), void *user) {
+    s_hooks.cond = fn;
+    if (fn || !s_hooks.target) s_hooks.user = user;
+    s_hooks_on = s_hooks.cond || s_hooks.target;
+}
+
+static int stay_proc(u8 pr) {
+    return pr == OSK_PROC_SANDBOX || pr == OSK_PROC_WANDER || pr == OSK_PROC_WAIT || pr == OSK_PROC_EAT ||
+           pr == OSK_PROC_SIT || pr == OSK_PROC_SLEEP || pr == OSK_PROC_IDLE_MARKER;
+}
+
+/* Destination of a package through the target hook (alias / procedure-tree locations). */
+static int hook_target(u32 pack, u32 ref, OskSchedLoc *loc, f32 pos[3]) {
+    if (!s_hooks.target || !ref) return 0;
+    OskSchedLoc l = {0, 0};
+    f32 p[3] = {0, 0, 0};
+    if (!s_hooks.target(s_hooks.user, pack, ref, &l, p)) return 0;
+    if (!l.world && !l.cell) return 0;
+    if (l.world) l.cell = 0;
+    if (loc) *loc = l;
+    if (pos) memcpy(pos, p, sizeof p);
+    return 1;
+}
+
+int osk_sched_pick_ref(const OskSchedTables *t, const OskRecActorSched *row, f32 hour, int dow, u32 allow, u32 ref) {
     if (!row || !t->pack || !t->asch) return -1;
     const OskRecSchedEntry *e = (const OskRecSchedEntry *)osk_rec_list(t->asch, row->entries, 8);
     for (u32 i = 0; i < row->entries.count; i++) {
         const OskRecPackage *p = osk_sched_package(t, e[i].package);
         if (!p) continue;
-        if (p->flags & OSK_PACKF_COND_STATIC_FALSE) continue;
-        if ((p->flags & OSK_PACKF_CONDITIONS) && !(allow & OSK_SCHED_ALLOW_CONDITIONAL)) continue;
-        if (p->flags & OSK_PACKF_ALIAS) continue;
         if (!osk_sched_window_active(p, hour, dow)) continue;
-        if (e[i].flags & OSK_SCHED_F_STAY) { /* no location: only "do it where you are" activities are runnable */
-            u8 pr = p->proc;
-            if (pr != OSK_PROC_SANDBOX && pr != OSK_PROC_WANDER && pr != OSK_PROC_WAIT && pr != OSK_PROC_EAT &&
-                pr != OSK_PROC_SIT && pr != OSK_PROC_SLEEP && pr != OSK_PROC_IDLE_MARKER)
-                continue; /* travel / carry / patrol whose destination lives in the procedure: not modelled */
+        const int cond_hook = s_hooks.cond && ref && (allow & OSK_SCHED_ALLOW_CONDITIONAL);
+        if (p->flags & (OSK_PACKF_CONDITIONS | OSK_PACKF_COND_STATIC_FALSE)) {
+            if (cond_hook) {
+                /* issue #10: the conditions are evaluated now (a quest stage set since game start makes a "static false"
+                 * one true); unknown = skipped */
+                if (s_hooks.cond(s_hooks.user, e[i].package, ref) != 1) continue;
+            } else {
+                if (p->flags & OSK_PACKF_COND_STATIC_FALSE) continue;
+                if (!(allow & OSK_SCHED_ALLOW_CONDITIONAL)) continue;
+            }
+        }
+        const int need_dest = (p->flags & OSK_PACKF_ALIAS) || ((e[i].flags & OSK_SCHED_F_STAY) && !stay_proc(p->proc));
+        if (need_dest) {
+            /* alias locations and travel / carry / patrol whose destination lives in the procedure: runnable when the
+             * target hook resolves them; an alias package that is a "do it here" activity runs where the actor is */
+            const int here = (e[i].flags & OSK_SCHED_F_STAY) && stay_proc(p->proc);
+            if (!here && !hook_target(e[i].package, ref, 0, 0)) continue;
         }
         return (int)i;
     }
     return -1;
+}
+
+int osk_sched_pick(const OskSchedTables *t, const OskRecActorSched *row, f32 hour, int dow, u32 allow) {
+    return osk_sched_pick_ref(t, row, hour, dow, allow, 0);
+}
+
+int osk_sched_entry_dest(const OskSchedTables *t, const OskRecActorSched *row, u32 i, u32 ref, OskSchedLoc *loc, f32 pos[3]) {
+    const OskRecSchedEntry *e = osk_sched_entry(t, row, i);
+    if (!e) return 0;
+    const OskRecPackage *p = osk_sched_package(t, e->package);
+    if (p && ((p->flags & OSK_PACKF_ALIAS) || ((e->flags & OSK_SCHED_F_STAY) && !stay_proc(p->proc))) &&
+        hook_target(e->package, ref, loc, pos))
+        return 1;
+    if (e->flags & OSK_SCHED_F_STAY) return 0;
+    *loc = osk_sched_entry_loc(e);
+    memcpy(pos, e->pos, 12);
+    return 1;
+}
+
+f32 osk_sched_travel_hours(f32 dist, u32 doors) {
+    if (dist < 0.f) dist = 0.f;
+    const f32 secs = dist / OSK_SCHED_WALK_SPEED + (f32)doors * OSK_SCHED_DOOR_SECONDS;
+    return secs * OSK_SCHED_TIMESCALE / 3600.f;
 }
 
 /* The location a door ref is in = where its partner leads. */
@@ -66,60 +131,112 @@ static int door_own_loc(const void *ador, const OskDoorLink *l, OskSchedLoc *out
     return 1;
 }
 
+/* Door rows of the 'ADOR' table. */
+static const OskDoorLink *door_rows(const void *ador, u32 *n) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)ador;
+    *n = h->count;
+    return (const OskDoorLink *)((const u8 *)ador + h->rows_offset);
+}
+static OskSchedLoc door_dest(const OskDoorLink *l) {
+    OskSchedLoc d = {l->dest_world_form_id, l->dest_world_form_id ? 0u : l->dest_cell_form_id};
+    return d;
+}
+/* Locations from which `to` is reachable through doors, by hop count (backwards search over the door links):
+ * lv[k] = locations with a door into a location of lv[k - 1] (lv[0] = {to}). Small fixed sets: routing is rare. */
+#define PRE_MAX 16
+typedef struct PreSet { OskSchedLoc l[PRE_MAX]; u32 n; } PreSet;
+static int pre_has(const PreSet *s, OskSchedLoc l) {
+    for (u32 i = 0; i < s->n; i++) if (osk_sched_loc_eq(s->l[i], l)) return 1;
+    return 0;
+}
+static void pre_levels(const void *ador, OskSchedLoc to, OskSchedLoc from, PreSet *lv, int levels) {
+    u32 n;
+    const OskDoorLink *rows = door_rows(ador, &n);
+    lv[0].n = 1;
+    lv[0].l[0] = to;
+    for (int k = 1; k < levels; k++) {
+        lv[k].n = 0;
+        for (u32 i = 0; i < n && lv[k].n < PRE_MAX; i++) {
+            const OskDoorLink *l = &rows[i];
+            if (l->flags & OSK_DOORLINK_DEST_UNRESOLVED || !pre_has(&lv[k - 1], door_dest(l))) continue;
+            OskSchedLoc own;
+            const OskDoorLink *partner;
+            if (!door_own_loc(ador, l, &own, &partner) || osk_sched_loc_eq(own, from)) continue;
+            int seen = 0;
+            for (int j = 0; j <= k && !seen; j++) seen = pre_has(&lv[j], own);
+            if (!seen) lv[k].l[lv[k].n++] = own;
+        }
+    }
+}
+
 u32 osk_sched_route(const OskSchedTables *t, OskSchedLoc from, const f32 pos[3], OskSchedLoc to, f32 approach[3],
                     OskSchedLoc *next, f32 exit_pos[3], f32 *exit_heading) {
     if (!t->ador || osk_sched_loc_eq(from, to)) return 0;
-    const OskRecTableHeader *h = (const OskRecTableHeader *)t->ador;
-    const u32 *keys = (const u32 *)((const u8 *)t->ador + h->keys_offset);
-    const OskDoorLink *rows = (const OskDoorLink *)((const u8 *)t->ador + h->rows_offset);
+    u32 n;
+    const OskDoorLink *rows = door_rows(t->ador, &n);
     const OskDoorLink *best = 0, *best_partner = 0;
     int best_rank = 0;
     f32 best_d2 = 0.f;
-    for (u32 i = 0; i < h->count; i++) {
-        const OskDoorLink *l = &rows[i];
-        if (l->flags & OSK_DOORLINK_DEST_UNRESOLVED) continue;
-        OskSchedLoc own;
-        const OskDoorLink *partner;
-        if (!door_own_loc(t->ador, l, &own, &partner) || !osk_sched_loc_eq(own, from)) continue;
-        OskSchedLoc dst = {l->dest_world_form_id, l->dest_world_form_id ? 0u : l->dest_cell_form_id};
-        int rank = osk_sched_loc_eq(dst, to) ? 2 : (from.cell && dst.world) ? 1 : 0;
-        if (!rank) continue;
-        f32 dx = partner->dest_pos[0] - (pos ? pos[0] : 0.f), dy = partner->dest_pos[1] - (pos ? pos[1] : 0.f);
-        f32 d2 = dx * dx + dy * dy;
-        if (!best || rank > best_rank || (rank == best_rank && d2 < best_d2)) {
-            best = l;
-            best_partner = partner;
-            best_rank = rank;
-            best_d2 = d2;
+    PreSet lv[3];
+    lv[1].n = lv[2].n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        /* pass 0: direct doors and the interior -> exterior fallback; pass 1 (only when nothing leads straight there):
+         * a door into a location from which `to` is reachable (issue #10: exterior -> interior A -> interior B) */
+        if (pass == 1) {
+            if (best_rank >= 4) break;
+            pre_levels(t->ador, to, from, lv, 3);
+            if (!lv[1].n) break;
         }
-        (void)keys;
+        for (u32 i = 0; i < n; i++) {
+            const OskDoorLink *l = &rows[i];
+            if (l->flags & OSK_DOORLINK_DEST_UNRESOLVED) continue;
+            OskSchedLoc own;
+            const OskDoorLink *partner;
+            if (!door_own_loc(t->ador, l, &own, &partner) || !osk_sched_loc_eq(own, from)) continue;
+            OskSchedLoc dst = door_dest(l);
+            int rank;
+            if (pass == 0) rank = osk_sched_loc_eq(dst, to) ? 4 : (from.cell && dst.world) ? 1 : 0;
+            else rank = pre_has(&lv[1], dst) ? 3 : pre_has(&lv[2], dst) ? 2 : 0;
+            if (!rank) continue;
+            f32 dx = partner->dest_pos[0] - (pos ? pos[0] : 0.f), dy = partner->dest_pos[1] - (pos ? pos[1] : 0.f);
+            f32 d2 = dx * dx + dy * dy;
+            if (!best || rank > best_rank || (rank == best_rank && d2 < best_d2)) {
+                best = l;
+                best_partner = partner;
+                best_rank = rank;
+                best_d2 = d2;
+            }
+        }
     }
     if (!best) return 0;
     memcpy(approach, best_partner->dest_pos, 12);
     memcpy(exit_pos, best->dest_pos, 12);
     if (exit_heading) *exit_heading = best->dest_rot[2];
-    next->world = best->dest_world_form_id;
-    next->cell = best->dest_world_form_id ? 0u : best->dest_cell_form_id;
+    *next = door_dest(best);
     return best->ref_form_id;
 }
 
-int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int dow, u32 allow, OskSchedLoc current,
-                       OskSchedVisibleFn visible, void *user) {
-    if (s->slot) return 0;
-    int i = osk_sched_pick(t, s->row, hour, dow, allow);
-    if (i < 0) return 0;
-    const OskRecSchedEntry *e = osk_sched_entry(t, s->row, (u32)i);
-    if (!e) return 0;
-    s->entry = (s16)i;
-    if (e->flags & OSK_SCHED_F_STAY) { s->flags &= (u8)~OSK_SIM_F_DEFERRED; return 0; }
-    OskSchedLoc dst = osk_sched_entry_loc(e);
-    f32 dx = e->pos[0] - s->pos[0], dy = e->pos[1] - s->pos[1];
-    f32 r = e->radius < 256.f ? e->radius : 256.f;
-    if (osk_sched_loc_eq(dst, s->loc) && dx * dx + dy * dy <= r * r) { s->flags &= (u8)~OSK_SIM_F_DEFERRED; return 0; }
-    /* Unloaded actors need no travel time in v1: they appear at the package location (a loaded actor walks to the
-     * door and goes through, see engine/actor). */
-    OskSchedLoc loc = dst;
-    f32 pos[3] = {e->pos[0], e->pos[1], e->pos[2]}, heading = s->heading;
+/* Road length from (loc, pos) to (to, to_pos) through door hops (straight lines between doors), and the hop count. */
+static f32 road_length(const OskSchedTables *t, OskSchedLoc loc, const f32 pos[3], OskSchedLoc to, const f32 to_pos[3], u32 *doors) {
+    f32 len = 0.f, at[3] = {pos[0], pos[1], pos[2]};
+    *doors = 0;
+    for (int hop = 0; hop < 4 && !osk_sched_loc_eq(loc, to); hop++) {
+        f32 ap[3], ex[3], eh = 0.f;
+        OskSchedLoc nx;
+        if (!osk_sched_route(t, loc, at, to, ap, &nx, ex, &eh)) break;
+        len += sqrtf((ap[0] - at[0]) * (ap[0] - at[0]) + (ap[1] - at[1]) * (ap[1] - at[1]));
+        (*doors)++;
+        loc = nx;
+        memcpy(at, ex, sizeof at);
+    }
+    len += sqrtf((to_pos[0] - at[0]) * (to_pos[0] - at[0]) + (to_pos[1] - at[1]) * (to_pos[1] - at[1]));
+    return len;
+}
+
+/* Arrive at (loc, pos): where the player is, at a visible spot, out of a door instead (or deferred). 1 = moved. */
+static int sim_arrive(const OskSchedTables *t, OskSimActor *s, OskSchedLoc loc, const f32 dpos[3], OskSchedLoc current,
+                      OskSchedVisibleFn visible, void *user) {
+    f32 pos[3] = {dpos[0], dpos[1], dpos[2]}, heading = s->heading;
     if (osk_sched_loc_eq(loc, current) && !osk_sched_loc_eq(s->loc, current) && visible && visible(user, pos)) {
         /* Arriving where the player is, at a visible spot: come out of a door of this location instead (the loaded
          * actor then walks to the package location); without a door, wait until the spot is out of view. */
@@ -144,6 +261,60 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
     s->loc = loc;
     memcpy(s->pos, pos, sizeof pos);
     s->heading = heading;
-    s->flags &= (u8)~OSK_SIM_F_DEFERRED;
+    s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
+    s->travel_left = 0.f;
     return 1;
+}
+
+int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int dow, u32 allow, OskSchedLoc current,
+                       OskSchedVisibleFn visible, void *user) {
+    if (s->slot) { s->last_hour = hour; return 0; }
+    const int timed = (allow & OSK_SCHED_TRAVEL_TIME) != 0;
+    f32 elapsed = 0.f;
+    int jump = 1;
+    if (timed && s->last_hour >= 0.f) {
+        elapsed = hour - s->last_hour;
+        while (elapsed < 0.f) elapsed += 24.f;
+        jump = elapsed > 2.f; /* waited / slept / loaded: everyone is where they should be */
+    }
+    if (timed) s->last_hour = hour;
+    int i = osk_sched_pick_ref(t, s->row, hour, dow, allow, s->ref);
+    if (i < 0) return 0;
+    OskSchedLoc dst;
+    f32 dpos[3];
+    s->entry = (s16)i;
+    if (!osk_sched_entry_dest(t, s->row, (u32)i, s->ref, &dst, dpos)) {
+        s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
+        s->travel_left = 0.f;
+        return 0;
+    }
+    const OskRecSchedEntry *e = osk_sched_entry(t, s->row, (u32)i);
+    f32 dx = dpos[0] - s->pos[0], dy = dpos[1] - s->pos[1];
+    f32 r = e && e->radius < 256.f ? e->radius : 256.f;
+    if (osk_sched_loc_eq(dst, s->loc) && dx * dx + dy * dy <= r * r) {
+        s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
+        s->travel_left = 0.f;
+        return 0;
+    }
+    if (!timed || jump) return sim_arrive(t, s, dst, dpos, current, visible, user);
+    /* issue #10: walking time instead of appearing at the package location at once */
+    if (!(s->flags & OSK_SIM_F_TRAVEL) || !osk_sched_loc_eq(s->to_loc, dst) || s->to_pos[0] != dpos[0] || s->to_pos[1] != dpos[1]) {
+        u32 doors = 0;
+        f32 len = road_length(t, s->loc, s->pos, dst, dpos, &doors);
+        s->flags |= OSK_SIM_F_TRAVEL;
+        s->travel_len = s->travel_left = osk_sched_travel_hours(len, doors);
+        memcpy(s->from, s->pos, sizeof s->from);
+        s->to_loc = dst;
+        memcpy(s->to_pos, dpos, sizeof s->to_pos);
+    }
+    s->travel_left -= elapsed;
+    if (s->travel_left > 0.f) {
+        if (osk_sched_loc_eq(dst, s->loc) && s->travel_len > 0.f) { /* on the road in its own location */
+            const f32 k = 1.f - s->travel_left / s->travel_len;
+            for (int c = 0; c < 3; c++) s->pos[c] = s->from[c] + (dpos[c] - s->from[c]) * k;
+            if (dx != 0.f || dy != 0.f) s->heading = atan2f(dx, dy);
+        }
+        return 0;
+    }
+    return sim_arrive(t, s, dst, dpos, current, visible, user);
 }

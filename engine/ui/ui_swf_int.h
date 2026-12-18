@@ -77,8 +77,10 @@ void ui_swf_save_info(SwfVal entry, int slot);
 void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
 /* ui_inventory.c */
 void ui_inv_activate_stack(u32 idx);          /* equip / use / read */
+void ui_inv_activate_stack_hand(u32 idx, int hand); /* hand 0 right, 1 left */
 void ui_inv_drop_stack(u32 idx, s32 count);
 OskInventory *ui_inv_container(const char **name); /* the open container */
+int ui_inv_container_owned(void);             /* 1 = taking from open container is stealing */
 const OskUiBarter *ui_inv_barter(void);
 s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price); /* pays too; price for all of it */
 s32 ui_inv_move(int take, u32 idx, s32 count); /* take from / put into it; count 0 = the whole stack */

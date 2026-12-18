@@ -15,6 +15,9 @@
 
 struct OskEnvState;
 
+/* Footstep armor weight categories (bare / light / heavy armor). */
+enum { OSK_FOOT_BARE = 0, OSK_FOOT_LIGHT = 1, OSK_FOOT_HEAVY = 2 };
+
 typedef struct OskSoundscapeInput {
     const char *data_root;            /* first call only: directory holding soundscape.osk ("" = cwd) */
     f32 dt;                           /* real seconds since the previous call */
@@ -28,7 +31,8 @@ typedef struct OskSoundscapeInput {
     u8 player_active;                 /* 0 = no player (free camera): no footsteps */
     u8 grounded, sneaking, sprinting;
     u8 in_combat;
-    u8 pad[3];
+    u8 armor_weight;                  /* OSK_FOOT_BARE / LIGHT / HEAVY */
+    u8 pad[2];
     u32 ground_material;              /* SkyrimHavokMaterial CRC under the feet, 0 = default (dirt) */
 } OskSoundscapeInput;
 
@@ -72,5 +76,8 @@ u32 osk_soundscape_cell_location(u32 world, s32 gx, s32 gy, u32 interior_cell);
 /* Havok material CRC of triangle `tri` of one OSKH part (osk/collision.h OskColShapeExt), 0 if the part
  * has no extension. For the game's ground probe once it reports the hit part and triangle. */
 u32 osk_soundscape_colshape_material(const void *part, u32 part_size, u32 tri);
+
+/* Editor ID of armor foley footstep descriptor for armor_weight (OSK_FOOT_*) and gait (0 walk, 1 run, 2 sneak), NULL if bare. */
+const char *osk_soundscape_armor_footstep_name(u8 armor_weight, int gait);
 
 #endif

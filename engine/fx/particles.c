@@ -50,7 +50,7 @@ typedef struct Cand {
 } Cand;
 #define FX_CELL 0xFFFFFFFEu /* Cand.cell_id of gameplay effects */
 
-enum { TRAIL = 32, TRAIL_PARTS = 32, TRAIL_SLOTS = 2, TRAIL_TILES = 1024 };
+enum { TRAIL = 32, TRAIL_PARTS = 32, TRAIL_SLOTS = 4, TRAIL_TILES = 1024 };
 #define TRAIL_STEP (1.f / 15.f)
 
 typedef struct Slot {
@@ -73,8 +73,9 @@ typedef struct Slot {
     u8 fx;             /* issue #4: a gameplay effect's emitter: its own fill share (FX_BUDGET), never thinned */
     Particle *pt;
     Inst *inst;
-    f32 (*trail)[TRAIL][3]; /* strips in a menu: each particle's way, newest first */
+    f32 (*trail)[TRAIL][3]; /* strips (gameplay & menu): each particle's way, newest first */
     f32 trail_t;
+    s8 trail_idx; /* 0..TRAIL_SLOTS-1 when owning a trail slot, -1 none */
 } Slot;
 
 typedef struct MatMesh {
@@ -109,7 +110,7 @@ typedef struct State {
     OskParticlesStats st;
     u64 menu_key; /* the menu's: the model shown */
     f32 (*trail)[TRAIL][3];
-    u32 trails;
+    u32 trail_used; /* bitmask of allocated trail slots (recycled in free_slot) */
     f32 menu_alpha;
     f32 right[3], up[3]; /* the camera's */
 } State;
@@ -245,12 +246,14 @@ OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload,
     P.pool = (Particle *)malloc((size_t)np * sizeof(Particle));
     P.ipool = (Inst *)malloc((size_t)np * sizeof(Inst));
     P.mm = (MatMesh *)calloc(P.h->material_count ? P.h->material_count : 1, sizeof(MatMesh));
-    if (!P.cand || !P.slot || !P.pool || !P.ipool || !P.mm) {
+    P.trail = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail);
+    if (!P.cand || !P.slot || !P.pool || !P.ipool || !P.mm || !P.trail) {
         osk_particles_shutdown();
         return OSK_ERR_NOMEM;
     }
     for (u32 i = 0; i < ne; i++) {
         P.slot[i].cand = -1;
+        P.slot[i].trail_idx = -1;
         P.slot[i].pt = P.pool + (size_t)i * P.cfg.max_per_emitter;
         P.slot[i].inst = P.ipool + (size_t)i * P.cfg.max_per_emitter;
     }
@@ -310,6 +313,10 @@ void osk_particles_set_config(const OskParticlesConfig *c) {
 /* ---------------------------------------------------------------- candidates */
 static void free_slot(Slot *s) {
     if (s->cand >= 0 && (u32)s->cand < P.ncand && P.cand[s->cand].slots) P.cand[s->cand].slots--;
+    if (s->trail_idx >= 0 && s->trail_idx < TRAIL_SLOTS) P.trail_used &= ~(1u << s->trail_idx);
+    s->trail = NULL;
+    s->trail_idx = -1;
+    s->inst = P.ipool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
     P.live -= s->n;
     s->cand = -1;
     s->n = s->ninst = 0;
@@ -371,8 +378,15 @@ static void activate(u32 ci, u32 rng_seed) {
         Slot *s = NULL;
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand < 0) { s = &P.slot[i]; break; }
+        if (!s && k->fx) { /* gameplay/spell FX evicts the farthest ambient emitter instead of dropping */
+            f32 best_d = -1.f;
+            for (u32 i = 0; i < P.cfg.max_emitters; i++)
+                if (!P.slot[i].fx && P.slot[i].dist > best_d) best_d = P.slot[i].dist, s = &P.slot[i];
+            if (s) { free_slot(s); P.rescan = 1; }
+        }
         if (!s) break;
         memset(s, 0, sizeof *s);
+        s->trail_idx = -1;
         s->pt = P.pool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
         s->inst = P.ipool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
         s->cand = (s32)ci;
@@ -392,9 +406,16 @@ static void activate(u32 ci, u32 rng_seed) {
         u32 cap = e->max_particles ? e->max_particles : P.cfg.max_per_emitter;
         if (cap > P.cfg.max_per_emitter) cap = P.cfg.max_per_emitter;
         if (cap < 4) cap = 4;
-        if ((e->flags & OSK_PSYS_F_STRIP) && P.trail && P.trails < TRAIL_SLOTS) {
-            s->trail = P.trail + TRAIL_PARTS * P.trails++;
-            if (cap > TRAIL_PARTS) cap = TRAIL_PARTS;
+        if ((e->flags & OSK_PSYS_F_STRIP) && P.trail) {
+            for (int ts = 0; ts < TRAIL_SLOTS; ts++) {
+                if (!(P.trail_used & (1u << ts))) {
+                    P.trail_used |= (1u << ts);
+                    s->trail_idx = (s8)ts;
+                    s->trail = P.trail + TRAIL_PARTS * (u32)ts;
+                    if (cap > TRAIL_PARTS) cap = TRAIL_PARTS;
+                    break;
+                }
+            }
         }
         s->cap = cap;
         /* density cap: steady state rate x life <= 90 % of the slab (fewer, not missing, particles) */
@@ -716,9 +737,9 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     const f32 drag = e->drag > 0.f ? (e->drag < 0.99f ? powf(1.f - e->drag, 30.f * dt) : 0.f) : 1.f;
     const int sph = (e->flags & OSK_PSYS_F_SPHERICAL_GRAVITY) && e->gravity_sph != 0.f;
     const f32 turb = e->turbulence * s->scale;
-    /* a fire the player stands at is not cut down; a gameplay effect in the first-person hand (40 units from the eye) keeps
-     * the plain cap (issue #4) */
-    const f32 cap_px = s->additive && !s->fx ? 2.f * P.cfg.max_px : P.cfg.max_px;
+    /* a fire the player stands at is not cut down; a gameplay effect in the first-person hand (40 units from the eye) gets
+     * a generous cap so billowing spell streams (Flames, Frostbite) stay rich without filling the whole screen */
+    const f32 cap_px = s->additive && !s->fx ? 2.f * P.cfg.max_px : (s->fx ? 1.45f * P.cfg.max_px : P.cfg.max_px);
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
     const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
     u32 ni = 0, seen = 0;
@@ -729,7 +750,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     if (s->trail) {
         s->trail_t += dt;
         if ((step = s->trail_t >= TRAIL_STEP)) s->trail_t = fmodf(s->trail_t, TRAIL_STEP);
-        if (build && !(s->inst = (Inst *)osk_frame_alloc(TRAIL_TILES * sizeof(Inst), 16))) build = 0, s->ninst = 0;
+        if (build && MENU && !(s->inst = (Inst *)osk_frame_alloc(TRAIL_TILES * sizeof(Inst), 16))) build = 0, s->ninst = 0;
+        else if (build && !s->inst) build = 0, s->ninst = 0;
     }
     for (u32 i = 0; i < s->n;) {
         Particle *q = &s->pt[i];
@@ -935,7 +957,7 @@ typedef struct Batch {
  * game draws them whole, and a breath sprite near the camera alone is ~35k px (m3's ambient budget is 11.5k). ~120k px is
  * m1.s whole budget (~0.7-1.6 ms PREDICTED, BENCHMARK_RESULTS T-PARTICLES); 200k lets a spell in the hand and a breath show
  * together (their sprites keep the plain 96 px cap); beyond it they shrink, never thin out. */
-#define FX_BUDGET 200000.f
+#define FX_BUDGET 350000.f
 
 static int slot_key_cmp(const void *a, const void *b) {
     const Slot *x = &P.slot[*(const u32 *)a], *y = &P.slot[*(const u32 *)b];
@@ -1109,6 +1131,8 @@ void osk_particles_fx_move(OskFxId id, const f32 world[12]) {
     if (ci >= 0) {
         Cand *k = &P.cand[ci];
         memcpy(k->world, world, sizeof k->world);
+        f32 sc = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]);
+        if (sc > 1e-4f) k->scale = sc;
         const OskPsysSet *set = &P.sets[k->set];
         m34_point(world, set->sphere, k->center);
         for (u32 i = 0; i < P.cfg.max_emitters; i++) {
@@ -1116,6 +1140,7 @@ void osk_particles_fx_move(OskFxId id, const f32 world[12]) {
             if (s->cand != ci) continue;
             const OskPsysEmitter *e = &P.em[s->emitter];
             memcpy(s->W, world, sizeof s->W);
+            if (sc > 1e-4f) s->scale = sc;
             m34_mul(s->E, s->W, e->xform);
             if (!(e->flags & OSK_PSYS_F_GRAVITY_WORLD)) {
                 m34_dir(s->W, e->gravity, s->grav);
@@ -1182,10 +1207,16 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         list[n++] = i;
     }
     P.st.active = n;
-    /* nearest first for the allowance */
+    /* gameplay/spell FX first, then nearest ambient emitters, for the birth allowance */
     for (u32 i = 1; i < n; i++) { /* insertion sort (n <= max_emitters) */
         u32 x = list[i], j = i;
-        while (j && P.slot[list[j - 1]].dist > P.slot[x].dist) { list[j] = list[j - 1]; j--; }
+        const Slot *sx = &P.slot[x];
+        while (j) {
+            const Slot *sp = &P.slot[list[j - 1]];
+            if (sp->fx > sx->fx || (sp->fx == sx->fx && sp->dist <= sx->dist)) break;
+            list[j] = list[j - 1];
+            j--;
+        }
         list[j] = x;
     }
     u32 live = 0;
@@ -1193,13 +1224,24 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     u32 room = P.cfg.max_particles > live ? P.cfg.max_particles - live : 0;
     for (u32 i = 0; i < n; i++) {
         Slot *s = &P.slot[list[i]];
-        u32 a = s->cap - s->n;
+        const OskPsysEmitter *e = &P.em[s->emitter];
+        u32 cap_left = s->cap > s->n ? s->cap - s->n : 0u;
+        /* Reserve only what this emitter can realistically birth this frame (plus small slack) so ambient emitters
+         * holding 64-slot capacities do not falsely exhaust `room` and starve spell FX with allow = 0. */
+        u32 want = (u32)(e->birth_rate * s->rate_scale * dt * 2.f) + 4u;
+        if (want > cap_left) want = cap_left;
+        u32 a = want;
         if (a > room) a = room, osk_fid_note("budget", "particles.pool_full"); /* the game has no shared cap */
         s->allow = a;
         room -= a;
     }
     memcpy(P.right, v->view, sizeof P.right);
     memcpy(P.up, v->view + 4, sizeof P.up);
+    /* Pre-allocate ribbon instance slabs on the main thread before parallel simulation (thread-safe!). */
+    for (u32 i = 0; i < n; i++) {
+        Slot *s = &P.slot[list[i]];
+        if (s->trail) s->inst = (Inst *)osk_frame_alloc(TRAIL_TILES * sizeof(Inst), 16);
+    }
     SimCtx ctx;
     ctx.list = list;
     ctx.dt = dt;
@@ -1378,7 +1420,6 @@ OskResult osk_particles_menu_init(const void *payload, u32 size) {
     c.par_min = 0;
     s_p = &s_state[1];
     const OskResult r = osk_particles_init(&c, payload, size);
-    if (r == OSK_OK) P.trail = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail);
     s_p = s_state;
     return r;
 }
@@ -1396,7 +1437,7 @@ u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand >= 0) free_slot(&P.slot[i]);
         P.menu_key = mesh_key;
-        P.ncand = P.trails = 0;
+        P.ncand = P.trail_used = 0;
         for (u32 i = 0; mesh_key && i < P.h->set_count; i++) {
             if (P.sets[i].mesh_key != mesh_key) continue;
             Cand *k = &P.cand[0];

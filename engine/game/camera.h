@@ -26,12 +26,21 @@ typedef struct OskCamera {
     f32 smooth_z;      /* smoothed feet height */
     u8 has_smooth;
     u8 depth_zero_to_one;
+    u8 vanity_active;      /* 1 while idle vanity orbit camera is active */
+    u8 vanity_saved_mode;  /* OskCameraMode saved before entering vanity orbit */
+    f32 fov_mult;          /* FOV multiplier (0 => 1.0; e.g. Eagle Eye zoom 0.55) */
+    f32 idle_t;            /* seconds elapsed without player input */
+    f32 vanity_yaw;        /* orbit yaw offset (radians) while vanity_active != 0 */
 } OskCamera;
 
 void osk_camera_init(OskCamera *c, const OskGameSettings *s, f32 yaw);
 /* Right-stick look + zoom + view toggle. Call before osk_player_update and copy c->yaw into
  * player->view_yaw (not while in free mode). */
 void osk_camera_look(OskCamera *c, const OskInput *input, f32 dt);
+/* Advances idle timer and enters/exits Skyrim LE vanity orbit camera mode. */
+void osk_camera_vanity_tick(OskCamera *c, const OskInput *input, f32 dt);
+/* Cancel idle timer / vanity orbit (cutscenes, dialogue, race menu, free-cam overrides). */
+void osk_camera_vanity_reset(OskCamera *c, int restore_mode);
 /* Place the camera relative to the player. world may be NULL (no collision). */
 void osk_camera_update(OskCamera *c, const OskPlayer *player, const OskCollisionWorld *w, f32 dt);
 /* Free-fly debug camera movement (mode == OSK_CAMERA_FREE). */

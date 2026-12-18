@@ -1,17 +1,24 @@
 /* Picking a lock: Skyrim's lockpicking movie over the 3D lock (ui_model.c). The pick stands at an angle, somewhere is the
  * sweet spot; the nearer to it, the further the lock turns. Forcing it further wears the pick out. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "game/skills.h"
 #include "inventory/inventory.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_model.h"
 #include "ui/ui_swf_int.h"
 
 #define W ui_swf
 #define LOCKPICK 0x0000000Au
+#define SKELETON_KEY 0x0003A070u
+#define PERK_QUICK_HANDS 0x00058206u
+#define PERK_WAX_KEY 0x00107830u
+#define PERK_LOCKSMITH 0x00058208u
+#define PERK_UNBREAKABLE 0x00058209u
 #define PICK_RANGE 90.f    /* degrees to each side */
 #define PICK_SPEED 90.f    /* degrees a second, the stick all the way */
 #define LOCK_TURN 0.6f     /* seconds to turn it open */
@@ -26,7 +33,7 @@ static const struct { const char *name; f32 sweet, partial, breaks; } k_level[5]
 static const u32 k_perk[5] = {0xF392A, 0xBE125, 0xC3680, 0xC3681, 0xC3682};
 
 static struct {
-    u32 ref, level;
+    u32 ref, level, key;
     int diff;
     f32 angle, spot, sweet, partial, breaks; /* the pick; where it opens, how wide, how wide around that; seconds it lasts */
     f32 turn, health, t, broken;             /* 0..1 of the way round; 1 = new; since it was put in; since it broke (0 = whole) */
@@ -34,6 +41,10 @@ static struct {
     int held, warned;
 } V;
 
+static int has_perk(u32 p) { return W.ctx && W.ctx->has_perk ? W.ctx->has_perk(p) : 0; }
+static int unbreakable(void) {
+    return has_perk(PERK_UNBREAKABLE) || osk_inv_count(osk_inv_player(), SKELETON_KEY) > 0;
+}
 static int lives(void) { return osk_inv_count(osk_inv_player(), LOCKPICK); }
 static void info(void) {
     const int k = OSK_AV_LOCKPICKING - OSK_AV_FIRST_SKILL;
@@ -45,21 +56,43 @@ static void info(void) {
 }
 static void new_pick(void) {
     V.health = 1;
-    V.t = V.turn = V.broken = V.angle = 0;
+    V.t = V.turn = V.broken = 0;
+    if (has_perk(PERK_LOCKSMITH)) {
+        /* Locksmith: pick starts close to the opening sweet spot */
+        const f32 jitter = V.sweet * 0.5f + V.partial * 0.2f;
+        const f32 off = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * jitter;
+        V.angle = V.spot + off;
+        if (V.angle < -PICK_RANGE) V.angle = -PICK_RANGE;
+        if (V.angle > PICK_RANGE) V.angle = PICK_RANGE;
+    } else {
+        V.angle = 0;
+    }
 }
 static void lock_open(void) {
     ui_swf_sound("UILockpickingEnter");
     const int k = OSK_AV_LOCKPICKING - OSK_AV_FIRST_SKILL;
-    const f32 skill = W.ctx->skills ? osk_skills_value(W.ctx->skills, k) : 15.f;
+    OskInvEnchBonuses eb;
+    osk_inv_total_bonuses(&eb);
+    const f32 base_skill = W.ctx->skills ? osk_skills_value(W.ctx->skills, k) : 15.f;
+    const f32 skill = base_skill * (1.f + eb.fortify_lockpicking * 0.01f);
     SwfVal plat[2] = {swf_num(3), swf_bool(0)};
     swfm_call("LockpickingMenu_mc.InitExtensions", 0, NULL);
     swfm_call("LockpickingMenu_mc.SetPlatform", 2, plat);
-    V.diff = V.level > 75 ? 4 : V.level > 50 ? 3 : V.level > 25 ? 2 : V.level > 1 ? 1 : 0;
-    const f32 easier = W.ctx->has_perk && W.ctx->has_perk(k_perk[V.diff]) ? 2.f : 1.f;
+    /* Skyrim LE lock thresholds: Novice <= 24, Apprentice 25..49, Adept 50..74, Expert 75..99, Master >= 100 */
+    V.diff = V.level >= 100 ? 4 : V.level >= 75 ? 3 : V.level >= 50 ? 2 : V.level >= 25 ? 1 : 0;
+    const f32 easier = has_perk(k_perk[V.diff]) ? 2.f : 1.f;
     V.sweet = k_level[V.diff].sweet * (0.82f + 0.006f * skill) * easier;
     V.partial = k_level[V.diff].partial * (0.775f + 0.015f * skill);
     V.breaks = k_level[V.diff].breaks;
     V.spot = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * (PICK_RANGE - V.sweet * 0.5f);
+    if (!V.key) {
+        OskRecLock ulck;
+        if (W.ctx && W.ctx->lock_has_key && W.ctx->lock_has_key(V.ref, &V.key)) {
+        } else if (ui_row("ULCK", V.ref, &ulck, sizeof ulck)) {
+            V.key = ulck.key;
+        }
+    }
+    if (W.ctx && W.ctx->lock_quick_hands) W.ctx->lock_quick_hands(V.ref, has_perk(PERK_QUICK_HANDS));
     V.open = 0;
     V.held = 0;
     new_pick();
@@ -76,6 +109,15 @@ static void lock_tick(f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (V.open > 0) {
         if ((V.open += dt) < OPEN_WAIT) return;
+        if (V.key && has_perk(PERK_WAX_KEY) && osk_inv_count(osk_inv_player(), V.key) <= 0) {
+            OskItemInfo kit;
+            osk_inv_add(osk_inv_player(), V.key, 1, 0);
+            if (osk_items_get(V.key, &kit)) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "%s added (Wax Key)", kit.name);
+                osk_ui_notice(msg);
+            }
+        }
         if (W.ctx->picked) W.ctx->picked(V.ref);
         swfm_go(OSK_UI_NONE);
         return;
@@ -107,10 +149,10 @@ static void lock_tick(f32 dt) {
         }
         if (V.turn >= max) {
             V.turn = max;
-            V.health -= dt / V.breaks;
+            if (!unbreakable()) V.health -= dt / V.breaks;
             if (V.held == 1) ui_swf_sound("UILockpickingCylinderStop"), V.held = 2;
         }
-        if (V.health <= 0) {
+        if (V.health <= 0 && !unbreakable()) {
             V.broken = 0.001f;
             V.turn = 0;
             V.held = 0;
@@ -145,10 +187,14 @@ void osk_ui_lock_pose(OskUiLockPose *p) {
     p->broken = V.broken / BREAKS;
     p->strain = V.held == 2 ? 1.f - V.health : 0;
 }
-void osk_ui_open_lock(u32 ref, u32 level) {
+void osk_ui_open_lock_ex(u32 ref, u32 level, u32 key_form) {
     memset(&V, 0, sizeof V);
     V.ref = ref;
     V.level = level;
+    V.key = key_form;
     V.health = 1;
     osk_ui_open(OSK_UI_LOCK);
+}
+void osk_ui_open_lock(u32 ref, u32 level) {
+    osk_ui_open_lock_ex(ref, level, 0);
 }

@@ -241,16 +241,17 @@ void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]) 
 }
 
 static f32 lies_at(const Cand *k, f32 c[3]);
-static f32 lies_x(const Cand *k) { return k->moved >= 0 && M.mv[k->moved].off ? M.mv[k->moved].world[3] : k->c[0]; }
 
 /* The loose things about the player, sorted along x (a walker looks only at those across from it). */
 static void gather_near(const f32 p[3]) {
     M.nnear = 0, M.near_rmax = 0.f;
     for (u32 i = 0; i < M.ncand && M.nnear < NEAR_MAX; i++) {
         const Cand *k = &M.cand[i];
-        const f32 dx = k->c[0] - p[0], dy = k->c[1] - p[1], dz = k->c[2] - p[2], r = NEAR_RADIUS + k->r;
+        f32 cur[3];
+        lies_at(k, cur);
+        const f32 dx = cur[0] - p[0], dy = cur[1] - p[1], dz = cur[2] - p[2], r = NEAR_RADIUS + k->r;
         if (dx * dx + dy * dy + dz * dz >= r * r) continue;
-        const f32 x = lies_x(k);
+        const f32 x = cur[0];
         u32 j = M.nnear++;
         for (; j > 0 && M.near_x[j - 1] > x; j--) M.near[j] = M.near[j - 1], M.near_x[j] = M.near_x[j - 1];
         M.near[j] = i, M.near_x[j] = x;
@@ -381,7 +382,7 @@ static f32 lies_at(const Cand *k, f32 c[3]) {
     return k->r;
 }
 
-/* Native Skyrim LE fGameplayImpulse* layer multipliers (TESV.exe 0x00588260 & Skyrim.esm GMSTs):
+/* Native Skyrim LE fGameplayImpulse* layer multipliers (Skyrim.esm GMSTs):
  * fGameplayImpulseMinMass = 5.0, MultClutter = 1.0, MultDebrisLarge = 1.0, MultProp = 0.1, MultTrap = 0.15. */
 static f32 gameplay_impulse_scale(const OskPhysBody *def) {
     const f32 mass = def->mass > 5.f ? def->mass : 5.f;

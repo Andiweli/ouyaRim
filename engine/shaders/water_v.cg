@@ -28,7 +28,7 @@ void main(float4 aPos, half4 aColor,
     float t = uFrame[OSK_F_WIND].w;
     vUV0 = abs_xy * uMat[OSK_M_UV].x + uMat[OSK_M_EXTRA0].xy * t;
     vUV1 = abs_xy * uMat[OSK_M_UV].y + uMat[OSK_M_EXTRA0].zw * t;
-    float dist = length(wp);
+    float dist = max(length(wp), 1e-4); /* a vertex at the camera: no 0 / 0 in the elevation below */
     vEye = (half3)(wp * (-1.0 / 4096.0)); /* not normalised: the planes' quads are large (and half floats end at 65504) */
     vFog = osk_fog(cpos);
     float d = (float)aColor.a;

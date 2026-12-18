@@ -238,31 +238,58 @@ static OskGameVoice *lookup(OskVoice h, u32 *slot)
     return &a->game[i];
 }
 
-/* Final volume and pan of a voice from its settings and the listener. */
-static void voice_mix(OskAudio *a, const OskGameVoice *g, f32 *volume, f32 *pan)
+/* Final volume, pan and occlusion low-pass of a voice from its settings and the listener. */
+static void voice_mix(OskAudio *a, const OskGameVoice *g, f32 *volume, f32 *pan, f32 *lpf)
 {
     f32 v = g->volume * a->master * a->category_volume[g->category];
     *pan = g->pan;
+    *lpf = 1.0f;
     if (g->positional) {
         f32 att;
         osk_audio_spatialize(&a->listener, g->pos, &g->atten, &att, pan);
         v *= att;
+        if (a->occ_fn && v > 0.0f) {
+            f32 occ = a->occ_fn(a->occ_user, a->listener.pos, g->pos);
+            if (occ > 0.0f) {
+                v *= osk_audio_occlusion_gain(occ);
+                *lpf = osk_audio_occlusion_lpf(occ);
+            }
+        }
     }
     *volume = v;
+}
+
+static f32 effective_pitch(const OskAudio *a, const OskGameVoice *g)
+{
+    f32 p = g->pitch;
+    if (g->positional) {
+        const int moving = (g->vel[0] != 0.0f || g->vel[1] != 0.0f || g->vel[2] != 0.0f ||
+                            a->listener_vel[0] != 0.0f || a->listener_vel[1] != 0.0f || a->listener_vel[2] != 0.0f);
+        if (moving)
+            p *= osk_audio_doppler_pitch(a->listener.pos, a->listener_vel, g->pos, g->vel, 1.0f);
+    }
+    return p;
 }
 
 static void send_gain(OskAudio *a, u32 slot)
 {
     OskGameVoice *g = &a->game[slot];
-    f32 v, pan;
-    voice_mix(a, g, &v, &pan);
-    if (fabsf(v - g->sent_volume) < 1.0f / 512.0f && fabsf(pan - g->sent_pan) < 1.0f / 128.0f &&
-        !(v == 0.0f && g->sent_volume != 0.0f))
-        return;
-    OskCmd c = { .type = CMD_GAIN, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = v, .b = pan };
-    if (push(a, &c)) {
-        g->sent_volume = v;
-        g->sent_pan = pan;
+    f32 v, pan, lpf;
+    voice_mix(a, g, &v, &pan, &lpf);
+    if (fabsf(v - g->sent_volume) >= 1.0f / 512.0f || fabsf(pan - g->sent_pan) >= 1.0f / 128.0f ||
+        fabsf(lpf - g->sent_lpf) >= 1.0f / 64.0f || (v == 0.0f && g->sent_volume != 0.0f)) {
+        OskCmd c = { .type = CMD_GAIN, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = v, .b = pan, .c = lpf };
+        if (push(a, &c)) {
+            g->sent_volume = v;
+            g->sent_pan = pan;
+            g->sent_lpf = lpf;
+        }
+    }
+    f32 ep = effective_pitch(a, g);
+    if (fabsf(ep - g->sent_pitch) >= 1.0f / 256.0f) {
+        OskCmd cp = { .type = CMD_PITCH, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = ep };
+        if (push(a, &cp))
+            g->sent_pitch = ep;
     }
 }
 
@@ -323,8 +350,8 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     g.pitch = p.pitch;
     memcpy(g.pos, p.pos, sizeof g.pos);
     g.atten = p.atten;
-    f32 volume, pan;
-    voice_mix(a, &g, &volume, &pan);
+    f32 volume, pan, lpf;
+    voice_mix(a, &g, &volume, &pan, &lpf);
     /* out of earshot: distance and the sound's own level only. The player's volume settings (mute.txt, a category
      * at 0) must not change what plays: voices time scene lines and lip sync, silent or not. */
     f32 heard = g.volume;
@@ -381,11 +408,17 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     g.gen = gen ? gen : 1;
     g.sent_volume = volume;
     g.sent_pan = pan;
+    g.sent_lpf = lpf;
+    g.sent_pitch = effective_pitch(a, &g);
     a->game[slot] = g;
     OskCmd c = { .type = CMD_START, .slot = (u8)slot, .category = p.category, .loop = p.loop, .gen = g.gen,
                  .cache = (s16)cache_slot, .stream = (s16)stream_slot,
-                 .a = volume, .b = pan, .c = p.pitch, .d = p.fade_in };
+                 .a = volume, .b = pan, .c = g.sent_pitch, .d = p.fade_in };
     push(a, &c); /* space was checked above; this thread is the only producer */
+    if (lpf < 0.999f) {
+        OskCmd cg = { .type = CMD_GAIN, .slot = (u8)slot, .gen = g.gen, .cache = -1, .stream = -1, .a = volume, .b = pan, .c = lpf };
+        push(a, &cg);
+    }
     return (g.gen << 8) | (u32)slot;
 }
 
@@ -417,8 +450,10 @@ void osk_audio_set_pitch(OskVoice h, f32 pitch)
     OskGameVoice *g = lookup(h, &slot);
     if (g && g->pitch != pitch) {
         g->pitch = pitch;
-        OskCmd c = { .type = CMD_PITCH, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = pitch };
-        push(osk_audio_state, &c);
+        f32 ep = effective_pitch(osk_audio_state, g);
+        OskCmd c = { .type = CMD_PITCH, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = ep };
+        if (push(osk_audio_state, &c))
+            g->sent_pitch = ep;
     }
 }
 
@@ -428,6 +463,55 @@ void osk_audio_set_position(OskVoice h, const f32 pos[3])
     OskGameVoice *g = lookup(h, &slot);
     if (g)
         memcpy(g->pos, pos, sizeof g->pos); /* applied by the next osk_audio_update */
+}
+
+void osk_audio_set_velocity(OskVoice h, const f32 vel[3])
+{
+    u32 slot;
+    OskGameVoice *g = lookup(h, &slot);
+    if (g) {
+        if (vel) memcpy(g->vel, vel, sizeof g->vel);
+        else memset(g->vel, 0, sizeof g->vel);
+    }
+}
+
+void osk_audio_set_listener_velocity(const f32 vel[3])
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    if (vel) memcpy(a->listener_vel, vel, sizeof a->listener_vel);
+    else memset(a->listener_vel, 0, sizeof a->listener_vel);
+}
+
+void osk_audio_set_reverb(const OskAudioReverb *rev)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    OskAudioReverb r = { 0 };
+    if (rev) {
+        r.wet = rev->wet < 0.0f ? 0.0f : (rev->wet > 1.0f ? 1.0f : rev->wet);
+        r.decay = rev->decay < 0.0f ? 0.0f : (rev->decay > 0.85f ? 0.85f : rev->decay);
+        r.damping = rev->damping < 0.0f ? 0.0f : (rev->damping > 1.0f ? 1.0f : rev->damping);
+        r.delay_ms = rev->delay_ms < 8.0f ? 28.0f : (rev->delay_ms > 60.0f ? 60.0f : rev->delay_ms);
+    }
+    a->reverb_game = r;
+    OskCmd c = { .type = CMD_REVERB, .cache = -1, .stream = -1, .a = r.wet, .b = r.decay, .c = r.damping, .d = r.delay_ms };
+    push(a, &c);
+}
+
+void osk_audio_get_reverb(OskAudioReverb *out)
+{
+    if (!out) return;
+    if (osk_audio_state) *out = osk_audio_state->reverb_game;
+    else memset(out, 0, sizeof *out);
+}
+
+void osk_audio_set_occlusion_fn(OskAudioOcclusionFn fn, void *user)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    a->occ_fn = fn;
+    a->occ_user = user;
 }
 
 int osk_audio_is_playing(OskVoice h)

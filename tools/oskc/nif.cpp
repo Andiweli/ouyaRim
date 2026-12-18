@@ -64,6 +64,7 @@ struct Ctx {
     f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     u16 billboard_mode = 0;  // nif.xml BillboardMode of that node
     s32 billboard_node = -1; // its block index (one camera-facing frame per node)
+    bool mps_root = false;   // direct child of root BSMasterParticleSystem
     std::string parent;
     std::string moving;
 };
@@ -119,10 +120,76 @@ private:
     std::set<s32> visiting_;
     s32 unhide_ = -1; /* T-INTROVIS: a hidden-flagged block shown anyway (BSDamageStage stage 0) */
     std::set<s32> emitter_meshes_;  // geometry blocks referenced by NiPSysMeshEmitter
-    // T-FXANIM: controller block -> the interpolator a NiControllerSequence binds to it (manager-controlled shader
-    // controllers carry a NiBlend*Interpolator; the keys live in the sequence) and that sequence's timing.
-    struct SeqBind { s32 interp = -1; u32 cycle = 0; f32 frequency = 1, start = 0, stop = 0; std::string name; bool idle = false; };
-    std::map<s32, SeqBind> seq_bind_;
+    // T-FXANIM: controller block -> the interpolators NiControllerSequences bind to it (manager-controlled shader
+    // and particle controllers carry a NiBlend*Interpolator; the keys live in the sequence) and that sequence's timing.
+    struct SeqBind {
+        s32 interp = -1;
+        s32 vis_interp = -1;
+        u32 cycle = 0;
+        f32 frequency = 1, start = 0, stop = 0;
+        std::string name;
+        int prio = 0;
+    };
+    std::map<s32, std::vector<SeqBind>> seq_binds_;
+
+    static int seq_priority(const std::string &lname) {
+        if (lname == "idle") return 100;
+        if (lname == "mspraylong") return 90;
+        if (lname == "mloop") return 85;
+        if (lname == "midle") return 80;
+        if (lname == "mcastcon") return 70;
+        if (lname == "mready") return 65;
+        if (lname == "mcast") return 60;
+        if (lname == "mcharge") return 55;
+        if (lname == "mwardhitabsorb") return 45;
+        if (lname == "mbegin") return 40;
+        if (lname == "msprayshort") return 35;
+        if (lname == "mspraystart") return 30;
+        if (lname == "mintro") return 20;
+        if (lname == "midlestaff") return 10;
+        if (lname == "mend") return 5;
+        return 50;
+    }
+
+    // Returns max positive float in a NiFloatInterpolator (or -1 if none / not float).
+    f32 float_interp_peak(s32 interp) const {
+        if (!valid(interp) || type(interp) != "NiFloatInterpolator") return -1.f;
+        try {
+            Reader r = block(interp);
+            f32 val = r.f32_();
+            s32 data = r.s32_();
+            if (!valid(data) || type(data) != "NiFloatData") return (std::isfinite(val) && val > -1e30f) ? val : -1.f;
+            Reader dr = block(data);
+            u32 n = dr.u32_();
+            if (!n || n > 4096) return (std::isfinite(val) && val > -1e30f) ? val : -1.f;
+            u32 kt = dr.u32_();
+            u32 stride = kt == 2 ? 4 : (kt == 3 ? 5 : 2);
+            f32 best = 0.f;
+            for (u32 i = 0; i < n; i++) {
+                dr.f32_(); // time
+                f32 v = dr.f32_();
+                for (u32 s = 2; s < stride; s++) dr.f32_();
+                if (std::isfinite(v) && v > best) best = v;
+            }
+            return best;
+        } catch (const std::exception &) {
+            return -1.f;
+        }
+    }
+
+    const SeqBind *pick_seq_bind(s32 c, bool prefer_nonzero_float) const {
+        auto it = seq_binds_.find(c);
+        if (it == seq_binds_.end() || it->second.empty()) return nullptr;
+        const auto &v = it->second;
+        const SeqBind *best = &v[0];
+        if (!prefer_nonzero_float) return best;
+        if (best->interp >= 0 && float_interp_peak(best->interp) > 1e-4f) return best;
+        // Winning sequence (e.g. mIdle) keeps this channel at 0 (charge glow, ward shield, charge emitter):
+        // fall back to the highest-priority active sequence that drives it > 0.
+        for (size_t i = 1; i < v.size(); i++)
+            if (v[i].interp >= 0 && float_interp_peak(v[i].interp) > 1e-4f) return &v[i];
+        return best;
+    }
 
     // NiPSysMeshEmitter (20.2.0.7): NiPSysModifier (name, order, target, active = 13 B) + NiPSysEmitter
     // (speed, speed var, declination, decl var, planar angle, planar var, colour4, radius, radius var,
@@ -173,7 +240,7 @@ private:
                 sb.name = str(r);
                 std::string lname = sb.name;
                 for (char &ch : lname) ch = (char)std::tolower((unsigned char)ch);
-                sb.idle = lname == "idle";
+                sb.prio = seq_priority(lname);
                 u32 n = r.u32_();
                 if (n > 4096) continue;
                 r.u32_();  // array grow by
@@ -189,15 +256,22 @@ private:
                 sb.frequency = r.f32_();
                 sb.start = r.f32_();
                 sb.stop = r.f32_();
+                // Merge float + bool bindings for the same controller within this sequence (NiPSysEmitterCtlr has both).
+                std::map<s32, SeqBind> per_seq;
                 for (auto &pc : cb) {
                     if (!valid(pc.second) || !valid(pc.first)) continue;
-                    SeqBind e = sb;
-                    e.interp = pc.first;
-                    auto it = seq_bind_.find(pc.second);
-                    if (it == seq_bind_.end() || (!it->second.idle && e.idle)) seq_bind_[pc.second] = e;
+                    auto ins = per_seq.emplace(pc.second, sb);
+                    SeqBind &e = ins.first->second;
+                    if (type(pc.first) == "NiBoolInterpolator") e.vis_interp = pc.first;
+                    else e.interp = pc.first;
                 }
+                for (auto &kv : per_seq) seq_binds_[kv.first].push_back(std::move(kv.second));
             } catch (const std::exception &) {
             }
+        }
+        for (auto &kv : seq_binds_) {
+            std::stable_sort(kv.second.begin(), kv.second.end(),
+                             [](const SeqBind &a, const SeqBind &b) { return a.prio > b.prio; });
         }
     }
 
@@ -388,6 +462,12 @@ private:
             const auto it = opt_.node_local->find(o.name);
             if (it != opt_.node_local->end()) std::memcpy(o.local.m, it->second.data(), 48);
         }
+        if (depth == 1 && pctx.mps_root && type(b) == "NiNode") {
+            // BSMasterParticleSystem add-on NIFs (MPSFlamesFire, MPSFrostMAGIceSpray, MPSFireBoltFire01) author a
+            // -90 deg X rotation on their root child NiNode, which Skyrim replaces with the host BSValueNode's world
+            // frame when attaching the add-on emitter. Composing both double-rotates sprays straight into the ground.
+            o.local = Xf();
+        }
         Xf w = Xf::mul(parent, o.local);
         node_world_[b] = w;
         if (opt_.node_worlds && !out_.node_world_by_name.count(o.name)) {
@@ -446,6 +526,7 @@ private:
         if (animates_self(o.controller) || t == "NiBSAnimationNode") ctx.animated = true;
         if (is_editor_marker_name(o.name)) ctx.editor = true;
         if (t == "NiBSParticleNode" || t == "BSMasterParticleSystem") ctx.particle = true;
+        ctx.mps_root = (depth == 0 && t == "BSMasterParticleSystem");
         if (t == "NiBillboardNode") {
             ctx.billboard = true;
             std::copy(w.m, w.m + 12, ctx.billboard_xf);
@@ -1026,6 +1107,27 @@ private:
         s32 next = r.s32_();
         if (t == "NiPSysUpdateCtlr") return next;
         const bool multi = t == "BSPSysMultiTargetEmitterCtlr";  // add-on (MPS) systems: + max emitters, master psys
+        const bool is_rad = t == "NiPSysEmitterInitialRadiusCtlr";
+        const bool is_life = t == "NiPSysEmitterLifeSpanCtlr";
+        const bool is_spd = t == "NiPSysEmitterSpeedCtlr";
+        if (is_rad || is_life || is_spd) {
+            u16 flags = r.u16_();
+            r.f32_(); r.f32_(); r.f32_(); r.f32_(); // freq, phase, start, stop
+            r.s32_(); // target
+            s32 interp = r.s32_();
+            str(r);   // modifier name
+            check_consumed(r, c);
+            const SeqBind *sb = pick_seq_bind(c, true);
+            if (sb && (!valid(interp) || type(interp).compare(0, 8, "NiBlend") == 0 || (flags & 0x20u)))
+                if (valid(sb->interp)) interp = sb->interp;
+            f32 v = float_interp_peak(interp);
+            if (v > 1e-4f) {
+                if (is_rad) ps.radius = v;
+                else if (is_life) ps.life = v;
+                else if (is_spd) ps.speed = v;
+            }
+            return next;
+        }
         if (t != "NiPSysEmitterCtlr" && !multi) {
             ps.unhandled.push_back(t);
             return next;
@@ -1047,17 +1149,17 @@ private:
             r.s32_();  // master particle system
         }
         check_consumed(r, c);
-        auto sb = seq_bind_.find(c);
-        if (sb != seq_bind_.end() && (!valid(interp) || type(interp).compare(0, 8, "NiBlend") == 0 || (a.flags & 0x20u))) {
+        const SeqBind *sb = pick_seq_bind(c, true);
+        if (sb && (!valid(interp) || type(interp).compare(0, 8, "NiBlend") == 0 || (a.flags & 0x20u))) {
             // manager controlled: the sequence supplies the interpolator and the timing
-            if (valid(sb->second.interp) && type(sb->second.interp) == "NiFloatInterpolator") interp = sb->second.interp;
-            else if (valid(sb->second.interp) && type(sb->second.interp) == "NiBoolInterpolator") vis = sb->second.interp;
-            a.sequence = sb->second.name;
-            a.flags = (u16)((a.flags & ~6u) | ((sb->second.cycle & 3u) << 1));
-            a.frequency = sb->second.frequency;
+            if (valid(sb->interp) && type(sb->interp) == "NiFloatInterpolator") interp = sb->interp;
+            if (valid(sb->vis_interp) && type(sb->vis_interp) == "NiBoolInterpolator") vis = sb->vis_interp;
+            a.sequence = sb->name;
+            a.flags = (u16)((a.flags & ~6u) | ((sb->cycle & 3u) << 1));
+            a.frequency = sb->frequency;
             a.phase = 0;
-            a.start = sb->second.start;
-            a.stop = sb->second.stop;
+            a.start = sb->start;
+            a.stop = sb->stop;
         }
         if (valid(interp)) read_anim_interpolator(interp, a);
         ps.birth = a;
@@ -1169,16 +1271,17 @@ private:
                 s32 interp = r.s32_();
                 if (a.source != NifShaderAnim::ALPHA_TEST_REF) a.variable = r.u32_();
                 check_consumed(r, c);
-                auto sb = seq_bind_.find(c);
-                if (sb != seq_bind_.end() && (!valid(interp) || type(interp).compare(0, 8, "NiBlend") == 0 ||
-                                              (a.flags & 0x20u))) {  // manager controlled: the sequence drives it
-                    interp = sb->second.interp;
-                    a.sequence = sb->second.name;
-                    a.flags = (u16)((a.flags & ~6u) | ((sb->second.cycle & 3u) << 1));
-                    a.frequency = sb->second.frequency;
+                const bool want_nz = a.source == NifShaderAnim::EFFECT_FLOAT && a.variable == 5; // alpha: avoid constant-0 mIdle hiding cast-only shapes (WardShield, BrightGlow)
+                const SeqBind *sb = pick_seq_bind(c, want_nz);
+                if (sb && (!valid(interp) || type(interp).compare(0, 8, "NiBlend") == 0 ||
+                           (a.flags & 0x20u))) {  // manager controlled: the sequence drives it
+                    interp = sb->interp;
+                    a.sequence = sb->name;
+                    a.flags = (u16)((a.flags & ~6u) | ((sb->cycle & 3u) << 1));
+                    a.frequency = sb->frequency;
                     a.phase = 0;
-                    a.start = sb->second.start;
-                    a.stop = sb->second.stop;
+                    a.start = sb->start;
+                    a.stop = sb->stop;
                 }
                 if (valid(interp)) read_anim_interpolator(interp, a);
                 m.anims.push_back(std::move(a));

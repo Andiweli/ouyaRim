@@ -8,6 +8,7 @@
 //       --allow-drop is given (records_guard.h, T-P2).
 //   osk-records dump [--pak records.osk] --form 0x00012EB7 | --edid IronSword | --table WEAP [--limit N] | --gmst fJumpHeightMin
 //                    | --stats
+#include "plugin_list.h"
 #include "esm_reader.h"
 #include "records_convert.h"
 #include "records_guard.h"
@@ -393,6 +394,7 @@ int main(int argc, char **argv) {
     esm::StringTables st;
     std::string err;
     size_t p = 0;
+    plugins_arg = osk::esm::resolve_plugins_or_die(data_dir, plugins_arg);  // auto / @plugins.txt / masters first
     while (p <= plugins_arg.size()) {
         size_t c = plugins_arg.find(',', p);
         if (c == std::string::npos) c = plugins_arg.size();

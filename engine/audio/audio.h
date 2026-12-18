@@ -80,7 +80,24 @@ void osk_audio_stop(OskVoice v, f32 fade_seconds);
 void osk_audio_set_volume(OskVoice v, f32 volume);
 void osk_audio_set_pitch(OskVoice v, f32 pitch);
 void osk_audio_set_position(OskVoice v, const f32 pos[3]);
+/* Moving emitter/listener velocities for Doppler pitch shift (Skyrim units/s). */
+void osk_audio_set_velocity(OskVoice v, const f32 vel[3]);
+void osk_audio_set_listener_velocity(const f32 vel[3]);
 int osk_audio_is_playing(OskVoice v);
+
+/* Lightweight interior acoustic reverb (ASPC/REVB parameters). wet=0 disables reverb. */
+typedef struct OskAudioReverb {
+    f32 wet;       /* 0..1 wet mix (0 = off / outdoors, 0.25 small room, 0.45 cavern) */
+    f32 decay;     /* 0..0.85 feedback decay */
+    f32 damping;   /* 0..1 high-frequency damping */
+    f32 delay_ms;  /* 12..60 ms early reflection / comb delay */
+} OskAudioReverb;
+void osk_audio_set_reverb(const OskAudioReverb *rev);
+void osk_audio_get_reverb(OskAudioReverb *out);
+
+/* Optional wall/door occlusion callback for positional voices: returns 0.0 (clear) .. 1.0 (fully occluded). */
+typedef f32 (*OskAudioOcclusionFn)(void *user, const f32 listener_pos[3], const f32 emitter_pos[3]);
+void osk_audio_set_occlusion_fn(OskAudioOcclusionFn fn, void *user);
 
 /* Life cycle of a voice handle (H3). PENDING: accepted, data not arrived yet (nothing audible). PLAYING: the mixer
  * started it. DONE: it played out, was stopped or stolen, or its data failed to load (a handle whose slot was reused

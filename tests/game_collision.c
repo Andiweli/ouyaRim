@@ -190,9 +190,36 @@ static void test_sweep(void) {
     CHECK_NEAR(h.t * motion[1], 100 - 24.5, 0.3);
 }
 
+static void test_edge_guards(void) {
+    /* 1. osk_collision_terrain_texture edge/boundary clamping & non-finite safety */
+    OskCollisionWorld *w = test_world();
+    size_t size;
+    void *payload = make_terrain(0, 0, &size);
+    CHECK(osk_collision_add_terrain(w, payload, size) == OSK_OK);
+    (void)osk_collision_terrain_texture(w, 0.f, 0.f);
+    (void)osk_collision_terrain_texture(w, 4095.999f, 4095.999f);
+    (void)osk_collision_terrain_texture(w, -0.0001f, 4096.0f);
+    CHECK(osk_collision_terrain_texture(w, NAN, 0.f) == 0);
+    CHECK(osk_collision_terrain_texture(w, INFINITY, 0.f) == 0);
+
+    /* 2. Degenerate zero-area triangle must never produce NaN in closest_on_tri / depenetrate */
+    OskCollisionWorld *dw = test_world();
+    f32 v[9] = { 0, 0, 0,  0, 0, 0,  0, 0, 0 }; /* zero-area degenerate triangle */
+    u16 idx[3] = { 0, 1, 2 };
+    const OskColShape *sh = test_shape(v, 3, idx, 1);
+    CHECK(sh != NULL);
+    f32 xf[12] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0 };
+    CHECK(osk_collision_add_instance(dw, sh, xf, 1, 1) != 0);
+    OskCapsule cap = { 24, 128 };
+    f32 feet[3] = { 1, 1, 0 };
+    (void)osk_collision_depenetrate(dw, &cap, feet, 0.5f);
+    CHECK(isfinite(feet[0]) && isfinite(feet[1]) && isfinite(feet[2]));
+}
+
 int main(void) {
     test_terrain();
     test_shapes_and_instances();
     test_sweep();
+    test_edge_guards();
     TEST_REPORT();
 }

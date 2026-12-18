@@ -1,0 +1,6 @@
+/* Glow-mapped normal-mapped fragment without the shadow map (skinned glow materials: Draugr eyes, Daedric armour,
+ * atronachs, dragon priests; the skinned vertex programs fold the sun's shadow into the sun vector). */
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#define OSK_GLOW 1
+#include "inc_litnm_frag.cg"

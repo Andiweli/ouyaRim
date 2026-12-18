@@ -1,10 +1,9 @@
 /* Levelled-list loot resolution and the container/corpse store (see inventory.h). Agent I1.
  *
- * LVLI rules (UESP Skyrim:Leveled Lists): roll chance-none first; "use all" (0x4) resolves every entry at or below
- * the player level; otherwise one entry is picked uniformly among the entries <= level, restricted to the highest
- * such level unless "calculate from all levels" (0x1) is set; "calculate for each item in count" (0x2) repeats the
- * roll count times instead of multiplying the result. Lists nest (depth cap 8). The chance-none global (LVLG) is not
- * evaluated (record value used). */
+ * LVLI rules: roll chance-none first (evaluating LVLG global when present, else LVLD); "use all" (0x4) resolves
+ * every entry at or below the player/encounter level; otherwise one entry is picked uniformly among entries <= level,
+ * restricted to the highest such level unless "calculate from all levels" (0x1) is set; "calculate for each item in
+ * count" (0x2) repeats the roll count times instead of multiplying the result. Lists nest (depth cap 8). */
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
 
@@ -25,10 +24,17 @@ u32 osk_loot_seed(u32 ref) {
     return h ? h : 1u;
 }
 
+static u32 s_loot_level = 1u;
+static OskLootGlobalFn s_global_fn;
+
+void osk_loot_set_level(u32 level) { s_loot_level = level ? level : 1u; }
+u32 osk_loot_level(void) { return s_loot_level ? s_loot_level : 1u; }
+void osk_loot_set_global_fn(OskLootGlobalFn fn) { s_global_fn = fn; }
+
 static u32 add_item(OskInventory *out, u32 form, s32 count) {
     if (count <= 0) return 0;
     u8 k = osk_items_kind(form);
-    if (k == OSK_ITEM_NONE) return 0; /* LIGH, SCRL, ...: not carried in this slice */
+    if (k == OSK_ITEM_NONE) return 0;
     OskItemInfo it;
     if (osk_items_get(form, &it) && !it.playable) return 0; /* unnamed = non-playable */
     return osk_inv_add(out, form, count, 0) > 0;
@@ -44,12 +50,19 @@ static u32 lvli_rec(u32 form, s32 count, u32 *seed, u32 level, OskInventory *out
     u32 e[LVL_MAX_ENTRIES * 3];
     u32 n = osk_rec_lookup_list(t, l.entries, 3, e, LVL_MAX_ENTRIES);
     if (!n) return 0;
+    u32 chance_none = l.chance_none;
+    if (l.global) {
+        f32 gv = -1.f;
+        if (s_global_fn) gv = s_global_fn(l.global);
+        else if (!inv_read_glob(l.global, &gv)) gv = -1.f;
+        if (gv >= 0.f) chance_none = gv >= 100.f ? 100u : (u32)(gv + 0.5f);
+    }
     int each = (l.flags & 0x2u) != 0, all = (l.flags & 0x4u) != 0, all_levels = (l.flags & 0x1u) != 0;
     u32 rolls = each ? (u32)(count > 32 ? 32 : count) : 1u;
     s32 mult = each ? 1 : count;
     u32 added = 0;
     for (u32 r = 0; r < rolls; r++) {
-        if (l.chance_none && (inv_rand(seed) % 100u) < l.chance_none) continue;
+        if (chance_none && (inv_rand(seed) % 100u) < chance_none) continue;
         if (all) {
             for (u32 i = 0; i < n; i++)
                 if (e[i * 3] <= level) added += lvli_rec(e[i * 3 + 1], (s32)e[i * 3 + 2] * mult, seed, level, out, depth + 1);
@@ -139,14 +152,26 @@ static ContSlot *find(u32 ref) {
     return NULL;
 }
 
+static int slot_has_quest(const ContSlot *s) {
+    for (u32 i = 0; i < s->inv.n; i++)
+        if (s->st[i].flags & OSK_INVF_QUEST) return 1;
+    return 0;
+}
+
 static ContSlot *alloc_slot(void) {
-    ContSlot *best = NULL;
+    ContSlot *untouched = NULL, *empty_mod = NULL, *old_nonquest = NULL, *oldest = NULL;
     for (u32 i = 0; i < OSK_CONT_MAX; i++) {
         ContSlot *s = &C.s[i];
         if (!s->used) return s;
-        if (!s->modified && (!best || s->lru < best->lru)) best = s; /* untouched: re-resolvable */
+        if (!s->modified && (!untouched || s->lru < untouched->lru)) untouched = s;
+        if (s->modified && s->inv.n == 0 && (!empty_mod || s->lru < empty_mod->lru)) empty_mod = s;
+        if (s->modified && !slot_has_quest(s) && (!old_nonquest || s->lru < old_nonquest->lru)) old_nonquest = s;
+        if (!oldest || s->lru < oldest->lru) oldest = s;
     }
-    return best;
+    if (untouched) return untouched;
+    if (empty_mod) return empty_mod;
+    if (old_nonquest) return old_nonquest;
+    return oldest;
 }
 
 int osk_loot_emptied(u32 ref) {
@@ -155,7 +180,7 @@ int osk_loot_emptied(u32 ref) {
 }
 static OskLootExtraFn s_extra;
 void osk_loot_set_extra(OskLootExtraFn fn) { s_extra = fn; }
-OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind) {
+OskInventory *osk_loot_open_level(u32 ref, u32 base, u32 kind, u32 level) {
     ContSlot *s = find(ref);
     if (!s) {
         s = alloc_slot();
@@ -170,13 +195,17 @@ OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind) {
         s->kind = (u8)kind;
         osk_inv_init(&s->inv, s->st, OSK_CONT_STACKS);
         u32 seed = osk_loot_seed(ref);
-        if (kind == OSK_CONT_KIND_CORPSE) osk_loot_resolve_npc(base, seed, 1, &s->inv);
-        else if (kind == OSK_CONT_KIND_CONTAINER) osk_loot_resolve_container(base, seed, 1, &s->inv);
+        u32 lv = level ? level : osk_loot_level();
+        if (kind == OSK_CONT_KIND_CORPSE) osk_loot_resolve_npc(base, seed, lv, &s->inv);
+        else if (kind == OSK_CONT_KIND_CONTAINER) osk_loot_resolve_container(base, seed, lv, &s->inv);
         if (s_extra) s_extra(ref, &s->inv, &seed);
         s->inv.revision = 1;
     }
     s->lru = ++C.clock;
     return &s->inv;
+}
+OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind) {
+    return osk_loot_open_level(ref, base, kind, osk_loot_level());
 }
 
 void osk_loot_touch(u32 ref) {

@@ -9,7 +9,14 @@ void osk_player_init(OskPlayer *p, const OskGameSettings *s, const f32 pos[3], f
     memset(p, 0, sizeof(*p));
     p->settings = s;
     p->height_scale = 1.0f;
+    p->breath = (s && s->breath_max > 0.f) ? s->breath_max : 20.0f;
     osk_player_place(p, pos, heading);
+}
+
+void osk_player_set_height_scale(OskPlayer *p, f32 scale) {
+    if (!p || !isfinite(scale)) return;
+    p->height_scale = gm_clampf(scale, 0.5f, 2.0f);
+    p->blk_valid = 0;
 }
 
 void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
@@ -22,6 +29,11 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
     p->air_steps = p->stuck_steps = 0;
     p->grounded = 0;
     p->swimming = 0;
+    p->underwater = 0;
+    p->water_depth = 0.f;
+    p->submersion = 0.f;
+    p->drown_damage = 0.f;
+    p->breath = (p->settings && p->settings->breath_max > 0.f) ? p->settings->breath_max : 20.0f;
     p->wedged = 0;
     p->blk_valid = 0;
     p->dash_t = 0.f; /* T-QUEST6: a teleport ends a dash */
@@ -73,22 +85,35 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
     const OskGameSettings *s = p->settings;
     out[0] = out[1] = 0;
     p->sprinting = 0;
+    /* Keep body facing synchronized with view yaw even when standing still (1st person / turning in place),
+     * so blocking facing checks, melee swings, and arrow spawns match where the player looks. */
+    if (!p->lock_heading) p->heading = p->view_yaw;
     if (!in) return;
     f32 right, fwd;
     f32 mag = move_stick(s, in, &right, &fwd);
     if (mag <= 0) return;
-    int walk = mag < s->walk_tilt || (in->buttons & s->btn_walk);
+    int walk = p->overencumbered || mag < s->walk_tilt || (in->buttons & s->btn_walk);
     OskMoveType type = p->swimming ? OSK_MOVE_SWIM : p->sneaking ? OSK_MOVE_SNEAK : OSK_MOVE_DEFAULT;
-    if (type == OSK_MOVE_DEFAULT && (in->buttons & s->btn_sprint) && fwd > 0.7f && !walk) {
+    int can_sprint = !p->overencumbered && !walk && !p->attacking && !p->bow_drawn &&
+                     (!p->blocking || p->perk_shield_charge);
+    if (type == OSK_MOVE_DEFAULT && can_sprint && (in->buttons & s->btn_sprint) && fwd > 0.7f) {
         type = OSK_MOVE_SPRINT;
         p->sprinting = 1;
     }
-    f32 speed = directional_speed(&s->move[type], right, fwd, !walk) * s->speed_mult;
+    f32 mult = s->speed_mult * (p->move_mult > 0.f ? p->move_mult : 1.0f);
+    if (p->blocking && !p->perk_block_runner && !p->sprinting) mult *= 0.55f;
+    if (p->attacking) mult *= 0.70f;
+    if (p->bow_drawn && !p->perk_ranger) mult *= 0.45f;
+    if (!p->perk_conditioning && p->armor_weight > 0.f) {
+        f32 pen = gm_clampf(p->armor_weight * 0.002f, 0.f, 0.20f);
+        mult *= (1.0f - pen);
+    }
+    f32 speed = directional_speed(&s->move[type], right, fwd, !walk) * mult;
     f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
     /* yaw 0 faces +Y, positive turns towards +X */
     out[0] = (sy * fwd + cy * right) * speed;
     out[1] = (cy * fwd - sy * right) * speed;
-    p->heading = p->view_yaw;
+    if (!p->lock_heading) p->heading = p->view_yaw;
 }
 
 static void approach_velocity(f32 vel[3], const f32 target[2], f32 rate, f32 dt) {
@@ -240,9 +265,12 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
     if (p->blocker_count) blockers_clip(p, &cap, horiz);
     osk_collision_move_slide(w, &cap, p->pos, horiz, s->skin, walk_cos, 1, NULL);
 
-    /* exact integration of constant gravity, so the jump apex matches fJumpHeightMin */
-    f32 dz = p->vel[2] * dt - 0.5f * s->gravity * dt * dt;
-    p->vel[2] = gm_maxf(p->vel[2] - s->gravity * dt, -s->max_fall_speed);
+    /* exact integration of gravity: ascending uses s->gravity so apex matches fJumpHeightMin;
+     * descending applies fInAirFallingCharGravityMult (1.35) for Skyrim LE jump arc. */
+    f32 grav = s->gravity;
+    if (p->vel[2] < 0.f && s->fall_gravity_mult > 0.f) grav *= s->fall_gravity_mult;
+    f32 dz = p->vel[2] * dt - 0.5f * grav * dt * dt;
+    p->vel[2] = gm_maxf(p->vel[2] - grav * dt, -s->max_fall_speed);
     dz = gm_maxf(dz, -s->max_fall_speed * dt);
     f32 vert[3] = { 0, 0, dz };
     OskSlideResult res;
@@ -351,13 +379,17 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     osk_collision_depenetrate(w, &cap, p->pos, s->skin);
     if (p->blocker_count) blockers_push(p, w, &cap, walk_cos);
 
-    f32 water, depth = -1e30f;
-    if (osk_collision_water_height(w, p->pos[0], p->pos[1], &water)) depth = water - p->pos[2];
+    f32 water = 0.f, depth = -1e30f;
+    int has_water = osk_collision_water_height(w, p->pos[0], p->pos[1], &water);
+    if (has_water) depth = water - p->pos[2];
+    p->water_depth = (has_water && depth > 0.f) ? depth : 0.f;
+    p->submersion = cap.height > 0.f ? p->water_depth / cap.height : 0.f;
     f32 swim_depth = s->swim_depth * p->height_scale;
     if (!p->swimming && depth > swim_depth) {
         p->swimming = 1;
         p->grounded = 0;
-        p->sneaking = 0;
+        /* Only un-sneak on water entry if there is headroom above the capsule. */
+        if (p->sneaking && has_headroom(p, w)) p->sneaking = 0;
         cap = osk_player_capsule(p);
     } else if (p->swimming && depth < swim_depth - 8.0f) {
         p->swimming = 0;
@@ -382,18 +414,41 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     }
 
     if (p->swimming) {
-        /* stub: float at swim depth; diving is not implemented */
-        f32 want = (water - swim_depth) - p->pos[2];
-        f32 dz = gm_clampf(want, -s->swim_rise_speed * dt, s->swim_rise_speed * dt);
+        /* 3D swimming & diving: pitch steers up/down while moving forward, jump rises, sneak dives;
+         * with no vertical input near the surface, float gently at swim_depth. */
+        f32 right = 0.f, fwd = 0.f;
+        f32 mag = in ? move_stick(s, in, &right, &fwd) : 0.f;
+        f32 dz = 0.f;
+        int manual_z = 0;
+        if (in && (in->buttons & s->btn_jump)) {
+            dz = s->swim_rise_speed * dt;
+            manual_z = 1;
+        } else if (in && (in->buttons & s->btn_sneak)) {
+            dz = -s->swim_rise_speed * dt;
+            manual_z = 1;
+        } else if (mag > 0.f && fabsf(fwd) > 0.1f && fabsf(p->view_pitch) > 0.05f) {
+            f32 swim_v = sqrtf(p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1]);
+            dz = sinf(p->view_pitch) * swim_v * (fwd >= 0.f ? 1.f : -1.f) * dt;
+            manual_z = 1;
+        }
+        f32 surf_z = water - swim_depth;
+        if (!manual_z) {
+            if (p->pos[2] > surf_z - 16.f) {
+                f32 want = surf_z - p->pos[2];
+                dz = gm_clampf(want, -s->swim_rise_speed * dt, s->swim_rise_speed * dt);
+            }
+        } else if (p->pos[2] + dz > surf_z) {
+            dz = gm_maxf(0.f, surf_z - p->pos[2]);
+        }
         f32 move[3] = { p->vel[0] * dt, p->vel[1] * dt, dz };
         if (p->blocker_count) blockers_clip(p, &cap, move);
-        p->vel[2] = 0;
+        p->vel[2] = dt > 0.f ? dz / dt : 0.f;
         osk_collision_move_slide(w, &cap, p->pos, move, s->skin, walk_cos, 0, NULL);
         p->fall_peak_z = p->pos[2];
         p->air_steps = 0;
     } else {
-        if (p->grounded && (pressed & s->btn_jump) && (!p->sneaking || has_headroom(p, w))) {
-            p->sneaking = 0;
+        if (p->grounded && (pressed & s->btn_jump)) {
+            /* Skyrim LE: jumping while sneaking keeps sneaking instead of forcing stand-up. */
             p->grounded = 0;
             p->wedged = 0;
             p->jumped = 1;
@@ -407,6 +462,25 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         } else {
             air_move(p, w, dt, walk_cos);
         }
+    }
+
+    /* Update post-move water depth, underwater state, breath meter & drowning damage */
+    if (osk_collision_water_height(w, p->pos[0], p->pos[1], &water)) {
+        f32 d2 = water - p->pos[2];
+        p->water_depth = d2 > 0.f ? d2 : 0.f;
+        p->submersion = cap.height > 0.f ? p->water_depth / cap.height : 0.f;
+        p->underwater = (u8)(d2 >= osk_player_eye_height(p));
+    } else {
+        p->water_depth = 0.f;
+        p->submersion = 0.f;
+        p->underwater = 0;
+    }
+    f32 bmax = s->breath_max > 0.f ? s->breath_max : 20.0f;
+    if (p->underwater && !p->waterbreathing) {
+        p->breath = gm_maxf(0.f, p->breath - dt);
+        if (p->breath <= 0.f) p->drown_damage += (s->drown_dps > 0.f ? s->drown_dps : 15.0f) * dt;
+    } else {
+        p->breath = gm_minf(bmax, p->breath + bmax * 0.5f * dt);
     }
 
     /* do not walk into cells whose terrain is not resident */
@@ -432,6 +506,7 @@ void osk_player_dash(OskPlayer *p, f32 heading, f32 speed, f32 seconds) {
 
 void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCollisionWorld *w) {
     p->jumped = p->landed = 0;
+    p->drown_damage = 0.f;
     if (input) p->pending_pressed |= input->pressed;
     if (!(dt > 0)) return;
     p->accumulator += gm_minf(dt, OSK_PLAYER_MAX_SUBSTEPS * OSK_PLAYER_STEP_DT);

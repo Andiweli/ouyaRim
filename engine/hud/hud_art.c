@@ -828,21 +828,23 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         if (p[0] == '~' && ra && aa) {
             p++;
             while (*p == ' ') p++;
-            u32 verb_col = 0xFFFFFFFFu;
-            if (*p == '!') verb_col = 0xFF0000FFu, p++; /* a crime */
+            u32 verb_col = in->prompt_steal ? 0xFF3838FFu : 0xFFFFFFFFu;
+            if (*p == '!') verb_col = 0xFF3838FFu, p++; /* a crime */
             char verb[32];
             int n = 0;
             const char end = strchr(p, '\n') ? '\n' : ' ';
             while (*p && *p != end && n < (int)sizeof verb - 1) verb[n++] = *p++;
             verb[n] = 0;
+            if (!strcmp(verb, "Steal") || !strcmp(verb, "Pickpocket")) verb_col = 0xFF3838FFu;
             while (*p == ' ' || *p == '\n') p++;
             TextStyle ts = anchor_style(ra, MEDIUM, 0.f);
             ts.shadow = 1;
             f32 line_h = ts.f ? ts.f->line_height : ra->aux[2] * 1.2f;
             f32 x1 = line_box(o, &ts, ra->x, ra->y, ra->aux[0], 2, verb_col, verb, (u32)strlen(verb));
+            const u32 name_col = (verb_col != 0xFFFFFFFFu) ? verb_col : 0xFFFFFFFFu;
             for (f32 ly = ra->y + line_h; *p; ly += line_h) {
                 const u32 len = (u32)strcspn(p, "\n");
-                line_box(o, &ts, ra->x, ly, ra->aux[0], 2, 0xFFFFFFFFu, p, len);
+                line_box(o, &ts, ra->x, ly, ra->aux[0], 2, name_col, p, len);
                 p += len + (p[len] == '\n');
             }
             /* PS-style glyph: the PS3 button art the original ships for the cross (activate) button */
@@ -903,6 +905,25 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         meter(o, "charge_r", h->pct[4] / 100.f, al[4]);
         spr_full(o, sprite("flash_stamina"), flash_alpha(&h->flash_f[1], kFlashStamina, 30, fr));
         if (se) grow(o, g0, se->x + se->w, se->y + se->h, ms);
+    }
+    /* ---- underwater breath bar & poison badge overlays (drawn as rects/texts after art quads) */
+    if (!in->dead && in->breath_shown && o->rect_count + 3 <= OSK_HUD_MAX_RECTS) {
+        const int bw = 200, bh = 8, bx = (OSK_HUD_W - bw) / 2, by = 486;
+        f32 bf = clamp01(in->breath);
+        int fw = (int)(bf * (f32)bw + 0.5f);
+        o->rects[o->rect_count++] = (OskHudRect){(s16)(bx - 2), (s16)(by - 2), (s16)(bw + 4), (s16)(bh + 4), 0xC0303030u};
+        o->rects[o->rect_count++] = (OskHudRect){(s16)bx, (s16)by, (s16)bw, (s16)bh, 0xA0000000u};
+        if (fw > 0)
+            o->rects[o->rect_count++] = (OskHudRect){(s16)(bx + (bw - fw) / 2), (s16)by, (s16)fw, (s16)bh,
+                                                     bf < 0.25f ? 0xFF3040F0u : 0xFFE8C840u};
+    }
+    if (!in->dead && (in->poisoned[0] || in->poisoned[1]) && o->rect_count + 1 <= OSK_HUD_MAX_RECTS &&
+        o->text_count + 1 <= OSK_HUD_MAX_TEXTS) {
+        const int px = in->poisoned[1] ? (OSK_HUD_W - 110) : 40, py = 468;
+        o->rects[o->rect_count++] = (OskHudRect){(s16)(px - 4), (s16)(py - 2), 80, 18, 0xB0103810u};
+        OskHudText *pt = &o->texts[o->text_count++];
+        pt->x = (s16)px, pt->y = (s16)py, pt->rgba = 0xFF40E848u;
+        snprintf(pt->text, sizeof pt->text, "POISON");
     }
     /* ---- arrow count (ShowArrowCount; ArrowInfoInstance: 0..14 fade in, PlayReverse at 299; hide = reverse from 15) */
     g0 = o->quad_count;

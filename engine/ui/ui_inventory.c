@@ -160,16 +160,24 @@ void osk_ui_set_book_hook(int (*fn)(u32 form)) { g_book_hook = fn; }
 static void (*g_equip_hook)(u32 form);
 void osk_ui_set_equip_hook(void (*fn)(u32 form)) { g_equip_hook = fn; }
 
-static void inv_activate(const OskInvStack *s) {
+static void inv_activate_hand(const OskInvStack *s, int hand) {
     OskItemInfo it;
     osk_items_get(s->form, &it);
     switch (it.kind) {
     case OSK_ITEM_WEAPON:
     case OSK_ITEM_ARMOR:
-    case OSK_ITEM_AMMO: {
-        int on = !(s->flags & OSK_INVF_EQUIPPED);
+    case OSK_ITEM_AMMO:
+    case OSK_ITEM_LIGHT:
+    case OSK_ITEM_SCROLL: {
+        const u16 hand_bit = hand ? OSK_INVF_EQUIP_L : OSK_INVF_EQUIP_R;
+        int on;
+        if (it.kind == OSK_ITEM_WEAPON || it.kind == OSK_ITEM_SCROLL) {
+            on = !(s->flags & hand_bit) && !(!hand && (s->flags & OSK_INVF_EQUIPPED) && !(s->flags & OSK_INVF_EQUIP_L));
+        } else {
+            on = !(s->flags & OSK_INVF_EQUIPPED);
+        }
         const u32 form = s->form;
-        OskResult r = osk_inv_equip(form, on);
+        OskResult r = osk_inv_equip_hand(form, hand, on);
         if (r == OSK_ERR_UNSUPPORTED) msgf("You cannot equip that.");
         if (r == OSK_OK && on && g_equip_hook) g_equip_hook(form);
         if (r == OSK_OK) ui_swf_item_sound(form, on);
@@ -183,13 +191,24 @@ static void inv_activate(const OskInvStack *s) {
             osk_stat_add(it.kind == OSK_ITEM_POTION ? "Potions Used" : it.kind == OSK_ITEM_FOOD ? "Food Eaten" : "Ingredients Eaten", 1);
         }
         break;
-    case OSK_ITEM_POISON: msgf("You cannot use that."); break;
+    case OSK_ITEM_POISON: {
+        OskResult r = osk_inv_use(s->form);
+        if (r == OSK_OK) {
+            ui_swf_sound("ITMPotionUse");
+            osk_stat_add("Poisons Used", 1);
+            msgf("Poison applied to weapon.");
+        } else {
+            msgf("You have no weapon equipped.");
+        }
+        break;
+    }
     case OSK_ITEM_BOOK:
         if (!g_book_hook || g_book_hook(s->form)) osk_ui_open_book(s->form, 0, 0, 0);
         break;
     default: break;
     }
 }
+static void inv_activate(const OskInvStack *s) { inv_activate_hand(s, 0); }
 
 static void inv_drop(const List *l) {
     const OskInvStack *s = list_stack(l);
@@ -206,6 +225,14 @@ void ui_inv_activate_stack(u32 idx) {
         inv_activate(&s);
     }
 }
+void ui_inv_activate_stack_hand(u32 idx, int hand) {
+    const OskInventory *p = osk_inv_player();
+    if (idx < p->n) {
+        OskInvStack s = p->s[idx];
+        inv_activate_hand(&s, hand);
+    }
+}
+int ui_inv_container_owned(void) { return I.owned; }
 void ui_inv_drop_stack(u32 idx, s32 count) {
     const OskInventory *p = osk_inv_player();
     if (idx >= p->n) return;

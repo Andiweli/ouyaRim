@@ -4,6 +4,7 @@
 //   osk-env --data <Skyrim/Data> --rooms roomenv.osk    only env/rooms.bin (lighting of single rooms)
 //
 // Opens the install READ-ONLY. Writes next to --out: env_dump.txt, env_textures_needed.txt.
+#include "plugin_list.h"
 #include "env_convert.h"
 #include "world_bsa_list.h"
 
@@ -48,6 +49,7 @@ int main(int argc, char **argv) {
 
     esm::LoadOrder lo;
     std::string err;
+    plugins = osk::esm::resolve_plugins_or_die(data_dir, plugins);  // auto / @plugins.txt / masters first
     for (size_t p = 0; p <= plugins.size();) {
         size_t c = plugins.find(',', p);
         if (c == std::string::npos) c = plugins.size();

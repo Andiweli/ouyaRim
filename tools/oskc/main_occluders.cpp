@@ -10,6 +10,7 @@
 // (XTEL) are, and refs with an enable parent (XESP) or a script (VMAD on ref or base) and bases other than STAT / load
 // DOOR are vetoed. Rebuild whenever meshes.osk or a world pak changes (the runtime checks cell payload sizes and ref
 // form ids and ignores stale cells). The output is written to <out>.tmp and renamed into place when complete.
+#include "plugin_list.h"
 #include "esm_reader.h"
 #include "occluder_build.h"
 #include "pak_read.h"
@@ -151,6 +152,7 @@ int main(int argc, char **argv) {
     if (!data_dir.empty()) {
         size_t p = 0;
         bool ok = true;
+        plugins = osk::esm::resolve_plugins_or_die(data_dir, plugins);  // auto / @plugins.txt / masters first
         while (p <= plugins.size() && ok) {
             size_t c = plugins.find(',', p);
             if (c == std::string::npos) c = plugins.size();
