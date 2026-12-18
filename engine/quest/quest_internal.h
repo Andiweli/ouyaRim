@@ -79,7 +79,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_EQSPELL /* (actor, slot 0 left / 1 right / 2 voice) = spell equipped by Actor.EquipSpell */,
        KV_RACE /* (actor, 0) = race set by Actor.SetRace */,
        KV_GHOSTSET /* reserved */,
-       KV_CRIMEFLAGS /* reserved */ };
+       KV_CRIMEFLAGS /* reserved */,
+       KV_OUTFIT /* (actor, 0 default / 1 sleep) = outfit set by Actor.SetOutfit */ };
 s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor); /* T-QUEST8: the gold a bribe of `actor` takes */
 s32 osk_q_actor_level(OskQuestSys *qs, u32 actor);
 int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
@@ -389,6 +390,7 @@ struct OskQuestSys {
     struct { u32 ref; f32 t, pos[3], rot[3]; u8 at; } pose[4]; /* Helgen's block: who plays what there */
     u32 npose;
     u32 tied[16], ntied;   /* came off a prisoners' cart: their hands stay bound until the dragon */
+    u32 restrained[32], nrestrained; /* RS_RESTRAINED actors (SetRestrained / EnableAI(false)) */
     f32 player_vehicle_pos[3];
     u32 player_vehicle;
     u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
@@ -590,6 +592,7 @@ void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimatio
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
 void osk_q_combat_over(OskQuestSys *qs, u32 actor);
 void osk_q_set_disabled(OskQuestSys *qs, u32 ref, int dis); /* ObjectReference.Disable / Enable */
+void osk_q_set_restrained(OskQuestSys *qs, u32 ref, int on); /* Actor.SetRestrained / EnableAI(false) */
 void osk_q_set_motion_type(OskQuestSys *qs, u32 ref, s32 mode); /* ObjectReference.SetMotionType (Keyframed/Fixed freezes cart) */
 int osk_q_destruction_stage(const OskQuestSys *qs, u32 ref);
 void osk_q_clear_destruction(OskQuestSys *qs, u32 ref);

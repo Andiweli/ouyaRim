@@ -275,4 +275,13 @@ typedef struct OskAppItemInfo {
 } OskAppItemInfo;
 const OskAppItemInfo *osk_app_item_info(void);
 
+/* Deferred fx_art mesh animation time flush: call after osk_gfx_rt_record() / osk_gfx_rt_sync() on Vita. */
+void osk_art_flush_anim_times(void);
+/* ObjectReference.SetMotionType bridge for non-cart Havok clutter/props (app_physics.c). */
+void app_phys_set_motion_type(u32 ref_form, s32 mode);
+/* Summoned creature state query (app_magic.c; fSummonedCreatureFadeOutSeconds = 1.5 s). */
+int app_magic_summon_state(u32 *npc_out, f32 *rem_out, f32 *fade_out);
+/* Map ambient loop audio fade-in / fade-out (fMapLoopFadeTimeSeconds = 1.0 s). */
+void osk_app_map_audio(int open, f32 fade_s);
+
 #endif

@@ -908,8 +908,14 @@ static void scol_shutdown(void) {
  * a loading state until the destination cell, its collision terrain and its static collision are in
  * place (bounded by DOOR_LOAD_TIMEOUT), and fade back in. No blocking reads except the world index
  * (osk_world_open) and draining in-flight cell reads at the switch, both inside the black screen. */
-#define DOOR_FADE_S 0.3f
-#define DOOR_LOAD_TIMEOUT_S 20.f
+/* Skyrim LE EXE fade defaults (exe_defaults.json) */
+#define NORMAL_DOOR_FADE_S    0.4f  /* fNormalDoorFadeSecs:General */
+#define NORMAL_DOOR_FADE_WAIT 0.01f /* fNormalDoorFadeWait:General */
+#define AUTO_DOOR_FADE_S      0.5f  /* fAutoDoorFadeSecs:General */
+#define FAST_TRAVEL_FADE_S    0.5f  /* fFastTravelFadeSecs:General */
+#define LOAD_GAME_FADE_S      1.0f  /* fLoadGameFadeSecs:General */
+#define MIN_LOAD_FADE_IN_S    1.5f  /* fMinSecondsForLoadFadeIn:Interface */
+#define DOOR_LOAD_TIMEOUT_S   20.f
 
 typedef struct Travel {
     u32 world;          /* destination world (exterior) */
@@ -921,6 +927,7 @@ typedef struct Travel {
 static struct {
     int phase;
     f32 t;
+    f32 fade_out_s, fade_wait_s, fade_in_s;
     Travel dest;
     u32 target_ref, target_dest;
     u32 swing; /* the target is SW.d[swing - 1] */
@@ -1368,13 +1375,20 @@ static int travel_switch(const Travel *d) {
     return 1;
 }
 
-static void travel_begin(const Travel *d) {
+static void travel_begin_ex(const Travel *d, f32 fade_out_s, f32 fade_wait_s, f32 fade_in_s) {
     DR.dest = *d;
     DR.phase = OSK_APP_TRANSITION_FADE_OUT;
-    DR.t = 0;
+    DR.t = 0.f;
+    DR.fade_out_s = fade_out_s > 0.f ? fade_out_s : NORMAL_DOOR_FADE_S;
+    DR.fade_wait_s = fade_wait_s > 0.f ? fade_wait_s : 0.f;
+    DR.fade_in_s = fade_in_s > 0.f ? fade_in_s : DR.fade_out_s;
+}
+static void travel_begin(const Travel *d) {
+    travel_begin_ex(d, NORMAL_DOOR_FADE_S, NORMAL_DOOR_FADE_WAIT, NORMAL_DOOR_FADE_S);
 }
 
-static int door_go(const OskDoorLink *l);
+static int door_go_ex(const OskDoorLink *l, int is_auto);
+static int door_go(const OskDoorLink *l) { return door_go_ex(l, 0); }
 int osk_app_activate(void) {
     if (DR.phase != OSK_APP_TRANSITION_NONE || !DR.target) return 0;
     if (DR.swing) {
@@ -1388,7 +1402,7 @@ int osk_app_activate(void) {
     return door_go(DR.target);
 }
 /* Through a door to where it leads. */
-static int door_go(const OskDoorLink *l) {
+static int door_go_ex(const OskDoorLink *l, int is_auto) {
     Travel d;
     memset(&d, 0, sizeof d);
     d.interior_cell = (l->flags & OSK_DOORLINK_DEST_INTERIOR) ? l->dest_cell_form_id : 0;
@@ -1412,7 +1426,8 @@ static int door_go(const OskDoorLink *l) {
     }
     OSK_LOGI("app: door %08x -> %s cell %08x (dest door %08x)", (unsigned)l->ref_form_id,
              d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
-    travel_begin(&d);
+    if (is_auto) travel_begin_ex(&d, AUTO_DOOR_FADE_S, 0.f, AUTO_DOOR_FADE_S);
+    else travel_begin_ex(&d, NORMAL_DOOR_FADE_S, NORMAL_DOOR_FADE_WAIT, NORMAL_DOOR_FADE_S);
     return 1;
 }
 
@@ -1445,33 +1460,37 @@ static int door_update(const OskInput *in, f32 dt) {
         else if (in && (in->pressed & OSK_BTN_CROSS)) osk_app_activate();
         DR.fade = 0;
         return DR.phase != OSK_APP_TRANSITION_NONE;
-    case OSK_APP_TRANSITION_FADE_OUT:
+    case OSK_APP_TRANSITION_FADE_OUT: {
+        const f32 fo = DR.fade_out_s > 0.f ? DR.fade_out_s : NORMAL_DOOR_FADE_S;
         DR.t += dt;
-        DR.fade = DR.t / DOOR_FADE_S;
-        if (DR.t >= DOOR_FADE_S) {
-            DR.fade = 1;
+        DR.fade = DR.t < fo ? DR.t / fo : 1.f;
+        if (DR.t >= fo + DR.fade_wait_s) {
+            DR.fade = 1.f;
             if (travel_switch(&DR.dest)) {
                 DR.phase = OSK_APP_TRANSITION_LOADING;
                 DR.load_start_us = osk_time_us();
             } else {
                 DR.phase = OSK_APP_TRANSITION_FADE_IN;
             }
-            DR.t = 0;
+            DR.t = 0.f;
         }
         return 1;
+    }
     case OSK_APP_TRANSITION_LOADING: /* completion is checked by door_loading_check() after streaming */
         DR.t += dt;
-        DR.fade = 1;
+        DR.fade = 1.f;
         return 1;
     case OSK_APP_TRANSITION_FADE_IN:
-    default:
+    default: {
+        const f32 fi = DR.fade_in_s > 0.f ? DR.fade_in_s : NORMAL_DOOR_FADE_S;
         DR.t += dt;
-        DR.fade = 1.f - DR.t / DOOR_FADE_S;
-        if (DR.t >= DOOR_FADE_S) {
-            DR.fade = 0;
+        DR.fade = 1.f - DR.t / fi;
+        if (DR.t >= fi) {
+            DR.fade = 0.f;
             DR.phase = OSK_APP_TRANSITION_NONE;
         }
         return DR.phase != OSK_APP_TRANSITION_NONE;
+    }
     }
 }
 
@@ -2333,8 +2352,18 @@ static void app_on_ability_changed(u32 spell, int added);
 static OskBlessings s_bless;
 static OskCrimeSys s_crime;
 static OskMountState s_mount;
+static int s_mount_prev_cam;
 static OskSitState s_sit;
 static OskGrabState s_grab;
+#define SUMMON_REF_BASE 0xFF800000u
+#define SUMMON_FADE_OUT_S 1.5f /* fSummonedCreatureFadeOutSeconds */
+#define SUMMON_FAMILIAR_NPC 0x000640B6u
+static struct {
+    u32 ref, npc, world, cell, gen;
+    f32 pos[3], heading;
+    f32 fade_out_t;
+    u8 active, fading, dirty;
+} s_summon;
 static int s_world_sys_inited;
 static void world_sys_ensure(void) {
     if (s_world_sys_inited) return;
@@ -2343,6 +2372,7 @@ static void world_sys_ensure(void) {
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
     osk_grab_init(&s_grab);
+    memset(&s_summon, 0, sizeof s_summon);
     s_world_sys_inited = 1;
 }
 static int read_book(u32 form);
@@ -2537,6 +2567,19 @@ static void app_decal_push(const f32 pos[3], const f32 normal[3], f32 size, cons
     d->life = life;
 }
 
+static int q3_ground(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z);
+static void summon_clear(void) {
+    if (s_summon.ref) osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_DISMISS);
+    s_summon.active = 0;
+    s_summon.fading = 0;
+    s_summon.fade_out_t = 0.f;
+    s_summon.dirty = 1;
+}
+static void summon_tick(f32 dt) {
+    if (!s_summon.active || !s_summon.fading || dt <= 0.f) return;
+    s_summon.fade_out_t -= dt;
+    if (s_summon.fade_out_t <= 0.f) summon_clear();
+}
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     if (!e) return;
     if (e->kind == OSK_MSPEC_PARALYZE && e->active && target_ref)
@@ -2544,6 +2587,37 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     else if (e->kind == OSK_MSPEC_HAZARD && e->active) {
         const f32 up[3] = {0.f, 0.f, 1.f}, col[4] = {0.9f, 0.45f, 0.1f, 0.7f};
         app_decal_push(e->pos, up, e->area > 20.f ? fminf(e->area * 0.4f, 64.f) : 28.f, col, e->duration > 1.f ? e->duration : 12.f);
+    } else if (e->kind == OSK_MSPEC_SUMMON) {
+        if (e->active) {
+            if (s_summon.ref) osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_DISMISS);
+            s_summon.gen++;
+            s_summon.ref = SUMMON_REF_BASE | (s_summon.gen & 0xFFFFu);
+            s_summon.npc = e->assoc ? e->assoc : SUMMON_FAMILIAR_NPC;
+            const int has_pos = fabsf(e->pos[0]) + fabsf(e->pos[1]) + fabsf(e->pos[2]) > 1.f;
+            if (has_pos) memcpy(s_summon.pos, e->pos, 12);
+            else {
+                s_summon.pos[0] = A.player.pos[0] + sinf(A.player.heading) * 140.f;
+                s_summon.pos[1] = A.player.pos[1] + cosf(A.player.heading) * 140.f;
+                s_summon.pos[2] = A.player.pos[2];
+            }
+            s_summon.world = DR.interior ? 0 : DR.cur_world;
+            s_summon.cell = DR.interior ? DR.interior_cell : 0;
+            f32 gz = s_summon.pos[2];
+            if (!DR.interior && q3_ground(NULL, s_summon.pos[0], s_summon.pos[1], s_summon.pos[2] + 32.f, s_summon.world, 0, &gz))
+                s_summon.pos[2] = gz;
+            s_summon.heading = A.player.heading;
+            s_summon.active = 1;
+            s_summon.fading = 0;
+            s_summon.fade_out_t = 0.f;
+            s_summon.dirty = 1;
+            osk_actors_add_dynamic(s_summon.ref, s_summon.npc);
+            osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_FOLLOW);
+            OSK_LOGI("app: spawned allied summon ref %08x (npc %08x) at %.0f %.0f %.0f", (unsigned)s_summon.ref,
+                     (unsigned)s_summon.npc, (double)s_summon.pos[0], (double)s_summon.pos[1], (double)s_summon.pos[2]);
+        } else if (s_summon.active && !s_summon.fading) {
+            s_summon.fading = 1;
+            s_summon.fade_out_t = SUMMON_FADE_OUT_S;
+        }
     }
 }
 
@@ -4003,7 +4077,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         osk_inv_consume_cures(&cd, &cp);
         memset(&mf, 0, sizeof mf);
         mf.dt = frozen ? 0.f : dt;
-        mf.controllable = !frozen && !free_cam && !osk_dialogue_active();
+        mf.controllable = !frozen && !free_cam && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
         mf.ready = CB.pc.weapon_drawn;
         mf.dead = CB.pc.dead;
         mf.swimming = A.player.swimming;
@@ -4457,6 +4531,23 @@ void osk_app_ui_sound(const char *name) {
     if (d) osk_audio_play_desc(d, NULL, 1.f);
     else OSK_LOGW("menu: no sound %s", name);
 }
+void osk_app_map_audio(int open, f32 fade_s) {
+    static OskVoice s_map_voice;
+    static int s_map_on;
+    const f32 fade = fade_s > 0.f ? fade_s : 1.f;
+    if (open && !s_map_on) {
+        s_map_on = 1;
+        const OskSoundDesc *d = osk_audio_find_desc_by_name("UIMapMenuLoop");
+        if (!d) d = osk_audio_find_desc_by_name("AMBMapLoop");
+        if (d) s_map_voice = osk_audio_play_desc_ex(d, NULL, 1.f, fade);
+    } else if (!open && s_map_on) {
+        s_map_on = 0;
+        if (s_map_voice) {
+            osk_audio_stop(s_map_voice, fade);
+            s_map_voice = 0;
+        }
+    }
+}
 /* an item is taken (or put on), or let go */
 void osk_app_item_sound(u32 form, int up) {
     OskRecUsnd u;
@@ -4654,6 +4745,20 @@ static void q3_look_at(void *user, u32 actor, u32 target, int mode) {
 static int q3_actor_dead(u32 ref) { return osk_quest_ref_dead(osk_quest_app_sys(), ref); }
 static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
     (void)user;
+    if (s_summon.ref && ref == s_summon.ref) {
+        if (s_summon.active) {
+            out->enable = 0;
+            out->moved = 1;
+            out->place = (u8)s_summon.gen;
+            memcpy(out->pos, s_summon.pos, 12);
+            out->heading = s_summon.heading;
+            out->world = s_summon.world;
+            out->cell = s_summon.cell;
+        } else {
+            out->enable = 1;
+        }
+        return;
+    }
     const OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
     out->enable = (s8)osk_quest_ref_enable_state(qs, ref);
@@ -5073,7 +5178,7 @@ static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, 
             DR.fade = 1;
             DR.load_start_us = osk_time_us();
         } else if (osk_app_travel(cell ? 0 : world, cell, pos, rot_z) == OSK_OK) {
-            DR.t = DOOR_FADE_S; /* already black: no fade out */
+            DR.t = DR.fade_out_s + DR.fade_wait_s; /* already black: no fade out */
         } else s_ng_load = 0;
         osk_trace("ui", "new game load (%s)", s_ng_load ? "loading screen" : "no such location");
         if (s_ng_load) return;
@@ -5314,13 +5419,88 @@ static void qg_music(void *user, u32 form, int add) {
     if (form) osk_soundscape_music(form, add);
 }
 static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell);
-static void qg_sound(void *user, u32 form, u32 ref) {
+static struct { s32 handle; OskVoice voice; } s_script_sounds[32];
+static s32 s_script_sound_next = 1;
+static void qg_script_sounds_stop_all(void) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_script_sounds); i++) {
+        if (s_script_sounds[i].handle && s_script_sounds[i].voice) osk_audio_stop(s_script_sounds[i].voice, 0.f);
+        s_script_sounds[i].handle = 0;
+        s_script_sounds[i].voice = 0;
+    }
+}
+static s32 q3_sound_play(void *user, u32 form, u32 ref) {
     (void)user;
     const OskSoundDesc *d = osk_audio_find_desc(form);
+    if (!d) return 0;
     f32 at[3];
-    const int there = ref && ref != 0x14u && osk_actors_position(ref, at, NULL);
-    if (d) osk_audio_play_desc(d, there ? at : NULL, 1.f);
+    int there = 0;
+    if (ref && ref != 0x14u) {
+        there = osk_actors_position(ref, at, NULL);
+        if (!there && osk_quest_app_sys()) there = osk_quest_ref_position(osk_quest_app_sys(), ref, at, NULL, NULL);
+    }
+    const OskVoice v = osk_audio_play_desc(d, there ? at : NULL, 1.f);
+    if (!v) return 0;
+    u32 slot = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_script_sounds); i++) {
+        if (!s_script_sounds[i].handle || osk_audio_voice_state(s_script_sounds[i].voice) == OSK_VOICE_DONE) {
+            slot = i;
+            break;
+        }
+        slot = i;
+    }
+    const s32 h = s_script_sound_next++;
+    if (s_script_sound_next <= 0) s_script_sound_next = 1;
+    s_script_sounds[slot].handle = h;
+    s_script_sounds[slot].voice = v;
+    return h;
 }
+static void q3_sound_stop(void *user, s32 instance) {
+    (void)user;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_script_sounds); i++) {
+        if (s_script_sounds[i].handle == instance) {
+            if (s_script_sounds[i].voice) osk_audio_stop(s_script_sounds[i].voice, 0.05f);
+            s_script_sounds[i].handle = 0;
+            s_script_sounds[i].voice = 0;
+            return;
+        }
+    }
+}
+static void q3_set_motion_type(void *user, u32 ref, s32 mode) {
+    (void)user;
+    app_phys_set_motion_type(ref, mode);
+}
+static void q3_push_actor_away(void *user, u32 src, u32 actor, f32 force) {
+    (void)user;
+    if (!actor || fabsf(force) < 1e-4f) return;
+    f32 sp[3] = {0}, ap[3] = {0};
+    int have_s = 0, have_a = 0;
+    if (src == 0x14u) { memcpy(sp, A.player.pos, 12); have_s = 1; }
+    else if (src) {
+        have_s = osk_actors_position(src, sp, NULL);
+        if (!have_s && osk_quest_app_sys()) have_s = osk_quest_ref_position(osk_quest_app_sys(), src, sp, NULL, NULL);
+    }
+    if (actor == 0x14u) { memcpy(ap, A.player.pos, 12); have_a = 1; }
+    else have_a = osk_actors_position(actor, ap, NULL);
+    f32 dx = 0.f, dy = 1.f;
+    if (have_s && have_a) {
+        dx = ap[0] - sp[0], dy = ap[1] - sp[1];
+        const f32 l = sqrtf(dx * dx + dy * dy);
+        if (l > 1e-3f) dx /= l, dy /= l;
+        else dx = 0.f, dy = 1.f;
+    }
+    const f32 mag = fminf(1200.f, fabsf(force) * 80.f) * (force < 0.f ? -1.f : 1.f);
+    const f32 dur = fminf(1.5f, fmaxf(0.25f, fabsf(force) * 0.08f));
+    const f32 vel[2] = {dx * mag, dy * mag};
+    if (actor == 0x14u) {
+        A.player.vel[0] += vel[0];
+        A.player.vel[1] += vel[1];
+        if (fabsf(force) >= 5.f) A.player.vel[2] += 180.f;
+    } else {
+        osk_actors_knockback(actor, vel, dur);
+        if (fabsf(force) >= 2.f) osk_actors_command(actor, OSK_ACTOR_CMD_STAGGER);
+    }
+}
+static void qg_sound(void *user, u32 form, u32 ref) { (void)q3_sound_play(user, form, ref); }
 /* Sound.PlayAndWait: the script waits until the voice ends (30 s at most; at once when nothing could play) */
 static struct { OskVoice voice; u32 stack; f32 t; } s_sound_wait[8];
 static int qg_sound_wait(void *user, u32 form, u32 ref, u32 stack) {
@@ -5366,6 +5546,7 @@ static void qg_presentation_reset(void) {
     osk_imod_reset();
     QG.fade = QG.fade_to = QG.fade_wait = QG.shake_t = 0.f;
     osk_ui_titles(0);
+    qg_script_sounds_stop_all();
     osk_soundscape_music(0, 0);
     osk_app_force_weather(0);
 }
@@ -6099,8 +6280,29 @@ static void qg_directives(f32 dt) {
         osk_actors_set_directive(horses[h], &ad);
         now[nnow++] = horses[h];
     }
-    if ((A.frame_index % 30u) == 0) { /* quest-moved actors here (cart riders, Hadvar, ...) may spawn */
+    /* Keep the player's ridden mount actor synced to OskMountState while riding. */
+    if (s_mount.active && s_mount.horse_ref && nnow < QG_DIRECTED) {
+        int dup = 0;
+        for (u32 k = 0; k < nnow && !dup; k++) dup = now[k] == s_mount.horse_ref;
+        if (!dup) {
+            OskActorDirective ad;
+            memset(&ad, 0, sizeof ad);
+            ad.kind = 3;
+            memcpy(ad.goal, s_mount.pos, 12);
+            ad.heading = s_mount.heading;
+            ad.still = (u8)(s_mount.gait == OSK_HORSE_GAIT_IDLE);
+            osk_actors_set_directive(s_mount.horse_ref, &ad);
+            now[nnow++] = s_mount.horse_ref;
+        }
+    }
+    if ((A.frame_index % 30u) == 0 || s_summon.dirty) { /* quest-moved actors & player summon here may spawn */
+        s_summon.dirty = 0;
         u32 vis[64], nv = 0;
+        if (s_summon.active && s_summon.ref &&
+            (s_summon.cell ? s_summon.cell == here_cell : (!here_cell && s_summon.world == here_world))) {
+            osk_actors_add_dynamic(s_summon.ref, s_summon.npc);
+            vis[nv++] = s_summon.ref;
+        }
         u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
         for (u32 i = 0; i < nm; i++) osk_actors_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
         for (u32 i = 0; i < nm + n + nr && nv < 64; i++) {
@@ -6131,6 +6333,7 @@ void osk_app_new_game(int intro) {
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
     osk_grab_init(&s_grab);
+    memset(&s_summon, 0, sizeof s_summon);
     s_world_sys_inited = 1;
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
@@ -6276,6 +6479,26 @@ static u32 q3_world_acti(void *user, u32 world, u32 cell, const f32 pos[3], f32 
     return n;
 }
 
+/* Friendly/owned horse check for riding activation (HorseRace 0x000131FD, non-tethered, non-hostile). */
+static int is_mountable_horse(u32 ref, u32 npc_id) {
+    if (!ref || ref == 0x14u) return 0;
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) {
+        if (osk_quest_tethered_horse(qs, ref, NULL, NULL, NULL, NULL, NULL)) return 0;
+        if (osk_quest_actor_hostile(qs, ref)) return 0;
+    }
+    const void *npc_tab = osk_quest_app_table(OSK_FOURCC('N', 'P', 'C', '_'));
+    const u32 tn = osk_actors_traits_npc(ref);
+    const OskRecNpc *n = npc_tab ? (const OskRecNpc *)osk_rec_find(npc_tab, tn ? tn : npc_id) : NULL;
+    if (n && n->race == 0x000131FDu) return 1;
+    for (u32 i = 0; i < 64; i++) {
+        OskActorInfo ai;
+        if (osk_actors_debug_info(i, &ai) && ai.ref_id == ref && ai.skeleton && strstr(ai.skeleton, "horse"))
+            return 1;
+    }
+    return 0;
+}
+
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -6298,6 +6521,10 @@ static void quest_step(f32 dt, const OskInput *in) {
         wf.condition = q3_condition;
         wf.has_los = q3_has_los;
         wf.path = q3_path;
+        wf.set_motion_type = q3_set_motion_type;
+        wf.sound_play = q3_sound_play;
+        wf.sound_stop = q3_sound_stop;
+        wf.push_actor_away = q3_push_actor_away;
         vendors_read();
         OskQuestSys *qs = osk_quest_app_sys();
         osk_quest_sys_set_world_fns(qs, &wf);
@@ -6335,13 +6562,24 @@ static void quest_step(f32 dt, const OskInput *in) {
     di.down = (pr & OSK_BTN_DOWN) != 0;
     di.confirm = (pr & OSK_BTN_CROSS) != 0;
     di.cancel = (pr & OSK_BTN_CIRCLE) != 0;
-    if (!osk_dialogue_active() && (pr & OSK_BTN_CROSS) && !DR.target && DR.phase == OSK_APP_TRANSITION_NONE) {
+    if (!s_mount.active && !osk_dialogue_active() && (pr & OSK_BTN_CROSS) && !DR.target && DR.phase == OSK_APP_TRANSITION_NONE) {
         f32 fwd[3], eye[3];
         osk_camera_basis(&A.camera, fwd, NULL, NULL);
         memcpy(eye, A.player.pos, sizeof eye);
         eye[2] += osk_player_eye_height(&A.player);
         /* A1: actor capsule ray from the player's eye, or within 25 degrees (horizontal), 200 units */
         u32 best = talk_pick(eye, fwd, NULL);
+        OskActorState as;
+        if (best && osk_actors_get(best, &as) && !as.dead && !as.combat && is_mountable_horse(best, as.npc_id)) {
+            world_sys_ensure();
+            if (osk_mount_enter(&s_mount, best, as.pos, as.heading)) {
+                osk_mount_set_owned_horse(&s_mount, best, as.pos, as.heading);
+                s_mount_prev_cam = A.camera.mode;
+                if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD;
+                OSK_LOGI("app: mounted horse %08x", (unsigned)best);
+            }
+            best = 0;
+        }
         OskQuestAiDirective qd;
         if (best && osk_quest_ai_directive(osk_quest_app_sys(), best, &qd) && qd.walking && osk_quest_actor_in_scene(osk_quest_app_sys(), best))
             best = 0; /* on its way somewhere in a scene: it does not stop for a chat */
@@ -6394,7 +6632,7 @@ static void quest_step(f32 dt, const OskInput *in) {
 
 /* "Talk" over somebody the player could talk to (what CROSS does: the pick above). */
 static int talk_prompt(char *out, u32 cap) {
-    if (osk_dialogue_active() || DR.target || A.camera.mode == OSK_CAMERA_FREE) return 0;
+    if (s_mount.active || osk_dialogue_active() || DR.target || A.camera.mode == OSK_CAMERA_FREE) return 0;
     f32 fwd[3], eye[3];
     osk_camera_basis(&A.camera, fwd, NULL, NULL);
     memcpy(eye, A.player.pos, sizeof eye);
@@ -6405,6 +6643,10 @@ static int talk_prompt(char *out, u32 cap) {
     if (!ref || !osk_actors_get(ref, &as) || as.dead || as.combat) return 0;
     OskQuestSys *qs = osk_quest_app_sys();
     const char *name = qs ? osk_quest_ref_name(qs, ref) : "";
+    if (is_mountable_horse(ref, as.npc_id)) {
+        snprintf(out, cap, "~ Ride\n%s", name[0] ? name : "Horse");
+        return 1;
+    }
     if (!name[0]) return 0;
     snprintf(out, cap, "~ Talk\n%s", name);
     return 1;
@@ -8160,9 +8402,21 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     const f32 dx = pos[0] - A.frame.map_pos[0], dy = pos[1] - A.frame.map_pos[1];
     /* a run of 370 units a second at the game's timescale of 20 */
     const int hours = (int)(sqrtf(dx * dx + dy * dy) / 370.f * 20.f / 3600.f + 0.5f);
-    const OskResult r = osk_app_travel(world, 0, pos, heading);
-    for (int i = 0; r == OSK_OK && i < hours; i++) osk_app_hour_passes(0, 0, 0);
-    return r;
+    Travel d;
+    memset(&d, 0, sizeof d);
+    d.world = world ? world : DR.cur_world;
+    memcpy(d.pos, pos, sizeof d.pos);
+    d.heading = heading;
+    if (!door_dest_exists(&d)) return OSK_ERR_NOT_FOUND;
+    if (s_mount.active) {
+        const u32 href = s_mount.horse_ref;
+        osk_mount_exit(&s_mount, NULL);
+        if (href) osk_actors_set_directive(href, NULL);
+    }
+    osk_mount_fast_travel_transfer(&s_mount, pos, heading);
+    travel_begin_ex(&d, FAST_TRAVEL_FADE_S, 0.f, FAST_TRAVEL_FADE_S);
+    for (int i = 0; i < hours; i++) osk_app_hour_passes(0, 0, 0);
+    return OSK_OK;
 }
 
 /* A cave's mouth: walked into, it is gone through (a DOOR's "Automatic"). One the player arrives at waits until he has
@@ -8186,8 +8440,15 @@ static void door_auto(void) {
                 break;
             }
         if (!in) inside = 0;
-        else if (inside != in->ref_form_id && A.camera.mode != OSK_CAMERA_FREE && !(CB.ok && CB.pc.dead) && !QG.ai_driven && !QG.riding && !osk_dialogue_active()) inside = in->ref_form_id, door_go(in);
-        else inside = in->ref_form_id;
+        else if (s_mount.active) {
+            if (inside != in->ref_form_id) {
+                inside = in->ref_form_id;
+                osk_app_message("You cannot use auto doors while on a horse."); /* sNotAllowedToUseAutoDoorsWhileonHorse */
+            }
+        } else if (inside != in->ref_form_id && A.camera.mode != OSK_CAMERA_FREE && !(CB.ok && CB.pc.dead) && !QG.ai_driven && !QG.riding && !osk_dialogue_active()) {
+            inside = in->ref_form_id;
+            door_go_ex(in, 1);
+        } else inside = in->ref_form_id;
     }
 }
 
@@ -8378,6 +8639,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
     qg_help_tick(dt, in);
     qg_sound_wait_tick(dt);
+    summon_tick(dt);
     OskAppFrame *F = &A.frame;
     F->dt = dt;
     F->decal_clear = 0;
@@ -8434,20 +8696,53 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         A.player.lock_heading = A.camera.vanity_active;
         OskInput pin;
         if (!frozen && !ride_player(dt)) { /* T-INTROVIS: seated in a quest vehicle: placed, no physics */
-            const OskInput *mv = combat_filter_input(in, &pin); /* G1: stamina/death mask */
-            OskInput auto_in;
-            if (QG.walk) { /* a script walks him: his own legs, so the ground, steps and walls are the same as ever */
-                memset(&auto_in, 0, sizeof auto_in);
-                auto_in.ly = QG.walk > 1 ? 1.f : 0.4f;
-                A.player.view_yaw = QG.walk_yaw;
-                mv = &auto_in;
+            if (s_mount.active) {
+                /* Horse riding (OskMountState): interact or jump dismounts cleanly; otherwise tick horse locomotion. */
+                if (in && (in->pressed & (OSK_BTN_CROSS | OSK_BTN_TRIANGLE))) {
+                    f32 dpos[3];
+                    const u32 href = s_mount.horse_ref;
+                    osk_mount_exit(&s_mount, dpos);
+                    osk_player_place(&A.player, dpos, s_mount.heading);
+                    if (href) osk_actors_set_directive(href, NULL);
+                    if (s_mount_prev_cam == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_FIRST;
+                } else {
+                    OskMountInput mi;
+                    memset(&mi, 0, sizeof mi);
+                    if (in) {
+                        mi.throttle = in->ly;
+                        mi.steer = in->lx;
+                        mi.sprint_held = (u8)((in->buttons & A.settings.btn_sprint) != 0);
+                        mi.attack_pressed = (u8)((in->pressed & OSK_BTN_R) != 0);
+                        mi.attack_held = (u8)((in->buttons & OSK_BTN_R) != 0);
+                    }
+                    mi.aim_yaw = A.camera.yaw;
+                    mi.aim_pitch = A.camera.pitch;
+                    osk_mount_update(&s_mount, &mi, dt, A.col);
+                    f32 rpos[3];
+                    osk_mount_rider_pos(&s_mount, rpos);
+                    A.player.pos[0] = rpos[0];
+                    A.player.pos[1] = rpos[1];
+                    A.player.pos[2] = s_mount.pos[2] + 32.f;
+                    A.player.heading = s_mount.heading;
+                    memcpy(A.player.vel, s_mount.vel, sizeof A.player.vel);
+                    A.player.grounded = s_mount.grounded;
+                }
+            } else {
+                const OskInput *mv = combat_filter_input(in, &pin); /* G1: stamina/death mask */
+                OskInput auto_in;
+                if (QG.walk) { /* a script walks him: his own legs, so the ground, steps and walls are the same as ever */
+                    memset(&auto_in, 0, sizeof auto_in);
+                    auto_in.ly = QG.walk > 1 ? 1.f : 0.4f;
+                    A.player.view_yaw = QG.walk_yaw;
+                    mv = &auto_in;
+                }
+                static OskBlocker blk[32]; /* issue #4 */
+                osk_player_set_blockers(&A.player, blk, QG.walk ? 0u : player_blockers(blk, 32));
+                osk_player_update(&A.player, mv, dt, A.col);
+                osk_player_set_blockers(&A.player, NULL, 0);
+                A.player.view_yaw = A.camera.yaw;
+                if (in && (fabsf(in->rx) > 0.15f || fabsf(in->ry) > 0.15f)) QG.look_t = 2.f;
             }
-            static OskBlocker blk[32]; /* issue #4 */
-            osk_player_set_blockers(&A.player, blk, QG.walk ? 0u : player_blockers(blk, 32));
-            osk_player_update(&A.player, mv, dt, A.col);
-            osk_player_set_blockers(&A.player, NULL, 0);
-            A.player.view_yaw = A.camera.yaw;
-            if (in && (fabsf(in->rx) > 0.15f || fabsf(in->ry) > 0.15f)) QG.look_t = 2.f;
         }
         QG.walk = 0;
         osk_camera_update(&A.camera, &A.player, A.col, dt);
@@ -9076,6 +9371,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         osk_mount_init(&s_mount);
         osk_sit_init(&s_sit);
         osk_grab_init(&s_grab);
+        memset(&s_summon, 0, sizeof s_summon);
         s_world_sys_inited = 1;
         const void *bp = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, NULL);
         if (bp) osk_blessings_save_apply(&s_bless, bp, n);
@@ -9113,8 +9409,8 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         A.camera.mode = p.cam_mode == OSK_CAMERA_THIRD ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
     }
     if (d.interior_cell) DR.cur_world = d.world; /* exterior world to return to (travel_switch keeps it for interiors) */
-    travel_begin(&d);
-    DR.t = DOOR_FADE_S; /* the menu already covered the screen: switch on the next frame */
+    travel_begin_ex(&d, LOAD_GAME_FADE_S, 0.f, MIN_LOAD_FADE_IN_S);
+    DR.t = DR.fade_out_s + DR.fade_wait_s; /* the menu already covered the screen: switch on the next frame */
     OSK_LOGI("app: loading save (%u bytes) -> %s %08x at %.0f %.0f %.0f, parse+apply %u us", (unsigned)size,
              d.interior_cell ? "interior" : "world", (unsigned)(d.interior_cell ? d.interior_cell : d.world),
              (double)d.pos[0], (double)d.pos[1], (double)d.pos[2], (unsigned)(osk_time_us() - t0));

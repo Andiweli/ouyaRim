@@ -20,6 +20,7 @@
 #define MAX_PAN 75000.f
 #define LOOK_SPEED 1.5f
 #define SELECT_DIST 0.003f /* squared, in screens */
+#define MAP_LOOP_FADE_S 1.0f /* fMapLoopFadeTimeSeconds:MapMenu (Skyrim EXE default) */
 /* Tamriel's map data (WRLD MNAM); where the camera starts is measured on the original */
 #define MIN_HEIGHT 50000.f
 #define MAX_HEIGHT 80000.f
@@ -60,8 +61,11 @@ static struct {
     f32 look_at[2];
     int local; /* the local map is open */
     f32 centre[2], zoom, width;
+    f32 audio_fade; /* 0..1 map ambient loop fade progress (MAP_LOOP_FADE_S = 1.0 s) */
     u8 fog[OSK_LOCAL_MAP_FOG_H][OSK_LOCAL_MAP_FOG_W];
 } C;
+
+f32 osk_ui_map_loop_fade_s(void) { return MAP_LOOP_FADE_S; }
 
 static u32 here(void) { return W.ctx->interior_cell ? W.ctx->interior_cell : W.ctx->world_form; }
 static const char *of_map(const char *name) {
@@ -228,8 +232,10 @@ static void map_open(void) {
     look_at(at);
     C.local = 0;
     C.map = "WorldMap";
+    C.audio_fade = 0.f;
     pins();
 }
+static void map_close(void) { C.audio_fade = 0.f; }
 
 static void move_local(f32 x, f32 y, int zoom, f32 dt) {
     const f32 *a = W.ctx->local->area;
@@ -288,6 +294,10 @@ static void show_pins(void) {
 }
 
 static void map_tick(f32 dt) {
+    if (C.audio_fade < 1.f) {
+        C.audio_fade += dt / MAP_LOOP_FADE_S;
+        if (C.audio_fade > 1.f) C.audio_fade = 1.f;
+    }
     if (C.travel >= 0) {
         W.out->ev.action = OSK_UI_ACT_FAST_TRAVEL;
         W.out->ev.slot = C.travel;
@@ -381,4 +391,4 @@ static int map_buttons(u32 pressed) {
     else if (pressed & OSK_BTN_TRIANGLE) look_at(W.ctx->map_pos);
     return 1;
 }
-const SwfMenu swf_menu_map = {map_open, map_request, map_buttons, map_tick};
+const SwfMenu swf_menu_map = {map_open, map_request, map_buttons, map_tick, map_close, NULL};

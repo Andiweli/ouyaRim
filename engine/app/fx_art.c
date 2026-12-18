@@ -27,6 +27,11 @@ typedef struct Art {
 static struct {
     Art a[ART_MAX];
     u32 gen;
+    /* Deferred osk_gfx_mesh_anim_time queue: populated in frame_sim (osk_art_draw) and flushed after
+     * osk_gfx_rt_record() / osk_gfx_rt_sync() on Vita so GPU mesh state is never mutated concurrently with RT. */
+    OskGpuMesh anim_mesh[ART_MAX];
+    f32 anim_time[ART_MAX];
+    u32 anim_n;
 } S;
 
 static Art *find(OskArtId id) {
@@ -126,6 +131,7 @@ void osk_art_scale(f32 m[12], f32 s) {
 }
 
 void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
+    S.anim_n = 0;
     for (u32 k = 0; k < ART_MAX; k++) {
         Art *a = &S.a[k];
         if (!a->id || !a->mesh) continue;
@@ -134,12 +140,12 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
         u32 n = 0;
         OskGpuMesh g = osk_res_mesh_draw_info(a->mesh, &subs, &n, NULL);
         if (!g) continue;
-        f32 t = osk_art_eval_time(&a->time, a->age, a->stopped);
-#ifdef __vita__
-        osk_gfx_mesh_anim_time(g, t);
-#else
-        (void)t;
-#endif
+        const f32 t = osk_art_eval_time(&a->time, a->age, a->stopped);
+        if (S.anim_n < ART_MAX) {
+            S.anim_mesh[S.anim_n] = g;
+            S.anim_time[S.anim_n] = t;
+            S.anim_n++;
+        }
         const OskMeshBillboard *bb = NULL;
         u32 nbb = 0;
         f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
@@ -170,6 +176,13 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
             it->world = mw;
         }
     }
+}
+
+void osk_art_flush_anim_times(void) {
+#ifdef __vita__
+    for (u32 i = 0; i < S.anim_n; i++) osk_gfx_mesh_anim_time(S.anim_mesh[i], S.anim_time[i]);
+#endif
+    S.anim_n = 0;
 }
 
 void osk_art_frame_at(f32 m[12], const f32 p[3], const f32 a[3], int col) {

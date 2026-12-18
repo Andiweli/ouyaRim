@@ -2552,6 +2552,7 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name) {
     u32 n = 0;
     if (!qs || !sender || !name) return 0;
+    if (!strcmp(name, "ExitCartEnd")) osk_q_set_vehicle(qs, sender, 0); /* off the cart (matches anim_update) */
     osk_q_anim_waiters(qs, sender, name); /* WaitForAnimationEvent callers go on (true) */
     if (qs->n_onanimationevent == OSK_SCR_NONE) return 0;
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
@@ -2655,9 +2656,13 @@ void osk_q_untether_horse(OskQuestSys *qs, u32 horse) {
     }
 }
 void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse) {
+    if (!horse) {
+        /* TESV.exe 0x00908060: TetherToHorse(None) logs a warning and returns without untethering an existing cart. */
+        OSK_LOGW("quest: TetherToHorse(%08X, None): Cannot Tether to nothing", (unsigned)cart);
+        return;
+    }
     u32 i = 0;
     while (i < qs->ntethers && qs->tethers[i].cart != cart) i++;
-    if (!horse) { if (i < qs->ntethers) qs->tethers[i] = qs->tethers[--qs->ntethers]; return; }
     if (i == qs->ntethers) {
         if (qs->ntethers >= OSK_Q_TETHERS) { OSK_LOGW("quest: tether table full (%u)", (unsigned)OSK_Q_TETHERS); return; }
         qs->ntethers++;
@@ -2732,7 +2737,7 @@ void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle) {
     if (getenv("OSK_VEH_TRACE")) OSK_LOGI("VEH set %08x -> %08x", (unsigned)rider, (unsigned)vehicle);
     u32 i = 0;
     while (i < qs->nriders && qs->riders[i].rider != rider) i++;
-    if (!vehicle) {
+    if (!vehicle || vehicle == rider) { /* TESV.exe 0x008dbe20: SetVehicle(self) detaches just like SetVehicle(None) */
         if (i < qs->nriders) qs->riders[i] = qs->riders[--qs->nriders];
         if (rider == OSK_PLAYER_REF) qs->player_vehicle = 0;
         for (u32 k = 0; k < qs->nidle_play; k++) /* T-INTROVIS: off the cart, the cart idle ends */
@@ -2802,13 +2807,13 @@ static void spring(f32 *x, f32 *v, f32 target, f32 w, f32 dt) {
         *x += *v * h;
     }
 }
-/* Ground under a wheel relative to previous wheel height (or initial path height): start probe +128 u above and
- * accept hits within 192 u so steep Helgen slopes never fall back to straight-line path_z while overhead arches/roofs
- * remain rejected. */
-#define CART_PROBE_TOL 192.f
+/* Ground under a wheel relative to previous wheel height (or initial path height): pass ref_z + 32 u so q3_ground's
+ * +48 u ray start stays at +80 u max (safely below Helgen gate arches/overhangs) and accept hits within ±96 u so
+ * wheels track steep roads without snapping onto overheads. */
+#define CART_PROBE_TOL 96.f
 static f32 ground_at(OskQuestSys *qs, f32 x, f32 y, f32 ref_z, u32 world, u32 cell, int *ok) {
     f32 z = ref_z;
-    *ok = qs->wf.ground && qs->wf.ground(qs->wf.user, x, y, ref_z + 128.f, world, cell, &z) && fabsf(z - ref_z) < CART_PROBE_TOL;
+    *ok = qs->wf.ground && qs->wf.ground(qs->wf.user, x, y, ref_z + 32.f, world, cell, &z) && fabsf(z - ref_z) < CART_PROBE_TOL;
     return *ok ? z : ref_z;
 }
 static void osk_q_cart_matrix(const OskQuestSys *qs, u32 i, f32 r[9]);
@@ -2839,8 +2844,10 @@ void osk_q_set_motion_type(OskQuestSys *qs, u32 ref, s32 mode) {
     /* Motion_Dynamic (1), Sphere/Box/ThinBoxInertia (2/3/6), Character (7) -> dynamic;
      * Motion_Keyframed (4), Motion_Fixed (5) (or 0 if an uninitialised property was passed) -> frozen. */
     const u8 freeze = (mode == 1 || mode == 2 || mode == 3 || mode == 6 || mode == 7) ? 0u : 1u;
+    int is_cart = 0;
     for (u32 i = 0; i < qs->ntethers; i++) {
         if (qs->tethers[i].cart != ref) continue;
+        is_cart = 1;
         if (freeze) {
             /* Snap suspension springs solidly onto the ground before locking Motion_Keyframed so a cart never freezes
              * mid-bounce or floating above the Helgen courtyard ground. */
@@ -2872,6 +2879,7 @@ void osk_q_set_motion_type(OskQuestSys *qs, u32 ref, s32 mode) {
             OSK_LOGI("CART %u %08x SetMotionType(%d) -> frozen=%u at (%.1f %.1f %.1f)", i, (unsigned)ref, (int)mode,
                      (unsigned)freeze, (double)qs->tethers[i].pos[0], (double)qs->tethers[i].pos[1], (double)qs->tethers[i].pos[2]);
     }
+    if (!is_cart && qs->wf.set_motion_type) qs->wf.set_motion_type(qs->wf.user, ref, mode);
 }
 static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
     if (qs->tethers[i].frozen) {
@@ -2957,8 +2965,8 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
     f32 yaw = rot[2];
     spring(&yaw, &qs->tethers[i].rv[2], rot[2] + wrap_pi_q(yaw_t - rot[2]), CART_W_YAW, dt);
     f32 dyaw = wrap_pi_q(yaw - yaw_t);
-    if (dyaw > 0.01f) yaw = yaw_t + 0.01f;
-    else if (dyaw < -0.01f) yaw = yaw_t - 0.01f;
+    if (dyaw > 0.01f) { yaw = yaw_t + 0.01f; qs->tethers[i].rv[2] = 0.f; }
+    else if (dyaw < -0.01f) { yaw = yaw_t - 0.01f; qs->tethers[i].rv[2] = 0.f; }
     yaw = wrap_pi_q(yaw);
     qs->tethers[i].rot[0] = tilt[0], qs->tethers[i].rot[1] = tilt[1], rot[2] = yaw;
     pos[0] = fa[0], pos[1] = fa[1];
@@ -3268,6 +3276,70 @@ static void fx_onload_step(OskQuestSys *qs) {
     }
 }
 
+/* Hold carriages (CartAndHorseTether / CartDriverScript): time-sliced exterior OnCellLoad in the 5x5 cell window
+ * (at most 2 scripts/frame, zero stutter) without requiring OSK_EXT_CELL_PASS=1. */
+#define CARRIAGE_ONLOAD_MAX 64u
+#define CARRIAGE_ONLOAD_BUDGET 2u
+static struct {
+    const OskQuestSys *qs;
+    const void *bind;
+    u32 n;
+    u32 ref[CARRIAGE_ONLOAD_MAX];
+    u8 loaded[CARRIAGE_ONLOAD_MAX];
+} g_carriage;
+static int cx_in(s32 gx, s32 gy, u32 w, u32 cw, s32 cgx, s32 cgy);
+static void carriage_onload_step(OskQuestSys *qs) {
+    if (!qs->t.refl || !qs->bind) return;
+    if (g_carriage.qs != qs || g_carriage.bind != qs->bind) {
+        g_carriage.qs = qs;
+        g_carriage.bind = qs->bind;
+        g_carriage.n = 0;
+        const u32 c_tether = osk_script_name(qs->vm, "cartandhorsetether");
+        const u32 c_driver = osk_script_name(qs->vm, "cartdriverscript");
+        if (c_tether != OSK_SCR_NONE || c_driver != OSK_SCR_NONE) {
+            const OskScrBindHeader *h = (const OskScrBindHeader *)qs->bind;
+            const OskScrBindForm *f = (const OskScrBindForm *)((const u8 *)h + h->form_off);
+            for (u32 i = 0; i < h->form_count && g_carriage.n < CARRIAGE_ONLOAD_MAX; i++) {
+                if (f[i].kind != OSK_SCR_BK_REFR) continue;
+                const OskRecRefLoc *l = osk_q_refl(qs, f[i].form_id);
+                if (!l || l->cell) continue;
+                const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + f[i].attach_off);
+                int match = 0;
+                for (u32 k = 0; k < f[i].attach_count && !match; k++) {
+                    if (at[k].alias != 0) continue;
+                    if ((c_tether != OSK_SCR_NONE && at[k].class_name == c_tether) ||
+                        (c_driver != OSK_SCR_NONE && at[k].class_name == c_driver))
+                        match = 1;
+                }
+                if (match) {
+                    g_carriage.loaded[g_carriage.n] = 0;
+                    g_carriage.ref[g_carriage.n++] = f[i].form_id;
+                }
+            }
+        }
+    }
+    if (!g_carriage.n || qs->player_cell || !qs->player_world) return;
+    const s32 gx = (s32)floorf(qs->player_pos[0] / 4096.f), gy = (s32)floorf(qs->player_pos[1] / 4096.f);
+    u32 sent = 0;
+    for (u32 i = 0; i < g_carriage.n; i++) {
+        const u32 ref = g_carriage.ref[i];
+        const OskRecRefLoc *l = osk_q_refl(qs, ref);
+        if (!l || l->cell || l->world != qs->player_world) { g_carriage.loaded[i] = 0; continue; }
+        const s32 rx = (s32)floorf(l->pos[0] / 4096.f), ry = (s32)floorf(l->pos[1] / 4096.f);
+        if (g_carriage.loaded[i]) {
+            if (rx < gx - 3 || rx > gx + 3 || ry < gy - 3 || ry > gy + 3) g_carriage.loaded[i] = 0;
+            continue;
+        }
+        if (sent >= CARRIAGE_ONLOAD_BUDGET) continue;
+        if (!cx_in(rx, ry, l->world, qs->player_world, gx, gy) || osk_quest_ref_disabled(qs, ref)) continue;
+        g_carriage.loaded[i] = 1;
+        if (cell_pass_send(qs, ref)) {
+            qs->ai_st.cell_load_refs++;
+            sent++;
+        }
+    }
+}
+
 /* T-QUEST4 experiment, off unless OSK_EXT_CELL_PASS=1: the exterior counterpart of cell_pass_step. When the player's
  * 4096-unit grid cell changes, refs with their own script that are in the new 5 x 5 window and were not in the old
  * one get OnCellLoad / OnLoad / OnCellAttach (same budget per update). Measured to make the census worse (T-QUEST3 and
@@ -3324,7 +3396,9 @@ static void ext_cell_pass_step(OskQuestSys *qs) {
  * evaluation (every 0.5 s per actor). */
 #define AI_ENGAGE_RANGE 6144.f
 static void engage_check(OskQuestSys *qs, AiActor *a) {
-    if (a->live || a->ref == OSK_PLAYER_REF || ref_dead(qs, a->ref) || osk_quest_ref_disabled(qs, a->ref)) return;
+    if (a->live || a->ref == OSK_PLAYER_REF || ref_dead(qs, a->ref) || osk_quest_ref_disabled(qs, a->ref) ||
+        osk_quest_actor_restrained(qs, a->ref))
+        return;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a->ref, 0, 0);
     if (ct && *ct) return;
     Spot s;
@@ -3421,6 +3495,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (qs->nxact) osk_q_activate_children_step(qs, dt);
     if (qs->nfx_scripted) fx_scripts_step(qs);
     if (qs->nbreak_self) break_step(qs, dt);
+    carriage_onload_step(qs);
     if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
@@ -3461,6 +3536,11 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             if (qs->nriders && is_rider(qs, a->ref)) { /* in a cart: the cart moves it */
                 Spot at;
                 if (a->here && ref_spot(qs, a->ref, &at)) { memcpy(a->goal, at.pos, 12); a->goal_world = at.world; a->goal_cell = at.cell; }
+                continue;
+            }
+            if (a->ref != OSK_PLAYER_REF && osk_quest_actor_restrained(qs, a->ref)) {
+                a->moving = 0;
+                a->walking = 0;
                 continue;
             }
             if (a->here) {
@@ -3576,6 +3656,29 @@ static int is_tethered_horse(const OskQuestSys *qs, u32 ref) {
         if (qs->tethers[i].horse == ref) return 1;
     return 0;
 }
+int osk_quest_actor_restrained(const OskQuestSys *qs, u32 actor) {
+    if (!qs || !actor) return 0;
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, actor, 0);
+    return r && (r->flags & RS_RESTRAINED) != 0;
+}
+void osk_q_set_restrained(OskQuestSys *qs, u32 ref, int on) {
+    if (!qs || !ref) return;
+    RefState *r = osk_q_ref(qs, ref, on != 0);
+    if (r) r->flags = on ? (r->flags | RS_RESTRAINED) : (r->flags & ~(u32)RS_RESTRAINED);
+    u32 idx = qs->nrestrained;
+    for (u32 i = 0; i < qs->nrestrained; i++)
+        if (qs->restrained[i] == ref) { idx = i; break; }
+    if (on) {
+        if (idx == qs->nrestrained && qs->nrestrained < OSK_ARRAY_COUNT(qs->restrained))
+            qs->restrained[qs->nrestrained++] = ref;
+        AiActor *a = ai_find(qs, ref);
+        if (a) a->moving = 0, a->walking = 0;
+    } else {
+        if (idx < qs->nrestrained) qs->restrained[idx] = qs->restrained[--qs->nrestrained];
+        AiActor *a = ai_find(qs, ref);
+        if (a) a->eval_t = 0.f;
+    }
+}
 /* ---------------------------------------------------------------- public API */
 static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirective *d) {
     memset(d, 0, sizeof *d);
@@ -3634,11 +3737,50 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
         d->cell = a->walk_cell;
         if (!there) d->exact = d->faces = 0, d->radius = 48.f;
     }
+    /* Actor.SetRestrained(true) / Actor.EnableAI(false): halt movement/package walking/combat in place. */
+    if (a->ref != OSK_PLAYER_REF && osk_quest_actor_restrained(qs, a->ref)) {
+        Spot cur;
+        if (ref_spot(qs, a->ref, &cur)) {
+            memcpy(d->goal, cur.pos, 12);
+            d->world = cur.world;
+            d->cell = cur.cell;
+        }
+        d->kind = OSK_QAI_DIR_HOLD;
+        d->proc = OSK_AIPROC_HOLD_POSITION;
+        d->walking = 0;
+        d->ignores = 1;
+        d->fires_at = 0;
+        d->radius = 16.f;
+    }
+}
+static int fill_restrained_dir(const OskQuestSys *qs, u32 ref, OskQuestAiDirective *d) {
+    if (!ref || ref == OSK_PLAYER_REF || !osk_quest_actor_restrained(qs, ref) || is_rider(qs, ref) ||
+        osk_quest_ref_dead(qs, ref) || osk_quest_ref_disabled(qs, ref))
+        return 0;
+    Spot cur;
+    if (!ref_spot(qs, ref, &cur)) return 0;
+    memset(d, 0, sizeof *d);
+    d->ref = ref;
+    d->kind = OSK_QAI_DIR_HOLD;
+    d->proc = OSK_AIPROC_HOLD_POSITION;
+    d->ignores = 1;
+    memcpy(d->goal, cur.pos, 12);
+    d->world = cur.world;
+    d->cell = cur.cell;
+    d->radius = 16.f;
+    return 1;
 }
 u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_Q_AI_MAX && n < cap; i++)
         if (qs->ai[i].ref && qs->ai[i].pkg) fill_dir(qs, &qs->ai[i], &out[n++]);
+    /* Restrained / AI-disabled actors without an active quest package hold still at their current spot. */
+    for (u32 r = 0; r < qs->nrestrained && n < cap; r++) {
+        const u32 ref = qs->restrained[r];
+        int found = 0;
+        for (u32 k = 0; k < n && !found; k++) found = out[k].ref == ref;
+        if (!found && fill_restrained_dir(qs, ref, &out[n])) n++;
+    }
     /* Harnessed cart horses with no active package hold in place instead of falling back to random wandering. */
     for (u32 t = 0; t < qs->ntethers && n < cap; t++) {
         u32 h = qs->tethers[t].horse;
@@ -3666,7 +3808,7 @@ u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32
 int osk_quest_ai_directive(const OskQuestSys *qs, u32 ref, OskQuestAiDirective *out) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
         if (qs->ai_ref[i] == ref && qs->ai[i].pkg) { fill_dir(qs, &qs->ai[i], out); return 1; }
-    return 0;
+    return fill_restrained_dir(qs, ref, out);
 }
 u32 osk_quest_ai_current_package(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai_ref[i] == ref) return qs->ai[i].pkg;
@@ -4465,6 +4607,7 @@ static f32 actor_aggression(OskQuestSys *qs, u32 actor, const OskRecNpc *na) {
     return ag;
 }
 int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor) {
+    if (osk_quest_actor_restrained(qs, actor)) return 1;
     const AiActor *ai = qs ? ai_find(qs, actor) : NULL;
     const OskRecPkai *pk = ai && ai->pkg ? pkai_of(qs, ai->pkg) : NULL;
     return pk && pk->pkdt_flags & 0x100000u;
@@ -4953,10 +5096,11 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->trig_rr = 0;
     qs->player_controls = 0;
     qs->player_ai_driven = 0;
-    qs->npose = qs->ntied = 0;
+    qs->npose = qs->ntied = qs->nrestrained = 0;
     qs->race_menu_open = 0;
     qs->camera = 0;
     qs->ai_st.tracked = 0;
+    if (g_carriage.qs == qs) memset(g_carriage.loaded, 0, sizeof g_carriage.loaded);
     /* every other cross-session table: a load must not inherit the replaced session's riders, carts, idles, recent
      * effects, summons, damaged objects, pending activations / triggers or seat (version 2 saves restore them) */
     memset(qs->anim_names, 0, sizeof qs->anim_names);
@@ -4993,6 +5137,9 @@ void osk_q_ai_after_load(OskQuestSys *qs) {
     u32 nfx = 0;
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++) nfx += qs->fx_recent[i].scripted && qs->fx_recent[i].until > qs->fx_clock;
     qs->nfx_scripted = nfx;
+    qs->nrestrained = 0;
+    for (u32 i = 0; i < qs->ref_cap && qs->nrestrained < OSK_ARRAY_COUNT(qs->restrained); i++)
+        if (qs->refs[i].form && (qs->refs[i].flags & RS_RESTRAINED)) qs->restrained[qs->nrestrained++] = qs->refs[i].form;
 }
 
 /* Alias factions (QAFC): `actor` fills an alias of a running quest that lists `faction` (rank 0). */

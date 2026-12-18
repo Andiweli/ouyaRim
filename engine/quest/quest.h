@@ -425,6 +425,15 @@ typedef struct OskQuestWorldFns {
     const char *(*form_name)(void *user, u32 form);
     /* (appended, optional) form of an editor id (<Global=Name> in quest and dialogue texts), 0 = unknown */
     u32 (*edid_form)(void *user, const char *edid);
+    /* (appended, optional) ObjectReference.SetMotionType for non-cart Havok clutter/props */
+    void (*set_motion_type)(void *user, u32 ref, s32 mode);
+    /* (appended, optional) Sound.Play / Sound.StopInstance returning a real positive playback handle */
+    s32 (*sound_play)(void *user, u32 sound_form, u32 ref);
+    void (*sound_stop)(void *user, s32 instance);
+    /* (appended, optional) ObjectReference.PushActorAway(akActorToPush, afKnockbackForce) */
+    void (*push_actor_away)(void *user, u32 source_ref, u32 actor_ref, f32 force);
+    /* (appended, optional) Actor.SetOutfit(akOutfit, abSleepOutfit) */
+    void (*set_outfit)(void *user, u32 actor_ref, u32 outfit_form, int sleep_outfit);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 
@@ -803,6 +812,10 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);
 /* What it is doing has the Ignore Combat flag: it fights nobody meanwhile (Alduin on his rounds over Helgen's keep). */
 int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor);
+/* 1 when Actor.SetRestrained(true) or Actor.EnableAI(false) holds the actor still. */
+int osk_quest_actor_restrained(const OskQuestSys *qs, u32 actor);
+/* Actor.SetOutfit override (sleep_outfit = 0 default / 1 sleep); 0 = none / record default. */
+u32 osk_quest_actor_outfit(const OskQuestSys *qs, u32 actor, int sleep_outfit);
 /* It fought somebody, and not the player any more: a script stopped the fight. */
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor);
 /* The NPC_ its health and skills come from (npc: what it looks like, as above). */
