@@ -2141,11 +2141,17 @@ static void audio_frame(const OskFrameView *v, f32 hour, int fighting) {
     osk_camera_basis(&A.camera, l.forward, right, l.up);
     osk_audio_update(&l);
     OskSoundscapeInput si = {.data_root = A.cfg.data_root, .dt = A.frame.dt, .listener = &l,
-                             .world_form_id = DR.cur_world, .env = A.env_ok ? &A.env_state : NULL,
+                             .world_form_id = DR.interior ? 0u : DR.cur_world,
+                             .interior_cell = DR.interior ? DR.interior_cell : 0u,
+                             .env = A.env_ok ? &A.env_state : NULL,
                              .hour = hour, .player_active = A.camera.mode != OSK_CAMERA_FREE,
                              .grounded = A.player.grounded, .sneaking = A.player.sneaking,
                              .sprinting = A.player.sprinting, .in_combat = (u8)(fighting != 0), .ground_material = s_ground_crc,
-                             .armor_weight = cb_armor_foot_weight()};
+                             .armor_weight = cb_armor_foot_weight(),
+                             .landed = A.player.landed, .land_vz = A.player.last_land_vz,
+                             .in_menu = osk_ui_active() || app_magic_menu_open(),
+                             .in_dialogue = osk_dialogue_active(),
+                             .underwater = A.player.underwater != 0};
     memcpy(si.player_pos, A.player.pos, sizeof si.player_pos);
     memcpy(si.player_vel, A.player.vel, sizeof si.player_vel);
     osk_soundscape_update(&si); /* music, region/weather ambience, emitters, footsteps */
@@ -2241,7 +2247,10 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
     }
     OSK_ZONE_BEGIN("actors");
     sun_probe_frame(&F->view, dt);
-    if (A.env_ok) osk_actors_set_game_time(A.env_state.hour, A.env_state.day); /* F4: day of week for schedules */
+    if (A.env_ok) {
+        osk_actors_set_game_time(A.env_state.hour, A.env_state.day); /* F4: day of week for schedules */
+        osk_actors_set_game_hours((f32)A.env_state.day * 24.0f + A.env_state.hour); /* respawn timers (240h / 720h) */
+    }
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
         static f32 t;
@@ -4109,6 +4118,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.pitch = A.camera.pitch;
     bf.action = CB.pc.action;
     bf.action_t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
+    bf.actor_fade_out = 1.0f - A.camera.actor_fade;
+    osk_body_set_actor_fade(A.camera.actor_fade);
     osk_body_update(&bf, dt);
     F->fp_first = 0;
     F->fp_count = 0;
@@ -8745,6 +8756,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             }
         }
         QG.walk = 0;
+        {
+            f32 vs[3];
+            A.camera.sitting = (u8)(s_mount.active || (osk_quest_app_sys() && osk_quest_player_vehicle(osk_quest_app_sys(), vs)));
+        }
         osk_camera_update(&A.camera, &A.player, A.col, dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded

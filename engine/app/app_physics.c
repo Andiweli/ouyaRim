@@ -285,6 +285,7 @@ void app_phys_set_motion_type(u32 ref_form, s32 mode) {
     M.motion_ov[slot].ref_form = ref_form;
     M.motion_ov[slot].dynamic = dyn;
     if (!M.ok) return;
+    osk_phys_set_motion_type(ref_form, !dyn);
     if (!dyn) {
         const s32 mi = moved_find(ref_form);
         if (mi >= 0 && M.mv[mi].body) {
