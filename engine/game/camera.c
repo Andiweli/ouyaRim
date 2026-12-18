@@ -9,6 +9,7 @@ void osk_camera_init(OskCamera *c, const OskGameSettings *s, f32 yaw) {
     c->settings = s;
     c->yaw = yaw;
     c->zoom = c->distance = s->third_dist_default;
+    c->actor_fade = 1.0f;
 }
 
 void osk_camera_basis(const OskCamera *c, f32 forward[3], f32 right[3], f32 up[3]) {
@@ -122,7 +123,10 @@ static f32 sphere_cast(const OskCollisionWorld *w, f32 radius, const f32 from[3]
 
 void osk_camera_update(OskCamera *c, const OskPlayer *player, const OskCollisionWorld *w, f32 dt) {
     const OskGameSettings *s = c->settings;
-    if (c->mode == OSK_CAMERA_FREE) return;
+    if (c->mode == OSK_CAMERA_FREE) {
+        c->actor_fade = 1.0f;
+        return;
+    }
 
     f32 feet[3];
     osk_player_render_pos(player, feet);
@@ -137,6 +141,7 @@ void osk_camera_update(OskCamera *c, const OskPlayer *player, const OskCollision
 
     if (c->mode == OSK_CAMERA_FIRST) {
         gm_copy(c->pos, pivot);
+        c->actor_fade = 1.0f;
         return;
     }
 
@@ -154,6 +159,18 @@ void osk_camera_update(OskCamera *c, const OskPlayer *player, const OskCollision
     if (allowed < c->distance) c->distance = allowed; /* pull in at once, never show through walls */
     else c->distance += (allowed - c->distance) * (1.0f - expf(-s->camera_ease_out * dt));
     gm_madd(c->pos, shoulder, fwd, -c->distance);
+
+    /* Close-proximity 3rd-person player actor fade (Skyrim fActorFadeOutLimit = 30, sitting = 45):
+     * fades smoothly from 1.0 at 2*limit down to 0.0 at limit so backing into a wall never clips an opaque head. */
+    f32 d_vec[3];
+    gm_sub(d_vec, c->pos, pivot);
+    f32 eff_d = gm_minf(gm_len(d_vec), c->distance);
+    f32 limit = c->sitting
+        ? (s->actor_fade_sitting > 0.f ? s->actor_fade_sitting : 45.0f)
+        : (s->actor_fade_limit > 0.f ? s->actor_fade_limit : 30.0f);
+    if (eff_d <= limit) c->actor_fade = 0.0f;
+    else if (eff_d >= 2.0f * limit) c->actor_fade = 1.0f;
+    else c->actor_fade = (eff_d - limit) / limit;
 }
 
 void osk_camera_free_move(OskCamera *c, const OskInput *in, f32 dt) {

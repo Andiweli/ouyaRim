@@ -57,7 +57,10 @@ typedef struct OskPlayer {
     u8 perk_conditioning; /* Conditioning / Unhindered: armor causes no movement penalty */
     u8 perk_shield_charge;/* Shield Charge: allows sprinting while blocking with a shield */
     u8 lock_heading;      /* 1 = do not sync heading = view_yaw (e.g. vanity camera orbit) */
-    u8 p_pad;
+    u8 in_jump;           /* 1 while airborne from an explicit jump (not stepping off a ledge/steep slope) */
+    /* Landing impact velocity and jump animation delay (additive; 0-init safe) */
+    f32 last_land_vz;     /* vertical velocity (< 0) captured in set_grounded() before vel[2] is zeroed */
+    f32 jump_cd;          /* fJumpAnimDelay countdown (seconds remaining while grounded before next jump) */
 } OskPlayer;
 
 /* Issue #4: a character the player cannot walk through (an NPC's controller capsule: vertical, feet at pos). The

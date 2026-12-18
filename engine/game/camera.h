@@ -31,6 +31,10 @@ typedef struct OskCamera {
     f32 fov_mult;          /* FOV multiplier (0 => 1.0; e.g. Eagle Eye zoom 0.55) */
     f32 idle_t;            /* seconds elapsed without player input */
     f32 vanity_yaw;        /* orbit yaw offset (radians) while vanity_active != 0 */
+    /* Close-proximity 3rd-person player actor fade (Skyrim fActorFadeOutLimit / fCameraCasterFadeSittingRadius) */
+    f32 actor_fade;        /* 0..1 visibility (1.0 = opaque, 0.0 = hidden when pulled close to head) */
+    u8 sitting;            /* 1 when player is sitting/mounted (uses 45 u fade radius instead of 30 u) */
+    u8 cam_pad[3];
 } OskCamera;
 
 void osk_camera_init(OskCamera *c, const OskGameSettings *s, f32 yaw);

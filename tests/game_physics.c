@@ -492,6 +492,106 @@ int main(void) {
         CHECK(isfinite(m[3]) && isfinite(m[7]) && isfinite(m[11]));
         osk_phys_remove(sh);
     }
+    { /* 22: < 30 FPS (20 FPS) free-fall matches 60 FPS (1.0x gravity, no slow-motion) */
+        osk_phys_clear();
+        const f32 he4[2][3] = {{8, 8, 6}, {8, 8, 6}};
+        const f32 m4[2] = {5.f, 5.f};
+        CHECK(osk_phys_set_table(g_table, make_table(he4, m4, 2)));
+        f32 m[12];
+        ident(m, -1200, 1200, 1000.f);
+        const u32 h60 = osk_phys_add(osk_phys_def(1000), m, 220, 1);
+        for (int i = 0; i < 30; i++) osk_phys_step(w, 1.f / 60.f, NULL, 0);
+        const f32 z60 = lowest(h60, he4[0]);
+        osk_phys_remove(h60);
+
+        ident(m, -1200, 1200, 1000.f);
+        const u32 h20 = osk_phys_add(osk_phys_def(1000), m, 221, 1);
+        for (int i = 0; i < 10; i++) osk_phys_step(w, 1.f / 20.f, NULL, 0);
+        const f32 z20 = lowest(h20, he4[0]);
+        CHECK_NEAR(z20, z60, 2.5f);
+        CHECK_NEAR(z20, 1000.f - 0.5f * 686.7f * 0.25f, 3.f);
+        osk_phys_remove(h20);
+    }
+    { /* 23: Body-body collision layer filter: DEBRIS_SMALL and NONCOLLIDABLE do not collide with clutter */
+        osk_phys_clear();
+        const f32 he5[3][3] = {{8, 8, 6}, {8, 8, 6}, {8, 8, 6}};
+        const f32 m5[3] = {5.f, 5.f, 5.f};
+        CHECK(osk_phys_set_table(g_table, make_table(he5, m5, 3)));
+        OskPhysBody *dc = (OskPhysBody *)(uintptr_t)osk_phys_def(1000);
+        OskPhysBody *ds = (OskPhysBody *)(uintptr_t)osk_phys_def(1001);
+        OskPhysBody *dn = (OskPhysBody *)(uintptr_t)osk_phys_def(1002);
+        dc->layer = OSK_PHYS_LAYER_CLUTTER;
+        ds->layer = OSK_PHYS_LAYER_DEBRIS_SMALL;
+        dn->layer = OSK_PHYS_LAYER_NONCOLLIDABLE;
+        f32 m[12];
+        ident(m, 0, 0, 0.2f);
+        const u32 clutter = osk_phys_add(dc, m, 230, 0); /* asleep */
+        ident(m, -25, 0, 0.2f);
+        const u32 small_deb = osk_phys_add(ds, m, 231, 1);
+        osk_phys_push(small_deb, NULL, (const f32[3]){200.f, 0.f, 0.f});
+        ident(m, 0, -25, 0.2f);
+        const u32 noncol = osk_phys_add(dn, m, 232, 1);
+        osk_phys_push(noncol, NULL, (const f32[3]){0.f, 200.f, 0.f});
+        run(w, 0.5f, NULL, 0);
+        CHECK(!osk_phys_awake(clutter));
+        osk_phys_matrix(clutter, m);
+        CHECK_NEAR(m[3], 0.f, 0.05f);
+        CHECK_NEAR(m[7], 0.f, 0.05f);
+        osk_phys_clear();
+    }
+    { /* 24: Large lin_damp clamps >= 0 (never flips velocity); ang_damp allows 0.01 (fWheelAngDamp);
+       * shove() never overshoots player speed and handles falling vel[2] onto clutter;
+       * osk_phys_set_motion_type() toggles keyframed vs dynamic cleanly. */
+        const f32 he6[2][3] = {{8, 8, 6}, {8, 8, 6}};
+        const f32 m6[2] = {2.f, 5.f};
+        CHECK(osk_phys_set_table(g_table, make_table(he6, m6, 2)));
+        OskPhysBody *d0 = (OskPhysBody *)(uintptr_t)osk_phys_def(1000);
+        d0->layer = OSK_PHYS_LAYER_PROPS;
+        d0->ang_damp = 0.01f;
+        f32 m[12];
+        ident(m, -1000, -1000, 1000.f);
+        const u32 hd = osk_phys_add(d0, m, 240, 1);
+        osk_phys_set_damping(hd, 500.f, 0.01f);
+        osk_phys_push(hd, NULL, (const f32[3]){300.f, 0.f, 0.f});
+        osk_phys_step(w, 1.f / 60.f, NULL, 0);
+        osk_phys_matrix(hd, m);
+        CHECK(m[3] >= -1000.f && isfinite(m[3])); /* never reversed velocity */
+        osk_phys_remove(hd);
+
+        /* shove() with PROPS layer (1.5x lmult) must not overshoot player speed */
+        ident(m, 0, 0, 0.2f);
+        const u32 hp = osk_phys_add(d0, m, 241, 0);
+        OskPhysChar ch = {{-20, 0, 0}, 24.f, 128.f, {120.f, 0.f, 0.f}};
+        osk_phys_step(w, 1.f / 60.f, &ch, 1);
+        osk_phys_matrix(hp, m);
+        const f32 dx_step = sqrtf(m[3] * m[3] + m[7] * m[7]);
+        CHECK(dx_step <= 120.f / 60.f + 1.0f); /* speed never overshoots player's 120 u/s */
+        osk_phys_remove(hp);
+
+        /* falling vertically onto clutter (vel[2] < 0) wakes and pushes it */
+        ident(m, 500, 0, 0.2f);
+        const u32 hf = osk_phys_add(d0, m, 242, 0);
+        OskPhysChar faller = {{502, 0, 6.f}, 24.f, 128.f, {0.f, 0.f, -300.f}};
+        osk_phys_step(w, 1.f / 60.f, &faller, 1);
+        CHECK(osk_phys_awake(hf));
+        osk_phys_remove(hf);
+
+        /* osk_phys_set_motion_type(ref, 1) freezes dynamic body; (ref, 0) restores dynamic simulation */
+        ident(m, 800, 0, 100.f);
+        const u32 hk = osk_phys_add(d0, m, 0x000AA123u, 1);
+        CHECK(osk_phys_set_motion_type(0x000AA123u, 1) == 1);
+        CHECK(osk_phys_is_keyframed(hk) == 1 && !osk_phys_awake(hk));
+        osk_phys_push(hk, NULL, (const f32[3]){300.f, 0.f, 0.f});
+        run(w, 0.5f, NULL, 0);
+        osk_phys_matrix(hk, m);
+        CHECK_NEAR(m[11], 100.f, 0.01f); /* stayed suspended while keyframed */
+        CHECK(osk_phys_set_motion_type(0x000AA123u, 0) == 1);
+        CHECK(osk_phys_is_keyframed(hk) == 0 && osk_phys_awake(hk));
+        run(w, 0.5f, NULL, 0);
+        osk_phys_matrix(hk, m);
+        CHECK(m[11] < 50.f); /* fell once switched back to dynamic */
+        osk_phys_clear();
+    }
     TEST_REPORT();
     return g_failures != 0;
 }

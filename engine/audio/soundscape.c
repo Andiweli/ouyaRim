@@ -16,7 +16,19 @@
 #define SS_MAX_EMIT 12            /* concurrent positional emitters [M] */
 #define SS_EMIT_SCAN_PERIOD 0.25f /* seconds between emitter range scans */
 #define SS_ROLL_PERIOD 4.0f       /* region one-shot chance is rolled once per this many seconds [M] */
-#define SS_BED_FADE 2.5f
+#define SS_BED_FADE_IN 6.0f       /* fRegionLoopFadeInTime:Audio */
+#define SS_BED_FADE_OUT 8.0f      /* fRegionLoopFadeOutTime:Audio */
+#define SS_AS_FADE_IN 3.0f        /* fASFadeInTime:Audio */
+#define SS_AS_FADE_OUT 8.0f       /* fASFadeOutTime:Audio */
+#define SS_WATER_FADE_IN 3.0f     /* fWaterAudioFadeInSeconds:Audio */
+#define SS_WATER_FADE_OUT 5.0f    /* fWaterAudioFadeOutSeconds:Audio */
+#define SS_MENU_FADE_IN 0.5f      /* fMenuModeFadeInTime:Audio */
+#define SS_MENU_FADE_OUT 0.5f     /* fMenuModeFadeOutTime:Audio */
+#define SS_DUCK_FADE_IN 1.0f      /* fNonDialogVoiceDuckingFadeIn:Audio */
+#define SS_DUCK_FADE_OUT 1.5f     /* fNonDialogVoiceDuckingFadeOut:Audio */
+#define SS_FINALE_FADE_IN 3.0f    /* fMusicFinaleCrossFadeTimeIn:Audio */
+#define SS_FINALE_FADE_OUT 6.0f   /* fMusicFinaleCrossFadeTimeOut:Audio */
+#define SS_HARD_LAND_VEL 500.0f   /* fHardLandingDamageThreshold:Audio */
 #define SS_DEFAULT_MUSIC_FADE 3.0f
 #define SS_MAX_CANDIDATES 128
 
@@ -82,6 +94,7 @@ static struct {
     f32 mus_timer;
     u32 mus_played;      /* tracks played in the current type */
     f32 mus_fade_next;   /* fade-in for the next track */
+    f32 mus_fade_out_next; /* fade-out for the outgoing track (asymmetric finale crossfade) */
     /* ambience */
     Bed beds[SS_MAX_BEDS];
     f32 roll_timer;
@@ -95,6 +108,9 @@ static struct {
     f32 log_timer;
     u8 step_foot, was_grounded;
     int last_interior;
+    /* Skyrim LE smooth audio state ramps */
+    f32 reverb_fade, reverb_sent;
+    f32 water_fade, menu_fade, duck_fade;
     OskSoundscapeStats st;
 } S;
 
@@ -158,6 +174,11 @@ static void reset_state(void)
     memset(S.beds, 0, sizeof S.beds);
     memset(S.emit, 0, sizeof S.emit);
     S.roll_timer = SS_ROLL_PERIOD * 0.5f;
+    S.mus_fade_next = SS_DEFAULT_MUSIC_FADE;
+    S.mus_fade_out_next = SS_DEFAULT_MUSIC_FADE;
+    S.reverb_fade = 0.0f;
+    S.reverb_sent = -1.0f;
+    S.water_fade = S.menu_fade = S.duck_fade = 0.0f;
 }
 
 OskResult osk_soundscape_init_table(const void *table, u32 size)
@@ -224,6 +245,12 @@ void osk_soundscape_shutdown(void)
             osk_audio_stop(S.beds[i].voice, 0.0f);
         for (u32 i = 0; i < SS_MAX_EMIT; i++)
             osk_audio_stop(S.emit[i].voice, 0.0f);
+        if (osk_audio_state) {
+            osk_audio_set_reverb(NULL);
+            osk_audio_set_underwater(0.0f);
+            for (u32 c = 0; c < OSK_SCAT_COUNT; c++)
+                osk_audio_set_category_duck(c, 1.0f);
+        }
     }
     if (S.owned)
         osk_audio_free_blob(S.owned);
@@ -236,6 +263,10 @@ void osk_soundscape_get_stats(OskSoundscapeStats *out)
     out->enabled = S.enabled;
     out->music_type = S.mus_type < S.type_count ? S.types[S.mus_type].name : "";
     out->music_track = S.mus_track < S.track_count ? S.tracks[S.mus_track].name : "";
+    out->reverb_fade = S.reverb_fade;
+    out->water_fade = S.water_fade;
+    out->menu_fade = S.menu_fade;
+    out->duck_fade = S.duck_fade;
 }
 
 void osk_soundscape_on_cell_attached(u32 cell_form_id) { S.attached_interior = cell_form_id; }
@@ -351,18 +382,18 @@ static f32 type_fade(u32 type)
 }
 
 /* Starts one leaf track (single or silent). Returns 1 if something started. */
-static int start_leaf(u32 t, f32 fade_in)
+static int start_leaf(u32 t, f32 fade_in, f32 fade_out)
 {
     const OskSscTrack *k = &S.tracks[t];
     if (k->type == OSK_SSC_TRK_SILENT) {
-        osk_audio_music_stop(fade_in);
+        osk_audio_music_stop(fade_out);
         S.mus_state = MUS_SILENT;
         S.mus_timer = k->duration > 0.0f ? k->duration : 10.0f;
         S.mus_track = t;
         S.st.music_silences++;
         return 1;
     }
-    if (!osk_audio_music_play(k->key, fade_in, 0))
+    if (!osk_audio_music_play_ex(k->key, fade_in, fade_out, 0))
         return 0;
     S.mus_state = MUS_TRACK;
     S.mus_track = t;
@@ -373,7 +404,7 @@ static int start_leaf(u32 t, f32 fade_in)
 }
 
 /* Next child of the current palette, or 0 when the palette is done. */
-static int palette_step(u64 hb, f32 fade_in)
+static int palette_step(u64 hb, f32 fade_in, f32 fade_out)
 {
     const OskSscTrack *p = &S.tracks[S.mus_palette];
     if (p->duration > 0.0f && S.mus_palette_time >= p->duration)
@@ -381,7 +412,7 @@ static int palette_step(u64 hb, f32 fade_in)
     while (S.mus_palette_pos < p->child_count) {
         u32 c = ref_at(p->first_child + S.mus_palette_pos++);
         if (c < S.track_count && S.tracks[c].type != OSK_SSC_TRK_PALETTE && track_usable(c, hb, 1) &&
-            start_leaf(c, fade_in))
+            start_leaf(c, fade_in, fade_out))
             return 1;
     }
     return 0;
@@ -394,13 +425,14 @@ static void next_in_type(u64 hb)
 {
     S.mus_palette = OSK_SSC_NONE;
     if (S.mus_type >= S.type_count) {
+        osk_audio_music_stop(S.mus_fade_out_next > 0.0f ? S.mus_fade_out_next : SS_DEFAULT_MUSIC_FADE);
         S.mus_state = MUS_IDLE;
         S.mus_track = OSK_SSC_NONE;
         return;
     }
     const OskSscMusicType *m = &S.types[S.mus_type];
     if (m->kind == OSK_SSC_MUS_SILENT || m->track_count == 0) {
-        osk_audio_music_stop(type_fade(S.mus_type));
+        osk_audio_music_stop(S.mus_fade_out_next > 0.0f ? S.mus_fade_out_next : type_fade(S.mus_type));
         S.mus_state = MUS_IDLE;
         S.mus_track = OSK_SSC_NONE;
         return;
@@ -446,16 +478,18 @@ static void next_in_type(u64 hb)
     }
     S.mus_last = pick;
     S.mus_played++;
-    const f32 fade = S.mus_fade_next;
+    const f32 fade_in = S.mus_fade_next;
+    const f32 fade_out = S.mus_fade_out_next > 0.0f ? S.mus_fade_out_next : fade_in;
     S.mus_fade_next = 1.0f;
+    S.mus_fade_out_next = 1.0f;
     if (S.tracks[pick].type == OSK_SSC_TRK_PALETTE) {
         S.mus_palette = pick;
         S.mus_palette_pos = 0;
         S.mus_palette_time = 0.0f;
-        if (palette_step(hb, fade))
+        if (palette_step(hb, fade_in, fade_out))
             return;
         S.mus_palette = OSK_SSC_NONE;
-    } else if (start_leaf(pick, fade)) {
+    } else if (start_leaf(pick, fade_in, fade_out)) {
         return;
     }
     S.mus_state = MUS_GAP; /* stream refused (all stream slots busy): retry soon */
@@ -527,14 +561,22 @@ static void music_update(const OskSoundscapeInput *in, const OskSscCell *cell, u
 {
     const u32 want = desired_music(in, cell);
     if (want != S.mus_type) {
+        const int leaving_combat = S.mus_type < S.type_count && S.types[S.mus_type].kind == OSK_SSC_MUS_COMBAT;
         S.mus_type = want;
         S.mus_played = 0;
         S.mus_order_pos = 0;
         S.mus_last = OSK_SSC_NONE;
-        S.mus_fade_next = type_fade(want);
+        if (leaving_combat) {
+            /* Skyrim music finale asymmetric crossfade (3.0s in / 6.0s out) */
+            S.mus_fade_next = SS_FINALE_FADE_IN;
+            S.mus_fade_out_next = SS_FINALE_FADE_OUT;
+        } else {
+            S.mus_fade_next = type_fade(want);
+            S.mus_fade_out_next = S.mus_fade_next;
+        }
         S.mus_state = MUS_IDLE;
         S.mus_palette = OSK_SSC_NONE;
-        next_in_type(hb); /* crossfades from the old track (osk_audio_music_play) or fades it out */
+        next_in_type(hb); /* crossfades from the old track (osk_audio_music_play_ex) or fades it out */
         return;
     }
     if (S.mus_palette != OSK_SSC_NONE)
@@ -551,7 +593,7 @@ static void music_update(const OskSoundscapeInput *in, const OskSscCell *cell, u
     }
     if (!done)
         return;
-    if (S.mus_palette != OSK_SSC_NONE && palette_step(hb, 1.0f))
+    if (S.mus_palette != OSK_SSC_NONE && palette_step(hb, 1.0f, 1.0f))
         return;
     if (S.mus_state == MUS_TRACK && !type_has_silence(S.mus_type)) {
         /* [M] types whose list has no silent track (town, tavern) still breathe between tracks */
@@ -594,7 +636,7 @@ static void bed_want(u32 sound, u32 source, f32 volume, const f32 listener[3])
     for (u32 i = 0; i < SS_MAX_BEDS; i++) {
         if (S.beds[i].voice)
             continue;
-        OskVoice v = osk_audio_play_desc_ex(d, (d->flags & OSK_SDESC_3D) ? listener : NULL, volume, SS_BED_FADE);
+        OskVoice v = osk_audio_play_desc_ex(d, (d->flags & OSK_SDESC_3D) ? listener : NULL, volume, SS_BED_FADE_IN);
         if (!v)
             return;
         S.beds[i] = (Bed){.sound = sound, .source = source, .voice = v, .volume = volume, .keep = 1,
@@ -700,7 +742,7 @@ static void ambience_update(const OskSoundscapeInput *in, const OskSscCell *cell
         if (!b->voice)
             continue;
         if (!b->keep || !osk_audio_is_playing(b->voice)) {
-            osk_audio_stop(b->voice, SS_BED_FADE);
+            osk_audio_stop(b->voice, SS_BED_FADE_OUT);
             memset(b, 0, sizeof *b);
             continue;
         }
@@ -827,7 +869,7 @@ const char *osk_soundscape_armor_footstep_name(u8 armor_weight, int gait)
     return NULL;
 }
 
-static void play_step(const OskSoundscapeInput *in, int gait)
+static void play_step_ex(const OskSoundscapeInput *in, int gait, int hard_landing)
 {
     const OskSscFootstep *row = footstep_row(in->ground_material);
     if (!row)
@@ -839,20 +881,30 @@ static void play_step(const OskSoundscapeInput *in, int gait)
     f32 pos[3] = {in->player_pos[0], in->player_pos[1], in->player_pos[2]};
     const f32 base_vol = gait == 2 ? 0.5f : 1.0f;
     const f32 wt_vol = in->armor_weight == OSK_FOOT_HEAVY ? 1.15f : in->armor_weight == OSK_FOOT_BARE ? 0.85f : 1.0f;
-    OskVoice v = osk_audio_play_desc(d, pos, base_vol * wt_vol);
+    const f32 land_boost = hard_landing ? 1.35f : 1.0f;
+    OskVoice v = osk_audio_play_desc(d, pos, base_vol * wt_vol * land_boost);
     if (v) {
-        if (in->armor_weight == OSK_FOOT_HEAVY)
+        if (hard_landing)
+            osk_audio_set_pitch(v, in->armor_weight == OSK_FOOT_HEAVY ? 0.78f : 0.85f);
+        else if (in->armor_weight == OSK_FOOT_HEAVY)
             osk_audio_set_pitch(v, 0.88f); /* heavier boot thud */
         S.st.footsteps++;
+        if (hard_landing)
+            S.st.hard_landings++;
     }
     /* Optional armor clank/foley layer for Heavy / Light armor */
     const char *armor_edid = osk_soundscape_armor_footstep_name(in->armor_weight, gait);
     if (armor_edid) {
         const OskSoundDesc *ad = osk_audio_find_desc_by_name(armor_edid);
         if (ad)
-            osk_audio_play_desc(ad, pos, gait == 2 ? 0.4f : 0.85f);
+            osk_audio_play_desc(ad, pos, (gait == 2 ? 0.4f : 0.85f) * land_boost);
     }
     S.step_foot ^= 1u;
+}
+
+static void play_step(const OskSoundscapeInput *in, int gait)
+{
+    play_step_ex(in, gait, 0);
 }
 
 static void footsteps_update(const OskSoundscapeInput *in)
@@ -863,8 +915,13 @@ static void footsteps_update(const OskSoundscapeInput *in)
     }
     const f32 speed = sqrtf(in->player_vel[0] * in->player_vel[0] + in->player_vel[1] * in->player_vel[1]);
     const int gait = in->sneaking ? 2 : (speed > 260.0f || in->sprinting) ? 1 : 0;
-    if (in->grounded && !S.was_grounded && in->player_vel[2] < -150.0f)
-        play_step(in, 1); /* landing */
+    const int landed_ev = (in->landed && in->land_vz < -150.0f);
+    const int landed_fb = (in->grounded && !S.was_grounded && in->player_vel[2] < -150.0f);
+    if (landed_ev || landed_fb) {
+        const f32 lvz = landed_ev ? in->land_vz : in->player_vel[2];
+        const int hard = (-lvz >= SS_HARD_LAND_VEL); /* fHardLandingDamageThreshold = 500.0 */
+        play_step_ex(in, 1, hard); /* landing */
+    }
     S.was_grounded = in->grounded;
     if (!in->grounded || speed < 20.0f) {
         S.step_dist = fminf(S.step_dist, 30.0f); /* first step comes soon after starting to move */
@@ -879,6 +936,21 @@ static void footsteps_update(const OskSoundscapeInput *in)
             S.step_dist = 0.0f;
         play_step(in, gait);
     }
+}
+
+static f32 ramp_toward(f32 cur, f32 target, f32 dt, f32 t_in, f32 t_out)
+{
+    if (!(dt > 0.0f))
+        return cur;
+    if (target > cur) {
+        const f32 step = t_in > 0.0f ? dt / t_in : 1.0f;
+        return cur + step >= target ? target : cur + step;
+    }
+    if (target < cur) {
+        const f32 step = t_out > 0.0f ? dt / t_out : 1.0f;
+        return cur - step <= target ? target : cur - step;
+    }
+    return cur;
 }
 
 /* ------------------------------------------------------------------ update */
@@ -900,16 +972,35 @@ void osk_soundscape_update(const OskSoundscapeInput *in)
     else
         cell = find_int_cell(in->interior_cell ? in->interior_cell : S.attached_interior);
 
+    /* Smooth interior acoustic space / reverb ramp (fASFadeInTime = 3.0s, fASFadeOutTime = 8.0s) */
     const int is_interior = in->world_form_id == 0;
-    if (is_interior != S.last_interior) {
-        S.last_interior = is_interior;
-        if (is_interior) {
-            /* Lightweight interior acoustic space / reverb (ASPC/REVB defaults: stone/room hall) */
-            const OskAudioReverb rev = { .wet = 0.28f, .decay = 0.45f, .damping = 0.35f, .delay_ms = 32.0f };
-            osk_audio_set_reverb(&rev);
-        } else {
+    S.last_interior = is_interior;
+    S.reverb_fade = ramp_toward(S.reverb_fade, is_interior ? 1.0f : 0.0f, in->dt, SS_AS_FADE_IN, SS_AS_FADE_OUT);
+    if (fabsf(S.reverb_fade - S.reverb_sent) >= 0.005f ||
+        ((S.reverb_fade == 0.0f || S.reverb_fade == 1.0f) && S.reverb_fade != S.reverb_sent)) {
+        if (S.reverb_fade <= 0.0005f) {
             osk_audio_set_reverb(NULL);
+        } else {
+            const OskAudioReverb rev = { .wet = 0.28f * S.reverb_fade, .decay = 0.45f, .damping = 0.35f, .delay_ms = 32.0f };
+            osk_audio_set_reverb(&rev);
         }
+        S.reverb_sent = S.reverb_fade;
+    }
+
+    /* Underwater fade (3.0s in / 5.0s out), menu attenuation (0.5s / 0.5s), non-dialog voice ducking (1.0s / 1.5s) */
+    S.water_fade = ramp_toward(S.water_fade, in->underwater ? 1.0f : 0.0f, in->dt, SS_WATER_FADE_IN, SS_WATER_FADE_OUT);
+    S.menu_fade = ramp_toward(S.menu_fade, in->in_menu ? 1.0f : 0.0f, in->dt, SS_MENU_FADE_IN, SS_MENU_FADE_OUT);
+    S.duck_fade = ramp_toward(S.duck_fade, in->in_dialogue ? 1.0f : 0.0f, in->dt, SS_DUCK_FADE_IN, SS_DUCK_FADE_OUT);
+    osk_audio_set_underwater(S.water_fade);
+    {
+        const f32 menu_world = 1.0f - 0.65f * S.menu_fade;
+        const f32 menu_music = 1.0f - 0.35f * S.menu_fade;
+        const f32 dlg_duck = 1.0f - 0.65f * S.duck_fade;
+        osk_audio_set_category_duck(OSK_SCAT_SFX, menu_world * dlg_duck);
+        osk_audio_set_category_duck(OSK_SCAT_AMBIENT, menu_world * dlg_duck);
+        osk_audio_set_category_duck(OSK_SCAT_MUSIC, menu_music * dlg_duck);
+        osk_audio_set_category_duck(OSK_SCAT_VOICE, menu_world);
+        osk_audio_set_category_duck(OSK_SCAT_UI, 1.0f);
     }
     if (in->player_active)
         osk_audio_set_listener_velocity(in->player_vel);

@@ -239,6 +239,7 @@ static struct {
     f32 mag_rel_t[2];
     u32 last_action;
     u8 was_grounded, first_person, hidden, weapon_drawn;
+    f32 actor_fade, eff_fade; /* 3rd-person close-camera visibility (0..1; default 1.0) */
     u8 wblood_on;    /* issue #4: the weapon drew blood wblood_t seconds ago (osk_body_weapon_blood) */
     f32 wblood_t;
     f32 hilt[3], tip[3];
@@ -685,6 +686,7 @@ static void mount(const char *root, const char *name) {
 OskResult osk_body_init(const OskBodyConfig *cfg) {
     memset(&B, 0, sizeof B);
     B.cfg = *cfg;
+    B.actor_fade = B.eff_fade = 1.0f;
     if (cfg->mount_paks) {
         mount(cfg->data_root, "player_anims.osk"); /* 1st-person skeleton + clips (G1) */
         mount(cfg->data_root, "player_moves.osk"); /* ... of fighting with other than a one-handed weapon */
@@ -1461,6 +1463,10 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     B.weapon_drawn = f->weapon_drawn;
     B.action = f->action;
     B.action_t = f->action_t;
+    {
+        f32 fo = f->actor_fade_out < 0.f ? 0.f : f->actor_fade_out > 1.f ? 1.f : f->actor_fade_out;
+        B.eff_fade = B.actor_fade * (1.f - fo);
+    }
     if (B.wblood_on && !osk_weapon_blood_alpha(B.wblood_t += dt)) B.wblood_on = 0; /* issue #4: dried off */
     /* locomotion weights from ground speed (3rd-person clip speeds) */
     const BRig *L = B.r3.ok ? &B.r3 : &B.r1;
@@ -1618,6 +1624,10 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
 /* ------------------------------------------------------------------ draws */
 static u8 g_skin[4]; /* OskDrawItem.actor_tint of the player's skin */
 void osk_body_set_skin(const u8 rgba[4]) { memcpy(g_skin, rgba, 4); }
+void osk_body_set_actor_fade(f32 visibility) {
+    if (!isfinite(visibility)) return;
+    B.actor_fade = visibility < 0.f ? 0.f : visibility > 1.f ? 1.f : visibility;
+}
 
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
     if (out->count >= out->capacity) return 0;
@@ -1626,7 +1636,14 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     if (sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, g_skin, 4);
     it->sun_shade = 0; /* T-CHARS3 */
-    it->lod_cell_mask = 0;
+    u16 dither = 0u;
+    if (!B.first_person && B.eff_fade < 0.995f) {
+        int df = (int)(B.eff_fade * 254.0f + 0.5f);
+        if (df < 1) df = 1;
+        if (df > 254) df = 254;
+        dither = (u16)df;
+    }
+    it->dither_fade = dither;
     it->snow = OSK_DRAW_BODY;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
@@ -1681,6 +1698,7 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     BRig *r = fp ? &B.r1 : &B.r3;
     if (!r->ok || !r->model_valid) return 0;
     if (fp && !B.weapon_drawn && B.action != OSK_BODY_ACT_EQUIP && B.action != OSK_BODY_ACT_UNEQUIP) return 0; /* hide arms while sheathed */
+    if (!fp && B.eff_fade <= 0.05f) return 0; /* 3P camera pulled against head: hide opaque body */
     if (!fp && v) { /* out of view (free camera, or the body behind the camera): 24 draws of 15,000 triangles */
         OskFrustum fr;
         const f32 c[3] = {r->world[3], r->world[7], r->world[11] + 70.f};

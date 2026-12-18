@@ -266,7 +266,7 @@ static void test_crime_and_pickpocket(void) {
     CHECK(osk_crime_default_bounty(OSK_CRIME_PICKPOCKET, 0) == 25u);
     CHECK(osk_crime_default_bounty(OSK_CRIME_TRESPASS, 0) == 5u);
     CHECK(osk_crime_default_bounty(OSK_CRIME_ASSAULT, 0) == 40u);
-    CHECK(osk_crime_default_bounty(OSK_CRIME_HORSE_THEFT, 0) == 50u);
+    CHECK(osk_crime_default_bounty(OSK_CRIME_HORSE_THEFT, 0) == 100u);
     CHECK(osk_crime_default_bounty(OSK_CRIME_MURDER, 0) == 1000u);
 
     /* Unwitnessed theft increments stolen_count but adds 0 bounty. */
@@ -419,7 +419,7 @@ static void test_crime_and_pickpocket(void) {
     OskCrimeSys c2;
     osk_crime_init(&c2);
     CHECK(p && osk_crime_save_apply(&c2, p, sz) == 1);
-    CHECK(c2.holds[OSK_HOLD_EASTMARCH].bounty == 50u && c2.holds[OSK_HOLD_EASTMARCH].horse_thefts == 1u);
+    CHECK(c2.holds[OSK_HOLD_EASTMARCH].bounty == 100u && c2.holds[OSK_HOLD_EASTMARCH].horse_thefts == 1u);
     CHECK(c2.times_jailed == 1u && c2.fines_paid == 1u);
 }
 

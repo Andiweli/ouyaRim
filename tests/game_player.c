@@ -491,6 +491,76 @@ static void test_parity_movement_survival(void) {
     CHECK(sw.drown_damage == 0.f && sw.breath > 0.f);
 }
 
+static void test_landing_vz_jump_delay_and_unsupported(void) {
+    /* 1. Landing captures last_land_vz before vel[2] is zeroed, and resets on the next update */
+    OskCollisionWorld *w = flat();
+    const f32 high[3] = { 0, 0, 350.f };
+    OskPlayer p;
+    osk_player_init(&p, &s, high, 0);
+    f32 impact_vz = 0.f;
+    for (int i = 0; i < 300; i++) {
+        osk_player_update(&p, NULL, 1.0f / 60, w);
+        if (p.landed) {
+            impact_vz = p.last_land_vz;
+            CHECK(p.vel[2] == 0.f);
+            break;
+        }
+    }
+    CHECK(impact_vz < -500.f); /* hard landing threshold exceeded */
+    osk_player_update(&p, NULL, 1.0f / 60, w);
+    CHECK(!p.landed && p.last_land_vz == 0.f);
+
+    /* 2. fJumpAnimDelay (0.75s): immediate jump after spawn works, immediate re-jump on landing is delayed */
+    OskPlayer jp = spawn(origin, w);
+    CHECK(jp.jump_cd == 0.f);
+    OskInput j_in = test_forward(0);
+    j_in.pressed = s.btn_jump;
+    osk_player_update(&jp, &j_in, 1.0f / 60, w);
+    CHECK(jp.jumped);
+    j_in.pressed = 0;
+    f32 jump_land_vz = 0.f;
+    for (int i = 0; i < 120; i++) {
+        osk_player_update(&jp, &j_in, 1.0f / 60, w);
+        if (jp.landed) { jump_land_vz = jp.last_land_vz; break; }
+    }
+    CHECK(jump_land_vz < -150.f && jp.jump_cd > 0.5f);
+    /* Re-jump immediately after landing is blocked by fJumpAnimDelay */
+    j_in.pressed = s.btn_jump;
+    osk_player_update(&jp, &j_in, 1.0f / 60, w);
+    CHECK(!jp.jumped && jp.grounded);
+    /* After waiting >= 0.75s grounded, jump_cd expires and re-jump succeeds */
+    j_in.pressed = 0;
+    test_run(&jp, &j_in, 50, 1.0f / 60, w);
+    CHECK(jp.jump_cd == 0.f);
+    j_in.pressed = s.btn_jump;
+    osk_player_update(&jp, &j_in, 1.0f / 60, w);
+    CHECK(jp.jumped);
+
+    /* 3. Unsupported-ground cast (fUnsupportCastLength = 70 u, fUnsupportedGravMult = 4.0):
+     * walking off a cliff without jumping pulls down crisply (faster than 1.35x jump fall). */
+    OskCollisionWorld *cliff = test_world();
+    test_floor(cliff, -500, -500, 500, 100, 300); /* high ledge ending at y = 100 */
+    test_floor(cliff, -500, -500, 500, 1000, 0);  /* lower ground 300 u below */
+    OskPlayer step_off = spawn((const f32[3]){ 0, 80, 300.5f }, cliff);
+    OskInput fwd = test_forward(1);
+    int left_ledge = 0;
+    f32 drop_after_10 = 0.f;
+    int air_frames = 0;
+    for (int i = 0; i < 60; i++) {
+        osk_player_update(&step_off, &fwd, 1.0f / 60, cliff);
+        if (!step_off.grounded) {
+            if (!left_ledge) left_ledge = 1;
+            air_frames++;
+            if (air_frames == 10) {
+                drop_after_10 = 300.5f - step_off.pos[2];
+                break;
+            }
+        }
+    }
+    /* At 10 substeps (t = 10/60 s): 1.35*g gives 0.5*927*(1/6)^2 = 12.9 u; 4.0*g gives 0.5*2746.8*(1/6)^2 = 38.2 u */
+    CHECK(left_ledge && drop_after_10 > 25.f);
+}
+
 int main(void) {
     osk_game_settings_defaults(&s);
     test_speeds();
@@ -506,5 +576,6 @@ int main(void) {
     test_determinism();
     test_settings();
     test_parity_movement_survival();
+    test_landing_vz_jump_delay_and_unsupported();
     TEST_REPORT();
 }

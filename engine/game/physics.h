@@ -45,6 +45,11 @@ void osk_phys_set_damping(u32 h, f32 lin, f32 ang);
 /* Object -> world now (the mesh's own space, as placed). 0: no such body. */
 int osk_phys_matrix(u32 h, f32 world[12]);
 int osk_phys_awake(u32 h);
+/* Switch a body's motion type between dynamic (keyframed == 0) and keyframed/fixed (keyframed != 0),
+ * matching Papyrus ObjectReference.SetMotionType (e.g. MQ101 cart stopping, DisableHavokOnLoad).
+ * Looks up by ref_form_id (matching body->user); returns 1 if a matching body was updated. */
+int osk_phys_set_motion_type(u32 ref_form_id, int keyframed);
+int osk_phys_is_keyframed(u32 h);
 /* Centre of mass and bounding radius (scaled). */
 int osk_phys_sphere(u32 h, f32 c[3], f32 *r);
 

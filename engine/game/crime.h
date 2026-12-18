@@ -57,7 +57,7 @@ typedef enum OskCrimeKind {
     OSK_CRIME_PICKPOCKET = 1,         /* 25 gold, non-violent */
     OSK_CRIME_TRESPASS = 2,           /* 5 gold, non-violent */
     OSK_CRIME_ASSAULT = 3,            /* 40 gold, violent */
-    OSK_CRIME_HORSE_THEFT = 4,        /* 50 gold, non-violent */
+    OSK_CRIME_HORSE_THEFT = 4,        /* 100 gold, non-violent */
     OSK_CRIME_MURDER = 5,             /* 1000 gold, violent */
     OSK_CRIME_JAILBREAK = 6,          /* 100 gold, non-violent */
     OSK_CRIME_WEREWOLF_TRANSFORM = 7, /* 1000 gold, violent */
@@ -67,7 +67,7 @@ typedef enum OskCrimeKind {
 #define OSK_BOUNTY_PICKPOCKET         25u
 #define OSK_BOUNTY_TRESPASS           5u
 #define OSK_BOUNTY_ASSAULT            40u
-#define OSK_BOUNTY_HORSE_THEFT        50u
+#define OSK_BOUNTY_HORSE_THEFT        100u
 #define OSK_BOUNTY_MURDER             1000u
 #define OSK_BOUNTY_JAILBREAK          100u
 #define OSK_BOUNTY_WEREWOLF_TRANSFORM 1000u
@@ -132,7 +132,7 @@ void osk_crime_init(OskCrimeSys *c);
 
 /* Reports a crime in `hold`:
  *   - For OSK_CRIME_THEFT: `amount` is the stolen item's gold value -> bounty = max(1, amount / 2).
- *   - For all other kinds: `amount == 0` uses the Skyrim LE default (25/5/40/50/1000), or `amount > 0` overrides it.
+ *   - For all other kinds: `amount == 0` uses the Skyrim LE default (25/5/40/100/1000), or `amount > 0` overrides it.
  *   - If `witness_ref == 0`: crime is unwitnessed (updates local stats like stolen_count, adds NO bounty, returns -1).
  *   - If `witness_ref != 0`: adds bounty and records a witness incident, returning incident index [0..31] (or -1 if invalid). */
 int osk_crime_report(OskCrimeSys *c, OskHold hold, OskCrimeKind kind, u32 amount, u32 witness_ref);

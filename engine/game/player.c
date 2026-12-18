@@ -28,6 +28,9 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
     p->fall_peak_z = pos[2];
     p->air_steps = p->stuck_steps = 0;
     p->grounded = 0;
+    p->in_jump = 0;
+    p->last_land_vz = 0.f;
+    p->jump_cd = 0.f;
     p->swimming = 0;
     p->underwater = 0;
     p->water_depth = 0.f;
@@ -148,8 +151,12 @@ static void set_grounded(OskPlayer *p) {
     if (!p->grounded && p->air_steps > 2) {
         p->landed = 1;
         p->last_fall_height = gm_maxf(0, p->fall_peak_z - p->pos[2]);
+        p->last_land_vz = p->vel[2];
+        if (p->settings && p->settings->jump_delay > 0.f && p->jump_cd < p->settings->jump_delay)
+            p->jump_cd = p->settings->jump_delay;
     }
     p->grounded = 1;
+    p->in_jump = 0;
     p->wedged = 0;
     p->vel[2] = 0;
     p->air_steps = p->stuck_steps = 0;
@@ -266,9 +273,18 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
     osk_collision_move_slide(w, &cap, p->pos, horiz, s->skin, walk_cos, 1, NULL);
 
     /* exact integration of gravity: ascending uses s->gravity so apex matches fJumpHeightMin;
-     * descending applies fInAirFallingCharGravityMult (1.35) for Skyrim LE jump arc. */
+     * descending applies fInAirFallingCharGravityMult (1.35) for Skyrim LE jump arc.
+     * When stepping off steep slopes/ledges without jumping (!in_jump), run Havok's unsupported cast
+     * (fUnsupportCastLength = 70 u) and apply fUnsupportedGravMult (4.0) if no walkable support lies below. */
     f32 grav = s->gravity;
     if (p->vel[2] < 0.f && s->fall_gravity_mult > 0.f) grav *= s->fall_gravity_mult;
+    if (!p->in_jump && p->vel[2] <= 0.f && s->unsupported_grav_mult > 1.0f) {
+        f32 cast_len = s->unsupport_cast_length > 0.f ? s->unsupport_cast_length : 70.0f;
+        OskSweepHit uh;
+        int uhit = osk_collision_ground_probe(w, &cap, p->pos, cast_len, s->skin, &uh);
+        if (!uhit || !ground_hit(w, &uh, walk_cos))
+            grav = s->gravity * s->unsupported_grav_mult;
+    }
     f32 dz = p->vel[2] * dt - 0.5f * grav * dt * dt;
     p->vel[2] = gm_maxf(p->vel[2] - grav * dt, -s->max_fall_speed);
     dz = gm_maxf(dz, -s->max_fall_speed * dt);
@@ -388,6 +404,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     if (!p->swimming && depth > swim_depth) {
         p->swimming = 1;
         p->grounded = 0;
+        p->in_jump = 0;
         /* Only un-sneak on water entry if there is headroom above the capsule. */
         if (p->sneaking && has_headroom(p, w)) p->sneaking = 0;
         cap = osk_player_capsule(p);
@@ -447,11 +464,14 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
         p->fall_peak_z = p->pos[2];
         p->air_steps = 0;
     } else {
-        if (p->grounded && (pressed & s->btn_jump)) {
+        if (p->grounded && p->jump_cd > 0.f) p->jump_cd = gm_maxf(0.f, p->jump_cd - dt);
+        if (p->grounded && p->jump_cd <= 0.f && (pressed & s->btn_jump)) {
             /* Skyrim LE: jumping while sneaking keeps sneaking instead of forcing stand-up. */
             p->grounded = 0;
+            p->in_jump = 1;
             p->wedged = 0;
             p->jumped = 1;
+            p->jump_cd = s->jump_delay > 0.f ? s->jump_delay : 0.f;
             p->vel[2] = sqrtf(2.0f * s->gravity * s->jump_height);
             p->fall_peak_z = p->pos[2];
         }
@@ -506,6 +526,7 @@ void osk_player_dash(OskPlayer *p, f32 heading, f32 speed, f32 seconds) {
 
 void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCollisionWorld *w) {
     p->jumped = p->landed = 0;
+    p->last_land_vz = 0.f;
     p->drown_damage = 0.f;
     if (input) p->pending_pressed |= input->pressed;
     if (!(dt > 0)) return;

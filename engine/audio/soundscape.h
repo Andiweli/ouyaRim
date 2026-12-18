@@ -34,6 +34,12 @@ typedef struct OskSoundscapeInput {
     u8 armor_weight;                  /* OSK_FOOT_BARE / LIGHT / HEAVY */
     u8 pad[2];
     u32 ground_material;              /* SkyrimHavokMaterial CRC under the feet, 0 = default (dirt) */
+    /* Additive Skyrim LE landing & audio fade/ducking inputs (zero-init safe): */
+    int landed;                       /* 1 if player landed this frame (OskPlayer.landed) */
+    f32 land_vz;                      /* impact vertical velocity (< 0, OskPlayer.last_land_vz) */
+    int in_menu;                      /* 1 while a menu is open (0.5s menu attenuation fade) */
+    int in_dialogue;                  /* 1 during NPC dialogue (1.0s in / 1.5s out non-dialog ducking) */
+    int underwater;                   /* 1 when listener is submerged (3.0s in / 5.0s out water fade) */
 } OskSoundscapeInput;
 
 typedef struct OskSoundscapeStats {
@@ -47,6 +53,12 @@ typedef struct OskSoundscapeStats {
     u32 emitters_in_range, emitters_active, emitters_started;
     u32 footsteps;
     u32 update_us_last, update_us_peak;
+    /* Additive fade / landing telemetry: */
+    u32 hard_landings;
+    f32 reverb_fade;                  /* 0..1 interior ASPC reverb ramp (3.0s in / 8.0s out) */
+    f32 water_fade;                   /* 0..1 underwater audio fade (3.0s in / 5.0s out) */
+    f32 menu_fade;                    /* 0..1 menu attenuation fade (0.5s in / 0.5s out) */
+    f32 duck_fade;                    /* 0..1 non-dialog voice ducking fade (1.0s in / 1.5s out) */
 } OskSoundscapeStats;
 
 /* Optional explicit init with a table already in memory (tests); `table` must stay valid. */
