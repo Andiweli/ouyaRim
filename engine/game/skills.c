@@ -189,6 +189,7 @@ void osk_skill_usage_defaults(OskSkillUsage *u) {
     memcpy(u->lockpick, lp, sizeof lp);
     u->lockpick_broken = 0.25f;
     u->sneak_attack = 30.f;
+    u->sneak_attack_ranged = 2.5f;
     u->sneak_per_second = 0.625f;
     u->tempering_mult = 1.f; /* Update.esm (Skyrim.esm: 2) */
     u->disenchant = 0.0025f;
@@ -202,6 +203,7 @@ int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, 
     switch (a) {
     case OSK_SKA_ARCHERY_HIT: k = OSK_AV_MARKSMAN; b = amount; break;
     case OSK_SKA_SNEAK_ATTACK: k = OSK_AV_SNEAK; b = u->sneak_attack; break;
+    case OSK_SKA_SNEAK_ATTACK_RANGED: k = OSK_AV_SNEAK; b = u->sneak_attack_ranged > 0.f ? u->sneak_attack_ranged : 2.5f; break;
     case OSK_SKA_SNEAK_UNSEEN: k = OSK_AV_SNEAK; b = u->sneak_per_second * amount; break;
     case OSK_SKA_LOCK_PICKED: { /* Papyrus lock levels 1 / 25 / 50 / 75 / 100 = Novice .. Master; 255 = key only */
         int t = amount <= 1.f ? 0 : amount <= 25.f ? 1 : amount <= 50.f ? 2 : amount <= 75.f ? 3 : amount <= 100.f ? 4 : -1;
@@ -252,7 +254,7 @@ void osk_skills_mod(OskPlayerSkills *s, int skill, f32 delta) {
 
 f32 osk_skills_value(const OskPlayerSkills *s, int skill) {
     if (bad(skill)) return 0.f;
-    f32 v = s->base[skill] + s->mod[skill];
+    f32 v = s->base[skill] + s->mod[skill] + s->bless_mod[skill];
     return v > 0.f ? v : 0.f;
 }
 

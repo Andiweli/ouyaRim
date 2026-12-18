@@ -37,7 +37,7 @@ static void test_formulas(void) {
     NEAR(osk_combat_weapon_damage(7.f, 20.f, 1, &g), 15.4f, 1e-4f);
     NEAR(osk_combat_weapon_damage(7.f, 100.f, 0, &g), 10.5f, 1e-4f);
     NEAR(osk_combat_weapon_damage(7.f, 0.f, 0, &g), 7.f, 1e-4f);
-    NEAR(osk_combat_weapon_damage(7.f, 250.f, 0, &g), 10.5f, 1e-4f); /* skill clamps at 100 */
+    NEAR(osk_combat_weapon_damage(7.f, 250.f, 0, &g), 15.75f, 1e-4f); /* TESV.exe FUN_00599900: skill > 100 is not clamped */
     /* armour (UESP): AR 80 + 5 pieces => 9.6% + 15% = 24.6%; cap 80% at AR 567+ (with 4 pieces: (80-12)/0.12) */
     NEAR(osk_combat_armor_reduction(80.f, 5, &g), 0.246f, 1e-4f);
     NEAR(osk_combat_armor_reduction(0.f, 0, &g), 0.f, 1e-6f);
@@ -174,7 +174,7 @@ static void test_resolve(void) {
     CHECK(r.block_hit && !r.stagger && !r.guard_break);
     NEAR(r.blocked, 7.7f * exp_bf, 1e-3f);
     NEAR(r.damage, 7.7f * (1.f - exp_bf) * (1.f - 0.246f), 1e-3f);
-    NEAR(r.stamina, 5.0f * 0.75f + 0.25f * r.blocked * exp_bf, 1e-4f);
+    NEAR(r.stamina, 5.0f * 0.75f + 0.25f * r.blocked, 1e-4f); /* TESV.exe FUN_0059a600: d * bf, not d * bf^2 */
     NEAR(t.cur[2], st - r.stamina, 1e-4f);
     /* guard-break: blocking when stamina hits 0 triggers stagger + guard_break */
     t.cur[2] = 1.0f;

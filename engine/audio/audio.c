@@ -379,8 +379,9 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
         return 0;
     }
 
-    /* Check the queue first so no cache reference or stream slot can leak. */
-    if (atomic_load(&a->qhead) - atomic_load(&a->qtail) >= OSK_AUDIO_QUEUE) {
+    /* Check the queue first (2 slots when occluded LPF follows START) so no cache reference or stream slot can leak. */
+    const u32 need_slots = (lpf < 0.999f) ? 2u : 1u;
+    if (atomic_load(&a->qhead) - atomic_load(&a->qtail) + need_slots > OSK_AUDIO_QUEUE) {
         atomic_fetch_add(&a->dropped, 1);
         return 0;
     }

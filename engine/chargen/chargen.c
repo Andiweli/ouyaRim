@@ -986,13 +986,13 @@ typedef struct RaceRow {
     const char *power, *ab[3];
     const char *s10, *s5[5];
 } RaceRow;
-/* Skyrim's racial rules (UESP-documented gameplay facts). Heights [ASSUMED] where not 1.0. */
+/* Skyrim.esm RACE DATA exact heights, racial passives, resistances, and unarmed bonuses (aligned with combat.c). */
 static const RaceRow kRaces[] = {
-    {"HighElfRace", 1.10f, 1.10f, 50.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Highborn", {"Magicka +50", NULL, NULL},
+    {"HighElfRace", 1.08f, 1.08f, 50.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Highborn", {"Magicka +50", NULL, NULL},
      "Illusion", {"Alteration", "Conjuration", "Destruction", "Enchanting", "Restoration"}},
-    {"ArgonianRace", 1.00f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 1, 0, "Histskin", {"Waterbreathing", "Resist Disease", NULL},
+    {"ArgonianRace", 1.01f, 1.00f, 0.f, 6.f, 0.f, 0.f, 0.f, 0.f, 50.f, 1, 0, "Histskin", {"Waterbreathing", "Resist Disease", NULL},
      "Lockpicking", {"Alteration", "Light Armor", "Pickpocket", "Restoration", "Sneak"}},
-    {"WoodElfRace", 0.88f, 0.88f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 50.f, 0, 0, "Command Animal", {"Resist Poison", "Resist Disease", NULL},
+    {"WoodElfRace", 0.98f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 50.f, 0, 0, "Command Animal", {"Resist Poison", "Resist Disease", NULL},
      "Archery", {"Alchemy", "Light Armor", "Lockpicking", "Pickpocket", "Sneak"}},
     {"BretonRace", 1.00f, 0.95f, 0.f, 0.f, 0.f, 0.f, 25.f, 0.f, 0.f, 0, 0, "Dragonskin", {"Magic Resistance", NULL, NULL},
      "Conjuration", {"Alchemy", "Alteration", "Illusion", "Restoration", "Speech"}},
@@ -1000,13 +1000,13 @@ static const RaceRow kRaces[] = {
      "Destruction", {"Alchemy", "Alteration", "Illusion", "Light Armor", "Sneak"}},
     {"ImperialRace", 1.00f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Voice of the Emperor", {"Imperial Luck", NULL, NULL},
      "Restoration", {"Block", "Destruction", "Enchanting", "Heavy Armor", "One-Handed"}},
-    {"KhajiitRace", 1.05f, 0.95f, 0.f, 15.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 1, "Night Eye", {"Claws", NULL, NULL},
+    {"KhajiitRace", 1.00f, 0.95f, 0.f, 15.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 1, "Night Eye", {"Claws", NULL, NULL},
      "Sneak", {"Alchemy", "Archery", "Lockpicking", "One-Handed", "Pickpocket"}},
     {"NordRace", 1.03f, 1.03f, 0.f, 0.f, 0.f, 50.f, 0.f, 0.f, 0.f, 0, 0, "Battle Cry", {"Resist Frost", NULL, NULL},
      "Two-Handed", {"Block", "Light Armor", "One-Handed", "Smithing", "Speech"}},
-    {"OrcRace", 1.05f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Berserker Rage", {NULL, NULL, NULL},
+    {"OrcRace", 1.045f, 1.045f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0, 0, "Berserker Rage", {NULL, NULL, NULL},
      "Heavy Armor", {"Block", "Enchanting", "One-Handed", "Smithing", "Two-Handed"}},
-    {"RedguardRace", 1.03f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 0.f, 0, 0, "Adrenaline Rush", {"Resist Poison", NULL, NULL},
+    {"RedguardRace", 1.005f, 1.00f, 0.f, 0.f, 0.f, 0.f, 0.f, 50.f, 0.f, 0, 0, "Adrenaline Rush", {"Resist Poison", NULL, NULL},
      "One-Handed", {"Alteration", "Archery", "Block", "Destruction", "Smithing"}},
 };
 #define CG_BASE_VITAL 100.f    /* health / magicka / stamina at level 1 */
@@ -1057,8 +1057,25 @@ int osk_chargen_race_stats_edid(const char *edid, OskCgRaceStats *o) {
     }
     return 0;
 }
+static const char *fallback_race_edid(u32 form) {
+    switch (form) {
+    case 0x00013740u: case 0x0008883Au: return "ArgonianRace";
+    case 0x00013741u: case 0x0008883Cu: return "BretonRace";
+    case 0x00013742u: case 0x0008883Du: return "DarkElfRace";
+    case 0x00013743u: case 0x00088840u: return "HighElfRace";
+    case 0x00013744u: case 0x00088844u: return "ImperialRace";
+    case 0x00013745u: case 0x00088845u: return "KhajiitRace";
+    case 0x00013746u: case 0x00088794u: return "NordRace";
+    case 0x00013747u: case 0x000A82B9u: return "OrcRace";
+    case 0x00013748u: case 0x00088846u: return "RedguardRace";
+    case 0x00013749u: case 0x00088884u: return "WoodElfRace";
+    default: return NULL;
+    }
+}
+
 int osk_chargen_race_stats(u32 race_form, OskCgRaceStats *o) {
     const int ri = race_form ? osk_cg_race_find(race_form) : -1;
     const OskCgRace *r = ri >= 0 ? osk_cg_race((u32)ri) : NULL;
-    return osk_chargen_race_stats_edid(r ? osk_cg_str(r->edid) : NULL, o);
+    const char *edid = r ? osk_cg_str(r->edid) : fallback_race_edid(race_form);
+    return osk_chargen_race_stats_edid(edid, o);
 }

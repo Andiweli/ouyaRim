@@ -195,6 +195,8 @@ s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count);
 s32 osk_inv_count(const OskInventory *inv, u32 form);
 int osk_inv_find(const OskInventory *inv, u32 form); /* first stack index, -1 */
 f32 osk_inv_weight(const OskInventory *inv);         /* gold weighs 0 */
+/* Effective carry weight honoring weightless equipped Heavy (Conditioning) / Light (Unhindered) / all (Steed Stone) armor. */
+f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weightless_light);
 /* Stack indices of a category, sorted (equipped first, then by name). Returns the count. */
 u32 osk_inv_list(const OskInventory *inv, u32 category, u16 *out, u32 cap);
 /* Moves count of stack `idx` from src to dst (keeps the stolen flag; equipped is cleared). Returns moved. */
@@ -208,6 +210,8 @@ OskInventory *osk_inv_player(void);
 void osk_inv_player_reset(void);
 /* Optional perk predicate for inventory runtime (Experimenter, Concentrated Poison, etc.). */
 void osk_inv_set_perk_fn(int (*fn)(u32 perk));
+/* Optional skill value callback (Skyrim AV index -> effective skill) for weapon enchantment charge drain scaling. */
+void osk_inv_set_skill_fn(f32 (*fn)(int av));
 
 typedef struct OskInvEquipStats {
     u32 weapon;          /* right-hand WEAP form (0 = unarmed) */
@@ -279,9 +283,18 @@ void osk_inv_consume_cures(u32 *cured_disease, u32 *cured_poison);
 /* Breaks active consumable Invisibility (e.g. on attack/activate). */
 void osk_inv_break_invisibility(void);
 
-/* Active weapon poison queries & consumption. */
+/* Active weapon poison queries & consumption (stored per weapon; default queries the active equipped weapon). */
 u32 osk_inv_weapon_poison(u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx);
+u32 osk_inv_weapon_poison_for(u32 weapon_form, u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx);
 u32 osk_inv_weapon_consume_poison(OskItemEffect *out_fx, u32 max_fx);
+OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form);
+
+/* Soul gem & Azura's Star / Black Star helpers. */
+u8 osk_inv_soulgem_soul_level(u32 soulgem_form);
+/* Consumes one filled soul gem (emptying Azura's Star / Black Star in place instead of removing it). Returns 1 on success. */
+int osk_inv_soulgem_consume(u32 soulgem_form);
+/* Captures a trapped soul into the smallest fitting empty soul gem in player inventory (black souls require Black Soul Gem / Black Star). */
+int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form);
 
 /* Weapon enchantment charge & strike-trigger API. */
 typedef struct OskWeaponStrikeResult {

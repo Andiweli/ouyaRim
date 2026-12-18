@@ -187,14 +187,25 @@ static f32 make_xp(u32 form, u32 count) { /* Skyrim LE: 3 * (value * count)^0.65
     if (total < 1.f) total = 1.f;
     return 3.f * powf(total, 0.65f) + 25.f;
 }
+static f32 smith_gmst(const char *name, f32 fallback) {
+    OskRecGmst g;
+    if (ui_row("GMST", osk_rec_edid_hash(name), &g, sizeof g) && g.type == 'f' && isfinite(g.v.f)) return g.v.f;
+    return fallback;
+}
 static void make(void *user, int button) {
     (void)user, (void)button;
     if (craft.sel < 0 || craft.sel >= (int)craft.n) return;
     const CraftRow r = craft.row[craft.sel];
     if (!have_parts(r.rec)) return;
+    /* Check inventory capacity BEFORE consuming ingredients! */
+    if (osk_inv_add(osk_inv_player(), r.form, (s32)r.count, 0) <= 0) {
+        osk_ui_notice("Inventory is full.");
+        return;
+    }
     use_parts(r.rec);
-    osk_inv_add(osk_inv_player(), r.form, (s32)r.count, 0);
-    craft_done(make_xp(r.form, r.count), r.form, (s32)r.count);
+    /* Cooking pot does not award Smithing XP. */
+    const f32 xp = (craft.f.keyword == COOKING_POT) ? 0.f : make_xp(r.form, r.count);
+    craft_done(xp, r.form, (s32)r.count);
 }
 static void make_choose(CraftRow *r) {
     if (r->ok) craft_ask("Do you want to create this item?", make);
@@ -279,17 +290,31 @@ static void improve(void *user, int button) {
     osk_items_get(osk_item_base(r.form), &base_it);
     OskInventory *inv = osk_inv_player();
     const int sidx = osk_inv_find(inv, r.form);
-    const u16 keep_flags = sidx >= 0 ? (u16)(inv->s[sidx].flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) : 0;
-    const int worn = osk_inv_is_equipped(r.form);
+    const u16 old_flags = sidx >= 0 ? inv->s[sidx].flags : 0;
+    const u16 keep_flags = (u16)(old_flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST));
+    const int worn = (old_flags & OSK_INVF_EQUIPPED) != 0;
+    const int worn_r = (old_flags & OSK_INVF_EQUIP_R) != 0;
+    const int worn_l = (old_flags & OSK_INVF_EQUIP_L) != 0;
+    if (osk_inv_add(inv, form, 1, keep_flags) <= 0) {
+        osk_ui_notice("Inventory is full.");
+        return;
+    }
     use_parts(r.rec);
     if (sidx >= 0) osk_inv_remove_at(inv, (u32)sidx, 1);
     else osk_inv_remove(inv, r.form, 1);
-    osk_inv_add(inv, form, 1, keep_flags);
-    if (worn) osk_inv_equip(form, 1);
-    /* Skyrim LE tempering XP: (newQ - oldQ) * (8.0 * pow(max(baseVal, 1.0), 0.6) + 25.0) */
+    /* Preserve equipped hand (do NOT force right hand when tempering an offhand weapon or shield). */
+    if (worn) {
+        if (worn_l && !worn_r) osk_inv_equip_hand(form, 1, 1);
+        else osk_inv_equip(form, 1);
+    }
+    /* TESV.exe FUN_0059b720: (newQ - oldQ) * fTemperingSkillUseMult * (fTemperingSkillUseScale * pow(val, fTemperingSkillUseExp) + fTemperingSkillUseOffset). */
     const f32 base_val = base_it.value > 1 ? (f32)base_it.value : 1.f;
     const f32 dq = m.quality > old_q ? (f32)(m.quality - old_q) : 1.f;
-    const f32 xp = dq * (8.0f * powf(base_val, 0.6f) + 25.0f);
+    const f32 t_mult = smith_gmst("fTemperingSkillUseMult", 1.0f);
+    const f32 t_scale = smith_gmst("fTemperingSkillUseScale", 3.0f);
+    const f32 t_exp = smith_gmst("fTemperingSkillUseExp", 0.65f);
+    const f32 t_off = smith_gmst("fTemperingSkillUseOffset", 25.0f);
+    const f32 xp = dq * t_mult * (t_scale * powf(base_val, t_exp) + t_off);
     craft_done(xp, 0, 0);
 }
 static void improve_choose(CraftRow *r) {

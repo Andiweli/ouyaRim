@@ -55,6 +55,8 @@ typedef struct OskCombatGmst {
     f32 player_max_resistance;                /* fPlayerMaxResistance 85.0 (%) */
     f32 stamina_block_stagger_mult;           /* fStaminaBlockStaggerMult 5.0 */
     f32 dead_combat_health_regen;             /* unused Skyrim.esm fCombatHealthRegenRateMult sink */
+    f32 power_attack_stamina_penalty;         /* fPowerAttackStaminaPenalty 1.0 */
+    f32 bow_zoom_stamina_regen_delay;         /* fBowZoomStaminaRegenDelay 3.0 */
 } OskCombatGmst;
 
 void osk_combat_gmst_defaults(OskCombatGmst *g);
@@ -101,6 +103,8 @@ f32 osk_combat_fall_damage_ex(f32 height, int npc, f32 height_scale, f32 water_s
                               const OskCombatGmst *g);
 f32 osk_combat_sprint_drain(f32 equip_weight, const OskCombatGmst *g);       /* stamina per second */
 f32 osk_combat_power_attack_cost(f32 weapon_weight, const OskCombatGmst *g); /* stamina per power attack */
+/* Full Skyrim LE power attack stamina cost: fPowerAttackStaminaPenalty * (base + weight * mult) * stance * attack_mult. */
+f32 osk_combat_power_attack_cost_ex(f32 weapon_weight, f32 attack_stamina_mult, int stance_perk, const OskCombatGmst *g);
 /* Backward-compatible block fraction (uses Iron Shield AR 20 / Iron Sword dmg 7 defaults). */
 f32 osk_combat_block_fraction(f32 block_skill, int shield, int power_hit, const OskCombatGmst *g);
 /* Exact Skyrim LE block formula:
@@ -279,11 +283,17 @@ typedef struct OskCombatant {
     f32 fight_at;            /* when it last fought */
     u8 fought, pad2[3];
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
+    f32 bleed_dps;           /* active bleed damage/s (Hack and Slash / Limbsplitter) */
+    f32 bleed_t;             /* seconds of bleed remaining */
+    f32 paralyze_t;          /* seconds of paralysis remaining */
 } OskCombatant;
 
-static inline int osk_combatant_staggered(const OskCombatant *c) { return c && c->stagger_t > 0.f; }
+static inline int osk_combatant_staggered(const OskCombatant *c) { return c && (c->stagger_t > 0.f || c->paralyze_t > 0.f); }
+static inline int osk_combatant_paralyzed(const OskCombatant *c) { return c && c->paralyze_t > 0.f; }
 /* Applies stagger duration from an OskHitResult onto combatant c (respects existing longer stagger). */
 void osk_combatant_apply_hit_stagger(OskCombatant *c, const OskHitResult *r);
+/* Applies/refreshes a bleed DoT on combatant c (Hack and Slash / Limbsplitter). */
+void osk_combatant_apply_bleed(OskCombatant *c, f32 dps, f32 duration);
 
 void osk_combatants_reset(void);
 OskCombatant *osk_combatant_get(u32 ref_id);             /* NULL when not registered */

@@ -134,10 +134,12 @@ typedef struct OskAudio {
     OskAudioReverb reverb_mix;
     s16 rev_buf[2][OSK_AUDIO_REVERB_MAX_SAMPLES];
     s32 rev_lpf[2];
+    s32 rev_wet_q15; /* smoothed reverb wet gain (lives on OskAudio so shutdown resets it cleanly) */
     u32 rev_pos;
     s16 src[2][OSK_AUDIO_SCRATCH];
     s16 res[2][OSK_AUDIO_MAX_GRAIN];
-    s32 acc[2][OSK_AUDIO_MAX_GRAIN];
+    s32 acc[2][OSK_AUDIO_MAX_GRAIN];     /* reverb-eligible buses (SFX, Ambient, Voice) */
+    s32 acc_dry[2][OSK_AUDIO_MAX_GRAIN]; /* dry-only buses excluded from interior reverb (Music, UI) */
     s16 *out[2];
 
     OskThread *mix_thread, *io_thread;

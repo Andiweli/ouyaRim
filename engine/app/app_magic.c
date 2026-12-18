@@ -19,6 +19,7 @@
 #include "game/perks.h"
 #include "game/rec_lookup.h"
 #include "game/stats.h"
+#include "inventory/inventory.h"
 #include "app/app_skills.h"
 #include "magic/magic_data.h"
 #include "ui/ui.h"
@@ -130,6 +131,8 @@ static struct {
     int unarmored;
     f32 absorb_chance;
     f32 school_cost_pct[5];
+    f32 shout_cd_mult, rest_mag_pct, ill_mag_pct;
+    int in_combat;
     u32 shout_words_n;       /* T-QUEST5: how many words of the voice-slot shout the player can use */
     f32 last_dt;             /* effective dt carried from app_magic_pre_body -> app_magic_post_body */
     u64 frame_t0;            /* frame start timestamp */
@@ -269,13 +272,53 @@ static void magic_notice(const char *msg) {
     if (M.on_notice) M.on_notice(msg);
 }
 
-static f32 school_cost_mult(int skill_av) {
-    int k = skill_av - OSK_AVI_ALTERATION;
-    if (k < 0 || k >= 5) return 1.f;
-    f32 pct = M.school_cost_pct[k];
-    if (pct <= 0.f) return 1.f;
-    if (pct >= 100.f) return 0.f; /* 100%+ Fortify <School> = free casting */
-    return 1.f - pct * 0.01f;
+void app_magic_set_frame_mods(int in_combat, f32 shout_cd_mult, f32 rest_pct, f32 ill_pct) {
+    M.in_combat = in_combat != 0;
+    M.shout_cd_mult = shout_cd_mult > 0.f ? shout_cd_mult : 1.f;
+    M.rest_mag_pct = rest_pct;
+    M.ill_mag_pct = ill_pct;
+}
+
+static int race_is_black_soul(u32 race) {
+    switch (race) {
+    case 0x00013740u: case 0x00013741u: case 0x00013742u: case 0x00013743u: case 0x00013744u:
+    case 0x00013745u: case 0x00013746u: case 0x00013747u: case 0x00013748u: case 0x00013749u:
+    case 0x00067CD8u: case 0x000A82BAu:
+    case 0x0008883Au: case 0x0008883Cu: case 0x0008883Du: case 0x00088840u: case 0x00088844u:
+    case 0x00088845u: case 0x00088794u: case 0x000A82B9u: case 0x00088846u: case 0x00088884u:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int (*s_soul_capture_fn)(u32 soul_level, int is_black, u32 *out_gem_form);
+void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *out_gem_form)) {
+    s_soul_capture_fn = fn;
+}
+
+int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
+    if (!app_magic_consume_soul_trap(ref)) return 0;
+    u32 soul_lv = 1u;
+    int is_black = 0;
+    OskRecNpc nr;
+    if (npc_id && M.data.ok && osk_rec_lookup_row(&M.npc, npc_id, &nr, sizeof nr)) {
+        is_black = race_is_black_soul(nr.race);
+        if (is_black) {
+            soul_lv = 5u;
+        } else {
+            u32 lv = nr.level > 0 ? (u32)nr.level : 1u;
+            soul_lv = lv >= 38u ? 5u : lv >= 28u ? 4u : lv >= 16u ? 3u : lv >= 4u ? 2u : 1u;
+        }
+    }
+    if (s_soul_capture_fn && s_soul_capture_fn(soul_lv, is_black, NULL)) {
+        osk_stat_add("Souls Trapped", 1);
+        OSK_LOGI("magic: Soul captured from %08x (lv %u%s)!", (unsigned)ref, (unsigned)soul_lv, is_black ? " black" : "");
+        magic_notice("Soul captured!");
+        return 1;
+    }
+    magic_notice(is_black ? "No black soul gem available." : "No soul gem large enough.");
+    return 0;
 }
 
 static void soul_trap_set(u32 ref, f32 dur) {
@@ -293,6 +336,10 @@ static void soul_trap_set(u32 ref, f32 dur) {
     int slot = free_i >= 0 ? free_i : min_i;
     M.soul_trapped[slot].ref = ref;
     M.soul_trapped[slot].remaining = d;
+}
+
+void app_magic_mark_soul_trap(u32 ref, f32 dur) {
+    if (M.ok && ref) soul_trap_set(ref, dur);
 }
 
 static void soul_trap_clear(u32 ref) {
@@ -467,14 +514,10 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
 static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     (void)user;
     if (id == 0) return; /* self (healing): nothing for the app */
-    if (e->killed && app_magic_consume_soul_trap(id)) {
-        osk_stat_add("Souls Trapped", 1);
-        OSK_LOGI("magic: Soul captured from %08x!", (unsigned)id);
-        magic_notice("Soul captured!");
-    }
     u32 npc = 0;
     for (u32 i = 0; i < M.cap_n; i++)
         if (M.cap_ref[i] == id) npc = M.cap_npc[i];
+    if (e->killed) app_magic_try_capture_soul(id, npc);
     if (e->push[0] != 0.f || e->push[1] != 0.f) {
         f32 v[2] = {e->push[0], e->push[1]};
         osk_actors_knockback(id, v, M.m.gmst.knockback_time);
@@ -595,22 +638,6 @@ static void h_skill(void *user, s16 skill_av, f32 base_xp) {
     (void)user;
     int k = skill_av - OSK_AVI_ALTERATION;
     if (k < 0 || k >= 5) return;
-    /* Compensate for temporary Fortify <School> base_cost scaling during osk_magic_update so free casting still trains XP. */
-    const f32 mult = school_cost_mult(skill_av);
-    if (mult > 1e-4f && mult < 0.9999f) {
-        base_xp /= mult;
-    } else if (mult <= 1e-4f) {
-        for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
-            const int idx = M.equipped[h];
-            if (idx >= 0 && M.spells[idx].skill == skill_av &&
-                (M.m.hand[h].state == OSK_MAGIC_ST_CASTING || M.m.hand[h].state == OSK_MAGIC_ST_READY)) {
-                const f32 dm = M.m.dual_cast ? (M.m.gmst.dual_cost_mult > 0.f ? M.m.gmst.dual_cost_mult : 2.8f) : 1.f;
-                const int conc = M.spells[idx].cast_type == OSK_CAST_CONCENTRATION;
-                base_xp = M.spell_raw_cost[idx] * dm * (conc ? M.last_dt : 1.f);
-                break;
-            }
-        }
-    }
     M.skill_acc[k] += base_xp;
 }
 static f32 school_skill(int skill_av) {
@@ -626,23 +653,37 @@ static void h_sound_stop(void *user, u32 voice) {
 static void recompute_player_abilities(void) {
     memset(M.player_res, 0, sizeof M.player_res);
     memset(M.ability_av, 0, sizeof M.ability_av);
-    if (!M.data.ok || !M.ability_n) return;
-    osk_magic_resist_from_spells(&M.data, M.abilities, M.ability_n, M.player_res);
-    for (u32 i = 0; i < M.ability_n; i++) {
-        OskRecSpel s;
-        if (!M.abilities[i] || !osk_rec_lookup_row(&M.data.spel, M.abilities[i], &s, sizeof s)) continue;
-        if (s.type != OSK_SPEL_ABILITY && s.type != OSK_SPEL_DISEASE && s.type != OSK_SPEL_ADDICTION) continue;
-        u32 e[8 * 4];
-        u32 k = osk_rec_lookup_list(&M.data.spel, s.effects, 4, e, 8);
-        for (u32 j = 0; j < k; j++) {
-            OskRecMgef m;
-            if (!osk_rec_lookup_row(&M.data.mgef, e[j * 4], &m, sizeof m) || m.conditions) continue;
-            if (m.archetype != OSK_MGEF_ARCH_VALUE_MOD && m.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD) continue;
-            if (m.actor_value < 0 || m.actor_value >= ABILITY_AV_MAX) continue;
-            f32 mag = 0.f;
-            memcpy(&mag, &e[j * 4 + 1], 4);
-            if (m.flags & OSK_MGEF_F_DETRIMENTAL) mag = -mag;
-            M.ability_av[m.actor_value] += mag;
+    if (M.data.ok && M.ability_n) {
+        osk_magic_resist_from_spells(&M.data, M.abilities, M.ability_n, M.player_res);
+        for (u32 i = 0; i < M.ability_n; i++) {
+            OskRecSpel s;
+            if (!M.abilities[i] || !osk_rec_lookup_row(&M.data.spel, M.abilities[i], &s, sizeof s)) continue;
+            if (s.type != OSK_SPEL_ABILITY && s.type != OSK_SPEL_DISEASE && s.type != OSK_SPEL_ADDICTION) continue;
+            u32 e[8 * 4];
+            u32 k = osk_rec_lookup_list(&M.data.spel, s.effects, 4, e, 8);
+            for (u32 j = 0; j < k; j++) {
+                OskRecMgef m;
+                if (!osk_rec_lookup_row(&M.data.mgef, e[j * 4], &m, sizeof m) || m.conditions) continue;
+                if (m.archetype != OSK_MGEF_ARCH_VALUE_MOD && m.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD) continue;
+                if (m.actor_value < 0 || m.actor_value >= ABILITY_AV_MAX) continue;
+                f32 mag = 0.f;
+                memcpy(&mag, &e[j * 4 + 1], 4);
+                if (m.flags & OSK_MGEF_F_DETRIMENTAL) mag = -mag;
+                M.ability_av[m.actor_value] += mag;
+            }
+        }
+    }
+    /* Fallback to Skyrim LE racial passive table only when RACE records are absent (no chargen link dep). */
+    if (!M.race.ok && M.race_ability_n == 0 && M.player_race) {
+        switch (M.player_race) {
+        case 0x00013746u: M.player_res[2] += 50.f; M.ability_av[43] += 50.f; break; /* Nord: 50% Frost */
+        case 0x00013742u: M.player_res[0] += 50.f; M.ability_av[41] += 50.f; break; /* Dark Elf: 50% Fire */
+        case 0x00013741u: M.player_res[3] += 25.f; M.ability_av[44] += 25.f; break; /* Breton: 25% Magic */
+        case 0x00013748u: M.ability_av[40] += 50.f; break;                          /* Redguard: 50% Poison */
+        case 0x00013749u: M.ability_av[38] += 50.f; M.ability_av[40] += 50.f; break;/* Wood Elf: 50% Disease/Poison */
+        case 0x00013740u: M.ability_av[38] += 50.f; M.ability_av[57] += 1.f; break; /* Argonian: 50% Disease, Waterbreathing */
+        case 0x00013743u: M.ability_av[25] += 50.f; break;                          /* High Elf: +50 Magicka */
+        default: break;
         }
     }
 }
@@ -854,6 +895,27 @@ void app_magic_set_race(u32 race) {
                     M.race_abilities[M.race_ability_n++] = forms[i];
             } else if (sp.type == OSK_SPEL_SPELL) {
                 spell_index(forms[i]);
+            }
+        }
+    }
+    if (M.race_power_n == 0) {
+        static const struct { u32 race, power; } kRacePowers[] = {
+            {0x00013746u, 0x000AA026u}, /* Nord: Battle Cry */
+            {0x00013744u, 0x000E40C8u}, /* Imperial: Voice of the Emperor */
+            {0x00013741u, 0x000AA022u}, /* Breton: Dragonskin */
+            {0x00013748u, 0x000E40C9u}, /* Redguard: Adrenaline Rush */
+            {0x00013743u, 0x000E40C4u}, /* High Elf: Highborn */
+            {0x00013742u, 0x000E40D4u}, /* Dark Elf: Ancestor's Wrath */
+            {0x00013749u, 0x000E40CAu}, /* Wood Elf: Command Animal */
+            {0x00013747u, 0x000AA025u}, /* Orc: Berserker Rage */
+            {0x00013740u, 0x000E40D5u}, /* Argonian: Histskin */
+            {0x00013745u, 0x000AA01Eu}, /* Khajiit: Night Eye */
+        };
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(kRacePowers); i++) {
+            if (kRacePowers[i].race == race && power_add_raw(kRacePowers[i].power) &&
+                M.race_power_n < OSK_ARRAY_COUNT(M.race_powers)) {
+                M.race_powers[M.race_power_n++] = kRacePowers[i].power;
+                break;
             }
         }
     }
@@ -1102,6 +1164,9 @@ const OskMagic *app_magic_state(void) { return &M.m; }
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored) {
     return M.ok ? osk_magic_ward_absorb(&M.m, incoming_damage, ward_broke, magicka_restored) : incoming_damage;
 }
+f32 app_magic_ward_absorb_dir(f32 incoming_damage, const f32 travel_dir[3], int *ward_broke, f32 *magicka_restored) {
+    return M.ok ? osk_magic_ward_absorb_dir(&M.m, incoming_damage, travel_dir, ward_broke, magicka_restored) : incoming_damage;
+}
 f32 app_magic_av_bonus(u32 target, s32 skyrim_av) {
     if (!M.ok) return 0.f;
     f32 v = osk_magic_av_bonus(&M.m, target, skyrim_av);
@@ -1154,7 +1219,7 @@ static u32 spell_list(OskUiSpell *out, u32 cap) {
     for (u32 i = 0; i < M.spell_n; i++) {
         const int l = M.equipped[0] == (int)i, r = M.equipped[1] == (int)i;
         ADD(.form = M.spells[i].form_id, .kind = OSK_UI_SPELL, .equip = (u8)(l && r ? 4 : l ? 2 : r ? 3 : 0),
-            .cost = osk_magic_spell_cost(&M.m, &M.spells[i], school_skill(M.spells[i].skill)) * school_cost_mult(M.spells[i].skill));
+            .cost = osk_magic_spell_cost(&M.m, &M.spells[i], school_skill(M.spells[i].skill)));
     }
     for (u32 i = 0; i < M.power_n; i++) ADD(.form = M.powers[i], .kind = OSK_UI_POWER, .equip = power_on() && M.power.form_id == M.powers[i]);
     for (int i = 0; i < MAX_SHOUTS; i++) {
@@ -1713,16 +1778,13 @@ void app_magic_pre_body(const AppMagicFrame *f) {
             }
         }
     }
-    /* Apply Fortify <School> enchantment cost reduction (capped at 100% free casting) to live casting consumption. */
-    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
-        const int idx = M.equipped[h];
-        if (idx >= 0) M.spells[idx].base_cost = M.spell_raw_cost[idx] * school_cost_mult(M.spells[idx].skill);
-    }
+    /* Apply Fortify <School> enchantment cost reduction via osk_magic_set_school_cost (keep s->base_cost pure!). */
+    osk_magic_set_school_cost(&M.m, M.school_cost_pct);
+    in.in_combat = (u8)(M.in_combat != 0);
+    in.shout_cooldown_mult = M.shout_cd_mult > 0.f ? M.shout_cd_mult : 1.f;
+    in.restoration_mag_pct = M.rest_mag_pct;
+    in.illusion_mag_pct = M.ill_mag_pct;
     osk_magic_update(&M.m, &in);
-    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
-        const int idx = M.equipped[h];
-        if (idx >= 0) M.spells[idx].base_cost = M.spell_raw_cost[idx];
-    }
     body_hands();
     OSK_ZONE_END();
 }

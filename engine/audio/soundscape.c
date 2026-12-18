@@ -751,6 +751,15 @@ static void ambience_update(const OskSoundscapeInput *in, const OskSscCell *cell
     S.st.beds_active = active;
 }
 
+static OskSoundscapeRefEnabledFn s_ref_enabled_fn;
+static void *s_ref_enabled_user;
+
+void osk_soundscape_set_ref_enabled_fn(OskSoundscapeRefEnabledFn fn, void *user)
+{
+    s_ref_enabled_fn = fn;
+    s_ref_enabled_user = user;
+}
+
 /* ------------------------------------------------------------------ emitters */
 static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32 *n, u32 cap)
 {
@@ -758,8 +767,13 @@ static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32
         return;
     for (u32 i = 0; i < c->emitter_count; i++) {
         const OskSscEmitter *e = &S.emitters[c->first_emitter + i];
-        if (e->flags & 1u)
-            continue; /* initially disabled (enable state is not simulated) */
+        const int init_dis = (e->flags & 1u) != 0;
+        if (s_ref_enabled_fn) {
+            if (!s_ref_enabled_fn(s_ref_enabled_user, e->ref_form_id, init_dis))
+                continue;
+        } else if (init_dis) {
+            continue;
+        }
         const OskSoundDesc *d = osk_audio_find_desc(e->sound);
         if (!d)
             continue;

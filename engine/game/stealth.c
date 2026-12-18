@@ -10,8 +10,9 @@
 #define SNEAK_SKILL_MULT 0.5f           /* fSneakSkillMult */
 #define SNEAK_BASE_VALUE -15.f          /* fSneakBaseValue */
 #define SNEAK_LIGHT_EXTERIOR_MULT 0.5f  /* fSneakLightExteriorMult: night outdoors */
-/* Not set by the ESM (engine defaults, approximations): half view cone, interior light, standing still. */
-#define VIEW_HALF_ANGLE_COS -0.0872f    /* 95 degrees */
+#define SNEAK_DIST_ATTEN_EXP 2.0f       /* fSneakDistanceAttenuationExponent (TESV.exe FUN_00598970) */
+/* Forward hemisphere view cone: 90 deg half-angle (cos 90 = 0.0), never seeing behind shoulders. */
+#define VIEW_HALF_ANGLE_COS 0.0f
 #define INTERIOR_LIGHT 0.6f
 #define STILL_MULT 0.5f
 
@@ -59,13 +60,15 @@ f32 osk_stealth_detection(const OskStealthIn *in, const OskStealthObserver *obs,
             has_los = in->los_fn(in->los_user, o_eye, p_eye) != 0;
         }
 
-        f32 dist_f = 1.f - d / maxd;
+        f32 dist_lin = 1.f - d / maxd;
+        if (dist_lin < 0.f) dist_lin = 0.f;
+        f32 dist_f = powf(dist_lin, SNEAK_DIST_ATTEN_EXP);
         f32 pts;
         if (has_los && !in->invisible) {
             pts = 100.f * dist_f * 1.0f * light * vis_move * skill + SNEAK_BASE_VALUE;
         } else {
-            /* Occluded, behind observer, or invisible: audio detection only */
-            pts = 100.f * dist_f * SNEAK_SOUND_LOS_MULT * light * sound_move * skill + SNEAK_BASE_VALUE;
+            /* Occluded, behind observer, or invisible: pure audio detection (independent of light level). */
+            pts = 100.f * dist_f * SNEAK_SOUND_LOS_MULT * sound_move * skill + SNEAK_BASE_VALUE;
         }
 
         /* Sound event impulses (weapon swings, footsteps, spells, shouts, Throw Voice lures) */
@@ -100,7 +103,7 @@ f32 osk_stealth_sneak_attack_mult(u32 weapon_anim, int is_arrow, int has_backsta
     if (weapon_anim == 2) { /* dagger */
         if (has_assassins_blade) return 15.0f;
         if (has_backstab) return 6.0f;
-        return 2.0f;
+        return 3.0f;
     }
     if (weapon_anim >= 1 && weapon_anim <= 4) return has_backstab ? 6.0f : 2.0f; /* 1H base is 2.0x */
     return 2.0f; /* 2H / unarmed */

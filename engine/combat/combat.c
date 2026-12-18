@@ -48,6 +48,8 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->player_max_resistance = 85.0f;
     g->stamina_block_stagger_mult = 5.0f;
     g->dead_combat_health_regen = 0.0f;
+    g->power_attack_stamina_penalty = 1.0f;
+    g->bow_zoom_stamina_regen_delay = 3.0f;
 }
 
 typedef struct GmstField { const char *name; size_t off; } GmstField;
@@ -70,7 +72,8 @@ static const GmstField kFields[] = {
     F("fStaminaBlockStaggerMult", stamina_block_stagger_mult), F("fArmorRatingBase", armor_rating_base),
     F("fArmorRatingMax", armor_rating_max), F("fShieldBaseFactor", shield_base_factor),
     F("fShieldScalingFactor", shield_scaling_factor), F("fPlayerMaxResistance", player_max_resistance),
-    F("fCombatDistance", combat_distance),
+    F("fCombatDistance", combat_distance), F("fPowerAttackStaminaPenalty", power_attack_stamina_penalty),
+    F("fBowZoomStaminaRegenDelay", bow_zoom_stamina_regen_delay),
 };
 #undef F
 
@@ -137,6 +140,11 @@ int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g)
     int empty = v->cur[av] <= 0.f;
     if (empty) v->cur[av] = 0.f;
     f32 d = g->damaged_regen_delay[av];
+    /* TESV.exe FUN_006deb40: skip fDamagedHealthRegenDelay when AV CombatHealthRegenMult != 0. */
+    if (av == OSK_AV_HEALTH) {
+        f32 hm = v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f;
+        if (hm != 0.f) d = 0.f;
+    }
     if (av == OSK_AV_STAMINA && empty) d = g->stamina_regen_delay_max;
     if (d > v->delay[av]) v->delay[av] = d;
     return empty;
@@ -144,7 +152,8 @@ int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g)
 
 /* ------------------------------------------------------------------ formulas */
 f32 osk_combat_weapon_damage(f32 base, f32 skill, int power, const OskCombatGmst *g) {
-    f32 s = clampf(skill, 0.f, 100.f) * 0.01f;
+    /* TESV.exe FUN_00599900: does NOT clamp skill to 100 (Fortify skill > 100 scales linearly). */
+    f32 s = (isfinite(skill) && skill > 0.f ? skill : 0.f) * 0.01f;
     f32 skill_mult = g->damage_skill_min + (g->damage_skill_max - g->damage_skill_min) * s;
     return base * skill_mult * (1.f + (power ? g->power_attack_bonus : 0.f));
 }
@@ -190,7 +199,16 @@ f32 osk_combat_sprint_drain(f32 w, const OskCombatGmst *g) {
 }
 
 f32 osk_combat_power_attack_cost(f32 w, const OskCombatGmst *g) {
-    return g->stamina_attack_base + (w > 0.f ? w : 0.f) * g->stamina_attack_mult;
+    f32 pen = (g && g->power_attack_stamina_penalty > 0.f) ? g->power_attack_stamina_penalty : 1.0f;
+    return pen * (g->stamina_attack_base + (w > 0.f ? w : 0.f) * g->stamina_attack_mult);
+}
+
+f32 osk_combat_power_attack_cost_ex(f32 w, f32 attack_stamina_mult, int stance_perk, const OskCombatGmst *g) {
+    if (!g) return 0.f;
+    f32 cost = osk_combat_power_attack_cost(w, g);
+    if (stance_perk) cost *= 0.75f; /* Fighting Stance / Champion's Stance (-25%) */
+    f32 am = (isfinite(attack_stamina_mult) && attack_stamina_mult > 0.f) ? attack_stamina_mult : 1.0f;
+    return cost * am;
 }
 
 f32 osk_combat_block_fraction_ex(f32 skill, int shield, f32 base_ar_or_dmg, f32 shield_bonus, f32 shield_wall_mult,
@@ -348,13 +366,14 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
                 r.block_hit = 1;
             }
             f32 cap = g->player_max_resistance > 0.f ? g->player_max_resistance : 85.0f;
-            f32 mr = clampf(def->magic_resist, 0.f, cap) * 0.01f;
-            d *= (1.f - mr);
-            f32 er_pct = kind == OSK_HIT_FIRE ? def->fire_resist
+            /* No 0 lower clamp: negative resistances (weaknesses like Apprentice Stone / Vampire fire) amplify damage. */
+            f32 mr_pct = isfinite(def->magic_resist) ? (def->magic_resist > cap ? cap : def->magic_resist) : 0.f;
+            d *= (1.f - mr_pct * 0.01f);
+            f32 er_raw = kind == OSK_HIT_FIRE ? def->fire_resist
                        : kind == OSK_HIT_FROST ? def->frost_resist
                        : kind == OSK_HIT_SHOCK ? def->shock_resist : 0.f;
-            f32 er = clampf(er_pct, 0.f, cap) * 0.01f;
-            d *= (1.f - er);
+            f32 er_pct = isfinite(er_raw) ? (er_raw > cap ? cap : er_raw) : 0.f;
+            d *= (1.f - er_pct * 0.01f);
         }
         r.damage = d;
         r.killed = (u8)(t->cur[OSK_AV_HEALTH] > 0.f && osk_av_damage(t, OSK_AV_HEALTH, d, g));
@@ -381,8 +400,9 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
                     r.blocked = d * bf;
                     d -= r.blocked;
                     f32 hs = hit->stagger > 0.f ? hit->stagger : 0.f;
+                    /* TESV.exe FUN_0059a600: fStaminaBlockBase + fStaminaBlockStaggerMult*hs + fStaminaBlockDmgMult*bf*d */
                     r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
-                                g->stamina_block_mult * r.blocked * bf;
+                                g->stamina_block_mult * r.blocked;
                     if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
                 }
             }
@@ -395,16 +415,20 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
             d -= r.blocked;
             r.block_hit = 1;
             f32 hs = hit->stagger > 0.f ? hit->stagger : (hit->power ? 1.0f : 0.f);
+            /* TESV.exe FUN_0059a600: fStaminaBlockBase + fStaminaBlockStaggerMult*hs + fStaminaBlockDmgMult*bf*d */
             r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
-                        g->stamina_block_mult * r.blocked * bf;
+                        g->stamina_block_mult * r.blocked;
             if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
         }
     }
 
     if (def) {
+        /* TESV.exe FUN_007975e0:900-912: apply armor penetration to total armor reduction (AR + hidden per-piece bonus), then cap. */
         f32 ap = clampf(hit->armor_pen, 0.f, 0.75f);
-        f32 eff_ar = def->armor_rating * (1.f - ap);
-        d *= 1.f - osk_combat_armor_reduction(eff_ar, def->armor_pieces, g);
+        f32 ar = def->armor_rating > 0.f ? def->armor_rating : 0.f;
+        f32 raw_pct = ar * g->armor_scaling + (f32)def->armor_pieces * g->armor_base * 100.f;
+        f32 red = clampf(raw_pct * (1.f - ap), 0.f, g->armor_max) * 0.01f;
+        d *= 1.f - red;
     }
 
     r.damage = d;
@@ -618,6 +642,12 @@ void osk_combatant_apply_hit_stagger(OskCombatant *c, const OskHitResult *r) {
     if (dur > c->stagger_t) c->stagger_t = dur;
 }
 
+void osk_combatant_apply_bleed(OskCombatant *c, f32 dps, f32 duration) {
+    if (!c || !(dps > 0.f) || !(duration > 0.f)) return;
+    if (dps >= c->bleed_dps) c->bleed_dps = dps;
+    if (duration > c->bleed_t) c->bleed_t = duration;
+}
+
 void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
     s_tick++;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
@@ -627,8 +657,22 @@ void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
             c->stagger_t -= dt;
             if (c->stagger_t < 0.f) c->stagger_t = 0.f;
         }
+        if (c->paralyze_t > 0.f) {
+            c->paralyze_t -= dt;
+            if (c->paralyze_t < 0.f) c->paralyze_t = 0.f;
+        }
         if (c->last_hit_t < 1e8f) c->last_hit_t += dt;
         if (c->flags & OSK_CBT_F_DEAD) continue;
+        if (c->bleed_t > 0.f && c->bleed_dps > 0.f && dt > 0.f) {
+            f32 bt = dt < c->bleed_t ? dt : c->bleed_t;
+            c->bleed_t -= bt;
+            if (c->bleed_t <= 0.f) { c->bleed_t = 0.f; c->bleed_dps = 0.f; }
+            if (osk_av_damage(&c->av, OSK_AV_HEALTH, c->bleed_dps * bt, g)) {
+                if (c->flags & OSK_CBT_F_ESSENTIAL) c->av.cur[OSK_AV_HEALTH] = 1.f;
+                else c->flags |= OSK_CBT_F_DEAD;
+            }
+            if (c->flags & OSK_CBT_F_DEAD) continue;
+        }
         if ((c->flags & OSK_CBT_F_IN_COMBAT) && c->last_hit_t > 20.f && !(c->flags & OSK_CBT_F_HOSTILE))
             c->flags &= ~OSK_CBT_F_IN_COMBAT;
         osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe || c->last_hit_t < 10.f, dt, g);

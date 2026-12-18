@@ -45,6 +45,7 @@ static struct {
     f32 r, o, u; /* the star the camera is at */
     u32 rev;
     u32 ask;    /* the perk of the open question */
+    int ask_leg_ring; /* ring index for Legendary skill confirmation (-1 none) */
     int (*take_fn)(u32 perk); /* captured when opening confirmation box (safe across frames) */
     int shown;  /* names are up */
 } V;
@@ -259,6 +260,7 @@ static void card(void) {
         OskRecTree row;
         if (ui_row("PTRE", 0x44Cu + (u32)k, &row, sizeof row)) ui_stru(row.desc, desc, sizeof desc);
         snprintf(name, sizeof name, "%s", sname);
+        if (base >= OSK_SKILL_MAX) snprintf(req, sizeof req, "Press Triangle to make Legendary");
     }
     SwfVal a[8] = {swf_bool(n != NULL), swfm_str(name), swf_num(s ? 100.0 * (double)osk_skills_progress(s, k) : 0), swfm_str(desc),
                    swfm_str(req), swf_num(level), swfm_str(skill), swf_num(s ? s->legendary[k] : 0)};
@@ -319,6 +321,40 @@ static int step_to(f32 x, f32 y) {
     }
     return best;
 }
+static void make_legendary_cb(void *user, int button) {
+    (void)user;
+    if (button != 0 || !W.ctx || !W.ctx->skills || V.ask_leg_ring < 0 || V.ask_leg_ring >= SKILLS) return;
+    const int ring = V.ask_leg_ring;
+    const int k = k_ring[ring];
+    u32 tree_perks[MAX_NODES * MAX_RANKS];
+    u32 pn = 0;
+    if (V.tree) {
+        const Tree *q = &V.tree[ring];
+        for (u32 i = 0; i < q->nn; i++)
+            for (u8 r = 0; r < q->n[i].ranks && pn < OSK_ARRAY_COUNT(tree_perks); r++)
+                tree_perks[pn++] = q->n[i].perk[r];
+    }
+    if (osk_skills_make_legendary((OskPlayerSkills *)W.ctx->skills, k, tree_perks, pn)) {
+        ui_swf_sound("UISkillsPerkSelect2D");
+        char sname[64], msg[96];
+        skill_display_name(k, sname, sizeof sname);
+        snprintf(msg, sizeof msg, "%s is now Legendary!", sname);
+        osk_ui_notice(msg);
+        V.rev = ~0u;
+    }
+}
+static int try_prompt_legendary(void) {
+    const int k = k_ring[V.at];
+    const OskPlayerSkills *s = W.ctx ? W.ctx->skills : NULL;
+    if (!s || osk_skills_base(s, k) < OSK_SKILL_MAX) return 0;
+    static const char *const b[] = {"Yes", "No"};
+    char sname[64], msg[160];
+    skill_display_name(k, sname, sizeof sname);
+    snprintf(msg, sizeof msg, "Make %s Legendary? Resets skill to 15 and refunds perks.", sname);
+    V.ask_leg_ring = V.at;
+    osk_ui_box(msg, b, 2, make_legendary_cb, NULL);
+    return 1;
+}
 static void take(void *user, int button) {
     (void)user;
     if (button != 0 || !V.take_fn || !V.take_fn(V.ask)) return;
@@ -330,6 +366,7 @@ static int skills_buttons(u32 pressed) {
         swfm_go(OSK_UI_NONE);
         return 1;
     }
+    if ((pressed & OSK_BTN_TRIANGLE) && try_prompt_legendary()) return 1;
     if (!V.perks) {
         const int d = (pressed & OSK_BTN_RIGHT ? 1 : 0) - (pressed & OSK_BTN_LEFT ? 1 : 0);
         const int wait_lv = W.ctx && W.ctx->level_up && W.ctx->skills && osk_skills_level_waiting(W.ctx->skills);

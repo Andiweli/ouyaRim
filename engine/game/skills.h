@@ -81,6 +81,7 @@ typedef struct OskPlayerSkills {
     u8 xp_rested;                 /* OSK_SKILL_RESTED_* */
     u8 xp_werewolf;               /* 1 = Lycanthropy (disables rested bonuses) */
     u8 xp_pad[2];
+    f32 bless_mod[OSK_SKILL_COUNT]; /* transient skill bonuses from blessings/shrines (rebuilt from BLES; not saved in SKIL) */
 } OskPlayerSkills;
 
 /* Skyrim.esm curves and GMSTs (the values osk-records reports for 'AVIF' / GMST; used without the table). */
@@ -134,7 +135,8 @@ f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill);
 typedef struct OskSkillUsage {
     f32 lockpick[5];      /* fSkillUsageLockPickVeryEasy / Easy / Average / Hard / VeryHard: 2 3 5 8 13 */
     f32 lockpick_broken;  /* fSkillUsageLockPickBroken 0.25 */
-    f32 sneak_attack;     /* fSneakAttackSkillUsageMelee 30 (Skyrim.esm has no ranged GMST: arrows use it too) */
+    f32 sneak_attack;     /* fSneakAttackSkillUsageMelee 30 */
+    f32 sneak_attack_ranged; /* fSneakAttackSkillUsageRanged 2.5 */
     f32 sneak_per_second; /* fSkillUsageSneakPerSecond 0.625 */
     f32 tempering_mult;   /* fTemperingSkillUseMult 1 (Update.esm; Skyrim.esm 2) */
     f32 disenchant;       /* fDisenchantSkillUse 0.0025 */
@@ -153,6 +155,7 @@ typedef enum OskSkillAction {
     OSK_SKA_DISENCHANT,      /* Enchanting: amount = enchantment value (x fDisenchantSkillUse) */
     OSK_SKA_RECHARGE,        /* Enchanting: amount = charge restored (x fSkillUsageRechargeMult) */
     OSK_SKA_BARTER,          /* Speech: amount = gold of the transaction */
+    OSK_SKA_SNEAK_ATTACK_RANGED, /* Sneak: ranged (bow/crossbow) sneak attack (fSneakAttackSkillUsageRanged = 2.5) */
     OSK_SKA_COUNT
 } OskSkillAction;
 void osk_skill_usage_defaults(OskSkillUsage *u);
