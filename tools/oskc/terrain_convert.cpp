@@ -2,8 +2,8 @@
 //  VHGT: f32 offset, s8 delta[33*33], 3 pad bytes. Heights are in units of 8 world units.
 //  VNML: s8 xyz[33*33]   VCLR: u8 rgb[33*33]
 //  BTXT: u32 LTEX, u8 quadrant, u8 pad, u16 layer(unused)
-//  ATXT: u32 LTEX, u8 quadrant, u8 pad, u16 layer; followed by VTXT: {u16 position (0..288 within the 17x17
-//        quadrant grid), u16 pad, f32 opacity}[n]
+//  ATXT: u32 LTEX, u8 quadrant, u8 pad, u16 layer (slot 0..5, larger clamped to 5); followed by VTXT: {u16 position
+//        (0..288 within the 17x17 quadrant grid), u16 pad, f32 opacity}[n]
 //  Quadrants: 0 = SW (bottom-left), 1 = SE, 2 = NW, 3 = NE.
 // Layer blending (default, clean-room behaviour notes): Skyrim sums the layers linearly, each weighted by its VTXT
 // opacity as authored, and the base takes the unclamped rest, base = 1 - sum(overlays) (terrain_f computes it from
@@ -35,6 +35,83 @@ static bool terrain_blend_sum() {
     static const int v = [] { const char *e = std::getenv("OSKC_TERRAIN_BLEND"); return e && !std::strcmp(e, "over") ? 0 : 1; }();
     return v != 0;
 }
+
+namespace {
+// One quadrant's six ATXT slots as Skyrim's loader stores them (texture per slot, weights per vertex and slot).
+struct LandSlots {
+    bool used[6] = {};             // an ATXT addressed the slot
+    bool tex[6] = {};              // its texture resolved (0 = default texture, or an LTEX record)
+    u32 ltex[6] = {};
+    std::vector<f32> w = std::vector<f32>((size_t)6 * kQuadVerts, 0.f);
+};
+
+int land_distinct_overlays(const LandSlots &ls) {
+    u32 seen[6];
+    int n = 0;
+    for (int k = 0; k < 6; k++) {
+        if (!ls.used[k] || !ls.tex[k]) continue;
+        bool dup = false;
+        for (int j = 0; j < n; j++) dup |= seen[j] == ls.ltex[k];
+        if (!dup) seen[n++] = ls.ltex[k];
+    }
+    return n;
+}
+
+// Skyrim's layer repair (004b98c0 with 004b8af0 / 004b8880 / 004b89e0) on one quadrant:
+//  1. a slot whose texture is missing, or whose mean weight over the 289 vertices is negligible, loses its texture;
+//  2. slots without a texture are removed and the later slots (textures and weights) move down;
+//  3. per-slot coverage is summed over the vertices, the base's coverage being the remainder max(0, 1 - sum);
+//  4. the overlay with the largest coverage, if it beats the base, swaps textures with the base, and that slot's
+//     weights become max(0, 1 - sum of all slot weights), so the old base keeps its remainder and the new base gets
+//     exactly the dominant overlay's former weight (base = 1 - sum stays the same at every vertex with sum <= 1).
+// The negligible threshold is not recovered from the binary data; 1e-4 (mean opacity) only removes layers that
+// contribute nothing visible.
+void land_repair_slots(LandSlots &ls, bool &has_base, u32 &base_ltex) {
+    constexpr f32 kNegligible = 1e-4f;
+    for (int k = 0; k < 6; k++) {
+        if (!ls.used[k]) ls.tex[k] = false;
+        if (!ls.tex[k]) continue;
+        f32 t = 0;
+        for (int v = 0; v < kQuadVerts; v++) t += ls.w[(size_t)k * kQuadVerts + v];
+        if (t / (f32)kQuadVerts < kNegligible) ls.tex[k] = false;
+    }
+    auto remove = [&](int k) {
+        for (int j = k; j < 5; j++) {
+            ls.used[j] = ls.used[j + 1];
+            ls.tex[j] = ls.tex[j + 1];
+            ls.ltex[j] = ls.ltex[j + 1];
+            std::memcpy(&ls.w[(size_t)j * kQuadVerts], &ls.w[(size_t)(j + 1) * kQuadVerts], sizeof(f32) * kQuadVerts);
+        }
+        ls.used[5] = ls.tex[5] = false;
+        ls.ltex[5] = 0;
+        std::fill(ls.w.begin() + 5 * kQuadVerts, ls.w.end(), 0.f);
+    };
+    int n = 6;
+    for (int k = 0; k < n; k++)
+        while (k < n && !ls.tex[k]) { remove(k); n--; }
+    if (n == 0) return;
+    f32 cov[7] = {};
+    for (int v = 0; v < kQuadVerts; v++) {
+        f32 sum = 0;
+        for (int k = 0; k < n; k++) { cov[k] += ls.w[(size_t)k * kQuadVerts + v]; sum += ls.w[(size_t)k * kQuadVerts + v]; }
+        if (sum < 1.f) cov[n] += 1.f - sum;
+    }
+    int best = -1;
+    f32 top = cov[n];
+    for (int k = 0; k < n; k++)
+        if (cov[k] > top) top = cov[k], best = k;
+    if (best < 0) return;
+    const u32 old_base = has_base ? base_ltex : 0;
+    has_base = true;
+    base_ltex = ls.ltex[best];
+    ls.ltex[best] = old_base;  // a quadrant without BTXT used the default texture as its base
+    for (int v = 0; v < kQuadVerts; v++) {
+        f32 sum = 0;
+        for (int k = 0; k < 6; k++) sum += ls.w[(size_t)k * kQuadVerts + v];
+        ls.w[(size_t)best * kQuadVerts + v] = std::max(0.f, 1.f - sum);
+    }
+}
+}  // namespace
 
 void decode_vhgt(const u8 *v, u32 size, f32 out[kLandGrid * kLandGrid]) {
     f32 offset = 0;
@@ -71,6 +148,18 @@ bool parse_land(const esm::LoadOrder &lo, const esm::Record &rec, const esm::Rec
         std::memcpy(out.colors, s->data, sizeof out.colors);
         out.has_colors = true;
     }
+    // Skyrim's record loader (004bee70) keeps six overlay slots per quadrant, addressed by the ATXT layer number:
+    // a layer > 5 is clamped to slot 5 and a later ATXT for an occupied slot overwrites its texture, while VTXT
+    // entries overwrite only the vertices they list (004b8800), so earlier weights of that slot survive elsewhere.
+    // Clamping, an ATXT/BTXT naming a form that is not an LTEX, or a malformed VTXT request the repair pass.
+    std::vector<LandSlots> slots(4);
+    bool repair = false;
+    int cur_q = -1, cur_slot = -1;
+    auto is_ltex = [&](u32 local) {
+        if (local == 0) return true;  // default landscape texture
+        const esm::Record *r = lo.winner(lo.resolve(rec.plugin, local));
+        return r && r->type == tag("LTEX");
+    };
     const auto &subs = d.subs();
     for (size_t i = 0; i < subs.size(); i++) {
         const auto &s = subs[i];
@@ -80,28 +169,50 @@ bool parse_land(const esm::LoadOrder &lo, const esm::Record &rec, const esm::Rec
             if (q > 3) continue;
             out.quad[q].has_base = true;
             out.quad[q].base_ltex = lo.resolve(rec.plugin, f);
+            if (!is_ltex(f)) repair = true;
         } else if (s.type == tag("ATXT") && s.size >= 8) {
             u32 f; std::memcpy(&f, s.data, 4);
             u8 q = s.data[4];
             u16 layer; std::memcpy(&layer, s.data + 6, 2);
+            cur_q = cur_slot = -1;
             if (q > 3) continue;
-            LandLayer L;
-            L.ltex = lo.resolve(rec.plugin, f);
-            L.layer = layer;
-            if (i + 1 < subs.size() && subs[i + 1].type == tag("VTXT")) {
-                const auto &v = subs[i + 1];
-                for (u32 k = 0; k + 8 <= v.size; k += 8) {
-                    u16 pos; f32 op;
-                    std::memcpy(&pos, v.data + k, 2);
-                    std::memcpy(&op, v.data + k + 4, 4);
-                    if (op > 1.f && terrain_blend_sum()) op /= 100.f;
-                    if (!(op == op)) op = 0.f;  // NaN
-                    // sum model: as authored (only negatives dropped); over model: an alpha in 0..1
-                    if (pos < kQuadVerts) L.opacity[pos] = terrain_blend_sum() ? std::max(0.f, op) : std::min(1.f, std::max(0.f, op));
-                }
-                i++;
+            if (layer > 5) { layer = 5; repair = true; }
+            LandSlots &ls = slots[q];
+            ls.used[layer] = true;
+            ls.tex[layer] = is_ltex(f);
+            ls.ltex[layer] = lo.resolve(rec.plugin, f);
+            if (!ls.tex[layer]) repair = true;
+            cur_q = q, cur_slot = layer;
+        } else if (s.type == tag("VTXT")) {
+            if (cur_q < 0) continue;
+            if (s.size & 7) { repair = true; cur_q = cur_slot = -1; continue; }
+            f32 *w = &slots[cur_q].w[(size_t)cur_slot * kQuadVerts];
+            for (u32 k = 0; k + 8 <= s.size; k += 8) {
+                u16 pos; f32 op;
+                std::memcpy(&pos, s.data + k, 2);
+                std::memcpy(&op, s.data + k + 4, 4);
+                if (op > 1.f && terrain_blend_sum()) op /= 100.f;
+                if (!(op == op)) op = 0.f;  // NaN
+                // sum model: as authored (only negatives dropped); over model: an alpha in 0..1
+                if (pos < kQuadVerts) w[pos] = terrain_blend_sum() ? std::max(0.f, op) : std::min(1.f, std::max(0.f, op));
             }
-            out.quad[q].layers.push_back(L);
+            cur_q = cur_slot = -1;
+        }
+    }
+    for (int q = 0; q < 4; q++) {
+        LandSlots &ls = slots[q];
+        LandQuad &lq = out.quad[q];
+        // Repair (004b98c0) runs for every quadrant of a record that requested it. A quadrant with more than four
+        // distinct overlay textures (the most the renderer draws) is repaired as well, so its dominant overlay
+        // becomes the exact base instead of competing for the four overlay slots. Raw-sum model only.
+        if (terrain_blend_sum() && (repair || land_distinct_overlays(ls) > 4)) land_repair_slots(ls, lq.has_base, lq.base_ltex);
+        for (int k = 0; k < 6; k++) {
+            if (!ls.used[k] || !ls.tex[k]) continue;
+            LandLayer L;
+            L.ltex = ls.ltex[k];
+            L.layer = (u16)k;
+            std::memcpy(L.opacity, &ls.w[(size_t)k * kQuadVerts], sizeof L.opacity);
+            lq.layers.push_back(L);
         }
     }
     (void)err;
