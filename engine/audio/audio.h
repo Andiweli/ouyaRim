@@ -131,10 +131,15 @@ OskVoice osk_audio_play_desc_ex(const OskSoundDesc *d, const f32 pos[3], f32 vol
  * Playing the current key again does nothing. `loop` repeats the track until replaced (converted
  * music carries no loop points: Skyrim sequences tracks through MUSC/MUST records). */
 OskVoice osk_audio_music_play(u64 key, f32 crossfade_seconds, int loop);
+/* Asymmetric music crossfade: new track fades in over fade_in_seconds, old track fades out over fade_out_seconds. */
+OskVoice osk_audio_music_play_ex(u64 key, f32 fade_in_seconds, f32 fade_out_seconds, int loop);
 void osk_audio_music_stop(f32 fade_seconds);
 
 void osk_audio_set_master_volume(f32 v);
 void osk_audio_set_category_volume(u32 category, f32 v);
+/* Runtime mix modifiers layered on top of user category volumes (soundscape menu fade, dialogue ducking, underwater). */
+void osk_audio_set_category_duck(u32 category, f32 scale);
+void osk_audio_set_underwater(f32 depth_0_to_1);
 /* Bit per OSK_SCAT_*; set bits are frozen (e.g. everything but UI while a menu is open). */
 void osk_audio_set_paused(u32 category_mask);
 

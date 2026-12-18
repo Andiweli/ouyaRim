@@ -67,6 +67,7 @@ typedef struct OskBodyFrame {
     f32 yaw, pitch;          /* camera angles (first person arms) */
     u32 action;              /* OskBodyAction */
     f32 action_t;            /* seconds since the action started (3rd-person clip time) */
+    f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
 } OskBodyFrame;
 
 typedef struct OskBodyStats {
@@ -105,6 +106,8 @@ void osk_body_set_equipment(const OskBodyEquip *e);
  * bone binding from the pak mesh `src_key` it was built from. src_key 0 removes the alias. Up to 32 aliases. */
 void osk_body_alias_mesh(u64 key, u64 src_key);
 void osk_body_set_skin(const u8 rgba[4]); /* the colour of the player's skin (OskDrawItem.actor_tint) */
+/* Set 3rd-person close-camera visibility (0.0 = hidden, 1.0 = opaque; default 1.0). */
+void osk_body_set_actor_fade(f32 visibility);
 
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);

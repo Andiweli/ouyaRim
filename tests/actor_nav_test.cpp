@@ -29,21 +29,26 @@ static int g_fail = 0, g_checks = 0;
         if (!(c)) { g_fail++; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } \
     } while (0)
 
-// Grid of W x H quads (2 triangles each, 100 u), with the quads where wall(x, y) is true left out.
-static std::vector<u8> build_grid(int W, int H, bool (*wall)(int, int)) {
+// Grid of W x H quads (2 triangles each, 100 u), with optional wall predicate, per-vertex height callback, and per-quad flags.
+static std::vector<u8> build_grid_ex(int W, int H, bool (*wall)(int, int), f32 (*height_fn)(int, int), u16 (*flag_fn)(int, int)) {
     std::vector<f32> verts;
     for (int y = 0; y <= H; y++)
-        for (int x = 0; x <= W; x++) { verts.push_back(x * 100.f); verts.push_back(y * 100.f); verts.push_back(0.f); }
+        for (int x = 0; x <= W; x++) {
+            verts.push_back(x * 100.f);
+            verts.push_back(y * 100.f);
+            verts.push_back(height_fn ? height_fn(x, y) : 0.f);
+        }
     std::vector<OskNavTri> tris;
     std::vector<int> quad_tri((size_t)W * H * 2, -1);
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
-            if (wall(x, y)) continue;
+            if (wall && wall(x, y)) continue;
+            u16 fl = flag_fn ? flag_fn(x, y) : 0;
             u16 a = (u16)(y * (W + 1) + x), b = (u16)(a + 1), c = (u16)(a + W + 2), d = (u16)(a + W + 1);
             quad_tri[(size_t)(y * W + x) * 2] = (int)tris.size();
-            tris.push_back({{a, b, c}, 0, {-1, -1, -1}});
+            tris.push_back({{a, b, c}, fl, {-1, -1, -1}});
             quad_tri[(size_t)(y * W + x) * 2 + 1] = (int)tris.size();
-            tris.push_back({{a, c, d}, 0, {-1, -1, -1}});
+            tris.push_back({{a, c, d}, fl, {-1, -1, -1}});
         }
     // neighbours by shared edge (brute force)
     for (size_t i = 0; i < tris.size(); i++)
@@ -97,6 +102,24 @@ static std::vector<u8> build_grid(int W, int H, bool (*wall)(int, int)) {
     std::memcpy(out.data() + h.grid_offset, gc.data(), gc.size() * 4);
     std::memcpy(out.data() + h.grid_tris_offset, gt.data(), gt.size() * 4);
     return out;
+}
+
+static std::vector<u8> build_grid(int W, int H, bool (*wall)(int, int)) {
+    return build_grid_ex(W, H, wall, nullptr, nullptr);
+}
+
+// Water pond in the centre (x in 3..6, y in 2..6): A* detours around it (3x cost); shortcutting must NOT cut back across water!
+static u16 water_pond(int x, int y) { return (x >= 3 && x <= 6 && y >= 2 && y <= 6) ? OSK_NAVT_WATER : 0; }
+// Steep 500 u ridge along x = 5 for y <= 7 (dz = 500 over dx = 100 -> slope 5.0 > 1.0 and > 25 u):
+// A* detours around y = 8..9 (flat z = 0); shortcutting must NOT collapse straight across the 500 u ridge!
+static f32 cliff_height(int x, int y) { return (x == 5 && y <= 7) ? 500.f : 0.f; }
+// Snake/zigzag maze on a 20x16 grid (> 256 corridor triangles) to verify removal of the CORRIDOR_MAX = 256 cap.
+static bool zigzag_wall(int x, int y) {
+    if ((y % 2) == 1) {
+        int band = (y / 2) % 2;
+        return band == 0 ? (x < 19) : (x > 0);
+    }
+    return false;
 }
 
 // A wall across x = 5 for y in 0..7 of a 10 x 10 grid: the path from the left to the right must go around its top end.
@@ -196,6 +219,47 @@ static void synthetic() {
         osk_nav_update(nullptr);
         CHECK(osk_nav_poll(tk2, out, OSK_NAV_MAX_PATH, &m) == 1 && osk_nav_stats()->cache_hits == 1);
         std::printf("synthetic: ticket finished after %d updates of 4 expansions, cache hit on repeat\n", frames);
+    }
+    {   // water avoidance in shortcutting: A* avoids water pond (3x cost), shortcutting must NOT cut straight through water
+        std::vector<u8> pl = build_grid_ex(10, 10, no_wall, nullptr, water_pond);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        f32 a[3] = {250, 450, 0}, b[3] = {750, 450, 0}, pts[OSK_NAV_MAX_PATH][3];
+        u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
+        CHECK(n >= 2); // must detour around the water pond, NOT 1 straight segment through water
+        bool wet = false;
+        f32 prev[3] = {a[0], a[1], a[2]};
+        for (u32 i = 0; i < n; i++) {
+            for (int s = 1; s < 16; s++) {
+                f32 t = s / 16.f;
+                f32 p[3] = {prev[0] + (pts[i][0] - prev[0]) * t, prev[1] + (pts[i][1] - prev[1]) * t, 0.f};
+                if (p[0] > 320.f && p[0] < 680.f && p[1] > 220.f && p[1] < 680.f) wet = true;
+            }
+            std::memcpy(prev, pts[i], 12);
+        }
+        CHECK(!wet);
+        // osk_nav_area_near ignores water triangles and measures walkable area accurately
+        f32 dry_spot[3] = {150, 150, 0}, wet_spot[3] = {500, 450, 0};
+        CHECK(osk_nav_area_near(dry_spot, 250.f) >= 250.f);
+        CHECK(osk_nav_area_near(wet_spot, 100.f) < 1.f);
+    }
+    {   // fSmoothingStepHeight = 25.0 cliff rejection: A* detours around the 200 u steep ridge at x=5 (y<=7);
+        // shortcutting must NOT collapse straight across the ridge even though endpoints share z = 0!
+        std::vector<u8> pl = build_grid_ex(10, 10, no_wall, cliff_height, nullptr);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        f32 a[3] = {250, 650, 0}, b[3] = {750, 650, 0}, pts[OSK_NAV_MAX_PATH][3];
+        u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
+        CHECK(n >= 2);
+        bool went_around = false;
+        for (u32 i = 0; i < n; i++) went_around |= pts[i][1] >= 790.f;
+        CHECK(went_around);
+    }
+    {   // long corridor > 256 triangles (20x16 zigzag maze): succeeds without failing CORRIDOR_MAX = 256
+        std::vector<u8> pl = build_grid(20, 16, zigzag_wall);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        f32 a[3] = {50, 50, 0}, b[3] = {1950, 1450, 0}, pts[OSK_NAV_MAX_PATH][3];
+        u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
+        CHECK(n >= 4);
+        std::printf("synthetic: zigzag long corridor (>256 tris) found %u waypoints\n", n);
     }
     osk_nav_shutdown();
 }

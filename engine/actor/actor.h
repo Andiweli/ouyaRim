@@ -186,6 +186,11 @@ void osk_actors_set_scene_looks(const u32 *actor, const u32 *target, const u8 *f
 
 /* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
 void osk_actors_set_game_time(f32 hour, u32 day);
+/* Cumulative in-game hours elapsed (GameDaysPassed * 24 + GameHour) for cell/actor respawn timers.
+ * Non-unique dead actors respawn after 240.0 game hours (iHoursToRespawnCell), or 720.0 hours for cleared cells. */
+void osk_actors_set_game_hours(f32 hours);
+/* Mark a dead ref as unique (never respawns) and/or belonging to a cleared cell (720 h respawn instead of 240 h). */
+void osk_actors_set_dead_respawn_flags(u32 ref_id, int is_unique, int is_cleared);
 /* Forces the current location (world != 0: exterior worldspace; else interior cell). Once called, engine/world is
  * no longer polled. Changing location despawns every loaded actor (their schedule state is kept). */
 void osk_actors_set_location(u32 world_form_id, u32 interior_cell);

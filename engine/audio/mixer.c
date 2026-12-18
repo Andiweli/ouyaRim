@@ -8,6 +8,7 @@
 #include <string.h>
 
 #define NO_BLOCK 0xffffffffu
+static s32 s_rev_wet_q15; /* mixer-thread smoothed reverb wet gain (prevents zipper clicks during ASPC ramps) */
 
 static s32 q15(f32 g)
 {
@@ -76,6 +77,7 @@ static void run_commands(OskAudio *a)
             if (c->a <= 0.0f) {
                 memset(a->rev_buf, 0, sizeof a->rev_buf);
                 a->rev_lpf[0] = a->rev_lpf[1] = 0;
+                s_rev_wet_q15 = 0;
             }
             continue;
         }
@@ -321,15 +323,18 @@ void osk_audio_render(s16 *out, u32 frames)
             active++;
         }
         /* Lightweight stereo feedback comb + low-pass interior reverb (ASPC/REVB) */
-        if (a->reverb_mix.wet > 0.001f) {
+        if (a->reverb_mix.wet > 0.001f || s_rev_wet_q15 > 0) {
             u32 delay = (u32)(a->reverb_mix.delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
             if (delay < 256u) delay = 256u;
             if (delay >= OSK_AUDIO_REVERB_MAX_SAMPLES) delay = OSK_AUDIO_REVERB_MAX_SAMPLES - 1u;
-            const s32 wet_q15 = (s32)(a->reverb_mix.wet * 32767.0f);
+            const s32 target_wet = (s32)(a->reverb_mix.wet * 32767.0f);
+            const s32 start_wet = s_rev_wet_q15;
+            const s32 delta_wet = target_wet - start_wet;
             const s32 dec_q15 = (s32)(a->reverb_mix.decay * 32767.0f);
             const s32 damp_q15 = (s32)((1.0f - a->reverb_mix.damping * 0.75f) * 32767.0f);
             u32 wp = a->rev_pos;
             for (u32 i = 0; i < n; i++) {
+                const s32 wet_q15 = start_wet + (s32)(((s64)delta_wet * (s64)(i + 1u)) / (s64)n);
                 const u32 rp0 = (wp + OSK_AUDIO_REVERB_MAX_SAMPLES - delay) % OSK_AUDIO_REVERB_MAX_SAMPLES;
                 const u32 rp1 = (wp + OSK_AUDIO_REVERB_MAX_SAMPLES - (delay - 97u)) % OSK_AUDIO_REVERB_MAX_SAMPLES;
                 const s32 tap0 = a->rev_buf[0][rp0], tap1 = a->rev_buf[1][rp1];
@@ -347,6 +352,7 @@ void osk_audio_render(s16 *out, u32 frames)
                 wp = (wp + 1u) % OSK_AUDIO_REVERB_MAX_SAMPLES;
             }
             a->rev_pos = wp;
+            s_rev_wet_q15 = target_wet;
         }
         osk_mix_output(out, a->acc[0], a->acc[1], n);
         out += 2 * n;

@@ -20,7 +20,11 @@
 #define HASH_CAP 8192
 #define MAX_TICKETS 32
 #define CACHE_ENTRIES 16
-#define CORRIDOR_MAX 256
+#define CORRIDOR_MAX NODE_CAP   /* matches A* node pool so valid corridors never overflow */
+#define CACHE_CORRIDOR_MAX 512  /* corridors up to this length are cached */
+#define FUNNEL_LOCAL_CAP 128    /* stack-local portal buffer for common short paths (reentrant) */
+#define NAV_SMOOTHING_STEP_HEIGHT 25.0f /* fSmoothingStepHeight:Pathfinding (FUN_00b8eeb0) */
+#define NAV_SMOOTHING_SLOPE 1.0f        /* max walkable smoothing slope tan(45 deg) */
 
 enum { SLOT_FREE = 0, SLOT_LOADING, SLOT_READY, SLOT_FAILED };
 
@@ -61,7 +65,7 @@ typedef struct Ticket {
 
 typedef struct CacheEntry {
     u32 start, goal, len, stamp;
-    u32 tris[CORRIDOR_MAX];
+    u32 tris[CACHE_CORRIDOR_MAX];
 } CacheEntry;
 
 static struct {
@@ -80,7 +84,7 @@ static struct {
     u32 goal_id;
     f32 goal_pos[3];
     u32 search_expansions;
-    u32 corridor[CORRIDOR_MAX];
+    u32 *corridor;
     u32 corridor_len;
     Ticket tickets[MAX_TICKETS];
     CacheEntry cache[CACHE_ENTRIES];
@@ -397,7 +401,7 @@ static int search_step(u32 budget, u32 *used) {
             N.corridor_len = len;
             N.search_active = 0;
             *used += done;
-            return len < CORRIDOR_MAX ? 1 : -1;
+            return len > 0 ? 1 : -1;
         }
         u32 cid = c->id;
         f32 cpos[3];
@@ -451,9 +455,20 @@ static int shared_edge(u32 a, u32 b, f32 l[3], f32 r[3]) {
 static int veq(const f32 *a, const f32 *b) { f32 dx = a[0] - b[0], dy = a[1] - b[1]; return dx * dx + dy * dy < 0.01f; }
 
 static u32 funnel(const u32 *cor, u32 len, const f32 from[3], const f32 to[3], f32 out[][3], u32 max) {
-    static f32 L[CORRIDOR_MAX + 1][3], R[CORRIDOR_MAX + 1][3];
+    f32 L_loc[FUNNEL_LOCAL_CAP][3], R_loc[FUNNEL_LOCAL_CAP][3];
+    f32 (*L)[3] = L_loc, (*R)[3] = R_loc;
+    f32 (*heap_buf)[3] = NULL;
+    u32 cap = FUNNEL_LOCAL_CAP;
+    if (len + 1 > FUNNEL_LOCAL_CAP) {
+        heap_buf = (f32 (*)[3])malloc((size_t)(len + 1) * 2u * sizeof(f32[3]));
+        if (heap_buf) {
+            L = heap_buf;
+            R = heap_buf + (len + 1);
+            cap = len + 1;
+        }
+    }
     u32 np = 0;
-    for (u32 i = 0; i + 1 < len; i++)
+    for (u32 i = 0; i + 1 < len && np + 1 < cap; i++)
         if (shared_edge(cor[i], cor[i + 1], L[np], R[np])) np++;
     memcpy(L[np], to, 12);
     memcpy(R[np], to, 12);
@@ -490,20 +505,62 @@ static u32 funnel(const u32 *cor, u32 len, const f32 from[3], const f32 to[3], f
         }
     }
     if (n < max && (n == 0 || !veq(out[n - 1], to))) memcpy(out[n++], to, 12);
+    free(heap_buf);
     return n;
 }
 
-/* 2D walk along a -> b through triangle neighbours starting in `start`: 1 when the segment stays on the navmesh. */
-static int seg_on_mesh(u32 start, const f32 a[3], const f32 b[3]) {
+/* Skyrim FUN_00b8eeb0 vertical step / slope check: dz^2 <= max(slope^2 * horiz^2, fSmoothingStepHeight^2). */
+static int step_slope_ok(const f32 p0[3], const f32 p1[3]) {
+    const f32 dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+    const f32 h2 = dx * dx + dy * dy;
+    const f32 slope_sq = NAV_SMOOTHING_SLOPE * NAV_SMOOTHING_SLOPE * h2;
+    const f32 step_sq = NAV_SMOOTHING_STEP_HEIGHT * NAV_SMOOTHING_STEP_HEIGHT;
+    const f32 lim = slope_sq > step_sq ? slope_sq : step_sq;
+    return dz * dz <= lim;
+}
+
+static f32 tri_z_at(const Slot *s, u32 t, f32 x, f32 y) {
+    const OskNavTri *tr = &s->tris[t];
+    const f32 *a = vtx(s, tr->v[0]), *b = vtx(s, tr->v[1]), *c = vtx(s, tr->v[2]);
+    const f32 p[3] = {x, y, 0.f};
+    const f32 d0 = cross2(a, b, p), d1 = cross2(b, c, p), d2 = cross2(c, a, p);
+    const f32 area = d0 + d1 + d2;
+    if (fabsf(area) < 1e-6f) return (a[2] + b[2] + c[2]) / 3.f;
+    return (d1 * a[2] + d2 * b[2] + d0 * c[2]) / area;
+}
+
+static int corridor_has_water(const u32 *cor, u32 len) {
+    for (u32 i = 0; i < len; i++) {
+        const Slot *s = &N.slots[cor[i] >> SLOT_SHIFT];
+        if (s->tris[cor[i] & TRI_MASK].flags & OSK_NAVT_WATER) return 1;
+    }
+    return 0;
+}
+
+/* 2D walk along a -> b through triangle neighbours starting in `start`: 1 when the segment stays on the navmesh,
+ * obeys Skyrim's fSmoothingStepHeight (25 u) / slope rule at every edge crossing, and does not enter water unless
+ * `allow_water` is set (source A* corridor already used water). */
+static int seg_on_mesh(u32 start, const f32 a[3], const f32 b[3], int allow_water) {
     u32 t = start;
     f32 last = -1.f;
-    for (int step = 0; step < 512; step++) {
+    f32 prev[3] = {a[0], a[1], a[2]};
+    {
+        const Slot *s0 = &N.slots[t >> SLOT_SHIFT];
+        if (!allow_water && (s0->tris[t & TRI_MASK].flags & OSK_NAVT_WATER)) return 0;
+        f32 z0;
+        if (tri_contains(s0, t & TRI_MASK, a, &z0)) prev[2] = z0;
+    }
+    for (int step = 0; step < 1024; step++) {
         const Slot *s = &N.slots[t >> SLOT_SHIFT];
-        f32 z;
-        if (tri_contains(s, t & TRI_MASK, b, &z)) return fabsf(z - b[2]) < 96.f;
         const OskNavTri *tr = &s->tris[t & TRI_MASK];
+        if (!allow_water && (tr->flags & OSK_NAVT_WATER)) return 0;
+        f32 z;
+        if (tri_contains(s, t & TRI_MASK, b, &z)) {
+            const f32 end_p[3] = {b[0], b[1], z};
+            return step_slope_ok(prev, end_p) && fabsf(z - b[2]) <= NAV_SMOOTHING_STEP_HEIGHT;
+        }
         int exit_k = -1;
-        f32 best = last;
+        f32 best = last, best_u = 0.f;
         for (int k = 0; k < 3; k++) {
             const f32 *p = vtx(s, tr->v[k]), *q = vtx(s, tr->v[(k + 1) % 3]);
             f32 rx = b[0] - a[0], ry = b[1] - a[1], sx = q[0] - p[0], sy = q[1] - p[1];
@@ -513,11 +570,24 @@ static int seg_on_mesh(u32 start, const f32 a[3], const f32 b[3]) {
             f32 ts = (px * sy - py * sx) / den, us = (px * ry - py * rx) / den;
             if (us < -1e-4f || us > 1.0001f || ts <= best + 1e-6f || ts > 1.0001f) continue;
             best = ts;
+            best_u = us < 0.f ? 0.f : us > 1.f ? 1.f : us;
             exit_k = k;
         }
         if (exit_k < 0) return 0;
+        const f32 *ep = vtx(s, tr->v[exit_k]), *eq = vtx(s, tr->v[(exit_k + 1) % 3]);
+        const f32 cross[3] = {ep[0] + (eq[0] - ep[0]) * best_u, ep[1] + (eq[1] - ep[1]) * best_u,
+                              ep[2] + (eq[2] - ep[2]) * best_u};
+        if (!step_slope_ok(prev, cross)) return 0;
         u32 nb = neighbour(t, exit_k);
         if (nb == 0xFFFFFFFFu) return 0;
+        const Slot *ns = &N.slots[nb >> SLOT_SHIFT];
+        if (!allow_water && (ns->tris[nb & TRI_MASK].flags & OSK_NAVT_WATER)) return 0;
+        const f32 nb_z = tri_z_at(ns, nb & TRI_MASK, cross[0], cross[1]);
+        const f32 edz = nb_z - cross[2];
+        if (edz * edz > NAV_SMOOTHING_STEP_HEIGHT * NAV_SMOOTHING_STEP_HEIGHT) return 0;
+        prev[0] = cross[0];
+        prev[1] = cross[1];
+        prev[2] = nb_z;
         last = best;
         t = nb;
     }
@@ -540,7 +610,7 @@ static int seg_obst(const f32 a[3], const f32 b[3]) {
 
 /* Drops waypoints that a straight walk on the navmesh can skip (corridors from A* over edge midpoints are not always
  * the one that contains the straight line). */
-static u32 shortcut(u32 start_tri, const f32 from[3], f32 pts[][3], u32 n) {
+static u32 shortcut(u32 start_tri, const f32 from[3], f32 pts[][3], u32 n, int allow_water) {
     if (n < 2) return n;
     f32 cur[3];
     u32 cur_tri = start_tri, out = 0;
@@ -549,7 +619,7 @@ static u32 shortcut(u32 start_tri, const f32 from[3], f32 pts[][3], u32 n) {
     while (i < n) {
         u32 far = i;
         for (u32 j = n - 1; j > i; j--)
-            if (seg_on_mesh(cur_tri, cur, pts[j]) && !(N.obst_n && seg_obst(cur, pts[j]))) { far = j; break; }
+            if (seg_on_mesh(cur_tri, cur, pts[j], allow_water) && !(N.obst_n && seg_obst(cur, pts[j]))) { far = j; break; }
         memcpy(pts[out], pts[far], 12);
         memcpy(cur, pts[far], 12);
         out++;
@@ -573,6 +643,7 @@ static CacheEntry *cache_get(u32 s, u32 g) {
 }
 
 static void cache_put(u32 s, u32 g, const u32 *cor, u32 len) {
+    if (len == 0 || len > CACHE_CORRIDOR_MAX) return;
     CacheEntry *e = &N.cache[0];
     for (u32 i = 1; i < CACHE_ENTRIES; i++)
         if (N.cache[i].stamp < e->stamp) e = &N.cache[i];
@@ -606,8 +677,13 @@ OskResult osk_nav_init(const OskNavConfig *cfg) {
     N.nodes = (Node *)malloc(sizeof(Node) * NODE_CAP);
     N.hash = (s32 *)malloc(sizeof(s32) * HASH_CAP);
     N.heap = (u32 *)malloc(sizeof(u32) * NODE_CAP * 3);
-    if (!N.nodes || !N.hash || !N.heap) { osk_nav_shutdown(); return OSK_ERR_NOMEM; }
-    N.tracked = sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP + sizeof(u32) * NODE_CAP * 3;
+    N.corridor = (u32 *)malloc(sizeof(u32) * CORRIDOR_MAX);
+    if (!N.nodes || !N.hash || !N.heap || !N.corridor) {
+        free(N.nodes); free(N.hash); free(N.heap); free(N.corridor);
+        memset(&N, 0, sizeof N);
+        return OSK_ERR_NOMEM;
+    }
+    N.tracked = sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP + sizeof(u32) * NODE_CAP * 3 + sizeof(u32) * CORRIDOR_MAX;
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)N.tracked);
     N.ok = 1;
     return OSK_OK;
@@ -619,8 +695,9 @@ void osk_nav_shutdown(void) {
     for (u32 i = 0; i < MAX_SLOTS; i++)
         if (N.slots[i].state != SLOT_FREE || N.slots[i].key) slot_free(&N.slots[i]);
     route_drop();
-    free(N.nodes); free(N.hash); free(N.heap);
-    osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)(sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP + sizeof(u32) * NODE_CAP * 3));
+    free(N.nodes); free(N.hash); free(N.heap); free(N.corridor);
+    osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)(sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP +
+                                               sizeof(u32) * NODE_CAP * 3 + sizeof(u32) * CORRIDOR_MAX));
     memset(&N, 0, sizeof N);
 }
 
@@ -788,7 +865,8 @@ static void stream_cells(const f32 focus[3]) {
 }
 
 static void ticket_finish(Ticket *t, const u32 *cor, u32 len) {
-    u32 n = shortcut(cor[0], t->from, t->pts, funnel(cor, len, t->from, t->to, t->pts, OSK_NAV_MAX_PATH));
+    const int allow_water = corridor_has_water(cor, len);
+    u32 n = shortcut(cor[0], t->from, t->pts, funnel(cor, len, t->from, t->to, t->pts, OSK_NAV_MAX_PATH), allow_water);
     if (t->snapped && n > 0 && !veq(t->pts[0], t->from)) {
         u32 keep = n < OSK_NAV_MAX_PATH ? n : OSK_NAV_MAX_PATH - 1;
         memmove(t->pts[1], t->pts[0], (size_t)keep * 12);
@@ -940,7 +1018,8 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
         u32 used = 0;
         int r;
         while ((r = search_step(N.cfg.max_expansions, &used)) == 0) {}
-        if (r > 0) n = shortcut(s, a, pts, funnel(N.corridor, N.corridor_len, a, b, pts, max));
+        if (r > 0) n = shortcut(s, a, pts, funnel(N.corridor, N.corridor_len, a, b, pts, max),
+                                corridor_has_water(N.corridor, N.corridor_len));
         else N.stats.queries_failed++;
     }
     if (snapped && n > 0 && max > 0 && !veq(pts[0], a)) {
@@ -1020,4 +1099,46 @@ int osk_nav_water(const f32 p[3], f32 *surface_z) {
     if (!(N.slots[id >> SLOT_SHIFT].tris[id & TRI_MASK].flags & OSK_NAVT_WATER)) return 0;
     if (surface_z) *surface_z = z;
     return 1;
+}
+
+f32 osk_nav_area_near(const f32 p[3], f32 radius) {
+    if (!N.ok || !p || !(radius > 0.f)) return 0.f;
+    const f32 r2 = radius * radius;
+    u32 seen[64];
+    u32 nseen = 0;
+    f32 area = 0.f;
+    for (u32 si = 0; si < N.cfg.max_cells; si++) {
+        const Slot *s = &N.slots[si];
+        if (s->state != SLOT_READY || !s->h->grid_w) continue;
+        const OskNavHeader *h = s->h;
+        if (p[0] < h->bmin[0] - radius || p[1] < h->bmin[1] - radius || p[0] > h->bmax[0] + radius || p[1] > h->bmax[1] + radius)
+            continue;
+        s32 gx = (s32)floorf((p[0] - h->bmin[0]) / h->grid_cell), gy = (s32)floorf((p[1] - h->bmin[1]) / h->grid_cell);
+        s32 gr = h->grid_cell > 1.f ? (s32)ceilf(radius / h->grid_cell) : 1;
+        if (gr < 1) gr = 1;
+        s32 y0 = gy - gr < 0 ? 0 : gy - gr, y1 = gy + gr >= h->grid_h ? h->grid_h - 1 : gy + gr;
+        s32 x0 = gx - gr < 0 ? 0 : gx - gr, x1 = gx + gr >= h->grid_w ? h->grid_w - 1 : gx + gr;
+        for (s32 y = y0; y <= y1; y++)
+            for (s32 x = x0; x <= x1; x++) {
+                u32 b = (u32)y * h->grid_w + (u32)x;
+                for (u32 k = s->grid[b]; k < s->grid[b + 1]; k++) {
+                    u32 t = s->grid_tris[k];
+                    const OskNavTri *tr = &s->tris[t];
+                    if (tr->flags & OSK_NAVT_WATER) continue;
+                    const u32 tid = (si << SLOT_SHIFT) | t;
+                    int dup = 0;
+                    for (u32 m = 0; m < nseen; m++)
+                        if (seen[m] == tid) { dup = 1; break; }
+                    if (dup) continue;
+                    f32 c[3];
+                    tri_centroid(s, t, c);
+                    const f32 dx = c[0] - p[0], dy = c[1] - p[1];
+                    if (dx * dx + dy * dy > r2 || fabsf(c[2] - p[2]) > 160.f) continue;
+                    if (nseen < 64) seen[nseen++] = tid;
+                    const f32 *va = vtx(s, tr->v[0]), *vb = vtx(s, tr->v[1]), *vc = vtx(s, tr->v[2]);
+                    area += 0.5f * fabsf(cross2(va, vb, vc));
+                }
+            }
+    }
+    return area;
 }

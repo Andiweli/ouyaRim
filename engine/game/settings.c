@@ -25,8 +25,11 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->air_accel = 300.0f;       /* [ASSUMED] */
 
     s->jump_height = 76.0f;      /* [ESM] GMST fJumpHeightMin */
-    s->gravity = 686.7f;         /* [ASSUMED] 9.81 m/s^2 at 1.428 cm per unit (types.h) */
+    s->gravity = 686.7f;         /* 9.81 m/s^2 at 70 units/m (unified across player, physics, ragdoll) */
     s->fall_gravity_mult = 1.35f;/* [ESM] GMST fInAirFallingCharGravityMult */
+    s->jump_delay = 0.75f;       /* [EXE] fJumpAnimDelay:HAVOK */
+    s->unsupport_cast_length = 70.0f; /* [EXE] fUnsupportCastLength:HAVOK (1.0 Havok unit = 70 game units) */
+    s->unsupported_grav_mult = 4.0f;  /* [EXE] fUnsupportedGravMult:HAVOK */
     s->max_fall_speed = 3000.0f; /* [ASSUMED] */
     s->fall_damage_min = 600.0f; /* [ESM] GMST fJumpFallHeightMin */
 
@@ -57,6 +60,8 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->third_dist_min = 80.0f;      /* [ASSUMED] */
     s->third_dist_max = 600.0f;     /* [INI] fVanityModeMaxDist:Camera */
     s->camera_radius = 14.0f;
+    s->actor_fade_limit = 30.0f;   /* [EXE] fActorFadeOutLimit:Camera */
+    s->actor_fade_sitting = 45.0f; /* [EXE] fCameraCasterFadeSittingRadius:HAVOK */
     s->camera_ease_out = 3.0f;
     s->step_smooth_rate = 14.0f;
     s->zoom_speed = 300.0f;

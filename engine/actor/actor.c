@@ -157,6 +157,7 @@ typedef struct AnimSet {
     f32 walk_speed, run_speed;  /* root-motion ground speed of the walk / run cycle (units/s, scale 1) */
     u8 flying;                  /* T-INTROVIS: OSK_ASET_FLYING */
     u8 set_flags;               /* T-CHARS4: OSK_ASET_* */
+    u8 quadruped;               /* 1 = quadruped creature (horse/wolf/bear/deer/etc.) for slope pitching */
     f32 d_walk_speed;           /* T-CHARS4: dragon ground walk (mtforwardground) root speed */
     u8 clip_lender[CLIP_COUNT]; /* 0 for owned payloads, otherwise 1 + the owning set index */
     u64 clip_key[CLIP_COUNT];   /* T-CHARS4: source key of each loaded clip */
@@ -353,15 +354,15 @@ typedef struct Actor {
     u8 q_perch, q_act, q_act_n, q_act_fire, d_fire, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
     u8 q_act_aim, d_aim; f32 q_act_at[3], d_aim_at[3]; /* issue #4: where the shout goes (its ShoutTarget), for this shout */
     f32 d_beat, q_retry_t;
-    f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt; /* d_gt: time on the ground this landing */
+    f32 d_ang, d_lap, d_cool, d_bcool, d_tick, d_vz, d_z0, d_gt, d_ground_dur; /* d_gt / d_ground_dur: ground stay */
     f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
     f32 d_roar;          /* issue #4: seconds to its next roar in flight */
     u8 d_rend_req;       /* T-QUEST6: Dragonrend hit: land now (handled in dragon_behave, which has the collision) */
     f32 d_home[3], d_land[3];         /* patrol centre; landing point */
     /* FootIK: picked this frame (nearest visible humanoids), each foot's ground offset from the feet plane (model units,
-     * eased) and the ground normal under it (model space) */
-    u8 ik_sel, pad_ik[3];
-    f32 ik_dz[2], ik_n[2][3];
+     * eased), damped pelvis offset, ease-out frame counter, and the ground normal under each foot (model space) */
+    u8 ik_sel, ik_ease_out, pad_ik[2];
+    f32 ik_dz[2], ik_pelvis_dz, ik_n[2][3];
     /* NPC combat AI (osk_actors_set_combat_style & co.): style, vitals the combat module reported, decisions */
     OskCombatStyle cs;
     u8 cs_set, blocking, tactic, searching, fol_owned, nspell, potions, cs_said;
@@ -423,8 +424,12 @@ static struct {
     OskActorRefStateFn ref_fn;     /* Q3: quest reference state */
     void *ref_user;
     u32 dead_refs[DEAD_MAX];       /* G1: actors killed (respawn dead, stay on the ground); ring, oldest dropped */
+    f32 dead_hours[DEAD_MAX];      /* cumulative game hours when dead_refs[k] was killed */
+    u8 dead_flags[DEAD_MAX];       /* bit 0: unique (never respawns), bit 1: cleared cell (720h vs 240h) */
     u32 dead_next;
     u16 dead_hash[DEAD_HASH];      /* 1 + index into dead_refs, 0 empty */
+    f32 game_hours;                /* cumulative game hours via osk_actors_set_game_hours() */
+    u8 has_game_hours;
     Remember remember[REMEMBER];
     u32 remember_next;
     AnimSet sets[MAX_SETS];
@@ -972,6 +977,17 @@ enum { IK_SUB_THIGH = 1, IK_SUB_CALF = 2, IK_SUB_FOOT = 4 };
 #define IK_RADIUS 700.f   /* only actors this near the camera */
 #define IK_MAX 6          /* and this many per frame, nearest first */
 #define IK_MAX_DZ 28.f    /* model units a foot is raised / the pelvis lowered at most */
+#define IK_GROUND_ASC_GAIN 0.4f    /* fGroundAscendingGain:FootIK */
+#define IK_GROUND_DESC_GAIN 0.4f   /* fGroundDescendingGain:FootIK */
+#define IK_PELVIS_DAMPING 0.2f     /* fPelvisOffsetDamping:FootIK */
+#define IK_PELVIS_UP_DOWN_BIAS 0.75f /* fPelvisUpDownBias:FootIK */
+#define IK_EASE_OUT_FRAMES 30      /* iNumFramesFootEaseOut:FootIK */
+#define QUADRUPED_PITCH_MULT 10.0f /* fQuadrupedPitchMult:HAVOK */
+#define QUADRUPED_PITCH_MAX 0.5236f /* +-30 deg safe terrain slope pitch clamp */
+#define DEAD_F_UNIQUE 1u
+#define DEAD_F_CLEARED 2u
+#define ACTOR_RESPAWN_HOURS 240.0f         /* GMST iHoursToRespawnCell */
+#define ACTOR_RESPAWN_CLEARED_HOURS 720.0f /* GMST iHoursToRespawnCellCleared */
 static void ik_norm(f32 v[3]) {
     const f32 l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     if (l > 1e-6f) v[0] /= l, v[1] /= l, v[2] /= l;
@@ -1150,6 +1166,14 @@ static int set_for(u64 skel_key, int load) {
     S->desc = d;
     S->set_flags = (u8)d->flags;
     S->flying = (d->flags & OSK_ASET_FLYING) != 0;
+    S->quadruped = (u8)(strstr(d->skeleton, "/horse/") != NULL || strstr(d->skeleton, "/canine/") != NULL ||
+                        strstr(d->skeleton, "/deer/") != NULL || strstr(d->skeleton, "/bear/") != NULL ||
+                        strstr(d->skeleton, "/cow/") != NULL || strstr(d->skeleton, "/goat/") != NULL ||
+                        strstr(d->skeleton, "/sabrecat/") != NULL || strstr(d->skeleton, "/skeever/") != NULL ||
+                        strstr(d->skeleton, "/horker/") != NULL || strstr(d->skeleton, "/mammoth/") != NULL ||
+                        strstr(d->skeleton, "/hare/") != NULL || strstr(d->skeleton, "/chaurus/") != NULL ||
+                        strstr(d->skeleton, "/frostbitespider/") != NULL || strstr(d->skeleton, "/mudcrab/") != NULL ||
+                        strstr(d->skeleton, "/dwarvenspider/") != NULL);
     const int eager_common = (d->flags & (OSK_ASET_HUMAN | OSK_ASET_DRAGON)) != 0 ||
                              strstr(d->skeleton, "horse") != NULL ||
                              strstr(d->skeleton, "canine") != NULL ||
@@ -1651,7 +1675,7 @@ static void reserve_drop(Actor *a);
 /* A1 (defined at the end of the file) */
 static void talk_behave(Actor *a, f32 dt);
 static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f32 base);
-static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], const f32 n[2][3]);
+static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], f32 pelvis_dz, const f32 n[2][3]);
 static void capsule_from_pose(Actor *a, const AnimSet *S);
 static void armor_map_build(void);
 static int ref_dead(u32 ref);
@@ -2560,7 +2584,10 @@ static void cev(const Actor *a, u32 ev, u32 form, const f32 pos[3]);
 #define DRAGON_CIRCLE_R 1700.f
 #define DRAGON_ALT 1000.f
 #define DRAGON_FLY_V 900.f
-#define DRAGON_GROUND_S 25.f
+#define DRAGON_GROUND_MIN_S 8.0f       /* GMST fCombatGroundAttackTimeMin */
+#define DRAGON_GROUND_MAX_S 17.0f      /* GMST fCombatGroundAttackTimeMax */
+#define DRAGON_LAND_SEARCH_DIST 3000.0f /* fDragonLandingForPlayerSearchDist:GENERAL */
+#define DRAGON_LAND_NAV_SIZE 250.0f     /* fDragonLandingForPlayerNavMeshSize:GENERAL */
 #define DRAGON_BREATH_RANGE 2000.f
 #define DRAGON_SOUL_RANGE 1500.f
 #define DRAGON_EVENT_R 12000.f /* issue #4: its clips' events (sounds) reach the app from this far */
@@ -2615,6 +2642,33 @@ static int d_room(const OskCollisionWorld *col, const f32 p[3]) {
         if (!ok || fabsf(z - p[2]) > 140.f || osk_collision_raycast(col, o, dir, DRAGON_ROOM, &hit)) return 0;
     }
     return 1;
+}
+static f32 d_roll_ground_dur(Actor *a) {
+    return DRAGON_GROUND_MIN_S + (DRAGON_GROUND_MAX_S - DRAGON_GROUND_MIN_S) * rng_f(&a->rng);
+}
+/* Sample candidate landing spots around T within fDragonLandingForPlayerSearchDist (3000 u),
+ * verifying clear ground room and navmesh area >= fDragonLandingForPlayerNavMeshSize (250). */
+static int d_find_landing(Actor *a, const OskCollisionWorld *col, const f32 T[3], f32 out[3]) {
+    static const f32 kRadii[4] = {700.f, 1500.f, 2300.f, 2950.f};
+    static const f32 kAngOff[4] = {0.f, 1.0472f, -1.0472f, 3.1416f};
+    const f32 base_ang = atan2f(a->pos[0] - T[0], a->pos[1] - T[1]);
+    const int check_nav = G.nav_ok && osk_nav_stats()->cells_loaded > 0;
+    for (u32 ri = 0; ri < 4; ri++) {
+        const f32 rad = kRadii[ri];
+        if (rad > DRAGON_LAND_SEARCH_DIST) continue;
+        for (u32 ai = 0; ai < 4; ai++) {
+            const f32 ang = base_ang + kAngOff[ai];
+            f32 cand[3] = {T[0] + sinf(ang) * rad, T[1] + cosf(ang) * rad, T[2]};
+            int gok = 0;
+            cand[2] = ground_any(col, cand[0], cand[1], T[2], &gok);
+            if (!gok) cand[2] = d_terrain(col, cand[0], cand[1], T[2]);
+            if (!d_room(col, cand)) continue;
+            if (check_nav && osk_nav_area_near(cand, DRAGON_LAND_NAV_SIZE) < DRAGON_LAND_NAV_SIZE) continue;
+            memcpy(out, cand, sizeof cand);
+            return 1;
+        }
+    }
+    return 0;
 }
 /* Flight towards p (3D), speed up to vmax; base locomotion clips: idle = hover, walk = glide, run = flap. */
 static void d_fly_to(Actor *a, const AnimSet *S, const f32 p[3], f32 vmax, f32 dt) {
@@ -2844,7 +2898,8 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         }
         a->speed = 0.f;
         d_state(a, DS_GROUND);
-        a->d_gt = -12.f; /* winded: stays down longer */
+        a->d_ground_dur = d_roll_ground_dur(a) + 6.f; /* winded: stays down slightly longer after crash */
+        a->d_gt = 0.f;
         a->d_cool = 2.f;
         return 1;
     }
@@ -2927,7 +2982,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
     }
     case DS_NONE:
     case DS_PATROL:
-        if (!air && a->d_rend > 0.f) { d_state(a, DS_GROUND); a->d_gt = 0.f; return 1; } /* rent: stays down */
+        if (!air && a->d_rend > 0.f) { d_state(a, DS_GROUND); a->d_gt = 0.f; a->d_ground_dur = d_roll_ground_dur(a); return 1; } /* rent: stays down */
         if (air) { d_state(a, DS_CIRCLE); a->d_ang = atan2f(-tdx, -tdy); a->d_lap = 0.f; d_stop(a); }
         else { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); }
         return 1;
@@ -2962,12 +3017,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
             if (perch >= 0) { a->d_perch = (u8)(perch + 1); d_state(a, DS_PERCH_FLY); }
             else if ((a->d_laps & 1) && a->d_bcool <= 0.f) d_state(a, DS_HOVER_BREATH);
             else {
-                f32 ox = a->pos[0] - T[0], oy = a->pos[1] - T[1], ol = sqrtf(ox * ox + oy * oy);
-                if (ol < 1.f) ox = 0.f, oy = 1.f, ol = 1.f;
-                a->d_land[0] = T[0] + ox / ol * 700.f, a->d_land[1] = T[1] + oy / ol * 700.f;
-                a->d_land[2] = ground_any(col, a->d_land[0], a->d_land[1], T[2], &gok);
-                if (!gok) a->d_land[2] = d_terrain(col, a->d_land[0], a->d_land[1], T[2]);
-                if (d_room(col, a->d_land)) d_state(a, DS_APPROACH);
+                if (d_find_landing(a, col, T, a->d_land)) d_state(a, DS_APPROACH);
                 else if (a->d_bcool <= 0.f) d_state(a, DS_HOVER_BREATH);
             }
             a->d_lap = 0.f;
@@ -2997,7 +3047,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         a->pos[0] = approach(a->pos[0], a->d_land[0], dt * 3.f), a->pos[1] = approach(a->pos[1], a->d_land[1], dt * 3.f);
         a->pos[2] = a->d_z0 + (a->d_land[2] - a->d_z0) * (1.f - (1.f - k) * (1.f - k));
         if (k >= 1.f && a->d_sub == 0) { a->d_sub = 1; G.stats.dragon_landings++; d_event(a, OSK_DRAGON_EV_LAND, NULL); }
-        if (a->d_clip_t >= dur) { d_state(a, DS_GROUND); a->d_cool = 1.f; a->d_gt = 0.f; }
+        if (a->d_clip_t >= dur) { d_state(a, DS_GROUND); a->d_cool = 1.f; a->d_gt = 0.f; a->d_ground_dur = d_roll_ground_dur(a); }
         return 1;
     }
     case DS_GROUND: {
@@ -3005,7 +3055,8 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         f32 dh = d_face(a, T[0], T[1], 1.2f, dt);
         f32 reach = a->combat_reach;
         a->d_gt += dt;
-        if (a->d_rend <= 0.f && (a->d_gt > DRAGON_GROUND_S || td > 3000.f)) { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); return 1; }
+        const f32 gdur = a->d_ground_dur > 0.f ? a->d_ground_dur : (a->d_ground_dur = d_roll_ground_dur(a));
+        if (a->d_rend <= 0.f && (a->d_gt > gdur || td > 3000.f)) { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); return 1; }
         if (td <= reach * 1.3f && dh > 2.3f && a->d_cool <= 0.f && S->have[CLIP_D_TAIL]) { d_state(a, DS_TAIL); return 1; }
         if (td <= reach * 1.4f && dh > 0.8f && dh <= 2.3f && a->d_cool <= 0.f && S->have[CLIP_D_LAND]) { d_state(a, DS_WING); return 1; }
         if (td <= reach * 1.1f && dh < 0.5f && a->d_cool <= 0.f && S->have[CLIP_ATTACK]) { d_state(a, DS_BITE); return 1; }
@@ -4391,7 +4442,8 @@ static void anim_job(void *arg) {
             }
             if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) + fabsf(a->look_pcur) > 0.01f) /* A1 + T-CHARS3 */
                 look_apply(S, a->model, a->look_cur * a->look_w, a->look_pcur * a->look_w, riding_clip(a) ? a->look_base[0] : 0.f);
-            if (S->ik_ok && (fabsf(a->ik_dz[0]) + fabsf(a->ik_dz[1]) > 0.25f)) foot_ik_apply(S, a->model, a->ik_dz, a->ik_n);
+            if (S->ik_ok && (fabsf(a->ik_dz[0]) + fabsf(a->ik_dz[1]) + fabsf(a->ik_pelvis_dz) > 0.25f))
+                foot_ik_apply(S, a->model, a->ik_dz, a->ik_pelvis_dz, a->ik_n);
             capsule_from_pose(a, S); /* A1: picking capsule */
             actor_world(a, a->model_w);
             a->model_t = G.clock;
@@ -4852,13 +4904,15 @@ static void ik_select(void) {
 static void foot_probe(Actor *a, const OskCollisionWorld *col, f32 dt) {
     const AnimSet *S = &G.sets[a->set];
     f32 want[2] = {0.f, 0.f}, n[2][3] = {{0, 0, 1}, {0, 0, 1}};
+    f32 want_pelvis = 0.f;
     if (a->ik_sel && col && S->ik_ok) {
-        /* full while standing, gone by a walk (the clips place the feet themselves) */
-        const f32 w = a->speed < 15.f ? 1.f : a->speed > 90.f ? 0.f : (90.f - a->speed) / 75.f;
+        /* Skyrim LE FootIK stays active during locomotion (standing, walking, running),
+         * smoothed with fGroundAscendingGain / fGroundDescendingGain and fPelvisOffsetDamping. */
+        a->ik_ease_out = IK_EASE_OUT_FRAMES;
         f32 W[12];
         actor_world(a, W);
         const f32 inv = a->scale > 1e-3f ? 1.f / a->scale : 1.f;
-        for (int k = 0; k < 2 && w > 0.f; k++) {
+        for (int k = 0; k < 2; k++) {
             const f32 *fm = a->model[S->ik_foot[k]];
             const f32 wx = W[0] * fm[3] + W[1] * fm[7] + W[2] * fm[11] + W[3];
             const f32 wy = W[4] * fm[3] + W[5] * fm[7] + W[6] * fm[11] + W[7];
@@ -4866,21 +4920,82 @@ static void foot_probe(Actor *a, const OskCollisionWorld *col, f32 dt) {
             if (!ground_ray(col, wx, wy, a->pos[2] + ACTOR_STEP_HEIGHT, 2.f * ACTOR_STEP_HEIGHT + 8.f, &hit)) continue;
             f32 dz = (hit.point[2] - a->pos[2]) * inv;
             dz = dz > IK_MAX_DZ ? IK_MAX_DZ : dz < -IK_MAX_DZ ? -IK_MAX_DZ : dz;
-            want[k] = dz * w;
+            want[k] = dz;
             /* world normal into the actor's frame: transpose of actor_world's rotation (scale removed by ik_norm) */
             for (int c = 0; c < 3; c++) n[k][c] = W[c] * hit.normal[0] + W[4 + c] * hit.normal[1] + W[8 + c] * hit.normal[2];
             ik_norm(n[k]);
-            for (int c = 0; c < 2; c++) n[k][c] *= w;
-            ik_norm(n[k]);
+        }
+        const f32 lo = want[0] < want[1] ? want[0] : want[1];
+        const f32 hi = want[0] > want[1] ? want[0] : want[1];
+        if (lo < 0.f) {
+            /* fPelvisUpDownBias = 0.75: bias pelvis 75% toward lower foot so lower leg reaches without hyperextension */
+            const f32 biased = lo * IK_PELVIS_UP_DOWN_BIAS + hi * (1.f - IK_PELVIS_UP_DOWN_BIAS);
+            want_pelvis = hi > 0.f ? (biased < lo ? lo : biased > 0.f ? 0.f : biased) : lo;
+        } else {
+            want_pelvis = (1.f - IK_PELVIS_UP_DOWN_BIAS) * lo;
         }
     }
-    const f32 rate = dt * 10.f > 1.f ? 1.f : dt * 10.f;
+    const f32 step_scale = dt * 60.f;
+    f32 ease_rate = 1.f;
+    if (!a->ik_sel) {
+        if (a->ik_ease_out > 0) {
+            ease_rate = 1.f / (f32)a->ik_ease_out;
+            a->ik_ease_out--;
+        }
+    }
     for (int k = 0; k < 2; k++) {
+        f32 rate;
+        if (a->ik_sel) {
+            const f32 gain = want[k] >= a->ik_dz[k] ? IK_GROUND_ASC_GAIN : IK_GROUND_DESC_GAIN;
+            rate = gain * step_scale;
+            if (rate > 1.f) rate = 1.f;
+        } else {
+            rate = ease_rate;
+        }
         a->ik_dz[k] += (want[k] - a->ik_dz[k]) * rate;
         if (fabsf(a->ik_dz[k]) < 0.05f && want[k] == 0.f) a->ik_dz[k] = 0.f;
         for (int c = 0; c < 3; c++) a->ik_n[k][c] += (n[k][c] - a->ik_n[k][c]) * rate;
         if (a->ik_n[k][2] < 0.5f) a->ik_n[k][0] = a->ik_n[k][1] = 0.f, a->ik_n[k][2] = 1.f;
     }
+    {
+        f32 prate = a->ik_sel ? IK_PELVIS_DAMPING * step_scale : ease_rate;
+        if (prate > 1.f) prate = 1.f;
+        a->ik_pelvis_dz += (want_pelvis - a->ik_pelvis_dz) * prate;
+        if (fabsf(a->ik_pelvis_dz) < 0.05f && want_pelvis == 0.f) a->ik_pelvis_dz = 0.f;
+    }
+}
+
+/* Quadruped terrain slope pitching (fQuadrupedPitchMult = 10.0): aligns horses/wolves/bears/deer to roads & hills. */
+static void quadruped_pitch_update(Actor *a, const OskCollisionWorld *col, f32 dt) {
+    const AnimSet *S = &G.sets[a->set];
+    if (!S->quadruped) return;
+    f32 target_pitch = 0.f;
+    if (col && a->visible && a->dist < 2500.f && !a->combat_dead && !a->rag && !a->collapse && a->hover == 0.f && !a->swimming) {
+        f32 gz = 0.f, n[3] = {0.f, 0.f, 1.f};
+        int have_n = 0;
+        if (osk_collision_terrain_height(col, a->pos[0], a->pos[1], &gz, n) && fabsf(a->pos[2] - gz) < 40.f) {
+            have_n = 1;
+        } else if (a->dist < 1500.f && ((G.frame + (u32)(a - G.actors)) & 1u) == 0u) {
+            OskRayHit hit;
+            if (ground_ray(col, a->pos[0], a->pos[1], a->pos[2] + 40.f, 80.f, &hit)) {
+                memcpy(n, hit.normal, sizeof n);
+                have_n = 1;
+            }
+        } else {
+            return;
+        }
+        if (have_n && n[2] > 0.25f) {
+            const f32 fx = sinf(a->heading), fy = cosf(a->heading);
+            target_pitch = atan2f(-(fx * n[0] + fy * n[1]), n[2]);
+            if (target_pitch > QUADRUPED_PITCH_MAX) target_pitch = QUADRUPED_PITCH_MAX;
+            else if (target_pitch < -QUADRUPED_PITCH_MAX) target_pitch = -QUADRUPED_PITCH_MAX;
+        }
+    }
+    f32 alpha = dt * QUADRUPED_PITCH_MULT;
+    if (alpha > 1.f) alpha = 1.f;
+    a->lean[0] += (target_pitch - a->lean[0]) * alpha;
+    if (fabsf(a->lean[0]) < 1e-4f && target_pitch == 0.f) a->lean[0] = 0.f;
+    a->lean[1] = 0.f;
 }
 
 void osk_actors_set_sun_probe(int on) { G.sun_probe_on = on ? 1 : 0; }
@@ -5331,6 +5446,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < 6.f) a->visible = 0, a->rag_wait += dt;
         sun_probe(a, v, col, i, dt);
         foot_probe(a, col, dt);
+        quadruped_pitch_update(a, col, dt);
         const f32 seen = a->radius > 120.f ? a->dist * 120.f / a->radius : a->dist;
         /* issue #4: a dragon is posed every frame it is seen, as the game's own (always in high process). Its radius is a
          * human's (100 x scale) while its body spans 1400 units: as a human it was posed every 4 / 8 / 16 frames from 1000 /
@@ -6257,12 +6373,15 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
 
 /* ---- killed refs: a ring of DEAD_MAX with a hash index (ref_dead runs for every spawn candidate and sim step) */
 static u32 dead_slot(u32 ref) { return (ref * 2654435761u) >> 22 & (DEAD_HASH - 1); }
-static int dead_known(u32 ref) {
-    if (!ref) return 0;
-    for (u32 i = dead_slot(ref), n = 0; n < DEAD_HASH && G.dead_hash[i]; i = (i + 1) & (DEAD_HASH - 1), n++)
-        if (G.dead_refs[G.dead_hash[i] - 1] == ref) return 1;
-    return 0;
+static int dead_index(u32 ref) {
+    if (!ref) return -1;
+    for (u32 i = dead_slot(ref), n = 0; n < DEAD_HASH && G.dead_hash[i]; i = (i + 1) & (DEAD_HASH - 1), n++) {
+        const u32 idx = G.dead_hash[i] - 1u;
+        if (G.dead_refs[idx] == ref) return (int)idx;
+    }
+    return -1;
 }
+static int dead_known(u32 ref) { return dead_index(ref) >= 0; }
 static void dead_reindex(void) {
     memset(G.dead_hash, 0, sizeof G.dead_hash);
     for (u32 k = 0; k < DEAD_MAX; k++) {
@@ -6277,6 +6396,13 @@ static void dead_add(u32 ref) {
     const u32 k = G.dead_next++ % DEAD_MAX;
     const int evict = G.dead_refs[k] != 0;
     G.dead_refs[k] = ref;
+    G.dead_hours[k] = G.game_hours;
+    const OskRecActorRef *r = achr_row(ref);
+    u8 fl = 0u;
+    if (r && ((r->flags & OSK_ACTOR_F_STARTS_DEAD) ||
+              ((r->flags & OSK_ACTOR_F_PERSISTENT) && !(r->flags & OSK_ACTOR_F_LEVELLED))))
+        fl |= DEAD_F_UNIQUE;
+    G.dead_flags[k] = fl;
     if (evict) { dead_reindex(); return; } /* the oldest is forgotten (after DEAD_MAX kills): rare */
     u32 i = dead_slot(ref);
     while (G.dead_hash[i]) i = (i + 1) & (DEAD_HASH - 1);
@@ -6284,8 +6410,44 @@ static void dead_add(u32 ref) {
 }
 static void dead_clear(void) {
     memset(G.dead_refs, 0, sizeof G.dead_refs);
+    memset(G.dead_hours, 0, sizeof G.dead_hours);
+    memset(G.dead_flags, 0, sizeof G.dead_flags);
     memset(G.dead_hash, 0, sizeof G.dead_hash);
     G.dead_next = 0;
+}
+
+void osk_actors_set_dead_respawn_flags(u32 ref_id, int is_unique, int is_cleared) {
+    const int k = dead_index(ref_id);
+    if (k < 0) return;
+    u8 fl = 0u;
+    if (is_unique) fl |= DEAD_F_UNIQUE;
+    if (is_cleared) fl |= DEAD_F_CLEARED;
+    G.dead_flags[k] = fl;
+}
+
+void osk_actors_set_game_hours(f32 hours) {
+    if (!isfinite(hours) || hours < 0.f) return;
+    G.game_hours = hours;
+    G.has_game_hours = 1;
+    int changed = 0;
+    for (u32 k = 0; k < DEAD_MAX; k++) {
+        const u32 ref = G.dead_refs[k];
+        if (!ref) continue;
+        if (G.dead_flags[k] & DEAD_F_UNIQUE) continue;
+        const f32 limit = (G.dead_flags[k] & DEAD_F_CLEARED) ? ACTOR_RESPAWN_CLEARED_HOURS : ACTOR_RESPAWN_HOURS;
+        if (hours - G.dead_hours[k] >= limit) {
+            G.dead_refs[k] = 0;
+            G.dead_hours[k] = 0.f;
+            G.dead_flags[k] = 0;
+            changed = 1;
+            /* If currently loaded as an unseen corpse, release so it respawns alive on next spawn pass */
+            if (G.ok) {
+                Actor *a = find_actor(ref);
+                if (a && a->combat_dead && !a->visible) actor_release(a);
+            }
+        }
+    }
+    if (changed) dead_reindex();
 }
 
 int osk_actors_command(u32 ref, u32 cmd) {
@@ -7121,14 +7283,15 @@ static void ik_rot_mask(const AnimSet *S, OskAnimMat34 *m, u8 bit, const f32 piv
         r[11] = piv[2] + R[6] * x + R[7] * y + R[8] * z;
     }
 }
-/* Lower the body to the lower foot's ground and bend the other leg so its foot stands on its own ground (model space,
+/* Shift the body by damped pelvis_dz and bend each leg so its foot stands on its own ground (model space,
  * unscaled; dz = each foot's ground relative to the feet plane z = 0; n = ground normal under it). */
-static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], const f32 n[2][3]) {
+static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], f32 pelvis_dz, const f32 n[2][3]) {
     if (!S->ik_ok) return;
-    f32 drop = dz[0] < dz[1] ? dz[0] : dz[1];
-    if (drop > 0.f) drop = 0.f;
-    if (fabsf(dz[0]) + fabsf(dz[1]) < 0.25f) return;
-    if (drop < 0.f) /* pelvis / COM down: the whole body */
+    f32 drop = pelvis_dz;
+    if (drop < -IK_MAX_DZ) drop = -IK_MAX_DZ;
+    else if (drop > IK_MAX_DZ) drop = IK_MAX_DZ;
+    if (fabsf(dz[0]) + fabsf(dz[1]) + fabsf(drop) < 0.25f) return;
+    if (fabsf(drop) > 0.05f) /* pelvis / COM vertical shift: the whole body */
         for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) m[b][11] += drop;
     for (int k = 0; k < 2; k++) {
         f32 lift = dz[k] - drop;

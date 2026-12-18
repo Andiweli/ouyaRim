@@ -881,14 +881,46 @@ static void whiterun_bench(int workers) {
     osk_actors_shutdown();
 }
 
+static void test_dead_respawn_timers() {
+    /* Runs without converted game data: verifies iHoursToRespawnCell (240h), cleared (720h), and unique flags. */
+    osk_actors_revive_all();
+    osk_actors_set_game_hours(100.0f);
+    const u32 ref_normal = 0x000AA001u;
+    const u32 ref_cleared = 0x000AA002u;
+    const u32 ref_unique = 0x000AA003u;
+    osk_actors_command(ref_normal, OSK_ACTOR_CMD_DIE);
+    osk_actors_command(ref_cleared, OSK_ACTOR_CMD_DIE);
+    osk_actors_command(ref_unique, OSK_ACTOR_CMD_DIE);
+    osk_actors_set_dead_respawn_flags(ref_cleared, 0, 1);
+    osk_actors_set_dead_respawn_flags(ref_unique, 1, 0);
+    CHECK(osk_actors_is_dead(ref_normal) && osk_actors_is_dead(ref_cleared) && osk_actors_is_dead(ref_unique));
+
+    /* +200 hours (total 300): still dead */
+    osk_actors_set_game_hours(300.0f);
+    CHECK(osk_actors_is_dead(ref_normal) && osk_actors_is_dead(ref_cleared) && osk_actors_is_dead(ref_unique));
+
+    /* +240 hours (total 340): non-unique normal actor respawns; cleared and unique remain dead */
+    osk_actors_set_game_hours(340.0f);
+    CHECK(!osk_actors_is_dead(ref_normal));
+    CHECK(osk_actors_is_dead(ref_cleared) && osk_actors_is_dead(ref_unique));
+
+    /* +720 hours (total 820): cleared-cell actor respawns; unique stays dead forever */
+    osk_actors_set_game_hours(820.0f);
+    CHECK(!osk_actors_is_dead(ref_cleared));
+    CHECK(osk_actors_is_dead(ref_unique));
+
+    osk_actors_revive_all();
+}
+
 int main() {
+    test_dead_respawn_timers();
     const char *env = std::getenv("OSK_DATA");
     g_data = env ? env : (std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/OpenSK-Vita-data/");
     if (!g_data.empty() && g_data.back() != '/') g_data += '/';
     struct stat sb;
     if (stat((g_data + "records.osk").c_str(), &sb) != 0 || stat((g_data + "actors_npc.osk").c_str(), &sb) != 0) {
-        std::printf("test_actor_data: SKIP (no converted data in %s)\n", g_data.c_str());
-        return 0;
+        std::printf("test_actor_data: %d checks, %d failures (data checks SKIP: no converted data in %s)\n", g_checks, g_fail, g_data.c_str());
+        return g_fail ? 1 : 0;
     }
     osk_platform_init();
     std::vector<u8> fmem(16u << 20);

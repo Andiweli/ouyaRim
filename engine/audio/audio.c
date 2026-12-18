@@ -8,6 +8,8 @@
 #include <string.h>
 
 OskAudio *osk_audio_state;
+static f32 s_cat_duck[OSK_SCAT_COUNT];
+static f32 s_underwater;
 
 static int mixer_thread(void *arg)
 {
@@ -97,8 +99,11 @@ OskResult osk_audio_init(const OskAudioConfig *cfg)
         return OSK_ERR_NOMEM;
     }
     a->master = 1.0f;
-    for (int i = 0; i < OSK_SCAT_COUNT; i++)
+    for (int i = 0; i < OSK_SCAT_COUNT; i++) {
         a->category_volume[i] = 1.0f;
+        s_cat_duck[i] = 1.0f;
+    }
+    s_underwater = 0.0f;
     a->listener.forward[1] = 1.0f;
     a->listener.up[2] = 1.0f;
     a->rng = 0x9e3779b9u;
@@ -133,6 +138,9 @@ void osk_audio_shutdown(void)
     osk_sem_destroy(&a->io_wake);
     OskVmemBlock block = a->block;
     osk_audio_state = NULL;
+    for (int i = 0; i < OSK_SCAT_COUNT; i++)
+        s_cat_duck[i] = 1.0f;
+    s_underwater = 0.0f;
     osk_vmem_free(&block);
 }
 
@@ -241,7 +249,7 @@ static OskGameVoice *lookup(OskVoice h, u32 *slot)
 /* Final volume, pan and occlusion low-pass of a voice from its settings and the listener. */
 static void voice_mix(OskAudio *a, const OskGameVoice *g, f32 *volume, f32 *pan, f32 *lpf)
 {
-    f32 v = g->volume * a->master * a->category_volume[g->category];
+    f32 v = g->volume * a->master * a->category_volume[g->category] * s_cat_duck[g->category];
     *pan = g->pan;
     *lpf = 1.0f;
     if (g->positional) {
@@ -255,6 +263,12 @@ static void voice_mix(OskAudio *a, const OskGameVoice *g, f32 *volume, f32 *pan,
                 *lpf = osk_audio_occlusion_lpf(occ);
             }
         }
+    }
+    if (s_underwater > 0.001f && g->category != OSK_SCAT_UI && g->category != OSK_SCAT_MUSIC) {
+        v *= (1.0f - 0.35f * s_underwater);
+        f32 uw_lpf = 1.0f - 0.85f * s_underwater;
+        if (uw_lpf < *lpf)
+            *lpf = uw_lpf;
     }
     *volume = v;
 }
@@ -633,6 +647,36 @@ void osk_audio_set_category_volume(u32 category, f32 v)
     }
 }
 
+void osk_audio_set_category_duck(u32 category, f32 scale)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a || category >= OSK_SCAT_COUNT)
+        return;
+    if (scale < 0.0f) scale = 0.0f;
+    if (scale > 1.0f) scale = 1.0f;
+    if (fabsf(s_cat_duck[category] - scale) < 1e-4f)
+        return;
+    s_cat_duck[category] = scale;
+    for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
+        if (slot_busy(a, i) && a->game[i].category == category)
+            send_gain(a, i);
+}
+
+void osk_audio_set_underwater(f32 depth)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a)
+        return;
+    if (depth < 0.0f) depth = 0.0f;
+    if (depth > 1.0f) depth = 1.0f;
+    if (fabsf(s_underwater - depth) < 1e-4f)
+        return;
+    s_underwater = depth;
+    for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
+        if (slot_busy(a, i) && a->game[i].category != OSK_SCAT_UI && a->game[i].category != OSK_SCAT_MUSIC)
+            send_gain(a, i);
+}
+
 void osk_audio_set_paused(u32 mask)
 {
     OskCmd c = { .type = CMD_PAUSE, .gen = mask, .cache = -1, .stream = -1 };
@@ -642,7 +686,7 @@ void osk_audio_set_paused(u32 mask)
 
 /* ---- music ---- */
 
-OskVoice osk_audio_music_play(u64 key, f32 crossfade, int loop)
+OskVoice osk_audio_music_play_ex(u64 key, f32 fade_in, f32 fade_out, int loop)
 {
     OskAudio *a = osk_audio_state;
     if (!a)
@@ -655,14 +699,19 @@ OskVoice osk_audio_music_play(u64 key, f32 crossfade, int loop)
     p.priority = 255;
     p.stream = 1;
     p.loop = loop ? 1 : 0;
-    p.fade_in = crossfade;
+    p.fade_in = fade_in;
     OskVoice v = osk_audio_play(key, &p);
     if (!v)
         return 0; /* keep the old track rather than going silent */
-    osk_audio_stop(a->music, crossfade);
+    osk_audio_stop(a->music, fade_out);
     a->music = v;
     a->music_key = key;
     return v;
+}
+
+OskVoice osk_audio_music_play(u64 key, f32 crossfade, int loop)
+{
+    return osk_audio_music_play_ex(key, crossfade, crossfade, loop);
 }
 
 void osk_audio_music_stop(f32 fade)

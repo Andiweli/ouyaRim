@@ -15,8 +15,8 @@
 #endif
 
 #define SUBSTEP (1.f / 120.f)
-#define MAX_SUBSTEPS 4
-#define GRAVITY 686.f   /* havok's 9.8 m/s^2 in game units */
+#define MAX_SUBSTEPS 6
+#define GRAVITY 686.7f  /* 9.81 m/s^2 at 70 units/m (unified with player/ragdoll) */
 #define SLOP 0.4f       /* a corner may sink this far before it is pushed out (no jitter at rest) */
 #define SPEC 3.f        /* contact planes are looked for this much beyond where a corner will be */
 #define SLEEP_V 5.f
@@ -44,6 +44,7 @@ typedef struct Body {
     u8 used, awake, sphere, nc;
     u8 touch;           /* lying on another body this frame */
     u8 layer;           /* SkyrimLayer (OSK_PHYS_LAYER_*) */
+    u8 keyframed;       /* 1 = MOTION_KEYFRAMED/FIXED (ObjectReference.SetMotionType): immovable, never wakes */
     f32 x[3], q[4], v[3], w[3];
     f32 px[3], pq[4];
     f32 fx[3], fq[4];   /* where it was when the frame began (rest is judged by the whole frame) */
@@ -96,6 +97,7 @@ static struct {
     u16 tidx[MAX_TRIS];
     TriCache cache[OSK_PHYS_AWAKE];
     u32 gathers, finds;       /* this frame */
+    u64 step_t0;              /* start timestamp of current osk_phys_step (for FIND_US budget) */
     const OskCollisionWorld *col;
     u32 frame_n;
     u32 keybits[512];         /* 16384 bits: osk_phys_def's quick no */
@@ -260,8 +262,16 @@ static void make_room(void) {
         if (P.b[i].used && P.b[i].awake && (!old || P.b[i].age > old->age)) old = &P.b[i];
     if (old) sleep_body(old);
 }
+static int layers_collide(u8 la, u8 lb) {
+    /* Skyrim LE bhkCollisionFilter: L_NONCOLLIDABLE never collides; L_DEBRIS_SMALL does not collide with
+     * dynamic clutter/props/weapons/other dynamic bodies (only static world/terrain). */
+    if (la == OSK_PHYS_LAYER_NONCOLLIDABLE || lb == OSK_PHYS_LAYER_NONCOLLIDABLE) return 0;
+    if (la == OSK_PHYS_LAYER_DEBRIS_SMALL || lb == OSK_PHYS_LAYER_DEBRIS_SMALL) return 0;
+    return 1;
+}
+
 static void wake(Body *b) {
-    if (b->awake) return;
+    if (b->awake || b->keyframed) return;
     make_room();
     b->awake = 1, b->still = 0.f, b->age = 0.f, b->cage = 0, b->pmask = 0, b->hold = 0;
     memcpy(b->px, b->x, sizeof b->px), memcpy(b->pq, b->q, sizeof b->pq);
@@ -356,7 +366,7 @@ u32 osk_phys_add(const OskPhysBody *def, const f32 world[12], u64 user, int wake
     b->r = def->radius * s, b->rr = 0.25f;
     b->fric = def->friction > 0.05f ? def->friction : 0.05f;
     b->rest = def->restitution < 0.f ? 0.f : def->restitution > 0.9f ? 0.9f : def->restitution;
-    b->lin_damp = def->lin_damp, b->ang_damp = def->ang_damp > 0.02f ? def->ang_damp : 0.02f;
+    b->lin_damp = def->lin_damp, b->ang_damp = def->ang_damp > 0.01f ? def->ang_damp : 0.01f;
     b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
     b->material = def->material;
     b->layer = def->layer ? def->layer : (u8)OSK_PHYS_LAYER_CLUTTER;
@@ -404,10 +414,34 @@ int osk_phys_awake(u32 h) {
     const Body *b = body_of(h);
     return b && b->awake;
 }
+int osk_phys_is_keyframed(u32 h) {
+    const Body *b = body_of(h);
+    return b && b->keyframed;
+}
+int osk_phys_set_motion_type(u32 ref_form_id, int keyframed) {
+    if (!ref_form_id) return 0;
+    int updated = 0;
+    for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
+        Body *b = &P.b[i];
+        if (!b->used || b->user != (u64)ref_form_id) continue;
+        if (keyframed) {
+            b->keyframed = 1;
+            b->awake = 0;
+            b->still = 0.f;
+            memset(b->v, 0, sizeof b->v);
+            memset(b->w, 0, sizeof b->w);
+        } else {
+            b->keyframed = 0;
+            wake(b);
+        }
+        updated = 1;
+    }
+    return updated;
+}
 
 void osk_phys_push(u32 h, const f32 at[3], const f32 vel[3]) {
     Body *b = body_of(h);
-    if (!b) return;
+    if (!b || b->keyframed) return;
     wake(b);
     for (int k = 0; k < 3; k++) b->v[k] += vel[k];
     if (at && !b->sphere) { /* an off-centre blow turns it: as an impulse m * vel at `at` */
@@ -423,11 +457,11 @@ void osk_phys_push(u32 h, const f32 at[3], const f32 vel[3]) {
 }
 void osk_phys_set_damping(u32 h, f32 lin, f32 ang) {
     Body *b = body_of(h);
-    if (b) b->lin_damp = lin > 0.f ? lin : 0.f, b->ang_damp = ang > 0.02f ? ang : 0.02f;
+    if (b) b->lin_damp = lin > 0.f ? lin : 0.f, b->ang_damp = ang > 0.01f ? ang : 0.01f;
 }
 void osk_phys_spin(u32 h, const f32 w[3]) {
     Body *b = body_of(h);
-    if (!b) return;
+    if (!b || b->keyframed) return;
     wake(b);
     for (int k = 0; k < 3; k++) b->w[k] += w[k];
 }
@@ -832,20 +866,25 @@ static int hull_in(const f32 *pl0, u32 n, const f32 l[3], const f32 *lp, f32 sca
 }
 
 /* Wakes a sleeping body mid-step and immediately gathers its static world contact planes so it never falls
- * through the floor with pmask == 0 on the frame it is struck. */
+ * through the floor with pmask == 0 on the frame it is struck, while respecting FIND_MAX / FIND_US budget. */
 static void wake_with_contacts(Body *b, f32 dt) {
-    if (b->awake) return;
+    if (b->awake || b->keyframed) return;
     wake(b);
-    if (P.col && find_contacts(b, dt)) {
-        memcpy(b->cx, b->x, sizeof b->cx), memcpy(b->cq, b->q, sizeof b->cq);
-        b->cage = 1;
-    } else {
-        b->hold = 1;
+    const int over_budget = P.finds >= FIND_MAX || (P.finds && (u32)(osk_time_us() - P.step_t0) > FIND_US);
+    if (!over_budget && P.col) {
+        P.finds++;
+        if (find_contacts(b, dt)) {
+            memcpy(b->cx, b->x, sizeof b->cx), memcpy(b->cq, b->q, sizeof b->cq);
+            b->cage = 1;
+            return;
+        }
     }
+    b->hold = 1;
+    P.st.held++;
 }
 
 /* Corners of a inside b's hull (or sphere) push both apart. */
-static void pair(Body *a, Body *b, f32 dt) {
+static void pair(Body *a, Body *b, f32 dt, f32 h) {
     f32 Ra[9], Rb[9];
     q_to_mat(a->q, Ra), q_to_mat(b->q, Rb);
     const f32 *bp = b->def ? P.planes + b->def->plane_first * 4u : NULL;
@@ -902,21 +941,21 @@ static void pair(Body *a, Body *b, f32 dt) {
         }
         if (depth > 6.f) depth = 6.f;
         f32 rb[3] = {p[0] - b->x[0], p[1] - b->x[1], p[2] - b->x[2]};
-        const int a_mob = a->awake && !a->hold, b_mob = b->awake && !b->hold;
+        const int a_mob = a->awake && !a->hold && !a->keyframed, b_mob = b->awake && !b->hold && !b->keyframed;
         const f32 wa = a_mob ? inv_mass_at(a, Ra, r, n) : 0.f;
         const f32 wb = b_mob ? inv_mass_at(b, Rb, rb, n) : 0.f;
         if (wa + wb <= 0.f) {
-            if (!a->awake && depth > 1.f) wake_with_contacts(a, dt);
-            if (!b->awake && depth > 1.f) wake_with_contacts(b, dt);
+            if (!a->awake && !a->keyframed && depth > 1.f) wake_with_contacts(a, dt);
+            if (!b->awake && !b->keyframed && depth > 1.f) wake_with_contacts(b, dt);
             continue;
         }
         const f32 lam = depth / (wa + wb);
         if (a_mob) shift(a, Ra, r, n, lam);
-        else if (!a->awake && depth > 1.f) wake_with_contacts(a, dt);
+        else if (!a->awake && !a->keyframed && depth > 1.f) wake_with_contacts(a, dt);
         if (b_mob) {
             const f32 m[3] = {-n[0], -n[1], -n[2]};
             shift(b, Rb, rb, m, lam);
-        } else if (!b->awake && depth > 1.f) {
+        } else if (!b->awake && !b->keyframed && depth > 1.f) {
             /* A light object landing straight down onto a heavier body's floor is absorbed by the ground beneath it;
              * only wake a sleeping body when struck laterally or by comparable mass. */
             if (!(n[2] > 0.7f && a->im > b->im * 1.5f)) wake_with_contacts(b, dt);
@@ -955,7 +994,7 @@ static void pair(Body *a, Body *b, f32 dt) {
             const f32 sn = dot3(sl, n);
             for (int k = 0; k < 3; k++) sl[k] -= n[k] * sn;
             f32 l = norm3(sl);
-            const f32 mu = sqrtf(a->fric * b->fric), most = mu * (depth + GRAVITY * SUBSTEP * SUBSTEP * 0.5f) * 1.6f;
+            const f32 mu = sqrtf(a->fric * b->fric), most = mu * (depth + GRAVITY * h * h * 0.5f) * 1.6f;
             if (l > 1e-6f) {
                 if (l > most) l = most;
                 rb[0] = p[0] - b->x[0], rb[1] = p[1] - b->x[1], rb[2] = p[2] - b->x[2];
@@ -985,9 +1024,11 @@ static void pair(Body *a, Body *b, f32 dt) {
  * - A single velocity impulse is applied along the outward normal ONLY when the character approaches
  *   the body (no per-substep corner pinning, no velocity dragging, so objects never stick to the player). */
 static int shove(Body *b, const OskPhysChar *c, int apply) {
+    if (b->keyframed) return 0;
     const f32 mass = b->im > 0.f ? 1.f / b->im : 1e9f;
     if (!layer_mass_char_pushable(b->layer, mass)) return 0;
-    const f32 spd2 = c->vel[0] * c->vel[0] + c->vel[1] * c->vel[1];
+    const f32 hspd2 = c->vel[0] * c->vel[0] + c->vel[1] * c->vel[1];
+    const f32 spd2 = hspd2 + c->vel[2] * c->vel[2];
     if (spd2 < 25.f) return 0; /* standing still: never wake or push */
     const f32 lo = c->feet[2] + c->radius, hi = c->feet[2] + c->height - c->radius;
     const f32 dx0 = b->x[0] - c->feet[0], dy0 = b->x[1] - c->feet[1];
@@ -1025,22 +1066,39 @@ static int shove(Body *b, const OskPhysChar *c, int apply) {
 
     f32 n[3] = {dx0, dy0, 0.f};
     const f32 nlen = norm3(n);
-    const f32 spd = sqrtf(spd2);
-    const f32 vdir[2] = {c->vel[0] / spd, c->vel[1] / spd};
-    if (nlen < 1e-3f) {
-        n[0] = -vdir[1], n[1] = vdir[0], n[2] = 0.f;
-    } else {
-        /* Gentle sideways glance on dead-on hits so clutter clears off to the side of the capsule. */
-        const f32 side = vdir[0] * n[1] - vdir[1] * n[0];
-        if (fabsf(side) < 0.35f && (vdir[0] * n[0] + vdir[1] * n[1]) > 0.f) {
-            const f32 sgn = side >= 0.f ? 1.f : -1.f;
-            n[0] += -vdir[1] * sgn * 0.35f;
-            n[1] += vdir[0] * sgn * 0.35f;
+    f32 v_char_n = 0.f;
+    if (hspd2 >= 25.f) {
+        const f32 hspd = sqrtf(hspd2);
+        const f32 vdir[2] = {c->vel[0] / hspd, c->vel[1] / hspd};
+        if (nlen < 1e-3f) {
+            n[0] = -vdir[1], n[1] = vdir[0], n[2] = 0.f;
+        } else {
+            /* Gentle sideways glance on dead-on hits so clutter clears off to the side of the capsule. */
+            const f32 side = vdir[0] * n[1] - vdir[1] * n[0];
+            if (fabsf(side) < 0.35f && (vdir[0] * n[0] + vdir[1] * n[1]) > 0.f) {
+                const f32 sgn = side >= 0.f ? 1.f : -1.f;
+                n[0] += -vdir[1] * sgn * 0.35f;
+                n[1] += vdir[0] * sgn * 0.35f;
+                norm3(n);
+            }
+        }
+        /* Only push when the character is actually moving toward the object (never drag/pull behind). */
+        v_char_n = c->vel[0] * n[0] + c->vel[1] * n[1];
+    } else if (nlen < 1e-3f) {
+        n[0] = 1.f, n[1] = 0.f, n[2] = 0.f;
+    }
+    /* Include vertical velocity when jumping up into or falling onto clutter. */
+    {
+        const f32 cz = b->x[2] < lo ? lo : b->x[2] > hi ? hi : b->x[2];
+        const f32 dz0 = b->x[2] - cz;
+        if (c->vel[2] * dz0 > 0.f && fabsf(c->vel[2]) > 10.f) {
+            n[2] = dz0 >= 0.f ? 0.5f : -0.25f;
             norm3(n);
+            const f32 v3 = c->vel[0] * n[0] + c->vel[1] * n[1] + c->vel[2] * n[2];
+            if (v3 > v_char_n) v_char_n = v3;
+            if (fabsf(c->vel[2]) * 0.5f > v_char_n) v_char_n = fabsf(c->vel[2]) * 0.5f;
         }
     }
-    /* Only push when the character is actually moving toward the object (never drag/pull behind). */
-    const f32 v_char_n = c->vel[0] * n[0] + c->vel[1] * n[1];
     if (v_char_n <= 10.f) return 0;
     if (!apply) return 1;
 
@@ -1056,7 +1114,8 @@ static int shove(Body *b, const OskPhysChar *c, int apply) {
     const f32 v_obj_n = dot3(v_at, n);
 
     const f32 m_scale = 1.f - mass / OSK_PHYS_MOVE_LIMIT_MASS;
-    const f32 target_v = v_char_n * (0.35f + 0.9f * m_scale) * lmult;
+    f32 target_v = v_char_n * (0.35f + 0.65f * m_scale) * lmult;
+    if (target_v > v_char_n) target_v = v_char_n; /* never overshoot character approach speed */
     if (v_obj_n >= target_v) return 1; /* already moving away fast enough */
 
     const f32 w_obj = inv_mass_at(b, R, r_arm, n);
@@ -1195,6 +1254,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     P.st.gather_us = P.st.find_us = 0.f;
     P.st.kept = P.st.reused = P.st.held = P.st.stale = 0;
     P.gathers = P.finds = 0;
+    P.step_t0 = t0;
     P.frame_n++;
     P.col = col;
     if (dt <= 0.f || !col) return;
@@ -1257,9 +1317,16 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     if (!(P.carry > -0.5f * SUBSTEP) || !isfinite(P.carry)) P.carry = 0.f;
     const f32 nf = floorf(P.carry / SUBSTEP + 0.5f);
     u32 n = nf > 0.f ? (u32)nf : 0u;
-    if (n > MAX_SUBSTEPS) n = MAX_SUBSTEPS, P.carry = 0.f;
-    else P.carry -= (f32)n * SUBSTEP;
-    const f32 h = SUBSTEP;
+    f32 h = SUBSTEP;
+    if (n > MAX_SUBSTEPS) {
+        /* Preserve 1.0x physics speed below 20 FPS instead of dropping elapsed time into slow-motion,
+         * capping h <= 1/60 s for solver stability. */
+        h = fminf(P.carry / (f32)MAX_SUBSTEPS, 1.f / 60.f);
+        n = MAX_SUBSTEPS;
+        P.carry = 0.f;
+    } else {
+        P.carry -= (f32)n * SUBSTEP;
+    }
     for (u32 s = 0; s < n && n_awake; s++) {
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
             Body *b = &P.b[i];
@@ -1278,17 +1345,18 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
             for (u32 j = 0; j < OSK_PHYS_SLOTS; j++) {
                 Body *b = &P.b[j];
                 if (j == i || !b->used || (b->awake && j < i)) continue;
+                if (!layers_collide(a->layer, b->layer)) continue;
                 const f32 d[3] = {a->x[0] - b->x[0], a->x[1] - b->x[1], a->x[2] - b->x[2]}, rr = a->r + b->r + 1.f;
                 if (dot3(d, d) > rr * rr) continue;
                 if (a->sphere && b->sphere) {
-                    pair(a, b, dt);
+                    pair(a, b, dt, h);
                 } else if (a->sphere) {
-                    pair(a, b, dt);
+                    pair(a, b, dt, h);
                 } else if (b->sphere) {
-                    pair(b, a, dt);
+                    pair(b, a, dt, h);
                 } else {
-                    pair(a, b, dt);
-                    if (b->awake && !b->hold) pair(b, a, dt);
+                    pair(a, b, dt, h);
+                    if (b->awake && !b->hold) pair(b, a, dt, h);
                 }
             }
         }
@@ -1354,8 +1422,8 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
                     }
                 }
             }
-            /* havok's damping (per second) */
-            const f32 lk = 1.f - b->lin_damp * h, ak = 1.f - b->ang_damp * h;
+            /* havok's damping (per second), clamped >= 0 so large damping never inverts velocity */
+            const f32 lk = fmaxf(0.f, 1.f - b->lin_damp * h), ak = fmaxf(0.f, 1.f - b->ang_damp * h);
             f32 vv = 0.f, ww = 0.f;
             for (int k = 0; k < 3; k++) b->v[k] *= lk, b->w[k] *= ak, vv += b->v[k] * b->v[k], ww += b->w[k] * b->w[k];
             if (vv < 1e-6f) b->v[0] = b->v[1] = b->v[2] = 0.f; /* (no denormals: the Vita's VFP traps on them) */

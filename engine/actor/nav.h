@@ -88,6 +88,9 @@ int osk_nav_blocked(const f32 p[3]); /* p inside an obstacle */
 /* Swimming: p (within 64 u horizontally, 512 u vertically) is over a water navmesh triangle (water navmesh lies on the
  * surface): 1 and the surface height. */
 int osk_nav_water(const f32 p[3], f32 *surface_z);
+/* Walkable (non-water) navmesh triangle area within `radius` horizontally (+-160 u vertically) of `p`.
+ * Used by dragon landing search (fDragonLandingForPlayerNavMeshSize = 250.0). */
+f32 osk_nav_area_near(const f32 p[3], f32 radius);
 /* Tests: load a payload from memory as the only resident cell (copied). */
 OskResult osk_nav_load_memory(const void *payload, u32 size);
 

@@ -183,5 +183,38 @@ int main(void) {
     c.mode = OSK_CAMERA_THIRD;
     osk_camera_vanity_reset(&c, 1);
     CHECK(!c.vanity_active && c.mode == OSK_CAMERA_FIRST && c.vanity_yaw == 0.f && c.idle_t == 0.f);
+
+    /* Close-proximity 3rd-person actor fade (fActorFadeOutLimit = 30, sitting = 45) */
+    {
+        OskCollisionWorld *fw = test_world();
+        test_floor(fw, -500, -500, 500, 500, 0);
+        OskCamera fc;
+        osk_camera_init(&fc, &s, 0);
+        fc.mode = OSK_CAMERA_THIRD;
+        for (int i = 0; i < 60; i++) osk_camera_update(&fc, &p, fw, 1.0f / 30);
+        CHECK_NEAR(fc.actor_fade, 1.0f, 1e-4); /* open space: fully opaque */
+
+        /* Wall at y = -58 pulls camera to ~43.5 u (between 30 and 60) -> partial standing fade */
+        u32 wmid = test_wall_y(fw, -58, -500, 500, 0, 500);
+        osk_camera_update(&fc, &p, fw, 1.0f / 30);
+        CHECK(fc.actor_fade > 0.05f && fc.actor_fade < 0.95f);
+
+        /* Sitting uses 45 u limit -> at ~43.5 u it fades completely to 0 */
+        fc.sitting = 1;
+        osk_camera_update(&fc, &p, fw, 1.0f / 30);
+        CHECK_NEAR(fc.actor_fade, 0.0f, 1e-4);
+        fc.sitting = 0;
+        osk_collision_remove_instance(fw, wmid);
+
+        /* Wall right behind player (y = -25) pulls camera <= 30 u -> standing fades to 0 */
+        test_wall_y(fw, -25, -500, 500, 0, 500);
+        osk_camera_update(&fc, &p, fw, 1.0f / 30);
+        CHECK_NEAR(fc.actor_fade, 0.0f, 1e-4);
+
+        /* First person & free camera always keep actor_fade == 1.0 */
+        fc.mode = OSK_CAMERA_FIRST;
+        osk_camera_update(&fc, &p, fw, 1.0f / 30);
+        CHECK_NEAR(fc.actor_fade, 1.0f, 1e-4);
+    }
     TEST_REPORT();
 }

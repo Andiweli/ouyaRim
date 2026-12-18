@@ -73,6 +73,12 @@ typedef struct OskGameSettings {
     f32 vanity_delay;         /* idle seconds before vanity orbit camera starts (INI fAutoVanityModeDelay 120 s) */
     f32 vanity_speed;         /* vanity orbit angular speed rad/s (default 0.25) */
     u32 btn_shout;            /* dedicated Shout/Power bit (0x0800 = Vita rear top-right / DS4 R2) */
+    /* Skyrim LE Havok / Camera parity settings (additive; 0 => disabled / safe default) */
+    f32 jump_delay;           /* INI fJumpAnimDelay:HAVOK (0.75 s cooldown after landing/jump) */
+    f32 unsupport_cast_length;/* INI fUnsupportCastLength:HAVOK (~70.0 game units = 1.0 Havok unit) */
+    f32 unsupported_grav_mult;/* INI fUnsupportedGravMult:HAVOK (4.0x gravity when stepping off steep slopes/ledges) */
+    f32 actor_fade_limit;     /* INI fActorFadeOutLimit:Camera (30.0 units) */
+    f32 actor_fade_sitting;   /* INI fCameraCasterFadeSittingRadius:HAVOK (45.0 units) */
 } OskGameSettings;
 
 /* Extended Vita rear-touchpad / PSTV DS4 button bits (non-overlapping with OSK_BTN_* 0x0001..0x8000): */

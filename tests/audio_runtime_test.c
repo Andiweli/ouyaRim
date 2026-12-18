@@ -490,6 +490,152 @@ static void test_parity_spatial_reverb_doppler(void)
     osk_audio_shutdown();
 }
 
+static void test_soundscape_landing_fades_and_ducking(const char *pak)
+{
+    init_audio(pak, 4096);
+    /* Build minimal synthetic OSSC table with 1 interior cell, 1 exterior cell, and 1 footstep row (0x1234). */
+    static _Alignas(8) u8 tbl[2048];
+    memset(tbl, 0, sizeof tbl);
+    OskSscCell cells[2] = {
+        { .form_id = 0x5555, .world = 0, .music_type = OSK_SSC_NONE },
+        { .form_id = 0x5556, .world = 0x3C, .grid_x = 0, .grid_y = 0, .music_type = OSK_SSC_NONE },
+    };
+    OskSscFootstep fs[1] = { { 0, 0x1234, 0x1234, 0x1234 } };
+    OskSscHeader h = { 0 };
+    h.magic = OSK_SSC_MAGIC;
+    h.version = OSK_SSC_VERSION;
+    h.header_size = sizeof h;
+    h.world_music_type[0] = 0x3C;
+    h.world_music_type[1] = OSK_SSC_NONE;
+    u32 off = (sizeof h + 7u) & ~7u;
+    h.sec[OSK_SSC_SEC_CELLS].offset = off;
+    h.sec[OSK_SSC_SEC_CELLS].count = 2;
+    memcpy(tbl + off, cells, sizeof cells);
+    off = (off + (u32)sizeof cells + 7u) & ~7u;
+    h.sec[OSK_SSC_SEC_FOOTSTEPS].offset = off;
+    h.sec[OSK_SSC_SEC_FOOTSTEPS].count = 1;
+    memcpy(tbl + off, fs, sizeof fs);
+    off = (off + (u32)sizeof fs + 7u) & ~7u;
+    memcpy(tbl, &h, sizeof h);
+    CHECK(osk_soundscape_init_table(tbl, off) == OSK_OK);
+
+    OskAudioListener ls = { { 0, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    OskSoundscapeInput in;
+    memset(&in, 0, sizeof in);
+    in.dt = 1.0f / 60.0f;
+    in.listener = &ls;
+    in.world_form_id = 0x3C;
+    in.player_active = 1;
+    in.grounded = 1;
+
+    /* 1. Landing sound triggers via in.landed + in.land_vz even when player_vel[2] was already zeroed! */
+    osk_soundscape_update(&in);
+    OskSoundscapeStats st;
+    osk_soundscape_get_stats(&st);
+    CHECK(st.footsteps == 0 && st.hard_landings == 0);
+    in.landed = 1;
+    in.land_vz = -250.0f; /* normal landing (< -150, > -500) */
+    in.player_vel[2] = 0.0f;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(st.footsteps == 1 && st.hard_landings == 0);
+
+    /* Hard landing (-land_vz >= 500.0) triggers boosted hard landing */
+    in.landed = 1;
+    in.land_vz = -600.0f;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(st.footsteps == 2 && st.hard_landings == 1);
+    in.landed = 0;
+    in.land_vz = 0.0f;
+
+    /* 2. Interior ASPC reverb smooth ramp: 3.0s in / 8.0s out */
+    in.world_form_id = 0;
+    in.interior_cell = 0x5555;
+    in.dt = 0.1f;
+    for (int i = 0; i < 15; i++) { osk_soundscape_update(&in); step(); } /* 1.5s -> ~0.5 */
+    osk_soundscape_get_stats(&st);
+    OskAudioReverb rev = { 0 };
+    osk_audio_get_reverb(&rev);
+    NEAR(st.reverb_fade, 0.5f, 0.05f);
+    NEAR(rev.wet, 0.14f, 0.02f);
+    for (int i = 0; i < 20; i++) { osk_soundscape_update(&in); step(); } /* 3.5s -> 1.0 */
+    osk_soundscape_get_stats(&st);
+    osk_audio_get_reverb(&rev);
+    NEAR(st.reverb_fade, 1.0f, 1e-4f);
+    NEAR(rev.wet, 0.28f, 1e-3f);
+    /* Exit to exterior: ramps out over 8.0s */
+    in.world_form_id = 0x3C;
+    for (int i = 0; i < 40; i++) { osk_soundscape_update(&in); step(); } /* 4.0s -> ~0.5 */
+    osk_soundscape_get_stats(&st);
+    NEAR(st.reverb_fade, 0.5f, 0.05f);
+    for (int i = 0; i < 45; i++) { osk_soundscape_update(&in); step(); } /* 8.5s -> 0.0 */
+    osk_soundscape_get_stats(&st);
+    osk_audio_get_reverb(&rev);
+    NEAR(st.reverb_fade, 0.0f, 1e-4f);
+    NEAR(rev.wet, 0.0f, 1e-4f);
+
+    /* 3. Water fade (3.0s in / 5.0s out), menu fade (0.5s / 0.5s), dialogue ducking (1.0s in / 1.5s out) */
+    in.underwater = 1;
+    in.in_menu = 1;
+    in.in_dialogue = 1;
+    for (int i = 0; i < 15; i++) { osk_soundscape_update(&in); step(); } /* 1.5s */
+    osk_soundscape_get_stats(&st);
+    NEAR(st.water_fade, 0.5f, 0.05f);
+    NEAR(st.menu_fade, 1.0f, 1e-4f);
+    NEAR(st.duck_fade, 1.0f, 1e-4f);
+
+    /* Dialogue ducks SFX but leaves VOICE unducked when not in menu */
+    in.underwater = 0;
+    in.in_menu = 0;
+    for (int i = 0; i < 60; i++) { osk_soundscape_update(&in); step(); } /* 6.0s -> water & menu back to 0, dialogue stays 1 */
+    osk_soundscape_get_stats(&st);
+    NEAR(st.water_fade, 0.0f, 1e-4f);
+    NEAR(st.menu_fade, 0.0f, 1e-4f);
+    NEAR(st.duck_fade, 1.0f, 1e-4f);
+
+    OskPlayParams psfx, pvoc;
+    osk_audio_default_params(&psfx);
+    psfx.category = OSK_SCAT_SFX;
+    OskVoice vsfx = osk_audio_play(KEY_DC, &psfx);
+    CHECK(vsfx != 0);
+    step();
+    s16 ducked_sfx = g_out[200];
+    osk_audio_stop(vsfx, 0.0f);
+    step();
+
+    osk_audio_default_params(&pvoc);
+    pvoc.category = OSK_SCAT_VOICE;
+    OskVoice vvoc = osk_audio_play(KEY_DC, &pvoc);
+    CHECK(vvoc != 0);
+    step();
+    s16 unducked_voc = g_out[200];
+    osk_audio_stop(vvoc, 0.0f);
+    step();
+    CHECK(ducked_sfx > 0 && unducked_voc > ducked_sfx * 2); /* SFX ducked to ~0.35x while VOICE is 1.0x */
+
+    /* End dialogue: duck fades out over 1.5s (at 0.75s ~0.5) */
+    in.in_dialogue = 0;
+    in.dt = 0.05f;
+    for (int i = 0; i < 15; i++) { osk_soundscape_update(&in); step(); } /* 0.75s */
+    osk_soundscape_get_stats(&st);
+    NEAR(st.duck_fade, 0.5f, 0.05f);
+
+    /* 4. Asymmetric music crossfade (osk_audio_music_play_ex): slow fade-out outlives fast fade-in */
+    OskVoice m1 = osk_audio_music_play_ex(KEY_LONG, 0.0f, 0.0f, 1);
+    CHECK(m1);
+    for (int i = 0; i < 4; i++) step();
+    OskVoice m2 = osk_audio_music_play_ex(KEY_LOOP, 0.02f, 0.5f, 1);
+    CHECK(m2 && m2 != m1);
+    for (int i = 0; i < 10; i++) step(); /* ~0.1s: m2 faded in, m1 still fading out (0.5s) */
+    CHECK(osk_audio_is_playing(m1) && osk_audio_is_playing(m2));
+    for (int i = 0; i < 50; i++) step(); /* ~0.6s: m1 finished fading out */
+    CHECK(!osk_audio_is_playing(m1) && osk_audio_is_playing(m2));
+
+    osk_soundscape_shutdown();
+    osk_audio_shutdown();
+}
+
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -505,6 +651,7 @@ int main(void)
     test_voices_music_descriptors(pak);
     test_threaded(pak);
     test_parity_spatial_reverb_doppler();
+    test_soundscape_landing_fades_and_ducking(pak);
     remove(pak);
     printf("audio runtime: ok\n");
     return 0;
