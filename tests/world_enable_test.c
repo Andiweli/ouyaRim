@@ -139,6 +139,16 @@ int main(void) {
         osk_world_set_ref_parent_fn(parent_fn, NULL);
         we_update(++frame);
         CHECK(!hidden(2, 0) && hidden(2, 1) && !hidden(2, 2)); /* destroyed hidden, opposite-of-disabled shown */
+        /* A script enabled the unloaded parent M_OFF (initially disabled) and disabled M_ON: the explicit state wins over
+         * the parents' ESM initial state (before, only an explicit "disabled" was read; "enabled" fell through to it). */
+        memset(g_state, 0, sizeof g_state);
+        set_state(M_OFF, 0);
+        set_state(M_ON, 1);
+        osk_world_set_ref_state_fn(state_fn, NULL);
+        we_update(++frame);
+        CHECK(hidden(2, 0) && !hidden(2, 1) && hidden(2, 2));
+        osk_world_set_ref_state_fn(NULL, NULL);
+        memset(g_state, 0, sizeof g_state);
         osk_world_set_ref_parent_fn(NULL, NULL);
         we_cell_event(2, &c2, 0, 0);
     }
