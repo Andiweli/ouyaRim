@@ -3,6 +3,7 @@
 #include "inventory/inv_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "core/log.h"
@@ -118,6 +119,22 @@ f32 osk_inv_weight(const OskInventory *inv) {
     return w;
 }
 
+f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weightless_light) {
+    f32 w = 0.f;
+    for (u32 i = 0; inv && i < inv->n; i++) {
+        if (inv->s[i].kind == OSK_ITEM_GOLD) continue;
+        OskItemInfo it;
+        osk_items_get(inv->s[i].form, &it);
+        s32 cnt = inv->s[i].count;
+        if ((inv->s[i].flags & OSK_INVF_EQUIPPED) && it.kind == OSK_ITEM_ARMOR && cnt > 0) {
+            int free_worn = (it.armor_type == 1 && weightless_heavy) || (it.armor_type == 0 && weightless_light);
+            if (free_worn) cnt -= 1;
+        }
+        if (cnt > 0) w += it.weight * (f32)cnt;
+    }
+    return w;
+}
+
 u32 osk_inv_list(const OskInventory *inv, u32 cat, u16 *out, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; inv && i < inv->n && n < cap; i++)
@@ -196,6 +213,7 @@ static u32 fallback_biped(u32 form) {
 #define MAX_EFFECTS_V1 8
 #define MAX_EFFECTS 32
 #define MAX_WEAP_CHARGES 64
+#define MAX_WEAP_POISONS 8
 
 enum { FX_VITAL = 0, FX_MOD = 1, FX_INVIS = 2, FX_WATERBREATHE = 3 };
 
@@ -223,6 +241,11 @@ typedef struct ActivePoison {
     OskItemEffect fx[OSK_ITEM_EFFECTS];
 } ActivePoison;
 
+typedef struct WeaponPoisonSlot {
+    u32 weapon_form;
+    ActivePoison poison;
+} WeaponPoisonSlot;
+
 typedef struct WeapCharge {
     u32 form;
     f32 cur, max, cost;
@@ -232,6 +255,10 @@ static int (*s_perk_fn)(u32 perk);
 void osk_inv_set_perk_fn(int (*fn)(u32 perk)) { s_perk_fn = fn; }
 static int player_has_perk(u32 perk) { return s_perk_fn ? s_perk_fn(perk) : 0; }
 
+static f32 (*s_skill_fn)(int av);
+void osk_inv_set_skill_fn(f32 (*fn)(int av)) { s_skill_fn = fn; }
+static f32 player_skill(int av) { return s_skill_fn ? s_skill_fn(av) : 0.f; }
+
 static struct {
     int init;
     OskInvStack st[OSK_INV_PLAYER_CAP];
@@ -239,10 +266,12 @@ static struct {
     u32 equip_rev;
     ActiveEffect fx[MAX_EFFECTS];
     u32 nfx;
-    ActivePoison poison;
+    WeaponPoisonSlot poisons[MAX_WEAP_POISONS];
+    u32 npoisons;
     u32 cured_disease, cured_poison;
     WeapCharge charges[MAX_WEAP_CHARGES];
     u32 ncharges;
+    s8 star_soul[2]; /* -1 = read base SLGM once, 0 = empty, 1..5 = filled soul level ([0]=Azura, [1]=Black Star) */
 } P;
 
 static void player_init_once(void) {
@@ -250,6 +279,7 @@ static void player_init_once(void) {
     memset(&P, 0, sizeof P);
     osk_inv_init(&P.inv, P.st, OSK_INV_PLAYER_CAP);
     P.equip_rev = 1;
+    P.star_soul[0] = P.star_soul[1] = -1;
     P.init = 1;
 }
 
@@ -281,9 +311,11 @@ void osk_inv_player_reset(void) {
     player_init_once();
     osk_inv_clear(&P.inv);
     P.nfx = 0;
-    memset(&P.poison, 0, sizeof P.poison);
+    memset(P.poisons, 0, sizeof P.poisons);
+    P.npoisons = 0;
     P.cured_disease = P.cured_poison = 0;
     P.ncharges = 0;
+    P.star_soul[0] = P.star_soul[1] = -1;
     osk_inv_add(&P.inv, FORM_IRON_SWORD, 1, 0);
     for (u32 i = 0; i < sizeof kStartArmor / sizeof kStartArmor[0]; i++) osk_inv_add(&P.inv, kStartArmor[i], 1, 0);
     for (u32 i = 0; i < P.inv.n; i++) {
@@ -703,23 +735,58 @@ static void apply_consumable_effect(const OskItemEffect *ef) {
     if (av >= 0) add_vital_effect(ef->mgef, (u32)av, ef->magnitude, ef->duration, 0);
 }
 
+static WeaponPoisonSlot *find_poison_slot(u32 weapon_form) {
+    if (!weapon_form) return NULL;
+    for (u32 i = 0; i < P.npoisons; i++)
+        if (P.poisons[i].weapon_form == weapon_form && P.poisons[i].poison.charges > 0 && P.poisons[i].poison.form)
+            return &P.poisons[i];
+    return NULL;
+}
+
+static u32 active_poison_weapon(void) {
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    return es.weapon ? es.weapon : es.offhand_weapon;
+}
+
+OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form) {
+    player_init_once();
+    if (!weapon_form) return OSK_ERR_UNSUPPORTED;
+    if (osk_inv_find(&P.inv, poison_form) < 0) return OSK_ERR_NOT_FOUND;
+    OskItemInfo it;
+    osk_items_get(poison_form, &it);
+    if (it.kind != OSK_ITEM_POISON) return OSK_ERR_UNSUPPORTED;
+    WeaponPoisonSlot *slot = NULL;
+    for (u32 i = 0; i < P.npoisons; i++) {
+        if (P.poisons[i].weapon_form == weapon_form) { slot = &P.poisons[i]; break; }
+    }
+    if (!slot) {
+        for (u32 i = 0; i < P.npoisons; i++) {
+            if (P.poisons[i].poison.charges == 0 || !P.poisons[i].poison.form) { slot = &P.poisons[i]; break; }
+        }
+    }
+    if (!slot) slot = P.npoisons < MAX_WEAP_POISONS ? &P.poisons[P.npoisons++] : &P.poisons[0];
+    memset(slot, 0, sizeof *slot);
+    slot->weapon_form = weapon_form;
+    slot->poison.form = poison_form;
+    slot->poison.charges = player_has_perk(PERK_CONCENTRATED_POISON) ? 2u : 1u;
+    slot->poison.nfx = it.effect_count < OSK_ITEM_EFFECTS ? it.effect_count : OSK_ITEM_EFFECTS;
+    memcpy(slot->poison.fx, it.effects, slot->poison.nfx * sizeof(OskItemEffect));
+    osk_inv_remove(&P.inv, poison_form, 1);
+    OSK_LOGI("items: applied poison %s (%08x) to %08x, %u charges", it.name, (unsigned)poison_form,
+             (unsigned)weapon_form, (unsigned)slot->poison.charges);
+    return OSK_OK;
+}
+
 OskResult osk_inv_use(u32 form) {
     player_init_once();
     if (osk_inv_find(&P.inv, form) < 0) return OSK_ERR_NOT_FOUND;
     OskItemInfo it;
     osk_items_get(form, &it);
     if (it.kind == OSK_ITEM_POISON) {
-        OskInvEquipStats es;
-        osk_inv_equip_stats(&es);
-        if (!es.weapon && !es.offhand_weapon) return OSK_ERR_UNSUPPORTED;
-        memset(&P.poison, 0, sizeof P.poison);
-        P.poison.form = form;
-        P.poison.charges = player_has_perk(PERK_CONCENTRATED_POISON) ? 2u : 1u;
-        P.poison.nfx = it.effect_count < OSK_ITEM_EFFECTS ? it.effect_count : OSK_ITEM_EFFECTS;
-        memcpy(P.poison.fx, it.effects, P.poison.nfx * sizeof(OskItemEffect));
-        osk_inv_remove(&P.inv, form, 1);
-        OSK_LOGI("items: applied poison %s (%08x), %u charges", it.name, (unsigned)form, (unsigned)P.poison.charges);
-        return OSK_OK;
+        u32 wf = active_poison_weapon();
+        if (!wf) return OSK_ERR_UNSUPPORTED;
+        return osk_inv_apply_poison(wf, form);
     }
     if (it.kind != OSK_ITEM_POTION && it.kind != OSK_ITEM_FOOD && it.kind != OSK_ITEM_INGREDIENT) return OSK_ERR_UNSUPPORTED;
     u32 n = it.effect_count;
@@ -761,34 +828,45 @@ u32 osk_inv_effects_tick(f32 dt, f32 delta[3]) {
     return w;
 }
 
-u32 osk_inv_weapon_poison(u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx) {
+u32 osk_inv_weapon_poison_for(u32 weapon_form, u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx) {
     player_init_once();
-    if (!P.poison.charges || !P.poison.form) {
+    WeaponPoisonSlot *slot = find_poison_slot(weapon_form);
+    if (!slot) {
         if (poison_form) *poison_form = 0;
         if (charges_left) *charges_left = 0;
         return 0;
     }
-    if (poison_form) *poison_form = P.poison.form;
-    if (charges_left) *charges_left = P.poison.charges;
-    u32 n = P.poison.nfx;
+    if (poison_form) *poison_form = slot->poison.form;
+    if (charges_left) *charges_left = slot->poison.charges;
+    u32 n = slot->poison.nfx;
     if (out_fx && max_fx > 0) {
         if (n > max_fx) n = max_fx;
-        memcpy(out_fx, P.poison.fx, n * sizeof(OskItemEffect));
+        memcpy(out_fx, slot->poison.fx, n * sizeof(OskItemEffect));
     }
+    return n;
+}
+
+u32 osk_inv_weapon_poison(u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx) {
+    player_init_once();
+    return osk_inv_weapon_poison_for(active_poison_weapon(), poison_form, charges_left, out_fx, max_fx);
+}
+
+static u32 consume_poison_for(u32 weapon_form, OskItemEffect *out_fx, u32 max_fx) {
+    WeaponPoisonSlot *slot = find_poison_slot(weapon_form);
+    if (!slot) return 0;
+    u32 n = slot->poison.nfx;
+    if (out_fx && max_fx > 0) {
+        if (n > max_fx) n = max_fx;
+        memcpy(out_fx, slot->poison.fx, n * sizeof(OskItemEffect));
+    }
+    slot->poison.charges--;
+    if (slot->poison.charges == 0) memset(slot, 0, sizeof *slot);
     return n;
 }
 
 u32 osk_inv_weapon_consume_poison(OskItemEffect *out_fx, u32 max_fx) {
     player_init_once();
-    if (!P.poison.charges || !P.poison.form) return 0;
-    u32 n = P.poison.nfx;
-    if (out_fx && max_fx > 0) {
-        if (n > max_fx) n = max_fx;
-        memcpy(out_fx, P.poison.fx, n * sizeof(OskItemEffect));
-    }
-    P.poison.charges--;
-    if (P.poison.charges == 0) memset(&P.poison, 0, sizeof P.poison);
-    return n;
+    return consume_poison_for(active_poison_weapon(), out_fx, max_fx);
 }
 
 /* ------------------------------------------------------------------ weapon enchantment charge & strike */
@@ -898,13 +976,23 @@ int osk_inv_weapon_strike(u32 weapon_form, OskWeaponStrikeResult *out) {
         if (nfx > 0) {
             WeapCharge *wc = find_or_init_charge(weapon_form, 1);
             if (wc && (wc->cur > 0.f || wc->cost <= 0.f)) {
-                /* Apply Destruction school cost reduction from worn enchantments if present. */
+                /* Scale weapon charge drain by enchantment school skill level (FUN_0059be10) AND Fortify <School>. */
+                int school_av = OSK_AV_DESTRUCTION;
+                OskRecMgef gm;
+                if (inv_read_mgef(fx[0].mgef, &gm) && gm.skill >= OSK_AV_ALTERATION && gm.skill <= OSK_AV_RESTORATION)
+                    school_av = gm.skill;
+                const int sidx = school_av - OSK_AV_ALTERATION;
+                f32 sk = player_skill(school_av);
+                if (sk < 0.f) sk = 0.f;
+                f32 x = sk * 0.0025f; /* fMagicCasterPCSkillCostBase */
+                f32 skill_mult = 1.f - (x > 0.f ? powf(x, 0.65f) : 0.f); /* fMagicPCSkillCostScale */
+                if (skill_mult < 0.f) skill_mult = 0.f;
                 OskInvEnchBonuses eb;
                 osk_inv_total_bonuses(&eb);
-                f32 red = eb.school_cost_pct[2] * 0.01f; /* Destruction = index 2 */
+                f32 red = (sidx >= 0 && sidx < 5) ? eb.school_cost_pct[sidx] * 0.01f : 0.f;
                 if (red < 0.f) red = 0.f;
                 if (red > 1.f) red = 1.f;
-                f32 drain = wc->cost * (1.f - red);
+                f32 drain = wc->cost * skill_mult * (1.f - red);
                 wc->cur -= drain;
                 if (wc->cur <= 0.f) { wc->cur = 0.f; out->depleted = 1; }
                 out->triggered_ench = 1;
@@ -914,9 +1002,9 @@ int osk_inv_weapon_strike(u32 weapon_form, OskWeaponStrikeResult *out) {
             }
         }
     }
-    if (P.poison.charges > 0 && P.poison.form) {
+    if (weapon_form) {
         OskItemEffect pfx[OSK_ITEM_EFFECTS];
-        u32 np = osk_inv_weapon_consume_poison(pfx, OSK_ITEM_EFFECTS);
+        u32 np = consume_poison_for(weapon_form, pfx, OSK_ITEM_EFFECTS);
         if (np > 0) {
             out->triggered_poison = 1;
             for (u32 i = 0; i < np; i++) classify_strike_effect(out, &pfx[i]);
@@ -925,20 +1013,163 @@ int osk_inv_weapon_strike(u32 weapon_form, OskWeaponStrikeResult *out) {
     return out->triggered_ench || out->triggered_poison;
 }
 
+/* ------------------------------------------------------------------ soul gems & Azura's Star */
+#define FORM_SLGM_PETTY_EMPTY    0x0002E4E2u
+#define FORM_SLGM_PETTY_FILLED   0x0002E4E3u
+#define FORM_SLGM_LESSER_EMPTY   0x0002E4E4u
+#define FORM_SLGM_LESSER_FILLED  0x0002E4E5u
+#define FORM_SLGM_COMMON_EMPTY   0x0002E4E6u
+#define FORM_SLGM_COMMON_FILLED  0x0002E4F3u
+#define FORM_SLGM_GREATER_EMPTY  0x0002E4F4u
+#define FORM_SLGM_GREATER_FILLED 0x0002E4FBu
+#define FORM_SLGM_GRAND_EMPTY    0x0002E4FCu
+#define FORM_SLGM_GRAND_FILLED   0x0002E4FFu
+#define FORM_SLGM_BLACK_EMPTY    0x0002E500u
+#define FORM_SLGM_BLACK_FILLED   0x0002E504u
+
+static u8 fallback_slgm_cap(u32 form, int *is_black) {
+    if (is_black) *is_black = 0;
+    switch (form) {
+    case FORM_SLGM_PETTY_EMPTY:   case FORM_SLGM_PETTY_FILLED:   return 1;
+    case FORM_SLGM_LESSER_EMPTY:  case FORM_SLGM_LESSER_FILLED:  return 2;
+    case FORM_SLGM_COMMON_EMPTY:  case FORM_SLGM_COMMON_FILLED:  return 3;
+    case FORM_SLGM_GREATER_EMPTY: case FORM_SLGM_GREATER_FILLED: return 4;
+    case FORM_SLGM_GRAND_EMPTY:   case FORM_SLGM_GRAND_FILLED:   return 5;
+    case FORM_SLGM_BLACK_EMPTY:   case FORM_SLGM_BLACK_FILLED:   if (is_black) *is_black = 1; return 5;
+    case FORM_AZURAS_STAR: return 5;
+    case FORM_BLACK_STAR:  if (is_black) *is_black = 1; return 5;
+    default: return 0;
+    }
+}
+
+static u8 fallback_slgm_soul(u32 form) {
+    switch (form) {
+    case FORM_SLGM_PETTY_FILLED:   return 1;
+    case FORM_SLGM_LESSER_FILLED:  return 2;
+    case FORM_SLGM_COMMON_FILLED:  return 3;
+    case FORM_SLGM_GREATER_FILLED: return 4;
+    case FORM_SLGM_GRAND_FILLED:   return 5;
+    case FORM_SLGM_BLACK_FILLED:   return 5;
+    default: return 0;
+    }
+}
+
+static u32 vanilla_filled_gem_for(u32 empty_form, u32 soul_level) {
+    if (empty_form == FORM_SLGM_PETTY_EMPTY && soul_level == 1u) return FORM_SLGM_PETTY_FILLED;
+    if (empty_form == FORM_SLGM_LESSER_EMPTY && soul_level == 2u) return FORM_SLGM_LESSER_FILLED;
+    if (empty_form == FORM_SLGM_COMMON_EMPTY && soul_level == 3u) return FORM_SLGM_COMMON_FILLED;
+    if (empty_form == FORM_SLGM_GREATER_EMPTY && soul_level == 4u) return FORM_SLGM_GREATER_FILLED;
+    if (empty_form == FORM_SLGM_GRAND_EMPTY && soul_level == 5u) return FORM_SLGM_GRAND_FILLED;
+    if (empty_form == FORM_SLGM_BLACK_EMPTY && soul_level == 5u) return FORM_SLGM_BLACK_FILLED;
+    return 0u;
+}
+
+u8 osk_inv_soulgem_soul_level(u32 soulgem_form) {
+    player_init_once();
+    if (!soulgem_form) return 0;
+    if (soulgem_form == FORM_AZURAS_STAR || soulgem_form == FORM_BLACK_STAR) {
+        const int si = soulgem_form == FORM_BLACK_STAR ? 1 : 0;
+        if (P.star_soul[si] < 0) {
+            OskRecSlgm sg;
+            P.star_soul[si] = inv_read_slgm(soulgem_form, &sg) ? (s8)(sg.soul < 6 ? sg.soul : 5) : 0;
+        }
+        return (u8)P.star_soul[si];
+    }
+    const OskMadeItem *made = osk_item_made(soulgem_form);
+    if (made && made->kind == OSK_ITEM_SOULGEM) return made->quality < 6 ? made->quality : 5;
+    OskRecSlgm sg;
+    if (inv_read_slgm(soulgem_form, &sg)) return sg.soul < 6 ? sg.soul : 5;
+    return fallback_slgm_soul(soulgem_form);
+}
+
+int osk_inv_soulgem_consume(u32 soulgem_form) {
+    player_init_once();
+    if (!soulgem_form || osk_inv_count(&P.inv, soulgem_form) <= 0) return 0;
+    if (soulgem_form == FORM_AZURAS_STAR || soulgem_form == FORM_BLACK_STAR) {
+        if (osk_inv_soulgem_soul_level(soulgem_form) == 0) return 0;
+        P.star_soul[soulgem_form == FORM_BLACK_STAR ? 1 : 0] = 0; /* empty in place; reusable! */
+        P.inv.revision++;
+        return 1;
+    }
+    return osk_inv_remove(&P.inv, soulgem_form, 1) > 0;
+}
+
+int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
+    player_init_once();
+    if (out_gem_form) *out_gem_form = 0;
+    if (soul_level < 1u) soul_level = 1u;
+    if (soul_level > 5u) soul_level = 5u;
+    if (is_black) soul_level = 5u; /* Humanoid/NPC black souls are always Grand (5) */
+
+    int best_idx = -1;
+    u8 best_cap = 255;
+    int best_black = 2;
+    for (u32 i = 0; i < P.inv.n; i++) {
+        const u32 form = P.inv.s[i].form;
+        if (P.inv.s[i].count <= 0) continue;
+        int is_sg = P.inv.s[i].kind == OSK_ITEM_SOULGEM || fallback_slgm_cap(form, NULL) > 0;
+        if (!is_sg) continue;
+        if (osk_inv_soulgem_soul_level(form) != 0) continue; /* already filled */
+        int gem_black = 0;
+        u8 cap = fallback_slgm_cap(form, &gem_black);
+        OskRecSlgm sg;
+        if (inv_read_slgm(form, &sg)) {
+            if (sg.capacity > 0) cap = sg.capacity < 6 ? sg.capacity : 5;
+            if (form == FORM_SLGM_BLACK_EMPTY || form == FORM_BLACK_STAR) gem_black = 1;
+        }
+        if (cap < soul_level) continue;
+        if (is_black && !gem_black) continue; /* black souls require Black Soul Gem or The Black Star */
+        /* Prefer smallest fitting gem; for white souls prefer non-black gems over black gems at equal capacity. */
+        if (best_idx < 0 || cap < best_cap || (!is_black && cap == best_cap && gem_black < best_black)) {
+            best_idx = (int)i;
+            best_cap = cap;
+            best_black = gem_black;
+        }
+    }
+    if (best_idx < 0) return 0;
+
+    const u32 gem = P.inv.s[best_idx].form;
+    if (gem == FORM_AZURAS_STAR || gem == FORM_BLACK_STAR) {
+        P.star_soul[gem == FORM_BLACK_STAR ? 1 : 0] = (s8)soul_level;
+        P.inv.revision++;
+        if (out_gem_form) *out_gem_form = gem;
+        return 1;
+    }
+
+    u32 filled = vanilla_filled_gem_for(gem, soul_level);
+    if (!filled) {
+        static const char *const kSName[6] = {"Empty", "Petty", "Lesser", "Common", "Greater", "Grand"};
+        OskItemInfo it;
+        osk_items_get(gem, &it);
+        OskMadeItem m;
+        memset(&m, 0, sizeof m);
+        m.base = osk_item_base(gem);
+        m.kind = OSK_ITEM_SOULGEM;
+        m.quality = (u8)soul_level;
+        m.value = it.value + (s32)(soul_level * 25u);
+        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, kSName[soul_level]);
+        filled = osk_items_make(&m);
+        if (!filled) return 0;
+    }
+    const u16 keep = (u16)(P.inv.s[best_idx].flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST));
+    if (osk_inv_add(&P.inv, filled, 1, keep) <= 0) return 0;
+    osk_inv_remove_at(&P.inv, (u32)best_idx, 1);
+    if (out_gem_form) *out_gem_form = filled;
+    return 1;
+}
+
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     player_init_once();
     if (!weapon_form || !soulgem_form) return OSK_ERR_NOT_FOUND;
     if (osk_inv_count(&P.inv, soulgem_form) <= 0) return OSK_ERR_NOT_FOUND;
     WeapCharge *wc = find_or_init_charge(weapon_form, 1);
     if (!wc || wc->cur >= wc->max - 0.01f) return OSK_ERR_UNSUPPORTED;
-    OskRecSlgm sg;
-    if (!inv_read_slgm(soulgem_form, &sg) || sg.soul == 0) return OSK_ERR_UNSUPPORTED;
+    const u8 soul_lv = osk_inv_soulgem_soul_level(soulgem_form);
+    if (soul_lv == 0) return OSK_ERR_UNSUPPORTED;
     static const f32 kSoulCharge[6] = {0.f, 250.f, 500.f, 1000.f, 2000.f, 3000.f};
-    const u8 soul_lv = sg.soul < 6 ? sg.soul : 5;
-    wc->cur += kSoulCharge[soul_lv];
+    wc->cur += kSoulCharge[soul_lv < 6 ? soul_lv : 5];
     if (wc->cur > wc->max) wc->cur = wc->max;
-    if (soulgem_form != FORM_AZURAS_STAR && soulgem_form != FORM_BLACK_STAR)
-        osk_inv_remove(&P.inv, soulgem_form, 1);
+    osk_inv_soulgem_consume(soulgem_form);
     P.inv.revision++;
     return OSK_OK;
 }
@@ -947,25 +1178,36 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
 #define INVT_MAGIC OSK_FOURCC('O', 'S', 'I', 'N')
 #define INVT_VER_V1 1u
 #define INVT_VER_V2 2u
+#define INVT_VER_V3 3u
 
 u32 osk_inv_save(void *dst, u32 cap) {
     player_init_once();
-    u32 need = 20u + P.inv.n * (u32)sizeof(OskInvStack) + P.nfx * (u32)sizeof(ActiveEffect) +
-               (u32)sizeof(ActivePoison) + P.ncharges * (u32)sizeof(WeapCharge);
+    u32 np = 0;
+    for (u32 i = 0; i < P.npoisons; i++)
+        if (P.poisons[i].weapon_form && P.poisons[i].poison.charges > 0 && P.poisons[i].poison.form) np++;
+    u32 need = 28u + P.inv.n * (u32)sizeof(OskInvStack) + P.nfx * (u32)sizeof(ActiveEffect) +
+               np * (u32)sizeof(WeaponPoisonSlot) + P.ncharges * (u32)sizeof(WeapCharge);
     if (cap < need) return 0;
     u8 *p = (u8 *)dst;
-    u32 magic = INVT_MAGIC, ver = INVT_VER_V2, n = P.inv.n, nfx = P.nfx, nch = P.ncharges;
+    u32 magic = INVT_MAGIC, ver = INVT_VER_V3, n = P.inv.n, nfx = P.nfx, nch = P.ncharges;
+    u32 star_packed = ((u32)(u8)P.star_soul[0]) | (((u32)(u8)P.star_soul[1]) << 8);
     INV_PUT(p, magic);
     INV_PUT(p, ver);
     INV_PUT(p, n);
     INV_PUT(p, nfx);
     INV_PUT(p, nch);
+    INV_PUT(p, np);
+    INV_PUT(p, star_packed);
     memcpy(p, P.inv.s, n * sizeof(OskInvStack));
     p += n * sizeof(OskInvStack);
     memcpy(p, P.fx, nfx * sizeof(ActiveEffect));
     p += nfx * sizeof(ActiveEffect);
-    memcpy(p, &P.poison, sizeof(ActivePoison));
-    p += sizeof(ActivePoison);
+    for (u32 i = 0; i < P.npoisons; i++) {
+        if (P.poisons[i].weapon_form && P.poisons[i].poison.charges > 0 && P.poisons[i].poison.form) {
+            memcpy(p, &P.poisons[i], sizeof(WeaponPoisonSlot));
+            p += sizeof(WeaponPoisonSlot);
+        }
+    }
     memcpy(p, P.charges, nch * sizeof(WeapCharge));
     p += nch * sizeof(WeapCharge);
     return (u32)(p - (u8 *)dst);
@@ -981,6 +1223,9 @@ OskResult osk_inv_load(const void *src, u32 size) {
     INV_GET(p, n);
     INV_GET(p, nfx);
     if (magic != INVT_MAGIC || n > OSK_INV_PLAYER_CAP) return OSK_ERR_FORMAT;
+    memset(P.poisons, 0, sizeof P.poisons);
+    P.npoisons = 0;
+    P.star_soul[0] = P.star_soul[1] = -1;
     if (ver == INVT_VER_V1) {
         if (nfx > MAX_EFFECTS_V1 || size < 16u + n * sizeof(OskInvStack) + nfx * sizeof(ActiveEffectV1))
             return OSK_ERR_FORMAT;
@@ -1000,7 +1245,6 @@ OskResult osk_inv_load(const void *src, u32 size) {
             e->left = (v1.left < 0.f || v1.left > 3600.f) ? 0.f : v1.left;
             e->instant = v1.instant;
         }
-        memset(&P.poison, 0, sizeof P.poison);
         P.ncharges = 0;
     } else if (ver == INVT_VER_V2) {
         u32 nch = 0;
@@ -1016,10 +1260,41 @@ OskResult osk_inv_load(const void *src, u32 size) {
         memcpy(P.fx, p, nfx * sizeof(ActiveEffect));
         p += nfx * sizeof(ActiveEffect);
         P.nfx = nfx;
-        memcpy(&P.poison, p, sizeof(ActivePoison));
-        p += sizeof(ActivePoison);
+        ActivePoison leg;
+        memcpy(&leg, p, sizeof leg);
+        p += sizeof leg;
+        if (leg.form && leg.charges > 0) {
+            P.poisons[0].weapon_form = active_poison_weapon();
+            P.poisons[0].poison = leg;
+            P.npoisons = P.poisons[0].weapon_form ? 1u : 0u;
+        }
         memcpy(P.charges, p, nch * sizeof(WeapCharge));
         P.ncharges = nch;
+        for (u32 i = 0; i < nfx; i++)
+            if (P.fx[i].left < 0.f || P.fx[i].left > 86400.f) P.fx[i].left = 0.f;
+    } else if (ver == INVT_VER_V3) {
+        u32 nch = 0, np = 0, star_packed = 0;
+        if (size < 28u) return OSK_ERR_FORMAT;
+        INV_GET(p, nch);
+        INV_GET(p, np);
+        INV_GET(p, star_packed);
+        if (nfx > MAX_EFFECTS || nch > MAX_WEAP_CHARGES || np > MAX_WEAP_POISONS ||
+            size < 28u + n * sizeof(OskInvStack) + nfx * sizeof(ActiveEffect) + np * sizeof(WeaponPoisonSlot) + nch * sizeof(WeapCharge))
+            return OSK_ERR_FORMAT;
+        memcpy(P.inv.s, p, n * sizeof(OskInvStack));
+        p += n * sizeof(OskInvStack);
+        P.inv.n = (u16)n;
+        P.inv.revision++;
+        memcpy(P.fx, p, nfx * sizeof(ActiveEffect));
+        p += nfx * sizeof(ActiveEffect);
+        P.nfx = nfx;
+        memcpy(P.poisons, p, np * sizeof(WeaponPoisonSlot));
+        p += np * sizeof(WeaponPoisonSlot);
+        P.npoisons = np;
+        memcpy(P.charges, p, nch * sizeof(WeapCharge));
+        P.ncharges = nch;
+        P.star_soul[0] = (s8)(star_packed & 0xFFu);
+        P.star_soul[1] = (s8)((star_packed >> 8) & 0xFFu);
         for (u32 i = 0; i < nfx; i++)
             if (P.fx[i].left < 0.f || P.fx[i].left > 86400.f) P.fx[i].left = 0.f;
     } else {

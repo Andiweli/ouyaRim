@@ -8,7 +8,6 @@
 #include <string.h>
 
 #define NO_BLOCK 0xffffffffu
-static s32 s_rev_wet_q15; /* mixer-thread smoothed reverb wet gain (prevents zipper clicks during ASPC ramps) */
 
 static s32 q15(f32 g)
 {
@@ -77,7 +76,7 @@ static void run_commands(OskAudio *a)
             if (c->a <= 0.0f) {
                 memset(a->rev_buf, 0, sizeof a->rev_buf);
                 a->rev_lpf[0] = a->rev_lpf[1] = 0;
-                s_rev_wet_q15 = 0;
+                a->rev_wet_q15 = 0;
             }
             continue;
         }
@@ -286,8 +285,12 @@ static void mix_voice(OskAudio *a, u32 slot, u32 n)
             }
             atomic_store_explicit(&a->level[slot], (u32)pk, memory_order_relaxed);
         }
-        osk_mix_add(a->acc[0], a->res[0], n, v->gl, gl);
-        osk_mix_add(a->acc[1], a->res[channels - 1], n, v->gr, gr);
+        /* Exclude Music and UI buses from interior reverb by routing them to acc_dry. */
+        const int dry_only = (v->category == OSK_SCAT_MUSIC || v->category == OSK_SCAT_UI);
+        s32 *dst_l = dry_only ? a->acc_dry[0] : a->acc[0];
+        s32 *dst_r = dry_only ? a->acc_dry[1] : a->acc[1];
+        osk_mix_add(dst_l, a->res[0], n, v->gl, gl);
+        osk_mix_add(dst_r, a->res[channels - 1], n, v->gr, gr);
     } else {
         memset(v->carry, 0, sizeof v->carry);
     }
@@ -311,6 +314,8 @@ void osk_audio_render(s16 *out, u32 frames)
         u32 n = frames > OSK_AUDIO_MAX_GRAIN ? OSK_AUDIO_MAX_GRAIN : frames;
         memset(a->acc[0], 0, n * sizeof(s32));
         memset(a->acc[1], 0, n * sizeof(s32));
+        memset(a->acc_dry[0], 0, n * sizeof(s32));
+        memset(a->acc_dry[1], 0, n * sizeof(s32));
         active = 0;
         for (u32 i = 0; i < OSK_AUDIO_VOICES; i++) {
             OskMixVoice *v = &a->mix[i];
@@ -322,13 +327,13 @@ void osk_audio_render(s16 *out, u32 frames)
             mix_voice(a, i, n);
             active++;
         }
-        /* Lightweight stereo feedback comb + low-pass interior reverb (ASPC/REVB) */
-        if (a->reverb_mix.wet > 0.001f || s_rev_wet_q15 > 0) {
+        /* Lightweight stereo feedback comb + low-pass interior reverb (ASPC/REVB) on world buses only (not Music/UI). */
+        if (a->reverb_mix.wet > 0.001f || a->rev_wet_q15 > 0) {
             u32 delay = (u32)(a->reverb_mix.delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
             if (delay < 256u) delay = 256u;
             if (delay >= OSK_AUDIO_REVERB_MAX_SAMPLES) delay = OSK_AUDIO_REVERB_MAX_SAMPLES - 1u;
             const s32 target_wet = (s32)(a->reverb_mix.wet * 32767.0f);
-            const s32 start_wet = s_rev_wet_q15;
+            const s32 start_wet = a->rev_wet_q15;
             const s32 delta_wet = target_wet - start_wet;
             const s32 dec_q15 = (s32)(a->reverb_mix.decay * 32767.0f);
             const s32 damp_q15 = (s32)((1.0f - a->reverb_mix.damping * 0.75f) * 32767.0f);
@@ -352,7 +357,12 @@ void osk_audio_render(s16 *out, u32 frames)
                 wp = (wp + 1u) % OSK_AUDIO_REVERB_MAX_SAMPLES;
             }
             a->rev_pos = wp;
-            s_rev_wet_q15 = target_wet;
+            a->rev_wet_q15 = target_wet;
+        }
+        /* Sum dry-only Music & UI buses after interior reverb. */
+        for (u32 i = 0; i < n; i++) {
+            a->acc[0][i] += a->acc_dry[0][i];
+            a->acc[1][i] += a->acc_dry[1][i];
         }
         osk_mix_output(out, a->acc[0], a->acc[1], n);
         out += 2 * n;

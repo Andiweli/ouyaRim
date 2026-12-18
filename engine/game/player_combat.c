@@ -101,8 +101,13 @@ static void start(OskPlayerCombat *pc, u32 action) {
     pc->action = action;
     pc->action_t = 0.f;
     const int attack = action == OSK_BODY_ACT_ATTACK_R || action == OSK_BODY_ACT_ATTACK_L || action == OSK_BODY_ACT_POWER || action == OSK_BODY_ACT_BOW_DRAW;
-    f32 spd = pc->speed > 0.f ? pc->speed : 1.f;
+    f32 spd = (pc->dual_wield && pc->offhand_swing && pc->offhand_speed > 0.f) ? pc->offhand_speed
+              : (pc->speed > 0.f ? pc->speed : 1.f);
     if (action == OSK_BODY_ACT_BOW_DRAW && pc->perk_quick_shot) spd *= 1.30f;
+    if (pc->dual_wield && attack && action != OSK_BODY_ACT_BOW_DRAW) {
+        if (pc->perk_dual_flurry >= 2) spd *= 1.35f;
+        else if (pc->perk_dual_flurry == 1) spd *= 1.20f;
+    }
     pc->rate = attack ? spd : 1.f;
     pc->action_len = osk_body_action_duration(action) / pc->rate;
     pc->hit_t = osk_body_action_hit_time(action) / pc->rate;
@@ -113,7 +118,8 @@ static void start(OskPlayerCombat *pc, u32 action) {
 void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSettings *s, const OskPlayer *pl, f32 dt,
                         const OskCombatGmst *g) {
     pc->combat_t += dt;
-    pc->in_combat = pc->combat_t < 10.f;
+    /* Keep in_combat active while hostile enemies remain engaged (don't drop unconditionally after 10s). */
+    pc->in_combat = (u8)(pc->combat_t < 10.f || pc->hostiles_engaged > 0);
     /* fall damage (on landing): respects water submersion >= 0.7, height_scale, and Cushioned Heavy Armor perk */
     if (pl && pl->landed && !pc->dead) {
         f32 d = osk_combat_fall_damage_ex(pl->last_fall_height, 0, pl->height_scale, pl->submersion,
@@ -213,7 +219,15 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                 pc->zoom_fov_mult = 0.55f;
                 pc->time_scale = pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
                 f32 dps = pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.0f;
-                osk_av_damage(&pc->av, OSK_AV_STAMINA, dps * dt, g);
+                /* TESV.exe FUN_0074ef80: emptying stamina during Eagle Eye uses fBowZoomStaminaRegenDelay (3.0s), not 5.0s. */
+                f32 prev_delay = pc->av.delay[OSK_AV_STAMINA];
+                f32 zoom_delay = (g && g->bow_zoom_stamina_regen_delay > 0.f) ? g->bow_zoom_stamina_regen_delay : 3.0f;
+                if (osk_av_damage(&pc->av, OSK_AV_STAMINA, dps * dt, g)) {
+                    pc->av.delay[OSK_AV_STAMINA] = prev_delay > zoom_delay ? prev_delay : zoom_delay;
+                    pc->eagle_zoom = 0;
+                    pc->zoom_fov_mult = 1.0f;
+                    pc->time_scale = 1.0f;
+                }
             } else {
                 pc->eagle_zoom = 0;
                 pc->zoom_fov_mult = 1.0f;
@@ -245,8 +259,49 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->time_scale = 1.0f;
     }
 
+    /* Dual-wielding offhand attack (btn_block = left hand) and dual power attack (both btn_attack + btn_block held). */
+    if (!swimming && pc->dual_wield && !pc->ranged) {
+        if (pressed & s->btn_block) {
+            pc->offhand_held = 1;
+            pc->offhand_hold_t = 0.f;
+            if (!pc->weapon_drawn && !busy(pc)) { start(pc, OSK_BODY_ACT_EQUIP); pc->offhand_held = 0; }
+        }
+        if (pc->offhand_held) {
+            pc->offhand_hold_t += dt;
+            int released = !(held & s->btn_block);
+            int power = pc->offhand_hold_t >= pc->power_hold_s;
+            int both = (held & s->btn_attack) != 0;
+            if (released || power) {
+                pc->offhand_held = 0;
+                if (both && power) pc->attack_held = 0;
+                if (pc->weapon_drawn && (!busy(pc) || (pc->action_t > pc->hit_t + 0.12f && pc->action != OSK_BODY_ACT_STAGGER &&
+                                                       pc->action != OSK_BODY_ACT_EQUIP && pc->action != OSK_BODY_ACT_UNEQUIP))) {
+                    if (power && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
+                        pc->power_dir = classify_power_dir(in, s, pl);
+                        pc->offhand_swing = (u8)!both;
+                        pc->dual_power = (u8)(both != 0);
+                        f32 w = both ? (pc->weapon_weight + pc->offhand_weight) : pc->offhand_weight;
+                        f32 am = pc->power_stamina_mult > 0.f ? pc->power_stamina_mult : (both ? 1.25f : 1.0f);
+                        start(pc, OSK_BODY_ACT_POWER);
+                        osk_av_damage(&pc->av, OSK_AV_STAMINA,
+                                      osk_combat_power_attack_cost_ex(w, am, pc->perk_power_stance, g), g);
+                    } else {
+                        pc->power_dir = OSK_PATK_NONE;
+                        pc->offhand_swing = 1;
+                        pc->dual_power = 0;
+                        start(pc, OSK_BODY_ACT_ATTACK_L);
+                    }
+                    pc->attacks++;
+                    pc->combat_t = 0.f;
+                }
+            }
+        }
+    } else {
+        pc->offhand_held = 0;
+    }
+
     /* Bash while holding block (shield / weapon bash, Power Bash, Disarming Bash) */
-    if (!swimming && pc->weapon_drawn && !pc->ranged && pc->action == OSK_BODY_ACT_BLOCK) {
+    if (!swimming && pc->weapon_drawn && !pc->ranged && !pc->dual_wield && pc->action == OSK_BODY_ACT_BLOCK) {
         if (pressed & s->btn_attack) {
             pc->bash_held = 1;
             pc->bash_hold_t = 0.f;
@@ -283,13 +338,23 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                 if (!busy(pc) || (pc->action_t > pc->hit_t + 0.12f && pc->action != OSK_BODY_ACT_STAGGER &&
                                   pc->action != OSK_BODY_ACT_EQUIP && pc->action != OSK_BODY_ACT_UNEQUIP)) {
                     if (power && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
+                        int dual_p = pc->dual_wield && ((held & s->btn_block) != 0);
+                        if (dual_p) pc->offhand_held = 0;
                         pc->power_dir = classify_power_dir(in, s, pl);
+                        pc->offhand_swing = 0;
+                        pc->dual_power = (u8)dual_p;
+                        f32 w = dual_p ? (pc->weapon_weight + pc->offhand_weight) : pc->weapon_weight;
+                        f32 am = pc->power_stamina_mult > 0.f ? pc->power_stamina_mult : (dual_p ? 1.25f : 1.0f);
                         start(pc, OSK_BODY_ACT_POWER);
-                        osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_power_attack_cost(pc->weapon_weight, g), g);
+                        osk_av_damage(&pc->av, OSK_AV_STAMINA,
+                                      osk_combat_power_attack_cost_ex(w, am, pc->perk_power_stance, g), g);
                     } else {
                         pc->power_dir = OSK_PATK_NONE;
-                        start(pc, pc->swing_left ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
-                        pc->swing_left ^= 1;
+                        pc->offhand_swing = 0;
+                        pc->dual_power = 0;
+                        start(pc, pc->dual_wield ? OSK_BODY_ACT_ATTACK_R
+                                                 : (pc->swing_left ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R));
+                        if (!pc->dual_wield) pc->swing_left ^= 1;
                     }
                     pc->attacks++;
                     pc->combat_t = 0.f;
@@ -299,8 +364,8 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             }
         }
     }
-    /* block & Shield Charge */
-    int want_block = !swimming && pc->weapon_drawn && !pc->ranged && (held & s->btn_block) && !pc->attack_held;
+    /* block & Shield Charge (disabled while dual-wielding two weapons) */
+    int want_block = !swimming && pc->weapon_drawn && !pc->ranged && !pc->dual_wield && (held & s->btn_block) && !pc->attack_held;
     if (want_block && pc->action == OSK_BODY_ACT_NONE) start(pc, OSK_BODY_ACT_BLOCK);
     if (!want_block && pc->action == OSK_BODY_ACT_BLOCK) pc->action = OSK_BODY_ACT_NONE;
     pc->def.blocking = (u8)(pc->action == OSK_BODY_ACT_BLOCK || pc->action == OSK_BODY_ACT_BLOCK_HIT);

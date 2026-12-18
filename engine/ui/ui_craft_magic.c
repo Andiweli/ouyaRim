@@ -351,22 +351,22 @@ static void enchant_rows(void) {
         const OskInvStack *s = &inv->s[i];
         const OskMadeItem *made = osk_item_made(s->form);
         int what = -1;
-        OskRecSlgm g;
         if (s->kind == OSK_ITEM_WEAPON || s->kind == OSK_ITEM_ARMOR) {
             const u32 e = ui_item_ench(s->form);
             OskRecEnch r;
             if (!e) what = ITEM;
             else if (!(made && made->ench) && !item_disallows_enchanting(s->form) && ui_row("ENCH", e, &r, sizeof r))
                 what = TAKE;
-        } else if (s->kind == OSK_ITEM_SOULGEM && ui_row("SLGM", s->form, &g, sizeof g) && g.soul)
+        } else if (s->kind == OSK_ITEM_SOULGEM && osk_inv_soulgem_soul_level(s->form) > 0)
             what = SOUL;
         CraftRow *r = what >= 0 ? craft_add(s->form, (u32)s->count, 1u << what) : NULL;
         if (!r) continue;
         r->what = (u8)what;
         if (what == SOUL) {
+            const u8 slv = osk_inv_soulgem_soul_level(s->form);
             OskItemInfo it;
             osk_items_get(s->form, &it);
-            snprintf(r->name, sizeof r->name, "%.40s (%s)", it.name, k_soul[g.soul < 6 ? g.soul : 5]);
+            snprintf(r->name, sizeof r->name, "%.40s (%s)", it.name, k_soul[slv < 6 ? slv : 5]);
         }
         state(r);
     }
@@ -423,8 +423,13 @@ static u32 effects_of_cap(u32 ench, f32 strength, OskItemEffect *out, u32 cap) {
     return n;
 }
 static u32 soul(void) {
-    OskRecSlgm g;
-    return E.pick[SOUL] && ui_row("SLGM", E.pick[SOUL], &g, sizeof g) ? g.soul < 6 ? g.soul : 5 : 0;
+    const u8 lv = E.pick[SOUL] ? osk_inv_soulgem_soul_level(E.pick[SOUL]) : 0;
+    return lv < 6 ? lv : 5;
+}
+static f32 ench_gmst(const char *name, f32 fallback) {
+    OskRecGmst g;
+    if (ui_row("GMST", osk_rec_edid_hash(name), &g, sizeof g) && g.type == 'f' && isfinite(g.v.f)) return g.v.f;
+    return fallback;
 }
 static int enchanted(OskMadeItem *m) {
     if (!E.pick[ITEM] || !E.pick[ENCH]) return 0;
@@ -432,8 +437,8 @@ static int enchanted(OskMadeItem *m) {
     const int weapon = osk_items_kind(E.pick[ITEM]) == OSK_ITEM_WEAPON;
     const f32 soul_cap = soul() ? k_charge[soul()] : k_charge[5];
     const f32 soul_frac = soul_cap / k_charge[5];
-    /* Armor scales directly by soul gem fraction; weapons scale charge pool by soul gem size & magnitude by slider. */
-    const f32 fill = weapon ? ((0.25f + 0.75f * E.charge_slider) * (0.4f + 0.6f * soul_frac)) : soul_frac;
+    /* Skyrim LE: armor scales magnitude by soul gem fraction; weapons scale MAX CHARGE by soul gem size & magnitude by charge slider only. */
+    const f32 fill = weapon ? (0.25f + 0.75f * E.charge_slider) : soul_frac;
     const f32 str = fill * enchanting_strength();
     memset(m, 0, sizeof *m);
     if (was) *m = *was;
@@ -449,10 +454,18 @@ static int enchanted(OskMadeItem *m) {
     osk_items_get(E.pick[ITEM], &it);
     f32 value = (f32)it.value;
     f32 strike_cost = 0.f;
+    /* TESV.exe FUN_0059b660: fEnchantingSkillCostMult * pow(cost, exp) * (1 - pow(fEnchantingSkillCostBase * skill, fEnchantingSkillCostScale)). */
+    const f32 sk = fmaxf(0.f, craft_skill());
+    const f32 sc_mult = ench_gmst("fEnchantingSkillCostMult", 1.0f);
+    const f32 sc_base = ench_gmst("fEnchantingSkillCostBase", 0.005f);
+    const f32 sc_scale = ench_gmst("fEnchantingSkillCostScale", 0.5f);
+    const f32 sc_exp = ench_gmst("fEnchantingCostExponent", 1.1f);
+    f32 skill_red = 1.0f - (sk > 0.f ? powf(sc_base * sk, sc_scale) : 0.f);
+    if (skill_red < 0.05f) skill_red = 0.05f;
     for (u32 i = 0; i < m->n; i++) {
         OskRecMgef g;
         if (ui_row("MGEF", m->fx[i].mgef, &g, sizeof g)) {
-            const f32 eff_c = g.base_cost * powf(m->fx[i].magnitude < 1.f ? 1.f : m->fx[i].magnitude, 1.1f);
+            const f32 eff_c = g.base_cost * powf(m->fx[i].magnitude < 1.f ? 1.f : m->fx[i].magnitude, sc_exp) * sc_mult * skill_red;
             value += 8.f * eff_c;
             strike_cost += eff_c;
         }
@@ -525,8 +538,8 @@ static void enchant_show(const CraftRow *r) {
         swfm_setn(o, "armor", swf_tonum(W.p, swf_get(W.p, card, "armor")));
         swfm_sets(o, "skillText", swf_tostr(W.p, swf_get(W.p, card, "skillText")));
     } else if (r->what == SOUL || E.pick[SOUL]) {
-        OskRecSlgm g;
-        if (ui_row("SLGM", E.pick[SOUL] ? E.pick[SOUL] : r->form, &g, sizeof g)) swfm_sets(o, "soulLVL", k_soul[g.soul < 6 ? g.soul : 5]);
+        const u8 slv = osk_inv_soulgem_soul_level(E.pick[SOUL] ? E.pick[SOUL] : r->form);
+        if (slv > 0) swfm_sets(o, "soulLVL", k_soul[slv < 6 ? slv : 5]);
     }
     swfm_sets(o, "effects", fx);
     swfm_setn(o, "usedCharge", E.pick[SOUL] ? (double)(k_charge[soul()] / k_charge[5]) * 100.0 : 0.0);
@@ -581,14 +594,24 @@ static void enchant(void *user, int button) {
     if (!form) return;
     OskInventory *inv = osk_inv_player();
     const int sidx = osk_inv_find(inv, E.pick[ITEM]);
-    const u16 keep_flags = sidx >= 0 ? (u16)(inv->s[sidx].flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) : 0;
-    const int worn = osk_inv_is_equipped(E.pick[ITEM]);
+    const u16 old_flags = sidx >= 0 ? inv->s[sidx].flags : 0;
+    const u16 keep_flags = (u16)(old_flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST));
+    const int worn = (old_flags & OSK_INVF_EQUIPPED) != 0;
+    const int worn_r = (old_flags & OSK_INVF_EQUIP_R) != 0;
+    const int worn_l = (old_flags & OSK_INVF_EQUIP_L) != 0;
     const f32 xp = k_charge[soul()] * 0.0002f;
+    if (osk_inv_add(inv, form, 1, keep_flags) <= 0) {
+        osk_ui_notice("Inventory is full.");
+        return;
+    }
     if (sidx >= 0) osk_inv_remove_at(inv, (u32)sidx, 1);
     else osk_inv_remove(inv, E.pick[ITEM], 1);
-    osk_inv_remove(inv, E.pick[SOUL], 1);
-    osk_inv_add(inv, form, 1, keep_flags);
-    if (worn) osk_inv_equip(form, 1);
+    /* Azura's Star & The Black Star empty in place instead of disappearing! */
+    osk_inv_soulgem_consume(E.pick[SOUL]);
+    if (worn) {
+        if (worn_l && !worn_r) osk_inv_equip_hand(form, 1, 1);
+        else osk_inv_equip(form, 1);
+    }
     memset(&E, 0, sizeof E);
     E.charge_slider = 0.5f;
     craft_done(xp, form, 1);

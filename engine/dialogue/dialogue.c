@@ -317,12 +317,17 @@ static void sort_topics(u32 *topics, u32 n) {
 }
 u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
     u64 t0 = osk_time_us();
-    u32 n = 0;
-    for (u32 i = 0; i < D.ntop && n < cap; i++) {
+    if (!topics || !cap) return 0;
+    /* Collect all matching topics and sort by quest/topic priority BEFORE truncating to cap. */
+    u32 all[512];
+    u32 total = 0;
+    for (u32 i = 0; i < D.ntop && total < 512u; i++) {
         u32 f = dial_key(D.toplevel[i]);
-        if (osk_dialogue_pick_info(f, speaker)) topics[n++] = f;
+        if (osk_dialogue_pick_info(f, speaker)) all[total++] = f;
     }
-    sort_topics(topics, n);
+    sort_topics(all, total);
+    u32 n = total < cap ? total : cap;
+    if (n) memcpy(topics, all, n * sizeof(u32));
     /* T-QUEST4: one rumours choice: the next rumour topic (in turn, an unheard line first) with a line for the speaker */
     u32 rumor = 0, rumor_heard = 0;
     for (u32 k = 0; k < D.nrumor && n < cap && !rumor; k++) {

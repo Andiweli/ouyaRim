@@ -440,6 +440,8 @@ void osk_blessings_sync_skills(const OskBlessings *b, OskPlayerSkills *skills) {
     OskBlessingBonuses bon;
     osk_blessings_compute(b, 0, &bon);
     osk_skills_set_xp_flags(skills, bon.skill_stone_mask, (int)bon.rested_tier, (int)b->is_werewolf);
+    for (int i = 0; i < OSK_SKILL_COUNT; i++) skills->bless_mod[i] = bon.skill_bonus[i];
+    skills->rev++;
 }
 
 /* ---- OSKV Save Chunk 'BLES' ---- */

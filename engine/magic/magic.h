@@ -61,6 +61,8 @@ typedef struct OskMagicGmst {
     f32 magicka_regen_delay; /* fDamagedMagickaRegenDelay 0.5 (regen pause while casting) */
     f32 dual_cost_mult;      /* fMagicDualCastingCostMult 2.8 */
     f32 dual_effect_mult;    /* fMagicDualCastingEffectivenessMult 2.2 */
+    f32 dual_time_mult;      /* fMagicDualCastingTimeMult 2.2 */
+    f32 ward_angle;          /* fWardAngleForExplosions 120 deg (60 deg half-angle) */
     f32 npc_cost_mult;       /* fMagicCasterSkillCostMult 0.5 */
     f32 npc_cost_base;       /* fMagicCasterSkillCostBase 0.005 */
     f32 npc_cost_scale;      /* fMagicSkillCostScale 0.5 */
@@ -294,6 +296,11 @@ typedef struct OskMagicFrameIn {
     f32 caster_height;       /* eye height above the feet (Candlelight orb placement) */
     f32 skill[5];            /* alteration, conjuration, destruction, illusion, restoration (AV 18..22) */
     OskActorValues *caster_av;
+    f32 shout_cooldown_mult; /* <= 0 counts as 1.0 (e.g. 0.80 with Blessing of Talos) */
+    f32 restoration_mag_pct; /* additive % magnitude for Restoration (e.g. +10 Blessing of Mara) */
+    f32 illusion_mag_pct;    /* additive % magnitude for Illusion (e.g. +25 Vampire Champion of the Night) */
+    u8 in_combat;            /* 1 = player is in combat (allows Alteration/Conjuration XP on self/summon casts) */
+    u8 pad_in[3];
 } OskMagicFrameIn;
 
 /* A held shout has its second word after this long held, its third after OSK_MAGIC_SHOUT_WORD3_S (the player's "Fus..."
@@ -323,7 +330,12 @@ typedef struct OskMagic {
     /* Functional Ward state (Accumulate Magnitude) */
     f32 ward_power;          /* current accumulated ward pool (absorbs incoming spell dmg + grants ward armor) */
     f32 ward_max;            /* max pool of active ward */
-    u8 ward_active, ward_broken, pad_w[2];
+    u8 ward_active, ward_broken, in_combat, pad_w;
+    f32 caster_heading;      /* last frame's player heading (radians) for ward facing cone */
+    f32 caster_pos[3];       /* last frame's player feet position */
+    f32 school_cost_pct[5];  /* Fortify <School> enchantment cost reduction % (Alteration..Restoration) */
+    f32 restoration_mag_pct; /* Blessing of Mara etc. */
+    f32 illusion_mag_pct;    /* Vampire Champion of the Night etc. */
     u32 rng;                 /* deterministic PRNG for Spell Absorption rolls */
     OskMagicStats st;
     u8 flash[OSK_MAGIC_FX_COUNT]; /* impacts this frame per fx family (magic_fx bursts) */
@@ -356,6 +368,13 @@ void osk_magic_restore_light(OskMagic *m, const OskMagicSpell *s, f32 remaining)
 /* Ward absorption: absorbs incoming hostile spell damage into active ward pool. Returns residual damage (>0 if ward
  * broke or inactive), sets *ward_broke if ward shattered, and *magicka_restored if Ward Absorb perk triggered. */
 f32 osk_magic_ward_absorb(OskMagic *m, f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
+/* Same as osk_magic_ward_absorb, enforcing fWardAngleForExplosions facing cone against travel_dir (NULL skips angle test). */
+f32 osk_magic_ward_absorb_dir(OskMagic *m, f32 incoming_damage, const f32 travel_dir[3], int *ward_broke, f32 *magicka_restored);
+/* Sets Fortify <School> enchantment cost reduction percentages (Alteration..Restoration) without mutating spell base_cost. */
+void osk_magic_set_school_cost(OskMagic *m, const f32 pct[5]);
+/* Applies a spell's effects with explicit caster_id (0 = player, non-zero = NPC/enemy so player perks do not leak). */
+u32 osk_magic_apply_spell_from(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 target_id, f32 scale,
+                               const f32 pos[3], const f32 dir[3], int first);
 /* Sum of active OSK_MAGIC_ACT_RECOVER modifiers for `target` and `skyrim_av` (e.g., DamageResist from Oakflesh). */
 f32 osk_magic_av_bonus(const OskMagic *m, u32 target, s32 skyrim_av);
 /* 1 when `target` has an active status effect of `archetype` (Paralyze, Invisibility, Etherealize, SoulTrap, etc.). */

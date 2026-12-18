@@ -273,8 +273,10 @@ s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price) {
     const OskInvStack s = from->s[idx];
     const s32 n = osk_inv_transfer(from, idx, count > 0 && count < s.count ? count : s.count, to, 0);
     if (n <= 0) return 0;
-    pay(to, from, price < has ? price : has);
+    const s32 paid = price < has ? price : has;
+    pay(to, from, paid);
     osk_loot_touch(I.ref);
+    osk_stat_add("Barters", 1);
     if (buy && I.lis.acquired) I.lis.acquired(I.lis.user, s.form, n, I.ref, 0);
     return n;
 }

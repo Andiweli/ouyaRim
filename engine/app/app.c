@@ -79,10 +79,23 @@
 #include "world/world_sunmap.h"
 #include <osk/emittance.h>
 #include <osk/effpal.h>
+#include <osk/landhide.h>
 #include <osk/snow.h>
 #include <osk/sunshade.h>
 #include <osk/particles.h>
 #include <osk/sky.h>
+
+/* Helpers added in owned modules (headers app_magic.h / ui.h are outside this agent's file ownership). */
+extern void app_magic_set_frame_mods(int in_combat, f32 shout_cd_mult, f32 rest_pct, f32 ill_pct);
+extern void app_magic_mark_soul_trap(u32 ref, f32 duration_s);
+extern int app_magic_try_capture_soul(u32 ref, u32 npc_id);
+extern void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *out_gem_form));
+extern f32 app_magic_ward_absorb_dir(f32 dmg, const f32 travel_dir[3], int *broke, f32 *mp_restored);
+extern void osk_ui_lock_set_penalty(f32 penalty_pct);
+extern void osk_ui_set_blessing_mods(f32 barter_bonus_pct, f32 pp_penalty_pct, f32 carry_weight_bonus, int weightless_armor);
+extern void osk_ui_set_trade_cb(void (*fn)(s32 gold_value, int is_buy));
+extern void osk_ui_set_pickpocket_cb(void (*fn)(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value));
+extern void osk_ui_set_pickpocket(int active, u32 target_ref, int target_skill, int target_sleeping, int player_detected);
 
 /* Collision terrain is streamed by the app for the 3x3 cells around the player (the renderer's
  * terrain lives in GPU memory). Hysteresis keeps cells up to COL_KEEP_RADIUS away (5x5 = 25 cells),
@@ -302,9 +315,75 @@ static void col_update(const f32 pos[3], int sync) {
     }
 }
 
+static void *s_landhide_buf;
+static const OskLandHideEntry *s_landhide_entries;
+static u32 s_landhide_count;
+
+static void app_landhide_free(void) {
+    free(s_landhide_buf);
+    s_landhide_buf = NULL;
+    s_landhide_entries = NULL;
+    s_landhide_count = 0;
+}
+
+static void app_landhide_load(void) {
+    app_landhide_free();
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RAW, OSK_LANDHIDE_MAGIC, 0, 0), &pak);
+    if (!e || e->size < sizeof(OskLandHideHeader)) return;
+    void *buf = malloc(e->size);
+    if (!buf) return;
+    if (osk_pak_read_sync(pak, e, 0, buf, e->size) != (s64)e->size) { free(buf); return; }
+    const OskLandHideHeader *h = (const OskLandHideHeader *)buf;
+    if (h->magic != OSK_LANDHIDE_MAGIC || h->version != OSK_LANDHIDE_VERSION || h->entry_size != sizeof(OskLandHideEntry) ||
+        sizeof(OskLandHideHeader) + (u64)h->count * sizeof(OskLandHideEntry) > e->size) {
+        free(buf);
+        return;
+    }
+    s_landhide_buf = buf;
+    s_landhide_entries = (const OskLandHideEntry *)((const u8 *)buf + sizeof(OskLandHideHeader));
+    s_landhide_count = h->count;
+}
+
+/* Returns non-zero if (x, y) lies inside a hidden landscape quadrant (walled city ground mesh or cave hole). */
+static int app_landhide_quad_hidden(u32 world, f32 x, f32 y) {
+    if (!s_landhide_entries || !s_landhide_count || !world) return 0;
+    const s32 gx = (s32)floorf(x / OSK_CELL_SIZE);
+    const s32 gy = (s32)floorf(y / OSK_CELL_SIZE);
+    u32 lo = 0, hi = s_landhide_count;
+    while (lo < hi) {
+        const u32 mid = lo + ((hi - lo) >> 1);
+        const OskLandHideEntry *e = &s_landhide_entries[mid];
+        int cmp = (e->world_form_id < world) ? -1 : (e->world_form_id > world) ? 1 :
+                  (e->grid_y < gy) ? -1 : (e->grid_y > gy) ? 1 :
+                  (e->grid_x < gx) ? -1 : (e->grid_x > gx) ? 1 : 0;
+        if (cmp < 0) lo = mid + 1;
+        else if (cmp > 0) hi = mid;
+        else {
+            const f32 lx = x - (f32)gx * OSK_CELL_SIZE;
+            const f32 ly = y - (f32)gy * OSK_CELL_SIZE;
+            const u32 q = (ly >= 2048.f ? 2u : 0u) | (lx >= 2048.f ? 1u : 0u);
+            return (e->quads & (1u << q)) != 0;
+        }
+    }
+    return 0;
+}
+
 static int snap_to_ground(f32 pos[3]) {
     f32 z, n[3];
     if (!osk_collision_terrain_height(A.col, pos[0], pos[1], &z, n)) return 0;
+    /* Check landhide / cave hole mask before snapping upward onto hidden landscape quadrants. */
+    const u32 wform = osk_world_mode() == 1 ? osk_world_current_form() : 0u;
+    if (wform && app_landhide_quad_hidden(wform, pos[0], pos[1])) {
+        const f32 orig[3] = {pos[0], pos[1], pos[2] + 96.f};
+        const f32 down[3] = {0.f, 0.f, -1.f};
+        OskRayHit rh;
+        if (osk_collision_raycast(A.col, orig, down, 512.f, &rh) && !rh.terrain) {
+            pos[2] = rh.point[2] + 2.f;
+            return 1;
+        }
+        if (z > pos[2]) return 0; /* never snap upward onto a hidden terrain quadrant / cave roof */
+    }
     pos[2] = z + 2.f;
     return 1;
 }
@@ -1593,7 +1672,7 @@ static void fill_interior_lighting(OskFrameView *v) {
  * "3" = all per pixel that can be (normal-mapped draws, their 2 strongest lights; pictures only). */
 #define LSET_RANGE 3072.f /* past a light's radius: the 3x3 loaded cells always reach 4096 units */
 #define LSET_CAP 8u       /* HOST: less screen area lit per pixel than without light_sets (BENCHMARK_RESULTS T-LIGHTSETS) */
-static void fill_light_sets(OskFrameView *v, f32 dt) {
+static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 cand_cap) {
     static OskLightSlots slots;
     static int init, on = 1;
     static u32 cap = LSET_CAP;
@@ -1618,8 +1697,8 @@ static void fill_light_sets(OskFrameView *v, f32 dt) {
     /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
      * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
     v->light_set_cap = (v->interior && cap != OSK_LSET_CAP_VERTEX && cap < 12u) ? 12u : cap;
-    if (!on) return;
-    OskLightCand c[OSK_LSLOT_CAND];
+    if (!on) return 0;
+    OskLightCand all[OSK_LSLOT_CAND], in_view[OSK_LSLOT_CAND];
     /* In bright exterior midday sun, torches/braziers are washed out visually; smoothly trim exterior
      * lamp range & radius (full 1.0x in interiors, dungeons, dusk, and night) to avoid 100+ pl1 draws. */
     f32 lrange = LSET_RANGE;
@@ -1635,12 +1714,36 @@ static void fill_light_sets(OskFrameView *v, f32 dt) {
             if (sun_lum > 0.55f && v->sun_dir[2] > 0.25f) v->light_set_cap = OSK_LSET_CAP_VERTEX;
         }
     }
-    u32 n = osk_world_light_candidates(v->cam_pos, lrange, v->view_proj, c, OSK_LSLOT_CAND);
-    if (rad_k < 0.999f) {
-        for (u32 i = 0; i < n; i++) c[i].l[3] *= rad_k;
+    /* Single world light scan (view_proj=NULL avoids duplicate rooms_update since build_draws already updated rooms). */
+    const f32 scan_range = lrange > 1024.f ? lrange : 1024.f;
+    u32 n_all = osk_world_light_candidates(v->cam_pos, scan_range, NULL, all, OSK_LSLOT_CAND);
+    OskFrustum fr;
+    OskMat4 vp_mat;
+    memcpy(&vp_mat, v->view_proj, sizeof(vp_mat));
+    osk_frustum_from_view_proj(&fr, &vp_mat);
+    u32 n_view = 0, copied = 0;
+    for (u32 i = 0; i < n_all; i++) {
+        const f32 dx = all[i].l[0] - v->cam_pos[0], dy = all[i].l[1] - v->cam_pos[1], dz = all[i].l[2] - v->cam_pos[2];
+        const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        /* Omnidirectional near candidates (<= 1024 + radius) reused by fill_point_lights(). */
+        if (cand_out && copied < cand_cap && dist <= 1024.f + all[i].l[3]) {
+            OskLightCand nc = all[i];
+            const f32 fade_start = 0.6f * (1024.f + nc.l[3]);
+            const f32 fade_span = 0.4f * (1024.f + nc.l[3]);
+            nc.l[7] = (dist <= fade_start || fade_span <= 1e-3f) ? 1.f : fmaxf(0.f, 1.f - (dist - fade_start) / fade_span);
+            cand_out[copied++] = nc;
+        }
+        /* Frustum-culled candidates for per-draw light_set. */
+        const OskSphere lsp = {all[i].l[0], all[i].l[1], all[i].l[2], all[i].l[3]};
+        if (dist <= lrange + all[i].l[3] && osk_frustum_test_sphere(&fr, &lsp)) {
+            OskLightCand vc = all[i];
+            if (rad_k < 0.999f) vc.l[3] *= rad_k;
+            in_view[n_view++] = vc;
+        }
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
-    v->light_set_count = osk_light_slots_update2(&slots, c, n, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set);
+    v->light_set_count = osk_light_slots_update2(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set);
+    return copied;
 }
 
 /* T-LIGHTFADE: lights fade in and out of their slots instead of switching (world/light_slots.h). light_fade.txt "0" /
@@ -1671,10 +1774,10 @@ static void fill_point_lights(OskFrameView *v, f32 dt) {
     u32 form = osk_world_current_form();
     if (form != last_form || d2 > 1000.f * 1000.f) dt = -1.f; /* door, load, teleport */
     last_form = form;
-    fill_light_sets(v, dt);
-    if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); return; }
     OskLightCand c[OSK_LSLOT_CAND_FRAME];
-    u32 n = osk_world_light_candidates(v->cam_pos, 1024.f, NULL, c, OSK_LSLOT_CAND_FRAME);
+    const u32 reused = fill_light_sets(v, dt, c, OSK_LSLOT_CAND_FRAME);
+    if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); return; }
+    const u32 n = v->light_sets ? reused : osk_world_light_candidates(v->cam_pos, 1024.f, NULL, c, OSK_LSLOT_CAND_FRAME);
     v->point_light_count = osk_light_slots_update(&slots, c, n, cap, dt, v->point_lights);
 }
 
@@ -2113,9 +2216,20 @@ static f32 app_audio_occlusion(void *u, const f32 lpos[3], const f32 epos[3]) {
     return osk_collision_raycast(A.col, lpos, d, dist - 24.f, &hit) ? 0.65f : 0.f;
 }
 
+static int app_soundscape_ref_enabled(void *u, u32 ref, int initially_disabled) {
+    (void)u;
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs || !ref) return !initially_disabled;
+    const int d = osk_quest_ref_disabled(qs, ref);
+    if (d > 0) return 0;
+    if (d == 0) return !initially_disabled;
+    return 1;
+}
+
 static void audio_init(void) {
     if (osk_audio_init(NULL) != OSK_OK) { OSK_LOGW("app: audio init failed"); return; }
     osk_audio_set_occlusion_fn(app_audio_occlusion, NULL);
+    osk_soundscape_set_ref_enabled_fn(app_soundscape_ref_enabled, NULL);
     /* voices_generic.osk (H3): slice voice lines not in voices.osk; soundscape.osk is mounted by the soundscape (5/8) */
     static const char *packs[] = {"sounds.osk", "music.osk", "voices.osk", "voices_generic.osk"};
     int mounted = 0;
@@ -2299,7 +2413,13 @@ static struct {
     f32 enemy_t;
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
-    u32 weapon_form, shield_form; /* what the player has in hand */
+    u32 weapon_form, shield_form, offhand_form; /* what the player has in hand */
+    u32 offhand_anim;
+    s8 offhand_skill_av;
+    f32 applied_vital_bonus[3]; /* tracked racial + blessing max H/M/S delta applied to CB.pc.av.base */
+    f32 guard_cd;               /* cooldown between guard arrest prompts */
+    u32 crime_seed;             /* deterministic PRNG for disease/jail/proc rolls */
+    u8 was_drawn;               /* previous frame weapon_drawn state for yield detection */
     u32 snd_action; f32 snd_t; /* the player's move whose sounds have been made, and up to where */
     u32 ground_wait; u16 ground_mat;  /* what the player stands on */
     f32 clock;           /* seconds: what people say (cb_voices) */
@@ -2591,9 +2711,17 @@ static void summon_tick(f32 dt) {
 }
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     if (!e) return;
-    if (e->kind == OSK_MSPEC_PARALYZE && e->active && target_ref)
+    if (e->kind == OSK_MSPEC_PARALYZE && e->active && target_ref) {
+        OskCombatant *pc = osk_combatant_get(target_ref);
+        if (pc) pc->paralyze_t = fmaxf(pc->paralyze_t, e->duration > 0.f ? e->duration : 3.f);
         osk_actors_command(target_ref, OSK_ACTOR_CMD_STAGGER);
-    else if (e->kind == OSK_MSPEC_HAZARD && e->active) {
+    } else if (e->kind == OSK_MSPEC_CURE && e->active) {
+        world_sys_ensure();
+        if (osk_blessings_cure_diseases(&s_bless) > 0) {
+            osk_ui_notice("All diseases cured.");
+            if (CB.ok) cb_apply_skills();
+        }
+    } else if (e->kind == OSK_MSPEC_HAZARD && e->active) {
         const f32 up[3] = {0.f, 0.f, 1.f}, col[4] = {0.9f, 0.45f, 0.1f, 0.7f};
         app_decal_push(e->pos, up, e->area > 20.f ? fminf(e->area * 0.4f, 64.f) : 28.f, col, e->duration > 1.f ? e->duration : 12.f);
     } else if (e->kind == OSK_MSPEC_SUMMON) {
@@ -2637,9 +2765,200 @@ static void app_on_ability_changed(u32 spell, int added) {
         if (st != OSK_STONE_NONE) osk_blessings_activate_stone(&s_bless, st);
         const OskShrineDivine sh = osk_blessings_shrine_from_form(spell);
         if (sh != OSK_SHRINE_NONE) osk_blessings_activate_shrine(&s_bless, sh);
+        if (spell == OSK_LYCAN_POWER_BEAST) osk_blessings_set_werewolf(&s_bless, 1);
     }
     if (app_skills()) osk_blessings_sync_skills(&s_bless, app_skills());
     if (CB.ok) cb_apply_skills();
+}
+
+static u32 app_prng_next(void) {
+    CB.crime_seed = CB.crime_seed ? CB.crime_seed * 1664525u + 1013904223u : (u32)(A.frame_index * 2654435761u + 0x9E3779B9u);
+    return CB.crime_seed;
+}
+
+/* Derives a non-zero armor set tag (1..255) from the armor material/set name prefix so Matching Set works. */
+static u8 cb_armor_set_tag(const OskItemInfo *it, u32 base_form) {
+    if (it && it->name[0]) {
+        const char *s = it->name;
+        while (*s == ' ') s++;
+        /* Normalize common 2-word set prefixes like "Steel Plate", "Ancient Nord", "Thieves Guild", "Dark Brotherhood". */
+        u32 h = 2166136261u;
+        int spaces = 0;
+        for (const char *p = s; *p && *p != '('; p++) {
+            char c = *p;
+            if (c == ' ') {
+                /* Stop at first word unless second word is part of a compound set name (Plate/Nord/Guild/Elven/Scale). */
+                const char *nx = p + 1;
+                if (spaces == 0 && (!strncmp(nx, "Plate", 5) || !strncmp(nx, "Nord", 4) || !strncmp(nx, "Guild", 5) ||
+                                    !strncmp(nx, "Brotherhood", 11) || !strncmp(nx, "Guard", 5) || !strncmp(nx, "Mage", 4))) {
+                    spaces++;
+                } else {
+                    break;
+                }
+            }
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            h = (h ^ (u8)c) * 16777619u;
+        }
+        return (u8)((h % 255u) + 1u);
+    }
+    return base_form ? (u8)((base_form % 255u) + 1u) : 0u;
+}
+
+static OskHold app_current_hold(void) {
+    const char *loc = CB.location;
+    if (loc && loc[0]) {
+        if (strstr(loc, "Solitude") || strstr(loc, "Haafingar")) return OSK_HOLD_HAAFINGAR;
+        if (strstr(loc, "Windhelm") || strstr(loc, "Eastmarch")) return OSK_HOLD_EASTMARCH;
+        if (strstr(loc, "Markarth") || strstr(loc, "Reach")) return OSK_HOLD_REACH;
+        if (strstr(loc, "Riften") || strstr(loc, "Rift")) return OSK_HOLD_RIFT;
+        if (strstr(loc, "Winterhold")) return OSK_HOLD_WINTERHOLD;
+        if (strstr(loc, "Dawnstar") || strstr(loc, "Pale")) return OSK_HOLD_PALE;
+        if (strstr(loc, "Morthal") || strstr(loc, "Hjaalmarch")) return OSK_HOLD_HJAALMARCH;
+        if (strstr(loc, "Falkreath") || strstr(loc, "Helgen")) return OSK_HOLD_FALKREATH;
+    }
+    return OSK_HOLD_WHITERUN;
+}
+
+static int app_stealth_los(void *u, const f32 from[3], const f32 to[3]);
+static void cb_angers(OskCombatant *c);
+
+/* Finds up to `cap` nearby living non-hostile witnesses (plus `victim_ref` if alive). */
+static u32 app_crime_find_witnesses(u32 victim_ref, u32 *out, u32 cap) {
+    u32 count = 0;
+    for (u32 i = 0; i < CB.cap_n && count < cap; i++) {
+        const u32 wref = CB.cap_ref[i];
+        OskCombatant *wc = osk_combatant_get(wref);
+        if (!wc || (wc->flags & OSK_CBT_F_DEAD)) continue;
+        if (wref != victim_ref && (wc->flags & OSK_CBT_F_HOSTILE)) continue;
+        const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
+        if (dx * dx + dy * dy > 1500.f * 1500.f) continue;
+        f32 eye[3] = {CB.caps[i].feet[0], CB.caps[i].feet[1], CB.caps[i].feet[2] + CB.caps[i].height * 0.85f};
+        f32 peye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 96.f};
+        if (wref == victim_ref || app_stealth_los(NULL, eye, peye)) out[count++] = wref;
+    }
+    return count;
+}
+
+static int app_crime_report_witnessed(OskHold hold, OskCrimeKind kind, u32 amount, u32 primary_ref) {
+    u32 wits[OSK_CRIME_MAX_WITNESSES];
+    u32 wn = 0;
+    if (primary_ref) wits[wn++] = primary_ref;
+    u32 extra[OSK_CRIME_MAX_WITNESSES];
+    const u32 en = app_crime_find_witnesses(primary_ref, extra, OSK_CRIME_MAX_WITNESSES);
+    for (u32 i = 0; i < en && wn < OSK_CRIME_MAX_WITNESSES; i++) {
+        int dup = 0;
+        for (u32 j = 0; j < wn; j++) if (wits[j] == extra[i]) { dup = 1; break; }
+        if (!dup) wits[wn++] = extra[i];
+    }
+    if (!wn) return -1;
+    const u32 prev_b = s_crime.holds[hold].bounty;
+    const int inc = osk_crime_report(&s_crime, hold, kind, amount, wits[0]);
+    if (inc >= 0) {
+        for (u32 i = 1; i < wn; i++) osk_crime_add_witness(&s_crime, inc, wits[i]);
+        const u32 added = s_crime.holds[hold].bounty - prev_b;
+        if (added > 0) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "%u bounty added to %s", (unsigned)added, osk_crime_hold_name(hold));
+            osk_ui_notice(msg);
+        }
+    }
+    return inc;
+}
+
+static void app_crime_confiscate_stolen(void) {
+    OskInventory *inv = osk_inv_player();
+    for (u32 i = inv->n; i > 0; i--) {
+        if (inv->s[i - 1].flags & OSK_INVF_STOLEN)
+            osk_inv_remove(inv, inv->s[i - 1].form, inv->s[i - 1].count);
+    }
+}
+
+static void app_crime_calm_guards(void) {
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        c->flags &= ~(u32)(OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT);
+    }
+    CB.pc.hostiles_engaged = 0;
+}
+
+static void app_crime_arrest_choice(void *user, int btn) {
+    const OskHold hold = (OskHold)(uintptr_t)user;
+    if (btn == 0) {
+        OskInventory *inv = osk_inv_player();
+        const s32 gold = osk_inv_count(inv, OSK_FORM_GOLD);
+        u32 paid = 0;
+        int confiscate = 0;
+        if (osk_crime_pay_fine(&s_crime, hold, (u32)(gold > 0 ? gold : 0), &paid, &confiscate)) {
+            if (paid > 0) osk_inv_remove(inv, OSK_FORM_GOLD, (s32)paid);
+            if (confiscate) app_crime_confiscate_stolen();
+            app_crime_calm_guards();
+            char msg[96];
+            snprintf(msg, sizeof msg, "Paid %u gold bounty in %s.", (unsigned)paid, osk_crime_hold_name(hold));
+            osk_ui_notice(msg);
+        } else {
+            osk_ui_notice("Not enough gold to pay your bounty.");
+        }
+    } else if (btn == 1) {
+        u32 days = 0;
+        f32 xp_lost = 0.f;
+        if (osk_crime_go_to_jail(&s_crime, hold, &days, &xp_lost)) {
+            app_crime_confiscate_stolen();
+            osk_crime_apply_jail_xp_loss(app_skills(), days);
+            osk_blessings_advance_game_hours(&s_bless, (f32)(days * 24u));
+            app_crime_calm_guards();
+            char msg[96];
+            snprintf(msg, sizeof msg, "Served %u day%s in %s jail.", (unsigned)days, days == 1 ? "" : "s", osk_crime_hold_name(hold));
+            osk_ui_notice(msg);
+        }
+    } else {
+        osk_crime_resist_arrest(&s_crime, hold);
+        for (u32 i = 0; i < CB.cap_n; i++) {
+            char nm[48] = {0};
+            OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+            if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+            osk_items_npc_name(CB.caps[i].id, nm, sizeof nm);
+            if (strstr(nm, "Guard") || strstr(nm, "Soldier") || strstr(nm, "Legate")) cb_angers(c);
+        }
+        osk_ui_notice("Resisting arrest!");
+    }
+}
+
+static void app_crime_show_arrest(OskHold hold) {
+    const u32 b = (hold < OSK_HOLD_COUNT) ? s_crime.holds[hold].bounty : 0u;
+    if (!b) return;
+    char text[160];
+    snprintf(text, sizeof text, "Wait... I know you.\nBounty in %s: %u gold.", osk_crime_hold_name(hold), (unsigned)b);
+    static const char *const btns[3] = {"Pay fine", "Go to jail", "Resist arrest"};
+    osk_ui_box(text, btns, 3, app_crime_arrest_choice, (void *)(uintptr_t)hold);
+    CB.guard_cd = 15.f;
+}
+
+static OskStatKillKind app_classify_kill(u32 npc_id, int is_dragon) {
+    if (is_dragon) return OSK_STAT_KILL_CREATURE;
+    char nm[64] = {0};
+    osk_items_npc_name(npc_id, nm, sizeof nm);
+    if (strstr(nm, "Rabbit") || strstr(nm, "Bunny")) return OSK_STAT_KILL_BUNNY;
+    if (strstr(nm, "Draugr") || strstr(nm, "Skeleton") || strstr(nm, "Vampire") || strstr(nm, "Dragon Priest") || strstr(nm, "Ghost"))
+        return OSK_STAT_KILL_UNDEAD;
+    if (strstr(nm, "Dremora") || strstr(nm, "Atronach") || strstr(nm, "Daedra")) return OSK_STAT_KILL_DAEDRA;
+    if (strstr(nm, "Dwarven") || strstr(nm, "Centurion") || strstr(nm, "Sphere") || strstr(nm, "Spider Worker"))
+        return OSK_STAT_KILL_AUTOMATON;
+    if (strstr(nm, "Wolf") || strstr(nm, "Bear") || strstr(nm, "Skeever") || strstr(nm, "Mudcrab") || strstr(nm, "Sabre") ||
+        strstr(nm, "Deer") || strstr(nm, "Elk") || strstr(nm, "Fox") || strstr(nm, "Goat") || strstr(nm, "Horse") ||
+        strstr(nm, "Slaughterfish") || strstr(nm, "Horker") || strstr(nm, "Mammoth") || strstr(nm, "Chicken") || strstr(nm, "Cow"))
+        return OSK_STAT_KILL_ANIMAL;
+    if (strstr(nm, "Spider") || strstr(nm, "Troll") || strstr(nm, "Giant") || strstr(nm, "Falmer") || strstr(nm, "Chaurus") ||
+        strstr(nm, "Spriggan") || strstr(nm, "Hagraven") || strstr(nm, "Wisp") || strstr(nm, "Ice Wraith"))
+        return OSK_STAT_KILL_CREATURE;
+    OskRecNpc n;
+    if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, npc_id, &n, sizeof n)) {
+        OskCgRaceStats rs;
+        if (osk_chargen_race_stats(n.race, &rs)) return OSK_STAT_KILL_PERSON;
+        /* Non-playable race fallback */
+        return OSK_STAT_KILL_CREATURE;
+    }
+    return OSK_STAT_KILL_PERSON;
 }
 
 static u8 cb_armor_foot_weight(void) {
@@ -2657,34 +2976,66 @@ static void cb_apply_skills(void) {
     osk_inv_equip_stats(&es);
     const OskCgLook *look = osk_app_player_look();
     const u32 race_form = look && look->race ? look->race : CB_FORM_NORD_RACE;
+    OskCgRaceStats rs;
+    const int have_rs = osk_chargen_race_stats(race_form, &rs);
     const int is_unarmed = CB.weapon_skill_av < 0 || CB.weapon_anim == 0;
     CB.pc.weapon.unarmed = (u8)is_unarmed;
     CB.pc.weapon.skill = is_unarmed ? 0.f : app_skill_value(CB.weapon_skill_av);
-    /* Raw Block skill + Shield Wall perk multiplier (no pre-clamp to 100 before formula). */
+    if (CB.pc.dual_wield && CB.offhand_skill_av >= 0) {
+        CB.pc.offhand_weapon.unarmed = 0;
+        CB.pc.offhand_weapon.skill = app_skill_value(CB.offhand_skill_av);
+    }
+    world_sys_ensure();
+    OskBlessingBonuses bbon;
+    const int in_sun = !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f;
+    osk_blessings_compute(&s_bless, in_sun, &bbon);
+    /* Raw Block skill + Shield Wall perk multiplier + Fortify Block blessings/shrines (no pre-clamp to 100). */
     CB.pc.def.block_skill = app_skill_value(OSK_AV_BLOCK);
-    CB.pc.def.shield_wall_mult = osk_perk_block_mult(cb_has_perk, NULL);
+    CB.pc.def.shield_wall_mult = osk_perk_block_mult(cb_has_perk, NULL) * (1.f + bbon.block_pct * 0.01f);
     CB.pc.def.deflect_arrows = (u8)osk_app_has_perk(OSK_PERK_DEFLECT_ARROWS);
     CB.pc.def.elem_protection = (u8)osk_app_has_perk(OSK_PERK_ELEM_PROTECT);
     CB.pc.def.shield_base_ar = 0.f;
-    if (es.shield && CB.armo.ok) {
-        OskRecArmo sa;
-        if (osk_rec_lookup_row(&CB.armo, osk_item_base(es.shield), &sa, sizeof sa)) CB.pc.def.shield_base_ar = sa.armor_rating;
+    if (es.shield) {
+        OskItemInfo sit;
+        if (osk_items_get(es.shield, &sit) && sit.armor_rating > 0.f) CB.pc.def.shield_base_ar = sit.armor_rating;
+        else if (CB.armo.ok) {
+            OskRecArmo sa;
+            if (osk_rec_lookup_row(&CB.armo, osk_item_base(es.shield), &sa, sizeof sa)) CB.pc.def.shield_base_ar = sa.armor_rating;
+        }
     }
     CB.pc.def.weapon_base_dmg = es.weapon ? es.weapon_damage : 0.f;
-    /* Per-piece Heavy/Light armor scaling via osk_combat_calc_armor() + active Flesh/Fortify magic & enchantments. */
-    OskArmorPiece pcs[OSK_INV_WORN_MAX];
+    /* Per-piece Heavy/Light armor scaling via osk_combat_calc_armor() using TEMPERED item AR + equipped shield + set_tag. */
+    OskArmorPiece pcs[OSK_INV_WORN_MAX + 1];
     u32 pn = 0;
     f32 worn_weight = 0.f;
-    for (u32 i = 0; i < es.worn_count && i < OSK_INV_WORN_MAX && CB.armo.ok; i++) {
+    for (u32 i = 0; i < es.worn_count && i < OSK_INV_WORN_MAX; i++) {
+        OskItemInfo it;
+        const int have_it = osk_items_get(es.worn[i], &it);
         OskRecArmo a;
-        if (!osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a) || a.armor_rating <= 0.f) continue;
-        pcs[pn].base_ar = a.armor_rating;
-        pcs[pn].is_heavy = (u8)(a.armor_type == 1);
-        pcs[pn].is_shield = (u8)((a.biped_flags & (1u << 9)) != 0);
-        pcs[pn].is_gauntlet = (u8)((a.biped_flags & (1u << 3)) != 0);
-        pcs[pn].set_tag = 0;
+        const int have_a = CB.armo.ok && osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a);
+        const f32 ar = (have_it && it.armor_rating > 0.f) ? it.armor_rating : (have_a ? a.armor_rating : 0.f);
+        if (ar <= 0.f) continue;
+        pcs[pn].base_ar = ar;
+        pcs[pn].is_heavy = (u8)(have_a ? (a.armor_type == 1) : (have_it && it.armor_type == 1));
+        pcs[pn].is_shield = (u8)((have_a ? a.biped_flags : (have_it ? it.biped : 0u)) & (1u << 9) ? 1 : 0);
+        pcs[pn].is_gauntlet = (u8)((have_a ? a.biped_flags : (have_it ? it.biped : 0u)) & (1u << 3) ? 1 : 0);
+        pcs[pn].set_tag = cb_armor_set_tag(have_it ? &it : NULL, osk_item_base(es.worn[i]));
         pn++;
-        worn_weight += a.item.weight;
+        worn_weight += have_it ? it.weight : (have_a ? a.item.weight : 0.f);
+    }
+    /* es.worn[] excludes shields (inventory.c:477): include equipped shield in pcs[] so it scales into armor_rating! */
+    if (es.shield && CB.pc.def.shield_base_ar > 0.f && pn < OSK_INV_WORN_MAX + 1) {
+        OskItemInfo sit;
+        const int have_it = osk_items_get(es.shield, &sit);
+        OskRecArmo sa;
+        const int have_a = CB.armo.ok && osk_rec_lookup_row(&CB.armo, osk_item_base(es.shield), &sa, sizeof sa);
+        pcs[pn].base_ar = CB.pc.def.shield_base_ar;
+        pcs[pn].is_heavy = (u8)(have_a ? (sa.armor_type == 1) : (have_it && sit.armor_type == 1));
+        pcs[pn].is_shield = 1;
+        pcs[pn].is_gauntlet = 0;
+        pcs[pn].set_tag = cb_armor_set_tag(have_it ? &sit : NULL, osk_item_base(es.shield));
+        pn++;
+        worn_weight += have_it ? sit.weight : (have_a ? sa.item.weight : 0.f);
     }
     OskArmorCalcIn aci;
     memset(&aci, 0, sizeof aci);
@@ -2701,26 +3052,38 @@ static void cb_apply_skills(void) {
     aci.deft_movement = (u8)osk_app_has_perk(OSK_PERK_DEFT_MOVEMENT);
     OskArmorCalcOut aco;
     osk_combat_calc_armor(pcs, pn, &aci, &aco);
-    world_sys_ensure();
-    OskBlessingBonuses bbon;
-    const int in_sun = !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f;
-    osk_blessings_compute(&s_bless, in_sun, &bbon);
     CB.pc.def.armor_rating = (pn ? aco.total_ar : CB.raw_armor_rating) + eb.av_mod[39] + app_magic_av_bonus(0, 39) + bbon.armor_rating_bonus;
     CB.pc.def.stagger_resist = aco.stagger_resist;
     CB.pc.def.reflect_chance = aco.reflect_chance;
     CB.pc.def.dodge_chance = aco.dodge_chance;
-    /* Resistances from enchantments + potions + Flesh/Resist spells + Blessings/Stones + Magic Resistance perk. */
-    CB.pc.def.magic_resist = eb.av_mod[40] + app_magic_av_bonus(0, 40) + bbon.magic_resist_pct + osk_perk_magic_resist_bonus(cb_has_perk, NULL);
+    /* Resistances from enchantments + potions + Flesh/Resist spells + racial abilities + Blessings/Stones + Magic Resistance perk.
+     * Skyrim AV indices: 41=FireResist, 42=ElectricResist, 43=FrostResist, 44=MagicResist (40 is PoisonResist!). */
+    CB.pc.def.magic_resist = eb.av_mod[44] + app_magic_av_bonus(0, 44) + bbon.magic_resist_pct + osk_perk_magic_resist_bonus(cb_has_perk, NULL);
     CB.pc.def.fire_resist = eb.av_mod[41] + app_magic_av_bonus(0, 41) + bbon.fire_resist_pct;
     CB.pc.def.shock_resist = eb.av_mod[42] + app_magic_av_bonus(0, 42) + bbon.shock_resist_pct;
     CB.pc.def.frost_resist = eb.av_mod[43] + app_magic_av_bonus(0, 43) + bbon.frost_resist_pct;
-    /* Unarmed: racial base + Fists of Steel + Fortify Unarmed (decoupled from One-Handed). */
+    /* Blessing & racial vital max bonuses (Health / Magicka / Stamina) applied via tracked delta. */
+    const f32 want_vital[3] = {
+        bbon.health_bonus + eb.av_mod[24],
+        bbon.magicka_bonus + eb.av_mod[25] + (have_rs ? rs.magicka_bonus : 0.f),
+        bbon.stamina_bonus + eb.av_mod[26],
+    };
+    for (int k = 0; k < 3; k++) {
+        const f32 dv = want_vital[k] - CB.applied_vital_bonus[k];
+        if (fabsf(dv) > 1e-3f) {
+            CB.pc.av.base[k] = fmaxf(1.f, CB.pc.av.base[k] + dv);
+            if (dv > 0.f) CB.pc.av.cur[k] = fminf(CB.pc.av.base[k], CB.pc.av.cur[k] + dv);
+            else if (CB.pc.av.cur[k] > CB.pc.av.base[k]) CB.pc.av.cur[k] = CB.pc.av.base[k];
+            CB.applied_vital_bonus[k] = want_vital[k];
+        }
+    }
+    /* Unarmed: exact Skyrim.esm racial base (Khajiit 22, Argonian 10, others 4) + Fists of Steel + Fortify Unarmed. */
     if (is_unarmed) {
         const f32 base_unarmed = osk_combat_race_unarmed_base(race_form);
         CB.pc.weapon.weapon_damage = osk_combat_unarmed_damage(base_unarmed, aco.heavy_gauntlet_base_ar,
                                                                osk_app_has_perk(OSK_PERK_FISTS_OF_STEEL), eb.av_mod[35]);
     }
-    /* Bow/Bash/Fall/Movement perks. */
+    /* Bow/Bash/Fall/Movement/Stance/Dual-wield perks. */
     CB.pc.perk_eagle_eye = (u8)osk_app_has_perk(OSK_PERK_EAGLE_EYE);
     CB.pc.perk_steady_hand = (u8)(osk_app_has_perk(OSK_PERK_STEADY_HAND_2) ? 2 : osk_app_has_perk(OSK_PERK_STEADY_HAND_1) ? 1 : 0);
     CB.pc.perk_quick_shot = (u8)osk_app_has_perk(OSK_PERK_QUICK_SHOT);
@@ -2732,18 +3095,25 @@ static void cb_apply_skills(void) {
     CB.pc.perk_disarming_bash = (u8)osk_app_has_perk(OSK_PERK_DISARM_BASH);
     CB.pc.perk_shield_charge = (u8)osk_app_has_perk(OSK_PERK_SHIELD_CHARGE);
     CB.pc.perk_cushioned = (u8)osk_app_has_perk(OSK_PERK_CUSHIONED);
-    CB.pc.wearing_heavy_armor = (u8)(CB.armor_skill_av == OSK_AV_HEAVY_ARMOR && pn >= 4);
+    CB.pc.perk_power_stance = (u8)((CB.weapon_skill_av == OSK_AV_ONE_HANDED && osk_app_has_perk(OSK_PERK_FIGHTING_STANCE)) ||
+                                   (CB.weapon_skill_av == OSK_AV_TWO_HANDED && osk_app_has_perk(OSK_PERK_CHAMP_STANCE)));
+    CB.pc.perk_dual_flurry = (u8)(osk_app_has_perk(OSK_PERK_DUAL_FLURRY_2) ? 2 : osk_app_has_perk(OSK_PERK_DUAL_FLURRY_1) ? 1 : 0);
+    CB.pc.perk_dual_savagery = (u8)osk_app_has_perk(OSK_PERK_DUAL_SAVAGERY);
+    CB.pc.wearing_heavy_armor = aco.full_heavy;
     A.player.perk_block_runner = (u8)osk_app_has_perk(OSK_PERK_BLOCK_RUNNER);
     A.player.perk_conditioning = (u8)(osk_app_has_perk(OSK_PERK_CONDITIONING) || osk_app_has_perk(OSK_PERK_UNHINDERED) || bbon.weightless_equipped_armor);
     A.player.armor_weight = worn_weight;
-    A.player.waterbreathing = (u8)(eb.waterbreathing || app_magic_av_bonus(0, 62) > 0.f);
-    /* Regen perks + enchantment/potion/blessing regen multipliers. */
-    const int aav = CB.armor_skill_av >= 0 ? CB.armor_skill_av : OSK_AV_HEAVY_ARMOR;
+    /* AV 57 = WaterBreathing (was wrongly 62 = JumpingBonus); also honor Argonian passive waterbreathing. */
+    A.player.waterbreathing = (u8)(eb.waterbreathing || app_magic_av_bonus(0, 57) > 0.f || (have_rs && rs.water_breathing));
+    /* Regen perks + enchantment/potion/blessing regen multipliers. Wind Walker requires full Light Armor (4 non-shield pieces). */
     CB.pc.av.rate[0] = fmaxf(0.f, (CB.base_regen[0] > 0.f ? CB.base_regen[0] : CB.pc.av.rate[0]) * (1.f + (eb.regen_mult_pct[0] + bbon.health_regen_pct) * 0.01f));
     CB.pc.av.rate[1] = fmaxf(0.f, (CB.base_regen[1] > 0.f ? CB.base_regen[1] : 3.f) * osk_perk_magicka_regen_mult(cb_has_perk, NULL) *
                        (1.f + (eb.regen_mult_pct[1] + bbon.magicka_regen_pct) * 0.01f));
-    const f32 ww = (aav == OSK_AV_LIGHT_ARMOR && CB.pc.def.armor_pieces >= 4 && osk_app_has_perk(OSK_PERK_WIND_WALKER)) ? 1.5f : 1.f;
+    const f32 ww = (aco.full_light && osk_app_has_perk(OSK_PERK_WIND_WALKER)) ? 1.5f : 1.f;
     CB.pc.av.rate[2] = fmaxf(0.f, (CB.base_regen[2] > 0.f ? CB.base_regen[2] : 5.f) * ww * (1.f + (eb.regen_mult_pct[2] + bbon.stamina_regen_pct) * 0.01f));
+    /* Forward blessing penalties/bonuses to Lockpicking, Barter, Pickpocket, and Inventory UI. */
+    osk_ui_lock_set_penalty(bbon.lockpick_penalty_pct);
+    osk_ui_set_blessing_mods(bbon.barter_bonus_pct, bbon.pickpocket_penalty_pct, bbon.carry_weight_bonus, bbon.weightless_equipped_armor);
     osk_loot_set_level(sk->level);
 }
 
@@ -3413,9 +3783,43 @@ static void cb_npc_hit_player(void *user, u32 ref) {
 }
 static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     OskHitResult r = osk_pcombat_take_hit(&CB.pc, &c->attack, p, &A.player, &CB.gmst);
+    if (r.reflected && r.reflect_damage > 0.f && !(c->flags & OSK_CBT_F_DEAD)) {
+        c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
+        if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f;
+    }
     cb_blow_sound(c->ref_id, 0x14u, r.blocked > 0.f, A.player.pos, 128.f);
     if (r.damage > 0.f && A.camera.mode != OSK_CAMERA_FIRST) fxe_blood(A.player.pos, 128.f, 24.f, p, 0x14u); /* seen from behind */
     if (r.damage > 0.f && !CB.by_arrow) osk_actors_weapon_blood(c->ref_id); /* issue #4: the blade that cut the player */
+    /* Disease contraction on melee hit from creatures/vampires (Skyrim LE 10% base chance gated by disease resist). */
+    if (r.damage > 0.f && !CB.by_arrow && !CB.pc.dead) {
+        const int cap_i = cb_cap(c->ref_id);
+        if (cap_i >= 0) {
+            char nm[64] = {0};
+            osk_items_npc_name(CB.caps[cap_i].id, nm, sizeof nm);
+            OskDisease dis = OSK_DISEASE_COUNT;
+            if (strstr(nm, "Vampire")) dis = OSK_DISEASE_SANGUINARE_VAMPIRIS;
+            else if (strstr(nm, "Skeever") || strstr(nm, "Slaughterfish")) dis = OSK_DISEASE_ATAXIA;
+            else if (strstr(nm, "Wolf") || strstr(nm, "Bear") || strstr(nm, "Horker")) dis = OSK_DISEASE_ROCKJOINT;
+            else if (strstr(nm, "Sabre")) dis = OSK_DISEASE_WITBANE;
+            else if (strstr(nm, "Spider") || strstr(nm, "Chaurus")) dis = OSK_DISEASE_RATTLES;
+            else if (strstr(nm, "Hag") || strstr(nm, "Troll")) dis = OSK_DISEASE_BRAIN_ROT;
+            if (dis != OSK_DISEASE_COUNT && (app_prng_next() % 10u) == 0u) {
+                OskInvEnchBonuses eb;
+                osk_inv_total_bonuses(&eb);
+                OskBlessingBonuses bbon;
+                osk_blessings_compute(&s_bless, 0, &bbon);
+                const f32 dres = eb.av_mod[38] + app_magic_av_bonus(0, 38) + bbon.disease_resist_pct;
+                const f32 roll01 = (f32)(app_prng_next() % 1000u) * 0.001f;
+                if (osk_blessings_contract_disease(&s_bless, dis, dres, roll01)) {
+                    const OskDiseaseInfo *di = osk_blessings_disease_info(dis);
+                    char msg[96];
+                    snprintf(msg, sizeof msg, "You have contracted %s!", di ? di->name : "a disease");
+                    osk_ui_notice(msg);
+                    cb_apply_skills();
+                }
+            }
+        }
+    }
     /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
      * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
     if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
@@ -3452,7 +3856,14 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
         h.kind = OSK_HIT_FIRE;
         int wb = 0;
         f32 mp_rest = 0.f;
-        h.weapon_damage = app_magic_ward_absorb(h.weapon_damage, &wb, &mp_rest);
+        h.weapon_damage = app_magic_ward_absorb_dir(h.weapon_damage, dir, &wb, &mp_rest);
+        if (wb) {
+            CB.pc.action = OSK_BODY_ACT_STAGGER;
+            CB.pc.action_t = 0.f;
+            CB.pc.action_len = 0.7f;
+            CB.pc.attack_queued = 0;
+            h.stagger = 1.2f;
+        }
         if (mp_rest > 0.f) CB.pc.av.cur[1] = fminf(CB.pc.av.base[1], CB.pc.av.cur[1] + mp_rest);
         OskHitResult r = osk_pcombat_take_hit(&CB.pc, &h, pos, &A.player, &CB.gmst);
         if ((CB.breath_hits++ % 4u) == 0)
@@ -3528,22 +3939,45 @@ static f32 cb_sneak_mult(void) {
                                          osk_app_has_perk(OSK_PERK_DEADLY_AIM), osk_app_has_perk(OSK_PERK_ASSASSIN_BLADE));
 }
 /* A blow of the player's (or an arrow) lands on the one of that capsule. Returns 1 if it did. */
+#define CB_PERK_PARALYZING_STRIKE 0x0003AF84u
+#define CB_PERK_WARMASTER         0x0003AFA7u
 static int cb_player_strikes(u32 i, OskHit h, int power) {
     OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
     if (!c || (c->flags & OSK_CBT_F_DEAD)) return 0;
+    const int was_hostile = (c->flags & OSK_CBT_F_HOSTILE) != 0;
     h.power = (u8)power;
     const f32 base_xp_dmg = h.weapon_damage; /* pre-difficulty / pre-perk base damage for Skyrim LE XP */
-    const int wav = CB.by_arrow ? OSK_AV_MARKSMAN : (CB.weapon_skill_av >= 0 ? CB.weapon_skill_av : OSK_AV_ONE_HANDED);
+    const int offhand = !CB.by_arrow && CB.pc.offhand_swing && CB.offhand_form;
+    const int w_skill_av = offhand ? CB.offhand_skill_av : CB.weapon_skill_av;
+    /* Unarmed must NEVER fall back to OSK_AV_ONE_HANDED (prevents Armsman perks from multiplying unarmed). */
+    const int wav = CB.by_arrow ? OSK_AV_MARKSMAN : (h.unarmed ? -1 : w_skill_av);
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
+    OskBlessingBonuses bbon;
+    osk_blessings_compute(&s_bless, 0, &bbon);
     const f32 ench_dmg_pct = wav == OSK_AV_ONE_HANDED ? eb.weapon_dmg_pct[0] :
                              wav == OSK_AV_TWO_HANDED ? eb.weapon_dmg_pct[1] :
                              wav == OSK_AV_MARKSMAN ? eb.weapon_dmg_pct[2] : 0.f;
     if (!h.unarmed) h.weapon_damage *= (1.f + ench_dmg_pct * 0.01f);
-    h.weapon_damage *= osk_difficulty_dealt * osk_perk_weapon_damage_mult(cb_has_perk, NULL, wav);
-    if (power) {
-        if (wav == OSK_AV_ONE_HANDED && osk_app_has_perk(OSK_PERK_SAVAGE_STRIKE)) h.weapon_damage *= 1.25f;
-        else if (wav == OSK_AV_TWO_HANDED && osk_app_has_perk(OSK_PERK_DEV_BLOW)) h.weapon_damage *= 1.25f;
+    if (!CB.by_arrow && bbon.melee_damage_pct != 0.f) h.weapon_damage *= fmaxf(0.1f, 1.f + bbon.melee_damage_pct * 0.01f);
+    const f32 perk_mult = wav >= 0 ? osk_perk_weapon_damage_mult(cb_has_perk, NULL, wav) : 1.f;
+    h.weapon_damage *= osk_difficulty_dealt * perk_mult;
+    int bonus_paralyze = 0;
+    if (power && !CB.by_arrow) {
+        if (CB.pc.power_dir == OSK_PATK_STANDING) {
+            if (wav == OSK_AV_ONE_HANDED && osk_app_has_perk(OSK_PERK_SAVAGE_STRIKE)) h.weapon_damage *= 1.25f;
+            else if (wav == OSK_AV_TWO_HANDED && osk_app_has_perk(OSK_PERK_DEV_BLOW)) h.weapon_damage *= 1.25f;
+        }
+        if (CB.pc.power_dir == OSK_PATK_SPRINT && wav == OSK_AV_ONE_HANDED && osk_app_has_perk(OSK_PERK_CRIT_CHARGE)) {
+            h.crit_chance = 1.0f;
+            h.crit_mult = 2.0f;
+        }
+        if (CB.pc.dual_power && CB.pc.perk_dual_savagery) h.weapon_damage *= 1.50f;
+        if (CB.pc.power_dir == OSK_PATK_BACKWARD) {
+            if ((wav == OSK_AV_ONE_HANDED && osk_app_has_perk(CB_PERK_PARALYZING_STRIKE)) ||
+                (wav == OSK_AV_TWO_HANDED && osk_app_has_perk(CB_PERK_WARMASTER)))
+                bonus_paralyze = ((app_prng_next() % 4u) == 0u);
+        }
     }
     /* Skyrim LE: hitting while sneaking & [HIDDEN] (detection < 0.4) is a sneak attack even if target has IN_COMBAT */
     const int sneak_attack = osk_stealth_can_sneak_attack(A.player.sneaking, CB.detection);
@@ -3554,22 +3988,50 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     osk_actors_incoming_attack(c->ref_id, 0x14u, A.player.pos);
     d.blocking = (u8)osk_actors_is_blocking(c->ref_id);
     OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
-    /* Weapon enchantment & active poison trigger on strike. */
-    if (CB.weapon_form && r.damage >= 0.f) {
+    if (r.reflected && r.reflect_damage > 0.f && !CB.pc.dead) {
+        CB.pc.av.cur[0] = fmaxf(0.f, CB.pc.av.cur[0] - r.reflect_damage);
+        if (CB.pc.av.cur[0] <= 0.f) CB.pc.dead = 1;
+    }
+    if (r.disarmed) {
+        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+        osk_ui_notice("Target disarmed!");
+    }
+    if (!r.dodged && !r.reflected && h.bleed_dps > 0.f && r.damage > 0.f)
+        osk_combatant_apply_bleed(c, h.bleed_dps, 6.f);
+    if (!r.dodged && !r.reflected && bonus_paralyze) {
+        c->paralyze_t = fmaxf(c->paralyze_t, 3.f);
+        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+    }
+    /* Weapon enchantment & active poison trigger ONLY when hit actually connected (not dodged or reflected),
+     * respecting target elemental/magic resistances and player difficulty dealt multiplier. */
+    const u32 active_wform = offhand ? CB.offhand_form : CB.weapon_form;
+    if (active_wform && !r.dodged && !r.reflected && (r.damage > 0.f || r.raw > 0.f)) {
         OskWeaponStrikeResult sr;
-        if (osk_inv_weapon_strike(CB.weapon_form, &sr)) {
-            const f32 extra = sr.health_dmg + sr.fire_dmg + sr.frost_dmg + sr.shock_dmg;
+        if (osk_inv_weapon_strike(active_wform, &sr)) {
+            const f32 m_mult = 1.f - fminf(85.f, c->def.magic_resist) * 0.01f;
+            const f32 f_mult = (1.f - fminf(85.f, c->def.fire_resist) * 0.01f) * m_mult;
+            const f32 fr_mult = (1.f - fminf(85.f, c->def.frost_resist) * 0.01f) * m_mult;
+            const f32 s_mult = (1.f - fminf(85.f, c->def.shock_resist) * 0.01f) * m_mult;
+            const f32 extra = (sr.health_dmg * m_mult + sr.fire_dmg * f_mult + sr.frost_dmg * fr_mult + sr.shock_dmg * s_mult) * osk_difficulty_dealt;
             if (extra > 0.f) {
                 c->av.cur[0] -= extra;
                 r.damage += extra;
                 if (c->av.cur[0] <= 0.f) { c->av.cur[0] = 0.f; r.killed = 1; }
             }
-            if (sr.magicka_dmg > 0.f) c->av.cur[1] = fmaxf(0.f, c->av.cur[1] - sr.magicka_dmg);
-            if (sr.stamina_dmg > 0.f) c->av.cur[2] = fmaxf(0.f, c->av.cur[2] - sr.stamina_dmg);
+            if (sr.magicka_dmg > 0.f) c->av.cur[1] = fmaxf(0.f, c->av.cur[1] - sr.magicka_dmg * m_mult * osk_difficulty_dealt);
+            if (sr.stamina_dmg > 0.f) c->av.cur[2] = fmaxf(0.f, c->av.cur[2] - sr.stamina_dmg * fr_mult * osk_difficulty_dealt);
             if (sr.absorb_health > 0.f) CB.pc.av.cur[0] = fminf(CB.pc.av.base[0], CB.pc.av.cur[0] + sr.absorb_health);
             if (sr.absorb_magicka > 0.f) CB.pc.av.cur[1] = fminf(CB.pc.av.base[1], CB.pc.av.cur[1] + sr.absorb_magicka);
             if (sr.absorb_stamina > 0.f) CB.pc.av.cur[2] = fminf(CB.pc.av.base[2], CB.pc.av.cur[2] + sr.absorb_stamina);
-            if (sr.paralyze_s > 0.f) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+            if (sr.soul_trap_s > 0.f) app_magic_mark_soul_trap(c->ref_id, sr.soul_trap_s);
+            if (sr.paralyze_s > 0.f) {
+                c->paralyze_t = fmaxf(c->paralyze_t, sr.paralyze_s);
+                osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+            }
+            if (sr.fear_level > 0.f || sr.turn_undead_level > 0.f) {
+                c->flags &= ~(u32)OSK_CBT_F_IN_COMBAT;
+                osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+            }
         }
     }
     if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
@@ -3585,12 +4047,19 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     /* issue #4: a melee weapon (WEAP animation types 1-6) that cut flesh comes away bloody */
     if (r.damage > 0.f && !CB.by_arrow && CB.weapon_anim >= 1 && CB.weapon_anim <= 6 && fxe_blood_model(c->ref_id)) osk_body_weapon_blood();
     c->hits_taken++;
-    if (!cb_forgives(c)) cb_angers(c); /* attacked: fights back */
+    const int forgives = cb_forgives(c);
+    if (!forgives) cb_angers(c); /* attacked: fights back */
+    /* Crime reporting: assaulting or murdering a non-hostile person in view of witnesses. */
+    if (!was_hostile && !forgives && app_classify_kill(CB.caps[i].id, CB.cap_dragon[i]) == OSK_STAT_KILL_PERSON) {
+        const OskHold hold = app_current_hold();
+        const OskCrimeKind ct = r.killed ? OSK_CRIME_MURDER : OSK_CRIME_ASSAULT;
+        app_crime_report_witnessed(hold, ct, 0, r.killed ? 0u : c->ref_id);
+    }
     c->last_hit_t = 0.f;
     quest_on_hit(c->ref_id); /* T-QUEST: OnHit on the ref and its alias scripts */
-    if (CB.weapon_skill_av >= 0) app_skills_use(wav, base_xp_dmg); /* T-SKILLS: pre-difficulty base damage */
+    if (wav >= 0) app_skills_use(wav, base_xp_dmg); /* T-SKILLS: pre-difficulty base damage */
     if (sneak_attack) {
-        app_skills_action(OSK_SKA_SNEAK_ATTACK, 0.f);
+        app_skills_action(CB.by_arrow ? OSK_SKA_SNEAK_ATTACK_RANGED : OSK_SKA_SNEAK_ATTACK, 0.f);
         char m[64];
         snprintf(m, sizeof m, "Sneak attack for %.1fx damage!", (double)cb_sneak_mult());
         osk_hud_message(&CB.hud, m);
@@ -3602,10 +4071,11 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
         osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
         CB.kills++;
-        osk_stat_record_kill(CB.cap_dragon[i] ? OSK_STAT_KILL_CREATURE : OSK_STAT_KILL_PERSON);
-        if (app_magic_consume_soul_trap(c->ref_id)) {
-            osk_stat_add("Souls Trapped", 1);
-            osk_ui_notice("Soul captured!");
+        osk_stat_record_kill(app_classify_kill(CB.caps[i].id, CB.cap_dragon[i]));
+        app_magic_try_capture_soul(c->ref_id, CB.caps[i].id);
+        if (s_bless.beast_form_active) {
+            osk_blessings_beast_form_feed(&s_bless);
+            CB.pc.av.cur[0] = fminf(CB.pc.av.base[0], CB.pc.av.cur[0] + 50.f);
         }
         {
             char wmsg[96];
@@ -3640,7 +4110,7 @@ static u32 cb_aimed_at(const u8 *hit) {
 }
 static void cb_apply_hits(const u8 *hit, int power) {
     u32 n = 0;
-    const int sweeps = power && (CB.weapon_anim == 5 || CB.weapon_anim == 6) && osk_app_has_perk(CB_PERK_SWEEP);
+    const int sweeps = power && CB.pc.power_dir == OSK_PATK_SIDEWAYS && (CB.weapon_anim == 5 || CB.weapon_anim == 6) && osk_app_has_perk(CB_PERK_SWEEP);
     const u32 one = cb_aimed_at(hit);
     for (u32 i = 0; i < CB.cap_n; i++) {
         if (!hit[i] || (!sweeps && (i != one || CB.swing_n))) continue;
@@ -3651,7 +4121,20 @@ static void cb_apply_hits(const u8 *hit, int power) {
         for (u32 k = 0; k < CB.swing_n; k++) dup |= CB.swing_ref[k] == ref;
         if (dup) continue;
         if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = ref;
-        n += (u32)cb_player_strikes(i, CB.pc.weapon, power);
+        if (CB.pc.dual_power && CB.pc.dual_wield && CB.offhand_form) {
+            /* Dual-wield power attack strikes with both main-hand and offhand weapons. */
+            const u8 prev_off = CB.pc.offhand_swing;
+            CB.pc.offhand_swing = 0;
+            n += (u32)cb_player_strikes(i, CB.pc.weapon, power);
+            if (!(c->flags & OSK_CBT_F_DEAD)) {
+                CB.pc.offhand_swing = 1;
+                n += (u32)cb_player_strikes(i, CB.pc.offhand_weapon, power);
+            }
+            CB.pc.offhand_swing = prev_off;
+        } else {
+            const OskHit strike_hit = (CB.pc.offhand_swing && CB.pc.dual_wield && CB.offhand_form) ? CB.pc.offhand_weapon : CB.pc.weapon;
+            n += (u32)cb_player_strikes(i, strike_hit, power);
+        }
     }
     if (n) osk_pcombat_swing_done(&CB.pc, n);
 }
@@ -4077,6 +4560,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     OskBodyFrame bf;
     /* M1 magic pre-body pass: advance cast state machine & update osk_body_set_magic_state BEFORE osk_body_update so
      * spell hands respond on frame 0 with zero 1-frame lag! */
+    world_sys_ensure();
+    OskBlessingBonuses frame_bbon;
+    {
+        const int in_sun = !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f;
+        osk_blessings_compute(&s_bless, in_sun, &frame_bbon);
+    }
     AppMagicFrame mf;
     {
         f32 up[3];
@@ -4084,6 +4573,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         osk_inv_total_bonuses(&eb);
         u32 cd = 0, cp = 0;
         osk_inv_consume_cures(&cd, &cp);
+        if (cd > 0 && osk_blessings_cure_diseases(&s_bless) > 0) {
+            osk_ui_notice("All diseases cured.");
+            cb_apply_skills();
+            osk_blessings_compute(&s_bless, !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f, &frame_bbon);
+        }
+        app_magic_set_frame_mods(CB.pc.in_combat, frame_bbon.shout_cooldown_mult, frame_bbon.restoration_mag_pct, frame_bbon.illusion_mag_pct);
         memset(&mf, 0, sizeof mf);
         mf.dt = frozen ? 0.f : dt;
         mf.controllable = !frozen && !free_cam && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
@@ -4091,7 +4586,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         mf.dead = CB.pc.dead;
         mf.swimming = A.player.swimming;
         mf.unarmored = CB.pc.def.armor_pieces == 0;
-        mf.absorb_chance = eb.av_mod[59] + (osk_app_has_perk(OSK_PERK_ATRONACH) ? 30.f : 0.f);
+        mf.absorb_chance = eb.av_mod[59] + frame_bbon.spell_absorb_pct + (osk_app_has_perk(OSK_PERK_ATRONACH) ? 30.f : 0.f);
         memcpy(mf.school_cost_pct, eb.school_cost_pct, sizeof mf.school_cost_pct);
         mf.fade = DR.fade;
         memcpy(mf.feet, A.player.pos, sizeof mf.feet);
@@ -4188,11 +4683,17 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (CB.cap_n && !free_cam && (CB.frame % 3u) == 0) cb_find_foe((CB.frame / 3u) % CB.cap_n);
     /* hostile NPCs: chase + attack back while the player is alive and near */
     u32 nm = 0;
+    u32 engaged_count = 0;
     for (u32 i = 0; i < CB.cap_n; i++) {
         OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
         if (!c) continue;
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
         int alive = !(c->flags & OSK_CBT_F_DEAD);
+        if (alive && osk_combatant_paralyzed(c)) {
+            if (c->target) { osk_actors_set_combat_target(c->ref_id, NULL, 0.f); c->target = 0; }
+            if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++;
+            continue;
+        }
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && (osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id)))
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
         if (alive && !(c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
@@ -4213,6 +4714,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && spotted &&
                      (d < eng || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < keep));
         if (engage) {
+            engaged_count++;
             if (!(c->flags & OSK_CBT_F_IN_COMBAT)) {
                 quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
                 OSK_LOGI("combat: %08x reach %.0f radius %.0f dist %.0f dmg %.1f hp %.0f", (unsigned)c->ref_id, (double)c->reach,
@@ -4259,6 +4761,35 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && nm < OSK_HUD_MAX_MARKERS && d > 1.f)
             CB.markers[nm].bearing = atan2f(dx, dy), CB.markers[nm++].kind = OSK_HUD_MARK_ENEMY;
     }
+    CB.pc.hostiles_engaged = engaged_count;
+    /* Crime: weapon-sheathe yield and periodic nearby guard arrest check. */
+    if (CB.guard_cd > 0.f) CB.guard_cd = fmaxf(0.f, CB.guard_cd - dt);
+    if (!frozen && !free_cam && !CB.pc.dead && !osk_dialogue_active() && !osk_ui_active()) {
+        const OskHold hold = app_current_hold();
+        const u32 bounty = s_crime.holds[hold].bounty;
+        if (CB.was_drawn && !CB.pc.weapon_drawn && bounty > 0) {
+            if (osk_crime_yield(&s_crime, hold)) {
+                app_crime_calm_guards();
+                app_crime_show_arrest(hold);
+            } else {
+                osk_ui_notice("The guards refuse your yield!");
+            }
+        } else if (bounty > 0 && CB.guard_cd <= 0.f && (CB.frame % 30u) == 0u) {
+            for (u32 i = 0; i < CB.cap_n; i++) {
+                OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+                if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+                const f32 gdx = CB.caps[i].feet[0] - A.player.pos[0], gdy = CB.caps[i].feet[1] - A.player.pos[1];
+                if (gdx * gdx + gdy * gdy > 380.f * 380.f) continue;
+                char nm_buf[48] = {0};
+                osk_items_npc_name(CB.caps[i].id, nm_buf, sizeof nm_buf);
+                if (!strstr(nm_buf, "Guard") && !strstr(nm_buf, "Soldier")) continue;
+                const OskGuardReaction ga = osk_crime_guard_check(&s_crime, hold);
+                if (ga == OSK_GUARD_ARREST) { app_crime_show_arrest(hold); break; }
+                if (ga == OSK_GUARD_ATTACK) { cb_angers(c); CB.guard_cd = 10.f; break; }
+            }
+        }
+    }
+    CB.was_drawn = CB.pc.weapon_drawn;
     nm += quest_markers(CB.markers + nm, OSK_HUD_MAX_MARKERS - nm); /* Q3: quest objective targets */
     const f32 *mark = osk_ui_map_mark();
     if (mark && !DR.interior && nm < OSK_HUD_MAX_MARKERS)
@@ -4322,7 +4853,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         si.in_combat = CB.pc.in_combat;
         f32 hr = A.env_ok ? (f32)A.env.hour : 12.f; /* daylight: ramps 5-7 h and 18-20 h */
         si.daylight = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
-        si.sneak_skill = app_skill_value(OSK_AV_SNEAK); /* T-SKILLS */
+        si.sneak_skill = app_skill_value(OSK_AV_SNEAK) + frame_bbon.sneak_bonus_pct; /* T-SKILLS + Blessings */
         f32 target = osk_stealth_detection(&si, ob, no) * osk_perk_stealth_detect_mult(cb_has_perk, NULL);
         { /* T-SKILLS: sneaking unseen (detection < 0.5) with an observer within 2048 units trains Sneak at
            * fSkillUsageSneakPerSecond (0.625 base XP per second), reported once per accumulated second */
@@ -4360,7 +4891,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         u32 p_charges = 0;
         hi.charge_shown[1] = CB.pc.weapon_drawn && CB.weapon_form && osk_inv_weapon_charge(CB.weapon_form, &w_cur, &w_max, NULL);
         hi.charge[1] = hi.charge_shown[1] && w_max > 0.f ? w_cur / w_max : 1.f;
-        hi.poisoned[1] = (u8)(CB.weapon_form && osk_inv_weapon_poison(NULL, &p_charges, NULL, 0) > 0 && p_charges > 0);
+        hi.poisoned[1] = (u8)(CB.weapon_form && osk_inv_weapon_poison_for(CB.weapon_form, NULL, &p_charges, NULL, 0) > 0 && p_charges > 0);
         const f32 bmax = A.settings.breath_max > 0.f ? A.settings.breath_max : 20.f;
         hi.breath = A.player.breath / bmax;
         hi.breath_shown = (u8)(A.player.underwater && !A.player.waterbreathing);
@@ -6510,6 +7041,7 @@ static int is_mountable_horse(u32 ref, u32 npc_id) {
     return 0;
 }
 
+static void items_request_pickpocket(u32 ref, u32 npc_id, const char *name);
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -6591,6 +7123,22 @@ static void quest_step(f32 dt, const OskInput *in) {
             }
             best = 0;
         }
+        /* Sneaking + activating a living non-hostile NPC opens live Pickpocket container mode. */
+        if (best && A.player.sneaking && osk_actors_get(best, &as) && !as.dead && !as.combat) {
+            int tskill = 15;
+            OskRecNpc nr;
+            if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, as.npc_id, &nr, sizeof nr))
+                tskill = (int)nr.skill_values[OSK_AV_PICKPOCKET - 6];
+            osk_ui_set_pickpocket(1, best, tskill, 0, CB.detection >= 0.8f);
+            const char *pnm = osk_quest_app_sys() ? osk_quest_ref_name(osk_quest_app_sys(), best) : "";
+            if (!pnm || !pnm[0]) {
+                static char pp_nbuf[48];
+                if (osk_items_npc_name(as.npc_id, pp_nbuf, sizeof pp_nbuf)) pnm = pp_nbuf;
+                else pnm = "Target";
+            }
+            items_request_pickpocket(best, as.npc_id, pnm);
+            best = 0;
+        }
         OskQuestAiDirective qd;
         if (best && osk_quest_ai_directive(osk_quest_app_sys(), best, &qd) && qd.walking && osk_quest_actor_in_scene(osk_quest_app_sys(), best))
             best = 0; /* on its way somewhere in a scene: it does not stop for a chat */
@@ -6659,7 +7207,8 @@ static int talk_prompt(char *out, u32 cap) {
         return 1;
     }
     if (!name[0]) return 0;
-    snprintf(out, cap, "~ Talk\n%s", name);
+    if (A.player.sneaking) snprintf(out, cap, "~! Pickpocket\n%s", name);
+    else snprintf(out, cap, "~ Talk\n%s", name);
     return 1;
 }
 
@@ -6681,6 +7230,7 @@ static struct {
     u32 corpse_ref, corpse_npc;
     char prompt[96], notice[64];
     u32 use_req;
+    u8 last_bed_owned;
     f32 notice_t;
     u32 equip_rev, witems_rev;
     OskAppLootRequest req;
@@ -6699,6 +7249,16 @@ static struct {
     f32 auto_t, auto_next;
     u32 auto_step, auto_ref;
 } IT;
+
+static void items_request_pickpocket(u32 ref, u32 npc_id, const char *name) {
+    memset(&IT.req, 0, sizeof IT.req);
+    IT.req.ref = ref;
+    IT.req.base = npc_id;
+    IT.req.kind = OSK_CONT_KIND_CORPSE;
+    IT.req.owned = 1;
+    snprintf(IT.req.name, sizeof IT.req.name, "%s", name && name[0] ? name : "Target");
+    IT.have_req = 1;
+}
 
 static void items_sanitize(char *s) { /* debug font: no ',' / '\'' glyphs (as engine/ui) */
     for (; *s; s++) {
@@ -6879,7 +7439,14 @@ static void items_body_equipment(const OskInvEquipStats *es) {
 
 /* T-CHARGEN: re-applies the worn set to the body (the player's look changed). */
 void osk_app_refresh_body(void) {
-    osk_player_set_height_scale(&A.player, app_chargen_height());
+    f32 h = app_chargen_height();
+    const OskCgLook *lk = osk_app_player_look();
+    if (lk && lk->race && fabsf(h - 1.f) < 1e-4f) {
+        OskCgRaceStats rs;
+        if (osk_chargen_race_stats(lk->race, &rs)) h = rs.height[lk->female ? 1 : 0];
+    }
+    osk_player_set_height_scale(&A.player, h);
+    if (CB.ok) cb_apply_skills();
     if (!IT.ok) return;
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
@@ -6943,6 +7510,28 @@ static void items_apply_equipment(void) {
     }
     CB.weapon_anim = es.weapon ? es.weapon_anim : 0;
     CB.weapon_form = es.weapon, CB.shield_form = es.shield;
+    /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
+    CB.offhand_form = es.dual_wield ? es.offhand_weapon : 0u;
+    CB.offhand_anim = es.dual_wield ? es.offhand_anim : 0u;
+    CB.offhand_skill_av = es.dual_wield ? OSK_AV_ONE_HANDED : -1;
+    pc->dual_wield = (u8)(es.dual_wield && es.offhand_weapon != 0);
+    if (pc->dual_wield) {
+        if (CB.weap.ok) {
+            OskRecWeap ow;
+            if (osk_rec_lookup_row(&CB.weap, osk_item_base(es.offhand_weapon), &ow, sizeof ow) && osk_av_is_skill(ow.skill))
+                CB.offhand_skill_av = (s8)ow.skill;
+        }
+        memset(&pc->offhand_weapon, 0, sizeof pc->offhand_weapon);
+        pc->offhand_weapon.weapon_damage = es.offhand_damage > 0.f ? es.offhand_damage : es.weapon_damage;
+        pc->offhand_weight = es.offhand_weight;
+        pc->offhand_reach = es.offhand_reach > 0.f ? es.offhand_reach : 1.f;
+        pc->offhand_speed = es.offhand_speed > 0.f ? es.offhand_speed : 1.f;
+    } else {
+        memset(&pc->offhand_weapon, 0, sizeof pc->offhand_weapon);
+        pc->offhand_weight = 0.f;
+        pc->offhand_reach = 0.f;
+        pc->offhand_speed = 1.f;
+    }
     pc->ranged = CB.weapon_anim == 7;
     pc->speed = !es.weapon || es.weapon_speed <= 0.f ? 1.f : es.weapon_speed * (CB.weapon_anim == 5 || CB.weapon_anim == 6 ? 1.5f : 1.f); /* fWeaponTwoHandedAnimationSpeedMult */
     if (!pc->ranged && osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
@@ -7023,11 +7612,35 @@ static f32 app_loot_global(u32 glob) {
     return qs ? osk_quest_global(qs, glob) : 0.f;
 }
 
+static void app_on_trade(s32 gold_value, int is_buy) {
+    (void)is_buy;
+    app_skills_action(OSK_SKA_BARTER, (f32)(gold_value > 0 ? gold_value : 1));
+    osk_stat_add("Barters", 1);
+}
+
+static void app_on_pickpocket(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value) {
+    (void)item_form;
+    if (success) {
+        const f32 base_val = (f32)(item_value > 0 ? item_value : 10);
+        app_skills_use(OSK_AV_PICKPOCKET, base_val);
+        osk_stat_add("Items Pickpocketed", count > 0 ? count : 1);
+        return;
+    }
+    const OskHold hold = app_current_hold();
+    app_crime_report_witnessed(hold, OSK_CRIME_PICKPOCKET, 0, target_ref);
+    OskCombatant *tc = target_ref ? osk_combatant_get(target_ref) : NULL;
+    if (tc && !(tc->flags & OSK_CBT_F_DEAD)) cb_angers(tc);
+}
+
 static void items_init(void) {
     memset(&IT, 0, sizeof IT);
     osk_loot_set_extra(loot_extra);
     osk_loot_set_global_fn(app_loot_global);
     osk_inv_set_perk_fn(osk_app_has_perk);
+    osk_inv_set_skill_fn(app_skill_value);
+    app_magic_set_soul_capture_fn(osk_inv_soul_trap_capture);
+    osk_ui_set_trade_cb(app_on_trade);
+    osk_ui_set_pickpocket_cb(app_on_pickpocket);
     const char *const warm[] = {"UFRN", "UHRV", "UOWN", "ULCK", "UNAM", "UALI", "DAUT", "STRU"}; /* read now, not in a frame */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(warm); i++) ui_tab(warm[i]);
     osk_witems_set_use_fn(use_kind);
@@ -7205,9 +7818,13 @@ static void items_activate(void) {
             }
             osk_stat_add("Ingredients Harvested", 1);
         } else if (t->owned) osk_app_message("You cannot sleep in an owned bed.");
-        else IT.use_req = t->base;
+        else {
+            IT.last_bed_owned = (u8)(DR.interior != 0);
+            IT.use_req = t->base;
+        }
         return;
     }
+    osk_ui_set_pickpocket(0, 0, 0, 0, 0);
     memset(&IT.req, 0, sizeof IT.req);
     IT.req.ref = t->ref;
     IT.req.base = t->base;
@@ -7236,8 +7853,9 @@ void osk_app_hour_passes(int sleeping, int first, int last) {
     world_sys_ensure();
     osk_blessings_advance_game_hours(&s_bless, 1.f);
     if (sleeping && last) {
-        osk_blessings_on_sleep(&s_bless, 1, 0);
+        osk_blessings_on_sleep(&s_bless, IT.last_bed_owned, 0);
         if (app_skills()) osk_blessings_sync_skills(&s_bless, app_skills());
+        if (CB.ok) cb_apply_skills();
     }
     if (sleeping && last && qs) osk_quest_sleep_event(qs, 0, 0.f, 0.f);
 }
@@ -7252,7 +7870,14 @@ int osk_app_take_loot_request(OskAppLootRequest *out) {
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     OskItemInfo it;
     osk_items_get(form, &it);
-    if (stolen) osk_stat_add("Items Stolen", count);
+    if (stolen) {
+        osk_stat_add("Items Stolen", count);
+        if (CB.ok && (!A.player.sneaking || CB.detection >= 0.5f)) {
+            const OskHold hold = app_current_hold();
+            const u32 val = (u32)((it.value > 0 ? it.value : 1) * (count > 0 ? count : 1));
+            app_crime_report_witnessed(hold, OSK_CRIME_THEFT, val, 0u);
+        }
+    }
     if (it.kind == OSK_ITEM_GOLD) osk_stat_add("Gold Found", count);
     u32 started = 0;
     if (osk_quest_app_sys()) started = osk_quest_item_taken(osk_quest_app_sys(), 0, osk_item_base(form), count, container_ref, stolen ? 1 : 0);
@@ -7742,7 +8367,10 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         OskFile probe;
         if (!lh_off && osk_file_open(&probe, path) == OSK_OK) {
             osk_file_close(&probe);
-            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (hidden land)", path);
+            if (osk_pak_mount(path)) {
+                OSK_LOGI("app: mounted %s (hidden land)", path);
+                app_landhide_load();
+            }
         }
     }
     { /* optional: water of the cells drawn as terrain alone (osk-world --cell-water), read by osk_world_init */
@@ -8645,6 +9273,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.f && CB.ok) {
         world_sys_ensure();
         osk_blessings_update_real_time(&s_bless, dt);
+        const f32 env_ts = A.env_ok && A.env.timescale > 0.f ? A.env.timescale : 20.f;
+        osk_blessings_advance_game_hours(&s_bless, dt * env_ts / 3600.f);
         const f32 ts = (CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f) * app_magic_time_scale();
         if (ts > 0.05f && ts < 0.999f) dt *= ts;
     }
@@ -8867,10 +9497,6 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         F->weather_cover = s_cover;
     }
     emit_frame();
-    fill_point_lights(&F->view, dt);
-#ifndef __vita__
-    apply_fade(&F->view, fmaxf(DR.fade, QG.fade)); /* tools: no overlay pass. The Vita draws F->fade as a black overlay */
-#endif
     OSK_ZONE_END();
 
     if (!rt) {
@@ -8908,9 +9534,13 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     phys_frame(dt);      /* loose things: shoved, thrown, fallen */
+    osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior); /* update BEFORE build_draws so draws read current sunmap */
     osk_world_build_draws(&F->view, &F->draws);
     if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, 1650.0f, &F->draws);
-    osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior);
+    fill_point_lights(&F->view, dt); /* after build_draws so interior rooms_update() runs once per frame */
+#ifndef __vita__
+    apply_fade(&F->view, fmaxf(DR.fade, QG.fade)); /* tools: no overlay pass. The Vita draws F->fade as a black overlay */
+#endif
     OSK_ZONE_END();
     OSK_ZONE_BEGIN("grass");
     osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
@@ -9050,6 +9680,7 @@ void osk_app_shutdown(void) {
     osk_world_emit_set(NULL, 0);
     free(s_emit_payload);
     s_emit_payload = NULL;
+    app_landhide_free();
     osk_frame_shutdown();
     free(A.frame_mem);
 }
@@ -9202,7 +9833,9 @@ int osk_app_overencumbered(void) {
     osk_blessings_compute(&s_bless, 0, &bbon);
     const f32 cap = 300.f + 5.f * (f32)(sk ? sk->attribute_ups[2] : 0) +
                     (osk_app_has_perk(OSK_PERK_EXTRA_POCKETS) ? 100.f : 0.f) + eb.av_mod[32] + bbon.carry_weight_bonus;
-    return osk_inv_weight(osk_inv_player()) > cap;
+    const int wl_heavy = osk_app_has_perk(OSK_PERK_CONDITIONING) || bbon.weightless_equipped_armor;
+    const int wl_light = osk_app_has_perk(OSK_PERK_UNHINDERED) || bbon.weightless_equipped_armor;
+    return osk_inv_carry_weight(osk_inv_player(), wl_heavy, wl_light) > cap;
 }
 u32 osk_app_player_race(void) {
     const OskCgLook *look = osk_app_player_look();

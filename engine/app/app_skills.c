@@ -97,14 +97,14 @@ void app_skills_init(u32 default_race, AppSkillsNotifyFn notify) {
         }
         OskRecGmst g;
         { /* T-QUEST6: skill-use action base values */
-            static const char *const un[11] = {"fSkillUsageLockPickVeryEasy", "fSkillUsageLockPickEasy", "fSkillUsageLockPickAverage",
+            static const char *const un[12] = {"fSkillUsageLockPickVeryEasy", "fSkillUsageLockPickEasy", "fSkillUsageLockPickAverage",
                                                "fSkillUsageLockPickHard", "fSkillUsageLockPickVeryHard", "fSkillUsageLockPickBroken",
-                                               "fSneakAttackSkillUsageMelee", "fSkillUsageSneakPerSecond", "fTemperingSkillUseMult",
-                                               "fDisenchantSkillUse", "fSkillUsageRechargeMult"};
-            f32 *ud[11] = {&SK.usage.lockpick[0], &SK.usage.lockpick[1], &SK.usage.lockpick[2], &SK.usage.lockpick[3],
-                           &SK.usage.lockpick[4], &SK.usage.lockpick_broken, &SK.usage.sneak_attack, &SK.usage.sneak_per_second,
-                           &SK.usage.tempering_mult, &SK.usage.disenchant, &SK.usage.recharge_mult};
-            for (int i = 0; i < 11; i++)
+                                               "fSneakAttackSkillUsageMelee", "fSneakAttackSkillUsageRanged", "fSkillUsageSneakPerSecond",
+                                               "fTemperingSkillUseMult", "fDisenchantSkillUse", "fSkillUsageRechargeMult"};
+            f32 *ud[12] = {&SK.usage.lockpick[0], &SK.usage.lockpick[1], &SK.usage.lockpick[2], &SK.usage.lockpick[3],
+                           &SK.usage.lockpick[4], &SK.usage.lockpick_broken, &SK.usage.sneak_attack, &SK.usage.sneak_attack_ranged,
+                           &SK.usage.sneak_per_second, &SK.usage.tempering_mult, &SK.usage.disenchant, &SK.usage.recharge_mult};
+            for (int i = 0; i < 12; i++)
                 if (osk_rec_lookup_row(&t, osk_rec_edid_hash(un[i]), &g, sizeof g) && g.type == 'f' && g.v.f > 0.f) {
                     *ud[i] = g.v.f;
                     gmsts++;

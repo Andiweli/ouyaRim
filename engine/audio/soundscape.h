@@ -69,6 +69,10 @@ void osk_soundscape_update(const OskSoundscapeInput *in);
 void osk_soundscape_preload(const char *data_root);
 /* Scripts' music (MusicType.Add / Remove): plays over the place's own when it matters more. form 0 = forget them all. */
 void osk_soundscape_music(u32 form, int add);
+/* Optional dynamic ref enable-state predicate (returns 1 if ref is currently enabled, 0 if disabled). */
+typedef int (*OskSoundscapeRefEnabledFn)(void *user, u32 ref_form_id, int initially_disabled);
+void osk_soundscape_set_ref_enabled_fn(OskSoundscapeRefEnabledFn fn, void *user);
+
 /* Stops every voice the soundscape owns and forgets the table (also done by osk_audio_shutdown). */
 void osk_soundscape_shutdown(void);
 void osk_soundscape_get_stats(OskSoundscapeStats *out);

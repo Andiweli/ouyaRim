@@ -85,10 +85,10 @@ int main(void) {
     CHECK(cast_loud > cast_quiet && cast_quiet == dark_room);
     in.sounds = NULL; in.sound_count = 0; in.quiet_casting = 0;
 
-    /* Skyrim LE 1H base sneak multiplier is 2.0x (not 3.0x); [HIDDEN] qualifies even if target in combat */
+    /* Skyrim LE: 1H base sneak is 2.0x, dagger base sneak is 3.0x (fCombatSneakAttackBonusDagger) */
     CHECK(osk_stealth_sneak_attack_mult(1, 0, 0, 0, 0) == 2.0f);
     CHECK(osk_stealth_sneak_attack_mult(1, 0, 1, 0, 0) == 6.0f);
-    CHECK(osk_stealth_sneak_attack_mult(2, 0, 0, 0, 0) == 2.0f);
+    CHECK(osk_stealth_sneak_attack_mult(2, 0, 0, 0, 0) == 3.0f);
     CHECK(osk_stealth_sneak_attack_mult(2, 0, 1, 0, 1) == 15.0f);
     CHECK(osk_stealth_sneak_attack_mult(7, 1, 0, 0, 0) == 2.0f);
     CHECK(osk_stealth_sneak_attack_mult(7, 1, 0, 1, 0) == 3.0f);

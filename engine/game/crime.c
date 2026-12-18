@@ -231,8 +231,8 @@ int osk_crime_yield(OskCrimeSys *c, OskHold hold) {
     OskHoldCrime *h = &c->holds[hold];
     if (h->bounty == 0u) return 0;
     /* Skyrim LE: sheathing weapon when guards attack with non-murder bounty yields into arrest dialog;
-     * active murder bounty causes guards to reject yield and keep fighting. */
-    if (h->has_active_murder) return 0;
+     * active murder bounty (or >= murder bounty threshold) causes guards to reject yield and keep fighting. */
+    if (h->has_active_murder || h->bounty >= OSK_BOUNTY_MURDER) return 0;
     h->resisted_arrest = 0;
     c->rev++;
     return 1;
@@ -289,12 +289,28 @@ int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32
 void osk_crime_apply_jail_xp_loss(OskPlayerSkills *skills, u32 days_served) {
     if (!skills || days_served == 0u) return;
     if (days_served > 7u) days_served = 7u;
-    const f32 keep = 1.0f - ((f32)days_served / 7.0f);
+    /* Skyrim LE: deduct XP progress from up to `days_served` random skills with progress (never wiping all 18 skills!). */
+    int cand[OSK_SKILL_COUNT];
+    u32 cand_n = 0u;
     for (int i = 0; i < OSK_SKILL_COUNT; i++) {
-        if (skills->xp[i] > 0.f) {
-            skills->xp[i] *= keep;
-            if (skills->xp[i] < 0.001f) skills->xp[i] = 0.f;
-        }
+        if (skills->xp[i] > 0.f) cand[cand_n++] = i;
+    }
+    if (cand_n == 0u) return;
+    u32 rng = (skills->rev ^ (days_served * 0x9E3779B9u) ^ 0xA511E9B3u);
+    if (!rng) rng = 0x51A9C3E7u;
+    const u32 count = days_served < cand_n ? days_served : cand_n;
+    const f32 keep = 1.0f - ((f32)days_served / 8.0f);
+    for (u32 k = 0; k < count; k++) {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        const u32 pick = k + (rng % (cand_n - k));
+        const int tmp = cand[k];
+        cand[k] = cand[pick];
+        cand[pick] = tmp;
+        const int sk = cand[k];
+        skills->xp[sk] *= keep;
+        if (skills->xp[sk] < 0.001f) skills->xp[sk] = 0.f;
     }
     skills->rev++;
 }
@@ -346,7 +362,8 @@ f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p) {
     if (p->disease_penalty_pct == p->disease_penalty_pct && p->disease_penalty_pct > 0.f)
         chance -= p->disease_penalty_pct;
 
-    return clampf(chance, 0.0f, 90.0f);
+    /* TESV.exe FUN_00598db0: clamp non-gated pickpocket chance to [fPickPocketMinChance (5%), fPickPocketMaxChance (90%)]. */
+    return clampf(chance, 5.0f, 90.0f);
 }
 
 /* ---- OSKV Save Chunk 'CRIM' ---- */

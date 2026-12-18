@@ -66,6 +66,19 @@ typedef struct OskPlayerCombat {
     u8 perk_disarming_bash;  /* chance to disarm target on Power Bash */
     u8 perk_shield_charge;   /* sprint while blocking knocks down targets */
     u8 perk_cushioned;       /* halves fall damage when wearing Heavy Armor */
+    u8 perk_power_stance;    /* Fighting Stance / Champion's Stance (-25% power attack stamina) */
+    u8 perk_dual_flurry;     /* 0, 1 (+20% dual speed), 2 (+35% dual speed) */
+    u8 perk_dual_savagery;   /* +50% dual power attack damage */
+    u8 hostiles_engaged;     /* > 0 while hostile enemies remain engaged with the player */
+    /* Dual-wielding state (es.offhand_weapon / es.dual_wield) */
+    OskHit offhand_weapon;
+    f32 offhand_weight, offhand_reach, offhand_speed;
+    f32 offhand_hold_t;
+    f32 power_stamina_mult;  /* per-attack stamina multiplier (0 => 1.0) */
+    u8 dual_wield;           /* 1 = both right and left 1H weapons equipped */
+    u8 offhand_swing;        /* 1 = active swing is from left hand (offhand_weapon) */
+    u8 dual_power;           /* 1 = active power attack is a dual-wield power attack */
+    u8 offhand_held;
 } OskPlayerCombat;
 
 void osk_pcombat_init(OskPlayerCombat *pc);
