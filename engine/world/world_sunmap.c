@@ -166,11 +166,19 @@ void osk_sunmap_update(const f32 cam_pos[3], const f32 sun_dir[3], int interior)
     const f32 cur_cy = SM.oy + OSK_SUNMAP_SPAN * 0.5f;
     const f32 dx_c = fabsf(cam_pos[0] - cur_cx);
     const f32 dy_c = fabsf(cam_pos[1] - cur_cy);
-    const int teleported = !SM.valid || dx_c > OSK_SUNMAP_SPAN * 0.35f || dy_c > OSK_SUNMAP_SPAN * 0.35f;
     const int need_recenter = SM.height_dirty || dx_c >= RECENTER_THRESH || dy_c >= RECENTER_THRESH;
-
     const f32 sdot = SM.valid ? (SM.sun[0] * sun_dir[0] + SM.sun[1] * sun_dir[1] + SM.sun[2] * sun_dir[2]) : -1.0f;
-    const int sun_jumped = !SM.valid || sdot < 0.996f; /* > ~5 deg jump (wait / time-skip / boot) */
+
+    /* Teleport / sun-jump detection runs against the rebuild TARGET while one is in flight: SM.ox/oy/sun
+     * only commit when stage 2 finishes, so testing against them restarted stage 1 every frame forever. */
+    const int busy = SM.valid && SM.stage != 0;
+    const f32 ref_cx = (busy ? SM.next_ox : SM.ox) + OSK_SUNMAP_SPAN * 0.5f;
+    const f32 ref_cy = (busy ? SM.next_oy : SM.oy) + OSK_SUNMAP_SPAN * 0.5f;
+    const f32 *ref_sun = busy ? SM.next_sun : SM.sun;
+    const f32 rdx = fabsf(cam_pos[0] - ref_cx), rdy = fabsf(cam_pos[1] - ref_cy);
+    const int teleported = !SM.valid || rdx > OSK_SUNMAP_SPAN * 0.35f || rdy > OSK_SUNMAP_SPAN * 0.35f;
+    const f32 rdot = SM.valid ? (ref_sun[0] * sun_dir[0] + ref_sun[1] * sun_dir[1] + ref_sun[2] * sun_dir[2]) : -1.0f;
+    const int sun_jumped = !SM.valid || rdot < 0.996f; /* > ~5 deg jump (wait / time-skip / boot) */
 
     if (teleported || sun_jumped) {
         /* Cold boot, teleport, or time-skip: seed sunlit if invalid and run the amortized double-buffered

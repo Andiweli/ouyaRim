@@ -18,3 +18,8 @@ if(TARGET oskc_lib)
   osk_add_test(test_terrain_convert terrain_convert_test.cpp LIBS oskc_lib)
   target_include_directories(test_terrain_convert PRIVATE ${OSK_ROOT}/tools/oskc)
 endif()
+# Macro sun map: teleport / time-skip rebuilds complete (1 -> 2 -> 0) and commit instead of looping
+osk_add_test(test_world_sunmap world_sunmap_test.c LIBS osk_world)
+# Particles fed by the world: ribbon slab overflow (guarded frame allocator), menu fade alpha, menu init without world cells.
+# The test supplies its own osk_frame_* (guard bands), so core/frame.c is not linked.
+osk_add_test(test_world_fx_particles world_fx_particles_test.cpp LIBS osk_fx osk_asset osk_platform osk_core)

@@ -1,0 +1,204 @@
+// Particle runtime fixes reached from the world (engine/fx/particles.c):
+//  - a strip emitter whose ribbons fill the TRAIL_TILES slab must not write the instance past its end;
+//  - the menu's model takes its fade alpha every frame, not only when the model changes;
+// The frame allocator is replaced here (core/frame.c is then not linked from the archive): every frame allocation gets a
+// guard band, checked after each frame. (The menu init's world-cell replay is covered in world_stream_test.cpp.)
+#include "asset_mock_gpu.h"
+
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+extern "C" {
+#include <osk/particles.h>
+#include <osk/mesh.h>
+#include "core/frame.h"
+#include "fx/particles.h"
+#include "world/world.h"
+}
+#include "world_view_util.h"
+
+static int g_fail = 0;
+#define TCHECK(c)                                                                                        \
+    do {                                                                                                \
+        if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail = 1; }               \
+    } while (0)
+
+// ---------------------------------------------------------------- guarded frame allocator
+enum { GUARD = 256, ARENA = 8 << 20 };
+static u8 *g_arena[2];
+static size_t g_used[2];
+static u32 g_cur, g_frame_failures;
+struct Guard { u8 *at; };
+static std::vector<Guard> g_guards;
+static int g_guard_hit;
+
+extern "C" {
+void (*g_osk_render_sync)(void);
+void osk_frame_init(void *, size_t) {
+    g_arena[0] = new u8[ARENA];
+    g_arena[1] = new u8[ARENA];
+    g_used[0] = g_used[1] = 0;
+}
+void osk_frame_shutdown(void) {
+    delete[] g_arena[0];
+    delete[] g_arena[1];
+    g_arena[0] = g_arena[1] = nullptr;
+}
+void *osk_frame_alloc(size_t size, size_t align) {
+    if (!align) align = 16;
+    size_t start = (g_used[g_cur] + align - 1) & ~(align - 1);
+    if (start + size + GUARD > ARENA) { g_frame_failures++; return nullptr; }
+    u8 *p = g_arena[g_cur] + start;
+    std::memset(p + size, 0xA5, GUARD);
+    g_guards.push_back({p + size});
+    g_used[g_cur] = start + size + GUARD;
+    return p;
+}
+static void check_guards() {
+    for (const Guard &g : g_guards)
+        for (int i = 0; i < GUARD; i++)
+            if (g.at[i] != 0xA5) { g_guard_hit = 1; break; }
+}
+void osk_frame_next(void) {
+    check_guards();
+    g_guards.clear();
+    g_cur ^= 1u;
+    g_used[g_cur] = 0;
+}
+size_t osk_frame_capacity(void) { return ARENA; }
+size_t osk_frame_used(void) { return g_used[g_cur]; }
+size_t osk_frame_peak(void) { return ARENA; }
+u32 osk_frame_failures(void) { return g_frame_failures; }
+
+}
+
+static const u32 kBase = 0x00012345u;
+static const u64 kKey = 0x1234;
+
+// header 64 | set 32 @64 | base 8 @96 (pad to 112) | emitter 464 @112 | material 112 @576 | end 688
+static std::vector<u8> make_payload(u16 flags, f32 speed, f32 radius, f32 birth) {
+    std::vector<u8> b(688, 0);
+    OskPsysHeader *h = (OskPsysHeader *)b.data();
+    h->magic = OSK_PSYS_MAGIC;
+    h->version = OSK_PSYS_VERSION;
+    h->set_count = 1, h->set_offset = 64;
+    h->base_count = 1, h->base_offset = 96;
+    h->emitter_count = 1, h->emitter_offset = 112;
+    h->material_count = 1, h->material_offset = 576;
+    h->point_offset = h->uv_offset = 688;
+    OskPsysSet *s = (OskPsysSet *)(b.data() + 64);
+    s->mesh_key = kKey;
+    s->emitter_count = 1;
+    s->sphere[2] = 100.f, s->sphere[3] = 200.f;
+    OskPsysBase *bs = (OskPsysBase *)(b.data() + 96);
+    bs->form_id = kBase;
+    OskPsysEmitter *e = (OskPsysEmitter *)(b.data() + 112);
+    e->xform[0] = e->xform[5] = e->xform[10] = 1.f;
+    e->shape = OSK_PSYS_SHAPE_SPHERE;
+    e->dims[0] = 16.f;
+    e->max_particles = 64;
+    e->speed = speed, e->speed_var = 10.f, e->decl_var = 0.3f;
+    e->radius = radius, e->life = 3.f, e->life_var = 0.2f;
+    e->birth_rate = birth;
+    e->flags = flags;
+    for (int k = 0; k < 4; k++) e->color0[k] = 1.f;
+    e->sphere[2] = 100.f, e->sphere[3] = 200.f;
+    OskMaterial *m = (OskMaterial *)(b.data() + 576);
+    m->flags = OSK_MAT_EFFECT;
+    return b;
+}
+
+static int always_enabled(u32, u32) { return 1; }
+
+// A fast, thin strip: each particle's ribbon is ~1000 tiles, so the slab fills on the first particles and every later
+// particle of the frame would have written its head instance at s->inst[TRAIL_TILES].
+static void ribbon_overflow() {
+    std::vector<u8> pl = make_payload(OSK_PSYS_F_STRIP, 600.f, 0.5f, 30.f);
+    TCHECK(osk_particles_menu_init(pl.data(), (u32)pl.size()) == OSK_OK);
+    const f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    OskFrameView v = make_view(0, -3000, 100, 1.5707963f, 0);
+    OskDrawItem items[16];
+    OskDrawList dl{};
+    dl.items = items, dl.capacity = 16;
+    u32 drawn_max = 0;
+    g_guard_hit = 0;
+    for (int f = 0; f < 90; f++) {
+        osk_frame_next();
+        dl.count = 0;
+        osk_particles_menu_frame(kKey, w, 1.f, 1.f, 1.f / 30.f, &v, &dl);
+        for (u32 i = 0; i < dl.count; i++)
+            if (dl.items[i].particles) {
+                TCHECK(dl.items[i].particles->count <= 1024u);
+                if (dl.items[i].particles->count > drawn_max) drawn_max = dl.items[i].particles->count;
+            }
+        osk_res_update();
+    }
+    osk_frame_next();
+    TCHECK(drawn_max == 1024u); // the slab did fill
+    TCHECK(!g_guard_hit);
+    std::printf("ribbon: drawn max %u, guard %s\n", drawn_max, g_guard_hit ? "HIT" : "intact");
+    osk_particles_menu_shutdown();
+}
+
+static u32 max_alpha(const OskDrawList &dl) {
+    u32 a = 0;
+    for (u32 i = 0; i < dl.count; i++) {
+        const OskParticleDraw *pd = dl.items[i].particles;
+        if (!pd) continue;
+        const u8 *inst = (const u8 *)pd->inst;
+        for (u32 q = 0; q < pd->count; q++) a = inst[q * 32 + 19] > a ? inst[q * 32 + 19] : a; // col[3]
+    }
+    return a;
+}
+
+// The menu fades its model in and out with the same mesh key: the alpha must follow.
+static void menu_alpha_follows() {
+    std::vector<u8> pl = make_payload(0, 40.f, 8.f, 20.f);
+    TCHECK(osk_particles_menu_init(pl.data(), (u32)pl.size()) == OSK_OK);
+    const f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    OskFrameView v = make_view(0, -600, 100, 1.5707963f, 0);
+    OskDrawItem items[16];
+    OskDrawList dl{};
+    dl.items = items, dl.capacity = 16;
+    u32 a_full = 0, a_faded = 0;
+    for (int f = 0; f < 30; f++) {
+        osk_frame_next();
+        dl.count = 0;
+        osk_particles_menu_frame(kKey, w, 1.f, 1.f, 1.f / 30.f, &v, &dl);
+        a_full = max_alpha(dl);
+        osk_res_update();
+    }
+    for (int f = 0; f < 3; f++) {
+        osk_frame_next();
+        dl.count = 0;
+        osk_particles_menu_frame(kKey, w, 1.f, 0.25f, 1.f / 30.f, &v, &dl);
+        a_faded = max_alpha(dl);
+        osk_res_update();
+    }
+    TCHECK(a_full > 200u);
+    TCHECK(a_faded > 0u && a_faded <= 70u);
+    std::printf("menu alpha: full %u faded %u\n", a_full, a_faded);
+    osk_particles_menu_shutdown();
+}
+
+int main() {
+    osk_frame_init(nullptr, 0);
+    MockGpu gpu;
+    OskResConfig rc;
+    osk_res_default_config(&rc);
+    rc.gpu = &gpu.api;
+    rc.max_resources = 64;
+    TCHECK(osk_res_init(&rc) == OSK_OK);
+    osk_particles_set_enable_query(always_enabled);
+
+    ribbon_overflow();
+    menu_alpha_follows();
+
+    osk_res_update();
+    osk_res_shutdown();
+    TCHECK(gpu.errors == 0);
+    osk_frame_shutdown();
+    std::printf(g_fail ? "test_world_fx_particles: FAILED\n" : "test_world_fx_particles: ok\n");
+    return g_fail;
+}
