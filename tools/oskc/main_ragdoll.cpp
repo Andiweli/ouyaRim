@@ -37,6 +37,129 @@ void vec(Reader &r, f32 *o, f32 k) {
     r.f32_();
 }
 
+// A body's shape as swept spheres (segment a-b, radius r) in body space, game units.
+struct Prim { f32 a[3], b[3], r; };
+
+// Row-major 3x4 rigid transform, translation in game units.
+struct Xf34 { f32 m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; };
+Xf34 mul(const Xf34 &p, const Xf34 &c) {
+    Xf34 o;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 4; j++)
+            o.m[i * 4 + j] = p.m[i * 4] * c.m[j] + p.m[i * 4 + 1] * c.m[4 + j] + p.m[i * 4 + 2] * c.m[8 + j];
+        o.m[i * 4 + 3] += p.m[i * 4 + 3];
+    }
+    return o;
+}
+void apply(const Xf34 &x, const f32 in[3], f32 out[3]) {
+    for (int i = 0; i < 3; i++) out[i] = x.m[i * 4] * in[0] + x.m[i * 4 + 1] * in[1] + x.m[i * 4 + 2] * in[2] + x.m[i * 4 + 3];
+}
+
+// The primitives of shape `sh` under transform `x`. bhkTransformShape / bhkConvexTransformShape apply their
+// hkTransform (column-major 4x4: three rotation axes, then the translation), a bhkListShape contributes every child.
+// Returns -1 for no shape, 1 when it is one capsule or sphere (kept exact), 0 otherwise.
+int collect(const NifBlockTable &bt, const std::vector<u8> &d, s32 sh, const Xf34 &x, int depth, std::vector<Prim> &out,
+            std::map<std::string, u32> &odd) {
+    if (!bt.valid(sh) || depth > 16) return -1;
+    const std::string &t = bt.type(sh);
+    Reader s(d.data() + bt.offs[(size_t)sh], bt.sizes[(size_t)sh]);
+    if (t == "bhkTransformShape" || t == "bhkConvexTransformShape") {
+        odd[t]++;
+        const s32 child = s.s32_();
+        s.u32_(), s.f32_(), s.skip(8);
+        f32 f[16];
+        for (f32 &v : f) v = s.f32_();
+        Xf34 c;
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) c.m[i * 4 + j] = f[j * 4 + i];
+            c.m[i * 4 + 3] = f[12 + i] * kUnit;
+        }
+        return collect(bt, d, child, mul(x, c), depth + 1, out, odd);
+    }
+    if (t == "bhkListShape") {
+        odd[t]++;
+        const u32 n = s.u32_();
+        if (n > 4096) return -1;
+        std::vector<s32> ch(n);
+        for (s32 &c : ch) c = s.s32_();
+        int kind = -1;
+        for (s32 c : ch) {
+            const int k = collect(bt, d, c, x, depth + 1, out, odd);
+            if (k >= 0) kind = kind < 0 ? k : 0;
+        }
+        return kind;
+    }
+    Prim p{};
+    if (t == "bhkCapsuleShape") {
+        s.u32_();
+        p.r = s.f32_() * kUnit;
+        s.skip(8);
+        f32 a[3], b[3];
+        vec(s, a, kUnit);
+        vec(s, b, kUnit);
+        apply(x, a, p.a), apply(x, b, p.b);
+        out.push_back(p);
+        return 1;
+    }
+    if (t == "bhkSphereShape") {
+        s.u32_();
+        p.r = s.f32_() * kUnit;
+        const f32 z[3] = {0, 0, 0};
+        apply(x, z, p.a), apply(x, z, p.b);
+        out.push_back(p);
+        return 1;
+    }
+    if (t == "bhkBoxShape") {
+        s.u32_(), s.f32_(), s.skip(8);
+        f32 h[3];
+        vec(s, h, kUnit);
+        for (int c = 0; c < 8; c++) {
+            const f32 v[3] = {c & 1 ? h[0] : -h[0], c & 2 ? h[1] : -h[1], c & 4 ? h[2] : -h[2]};
+            apply(x, v, p.a);
+            std::memcpy(p.b, p.a, sizeof p.a);
+            out.push_back(p);
+        }
+        return 0;
+    }
+    if (t == "bhkConvexVerticesShape") {
+        s.u32_(), s.f32_(), s.skip(24);
+        for (u32 n = s.u32_(); n; n--) {
+            f32 v[3];
+            vec(s, v, kUnit);
+            apply(x, v, p.a);
+            std::memcpy(p.b, p.a, sizeof p.a);
+            out.push_back(p);
+        }
+        return 0;
+    }
+    odd[t]++;
+    return -1;
+}
+
+// One capsule for the body: a lone capsule / sphere as it is; anything else the capsule along the longest axis of
+// the bounds, its radius the smaller half extent of the other two.
+void fit_capsule(const std::vector<Prim> &prims, bool exact, OskRagdollBody &o) {
+    if (exact && prims.size() == 1) {
+        std::memcpy(o.a, prims[0].a, 12), std::memcpy(o.b, prims[0].b, 12);
+        o.radius = prims[0].r;
+        return;
+    }
+    f32 lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+    for (const Prim &p : prims)
+        for (int k = 0; k < 3; k++) {
+            lo[k] = std::min(lo[k], std::min(p.a[k], p.b[k]) - p.r);
+            hi[k] = std::max(hi[k], std::max(p.a[k], p.b[k]) + p.r);
+        }
+    int l = 0;
+    for (int k = 1; k < 3; k++) if (hi[k] - lo[k] > hi[l] - lo[l]) l = k;
+    f32 rad = 1e9f;
+    for (int k = 0; k < 3; k++) if (k != l) rad = std::min(rad, (hi[k] - lo[k]) * 0.5f);
+    for (int k = 0; k < 3; k++) o.a[k] = o.b[k] = (lo[k] + hi[k]) * 0.5f;
+    const f32 half = std::max(0.f, (hi[l] - lo[l]) * 0.5f - rad);
+    o.a[l] -= half, o.b[l] += half;
+    o.radius = rad;
+}
+
 // The skeleton's bodies, unordered; what could not be read goes to `odd`.
 std::vector<Body> read_bodies(const NifFile &nif, const std::vector<u8> &d, std::map<std::string, u32> &odd) {
     const NifBlockTable &bt = nif.blocks;
@@ -61,51 +184,10 @@ std::vector<Body> read_bodies(const NifFile &nif, const std::vector<u8> &d, std:
         b.seek(164);
         vec(b, o.d.com, kUnit);
         o.d.mass = b.f32_();
-        while (bt.valid(sh) && (bt.type(sh) == "bhkTransformShape" || bt.type(sh) == "bhkConvexTransformShape" || bt.type(sh) == "bhkListShape")) {
-            odd[bt.type(sh)]++;
-            Reader s = block(sh);
-            if (bt.type(sh) == "bhkListShape" && !s.u32_()) { sh = -1; break; }
-            sh = s.s32_();
-        }
-        if (!bt.valid(sh)) { odd["no shape"]++; continue; }
-        Reader s = block(sh);
-        if (bt.type(sh) == "bhkCapsuleShape") {
-            s.u32_();
-            o.d.radius = s.f32_() * kUnit;
-            s.skip(8);
-            vec(s, o.d.a, kUnit);
-            vec(s, o.d.b, kUnit);
-        } else if (bt.type(sh) == "bhkSphereShape") {
-            s.u32_();
-            o.d.radius = s.f32_() * kUnit;
-        } else if (bt.type(sh) == "bhkBoxShape" || bt.type(sh) == "bhkConvexVerticesShape") {
-            f32 lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
-            s.u32_(), s.f32_();
-            if (bt.type(sh) == "bhkBoxShape") {
-                s.skip(8);
-                f32 h[3];
-                vec(s, h, kUnit);
-                for (int k = 0; k < 3; k++) lo[k] = -h[k], hi[k] = h[k];
-            } else {
-                s.skip(24);
-                for (u32 n = s.u32_(); n; n--) {
-                    f32 v[3];
-                    vec(s, v, kUnit);
-                    for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], v[k]), hi[k] = std::max(hi[k], v[k]);
-                }
-            }
-            int l = 0;
-            for (int k = 1; k < 3; k++) if (hi[k] - lo[k] > hi[l] - lo[l]) l = k;
-            f32 rad = 1e9f;
-            for (int k = 0; k < 3; k++) if (k != l) rad = std::min(rad, (hi[k] - lo[k]) * 0.5f);
-            for (int k = 0; k < 3; k++) o.d.a[k] = o.d.b[k] = (lo[k] + hi[k]) * 0.5f;
-            const f32 half = std::max(0.f, (hi[l] - lo[l]) * 0.5f - rad);
-            o.d.a[l] -= half, o.d.b[l] += half;
-            o.d.radius = rad;
-        } else {
-            odd[bt.type(sh)]++;
-            continue;
-        }
+        std::vector<Prim> prims;
+        int kind = collect(bt, d, sh, Xf34(), 0, prims, odd);
+        if (prims.empty()) { odd[kind < 0 ? "no shape" : "empty shape"]++; continue; }
+        fit_capsule(prims, kind == 1, o.d);
         if (!(o.d.mass > 0.f)) o.d.mass = 1.f;
         of[bb] = out.size();
         out.push_back(o);

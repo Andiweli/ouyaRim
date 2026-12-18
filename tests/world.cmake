@@ -31,3 +31,8 @@ osk_add_test(test_world_grass world_grass_test.c LIBS osk_world osk_asset osk_pl
 osk_add_test(test_world_occ_async world_occ_async_test.c LIBS osk_world osk_asset osk_platform osk_core)
 # T-NEON2: NEON clip outcodes == scalar (occ_neon.c included)
 osk_add_test(test_world_occ_neon_outcode world_occ_neon_outcode_test.c LIBS osk_world osk_asset osk_platform osk_core)
+
+# osk-ragdoll body shapes: transform shapes applied, every list shape child (tools/oskc/main_ragdoll.cpp)
+if(TARGET oskc_lib)
+  osk_add_test(test_oskc_ragdoll oskc_ragdoll_test.cpp LIBS oskc_lib)
+endif()
