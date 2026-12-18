@@ -48,9 +48,9 @@ template <typename T> T rd(const u8 *p) { T v; std::memcpy(&v, p, sizeof v); ret
 size_t align16(size_t v) { return (v + 15) & ~(size_t)15; }
 std::string lower(std::string s) { for (auto &c : s) c = (char)std::tolower((unsigned char)c); return s; }
 
-struct SrcTri { s16 v[3], e[3]; u16 flags, cover; };
-struct SrcLink { u32 type, navm; s16 tri; };
-struct SrcDoor { s16 tri; u32 door; };
+struct SrcTri { u16 v[3], e[3]; u16 flags, cover; };
+struct SrcLink { u32 type, navm; u16 tri; };
+struct SrcDoor { u16 tri; u32 door; };
 
 struct Navm {
     u32 form = 0;
@@ -97,7 +97,7 @@ bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, N
     p += 4;
     if (!need(4)) return false;
     u32 nv = rd<u32>(p); p += 4;
-    if (!need((size_t)nv * 12)) return false;
+    if (nv > 65535u || !need((size_t)nv * 12)) return false;
     m.verts.resize((size_t)nv * 3);
     std::memcpy(m.verts.data(), p, (size_t)nv * 12);
     p += (size_t)nv * 12;
@@ -107,7 +107,11 @@ bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, N
     m.tris.resize(nt);
     for (u32 i = 0; i < nt; i++, p += 16) {
         SrcTri &t = m.tris[i];
-        for (int k = 0; k < 3; k++) { t.v[k] = rd<s16>(p + 2 * k); t.e[k] = rd<s16>(p + 6 + 2 * k); }
+        for (int k = 0; k < 3; k++) {
+            t.v[k] = rd<u16>(p + 2 * k);
+            t.e[k] = rd<u16>(p + 6 + 2 * k);
+            if ((u32)t.v[k] >= nv) return false;
+        }
         t.flags = rd<u16>(p + 12);
         t.cover = rd<u16>(p + 14);
     }
@@ -118,14 +122,14 @@ bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, N
     for (u32 i = 0; i < nl; i++, p += 10) {
         m.links[i].type = rd<u32>(p);
         m.links[i].navm = lo.resolve(r.plugin, rd<u32>(p + 4));
-        m.links[i].tri = rd<s16>(p + 8);
+        m.links[i].tri = rd<u16>(p + 8);
     }
     if (!need(4)) return false;
     u32 nd = rd<u32>(p); p += 4;
     if (!need((size_t)nd * 10)) return false;
     m.doors.resize(nd);
     for (u32 i = 0; i < nd; i++, p += 10) {
-        m.doors[i].tri = rd<s16>(p);
+        m.doors[i].tri = rd<u16>(p);
         m.doors[i].door = lo.resolve(r.plugin, rd<u32>(p + 6));
     }
     if (!need(4)) return false;
@@ -143,7 +147,7 @@ bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, N
             if (m.verts[i * 3 + k] < mn[k] - 1.f || m.verts[i * 3 + k] > mx[k] + 1.f) return false;
     for (const auto &t : m.tris)
         for (int k = 0; k < 3; k++)
-            if (t.v[k] < 0 || (u32)t.v[k] >= nv) return false;
+            if ((u32)t.v[k] >= nv) return false;
     return true;
 }
 
@@ -398,10 +402,21 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
             Navm &m = navms[ni];
             m.base_vert = (u32)(c.verts.size() / 3);
             m.base_tri = (u32)c.tris.size();
+            if (m.base_vert + (u32)(m.verts.size() / 3) > 65535u) {
+                if (err) *err = "cell with more than 65535 navmesh vertices";
+                return false;
+            }
             c.verts.insert(c.verts.end(), m.verts.begin(), m.verts.end());
             for (const auto &t : m.tris) {
                 OskNavTri o{};
-                for (int k = 0; k < 3; k++) o.v[k] = (u16)(m.base_vert + (u32)t.v[k]);
+                for (int k = 0; k < 3; k++) {
+                    u32 vi = m.base_vert + (u32)t.v[k];
+                    if (vi >= c.verts.size() / 3 || vi > 65535u) {
+                        if (err) *err = "navmesh vertex index out of range";
+                        return false;
+                    }
+                    o.v[k] = (u16)vi;
+                }
                 o.flags = t.flags;
                 c.tris.push_back(o);
             }
@@ -420,7 +435,7 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
                 OskNavTri &o = c.tris[m.base_tri + i];
                 for (int k = 0; k < 3; k++) {
                     o.n[k] = -1;
-                    if (t.e[k] < 0) continue;
+                    if (t.e[k] == 0xFFFFu) continue;
                     if (!(t.flags & (1u << k))) {
                         if ((u32)t.e[k] < m.tris.size()) { o.n[k] = (s32)(m.base_tri + (u32)t.e[k]); st.links_internal++; }
                         continue;
@@ -430,7 +445,7 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
                     auto it = navm_index.find(L.navm);
                     if (it != navm_index.end() && navms[it->second].cell_key == kv.first) { // same cell: plain neighbour
                         const Navm &tm = navms[it->second];
-                        if (L.tri >= 0 && (u32)L.tri < tm.tris.size()) { o.n[k] = (s32)(tm.base_tri + (u32)L.tri); st.links_internal++; }
+                        if (L.tri != 0xFFFFu && (u32)L.tri < tm.tris.size()) { o.n[k] = (s32)(tm.base_tri + (u32)L.tri); st.links_internal++; }
                         continue;
                     }
                     OskNavLink l{};
@@ -439,7 +454,7 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
                     l.src_edge = (u8)k;
                     l.type = (u8)L.type;
                     l.target_tri = OSK_NAV_NONE;
-                    if (it != navm_index.end() && L.tri >= 0 && (u32)L.tri < navms[it->second].tris.size()) {
+                    if (it != navm_index.end() && L.tri != 0xFFFFu && (u32)L.tri < navms[it->second].tris.size()) {
                         const Navm &tm = navms[it->second];
                         const CellOut &tc = cells[tm.cell_key];
                         l.target_world = tc.world;
@@ -454,7 +469,7 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
                 }
             }
             for (const auto &dd : m.doors)
-                if (dd.tri >= 0 && (u32)dd.tri < m.tris.size()) c.doors.push_back({dd.door, m.base_tri + (u32)dd.tri});
+                if (dd.tri != 0xFFFFu && (u32)dd.tri < m.tris.size()) c.doors.push_back({dd.door, m.base_tri + (u32)dd.tri});
         }
         st.doors += (int)c.doors.size();
     }
@@ -602,9 +617,15 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
         std::memcpy(h.bmin, mn, 12);
         std::memcpy(h.bmax, mx, 12);
         h.grid_cell = 256.f;
-        u32 gw = c.tris.empty() ? 0 : (u32)std::ceil((mx[0] - mn[0]) / h.grid_cell) + 1;
-        u32 gh = c.tris.empty() ? 0 : (u32)std::ceil((mx[1] - mn[1]) / h.grid_cell) + 1;
-        if (gw > 512 || gh > 512) { gw = std::min(gw, 512u); gh = std::min(gh, 512u); h.grid_cell = std::max((mx[0] - mn[0]) / (f32)(gw - 1), (mx[1] - mn[1]) / (f32)(gh - 1)) + 1.f; }
+        u32 gw = c.tris.empty() ? 0 : (u32)std::ceil(std::max(0.f, mx[0] - mn[0]) / h.grid_cell) + 1;
+        u32 gh = c.tris.empty() ? 0 : (u32)std::ceil(std::max(0.f, mx[1] - mn[1]) / h.grid_cell) + 1;
+        if (gw > 512 || gh > 512) {
+            gw = std::min(gw, 512u);
+            gh = std::min(gh, 512u);
+            f32 cx = gw > 1 ? (mx[0] - mn[0]) / (f32)(gw - 1) : 0.f;
+            f32 cy = gh > 1 ? (mx[1] - mn[1]) / (f32)(gh - 1) : 0.f;
+            h.grid_cell = std::max(cx, cy) + 1.f;
+        }
         h.grid_w = (u16)gw;
         h.grid_h = (u16)gh;
         std::vector<std::vector<u32>> buckets((size_t)gw * gh);

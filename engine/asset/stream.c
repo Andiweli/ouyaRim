@@ -1,5 +1,6 @@
 #include "asset/stream.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,7 +99,7 @@ typedef struct StreamReq {
     s32 heap_pos;
     u16 gen;
     u8 state;
-    u8 cancelled;
+    atomic_uchar cancelled;
     u16 next_free;
 } StreamReq;
 
@@ -315,7 +316,8 @@ static void io_thread(void *arg) {
              * the main thread; a stale read here only costs a copy) gets no data, its callback says CANCELLED */
             for (u32 m = 0; m < n; m++) {
                 StreamReq *q = &S.reqs[members[m]];
-                if (!q->cancelled) memcpy(q->dst, S.bounce + (q->offset - lo), q->size);
+                if (!atomic_load_explicit(&q->cancelled, memory_order_acquire))
+                    memcpy(q->dst, S.bounce + (q->offset - lo), q->size);
             }
         }
         u64 t1 = oskshim_time_us();
@@ -571,7 +573,7 @@ OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u3
     r->size = size;
     r->priority = priority;
     r->result = 0;
-    r->cancelled = 0;
+    atomic_store_explicit(&r->cancelled, 0, memory_order_relaxed);
     r->state = REQ_QUEUED;
     heap_push(idx);
     S.stats.requests_total++;
@@ -606,7 +608,7 @@ int osk_stream_cancel(OskStreamId id) {
             req_free(idx);
             ret = 1;
         } else {
-            r->cancelled = 1;
+            atomic_store_explicit(&r->cancelled, 1, memory_order_release);
             ret = 0;
         }
         S.stats.cancelled_total++;
@@ -679,7 +681,7 @@ u32 osk_stream_pump(u32 budget_us) {
         OskStreamCallback cb = r->cb;
         void *user = r->user, *dst = r->dst;
         u32 size = r->size;
-        OskResult res = r->cancelled ? OSK_STREAM_CANCELLED : (OskResult)r->result;
+        OskResult res = atomic_load_explicit(&r->cancelled, memory_order_acquire) ? OSK_STREAM_CANCELLED : (OskResult)r->result;
         S.cb_t[0] = r->t_request;
         S.cb_t[1] = r->t_start;
         S.cb_t[2] = r->t_done;

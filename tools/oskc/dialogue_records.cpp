@@ -134,27 +134,48 @@ struct FuncInfo { u16 index; const char *name; char p1, p2; };
 const FuncInfo kFuncs[] = {
     {1, "GetDistance", 'R', '-'}, {5, "GetLocked", '-', '-'}, {14, "GetActorValue", 'I', '-'},
     {18, "GetCurrentTime", '-', '-'}, {32, "GetInSameCell", 'R', '-'}, {35, "GetDisabled", '-', '-'},
-    {46, "GetDead", '-', '-'}, {47, "GetItemCount", 'F', '-'}, {48, "GetGold", '-', '-'}, {49, "GetSleeping", '-', '-'},
-    {50, "GetTalkedToPC", '-', '-'}, {56, "GetQuestRunning", 'F', '-'}, {58, "GetStage", 'F', '-'},
-    {59, "GetStageDone", 'F', 'I'}, {67, "GetInCell", 'F', '-'}, {68, "GetIsClass", 'F', '-'}, {69, "GetIsRace", 'F', '-'},
+    {45, "GetDetected", 'R', '-'}, {46, "GetDead", '-', '-'}, {47, "GetItemCount", 'F', '-'}, {48, "GetGold", '-', '-'},
+    {49, "GetSleeping", '-', '-'}, {50, "GetTalkedToPC", '-', '-'}, {56, "GetQuestRunning", 'F', '-'},
+    {58, "GetStage", 'F', '-'}, {59, "GetStageDone", 'F', 'I'}, {60, "GetFactionRankDifference", 'F', 'R'},
+    {66, "GetShouldAttack", 'R', '-'}, {67, "GetInCell", 'F', '-'}, {68, "GetIsClass", 'F', '-'}, {69, "GetIsRace", 'F', '-'},
     {70, "GetIsSex", 'I', '-'}, {71, "GetInFaction", 'F', '-'}, {72, "GetIsID", 'F', '-'}, {73, "GetFactionRank", 'F', '-'},
-    {74, "GetGlobalValue", 'F', '-'}, {77, "GetRandomPercent", '-', '-'}, {80, "GetLevel", '-', '-'},
-    {84, "GetDeadCount", 'F', '-'}, {129, "GetPCIsClass", 'F', '-'}, {130, "GetPCIsRace", 'F', '-'},
-    {131, "GetPCIsSex", 'I', '-'}, {132, "GetPCInFaction", 'F', '-'}, {136, "GetIsReference", 'R', '-'},
-    {141, "IsTalking", '-', '-'}, {170, "GetDayOfWeek", '-', '-'}, {172, "GetTalkedToPCParam", 'R', '-'},
-    {182, "GetEquipped", 'F', '-'}, {248, "IsScenePlaying", 'F', '-'}, {249, "IsInDialogueWithPlayer", '-', '-'},
-    {250, "GetLocationCleared", 'F', '-'}, {277, "GetBaseActorValue", 'I', '-'}, {289, "IsInCombat", '-', '-'},
+    {74, "GetGlobalValue", 'F', '-'}, {77, "GetRandomPercent", '-', '-'}, {79, "GetQuestVariable", 'F', 'I'},
+    {80, "GetLevel", '-', '-'}, {84, "GetDeadCount", 'F', '-'}, {122, "GetCrime", 'R', 'I'},
+    {129, "GetPCIsClass", 'F', '-'}, {130, "GetPCIsRace", 'F', '-'}, {131, "GetPCIsSex", 'I', '-'},
+    {132, "GetPCInFaction", 'F', '-'}, {136, "GetIsReference", 'R', '-'}, {141, "IsTalking", '-', '-'},
+    {149, "GetIsCurrentWeather", 'F', '-'}, {161, "GetIsCurrentPackage", 'F', '-'},
+    {170, "GetDayOfWeek", '-', '-'}, {172, "GetTalkedToPCParam", 'R', '-'}, {182, "GetEquipped", 'F', '-'},
+    {214, "HasMagicEffect", 'F', '-'}, {223, "IsSpellTarget", 'F', '-'}, {235, "GetIsUsedItem", 'F', '-'},
+    {248, "IsScenePlaying", 'F', '-'}, {249, "IsInDialogueWithPlayer", '-', '-'}, {250, "GetLocationCleared", 'F', '-'},
+    {264, "HasSpell", 'F', '-'}, {277, "GetBaseActorValue", 'I', '-'}, {289, "IsInCombat", '-', '-'},
     {300, "IsInInterior", '-', '-'}, {310, "GetInWorldspace", 'F', '-'}, {354, "IsEssential", '-', '-'},
     {359, "GetInCurrentLoc", 'F', '-'}, {360, "GetInCurrentLocAlias", 'L', '-'}, {362, "HasLinkedRef", 'F', '-'},
-    {365, "IsChild", '-', '-'}, {372, "IsInList", 'F', '-'}, {403, "GetRelationshipRank", 'R', '-'},
-    {414, "Exists", 'R', '-'}, {426, "GetIsVoiceType", 'F', '-'}, {453, "GetPlayerTeammate", '-', '-'},
+    {365, "IsChild", '-', '-'}, {372, "IsInList", 'F', '-'},
+    {375, "GetCrimeGoldViolent", 'F', '-'}, {376, "GetCrimeGoldNonviolent", 'F', '-'},
+    {403, "GetRelationshipRank", 'R', '-'}, {408, "IsKiller", 'R', '-'}, {414, "Exists", 'R', '-'},
+    {426, "GetIsVoiceType", 'F', '-'}, {444, "GetInCurrentLocFormList", 'F', '-'}, {446, "GetInCellParam", 'F', 'R'},
+    {448, "HasPerk", 'F', '-'}, {449, "GetFactionRelation", 'R', '-'}, {453, "GetPlayerTeammate", '-', '-'},
+    {459, "GetCrimeGold", 'F', '-'}, {497, "CanPayCrimeGold", 'F', '-'}, {513, "IsCombatTarget", 'R', '-'},
     {560, "HasKeyword", 'F', '-'}, {562, "LocationHasKeyword", 'F', '-'}, {565, "GetIsEditorLocation", 'F', '-'},
     {566, "GetIsAliasRef", 'A', '-'}, {567, "GetIsEditorLocAlias", 'L', '-'}, {576, "GetEventData", 'I', 'F'},
-    {590, "IsInScene", '-', '-'}, {598, "GetLocationAliasCleared", 'L', '-'}, {603, "IsInSameCurrentLocAsRef", 'R', 'F'},
-    {604, "IsInSameCurrentLocAsRefAlias", 'A', 'F'}, {605, "LocAliasIsLocation", 'L', 'F'},
+    {579, "GetEquippedShout", 'F', '-'}, {590, "IsInScene", '-', '-'},
+    {591, "GetRefTypeDeadCount", 'F', 'F'}, {592, "GetRefTypeAliveCount", 'F', 'F'},
+    {596, "SpellHasKeyword", 'F', '-'}, {598, "GetLocationAliasCleared", 'L', '-'},
+    {600, "GetLocAliasRefTypeDeadCount", 'L', 'F'}, {601, "GetLocAliasRefTypeAliveCount", 'L', 'F'},
+    {603, "IsInSameCurrentLocAsRef", 'R', 'F'}, {604, "IsInSameCurrentLocAsRefAlias", 'A', 'F'},
+    {605, "LocAliasIsLocation", 'L', 'F'}, {610, "LocAliasHasKeyword", 'L', 'F'},
     {543, "GetQuestCompleted", 'F', '-'}, {550, "IsSceneActionComplete", 'F', 'I'}, {561, "HasRefType", 'F', '-'},
     {563, "LocationHasRefType", 'F', '-'}, {606, "GetKeywordDataForLocation", 'F', 'F'},
-    {181, "HasSameEditorLocAsRefAlias", 'A', 'F'}, {629, "GetVMQuestVariable", 'F', '-'}, {630, "GetVMScriptVariable", 'R', '-'},
+    {181, "HasSameEditorLocAsRefAlias", 'A', 'F'}, {624, "GetInContainer", 'R', '-'},
+    {629, "GetVMQuestVariable", 'F', '-'}, {630, "GetVMScriptVariable", 'R', '-'},
+    {650, "IsLinkedTo", 'R', 'F'}, {651, "GetKeywordDataForCurrentLocation", 'F', '-'},
+    {652, "GetInSharedCrimeFaction", 'R', '-'}, {672, "IsCurrentSpell", 'F', 'I'},
+    {673, "SpellHasCastingPerk", 'F', '-'}, {681, "HasAssociationType", 'R', 'F'},
+    {682, "HasFamilyRelationship", 'R', '-'}, {684, "HasParentRelationship", 'R', '-'},
+    {699, "HasMagicEffectKeyword", 'F', '-'}, {707, "GetCombatTargetHasKeyword", 'F', '-'},
+    {719, "WornHasKeyword", 'F', '-'}, {726, "EPAlchemyEffectHasKeyword", 'F', '-'},
+    {728, "EPMagic_SpellHasKeyword", 'F', '-'}, {731, "IsAttackType", 'F', '-'},
+    {741, "HasAssociationTypeAny", 'F', '-'},
 };
 const FuncInfo *func_info(u16 f) {
     for (const auto &x : kFuncs) if (x.index == f) return &x;
@@ -199,6 +220,7 @@ struct Conv {
         else c.value.f = rdf(s.data + 4);
         const FuncInfo *fi = func_info(c.func);
         auto conv = [&](u32 raw, char k) -> u32 {
+            if (c.flags & OSK_COND_F_USE_PACKDATA) return raw;
             if (k == 'F' || (k == 'R' && !(c.flags & OSK_COND_F_USE_ALIASES))) return raw ? lo.resolve(r.plugin, raw) : 0;
             return raw;
         };
@@ -266,6 +288,7 @@ bool ctda_to_cond(const esm::LoadOrder &lo, const esm::Record &r, const esm::Sub
     else c.value.f = rdf(s.data + 4);
     const FuncInfo *fi = func_info(c.func);
     auto conv = [&](u32 raw, char k) -> u32 {
+        if (c.flags & OSK_COND_F_USE_PACKDATA) return raw;
         if (k == 'F' || (k == 'R' && !(c.flags & OSK_COND_F_USE_ALIASES))) return raw ? lo.resolve(r.plugin, raw) : 0;
         return raw;
     };

@@ -16,6 +16,7 @@
 #define OSK_QALIAS_F_ALLOW_RESERVED_RT 0x0200u /* may take a reference another quest's alias reserved */
 #define OSK_QALIAS_F_PROTECTED_RT 0x0400u      /* the actor is protected while in the alias */
 #define OSK_DYN_REF_BASE 0xFF000000u
+#define OSK_REFL_LOCKED_BIT 0x00004000u /* OskRecRefLoc.flags bit for ESM XLOC lock data (backward-compatible) */
 
 enum { /* QState.flags */
     QS_RUNNING = 1, QS_COMPLETED = 2, QS_FAILED = 4, QS_ACTIVE = 8, QS_STARTED = 16, QS_TOUCHED = 32, QS_ATTACHED = 64,
@@ -25,7 +26,7 @@ enum { /* QState.flags */
 
 typedef struct QState {
     u16 flags;
-    s16 pad;
+    u8 start_aborted, pad;
     s32 stage;          /* current stage (last set), 0 initially */
 } QState;
 
@@ -281,7 +282,7 @@ struct OskQuestSys {
     u32 nstart_jobs, start_seq;
     s32 start_left_us;      /* start work left in this update period */
     u8 start_busy, pad_start[3];
-    struct { u32 stack, seq; } start_waiters[OSK_Q_START_WAITERS]; /* SendStoryEventAndWait threads */
+    struct { u32 stack, seq, quest; u8 ok; } start_waiters[OSK_Q_START_WAITERS]; /* SendStoryEventAndWait / Quest.Start threads */
     u32 nstart_waiters;
     struct { u32 qi; f32 left; } stop_clear[OSK_Q_STOP_CLEARS]; /* T-QUEST8 */
     u32 nstop_clear;
@@ -518,6 +519,7 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 #define OSK_TPL_TRAITS 0x1u
 #define OSK_TPL_BASE_DATA 0x80u
 #define OSK_TPL_FACTIONS 0x4u
+#define OSK_TPL_SPELL_LIST 0x8u
 #define OSK_TPL_STATS 0x2u
 #define OSK_PLAYER_FACTION 0x00000DB1u /* Skyrim.esm PlayerFaction */
 #define OSK_TPL_AI_DATA 0x10u
@@ -551,7 +553,9 @@ void osk_q_start_jobs_run(OskQuestSys *qs);            /* runs queued starts unt
 void osk_q_start_complete(OskQuestSys *qs, int qi);    /* finishes a STARTING quest now (scripts touched it) */
 void osk_q_start_complete_all(OskQuestSys *qs);
 int osk_q_start_wait(OskQuestSys *qs, u32 stack);      /* SendStoryEventAndWait: 1 = registered (latent) */
-int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start(): 0/1 done, -1 latent (resumed true) */
+int osk_q_start_wait_ex(OskQuestSys *qs, u32 stack, int initial_ok);
+int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start(): 0/1 done, -1 latent */
+int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref); /* runtime RS_LOCKED override, else ESM DOOR/REFL lock data */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
 int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev);
@@ -585,6 +589,7 @@ void osk_q_ai_after_load(OskQuestSys *qs);
 int osk_q_ai_greeting(OskQuestSys *qs, u32 ref);
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
+void osk_q_ai_scene_end(OskQuestSys *qs, u32 scene);
 /* 1 while a tracked actor of `quest` is moving with an unfinished package (scene phase timeouts wait for it). */
 int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
 #define OSK_Q_SCENE_TRAVEL_CAP 15.f

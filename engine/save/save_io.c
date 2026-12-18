@@ -23,8 +23,10 @@ static struct {
     int op, slot;
     u8 *wbuf;                /* write image copy */
     u32 wcap, wsize;
-    u8 *rbuf;                /* read buffer */
+    u8 *rbuf;                /* worker read buffer */
     u32 rcap;
+    u8 *rpub;                /* main-thread published read copy (never aliased by worker after poll) */
+    u32 rpub_cap;
     /* result (written by the worker before state = 2) */
     OskSaveIoResult res;
     OskSaveSlotInfo slots[OSK_SAVE_SLOTS];
@@ -92,7 +94,7 @@ static int worker(void *arg) {
         }
         r.io_us = (u32)(osk_time_us() - t0);
         IO.res = r;
-        atomic_store(&IO.state, 2);
+        atomic_store_explicit(&IO.state, 2, memory_order_release);
     }
     return 0;
 }
@@ -121,8 +123,10 @@ void osk_save_io_shutdown(void) {
     osk_thread_join(IO.thread);
     osk_sem_destroy(&IO.wake);
     osk_mem_track(OSK_MEM_CORE, -(ptrdiff_t)IO.rcap);
+    osk_mem_track(OSK_MEM_CORE, -(ptrdiff_t)IO.rpub_cap);
     osk_mem_track(OSK_MEM_CORE, -(ptrdiff_t)IO.wcap);
     free(IO.rbuf);
+    free(IO.rpub);
     free(IO.wbuf);
     memset(&IO, 0, sizeof IO);
 }
@@ -160,10 +164,29 @@ OskResult osk_save_io_scan(void) { return submit(OSK_SAVE_OP_SCAN, 0); }
 OskResult osk_save_io_delete(int slot) { return submit(OSK_SAVE_OP_DELETE, slot); }
 
 int osk_save_io_poll(OskSaveIoResult *out) {
-    if (!IO.ok || atomic_load(&IO.state) != 2) return 0;
+    if (!IO.ok || atomic_load_explicit(&IO.state, memory_order_acquire) != 2) return 0;
     *out = IO.res;
+    if (IO.res.op == OSK_SAVE_OP_READ && IO.res.result == OSK_OK && IO.res.data && IO.res.size) {
+        if (IO.res.size > IO.rpub_cap) {
+            u8 *nb = (u8 *)realloc(IO.rpub, IO.res.size);
+            if (!nb) {
+                out->result = OSK_ERR_NOMEM;
+                out->data = NULL;
+                out->size = 0;
+                atomic_store_explicit(&IO.state, 0, memory_order_release);
+                return 1;
+            }
+            osk_mem_track(OSK_MEM_CORE, (ptrdiff_t)IO.res.size - (ptrdiff_t)IO.rpub_cap);
+            IO.rpub = nb;
+            IO.rpub_cap = IO.res.size;
+        }
+        memcpy(IO.rpub, IO.rbuf, IO.res.size);
+        out->data = IO.rpub;
+    } else if (IO.res.op == OSK_SAVE_OP_READ) {
+        out->data = NULL;
+    }
     if (IO.res.op != OSK_SAVE_OP_READ) memcpy(IO.slots, IO.slots_work, sizeof IO.slots);
-    atomic_store(&IO.state, 0);
+    atomic_store_explicit(&IO.state, 0, memory_order_release);
     return 1;
 }
 

@@ -252,7 +252,7 @@ void osk_jobs_par_begin_r(u32 region, OskParForFn fn, void *ctx, u32 count, u32 
     R->ctx = ctx;
     R->count = count;
     R->grain = grain;
-    R->chunks = (count + grain - 1) / grain;
+    R->chunks = count ? 1u + (count - 1u) / grain : 0u;
     R->gen = (R->gen + 1u) & 0xFFFFu;
     if (!R->gen)
         R->gen = 1;
@@ -264,7 +264,9 @@ void osk_jobs_par_begin_r(u32 region, OskParForFn fn, void *ctx, u32 count, u32 
     u32 helpers = atomic_load_explicit(&g_jobs.running, memory_order_acquire) ? g_jobs.worker_count : 0;
     if (helpers > max_helpers)
         helpers = max_helpers;
-    if (R->chunks && helpers > R->chunks - 1)
+    if (R->chunks <= 1)
+        helpers = 0;
+    else if (helpers > R->chunks - 1)
         helpers = R->chunks - 1;
     /* one semaphore signal for all helpers (sceKernelSignalSema costs several us on the Vita) */
     u32 queued = 0;

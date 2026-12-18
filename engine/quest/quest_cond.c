@@ -626,11 +626,6 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_HAS_SPELL: { /* T-QUEST8: the spells scripts gave, the player's starting spells, an NPC's own list */
         if (!subj) return 0;
         *v = (f32)osk_quest_has_spell(qs, subj, RP(p1));
-        const OskRecNpc *n = *v == 0.f && subj != OSK_PLAYER_REF ? npc_of(qs, subj) : NULL;
-        if (n) {
-            const u32 *sp = osk_rec_list(qs->t.npc, n->spells, 1);
-            for (u32 i = 0; i < n->spells.count; i++) if (sp[i] == p1) *v = 1.f;
-        }
         return 1;
     }
     case OSK_CF_GET_ACTOR_VALUE: case OSK_CF_GET_BASE_ACTOR_VALUE: {
@@ -639,12 +634,15 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
          * unknown (cond_unknown_pass). */
         if (!subj) return 0;
         int av = (int)p1, base = c->func == OSK_CF_GET_BASE_ACTOR_VALUE;
-        if (av == OSK_Q_AV_WARD && osk_quest_ward_up(qs, subj)) { *v = 40.f; return 1; } /* T-QUEST8 */
+        if (av == OSK_Q_AV_WARD && !base && osk_quest_ward_up(qs, subj)) { *v = 40.f; return 1; } /* T-QUEST8 */
         if (qs->avf.get && qs->avf.get(qs->avf.user, subj, av, base, v)) return 1;
         if (av < 0 || av >= OSK_AV_NAMED_COUNT) return 0;
-        u32 *k = osk_q_kv(qs, KV_AV, subj, osk_rec_edid_hash(osk_av_names[av]), 0);
+        u32 h = osk_rec_edid_hash(osk_av_names[av]);
+        u32 *k = base ? osk_q_kv(qs, KV_AVBASE, subj, h, 0) : osk_q_kv(qs, KV_AV, subj, h, 0);
+        if (!k && !base) k = osk_q_kv(qs, KV_AVBASE, subj, h, 0);
         if (k) { memcpy(v, k, 4); return 1; }
-        osk_q_av_record_default(npc_of(qs, subj), av, v);
+        const OskRecNpc *n = osk_q_actor_npc_part(qs, subj, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
+        osk_q_av_record_default(n ? n : npc_of(qs, subj), av, v);
         return 1;
     }
     case OSK_CF_IS_IN_DIALOGUE_WITH_PLAYER: *v = (f32)(ctx && subj && subj == ctx->dialogue_actor); return 1;
@@ -715,7 +713,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)(k && *k && !osk_q_ref_dead(qs, subj) && !osk_q_ref_dead(qs, *k));
         return 1;
     }
-    case OSK_CF_GET_LOCKED: *v = (f32)(subj && osk_quest_ref_lock(qs, subj, NULL) > 0); return 1; /* T-QUEST8 */
+    case OSK_CF_GET_LOCKED: *v = (f32)(subj && osk_q_ref_is_locked(qs, subj)); return 1; /* T-QUEST8 */
     case OSK_CF_IS_CHILD: *v = (f32)(subj && is_child(qs, subj)); return 1;
     default: return more_value(qs, c, subj, ctx, v);
     }

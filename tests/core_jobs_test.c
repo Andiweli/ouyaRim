@@ -68,6 +68,14 @@ static void par_body(void *vctx, u32 b, u32 e)
 static u32 g_par_out[20000];
 static void run_par(void)
 {
+    /* count == 0 must skip helper wakeups and invoke body zero times */
+    reset();
+    ParCtx zctx = { g_runs, g_par_out, 1 };
+    osk_jobs_par_for(par_body, &zctx, 0, 16, 4);
+    osk_jobs_par_begin(par_body, &zctx, 0, 1, 4);
+    osk_jobs_par_end();
+    CHECK(atomic_load(&g_runs[0]) == 0);
+
     for (u32 round = 0; round < 400; round++) {
         u32 n = (round * 37u) % 3000u, grain = 1u + round % 64u;
         reset();

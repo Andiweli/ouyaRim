@@ -85,6 +85,15 @@ static void test_file(void)
     CHECK(osk_file_read_at(&f, sizeof data + 5, back, 100) == 0);
     osk_file_close(&f);
     osk_file_close(&f);
+    /* Atomic overwrite replaces existing file cleanly */
+    const char *msg = "atomic-overwrite-payload-v2";
+    CHECK(osk_file_write_all(path, msg, strlen(msg)) == OSK_OK);
+    CHECK(osk_file_open(&f, path) == OSK_OK);
+    CHECK(osk_file_size(&f) == strlen(msg));
+    memset(back, 0, 64);
+    CHECK(osk_file_read_at(&f, 0, back, strlen(msg)) == (s64)strlen(msg));
+    CHECK(memcmp(back, msg, strlen(msg)) == 0);
+    osk_file_close(&f);
     remove(path);
     CHECK(osk_file_open(&f, path) == OSK_ERR_NOT_FOUND && f.fd == -1);
 }

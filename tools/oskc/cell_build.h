@@ -78,7 +78,11 @@ struct RefOut {
     u32 tel_door = 0;            // resolved destination door REFR
     f32 tel_pos[3] = {}, tel_rot[3] = {};
     u32 tel_flags = 0;
-    bool locked = false;         // XLOC
+    bool locked = false;         // XLOC present
+    u8 lock_level = 0;           // XLOC @0
+    u8 lock_flags = 0;           // XLOC @8
+    u32 lock_key = 0;            // XLOC @4 (resolved KEYM form id)
+    std::vector<std::pair<u32, u32>> linked_refs;  // XLKR: {keyword (0 = none), target ref}
     // rooms / portals / primitives
     bool has_prim = false;       // XPRM
     f32 prim_bounds[3] = {};
