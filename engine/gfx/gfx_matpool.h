@@ -31,6 +31,7 @@ typedef struct GfxMatSlot {
 typedef struct GfxMatPool {
     u32 block_size, page_blocks, max_pages, page_count;
     u8 **pages;
+    u8 **cpu_pages;         /* optional cached-RAM copies of the pages (gfx_matpool_set_cpu_shadow), NULL = none */
     void *(*page_alloc)(void *user, u32 bytes);
     void *user;
     GfxMatSlot *slots;      /* max_pages * page_blocks */
@@ -55,6 +56,14 @@ void gfx_matpool_init(GfxMatPool *p, u32 block_size, u32 page_blocks, u32 max_pa
 u32 gfx_matpool_acquire(GfxMatPool *p, const void *data, u32 frame, u32 completed);
 void gfx_matpool_release(GfxMatPool *p, u32 slot, u32 frame);
 void *gfx_matpool_ptr(const GfxMatPool *p, u32 slot);
+/* Keeps a cached-RAM copy of every page (`cpu_pages`: max_pages pointers, malloc'd as pages are added) so acquire compares
+ * and CPU readers never read the GPU pages (uncached CDRAM on the Vita: ~1 bus round trip per 4 B read). Call before the
+ * first acquire. A page whose copy cannot be allocated falls back to reading the GPU page. */
+void gfx_matpool_set_cpu_shadow(GfxMatPool *p, u8 **cpu_pages);
+/* Cached copy of a block (the GPU block when there is no shadow); never write through it. */
+const void *gfx_matpool_cpu_ptr(const GfxMatPool *p, u32 slot);
+/* Frees the cached copies (the GPU pages belong to the page allocator). */
+void gfx_matpool_free_cpu_shadow(GfxMatPool *p);
 /* Slot of a pointer returned by gfx_matpool_ptr, GFX_MATPOOL_NONE when it is not a pool block. */
 u32 gfx_matpool_slot_of(const GfxMatPool *p, const void *ptr);
 u32 gfx_matpool_hash(const void *data, u32 bytes);

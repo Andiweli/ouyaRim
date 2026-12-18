@@ -35,5 +35,6 @@ void main(float4 aPos, float2 aUV, half4 aColor,
     float d = length(rel);
     float fade = saturate(2.2 - d * (4.0 / B)) * saturate(d * (1.0 / 40.0) - 0.4);
     vShape = half4((half2)(c * 2.0), (half)(1.0 - snow), (half)snow);
-    vColor = half4((half3)uMat[OSK_M_EMIT].rgb, (half)(uMat[OSK_M_EMIT].a * fade) * aColor.a);
+    /* graded here, not per fragment: the grade is linear and the colour is the same at every corner */
+    vColor = half4(osk_grade((half3)uMat[OSK_M_EMIT].rgb), (half)(uMat[OSK_M_EMIT].a * fade) * aColor.a);
 }

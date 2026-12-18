@@ -128,6 +128,7 @@ static u8 s_lset[GFX_MAX_DRAWS];
 static u8 s_plv[GFX_MAX_DRAWS]; /* lit per vertex (gfx_program_plv) */
 static f32 s_lpx[GFX_MAX_DRAWS];
 static OskLightBoxCache s_lbox; /* boxes around the triangles of large submeshes (gfx_lightbox.h) */
+void gfx_submit_shutdown(void) { osk_lbox_free(&s_lbox); }
 static int s_lbox_ok;
 static u16 s_lbox_of[GFX_MAX_DRAWS]; /* pass A: 1 + cache slot used, LBOX_WANT = build it, 0 = neither */
 #define LBOX_WANT 0xFFFFu
@@ -843,7 +844,9 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
             memcpy(f->v[OSK_F_SKY_COLOR + i], v->sky_color[i], 16);
             f->v[OSK_F_FOG_NEAR][i] = v->fog_near_color[i];
         }
-        f->v[OSK_F_FOG_PARAMS][2] = v->fog_power;
+        /* osk_fog: pow(f, power) = exp2(power * log2(f)) is NaN for power 0 where f = 0 (at the camera); clamped here, on
+         * the CPU once a frame, instead of a max() in every vertex program */
+        f->v[OSK_F_FOG_PARAMS][2] = v->fog_power > 1e-3f ? v->fog_power : 1e-3f;
         f->v[OSK_F_FOG_PARAMS][3] = v->fog_max;
         f->v[OSK_F_FOG_NEAR][3] = v->mist / OSK_MIST_FAR;
         f->v[OSK_F_FOG_FAR][3] = v->mist;
@@ -1135,7 +1138,8 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         OskShMaterial *t = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
         if (t) {
             OskShMaterial tmp; /* edited in cached memory: the ring is uncached, read back it would stall */
-            memcpy(&tmp, mat_ub, sizeof tmp);
+            /* the shared block's cached copy when this is it (an animated copy lives in the ring: read that) */
+            memcpy(&tmp, mat_ub == d->mat_ub ? gfx_matblock_cpu(d->mat_slot, mat_ub) : mat_ub, sizeof tmp);
             for (int c = 0; c < 3; c++) tmp.v[OSK_M_EMIT][c] *= (f32)tint[c] * (1.0f / 255.0f);
             tmp.v[OSK_M_EMIT][3] *= (f32)tint[3] * (1.0f / 255.0f); /* issue #4: weapon blood fades (emittance: 255) */
             memcpy(t, &tmp, sizeof tmp);
@@ -2113,6 +2117,9 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         const OskDrawItem *it = &c->list->items[i];
         const GfxMeshObj *m = s_mesh_of[i];
         f32 item_lod_px = (it->lod && c->lodblk_lod_px > 0.0f) ? c->lodblk_lod_px : c->lod_px;
+        /* issue #4, as prep_a_item: near objects keep the ungoverned mesh LOD threshold (this final select overrode the
+         * guess with the governor's raised one, coarsening clutter right in front of the player) */
+        if (!it->lod && !osk_gov_far(s_k[i], c->proj_scale)) item_lod_px = c->lod_px_base;
         if (!it->lod) {
             const u32 p0 = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
             const f32 rpx = m->sphere[3] * s_k[i];
@@ -3157,6 +3164,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                             const GfxSubDraw *dj = s_sub_of[ij];
                             if (!dj || dj->vb2 || itj->bones || itj->lod_cell_mask || itj->particles) break; /* raw union test: see is_skinned_item */
                             if (r > 0) {
+                                /* same pass (sorted key): a faded opaque item re-keyed into alpha-test never joins */
+                                if ((u32)(skeys[k + r] >> OSK_SORT_PASS_SHIFT) != (u32)(skeys[k] >> OSK_SORT_PASS_SHIFT)) break;
                                 int progj = s_prog_of[ij] >= 0 ? (int)s_prog_of[ij] : item_prog(ij, dj);
                                 if (!same_ref_state_match(it, d, itj, dj) || progj != prog) break;
                             }
@@ -3179,6 +3188,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                         if (r >= 2) {
                             u16 base_v[MRG_MAX];
                             int span_ok = 1, contig = 1;
+                            u32 contig_r = 1, contig_ic = ics[0]; /* zero-copy prefix: same vertex base, abutting indices */
+                            const uintptr_t vb0 = (uintptr_t)d->vb;
                             for (u32 j = 0; j < r; j++) {
                                 const GfxSubDraw *dj = s_sub_of[order[k + j]];
                                 if (!osk_merge_span_ok(min_vb, (uintptr_t)dj->vb, dj->vertex_count, stride, &base_v[j])) {
@@ -3186,12 +3197,25 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                                     break;
                                 }
                                 if (base_v[j] != 0 || (j > 0 && ibs[j] != ibs[j - 1] + ics[j - 1])) contig = 0;
+                                if (j > 0 && contig_r == j && (uintptr_t)dj->vb == vb0 && ibs[j] == ibs[j - 1] + ics[j - 1]) {
+                                    contig_r++;
+                                    contig_ic += ics[j];
+                                }
                             }
+                            /* Rebasing copies the indices out of uncached GPU memory every frame (~18 ns per index on the
+                             * Vita's CDRAM bus): only worth it while that stays below the ~10 us a saved draw costs. */
+                            const int rebase_ok = total_ic <= 512u * (r - 1u);
                             const u16 *draw_ib = NULL;
-                            if (span_ok) {
+                            if (span_ok && !contig && !rebase_ok && contig_r >= 2u) {
+                                /* the zero-copy prefix alone (the rest draws one by one) */
+                                r = contig_r;
+                                total_ic = contig_ic;
+                                min_vb = vb0;
+                                draw_ib = ibs[0];
+                            } else if (span_ok) {
                                 if (contig) {
                                     draw_ib = ibs[0];
-                                } else {
+                                } else if (rebase_ok) {
                                     u32 ib_bytes = total_ic * 2u;
                                     u16 *mib = (OSK_ALIGN_UP(g_gfx.ring_used, 16u) + ib_bytes + GFX_INST_RING_RESERVE <= g_gfx.ring_seg_size)
                                                    ? (u16 *)gfx_frame_alloc(ib_bytes, 16)

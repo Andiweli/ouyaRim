@@ -10,6 +10,6 @@ half4 main(float2 vLow : TEXCOORD0, float2 vMid : TEXCOORD1, float2 vTop : TEXCO
     half land = (half)tex2D(uNormal, vLand).r;
     half3 a = saturate(half3(low.a, mid.a, top.a) * vSlope + vOffset) * saturate(vOver.rgb - land * vOver.a);
     half3 c = lerp(lerp(low.rgb, mid.rgb, a.y), top.rgb, a.z);
-    half3 clear = 1.0 - a;
-    return half4(osk_grade(c * vMul + vAdd), 1.0 - clear.x * clear.y * clear.z);
+    half3 clear = (half)1.0 - a; /* half literals: no FP32 promotion */
+    return half4(osk_grade(c * vMul + vAdd), (half)1.0 - clear.x * clear.y * clear.z);
 }

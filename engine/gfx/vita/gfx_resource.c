@@ -56,6 +56,7 @@ static OskGpuTexture s_default_tex, s_default_normal;
 #define GFX_MB_MAX_PAGES 256u /* 16384 blocks, 2 MB */
 static GfxMatPool s_mb;
 static u8 *s_mb_pages[GFX_MB_MAX_PAGES];
+static u8 *s_mb_cpu_pages[GFX_MB_MAX_PAGES]; /* cached copies: acquire compares + CPU readers never touch CDRAM */
 static GfxMatSlot s_mb_slots[GFX_MB_MAX_PAGES * GFX_MB_PAGE_BLOCKS];
 static u32 s_mb_buckets[8192];
 
@@ -76,8 +77,12 @@ const void *gfx_matblock_acquire(const void *block128, u16 *slot) {
     return gfx_matpool_ptr(&s_mb, s);
 }
 
+const void *gfx_matblock_cpu(u16 slot, const void *gpu_block) {
+    return slot != GFX_MAT_SLOT_NONE ? gfx_matpool_cpu_ptr(&s_mb, slot) : gpu_block;
+}
+
 void gfx_matblock_release(u16 slot) {
-    if (slot != GFX_MAT_SLOT_NONE) gfx_matpool_release(&s_mb, slot, g_gfx.frame);
+    if (slot != GFX_MAT_SLOT_NONE) gfx_matpool_release(&s_mb, slot, gfx_release_frame());
 }
 
 void gfx_matblock_stats(u32 *unique_live, u32 *refs_live, u32 *zero_cached, u32 *pages) {
@@ -1697,6 +1702,7 @@ int gfx_resources_init(void) {
     gfx_range_init(&s_cpu_range, GFX_CPU_ARENA_BYTES, s_cpu_nodes, OSK_ARRAY_COUNT(s_cpu_nodes));
     gfx_matpool_init(&s_mb, (u32)sizeof(OskShMaterial), GFX_MB_PAGE_BLOCKS, GFX_MB_MAX_PAGES, s_mb_pages, s_mb_slots,
                      s_mb_buckets, OSK_ARRAY_COUNT(s_mb_buckets), mb_page_alloc, NULL);
+    gfx_matpool_set_cpu_shadow(&s_mb, s_mb_cpu_pages);
 
     /* default white texture (8x8 RGBA8) */
     GfxMem wm;
@@ -1813,6 +1819,7 @@ void gfx_resources_shutdown(void) {
         }
     }
     g_gfx.cskin_bind_bytes = 0;
+    gfx_matpool_free_cpu_shadow(&s_mb);
     free(s_cpu_arena);
     s_cpu_arena = NULL;
 }

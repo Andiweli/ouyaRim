@@ -2,6 +2,7 @@
  * + hardware LINEAR filtering -> zero staircase blocks, zero crawling, 1-tap non-dependent receiver!)
  * and dynamic macro sun-visibility map upload (128x128 U8_RRRR triple-buffered) for PS Vita SceGxm. */
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,6 +12,7 @@
 #include "shaders/shader_abi.h"
 
 #define SH_MAX_CASTERS 1024u
+#define SH_KEEP_ON_FULL (SH_MAX_CASTERS / 2u) /* best casters kept when the candidate buffer fills (>= any draw cap) */
 #define SH_SUNMAP_MAX  128u
 
 static const f32 k_id34[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -91,6 +93,7 @@ static struct {
     int pending_blur;
     int pending_promote;
     u32 pend_blur_slot;
+    u32 pend_blur_frame;        /* frame whose begin_frame submitted the deferred blur scene */
     int has_hold_sun;
     u32 last_render_frame;
     f32 hold_sun[3];            /* quantized/held sun dir (Skyrim fSunUpdateThreshold) -> zero idle grid drift */
@@ -108,6 +111,21 @@ static struct {
     f32 center_world[3]; /* promoted box centre in world space (cam_pos + center_crw): gfx_shadow_sphere_in_box */
     f32 z_min, z_max;
 } S;
+
+/* Game-thread view of the caster cadence (osk_gfx_shadow_wants_casters runs while the render thread is inside
+ * gfx_shadow_render under T-RT): one 64-bit word, published with release after every change, so the reader never sees
+ * a half-updated active / pending / last-frame triple. Low 32 bits: last_render_frame; high: SH_PUB_* mode. */
+enum { SH_PUB_NEVER = 0, SH_PUB_ALWAYS = 1, SH_PUB_CADENCE = 2 };
+static atomic_ullong s_pub;
+
+static void shadow_publish(void) {
+    u32 mode;
+    if (!S.ready || !S.rt || S.quality == 0u) mode = SH_PUB_NEVER;
+    else if (S.want_casters_now || !S.active || S.quality >= 3u) mode = SH_PUB_ALWAYS;
+    else if (S.pending_blur) mode = SH_PUB_NEVER;
+    else mode = SH_PUB_CADENCE;
+    atomic_store_explicit(&s_pub, ((unsigned long long)mode << 32) | S.last_render_frame, memory_order_release);
+}
 
 static u32 read_quality_toggle(void) {
     const char *env = getenv("OSK_SHADOW_QUALITY");
@@ -159,7 +177,14 @@ static void setup_rt(void) {
             memset(&S.blur_mem[b], 0, sizeof S.blur_mem[b]);
         }
     }
+    /* Nothing rendered for the old size is valid any more: no live/pending blur slot, no held light basis. The next
+     * gfx_shadow_render sees !active and renders casters + blur in the same frame. */
     S.cur_blur = 0;
+    S.pend_blur_slot = 0;
+    S.active = 0;
+    S.pending_blur = 0;
+    S.pending_promote = 0;
+    S.has_hold_sun = 0;
     if (S.res == 0) return;
 
     SceGxmRenderTargetParams rp;
@@ -345,6 +370,7 @@ int gfx_shadow_init(void) {
 
     setup_rt();
     S.ready = 1;
+    shadow_publish();
     GFX_LOGI("shadow: init OK (quality %u, %ux%u F16F16_GR Blurred EVSM LINEAR, radius %.0f u, max %u draws, at=%d, macro sunmap 128x128)",
              (unsigned)S.quality, (unsigned)S.res, (unsigned)S.res, (double)S.radius,
              (unsigned)S.max_draws, S.allow_at);
@@ -355,7 +381,16 @@ void gfx_shadow_shutdown(void) {
     if (!S.ready) return;
     if (S.rt) sceGxmDestroyRenderTarget(S.rt);
     if (S.blur_rt) sceGxmDestroyRenderTarget(S.blur_rt);
+    /* the GPU is idle here (gfx shutdown finishes it first): free the maps and the clear / sun blocks now */
+    gfx_mem_free_now(&S.map_mem);
+    gfx_mem_free_now(&S.depth_mem);
+    gfx_mem_free_now(&S.clear_mem);
+    for (u32 b = 0; b < GFX_FRAMES_IN_FLIGHT; b++) {
+        gfx_mem_free_now(&S.blur_mem[b]);
+        gfx_mem_free_now(&S.sun_mem[b]);
+    }
     memset(&S, 0, sizeof S);
+    shadow_publish();
 }
 
 void osk_gfx_set_shadow_quality(u32 quality) {
@@ -366,6 +401,7 @@ void osk_gfx_set_shadow_quality(u32 quality) {
     sceGxmFinish(g_gfx.ctx);
     apply_quality_params(quality);
     setup_rt();
+    shadow_publish();
 }
 
 void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span, f32 strength, u32 gen) {
@@ -538,6 +574,11 @@ static void build_light_matrices(const OskFrameView *v, int force_sun) {
 }
 
 static void promote_blur_slot(void) {
+    /* A deferred blur was submitted in frame pend_blur_frame's begin_frame, before that frame's main scene. Once that
+     * frame has retired its fragments are done; until then this frame's main-scene vertex work (uShadowMap is sampled
+     * per vertex) must not overtake them on the SGX543 (TA of a later scene can run beside an earlier scene's 3D): the
+     * blur scene set the fragment dependency, the main scene waits on it (a no-op in practice: the blur ran a frame ago). */
+    if (S.pending_promote && (s32)(osk_gfx_completed_frame() - S.pend_blur_frame) < 0) g_gfx.shadow_wait = 1;
     S.cur_blur = S.pend_blur_slot;
     memcpy(S.tex_vp_crw, S.pend_tex_vp_crw, sizeof S.tex_vp_crw);
     memcpy(S.cam_pos, S.pend_cam_pos, sizeof S.cam_pos);
@@ -567,7 +608,8 @@ static void run_blur_pass(int promote_now) {
     /* Promoted now: this frame's main scene samples the result in its vertex shaders (uShadowMap), whose work may start
      * before this scene's fragments finish. The dependency makes the main scene's vertex work wait for them
      * (osk_gfx_begin_frame: SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY); deferred promotion needs no wait. */
-    sceGxmBeginScene(ctx, promote_now ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0u, S.blur_rt, NULL, NULL, NULL,
+    /* Deferred promotion sets the dependency too: next frame's main scene waits on it if this frame has not retired. */
+    sceGxmBeginScene(ctx, SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY, S.blur_rt, NULL, NULL, NULL,
                      &S.blur_color[next_blur], NULL);
     if (promote_now) g_gfx.shadow_wait = 1;
     sceGxmSetViewport(ctx, S.blur_res * 0.5f, S.blur_res * 0.5f, S.blur_res * 0.5f, -(f32)S.blur_res * 0.5f, 0.0f, 1.0f);
@@ -584,6 +626,7 @@ static void run_blur_pass(int promote_now) {
     sceGxmEndScene(ctx, NULL, NULL);
 
     S.pend_blur_slot = next_blur;
+    S.pend_blur_frame = g_gfx.frame;
     S.pending_blur = 0;
     if (promote_now) {
         promote_blur_slot();
@@ -594,7 +637,14 @@ static void run_blur_pass(int promote_now) {
     }
 }
 
+static void shadow_render(void);
+
 void gfx_shadow_render(void) {
+    shadow_render();
+    shadow_publish();
+}
+
+static void shadow_render(void) {
     /* Sync triple-buffered macro sunmap into this frame's GPU slot */
     const u32 slot = g_gfx.frame % GFX_FRAMES_IN_FLIGHT;
     if (S.sun_valid && S.sun_mem[slot].ptr && S.sun_slot_gen[slot] != S.sun_gen) {
@@ -713,7 +763,12 @@ void gfx_shadow_render(void) {
     const OskDrawItem *items = (list->shadow_casters && list->shadow_caster_count > 0) ? list->shadow_casters : list->items;
     const u32 count = (list->shadow_casters && list->shadow_caster_count > 0) ? list->shadow_caster_count : list->count;
 
-    for (u32 i = 0; i < count && total_casters < SH_MAX_CASTERS; i++) {
+    /* When more candidates than SH_MAX_CASTERS pass the light-box tests (dense towns), keep the best SH_KEEP_ON_FULL by
+     * score and admit later ones only if they beat the worst kept: the old cut kept the first 1024 in list order, which
+     * dropped nearby houses that happened to come late in the list. */
+    int have_cut = 0;
+    f32 score_cut = 0.0f;
+    for (u32 i = 0; i < count; i++) {
         const OskDrawItem *it = &items[i];
         if (it->pass != OSK_PASS_OPAQUE && it->pass != OSK_PASS_ALPHA_TEST && it->pass != OSK_PASS_TERRAIN) continue;
         if (it->lod || it->particles) continue;
@@ -794,6 +849,16 @@ void gfx_shadow_render(void) {
             const f32 mh_cap = mh > 900.0f ? 900.0f : mh;
             score = (mh >= 96.0f ? -100000.0f : 0.0f) + dcam - r_cap * 0.8f - mh_cap * 1.2f;
         }
+        if (have_cut && score >= score_cut) continue;
+        if (total_casters == SH_MAX_CASTERS) {
+            qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);
+            total_casters = SH_KEEP_ON_FULL;
+            score_cut = casters[total_casters - 1u].score;
+            have_cut = 1;
+            bcount[0] = bcount[1] = bcount[2] = 0;
+            for (u32 k = 0; k < total_casters; k++) bcount[casters[k].bucket]++;
+            if (score >= score_cut) continue;
+        }
         casters[total_casters].item_idx = i;
         casters[total_casters].score = score;
         casters[total_casters].dist_cam = dcam;
@@ -802,11 +867,13 @@ void gfx_shadow_render(void) {
         bcount[bucket]++;
     }
 
-    /* Focused caster budget (52 cart / 72 walking): buildings/roofs/eaves rank in top 40 via -100000 priority. */
-    const u32 draw_cap = list->shadow_dynamic_near ? (S.max_draws > 52u ? 52u : S.max_draws)
-                                                   : (S.max_draws > 72u ? 72u : S.max_draws);
-    const u32 skin_cap = list->shadow_dynamic_near ? 12u : 16u; /* room for heads / hands of the 3-4 nearest actors */
-    const u32 at_cap = 6u; /* nearest 6 tall pine canopies (building eaves are zero-discard bucket 0) */
+    /* Focused caster budget (52 cart / 72 walking at quality 1-2): buildings/roofs/eaves rank in top 40 via -100000
+     * priority. Quality 3 (high, 512 map, 1500 u box) gets its configured budget (S.max_draws = 360): the 72 clamp
+     * left most of its larger box without casters. */
+    const u32 q_cap = S.quality >= 3u ? S.max_draws : (list->shadow_dynamic_near ? 52u : 72u);
+    const u32 draw_cap = S.max_draws > q_cap ? q_cap : S.max_draws;
+    const u32 skin_cap = S.quality >= 3u ? 32u : (list->shadow_dynamic_near ? 12u : 16u); /* heads / hands of the nearest actors */
+    const u32 at_cap = S.quality >= 3u ? 16u : 6u; /* nearest tall pine canopies (building eaves are zero-discard bucket 0) */
     if (total_casters > 1u) {
         qsort(casters, total_casters, sizeof(ShCaster), cmp_caster_score);
         u32 keep = 0, skin_kept = 0, at_kept = 0;
@@ -841,7 +908,7 @@ void gfx_shadow_render(void) {
     }
     memset(sh_ub, 0, sizeof *sh_ub);
     sh_ub->v[OSK_F_SHADOW_PARAMS][3] = k_sh_bias; /* subtle inward normal-offset keeps thin planks solid with zero wall acne
-                                                   * (shadow_skin_b1_v; the other casters take uShBias: per-ref scale) */
+                                                   * (every caster takes it as uShBias, scaled per ref) */
     sceGxmSetVertexUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
     sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, sh_ub);
 
@@ -1119,11 +1186,11 @@ int gfx_shadow_active(void) {
 }
 
 int osk_gfx_shadow_wants_casters(void) {
-    if (!S.ready || !S.rt || S.quality == 0u) return 0;
-    if (S.want_casters_now || !S.active || S.quality >= 3u) return 1;
-    if (S.pending_blur) return 0;
+    const unsigned long long w = atomic_load_explicit(&s_pub, memory_order_acquire);
+    const u32 mode = (u32)(w >> 32), last = (u32)w;
+    if (mode != SH_PUB_CADENCE) return mode == SH_PUB_ALWAYS;
     /* Conservative +2 frame lead for 1-frame render-thread pipelining so caster frames are never starved. */
-    return (g_gfx.frame - S.last_render_frame) + 2u >= 4u;
+    return (__atomic_load_n(&g_gfx.frame, __ATOMIC_RELAXED) - last) + 2u >= 4u;
 }
 
 /* World position: the box is the promoted one (S.center_crw is relative to S.cam_pos, the camera of the frame it was

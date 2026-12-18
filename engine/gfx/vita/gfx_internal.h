@@ -29,6 +29,7 @@
 #define GFX_MAX_MESHES 8192
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
+#define GFX_FRAME_TEXUNIT_FIRST 6u /* fragment units >= this are frame-bound (TEXUNIT6 uShadowMap), not material samplers */
 #define GFX_MAX_PROGRAMS 2048  /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh/inst/skin twins (11-bit sort_prog = 0..2047) */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
@@ -398,6 +399,7 @@ typedef struct GfxTextureObj {
  * stored once. Acquire returns the GPU pointer (NULL when the pool is exhausted) and the block id. */
 const void *gfx_matblock_acquire(const void *block128, u16 *slot);
 void gfx_matblock_release(u16 slot);
+const void *gfx_matblock_cpu(u16 slot, const void *gpu_block); /* cached copy of a shared block (else gpu_block) */
 void gfx_matblock_stats(u32 *unique_live, u32 *refs_live, u32 *zero_cached, u32 *pages);
 
 int gfx_resources_init(void);
@@ -481,10 +483,12 @@ typedef struct GfxState {
     u32 frame;           /* frame being built (>= 1) */
     u32 completed;       /* last frame the GPU finished */
     int in_scene;
+    int frame_open;      /* osk_gfx_begin_frame .. osk_gfx_end_frame of g_gfx.frame (its pre-scenes included) */
     int in_localmap;     /* gfx_localmap_render's osk_gfx_submit calls: no main-scene governor / decal / flip state */
     int shadow_wait;     /* this frame's shadow blur set a fragment dependency: the main scene's vertex work waits on it */
     /* published at the T-RT sync point (gfx_publish_frame): what the game thread reads while the next frame renders */
     u32 pub_front, pub_w, pub_h, pub_stride;
+    u32 pub_frame;       /* frame whose picture is in pub_front (its GPU fence: notify[pub_frame % GFX_NOTIFY_SLOTS]) */
 
     /* frame ring */
     GfxMem ring_mem;
@@ -606,6 +610,11 @@ void gfx_localmap_bind_fog(void);
 /* Real-time directional shadow map + dynamic macro sun-visibility map (gfx_shadow.c). */
 int gfx_shadow_init(void);
 void gfx_shadow_shutdown(void);
+void gfx_submit_shutdown(void);
+u32 gfx_release_frame(void);     /* gfx_gxm.c: fence stamp for memory released now (deferred frees, material blocks) */  /* light-box cache + scratch */
+void gfx_text_shutdown(void);    /* T-RT UI recording buffer */
+void gfx_localmap_shutdown(void); /* local / world map pictures + render target */
+int gfx_rt_render_side(void);    /* gfx_rt.c: caller owns the open scene (render thread, or no T-RT) */
 void gfx_shadow_set_inputs(const OskFrameView *view, const OskDrawList *list);
 void gfx_shadow_render(void);
 struct OskShFrame;

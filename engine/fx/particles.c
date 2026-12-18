@@ -101,6 +101,7 @@ typedef struct State {
     const u16 *uvs;
     Cand *cand;
     u32 ncand;
+    u32 fx_count; /* candidates with fx = 1 (gameplay effects): fx_update has nothing to do while 0 */
     Slot *slot;
     Particle *pool;
     Inst *ipool;
@@ -332,6 +333,7 @@ void osk_particles_cell_event(int event, const OskWorldCell *c) {
             if (P.cand[i].cell_id != c->id) { i++; continue; }
             for (u32 k = 0; k < P.cfg.max_emitters; k++)
                 if (P.slot[k].cand == (s32)i) free_slot(&P.slot[k]);
+            if (P.cand[i].fx && P.fx_count) P.fx_count--;
             u32 last = --P.ncand;
             if (i != last) {
                 P.cand[i] = P.cand[last];
@@ -1045,6 +1047,7 @@ void osk_particles_idle(void) {
 static void remove_cand(u32 i) {
     for (u32 k = 0; k < P.cfg.max_emitters; k++)
         if (P.slot[k].cand == (s32)i) free_slot(&P.slot[k]);
+    if (P.cand[i].fx && P.fx_count) P.fx_count--;
     u32 last = --P.ncand;
     if (i != last) {
         P.cand[i] = P.cand[last];
@@ -1064,6 +1067,8 @@ static void fx_stop_cand(Cand *k) {
         if (P.slot[s].cand == (s32)(k - P.cand)) P.slot[s].stopped = 1;
 }
 static void fx_update(f32 dt) {
+    /* no gameplay effect alive (the usual case): skip the walk over every candidate x emitter slot */
+    if (!P.fx_count) return;
     for (u32 i = 0; i < P.ncand;) {
         Cand *k = &P.cand[i];
         if (!k->fx) { i++; continue; }
@@ -1112,6 +1117,7 @@ OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration) 
         memset(k, 0, sizeof *k);
         k->cell_id = FX_CELL;
         k->fx = 1;
+        P.fx_count++;
         k->fx_id = id = ++s_fx_serial ? s_fx_serial : ++s_fx_serial;
         k->ref_index = id;
         k->form_id = id;
@@ -1125,6 +1131,7 @@ OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration) 
         activate(P.ncand - 1, P.frame * 0x27D4EB2Du + id * 0x9E3779B1u);
         if (!P.cand[P.ncand - 1].slots) { /* nothing it could emit */
             P.ncand--;
+            if (P.fx_count) P.fx_count--;
             id = 0;
         }
     }
@@ -1446,7 +1453,7 @@ u32 osk_particles_menu_frame(u64 mesh_key, const f32 world[12], f32 prewarm_s, f
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand >= 0) free_slot(&P.slot[i]);
         P.menu_key = mesh_key;
-        P.ncand = P.trail_used = 0;
+        P.ncand = P.trail_used = P.fx_count = 0;
         for (u32 i = 0; mesh_key && i < P.h->set_count; i++) {
             if (P.sets[i].mesh_key != mesh_key) continue;
             Cand *k = &P.cand[0];

@@ -193,6 +193,19 @@ int gfx_text_record_begin(void) {
 }
 void gfx_text_record_end(void) { s_recording = 0; s_recorded = 1; }
 
+/* T-RT: UI calls write the staging buffer either while the game thread records (render thread idle) or inside the open
+ * scene on the thread that owns it. A game-thread call outside a recording used to see the render thread's in_scene = 1
+ * and append to s_verts while the render thread was flushing them. */
+static int text_can_emit(void) { return s_recording || (g_gfx.in_scene && gfx_rt_render_side()); }
+
+void gfx_text_shutdown(void) {
+    free(s_rec);
+    s_rec = NULL;
+    s_verts = NULL;
+    s_quads = 0;
+    s_recording = s_recorded = 0;
+}
+
 void gfx_text_begin_frame(void) {
     if (s_recorded) return; /* T-RT: this frame's UI is already recorded */
     s_verts = NULL;
@@ -218,7 +231,7 @@ static void emit_quad(float x, float y, float w, float h, float u0, float v0, fl
 }
 
 void osk_gfx_debug_text(int x, int y, u32 rgba, const char *fmt, ...) {
-    if ((!g_gfx.in_scene && !s_recording)) return;
+    if (!text_can_emit()) return;
     char buf[256];
     va_list ap;
     va_start(ap, fmt);
@@ -244,7 +257,7 @@ void osk_gfx_debug_text(int x, int y, u32 rgba, const char *fmt, ...) {
 }
 
 void osk_gfx_rect(int x, int y, int w, int h, u32 rgba) {
-    if ((!g_gfx.in_scene && !s_recording) || w <= 0 || h <= 0) return;
+    if (!text_can_emit() || w <= 0 || h <= 0) return;
     const float u = (15 * CELL_W + 1.0f) / ATLAS_W, v = (5 * CELL_H + 1.0f) / ATLAS_H; /* solid cell 95 */
     emit_quad((float)x, (float)y, (float)w, (float)h, u, v, u, v, rgba);
 }
@@ -331,7 +344,7 @@ void osk_gfx_ui_image_free(int image) {
 }
 
 void osk_gfx_ui_poly(int image, const float x[4], const float y[4], float u0, float v0, float u1, float v1, u32 rgba, u32 add) {
-    if ((!g_gfx.in_scene && !s_recording) || image < 0 || image >= (int)s_ui_count || (image && !s_ui_tex[image])) return;
+    if (!text_can_emit() || image < 0 || image >= (int)s_ui_count || (image && !s_ui_tex[image])) return;
     if (image) {
         u0 *= s_ui_ku[image], u1 *= s_ui_ku[image];
     } else {
@@ -352,7 +365,7 @@ void osk_gfx_ui_poly(int image, const float x[4], const float y[4], float u0, fl
 }
 
 void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba) {
-    if ((!g_gfx.in_scene && !s_recording) || image <= 0 || image >= (int)s_ui_count || !s_ui_tex[image] || w <= 0.f || h <= 0.f || !(rgba >> 24)) return;
+    if (!text_can_emit() || image <= 0 || image >= (int)s_ui_count || !s_ui_tex[image] || w <= 0.f || h <= 0.f || !(rgba >> 24)) return;
     float k = s_ui_ku[image];
     s_cur_img = (u8)image;
     emit_quad(x, y, w, h, u0 * k, v0, u1 * k, v1, rgba);

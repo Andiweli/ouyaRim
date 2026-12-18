@@ -393,8 +393,15 @@ static int program_create(int free_slot, const char *vname, const char *fname, c
     static const char *const k_base_names[] = {"uLayer0", "uBase", "uTex", "uNormals", "uCloud0"};
     for (unsigned i = 0; p->sampler_diffuse < 0 && i < OSK_ARRAY_COUNT(k_base_names); i++)
         p->sampler_diffuse = resolve_sampler(p->fgxp, k_base_names[i]);
-    for (unsigned i = 0, pc = sceGxmProgramGetParameterCount(p->fgxp); i < pc; i++)
-        if (sceGxmProgramParameterGetCategory(sceGxmProgramGetParameter(p->fgxp, i)) == SCE_GXM_PARAMETER_CATEGORY_SAMPLER) p->tex_units++;
+    /* Material samplers only: TEXUNIT6+ (uShadowMap) is bound once per frame by gfx_shadow_bind_textures. Counting it
+     * made every shadowed non-NM program (lit_f: uDiffuse + uShadowMap) look like a 2-sampler one, so gfx_submit bound
+     * layer[0] to TEXUNIT1 on each of its draws (a wasted bind that also clobbered the cached unit-1 texture). */
+    for (unsigned i = 0, pc = sceGxmProgramGetParameterCount(p->fgxp); i < pc; i++) {
+        const SceGxmProgramParameter *prm = sceGxmProgramGetParameter(p->fgxp, i);
+        if (sceGxmProgramParameterGetCategory(prm) == SCE_GXM_PARAMETER_CATEGORY_SAMPLER &&
+            sceGxmProgramParameterGetResourceIndex(prm) < GFX_FRAME_TEXUNIT_FIRST)
+            p->tex_units++;
+    }
     p->sampler_normal = resolve_sampler(p->fgxp, "uNormal");
     if (p->sampler_normal < 0) p->sampler_normal = resolve_sampler(p->fgxp, "uNormalMap");
     p->sampler_glow = resolve_sampler(p->fgxp, "uGlow");
@@ -677,23 +684,52 @@ int gfx_program_cut_q(int idx, int lazy) {
     return gfx_program_cut(idx);
 }
 
+/* Skinned dither twin: the same skinning (palette size / 1-bone rigid fold) on the lit_skin family, whose varyings are
+ * what inc_lit_frag reads. Never an unskinned vertex program on a skinned mesh (that detached every multi-bone actor and
+ * dropped the vertex shadow of 1-bone ones). Eyes keep their own draw block layout: no twin. */
+static const char *dither_skin_vs(const GfxProgram *p, int shadowed) {
+    if (strstr(p->vname, "_eye")) return NULL;
+    if (strncmp(p->vname, "lit_skin", 8) && strncmp(p->vname, "litnm_skin", 10)) return NULL;
+    static const char *const k_suf[4] = {"_b1_v", "_b4w2_v", "_b4_v", "_b24_v"};
+    static const char *const k_sh[5] = {"lit_skin_b1_v", "lit_skin_b4w2_v", "lit_skin_b4_v", "lit_skin_b24_v", "lit_skin_v"};
+    static const char *const k_ns[5] = {"lit_skin_nosh_b1_v", "lit_skin_nosh_b4w2_v", "lit_skin_nosh_b4_v",
+                                        "lit_skin_nosh_b24_v", "lit_skin_nosh_v"};
+    const size_t n = strlen(p->vname);
+    unsigned k = 4;
+    for (unsigned i = 0; i < 4; i++) {
+        const size_t sl = strlen(k_suf[i]);
+        if (n > sl && !strcmp(p->vname + n - sl, k_suf[i])) { k = i; break; }
+    }
+    return shadowed ? k_sh[k] : k_ns[k];
+}
+
 int gfx_program_dither(int idx) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
     if (!s_dither[idx]) {
         int t = -1;
-        if (p->abi && !p->bones.param && !p->cut.param && p->layout != GFX_VL_TERRAIN && p->layout != GFX_VL_PARTICLE) {
+        if (p->abi && !p->cut.param && p->layout != GFX_VL_TERRAIN && p->layout != GFX_VL_PARTICLE &&
+            !p->fade.param /* already a dither twin */) {
             const char *vs = NULL;
             const int shadowed = !strstr(p->vname, "_nosh_") && !strstr(p->fname, "_nosh_") &&
                                  strncmp(p->vname, "foliage_", 8) && strcmp(p->vname, "treelod_v") &&
                                  strcmp(p->vname, "treelod_nosm_v") && strcmp(p->vname, "lit_shv_v");
-            if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = shadowed ? "lit_v" : "lit_nosh_v";
-            else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v")) vs = shadowed ? "lit_pl4_v" : "lit_pl4_nosh_v";
-            else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v")) vs = shadowed ? "lit_pl1_v" : "lit_pl1_nosh_v";
+            if (p->layout == GFX_VL_SKINNED) {
+                vs = dither_skin_vs(p, shadowed);
+            } else if (p->bones.param) {
+                vs = NULL; /* palette program on a non-skinned layout: nothing to pair with */
+            } else if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = shadowed ? "lit_v" : "lit_nosh_v";
+            /* omni (_o_) twins share the spot programs' uDraw block: their dither twin is the spot one */
+            else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v") ||
+                     !strcmp(p->vname, "lit_pl4_o_nosh_v")) vs = shadowed ? "lit_pl4_v" : "lit_pl4_nosh_v";
+            else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v") ||
+                     !strcmp(p->vname, "lit_pl1_o_v") || !strcmp(p->vname, "lit_pl1_o_nosh_v"))
+                vs = shadowed ? "lit_pl1_v" : "lit_pl1_nosh_v";
             else if (!strcmp(p->vname, "foliage_v") || !strcmp(p->vname, "foliage_nosoft_v") ||
                      !strcmp(p->vname, "foliage_shv_v") || !strcmp(p->vname, "lit_shv_v") ||
                      !strcmp(p->vname, "foliage_pl1_v") || !strcmp(p->vname, "foliage_pl4_v") ||
                      !strcmp(p->vname, "treelod_v") || !strcmp(p->vname, "treelod_nosm_v")) vs = p->vname;
+            else if (!strcmp(p->vname, "foliage_pl1_o_v")) vs = "foliage_pl1_v";
             else if (!strncmp(p->vname, "litnm_", 6)) vs = shadowed ? "lit_v" : "lit_nosh_v";
             else if (!strncmp(p->vname, "lit_snow", 8) || !strncmp(p->vname, "lit_glow", 8) ||
                      !strncmp(p->vname, "lit_env", 7)) vs = shadowed ? "lit_v" : "lit_nosh_v";
@@ -703,6 +739,8 @@ int gfx_program_dither(int idx) {
                                           : (is_at ? "lit_at_dither_f" : "lit_dither_f");
                 t = twin_get(vs, fs, p->layout, p->blend);
                 if (t >= 0 && !gfx_program(t)->fade.param) t = -1;
+                /* the twin must keep the mesh's skinning: a palette program only for a palette program */
+                if (t >= 0 && (gfx_program(t)->bones.param != NULL) != (p->bones.param != NULL)) t = -1;
             }
         }
         s_dither[idx] = (s16)(t >= 0 ? t + 1 : -1);
@@ -1173,9 +1211,18 @@ int gfx_program_cpuskin(int idx) {
     if (!s_cpuskin[idx]) {
         const char *vs = NULL;
         if (p->abi && p->layout == GFX_VL_SKINNED) {
-            if (!strcmp(p->vname, "litnm_skin_v") || !strcmp(p->vname, "litnm_skin_hair_v")) vs = "litnm_v";
-            else if (!strcmp(p->vname, "litnm_skin_spec_v")) vs = "litnm_spec_v";
-            else if (!strcmp(p->vname, "lit_skin_v") || !strcmp(p->vname, "lit_skin_hair_v")) vs = "lit_v";
+            /* Skinned programs shadow per vertex (OSK_SKIN_VSH) and pair with *_nosh_f fragments. A shadowed static
+             * vertex twin (lit_v / litnm_spec_v) would compute shadow varyings the nosh fragment never reads (and
+             * litnm_spec_v's extra TEXCOORD9 overruns what litnm_spec_fast_nosh_f links): the nosh static twin draws the
+             * same picture with less vertex work. */
+            const int nosh = strstr(p->fname, "nosh") != NULL || strstr(p->vname, "_nosh") != NULL;
+            if (!strcmp(p->vname, "litnm_skin_v") || !strcmp(p->vname, "litnm_skin_hair_v") ||
+                !strcmp(p->vname, "litnm_skin_nosh_v")) vs = nosh ? "litnm_nosh_v" : "litnm_v";
+            else if (!strcmp(p->vname, "litnm_skin_spec_v") || !strcmp(p->vname, "litnm_skin_spec_nosh_v"))
+                vs = nosh ? "litnm_spec_nosh_v" : "litnm_spec_v";
+            else if (!strcmp(p->vname, "lit_skin_v") || !strcmp(p->vname, "lit_skin_hair_v") ||
+                     !strcmp(p->vname, "lit_skin_nosh_v") || !strcmp(p->vname, "lit_skin_hair_nosh_v"))
+                vs = nosh ? "lit_nosh_v" : "lit_v";
         }
         int t = vs ? twin_get(vs, p->fname, GFX_VL_STATIC_NM, p->blend) : -1;
         if (t >= 0 && !gfx_program(t)->draw.param) t = -1;
@@ -1328,6 +1375,15 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"precip_v", "precip_f", 1, 1}, /* gfx_weather.c, same: not on the first rain */
 };
 
+static u32 prewarm_dither_all(void) {
+    u32 made = 0;
+    int hi = GFX_MAX_PROGRAMS;
+    while (hi > 0 && !s_prog[hi - 1].used) hi--;
+    for (int i = 0; i < hi; i++) /* twins appended past hi need none: dither twins have no dither twin */
+        if (s_prog[i].used && !s_dither[i] && gfx_program_dither(i) >= 0) made++;
+    return made;
+}
+
 static void programs_prewarm(void) {
     if (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) return;
     u64 t0 = gfx_time_us();
@@ -1472,6 +1528,9 @@ static void programs_prewarm(void) {
                 if (gfx_program_skin_compact(i, k_bc[t], k_mw[t]) >= 0) made++;
         }
     }
+    /* Dither twins of every derived program (nosh / omni / compact skin / fast / snow...): item_prog picks the dither twin
+     * last, so a fade on any of them would otherwise create it lazily on the first fade (a ~4 ms patcher stall). */
+    made += prewarm_dither_all();
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
     g_gfx_programs_created = before;
     g_gfx_program_us = 0;
@@ -1496,6 +1555,7 @@ void gfx_programs_prewarm_snow(void) {
             inst += gfx_program_inst(nsh) >= 0;
         }
     }
+    made += prewarm_dither_all(); /* fades of the snow twins never stall on the first one */
     g_gfx_programs_created = before; /* init-time creations (programs_prewarm) */
     g_gfx_program_us = before_us;
     GFX_LOGI("programs: snow twins of %u programs prewarmed (%u instanced) in %llu us; patcher USSE vertex %u B, fragment %u B",

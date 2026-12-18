@@ -26,6 +26,7 @@
 #define OSK_LBOX_MAX_P 8192u       /* build primitives (a triangle, or k neighbours in index order of a larger submesh) */
 #define OSK_LBOX_FRAME_TRIS 4000u  /* build budget per frame (one submesh may exceed it) */
 #define OSK_LBOX_REQS 4u
+#define OSK_LBOX_STAGE 4096u       /* bytes of vertex buffer copied per burst (uncached CDRAM -> cached scratch) */
 
 typedef struct OskLightBoxes {
     s16 lo[3][OSK_LBOX_N], hi[3][OSK_LBOX_N]; /* vertex units (OSK_VF_STATIC pos); unused boxes repeat box 0 */
@@ -35,6 +36,7 @@ typedef struct OskLightBoxScratch {
     s16 v[OSK_LBOX_MAX_V][4];
     s16 p[OSK_LBOX_MAX_P][6]; /* lo xyz, hi xyz */
     u16 o[OSK_LBOX_MAX_P];
+    u8 stage[OSK_LBOX_STAGE] __attribute__((aligned(16))); /* burst copy of the vertex buffer */
 } OskLightBoxScratch;
 
 static inline void osk_lbox_bounds_(const OskLightBoxScratch *t, u32 a, u32 b, s16 out[6]) {
@@ -54,7 +56,18 @@ static inline int osk_lbox_build(OskLightBoxes *out, const void *vb, u32 stride,
                                  const f32 scale[3], OskLightBoxScratch *t) {
     const u32 nt = ic / 3u;
     if (!vb || !ib || !nt || !vc || vc > OSK_LBOX_MAX_V) return 0;
-    for (u32 i = 0; i < vc; i++) memcpy(t->v[i], (const u8 *)vb + (size_t)i * stride, 8);
+    if (stride < 6u) return 0;
+    const u32 psz = stride < 8u ? stride : 8u; /* s16 xyz (+ w when the stride has room) */
+    /* Burst copies of up to 4 KiB (whole vertices) into cached scratch, then the positions from there: a scalar 8 B read
+     * per vertex straight from uncached CDRAM cost one bus round trip each (16384 of them for the largest submesh). The
+     * last burst stops at the last vertex's position, never past the buffer. */
+    const u32 per = stride <= OSK_LBOX_STAGE ? OSK_LBOX_STAGE / stride : 1u;
+    for (u32 i = 0; i < vc; i += per) {
+        const u32 cnt = vc - i < per ? vc - i : per;
+        const size_t bytes = (size_t)(cnt - 1u) * stride + psz;
+        memcpy(t->stage, (const u8 *)vb + (size_t)i * stride, bytes);
+        for (u32 j = 0; j < cnt; j++) memcpy(t->v[i + j], t->stage + (size_t)j * stride, psz);
+    }
     const u32 k = (nt + OSK_LBOX_MAX_P - 1u) / OSK_LBOX_MAX_P, n = (nt + k - 1u) / k;
     u16 ix[192]; /* the indices in cached memory, a few at a time */
     for (u32 i = 0; i < n; i++) {
@@ -199,6 +212,14 @@ static inline int osk_lbox_begin(OskLightBoxCache *c, u32 frame) {
     c->e = (OskLightBoxEntry *)calloc(OSK_LBOX_CACHE, sizeof *c->e);
     c->t = c->e ? (OskLightBoxScratch *)malloc(sizeof *c->t) : NULL;
     return c->t != NULL;
+}
+/* Releases the cache and its scratch (renderer shutdown; no build running). Safe to call twice. */
+static inline void osk_lbox_free(OskLightBoxCache *c) {
+    free(c->t);
+    free(c->e);
+    c->t = NULL;
+    c->e = NULL;
+    c->nreq = c->req_tris = 0;
 }
 static inline u32 osk_lbox_hash_(u32 mesh, u32 sub) { return (((mesh * 0x9E3779B1u) ^ (sub * 0x85EBCA77u)) >> 16) & (OSK_LBOX_CACHE - 1u); }
 

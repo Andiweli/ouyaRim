@@ -10,7 +10,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, half3 vSunCol : TEXCO
            uniform sampler2D uDiffuse : TEXUNIT0, uniform sampler2D uNormal : TEXUNIT1) : COLOR
 {
     half3 d = ((half4)tex2D(uDiffuse, vUV)).rgb;
-    half3 n = ((half4)tex2D(uNormal, vUV)).rgb * 2.0 - 1.0;
+    half3 n = ((half4)tex2D(uNormal, vUV)).rgb * (half)2.0 - (half)1.0; /* half literals: no FP32 promotion */
 #ifdef OSK_LOD_CUT
     if (osk_lod_cut_hidden(vCut, uCut) > 0.25)
         discard;

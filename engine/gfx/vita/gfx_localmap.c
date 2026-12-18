@@ -43,12 +43,16 @@ static int picture(u32 i, const OskFrameView *view, OskDrawList *list) {
     if (!L.pic[i].image) {
         GfxMem *m = &L.pic[i].mem;
         const u32 size = LM_W * LM_H * 4;
-        if (gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, m) < 0 && gfx_mem_alloc(size, 256, GFX_POOL_MAIN, m) < 0) return 0;
+        if (gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, m) < 0 && gfx_mem_alloc(size, 256, GFX_POOL_MAIN, m) < 0) {
+            memset(m, 0, sizeof *m);
+            return 0;
+        }
         sceGxmColorSurfaceInit(&L.pic[i].color, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
                                SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, LM_W, LM_H, LM_W, m->ptr);
         const int image = gfx_ui_image_of(m, LM_W, LM_H);
         if (image < 0) {
             gfx_mem_free_deferred(m);
+            memset(m, 0, sizeof *m);
             return 0;
         }
         L.pic[i].image = image;
@@ -59,6 +63,7 @@ static int picture(u32 i, const OskFrameView *view, OskDrawList *list) {
 }
 
 int osk_gfx_local_map(const OskFrameView *view, OskDrawList *list, const u8 *fog) {
+    osk_gfx_rt_sync(); /* T-RT: gfx_localmap_bind_fog reads L.fog on the render thread */
     L.fog = fog;
     return picture(LOCAL, view, list);
 }
@@ -67,11 +72,14 @@ int osk_gfx_local_map_under(const OskFrameView *view, OskDrawList *list) { retur
 void osk_gfx_local_map_close(void) {
     osk_gfx_rt_sync(); /* T-RT: the render thread may be drawing the pictures (gfx_localmap_render) */
     if (!L.rt) return;
+    /* the image frees release the picture memory too (deferred: gfx_ui_image_of took ownership) */
     for (u32 i = 0; i < PICTURES; i++) osk_gfx_ui_image_free(L.pic[i].image);
     osk_gfx_wait_frame(g_gfx.frame - 1);
     sceGxmDestroyRenderTarget(L.rt);
     memset(&L, 0, sizeof L);
 }
+
+void gfx_localmap_shutdown(void) { osk_gfx_local_map_close(); }
 
 /* osk_gfx_begin_frame, before the screen's own scene */
 void gfx_localmap_render(void) {

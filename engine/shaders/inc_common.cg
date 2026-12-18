@@ -104,7 +104,7 @@ half4 osk_fog(float4 cpos)
     float4 fp = uFrame[OSK_F_FOG_PARAMS];
     float d = length(cpos.xyz);
     float f = saturate(d * fp.y - fp.x);
-    f = min(pow(f, fp.z), fp.w);
+    f = min(pow(f, fp.z), fp.w); /* fp.z > 0 always (gfx_submit.c clamps it): pow(0, 0) would be NaN at the camera */
 #ifdef OSK_LOD_SNOW_PX /* far away always (and the compiler breaks down over the other) */
     f = lerp(f, 1.0, uFrame[OSK_F_FOG_FAR].w);
 #else
@@ -174,13 +174,18 @@ float3 osk_point_light_n(float3 wp, float3 n, float4 lp, float4 lc)
 float osk_lamp_cone(float3 lv, float w)
 {
     float z = max(lv.z, 0.001);
-    float a = saturate(1.0 - dot(lv.xy, lv.xy) * abs(w) / (z * z));
+    /* + step(lv.z, 0): a cone lamp (w != 0) never lights what is level with or above it (z is floored to 0.001 there, so
+     * any sideways offset already gave a = 0, but straight above, lv.xy ~ 0, gave a = 1: the upper-hemisphere leak).
+     * w = 0 (all round) keeps a = 1 everywhere. One step + add (a select cost ~25 vertex instructions per pl4 program). */
+    float a = saturate(1.0 - (dot(lv.xy, lv.xy) + step(lv.z, 0.0)) * abs(w) / (z * z));
     return a * (1.0 + sign(w) * (1.0 - a));
 }
 
 /* lv (towards the lamp, in lamp radii) so that the fragment's 1 - |lv|^2 holds the cone too */
 float3 osk_lamp_vec(float3 lv, float w)
 {
+    /* Beyond the radius (d2 > 1) the result stays at length >= 1 (1 + cone * (d2 - 1)), i.e. unlit: no select needed
+     * (a d2 < 1 branch here cost ~15 vertex instructions per lamp on the _pl programs for the same picture). */
     float d2 = max(dot(lv, lv), 1e-6);
     return lv * sqrt((1.0 - osk_lamp_cone(lv, w) * (1.0 - d2)) / d2);
 }

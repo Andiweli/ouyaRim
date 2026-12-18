@@ -21,10 +21,18 @@ static struct {
     u32 saved[MAX_MARKERS], nsaved; /* a loaded save's places that are not in map.osk */
     f32 mark[3];
     int marked;
+    /* discovery scan cache: the 768-marker walk (~70 KiB) runs again only after the player moved MOVE_RESCAN units, the
+     * world changed, or the markers / their discovered state did */
+    f32 scan_at[2];
+    u32 scan_world;
+    int scan_valid;
 } M;
+#define MOVE_RESCAN 128.f
+static void scan_dirty(void) { M.scan_valid = 0; }
 
 int osk_ui_set_map(const void *file, u32 size) {
     M.world = M.n = M.nchild = 0;
+    scan_dirty();
     if (!file) return 0;
     const OskMapHeader *h = (const OskMapHeader *)file;
     if (size < sizeof *h || h->magic != OSK_MAP_MAGIC || h->version != OSK_MAP_VERSION || h->marker_count > MAX_MARKERS ||
@@ -66,6 +74,14 @@ int ui_map_covers(u32 world) {
 void osk_ui_map_update(const f32 p[3], u32 world, int interior) {
     ui_fog_visit(world, p, interior);
     if (interior) return;
+    if (M.scan_valid && M.scan_world == world) {
+        const f32 mx = p[0] - M.scan_at[0], my = p[1] - M.scan_at[1];
+        if (mx * mx + my * my < MOVE_RESCAN * MOVE_RESCAN) return;
+    }
+    M.scan_valid = 1;
+    M.scan_world = world;
+    M.scan_at[0] = p[0];
+    M.scan_at[1] = p[1];
     for (u32 i = 0; i < M.n; i++) {
         OskUiMarker *m = &M.m[i];
         if (m->discovered || m->at.world != world) continue;
@@ -110,6 +126,7 @@ void osk_ui_map_reset_discovered(void) {
     M.marked = 0;
     M.nsaved = 0;
     for (u32 i = 0; i < M.n; i++) M.m[i].discovered = 0;
+    scan_dirty();
 }
 
 /* u32 count, the places' refs, the player's own marker (if any). */

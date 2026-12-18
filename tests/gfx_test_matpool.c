@@ -81,6 +81,34 @@ int main(void) {
     for (u32 s = 0; s < p.fresh; s++) total += slots[s].refs;
     CHECK(total == p.refs_live);
     for (u32 i = 0; i < MAXP; i++) free(pages[i]);
+
+    /* cached CPU shadow: compares and CPU reads use the copy, never the (uncached) GPU page */
+    {
+        static u8 *pages2[MAXP], *cpu2[MAXP];
+        static GfxMatSlot slots2[MAXP * PB];
+        static u32 buckets2[16];
+        GfxMatPool q;
+        gfx_matpool_init(&q, BS, PB, MAXP, pages2, slots2, buckets2, 16, page_alloc, NULL);
+        gfx_matpool_set_cpu_shadow(&q, cpu2);
+        block(b, 77);
+        u32 a = gfx_matpool_acquire(&q, b, 1, 0);
+        CHECK(a != GFX_MATPOOL_NONE && cpu2[0] != NULL);
+        CHECK(!memcmp(gfx_matpool_ptr(&q, a), b, BS));
+        CHECK(!memcmp(gfx_matpool_cpu_ptr(&q, a), b, BS));
+        CHECK(gfx_matpool_cpu_ptr(&q, a) != gfx_matpool_ptr(&q, a));
+        memset(gfx_matpool_ptr(&q, a), 0xEE, BS); /* the GPU page is write-only for the pool: a hit must not read it */
+        u32 a2 = gfx_matpool_acquire(&q, b, 1, 0);
+        CHECK(a2 == a);
+        /* page growth allocates the copy too */
+        for (u32 i = 0; i < PB + 1; i++) { block(c, 300 + i); CHECK(gfx_matpool_acquire(&q, c, 1, 0) != GFX_MATPOOL_NONE); }
+        CHECK(q.page_count >= 2 && cpu2[1] != NULL);
+        block(c, 300 + PB);
+        CHECK(!memcmp(gfx_matpool_cpu_ptr(&q, gfx_matpool_acquire(&q, c, 1, 0)), c, BS));
+        gfx_matpool_free_cpu_shadow(&q);
+        CHECK(cpu2[0] == NULL && q.cpu_pages == NULL);
+        gfx_matpool_free_cpu_shadow(&q); /* idempotent */
+        for (u32 i = 0; i < MAXP; i++) free(pages2[i]);
+    }
     if (fails) return 1;
     printf("test_gfx_matpool: OK\n");
     return 0;

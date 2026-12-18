@@ -118,10 +118,17 @@ void gfx_mem_free_now(const GfxMem *m) {
 static void retire_frees(void);
 static void wait_frame(u32 frame);
 
+/* The last frame whose GPU work may still use memory released now: the frame being built while one is open (its shadow /
+ * local-map pre-scenes included), else the last one submitted (end_frame already advanced g_gfx.frame to the next,
+ * unsubmitted frame, which cannot reference a block released before it begins). Frame f's fence covers every scene
+ * submitted before it (scenes retire in order). */
+u32 gfx_release_frame(void) {
+    return (g_gfx.frame_open || g_gfx.in_scene) ? g_gfx.frame : g_gfx.frame - 1u;
+}
+
 void gfx_mem_free_deferred(const GfxMem *m) {
     if (!m->ptr || m->node == GFX_NONE) return;
-    /* The GPU may still read the block in any frame up to and including the one being built. */
-    while (gfx_defer_push(&g_gfx.defer, g_gfx.frame, m->pool, m->node) < 0) {
+    while (gfx_defer_push(&g_gfx.defer, gfx_release_frame(), m->pool, m->node) < 0) {
         GFX_LOGI("deferred free queue full: waiting for GPU frame %u", g_gfx.frame - 1);
         wait_frame(g_gfx.frame - 1);
         retire_frees();
@@ -839,6 +846,9 @@ void osk_gfx_shutdown(void) {
     sceGxmDisplayQueueFinish();
     sceGxmFinish(g_gfx.ctx);
     gfx_shadow_shutdown();
+    gfx_localmap_shutdown(); /* its UI images and pictures go back before the texture tables do */
+    gfx_submit_shutdown();
+    gfx_text_shutdown();
     gfx_resources_shutdown();
     gfx_programs_shutdown();
     sceGxmShaderPatcherDestroy(g_gfx.patcher);
@@ -866,6 +876,7 @@ void osk_gfx_shutdown(void) {
 
 void osk_gfx_begin_frame(void) {
     if (!g_gfx.initialised || g_gfx.in_scene) return;
+    g_gfx.frame_open = 1;
     g_gfx.frame_t0 = gfx_time_us();
     /* T-P3 wait_begin_us: only the waits (this frame's ring segment, a GPU timing drain, sceGxmBeginScene's display
      * buffer sync), not the local map / shadow scenes rendered in between */
@@ -969,6 +980,7 @@ void osk_gfx_end_frame(void) {
     } else {
         g_gfx.frame++;
     }
+    g_gfx.frame_open = 0;
     u32 used = 0, total = 0;
     for (int i = 0; i < GFX_POOL_COUNT; i++) used += g_gfx.pool[i].range.used_bytes, total += g_gfx.pool[i].size;
     s->gpu_mem_used_kb = used >> 10;
@@ -1022,13 +1034,19 @@ void gfx_publish_frame(void) {
     g_gfx.pub_w = g_gfx.disp_w[b];
     g_gfx.pub_h = g_gfx.disp_h[b];
     g_gfx.pub_stride = g_gfx.disp_stride[b];
+    g_gfx.pub_frame = g_gfx.frame - 1u; /* end_frame advanced g_gfx.frame past the frame it queued into b */
 }
 
 f32 osk_gfx_screen_luma(void) {
     /* the published front buffer: end_frame on the render thread changes g_gfx.front meanwhile */
-    const u32 b = g_gfx.pub_front, w = g_gfx.pub_w, h = g_gfx.pub_h, stride = g_gfx.pub_stride;
+    const u32 b = g_gfx.pub_front, w = g_gfx.pub_w, h = g_gfx.pub_h, stride = g_gfx.pub_stride, f = g_gfx.pub_frame;
     const u32 *px = (const u32 *)g_gfx.disp_mem[b].ptr;
     if (!px || !w || !h) return -1.f;
+    /* Only a picture the GPU has finished: the published buffer was queued by the last end_frame and the SGX may still be
+     * writing it (sampling it then read half-rendered tiles). Until its fence passes, answer with the last measurement. */
+    static f32 last = -1.f;
+    const u32 done = __atomic_load_n(&g_gfx.completed, __ATOMIC_RELAXED);
+    if ((s32)(done - f) < 0 && g_gfx.notify[f % GFX_NOTIFY_SLOTS] != f) return last;
     static u32 at;
     u32 r = 0, g = 0, bl = 0, full = 0;
     enum { N = 32 };
@@ -1039,9 +1057,9 @@ f32 osk_gfx_screen_luma(void) {
         r += c & 0xFFu, g += (c >> 8) & 0xFFu, bl += (c >> 16) & 0xFFu;
         full += ((c >> 8) & 0xFFu) > 250u;
     }
-    if (!(r | g | bl)) return -1.f; /* black, or the emulator, which does not show the CPU its pictures */
+    if (!(r | g | bl)) return last = -1.f; /* black, or the emulator, which does not show the CPU its pictures */
     /* The game measures before the picture is cut off at white; what is white here was half as bright again (estimate). */
-    return (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N) + 0.5f * (f32)full / N;
+    return last = (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N) + 0.5f * (f32)full / N;
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats_pub; }

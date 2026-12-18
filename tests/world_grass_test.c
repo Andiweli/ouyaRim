@@ -98,10 +98,68 @@ static void build_colors(int vertex_colors) {
     CHECK(oi[0] == 0 && oi[1] == 1 && oi[2] == 2);
 }
 
+/* A blade on a normal pointing straight down (or any degenerate tilt axis) keeps a finite, upright matrix. */
+static void tilt_degenerate(void) {
+    f32 m[12];
+    const f32 down[3] = {0.f, 0.f, -1.f};
+    inst_matrix(m, 0.3f, 2.f, down, 1, 10.f, 20.f, 30.f);
+    for (int k = 0; k < 12; k++) CHECK(isfinite(m[k]));
+    CHECK(fabsf(m[10] - 2.f) < 1e-5f && m[3] == 10.f && m[7] == 20.f && m[11] == 30.f);
+    const f32 slope[3] = {0.6f, 0.f, 0.8f};
+    inst_matrix(m, 0.f, 1.f, slope, 1, 0.f, 0.f, 0.f);
+    CHECK(fabsf(m[2] - 0.6f) < 1e-5f && fabsf(m[10] - 0.8f) < 1e-5f); /* +Z goes to n */
+}
+
+static u32 s_destroyed, s_rebinds;
+static OskGpuTexture s_bound;
+static void m_destroy(void *u, OskGpuMesh mesh) { (void)u; (void)mesh; s_destroyed++; }
+static void m_set(void *u, OskGpuMesh mesh, const OskMaterialTextures *t) { (void)u; (void)mesh; s_rebinds++; s_bound = t[0].diffuse; }
+static void m_sync(void) {}
+
+/* T-RT: chunks freed on the game thread park their meshes until osk_grass_idle; texture handle changes rebind chunks. */
+static void deferred_destroy_and_rebind(void) {
+    static OskGpuApi api;
+    memset(&api, 0, sizeof api);
+    api.mesh_destroy = m_destroy;
+    api.mesh_set_textures = m_set;
+    memset(&G, 0, sizeof G);
+    memset(&BS, 0, sizeof BS);
+    G.cfg.gpu = &api;
+    s_destroyed = 0;
+    g_osk_render_sync = m_sync;
+    G.ch[0].used = 1, G.ch[0].mesh = 7;
+    G.ch[1].used = 1, G.ch[1].mesh = 8;
+    grass_park();
+    CHECK(s_destroyed == 0 && G.ndead == 2 && !G.ch[0].used);
+    osk_grass_idle(); /* not due: still flushes the parked meshes */
+    CHECK(s_destroyed == 2 && G.ndead == 0);
+    G.ch[0].used = 1, G.ch[0].mesh = 9;
+    g_osk_render_sync = NULL; /* no render thread: destroyed at once */
+    chunk_free(&G.ch[0]);
+    CHECK(s_destroyed == 3 && G.ndead == 0);
+
+    /* a built chunk bound at tex_gen 0 gets the type's current handle once it changes */
+    G.ntypes = 1;
+    G.ch[2].used = 1, G.ch[2].mesh = 10, G.ch[2].nsub = 2, G.ch[2].tex_gen = 0;
+    G.ch[2].grp_type[0] = 0, G.ch[2].grp_mat[0] = 0;
+    s_rebinds = 0;
+    chunks_rebind();
+    CHECK(s_rebinds == 0);
+    G.gt[0].gpu[0] = 1234;
+    G.tex_gen++;
+    chunks_rebind();
+    CHECK(s_rebinds == 1 && s_bound == 1234 && G.ch[2].tex_gen == G.tex_gen);
+    chunks_rebind();
+    CHECK(s_rebinds == 1);
+    memset(&G, 0, sizeof G);
+}
+
 int main(void) {
     water_rules();
     build_colors(1);
     build_colors(0);
+    tilt_degenerate();
+    deferred_destroy_and_rebind();
     printf("world_grass ok\n");
     return 0;
 }

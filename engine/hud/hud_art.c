@@ -79,7 +79,8 @@ u32 osk_hud_art_size(void) { return A.hdr ? A.size : 0u; }
 int hud_art_active(void) { return A.hdr != NULL; }
 
 static const OskHudSprite *sprite(const char *name) {
-    /* sorted by name (osk-hud bake): binary search */
+    /* sorted by name (osk-hud bake): binary search; no art loaded (or unloaded): nothing to find */
+    if (!A.hdr || !A.sprites) return NULL;
     u32 lo = 0, hi = A.hdr->sprite_count;
     while (lo < hi) {
         u32 mid = (lo + hi) / 2;
@@ -91,7 +92,7 @@ static const OskHudSprite *sprite(const char *name) {
     return NULL;
 }
 
-static f32 stage_scale(void) { return A.hdr->stage_scale > 0.f ? A.hdr->stage_scale : 0.75f; }
+static f32 stage_scale(void) { return A.hdr && A.hdr->stage_scale > 0.f ? A.hdr->stage_scale : 0.75f; }
 
 /* Issue #4: the player's HUD and subtitle sizes (Settings > Display), 1 = the original's. */
 static f32 s_hud_scale = 1.f, s_sub_scale = 1.f;
@@ -115,7 +116,7 @@ static void grow(OskHudList *o, u32 i0, f32 px, f32 py, f32 k) {
 static const OskHudFont *font(const char *sym, f32 px) {
     const OskHudFont *best = NULL;
     f32 bd = 1e9f;
-    for (u32 i = 0; i < A.hdr->font_count; i++) {
+    for (u32 i = 0; A.hdr && i < A.hdr->font_count; i++) {
         const OskHudFont *f = &A.fonts[i];
         f32 d = fabsf((f32)f->size_px - px) + (strncmp(f->name, sym, OSK_HUD_NAME_LEN) ? 100.f : 0.f);
         if (d < bd) {

@@ -32,6 +32,7 @@ typedef struct GType {
     u8 *mesh_mem;          /* CPU copy of the OSKM payload */
     const OskMeshHeader *mh;
     OskResTexture tex[G_MAX_MATS];
+    OskGpuTexture gpu[G_MAX_MATS]; /* GPU handle the chunks were last bound with (mip upgrade / eviction changes it) */
     f32 radius;            /* object-space bounding radius */
     u8 ok;
 } GType;
@@ -48,6 +49,9 @@ typedef struct Chunk {
     u16 nsub;               /* 2 per group: [tier 0 | tier 1] */
     f32 bmin[3], bmax[3];
     u32 last_frame;
+    u32 tex_gen;            /* G.tex_gen its textures were bound at */
+    u8 grp_type[G_MAX_SUBS]; /* per group (material gi): source type and its material, for texture rebinds */
+    u8 grp_mat[G_MAX_SUBS];
 } Chunk;
 
 typedef struct TCache {
@@ -98,6 +102,9 @@ static struct {
     u8 *mesh_pend[G_MAX_TYPES];
     u32 mesh_size[G_MAX_TYPES];
     u32 meshes_pending;
+    u32 tex_gen;                   /* bumped when a type texture's GPU handle changes: chunks rebind (mesh_set_textures) */
+    OskGpuMesh dead[G_MAX_CHUNKS * 2]; /* T-RT: meshes of freed chunks, destroyed in osk_grass_idle (render thread idle) */
+    u32 ndead;
 } G;
 
 /* T-SPIKE: a chunk build in progress (one at a time; phase 2 is time-sliced over frames, OskGrassConfig.build_slice_us) */
@@ -153,12 +160,23 @@ static void tc_drop(TCache *t) {
     memset(t, 0, sizeof *t);
 }
 
+static void dead_flush(void) {
+    for (u32 i = 0; i < G.ndead; i++)
+        if (G.cfg.gpu) G.cfg.gpu->mesh_destroy(G.cfg.gpu->user, G.dead[i]);
+    G.ndead = 0;
+}
+
 static void chunk_free(Chunk *c) {
     if (BS.c == c) { /* T-SPIKE: sliced build in progress */
         if (BS.phase == 1 && G.cfg.gpu) G.cfg.gpu->mesh_alloc_cancel(G.cfg.gpu->user, BS.cookie);
         BS.c = NULL;
     }
-    if (c->mesh && G.cfg.gpu) G.cfg.gpu->mesh_destroy(G.cfg.gpu->user, c->mesh);
+    if (c->mesh && G.cfg.gpu) {
+        /* T-RT: a destroy from the game thread waits for the render thread (osk_gfx_rt_sync), which may be drawing this
+         * very mesh: park it for osk_grass_idle, after the frame's osk_render_sync (no wait, and never freed under a draw) */
+        if (g_osk_render_sync && G.ndead < OSK_ARRAY_COUNT(G.dead)) G.dead[G.ndead++] = c->mesh;
+        else G.cfg.gpu->mesh_destroy(G.cfg.gpu->user, c->mesh);
+    }
     G.st.gpu_bytes -= c->bytes;
     memset(c, 0, sizeof *c);
 }
@@ -184,6 +202,7 @@ static void grass_close(void) {
     G.meshes_pending = 0;
     G.loading = 0;
     grass_park();
+    dead_flush(); /* close (world change / shutdown): the GPU side goes now, nothing may outlive G */
     G.parked = 0;
     for (u32 i = 0; i < G.ntypes; i++) {
         for (u32 m = 0; m < G_MAX_MATS; m++)
@@ -457,11 +476,13 @@ static void inst_matrix(f32 m[12], f32 rot, f32 sc, const f32 n[3], int tilt, f3
     if (tilt && n[2] < 0.9999f) {
         /* axis = z x n = (-n.y, n.x, 0), angle cos = n.z */
         f32 ax = -n[1], ay = n[0], sl = sqrtf(ax * ax + ay * ay);
-        ax /= sl, ay /= sl;
-        f32 cs = n[2], sn = sl, ic = 1 - cs;
-        t[0] = cs + ax * ax * ic; t[1] = ax * ay * ic;      t[2] = ay * sn;
-        t[3] = ax * ay * ic;      t[4] = cs + ay * ay * ic; t[5] = -ax * sn;
-        t[6] = -ay * sn;          t[7] = ax * sn;           t[8] = cs;
+        if (sl > 1e-6f) { /* n straight down (or degenerate): no defined axis, keep the blade upright */
+            ax /= sl, ay /= sl;
+            f32 cs = n[2], sn = sl, ic = 1 - cs;
+            t[0] = cs + ax * ax * ic; t[1] = ax * ay * ic;      t[2] = ay * sn;
+            t[3] = ax * ay * ic;      t[4] = cs + ay * ay * ic; t[5] = -ax * sn;
+            t[6] = -ay * sn;          t[7] = ax * sn;           t[8] = cs;
+        }
     }
     for (int r = 0; r < 3; r++) {
         for (int k = 0; k < 3; k++) m[r * 4 + k] = (t[r * 3 + 0] * rz[0 + k] + t[r * 3 + 1] * rz[3 + k] + t[r * 3 + 2] * rz[6 + k]) * sc;
@@ -515,13 +536,20 @@ static int expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32
     const int n = (int)(OSK_CELL_SIZE / S);
     const u8 checker = (u8)terr_checker(th); /* once per cell, not per blade */
     u32 ni = *ni_io;
-    for (int j = (int)*row; j < n; j++) {
-        if (budget_us && j > (int)*row && (u32)(oskshim_time_us() - t0) >= budget_us) {
+    /* Only quadrant q's rows and columns: the first index whose sample centre is at or past the half (2048 u), exactly the
+     * test below, splits each axis (the old loops walked the whole cell and skipped 3 samples in 4). */
+    int half = 0;
+    while (half < n && ((f32)half + 0.5f) * S < 2048.f) half++;
+    const int i0 = (q & 1u) ? half : 0, i1 = (q & 1u) ? n : half;
+    const int j0 = (q & 2u) ? half : 0, j1 = (q & 2u) ? n : half;
+    const int jstart = (int)*row > j0 ? (int)*row : j0;
+    for (int j = jstart; j < j1; j++) {
+        if (budget_us && j > jstart && (u32)(oskshim_time_us() - t0) >= budget_us) {
             *row = (u32)j;
             *ni_io = ni;
             return 0;
         }
-        for (int i = 0; i < n; i++) {
+        for (int i = i0; i < i1; i++) {
             f32 lx = ((f32)i + 0.5f) * S, ly = ((f32)j + 0.5f) * S;
             int qq = (lx >= 2048.f ? 1 : 0) + (ly >= 2048.f ? 2 : 0);
             if ((u32)qq != q) continue;
@@ -789,6 +817,10 @@ static void chunk_build_group(u32 gi) {
     omat[gi].specular[3] = G.cfg.fade_band;
     memset(&s_btex[gi], 0, sizeof s_btex[gi]);
     s_btex[gi].diffuse = gty->tex[sm->material] ? osk_res_texture_gpu(gty->tex[sm->material]) : 0;
+    if (BS.c) {
+        BS.c->grp_type[gi] = (u8)g->type;
+        BS.c->grp_mat[gi] = (u8)(sm->material < G_MAX_MATS ? sm->material : 0);
+    }
     BS.vo = g->vfirst;
     BS.io = g->ifirst;
     /* Wind sway weight (grass_v: vertex alpha squared). Grass with vertex colours carries it in the alpha as authored;
@@ -948,6 +980,7 @@ static int chunk_build_step(u32 budget_us) {
         return 1;
     }
     c->mesh = gm;
+    c->tex_gen = G.tex_gen;
     c->bytes = BS.lay.size;
     c->nsub = (u16)(BS.ngrp * 2);
     c->instances_far = BS.inst_far;
@@ -1050,14 +1083,50 @@ static void chunk_builds(u32 slice_us) {
     }
 }
 
+/* Type textures whose GPU handle changed (a mip upgrade replaced it, or eviction dropped it): bump G.tex_gen. Touches them
+ * too, so textures of drawn grass stay resident at the priority they were acquired with. */
+static void tex_scan(int touch) {
+    for (u32 i = 0; i < G.ntypes; i++)
+        for (u32 m = 0; m < G_MAX_MATS; m++) {
+            OskResTexture t = G.gt[i].tex[m];
+            if (!t) continue;
+            if (touch) osk_res_touch(t, 500.0f);
+            const OskGpuTexture g = osk_res_texture_gpu(t);
+            if (g != G.gt[i].gpu[m]) {
+                G.gt[i].gpu[m] = g;
+                G.tex_gen++;
+            }
+        }
+}
+
+/* Built chunks bound with older handles get the current ones (no stale or evicted texture handle is ever drawn). */
+static void chunks_rebind(void) {
+    if (!G.cfg.gpu || !G.cfg.gpu->mesh_set_textures) return;
+    for (u32 i = 0; i < G_MAX_CHUNKS; i++) {
+        Chunk *c = &G.ch[i];
+        if (!c->used || !c->mesh || c->tex_gen == G.tex_gen) continue;
+        OskMaterialTextures tx[G_MAX_SUBS];
+        memset(tx, 0, sizeof tx);
+        const u32 ngrp = c->nsub / 2u;
+        for (u32 gi = 0; gi < ngrp && gi < G_MAX_SUBS; gi++) {
+            const u32 ty = c->grp_type[gi];
+            if (ty < G.ntypes) tx[gi].diffuse = G.gt[ty].gpu[c->grp_mat[gi]];
+        }
+        G.cfg.gpu->mesh_set_textures(G.cfg.gpu->user, c->mesh, tx);
+        c->tex_gen = G.tex_gen;
+    }
+}
+
 static f32 s_idle_cam[3];
 static int s_idle_due;
 /* T-RTIDLE: the GPU side of the chunk builds, after the frame's osk_render_sync. The frame's draw list may still name a
  * chunk freed here: its handle is stale by then, so the draw is skipped. */
 void osk_grass_idle(void) {
+    if (G.ndead) dead_flush(); /* parked / evicted chunks of earlier frames: the render thread is idle now */
     if (!s_idle_due) return;
     s_idle_due = 0;
     if (!G.init || !G.h || G.loading || G.parked || !G.cfg.enabled) return;
+    chunks_rebind();
     select_chunks(s_idle_cam);
     chunk_builds(1u); /* the shortest slice: the bulk of a build runs in osk_grass_frame, beside the render thread */
 }
@@ -1073,6 +1142,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     G.parked = 0;
     if (world_form != G.world) grass_open(world_form);
     if (!G.h || G.loading || !G.cfg.enabled) return;
+    tex_scan(1);
     if (g_osk_render_sync) { /* T-RTIDLE: the CPU part of a build now, its GPU calls in osk_grass_idle */
         s_gpu_ok = 0;
         if (BS.c) chunk_build_step(G.cfg.build_slice_us);
@@ -1080,6 +1150,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         memcpy(s_idle_cam, v->cam_pos, sizeof s_idle_cam);
         s_idle_due = 1;
     } else {
+        chunks_rebind();
         select_chunks(v->cam_pos);
         chunk_builds(G.cfg.build_slice_us);
     }

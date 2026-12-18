@@ -90,6 +90,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_SS
     half4 ss = (half4)tex2D(uSubSpec, vUV);
 #endif
+#ifdef OSK_EYE
+    /* issued with the other fetches (before the lighting ALU), so the TPU works on them in parallel */
+    half3 env_t = (half3)texCUBE(uEnv, vRefl).rgb;
+    half envm_t = (half)tex2D(uEnvMask, vUV).r;
+#endif
 #if !defined(OSK_SS) && !defined(OSK_NO_SHADOW)
     /* Prefetch uShadowMap immediately beside uDiffuse/uNormal so SGX543 TPU issues all fetches in parallel! */
 #if !defined(OSK_SPEC) && !defined(OSK_EYE)
@@ -179,9 +184,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_EYE
     {
-        half3 env = (half3)texCUBE(uEnv, vRefl).rgb;
-        half mask = lerp(nm.a, (half)tex2D(uEnvMask, vUV).r, (half)uMat[OSK_M_EXTRA0].y) * (half)uMat[OSK_M_EXTRA0].x;
-        c += env * mask * (vAmb.rgb + vVC.rgb * direct);
+        half mask = lerp(nm.a, envm_t, (half)uMat[OSK_M_EXTRA0].y) * (half)uMat[OSK_M_EXTRA0].x;
+        c += env_t * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
 #if !defined(OSK_SPEC) && !defined(OSK_EYE)

@@ -1,2 +1,3 @@
 /* T-V3 A/B twin of litnm_v (pre-T-V3 uModel path, OSK_GFX_DBG_VS_LEGACY). Normal-mapped near tier, no specular. Pair with litnm_f. */
+#define OSK_NO_SLOPE_BIAS 1 /* psp2cgc D0409 ICE with the slope-scaled shadow bias (inc_litnm_vert.cg) */
 #include "inc_litnm_vert.cg"

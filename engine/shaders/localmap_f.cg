@@ -8,7 +8,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vColor : COLOR0, uniform sampler2D uFon
     half3 gx = a + c - b - e, gy = a + b - c - e;
     half grey = dot(a + b + c + e, half3(0.075, 0.1475, 0.0275));
     half edge = dot(gx * gx + gy * gy, half3(7.0, 7.0, 7.0));
-    half2 t = abs((half2)vUV * 2.0 - 1.0), t2 = t * t;
-    half2 rim = 1.0 - t2 * t2 * t;
-    return half4((grey * 1.04).xxx, saturate(grey + edge) * (half)tex2D(uNormal, vUV).a * rim.x * rim.y * vColor.a);
+    half2 t = abs((half2)vUV * (half)2.0 - (half)1.0), t2 = t * t; /* half literals: no FP32 promotion */
+    half2 rim = (half)1.0 - t2 * t2 * t;
+    return half4((grey * (half)1.04).xxx, saturate(grey + edge) * (half)tex2D(uNormal, vUV).a * rim.x * rim.y * vColor.a);
 }

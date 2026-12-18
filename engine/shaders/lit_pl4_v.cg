@@ -1,3 +1,4 @@
 /* lit_v + 4 frame point lights per vertex (interiors, torches). */
 #define OSK_PL4 1
+#define OSK_NO_SLOPE_BIAS 1 /* psp2cgc D0409 ICE with the slope-scaled shadow bias (inc_lit_vert.cg) */
 #include "inc_lit_vert.cg"

@@ -307,6 +307,45 @@ static void test_boxes(void) {
     CHECK(last != 0xFFFFu && cache.e[last].state == OSK_LBOX_READY);
     free(cache.e);
     free(cache.t);
+    cache.e = NULL, cache.t = NULL;
+    osk_lbox_free(&cache); /* idempotent on an empty cache */
+    CHECK(cache.e == NULL && cache.t == NULL);
+}
+
+/* Burst copy of the positions (4 KiB stages): many stages, odd strides, the buffer ends right after the last position
+ * (a heap block of exactly that size: reading past it would trip ASan / valgrind). Same boxes as a per-vertex copy. */
+static void test_lbox_stage(void) {
+    static OskLightBoxScratch scratch;
+    const f32 scale[3] = {1.0f, 1.0f, 1.0f};
+    const u32 strides[3] = {20u, 6u, 4100u};
+    for (u32 si = 0; si < 3; si++) {
+        const u32 stride = strides[si], nv = si == 2 ? 9u : 3000u;
+        const size_t bytes = (size_t)(nv - 1u) * stride + (stride < 8u ? stride : 8u);
+        u8 *vb = (u8 *)malloc(bytes);
+        u16 *ib = (u16 *)malloc(nv * 3u * sizeof(u16));
+        s16 lo[3] = {32767, 32767, 32767}, hi[3] = {-32768, -32768, -32768};
+        for (u32 v = 0; v < nv; v++) {
+            s16 p[3] = {(s16)((v * 37u) % 2000u), (s16)((v * 91u) % 3000u - 1500), (s16)(v % 500u)};
+            memcpy(vb + (size_t)v * stride, p, 6);
+            for (int c = 0; c < 3; c++) {
+                if (p[c] < lo[c]) lo[c] = p[c];
+                if (p[c] > hi[c]) hi[c] = p[c];
+            }
+        }
+        u32 ni = 0;
+        for (u32 v = 0; v + 2 < nv; v++) ib[ni++] = (u16)v, ib[ni++] = (u16)(v + 1), ib[ni++] = (u16)(v + 2);
+        OskLightBoxes b;
+        CHECK(osk_lbox_build(&b, vb, stride, nv, ib, ni, scale, &scratch));
+        s16 blo[3] = {32767, 32767, 32767}, bhi[3] = {-32768, -32768, -32768};
+        for (u32 i = 0; i < OSK_LBOX_N; i++)
+            for (int c = 0; c < 3; c++) {
+                if (b.lo[c][i] < blo[c]) blo[c] = b.lo[c][i];
+                if (b.hi[c][i] > bhi[c]) bhi[c] = b.hi[c][i];
+            }
+        for (int c = 0; c < 3; c++) CHECK(blo[c] == lo[c] && bhi[c] == hi[c]); /* every vertex read, from the right place */
+        free(vb);
+        free(ib);
+    }
 }
 
 /* pixel / vertex crossfade of osk_lset_mode */
@@ -353,6 +392,7 @@ int main(void) {
     test_keys();
     test_cap();
     test_boxes();
+    test_lbox_stage();
     if (!fails) printf("lightset: ok\n");
     return fails != 0;
 }

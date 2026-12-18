@@ -150,9 +150,15 @@ static OskResMesh hold(u64 key) {
     }
     if (!osk_assets_find(key, NULL)) return 0;
     if (M.slot[at].res) osk_res_release(M.slot[at].res);
-    M.slot[at].key = key;
     M.slot[at].used = M.clock;
-    return M.slot[at].res = osk_res_mesh_acquire(key, PRIORITY);
+    M.slot[at].res = osk_res_mesh_acquire(key, PRIORITY);
+    M.slot[at].key = M.slot[at].res ? key : 0; /* refused (over budget): ask again next time, never cache a 0 */
+    return M.slot[at].res;
+}
+static int holding(void) {
+    for (u32 i = 0; i < SLOTS; i++)
+        if (M.slot[i].res) return 1;
+    return 0;
 }
 static void let_go(void) {
     for (u32 i = 0; i < SLOTS; i++)
@@ -330,7 +336,7 @@ void osk_ui_model_tick(const OskInput *in, const OskFrameView *game, f32 dt) {
     M.list.capacity = PARTS;
     M.alone = c && c->shown;
     if (s != OSK_UI_INVENTORY && s != OSK_UI_CONTAINER && s != OSK_UI_BARTER && s != OSK_UI_CRAFT && s != OSK_UI_LOCK && s != OSK_UI_BOOK && !magic && !c) {
-        if (M.form || M.slot[0].res) {
+        if (M.form || holding()) { /* any slot: slot 0 may be empty while older models are still held */
             let_go();
             osk_particles_menu_frame(0, NULL, 0, 1, 0, NULL, &M.list);
         }

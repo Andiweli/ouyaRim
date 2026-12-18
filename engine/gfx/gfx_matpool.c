@@ -1,6 +1,7 @@
 /* Content-addressed refcounted block pool (see gfx_matpool.h). */
 #include "gfx/gfx_matpool.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define NONE GFX_MATPOOL_NONE
@@ -47,6 +48,32 @@ void *gfx_matpool_ptr(const GfxMatPool *p, u32 slot) {
     return p->pages[slot / p->page_blocks] + (size_t)(slot % p->page_blocks) * p->block_size;
 }
 
+void gfx_matpool_set_cpu_shadow(GfxMatPool *p, u8 **cpu_pages) {
+    p->cpu_pages = cpu_pages;
+    if (!cpu_pages) return;
+    const u32 bytes = p->page_blocks * p->block_size;
+    for (u32 i = 0; i < p->max_pages; i++) cpu_pages[i] = NULL;
+    for (u32 i = 0; i < p->page_count; i++) { /* pages made before the shadow: copy them once */
+        cpu_pages[i] = (u8 *)malloc(bytes);
+        if (cpu_pages[i]) memcpy(cpu_pages[i], p->pages[i], bytes);
+    }
+}
+
+void gfx_matpool_free_cpu_shadow(GfxMatPool *p) {
+    if (!p->cpu_pages) return;
+    for (u32 i = 0; i < p->max_pages; i++) {
+        free(p->cpu_pages[i]);
+        p->cpu_pages[i] = NULL;
+    }
+    p->cpu_pages = NULL;
+}
+
+const void *gfx_matpool_cpu_ptr(const GfxMatPool *p, u32 slot) {
+    const u32 pg = slot / p->page_blocks;
+    if (p->cpu_pages && p->cpu_pages[pg]) return p->cpu_pages[pg] + (size_t)(slot % p->page_blocks) * p->block_size;
+    return gfx_matpool_ptr(p, slot);
+}
+
 u32 gfx_matpool_slot_of(const GfxMatPool *p, const void *ptr) {
     const u8 *b = (const u8 *)ptr;
     u32 page_bytes = p->page_blocks * p->block_size;
@@ -83,7 +110,7 @@ u32 gfx_matpool_acquire(GfxMatPool *p, const void *data, u32 frame, u32 complete
     u32 h = gfx_matpool_hash(data, p->block_size);
     for (u32 s = p->buckets[h & p->bucket_mask]; s != NONE; s = p->slots[s].chain) {
         GfxMatSlot *e = &p->slots[s];
-        if (e->hash != h || memcmp(gfx_matpool_ptr(p, s), data, p->block_size)) continue;
+        if (e->hash != h || memcmp(gfx_matpool_cpu_ptr(p, s), data, p->block_size)) continue;
         if (!e->refs) { zero_unlink(p, s); p->unique_live++; }
         e->refs++;
         p->refs_live++;
@@ -100,6 +127,7 @@ u32 gfx_matpool_acquire(GfxMatPool *p, const void *data, u32 frame, u32 complete
     } else if (p->page_count < p->max_pages && p->page_alloc) {
         u8 *page = (u8 *)p->page_alloc(p->user, p->page_blocks * p->block_size);
         if (page) {
+            if (p->cpu_pages) p->cpu_pages[p->page_count] = (u8 *)malloc(p->page_blocks * p->block_size);
             p->pages[p->page_count++] = page;
             s = p->fresh++;
         }
@@ -109,7 +137,9 @@ u32 gfx_matpool_acquire(GfxMatPool *p, const void *data, u32 frame, u32 complete
         return NONE;
     }
     GfxMatSlot *e = &p->slots[s];
-    memcpy(gfx_matpool_ptr(p, s), data, p->block_size);
+    memcpy(gfx_matpool_ptr(p, s), data, p->block_size); /* write-only into the GPU page */
+    if (p->cpu_pages && p->cpu_pages[s / p->page_blocks])
+        memcpy(p->cpu_pages[s / p->page_blocks] + (size_t)(s % p->page_blocks) * p->block_size, data, p->block_size);
     e->hash = h;
     e->refs = 1;
     e->zprev = e->znext = NONE;

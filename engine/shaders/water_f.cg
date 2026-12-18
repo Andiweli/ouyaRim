@@ -13,7 +13,7 @@ half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, float3 vEye : TEXCO
            uniform sampler2D uNormals : TEXUNIT0) : COLOR
 {
     half4 ex1 = (half4)uMat[OSK_M_EXTRA1];
-    half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - 1.0;
+    half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - (half)1.0; /* half literals: no FP32 promotion */
     half3 n = normalize(t * ex1.y + half3(0.0, 0.0, 1.0));
     half3 v = (half3)(vEye * rsqrt(max(dot(vEye, vEye), 1e-8))); /* water_v: float, never 0 / 0 at the camera */
     half ndv = dot(n, v);
@@ -27,7 +27,7 @@ half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, float3 vEye : TEXCO
     half rdl = (half)2.0 * ndv * dot(n, l) - dot(v, l);
     /* Skyrim's sparkle: waves tilted towards a fixed direction, pow(n.(-.099, -.099, .99), ~8000). As a Gaussian of the
      * tilt, which half floats can hold */
-    half2 s = (n.xy + 0.099) * ex1.w;
+    half2 s = (n.xy + (half)0.099) * ex1.w;
     /* pow(rdl, power) in half: exp2(power * log2(rdl)), rdl floored so log2 stays finite (FP32 pow cost a float round trip) */
     half glint = (exp2(ex1.x * log2(max(saturate(rdl), (half)0.0001))) + exp2(-dot(s, s))) * ex1.z;
     half diff = (half)0.75 + (half)0.35 * saturate(dot(n, l)); /* shallow / deep colour lit by the sun over the waves */

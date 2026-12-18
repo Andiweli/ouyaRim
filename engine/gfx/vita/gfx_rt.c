@@ -57,6 +57,9 @@ int osk_gfx_rt_start(u32 core_mask, int priority) {
 
 int osk_gfx_rt_on(void) { return RT.on; }
 
+/* 1 on the thread that owns the open scene: the render thread under T-RT, else the (only) game thread */
+int gfx_rt_render_side(void) { return !RT.on || sceKernelGetThreadId() == RT.tid; }
+
 void gfx_rt_frame_done(void) {
     if (RT.on && sceKernelGetThreadId() == RT.tid) atomic_store_explicit(&RT.publish, 1, memory_order_relaxed);
     else gfx_publish_frame();
