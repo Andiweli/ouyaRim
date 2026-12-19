@@ -135,6 +135,7 @@ int main() {
         CHECK((L->flags & OSK_LOOK_F_HEAD_PARTS) && !(L->flags & OSK_LOOK_F_FEMALE));
         const u32 *e = osk_rec_list(npca->bytes.data(), L->meshes, 4);
         CHECK(L->meshes.count == 6);
+        CHECK(osk_look_head_first(L->flags, L->meshes.count) == 3); /* issue #16: from here on it is his head (a helmet hides parts of it) */
         if (L->meshes.count == 6) {
             CHECK(mesh_key(e + 0) == osk_path_key("meshes/actors/character/character assets/malehands_1.nif") && e[3] == 0xA11);
             CHECK(mesh_key(e + 4) == osk_path_key("meshes/clothes/shirt_1.nif"));  // weight 80 -> _1 variant
