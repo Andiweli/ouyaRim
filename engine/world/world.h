@@ -445,7 +445,9 @@ void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user);
 int osk_world_ref_form_state(void *user, u32 form_id);
 /* I1: extra refs for which the state callback is consulted besides persistent / enable-parent refs (pickable
  * items: taken refs report disabled). Evaluated once per ref when its cell becomes ready (and for loaded cells when
- * either callback is installed). */
+ * either callback is installed). Returns 0 or OSK_WORLD_CAND_*. */
+enum { OSK_WORLD_CAND_ITEM = 1, /* drawn as far as the items fade (fade_range_mult_items) */
+       OSK_WORLD_CAND_REF = 2   /* drawn as far as any other ref */ };
 typedef int (*OskWorldRefCandidateFn)(void *user, const OskCellRef *ref);
 void osk_world_set_ref_candidate_fn(OskWorldRefCandidateFn fn, void *user);
 /* I1: re-evaluate the ref masks on the next osk_world_update (instead of waiting up to 30 updates). */

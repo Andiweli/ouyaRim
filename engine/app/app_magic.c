@@ -115,6 +115,7 @@ static struct {
     void (*on_effect)(u32 ref, u32 spell, u32 mgef);
     void (*on_equip_shout)(u32 shout);
     int (*shout_words)(const u32 words[3]);
+    int (*shout_learned)(const u32 words[3]);
     int (*has_perk)(u32 perk);
     int (*unlock_shout)(u32 shout_form, const u32 words[3]);
     void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
@@ -655,18 +656,17 @@ static void h_effect(void *user, u32 id, u32 spell, u32 mgef) {
     (void)user;
     if (M.on_effect) M.on_effect(id ? id : 0x14u, spell, mgef);
 }
-static int shout_words_of(int i) { return M.shout_words ? M.shout_words(M.shout_woops[i]) : -1; }
-static u32 shout_words_now(void) {
-    int n = M.cur_shout >= 0 ? shout_words_of(M.cur_shout) : -1;
-    return n < 0 ? 3u : (u32)n;
+/* Words of a shout the player has unlocked. None until the quests (Dragon Rising) or a dragon soul unlock the first:
+ * such a shout cannot be equipped, so a new game cannot shout (issue #16). */
+static u32 shout_words_of(int i) {
+    const int n = M.shout_ok[i] && M.shout_words ? M.shout_words(M.shout_woops[i]) : 0;
+    return n < 0 ? 0u : n > 3 ? 3u : (u32)n;
 }
-/* T-QUEST6: a shout is in the menu once the player has a word of it (quest state); without quest data only Unrelenting
- * Force, as before. The slice's starting shout (index 0) is always listed. */
+/* T-QUEST6: a shout is in the menu once the player has a word of it. One whose words are all still locked is listed too
+ * (0 words: greyed out), it is where a dragon soul is spent on the first. */
 static int shout_listed(int i) {
     if (!M.shout_ok[i]) return 0;
-    if (i == 0) return 1;
-    int n = shout_words_of(i);
-    return n > 0;
+    return shout_words_of(i) > 0 || (M.shout_learned && M.shout_learned(M.shout_woops[i]));
 }
 static int shout_menu_index(u32 k) { /* k-th listed shout -> index, -1 none */
     for (int i = 0; i < MAX_SHOUTS; i++)
@@ -679,16 +679,27 @@ static u32 shout_menu_n(void) {
     return n;
 }
 static int power_on(void) { return M.m.shout == &M.power; }
-/* the shout into the voice slot with the words the player has unlocked */
+static void voice_clear(void) {
+    M.cur_shout = -1;
+    M.shout_words_n = 0;
+    osk_magic_set_shout(&M.m, NULL, 0);
+}
+/* The shout into the voice slot with the words the player has unlocked. Without one it stays out (and leaves the slot if
+ * it was in it). */
 static void shout_equip_i(int i, int event) {
     if (i < 0 || i >= MAX_SHOUTS || !M.shout_ok[i]) return;
+    const u32 words = shout_words_of(i);
+    if (!words) {
+        if (M.m.shout == &M.shouts[i]) voice_clear();
+        return;
+    }
     if (power_on()) {
         f32 c = M.m.shout_cooldown;
         M.m.shout_cooldown = M.other_cooldown;
         M.other_cooldown = c;
     }
     M.cur_shout = i;
-    M.shout_words_n = shout_words_now();
+    M.shout_words_n = words;
     osk_magic_set_shout(&M.m, &M.shouts[i], M.shout_words_n);
     if (event && M.on_equip_shout) M.on_equip_shout(M.shouts[i].form_id);
     if (event) OSK_LOGI("magic: voice slot = %s (%u words)", M.shouts[i].name, M.shout_words_n);
@@ -816,8 +827,8 @@ static void power_unequip_if_active(u32 form) {
     f32 c = M.m.shout_cooldown;
     M.m.shout_cooldown = M.other_cooldown;
     M.other_cooldown = c;
-    if (M.have_shout) shout_equip(0);
-    else { M.cur_shout = -1; osk_magic_set_shout(&M.m, NULL, 0); }
+    voice_clear();
+    shout_equip(0);
 }
 
 static int spell_index(u32 form) {
@@ -1048,10 +1059,8 @@ void app_magic_new_game(u32 race) {
     load_player_base_spells();
     app_magic_set_race(race ? race : RACE_NORD);
     /* New Game (Helgen): start with both hands and the voice slot empty (never equip Unrelenting Force at level 1). */
-    M.cur_shout = -1;
-    M.shout_words_n = 0;
+    voice_clear();
     memset(&M.power, 0, sizeof M.power);
-    osk_magic_set_shout(&M.m, NULL, 0);
     M.held[0] = M.held[1] = M.shout_held = 0;
     M.sq_down = 0;
     M.sq_t = 0.f;
@@ -1111,6 +1120,7 @@ static void equip(int hand, int idx) {
 static void loadout_default(void) {
     equip(0, -1);
     equip(1, -1);
+    voice_clear();
     shout_equip(0);
     OskMagicSave s;
     memset(&s, 0, sizeof s);
@@ -1158,6 +1168,7 @@ void app_magic_init(const AppMagicInit *in) {
     M.on_effect = in->on_effect;
     M.on_equip_shout = in->on_equip_shout;
     M.shout_words = in->shout_words;
+    M.shout_learned = in->shout_learned;
     M.on_shout = in->on_shout;
     M.has_perk = in->has_perk;
     M.unlock_shout = in->unlock_shout;
@@ -1399,8 +1410,7 @@ static u32 spell_list(OskUiSpell *out, u32 cap) {
     for (u32 i = 0; i < M.power_n; i++) ADD(.form = M.powers[i], .kind = OSK_UI_POWER, .equip = power_on() && M.power.form_id == M.powers[i]);
     for (int i = 0; i < MAX_SHOUTS; i++) {
         if (!shout_listed(i)) continue;
-        const int w = shout_words_of(i);
-        ADD(.form = M.shouts[i].form_id, .kind = OSK_UI_SHOUT, .equip = M.m.shout == &M.shouts[i], .words = (u8)(w < 0 ? 3 : w));
+        ADD(.form = M.shouts[i].form_id, .kind = OSK_UI_SHOUT, .equip = M.m.shout == &M.shouts[i], .words = (u8)shout_words_of(i));
     }
     for (u32 i = 0; i < M.ability_n; i++) ADD(.form = M.abilities[i], .kind = OSK_UI_ACTIVE);
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++)
@@ -1422,8 +1432,7 @@ static void spell_select(u32 form, int left) {
                 f32 c = M.m.shout_cooldown;
                 M.m.shout_cooldown = M.other_cooldown;
                 M.other_cooldown = c;
-                M.cur_shout = -1;
-                osk_magic_set_shout(&M.m, NULL, 0);
+                voice_clear();
             } else {
                 power_equip(form);
             }
@@ -1921,7 +1930,8 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     M.frame++;
     M.col = (const OskCollisionWorld *)f->col;
     /* T-QUEST5: words unlocked by the quests (Game.UnlockWord) reach the voice slot */
-    if ((M.frame % 30u) == 0 && M.cur_shout >= 0 && M.m.shout == &M.shouts[M.cur_shout] && shout_words_now() != M.shout_words_n)
+    if ((M.frame % 30u) == 0 && M.cur_shout >= 0 && M.m.shout == &M.shouts[M.cur_shout] &&
+        shout_words_of(M.cur_shout) != M.shout_words_n)
         shout_equip(0);
     /* targets: actor capsules (ids = refs); resistances cached on first sight */
     u32 n = f->cap_n < OSK_MAGIC_MAX_TARGETS ? f->cap_n : OSK_MAGIC_MAX_TARGETS;
@@ -2280,9 +2290,9 @@ void app_magic_load(const OskSaveImage *img) {
         u32 pw = 0;
         for (u32 i = 0; i < M.power_n; i++)
             if (s.shout && s.shout == M.powers[i]) pw = s.shout;
-        if (si >= 0) shout_equip_i(si, 0);
+        voice_clear();
+        if (si >= 0) shout_equip_i(si, 0); /* stays empty when the save was made with a shout nobody had taught */
         else if (pw) power_equip(pw);
-        else { M.cur_shout = -1; osk_magic_set_shout(&M.m, NULL, 0); }
     }
     int li = s.light_spell ? spell_index(s.light_spell) : -1;
     osk_magic_save_apply(&M.m, &s, li >= 0 ? &M.spells[li] : NULL);

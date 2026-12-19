@@ -35,6 +35,7 @@
 #include "app/quality.h"
 #include "actor/actor.h"
 #include "inventory/inventory.h"
+#include "game/rec_lookup.h"
 #include "quest/quest.h"
 #include "save/save.h"
 #include "core/jobs.h"
@@ -45,6 +46,7 @@
 #include "platform/thread.h"
 
 #include <osk/mesh.h>
+#include <osk/records_magic.h>
 #include <osk/script.h>
 #include <osk/texture.h>
 #include <osk/world.h>
@@ -428,6 +430,45 @@ static int sim_take_nearby(const f32 pos[3], u32 *item_ref, u32 *cont_ref) {
     return 1;
 }
 
+/* issue #16: nobody shouts before a word of power is unlocked. The magic menu's view of Unrelenting Force as its words go
+ * from unknown to taught to unlocked in the quest state: -1 = not in the menu, else the words the player can use. */
+static int shout_words_shown(u32 shout) {
+    OskUiSpell s[128];
+    const u32 n = osk_app_ui_magic()->list(s, 128);
+    for (u32 i = 0; i < n; i++)
+        if (s[i].kind == OSK_UI_SHOUT && s[i].form == shout) return s[i].words;
+    return -1;
+}
+static int shout_test(void) {
+    enum { FORCE = 0x00013E07 };
+    OskRecLookup shou;
+    OskRecShou rec;
+    osk_rec_lookup_open(&shou, OSK_FOURCC('S', 'H', 'O', 'U'));
+    const int known = osk_rec_lookup_row(&shou, FORCE, &rec, sizeof rec);
+    osk_rec_lookup_close(&shou);
+    if (!known) return 0; /* no magic records in this data */
+    const u32 *woop = rec.words;
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskUiSpell s[128];
+    int fails = 0;
+    if (!qs) return 0;
+    osk_app_new_game(0);
+    qs = osk_quest_app_sys();
+    const u32 n = osk_app_ui_magic()->list(s, 128);
+    for (u32 i = 0; i < n; i++) fails += s[i].kind == OSK_UI_SHOUT;
+    if (fails) printf("FAIL: %d shouts in the menu of a new game\n", fails);
+    osk_quest_set_word_state(qs, woop[0], OSK_QWORD_LEARNED);
+    int got[4] = {shout_words_shown(FORCE)};
+    for (int k = 0; k < 3; k++) {
+        osk_quest_set_word_state(qs, woop[k], OSK_QWORD_UNLOCKED);
+        got[k + 1] = shout_words_shown(FORCE);
+    }
+    if (got[0] != 0 || got[1] != 1 || got[2] != 2 || got[3] != 3) fails++;
+    printf("%sshouts: none in a new game; Unrelenting Force taught %d, then %d %d %d words\n", fails ? "FAIL: " : "", got[0], got[1],
+           got[2], got[3]);
+    return fails;
+}
+
 static int save_test(const char *dir, int realtime, int frames) {
     int fails = 0;
     OskInput in = {0};
@@ -586,6 +627,7 @@ static int save_test(const char *dir, int realtime, int frames) {
     osk_save_io_delete(1);
     while (!osk_save_io_poll(&res)) osk_thread_sleep_us(200);
     osk_save_io_shutdown();
+    fails += shout_test();
     printf("save test: %s\n", fails ? "FAILED" : "OK");
     return fails ? 1 : 0;
 }

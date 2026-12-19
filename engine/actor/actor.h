@@ -28,6 +28,8 @@
 #ifndef OSK_ACTOR_H
 #define OSK_ACTOR_H
 
+#include <osk/actors.h>
+
 #include "anim/shadow_rig.h"
 #include "common/draw.h"
 
@@ -247,6 +249,8 @@ int osk_actors_sim_info(u32 ref_id, OskActorSimInfo *out);
 /* H3: NPC_ whose traits (race, sex, voice type) actor `ref_id` uses (LVLN picks and traits templates resolved
  * offline, NPCA.traits_npc), loaded or not. 0 when the actor tables do not know the ref. */
 u32 osk_actors_traits_npc(u32 ref_id);
+/* The resolved look of an NPC_ ('NPCA' row: templates through levelled lists, its name in 'ASTR'), NULL = none. */
+const OskRecNpcLook *osk_actors_npc_look(u32 npc);
 
 /* ---- Combat hooks (Agent G1). Combat maths and state live in engine/combat; these only drive the actor's body:
  * reaction clips (stagger, death, attack: per-skeleton clip table in actor.c), chasing a target and the attack hit

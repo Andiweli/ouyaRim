@@ -14,6 +14,7 @@
 #include <osk/records_ui.h>
 
 #include "asset/pak.h"
+#include "game/rec_lookup.h"
 #include "game/scabbard.h"
 #include "inventory/inventory.h"
 #include "ui/ui.h"
@@ -99,7 +100,15 @@ enum : u32 {
     GEM = 0x400, INGR = 0x410, BOOK = 0x420, KEY = 0x430, SOULGEM = 0x440, ARROW = 0x450, UNNAMED = 0x460,
     LVL_PICK = 0x500, LVL_ALL = 0x501, LVL_NONE = 0x502, LVL_EACH = 0x503,
     CHEST = 0x600, BANDIT = 0x700, BANDIT_T = 0x701, OUTFIT = 0x800, ARMA_HELM = 0x900, MISSING = 0x999,
+    SOLDIER_T = 0x710, SOLDIER_M = 0x711, SOLDIER = 0x712, SOLDIER_LVL = 0x713, SOLDIER_TRAITS = 0x714, NAMELESS = 0x715,
+    LOOP_A = 0x716, LOOP_B = 0x717, LVLN_SOLDIER = 0x71F,
+    PURSE = 0xA00, NEST = 0xA01, BENCH = 0xA02, CUPBOARD = 0xA03,
 };
+
+static OskRecNpcLook g_look_lvl, g_look_traits;
+static const OskRecNpcLook *test_look(u32 npc) {
+    return npc == SOLDIER_LVL ? &g_look_lvl : npc == SOLDIER_TRAITS ? &g_look_traits : nullptr;
+}
 
 static std::string build_pak() {
     Pool strp, astr;
@@ -189,6 +198,17 @@ static std::string build_pak() {
         t.template_form = BANDIT, t.template_flags = 0x100;
         t.inventory = npc.list({KEY, 1}, 2);
         npc.put(BANDIT_T, t);
+        /* issue #16: SOLDIER -> SOLDIER_M -> SOLDIER_T "Stormcloak Soldier"; the others through a levelled list */
+        auto tpl = [&](u32 f, const char *n, u32 of) {
+            OskRecNpc x{};
+            x.name = strp.add(n), x.template_form = of, x.template_flags = 0x1FFF;
+            npc.put(f, x);
+        };
+        tpl(SOLDIER_T, "Stormcloak Soldier", 0), tpl(SOLDIER_M, nullptr, SOLDIER_T), tpl(SOLDIER, nullptr, SOLDIER_M);
+        tpl(SOLDIER_LVL, nullptr, LVLN_SOLDIER), tpl(SOLDIER_TRAITS, nullptr, LVLN_SOLDIER), tpl(NAMELESS, nullptr, 0);
+        tpl(LOOP_A, nullptr, LOOP_B), tpl(LOOP_B, nullptr, LOOP_A);
+        g_look_lvl.name = astr.add("Imperial Soldier"), g_look_lvl.traits_npc = SOLDIER_T;
+        g_look_traits.traits_npc = SOLDIER_M;
     }
     { /* issue 4: the inventory's scabbard bits, read by mesh key for the drawn weapons */
         OskRecInvm r{};
@@ -254,6 +274,29 @@ static void test_item_db() {
     for (int i = 0; i < 10; i++) osk_items_get(DAGGER, &it);
     osk_items_stats(&st);
     CHECK(st.cache_hits >= hits + 9); // first get is the miss
+}
+
+/* issue #16: soldiers are named by their templates, an NPC_ id is never a name. */
+static void test_npc_names() {
+    char n[48];
+    auto is = [&](u32 f, const char *want) { return osk_items_npc_name(f, n, sizeof n) && !std::strcmp(n, want); };
+    for (int pass = 0; pass < 2; pass++) { /* read, then kept */
+        CHECK(is(SOLDIER_T, "Stormcloak Soldier") && is(SOLDIER_M, "Stormcloak Soldier") && is(SOLDIER, "Stormcloak Soldier"));
+        CHECK(is(BANDIT_T, "Bandit Templated")); /* its own name first */
+    }
+    CHECK(!osk_items_npc_name(SOLDIER_LVL, n, sizeof n) && !n[0]); /* a levelled list: only the resolved look knows */
+    osk_items_set_npc_look_fn(test_look);
+    for (int pass = 0; pass < 2; pass++) {
+        CHECK(is(SOLDIER_LVL, "Imperial Soldier"));
+        CHECK(is(SOLDIER_TRAITS, "Stormcloak Soldier"));
+        for (u32 f : {(u32)NAMELESS, (u32)LOOP_A, (u32)MISSING, (u32)CHEST, 0u}) {
+            std::strcpy(n, "x");
+            CHECK(!osk_items_npc_name(f, n, sizeof n) && !n[0]);
+        }
+    }
+    char tiny[6];
+    CHECK(osk_items_npc_name(SOLDIER, tiny, sizeof tiny) && !std::strcmp(tiny, "Storm") && is(SOLDIER, "Stormcloak Soldier"));
+    osk_items_set_npc_look_fn(nullptr);
 }
 
 static void test_inventory() {
@@ -781,6 +824,99 @@ static void test_ui_screens() {
     osk_ui_set_item_listener(nullptr);
 }
 
+static u8 test_use_fn(u32 base) {
+    return base == PURSE ? OSK_WUSE_PICKUP : base == NEST ? OSK_WUSE_PLANT : base == BENCH ? OSK_WUSE_BENCH : 0;
+}
+/* issue #16: a coin purse is gone once taken, a nest stays; the potion on the shelf comes before its cupboard. */
+static void test_purses_and_shelves() {
+    osk_witems_reset();
+    osk_witems_set_use_fn(test_use_fn);
+    OskCellRef refs[] = {
+        mkref(0x7100, PURSE, 100, 0, 0, 6),
+        mkref(0x7101, NEST, 0, 100, 0, 12),
+        mkref(0x7102, PURSE, 0, -100, 0, 6, OSK_REFF_MARKER),
+    };
+    OskWorldCell cell{};
+    cell.id = 3, cell.refs = refs, cell.ref_count = 3;
+    /* the world hides only candidates whose state says so (app_ref_state: osk_witems_is_gone) */
+    CHECK_EQ(osk_witems_ref_candidate(&refs[0]), OSK_WORLD_CAND_REF);
+    CHECK_EQ(osk_witems_ref_candidate(&refs[1]), 0);
+    CHECK_EQ(osk_witems_ref_candidate(&refs[2]), 0);
+    const OskCellRef gem = mkref(0x7103, GEM, 0, 0, 0, 5);
+    CHECK_EQ(osk_witems_ref_candidate(&gem), OSK_WORLD_CAND_ITEM);
+    osk_witems_cell_event(1, &cell);
+    const f32 eye[3] = {0, 0, 0}, fx[3] = {1, 0, 0}, fy[3] = {0, 1, 0};
+    OskWorldItemTarget t;
+    CHECK(osk_witems_pick(eye, fx, 150.f, 1e9f, &t) && t.type == OSK_WTARGET_USE && t.kind == OSK_WUSE_PICKUP && t.ref == 0x7100);
+    CHECK(osk_witems_pick(eye, fy, 150.f, 1e9f, &t) && t.kind == OSK_WUSE_PLANT);
+    osk_witems_set_taken(0x7100, 1);
+    osk_witems_set_taken(0x7101, 1); /* a plant is picked once too, and stays: also a persistent one, which the world asks about */
+    osk_witems_set_taken(0x70FF, 1);
+    auto state = [] { return osk_witems_is_gone(0x7100) && !osk_witems_is_gone(0x7101) && osk_witems_is_gone(0x70FF); };
+    CHECK(state() && osk_witems_is_taken(0x7101) && !osk_witems_is_gone(0x7103));
+    osk_witems_set_taken(0x70FF, 0);
+    CHECK(osk_witems_is_gone(0x7100) && !osk_witems_is_gone(0x7101));
+    osk_witems_set_taken(0x70FF, 1);
+    CHECK(!osk_witems_pick(eye, fx, 150.f, 1e9f, &t) && !osk_witems_pick(eye, fy, 150.f, 1e9f, &t));
+    std::vector<u8> w(4096);
+    const u32 wn = osk_witems_save(w.data(), (u32)w.size());
+    osk_witems_reset();
+    CHECK(!osk_witems_is_taken(0x7100));
+    CHECK(wn && osk_witems_load(w.data(), wn) == OSK_OK && osk_witems_is_taken(0x7100));
+    CHECK(state()); /* loaded with the cell there */
+    osk_witems_cell_event(0, &cell);
+    osk_witems_reset();
+    CHECK(osk_witems_load(w.data(), wn) == OSK_OK);
+    const u32 rev = osk_witems_revision();
+    osk_witems_cell_event(1, &cell); /* loaded before its cell: the world is told to look again */
+    CHECK(state() && osk_witems_revision() != rev);
+    CHECK(!osk_witems_pick(eye, fx, 150.f, 1e9f, &t) && !osk_witems_pick(eye, fy, 150.f, 1e9f, &t));
+    osk_witems_cell_event(0, &cell);
+    osk_witems_reset();
+
+    /* an open cupboard 100 units ahead (x), its shelves around it */
+    const u16 C = OSK_REFF_CONTAINER;
+    auto pick = [&](std::vector<OskCellRef> r, f32 dx, f32 dy, f32 dz, f32 occluder = 1e9f) {
+        OskWorldCell c{};
+        c.id = 4, c.refs = r.data(), c.ref_count = (u32)r.size();
+        osk_witems_cell_event(1, &c);
+        const f32 l = std::sqrt(dx * dx + dy * dy + dz * dz), d[3] = {dx / l, dy / l, dz / l};
+        const u32 ref = osk_witems_pick(eye, d, 180.f, occluder, &t) ? t.ref : 0;
+        osk_witems_cell_event(0, &c);
+        return ref;
+    };
+    const OskCellRef cup = mkref(0x7201, CHEST, 100, 0, 0, 80, C), potion = mkref(0x7202, POTION, 110, 20, 10, 5);
+    for (int order = 0; order < 2; order++) {
+        const std::vector<OskCellRef> r = order ? std::vector<OskCellRef>{potion, cup} : std::vector<OskCellRef>{cup, potion};
+        CHECK_EQ(pick(r, 110, 20, 10), 0x7202u);        /* on the potion, behind the cupboard's middle */
+        CHECK_EQ(pick(r, 110, 20, 10, 75.f), 0x7202u);  /* the ray meets the cupboard's own collision first */
+        CHECK_EQ(pick(r, 110, 26, 10), 0x7202u);        /* a little beside it */
+        CHECK_EQ(pick(r, 100, 0, 0), 0x7201u);          /* on the cupboard */
+        CHECK_EQ(pick(r, 100, -30, -10), 0x7201u);
+        CHECK_EQ(pick(r, 110, 33, 10), 0x7201u);        /* near the potion, not on it */
+    }
+    CHECK_EQ(pick({cup}, 110, 20, 10), 0x7201u);
+    CHECK_EQ(pick({cup, mkref(0x7203, PURSE, 112, -15, 0, 6)}, 112, -15, 0), 0x7203u); /* a coin purse on the shelf */
+    CHECK_EQ(pick({mkref(0x7204, BENCH, 100, 0, 0, 80), potion}, 110, 20, 10), 0x7202u); /* on a workbench */
+    CHECK_EQ(pick({mkref(0x7205, CHEST, 110, 0, 0, 40, C), mkref(0x7206, GEM, 90, 30, 0, 5)}, 90, 30, 0), 0x7206u); /* in front */
+    /* behind a small chest and out of it: the chest */
+    CHECK_EQ(pick({mkref(0x7207, CHEST, 80, 0, 0, 20, C), mkref(0x7208, GEM, 120, 0, 0, 5)}, 1, 0, 0), 0x7207u);
+    /* a bow across the top of a chest: its sphere covers the chest, its middle does not */
+    CHECK_EQ(pick({mkref(0x7209, CHEST, 100, 0, 0, 40, C), mkref(0x720A, BOW, 100, 0, 30, 50)}, 100, 0, 0), 0x7209u);
+    CHECK_EQ(pick({mkref(0x7209, CHEST, 100, 0, 0, 40, C), mkref(0x720A, BOW, 100, 0, 30, 50)}, 100, 0, 30), 0x720Au);
+    /* dropped on the shelf (a pile is picked 8 units up) */
+    osk_inv_player_reset();
+    osk_inv_add(osk_inv_player(), GEM, 1, 0);
+    const f32 at[3] = {100, -38, -8};
+    osk_witems_set_player(at, 0.f, 1, 0); /* heading 0: it lands 48 units along y */
+    CHECK_EQ(osk_witems_drop((u32)osk_inv_find(osk_inv_player(), GEM), 1), 1);
+    CHECK_EQ(pick({cup}, 100, 10, 0), 0xFF000000u);
+    CHECK_EQ(pick({cup}, 100, -30, 0), 0x7201u);
+    osk_witems_reset();
+    osk_inv_player_reset();
+    osk_witems_set_use_fn(nullptr);
+}
+
 static double now_us() {
     return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -858,6 +994,28 @@ static void test_real_data() {
     u64 k = osk_items_armor_model(0x12E49, 0);
     CHECK(k != 0);
     CHECK(osk_items_is_container(0x78C0D) && osk_items_is_container(0x845));
+    { /* issue #16: everybody placed has a name, whatever levelled lists their templates go through */
+        static OskRecLookup npca;
+        static OskRecNpcLook look;
+        CHECK(osk_rec_lookup_open(&npca, F("NPCA")));
+        osk_items_set_npc_look_fn([](u32 npc) -> const OskRecNpcLook * {
+            return osk_rec_lookup_row(&npca, npc, &look, sizeof look) ? &look : nullptr;
+        });
+        char n[64];
+        /* Helgen's Stormcloak prisoner, a fort's Stormcloak and Imperial soldiers (both through LVLN templates) */
+        for (u32 f : {0xFE511u, 0xEA326u, 0xEA325u}) {
+            CHECK(osk_items_npc_name(f, n, sizeof n));
+            std::printf("real data: NPC_ %08x is \"%s\"\n", f, n);
+        }
+        u32 nameless = 0;
+        for (u32 i = 0; i < npca.hdr.count; i++)
+            if (!osk_items_npc_name(npca.keys[i], n, sizeof n)) {
+                if (nameless++ < 12) std::printf("real data: NPC_ %08x has no name\n", npca.keys[i]);
+            }
+        std::printf("real data: %u of %u looks nameless\n", nameless, npca.hdr.count);
+        osk_items_set_npc_look_fn(nullptr);
+        osk_rec_lookup_close(&npca);
+    }
     OskInvStack s[48];
     OskInventory inv;
     double t0 = now_us();
@@ -1023,10 +1181,12 @@ int main() {
     CHECK(osk_pak_mount(pak.c_str()) != nullptr);
     CHECK_EQ(osk_items_init(), OSK_OK);
     test_item_db();
+    test_npc_names();
     test_inventory();
     test_loot();
     test_player();
     test_world_items();
+    test_purses_and_shelves();
     test_ui_screens();
     test_timings();
     test_scabbard();

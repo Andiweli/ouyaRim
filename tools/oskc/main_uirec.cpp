@@ -111,6 +111,23 @@ struct Model {
     }
 };
 
+/* Nothing of a FLOR is left once it is harvested. Its NiSwitchNode shows child 1 then (a nest without eggs, the stems of
+   mushrooms; a coin purse has only an editor marker there), and without one the whole thing goes (hanging rabbits). */
+bool harvested_gone(Model &m) {
+    bool sw = false;
+    for (size_t b = 0; b < m.nif.blocks.type_of.size(); b++) {
+        if (m.nif.blocks.type((s32)b) != "NiSwitchNode" || m.nif.blocks.sizes[b] < 4) continue;
+        const u32 one = 1; /* the index ends the block */
+        std::memcpy(m.d.data() + m.nif.blocks.offs[b] + m.nif.blocks.sizes[b] - 4, &one, 4);
+        sw = true;
+    }
+    if (!sw) return true;
+    oska::NifFile after;
+    std::string err;
+    if (!oska::nif_parse(m.d.data(), m.d.size(), oska::NifParseOptions{}, after, err)) return false;
+    return std::all_of(after.geoms.begin(), after.geoms.end(), [](const oska::NifGeom &g) { return g.editor_marker; });
+}
+
 /* Where a loading screen's camera (a NIF with one moving node) is at time t. */
 bool camera_at(const Model &m, f32 t, f32 out[3]) {
     const oska::NifFile &nif = m.nif;
@@ -463,7 +480,11 @@ int main(int argc, char **argv) {
         } else if (t == tag("FLOR") || t == tag("TREE")) {
             const Subrecord *s = d.find(tag("PFIG"));
             if (!s || s->size < 4 || !rd32(s->data)) continue;
-            harvest.add(r.form_id, OskRecHarvest{form(r, rd32(s->data)), text(r, d.find(tag("RNAM")))});
+            OskRecHarvest h{form(r, rd32(s->data)), text(r, d.find(tag("RNAM"))), 0};
+            Model m; /* a TREE (bushes, flowers) has no model for it and always keeps its leaves */
+            if (t == tag("FLOR") && m.load(bsa, esm::normalize_asset_path(d.zstring(tag("MODL")), "meshes/")) && harvested_gone(m))
+                h.flags |= OSK_HARVESTF_GONE;
+            harvest.add(r.form_id, h);
             if (OskRecUnam x{text(r, d.find(tag("FULL")))}; x.name) unam.add(r.form_id, x);
         } else if (t == tag("FACT")) {
             OskRecVend x{};

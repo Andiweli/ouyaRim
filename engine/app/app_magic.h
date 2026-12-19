@@ -39,8 +39,8 @@ typedef struct AppMagicInit {
     AppMagicHitFn on_hit;
     /* T-QUEST5 (optional): quest events. on_cast: the player cast `spell` (shouts: the level's SPEL); on_effect: an
      * effect of a player spell reached `ref` (0x14 = the player); on_equip_shout: a shout went into the voice slot;
-     * shout_words: how many words of the shout (WOOP forms in order) the player can use, < 0 = no quest data for it
-     * yet (the slice keeps its full shout) */
+     * shout_words: how many words of the shout (WOOP forms in order) the player has unlocked, 0..3. 0 (also without the
+     * callback) = the shout can be neither equipped nor shouted */
     void (*on_cast)(u32 spell);
     void (*on_effect)(u32 ref, u32 spell, u32 mgef);
     void (*on_equip_shout)(u32 shout);
@@ -68,6 +68,9 @@ typedef struct AppMagicInit {
     u32 (*guide_path)(const f32 from[3], f32 (*out)[3], u32 cap);
     /* Optional (appended): extra OSK_MTGT_* bits of an actor the records cannot tell (OSK_MTGT_SUMMONED). */
     u32 (*actor_flags)(u32 ref);
+    /* Optional (appended): the player knows a word of the shout, unlocked or not (a word wall taught it): the menu lists
+     * it, greyed out until a dragon soul unlocks its first word. */
+    int (*shout_learned)(const u32 words[3]);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {

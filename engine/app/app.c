@@ -2485,6 +2485,7 @@ static void quest_on_cast(u32 spell);                                /* T-QUEST5
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5: OnMagicEffectApply */
 static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
+static int quest_shout_learned(const u32 words[3]);                  /* a word of it was taught, unlocked or not */
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
 static int app_unlock_shout(u32 shout_form, const u32 words[3]);
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
@@ -2729,7 +2730,7 @@ static void combat_init(void) {
         AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, mlook && mlook->race ? mlook->race : CB_FORM_NORD_RACE,
                            A.audio_ok, cb_magic_hit, quest_on_cast, quest_on_effect, quest_on_equip_shout,
                            quest_shout_words, app_on_shout, osk_app_has_perk, app_unlock_shout, app_magic_special,
-                           app_on_ability_changed, osk_ui_notice, app_magic_aim_ref, app_magic_guide_path, app_magic_actor_flags};
+                           app_on_ability_changed, osk_ui_notice, app_magic_aim_ref, app_magic_guide_path, app_magic_actor_flags, quest_shout_learned};
         app_magic_init(&mi);
         osk_ui_set_book_hook(read_book);
         osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
@@ -3413,11 +3414,9 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     return c;
 }
 
+/* The name over an enemy's health bar; a form id never shows there (issue #16): a nameless NPC_ gets a bar without one. */
 static void cb_name(u32 npc_id, char *out, u32 cap) {
-    OskRecNpc n;
-    out[0] = 0;
-    if (osk_rec_lookup_row(&CB.npc, npc_id, &n, sizeof n)) osk_rec_lookup_str(&CB.strp, n.name, out, cap);
-    if (!out[0]) snprintf(out, cap, "%08X", (unsigned)npc_id);
+    if (!osk_items_npc_name(npc_id, out, cap)) out[0] = 0;
 }
 
 static int cb_cap(u32 ref) {
@@ -5544,7 +5543,7 @@ static int dialogue_actor_pos(void *user, u32 ref, f32 pos[3]) {
 }
 static int app_ref_state(void *user, u32 form) { /* W2 + Q3: script enable state (-1 default, 0 enabled, 1 disabled) */
     (void)user;
-    if (osk_witems_is_taken(form)) return 1; /* I1: picked-up items stay gone */
+    if (osk_witems_is_gone(form)) return 1; /* I1: picked-up items stay gone (a picked plant stands) */
     const OskQuestSys *qs = osk_quest_app_sys();
     return qs ? osk_quest_ref_enable_state(qs, form) : -1;
 }
@@ -5748,8 +5747,8 @@ static void quest_on_equip_shout(u32 shout) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_object_equipped(qs, 0x14u, shout, 0, 1);
 }
-/* words of a shout the player may use: unlocked ones from the first; before the quests taught its first word the slice
- * keeps the full shout (-1) */
+/* words of a shout the player may use: the unlocked ones from the first, 0 before a quest, a word wall or a dragon soul
+ * gave the first */
 static int quest_shout_words(const u32 words[3]) {
 #if defined(OSK_HOST)
     { /* osk-sim captures (OSK_AUTOMAGIC=force): the player knows the first N words of every shout */
@@ -5757,11 +5756,17 @@ static int quest_shout_words(const u32 words[3]) {
         if (e && *e) return atoi(e) < 0 ? 0 : atoi(e) > 3 ? 3 : atoi(e);
     }
 #endif
+    if (app_magic_autoplay()) return 3; /* the capture script (automagic.txt: force) shouts without a quest line */
     OskQuestSys *qs = osk_quest_app_sys();
-    if (!qs || !words[0] || !osk_quest_word_state(qs, words[0])) return -1;
     int n = 0;
-    while (n < 3 && words[n] && (osk_quest_word_state(qs, words[n]) & OSK_QWORD_UNLOCKED)) n++;
+    while (qs && n < 3 && words[n] && (osk_quest_word_state(qs, words[n]) & OSK_QWORD_UNLOCKED)) n++;
     return n;
+}
+static int quest_shout_learned(const u32 words[3]) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    for (int i = 0; qs && i < 3; i++)
+        if (osk_quest_word_state(qs, words[i])) return 1;
+    return 0;
 }
 /* T-QUEST6: a shout's own effect in the app (the magic module already delivers its spell to capsule targets).
  *   Whirlwind Sprint: a dash along the aim; Dragonrend: airborne dragons in the cone are forced to land and stay down;
@@ -8256,13 +8261,19 @@ void osk_app_items_autoloot(int on) {
     OSK_LOGI("items: autoloot capture script %s", on ? "on" : "off");
 }
 
-enum { USE_BED = 1, USE_BENCH, USE_PLANT };
 static u8 use_kind(u32 base) {
     OskRecFurn f;
     OskRecHarvest h;
-    if (ui_row("UHRV", base, &h, sizeof h)) return USE_PLANT;
+    if (ui_row("UHRV", base, &h, sizeof h)) {
+        /* paks from before the flag: a levelled list (gold) is what the coin purses give and no plant does */
+        const int old = ui_tab("UHRV")->hdr.row_size < sizeof h;
+        return h.flags & OSK_HARVESTF_GONE || (old && osk_items_kind(h.item) == OSK_ITEM_NONE) ? OSK_WUSE_PICKUP : OSK_WUSE_PLANT;
+    }
     if (!ui_row("UFRN", base, &f, sizeof f)) return 0;
-    return f.sleep ? USE_BED : USE_BENCH;
+    return f.sleep ? OSK_WUSE_BED : OSK_WUSE_BENCH;
+}
+static int use_harvest(const OskWorldItemTarget *t) {
+    return t->type == OSK_WTARGET_USE && (t->kind == OSK_WUSE_PLANT || t->kind == OSK_WUSE_PICKUP);
 }
 /* Somebody else's: its own owner, or the owner of the cell it is in. */
 static int is_owned(u32 ref, u32 cell) {
@@ -8329,6 +8340,7 @@ static void items_init(void) {
     const char *const warm[] = {"UFRN", "UHRV", "UOWN", "ULCK", "UNAM", "UALI", "DAUT", "STRU"}; /* read now, not in a frame */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(warm); i++) ui_tab(warm[i]);
     osk_witems_set_use_fn(use_kind);
+    osk_items_set_npc_look_fn(osk_actors_npc_look);
     osk_items_init();
     osk_witems_reset();
     osk_inv_player_reset();
@@ -8398,7 +8410,7 @@ static void items_target(const OskFrameView *v) {
     OskRayHit hit;
     f32 occluder = osk_collision_raycast(A.col, eye, fwd, reach + 64.f, &hit) ? hit.distance : 1e9f;
     osk_witems_pick(eye, fwd, reach, occluder, &IT.target);
-    if (IT.target.type == OSK_WTARGET_ITEM || IT.target.type == OSK_WTARGET_CONTAINER || (IT.target.type == OSK_WTARGET_USE && IT.target.kind != USE_BENCH))
+    if (IT.target.type == OSK_WTARGET_ITEM || IT.target.type == OSK_WTARGET_CONTAINER || (IT.target.type == OSK_WTARGET_USE && IT.target.kind != OSK_WUSE_BENCH))
         IT.target.owned = (u8)is_owned(IT.target.ref, IT.target.cell);
     OskActorPick pk;
     u32 ref = osk_actors_pick(eye, fwd, reach, OSK_ACTOR_PICK_DEAD, &pk);
@@ -8484,7 +8496,7 @@ static void items_activate(void) {
     /* T-QUEST6: OnActivate / OnOpen on the container's scripts; T-QUEST8: a body's too (DA05, DA11), and a block holds */
     if (osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
     if (t->type == OSK_WTARGET_USE) {
-        if (t->kind == USE_PLANT) {
+        if (use_harvest(t)) {
             OskRecHarvest h;
             OskInvStack st[8];
             OskInventory got;
@@ -8781,10 +8793,10 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         char lock[24] = "";
         const u32 lv = t->type == OSK_WTARGET_CONTAINER ? ref_lock(t->ref) : 0;
         const char *verb = lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? (t->owned ? "Steal from" : "Search") : t->type == OSK_WTARGET_CORPSE ? "Search"
-                           : t->type == OSK_WTARGET_USE ? (t->kind == USE_BED ? "Sleep" : "Use") : readable(t) ? "Read" : t->owned ? "Steal" : "Take";
+                           : t->type == OSK_WTARGET_USE ? (t->kind == OSK_WUSE_BED ? "Sleep" : "Use") : readable(t) ? "Read" : t->owned ? "Steal" : "Take";
         OskRecHarvest h;
         char pick[24] = "Harvest";
-        const int plant = t->type == OSK_WTARGET_USE && t->kind == USE_PLANT;
+        const int plant = use_harvest(t);
         if (plant) {
             if (t->owned) snprintf(pick, sizeof pick, "Steal");
             else if (ui_row("UHRV", t->base, &h, sizeof h) && h.verb) ui_stru(h.verb, pick, sizeof pick);

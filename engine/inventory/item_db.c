@@ -33,7 +33,10 @@ static struct {
     CacheEnt cache[CACHE_N];
     u32 hand;
     OskItemDbStats st;
+    struct { u32 npc; char name[64]; } npc_name[8]; /* the last asked for */
+    u32 npc_name_next;
 } D;
+static const OskRecNpcLook *(*s_look_fn)(u32 npc);
 
 static u32 fcc(const char *s) { return OSK_FOURCC(s[0], s[1], s[2], s[3]); }
 
@@ -310,17 +313,37 @@ int osk_items_container_info(u32 cont, char *name, u32 cap, u32 *flags) {
     return 1;
 }
 
-int osk_items_npc_name(u32 npc, char *name, u32 cap) {
-    /* asked for every frame somebody's body is looked at: not a read of the card each time */
-    static struct { u32 npc; char name[64]; } kept[8];
-    static u32 next;
-    for (u32 i = 0; i < 8; i++)
-        if (npc && kept[i].npc == npc) { snprintf(name, cap, "%s", kept[i].name); return name[0] != 0; }
+void osk_items_set_npc_look_fn(const OskRecNpcLook *(*fn)(u32 npc)) {
+    s_look_fn = fn;
+    memset(D.npc_name, 0, sizeof D.npc_name);
+}
+/* The first name on the way up the NPC_ templates. A levelled list ends it: no NPC_ row. */
+static int template_name(u32 npc, char *name, u32 cap) {
     OskRecNpc n;
+    for (int d = 0; d < 8 && npc; d++, npc = n.template_form) {
+        if (!inv_tab_has(T_NPC, npc) || !osk_rec_lookup_row(&D.t[T_NPC], npc, &n, sizeof n)) return 0;
+        str_of(T_STRP, n.name, name, cap);
+        if (name[0]) return 1;
+    }
+    return 0;
+}
+int osk_items_npc_name(u32 npc, char *name, u32 cap) {
     name[0] = 0;
-    if (!inv_tab_has(T_NPC, npc) || !osk_rec_lookup_row(&D.t[T_NPC], npc, &n, sizeof n)) return 0;
-    str_of(T_STRP, n.name, name, cap);
-    if (strlen(name) < sizeof kept[0].name) kept[next].npc = npc, strcpy(kept[next].name, name), next = (next + 1) % 8;
+    if (!npc || !cap) return 0;
+    /* asked for every frame somebody's body is looked at: not a read of the card each time */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.npc_name); i++)
+        if (D.npc_name[i].npc == npc) { snprintf(name, cap, "%s", D.npc_name[i].name); return name[0] != 0; }
+    if (!inv_tab_has(T_NPC, npc)) return 0;
+    char full[sizeof D.npc_name[0].name] = "";
+    if (!template_name(npc, full, sizeof full)) {
+        const OskRecNpcLook *l = s_look_fn ? s_look_fn(npc) : NULL;
+        if (l) str_of(T_ASTR, l->name, full, sizeof full);
+        if (l && !full[0] && l->traits_npc != npc) template_name(l->traits_npc, full, sizeof full);
+    }
+    D.npc_name[D.npc_name_next].npc = npc;
+    memcpy(D.npc_name[D.npc_name_next].name, full, sizeof full);
+    D.npc_name_next = (D.npc_name_next + 1) % OSK_ARRAY_COUNT(D.npc_name);
+    snprintf(name, cap, "%s", full);
     return name[0] != 0;
 }
 

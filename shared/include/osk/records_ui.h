@@ -92,7 +92,9 @@ typedef struct OskRecOwn { /* 'UOWN', key = REFR (a thing or a container) or CEL
 typedef struct OskRecHarvest { /* 'UHRV', key = a FLOR or TREE that can be picked */
     u32 item;               /* INGR, ALCH, MISC, LVLI */
     OskRecStr verb;         /* 0 = "Harvest" */
+    u32 flags;              /* OSK_HARVESTF_* (rows of 8 B, before 2026-12-19, have none) */
 } OskRecHarvest;
+enum { OSK_HARVESTF_GONE = 1u }; /* its model has nothing left to show once harvested: coin purses, hanging game */
 
 typedef struct OskRecAliasItem { /* 'UALI', key = 1, 2, ...: what a quest gives whoever fills an alias */
     u32 quest, alias;
