@@ -140,6 +140,11 @@ The full list is in [CONTROLS.md](CONTROLS.md).
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains the design, and [TASK_GRAPH.md](TASK_GRAPH.md) lists the work.
 
+## Support
+
+OpenSK-Vita is free. If you'd like to help me spend more time on it, you can
+[sponsor me on GitHub](https://github.com/sponsors/j-w-i). Clear bug reports help just as much.
+
 ## Third-party code
 
 [meshoptimizer](https://github.com/zeux/meshoptimizer) (MIT) is in `third_party/`.
