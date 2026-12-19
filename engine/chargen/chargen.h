@@ -70,7 +70,7 @@ typedef struct OskCgBuilt {
     u64 src_key[OSK_CG_MAX_MESHES];  /* pak key of the original skinned OSKM (skin palette / bones) */
     OskResMesh res[OSK_CG_MAX_MESHES];
     u8 body_part[OSK_CG_MAX_MESHES]; /* 1 = race skin (body / hands / feet / tail), 0 = head part (entry 0 = face) */
-    u32 biped[OSK_CG_MAX_MESHES];    /* race skin biped slot: 0x4 body, 0x8 hands, 0x80 feet, 0 tail / other */
+    u32 biped[OSK_CG_MAX_MESHES];    /* biped slots whose coverage hides this mesh (body 0x4/0x8/0x80/0x400; hair 0x803; other head parts 0x1) */
     u32 morph_us, upload_us;         /* CPU time of the last build: read + morph + colour, upload copies */
     u32 bytes;                       /* mesh bytes uploaded */
     u32 vertices;

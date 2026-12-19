@@ -991,12 +991,20 @@ u64 osk_cg_worn(const OskCgLook *l, const char *path, u64 *src, OskResMesh *res)
     return *res ? key : 0;
 }
 
-static int add_part(const OskCgLook *l, const OskCgPart *p, const OskCgPart **list, u32 *n, int depth) {
+static int add_part(const OskCgLook *l, const OskCgPart *p, const OskCgPart **list, u32 *biped, u32 *n, int depth, int is_hair) {
     if (!p || *n >= OSK_CG_MAX_MESHES - 4 || depth > 2) return 0;
     for (u32 i = 0; i < *n; i++)
         if (list[i] == p) return 0;
-    if (p->flags & OSK_CG_HPF_HAS_MESH) list[(*n)++] = p;
-    for (u32 i = 0; i < p->extra_count; i++) add_part(l, osk_cg_part_find(lst(p->extra_first + i)), list, n, depth + 1);
+    int hair = is_hair || p->type == OSK_CG_HP_HAIR;
+    if (p->flags & OSK_CG_HPF_HAS_MESH) {
+        list[*n] = p;
+        /* Hair (and its extra hairline) hides under Head (30), Hair (31) or LongHair (41); face/eyes/brows/beard/scars
+         * hide only under a full-head closed helmet (Head, slot 30). */
+        biped[*n] = hair ? (0x1u | 0x2u | 0x800u) : 0x1u;
+        (*n)++;
+    }
+    for (u32 i = 0; i < p->extra_count; i++)
+        add_part(l, osk_cg_part_find(lst(p->extra_first + i)), list, biped, n, depth + 1, hair);
     return 1;
 }
 
@@ -1013,17 +1021,18 @@ u32 osk_cg_build(const OskCgLook *l, OskCgBuilt *out) {
     const OskCgRaceSex *rs = &G.races[ri].sex[l->female];
     u64 t0 = osk_time_us();
     const OskCgPart *parts[OSK_CG_MAX_MESHES];
+    u32 part_biped[OSK_CG_MAX_MESHES];
     u32 np = 0;
-    add_part(l, osk_cg_part_find(rs->face_part), parts, &np, 0);
+    add_part(l, osk_cg_part_find(rs->face_part), parts, part_biped, &np, 0, 0);
     /* race defaults whose type has no slider (mouth, misc), then the slider selections */
     for (u32 i = 0; i < rs->parts_count; i++) {
         const OskCgPart *p = osk_cg_part_find(lst(rs->parts_first + i));
-        if (p && (p->type == OSK_CG_HP_MISC || p->type == OSK_CG_HP_FACE)) add_part(l, p, parts, &np, 0);
+        if (p && (p->type == OSK_CG_HP_MISC || p->type == OSK_CG_HP_FACE)) add_part(l, p, parts, part_biped, &np, 0, 0);
     }
     for (u32 s = 0; s < OSK_CG_S_COUNT; s++) {
         int none, pt = part_type_of(s, &none);
         if (pt < 0 || l->v[s] < none) continue;
-        add_part(l, part_nth(l, pt, (u32)(l->v[s] - none)), parts, &np, 0);
+        add_part(l, part_nth(l, pt, (u32)(l->v[s] - none)), parts, part_biped, &np, 0, 0);
     }
     G.build_serial++;
     u32 morph_us = 0, up_us = 0;
@@ -1044,6 +1053,7 @@ u32 osk_cg_build(const OskCgLook *l, OskCgBuilt *out) {
         out->src_key[out->count] = osk_cg_mesh_key(parts[i]->model_id);
         out->res[out->count] = res;
         out->body_part[out->count] = 0;
+        out->biped[out->count] = part_biped[i];
         out->bytes += sz;
         out->morphs_applied += ap;
         out->count++;

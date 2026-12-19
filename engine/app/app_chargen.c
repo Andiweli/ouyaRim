@@ -89,12 +89,8 @@ float app_chargen_height(void) {
 int app_chargen_body(u64 *meshes, u32 *count, u32 cap, u32 covered) {
     if (!C.look.race || !C.built.count) return 0;
     for (u32 i = 0; i < C.built.count && *count < cap; i++) {
-        if (C.built.body_part[i]) {
-            u32 slot = C.built.biped[i];
-            if (slot && (covered & slot)) continue;
-        } else if ((covered & 0x2u) && i > 0) {
-            continue; /* helmet: face only */
-        }
+        u32 slot = C.built.biped[i];
+        if (slot && (covered & slot)) continue;
         meshes[(*count)++] = C.built.key[i];
     }
     return 1;
