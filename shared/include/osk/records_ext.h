@@ -49,8 +49,12 @@ typedef struct OskRecScrl {
 typedef OskRecLvl OskRecLvsp; /* 16 B; entries = 3 u32: level, SPEL/LVSP form id, count */
 
 /* ---------------- HAZD ---------------- */
+#ifndef OSK_HAZD_FLAGS_DEFINED
+#define OSK_HAZD_FLAGS_DEFINED
 enum { OSK_HAZD_F_PLAYER_ONLY = 0x1, OSK_HAZD_F_INHERIT_DURATION = 0x2, OSK_HAZD_F_ALIGN_TO_NORMAL = 0x4,
+       OSK_HAZD_F_ALIGN_NORMAL = 0x4,
        OSK_HAZD_F_INHERIT_RADIUS = 0x8, OSK_HAZD_F_DROP_TO_GROUND = 0x10 };
+#endif
 typedef struct OskRecHazd {
     u64 model_key;         /* osk_path_key(model) or 0 */
     OskRecStr model;       /* MODL */

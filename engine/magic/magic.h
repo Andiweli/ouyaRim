@@ -185,8 +185,12 @@ typedef struct OskMagicSpell {
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
 
 /* HAZD: a spell applied to whoever stands in the radius, every `interval` seconds. */
-enum { OSK_HAZD_F_PLAYER_ONLY = 0x1, OSK_HAZD_F_INHERIT_DURATION = 0x2, OSK_HAZD_F_ALIGN_NORMAL = 0x4,
+#ifndef OSK_HAZD_FLAGS_DEFINED
+#define OSK_HAZD_FLAGS_DEFINED
+enum { OSK_HAZD_F_PLAYER_ONLY = 0x1, OSK_HAZD_F_INHERIT_DURATION = 0x2, OSK_HAZD_F_ALIGN_TO_NORMAL = 0x4,
+       OSK_HAZD_F_ALIGN_NORMAL = 0x4,
        OSK_HAZD_F_INHERIT_RADIUS = 0x8, OSK_HAZD_F_DROP_TO_GROUND = 0x10 };
+#endif
 typedef struct OskMagicHazardDef {
     u32 form, flags;
     u32 limit;               /* live at once per caster, 0 = the pool */

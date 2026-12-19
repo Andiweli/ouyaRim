@@ -283,5 +283,9 @@ void app_phys_set_motion_type(u32 ref_form, s32 mode);
 int app_magic_summon_state(u32 *npc_out, f32 *rem_out, f32 *fade_out);
 /* Map ambient loop audio fade-in / fade-out (fMapLoopFadeTimeSeconds = 1.0 s). */
 void osk_app_map_audio(int open, f32 fade_s);
+/* Current in-game days elapsed (for merchant 48h restock, Avoid Death, etc.). */
+f32 osk_app_game_days(void);
+/* Installs app-backed console callbacks onto engine/ui/ui_console. */
+void osk_app_install_console_callbacks(void);
 
 #endif

@@ -72,6 +72,7 @@
 #include "ui/ui_loading.h"
 #include "ui/ui_model.h"
 #include "ui/ui_swf.h"
+#include "ui/ui_console.h"
 #include "world/world.h"
 #include "world/world_sunmap.h"
 
@@ -480,7 +481,7 @@ static void do_save(int slot, const OskUiContext *c) {
     m.name = look && look->name[0] ? look->name : "Prisoner";
     m.race = look && look->race ? look->race : 0x13746u;
     m.level = sk ? sk->level : 1;
-    m.flags = slot == OSK_SAVE_SLOT_QUICK ? OSK_SAVEF_QUICK : 0;
+    m.flags = slot == OSK_SAVE_SLOT_QUICK ? OSK_SAVEF_QUICK : osk_save_slot_is_auto(slot) ? OSK_SAVEF_AUTO : 0;
     u64 t0 = osk_time_us();
     u32 n = osk_app_save_state(S.img, IMG_CAP, &m, map_extra, NULL);
     S.last_ser_us = (u32)(osk_time_us() - t0);
@@ -519,7 +520,9 @@ static void handle_io(void) {
     if (r.op == OSK_SAVE_OP_WRITE && r.slot != OSK_SAVE_SLOT_SETTINGS) {
         char msg[96];
         if (r.result == OSK_OK)
-            snprintf(msg, sizeof msg, "SAVED %s (%u KB)", r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME", r.size >> 10);
+            snprintf(msg, sizeof msg, "SAVED %s (%u KB)",
+                     r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : osk_save_slot_is_auto(r.slot) ? "AUTOSAVE" : "GAME",
+                     r.size >> 10);
         else
             snprintf(msg, sizeof msg, "SAVE FAILED (%d)", (int)r.result);
         osk_ui_message(msg, 2.5f);
@@ -537,11 +540,10 @@ static void handle_io(void) {
             osk_ui_message(r.result == OSK_ERR_FORMAT ? "SAVE IS CORRUPT" : "LOAD FAILED", 3.f);
         }
     }
-    if (r.op != OSK_SAVE_OP_READ) /* scans happen after writes/deletes too: keep save_index ahead of every slot */
-        for (int s = 0; s < OSK_SAVE_SLOTS; s++) {
-            const OskSaveSlotInfo *si = osk_save_io_slot(s);
-            if (si->valid && si->hdr.save_index > S.save_index) S.save_index = si->hdr.save_index;
-        }
+    if (r.op != OSK_SAVE_OP_READ) { /* scans happen after writes/deletes too: keep save_index ahead of every slot */
+        const u32 mx = osk_save_io_max_index();
+        if (mx > S.save_index) S.save_index = mx;
+    }
 }
 
 /* I1: container transfers -> quest story event + log (engine/ui cannot call the app) */
@@ -571,6 +573,8 @@ static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
     for (u32 i = 0; t && i < t->hdr.count; i++) { /* the faction that makes them a merchant */
         OskRecVend v;
         if (!osk_quest_in_faction(osk_quest_app_sys(), ref, t->keys[i]) || !osk_rec_lookup_row_at(t, i, &v, sizeof v) || !v.base) continue;
+        OskMerchantInfo mi;
+        if (osk_merchant_info(t->keys[i], &mi)) (void)osk_merchant_open(&mi, osk_app_game_days());
         const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name, (u8)(p_fem != m_fem), 0, {0, 0}};
         return osk_ui_open_barter(&b);
     }
@@ -627,10 +631,17 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
     case OSK_UI_ACT_FAST_TRAVEL: {
         const OskUiMarker *m;
         osk_app_pause(0);
-        if ((u32)ev.slot < osk_ui_map_markers(&m)) osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading);
+        if ((u32)ev.slot < osk_ui_map_markers(&m)) {
+            osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading);
+            osk_save_request_autosave(OSK_AUTOSAVE_TRAVEL);
+        }
         break;
     }
-    case OSK_UI_ACT_WAIT_HOUR: osk_app_hour_passes(ev.slot & OSK_UI_HOUR_ASLEEP, ev.slot & OSK_UI_HOUR_FIRST, ev.slot & OSK_UI_HOUR_LAST); break;
+    case OSK_UI_ACT_WAIT_HOUR:
+        osk_app_hour_passes(ev.slot & OSK_UI_HOUR_ASLEEP, ev.slot & OSK_UI_HOUR_FIRST, ev.slot & OSK_UI_HOUR_LAST);
+        if (ev.slot & OSK_UI_HOUR_LAST)
+            osk_save_request_autosave((ev.slot & OSK_UI_HOUR_ASLEEP) ? OSK_AUTOSAVE_REST : OSK_AUTOSAVE_WAIT);
+        break;
     case OSK_UI_ACT_QUIT_TITLE: osk_app_pause(1); break;
     case OSK_UI_ACT_EXIT: sceKernelExitProcess(0); break;
     case OSK_UI_ACT_OPTIONS_CHANGED:
@@ -1480,6 +1491,27 @@ int main(void) {
             osk_app_set_time(CAP.hour);
         }
         handle_io();
+        if (!route_owns_input && !quiet && !CAP.on && S.played && F && F->transition == OSK_APP_TRANSITION_NONE) {
+            const OskUiScreen sc_now = osk_ui_screen();
+            osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
+                sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
+                sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
+            int auto_slot = -1;
+            OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
+            if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 &&
+                osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
+                do_save(auto_slot, &ctx);
+            }
+        }
+        if (!route_owns_input && (in.buttons & OSK_BTN_L) && (in.buttons & OSK_BTN_R) && (in.pressed & OSK_BTN_SELECT)) {
+            osk_console_toggle();
+            osk_app_pause(osk_console_is_open());
+            in.pressed &= ~(u32)OSK_BTN_SELECT;
+        }
+        if (osk_console_is_open()) {
+            osk_console_update(&in, dt > 0.1f ? 0.1f : dt);
+            memset(&in, 0, sizeof in);
+        }
         if (S.settings_dirty && !osk_save_io_busy()) {
             u32 n = osk_ui_settings_image(S.img, IMG_CAP);
             if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
@@ -1677,7 +1709,9 @@ int main(void) {
         osk_gfx_fade(fade);
         osk_gfx_overlay(osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone() ? F->overlay : NULL);
         OskUiDraw ud = {ui_text, NULL};
-        if (RM.open) {
+        if (osk_console_is_open()) {
+            osk_console_draw(&ud);
+        } else if (RM.open) {
             rm_draw();
         } else if (s_backdrop == 1) {
             /* bare world frame for the backdrop */

@@ -241,6 +241,7 @@ typedef struct OskCondCtx {
 } OskCondCtx;
 /* Evaluates a condition run with Skyrim semantics (OR binds to the next condition, groups AND-ed). Empty = true. */
 int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx);
+int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const OskCondCtx *ctx);
 const OskRecCond *osk_quest_cond_at(const OskQuestSys *qs, u32 index);
 /* The player's current location (LCTN) from the world layer (GetInCurrentLoc on the player, CLOC events). */
 void osk_quest_sys_set_player_location(OskQuestSys *qs, u32 location);
