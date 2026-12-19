@@ -56,8 +56,12 @@ OPTIONAL_STAGES = ["pvs"]
 #   physics  v3: STAT/SCOL fixed base table + DisableHavokOnLoad ref table (TESV.exe 0x004e522c) + v2 compound pieces
 #   v0.4.0-beta: records v4 (REFL base-script flags, PRKE/QALX/SCRL/LVSP/HAZD/CSTY/ECZN/SPGD/ASPC/REVB/EQUP/DEBR),
 #   actors v3, world/world2 v2 (terrain/water/lights), anims v2 (HKX), collision v2, occmesh v2 (terrain occluders).
-STAGE_FORMAT = {"records": 4, "actors": 3, "player": 4, "meshes": 2, "world": 2, "world2": 2, "lodblk": 2,
-                "anims": 2, "collision": 2, "effects": 4, "ui": 2, "audio": 2, "voices": 2, "occmesh": 2, "physics": 3}
+#   v0.6.0-beta: records v5 (18 parity tables: relationships, factions, diseases, default objects ...), audio v3 (reverb
+#   sends, sound categories, acoustic spaces). Converters changed in 0.5.0 without a new number: scripts v2 (overridden
+#   methods), questai v2, physics v4 (havok-on-hit props).
+STAGE_FORMAT = {"records": 5, "scripts": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2,
+                "world2": 2, "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 2, "audio": 3, "voices": 2,
+                "occmesh": 2, "physics": 4}
 
 
 def stage_format_done(mark):
