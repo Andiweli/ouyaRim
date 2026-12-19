@@ -1005,8 +1005,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Cause: once he "engaged" the player, a dragon on a quest's path went into the on-foot combat code (since db45fbd4): he hung in
       his last pose, turned on the spot, jumped. Also: unloaded beyond 8500 units, orbit radii ignored, hovers that never ended.
     - HARDWARE engine_20261220_0952 (issue18_alduin2, Hadvar): the whole attack, 207 s, 45 pictures, `dragon_trace.py`: no glitches.
-    - HOST: the same for Ralof, and for a player who stands still (456 s). Before the fix: 8 glitches.
-    - Mirmulnir (MQ104) no longer stays out of the fight on the host; not run on the Vita. MQ206 not tested.
-    - Fly-pasts (000D67AF, 0010158D, 000D569F) breathe fire now: `next_leaf` used to skip Simultaneous{Shout, Patrol}. 000D569F (scene
+    - HARDWARE engine_20261220_1019 (issue18_ralof, 9ed40bd0): 219 s, 48 pictures, no glitches; fire on both fly-pasts (square, keep).
+    - HOST: no glitches for both, and for a player who stands still (456 s). Before the fix: 8.
+    - Mirmulnir (MQ104) no longer stays out of the fight on the host; not run on the Vita.
+    - Fly-pasts (000D67AF, 0010158D, 000D569F) breathe fire: `next_leaf` used to skip Simultaneous{Shout, Patrol}. 000D569F (scene
       000D67A8, the tower) did not come up in any run.
-    - Open: a dragon's Travel to the ground without a shout circles instead of landing.
+    - The same in other packages (of 5961 scanned): Simultaneous{Guard, ...} used to stand guard for good (road encounters, patrols,
+      Paarthurnax in MQ206), {Shout, Orbit} shouted and orbited one after the other (MQ206, MQ306). Unit test only: not seen in play.
+    - Open: a dragon's Travel to the ground without a shout circles instead of landing. test_actor_data crashes now and then
+      (2026-12-17, -19, -20; three different places, so memory is overwritten somewhere); four ASan runs found nothing.

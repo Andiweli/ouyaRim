@@ -2136,6 +2136,12 @@ named new field/flag rather than changing existing layouts.
   2000 above its middle. **Hover:** finishes on arrival, or after 20 s when another procedure follows it.
 - **Fly-past (dunCGAlduinShoutStrafeTemplate: Patrol, Simultaneous{Shout, Patrol}, Patrol):** he flies the middle Patrol and shouts
   on the way (`AiActor.with`), once he has turned to the target. Once past it the flame goes on ahead of him.
+- **Simultaneous branches in general (any actor, quest_ai.c):** one leaf runs at a time, so the one that moves is picked:
+  - {Guard, X}: X (Patrol, Travel, Orbit, Follow, Sleep ...). Guard alone never ends and has no way of its own.
+  - {Guard, Sequence{Travel, Travel}} (TravelBackAndForthAndGuard, the road encounters): to and fro for as long as it runs.
+  - {Shout, Orbit} (dragons, MQ206 / MQ306): the orbit, with a shout a round, 8 s apart at least.
+  - {Shout, Sit} (dragons): down on the perch first, then the shout.
+  - A Sequence that ends in {Find / Sandbox / Eat ..., Wait} still ends before that branch, so that scenes go on.
 - **A package that is over, or gives no movement:** he goes on circling where he is. On the ground he stays.
 - **`OSK_QAI_PERCH_GROUND` (5):** Travel to an XMarker / XMarkerHeading within 300 units of the ground, followed by a Shout, lands
   there and shouts standing (the ground landing, breath and take-off clips).

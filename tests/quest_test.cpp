@@ -2955,8 +2955,8 @@ static int flat_ground(void *, f32, f32, f32, u32, u32, f32 *z) { *z = flat_grou
 static void test_issue18_dragon_flight() {
     enum : u32 {
         Q_AIR = 0x0008A001u, KW_DRAGON = 0x00035D59u, SHOUT = 0x0008A002u, MARKER = 0x00000034u, WCELL_D = 0x0008A00Fu,
-        NPC_O = 0x0008A010u, NPC_S, NPC_L, NPC_P, REF_O = 0x0008A020u, REF_S, REF_L, REF_P, M_O = 0x0008A030u, M_1, M_2, M_L, M_T, M_A, M_B, M_B2, M_C,
-        PK_O = 0x0008A040u, PK_S, PK_L, PK_P,
+        NPC_O = 0x0008A010u, NPC_S, NPC_L, NPC_P, REF_O = 0x0008A020u, REF_S, REF_L, REF_P, M_O = 0x0008A030u, M_1, M_2, M_L, M_T, M_A, M_B, M_B2, M_C, M_W1, M_W2,
+        PK_O = 0x0008A040u, PK_S, PK_L, PK_P, PK_R, PK_W, NPC_R = 0x0008A050u, NPC_W, REF_R, REF_W,
     };
     auto pkdt = [](u32 flags) { Bytes b = pod(flags); b.resize(12, 0); b[4] = 18; return b; };
     auto near = [](u32 form) { return cat({sub("ANAM", zs("Location")), sub("PLDT", cat({pod((s32)0), pod(form), pod((s32)50)}))}); };
@@ -2980,19 +2980,27 @@ static void test_issue18_dragon_flight() {
         /* dunCGAlduinShoutStrafeTemplate: he flies in, breathes while he flies on, flies out */
         pack(PK_P, "AirFlyPast", 0x100000u, 4, cat({target(M_A), target(M_T), target(M_B), target(M_C)}),
              cat({seq(3), proc("Patrol", {0}), sub("ANAM", zs("Simultaneous")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod((u32)2), pod((u32)0)})),
-                  proc("Shout", {1}), proc("Patrol", {2}), proc("Patrol", {3})}))}));
+                  proc("Shout", {1}), proc("Patrol", {2}), proc("Patrol", {3})})),
+        /* ShoutFromOrbit (MQ306's dragons): round and round, a breath a round */
+        pack(PK_R, "AirOrbitShout", 0x100000u, 5, cat({near(M_C), number(1000.f), number(1000.f), number(1000.f), target(M_C)}),
+             cat({sub("ANAM", zs("Simultaneous")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod((u32)2), pod((u32)0)})), proc("Shout", {4}), proc("Orbit", {0, 1, 2, 3})})),
+        /* TravelBackAndForthAndGuard (the road encounters): on foot, to and fro */
+        pack(PK_W, "ToAndFroAndGuard", 0, 2, cat({near(M_W1), near(M_W2)}),
+             cat({sub("ANAM", zs("Simultaneous")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod((u32)2), pod((u32)0)})), proc("Guard", {0}), seq(2),
+                  proc("Travel", {0}), proc("Travel", {1})}))}));
     auto npc = [](u32 id, const char *edid, u32 pk) {
         return record("NPC_", 0, id, cat({sub("EDID", zs(edid)), sub("FULL", zs(edid)), sub("KSIZ", pod((u32)1)), sub("KWDA", pod((u32)KW_DRAGON)), sub("PKID", pod(pk))}));
     };
-    Bytes npcs = group(label_tag("NPC_"), 0, cat({npc(NPC_O, "DragonO", PK_O), npc(NPC_S, "DragonS", PK_S), npc(NPC_L, "DragonL", PK_L), npc(NPC_P, "DragonP", PK_P)}));
+    Bytes npcs = group(label_tag("NPC_"), 0, cat({npc(NPC_O, "DragonO", PK_O), npc(NPC_S, "DragonS", PK_S), npc(NPC_L, "DragonL", PK_L), npc(NPC_P, "DragonP", PK_P), npc(NPC_R, "DragonR", PK_R),
+        record("NPC_", 0, NPC_W, cat({sub("EDID", zs("Walker")), sub("FULL", zs("Walker")), sub("PKID", pod((u32)PK_W))}))}));
     Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, MARKER, sub("EDID", zs("XMarkerHeading"))));
     auto alias = [](u32 id, const char *name, u32 ref, u32 pk) {
         return cat({sub("ALST", pod(id)), sub("ALID", zs(name)), sub("FNAM", pod((u32)0)), sub("ALFR", pod(ref)), sub("ALPC", pod(pk)), sub("ALED", {})});
     };
     Bytes qust = group(label_tag("QUST"), 0, record("QUST", 0, Q_AIR, cat({
         sub("EDID", zs("AirQuest")), sub("DNAM", cat({pod((u16)OSK_QUST_F_START_GAME_ENABLED), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)0)})),
-        sub("INDX", cat({pod((u16)0), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)), sub("ANAM", pod((u32)4)),
-        alias(0, "O", REF_O, PK_O), alias(1, "S", REF_S, PK_S), alias(2, "L", REF_L, PK_L), alias(3, "P", REF_P, PK_P)})));
+        sub("INDX", cat({pod((u16)0), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)), sub("ANAM", pod((u32)6)),
+        alias(0, "O", REF_O, PK_O), alias(1, "S", REF_S, PK_S), alias(2, "L", REF_L, PK_L), alias(3, "P", REF_P, PK_P), alias(4, "R", REF_R, PK_R), alias(5, "W", REF_W, PK_W)})));
     auto at = [](const char *type, u32 id, u32 b, f32 x, f32 y, f32 z) {
         return record(type, esm::REC_PERSISTENT, id, cat({sub("NAME", pod(b)), sub("DATA", floats({x, y, z, 0, 0, 0}))}));
     };
@@ -3002,7 +3010,8 @@ static void test_issue18_dragon_flight() {
                       at("ACHR", REF_P, NPC_P, 9000.f, 12000.f, 1500.f), at("REFR", M_A, MARKER, 4000.f, 9000.f, 1200.f),
                       record("REFR", esm::REC_PERSISTENT, M_B, cat({sub("NAME", pod((u32)MARKER)), sub("XLKR", cat({pod((u32)0), pod((u32)M_B2)})),
                                                                     sub("DATA", floats({4000.f, 8500.f, 1000.f, 0, 0, 0}))})),
-                      at("REFR", M_B2, MARKER, 4000.f, 1500.f, 1000.f), at("REFR", M_C, MARKER, 4000.f, -4000.f, 1200.f)});
+                      at("REFR", M_B2, MARKER, 4000.f, 1500.f, 1000.f), at("REFR", M_C, MARKER, 4000.f, -4000.f, 1200.f), at("ACHR", REF_R, NPC_R, 6000.f, -4000.f, 2000.f),
+                      at("ACHR", REF_W, NPC_W, 300.f, 300.f, 0.f), at("REFR", M_W1, MARKER, 0.f, 0.f, 0.f), at("REFR", M_W2, MARKER, 800.f, 0.f, 0.f)});
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_D, sub("DATA", pod((u16)0)));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel"))),
         group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, group(WCELL_D, esm::GRP_CELL_CHILDREN, group(WCELL_D, esm::GRP_CELL_PERSISTENT, refs))}))}));
@@ -3058,16 +3067,16 @@ static void test_issue18_dragon_flight() {
     osk_quest_sys_set_world_fns(qs, &wf);
     osk_quest_sys_set_player(qs, (const f32[3]){0.f, 0.f, 0.f}, 0x3C, 0);
     if (!osk_quest_is_running(qs, Q_AIR)) osk_quest_start(qs, Q_AIR);
-    const u32 who[4] = {REF_O, REF_S, REF_L, REF_P};
+    const u32 who[6] = {REF_O, REF_S, REF_L, REF_P, REF_R, REF_W};
     const f32 dt = 1.f / 60.f;
-    f32 was[4][3] = {}, slowest = 1e9f, fastest = 0.f, nearest = 1e9f, farthest = 0.f, round = 0.f, ang = 0.f, stood = 0.f, landed_z = 1e9f, hung = 0.f, longest = 0.f;
-    u32 shouts[4] = {}, on_ground = 0;
-    f32 past_y = 0.f, past_v = 0.f;
+    f32 was[6][3] = {}, slowest = 1e9f, fastest = 0.f, nearest = 1e9f, farthest = 0.f, round = 0.f, ang = 0.f, stood = 0.f, landed_z = 1e9f, hung = 0.f, longest = 0.f;
+    u32 shouts[6] = {}, on_ground = 0, trips = 0, end = 0;
+    f32 past_y = 0.f, past_v = 0.f, round_slowest = 1e9f;
     int began = 0, done_at = 0;
     f32 slow_done = 1e9f;
     for (int f = 0; f < 60 * 90; f++) {
         osk_quest_sys_update(qs, dt, 0);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 6; k++) {
             OskQuestAiDirective d{};
             f32 p[3], rot[3];
             u32 w, c;
@@ -3104,6 +3113,11 @@ static void test_issue18_dragon_flight() {
                 past_y = p[1], past_v = v;
                 CHECK(d.act_at == M_T && d.fly == OSK_QAI_FLY_FREE);
             }
+            if (k == 4 && f > 60 * 10) round_slowest = std::min(round_slowest, v);
+            if (k == 5) {
+                const u32 at_end = std::hypot(p[0], p[1]) < 60.f ? 1u : std::hypot(p[0] - 800.f, p[1]) < 60.f ? 2u : 0u;
+                if (at_end && at_end != end) trips++, end = at_end;
+            }
             std::memcpy(was[k], p, sizeof p);
         }
         if (g_fail) break;
@@ -3112,7 +3126,10 @@ static void test_issue18_dragon_flight() {
                 "%u on the ground at %.0f\n", nearest, farthest, slowest, fastest, std::fabs(round) / 6.28319, (unsigned)shouts[1], longest, (unsigned)shouts[2], landed_z);
     std::printf("issue #18: fly-past: %u shout at y %.0f, %.0f u/s\n", (unsigned)shouts[3], past_y, past_v);
     CHECK(shouts[3] == 1 && past_y > 6000.f && past_y < 9500.f && past_v > 500.f);
-    CHECK(began == 15);
+    std::printf("issue #18: %u breaths on the round (never under %.0f u/s); the guard walked to an end of his way %u times\n", (unsigned)shouts[4], round_slowest, (unsigned)trips);
+    CHECK(shouts[4] >= 10 && shouts[4] <= 30 && round_slowest > 1000.f);
+    CHECK(trips >= 4);
+    CHECK(began == 63);
     CHECK(slowest > 1000.f && fastest < 2300.f);
     CHECK(nearest > 2800.f && farthest < 5200.f);
     CHECK(std::fabs(round) > 6.28f * 4.f);

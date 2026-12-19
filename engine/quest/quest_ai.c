@@ -573,7 +573,7 @@ static u32 fly_past(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u8 *with) 
     *with = 0;
     if (at >= p->leaves.count || l[at].proc != OSK_AIPROC_SHOUT || l[at].branch != OSK_AIBR_SIMULTANEOUS || !ai_flies(qs, a)) return at;
     for (u32 i = at + 1u; i < p->leaves.count && l[i].branch == OSK_AIBR_SIMULTANEOUS && l[i].depth == l[at].depth; i++)
-        if ((l[i].proc == OSK_AIPROC_PATROL || l[i].proc == OSK_AIPROC_TRAVEL) && leaf_runnable(qs, a, &l[i])) { *with = (u8)(at + 1u); return i; }
+        if ((l[i].proc == OSK_AIPROC_PATROL || l[i].proc == OSK_AIPROC_TRAVEL || l[i].proc == OSK_AIPROC_ORBIT) && leaf_runnable(qs, a, &l[i])) { *with = (u8)(at + 1u); return i; }
     return at;
 }
 static void leaf_begin(OskQuestSys *qs, AiActor *a) {
@@ -1289,9 +1289,28 @@ static u32 select_runnable_leaf(OskQuestSys *qs, AiActor *a, const OskRecPkai *p
             i = j - 1u;
             continue;
         }
-        if (leaf_runnable(qs, a, &l[i])) return i;
+        if (!leaf_runnable(qs, a, &l[i])) continue;
+        if (l[i].proc == OSK_AIPROC_GUARD && l[i].branch == OSK_AIBR_SIMULTANEOUS) {
+            /* Guard has no end and no way of its own when something goes on beside it (Simultaneous{Guard, Patrol}): he does the
+             * other. He used to stand guard for good: the road patrols, Paarthurnax over the Throat of the World (issue #18). */
+            for (u32 j = i + 1u; j < p->leaves.count && l[j].depth >= l[i].depth; j++)
+                if (l[j].proc != OSK_AIPROC_GUARD && leaf_runnable(qs, a, &l[j])) {
+                    const u32 k = select_runnable_leaf(qs, a, p, j);
+                    return k < p->leaves.count ? k : i;
+                }
+        }
+        return i;
     }
     return p->leaves.count;
+}
+/* TravelBackAndForthAndGuard (Simultaneous{Guard, Sequence{Travel, Travel}}): to and fro for as long as it runs. The leaf it
+ * starts again with, or 0. */
+static u32 to_and_fro(const OskQuestSys *qs, const OskRecPkai *p) {
+    const OskRecPkaiLeaf *l = p ? leaves_of(qs, p) : NULL;
+    if (!p || p->leaves.count < 3 || l[0].proc != OSK_AIPROC_GUARD || l[0].branch != OSK_AIBR_SIMULTANEOUS) return 0;
+    for (u32 i = 1; i < p->leaves.count; i++)
+        if (l[i].proc != OSK_AIPROC_TRAVEL || l[i].branch != OSK_AIBR_SEQUENCE || (l[i].flags & OSK_AILEAF_F_SUCCESS_COMPLETES)) return 0;
+    return 1;
 }
 
 /* Next runnable leaf after the current one in a sequence / simultaneous branch; 0 = none (package complete). */
@@ -1524,6 +1543,11 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     a->t += dt;
     /* T-QUEST8: after the wind-up: the package's begin fragment has run by then */
     if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && !a->used && a->t >= 0.5f) { a->used = 1; ai_cast(qs, a, a->leaf); }
+    if (a->proc == OSK_AIPROC_SHOUT && a->perch && (a->fly == OSK_QAI_FLY_FREE || a->fly == OSK_QAI_FLY_LANDS) && ai_flies(qs, a)) {
+        a->t = 0.f; /* Simultaneous{Shout, Sit}: down on its perch first */
+        move_step(qs, a, dt, a->radius);
+        return;
+    }
     if (a->with && a->fly == OSK_QAI_FLY_FREE && (a->t > 3.f || fly_past_faces(qs, a))) fly_past_shout(qs, a);
     int fin = 0;
     switch (a->proc) {
@@ -1678,6 +1702,13 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
                     if (r > 5000.f) r = 5000.f;
                     if (up > 2000.f) up = 2000.f; /* the template's 4000 is out of sight here */
                     fly_orbit(qs, a, &cur, a->goal, r, up, dt);
+                    const OskRecPkai *p = pkai_of(qs, a->pkg); /* Simultaneous{Shout, Orbit}: once a round [ASSUMED] */
+                    if (p && a->leaf && a->t > fmaxf(6.2831853f * r / DRAGON_SPEED, 8.f)) {
+                        u8 with;
+                        a->t = 0.f, a->leaf--;
+                        fly_past(qs, a, p, &with);
+                        a->leaf++, a->with = with;
+                    }
                 } else {
                     const f32 to[3] = {a->goal[0], a->goal[1], a->goal[2] + leaf_float(qs, a, 0, 650.f)};
                     if (fly_hover(qs, a, &cur, to, dt) || a->t > 20.f) { /* there; on to the shout when there is one */
@@ -1889,7 +1920,11 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         if (a->kind == OSK_QAI_DIR_HOLD && a->t < 60.f) move_step(qs, a, dt, a->radius);
         break;
     }
-    if (fin && !next_leaf(qs, a)) package_done(qs, a);
+    if (fin && !next_leaf(qs, a)) {
+        const u32 again = to_and_fro(qs, pkai_of(qs, a->pkg));
+        if (again && a->t > 0.5f) a->leaf = (u8)again, leaf_begin(qs, a); /* (both ends in one place: over) */
+        else package_done(qs, a);
+    }
     if (!a->fly_stepped) fly_on(qs, a, dt);
 }
 
