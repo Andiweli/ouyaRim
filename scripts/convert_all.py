@@ -61,7 +61,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   methods), questai v2, physics v4 (havok-on-hit props).
 #   After v0.6.0-beta: scripts v3 (scripts a reference removes from its base), doors v2 (models that rest at the end of
 #   their opening with per-part collision, set pieces that fall: the keep hallway, the cave bridge).
-STAGE_FORMAT = {"records": 5, "scripts": 3, "doors": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2,
+STAGE_FORMAT = {"records": 6, "scripts": 3, "doors": 2, "questai": 2, "actors": 4, "player": 4, "meshes": 2, "world": 2,
                 "world2": 2, "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 2, "audio": 3, "voices": 2,
                 "occmesh": 2, "physics": 4}
 

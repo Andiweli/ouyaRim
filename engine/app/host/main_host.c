@@ -650,6 +650,12 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
                 if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
                 else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
             }
+        } else if (!strcmp(cmd, "props")) { /* who holds AnimObjects or uses furniture */
+            for (u32 k = 0; k < 256; k++) {
+                OskActorInfo ai;
+                if (osk_actors_debug_info(k, &ai) && (ai.props || ai.furn_state))
+                    printf("script: actor %08x holds %u, furniture %08x (kind %u, state %u) at %.0f %.0f %.0f\n", ai.ref_id, ai.props, ai.furn_ref, ai.furn_kind, ai.furn_state, (double)ai.pos[0], (double)ai.pos[1], (double)ai.pos[2]);
+            }
         } else if (!strcmp(cmd, "quit")) return 1;
         printf("script: [%.1f s] %s | player %.0f %.0f %.0f\n", (double)waited, line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2]);
         have = 0;

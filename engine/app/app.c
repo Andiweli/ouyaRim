@@ -7136,7 +7136,7 @@ static void qg_directives(f32 dt) {
                 const f32 fx = ad.anchor[0] - ap[0], fy = ad.anchor[1] - ap[1];
                 memcpy(ad.goal, ad.anchor, sizeof ad.goal);
                 ad.heading = ad.anchor_rot[2];
-                if (fx * fx + fy * fy < 64.f * 64.f) ad.kind = 2;
+                if (fx * fx + fy * fy < 64.f * 64.f) ad.kind = 2, ad.afoot = 1;
                 else ad.idle_clip = 0, ad.exact = 1, ad.faces = 1;
             } else if (osk_quest_rider_seat(qs, d[i].ref, ad.goal, &ad.heading)) {
                 /* T-QUEST2: a cart rider sits in its seat (before: it walked after the moving cart on the ground,

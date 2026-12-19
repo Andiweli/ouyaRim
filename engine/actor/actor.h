@@ -212,6 +212,7 @@ typedef struct OskActorInfo {
     f32 speed;               /* current ground speed, units/s */
     f32 walk_w, run_w, turn_w;
     u32 attach_count;
+    u32 props;             /* AnimObjects in hand now (actor/anim_props.h), loaded */
     u32 furn_state;          /* F5: 0 none, 1 walking to, 2 aligning, 3 entering, 4 using, 5 leaving */
     u32 furn_kind;           /* OSK_FURN_* of the reserved furniture */
     u32 furn_ref;            /* its REFR form id */
@@ -700,6 +701,7 @@ typedef struct OskActorDirective {
     u8 unarmed; /* no weapon or shield shown */
     u8 sneaks;  /* kind 1: goes crouched, at the sneak clips' pace, while nothing makes him fight */
     u8 loop;                /* kind 2 with `once`: the clip goes round all the same */
+    u8 afoot;               /* kind 2 with a clip, no vehicle: he steps into its place (Helgen's wounded, Hadvar's list) and throws a shadow */
     f32 t;                  /* kind 2 with `once`: how far the clip is */
     u8 kind, speed, once, still; /* still (kind 1): he stands where he arrives, no wandering about; once (kind 2): the idle clip plays one time and its last pose stays, a killed actor's too;
                              * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing

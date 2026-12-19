@@ -17,11 +17,21 @@
  *          world = actor_world * model[bone]. entry = 4 u32: mesh key lo, mesh key hi (osk_path_key of the static
  *          .nif), bone name hash (osk_anim_name_hash of the skeleton node, e.g. "WeaponSword", "WeaponBack"),
  *          source form (WEAP). Shields come from 'NPCA' (biped slot 0x200 entries that are not skinned -> "SHIELD").
+ *   'AOBJ' key = low 32 bits of a clip's path key, row OskRecList of OskClipProp (6 u32 each): the AnimObjects (ANIO)
+ *          an actor holds while it plays that clip, read out of the behaviour graphs (tools/oskc/anim_props.h). Drawn as
+ *          'ATTA' attachments are. clip_hi is the rest of the key: entries of another clip are to be skipped.
  */
 #ifndef OSK_PACKAGES_FORMAT_H
 #define OSK_PACKAGES_FORMAT_H
 
 #include <osk/records.h>
+
+typedef struct OskClipProp {
+    u32 clip_hi;            /* high 32 bits of the clip's path key */
+    u32 mesh_lo, mesh_hi;   /* osk_path_key of the static .nif */
+    u32 bone;               /* osk_anim_name_hash of the node ("AnimObjectR", "NPC R Hand [RHnd]" ...) */
+    f32 from, until;        /* seconds into the clip; < 0 = before its end; until 0 = to its end */
+} OskClipProp;              /* 24 B */
 
 /* Procedure class: the dominant procedure of the package's tree (Sleep > Eat > Sit > Sandbox > UseIdleMarker >
  * Patrol > Wander > Follow/Escort > Travel > Wait). The runtime approximates each (see engine/actor). */

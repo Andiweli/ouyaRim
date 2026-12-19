@@ -8,6 +8,7 @@
 //       --allow-drop is given (records_guard.h, T-P2).
 //   osk-records dump [--pak records.osk] --form 0x00012EB7 | --edid IronSword | --table WEAP [--limit N | --key 0x..] | --gmst fJumpHeightMin
 //                    | --stats
+#include "bsa.h"
 #include "plugin_list.h"
 #include "esm_reader.h"
 #include "records_convert.h"
@@ -465,6 +466,9 @@ int main(int argc, char **argv) {
         }
         closedir(dir);
     }
+    oska::BsaSet bsas;  // the behaviour graphs and AnimObjects
+    if (!bsas.open_data_dir(data_dir, {"Animations", "Meshes"}, &err)) std::fprintf(stderr, "warning: %s (no AnimObjects)\n", err.c_str());
+    else opt.read_file = [&](const std::string &p, std::vector<u8> &b) { return bsas.extract(p, b); };
     rec::Result res;
     if (!rec::convert_records(lo, &st, opt, res, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     // Atomic write (other agents/tools read records.osk concurrently): temp file + rename. Entries of the existing

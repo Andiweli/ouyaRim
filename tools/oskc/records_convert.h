@@ -11,6 +11,7 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -22,6 +23,7 @@ namespace rec {
 struct Options {
     bool book_text = true;               // store BOOK DESC texts in 'STRL'
     std::vector<std::string> archive_files;  // normalised BSA listing (optional) to validate model/face/skeleton paths
+    std::function<bool(const std::string &, std::vector<u8> &)> read_file;  // a file of the archives ('AOBJ'; none: no such table)
 };
 
 struct Result {

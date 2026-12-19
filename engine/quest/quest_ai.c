@@ -3675,6 +3675,7 @@ static const struct { u32 furn; const char *clip; } kFloorIdle[] = {
     {0x000D873Eu, "mt_wounded_03"}, {0x000E8E4Eu, "idlekneelidle"}, {0x000F11F1u, "idleblessingkneel_loop"},
     {0x000F9AA1u, "idleblessingkneel_loop"}, {0x000C4EFDu, "idlesit_crosslegged"}, {0x00108D3Cu, "idlesit_crosslegged"},
     {0x000C482Eu, "idlelaydown"}, {0x000E605Cu, "idlelaydown"},
+    {0x0010ACAAu, "idlewriteledgeridle"}, /* HadvarWriteLedger: the list at Helgen's block, book and quill in hand */
 };
 u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref) {
     const u32 base = furn_ref ? osk_q_ref_base(qs, furn_ref) : 0;

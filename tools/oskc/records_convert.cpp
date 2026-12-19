@@ -1,5 +1,6 @@
 // Gameplay record tables. See records_convert.h and shared/include/osk/records.h.
 #include "records_convert.h"
+#include "anim_props.h"
 #include "package_records.h"
 #include "quest_records.h"
 #include "dialogue_records.h"
@@ -1192,11 +1193,13 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     });
 
     Table<OskRecAnio> anio(fourcc("ANIO"));
+    std::map<std::string, std::string> anio_models;  // editor id -> NIF
     each("ANIO", [&](const Record &r, const RecordData &d, const std::string &edid) {
         OskRecAnio x{};
         model_of(d, x.model, x.model_key);
         x.unload_event = c.strp.add(d.zstring(tag("BNAM")));
         anio.add(r.form_id, x);
+        anio_models[edid] = d.zstring(tag("MODL"));
         note(r, edid);
     });
 
@@ -1500,6 +1503,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     actors::convert_actors(lo, st, opt.archive_files, out.actors);
     // F4: AI packages, schedules, door links, weapon attachments (tools/oskc/package_records.cpp)
     packages::convert_packages(lo, out.actors, out.actors.static_meshes_needed);
+    props::convert_props(opt.archive_files, opt.read_file, anio_models, out.actors);
     for (auto &p : out.actors.payloads) { out.actors.payload_keys.insert(p.key); out.counts[p.name.substr(8)] = (int)p.bytes.size(); out.payloads.push_back(std::move(p)); }
     out.actors.payloads.clear();
     rep += out.actors.report;
