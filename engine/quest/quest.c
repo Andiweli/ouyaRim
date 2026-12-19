@@ -740,6 +740,8 @@ u32 osk_q_reftype_count(OskQuestSys *qs, u32 loc, u32 ref_type, int dead) {
     return n;
 }
 
+static void undo_set(u8 *bits, u32 i) { if (i < OSK_Q_UNDO_BITS) bits[i >> 3] |= (u8)(1u << (i & 7)); }
+static int undo_get(const u8 *bits, u32 i) { return i < OSK_Q_UNDO_BITS && (bits[i >> 3] >> (i & 7)) & 1; }
 /* Fills the quest's aliases in order (pass 0: everything but created refs, pass 1: created refs), resuming at
  * j->pass / j->alias. Returns 1 when done, 0 when the deadline (0 = none) passed. qs->cur_event / fill_gen are the
  * caller's (the job's). */
@@ -748,6 +750,8 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
     const OskRecQust *q = &qs->qrows[qi];
     u32 quest = qs->qkeys[qi];
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    /* (an alias others are forced into may still get its reference from one further down) */
+    const int early = !qs->cfg.lenient_alias_fill && quest != 0x0003372Bu && !(qs->t.qafi && osk_rec_find(qs->t.qafi, quest));
     for (; j->pass < 2; j->pass++, j->alias = 0) {
         for (; j->alias < q->aliases.count; j->alias++) {
             const u32 i = j->alias;
@@ -783,7 +787,7 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                         f = osk_q_place(qs, a[i].create_obj, at_ref ? at_ref : OSK_PLAYER_REF);
                         /* T-QUEST4: ALCA flag 0x8000 "In": created in the alias's inventory (C00's gear, the bard
                          * instruments, Favor quest items), not next to it */
-                        if (f && at_ref && (a[i].create_at >> 16) & 0x8000u) osk_q_item_add(qs, at_ref, f, 1);
+                        /* (start_finish puts it in: a start that fails gives nobody anything) */
                     }
                     break;
                 case OSK_QFILL_CONDITIONS: case OSK_QFILL_FROM_EVENT:
@@ -799,12 +803,15 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                 force_into(qs, quest, a[i].id, f, 0);
                 if (a[i].kind == OSK_QALIAS_REF && (a[i].flags & OSK_QALIAS_F_INITIALLY_DISABLED)) {
                     RefState *r = osk_q_ref(qs, f, 1);
-                    if (r) {
+                    if (r && (r->flags & (RS_DISABLED_SET | RS_DISABLED)) != (RS_DISABLED_SET | RS_DISABLED)) {
+                        undo_set(j->undo.disabled, i);
+                        if (r->flags & RS_DISABLED_SET) undo_set(j->undo.was_set, i);
                         r->flags |= RS_DISABLED_SET | RS_DISABLED;
                         osk_q_bump_enable_gen(qs);
                     }
                 }
-            }
+            } else if (early && (a[i].fill == OSK_QFILL_CONDITIONS || a[i].fill == OSK_QFILL_FROM_EVENT) && !(a[i].flags & OSK_QALIAS_F_OPTIONAL))
+                return 1; /* required and nobody fits: the rest need not be looked for */
         }
     }
     return 1;
@@ -855,16 +862,24 @@ static void stop_clear_step(OskQuestSys *qs, f32 dt) {
  * reset, the aliases filled again and its scripts begin with their initial variables (the Companions' radiant jobs,
  * bounties and world encounters run many times and never reset themselves: IsAccepted would stay true, the new target
  * would be the old one, and stages done once could never be set again). */
-static void restart_reset(OskQuestSys *qs, u32 qi) {
+static void restart_reset(OskQuestSys *qs, u32 qi, QStartUndo *un) {
     const OskRecQust *q = &qs->qrows[qi];
+    un->restarted = 1;
+    un->stage = qs->qstate[qi].stage;
+    memcpy(un->objectives, &qs->obj_state[q->objectives.first], q->objectives.count < sizeof un->objectives ? q->objectives.count : sizeof un->objectives);
     for (u32 i = 0; i < q->stages.count; i++) {
         u32 b = q->stages.first + i;
+        if ((qs->stage_done[b >> 3] >> (b & 7)) & 1) undo_set(un->stages, i);
         qs->stage_done[b >> 3] &= (u8)~(1u << (b & 7));
     }
     memset(&qs->obj_state[q->objectives.first], 0, q->objectives.count);
     qs->journal_gen++;
     qs->qstate[qi].stage = 0;
     qs->qstate[qi].flags &= (u16)~(QS_COMPLETED | QS_FAILED);
+}
+/* ... and its scripts, once the start is certain: their variables could not be put back */
+static void restart_scripts(OskQuestSys *qs, u32 qi) {
+    const OskRecQust *q = &qs->qrows[qi];
     if (qs->bind && (qs->qstate[qi].flags & QS_ATTACHED)) {
         const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
         osk_script_reinit_object(qs->vm, qs->qkeys[qi], 0);
@@ -877,12 +892,14 @@ static void restart_reset(OskQuestSys *qs, u32 qi) {
 static void start_begin(OskQuestSys *qs, int qi, QStartJob *j, const OskStoryEvent *ev) {
     const u16 prev = qs->qstate[qi].flags;
     if (qs->qstate[qi].flags & QS_CLEARING) clear_fills(qs, (u32)qi); /* T-QUEST8: the last run's fills */
-    if (qs->qstate[qi].flags & QS_STARTED) restart_reset(qs, (u32)qi);
+    memset(j, 0, sizeof *j);
+    const OskRecQust *q = &qs->qrows[qi];
+    for (u32 i = 0; i < q->aliases.count; i++) if (qs->alias_fill[q->aliases.first + i]) undo_set(j->undo.kept, i);
+    if (qs->qstate[qi].flags & QS_STARTED) restart_reset(qs, (u32)qi, &j->undo);
     qs->qstate[qi].start_aborted = 0;
     qs->qstate[qi].flags |= QS_RUNNING | QS_STARTED | QS_TOUCHED;
     qs->journal_gen++;
     qs->st.quests_started++;
-    memset(j, 0, sizeof *j);
     j->qi = qi;
     j->gen = ++qs->fill_gen_next; /* new candidate cache (osk_q2_fill_alias) */
     j->prev_flags = (u16)(prev & ~(u16)(QS_CLEARING | QS_STARTING));
@@ -901,19 +918,30 @@ static u32 required_alias_missing(const OskQuestSys *qs, int qi) {
     return 0;
 }
 
-/* Undoes start_begin + the fills of a start whose required alias stayed empty. */
-static void start_abort(OskQuestSys *qs, int qi, u16 prev_flags, u32 missing) {
+/* Undoes start_begin + the fills of a start whose required alias stayed empty: the quest is as it was before. */
+static void start_abort(OskQuestSys *qs, const QStartJob *j, u32 missing) {
+    const int qi = j->qi;
+    const QStartUndo *un = &j->undo;
     const OskRecQust *q = &qs->qrows[qi];
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
-    for (u32 i = 0; i < q->aliases.count; i++) { /* refs the start created go again */
-        u32 f = qs->alias_fill[q->aliases.first + i];
-        if (!f || a[i].fill != OSK_QFILL_CREATED || f < OSK_DYN_REF_BASE) continue;
-        RefState *r = osk_q_ref(qs, f, 0);
-        if (r) r->flags |= RS_DELETED | RS_DISABLED_SET | RS_DISABLED;
+    for (u32 i = 0; i < q->aliases.count; i++) {
+        u32 *fill = &qs->alias_fill[q->aliases.first + i];
+        if (!*fill || undo_get(un->kept, i)) continue;
+        RefState *r = osk_q_ref(qs, *fill, 0);
+        if (r && a[i].fill == OSK_QFILL_CREATED && *fill >= OSK_DYN_REF_BASE) r->flags |= RS_DELETED | RS_DISABLED_SET | RS_DISABLED; /* what the start created goes again */
+        else if (r && undo_get(un->disabled, i)) r->flags &= ~(RS_DISABLED | (undo_get(un->was_set, i) ? 0u : (u32)RS_DISABLED_SET));
+        *fill = 0;
+        qs->st.aliases_filled--;
     }
-    clear_fills(qs, (u32)qi);
+    qs->alias_gen++;
+    if (un->restarted) {
+        for (u32 i = 0; i < q->stages.count; i++)
+            if (undo_get(un->stages, i)) { const u32 b = q->stages.first + i; qs->stage_done[b >> 3] |= (u8)(1u << (b & 7)); }
+        memcpy(&qs->obj_state[q->objectives.first], un->objectives, q->objectives.count < sizeof un->objectives ? q->objectives.count : sizeof un->objectives);
+        qs->qstate[qi].stage = un->stage;
+    }
     osk_q_bump_enable_gen(qs);
-    qs->qstate[qi].flags = prev_flags;
+    qs->qstate[qi].flags = j->prev_flags;
     qs->qstate[qi].start_aborted = 1;
     qs->journal_gen++;
     qs->st.quests_started--;
@@ -925,10 +953,20 @@ static void start_abort(OskQuestSys *qs, int qi, u16 prev_flags, u32 missing) {
 
 /* Aliases are filled: scripts attach, OnInit, the story manager's OnStory* event (ev: the event that started it),
  * start-with-quest scenes, the startup stage. */
-static void start_finish(OskQuestSys *qs, int qi, const OskStoryEvent *ev) {
+static void start_finish(OskQuestSys *qs, const QStartJob *j, const OskStoryEvent *ev) {
+    const int qi = j->qi;
     QState *s = &qs->qstate[qi];
     u32 quest = qs->qkeys[qi];
     const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestAlias *al = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    if (j->undo.restarted) restart_scripts(qs, (u32)qi);
+    for (u32 i = 0; i < q->aliases.count; i++) { /* created "in" another alias: it gets them now */
+        const u32 f = qs->alias_fill[q->aliases.first + i];
+        if (al[i].fill != OSK_QFILL_CREATED || f < OSK_DYN_REF_BASE || !((al[i].create_at >> 16) & 0x8000u) || undo_get(j->undo.kept, i)) continue;
+        const s16 at = (s16)(al[i].create_at & 0xFFFF);
+        const u32 at_ref = at >= 0 ? osk_quest_alias_ref(qs, quest, (u32)at) : 0;
+        if (at_ref) osk_q_item_add(qs, at_ref, f, 1);
+    }
     s->flags &= (u16)~QS_STARTING;
     if (qs->bind && !(s->flags & QS_ATTACHED)) {
         osk_script_attach_bound(qs->vm, qs->bind, quest);
@@ -980,8 +1018,8 @@ static void job_done(OskQuestSys *qs, u32 k, int finish) {
     int ok = 0;
     if (finish) {
         u32 miss = required_alias_missing(qs, j.qi);
-        if (miss) start_abort(qs, j.qi, j.prev_flags, miss);
-        else { start_finish(qs, j.qi, j.has_ev ? &j.ev : NULL); ok = 1; }
+        if (miss) start_abort(qs, &j, miss);
+        else { start_finish(qs, &j, j.has_ev ? &j.ev : NULL); ok = 1; }
     }
     for (u32 w = 0; w < qs->nstart_waiters; w++) {
         if (qs->start_waiters[w].quest) {
@@ -989,6 +1027,14 @@ static void job_done(OskQuestSys *qs, u32 k, int finish) {
         } else if (ok && (s32)(j.seq - qs->start_waiters[w].seq) <= 0) {
             qs->start_waiters[w].ok = 1;
         }
+    }
+    if (j.has_walk) { /* the story event goes on: its other quests, or the next one when this start failed */
+        const u32 was = j.walk.started, seq = qs->walk_seq;
+        qs->walk_seq = j.walk.seq = j.seq;
+        osk_q_story_resume(qs, &j.walk, qs->qkeys[j.qi], ok);
+        qs->walk_seq = seq;
+        for (u32 w = 0; w < qs->nstart_waiters && j.walk.started > was; w++)
+            if (!qs->start_waiters[w].quest && (s32)(j.seq - qs->start_waiters[w].seq) <= 0) qs->start_waiters[w].ok = 1;
     }
     start_waiters_check(qs);
 }
@@ -1019,10 +1065,10 @@ int osk_quest_start(OskQuestSys *qs, u32 quest) {
     qs->fill_gen = saved_gen;
     u32 miss = required_alias_missing(qs, qi);
     if (miss) {
-        start_abort(qs, qi, j.prev_flags, miss);
+        start_abort(qs, &j, miss);
         return 0;
     }
-    start_finish(qs, qi, qs->cur_event);
+    start_finish(qs, &j, qs->cur_event);
     return 1;
 }
 
@@ -1041,12 +1087,22 @@ int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev) {
     if ((q->flags & OSK_QUST_F_RUN_ONCE) && (s->flags & QS_STARTED)) return 0;
     QStartJob *j = &qs->start_jobs[qs->nstart_jobs++];
     start_begin(qs, qi, j, ev);
-    j->seq = ++qs->start_seq;
+    j->seq = qs->walk_seq ? qs->walk_seq : ++qs->start_seq;
     s->flags |= QS_STARTING;
     /* as much as the update period's budget allows right away: cheap starts finish inside the event, as before */
     osk_q_start_jobs_run(qs);
-    if (s->flags & QS_STARTING) { qs->q2.starts_deferred++; return 1; }
+    if (s->flags & QS_STARTING) { qs->q2.starts_deferred++; return 2; }
     return !s->start_aborted && osk_quest_is_running(qs, quest);
+}
+void osk_q_start_walk(OskQuestSys *qs, u32 quest, SmWalk *w) {
+    for (u32 k = 0; k < qs->nstart_jobs; k++) {
+        QStartJob *j = &qs->start_jobs[k];
+        if (qs->qkeys[j->qi] != quest) continue;
+        if (!w->seq) w->seq = j->seq;
+        j->walk = *w;
+        j->has_walk = 1;
+        return;
+    }
 }
 
 static int start_wait_add(OskQuestSys *qs, u32 stack, u32 seq, u32 quest, int initial_ok) {
@@ -1958,6 +2014,11 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     qs->once_at = 0;
     qs->nstop_clear = 0;
     qs->nscene_stop = 0;
+    qs->walk_seq = 0;
+    memset(qs->emotion, 0, sizeof qs->emotion);
+    memset(qs->paths, 0, sizeof qs->paths); /* their threads make the call again (osk_script_load) */
+    qs->shader_next = 0.f;
+    qs->save_request = 0;
     qs->nstart_jobs = qs->nstart_waiters = 0; /* T-QSPIKE: starts in flight belong to the replaced session */
     osk_q_ai_reset(qs); /* T-QUEST: packages are re-evaluated after a load (not saved) */
     qs->cur_event = NULL;

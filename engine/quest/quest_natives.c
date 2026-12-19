@@ -157,7 +157,13 @@ static int q_stop(OskScriptCall *c, void *u) {
 }
 static int q_is_running(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_running(QS(u), self_form(c))); }
 static int q_is_stopped(OskScriptCall *c, void *u) { return ret_b(c, !osk_quest_is_running(QS(u), self_form(c))); }
-static int q_false(OskScriptCall *c, void *u) { (void)u; return ret_b(c, 0); }
+/* its aliases are still being filled (a start spread over frames); it stopped and its last fragments still have the aliases */
+static int q_phase(OskScriptCall *c, OskQuestSys *qs, u32 flag) {
+    const int qi = osk_q_index(qs, self_form(c));
+    return ret_b(c, qi >= 0 && (qs->qstate[qi].flags & flag));
+}
+static int q_is_starting(OskScriptCall *c, void *u) { return q_phase(c, QS(u), QS_STARTING); }
+static int q_is_stopping(OskScriptCall *c, void *u) { return q_phase(c, QS(u), QS_CLEARING); }
 static int q_is_completed(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_completed(QS(u), self_form(c))); }
 static int q_is_active(OskScriptCall *c, void *u) {
     int qi = osk_q_index(QS(u), self_form(c));
@@ -360,26 +366,12 @@ int osk_q_form_has_keyword(OskQuestSys *qs, u32 f, u32 kw) {
         if (!np) np = (const OskRecNpc *)osk_rec_find(qs->t.npc, f);
         if (np && osk_q_npc_has_keyword(qs, np, kw)) return 1;
     }
-    return 0;
+    const u32 base = osk_q_fdir(qs, f) ? f : osk_q_ref_base(qs, f);
+    return osk_q_item_has_keyword(qs, base, kw) > 0; /* weapons, armour, potions, books ... */
 }
 static int f_has_keyword(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    u32 f = sref(qs, c), kw = aform(c, 0);
-    if (!kw) return ret_b(c, 0);
-    const u32 *k = NULL;
-    u32 n = 0;
-    if (!form_keywords(qs, f, &k, &n)) {
-        u32 base = osk_q_ref_base(qs, f);
-        if (base) form_keywords(qs, base, &k, &n);
-    }
-    for (u32 i = 0; i < n; i++) if (k[i] == kw) return ret_b(c, 1);
-    if (qs->t.rakw && osk_q_race_has_keyword(qs, f, kw)) return ret_b(c, 1); /* T-QUEST8: Race.HasKeyword */
-    if (qs->t.npc) { /* ... and the race's keywords of an actor */
-        const OskRecNpc *np = (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f));
-        if (!np) np = (const OskRecNpc *)osk_rec_find(qs->t.npc, f);
-        if (np && osk_q_npc_has_keyword(qs, np, kw)) return ret_b(c, 1);
-    }
-    return ret_b(c, 0);
+    return ret_b(c, osk_q_form_has_keyword(qs, sref(qs, c), aform(c, 0)));
 }
 
 /* ---------------------------------------------------------------- ObjectReference */
@@ -885,26 +877,8 @@ s32 osk_q_actor_level(OskQuestSys *qs, u32 a) {
     }
     return l;
 }
-/* T-QUEST8: bribes, threats (FavorDialogueScript, every "(Bribe)" / "(Intimidate)" line). The game's price comes from settings
- * we do not read: 50 gold and 10 a level of the actor. */
-s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor) {
-    const s32 l = osk_q_actor_level((OskQuestSys *)qs, actor);
-    return 50 + 10 * (l > 50 ? 50 : l);
-}
 static int a_bribe_amount(OskScriptCall *c, void *u) { return ret_i(c, osk_q_bribe_amount(QS(u), sref(QS(u), c))); }
-static int a_speech_set(OskScriptCall *c, void *u, u32 bit) {
-    u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 1, 1);
-    if (v) *v = ab(c, 0, 1) ? *v | bit : *v & ~bit;
-    return done(c);
-}
-static int a_speech_is(OskScriptCall *c, void *u, u32 bit) {
-    const u32 *v = osk_q_kv(QS(u), KV_SPEECH, sref(QS(u), c), 1, 0);
-    return ret_b(c, v && (*v & bit));
-}
-static int a_set_bribed(OskScriptCall *c, void *u) { return a_speech_set(c, u, 1); }
-static int a_is_bribed(OskScriptCall *c, void *u) { return a_speech_is(c, u, 1); }
-static int a_set_intimidated(OskScriptCall *c, void *u) { return a_speech_set(c, u, 2); }
-static int a_is_intimidated(OskScriptCall *c, void *u) { return a_speech_is(c, u, 2); }
+
 /* T-QUEST8: perks by script (no perk tree yet: what AddPerk gave) */
 int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk) {
     const u32 *v = actor && perk ? osk_q_kv(qs, KV_PERK, actor, perk, 0) : NULL;
@@ -916,12 +890,13 @@ int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk) {
 }
 int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give) {
     u32 *v = qs && perk && give ? osk_q_kv(qs, KV_PERK, OSK_PLAYER_REF, perk, 1) : NULL;
-    if (v) *v = 1;
+    if (v) *v = 1, osk_q_perk_quests(qs, perk);
     return qs && osk_q_has_perk(qs, OSK_PLAYER_REF, perk);
 }
 static int a_perk(OskScriptCall *c, void *u, u32 on) {
     u32 *v = aform(c, 0) ? osk_q_kv(QS(u), KV_PERK, sref(QS(u), c), aform(c, 0), 1) : NULL;
     if (v) *v = on;
+    if (v && on && sref(QS(u), c) == OSK_PLAYER_REF) osk_q_perk_quests(QS(u), aform(c, 0));
     return done(c);
 }
 static int a_add_perk(OskScriptCall *c, void *u) { return a_perk(c, u, 1); }
@@ -1085,15 +1060,6 @@ static int a_mod_faction_rank(OskScriptCall *c, void *u) {
     s32 r = faction_rank(QS(u), sref(QS(u), c), aform(c, 0));
     if (r >= 0) faction_set(QS(u), sref(QS(u), c), aform(c, 0), r + ai(c, 1, 0));
     return done(c);
-}
-static int a_set_rel(OskScriptCall *c, void *u) {
-    u32 *v = osk_q_kv(QS(u), KV_REL, sref(QS(u), c), aref(QS(u), c, 0), 1);
-    if (v) *v = (u32)(ai(c, 1, 0) + 1000);
-    return done(c);
-}
-static int a_get_rel(OskScriptCall *c, void *u) {
-    u32 *v = osk_q_kv(QS(u), KV_REL, sref(QS(u), c), aref(QS(u), c, 0), 0);
-    return ret_i(c, v ? (s32)*v - 1000 : 0);
 }
 static int a_restrained(OskScriptCall *c, void *u) {
     osk_q_set_restrained(QS(u), sref(QS(u), c), ab(c, 0, 1));
@@ -1347,6 +1313,7 @@ static u32 story_from_call(OskScriptCall *c, OskQuestSys *qs) {
     ev.ref2 = aref(qs, c, 2);
     ev.value1 = ai(c, 3, 0);
     ev.value2 = ai(c, 4, 0);
+    if (ev.keyword == 0x47AE2u) osk_q_service(qs, OSK_QSVC_BRAWL, ev.ref1, (s32)ev.ref2); /* FavorBrawlEvent: FavorDialogueScript.Brawl */
     u32 n = osk_quest_story_event(qs, &ev);
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE story event keyword %08x loc %08x ref %08x: %u quests", (unsigned)ev.keyword, (unsigned)ev.loc1, (unsigned)ev.ref1, (unsigned)n);
     if (n) { /* T-QUEST3: who sent it (radiant controllers start quests at new game: worth seeing in logs) */
@@ -1415,7 +1382,8 @@ static int p_message_show(OskScriptCall *c, void *u) {
         f32 a[9];
         u32 n = 0;
         for (; n < 9 && n < c->argc; n++) a[n] = af(c, n, 0);
-        if (HOOK(qs, message_show)(qs->cfg.hooks.user, self_form(c), a, n, c->stack)) return OSK_SCRIPT_LATENT;
+        if (HOOK(qs, message_show)(qs->cfg.hooks.user, self_form(c), a, n, c->stack)) /* a save while it is open: shown again */
+            return osk_script_call_latent(c, OSK_QL_MESSAGE, self_form(c), 0, 0.f, OSK_SCRIPT_LATENT_RERUN);
     }
     return ret_i(c, 0); /* first button */
 }
@@ -1424,6 +1392,7 @@ void osk_quest_sound_done(OskQuestSys *qs, u32 stack) { osk_script_resume(qs->vm
 static int p_sound_play_wait(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_SOUND, c);
+    c->ret = osk_script_bool(1); /* what a thread saved while it waits gets after the load: the sound is over */
     if (qs->cfg.hooks.sound_wait && qs->cfg.hooks.sound_wait(qs->cfg.hooks.user, self_form(c), aref(qs, c, 0), c->stack))
         return OSK_SCRIPT_LATENT;
     if (HOOK(qs, sound)) HOOK(qs, sound)(qs->cfg.hooks.user, self_form(c), aref(qs, c, 0));
@@ -1480,6 +1449,10 @@ static int r_push_actor_away(OskScriptCall *c, void *u) {
 u32 osk_quest_actor_outfit(const OskQuestSys *qs, u32 actor, int sleep_outfit) {
     if (!qs || !actor) return 0;
     const u32 *v = osk_q_kv((OskQuestSys *)qs, KV_OUTFIT, actor, sleep_outfit ? 1u : 0u, 0);
+    if (!v && actor != OSK_PLAYER_REF) { /* ActorBase.SetOutfit: every actor of that base */
+        const u32 b = osk_q_ref_base(qs, actor);
+        v = b ? osk_q_kv((OskQuestSys *)qs, KV_OUTFIT, b, sleep_outfit ? 1u : 0u, 0) : NULL;
+    }
     return v ? *v : 0;
 }
 static int a_set_outfit(OskScriptCall *c, void *u) {
@@ -1540,7 +1513,7 @@ static int p_visual(OskScriptCall *c, void *u, f32 seconds) {
 }
 static int p_visual_play(OskScriptCall *c, void *u) { return p_visual(c, u, af(c, 1, -1.f)); }
 static int p_visual_stop(OskScriptCall *c, void *u) { return p_visual(c, u, 0.f); }
-static int p_ui(OskScriptCall *c, void *u) { present_log(QS(u), PK_UI, c); fid_native(c, "native.stub"); return done(c); }
+
 static int p_show(OskScriptCall *c, void *u, int what, f32 value) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_UI, c);
@@ -1554,8 +1527,8 @@ static int p_title(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_TI
 static int p_cart_hud(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_CART, ab(c, 0, 1) ? 1.f : 0.f); }
 static int p_sit_turn(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_SIT_TURN, af(c, 0, 0.f)); }
 static int p_fp_geometry(OskScriptCall *c, void *u) { return p_show(c, u, OSK_QSHOW_FP_GEOMETRY, ab(c, 0, 1) ? 1.f : 0.f); }
-static int p_fx(OskScriptCall *c, void *u) { present_log(QS(u), PK_FX, c); fid_native(c, "native.stub"); return done(c); }
-static int p_anim_bool(OskScriptCall *c, void *u) { present_log(QS(u), PK_ANIM, c); fid_native(c, "native.stub"); return ret_b(c, 1); }
+
+
 
 /* ---------------------------------------------------------------- T-QUEST5: words of power, spells, shouts */
 /* Game.TeachWord / UnlockWord / IsWordUnlocked: per-WOOP bits in the value store (saved). The game reads them to
@@ -1569,8 +1542,13 @@ void osk_quest_set_word_state(OskQuestSys *qs, u32 word, u32 bits) {
     if (v) *v |= bits;
 }
 static int g_inc_stat(OskScriptCall *c, void *u) {
-    (void)u;
-    osk_stat_add(av_name_arg(c), ai(c, 1, 1));
+    OskQuestSys *qs = QS(u);
+    const char *name = av_name_arg(c);
+    osk_stat_add(name, ai(c, 1, 1));
+    if (qs->cb.service && qs->talking) { /* FavorDialogueScript.Persuade, PerkInvestorQuestScript.GoldTransfer */
+        if (!strcmp(name, "Persuasions")) osk_q_service(qs, OSK_QSVC_PERSUADED, qs->talking, 0);
+        else if (!strcmp(name, "Stores Invested In")) osk_q_service(qs, OSK_QSVC_INVEST, qs->talking, (s32)osk_quest_global(qs, 0xF7CB2u)); /* InvestAmount */
+    }
     return done(c);
 }
 static int g_query_stat(OskScriptCall *c, void *u) { (void)u; return ret_i(c, osk_stat_get(av_name_arg(c))); }
@@ -1622,9 +1600,6 @@ static int a_remove_spell(OskScriptCall *c, void *u) {
     return ret_b(c, had);
 }
 static int a_has_spell(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_has_spell(QS(u), sref(QS(u), c), aform(c, 0))); }
-/* T-QUEST6: active effects = effects applied in the last 10 s (osk_quest_has_magic_effect) */
-static int a_has_mgef(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_has_magic_effect(QS(u), sref(QS(u), c), aform(c, 0), 0)); }
-static int a_has_mgef_kw(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_has_magic_effect(QS(u), sref(QS(u), c), 0, aform(c, 0))); }
 static int a_equip_shout(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     osk_quest_object_equipped(qs, sref(qs, c), aform(c, 0), 0, 1);
@@ -1632,12 +1607,6 @@ static int a_equip_shout(OskScriptCall *c, void *u) {
 }
 static int a_equipped_shout(OskScriptCall *c, void *u) { return ret_o(c, osk_quest_equipped_shout(QS(u), sref(QS(u), c))); }
 /* IsEquipped: the voice slot, the game's inventory (T-QUEST8), else what scripts equipped */
-static int a_equipped_type(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
-    int t = qs->itf.equipped_type ? qs->itf.equipped_type(qs->itf.user, sref(qs, c), ai(c, 0, 1)) : -1;
-    if (t < 0) { osk_fid_note("fallback", "Actor.GetEquippedItemType npc (fists)"); t = 0; }
-    return ret_i(c, t);
-}
 static int a_is_equipped(OskScriptCall *c, void *u) {
     u32 f = aform(c, 0);
     return ret_b(c, osk_q_is_equipped(QS(u), sref(QS(u), c), f));
@@ -1742,7 +1711,7 @@ static const NativeDef kNatives[] = {
     {"Quest", "SetCurrentStageID", q_set_stage}, {"Quest", "GetCurrentStageID", q_get_stage},
     {"Quest", "IsStageDone", q_stage_done}, {"Quest", "GetStageDone", q_stage_done},
     {"Quest", "Start", q_start}, {"Quest", "Stop", q_stop}, {"Quest", "IsRunning", q_is_running},
-    {"Quest", "IsStopped", q_is_stopped}, {"Quest", "IsStarting", q_false}, {"Quest", "IsStopping", q_false},
+    {"Quest", "IsStopped", q_is_stopped}, {"Quest", "IsStarting", q_is_starting}, {"Quest", "IsStopping", q_is_stopping},
     {"Quest", "IsCompleted", q_is_completed}, {"Quest", "IsActive", q_is_active}, {"Quest", "SetActive", q_set_active},
     {"Quest", "CompleteQuest", q_complete}, {"Quest", "SetObjectiveDisplayed", q_obj_displayed},
     {"Quest", "SetObjectiveCompleted", q_obj_completed}, {"Quest", "SetObjectiveFailed", q_obj_failed},
@@ -1754,15 +1723,13 @@ static const NativeDef kNatives[] = {
     /* T-QUEST5 */
     {"Game", "IncrementStat", g_inc_stat}, {"Game", "QueryStat", g_query_stat},
     {"Game", "TeachWord", g_teach_word}, {"Game", "UnlockWord", g_unlock_word}, {"Game", "IsWordUnlocked", g_is_word_unlocked},
-    {"Actor", "GetBribeAmount", a_bribe_amount}, {"Actor", "SetBribed", a_set_bribed}, {"Actor", "IsBribed", a_is_bribed},
-    {"Actor", "SetIntimidated", a_set_intimidated}, {"Actor", "IsIntimidated", a_is_intimidated},
+    {"Actor", "GetBribeAmount", a_bribe_amount}, /* SetBribed, SetIntimidated and the rest of the parity set: quest_more.c */
     {"Actor", "AddPerk", a_add_perk}, {"Actor", "RemovePerk", a_remove_perk}, {"Actor", "HasPerk", a_has_perk},
     {"Actor", "AddSpell", a_add_spell}, {"Actor", "RemoveSpell", a_remove_spell}, {"Actor", "HasSpell", a_has_spell},
-    {"Actor", "HasMagicEffect", a_has_mgef}, {"Actor", "HasMagicEffectWithKeyword", a_has_mgef_kw},
     {"Actor", "AddShout", a_add_spell}, {"Actor", "RemoveShout", a_remove_spell}, {"Actor", "EquipShout", a_equip_shout},
-    {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Actor", "GetEquippedItemType", a_equipped_type}, {"Spell", "Cast", sp_cast},
+    {"Actor", "GetEquippedShout", a_equipped_shout}, {"Actor", "IsEquipped", a_is_equipped}, {"Spell", "Cast", sp_cast},
     {"Actor", "GetActorValuePercentage", a_av_percentage}, {"Actor", "GetFlyingState", a_flying_state},
-    {"Actor", "SetAllowFlying", p_fx}, {"Cell", "IsInterior", c_is_interior},
+    {"Cell", "IsInterior", c_is_interior},
     {"Cell", "IsAttached", c_is_attached}, {"ActorBase", "SetEssential", ab_set_essential},
     {"ActorBase", "SetProtected", ab_set_protected}, {"ActorBase", "SetInvulnerable", ab_set_invulnerable},
     {"ActorBase", "GetRace", ab_race}, {"Actor", "GetRace", a_race}, {"Actor", "IsEssential", a_is_essential},
@@ -1809,6 +1776,8 @@ static const NativeDef kNatives[] = {
     {"ObjectReference", "AddInventoryEventFilter", inv_filter_add}, {"ObjectReference", "RemoveInventoryEventFilter", inv_filter_remove},
     {"ObjectReference", "RemoveAllInventoryEventFilters", inv_filter_clear}, {"ReferenceAlias", "AddInventoryEventFilter", inv_filter_add},
     {"ReferenceAlias", "RemoveInventoryEventFilter", inv_filter_remove}, {"ReferenceAlias", "RemoveAllInventoryEventFilters", inv_filter_clear},
+    {"ActiveMagicEffect", "AddInventoryEventFilter", inv_filter_add}, {"ActiveMagicEffect", "RemoveInventoryEventFilter", inv_filter_remove},
+    {"ActiveMagicEffect", "RemoveAllInventoryEventFilters", inv_filter_clear},
     {"ObjectReference", "Activate", r_activate}, {"ObjectReference", "AddItem", r_add_item},
     {"ObjectReference", "RemoveItem", r_remove_item}, {"ObjectReference", "GetItemCount", r_item_count},
     {"ObjectReference", "RemoveAllItems", r_remove_all_items}, {"Actor", "EquipItem", a_equip_item},
@@ -1823,8 +1792,7 @@ static const NativeDef kNatives[] = {
     {"Actor", "GetLeveledActorBase", a_actor_base}, {"Actor", "IsInFaction", a_in_faction},
     {"Actor", "GetFactionRank", a_faction_rank}, {"Actor", "AddToFaction", a_add_faction},
     {"Actor", "RemoveFromFaction", a_remove_faction}, {"Actor", "SetFactionRank", a_set_faction_rank},
-    {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRelationshipRank", a_set_rel},
-    {"Actor", "GetRelationshipRank", a_get_rel}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost}, {"ObjectReference", "IgnoreFriendlyHits", a_ignore_friend},
+    {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost}, {"ObjectReference", "IgnoreFriendlyHits", a_ignore_friend},
     {"Actor", "GetCombatTarget", a_combat_target},
     {"Actor", "IsInCombat", a_in_combat}, {"Actor", "GetCombatState", a_combat_state}, {"Actor", "HasLOS", a_has_los},
     {"Actor", "StartCombat", a_start_combat}, {"Actor", "StopCombat", a_stop_combat},
@@ -1852,17 +1820,13 @@ static const NativeDef kNatives[] = {
     {"Weather", "ReleaseOverride", p_weather_release},
     {"Game", "ShakeCamera", p_shake}, {"Game", "ShakeController", p_shake},
     {"Game", "ShowTitleSequenceMenu", p_titles_show}, {"Game", "HideTitleSequenceMenu", p_titles_hide}, {"Game", "StartTitleSequence", p_title},
-    {"Game", "SetHudCartMode", p_cart_hud}, {"Game", "ShowFirstPersonGeometry", p_fp_geometry}, {"Game", "AddAchievement", p_ui},
-    {"Game", "RequestAutoSave", p_ui}, {"Game", "RequestSave", p_ui}, {"Game", "PrecacheCharGen", p_ui},
-    {"Game", "PrecacheCharGenClear", p_ui}, {"Game", "SetInChargen", p_ui},
-    {"EffectShader", "Play", p_fx}, {"EffectShader", "Stop", p_fx}, {"VisualEffect", "Play", p_visual_play},
+    {"Game", "SetHudCartMode", p_cart_hud}, {"Game", "ShowFirstPersonGeometry", p_fp_geometry},
+    {"VisualEffect", "Play", p_visual_play},
     {"VisualEffect", "Stop", p_visual_stop},
     {"Game", "SetSittingRotation", p_sit_turn}, {"Debug", "OpenUserLog", g_true},
-    {"ObjectReference", "SetDestroyed", p_fx}, {"ObjectReference", "SetMotionType", r_set_motion_type},
+    {"ObjectReference", "SetMotionType", r_set_motion_type},
     {"ObjectReference", "PushActorAway", r_push_actor_away}, {"Actor", "SetOutfit", a_set_outfit},
     {"ObjectReference", "GetEditorLocation", r_editor_location},
-    {"ObjectReference", "AddDependentAnimatedObjectReference", p_anim_bool},
-    {"ObjectReference", "RemoveDependentAnimatedObjectReference", p_anim_bool},
 };
 
 void osk_q_bind_natives(OskQuestSys *qs) {

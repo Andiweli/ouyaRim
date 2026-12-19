@@ -7,10 +7,16 @@
  * (quest flag 0x4, MNAM 0 = all). Node flag 0x1 "random": the quests are tried from a random one on. Quest flag 0x1
  * "do all before repeating": quests that already ran are skipped while some quest of the node has not run yet.
  * T-QUEST8: not before its hours until reset (SMHR) are over.
+ * A quest whose required alias cannot be filled is put back as it was and the walk goes on with the next quest, then the
+ * node's siblings (quest.c start_abort).
  * (Before, every eligible quest of the node started: one WE trigger started 44 world encounters in one update.) */
 #include "quest/quest_internal.h"
 
 #include "core/log.h"
+
+#include <osk/actor_values.h>
+
+#include <string.h>
 
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
 
@@ -59,77 +65,112 @@ static u32 sm_rand(OskQuestSys *qs, u32 n) {
     return n ? (qs->rng >> 8) % n : 0;
 }
 
-static int run_node(OskQuestSys *qs, const SmView *v, u32 node_row, const OskStoryEvent *ev, u32 *started, int depth) {
-    if (depth > 12) return 0;
-    /* the children in sibling order; a "Random" branch / event node (flag 0x1) tries them from a random one on */
-    s16 kids[256];
+/* Goes down into a branch / event node: its children in sibling order; a "Random" one (flag 0x1) from a random child on. */
+static void walk_push(OskQuestSys *qs, const SmView *v, SmWalk *w, u32 row) {
+    if (w->depth >= OSK_Q_SM_DEPTH) return;
     u32 nk = 0;
-    for (int ci = qs->sm_first[node_row]; ci >= 0 && nk < 256; ci = qs->sm_next[ci]) kids[nk++] = (s16)ci;
-    const u32 first_kid = (v->rows[node_row].type != OSK_SM_QUEST && (v->rows[node_row].flags & 0x1u) && nk > 1) ? sm_rand(qs, nk) : 0;
-    for (u32 kk = 0; kk < nk; kk++) {
-        const u32 row = (u32)kids[(first_kid + kk) % nk];
-        const OskRecSmnd *c = &v->rows[row];
-        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0, 0};
-        if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
-        if (c->type == OSK_SM_BRANCH) {
-            if (run_node(qs, v, row, ev, started, depth + 1)) return 1;
-            continue;
+    for (int c = qs->sm_first[row]; c >= 0 && nk < 1024; c = qs->sm_next[c]) nk++;
+    int cur = qs->sm_first[row];
+    if ((v->rows[row].flags & 0x1u) && nk > 1) for (u32 r = sm_rand(qs, nk); r; r--) cur = qs->sm_next[cur];
+    w->lv[w->depth].node = (s16)row;
+    w->lv[w->depth].cur = (s16)cur;
+    w->lv[w->depth++].left = (u16)nk;
+}
+static void quest_started(OskQuestSys *qs, SmWalk *w, u32 quest) {
+    w->n_here++;
+    w->started++;
+    qs->q2.story_quests_started++;
+    /* T-QUEST8: hours until reset: the same two people do not have the same talk over and over */
+    u32 *at = qs->t.smhr && osk_rec_find(qs->t.smhr, quest) ? osk_q_kv(qs, KV_SMSTART, quest, 0, 1) : NULL;
+    if (at) *at = (u32)(qs->game_days * 1440.) + 1;
+    OSK_LOGI("quest: story event %c%c%c%c started %s", (char)w->ev.type, (char)(w->ev.type >> 8),
+             (char)(w->ev.type >> 16), (char)(w->ev.type >> 24), osk_quest_edid(qs, quest));
+}
+/* The quests of the node w->qnode, from w->k on. 1 = a start needs more frames: the walk stops here. */
+static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
+    const OskRecSmnd *c = &v->rows[w->qnode];
+    const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
+    const u32 nq = c->quests.count, qf = c->flags >> 16;
+    const u32 limit = (qf & 0x4) ? (c->max_quests ? c->max_quests : nq) : 1;
+    const OskStoryEvent *ev = &w->ev;
+    while (w->k < nq && w->n_here < limit) {
+        const u32 quest = q[(w->first + w->k++) % nq];
+        if (osk_quest_is_running(qs, quest)) continue;
+        if (w->fresh && osk_q_quest_ran(qs, quest)) continue;
+        const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, quest) : NULL;
+        if (hours) {
+            const u32 now = (u32)(qs->game_days * 1440.) + 1, *was = osk_q_kv(qs, KV_SMSTART, quest, 0, 0);
+            if (was && *was && now >= *was && (f32)(now - *was) < *hours * 60.f) continue;
         }
-        if (c->type != OSK_SM_QUEST) continue;
-        const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
-        u32 n_here = 0, nq = c->quests.count, qf = c->flags >> 16;
-        u32 limit = (qf & 0x4) ? (c->max_quests ? c->max_quests : nq) : 1;
-        u32 first = 0;
-        if ((c->flags & 0x1) && nq > 1) first = sm_rand(qs, nq);
-        int fresh_only = 0; /* do all before repeating: some quest of the node has not run yet */
-        if (qf & 0x1)
-            for (u32 i = 0; i < nq && !fresh_only; i++) fresh_only = !osk_q_quest_ran(qs, q[i]);
-        for (u32 k = 0; k < nq; k++) {
-            u32 i = (first + k) % nq;
-            if (n_here >= limit) break;
-            if (osk_quest_is_running(qs, q[i])) continue;
-            if (fresh_only && osk_q_quest_ran(qs, q[i])) continue;
-            /* T-QUEST8: hours until reset: the same two people do not have the same talk over and over */
-            const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, q[i]) : NULL;
-            const u32 now = (u32)(qs->game_days * 1440.) + 1;
-            if (hours) {
-                const u32 *was = osk_q_kv(qs, KV_SMSTART, q[i], 0, 0);
-                if (was && *was && now >= *was && (f32)(now - *was) < *hours * 60.f) continue;
-            }
-            const OskRecQcnd *qc = osk_q2_qcnd(qs, q[i]);
-            OskCondCtx qctx = {q[i], ev->ref1, ev->ref2, ev, 0, 0};
-            if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
-            const int qi = osk_q_index(qs, q[i]);
-            if (qi >= 0 && !osk_q2_event_fits(qs, qi, ev)) continue;
-            /* T-QSPIKE: whether a quest starts does not depend on its alias fills (optional or not, as before), so the
-             * walk decides here and the fills may finish in later updates (OskQuestConfig.start_slice_us) */
-            if (osk_q_start_deferred(qs, q[i], ev)) {
-                n_here++;
-                u32 *at = hours ? osk_q_kv(qs, KV_SMSTART, q[i], 0, 1) : NULL;
-                if (at) *at = now;
-                (*started)++;
-                qs->q2.story_quests_started++;
-                OSK_LOGI("quest: story event %c%c%c%c started %s", (char)ev->type, (char)(ev->type >> 8),
-                         (char)(ev->type >> 16), (char)(ev->type >> 24), osk_quest_edid(qs, q[i]));
-            }
-        }
-        if (n_here && !((c->flags >> 16) & 0x2)) return 1;
+        const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+        OskCondCtx qctx = {.quest = quest, .subject = ev->ref1, .target = ev->ref2, .event = ev};
+        if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
+        const int qi = osk_q_index(qs, quest);
+        if (qi >= 0 && !osk_q2_event_fits(qs, qi, ev)) continue;
+        /* A quest whose required alias stays empty does not start, and the event goes to the next one. The fills may take
+         * more than this frame's share (OskQuestConfig.start_slice_us): then the walk goes on when they are decided. */
+        const int r = osk_q_start_deferred(qs, quest, ev);
+        if (r == 1) quest_started(qs, w, quest);
+        else if (r == 2) { osk_q_start_walk(qs, quest, w); return 1; }
     }
     return 0;
 }
-
-u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
+/* 1 = stopped at a start that needs more frames */
+static int walk_run(OskQuestSys *qs, SmWalk *w) {
     SmView v = view(qs);
     if (v.n > 32767u) v.n = 0; /* no index (osk_q_story_index) */
-    u32 started = 0;
-    qs->q2.story_events++;
-    for (u32 i = 0; i < v.n; i++) {
-        if (v.rows[i].type != OSK_SM_EVENT || v.rows[i].event != ev->type) continue;
-        OskCondCtx ctx = {0, ev->ref1, ev->ref2, ev, 0, 0};
-        if (!osk_quest_cond_eval(qs, v.rows[i].cond, &ctx)) continue;
-        run_node(qs, &v, i, ev, &started, 0);
+    for (;;) {
+        if (w->qnode >= 0) {
+            if (walk_quests(qs, &v, w)) return 1;
+            /* a node that started a quest takes the event, unless it shares it (quest flag 0x2) */
+            if (w->n_here && !((v.rows[w->qnode].flags >> 16) & 0x2)) w->depth = 0;
+            w->qnode = -1;
+            continue;
+        }
+        const OskCondCtx ctx = {.subject = w->ev.ref1, .target = w->ev.ref2, .event = &w->ev};
+        if (!w->depth) {
+            u32 i = (u32)(w->root + 1);
+            while (i < v.n && (v.rows[i].type != OSK_SM_EVENT || v.rows[i].event != w->ev.type || !osk_quest_cond_eval(qs, v.rows[i].cond, &ctx))) i++;
+            if (i >= v.n) return 0;
+            w->root = (s32)i;
+            walk_push(qs, &v, w, i);
+            continue;
+        }
+        const u32 l = w->depth - 1u;
+        if (!w->lv[l].left) { w->depth--; continue; }
+        const s16 row = w->lv[l].cur;
+        w->lv[l].left--;
+        w->lv[l].cur = qs->sm_next[row] >= 0 ? qs->sm_next[row] : qs->sm_first[w->lv[l].node];
+        const OskRecSmnd *c = &v.rows[row];
+        if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
+        if (c->type == OSK_SM_BRANCH) walk_push(qs, &v, w, (u32)row);
+        else if (c->type == OSK_SM_QUEST) {
+            const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1), nq = c->quests.count;
+            w->qnode = row;
+            w->k = w->n_here = 0;
+            w->first = (c->flags & 0x1) && nq > 1 ? (u16)sm_rand(qs, nq) : 0;
+            w->fresh = 0; /* do all before repeating: some quest of the node has not run yet */
+            for (u32 i = 0; ((c->flags >> 16) & 0x1) && i < nq && !w->fresh; i++) w->fresh = !osk_q_quest_ran(qs, q[i]);
+        }
     }
-    return started;
+}
+void osk_q_story_resume(OskQuestSys *qs, SmWalk *w, u32 quest, int started) {
+    if (started) quest_started(qs, w, quest);
+    walk_run(qs, w);
+}
+
+/* Returns the quests started; one whose aliases are still being filled counts (it runs; when it fails after all the event
+ * goes on to the next quest by itself). */
+u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev) {
+    if (!qs || !ev) return 0;
+    qs->q2.story_events++;
+    if (!qs->t.smnd) return 0;
+    SmWalk w;
+    memset(&w, 0, sizeof w);
+    w.ev = *ev;
+    w.root = w.qnode = -1;
+    const int more = walk_run(qs, &w);
+    return (u32)w.started + (u32)more;
 }
 
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc) {
@@ -151,7 +192,7 @@ u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc)
 
 /* ---- OnStory* events: a quest the story manager started hears the event that started it (after OnInit) ----
  * Argument layout per event type: r = R1, R = R2, l = L1, L = L2, k = the event's form (K1 / item / spell), v = V1,
- * V = V2 (Papyrus Quest event signatures). */
+ * V = V2, s = the name of the actor value V1 (Papyrus Quest event signatures). */
 static const struct { u32 type; const char *event, *args; } kStoryEvents[] = {
     {OSK_FOURCC('K', 'I', 'L', 'L'), "onstorykillactor", "rRlvV"},
     {OSK_FOURCC('C', 'L', 'O', 'C'), "onstorychangelocation", "rlL"},
@@ -179,6 +220,10 @@ static const struct { u32 type; const char *event, *args; } kStoryEvents[] = {
     {OSK_FOURCC('L', 'O', 'C', 'K'), "onstorypicklock", "rR"},
     {OSK_FOURCC('A', 'F', 'A', 'V'), "onstoryactivateactor", "lr"},
     {OSK_FOURCC('A', 'H', 'E', 'L'), "onstoryhello", "lrR"},
+    {OSK_FOURCC('I', 'N', 'F', 'C'), "onstoryinfection", "rk"},
+    {OSK_FOURCC('C', 'U', 'R', 'E'), "onstorycure", "k"},
+    {OSK_FOURCC('S', 'K', 'I', 'L'), "onstoryincreaseskill", "s"},
+    {OSK_FOURCC('A', 'D', 'C', 'R'), "onstorycrimegold", "rRkvV"},
 };
 
 void osk_q_story_script_event(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev) {
@@ -197,6 +242,7 @@ void osk_q_story_script_event(OskQuestSys *qs, u32 quest, const OskStoryEvent *e
             case 'L': a[n++] = osk_script_obj(ev->loc2, 0); break;
             case 'k': a[n++] = osk_script_obj(ev->keyword, 0); break;
             case 'v': a[n++] = osk_script_int(ev->value1); break;
+            case 's': a[n++] = osk_script_string(qs->vm, ev->value1 >= 0 && ev->value1 < OSK_AV_NAMED_COUNT ? osk_av_names[ev->value1] : ""); break;
             case 'V': a[n++] = osk_script_int(ev->value2); break;
             default: break;
             }
@@ -210,10 +256,16 @@ void osk_q_story_script_event(OskQuestSys *qs, u32 quest, const OskStoryEvent *e
 u32 osk_quest_story_send(OskQuestSys *qs, u32 type, u32 ref1, u32 ref2, u32 loc1, u32 loc2, u32 form, s32 v1, s32 v2) {
     if (!qs) return 0;
     OskStoryEvent ev = {type, ref1, ref2, loc1, loc2, form, v1, v2};
-    if (!ev.loc1 && (type == OSK_FOURCC('C', 'A', 'S', 'T') || type == OSK_FOURCC('C', 'R', 'F', 'T') ||
-                     type == OSK_FOURCC('A', 'S', 'S', 'U') || type == OSK_FOURCC('T', 'R', 'E', 'S') ||
-                     type == OSK_FOURCC('A', 'R', 'R', 'T') || type == OSK_FOURCC('D', 'E', 'A', 'D')))
-        ev.loc1 = qs->player_location;
+    /* what happens somewhere happens where the player is when the caller does not know better */
+    switch (type) {
+    case OSK_FOURCC('C', 'A', 'S', 'T'): case OSK_FOURCC('C', 'R', 'F', 'T'): case OSK_FOURCC('A', 'S', 'S', 'U'): case OSK_FOURCC('T', 'R', 'E', 'S'):
+    case OSK_FOURCC('A', 'R', 'R', 'T'): case OSK_FOURCC('D', 'E', 'A', 'D'): case OSK_FOURCC('J', 'A', 'I', 'L'): case OSK_FOURCC('E', 'S', 'J', 'A'):
+    case OSK_FOURCC('S', 'T', 'I', 'J'): case OSK_FOURCC('A', 'F', 'A', 'V'): case OSK_FOURCC('A', 'D', 'I', 'A'): case OSK_FOURCC('A', 'H', 'E', 'L'):
+    case OSK_FOURCC('R', 'E', 'M', 'P'):
+        if (!ev.loc1) ev.loc1 = qs->player_location;
+        break;
+    default: break;
+    }
     return osk_quest_story_event(qs, &ev);
 }
 u32 osk_quest_story_level_up(OskQuestSys *qs, s32 new_level) {
@@ -226,8 +278,31 @@ u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item) {
     return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, 0, 0, item, 0, 0);
 }
 u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime) {
+    if (qs && crime && attacker == OSK_PLAYER_REF) osk_q_crime_note(qs, osk_q_crime_faction(qs, victim), 0, 1, OSK_QC_ATTACK);
     return osk_quest_story_send(qs, OSK_FOURCC('A', 'S', 'S', 'U'), victim, attacker, 0, 0, 0, crime, 0);
 }
 u32 osk_quest_story_dead_body(OskQuestSys *qs, u32 finder, u32 body) {
     return osk_quest_story_send(qs, OSK_FOURCC('D', 'E', 'A', 'D'), finder, body, 0, 0, 0, 0, 0);
 }
+/* the members of each event as TESV.exe registers them (quest.h) */
+u32 osk_quest_story_jail(OskQuestSys *qs, u32 guard, u32 crime_faction, u32 loc, s32 crime_gold) { return osk_quest_story_send(qs, OSK_FOURCC('J', 'A', 'I', 'L'), guard, 0, loc, 0, crime_faction, crime_gold, 0); }
+u32 osk_quest_story_arrest(OskQuestSys *qs, u32 guard, u32 criminal, u32 loc, s32 crime) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'R', 'R', 'T'), guard, criminal, loc, 0, 0, crime, 0); }
+u32 osk_quest_story_trespass(OskQuestSys *qs, u32 victim, u32 trespasser, u32 loc, s32 crime) { return osk_quest_story_send(qs, OSK_FOURCC('T', 'R', 'E', 'S'), victim, trespasser, loc, 0, 0, crime, 0); }
+u32 osk_quest_story_pay_fine(OskQuestSys *qs, u32 criminal, u32 guard, u32 crime_faction, s32 crime_gold) { return osk_quest_story_send(qs, OSK_FOURCC('P', 'F', 'I', 'N'), criminal, guard, 0, 0, crime_faction, crime_gold, 0); }
+u32 osk_quest_story_crime_gold(OskQuestSys *qs, u32 victim, u32 criminal, u32 faction, s32 gold, s32 crime) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'D', 'C', 'R'), victim, criminal, 0, 0, faction, gold, crime); }
+u32 osk_quest_story_bribe(OskQuestSys *qs, u32 actor, s32 gold) { return osk_quest_story_send(qs, OSK_FOURCC('B', 'R', 'I', 'B'), actor, 0, 0, 0, 0, gold, 0); }
+u32 osk_quest_story_intimidate(OskQuestSys *qs, u32 actor) { return osk_quest_story_send(qs, OSK_FOURCC('I', 'N', 'T', 'M'), actor, 0, 0, 0, 0, 0, 0); }
+u32 osk_quest_story_flatter(OskQuestSys *qs, u32 actor) { return osk_quest_story_send(qs, OSK_FOURCC('F', 'L', 'A', 'T'), actor, 0, 0, 0, 0, 0, 0); }
+u32 osk_quest_story_player_favor(OskQuestSys *qs, u32 actor) { return osk_quest_story_send(qs, OSK_FOURCC('P', 'R', 'F', 'V'), actor, 0, 0, 0, 0, 0, 0); }
+u32 osk_quest_story_voice_power(OskQuestSys *qs, u32 actor, u32 voice_power) { return osk_quest_story_send(qs, OSK_FOURCC('N', 'V', 'P', 'E'), actor, 0, 0, 0, voice_power, 0, 0); }
+u32 osk_quest_story_escape_jail(OskQuestSys *qs, u32 loc, u32 crime_faction) { return osk_quest_story_send(qs, OSK_FOURCC('E', 'S', 'J', 'A'), 0, 0, loc, 0, crime_faction, 0, 0); }
+u32 osk_quest_story_served_time(OskQuestSys *qs, u32 loc, u32 crime_faction, s32 crime_gold, s32 days) { return osk_quest_story_send(qs, OSK_FOURCC('S', 'T', 'I', 'J'), 0, 0, loc, 0, crime_faction, crime_gold, days); }
+u32 osk_quest_story_relationship(OskQuestSys *qs, u32 npc1, u32 npc2, s32 old_rank, s32 new_rank) { return osk_quest_story_send(qs, OSK_FOURCC('C', 'H', 'R', 'R'), npc1, npc2, 0, 0, 0, old_rank, new_rank); }
+u32 osk_quest_story_pick_lock(OskQuestSys *qs, u32 actor, u32 lock_ref) { return osk_quest_story_send(qs, OSK_FOURCC('L', 'O', 'C', 'K'), actor, lock_ref, 0, 0, 0, 0, 0); }
+u32 osk_quest_story_activate_actor(OskQuestSys *qs, u32 loc, u32 actor) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'F', 'A', 'V'), actor, 0, loc, 0, 0, 0, 0); }
+u32 osk_quest_story_dialogue(OskQuestSys *qs, u32 loc, u32 actor1, u32 actor2) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'D', 'I', 'A'), actor1, actor2, loc, 0, 0, 0, 0); }
+u32 osk_quest_story_hello(OskQuestSys *qs, u32 loc, u32 actor1, u32 actor2) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'H', 'E', 'L'), actor1, actor2, loc, 0, 0, 0, 0); }
+u32 osk_quest_story_item_removed(OskQuestSys *qs, u32 owner, u32 item_ref, u32 loc, u32 item, s32 remove_type) { return osk_quest_story_send(qs, OSK_FOURCC('R', 'E', 'M', 'P'), owner, item_ref, loc, 0, item, remove_type, 0); }
+u32 osk_quest_story_infection(OskQuestSys *qs, u32 from_actor, u32 disease) { return osk_quest_story_send(qs, OSK_FOURCC('I', 'N', 'F', 'C'), from_actor, 0, 0, 0, disease, 0, 0); }
+u32 osk_quest_story_cure(OskQuestSys *qs, u32 disease) { return osk_quest_story_send(qs, OSK_FOURCC('C', 'U', 'R', 'E'), 0, 0, 0, 0, disease, 0, 0); }
+u32 osk_quest_story_skill_up(OskQuestSys *qs, int skill_av) { return osk_quest_story_send(qs, OSK_FOURCC('S', 'K', 'I', 'L'), 0, 0, 0, 0, 0, skill_av, 0); }

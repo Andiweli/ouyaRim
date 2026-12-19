@@ -43,7 +43,22 @@ typedef struct OskDialogueConfig {
      * same worldspace / interior. Other scene lines still run (fragments, timing) silently. Default 1500 units: an
      * engine choice (Skyrim.esm has no subtitle distance GMST; fAIInDialogueModeWithPlayerDistance is 500). */
     f32 scene_hearing_radius;
+    /* The player took a line with a speech check (OSK_QSPEECH_*, osk_dialogue_check): kind, whether it works, with whom,
+     * the INFO answering. The speech skill gain is the line's script (FavorDialogueScript); do not give it again.
+     * What it leads to (bribed, gift, favour, investment, brawl) is OskQuestCallbacks.service. Optional. */
+    void (*speech_check)(void *user, int kind, int passed, u32 speaker, u32 info);
 } OskDialogueConfig;
+
+/* A line that tries to talk somebody round. Skyrim rolls no dice: persuading works at a Speech skill (the globals
+ * SpeechVeryEasy .. SpeechVeryHard) or with the Amulet of Articulation worn, intimidating and bribing by formula
+ * (osk_quest_intimidate_succeeds, osk_quest_bribe_cost), a brawl always. */
+typedef struct OskDialogueCheck {
+    u8 kind;                     /* OSK_QSPEECH_*, 0 = an ordinary line */
+    u8 passes;                   /* it works now */
+    u8 tested;                   /* the topic's conditions test for it (0: the answer is the same either way) */
+    u8 pad;
+    s32 need;                    /* Speech skill asked for (persuade), gold (bribe) */
+} OskDialogueCheck;
 
 typedef struct OskDialogueInput {
     int up, down, confirm, cancel, skip; /* edge-triggered */
@@ -72,6 +87,11 @@ typedef struct OskDialogueView {
     /* OSK_INFO_F_* of the line being said: CAN_MOVE (the player may walk while it plays), WALK_AWAY_INVIS, FORCE_SUBTITLE,
      * NO_LIP, SPENDS_FAVOR (a follower's favour is used up: the caller ends the favour state) */
     u32 line_flags;
+    /* TRDT of the current response: 0 neutral, 1 anger, 2 disgust, 3 fear, 4 sad, 5 happy, 6 surprise, 7 puzzled, and how
+     * much (0..100); -1 while nothing is said. Scene lines and barks too: osk_dialogue_emotion. */
+    int emotion, emotion_value;
+    OskDialogueCheck check;      /* of the line the player took last (what the speaker answers now) */
+    OskDialogueCheck choice_check[OSK_DIALOGUE_MAX_CHOICES];
 } OskDialogueView;
 
 typedef struct OskDialogueStats {
@@ -80,6 +100,7 @@ typedef struct OskDialogueStats {
     u32 timed_by_clip, timed_by_text; /* responses whose length came from the clip / the text estimate */
     u32 voices_started;               /* voices that reached OSK_VOICE_PLAYING */
     u32 barks, barks_none;            /* osk_dialogue_bark: lines heard, asked for with none to say */
+    u32 checks, checks_passed;        /* speech checks the player took */
     u32 scene_heard, scene_unheard;   /* Q3: scene lines shown/voiced vs. run silently (speaker not loaded / far) */
 } OskDialogueStats;
 
@@ -120,6 +141,9 @@ u32 osk_dialogue_drain_scene_lines(u32 *speakers, f32 *seconds, u32 cap);
 #define OSK_DIALOGUE_BARK_US 200u
 int osk_dialogue_bark(u32 speaker, u32 subtype, int now);
 int osk_dialogue_speaking(u32 ref); /* a line of theirs is being heard */
+/* The face `ref` makes: 1 and TRDT type (0..7) / value (0..100) of what they say now (conversation, scene, bark), 0 when
+ * they say nothing. The same as the conditions GetDialogueEmotion / GetDialogueEmotionValue answer. */
+int osk_dialogue_emotion(u32 ref, int *type, int *value);
 /* Issue #4: a shout's words, the VoicePowers lines for the speaker's voice type and the shout (GetEquippedShout):
  * shout_begin as it draws breath ('VPSS', else 'VPSL': Alduin's "Yol"), shout_release as it lets the shout out ('VPES' /
  * 'VPEL': "Toor Shul"; by itself OSK_SHOUT_RELEASE_S after the beginning when nothing calls it). Heard at once and over
@@ -147,6 +171,8 @@ u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing IN
 u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *path_out, u32 cap);
 u32 osk_dialogue_voice_type(u32 speaker);                      /* VTYP used for the speaker's voice files */
 u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap); /* available top-level topics */
+/* Is `topic` (answered with `info`) a speech check for `speaker`? Returns its OSK_QSPEECH_* kind. */
+int osk_dialogue_check(u32 topic, u32 info, u32 speaker, OskDialogueCheck *out);
 
 #ifdef __cplusplus
 }

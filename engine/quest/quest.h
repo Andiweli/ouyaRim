@@ -14,6 +14,7 @@
 #ifndef OSK_QUEST_H
 #define OSK_QUEST_H
 
+#include <osk/records.h>
 #include <osk/records_dialogue.h>
 #include <osk/records_quest.h>
 #include <osk/types.h>
@@ -276,6 +277,34 @@ u32 osk_quest_story_cast(OskQuestSys *qs, u32 caster, u32 target, u32 spell);
 u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item);
 u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime);
 u32 osk_quest_story_dead_body(OskQuestSys *qs, u32 finder, u32 body);
+/* The rest of the events TESV.exe raises (BGSStoryManager, 0xff9180: type, members). One call where the thing happens;
+ * no allocation; nothing happens when no quest listens. loc 0 = the player's location. crime: 0 none, 1 steal, 2 pickpocket,
+ * 3 trespass, 4 assault, 5 murder, 6 escape, 7 werewolf (as in the crime types of the records). */
+u32 osk_quest_story_jail(OskQuestSys *qs, u32 guard, u32 crime_faction, u32 loc, s32 crime_gold);          /* 'JAIL' */
+u32 osk_quest_story_arrest(OskQuestSys *qs, u32 guard, u32 criminal, u32 loc, s32 crime);                  /* 'ARRT' */
+u32 osk_quest_story_trespass(OskQuestSys *qs, u32 victim, u32 trespasser, u32 loc, s32 crime);             /* 'TRES' */
+u32 osk_quest_story_pay_fine(OskQuestSys *qs, u32 criminal, u32 guard, u32 crime_faction, s32 crime_gold); /* 'PFIN' */
+u32 osk_quest_story_crime_gold(OskQuestSys *qs, u32 victim, u32 criminal, u32 faction, s32 gold, s32 crime); /* 'ADCR' */
+/* Crime gold as a whole: adds it to the player's bounty with the faction (Faction.GetCrimeGold), to the infamy, and raises
+ * 'ADCR'. set: the bounty was paid, forgiven or served elsewhere (0 also settles murder / attack for GetPCFactionMurder..). */
+u32 osk_quest_crime_gold(OskQuestSys *qs, u32 victim, u32 criminal, u32 faction, s32 gold, int violent, s32 crime);
+void osk_quest_set_crime_gold(OskQuestSys *qs, u32 faction, int violent, s32 gold);
+u32 osk_quest_story_bribe(OskQuestSys *qs, u32 actor, s32 gold);                                           /* 'BRIB' */
+u32 osk_quest_story_intimidate(OskQuestSys *qs, u32 actor);                                                /* 'INTM' */
+u32 osk_quest_story_flatter(OskQuestSys *qs, u32 actor);                                                   /* 'FLAT' */
+u32 osk_quest_story_player_favor(OskQuestSys *qs, u32 actor);                                              /* 'PRFV' */
+u32 osk_quest_story_voice_power(OskQuestSys *qs, u32 actor, u32 voice_power);                              /* 'NVPE' */
+u32 osk_quest_story_escape_jail(OskQuestSys *qs, u32 loc, u32 crime_faction);                              /* 'ESJA' */
+u32 osk_quest_story_served_time(OskQuestSys *qs, u32 loc, u32 crime_faction, s32 crime_gold, s32 days);    /* 'STIJ' */
+u32 osk_quest_story_relationship(OskQuestSys *qs, u32 npc1, u32 npc2, s32 old_rank, s32 new_rank);         /* 'CHRR' */
+u32 osk_quest_story_pick_lock(OskQuestSys *qs, u32 actor, u32 lock_ref);                                   /* 'LOCK' */
+u32 osk_quest_story_activate_actor(OskQuestSys *qs, u32 loc, u32 actor);                                   /* 'AFAV' */
+u32 osk_quest_story_dialogue(OskQuestSys *qs, u32 loc, u32 actor1, u32 actor2);                            /* 'ADIA' */
+u32 osk_quest_story_hello(OskQuestSys *qs, u32 loc, u32 actor1, u32 actor2);                               /* 'AHEL' */
+u32 osk_quest_story_item_removed(OskQuestSys *qs, u32 owner, u32 item_ref, u32 loc, u32 item, s32 remove_type); /* 'REMP' */
+u32 osk_quest_story_infection(OskQuestSys *qs, u32 from_actor, u32 disease);                               /* 'INFC' */
+u32 osk_quest_story_cure(OskQuestSys *qs, u32 disease);                                                    /* 'CURE' */
+u32 osk_quest_story_skill_up(OskQuestSys *qs, int skill_av);                                               /* 'SKIL' */
 /* T-QUEST7: the LCTN of exterior cell (gx, gy) of `world` from records.osk 'XLOC' (every world in full, unlike the
  * world / soundscape paks which only cover the slice); 0 when the cell has no location or the table is absent.
  * Binary search, no allocation. */
@@ -483,6 +512,175 @@ void osk_quest_sys_set_av_fns(OskQuestSys *qs, const OskQuestAvFns *fns);
  * name or the hook / store do not know (the caller treats it as unknown). */
 int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out);
 
+/* ---- Skyrim parity callbacks (natives and conditions whose subject the game layer owns) ----
+ * Every pointer is optional: without one the native keeps the state scripts gave it (saved with the quest state) and
+ * answers with the value TESV.exe uses when nothing has happened (kCondDefault in quest_cond.c). Set after create and
+ * kept until replaced; NULL clears all of them.
+ *
+ * Live state that has a Skyrim condition function (IsRunning 287, IsSwimming 185, GetLightLevel 711, IsBlocking 569,
+ * GetAttackState 574, ...) is asked through OskQuestWorldFns.condition with that CTDA index, for conditions AND for the
+ * matching Papyrus natives, so one switch in the game serves both. */
+
+/* What a script asks the game to do (OskQuestCallbacks.action). ref: the subject (0 for global natives); a, b: forms or
+ * integers; f: floats; s: a string. Return 1 when the game did it (natives that return a Bool return this). */
+enum {
+    OSK_QDO_NONE = 0,
+    /* actors */
+    OSK_QDO_DRAW_WEAPON, OSK_QDO_SHEATHE_WEAPON, OSK_QDO_DISMOUNT, OSK_QDO_START_SNEAKING,
+    OSK_QDO_UNEQUIP_ALL, OSK_QDO_UNEQUIP_SLOT /* a = biped slot bit index (30..61) */,
+    OSK_QDO_UNEQUIP_SHOUT /* a = SHOU */, OSK_QDO_EQUIP_SPELL /* a = SPEL, b = hand 0 left 1 right 2 voice */,
+    OSK_QDO_UNEQUIP_SPELL, OSK_QDO_PLAY_IDLE_TARGET /* a = IDLE, b = target */,
+    OSK_QDO_KEEP_OFFSET /* a = actor, f = offset xyz, angle xyz, catch-up radius, follow radius */, OSK_QDO_CLEAR_OFFSET,
+    OSK_QDO_FORCE_MOVE /* a = OSK_QMOVE_*, f = values + ramp seconds */, OSK_QDO_CLEAR_FORCED_MOVE,
+    OSK_QDO_EXPRESSION /* a = mood 0..16, b = strength 0..100; a = -1 clears */, OSK_QDO_EYE_TEXTURE /* a = TXST */,
+    OSK_QDO_LANDING_MARKER /* a = ref, 0 clears */, OSK_QDO_ALLOW_FLYING /* a = allow, b = allow crash | search << 1 */,
+    OSK_QDO_DONT_MOVE /* a = on */, OSK_QDO_UNCONSCIOUS /* a = on */, OSK_QDO_ALERT /* a = on */,
+    OSK_QDO_VAMPIRE_FEED /* a = victim */, OSK_QDO_CANNIBAL /* a = victim */, OSK_QDO_TRAP_SOUL /* a = victim */,
+    OSK_QDO_GIFT_MENU /* a = filter FLST, b = giving | stolen << 1 | points << 2; f[0] holds the bits of
+        * the u32 stack id: 1 = shown, then osk_quest_gift_menu_done(qs, stack, points) */,
+    OSK_QDO_COMBAT_SPELL /* a = SPEL, b = target */, OSK_QDO_CLEAR_ARROWS, OSK_QDO_ALPHA /* f = alpha, a = fade */,
+    OSK_QDO_ASH_PILE /* a = base */, OSK_QDO_CRITICAL_STAGE /* a */, OSK_QDO_VOICE_RECOVERY /* f[0] seconds */,
+    OSK_QDO_DISPEL_SPELL /* a = SPEL */, OSK_QDO_DISPEL_ALL, OSK_QDO_SUBGRAPH_VARIABLE /* s, f[0] */,
+    OSK_QDO_SUBGRAPH_ANIM /* s */, OSK_QDO_ARREST /* a = 1 arrested, 0 cleared */, OSK_QDO_PLAYER_CONTROLS /* a = on */,
+    OSK_QDO_SET_RACE /* a = RACE */, OSK_QDO_STOP_COMBAT,
+    /* crime */
+    OSK_QDO_TRESPASS_ALARM /* a = criminal */, OSK_QDO_ASSAULT_ALARM, OSK_QDO_STEAL_ALARM /* a = thief */,
+    OSK_QDO_UNLOCK_OWNED_DOORS,
+    /* references */
+    OSK_QDO_SCALE /* f[0] */, OSK_QDO_HAVOK_IMPULSE /* f = x, y, z, magnitude */, OSK_QDO_KNOCK_AREA /* f = magnitude, radius */,
+    OSK_QDO_DETECTION /* a = actor, b = sound level */, OSK_QDO_ACTOR_CAUSE /* a = actor */,
+    OSK_QDO_IMPACT /* a = IPDS, s = node, f = pick direction xyz, length, b = apply node rotation | local << 1 */,
+    OSK_QDO_TERRAIN_EFFECT /* s = "model\nattach bone" */, OSK_QDO_RUMBLE /* f = power, seconds, falloff radius */,
+    OSK_QDO_SYNCED_ANIM /* s = "event\nother event", a = other ref */, OSK_QDO_RAGDOLL /* a = 1 add to world, 0 remove */,
+    OSK_QDO_MOVE_TO_NODE /* a = target, s = node */, OSK_QDO_INTERACTION_LOCATION /* a = target */,
+    OSK_QDO_INTERRUPT_CAST, OSK_QDO_FAST_TRAVEL_ENABLE /* a = on */, OSK_QDO_DESTROYED /* a = on */,
+    OSK_QDO_DEPENDENT_ANIM /* a = ref, b = add */, OSK_QDO_SHADER /* a = EFSH, b = play, f[0] = seconds (< 0 until stopped) */,
+    OSK_QDO_SHADER_PARTICLES /* a = SPGD, b = apply, f = transition */,
+    /* magic, weapons */
+    OSK_QDO_FIRE_WEAPON /* ref = source, a = WEAP, b = AMMO */, OSK_QDO_REMOTE_CAST /* ref = source, a = SPEL, b = target, f[0] = blame actor form (u32 bits) */,
+    OSK_QDO_PRELOAD_SPELL /* a, b = load */, OSK_QDO_LEARN_EFFECT /* a = INGR, b = effect index */,
+    /* cells, sky, sound */
+    OSK_QDO_FOG /* ref = CELL, f = near, far, power or colours / 255, a = OSK_QFOG_* */, OSK_QDO_CELL_RESET /* ref = CELL */,
+    OSK_QDO_SOUND_VOLUME /* a = instance, f[0] */, OSK_QDO_SOUND_CATEGORY /* ref = SNCT, a = OSK_QSND_*, f[0] */,
+    /* game */
+    OSK_QDO_PERK_POINTS /* a = count */, OSK_QDO_CLEAR_PRISON, OSK_QDO_CLEAR_TEMP_EFFECTS, OSK_QDO_SERVE_TIME,
+    OSK_QDO_WEREWOLF, OSK_QDO_BEAST_FORM /* a = on */, OSK_QDO_SCREEN_BLOOD /* a = strength */,
+    OSK_QDO_BINK /* s, a = interruptible | mute audio << 1 | mute music << 2 | letterbox << 3 */, OSK_QDO_MAIN_MENU, OSK_QDO_QUIT,
+    OSK_QDO_CAMERA_TARGET /* a = actor */, OSK_QDO_LAST_HORSE /* a = horse */, OSK_QDO_LIMITED_RACE_MENU,
+    OSK_QDO_SUN_GAZE /* a = IMAD */, OSK_QDO_HAVOK_JOINT /* ref, a = other, s = "node\nother node", f = xyz, xyz, b = add */,
+    OSK_QDO_ACHIEVEMENT /* a */, OSK_QDO_CHARGEN_PRECACHE /* a = load */, OSK_QDO_IN_CHARGEN /* a = no save | no wait << 1 | show message << 2 */,
+    OSK_QDO_FLYING_MOUNT_LANDING /* a = on */, OSK_QDO_REPORT_CRIME /* a = on */, OSK_QDO_REQUEST_MODEL /* s */,
+    /* Debug */
+    OSK_QDO_GOD_MODE /* a = on */, OSK_QDO_TOGGLE_AI, OSK_QDO_TOGGLE_COLLISIONS, OSK_QDO_TOGGLE_MENUS, OSK_QDO_FOOT_IK /* a */,
+    OSK_QDO_CENTER_ON_CELL /* s, a = wait */, OSK_QDO_SCREENSHOT /* s */,
+    OSK_QDO_INI /* s = name, a = OSK_QINI_*, f[0] or b = value */,
+    OSK_QDO_COUNT
+};
+enum { OSK_QMOVE_DIRECTION = 0, OSK_QMOVE_SPEED, OSK_QMOVE_ROTATION_SPEED, OSK_QMOVE_TARGET_ANGLE, OSK_QMOVE_TARGET_DIRECTION, OSK_QMOVE_TARGET_SPEED };
+enum { OSK_QFOG_PLANES = 0, OSK_QFOG_POWER, OSK_QFOG_COLOR };
+enum { OSK_QSND_PAUSE = 0, OSK_QSND_UNPAUSE, OSK_QSND_MUTE, OSK_QSND_UNMUTE, OSK_QSND_VOLUME, OSK_QSND_FREQUENCY };
+enum { OSK_QINI_FLOAT = 0, OSK_QINI_BOOL, OSK_QINI_INT, OSK_QINI_STRING /* s = "name\nvalue" */ };
+/* Live state with no condition function of its own (OskQuestCallbacks.query): 1 and *v when the game knows. */
+enum {
+    OSK_QASK_NONE = 0,
+    OSK_QASK_HAS_NODE /* s */, OSK_QASK_MASS, OSK_QASK_CROSSHAIR_REF /* *v = form bits */, OSK_QASK_GRABBED_REF /* form bits */,
+    OSK_QASK_SUN_X, OSK_QASK_SUN_Y, OSK_QASK_SUN_Z, OSK_QASK_SUN_GAZING, OSK_QASK_IN_KILL_MOVE,
+    OSK_QASK_WEATHER /* form bits */, OSK_QASK_WEATHER_OUT /* form bits */, OSK_QASK_WEATHER_TRANSITION, OSK_QASK_SKY_MODE,
+    OSK_QASK_KEY /* form bits of the lock's key */, OSK_QASK_ITEM_HEALTH, OSK_QASK_CAN_FAST_TRAVEL,
+    OSK_QASK_REAL_HOURS, OSK_QASK_ENCOUNTER_LEVEL /* a = difficulty 0..4 */,
+    OSK_QASK_WORN_IN_SLOT /* a = biped slot 30..61: form bits */, OSK_QASK_SHIELD /* form bits */,
+    OSK_QASK_FURNITURE /* form bits of the furniture the actor uses */, OSK_QASK_MARKER_IN_USE /* a = marker, b = ignore reserved */,
+    OSK_QASK_FRAME_RATE /* a = 0 average, 1 min, 2 max */,
+    OSK_QASK_GRAPH_VARIABLE /* s, a = 0 float, 1 int, 2 bool: one the scripts did not set */,
+    OSK_QASK_GIFT_FILTER /* ref = NPC_: form bits of its FLST (GNAM) */, OSK_QASK_CRIME_GROUP /* ref = FACT, a = FACT in its crime group */
+};
+/* RELA record between two actor bases. rank: -4 archnemesis .. 4 lover. assoc: ASTP form; parent: `a` is the association's
+ * parent side (ASTP "parent" title); family: ASTP "family association" flag. */
+typedef struct OskQuestRelation { s32 rank; u32 assoc; u8 parent, family, pad[2]; } OskQuestRelation;
+
+typedef struct OskQuestCallbacks {
+    void *user;
+    int (*action)(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf, const char *s);
+    int (*query)(void *user, int what, u32 ref, u32 a, u32 b, const char *s, f32 *v);
+    /* Actor.HasMagicEffect[WithKeyword] and their conditions: is `mgef` (or any effect with `keyword`) on `ref` now?
+     * 1, 0, -1 = not known (the module's log of applied effects answers). */
+    int (*active_effect)(void *user, u32 ref, u32 mgef, u32 keyword);
+    s32 (*weather_class)(void *user, u32 weather);       /* 0 pleasant, 1 cloudy, 2 rainy, 3 snow, -1 none */
+    u32 (*find_weather)(void *user, s32 classification); /* Weather.FindWeather: WTHR, 0 none */
+    /* GetEquippedItemType: 0 fists .. 12 crossbow; hand 0 left, 1 right, 2 voice, 3 instant; -1 = not known */
+    s32 (*equipped_type)(void *user, u32 actor, int hand);
+    /* Actor.PathToReference: start walking; call osk_quest_path_done(qs, stack, arrived) when it ends. 1 = started */
+    int (*path_to)(void *user, u32 actor, u32 target, f32 walk_run, u32 stack);
+    int (*save_request)(void *user, int autosave);       /* 1 = taken; else osk_quest_take_save_request reports it */
+    /* RELA between two NPC_ bases (b 0: the i-th relationship of a; returns 0 past the end). */
+    int (*relationship)(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRelation *out);
+    /* Perk entry point `entry` of `actor` (PERK entry ids: 43 player intimidation, 46 bribe amount, ...) applied to value. */
+    f32 (*perk_entry)(void *user, u32 actor, int entry, u32 target, f32 value);
+    /* Speechcraft and services with somebody, as they happen (a script's line fragment does them): OSK_QSVC_*. */
+    void (*service)(void *user, int service, u32 actor, s32 amount);
+    /* Game settings: 1 and *f (floats) / *i (ints, bools) / *s (strings) when the setting exists. */
+    int (*game_setting)(void *user, const char *name, f32 *f, s32 *i, const char **s);
+    /* A row of a records.osk table / a list of it (osk/records.h). quest_app.c installs both. */
+    int (*form_row)(void *user, u32 fourcc, u32 form, void *row, u32 cap);
+    u32 (*form_list)(void *user, u32 fourcc, OskRecList l, u32 width, u32 *out, u32 cap);
+} OskQuestCallbacks;
+/* NULL clears them. form_row / form_list / game_setting left NULL keep the ones installed before (quest_app.c). */
+void osk_quest_sys_set_callbacks(OskQuestSys *qs, const OskQuestCallbacks *cb);
+void osk_quest_sys_get_callbacks(const OskQuestSys *qs, OskQuestCallbacks *out);
+/* Completions of latent natives the callbacks started. */
+void osk_quest_path_done(OskQuestSys *qs, u32 stack, int arrived);      /* Actor.PathToReference */
+void osk_quest_gift_menu_done(OskQuestSys *qs, u32 stack, s32 points);  /* Actor.ShowGiftMenu: favour points given */
+
+/* State scripts set that the game reads (all saved with the quest state). */
+enum { /* osk_quest_actor_state bits */
+    OSK_QAS_NO_FLY = 1u << 0, OSK_QAS_DESTROYED = 1u << 1, OSK_QAS_ALERT = 1u << 2, OSK_QAS_DONT_MOVE = 1u << 3,
+    OSK_QAS_UNCONSCIOUS = 1u << 4, OSK_QAS_DOING_FAVOR = 1u << 5, OSK_QAS_NO_FAVOR = 1u << 6, OSK_QAS_NO_BLEEDOUT_RECOVERY = 1u << 7,
+    OSK_QAS_ARRESTED = 1u << 8, OSK_QAS_DEFERRED_KILL = 1u << 9, OSK_QAS_ATTACK_ON_SIGHT = 1u << 10, OSK_QAS_NOT_ON_STEALTH_METER = 1u << 11,
+    OSK_QAS_PC_DIALOGUE_OFF = 1u << 12, OSK_QAS_PC_DIALOGUE_ON = 1u << 13, OSK_QAS_BLEEDOUT_DIALOGUE = 1u << 14, OSK_QAS_RESISTING_ARREST = 1u << 15,
+    OSK_QAS_NO_FAST_TRAVEL = 1u << 16, OSK_QAS_ASH_PILE = 1u << 17, OSK_QAS_DEFERRED_DEAD = 1u << 18, OSK_QAS_EATEN = 1u << 19,
+    OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23
+};
+u32 osk_quest_actor_state(const OskQuestSys *qs, u32 ref);
+void osk_quest_set_actor_state(OskQuestSys *qs, u32 ref, u32 bits, int on);
+f32 osk_quest_ref_scale(const OskQuestSys *qs, u32 ref);                /* SetScale, else the placement's */
+int osk_quest_expression(const OskQuestSys *qs, u32 actor, s32 *mood, s32 *strength); /* SetExpressionOverride: 1 = set */
+u32 osk_quest_landing_marker(const OskQuestSys *qs, u32 actor);         /* SetForcedLandingMarker */
+/* Effect shaders scripts have on `ref` (EffectShader.Play): EFSH forms; left[] = seconds left, < 0 until stopped. */
+u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *left, u32 cap);
+u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap); /* AddDependentAnimatedObjectReference */
+/* Pending Game.RequestSave (1) / RequestAutoSave (2): returned once, 0 none. */
+int osk_quest_take_save_request(OskQuestSys *qs);
+/* Leveled*.AddForm: the i-th entry scripts added to a levelled list; returns how many there are. */
+u32 osk_quest_leveled_added(const OskQuestSys *qs, u32 list, u32 i, u32 *form, s32 *level, s32 *count);
+u32 osk_quest_ingredient_known(const OskQuestSys *qs, u32 ingr); /* Ingredient.Learn*: bit i = effect i */
+void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse);       /* the player mounted it */
+void osk_quest_add_stolen_value(OskQuestSys *qs, u32 faction, s32 value, int crime); /* GetStolenItemValue*: stolen from its members */
+int osk_quest_in_chargen(const OskQuestSys *qs, int *no_save, int *no_wait, int *show_message); /* Game.SetInChargen */
+
+/* TRDT emotion of the line an actor says now: 0 neutral, 1 anger, 2 disgust, 3 fear, 4 sad, 5 happy, 6 surprise, 7 puzzled;
+ * value 0..100. The dialogue module (engine/dialogue) sets it; type -1 = not talking. GetDialogueEmotion[Value]. */
+void osk_quest_set_line_emotion(OskQuestSys *qs, u32 actor, int type, int value);
+int osk_quest_line_emotion(const OskQuestSys *qs, u32 actor, int *type, int *value); /* 1 = the actor talks */
+
+/* ---- speechcraft (TESV.exe 0x6af030 / 0x6af180 / 0x6af2f0) ---- */
+enum { OSK_QSPEECH_NONE = 0, OSK_QSPEECH_PERSUADE, OSK_QSPEECH_INTIMIDATE, OSK_QSPEECH_BRIBE, OSK_QSPEECH_BRAWL };
+s32 osk_quest_bribe_cost(const OskQuestSys *qs, u32 actor);  /* <BribeCost>, Actor.GetBribeAmount */
+int osk_quest_bribe_succeeds(const OskQuestSys *qs, u32 actor);      /* GetBribeSuccess: the player can pay */
+int osk_quest_intimidate_succeeds(OskQuestSys *qs, u32 actor);       /* GetIntimidateSuccess, WillIntimidateSucceed */
+/* Skill the persuasion lines ask for: level 0 very easy .. 4 very hard (globals SpeechVeryEasy .. SpeechVeryHard). */
+f32 osk_quest_persuade_skill(const OskQuestSys *qs, int level);
+enum { /* OskQuestCallbacks.service (the gift, barter and training menus themselves: OSK_QDO_GIFT_MENU, hooks.actor_menu) */
+    OSK_QSVC_NONE = 0,
+    OSK_QSVC_PERSUADED,     /* the player talked somebody round (amount: 0) */
+    OSK_QSVC_INTIMIDATED, OSK_QSVC_BRIBED /* amount: gold asked */,
+    OSK_QSVC_GIFT,          /* ShowGiftMenu: amount 1 the player gives, 0 takes */
+    OSK_QSVC_FAVOR,         /* a follower's command mode: amount 1 begins, 0 is over */
+    OSK_QSVC_INVEST,        /* Investor: amount: gold put into the shop (InvestAmount, 500) */
+    OSK_QSVC_MASTER_TRADER, /* the perk was taken: amount: gold every merchant has more (the chests' leveled gold has it) */
+    OSK_QSVC_BRAWL          /* a fist fight is agreed on: amount: the rival's friend (reference), 0 none */
+};
+f32 osk_quest_game_setting_f(const OskQuestSys *qs, const char *name, f32 def);
+
 /* I1: the player picked up / took `item` x count (story manager 'AIPL' event: R1 owner, R2 original container
  * (0 = picked up from the world), L1 player location, K1 slot = the item form, V1 acquire type (Skyrim: 4 pick up,
  * 5 container, 6 dead body, 1 steal), V2 count). Returns the quests started. */
@@ -500,9 +698,11 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
 void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);
 
 /* An actor died in the world (combat): marks it dead (GetDead / IsDead), counts it for GetDeadCount, sends OnDeath
- * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 killer,
- * R2 victim, L1 the victim's location (player location fallback)). Returns the quests the event started; a victim
- * that is already dead does nothing. */
+ * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 victim,
+ * R2 killer, L1 the victim's location (player location fallback)). Returns the quests the event started; a victim
+ * that is already dead does nothing. While a script holds the death back (Actor.StartDeferredKill) the victim does not
+ * die: this returns 0, osk_quest_ref_dead stays 0 and osk_quest_actor_state has OSK_QAS_DEFERRED_DEAD; the game keeps it
+ * alive too (at no health) until osk_quest_ref_dead says so, at EndDeferredKill. */
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer);
 /* who killed a ref lately (the last 16 kills with a killer); 0 if not known */
 u32 osk_quest_ref_killer(u32 victim);
@@ -803,7 +1003,9 @@ u32 osk_quest_word_state(OskQuestSys *qs, u32 word);
 void osk_quest_set_word_state(OskQuestSys *qs, u32 word, u32 bits);
 /* AddSpell / AddShout state of `actor` (1 known). */
 int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout);
-int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give); /* 1 = the player has it (give: now) */
+/* 1 = the player has it. give: they have it now, and the quest stages it sets (PRKE quest entries: Investor's shops,
+ * Persuasion's easier lines, Master Trader's gold, Golden Touch, Treasure Hunter) are set unless they are done. */
+int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
@@ -870,6 +1072,7 @@ typedef struct OskQuestAppConfig {
     f32 scene_phase_timeout;   /* default 20 s (see OskQuestConfig) */
     f32 timescale;
     u32 start_slice_us;        /* T-QSPIKE: OskQuestConfig.start_slice_us (default 400; 0 = synchronous starts) */
+    u32 class_budget_kb;       /* script class payloads kept in RAM before unused ones are released (default 2048; 0 = all) */
 } OskQuestAppConfig;
 void osk_quest_app_default_config(OskQuestAppConfig *cfg);
 OskResult osk_quest_init(const OskQuestAppConfig *cfg);

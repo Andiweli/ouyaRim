@@ -277,6 +277,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
     RefState *r = osk_q_ref(qs, victim, 1);
     if (!r) return;
     r->flags = (r->flags | RS_DEAD) & ~(u32)RS_ALIVE_SET;
+    osk_q_x_set(qs, victim, OSK_QX_DEATH_MINUTE, (u32)(qs->game_days * 1440.0) + 1u); /* GetTimeDead */
     u32 base = osk_q_ref_base(qs, victim);
     if (base) {
         u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, base, 1); /* GetDeadCount (ActorBase) */
@@ -321,6 +322,10 @@ u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
         s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].killer = killer;
         s_kill_n++;
     }
+    if (osk_quest_actor_state(qs, victim) & OSK_QAS_DEFERRED_KILL) { /* Actor.StartDeferredKill: it dies at EndDeferredKill */
+        osk_quest_set_actor_state(qs, victim, OSK_QAS_DEFERRED_DEAD, 1);
+        return 0;
+    }
     osk_q_actor_died(qs, victim, killer);
     qs->q3.kills++;
     const OskRecRefLoc *l = osk_q_refl(qs, victim);
@@ -336,6 +341,7 @@ u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
         const int fighting = tgt && *tgt == killer;
         const int enemy = (killer == OSK_PLAYER_REF && osk_quest_actor_hostile(qs, victim)) || ev.value2 <= -3;
         ev.value1 = !fighting && !enemy && killer == OSK_PLAYER_REF;
+        if (ev.value1) osk_q_crime_note(qs, osk_q_crime_faction(qs, victim), 0, 1, OSK_QC_MURDER);
     }
     qs->q3.kill_events++;
     u32 n = osk_quest_story_event(qs, &ev);

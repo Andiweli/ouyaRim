@@ -22,6 +22,16 @@
  *       at the start of osk_script_run as classes arrive. Engine-side state (quest stages, aliases) is not delayed.
  *   osk_script_save flushes the queue first (synchronous loads: saving is a blocking operation anyway);
  *   osk_script_load and osk_script_reset run synchronously / clear it.
+ * - Latent waits survive a save. A native that suspends with osk_script_call_latent names what it waits for (kind, a, b:
+ *   forms or hashes, never pointers) and how long at most; the wait is saved with the thread and either goes on after the
+ *   load (osk_script_latent_resume finds it by that name) or runs its call again (OSK_SCRIPT_LATENT_RERUN).
+ * - Class payloads can go again: with OskScriptConfig.release_class and class_budget set, classes nobody uses (no
+ *   instance, no thread inside, no loaded child class) are released least recently used first while the loaded payloads
+ *   are over the budget, and read again when something needs them. Nothing is counted while instructions run: the look
+ *   happens at the start of osk_script_run, at most once a second, only after a load went over the budget.
+ * - Object lock (as the game's VM): one thread at a time runs in an object's scripts. A thread keeps the object while its
+ *   turn is cut off, gives it up when it waits, makes a latent call or calls into another object, and needs it again
+ *   before it goes on there. It never holds one object while it waits for another.
  * Not thread safe: call from the game thread. */
 #ifndef OSK_SCRIPT_VM_H
 #define OSK_SCRIPT_VM_H
@@ -51,7 +61,7 @@ typedef struct OskScriptConfig {
     u32 max_strings;      /* string handles, default 16384 */
     u32 max_arrays;       /* default 1024 */
     /* Class payload loader: returns the in-place class payload for a name id, or NULL. Payloads must stay valid
-     * while the VM lives (v1 never unloads classes). */
+     * while the VM lives, or until release_class gives them back. */
     const void *(*load_class)(void *user, u32 class_name_id, u64 key, u32 *size);
     void *loader_user;
     /* Optional engine type check used by casts to native base types (Actor, Quest...). NULL = always succeeds. */
@@ -67,6 +77,9 @@ typedef struct OskScriptConfig {
      * call; repeated calls must be cheap). Used only while async classes are on (osk_script_set_async_classes). */
     int (*class_request)(void *user, u32 class_name_id, u64 key);
     u32 max_deferred;           /* T-P4: queued engine calls waiting for classes, default 128 (full: run synchronously) */
+    /* Optional: the VM is done with a payload load_class returned (it asks again when it needs the class). */
+    void (*release_class)(void *user, u32 class_name_id, u64 key);
+    u32 class_budget;           /* bytes of loaded payloads above which unused classes go (0 = keep them all) */
 } OskScriptConfig;
 
 enum { OSK_SCRIPT_DONE = 0, OSK_SCRIPT_LATENT = 1, OSK_SCRIPT_ERROR = -1 };
@@ -106,6 +119,8 @@ typedef struct OskScriptStats {
     u32 stacks_class_wait;   /* script threads suspended on classes (now) */
     u32 deferred_now, deferred_peak; /* queued engine calls (now / peak) */
     u32 deferred_total, deferred_forced_sync; /* queued (total) / queue full, ran synchronously (total) */
+    u32 class_bytes, class_bytes_peak;       /* loaded class payloads */
+    u32 class_evictions, class_reloads;      /* classes released / needed again after that (total) */
 } OskScriptStats;
 
 OskScriptVM *osk_script_vm_create(const OskScriptConfig *cfg, const void *index, u32 index_size);
@@ -116,6 +131,8 @@ u32 osk_script_name(const OskScriptVM *vm, const char *s);        /* name id or 
 const char *osk_script_name_str(const OskScriptVM *vm, u32 id);
 u32 osk_script_native_find(const OskScriptVM *vm, const char *cls, const char *fn); /* OSK_SCR_NONE if absent */
 OskResult osk_script_bind_native(OskScriptVM *vm, const char *cls, const char *fn, OskScriptNativeFn f, void *user);
+/* What a native is bound to now (NULL: nothing), for a binding that adds to another one. */
+OskScriptNativeFn osk_script_native_fn(const OskScriptVM *vm, const char *cls, const char *fn, void **user);
 void osk_script_bind_default(OskScriptVM *vm, OskScriptNativeFn f, void *user);
 u32 osk_script_native_count(const OskScriptVM *vm);
 u32 osk_script_native_calls(const OskScriptVM *vm, u32 native_id); /* runtime call counter */
@@ -189,6 +206,22 @@ int osk_script_call_wait(OskScriptCall *call, f32 seconds);
 /* From inside a native: suspend the calling stack for `hours` of game clock time (Utility.WaitGameTime). */
 int osk_script_call_wait_game(OskScriptCall *call, f32 hours);
 int osk_script_stack_alive(const OskScriptVM *vm, u32 stack);
+/* From inside a native: suspend the calling stack until osk_script_resume(stack) or osk_script_latent_resume(kind, a, b);
+ * return its result. After `seconds` of VM time (<= 0: no limit) it goes on with call->ret as it is now. The wait is saved
+ * with the thread: after a load it goes on waiting under the same name with the time that was left, or, with
+ * OSK_SCRIPT_LATENT_RERUN, makes its call again with the same arguments (a message box is shown again, an actor sets out
+ * again). kind: the engine's own number, not 0. */
+enum { OSK_SCRIPT_LATENT_RERUN = 1 };
+int osk_script_call_latent(OskScriptCall *call, u32 kind, u32 a, u32 b, f32 seconds, u32 flags);
+/* Completes every such wait for (kind, a, b) with `ret`. Returns how many. */
+u32 osk_script_latent_resume(OskScriptVM *vm, u32 kind, u32 a, u32 b, OskScriptValue ret);
+/* How many threads wait in osk_script_call_latent (of `kind`; 0 = any): cheap, for callers that can skip work. */
+u32 osk_script_latent_count(const OskScriptVM *vm, u32 kind);
+/* RAM pressure: releases classes nobody uses, least recently used first, until at most `target_bytes` of payloads are
+ * loaded (needs release_class). Returns the bytes released. Not from inside a native. */
+size_t osk_script_trim_classes(OskScriptVM *vm, size_t target_bytes);
+/* 1 when the class is loaded now (tests, tools) */
+int osk_script_class_loaded(const OskScriptVM *vm, u32 class_name_id);
 /* Real clock: advances with osk_script_run's dt and, while the game is paused in a menu (osk_script_run not called or
  * called with dt 0), with osk_script_tick_real. Utility.WaitMenuMode and GetCurrentRealTime use it. */
 void osk_script_tick_real(OskScriptVM *vm, f32 dt);
@@ -212,8 +245,9 @@ const char *osk_script_string_get(const OskScriptVM *vm, OskScriptValue v); /* "
 OskScriptValue osk_script_array_new(OskScriptVM *vm, u8 elem, u32 len);
 OskScriptValue *osk_script_array_data(OskScriptVM *vm, OskScriptValue arr, u32 *len);
 
-/* ---- persistence: instances, variables, states, timers and (Q3) live script threads ('STK2': frames, registers, wait
- * state; a thread waiting on a latent engine native resumes with the native's default result) ---- */
+/* ---- persistence: instances, variables, states, timers, queued events and live script threads ('STK2': frames, registers,
+ * wait state; 'STKX': what a latent call waits for, real-time waits, object locks; saves without either load as before) ----
+ * A thread waiting on a latent native that did not name its wait resumes with the native's default result. */
 /* Writes a save blob (format in script_format.h). Returns bytes written, or 0 if cap is too small. */
 u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap);
 /* Restores instances/variables/states/timers into a VM created from the same scripts. */
