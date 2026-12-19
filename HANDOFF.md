@@ -1000,3 +1000,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       - The other set pieces converted by the same rule were not looked at one by one.
       - A bot run with Hadvar stood still after stage 490 (90,000 frames); cause unknown.
       - `app_chargen_body` drops all of the player's head parts but the face under a helmet, eyes too.
+  - Issue #18, Alduin at Helgen (branch fix/issue18-alduin, 2026-12-20; HOST + HARDWARE). Contracts: INTERFACES.md
+    "Dragons a quest flies".
+    - Cause: once he "engaged" the player, a dragon on a quest's path went into the on-foot combat code (since db45fbd4): he hung in
+      his last pose, turned on the spot, jumped. Also: unloaded beyond 8500 units, orbit radii ignored, hovers that never ended.
+    - HARDWARE engine_20261220_0952 (issue18_alduin2, Hadvar): the whole attack, 207 s, 45 pictures, `dragon_trace.py`: no glitches.
+    - HOST: the same for Ralof, and for a player who stands still (456 s). Before the fix: 8 glitches.
+    - Mirmulnir (MQ104) no longer stays out of the fight on the host; not run on the Vita. MQ206 not tested.
+    - Fly-pasts (000D67AF, 0010158D, 000D569F) breathe fire now: `next_leaf` used to skip Simultaneous{Shout, Patrol}. 000D569F (scene
+      000D67A8, the tower) did not come up in any run.
+    - Open: a dragon's Travel to the ground without a shout circles instead of landing.

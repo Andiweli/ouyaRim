@@ -2127,6 +2127,22 @@ named new field/flag rather than changing existing layouts.
   - While a ground or perch breath has an aim ahead of the head (within about 100 degrees of the heading), the flame
     points from the mouth at it. Otherwise it keeps the old fixed pitch.
 
+### Dragons a quest flies (issue #18, 2026-12-20; additive)
+- **Who steers:** a dragon with a flight directive (`OskActorDirective.fly`) stays on the quest's path (actor.c `fly_to_goal` /
+  `perch_behave`), in combat too. Only `fights` (new, both directive structs) hands it to the fight code (`dragon_behave`), once
+  its target is inside the combat reach. `fights` is 0 while the package ignores combat, and always 0 for Alduin at Helgen
+  (00032DB7): his combat style there neither lands nor perches. It never falls into the on-foot combat code.
+- **Orbit:** a steady circle at the package's inner radius plus a quarter of the way to the outer one (1000 to 5000 units), up to
+  2000 above its middle. **Hover:** finishes on arrival, or after 20 s when another procedure follows it.
+- **Fly-past (dunCGAlduinShoutStrafeTemplate: Patrol, Simultaneous{Shout, Patrol}, Patrol):** he flies the middle Patrol and shouts
+  on the way (`AiActor.with`), once he has turned to the target. Once past it the flame goes on ahead of him.
+- **A package that is over, or gives no movement:** he goes on circling where he is. On the ground he stays.
+- **`OSK_QAI_PERCH_GROUND` (5):** Travel to an XMarker / XMarkerHeading within 300 units of the ground, followed by a Shout, lands
+  there and shouts standing (the ground landing, breath and take-off clips).
+- **Distance:** dragons are spawned within 20,000 units and kept while far (others: 7500 / 8500).
+- **Tools:** `OSK_DRAGON_TRACE=1` + `scripts/dragon_trace.py LOG`; `osk_app_watch(ref, seconds)`. Test: tests/quest_test.cpp
+  `test_issue18_dragon_flight`.
+
 ### Helgen: props, the bear, the hallway, the bridge, black spots (issue #16, 2026-12-20; additive)
 - **AnimObjects (`osk/packages.h` 'AOBJ', `engine/actor/anim_props.h`):**
   - Key: the low half of a clip's path key. Row: OskRecList of `OskClipProp` (mesh, bone, from, until).

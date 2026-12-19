@@ -537,8 +537,49 @@ static u32 perch_ref(OskQuestSys *qs, const AiActor *a, const OskRecPkai *p) {
     return 0;
 }
 
+static int ai_flies(OskQuestSys *qs, AiActor *a);
+/* issue #18: a dragon's Travel that leads to a Shout, to a marker on the ground: it comes down there and shouts standing
+ * (dunCGAlduinBTravelRubbleOneShoutPkg, dunCGAlduinDTravelGateBlockerPkg). It used to stop in the air over the marker. */
+#define LAND_NEAR 300.f
+static int lands_to_shout(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u32 marker, const Spot *at) {
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    const u32 base = marker && marker != OSK_PLAYER_REF ? osk_q_ref_base(qs, marker) : 0;
+    f32 gz;
+    if ((base != 0x34u && base != 0x3Bu) || !ai_flies(qs, a)) return 0; /* XMarkerHeading, XMarker */
+    if (a->leaf + 1u >= p->leaves.count || l[a->leaf + 1u].proc != OSK_AIPROC_SHOUT) return 0;
+    if (!qs->wf.ground || !qs->wf.ground(qs->wf.user, at->pos[0], at->pos[1], at->pos[2] + LAND_NEAR, at->world, at->cell, &gz)) return 0;
+    return fabsf(at->pos[2] - gz) < LAND_NEAR;
+}
+/* The n-th Float input of the leaf it is on, `none` without one. */
+static f32 leaf_float(const OskQuestSys *qs, const AiActor *a, u32 n, f32 none) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->leaf >= p->leaves.count) return none;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        f32 v;
+        if (in[i].kind != OSK_AIIN_FLOAT || n--) continue;
+        memcpy(&v, &in[i].a, 4);
+        return v;
+    }
+    return none;
+}
+
+/* Issue #18: a dragon's fly-past (dunCGAlduinShoutStrafeTemplate: Patrol, Simultaneous{Shout, Patrol}, Patrol) breathes while it
+ * flies on: the way is the leaf it runs, the shout goes with it. Returns the leaf it flies; *with: the shout, + 1. */
+static u32 fly_past(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u8 *with) {
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    const u32 at = a->leaf;
+    *with = 0;
+    if (at >= p->leaves.count || l[at].proc != OSK_AIPROC_SHOUT || l[at].branch != OSK_AIBR_SIMULTANEOUS || !ai_flies(qs, a)) return at;
+    for (u32 i = at + 1u; i < p->leaves.count && l[i].branch == OSK_AIBR_SIMULTANEOUS && l[i].depth == l[at].depth; i++)
+        if ((l[i].proc == OSK_AIPROC_PATROL || l[i].proc == OSK_AIPROC_TRAVEL) && leaf_runnable(qs, a, &l[i])) { *with = (u8)(at + 1u); return i; }
+    return at;
+}
 static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
+    a->with = 0;
+    if (p) a->leaf = (u8)fly_past(qs, a, p, &a->with);
     a->t = 0;
     a->used = 0;
     a->target = a->node = a->mark = 0;
@@ -594,6 +635,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     if (a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_SLEEP || a->proc == OSK_AIPROC_EAT || a->proc == OSK_AIPROC_USE_IDLE_MARKER)
         a->mark = have_tgt ? tgt_ref : loc_ref;
     else if (have_loc && rad <= 64.f) a->mark = loc_ref;
+    if (a->proc == OSK_AIPROC_TRAVEL && have_loc && !a->perch && lands_to_shout(qs, a, p, loc_ref, &loc)) a->perch = loc_ref;
     switch (a->proc) {
     case OSK_AIPROC_TRAVEL: case OSK_AIPROC_FOLLOW_TO: case OSK_AIPROC_FIND:
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; a->kind = OSK_QAI_DIR_GOTO; }
@@ -904,12 +946,49 @@ static void fly_clear_ground(OskQuestSys *qs, AiActor *a, Spot *cur, f32 clear, 
     cur->pos[2] += rise;
     if (a->fly_v[2] < rise / dt) a->fly_v[2] = rise / dt;
 }
+/* issue #18: turns its velocity into `want` (no harder than `pull`) and takes it on, over the ground. */
+static void fly_steer(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 want[3], f32 pull, f32 clear, f32 dt) {
+    f32 dv[3], k = 0.f;
+    for (int i = 0; i < 3; i++) dv[i] = want[i] - a->fly_v[i], k += dv[i] * dv[i];
+    k = sqrtf(k);
+    const f32 f = k > pull * dt ? pull * dt / k : 1.f;
+    for (int i = 0; i < 3; i++) a->fly_v[i] += dv[i] * f, cur->pos[i] += a->fly_v[i] * dt;
+    fly_clear_ground(qs, a, cur, clear, dt);
+    set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
+    a->moving = a->fly_stepped = 1;
+    qs->ai_st.moves_logical++;
+}
+/* OSK_DRAGON_TRACE: what the packages have a dragon do */
+static void fly_trace(OskQuestSys *qs, const AiActor *a, f32 dt) {
+    static int on = -1;
+    static f32 t;
+    if (on < 0) on = getenv("OSK_DRAGON_TRACE") != NULL;
+    if (!on || (t += dt) < 0.2f) return;
+    t = 0.f;
+    Spot cur;
+    memset(&cur, 0, sizeof cur);
+    osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell);
+    OSK_LOGI("dpkg %08x pkg %08x leaf %u proc %u kind %u done %u t %.1f fly %u %.1f perch %08x goal %.0f %.0f %.0f w %x r %.0f at %.0f %.0f %.0f w %x dis %d", (unsigned)a->ref,
+             (unsigned)a->pkg, a->leaf, a->proc, a->kind, a->done, (double)a->t, a->fly, (double)a->fly_t, (unsigned)a->perch, (double)a->goal[0],
+             (double)a->goal[1], (double)a->goal[2], (unsigned)a->goal_world, (double)a->radius, (double)cur.pos[0], (double)cur.pos[1],
+             (double)cur.pos[2], (unsigned)cur.world, osk_quest_ref_disabled(qs, a->ref));
+}
 #define PERCH_OFF 2048.f
 #define DRAGON_PULL 1800.f /* [ASSUMED] how hard it can turn, units per second squared */
+/* What the perch it is sent to is: one of the perch markers, or (lands_to_shout) the ground at a plain one. */
+static u32 fly_perch_kind(const OskQuestSys *qs, u32 ref) {
+    const u32 k = ref ? perch_kind(qs, ref) : 0;
+    return ref && !k ? OSK_QAI_PERCH_GROUND : k;
+}
 static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) {
     f32 P[3], h = 0.f, to[3];
     const int perch = a->perch && perch_spot(qs, a->perch, P, &h);
-    const int hole = perch && perch_kind(qs, a->perch) == OSK_QAI_PERCH_HOLE;
+    const u32 kind = perch ? fly_perch_kind(qs, a->perch) : 0;
+    const int hole = kind == OSK_QAI_PERCH_HOLE;
+    if (kind == OSK_QAI_PERCH_GROUND) { /* the marker may hang a little over it */
+        f32 gz;
+        if (qs->wf.ground && qs->wf.ground(qs->wf.user, P[0], P[1], P[2] + LAND_NEAR, cur->world, cur->cell, &gz) && fabsf(gz - P[2]) < LAND_NEAR) P[2] = gz;
+    }
     a->fly_t += dt;
     if (a->fly == OSK_QAI_FLY_NONE) {
         a->fly = perch && dist3d(cur->pos, P) < 300.f ? OSK_QAI_FLY_SITS : OSK_QAI_FLY_FREE; /* a save made while it sat there */
@@ -926,7 +1005,7 @@ static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) 
         if (dist3d(cur->pos, P) > 1.f) set_logical(qs, a->ref, P, cur->world, cur->cell);
         return 1;
     }
-    a->moving = 1;
+    a->moving = a->fly_stepped = 1;
     qs->ai_st.moves_logical++;
     if (a->fly == OSK_QAI_FLY_LEAVES) {
         f32 F[3], fh = 0.f;
@@ -965,6 +1044,7 @@ static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) 
                 cur->pos[2] < gz + 250.f && P[2] > gz + 100.f)
                 cur->pos[2] = gz + 250.f;
         }
+        if (kind == OSK_QAI_PERCH_GROUND && cur->pos[2] < P[2]) cur->pos[2] = P[2];
         set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
         return 0;
     }
@@ -982,7 +1062,7 @@ static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) 
     }
     const f32 d = dist3d(cur->pos, to), reach = perch ? 300.f : radius > 200.f ? radius : 200.f;
     if (d <= reach) {
-        if (!perch) return 1;
+        if (!perch) { a->fly_stepped = 0; return 1; } /* there: fly_on takes it on from here */
         a->fly = OSK_QAI_FLY_LANDS;
         a->fly_t = 0.f;
         a->fly_perch = a->perch;
@@ -995,15 +1075,62 @@ static int fly_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) 
     for (int i = 0; i < 3; i++) at += (to[i] - cur->pos[i]) * a->fly_v[i];
     if (sp > 1.f && at < 0.5f * d * sp) want = 900.f; /* round it comes */
     if (perch && !hole && d < 2500.f && want > 900.f + d * 0.44f) want = 900.f + d * 0.44f;
-    f32 dv[3], k = 0.f;
-    for (int i = 0; i < 3; i++) dv[i] = (to[i] - cur->pos[i]) / d * want - a->fly_v[i], k += dv[i] * dv[i];
-    k = sqrtf(k);
-    const f32 pull = (DRAGON_PULL + (d < 2500.f ? 300.f * a->fly_t : 0.f)) * dt; /* it does not circle for ever */
-    const f32 f = k > pull ? pull / k : 1.f;
-    for (int i = 0; i < 3; i++) a->fly_v[i] += dv[i] * f, cur->pos[i] += a->fly_v[i] * dt;
-    fly_clear_ground(qs, a, cur, DRAGON_CLEAR, dt);
-    set_logical(qs, a->ref, cur->pos, cur->world, cur->cell);
+    const f32 v[3] = {(to[0] - cur->pos[0]) / d * want, (to[1] - cur->pos[1]) / d * want, (to[2] - cur->pos[2]) / d * want};
+    fly_steer(qs, a, cur, v, DRAGON_PULL + (d < 2500.f ? 300.f * a->fly_t : 0.f), DRAGON_CLEAR, dt); /* it does not circle for ever */
     return 0;
+}
+/* issue #18: round and round `c`, `r` from it and `up` over it, at a steady pace: towards a point of the circle ahead of
+ * where it is, the way it is already going round. It used to chase a goal that went round slower than it flies: it caught
+ * up, stopped dead, jerked on, and turned on the spot over and over. */
+static void fly_orbit(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 c[3], f32 r, f32 up, f32 dt) {
+    const f32 x = cur->pos[0] - c[0], y = cur->pos[1] - c[1], ahead = 0.5f;
+    const f32 round = y * a->fly_v[0] - x * a->fly_v[1] < 0.f ? -1.f : 1.f, w = (x * x + y * y > 1.f ? atan2f(x, y) : 0.f) + round * ahead;
+    f32 to[3] = {c[0] + sinf(w) * r, c[1] + cosf(w) * r, c[2] + up}, gz;
+    if (qs->wf.ground && qs->wf.ground(qs->wf.user, to[0], to[1], to[2] + 4000.f, cur->world, cur->cell, &gz) && to[2] < gz + DRAGON_CLEAR)
+        to[2] = gz + DRAGON_CLEAR;
+    f32 sp = sqrtf(0.6f * DRAGON_PULL * r); /* as fast as it can turn in this circle */
+    if (sp > DRAGON_SPEED) sp = DRAGON_SPEED;
+    const f32 d = dist3d(cur->pos, to), k = d > 1.f ? sp / d : 0.f;
+    const f32 v[3] = {(to[0] - cur->pos[0]) * k, (to[1] - cur->pos[1]) * k, (to[2] - cur->pos[2]) * k};
+    fly_steer(qs, a, cur, v, DRAGON_PULL, DRAGON_CLEAR, dt);
+}
+/* issue #18: to `to` and there it hangs in the air, slowing down into it. 1 = it does. */
+static int fly_hover(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], f32 dt) {
+    const f32 d = dist3d(cur->pos, to), in = sqrtf(0.8f * DRAGON_PULL * d), sp = in < d * 1.5f ? in : d * 1.5f;
+    const f32 k = d > 1.f ? (sp < DRAGON_SPEED ? sp : DRAGON_SPEED) / d : 0.f;
+    const f32 v[3] = {(to[0] - cur->pos[0]) * k, (to[1] - cur->pos[1]) * k, (to[2] - cur->pos[2]) * k};
+    f32 clear = DRAGON_CLEAR, gz;
+    if (qs->wf.ground && qs->wf.ground(qs->wf.user, to[0], to[1], to[2] + 64.f, cur->world, cur->cell, &gz) && to[2] - gz < clear)
+        clear = to[2] - gz > 250.f ? to[2] - gz : 250.f; /* its place may be lower than it flies otherwise */
+    fly_steer(qs, a, cur, v, DRAGON_PULL, d < 1500.f ? clear : DRAGON_CLEAR, dt);
+    return d < 120.f;
+}
+/* issue #18: a dragon in the air that the package does not move in this update (it shouts, waits, or the package is over)
+ * goes on flying. It used to stay where it was, stock-still, until the next package. */
+static void fly_on(OskQuestSys *qs, AiActor *a, f32 dt) {
+    static const f32 still[3] = {0.f, 0.f, 0.f};
+    Spot cur;
+    if (!a->fly || a->fly == OSK_QAI_FLY_SITS || a->live || !osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell)) return;
+    if (!same_space(cur.world, cur.cell, a->goal_world, a->goal_cell)) return;
+    if (a->fly != OSK_QAI_FLY_FREE) { fly_step(qs, a, &cur, 64.f, dt); return; } /* coming down or taking off */
+    a->fly_t += dt;
+    const f32 sp = sqrtf(a->fly_v[0] * a->fly_v[0] + a->fly_v[1] * a->fly_v[1] + a->fly_v[2] * a->fly_v[2]);
+    { /* one that stands on the ground stays there */
+        f32 gz;
+        const int known = qs->wf.ground && qs->wf.ground(qs->wf.user, cur.pos[0], cur.pos[1], cur.pos[2] + 64.f, cur.world, cur.cell, &gz);
+        if (sp < 100.f && (!known || cur.pos[2] - gz < 200.f)) return;
+    }
+    const int waits = a->proc == OSK_AIPROC_WAIT || a->proc == OSK_AIPROC_HOLD_POSITION;
+    if (!a->done && (waits || (a->proc == OSK_AIPROC_SHOUT && sp < 400.f))) {
+        fly_steer(qs, a, &cur, still, DRAGON_PULL, 0.f, dt); /* hangs there */
+        return;
+    }
+    if (!a->done && a->t < 4.f && sp > 400.f) { /* on the way from one place to the next, or shouting as it flies by */
+        const f32 k = DRAGON_SPEED / sp, v[3] = {a->fly_v[0] * k, a->fly_v[1] * k, 0.f};
+        fly_steer(qs, a, &cur, v, 600.f, DRAGON_CLEAR, dt);
+        return;
+    }
+    fly_orbit(qs, a, &cur, a->goal, 2000.f, 1200.f, dt);
 }
 
 /* Moves `a` towards its goal (logically, unless the game reports it live). Returns 1 when within radius. */
@@ -1177,8 +1304,13 @@ static int next_leaf(OskQuestSys *qs, AiActor *a) {
     for (u32 i = a->leaf + 1u; i < p->leaves.count; i++) {
         /* a sequence also goes on into a branch of its own (Alduin: flies there, and then [fights, and waits]): the part of
          * the branch that fights. The others of such branches have no end of their own: the package ends before them. */
+        u8 with = 0;
+        if (cur->branch == OSK_AIBR_SEQUENCE && l[i].depth > cur->depth && l[i].proc == OSK_AIPROC_SHOUT) {
+            const u8 at = a->leaf;
+            a->leaf = (u8)i, fly_past(qs, a, p, &with), a->leaf = at; /* a dragon's shout on the wing */
+        }
         const int into = cur->branch == OSK_AIBR_SEQUENCE && l[i].depth > cur->depth &&
-                         (l[i].proc == OSK_AIPROC_USE_WEAPON || l[i].proc == OSK_AIPROC_USE_MAGIC);
+                         (with || l[i].proc == OSK_AIPROC_USE_WEAPON || l[i].proc == OSK_AIPROC_USE_MAGIC);
         const int sim = cur->branch == OSK_AIBR_SIMULTANEOUS && l[i].branch == OSK_AIBR_SIMULTANEOUS &&
                         l[i].depth == cur->depth;
         if (l[i].branch != OSK_AIBR_SEQUENCE && !into && !sim) continue;
@@ -1305,10 +1437,10 @@ u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 w
     }
     return n;
 }
-static void ai_cast(OskQuestSys *qs, AiActor *a) {
+static void ai_cast(OskQuestSys *qs, AiActor *a, u32 leaf) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
-    if (!p || a->leaf >= p->leaves.count) return;
-    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    if (!p || leaf >= p->leaves.count) return;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[leaf];
     const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
     u32 form = 0, target = 0, aim = 0;
     for (u32 i = 0; i < lf->input_count; i++) {
@@ -1326,7 +1458,7 @@ static void ai_cast(OskQuestSys *qs, AiActor *a) {
     /* issue #4: where it shouts. The dragons' perched-shout packages (dunCGAlduinPerchShoutTemplate) give "nearSelf"
      * (Self) before "ShoutTarget": Helgen's tower shouts are aimed at MQ101AlduinTowerAttackTargetREF in the yard and scene
      * C's fire at dunCGAlduinCShoutTarget01REF in the street; Self for both means straight ahead (the tower hole). */
-    if (a->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++, a->act_form = form, a->act_at = aim;
+    if (lf->proc == OSK_AIPROC_SHOUT || form) a->act = OSK_QAI_ACT_SHOUT, a->act_n++, a->act_form = form, a->act_at = aim;
 }
 
 /* T-QUEST8: a follower (Follow procedure). Near its leader it walks behind it; when the leader goes through a door or
@@ -1363,12 +1495,36 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     qs->ai_st.door_hops++;
 }
 
+/* The shout of a fly-past: once it has turned to what it shouts at (3 s at the latest, or the way would be over). */
+static void fly_past_shout(OskQuestSys *qs, AiActor *a) {
+    const u32 leaf = a->with - 1u;
+    a->with = 0;
+    ai_cast(qs, a, leaf);
+}
+static int fly_past_faces(OskQuestSys *qs, AiActor *a) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->with - 1u];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    Spot me, at;
+    f32 rad;
+    u32 r;
+    if (!ref_spot(qs, a->ref, &me)) return 1;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        if (in[i].kind != OSK_AIIN_SINGLE_REF || !input_spot(qs, a, &in[i], &at, &r, &rad) || !r || r == a->ref) continue;
+        const f32 x = at.pos[0] - me.pos[0], y = at.pos[1] - me.pos[1], l = sqrtf(x * x + y * y), v = hypotf(a->fly_v[0], a->fly_v[1]);
+        return l < 1.f || v < 1.f || (x * a->fly_v[0] + y * a->fly_v[1]) > 0.8f * l * v;
+    }
+    return 1;
+}
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     a->walking = 0;
-    if (!a->pkg || a->done) return;
+    if (a->fly || a->flies == 2) fly_trace(qs, a, dt);
+    a->fly_stepped = 0;
+    if (!a->pkg || a->done) { if (a->pkg) fly_on(qs, a, dt); return; }
     a->t += dt;
     /* T-QUEST8: after the wind-up: the package's begin fragment has run by then */
-    if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && !a->used && a->t >= 0.5f) { a->used = 1; ai_cast(qs, a); }
+    if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && !a->used && a->t >= 0.5f) { a->used = 1; ai_cast(qs, a, a->leaf); }
+    if (a->with && a->fly == OSK_QAI_FLY_FREE && (a->t > 3.f || fly_past_faces(qs, a))) fly_past_shout(qs, a);
     int fin = 0;
     switch (a->proc) {
     case OSK_AIPROC_TRAVEL: case OSK_AIPROC_FOLLOW_TO: case OSK_AIPROC_FIND:
@@ -1511,15 +1667,24 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             Spot cur;
             if (osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell) &&
                 same_space(cur.world, cur.cell, a->goal_world, a->goal_cell)) {
-                const f32 r = a->proc == OSK_AIPROC_ORBIT ? (a->radius > 600.f ? a->radius : 1400.f) : 256.f;
-                const f32 ang = a->t * (a->proc == OSK_AIPROC_ORBIT ? 0.55f : 0.25f);
-                f32 saved[3];
-                memcpy(saved, a->goal, sizeof saved);
-                a->goal[0] = saved[0] + sinf(ang) * r;
-                a->goal[1] = saved[1] + cosf(ang) * r;
-                a->goal[2] = saved[2] + (a->proc == OSK_AIPROC_ORBIT ? 1200.f : 650.f);
-                fly_step(qs, a, &cur, 320.f, dt);
-                memcpy(a->goal, saved, sizeof a->goal);
+                if (a->fly != OSK_QAI_FLY_FREE) { fly_step(qs, a, &cur, 320.f, dt); break; } /* off its perch first */
+                a->fly_t += dt;
+                if (a->proc == OSK_AIPROC_ORBIT) {
+                    /* InnerRadius, OuterRadius, Height: anywhere between the two; nearer in, where it is seen [ASSUMED] */
+                    const f32 in = leaf_float(qs, a, 0, 0.f), out = leaf_float(qs, a, 1, 0.f);
+                    f32 r = in > 0.f ? in + (out > in ? (out - in) * 0.25f : 0.f) : a->radius > 600.f ? a->radius : 1400.f;
+                    f32 up = in > 0.f ? leaf_float(qs, a, 2, 0.f) : 1200.f;
+                    if (r < 1000.f) r = 1000.f;
+                    if (r > 5000.f) r = 5000.f;
+                    if (up > 2000.f) up = 2000.f; /* the template's 4000 is out of sight here */
+                    fly_orbit(qs, a, &cur, a->goal, r, up, dt);
+                } else {
+                    const f32 to[3] = {a->goal[0], a->goal[1], a->goal[2] + leaf_float(qs, a, 0, 650.f)};
+                    if (fly_hover(qs, a, &cur, to, dt) || a->t > 20.f) { /* there; on to the shout when there is one */
+                        const OskRecPkai *p = pkai_of(qs, a->pkg);
+                        fin = p && a->leaf + 1u < p->leaves.count;
+                    }
+                }
             }
         } else {
             move_step(qs, a, dt, a->radius);
@@ -1725,6 +1890,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         break;
     }
     if (fin && !next_leaf(qs, a)) package_done(qs, a);
+    if (!a->fly_stepped) fly_on(qs, a, dt);
 }
 
 /* ---------------------------------------------------------------- selection */
@@ -4293,6 +4459,9 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->unarmed = pk && (pk->pkdt_flags & 0x200000u);
     d->drawn = pk && (pk->pkdt_flags & 0x800000u);
     d->ignores = pk && (pk->pkdt_flags & 0x100000u);
+    /* issue #18: Alduin over Helgen fights from the air and never lands or perches for it (his packages there have a
+     * combat style of their own, csDragonCharGenNoLandNoPerch): he keeps to the flight his package gives him. */
+    d->fights = !d->ignores && a->ref != 0x00032DB7u;
     d->sneaks = osk_q_ai_sneaks(qs, a->ref);
     if (a->pkg && a->proc == OSK_AIPROC_USE_WEAPON && a->target != a->ref) d->fires_at = a->target;
     for (u32 i = 0; i < qs->ntied && !d->tied; i++) d->tied = qs->tied[i] == a->ref && osk_quest_get_stage(qs, 0x0003372Bu) < 145;
@@ -4314,7 +4483,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->act_n = a->act_n;
     d->act_form = a->act_form;
     if (a->act_at && osk_q_ref_loc(qs, a->act_at, d->act_pos, NULL, NULL, NULL)) d->act_at = a->act_at;
-    if (a->perch && perch_spot(qs, a->perch, d->perch_pos, &d->heading)) d->perch = perch_kind(qs, a->perch);
+    if (a->perch && perch_spot(qs, a->perch, d->perch_pos, &d->heading)) d->perch = fly_perch_kind(qs, a->perch);
     d->fly = a->fly;
     d->fly_t = a->fly_t;
     d->world = a->goal_world;

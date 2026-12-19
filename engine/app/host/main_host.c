@@ -757,6 +757,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--autoloot")) { autoloot = 1; still = 1; }
         else if (!strcmp(argv[i], "--new-game")) { new_game = 1; still = 1; }
         else if (!strcmp(argv[i], "--race-accept") && i + 1 < argc) race_accept_s = (f32)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--watch") && i + 1 < argc) osk_app_watch((u32)strtoul(argv[++i], NULL, 16), 4.f); /* log lines only: no pictures here */
         else if (!strcmp(argv[i], "--travel") && i + 6 < argc) {
             travel = 1;
             travel_world = (u32)strtoul(argv[++i], NULL, 0);

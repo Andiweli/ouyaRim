@@ -181,7 +181,8 @@ typedef struct AiActor {
     /* a dragon's flight: OSK_QAI_FLY_*, how long, from where, how fast; the perch it comes down on, sits on or leaves */
     f32 fly_t, fly_from[3], fly_v[3];
     u32 fly_perch;
-    u8 fly;
+    u8 fly, fly_stepped;       /* fly_stepped: fly_step moved it this update */
+    u8 with;                   /* a Shout leaf + 1 it does while it flies the current one (Simultaneous); 0 none, or done */
     /* Swept trigger-volume tracking: last checked position and space so fast movement never tunnels thin triggers. */
     f32 trig_prev[3];
     u32 trig_prev_space;

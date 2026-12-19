@@ -2947,6 +2947,181 @@ static void test_ghidra_audit_quest_fixes() {
     osk_script_vm_destroy(vm);
 }
 
+// Issue #18: what a dragon's packages make it do in the air (Alduin over Helgen). It flies round a place without a stop, the
+// radii and the height its package gives; it goes and hangs in the air, shouts, and goes on to the next place; it comes
+// down on a marker on the ground to shout there; and it flies on when the package is over.
+static f32 flat_ground_z;
+static int flat_ground(void *, f32, f32, f32, u32, u32, f32 *z) { *z = flat_ground_z; return 1; }
+static void test_issue18_dragon_flight() {
+    enum : u32 {
+        Q_AIR = 0x0008A001u, KW_DRAGON = 0x00035D59u, SHOUT = 0x0008A002u, MARKER = 0x00000034u, WCELL_D = 0x0008A00Fu,
+        NPC_O = 0x0008A010u, NPC_S, NPC_L, NPC_P, REF_O = 0x0008A020u, REF_S, REF_L, REF_P, M_O = 0x0008A030u, M_1, M_2, M_L, M_T, M_A, M_B, M_B2, M_C,
+        PK_O = 0x0008A040u, PK_S, PK_L, PK_P,
+    };
+    auto pkdt = [](u32 flags) { Bytes b = pod(flags); b.resize(12, 0); b[4] = 18; return b; };
+    auto near = [](u32 form) { return cat({sub("ANAM", zs("Location")), sub("PLDT", cat({pod((s32)0), pod(form), pod((s32)50)}))}); };
+    auto target = [](u32 form) { return cat({sub("ANAM", zs("SingleRef")), sub("PTDA", cat({pod((s32)0), pod(form), pod((s32)0)}))}); };
+    auto number = [](f32 v) { return cat({sub("ANAM", zs("Float")), sub("CNAM", pod(v))}); };
+    auto seq = [](u32 n) { return cat({sub("ANAM", zs("Sequence")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod(n), pod((u32)0)}))}); };
+    auto proc = [](const char *name, std::vector<u8> in) {
+        Bytes b = cat({sub("ANAM", zs("Procedure")), sub("CITC", pod((u32)0)), sub("PNAM", zs(name)), sub("FNAM", pod((u32)0))});
+        for (u8 i : in) b = cat({b, sub("PKC2", pod(i))});
+        return b;
+    };
+    auto pack = [&](u32 id, const char *edid, u32 flags, u32 inputs, Bytes in, Bytes tree) {
+        return record("PACK", 0, id, cat({sub("EDID", zs(edid)), sub("PKDT", pkdt(flags)), sub("PSDT", [] { Bytes b(12, 0); b[0] = b[1] = b[2] = b[3] = (u8)-1; return b; }()),
+                                          sub("PKCU", cat({pod(inputs), pod((u32)0), pod((u32)0)})), in, sub("XNAM", {}), tree}));
+    };
+    Bytes packs = group(label_tag("PACK"), 0, cat({
+        pack(PK_O, "AirOrbit", 0, 4, cat({near(M_O), number(3000.f), number(5000.f), number(2000.f)}), cat({seq(1), proc("Orbit", {0, 1, 2, 3})})),
+        pack(PK_S, "AirHoverShout", 0x100000u, 4, cat({near(M_1), near(M_2), target(M_T), number(0.f)}),
+             cat({seq(4), proc("Hover", {0, 3}), proc("Shout", {2}), proc("Hover", {1, 3}), proc("Shout", {2})})),
+        pack(PK_L, "AirLandShout", 0x100000u, 2, cat({near(M_L), target(M_T)}), cat({seq(2), proc("Travel", {0}), proc("Shout", {1})})),
+        /* dunCGAlduinShoutStrafeTemplate: he flies in, breathes while he flies on, flies out */
+        pack(PK_P, "AirFlyPast", 0x100000u, 4, cat({target(M_A), target(M_T), target(M_B), target(M_C)}),
+             cat({seq(3), proc("Patrol", {0}), sub("ANAM", zs("Simultaneous")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod((u32)2), pod((u32)0)})),
+                  proc("Shout", {1}), proc("Patrol", {2}), proc("Patrol", {3})}))}));
+    auto npc = [](u32 id, const char *edid, u32 pk) {
+        return record("NPC_", 0, id, cat({sub("EDID", zs(edid)), sub("FULL", zs(edid)), sub("KSIZ", pod((u32)1)), sub("KWDA", pod((u32)KW_DRAGON)), sub("PKID", pod(pk))}));
+    };
+    Bytes npcs = group(label_tag("NPC_"), 0, cat({npc(NPC_O, "DragonO", PK_O), npc(NPC_S, "DragonS", PK_S), npc(NPC_L, "DragonL", PK_L), npc(NPC_P, "DragonP", PK_P)}));
+    Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, MARKER, sub("EDID", zs("XMarkerHeading"))));
+    auto alias = [](u32 id, const char *name, u32 ref, u32 pk) {
+        return cat({sub("ALST", pod(id)), sub("ALID", zs(name)), sub("FNAM", pod((u32)0)), sub("ALFR", pod(ref)), sub("ALPC", pod(pk)), sub("ALED", {})});
+    };
+    Bytes qust = group(label_tag("QUST"), 0, record("QUST", 0, Q_AIR, cat({
+        sub("EDID", zs("AirQuest")), sub("DNAM", cat({pod((u16)OSK_QUST_F_START_GAME_ENABLED), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)0)})),
+        sub("INDX", cat({pod((u16)0), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)), sub("ANAM", pod((u32)4)),
+        alias(0, "O", REF_O, PK_O), alias(1, "S", REF_S, PK_S), alias(2, "L", REF_L, PK_L), alias(3, "P", REF_P, PK_P)})));
+    auto at = [](const char *type, u32 id, u32 b, f32 x, f32 y, f32 z) {
+        return record(type, esm::REC_PERSISTENT, id, cat({sub("NAME", pod(b)), sub("DATA", floats({x, y, z, 0, 0, 0}))}));
+    };
+    Bytes refs = cat({at("ACHR", REF_O, NPC_O, 500.f, 0.f, 3000.f), at("ACHR", REF_S, NPC_S, 0.f, 6000.f, 3000.f), at("ACHR", REF_L, NPC_L, 0.f, -8000.f, 3000.f),
+                      at("REFR", M_O, MARKER, 0.f, 0.f, 1000.f), at("REFR", M_1, MARKER, 0.f, 0.f, 1800.f), at("REFR", M_2, MARKER, 3000.f, 0.f, 1800.f),
+                      at("REFR", M_L, MARKER, 2000.f, 2000.f, 30.f), at("REFR", M_T, MARKER, 4000.f, 4000.f, 0.f),
+                      at("ACHR", REF_P, NPC_P, 9000.f, 12000.f, 1500.f), at("REFR", M_A, MARKER, 4000.f, 9000.f, 1200.f),
+                      record("REFR", esm::REC_PERSISTENT, M_B, cat({sub("NAME", pod((u32)MARKER)), sub("XLKR", cat({pod((u32)0), pod((u32)M_B2)})),
+                                                                    sub("DATA", floats({4000.f, 8500.f, 1000.f, 0, 0, 0}))})),
+                      at("REFR", M_B2, MARKER, 4000.f, 1500.f, 1000.f), at("REFR", M_C, MARKER, 4000.f, -4000.f, 1200.f)});
+    Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_D, sub("DATA", pod((u16)0)));
+    Bytes wgroup = group(label_tag("WRLD"), 0, cat({record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel"))),
+        group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, group(WCELL_D, esm::GRP_CELL_CHILDREN, group(WCELL_D, esm::GRP_CELL_PERSISTENT, refs))}))}));
+    esm::LoadOrder lo;
+    std::string err;
+    CHECK(lo.add_bytes("air.esm", cat({tes4(esm::REC_MASTER, {}), stat, npcs, qust, packs, wgroup}), &err) && lo.build(&err));
+    rec::Result rr;
+    rec::Options ro;
+    CHECK(rec::convert_records(lo, nullptr, ro, rr, &err));
+    ai::Result ar;
+    CHECK(ai::convert_ai(lo, ar, &err));
+    script::Compiler comp;
+    for (auto &o : std::vector<Obj>{base("Form", "", {}), base("ObjectReference", "Form", {}), base("Actor", "ObjectReference", {}), base("Quest", "Form", {})}) {
+        pexb::Writer w;
+        auto bytes = w.build(o);
+        auto f = std::make_unique<pex::File>();
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        comp.add(std::move(f));
+    }
+    CHECK(comp.compile(&err));
+    script::VmadStats vs;
+    std::vector<u8> bind_blob = script::build_bindings(lo, comp, vs), index = comp.index_payload(), vm_mem(2u << 20), qs_mem;
+    OskQuestVmUser vmu{};
+    OskScriptConfig vc{};
+    vc.mem = vm_mem.data(), vc.mem_size = vm_mem.size();
+    vc.max_instances = 16, vc.max_stacks = 8, vc.max_strings = 256, vc.max_arrays = 8;
+    vc.load_class = [](void *, u32, u64, u32 *) -> const void * { return nullptr; };
+    vc.form_is_a = osk_quest_vm_form_is_a, vc.attach_on_demand = osk_quest_vm_attach_on_demand, vc.host_user = &vmu;
+    OskScriptVM *vm = osk_script_vm_create(&vc, index.data(), (u32)index.size());
+    CHECK(vm != nullptr);
+    if (!vm) return;
+    auto tab = [](const std::vector<world::Payload> &pl, const char *t) -> const void * {
+        for (const auto &p : pl) if (p.key == rec::table_key(OSK_FOURCC(t[0], t[1], t[2], t[3]))) return p.bytes.data();
+        return nullptr;
+    };
+    OskQuestConfig qc;
+    osk_quest_default_config(&qc);
+    qc.vm = vm, qc.bindings = bind_blob.data();
+    qc.tables.qust = tab(rr.payloads, "QUST"), qc.tables.strp = tab(rr.payloads, "STRP"), qc.tables.refl = tab(rr.payloads, "REFL");
+    qc.tables.fdir = tab(rr.payloads, "FDIR"), qc.tables.npc = tab(rr.payloads, "NPC_");
+    qc.tables.pkai = tab(ar.payloads, "PKAI"), qc.tables.aicn = tab(ar.payloads, "AICN"), qc.tables.npkg = tab(ar.payloads, "NPKG");
+    qc.tables.actv = tab(ar.payloads, "ACTV"), qc.tables.aist = tab(ar.payloads, "AIST"), qc.tables.qapk = tab(ar.payloads, "QAPK");
+    qc.max_refs = 64, qc.max_values = 64;
+    qs_mem.resize(osk_quest_sys_mem_size(&qc));
+    qc.mem = qs_mem.data(), qc.mem_size = qs_mem.size();
+    OskQuestSys *qs = osk_quest_sys_create(&qc);
+    CHECK(qs != nullptr);
+    if (!qs) { osk_script_vm_destroy(vm); return; }
+    vmu.sys = qs;
+    OskQuestWorldFns wf = {};
+    wf.ground = flat_ground;
+    flat_ground_z = 0.f;
+    osk_quest_sys_set_world_fns(qs, &wf);
+    osk_quest_sys_set_player(qs, (const f32[3]){0.f, 0.f, 0.f}, 0x3C, 0);
+    if (!osk_quest_is_running(qs, Q_AIR)) osk_quest_start(qs, Q_AIR);
+    const u32 who[4] = {REF_O, REF_S, REF_L, REF_P};
+    const f32 dt = 1.f / 60.f;
+    f32 was[4][3] = {}, slowest = 1e9f, fastest = 0.f, nearest = 1e9f, farthest = 0.f, round = 0.f, ang = 0.f, stood = 0.f, landed_z = 1e9f, hung = 0.f, longest = 0.f;
+    u32 shouts[4] = {}, on_ground = 0;
+    f32 past_y = 0.f, past_v = 0.f;
+    int began = 0, done_at = 0;
+    f32 slow_done = 1e9f;
+    for (int f = 0; f < 60 * 90; f++) {
+        osk_quest_sys_update(qs, dt, 0);
+        for (int k = 0; k < 4; k++) {
+            OskQuestAiDirective d{};
+            f32 p[3], rot[3];
+            u32 w, c;
+            if (!osk_quest_ai_directive(qs, who[k], &d) || !osk_quest_ref_moved(qs, who[k], p, rot, &w, &c)) continue;
+            began |= 1 << k;
+            const u32 had = shouts[k];
+            shouts[k] = d.act_n;
+            const f32 v = std::sqrt((p[0] - was[k][0]) * (p[0] - was[k][0]) + (p[1] - was[k][1]) * (p[1] - was[k][1]) + (p[2] - was[k][2]) * (p[2] - was[k][2])) / dt;
+            if (k == 0 && f > 60 * 10) {  // round and round
+                const f32 r = std::hypot(p[0], p[1]), a = std::atan2(p[0], p[1]);
+                slowest = std::min(slowest, v), fastest = std::max(fastest, v), nearest = std::min(nearest, r), farthest = std::max(farthest, r);
+                f32 da = a - ang;
+                if (da > 3.14159f) da -= 6.28319f; else if (da < -3.14159f) da += 6.28319f;
+                if (f > 60 * 10 + 1) round += da;
+                ang = a;
+                CHECK(d.fights == 1 && d.fly == OSK_QAI_FLY_FREE);
+                if (g_fail) break;
+            }
+            if (k == 1 && f > 0) {
+                CHECK(d.fights == 0);
+                stood = v < 1.f ? stood + dt : 0.f;  // it may hang in the air for the length of a shout, not for good
+                longest = std::max(longest, stood);
+                if (d.done) done_at = done_at ? done_at : f;
+                if (done_at && f > done_at + 180) slow_done = std::min(slow_done, v);
+            }
+            if (k == 2) {
+                if (d.fly == OSK_QAI_FLY_SITS) {
+                    on_ground++, landed_z = p[2], hung = std::hypot(p[0] - 2000.f, p[1] - 2000.f);
+                    CHECK(d.perch == OSK_QAI_PERCH_GROUND);
+                }
+                if (d.act_n && !on_ground) CHECK(!"shouted before it was down");
+            }
+            if (k == 3 && shouts[k] > had) {  // in flight, ahead of what it shouts at
+                past_y = p[1], past_v = v;
+                CHECK(d.act_at == M_T && d.fly == OSK_QAI_FLY_FREE);
+            }
+            std::memcpy(was[k], p, sizeof p);
+        }
+        if (g_fail) break;
+    }
+    std::printf("issue #18: orbit %.0f..%.0f from its middle at %.0f..%.0f u/s, %.1f times round; %u shouts in the air, longest stop %.1f s; "
+                "%u on the ground at %.0f\n", nearest, farthest, slowest, fastest, std::fabs(round) / 6.28319, (unsigned)shouts[1], longest, (unsigned)shouts[2], landed_z);
+    std::printf("issue #18: fly-past: %u shout at y %.0f, %.0f u/s\n", (unsigned)shouts[3], past_y, past_v);
+    CHECK(shouts[3] == 1 && past_y > 6000.f && past_y < 9500.f && past_v > 500.f);
+    CHECK(began == 15);
+    CHECK(slowest > 1000.f && fastest < 2300.f);
+    CHECK(nearest > 2800.f && farthest < 5200.f);
+    CHECK(std::fabs(round) > 6.28f * 4.f);
+    CHECK(shouts[1] == 2 && longest < 5.f && done_at > 0 && slow_done > 500.f);
+    CHECK(shouts[2] == 1 && on_ground > 60 && hung < 2.f && std::fabs(landed_z) < 1.f);
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(vm);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -2966,6 +3141,7 @@ int main() {
     test_issue10_greeters_and_world_acti();
     test_cart_ai_and_natives_fixes();
     test_ghidra_audit_quest_fixes();
+    test_issue18_dragon_flight();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

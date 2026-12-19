@@ -4841,6 +4841,9 @@ static void quest_notes_poll(OskQuestSys *qs) {
     QN.init = 1;
 }
 
+/* test aid: osk_app_watch. from: 1 the player's eyes, 2 a free camera at off from the actor */
+static struct { u32 ref, frames, taken, from, fly, act_n; f32 every, t, off[3]; int due; } WATCH;
+static int watch_free(void);
 static int app_stealth_los(void *u, const f32 from[3], const f32 to[3]) {
     (void)u;
     if (!A.col) return 1;
@@ -4954,7 +4957,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     F->fp_count = 0;
     {
         const u32 n0 = F->draws.count;
-        if (!(s_hide_fp_geometry && A.camera.mode == OSK_CAMERA_FIRST)) osk_body_build_draws(&F->view, &F->draws);
+        if (!((s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST)) osk_body_build_draws(&F->view, &F->draws);
         if (A.camera.mode == OSK_CAMERA_FIRST && F->draws.count > n0) {
             F->fp_first = n0;
             F->fp_count = F->draws.count - n0;
@@ -5076,7 +5079,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             }
         }
         /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
-        f32 eng = CB.cap_dragon[i] ? 4096.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
+        f32 eng = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
         const int spotted = !A.player.sneaking || CB.detection >= 0.8f || (c->flags & OSK_CBT_F_IN_COMBAT);
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && spotted &&
                      (d < eng || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < keep));
@@ -5184,7 +5187,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     /* T-HUD2: the original shows the crosshair in both camera modes (the rect HUD keeps first person only) */
     hi.crosshair = CB.no_crosshair ? 0 : osk_hud_art() ? 1 : A.camera.mode == OSK_CAMERA_FIRST;
     hi.in_combat = CB.pc.in_combat;
-    hi.hidden = free_cam || DR.phase == OSK_APP_TRANSITION_LOADING || app_magic_menu_open();
+    hi.hidden = free_cam || watch_free() || DR.phase == OSK_APP_TRANSITION_LOADING || app_magic_menu_open();
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
     hi.objective = CB.objective[0] ? CB.objective : NULL;
@@ -7198,6 +7201,7 @@ static void qg_directives(f32 dt) {
         memcpy(ad.act_at, d[i].act_pos, sizeof ad.act_at);
         ad.fly = (u8)d[i].fly;
         ad.fly_t = d[i].fly_t;
+        ad.fights = (u8)(d[i].fights != 0);
         if (d[i].perch && ad.kind == 1) {
             ad.perch = (u8)d[i].perch;
             memcpy(ad.anchor, d[i].perch_pos, sizeof ad.anchor);
@@ -9892,17 +9896,76 @@ static void door_auto(void) {
  * doors, so a quest can be seen to play without anyone at the stick. */
 static struct { int on; f32 pts[OSK_NAV_MAX_PATH][3]; u32 n; f32 plan_t, act_t, log_t, stuck_t, out_t, out_yaw, there, last[3], goal[3]; OskQuestTarget t; int have; } BOT;
 void osk_app_set_bot(int on) { BOT.on = s_bot = on; }
+#define WATCH_FRAMES 45u
+void osk_app_watch(u32 ref, f32 every) { memset(&WATCH, 0, sizeof WATCH), WATCH.ref = ref, WATCH.every = every; }
+int osk_app_watch_due(void) { return WATCH.due; }
+/* A place in the open from which nothing stands in front of `to`: before him and to his side first, then all round. */
+static int watch_place(const f32 to[3], f32 heading, f32 off[3]) {
+    static const f32 far[3] = {1500.f, 1050.f, 2100.f}, up[4] = {0.12f, 0.45f, -0.2f, 0.9f};
+    for (u32 r = 0; r < 3; r++)
+        for (u32 u = 0; u < 4; u++)
+            for (u32 k = 0; k < 12; k++) {
+                const f32 w = heading + 0.7f + 0.5235988f * (f32)((k & 1u) ? -(s32)((k + 1u) / 2u) : (s32)(k / 2u));
+                const f32 o[3] = {sinf(w) * cosf(up[u]) * far[r], cosf(w) * cosf(up[u]) * far[r], sinf(up[u]) * far[r]};
+                const f32 at[3] = {to[0] + o[0], to[1] + o[1], to[2] + o[2]}, down[3] = {0.f, 0.f, -1.f};
+                OskRayHit hit;
+                if (!app_stealth_los(NULL, at, to) || !app_stealth_los(NULL, to, at)) continue;
+                if (A.col && (!osk_collision_raycast(A.col, at, down, 8000.f, &hit) || hit.distance < 80.f)) continue; /* under the ground, or in it */
+                memcpy(off, o, 12);
+                return 1;
+            }
+    return 0;
+}
+static void watch_view(OskFrameView *v, f32 dt) {
+    OskActorState as;
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskQuestAiDirective q;
+    WATCH.due = 0;
+    if (!WATCH.ref || !osk_actors_get_loaded(WATCH.ref, &as)) { WATCH.frames = 0, WATCH.from = 0; return; }
+    memset(&q, 0, sizeof q);
+    if (qs) osk_quest_ai_directive(qs, WATCH.ref, &q);
+    WATCH.t += dt;
+    if (!WATCH.frames && ((q.fly == OSK_QAI_FLY_SITS && WATCH.fly != q.fly) || q.act_n > WATCH.act_n) && WATCH.t < WATCH.every - 0.8f)
+        WATCH.t = WATCH.every - 0.8f; /* he is down, or shouts: the flame is out by the time of the picture */
+    WATCH.fly = q.fly, WATCH.act_n = q.act_n;
+    if (WATCH.t < WATCH.every) return;
+    OskCamera c = A.camera;
+    const int hole = q.fly == OSK_QAI_FLY_SITS && q.perch == OSK_QAI_PERCH_HOLE; /* his head is in the tower, the rest of him outside */
+    const f32 sh = sinf(as.heading), ch = cosf(as.heading), up = (hole ? 370.f : 120.f) * as.scale;
+    const f32 head[3] = {as.pos[0] + (hole ? sh * 300.f : 0.f), as.pos[1] + (hole ? ch * 300.f : 0.f), as.pos[2] + up};
+    const f32 body[3] = {as.pos[0] - (hole ? sh * 500.f : 0.f), as.pos[1] - (hole ? ch * 500.f : 0.f), as.pos[2] + up};
+    if (!WATCH.frames || (WATCH.from == 2 && !app_stealth_los(NULL, (const f32[3]){body[0] + WATCH.off[0], body[1] + WATCH.off[1], body[2] + WATCH.off[2]}, body))) {
+        const f32 e[3] = {head[0] - c.pos[0], head[1] - c.pos[1], head[2] - c.pos[2]};
+        const int sees = e[0] * e[0] + e[1] * e[1] + e[2] * e[2] < 5000.f * 5000.f && app_stealth_los(NULL, c.pos, head);
+        /* every other one with the player's own eyes, when he has him in sight */
+        WATCH.from = sees && (WATCH.taken & 1u) ? 1 : watch_place(body, hole ? as.heading + 3.1415927f : as.heading, WATCH.off) ? 2 : 1;
+    }
+    const f32 *to = WATCH.from == 2 ? body : head;
+    if (WATCH.from == 2) for (int k = 0; k < 3; k++) c.pos[k] = to[k] + WATCH.off[k];
+    const f32 d[3] = {to[0] - c.pos[0], to[1] - c.pos[1], to[2] - c.pos[2]}, flat = sqrtf(d[0] * d[0] + d[1] * d[1]);
+    c.yaw = atan2f(d[0], d[1]);
+    c.pitch = atan2f(d[2], flat + 1.f);
+    c.roll = 0.f;
+    osk_camera_frame_view(&c, v);
+    if (++WATCH.frames < WATCH_FRAMES) return;
+    WATCH.due = 1, WATCH.t = 0.f, WATCH.frames = 0;
+    OSK_LOGI("watch: picture %u of %08x (%s) at %.0f %.0f %.0f, %.0f away, seen %u, package %08x proc %u fly %u perch %u act %u, stages %d / %d", (unsigned)++WATCH.taken,
+             (unsigned)WATCH.ref, WATCH.from == 2 ? "free" : "player", (double)as.pos[0], (double)as.pos[1], (double)as.pos[2], (double)sqrtf(flat * flat + d[2] * d[2]), as.visible,
+             (unsigned)q.package, q.proc, (unsigned)q.fly, (unsigned)q.perch, (unsigned)q.act_n, qs ? osk_quest_get_stage(qs, 0x0003372Bu) : 0,
+             qs ? osk_quest_get_stage(qs, 0x000D0593u) : 0);
+}
+static int watch_free(void) { return WATCH.from == 2 && (WATCH.frames || WATCH.due); }
 static void bot_frame(f32 dt) {
     static int init;
     if (!init) init = 1, BOT.on |= getenv("OSK_BOT") != NULL, s_bot = BOT.on;
     OskQuestSys *qs = osk_quest_app_sys();
     if (!BOT.on || !qs || QG.ai_driven || (QG.controls & OSK_QCTL_MOVEMENT) || QG.riding || QG.on_block || DR.phase != OSK_APP_TRANSITION_NONE) return;
     BOT.plan_t -= dt, BOT.act_t -= dt, BOT.log_t -= dt;
-    { /* OSK_BOT_HOLD="x y range": he stops there */
-        static f32 h[3] = {-1.f};
+    { /* OSK_BOT_HOLD="x y range [seconds]": he stops there, that long or for good */
+        static f32 h[4] = {-1.f};
         const char *e = h[0] == -1.f ? getenv("OSK_BOT_HOLD") : NULL;
-        if (h[0] == -1.f && (!e || sscanf(e, "%f %f %f", &h[0], &h[1], &h[2]) != 3)) h[0] = h[2] = 0.f;
-        if (h[2] > 0.f && hypotf(h[0] - A.player.pos[0], h[1] - A.player.pos[1]) < h[2]) return;
+        if (h[0] == -1.f && (!e || sscanf(e, "%f %f %f %f", &h[0], &h[1], &h[2], &h[3]) < 3)) h[0] = h[2] = 0.f;
+        if (h[2] > 0.f && hypotf(h[0] - A.player.pos[0], h[1] - A.player.pos[1]) < h[2] && (h[3] <= 0.f || (h[3] -= dt) > 0.f || (h[2] = 0.f))) return;
     }
     const OskInventory *inv = osk_inv_player();
     static u32 wore;
@@ -9975,6 +10038,11 @@ static void bot_frame(f32 dt) {
         if (BOT.act_t <= 0.f) BOT.act_t = 1.f, s_bot_press = !osk_app_activate() && !activation_off();
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
+    }
+    if (BOT.t.alias_ref == 0x000e24c3u && !BOT.n && A.player.pos[2] > 8800.f && hypotf(A.player.pos[0] - 14900.f, A.player.pos[1] + 83400.f) < 330.f) {
+        /* Helgen's tower: the way to the inn is through the hole, not through the wall beside it */
+        const f32 hx = 15160.f - A.player.pos[0], hy = -83340.f - A.player.pos[1];
+        if (hx * hx + hy * hy > 60.f * 60.f) dx = hx, dy = hy;
     }
     for (u32 i = 0; i < SW.n; i++) { /* doors on the way */
         const OskCellRef *r = SW.d[i].open ? NULL : swing_ref(&SW.d[i]);
@@ -10265,6 +10333,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_camera_free_move(&A.camera, in, dt);
     }
     osk_camera_frame_view(&A.camera, &F->view);
+    watch_view(&F->view, dt);
     door_loading_check();
     if (DR.phase == OSK_APP_TRANSITION_NONE) door_find_target(&F->view);
     else DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
@@ -10364,12 +10433,13 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
 
     OSK_ZONE_BEGIN("world");
     f32 vel[3] = {0, 0, 0};
+    const f32 *load_at = watch_free() ? A.camera.pos : F->view.cam_pos; /* the world stays loaded round the player */
     if (A.have_last_cam && dt > 0.f)
-        for (int i = 0; i < 3; i++) vel[i] = (F->view.cam_pos[i] - A.last_cam[i]) / dt;
-    memcpy(A.last_cam, F->view.cam_pos, sizeof A.last_cam);
+        for (int i = 0; i < 3; i++) vel[i] = (load_at[i] - A.last_cam[i]) / dt;
+    memcpy(A.last_cam, load_at, sizeof A.last_cam);
     A.have_last_cam = 1;
     osk_world_set_frame_dt(dt);
-    osk_world_update(F->view.cam_pos, vel);
+    osk_world_update(load_at, vel);
     F->draws.items = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * A.cfg.max_draws, 16);
     F->draws.capacity = F->draws.items ? A.cfg.max_draws : 0;
     F->draws.count = 0;
