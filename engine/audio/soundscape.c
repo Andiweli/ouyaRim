@@ -1294,7 +1294,10 @@ void osk_soundscape_update(const OskSoundscapeInput *in)
             S.reverb_sent = 1.0f;
         }
     } else {
-        S.last_revb_idx = OSK_SSC_NONE;
+        if (S.last_revb_idx != OSK_SSC_NONE) {
+            S.last_revb_idx = OSK_SSC_NONE;
+            S.reverb_sent = -1.0f; /* the mixer still has the last room's REVB: send this one even at a steady fade */
+        }
         S.reverb_fade = ramp_toward(S.reverb_fade, is_interior ? 1.0f : 0.0f, in->dt, SS_AS_FADE_IN, SS_AS_FADE_OUT);
         if (fabsf(S.reverb_fade - S.reverb_sent) >= 0.005f ||
             ((S.reverb_fade == 0.0f || S.reverb_fade == 1.0f) && S.reverb_fade != S.reverb_sent)) {

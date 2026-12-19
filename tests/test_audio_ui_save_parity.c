@@ -461,6 +461,23 @@ static void test_soundscape_musc_aspc_water_and_snct(void) {
     osk_audio_set_highlight_voice(0);
     osk_audio_set_doppler_scale(1.0f);
 
+    /* Issue #19: from a room with its own REVB (fully faded in) straight into one without, and back: each gets its own */
+    s16 pcm[2 * 512];
+    for (int i = 0; i < 60; i++) { osk_soundscape_update(&in); osk_audio_render(pcm, 512); } /* 3.0 s */
+    osk_soundscape_get_stats(&st);
+    CHECK_NEAR(st.reverb_fade, 1.0f, 1e-4f);
+    osk_audio_get_reverb(&cur_rev);
+    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+    in.interior_cell = 0x5001u; /* no acoustic space */
+    osk_soundscape_update(&in);
+    osk_audio_get_reverb(&cur_rev);
+    CHECK_NEAR(cur_rev.delay_ms, 32.0f, 0.01f);
+    CHECK_NEAR(cur_rev.wet, 0.28f, 0.001f);
+    in.interior_cell = 0x5000u;
+    osk_soundscape_update(&in);
+    osk_audio_get_reverb(&cur_rev);
+    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+
     osk_soundscape_shutdown();
     osk_audio_shutdown();
     free(tb.data);
