@@ -283,6 +283,8 @@ typedef struct Actor {
     OskAnimMat34 *model;           /* MAX_BONES persistent model matrices */
     OskResMesh att_res[MAX_ATTACH];
     u16 att_bone[MAX_ATTACH];
+    u32 covered;                   /* biped slots of what he wears: hides hair and ears (osk_head_part_hidden) ... */
+    u8 head_first, head_end;       /* ... of these meshes: his head's */
     /* AnimObjects: what the clip playing has him hold ('AOBJ'); prop_on: which are in hand at this moment of it */
     u64 prop_clip;
     OskResMesh prop_res[OSK_ANIM_PROPS_MAX];
@@ -2044,7 +2046,11 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     a->sun_target = 1.f;
     const AnimSet *S = &G.sets[set];
     const u32 *ml = osk_rec_list(G.npca, L->meshes, 4);
+    const u32 head_at = osk_look_head_first(L->flags, L->meshes.count);
+    a->covered = L->covered;
+    a->head_first = MAX_MESHES, a->head_end = 0;
     for (u32 i = 0; i < L->meshes.count; i++) {
+        if (i == head_at) a->head_first = a->mesh_count;
         u64 key = (u64)ml[i * 4] | ((u64)ml[i * 4 + 1] << 32);
         u32 slots = ml[i * 4 + 2];
         if ((slots & 0x200u) && !(slots & 0x4u)) { /* shield (biped slot 39): static NIF, rigid on the SHIELD node */
@@ -2060,6 +2066,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         a->skin[a->mesh_count] = skin_acquire(key, (u8)set);
         a->mesh_count++;
     }
+    if (a->head_first < a->mesh_count) a->head_end = a->mesh_count; /* (a severed head's gore comes after) */
     const OskRecList *att = G.atta ? (const OskRecList *)osk_rec_find(G.atta, r->npc) : NULL;
     if (att) {
         const u32 *al = osk_rec_list(G.atta, *att, 4);
@@ -6086,6 +6093,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
+                if (m >= a->head_first && m < a->head_end && osk_head_part_hidden(sk->subs[sm].body_part, a->covered)) continue;
                 if (far && (subs[k].shader == OSK_SHADER_EYE || subs[k].pass == OSK_PASS_TRANSLUCENT)) {
                     G.stats.detail_skipped++;
                     continue;
@@ -6256,6 +6264,7 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             for (u32 k = 0; k < n; k++) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
+                if (m >= a->head_first && m < a->head_end && osk_head_part_hidden(sk->subs[sm].body_part, a->covered)) continue;
                 if (subs[k].shader == OSK_SHADER_EYE || (sm < 64 && (hm >> sm & 1))) continue;
                 if (!emit_shadow_actor(out, g, &subs[k], w, (const f32 *)a->pal[m][sk->subs[sm].palette_first]))
                     return out->shadow_caster_count - start;

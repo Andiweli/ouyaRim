@@ -61,6 +61,21 @@ enum {
     OSK_LOOK_F_HEAD_PARTS = 1u << 2, /* head = HDPT models (no FaceGen file) */
     OSK_LOOK_F_TEMPLATED = 1u << 3   /* traits or inventory came from a TPLT chain */
 };
+/* OskRecNpcLook.flags bits 8..15: 1 + the first head entry of `meshes` (FaceGen head or head parts; all to the end of
+ * the list are), 0 = none. */
+#define OSK_LOOK_HEAD_SHIFT 8
+static inline u32 osk_look_head_first(u32 flags, u32 count) {
+    const u32 at = flags >> OSK_LOOK_HEAD_SHIFT & 0xFFu;
+    return at ? at - 1u : count;
+}
+/* Does what is worn hide this part of a head mesh? body_part = its dismember partition (osk/skin.h), covered = the biped
+ * slots of the worn ARMAs (OskRecNpcLook.covered). Partitions 130, 131, 141, 142 and 143 are there while nothing covers
+ * slot 30 .. 43: 131 hair under a helmet, 141 long hair under a hood, 143 ears. A closed helmet (slot 30, the head)
+ * leaves the neck only. */
+static inline int osk_head_part_hidden(u32 body_part, u32 covered) {
+    if (covered & 1u) return body_part != 230u;
+    return (body_part == 131u || (body_part >= 141u && body_part <= 143u)) && (covered >> (body_part - 130u) & 1u);
+}
 
 typedef struct OskRecNpcLook {
     u64 skeleton_key;   /* osk_path_key(race skeleton .nif for the sex); anims.osk OSKS key = same path, .hkx */

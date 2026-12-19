@@ -497,6 +497,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             const Arma &am = db.arma.at(oa.first);
             add_mesh(db.arma_model(am, sex, L.weight), am.biped, oa.first);
         }
+        const u32 head_at = (u32)(flat.size() / 4) + 1;
         // head: FaceGen geometry of the traits NPC, else head parts (NPC's, then race defaults by type)
         u32 owner = traits->form >> 24;
         std::string face;
@@ -530,6 +531,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             }
             if (!parts.empty()) { L.flags |= OSK_LOOK_F_HEAD_PARTS; S.looks_head_parts++; }
         }
+        if (flat.size() / 4 >= head_at && head_at < 256) L.flags |= head_at << OSK_LOOK_HEAD_SHIFT;
         if (flat.empty()) S.looks_no_meshes++;
         L.meshes = look_t.list(flat, 4);
         look_t.add(base.form, L);
