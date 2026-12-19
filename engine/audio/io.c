@@ -142,6 +142,17 @@ static int open_stream(OskAudio *a, OskStream *s)
     int loop = s->loop_override < 0 ? (h->flags & OSK_SOUND_F_LOOP) != 0 : s->loop_override;
     u32 loop_start = (h->flags & OSK_SOUND_F_LOOP) ? h->loop_start : 0;
     u32 loop_end = (h->flags & OSK_SOUND_F_LOOP) ? h->loop_end : h->num_frames;
+    /* MUST LNAM mid-track loop cue point override (seconds -> frames). */
+    if (s->loop_end_sec > s->loop_start_sec && h->sample_rate > 0) {
+        u32 ls = (u32)(s->loop_start_sec * (f32)h->sample_rate + 0.5f);
+        u32 le = (u32)(s->loop_end_sec * (f32)h->sample_rate + 0.5f);
+        if (le > h->num_frames) le = h->num_frames;
+        if (ls < le) {
+            loop = 1;
+            loop_start = ls;
+            loop_end = le;
+        }
+    }
     u32 total = (h->num_frames + h->block_frames - 1) / h->block_frames;
     return osk_stream_ring_init(&s->ring, s->buf, a->cfg.stream_chunk_bytes, a->cfg.stream_chunks,
                                 (u32)h->block_bytes * h->channels, total, loop, loop_start / h->block_frames,

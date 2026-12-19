@@ -78,7 +78,254 @@ static struct {
     f32 map_center[2];
     int map_follow, map_all;
     OskUiScreen inv_back; /* I1: where the inventory / container screens return to (NONE = game) */
+    /* Credits & Tutorial/Help screens */
+    f32 credits_y;
+    u32 tutorial_topic;
+    int tutorial_scroll;
+    /* QuantityMenu popup */
+    struct {
+        int active;
+        char prompt[64];
+        s32 min_v, max_v, val;
+        OskUiQuantityFn fn;
+        void *user;
+    } qty;
 } U;
+
+/* ---- Controls Remapping (defaults, conflict swap, button art names) ---- */
+static const char *const k_action_names[OSK_ACT_COUNT] = {
+    "Left Attack/Block", "Right Attack/Block", "Activate", "Ready Weapon", "Tween Menu",
+    "Toggle POV", "Jump", "Sprint", "Shout", "Sneak", "Journal"
+};
+
+void osk_ui_controls_defaults(u32 out_binds[OSK_ACT_COUNT]) {
+    if (!out_binds) return;
+    out_binds[OSK_ACT_LEFT_HAND]  = OSK_BTN_L;
+    out_binds[OSK_ACT_RIGHT_HAND] = OSK_BTN_R;
+    out_binds[OSK_ACT_ACTIVATE]   = OSK_BTN_CROSS;
+    out_binds[OSK_ACT_READY]      = OSK_BTN_SQUARE;
+    out_binds[OSK_ACT_TWEEN]      = OSK_BTN_SELECT;
+    out_binds[OSK_ACT_POV]        = OSK_BTN_LEFT;
+    out_binds[OSK_ACT_JUMP]       = OSK_BTN_TRIANGLE;
+    out_binds[OSK_ACT_SPRINT]     = OSK_BTN_CIRCLE;
+    out_binds[OSK_ACT_SHOUT]      = OSK_BTN_RIGHT;
+    out_binds[OSK_ACT_SNEAK]      = OSK_BTN_DOWN;
+    out_binds[OSK_ACT_JOURNAL]    = OSK_BTN_START;
+}
+
+const char *osk_ui_controls_action_name(int action) {
+    return (action >= 0 && action < OSK_ACT_COUNT) ? k_action_names[action] : "";
+}
+
+const char *osk_ui_controls_button_name(u32 vita_btn) {
+    switch (vita_btn) {
+    case OSK_BTN_CROSS:    return "PS3_A";
+    case OSK_BTN_CIRCLE:   return "PS3_B";
+    case OSK_BTN_SQUARE:   return "PS3_X";
+    case OSK_BTN_TRIANGLE: return "PS3_Y";
+    case OSK_BTN_L:        return "PS3_LB";
+    case OSK_BTN_R:        return "PS3_RB";
+    case OSK_BTN_START:    return "PS3_Start";
+    case OSK_BTN_SELECT:   return "PS3_Back";
+    case OSK_BTN_UP:       return "PS3_UP";
+    case OSK_BTN_DOWN:     return "PS3_UD";
+    case OSK_BTN_LEFT:     return "PS3_LR";
+    case OSK_BTN_RIGHT:    return "PS3_RIGHT";
+    default:               return "PS3_A";
+    }
+}
+
+int osk_ui_controls_remap(int action, u32 vita_btn) {
+    if (action < 0 || action >= OSK_ACT_COUNT || !vita_btn) return 0;
+    /* Only allow single valid Vita button bits */
+    const u32 allowed = OSK_BTN_CROSS | OSK_BTN_CIRCLE | OSK_BTN_SQUARE | OSK_BTN_TRIANGLE |
+                        OSK_BTN_L | OSK_BTN_R | OSK_BTN_START | OSK_BTN_SELECT |
+                        OSK_BTN_UP | OSK_BTN_DOWN | OSK_BTN_LEFT | OSK_BTN_RIGHT;
+    u32 bit = vita_btn & allowed;
+    if (!bit) return 0;
+    /* Isolate lowest set bit if multiple pressed */
+    bit &= (u32)(-(s32)bit);
+    const u32 prev = U.settings.keybinds[action];
+    if (prev == bit) return 1;
+    /* Conflict swap: if another action already uses `bit`, give it `prev`. */
+    for (int i = 0; i < OSK_ACT_COUNT; i++) {
+        if (i != action && U.settings.keybinds[i] == bit) {
+            U.settings.keybinds[i] = prev;
+            break;
+        }
+    }
+    U.settings.keybinds[action] = bit;
+    return 1;
+}
+
+void osk_ui_controls_reset(void) {
+    osk_ui_controls_defaults(U.settings.keybinds);
+}
+
+/* ---- QuantityMenu popup ---- */
+void osk_ui_set_quantity_threshold(s32 threshold) {
+    U.settings.quantity_threshold = threshold < 2 ? 2 : threshold;
+}
+s32 osk_ui_quantity_threshold(void) {
+    return U.settings.quantity_threshold >= 2 ? U.settings.quantity_threshold : 5;
+}
+int osk_ui_quantity_active(void) { return U.qty.active; }
+s32 osk_ui_quantity_value(void) { return U.qty.val; }
+
+int osk_ui_open_quantity(const char *prompt, s32 min_val, s32 max_val, s32 initial, OskUiQuantityFn fn, void *user) {
+    if (max_val < 1) return 0;
+    if (min_val < 1) min_val = 1;
+    if (min_val > max_val) min_val = max_val;
+    if (initial < min_val) initial = min_val;
+    if (initial > max_val) initial = max_val;
+    U.qty.active = 1;
+    osk_ui_sanitize(U.qty.prompt, sizeof U.qty.prompt, prompt && prompt[0] ? prompt : "HOW MANY?");
+    U.qty.min_v = min_val;
+    U.qty.max_v = max_val;
+    U.qty.val = initial;
+    U.qty.fn = fn;
+    U.qty.user = user;
+    return 1;
+}
+
+int ui_quantity_update(u32 pressed) {
+    if (!U.qty.active) return 0;
+    const s32 span = U.qty.max_v - U.qty.min_v;
+    const s32 big = span >= 50 ? span / 10 : 5;
+    if (pressed & OSK_BTN_LEFT) U.qty.val = U.qty.val > U.qty.min_v ? U.qty.val - 1 : U.qty.min_v;
+    if (pressed & OSK_BTN_RIGHT) U.qty.val = U.qty.val < U.qty.max_v ? U.qty.val + 1 : U.qty.max_v;
+    if (pressed & OSK_BTN_L) {
+        U.qty.val -= big;
+        if (U.qty.val < U.qty.min_v) U.qty.val = U.qty.min_v;
+    }
+    if (pressed & OSK_BTN_R) {
+        U.qty.val += big;
+        if (U.qty.val > U.qty.max_v) U.qty.val = U.qty.max_v;
+    }
+    if (pressed & OSK_BTN_CROSS) {
+        OskUiQuantityFn fn = U.qty.fn;
+        void *user = U.qty.user;
+        const s32 amt = U.qty.val;
+        U.qty.active = 0;
+        if (fn) fn(user, amt);
+        return 1;
+    }
+    if (pressed & OSK_BTN_CIRCLE) {
+        OskUiQuantityFn fn = U.qty.fn;
+        void *user = U.qty.user;
+        U.qty.active = 0;
+        if (fn) fn(user, 0);
+        return 1;
+    }
+    return 1;
+}
+
+void ui_quantity_draw(const OskUiDraw *d) {
+    if (!U.qty.active || !d || !d->text) return;
+    const int cols = 42, rows = 8;
+    const int x = (SCREEN_W - cols * GW) / 2, y0 = (SCREEN_H - rows * LH) / 2;
+    ui_panel(d, x, y0, cols, rows, 2);
+    char line[96];
+    snprintf(line, sizeof line, "%s", U.qty.prompt);
+    d->text(d->user, x + 24, y0 + LH, C_TITLE, line);
+    const int bar_w = 24;
+    const f32 frac = U.qty.max_v > U.qty.min_v ? (f32)(U.qty.val - U.qty.min_v) / (f32)(U.qty.max_v - U.qty.min_v) : 1.0f;
+    int fill = (int)floorf(frac * (f32)bar_w + 0.5f);
+    if (fill < 0) fill = 0;
+    if (fill > bar_w) fill = bar_w;
+    ui_bar(d, x + 24, y0 + 3 * LH, bar_w);
+    if (fill > 0) {
+        char b[25];
+        memset(b, 0x7f, (size_t)fill);
+        b[fill] = 0;
+        d->text(d->user, x + 24, y0 + 3 * LH, C_GOLD, b);
+    }
+    snprintf(line, sizeof line, "%d / %d", (int)U.qty.val, (int)U.qty.max_v);
+    d->text(d->user, x + 24 + (bar_w + 2) * GW, y0 + 3 * LH, C_WHITE, line);
+    d->text(d->user, x + 24, y0 + 6 * LH, C_DIM, "$; +-1   L/R JUMP   ~ OK   } CANCEL");
+}
+
+/* ---- CreditsMenu & TutorialMenu / Journal Help Topics ---- */
+static const char *const k_credits[] = {
+    "O P E N S K   V I T A",
+    "",
+    "A NATIVE PLAYSTATION VITA ENGINE FOR",
+    "THE ELDER SCROLLS V: SKYRIM",
+    "",
+    "--- ENGINE ARCHITECTURE ---",
+    "NATIVE SCEGXM RENDERER & SHADER PIPELINE",
+    "ARM NEON SIMD SKINNING & OCCLUSION",
+    "HAVOK RIGID-BODY & RAGDOLL PHYSICS",
+    "PAPYRUS PEX VIRTUAL MACHINE & QUEST ENGINE",
+    "I3DL2 ACOUSTIC SPACE & SOUNDSCAPE MIXER",
+    "SCALEFORM AS2 INTERFACE RUNTIME",
+    "",
+    "--- ORIGINAL GAME ---",
+    "THE ELDER SCROLLS V: SKYRIM",
+    "BETHESDA GAME STUDIOS",
+    "",
+    "ALL GAME ASSETS ARE CONVERTED FROM",
+    "THE USER`S OWN LEGITIMATE COPY OF SKYRIM.",
+    "",
+    "THANK YOU FOR PLAYING!",
+};
+
+typedef struct TutorialTopic {
+    const char *title;
+    const char *body;
+} TutorialTopic;
+
+static const TutorialTopic k_tutorials[] = {
+    {"CONTROLS",
+     "LEFT STICK: MOVE   RIGHT STICK: LOOK\n"
+     "CROSS: ACTIVATE   TRIANGLE: JUMP   CIRCLE: SPRINT\n"
+     "SQUARE: READY WEAPON   L/R: BLOCK & ATTACK\n"
+     "SELECT: TWEEN MENU   START: JOURNAL & SYSTEM\n"
+     "D-PAD DOWN: SNEAK   D-PAD LEFT: TOGGLE VIEW\n"
+     "REBIND ANY BUTTON IN SYSTEM > CONTROLS."},
+    {"COMBAT & STEALTH",
+     "HOLD R FOR POWER ATTACKS THAT STAGGER FOES.\n"
+     "TIME L BLOCKS TO BASH ENEMIES OFF BALANCE.\n"
+     "CROUCH WITH SNEAK FOR CRITICAL SNEAK ATTACKS.\n"
+     "NOISE DEPENDS ON ARMOR WEIGHT AND MOVEMENT SPEED."},
+    {"MAGIC & SHOUTS",
+     "EQUIP SPELLS TO LEFT OR RIGHT HAND IN MAGIC MENU.\n"
+     "DUAL-CASTING AMPLIFIES SPELL MAGNITUDE & DURATION.\n"
+     "UNLOCK DRAGON SHOUT WORDS USING DRAGON SOULS.\n"
+     "HOLD SHOUT LONGER TO UNLEASH ALL THREE WORDS."},
+    {"CRAFTING & ENCHANTING",
+     "FORGES CREATE GEAR; GRINDSTONES & WORKBENCHES TEMPER.\n"
+     "ALCHEMY LABS COMBINE 2-3 INGREDIENTS INTO POTIONS.\n"
+     "ARCANE ENCHANTERS DISENCHANT & ENCHANT WITH SOUL GEMS.\n"
+     "STAFF ENCHANTERS BIND SPELLS INTO UNENCHANTED STAFFS."},
+    {"LOCKPICKING & CRIME",
+     "ROTATE THE PICK WITH LEFT STICK TO FIND THE SWEET SPOT.\n"
+     "TURN THE LOCK WITH RIGHT STICK OR R. STOP IF IT SHAKES.\n"
+     "HOLD BOUNTIES CAN BE PAID OFF OR SERVED IN JAIL."},
+    {"BARTER, GIFTS & SPEECH",
+     "SPEECH SKILL AND PERKS IMPROVE BUY AND SELL PRICES.\n"
+     "PERSUADE, INTIMIDATE, OR BRIBE IN DIALOGUE CHECKS.\n"
+     "GIVE GIFTS TO FOLLOWERS, SPOUSES, AND CHILDREN."},
+    {"SAVING & AUTOSAVES",
+     "UP TO 64 MANUAL SAVES, 1 QUICKSAVE, AND 3 ROTATING AUTOSAVES.\n"
+     "CONFIGURE AUTOSAVE ON REST, WAIT, TRAVEL, AND MENU\n"
+     "IN SYSTEM > SETTINGS > GAMEPLAY."}
+};
+
+u32 osk_ui_tutorial_count(void) { return (u32)OSK_ARRAY_COUNT(k_tutorials); }
+const char *osk_ui_tutorial_title(u32 i) { return i < OSK_ARRAY_COUNT(k_tutorials) ? k_tutorials[i].title : ""; }
+const char *osk_ui_tutorial_body(u32 i) { return i < OSK_ARRAY_COUNT(k_tutorials) ? k_tutorials[i].body : ""; }
+
+void osk_ui_open_credits(void) {
+    U.credits_y = 0.0f;
+    osk_ui_open(OSK_UI_CREDITS);
+}
+
+void osk_ui_open_tutorial(u32 topic_index) {
+    U.tutorial_topic = topic_index < OSK_ARRAY_COUNT(k_tutorials) ? topic_index : 0;
+    U.tutorial_scroll = 0;
+    osk_ui_open(OSK_UI_TUTORIAL);
+}
 
 /* ------------------------------------------------------------------ helpers */
 void osk_ui_sanitize(char *dst, u32 cap, const char *src) {
@@ -161,6 +408,8 @@ void osk_ui_init(void) {
     U.settings.hud_scale = U.settings.subtitle_scale = 1.f;
     U.settings.autosave_rest = U.settings.autosave_wait = U.settings.autosave_travel = U.settings.autosave_character = 1;
     U.settings.fade_actor = U.settings.fade_item = U.settings.fade_object = 1.f;
+    osk_ui_controls_defaults(U.settings.keybinds);
+    U.settings.quantity_threshold = 5; /* Skyrim.esm iInventoryAskQuantityAt */
     U.map_scale = 3;
     U.map_follow = 1;
     U.confirm_slot = -1;
@@ -170,11 +419,11 @@ void osk_ui_init(void) {
 OskUiSettings *osk_ui_settings(void) { return &U.settings; }
 OskUiScreen osk_ui_screen(void) { return U.screen; }
 int osk_ui_over_world(void) {
-    if (U.screen == OSK_UI_NONE || U.screen == OSK_UI_TITLE || U.screen == OSK_UI_FAVORITES) return 0;
-    if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) return 1;
+    if (U.screen == OSK_UI_NONE || U.screen == OSK_UI_TITLE || U.screen == OSK_UI_FAVORITES || U.screen == OSK_UI_CREDITS) return 0;
+    if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER || U.screen == OSK_UI_GIFT) return 1;
     return U.root != OSK_UI_TITLE;
 }
-int osk_ui_active(void) { return U.screen != OSK_UI_NONE || osk_ui_box_active(); }
+int osk_ui_active(void) { return U.screen != OSK_UI_NONE || osk_ui_box_active() || U.qty.active; }
 
 static void (*s_notice)(const char *);
 void osk_ui_set_notice(void (*fn)(const char *)) { s_notice = fn; }
@@ -270,7 +519,7 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     }
     int ok = (pressed & OSK_BTN_CROSS) != 0, back = (pressed & OSK_BTN_CIRCLE) != 0;
     int left = (pressed & OSK_BTN_LEFT) != 0, right = (pressed & OSK_BTN_RIGHT) != 0;
-    if (ui_box_update(in, pressed, c, dt) || U.screen == OSK_UI_NONE) return ev;
+    if (ui_box_update(in, pressed, c, dt) || ui_quantity_update(pressed) || U.screen == OSK_UI_NONE) return ev;
     SwfResult sr;
     if (ui_swf_update(U.screen, in, pressed, c, dt, &sr)) { /* Skyrim's own menu */
         ev = sr.ev;
@@ -291,11 +540,32 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         ev.action = OSK_UI_ACT_MAGIC;
         return ev;
     }
-    if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER) { /* I1 (ui_inventory.c) */
+    if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER || U.screen == OSK_UI_GIFT) { /* I1 (ui_inventory.c) */
         int start = (pressed & OSK_BTN_START) != 0;
         if (start || ui_inv_update(U.screen, pressed, dt)) {
             if ((U.inv_back == OSK_UI_PAUSE || U.inv_back == OSK_UI_TWEEN) && !start) enter(U.inv_back);
             else { U.screen = OSK_UI_NONE; ev.action = OSK_UI_ACT_RESUME; }
+        }
+        return ev;
+    }
+    if (U.screen == OSK_UI_CREDITS) {
+        f32 speed = 28.0f;
+        if (in->buttons & OSK_BTN_DOWN) speed = 96.0f;
+        else if (in->buttons & OSK_BTN_UP) speed = -64.0f;
+        U.credits_y += speed * dt;
+        const f32 max_y = (f32)(OSK_ARRAY_COUNT(k_credits) * LH + 280);
+        if (U.credits_y < 0.0f) U.credits_y = 0.0f;
+        if (U.credits_y > max_y || (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START | OSK_BTN_CROSS))) {
+            enter(U.root == OSK_UI_TITLE ? OSK_UI_TITLE : OSK_UI_PAUSE);
+        }
+        return ev;
+    }
+    if (U.screen == OSK_UI_TUTORIAL) {
+        const u32 nt = (u32)OSK_ARRAY_COUNT(k_tutorials);
+        if (pressed & OSK_BTN_UP) U.tutorial_topic = (U.tutorial_topic + nt - 1u) % nt;
+        if (pressed & OSK_BTN_DOWN) U.tutorial_topic = (U.tutorial_topic + 1u) % nt;
+        if (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START)) {
+            enter(U.root == OSK_UI_TITLE ? OSK_UI_TITLE : OSK_UI_PAUSE);
         }
         return ev;
     }
@@ -492,6 +762,7 @@ static void draw_list_menu(const OskUiDraw *d, const char *title, const char *co
 static void slot_line(char *out, size_t cap, int slot, const OskSaveSlotInfo *si, int confirm) {
     char name[12];
     if (slot == OSK_SAVE_SLOT_QUICK) snprintf(name, sizeof name, "QUICK");
+    else if (osk_save_slot_is_auto(slot)) snprintf(name, sizeof name, "AUTO %d", slot - OSK_SAVE_SLOT_AUTO_BASE + 1);
     else snprintf(name, sizeof name, "SLOT %d", slot);
     if (confirm) { snprintf(out, cap, "%-7s OVERWRITE? PRESS ~ AGAIN", name); return; }
     if (!si || (!si->valid && !si->corrupt)) { snprintf(out, cap, "%-7s - EMPTY -", name); return; }
@@ -733,6 +1004,7 @@ int osk_ui_build_art(OskHudList *o, const OskUiContext *c) {
                 const OskSaveSlotInfo *si = osk_save_io_slot(slot);
                 char label[64], anchor[32];
                 if (slot == OSK_SAVE_SLOT_QUICK) snprintf(label, sizeof label, "QUICKSAVE");
+                else if (osk_save_slot_is_auto(slot)) snprintf(label, sizeof label, "AUTOSAVE %d", slot - OSK_SAVE_SLOT_AUTO_BASE + 1);
                 else snprintf(label, sizeof label, "SAVE %d", slot);
                 if (!si || (!si->valid && !si->corrupt)) strncat(label, "  EMPTY", sizeof label - strlen(label) - 1);
                 else if (si->corrupt) strncat(label, "  CORRUPT", sizeof label - strlen(label) - 1);
@@ -835,7 +1107,46 @@ void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
     case OSK_UI_MAP: draw_map(d, c); break;
     case OSK_UI_SETTINGS: draw_settings(d); break;
     case OSK_UI_INVENTORY:
-    case OSK_UI_CONTAINER: ui_inv_draw(U.screen, d); break;
+    case OSK_UI_CONTAINER:
+    case OSK_UI_GIFT: ui_inv_draw(U.screen, d); break;
+    case OSK_UI_CREDITS: {
+        panel(d, 120, 24, 60, 28, 2);
+        const int base_y = 440 - (int)U.credits_y;
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_credits); i++) {
+            const int y = base_y + (int)i * (LH + 4);
+            if (y < 36 || y > 476) continue;
+            const char *ln = k_credits[i];
+            if (!ln[0]) continue;
+            const int x = (SCREEN_W - (int)strlen(ln) * GW) / 2;
+            d->text(d->user, x, y, ln[0] == '-' ? C_TITLE : i == 0 ? C_GOLD : C_WHITE, ln);
+        }
+        d->text(d->user, 220, 504, C_DIM, "@& SPEED   ~ / } EXIT CREDITS");
+        break;
+    }
+    case OSK_UI_TUTORIAL: {
+        const int x = 60, y0 = 40, cols = 70, rows = 25;
+        panel(d, x, y0, cols, rows, 2);
+        textf(d, x + (cols * GW - 16 * GW) / 2, y0 + LH, C_TITLE, "HELP & TUTORIALS");
+        const u32 nt = (u32)OSK_ARRAY_COUNT(k_tutorials);
+        for (u32 i = 0; i < nt; i++) {
+            item(d, x + 20, y0 + (int)(3 + i) * LH, 22, i == U.tutorial_topic, 1, k_tutorials[i].title);
+        }
+        const TutorialTopic *tp = &k_tutorials[U.tutorial_topic < nt ? U.tutorial_topic : 0];
+        textf(d, x + 300, y0 + 3 * LH, C_GOLD, "%s", tp->title);
+        const char *p = tp->body;
+        int ly = y0 + 5 * LH;
+        while (*p && ly < y0 + (rows - 2) * LH) {
+            char line[64];
+            u32 ln = 0;
+            while (*p && *p != '\n' && ln + 1 < sizeof line) line[ln++] = *p++;
+            if (*p == '\n') p++;
+            line[ln] = '\0';
+            d->text(d->user, x + 300, ly, C_WHITE, line);
+            ly += LH + 4;
+        }
+        textf(d, x + 20, y0 + (rows - 1) * LH - 4, C_DIM, "@& TOPIC   } BACK");
+        break;
+    }
     case OSK_UI_CONFIRM_QUIT: {
         static const char *yn[2] = {"NO - KEEP PLAYING", "YES - QUIT TO TITLE"};
         draw_list_menu(d, "QUIT TO TITLE?", yn, 2, U.m[OSK_UI_CONFIRM_QUIT].sel, NULL, "UNSAVED PROGRESS WILL BE LOST");
@@ -843,6 +1154,7 @@ void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
     }
     default: break;
     }
+    ui_quantity_draw(d);
     osk_ui_draw_status(d);
 }
 
@@ -873,6 +1185,13 @@ int osk_ui_settings_from_image(const void *data, u32 size) {
     if (!(s.fade_actor >= 0.f && s.fade_actor <= 1.f)) s.fade_actor = 1.f;
     if (!(s.fade_item >= 0.f && s.fade_item <= 1.f)) s.fade_item = 1.f;
     if (!(s.fade_object >= 0.f && s.fade_object <= 1.f)) s.fade_object = 1.f;
+    if (s.quantity_threshold < 2) s.quantity_threshold = 5;
+    {
+        int any_bind = 0;
+        for (int i = 0; i < OSK_ACT_COUNT; i++)
+            if (s.keybinds[i]) any_bind = 1;
+        if (!any_bind) osk_ui_controls_defaults(s.keybinds);
+    }
     U.settings = s;
     return 1;
 }

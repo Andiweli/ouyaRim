@@ -492,6 +492,36 @@ int osk_ui_recharge_weapon(u32 weapon_form) {
     return 0;
 }
 
+static struct {
+    int kind; /* 1 drop, 2 cont transfer, 3 barter, 4 gift */
+    int cont;
+    u32 idx;
+    s32 each;
+} Q_;
+
+static void swf_qty_cb(void *user, s32 amount) {
+    (void)user;
+    if (amount <= 0) return;
+    switch (Q_.kind) {
+    case 1:
+        ui_inv_drop_stack(Q_.idx, amount);
+        break;
+    case 2:
+        ui_inv_move(Q_.cont, Q_.idx, amount);
+        break;
+    case 3:
+        if (ui_inv_trade(Q_.cont, Q_.idx, amount, amount * Q_.each)) {
+            if (s_ui_trade_cb && amount * Q_.each > 0) s_ui_trade_cb(amount * Q_.each, Q_.cont != 0);
+        }
+        break;
+    case 4:
+        ui_inv_give_gift(Q_.idx, amount);
+        break;
+    default:
+        break;
+    }
+}
+
 static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
     if (item_request(n, id, argc, argv)) return;
     const int sel = selected();
@@ -501,7 +531,15 @@ static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
             ui_inv_activate_stack_hand(V.row[sel].idx, hand);
         }
     } else if (!strcmp(n, "ItemDrop")) {
-        if (sel >= 0) ui_inv_drop_stack(V.row[sel].idx, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
+        if (sel >= 0) {
+            const OskInvStack *s = stack_of(sel);
+            if (!argc && s && s->count >= osk_ui_quantity_threshold()) {
+                Q_.kind = 1; Q_.idx = V.row[sel].idx;
+                osk_ui_open_quantity("DROP HOW MANY?", 1, s->count, s->count, swf_qty_cb, NULL);
+            } else {
+                ui_inv_drop_stack(V.row[sel].idx, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
+            }
+        }
     } else if (!strcmp(n, "ItemRecharge") || !strcmp(n, "RechargeWeapon") || !strcmp(n, "ShowSoulGemList")) {
         const OskInvStack *s = stack_of(sel);
         if (s && s->kind == OSK_ITEM_WEAPON && osk_ui_recharge_weapon(s->form)) fill_list();
@@ -604,9 +642,14 @@ static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
     const OskInvStack *s = stack_of(sel);
     if (!strcmp(n, "ItemTransfer")) {
         if (s) {
-            const s32 qty = argc ? (s32)swf_tonum(W.p, argv[0]) : 1;
-            if (V.pickpocket) try_pickpocket_transfer(s, V.row[sel].cont, V.row[sel].idx, qty);
-            else ui_inv_move(V.row[sel].cont, V.row[sel].idx, qty);
+            if (!argc && !V.pickpocket && s->count >= osk_ui_quantity_threshold()) {
+                Q_.kind = 2; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx;
+                osk_ui_open_quantity(V.row[sel].cont ? "TAKE HOW MANY?" : "STORE HOW MANY?", 1, s->count, s->count, swf_qty_cb, NULL);
+            } else {
+                const s32 qty = argc ? (s32)swf_tonum(W.p, argv[0]) : 1;
+                if (V.pickpocket) try_pickpocket_transfer(s, V.row[sel].cont, V.row[sel].idx, qty);
+                else ui_inv_move(V.row[sel].cont, V.row[sel].idx, qty);
+            }
         }
     } else if (!strcmp(n, "EquipItem")) {
         if (!s) return;
@@ -700,8 +743,12 @@ static void barter_request(const char *n, SwfVal id, int argc, const SwfVal *arg
     const int sel = selected();
     if (!strcmp(n, "ItemSelect") && argc > 1) {
         const s32 count = (s32)swf_tonum(W.p, argv[0]), each = (s32)swf_tonum(W.p, argv[1]);
-        if (sel >= 0 && ui_inv_trade(V.row[sel].cont, V.row[sel].idx, count, count * each)) {
-            if (s_ui_trade_cb && count * each > 0) s_ui_trade_cb(count * each, V.row[sel].cont != 0);
+        const OskInvStack *s = stack_of(sel);
+        if (sel >= 0 && count <= 0 && s && s->count >= osk_ui_quantity_threshold()) {
+            Q_.kind = 3; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx; Q_.each = each;
+            osk_ui_open_quantity(V.row[sel].cont ? "BUY HOW MANY?" : "SELL HOW MANY?", 1, s->count, 1, swf_qty_cb, NULL);
+        } else if (sel >= 0 && ui_inv_trade(V.row[sel].cont, V.row[sel].idx, count > 0 ? count : 1, (count > 0 ? count : 1) * each)) {
+            if (s_ui_trade_cb && (count > 0 ? count : 1) * each > 0) s_ui_trade_cb((count > 0 ? count : 1) * each, V.row[sel].cont != 0);
             fill_list();
         }
     } else if (!strcmp(n, "GetRawDealWarningString") && argc) {
@@ -720,6 +767,42 @@ static void barter_tick(f32 dt) {
     else if (V.rev != osk_inv_player()->revision || V.crev != V.cont->revision) fill_list();
 }
 const SwfMenu swf_menu_barter = {barter_open, barter_request, inv_start, barter_tick, NULL, NULL};
+
+/* ---- GiftMenu (followers, spouses, children) ---------------------------------------------------------------------- */
+static void gift_open(void) {
+    V.barter = 0;
+    V.pickpocket = 0;
+    open_lists(NULL);
+    const OskUiGift *g = ui_inv_gift();
+    if (g && g->name) {
+        SwfVal nm = swfm_str(g->name);
+        swf_delegate(W.p, "SetRecipientName", 1, &nm);
+    }
+    swfm_call("Menu_mc.ShowItemsList", 0, NULL);
+}
+static void gift_request(const char *n, SwfVal id, int argc, const SwfVal *argv) {
+    if (item_request(n, id, argc, argv)) return;
+    const int sel = selected();
+    const OskInvStack *s = stack_of(sel);
+    if (!strcmp(n, "ItemSelect") || !strcmp(n, "GiveItem")) {
+        if (sel >= 0 && s) {
+            const s32 count = argc ? (s32)swf_tonum(W.p, argv[0]) : 0;
+            if (count <= 0 && s->count >= osk_ui_quantity_threshold()) {
+                Q_.kind = 4; Q_.idx = V.row[sel].idx;
+                osk_ui_open_quantity("GIFT HOW MANY?", 1, s->count, 1, swf_qty_cb, NULL);
+            } else if (ui_inv_give_gift(V.row[sel].idx, count > 0 ? count : 1) > 0) {
+                fill_list();
+            }
+        }
+    } else if (!strcmp(n, "CloseMenu")) {
+        swfm_go(OSK_UI_NONE);
+    }
+}
+static void gift_tick(f32 dt) {
+    (void)dt;
+    if (V.rev != osk_inv_player()->revision) fill_list();
+}
+const SwfMenu swf_menu_gift = {gift_open, gift_request, inv_start, gift_tick, NULL, NULL};
 
 /* ---- the four-way menu -------------------------------------------------------------------------------------------- */
 static void tween_open(void) {

@@ -618,3 +618,117 @@ static void enchant(void *user, int button) {
 }
 static void enchant_craft(void) { craft_ask("Enchant item?", enchant); }
 const CraftMode craft_mode_enchant = {"EnchantConstruct", "Choose an item to destroy and learn its Enchantment, or combine an Item, Enchantment, and Soul Gem to create magic items", "Select", 0, enchant_open, enchant_categories, enchant_rows, enchant_show, enchant_choose, enchant_craft, NULL};
+
+/* ---- staff enchanter (Dragonborn / Skyrim parity) ---------------------------------------------------------------- */
+enum { STAFF_ITEM = 0, STAFF_SPELL = 1, STAFF_GEM = 2, STAFF_KINDS = 3 };
+static struct {
+    u32 pick[STAFF_KINDS];
+} ST;
+
+static void staff_open(void) { memset(&ST, 0, sizeof ST); }
+static void staff_categories(void) {
+    SwfVal a[] = {swfm_str("Unenchanted Staff"), swf_num(1 << STAFF_ITEM), swf_bool(1),
+                  swfm_str("Spell"), swf_num(1 << STAFF_SPELL), swf_bool(1),
+                  swfm_str("Soul Gem / Heart Stone"), swf_num(1 << STAFF_GEM), swf_bool(1)};
+    swfm_call("Menu.InventoryLists.SetCategoriesList", (int)OSK_ARRAY_COUNT(a), a);
+}
+static void staff_rows(void) {
+    const OskInventory *inv = osk_inv_player();
+    for (u32 i = 0; i < inv->n; i++) {
+        const OskInvStack *s = &inv->s[i];
+        OskItemInfo it;
+        osk_items_get(s->form, &it);
+        int what = -1;
+        if (s->kind == OSK_ITEM_WEAPON && it.anim_type == 8 && !ui_item_ench(s->form)) what = STAFF_ITEM;
+        else if (s->kind == OSK_ITEM_SOULGEM && osk_inv_soulgem_soul_level(s->form) > 0) what = STAFF_GEM;
+        else if (s->form == 0x04017749u) what = STAFF_GEM; /* Heart Stone */
+        CraftRow *r = what >= 0 ? craft_add(s->form, (u32)s->count, 1u << what) : NULL;
+        if (!r) continue;
+        r->what = (u8)what;
+        r->on = ST.pick[what] == s->form;
+        r->ok = 1;
+    }
+    /* Known player spells available for binding into a staff */
+    if (W.ctx && W.ctx->magic && W.ctx->magic->list) {
+        OskUiSpell sp[64];
+        u32 ns = W.ctx->magic->list(sp, OSK_ARRAY_COUNT(sp));
+        for (u32 i = 0; i < ns; i++) {
+            if (sp[i].kind != OSK_UI_SPELL) continue;
+            CraftRow *r = craft_add(sp[i].form, 1, 1u << STAFF_SPELL);
+            if (!r) break;
+            r->what = STAFF_SPELL;
+            r->on = ST.pick[STAFF_SPELL] == sp[i].form;
+            r->ok = 1;
+            OskRecUnam nm;
+            if (ui_row("UNAM", sp[i].form, &nm, sizeof nm)) ui_stru(nm.name, r->name, sizeof r->name);
+            else snprintf(r->name, sizeof r->name, "Spell %08X", (unsigned)sp[i].form);
+        }
+    }
+    craft_sort();
+}
+static void staff_show(const CraftRow *r) {
+    const int all = ST.pick[STAFF_ITEM] && ST.pick[STAFF_SPELL] && ST.pick[STAFF_GEM];
+    craft_can(all);
+    static const char *const labels[3] = {"Unenchanted Staff", "Spell", "Soul Gem / Heart Stone"};
+    char names[3][64];
+    CraftPart p[3];
+    for (int i = 0; i < 3; i++) {
+        snprintf(names[i], sizeof names[i], "%s", labels[i]);
+        if (ST.pick[i]) {
+            if (i == STAFF_SPELL) {
+                OskRecUnam nm;
+                if (ui_row("UNAM", ST.pick[i], &nm, sizeof nm)) ui_stru(nm.name, names[i], sizeof names[i]);
+            } else {
+                OskItemInfo it;
+                osk_items_get(ST.pick[i], &it);
+                snprintf(names[i], sizeof names[i], "%s", it.name);
+            }
+        }
+        p[i] = (CraftPart){names[i], 1, ST.pick[i] != 0};
+    }
+    craft_list("Requires", p, 3, 0);
+    if (r) {
+        OskItemInfo it;
+        osk_items_get(r->form, &it);
+        craft_card(ui_swf_item_card(&it, (s32)r->count, 0));
+    }
+}
+static void staff_choose(CraftRow *r) {
+    if (!r) return;
+    ST.pick[r->what] = r->on ? 0 : r->form;
+    for (u32 i = 0; i < craft.n; i++) craft.row[i].on = ST.pick[craft.row[i].what] == craft.row[i].form;
+    craft_redraw();
+}
+static void staff_do_craft(void *user, int button) {
+    (void)user; (void)button;
+    if (!ST.pick[STAFF_ITEM] || !ST.pick[STAFF_SPELL] || !ST.pick[STAFF_GEM]) return;
+    OskMadeItem m;
+    memset(&m, 0, sizeof m);
+    m.base = osk_item_base(ST.pick[STAFF_ITEM]);
+    m.ench = ST.pick[STAFF_SPELL];
+    OskItemInfo it;
+    osk_items_get(ST.pick[STAFF_ITEM], &it);
+    const u8 slv = osk_inv_soulgem_soul_level(ST.pick[STAFF_GEM]);
+    const f32 charge = slv > 0 && slv < 6 ? k_charge[slv] : 2000.0f;
+    m.max_charge = charge;
+    m.charge_cost = 40.0f;
+    m.value = it.value + (s32)(charge * 0.25f);
+    OskRecUnam sn;
+    char spname[40] = "Magic";
+    if (ui_row("UNAM", ST.pick[STAFF_SPELL], &sn, sizeof sn)) ui_stru(sn.name, spname, sizeof spname);
+    snprintf(m.name, sizeof m.name, "Staff of %.32s", spname);
+    const u32 form = osk_items_make(&m);
+    if (!form) return;
+    OskInventory *inv = osk_inv_player();
+    if (osk_inv_add(inv, form, 1, 0) <= 0) {
+        osk_ui_notice("Inventory is full.");
+        return;
+    }
+    osk_inv_remove(inv, ST.pick[STAFF_ITEM], 1);
+    if (ST.pick[STAFF_GEM] == 0x04017749u) osk_inv_remove(inv, ST.pick[STAFF_GEM], 1);
+    else osk_inv_soulgem_consume(ST.pick[STAFF_GEM]);
+    memset(&ST, 0, sizeof ST);
+    craft_done(charge * 0.0004f, form, 1);
+}
+static void staff_craft(void) { craft_ask("Enchant staff?", staff_do_craft); }
+const CraftMode craft_mode_staff = {"EnchantConstruct", "Combine an unenchanted staff, a known spell, and a Soul Gem or Heart Stone", "Select", 0, staff_open, staff_categories, staff_rows, staff_show, staff_choose, staff_craft, NULL};

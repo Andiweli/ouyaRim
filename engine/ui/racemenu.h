@@ -32,7 +32,22 @@ typedef struct OskRaceMenuInput {
     u32 pressed; /* OSK_RM_BTN_* this frame */
     u32 held;    /* OSK_RM_BTN_* held (auto-repeat on left / right / up / down) */
     f32 lx;      /* left stick x -1..1 (slider drag) */
+    /* Optional trailing fields (zero-init safe): right stick for RaceSexCamera orbit & zoom */
+    f32 rx, ry;
 } OskRaceMenuInput;
+
+/* Dedicated Facial Hair / Beard category appended after OSK_CG_CAT_COUNT. */
+#define OSK_RM_CAT_FACIAL_HAIR OSK_CG_CAT_COUNT
+#define OSK_RM_CAT_COUNT (OSK_CG_CAT_COUNT + 1u)
+
+/* RaceSexCamera zoom/orbit state (Skyrim LE RaceSexCamera parity). */
+typedef struct OskRaceCamera {
+    f32 yaw;       /* orbit yaw offset in radians (0 = facing character front) */
+    f32 pitch;     /* orbit pitch offset in radians */
+    f32 zoom;      /* 0.0 = full body .. 1.0 = face close-up */
+    f32 distance;  /* computed camera distance in Skyrim units (58..168) */
+    f32 target_z;  /* focus height above player feet (72..116) */
+} OskRaceCamera;
 
 enum { OSK_RM_CLOSED = 0, OSK_RM_EDIT, OSK_RM_CONFIRM, OSK_RM_NAME, OSK_RM_DONE };
 
@@ -58,6 +73,16 @@ int osk_racemenu_take_ime_request(OskRaceMenu *m);
 void osk_racemenu_use_osk(OskRaceMenu *m);
 /* IME result: the name (Latin-1, trimmed; empty keeps the previous) -> DONE; NULL = cancelled -> back to editing. */
 int osk_racemenu_name_result(OskRaceMenu *m, const char *name);
+
+/* Query current RaceSexCamera zoom/orbit state (driven by right stick, Triangle toggle, and active category). */
+void osk_racemenu_camera(const OskRaceMenu *m, OskRaceCamera *out);
+
+/* Native Vita SceImeDialog text-input abstraction (weak-linked under __vita__, automatic D-pad grid fallback). */
+int osk_ime_available(void);
+int osk_ime_open(const char *title, const char *initial, u32 max_len);
+/* Returns 0 while running, 1 on confirmed (written to out_buf), -1 on cancelled / unavailable. */
+int osk_ime_poll(char *out_buf, u32 cap);
+void osk_ime_close(void);
 
 /* Stats of the last build (HOST / EMULATOR measurements). */
 typedef struct OskRaceMenuStats { u32 quads, rects, build_us; } OskRaceMenuStats;

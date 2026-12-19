@@ -48,6 +48,13 @@ static struct {
     f32 auto_t;
     int auto_on;
     OskUiBarter barter;
+    OskUiGift gift;
+    char gift_name[48];
+    /* QuantityMenu pending action context */
+    struct {
+        int kind; /* 1 drop, 2 take, 3 store, 4 gift */
+        u32 idx;
+    } qctx;
     OskUiInvStats st;
 } I;
 
@@ -142,6 +149,60 @@ int osk_ui_open_barter(const OskUiBarter *b) {
     return 1;
 }
 const OskUiBarter *ui_inv_barter(void) { return &I.barter; }
+const OskUiGift *ui_inv_gift(void) { return &I.gift; }
+
+int osk_ui_open_gift(const OskUiGift *g) {
+    if (!g) return 0;
+    I.gift = *g;
+    snprintf(I.gift_name, sizeof I.gift_name, "%s", g->name && g->name[0] ? g->name : "Recipient");
+    I.gift.name = I.gift_name;
+    I.cont = g->target_ref ? osk_loot_open(g->target_ref, g->target_base, OSK_CONT_KIND_CONTAINER) : NULL;
+    I.ref = g->target_ref;
+    I.base = g->target_base;
+    I.kind = OSK_CONT_KIND_CONTAINER;
+    I.owned = 0;
+    snprintf(I.title, sizeof I.title, "%s", I.gift_name);
+    osk_ui_sanitize(I.name, sizeof I.name, I.gift_name);
+    list_reset(&I.pl, osk_inv_player(), OSK_ICAT_ALL);
+    ui_enter_screen(OSK_UI_GIFT, OSK_UI_NONE);
+    return 1;
+}
+
+static void msgf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+s32 ui_inv_give_gift(u32 idx, s32 count) {
+    OskInventory *p = osk_inv_player();
+    if (idx >= p->n) return 0;
+    const OskInvStack s = p->s[idx];
+    if (s.flags & OSK_INVF_QUEST) {
+        msgf("Quest Items cannot be given as gifts.");
+        return 0;
+    }
+    const s32 qty = (count > 0 && count < s.count) ? count : s.count;
+    OskItemInfo it;
+    osk_items_get(s.form, &it);
+    s32 moved = 0;
+    if (I.cont) {
+        moved = osk_inv_transfer(p, idx, qty, I.cont, 0);
+        if (moved > 0) osk_loot_touch(I.ref);
+    } else {
+        moved = osk_inv_remove_at(p, idx, qty);
+    }
+    if (moved <= 0) {
+        msgf("Cannot give that item.");
+        return 0;
+    }
+    const s32 total_val = it.value * moved;
+    /* Skyrim disposition boost scales with gift value (clamped 0..100). */
+    const s32 disp_add = total_val >= 100 ? 15 : total_val >= 25 ? 10 : 5;
+    I.gift.disposition += disp_add;
+    if (I.gift.disposition > 100) I.gift.disposition = 100;
+    ui_swf_item_sound(s.form, 0);
+    I.st.transfers++;
+    if (I.gift.on_gift)
+        I.gift.on_gift(I.gift.user, I.gift.target_ref, s.form, moved, total_val);
+    return moved;
+}
 
 /* ------------------------------------------------------------------ actions */
 static void msgf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -210,10 +271,30 @@ static void inv_activate_hand(const OskInvStack *s, int hand) {
 }
 static void inv_activate(const OskInvStack *s) { inv_activate_hand(s, 0); }
 
+static s32 move_stack(OskInventory *src, u32 idx, OskInventory *dst, int to_player, s32 count);
+
+static void inv_qty_cb(void *user, s32 amount) {
+    (void)user;
+    if (amount <= 0) return;
+    switch (I.qctx.kind) {
+    case 1: ui_inv_drop_stack(I.qctx.idx, amount); break;
+    case 2: if (I.cont) move_stack(I.cont, I.qctx.idx, osk_inv_player(), 1, amount); break;
+    case 3: if (I.cont) move_stack(osk_inv_player(), I.qctx.idx, I.cont, 0, amount); break;
+    case 4: ui_inv_give_gift(I.qctx.idx, amount); break;
+    default: break;
+    }
+}
+
 static void inv_drop(const List *l) {
     const OskInvStack *s = list_stack(l);
     if (!s) return;
     if (s->flags & OSK_INVF_QUEST) { msgf("Quest Items cannot be removed from your Inventory."); return; }
+    if (s->count >= osk_ui_quantity_threshold()) {
+        I.qctx.kind = 1;
+        I.qctx.idx = l->idx[l->sel];
+        osk_ui_open_quantity("DROP HOW MANY?", 1, s->count, s->count, inv_qty_cb, NULL);
+        return;
+    }
     s32 n = osk_witems_drop(l->idx[l->sel], s->kind == OSK_ITEM_GOLD ? s->count : 1);
     if (n <= 0) msgf("You do not have enough room to drop this object.");
 }
@@ -331,12 +412,38 @@ int ui_inv_update(OskUiScreen s, u32 pressed, f32 dt) {
         list_nav(l, pressed);
         list_sync(l, CONT_ROWS);
         if ((pressed & OSK_BTN_CROSS) && l->n) {
-            if (I.col == 0) move_stack(I.cont, I.cl.idx[I.cl.sel], osk_inv_player(), 1, 0);
-            else move_stack(osk_inv_player(), I.pl.idx[I.pl.sel], I.cont, 0, 0);
+            const OskInvStack *st = list_stack(l);
+            if (st && st->count >= osk_ui_quantity_threshold()) {
+                I.qctx.kind = I.col == 0 ? 2 : 3;
+                I.qctx.idx = l->idx[l->sel];
+                osk_ui_open_quantity(I.col == 0 ? "TAKE HOW MANY?" : "STORE HOW MANY?", 1, st->count, st->count, inv_qty_cb, NULL);
+            } else if (I.col == 0) {
+                move_stack(I.cont, I.cl.idx[I.cl.sel], osk_inv_player(), 1, 0);
+            } else {
+                move_stack(osk_inv_player(), I.pl.idx[I.pl.sel], I.cont, 0, 0);
+            }
         }
         if (pressed & OSK_BTN_TRIANGLE) take_all();
         list_sync(&I.cl, CONT_ROWS);
         list_sync(&I.pl, CONT_ROWS);
+        return (pressed & OSK_BTN_CIRCLE) != 0;
+    }
+    if (s == OSK_UI_GIFT) {
+        List *l = &I.pl;
+        list_sync(l, INV_ROWS);
+        list_nav(l, pressed);
+        list_sync(l, INV_ROWS);
+        const OskInvStack *st = list_stack(l);
+        if ((pressed & OSK_BTN_CROSS) && st) {
+            if (st->count >= osk_ui_quantity_threshold()) {
+                I.qctx.kind = 4;
+                I.qctx.idx = l->idx[l->sel];
+                osk_ui_open_quantity("GIFT HOW MANY?", 1, st->count, 1, inv_qty_cb, NULL);
+            } else {
+                ui_inv_give_gift(l->idx[l->sel], 1);
+            }
+        }
+        list_sync(l, INV_ROWS);
         return (pressed & OSK_BTN_CIRCLE) != 0;
     }
     return 1;
@@ -478,10 +585,28 @@ static void draw_container(const OskUiDraw *d) {
     textf(d, 42, y + LH * 2 + 2, C_DIM, "~ %s   ^ %s ALL   $; SWITCH   @& MOVE   } CLOSE", verb, I.owned ? "STEAL" : "TAKE");
 }
 
+static void draw_gift(const OskUiDraw *d) {
+    List *l = &I.pl;
+    list_sync(l, INV_ROWS);
+    const OskInventory *p = osk_inv_player();
+    const int x0 = 48, y0 = 24, cols = 72;
+    ui_panel(d, x0, y0, cols, 26, 2);
+    const int tx = x0 + 18;
+    textf(d, tx, y0 + LH / 2, C_TITLE, "GIFT TO %-28.28s   DISPOSITION %d", I.name, (int)I.gift.disposition);
+    int y = y0 + LH * 3;
+    if (!l->n) textf(d, tx + 2 * GW, y, C_DIM, "NO ITEMS TO GIFT");
+    for (int i = l->scroll; i < (int)l->n && i < l->scroll + INV_ROWS; i++, y += LH)
+        inv_row(d, tx, y, cols - 4, &p->s[l->idx[i]], i == l->sel, 1, 1);
+    const OskInvStack *st = list_stack(l);
+    if (st) detail(d, tx, y0 + LH * 21 + 4, st->form);
+    textf(d, tx, y0 + LH * 24 + 4, C_DIM, "~ GIVE GIFT   @& MOVE   } DONE");
+}
+
 void ui_inv_draw(OskUiScreen s, const OskUiDraw *d) {
     u64 t0 = osk_time_us();
     if (s == OSK_UI_INVENTORY) draw_inventory(d);
     else if (s == OSK_UI_CONTAINER) draw_container(d);
+    else if (s == OSK_UI_GIFT) draw_gift(d);
     u32 us = (u32)(osk_time_us() - t0);
     I.st.last_draw_us = us;
     if (us > I.st.max_draw_us) I.st.max_draw_us = us;

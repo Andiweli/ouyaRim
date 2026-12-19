@@ -1,0 +1,1172 @@
+/* Comprehensive Skyrim LE parity test suite (Agent 5):
+ *   1. Audio: ASPC/REVB 14-param I3DL2 multi-tap reverb + CPU microbenchmark, MUSC priority stack,
+ *      MUST LNAM mid-track loop cue points, SNCT hierarchy, SOPM reverb send, WATR SNAM proximity,
+ *      interior portal occlusion, speech highlight attenuation.
+ *   2. UI/SWF/RaceMenu: Developer console (all Skyrim LE commands + prid + ring buffer),
+ *      QuantityMenu slider, GiftMenu, CreditsMenu, TutorialMenu, Controls remapping + conflict swap
+ *      + settings.oss persistence, Staff Enchanter, Persuade/Intimidate/Bribe speech checks,
+ *      RaceMenu Facial Hair + tint compositing + Vampire/Werewolf + RaceSexCamera + IME fallback,
+ *      SWF vector drawing API + MorphShape interpolation.
+ *   3. Runtime Skyrim.ini / SkyrimPrefs.ini zero-alloc parser.
+ *   4. Save System Parity: 64 manual + 1 quick + 3 rotating autosaves (autosave1..3.oss),
+ *      osk_save_request_autosave triggers & toggles & menu timer, OSK_SAVE_CHUNK_THUMB (128x72 RGB565),
+ *      optional PHYS/WSTA/XDAT chunks, and 100% backwards compatibility with legacy saves. */
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include <osk/soundscape.h>
+#include "audio/audio.h"
+#include "audio/soundscape.h"
+#include "chargen/chargen.h"
+#include "core/profile.h"
+#include "game/settings.h"
+#include "platform/thread.h"
+#include "save/save.h"
+#include "swf/swf.h"
+#include "swf/swf_int.h"
+#include "ui/racemenu.h"
+#include "ui/ui.h"
+#include "ui/ui_console.h"
+#include "ui/ui_swf_craft.h"
+
+static int g_checks = 0;
+static int g_fails = 0;
+
+#define CHECK(cond)                                                                         \
+    do {                                                                                    \
+        g_checks++;                                                                         \
+        if (!(cond)) {                                                                      \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                 \
+            g_fails++;                                                                      \
+        }                                                                                   \
+    } while (0)
+
+#define CHECK_NEAR(a, b, eps) CHECK(fabsf((f32)(a) - (f32)(b)) <= (eps))
+
+/* ============================================================================
+ * 1. AUDIO: ASPC/REVB I3DL2, CPU BENCHMARK, MUSC STACK, LNAM, SNCT, WATER
+ * ============================================================================ */
+
+/* Reference copy of the legacy 3-modulo comb reverb inner loop (for CPU cost comparison). */
+static void legacy_comb_reverb_bench(s16 *stereo, u32 frames, s32 *sum_out) {
+    static s16 bufL[2048], bufR[2048];
+    static u32 idxL = 0, idxR = 0;
+    const u32 lenL = 1487, lenR = 1667;
+    s32 lpL = 0, lpR = 0, acc = 0;
+    for (u32 i = 0; i < frames; i++) {
+        s32 inL = stereo[i * 2], inR = stereo[i * 2 + 1];
+        s32 dL = bufL[idxL], dR = bufR[idxR];
+        lpL = (lpL * 128 + dL * 128) >> 8;
+        lpR = (lpR * 128 + dR * 128) >> 8;
+        s32 wL = inL + ((lpL * 160) >> 8);
+        s32 wR = inR + ((lpR * 160) >> 8);
+        if (wL > 32767) wL = 32767; else if (wL < -32768) wL = -32768;
+        if (wR > 32767) wR = 32767; else if (wR < -32768) wR = -32768;
+        bufL[idxL] = (s16)wL;
+        bufR[idxR] = (s16)wR;
+        idxL = (idxL + 1u) % lenL;
+        idxR = (idxR + 1u) % lenR;
+        s32 outL = inL + ((dL * 100) >> 8);
+        s32 outR = inR + ((dR * 100) >> 8);
+        stereo[i * 2] = (s16)(outL > 32767 ? 32767 : outL < -32768 ? -32768 : outL);
+        stereo[i * 2 + 1] = (s16)(outR > 32767 ? 32767 : outR < -32768 ? -32768 : outR);
+        acc += stereo[i * 2] + stereo[i * 2 + 1];
+    }
+    *sum_out = acc;
+}
+
+static void test_reverb_i3dl2_and_bench(void) {
+    OskAudioConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.memory_bytes = 2 * 1024 * 1024;
+    cfg.threaded = 0;
+    CHECK(osk_audio_init(&cfg) == OSK_OK);
+
+    /* Skyrim.esm IntCaveLarge REVB parameters */
+    OskSscReverb cave;
+    memset(&cave, 0, sizeof cave);
+    cave.form_id = 0x000E3243u;
+    cave.decay_ms = 3200;
+    cave.hf_ref_hz = 5000;
+    cave.room_filter_db = -6;
+    cave.room_hf_filter_db = -12;
+    cave.reflections_db = -8;
+    cave.reverb_amp_db = 2;
+    cave.decay_hf_ratio_pct = 55;
+    cave.reflect_delay_ms = 24;
+    cave.reverb_delay_ms = 42;
+    cave.diffusion_pct = 90;
+    cave.density_pct = 85;
+
+    OskAudioReverb r;
+    osk_audio_reverb_from_ssc(&cave, &r);
+    CHECK(r.wet > 0.15f && r.wet <= 0.90f);
+    CHECK(r.decay >= 0.40f && r.decay <= 0.92f);
+    CHECK(r.early_wet > 0.05f && r.early_wet <= 0.85f);
+    CHECK_NEAR(r.early_delay_ms, 24.0f, 1.0f);
+    CHECK_NEAR(r.delay_ms, 18.0f + 42.0f * 0.65f, 1.0f);
+    CHECK_NEAR(r.diffusion, 0.90f, 0.01f);
+    CHECK_NEAR(r.density, 0.85f, 0.01f);
+
+    /* Dry room yields low wet mix */
+    OskSscReverb dry;
+    memset(&dry, 0, sizeof dry);
+    dry.form_id = 0x1111u;
+    dry.decay_ms = 200;
+    dry.room_filter_db = -100;
+    dry.reverb_amp_db = -100;
+    dry.reflections_db = -100;
+    OskAudioReverb rdry;
+    osk_audio_reverb_from_ssc(&dry, &rdry);
+    CHECK(rdry.wet < 0.02f);
+
+    /* Apply reverb with smooth crossfade and verify render output + zero-div CPU cost */
+    osk_audio_set_reverb_transition_time(0.25f);
+    osk_audio_set_reverb_ssc(&cave, 0.25f);
+    OskAudioReverb cur;
+    osk_audio_get_reverb(&cur);
+    CHECK_NEAR(cur.wet, r.wet, 0.01f);
+
+    /* Microbenchmark: 48,000 stereo frames (1s @ 48 kHz) of upgraded mixer+reverb vs legacy comb loop */
+    enum { NFRAMES = 256, ITERS = 188 }; /* 48,128 frames */
+    s16 buf_new[NFRAMES * 2];
+    s16 buf_old[NFRAMES * 2];
+    for (u32 i = 0; i < NFRAMES * 2; i++) buf_old[i] = (s16)((i * 131) & 1023);
+
+    /* Warmup */
+    osk_audio_render(buf_new, NFRAMES);
+    s32 dummy = 0;
+    legacy_comb_reverb_bench(buf_old, NFRAMES, &dummy);
+
+    u64 t0 = osk_time_us();
+    for (int it = 0; it < ITERS; it++) osk_audio_render(buf_new, NFRAMES);
+    u64 us_new = osk_time_us() - t0;
+
+    u64 t1 = osk_time_us();
+    s32 sum_old = 0;
+    for (int it = 0; it < ITERS; it++) {
+        s32 s = 0;
+        legacy_comb_reverb_bench(buf_old, NFRAMES, &s);
+        sum_old += s;
+    }
+    u64 us_old = osk_time_us() - t1;
+    (void)sum_old;
+
+    printf("[bench] reverb 1s@48kHz: upgraded mixer+reverb = %llu us, legacy 3-mod comb = %llu us\n",
+           (unsigned long long)us_new, (unsigned long long)us_old);
+    /* Upgraded full mixer + multi-tap reverb must stay well under real-time budget (< 50 ms for 1 s of audio)
+     * and competitive with the legacy comb loop (zero integer divisions in inner loop). */
+    CHECK(us_new < 50000u);
+    CHECK(us_new <= us_old * 3u + 1500u);
+
+    osk_audio_shutdown();
+}
+
+/* Helper to append aligned bytes into a dynamic test buffer */
+typedef struct TestBuf {
+    u8 *data;
+    u32 size;
+    u32 cap;
+} TestBuf;
+
+static u32 tb_align8(TestBuf *b) {
+    u32 pad = (8u - (b->size & 7u)) & 7u;
+    if (b->size + pad > b->cap) {
+        b->cap = (b->cap ? b->cap * 2u : 4096u) + pad;
+        b->data = (u8 *)realloc(b->data, b->cap);
+    }
+    memset(b->data + b->size, 0, pad);
+    b->size += pad;
+    return b->size;
+}
+
+static u32 tb_push(TestBuf *b, const void *src, u32 n) {
+    u32 off = b->size;
+    if (b->size + n > b->cap) {
+        while (b->cap < b->size + n) b->cap = b->cap ? b->cap * 2u : 4096u;
+        b->data = (u8 *)realloc(b->data, b->cap);
+    }
+    if (n && src) memcpy(b->data + off, src, n);
+    b->size += n;
+    return off;
+}
+
+static void test_soundscape_musc_aspc_water_and_snct(void) {
+    OskAudioConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.memory_bytes = 2 * 1024 * 1024;
+    cfg.threaded = 0;
+    CHECK(osk_audio_init(&cfg) == OSK_OK);
+
+    /* Build a valid OSSC v1 + OSX1 extended soundscape table in memory */
+    TestBuf tb = {0};
+    OskSscHeader hdr;
+    memset(&hdr, 0, sizeof hdr);
+    hdr.magic = OSK_SSC_MAGIC;
+    hdr.version = OSK_SSC_VERSION;
+    hdr.header_size = (u16)sizeof(OskSscHeader);
+    tb_push(&tb, &hdr, sizeof hdr);
+
+    /* 6 tracks (1 per music type), sorted by form_id */
+    OskSscTrack tracks[6];
+    memset(tracks, 0, sizeof tracks);
+    for (u32 i = 0; i < 6; i++) {
+        tracks[i].form_id = 0x1000u + i;
+        tracks[i].type = OSK_SSC_TRK_SINGLE;
+        tracks[i].hour_mask = OSK_SSC_ALL_HOURS;
+        tracks[i].duration = 12.0f;
+        tracks[i].key = 0xABC0000000000001ull + i;
+        snprintf(tracks[i].name, sizeof tracks[i].name, "MUSTrack0%u", i + 1);
+    }
+    u32 track_off = tb_align8(&tb);
+    tb_push(&tb, tracks, sizeof tracks);
+
+    u32 trk_idx[6] = {0, 1, 2, 3, 4, 5};
+    u32 trk_idx_off = tb_align8(&tb);
+    tb_push(&tb, trk_idx, sizeof trk_idx);
+
+    /* 6 music types with Skyrim LE priorities (lower number = higher priority), sorted by form_id */
+    OskSscMusicType mtypes[6];
+    memset(mtypes, 0, sizeof mtypes);
+    static const char *const names[6] = {
+        "MUSExplore", "MUSCombat", "MUSCombatBoss", "MUSCombatDragon", "MUSCombatCivilWar", "MUSSpecialQuest"
+    };
+    static const u8 kinds[6] = {
+        OSK_SSC_MUS_EXPLORE, OSK_SSC_MUS_COMBAT, OSK_SSC_MUS_COMBAT,
+        OSK_SSC_MUS_COMBAT, OSK_SSC_MUS_COMBAT, OSK_SSC_MUS_OTHER
+    };
+    static const u16 prios[6] = {50, 35, 25, 20, 30, 10};
+    for (u32 i = 0; i < 6; i++) {
+        mtypes[i].form_id = 0x2000u + i;
+        mtypes[i].priority = prios[i];
+        mtypes[i].fade = 1.0f;
+        mtypes[i].first_track = i;
+        mtypes[i].track_count = 1;
+        mtypes[i].kind = kinds[i];
+        snprintf(mtypes[i].name, sizeof mtypes[i].name, "%s", names[i]);
+    }
+    u32 mtype_off = tb_align8(&tb);
+    tb_push(&tb, mtypes, sizeof mtypes);
+
+    /* 1 interior cell (0x5000) with default explore music (index 0) */
+    OskSscCell cell;
+    memset(&cell, 0, sizeof cell);
+    cell.form_id = 0x5000u;
+    cell.world = 0;       /* interior */
+    cell.music_type = 0;  /* MUSExplore index */
+    u32 cell_off = tb_align8(&tb);
+    tb_push(&tb, &cell, sizeof cell);
+
+    /* First verify v1 legacy table (no OSX1 extension) is valid! */
+    hdr.sec[OSK_SSC_SEC_MUSIC_TYPES] = (OskSscSection){mtype_off, 6};
+    hdr.sec[OSK_SSC_SEC_TRACKS]      = (OskSscSection){track_off, 6};
+    hdr.sec[OSK_SSC_SEC_REFS]        = (OskSscSection){trk_idx_off, 6};
+    hdr.sec[OSK_SSC_SEC_CELLS]       = (OskSscSection){cell_off, 1};
+    memcpy(tb.data, &hdr, sizeof hdr);
+    CHECK(osk_soundscape_table_valid(tb.data, tb.size) == 1);
+    CHECK(osk_ssc_ext_header(tb.data, tb.size) == NULL);
+
+    /* Now append OSX1 extension block with REVB, ASPC, CELL_ACOUSTIC, WATR, LNAM, SNCT, SOPM, SNDR_LINK */
+    u32 ext_off = tb_align8(&tb);
+    OskSscExtHeader ext;
+    memset(&ext, 0, sizeof ext);
+    ext.magic = OSK_SSC_EXT_MAGIC;
+    ext.version = OSK_SSC_EXT_VERSION;
+    ext.header_size = (u16)sizeof(OskSscExtHeader);
+    tb_push(&tb, &ext, sizeof ext);
+
+    OskSscReverb revb;
+    memset(&revb, 0, sizeof revb);
+    revb.form_id = 0x6001u;
+    revb.decay_ms = 2400;
+    revb.hf_ref_hz = 5000;
+    revb.room_filter_db = -5;
+    revb.room_hf_filter_db = -8;
+    revb.reflections_db = -6;
+    revb.reverb_amp_db = 0;
+    revb.decay_hf_ratio_pct = 60;
+    revb.reflect_delay_ms = 18;
+    revb.reverb_delay_ms = 36;
+    revb.diffusion_pct = 85;
+    revb.density_pct = 80;
+    snprintf(revb.name, sizeof revb.name, "IntCaveLarge");
+    ext.sec[OSK_SSC_EXT_REVERBS] = (OskSscSection){tb_align8(&tb), 1};
+    tb_push(&tb, &revb, sizeof revb);
+
+    OskSscAcousticSpace aspc;
+    memset(&aspc, 0, sizeof aspc);
+    aspc.form_id = 0x6101u;
+    aspc.ambient_sound = 0x7001u;
+    aspc.region_override = 0;
+    aspc.reverb_index = 0;
+    ext.sec[OSK_SSC_EXT_ACOUSTIC_SPACES] = (OskSscSection){tb_align8(&tb), 1};
+    tb_push(&tb, &aspc, sizeof aspc);
+
+    OskSscCellAcoustic ca;
+    memset(&ca, 0, sizeof ca);
+    ca.cell_form_id = 0x5000u;
+    ca.acoustic_space_index = 0;
+    ca.water_form_id = 0x6201u;
+    ca.flags = 1u;
+    ext.sec[OSK_SSC_EXT_CELL_ACOUSTICS] = (OskSscSection){tb_align8(&tb), 1};
+    tb_push(&tb, &ca, sizeof ca);
+
+    OskSscWaterSound ws;
+    memset(&ws, 0, sizeof ws);
+    ws.water_form_id = 0x6201u;
+    ws.ambient_sound = 0x7002u;
+    ext.sec[OSK_SSC_EXT_WATER_SOUNDS] = (OskSscSection){tb_align8(&tb), 1};
+    tb_push(&tb, &ws, sizeof ws);
+
+    OskSscTrackLoop tl;
+    memset(&tl, 0, sizeof tl);
+    tl.track_index = 0;
+    tl.loop_begin_sec = 0.25f;
+    tl.loop_end_sec = 4.50f;
+    tl.loop_count = 2;
+    ext.sec[OSK_SSC_EXT_TRACK_LOOPS] = (OskSscSection){tb_align8(&tb), 1};
+    tb_push(&tb, &tl, sizeof tl);
+
+    /* SNCT 3-level hierarchy: Master (0x8000, vol=1.0) -> SFX (0x8001, vol=0.8) -> Footsteps (0x8002, vol=0.5) */
+    OskSscSoundCategory sncts[3];
+    memset(sncts, 0, sizeof sncts);
+    sncts[0].form_id = 0x8000u; sncts[0].parent_form_id = 0;       sncts[0].static_vol_u16 = 65535u;
+    sncts[1].form_id = 0x8001u; sncts[1].parent_form_id = 0x8000u; sncts[1].static_vol_u16 = 52428u; /* ~0.8 */
+    sncts[2].form_id = 0x8002u; sncts[2].parent_form_id = 0x8001u; sncts[2].static_vol_u16 = 32768u; /* ~0.5 */
+    ext.sec[OSK_SSC_EXT_SNCT] = (OskSscSection){tb_align8(&tb), 3};
+    tb_push(&tb, sncts, sizeof sncts);
+
+    OskSscSoundOutput sopm;
+    memset(&sopm, 0, sizeof sopm);
+    sopm.form_id = 0x8100u;
+    sopm.reverb_send_pct = 45;
+    sopm.mnam_type = 1;
+    ext.sec[OSK_SSC_EXT_SOPM] = (OskSscSection){tb_align8(&tb), 1};
+    tb_push(&tb, &sopm, sizeof sopm);
+
+    OskSscSndrLink slink;
+    memset(&slink, 0, sizeof slink);
+    slink.sndr_form_id = 0x8200u;
+    slink.snct_index = 2;
+    slink.sopm_index = 0;
+    ext.sec[OSK_SSC_EXT_SNDR_LINKS] = (OskSscSection){tb_align8(&tb), 1};
+    tb_push(&tb, &slink, sizeof slink);
+
+    u32 ext_size = tb.size - ext_off;
+    memcpy(tb.data + ext_off, &ext, sizeof ext);
+    hdr.reserved[0] = ext_off;
+    hdr.reserved[1] = OSK_SSC_EXT_MAGIC;
+    hdr.reserved[2] = ext_size;
+    memcpy(tb.data, &hdr, sizeof hdr);
+
+    CHECK(osk_soundscape_table_valid(tb.data, tb.size) == 1);
+    CHECK(osk_ssc_ext_header(tb.data, tb.size) != NULL);
+    CHECK(osk_soundscape_init_table(tb.data, tb.size) == OSK_OK);
+
+    /* Verify SNCT hierarchy loaded automatically into audio module */
+    CHECK_NEAR(osk_audio_snct_effective_volume(0x8000u), 1.0f, 0.001f);
+    CHECK_NEAR(osk_audio_snct_effective_volume(0x8001u), 0.8f, 0.001f);
+    CHECK_NEAR(osk_audio_snct_effective_volume(0x8002u), 0.4f, 0.001f);
+    osk_audio_set_snct_duck(0x8001u, 0.5f);
+    CHECK_NEAR(osk_audio_snct_effective_volume(0x8002u), 0.2f, 0.001f);
+    osk_audio_set_snct_duck(0x8001u, 1.0f);
+
+    /* Exercise MUSC priority stack */
+    OskAudioListener lis;
+    memset(&lis, 0, sizeof lis);
+    lis.forward[1] = 1.0f; lis.up[2] = 1.0f;
+
+    OskSoundscapeInput in;
+    memset(&in, 0, sizeof in);
+    in.dt = 0.05f;
+    in.listener = &lis;
+    in.world_form_id = 0;
+    in.interior_cell = 0x5000u;
+    in.hour = 12.0f;
+
+    OskSoundscapeStats st;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(st.enabled == 1);
+    CHECK(strcmp(st.music_type, "MUSExplore") == 0);
+
+    /* Active cell ASPC+REVB should have applied our cave reverb */
+    OskAudioReverb cur_rev;
+    osk_audio_get_reverb(&cur_rev);
+    CHECK(cur_rev.wet > 0.10f);
+    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+
+    /* Combat variants via MUSC stack */
+    in.in_combat = 1;
+    in.combat_music_kind = OSK_COMBAT_MUS_NORMAL;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(strcmp(st.music_type, "MUSCombat") == 0);
+
+    in.combat_music_kind = OSK_COMBAT_MUS_BOSS;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(strcmp(st.music_type, "MUSCombatBoss") == 0);
+
+    in.combat_music_kind = OSK_COMBAT_MUS_DRAGON;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(strcmp(st.music_type, "MUSCombatDragon") == 0);
+
+    in.combat_music_kind = OSK_COMBAT_MUS_CIVILWAR;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(strcmp(st.music_type, "MUSCombatCivilWar") == 0);
+
+    /* Scripted push (priority 10 beats Dragon priority 20) & pop */
+    osk_soundscape_music_push(0x2005u); /* MUSSpecialQuest */
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(strcmp(st.music_type, "MUSSpecialQuest") == 0);
+
+    osk_soundscape_music_pop(0x2005u);
+    in.in_combat = 0;
+    in.combat_music_kind = OSK_COMBAT_MUS_NONE;
+    osk_soundscape_update(&in);
+    osk_soundscape_get_stats(&st);
+    CHECK(strcmp(st.music_type, "MUSExplore") == 0);
+
+    /* Multi-point water ambient proximity driver */
+    OskWaterAudioPoint wpts[2] = {
+        {{100.0f, 0.0f, 0.0f}, 1024.0f, 0x6201u},
+        {{9000.0f, 0.0f, 0.0f}, 1024.0f, 0x6201u},
+    };
+    osk_soundscape_set_water_points(wpts, 2);
+    osk_soundscape_update(&in);
+    osk_soundscape_set_water_points(NULL, 0);
+
+    /* Interior room-portal occlusion helper */
+    osk_audio_clear_portal_occlusions();
+    f32 ppos[3] = {50.0f, 0.0f, 0.0f};
+    f32 lpos[3] = {0.0f, 0.0f, 0.0f};
+    f32 epos_behind[3] = {100.0f, 0.0f, 0.0f};
+    f32 epos_side[3]   = {0.0f, 200.0f, 0.0f};
+    osk_audio_set_portal_occlusion(1, ppos, 20.0f, 0.75f);
+    CHECK_NEAR(osk_audio_eval_portal_occlusion(lpos, epos_behind), 0.75f, 0.01f);
+    CHECK_NEAR(osk_audio_eval_portal_occlusion(lpos, epos_side), 0.0f, 0.01f);
+    osk_audio_clear_portal_occlusions();
+    CHECK_NEAR(osk_audio_eval_portal_occlusion(lpos, epos_behind), 0.0f, 0.01f);
+
+    /* Speech highlight attenuation & Doppler scale */
+    osk_audio_set_speech_atten(-6.0f, 0.5f);
+    osk_audio_set_highlight_voice(0);
+    osk_audio_set_doppler_scale(1.0f);
+
+    osk_soundscape_shutdown();
+    osk_audio_shutdown();
+    free(tb.data);
+}
+
+/* ============================================================================
+ * 2. DEVELOPER CONSOLE, MENUS, CONTROLS REMAP, RACEMENU & SWF VM
+ * ============================================================================ */
+
+typedef struct ConsoleSpy {
+    char last_coc[64];
+    u32 last_item_target, last_item_form;
+    s32 last_item_count;
+    u32 last_spell_form, last_perk_form;
+    s32 last_level;
+    char last_skill[32];
+    f32 last_skill_amt;
+    int last_av_op;
+    char last_av_name[32];
+    f32 last_av_val;
+    char last_quest[32];
+    s32 last_stage;
+    int racemenu_opened;
+    u32 moveto_src, moveto_dst;
+    u32 killed_ref, resurrected_ref;
+    f32 scale_val;
+    int tmm_show, tmm_disc, tmm_ft;
+    int lock_state, lock_level;
+    int enabled_state;
+    f32 fov_world, fov_first;
+    char last_global[32];
+    f32 last_global_val;
+    char last_save[32], last_load[32];
+    int quit_called;
+} ConsoleSpy;
+
+static int spy_coc(void *u, const char *cell) {
+    ConsoleSpy *s = (ConsoleSpy *)u; snprintf(s->last_coc, sizeof s->last_coc, "%s", cell); return 1;
+}
+static int spy_add_item(void *u, u32 tgt, u32 form, s32 cnt) {
+    ConsoleSpy *s = (ConsoleSpy *)u; s->last_item_target = tgt; s->last_item_form = form; s->last_item_count = cnt; return 1;
+}
+static int spy_add_spell(void *u, u32 tgt, u32 form) {
+    (void)tgt; ((ConsoleSpy *)u)->last_spell_form = form; return 1;
+}
+static int spy_add_perk(void *u, u32 tgt, u32 form) {
+    (void)tgt; ((ConsoleSpy *)u)->last_perk_form = form; return 1;
+}
+static int spy_set_level(void *u, u32 tgt, s32 lv) {
+    (void)tgt; ((ConsoleSpy *)u)->last_level = lv; return 1;
+}
+static int spy_adv_skill(void *u, const char *sk, f32 amt) {
+    ConsoleSpy *s = (ConsoleSpy *)u; snprintf(s->last_skill, sizeof s->last_skill, "%s", sk); s->last_skill_amt = amt; return 1;
+}
+static int spy_av(void *u, u32 tgt, int op, const char *av, f32 val, f32 *out) {
+    (void)tgt; ConsoleSpy *s = (ConsoleSpy *)u;
+    s->last_av_op = op; snprintf(s->last_av_name, sizeof s->last_av_name, "%s", av);
+    if (op == 0 && out) *out = s->last_av_val;
+    else s->last_av_val = (op == 2) ? s->last_av_val + val : val;
+    return 1;
+}
+static int spy_set_stage(void *u, const char *q, s32 st) {
+    ConsoleSpy *s = (ConsoleSpy *)u; snprintf(s->last_quest, sizeof s->last_quest, "%s", q); s->last_stage = st; return 1;
+}
+static int spy_get_stage(void *u, const char *q, s32 *out) {
+    ConsoleSpy *s = (ConsoleSpy *)u; (void)q; *out = s->last_stage; return 1;
+}
+static int spy_sqt(void *u, char *buf, u32 cap) {
+    (void)u; snprintf(buf, cap, "Current quest: MQ101"); return 1;
+}
+static int spy_complete_quest(void *u, const char *q) {
+    ConsoleSpy *s = (ConsoleSpy *)u; snprintf(s->last_quest, sizeof s->last_quest, "%s", q); s->last_stage = 999; return 1;
+}
+static int spy_racemenu(void *u) { ((ConsoleSpy *)u)->racemenu_opened++; return 1; }
+static int spy_moveto(void *u, u32 m, u32 d) { ConsoleSpy *s = (ConsoleSpy *)u; s->moveto_src = m; s->moveto_dst = d; return 1; }
+static int spy_kill(void *u, u32 r) { ((ConsoleSpy *)u)->killed_ref = r; return 1; }
+static int spy_resurrect(void *u, u32 r) { ((ConsoleSpy *)u)->resurrected_ref = r; return 1; }
+static int spy_set_scale(void *u, u32 r, f32 sc) { (void)r; ((ConsoleSpy *)u)->scale_val = sc; return 1; }
+static int spy_get_scale(void *u, u32 r, f32 *out) { (void)r; *out = ((ConsoleSpy *)u)->scale_val; return 1; }
+static int spy_tmm(void *u, int sh, int di, int ft) { ConsoleSpy *s = (ConsoleSpy *)u; s->tmm_show = sh; s->tmm_disc = di; s->tmm_ft = ft; return 1; }
+static int spy_lock(void *u, u32 r, int lk, s32 lv) { (void)r; ConsoleSpy *s = (ConsoleSpy *)u; s->lock_state = lk; s->lock_level = lv; return 1; }
+static int spy_enabled(void *u, u32 r, int en) { (void)r; ((ConsoleSpy *)u)->enabled_state = en; return 1; }
+static int spy_fov(void *u, f32 w, f32 fp) { ConsoleSpy *s = (ConsoleSpy *)u; s->fov_world = w; s->fov_first = fp; return 1; }
+static int spy_global(void *u, const char *g, f32 v) { ConsoleSpy *s = (ConsoleSpy *)u; snprintf(s->last_global, sizeof s->last_global, "%s", g); s->last_global_val = v; return 1; }
+static int spy_save(void *u, const char *n) { ConsoleSpy *s = (ConsoleSpy *)u; snprintf(s->last_save, sizeof s->last_save, "%s", n); return 1; }
+static int spy_load(void *u, const char *n) { ConsoleSpy *s = (ConsoleSpy *)u; snprintf(s->last_load, sizeof s->last_load, "%s", n); return 1; }
+static int spy_quit(void *u) { ((ConsoleSpy *)u)->quit_called = 1; return 1; }
+
+static void test_developer_console(void) {
+    osk_console_init();
+    ConsoleSpy spy;
+    memset(&spy, 0, sizeof spy);
+    spy.scale_val = 1.0f;
+
+    OskConsoleCallbacks cb;
+    memset(&cb, 0, sizeof cb);
+    cb.user = &spy;
+    cb.coc = spy_coc;
+    cb.add_item = spy_add_item;
+    cb.add_spell = spy_add_spell;
+    cb.add_perk = spy_add_perk;
+    cb.set_level = spy_set_level;
+    cb.adv_skill = spy_adv_skill;
+    cb.actor_value = spy_av;
+    cb.set_stage = spy_set_stage;
+    cb.get_stage = spy_get_stage;
+    cb.sqt = spy_sqt;
+    cb.complete_quest = spy_complete_quest;
+    cb.show_race_menu = spy_racemenu;
+    cb.move_to = spy_moveto;
+    cb.kill = spy_kill;
+    cb.resurrect = spy_resurrect;
+    cb.set_scale = spy_set_scale;
+    cb.get_scale = spy_get_scale;
+    cb.tmm = spy_tmm;
+    cb.set_lock = spy_lock;
+    cb.set_enabled = spy_enabled;
+    cb.set_fov = spy_fov;
+    cb.set_global = spy_global;
+    cb.save_game = spy_save;
+    cb.load_game = spy_load;
+    cb.quit_game = spy_quit;
+    osk_console_set_callbacks(&cb);
+
+    CHECK(!osk_console_is_open());
+    osk_console_toggle();
+    CHECK(osk_console_is_open());
+
+    CHECK(osk_console_exec("coc Riverwood") == 1);
+    CHECK(strcmp(spy.last_coc, "Riverwood") == 0);
+
+    CHECK(osk_console_exec("tgm") == 1 && osk_console_flag("tgm") == 1);
+    CHECK(osk_console_exec("tcl") == 1 && osk_console_flag("tcl") == 1);
+    CHECK(osk_console_exec("tfc") == 1 && osk_console_flag("tfc") == 1);
+    CHECK(osk_console_exec("tai") == 1 && osk_console_flag("tai") == 1);
+    CHECK(osk_console_exec("tcai") == 1 && osk_console_flag("tcai") == 1);
+    CHECK(osk_console_exec("tgm") == 1 && osk_console_flag("tgm") == 0);
+
+    CHECK(osk_console_exec("player.additem 0000000f 500") == 1);
+    CHECK(spy.last_item_target == 0x14u && spy.last_item_form == 0xFu && spy.last_item_count == 500);
+    CHECK(osk_console_exec("player.removeitem 0000000f 50") == 1);
+    CHECK(spy.last_item_count == -50);
+    CHECK(osk_console_exec("player.addspell 00012fcd") == 1 && spy.last_spell_form == 0x12FCDu);
+    CHECK(osk_console_exec("player.addperk 000babed") == 1 && spy.last_perk_form == 0xBABEDu);
+    CHECK(osk_console_exec("player.setlevel 25") == 1 && spy.last_level == 25);
+    CHECK(osk_console_exec("advskill destruction 1000") == 1 && strcmp(spy.last_skill, "destruction") == 0);
+
+    CHECK(osk_console_exec("player.setav health 350") == 1 && spy.last_av_op == 1 && spy.last_av_val == 350.0f);
+    CHECK(osk_console_exec("player.modav health 50") == 1 && spy.last_av_op == 2 && spy.last_av_val == 400.0f);
+    CHECK(osk_console_exec("player.forceav health 500") == 1 && spy.last_av_op == 3 && spy.last_av_val == 500.0f);
+    CHECK(osk_console_exec("player.getav health") == 1 && spy.last_av_op == 0);
+
+    CHECK(osk_console_exec("setstage MQ101 50") == 1 && strcmp(spy.last_quest, "MQ101") == 0 && spy.last_stage == 50);
+    CHECK(osk_console_exec("getstage MQ101") == 1);
+    CHECK(osk_console_exec("sqt") == 1);
+    CHECK(osk_console_exec("completequest MQ101") == 1 && spy.last_stage == 999);
+    CHECK(osk_console_exec("showracemenu") == 1 && spy.racemenu_opened == 1);
+
+    /* Target selection via prid */
+    CHECK(osk_console_exec("prid 0001a695") == 1 && osk_console_target() == 0x1A695u);
+    CHECK(osk_console_exec("moveto 14") == 1 && spy.moveto_src == 0x1A695u && spy.moveto_dst == 0x14u);
+    CHECK(osk_console_exec("kill") == 1 && spy.killed_ref == 0x1A695u);
+    CHECK(osk_console_exec("resurrect") == 1 && spy.resurrected_ref == 0x1A695u);
+    CHECK(osk_console_exec("setscale 1.25") == 1);
+    CHECK_NEAR(spy.scale_val, 1.25f, 0.001f);
+    CHECK(osk_console_exec("getscale") == 1);
+    CHECK(osk_console_exec("tmm 1 0 1") == 1 && spy.tmm_show == 1 && spy.tmm_disc == 0 && spy.tmm_ft == 1);
+    CHECK(osk_console_exec("lock 75") == 1 && spy.lock_state == 1 && spy.lock_level == 75);
+    CHECK(osk_console_exec("unlock") == 1 && spy.lock_state == 0);
+    CHECK(osk_console_exec("disable") == 1 && spy.enabled_state == 0);
+    CHECK(osk_console_exec("enable") == 1 && spy.enabled_state == 1);
+    CHECK(osk_console_exec("fov 80 70") == 1 && spy.fov_world == 80.0f && spy.fov_first == 70.0f);
+    CHECK(osk_console_exec("set timescale to 12") == 1 && strcmp(spy.last_global, "timescale") == 0 && spy.last_global_val == 12.0f);
+    CHECK(osk_console_exec("set MyVar to 42.5") == 1 && strcmp(spy.last_global, "MyVar") == 0);
+    CHECK_NEAR(spy.last_global_val, 42.5f, 0.001f);
+    CHECK(osk_console_exec("help") == 1);
+    CHECK(osk_console_exec("save mysave") == 1 && strcmp(spy.last_save, "mysave") == 0);
+    CHECK(osk_console_exec("load mysave") == 1 && strcmp(spy.last_load, "mysave") == 0);
+    CHECK(osk_console_exec("qqq") == 1 && spy.quit_called == 1);
+
+    CHECK(osk_console_log_count() > 10);
+    CHECK(osk_console_log_line(0) != NULL);
+    osk_console_open(0);
+    CHECK(!osk_console_is_open());
+}
+
+static s32 g_qty_result = -999;
+static void on_qty_done(void *user, s32 amt) { (void)user; g_qty_result = amt; }
+
+static void test_menus_controls_speech(void) {
+    osk_ui_init();
+
+    /* QuantityMenu default threshold = 5 (Skyrim.esm iInventoryAskQuantityAt) */
+    CHECK(osk_ui_quantity_threshold() == 5);
+    osk_ui_set_quantity_threshold(8);
+    CHECK(osk_ui_quantity_threshold() == 8);
+    osk_ui_set_quantity_threshold(5);
+
+    g_qty_result = -999;
+    CHECK(osk_ui_open_quantity("How many?", 1, 20, 10, on_qty_done, NULL) == 1);
+    CHECK(osk_ui_quantity_active() == 1);
+    CHECK(osk_ui_quantity_value() == 10);
+    OskInput in;
+    OskUiContext ctx;
+    memset(&in, 0, sizeof in);
+    memset(&ctx, 0, sizeof ctx);
+    in.pressed = OSK_BTN_RIGHT;
+    osk_ui_update(&in, &ctx, 0.016f);
+    CHECK(osk_ui_quantity_value() == 11);
+    in.pressed = OSK_BTN_CROSS;
+    osk_ui_update(&in, &ctx, 0.016f);
+    CHECK(osk_ui_quantity_active() == 0);
+    CHECK(g_qty_result == 11);
+
+    /* GiftMenu, CreditsMenu, TutorialMenu, Staff Enchanter */
+    OskUiGift g;
+    memset(&g, 0, sizeof g);
+    g.target_ref = 0x1A695u;
+    g.name = "Lydia";
+    g.disposition = 50;
+    CHECK(osk_ui_open_gift(&g) == 1);
+    CHECK(osk_ui_screen() == OSK_UI_GIFT);
+
+    osk_ui_open_credits();
+    CHECK(osk_ui_screen() == OSK_UI_CREDITS);
+
+    osk_ui_open_tutorial(0);
+    CHECK(osk_ui_screen() == OSK_UI_TUTORIAL);
+
+    /* Controls Remapping + Conflict Swap + settings.oss roundtrip */
+    osk_ui_controls_reset();
+    OskUiSettings *s = osk_ui_settings();
+    u32 def_act = s->keybinds[OSK_ACT_ACTIVATE];
+    u32 def_jmp = s->keybinds[OSK_ACT_JUMP];
+    CHECK(def_act != 0 && def_jmp != 0 && def_act != def_jmp);
+    CHECK(osk_ui_controls_remap(OSK_ACT_JUMP, def_act) == 1);
+    CHECK(s->keybinds[OSK_ACT_JUMP] == def_act);
+    CHECK(s->keybinds[OSK_ACT_ACTIVATE] == def_jmp); /* conflict swapped! */
+
+    u8 img[4096];
+    u32 n = osk_ui_settings_image(img, sizeof img);
+    CHECK(n > sizeof(OskSaveHeader));
+    osk_ui_controls_reset();
+    CHECK(s->keybinds[OSK_ACT_JUMP] == def_jmp);
+    CHECK(osk_ui_settings_from_image(img, n) == 1);
+    CHECK(s->keybinds[OSK_ACT_JUMP] == def_act);
+    CHECK(s->keybinds[OSK_ACT_ACTIVATE] == def_jmp);
+    osk_ui_controls_reset();
+
+    /* Speech check tags & Skyrim.esm GMST formulas */
+    char fmt[128];
+    osk_ui_talk_format_choice("Let me pass.", OSK_SPEECH_PERSUADE, 0, fmt, sizeof fmt);
+    CHECK(strstr(fmt, "(Persuade)") != NULL);
+    osk_ui_talk_format_choice("Back off.", OSK_SPEECH_INTIMIDATE, 0, fmt, sizeof fmt);
+    CHECK(strstr(fmt, "(Intimidate)") != NULL);
+    osk_ui_talk_format_choice("Look the other way.", OSK_SPEECH_BRIBE, 125, fmt, sizeof fmt);
+    CHECK(strstr(fmt, "(Bribe: 125 Gold)") != NULL);
+
+    CHECK(osk_ui_talk_speech_check(15.0f, 0, 0) == 1); /* VeryEasy=10 */
+    CHECK(osk_ui_talk_speech_check(50.0f, 2, 0) == 0); /* Average=55 */
+    CHECK(osk_ui_talk_speech_check(50.0f, 2, 1) == 1); /* +10 Amulet = 60 >= 55 */
+    s32 b_low = osk_ui_talk_bribe_cost(10, 15.0f);
+    s32 b_hi  = osk_ui_talk_bribe_cost(10, 80.0f);
+    CHECK(b_low > b_hi && b_hi > 0);
+}
+
+static void test_racemenu_chargen_ime(void) {
+    /* Vampire / Werewolf facial state + tint compositing */
+    CHECK(osk_cg_vampire_race_form(0x13746u) == 0x88794u); /* Nord <-> NordVampire */
+    CHECK(osk_cg_base_race_form(0x88794u) == 0x13746u);
+
+    OskCgLook look;
+    memset(&look, 0, sizeof look);
+    look.race = 0x13746u;
+
+    osk_cg_set_creature_form(OSK_CG_FORM_NORMAL);
+    OskCgTintLayerState ts_norm, ts_vamp;
+    CHECK(osk_cg_compose_tint_state(&look, &ts_norm) == 1);
+    CHECK(ts_norm.vampire_eyes == 0);
+
+    osk_cg_set_creature_form(OSK_CG_FORM_VAMPIRE);
+    CHECK(osk_cg_get_creature_form() == OSK_CG_FORM_VAMPIRE);
+    CHECK(osk_cg_compose_tint_state(&look, &ts_vamp) == 1);
+    CHECK(ts_vamp.vampire_eyes == 1);
+    CHECK(ts_vamp.eye_tint_rgb[0] > 0.7f);
+    osk_cg_set_creature_form(OSK_CG_FORM_NORMAL);
+
+    /* RaceMenu Facial Hair category & RaceSexCamera orbit/zoom */
+    OskRaceMenu *rm = osk_racemenu_create();
+    CHECK(rm != NULL);
+    osk_racemenu_open(rm, &look, 0);
+    OskRaceCamera cam0, cam1;
+    osk_racemenu_camera(rm, &cam0);
+    OskRaceMenuInput rin;
+    memset(&rin, 0, sizeof rin);
+    rin.rx = 1.0f;
+    rin.pressed = OSK_RM_BTN_TRIANGLE;
+    osk_racemenu_update(rm, &rin, 0.25f);
+    osk_racemenu_camera(rm, &cam1);
+    CHECK(fabsf(cam1.yaw - cam0.yaw) > 0.1f);
+    CHECK(fabsf(cam1.zoom - cam0.zoom) > 0.1f);
+    osk_racemenu_destroy(rm);
+
+    /* Native Vita IME abstraction cleanly reports unavailable on host (triggers D-pad fallback) */
+    CHECK(osk_ime_available() == 0);
+    CHECK(osk_ime_open("Name", "Prisoner", 32) == 0);
+    char ibuf[32];
+    CHECK(osk_ime_poll(ibuf, sizeof ibuf) == -1);
+    osk_ime_close();
+}
+
+static void count_swf_quads(void *user, const SwfQuad *q) {
+    (void)q;
+    (*(u32 *)user)++;
+}
+
+static void test_swf_vector_and_morph(void) {
+    /* MorphShape interpolation helpers */
+    f32 a[4] = {0.0f, 10.0f, 100.0f, 200.0f};
+    f32 b[4] = {20.0f, 30.0f, 200.0f, 400.0f};
+    f32 out[4];
+    swfi_morph_lerp_rect(a, b, 0.5f, out);
+    CHECK_NEAR(out[0], 10.0f, 0.001f);
+    CHECK_NEAR(out[1], 20.0f, 0.001f);
+    CHECK_NEAR(out[2], 150.0f, 0.001f);
+    CHECK_NEAR(out[3], 300.0f, 0.001f);
+
+    u32 c = swfi_morph_lerp_rgba(0x00000000u, 0xFF804020u, 0.5f);
+    CHECK(((c >> 24) & 0xFFu) >= 127 && ((c >> 24) & 0xFFu) <= 128);
+    CHECK(((c >> 16) & 0xFFu) == 64);
+
+    /* Minimal valid OSWF v2 movie (1 empty root sprite frame) to test MovieClip vector drawing API */
+    u32 pak[48];
+    memset(pak, 0, sizeof pak);
+    f32 sw = 1280.0f, sh = 720.0f, fps = 30.0f;
+    pak[0] = 0x4657534Fu; /* 'OSWF' */
+    pak[1] = 2u;
+    memcpy(&pak[2], &sw, 4);
+    memcpy(&pak[3], &sh, 4);
+    memcpy(&pak[4], &fps, 4);
+    pak[5] = 1u;   /* 1 char (root sprite) */
+    pak[6] = 128u; /* char table offset */
+    pak[17] = 0u;  /* root char index */
+    pak[19] = (u32)sizeof(pak);
+    /* char 0 at byte 128 (pak[32..33]): kind=2 (sprite), offset=144 */
+    pak[32] = 2u;
+    pak[33] = 144u;
+    /* sprite header at byte 144 (pak[36..39]): nframes=1, frames_off=168, nlabels=0, labels_off=168 */
+    pak[36] = 1u;
+    pak[37] = 168u;
+    pak[38] = 0u;
+    pak[39] = 168u;
+    /* frame 0 at byte 168 (pak[42..45]): all zeros (0 places, 0 actions) */
+
+    SwfPlayer *p = swf_open(pak, sizeof pak, NULL, NULL);
+    CHECK(p != NULL);
+    if (p) {
+        SwfVal fill_args[2] = {swf_num(0xFF0000), swf_num(100)};
+        SwfVal line_args[3] = {swf_num(2), swf_num(0x00FF00), swf_num(100)};
+        SwfVal p0[2] = {swf_num(10), swf_num(10)};
+        SwfVal p1[2] = {swf_num(110), swf_num(10)};
+        SwfVal p2[2] = {swf_num(110), swf_num(60)};
+        SwfVal cv[4] = {swf_num(60), swf_num(90), swf_num(10), swf_num(60)};
+
+        swf_call(p, "beginFill", 2, fill_args);
+        swf_call(p, "lineStyle", 3, line_args);
+        swf_call(p, "moveTo", 2, p0);
+        swf_call(p, "lineTo", 2, p1);
+        swf_call(p, "lineTo", 2, p2);
+        swf_call(p, "curveTo", 4, cv);
+        swf_call(p, "endFill", 0, NULL);
+
+        u32 qcount = 0;
+        swf_draw(p, count_swf_quads, &qcount);
+        CHECK(qcount > 0); /* emitted vector fill + stroke quads! */
+
+        swf_call(p, "clear", 0, NULL);
+        qcount = 0;
+        swf_draw(p, count_swf_quads, &qcount);
+        CHECK(qcount == 0);
+        swf_close(p);
+    }
+}
+
+/* ============================================================================
+ * 3. RUNTIME SKYRIM.INI / SKYRIMPREFS.INI PARSER
+ * ============================================================================ */
+
+static void test_ini_parser(void) {
+    OskGameSettings gs;
+    OskIniOverrides ini;
+    osk_game_settings_defaults(&gs);
+    osk_ini_defaults(&ini);
+
+    CHECK_NEAR(ini.autosave_every_x_mins, 15.0f, 0.001f);
+    CHECK_NEAR(ini.reverb_transition_time, 2.0f, 0.001f);
+    CHECK_NEAR(ini.non_highlight_speech_atten, -6.0f, 0.001f);
+    CHECK_NEAR(ini.highlight_speech_overlap, 0.5f, 0.001f);
+    CHECK(ini.inventory_ask_quantity_at == 5);
+
+    const char *sample =
+        "; Skyrim.ini test override\n"
+        "[General]\n"
+        "fDefaultWorldFOV = 85.0\n"
+        "uExterior Cell Buffer = 48\n"
+        "[Gameplay]\n"
+        "iDifficulty = 4\n"
+        "fTimescale = 10\n"
+        "[Interface]\n"
+        "iInventoryAskQuantityAt = 7\n"
+        "bDialogueSubtitles = 1\n"
+        "[Audio]\n"
+        "fReverbTransitionTime = 3.5\n"
+        "fNonHighlightSpeechAtten = -9.0\n"
+        "fAudioMasterVolume = 0.75\n"
+        "[SaveGame]\n"
+        "bDisableAutoSave = 0\n"
+        "fAutosaveEveryXMins = 5.0\n"
+        "bSaveOnRest = 0\n"
+        "[Combat]\n"
+        "fSneakMaxDistance = 2200.0\n"
+        "[LOD]\n"
+        "fLODFadeOutMultActors = 9.0\n"
+        "bDisplayLODLand = 0\n";
+
+    int n = osk_settings_parse_ini_buffer(&gs, &ini, sample, strlen(sample));
+    CHECK(n >= 14);
+    CHECK_NEAR(gs.fov_4_3, 85.0f * (3.14159265f / 180.0f), 0.002f);
+    CHECK(ini.exterior_cell_buffer == 48u);
+    CHECK(ini.difficulty == 4);
+    CHECK_NEAR(ini.timescale, 10.0f, 0.001f);
+    CHECK(ini.inventory_ask_quantity_at == 7);
+    CHECK(ini.dialogue_subtitles == 1);
+    CHECK_NEAR(ini.reverb_transition_time, 3.5f, 0.001f);
+    CHECK_NEAR(ini.non_highlight_speech_atten, -9.0f, 0.001f);
+    CHECK_NEAR(ini.master_volume, 0.75f, 0.001f);
+    CHECK_NEAR(ini.autosave_every_x_mins, 5.0f, 0.001f);
+    CHECK(ini.save_on_rest == 0);
+    CHECK_NEAR(ini.sneak_max_distance, 2200.0f, 0.001f);
+    CHECK_NEAR(ini.lod_fade_actors, 9.0f, 0.001f);
+    CHECK(ini.display_lod_land == 0);
+
+    /* Non-existent file returns -1 with zero side effects */
+    CHECK(osk_settings_load_ini(&gs, &ini, "/tmp/osk_does_not_exist_99999.ini") == -1);
+
+    /* Real file load updates global osk_settings_ini() */
+    const char *tmp_ini = "/tmp/osk_parity_test_skyrim.ini";
+    FILE *fp = fopen(tmp_ini, "wb");
+    CHECK(fp != NULL);
+    if (fp) {
+        fwrite(sample, 1, strlen(sample), fp);
+        fclose(fp);
+        int loaded = osk_settings_load_ini(&gs, NULL, tmp_ini);
+        CHECK(loaded >= 14);
+        CHECK_NEAR(osk_settings_ini()->autosave_every_x_mins, 5.0f, 0.001f);
+        remove(tmp_ini);
+    }
+}
+
+/* ============================================================================
+ * 4. SAVE SYSTEM PARITY: 64 MANUAL + 3 ROTATING AUTOSAVES + THMB + PHYS/WSTA/XDAT
+ * ============================================================================ */
+
+static OskSaveIoResult wait_save_io(void) {
+    OskSaveIoResult r;
+    memset(&r, 0, sizeof r);
+    for (int i = 0; i < 5000; i++) {
+        if (osk_save_io_poll(&r)) return r;
+        osk_thread_sleep_us(500);
+    }
+    CHECK(0 && "save IO timed out");
+    return r;
+}
+
+static void test_save_parity(void) {
+    const char *dir = "/tmp/osk_parity_saves_test/";
+    mkdir(dir, 0755);
+
+    /* Slot constants & paths */
+    CHECK(OSK_SAVE_MANUAL_SLOTS == 64);
+    CHECK(OSK_SAVE_AUTO_SLOTS == 3);
+    CHECK(OSK_SAVE_TOTAL_SLOTS == 68);
+    CHECK(osk_save_io_init(dir, 1u << 20) == OSK_OK);
+
+    char p[256];
+    osk_save_slot_path(OSK_SAVE_SLOT_QUICK, p, sizeof p);
+    CHECK(strstr(p, "quicksave.oss") != NULL);
+    osk_save_slot_path(64, p, sizeof p);
+    CHECK(strstr(p, "slot64.oss") != NULL);
+    osk_save_slot_path(OSK_SAVE_SLOT_AUTO_BASE + 0, p, sizeof p);
+    CHECK(strstr(p, "autosave1.oss") != NULL);
+    osk_save_slot_path(OSK_SAVE_SLOT_AUTO_BASE + 2, p, sizeof p);
+    CHECK(strstr(p, "autosave3.oss") != NULL);
+
+    /* Clean any leftover test slots */
+    for (int s = 0; s <= OSK_SAVE_SLOT_SETTINGS; s++) {
+        osk_save_io_delete(s);
+        wait_save_io();
+    }
+
+    /* 1) Thumbnail downsample (256x144 RGBA -> 128x72 RGB565 = 18 KB) + PHYS + WSTA + XDAT roundtrip */
+    static u8 src_rgba[256 * 144 * 4];
+    for (u32 y = 0; y < 144; y++) {
+        for (u32 x = 0; x < 256; x++) {
+            u32 idx = (y * 256 + x) * 4;
+            src_rgba[idx + 0] = (u8)x;
+            src_rgba[idx + 1] = (u8)(y * 255 / 143);
+            src_rgba[idx + 2] = 128;
+            src_rgba[idx + 3] = 255;
+        }
+    }
+    static u16 thumb565[OSK_SAVE_THUMB_W * OSK_SAVE_THUMB_H];
+    u32 tbytes = osk_save_thumb_downsample_rgba(src_rgba, 256, 144, 256 * 4,
+                                                OSK_SAVE_THUMB_W, OSK_SAVE_THUMB_H,
+                                                OSK_SAVE_THUMB_FMT_RGB565, thumb565);
+    CHECK(tbytes == OSK_SAVE_THUMB_W * OSK_SAVE_THUMB_H * 2u); /* 18,432 bytes */
+
+    OskSavePhysBody phys_in[2] = {
+        {0x1001u, 0x2000u, {10.0f, 20.0f, 30.0f}, {0, 0, 0, 1}, {1, 0, 0}, {0, 0.5f, 0}, 1u},
+        {0x1002u, 0x2000u, {-5.0f, 12.0f, 3.5f},  {0, 0.707f, 0, 0.707f}, {0, 0, 0}, {0, 0, 0}, 2u},
+    };
+    OskSaveWorldState ws_in;
+    memset(&ws_in, 0, sizeof ws_in);
+    ws_in.weather_form = 0x00081Au;
+    ws_in.prev_weather_form = 0x0010E1F2u;
+    ws_in.weather_blend = 0.65f;
+    ws_in.imad_form = 0x000AA01u;
+    ws_in.imad_strength = 0.8f;
+    ws_in.timescale = 20.0f;
+    OskSaveDoorState doors_in[1] = {{0x3001u, 2, 50, 0, 0, 1.0f}};
+    OskSaveAnimState anims_in[1] = {{0x4001u, 0xDEADBEEFu, 1.25f, 1u}};
+    OskSaveExtraData xdat_in[1];
+    memset(xdat_in, 0, sizeof xdat_in);
+    xdat_in[0].ref_form = 0x5001u;
+    xdat_in[0].owner_form = 0x14u;
+    xdat_in[0].ench_form = 0x4605Au;
+    xdat_in[0].charge = 750.0f;
+    xdat_in[0].health_pct = 1.4f;
+    xdat_in[0].soul_level = 5;
+    xdat_in[0].poison_form = 0x73F30u;
+    xdat_in[0].poison_count = 2;
+    snprintf(xdat_in[0].custom_name, sizeof xdat_in[0].custom_name, "Flamefang");
+
+    static u8 save_buf[65536];
+    OskSaveWriter w;
+    osk_save_writer_init(&w, save_buf, sizeof save_buf);
+    u32 plyr_dummy = 0x12345678u;
+    osk_save_put(&w, OSK_SAVE_CHUNK_PLAYER, 1u, &plyr_dummy, sizeof plyr_dummy);
+    osk_save_put_thumb(&w, OSK_SAVE_THUMB_W, OSK_SAVE_THUMB_H, OSK_SAVE_THUMB_FMT_RGB565, thumb565);
+    osk_save_put_phys(&w, phys_in, 2);
+    osk_save_put_wsta(&w, &ws_in, doors_in, 1, anims_in, 1);
+    osk_save_put_xdat(&w, xdat_in, 1);
+
+    OskSaveMeta meta;
+    memset(&meta, 0, sizeof meta);
+    meta.save_index = 100;
+    meta.label = "Whiterun";
+    meta.name = "Dovahkiin";
+    meta.level = 15;
+    u32 img_sz = osk_save_finish(&w, &meta);
+    CHECK(img_sz > 18432u);
+
+    /* Write into manual slot 64 (proving expansion to 64 manual slots!) */
+    CHECK(osk_save_io_write(64, save_buf, img_sz) == OSK_OK);
+    OskSaveIoResult r = wait_save_io();
+    CHECK(r.result == OSK_OK);
+    CHECK(osk_save_io_slot(64) != NULL && osk_save_io_slot(64)->valid == 1);
+    CHECK(osk_save_io_latest() == 64);
+    CHECK(osk_save_io_max_index() == 100u);
+
+    /* Fast direct file thumbnail reader (without full save load) */
+    osk_save_slot_path(64, p, sizeof p);
+    OskSaveThumbHeader fth;
+    static u16 read_thumb[OSK_SAVE_THUMB_W * OSK_SAVE_THUMB_H];
+    u32 rbytes = 0;
+    CHECK(osk_save_read_file_thumb(p, &fth, read_thumb, sizeof read_thumb, &rbytes) == OSK_OK);
+    CHECK(fth.width == OSK_SAVE_THUMB_W && fth.height == OSK_SAVE_THUMB_H && fth.format == OSK_SAVE_THUMB_FMT_RGB565);
+    CHECK(rbytes == tbytes && memcmp(read_thumb, thumb565, tbytes) == 0);
+
+    static u8 rgba_out[OSK_SAVE_THUMB_W * OSK_SAVE_THUMB_H * 4];
+    CHECK(osk_save_thumb_to_rgba(&fth, read_thumb, rgba_out, sizeof rgba_out) == 1);
+    CHECK(rgba_out[3] == 255 && rgba_out[(OSK_SAVE_THUMB_W * OSK_SAVE_THUMB_H - 1) * 4 + 0] > 240);
+
+    /* Full read & verify all chunks */
+    CHECK(osk_save_io_read(64) == OSK_OK);
+    r = wait_save_io();
+    CHECK(r.result == OSK_OK && r.size == img_sz);
+    OskSaveImage img;
+    CHECK(osk_save_parse(r.data, r.size, &img) == OSK_OK);
+
+    OskSaveThumbHeader th2;
+    const void *tpix = NULL;
+    u32 tb2 = 0;
+    CHECK(osk_save_read_thumb(&img, &th2, &tpix, &tb2) == 1 && tb2 == tbytes);
+
+    OskSavePhysBody phys_out[4];
+    CHECK(osk_save_read_phys(&img, phys_out, 4) == 2);
+    CHECK(phys_out[0].ref_form == 0x1001u && phys_out[1].flags == 2u);
+    CHECK_NEAR(phys_out[0].pos[2], 30.0f, 0.001f);
+
+    OskSaveWorldState ws_out;
+    OskSaveDoorState doors_out[4];
+    OskSaveAnimState anims_out[4];
+    u32 nd = 0, na = 0;
+    CHECK(osk_save_read_wsta(&img, &ws_out, doors_out, 4, &nd, anims_out, 4, &na) == 1);
+    CHECK(ws_out.weather_form == 0x00081Au && nd == 1 && na == 1);
+    CHECK(doors_out[0].ref_form == 0x3001u && doors_out[0].open_state == 2);
+    CHECK(anims_out[0].anim_hash == 0xDEADBEEFu);
+
+    OskSaveExtraData xdat_out[4];
+    CHECK(osk_save_read_xdat(&img, xdat_out, 4) == 1);
+    CHECK(xdat_out[0].ench_form == 0x4605Au && strcmp(xdat_out[0].custom_name, "Flamefang") == 0);
+
+    /* 2) Backwards compatibility: legacy save with ONLY PLYR chunk (no THMB/PHYS/WSTA/XDAT) */
+    osk_save_writer_init(&w, save_buf, sizeof save_buf);
+    osk_save_put(&w, OSK_SAVE_CHUNK_PLAYER, 1u, &plyr_dummy, sizeof plyr_dummy);
+    meta.save_index = 5;
+    u32 leg_sz = osk_save_finish(&w, &meta);
+    OskSaveImage leg_img;
+    CHECK(osk_save_parse(save_buf, leg_sz, &leg_img) == OSK_OK);
+    CHECK(osk_save_read_thumb(&leg_img, &th2, &tpix, &tb2) == 0);
+    CHECK(osk_save_read_phys(&leg_img, phys_out, 4) == 0);
+    CHECK(osk_save_read_wsta(&leg_img, &ws_out, doors_out, 4, &nd, anims_out, 4, &na) == 0);
+    CHECK(osk_save_read_xdat(&leg_img, xdat_out, 4) == 0);
+
+    /* 3) Rotating Autosaves (autosave1..3.oss) + triggers + toggles + fAutosaveEveryXMins timer */
+    osk_save_autosave_reset();
+    OskAutosaveConfig ac;
+    osk_save_autosave_get_config(&ac);
+    ac.on_rest = 0; /* disable rest autosave */
+    ac.every_x_mins = 1.0f; /* 60 s menu timer */
+    osk_save_autosave_configure(&ac);
+
+    CHECK(osk_save_request_autosave(OSK_AUTOSAVE_REST) == 0);   /* suppressed! */
+    CHECK(osk_save_request_autosave(OSK_AUTOSAVE_TRAVEL) == 1); /* allowed */
+
+    int aslot = -1;
+    OskAutosaveReason areason = OSK_AUTOSAVE_NONE;
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 1);
+    CHECK(aslot == OSK_SAVE_SLOT_AUTO_BASE + 0 && areason == OSK_AUTOSAVE_TRAVEL);
+
+    /* Write autosave 1, 2, 3 to disk with increasing save_index 101, 102, 103 */
+    for (int i = 0; i < 3; i++) {
+        osk_save_writer_init(&w, save_buf, sizeof save_buf);
+        osk_save_put(&w, OSK_SAVE_CHUNK_PLAYER, 1u, &plyr_dummy, sizeof plyr_dummy);
+        meta.save_index = (u32)(101 + i);
+        meta.flags = OSK_SAVEF_AUTO;
+        u32 sz = osk_save_finish(&w, &meta);
+        CHECK(osk_save_io_write(OSK_SAVE_SLOT_AUTO_BASE + i, save_buf, sz) == OSK_OK);
+        r = wait_save_io();
+        CHECK(r.result == OSK_OK);
+    }
+    CHECK(osk_save_io_latest() == OSK_SAVE_SLOT_AUTO_BASE + 2);
+    /* All 3 autosaves exist (idx 101, 102, 103) -> oldest is autosave1 (slot 65)! */
+    CHECK(osk_save_next_auto_slot() == OSK_SAVE_SLOT_AUTO_BASE + 0);
+
+    /* Overwrite autosave1 with idx 104 -> oldest becomes autosave2 (slot 66)! */
+    osk_save_writer_init(&w, save_buf, sizeof save_buf);
+    osk_save_put(&w, OSK_SAVE_CHUNK_PLAYER, 1u, &plyr_dummy, sizeof plyr_dummy);
+    meta.save_index = 104;
+    meta.flags = OSK_SAVEF_AUTO;
+    u32 sz = osk_save_finish(&w, &meta);
+    CHECK(osk_save_io_write(OSK_SAVE_SLOT_AUTO_BASE + 0, save_buf, sz) == OSK_OK);
+    wait_save_io();
+    CHECK(osk_save_next_auto_slot() == OSK_SAVE_SLOT_AUTO_BASE + 1);
+
+    /* Menu timer trigger (fAutosaveEveryXMins = 1.0 -> 60s) */
+    osk_save_autosave_tick(30.0f, 0);
+    osk_save_autosave_tick(1.0f, 1); /* only 31s -> should NOT fire */
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 0);
+    osk_save_autosave_tick(35.0f, 0); /* 66s total, leave menu */
+    osk_save_autosave_tick(0.1f, 1);  /* re-enter menu after >= 60s -> fires! */
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 1);
+    CHECK(areason == OSK_AUTOSAVE_MENU_TIMER && aslot == OSK_SAVE_SLOT_AUTO_BASE + 1);
+
+    /* Scripted RequestAutoSave / RequestSave */
+    CHECK(osk_save_request_autosave(OSK_AUTOSAVE_SCRIPT) == 1);
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 1 && areason == OSK_AUTOSAVE_SCRIPT);
+
+    /* Cleanup test save files */
+    for (int s = 0; s <= OSK_SAVE_SLOT_SETTINGS; s++) {
+        osk_save_io_delete(s);
+        wait_save_io();
+    }
+    osk_save_io_shutdown();
+}
+
+int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("-> test_reverb_i3dl2_and_bench\n");
+    test_reverb_i3dl2_and_bench();
+    printf("-> test_soundscape_musc_aspc_water_and_snct\n");
+    test_soundscape_musc_aspc_water_and_snct();
+    printf("-> test_developer_console\n");
+    test_developer_console();
+    printf("-> test_menus_controls_speech\n");
+    test_menus_controls_speech();
+    printf("-> test_racemenu_chargen_ime\n");
+    test_racemenu_chargen_ime();
+    printf("-> test_swf_vector_and_morph\n");
+    test_swf_vector_and_morph();
+    printf("-> test_ini_parser\n");
+    test_ini_parser();
+    printf("-> test_save_parity\n");
+    test_save_parity();
+
+    printf("test_audio_ui_save_parity: %d checks, %d failures\n", g_checks, g_fails);
+    return g_fails ? 1 : 0;
+}

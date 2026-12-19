@@ -282,3 +282,268 @@ OskResult osk_save_remove_file(const char *path) {
     osk_savefs_remove(other);
     return osk_savefs_remove(path);
 }
+
+/* ------------------------------------------------------------------ thumbnails (THMB) */
+u32 osk_save_thumb_byte_size(u16 width, u16 height, u16 format) {
+    if (!width || !height) return 0;
+    u32 bpp = format == OSK_SAVE_THUMB_FMT_RGB565 ? 2u : format == OSK_SAVE_THUMB_FMT_RGB888 ? 3u : 0u;
+    if (!bpp) return 0;
+    return (u32)width * (u32)height * bpp;
+}
+
+u32 osk_save_thumb_downsample_rgba(const u8 *src_rgba, u32 src_w, u32 src_h, u32 src_stride,
+                                   u16 dst_w, u16 dst_h, u16 format, void *dst_pixels) {
+    if (!src_rgba || !dst_pixels || !src_w || !src_h || !dst_w || !dst_h) return 0;
+    if (format != OSK_SAVE_THUMB_FMT_RGB565 && format != OSK_SAVE_THUMB_FMT_RGB888) return 0;
+    if (!src_stride) src_stride = src_w * 4u;
+    u16 *out16 = (u16 *)dst_pixels;
+    u8 *out24 = (u8 *)dst_pixels;
+    for (u32 y = 0; y < (u32)dst_h; y++) {
+        u32 sy0 = (y * src_h) / (u32)dst_h;
+        u32 sy1 = ((y + 1u) * src_h) / (u32)dst_h;
+        if (sy1 <= sy0) sy1 = sy0 + 1u;
+        if (sy1 > src_h) sy1 = src_h;
+        for (u32 x = 0; x < (u32)dst_w; x++) {
+            u32 sx0 = (x * src_w) / (u32)dst_w;
+            u32 sx1 = ((x + 1u) * src_w) / (u32)dst_w;
+            if (sx1 <= sx0) sx1 = sx0 + 1u;
+            if (sx1 > src_w) sx1 = src_w;
+            u32 r = 0, g = 0, b = 0, cnt = 0;
+            for (u32 sy = sy0; sy < sy1; sy++) {
+                const u8 *row = src_rgba + (size_t)sy * src_stride + (size_t)sx0 * 4u;
+                for (u32 sx = sx0; sx < sx1; sx++, row += 4) {
+                    r += row[0];
+                    g += row[1];
+                    b += row[2];
+                    cnt++;
+                }
+            }
+            if (cnt) { r /= cnt; g /= cnt; b /= cnt; }
+            if (format == OSK_SAVE_THUMB_FMT_RGB565) {
+                *out16++ = (u16)(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | (b >> 3));
+            } else {
+                *out24++ = (u8)r;
+                *out24++ = (u8)g;
+                *out24++ = (u8)b;
+            }
+        }
+    }
+    return osk_save_thumb_byte_size(dst_w, dst_h, format);
+}
+
+int osk_save_thumb_to_rgba(const OskSaveThumbHeader *hdr, const void *pixels, u8 *dst_rgba, u32 dst_cap) {
+    if (!hdr || !pixels || !dst_rgba || !hdr->width || !hdr->height) return 0;
+    u32 n = (u32)hdr->width * (u32)hdr->height;
+    if (n * 4u > dst_cap) return 0;
+    if (hdr->format == OSK_SAVE_THUMB_FMT_RGB565) {
+        const u16 *p = (const u16 *)pixels;
+        for (u32 i = 0; i < n; i++) {
+            u16 v = p[i];
+            u32 r5 = (v >> 11) & 0x1Fu;
+            u32 g6 = (v >> 5) & 0x3Fu;
+            u32 b5 = v & 0x1Fu;
+            dst_rgba[i * 4u + 0] = (u8)((r5 << 3) | (r5 >> 2));
+            dst_rgba[i * 4u + 1] = (u8)((g6 << 2) | (g6 >> 4));
+            dst_rgba[i * 4u + 2] = (u8)((b5 << 3) | (b5 >> 2));
+            dst_rgba[i * 4u + 3] = 255u;
+        }
+        return 1;
+    }
+    if (hdr->format == OSK_SAVE_THUMB_FMT_RGB888) {
+        const u8 *p = (const u8 *)pixels;
+        for (u32 i = 0; i < n; i++) {
+            dst_rgba[i * 4u + 0] = p[i * 3u + 0];
+            dst_rgba[i * 4u + 1] = p[i * 3u + 1];
+            dst_rgba[i * 4u + 2] = p[i * 3u + 2];
+            dst_rgba[i * 4u + 3] = 255u;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void osk_save_put_thumb(OskSaveWriter *w, u16 width, u16 height, u16 format, const void *pixels) {
+    u32 pbytes = osk_save_thumb_byte_size(width, height, format);
+    if (!w || !pixels || !pbytes) return;
+    u32 room = 0;
+    u8 *dst = osk_save_begin(w, OSK_SAVE_CHUNK_THUMB, 1u, &room);
+    if (!dst || room < sizeof(OskSaveThumbHeader) + pbytes) {
+        if (dst) w->open_at = 0;
+        w->overflow = 1;
+        return;
+    }
+    OskSaveThumbHeader th = {width, height, format, 0};
+    memcpy(dst, &th, sizeof th);
+    memcpy(dst + sizeof th, pixels, pbytes);
+    osk_save_end(w, (u32)sizeof th + pbytes);
+}
+
+int osk_save_read_thumb(const OskSaveImage *img, OskSaveThumbHeader *out_hdr,
+                        const void **out_pixels, u32 *out_bytes) {
+    u32 sz = 0, ver = 0;
+    const u8 *p = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_THUMB, &sz, &ver);
+    if (!p || ver != 1u || sz < sizeof(OskSaveThumbHeader)) return 0;
+    OskSaveThumbHeader th;
+    memcpy(&th, p, sizeof th);
+    u32 expected = osk_save_thumb_byte_size(th.width, th.height, th.format);
+    if (!expected || sz < sizeof th + expected) return 0;
+    if (out_hdr) *out_hdr = th;
+    if (out_pixels) *out_pixels = p + sizeof th;
+    if (out_bytes) *out_bytes = expected;
+    return 1;
+}
+
+OskResult osk_save_read_file_thumb(const char *path, OskSaveThumbHeader *out_hdr,
+                                   void *dst_pixels, u32 dst_cap, u32 *out_bytes) {
+    if (!path || !out_hdr || !dst_pixels) return OSK_ERR_GENERIC;
+    OskFile f;
+    if (osk_file_open(&f, path) != OSK_OK) return OSK_ERR_NOT_FOUND;
+    OskSaveHeader h;
+    s64 n = osk_file_read_at(&f, 0, &h, sizeof h);
+    if (n != (s64)sizeof h || osk_save_check_header(&h, sizeof h) != OSK_OK) {
+        osk_file_close(&f);
+        return OSK_ERR_FORMAT;
+    }
+    u32 off = sizeof(OskSaveHeader);
+    for (u32 i = 0; i < h.chunk_count; i++) {
+        if ((u64)off + sizeof(OskSaveChunk) > h.file_size) break;
+        OskSaveChunk c;
+        if (osk_file_read_at(&f, off, &c, sizeof c) != (s64)sizeof c) break;
+        off += sizeof c;
+        if ((u64)off + pad4(c.size) > h.file_size) break;
+        if (c.fourcc == OSK_SAVE_CHUNK_THUMB && c.version == 1u && c.size >= sizeof(OskSaveThumbHeader)) {
+            OskSaveThumbHeader th;
+            if (osk_file_read_at(&f, off, &th, sizeof th) != (s64)sizeof th) {
+                osk_file_close(&f);
+                return OSK_ERR_IO;
+            }
+            u32 expected = osk_save_thumb_byte_size(th.width, th.height, th.format);
+            if (!expected || c.size < sizeof th + expected) {
+                osk_file_close(&f);
+                return OSK_ERR_FORMAT;
+            }
+            if (expected > dst_cap) {
+                osk_file_close(&f);
+                return OSK_ERR_NOMEM;
+            }
+            if (osk_file_read_at(&f, off + sizeof th, dst_pixels, expected) != (s64)expected) {
+                osk_file_close(&f);
+                return OSK_ERR_IO;
+            }
+            u32 crc = osk_crc32(0, &c, 12);
+            crc = osk_crc32(crc, &th, sizeof th);
+            crc = osk_crc32(crc, dst_pixels, expected);
+            osk_file_close(&f);
+            if (c.size == sizeof th + expected && crc != c.crc) return OSK_ERR_FORMAT;
+            *out_hdr = th;
+            if (out_bytes) *out_bytes = expected;
+            return OSK_OK;
+        }
+        off += pad4(c.size);
+    }
+    osk_file_close(&f);
+    return OSK_ERR_NOT_FOUND;
+}
+
+/* ------------------------------------------------------------------ optional chunks: PHYS / WSTA / XDAT */
+void osk_save_put_phys(OskSaveWriter *w, const OskSavePhysBody *bodies, u32 count) {
+    if (!w || !count || !bodies) return;
+    u32 bytes = (u32)sizeof(u32) + count * (u32)sizeof(OskSavePhysBody);
+    u32 room = 0;
+    u8 *dst = osk_save_begin(w, OSK_SAVE_CHUNK_PHYS, 1u, &room);
+    if (!dst || room < bytes) {
+        if (dst) w->open_at = 0;
+        w->overflow = 1;
+        return;
+    }
+    memcpy(dst, &count, sizeof count);
+    memcpy(dst + sizeof count, bodies, count * sizeof(OskSavePhysBody));
+    osk_save_end(w, bytes);
+}
+
+u32 osk_save_read_phys(const OskSaveImage *img, OskSavePhysBody *out, u32 cap) {
+    u32 sz = 0, ver = 0;
+    const u8 *p = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_PHYS, &sz, &ver);
+    if (!p || ver != 1u || sz < sizeof(u32)) return 0;
+    u32 count = 0;
+    memcpy(&count, p, sizeof count);
+    u32 max_in_blob = (sz - (u32)sizeof(u32)) / (u32)sizeof(OskSavePhysBody);
+    if (count > max_in_blob) count = max_in_blob;
+    u32 n = out && cap ? (count < cap ? count : cap) : 0;
+    if (n) memcpy(out, p + sizeof(u32), n * sizeof(OskSavePhysBody));
+    return out && cap ? n : count;
+}
+
+void osk_save_put_wsta(OskSaveWriter *w, const OskSaveWorldState *ws,
+                       const OskSaveDoorState *doors, u32 door_count,
+                       const OskSaveAnimState *anims, u32 anim_count) {
+    if (!w || !ws) return;
+    OskSaveWorldState hdr = *ws;
+    hdr.door_count = doors ? door_count : 0;
+    hdr.anim_count = anims ? anim_count : 0;
+    u32 dbytes = hdr.door_count * (u32)sizeof(OskSaveDoorState);
+    u32 abytes = hdr.anim_count * (u32)sizeof(OskSaveAnimState);
+    u32 total = (u32)sizeof hdr + dbytes + abytes;
+    u32 room = 0;
+    u8 *dst = osk_save_begin(w, OSK_SAVE_CHUNK_WSTA, 1u, &room);
+    if (!dst || room < total) {
+        if (dst) w->open_at = 0;
+        w->overflow = 1;
+        return;
+    }
+    memcpy(dst, &hdr, sizeof hdr);
+    if (dbytes) memcpy(dst + sizeof hdr, doors, dbytes);
+    if (abytes) memcpy(dst + sizeof hdr + dbytes, anims, abytes);
+    osk_save_end(w, total);
+}
+
+int osk_save_read_wsta(const OskSaveImage *img, OskSaveWorldState *out_ws,
+                       OskSaveDoorState *out_doors, u32 door_cap, u32 *out_door_count,
+                       OskSaveAnimState *out_anims, u32 anim_cap, u32 *out_anim_count) {
+    if (out_door_count) *out_door_count = 0;
+    if (out_anim_count) *out_anim_count = 0;
+    u32 sz = 0, ver = 0;
+    const u8 *p = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_WSTA, &sz, &ver);
+    if (!p || ver != 1u || sz < sizeof(OskSaveWorldState)) return 0;
+    OskSaveWorldState hdr;
+    memcpy(&hdr, p, sizeof hdr);
+    u64 dbytes = (u64)hdr.door_count * sizeof(OskSaveDoorState);
+    u64 abytes = (u64)hdr.anim_count * sizeof(OskSaveAnimState);
+    if ((u64)sizeof hdr + dbytes + abytes > sz) return 0;
+    if (out_ws) *out_ws = hdr;
+    u32 nd = hdr.door_count < door_cap ? hdr.door_count : door_cap;
+    if (out_doors && nd) memcpy(out_doors, p + sizeof hdr, nd * sizeof(OskSaveDoorState));
+    if (out_door_count) *out_door_count = out_doors ? nd : hdr.door_count;
+    u32 na = hdr.anim_count < anim_cap ? hdr.anim_count : anim_cap;
+    if (out_anims && na) memcpy(out_anims, p + sizeof hdr + dbytes, na * sizeof(OskSaveAnimState));
+    if (out_anim_count) *out_anim_count = out_anims ? na : hdr.anim_count;
+    return 1;
+}
+
+void osk_save_put_xdat(OskSaveWriter *w, const OskSaveExtraData *items, u32 count) {
+    if (!w || !count || !items) return;
+    u32 bytes = (u32)sizeof(u32) + count * (u32)sizeof(OskSaveExtraData);
+    u32 room = 0;
+    u8 *dst = osk_save_begin(w, OSK_SAVE_CHUNK_XDAT, 1u, &room);
+    if (!dst || room < bytes) {
+        if (dst) w->open_at = 0;
+        w->overflow = 1;
+        return;
+    }
+    memcpy(dst, &count, sizeof count);
+    memcpy(dst + sizeof count, items, count * sizeof(OskSaveExtraData));
+    osk_save_end(w, bytes);
+}
+
+u32 osk_save_read_xdat(const OskSaveImage *img, OskSaveExtraData *out, u32 cap) {
+    u32 sz = 0, ver = 0;
+    const u8 *p = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_XDAT, &sz, &ver);
+    if (!p || ver != 1u || sz < sizeof(u32)) return 0;
+    u32 count = 0;
+    memcpy(&count, p, sizeof count);
+    u32 max_in_blob = (sz - (u32)sizeof(u32)) / (u32)sizeof(OskSaveExtraData);
+    if (count > max_in_blob) count = max_in_blob;
+    u32 n = out && cap ? (count < cap ? count : cap) : 0;
+    if (n) memcpy(out, p + sizeof(u32), n * sizeof(OskSaveExtraData));
+    return out && cap ? n : count;
+}

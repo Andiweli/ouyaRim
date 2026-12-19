@@ -8,7 +8,7 @@
 #define W ui_swf
 
 static struct {
-    int slot[OSK_SAVE_SLOTS];
+    int slot[OSK_SAVE_TOTAL_SLOTS];
     u32 nslot;
     int seen;    /* saves known when the list was made */
     int faded;   /* waiting for what the fade led to */
@@ -72,7 +72,8 @@ static void title_request(const char *n, SwfVal id, int argc, const SwfVal *argv
     } else if (!strcmp(n, "StartNewGame")) {
         act(OSK_UI_ACT_NEW_GAME, 0);
     } else if (!strcmp(n, "OpenCreditsMenu")) {
-        swf_delegate(W.p, "FadeInMenu", 0, NULL);
+        osk_ui_open_credits();
+        swfm_go(OSK_UI_CREDITS);
     } else if (!strcmp(n, "QuitToDesktop")) {
         act(OSK_UI_ACT_EXIT, 0);
     }

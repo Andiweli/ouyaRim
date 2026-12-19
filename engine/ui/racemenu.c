@@ -3,12 +3,105 @@
  * BottomHalf.Entry0..N (b*); each carries the entry art, its text box and the movie's alpha for that slot. */
 #include "ui/racemenu.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/profile.h"
 #include "hud/hud_view.h"
+
+#ifdef __vita__
+#if defined(__has_include) && __has_include(<psp2/ime_dialog.h>)
+#include <psp2/ime_dialog.h>
+#define OSK_HAS_VITA_IME_HDR 1
+/* Weak declarations so builds never fail to link when SceIme_stub is omitted. */
+extern SceInt32 sceImeDialogInit(const SceImeDialogParam *param) __attribute__((weak));
+extern SceCommonDialogStatus sceImeDialogGetStatus(void) __attribute__((weak));
+extern SceInt32 sceImeDialogGetResult(SceImeDialogResult *result) __attribute__((weak));
+extern SceInt32 sceImeDialogTerm(void) __attribute__((weak));
+#endif
+#endif
+
+static struct {
+    int active;
+    u32 max_len;
+#if defined(__vita__) && defined(OSK_HAS_VITA_IME_HDR)
+    SceWChar16 title_u16[64];
+    SceWChar16 init_u16[64];
+    SceWChar16 out_u16[64];
+#endif
+} IME;
+
+int osk_ime_available(void) {
+#if defined(__vita__) && defined(OSK_HAS_VITA_IME_HDR)
+    return (sceImeDialogInit && sceImeDialogGetStatus && sceImeDialogGetResult && sceImeDialogTerm) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+int osk_ime_open(const char *title, const char *initial, u32 max_len) {
+    (void)title; (void)initial; (void)max_len;
+#if defined(__vita__) && defined(OSK_HAS_VITA_IME_HDR)
+    if (!osk_ime_available()) return 0;
+    if (IME.active) osk_ime_close();
+    if (max_len == 0 || max_len > 62u) max_len = 31u;
+    IME.max_len = max_len;
+    memset(IME.title_u16, 0, sizeof IME.title_u16);
+    memset(IME.init_u16, 0, sizeof IME.init_u16);
+    memset(IME.out_u16, 0, sizeof IME.out_u16);
+    for (u32 i = 0; title && title[i] && i < 62u; i++) IME.title_u16[i] = (SceWChar16)(u8)title[i];
+    for (u32 i = 0; initial && initial[i] && i < max_len; i++) IME.init_u16[i] = (SceWChar16)(u8)initial[i];
+    SceImeDialogParam p;
+    sceImeDialogParamInit(&p);
+    p.type = SCE_IME_TYPE_BASIC_LATIN;
+    p.title = IME.title_u16;
+    p.maxTextLength = max_len;
+    p.initialText = IME.init_u16;
+    p.inputTextBuffer = IME.out_u16;
+    if (sceImeDialogInit(&p) < 0) return 0;
+    IME.active = 1;
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int osk_ime_poll(char *out_buf, u32 cap) {
+    (void)out_buf; (void)cap;
+#if defined(__vita__) && defined(OSK_HAS_VITA_IME_HDR)
+    if (!IME.active || !osk_ime_available()) return -1;
+    SceCommonDialogStatus st = sceImeDialogGetStatus();
+    if (st != SCE_COMMON_DIALOG_STATUS_FINISHED) return 0;
+    SceImeDialogResult res;
+    memset(&res, 0, sizeof res);
+    sceImeDialogGetResult(&res);
+    sceImeDialogTerm();
+    IME.active = 0;
+    if (res.button == SCE_IME_DIALOG_BUTTON_CLOSE || res.result != SCE_COMMON_DIALOG_RESULT_OK)
+        return -1;
+    if (out_buf && cap) {
+        u32 n = 0;
+        while (n + 1u < cap && n < 63u && IME.out_u16[n]) {
+            SceWChar16 ch = IME.out_u16[n];
+            out_buf[n] = (ch >= 32 && ch < 127) ? (char)ch : ' ';
+            n++;
+        }
+        out_buf[n] = '\0';
+    }
+    return 1;
+#else
+    return -1;
+#endif
+}
+
+void osk_ime_close(void) {
+#if defined(__vita__) && defined(OSK_HAS_VITA_IME_HDR)
+    if (IME.active && sceImeDialogTerm) sceImeDialogTerm();
+#endif
+    IME.active = 0;
+}
 
 #define NAME_MAX_CHARS (OSK_CG_NAME_LEN - 1)
 
@@ -18,21 +111,25 @@ struct OskRaceMenu {
     u32 state, cat;
     int new_game;
     OskCgLook look;
-    u32 row[OSK_CG_CAT_COUNT];
+    u32 row[OSK_RM_CAT_COUNT];
     int dirty, ime_req, osk_on;
     u32 rep_btn;
     f32 rep_t;
     u32 confirm_sel;
     char name[OSK_CG_NAME_LEN];
     u32 key_r, key_c;
+    /* RaceSexCamera orbit/zoom parity */
+    OskRaceCamera cam;
+    f32 cam_zoom_target;
+    int cam_zoom_manual;
     OskRaceMenuStats st;
     OskHudList cache;
     int cache_valid;
 };
 
-/* Slider order per category (the vanilla menu's grouping; reconstructed, see INTERFACES.md T-CHARGEN). */
+/* Slider order per category (the vanilla menu's grouping + dedicated Facial Hair / Beard category). */
 static const u8 kBody[] = {OSK_CG_S_SEX, OSK_CG_S_PRESETS, OSK_CG_S_SKIN_TONE, OSK_CG_S_WEIGHT};
-static const u8 kHead[] = {OSK_CG_S_HAIR, OSK_CG_S_FACIAL_HAIR, OSK_CG_S_HAIR_COLOR, OSK_CG_S_SCARS, OSK_CG_S_WAR_PAINT,
+static const u8 kHead[] = {OSK_CG_S_HAIR, OSK_CG_S_HAIR_COLOR, OSK_CG_S_SCARS, OSK_CG_S_WAR_PAINT,
                            OSK_CG_S_WAR_PAINT_COLOR, OSK_CG_S_DIRT, OSK_CG_S_DIRT_COLOR, OSK_CG_S_COMPLEXION,
                            OSK_CG_S_COMPLEXION_COLOR, OSK_CG_S_AGE};
 static const u8 kFace[] = {OSK_CG_S_NOSE_TYPE, OSK_CG_S_NOSE_HEIGHT, OSK_CG_S_NOSE_LENGTH, OSK_CG_S_NOSE_COLOR,
@@ -44,6 +141,7 @@ static const u8 kEyes[] = {OSK_CG_S_EYE_SHAPE, OSK_CG_S_EYE_COLOR, OSK_CG_S_EYE_
                            OSK_CG_S_EYE_DEPTH, OSK_CG_S_EYELINER_COLOR, OSK_CG_S_EYE_SHADOW, OSK_CG_S_EYE_TINT};
 static const u8 kBrow[] = {OSK_CG_S_BROW_TYPE, OSK_CG_S_BROW_HEIGHT, OSK_CG_S_BROW_WIDTH, OSK_CG_S_BROW_FORWARD};
 static const u8 kMouth[] = {OSK_CG_S_MOUTH_SHAPE, OSK_CG_S_MOUTH_HEIGHT, OSK_CG_S_MOUTH_FORWARD, OSK_CG_S_LIP_COLOR};
+static const u8 kFacialHair[] = {OSK_CG_S_FACIAL_HAIR, OSK_CG_S_FACIAL_HAIR_COLOR, OSK_CG_S_HAIR_COLOR};
 
 static const char *const kKeys[] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz", "-' .\b\n"};
 #define KEY_ROWS 5u
@@ -59,6 +157,7 @@ static u32 sliders(const OskRaceMenu *m, u32 cat, u8 *out) {
     case OSK_CG_CAT_EYES: t = kEyes, n = sizeof kEyes; break;
     case OSK_CG_CAT_BROW: t = kBrow, n = sizeof kBrow; break;
     case OSK_CG_CAT_MOUTH: t = kMouth, n = sizeof kMouth; break;
+    case OSK_RM_CAT_FACIAL_HAIR: t = kFacialHair, n = sizeof kFacialHair; break;
     default: return 0;
     }
     for (u32 i = 0; i < n; i++) {
@@ -109,6 +208,17 @@ void osk_racemenu_open(OskRaceMenu *m, const OskCgLook *look, int new_game) {
     m->dirty = 1;
     m->cache_valid = 0;
     m->ime_req = m->osk_on = 0;
+    memset(&m->cam, 0, sizeof m->cam);
+    m->cam.zoom = 0.0f;
+    m->cam.distance = 165.0f;
+    m->cam.target_z = 76.0f;
+    m->cam_zoom_target = 0.0f;
+    m->cam_zoom_manual = 0;
+}
+
+void osk_racemenu_camera(const OskRaceMenu *m, OskRaceCamera *out) {
+    if (!m || !out) return;
+    *out = m->cam;
 }
 
 void osk_racemenu_close(OskRaceMenu *m) { m->state = OSK_RM_CLOSED; m->cache_valid = 0; }
@@ -216,8 +326,34 @@ void osk_racemenu_update(OskRaceMenu *m, const OskRaceMenuInput *in, f32 dt) {
         return;
     }
     /* EDIT */
-    if (in->pressed & OSK_RM_BTN_LT) m->cat = m->cat ? m->cat - 1 : 0;
-    if (in->pressed & OSK_RM_BTN_RT) m->cat = m->cat + 1 < OSK_CG_CAT_COUNT ? m->cat + 1 : m->cat;
+    if (in->pressed & OSK_RM_BTN_LT) {
+        m->cat = m->cat ? m->cat - 1 : 0;
+        m->cam_zoom_manual = 0;
+    }
+    if (in->pressed & OSK_RM_BTN_RT) {
+        m->cat = m->cat + 1 < OSK_RM_CAT_COUNT ? m->cat + 1 : m->cat;
+        m->cam_zoom_manual = 0;
+    }
+    /* RaceSexCamera zoom/orbit parity: Triangle toggles closeup, right stick orbits yaw/pitch or zooms */
+    if (in->pressed & OSK_RM_BTN_TRIANGLE) {
+        m->cam_zoom_manual = 1;
+        m->cam_zoom_target = m->cam_zoom_target > 0.5f ? 0.0f : 1.0f;
+    }
+    if (!m->cam_zoom_manual) {
+        m->cam_zoom_target = (m->cat == OSK_CG_CAT_RACE || m->cat == OSK_CG_CAT_BODY) ? 0.0f : 1.0f;
+    }
+    if (fabsf(in->rx) > 0.12f) m->cam.yaw += in->rx * 2.2f * dt;
+    if (fabsf(in->ry) > 0.12f) {
+        m->cam.pitch += in->ry * 1.4f * dt;
+        if (m->cam.pitch < -0.55f) m->cam.pitch = -0.55f;
+        if (m->cam.pitch > 0.55f) m->cam.pitch = 0.55f;
+    }
+    {
+        const f32 k = dt > 0.0f ? (dt * 6.0f > 1.0f ? 1.0f : dt * 6.0f) : 1.0f;
+        m->cam.zoom += (m->cam_zoom_target - m->cam.zoom) * k;
+        m->cam.distance = 165.0f + (58.0f - 165.0f) * m->cam.zoom;
+        m->cam.target_z = 76.0f + (116.0f - 76.0f) * m->cam.zoom;
+    }
     if (in->pressed & (OSK_RM_BTN_SQUARE | OSK_RM_BTN_START)) {
         m->state = OSK_RM_CONFIRM;
         m->confirm_sel = 0;
@@ -296,7 +432,7 @@ static void layout_categories(OskRaceMenu *m, OskHudList *o) {
     spr(m, o, "rm_cat_bar", 1.f);
     for (int k = -7; k <= 7; k++) {
         int c = (int)m->cat + k;
-        if (c < 0 || c >= OSK_CG_CAT_COUNT) continue;
+        if (c < 0 || c >= (int)OSK_RM_CAT_COUNT) continue;
         char sn[32], tn[40], label[48];
         slot_name(sn, sizeof sn, "rm_cat", k);
         snprintf(tn, sizeof tn, "text_%s", sn);
@@ -304,7 +440,8 @@ static void layout_categories(OskRaceMenu *m, OskHudList *o) {
         if (a <= 0.01f) continue;
         /* In Skyrim's racesex_menu.gfx, each CenteredList entry contains equip/arrow icons hidden by ActionScript
          * on category and race text lists (rm_cat_bar + L1/R1 hints frame the active category). */
-        upper(label, sizeof label, osk_cg_label(OSK_CG_LABEL_CAT + (u32)c));
+        const char *raw_lbl = (c == (int)OSK_RM_CAT_FACIAL_HAIR) ? "Facial Hair" : osk_cg_label(OSK_CG_LABEL_CAT + (u32)c);
+        upper(label, sizeof label, raw_lbl);
         osk_hud_view_anchor(&m->v, o, tn, 0, 1.f, 0, label);
     }
     icon_before(m, o, "btn_PS3_LB", "text_rm_hint_l");

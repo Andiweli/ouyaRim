@@ -33,5 +33,11 @@ int ui_map_all(void);                  /* osk_ui_map_show_all */
 void ui_inv_enter(OskUiScreen s);
 int ui_inv_update(OskUiScreen s, u32 pressed, f32 dt); /* 1 = close */
 void ui_inv_draw(OskUiScreen s, const OskUiDraw *d);
+const OskUiGift *ui_inv_gift(void);
+s32 ui_inv_give_gift(u32 idx, s32 count);
+
+/* ui.c: QuantityMenu popup */
+int ui_quantity_update(u32 pressed);
+void ui_quantity_draw(const OskUiDraw *d);
 
 #endif

@@ -29,7 +29,7 @@ typedef struct CraftMode {
     void (*craft)(void);       /* optional: the craft button */
     void (*clear)(void);       /* optional: nothing picked any more */
 } CraftMode;
-extern const CraftMode craft_mode_make, craft_mode_improve, craft_mode_alchemy, craft_mode_enchant;
+extern const CraftMode craft_mode_make, craft_mode_improve, craft_mode_alchemy, craft_mode_enchant, craft_mode_staff;
 
 typedef struct Craft {
     u32 base;

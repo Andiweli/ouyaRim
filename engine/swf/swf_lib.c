@@ -703,6 +703,45 @@ NATIVE(mc_createtext) {
 }
 NATIVE(mc_tostring) { UNUSED; return V_str(swfi_tostr(p, self)); }
 NATIVE(mc_bytes) { UNUSED; return V_num(100); }
+NATIVE(mc_beginfill) {
+    UNUSED;
+    Clip *c = as_clip(self);
+    if (c) swfi_vec_begin_fill(c, (u32)swfi_int(p, ARG(0)), argc > 1 ? (float)swfi_num(p, ARG(1)) : 100.f);
+    return V_undef();
+}
+NATIVE(mc_endfill) { UNUSED; Clip *c = as_clip(self); if (c) swfi_vec_end_fill(c); return V_undef(); }
+NATIVE(mc_linestyle) {
+    UNUSED;
+    Clip *c = as_clip(self);
+    if (c) {
+        float w = argc > 0 && argv[0].t != SWF_UNDEF ? (float)swfi_num(p, ARG(0)) : 0.f;
+        u32 rgb = argc > 1 ? (u32)swfi_int(p, ARG(1)) : 0u;
+        float a = argc > 2 ? (float)swfi_num(p, ARG(2)) : 100.f;
+        swfi_vec_line_style(c, w, rgb, a);
+    }
+    return V_undef();
+}
+NATIVE(mc_moveto) {
+    UNUSED;
+    Clip *c = as_clip(self);
+    if (c && argc >= 2) swfi_vec_move_to(c, (float)swfi_num(p, ARG(0)), (float)swfi_num(p, ARG(1)));
+    return V_undef();
+}
+NATIVE(mc_lineto) {
+    UNUSED;
+    Clip *c = as_clip(self);
+    if (c && argc >= 2) swfi_vec_line_to(c, (float)swfi_num(p, ARG(0)), (float)swfi_num(p, ARG(1)));
+    return V_undef();
+}
+NATIVE(mc_curveto) {
+    UNUSED;
+    Clip *c = as_clip(self);
+    if (c && argc >= 4)
+        swfi_vec_curve_to(c, (float)swfi_num(p, ARG(0)), (float)swfi_num(p, ARG(1)),
+                          (float)swfi_num(p, ARG(2)), (float)swfi_num(p, ARG(3)));
+    return V_undef();
+}
+NATIVE(mc_clear) { UNUSED; Clip *c = as_clip(self); if (c) swfi_vec_clear(c); return V_undef(); }
 
 /* MovieClipLoader: pictures from the host are not files; report success at once so menus carry on. Only the local map is
  * shown (SWF_PICTURE). */
@@ -791,8 +830,8 @@ void swfi_lib(P *p) {
         {"getDepth", mc_getdepth}, {"getInstanceAtDepth", mc_atdepth}, {"swapDepths", mc_swapdepths}, {"hitTest", mc_hittest},
         {"getBounds", mc_getbounds}, {"getRect", mc_getbounds}, {"localToGlobal", mc_l2g}, {"globalToLocal", mc_g2l},
         {"setMask", mc_setmask}, {"createTextField", mc_createtext}, {"toString", mc_tostring}, {"getBytesLoaded", mc_bytes},
-        {"getBytesTotal", mc_bytes}, {"loadMovie", n_nop}, {"startDrag", n_nop}, {"stopDrag", n_nop}, {"beginFill", n_nop},
-        {"endFill", n_nop}, {"moveTo", n_nop}, {"lineTo", n_nop}, {"lineStyle", n_nop}, {"clear", n_nop}, {"curveTo", n_nop},
+        {"getBytesTotal", mc_bytes}, {"loadMovie", n_nop}, {"startDrag", n_nop}, {"stopDrag", n_nop}, {"beginFill", mc_beginfill},
+        {"endFill", mc_endfill}, {"moveTo", mc_moveto}, {"lineTo", mc_lineto}, {"lineStyle", mc_linestyle}, {"clear", mc_clear}, {"curveTo", mc_curveto},
         {"attachBitmap", n_nop}};
     for (size_t i = 0; i < sizeof mc / sizeof *mc; i++) def(p, p->pMovieClip, mc[i].n, mc[i].f);
 

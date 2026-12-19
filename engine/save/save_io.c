@@ -29,8 +29,8 @@ static struct {
     u32 rpub_cap;
     /* result (written by the worker before state = 2) */
     OskSaveIoResult res;
-    OskSaveSlotInfo slots[OSK_SAVE_SLOTS];
-    OskSaveSlotInfo slots_work[OSK_SAVE_SLOTS];
+    OskSaveSlotInfo slots[OSK_SAVE_TOTAL_SLOTS];
+    OskSaveSlotInfo slots_work[OSK_SAVE_TOTAL_SLOTS];
 } IO;
 
 const char *osk_save_io_dir(void) { return IO.dir; }
@@ -38,16 +38,18 @@ const char *osk_save_io_dir(void) { return IO.dir; }
 void osk_save_slot_path(int slot, char *out, size_t cap) {
     if (slot == OSK_SAVE_SLOT_QUICK) snprintf(out, cap, "%squicksave.oss", IO.dir);
     else if (slot == OSK_SAVE_SLOT_SETTINGS) snprintf(out, cap, "%ssettings.oss", IO.dir);
+    else if (osk_save_slot_is_auto(slot))
+        snprintf(out, cap, "%sautosave%d.oss", IO.dir, slot - OSK_SAVE_SLOT_AUTO_BASE + 1);
     else snprintf(out, cap, "%sslot%d.oss", IO.dir, slot);
 }
 
 static void scan_slots(void) {
-    for (int s = 0; s < OSK_SAVE_SLOTS; s++) {
+    for (int s = 0; s < OSK_SAVE_TOTAL_SLOTS; s++) {
         char path[320];
         OskSaveSlotInfo *si = &IO.slots_work[s];
         memset(si, 0, sizeof *si);
         osk_save_slot_path(s, path, sizeof path);
-        /* the header only (its CRC, the file size): listing 24 slots no longer reads every save whole; a load still
+        /* the header only (its CRC, the file size): listing slots never reads whole saves; a load still
          * checks every chunk (osk_save_read_file) */
         OskResult r = osk_save_read_header(path, &si->hdr);
         if (r == OSK_OK) si->valid = 1;
@@ -191,13 +193,13 @@ int osk_save_io_poll(OskSaveIoResult *out) {
 }
 
 const OskSaveSlotInfo *osk_save_io_slot(int slot) {
-    if (slot < 0 || slot >= OSK_SAVE_SLOTS) return NULL;
+    if (slot < 0 || slot >= OSK_SAVE_TOTAL_SLOTS) return NULL;
     return &IO.slots[slot];
 }
 
 int osk_save_io_latest(void) {
     int best = -1;
-    for (int s = 0; s < OSK_SAVE_SLOTS; s++) {
+    for (int s = 0; s < OSK_SAVE_TOTAL_SLOTS; s++) {
         const OskSaveSlotInfo *si = &IO.slots[s];
         if (!si->valid) continue;
         if (best < 0) { best = s; continue; }
@@ -205,4 +207,119 @@ int osk_save_io_latest(void) {
         if (a->save_index > b->save_index || (a->save_index == b->save_index && a->timestamp > b->timestamp)) best = s;
     }
     return best;
+}
+
+u32 osk_save_io_max_index(void) {
+    u32 best = 0;
+    for (int s = 0; s < OSK_SAVE_TOTAL_SLOTS; s++) {
+        const OskSaveSlotInfo *si = &IO.slots[s];
+        if (si->valid && si->hdr.save_index > best) best = si->hdr.save_index;
+    }
+    return best;
+}
+
+/* ------------------------------------------------------------------ rotating autosave scheduler */
+static struct {
+    int inited;
+    OskAutosaveConfig cfg;
+    OskAutosaveReason pending;
+    f32 menu_elapsed_sec;
+    int prev_in_menu;
+    int cursor; /* fallback ring cursor 0..OSK_SAVE_AUTO_SLOTS-1 when slots are unwritten */
+} AUTO;
+
+static void auto_ensure_init(void) {
+    if (AUTO.inited) return;
+    AUTO.inited = 1;
+    AUTO.cfg.enabled = 1;
+    AUTO.cfg.on_rest = 1;
+    AUTO.cfg.on_wait = 1;
+    AUTO.cfg.on_travel = 1;
+    AUTO.cfg.on_menu = 1;
+    AUTO.cfg.every_x_mins = 15.0f;
+}
+
+void osk_save_autosave_configure(const OskAutosaveConfig *cfg) {
+    auto_ensure_init();
+    if (!cfg) return;
+    AUTO.cfg = *cfg;
+}
+
+void osk_save_autosave_get_config(OskAutosaveConfig *out) {
+    auto_ensure_init();
+    if (out) *out = AUTO.cfg;
+}
+
+void osk_save_autosave_reset(void) {
+    memset(&AUTO, 0, sizeof AUTO);
+    auto_ensure_init();
+}
+
+static int auto_reason_allowed(OskAutosaveReason reason) {
+    auto_ensure_init();
+    if (!AUTO.cfg.enabled && reason != OSK_AUTOSAVE_REQUEST_SAVE) return 0;
+    switch (reason) {
+    case OSK_AUTOSAVE_CELL:
+    case OSK_AUTOSAVE_TRAVEL: return AUTO.cfg.on_travel != 0;
+    case OSK_AUTOSAVE_WAIT: return AUTO.cfg.on_wait != 0;
+    case OSK_AUTOSAVE_REST: return AUTO.cfg.on_rest != 0;
+    case OSK_AUTOSAVE_MENU_TIMER: return AUTO.cfg.on_menu != 0 && AUTO.cfg.every_x_mins > 0.0f;
+    case OSK_AUTOSAVE_SCRIPT:
+    case OSK_AUTOSAVE_REQUEST_SAVE: return 1;
+    default: return 0;
+    }
+}
+
+int osk_save_request_autosave(OskAutosaveReason reason) {
+    if (!auto_reason_allowed(reason)) return 0;
+    AUTO.pending = reason;
+    AUTO.menu_elapsed_sec = 0.0f;
+    return 1;
+}
+
+void osk_save_autosave_tick(f32 dt_sec, int in_character_menu) {
+    auto_ensure_init();
+    if (dt_sec > 0.0f) AUTO.menu_elapsed_sec += dt_sec;
+    int entered_menu = in_character_menu && !AUTO.prev_in_menu;
+    AUTO.prev_in_menu = in_character_menu ? 1 : 0;
+    if (entered_menu && AUTO.cfg.enabled && AUTO.cfg.on_menu && AUTO.cfg.every_x_mins > 0.0f) {
+        if (AUTO.menu_elapsed_sec >= AUTO.cfg.every_x_mins * 60.0f) {
+            osk_save_request_autosave(OSK_AUTOSAVE_MENU_TIMER);
+        }
+    }
+}
+
+int osk_save_next_auto_slot(void) {
+    auto_ensure_init();
+    if (IO.ok) {
+        int all_valid = 1;
+        for (int i = 0; i < OSK_SAVE_AUTO_SLOTS; i++) {
+            int s = OSK_SAVE_SLOT_AUTO_BASE + ((AUTO.cursor + i) % OSK_SAVE_AUTO_SLOTS);
+            if (!IO.slots[s].valid) { all_valid = 0; return s; }
+        }
+        if (all_valid) {
+            int oldest = OSK_SAVE_SLOT_AUTO_BASE;
+            for (int i = 1; i < OSK_SAVE_AUTO_SLOTS; i++) {
+                int s = OSK_SAVE_SLOT_AUTO_BASE + i;
+                const OskSaveHeader *a = &IO.slots[s].hdr, *b = &IO.slots[oldest].hdr;
+                if (a->save_index < b->save_index ||
+                    (a->save_index == b->save_index && a->timestamp < b->timestamp))
+                    oldest = s;
+            }
+            return oldest;
+        }
+    }
+    return OSK_SAVE_SLOT_AUTO_BASE + (AUTO.cursor % OSK_SAVE_AUTO_SLOTS);
+}
+
+int osk_save_take_autosave_request(int *out_slot, OskAutosaveReason *out_reason) {
+    auto_ensure_init();
+    if (AUTO.pending == OSK_AUTOSAVE_NONE) return 0;
+    int slot = osk_save_next_auto_slot();
+    OskAutosaveReason reason = AUTO.pending;
+    AUTO.pending = OSK_AUTOSAVE_NONE;
+    AUTO.cursor = ((slot - OSK_SAVE_SLOT_AUTO_BASE) + 1) % OSK_SAVE_AUTO_SLOTS;
+    if (out_slot) *out_slot = slot;
+    if (out_reason) *out_reason = reason;
+    return 1;
 }

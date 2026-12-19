@@ -87,6 +87,7 @@ static void free_obj(P *p, Obj *o) {
         Clip *c = (Clip *)o;
         free(c->kid);
         if (c->tx) swfi_text_free(c->tx);
+        if (c->vec) swfi_vec_free(c->vec);
     }
     p->nobj--;
     free(o);

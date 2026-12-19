@@ -30,6 +30,7 @@ static struct {
     /* morph names of the current face part (type preset counts) */
     u32 face_form;
     u16 nose_types, eye_types, lip_types;
+    OskCgCreatureForm creature_form;
 } G;
 
 /* ------------------------------------------------------------------ pak reads */
@@ -321,6 +322,7 @@ void osk_cg_slider_info(const OskCgLook *l, u32 s, OskCgSlider *o) {
     if (s == OSK_CG_S_SEX) n = 2;
     else if (s == OSK_CG_S_PRESETS) n = rs->presets_count;
     else if (s == OSK_CG_S_HAIR_COLOR) n = rs->hair_count;
+    else if (s == OSK_CG_S_FACIAL_HAIR_COLOR) n = rs->hair_count ? rs->hair_count + 1u : 0; /* 0 = match hair color */
     else if (s == OSK_CG_S_WEIGHT) { o->kind = OSK_CG_SK_RANGE; o->min = 0; o->max = 100; o->step = 5; return; }
     else if (s >= OSK_CG_S_NOSE_LENGTH && s <= OSK_CG_S_EYE_DEPTH) {
         o->kind = OSK_CG_SK_RANGE; o->min = -100; o->max = 100; o->step = 10; return;
@@ -557,12 +559,111 @@ static int tint_preset(int t, u32 k, f32 rgb[3], f32 *val) {
 }
 
 /* The skin's colour T (c*c + 2*T*c*(1 - c), as FaceGen and the NPCs' QNAM have it): the tone's colour laid over grey by its
- * strength. */
+ * strength. Applies pale desaturated vampire tint when creature_form == OSK_CG_FORM_VAMPIRE. */
 static void skin_tone(const OskCgLook *l, const OskCgRaceSex *rs, f32 out[3]) {
     out[0] = out[1] = out[2] = 0.5f;
     f32 c[3], v;
-    if (!tint_preset(tint_nth(rs, OSK_CG_TINT_SKIN_TONE, 0), (u32)l->v[OSK_CG_S_SKIN_TONE], c, &v)) return;
-    for (int k = 0; k < 3; k++) out[k] = 0.5f + (c[k] - 0.5f) * v;
+    if (rs && tint_preset(tint_nth(rs, OSK_CG_TINT_SKIN_TONE, 0), (u32)l->v[OSK_CG_S_SKIN_TONE], c, &v)) {
+        for (int k = 0; k < 3; k++) out[k] = 0.5f + (c[k] - 0.5f) * v;
+    }
+    if (G.creature_form == OSK_CG_FORM_VAMPIRE || G.creature_form == OSK_CG_FORM_VAMPIRE_LORD) {
+        const f32 luma = out[0] * 0.299f + out[1] * 0.587f + out[2] * 0.114f;
+        for (int k = 0; k < 3; k++) {
+            f32 pal = out[k] * 0.55f + luma * 0.45f + 0.08f;
+            if (pal > 1.0f) pal = 1.0f;
+            out[k] = pal;
+        }
+    }
+}
+
+void osk_cg_set_creature_form(OskCgCreatureForm form) { G.creature_form = form; }
+OskCgCreatureForm osk_cg_get_creature_form(void) { return G.creature_form; }
+
+u32 osk_cg_vampire_race_form(u32 base_race_form) {
+    switch (base_race_form) {
+    case 0x00013740u: return 0x0008883Au; /* Argonian */
+    case 0x00013741u: return 0x0008883Cu; /* Breton */
+    case 0x00013742u: return 0x0008883Du; /* DarkElf */
+    case 0x00013743u: return 0x00088840u; /* HighElf */
+    case 0x00013744u: return 0x00088844u; /* Imperial */
+    case 0x00013745u: return 0x00088845u; /* Khajiit */
+    case 0x00013746u: return 0x00088794u; /* Nord */
+    case 0x00013747u: return 0x000A82B9u; /* Orc */
+    case 0x00013748u: return 0x00088846u; /* Redguard */
+    case 0x00013749u: return 0x00088884u; /* WoodElf */
+    default: return base_race_form;
+    }
+}
+
+u32 osk_cg_base_race_form(u32 race_form) {
+    switch (race_form) {
+    case 0x0008883Au: return 0x00013740u;
+    case 0x0008883Cu: return 0x00013741u;
+    case 0x0008883Du: return 0x00013742u;
+    case 0x00088840u: return 0x00013743u;
+    case 0x00088844u: return 0x00013744u;
+    case 0x00088845u: return 0x00013745u;
+    case 0x00088794u: return 0x00013746u;
+    case 0x000A82B9u: return 0x00013747u;
+    case 0x00088846u: return 0x00013748u;
+    case 0x00088884u: return 0x00013749u;
+    default: return race_form;
+    }
+}
+
+int osk_cg_compose_tint_state(const OskCgLook *l, OskCgTintLayerState *out) {
+    if (!l || !out) return 0;
+    memset(out, 0, sizeof *out);
+    out->creature_form = (u8)G.creature_form;
+    const int is_vamp = (G.creature_form == OSK_CG_FORM_VAMPIRE || G.creature_form == OSK_CG_FORM_VAMPIRE_LORD);
+    out->vampire_eyes = (u8)is_vamp;
+    out->eye_tint_rgb[0] = is_vamp ? 0.95f : 1.0f;
+    out->eye_tint_rgb[1] = is_vamp ? 0.42f : 1.0f;
+    out->eye_tint_rgb[2] = is_vamp ? 0.08f : 1.0f;
+    const OskCgRaceSex *rs = G.ix ? rsex(l) : NULL;
+    skin_tone(l, rs, out->skin_rgb);
+
+    /* Record active warpaint, dirt, complexion, and makeup layers in FaceGen compositing order. */
+    static const struct { u32 slider; u32 color_slider; u8 tint_type; u8 is_multi; } k_order[] = {
+        {OSK_CG_S_COMPLEXION,       OSK_CG_S_COMPLEXION_COLOR, OSK_CG_TINT_NONE,        1},
+        {OSK_CG_S_DIRT,             OSK_CG_S_DIRT_COLOR,       OSK_CG_TINT_DIRT,        1},
+        {OSK_CG_S_WAR_PAINT,        OSK_CG_S_WAR_PAINT_COLOR,  OSK_CG_TINT_WAR_PAINT,   1},
+        {OSK_CG_S_FOREHEAD_COLOR,   OSK_CG_S_FOREHEAD_COLOR,   OSK_CG_TINT_FOREHEAD,    0},
+        {OSK_CG_S_NECK_COLOR,       OSK_CG_S_NECK_COLOR,       OSK_CG_TINT_NECK,        0},
+        {OSK_CG_S_NOSE_COLOR,       OSK_CG_S_NOSE_COLOR,       OSK_CG_TINT_NOSE,        0},
+        {OSK_CG_S_CHIN_COLOR,       OSK_CG_S_CHIN_COLOR,       OSK_CG_TINT_CHIN,        0},
+        {OSK_CG_S_CHEEK_COLOR,      OSK_CG_S_CHEEK_COLOR,      OSK_CG_TINT_CHEEK,       0},
+        {OSK_CG_S_CHEEK_COLOR_LOWER,OSK_CG_S_CHEEK_COLOR_LOWER,OSK_CG_TINT_CHEEK_LOWER, 0},
+        {OSK_CG_S_LAUGH_LINES,      OSK_CG_S_LAUGH_LINES,      OSK_CG_TINT_FROWN,       0},
+        {OSK_CG_S_EYELINER_COLOR,   OSK_CG_S_EYELINER_COLOR,   OSK_CG_TINT_EYELINER,    0},
+        {OSK_CG_S_EYE_SHADOW,       OSK_CG_S_EYE_SHADOW,       OSK_CG_TINT_EYE_UPPER,   0},
+        {OSK_CG_S_EYE_TINT,         OSK_CG_S_EYE_TINT,         OSK_CG_TINT_EYE_LOWER,   0},
+        {OSK_CG_S_LIP_COLOR,        OSK_CG_S_LIP_COLOR,        OSK_CG_TINT_LIP,         0},
+    };
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_order) && out->layer_count < OSK_CG_MAX_TINT_LAYERS; i++) {
+        const s16 sv = l->v[k_order[i].slider];
+        if (sv <= 0) continue;
+        OskCgTintLayer lay;
+        memset(&lay, 0, sizeof lay);
+        lay.type = k_order[i].tint_type;
+        lay.active = 1;
+        lay.preset = (u16)l->v[k_order[i].color_slider];
+        lay.rgb[0] = lay.rgb[1] = lay.rgb[2] = 0.5f;
+        lay.alpha = 0.65f;
+        if (rs) {
+            int t = k_order[i].is_multi ? tint_nth(rs, k_order[i].tint_type, (u32)(sv - 1))
+                                        : tint_nth(rs, k_order[i].tint_type, 0);
+            if (t >= 0) {
+                f32 c[3], a = 0.f;
+                if (tint_preset(t, (u32)lay.preset, c, &a)) {
+                    lay.rgb[0] = c[0]; lay.rgb[1] = c[1]; lay.rgb[2] = c[2];
+                    lay.alpha = a;
+                }
+            }
+        }
+        out->layers[out->layer_count++] = lay;
+    }
+    return 1;
 }
 
 int osk_cg_skin_color(const OskCgLook *l, u8 rgb[3]) {
@@ -735,9 +836,10 @@ void *osk_cg_build_part(const OskCgLook *l, const OskCgPart *part, u32 *size, u3
     if (part->type == OSK_CG_HP_HAIR || part->type == OSK_CG_HP_FACIAL_HAIR || part->type == OSK_CG_HP_BROWS ||
         (h->material_count && cls->shader_class == OSK_SHADER_HAIR)) { /* a hairline is a part of no kind */
         f32 hc[3] = {1.f, 1.f, 1.f};
-        const OskCgColor *c = (u32)l->v[OSK_CG_S_HAIR_COLOR] < rs->hair_count
-                                  ? color_at(lst(rs->hair_first + (u32)l->v[OSK_CG_S_HAIR_COLOR]))
-                                  : NULL;
+        u32 hc_idx = (u32)l->v[OSK_CG_S_HAIR_COLOR];
+        if (part->type == OSK_CG_HP_FACIAL_HAIR && l->v[OSK_CG_S_FACIAL_HAIR_COLOR] > 0)
+            hc_idx = (u32)(l->v[OSK_CG_S_FACIAL_HAIR_COLOR] - 1);
+        const OskCgColor *c = hc_idx < rs->hair_count ? color_at(lst(rs->hair_first + hc_idx)) : NULL;
         if (c) color_rgb(c->rgba, hc);
         /* T-CHARS: HAIR-class materials (osk/mesh.h [v1.6]) take the colour as their hair tint (2 * CLFM colour, the
          * value FaceGen writes into NPC hair NIFs) and keep the vertex colours, which are the tint mask; anything else

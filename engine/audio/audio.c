@@ -3,6 +3,7 @@
 #include "audio/soundscape.h"
 #include "audio/device.h"
 #include "core/log.h"
+#include "core/profile.h"
 
 #include <math.h>
 #include <string.h>
@@ -103,6 +104,13 @@ OskResult osk_audio_init(const OskAudioConfig *cfg)
         a->category_volume[i] = 1.0f;
         s_cat_duck[i] = 1.0f;
     }
+    for (u32 i = 0; i < OSK_AUDIO_MAX_SNCT; i++)
+        a->snct_duck[i] = 1.0f;
+    a->doppler_scale = 1.0f;
+    a->reverb_transition_sec = 2.0f;            /* fReverbTransitionTime:Audio */
+    a->speech_atten_linear = powf(10.0f, -6.0f / 20.0f); /* fNonHighlightSpeechAtten:Audio (-6 dB) */
+    a->speech_overlap_sec = 0.5f;               /* fHighlightSpeechOverlap:Audio */
+    a->last_update_us = osk_time_us();
     s_underwater = 0.0f;
     a->listener.forward[1] = 1.0f;
     a->listener.up[2] = 1.0f;
@@ -246,18 +254,79 @@ static OskGameVoice *lookup(OskVoice h, u32 *slot)
     return &a->game[i];
 }
 
+static int find_snct_index(const OskAudio *a, u32 form_id)
+{
+    if (!a || !a->snct || !a->snct_count || !form_id)
+        return -1;
+    u32 lo = 0, hi = a->snct_count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (a->snct[mid].form_id < form_id)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < a->snct_count && a->snct[lo].form_id == form_id ? (int)lo : -1;
+}
+
+static int snct_mutes_submerged(const OskAudio *a, u32 form_id)
+{
+    for (int depth = 0; form_id && depth < 12; depth++) {
+        int idx = find_snct_index(a, form_id);
+        if (idx < 0)
+            break;
+        if (a->snct[idx].flags & OSK_SSC_SNCTF_MUTE_SUBMERGED)
+            return 1;
+        form_id = a->snct[idx].parent_form_id;
+    }
+    return 0;
+}
+
+f32 osk_audio_snct_effective_volume(u32 snct_form_id)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a || !a->snct || !snct_form_id)
+        return 1.0f;
+    f32 vol = 1.0f;
+    u32 cur = snct_form_id;
+    for (int depth = 0; cur && depth < 12; depth++) {
+        int idx = find_snct_index(a, cur);
+        if (idx < 0)
+            break;
+        vol *= (f32)a->snct[idx].static_vol_u16 * (1.0f / 65535.0f);
+        if ((u32)idx < OSK_AUDIO_MAX_SNCT)
+            vol *= a->snct_duck[idx];
+        cur = a->snct[idx].parent_form_id;
+    }
+    return vol;
+}
+
 /* Final volume, pan and occlusion low-pass of a voice from its settings and the listener. */
-static void voice_mix(OskAudio *a, const OskGameVoice *g, f32 *volume, f32 *pan, f32 *lpf)
+static void voice_mix(OskAudio *a, const OskGameVoice *g, u32 slot, f32 *volume, f32 *pan, f32 *lpf)
 {
     f32 v = g->volume * a->master * a->category_volume[g->category] * s_cat_duck[g->category];
+    if (g->snct_form_id && a->snct)
+        v *= osk_audio_snct_effective_volume(g->snct_form_id);
+    /* Speech highlight / overlap attenuation (fNonHighlightSpeechAtten / fHighlightSpeechOverlap). */
+    if (g->category == OSK_SCAT_VOICE && a->highlight_voice) {
+        const OskVoice this_h = (g->gen << 8) | slot;
+        const int hl_active = osk_audio_is_playing(a->highlight_voice) || a->speech_overlap_rem > 0.0f;
+        if (hl_active && this_h != a->highlight_voice)
+            v *= a->speech_atten_linear;
+    }
     *pan = g->pan;
     *lpf = 1.0f;
     if (g->positional) {
         f32 att;
         osk_audio_spatialize(&a->listener, g->pos, &g->atten, &att, pan);
         v *= att;
-        if (a->occ_fn && v > 0.0f) {
-            f32 occ = a->occ_fn(a->occ_user, a->listener.pos, g->pos);
+        if (v > 0.0f) {
+            f32 occ = 0.0f;
+            if (a->occ_fn)
+                occ = a->occ_fn(a->occ_user, a->listener.pos, g->pos);
+            f32 pocc = osk_audio_eval_portal_occlusion(a->listener.pos, g->pos);
+            if (pocc > occ)
+                occ = pocc;
             if (occ > 0.0f) {
                 v *= osk_audio_occlusion_gain(occ);
                 *lpf = osk_audio_occlusion_lpf(occ);
@@ -265,7 +334,10 @@ static void voice_mix(OskAudio *a, const OskGameVoice *g, f32 *volume, f32 *pan,
         }
     }
     if (s_underwater > 0.001f && g->category != OSK_SCAT_UI && g->category != OSK_SCAT_MUSIC) {
-        v *= (1.0f - 0.35f * s_underwater);
+        if (g->snct_form_id && snct_mutes_submerged(a, g->snct_form_id))
+            v *= (1.0f - s_underwater);
+        else
+            v *= (1.0f - 0.35f * s_underwater);
         f32 uw_lpf = 1.0f - 0.85f * s_underwater;
         if (uw_lpf < *lpf)
             *lpf = uw_lpf;
@@ -276,11 +348,11 @@ static void voice_mix(OskAudio *a, const OskGameVoice *g, f32 *volume, f32 *pan,
 static f32 effective_pitch(const OskAudio *a, const OskGameVoice *g)
 {
     f32 p = g->pitch;
-    if (g->positional) {
+    if (g->positional && a->doppler_scale > 0.0f) {
         const int moving = (g->vel[0] != 0.0f || g->vel[1] != 0.0f || g->vel[2] != 0.0f ||
                             a->listener_vel[0] != 0.0f || a->listener_vel[1] != 0.0f || a->listener_vel[2] != 0.0f);
         if (moving)
-            p *= osk_audio_doppler_pitch(a->listener.pos, a->listener_vel, g->pos, g->vel, 1.0f);
+            p *= osk_audio_doppler_pitch(a->listener.pos, a->listener_vel, g->pos, g->vel, a->doppler_scale);
     }
     return p;
 }
@@ -289,7 +361,7 @@ static void send_gain(OskAudio *a, u32 slot)
 {
     OskGameVoice *g = &a->game[slot];
     f32 v, pan, lpf;
-    voice_mix(a, g, &v, &pan, &lpf);
+    voice_mix(a, g, slot, &v, &pan, &lpf);
     if (fabsf(v - g->sent_volume) >= 1.0f / 512.0f || fabsf(pan - g->sent_pan) >= 1.0f / 128.0f ||
         fabsf(lpf - g->sent_lpf) >= 1.0f / 64.0f || (v == 0.0f && g->sent_volume != 0.0f)) {
         OskCmd c = { .type = CMD_GAIN, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = v, .b = pan, .c = lpf };
@@ -359,13 +431,17 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     g.category = p.category;
     g.priority = p.priority;
     g.positional = p.positional;
+    g.snct_form_id = p.snct_form_id;
+    g.reverb_send_pct = p.reverb_send_enc > 0
+                            ? (u8)(p.reverb_send_enc > 101 ? 100 : p.reverb_send_enc - 1)
+                            : (u8)((p.category == OSK_SCAT_MUSIC || p.category == OSK_SCAT_UI) ? 0 : 100);
     g.volume = p.volume;
     g.pan = p.pan;
     g.pitch = p.pitch;
     memcpy(g.pos, p.pos, sizeof g.pos);
     g.atten = p.atten;
     f32 volume, pan, lpf;
-    voice_mix(a, &g, &volume, &pan, &lpf);
+    voice_mix(a, &g, 0xFFu, &volume, &pan, &lpf);
     /* out of earshot: distance and the sound's own level only. The player's volume settings (mute.txt, a category
      * at 0) must not change what plays: voices time scene lines and lip sync, silent or not. */
     f32 heard = g.volume;
@@ -407,6 +483,9 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
         s->offset = e->offset;
         s->size = e->size;
         s->loop_override = p.loop;
+        s->loop_start_sec = p.loop_start_sec;
+        s->loop_end_sec = p.loop_end_sec;
+        s->loop_count = p.loop_count;
         atomic_store(&s->released, 0);
         atomic_store_explicit(&s->state, STREAM_REQUESTED, memory_order_release);
         osk_sem_signal(&a->io_wake, 1);
@@ -426,9 +505,11 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     g.sent_lpf = lpf;
     g.sent_pitch = effective_pitch(a, &g);
     a->game[slot] = g;
-    OskCmd c = { .type = CMD_START, .slot = (u8)slot, .category = p.category, .loop = p.loop, .gen = g.gen,
+    OskCmd c = { .type = CMD_START, .slot = (u8)slot, .category = p.category, .reverb_send_pct = g.reverb_send_pct,
+                 .loop = p.loop, .gen = g.gen, .loop_count = p.loop_count,
                  .cache = (s16)cache_slot, .stream = (s16)stream_slot,
-                 .a = volume, .b = pan, .c = g.sent_pitch, .d = p.fade_in };
+                 .a = volume, .b = pan, .c = g.sent_pitch, .d = p.fade_in,
+                 .e = p.loop_start_sec, .f = p.loop_end_sec };
     push(a, &c); /* space was checked above; this thread is the only producer */
     if (lpf < 0.999f) {
         OskCmd cg = { .type = CMD_GAIN, .slot = (u8)slot, .gen = g.gen, .cache = -1, .stream = -1, .a = volume, .b = pan, .c = lpf };
@@ -498,6 +579,62 @@ void osk_audio_set_listener_velocity(const f32 vel[3])
     else memset(a->listener_vel, 0, sizeof a->listener_vel);
 }
 
+void osk_audio_set_doppler_scale(f32 scale)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    a->doppler_scale = scale < 0.0f ? 0.0f : (scale > 4.0f ? 4.0f : scale);
+}
+
+static f32 db_to_lin(f32 db)
+{
+    if (db <= -99.0f) return 0.0f;
+    if (db > 12.0f) db = 12.0f;
+    return powf(10.0f, db * 0.05f);
+}
+
+void osk_audio_reverb_from_ssc(const OskSscReverb *src, OskAudioReverb *dst)
+{
+    if (!dst) return;
+    memset(dst, 0, sizeof *dst);
+    if (!src || src->decay_ms == 0 || src->room_filter_db <= -95)
+        return;
+    const f32 room_lin = db_to_lin((f32)src->room_filter_db);
+    const f32 late_lin = db_to_lin((f32)src->reverb_amp_db) * room_lin;
+    const f32 early_lin = db_to_lin((f32)src->reflections_db) * room_lin;
+    /* Scale I3DL2 room/reverb levels into natural [0..0.75] wet send range */
+    dst->wet = late_lin * 0.42f;
+    if (dst->wet > 0.75f) dst->wet = 0.75f;
+    dst->early_wet = early_lin * 0.35f;
+    if (dst->early_wet > 0.55f) dst->early_wet = 0.55f;
+    /* RT60 (decay_ms) -> feedback gain for ~45ms loop: g = 10^(-3 * T_loop / RT60) */
+    const f32 rt60 = (f32)src->decay_ms * 0.001f;
+    const f32 late_delay = 18.0f + (f32)src->reverb_delay_ms * 0.65f;
+    dst->delay_ms = late_delay < 14.0f ? 14.0f : (late_delay > 75.0f ? 75.0f : late_delay);
+    dst->early_delay_ms = (f32)src->reflect_delay_ms < 4.0f ? 6.0f : ((f32)src->reflect_delay_ms > 60.0f ? 60.0f : (f32)src->reflect_delay_ms);
+    f32 dec = powf(10.0f, -3.0f * (dst->delay_ms * 0.001f) / fmaxf(rt60, 0.12f));
+    if (dec < 0.05f) dec = 0.05f;
+    if (dec > 0.92f) dec = 0.92f;
+    dst->decay = dec;
+    /* Combine room_hf_filter_db, decay_hf_ratio_pct, and hf_ref_hz into 0..1 HF damping */
+    const f32 hf_cut = 1.0f - db_to_lin((f32)src->room_hf_filter_db * 0.5f);
+    const f32 hf_ratio = (f32)src->decay_hf_ratio_pct * 0.01f;
+    const f32 hf_ref_norm = src->hf_ref_hz > 0 ? fminf(1.0f, (f32)src->hf_ref_hz / 8000.0f) : 0.6f;
+    f32 damp = 0.15f + 0.50f * hf_cut + 0.25f * fmaxf(0.0f, 1.0f - hf_ratio) + 0.15f * (1.0f - hf_ref_norm);
+    if (damp < 0.05f) damp = 0.05f;
+    if (damp > 0.95f) damp = 0.95f;
+    dst->damping = damp;
+    dst->diffusion = (f32)(src->diffusion_pct > 100 ? 100 : src->diffusion_pct) * 0.01f;
+    dst->density = (f32)(src->density_pct > 100 ? 100 : src->density_pct) * 0.01f;
+}
+
+void osk_audio_set_reverb_transition_time(f32 seconds)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    a->reverb_transition_sec = seconds < 0.0f ? 0.0f : (seconds > 30.0f ? 30.0f : seconds);
+}
+
 void osk_audio_set_reverb(const OskAudioReverb *rev)
 {
     OskAudio *a = osk_audio_state;
@@ -505,13 +642,30 @@ void osk_audio_set_reverb(const OskAudioReverb *rev)
     OskAudioReverb r = { 0 };
     if (rev) {
         r.wet = rev->wet < 0.0f ? 0.0f : (rev->wet > 1.0f ? 1.0f : rev->wet);
-        r.decay = rev->decay < 0.0f ? 0.0f : (rev->decay > 0.85f ? 0.85f : rev->decay);
+        r.decay = rev->decay < 0.0f ? 0.0f : (rev->decay > 0.92f ? 0.92f : rev->decay);
         r.damping = rev->damping < 0.0f ? 0.0f : (rev->damping > 1.0f ? 1.0f : rev->damping);
-        r.delay_ms = rev->delay_ms < 8.0f ? 28.0f : (rev->delay_ms > 60.0f ? 60.0f : rev->delay_ms);
+        r.delay_ms = rev->delay_ms < 8.0f ? 28.0f : (rev->delay_ms > 78.0f ? 78.0f : rev->delay_ms);
+        r.early_wet = rev->early_wet > 0.0f ? (rev->early_wet > 1.0f ? 1.0f : rev->early_wet) : r.wet * 0.45f;
+        r.early_delay_ms = rev->early_delay_ms >= 2.0f ? (rev->early_delay_ms > 60.0f ? 60.0f : rev->early_delay_ms) : r.delay_ms * 0.4f;
+        r.diffusion = rev->diffusion > 0.0f ? (rev->diffusion > 1.0f ? 1.0f : rev->diffusion) : 0.65f;
+        r.density = rev->density > 0.0f ? (rev->density > 1.0f ? 1.0f : rev->density) : 0.75f;
+        r.transition_sec = rev->transition_sec;
     }
     a->reverb_game = r;
-    OskCmd c = { .type = CMD_REVERB, .cache = -1, .stream = -1, .a = r.wet, .b = r.decay, .c = r.damping, .d = r.delay_ms };
+    OskCmd c = { .type = CMD_REVERB, .cache = -1, .stream = -1,
+                 .a = r.wet, .b = r.decay, .c = r.damping, .d = r.delay_ms,
+                 .e = r.early_wet, .f = r.early_delay_ms, .g = r.diffusion, .h = r.transition_sec };
     push(a, &c);
+}
+
+void osk_audio_set_reverb_ssc(const OskSscReverb *revb, f32 transition_sec)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    OskAudioReverb r;
+    osk_audio_reverb_from_ssc(revb, &r);
+    r.transition_sec = transition_sec >= 0.0f ? transition_sec : a->reverb_transition_sec;
+    osk_audio_set_reverb(&r);
 }
 
 void osk_audio_get_reverb(OskAudioReverb *out)
@@ -527,6 +681,119 @@ void osk_audio_set_occlusion_fn(OskAudioOcclusionFn fn, void *user)
     if (!a) return;
     a->occ_fn = fn;
     a->occ_user = user;
+}
+
+void osk_audio_set_portal_occlusion(u32 portal_id, const f32 pos[3], f32 radius, f32 occlusion)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a || !pos) return;
+    if (occlusion < 0.0f) occlusion = 0.0f;
+    if (occlusion > 1.0f) occlusion = 1.0f;
+    if (radius < 1.0f) radius = 64.0f;
+    int free_i = -1;
+    for (u32 i = 0; i < OSK_AUDIO_MAX_PORTALS; i++) {
+        if (a->portals[i].active && a->portals[i].id == portal_id) {
+            if (occlusion <= 0.001f) { a->portals[i].active = 0; return; }
+            memcpy(a->portals[i].pos, pos, sizeof a->portals[i].pos);
+            a->portals[i].radius = radius;
+            a->portals[i].occlusion = occlusion;
+            return;
+        }
+        if (!a->portals[i].active && free_i < 0) free_i = (int)i;
+    }
+    if (occlusion <= 0.001f || free_i < 0) return;
+    a->portals[free_i].id = portal_id;
+    memcpy(a->portals[free_i].pos, pos, sizeof a->portals[free_i].pos);
+    a->portals[free_i].radius = radius;
+    a->portals[free_i].occlusion = occlusion;
+    a->portals[free_i].active = 1;
+}
+
+void osk_audio_clear_portal_occlusions(void)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    memset(a->portals, 0, sizeof a->portals);
+}
+
+f32 osk_audio_eval_portal_occlusion(const f32 listener_pos[3], const f32 emitter_pos[3])
+{
+    OskAudio *a = osk_audio_state;
+    if (!a || !listener_pos || !emitter_pos) return 0.0f;
+    const f32 dx = emitter_pos[0] - listener_pos[0];
+    const f32 dy = emitter_pos[1] - listener_pos[1];
+    const f32 dz = emitter_pos[2] - listener_pos[2];
+    const f32 len2 = dx * dx + dy * dy + dz * dz;
+    if (len2 < 1.0f) return 0.0f;
+    const f32 inv_len2 = 1.0f / len2;
+    f32 best = 0.0f;
+    for (u32 i = 0; i < OSK_AUDIO_MAX_PORTALS; i++) {
+        const OskAudioPortal *p = &a->portals[i];
+        if (!p->active || p->occlusion <= best) continue;
+        /* Segment-sphere intersection test between listener and emitter through closed room portal. */
+        const f32 px = p->pos[0] - listener_pos[0];
+        const f32 py = p->pos[1] - listener_pos[1];
+        const f32 pz = p->pos[2] - listener_pos[2];
+        const f32 t = (px * dx + py * dy + pz * dz) * inv_len2;
+        if (t <= 0.02f || t >= 0.98f) continue;
+        const f32 cx = px - t * dx, cy = py - t * dy, cz = pz - t * dz;
+        const f32 d2 = cx * cx + cy * cy + cz * cz;
+        if (d2 <= p->radius * p->radius) {
+            best = p->occlusion;
+        }
+    }
+    return best;
+}
+
+void osk_audio_set_snct_tree(const OskSscSoundCategory *cats, u32 count)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    a->snct = cats;
+    a->snct_count = count;
+    for (u32 i = 0; i < OSK_AUDIO_MAX_SNCT; i++)
+        a->snct_duck[i] = 1.0f;
+}
+
+void osk_audio_set_snct_duck(u32 snct_form_id, f32 scale)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    int idx = find_snct_index(a, snct_form_id);
+    if (idx < 0 || (u32)idx >= OSK_AUDIO_MAX_SNCT) return;
+    if (scale < 0.0f) scale = 0.0f;
+    if (scale > 1.0f) scale = 1.0f;
+    a->snct_duck[idx] = scale;
+    osk_audio_update(NULL);
+}
+
+void osk_audio_set_sndr_links(const OskSscSndrLink *links, u32 link_count,
+                              const OskSscSoundOutput *sopms, u32 sopm_count)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    a->sndr_links = links;
+    a->sndr_link_count = link_count;
+    a->sopms = sopms;
+    a->sopm_count = sopm_count;
+}
+
+void osk_audio_set_highlight_voice(OskVoice v)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    a->highlight_voice = v;
+    if (v) a->speech_overlap_rem = a->speech_overlap_sec;
+    osk_audio_update(NULL);
+}
+
+void osk_audio_set_speech_atten(f32 non_highlight_db, f32 overlap_seconds)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a) return;
+    if (non_highlight_db > 0.0f) non_highlight_db = -non_highlight_db;
+    a->speech_atten_linear = db_to_lin(non_highlight_db);
+    a->speech_overlap_sec = overlap_seconds < 0.0f ? 0.0f : overlap_seconds;
 }
 
 int osk_audio_is_playing(OskVoice h)
@@ -625,6 +892,22 @@ void osk_audio_update(const OskAudioListener *listener)
     OskAudio *a = osk_audio_state;
     if (!a)
         return;
+    const u64 now = osk_time_us();
+    const f32 dt = a->last_update_us && now >= a->last_update_us ? (f32)(now - a->last_update_us) * 1e-6f : 0.0f;
+    a->last_update_us = now;
+    if (a->highlight_voice) {
+        if (osk_audio_is_playing(a->highlight_voice)) {
+            a->speech_overlap_rem = a->speech_overlap_sec;
+        } else if (a->speech_overlap_rem > 0.0f) {
+            a->speech_overlap_rem -= dt;
+            if (a->speech_overlap_rem <= 0.0f) {
+                a->speech_overlap_rem = 0.0f;
+                a->highlight_voice = 0;
+            }
+        } else {
+            a->highlight_voice = 0;
+        }
+    }
     if (listener)
         a->listener = *listener;
     for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
@@ -686,6 +969,33 @@ void osk_audio_set_paused(u32 mask)
 }
 
 /* ---- music ---- */
+
+OskVoice osk_audio_music_play_looped(u64 key, f32 fade_in, f32 fade_out,
+                                     f32 loop_start_sec, f32 loop_end_sec, u32 loop_count)
+{
+    OskAudio *a = osk_audio_state;
+    if (!a)
+        return 0;
+    if (a->music_key == key && osk_audio_is_playing(a->music))
+        return a->music;
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.category = OSK_SCAT_MUSIC;
+    p.priority = 255;
+    p.stream = 1;
+    p.loop = (loop_end_sec > loop_start_sec) ? 1 : 0;
+    p.loop_start_sec = loop_start_sec;
+    p.loop_end_sec = loop_end_sec;
+    p.loop_count = loop_count;
+    p.fade_in = fade_in;
+    OskVoice v = osk_audio_play(key, &p);
+    if (!v)
+        return 0; /* keep the old track rather than going silent */
+    osk_audio_stop(a->music, fade_out);
+    a->music = v;
+    a->music_key = key;
+    return v;
+}
 
 OskVoice osk_audio_music_play_ex(u64 key, f32 fade_in, f32 fade_out, int loop)
 {
@@ -819,6 +1129,26 @@ OskVoice osk_audio_play_desc_ex(const OskSoundDesc *d, const f32 pos[3], f32 vol
     p.priority = d->priority;
     p.loop = (d->flags & OSK_SDESC_LOOP) ? 1 : 0;
     p.fade_in = fade_in;
+    /* SOPM reverb send % from OskSoundDesc.reserved (1..101 -> 0..100%) or soundscape OSX1 link table. */
+    if (d->reserved >= 1u && d->reserved <= 101u)
+        p.reverb_send_enc = d->reserved;
+    if (a->sndr_links && a->sndr_link_count) {
+        u32 lo = 0, hi = a->sndr_link_count;
+        while (lo < hi) {
+            u32 mid = lo + (hi - lo) / 2;
+            if (a->sndr_links[mid].sndr_form_id < d->form_id) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < a->sndr_link_count && a->sndr_links[lo].sndr_form_id == d->form_id) {
+            const OskSscSndrLink *lk = &a->sndr_links[lo];
+            if (lk->snct_index < a->snct_count)
+                p.snct_form_id = a->snct[lk->snct_index].form_id;
+            if (!p.reverb_send_enc && lk->sopm_index < a->sopm_count) {
+                const u8 pct = a->sopms[lk->sopm_index].reverb_send_pct;
+                p.reverb_send_enc = (u8)((pct > 100u ? 100u : pct) + 1u);
+            }
+        }
+    }
     if (pos && (d->flags & OSK_SDESC_3D)) {
         p.positional = 1;
         memcpy(p.pos, pos, sizeof p.pos);

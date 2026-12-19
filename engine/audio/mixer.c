@@ -73,10 +73,30 @@ static void run_commands(OskAudio *a)
             a->reverb_mix.decay = c->b;
             a->reverb_mix.damping = c->c;
             a->reverb_mix.delay_ms = c->d;
-            if (c->a <= 0.0f) {
+            a->reverb_mix.early_wet = c->e;
+            a->reverb_mix.early_delay_ms = c->f;
+            a->reverb_mix.diffusion = c->g;
+            a->reverb_mix.transition_sec = c->h;
+            const s32 tgt_wet_q23 = (s32)(c->a * 32767.0f) << 8;
+            const s32 tgt_early_q23 = (s32)(c->e * 32767.0f) << 8;
+            const f32 tsec = c->h > 0.001f ? c->h : 0.015f;
+            s32 ramp_samples = (s32)(tsec * (f32)OSK_AUDIO_RATE);
+            if (ramp_samples < 64) ramp_samples = 64;
+            a->rev_wet_step_q15 = (tgt_wet_q23 - a->rev_wet_acc) / ramp_samples;
+            if (a->rev_wet_step_q15 == 0 && tgt_wet_q23 != a->rev_wet_acc)
+                a->rev_wet_step_q15 = tgt_wet_q23 > a->rev_wet_acc ? 1 : -1;
+            a->rev_early_step = (tgt_early_q23 - a->rev_early_acc) / ramp_samples;
+            if (a->rev_early_step == 0 && tgt_early_q23 != a->rev_early_acc)
+                a->rev_early_step = tgt_early_q23 > a->rev_early_acc ? 1 : -1;
+            if (c->a <= 0.0f && c->e <= 0.0f && c->h <= 0.001f) {
                 memset(a->rev_buf, 0, sizeof a->rev_buf);
                 a->rev_lpf[0] = a->rev_lpf[1] = 0;
                 a->rev_wet_q15 = 0;
+                a->rev_early_q15 = 0;
+                a->rev_wet_acc = 0;
+                a->rev_early_acc = 0;
+                a->rev_wet_step_q15 = 0;
+                a->rev_early_step = 0;
             }
             continue;
         }
@@ -85,7 +105,11 @@ static void run_commands(OskAudio *a)
             v->state = VOICE_WAIT;
             v->gen = c->gen;
             v->category = c->category;
+            v->reverb_send_pct = c->reverb_send_pct;
             v->loop_req = c->loop;
+            v->loop_start_sec = c->e;
+            v->loop_end_sec = c->f;
+            v->loop_remaining = c->loop_count;
             v->cache = c->cache >= 0 ? &a->cache[c->cache] : NULL;
             v->stream = c->stream >= 0 ? &a->streams[c->stream] : NULL;
             v->volume = c->a;
@@ -156,9 +180,21 @@ static void try_start(OskAudio *a, u32 slot)
     v->rate = h->sample_rate;
     v->block_bytes = h->block_bytes;
     v->block_frames = h->block_frames;
+    v->total_frames = h->num_frames;
     v->loop = v->loop_req < 0 ? authored : v->loop_req;
     v->loop_start = authored ? h->loop_start : 0;
     v->end = (v->loop && authored) ? h->loop_end : h->num_frames;
+    /* MUST LNAM mid-track loop cue points (seconds -> frames). */
+    if (v->loop_end_sec > v->loop_start_sec && h->sample_rate > 0) {
+        u32 ls = (u32)(v->loop_start_sec * (f32)h->sample_rate + 0.5f);
+        u32 le = (u32)(v->loop_end_sec * (f32)h->sample_rate + 0.5f);
+        if (le > h->num_frames) le = h->num_frames;
+        if (ls < le) {
+            v->loop = 1;
+            v->loop_start = ls;
+            v->end = le;
+        }
+    }
     v->frame = 0;
     v->block = NO_BLOCK;
     v->decoded = 0;
@@ -183,6 +219,16 @@ static u32 read_source(OskMixVoice *v, s16 *l, s16 *r, u32 n, int skip)
         if (v->frame >= v->end) {
             if (!v->loop)
                 break;
+            if (v->loop_remaining > 0) {
+                if (--v->loop_remaining == 0) {
+                    /* Finite LNAM loop count finished: play natural outro to total_frames. */
+                    v->loop = 0;
+                    v->end = v->total_frames;
+                    if (v->frame >= v->end)
+                        break;
+                    continue;
+                }
+            }
             v->frame = v->loop_start;
             v->block = NO_BLOCK; /* streams deliver the loop's first block again */
         }
@@ -285,12 +331,23 @@ static void mix_voice(OskAudio *a, u32 slot, u32 n)
             }
             atomic_store_explicit(&a->level[slot], (u32)pk, memory_order_relaxed);
         }
-        /* Exclude Music and UI buses from interior reverb by routing them to acc_dry. */
-        const int dry_only = (v->category == OSK_SCAT_MUSIC || v->category == OSK_SCAT_UI);
-        s32 *dst_l = dry_only ? a->acc_dry[0] : a->acc[0];
-        s32 *dst_r = dry_only ? a->acc_dry[1] : a->acc[1];
-        osk_mix_add(dst_l, a->res[0], n, v->gl, gl);
-        osk_mix_add(dst_r, a->res[channels - 1], n, v->gr, gr);
+        /* Per-voice SOPM reverb send % routing (Music/UI always dry-only; world voices split by reverb_send_pct). */
+        const u32 send_pct = (v->category == OSK_SCAT_MUSIC || v->category == OSK_SCAT_UI) ? 0u : v->reverb_send_pct;
+        if (send_pct == 0u) {
+            osk_mix_add(a->acc_dry[0], a->res[0], n, v->gl, gl);
+            osk_mix_add(a->acc_dry[1], a->res[channels - 1], n, v->gr, gr);
+        } else if (send_pct >= 100u) {
+            osk_mix_add(a->acc[0], a->res[0], n, v->gl, gl);
+            osk_mix_add(a->acc[1], a->res[channels - 1], n, v->gr, gr);
+        } else {
+            const s32 s_q15 = (s32)((send_pct * 32767u) / 100u);
+            const s32 wl0 = (v->gl * s_q15) >> 15, wl1 = (gl * s_q15) >> 15;
+            const s32 wr0 = (v->gr * s_q15) >> 15, wr1 = (gr * s_q15) >> 15;
+            osk_mix_add(a->acc[0], a->res[0], n, wl0, wl1);
+            osk_mix_add(a->acc[1], a->res[channels - 1], n, wr0, wr1);
+            osk_mix_add(a->acc_dry[0], a->res[0], n, v->gl - wl0, gl - wl1);
+            osk_mix_add(a->acc_dry[1], a->res[channels - 1], n, v->gr - wr0, gr - wr1);
+        }
     } else {
         memset(v->carry, 0, sizeof v->carry);
     }
@@ -327,37 +384,95 @@ void osk_audio_render(s16 *out, u32 frames)
             mix_voice(a, i, n);
             active++;
         }
-        /* Lightweight stereo feedback comb + low-pass interior reverb (ASPC/REVB) on world buses only (not Music/UI). */
-        if (a->reverb_mix.wet > 0.001f || a->rev_wet_q15 > 0) {
-            u32 delay = (u32)(a->reverb_mix.delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
-            if (delay < 256u) delay = 256u;
-            if (delay >= OSK_AUDIO_REVERB_MAX_SAMPLES) delay = OSK_AUDIO_REVERB_MAX_SAMPLES - 1u;
-            const s32 target_wet = (s32)(a->reverb_mix.wet * 32767.0f);
-            const s32 start_wet = a->rev_wet_q15;
-            const s32 delta_wet = target_wet - start_wet;
+        /* Lightweight multi-tap early-reflection + diffuse cross-coupled late-tail reverb (ASPC/REVB I3DL2).
+         * Power-of-two ring (mask = 4095) + incremental fixed-point crossfade -> ZERO integer divisions per sample! */
+        if (a->reverb_mix.wet > 0.001f || a->reverb_mix.early_wet > 0.001f ||
+            a->rev_wet_acc > 255 || a->rev_early_acc > 255) {
+            u32 late_d = (u32)(a->reverb_mix.delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
+            if (late_d < 384u) late_d = 384u;
+            if (late_d > 3800u) late_d = 3800u;
+            u32 early_d = (u32)(a->reverb_mix.early_delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
+            if (early_d < 96u) early_d = 96u;
+            if (early_d > 2400u) early_d = 2400u;
+            /* 4 prime-ratio early reflection offsets (L/R stereo spread) */
+            const u32 er0 = early_d;
+            const u32 er1 = (early_d + 193u) & OSK_AUDIO_REVERB_MASK;
+            const u32 er2 = (early_d + 419u) & OSK_AUDIO_REVERB_MASK;
+            const u32 er3 = (early_d + 677u) & OSK_AUDIO_REVERB_MASK;
+            const u32 late_d1 = late_d - 137u;
+
+            const s32 tgt_wet_q23 = (s32)(a->reverb_mix.wet * 32767.0f) << 8;
+            const s32 tgt_early_q23 = (s32)(a->reverb_mix.early_wet * 32767.0f) << 8;
             const s32 dec_q15 = (s32)(a->reverb_mix.decay * 32767.0f);
-            const s32 damp_q15 = (s32)((1.0f - a->reverb_mix.damping * 0.75f) * 32767.0f);
+            const s32 damp_q15 = (s32)((1.0f - a->reverb_mix.damping * 0.78f) * 32767.0f);
+            const f32 diff = a->reverb_mix.diffusion > 0.0f ? a->reverb_mix.diffusion : 0.65f;
+            const s32 xfeed_q15 = (s32)(diff * 16384.0f); /* 0..0.5 cross-channel diffusion */
+            const s32 self_q15 = 32767 - xfeed_q15;
+
+            s32 wet_acc = a->rev_wet_acc;
+            s32 early_acc = a->rev_early_acc;
+            const s32 wet_step = a->rev_wet_step_q15;
+            const s32 early_step = a->rev_early_step;
+            s32 lpf0 = a->rev_lpf[0], lpf1 = a->rev_lpf[1];
+            s16 *const rb0 = a->rev_buf[0];
+            s16 *const rb1 = a->rev_buf[1];
+            s32 *const acc0 = a->acc[0];
+            s32 *const acc1 = a->acc[1];
             u32 wp = a->rev_pos;
+
             for (u32 i = 0; i < n; i++) {
-                const s32 wet_q15 = start_wet + (s32)(((s64)delta_wet * (s64)(i + 1u)) / (s64)n);
-                const u32 rp0 = (wp + OSK_AUDIO_REVERB_MAX_SAMPLES - delay) % OSK_AUDIO_REVERB_MAX_SAMPLES;
-                const u32 rp1 = (wp + OSK_AUDIO_REVERB_MAX_SAMPLES - (delay - 97u)) % OSK_AUDIO_REVERB_MAX_SAMPLES;
-                const s32 tap0 = a->rev_buf[0][rp0], tap1 = a->rev_buf[1][rp1];
-                a->rev_lpf[0] += ((tap0 - a->rev_lpf[0]) * damp_q15) >> 15;
-                a->rev_lpf[1] += ((tap1 - a->rev_lpf[1]) * damp_q15) >> 15;
-                s32 dry0 = a->acc[0][i] >> 15, dry1 = a->acc[1][i] >> 15;
-                s32 fb0 = dry0 + ((a->rev_lpf[1] * dec_q15) >> 15);
-                s32 fb1 = dry1 + ((a->rev_lpf[0] * dec_q15) >> 15);
+                if (wet_step > 0) {
+                    wet_acc += wet_step;
+                    if (wet_acc > tgt_wet_q23) wet_acc = tgt_wet_q23;
+                } else if (wet_step < 0) {
+                    wet_acc += wet_step;
+                    if (wet_acc < tgt_wet_q23) wet_acc = tgt_wet_q23;
+                }
+                if (early_step > 0) {
+                    early_acc += early_step;
+                    if (early_acc > tgt_early_q23) early_acc = tgt_early_q23;
+                } else if (early_step < 0) {
+                    early_acc += early_step;
+                    if (early_acc < tgt_early_q23) early_acc = tgt_early_q23;
+                }
+                const s32 wet_q15 = wet_acc >> 8;
+                const s32 early_q15 = early_acc >> 8;
+
+                /* Multi-tap early reflections (2 taps per channel, zero divisions) */
+                const s32 e_l = ((s32)rb0[(wp - er0) & OSK_AUDIO_REVERB_MASK] +
+                                 (s32)rb1[(wp - er2) & OSK_AUDIO_REVERB_MASK]) >> 1;
+                const s32 e_r = ((s32)rb1[(wp - er1) & OSK_AUDIO_REVERB_MASK] +
+                                 (s32)rb0[(wp - er3) & OSK_AUDIO_REVERB_MASK]) >> 1;
+
+                /* Late diffuse tail with 1-pole HF damping and stereo cross-coupling */
+                const s32 tap0 = rb0[(wp - late_d) & OSK_AUDIO_REVERB_MASK];
+                const s32 tap1 = rb1[(wp - late_d1) & OSK_AUDIO_REVERB_MASK];
+                lpf0 += ((tap0 - lpf0) * damp_q15) >> 15;
+                lpf1 += ((tap1 - lpf1) * damp_q15) >> 15;
+
+                const s32 d0 = ((lpf0 * self_q15) + (lpf1 * xfeed_q15)) >> 15;
+                const s32 d1 = ((lpf1 * self_q15) + (lpf0 * xfeed_q15)) >> 15;
+
+                const s32 dry0 = acc0[i] >> 15;
+                const s32 dry1 = acc1[i] >> 15;
+                s32 fb0 = dry0 + ((d1 * dec_q15) >> 15);
+                s32 fb1 = dry1 + ((d0 * dec_q15) >> 15);
                 if (fb0 > 32767) fb0 = 32767; else if (fb0 < -32768) fb0 = -32768;
                 if (fb1 > 32767) fb1 = 32767; else if (fb1 < -32768) fb1 = -32768;
-                a->rev_buf[0][wp] = (s16)fb0;
-                a->rev_buf[1][wp] = (s16)fb1;
-                a->acc[0][i] += a->rev_lpf[0] * wet_q15;
-                a->acc[1][i] += a->rev_lpf[1] * wet_q15;
-                wp = (wp + 1u) % OSK_AUDIO_REVERB_MAX_SAMPLES;
+                rb0[wp] = (s16)fb0;
+                rb1[wp] = (s16)fb1;
+
+                acc0[i] += d0 * wet_q15 + e_l * early_q15;
+                acc1[i] += d1 * wet_q15 + e_r * early_q15;
+                wp = (wp + 1u) & OSK_AUDIO_REVERB_MASK;
             }
             a->rev_pos = wp;
-            a->rev_wet_q15 = target_wet;
+            a->rev_lpf[0] = lpf0;
+            a->rev_lpf[1] = lpf1;
+            a->rev_wet_acc = wet_acc;
+            a->rev_early_acc = early_acc;
+            a->rev_wet_q15 = wet_acc >> 8;
+            a->rev_early_q15 = early_acc >> 8;
         }
         /* Sum dry-only Music & UI buses after interior reverb. */
         for (u32 i = 0; i < n; i++) {
