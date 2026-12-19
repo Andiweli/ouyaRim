@@ -57,6 +57,7 @@ typedef struct OskCombatGmst {
     f32 dead_combat_health_regen;             /* unused Skyrim.esm fCombatHealthRegenRateMult sink */
     f32 power_attack_stamina_penalty;         /* fPowerAttackStaminaPenalty 1.0 */
     f32 bow_zoom_stamina_regen_delay;         /* fBowZoomStaminaRegenDelay 3.0 */
+    f32 stamina_bash_base, stamina_power_bash_base; /* fStaminaBashBase 35, fStaminaPowerBashBase 55 (Skyrim.esm) */
 } OskCombatGmst;
 
 void osk_combat_gmst_defaults(OskCombatGmst *g);
@@ -116,7 +117,8 @@ f32 osk_combat_block_fraction_ex(f32 block_skill, int shield, f32 base_ar_or_dmg
                                  int power_hit, const OskCombatGmst *g);
 /* Bash damage & stamina cost (shield / weapon / bow bash, Power Bash, Deadly Bash). */
 f32 osk_combat_bash_damage(int shield, int bow, f32 shield_base_ar, int power_bash, int deadly_bash);
-f32 osk_combat_bash_cost(int power_bash);
+f32 osk_combat_bash_cost(int power_bash);                          /* the Skyrim.esm defaults: 35 / 55 */
+f32 osk_combat_bash_cost_ex(int power_bash, const OskCombatGmst *g); /* ... from the loaded GMSTs */
 
 /* ------------------------------------------------------------------ per-piece armor scaling */
 typedef struct OskArmorPiece {
@@ -173,6 +175,7 @@ typedef enum OskPowerAttackDir {
     OSK_PATK_SIDEWAYS = 3,
     OSK_PATK_BACKWARD = 4,
     OSK_PATK_SPRINT = 5,
+    OSK_PATK_DUAL = 6,   /* osk_pcombat_power_mode(): both weapons (its ATKD event carries the Standing keyword) */
 } OskPowerAttackDir;
 
 typedef struct OskHit {
@@ -193,6 +196,11 @@ typedef struct OskHit {
     f32 armor_pen;       /* 0..0.75 armor ignore fraction (Bone Breaker / Skullcrusher) */
     f32 bleed_dps;       /* bleed damage per second (Hack and Slash / Limbsplitter) */
     f32 rng_roll;        /* optional deterministic (0,1] roll; 0 uses internal PRNG */
+    f32 power_mult;      /* power attack damage multiplier from the race's attack data (ATKD damage mult: 2.0, dual-wield
+                            1.5); 0 = 1 + fPowerAttackDefaultBonus. Only used when `power` is set */
+    f32 hitzone_mult;    /* BPTD damage multiplier of the body part that was struck (0 = 1.0: unknown) */
+    u8 hitzone;          /* OskHitZone */
+    u8 pad_z[3];
 } OskHit;
 
 typedef struct OskDefense {
@@ -303,6 +311,154 @@ void osk_combatant_touch(OskCombatant *c);               /* still around this ti
 void osk_combatants_update(f32 dt, const OskCombatGmst *g);
 u32 osk_combatants_count(void);
 OskCombatant *osk_combatant_at(u32 i);                   /* i < OSK_COMBATANTS_MAX, NULL when free */
+
+/* ------------------------------------------------------------------ body part hit zones (BPTD) */
+/* BPTD BPND part types (Skyrim.esm). Every base-game body part has damage multiplier 1.0, so nothing changes until a
+ * mod (or a caller) sets another one. */
+typedef enum OskHitZone {
+    OSK_ZONE_NONE = 0,   /* not known */
+    OSK_ZONE_TORSO,
+    OSK_ZONE_HEAD,
+    OSK_ZONE_EYE,
+    OSK_ZONE_LIMB,       /* below the hips (a capsule cannot tell an arm from the chest) */
+    OSK_ZONE_COUNT
+} OskHitZone;
+typedef struct OskBodyPartData {
+    u32 form;                       /* BPTD form, 0 = the default body */
+    f32 damage_mult[OSK_ZONE_COUNT]; /* BPND damage mult per zone */
+    f32 head_frac, hip_frac;        /* capsule height fractions: above = head, below = legs */
+} OskBodyPartData;
+void osk_combat_bptd_default(OskBodyPartData *b);
+/* Zone of a world point on a capsule (arrow impact, blade contact). */
+OskHitZone osk_combat_hitzone_at(const OskBodyPartData *b, const OskCombatCapsule *c, const f32 point[3]);
+/* Stores the zone and its multiplier in the hit (b NULL = default body). */
+void osk_combat_apply_hitzone(OskHit *h, const OskBodyPartData *b, OskHitZone zone);
+
+/* 1 when the blow would kill: resolves it on copies, leaving `target` and the PRNG as they were, so that the real
+ * osk_combat_resolve() right after it gives the same result. */
+int osk_combat_would_kill(const OskHit *hit, const OskDefense *def, const OskActorValues *target, const OskCombatGmst *g,
+                          OskHitResult *out);
+
+/* ------------------------------------------------------------------ brawls (DGIntimidateQuest) */
+#define OSK_BRAWL_YIELD_FRAC 0.10f  /* the loser goes down at this fraction of health instead of dying */
+#define OSK_BRAWL_LEAVE_DIST 4096.f /* walking away this far ends it (the quest ends on a location change) */
+typedef enum OskBrawlState {
+    OSK_BRAWL_NONE = 0,
+    OSK_BRAWL_ACTIVE,
+    OSK_BRAWL_WON,       /* quest stage 15: the opponent yields */
+    OSK_BRAWL_LOST,      /* stage 180: the player went down */
+    OSK_BRAWL_FORFEIT,   /* stage 150: weapon, projectile, spell or shout: assault is reported, the fight is real now */
+    OSK_BRAWL_ABORTED    /* stage 200: someone else joined in, or the player left */
+} OskBrawlState;
+/* What a blow in the brawl was made with. */
+enum { OSK_BRAWL_HIT_FISTS = 0, OSK_BRAWL_HIT_WEAPON, OSK_BRAWL_HIT_PROJECTILE, OSK_BRAWL_HIT_SPELL, OSK_BRAWL_HIT_SHOUT };
+typedef struct OskBrawl {
+    u32 opponent;        /* ref of the opponent */
+    u8 state;            /* OskBrawlState */
+    u8 by_player;        /* FORFEIT: 1 = the player broke the rules (assault), 0 = the opponent did */
+    u8 pad[2];
+    f32 t;               /* seconds since it began */
+} OskBrawl;
+static inline int osk_combat_brawl_active(const OskBrawl *b) { return b && b->state == OSK_BRAWL_ACTIVE; }
+/* 1 when `ref` is the opponent of a brawl that is on: no crime, no death (check before reporting assault / murder). */
+static inline int osk_combat_brawl_with(const OskBrawl *b, u32 ref) { return osk_combat_brawl_active(b) && b->opponent == ref; }
+int osk_combat_brawl_start(OskBrawl *b, u32 opponent_ref); /* 0 when one is already on */
+/* A blow (or spell) has been resolved: attacker / victim refs (0x14 or 0 = the player), how it was made, the victim's
+ * values after it. Health never falls below the yield level while the brawl is on; r->killed is cleared. Returns the new state. */
+OskBrawlState osk_combat_brawl_check(OskBrawl *b, u32 attacker, u32 victim, int how, OskActorValues *victim_av, OskHitResult *r);
+/* Once a frame while active: dist = between the two. */
+OskBrawlState osk_combat_brawl_update(OskBrawl *b, f32 dt, f32 dist);
+typedef struct OskBrawlResult {
+    u8 state;            /* how it ended */
+    u8 player_won;       /* "Brawls Won" +1 */
+    u8 report_assault;   /* the player forfeited: assault bounty + real hostility */
+    u8 opponent_hostile; /* the opponent goes on fighting for real */
+} OskBrawlResult;
+/* Ends the brawl, whatever its state (an active one is ABORTED), restores both to at least the yield health. */
+OskBrawlResult osk_combat_brawl_end(OskBrawl *b, OskActorValues *player, OskActorValues *opponent);
+
+/* ------------------------------------------------------------------ killmoves */
+typedef enum OskKillKind {
+    OSK_KILL_MELEE_1H = 0, OSK_KILL_MELEE_2H, OSK_KILL_MELEE_DUAL, OSK_KILL_UNARMED, OSK_KILL_BEAST, OSK_KILL_RANGED, OSK_KILL_MAGIC
+} OskKillKind;
+/* GLOBs of Skyrim.esm (there is no fKillMoveRandom GMST): KillMove 1, KillMoveRandom 50, DecapitationChance 40,
+ * 1stPKillCam 0. The killmove idles need the target within 35 degrees of the attacker's facing. */
+typedef struct OskKillmoveCfg {
+    f32 random_pct;      /* KillMoveRandom 50 (0x0005159D) */
+    f32 decap_pct;       /* DecapitationChance 40 (0x00000ECA) */
+    f32 facing_deg;      /* 35 */
+    f32 melee_range;     /* units between the two */
+    f32 ranged_min_dist; /* 768 (RangedKill paths) */
+    f32 health_frac;     /* 0 = only a blow that kills; > 0 = also one that leaves less than this fraction */
+    u8 enabled;          /* KillMove 1 (0x00100F19) */
+    u8 melee, ranged, magic; /* kinds with a kill cam */
+} OskKillmoveCfg;
+void osk_combat_killmove_defaults(OskKillmoveCfg *c);
+/* By GLOB / GMST name (KillMove, KillMoveRandom, DecapitationChance, fKillMoveRandom for mods). 1 when used. */
+int osk_combat_killmove_set(OskKillmoveCfg *c, const char *name, f32 value);
+
+typedef struct OskKillmoveIn {
+    u8 kind;             /* OskKillKind */
+    u8 lethal;           /* osk_combat_would_kill() */
+    u8 other_hostiles;   /* enemies still fighting besides the target: > 0 = not the last one */
+    u8 essential, ghost, no_decap; /* target: essential / protected, IsGhost, ActorTypeNoDecapitate keyword (KYWD) */
+    u8 decap_perk;       /* Savage Strike (1H) / Devastating Blow (2H) */
+    u8 bladed;           /* sword, axe, greatsword, battleaxe */
+    u8 target_busy;      /* already in a killmove, bleeding out, mounted, swimming, ragdolling */
+    u8 pad[3];
+    f32 attacker[3], heading, target[3];
+    f32 health_after_frac; /* of the target, when not lethal */
+    f32 roll_play, roll_decap; /* (0,1] for tests; 0 = internal PRNG */
+} OskKillmoveIn;
+typedef enum OskKillmoveWhy {
+    OSK_KM_PLAY = 0, OSK_KM_OFF, OSK_KM_NOT_LETHAL, OSK_KM_NOT_LAST, OSK_KM_TARGET, OSK_KM_POSITION, OSK_KM_CHANCE
+} OskKillmoveWhy;
+typedef struct OskKillmoveOut {
+    u8 play, decapitate, why, path; /* why: OskKillmoveWhy; path: OskCamPathId */
+} OskKillmoveOut;
+/* Evaluates one blow. Cheap: called only for blows of the player that would kill. */
+int osk_combat_killmove_eval(const OskKillmoveCfg *c, const OskKillmoveIn *in, OskKillmoveOut *out);
+
+/* ------------------------------------------------------------------ kill camera (CAMS shots in a CPTH path) */
+enum { OSK_CAM_ACT_SHOOT = 0, OSK_CAM_ACT_FLY, OSK_CAM_ACT_HIT, OSK_CAM_ACT_ZOOM };
+enum { OSK_CAM_AT_ATTACKER = 0, OSK_CAM_AT_PROJECTILE, OSK_CAM_AT_TARGET, OSK_CAM_AT_LEAD };
+typedef struct OskCamShot {
+    u8 action, location, target, flags; /* CAMS DATA @0 @4 @8 @12 */
+    f32 player_time, target_time, global_time; /* time multipliers, DATA @16 @20 @24 */
+    f32 max_s, min_s;                   /* DATA @28 @32, real seconds */
+    f32 between;                        /* target percent between actors, DATA @36 */
+    f32 offset[3];                      /* camera place: right, back (away from the target), up of the located actor,
+                                           in units [ASSUMED: the shots' camera NIFs are not converted] */
+} OskCamShot;
+typedef struct OskCamPath { const OskCamShot *shots; u32 count; } OskCamPath;
+typedef enum OskCamPathId {
+    OSK_CAMPATH_NONE = 0, OSK_CAMPATH_MELEE_FRONT, OSK_CAMPATH_MELEE_LEFT, OSK_CAMPATH_MELEE_RIGHT, OSK_CAMPATH_RANGED,
+    OSK_CAMPATH_MAGIC, OSK_CAMPATH_PLAYER_DEATH, OSK_CAMPATH_COUNT
+} OskCamPathId;
+const OskCamPath *osk_combat_cam_path(OskCamPathId id); /* the Skyrim.esm shots (KillCam_*, RangedKill*, PlayerDeathDefault*) */
+
+#define OSK_KILLMOVE_MAX_S 10.f /* fKillMoveMaxDuration */
+typedef struct OskKillcam {
+    u8 active, hit, done, path_id;
+    u32 shot;
+    const OskCamPath *path;
+    f32 shot_t, total_t;
+    f32 eye[3], look[3];            /* smoothed camera */
+    f32 global_time, player_time, target_time; /* multipliers for this frame (1 when inactive) */
+    u32 target_ref;
+} OskKillcam;
+typedef struct OskKillcamIn {
+    f32 dt;                         /* real seconds (not slowed) */
+    f32 attacker[3], target[3], projectile[3]; /* chest positions */
+    u8 hit;                         /* the blow / arrow has landed */
+    u8 finished;                    /* the killmove animation is over */
+    u8 projectile_valid, pad;
+} OskKillcamIn;
+static inline int osk_killcam_active(const OskKillcam *k) { return k->active; } /* the only cost without a kill cam */
+void osk_killcam_start(OskKillcam *k, const OskCamPath *path, u32 target_ref, const f32 eye[3], const f32 look[3]);
+/* 1 while the camera is the kill cam's (eye / look / time multipliers are valid). */
+int osk_killcam_update(OskKillcam *k, const OskKillcamIn *in);
+void osk_killcam_stop(OskKillcam *k);
 
 #ifdef __cplusplus
 }

@@ -141,6 +141,7 @@ typedef struct OskSkillUsage {
     f32 tempering_mult;   /* fTemperingSkillUseMult 1 (Update.esm; Skyrim.esm 2) */
     f32 disenchant;       /* fDisenchantSkillUse 0.0025 */
     f32 recharge_mult;    /* fSkillUsageRechargeMult 0.0002 */
+    f32 speech_mult;      /* GLOB SpeechSkillMult 75: a passed persuasion, threat or bribe */
 } OskSkillUsage;
 typedef enum OskSkillAction {
     OSK_SKA_ARCHERY_HIT = 0, /* Archery (Marksman): amount = damage dealt (as melee weapons) */
@@ -156,6 +157,11 @@ typedef enum OskSkillAction {
     OSK_SKA_RECHARGE,        /* Enchanting: amount = charge restored (x fSkillUsageRechargeMult) */
     OSK_SKA_BARTER,          /* Speech: amount = gold of the transaction */
     OSK_SKA_SNEAK_ATTACK_RANGED, /* Sneak: ranged (bow/crossbow) sneak attack (fSneakAttackSkillUsageRanged = 2.5) */
+    /* Speech checks that worked (FavorDialogueScript: AdvanceSkill("Speechcraft", SpeechSkillMult x the Speech skill));
+     * amount = the player's Speech. The vanilla scripts advance the skill themselves: only for checks without one. */
+    OSK_SKA_PERSUADE,
+    OSK_SKA_INTIMIDATE,
+    OSK_SKA_BRIBE,
     OSK_SKA_COUNT
 } OskSkillAction;
 void osk_skill_usage_defaults(OskSkillUsage *u);
@@ -164,6 +170,26 @@ void osk_skill_usage_defaults(OskSkillUsage *u);
 int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, f32 *base_xp);
 /* osk_skill_action_base + osk_skills_use. Returns the skill XP gained. */
 f32 osk_skills_action(OskPlayerSkills *s, const OskSkillUsage *u, OskSkillAction a, f32 amount);
+
+/* Speech checks by the game's settings (Skyrim.esm GMSTs). */
+typedef struct OskSpeechGmst {
+    f32 intimidate_conf[5];     /* fIntimidateConfidenceMultCowardly .. Foolhardy: 0 .5 1 1.5 100 */
+    f32 intimidate_curve;       /* fIntimidateSpeechcraftCurve 1.5 */
+    f32 bribe_scale;            /* fBribeScale 0.5 */
+    f32 bribe_npc_level;        /* fBribeNPCLevelMult 0.1 */
+    f32 bribe_speech;           /* fBribeSpeechcraftMult 0.1 */
+    f32 bribe_curve;            /* fBribeCostCurve 1.4 */
+    f32 bribe_morality;         /* fBribeMoralityMult 1 */
+} OskSpeechGmst;
+void osk_speech_defaults(OskSpeechGmst *g);
+/* TESV.exe 0x6af180: player level x (1 + (speech - theirs) / 100) ^ 1.5 x perk_mult against their level x confidence
+ * (0 cowardly .. 4 foolhardy). 1 = the actor gives in. */
+int osk_speech_intimidate(const OskSpeechGmst *g, f32 pc_speech, u32 pc_level, f32 npc_speech, u32 npc_level, int confidence,
+                          f32 perk_mult);
+/* TESV.exe 0x6af030: 0.5 x (player level + 0.1 x theirs) x (1 + morality - 0.1 x (speech - theirs - 100)) ^ 1.4 gold
+ * (morality 0 any crime .. 3 no crime), x perk_mult. */
+s32 osk_speech_bribe_cost(const OskSpeechGmst *g, f32 pc_speech, u32 pc_level, f32 npc_speech, u32 npc_level, int morality,
+                          f32 perk_mult);
 
 /* Raw skill XP (already scaled; no use mult / offset). */
 void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp);

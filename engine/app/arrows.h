@@ -12,6 +12,14 @@
 #define OSK_ARROW_FALL 240.f     /* default PROJ gravity fallback (0.35 * 9.81 m/s2 * 70 u/m), units/s2 */
 #define OSK_ARROW_GRAV_UNIT 686.7f /* 9.81 m/s2 * 70 units/m: converts PROJ gravity multiplier -> units/s2 */
 #define OSK_ARROW_PLAYER 0x14u
+/* Bolts [DLC, UESP: Dawnguard.esm is not available to check]: faster and so flatter than arrows (PROJ data wins). */
+#define OSK_BOLT_SPEED 5400.f
+/* iArrowInventoryChance 33 (Skyrim.esm): the chance that an arrow that strikes an actor can be taken from it again.
+ * TESV.exe FUN_00799ab0 rolls it as the arrow lands, and Hunter's Discipline (PERK 0x00051B12) adds 66. */
+#define OSK_ARROW_RECOVERY_PCT 33
+#define OSK_ARROW_RECOVERY_PERK_PCT 66
+#define OSK_MAX_ATTACHED_ARROWS 16 /* arrows standing in actors (oldest goes first) */
+#define OSK_MAX_RECOVERED_ARROWS 64 /* (actor, ammo) pairs waiting to be looted */
 
 typedef struct OskArrowHit {
     u32 shooter, victim;  /* refs; OSK_ARROW_PLAYER is the player */
@@ -21,6 +29,9 @@ typedef struct OskArrowHit {
     const OskRayHit *wall; /* it struck the world instead (victim 0) */
     f32 shooter_skill;    /* snapshotted Marksman skill at fire time (0 if unset) */
     f32 speed;            /* per-arrow projectile speed (units/s) */
+    u8 bolt;              /* shot from a crossbow */
+    u8 zone;              /* OskHitZone on the victim's capsule */
+    u8 pad[2];
 } OskArrowHit;
 /* Returns 0 to let it fly on through. */
 typedef int (*OskArrowHitFn)(void *user, const OskArrowHit *h);
@@ -47,6 +58,8 @@ typedef struct OskArrowFire {
     f32 damage;         /* snapshotted fired damage (immune to mid-flight weapon swaps or archer eviction) */
     f32 shooter_skill;  /* snapshotted Marksman skill at release */
     u64 place;
+    u8 bolt;            /* 1 = a crossbow bolt: OSK_BOLT_SPEED when neither the caller nor PROJ gives a speed */
+    u8 pad[3];
 } OskArrowFire;
 
 typedef struct OskArrowPick {
@@ -75,6 +88,22 @@ int osk_arrows_pick(const f32 eye[3], const f32 fwd[3], f32 reach, OskArrowPick 
 u32 osk_arrows_take(u32 slot, int hunters_discipline, u32 *out_count);
 /* Retrieve all stuck arrows embedded in `actor_ref` (e.g., looting a corpse). Writes (ammo, count) pairs up to `cap`. */
 u32 osk_arrows_take_actor(u32 actor_ref, int hunters_discipline, u32 *out_ammo, u32 *out_counts, u32 cap);
+/* ---- arrow recovery. Rolled when the arrow lands in an actor; what was kept is given out when the body is looted.
+ * Off until osk_arrows_set_recovery() is called (then osk_arrows_take* no longer double the count). */
+typedef struct OskArrowRecovery {
+    int chance_pct;      /* iArrowInventoryChance; < 0 = OSK_ARROW_RECOVERY_PCT */
+    int perk_pct;        /* added for the player's arrows with Hunter's Discipline; < 0 = OSK_ARROW_RECOVERY_PERK_PCT */
+    int hunters;         /* the player has Hunter's Discipline */
+} OskArrowRecovery;
+void osk_arrows_set_recovery(const OskArrowRecovery *r); /* NULL = off */
+/* Percent, 0..100. */
+int osk_arrow_recovery_chance(const OskArrowRecovery *r, int by_player);
+/* Arrows of `actor_ref` that can be taken from the body: (ammo, count) pairs, and forgets them. Call it when the actor
+ * dies (put them into its inventory) or when it is looted. The visible shafts go too. */
+u32 osk_arrows_recover_actor(u32 actor_ref, u32 *out_ammo, u32 *out_counts, u32 cap);
+/* Arrows standing in `actor_ref` now. */
+u32 osk_arrows_attached(u32 actor_ref);
+void osk_arrows_seed(u32 seed); /* of the recovery rolls */
 /* The way to aim from `from` so that an arrow of that speed & gravity comes down on `at` (unit length). */
 void osk_arrow_aim_ex(const f32 from[3], const f32 at[3], f32 speed, f32 gravity, f32 out[3]);
 void osk_arrow_aim(const f32 from[3], const f32 at[3], f32 speed, f32 out[3]);

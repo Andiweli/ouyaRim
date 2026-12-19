@@ -194,6 +194,7 @@ void osk_skill_usage_defaults(OskSkillUsage *u) {
     u->tempering_mult = 1.f; /* Update.esm (Skyrim.esm: 2) */
     u->disenchant = 0.0025f;
     u->recharge_mult = 0.0002f;
+    u->speech_mult = 75.f;
 }
 
 int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, f32 *base_xp) {
@@ -219,6 +220,9 @@ int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, 
     case OSK_SKA_DISENCHANT: k = OSK_AV_ENCHANTING; b = amount * u->disenchant; break;
     case OSK_SKA_RECHARGE: k = OSK_AV_ENCHANTING; b = amount * u->recharge_mult; break;
     case OSK_SKA_BARTER: k = OSK_AV_SPEECHCRAFT; b = amount; break;
+    case OSK_SKA_PERSUADE:
+    case OSK_SKA_INTIMIDATE:
+    case OSK_SKA_BRIBE: k = OSK_AV_SPEECHCRAFT; b = u->speech_mult * amount; break;
     default: return -1;
     }
     if (base_xp) *base_xp = b > 0.f ? b : 0.f;
@@ -331,6 +335,32 @@ int osk_skills_make_legendary(OskPlayerSkills *s, int skill, const u32 *tree_per
     }
     s->rev++;
     return 1;
+}
+
+/* ---- speech checks */
+void osk_speech_defaults(OskSpeechGmst *g) {
+    static const f32 conf[5] = {0.f, 0.5f, 1.f, 1.5f, 100.f};
+    memcpy(g->intimidate_conf, conf, sizeof conf);
+    g->intimidate_curve = 1.5f;
+    g->bribe_scale = 0.5f;
+    g->bribe_npc_level = 0.1f;
+    g->bribe_speech = 0.1f;
+    g->bribe_curve = 1.4f;
+    g->bribe_morality = 1.f;
+}
+int osk_speech_intimidate(const OskSpeechGmst *g, f32 pc_speech, u32 pc_level, f32 npc_speech, u32 npc_level, int confidence,
+                          f32 perk_mult) {
+    f32 d = (pc_speech - npc_speech) * 0.01f;
+    if (!(d > -1.f)) d = -1.f;
+    confidence = confidence < 0 ? 0 : confidence > 4 ? 4 : confidence;
+    return powf(1.f + d, g->intimidate_curve) * (f32)pc_level * perk_mult > (f32)npc_level * g->intimidate_conf[confidence];
+}
+s32 osk_speech_bribe_cost(const OskSpeechGmst *g, f32 pc_speech, u32 pc_level, f32 npc_speech, u32 npc_level, int morality,
+                          f32 perk_mult) {
+    f32 b = 1.f + g->bribe_morality * (f32)morality - (pc_speech - npc_speech - 100.f) * g->bribe_speech;
+    if (!(b > 0.f)) b = 0.f;
+    const f32 v = g->bribe_scale * ((f32)pc_level + (f32)npc_level * g->bribe_npc_level) * powf(b, g->bribe_curve) * perk_mult;
+    return v > 0.f && v < 1e9f ? (s32)v : 0;
 }
 
 /* ---- save */

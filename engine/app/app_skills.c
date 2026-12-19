@@ -6,7 +6,9 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "game/blessings.h"
 #include "game/rec_lookup.h"
+#include "game/stats.h"
 #include "quest/quest.h"
 
 #define PLAYER_REF 0x14u
@@ -19,6 +21,7 @@ static struct {
     char names[OSK_SKILL_COUNT][24];
     f32 sneak_rate;
     OskSkillUsage usage;     /* T-QUEST6: skill-use action GMSTs */
+    OskSpeechGmst speech;
     OskRecLookup race;   /* RACE rows (resident; kept open so a race change never opens a table mid-game) */
     char fmt_pre[24], fmt_mid[24], fmt_post[24]; /* sSkillIncreased split at %s / %i */
 } SK;
@@ -85,6 +88,12 @@ void app_skills_init(u32 default_race, AppSkillsNotifyFn notify) {
     }
     u32 gmsts = 0;
     osk_skill_usage_defaults(&SK.usage);
+    osk_speech_defaults(&SK.speech);
+    if (osk_rec_lookup_open(&t, OSK_FOURCC('G', 'L', 'O', 'B'))) {
+        OskRecGlob gl;
+        if (osk_rec_lookup_row(&t, 0x0010E725u /* SpeechSkillMult */, &gl, sizeof gl) && gl.value > 0.f) SK.usage.speech_mult = gl.value;
+        osk_rec_lookup_close(&t);
+    }
     if (osk_rec_lookup_open(&t, OSK_FOURCC('G', 'M', 'S', 'T'))) {
         static const char *const fn[4] = {"fSkillUseCurve", "fXPLevelUpBase", "fXPLevelUpMult", "fXPPerSkillRank"};
         f32 *dst[4] = {&SK.s.g.use_curve, &SK.s.g.level_up_base, &SK.s.g.level_up_mult, &SK.s.g.xp_per_rank};
@@ -107,6 +116,20 @@ void app_skills_init(u32 default_race, AppSkillsNotifyFn notify) {
             for (int i = 0; i < 12; i++)
                 if (osk_rec_lookup_row(&t, osk_rec_edid_hash(un[i]), &g, sizeof g) && g.type == 'f' && g.v.f > 0.f) {
                     *ud[i] = g.v.f;
+                    gmsts++;
+                }
+        }
+        {
+            static const char *const sn[10] = {"fIntimidateConfidenceMultCowardly", "fIntimidateConfidenceMultCautious",
+                                               "fIntimidateConfidenceMultAverage", "fIntimidateConfidenceMultBrave",
+                                               "fIntimidateConfidenceMultFoolhardy", "fIntimidateSpeechcraftCurve",
+                                               "fBribeScale", "fBribeNPCLevelMult", "fBribeSpeechcraftMult", "fBribeCostCurve"};
+            f32 *sd[10] = {&SK.speech.intimidate_conf[0], &SK.speech.intimidate_conf[1], &SK.speech.intimidate_conf[2],
+                           &SK.speech.intimidate_conf[3], &SK.speech.intimidate_conf[4], &SK.speech.intimidate_curve,
+                           &SK.speech.bribe_scale, &SK.speech.bribe_npc_level, &SK.speech.bribe_speech, &SK.speech.bribe_curve};
+            for (int i = 0; i < 10; i++)
+                if (osk_rec_lookup_row(&t, osk_rec_edid_hash(sn[i]), &g, sizeof g) && g.type == 'f' && g.v.f >= 0.f) {
+                    *sd[i] = g.v.f;
                     gmsts++;
                 }
         }
@@ -147,6 +170,32 @@ void app_skills_action(OskSkillAction a, f32 amount) {
     f32 xp = osk_skills_action(&SK.s, &SK.usage, a, amount);
     if (xp > 0.f && a != OSK_SKA_SNEAK_UNSEEN)
         OSK_LOGI("skills: action %d (%.2f) -> %.1f skill XP", (int)a, (double)amount, (double)xp);
+}
+
+const OskSpeechGmst *app_skills_speech_gmst(void) { return &SK.speech; }
+
+void app_skills_speech(OskSkillAction a) {
+    if (a != OSK_SKA_PERSUADE && a != OSK_SKA_INTIMIDATE && a != OSK_SKA_BRIBE) return;
+    app_skills_action(a, app_skill_value(OSK_AV_SPEECHCRAFT));
+    osk_stat_record_speech((OskStatSpeech)(a - OSK_SKA_PERSUADE));
+}
+
+void app_skills_lockpick(int opened, u32 lock_level) {
+    app_skills_action(opened ? OSK_SKA_LOCK_PICKED : OSK_SKA_LOCKPICK_BROKEN, (f32)(lock_level ? lock_level : 1u));
+    if (opened) osk_stat_add("Locks Picked", 1);
+}
+
+void app_skills_form_perks(const OskBlessings *b, u32 events) {
+    if (!b) return;
+    u32 wolf = 0, lord = 0;
+    for (u32 m = b->wolf_perks; m; m &= m - 1u) wolf++;
+    for (u32 m = b->lord_perks; m; m &= m - 1u) lord++;
+    osk_stat_max("NumWerewolfPerks", (s32)wolf);
+    osk_stat_max("NumVampirePerks", (s32)lord);
+    if (events & (OSK_BEV_WOLF_PERK | OSK_BEV_LORD_PERK))
+        OSK_LOGI("skills: form perk point (werewolf %u free, %u of %u owned; vampire lord %u free, %u of %u owned)",
+                 (unsigned)b->wolf_points, (unsigned)wolf, (unsigned)OSK_WP_COUNT, (unsigned)b->lord_points, (unsigned)lord,
+                 (unsigned)OSK_LP_COUNT);
 }
 
 const char *app_skills_name(int k) { return k >= 0 && k < OSK_SKILL_COUNT ? SK.names[k] : ""; }
