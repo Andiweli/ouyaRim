@@ -377,7 +377,7 @@ typedef struct Actor {
     u8 dstate, d_sub, d_on, d_loop;   /* DS_*, sub-phase (breath: 0 inhale, 1 exhale), overlay on, overlay loops */
     s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
-    u8 q_fly, fly_init; f32 q_fly_t, fly_at[3], fly_v[3], lean[2]; /* quest flight: mode, last goal, smoothed vel, pitch & bank */
+    u8 q_fly, fly_init, q_fights; f32 q_fly_t, fly_at[3], fly_v[3], lean[2]; /* quest flight: mode, last goal, smoothed vel, pitch & bank */
     u8 q_perch, q_act, q_act_n, q_act_fire, d_fire, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
     u8 q_act_aim, d_aim; f32 q_act_at[3], d_aim_at[3]; /* issue #4: where the shout goes (its ShoutTarget), for this shout */
     f32 d_beat, q_retry_t;
@@ -2190,6 +2190,18 @@ void osk_actors_add_dynamic(u32 ref, u32 base) {
     g_dyn[k].row.flags = OSK_ACTOR_F_DEFAULT_ENABLED | (look_row(base) ? OSK_ACTOR_F_HAS_LOOK : 0u);
     OSK_LOGI("actor: %08x made by a script (%08x)%s", (unsigned)ref, (unsigned)base, look_row(base) ? "" : ": no look, not shown");
 }
+/* issue #18: a dragon is as big as a house and quick: it is there from much farther away than people are (Alduin went out
+ * of the sky for seconds at a time as he flew off over Helgen, some 7500 units away). */
+#define DRAGON_SPAWN_R 20000.f
+#define DRAGON_FAR 3.f /* ... and gives way to them only as if it were this many times nearer */
+static int look_dragon(const OskRecNpcLook *L) {
+    const AnimSetDesc *d = L ? set_desc(L->skeleton_hkx_key) : NULL;
+    return d && (d->flags & OSK_ASET_DRAGON);
+}
+static int is_visitor(u32 ref) {
+    for (u32 k = 0; k < g_nvisitors; k++) if (g_visitors[k] == ref) return 1;
+    return 0;
+}
 static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
     for (u32 k = 0; k < g_nvisitors; k++) {
         u32 id = g_visitors[k];
@@ -2202,7 +2214,8 @@ static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
         f32 dx = qst.pos[0] - cam[0], dy = qst.pos[1] - cam[1], d2 = dx * dx + dy * dy;
         int dup = 0;
         for (u32 i = 0; i < *nc && !dup; i++) dup = cand[i].id == id;
-        if (d2 <= r2 && !dup) cand_add(cand, nc, id, d2);
+        if (dup) continue;
+        if (d2 <= r2 || (d2 <= DRAGON_SPAWN_R * DRAGON_SPAWN_R && look_dragon(look_row(r->npc)))) cand_add(cand, nc, id, d2);
     }
 }
 
@@ -2215,7 +2228,8 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
             if (!G.actor_refs[i]) continue;
             Actor *a = &G.actors[i];
             f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1];
-            if (dx * dx + dy * dy > dr2) actor_release(a);
+            const f32 d2 = dx * dx + dy * dy, far = DRAGON_SPAWN_R + 1000.f;
+            if (d2 > dr2 && !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && is_visitor(a->ref_id) && d2 < far * far)) actor_release(a);
         }
     }
     /* who is in reach: every placement in the cells around and everybody on a schedule. Eight times a second will do,
@@ -2254,6 +2268,11 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
         } /* Q3 */
         cand_add(cand, &nc, sm->ref, d2);
     }
+    for (u32 i = 0; i < nc; i++)
+        if (cand[i].d2 > 1500.f * 1500.f) {
+            const OskRecActorRef *r = achr_row(cand[i].id);
+            if (r && look_dragon(look_row(r->npc))) cand[i].d2 /= DRAGON_FAR * DRAGON_FAR;
+        }
     for (u32 i = 1; i < nc; i++) { /* nearest first (insertion sort, nc small) */
         Cand c = cand[i];
         u32 j = i;
@@ -2275,6 +2294,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
             for (u32 k = 0; k < G.cfg.max_actors; k++) {
                 Actor *a = &G.actors[k];
                 f32 dx = a->pos[0] - cam[0], dy = a->pos[1] - cam[1], d2 = dx * dx + dy * dy;
+                if (G.sets[a->set].set_flags & OSK_ASET_DRAGON) d2 /= DRAGON_FAR * DRAGON_FAR;
                 if (d2 > worst) { worst = d2; slot = a; }
             }
             if (!slot || sqrtf(worst) < sqrtf(cand[i].d2) + 512.f) break;
@@ -2917,7 +2937,8 @@ static void d_breath_ray(const Actor *a, int air, f32 o[3], f32 dir[3]) {
         f32 fwd = (air ? 380.f : 460.f) * a->scale;
         o[0] = a->pos[0] + fx * fwd, o[1] = a->pos[1] + fy * fwd, o[2] = a->pos[2] + (air ? 60.f : 260.f) * a->scale;
     }
-    if (a->d_aim && a->combat_reach <= 0.f) { /* issue #4: a scripted shout at its ShoutTarget, when that is ahead of it
+    const int scripted = a->d_aim && (a->combat_reach <= 0.f || a->dstate == DS_NONE);
+    if (scripted) { /* issue #4: a scripted shout at its ShoutTarget, when that is ahead of it
                                                  * (the graph's look-at turns the head at most ~100 degrees) */
         const f32 v[3] = {a->d_aim_at[0] - o[0], a->d_aim_at[1] - o[1], a->d_aim_at[2] - o[2]};
         const f32 lv = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), lh = sqrtf(v[0] * v[0] + v[1] * v[1]);
@@ -2928,7 +2949,7 @@ static void d_breath_ray(const Actor *a, int air, f32 o[3], f32 dir[3]) {
     }
     f32 t[3] = {a->combat_target[0] - o[0], a->combat_target[1] - o[1], a->combat_target[2] + 90.f - o[2]};
     f32 l = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
-    if (l < 1.f || a->combat_reach <= 0.f) {
+    if (l < 1.f || a->combat_reach <= 0.f || scripted) { /* past its target: it does not swing round to the player */
         /* Scripted fly-by / tower roar breath: aim forward & slightly downward along dragon heading */
         dir[0] = fx * 0.90f, dir[1] = fy * 0.90f, dir[2] = air ? -0.43f : -0.28f;
         return;
@@ -3301,27 +3322,30 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
  * clips, which way it looks and how it leans. Far behind (> 6000) while unseen: placed there. */
 static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
     /* rock / word wall perches: their own five clips (pc = the first), on the perch they were for */
-    const int hole = a->q_perch == 2, rock = a->q_perch >= 3, pc = a->q_perch == 4 ? CLIP_D_WIDLE : CLIP_D_RIDLE;
-    const int idle = hole ? CLIP_D_HOLE : rock ? pc : CLIP_D_PERCH;
+    /* issue #18: on the ground (5) it lands, stands, shouts and takes off with the clips it fights there with */
+    const int hole = a->q_perch == 2, ground = a->q_perch == 5, rock = a->q_perch == 3 || a->q_perch == 4;
+    const int pc = a->q_perch == 4 ? CLIP_D_WIDLE : CLIP_D_RIDLE;
+    const int idle = hole ? CLIP_D_HOLE : rock ? pc : ground ? CLIP_D_GIDLE : CLIP_D_PERCH;
     const int was = a->perched, wpc = was == 4 ? CLIP_D_WIDLE : CLIP_D_RIDLE;
     a->perched = a->q_fly == 3 ? a->q_perch : 0;
     if (a->perched && !was && a->q_fly_t < 1.f) d_event(a, OSK_DRAGON_EV_PERCH, NULL); /* touches down (not: was there all along) */
     if (a->d_on || a->d_clip_w > 0.01f) a->d_clip_t += dt;
     if (a->q_fly == 2) {
-        const int lc = hole ? CLIP_D_HOLELAND : CLIP_D_COMES;
+        const int lc = hole ? CLIP_D_HOLELAND : ground ? CLIP_D_LAND : CLIP_D_COMES;
         const f32 len = hole ? 1.33f : 3.33f, dur = d_dur(S, lc, len);
         d_play(a, lc, 0);
         a->d_clip_t = a->q_fly_t * (dur / len);
     } else if (a->q_fly == 4) {
         const int tc = was == 2 || a->d_clip == CLIP_D_HOLELEAVE ? CLIP_D_HOLELEAVE
+                     : was == 5 || a->d_clip == CLIP_D_TAKEOFF ? CLIP_D_TAKEOFF
                      : was >= 3 ? wpc + 2 : a->d_clip == CLIP_D_RLEAVE || a->d_clip == CLIP_D_WLEAVE ? a->d_clip : CLIP_D_PLEAVE;
         const f32 len = tc == CLIP_D_HOLELEAVE ? 1.67f : 4.f, dur = d_dur(S, tc, len);
         d_play(a, tc, 0);
         a->d_clip_t = a->q_fly_t * (dur / len);
-    } else if (a->perched && !was && a->q_fly_t < 1.f && !hole) {
+    } else if (a->perched && !was && a->q_fly_t < 1.f && !hole && !ground) {
         d_play(a, rock ? pc + 1 : CLIP_D_PLAND, 0); /* touches down */
     } else if (a->d_clip == CLIP_D_COMES || a->d_clip == CLIP_D_HOLELAND || a->d_clip == CLIP_D_PLEAVE || a->d_clip == CLIP_D_HOLELEAVE ||
-               a->d_clip == CLIP_D_RLEAVE || a->d_clip == CLIP_D_WLEAVE) {
+               a->d_clip == CLIP_D_RLEAVE || a->d_clip == CLIP_D_WLEAVE || a->d_clip == CLIP_D_LAND || a->d_clip == CLIP_D_TAKEOFF) {
         if (a->d_on) { if (a->perched) d_play(a, idle, 1); else d_stop(a); }
     } else if (a->perched && !a->d_on) d_play(a, idle, 1);
     /* issue #4: a shout from a tower perch is the graph's ST_Perch_Tower_Shout (inhale, exhale), as on the rock and word
@@ -3335,7 +3359,7 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
         memcpy(a->d_aim_at, a->q_act_at, sizeof a->d_aim_at);
         if (a->q_act == 2 && a->perched) d_play(a, CLIP_D_HOLEBITE, 0), a->d_clip_t = 0.f;
         else if (a->q_act == 1)
-            d_play(a, !a->perched ? CLIP_D_FLYIN : hole ? CLIP_D_HOLEIN : rock ? pc + 3 : top_in, 0), a->d_clip_t = 0.f;
+            d_play(a, !a->perched ? (a->speed < 400.f ? CLIP_D_HINHALE : CLIP_D_FLYIN) : ground ? CLIP_D_INHALE : hole ? CLIP_D_HOLEIN : rock ? pc + 3 : top_in, 0), a->d_clip_t = 0.f;
     } else if (a->d_on && !a->d_loop && (a->q_fly & 1) && a->d_clip_t >= d_dur(S, a->d_clip, 1.f)) {
         /* Flush any tail animation events (e.g. End_Tower_Smash at t=1.998s of 2.000s) before switching clips. */
         if (G.event_fn && S->have[a->d_clip] && a->ev_clip == &S->clip[a->d_clip] && a->ev_t < S->clip[a->d_clip].duration) {
@@ -3344,19 +3368,26 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
         }
         if (a->d_clip == CLIP_D_FLYIN) d_play(a, CLIP_D_FLYOUT, 0);
         else if (a->d_clip == CLIP_D_HOLEIN) d_play(a, CLIP_D_HOLEOUT, 0);
+        else if (a->d_clip == CLIP_D_HINHALE) d_play(a, a->speed < 400.f ? CLIP_D_HBREATH : CLIP_D_FLYOUT, 0); /* hanging in the air (issue #18) */
+        else if (a->d_clip == CLIP_D_INHALE) d_play(a, CLIP_D_BREATH, 0);
         else if (a->d_clip == CLIP_D_RINHALE || a->d_clip == CLIP_D_WINHALE) d_play(a, a->d_clip + 1, 0);
         else if (a->d_clip == CLIP_D_TINHALE) d_play(a, CLIP_D_TFLAME, 0);
         else if (a->perched) d_play(a, idle, 1);
         else d_stop(a);
     }
+    if (a->d_on && a->d_clip == CLIP_D_HBREATH && a->speed > 600.f) { /* off again, still breathing */
+        const f32 t = a->d_clip_t;
+        d_play(a, CLIP_D_FLYOUT, 0);
+        a->d_clip_t = t;
+    }
     /* The flame of a fire shout: from the exhale's Voice_SpellFire_Event (0.333 s of every 3 s exhale clip) to 88%. */
     if (a->d_on && a->d_fire && (a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_HOLEOUT || a->d_clip == CLIP_D_PROAR || a->d_clip == CLIP_D_RFLAME ||
-                    a->d_clip == CLIP_D_WFLAME || a->d_clip == CLIP_D_TFLAME)) {
+                    a->d_clip == CLIP_D_WFLAME || a->d_clip == CLIP_D_TFLAME || a->d_clip == CLIP_D_HBREATH || a->d_clip == CLIP_D_BREATH)) {
         const f32 dur = d_dur(S, a->d_clip, 2.2f), from = a->d_clip == CLIP_D_PROAR ? 0.08f * dur : 0.111f * dur;
         if (a->d_clip_t >= from && a->d_clip_t <= 0.88f * dur && (a->d_tick -= dt) <= 0.f) {
             a->d_tick = 0.05f;
             f32 o[3], dir[3];
-            d_breath_ray(a, a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_RFLAME || a->d_clip == CLIP_D_WFLAME || a->d_clip == CLIP_D_TFLAME, o, dir); /* down from a wall */
+            d_breath_ray(a, a->d_clip == CLIP_D_FLYOUT || a->d_clip == CLIP_D_RFLAME || a->d_clip == CLIP_D_WFLAME || a->d_clip == CLIP_D_TFLAME || a->d_clip == CLIP_D_HBREATH, o, dir); /* down from a wall */
             if (G.dragon_fn) G.dragon_fn(G.dragon_user, a->ref_id, OSK_DRAGON_EV_BREATH_TICK, o, dir);
         }
     }
@@ -3410,7 +3441,10 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
     f32 bank = 0.f, pitch = 0.f;
     if (sits) {
         const f32 turn_rate = a->q_fly == 2 ? 3.2f : 2.0f;
-        f32 dh = wrap_pi(a->q_heading - a->heading), max = turn_rate * dt;
+        f32 want = a->q_heading;
+        if (a->q_perch == 5 && a->d_on && a->d_aim && (a->d_clip == CLIP_D_INHALE || a->d_clip == CLIP_D_BREATH))
+            want = atan2f(a->d_aim_at[0] - a->pos[0], a->d_aim_at[1] - a->pos[1]);
+        f32 dh = wrap_pi(want - a->heading), max = turn_rate * dt;
         dh = dh > max ? max : dh < -max ? -max : dh;
         a->heading = wrap_pi(a->heading + dh);
     } else if (a->q_fly == 4 && a->d_clip == CLIP_D_HOLELEAVE) {
@@ -3421,6 +3455,8 @@ static void fly_to_goal(Actor *a, const AnimSet *S, f32 dt) {
         f32 dh = wrap_pi(target_h - a->heading), max = 3.5f * dt;
         dh = dh > max ? max : dh < -max ? -max : dh;
         a->heading = wrap_pi(a->heading + dh);
+    } else if (a->q_fly != 4 && over < 400.f && a->d_on && a->d_aim && (a->d_clip == CLIP_D_HINHALE || a->d_clip == CLIP_D_HBREATH)) {
+        d_face(a, a->d_aim_at[0], a->d_aim_at[1], 1.5f, dt); /* shouting from where it hangs: at whom (issue #18) */
     } else if (a->q_fly != 4) {
         f32 vx = v[0], vy = v[1], vz = v[2], vo = over, vf = fast;
         if (vo < 60.f && d > 120.f) {
@@ -3507,6 +3543,20 @@ static void actor_events(Actor *a) {
     else if (loop) osk_anim_events(c, a->ev_t, c->duration - a->ev_t + t, 1, anim_event, a);
     else osk_anim_events(c, 0.f, t, 0, anim_event, a);
     a->ev_t = t;
+}
+
+/* OSK_DRAGON_TRACE: where a dragon is, what moves it and what it plays, five times a second (scripts/dragon_trace.py reads it) */
+static void dragon_trace(const Actor *a, const f32 *player, f32 dt) {
+    static int on = -1;
+    static f32 t;
+    if (on < 0) on = getenv("OSK_DRAGON_TRACE") != NULL;
+    if (!on || (t += dt) < 0.2f) return;
+    t = 0.f;
+    OSK_LOGI("dtrace %08x t %.2f at %.0f %.0f %.0f head %.2f lean %.2f %.2f speed %.0f goal %.0f %.0f %.0f dir %u fly %u %.1f perch %u st %u clip %d w %.2f walk %.2f run %.2f seen %u "
+             "player %.0f %.0f %.0f", (unsigned)a->ref_id, (double)G.clock, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)a->heading,
+             (double)a->lean[0], (double)a->lean[1], (double)a->speed, (double)a->q_goal[0], (double)a->q_goal[1], (double)a->q_goal[2],
+             a->q_dir, a->q_fly, (double)a->q_fly_t, a->q_perch, a->dstate, a->d_on ? a->d_clip : -1, (double)a->d_clip_w, (double)a->walk_w, (double)a->run_w,
+             a->visible, (double)player[0], (double)player[1], (double)player[2]);
 }
 
 static void actor_world(const Actor *a, f32 w[12]) {
@@ -3930,11 +3980,23 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     }
     const AnimSet *S = &G.sets[a->set];
     OskSimActor *sm = sim_of(a);
-    /* Quest-flown dragons (e.g. Alduin during MQ101/MQ101DragonAttack) stay in fly_to_goal instead of being
-     * hijacked into generic combat circles by stray guard arrows! */
-    if ((S->set_flags & OSK_ASET_DRAGON) && !(a->q_dir == 1 && a->q_fly != 0 && !a->combat_dead) &&
-        (a->combat_reach > 0.f || a->combat_dead || a->q_dir != 1 || a->dstate)) {
-        if (dragon_behave(a, S, player, col, dt)) return; /* T-CHARS4 */
+    if (S->set_flags & OSK_ASET_DRAGON) { /* T-CHARS4 */
+        /* issue #18: a dragon its package flies does that and nothing else, unless the package lets it fight and there is
+         * someone to fight. One told to fight on (Alduin over Helgen, once he had noticed the player) got neither: not the
+         * dragon's fight, and not its flight either but the one on foot further down, which left it hanging in the air in
+         * the last pose of its take-off, turning on the spot, for as long as the fight lasted. */
+        const int flown = a->q_dir == 1 && a->q_fly != 0 && !a->combat_dead;
+        if (flown && !(a->q_fights && a->combat_reach > 0.f)) {
+            if (a->dstate != DS_NONE) { d_stop(a); d_state(a, DS_NONE); a->fly_init = 0; }
+            if (a->combat) a->combat = 0; /* no stagger in the air */
+            fly_to_goal(a, S, dt);
+            return;
+        }
+        if (flown) a->perched = 0;
+        if ((a->combat_reach > 0.f || a->combat_dead || a->q_dir != 1 || a->dstate) && dragon_behave(a, S, player, col, dt)) {
+            for (int k = 0; k < 2; k++) a->lean[k] = approach(a->lean[k], 0.f, dt * 3.f);
+            return;
+        }
     }
     sneak_step(a, &G.sets[a->set], dt);
     if (!a->combat_dead && bleed_behave(a, &G.sets[a->set], dt)) return; /* issue #4: down in bleedout */
@@ -5604,7 +5666,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                                                   fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {
                 f32 dx = qst.pos[0] - a->pos[0], dy = qst.pos[1] - a->pos[1];
                 a->q_place = qst.place;
-                if (!placed && (a->q_dir == 3 || (a->q_moved && dx * dx + dy * dy < 512.f * 512.f))) { /* a quest package or tether walks it */
+                if (!placed && (a->q_dir == 3 || (a->q_dir == 1 && a->q_fly) || /* (a dragon flies there itself, or fights: issue #18) */ 
+                                (a->q_moved && dx * dx + dy * dy < 512.f * 512.f))) { /* a quest package or tether walks it */
                     memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
                     continue;
                 }
@@ -5796,6 +5859,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             if (loading) a->visible = 0;
         }
         if (a->rag_placed && a->rag < RAG_LANDED && a->rag_wait < 6.f) a->visible = 0, a->rag_wait += dt;
+        if (G.sets[a->set].set_flags & OSK_ASET_DRAGON) dragon_trace(a, player, dt);
         sun_probe(a, v, col, i, dt);
         foot_probe(a, col, dt);
         quadruped_pitch_update(a, col, dt);
@@ -8450,6 +8514,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_perch = d->perch;
     a->q_fly = d->fly;
     a->q_fly_t = d->fly_t;
+    a->q_fights = d->fights;
     a->q_act = d->act;
     a->q_act_n = d->act_n;
     a->q_act_fire = d->act_fire;

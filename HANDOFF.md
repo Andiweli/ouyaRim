@@ -1000,3 +1000,23 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       - The other set pieces converted by the same rule were not looked at one by one.
       - A bot run with Hadvar stood still after stage 490 (90,000 frames); cause unknown.
       - `app_chargen_body` drops all of the player's head parts but the face under a helmet, eyes too.
+  - Issue #18, Alduin at Helgen (branch fix/issue18-alduin, 2026-12-20; HOST + HARDWARE). Contracts: INTERFACES.md
+    "Dragons a quest flies".
+    - Cause: once he "engaged" the player, a dragon on a quest's path went into the on-foot combat code (since db45fbd4): he hung in
+      his last pose, turned on the spot, jumped. Also: unloaded beyond 8500 units, orbit radii ignored, hovers that never ended.
+    - HARDWARE engine_20261220_0952 (issue18_alduin2, Hadvar): the whole attack, 207 s, 45 pictures, `dragon_trace.py`: no glitches.
+    - HARDWARE engine_20261220_1019 (issue18_ralof, 9ed40bd0): 219 s, 48 pictures, no glitches; fire on both fly-pasts (square, keep).
+    - HARDWARE engine_20261220_1037 (issue18_final, 149062ae, Hadvar): the attack up to the keep's door, 183 s, 39 pictures, no
+      glitches. Fire at the keep; not over the square: he fires about 10 s after stage 22, and the player was in the tower (stage
+      25, which sends him to its wall) after 7 s. The story decides that, not the engine.
+    - HOST: no glitches for both, and for a player who stands still (456 s). Before the fix: 8.
+    - Mirmulnir (MQ104) no longer stays out of the fight on the host; not run on the Vita.
+    - Fly-pasts (000D67AF, 0010158D, 000D569F) breathe fire: `next_leaf` used to skip Simultaneous{Shout, Patrol}. 000D569F (scene
+      000D67A8, the tower) did not come up in any run.
+    - The same in other packages (of 5961 scanned): Simultaneous{Guard, ...} used to stand guard for good (road encounters, patrols,
+      Paarthurnax in MQ206), {Shout, Orbit} shouted and orbited one after the other (MQ206, MQ306). Unit test only: not seen in play.
+    - Quest census, 310 quests, 4 runs before and after that change: no stage lost to it. MQ103 stage 100 and DA08 stage 10 now happen by
+      themselves in MQResurrectDragon. In MS01GuardAmbushQuest the Markarth guard 00036064 now reaches his post outside the gate (he
+      stayed in the barracks), so the test player no longer enters the city there and MS01IntroWorldScene starts in the other logs only.
+    - Open: a dragon's Travel to the ground without a shout circles instead of landing. test_actor_data crashes now and then
+      (2026-12-17, -19, -20; three different places, so memory is overwritten somewhere); four ASan runs found nothing.

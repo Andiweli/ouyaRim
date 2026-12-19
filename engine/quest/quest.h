@@ -780,8 +780,10 @@ enum {
     OSK_QAI_DIR_USE = 4     /* at goal: use furniture / idle marker `target` */
 };
 enum { OSK_QAI_FLY_NONE = 0, OSK_QAI_FLY_FREE, OSK_QAI_FLY_LANDS, OSK_QAI_FLY_SITS, OSK_QAI_FLY_LEAVES };
-enum { OSK_QAI_PERCH_NONE = 0, OSK_QAI_PERCH_TOP, OSK_QAI_PERCH_HOLE, OSK_QAI_PERCH_ROCK, OSK_QAI_PERCH_WORDWALL };
-/* a tower's top; the hole in its side; a wall or rock (DragonPerchRockL02); a word wall (DragonPerchWordwall) */
+enum { OSK_QAI_PERCH_NONE = 0, OSK_QAI_PERCH_TOP, OSK_QAI_PERCH_HOLE, OSK_QAI_PERCH_ROCK, OSK_QAI_PERCH_WORDWALL,
+       OSK_QAI_PERCH_GROUND };
+/* a tower's top; the hole in its side; a wall or rock (DragonPerchRockL02); a word wall (DragonPerchWordwall); issue #18:
+ * a marker on the ground where it comes down to shout (the rubble at Helgen) */
 enum { OSK_QAI_ACT_NONE = 0, OSK_QAI_ACT_SHOUT, OSK_QAI_ACT_BITE };
 typedef struct OskQuestAiDirective {
     u32 ref, package, target;
@@ -791,6 +793,7 @@ typedef struct OskQuestAiDirective {
     f32 radius;
     u32 unarmed, drawn;           /* the package keeps his weapons off / in hand */
     u32 ignores;                  /* the package has him take no notice of fights */
+    u32 fights;                   /* issue #18: a dragon in the air that leaves its flight to fight (dragon_behave) */
     u32 sneaks;                   /* he goes crouched: the package says so ("Always Sneak"), or a script (Actor.StartSneaking) */
     u32 fires_at;                 /* whom a weapon is used on (0 nobody) */
     u32 tied;                     /* a prisoner: hands bound */

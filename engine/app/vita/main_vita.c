@@ -1103,6 +1103,7 @@ int main(void) {
         else osk_log_set_async(1);
     }
     OSK_LOGI("OpenSK Vita starting");
+    if (file_present("ux0:data/opensk/dragon_trace.txt")) setenv("OSK_DRAGON_TRACE", "1", 1); /* for scripts/dragon_trace.py */
     osk_usb_link_start();
     { /* clocks + device state logged so HARDWARE runs taken at different times are comparable */
         OskResult cr = osk_platform_set_clocks(444, 222, 222);
@@ -1335,7 +1336,22 @@ int main(void) {
         AUTO.intro_s = secs >= 10.f ? secs : 600.f;
         OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s", (double)AUTO.intro_s);
         osk_app_new_game(1);
-        osk_app_set_bot(file_present("ux0:data/opensk/bot.txt")); /* the test player follows the quest */
+        if ((t = fopen("ux0:data/opensk/bot.txt", "r"))) { /* "1", or "2" with Ralof; then where he waits: "2 x y range seconds" */
+            char say[96] = "";
+            if (fgets(say, sizeof say, t)) {
+                if (say[0] == '2') setenv("OSK_BOT", "2", 1);
+                if (strchr(say, ' ')) setenv("OSK_BOT_HOLD", strchr(say, ' ') + 1, 1);
+            }
+            fclose(t);
+            osk_app_set_bot(1); /* the test player follows the quest */
+        }
+        if ((t = fopen("ux0:data/opensk/watch.txt", "r"))) { /* "32DB7 5": a picture of that actor every 5 seconds */
+            unsigned ref = 0;
+            float every = 5.f;
+            if (fscanf(t, "%x %f", &ref, &every) >= 1) osk_app_watch(ref, every);
+            fclose(t);
+            OSK_LOGI("watch.txt: %08x every %.1f s", ref, (double)every);
+        }
         S.played = 1;
     }
     int menu_tour = 0, menu_tour_step = -1;
@@ -1849,7 +1865,7 @@ int main(void) {
                 OSK_LOGI("route screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
             }
         }
-        if (route != OSK_ROUTE_RUNNING && !gm && shot_frame_due(frame)) { /* verification captures (front buffer) */
+        if (route != OSK_ROUTE_RUNNING && !gm && (shot_frame_due(frame) || osk_app_watch_due())) { /* verification captures (front buffer) */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
