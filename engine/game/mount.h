@@ -21,6 +21,9 @@ extern "C" {
 #define OSK_HORSE_SPEED_GALLOP    440.0f
 #define OSK_HORSE_SPEED_SPRINT    610.0f
 #define OSK_HORSE_SPEED_BACK      95.0f
+#define OSK_HORSE_SPEED_SWIM      180.0f
+#define OSK_HORSE_SWIM_DEPTH      75.0f  /* water depth above feet where horse transitions to swimming */
+#define OSK_HORSE_TRAMPLE_SPEED   380.0f /* minimum gallop/sprint speed to trample small targets */
 #define OSK_HORSE_TURN_RATE       2.2f   /* rad/s */
 #define OSK_HORSE_JUMP_VEL        430.0f /* units/s upward impulse */
 #define OSK_HORSE_GRAVITY         980.0f /* units/s^2 */
@@ -78,7 +81,7 @@ typedef struct OskMountState {
     u8 gait;             /* OskHorseGait */
     u8 combat_mode;      /* OskMountCombatMode */
     u8 jumped;           /* 1 = jumped during last update */
-    u8 pad0;
+    u8 swimming;         /* 1 = horse is swimming in deep water (no jump/sprint/dismount) */
 
     u32 horse_ref;       /* currently mounted horse RefID */
     f32 pos[3];          /* horse feet position */
@@ -142,6 +145,33 @@ void osk_mount_combat_swing_done(OskMountState *m);
 f32 osk_mount_melee_damage_mult(const OskMountState *m);
 /* Skyrim LE: spellcasting is disabled while riding a horse. */
 static inline int osk_mount_can_cast_magic(const OskMountState *m) { return !m || !m->active; }
+/* Skyrim LE dismount rule: cannot dismount while swimming or mid-air falling. */
+int osk_mount_can_dismount(const OskMountState *m);
+/* Safe dismount checking collision on left/right sides; returns 0 if dismount is disallowed (swimming/mid-air). */
+int osk_mount_exit_safe(OskMountState *m, const OskCollisionWorld *world, f32 out_dismount_pos[3]);
+/* Horse trampling check at gallop/sprint speed (>= OSK_HORSE_TRAMPLE_SPEED). Returns 1 on trample hit. */
+int osk_mount_trample_check(const OskMountState *m, const f32 victim_pos[3], f32 victim_radius,
+                            f32 *out_damage, f32 *out_knockback);
+
+/* Unmounted horse flee / combat AI (wild/normal horses flee threats; Shadowmere/brave mounts fight). */
+typedef enum OskHorseAiMode {
+    OSK_HORSE_AI_IDLE = 0,
+    OSK_HORSE_AI_FLEE = 1,
+    OSK_HORSE_AI_FIGHT = 2,
+    OSK_HORSE_AI_RETURN = 3
+} OskHorseAiMode;
+
+typedef struct OskHorseAiState {
+    u8 mode;        /* OskHorseAiMode */
+    u8 brave;       /* 1 = combat mount (Shadowmere/Frost): kicks enemies instead of fleeing */
+    u8 pad[2];
+    f32 pos[3];
+    f32 home_pos[3];
+    f32 heading;
+    f32 timer;
+} OskHorseAiState;
+
+void osk_mount_horse_ai_update(OskHorseAiState *h, const f32 threat_pos[3], int under_attack, f32 dt);
 
 /* Optional OSKV save chunk 'MNTS' for owned-horse persistence */
 #define OSK_SAVE_CHUNK_MOUNT OSK_FOURCC('M', 'N', 'T', 'S')
@@ -219,8 +249,9 @@ typedef enum OskGrabMode {
 typedef struct OskGrabState {
     u8 active;
     u8 mode;            /* OskGrabMode */
-    u8 pad[2];
-    u32 ref_id;         /* grabbed world object RefID */
+    u8 is_ragdoll;      /* 1 = dragging a ragdoll limb */
+    s8 ragdoll_body_idx;/* dragged ragdoll body index (-1 if rigid body) */
+    u32 ref_id;         /* grabbed world object RefID (or actor RefID for ragdoll) */
     f32 mass;
     f32 hold_dist;
     f32 break_dist;
@@ -228,6 +259,8 @@ typedef struct OskGrabState {
     f32 spring_omega;   /* critically damped natural frequency (rad/s) */
     f32 obj_pos[3];
     f32 obj_vel[3];
+    f32 obj_ang_vel[3]; /* off-center torque angular velocity (rad/s) */
+    f32 grab_offset[3]; /* off-center grab lever arm from body COM */
     f32 target_pos[3];
     f32 last_fwd[3];
     u32 rev;
@@ -236,6 +269,10 @@ typedef struct OskGrabState {
 void osk_grab_init(OskGrabState *g);
 /* Hold-Activate short-range grab. Returns 1 on success, 0 if invalid or heavier than OSK_GRAB_HAND_MAX_MASS. */
 int osk_grab_start(OskGrabState *g, u32 ref_id, const f32 pos[3], f32 mass);
+/* Off-center grab at `grab_point` on a body whose center of mass is `body_com` (produces realistic swing torque!). */
+int osk_grab_start_at(OskGrabState *g, u32 ref_id, const f32 body_com[3], const f32 grab_point[3], f32 mass);
+/* Ragdoll-limb drag grab on actor `actor_ref`, ragdoll body `body_idx` at `limb_pos`. */
+int osk_grab_start_ragdoll(OskGrabState *g, u32 actor_ref, int body_idx, const f32 limb_pos[3], f32 mass);
 /* Long-range Telekinesis grab (`hold_dist <= 0` uses OSK_GRAB_TK_HOLD_DIST). Returns 1 on success. */
 int osk_grab_start_telekinesis(OskGrabState *g, u32 ref_id, const f32 pos[3], f32 mass, f32 hold_dist);
 /* Optional: sync current physics body position & velocity before calling osk_grab_update(). */
@@ -244,10 +281,63 @@ void osk_grab_sync_body(OskGrabState *g, const f32 pos[3], const f32 vel[3]);
  * Writes desired object velocity to `out_vel` (optional) and advances internal obj_pos/obj_vel.
  * Returns 1 while held, 0 if inactive or auto-released by exceeding break_dist. */
 int osk_grab_update(OskGrabState *g, const f32 eye[3], const f32 fwd[3], f32 dt, f32 out_vel[3]);
+/* Extended grab update that also outputs off-center torque angular velocity `out_ang_vel` (rad/s). */
+int osk_grab_update_ex(OskGrabState *g, const f32 eye[3], const f32 fwd[3], f32 dt, f32 out_vel[3], f32 out_ang_vel[3]);
 /* Releases the grabbed object. If `throw_speed > 0`, launches along the last look direction (`last_fwd`) at
  * `throw_speed` (Telekinesis throw); if `throw_speed <= 0`, drops gently with current damped velocity.
  * Writes release velocity to `out_vel` (optional). Returns released RefID (0 if nothing was held). */
 u32 osk_grab_release(OskGrabState *g, f32 throw_speed, f32 out_vel[3]);
+
+/* ============================================================================
+ * 4. DRAGON RIDING (BEND WILL FLIGHT / ORBIT / TARGET / LAND / FAST-TRAVEL)
+ *    Grounded in exe_defaults.json:
+ *      fDragonLandingForPlayerSearchDist = 3000.0
+ *      fDragonLandingForPlayerNavMeshSize = 250.0
+ *      fFlyingMountLandingRequestTimer = 3.0
+ * ============================================================================ */
+#define OSK_DRIDE_LAND_SEARCH_DIST 3000.0f
+#define OSK_DRIDE_LAND_NAVMESH_MIN 250.0f
+#define OSK_DRIDE_LAND_REQ_TIMER   3.0f
+#define OSK_DRIDE_ORBIT_RADIUS     1400.0f
+#define OSK_DRIDE_ORBIT_ALT        900.0f
+
+typedef enum OskDragonRidePhase {
+    OSK_DRIDE_NONE = 0,
+    OSK_DRIDE_MOUNTING = 1,
+    OSK_DRIDE_TAKEOFF = 2,
+    OSK_DRIDE_ORBIT = 3,
+    OSK_DRIDE_ATTACK_TARGET = 4,
+    OSK_DRIDE_LANDING = 5,
+    OSK_DRIDE_FAST_TRAVEL = 6
+} OskDragonRidePhase;
+
+typedef struct OskDragonRideState {
+    u8 active;
+    u8 phase;            /* OskDragonRidePhase */
+    u8 attack_ordered;
+    u8 land_requested;
+    u32 dragon_ref;
+    u32 target_ref;
+    f32 pos[3];
+    f32 orbit_center[3];
+    f32 target_pos[3];
+    f32 land_pos[3];
+    f32 heading;
+    f32 orbit_angle;
+    f32 phase_t;
+    f32 land_req_timer;  /* counts down from fFlyingMountLandingRequestTimer (3.0 s) */
+    u32 rev;
+} OskDragonRideState;
+
+void osk_dragon_ride_init(OskDragonRideState *d);
+int osk_dragon_ride_mount(OskDragonRideState *d, u32 dragon_ref, const f32 pos[3], f32 heading);
+void osk_dragon_ride_lock_target(OskDragonRideState *d, u32 target_ref, const f32 target_pos[3]);
+int osk_dragon_ride_command_attack(OskDragonRideState *d);
+/* Requests landing at `land_pos` with walkable navmesh area `nav_area` (requires nav_area >= 250 and dist <= 3000). */
+int osk_dragon_ride_request_land(OskDragonRideState *d, const f32 land_pos[3], f32 nav_area);
+int osk_dragon_ride_fast_travel(OskDragonRideState *d, const f32 dest_pos[3], f32 dest_heading);
+void osk_dragon_ride_update(OskDragonRideState *d, f32 dt, f32 out_rider_pos[3]);
+int osk_dragon_ride_dismount(OskDragonRideState *d, f32 out_pos[3]);
 
 #ifdef __cplusplus
 }

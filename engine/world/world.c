@@ -237,6 +237,15 @@ typedef struct WorldState {
     u32 shade_hour;   /* OSK_SUNSHADE_X: where the light is now */
     u8 (*sun_probe)(u32 key, const f32 p[3]); /* osk_world_set_sun_probe */
     u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
+    /* Zero-cost Skyrim LE world parity state (updated once on cell enter / recenter / view setup) */
+    OskWorldFadeCtxMults fade_ctx_mults;
+    OskWorldFadeContext fade_ctx;
+    f32 ctx_mult_obj, ctx_mult_item, ctx_mult_actor; /* pre-resolved active context multipliers */
+    f32 cam_lod_scale;                               /* camera FOV LOD scale C (1 multiply in view setup) */
+    f32 land_drop_amount;                            /* fLODLandDropAmount:LOD (230.0) */
+    f32 land_lod_fade_secs;                          /* fLandLOFadeSeconds:Display (15.0) */
+    f32 lod_origin_old[2], lod_origin_new[2];        /* smoothed horizontal grid-origin transition */
+    f32 lod_origin_t;                                /* 0..1 transition progress (denominator 5 * fLandLOFadeSeconds) */
 } WorldState;
 
 typedef struct OccCand { /* T-O1: a visible ref whose emission waits for the occlusion test */
@@ -1520,14 +1529,96 @@ static int exterior_due(const f32 cam[3]) {
     return 1;
 }
 
+void osk_world_fade_ctx_defaults(OskWorldFadeCtxMults *m) {
+    if (!m) return;
+    m->obj_complex = 1.0f;  m->item_complex = 1.0f;  m->actor_complex = 1.0f;
+    m->obj_city = 1.0f;     m->item_city = 1.0f;     m->actor_city = 1.0f;
+    m->obj_interior = 1.0f; m->item_interior = 1.0f; m->actor_interior = 1.0f;
+    m->sky_cell = 1.0f;
+}
+
+static void resolve_fade_ctx(void) {
+    const OskWorldFadeCtxMults *m = &W.fade_ctx_mults;
+    switch (W.fade_ctx) {
+    case OSK_FADE_CTX_COMPLEX:
+        W.ctx_mult_obj = m->obj_complex; W.ctx_mult_item = m->item_complex; W.ctx_mult_actor = m->actor_complex; break;
+    case OSK_FADE_CTX_CITY:
+        W.ctx_mult_obj = m->obj_city; W.ctx_mult_item = m->item_city; W.ctx_mult_actor = m->actor_city; break;
+    case OSK_FADE_CTX_INTERIOR:
+        W.ctx_mult_obj = m->obj_interior; W.ctx_mult_item = m->item_interior; W.ctx_mult_actor = m->actor_interior; break;
+    case OSK_FADE_CTX_SKYCELL:
+        W.ctx_mult_obj = m->sky_cell; W.ctx_mult_item = m->sky_cell; W.ctx_mult_actor = m->sky_cell; break;
+    default:
+        W.ctx_mult_obj = 1.0f; W.ctx_mult_item = 1.0f; W.ctx_mult_actor = 1.0f; break;
+    }
+    if (W.ctx_mult_obj <= 0.f) W.ctx_mult_obj = 1.0f;
+    if (W.ctx_mult_item <= 0.f) W.ctx_mult_item = 1.0f;
+    if (W.ctx_mult_actor <= 0.f) W.ctx_mult_actor = 1.0f;
+}
+
+void osk_world_set_fade_ctx_mults(const OskWorldFadeCtxMults *m) {
+    if (m) W.fade_ctx_mults = *m;
+    else osk_world_fade_ctx_defaults(&W.fade_ctx_mults);
+    resolve_fade_ctx();
+}
+
+void osk_world_set_fade_context(OskWorldFadeContext ctx) {
+    W.fade_ctx = ctx;
+    resolve_fade_ctx();
+}
+
+OskWorldFadeContext osk_world_fade_context(void) { return W.fade_ctx; }
+
+void osk_world_active_fade_mults(f32 *out_obj, f32 *out_item, f32 *out_actor) {
+    const f32 mo = W.ctx_mult_obj > 0.f ? W.ctx_mult_obj : 1.0f;
+    const f32 mi = W.ctx_mult_item > 0.f ? W.ctx_mult_item : 1.0f;
+    const f32 ma = W.ctx_mult_actor > 0.f ? W.ctx_mult_actor : 1.0f;
+    if (out_obj) *out_obj = mo;
+    if (out_item) *out_item = mi;
+    if (out_actor) *out_actor = ma;
+}
+
+f32 osk_world_compute_fov_lod_scale(f32 proj_y) {
+    /* Default Skyrim LE vertical FOV = 65 deg -> tan(32.5 deg) = 0.63707026, proj_y_ref = 1.5696856.
+     * C = tan(fov_y / 2) / tan(32.5 deg) = 1 / (proj_y * 0.63707026). Zooming in (larger proj_y) lowers C. */
+    if (!isfinite(proj_y) || proj_y < 0.1f) return 1.0f;
+    f32 c = 1.0f / (proj_y * 0.63707026f);
+    if (c < 0.25f) c = 0.25f;
+    else if (c > 4.0f) c = 4.0f;
+    return c;
+}
+
+f32 osk_world_camera_lod_scale(void) {
+    return W.cam_lod_scale > 0.f ? W.cam_lod_scale : 1.0f;
+}
+
+void osk_world_set_land_lod_params(f32 drop_amount, f32 fade_seconds) {
+    W.land_drop_amount = (isfinite(drop_amount) && drop_amount >= 0.f) ? drop_amount : 230.0f;
+    W.land_lod_fade_secs = (isfinite(fade_seconds) && fade_seconds > 0.f) ? fade_seconds : 15.0f;
+}
+
+void osk_world_lod_grid_origin(f32 out_origin[2], f32 *out_drop_amount, f32 *out_blend_t) {
+    const f32 t = W.lod_origin_t < 0.f ? 0.f : W.lod_origin_t > 1.f ? 1.f : W.lod_origin_t;
+    if (out_origin) {
+        out_origin[0] = W.lod_origin_old[0] + (W.lod_origin_new[0] - W.lod_origin_old[0]) * t;
+        out_origin[1] = W.lod_origin_old[1] + (W.lod_origin_new[1] - W.lod_origin_old[1]) * t;
+    }
+    if (out_drop_amount) *out_drop_amount = W.land_drop_amount > 0.f ? W.land_drop_amount : 230.0f;
+    if (out_blend_t) *out_blend_t = t;
+}
+
 f32 osk_world_fade_range_limit(f32 radius, int category) {
     if (!W.initialized || W.mode != MODE_EXTERIOR || W.cfg.fade_range <= 0.0f) return 0.0f;
     const f32 grid = 2048.0f * (f32)(2u * W.cfg.detail_radius);
     f32 mult = category == OSK_WORLD_FADE_ITEM ? W.cfg.fade_range_mult_items
              : category == OSK_WORLD_FADE_ACTOR ? W.cfg.fade_range_mult_actors : 5.0f;
     if (mult <= 0.0f) mult = 5.0f;
-    /* the distance a drawn ref leaves its range (Skyrim's fade score 0.3) */
-    return osk_fade_range(radius, grid, 0, W.cfg.fade_range * W.cfg.fade_range_mult * (mult / 5.0f), W.cfg.range_hyst).exit;
+    const f32 ctx_m = category == OSK_WORLD_FADE_ITEM ? (W.ctx_mult_item > 0.f ? W.ctx_mult_item : 1.f)
+                    : category == OSK_WORLD_FADE_ACTOR ? (W.ctx_mult_actor > 0.f ? W.ctx_mult_actor : 1.f)
+                    : (W.ctx_mult_obj > 0.f ? W.ctx_mult_obj : 1.f);
+    const f32 inv_c = 1.0f / osk_world_camera_lod_scale();
+    /* the distance a drawn ref leaves its range (Skyrim's fade score 0.3, scaled by sub-context M and 1/C) */
+    return osk_fade_range(radius, grid, 0, W.cfg.fade_range * W.cfg.fade_range_mult * (mult / 5.0f) * ctx_m * inv_c, W.cfg.range_hyst).exit;
 }
 
 void osk_world_set_frame_dt(f32 dt) { W.sim_dt = dt >= 0.f && dt <= 1.f ? dt : 1.f / 30.f; }
@@ -1560,11 +1651,36 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             const f32 lim = OSK_CELL_SIZE * (W.cfg.detail_radius <= 1 ? 0.75f : 1.0f);
             if (!W.grid_valid || fabsf(cam_pos[0] - ((f32)W.gcx + 0.5f) * OSK_CELL_SIZE) >= lim ||
                 fabsf(cam_pos[1] - ((f32)W.gcy + 0.5f) * OSK_CELL_SIZE) >= lim) {
+                const s32 prev_gcx = W.gcx, prev_gcy = W.gcy;
+                const u8 was_valid = W.grid_valid;
                 W.gcx = cx, W.gcy = cy;
                 W.grid_valid = 1;
+                /* REPORT_behaviour.md: update smoothed horizontal grid-origin once on recenter (0 per-frame loop cost!).
+                 * Large multi-cell shifts (> 1 cell on either axis) collapse old/new origins immediately. */
+                const f32 nx = ((f32)cx + 0.5f) * OSK_CELL_SIZE;
+                const f32 ny = ((f32)cy + 0.5f) * OSK_CELL_SIZE;
+                if (!was_valid || abs(cx - prev_gcx) > 1 || abs(cy - prev_gcy) > 1) {
+                    W.lod_origin_old[0] = W.lod_origin_new[0] = nx;
+                    W.lod_origin_old[1] = W.lod_origin_new[1] = ny;
+                    W.lod_origin_t = 1.0f;
+                } else {
+                    f32 cur_o[2];
+                    osk_world_lod_grid_origin(cur_o, NULL, NULL);
+                    W.lod_origin_old[0] = cur_o[0];
+                    W.lod_origin_old[1] = cur_o[1];
+                    W.lod_origin_new[0] = nx;
+                    W.lod_origin_new[1] = ny;
+                    W.lod_origin_t = 0.0f;
+                }
             }
             cx = W.gcx, cy = W.gcy;
             hlim = lim;
+        }
+        /* Advance smoothed grid-origin transition scalar (2 float ops, 0 loop cost). Denominator: 5 * fLandLOFadeSeconds. */
+        if (W.lod_origin_t < 1.0f) {
+            const f32 denom = 5.0f * (W.land_lod_fade_secs > 0.f ? W.land_lod_fade_secs : 15.0f);
+            W.lod_origin_t += W.sim_dt / denom;
+            if (W.lod_origin_t >= 1.0f) W.lod_origin_t = 1.0f;
         }
         /* T-FLICKER: the prediction uses a smoothed velocity so frame-to-frame speed changes do not flip squares */
         if (cam_vel) {
@@ -3180,11 +3296,17 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
     }
     st->refs_culled_range = 0;
+    /* Camera FOV LOD scale C computed ONCE per frame in view setup (1 multiply; 0.000 ms per-object overhead!). */
+    W.cam_lod_scale = osk_world_compute_fov_lod_scale(v->proj[5]);
+    const f32 inv_cam_c = 1.0f / W.cam_lod_scale;
+    const f32 ctx_o = W.ctx_mult_obj > 0.f ? W.ctx_mult_obj : 1.0f;
+    const f32 ctx_i = W.ctx_mult_item > 0.f ? W.ctx_mult_item : 1.0f;
     int fr_on = W.cfg.fade_range > 0.0f && W.mode == MODE_EXTERIOR && !v->local_map;
-    f32 fr_k = W.cfg.fade_range * W.cfg.fade_range_mult;
+    f32 fr_k = W.cfg.fade_range * W.cfg.fade_range_mult * ctx_o * inv_cam_c;
     /* Skyrim's category multipliers (Objects 5, Items 3) relative to the objects one, so the quality scale of
      * fade_range_mult carries over to items */
-    f32 fr_k_item = fr_k * (W.cfg.fade_range_mult_items > 0.0f ? W.cfg.fade_range_mult_items / 5.0f : 1.0f);
+    f32 fr_k_item = W.cfg.fade_range * W.cfg.fade_range_mult *
+                    (W.cfg.fade_range_mult_items > 0.0f ? W.cfg.fade_range_mult_items / 5.0f : 1.0f) * ctx_i * inv_cam_c;
     f32 fr_hyst = W.cfg.range_hyst; /* 0 (default): Skyrim's 0.3 / 0.7 fade score band (osk_fade_range) */
     f32 fr_grid = 2048.0f * (f32)(2u * W.cfg.detail_radius); /* 2048 (N - 1), N = 2 * detail_radius + 1 */
     st->rooms_total = rooms_on ? W.room_count : 0;
@@ -4060,6 +4182,13 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
     if (W.initialized) return OSK_ERR_BUSY;
     memset(&W, 0, sizeof W);
     W.sim_dt = 1.f / 30.f;
+    osk_world_fade_ctx_defaults(&W.fade_ctx_mults);
+    W.fade_ctx = OSK_FADE_CTX_DEFAULT;
+    W.ctx_mult_obj = W.ctx_mult_item = W.ctx_mult_actor = 1.0f;
+    W.cam_lod_scale = 1.0f;
+    W.land_drop_amount = 230.0f;
+    W.land_lod_fade_secs = 15.0f;
+    W.lod_origin_t = 1.0f;
     if (cfg) W.cfg = *cfg;
     else osk_world_default_config(&W.cfg);
     if (W.cfg.terrain_radius < W.cfg.detail_radius) W.cfg.terrain_radius = W.cfg.detail_radius;

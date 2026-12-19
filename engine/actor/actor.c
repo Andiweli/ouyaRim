@@ -189,12 +189,18 @@ typedef struct AnimSet {
     s16 mouth_bone;             /* dragon mouth origin ("NPC Head MagicNode [Hmag]", fallback "NPC Head"), -1 none */
     u8 mouth_is_head;           /* 1 = mouth_bone fell back to "NPC Head" (needs snout offset) */
     u8 arm_bone[MAX_BONES];     /* from the collar bones down */
-    u8 look_sub[MAX_BONES];     /* A1: 1 = in the neck subtree (not head), 2 = in the head subtree */
+    u8 look_sub[MAX_BONES];     /* A1+LookIK: 1 = spine2 (not neck), 2 = neck (not head), 3 = head subtree */
     /* FootIK (humanoid skeletons): thigh / calf / foot per side (0 left, 1 right), and per bone which leg subtrees it
      * is in (IK_SUB_* bits << 3 * side); ik_ok = all six found */
     s16 ik_thigh[2], ik_calf[2], ik_foot[2];
     u8 ik_sub[MAX_BONES];
     u8 ik_ok;
+    /* Quadruped 4-leg FootIK (FL, FR, RL, RR: upper/lower/foot) & lightweight HandIK (0 left, 1 right: upper/fore/hand) */
+    s16 qik_leg[4][3];
+    u8 qik_ok;
+    s16 hik_arm[2][3];
+    u8 hik_ok[2];
+    u8 pad_ik2;
     s16 rag_bone[RAG_HIST];     /* the bone of each ragdoll body (osk/ragdoll.h order), -1 none */
     u8 rag_n, rag_res;          /* how many; 1 = looked up */
 } AnimSet;
@@ -385,8 +391,26 @@ typedef struct Actor {
     /* dragon additions: crash landing once, perch in use */
     u8 d_crashed, d_perch, d_wing_n, pad_dr;
     f32 d_skid_t;
-    /* lip sync: jaw opening from .lip phoneme weights, and how long it still wins over the voice level */
+    /* lip sync: 16-phoneme viseme + TRDT emotion + procedural blink + speech head-gesture driver */
     f32 lip_jaw, lip_t;
+    f32 lip_target[OSK_LIP_PHONEMES];
+    OskFacialPose facial;
+    u8 emo_kind;
+    f32 emo_strength, emo_t, blink_t, gesture_phase;
+    /* Extended combat AI state (disarm, target cues, torch, summon/cloak, power attack) */
+    u8 target_staggered, target_blocking, target_in_water;
+    u8 disarmed, has_dropped_weapon, has_torch, torch_lit, is_dark_area;
+    u8 has_summon, has_cloak, yielding, power_attack_kind;
+    u32 dropped_weapon_form, backup_weapon;
+    f32 dropped_pos[3];
+    /* Quadruped 4-leg FootIK offsets & lightweight HandIK targets */
+    f32 qik_dz[4];
+    u8 hand_ik_on[2], knocked_down, pad_hik;
+    f32 hand_ik_pos[2][3], hand_ik_w[2];
+    /* Powered ragdoll: hit flinch (bEnableHavokHit) & living knockdown + get-up blend (hkbGetUpModifier) */
+    OskRagFlinch flinch;
+    OskRagGetUp getup;
+    f32 kd_delay;
 } Actor;
 
 enum { RAG_NONE = 0, RAG_FALLS, RAG_LANDED, RAG_LIES }; /* the dead: limp, just come to rest, at rest (the bones stay) */
@@ -412,6 +436,8 @@ static struct {
     OskSchedTables sched;
     OskSimActor *sims;             /* one per 'ASCH' row, same order (sorted by ACHR id) */
     u32 sim_count, sim_cursor;
+    OskSchedBatchState sched_batch;
+    f32 last_player_pos[3];
     OskSchedLoc loc;               /* current location */
     int loc_forced, time_forced;
     int sun_probe_on;              /* T-CHARS3: actor sun visibility rays (default on) */
@@ -1002,25 +1028,65 @@ static void ik_norm(f32 v[3]) {
 static void ik_bones(AnimSet *S) {
     static const char *const names[2][3] = {{"NPC L Thigh [LThg]", "NPC L Calf [LClf]", "NPC L Foot [Lft ]"},
                                             {"NPC R Thigh [RThg]", "NPC R Calf [RClf]", "NPC R Foot [Rft ]"}};
+    static const char *const arm_names[2][3] = {
+        {"NPC L UpperArm [LUar]", "NPC L Forearm [LLar]", "NPC L Hand [LHnd]"},
+        {"NPC R UpperArm [RUar]", "NPC R Forearm [RLar]", "NPC R Hand [RHnd]"}};
+    /* Quadruped leg bone names (Horse / Canine / Deer / Cow / Bear / Goat skeletons) */
+    static const char *const quad_horse[4][3] = {
+        {"Horse L Forearm", "Horse L Hand", "Horse L Finger1"},
+        {"Horse R Forearm", "Horse R Hand", "Horse R Finger1"},
+        {"Horse L Thigh",   "Horse L Calf", "Horse L Foot"},
+        {"Horse R Thigh",   "Horse R Calf", "Horse R Foot"}};
+    static const char *const quad_canine[4][3] = {
+        {"Canine L Forearm", "Canine L Hand", "Canine L Toe0"},
+        {"Canine R Forearm", "Canine R Hand", "Canine R Toe0"},
+        {"Canine L Thigh",   "Canine L Calf", "Canine L Foot"},
+        {"Canine R Thigh",   "Canine R Calf", "Canine R Foot"}};
     S->ik_ok = 0;
+    S->qik_ok = 0;
+    S->hik_ok[0] = S->hik_ok[1] = 0;
     memset(S->ik_sub, 0, sizeof S->ik_sub);
+    /* Lightweight HandIK bone chains */
+    for (int h = 0; h < 2; h++) {
+        for (int j = 0; j < 3; j++) S->hik_arm[h][j] = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(arm_names[h][j]));
+        S->hik_ok[h] = (u8)(S->hik_arm[h][0] >= 0 && S->hik_arm[h][1] >= 0 && S->hik_arm[h][2] >= 0);
+    }
+    /* Humanoid 2-leg FootIK */
+    int biped_ok = 1;
     for (int k = 0; k < 2; k++) {
         S->ik_thigh[k] = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(names[k][0]));
         S->ik_calf[k] = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(names[k][1]));
         S->ik_foot[k] = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(names[k][2]));
-        if (S->ik_thigh[k] < 0 || S->ik_calf[k] < 0 || S->ik_foot[k] < 0) return;
+        if (S->ik_thigh[k] < 0 || S->ik_calf[k] < 0 || S->ik_foot[k] < 0) biped_ok = 0;
     }
-    for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
-        u8 m = 0;
-        for (s32 j = (s32)b, guard = 0; j >= 0 && guard < MAX_BONES; j = S->skel.parent[j], guard++)
-            for (int k = 0; k < 2; k++) {
-                if (j == S->ik_thigh[k]) m |= (u8)(IK_SUB_THIGH << (3 * k));
-                if (j == S->ik_calf[k]) m |= (u8)(IK_SUB_CALF << (3 * k));
-                if (j == S->ik_foot[k]) m |= (u8)(IK_SUB_FOOT << (3 * k));
+    if (biped_ok) {
+        for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
+            u8 m = 0;
+            for (s32 j = (s32)b, guard = 0; j >= 0 && guard < MAX_BONES; j = S->skel.parent[j], guard++)
+                for (int k = 0; k < 2; k++) {
+                    if (j == S->ik_thigh[k]) m |= (u8)(IK_SUB_THIGH << (3 * k));
+                    if (j == S->ik_calf[k]) m |= (u8)(IK_SUB_CALF << (3 * k));
+                    if (j == S->ik_foot[k]) m |= (u8)(IK_SUB_FOOT << (3 * k));
+                }
+            S->ik_sub[b] = m;
+        }
+        S->ik_ok = 1;
+        return;
+    }
+    /* Quadruped 4-leg FootIK (try Horse, then Canine naming conventions) */
+    if (S->quadruped) {
+        const char *const (*tbl[2])[3] = {quad_horse, quad_canine};
+        for (int t = 0; t < 2 && !S->qik_ok; t++) {
+            int ok = 1;
+            for (int l = 0; l < 4; l++) {
+                for (int j = 0; j < 3; j++) {
+                    S->qik_leg[l][j] = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash(tbl[t][l][j]));
+                    if (S->qik_leg[l][j] < 0) ok = 0;
+                }
             }
-        S->ik_sub[b] = m;
+            if (ok) S->qik_ok = 1;
+        }
     }
-    S->ik_ok = 1;
 }
 
 static void look_bones(AnimSet *S) {
@@ -1049,8 +1115,9 @@ static void look_bones(AnimSet *S) {
     for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) {
         u8 sub = 0;
         for (s32 k = (s32)b, guard = 0; k >= 0 && guard < MAX_BONES; k = S->skel.parent[k], guard++) {
-            if (k == S->head_bone) { sub = 2; break; }
-            if (k == S->neck_bone) sub = 1;
+            if (k == S->head_bone) { sub = 3; break; }
+            if (k == S->neck_bone && sub < 2) sub = 2;
+            if (S->chest_bone >= 0 && k == S->chest_bone && sub < 1) sub = 1;
         }
         S->look_sub[b] = sub;
     }
@@ -1682,6 +1749,8 @@ static void reserve_drop(Actor *a);
 static void talk_behave(Actor *a, f32 dt);
 static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f32 base);
 static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], f32 pelvis_dz, const f32 n[2][3]);
+static void quad_foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 qdz[4], f32 pelvis_dz);
+static void hand_ik_apply(const AnimSet *S, OskAnimMat34 *m, const Actor *a);
 static void capsule_from_pose(Actor *a, const AnimSet *S);
 static void armor_map_build(void);
 static int ref_dead(u32 ref);
@@ -2511,27 +2580,37 @@ static void actor_leave(Actor *a, OskSchedLoc loc, const f32 pos[3], f32 heading
     G.stats.sched_transitions++;
 }
 
+static int sim_skip_cb(void *user, u32 ref) {
+    (void)user;
+    return ref_dead(ref) || fol_follows(ref);
+}
+static void sim_respawn_cb(void *user, u32 ref) {
+    (void)user;
+    /* Clear dead state when an off-cell actor's respawn timer finishes. */
+    for (u32 i = 0; i < DEAD_MAX; i++) {
+        if (G.dead_refs[i] == ref && !(G.dead_flags[i] & 1u)) {
+            G.dead_refs[i] = 0u;
+            G.dead_hours[i] = 0.f;
+            G.dead_flags[i] = 0u;
+            break;
+        }
+    }
+}
 static void sim_update(void) {
     if (!G.sim_count) return;
     u64 t0 = osk_time_us();
-    f32 dh = G.hour - G.last_eval_hour;
-    while (dh < -12.f) dh += 24.f;
-    while (dh > 12.f) dh -= 24.f;
-    u32 n = G.cfg.sim_per_frame ? G.cfg.sim_per_frame : 64;
-    int first = G.last_eval_hour < -50.f; /* first evaluation: place everyone, nothing is on screen yet */
-    if (fabsf(dh) > 0.25f || first) { n = G.sim_count; G.last_eval_hour = G.hour; } /* clock jump: everyone at once */
-    else if (G.sim_cursor + n >= G.sim_count) G.last_eval_hour = G.hour;
-    if (n > G.sim_count) n = G.sim_count;
-    for (u32 k = 0; k < n; k++) {
-        OskSimActor *sm = &G.sims[G.sim_cursor];
-        G.sim_cursor = (G.sim_cursor + 1) % G.sim_count;
-        if (!sm->row || sm->slot || ref_dead(sm->ref)) continue; /* A1: the dead stay where they fell */
-        if (fol_follows(sm->ref)) continue; /* a follower goes where the player goes, not where its schedule says */
-        OskSchedLoc before = sm->loc;
-        if (osk_sched_sim_step(&G.sched, sm, G.hour, G.dow, sched_allow(), G.loc, first ? NULL : sim_visible, NULL) &&
-            !osk_sched_loc_eq(before, sm->loc))
-            G.stats.sched_transitions++;
+    /* Initialize batch state on first run (last_minute < 0 triggers initial placement of all actors). */
+    if (G.last_eval_hour < -50.f) {
+        memset(&G.sched_batch, 0, sizeof G.sched_batch);
+        G.sched_batch.last_minute = -1;
+        G.last_eval_hour = G.hour;
     }
+    const u32 slice = G.cfg.sim_per_frame ? (G.cfg.sim_per_frame < 16u ? G.cfg.sim_per_frame : 16u) : 8u;
+    const f32 gh = G.has_game_hours ? G.game_hours : ((f32)G.day * 24.f + G.hour);
+    G.stats.sched_transitions += osk_sched_sim_tick_batch(
+        &G.sched, G.sims, G.sim_count, &G.sched_batch, G.hour, G.dow, gh, sched_allow(), G.loc,
+        G.last_player_pos, G.cfg.spawn_radius, slice, sim_visible, sim_skip_cb, sim_respawn_cb, NULL);
+    G.last_eval_hour = G.hour;
     G.stats.sim_us = (u32)(osk_time_us() - t0);
 }
 
@@ -2539,7 +2618,9 @@ static void sim_update(void) {
 static void anim_event(void *user, const OskAnimEvent *ev, const char *text) {
     Actor *a = (Actor *)user;
     (void)ev;
-    if (G.event_fn) G.event_fn(G.event_user, a->ref_id, text ? text : "", a->pos);
+    const char *ename = text ? text : "";
+    if (G.event_fn) G.event_fn(G.event_user, a->ref_id, ename, a->pos);
+    if (ename[0]) osk_actors_dispatch_anim_event(a->ref_id, ename);
     G.stats.events++;
 }
 
@@ -4448,10 +4529,22 @@ static void anim_job(void *arg) {
                 a->look_base[1] = atan2f(hm[9], sqrtf(hm[1] * hm[1] + hm[5] * hm[5]));
                 a->look_body = atan2f(cm[1], cm[5]);
             }
-            if (a->look_w > 0.01f && S->head_bone >= 0 && fabsf(a->look_cur) + fabsf(a->look_pcur) > 0.01f) /* A1 + T-CHARS3 */
-                look_apply(S, a->model, a->look_cur * a->look_w, a->look_pcur * a->look_w, riding_clip(a) ? a->look_base[0] : 0.f);
+            const f32 g_nod = (a->talking || a->lip_t > 0.f || a->emo_t > 0.f) ? a->facial.head_nod : 0.f;
+            const f32 eff_yaw = a->look_cur * a->look_w;
+            const f32 eff_pitch = a->look_pcur * a->look_w + g_nod;
+            if (S->head_bone >= 0 && (a->look_w > 0.01f || fabsf(g_nod) > 0.005f) &&
+                fabsf(eff_yaw) + fabsf(eff_pitch) > 0.005f) /* Spine+Neck+Head+Eye LookIK */
+                look_apply(S, a->model, eff_yaw, eff_pitch, riding_clip(a) ? a->look_base[0] : 0.f);
             if (S->ik_ok && (fabsf(a->ik_dz[0]) + fabsf(a->ik_dz[1]) + fabsf(a->ik_pelvis_dz) > 0.25f))
                 foot_ik_apply(S, a->model, a->ik_dz, a->ik_pelvis_dz, a->ik_n);
+            else if (S->qik_ok && (fabsf(a->qik_dz[0]) + fabsf(a->qik_dz[1]) + fabsf(a->qik_dz[2]) + fabsf(a->qik_dz[3]) > 0.25f))
+                quad_foot_ik_apply(S, a->model, a->qik_dz, a->ik_pelvis_dz);
+            if ((a->hand_ik_on[0] && a->hand_ik_w[0] > 0.01f) || (a->hand_ik_on[1] && a->hand_ik_w[1] > 0.01f))
+                hand_ik_apply(S, a->model, a);
+            if (a->flinch.active)
+                osk_ragdoll_flinch_apply(&a->flinch, &S->skel, a->model);
+            if (a->getup.active)
+                osk_ragdoll_blend_getup(&a->getup, a->model, S->skel.bone_count, G.dt);
             capsule_from_pose(a, S); /* A1: picking capsule */
             actor_world(a, a->model_w);
             a->model_t = G.clock;
@@ -4890,7 +4983,8 @@ static void swim_step(Actor *a) {
  * and the ground under each of their feet (from the last pose). Others ease back to the clip. */
 static int ik_eligible(const Actor *a) {
     const AnimSet *S = &G.sets[a->set];
-    return S->ik_ok && (S->set_flags & OSK_ASET_HUMAN) && a->model_valid && a->visible && a->dist < IK_RADIUS &&
+    const int has_ik = (S->ik_ok && (S->set_flags & OSK_ASET_HUMAN)) || (S->qik_ok && S->quadruped);
+    return has_ik && a->model_valid && a->visible && a->dist < IK_RADIUS &&
            !a->combat_dead && !a->rag && !a->collapse && !a->furn_state && a->hover == 0.f && a->kb_t <= 0.f &&
            !(a->q_dir == 2 || a->q_dir == 3) && !a->bl_on && a->on_terrain && !a->swimming && !a->km_on;
 }
@@ -4944,6 +5038,38 @@ static void foot_probe(Actor *a, const OskCollisionWorld *col, f32 dt) {
             want_pelvis = hi > 0.f ? (biased < lo ? lo : biased > 0.f ? 0.f : biased) : lo;
         } else {
             want_pelvis = (1.f - IK_PELVIS_UP_DOWN_BIAS) * lo;
+        }
+    } else if (a->ik_sel && col && S->qik_ok) {
+        /* Quadruped 4-leg ground probe (FL, FR, RL, RR) for nearby visible mounts/creatures only. */
+        a->ik_ease_out = IK_EASE_OUT_FRAMES;
+        f32 W[12];
+        actor_world(a, W);
+        const f32 inv = a->scale > 1e-3f ? 1.f / a->scale : 1.f;
+        f32 qwant[4] = {0.f, 0.f, 0.f, 0.f};
+        f32 qlo = 0.f;
+        for (int l = 0; l < 4; l++) {
+            const f32 *fm = a->model[S->qik_leg[l][2]];
+            const f32 wx = W[0] * fm[3] + W[1] * fm[7] + W[2] * fm[11] + W[3];
+            const f32 wy = W[4] * fm[3] + W[5] * fm[7] + W[6] * fm[11] + W[7];
+            OskRayHit hit;
+            if (!ground_ray(col, wx, wy, a->pos[2] + ACTOR_STEP_HEIGHT, 2.f * ACTOR_STEP_HEIGHT + 8.f, &hit)) continue;
+            f32 dz = (hit.point[2] - a->pos[2]) * inv;
+            dz = dz > IK_MAX_DZ ? IK_MAX_DZ : dz < -IK_MAX_DZ ? -IK_MAX_DZ : dz;
+            qwant[l] = dz;
+            if (dz < qlo) qlo = dz;
+        }
+        want_pelvis = qlo * IK_PELVIS_UP_DOWN_BIAS;
+        const f32 step_scale_q = dt * 60.f;
+        for (int l = 0; l < 4; l++) {
+            const f32 gain = qwant[l] >= a->qik_dz[l] ? IK_GROUND_ASC_GAIN : IK_GROUND_DESC_GAIN;
+            f32 rate = 1.f - powf(1.f - gain, step_scale_q);
+            if (rate > 1.f) rate = 1.f;
+            a->qik_dz[l] += (qwant[l] - a->qik_dz[l]) * rate;
+        }
+    } else if (S->qik_ok) {
+        for (int l = 0; l < 4; l++) {
+            a->qik_dz[l] *= fmaxf(0.f, 1.f - dt * 6.f);
+            if (fabsf(a->qik_dz[l]) < 0.05f) a->qik_dz[l] = 0.f;
         }
     }
     /* Framerate-independent: the Skyrim gains are per 60 Hz update, so over dt the remaining error shrinks by
@@ -5278,6 +5404,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     poll_location();
     const f32 *cam = v->cam_pos;
     const f32 *player = player_in ? player_in : cam;
+    memcpy(G.last_player_pos, player, 12);
     OskActorStats *st = &G.stats;
     st->events = 0;
     G.furn_loads = 0;
@@ -5389,6 +5516,36 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         killmove_step(a, dt);
         if (a->lip_t > 0.f) a->lip_t -= dt;
+        if (a->emo_t > 0.f) {
+            a->emo_t -= dt;
+            if (a->emo_t <= 0.f) { a->emo_t = 0.f; a->emo_strength = 0.f; a->emo_kind = OSK_EMO_NEUTRAL; }
+        }
+        /* Zero cost for distant / non-talking actors: only step 16-phoneme visemes, TRDT emotions, blink & gestures
+         * when visible & within 1500 u, or actively speaking/emoting! */
+        if ((a->visible && a->dist < 1500.f) || a->talking || a->lip_t > 0.f || a->emo_t > 0.f) {
+            const int sleeping = a->combat_dead || (a->furn_state >= FS_ENTER &&
+                                 (a->furn_use == FU_BED_LEFT || a->furn_use == FU_BED_RIGHT || a->furn_use == FU_BEDROLL));
+            osk_actors_facial_step(&a->facial, a->lip_t > 0.f ? a->lip_target : NULL, OSK_LIP_PHONEMES,
+                                   (OskFacialEmotion)a->emo_kind, a->emo_strength, &a->blink_t, &a->gesture_phase,
+                                   sleeping, dt);
+            if (a->facial.jaw_open > a->jaw) a->jaw = a->facial.jaw_open;
+        }
+        /* Powered ragdoll: step hit flinch spring & living knockdown -> get-up blend (hkbGetUpModifier). */
+        if (a->flinch.active) osk_ragdoll_flinch_step(&a->flinch, dt);
+        if (a->knocked_down && !a->combat_dead && a->rag == RAG_LANDED) {
+            a->kd_delay -= dt;
+            if (a->kd_delay <= 0.f && a->rag_slot) {
+                const OskRagdoll *r = &G.rags[a->rag_slot - 1];
+                const AnimSet *S_kd = &G.sets[a->set];
+                f32 w[12];
+                actor_world(a, w);
+                osk_ragdoll_begin_getup(r, &S_kd->skel, w, 0.75f, &a->getup);
+                rag_drop(a);
+                a->rag = RAG_NONE;
+                a->knocked_down = 0;
+                osk_actors_dispatch_anim_event(a->ref_id, a->getup.face_up ? "GetUpFromBack" : "GetUpFromFront");
+            }
+        }
         behave(a, player, col, dt);
         if (!a->active) continue; /* went through a door */
         swim_step(a);
@@ -5545,6 +5702,18 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         else anim_job(&G.batches[j]); /* the last batch on this thread (it would wait anyway) */
     }
     if (use_jobs) osk_jobs_wait(&counter);
+    /* Lightweight ragdoll-vs-ragdoll capsule separation (strictly 0 cost when fewer than 2 ragdolls are awake!). */
+    if (G.rags) {
+        u8 awake_r[MAX_RAGS];
+        u32 nr = 0u;
+        for (u32 i = 0; i < G.cfg.max_actors && nr < MAX_RAGS; i++) {
+            const Actor *a = &G.actors[i];
+            if (a->active && a->rag == RAG_FALLS && a->rag_slot) awake_r[nr++] = (u8)(a->rag_slot - 1u);
+        }
+        for (u32 a = 0; a + 1u < nr; a++)
+            for (u32 b = a + 1u; b < nr; b++)
+                osk_ragdoll_collide_ragdoll(&G.rags[awake_r[a]], &G.rags[awake_r[b]]);
+    }
     u64 anim = 0;
     st->animated = st->palette_bones = 0;
     for (u32 j = 0; j < nj; j++) { anim += G.batches[j].us; st->animated += G.batches[j].animated; st->palette_bones += G.batches[j].bones; }
@@ -6060,6 +6229,213 @@ void osk_actors_default_combat_style(OskCombatStyle *cs) {
     memset(cs, 0, sizeof *cs);
     cs->offensive = 0.5f, cs->defensive = 0.5f, cs->block = 0.4f, cs->strafe = 0.3f;
     cs->magic = 0.5f, cs->ranged = 0.3f, cs->heals = 1;
+    cs->confidence = 2; /* Average */
+    cs->group_offensive = 1.0f;
+    cs->melee_mult = 1.0f;
+    cs->shout_mult = 1.0f;
+    cs->unarmed_mult = 1.0f;
+    cs->staff_mult = 1.0f;
+    cs->avoid_threat_chance = 0.25f;
+    cs->attack_staggered_mult = 1.5f;
+    cs->power_attack_staggered_mult = 1.5f;
+    cs->power_attack_blocking_mult = 1.25f;
+    cs->bash_mult = 1.0f;
+    cs->bash_recoiled_mult = 1.0f;
+    cs->bash_attack_mult = 1.0f;
+    cs->bash_power_attack_mult = 1.5f;
+    cs->special_attack_mult = 1.0f;
+    cs->fallback_mult = 0.3f;
+    cs->flank_distance = 192.f;
+    cs->stalk_time = 2.0f;
+    cs->long_range_strafe_mult = 0.5f;
+    cs->flight_hover_chance = 0.35f;
+    cs->flight_dive_bomb_chance = 0.15f;
+    cs->flight_ground_attack_chance = 0.5f;
+    cs->flight_perch_attack_chance = 0.25f;
+    cs->flight_flying_attack_chance = 0.5f;
+}
+
+static const OskActorSpell *eval_find_spell(const OskActorSpell *sp, u32 n, u8 kind, f32 magicka, f32 dist) {
+    if (!sp) return NULL;
+    for (u32 i = 0; i < n; i++) {
+        if (sp[i].kind != kind) continue;
+        const f32 range = sp[i].range > 0.f ? sp[i].range : 2048.f;
+        if ((kind == OSK_ASPELL_ATTACK || kind == OSK_ASPELL_DISARM || kind == OSK_ASPELL_PARALYZE ||
+             kind == OSK_ASPELL_SCROLL || kind == OSK_ASPELL_STAFF) && dist > range)
+            continue;
+        if (kind == OSK_ASPELL_SCROLL || kind == OSK_ASPELL_STAFF) {
+            if (sp[i].charges > 0u) return &sp[i];
+            continue;
+        }
+        if (magicka + 0.01f >= osk_actors_npc_spell_cost(sp[i].base_cost, (f32)sp[i].skill)) return &sp[i];
+    }
+    return NULL;
+}
+
+void osk_actors_eval_combat_decision(const OskCombatEvalIn *in, OskCombatEvalOut *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!in) return;
+    const OskCombatStyle *cs = &in->style;
+    const f32 reach = in->melee_reach > 1.f ? in->melee_reach : 128.f;
+    out->equip_torch = (u8)(in->is_dark && in->has_torch && !in->has_shield ? 1 : 0);
+
+    /* 1. Exit water when swimming in combat against a non-swimming target */
+    if (in->in_water && !in->target_in_water) {
+        out->tactic = OSK_TACTIC_EXIT_WATER;
+        return;
+    }
+
+    /* 2. Low health & low confidence: Yield / Flee (Cowardly <0.75, Cautious <0.35, Average <0.20, Brave/Foolhardy never) */
+    f32 flee_thr = cs->flee_health;
+    if (flee_thr <= 0.f) {
+        if (cs->confidence == 0) flee_thr = 0.75f;
+        else if (cs->confidence == 1) flee_thr = 0.35f;
+        else if (cs->confidence == 2) flee_thr = 0.15f;
+    }
+    if (flee_thr > 0.f && in->health_frac < flee_thr && cs->confidence < 3) {
+        /* Try Invisibility to escape if available */
+        const OskActorSpell *inv = !in->is_invisible ? eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_INVISIBILITY, in->magicka, 0.f) : NULL;
+        if (inv) {
+            out->tactic = OSK_TACTIC_CAST;
+            out->selected_form = inv->form;
+            out->selected_kind = OSK_ASPELL_INVISIBILITY;
+            return;
+        }
+        out->tactic = (cs->confidence <= 1 && in->health_frac < 0.25f) ? OSK_TACTIC_YIELD : OSK_TACTIC_RETREAT;
+        return;
+    }
+
+    /* 3. Healing when hurt (< 50% HP) */
+    if (cs->heals && in->health_frac < 0.5f) {
+        const OskActorSpell *heal = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_HEAL, in->magicka, 0.f);
+        if (heal) {
+            out->tactic = OSK_TACTIC_HEAL;
+            out->selected_form = heal->form;
+            out->selected_kind = OSK_ASPELL_HEAL;
+            return;
+        }
+        if (in->potions > 0) {
+            out->tactic = OSK_TACTIC_HEAL;
+            out->selected_form = 0u;
+            return;
+        }
+    }
+
+    /* 4. Disarm reaction (fCombatAcquireWeaponDisarmedDistanceMax = 2048): pick up dropped weapon, else backup/fists */
+    if (in->disarmed) {
+        if (in->has_dropped_weapon && in->dropped_weapon_dist <= 2048.f) {
+            out->tactic = OSK_TACTIC_DISARM_PICKUP;
+            return;
+        }
+        const OskActorSpell *bw = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_BOUND_WEAPON, in->magicka, 0.f);
+        if (bw) {
+            out->tactic = OSK_TACTIC_CAST;
+            out->selected_form = bw->form;
+            out->selected_kind = OSK_ASPELL_BOUND_WEAPON;
+            return;
+        }
+        if (in->backup_weapon) {
+            out->tactic = OSK_TACTIC_CLOSE;
+            out->selected_form = in->backup_weapon;
+            return;
+        }
+        out->use_fists = 1;
+    }
+
+    /* 5. Tactical buffs & utility spells (Light in dark, Cloak when close, Summon, Reanimate, Bound Weapon) */
+    if (in->spell_count > 0 && in->spells) {
+        if (in->is_dark && !in->has_torch) {
+            const OskActorSpell *lt = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_LIGHT, in->magicka, 0.f);
+            if (lt) { out->tactic = OSK_TACTIC_CAST; out->selected_form = lt->form; out->selected_kind = OSK_ASPELL_LIGHT; return; }
+        }
+        if (!in->has_cloak && in->distance < 600.f) {
+            const OskActorSpell *cl = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_CLOAK, in->magicka, 0.f);
+            if (cl) { out->tactic = OSK_TACTIC_CAST; out->selected_form = cl->form; out->selected_kind = OSK_ASPELL_CLOAK; return; }
+        }
+        if (!in->has_summon) {
+            const OskActorSpell *sm = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_SUMMON, in->magicka, 0.f);
+            if (sm) { out->tactic = OSK_TACTIC_CAST; out->selected_form = sm->form; out->selected_kind = OSK_ASPELL_SUMMON; return; }
+        }
+        if (in->has_corpse_near && !in->has_summon) {
+            const OskActorSpell *re = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_REANIMATE, in->magicka, 0.f);
+            if (re) { out->tactic = OSK_TACTIC_CAST; out->selected_form = re->form; out->selected_kind = OSK_ASPELL_REANIMATE; return; }
+        }
+        if (!in->has_melee) {
+            const OskActorSpell *bw = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_BOUND_WEAPON, in->magicka, 0.f);
+            if (bw) { out->tactic = OSK_TACTIC_CAST; out->selected_form = bw->form; out->selected_kind = OSK_ASPELL_BOUND_WEAPON; return; }
+        }
+        /* Offensive control spells: Paralyze & Disarm */
+        const OskActorSpell *pa = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_PARALYZE, in->magicka, in->distance);
+        if (pa && cs->magic >= 0.3f) { out->tactic = OSK_TACTIC_CAST; out->selected_form = pa->form; out->selected_kind = OSK_ASPELL_PARALYZE; return; }
+        const OskActorSpell *di = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_DISARM, in->magicka, in->distance);
+        if (di && cs->magic >= 0.3f && in->distance <= 512.f) { out->tactic = OSK_TACTIC_CAST; out->selected_form = di->form; out->selected_kind = OSK_ASPELL_DISARM; return; }
+    }
+
+    /* 6. Melee tactical decisions within/near weapon reach */
+    if (in->has_melee && in->distance <= reach * 1.8f) {
+        /* Shield / weapon bash against blocking target within fCombatBashReach (128 u) */
+        if (in->target_blocking && in->distance <= 128.f && (in->has_shield || cs->bash_mult > 0.f) && cs->bash_mult >= 0.5f) {
+            out->tactic = OSK_TACTIC_BASH;
+            return;
+        }
+        /* Stagger exploitation -> Power Attack (standing if close, forward if closing) */
+        if (in->target_staggered && cs->power_attack_staggered_mult >= 1.0f) {
+            out->tactic = OSK_TACTIC_POWER_ATTACK;
+            out->power_forward = (u8)(in->distance > reach * 0.85f ? 1 : 0);
+            return;
+        }
+        /* Guard-breaker power attack against blocking opponent */
+        if (in->target_blocking && cs->power_attack_blocking_mult >= 1.0f) {
+            out->tactic = OSK_TACTIC_POWER_ATTACK;
+            out->power_forward = 0;
+            return;
+        }
+        /* Forward power attack when closing aggressively */
+        if (in->distance > reach * 1.05f && cs->offensive >= 0.65f && cs->special_attack_mult >= 1.0f) {
+            out->tactic = OSK_TACTIC_POWER_ATTACK;
+            out->power_forward = 1;
+            return;
+        }
+    }
+
+    /* 7. Ranged spells, staves (staff_mult), and scrolls (0 magicka fallback) */
+    if (in->spell_count > 0 && in->spells && (in->distance > reach * 1.2f || !in->has_melee)) {
+        const OskActorSpell *atk = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_ATTACK, in->magicka, in->distance);
+        if (atk && cs->magic >= 0.25f) {
+            out->tactic = OSK_TACTIC_CAST;
+            out->selected_form = atk->form;
+            out->selected_kind = OSK_ASPELL_ATTACK;
+            return;
+        }
+        const OskActorSpell *stf = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_STAFF, in->magicka, in->distance);
+        if (stf && cs->staff_mult > 0.f) {
+            out->tactic = OSK_TACTIC_CAST;
+            out->selected_form = stf->form;
+            out->selected_kind = OSK_ASPELL_STAFF;
+            return;
+        }
+        const OskActorSpell *scr = eval_find_spell(in->spells, in->spell_count, OSK_ASPELL_SCROLL, in->magicka, in->distance);
+        if (scr) {
+            out->tactic = OSK_TACTIC_CAST;
+            out->selected_form = scr->form;
+            out->selected_kind = OSK_ASPELL_SCROLL;
+            return;
+        }
+    }
+
+    /* 8. Ranged/caster cover seeking when threatened & hurt */
+    if ((cs->ranged >= 0.6f || cs->magic >= 0.6f) && cs->avoid_threat_chance >= 0.4f && in->health_frac < 0.7f && in->distance < 512.f) {
+        out->tactic = OSK_TACTIC_COVER;
+        return;
+    }
+
+    /* 9. Flanking vs closing */
+    if (cs->flank && in->distance <= reach * 2.2f && in->distance > reach * 0.9f) {
+        out->tactic = OSK_TACTIC_FLANK;
+        return;
+    }
+    out->tactic = OSK_TACTIC_CLOSE;
 }
 static const OskCombatStyle *style_of(Actor *a) {
     if (!a->cs_set) { osk_actors_default_combat_style(&a->cs); a->cs_set = 1; }
@@ -6142,25 +6518,150 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
         if (a->block_t <= 0.f || !has_melee(a)) block_end(a);
         return 1;
     }
-    /* a spell being cast: stands, faces, lets it go at 60% */
+    /* a spell / scroll / staff being cast: stands, faces, lets it go at 60% */
     if (a->cast_t > 0.f) {
         a->cast_t -= dt;
         cs_face(a, T[0], T[1], 5.f, dt);
         a->walk_w = approach(a->walk_w, 0.f, dt * 6.f);
         a->speed = 0.f;
         if (a->cast_form && a->cast_t <= 0.4f) {
-            const OskActorSpell *sp = NULL;
+            OskActorSpell *sp = NULL;
             for (u32 i = 0; i < a->nspell && !sp; i++) if (a->spell[i].form == a->cast_form) sp = &a->spell[i];
             if (sp) {
-                a->mp -= osk_actors_npc_spell_cost(sp->base_cost, sp->skill);
-                if (a->mp < 0.f) a->mp = 0.f;
-                G.stats.casts++;
-                cev(a, sp->kind == OSK_ASPELL_HEAL ? OSK_ACTOR_CEV_HEAL : OSK_ACTOR_CEV_CAST, sp->form, sp->kind == OSK_ASPELL_HEAL ? a->pos : T);
+                if (sp->kind == OSK_ASPELL_SCROLL || sp->kind == OSK_ASPELL_STAFF) {
+                    if (sp->charges > 0u) sp->charges--;
+                    G.stats.casts++;
+                    cev(a, sp->kind == OSK_ASPELL_SCROLL ? OSK_ACTOR_CEV_SCROLL : OSK_ACTOR_CEV_STAFF, sp->form, T);
+                } else {
+                    a->mp -= osk_actors_npc_spell_cost(sp->base_cost, sp->skill);
+                    if (a->mp < 0.f) a->mp = 0.f;
+                    if (sp->kind == OSK_ASPELL_CLOAK) a->has_cloak = 1;
+                    else if (sp->kind == OSK_ASPELL_SUMMON || sp->kind == OSK_ASPELL_REANIMATE) a->has_summon = 1;
+                    G.stats.casts++;
+                    const int self_spell = sp->kind == OSK_ASPELL_HEAL || sp->kind == OSK_ASPELL_CLOAK ||
+                                           sp->kind == OSK_ASPELL_BOUND_WEAPON || sp->kind == OSK_ASPELL_INVISIBILITY ||
+                                           sp->kind == OSK_ASPELL_LIGHT;
+                    cev(a, sp->kind == OSK_ASPELL_HEAL ? OSK_ACTOR_CEV_HEAL : OSK_ACTOR_CEV_CAST, sp->form, self_spell ? a->pos : T);
+                }
             }
             a->cast_form = 0;
         }
         if (a->cast_t <= 0.f) a->tactic = OSK_TACTIC_CLOSE;
         return 1;
+    }
+    /* Torch AI: equip at night (20:00..06:00) or in dark interiors */
+    if (a->has_torch) {
+        const int want_torch = (a->is_dark_area || G.hour < 6.f || G.hour >= 20.f) ? 1 : 0;
+        if (want_torch != (int)a->torch_lit) {
+            a->torch_lit = (u8)want_torch;
+            cev(a, want_torch ? OSK_ACTOR_CEV_TORCH_EQUIP : OSK_ACTOR_CEV_TORCH_UNEQUIP, 0u, a->pos);
+        }
+    }
+    /* Disarm reaction: run to dropped weapon (<= 2048 u) or switch to backup weapon / fists */
+    if (a->disarmed) {
+        if (a->has_dropped_weapon) {
+            const f32 ddx = a->dropped_pos[0] - a->pos[0], ddy = a->dropped_pos[1] - a->pos[1];
+            const f32 dd = sqrtf(ddx * ddx + ddy * ddy);
+            if (dd <= 72.f) {
+                a->disarmed = 0;
+                a->has_dropped_weapon = 0;
+                cev(a, OSK_ACTOR_CEV_PICKUP_WEAPON, a->dropped_weapon_form, a->dropped_pos);
+            } else if (dd <= 2048.f) {
+                a->tactic = OSK_TACTIC_DISARM_PICKUP;
+                cs_face(a, a->dropped_pos[0], a->dropped_pos[1], 6.f, dt);
+                cs_walk_anim(a, S, 1.f, dt);
+                const f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * a->run_w) * a->walk_w * a->scale;
+                if (cs_step(a, col, ddx / dd, ddy / dd, v, dt)) return 1;
+                a->has_dropped_weapon = 0; /* unreachable: switch to backup/fists */
+            } else {
+                a->has_dropped_weapon = 0;
+            }
+        }
+        if (a->disarmed && a->backup_weapon) {
+            a->disarmed = 0;
+            cev(a, OSK_ACTOR_CEV_SWITCH_WEAPON, a->backup_weapon, a->pos);
+            a->backup_weapon = 0u;
+        }
+    }
+    /* Exit water if swimming against non-swimming enemy */
+    if (a->swimming && !a->target_in_water && col) {
+        a->tactic = OSK_TACTIC_EXIT_WATER;
+        const f32 dx = T[0] - a->pos[0], dy = T[1] - a->pos[1], l = d > 1.f ? d : 1.f;
+        cs_face(a, T[0], T[1], 4.f, dt);
+        cs_walk_anim(a, S, 0.5f, dt);
+        cs_step(a, col, dx / l, dy / l, S->walk_speed * a->scale, dt);
+        return 1;
+    }
+    /* Evaluate full TESCombatStyle decision for bash, power attack, yield, utility spells, staves, scrolls & cover */
+    if (a->cast_cool <= 0.f || a->target_staggered || a->target_blocking) {
+        OskCombatEvalIn ein;
+        OskCombatEvalOut eout;
+        memset(&ein, 0, sizeof ein);
+        ein.style = *cs;
+        ein.spells = a->spell;
+        ein.spell_count = a->nspell;
+        ein.health_frac = hp;
+        ein.magicka = a->mp;
+        ein.distance = d;
+        ein.melee_reach = reach;
+        ein.has_melee = (u8)has_melee(a);
+        ein.has_shield = (u8)(S->off_bone >= 0 ? 1 : 0);
+        ein.disarmed = a->disarmed;
+        ein.has_dropped_weapon = a->has_dropped_weapon;
+        ein.backup_weapon = a->backup_weapon;
+        ein.target_staggered = a->target_staggered;
+        ein.target_blocking = a->target_blocking;
+        ein.in_water = a->swimming;
+        ein.target_in_water = a->target_in_water;
+        ein.is_dark = (u8)(a->is_dark_area || G.hour < 6.f || G.hour >= 20.f);
+        ein.has_torch = a->has_torch;
+        ein.has_summon = a->has_summon;
+        ein.has_cloak = a->has_cloak;
+        ein.potions = a->potions;
+        osk_actors_eval_combat_decision(&ein, &eout);
+        if (eout.tactic == OSK_TACTIC_YIELD && !a->yielding) {
+            a->yielding = 1;
+            a->tactic = OSK_TACTIC_YIELD;
+            G.stats.retreats++;
+            cev(a, OSK_ACTOR_CEV_YIELD, 0u, a->pos);
+            return 1;
+        }
+        if (eout.tactic == OSK_TACTIC_BASH && a->combat_cool <= 0.25f) {
+            a->tactic = OSK_TACTIC_BASH;
+            a->combat_cool = 1.4f;
+            cev(a, OSK_ACTOR_CEV_BASH, 0u, T);
+            osk_actors_command(a->ref_id, OSK_ACTOR_CMD_ATTACK);
+            return 1;
+        }
+        if (eout.tactic == OSK_TACTIC_POWER_ATTACK && a->combat_cool <= 0.f) {
+            a->tactic = OSK_TACTIC_POWER_ATTACK;
+            a->power_attack_kind = eout.power_forward;
+            a->combat_cool = a->target_staggered ? 0.9f : 1.5f;
+            cev(a, OSK_ACTOR_CEV_POWER_ATTACK, (u32)eout.power_forward, T);
+            osk_actors_command(a->ref_id, OSK_ACTOR_CMD_ATTACK);
+            return 1;
+        }
+        if (eout.tactic == OSK_TACTIC_CAST && eout.selected_form && a->cast_cool <= 0.f) {
+            a->cast_form = eout.selected_form;
+            a->cast_t = 1.1f;
+            a->tactic = OSK_TACTIC_CAST;
+            a->cast_cool = 2.5f + 2.f * (1.f - cs->magic);
+            return 1;
+        }
+        if (eout.tactic == OSK_TACTIC_COVER && G.nav_ok && a->tac_cool <= 0.f) {
+            f32 cov[3];
+            if (osk_nav_find_cover(a->pos, T, 512.f, NULL, NULL, cov)) {
+                a->tactic = OSK_TACTIC_COVER;
+                a->tac_cool = 4.0f;
+                const f32 cdx = cov[0] - a->pos[0], cdy = cov[1] - a->pos[1], cl = sqrtf(cdx * cdx + cdy * cdy);
+                if (cl > 16.f) {
+                    cs_face(a, cov[0], cov[1], 6.f, dt);
+                    cs_walk_anim(a, S, 1.f, dt);
+                    cs_step(a, col, cdx / cl, cdy / cl, S->run_speed * a->scale, dt);
+                    return 1;
+                }
+            }
+        }
     }
     /* hurt: heal (a healing spell if there is magicka, else a potion) */
     if (cs->heals && hp < 0.5f && a->heal_cool <= 0.f) {
@@ -6649,7 +7150,43 @@ int osk_actors_combat_info(u32 ref, OskActorCombatInfo *o) {
     o->potions = a->potions;
     o->health = 1.f - a->hp_lost;
     o->magicka = a->mp, o->magicka_max = a->mp_max;
+    o->disarmed = a->disarmed;
+    o->torch_lit = a->torch_lit;
+    o->yielding = a->yielding;
+    o->power_attack_kind = a->power_attack_kind;
     return 1;
+}
+void osk_actors_set_target_state(u32 ref, int target_staggered, int target_blocking, int target_in_water) {
+    Actor *a = find_actor(ref);
+    if (!a) return;
+    a->target_staggered = (u8)(target_staggered != 0);
+    a->target_blocking = (u8)(target_blocking != 0);
+    a->target_in_water = (u8)(target_in_water != 0);
+}
+void osk_actors_disarm(u32 ref, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead) return;
+    a->disarmed = 1;
+    a->dropped_weapon_form = dropped_weapon;
+    if (backup_weapon) a->backup_weapon = backup_weapon;
+    if (dropped_pos) {
+        memcpy(a->dropped_pos, dropped_pos, 12);
+        a->has_dropped_weapon = 1;
+    } else {
+        a->has_dropped_weapon = 0;
+    }
+    a->arm_out = 0;
+}
+void osk_actors_set_equipment_ai(u32 ref, int has_torch, u32 backup_weapon, int is_dark_area) {
+    Actor *a = find_actor(ref);
+    if (!a) return;
+    a->has_torch = (u8)(has_torch != 0);
+    a->backup_weapon = backup_weapon;
+    a->is_dark_area = (u8)(is_dark_area != 0);
+}
+int osk_actors_has_torch_lit(u32 ref) {
+    const Actor *a = find_actor(ref);
+    return a && a->torch_lit;
 }
 int osk_actors_is_blocking(u32 ref) {
     const Actor *a = find_actor(ref);
@@ -6742,11 +7279,25 @@ static void killmove_step(Actor *a, f32 dt) {
 static struct Fol {
     u32 ref;
     u8 state, prot, tele, place; /* OSK_FOLLOW_CMD_FOLLOW / _WAIT; protected; placed by a teleport (count) */
-    u8 wait_ok, pad[3];
+    u8 wait_ok;
+    u8 doing_favor, favor_cmd, favor_done;
+    u32 favor_target;
+    f32 favor_pos[3];
     f32 wait[3];
     f32 pos[3], heading;         /* where a teleport put it / where it was last seen (non-scheduled followers) */
     u32 world, cell;
+    /* Auto-equip scoring & carry-weight tracking */
+    f32 carry_weight, carry_max;
+    u32 eq_weapon;
+    f32 eq_weapon_rating;
+    u32 eq_armor[OSK_FOLLOWER_ARMOR_SLOTS];
+    f32 eq_armor_rating[OSK_FOLLOWER_ARMOR_SLOTS];
 } s_fol[FOL_MAX];
+static u32 s_comp_slots[OSK_COMP_SLOT_COUNT];
+static struct {
+    u32 spouse_ref;
+    f32 last_collect_day;
+} s_marriage;
 static struct Fol *fol_find(u32 ref, int create) {
     struct Fol *free_s = NULL;
     for (u32 i = 0; i < FOL_MAX; i++) {
@@ -6910,7 +7461,7 @@ int osk_actors_dragon_add_perch(const f32 pos[3], f32 heading, u8 kind) {
 }
 void osk_actors_dragon_clear_perches(void) { memset(s_perch, 0, sizeof s_perch); }
 
-/* ---- lip sync from phoneme weights */
+/* ---- lip sync from 16-phoneme viseme weights */
 void osk_actors_set_lip_weights(u32 ref, const f32 *w, u32 n) {
     /* how far each phoneme opens the jaw (Aah BigAah BMP ChJSh DST Eee Eh FV I K N Oh OohQ R Th W) */
     static const f32 kOpen[OSK_LIP_PHONEMES] = {0.8f, 1.0f, 0.0f, 0.3f, 0.3f, 0.35f, 0.6f, 0.15f,
@@ -6918,13 +7469,453 @@ void osk_actors_set_lip_weights(u32 ref, const f32 *w, u32 n) {
     Actor *a = find_actor(ref);
     if (!a || !w) return;
     f32 open = 0.f, sum = 0.f;
-    for (u32 k = 0; k < n && k < OSK_LIP_PHONEMES; k++) {
-        const f32 x = w[k] > 0.f ? w[k] : 0.f;
+    for (u32 k = 0; k < OSK_LIP_PHONEMES; k++) {
+        const f32 x = (k < n && w[k] > 0.f) ? (w[k] > 1.f ? 1.f : w[k]) : 0.f;
+        a->lip_target[k] = x;
         open += x * kOpen[k], sum += x;
     }
     a->lip_jaw = sum > 1.f ? open / sum : open; /* weights beyond 1 in total: their mix */
     a->lip_jaw = clampf(a->lip_jaw, 0.f, 1.f);
     a->lip_t = 0.2f;
+}
+
+/* ---- Follower Favor Mode, Auto-Equip, Carry-Weight, Marriage & Companion Slots ---- */
+int osk_actors_follower_set_doing_favor(u32 ref, int on) {
+    struct Fol *f = fol_find(ref, 0);
+    if (!f || !f->state) return 0;
+    f->doing_favor = (u8)(on ? 1 : 0);
+    if (!on) { f->favor_cmd = OSK_FAVOR_NONE; f->favor_target = 0u; f->favor_done = 0; }
+    return 1;
+}
+int osk_actors_follower_is_doing_favor(u32 ref) {
+    const struct Fol *f = fol_find(ref, 0);
+    return f && f->state && f->doing_favor;
+}
+int osk_actors_follower_order(u32 ref, OskFavorCommand cmd, u32 target_ref, const f32 target_pos[3]) {
+    struct Fol *f = fol_find(ref, 0);
+    if (!f || !f->state) return 0;
+    f->favor_cmd = (u8)cmd;
+    f->favor_target = target_ref;
+    f->favor_done = 0;
+    if (target_pos) memcpy(f->favor_pos, target_pos, 12);
+    if (cmd == OSK_FAVOR_WAIT) {
+        f->state = OSK_FOLLOW_CMD_WAIT;
+        if (target_pos) { memcpy(f->wait, target_pos, 12); f->wait_ok = 1; }
+        f->doing_favor = 0;
+        f->favor_done = 1;
+    } else if (cmd == OSK_FAVOR_FOLLOW) {
+        f->state = OSK_FOLLOW_CMD_FOLLOW;
+        f->doing_favor = 0;
+        f->favor_done = 1;
+    } else if (cmd == OSK_FAVOR_ATTACK && target_pos) {
+        osk_actors_set_combat_target(ref, target_pos, 128.f);
+        f->doing_favor = 0;
+        f->favor_done = 1;
+    } else if (cmd == OSK_FAVOR_PICKUP_ITEM || cmd == OSK_FAVOR_UNLOCK || cmd == OSK_FAVOR_USE_FURNITURE) {
+        Actor *a = find_actor(ref);
+        if (a && target_pos) {
+            OskActorDirective d;
+            memset(&d, 0, sizeof d);
+            d.kind = 1;
+            d.speed = 1;
+            d.radius = 64.f;
+            memcpy(d.goal, target_pos, 12);
+            osk_actors_set_directive(ref, &d);
+            a->fol_owned = 1;
+        }
+        f->doing_favor = 0;
+        f->favor_done = 1;
+    }
+    return 1;
+}
+int osk_actors_follower_favor_state(u32 ref, OskFavorState *out) {
+    const struct Fol *f = fol_find(ref, 0);
+    if (!f || !out) return 0;
+    memset(out, 0, sizeof *out);
+    out->doing_favor = f->doing_favor;
+    out->command = f->favor_cmd;
+    out->completed = f->favor_done;
+    out->target_ref = f->favor_target;
+    memcpy(out->target_pos, f->favor_pos, 12);
+    return 1;
+}
+void osk_actors_follower_set_carry_max(u32 ref, f32 max_weight) {
+    struct Fol *f = fol_find(ref, 0);
+    if (f && max_weight > 0.f) f->carry_max = max_weight;
+}
+f32 osk_actors_follower_carry_weight(u32 ref, f32 *out_max) {
+    const struct Fol *f = fol_find(ref, 0);
+    const f32 mx = (f && f->carry_max > 0.f) ? f->carry_max : OSK_FOLLOWER_DEFAULT_CARRY;
+    if (out_max) *out_max = mx;
+    return f ? f->carry_weight : 0.f;
+}
+int osk_actors_follower_give_item(u32 ref, const OskFollowerItem *item) {
+    struct Fol *f = fol_find(ref, 0);
+    if (!f || !f->state || !item || !item->form_id) return 0;
+    const f32 mx = f->carry_max > 0.f ? f->carry_max : OSK_FOLLOWER_DEFAULT_CARRY;
+    const f32 wt = item->weight > 0.f ? item->weight : 0.f;
+    if (f->carry_weight + wt > mx + 1e-4f) return 0; /* overweight */
+    f->carry_weight += wt;
+    if (item->kind == OSK_FITEM_WEAPON || item->kind == OSK_FITEM_BOW) {
+        if (item->rating > f->eq_weapon_rating) {
+            f->eq_weapon = item->form_id;
+            f->eq_weapon_rating = item->rating;
+        }
+    } else if (item->kind == OSK_FITEM_ARMOR || item->kind == OSK_FITEM_SHIELD) {
+        const u32 slot = item->kind == OSK_FITEM_SHIELD ? 4u : (item->slot < OSK_FOLLOWER_ARMOR_SLOTS ? item->slot : 1u);
+        if (item->rating > f->eq_armor_rating[slot]) {
+            f->eq_armor[slot] = item->form_id;
+            f->eq_armor_rating[slot] = item->rating;
+        }
+    }
+    return 1;
+}
+int osk_actors_follower_remove_item(u32 ref, f32 weight, u32 form_id) {
+    struct Fol *f = fol_find(ref, 0);
+    if (!f || !f->state) return 0;
+    if (weight > 0.f) {
+        f->carry_weight -= weight;
+        if (f->carry_weight < 0.f) f->carry_weight = 0.f;
+    }
+    if (form_id) {
+        if (f->eq_weapon == form_id) { f->eq_weapon = 0u; f->eq_weapon_rating = 0.f; }
+        for (u32 s = 0; s < OSK_FOLLOWER_ARMOR_SLOTS; s++)
+            if (f->eq_armor[s] == form_id) { f->eq_armor[s] = 0u; f->eq_armor_rating[s] = 0.f; }
+    }
+    return 1;
+}
+u32 osk_actors_follower_equipped_weapon(u32 ref) {
+    const struct Fol *f = fol_find(ref, 0);
+    return f ? f->eq_weapon : 0u;
+}
+u32 osk_actors_follower_equipped_armor(u32 ref, u32 slot) {
+    const struct Fol *f = fol_find(ref, 0);
+    return (f && slot < OSK_FOLLOWER_ARMOR_SLOTS) ? f->eq_armor[slot] : 0u;
+}
+void osk_actors_marriage_set_spouse(u32 spouse_ref, f32 current_game_day) {
+    s_marriage.spouse_ref = spouse_ref;
+    s_marriage.last_collect_day = current_game_day >= 0.f ? current_game_day : 0.f;
+    s_comp_slots[OSK_COMP_SPOUSE] = spouse_ref;
+}
+u32 osk_actors_marriage_spouse(void) { return s_marriage.spouse_ref; }
+u32 osk_actors_marriage_accrued_gold(f32 current_game_day) {
+    if (!s_marriage.spouse_ref || current_game_day <= s_marriage.last_collect_day) return 0u;
+    const u32 full_days = (u32)floorf(current_game_day - s_marriage.last_collect_day);
+    return full_days * OSK_MARRIAGE_DAILY_GOLD;
+}
+u32 osk_actors_marriage_collect_gold(f32 current_game_day) {
+    const u32 gold = osk_actors_marriage_accrued_gold(current_game_day);
+    if (gold > 0u) {
+        const u32 full_days = gold / OSK_MARRIAGE_DAILY_GOLD;
+        s_marriage.last_collect_day += (f32)full_days;
+    }
+    return gold;
+}
+void osk_actors_companion_set_slot(OskCompanionSlot slot, u32 ref_id) {
+    if ((u32)slot < (u32)OSK_COMP_SLOT_COUNT) s_comp_slots[slot] = ref_id;
+}
+u32 osk_actors_companion_get_slot(OskCompanionSlot slot) {
+    return (u32)slot < (u32)OSK_COMP_SLOT_COUNT ? s_comp_slots[slot] : 0u;
+}
+
+/* ---- 4-Tier Process Level Queries ---- */
+int osk_actors_process_level(u32 ref_id) {
+    if (!ref_id) return OSK_PROC_LVL_LOW;
+    if (find_actor(ref_id)) return OSK_PROC_LVL_HIGH;
+    const s16 si = G.ok ? sim_index(ref_id) : -1;
+    if (si >= 0) return (int)G.sims[si].process_level;
+    return OSK_PROC_LVL_LOW;
+}
+void osk_actors_process_level_counts(u32 counts[4]) {
+    if (!counts) return;
+    counts[0] = counts[1] = counts[2] = counts[3] = 0u;
+    if (!G.ok) return;
+    for (u32 i = 0; i < G.cfg.max_actors; i++) if (G.actors[i].active) counts[0]++;
+    for (u32 i = 0; i < G.sim_count; i++) {
+        if (G.sims[i].slot) continue;
+        u8 lvl = G.sims[i].process_level;
+        if (lvl == 0u || lvl > 3u) lvl = OSK_PROC_LVL_LOW;
+        counts[lvl]++;
+    }
+}
+
+/* ---- hkb Behavior Graph Variables & WaitForAnimationEvent Dispatch ---- */
+#define HKB_VAR_SLOTS 128u
+#define HKB_WAIT_SLOTS 64u
+enum { HKB_T_BOOL = 1, HKB_T_INT = 2, HKB_T_FLOAT = 3 };
+typedef struct HkbVarEntry {
+    u32 ref;
+    u32 name_hash;
+    u8 type;
+    u8 used;
+    u8 pad[2];
+    union { int b; s32 i; f32 f; } v;
+} HkbVarEntry;
+typedef struct HkbEventWait {
+    u32 handle;
+    u32 ref;
+    u32 event_hash;
+    OskActorBehaviorEvFn fn;
+    void *user;
+    u8 used;
+    u8 pad[3];
+} HkbEventWait;
+static HkbVarEntry s_hkb_vars[HKB_VAR_SLOTS];
+static HkbEventWait s_hkb_waits[HKB_WAIT_SLOTS];
+static u32 s_hkb_wait_gen;
+
+static u32 hkb_hash(const char *s) {
+    u32 h = 2166136261u;
+    if (!s) return 0u;
+    for (; *s; s++) {
+        u8 c = (u8)*s;
+        if (c >= 'A' && c <= 'Z') c = (u8)(c + ('a' - 'A'));
+        h = (h ^ c) * 16777619u;
+    }
+    return h ? h : 1u;
+}
+static HkbVarEntry *hkb_var_slot(u32 ref, u32 nh, int create) {
+    HkbVarEntry *free_s = NULL;
+    for (u32 i = 0; i < HKB_VAR_SLOTS; i++) {
+        if (s_hkb_vars[i].used && s_hkb_vars[i].ref == ref && s_hkb_vars[i].name_hash == nh) return &s_hkb_vars[i];
+        if (!s_hkb_vars[i].used && !free_s) free_s = &s_hkb_vars[i];
+    }
+    if (!create || !free_s || !ref || !nh) return NULL;
+    memset(free_s, 0, sizeof *free_s);
+    free_s->used = 1;
+    free_s->ref = ref;
+    free_s->name_hash = nh;
+    return free_s;
+}
+void osk_actors_set_anim_var_bool(u32 ref, const char *name, int val) {
+    HkbVarEntry *e = hkb_var_slot(ref, hkb_hash(name), 1);
+    if (e) { e->type = HKB_T_BOOL; e->v.b = val ? 1 : 0; }
+}
+void osk_actors_set_anim_var_int(u32 ref, const char *name, s32 val) {
+    HkbVarEntry *e = hkb_var_slot(ref, hkb_hash(name), 1);
+    if (e) { e->type = HKB_T_INT; e->v.i = val; }
+}
+void osk_actors_set_anim_var_float(u32 ref, const char *name, f32 val) {
+    HkbVarEntry *e = hkb_var_slot(ref, hkb_hash(name), 1);
+    if (e) { e->type = HKB_T_FLOAT; e->v.f = val; }
+}
+int osk_actors_get_anim_var_bool(u32 ref, const char *name) {
+    if (!ref || !name) return 0;
+    const u32 nh = hkb_hash(name);
+    const HkbVarEntry *e = hkb_var_slot(ref, nh, 0);
+    if (e) return e->type == HKB_T_BOOL ? e->v.b : e->type == HKB_T_INT ? (e->v.i != 0) : (e->v.f != 0.f);
+    /* Built-in live behavior graph variables synced directly from loaded Actor state (0 extra memory/cost!). */
+    const Actor *a = find_actor(ref);
+    if (!a) return 0;
+    if (nh == hkb_hash("bIsBlocking")) return a->blocking ? 1 : 0;
+    if (nh == hkb_hash("IsAttacking")) return a->combat == 3 ? 1 : 0;
+    if (nh == hkb_hash("IsStaggering")) return a->combat == 1 ? 1 : 0;
+    if (nh == hkb_hash("bAllowRotation")) return (!a->km_on && !a->combat_dead && !a->bl_on) ? 1 : 0;
+    if (nh == hkb_hash("bIsSynced")) return a->km_on ? 1 : 0;
+    if (nh == hkb_hash("bEnableHavokHit")) return (!a->combat_dead && !a->km_on) ? 1 : 0;
+    if (nh == hkb_hash("bMotionDriven")) return a->speed > 1.f ? 1 : 0;
+    return 0;
+}
+s32 osk_actors_get_anim_var_int(u32 ref, const char *name) {
+    if (!ref || !name) return 0;
+    const u32 nh = hkb_hash(name);
+    const HkbVarEntry *e = hkb_var_slot(ref, nh, 0);
+    if (e) return e->type == HKB_T_INT ? e->v.i : e->type == HKB_T_BOOL ? (s32)e->v.b : (s32)e->v.f;
+    const Actor *a = find_actor(ref);
+    if (!a) return 0;
+    if (nh == hkb_hash("iRightHandType")) {
+        if (!a->arm_out) return 0;
+        if (a->arm_kind == AK_1H) return 1;
+        if (a->arm_kind == AK_2H) return 5;
+        if (a->arm_kind == AK_BOW) return 7;
+        return 0;
+    }
+    if (nh == hkb_hash("iLeftHandType")) return a->blocking ? 10 : 0;
+    if (nh == hkb_hash("iState")) return (s32)a->mode;
+    return 0;
+}
+f32 osk_actors_get_anim_var_float(u32 ref, const char *name) {
+    if (!ref || !name) return 0.f;
+    const u32 nh = hkb_hash(name);
+    const HkbVarEntry *e = hkb_var_slot(ref, nh, 0);
+    if (e) return e->type == HKB_T_FLOAT ? e->v.f : e->type == HKB_T_INT ? (f32)e->v.i : (f32)e->v.b;
+    const Actor *a = find_actor(ref);
+    if (!a) return 0.f;
+    if (nh == hkb_hash("Speed") || nh == hkb_hash("fSpeedSampled")) return a->speed;
+    if (nh == hkb_hash("Direction")) return a->heading;
+    if (nh == hkb_hash("TurnDelta")) return a->turn_v;
+    return 0.f;
+}
+u32 osk_actors_register_anim_event_wait(u32 ref, const char *event_name, OskActorBehaviorEvFn fn, void *user) {
+    if (!ref || !event_name || !fn) return 0u;
+    for (u32 i = 0; i < HKB_WAIT_SLOTS; i++) {
+        if (s_hkb_waits[i].used) continue;
+        s_hkb_waits[i].used = 1;
+        s_hkb_waits[i].handle = (++s_hkb_wait_gen << 8) | (i + 1u);
+        s_hkb_waits[i].ref = ref;
+        s_hkb_waits[i].event_hash = hkb_hash(event_name);
+        s_hkb_waits[i].fn = fn;
+        s_hkb_waits[i].user = user;
+        return s_hkb_waits[i].handle;
+    }
+    return 0u;
+}
+void osk_actors_unregister_anim_event_wait(u32 handle) {
+    if (!handle) return;
+    for (u32 i = 0; i < HKB_WAIT_SLOTS; i++) {
+        if (s_hkb_waits[i].used && s_hkb_waits[i].handle == handle) { s_hkb_waits[i].used = 0; return; }
+    }
+}
+void osk_actors_dispatch_anim_event(u32 ref, const char *event_name) {
+    if (!ref || !event_name || !event_name[0]) return;
+    const u32 eh = hkb_hash(event_name);
+    for (u32 i = 0; i < HKB_WAIT_SLOTS; i++) {
+        if (s_hkb_waits[i].used && s_hkb_waits[i].ref == ref && s_hkb_waits[i].event_hash == eh) {
+            OskActorBehaviorEvFn fn = s_hkb_waits[i].fn;
+            void *u = s_hkb_waits[i].user;
+            if (fn) fn(u, ref, event_name);
+        }
+    }
+}
+
+/* ---- 16-Phoneme Viseme + TRDT Emotion + Procedural Blink + Speech Head-Gesture Driver ---- */
+void osk_actors_facial_step(OskFacialPose *pose, const f32 *target_visemes, u32 n_visemes,
+                            OskFacialEmotion emo, f32 emo_strength, f32 *blink_timer, f32 *gesture_phase,
+                            int dead_or_asleep, f32 dt) {
+    static const f32 kOpen[OSK_LIP_PHONEMES] = {0.8f, 1.0f, 0.0f, 0.3f, 0.3f, 0.35f, 0.6f, 0.15f,
+                                                0.45f, 0.4f, 0.25f, 0.7f, 0.45f, 0.35f, 0.25f, 0.35f};
+    if (!pose) return;
+    if (!(dt > 0.f) || !isfinite(dt)) dt = 0.f;
+    const f32 up = 1.f - expf(-dt / 0.03f), down = 1.f - expf(-dt / 0.08f);
+    f32 jaw = 0.f, sum = 0.f;
+    for (u32 k = 0; k < OSK_LIP_PHONEMES; k++) {
+        const f32 tgt = (!dead_or_asleep && target_visemes && k < n_visemes && target_visemes[k] > 0.f)
+                            ? clampf(target_visemes[k], 0.f, 1.f)
+                            : 0.f;
+        pose->viseme[k] += (tgt - pose->viseme[k]) * (tgt > pose->viseme[k] ? up : down);
+        if (pose->viseme[k] < 0.002f) pose->viseme[k] = 0.f;
+        jaw += pose->viseme[k] * kOpen[k];
+        sum += pose->viseme[k];
+    }
+    pose->jaw_open = clampf(sum > 1.f ? jaw / sum : jaw, 0.f, 1.f);
+    /* Oh(11), OohQ(12), W(15) drive lip rounding; Eee(5), Eh(6), I(8) drive lip spread */
+    pose->lip_round = clampf(pose->viseme[11] * 0.7f + pose->viseme[12] * 1.0f + pose->viseme[15] * 0.9f, 0.f, 1.f);
+    pose->lip_wide  = clampf(pose->viseme[5]  * 1.0f + pose->viseme[6]  * 0.6f + pose->viseme[8]  * 0.8f, 0.f, 1.f);
+
+    /* TRDT Emotion / Mood blend */
+    const f32 es = dead_or_asleep ? 0.f : clampf(emo_strength, 0.f, 1.f);
+    const f32 erate = 1.f - expf(-dt * 5.f);
+    pose->emotion = (u8)emo;
+    pose->emotion_strength += (es - pose->emotion_strength) * erate;
+    f32 t_br = 0.f, t_bf = 0.f, t_sm = 0.f, t_fr = 0.f;
+    switch (emo) {
+    case OSK_EMO_ANGER:    t_bf = 1.0f; t_fr = 0.7f; break;
+    case OSK_EMO_DISGUST:  t_bf = 0.6f; t_fr = 0.9f; break;
+    case OSK_EMO_FEAR:     t_br = 0.9f; t_fr = 0.5f; break;
+    case OSK_EMO_SAD:      t_br = 0.4f; t_fr = 0.8f; break;
+    case OSK_EMO_HAPPY:    t_br = 0.2f; t_sm = 1.0f; break;
+    case OSK_EMO_SURPRISE: t_br = 1.0f; break;
+    case OSK_EMO_PENSIVE:  t_bf = 0.35f; break;
+    default: break;
+    }
+    pose->brow_raise  += (t_br * es - pose->brow_raise)  * erate;
+    pose->brow_furrow += (t_bf * es - pose->brow_furrow) * erate;
+    pose->smile       += (t_sm * es - pose->smile)       * erate;
+    pose->frown       += (t_fr * es - pose->frown)       * erate;
+
+    /* Procedural eye-blink (~140 ms blink every ~3.8 s; closed when dead/sleeping) */
+    if (dead_or_asleep) {
+        pose->blink = 1.f;
+    } else if (blink_timer) {
+        *blink_timer -= dt;
+        if (*blink_timer <= 0.f) *blink_timer = 3.8f;
+        /* Blink occupies the first 0.14 s of each cycle (sin pulse 0 -> 1 -> 0) */
+        const f32 phase = 3.8f - *blink_timer;
+        pose->blink = (phase >= 0.f && phase < 0.14f) ? sinf((phase / 0.14f) * 3.14159265f) : 0.f;
+    }
+
+    /* Speech head-gesture exaggeration (nod & subtle tilt scaled by vocal energy + emotion intensity) */
+    if (!dead_or_asleep && (pose->jaw_open > 0.05f || pose->emotion_strength > 0.1f)) {
+        if (gesture_phase) *gesture_phase += dt * (4.5f + 2.5f * pose->emotion_strength);
+        const f32 ph = gesture_phase ? *gesture_phase : 0.f;
+        const f32 amp = (0.04f + 0.08f * pose->jaw_open) * (1.f + 0.6f * pose->emotion_strength);
+        pose->head_nod  += (sinf(ph) * amp - pose->head_nod) * erate;
+        pose->head_tilt += (cosf(ph * 0.63f) * amp * 0.5f - pose->head_tilt) * erate;
+    } else {
+        pose->head_nod  *= (1.f - erate);
+        pose->head_tilt *= (1.f - erate);
+    }
+}
+void osk_actors_set_emotion(u32 ref, OskFacialEmotion emo, f32 strength, f32 duration) {
+    Actor *a = find_actor(ref);
+    if (!a) return;
+    a->emo_kind = (u8)emo;
+    a->emo_strength = clampf(strength, 0.f, 1.f);
+    a->emo_t = duration > 0.f ? duration : 4.0f;
+}
+int osk_actors_get_facial_pose(u32 ref, OskFacialPose *out) {
+    const Actor *a = find_actor(ref);
+    if (!a || !out) return 0;
+    *out = a->facial;
+    return 1;
+}
+
+/* ---- HandIK & LookIK Public API ---- */
+void osk_actors_set_hand_ik(u32 ref, int hand, const f32 world_target[3], f32 weight) {
+    Actor *a = find_actor(ref);
+    if (!a || (hand != 0 && hand != 1)) return;
+    if (!world_target || weight <= 0.f) {
+        a->hand_ik_on[hand] = 0;
+        a->hand_ik_w[hand] = 0.f;
+        return;
+    }
+    a->hand_ik_on[hand] = 1;
+    memcpy(a->hand_ik_pos[hand], world_target, 12);
+    a->hand_ik_w[hand] = clampf(weight, 0.f, 1.f);
+}
+int osk_actors_get_look_ik(u32 ref, OskLookIkPose *out) {
+    const Actor *a = find_actor(ref);
+    if (!a || !out) return 0;
+    memset(out, 0, sizeof *out);
+    const f32 y = a->look_cur * a->look_w;
+    const f32 p = a->look_pcur * a->look_w + a->facial.head_nod;
+    /* Spine 15%, Neck 30%, Head 40%, Eye gaze 15% */
+    out->spine_yaw = y * 0.15f; out->spine_pitch = p * 0.15f;
+    out->neck_yaw  = y * 0.30f; out->neck_pitch  = p * 0.30f;
+    out->head_yaw  = y * 0.40f; out->head_pitch  = p * 0.40f;
+    out->eye_yaw   = y * 0.15f; out->eye_pitch   = p * 0.15f;
+    out->weight    = a->look_w;
+    return 1;
+}
+
+/* ---- Powered Ragdoll Hooks (bEnableHavokHit flinch + living knockdown & get-up) ---- */
+int osk_actors_hit_flinch(u32 ref, const f32 impulse[3], f32 duration) {
+    Actor *a = find_actor(ref);
+    if (!a || !impulse || a->combat_dead || a->rag || a->km_on) return 0;
+    if (!osk_actors_get_anim_var_bool(ref, "bEnableHavokHit")) return 0;
+    const AnimSet *S = &G.sets[a->set];
+    const s16 bone = S->chest_bone >= 0 ? S->chest_bone : S->head_bone;
+    if (bone < 0) return 0;
+    osk_ragdoll_flinch_trigger(&a->flinch, bone, impulse, duration);
+    return 1;
+}
+int osk_actors_knockdown(u32 ref, const f32 impulse[3], f32 getup_delay) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead || a->rag || !G.rag_data) return 0;
+    if (impulse) {
+        memcpy(a->blow, impulse, 12);
+        a->blow_at[0] = a->pos[0]; a->blow_at[1] = a->pos[1]; a->blow_at[2] = a->pos[2] + 80.f * a->scale;
+        a->blow_t = G.clock;
+    }
+    if (!rag_begin(a)) return 0;
+    a->knocked_down = 1;
+    a->kd_delay = getup_delay > 0.f ? getup_delay : 1.0f;
+    osk_actors_dispatch_anim_event(ref, "RagdollStart");
+    return 1;
+}
+int osk_actors_is_getting_up(u32 ref) {
+    const Actor *a = find_actor(ref);
+    return a && (a->getup.active || a->knocked_down);
 }
 
 /* ------------------------------------------------------------------ A1: queries, dialogue presence, armour, persistence */
@@ -7419,16 +8410,91 @@ static void foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 dz[2], f3
     }
 }
 
+static void quad_foot_ik_apply(const AnimSet *S, OskAnimMat34 *m, const f32 qdz[4], f32 pelvis_dz) {
+    if (!S->qik_ok) return;
+    f32 drop = clampf(pelvis_dz, -IK_MAX_DZ, IK_MAX_DZ);
+    if (fabsf(drop) > 0.05f) {
+        for (u32 b = 0; b < S->skel.bone_count && b < MAX_BONES; b++) m[b][11] += drop;
+    }
+    /* Lightweight 4-leg vertical plantar adjustment for quadrupeds (FL, FR, RL, RR). */
+    for (int l = 0; l < 4; l++) {
+        const f32 lift = clampf(qdz[l] - drop, -IK_MAX_DZ, IK_MAX_DZ);
+        if (fabsf(lift) < 0.25f) continue;
+        const s16 b_lo = S->qik_leg[l][1], b_ft = S->qik_leg[l][2];
+        if (b_lo >= 0 && (u32)b_lo < S->skel.bone_count) m[b_lo][11] += lift * 0.5f;
+        if (b_ft >= 0 && (u32)b_ft < S->skel.bone_count) m[b_ft][11] += lift;
+    }
+}
+
+static void hand_ik_apply(const AnimSet *S, OskAnimMat34 *m, const Actor *a) {
+    f32 W[12];
+    actor_world(a, W);
+    const f32 inv_s = a->scale > 1e-3f ? 1.f / a->scale : 1.f;
+    for (int h = 0; h < 2; h++) {
+        if (!a->hand_ik_on[h] || !S->hik_ok[h] || a->hand_ik_w[h] <= 0.01f) continue;
+        const s16 b0 = S->hik_arm[h][0], b1 = S->hik_arm[h][1], b2 = S->hik_arm[h][2];
+        /* Convert world target into actor model space */
+        const f32 d[3] = {a->hand_ik_pos[h][0] - W[3], a->hand_ik_pos[h][1] - W[7], a->hand_ik_pos[h][2] - W[11]};
+        const f32 T[3] = {
+            (W[0] * d[0] + W[4] * d[1] + W[8] * d[2]) * inv_s * inv_s,
+            (W[1] * d[0] + W[5] * d[1] + W[9] * d[2]) * inv_s * inv_s,
+            (W[2] * d[0] + W[6] * d[1] + W[10] * d[2]) * inv_s * inv_s
+        };
+        const f32 S0[3] = {m[b0][3], m[b0][7], m[b0][11]};
+        const f32 E0[3] = {m[b1][3], m[b1][7], m[b1][11]};
+        const f32 H0[3] = {m[b2][3], m[b2][7], m[b2][11]};
+        const f32 w = a->hand_ik_w[h];
+        const f32 G[3] = {H0[0] + (T[0] - H0[0]) * w, H0[1] + (T[1] - H0[1]) * w, H0[2] + (T[2] - H0[2]) * w};
+        f32 se[3] = {E0[0] - S0[0], E0[1] - S0[1], E0[2] - S0[2]};
+        f32 eh[3] = {H0[0] - E0[0], H0[1] - E0[1], H0[2] - E0[2]};
+        const f32 l1 = sqrtf(se[0] * se[0] + se[1] * se[1] + se[2] * se[2]);
+        const f32 l2 = sqrtf(eh[0] * eh[0] + eh[1] * eh[1] + eh[2] * eh[2]);
+        if (l1 < 1.f || l2 < 1.f) continue;
+        f32 u[3] = {G[0] - S0[0], G[1] - S0[1], G[2] - S0[2]};
+        f32 dist = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        if (dist < 1e-3f) continue;
+        u[0] /= dist; u[1] /= dist; u[2] /= dist;
+        const f32 dmax = (l1 + l2) * 0.995f, dmin = fabsf(l1 - l2) + 0.5f;
+        dist = clampf(dist, dmin, dmax);
+        const f32 pu = se[0] * u[0] + se[1] * u[1] + se[2] * u[2];
+        f32 pole[3] = {se[0] - u[0] * pu, se[1] - u[1] * pu, se[2] - u[2] * pu};
+        if (pole[0] * pole[0] + pole[1] * pole[1] + pole[2] * pole[2] < 1e-4f) pole[0] = 0.f, pole[1] = -1.f, pole[2] = 0.f;
+        ik_norm(pole);
+        const f32 ea = (l1 * l1 - l2 * l2 + dist * dist) / (2.f * dist);
+        const f32 eh_h = sqrtf(fmaxf(l1 * l1 - ea * ea, 0.f));
+        const f32 E2[3] = {S0[0] + u[0] * ea + pole[0] * eh_h, S0[1] + u[1] * ea + pole[1] * eh_h, S0[2] + u[2] * ea + pole[2] * eh_h};
+        const f32 H2[3] = {S0[0] + u[0] * dist, S0[1] + u[1] * dist, S0[2] + u[2] * dist};
+        m[b1][3] = E2[0]; m[b1][7] = E2[1]; m[b1][11] = E2[2];
+        const f32 dh[3] = {H2[0] - H0[0], H2[1] - H0[1], H2[2] - H0[2]};
+        /* Shift hand and its child attachments (weapon/shield/fingers) by dh */
+        for (u32 b = (u32)b2; b < S->skel.bone_count && b < MAX_BONES; b++) {
+            for (s32 j = (s32)b, gd = 0; j >= 0 && gd < MAX_BONES; j = S->skel.parent[j], gd++) {
+                if (j == b2) { m[b][3] += dh[0]; m[b][7] += dh[1]; m[b][11] += dh[2]; break; }
+            }
+        }
+    }
+}
+
 static void look_apply(const AnimSet *S, OskAnimMat34 *m, f32 yaw, f32 pitch, f32 base) {
-    f32 Rn[9], Rt[9], Rh[9];
-    look_rot_at(yaw * 0.4f, pitch * 0.4f, base, Rn);
-    rot_subtree(S, m, 1, S->neck_bone, Rn);
-    /* the head ends at the full turn: Rh = R(yaw, pitch) * Rn^T (exact, not an approximate sum of two rotations) */
-    look_rot_at(yaw, pitch, base, Rt);
+    /* Spine+Neck+Head+Eye LookIK: Spine2 takes 15%, Neck adds 30% (45% cumulative), Head adds 40% (85% cumulative);
+     * remaining 15% is eye gaze (reported via osk_actors_get_look_ik). */
+    f32 Rs[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    f32 Rn_tot[9], Rn[9], Rt[9], Rh[9];
+    if (S->chest_bone >= 0) {
+        look_rot_at(yaw * 0.15f, pitch * 0.15f, base, Rs);
+        rot_subtree(S, m, 1, S->chest_bone, Rs);
+    }
+    look_rot_at(yaw * 0.45f, pitch * 0.45f, base, Rn_tot);
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
-            Rh[i * 3 + j] = Rt[i * 3] * Rn[j * 3] + Rt[i * 3 + 1] * Rn[j * 3 + 1] + Rt[i * 3 + 2] * Rn[j * 3 + 2];
-    rot_subtree(S, m, 2, S->head_bone, Rh);
+            Rn[i * 3 + j] = Rn_tot[i * 3] * Rs[j * 3] + Rn_tot[i * 3 + 1] * Rs[j * 3 + 1] + Rn_tot[i * 3 + 2] * Rs[j * 3 + 2];
+    rot_subtree(S, m, 2, S->neck_bone, Rn);
+    /* Head finishes at 85% cumulative turn (remaining 15% is eye gaze) */
+    look_rot_at(yaw * 0.85f, pitch * 0.85f, base, Rt);
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            Rh[i * 3 + j] = Rt[i * 3] * Rn_tot[j * 3] + Rt[i * 3 + 1] * Rn_tot[j * 3 + 1] + Rt[i * 3 + 2] * Rn_tot[j * 3 + 2];
+    rot_subtree(S, m, 3, S->head_bone, Rh);
 }
 
 static void capsule_from_pose(Actor *a, const AnimSet *S) {

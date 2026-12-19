@@ -300,26 +300,67 @@ void osk_actors_revive_all(void);
  * Loaded actors only (call again after an actor spawns); combat maths stays in engine/combat: the actor decides and
  * reports what it does through the combat event callback, the app applies damage / healing / spell effects. */
 typedef struct OskCombatStyle {
-    f32 offensive, defensive; /* 0..1 (CSTY general offensive / defensive multipliers, normalised) */
+    /* Existing core fields (keep first for binary/source compatibility): */
+    f32 offensive, defensive; /* 0..1 (CSGD general offensive / defensive multipliers, normalised) */
     f32 block;               /* 0..1 chance to raise the guard against a blow it sees coming */
-    f32 strafe;              /* 0..1 how much it circles the target between attacks */
+    f32 strafe;              /* 0..1 how much it circles the target between attacks (CSCR circle) */
     f32 flee_health;         /* health fraction under which it backs off (0 = never) */
-    f32 magic;               /* 0..1 preference for spells over the weapon */
-    f32 ranged;              /* 0..1 preference for keeping its distance */
+    f32 magic;               /* 0..1 preference for spells over the weapon (CSGD magic) */
+    f32 ranged;              /* 0..1 preference for keeping its distance (CSGD ranged) */
     u8 flank;                /* circles round to the target's side instead of straight at it */
     u8 heals;                /* drinks potions / casts healing spells when hurt */
-    u8 pad[2];
+    u8 allow_dual_wield;     /* CSMD allow dual-wielding power attacks */
+    u8 confidence;           /* AI Data confidence 0=Cowardly 1=Cautious 2=Average 3=Brave 4=Foolhardy */
+    /* Full Skyrim LE TESCombatStyle subrecords (CSGD / CSMD / CSCR / CSLR / CSFL): */
+    f32 group_offensive;     /* CSGD group offensive mult */
+    f32 melee_mult;          /* CSGD melee score mult */
+    f32 shout_mult;          /* CSGD shout score mult */
+    f32 unarmed_mult;        /* CSGD unarmed score mult */
+    f32 staff_mult;          /* CSGD staff score mult */
+    f32 avoid_threat_chance; /* CSGD chance to seek cover / dodge threats (0..1) */
+    f32 attack_staggered_mult;       /* CSMD aggression multiplier when target is staggered */
+    f32 power_attack_staggered_mult; /* CSMD power attack multiplier when target is staggered */
+    f32 power_attack_blocking_mult;  /* CSMD power attack multiplier when target is blocking */
+    f32 bash_mult;                   /* CSMD shield/weapon bash chance multiplier */
+    f32 bash_recoiled_mult;          /* CSMD bash chance when target recoiled */
+    f32 bash_attack_mult;            /* CSMD bash chance to interrupt target attack */
+    f32 bash_power_attack_mult;      /* CSMD bash chance to interrupt target power attack */
+    f32 special_attack_mult;         /* CSMD standing/forward power attack multiplier */
+    f32 fallback_mult;               /* CSCR close-range fallback multiplier */
+    f32 flank_distance;              /* CSCR flank distance (units) */
+    f32 stalk_time;                  /* CSCR stalk time (seconds) */
+    f32 long_range_strafe_mult;      /* CSLR long-range strafe multiplier */
+    f32 flight_hover_chance;         /* CSFL dragon/flying hover chance */
+    f32 flight_dive_bomb_chance;     /* CSFL dive bomb chance */
+    f32 flight_ground_attack_chance; /* CSFL ground attack chance */
+    f32 flight_perch_attack_chance;  /* CSFL perch attack chance */
+    f32 flight_flying_attack_chance; /* CSFL flying attack chance */
 } OskCombatStyle;
 void osk_actors_default_combat_style(OskCombatStyle *cs);
 void osk_actors_set_combat_style(u32 ref_id, const OskCombatStyle *cs); /* NULL = default */
-enum { OSK_ASPELL_ATTACK = 0, OSK_ASPELL_HEAL = 1, OSK_ASPELL_WARD = 2 };
+enum {
+    OSK_ASPELL_ATTACK = 0,
+    OSK_ASPELL_HEAL = 1,
+    OSK_ASPELL_WARD = 2,
+    OSK_ASPELL_CLOAK = 3,
+    OSK_ASPELL_SUMMON = 4,
+    OSK_ASPELL_REANIMATE = 5,
+    OSK_ASPELL_BOUND_WEAPON = 6,
+    OSK_ASPELL_INVISIBILITY = 7,
+    OSK_ASPELL_LIGHT = 8,
+    OSK_ASPELL_DISARM = 9,
+    OSK_ASPELL_PARALYZE = 10,
+    OSK_ASPELL_SCROLL = 11,  /* consumable scroll: 0 magicka cost, decrements charges */
+    OSK_ASPELL_STAFF = 12    /* enchanted staff: 0 magicka cost, decrements charges, weighted by staff_mult */
+};
 typedef struct OskActorSpell {
-    u32 form;                /* SPEL */
-    f32 base_cost;           /* SPIT cost (magicka) */
+    u32 form;                /* SPEL / SCRL / WEAP (staff) */
+    f32 base_cost;           /* SPIT cost (magicka; 0 for scrolls/staves) */
     f32 range;               /* units it is cast from (attack spells), 0 = 2048 */
-    u8 kind, skill, pad[2];  /* OSK_ASPELL_*; the caster's skill in its school (0..100) */
+    u8 kind, skill;          /* OSK_ASPELL_*; the caster's skill in its school (0..100) */
+    u16 charges;             /* remaining uses for SCROLL / STAFF (0 = unlimited for normal spells) */
 } OskActorSpell;
-#define OSK_ACTOR_SPELLS 4
+#define OSK_ACTOR_SPELLS 12
 void osk_actors_set_combat_spells(u32 ref_id, const OskActorSpell *spells, u32 n); /* up to OSK_ACTOR_SPELLS */
 /* Magicka an NPC pays for a spell of base_cost at `skill` (0..100): base_cost * (1 - (skill / 400) ^ 0.65), the
  * game's skill-based cost reduction without perks. */
@@ -327,13 +368,25 @@ f32 osk_actors_npc_spell_cost(f32 base_cost, f32 skill);
 /* What the combat module knows: health (fraction of max), magicka now and its max, healing potions carried. Magicka is
  * then tracked here (spent on casts, regenerating 3% of max a second, a third of that in combat) until set again. */
 void osk_actors_set_combat_vitals(u32 ref_id, f32 health_frac, f32 magicka, f32 magicka_max, u32 potions);
-enum { OSK_TACTIC_NONE = 0, OSK_TACTIC_CLOSE, OSK_TACTIC_STRAFE, OSK_TACTIC_FLANK, OSK_TACTIC_RETREAT, OSK_TACTIC_CAST,
-       OSK_TACTIC_BLOCK, OSK_TACTIC_SEARCH, OSK_TACTIC_HEAL, OSK_TACTIC_KILLMOVE };
+/* Feeds target combat cues so NPC AI can exploit stagger, bash blockers, and path out of water. */
+void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
+/* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
+void osk_actors_disarm(u32 ref_id, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon);
+/* Configures NPC torch/backup equipment AI and interior darkness hint (equips torch at night or in dark interiors). */
+void osk_actors_set_equipment_ai(u32 ref_id, int has_torch, u32 backup_weapon, int is_dark_area);
+int osk_actors_has_torch_lit(u32 ref_id);
+enum {
+    OSK_TACTIC_NONE = 0, OSK_TACTIC_CLOSE, OSK_TACTIC_STRAFE, OSK_TACTIC_FLANK, OSK_TACTIC_RETREAT, OSK_TACTIC_CAST,
+    OSK_TACTIC_BLOCK, OSK_TACTIC_SEARCH, OSK_TACTIC_HEAL, OSK_TACTIC_KILLMOVE,
+    OSK_TACTIC_BASH, OSK_TACTIC_POWER_ATTACK, OSK_TACTIC_DISARM_PICKUP, OSK_TACTIC_YIELD,
+    OSK_TACTIC_COVER, OSK_TACTIC_EXIT_WATER
+};
 typedef struct OskActorCombatInfo {
     u8 combat_state;         /* Actor.GetCombatState: 0 not in combat, 1 in combat, 2 searching */
     u8 tactic;               /* OSK_TACTIC_* */
     u8 blocking, potions;
     f32 health, magicka, magicka_max;
+    u8 disarmed, torch_lit, yielding, power_attack_kind; /* power_attack_kind: 0 standing, 1 forward */
 } OskActorCombatInfo;
 int osk_actors_combat_info(u32 ref_id, OskActorCombatInfo *out);
 int osk_actors_is_blocking(u32 ref_id);
@@ -343,12 +396,54 @@ int osk_actors_incoming_attack(u32 ref_id, u32 attacker, const f32 attacker_pos[
 /* Search / alert (combat state 2): lost the target, goes to where it was last seen and looks around for `seconds`.
  * last_seen NULL or seconds <= 0 ends it. */
 void osk_actors_set_search(u32 ref_id, const f32 last_seen[3], f32 seconds);
-enum { OSK_ACTOR_CEV_BLOCK = 1, OSK_ACTOR_CEV_BLOCK_END, OSK_ACTOR_CEV_CAST, OSK_ACTOR_CEV_HEAL, OSK_ACTOR_CEV_RETREAT,
-       OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_KILLMOVE, OSK_ACTOR_CEV_KILLMOVE_HIT,
-       OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL };
-/* form: CAST / HEAL the spell (HEAL 0 = a potion); KILLMOVE*: the victim. pos: CAST the target point, else the actor. */
+enum {
+    OSK_ACTOR_CEV_BLOCK = 1, OSK_ACTOR_CEV_BLOCK_END, OSK_ACTOR_CEV_CAST, OSK_ACTOR_CEV_HEAL, OSK_ACTOR_CEV_RETREAT,
+    OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_KILLMOVE, OSK_ACTOR_CEV_KILLMOVE_HIT,
+    OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
+    OSK_ACTOR_CEV_BASH, OSK_ACTOR_CEV_POWER_ATTACK, OSK_ACTOR_CEV_PICKUP_WEAPON, OSK_ACTOR_CEV_SWITCH_WEAPON,
+    OSK_ACTOR_CEV_YIELD, OSK_ACTOR_CEV_TORCH_EQUIP, OSK_ACTOR_CEV_TORCH_UNEQUIP,
+    OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF
+};
+/* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward; KILLMOVE*: the victim. */
 typedef void (*OskActorCombatEvFn)(void *user, u32 ref_id, u32 ev, u32 form, const f32 pos[3]);
 void osk_actors_set_combat_event_callback(OskActorCombatEvFn fn, void *user);
+
+/* Pure Skyrim LE combat decision evaluator (used by runtime combat AI & unit tests without requiring pak data). */
+typedef struct OskCombatEvalIn {
+    OskCombatStyle style;
+    const OskActorSpell *spells;
+    u32 spell_count;
+    f32 health_frac;
+    f32 magicka;
+    f32 distance;
+    f32 melee_reach;
+    u8 has_melee;
+    u8 has_shield;
+    u8 disarmed;
+    u8 has_dropped_weapon;
+    f32 dropped_weapon_dist;
+    u32 backup_weapon;
+    u8 target_staggered;
+    u8 target_blocking;
+    u8 in_water;
+    u8 target_in_water;
+    u8 is_dark;
+    u8 has_torch;
+    u8 has_summon;
+    u8 has_cloak;
+    u8 has_corpse_near;
+    u8 is_invisible;
+    u8 potions;
+} OskCombatEvalIn;
+typedef struct OskCombatEvalOut {
+    u8 tactic;          /* OSK_TACTIC_* */
+    u8 power_forward;   /* 1 = forward power attack, 0 = standing */
+    u8 equip_torch;     /* 1 = should equip torch */
+    u8 use_fists;       /* 1 = disarmed fallback to fists */
+    u32 selected_form;  /* chosen spell / scroll / staff / backup weapon FormID */
+    u8 selected_kind;   /* OSK_ASPELL_* when tactic == OSK_TACTIC_CAST/HEAL */
+} OskCombatEvalOut;
+void osk_actors_eval_combat_decision(const OskCombatEvalIn *in, OskCombatEvalOut *out);
 
 /* ---- Killmoves: `attacker` finishes `victim` with a paired animation: both stand at the attacker's place facing the
  * way it faces and play their clips (anims pak keys; 0 = the attacker's normal attack, the victim's death) once; at
@@ -372,6 +467,142 @@ u32 osk_actors_followers(u32 *refs, u32 cap);
 /* The player went through a load door to (world, cell) at pos facing heading: following followers come along (placed
  * behind the player; scheduled ones leave their schedule while they follow). Returns how many. */
 u32 osk_actors_followers_teleport(const f32 pos[3], f32 heading, u32 world, u32 cell);
+
+/* ---- Follower Favor Mode (SetDoingFavor), Auto-Equip Scoring, Carry Weight, Marriage & Companion Slots ---- */
+typedef enum OskFavorCommand {
+    OSK_FAVOR_NONE = 0,
+    OSK_FAVOR_WAIT = 1,
+    OSK_FAVOR_FOLLOW = 2,
+    OSK_FAVOR_PICKUP_ITEM = 3,
+    OSK_FAVOR_UNLOCK = 4,
+    OSK_FAVOR_USE_FURNITURE = 5,
+    OSK_FAVOR_ATTACK = 6
+} OskFavorCommand;
+
+typedef struct OskFavorState {
+    u8 doing_favor;      /* SetDoingFavor active */
+    u8 command;          /* OskFavorCommand */
+    u8 completed;        /* 1 = last order completed */
+    u8 pad;
+    u32 target_ref;
+    f32 target_pos[3];
+} OskFavorState;
+
+int osk_actors_follower_set_doing_favor(u32 ref_id, int on);
+int osk_actors_follower_is_doing_favor(u32 ref_id);
+int osk_actors_follower_order(u32 ref_id, OskFavorCommand cmd, u32 target_ref, const f32 target_pos[3]);
+int osk_actors_follower_favor_state(u32 ref_id, OskFavorState *out);
+
+enum { OSK_FITEM_WEAPON = 0, OSK_FITEM_ARMOR = 1, OSK_FITEM_SHIELD = 2, OSK_FITEM_BOW = 3, OSK_FITEM_MISC = 4 };
+#define OSK_FOLLOWER_ARMOR_SLOTS 6u /* 0 head, 1 body, 2 hands, 3 feet, 4 shield, 5 ring/amulet */
+#define OSK_FOLLOWER_DEFAULT_CARRY 300.0f
+typedef struct OskFollowerItem {
+    u32 form_id;
+    u8 kind;     /* OSK_FITEM_* */
+    u8 slot;     /* 0..5 for armor/shield */
+    u8 pad[2];
+    f32 rating;  /* weapon damage or armor rating */
+    f32 weight;
+    u32 value;
+} OskFollowerItem;
+
+/* Gives an item to a follower: checks carry weight, updates weight, auto-equips stronger weapons/armor/shields.
+ * Returns 1 if accepted, 0 if overweight or not a follower. */
+int osk_actors_follower_give_item(u32 ref_id, const OskFollowerItem *item);
+int osk_actors_follower_remove_item(u32 ref_id, f32 weight, u32 form_id);
+void osk_actors_follower_set_carry_max(u32 ref_id, f32 max_weight);
+f32 osk_actors_follower_carry_weight(u32 ref_id, f32 *out_max);
+u32 osk_actors_follower_equipped_weapon(u32 ref_id);
+u32 osk_actors_follower_equipped_armor(u32 ref_id, u32 slot);
+
+/* Marriage / Spouse daily store income (Skyrim LE: 100 gold per elapsed game day). */
+#define OSK_MARRIAGE_DAILY_GOLD 100u
+void osk_actors_marriage_set_spouse(u32 spouse_ref, f32 current_game_day);
+u32 osk_actors_marriage_spouse(void);
+u32 osk_actors_marriage_accrued_gold(f32 current_game_day);
+u32 osk_actors_marriage_collect_gold(f32 current_game_day);
+
+/* Dedicated companion slots (Follower, Animal Companion, Housecarl, Steward, Spouse). */
+typedef enum OskCompanionSlot {
+    OSK_COMP_FOLLOWER = 0,
+    OSK_COMP_ANIMAL = 1,
+    OSK_COMP_HOUSECARL = 2,
+    OSK_COMP_STEWARD = 3,
+    OSK_COMP_SPOUSE = 4,
+    OSK_COMP_SLOT_COUNT = 5
+} OskCompanionSlot;
+void osk_actors_companion_set_slot(OskCompanionSlot slot, u32 ref_id);
+u32 osk_actors_companion_get_slot(OskCompanionSlot slot);
+
+/* ---- 4-Tier Process Level Queries ---- */
+/* Returns OskProcessLevel (0 High, 1 MiddleHigh, 2 MiddleLow, 3 Low) for `ref_id`. */
+int osk_actors_process_level(u32 ref_id);
+void osk_actors_process_level_counts(u32 counts[4]);
+
+/* ---- hkb Behavior Graph Variables & WaitForAnimationEvent Dispatch ---- */
+void osk_actors_set_anim_var_bool(u32 ref_id, const char *name, int val);
+int osk_actors_get_anim_var_bool(u32 ref_id, const char *name);
+void osk_actors_set_anim_var_int(u32 ref_id, const char *name, s32 val);
+s32 osk_actors_get_anim_var_int(u32 ref_id, const char *name);
+void osk_actors_set_anim_var_float(u32 ref_id, const char *name, f32 val);
+f32 osk_actors_get_anim_var_float(u32 ref_id, const char *name);
+
+typedef void (*OskActorBehaviorEvFn)(void *user, u32 ref_id, const char *event_name);
+u32 osk_actors_register_anim_event_wait(u32 ref_id, const char *event_name, OskActorBehaviorEvFn fn, void *user);
+void osk_actors_unregister_anim_event_wait(u32 handle);
+void osk_actors_dispatch_anim_event(u32 ref_id, const char *event_name);
+
+/* ---- 16-Phoneme Viseme + TRDT Emotion/Mood + Procedural Eye-Blink + Speech Head-Gesture Driver ---- */
+typedef enum OskFacialEmotion {
+    OSK_EMO_NEUTRAL = 0,
+    OSK_EMO_ANGER = 1,
+    OSK_EMO_DISGUST = 2,
+    OSK_EMO_FEAR = 3,
+    OSK_EMO_SAD = 4,
+    OSK_EMO_HAPPY = 5,
+    OSK_EMO_SURPRISE = 6,
+    OSK_EMO_PENSIVE = 7
+} OskFacialEmotion;
+
+typedef struct OskFacialPose {
+    f32 viseme[16];          /* 16 smoothed phoneme weights (Aah..W) */
+    f32 jaw_open;            /* 0..1 */
+    f32 lip_round;           /* 0..1 (Oh / OohQ / W) */
+    f32 lip_wide;            /* 0..1 (Eee / Eh / I) */
+    u8 emotion;              /* OskFacialEmotion (TRDT) */
+    u8 pad[3];
+    f32 emotion_strength;    /* 0..1 */
+    f32 brow_raise;          /* 0..1 */
+    f32 brow_furrow;         /* 0..1 */
+    f32 smile;               /* 0..1 */
+    f32 frown;               /* 0..1 */
+    f32 blink;               /* 0..1 procedural eye closure */
+    f32 head_nod;            /* rad: speech head-gesture pitch accent */
+    f32 head_tilt;           /* rad: speech head-gesture roll accent */
+} OskFacialPose;
+
+void osk_actors_set_emotion(u32 ref_id, OskFacialEmotion emo, f32 strength, f32 duration);
+int osk_actors_get_facial_pose(u32 ref_id, OskFacialPose *out);
+/* Standalone facial step helper (zero cost for non-talking/distant actors; also used by tests). */
+void osk_actors_facial_step(OskFacialPose *pose, const f32 *target_visemes, u32 n_visemes,
+                            OskFacialEmotion emo, f32 emo_strength, f32 *blink_timer, f32 *gesture_phase,
+                            int dead_or_asleep, f32 dt);
+
+/* ---- Lightweight HandIK & Spine+Neck+Head+Eye LookIK ---- */
+void osk_actors_set_hand_ik(u32 ref_id, int hand, const f32 world_target[3], f32 weight); /* hand: 0 left, 1 right; weight <= 0 clears */
+typedef struct OskLookIkPose {
+    f32 spine_yaw, spine_pitch;
+    f32 neck_yaw, neck_pitch;
+    f32 head_yaw, head_pitch;
+    f32 eye_yaw, eye_pitch;
+    f32 weight;
+} OskLookIkPose;
+int osk_actors_get_look_ik(u32 ref_id, OskLookIkPose *out);
+
+/* ---- Powered Ragdoll Hooks (bEnableHavokHit flinch + living knockdown & hkbGetUpModifier recovery) ---- */
+int osk_actors_hit_flinch(u32 ref_id, const f32 impulse[3], f32 duration);
+int osk_actors_knockdown(u32 ref_id, const f32 impulse[3], f32 getup_delay);
+int osk_actors_is_getting_up(u32 ref_id);
 
 /* ---- Dragon perches: rooftops and word walls a fighting dragon may land on (registered by the app from the loaded
  * cells; kind = OskActorDirective.perch: 1 tower / roof top, 3 rock / wall, 4 word wall). Cleared at a location

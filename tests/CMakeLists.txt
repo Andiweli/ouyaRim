@@ -45,3 +45,12 @@ osk_add_test(test_audio_ui_save_parity test_audio_ui_save_parity.c
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_audio_ui_save_parity PRIVATE m)
 endif()
+
+if(TARGET osk_actor AND TARGET osk_quest AND TARGET osk_game AND TARGET osk_world)
+  osk_add_test(test_ai_physics_stealth_crime_parity test_ai_physics_stealth_crime_parity.c
+    LIBS osk_actor osk_quest osk_game osk_world osk_anim osk_asset osk_platform osk_core)
+  target_compile_options(test_ai_physics_stealth_crime_parity PRIVATE -O2)
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(test_ai_physics_stealth_crime_parity PRIVATE m)
+  endif()
+endif()

@@ -94,9 +94,12 @@ static struct {
     size_t tracked;
     u8 *route;                  /* OskNavRoute* of the world (NULL: none) */
     u32 route_size;
-    /* dynamic obstacles (closed / locked doors, osk_nav_add_obstacle): A* does not cross an edge inside one */
-    struct { f32 c[3], r, hh; u32 gen; u8 used; } obst[OSK_NAV_MAX_OBSTACLES];
+    /* dynamic obstacles (closed / locked doors, Havok bodies, osk_nav_add_obstacle): A* does not cross an edge inside one */
+    struct { f32 c[3], r, hh; u32 gen; u32 body_handle; u8 used; } obst[OSK_NAV_MAX_OBSTACLES];
     u32 obst_n, obst_gen;
+    /* multi-cell door-link teleport graph stitching table */
+    OskNavDoorEdge door_edges[OSK_NAV_MAX_DOOR_EDGES];
+    u32 door_edge_n;
 } N;
 
 /* ------------------------------------------------------------------ slots */
@@ -1126,6 +1129,7 @@ u32 osk_nav_add_obstacle(const f32 pos[3], f32 radius, f32 half_height) {
     N.obst[i].r = radius;
     N.obst[i].hh = half_height > 0.f ? half_height : 128.f;
     N.obst[i].gen = ++N.obst_gen;
+    N.obst[i].body_handle = 0u;
     N.obst[i].used = 1;
     cache_clear(); /* cached corridors may run through it */
     return (i + 1u) | ((N.obst[i].gen & 0xFFFFu) << 16);
@@ -1199,4 +1203,231 @@ f32 osk_nav_area_near(const f32 p[3], f32 radius) {
             }
     }
     return area;
+}
+
+/* ------------------------------------------------------------------ Havok-body navcut hooks */
+u32 osk_nav_add_body_obstacle(u32 body_handle, const f32 pos[3], f32 radius, f32 half_height) {
+    if (!body_handle || !pos || radius <= 0.f) return 0u;
+    for (u32 i = 0; i < N.obst_n; i++) {
+        if (N.obst[i].used && N.obst[i].body_handle == body_handle) {
+            osk_nav_update_body_obstacle(body_handle, pos, radius, half_height);
+            return (i + 1u) | ((N.obst[i].gen & 0xFFFFu) << 16);
+        }
+    }
+    u32 h = osk_nav_add_obstacle(pos, radius, half_height);
+    if (h) {
+        u32 idx = (h & 0xFFFFu) - 1u;
+        if (idx < OSK_NAV_MAX_OBSTACLES) N.obst[idx].body_handle = body_handle;
+    }
+    return h;
+}
+
+void osk_nav_update_body_obstacle(u32 body_handle, const f32 pos[3], f32 radius, f32 half_height) {
+    if (!body_handle || !pos) return;
+    for (u32 i = 0; i < N.obst_n; i++) {
+        if (!N.obst[i].used || N.obst[i].body_handle != body_handle) continue;
+        const f32 dx = pos[0] - N.obst[i].c[0], dy = pos[1] - N.obst[i].c[1], dz = pos[2] - N.obst[i].c[2];
+        const f32 nr = radius > 0.f ? radius : N.obst[i].r;
+        const f32 nhh = half_height > 0.f ? half_height : N.obst[i].hh;
+        const int moved = (dx * dx + dy * dy + dz * dz > 64.f) || fabsf(nr - N.obst[i].r) > 4.f;
+        memcpy(N.obst[i].c, pos, 12);
+        N.obst[i].r = nr;
+        N.obst[i].hh = nhh;
+        if (moved) cache_clear();
+        return;
+    }
+}
+
+void osk_nav_remove_body_obstacle(u32 body_handle) {
+    if (!body_handle) return;
+    for (u32 i = 0; i < N.obst_n; i++) {
+        if (!N.obst[i].used || N.obst[i].body_handle != body_handle) continue;
+        N.obst[i].used = 0;
+        N.obst[i].body_handle = 0u;
+        while (N.obst_n && !N.obst[N.obst_n - 1].used) N.obst_n--;
+        cache_clear();
+        return;
+    }
+}
+
+/* ------------------------------------------------------------------ Multi-cell door-link stitching */
+int osk_nav_register_door_link(const OskNavDoorEdge *edge) {
+    if (!edge || !edge->door_ref) return 0;
+    for (u32 i = 0; i < N.door_edge_n; i++) {
+        if (N.door_edges[i].door_ref == edge->door_ref) {
+            N.door_edges[i] = *edge;
+            return 1;
+        }
+    }
+    if (N.door_edge_n >= OSK_NAV_MAX_DOOR_EDGES) return 0;
+    N.door_edges[N.door_edge_n++] = *edge;
+    return 1;
+}
+
+void osk_nav_clear_door_links(void) {
+    N.door_edge_n = 0u;
+}
+
+u32 osk_nav_door_link_count(void) {
+    return N.door_edge_n;
+}
+
+static int nav_space_eq(u32 w1, u32 c1, u32 w2, u32 c2) {
+    return w1 ? (w1 == w2 && c2 == 0u) : (w2 == 0u && c1 == c2);
+}
+
+u32 osk_nav_find_door_route(u32 from_world, u32 from_cell, const f32 from_pos[3],
+                            u32 to_world, u32 to_cell, const f32 to_pos[3],
+                            int allow_locked, OskNavDoorEdge *out_hops, u32 max_hops) {
+    if (nav_space_eq(from_world, from_cell, to_world, to_cell) || !N.door_edge_n || !out_hops || !max_hops)
+        return 0u;
+    /* Dijkstra over door edges (node i = state after taking door_edges[i]). Zero heap allocation. */
+    f32 dist[OSK_NAV_MAX_DOOR_EDGES];
+    s16 prev[OSK_NAV_MAX_DOOR_EDGES];
+    u8 vis[OSK_NAV_MAX_DOOR_EDGES];
+    const u32 n = N.door_edge_n;
+    for (u32 i = 0; i < n; i++) {
+        dist[i] = 1e30f;
+        prev[i] = -1;
+        vis[i] = 0;
+        const OskNavDoorEdge *e = &N.door_edges[i];
+        if (e->locked && !allow_locked) continue;
+        if (nav_space_eq(e->from_world, e->from_cell, from_world, from_cell)) {
+            f32 d = 0.f;
+            if (from_pos) {
+                const f32 dx = e->from_pos[0] - from_pos[0], dy = e->from_pos[1] - from_pos[1];
+                d = sqrtf(dx * dx + dy * dy);
+            }
+            dist[i] = d + (e->cost > 0.f ? e->cost : 256.f);
+        }
+    }
+
+    s32 best_goal = -1;
+    f32 best_total = 1e30f;
+    for (u32 iter = 0; iter < n; iter++) {
+        s32 u = -1;
+        f32 bd = 1e30f;
+        for (u32 i = 0; i < n; i++) {
+            if (!vis[i] && dist[i] < bd) { bd = dist[i]; u = (s32)i; }
+        }
+        if (u < 0) break;
+        vis[u] = 1;
+        const OskNavDoorEdge *eu = &N.door_edges[u];
+        if (nav_space_eq(eu->to_world, eu->to_cell, to_world, to_cell)) {
+            f32 tail = 0.f;
+            if (to_pos) {
+                const f32 dx = to_pos[0] - eu->to_pos[0], dy = to_pos[1] - eu->to_pos[1];
+                tail = sqrtf(dx * dx + dy * dy);
+            }
+            if (dist[u] + tail < best_total) {
+                best_total = dist[u] + tail;
+                best_goal = u;
+            }
+            continue;
+        }
+        for (u32 v = 0; v < n; v++) {
+            if (vis[v]) continue;
+            const OskNavDoorEdge *ev = &N.door_edges[v];
+            if (ev->locked && !allow_locked) continue;
+            if (!nav_space_eq(eu->to_world, eu->to_cell, ev->from_world, ev->from_cell)) continue;
+            const f32 dx = ev->from_pos[0] - eu->to_pos[0], dy = ev->from_pos[1] - eu->to_pos[1];
+            const f32 w = sqrtf(dx * dx + dy * dy) + (ev->cost > 0.f ? ev->cost : 256.f);
+            if (dist[u] + w < dist[v]) {
+                dist[v] = dist[u] + w;
+                prev[v] = (s16)u;
+            }
+        }
+    }
+    if (best_goal < 0) return 0u;
+    u32 chain[OSK_NAV_MAX_DOOR_EDGES];
+    u32 len = 0u;
+    for (s32 cur = best_goal; cur >= 0 && len < OSK_NAV_MAX_DOOR_EDGES; cur = prev[cur]) {
+        chain[len++] = (u32)cur;
+    }
+    u32 out_n = len < max_hops ? len : max_hops;
+    for (u32 k = 0; k < out_n; k++) {
+        out_hops[k] = N.door_edges[chain[len - 1u - k]];
+    }
+    return out_n;
+}
+
+/* ------------------------------------------------------------------ Tactical cover-edge query */
+int osk_nav_find_cover(const f32 actor_pos[3], const f32 threat_pos[3], f32 search_radius,
+                       OskNavCoverLosFn los_fn, void *los_user, f32 out_cover_pos[3]) {
+    if (!N.ok || !actor_pos || !threat_pos || !out_cover_pos || !(search_radius > 0.f)) return 0;
+    const f32 r2 = search_radius * search_radius;
+    const f32 t_eye[3] = {threat_pos[0], threat_pos[1], threat_pos[2] + 96.f};
+    f32 best_score = -1e30f;
+    f32 best_pos[3] = {0.f, 0.f, 0.f};
+    int found = 0;
+    u32 checked = 0u;
+
+    for (u32 si = 0; si < N.cfg.max_cells && checked < 64u; si++) {
+        const Slot *s = &N.slots[si];
+        if (s->state != SLOT_READY || !s->h->grid_w) continue;
+        const OskNavHeader *h = s->h;
+        if (actor_pos[0] < h->bmin[0] - search_radius || actor_pos[1] < h->bmin[1] - search_radius ||
+            actor_pos[0] > h->bmax[0] + search_radius || actor_pos[1] > h->bmax[1] + search_radius)
+            continue;
+        s32 gx = (s32)floorf((actor_pos[0] - h->bmin[0]) / h->grid_cell);
+        s32 gy = (s32)floorf((actor_pos[1] - h->bmin[1]) / h->grid_cell);
+        s32 gr = h->grid_cell > 1.f ? (s32)ceilf(search_radius / h->grid_cell) : 1;
+        if (gr < 1) gr = 1;
+        s32 y0 = gy - gr < 0 ? 0 : gy - gr, y1 = gy + gr >= h->grid_h ? h->grid_h - 1 : gy + gr;
+        s32 x0 = gx - gr < 0 ? 0 : gx - gr, x1 = gx + gr >= h->grid_w ? h->grid_w - 1 : gx + gr;
+
+        for (s32 y = y0; y <= y1 && checked < 64u; y++) {
+            for (s32 x = x0; x <= x1 && checked < 64u; x++) {
+                const u32 b = (u32)y * h->grid_w + (u32)x;
+                for (u32 k = s->grid[b]; k < s->grid[b + 1] && checked < 64u; k++) {
+                    const u32 t = s->grid_tris[k];
+                    const OskNavTri *tr = &s->tris[t];
+                    if (tr->flags & OSK_NAVT_WATER) continue;
+                    /* Look for triangles with a boundary edge (neighbor == -1, i.e. wall/pillar/cover edge). */
+                    int cover_edge = -1;
+                    for (int e = 0; e < 3; e++) {
+                        if (tr->n[e] == -1) { cover_edge = e; break; }
+                    }
+                    if (cover_edge < 0) continue;
+                    f32 c[3];
+                    tri_centroid(s, t, c);
+                    const f32 adx = c[0] - actor_pos[0], ady = c[1] - actor_pos[1];
+                    const f32 ad2 = adx * adx + ady * ady;
+                    if (ad2 > r2 || fabsf(c[2] - actor_pos[2]) > 192.f) continue;
+                    if (N.obst_n && obst_blocks(c)) continue;
+                    checked++;
+
+                    /* Candidate cover spot slightly inset from the boundary edge midpoint toward the triangle center. */
+                    const f32 *va = vtx(s, tr->v[cover_edge]);
+                    const f32 *vb = vtx(s, tr->v[(cover_edge + 1) % 3]);
+                    f32 mid[3] = {0.5f * (va[0] + vb[0]), 0.5f * (va[1] + vb[1]), 0.5f * (va[2] + vb[2])};
+                    f32 cand[3] = {mid[0] * 0.7f + c[0] * 0.3f, mid[1] * 0.7f + c[1] * 0.3f, c[2]};
+                    /* Outward edge normal (CCW triangle: right-hand normal of va->vb points outward into wall/cover). */
+                    f32 ex = vb[0] - va[0], ey = vb[1] - va[1];
+                    f32 el = sqrtf(ex * ex + ey * ey);
+                    if (el < 1e-3f) continue;
+                    f32 nx = ey / el, ny = -ex / el; /* points from triangle interior toward wall */
+                    f32 tx = threat_pos[0] - cand[0], ty = threat_pos[1] - cand[1];
+                    f32 td = sqrtf(tx * tx + ty * ty);
+                    if (td < 1.f) continue;
+                    /* Wall sits between actor and threat when outward normal points toward threat (dot > 0). */
+                    const f32 align = (nx * tx + ny * ty) / td;
+                    f32 score = align * 200.f - sqrtf(ad2) * 0.35f + (td > 256.f ? 60.f : -80.f);
+                    if (los_fn) {
+                        const f32 c_eye[3] = {cand[0], cand[1], cand[2] + 80.f};
+                        if (!los_fn(los_user, t_eye, c_eye)) score += 500.f; /* verified occluded! */
+                        else score -= 150.f;
+                    }
+                    if (!found || score > best_score) {
+                        best_score = score;
+                        memcpy(best_pos, cand, 12);
+                        found = 1;
+                    }
+                }
+            }
+        }
+    }
+    if (!found) return 0;
+    memcpy(out_cover_pos, best_pos, 12);
+    return 1;
 }

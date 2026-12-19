@@ -59,6 +59,7 @@ typedef struct Body {
     f32 scale, r, rr;   /* placement scale; bounding radius about x; corner radius */
     f32 fric, rest, lin_damp, ang_damp;
     f32 wfric, wrest;   /* against the world: havok's mix (geometric mean) with a static's default material */
+    f32 buoyancy;       /* Archimedes buoyancy ratio (> 1 floats, < 1 sinks; default 1.15) */
     f32 still, age, impact_t;
     u32 material;
     u32 pmask;          /* corners with a contact plane this frame */
@@ -81,6 +82,19 @@ typedef struct TriCache {
     CTri t[CACHE_TRIS];
 } TriCache;
 
+typedef struct PhysConstraint {
+    u8 used, broken, kind, pad;
+    u16 gen, pad2;
+    OskPhysConstraintDef def;
+} PhysConstraint;
+
+typedef struct PhysTrap {
+    u8 used, pad[3];
+    u16 gen, pad2;
+    f32 cd_left;
+    OskTrapDef def;
+} PhysTrap;
+
 static struct {
     const OskPhysHeader *h;
     const OskPhysBody *defs;
@@ -93,6 +107,17 @@ static struct {
     OskPhysStats st;
     OskPhysImpactFn impact;
     void *impact_user;
+    OskPhysBreakFn break_fn;
+    void *break_user;
+    OskTrapHitFn trap_fn;
+    void *trap_user;
+    PhysConstraint cons[OSK_PHYS_MAX_CONSTRAINTS];
+    u32 ncon;
+    u16 con_gen;
+    PhysTrap traps[OSK_PHYS_MAX_TRAPS];
+    u32 ntraps;
+    u16 trap_gen;
+    f32 water_flow[3];
     OskColTri tris[MAX_TRIS];
     f32 tscore[MAX_TRIS];
     u16 tidx[MAX_TRIS];
@@ -374,6 +399,7 @@ u32 osk_phys_add(const OskPhysBody *def, const f32 world[12], u64 user, int wake
     b->rest = def->restitution < 0.f ? 0.f : def->restitution > 0.9f ? 0.9f : def->restitution;
     b->lin_damp = def->lin_damp, b->ang_damp = def->ang_damp > 0.01f ? def->ang_damp : 0.01f;
     b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
+    b->buoyancy = m > 25.f ? 0.65f : 1.15f;
     b->material = def->material;
     b->layer = def->layer ? def->layer : (u8)OSK_PHYS_LAYER_CLUTTER;
     if (wake_it) wake(b);
@@ -395,6 +421,7 @@ u32 osk_phys_add_sphere(f32 radius, f32 mass, const f32 world[12], u64 user) {
     b->r = b->rr = r_safe;
     b->fric = 0.6f, b->rest = 0.15f, b->lin_damp = 0.05f, b->ang_damp = 0.4f;
     b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
+    b->buoyancy = m > 25.f ? 0.65f : 1.15f;
     b->layer = (u8)OSK_PHYS_LAYER_CLUTTER;
     wake(b);
     return handle_of(b);
@@ -406,6 +433,8 @@ void osk_phys_remove(u32 h) {
 }
 void osk_phys_clear(void) {
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) P.b[i].used = P.b[i].awake = 0;
+    osk_phys_clear_constraints();
+    osk_phys_clear_traps();
 }
 u32 osk_phys_find(u64 user) {
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++)
@@ -1254,6 +1283,9 @@ static void contacts(Body *b, f32 h, u32 pass) {
     }
 }
 
+static void solve_constraints(f32 h);
+static void step_traps(const OskPhysChar *chars, u32 nchar, f32 dt);
+
 void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *chars, u32 nchar) {
     const u64 t0 = osk_time_us();
     P.st.contacts = P.st.tris = 0;
@@ -1333,6 +1365,18 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     } else {
         P.carry -= (f32)n * SUBSTEP;
     }
+    /* Pre-check water height once per awake body (0 cost outdoors on dry land!). */
+    f32 body_wz[OSK_PHYS_SLOTS];
+    u8 body_has_w[OSK_PHYS_SLOTS];
+    if (n_awake) {
+        for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
+            const Body *b = &P.b[i];
+            if (b->used && b->awake && osk_collision_water_height(col, b->x[0], b->x[1], &body_wz[i]))
+                body_has_w[i] = 1;
+            else
+                body_has_w[i] = 0;
+        }
+    }
     P.in_step = 1;
     for (u32 s = 0; s < n && n_awake; s++) {
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
@@ -1341,9 +1385,25 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
             memcpy(b->px, b->x, sizeof b->px), memcpy(b->pq, b->q, sizeof b->pq);
             if (b->hold) continue;
             b->v[2] -= GRAVITY * h;
+            /* Archimedes buoyancy + water drag + river flow (single float check when dry -> 0 cost on land!). */
+            if (body_has_w[i] && b->x[2] - b->r < body_wz[i]) {
+                const f32 diam = b->r > 0.5f ? 2.f * b->r : 1.f;
+                f32 sub = (body_wz[i] - (b->x[2] - b->r)) / diam;
+                if (sub > 1.f) sub = 1.f;
+                const f32 buoy = b->buoyancy > 0.f ? b->buoyancy : 1.15f;
+                b->v[2] += GRAVITY * buoy * sub * h;
+                const f32 wdrag = fminf(1.f, 4.5f * sub * h);
+                const f32 adrag = fminf(1.f, 3.5f * sub * h);
+                for (int k = 0; k < 3; k++) {
+                    b->v[k] += (P.water_flow[k] - b->v[k]) * wdrag;
+                    b->w[k] *= (1.f - adrag);
+                }
+            }
             for (int k = 0; k < 3; k++) b->x[k] += b->v[k] * h;
             qturn(b->q, b->w[0] * h, b->w[1] * h, b->w[2] * h);
         }
+        /* Pass 0: fixed-pool PBD rigid-body constraints (strictly 0 cost when P.ncon == 0!). */
+        if (P.ncon) solve_constraints(h);
         /* Pass 1: body-body pair constraints. Never test a hollow/convex hull's outer corners against a sphere
          * redundantly (sphere-vs-hull already tests exact faces/pieces; hull-vs-sphere lifts a hollow crate by its rim). */
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
@@ -1440,6 +1500,8 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         }
     }
     P.in_step = 0;
+    /* bhkTrapListener trigger pass (strictly 0 cost when P.ntraps == 0!). */
+    if (P.ntraps) step_traps(chars, nchar, dt);
     /* rest */
     for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
         Body *b = &P.b[i];
@@ -1478,4 +1540,400 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
                    (double)b->w[0], (double)b->w[1], (double)b->w[2], (unsigned)b->pmask, (double)b->still);
     }
 #endif
+}
+
+/* ============================================================================
+ * Velocity Query, Water Buoyancy, PBD Constraints, Traps & Cart Tether
+ * ============================================================================ */
+
+int osk_phys_velocity(u32 h, f32 vel[3], f32 ang_vel[3]) {
+    const Body *b = body_of(h);
+    if (!b) return 0;
+    if (vel) memcpy(vel, b->v, 12);
+    if (ang_vel) memcpy(ang_vel, b->w, 12);
+    return 1;
+}
+
+void osk_phys_set_water_flow(const f32 flow_vel[3]) {
+    if (flow_vel) memcpy(P.water_flow, flow_vel, 12);
+    else P.water_flow[0] = P.water_flow[1] = P.water_flow[2] = 0.f;
+}
+
+void osk_phys_set_buoyancy(u32 h, f32 ratio) {
+    Body *b = body_of(h);
+    if (b && isfinite(ratio) && ratio > 0.f) b->buoyancy = ratio;
+}
+
+/* ---- Fixed-Pool PBD Rigid-Body Constraints ---- */
+void osk_phys_set_break_fn(OskPhysBreakFn fn, void *user) { P.break_fn = fn, P.break_user = user; }
+
+u32 osk_phys_add_constraint(const OskPhysConstraintDef *def) {
+    if (!def || !def->kind || !body_of(def->body_a)) return OSK_PHYS_NONE;
+    for (u32 i = 0; i < OSK_PHYS_MAX_CONSTRAINTS; i++) {
+        if (P.cons[i].used) continue;
+        PhysConstraint *c = &P.cons[i];
+        memset(c, 0, sizeof *c);
+        c->used = 1;
+        c->kind = def->kind;
+        c->gen = ++P.con_gen ? P.con_gen : ++P.con_gen;
+        c->def = *def;
+        if (c->def.stiffness <= 0.f || c->def.stiffness > 1.f) c->def.stiffness = 0.85f;
+        if (c->def.damping < 0.f) c->def.damping = 0.15f;
+        if (norm3(c->def.axis_a) < 1e-4f) c->def.axis_a[0] = 0.f, c->def.axis_a[1] = 0.f, c->def.axis_a[2] = 1.f;
+        if (norm3(c->def.axis_b) < 1e-4f) memcpy(c->def.axis_b, c->def.axis_a, 12);
+        P.ncon++;
+        return ((u32)c->gen << 16) | (i + 1u);
+    }
+    return OSK_PHYS_NONE;
+}
+
+static PhysConstraint *con_of(u32 ch) {
+    const u32 i = (ch & 0xFFFFu) - 1u;
+    if (!ch || i >= OSK_PHYS_MAX_CONSTRAINTS || !P.cons[i].used || P.cons[i].gen != (u16)(ch >> 16)) return NULL;
+    return &P.cons[i];
+}
+
+void osk_phys_remove_constraint(u32 ch) {
+    PhysConstraint *c = con_of(ch);
+    if (!c) return;
+    c->used = 0;
+    if (P.ncon > 0u) P.ncon--;
+}
+
+void osk_phys_clear_constraints(void) {
+    memset(P.cons, 0, sizeof P.cons);
+    P.ncon = 0u;
+}
+
+int osk_phys_constraint_broken(u32 ch) {
+    const PhysConstraint *c = con_of(ch);
+    return !c || c->broken;
+}
+
+u32 osk_phys_constraint_count(void) { return P.ncon; }
+
+static void con_apply_pos(Body *a, const f32 Ra[9], const f32 ra[3],
+                          Body *b, const f32 Rb[9], const f32 rb[3],
+                          const f32 err[3], f32 stiff, f32 *out_impulse_mag, f32 h) {
+    f32 dir[3] = {err[0], err[1], err[2]};
+    const f32 dist = norm3(dir);
+    if (out_impulse_mag) *out_impulse_mag = 0.f;
+    if (dist < 1e-5f) return;
+    const f32 wa = (a && !a->keyframed) ? inv_mass_at(a, Ra, ra, dir) : 0.f;
+    const f32 wb = (b && !b->keyframed) ? inv_mass_at(b, Rb, rb, dir) : 0.f;
+    const f32 wsum = wa + wb;
+    if (wsum <= 1e-8f) return;
+    const f32 lam = (dist * stiff) / wsum;
+    if (out_impulse_mag) *out_impulse_mag = lam / (h > 1e-5f ? h : SUBSTEP);
+    if (a && !a->keyframed) {
+        const f32 nd[3] = {-dir[0], -dir[1], -dir[2]};
+        shift(a, Ra, ra, nd, lam);
+    }
+    if (b && !b->keyframed) {
+        shift(b, Rb, rb, dir, lam);
+    }
+}
+
+static void solve_constraints(f32 h) {
+    for (u32 i = 0; i < OSK_PHYS_MAX_CONSTRAINTS; i++) {
+        PhysConstraint *c = &P.cons[i];
+        if (!c->used || c->broken) continue;
+        Body *a = body_of(c->def.body_a);
+        Body *b = c->def.body_b ? body_of(c->def.body_b) : NULL;
+        if (!a || (c->def.body_b && !b)) continue;
+        if (!a->awake && (!b || !b->awake)) continue; /* 0 work when both ends are asleep */
+        if (a->hold || (b && b->hold)) continue;
+
+        f32 Ra[9], Rb[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        q_to_mat(a->q, Ra);
+        if (b) q_to_mat(b->q, Rb);
+
+        f32 ra[3], pa[3], rb[3] = {0, 0, 0}, pb[3];
+        mv(Ra, c->def.pivot_a, ra);
+        for (int k = 0; k < 3; k++) pa[k] = a->x[k] + ra[k];
+        if (b) {
+            mv(Rb, c->def.pivot_b, rb);
+            for (int k = 0; k < 3; k++) pb[k] = b->x[k] + rb[k];
+        } else {
+            memcpy(pb, c->def.pivot_b, 12);
+        }
+
+        f32 imp_mag = 0.f;
+        const f32 stiff = c->def.stiffness;
+        switch (c->kind) {
+        case OSK_PCON_BALL_SOCKET:
+        case OSK_PCON_BREAKABLE: {
+            const f32 err[3] = {pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]};
+            con_apply_pos(a, Ra, ra, b, Rb, rb, err, stiff, &imp_mag, h);
+            break;
+        }
+        case OSK_PCON_STIFF_SPRING: {
+            f32 d[3] = {pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]};
+            const f32 len = sqrtf(dot3(d, d));
+            if (len > 1e-4f) {
+                const f32 diff = len - c->def.rest_length;
+                const f32 err[3] = {d[0] / len * diff, d[1] / len * diff, d[2] / len * diff};
+                con_apply_pos(a, Ra, ra, b, Rb, rb, err, stiff * 0.5f, &imp_mag, h);
+            }
+            break;
+        }
+        case OSK_PCON_HINGE:
+        case OSK_PCON_LIMITED_HINGE: {
+            /* 1. Keep hinge anchor points coincident */
+            const f32 err[3] = {pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]};
+            con_apply_pos(a, Ra, ra, b, Rb, rb, err, stiff, &imp_mag, h);
+            /* 2. Align hinge axes (remove angular DOF perpendicular to hinge axis) */
+            q_to_mat(a->q, Ra);
+            if (b) q_to_mat(b->q, Rb);
+            f32 ax_a[3], ax_b[3], corr[3];
+            mv(Ra, c->def.axis_a, ax_a);
+            if (b) mv(Rb, c->def.axis_b, ax_b);
+            else memcpy(ax_b, c->def.axis_b, 12);
+            cross3(ax_a, ax_b, corr);
+            const f32 sin_e = sqrtf(dot3(corr, corr));
+            if (sin_e > 1e-4f) {
+                const f32 k = stiff * 0.5f;
+                if (!a->keyframed) qturn(a->q, corr[0] * k, corr[1] * k, corr[2] * k);
+                if (b && !b->keyframed) qturn(b->q, -corr[0] * k, -corr[1] * k, -corr[2] * k);
+            }
+            /* 3. Limited hinge angle clamp around hinge axis */
+            if (c->kind == OSK_PCON_LIMITED_HINGE && c->def.max_limit > c->def.min_limit) {
+                q_to_mat(a->q, Ra);
+                if (b) q_to_mat(b->q, Rb);
+                /* Measure swing angle using local +X perpendicular reference */
+                f32 ref_l[3] = {1.f, 0.f, 0.f};
+                if (fabsf(c->def.axis_a[0]) > 0.9f) ref_l[0] = 0.f, ref_l[1] = 1.f;
+                f32 wa_r[3], wb_r[3], cr[3];
+                mv(Ra, ref_l, wa_r);
+                if (b) mv(Rb, ref_l, wb_r);
+                else memcpy(wb_r, ref_l, 12);
+                cross3(wb_r, wa_r, cr);
+                const f32 ang = atan2f(dot3(cr, ax_b), dot3(wa_r, wb_r));
+                f32 over = 0.f;
+                if (ang > c->def.max_limit) over = ang - c->def.max_limit;
+                else if (ang < c->def.min_limit) over = ang - c->def.min_limit;
+                if (fabsf(over) > 1e-4f) {
+                    const f32 k = -over * stiff;
+                    if (!a->keyframed) qturn(a->q, ax_b[0] * k, ax_b[1] * k, ax_b[2] * k);
+                    if (b && !b->keyframed) qturn(b->q, -ax_b[0] * k, -ax_b[1] * k, -ax_b[2] * k);
+                }
+            }
+            break;
+        }
+        case OSK_PCON_PRISMATIC: {
+            /* Constrain displacement perpendicular to slide axis to 0, and clamp slide along axis to [min, max]. */
+            f32 ax[3];
+            if (b) mv(Rb, c->def.axis_b, ax);
+            else memcpy(ax, c->def.axis_b, 12);
+            norm3(ax);
+            const f32 d[3] = {pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]};
+            const f32 along = dot3(d, ax);
+            f32 clamp_along = along;
+            if (c->def.max_limit >= c->def.min_limit) {
+                if (clamp_along < c->def.min_limit) clamp_along = c->def.min_limit;
+                if (clamp_along > c->def.max_limit) clamp_along = c->def.max_limit;
+            }
+            const f32 err[3] = {
+                d[0] - ax[0] * clamp_along,
+                d[1] - ax[1] * clamp_along,
+                d[2] - ax[2] * clamp_along
+            };
+            con_apply_pos(a, Ra, ra, b, Rb, rb, err, stiff, &imp_mag, h);
+            break;
+        }
+        default:
+            break;
+        }
+
+        /* Breakable constraint impulse check */
+        if (c->def.break_impulse > 0.f && imp_mag > c->def.break_impulse) {
+            c->broken = 1;
+            const u32 ch = ((u32)c->gen << 16) | (i + 1u);
+            if (P.break_fn) P.break_fn(P.break_user, ch, c->def.body_a, c->def.body_b);
+        }
+    }
+}
+
+/* ---- bhkTrapListener Contact Trigger System ---- */
+void osk_phys_set_trap_fn(OskTrapHitFn fn, void *user) { P.trap_fn = fn, P.trap_user = user; }
+
+u32 osk_phys_add_trap(const OskTrapDef *def) {
+    if (!def || !def->kind) return OSK_PHYS_NONE;
+    for (u32 i = 0; i < OSK_PHYS_MAX_TRAPS; i++) {
+        if (P.traps[i].used) continue;
+        PhysTrap *t = &P.traps[i];
+        memset(t, 0, sizeof *t);
+        t->used = 1;
+        t->gen = ++P.trap_gen ? P.trap_gen : ++P.trap_gen;
+        t->def = *def;
+        if (t->def.vel_threshold <= 0.f) {
+            t->def.vel_threshold = (def->kind == OSK_TRAP_TRIPWIRE || def->kind == OSK_TRAP_PRESSURE_PLATE) ? 5.f : 120.f;
+        }
+        if (t->def.cooldown <= 0.f) t->def.cooldown = 0.75f;
+        P.ntraps++;
+        return ((u32)t->gen << 16) | (i + 1u);
+    }
+    return OSK_PHYS_NONE;
+}
+
+static PhysTrap *trap_of(u32 th) {
+    const u32 i = (th & 0xFFFFu) - 1u;
+    if (!th || i >= OSK_PHYS_MAX_TRAPS || !P.traps[i].used || P.traps[i].gen != (u16)(th >> 16)) return NULL;
+    return &P.traps[i];
+}
+
+void osk_phys_remove_trap(u32 th) {
+    PhysTrap *t = trap_of(th);
+    if (!t) return;
+    t->used = 0;
+    if (P.ntraps > 0u) P.ntraps--;
+}
+
+void osk_phys_clear_traps(void) {
+    memset(P.traps, 0, sizeof P.traps);
+    P.ntraps = 0u;
+}
+
+int osk_phys_trap_set_armed(u32 th, int armed) {
+    PhysTrap *t = trap_of(th);
+    if (!t) return 0;
+    t->def.armed = (u8)(armed ? 1 : 0);
+    return 1;
+}
+
+u32 osk_phys_trap_count(void) { return P.ntraps; }
+
+static void step_traps(const OskPhysChar *chars, u32 nchar, f32 dt) {
+    for (u32 i = 0; i < OSK_PHYS_MAX_TRAPS; i++) {
+        PhysTrap *t = &P.traps[i];
+        if (!t->used) continue;
+        if (t->cd_left > 0.f) {
+            t->cd_left -= dt;
+            if (t->cd_left < 0.f) t->cd_left = 0.f;
+        }
+        f32 tpos[3], tvel[3] = {0.f, 0.f, 0.f};
+        memcpy(tpos, t->def.pos, 12);
+        if (t->def.body_handle) {
+            const Body *tb = body_of(t->def.body_handle);
+            if (tb) {
+                memcpy(tpos, tb->x, 12);
+                memcpy(tvel, tb->v, 12);
+                memcpy(t->def.pos, tb->x, 12);
+            }
+        }
+        if (!t->def.armed || t->cd_left > 0.f || !chars || !nchar) continue;
+        const int is_trigger = (t->def.kind == OSK_TRAP_TRIPWIRE || t->def.kind == OSK_TRAP_PRESSURE_PLATE);
+        for (u32 c = 0; c < nchar; c++) {
+            if (!osk_collision_capsule_overlaps_aabb(chars[c].feet, chars[c].radius, chars[c].height,
+                                                     tpos, t->def.half_extents))
+                continue;
+            const f32 rv[3] = {tvel[0] - chars[c].vel[0], tvel[1] - chars[c].vel[1], tvel[2] - chars[c].vel[2]};
+            const f32 speed = sqrtf(dot3(rv, rv));
+            if (!is_trigger && speed < t->def.vel_threshold) continue;
+            if (is_trigger && speed < t->def.vel_threshold && t->def.vel_threshold > 5.f) continue;
+            const f32 scale = is_trigger ? 1.f : fminf(2.5f, speed / (t->def.vel_threshold > 1.f ? t->def.vel_threshold : 120.f));
+            if (P.trap_fn) {
+                P.trap_fn(P.trap_user, t->def.ref_id, t->def.kind, c, tpos, speed, t->def.damage * scale, t->def.stagger);
+            }
+            t->cd_left = t->def.cooldown;
+            if (t->def.one_shot) t->def.armed = 0;
+            break;
+        }
+    }
+}
+
+/* ---- MQ101 / Wagon Cart Tether Physics (cart_physics_defaults.json 1:1) ---- */
+void osk_phys_cart_defaults(OskCartPhysParams *p) {
+    if (!p) return;
+    memset(p, 0, sizeof *p);
+    p->horse_offset[0]  = 0.0f;   /* fHorseOffsetX:Cart */
+    p->horse_offset[1]  = 200.0f; /* fHorseOffsetY:Cart */
+    p->horse_offset[2]  = 0.0f;   /* fHorseOffsetZ:Cart */
+    p->cart_pivot[0]    = 0.0f;   /* fCartPivotX:Cart */
+    p->cart_pivot[1]    = 3.0f;   /* fCartPivotY:Cart */
+    p->cart_pivot[2]    = 0.7f;   /* fCartPivotZ:Cart */
+    p->horse_pivot[0]   = 0.0f;   /* fHorsePivotX:Cart */
+    p->horse_pivot[1]   = 0.0f;
+    p->horse_pivot[2]   = 0.0f;
+    p->cart_limit_min   = -0.75f; /* fCartLimitMin:Cart */
+    p->cart_limit_max   = 0.75f;  /* fCartLimitMax:Cart */
+    p->tether_offset[0] = 50.0f;  /* fTetherOffsetX:Cart */
+    p->tether_offset[1] = 163.0f; /* fTetherOffsetY:Cart */
+    p->tether_offset[2] = 13.0f;  /* fTetherOffsetZ:Cart */
+    p->pole_z_offset    = -20.0f; /* fPoleZOffset:Cart */
+    p->grav_mult        = 3.5f;   /* fGravMult:Cart */
+    p->friction         = 100.0f; /* fFriction:Cart */
+    p->mass             = 130.0f; /* fMass:Cart */
+    p->wheel_ang_damp   = 0.01f;  /* fWheelAngDamp:Cart */
+    p->tip_impulse      = 500.0f; /* fTipImpulse:Cart */
+    p->wheel_radius     = 48.0f;
+}
+
+void osk_phys_cart_tether_step(OskCartTetherState *st, const OskCartPhysParams *p_in,
+                               const f32 horse_pos[3], f32 horse_heading, f32 ground_z, f32 dt) {
+    if (!st || !horse_pos || !(dt > 0.f) || !isfinite(dt)) return;
+    if (st->keyframed) {
+        st->vel[0] = st->vel[1] = st->vel[2] = 0.f;
+        st->wheel_omega = 0.f;
+        return;
+    }
+    OskCartPhysParams def;
+    const OskCartPhysParams *p = p_in ? p_in : (osk_phys_cart_defaults(&def), &def);
+    const f32 tow = p->horse_offset[1] > 1.f ? p->horse_offset[1] : 200.f;
+    const f32 prev_x = st->pos[0], prev_y = st->pos[1];
+
+    /* Two-body damped tether: pull cart front axle to maintain `tow` behind horse, heading aligned to hitch line */
+    const f32 dx = horse_pos[0] - st->pos[0], dy = horse_pos[1] - st->pos[1];
+    const f32 dist = sqrtf(dx * dx + dy * dy);
+    if (dist > 1e-3f) {
+        const f32 nx = dx / dist, ny = dy / dist;
+        const f32 target_x = horse_pos[0] - nx * tow;
+        const f32 target_y = horse_pos[1] - ny * tow;
+        const f32 w = 18.f * (130.f / (p->mass > 10.f ? p->mass : 130.f));
+        const f32 alpha = 1.f - expf(-w * dt);
+        st->pos[0] += (target_x - st->pos[0]) * alpha;
+        st->pos[1] += (target_y - st->pos[1]) * alpha;
+        st->heading = atan2f(nx, ny);
+    }
+
+    /* Vertical ground suspension weighted by fGravMult (3.5) */
+    const f32 gz_w = 14.f * sqrtf(p->grav_mult > 0.1f ? p->grav_mult / 3.5f : 1.f);
+    st->pos[2] += (ground_z - st->pos[2]) * (1.f - expf(-gz_w * dt));
+
+    st->vel[0] = (st->pos[0] - prev_x) / dt;
+    st->vel[1] = (st->pos[1] - prev_y) / dt;
+    st->vel[2] = 0.f;
+
+    /* Clamp horse-to-cart hitch yaw to [fCartLimitMin, fCartLimitMax] = [-0.75, +0.75] rad */
+    f32 ha = horse_heading - st->heading;
+    while (ha > 3.14159265f) ha -= 6.2831853f;
+    while (ha < -3.14159265f) ha += 6.2831853f;
+    if (ha > p->cart_limit_max) ha = p->cart_limit_max;
+    else if (ha < p->cart_limit_min) ha = p->cart_limit_min;
+    st->hitch_angle = ha;
+
+    /* Wheel spin & angular damping (fWheelAngDamp = 0.01) */
+    const f32 sy = sinf(st->heading), cy = cosf(st->heading);
+    const f32 fwd_v = st->vel[0] * sy + st->vel[1] * cy;
+    const f32 wr = p->wheel_radius > 1.f ? p->wheel_radius : 48.f;
+    if (fabsf(fwd_v) > 0.5f) {
+        st->wheel_omega = fwd_v / wr;
+    } else {
+        st->wheel_omega *= expf(-(p->wheel_ang_damp * 60.f + p->friction * 0.02f) * dt);
+        if (fabsf(st->wheel_omega) < 1e-4f) st->wheel_omega = 0.f;
+    }
+    st->wheel_spin += st->wheel_omega * dt;
+
+    /* Harness bone world coordinates (sHarnessBoneLeft, sHarnessBoneRight, sHarnessBoneCart) */
+    const f32 rx = cy, ry = -sy; /* right = (cos h, -sin h), fwd = (sin h, cos h) */
+    const f32 tx = p->tether_offset[0], ty = p->tether_offset[1], tz = p->tether_offset[2];
+    st->harness_left[0]  = st->pos[0] - rx * tx + sy * ty;
+    st->harness_left[1]  = st->pos[1] - ry * tx + cy * ty;
+    st->harness_left[2]  = st->pos[2] + tz;
+    st->harness_right[0] = st->pos[0] + rx * tx + sy * ty;
+    st->harness_right[1] = st->pos[1] + ry * tx + cy * ty;
+    st->harness_right[2] = st->pos[2] + tz;
+    st->harness_cart[0]  = st->pos[0] + sy * (ty * 0.5f);
+    st->harness_cart[1]  = st->pos[1] + cy * (ty * 0.5f);
+    st->harness_cart[2]  = st->pos[2] + tz + p->pole_z_offset;
 }

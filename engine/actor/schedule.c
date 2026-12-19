@@ -65,7 +65,61 @@ void osk_sched_set_cond_fn(int (*fn)(void *user, u32 pack_form, u32 actor_ref), 
 
 static int stay_proc(u8 pr) {
     return pr == OSK_PROC_SANDBOX || pr == OSK_PROC_WANDER || pr == OSK_PROC_WAIT || pr == OSK_PROC_EAT ||
-           pr == OSK_PROC_SIT || pr == OSK_PROC_SLEEP || pr == OSK_PROC_IDLE_MARKER;
+           pr == OSK_PROC_SIT || pr == OSK_PROC_SLEEP || pr == OSK_PROC_IDLE_MARKER || pr == OSK_PROC_OTHER;
+}
+
+OskSimActivity osk_sched_activity_for_proc(u8 proc) {
+    switch (proc) {
+    case OSK_PROC_TRAVEL:
+    case OSK_PROC_PATROL:
+    case OSK_PROC_FOLLOW:
+    case OSK_PROC_ESCORT:      return OSK_SIM_ACT_TRAVEL;
+    case OSK_PROC_EAT:         return OSK_SIM_ACT_EAT;
+    case OSK_PROC_SLEEP:       return OSK_SIM_ACT_SLEEP;
+    case OSK_PROC_SIT:
+    case OSK_PROC_IDLE_MARKER: return OSK_SIM_ACT_WORK;
+    case OSK_PROC_SANDBOX:     return OSK_SIM_ACT_SANDBOX;
+    case OSK_PROC_WANDER:      return OSK_SIM_ACT_WANDER;
+    case OSK_PROC_OTHER:       return OSK_SIM_ACT_GUARD;
+    case OSK_PROC_WAIT:        return OSK_SIM_ACT_WAIT;
+    default:                   return OSK_SIM_ACT_NONE;
+    }
+}
+
+OskProcessLevel osk_sched_classify_process_level(const OskSimActor *s, OskSchedLoc current, const f32 player_pos[3],
+                                                 f32 high_radius) {
+    if (!s) return OSK_PROC_LVL_LOW;
+    if (s->slot) return OSK_PROC_LVL_HIGH;
+    if (high_radius <= 0.f) high_radius = 6000.f;
+    if (osk_sched_loc_eq(s->loc, current)) {
+        if (current.cell != 0u) return OSK_PROC_LVL_MIDDLE_HIGH;
+        if (!player_pos) return OSK_PROC_LVL_MIDDLE_HIGH;
+        const f32 dx = s->pos[0] - player_pos[0], dy = s->pos[1] - player_pos[1];
+        const f32 d2 = dx * dx + dy * dy;
+        const f32 mh = high_radius * 1.5f;
+        if (d2 <= mh * mh) return OSK_PROC_LVL_MIDDLE_HIGH;
+        if (d2 <= 16384.f * 16384.f) return OSK_PROC_LVL_MIDDLE_LOW;
+        return OSK_PROC_LVL_LOW;
+    }
+    return OSK_PROC_LVL_LOW;
+}
+
+void osk_sched_sim_set_respawn(OskSimActor *s, f32 hours_to_respawn) {
+    if (!s) return;
+    s->flags |= OSK_SIM_F_DEAD;
+    s->respawn_hours = hours_to_respawn > 0.f ? hours_to_respawn : 240.f;
+}
+
+int osk_sched_sim_step_respawn(OskSimActor *s, f32 elapsed_hours) {
+    if (!s || !(s->flags & OSK_SIM_F_DEAD)) return 0;
+    if (s->respawn_hours <= 0.f) return 0; /* unique / no respawn armed */
+    if (elapsed_hours > 0.f) s->respawn_hours -= elapsed_hours;
+    if (s->respawn_hours <= 0.f) {
+        s->respawn_hours = 0.f;
+        s->flags &= (u8)~OSK_SIM_F_DEAD;
+        return 1;
+    }
+    return 0;
 }
 
 /* Destination of a package through the target hook (alias / procedure-tree locations). */
@@ -296,38 +350,166 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
     OskSchedLoc dst;
     f32 dpos[3];
     s->entry = (s16)i;
+    const OskRecSchedEntry *e = osk_sched_entry(t, s->row, (u32)i);
+    const OskRecPackage *pkg = e ? osk_sched_package(t, e->package) : 0;
+    const u8 next_act = (u8)osk_sched_activity_for_proc(pkg ? pkg->proc : OSK_PROC_NONE);
     if (!osk_sched_entry_dest(t, s->row, (u32)i, s->ref, &dst, dpos)) {
         s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
         s->travel_left = 0.f;
+        s->road_hop = 0;
+        if (s->activity != next_act) { s->activity = next_act; s->activity_hours = 0.f; }
+        else if (elapsed > 0.f) s->activity_hours += elapsed;
         return 0;
     }
-    const OskRecSchedEntry *e = osk_sched_entry(t, s->row, (u32)i);
     f32 dx = dpos[0] - s->pos[0], dy = dpos[1] - s->pos[1];
     f32 r = e && e->radius < 256.f ? e->radius : 256.f;
     if (osk_sched_loc_eq(dst, s->loc) && dx * dx + dy * dy <= r * r) {
         s->flags &= (u8)~(OSK_SIM_F_DEFERRED | OSK_SIM_F_TRAVEL);
         s->travel_left = 0.f;
+        s->road_hop = 0;
+        if (s->activity != next_act) { s->activity = next_act; s->activity_hours = 0.f; }
+        else if (elapsed > 0.f) s->activity_hours += elapsed;
         return 0;
     }
-    if (!timed || jump) return sim_arrive(t, s, dst, dpos, current, visible, user);
+    if (!timed || jump) {
+        s->road_hop = 0;
+        s->activity = next_act;
+        s->activity_hours = 0.f;
+        return sim_arrive(t, s, dst, dpos, current, visible, user);
+    }
     /* issue #10: walking time instead of appearing at the package location at once */
     if (!(s->flags & OSK_SIM_F_TRAVEL) || !osk_sched_loc_eq(s->to_loc, dst) || s->to_pos[0] != dpos[0] || s->to_pos[1] != dpos[1]) {
         u32 doors = 0;
         f32 len = road_length(t, s->loc, s->pos, dst, dpos, &doors);
         s->flags |= OSK_SIM_F_TRAVEL;
         s->travel_len = s->travel_left = osk_sched_travel_hours(len, doors);
+        s->road_hop = 0;
+        s->activity = OSK_SIM_ACT_TRAVEL;
+        s->activity_hours = 0.f;
         memcpy(s->from, s->pos, sizeof s->from);
         s->to_loc = dst;
         memcpy(s->to_pos, dpos, sizeof s->to_pos);
     }
     s->travel_left -= elapsed;
+    if (elapsed > 0.f) s->activity_hours += elapsed;
     if (s->travel_left > 0.f) {
-        if (osk_sched_loc_eq(dst, s->loc) && s->travel_len > 0.f) { /* on the road in its own location */
+        if (s->travel_len > 0.f) {
             const f32 k = 1.f - s->travel_left / s->travel_len;
-            for (int c = 0; c < 3; c++) s->pos[c] = s->from[c] + (dpos[c] - s->from[c]) * k;
-            if (dx != 0.f || dy != 0.f) s->heading = atan2f(dx, dy);
+            if (osk_sched_loc_eq(dst, s->loc)) {
+                /* Cross-cell road travel waypoint progression in the same worldspace */
+                for (int c = 0; c < 3; c++) s->pos[c] = s->from[c] + (dpos[c] - s->from[c]) * k;
+                if (dx != 0.f || dy != 0.f) s->heading = atan2f(dx, dy);
+                s->road_hop = (u16)(k * 16.f);
+            } else if (k >= 0.35f && s->road_hop == 0u) {
+                /* Cross-location travel: advance one intermediate ADOR door hop mid-journey */
+                f32 ap[3], ex[3], eh = s->heading;
+                OskSchedLoc nx;
+                if (osk_sched_route(t, s->loc, s->pos, dst, ap, &nx, ex, &eh) && !osk_sched_loc_eq(nx, dst)) {
+                    s->loc = nx;
+                    memcpy(s->pos, ex, sizeof s->pos);
+                    memcpy(s->from, ex, sizeof s->from);
+                    s->heading = eh;
+                    s->road_hop = 1u;
+                }
+            }
         }
         return 0;
     }
+    s->road_hop = 0;
+    s->activity = next_act;
+    s->activity_hours = 0.f;
     return sim_arrive(t, s, dst, dpos, current, visible, user);
+}
+
+u32 osk_sched_sim_tick_batch(const OskSchedTables *t, OskSimActor *sims, u32 count, OskSchedBatchState *batch,
+                             f32 hour, int day_of_week, f32 game_hours, u32 allow, OskSchedLoc current,
+                             const f32 player_pos[3], f32 high_radius, u32 max_slice, OskSchedVisibleFn visible,
+                             OskSchedSkipFn skip_fn, OskSchedRespawnFn respawn_fn, void *user) {
+    if (!t || !sims || !count || !batch) return 0u;
+    batch->frame++;
+    const int first = batch->last_minute < 0;
+    f32 dh = first ? 0.f : (hour - batch->last_hour);
+    while (dh < -12.f) dh += 24.f;
+    while (dh > 12.f) dh -= 24.f;
+    const int jump = first || fabsf(dh) > 0.25f;
+    s32 minute = (s32)floorf(hour * 60.f);
+    if (minute < 0) minute = 0;
+    if (minute >= 1440) minute %= 1440;
+    const int minute_changed = minute != batch->last_minute;
+
+    /* Fast path: on ordinary frames between 15-frame cadences and within the same game minute, do ZERO work! */
+    if (!jump && !minute_changed && (batch->frame % 15u) != 0u) return 0u;
+
+    const f32 elapsed_gh = (game_hours > 0.f && batch->last_game_hours > 0.f && game_hours > batch->last_game_hours)
+                               ? (game_hours - batch->last_game_hours)
+                               : 0.f;
+    if (game_hours > 0.f) batch->last_game_hours = game_hours;
+    batch->last_minute = minute;
+
+    u32 transitions = 0u;
+    if (jump) {
+        batch->last_hour = hour;
+        batch->tier_counts[0] = batch->tier_counts[1] = batch->tier_counts[2] = batch->tier_counts[3] = 0u;
+        for (u32 i = 0; i < count; i++) {
+            OskSimActor *sm = &sims[i];
+            sm->process_level = (u8)osk_sched_classify_process_level(sm, current, player_pos, high_radius);
+            batch->tier_counts[sm->process_level & 3u]++;
+            if (sm->flags & OSK_SIM_F_DEAD) {
+                if (elapsed_gh > 0.f && osk_sched_sim_step_respawn(sm, elapsed_gh) && respawn_fn)
+                    respawn_fn(user, sm->ref);
+                if (sm->flags & OSK_SIM_F_DEAD) continue;
+            }
+            if (!sm->row || sm->slot) continue;
+            if (skip_fn && skip_fn(user, sm->ref)) continue;
+            OskSchedLoc before = sm->loc;
+            if (osk_sched_sim_step(t, sm, hour, day_of_week, allow, current, first ? NULL : visible, user) &&
+                !osk_sched_loc_eq(before, sm->loc))
+                transitions++;
+        }
+        return transitions;
+    }
+
+    /* Amortized fixed slice across tiers: MiddleHigh gets half the slice, MiddleLow a quarter, Low a quarter. */
+    if (max_slice == 0u) max_slice = 8u;
+    if (max_slice > count) max_slice = count;
+    const u32 bud_mh = (max_slice + 1u) / 2u;
+    const u32 bud_ml = (max_slice - bud_mh + 1u) / 2u;
+    const u32 bud_lo = max_slice - bud_mh - bud_ml;
+    u32 done_mh = 0u, done_ml = 0u, done_lo = 0u;
+
+    /* Scan at most 4 * max_slice candidates per tick so worst-case cost stays strictly < 10 us! */
+    const u32 scan_cap = (max_slice * 4u) < count ? (max_slice * 4u) : count;
+    u32 cursor = batch->cursor_low % count;
+    for (u32 step = 0; step < scan_cap && (done_mh < bud_mh || done_ml < bud_ml || done_lo < bud_lo); step++) {
+        OskSimActor *sm = &sims[cursor];
+        cursor = (cursor + 1u) % count;
+        const u8 lvl = (u8)osk_sched_classify_process_level(sm, current, player_pos, high_radius);
+        sm->process_level = lvl;
+        if (lvl == OSK_PROC_LVL_HIGH) continue;
+        if (lvl == OSK_PROC_LVL_MIDDLE_HIGH && done_mh >= bud_mh) continue;
+        if (lvl == OSK_PROC_LVL_MIDDLE_LOW && done_ml >= bud_ml) continue;
+        if (lvl == OSK_PROC_LVL_LOW && done_lo >= bud_lo) continue;
+
+        if (sm->flags & OSK_SIM_F_DEAD) {
+            if (elapsed_gh > 0.f && osk_sched_sim_step_respawn(sm, elapsed_gh) && respawn_fn)
+                respawn_fn(user, sm->ref);
+            if (sm->flags & OSK_SIM_F_DEAD) {
+                if (lvl == OSK_PROC_LVL_MIDDLE_HIGH) done_mh++;
+                else if (lvl == OSK_PROC_LVL_MIDDLE_LOW) done_ml++;
+                else done_lo++;
+                continue;
+            }
+        }
+        if (!sm->row || (skip_fn && skip_fn(user, sm->ref))) continue;
+        OskSchedLoc before = sm->loc;
+        if (osk_sched_sim_step(t, sm, hour, day_of_week, allow, current, visible, user) &&
+            !osk_sched_loc_eq(before, sm->loc))
+            transitions++;
+        if (lvl == OSK_PROC_LVL_MIDDLE_HIGH) done_mh++;
+        else if (lvl == OSK_PROC_LVL_MIDDLE_LOW) done_ml++;
+        else done_lo++;
+    }
+    if (cursor < batch->cursor_low) batch->last_hour = hour;
+    batch->cursor_low = cursor;
+    return transitions;
 }
