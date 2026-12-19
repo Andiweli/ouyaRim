@@ -26,9 +26,25 @@ static const struct {
     {"Total Lifetime Bounty", 5}, {"Largest Bounty", 5}, {"Locks Picked", 5}, {"Pockets Picked", 5}, {"Items Pickpocketed", 5},
     {"Times Jailed", 5}, {"Days Jailed", 5}, {"Fines Paid", 5}, {"Items Stolen", 5}, {"Assaults", 5}, {"Murders", 5}, {"Horses Stolen", 5},
     {"Trespasses", 5},
+    {"Jail Escapes", 5},
+    /* The rest of TESV.exe's table. Counted and readable by name, not listed on the page (category 255): the journal
+     * shows the live bounty of every hold, and the add-ons' lines only belong with the add-ons. Append only: the save
+     * is this array. */
+    {"Eastmarch Bounty", 255}, {"Falkreath Bounty", 255}, {"Haafingar Bounty", 255}, {"Hjaalmarch Bounty", 255}, {"The Pale Bounty", 255},
+    {"The Reach Bounty", 255}, {"The Rift Bounty", 255}, {"Tribal Orcs Bounty", 255}, {"Whiterun Bounty", 255}, {"Winterhold Bounty", 255},
+    {"NumVampirePerks", 255}, {"NumWerewolfPerks", 255}, {"Solstheim Locations Discovered", 255}, {"StalhrimItemsCrafted", 255},
+    {"Dawnguard Quests Completed", 255}, {"Dragonborn Quests Completed", 255},
 };
 #define N OSK_ARRAY_COUNT(k_stats)
-static s32 g_v[N];
+#define N_RESERVED 160u /* counters in the save; the favorites follow at a fixed place */
+OSK_STATIC_ASSERT(OSK_ARRAY_COUNT(k_stats) <= N_RESERVED, "stats: the favorites would move");
+/* "Favorite Weapon / Spell / School / Shout": the most used ones. A full row drops its least used entry. */
+typedef struct { u32 form; s32 uses; } Fav;
+static struct {
+    s32 v[N_RESERVED];
+    Fav fav[OSK_STAT_FAV_COUNT][OSK_STAT_FAV_SLOTS];
+} g_s;
+#define g_v g_s.v
 
 static int same(const char *a, const char *b) {
     for (; *a && *b; a++, b++) {
@@ -57,20 +73,61 @@ s32 osk_stat_get(const char *name) {
     return i >= 0 ? g_v[i] : 0;
 }
 int osk_stat_at(u32 i, const char **name, s32 *value) {
-    if (i >= N) return -1;
+    if (i >= N || k_stats[i].cat == 255) return -1;
     *name = k_stats[i].name;
     *value = g_v[i];
     return k_stats[i].cat;
 }
-void osk_stats_reset(void) { memset(g_v, 0, sizeof g_v); }
+void osk_stats_reset(void) { memset(&g_s, 0, sizeof g_s); }
 const s32 *osk_stats_data(u32 *bytes) {
-    *bytes = sizeof g_v;
+    *bytes = sizeof g_s;
     return g_v;
 }
 void osk_stats_load(const void *data, u32 bytes) {
     osk_stats_reset();
-    if (data) memcpy(g_v, data, bytes < sizeof g_v ? bytes : sizeof g_v);
+    if (data) memcpy(&g_s, data, bytes < sizeof g_s ? bytes : sizeof g_s);
 }
+
+void osk_stat_used(OskStatFav kind, u32 form) {
+    if ((u32)kind >= OSK_STAT_FAV_COUNT || !form) return;
+    Fav *f = g_s.fav[kind];
+    u32 low = 0;
+    for (u32 i = 0; i < OSK_STAT_FAV_SLOTS; i++) {
+        if (f[i].form == form) {
+            f[i].uses++;
+            return;
+        }
+        if (f[i].uses < f[low].uses) low = i;
+    }
+    f[low].form = form;
+    f[low].uses = 1;
+}
+u32 osk_stat_favorite(OskStatFav kind, s32 *uses) {
+    if (uses) *uses = 0;
+    if ((u32)kind >= OSK_STAT_FAV_COUNT) return 0;
+    const Fav *f = g_s.fav[kind];
+    u32 top = 0;
+    for (u32 i = 1; i < OSK_STAT_FAV_SLOTS; i++)
+        if (f[i].uses > f[top].uses) top = i;
+    if (uses) *uses = f[top].uses;
+    return f[top].form;
+}
+
+void osk_stat_record_speech(OskStatSpeech kind) {
+    static const char *const k[] = {"Persuasions", "Intimidations", "Bribes"};
+    if ((u32)kind < OSK_ARRAY_COUNT(k)) osk_stat_add(k[kind], 1);
+}
+void osk_stat_record_time(f32 *hours_acc, f32 hours, int slept, int waited) {
+    if (!hours_acc || !(hours > 0.f)) return;
+    if (slept) osk_stat_add("Hours Slept", (s32)(hours + 0.5f));
+    else if (waited) osk_stat_add("Hours Waiting", (s32)(hours + 0.5f));
+    for (*hours_acc += hours; *hours_acc >= 24.f; *hours_acc -= 24.f) osk_stat_add("Days Passed", 1);
+}
+void osk_stat_record_bounty(s32 added) {
+    if (added <= 0) return;
+    osk_stat_add("Total Lifetime Bounty", added);
+}
+void osk_stat_record_maul(void) { osk_stat_add("Mauls", 1); }
 
 void osk_stat_record_kill(OskStatKillKind kind) {
     static const char *const kNames[] = {

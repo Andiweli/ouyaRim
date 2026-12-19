@@ -39,6 +39,15 @@ f32 app_skills_sneak_rate(void);
 /* T-QUEST6: a skill-use action (game/skills.h OskSkillAction) with the Skyrim.esm GMST base values from records. */
 void app_skills_action(OskSkillAction a, f32 amount);
 const OskSkillUsage *app_skills_usage(void);
+/* A persuasion, threat or bribe that worked and that no dialogue script rewarded: Speech XP and the statistic. */
+void app_skills_speech(OskSkillAction a);
+const OskSpeechGmst *app_skills_speech_gmst(void);
+/* A broken pick / an opened lock (level 1, 25, 50, 75, 100): Lockpicking XP and "Locks Picked". */
+void app_skills_lockpick(int opened, u32 lock_level);
+/* Beast Form and Vampire Lord trees: keeps "NumWerewolfPerks" / "NumVampirePerks" (the statistics the achievements
+ * read) and logs an earned point (events: osk_blessings_take_events). */
+struct OskBlessings;
+void app_skills_form_perks(const struct OskBlessings *b, u32 events);
 /* Display name of skill k (0..17): AVIF FULL from records, else English. */
 const char *app_skills_name(int k);
 
