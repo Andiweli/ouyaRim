@@ -160,4 +160,8 @@ void osk_collision_move_slide(const OskCollisionWorld *w, const OskCapsule *cap,
                               const f32 motion[3], f32 skin, f32 walk_cos, int steep_as_wall,
                               OskSlideResult *out);
 
+/* Lightweight AABB overlap test for bhkTrapListener trigger volumes (tripwires, pressure plates, swinging traps). */
+int osk_collision_capsule_overlaps_aabb(const f32 feet[3], f32 radius, f32 height,
+                                        const f32 box_center[3], const f32 box_half[3]);
+
 #endif

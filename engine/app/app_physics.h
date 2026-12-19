@@ -39,6 +39,12 @@ u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f
  * `reach` of it takes it, off-centre. Returns 1 when something was struck. */
 int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach);
 
+/* Sets river/water current velocity (units/s) for submerged clutter bodies (0 cost when dry). */
+void app_phys_set_water_flow(const f32 flow_vel[3]);
+/* Drives a grabbed world object ref with desired linear velocity and off-center angular torque (from osk_grab_update_ex).
+ * Returns 1 if the clutter ref has/created an active rigid body. */
+int app_phys_grab_apply(u32 ref_form, const f32 vel[3], const f32 ang_vel[3]);
+
 typedef struct AppPhysStats {
     u32 candidates, near, moved, bodies, awake;
     f32 us, step_us;

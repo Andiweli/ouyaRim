@@ -1274,3 +1274,17 @@ void osk_collision_move_slide(const OskCollisionWorld *w, const OskCapsule *cap,
     }
     if (out) *out = res;
 }
+
+int osk_collision_capsule_overlaps_aabb(const f32 feet[3], f32 radius, f32 height,
+                                        const f32 box_center[3], const f32 box_half[3]) {
+    if (!feet || !box_center || !box_half || radius < 0.f || height < 0.f) return 0;
+    const f32 mn_z = box_center[2] - box_half[2];
+    const f32 mx_z = box_center[2] + box_half[2];
+    if (feet[2] + height < mn_z || feet[2] > mx_z) return 0;
+    const f32 cx = feet[0] < box_center[0] - box_half[0] ? box_center[0] - box_half[0]
+                 : feet[0] > box_center[0] + box_half[0] ? box_center[0] + box_half[0] : feet[0];
+    const f32 cy = feet[1] < box_center[1] - box_half[1] ? box_center[1] - box_half[1]
+                 : feet[1] > box_center[1] + box_half[1] ? box_center[1] + box_half[1] : feet[1];
+    const f32 dx = feet[0] - cx, dy = feet[1] - cy;
+    return (dx * dx + dy * dy) <= radius * radius;
+}

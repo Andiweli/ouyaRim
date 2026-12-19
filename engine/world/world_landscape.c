@@ -265,14 +265,89 @@ static void on_block_read(void *user, OskStreamId id, OskResult result, void *ds
     b->state = TB_PAYLOAD;
 }
 
+/* Event-driven per-tree-reference BTT hide table (REPORT_behaviour.md: tree LOD replacement is tracked per tree
+ * reference when its full-detail 3D ref loads/unloads in an attached cell; ZERO per-frame overhead!). */
+#define OSK_TREE_HIDE_CAP 1024u /* power of 2, open-addressed hash table, 0 heap alloc */
+#define OSK_TREE_HIDE_TOMB 0xFFFFFFFFu
+static u32 s_tree_hide_keys[OSK_TREE_HIDE_CAP];
+static u32 s_tree_hide_count;
+
+static u32 tree_hide_hash(u32 k) {
+    k ^= k >> 16;
+    k *= 0x7FEB352Du;
+    k ^= k >> 15;
+    return k & (OSK_TREE_HIDE_CAP - 1u);
+}
+
+void osk_world_tree_ref_set_hidden(u32 ref_form_id, int hidden) {
+    if (!ref_form_id || ref_form_id == OSK_TREE_HIDE_TOMB) return;
+    u32 idx = tree_hide_hash(ref_form_id);
+    if (hidden) {
+        s32 first_tomb = -1;
+        for (u32 step = 0; step < OSK_TREE_HIDE_CAP; step++) {
+            const u32 slot = (idx + step) & (OSK_TREE_HIDE_CAP - 1u);
+            const u32 cur = s_tree_hide_keys[slot];
+            if (cur == ref_form_id) return; /* already hidden */
+            if (cur == OSK_TREE_HIDE_TOMB && first_tomb < 0) first_tomb = (s32)slot;
+            if (cur == 0u) {
+                const u32 put = first_tomb >= 0 ? (u32)first_tomb : slot;
+                s_tree_hide_keys[put] = ref_form_id;
+                s_tree_hide_count++;
+                return;
+            }
+        }
+        if (first_tomb >= 0) {
+            s_tree_hide_keys[(u32)first_tomb] = ref_form_id;
+            s_tree_hide_count++;
+        }
+    } else {
+        if (!s_tree_hide_count) return;
+        for (u32 step = 0; step < OSK_TREE_HIDE_CAP; step++) {
+            const u32 slot = (idx + step) & (OSK_TREE_HIDE_CAP - 1u);
+            const u32 cur = s_tree_hide_keys[slot];
+            if (cur == 0u) return;
+            if (cur == ref_form_id) {
+                s_tree_hide_keys[slot] = OSK_TREE_HIDE_TOMB;
+                if (s_tree_hide_count > 0u) s_tree_hide_count--;
+                return;
+            }
+        }
+    }
+}
+
+int osk_world_tree_ref_is_hidden(u32 ref_form_id) {
+    if (!s_tree_hide_count || !ref_form_id || ref_form_id == OSK_TREE_HIDE_TOMB) return 0;
+    u32 idx = tree_hide_hash(ref_form_id);
+    for (u32 step = 0; step < OSK_TREE_HIDE_CAP; step++) {
+        const u32 slot = (idx + step) & (OSK_TREE_HIDE_CAP - 1u);
+        const u32 cur = s_tree_hide_keys[slot];
+        if (cur == 0u) return 0;
+        if (cur == ref_form_id) return 1;
+    }
+    return 0;
+}
+
+u32 osk_world_tree_ref_hidden_count(void) { return s_tree_hide_count; }
+
+void osk_world_tree_ref_clear_hidden(void) {
+    if (!s_tree_hide_count) return;
+    memset(s_tree_hide_keys, 0, sizeof s_tree_hide_keys);
+    s_tree_hide_count = 0u;
+}
+
 /* The parallel ref_form_id[instance_count] table of an OSKB payload (landscape.h), NULL when absent or out of range, or
- * when no ref state source is installed. Read only while a block's mesh is built (once per load), never per frame. */
+ * when neither a ref state source nor per-tree hide entries exist. Read only while a block's mesh is built (once per
+ * load or ref-state change), never per frame. */
 static const u32 *tree_refs(const OskTreeLodHeader *h, u32 n) {
     if (!h->ref_offset || (h->ref_offset & 3) || (u64)h->ref_offset + (u64)h->instance_count * 4u > n) return NULL;
-    if (!we_ref_state_known()) return NULL;
+    if (!we_ref_state_known() && !s_tree_hide_count) return NULL;
     return (const u32 *)((const u8 *)h + h->ref_offset);
 }
-static int tree_ref_off(u32 form) { return form && we_ref_state(form) == 1; }
+static int tree_ref_off(u32 form) {
+    if (!form) return 0;
+    if (s_tree_hide_count && osk_world_tree_ref_is_hidden(form)) return 1;
+    return we_ref_state(form) == 1;
+}
 /* Signature of the hidden instances of a ref table (order-dependent FNV over hidden indices + count). */
 static u32 tree_hid_sig(const u32 *refs, u32 n) {
     u32 h = 2166136261u, cnt = 0;
@@ -1431,6 +1506,7 @@ OskResult wl_init(const OskWorldConfig *cfg) {
 }
 
 void wl_close(void) {
+    osk_world_tree_ref_clear_hidden();
     if (!L.init) return;
     for (u32 i = 0; i < TL_MAX_BLOCKS; i++)
         if (L.blocks[i].state != TB_FREE) block_release(i);

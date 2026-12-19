@@ -37,6 +37,16 @@
 #define MAX_T 20.f        /* in any case (a body wedged somewhere that never quite stops) */
 #define CREEP_T 8.f       /* after this, slow creeping counts as still */
 #define CREEP_V 30.f
+/* Skyrim LE TESV.exe buoyancy GMSTs: fBuoyancyMultBody = 1.0, fBuoyancyMultExtremity = -0.3 */
+#define BUOY_MULT_BODY 1.0f
+#define BUOY_MULT_EXTREMITY -0.3f
+
+static f32 s_rag_water_flow[3] = {0.f, 0.f, 0.f};
+
+void osk_ragdoll_set_water_flow(const f32 flow_vel[3]) {
+    if (flow_vel) memcpy(s_rag_water_flow, flow_vel, 12);
+    else s_rag_water_flow[0] = s_rag_water_flow[1] = s_rag_water_flow[2] = 0.f;
+}
 
 static inline f32 dot3(const f32 *a, const f32 *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 static inline void cross3(const f32 *a, const f32 *b, f32 *o) {
@@ -654,12 +664,29 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
         find_contacts(r, col, (f32)n * SUBSTEP);
     }
     const f32 h = SUBSTEP;
+    /* Single water check per step: 0 extra cost outdoors on dry land! */
+    f32 water_z = 0.f;
+    const int has_water = osk_collision_water_height(col, r->b[0].x[0], r->b[0].x[1], &water_z);
     for (u32 s = 0; s < n; s++) {
         for (u32 i = 0; i < r->n; i++) {
             OskRagBody *b = &r->b[i];
             memcpy(b->px, b->x, sizeof b->px);
             memcpy(b->pq, b->q, sizeof b->pq);
             b->v[2] -= GRAVITY * h;
+            if (has_water && b->x[2] - b->r < water_z) {
+                const f32 diam = b->r > 0.5f ? 2.f * b->r : 1.f;
+                f32 sub = (water_z - (b->x[2] - b->r)) / diam;
+                if (sub > 1.f) sub = 1.f;
+                /* Torso/pelvis (bodies 0..2) float gently (fBuoyancyMultBody = 1.0); extremities trail slightly (fBuoyancyMultExtremity = -0.3). */
+                const f32 bmult = (i <= 2u) ? (1.15f * BUOY_MULT_BODY) : (0.95f + BUOY_MULT_EXTREMITY * 0.5f);
+                b->v[2] += GRAVITY * bmult * sub * h;
+                const f32 wdrag = fminf(1.f, 4.0f * sub * h);
+                const f32 adrag = fminf(1.f, 3.5f * sub * h);
+                for (int k = 0; k < 3; k++) {
+                    b->v[k] += (s_rag_water_flow[k] - b->v[k]) * wdrag;
+                    b->w[k] *= (1.f - adrag);
+                }
+            }
             for (int k = 0; k < 3; k++) b->x[k] += b->v[k] * h;
             qturn(b->q, b->w[0] * h, b->w[1] * h, b->w[2] * h);
         }
@@ -768,4 +795,224 @@ void osk_ragdoll_pose(const OskRagdoll *r, const OskAnimSkeleton *skel, const f3
             if (k == 0) model[i][j * 4 + 3] = o[j * 4 + 3];
         }
     }
+}
+
+/* ------------------------------------------------------------------ Powered Ragdoll: Flinch, Get-Up & Contacts */
+
+void osk_ragdoll_flinch_trigger(OskRagFlinch *f, s16 bone, const f32 impulse[3], f32 duration) {
+    if (!f || !impulse || bone < 0) return;
+    f->active = 1;
+    f->bone = bone;
+    f->t = 0.f;
+    f->dur = duration > 0.05f ? duration : 0.28f;
+    /* Cap initial impulse velocity so flinch feels snappy (max ~12 units displacement) without detaching limbs. */
+    f32 v[3] = {impulse[0], impulse[1], impulse[2]};
+    f32 mag = sqrtf(dot3(v, v));
+    if (mag > 140.f) {
+        const f32 s = 140.f / mag;
+        v[0] *= s; v[1] *= s; v[2] *= s;
+    }
+    for (int k = 0; k < 3; k++) {
+        f->vel[k] += v[k];
+        if (f->vel[k] > 160.f) f->vel[k] = 160.f;
+        else if (f->vel[k] < -160.f) f->vel[k] = -160.f;
+    }
+}
+
+int osk_ragdoll_flinch_step(OskRagFlinch *f, f32 dt) {
+    if (!f || !f->active) return 0;
+    if (!(dt > 0.f) || !isfinite(dt)) return 1;
+    if (dt > 0.05f) dt = 0.05f;
+    /* Critically damped spring back to zero displacement (omega = 22 rad/s). */
+    const f32 w = 22.f;
+    for (int k = 0; k < 3; k++) {
+        const f32 a = -w * w * f->disp[k] - 2.f * w * f->vel[k];
+        f->vel[k] += a * dt;
+        f->disp[k] += f->vel[k] * dt;
+        if (f->disp[k] > 14.f) f->disp[k] = 14.f;
+        else if (f->disp[k] < -14.f) f->disp[k] = -14.f;
+    }
+    f->t += dt;
+    const f32 d2 = dot3(f->disp, f->disp), v2 = dot3(f->vel, f->vel);
+    if (f->t >= f->dur && d2 < 0.01f && v2 < 1.f) {
+        memset(f, 0, sizeof *f);
+        return 0;
+    }
+    return 1;
+}
+
+void osk_ragdoll_flinch_apply(const OskRagFlinch *f, const OskAnimSkeleton *skel, OskAnimMat34 *model) {
+    if (!f || !f->active || !skel || !model || f->bone < 0 || (u32)f->bone >= skel->bone_count) return;
+    u8 mark[OSK_RAGDOLL_BONES];
+    const u32 n = skel->bone_count < OSK_RAGDOLL_BONES ? skel->bone_count : OSK_RAGDOLL_BONES;
+    memset(mark, 0, n);
+    mark[f->bone] = 1;
+    for (u32 i = (u32)f->bone; i < n; i++) {
+        const s16 p = skel->parent[i];
+        if (p >= 0 && (u32)p < n && mark[p]) mark[i] = 1;
+        if (!mark[i]) continue;
+        model[i][3] += f->disp[0];
+        model[i][7] += f->disp[1];
+        model[i][11] += f->disp[2];
+    }
+}
+
+int osk_ragdoll_is_face_up(const OskRagdoll *r) {
+    if (!r || !r->n) return 1;
+    /* In Skyrim skeleton space, pelvis/chest local +Y is forward (belly/face); transform by body 0 orientation. */
+    f32 R[9];
+    q_to_mat(r->b[0].q, R);
+    /* World Z component of local +Y axis (column 1 = R[1], R[4], R[7]): > 0 means facing up (GetUpFromBack). */
+    return R[7] >= 0.f ? 1 : 0;
+}
+
+void osk_ragdoll_begin_getup(const OskRagdoll *r, const OskAnimSkeleton *skel, const f32 world[12],
+                             f32 blend_duration, OskRagGetUp *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!r || !r->n || !skel || !world) return;
+    out->active = 1;
+    out->face_up = (u8)osk_ragdoll_is_face_up(r);
+    out->t = 0.f;
+    out->duration = blend_duration > 0.05f ? blend_duration : 0.75f;
+    out->bones = r->bones < OSK_RAGDOLL_BONES ? r->bones : OSK_RAGDOLL_BONES;
+    osk_ragdoll_pose(r, skel, world, out->from);
+}
+
+int osk_ragdoll_blend_getup(OskRagGetUp *g, OskAnimMat34 *anim_model, u32 bone_count, f32 dt) {
+    if (!g || !g->active || !anim_model) return 0;
+    if (dt > 0.f && isfinite(dt)) g->t += dt;
+    f32 u = g->duration > 1e-4f ? g->t / g->duration : 1.f;
+    if (u >= 1.f) {
+        g->active = 0;
+        return 0;
+    }
+    if (u < 0.f) u = 0.f;
+    /* Smoothstep blend (3u^2 - 2u^3) matching hkbGetUpModifier recovery ease-in/out. */
+    const f32 s = u * u * (3.f - 2.f * u);
+    const f32 inv_s = 1.f - s;
+    const u32 n = bone_count < g->bones ? bone_count : g->bones;
+    for (u32 i = 0; i < n; i++) {
+        const f32 *a = g->from[i];
+        f32 *b = anim_model[i];
+        /* Interpolate translation */
+        b[3]  = a[3]  * inv_s + b[3]  * s;
+        b[7]  = a[7]  * inv_s + b[7]  * s;
+        b[11] = a[11] * inv_s + b[11] * s;
+        /* Blend 3x3 rotation basis and Gram-Schmidt re-orthonormalize columns so zero shear occurs */
+        f32 c0[3] = {a[0] * inv_s + b[0] * s, a[4] * inv_s + b[4] * s, a[8]  * inv_s + b[8]  * s};
+        f32 c1[3] = {a[1] * inv_s + b[1] * s, a[5] * inv_s + b[5] * s, a[9]  * inv_s + b[9]  * s};
+        f32 c2[3];
+        if (norm3(c0) > 1e-5f) {
+            const f32 d01 = dot3(c0, c1);
+            c1[0] -= c0[0] * d01; c1[1] -= c0[1] * d01; c1[2] -= c0[2] * d01;
+            if (norm3(c1) > 1e-5f) {
+                cross3(c0, c1, c2);
+                b[0] = c0[0]; b[4] = c0[1]; b[8]  = c0[2];
+                b[1] = c1[0]; b[5] = c1[1]; b[9]  = c1[2];
+                b[2] = c2[0]; b[6] = c2[1]; b[10] = c2[2];
+            }
+        }
+    }
+    return 1;
+}
+
+static void rag_aabb(const OskRagdoll *r, f32 mn[3], f32 mx[3]) {
+    mn[0] = mn[1] = mn[2] = 1e30f;
+    mx[0] = mx[1] = mx[2] = -1e30f;
+    for (u32 i = 0; i < r->n; i++) {
+        const OskRagBody *b = &r->b[i];
+        const f32 ext = b->half;
+        for (int k = 0; k < 3; k++) {
+            if (b->x[k] - ext < mn[k]) mn[k] = b->x[k] - ext;
+            if (b->x[k] + ext > mx[k]) mx[k] = b->x[k] + ext;
+        }
+    }
+}
+
+u32 osk_ragdoll_collide_ragdoll(OskRagdoll *a, OskRagdoll *b) {
+    if (!a || !b || a == b || !a->n || !b->n) return 0u;
+    /* Broadphase AABB reject (O(1) skip when ragdolls are separated) */
+    f32 amn[3], amx[3], bmn[3], bmx[3];
+    rag_aabb(a, amn, amx);
+    rag_aabb(b, bmn, bmx);
+    if (amx[0] < bmn[0] || amn[0] > bmx[0] || amx[1] < bmn[1] || amn[1] > bmx[1] || amx[2] < bmn[2] || amn[2] > bmx[2])
+        return 0u;
+
+    f32 ea[OSK_RAGDOLL_MAX_BODIES][2][3], eb[OSK_RAGDOLL_MAX_BODIES][2][3];
+    for (u32 i = 0; i < a->n; i++) ends(&a->b[i], ea[i][0], ea[i][1]);
+    for (u32 j = 0; j < b->n; j++) ends(&b->b[j], eb[j][0], eb[j][1]);
+
+    u32 hits = 0u;
+    for (u32 i = 0; i < a->n; i++) {
+        OskRagBody *ba = &a->b[i];
+        for (u32 j = 0; j < b->n; j++) {
+            OskRagBody *bb = &b->b[j];
+            f32 d[3];
+            sub3(ba->x, bb->x, d);
+            const f32 far = ba->half + bb->half;
+            if (dot3(d, d) > far * far) continue;
+            f32 p[3], q[3], s;
+            const f32 rs = ba->r + bb->r;
+            const f32 d2 = closest_seg_seg(ea[i][0], ea[i][1], eb[j][0], eb[j][1], p, q, &s);
+            if (d2 >= rs * rs || d2 < 1e-8f) continue;
+            const f32 l = sqrtf(d2), in = (rs - l) * 0.5f;
+            f32 n[3], ra[3], rb[3];
+            sub3(p, q, n);
+            for (int c = 0; c < 3; c++) n[c] /= l;
+            for (int c = 0; c < 3; c++) ra[c] = p[c] - n[c] * ba->r - ba->x[c], rb[c] = q[c] + n[c] * bb->r - bb->x[c];
+            const f32 g[3] = {n[0] * in, n[1] * in, n[2] * in};
+            pull(ba, ra, bb, rb, g);
+            hits++;
+        }
+    }
+    if (hits) a->still = b->still = 0.f;
+    return hits;
+}
+
+int osk_ragdoll_collide_sphere(OskRagdoll *r, const f32 center[3], f32 radius, f32 inv_mass, f32 out_push[3]) {
+    if (out_push) out_push[0] = out_push[1] = out_push[2] = 0.f;
+    if (!r || !r->n || !center || radius <= 0.f) return 0;
+    int hit = 0;
+    for (u32 i = 0; i < r->n; i++) {
+        OskRagBody *b = &r->b[i];
+        const f32 dx = center[0] - b->x[0], dy = center[1] - b->x[1], dz = center[2] - b->x[2];
+        const f32 far = b->half + radius;
+        if (dx * dx + dy * dy + dz * dz > far * far) continue;
+        f32 e0[3], e1[3], seg[3], rel[3];
+        ends(b, e0, e1);
+        sub3(e1, e0, seg);
+        sub3(center, e0, rel);
+        const f32 sl2 = dot3(seg, seg);
+        f32 t = sl2 > 1e-6f ? dot3(rel, seg) / sl2 : 0.f;
+        if (t < 0.f) t = 0.f; else if (t > 1.f) t = 1.f;
+        f32 closest[3] = {e0[0] + seg[0] * t, e0[1] + seg[1] * t, e0[2] + seg[2] * t};
+        f32 n[3];
+        sub3(center, closest, n);
+        const f32 d2 = dot3(n, n), rs = b->r + radius;
+        if (d2 >= rs * rs) continue;
+        f32 l;
+        if (d2 < 1e-8f) {
+            n[0] = 0.f; n[1] = 0.f; n[2] = 1.f;
+            l = 0.f;
+        } else {
+            l = sqrtf(d2);
+            n[0] /= l; n[1] /= l; n[2] /= l;
+        }
+        const f32 pen = rs - l;
+        const f32 wtot = b->im + (inv_mass > 0.f ? inv_mass : 0.f);
+        if (wtot <= 0.f) continue;
+        const f32 wb = b->im / wtot, ws = (inv_mass > 0.f ? inv_mass : 0.f) / wtot;
+        f32 rb[3] = {closest[0] + n[0] * b->r - b->x[0], closest[1] + n[1] * b->r - b->x[1], closest[2] + n[2] * b->r - b->x[2]};
+        const f32 g[3] = {-n[0] * pen * wb, -n[1] * pen * wb, -n[2] * pen * wb};
+        pull(b, rb, NULL, NULL, g);
+        if (out_push) {
+            out_push[0] += n[0] * pen * ws;
+            out_push[1] += n[1] * pen * ws;
+            out_push[2] += n[2] * pen * ws;
+        }
+        hit = 1;
+    }
+    if (hit) r->still = 0.f;
+    return hit;
 }

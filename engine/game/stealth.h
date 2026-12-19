@@ -72,6 +72,113 @@ int osk_stealth_can_sneak_attack(int sneaking, f32 detection);
  * sSneakDetected). */
 const char *osk_stealth_label(f32 level);
 
+/* ============================================================================
+ * STATEFUL STEALTH: Per-NPC DetectionState Meters, Alert Sharing, NPC-vs-NPC,
+ * Skyrim LE GMSTs & Fast O(active_lights) Dynamic Light Sampler
+ * ============================================================================ */
+
+typedef struct OskStealthGmst {
+    f32 max_distance;          /* fSneakMaxDistance (2500.0 Skyrim.esm) */
+    f32 exterior_dist_mult;    /* fSneakExteriorDistanceMult (2.1 Skyrim.esm) */
+    f32 sound_los_mult;        /* fSneakSoundLosMult (0.3 Skyrim.esm) */
+    f32 running_mult;          /* fSneakRunningMult (2.0) */
+    f32 skill_mult;            /* fSneakSkillMult (0.5) */
+    f32 base_value;            /* fSneakBaseValue (-15.0) */
+    f32 light_exterior_mult;   /* fSneakLightExteriorMult (0.5 Skyrim.esm) */
+    f32 light_mult;            /* fSneakLightMult (1.4) */
+    f32 light_move_mult;       /* fSneakLightMoveMult (0.01) */
+    f32 light_run_mult;        /* fSneakLightRunMult (0.2) */
+    f32 equipped_weight_base;  /* fSneakEquippedWeightBase (12.0) */
+    f32 equipped_weight_mult;  /* fSneakEquippedWeightMult (0.5) */
+    f32 dist_atten_exp;        /* fSneakDistanceAttenuationExponent (2.0) */
+    f32 alert_mod;             /* fSneakAlertMod (0.2) */
+    f32 sleep_mod;             /* fSneakSleepMod (-0.2) */
+    f32 sounds_mult;           /* fSneakSoundsMult (1.6) */
+    f32 view_cone_deg;         /* fDetectionViewCone (190.0 deg) */
+    f32 action_timer;          /* fDetectionActionTimer (1.2 s) */
+    u32 loaded;
+} OskStealthGmst;
+
+void osk_stealth_gmst_defaults(OskStealthGmst *g);
+int osk_stealth_gmst_set(OskStealthGmst *g, const char *name, f32 value);
+
+typedef enum OskDetectBand {
+    OSK_DETECT_HIDDEN = 0,     /* meter < 25 */
+    OSK_DETECT_CAUTION = 1,    /* 25 <= meter < 65 */
+    OSK_DETECT_SEARCHING = 2,  /* 65 <= meter < 100 (or decaying from detected) */
+    OSK_DETECT_DETECTED = 3    /* meter >= 100 (full detection) */
+} OskDetectBand;
+
+typedef struct OskStealthObserverEx {
+    u32 ref_id;
+    u32 faction_group;         /* non-zero: allies sharing this id propagate alerts within 1500 u */
+    f32 pos[3];
+    f32 heading;               /* radians, 0 = +Y clockwise */
+    f32 perception_skill;      /* observer's Sneak/perception skill (0..100, default 15) */
+    u8 sleeping;               /* 1 = observer is asleep (fSneakSleepMod penalty) */
+    u8 alert;                  /* 1 = already searching/alert (fSneakAlertMod bonus) */
+    u8 pad[2];
+} OskStealthObserverEx;
+
+typedef struct OskStealthTarget {
+    u32 ref_id;
+    f32 pos[3];
+    f32 speed;
+    f32 sneak_skill;
+    f32 light_level;
+    f32 muffle;
+    f32 armor_weight;
+    u8 sprinting;
+    u8 exterior;
+    u8 invisible;
+    u8 silence_perk;
+} OskStealthTarget;
+
+#define OSK_DETECT_MAX_ENTRIES 64u
+
+typedef struct OskDetectionEntry {
+    u32 observer_ref;
+    u32 target_ref;
+    u32 faction_group;
+    f32 level;                 /* 0..100 persistent DetectionState meter */
+    f32 decay_timer;           /* seconds remaining before meter begins decaying */
+    f32 last_seen_pos[3];      /* last known target position for investigation */
+    u8 state;                  /* OskDetectBand */
+    u8 has_los;
+    u8 has_last_seen;
+    u8 used;
+} OskDetectionEntry;
+
+typedef struct OskDetectionTable {
+    OskStealthGmst gmst;
+    OskDetectionEntry entries[OSK_DETECT_MAX_ENTRIES];
+    u32 count;
+} OskDetectionTable;
+
+void osk_stealth_state_init(OskDetectionTable *tbl);
+/* Updates persistent 0..100 DetectionState meters for all observers, tracks last-known position, decays timers,
+ * and shares alerts across nearby faction/combat-group allies. Returns highest detection in [0.0, 1.0]. */
+f32 osk_stealth_state_update(OskDetectionTable *tbl, const OskStealthIn *in, const OskStealthObserverEx *obs,
+                             u32 count, f32 dt);
+/* NPC-vs-NPC stateful detection update. Returns detection level in [0..100]. */
+f32 osk_stealth_npc_detect(OskDetectionTable *tbl, const OskStealthObserverEx *observer,
+                           const OskStealthTarget *target, OskStealthLosFn los_fn, void *los_user, f32 dt);
+const OskDetectionEntry *osk_stealth_state_get(const OskDetectionTable *tbl, u32 observer_ref, u32 target_ref);
+
+/* Fast O(active_lights) dynamic light-level sampler for stealth (torches, spells, campfires, sun/moon shadows). */
+enum { OSK_SLIGHT_POINT = 0, OSK_SLIGHT_TORCH = 1, OSK_SLIGHT_SPELL = 2, OSK_SLIGHT_CAMPFIRE = 3 };
+typedef struct OskStealthLight {
+    f32 pos[3];
+    f32 radius;
+    f32 intensity;             /* 0..1+ (torch ~0.75, campfire ~0.85, candlelight/magelight ~0.90) */
+    u8 kind;                   /* OSK_SLIGHT_* */
+    u8 pad[3];
+} OskStealthLight;
+
+/* Returns sampled illumination in [0.05, 1.0] at `pos`. sun_vis in [0..1] (0 = in shadow, 1 = sunlit). */
+f32 osk_stealth_sample_light(const f32 pos[3], int exterior, f32 daylight, f32 sun_vis, f32 moon_light,
+                             const OskStealthLight *lights, u32 light_count);
+
 #ifdef __cplusplus
 }
 #endif

@@ -91,11 +91,89 @@ typedef struct OskHoldCrime {
     u32 horse_thefts;
     u8 resisted_arrest;  /* 1 = player chose to resist arrest; guards attack until yield/jail/fine */
     u8 has_active_murder;/* 1 = active murder in current bounty (guards refuse yield) */
-    u8 pad[2];
+    u8 is_thane;         /* 1 = player is Thane of this Hold */
+    u8 thane_used;       /* 1 = once-per-hold Thane immunity already spent */
 } OskHoldCrime;
 
 #define OSK_CRIME_MAX_INCIDENTS 32u
 #define OSK_CRIME_MAX_WITNESSES 8u
+#define OSK_CRIME_CHEST_CAP     48u
+#define OSK_LOCKPICK_FORM_ID    0x0000000Au
+
+/* Runtime GMST parameters (replaces hardcoded #defines; populated from records.osk GMSTs or Skyrim.esm defaults). */
+typedef struct OskCrimeGmst {
+    u32 gold_attack;          /* iCrimeGoldAttack (40) */
+    u32 gold_escape;          /* iCrimeGoldEscape (100) */
+    u32 gold_min_value;       /* iCrimeGoldMinValue (10) */
+    u32 gold_murder;          /* iCrimeGoldMurder (1000) */
+    u32 gold_pickpocket;      /* iCrimeGoldPickpocket (25) */
+    u32 gold_steal_horse;     /* iCrimeGoldStealHorse (100) */
+    u32 gold_trespass;        /* iCrimeGoldTrespass (5) */
+    u32 gold_werewolf;        /* iCrimeGoldWerewolf (1000) */
+    f32 gold_steal_mult;      /* fCrimeGoldSteal (0.5) */
+    f32 skill_penalty_mult;   /* fCrimeGoldSkillPenaltyMult (0.1) */
+    f32 bribe_base;           /* fBribeBase (10.0) */
+    f32 bribe_mult;           /* fBribeMult (0.3) */
+    f32 bribe_scale;          /* fBribeScale (1.0) */
+    f32 bribe_cost_curve;     /* fBribeCostCurve (1.5) */
+    f32 bribe_speech_mult;    /* fBribeSpeechcraftMult (0.03) */
+    f32 pickpocket_min_chance;/* fPickPocketMinChance (5.0) */
+    f32 pickpocket_max_chance;/* fPickPocketMaxChance (90.0) */
+    u32 loaded;
+} OskCrimeGmst;
+
+/* FACT CRVA subrecord + physical jail/chest metadata per Hold (vanilla 9-hold defaults built in; overridable from ESM). */
+typedef struct OskCrimeFactCrva {
+    u32 faction_form;
+    u8 arrest;                /* CRVA @0: guards arrest player */
+    u8 attack_on_sight;       /* CRVA @1: guards attack on sight */
+    u8 cell_lock_level;       /* 0 Novice, 1 Apprentice, 2 Adept, 3 Expert, 4 Master */
+    u8 has_secret_escape;     /* 1 = secret escape grate / loose wall / sewer exit exists */
+    u16 murder;               /* CRVA @2 */
+    u16 assault;              /* CRVA @4 */
+    u16 trespass;             /* CRVA @6 */
+    u16 pickpocket;           /* CRVA @8 */
+    u16 escape;               /* CRVA @14 */
+    u16 werewolf;             /* CRVA @16 */
+    f32 steal_mult;           /* CRVA @12 */
+    u32 jail_cell_form;       /* Hold jail interior CELL FormID */
+    f32 jail_pos[3];          /* Jail cell spawn point */
+    u32 jail_door_ref;        /* Lockpickable jail cell door RefID */
+    u32 escape_door_ref;      /* Secret escape route door/activator RefID (0 if none) */
+    u32 evidence_chest_ref;   /* Physical Hold Evidence Chest RefID (stolen items) */
+    u32 belongings_chest_ref; /* Physical Prisoner's Belongings Chest RefID (legitimate gear) */
+} OskCrimeFactCrva;
+
+typedef enum OskJailPhase {
+    OSK_JAIL_NONE = 0,
+    OSK_JAIL_IN_CELL = 1,
+    OSK_JAIL_ESCAPED = 2,
+    OSK_JAIL_SERVED = 3
+} OskJailPhase;
+
+typedef struct OskConfiscatedItem {
+    u32 form_id;
+    u32 count;
+    u32 value;
+    u8 stolen;
+    u8 pad[3];
+} OskConfiscatedItem;
+
+typedef struct OskJailInfo {
+    OskHold hold;
+    OskJailPhase phase;
+    u32 jail_cell_form;
+    f32 jail_pos[3];
+    u32 jail_door_ref;
+    u32 escape_door_ref;
+    u32 evidence_chest_ref;
+    u32 belongings_chest_ref;
+    u8 cell_lock_level;
+    u8 has_secret_escape;
+    u8 pad[2];
+    u32 evidence_moved;
+    u32 belongings_moved;
+} OskJailInfo;
 
 typedef struct OskCrimeIncident {
     u8 active;
@@ -116,6 +194,19 @@ typedef struct OskCrimeSys {
     u32 largest_bounty;
     char last_message[96]; /* e.g. "Last witness killed. 1000 bounty removed from Whiterun." */
     u32 rev;
+    /* GMSTs, FACT CRVA hold overrides, Thieves Guild status, Playable Jail & physical Evidence/Belongings chests */
+    OskCrimeGmst gmst;
+    OskCrimeFactCrva crva[OSK_HOLD_COUNT];
+    u8 jail_phase;         /* OskJailPhase */
+    u8 jail_hold;          /* OskHold currently jailed in */
+    u8 tg_member;          /* 1 = Thieves Guild member */
+    u8 tg_guildmaster;     /* 1 = Thieves Guildmaster (extra guard bribe discount) */
+    u32 tg_influence_mask; /* bitmask (1u << hold) of holds with restored Thieves Guild influence */
+    u32 jail_escapes;
+    OskConfiscatedItem evidence_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
+    u32 evidence_count[OSK_HOLD_COUNT];
+    OskConfiscatedItem belongings_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
+    u32 belongings_count[OSK_HOLD_COUNT];
 } OskCrimeSys;
 
 /* ---- Hold metadata helpers ---- */
@@ -126,6 +217,46 @@ int osk_crime_hold_from_faction(u32 faction_form);
 /* Default Skyrim LE bounty for `kind` (for OSK_CRIME_THEFT, uses max(1, item_value / 2)). */
 u32 osk_crime_default_bounty(OskCrimeKind kind, u32 item_value);
 int osk_crime_kind_is_violent(OskCrimeKind kind);
+
+/* ---- GMST & FACT CRVA Configuration ---- */
+void osk_crime_gmst_defaults(OskCrimeGmst *g);
+/* Applies one float/int GMST by Skyrim editor ID (case-sensitive). Returns 1 if recognized. */
+int osk_crime_gmst_set(OskCrimeSys *c, const char *name, f32 value);
+/* Registers/overrides a Hold's FACT CRVA data & jail/chest FormIDs (vanilla 9-hold defaults are loaded by osk_crime_init). */
+int osk_crime_register_faction_crva(OskCrimeSys *c, OskHold hold, const OskCrimeFactCrva *crva);
+const OskCrimeFactCrva *osk_crime_hold_crva(const OskCrimeSys *c, OskHold hold);
+/* Hold-aware bounty lookup using FACT CRVA when present, falling back to loaded GMSTs. */
+u32 osk_crime_bounty_for_hold(const OskCrimeSys *c, OskHold hold, OskCrimeKind kind, u32 item_value);
+
+/* ---- Playable Jail State Machine & Physical Evidence / Belongings Chests ---- */
+/* Arrests the player into the Hold's physical jail cell: moves stolen items to the Hold Evidence Chest and legitimate
+ * gear (keeping 1 lockpick!) to the Prisoner's Belongings Chest instead of deleting them. */
+int osk_crime_enter_jail(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem *player_items, u32 item_count,
+                         OskJailInfo *out_info);
+/* Player sleeps in the jail bed to serve their sentence: clears bounty, applies days served, returns legitimate gear
+ * from Prisoner's Belongings Chest (stolen items remain in the Evidence Chest). */
+int osk_crime_sleep_in_jail_bed(OskCrimeSys *c, u32 *out_days_served, f32 *out_skill_xp_lost,
+                                OskConfiscatedItem *out_returned, u32 max_items, u32 *out_returned_count);
+/* Player breaks out of jail (picking cell door lock or using secret escape route): adds escape bounty (CRVA/GMST
+ * iCrimeGoldEscape), leaves confiscated gear in the physical chests so player can steal it back. */
+int osk_crime_escape_jail(OskCrimeSys *c, int used_secret_route, u32 witness_ref);
+/* Loots items from a Hold's Evidence Chest (is_evidence_chest != 0) or Prisoner's Belongings Chest (0). Returns count. */
+u32 osk_crime_loot_chest(OskCrimeSys *c, OskHold hold, int is_evidence_chest,
+                         OskConfiscatedItem *out_items, u32 max_items);
+u32 osk_crime_chest_count(const OskCrimeSys *c, OskHold hold, int is_evidence_chest);
+/* Confiscates stolen items from an inventory slice into the Hold's Evidence Chest (e.g. when paying a fine). */
+u32 osk_crime_confiscate_stolen_to_evidence(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem *items, u32 count);
+OskJailPhase osk_crime_jail_phase(const OskCrimeSys *c, OskHold *out_hold);
+
+/* ---- Thane Immunity (once per hold) & Thieves Guild Guard Bribe / Guildmaster Discount ---- */
+void osk_crime_set_thane(OskCrimeSys *c, OskHold hold, int is_thane);
+int osk_crime_can_use_thane(const OskCrimeSys *c, OskHold hold);
+int osk_crime_use_thane_immunity(OskCrimeSys *c, OskHold hold);
+void osk_crime_set_thieves_guild(OskCrimeSys *c, int is_member, int is_guildmaster, u32 influence_hold_mask);
+u32 osk_crime_bribe_cost(const OskCrimeSys *c, OskHold hold, f32 speech_skill, int use_thieves_guild);
+/* Pays a guard bribe (Thieves Guild or Speechcraft Bribery): clears bounty & hostility WITHOUT confiscating stolen items. */
+int osk_crime_pay_bribe(OskCrimeSys *c, OskHold hold, u32 player_gold, f32 speech_skill, int use_thieves_guild,
+                        u32 *out_gold_paid);
 
 /* ---- Lifecycle & Reporting ---- */
 void osk_crime_init(OskCrimeSys *c);

@@ -107,10 +107,45 @@ static int proc_completes(u8 proc) {
     case OSK_AIPROC_ACTIVATE: case OSK_AIPROC_ACQUIRE: case OSK_AIPROC_SAY: case OSK_AIPROC_SHOUT:
     case OSK_AIPROC_FORCE_GREET: case OSK_AIPROC_LOCK_DOORS: case OSK_AIPROC_UNLOCK_DOORS: case OSK_AIPROC_FIND:
     case OSK_AIPROC_FLEE: case OSK_AIPROC_USE_WEAPON: case OSK_AIPROC_USE_MAGIC: case OSK_AIPROC_DIALOGUE_ACTIVATE:
-    case OSK_AIPROC_FLIGHT_GRAB:
+    case OSK_AIPROC_FLIGHT_GRAB: case OSK_AIPROC_WAIT: case OSK_AIPROC_OTHER:
         return 1;
     default: return 0;
     }
+}
+
+/* Per-AiActor auxiliary state for Sandbox, Wander, Wait, Guard, Pursue, Dialogue, Done & TreeConditionalItem.
+ * Indexed by (a - qs->ai); zero heap allocation. */
+typedef struct AiProcAux {
+    u32 ref;
+    f32 anchor[3];
+    u32 anchor_world, anchor_cell;
+    f32 sub_timer;     /* time remaining in current sandbox / wander / guard phase */
+    f32 wait_dur;      /* WAIT / HOLD duration from package float input (0 = indefinite) */
+    u32 rng;
+    u8 sub_mode;       /* SANDBOX: 0 idle/pause, 1 wander, 2 furniture/idle marker, 3 converse; OTHER: 1 pursue, 2 done */
+    u8 has_anchor;
+    u8 guard_phase;
+    u8 pad;
+} AiProcAux;
+static AiProcAux s_ai_aux[OSK_Q_AI_MAX];
+
+static AiProcAux *ai_aux(const OskQuestSys *qs, const AiActor *a) {
+    ptrdiff_t idx = a - qs->ai;
+    if (idx < 0 || idx >= (ptrdiff_t)OSK_Q_AI_MAX) return NULL;
+    AiProcAux *x = &s_ai_aux[idx];
+    if (x->ref != a->ref) {
+        memset(x, 0, sizeof *x);
+        x->ref = a->ref;
+        x->rng = a->ref ^ 0x9E3779B9u;
+        if (!x->rng) x->rng = 0x13579BDFu;
+    }
+    return x;
+}
+static f32 ai_aux_rng(AiProcAux *x) {
+    u32 s = x->rng ? x->rng : 0x13579BDFu;
+    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+    x->rng = s;
+    return (f32)(s & 0xFFFFu) * (1.f / 65536.f);
 }
 static int package_completes(const OskQuestSys *qs, u32 pkg) {
     const OskRecPkai *p = pkai_of(qs, pkg);
@@ -571,7 +606,111 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         a->target = tgt_ref;
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; }
         break;
-    default: /* hold / wait / guard / sandbox / wander / say / shout / orbit / hover ... : stay at the location */
+    case OSK_AIPROC_SANDBOX: case OSK_AIPROC_WANDER: {
+        AiProcAux *ax = ai_aux(qs, a);
+        const Spot *s = have_loc ? &loc : have_tgt ? &tgt : NULL;
+        if (s) { memcpy(a->goal, s->pos, 12); a->goal_world = s->world; a->goal_cell = s->cell; }
+        a->target = tgt_ref;
+        a->radius = rad > 128.f ? rad : 512.f;
+        a->kind = s ? OSK_QAI_DIR_GOTO : OSK_QAI_DIR_HOLD;
+        if (ax) {
+            memcpy(ax->anchor, a->goal, 12);
+            ax->anchor_world = a->goal_world;
+            ax->anchor_cell = a->goal_cell;
+            ax->has_anchor = 1;
+            ax->sub_mode = 0;
+            ax->sub_timer = 1.5f + 2.5f * ai_aux_rng(ax);
+            ax->wait_dur = 0.f;
+        }
+        break;
+    }
+    case OSK_AIPROC_WAIT: case OSK_AIPROC_HOLD_POSITION: {
+        AiProcAux *ax = ai_aux(qs, a);
+        if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; }
+        else {
+            const RefState *r = osk_q_ref(qs, a->ref, 0);
+            a->here = 1;
+            a->here_place = r ? (u8)RS_PLACE(r->flags) : 0;
+        }
+        a->radius = rad > 32.f ? rad : 96.f;
+        a->kind = OSK_QAI_DIR_HOLD;
+        if (ax) {
+            f32 dur = 0.f;
+            for (u32 i = 0; i < lf->input_count; i++) {
+                if (in[i].kind == OSK_AIIN_FLOAT) {
+                    f32 fv = 0.f;
+                    memcpy(&fv, &in[i].a, 4);
+                    if (fv > 0.f) { dur = fv; break; }
+                } else if (in[i].kind == OSK_AIIN_INT && (s32)in[i].a > 0) {
+                    dur = (f32)(s32)in[i].a;
+                    break;
+                }
+            }
+            ax->wait_dur = dur;
+            ax->sub_mode = 0;
+            ax->sub_timer = 0.f;
+        }
+        break;
+    }
+    case OSK_AIPROC_GUARD: {
+        AiProcAux *ax = ai_aux(qs, a);
+        const Spot *s = have_loc ? &loc : have_tgt ? &tgt : NULL;
+        if (s) { memcpy(a->goal, s->pos, 12); a->goal_world = s->world; a->goal_cell = s->cell; }
+        a->target = tgt_ref;
+        a->radius = rad > 64.f ? rad : 256.f;
+        a->kind = s ? OSK_QAI_DIR_GOTO : OSK_QAI_DIR_HOLD;
+        if (ax) {
+            memcpy(ax->anchor, a->goal, 12);
+            ax->anchor_world = a->goal_world;
+            ax->anchor_cell = a->goal_cell;
+            ax->has_anchor = 1;
+            ax->guard_phase = 0;
+            ax->sub_timer = 4.0f;
+        }
+        break;
+    }
+    case OSK_AIPROC_SAY: case OSK_AIPROC_DIALOGUE_ACTIVATE: {
+        a->target = tgt_ref;
+        a->topic = 0;
+        for (u32 i = 0; i < lf->input_count; i++)
+            if (in[i].kind == OSK_AIIN_TOPIC && in[i].sub == 0) { a->topic = in[i].a; break; }
+        if (have_tgt) {
+            memcpy(a->goal, tgt.pos, 12);
+            a->goal_world = tgt.world;
+            a->goal_cell = tgt.cell;
+            a->kind = OSK_QAI_DIR_GOTO;
+            a->radius = 220.f;
+        } else if (have_loc) {
+            memcpy(a->goal, loc.pos, 12);
+            a->goal_world = loc.world;
+            a->goal_cell = loc.cell;
+            a->kind = OSK_QAI_DIR_HOLD;
+            a->radius = arrive;
+        }
+        break;
+    }
+    case OSK_AIPROC_OTHER: {
+        /* Covers BGSProcedurePursue (target present: run toward target) and BGSProcedureDone (no target/loc: done). */
+        AiProcAux *ax = ai_aux(qs, a);
+        a->target = tgt_ref;
+        if (have_tgt || tgt_ref) {
+            if (have_tgt) { memcpy(a->goal, tgt.pos, 12); a->goal_world = tgt.world; a->goal_cell = tgt.cell; }
+            a->kind = OSK_QAI_DIR_FOLLOW;
+            a->speed = 2; /* run when pursuing */
+            a->radius = rad > 64.f ? rad : 160.f;
+            if (ax) ax->sub_mode = 1; /* pursue */
+        } else if (!have_loc) {
+            if (ax) ax->sub_mode = 2; /* done */
+        } else {
+            memcpy(a->goal, loc.pos, 12);
+            a->goal_world = loc.world;
+            a->goal_cell = loc.cell;
+            a->radius = arrive;
+            if (ax) ax->sub_mode = 0;
+        }
+        break;
+    }
+    default: /* fallback ongoing procedures: stay at the location */
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; }
         else {
             const RefState *r = osk_q_ref(qs, a->ref, 0);
@@ -950,7 +1089,33 @@ static void package_done(OskQuestSys *qs, AiActor *a) {
     send_pkg_event(qs, a, qs->n_onpackageend, a->pkg);
 }
 
-/* Next runnable leaf after the current one in a sequence; 0 = none (package complete). */
+/* Selects a runnable leaf for a procedure tree, honoring TreeConditionalItem conditions, Stacked priority,
+ * Sequence order, Simultaneous siblings, and Random sibling selection. */
+static u32 select_runnable_leaf(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u32 start_idx) {
+    if (!p || !p->leaves.count || start_idx >= p->leaves.count) return p ? p->leaves.count : 0u;
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    for (u32 i = start_idx; i < p->leaves.count; i++) {
+        if (l[i].branch == OSK_AIBR_RANDOM) {
+            /* Collect contiguous runnable siblings at this depth in the Random branch and pick one deterministically. */
+            u32 cands[16], nc = 0;
+            u32 j = i;
+            for (; j < p->leaves.count && l[j].branch == OSK_AIBR_RANDOM && l[j].depth == l[i].depth; j++) {
+                if (leaf_runnable(qs, a, &l[j]) && nc < 16) cands[nc++] = j;
+            }
+            if (nc > 0) {
+                AiProcAux *ax = ai_aux(qs, a);
+                u32 pick_idx = ax ? (u32)(ai_aux_rng(ax) * (f32)nc) % nc : 0u;
+                return cands[pick_idx];
+            }
+            i = j - 1u;
+            continue;
+        }
+        if (leaf_runnable(qs, a, &l[i])) return i;
+    }
+    return p->leaves.count;
+}
+
+/* Next runnable leaf after the current one in a sequence / simultaneous branch; 0 = none (package complete). */
 static int next_leaf(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (!p) return 0;
@@ -962,7 +1127,9 @@ static int next_leaf(OskQuestSys *qs, AiActor *a) {
          * the branch that fights. The others of such branches have no end of their own: the package ends before them. */
         const int into = cur->branch == OSK_AIBR_SEQUENCE && l[i].depth > cur->depth &&
                          (l[i].proc == OSK_AIPROC_USE_WEAPON || l[i].proc == OSK_AIPROC_USE_MAGIC);
-        if (l[i].branch != OSK_AIBR_SEQUENCE && !into) continue;
+        const int sim = cur->branch == OSK_AIBR_SIMULTANEOUS && l[i].branch == OSK_AIBR_SIMULTANEOUS &&
+                        l[i].depth == cur->depth;
+        if (l[i].branch != OSK_AIBR_SEQUENCE && !into && !sim) continue;
         if (!leaf_runnable(qs, a, &l[i])) continue;
         a->leaf = (u8)i;
         leaf_begin(qs, a);
@@ -1262,9 +1429,27 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     case OSK_AIPROC_ACQUIRE: case OSK_AIPROC_LOCK_DOORS: case OSK_AIPROC_UNLOCK_DOORS:
         fin = 1;
         break;
-    case OSK_AIPROC_SAY: case OSK_AIPROC_DIALOGUE_ACTIVATE:
+    case OSK_AIPROC_SAY: case OSK_AIPROC_DIALOGUE_ACTIVATE: {
+        if (a->target) {
+            Spot tgt;
+            if (ref_spot(qs, a->target, &tgt)) {
+                memcpy(a->goal, tgt.pos, 12);
+                a->goal_world = tgt.world;
+                a->goal_cell = tgt.cell;
+            }
+            if (a->kind == OSK_QAI_DIR_GOTO && !move_step(qs, a, dt, a->radius)) break;
+            if (a->moving) { a->moving = 0; a->t = 0.f; }
+            if (!a->used) {
+                a->used = 1;
+                if (a->target == OSK_PLAYER_REF && qs->cfg.hooks.force_greet)
+                    qs->cfg.hooks.force_greet(qs->cfg.hooks.user, a->ref, a->topic);
+                else if (a->proc == OSK_AIPROC_DIALOGUE_ACTIVATE)
+                    osk_quest_activate(qs, a->target, a->ref);
+            }
+        }
         fin = a->t >= 2.f;
         break;
+    }
     case OSK_AIPROC_SHOUT:
         /* Skyrim dragon perch shout clips: shout_towerinhale (1.0 s) + shout_towerexhale* (3.0 s) = 4.0 s. */
         fin = a->t >= (ai_flies(qs, a) ? 4.0f : 2.f);
@@ -1343,6 +1528,146 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             fin = 1;
         }
         break;
+    case OSK_AIPROC_SANDBOX: case OSK_AIPROC_WANDER: {
+        AiProcAux *ax = ai_aux(qs, a);
+        const f32 rad = a->radius > 64.f ? a->radius : 384.f;
+        if (!ax) { move_step(qs, a, dt, rad); break; }
+        /* First walk into the sandbox/wander radius around the anchor if displaced. */
+        if (a->kind == OSK_QAI_DIR_GOTO && ax->sub_mode == 0) {
+            if (!move_step(qs, a, dt, rad)) break;
+            a->kind = OSK_QAI_DIR_HOLD;
+            ax->sub_timer = 2.0f + 4.0f * ai_aux_rng(ax);
+            break;
+        }
+        if (ax->sub_mode == 1) {
+            /* Walking to a picked wander point inside radius */
+            if (move_step(qs, a, dt, 64.f) || ax->sub_timer <= 0.f) {
+                a->moving = 0;
+                a->kind = OSK_QAI_DIR_HOLD;
+                ax->sub_mode = 0;
+                ax->sub_timer = 2.5f + 5.0f * ai_aux_rng(ax);
+            } else {
+                ax->sub_timer -= dt;
+            }
+            break;
+        }
+        if (ax->sub_mode == 2) {
+            /* Using a sandbox furniture / idle marker */
+            if (a->kind == OSK_QAI_DIR_USE && !move_step(qs, a, dt, 64.f)) break;
+            a->moving = 0;
+            ax->sub_timer -= dt;
+            if (ax->sub_timer <= 0.f) {
+                ax->sub_mode = 0;
+                a->kind = OSK_QAI_DIR_HOLD;
+                ax->sub_timer = 2.0f + 3.0f * ai_aux_rng(ax);
+            }
+            break;
+        }
+        if (ax->sub_mode == 3) {
+            /* Sandbox conversation / idle pause near another actor */
+            a->moving = 0;
+            ax->sub_timer -= dt;
+            if (ax->sub_timer <= 0.f) {
+                ax->sub_mode = 0;
+                ax->sub_timer = 2.0f + 4.0f * ai_aux_rng(ax);
+            }
+            break;
+        }
+        /* Idle pause between sandbox / wander activities */
+        a->moving = 0;
+        ax->sub_timer -= dt;
+        if (ax->sub_timer <= 0.f) {
+            const f32 roll = ai_aux_rng(ax);
+            if (a->proc == OSK_AIPROC_SANDBOX && roll < 0.30f && a->target) {
+                /* Sandbox furniture/idle marker selection */
+                Spot fs;
+                if (ref_spot(qs, a->target, &fs)) {
+                    memcpy(a->goal, fs.pos, 12);
+                    a->goal_world = fs.world;
+                    a->goal_cell = fs.cell;
+                    a->kind = OSK_QAI_DIR_USE;
+                    ax->sub_mode = 2;
+                    ax->sub_timer = 6.0f + 8.0f * ai_aux_rng(ax);
+                    break;
+                }
+            }
+            if (a->proc == OSK_AIPROC_SANDBOX && roll < 0.50f) {
+                /* Sandbox conversation / pause */
+                ax->sub_mode = 3;
+                ax->sub_timer = 4.0f + 6.0f * ai_aux_rng(ax);
+                break;
+            }
+            /* Pick a new wander point within radius of anchor */
+            const f32 ang = ai_aux_rng(ax) * 6.2831853f;
+            const f32 r = (0.25f + 0.70f * ai_aux_rng(ax)) * rad;
+            a->goal[0] = ax->anchor[0] + sinf(ang) * r;
+            a->goal[1] = ax->anchor[1] + cosf(ang) * r;
+            a->goal[2] = ax->anchor[2];
+            a->goal_world = ax->anchor_world;
+            a->goal_cell = ax->anchor_cell;
+            a->kind = OSK_QAI_DIR_GOTO;
+            ax->sub_mode = 1;
+            ax->sub_timer = 12.0f;
+        }
+        break;
+    }
+    case OSK_AIPROC_WAIT: {
+        AiProcAux *ax = ai_aux(qs, a);
+        if (a->kind == OSK_QAI_DIR_HOLD && !a->here) move_step(qs, a, dt, a->radius);
+        if (ax && ax->wait_dur > 0.f && a->t >= ax->wait_dur) fin = 1;
+        break;
+    }
+    case OSK_AIPROC_HOLD_POSITION: {
+        AiProcAux *ax = ai_aux(qs, a);
+        if (!a->here) {
+            if (move_step(qs, a, dt, a->radius)) a->moving = 0;
+        } else {
+            a->moving = 0;
+        }
+        if (ax && ax->wait_dur > 0.f && a->t >= ax->wait_dur) fin = 1;
+        break;
+    }
+    case OSK_AIPROC_GUARD: {
+        AiProcAux *ax = ai_aux(qs, a);
+        if (a->kind == OSK_QAI_DIR_GOTO) {
+            if (move_step(qs, a, dt, a->radius)) {
+                a->kind = OSK_QAI_DIR_HOLD;
+                a->moving = 0;
+            }
+            break;
+        }
+        a->moving = 0;
+        if (ax) {
+            ax->sub_timer -= dt;
+            if (ax->sub_timer <= 0.f) {
+                ax->guard_phase = (u8)((ax->guard_phase + 1u) & 3u);
+                ax->sub_timer = 4.0f + 3.0f * ai_aux_rng(ax);
+            }
+        }
+        break;
+    }
+    case OSK_AIPROC_OTHER: {
+        AiProcAux *ax = ai_aux(qs, a);
+        if (ax && ax->sub_mode == 2) {
+            /* BGSProcedureDone: completes immediately */
+            fin = 1;
+            break;
+        }
+        if (ax && ax->sub_mode == 1 && a->target) {
+            /* BGSProcedurePursue: run after moving target until within catch radius or target dead */
+            if (ref_dead(qs, a->target)) { fin = 1; break; }
+            Spot tgt;
+            if (!ref_spot(qs, a->target, &tgt)) { fin = 1; break; }
+            memcpy(a->goal, tgt.pos, 12);
+            a->goal_world = tgt.world;
+            a->goal_cell = tgt.cell;
+            a->speed = 2;
+            if (move_step(qs, a, dt, a->radius)) fin = 1;
+            break;
+        }
+        if (a->kind == OSK_QAI_DIR_HOLD && a->t < 60.f) move_step(qs, a, dt, a->radius);
+        break;
+    }
     default: /* ongoing procedures: hold the position; walk back if away (logical) */
         if (a->kind == OSK_QAI_DIR_HOLD && a->t < 60.f) move_step(qs, a, dt, a->radius);
         break;
@@ -1466,7 +1791,25 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     u8 src;
     a->eval_t = AI_EVAL_PERIOD;
     u32 pkg = pick(qs, a, &quest, &scene, &act, &src);
-    if (pkg == a->pkg && scene == a->scene && act == a->scene_act) return;
+    if (pkg == a->pkg && scene == a->scene && act == a->scene_act) {
+        /* TreeConditionalItem / Stacked branch dynamic re-evaluation: if a higher-priority conditional sibling
+         * became runnable (or the active leaf's condition turned false), switch branches cleanly! */
+        if (pkg && !a->done) {
+            const OskRecPkai *p = pkai_of(qs, pkg);
+            if (p && p->leaves.count > 1u && a->leaf < p->leaves.count) {
+                const OskRecPkaiLeaf *l = leaves_of(qs, p);
+                const OskRecPkaiLeaf *cur = &l[a->leaf];
+                if (cur->branch == OSK_AIBR_STACKED || !leaf_runnable(qs, a, cur)) {
+                    u32 best_l = select_runnable_leaf(qs, a, p, 0u);
+                    if (best_l < p->leaves.count && best_l != a->leaf) {
+                        a->leaf = (u8)best_l;
+                        leaf_begin(qs, a);
+                    }
+                }
+            }
+        }
+        return;
+    }
     u32 old = a->pkg, old_quest = a->quest;
     if (old && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, old);
     if (old) {
@@ -1487,8 +1830,7 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     qs->ai_st.packages_started++;
     const OskRecPkai *p = pkai_of(qs, pkg);
     const OskRecPkaiLeaf *l = p ? leaves_of(qs, p) : NULL;
-    u32 i = 0;
-    while (p && i < p->leaves.count && !leaf_runnable(qs, a, &l[i])) i++;
+    u32 i = p ? select_runnable_leaf(qs, a, p, 0u) : 0u;
     a->leaf = (u8)(p && i < p->leaves.count ? i : 0);
     /* a force greet with a trigger location (T-QUEST8): its procedure waits, walks up and greets by itself */
     for (u32 k = a->leaf; p && k < p->leaves.count; k++) {
@@ -2628,9 +2970,33 @@ static int veh_loc(OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading, u32 *worl
 #define CART_WHEELBASE 220.f /* prisonercarriage01.nif: axles at y 0 and y -220 */
 #define CART_TRACK 140.f     /* wheels at x -70 / +70 */
 #define CART_TOW_DIST 200.f  /* game setting fHorseOffsetY:Cart = 200 (Cart2 editor spawn is 415 u behind Horse2) */
+/* Skyrim LE cart_physics_defaults.json verified constants */
+#define CART_GRAV_MULT 3.5f       /* fGravMult:Cart */
+#define CART_FRICTION 100.0f      /* fFriction:Cart */
+#define CART_MASS 130.0f          /* fMass:Cart */
+#define CART_WHEEL_ANG_DAMP 0.01f /* fWheelAngDamp:Cart */
+#define CART_TIP_IMPULSE 500.0f   /* fTipImpulse:Cart */
+#define CART_LIMIT_MAX 0.75f      /* fCartLimitMax:Cart (rad) */
+#define CART_LIMIT_MIN -0.75f     /* fCartLimitMin:Cart (rad) */
+#define CART_TETHER_OFF_X 50.0f   /* fTetherOffsetX:Cart */
+#define CART_TETHER_OFF_Y 163.0f  /* fTetherOffsetY:Cart */
+#define CART_TETHER_OFF_Z 13.0f   /* fTetherOffsetZ:Cart */
+#define CART_POLE_Z_OFF -20.0f    /* fPoleZOffset:Cart */
+#define CART_WHEEL_RADIUS 48.0f   /* prisonercarriage01.nif front/rear wheel radius (~0.68 m) */
 #define CART_W_Z 18.f        /* responsive suspension stiffness (rad/s): height, pitch / roll, yaw */
 #define CART_W_TILT 12.f
 #define CART_W_YAW 32.f
+
+typedef struct CartArticState {
+    u32 cart_ref;
+    f32 wheel_spin;        /* accumulated wheel rotation (rad) */
+    f32 wheel_omega;       /* angular speed (rad/s), damped by CART_WHEEL_ANG_DAMP */
+    f32 hitch_angle;       /* clamped to [CART_LIMIT_MIN, CART_LIMIT_MAX] */
+    f32 harness_left[3];   /* sHarnessBoneLeft world position */
+    f32 harness_right[3];  /* sHarnessBoneRight world position */
+    f32 harness_cart[3];   /* sHarnessBoneCart world position */
+} CartArticState;
+static CartArticState s_cart_artic[OSK_Q_TETHERS];
 static void cart_reset_trail(OskQuestSys *qs, u32 i, const f32 hp[3], const f32 cp[3]) {
     /* seed: the straight line from behind the cart to the horse (the cart stands on it at tether time) */
     f32 dx = hp[0] - cp[0], dy = hp[1] - cp[1], d = sqrtf(dx * dx + dy * dy);
@@ -2963,9 +3329,10 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
         qs->tethers[i].rot[0] = pitch_t, qs->tethers[i].rot[1] = roll_t; /* (tilt angles; converted below) */
         qs->tethers[i].settled = 1;
     }
-    /* springs on height, pitch, roll and stiff hitch-locked yaw */
+    /* springs on height, pitch, roll and stiff hitch-locked yaw (gravity-weighted response via fGravMult / fMass) */
     f32 tilt[2] = {qs->tethers[i].rot[0], qs->tethers[i].rot[1]};
-    spring(&pos[2], &qs->tethers[i].zv, zf, CART_W_Z, dt);
+    const f32 wz_eff = CART_W_Z * (0.85f + 0.15f * (CART_GRAV_MULT / 3.5f) * (130.0f / CART_MASS));
+    spring(&pos[2], &qs->tethers[i].zv, zf, wz_eff, dt);
     spring(&tilt[0], &qs->tethers[i].rv[0], pitch_t, CART_W_TILT, dt);
     spring(&tilt[1], &qs->tethers[i].rv[1], roll_t, CART_W_TILT, dt);
     f32 yaw = rot[2];
@@ -2975,14 +3342,40 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
     else if (dyaw < -0.01f) { yaw = yaw_t - 0.01f; qs->tethers[i].rv[2] = 0.f; }
     yaw = wrap_pi_q(yaw);
     qs->tethers[i].rot[0] = tilt[0], qs->tethers[i].rot[1] = tilt[1], rot[2] = yaw;
+    const f32 move_dx = fa[0] - pos[0], move_dy = fa[1] - pos[1];
     pos[0] = fa[0], pos[1] = fa[1];
     qs->tethers[i].heading = yaw;
     set_logical(qs, qs->tethers[i].cart, pos, hw, hc);
     RefState *cr = osk_q_ref(qs, qs->tethers[i].cart, 0);
-    if (cr) {
-        f32 m[9];
-        osk_q_cart_matrix(qs, i, m);
-        osk_refr_rot_from3(m, cr->rot);
+    f32 cm[9];
+    osk_q_cart_matrix(qs, i, cm);
+    if (cr) osk_refr_rot_from3(cm, cr->rot);
+    /* Wheel spin & harness bone articulation (cart_physics_defaults.json: fWheelAngDamp, fTetherOffsetX/Y/Z, fCartLimitMin/Max). */
+    if (i < OSK_Q_TETHERS) {
+        CartArticState *ca = &s_cart_artic[i];
+        ca->cart_ref = qs->tethers[i].cart;
+        const f32 fwd_ds = move_dx * sinf(yaw) + move_dy * cosf(yaw);
+        if (dt > 1e-5f && fabsf(fwd_ds) > 1e-4f) {
+            ca->wheel_omega = (fwd_ds / dt) / CART_WHEEL_RADIUS;
+        } else {
+            const f32 damp = expf(-(CART_WHEEL_ANG_DAMP * 60.f + CART_FRICTION * 0.02f) * dt);
+            ca->wheel_omega *= damp;
+            if (fabsf(ca->wheel_omega) < 1e-4f) ca->wheel_omega = 0.f;
+        }
+        ca->wheel_spin += ca->wheel_omega * dt;
+        f32 h_ang = wrap_pi_q(qs->tethers[i].horse_heading - yaw);
+        if (h_ang > CART_LIMIT_MAX) h_ang = CART_LIMIT_MAX;
+        else if (h_ang < CART_LIMIT_MIN) h_ang = CART_LIMIT_MIN;
+        ca->hitch_angle = h_ang;
+        /* Harness bone world coordinates from cart matrix + fTetherOffsetX/Y/Z & fPoleZOffset */
+        const f32 lx[3] = {-CART_TETHER_OFF_X, CART_TETHER_OFF_Y, CART_TETHER_OFF_Z};
+        const f32 rx[3] = { CART_TETHER_OFF_X, CART_TETHER_OFF_Y, CART_TETHER_OFF_Z};
+        const f32 cx[3] = { 0.f, CART_TETHER_OFF_Y * 0.5f, CART_TETHER_OFF_Z + CART_POLE_Z_OFF };
+        for (int k = 0; k < 3; k++) {
+            ca->harness_left[k]  = pos[k] + cm[k * 3] * lx[0] + cm[k * 3 + 1] * lx[1] + cm[k * 3 + 2] * lx[2];
+            ca->harness_right[k] = pos[k] + cm[k * 3] * rx[0] + cm[k * 3 + 1] * rx[1] + cm[k * 3 + 2] * rx[2];
+            ca->harness_cart[k]  = pos[k] + cm[k * 3] * cx[0] + cm[k * 3 + 1] * cx[1] + cm[k * 3 + 2] * cx[2];
+        }
     }
     if (cr && getenv("OSK_CART_TRACE"))
         OSK_LOGI("CART %u %08x pos %.1f %.1f %.1f rot %.4f %.4f %.4f horse %.1f %.1f %.1f", i, (unsigned)qs->tethers[i].cart,

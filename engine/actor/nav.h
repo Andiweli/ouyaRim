@@ -95,6 +95,41 @@ int osk_nav_water(const f32 p[3], f32 *surface_z);
 /* Walkable (non-water) navmesh triangle area within `radius` horizontally (+-160 u vertically) of `p`.
  * Used by dragon landing search (fDragonLandingForPlayerNavMeshSize = 250.0). */
 f32 osk_nav_area_near(const f32 p[3], f32 radius);
+/* Dynamic Havok-body obstacle navcut hooks (tied to a physics body handle; only invalidates path cache when moved > 8 u). */
+u32 osk_nav_add_body_obstacle(u32 body_handle, const f32 pos[3], f32 radius, f32 half_height);
+void osk_nav_update_body_obstacle(u32 body_handle, const f32 pos[3], f32 radius, f32 half_height);
+void osk_nav_remove_body_obstacle(u32 body_handle);
+
+/* Multi-cell door-link / teleport graph stitching API (fixed-capacity, zero allocation). */
+#define OSK_NAV_MAX_DOOR_EDGES 128
+typedef struct OskNavDoorEdge {
+    u32 door_ref;
+    u32 from_world, from_cell;
+    f32 from_pos[3];
+    u32 to_world, to_cell;
+    f32 to_pos[3];
+    f32 cost;      /* extra traversal cost in world units (0 => default 256 u) */
+    u8 locked;     /* 1 = locked door (skipped unless allow_locked != 0) */
+    u8 pad[3];
+} OskNavDoorEdge;
+
+int osk_nav_register_door_link(const OskNavDoorEdge *edge);
+void osk_nav_clear_door_links(void);
+u32 osk_nav_door_link_count(void);
+/* Finds shortest multi-cell door hop sequence from (from_world, from_cell, from_pos) to (to_world, to_cell, to_pos).
+ * Returns number of hops written to out_hops (0 if same space or no route). */
+u32 osk_nav_find_door_route(u32 from_world, u32 from_cell, const f32 from_pos[3],
+                            u32 to_world, u32 to_cell, const f32 to_pos[3],
+                            int allow_locked, OskNavDoorEdge *out_hops, u32 max_hops);
+
+/* Optional LOS occlusion predicate for tactical cover: returns 1 if line of sight from `from` to `to` is CLEAR,
+ * 0 if occluded (good cover!). NULL uses geometric boundary-edge normal facing away from threat. */
+typedef int (*OskNavCoverLosFn)(void *user, const f32 from[3], const f32 to[3]);
+/* Finds a tactical cover point on resident navmesh within `search_radius` of `actor_pos`, preferring boundary/cover
+ * edges that face away from or break LOS to `threat_pos`. Bounded scan (zero perf regression). Returns 1 if found. */
+int osk_nav_find_cover(const f32 actor_pos[3], const f32 threat_pos[3], f32 search_radius,
+                       OskNavCoverLosFn los_fn, void *los_user, f32 out_cover_pos[3]);
+
 /* Tests: load a payload from memory as the only resident cell (copied). */
 OskResult osk_nav_load_memory(const void *payload, u32 size);
 

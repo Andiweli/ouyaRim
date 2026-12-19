@@ -281,8 +281,19 @@ void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const O
         }
     }
 
-    /* Horse jump. */
-    if (want_jump && m->grounded && m->stamina >= OSK_HORSE_JUMP_STAMINA) {
+    /* Horse swimming check (1 quick water height lookup when world != NULL; 0 cost on dry land). */
+    f32 water_z = 0.f;
+    const int in_water = world && osk_collision_water_height(world, m->pos[0], m->pos[1], &water_z) &&
+                         (water_z - m->pos[2]) >= OSK_HORSE_SWIM_DEPTH;
+    m->swimming = (u8)(in_water ? 1 : 0);
+    if (m->swimming) {
+        m->sprinting = 0;
+        if (target_speed > OSK_HORSE_SPEED_SWIM) target_speed = OSK_HORSE_SPEED_SWIM;
+        else if (target_speed < -OSK_HORSE_SPEED_BACK * 0.75f) target_speed = -OSK_HORSE_SPEED_BACK * 0.75f;
+    }
+
+    /* Horse jump (disabled while swimming). */
+    if (want_jump && m->grounded && !m->swimming && m->stamina >= OSK_HORSE_JUMP_STAMINA) {
         m->vel[2] = OSK_HORSE_JUMP_VEL;
         m->grounded = 0;
         m->jumped = 1;
@@ -294,11 +305,18 @@ void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const O
     const f32 sy = sinf(m->heading), cy = cosf(m->heading);
     const f32 want_vx = sy * target_speed;
     const f32 want_vy = cy * target_speed;
-    const f32 accel = m->grounded ? 10.0f : 2.5f;
+    const f32 accel = m->swimming ? 5.0f : (m->grounded ? 10.0f : 2.5f);
     const f32 blend = gm_minf(1.0f, accel * dt);
     m->vel[0] += (want_vx - m->vel[0]) * blend;
     m->vel[1] += (want_vy - m->vel[1]) * blend;
-    if (!m->grounded) m->vel[2] -= OSK_HORSE_GRAVITY * dt;
+    if (m->swimming) {
+        /* Float smoothly at swimming depth (surface - OSK_HORSE_SWIM_DEPTH) */
+        const f32 swim_z = water_z - OSK_HORSE_SWIM_DEPTH;
+        m->vel[2] = (swim_z - m->pos[2]) * 6.0f;
+        m->grounded = 0;
+    } else if (!m->grounded) {
+        m->vel[2] -= OSK_HORSE_GRAVITY * dt;
+    }
 
     f32 motion[3] = {m->vel[0] * dt, m->vel[1] * dt, m->vel[2] * dt};
 
@@ -578,4 +596,329 @@ u32 osk_grab_release(OskGrabState *g, f32 throw_speed, f32 out_vel[3]) {
     gm_set(g->obj_vel, 0.f, 0.f, 0.f);
     g->rev++;
     return ref;
+}
+
+int osk_mount_can_dismount(const OskMountState *m) {
+    if (!m || !m->active) return 0;
+    /* Skyrim LE: cannot dismount while swimming or falling mid-air */
+    if (m->swimming || !m->grounded) return 0;
+    return 1;
+}
+
+int osk_mount_exit_safe(OskMountState *m, const OskCollisionWorld *world, f32 out_dismount_pos[3]) {
+    if (!osk_mount_can_dismount(m)) return 0;
+    const f32 ch = cosf(m->heading), sh = sinf(m->heading);
+    /* Try left side first (Skyrim default), then right side if wall blocks left. */
+    f32 chosen[3] = {
+        m->pos[0] - ch * OSK_HORSE_DISMOUNT_OFFSET,
+        m->pos[1] + sh * OSK_HORSE_DISMOUNT_OFFSET,
+        m->pos[2]
+    };
+    if (world) {
+        OskRayHit hit;
+        const f32 origin[3] = {m->pos[0], m->pos[1], m->pos[2] + 56.f};
+        const f32 left_dir[3] = {-ch, sh, 0.f};
+        if (osk_collision_raycast(world, origin, left_dir, OSK_HORSE_DISMOUNT_OFFSET + 20.f, &hit)) {
+            const f32 right_dir[3] = {ch, -sh, 0.f};
+            if (!osk_collision_raycast(world, origin, right_dir, OSK_HORSE_DISMOUNT_OFFSET + 20.f, &hit)) {
+                chosen[0] = m->pos[0] + ch * OSK_HORSE_DISMOUNT_OFFSET;
+                chosen[1] = m->pos[1] - sh * OSK_HORSE_DISMOUNT_OFFSET;
+            } else {
+                chosen[0] = m->pos[0];
+                chosen[1] = m->pos[1];
+            }
+        }
+    }
+    osk_mount_exit(m, NULL);
+    if (out_dismount_pos) gm_copy(out_dismount_pos, chosen);
+    return 1;
+}
+
+int osk_mount_trample_check(const OskMountState *m, const f32 victim_pos[3], f32 victim_radius,
+                            f32 *out_damage, f32 *out_knockback) {
+    if (out_damage) *out_damage = 0.f;
+    if (out_knockback) *out_knockback = 0.f;
+    if (!m || !m->active || m->swimming || !victim_pos) return 0;
+    const f32 spd = sqrtf(m->vel[0] * m->vel[0] + m->vel[1] * m->vel[1]);
+    if (spd < OSK_HORSE_TRAMPLE_SPEED) return 0;
+    const f32 dx = victim_pos[0] - m->pos[0], dy = victim_pos[1] - m->pos[1], dz = victim_pos[2] - m->pos[2];
+    const f32 reach = OSK_HORSE_CAPSULE_RADIUS + (victim_radius > 0.f ? victim_radius : 24.f) + 16.f;
+    if (dx * dx + dy * dy > reach * reach || fabsf(dz) > 96.f) return 0;
+    const f32 s_mult = spd / OSK_HORSE_SPEED_GALLOP;
+    if (out_damage) *out_damage = 18.0f * s_mult;
+    if (out_knockback) *out_knockback = 240.0f * s_mult;
+    return 1;
+}
+
+void osk_mount_horse_ai_update(OskHorseAiState *h, const f32 threat_pos[3], int under_attack, f32 dt) {
+    if (!h || !(dt > 0.f) || !isfinite(dt)) return;
+    if (under_attack && threat_pos) {
+        const f32 dx = h->pos[0] - threat_pos[0], dy = h->pos[1] - threat_pos[1];
+        const f32 d = sqrtf(dx * dx + dy * dy);
+        if (h->brave) {
+            /* Shadowmere / brave combat mount turns toward threat and charges/kicks */
+            h->mode = OSK_HORSE_AI_FIGHT;
+            h->timer = 6.0f;
+            if (d > 110.f) {
+                h->heading = atan2f(-dx, -dy);
+                const f32 step = OSK_HORSE_SPEED_TROT * dt;
+                h->pos[0] -= (dx / d) * step;
+                h->pos[1] -= (dy / d) * step;
+            }
+        } else {
+            /* Normal/wild horse flees away from threat */
+            h->mode = OSK_HORSE_AI_FLEE;
+            h->timer = 8.0f;
+            const f32 ux = d > 1.f ? dx / d : sinf(h->heading);
+            const f32 uy = d > 1.f ? dy / d : cosf(h->heading);
+            h->heading = atan2f(ux, uy);
+            const f32 step = OSK_HORSE_SPEED_GALLOP * dt;
+            h->pos[0] += ux * step;
+            h->pos[1] += uy * step;
+        }
+        return;
+    }
+    if (h->timer > 0.f) {
+        h->timer -= dt;
+        if (h->mode == OSK_HORSE_AI_FLEE && h->timer > 0.f) {
+            const f32 step = OSK_HORSE_SPEED_TROT * dt;
+            h->pos[0] += sinf(h->heading) * step;
+            h->pos[1] += cosf(h->heading) * step;
+            return;
+        }
+    }
+    const f32 hx = h->home_pos[0] - h->pos[0], hy = h->home_pos[1] - h->pos[1];
+    const f32 hd = sqrtf(hx * hx + hy * hy);
+    if (hd > 64.f) {
+        h->mode = OSK_HORSE_AI_RETURN;
+        h->heading = atan2f(hx, hy);
+        const f32 step = gm_minf(hd, OSK_HORSE_SPEED_WALK * dt);
+        h->pos[0] += (hx / hd) * step;
+        h->pos[1] += (hy / hd) * step;
+    } else {
+        h->mode = OSK_HORSE_AI_IDLE;
+    }
+}
+
+int osk_grab_start_at(OskGrabState *g, u32 ref_id, const f32 body_com[3], const f32 grab_point[3], f32 mass) {
+    if (!body_com || !grab_point || !finite3(body_com) || !finite3(grab_point)) return 0;
+    if (!osk_grab_start(g, ref_id, body_com, mass)) return 0;
+    for (int i = 0; i < 3; i++) g->grab_offset[i] = grab_point[i] - body_com[i];
+    g->ragdoll_body_idx = -1;
+    return 1;
+}
+
+int osk_grab_start_ragdoll(OskGrabState *g, u32 actor_ref, int body_idx, const f32 limb_pos[3], f32 mass) {
+    const f32 eff_mass = (isfinite(mass) && mass > 0.f) ? gm_clampf(mass, 1.f, OSK_GRAB_HAND_MAX_MASS) : 25.f;
+    if (!grab_start_common(g, OSK_GRAB_MODE_HAND, actor_ref, limb_pos, eff_mass, OSK_GRAB_HAND_HOLD_DIST * 0.9f,
+                           OSK_GRAB_HAND_MAX_MASS, OSK_GRAB_HAND_BREAK_DIST, OSK_GRAB_HAND_MAX_SPEED * 0.65f, 11.0f))
+        return 0;
+    g->is_ragdoll = 1;
+    g->ragdoll_body_idx = (s8)body_idx;
+    return 1;
+}
+
+int osk_grab_update_ex(OskGrabState *g, const f32 eye[3], const f32 fwd[3], f32 dt, f32 out_vel[3], f32 out_ang_vel[3]) {
+    if (out_ang_vel) gm_set(out_ang_vel, 0.f, 0.f, 0.f);
+    if (!g || !g->active) {
+        if (out_vel) gm_set(out_vel, 0.f, 0.f, 0.f);
+        return 0;
+    }
+    const f32 prev_vel[3] = {g->obj_vel[0], g->obj_vel[1], g->obj_vel[2]};
+    if (!osk_grab_update(g, eye, fwd, dt, out_vel)) return 0;
+    /* Off-center grab torque: tau = r x (F_spring + gravity_sag) -> realistic pendulum swing! */
+    const f32 r2 = g->grab_offset[0] * g->grab_offset[0] + g->grab_offset[1] * g->grab_offset[1] +
+                   g->grab_offset[2] * g->grab_offset[2];
+    if (r2 > 1e-3f && dt > 1e-5f) {
+        const f32 acc[3] = {
+            (g->obj_vel[0] - prev_vel[0]) / dt,
+            (g->obj_vel[1] - prev_vel[1]) / dt,
+            (g->obj_vel[2] - prev_vel[2]) / dt + 686.7f /* gravity pull on hanging COM */
+        };
+        const f32 tau[3] = {
+            g->grab_offset[1] * acc[2] - g->grab_offset[2] * acc[1],
+            g->grab_offset[2] * acc[0] - g->grab_offset[0] * acc[2],
+            g->grab_offset[0] * acc[1] - g->grab_offset[1] * acc[0]
+        };
+        const f32 inv_I = 1.0f / (r2 + 64.0f);
+        const f32 damp = expf(-4.0f * dt);
+        for (int i = 0; i < 3; i++) {
+            g->obj_ang_vel[i] = (g->obj_ang_vel[i] + tau[i] * inv_I * dt) * damp;
+            g->obj_ang_vel[i] = gm_clampf(g->obj_ang_vel[i], -12.0f, 12.0f);
+        }
+    } else {
+        for (int i = 0; i < 3; i++) g->obj_ang_vel[i] *= expf(-6.0f * dt);
+    }
+    if (out_ang_vel) gm_copy(out_ang_vel, g->obj_ang_vel);
+    return 1;
+}
+
+/* ============================================================================
+ * 4. DRAGON RIDING (BEND WILL FLIGHT / ORBIT / TARGET / LAND / FAST-TRAVEL)
+ * ============================================================================ */
+
+void osk_dragon_ride_init(OskDragonRideState *d) {
+    if (!d) return;
+    memset(d, 0, sizeof *d);
+}
+
+int osk_dragon_ride_mount(OskDragonRideState *d, u32 dragon_ref, const f32 pos[3], f32 heading) {
+    if (!d || !dragon_ref || !pos || !finite3(pos)) return 0;
+    memset(d, 0, sizeof *d);
+    d->active = 1;
+    d->phase = OSK_DRIDE_MOUNTING;
+    d->dragon_ref = dragon_ref;
+    gm_copy(d->pos, pos);
+    gm_copy(d->orbit_center, pos);
+    d->heading = wrap_pi(isfinite(heading) ? heading : 0.f);
+    d->orbit_angle = d->heading;
+    d->rev++;
+    return 1;
+}
+
+void osk_dragon_ride_lock_target(OskDragonRideState *d, u32 target_ref, const f32 target_pos[3]) {
+    if (!d || !d->active) return;
+    d->target_ref = target_ref;
+    if (target_pos && finite3(target_pos)) {
+        gm_copy(d->target_pos, target_pos);
+        gm_copy(d->orbit_center, target_pos);
+    }
+    d->rev++;
+}
+
+int osk_dragon_ride_command_attack(OskDragonRideState *d) {
+    if (!d || !d->active || !d->target_ref) return 0;
+    if (d->phase == OSK_DRIDE_ORBIT || d->phase == OSK_DRIDE_ATTACK_TARGET) {
+        d->phase = OSK_DRIDE_ATTACK_TARGET;
+        d->attack_ordered = 1;
+        d->phase_t = 0.f;
+        d->rev++;
+        return 1;
+    }
+    return 0;
+}
+
+int osk_dragon_ride_request_land(OskDragonRideState *d, const f32 land_pos[3], f32 nav_area) {
+    if (!d || !d->active || !land_pos || !finite3(land_pos)) return 0;
+    if (nav_area < OSK_DRIDE_LAND_NAVMESH_MIN) return 0; /* fDragonLandingForPlayerNavMeshSize = 250 */
+    const f32 dx = land_pos[0] - d->pos[0], dy = land_pos[1] - d->pos[1];
+    if (dx * dx + dy * dy > OSK_DRIDE_LAND_SEARCH_DIST * OSK_DRIDE_LAND_SEARCH_DIST) return 0; /* 3000 u */
+    gm_copy(d->land_pos, land_pos);
+    d->land_requested = 1;
+    d->land_req_timer = OSK_DRIDE_LAND_REQ_TIMER; /* fFlyingMountLandingRequestTimer = 3.0 s */
+    d->phase = OSK_DRIDE_LANDING;
+    d->phase_t = 0.f;
+    d->rev++;
+    return 1;
+}
+
+int osk_dragon_ride_fast_travel(OskDragonRideState *d, const f32 dest_pos[3], f32 dest_heading) {
+    if (!d || !d->active || !dest_pos || !finite3(dest_pos)) return 0;
+    d->phase = OSK_DRIDE_FAST_TRAVEL;
+    gm_copy(d->orbit_center, dest_pos);
+    d->pos[0] = dest_pos[0];
+    d->pos[1] = dest_pos[1];
+    d->pos[2] = dest_pos[2] + OSK_DRIDE_ORBIT_ALT;
+    d->heading = wrap_pi(isfinite(dest_heading) ? dest_heading : 0.f);
+    d->orbit_angle = d->heading;
+    d->phase = OSK_DRIDE_ORBIT;
+    d->phase_t = 0.f;
+    d->rev++;
+    return 1;
+}
+
+void osk_dragon_ride_update(OskDragonRideState *d, f32 dt, f32 out_rider_pos[3]) {
+    if (!d || !d->active || !(dt > 0.f) || !isfinite(dt)) return;
+    if (dt > 0.1f) dt = 0.1f;
+    d->phase_t += dt;
+    switch ((OskDragonRidePhase)d->phase) {
+    case OSK_DRIDE_MOUNTING:
+        if (d->phase_t >= 1.0f) {
+            d->phase = OSK_DRIDE_TAKEOFF;
+            d->phase_t = 0.f;
+        }
+        break;
+    case OSK_DRIDE_TAKEOFF: {
+        const f32 target_z = d->orbit_center[2] + OSK_DRIDE_ORBIT_ALT;
+        d->pos[2] += 450.f * dt;
+        d->pos[0] += sinf(d->heading) * 320.f * dt;
+        d->pos[1] += cosf(d->heading) * 320.f * dt;
+        if (d->pos[2] >= target_z) {
+            d->pos[2] = target_z;
+            d->phase = OSK_DRIDE_ORBIT;
+            d->phase_t = 0.f;
+        }
+        break;
+    }
+    case OSK_DRIDE_ORBIT: {
+        d->orbit_angle = wrap_pi(d->orbit_angle + 0.45f * dt);
+        d->pos[0] = d->orbit_center[0] + sinf(d->orbit_angle) * OSK_DRIDE_ORBIT_RADIUS;
+        d->pos[1] = d->orbit_center[1] + cosf(d->orbit_angle) * OSK_DRIDE_ORBIT_RADIUS;
+        d->pos[2] = d->orbit_center[2] + OSK_DRIDE_ORBIT_ALT;
+        d->heading = wrap_pi(d->orbit_angle + 1.5707963f);
+        break;
+    }
+    case OSK_DRIDE_ATTACK_TARGET: {
+        /* Dive/strafe pass toward locked target, then return to orbit */
+        const f32 dx = d->target_pos[0] - d->pos[0], dy = d->target_pos[1] - d->pos[1];
+        const f32 dz = (d->target_pos[2] + 320.f) - d->pos[2];
+        const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (dist > 280.f && d->phase_t < 4.5f) {
+            const f32 spd = 650.f * dt;
+            d->pos[0] += (dx / dist) * spd;
+            d->pos[1] += (dy / dist) * spd;
+            d->pos[2] += (dz / dist) * spd;
+            d->heading = atan2f(dx, dy);
+        } else {
+            d->attack_ordered = 0;
+            d->phase = OSK_DRIDE_ORBIT;
+            d->phase_t = 0.f;
+        }
+        break;
+    }
+    case OSK_DRIDE_LANDING: {
+        if (d->land_req_timer > 0.f) {
+            d->land_req_timer -= dt;
+            if (d->land_req_timer < 0.f) d->land_req_timer = 0.f;
+        }
+        const f32 dx = d->land_pos[0] - d->pos[0], dy = d->land_pos[1] - d->pos[1], dz = d->land_pos[2] - d->pos[2];
+        const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (dist > 32.f) {
+            const f32 step = gm_minf(dist, 550.f * dt);
+            d->pos[0] += (dx / dist) * step;
+            d->pos[1] += (dy / dist) * step;
+            d->pos[2] += (dz / dist) * step;
+            if (dx * dx + dy * dy > 16.f) d->heading = atan2f(dx, dy);
+        } else {
+            gm_copy(d->pos, d->land_pos);
+            d->land_requested = 0;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    if (out_rider_pos) {
+        out_rider_pos[0] = d->pos[0];
+        out_rider_pos[1] = d->pos[1];
+        out_rider_pos[2] = d->pos[2] + 128.f; /* neck saddle height */
+    }
+    d->rev++;
+}
+
+int osk_dragon_ride_dismount(OskDragonRideState *d, f32 out_pos[3]) {
+    if (!d || !d->active) return 0;
+    /* Allow dismount once landed (or during mounting) */
+    if (d->phase != OSK_DRIDE_LANDING && d->phase != OSK_DRIDE_MOUNTING) return 0;
+    if (d->phase == OSK_DRIDE_LANDING && d->land_requested) return 0;
+    if (out_pos) {
+        out_pos[0] = d->pos[0] - cosf(d->heading) * 96.f;
+        out_pos[1] = d->pos[1] + sinf(d->heading) * 96.f;
+        out_pos[2] = d->pos[2];
+    }
+    d->active = 0;
+    d->phase = OSK_DRIDE_NONE;
+    d->dragon_ref = 0u;
+    d->rev++;
+    return 1;
 }

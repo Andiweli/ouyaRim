@@ -630,4 +630,35 @@ int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach) {
     return 1;
 }
 
+void app_phys_set_water_flow(const f32 flow_vel[3]) {
+    osk_phys_set_water_flow(flow_vel);
+}
+
+int app_phys_grab_apply(u32 ref_form, const f32 vel[3], const f32 ang_vel[3]) {
+    if (!M.ok || !ref_form) return 0;
+    u32 h = osk_phys_find((u64)ref_form);
+    if (!h) {
+        for (u32 i = 0; i < M.ncand; i++) {
+            if (M.cand[i].ref_form == ref_form) {
+                h = body_of(i, 1);
+                break;
+            }
+        }
+    }
+    if (!h) return 0;
+    if (vel) {
+        f32 cur_v[3] = {0}, cur_w[3] = {0};
+        osk_phys_velocity(h, cur_v, cur_w);
+        const f32 dv[3] = {vel[0] - cur_v[0], vel[1] - cur_v[1], vel[2] - cur_v[2]};
+        osk_phys_push(h, NULL, dv);
+    }
+    if (ang_vel) {
+        f32 cur_v[3] = {0}, cur_w[3] = {0};
+        osk_phys_velocity(h, cur_v, cur_w);
+        const f32 dw[3] = {ang_vel[0] - cur_w[0], ang_vel[1] - cur_w[1], ang_vel[2] - cur_w[2]};
+        osk_phys_spin(h, dw);
+    }
+    return 1;
+}
+
 void app_phys_stats(AppPhysStats *out) { *out = M.st; }

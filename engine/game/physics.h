@@ -75,5 +75,131 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
 const OskPhysStats *osk_phys_stats(void);
 /* Handles of the bodies awake or asleep (for drawing), returns count. */
 u32 osk_phys_list(u32 *out, u32 max);
+/* Returns current linear and angular velocity of a rigid body (0 if invalid handle). */
+int osk_phys_velocity(u32 h, f32 vel[3], f32 ang_vel[3]);
+
+/* ============================================================================
+ * RIGID-BODY CONSTRAINTS (Fixed-Pool PBD, 0 Cost When Empty/Asleep)
+ * ============================================================================ */
+#define OSK_PHYS_MAX_CONSTRAINTS 32u
+
+typedef enum OskPhysConstraintKind {
+    OSK_PCON_BALL_SOCKET   = 1, /* 3-DOF point-to-point pivot (chains, chandeliers) */
+    OSK_PCON_HINGE         = 2, /* 1-DOF revolute hinge about axis (hanging signs, doors) */
+    OSK_PCON_LIMITED_HINGE = 3, /* 1-DOF hinge clamped to [min_limit, max_limit] radians (gates, shutters) */
+    OSK_PCON_PRISMATIC     = 4, /* 1-DOF linear slide along axis within [min_limit, max_limit] units */
+    OSK_PCON_STIFF_SPRING  = 5, /* damped spring maintaining rest_length between anchors */
+    OSK_PCON_BREAKABLE     = 6  /* ball-socket / stiff tether that snaps when impulse > break_impulse */
+} OskPhysConstraintKind;
+
+typedef struct OskPhysConstraintDef {
+    u8 kind;            /* OskPhysConstraintKind */
+    u8 pad[3];
+    u32 body_a;         /* required rigid body handle */
+    u32 body_b;         /* optional second rigid body handle (OSK_PHYS_NONE = fixed world anchor) */
+    f32 pivot_a[3];     /* local anchor on body_a (inertia/object space) */
+    f32 pivot_b[3];     /* local anchor on body_b, or world-space anchor when body_b == OSK_PHYS_NONE */
+    f32 axis_a[3];      /* unit hinge/slide axis in body_a space (or world space for world-anchored) */
+    f32 axis_b[3];      /* unit reference axis in body_b/world space */
+    f32 min_limit;      /* LIMITED_HINGE (rad) or PRISMATIC (units) */
+    f32 max_limit;      /* LIMITED_HINGE (rad) or PRISMATIC (units) */
+    f32 rest_length;    /* STIFF_SPRING rest distance (units) */
+    f32 stiffness;      /* 0..1 compliance weight (default 0.85) */
+    f32 damping;        /* velocity damping along constraint (default 0.15) */
+    f32 break_impulse;  /* > 0: breaks when constraint correction impulse exceeds threshold */
+} OskPhysConstraintDef;
+
+typedef void (*OskPhysBreakFn)(void *user, u32 constraint_handle, u32 body_a, u32 body_b);
+void osk_phys_set_break_fn(OskPhysBreakFn fn, void *user);
+u32 osk_phys_add_constraint(const OskPhysConstraintDef *def);
+void osk_phys_remove_constraint(u32 ch);
+void osk_phys_clear_constraints(void);
+int osk_phys_constraint_broken(u32 ch);
+u32 osk_phys_constraint_count(void);
+
+/* ============================================================================
+ * PHYSICS TRAPS (bhkTrapListener Contact Trigger System, 0 Cost When Empty)
+ * ============================================================================ */
+#define OSK_PHYS_MAX_TRAPS 32u
+
+typedef enum OskTrapKind {
+    OSK_TRAP_TRIPWIRE        = 1,
+    OSK_TRAP_PRESSURE_PLATE  = 2,
+    OSK_TRAP_PENDULUM_BLADE  = 3,
+    OSK_TRAP_SPIKE_WALL      = 4,
+    OSK_TRAP_BATTERING_RAM   = 5,
+    OSK_TRAP_FALLING_BOULDER = 6
+} OskTrapKind;
+
+typedef struct OskTrapDef {
+    u32 ref_id;
+    u8 kind;            /* OskTrapKind */
+    u8 armed;           /* 1 = active */
+    u8 one_shot;        /* 1 = disarms after triggering once (tripwire) */
+    u8 pad;
+    u32 body_handle;    /* optional linked rigid body (boulder/blade/ram; 0 = static volume at pos) */
+    f32 pos[3];         /* trigger center (updated from body_handle when linked) */
+    f32 half_extents[3];/* AABB half-size */
+    f32 vel_threshold;  /* minimum impact speed (units/s) to fire ProcessTrapHit (0 = default by kind) */
+    f32 damage;         /* base trap damage */
+    f32 stagger;        /* stagger magnitude */
+    f32 cooldown;       /* seconds between repeated hits */
+} OskTrapDef;
+
+typedef void (*OskTrapHitFn)(void *user, u32 trap_ref, u8 kind, u32 victim_idx,
+                             const f32 hit_pos[3], f32 impact_speed, f32 damage, f32 stagger);
+void osk_phys_set_trap_fn(OskTrapHitFn fn, void *user);
+u32 osk_phys_add_trap(const OskTrapDef *def);
+void osk_phys_remove_trap(u32 th);
+void osk_phys_clear_traps(void);
+int osk_phys_trap_set_armed(u32 th, int armed);
+u32 osk_phys_trap_count(void);
+
+/* ============================================================================
+ * WATER BUOYANCY & RIVER CURRENTS (0 Cost Outdoors on Dry Land)
+ * ============================================================================ */
+/* Sets global river/waterfall current velocity (units/s); default {0, 0, 0}. */
+void osk_phys_set_water_flow(const f32 flow_vel[3]);
+/* Sets per-body buoyancy ratio (1.0 = neutral, > 1.0 floats like wood, < 1.0 sinks like iron; default 1.15). */
+void osk_phys_set_buoyancy(u32 h, f32 ratio);
+
+/* ============================================================================
+ * MQ101 / WAGON CART TETHER PHYSICS (cart_physics_defaults.json 1:1)
+ * ============================================================================ */
+typedef struct OskCartPhysParams {
+    f32 horse_offset[3];   /* fHorseOffsetX/Y/Z:Cart (0, 200, 0) */
+    f32 cart_pivot[3];     /* fCartPivotX/Y/Z:Cart (0, 3, 0.7) */
+    f32 horse_pivot[3];    /* fHorsePivotX/Y/Z:Cart (0, 0, 0) */
+    f32 cart_limit_min;    /* fCartLimitMin:Cart (-0.75 rad) */
+    f32 cart_limit_max;    /* fCartLimitMax:Cart (0.75 rad) */
+    f32 tether_offset[3];  /* fTetherOffsetX/Y/Z:Cart (50, 163, 13) */
+    f32 pole_z_offset;     /* fPoleZOffset:Cart (-20) */
+    f32 grav_mult;         /* fGravMult:Cart (3.5) */
+    f32 friction;          /* fFriction:Cart (100.0) */
+    f32 mass;              /* fMass:Cart (130.0) */
+    f32 wheel_ang_damp;    /* fWheelAngDamp:Cart (0.01) */
+    f32 tip_impulse;       /* fTipImpulse:Cart (500.0) */
+    f32 wheel_radius;      /* 48.0 units */
+} OskCartPhysParams;
+
+typedef struct OskCartTetherState {
+    f32 pos[3];            /* cart front axle world position */
+    f32 vel[3];
+    f32 heading;           /* cart yaw (rad, 0 = +Y cw) */
+    f32 pitch, roll;
+    f32 hitch_angle;       /* horse-to-cart yaw angle clamped to [limit_min, limit_max] */
+    f32 wheel_spin;        /* accumulated wheel rotation (rad) */
+    f32 wheel_omega;       /* wheel angular velocity (rad/s) */
+    f32 harness_left[3];   /* sHarnessBoneLeft world position */
+    f32 harness_right[3];  /* sHarnessBoneRight world position */
+    f32 harness_cart[3];   /* sHarnessBoneCart world position */
+    u8 keyframed;          /* 1 = Motion_Keyframed / stopped */
+    u8 pad[3];
+} OskCartTetherState;
+
+void osk_phys_cart_defaults(OskCartPhysParams *p);
+/* Deterministic two-body damped tether & wheel/harness step for wagons/MQ101 carts. */
+void osk_phys_cart_tether_step(OskCartTetherState *st, const OskCartPhysParams *p,
+                               const f32 horse_pos[3], f32 horse_heading, f32 ground_z, f32 dt);
 
 #endif

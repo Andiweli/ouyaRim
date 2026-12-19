@@ -83,4 +83,48 @@ void osk_ragdoll_pose(const OskRagdoll *r, const OskAnimSkeleton *skel, const f3
 /* Fastest body (units/s) and spin (rad/s) now. */
 void osk_ragdoll_speed(const OskRagdoll *r, f32 *v, f32 *w);
 
+/* ---- Powered Ragdoll: Hit Flinch (bEnableHavokHit), Get-Up Blend (hkbGetUpModifier),
+ *      Ragdoll-vs-Ragdoll / Clutter Contacts & Water Buoyancy ---- */
+
+/* Spring-damped hit-reaction upper-body flinch (bEnableHavokHit) for living animated actors. */
+typedef struct OskRagFlinch {
+    u8 active;
+    u8 pad;
+    s16 bone;
+    f32 disp[3];
+    f32 vel[3];
+    f32 t, dur;
+} OskRagFlinch;
+
+void osk_ragdoll_flinch_trigger(OskRagFlinch *f, s16 bone, const f32 impulse[3], f32 duration);
+int osk_ragdoll_flinch_step(OskRagFlinch *f, f32 dt);
+void osk_ragdoll_flinch_apply(const OskRagFlinch *f, const OskAnimSkeleton *skel, OskAnimMat34 *model);
+
+/* Ragdoll-to-animation get-up blend (hkbGetUpModifier): captures final ragdoll pose & blends into GetUpFromBack/Front. */
+typedef struct OskRagGetUp {
+    u8 active;
+    u8 face_up;   /* 1 = GetUpFromBack (face-up), 0 = GetUpFromFront (face-down) */
+    u8 pad[2];
+    f32 t, duration;
+    u32 bones;
+    OskAnimMat34 from[OSK_RAGDOLL_BONES];
+} OskRagGetUp;
+
+/* Returns 1 if the ragdoll's torso/pelvis is facing upward (GetUpFromBack), 0 if face-down (GetUpFromFront). */
+int osk_ragdoll_is_face_up(const OskRagdoll *r);
+/* Captures the ragdoll's current pose in actor model space and initializes a smooth get-up blend. */
+void osk_ragdoll_begin_getup(const OskRagdoll *r, const OskAnimSkeleton *skel, const f32 world[12],
+                             f32 blend_duration, OskRagGetUp *out);
+/* Smoothly blends `anim_model` from `g->from` to `anim_model` over `g->duration`. Returns 1 while blending, 0 when done. */
+int osk_ragdoll_blend_getup(OskRagGetUp *g, OskAnimMat34 *anim_model, u32 bone_count, f32 dt);
+
+/* Lightweight ragdoll-vs-ragdoll capsule separation (broadphase AABB reject first; call only for awake ragdolls).
+ * Returns number of capsule contacts resolved. */
+u32 osk_ragdoll_collide_ragdoll(OskRagdoll *a, OskRagdoll *b);
+/* Lightweight ragdoll-vs-clutter sphere contact for awake ragdolls; writes world push delta for the clutter sphere. */
+int osk_ragdoll_collide_sphere(OskRagdoll *r, const f32 center[3], f32 radius, f32 inv_mass, f32 out_push[3]);
+
+/* Global water river-current velocity (units/s) applied to submerged ragdolls (0 on dry land). */
+void osk_ragdoll_set_water_flow(const f32 flow_vel[3]);
+
 #endif

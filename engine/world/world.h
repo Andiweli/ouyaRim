@@ -150,6 +150,48 @@ enum { OSK_WORLD_FADE_OBJECT = 0, OSK_WORLD_FADE_ITEM = 1, OSK_WORLD_FADE_ACTOR 
  * range with the category multiplier); 0 when fade ranges are off or the world is not exterior. */
 f32 osk_world_fade_range_limit(f32 radius, int category);
 
+/* ---- Zero-Cost World Parity (0.000 ms per-frame overhead) ----
+ * 1. 9 Skyrim LE fade-node sub-context multipliers (Complex / City / Interior + SkyCell), selected once on cell enter.
+ * 2. Camera FOV LOD scale C computed once per frame in view setup (1 multiply).
+ * 3. fLODLandDropAmount (230) & fLandLOFadeSeconds (15) grid-origin transition offset (computed once on recenter).
+ * 4. Event-driven per-tree-reference BTT hide tracking on full-detail ref load/unload (zero per-frame loop). */
+typedef enum OskWorldFadeContext {
+    OSK_FADE_CTX_DEFAULT  = 0,
+    OSK_FADE_CTX_COMPLEX  = 1,
+    OSK_FADE_CTX_CITY     = 2,
+    OSK_FADE_CTX_INTERIOR = 3,
+    OSK_FADE_CTX_SKYCELL  = 4
+} OskWorldFadeContext;
+
+typedef struct OskWorldFadeCtxMults {
+    f32 obj_complex, item_complex, actor_complex;     /* fLODFadeOut*MultComplex (1.0) */
+    f32 obj_city, item_city, actor_city;              /* fLODFadeOut*MultCity (1.0) */
+    f32 obj_interior, item_interior, actor_interior;  /* fLODFadeOut*MultInterior (1.0) */
+    f32 sky_cell;                                     /* fLODFadeOutMultSkyCell (1.0) */
+} OskWorldFadeCtxMults;
+
+void osk_world_fade_ctx_defaults(OskWorldFadeCtxMults *m);
+void osk_world_set_fade_ctx_mults(const OskWorldFadeCtxMults *m);
+/* Selects active fade-node sub-context ONCE on cell enter (0 per-frame cost). */
+void osk_world_set_fade_context(OskWorldFadeContext ctx);
+OskWorldFadeContext osk_world_fade_context(void);
+void osk_world_active_fade_mults(f32 *out_obj, f32 *out_item, f32 *out_actor);
+
+/* Camera FOV LOD scale C (1.0 at default 65 deg vertical FOV; < 1.0 when zoomed in). Updated once in view setup. */
+f32 osk_world_camera_lod_scale(void);
+/* Computes C from vertical projection scale proj_y = 1 / tan(fov_y / 2). */
+f32 osk_world_compute_fov_lod_scale(f32 proj_y);
+
+/* fLODLandDropAmount (default 230.0) & fLandLOFadeSeconds (default 15.0) grid-origin transition state. */
+void osk_world_set_land_lod_params(f32 drop_amount, f32 fade_seconds);
+void osk_world_lod_grid_origin(f32 out_origin[2], f32 *out_drop_amount, f32 *out_blend_t);
+
+/* Event-driven per-tree-reference BTT hide tracking (call on full-detail tree ref load/unload; 0 per-frame cost). */
+void osk_world_tree_ref_set_hidden(u32 ref_form_id, int hidden);
+int osk_world_tree_ref_is_hidden(u32 ref_form_id);
+u32 osk_world_tree_ref_hidden_count(void);
+void osk_world_tree_ref_clear_hidden(void);
+
 /* T-P5 pop-in attribution: each appear event (a ref visible before its mesh was drawable, see appear_* below) is split
  * into consecutive phases from the request timeline (OskResTimeline). Every boundary is clamped to >= the first-visible
  * time and to the previous boundary, so the phases sum exactly to the event's visible -> drawn time:
