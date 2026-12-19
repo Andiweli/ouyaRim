@@ -10,8 +10,30 @@
 #define OSK_GAME_PLAYER_COMBAT_H
 
 #include "combat/combat.h"
+#include "game/perks.h"
 #include "game/player.h"
 #include "game/player_body.h"
+
+/* Perks not in perks.h (Skyrim.esm) */
+#define OSK_PERK_PARALYZING_STRIKE 0x0003AFA6u /* 1H, backwards (0x0003AF84 is Skullcrusher) */
+#define OSK_PERK_WARMASTER         0x0003AFA7u /* 2H, backwards */
+#define OSK_PERK_GREAT_CRIT_CHARGE 0x000CB407u /* 2H, sprinting */
+#define OSK_PERK_HUNTERS_DISCIPLINE 0x00051B12u
+#define OSK_AVOID_DEATH_HEAL 250.f /* SPEL 0x000A3F63 */
+#define OSK_AVOID_DEATH_FRAC 0.10f
+
+/* Crossbow: a bolt is nocked and the string held; attack fires at full power at once, then it is reloaded. */
+typedef enum OskCrossbowState {
+    OSK_XBOW_NONE = 0,   /* not in hand */
+    OSK_XBOW_READY,      /* spanned: fires when attack is let go (held = aiming) */
+    OSK_XBOW_AIMING,
+    OSK_XBOW_FIRED,      /* empty, the shot still rings (released -> reload) */
+    OSK_XBOW_RELOADING
+} OskCrossbowState;
+/* [DLC, UESP; Dawnguard.esm is not available to check] */
+#define OSK_XBOW_RELOAD_S 1.8f      /* at weapon speed 1 */
+#define OSK_XBOW_ARMOR_PEN 0.50f    /* Dawnguard enhanced crossbows ignore half the armour */
+#define OSK_XBOW_STAGGER_CHANCE 0.50f
 
 typedef struct OskPlayerCombat {
     OskActorValues av;
@@ -79,6 +101,17 @@ typedef struct OskPlayerCombat {
     u8 offhand_swing;        /* 1 = active swing is from left hand (offhand_weapon) */
     u8 dual_power;           /* 1 = active power attack is a dual-wield power attack */
     u8 offhand_held;
+    /* Crossbow (ranged + crossbow = 1). shot / shot_power / no_ammo are the same events as a bow's. */
+    u8 crossbow;             /* the weapon in hand is a crossbow (WEAP animation type 12, or 9 in the engine's own count) */
+    u8 xbow_state;           /* OskCrossbowState */
+    u8 xbow_armor_pierce;    /* enhanced crossbow: bolts ignore 50% of armour */
+    u8 xbow_manual_reload;   /* 1 = waits for the attack / ready button after a shot; 0 = reloads by itself */
+    u8 shot_bolt;            /* the last shot was a bolt */
+    u8 perk_avoid_death;
+    u8 avoid_death_event;    /* Avoid Death fired (caller clears) */
+    f32 xbow_t, reload_time; /* reload clock; seconds of a reload at weapon speed 1 (0 = OSK_XBOW_RELOAD_S) */
+    f32 game_days;           /* GameDaysPassed, set by the app: Avoid Death works once a day */
+    f32 avoid_death_next;    /* game day from which it works again */
 } OskPlayerCombat;
 
 void osk_pcombat_init(OskPlayerCombat *pc);
@@ -102,6 +135,37 @@ void osk_pcombat_swing_done(OskPlayerCombat *pc, u32 targets_hit);
 /* Incoming hit from an attacker standing at `from`. Blocks when blocking and facing it (+-60 degrees). */
 OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const f32 from[3], const OskPlayer *player,
                                   const OskCombatGmst *g);
+/* What the current / last power attack is: OSK_PATK_DUAL when both weapons strike, else pc->power_dir. */
+OskPowerAttackDir osk_pcombat_power_mode(const OskPlayerCombat *pc);
+
+/* Attack data of the playable races (RACE ATKD, Skyrim.esm): damage and stamina multipliers by power attack mode. */
+f32 osk_pcombat_power_damage_mult(OskPowerAttackDir mode);  /* 2.0; dual 1.5 */
+f32 osk_pcombat_power_stamina_mult(OskPowerAttackDir mode); /* 1.0; dual 0.5 */
+
+/* Perks of one blow. The multipliers go into `h`; what happens to whom is struck comes back here. */
+typedef struct OskStrikePerks {
+    f32 paralyze_s;      /* Paralyzing Strike 2 s (25%), Bullseye 10 s (15%) */
+    f32 stagger;         /* Warmaster: knocked down (25%) */
+    u8 sweep;            /* Sweep: strikes everyone in front */
+    u8 decap_perk;       /* Savage Strike / Devastating Blow held: killmoves may decapitate */
+    u8 crit_charge;      /* Critical Charge / Great Critical Charge applied */
+    u8 pad;
+} OskStrikePerks;
+/* `skill_av`: OSK_AV_ONE_HANDED / TWO_HANDED / MARKSMAN, < 0 unarmed. `mode` as osk_pcombat_power_mode (NONE for an
+ * ordinary blow or an arrow). `roll` (0,1] decides the 25% / 15% chances (the caller's PRNG; 0 = never). Applies Savage
+ * Strike, Devastating Blow, Critical Charge, Dual Savagery, Critical Shot. No allocation, at most eight perk lookups. */
+void osk_pcombat_strike_perks(OskPowerAttackDir mode, int skill_av, OskPerkHasFn has, void *user, f32 roll, OskHit *h,
+                              OskStrikePerks *out);
+/* Critical Shot: 10 / 15 / 20%, x1 / 1.25 / 1.5 (highest rank counts). 0 without the perk. */
+int osk_pcombat_critical_shot(OskPerkHasFn has, void *user, f32 *chance, f32 *mult);
+
+/* Crossbow: fraction of the reload done (1 = ready). */
+f32 osk_pcombat_reload_progress(const OskPlayerCombat *pc);
+/* Bolt hit: armour piercing and the stagger roll of a crossbow (roll in (0,1]). */
+void osk_pcombat_bolt_hit(const OskPlayerCombat *pc, f32 roll, OskHit *h);
+/* Avoid Death: below 10% health and alive, once a day: +250. take_hit does it; call it after other damage. 1 = saved. */
+int osk_pcombat_avoid_death(OskPlayerCombat *pc);
+
 /* Melee reach in units. */
 static inline f32 osk_pcombat_reach(const OskPlayerCombat *pc, const OskCombatGmst *g) {
     return (pc->weapon_reach > 0.f ? pc->weapon_reach : 1.f) * g->combat_distance;

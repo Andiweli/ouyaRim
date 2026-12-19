@@ -19,7 +19,8 @@
 typedef struct OskArrow {
     u8 st; /* 0 free, 1 flies, 2 stuck in wall/world, 3 stuck in actor/corpse */
     u8 first;
-    u8 pad[2];
+    u8 bolt;
+    u8 pad;
     u32 shooter;
     u32 ammo_form;
     u32 stuck_actor_ref; /* 0 = wall/world, else victim actor ref */
@@ -32,6 +33,13 @@ typedef struct OskArrow {
 } OskArrow;
 
 static OskArrow s_a[OSK_ARROWS_MAX];
+
+/* attached: the slots of s_a that stand in actors, oldest at `head` (a ring); kept: what their loot will hold */
+static struct { u8 slot[OSK_MAX_ATTACHED_ARROWS]; u8 head, n; } s_att;
+static struct { u32 actor, ammo, count; } s_kept[OSK_MAX_RECOVERED_ARROWS];
+static u32 s_kept_next, s_rng = 0x9E3779B9u;
+static OskArrowRecovery s_recov;
+static int s_recov_on;
 
 static struct {
     int tried;
@@ -79,13 +87,83 @@ void osk_arrow_proj_params(u32 ammo_form, f32 *out_speed, f32 *out_gravity) {
     if (out_gravity) *out_gravity = gr;
 }
 
+static void attach_remove(u8 slot) {
+    for (u32 i = 0; i < s_att.n; i++) {
+        if (s_att.slot[(s_att.head + i) % OSK_MAX_ATTACHED_ARROWS] != slot) continue;
+        for (; i + 1 < s_att.n; i++)
+            s_att.slot[(s_att.head + i) % OSK_MAX_ATTACHED_ARROWS] = s_att.slot[(s_att.head + i + 1) % OSK_MAX_ATTACHED_ARROWS];
+        s_att.n--;
+        return;
+    }
+}
+
 static void drop(OskArrow *a) {
+    if (a->st == 3) attach_remove((u8)(a - s_a));
     if (a->res) osk_res_release(a->res);
     memset(a, 0, sizeof *a);
 }
 
+static void attach_add(u8 slot) {
+    if (s_att.n == OSK_MAX_ATTACHED_ARROWS) drop(&s_a[s_att.slot[s_att.head]]); /* ring full: the oldest shaft goes */
+    s_att.slot[(s_att.head + s_att.n++) % OSK_MAX_ATTACHED_ARROWS] = slot;
+}
+
+void osk_arrows_seed(u32 seed) { s_rng = seed ? seed : 0x9E3779B9u; }
+
+void osk_arrows_set_recovery(const OskArrowRecovery *r) {
+    s_recov_on = r != NULL;
+    if (r) s_recov = *r;
+}
+
+int osk_arrow_recovery_chance(const OskArrowRecovery *r, int by_player) {
+    int c = r && r->chance_pct >= 0 ? r->chance_pct : OSK_ARROW_RECOVERY_PCT;
+    if (by_player && r && r->hunters) c += r->perk_pct >= 0 ? r->perk_pct : OSK_ARROW_RECOVERY_PERK_PCT;
+    return c < 0 ? 0 : c > 100 ? 100 : c;
+}
+
+/* TESV.exe FUN_00799ab0: rand % 100 < chance -> the arrow goes into whom it struck */
+static void recovery_roll(u32 actor, u32 ammo, int by_player) {
+    if (!s_recov_on || !ammo) return;
+    s_rng ^= s_rng << 13, s_rng ^= s_rng >> 17, s_rng ^= s_rng << 5;
+    if ((int)(s_rng % 100u) >= osk_arrow_recovery_chance(&s_recov, by_player)) return;
+    u32 slot = OSK_MAX_RECOVERED_ARROWS;
+    for (u32 i = 0; i < OSK_MAX_RECOVERED_ARROWS; i++) {
+        if (s_kept[i].count && s_kept[i].actor == actor && s_kept[i].ammo == ammo) { s_kept[i].count++; return; }
+        if (!s_kept[i].count && slot == OSK_MAX_RECOVERED_ARROWS) slot = i;
+    }
+    if (slot == OSK_MAX_RECOVERED_ARROWS) slot = s_kept_next++ % OSK_MAX_RECOVERED_ARROWS;
+    s_kept[slot].actor = actor, s_kept[slot].ammo = ammo, s_kept[slot].count = 1;
+}
+
+u32 osk_arrows_attached(u32 actor) {
+    u32 n = 0;
+    for (u32 i = 0; i < s_att.n; i++) n += s_a[s_att.slot[(s_att.head + i) % OSK_MAX_ATTACHED_ARROWS]].stuck_actor_ref == actor;
+    return n;
+}
+
+u32 osk_arrows_recover_actor(u32 actor, u32 *out_ammo, u32 *out_counts, u32 cap) {
+    if (!actor) return 0;
+    for (u32 i = s_att.n; i-- > 0;) { /* the shafts: taken (or broken) with the body */
+        OskArrow *a = &s_a[s_att.slot[(s_att.head + i) % OSK_MAX_ATTACHED_ARROWS]];
+        if (a->stuck_actor_ref == actor) drop(a);
+    }
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_MAX_RECOVERED_ARROWS; i++) {
+        if (!s_kept[i].count || s_kept[i].actor != actor) continue;
+        if (n < cap && out_ammo && out_counts) {
+            out_ammo[n] = s_kept[i].ammo;
+            out_counts[n] = s_kept[i].count;
+            n++;
+        }
+        memset(&s_kept[i], 0, sizeof s_kept[i]);
+    }
+    return n;
+}
+
 void osk_arrows_clear(void) {
     for (u32 i = 0; i < OSK_ARROWS_MAX; i++) drop(&s_a[i]);
+    memset(&s_att, 0, sizeof s_att);
+    memset(s_kept, 0, sizeof s_kept);
     if (s_rec.tried) {
         osk_rec_lookup_close(&s_rec.ammo);
         osk_rec_lookup_close(&s_rec.proj);
@@ -134,11 +212,13 @@ void osk_arrows_fire_ex(const OskArrowFire *p) {
     }
     f32 proj_speed = OSK_ARROW_SPEED, proj_grav = OSK_ARROW_FALL;
     if (p->speed <= 0.f || p->gravity <= 0.f) osk_arrow_proj_params(p->ammo, &proj_speed, &proj_grav);
+    if (p->bolt && proj_speed == OSK_ARROW_SPEED) proj_speed = OSK_BOLT_SPEED; /* no bolt PROJ of its own */
     const f32 speed = p->speed > 0.f ? p->speed : proj_speed;
     const f32 grav = p->gravity > 0.f ? norm_gravity(p->gravity) : proj_grav;
 
     a->st = 1;
     a->first = 1;
+    a->bolt = p->bolt;
     a->shooter = p->shooter;
     a->ammo_form = p->ammo;
     a->stuck_actor_ref = 0;
@@ -243,13 +323,17 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
             h.ammo = a->ammo_form;
             h.shooter_skill = a->shooter_skill;
             h.speed = a->speed;
+            h.bolt = a->bolt;
             for (int k = 0; k < 3; k++) h.pos[k] = a->pos[k] + d[k] * best, h.dir[k] = a->dir[k];
+            h.zone = (u8)osk_combat_hitzone_at(NULL, who == ~0u ? w->player : &w->caps[who], h.pos);
             if (!fn || fn(user, &h)) {
                 if (who == ~0u) {
                     /* Hit the player: drop to avoid blocking 1st-person view. */
                     drop(a);
                 } else {
                     /* Stick into hit actor/corpse so arrows remain visible and retrievable. */
+                    recovery_roll(h.victim, a->ammo_form, a->shooter == OSK_ARROW_PLAYER);
+                    attach_add((u8)i);
                     a->st = 3;
                     a->t = 0.f;
                     a->stuck_actor_ref = h.victim;
@@ -274,6 +358,7 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
                 h.damage = a->damage;
                 h.shooter_skill = a->shooter_skill;
                 h.speed = a->speed;
+                h.bolt = a->bolt;
                 h.wall = &rh;
                 for (int k = 0; k < 3; k++) h.pos[k] = rh.point[k], h.dir[k] = a->dir[k];
                 fn(user, &h);
@@ -327,13 +412,18 @@ u32 osk_arrows_take(u32 slot, int hunters_discipline, u32 *out_count) {
     OskArrow *a = &s_a[slot];
     if ((a->st != 2 && a->st != 3) || !a->ammo_form) return 0;
     const u32 ammo = a->ammo_form;
-    if (out_count) *out_count = hunters_discipline ? 2u : 1u;
+    if (a->st == 3 && s_recov_on) { /* pulled out of a body: what was kept for its loot goes with it */
+        for (u32 i = 0; i < OSK_MAX_RECOVERED_ARROWS; i++)
+            if (s_kept[i].count && s_kept[i].actor == a->stuck_actor_ref && s_kept[i].ammo == ammo) { s_kept[i].count--; break; }
+    }
+    if (out_count) *out_count = hunters_discipline && !s_recov_on ? 2u : 1u;
     drop(a);
     return ammo;
 }
 
 u32 osk_arrows_take_actor(u32 actor_ref, int hunters_discipline, u32 *out_ammo, u32 *out_counts, u32 cap) {
     if (!actor_ref) return 0;
+    if (s_recov_on) return osk_arrows_recover_actor(actor_ref, out_ammo, out_counts, cap);
     const u32 per = hunters_discipline ? 2u : 1u;
     u32 n = 0;
     for (u32 i = 0; i < OSK_ARROWS_MAX; i++) {

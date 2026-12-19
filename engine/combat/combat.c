@@ -50,6 +50,8 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->dead_combat_health_regen = 0.0f;
     g->power_attack_stamina_penalty = 1.0f;
     g->bow_zoom_stamina_regen_delay = 3.0f;
+    g->stamina_bash_base = 35.0f;
+    g->stamina_power_bash_base = 55.0f;
 }
 
 typedef struct GmstField { const char *name; size_t off; } GmstField;
@@ -74,6 +76,7 @@ static const GmstField kFields[] = {
     F("fShieldScalingFactor", shield_scaling_factor), F("fPlayerMaxResistance", player_max_resistance),
     F("fCombatDistance", combat_distance), F("fPowerAttackStaminaPenalty", power_attack_stamina_penalty),
     F("fBowZoomStaminaRegenDelay", bow_zoom_stamina_regen_delay),
+    F("fStaminaBashBase", stamina_bash_base), F("fStaminaPowerBashBase", stamina_power_bash_base),
 };
 #undef F
 
@@ -253,8 +256,14 @@ f32 osk_combat_bash_damage(int shield, int bow, f32 shield_base_ar, int power_ba
     return dmg;
 }
 
+/* TESV.exe FUN_0059a540: a bash costs fStaminaBashBase, a power bash fStaminaPowerBashBase (Skyrim.esm 35 / 55). */
 f32 osk_combat_bash_cost(int power_bash) {
-    return power_bash ? 45.0f : 15.0f;
+    return power_bash ? 55.0f : 35.0f;
+}
+
+f32 osk_combat_bash_cost_ex(int power_bash, const OskCombatGmst *g) {
+    const f32 v = g ? (power_bash ? g->stamina_power_bash_base : g->stamina_bash_base) : 0.f;
+    return v > 0.f ? v : osk_combat_bash_cost(power_bash);
 }
 
 void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmorCalcIn *in, OskArmorCalcOut *out) {
@@ -315,12 +324,13 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
     const int is_elem = (kind >= OSK_HIT_FIRE && kind <= OSK_HIT_MAGIC);
 
     /* 1. Raw damage */
+    const f32 pmult = !hit->power ? 1.f : hit->power_mult > 0.f ? hit->power_mult : 1.f + g->power_attack_bonus;
     if (is_elem || kind == OSK_HIT_BASH) {
         r.raw = hit->weapon_damage > 0.f ? hit->weapon_damage : 0.f;
     } else if (hit->unarmed) {
-        r.raw = (hit->weapon_damage > 0.f ? hit->weapon_damage : 0.f) * (1.f + (hit->power ? g->power_attack_bonus : 0.f));
+        r.raw = (hit->weapon_damage > 0.f ? hit->weapon_damage : 0.f) * pmult;
     } else {
-        r.raw = osk_combat_weapon_damage(hit->weapon_damage, hit->skill, hit->power, g);
+        r.raw = osk_combat_weapon_damage(hit->weapon_damage, hit->skill, 0, g) * pmult;
     }
 
     /* 2. Critical hits (WEAP CRDT + Bladesman / Deep Wounds / Critical Shot / Critical Charge) */
@@ -333,6 +343,8 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
             r.critical = 1;
         }
     }
+
+    if (hit->hitzone_mult > 0.f && (kind == OSK_HIT_MELEE || kind == OSK_HIT_ARROW)) r.raw *= hit->hitzone_mult; /* BPTD */
 
     f32 d = r.raw;
 
@@ -686,3 +698,248 @@ u32 osk_combatants_count(void) {
 }
 
 OskCombatant *osk_combatant_at(u32 i) { return i < OSK_COMBATANTS_MAX && s_cbt[i].ref_id ? &s_cbt[i] : NULL; }
+
+/* ------------------------------------------------------------------ body part hit zones */
+void osk_combat_bptd_default(OskBodyPartData *b) {
+    memset(b, 0, sizeof *b);
+    for (int i = 0; i < OSK_ZONE_COUNT; i++) b->damage_mult[i] = 1.f; /* Skyrim.esm: every BPND damage mult is 1.0 */
+    b->head_frac = 0.84f; /* [ASSUMED] the human head / hips on the actor capsule */
+    b->hip_frac = 0.45f;
+}
+
+OskHitZone osk_combat_hitzone_at(const OskBodyPartData *b, const OskCombatCapsule *c, const f32 p[3]) {
+    if (!c || !p || !(c->height > 0.f)) return OSK_ZONE_NONE;
+    const f32 hf = b && b->head_frac > 0.f ? b->head_frac : 0.84f, lf = b && b->hip_frac > 0.f ? b->hip_frac : 0.45f;
+    const f32 z = (p[2] - c->feet[2]) / c->height;
+    if (z < -0.2f || z > 1.2f) return OSK_ZONE_NONE;
+    if (z >= hf) return OSK_ZONE_HEAD;
+    return z < lf ? OSK_ZONE_LIMB : OSK_ZONE_TORSO;
+}
+
+void osk_combat_apply_hitzone(OskHit *h, const OskBodyPartData *b, OskHitZone zone) {
+    if (!h) return;
+    const int z = zone > OSK_ZONE_NONE && zone < OSK_ZONE_COUNT ? (int)zone : OSK_ZONE_NONE;
+    h->hitzone = (u8)z;
+    h->hitzone_mult = z && b ? b->damage_mult[z] : 0.f;
+}
+
+int osk_combat_would_kill(const OskHit *hit, const OskDefense *def, const OskActorValues *t, const OskCombatGmst *g,
+                          OskHitResult *out) {
+    OskHitResult r;
+    memset(&r, 0, sizeof r);
+    if (hit && t && g) {
+        OskActorValues v = *t;
+        const u32 rng = s_cbt_rng;
+        r = osk_combat_resolve(hit, def, &v, g);
+        s_cbt_rng = rng;
+    }
+    if (out) *out = r;
+    return r.killed;
+}
+
+/* ------------------------------------------------------------------ brawls */
+static int is_player_ref(u32 ref) { return ref == 0u || ref == 0x14u; }
+
+int osk_combat_brawl_start(OskBrawl *b, u32 opponent) {
+    if (!b || is_player_ref(opponent) || b->state == OSK_BRAWL_ACTIVE) return 0;
+    memset(b, 0, sizeof *b);
+    b->opponent = opponent;
+    b->state = OSK_BRAWL_ACTIVE;
+    return 1;
+}
+
+OskBrawlState osk_combat_brawl_check(OskBrawl *b, u32 attacker, u32 victim, int how, OskActorValues *v, OskHitResult *r) {
+    if (!osk_combat_brawl_active(b)) return b ? (OskBrawlState)b->state : OSK_BRAWL_NONE;
+    const int ap = is_player_ref(attacker), vp = is_player_ref(victim);
+    const int ao = attacker == b->opponent, vo = victim == b->opponent;
+    if (!vp && !vo) return OSK_BRAWL_ACTIVE; /* somebody else's fight */
+    if (!((ap && vo) || (ao && vp))) {       /* a third party strikes one of the two: the brawl is off */
+        b->state = OSK_BRAWL_ABORTED;
+        return OSK_BRAWL_ABORTED;
+    }
+    if (how != OSK_BRAWL_HIT_FISTS) { /* steel or magic: the rules are broken, whatever the damage */
+        b->state = OSK_BRAWL_FORFEIT;
+        b->by_player = (u8)ap;
+        return OSK_BRAWL_FORFEIT;
+    }
+    if (v) {
+        const f32 floor_h = fmaxf(1.f, v->base[OSK_AV_HEALTH] * OSK_BRAWL_YIELD_FRAC);
+        if (v->cur[OSK_AV_HEALTH] <= floor_h) {
+            v->cur[OSK_AV_HEALTH] = floor_h;
+            if (r) r->killed = 0;
+            b->state = vo ? OSK_BRAWL_WON : OSK_BRAWL_LOST;
+        }
+    }
+    return (OskBrawlState)b->state;
+}
+
+OskBrawlState osk_combat_brawl_update(OskBrawl *b, f32 dt, f32 dist) {
+    if (!osk_combat_brawl_active(b)) return b ? (OskBrawlState)b->state : OSK_BRAWL_NONE;
+    b->t += dt > 0.f ? dt : 0.f;
+    if (dist > OSK_BRAWL_LEAVE_DIST) b->state = OSK_BRAWL_ABORTED;
+    return (OskBrawlState)b->state;
+}
+
+OskBrawlResult osk_combat_brawl_end(OskBrawl *b, OskActorValues *player, OskActorValues *opponent) {
+    OskBrawlResult r;
+    memset(&r, 0, sizeof r);
+    if (!b || b->state == OSK_BRAWL_NONE) return r;
+    if (b->state == OSK_BRAWL_ACTIVE) b->state = OSK_BRAWL_ABORTED;
+    r.state = b->state;
+    r.player_won = b->state == OSK_BRAWL_WON;
+    r.report_assault = b->state == OSK_BRAWL_FORFEIT && b->by_player;
+    r.opponent_hostile = b->state == OSK_BRAWL_FORFEIT;
+    if (b->state != OSK_BRAWL_FORFEIT) { /* both get up again */
+        OskActorValues *const two[2] = {player, opponent};
+        for (int i = 0; i < 2; i++) {
+            if (!two[i]) continue;
+            const f32 floor_h = fmaxf(1.f, two[i]->base[OSK_AV_HEALTH] * OSK_BRAWL_YIELD_FRAC);
+            if (two[i]->cur[OSK_AV_HEALTH] < floor_h) two[i]->cur[OSK_AV_HEALTH] = floor_h;
+        }
+    }
+    memset(b, 0, sizeof *b);
+    return r;
+}
+
+/* ------------------------------------------------------------------ killmoves */
+void osk_combat_killmove_defaults(OskKillmoveCfg *c) {
+    memset(c, 0, sizeof *c);
+    c->enabled = 1;
+    c->random_pct = 50.f;
+    c->decap_pct = 40.f;
+    c->facing_deg = 35.f;
+    c->melee_range = 256.f;
+    c->ranged_min_dist = 768.f;
+    c->melee = c->ranged = c->magic = 1;
+}
+
+int osk_combat_killmove_set(OskKillmoveCfg *c, const char *name, f32 v) {
+    if (!c || !name || !isfinite(v)) return 0;
+    if (!strcmp(name, "KillMove")) c->enabled = v > 0.f;
+    else if (!strcmp(name, "KillMoveRandom") || !strcmp(name, "fKillMoveRandom")) c->random_pct = clampf(v, 0.f, 100.f);
+    else if (!strcmp(name, "DecapitationChance")) c->decap_pct = clampf(v, 0.f, 100.f);
+    else return 0;
+    return 1;
+}
+
+int osk_combat_killmove_eval(const OskKillmoveCfg *c, const OskKillmoveIn *in, OskKillmoveOut *out) {
+    OskKillmoveOut o;
+    memset(&o, 0, sizeof o);
+    if (!c || !in) { if (out) *out = o; return 0; }
+    const int ranged = in->kind == OSK_KILL_RANGED, magic = in->kind == OSK_KILL_MAGIC, far_kill = ranged || magic;
+    o.why = OSK_KM_OFF;
+    if (!c->enabled || !(ranged ? c->ranged : magic ? c->magic : c->melee)) goto done;
+    o.why = OSK_KM_NOT_LETHAL;
+    if (!in->lethal && !(c->health_frac > 0.f && in->health_after_frac <= c->health_frac)) goto done;
+    o.why = OSK_KM_NOT_LAST;
+    if (in->other_hostiles) goto done;
+    o.why = OSK_KM_TARGET;
+    if (in->essential || in->ghost || in->target_busy) goto done;
+    o.why = OSK_KM_POSITION;
+    {
+        const f32 dx = in->target[0] - in->attacker[0], dy = in->target[1] - in->attacker[1];
+        const f32 d = sqrtf(dx * dx + dy * dy);
+        if (far_kill ? d < c->ranged_min_dist : d > c->melee_range) goto done;
+        if (!far_kill && !osk_combat_facing(in->attacker, in->heading, in->target, c->facing_deg * 0.0174532925f)) goto done;
+        if (!far_kill && fabsf(in->target[2] - in->attacker[2]) > 64.f) goto done; /* the idles need level ground */
+    }
+    o.why = OSK_KM_CHANCE;
+    {
+        const f32 roll = cbt_roll(in->roll_play) * 100.f;
+        if (roll > c->random_pct) goto done;
+        o.why = OSK_KM_PLAY;
+        o.play = 1;
+        o.path = ranged ? OSK_CAMPATH_RANGED : magic ? OSK_CAMPATH_MAGIC
+               : roll <= c->random_pct * 0.5f ? OSK_CAMPATH_MELEE_RIGHT   /* KillCamSlowRightSideCloseUpA: random <= 50 */
+               : roll <= c->random_pct * 0.9f ? OSK_CAMPATH_MELEE_LEFT : OSK_CAMPATH_MELEE_FRONT;
+    }
+    if (!far_kill && in->bladed && in->decap_perk && !in->no_decap &&
+        (in->kind == OSK_KILL_MELEE_1H || in->kind == OSK_KILL_MELEE_2H || in->kind == OSK_KILL_MELEE_DUAL))
+        o.decapitate = cbt_roll(in->roll_decap) * 100.f <= c->decap_pct;
+done:
+    if (out) *out = o;
+    return o.play;
+}
+
+/* ------------------------------------------------------------------ kill camera */
+/* CAMS DATA of Skyrim.esm: {action, location, target, flags, player/target/global time, max s, min s, between} */
+#define SIDE_PATH(nm, x, y, slow_max) \
+    static const OskCamShot nm[] = { \
+        {OSK_CAM_ACT_SHOOT, OSK_CAM_AT_ATTACKER, OSK_CAM_AT_TARGET, 39, 1.f, 1.f, 1.f, 6.f, 0.1f, 0.f, {x, y, 10.f}}, \
+        {OSK_CAM_ACT_HIT, OSK_CAM_AT_ATTACKER, OSK_CAM_AT_TARGET, 7, 1.f, 1.f, 0.4f, slow_max, slow_max, 0.f, {x, y, 4.f}}, \
+        {OSK_CAM_ACT_HIT, OSK_CAM_AT_ATTACKER, OSK_CAM_AT_TARGET, 7, 1.f, 1.f, 1.f, 6.f, 1.25f, 0.f, {x, y, 4.f}}}
+SIDE_PATH(kShotFront, 40.f, -190.f, 1.5f); /* beyond the target, looking back (negative = towards it) */
+SIDE_PATH(kShotLeft, -130.f, 20.f, 1.5f);
+SIDE_PATH(kShotRight, 130.f, 20.f, 1.25f);
+#undef SIDE_PATH
+static const OskCamShot kShotRanged[] = {
+    {OSK_CAM_ACT_FLY, OSK_CAM_AT_PROJECTILE, OSK_CAM_AT_PROJECTILE, 39, 1.f, 1.f, 0.33f, 5.f, 0.05f, 0.f, {14.f, 40.f, 8.f}},
+    {OSK_CAM_ACT_SHOOT, OSK_CAM_AT_TARGET, OSK_CAM_AT_TARGET, 7, 1.f, 1.f, 1.f, 3.f, 0.1f, 0.f, {110.f, 120.f, 20.f}}};
+static const OskCamShot kShotDeath[] = {
+    {OSK_CAM_ACT_SHOOT, OSK_CAM_AT_TARGET, OSK_CAM_AT_TARGET, 39, 1.f, 1.f, 0.5f, 2.5f, 2.5f, 0.f, {90.f, 170.f, 60.f}}};
+#define PATH(a) {a, sizeof a / sizeof a[0]}
+static const OskCamPath kPaths[OSK_CAMPATH_COUNT] = {
+    {NULL, 0}, PATH(kShotFront), PATH(kShotLeft), PATH(kShotRight), PATH(kShotRanged), PATH(kShotRanged), PATH(kShotDeath)};
+#undef PATH
+
+const OskCamPath *osk_combat_cam_path(OskCamPathId id) {
+    return id > OSK_CAMPATH_NONE && id < OSK_CAMPATH_COUNT ? &kPaths[id] : NULL;
+}
+
+void osk_killcam_stop(OskKillcam *k) {
+    if (!k) return;
+    memset(k, 0, sizeof *k);
+    k->global_time = k->player_time = k->target_time = 1.f;
+}
+
+void osk_killcam_start(OskKillcam *k, const OskCamPath *path, u32 target, const f32 eye[3], const f32 look[3]) {
+    if (!k) return;
+    osk_killcam_stop(k);
+    if (!path || !path->count || !path->shots) return;
+    k->active = 1;
+    k->path = path;
+    k->target_ref = target;
+    if (eye) memcpy(k->eye, eye, sizeof k->eye);
+    if (look) memcpy(k->look, look, sizeof k->look);
+}
+
+int osk_killcam_update(OskKillcam *k, const OskKillcamIn *in) {
+    if (!k || !k->active) return 0;
+    const f32 dt = in && in->dt > 0.f ? in->dt : 0.f;
+    if (in->hit) k->hit = 1;
+    if (in->finished) k->done = 1;
+    k->shot_t += dt;
+    k->total_t += dt;
+    if (k->total_t >= OSK_KILLMOVE_MAX_S) { osk_killcam_stop(k); return 0; }
+    int cut = 0;
+    for (;;) { /* a shot lasts at least min_s, at most max_s, and gives way when what the next one shows happens */
+        const OskCamShot *s = &k->path->shots[k->shot];
+        const int last = k->shot + 1 >= k->path->count;
+        const int at_proj_gone = s->location == OSK_CAM_AT_PROJECTILE && (!in->projectile_valid || k->hit);
+        const int ready = last ? k->done : (k->path->shots[k->shot + 1].action == OSK_CAM_ACT_HIT || s->action == OSK_CAM_ACT_FLY)
+                                               ? (k->hit || at_proj_gone) : 1;
+        if (!(k->shot_t >= s->max_s || (k->shot_t >= s->min_s && ready))) break;
+        if (last) { osk_killcam_stop(k); return 0; }
+        k->shot++;
+        k->shot_t = 0.f;
+        cut = k->path->shots[k->shot].location != s->location;
+    }
+    const OskCamShot *s = &k->path->shots[k->shot];
+    const f32 *at = s->location == OSK_CAM_AT_TARGET ? in->target : s->location == OSK_CAM_AT_PROJECTILE && in->projectile_valid ? in->projectile : in->attacker;
+    const f32 *to = s->target == OSK_CAM_AT_ATTACKER ? in->attacker : s->target == OSK_CAM_AT_PROJECTILE && in->projectile_valid ? in->projectile : in->target;
+    f32 f[2] = {in->target[0] - in->attacker[0], in->target[1] - in->attacker[1]};
+    const f32 l = sqrtf(f[0] * f[0] + f[1] * f[1]);
+    if (l > 1.f) f[0] /= l, f[1] /= l; else f[0] = 0.f, f[1] = 1.f;
+    const f32 eye[3] = {at[0] + f[1] * s->offset[0] - f[0] * s->offset[1], at[1] - f[0] * s->offset[0] - f[1] * s->offset[1],
+                        at[2] + s->offset[2]};
+    const f32 snap = k->total_t <= dt || cut ? 1.f : clampf(dt * 8.f, 0.f, 1.f); /* cuts snap, the rest follows softly */
+    for (int i = 0; i < 3; i++) {
+        const f32 look = to[i] + (in->attacker[i] - to[i]) * s->between;
+        k->eye[i] += (eye[i] - k->eye[i]) * snap;
+        k->look[i] += (look - k->look[i]) * snap;
+    }
+    k->global_time = s->global_time;
+    k->player_time = s->player_time;
+    k->target_time = s->target_time;
+    return 1;
+}
