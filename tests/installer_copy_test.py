@@ -102,8 +102,9 @@ class InstallerCopyTest(unittest.TestCase):
 
     def test_clean_path(self):
         if inst.WINDOWS:
-            self.assertEqual(inst.clean_path('"C:\\Program Files (x86)\\Steam"'), "C:\\Program Files (x86)\\Steam")
-            self.assertEqual(inst.clean_path("E:"), "E:\\")
+            # MSYS2's Python (the CI build's) writes paths with /
+            self.assertEqual(inst.clean_path('"C:\\Program Files (x86)\\Steam"').replace("/", "\\"), "C:\\Program Files (x86)\\Steam")
+            self.assertEqual(inst.clean_path("E:").replace("/", "\\"), "E:\\")
         else:
             self.assertEqual(inst.clean_path("'/Volumes/PS Vita'"), "/Volumes/PS Vita")
             self.assertEqual(inst.clean_path("/Volumes/PS\\ Vita"), "/Volumes/PS Vita")
