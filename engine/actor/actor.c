@@ -110,6 +110,7 @@ typedef struct SetRead { u8 set, slot; } SetRead;
 enum { FU_SIT_FRONT = 0, FU_SIT_LEFT, FU_SIT_RIGHT, FU_BED_LEFT, FU_BED_RIGHT, FU_BEDROLL, FU_LEAN_WALL, FU_LEAN_TABLE,
        FU_LEAN_RAIL, FU_FORGE, FU_ANVIL, FU_GRIND, FU_CHOP, FU_TANNING, FU_COOK, FU_ALCHEMY, FU_ENCHANT, FU_COUNT };
 enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_COUNT };
+enum { SN_COUNT = 4 };
 #define QIDLE_MAX 48 /* T-INTROVIS: distinct quest idle clips per set (MQ101 carts: 4 prisoners + driver, idle/sway/exit) */
 static const char *const kFurnClips[FU_COUNT][FC_COUNT] = {
     {"chair_frontentervar1", "chair_idlebasevar2", "chair_frontexit"},
@@ -180,6 +181,9 @@ typedef struct AnimSet {
     FurnClip qidle[QIDLE_MAX];  /* T-INTROVIS: quest idles of vehicle riders (cart idles), by key, loaded on first use */
     FurnClip bleed[3];          /* issue #4: bleedout enter / idle / exit of the skeleton (BL_*), read on first use */
     u8 bleed_keys;              /* 1 = bleed[].key resolved from the set's folder */
+    u8 sneak_keys;              /* 1 = sneak[].key resolved */
+    FurnClip sneak[SN_COUNT];          /* crouched (human sets): idle / idle with a weapon / walk / run (SN_*), read on first use */
+    f32 sneak_speed[2];         /* ground speed of the crouched walk and run (units/s, scale 1) */
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
     s16 hand_bone, off_bone;    /* a weapon / a bow in hand */
@@ -316,6 +320,8 @@ typedef struct Actor {
     u64 q_idle_next;          /* the one after it (loaded ahead) */
     /* issue #4: bleedout (osk_actors_set_bleedout): down on a knee until it ends, then up again */
     u8 bl_on, bl_st;          /* wanted; BS_* */
+    u8 q_sneak, pk_sneak;     /* told to sneak: by the quest's package (or a script), by the schedule's */
+    f32 sneak_w;              /* how far down he is: weight of the crouched pose and gait over the upright one */
     f32 wblood_at;            /* issue #4: G.clock when its weapon last drew blood (osk_actors_weapon_blood); 0 = clean */
     u8 wblood_seen;           /* its blood was drawn (logged once) */
     f32 bl_t, bl_w;           /* time in the state; weight of the bleedout pose over everything else */
@@ -856,6 +862,21 @@ static const struct { const char *dir, *clip[3]; } kBleedClips[] = {
     {"werewolfbeast", {"ww_bleedoutstart", "ww_bleedoutidle", "ww_bleedoutgetup"}},
     {"sabrecat", {"bleedoutenter", "bleedoutidle", NULL}},
 };
+/* `fc` once it is bound; NULL while it is not (its read is started here, off the game thread) or there is none. */
+static FurnClip *lazy_clip(AnimSet *S, FurnClip *fc) {
+    if (!fc->key || fc->pend_state == FP_FAILED) return NULL;
+    if (fc->ok) return fc;
+    if (fc->pend_state == FP_READY) {
+        void *p = fc->pend;
+        fc->pend = NULL;
+        fc->pend_state = FP_NONE;
+        furn_clip_bind(S, fc, p, fc->pend_size);
+        if (!fc->ok) fc->pend_state = FP_FAILED;
+        return fc->ok ? fc : NULL;
+    }
+    if (fc->pend_state == FP_NONE) furn_clip_request(S, fc);
+    return NULL;
+}
 /* Clip `k` (BL_*) of the set's bleedout, NULL while it is not bound (its read is started here) or there is none. */
 static FurnClip *bleed_clip(AnimSet *S, int k) {
     if (!S->bleed_keys) {
@@ -873,25 +894,13 @@ static FurnClip *bleed_clip(AnimSet *S, int k) {
             }
         }
     }
-    FurnClip *fc = &S->bleed[k];
-    if (!fc->key || fc->pend_state == FP_FAILED) return NULL;
-    if (fc->ok) return fc;
-    if (fc->pend_state == FP_READY) {
-        void *p = fc->pend;
-        fc->pend = NULL;
-        fc->pend_state = FP_NONE;
-        furn_clip_bind(S, fc, p, fc->pend_size);
-        if (!fc->ok) fc->pend_state = FP_FAILED;
-        return fc->ok ? fc : NULL;
-    }
-    if (fc->pend_state == FP_NONE) furn_clip_request(S, fc);
-    return NULL;
+    return lazy_clip(S, &S->bleed[k]);
 }
 static int bleed_none(const AnimSet *S, int k) { return !S->bleed[k].key || S->bleed[k].pend_state == FP_FAILED; }
-/* Drops the set's bleedout clips (location change, set unload): reads in flight are cancelled. Never shared. */
+/* Drops the set's bleedout and sneak clips (location change, set unload): reads in flight are cancelled. Never shared. */
 static void bleed_drop(AnimSet *S) {
-    for (int c = 0; c < 3; c++) {
-        FurnClip *fc = &S->bleed[c];
+    for (int c = 0; c < 3 + SN_COUNT; c++) {
+        FurnClip *fc = c < 3 ? &S->bleed[c] : &S->sneak[c - 3];
         if (fc->pend_state == FP_READY) { free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
         else if (fc->pend_state == FP_FLIGHT) {
             const int r = osk_stream_cancel(fc->pend_id);
@@ -907,6 +916,70 @@ static void bleed_drop(AnimSet *S) {
         fc->bytes = 0;
         memset(&fc->clip, 0, sizeof fc->clip);
     }
+}
+
+/* ---- sneaking ----
+ * An actor whose package says "Always Sneak" (PKDT 0x20000: Hadvar and Ralof past the Helgen cave's bear) goes crouched:
+ * the sneak clips of the character's 0_Master graph, at their own pace. */
+enum { SN_IDLE = 0, SN_IDLE_1HM, SN_WALK, SN_RUN };
+#define PKDT_ALWAYS_SNEAK 0x20000u
+#define SNEAK_BLEND_S 0.35f /* [ASSUMED] down into the crouch, and up again */
+static int sneak_ready(AnimSet *S) { /* the crouched idle and walk are there (the first call has them read) */
+    static const char *const kClips[SN_COUNT] = {"sneakmtidle", "sneak1hm_idle", "sneakwalk_forward", "sneakrun_forward"};
+    if (!(S->set_flags & OSK_ASET_HUMAN)) return 0;
+    if (!S->sneak_keys) {
+        S->sneak_keys = 1;
+        for (int c = 0; c < SN_COUNT; c++) {
+            char path[128];
+            snprintf(path, sizeof path, "meshes/actors/character/animations/%s.hkx", kClips[c]);
+            const u64 key = osk_path_key(path);
+            if (osk_assets_find(key, NULL)) S->sneak[c].key = key;
+        }
+    }
+    for (int c = 0; c < SN_COUNT; c++) {
+        if (lazy_clip(S, &S->sneak[c]) && c >= SN_WALK && S->sneak_speed[c - SN_WALK] <= 0.f) {
+            const f32 v = clip_speed(&S->sneak[c].clip, &S->skel);
+            S->sneak_speed[c - SN_WALK] = v > 10.f ? v : c == SN_WALK ? 47.f : 133.f; /* (no root motion: Skyrim.esm's own clips') */
+        }
+    }
+    return S->sneak[SN_IDLE].ok && S->sneak[SN_WALK].ok;
+}
+static void sneak_step(Actor *a, AnimSet *S, f32 dt) {
+    const int told = a->q_dir ? a->q_dir == 1 && a->q_sneak : a->pk_sneak;
+    /* (a fight, a fall, a seat: upright, or whatever that is) */
+    const int down = told && !a->combat && !a->combat_dead && a->combat_reach <= 0.f && !a->searching && !a->bl_on && a->bl_st == BS_NONE &&
+                     a->furn_state < FS_ALIGN && !a->swimming && sneak_ready(S);
+    if (!down && a->sneak_w <= 0.f) return;
+    a->sneak_w += (down ? dt : -dt) / SNEAK_BLEND_S;
+    a->sneak_w = a->sneak_w < 0.f || !S->sneak[SN_IDLE].ok || !S->sneak[SN_WALK].ok ? 0.f : a->sneak_w > 1.f ? 1.f : a->sneak_w;
+}
+/* The crouched pose and gait over the upright one in b->pa. */
+static void sneak_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAnimPose *pb) {
+    const u32 n = S->skel.bone_count;
+    const int armed = a->arm_kind == AK_1H && a->arm_out && S->sneak[SN_IDLE_1HM].ok;
+    const OskAnimClip *c = &S->sneak[armed ? SN_IDLE_1HM : SN_IDLE].clip;
+    osk_anim_pose_bind(&S->skel, pb);
+    osk_anim_sample(c, osk_anim_time(c, a->t_idle, 1), pb);
+    osk_anim_blend(pa, pa, pb, a->sneak_w, n);
+    if (a->walk_w <= 0.f) return;
+    osk_anim_pose_bind(&S->skel, pb);
+    osk_anim_sample(&S->sneak[SN_WALK].clip, a->phase * S->sneak[SN_WALK].clip.duration, pb);
+    osk_anim_blend(pa, pa, pb, a->walk_w * a->sneak_w, n);
+    if (a->run_w <= 0.f || !S->sneak[SN_RUN].ok) return;
+    osk_anim_pose_bind(&S->skel, pb);
+    osk_anim_sample(&S->sneak[SN_RUN].clip, a->phase * S->sneak[SN_RUN].clip.duration, pb);
+    osk_anim_blend(pa, pa, pb, a->run_w * a->walk_w * a->sneak_w, n);
+}
+/* Length (s) of one gait cycle and the speed over the ground (units/s, scale 1), from the walk to the run by `rw`. */
+static void gait(const Actor *a, const AnimSet *S, f32 rw, f32 *cycle, f32 *speed) {
+    const f32 wd = S->clip[CLIP_WALK].duration, rd = S->have[CLIP_RUN] ? S->clip[CLIP_RUN].duration : wd;
+    *cycle = wd + (rd - wd) * rw;
+    *speed = S->walk_speed + (S->run_speed - S->walk_speed) * rw;
+    if (a->sneak_w <= 0.f) return;
+    const f32 sw = S->sneak[SN_WALK].clip.duration, sr = S->sneak[SN_RUN].ok ? S->sneak[SN_RUN].clip.duration : sw;
+    const f32 vw = S->sneak_speed[0], vr = S->sneak[SN_RUN].ok ? S->sneak_speed[1] : vw;
+    *cycle += (sw + (sr - sw) * rw - *cycle) * a->sneak_w;
+    *speed += (vw + (vr - vw) * rw - *speed) * a->sneak_w;
 }
 
 /* Getting off a cart happens once; every other cart clip goes on. */
@@ -966,7 +1039,8 @@ static void furn_cancel_pending(int wait) {
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; k < QIDLE_MAX && !busy; k++) busy = G.sets[i].qidle[k].pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
-            for (int k = 0; k < 3 && !busy; k++) busy = G.sets[i].bleed[k].pend_state == FP_FLIGHT;
+            for (int k = 0; k < 3 + SN_COUNT && !busy; k++)
+                busy = (k < 3 ? &G.sets[i].bleed[k] : &G.sets[i].sneak[k - 3])->pend_state == FP_FLIGHT;
         if (!busy) return;
         osk_stream_pump(1000);
         osk_thread_sleep_us(100);
@@ -2539,12 +2613,14 @@ static void apply_entry(Actor *a, int entry) {
     a->entry = (s16)entry;
     a->travel = TRAVEL_NONE;
     a->proc = 0;
+    a->pk_sneak = 0;
     const OskSimActor *sm = sim_of(a);
     const OskRecSchedEntry *e = sm && entry >= 0 ? osk_sched_entry(&G.sched, sm->row, (u32)entry) : NULL;
     if (!e) return;
     const OskRecPackage *p = osk_sched_package(&G.sched, e->package);
     u8 proc = p ? p->proc : OSK_PROC_SANDBOX;
     a->speed_class = p ? p->speed : 0;
+    a->pk_sneak = p && (p->pkdt_flags & PKDT_ALWAYS_SNEAK);
     a->proc = proc;
     f32 rad = e->radius;
     switch (proc) {
@@ -3782,6 +3858,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         (a->combat_reach > 0.f || a->combat_dead || a->q_dir != 1 || a->dstate)) {
         if (dragon_behave(a, S, player, col, dt)) return; /* T-CHARS4 */
     }
+    sneak_step(a, &G.sets[a->set], dt);
     if (!a->combat_dead && bleed_behave(a, &G.sets[a->set], dt)) return; /* issue #4: down in bleedout */
     if (!(a->q_once && a->qi_slot >= 0) && !(a->km_on && a->q_dir == 2 && !a->combat_dead) && combat_behave(a, col, dt))
         return; /* G1: death / stagger / attack / chase (not while a killmove's paired clip loads) */
@@ -4184,14 +4261,13 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     }
     a->speed = 0.f;
     if (S->have[CLIP_WALK] && a->walk_w > 0.f) {
-        const OskAnimClip *wc = &S->clip[CLIP_WALK], *rc = S->have[CLIP_RUN] ? &S->clip[CLIP_RUN] : wc;
-        f32 rw = S->have[CLIP_RUN] ? a->run_w : 0.f;
-        f32 cycle = wc->duration + (rc->duration - wc->duration) * rw; /* phase-synchronised walk/run */
+        f32 cycle, v; /* phase-synchronised walk/run */
+        gait(a, S, S->have[CLIP_RUN] ? a->run_w : 0.f, &cycle, &v);
         f32 dphase = cycle > 0.f ? dt / cycle : 0.f;
         a->phase += dphase;
         a->phase -= floorf(a->phase);
-        a->t_walk = a->phase * wc->duration;
-        f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * rw) * a->walk_w * a->scale;
+        a->t_walk = a->phase * S->clip[CLIP_WALK].duration;
+        v *= a->walk_w * a->scale;
         f32 fwd = v * dt;
         f32 sx = sinf(a->heading), cy = cosf(a->heading);
         f32 nx = a->pos[0] + sx * fwd, ny = a->pos[1] + cy * fwd;
@@ -4467,6 +4543,7 @@ static void anim_job(void *arg) {
                     osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
                 }
             }
+            if (a->sneak_w > 0.f) sneak_pose(a, S, b->pa, b->pb);
             if (a->q_tied && !riding_clip(a) && a->tied_slot >= 0 && S->qidle[a->tied_slot].ok) { /* hands bound in front */
                 osk_anim_pose_bind(&S->skel, b->pb);
                 osk_anim_sample(&S->qidle[a->tied_slot].clip, 0.f, b->pb);
@@ -8055,6 +8132,7 @@ static void fill_loaded_actor_state(const Actor *a, u32 ref, OskActorState *o) {
         if (o->rests && a->furn_state == FS_EXIT) o->rests = (u8)(o->rests + 2);
     }
     o->moving = a->walk_w > 0.3f;
+    o->sneaking = a->sneak_w > 0.5f;
     o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
 }
 
@@ -8128,6 +8206,8 @@ u32 osk_actors_list(OskActorState *out, u32 cap) {
         o->dead = a->combat_dead || ref_dead(a->ref_id);
         o->combat = a->combat;
         o->talking = a->talking;
+        o->moving = a->walk_w > 0.3f;
+        o->sneaking = a->sneak_w > 0.5f;
         o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
     }
     return n;
@@ -8240,6 +8320,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
         if (!a->q_dir) return;
         if (a->q_dir == 2) cart_left(a);
             a->q_drawn = 0;
+        a->q_sneak = 0;
         a->q_dir = 0; /* back to the schedule (re-picked at once) */
         a->q_once = 0;
         a->qi_slot = -1; /* T-INTROVIS */
@@ -8256,6 +8337,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->q_still = d->still;
     a->q_unarmed = d->unarmed;
     a->q_drawn = d->drawn;
+    a->q_sneak = d->sneaks;
     a->q_tied = d->tied;
     a->q_faces = d->faces;
     a->q_exact = d->exact;

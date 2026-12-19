@@ -664,6 +664,7 @@ typedef struct OskActorState {
     u8 visible;              /* drawn last frame */
     u8 rests;                /* 1 in a seat, 2 in a bed (3, 4: on the way out of it) */
     u8 moving;
+    u8 sneaking;             /* goes crouched (OskActorDirective.sneaks, or its schedule package's) */
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
 /* Fast path for callers that only care about currently loaded (spawned) actors: skips scheduled/sim/dead lookups when not loaded. */
@@ -697,6 +698,7 @@ typedef struct OskActorDirective {
     u8 tied;    /* hands bound */
     u8 drawn; /* weapon in hand */
     u8 unarmed; /* no weapon or shield shown */
+    u8 sneaks;  /* kind 1: goes crouched, at the sneak clips' pace, while nothing makes him fight */
     u8 loop;                /* kind 2 with `once`: the clip goes round all the same */
     f32 t;                  /* kind 2 with `once`: how far the clip is */
     u8 kind, speed, once, still; /* still (kind 1): he stands where he arrives, no wandering about; once (kind 2): the idle clip plays one time and its last pose stays, a killed actor's too;

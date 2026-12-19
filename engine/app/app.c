@@ -5934,7 +5934,13 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     (void)user, (void)p2;
     const int pc = ref == 0x14u;
     switch (func) {
-    case OSK_CF_IS_SNEAKING: *v = (f32)(pc && A.player.sneaking); return 1;
+    case OSK_CF_IS_SNEAKING: {
+        OskActorState as;
+        if (pc) { *v = (f32)(A.player.sneaking != 0); return 1; }
+        if (!osk_actors_get_loaded(ref, &as)) return 0; /* (elsewhere: what its package says) */
+        *v = (f32)as.sneaking;
+        return 1;
+    }
     case OSK_CF_GET_OFFERS_SERVICES_NOW: *v = (f32)(ref && !pc && vendor_open(ref)); return 1;
     case OSK_CF_IS_RAINING: *v = (f32)(A.env_ok && A.env_state.rain > 0.1f); return 1;
     case OSK_CF_IS_SNOWING: *v = (f32)(A.env_ok && A.env_state.snow > 0.1f); return 1;
@@ -7056,6 +7062,7 @@ static void qg_directives(f32 dt) {
         ad.speed = d[i].speed;
         ad.unarmed = d[i].unarmed != 0 || d[i].tied;
         ad.drawn = d[i].drawn && !ad.unarmed;
+        ad.sneaks = d[i].sneaks != 0;
         ad.tied = d[i].tied != 0;
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
@@ -7507,7 +7514,7 @@ static int qcb_action(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f,
             return 1;
         }
         return 0;
-    case OSK_QDO_START_SNEAKING: if (pc) A.player.sneaking = 1; return 1;
+    case OSK_QDO_START_SNEAKING: if (pc) A.player.sneaking = 1; return 1; /* (an NPC: OskQuestAiDirective.sneaks) */
     case OSK_QDO_EXPRESSION:
         if (ref && !pc) {
             if ((s32)a < 0) osk_actors_set_emotion(ref, OSK_EMO_NEUTRAL, 0.f, 0.f);

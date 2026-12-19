@@ -1119,6 +1119,7 @@ static int greet_waits(OskQuestSys *qs, AiActor *a) {
 }
 
 #define PKDT_ONCE_PER_DAY 0x400u
+#define PKDT_ALWAYS_SNEAK 0x20000u
 /* Done today already, and not meant to be done twice (the dragon's flight to the Western Watchtower: after it he fights). */
 static int done_today(const OskQuestSys *qs, u32 ref, u32 pkg) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(qs->once); i++)
@@ -1750,7 +1751,20 @@ static void acting_list(OskQuestSys *qs) {
     s_acting.qs = qs;
     s_acting.valid = 1;
     s_acting.n = 0;
+    /* The scene that began last comes first, whatever slot it got: an actor is in one scene at a time, and a new one takes
+     * them over. An old scene may wait for ever (its stage was passed by: MQ101KeepScene2A's storeroom), with the actor's
+     * package in it long done: Hadvar stood there and never came to the cave's lever, nor to the bear. */
+    u8 by_age[OSK_Q_MAX_SCENES];
+    u32 nrun = 0;
     for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        if (!qs->scenes[k].scene) continue;
+        u32 j = nrun++;
+        /* (<=: in a save from before the order was kept, the later slot is the better guess) */
+        for (; j && qs->scenes[by_age[j - 1]].order <= qs->scenes[k].order; j--) by_age[j] = by_age[j - 1];
+        by_age[j] = (u8)k;
+    }
+    for (u32 o = 0; o < nrun; o++) {
+        const u32 k = by_age[o];
         const SceneRun *r = &qs->scenes[k];
         const OskRecScen *s = r->scene ? (const OskRecScen *)osk_rec_find(qs->t.scen, r->scene) : NULL;
         if (!s) continue;
@@ -4251,6 +4265,13 @@ void osk_q_set_restrained(OskQuestSys *qs, u32 ref, int on) {
         if (a) a->eval_t = 0.f;
     }
 }
+/* Whether an NPC is to sneak: its package's "Always Sneak" (PKDT 0x20000), or Actor.StartSneaking(). */
+int osk_q_ai_sneaks(const OskQuestSys *qs, u32 ref) {
+    if (osk_quest_actor_state(qs, ref) & OSK_QAS_SNEAK) return 1;
+    const u32 pkg = osk_quest_ai_current_package(qs, ref);
+    const OskRecPkai *p = pkg && qs->t.pkai ? (const OskRecPkai *)osk_rec_find(qs->t.pkai, pkg) : NULL;
+    return p && (p->pkdt_flags & PKDT_ALWAYS_SNEAK) != 0;
+}
 /* ---------------------------------------------------------------- public API */
 static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirective *d) {
     memset(d, 0, sizeof *d);
@@ -4271,6 +4292,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->unarmed = pk && (pk->pkdt_flags & 0x200000u);
     d->drawn = pk && (pk->pkdt_flags & 0x800000u);
     d->ignores = pk && (pk->pkdt_flags & 0x100000u);
+    d->sneaks = osk_q_ai_sneaks(qs, a->ref);
     if (a->pkg && a->proc == OSK_AIPROC_USE_WEAPON && a->target != a->ref) d->fires_at = a->target;
     for (u32 i = 0; i < qs->ntied && !d->tied; i++) d->tied = qs->tied[i] == a->ref && osk_quest_get_stage(qs, 0x0003372Bu) < 145;
     { /* heading markers and idle markers say which way */

@@ -34,6 +34,7 @@
 #include "app/route.h"
 #include "app/quality.h"
 #include "actor/actor.h"
+#include "combat/combat.h"
 #include "inventory/inventory.h"
 #include "quest/quest.h"
 #include "save/save.h"
@@ -590,6 +591,67 @@ static int save_test(const char *dir, int realtime, int frames) {
     return fails ? 1 : 0;
 }
 
+/* OSK_SIM_SCRIPT=<file>: a played scene without a player at the stick, one step a line, done in order:
+ *   stage Q S        waits until quest Q (hex) has reached stage S      wait T        waits T seconds
+ *   set Q S          sets a stage                                       tp X Y Z H    puts the player there (same space)
+ *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
+ *   save FILE        writes a save                                      dump R        logs the actors within R
+ *   limit T          every wait gives up after T seconds                quit          ends the run */
+static int sim_script(const OskAppFrame *F, f32 dt) {
+    static FILE *f;
+    static int init, have;
+    static char line[256];
+    static f32 waited, limit = 1e9f;
+    if (!init) {
+        init = 1;
+        const char *e = getenv("OSK_SIM_SCRIPT");
+        if (e && !(f = fopen(e, "r"))) fprintf(stderr, "cannot read %s\n", e);
+    }
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!f || !F || !qs) return 0;
+    waited += dt;
+    for (int guard = 0; guard < 64; guard++) {
+        if (!have) {
+            do if (!fgets(line, sizeof line, f)) { fclose(f); f = NULL; return 0; } while (line[0] == '#' || line[0] == '\n');
+            line[strcspn(line, "\n")] = 0;
+            have = 1, waited = 0.f;
+        }
+        char cmd[16] = "", a[200] = "";
+        sscanf(line, "%15s %199[^\n]", cmd, a);
+        float v[4] = {0};
+        u32 q = 0, st = 0;
+        if (!strcmp(cmd, "stage")) {
+            sscanf(a, "%x %u", &q, &st);
+            if (osk_quest_get_stage(qs, q) < (s32)st && waited < limit) return 0;
+            if (osk_quest_get_stage(qs, q) < (s32)st) printf("script: GAVE UP on '%s' after %.0f s\n", line, (double)waited);
+        } else if (!strcmp(cmd, "wait")) {
+            if (waited < (f32)atof(a)) return 0;
+        } else if (!strcmp(cmd, "limit")) limit = (f32)atof(a);
+        else if (!strcmp(cmd, "set")) { sscanf(a, "%x %u", &q, &st); osk_quest_set_stage(qs, q, st); }
+        else if (!strcmp(cmd, "tp")) { sscanf(a, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]); osk_app_teleport(v, v[3]); }
+        else if (!strcmp(cmd, "activate")) { sscanf(a, "%x", &q); osk_quest_activate(qs, q, 0x14u); }
+        else if (!strcmp(cmd, "save")) {
+            const u32 n = save_now();
+            if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
+        }
+        else if (!strcmp(cmd, "killfoes") || !strcmp(cmd, "dump")) {
+            OskActorState as[64];
+            const u32 n = osk_actors_list(as, 64);
+            const f32 r = (f32)atof(a);
+            for (u32 i = 0; i < n; i++) {
+                const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
+                if (dx * dx + dy * dy > r * r) continue;
+                const OskCombatant *c = osk_combatant_get(as[i].ref_id);
+                if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
+                else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
+            }
+        } else if (!strcmp(cmd, "quit")) return 1;
+        printf("script: [%.1f s] %s | player %.0f %.0f %.0f\n", (double)waited, line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2]);
+        have = 0;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *data = "/Users/jwalr/OpenSK-Vita-data/", *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
@@ -820,6 +882,7 @@ int main(int argc, char **argv) {
             }
         }
         F = osk_app_frame(&in, dt);
+        if (sim_script(F, dt)) break;
         hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();
         if (realtime) { /* pace to the profile's frame rate (m1: 30 Hz) so the IO thread gets realistic wall time */

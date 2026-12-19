@@ -791,6 +791,7 @@ typedef struct OskQuestAiDirective {
     f32 radius;
     u32 unarmed, drawn;           /* the package keeps his weapons off / in hand */
     u32 ignores;                  /* the package has him take no notice of fights */
+    u32 sneaks;                   /* he goes crouched: the package says so ("Always Sneak"), or a script (Actor.StartSneaking) */
     u32 fires_at;                 /* whom a weapon is used on (0 nobody) */
     u32 tied;                     /* a prisoner: hands bound */
     u32 faces;                    /* there, he faces `heading` (a heading marker, an idle marker) */

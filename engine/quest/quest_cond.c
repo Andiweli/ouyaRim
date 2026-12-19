@@ -504,7 +504,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
         RET(cur / base);
     }
     case OSK_CF_IS_WEAPON_OUT: RET((osk_quest_actor_state(qs, subj) & (OSK_QAS_WEAPON_DRAWN | OSK_QAS_WEAPON_SHEATHED)) == OSK_QAS_WEAPON_DRAWN);
-    case OSK_CF_IS_SNEAKING: RET((osk_quest_actor_state(qs, subj) & OSK_QAS_SNEAK) != 0);
+    case OSK_CF_IS_SNEAKING: RET(osk_q_ai_sneaks(qs, subj));
     case OSK_CF_GET_DETECTED: RET(osk_q_detects(qs, subj, RP(p1)));
     case CF_GET_POS: case CF_GET_ANGLE: {
         f32 p[3] = {0.f, 0.f, 0.f}, r[3] = {0.f, 0.f, 0.f};
