@@ -25,6 +25,7 @@
 #include "world/synth_mesh.h"
 #include "gfx/gfx_meshlod.h"
 #include "gfx/gfx_matanim.h"
+#include "gfx/nm_tilt_table.h"
 
 enum { PEND_FREE = 0, PEND_MESH, PEND_TEX, PEND_TERRAIN };
 
@@ -689,6 +690,19 @@ static void water_block(OskShMaterial *b, const OskWaterType *t) {
     b->v[OSK_M_EXTRA1][3] = sqrtf((t->sun_sparkle_power > 1.0f ? t->sun_sparkle_power : 64.0f) * 0.7213f);
 }
 
+/* Mean tilt of a static's normal map (nm_tilt_table.h), NULL when it has none worth keeping */
+static const OskNmTilt *nm_tilt_find(const OskMaterial *m) {
+    const u32 key = (u32)(m->normal_key >> 32);
+    if (!key || m->shader_class != OSK_SHADER_LIT_NM) return NULL;
+    u32 lo = 0, hi = OSK_ARRAY_COUNT(k_nm_tilt);
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (k_nm_tilt[mid].key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < OSK_ARRAY_COUNT(k_nm_tilt) && k_nm_tilt[lo].key == key ? &k_nm_tilt[lo] : NULL;
+}
+
 static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f32 pos_scale[3], const f32 pos_bias[3],
                                  u32 synth) {
     memset(b, 0, sizeof *b);
@@ -754,6 +768,8 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
             for (int i = 0; i < 3; i++) b->v[OSK_M_SPEC][i] = e ? e->corner[0][i] / 255.0f : 1.0f;
         }
     }
+    const OskNmTilt *nt = effect || synth ? NULL : nm_tilt_find(m);
+    if (nt) { b->v[OSK_M_EXTRA1][0] = nt->x / 127.0f; b->v[OSK_M_EXTRA1][1] = nt->y / 127.0f; }
     if (!effect) osk_actorshade_block(b->v[OSK_M_EXTRA0], m); /* T-CHARS: HAIR tint / FACEGEN detail flag */
     if (synth == OSK_SYNTH_TREELOD) b->v[OSK_M_EXTRA0][0] = m->env_scale;
     if (synth == OSK_SYNTH_GRASS) {
@@ -1123,6 +1139,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         extra_textures(d, textures);
         OskShMaterial blk;
         build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h));
+        d->nm_tilt = h->vertex_format == OSK_VF_STATIC_NM && !osk_synth_kind(h) && nm_tilt_find(mt) != NULL;
         d->anim = 0;
         d->mat_ub = gfx_matblock_acquire(&blk, &d->mat_slot);
         if (d->mat_ub && anim_tracks && d->program >= 0) { /* T-FXANIM */
@@ -1916,6 +1933,8 @@ void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
         total_kb += g_gfx.pool[i].size >> 10;
         used_kb += g_gfx.pool[i].range.used_bytes >> 10;
     }
+    const u32 sh_kb = gfx_shadow_headroom_kb();
+    used_kb -= sh_kb < used_kb ? sh_kb : 0u;
     u32 mb_max_kb = (GFX_MB_MAX_PAGES * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;
     u32 mb_now_kb = (s_mb.page_count * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;
     GfxBudgets b; /* gfx/gfx_alloc.h: same formula as the osk-sim pool model (T-VMEM) */

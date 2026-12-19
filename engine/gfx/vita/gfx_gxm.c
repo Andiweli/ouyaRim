@@ -835,8 +835,12 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
              GFX_W, GFX_H, GFX_DISPLAY_BUFFERS, g_gfx.pool[GFX_POOL_CDRAM].size >> 10, g_gfx.pool[GFX_POOL_CDRAM2].size >> 10,
              g_gfx.pool[GFX_POOL_MAIN].size >> 10, g_gfx.fixed_kb[GFX_POOL_CDRAM], g_gfx.fixed_kb[GFX_POOL_MAIN],
              g_gfx.ring_seg_size >> 10, GFX_FRAMES_IN_FLIGHT, g_gfx.param_buffer_bytes >> 10, g_gfx.cfg.vblank_interval);
-    GFX_LOGI("T-VMEM: OS free CDRAM %u KB after sceGxmInitialize, %u KB after the pools", g_gfx.os_free_cdram_kb[0],
-             g_gfx.os_free_cdram_kb[1]);
+    SceKernelFreeMemorySizeInfo fm;
+    memset(&fm, 0, sizeof fm);
+    fm.size = sizeof fm;
+    sceKernelGetFreeMemorySize(&fm);
+    GFX_LOGI("T-VMEM: OS free CDRAM %u KB after sceGxmInitialize, %u KB after the pools; main %u KB, phycont %u KB",
+             g_gfx.os_free_cdram_kb[0], g_gfx.os_free_cdram_kb[1], (u32)fm.size_user >> 10, (u32)fm.size_phycont >> 10);
     return OSK_OK;
 }
 

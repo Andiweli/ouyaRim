@@ -1,0 +1,4 @@
+/* lit_pl1_v with the normal map's mean tilt (osk_nm_tilt) */
+#define OSK_NMTILT 1
+#define OSK_NO_SLOPE_BIAS 1 /* psp2cgc D0409 ICE avoidance (as lit_pl4_v) */
+#include "lit_pl1_v.cg"

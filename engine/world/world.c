@@ -4938,12 +4938,13 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
     if (rl > 1e-6f) { R[0] /= rl; R[1] /= rl; R[2] /= rl; }
     f32 U[3] = {L[1] * R[2] - L[2] * R[1], L[2] * R[0] - L[0] * R[2], L[0] * R[1] - L[1] * R[0]};
 
-    f32 fx = -v->view[8], fy = -v->view[9], fl = sqrtf(fx * fx + fy * fy);
-    if (fl > 1e-4f) { fx /= fl; fy /= fl; } else { fx = fy = 0.f; }
-    const f32 cen[3] = {v->cam_pos[0] + fx * (radius * 0.42f), v->cam_pos[1] + fy * (radius * 0.42f), v->cam_pos[2]};
-    const f32 rad = radius + 220.0f; /* margin for snapped origin & sun hysteresis */
+    f32 cen[3];
+    osk_shadow_center(v, cen);
+    /* The renderer's box (gfx_shadow.c) stays put while the camera moves up to its recentre distance, and its cached layer
+     * is rebuilt when the set of casters inside it changes: the margin keeps that set independent of the camera. */
+    const f32 rad = radius + 800.0f;
     const f32 z_min_pad = -5500.0f;  /* tall trees/hills/towers upwind toward the sun still cast into the box */
-    const f32 z_max_pad = 1600.0f;
+    const f32 z_max_pad = 2600.0f;
     const f32 aR[3] = {fabsf(R[0]), fabsf(R[1]), fabsf(R[2])};
     const f32 aU[3] = {fabsf(U[0]), fabsf(U[1]), fabsf(U[2])};
     const u32 start = out->shadow_caster_count;
@@ -4991,7 +4992,7 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
             for (u32 k = 0; k < n; k++) {
                 const u32 i = o + k;
                 const f32 r = s->sr[i];
-                if (r < 32.0f) continue; /* skip tiny clutter (cups, plates, pebbles) */
+                if (r < 48.0f) continue; /* skip tiny clutter (cups, plates, pebbles): the renderer's floor is 50 */
                 if (sg == 1 && !s->batch_fallback[s->ref_batch[i]]) continue;
                 const f32 dx = s->sx[i] - cen[0], dy = s->sy[i] - cen[1], dz = s->sz[i] - cen[2];
                 if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + r) continue;
@@ -5035,6 +5036,8 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
             }
         }
     }
+
+    out->shadow_static_count = out->shadow_caster_count;
 
     /* Moved props (prisoner carts in MQ101, quest-moved props) — NEVER frustum-culled! */
     for (u32 i = 0; i < WM.n; i++) {

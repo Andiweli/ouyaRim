@@ -24,6 +24,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_SUNV
           half4 aSun,
 #endif
+#ifdef OSK_NMTILT
+          float4 aTangent,
+#endif
 #ifdef OSK_MODEL_INST
           float4 iD0, float4 iD1, float4 iD2,
 #elif !defined(OSK_SKIN)
@@ -59,7 +62,11 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     uModel[0] = iD0; uModel[1] = iD1; uModel[2] = iD2;
 #endif
     float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+#ifdef OSK_NMTILT
+    float3 on = osk_nm_tilt(aNormal, aTangent);
+#else
     float3 on = aNormal;
+#endif
 #ifdef OSK_TREE
     p.xyz = osk_tree_sway(p.xyz, aNormal, aColor.a);
 #endif

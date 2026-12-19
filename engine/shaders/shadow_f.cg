@@ -1,8 +1,7 @@
-/* shadow_f.cg - Negative EVSM shadow map moment writer (F16F16_GR: u = exp2(2 - 4*z) and u^2).
- * Negative warp keeps far/sky depths small (0.25) instead of huge (16.0), so blurring across silhouettes
- * produces a true linear 1-f anti-aliased penumbra with zero binary staircase edges! */
+/* shadow_f.cg - shadow map moments of an opaque caster (F16F16_GR): x = light depth - 0.5 and x^2. The box is centred on
+ * the camera, so half floats are finest where it matters. shadow_blur_f turns them into what the receivers read. */
 half2 main(float vDepth : TEXCOORD0) : COLOR
 {
-    float u = exp2(2.0 - vDepth * 4.0);
-    return half2((half)u, (half)(u * u));
+    float x = vDepth - 0.5;
+    return half2((half)x, (half)(x * x));
 }

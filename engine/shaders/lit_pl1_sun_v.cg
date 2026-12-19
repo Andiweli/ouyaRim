@@ -1,3 +1,4 @@
 /* lit_pl1_v with each vertex's own share of the sun (aSun, shader_abi.h). Pair with the fragment programs of lit_pl1_v. */
 #define OSK_SUNV 1
+#define OSK_NO_SLOPE_BIAS 1 /* psp2cgc D0409 ICE avoidance (as lit_pl4_v) */
 #include "lit_pl1_v.cg"

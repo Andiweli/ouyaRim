@@ -116,10 +116,10 @@
 #define OSK_F_CAM_UP 36       /* T-PARTICLES: xyz camera up (world, unit; view row 1), w 0 */
 #define OSK_F_WATER 37        /* rgb the weather's water multiplier (OskFrameView.water_mult), w 1 = the sky is reflected (0 indoors) */
 /* Real-time directional shadow map + dynamic Skyrim-style macro sun-visibility map (slots 55..61, free in all builds). */
-#define OSK_F_SHADOW_M 55      /* 55..57: 3x4 rows of ShadowTexVP_CRW * Inv(ViewProj_CRW): cpos -> (u, v, light_depth) */
+#define OSK_F_SHADOW_M 55      /* 55..57: 3x4 rows of ShadowTexVP_CRW * Inv(ViewProj_CRW): cpos -> (u, v, light depth - 0.5) */
 #define OSK_F_SHADOW_PARAMS 58 /* x pcf texel offset, y depth bias, z near shadow strength (0..1), w caster normal bias */
 #define OSK_F_SUNMAP_M 59      /* 59..60: 2x4 rows of SunMapUV_CRW * Inv(ViewProj_CRW): cpos -> macro (u, v) */
-#define OSK_F_SUNMAP_PARAMS 61 /* x macro sun-visibility strength (0..1), y..w reserved */
+#define OSK_F_SUNMAP_PARAMS 61 /* x macro sun-visibility strength (0..1), y / z near shadows' distance fade: sat(y - view depth * z), w reserved */
 #define OSK_F_GRASS_WIND 62    /* grass_v sway (Skyrim's grass wind): xy unit direction the wind blows towards, z amplitude
                                 * (world units), w phase (cycles); offset = sin(((x + y) / 128 + w) 2 pi) z vc.a^2 along xy */
 #define OSK_F_LAST 62          /* the last row any program reads */

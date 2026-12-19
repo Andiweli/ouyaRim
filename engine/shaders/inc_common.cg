@@ -147,6 +147,14 @@ float3 osk_ambient(float3 n)
                   dot(uFrame[OSK_F_AMBIENT + 2], n1));
 }
 
+/* lit_nt_*: the far (per-vertex) twin of a normal-mapped static whose map leans on average (shingles, carvings):
+ * the normal bent by the map's mean, material EXTRA1.xy (gfx/nm_tilt_table.h), not unit. Same frame as inc_litnm_vert. */
+float3 osk_nm_tilt(float3 n, float4 tangent)
+{
+    float3 b = cross(n, tangent.xyz) * tangent.w;
+    return n + tangent.xyz * uMat[OSK_M_EXTRA1].x + b * uMat[OSK_M_EXTRA1].y;
+}
+
 /* Per-vertex diffuse light, BSLightingShader order: ambient + emit + sun * saturate(N.L). */
 float3 osk_vertex_light(float3 n)
 {
@@ -316,7 +324,7 @@ half3 osk_grade_full(half3 c)
 
 /* ---------------- real-time shadows + dynamic macro sun visibility ---------------- */
 
-/* Clip-space -> orthographic shadow-map (u, v, light_depth) via precomposed ShadowTexVP * InvViewProj. */
+/* Clip-space -> orthographic shadow-map (u, v, light depth - 0.5) via precomposed ShadowTexVP * InvViewProj. */
 float3 osk_shadow_coord(float4 cpos)
 {
     return float3(dot(uFrame[OSK_F_SHADOW_M + 0], cpos),
@@ -348,31 +356,32 @@ float osk_sunmap_vert_vis(float4 cpos, sampler2D uSunMap)
     return osk_sunmap_vert_finish(uv, sm_raw);
 }
 
-/* Single-tap hardware-bilinear Negative Exponential Variance Shadow Map (EVSM) evaluation.
- * Algebraically: sat(1.14*v/(v+d^2) - 0.14) == sat(1 - 1.14*d^2/(v+d^2)); for litnm, 1 - k_sh*(1 - raw) folds
- * directly into 1 - k_sh * min(1.14*d^2/(v+d^2), 1) (-3 fragment ALU ops per pixel, bit-identical!). */
-half osk_shadow_evsm_m(half2 m, half u_recv)
+/* Share of the sun at a receiver: m = the map's line there (shadow_blur_f.cg), z = the receiver's light depth - 0.5 less its
+ * bias. */
+half osk_shadow_vis(half2 m, half z)
 {
-    half diff = max(m.x - u_recv, (half)0.0);
-    half d2 = diff * diff;
-    half var = max(m.y - m.x * m.x, (half)0.0005);
-    return saturate((half)1.0 - (d2 * (half)1.14) / (var + d2));
+    return saturate(m.x - m.y * z);
+}
+/* The same for programs that cannot fade the sun's shadowable part per vertex: floor_v = 1 - shadow strength there. */
+half osk_shadow_vis_floor(half2 m, half z, half floor_v)
+{
+    return max(osk_shadow_vis(m, z), floor_v);
 }
 
-half osk_shadow_evsm_litnm_m(half2 m, half u_recv, half k_sh)
+/* How much of the shadow map applies here: 1 over nearly the whole box, a short ramp at its edge and (w = view depth)
+ * Skyrim's fade at the shadow distance: gfx_shadow.c keeps the box ahead of the camera, so the visible end of the
+ * shadows is that fade, at a constant distance, not the edge of a box that moves in steps. */
+float osk_shadow_box(float3 sh)
 {
-    half diff = max(m.x - u_recv, (half)0.0);
-    half d2 = diff * diff;
-    half var = max(m.y - m.x * m.x, (half)0.0005);
-    return (half)1.0 - k_sh * min((d2 * (half)1.14) / (var + d2), (half)1.0);
+    float2 e2 = abs(sh.xy - 0.5);
+    return saturate((0.47 - max(e2.x, e2.y)) * 12.0) * saturate((0.52 - abs(sh.z + 0.03)) * 20.0);
+}
+float osk_shadow_box_far(float3 sh, float w)
+{
+    return osk_shadow_box(sh) * saturate(uFrame[OSK_F_SUNMAP_PARAMS].y - w * uFrame[OSK_F_SUNMAP_PARAMS].z);
 }
 
-half osk_shadow_evsm_raw(float3 sh, sampler2D uShadowMap)
-{
-    return osk_shadow_evsm_m((half2)tex2D(uShadowMap, sh.xy).rg, (half)sh.z);
-}
-
-/* Compute shadow (u, v, exp2(clamp(2 - 4*(z - bias), -2, 2))) and smooth shadow-box edge fade in the vertex shader.
+/* Compute shadow (u, v, light depth - 0.5 - bias) and smooth shadow-box edge fade in the vertex shader.
  * Slope-scaled receiver bias (uFrame[OSK_F_SHADOW_PARAMS].y + .w * (1 - sat(ndl))):
  *   - Flat ground facing sun (ndl ~ 0.85): minimal ~4 u bias -> razor-tight boot/cart/building contact!
  *   - Grazing curved stone towers & stairs (ndl ~ 0.1..0.4): ~22 u bias -> ZERO blobby EVSM self-shadow acne! */
@@ -380,30 +389,14 @@ void osk_shadow_vs_evsm_ndl(float4 cpos, float ndl, out float3 sh_out, out float
 {
     float3 sh = osk_shadow_coord(cpos);
     float bias = uFrame[OSK_F_SHADOW_PARAMS].y + uFrame[OSK_F_SHADOW_PARAMS].w * (1.0 - saturate(ndl));
-    sh_out = float3(sh.x, sh.y, exp2(clamp(2.0 - 4.0 * (sh.z - bias), -2.0, 2.0)));
-    float2 e2 = abs(sh.xy - 0.5);
-    /* Wide 31% smooth shadow-box edge feather (~650 u) -> shadows melt gently into view with zero edge pop-in! */
-    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
-    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
+    sh_out = float3(sh.x, sh.y, sh.z - bias);
+    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * osk_shadow_box_far(sh, cpos.w);
 }
 void osk_shadow_vs_evsm(float4 cpos, out float3 sh_out, out float k_sh)
 {
     float3 sh = osk_shadow_coord(cpos);
-    sh_out = float3(sh.x, sh.y, exp2(clamp(2.0 - 4.0 * (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y), -2.0, 2.0)));
-    float2 e2 = abs(sh.xy - 0.5);
-    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
-    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
-}
-void osk_shadow_vs_evsm_rawz(float4 cpos, out float3 sh_out, out float k_sh)
-{
-    float3 sh = osk_shadow_coord(cpos);
-    sh_out = float3(sh.x, sh.y, 2.0 - 4.0 * (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y));
-    float2 e2 = abs(sh.xy - 0.5);
-    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
-    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
+    sh_out = float3(sh.x, sh.y, sh.z - uFrame[OSK_F_SHADOW_PARAMS].y);
+    k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * osk_shadow_box_far(sh, cpos.w);
 }
 
 /* Split per-vertex EVSM shadow fetch + finish so vertex shaders can issue tex2Dlod(uShadowMap) right after osk_clip()
@@ -417,15 +410,9 @@ float3 osk_shadow_vert_fetch(float4 cpos, sampler2D uShadowMap, out float2 m_out
 
 float osk_shadow_vert_finish(float3 sh, float2 m, float extra_bias)
 {
-    float2 e2 = abs(sh.xy - 0.5);
-    float edge = saturate((0.46 - max(e2.x, e2.y)) * 3.2);
-    float zf = saturate((0.52 - abs(sh.z - 0.47)) * 20.0);
-    float k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * edge * zf;
-    float u_recv = exp2(2.0 - saturate(sh.z - uFrame[OSK_F_SHADOW_PARAMS].y - extra_bias) * 4.0);
-    float diff = max(m.x - u_recv, 0.0);
-    float d2 = diff * diff;
-    float var = max(m.y - m.x * m.x, 0.0005);
-    return 1.0 - k_sh * min((d2 * 1.14) / (var + d2), 1.0);
+    float k_sh = uFrame[OSK_F_SHADOW_PARAMS].z * osk_shadow_box(sh);
+    float f = saturate(m.x - m.y * (sh.z - uFrame[OSK_F_SHADOW_PARAMS].y - extra_bias));
+    return 1.0 - k_sh * (1.0 - f);
 }
 
 /* Per-vertex near shadow lookup (used by grass_v and foliage_v -> full smooth ground grass & shrub shadows at 0 fragment cost). */
@@ -440,13 +427,6 @@ float osk_shadow_vert_vis(float4 cpos, sampler2D uShadowMap)
     /* +0.0085 (~20 u) clears grass roots sunk into terrain/cobblestones (zero black self-shadowing!)
      * while keeping 100% crisp real-time building, wall, awning & NPC shadows on all grass and shrubs! */
     return osk_shadow_vert_vis_bias(cpos, uShadowMap, 0.0085);
-}
-
-/* Single-tap EVSM for normal-mapped shaders with smooth shadow-box edge fade k_sh. */
-half osk_shadow_evsm_litnm(float3 sh, half k_sh, sampler2D uShadowMap)
-{
-    half raw = osk_shadow_evsm_raw(sh, uShadowMap);
-    return (half)1.0 - k_sh * ((half)1.0 - raw);
 }
 
 #endif

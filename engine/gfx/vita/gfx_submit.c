@@ -371,6 +371,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (dt == -2) return -2;
         if (dt >= 0) p = dt;
     }
+    if (d->nm_tilt) { /* per-vertex lit (far, or alpha-tested); last: the twins above go by the lit_* names */
+        int nt = gfx_program_nmtilt_q(p, lazy);
+        if (nt == -2) return -2;
+        if (nt >= 0) p = nt;
+    }
     return p;
 }
 static inline int item_prog(u32 i, const GfxSubDraw *d) { return item_prog_q(i, d, 1); }

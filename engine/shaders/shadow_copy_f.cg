@@ -1,0 +1,7 @@
+/* shadow_copy_f.cg - see shadow_copy_v.cg. The depth goes with the moments: they hold it. */
+half2 main(float2 vUV : TEXCOORD0, uniform sampler2D uSrc : TEXUNIT0, out float oDepth : DEPTH) : COLOR
+{
+    half2 m = (half2)tex2D(uSrc, vUV).rg;
+    oDepth = (float)m.x + 0.5;
+    return m;
+}

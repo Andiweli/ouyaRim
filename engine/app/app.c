@@ -2390,7 +2390,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         }
     }
     osk_actors_build_draws(&F->view, &F->draws);
-    if (F->draws.shadow_casters) osk_actors_build_shadow_casters(&F->view, 1350.0f, &F->draws);
+    if (F->draws.shadow_casters) osk_actors_build_shadow_casters(&F->view, F->view.shadow_radius, &F->draws);
     OSK_ZONE_END();
 }
 
@@ -9966,6 +9966,51 @@ static void bot_frame(f32 dt) {
 /* ------------------------------------------------------------------ frame */
 static int s_pending_load_ev;
 
+/* Where the sun's shadow map goes and how far it reaches (draw.h). Farther for a camera that looks out over lower ground:
+ * what lies below three points ahead of it, one looked at a frame. Where nothing is known (no collision there yet, a hole)
+ * the answer stays what it was, and a new one has to hold for a while: the tops of trees and houses pass below a flight. */
+static void shadow_view(OskFrameView *v) {
+    static struct { int high; u32 turn, held; f32 up[3], last[3], vel[3], far; } H = {.far = OSK_SHADOW_RADIUS - OSK_SHADOW_MARGIN};
+    f32 d[3];
+    for (int a = 0; a < 3; a++) d[a] = v->cam_pos[a] - H.last[a];
+    memcpy(H.last, v->cam_pos, sizeof H.last);
+    const int cut = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 1000.0f * 1000.0f;
+    for (int a = 0; a < 3; a++) H.vel[a] = cut ? 0.0f : H.vel[a] + (d[a] - H.vel[a]) * 0.1f;
+
+    const f32 fx = -v->view[8], fy = -v->view[9], l = sqrtf(fx * fx + fy * fy);
+    if (A.col && !v->interior && l > 1e-4f) {
+        H.turn = (H.turn + 1u) % 3u;
+        for (u32 i = 0; i < 3; i++) {
+            if (cut) H.up[i] = -1.0f; /* unknown */
+            if (!cut && i != H.turn) continue;
+            const f32 k = 700.0f * (f32)(i + 1u) / l;
+            const f32 at[3] = {v->cam_pos[0] + fx * k, v->cam_pos[1] + fy * k, v->cam_pos[2]}, down[3] = {0.f, 0.f, -1.f};
+            OskRayHit rh;
+            H.up[i] = osk_collision_raycast(A.col, at, down, 6000.0f, &rh) ? v->cam_pos[2] - rh.point[2] : -1.0f;
+        }
+        /* the middle one of three known heights: one roof or tree top does not count */
+        const f32 *u = H.up;
+        if (u[0] >= 0.0f && u[1] >= 0.0f && u[2] >= 0.0f) {
+            const f32 mid = fmaxf(fminf(u[0], u[1]), fminf(fmaxf(u[0], u[1]), u[2]));
+            const int high = H.high ? mid > 300.0f : mid > 500.0f;
+            H.held = high != H.high ? H.held + 1u : 0u;
+            if (cut || H.held > (high ? 30u : 180u)) H.high = high, H.held = 0;
+        }
+    }
+    const f32 goal = (H.high ? OSK_SHADOW_RADIUS_HIGH : OSK_SHADOW_RADIUS) - OSK_SHADOW_MARGIN;
+    H.far = cut ? goal : H.far < goal ? fminf(H.far + 25.0f, goal) : fmaxf(H.far - 25.0f, goal);
+    /* the wide map stays until the shadows have drawn back into the narrow one */
+    v->shadow_radius = H.far > OSK_SHADOW_RADIUS - OSK_SHADOW_MARGIN + 1.0f ? OSK_SHADOW_RADIUS_HIGH : OSK_SHADOW_RADIUS;
+    v->shadow_far = H.far;
+    /* a map takes some 25 frames to make and serves about as long: it is laid where the camera will be then */
+    const f32 k = l > 1e-4f ? v->shadow_radius * 0.20f / l : 0.0f;
+    const f32 sp = sqrtf(H.vel[0] * H.vel[0] + H.vel[1] * H.vel[1] + H.vel[2] * H.vel[2]);
+    const f32 lead = sp > 1.0f ? fminf(35.0f, v->shadow_radius * 0.5f / sp) : 0.0f;
+    v->shadow_center[0] = v->cam_pos[0] + fx * k + H.vel[0] * lead;
+    v->shadow_center[1] = v->cam_pos[1] + fy * k + H.vel[1] * lead;
+    v->shadow_center[2] = v->cam_pos[2] + H.vel[2] * lead;
+}
+
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
@@ -10237,13 +10282,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.shadow_casters = NULL;
     F->draws.shadow_caster_count = 0;
     F->draws.shadow_caster_capacity = 0;
+    F->draws.shadow_static_count = 0;
     F->draws.shadow_dynamic_near = (u8)(QG.riding != 0);
+    shadow_view(&F->view);
     if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f
 #ifdef __vita__
         && osk_gfx_shadow_wants_casters()
 #endif
     ) {
-        const u32 sh_cap = 1536u;
+        const u32 sh_cap = 3072u;
         F->draws.shadow_casters = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * sh_cap, 16);
         F->draws.shadow_caster_capacity = F->draws.shadow_casters ? sh_cap : 0;
     }
@@ -10252,7 +10299,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     phys_frame(dt);      /* loose things: shoved, thrown, fallen */
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior); /* update BEFORE build_draws so draws read current sunmap */
     osk_world_build_draws(&F->view, &F->draws);
-    if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, 1650.0f, &F->draws);
+    if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, F->view.shadow_radius, &F->draws);
     fill_point_lights(&F->view, dt); /* after build_draws so interior rooms_update() runs once per frame */
 #ifndef __vita__
     apply_fade(&F->view, fmaxf(DR.fade, QG.fade)); /* tools: no overlay pass. The Vita draws F->fade as a black overlay */

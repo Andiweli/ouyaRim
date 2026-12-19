@@ -1,7 +1,6 @@
-/* shadow_blur_v.cg - 1-pass 5-tap isotropic Gaussian bilinear blur (center + 4 rotated diagonal taps, zero center hole). */
-#include "inc_common.cg"
-
-void main(float4 aPos,
+/* shadow_blur_v.cg - 1-pass 5-tap isotropic Gaussian bilinear blur (center + 4 rotated diagonal taps, zero center hole).
+ * uModel[0]: uv scale and offset of the piece of the source it reads; uModel[1].xy: the taps' distance in uv. */
+void main(float4 aPos, uniform float4 uModel[3],
           out float4 oPos : POSITION,
           out float2 vUV0 : TEXCOORD0,
           out float2 vUV1 : TEXCOORD1,
@@ -10,11 +9,9 @@ void main(float4 aPos,
           out float2 vUV4 : TEXCOORD4)
 {
     oPos = float4(aPos.x, aPos.y, 0.0, 1.0);
-    float s = uFrame[OSK_F_SHADOW_PARAMS].z; /* 0.5 * (res - 4) / res -> pixel-exact with 2-texel inset viewport */
-    float2 uv = float2(aPos.x * s + 0.5, -aPos.y * s + 0.5);
-    float r = uFrame[OSK_F_SHADOW_PARAMS].x; /* ~1.00 / res */
-    float2 d0 = float2( 0.9239,  0.3827) * r;
-    float2 d1 = float2(-0.3827,  0.9239) * r;
+    float2 uv = float2(aPos.x * 0.5 + 0.5, -aPos.y * 0.5 + 0.5) * uModel[0].xy + uModel[0].zw;
+    float2 d0 = float2( 0.9239,  0.3827) * uModel[1].xy;
+    float2 d1 = float2(-0.3827,  0.9239) * uModel[1].xy;
     vUV0 = uv;
     vUV1 = uv + d0;
     vUV2 = uv + d1;

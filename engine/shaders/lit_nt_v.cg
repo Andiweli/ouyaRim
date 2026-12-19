@@ -1,0 +1,3 @@
+/* lit_v with the normal map's mean tilt (osk_nm_tilt) */
+#define OSK_NMTILT 1
+#include "lit_v.cg"

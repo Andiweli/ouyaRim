@@ -104,6 +104,13 @@ typedef struct OskShadowDraw {
     f32 tint[3];
 } OskShadowDraw;
 
+/* Half extent of the sun's shadow map in units (gfx_shadow.c); the shadows fade out OSK_SHADOW_MARGIN short of it.
+ * Skyrim's fShadowDistance is 2000 (low) to 2500 (medium / high). One that looks down from a height (a tower, a cliff, a
+ * flying dragon, a scene's camera) sees the ground farther away, so the map reaches farther there. */
+#define OSK_SHADOW_RADIUS 2200.0f
+#define OSK_SHADOW_RADIUS_HIGH 3800.0f
+#define OSK_SHADOW_MARGIN 100.0f
+
 typedef struct OskDrawList {
     OskDrawItem *items;
     u32 count;
@@ -113,6 +120,8 @@ typedef struct OskDrawList {
     OskDrawItem *shadow_casters;
     u32 shadow_caster_count;
     u32 shadow_caster_capacity;
+    u32 shadow_static_count;     /* the first this many stand still (placed refs, cell batches): drawn into the cached layer
+                                  * of the shadow map; the rest (moved props, doors, people) anew with every update */
     u8 shadow_dynamic_near;      /* 1 = moving cart/vehicle near camera -> 0-lag same-frame shadow update */
 } OskDrawList;
 
@@ -172,7 +181,19 @@ typedef struct OskFrameView {
     u32 local_map;            /* 1 = the local map: straight down on the loaded cells, nothing hidden, no distant land */
     u32 world_map;            /* 1 = the map screen's picture (world_map.c), 2 = with its own land textures */
     f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */
+    /* The sun's shadow map for this view: the middle and half extent it should have, and where the shadows end. Radius 0 =
+     * not set: OSK_SHADOW_RADIUS, a fifth of it ahead of the camera (osk_shadow_center). */
+    f32 shadow_center[3], shadow_radius, shadow_far;
 } OskFrameView;
+
+static inline f32 osk_shadow_radius(const OskFrameView *v) { return v->shadow_radius > 1.0f ? v->shadow_radius : OSK_SHADOW_RADIUS; }
+/* A little ahead of the camera, which sees nothing behind it. */
+static inline void osk_shadow_center(const OskFrameView *v, f32 c[3]) {
+    const f32 x = -v->view[8], y = -v->view[9], l2 = x * x + y * y;
+    const f32 k = l2 > 1e-8f ? osk_shadow_radius(v) * 0.20f / __builtin_sqrtf(l2) : 0.0f;
+    const f32 at[3] = {v->cam_pos[0] + x * k, v->cam_pos[1] + y * k, v->cam_pos[2]};
+    for (int a = 0; a < 3; a++) c[a] = v->shadow_radius > 1.0f ? v->shadow_center[a] : at[a];
+}
 
 /* T-SKY: one Skyrim cloud layer to draw this frame (osk/sky.h). Producer: app (engine/env cloud state, textures
  * resolved by the asset layer), consumer: gfx sky pass (osk_gfx_set_sky_clouds). Listed in draw order. */

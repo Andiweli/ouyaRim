@@ -1,4 +1,8 @@
-/* shadow_blur_f.cg - 1-pass 5-tap isotropic Gaussian bilinear EVSM blur (center 0.24 + 4 rotated taps * 0.19). */
+/* shadow_blur_f.cg - 5-tap Gaussian of the moments (center 0.24 + 4 rotated taps * 0.19) and, from the blurred mean m and
+ * deviation s, the line every receiver reads (osk_shadow_vis):
+ *   visibility(depth) = sat(1 - (depth - m) / (2 s)) = sat(b - k * depth), k = 0.5 / s, b = 1 + k m.
+ * Between two depths blurred with weight w that is 1 - 0.5 sqrt(w / (1 - w)): half in the middle of an edge, like the
+ * variance test it stands for, but the division and the rest of it run here, once a texel, not in every pixel. */
 #include "inc_common.cg"
 
 half2 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1,
@@ -9,5 +13,6 @@ half2 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1,
     float2 m = tex2D(uSrc, vUV0).rg * 0.24 +
                (tex2D(uSrc, vUV1).rg + tex2D(uSrc, vUV2).rg +
                 tex2D(uSrc, vUV3).rg + tex2D(uSrc, vUV4).rg) * 0.19;
-    return (half2)m;
+    float k = 0.5 * rsqrt(max(m.y - m.x * m.x, 8.0e-6)); /* at least ~11 units of depth */
+    return half2((half)(1.0 + k * m.x), (half)k);
 }

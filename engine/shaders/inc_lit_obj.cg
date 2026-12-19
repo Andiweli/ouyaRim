@@ -38,6 +38,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #ifdef OSK_SUNV
           half4 aSun,
 #endif
+#ifdef OSK_NMTILT
+          float4 aTangent,
+#endif
           OSK_DRAW_PARAMS
 #ifdef OSK_VERT_SHADOW
           uniform sampler2D uShadowMap : TEXUNIT1,
@@ -90,6 +93,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     /* Converter writes unit s8 normals (mesh.cpp & batch_build.cpp, within 0.7%, same as inc_litnm_obj.cg). */
     float3 n = aNormal;
+#ifdef OSK_NMTILT
+    n = normalize(osk_nm_tilt(n, aTangent));
+#endif
     float ndl = dot(n, uDraw[OSK_D_SUN].xyz);
 #if defined(OSK_TREE) && !defined(OSK_NO_SOFT)
     /* sun factor = saturate(N.L) + saturate(smoothstep(wrapped N.L) - smoothstep(N.L)) (inc_lit_vert.cg); for

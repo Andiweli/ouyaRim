@@ -498,6 +498,16 @@ static const char *inst_vs(const char *vs) {
                                        {"litnm_spec_pl1_o_v", "litnm_spec_pl1_o_inst_v"},
                                        {"litnm_spec_pl2_v", "litnm_spec_pl2_inst_v"},
                                        {"litnm_spec_plv_v", "litnm_spec_plv_inst_v"},
+                                       {"lit_nt_v", "lit_nt_inst_v"},
+                                       {"lit_nt_nosh_v", "lit_nt_nosh_inst_v"},
+                                       {"lit_nt_pl1_v", "lit_nt_pl1_inst_v"},
+                                       {"lit_nt_pl4_v", "lit_nt_pl4_inst_v"},
+                                       {"lit_nt_pl1_nosh_v", "lit_nt_pl1_nosh_inst_v"},
+                                       {"lit_nt_pl4_nosh_v", "lit_nt_pl4_nosh_inst_v"},
+                                       {"lit_nt_pl1_o_v", "lit_nt_pl1_o_inst_v"},
+                                       {"lit_nt_pl1_o_nosh_v", "lit_nt_pl1_o_nosh_inst_v"},
+                                       {"lit_nt_pl2_o_nosh_v", "lit_nt_pl2_o_nosh_inst_v"},
+                                       {"lit_nt_pl4_o_nosh_v", "lit_nt_pl4_o_nosh_inst_v"},
                                        {"litnm_spec_plv1_o_v", "litnm_spec_plv1_o_inst_v"}};
     for (unsigned i = 0; i < OSK_ARRAY_COUNT(k); i++)
         if (!strcmp(vs, k[i][0])) return k[i][1];
@@ -576,6 +586,7 @@ static s16 s_pl_omni[3][GFX_MAX_PROGRAMS]; /* omni (w==0) point-light twins: 0=3
 static s16 s_skin_compact[4][GFX_MAX_PROGRAMS]; /* 0=b1, 1=b4w2, 2=b4, 3=b24 compact skinned palette twins */
 static s16 s_plv[GFX_MAX_PROGRAMS]; /* T-LIGHTSETS */
 static s16 s_snow[GFX_MAX_PROGRAMS]; /* T-SNOW */
+static s16 s_nmtilt[GFX_MAX_PROGRAMS]; /* lit_nt_*: per-vertex lit twins that keep a normal map's mean tilt */
 
 static int twin_get(const char *vs, const char *fs, int layout, int blend) {
     return osk_shader_blob(vs, NULL) && osk_shader_blob(fs, NULL) ? gfx_program_get(vs, fs, layout, blend) : -1;
@@ -620,6 +631,24 @@ int gfx_program_nm_far_q(int idx, int lazy) {
     if (!p || !p->used) return -1;
     if (!s_nm_far[idx] && !lazy) return -2;
     return gfx_program_nm_far(idx);
+}
+
+/* The lit_nt_* twin of a per-vertex lit static program: same fragment, its normal bent by the material's mean normal-map
+ * tilt (GfxSubDraw.nm_tilt). Only for layouts with tangents. */
+int gfx_program_nmtilt_q(int idx, int lazy) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_nmtilt[idx]) {
+        if (!lazy) return -2;
+        char vs[sizeof p->vname + 4];
+        int t = -1;
+        if (p->abi && p->layout == GFX_VL_STATIC_NM && !strncmp(p->vname, "lit_", 4) && strncmp(p->vname, "lit_nt_", 7)) {
+            snprintf(vs, sizeof vs, "lit_nt_%s", p->vname + 4);
+            if (strlen(vs) < sizeof p->vname) t = twin_get(vs, p->fname, p->layout, p->blend);
+        }
+        s_nmtilt[idx] = (s16)(t >= 0 ? t + 1 : -1);
+    }
+    return s_nmtilt[idx] > 0 ? s_nmtilt[idx] - 1 : -1;
 }
 
 int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy) {
@@ -1384,6 +1413,21 @@ static u32 prewarm_dither_all(void) {
     return made;
 }
 
+/* lit_nt_* twins of every per-vertex lit static program a tangent layout draws with (item_prog picks them last) */
+static u32 prewarm_nmtilt_all(void) {
+    u32 made = 0;
+    int hi = GFX_MAX_PROGRAMS;
+    while (hi > 0 && !s_prog[hi - 1].used) hi--;
+    for (int i = 0; i < hi; i++) {
+        if (!s_prog[i].used || s_prog[i].layout != GFX_VL_STATIC_NM || s_prog[i].blend == GFX_BLEND_DEPTH_ONLY) continue;
+        const int t = gfx_program_nmtilt_q(i, 1);
+        if (t < 0) continue;
+        made++;
+        gfx_program_inst(t);
+    }
+    return made;
+}
+
 static void programs_prewarm(void) {
     if (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) return;
     u64 t0 = gfx_time_us();
@@ -1531,6 +1575,7 @@ static void programs_prewarm(void) {
     /* Dither twins of every derived program (nosh / omni / compact skin / fast / snow...): item_prog picks the dither twin
      * last, so a fade on any of them would otherwise create it lazily on the first fade (a ~4 ms patcher stall). */
     made += prewarm_dither_all();
+    made += prewarm_nmtilt_all();
     /* init-time creations are not play-time creations: keep the P3 counters for the latter */
     g_gfx_programs_created = before;
     g_gfx_program_us = 0;
@@ -1604,6 +1649,7 @@ void gfx_programs_shutdown(void) {
     memset(s_pl_omni, 0, sizeof s_pl_omni);
     memset(s_skin_compact, 0, sizeof s_skin_compact);
     memset(s_snow, 0, sizeof s_snow);
+    memset(s_nmtilt, 0, sizeof s_nmtilt);
     memset(s_nosm, 0, sizeof s_nosm);
     memset(s_prog_hash, 0, sizeof s_prog_hash);
 }

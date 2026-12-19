@@ -136,9 +136,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS.xyz));
 #else
 #if !defined(OSK_SPEC) && !defined(OSK_EYE)
-    half sv = osk_shadow_evsm_litnm_m(sh_m, vFog.a, vSunTS.a);
+    half sv = osk_shadow_vis_floor(sh_m, vFog.a, vSunTS.a);
 #else
-    half sv = osk_shadow_evsm_litnm_m(sh_m, (half)vShPos.z, vSunTS.a);
+    half sv = osk_shadow_vis_floor(sh_m, (half)vShPos.z, vSunTS.a);
 #endif
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * (saturate(dot(n, vSunTS.xyz)) * sv);
 #endif

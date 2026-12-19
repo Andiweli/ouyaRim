@@ -191,6 +191,7 @@ int gfx_program_dither_q(int idx, int lazy);
 int gfx_program_cpuskin(int idx);
 int gfx_program_cpuskin_q(int idx, int lazy);
 int gfx_program_fast_frag(int idx);
+int gfx_program_nmtilt_q(int idx, int lazy);
 int gfx_program_fast_frag_q(int idx, int lazy);
 /* T-NEON2 (Plan #5): single-light _pl1 twins and soft-light-free foliage twins. */
 int gfx_program_pl1(int idx);
@@ -340,6 +341,7 @@ typedef struct GfxSubDraw {
     u8 clamp;                /* OSK_CLAMP_* of the material (its diffuse texture does not repeat) */
     u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
     u8 max_weights;          /* skinned: max non-zero bone weights per vertex in this submesh (1, 2, or 4) */
+    u8 nm_tilt;              /* 1 = the normal map leans on average (mat_ub EXTRA1.xy): the far twin keeps that lean */
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
@@ -622,6 +624,7 @@ struct OskShFrame;
 void gfx_shadow_fill_frame(struct OskShFrame *f, const OskFrameView *v);
 void gfx_shadow_bind_textures(void);
 int gfx_shadow_active(void);
+u32 gfx_shadow_headroom_kb(void);
 int gfx_shadow_sphere_in_box(f32 world_x, f32 world_y, f32 world_z, f32 r); /* world position (not camera-relative) */
 int gfx_sunmap_sphere_in_box(f32 world_x, f32 world_y, f32 r);
 void gfx_text_flush(void);
