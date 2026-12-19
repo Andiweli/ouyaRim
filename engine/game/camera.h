@@ -15,6 +15,15 @@ typedef enum OskCameraMode {
     OSK_CAMERA_FREE
 } OskCameraMode;
 
+/* Camera shake: an offset of the drawn view alone. yaw / pitch / pos never move, so aim, heading, the cutscene and
+ * ride cameras (which set the angles themselves) and saves are not touched by it. */
+#define OSK_CAMERA_SHAKES 4
+typedef struct OskCameraShake {
+    struct { f32 strength, t, len; } s[OSK_CAMERA_SHAKES]; /* t: seconds left */
+    f32 clock;             /* runs while something shakes */
+    f32 pitch, yaw, roll;  /* this frame's offset, radians */
+} OskCameraShake;
+
 typedef struct OskCamera {
     const OskGameSettings *settings;
     OskCameraMode mode;
@@ -34,12 +43,17 @@ typedef struct OskCamera {
     /* Close-proximity 3rd-person player actor fade (Skyrim fActorFadeOutLimit / fCameraCasterFadeSittingRadius) */
     f32 actor_fade;        /* 0..1 visibility (1.0 = opaque, 0.0 = hidden when pulled close to head) */
     u8 sitting;            /* 1 when player is sitting/mounted (uses 45 u fade radius instead of 30 u) */
-    u8 cam_pad[3];
+    /* View button in third person: a tap changes to first person when let go, held with the right stick it zooms */
+    u8 view_held;          /* 0 no, 1 armed (letting go changes the view), 2 used up (it already did something) */
+    u8 cam_pad[2];
+    f32 view_hold_t;       /* seconds held */
+    OskCameraShake shake;
 } OskCamera;
 
 void osk_camera_init(OskCamera *c, const OskGameSettings *s, f32 yaw);
 /* Right-stick look + zoom + view toggle. Call before osk_player_update and copy c->yaw into
- * player->view_yaw (not while in free mode). */
+ * player->view_yaw (not while in free mode). In third person the view button held with the right stick up / down moves
+ * the camera nearer / farther; a tap goes back to first person. */
 void osk_camera_look(OskCamera *c, const OskInput *input, f32 dt);
 /* Advances idle timer and enters/exits Skyrim LE vanity orbit camera mode. */
 void osk_camera_vanity_tick(OskCamera *c, const OskInput *input, f32 dt);
@@ -49,6 +63,20 @@ void osk_camera_vanity_reset(OskCamera *c, int restore_mode);
 void osk_camera_update(OskCamera *c, const OskPlayer *player, const OskCollisionWorld *w, f32 dt);
 /* Free-fly debug camera movement (mode == OSK_CAMERA_FREE). */
 void osk_camera_free_move(OskCamera *c, const OskInput *input, f32 dt);
+
+/* The view button is taken away while it may be down (controls locked by a script): letting go does nothing then. */
+static inline void osk_camera_view_cancel(OskCamera *c) { c->view_held = c->view_held ? 2 : 0; }
+
+/* Shakes the view: strength 0..1 (1 = about 1.3 degrees), fading out over `seconds`. Several at once do not add up: the
+ * strongest at the moment is what shows. */
+void osk_camera_shake_add(OskCamera *c, f32 strength, f32 seconds);
+/* ... by something at `at`: full strength there, less with the distance from the camera, none from `radius` on. */
+void osk_camera_shake_at(OskCamera *c, const f32 at[3], f32 radius, f32 strength, f32 seconds);
+/* A blow against the player: damage as a fraction of full health. 0 for one too light to be felt, up to 0.8. */
+f32 osk_camera_hit_strength(f32 damage_frac, int heavy, int stagger, int blocked);
+/* Once a frame. extra (may be NULL): pitch, yaw, roll of a sway made elsewhere (concussion). dt 0 holds it still. */
+void osk_camera_shake_update(OskCamera *c, f32 dt, const f32 extra[3]);
+void osk_camera_shake_stop(OskCamera *c);
 
 void osk_camera_basis(const OskCamera *c, f32 forward[3], f32 right[3], f32 up[3]);
 /* Fills view, proj, view_proj, cam_pos, fov_y, z_near, z_far. Lighting/fog fields are untouched. */

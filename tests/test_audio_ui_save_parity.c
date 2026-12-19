@@ -647,6 +647,70 @@ static void test_developer_console(void) {
     CHECK(!osk_console_is_open());
 }
 
+static struct { int n; u32 rgba; char text[64]; } g_drawn;
+static void draw_note(void *user, int x, int y, u32 rgba, const char *t) {
+    (void)user, (void)x, (void)y;
+    g_drawn.n++;
+    g_drawn.rgba = rgba;
+    snprintf(g_drawn.text, sizeof g_drawn.text, "%s", t);
+}
+static u32 status_alpha(void) { /* 0: no line */
+    const OskUiDraw d = {draw_note, NULL};
+    memset(&g_drawn, 0, sizeof g_drawn);
+    osk_ui_draw_status(&d);
+    return g_drawn.n ? g_drawn.rgba >> 24 : 0;
+}
+static void test_status_line(void) {
+    osk_ui_init();
+    osk_ui_open(OSK_UI_NONE);
+    OskInput in;
+    OskUiContext ctx;
+    memset(&in, 0, sizeof in);
+    memset(&ctx, 0, sizeof ctx);
+    const f32 dt = 1.f / 60.f;
+    CHECK(!status_alpha());
+    osk_ui_message("GAME SAVED", 2.5f);
+    /* in the game no menu is open, and nothing but the tick runs */
+    for (int i = 0; i < 60; i++) osk_ui_tick_status(dt);
+    CHECK(status_alpha() == 255 && !strcmp(g_drawn.text, "GAME SAVED"));
+    for (int i = 0; i < 78; i++) osk_ui_tick_status(dt); /* 2.3 s */
+    const u32 fading = status_alpha();
+    CHECK(fading > 0 && fading < 255);
+    for (int i = 0; i < 14; i++) osk_ui_tick_status(dt); /* 2.53 s */
+    CHECK(!status_alpha());
+    /* in a menu it lasts as long: the menu's update does not count as well */
+    osk_ui_message("GAME SAVED", 2.5f);
+    osk_ui_open(OSK_UI_PAUSE);
+    for (int i = 0; i < 120; i++) osk_ui_tick_status(dt), osk_ui_update(&in, &ctx, dt);
+    CHECK(status_alpha() == 255);
+    for (int i = 0; i < 32; i++) osk_ui_tick_status(dt), osk_ui_update(&in, &ctx, dt);
+    CHECK(!status_alpha());
+    osk_ui_open(OSK_UI_NONE);
+}
+static void test_over_world(void) {
+    osk_ui_init();
+    osk_ui_open(OSK_UI_TITLE);
+    CHECK(!osk_ui_over_world());
+    static const OskUiScreen both[] = {OSK_UI_LOAD, OSK_UI_SETTINGS};
+    for (u32 i = 0; i < 2; i++) { osk_ui_open(both[i]); CHECK(!osk_ui_over_world()); } /* under the title */
+    /* New Game: the title was the last menu. What opens straight from the game shows the game */
+    osk_ui_open(OSK_UI_NONE);
+    CHECK(!osk_ui_over_world());
+    static const OskUiScreen game[] = {OSK_UI_FAVORITES, OSK_UI_INVENTORY, OSK_UI_MAGIC, OSK_UI_WAIT, OSK_UI_BARTER, OSK_UI_LOCK, OSK_UI_BOOK,
+                                       OSK_UI_CRAFT, OSK_UI_TRAIN, OSK_UI_GIFT, OSK_UI_CONTAINER, OSK_UI_TWEEN};
+    for (u32 i = 0; i < sizeof game / sizeof *game; i++) {
+        osk_ui_open(OSK_UI_TITLE);
+        osk_ui_open(OSK_UI_NONE);
+        osk_ui_open(game[i]);
+        CHECK(osk_ui_over_world());
+    }
+    osk_ui_open(OSK_UI_PAUSE); /* and these from the pause menu */
+    for (u32 i = 0; i < 2; i++) { osk_ui_open(both[i]); CHECK(osk_ui_over_world()); }
+    osk_ui_open_credits(); /* on black */
+    CHECK(!osk_ui_over_world());
+    osk_ui_open(OSK_UI_NONE);
+}
+
 static s32 g_qty_result = -999;
 static void on_qty_done(void *user, s32 amt) { (void)user; g_qty_result = amt; }
 
@@ -1158,6 +1222,8 @@ int main(void) {
     test_developer_console();
     printf("-> test_menus_controls_speech\n");
     test_menus_controls_speech();
+    test_status_line();
+    test_over_world();
     printf("-> test_racemenu_chargen_ime\n");
     test_racemenu_chargen_ime();
     printf("-> test_swf_vector_and_morph\n");

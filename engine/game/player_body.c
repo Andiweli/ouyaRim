@@ -28,6 +28,7 @@ enum {
     CL_ATT_R, CL_ATT_L, CL_POWER, CL_BLOCK, CL_BLOCK_HIT, CL_STAGGER, CL_EQUIP, CL_UNEQUIP, CL_DEATH,
     CL_DRAW, CL_HOLD, CL_LOOSE,
     CL_SNEAK_IDLE, CL_SNEAK_IDLE_ARMED, CL_SNEAK_IDLE_FISTS, CL_SNEAK_WALK, CL_SNEAK_RUN, /* issue #4: crouched (sneak) */
+    CL_SPRINT_SHEATHED, /* CL_SPRINT carries a drawn weapon and goes with the stance */
     CL_COUNT
 };
 /* action -> clip */
@@ -49,6 +50,7 @@ static const char *const kClips3[CL_COUNT][3] = {
     /* sneaking: Skyrim's sneak behaviour state (SneakRoot / SneakStart) plays these in the third person */
     {H3 "sneakmtidle.hkx", NULL, NULL}, {H3 "sneak1hm_idle.hkx", NULL, NULL}, {H3 "sneakh2h_idle.hkx", NULL, NULL},
     {H3 "sneakwalk_forward.hkx", NULL, NULL}, {H3 "sneakrun_forward.hkx", NULL, NULL},
+    {H3 "male/mt_sprintforward.hkx", H3 "mt_sprintforward.hkx", NULL},
 };
 static const char *const kClips1[CL_COUNT][3] = {
     {H1 "mt_idle.hkx", NULL, NULL}, {H1 "1hm_idle.hkx", NULL, NULL}, {H1 "1hm_1stp_walk.hkx", NULL, NULL},
@@ -60,6 +62,7 @@ static const char *const kClips1[CL_COUNT][3] = {
     {H1 "1hm_unequip.hkx", NULL, NULL}, {NULL, NULL, NULL},
     {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (bow: stance clips) */
     {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (sneak: the eye only) */
+    {NULL, NULL, NULL}, /* (the arms are out of sight while nothing is drawn) */
 };
 /* The clips that go with what is fought with (CL_*), by name in each rig's folder; NULL = there is none. */
 enum { SC_COUNT = 14 };
@@ -232,6 +235,7 @@ static struct {
     u32 action;
     f32 action_t;
     OskAnimPose *pa, *pb, *pc, *mag_last, *mag_snap;
+    f32 tail_phase; /* 0..2 pi */
     f32 t_idle, t_loco, phase, t_air, t_land, air_grace, walk_w, run_w, sprint_w, air_w, land_w, act_w, sneak_w;
     int mag_clip[2];
     f32 mag_xfade[2], mag_xfade_rate[2], mag_spine_xfade;
@@ -980,16 +984,29 @@ static void quat_post(OskAnimPose *p, int b, f32 x, f32 y, f32 z, f32 w) { /* lo
     p->qz[b] = aw * z + ax * y - ay * x + az * w;
     p->qw[b] = aw * w - ax * x - ay * y - az * z;
 }
+/* The sway's own clock: its speed follows the gait, so the angle is what adds up. (speed * time since the start jumps by
+ * whole turns a second when the speed changes, the more the longer the game has run.) */
+static void tail_tick(f32 dt) {
+    const f32 turn = 2.f * 3.14159265f;
+    B.tail_phase += turn * (0.40f + 0.50f * B.walk_w) * dt;
+    B.tail_phase -= turn * floorf(B.tail_phase / turn);
+}
 static void tail_pose(const BRig *r, OskAnimPose *p) {
     if (!r->tail_n) return;
     const f32 move = B.walk_w, air = B.air_w;
-    const f32 amp = 0.10f + 0.10f * move, w = 2.f * 3.14159265f * (0.40f + 0.50f * move);
+    const f32 amp = 0.10f + 0.10f * move;
     for (u32 i = 0; i < r->tail_n; i++) {
         const f32 pitch = i == 0 ? 1.20f - 0.45f * move - 0.50f * air : -0.10f - 0.04f * move;
-        const f32 yaw = amp * sinf(w * B.t_idle - 0.8f * (f32)i);
+        const f32 yaw = amp * sinf(B.tail_phase - 0.8f * (f32)i);
         quat_post(p, r->tail[i], sinf(0.5f * pitch), 0.f, 0.f, cosf(0.5f * pitch));
         quat_post(p, r->tail[i], 0.f, sinf(0.5f * yaw), 0.f, cosf(0.5f * yaw));
     }
+}
+
+/* The sprint of a rig: with the weapon in hand, or arms free. -1 = it has none. */
+static int sprint_clip(const BRig *r, int armed) {
+    if (!armed && r->have[CL_SPRINT_SHEATHED]) return CL_SPRINT_SHEATHED;
+    return r->have[CL_SPRINT] ? CL_SPRINT : r->have[CL_SPRINT_SHEATHED] ? CL_SPRINT_SHEATHED : -1;
 }
 
 static f32 loco_time(const BRig *r, const OskAnimClip *c) {
@@ -1204,8 +1221,9 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         if (r->have[run] && B.run_w > 0.f) {
             sample_into(r, run, loco_time(r, &r->clip[run]), 1, B.pb);
             osk_anim_blend(B.pa, B.pa, B.pb, pure_run ? B.walk_w : B.run_w * B.walk_w, n);
-            if (r->have[CL_SPRINT] && B.sprint_w > 0.f) {
-                sample_into(r, CL_SPRINT, loco_time(r, &r->clip[CL_SPRINT]), 1, B.pb);
+            const int sprint = sprint_clip(r, armed);
+            if (sprint >= 0 && B.sprint_w > 0.f) {
+                sample_into(r, sprint, loco_time(r, &r->clip[sprint]), 1, B.pb);
                 osk_anim_blend(B.pa, B.pa, B.pb, B.sprint_w * B.walk_w, n);
             }
         }
@@ -1499,10 +1517,12 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     B.was_grounded = f->grounded;
     /* clocks */
     B.t_idle += dt;
+    tail_tick(dt);
     const OskAnimClip *wc = L->have[CL_WALK] ? &L->clip[CL_WALK] : &L->clip[CL_IDLE];
     const OskAnimClip *rc = L->have[CL_RUN] ? &L->clip[CL_RUN] : wc;
     f32 cycle = wc->duration + (rc->duration - wc->duration) * B.run_w;
-    if (L->have[CL_SPRINT] && B.sprint_w > 0.f) cycle += (L->clip[CL_SPRINT].duration - cycle) * B.sprint_w;
+    const int sc = sprint_clip(L, f->weapon_drawn);
+    if (sc >= 0 && B.sprint_w > 0.f) cycle += (L->clip[sc].duration - cycle) * B.sprint_w;
     if (B.sneak_w > 0.f && L->have[CL_SNEAK_WALK]) { /* the crouched gait's own cycle */
         const f32 sw = L->clip[CL_SNEAK_WALK].duration, sr = L->have[CL_SNEAK_RUN] ? L->clip[CL_SNEAK_RUN].duration : sw;
         cycle += (sw + (sr - sw) * B.run_w - cycle) * B.sneak_w;

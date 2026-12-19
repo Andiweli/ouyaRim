@@ -2486,6 +2486,7 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef);          /* T-QUEST5:
 static void quest_on_equip_shout(u32 shout);                         /* T-QUEST5: OnObjectEquipped (voice) */
 static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5: unlocked words of a shout */
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
+static void app_on_blast(const f32 pos[3], int area);
 static int app_unlock_shout(u32 shout_form, const u32 words[3]);
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
 static void app_on_ability_changed(u32 spell, int added);
@@ -2729,7 +2730,7 @@ static void combat_init(void) {
         AppMagicInit mi = {A.cfg.data_root, A.cfg.gpu, &CB.pc.av, mlook && mlook->race ? mlook->race : CB_FORM_NORD_RACE,
                            A.audio_ok, cb_magic_hit, quest_on_cast, quest_on_effect, quest_on_equip_shout,
                            quest_shout_words, app_on_shout, osk_app_has_perk, app_unlock_shout, app_magic_special,
-                           app_on_ability_changed, osk_ui_notice, app_magic_aim_ref, app_magic_guide_path, app_magic_actor_flags};
+                           app_on_ability_changed, osk_ui_notice, app_magic_aim_ref, app_magic_guide_path, app_magic_actor_flags, app_on_blast};
         app_magic_init(&mi);
         osk_ui_set_book_hook(read_book);
         osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
@@ -2747,7 +2748,7 @@ static void combat_init(void) {
      * person toggle to d-pad LEFT (SELECT stays free camera). CIRCLE also leaves dialogue (Q2); player input is masked
      * while talking (combat_filter_input). */
     A.settings.btn_sprint = OSK_BTN_CIRCLE;
-    A.settings.btn_view = OSK_BTN_LEFT;
+    A.settings.btn_view = OSK_BTN_LEFT | OSK_BTN_EXT_R3;
     CB.ok = 1;
     OSK_LOGI("combat: %u GMSTs from records, sword dmg %.0f w %.1f reach %.2f, armour %.0f (%u pcs, %.0f%% reduction), "
              "one-handed %.0f block %.0f, regen %.1f/%.1f/%.1f %%/s, power attack %.0f stamina, sprint %.1f/s",
@@ -3557,14 +3558,17 @@ static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3])
             }
             if (!strncmp(e, "Voice_Spell", 11) && (e[11] == 'F' || e[11] == 'f') && !strcmp(e + 12, "ire_Event")) {
                 osk_dialogue_shout_release(ref);
+                osk_camera_shake_at(&A.camera, pos, 4000.f, 0.4f, 0.8f);
                 return;
             }
             if (!strcmp(e, "Open")) {
                 cb_dragon_bite(ref, pos);
                 OskQuestAiDirective d;
                 OskQuestSys *qs = osk_quest_app_sys();
-                if (qs && osk_quest_ai_directive(qs, ref, &d) && d.perch == OSK_QAI_PERCH_HOLE && d.target)
+                if (qs && osk_quest_ai_directive(qs, ref, &d) && d.perch == OSK_QAI_PERCH_HOLE && d.target) {
                     osk_quest_activate(qs, d.target, ref);
+                    osk_camera_shake_at(&A.camera, pos, 4000.f, 0.9f, 1.f); /* the wall comes in */
+                }
                 return;
             }
             if (!strcmp(e, "End_Tower_Smash")) {
@@ -4008,6 +4012,12 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
         if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f;
     }
+    if (r.damage > 0.f || r.blocked > 0.f) { /* felt: the more of his health it took, a power attack or bash always */
+        OskActorCombatInfo ci;
+        const int big = !CB.by_arrow && osk_actors_combat_info(c->ref_id, &ci) && (ci.tactic == OSK_TACTIC_POWER_ATTACK || ci.tactic == OSK_TACTIC_BASH);
+        const f32 k = osk_camera_hit_strength(r.damage / fmaxf(1.f, CB.pc.av.base[0]), big, r.stagger || r.guard_break, r.blocked > 0.f);
+        osk_camera_shake_add(&A.camera, k, 0.2f + 0.35f * k);
+    }
     cb_blow_sound(c->ref_id, 0x14u, r.blocked > 0.f, A.player.pos, 128.f);
     if (r.damage > 0.f && A.camera.mode != OSK_CAMERA_FIRST) fxe_blood(A.player.pos, 128.f, 24.f, p, 0x14u); /* seen from behind */
     if (r.damage > 0.f && !CB.by_arrow) osk_actors_weapon_blood(c->ref_id); /* issue #4: the blade that cut the player */
@@ -4046,12 +4056,22 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
              (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
 }
 
+static void cb_dragon_shake(u32 ev, const f32 pos[3]) { /* a dragon's weight and voice, from how far off [ASSUMED] */
+    static const struct { f32 radius, strength, seconds; } k[] = {
+        [OSK_DRAGON_EV_TAKEOFF] = {1800.f, 0.35f, 0.5f}, [OSK_DRAGON_EV_LAND] = {3500.f, 0.7f, 0.8f},
+        [OSK_DRAGON_EV_BREATH] = {2500.f, 0.3f, 0.6f},   [OSK_DRAGON_EV_CRASH] = {5000.f, 1.f, 1.1f},
+        [OSK_DRAGON_EV_WING] = {1200.f, 0.35f, 0.4f},    [OSK_DRAGON_EV_TAIL] = {1200.f, 0.45f, 0.4f},
+        [OSK_DRAGON_EV_CRASH_LAND] = {5000.f, 1.f, 1.1f}, [OSK_DRAGON_EV_PERCH] = {6000.f, 0.8f, 0.9f},
+    };
+    if (pos && ev < OSK_ARRAY_COUNT(k)) osk_camera_shake_at(&A.camera, pos, k[ev].radius, k[ev].strength, k[ev].seconds);
+}
 /* T-CHARS4: dragon fight events. Fire breath: every 0.25 s tick hits the player inside a 17-degree cone within 2000
  * units of the mouth for 3 raw damage [ASSUMED: Skyrim's dragon FireBreath spells scale with the dragon; ~12/s here,
  * reduced by armour]. Land / takeoff / crash reach the dragon's scripts as their animation events (DragonActorScript
  * registers DragonLandEffect, DragonTakeoffEffect, flightCrashLandStart). */
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]) {
     (void)user;
+    cb_dragon_shake(ev, pos);
     OskQuestSys *qs = osk_quest_app_sys();
     const char *anim = NULL;
     switch (ev) {
@@ -4335,6 +4355,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         cb_shout(c->ref_id, OSK_FOURCC('H', 'I', 'T', '_'));
         if (r.stagger || power) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
     }
+    if (power && !CB.by_arrow) osk_camera_shake_add(&A.camera, 0.35f, 0.3f); /* his own arm's jolt */
     CB.enemy_ref = c->ref_id;
     CB.enemy_t = 0.f;
     cb_name(CB.caps[i].id, CB.enemy, sizeof CB.enemy);
@@ -4804,7 +4825,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (osk_combat_arc_hits_3d(eye, A.camera.yaw, A.camera.pitch, 130.f, 0.70f, 0.55f, CB.caps, CB.cap_n, bhit)) {
             OskHit bh = osk_pcombat_make_bash_hit(&CB.pc, CB.pc.bash_event >= 2);
             for (u32 bi = 0; bi < CB.cap_n; bi++)
-                if (bhit[bi]) { cb_player_strikes(bi, bh, CB.pc.bash_event >= 2); break; }
+                if (bhit[bi]) {
+                    if (cb_player_strikes(bi, bh, CB.pc.bash_event >= 2)) osk_camera_shake_add(&A.camera, CB.pc.bash_event >= 2 ? 0.45f : 0.3f, 0.3f);
+                    break;
+                }
         }
         CB.pc.bash_event = 0;
     }
@@ -5114,6 +5138,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.location = CB.location[0] ? CB.location : NULL;
     hi.help = qg_help_text(&hi.help_alpha);
     hi.enemy_name = en ? CB.enemy : NULL;
+    hi.enemy_ref = en ? CB.enemy_ref : 0;
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
     hi.marker_count = nm;
@@ -5773,12 +5798,17 @@ static int quest_shout_words(const u32 words[3]) {
 #define SHOUT_DRAGONREND 0x00044250u
 #define SHOUT_CLEAR_SKIES 0x0003CD34u
 #define SHOUT_FIRE_BREATH 0x0003F9EAu
+#define SHOUT_UNRELENTING_FORCE 0x00013E07u
 static struct { f32 sky_t; u32 sky_weather; } SH;
+static void app_on_blast(const f32 pos[3], int area) { /* a spell goes off */
+    osk_camera_shake_at(&A.camera, pos, area ? 1600.f : 700.f, area ? 0.5f : 0.25f, area ? 0.45f : 0.25f);
+}
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap) {
     static const f32 sprint_s[3] = {0.30f, 0.50f, 0.75f};  /* ~7 / 12 / 18 m at 2400 u/s [ASSUMED distances] */
     static const f32 rend_s[3] = {15.f, 18.f, 22.f};       /* Dragonrend 1..3 MGEF durations */
     static const f32 sky_s[3] = {25.f, 40.f, 60.f};        /* Clear Skies 1..3 MGEF durations */
     u32 li = level - 1u, n = 0;
+    osk_camera_shake_add(&A.camera, (shout == SHOUT_UNRELENTING_FORCE ? 0.15f : 0.07f) * (f32)(level + 1u), 0.3f + 0.1f * (f32)level);
     f32 hl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]), d[2] = {0.f, 1.f};
     if (hl > 1e-4f) d[0] = dir[0] / hl, d[1] = dir[1] / hl;
     else d[0] = sinf(A.player.heading), d[1] = cosf(A.player.heading);
@@ -6047,7 +6077,6 @@ static struct {
     } help;
     f32 fade, fade_to, fade_wait, fade_speed;   /* Game.FadeOutGame: 0 the world .. 1 black */
     f32 fade_dark_t;                            /* black for this long */
-    f32 shake, shake_t, shake_len, shake_at[2]; /* Game.ShakeCamera; what it added to the view last frame */
 } QG;
 static int cb_quiet(void) { return QG.riding || (QG.controls & (OSK_QCTL_ACTIVATE | OSK_QCTL_MOVEMENT)) != 0; } /* a scene has the player: nobody greets */
 static int activation_off(void) { return (QG.controls & OSK_QCTL_ACTIVATE) != 0; }
@@ -6262,21 +6291,7 @@ static void qg_fade_tick(f32 dt) {
 }
 static void qg_shake(void *user, f32 strength, f32 seconds) {
     (void)user;
-    QG.shake = strength;
-    QG.shake_t = QG.shake_len = seconds > 0.f ? seconds : 1.f;
-}
-/* before the player looks: the last one is taken back */
-static void qg_shake_tick(f32 dt) {
-    A.camera.yaw -= QG.shake_at[0];
-    A.camera.pitch -= QG.shake_at[1];
-    QG.shake_at[0] = QG.shake_at[1] = 0.f;
-    if (QG.shake_t <= 0.f || dt <= 0.f) return;
-    QG.shake_t -= dt;
-    const f32 k = 0.02f * QG.shake * fmaxf(0.f, QG.shake_t / QG.shake_len);
-    QG.shake_at[0] = k * sinf(QG.shake_t * 71.f);
-    QG.shake_at[1] = k * sinf(QG.shake_t * 53.f + 1.f);
-    A.camera.yaw += QG.shake_at[0];
-    A.camera.pitch += QG.shake_at[1];
+    osk_camera_shake_add(&A.camera, strength, seconds > 0.f ? seconds : 1.f);
 }
 /* VisualEffect.Play of the game's camera effects (RFCT, drawn there as a hundred big soft sprites before the camera; the
  * opening's FXChargenFXScript plays the fog for 80 s, the needles for 115 s and the wisps for 60 s): here the fog near
@@ -6434,7 +6449,8 @@ static void qg_presentation_reset(void) {
     QG.cart_hud = 0;
     s_hide_fp_geometry = 0;
     osk_imod_reset();
-    QG.fade = QG.fade_to = QG.fade_wait = QG.shake_t = 0.f;
+    QG.fade = QG.fade_to = QG.fade_wait = 0.f;
+    osk_camera_shake_stop(&A.camera);
     osk_ui_titles(0);
     qg_script_sounds_stop_all();
     osk_soundscape_music(0, 0);
@@ -6524,7 +6540,7 @@ static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32
         tmp->buttons &= ~(u32)OSK_BTN_CROSS; /* (a door opens for whoever can walk up to it: Helgen Keep, hands bound) */
     if (QG.controls & OSK_QCTL_LOOKING) tmp->rx = tmp->ry = 0.f;
     if ((QG.controls & OSK_QCTL_CAMSWITCH) || QG.riding || QG.on_block)
-        tmp->buttons &= ~(u32)(OSK_BTN_LEFT | A.settings.btn_view | OSK_BTN_EXT_R3);
+        tmp->buttons &= ~(u32)(OSK_BTN_LEFT | A.settings.btn_view | OSK_BTN_EXT_R3), osk_camera_view_cancel(&A.camera);
     if (QG.controls & OSK_QCTL_MENU) tmp->buttons &= ~(u32)(OSK_BTN_START | OSK_BTN_SELECT);
     tmp->pressed &= tmp->buttons;
     return tmp;
@@ -10078,7 +10094,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     int frozen = door_update(in, dt);
     qg_fade_tick(dt);
     CB.no_hud = QG.cart_hud;
-    qg_shake_tick(dt);
+    {
+        f32 sway[3]; /* concussion */
+        app_magic_camera_shake(sway);
+        osk_camera_shake_update(&A.camera, dt, sway);
+    }
     osk_camera_look(&A.camera, frozen ? NULL : in, dt);
     bot_frame(dt);
     if (A.camera.mode != OSK_CAMERA_FREE) {

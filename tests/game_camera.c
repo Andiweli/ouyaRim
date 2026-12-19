@@ -10,7 +10,174 @@ static f32 project(const OskFrameView *v, f32 x, f32 y, f32 z, f32 ndc[3]) {
     return c[3];
 }
 
+/* The view button: tap = first / third person, held + right stick = nearer / farther. */
+static void view_frames(OskCamera *c, u32 *held, u32 buttons, f32 ry, int n) {
+    OskInput in;
+    memset(&in, 0, sizeof in);
+    in.buttons = buttons;
+    in.ry = ry;
+    for (int i = 0; i < n; i++) {
+        in.pressed = buttons & ~*held;
+        *held = buttons;
+        osk_camera_look(c, &in, 1.0f / 60);
+    }
+}
+static void test_view_button(void) {
+    OskGameSettings s;
+    osk_game_settings_defaults(&s);
+    s.stick_y_down_positive = 0; /* as the app: up is + */
+    const u32 V = 0x0080, UP = 0x0010, RIGHT = 0x0020;
+    s.btn_view = V;
+    OskCamera c;
+    u32 held = 0;
+    osk_camera_init(&c, &s, 0);
+    /* a tap each way */
+    view_frames(&c, &held, V, 0, 4);
+    CHECK(c.mode == OSK_CAMERA_THIRD);
+    view_frames(&c, &held, 0, 0, 4);
+    CHECK(c.mode == OSK_CAMERA_THIRD);
+    view_frames(&c, &held, V, 0, 4);
+    CHECK(c.mode == OSK_CAMERA_THIRD); /* (on letting go: it may become a zoom) */
+    view_frames(&c, &held, 0, 0, 1);
+    CHECK(c.mode == OSK_CAMERA_FIRST);
+    /* a tap while looking up is still a tap, and the look goes on */
+    c.mode = OSK_CAMERA_THIRD;
+    c.zoom = s.third_dist_default;
+    view_frames(&c, &held, V, 1, 6);
+    view_frames(&c, &held, 0, 1, 1);
+    CHECK(c.mode == OSK_CAMERA_FIRST && c.zoom == s.third_dist_default && c.pitch > 0.1f);
+    /* held: up is nearer, down farther, within the limits; the view does not tilt; letting go stays in third person */
+    c.mode = OSK_CAMERA_THIRD;
+    view_frames(&c, &held, V, 0, 15);
+    f32 pitch = c.pitch, z = c.zoom;
+    view_frames(&c, &held, V, 1, 15);
+    CHECK(c.zoom < z - 50 && c.zoom > s.third_dist_min);
+    CHECK(c.pitch == pitch);
+    f32 step = c.zoom;
+    view_frames(&c, &held, V, 1, 1);
+    CHECK(step - c.zoom > 0 && step - c.zoom < 10); /* smooth */
+    view_frames(&c, &held, V, 1, 300);
+    CHECK_NEAR(c.zoom, s.third_dist_min, 1e-3);
+    view_frames(&c, &held, V, -1, 300);
+    CHECK_NEAR(c.zoom, s.third_dist_max, 1e-3);
+    view_frames(&c, &held, 0, 0, 5);
+    CHECK(c.mode == OSK_CAMERA_THIRD);
+    view_frames(&c, &held, 0, 1, 5);
+    CHECK(c.pitch > pitch && c.zoom == s.third_dist_max); /* the stick looks again */
+    /* from first person in one go: the press changes the view, holding on zooms */
+    c.mode = OSK_CAMERA_FIRST;
+    z = c.zoom;
+    view_frames(&c, &held, V, 0, 15);
+    view_frames(&c, &held, V, 1, 30);
+    view_frames(&c, &held, 0, 0, 1);
+    CHECK(c.mode == OSK_CAMERA_THIRD && c.zoom < z);
+    /* a menu opens, or a script locks the view, with the button down: nothing happens when it comes up */
+    view_frames(&c, &held, V, 0, 3);
+    osk_camera_look(&c, NULL, 0);
+    view_frames(&c, &held, 0, 0, 2);
+    CHECK(c.mode == OSK_CAMERA_THIRD);
+    view_frames(&c, &held, V, 0, 3);
+    osk_camera_view_cancel(&c);
+    view_frames(&c, &held, 0, 0, 2);
+    CHECK(c.mode == OSK_CAMERA_THIRD);
+    /* D-pad up is the Favorites menu's, right nobody's: neither zooms */
+    z = c.zoom;
+    view_frames(&c, &held, UP, 0, 30);
+    view_frames(&c, &held, RIGHT, 0, 30);
+    CHECK(c.zoom == z);
+}
+
+static f32 view_turn(const OskFrameView *a, const OskFrameView *b) { /* the most any axis differs */
+    f32 m = 0;
+    for (int i = 0; i < 12; i++)
+        if (i % 4 != 3) m = fmaxf(m, fabsf(a->view[i] - b->view[i]));
+    return m;
+}
+static f32 shake_peak(OskCamera *c, const OskFrameView *still, f32 seconds, f32 *max_step) {
+    f32 m = 0;
+    OskFrameView v, last = *still;
+    for (f32 t = 0; t < seconds; t += 1.0f / 60) {
+        osk_camera_shake_update(c, 1.0f / 60, NULL);
+        osk_camera_frame_view(c, &v);
+        m = fmaxf(m, view_turn(&v, still));
+        if (max_step) *max_step = fmaxf(*max_step, view_turn(&v, &last));
+        last = v;
+    }
+    return m;
+}
+static void test_shake(void) {
+    OskGameSettings s;
+    osk_game_settings_defaults(&s);
+    OskCamera c;
+    osk_camera_init(&c, &s, 0.7f);
+    c.pitch = 0.2f;
+    OskFrameView still, v;
+    memset(&still, 0, sizeof still);
+    osk_camera_frame_view(&c, &still);
+    v = still;
+    CHECK(shake_peak(&c, &still, 0.5f, NULL) == 0); /* nothing: not a hair */
+    f32 jump = 0;
+    osk_camera_shake_add(&c, 1, 1);
+    const f32 full = shake_peak(&c, &still, 0.3f, &jump), late = shake_peak(&c, &still, 0.35f, NULL), end = shake_peak(&c, &still, 0.4f, NULL);
+    CHECK(full > 0.01f && full < 0.04f); /* seen, under 2.5 degrees */
+    CHECK(jump < 0.03f);
+    CHECK(late < full && end < late * 0.5f); /* dies away */
+    CHECK(shake_peak(&c, &still, 0.2f, NULL) == 0);
+    CHECK(c.yaw == 0.7f && c.pitch == 0.2f && c.roll == 0); /* aim and heading never moved */
+    /* a camera that sets its own angles every frame (the cart ride) shakes too */
+    osk_camera_shake_add(&c, 1, 1);
+    c.yaw = 0.7f, c.pitch = 0.2f;
+    CHECK(shake_peak(&c, &still, 0.2f, NULL) > 0.005f);
+    /* paused: it stands still where it is */
+    osk_camera_frame_view(&c, &v);
+    osk_camera_shake_update(&c, 0, NULL);
+    OskFrameView w = v;
+    osk_camera_frame_view(&c, &w);
+    CHECK(view_turn(&v, &w) == 0);
+    osk_camera_shake_stop(&c);
+    CHECK(shake_peak(&c, &still, 0.1f, NULL) == 0);
+    /* many at once are no stronger than the strongest; a small one does not end a big one */
+    for (int i = 0; i < 20; i++) osk_camera_shake_add(&c, 1, 1);
+    CHECK(shake_peak(&c, &still, 0.3f, NULL) < full * 1.05f);
+    osk_camera_shake_stop(&c);
+    osk_camera_shake_add(&c, 1, 2);
+    for (int i = 0; i < 20; i++) osk_camera_shake_add(&c, 0.1f, 0.1f);
+    CHECK(shake_peak(&c, &still, 0.3f, NULL) > full * 0.7f);
+    osk_camera_shake_stop(&c);
+    /* by distance */
+    f32 peak[4];
+    const f32 off[4] = {0, 1500, 2700, 3000};
+    for (int i = 0; i < 4; i++) {
+        const f32 at[3] = {c.pos[0] + off[i], c.pos[1], c.pos[2]};
+        osk_camera_shake_at(&c, at, 3000, 0.8f, 0.5f);
+        peak[i] = shake_peak(&c, &still, 0.5f, NULL);
+        osk_camera_shake_stop(&c);
+    }
+    CHECK(peak[0] > peak[1] && peak[1] > peak[2] && peak[2] > 0 && peak[3] == 0);
+    /* what a blow is worth */
+    CHECK(osk_camera_hit_strength(0.02f, 0, 0, 0) == 0); /* a rat */
+    CHECK(osk_camera_hit_strength(0, 0, 0, 1) == 0);
+    const f32 hit = osk_camera_hit_strength(0.15f, 0, 0, 0), power = osk_camera_hit_strength(0.15f, 1, 0, 0);
+    CHECK(hit > 0 && power > hit);
+    CHECK(osk_camera_hit_strength(0.3f, 1, 0, 0) > power);
+    CHECK(osk_camera_hit_strength(0.15f, 1, 0, 1) < power && osk_camera_hit_strength(0, 1, 0, 1) > 0); /* on the shield */
+    CHECK(osk_camera_hit_strength(5, 1, 1, 0) <= 0.8f);
+    /* a concussion's sway comes in on top, and the sum has a limit */
+    const f32 sway[3] = {0.03f, 0, 0}, huge[3] = {9, 9, 9};
+    osk_camera_shake_update(&c, 1.0f / 60, sway);
+    osk_camera_frame_view(&c, &v);
+    CHECK_NEAR(view_turn(&v, &still), 0.03f, 0.005f);
+    osk_camera_shake_update(&c, 1.0f / 60, huge);
+    CHECK(c.shake.pitch <= 0.1f && c.shake.yaw <= 0.1f && c.shake.roll <= 0.1f);
+    /* the free camera does not shake */
+    c.mode = OSK_CAMERA_FREE;
+    osk_camera_frame_view(&c, &v);
+    CHECK(view_turn(&v, &still) == 0);
+}
+
 int main(void) {
+    test_view_button();
+    test_shake();
     OskGameSettings s;
     osk_game_settings_defaults(&s);
     OskCamera c;

@@ -68,6 +68,8 @@ typedef struct AppMagicInit {
     u32 (*guide_path)(const f32 from[3], f32 (*out)[3], u32 cap);
     /* Optional (appended): extra OSK_MTGT_* bits of an actor the records cannot tell (OSK_MTGT_SUMMONED). */
     u32 (*actor_flags)(u32 ref);
+    /* Optional (appended): a spell's projectile went off at `pos`; area: one that reaches around it (Fireball). */
+    void (*on_blast)(const f32 pos[3], int area);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {

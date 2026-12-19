@@ -11,7 +11,8 @@
 | SQUARE | Draw or put away (held: shout) |
 | L / R | Block or left hand / attack or right hand |
 | D-pad down | Sneak |
-| D-pad left | First / third person |
+| D-pad left (tap) | First / third person |
+| D-pad left (hold) + right stick up / down | Third person: camera nearer / farther |
 | D-pad up | Favorites |
 | SELECT (tap) | Skills / Magic / Items / Map |
 | SELECT (held) | Inventory |

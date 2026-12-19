@@ -3209,6 +3209,7 @@ static void perch_behave(Actor *a, const AnimSet *S, f32 dt) {
     const int idle = hole ? CLIP_D_HOLE : rock ? pc : CLIP_D_PERCH;
     const int was = a->perched, wpc = was == 4 ? CLIP_D_WIDLE : CLIP_D_RIDLE;
     a->perched = a->q_fly == 3 ? a->q_perch : 0;
+    if (a->perched && !was && a->q_fly_t < 1.f) d_event(a, OSK_DRAGON_EV_PERCH, NULL); /* touches down (not: was there all along) */
     if (a->d_on || a->d_clip_w > 0.01f) a->d_clip_t += dt;
     if (a->q_fly == 2) {
         const int lc = hole ? CLIP_D_HOLELAND : CLIP_D_COMES;

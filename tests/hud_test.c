@@ -1,5 +1,6 @@
 /* engine/hud host tests (Agent G1): compass mapping, bar fade, element presence. */
 #include "hud/hud.h"
+#include "hud/hud_internal.h"
 #include "core_check.h"
 
 #include <math.h>
@@ -17,7 +18,56 @@ static int text_x(const OskHudList *l, const char *s) {
     return -1000;
 }
 
+/* The enemy meter: eased for the one being fought, at once for the next, who may well have the same name. */
+static void test_enemy_meter(void) {
+    OskHud h;
+    OskHudInput in;
+    osk_hud_init(&h);
+    memset(&in, 0, sizeof in);
+    in.enemy_name = "Bandit";
+    in.enemy_ref = 0x111;
+    in.enemy_health = 0.9f;
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct == 90.f); /* there at once */
+    in.enemy_health = 0.2f;
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct < 90.f && h.enemy_pct > 80.f); /* drains */
+    for (int i = 0; i < 60; i++) hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct == 20.f);
+    in.enemy_ref = 0x222; /* another Bandit, unhurt */
+    in.enemy_health = 1.f;
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct == 100.f);
+    in.enemy_ref = 0x111; /* and back */
+    in.enemy_health = 0.2f;
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct == 20.f);
+    in.enemy_health = 0.5f; /* this one did drink a potion */
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct > 20.f && h.enemy_pct < 30.f);
+    in.enemy_name = "Bandit Chief"; /* the same one under another name */
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct < 30.f);
+    in.enemy_name = NULL;
+    hud_enemy_meter(&h, &in, 1.f);
+    in.enemy_name = "Bandit Chief"; /* gone and come back */
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct == 50.f);
+    /* nobody says who: the name decides */
+    osk_hud_init(&h);
+    in.enemy_ref = 0;
+    in.enemy_name = "Wolf";
+    hud_enemy_meter(&h, &in, 1.f);
+    in.enemy_health = 1.f;
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct == 52.f);
+    in.enemy_name = "Bear";
+    hud_enemy_meter(&h, &in, 1.f);
+    CHECK(h.enemy_pct == 100.f);
+}
+
 int main(void) {
+    test_enemy_meter();
     const f32 PI = 3.14159265f;
     /* compass: centre = facing, +-90 deg at the strip edges, behind = hidden */
     int c = osk_hud_compass_x(0.f, 0.f);

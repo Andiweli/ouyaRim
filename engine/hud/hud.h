@@ -53,6 +53,7 @@ typedef struct OskHudInput {
     const char *objective;        /* active quest objective line, NULL none */
     const char *enemy_name;       /* enemy health bar (last target hit), NULL none */
     f32 enemy_health;             /* 0..1 */
+    u32 enemy_ref;                /* who that is: two of the same name are two targets; 0 = unknown (the name decides) */
     const OskHudMarker *markers;
     u32 marker_count;
     f32 shout;                    /* shout recharge 0..1 (T-HUD art only); has_shout = 0: drawn full */
@@ -169,7 +170,8 @@ typedef struct OskHud {
     f32 msg_spacing;               /* frames of the current slide-down (15) */
     f32 msg_acc;                   /* 24 fps frame accumulator of the message block */
     u8 arrow_shown;
-    char enemy_last[48];
+    char enemy_last[48];           /* whose health enemy_pct is */
+    u32 enemy_last_ref;
 } OskHud;
 
 void osk_hud_init(OskHud *h);

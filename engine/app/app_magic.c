@@ -176,6 +176,7 @@ static struct {
     int (*aim_ref)(u32 kinds, const f32 from[3], const f32 dir[3], f32 range, OskMagicRefInfo *out);
     u32 (*guide_path)(const f32 from[3], f32 (*out)[3], u32 cap);
     u32 (*actor_flags)(u32 ref);
+    void (*on_blast)(const f32 pos[3], int area);
     /* effects and keywords of the player's abilities (constant effects live outside the magic module's active list) */
     struct { u32 spell, mgef; f32 mag; } ab_fx[64];
     u32 ab_fx_n, ab_kw[64], ab_kw_n;
@@ -1167,6 +1168,7 @@ void app_magic_init(const AppMagicInit *in) {
     M.aim_ref = in->aim_ref;
     M.guide_path = in->guide_path;
     M.actor_flags = in->actor_flags;
+    M.on_blast = in->on_blast;
     M.cur_shout = -1;
     M.audio_ok = in->audio_ok;
     OskMagicGmst g;
@@ -2023,6 +2025,9 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
                     app_phys_wave(p->origin, p->dir, travel[i], p->travelled, half, push * 2.5f, push * 0.6f);
                 } else if (p->kind == 0 && !p->live && live[i] && p->struck) {
                     const f32 sp = s->proj.speed > 0.f ? s->proj.speed : 1500.f;
+                    int area = 0;
+                    for (u32 e = 0; e < s->effect_count; e++) area |= s->effects[e].area > 0u;
+                    if (M.on_blast && (area || s->art_expl)) M.on_blast(p->pos, area);
                     if (s->art_expl) app_phys_blast(p->pos, 192.f, NULL, 520.f + push, 220.f);
                     else {
                         const f32 v[3] = {p->dir[0] * sp * 0.15f, p->dir[1] * sp * 0.15f, p->dir[2] * sp * 0.15f};

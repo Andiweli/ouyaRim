@@ -635,6 +635,24 @@ static f32 ease_pct(f32 cur, f32 target, f32 frames) {
     return cur - 3.f * frames <= target ? target : cur - 3.f * frames;
 }
 
+void hud_enemy_meter(OskHud *h, const OskHudInput *in, f32 frames) {
+    if (!in->enemy_name) {
+        h->enemy_last[0] = 0;
+        h->enemy_last_ref = 0;
+        return;
+    }
+    const f32 target = clamp01(in->enemy_health) * 100.f;
+    /* the name alone will not do: the next bandit's fuller bar would look like this one healing */
+    const int other = in->enemy_ref || h->enemy_last_ref ? in->enemy_ref != h->enemy_last_ref
+                                                         : strncmp(in->enemy_name, h->enemy_last, sizeof h->enemy_last - 1) != 0;
+    if (other) { /* new target: SetPercent (no easing) */
+        snprintf(h->enemy_last, sizeof h->enemy_last, "%s", in->enemy_name);
+        h->enemy_last_ref = in->enemy_ref;
+        h->enemy_pct = target;
+    }
+    h->enemy_pct = ease_pct(h->enemy_pct, target, frames);
+}
+
 /* Meter clip (Health / Magica / Stamina / charge meters, 200 frames): 0..39 fade in, PlayReverse at 199. */
 static void meter_anim_feed(OskHud *h, int i) { h->anim_dir[i] = 1; }
 static void meter_anim_fadeout(OskHud *h, int i) { /* HUDMenu.FadeOutMeter: from 'Pause' (frame 39) in reverse */
@@ -782,12 +800,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     g0 = o->quad_count;
     /* ---- enemy (EnemyHealthMeter: eased; brackets sized to the name: BracketsInstance frame by the name width) */
     if (in->enemy_name) {
-        f32 target = clamp01(in->enemy_health) * 100.f;
-        if (strncmp(in->enemy_name, h->enemy_last, sizeof h->enemy_last - 1)) { /* new target: SetPercent (no easing) */
-            snprintf(h->enemy_last, sizeof h->enemy_last, "%s", in->enemy_name);
-            h->enemy_pct = target;
-        }
-        h->enemy_pct = ease_pct(h->enemy_pct, target, fr);
+        hud_enemy_meter(h, in, fr);
         meter(o, "enemy", h->enemy_pct / 100.f, 1.f);
         const OskHudSprite *ta = sprite("text_enemy");
         f32 frac = 1.f;
@@ -806,7 +819,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             line_box(o, &ts, ta->x, ta->y, ta->aux[0], (int)ta->aux[3], col, in->enemy_name, (u32)strlen(in->enemy_name));
         }
     } else {
-        h->enemy_last[0] = 0;
+        hud_enemy_meter(h, in, fr);
     }
     grow(o, g0, top_x, top_y, hs);
     /* ---- floating quest markers: the tip over the target */

@@ -231,6 +231,8 @@ void osk_ui_box_enable(int on);
 void osk_ui_notice(const char *text);
 void osk_ui_set_notice(void (*fn)(const char *));
 void osk_ui_message(const char *msg, f32 seconds); /* transient status line (also drawn in game) */
+/* The status line's clock, once every frame: in a menu and in game (osk_ui_update only runs in menus). */
+void osk_ui_tick_status(f32 dt);
 /* Draws only the status line (in game, when no menu is open). */
 void osk_ui_draw_status(const OskUiDraw *d);
 

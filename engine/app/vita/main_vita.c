@@ -11,7 +11,7 @@
  *   TRIANGLE         jump                       CIRCLE (hold) sprint (drains stamina); leaves dialogue
  *   CROSS            activate: open door / talk (dialogue: confirm; D-pad up/down picks a topic)
  *   D-pad down       sneak                      D-pad left    1st / 3rd person
- *   D-pad up/right   3rd-person zoom in/out
+ *   D-pad up         Favorites                  D-pad left held + right stick up/down: 3rd-person zoom in/out
  *   START            pause menu (D-pad + CROSS/CIRCLE); SELECT+START debug text, L+START quick save,
  *                    R+START quick load (U1)
  *   SELECT (tap)     tween menu: D-pad Skills / Magic / Items / Map, CROSS opens; SELECT+L free camera
@@ -1491,6 +1491,7 @@ int main(void) {
             osk_app_set_time(CAP.hour);
         }
         handle_io();
+        osk_ui_tick_status(dt > 0.1f ? 0.1f : dt);
         if (!route_owns_input && !quiet && !CAP.on && S.played && F && F->transition == OSK_APP_TRANSITION_NONE) {
             const OskUiScreen sc_now = osk_ui_screen();
             osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,

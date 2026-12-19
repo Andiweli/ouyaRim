@@ -94,11 +94,12 @@ struck become hostile.
 | TRIANGLE | jump |
 | CIRCLE (hold) | sprint (drains stamina; masked below 1 stamina); also leaves dialogue |
 | CROSS | activate: open a door or talk |
-| D-pad down / left / up / right | sneak / toggle 1st and 3rd person / zoom in / zoom out |
+| D-pad down / left / up | sneak / toggle 1st and 3rd person / Favorites |
+| D-pad left held + right stick up / down | 3rd person: camera nearer / farther |
 | SELECT (tap) | four-way tween menu; SELECT+L toggles free camera |
 | START | U1 pause menu; SELECT+START debug text, L+START quick save, R+START quick load |
 
-`app.c combat_init` changes `btn_sprint` to CIRCLE and `btn_view` to d-pad LEFT. The other buttons use the
+`app.c combat_init` changes `btn_sprint` to CIRCLE and `btn_view` to d-pad LEFT (and R3). The other buttons use the
 `OskGameSettings` defaults (`btn_attack`, `btn_block` and `btn_ready` are new). `route.c` mirrors the sprint button. While a Q2
 conversation is active, player input is masked and the HUD is hidden. While U1's pause menu is open, the game HUD is not drawn and
 combat gets dt 0. `autocombat.txt` also skips the title screen.

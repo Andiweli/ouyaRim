@@ -609,6 +609,98 @@ static void test_fp_magic_hands_and_turning() {
     std::remove(pak_path.c_str());
 }
 
+// ---------------- Part 2b: the third-person body: sprint with nothing drawn, and the beast races' tail ----------------
+static const char *const SK3 = "meshes/actors/character/character assets/skeleton.hkx";
+static const char *const H3 = "meshes/actors/character/animations/";
+
+static void body_3p_mount(const std::string &path, const oskanim::HkxSkeleton &sk, const char *const *names, const f32 (*left)[3], size_t n) {
+    const f32 R[3] = {20, 10, -50};
+    oskanim::AnimBuildOptions opt;
+    auto osks = oskanim::anim_build_osks(sk, opt);
+    PakWriter pw;
+    CHECK(pw.open(path));
+    pw.add(osk_path_key(SK3), OSK_ASSET_ANIM, osks.data(), osks.size());
+    for (size_t i = 0; i < n; i++) {
+        auto blob = make_1p_clip(sk, osk_path_key(SK3), 1.f, left[i], left[i], R, R);
+        pw.add(osk_path_key((std::string(H3) + names[i] + ".hkx").c_str()), OSK_ASSET_ANIM, blob.data(), blob.size());
+    }
+    CHECK(pw.finish());
+    osk_pak_unmount_all();
+    CHECK(osk_pak_mount(path.c_str()) != nullptr);
+    OskBodyConfig cfg{};
+    osk_body_default_config(&cfg);
+    CHECK(osk_body_init(&cfg) == OSK_OK);
+}
+
+static void test_3p_sprint_pose() {
+    const char *names[] = {"male/mt_idle", "male/mt_walkforward", "male/mt_runforward", "mt_sprintforwardsword", "male/mt_sprintforward"};
+    const f32 left[][3] = {{-20, 10, -50}, {-20, 12, -50}, {-20, 14, -50}, {-20, 25, -20}, {-20, 40, -35}};
+    const f32 sword_y = 25.f, free_y = 40.f;
+    const std::string path = tmp_path("body3p.osk");
+    auto sprint_left_y = [&](int drawn) {
+        OskBodyFrame bf{};
+        bf.grounded = bf.sprinting = 1;
+        bf.speed = 500.f;
+        bf.weapon_drawn = (u8)drawn;
+        for (int i = 0; i < 60; i++) osk_body_update(&bf, 1.f / 60.f);
+        f32 p[3]{};
+        CHECK(osk_body_hand_pos(0, p));
+        return p[1];
+    };
+    body_3p_mount(path, make_1p_skel(), names, left, 5);
+    const f32 hand = 5.f; // the clips are laid out for the magic node, 5 ahead of the hand
+    CHECK_NEAR(sprint_left_y(0), free_y - hand, 0.5f);  // sheathed: arms free
+    CHECK_NEAR(sprint_left_y(1), sword_y - hand, 0.5f); // drawn: the weapon's
+    CHECK_NEAR(sprint_left_y(0), free_y - hand, 0.5f);  // and back
+    osk_body_shutdown();
+    body_3p_mount(path, make_1p_skel(), names, left, 4); // data without the clip: the other one, not a plain run
+    CHECK_NEAR(sprint_left_y(0), sword_y - hand, 0.5f);
+    osk_body_shutdown();
+    osk_pak_unmount_all();
+    std::remove(path.c_str());
+}
+
+static void test_tail_gait_change() {
+    auto sk = make_1p_skel();
+    auto add = [&](const std::string &name, int parent, f32 y, f32 z) {
+        oskanim::HkxQs q;
+        q.t[0] = 0; q.t[1] = y; q.t[2] = z;
+        sk.bones.push_back(name);
+        sk.parents.push_back((s16)parent);
+        sk.ref_pose.push_back(q);
+    };
+    sk.bones.pop_back(); sk.parents.pop_back(); sk.ref_pose.pop_back(); // WEAPON goes on the tail's tip: its place can be asked for
+    for (int i = 1; i <= 5; i++) add("TailBone0" + std::to_string(i), i == 1 ? 0 : (int)sk.bones.size() - 1, i == 1 ? -10.f : 0.f, i == 1 ? 70.f : 10.f);
+    add("WEAPON", (int)sk.bones.size() - 1, 0.f, 10.f);
+    const char *names[] = {"male/mt_idle", "male/mt_walkforward", "male/mt_runforward"};
+    const f32 left[][3] = {{-20, 10, -50}, {-20, 12, -50}, {-20, 14, -50}};
+    const std::string path = tmp_path("tail3p.osk");
+    body_3p_mount(path, sk, names, left, 3);
+    OskBodyFrame bf{};
+    bf.grounded = 1;
+    f32 last[3]{};
+    auto step = [&]() { // how far the tip went sideways
+        f32 p[3]{};
+        osk_body_update(&bf, 1.f / 60.f);
+        CHECK(osk_body_hand_pos(1, p));
+        const f32 d = std::fabs(p[0] - last[0]);
+        std::memcpy(last, p, sizeof last);
+        return d;
+    };
+    for (int i = 0; i < 60 * 600; i++) step(); // ten minutes into the game
+    f32 steady = 0.f, change = 0.f;
+    bf.speed = 100.f;
+    for (int i = 0; i < 60; i++) change = std::fmax(change, step());
+    for (int i = 0; i < 240; i++) steady = std::fmax(steady, step());
+    bf.speed = 0.f;
+    for (int i = 0; i < 60; i++) change = std::fmax(change, step());
+    CHECK(steady > 0.1f); // it does sway
+    CHECK(change < steady * 1.3f);
+    osk_body_shutdown();
+    osk_pak_unmount_all();
+    std::remove(path.c_str());
+}
+
 // ---------------- Part 3: Optional real Skyrim LE 1st-person magic clips verification ----------------
 static void test_real_skyrim_1p_magic_clips() {
     const char *bsa_path = "/Users/jwalr/Library/Application Support/Steam/steamapps/common/Skyrim/Data/Skyrim - Animations.bsa";
@@ -1099,6 +1191,8 @@ int main() {
     osk_frame_init(frame_buf, sizeof frame_buf);
     test_starting_spells_and_race_swap();
     test_fp_magic_hands_and_turning();
+    test_3p_sprint_pose();
+    test_tail_gait_change();
     test_real_skyrim_1p_magic_clips();
     test_dragon_breath_art_time();
     test_dynamic_abilities_powers_save_and_cost();

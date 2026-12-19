@@ -288,7 +288,8 @@ void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
 enum { OSK_DRAGON_EV_TAKEOFF = 1, OSK_DRAGON_EV_LAND = 2, OSK_DRAGON_EV_BREATH = 3, OSK_DRAGON_EV_BREATH_TICK = 4,
        OSK_DRAGON_EV_CRASH = 5, OSK_DRAGON_EV_SOUL = 6,
        /* wing buffet (pos = the wing's sweep centre, dir = push direction), tail slap (pos = the tail, dir = push),
-        * crash landing at ~45% health (CRASH_SKID every 0.1 s of the skid: pos = the furrow point, dir = travel) */
+        * crash landing at ~45% health (CRASH_SKID every 0.1 s of the skid: pos = the furrow point, dir = travel);
+        * PERCH: touches down on a rooftop / tower / word wall, in a fight or flown there by a quest */
        OSK_DRAGON_EV_WING = 7, OSK_DRAGON_EV_TAIL = 8, OSK_DRAGON_EV_CRASH_LAND = 9, OSK_DRAGON_EV_CRASH_SKID = 10,
        OSK_DRAGON_EV_PERCH = 11 };
 typedef void (*OskActorDragonFn)(void *user, u32 ref_id, u32 event, const f32 pos[3], const f32 dir[3]);

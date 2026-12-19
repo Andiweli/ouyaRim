@@ -140,6 +140,7 @@ Never attach converted game files (`.osk`, `.oswf`, `.oswz`): they are made from
 | CIRCLE (hold) | Sprint |
 | L / R | Left hand or block / right hand |
 | D-pad up / down / left | Favorites / sneak / first or third person |
+| D-pad left (hold) + right stick | Third-person zoom |
 | SELECT | Skills, magic, items and map; hold for the inventory |
 | SELECT + TRIANGLE | Wait |
 | START | Journal, saving and settings |

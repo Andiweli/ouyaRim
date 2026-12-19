@@ -84,8 +84,7 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->btn_sneak = 0x0040 | OSK_BTN_EXT_L3;    /* d-pad down or rear bottom-left / DS4 L3 */
     s->btn_walk = 0;
     s->btn_view = 0x0001 | OSK_BTN_EXT_R3;     /* select or rear bottom-right / DS4 R3 */
-    s->btn_zoom_in = 0x0010;                   /* d-pad up */
-    s->btn_zoom_out = 0x0020;                  /* d-pad right */
+    s->btn_zoom_in = s->btn_zoom_out = 0;      /* none: the view button held + right stick (d-pad up opens Favorites) */
     s->btn_free_up = 0x0200;                   /* R */
     s->btn_free_down = 0x0100;                 /* L */
     s->btn_free_fast = 0x4000;                 /* cross */

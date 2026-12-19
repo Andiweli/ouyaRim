@@ -20,6 +20,7 @@
 
 #define C_WHITE 0xffffffffu
 #define C_GOLD 0xff40d0ffu
+#define STATUS_FADE_S 0.4f /* the status line's last moments */
 #define C_DIM 0xff909090u
 #define C_RED 0xff5050ffu
 #define C_GREEN 0xff60ff60u
@@ -419,9 +420,14 @@ void osk_ui_init(void) {
 OskUiSettings *osk_ui_settings(void) { return &U.settings; }
 OskUiScreen osk_ui_screen(void) { return U.screen; }
 int osk_ui_over_world(void) {
-    if (U.screen == OSK_UI_NONE || U.screen == OSK_UI_TITLE || U.screen == OSK_UI_FAVORITES || U.screen == OSK_UI_CREDITS) return 0;
-    if (U.screen == OSK_UI_INVENTORY || U.screen == OSK_UI_CONTAINER || U.screen == OSK_UI_GIFT) return 1;
-    return U.root != OSK_UI_TITLE;
+    switch (U.screen) {
+    case OSK_UI_NONE: case OSK_UI_TITLE: case OSK_UI_CREDITS: return 0;
+    /* these open from the title screen too */
+    case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT: case OSK_UI_TUTORIAL: return U.root != OSK_UI_TITLE;
+    /* only ever in a game. U.root says nothing here: it is the menu last gone through, which after New Game or Continue
+     * is still the title (Favorites, waiting, books, locks ... open straight from the game) */
+    default: return 1;
+    }
 }
 int osk_ui_active(void) { return U.screen != OSK_UI_NONE || osk_ui_box_active() || U.qty.active; }
 
@@ -435,6 +441,10 @@ void osk_ui_notice(const char *text) {
 void osk_ui_message(const char *msg, f32 seconds) {
     osk_ui_sanitize(U.msg, sizeof U.msg, msg);
     U.msg_t = seconds;
+}
+
+void osk_ui_tick_status(f32 dt) {
+    if (U.msg_t > 0.f) U.msg_t -= dt;
 }
 
 static void enter(OskUiScreen s) {
@@ -497,7 +507,6 @@ static void journal_refresh(const OskUiContext *c) {
 
 OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
     OskUiEvent ev = {OSK_UI_ACT_NONE, 0};
-    if (U.msg_t > 0.f) U.msg_t -= dt;
     if (!in || !osk_ui_active()) return ev;
     /* d-pad auto repeat (0.35 s, then every 0.1 s) */
     const u32 dpad = OSK_BTN_UP | OSK_BTN_DOWN | OSK_BTN_LEFT | OSK_BTN_RIGHT;
@@ -903,7 +912,10 @@ static void draw_settings(const OskUiDraw *d) {
 }
 
 void osk_ui_draw_status(const OskUiDraw *d) {
-    if (U.msg_t > 0.f && U.msg[0]) textf(d, (SCREEN_W - (int)strlen(U.msg) * GW) / 2, SCREEN_H - 48, C_GOLD, "%s", U.msg);
+    if (U.msg_t <= 0.f || !U.msg[0]) return;
+    const f32 k = U.msg_t < STATUS_FADE_S ? U.msg_t / STATUS_FADE_S : 1.f;
+    const u32 rgba = (C_GOLD & 0x00ffffffu) | (u32)((f32)(C_GOLD >> 24) * k + 0.5f) << 24;
+    textf(d, (SCREEN_W - (int)strlen(U.msg) * GW) / 2, SCREEN_H - 48, rgba, "%s", U.msg);
 }
 
 void osk_ui_map_show_all(int on) { U.map_all = on != 0; }

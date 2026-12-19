@@ -86,31 +86,123 @@ void osk_camera_vanity_tick(OskCamera *c, const OskInput *in, f32 dt) {
     }
 }
 
+#define VIEW_HOLD_S 0.2f /* a tap is shorter: the stick zooms after this long */
+
+/* The view button. Returns 1 while the right stick's up / down zooms instead of looking. */
+static int view_button(OskCamera *c, const OskInput *in, f32 up, f32 dt) {
+    const OskGameSettings *s = c->settings;
+    if (in->pressed & s->btn_view) {
+        c->view_hold_t = 0.f;
+        if (c->mode == OSK_CAMERA_FIRST) {
+            c->mode = OSK_CAMERA_THIRD;
+            c->distance = 0; /* ease out from the head */
+            c->view_held = 2;
+        } else {
+            c->view_held = 1;
+        }
+    } else if (!(in->buttons & s->btn_view)) {
+        if (c->view_held == 1 && c->mode == OSK_CAMERA_THIRD) c->mode = OSK_CAMERA_FIRST, c->distance = 0;
+        c->view_held = 0;
+    }
+    if (!c->view_held || c->mode != OSK_CAMERA_THIRD) return 0;
+    c->view_hold_t += dt;
+    if (c->view_hold_t < VIEW_HOLD_S) return 0;
+    if (up != 0.f) {
+        c->zoom -= up * s->zoom_speed * dt;
+        c->view_held = 2;
+    }
+    return 1;
+}
+
 void osk_camera_look(OskCamera *c, const OskInput *in, f32 dt) {
     const OskGameSettings *s = c->settings;
-    if (!in) return;
+    if (!in || !(dt > 0.f)) { /* a menu or a loading screen came up: whatever happens to the button there is not for us */
+        osk_camera_view_cancel(c);
+        return;
+    }
     if (has_any_input(s, in)) {
         c->idle_t = 0.f;
         vanity_exit(c);
     }
     f32 x = look_curve(s, in->rx);
     f32 y = look_curve(s, s->stick_y_down_positive ? -in->ry : in->ry);
+    if (c->mode != OSK_CAMERA_FREE && view_button(c, in, y, dt)) y = 0;
     if (s->invert_y) y = -y;
     c->yaw += x * s->look_speed_x * dt;
     c->yaw -= floorf((c->yaw + GM_PI) / (2 * GM_PI)) * (2 * GM_PI);
     c->pitch = gm_clampf(c->pitch + y * s->look_speed_y * dt, -s->pitch_limit, s->pitch_limit);
 
     if (c->mode == OSK_CAMERA_FREE) return;
-    if (in->pressed & s->btn_view) {
-        c->mode = c->mode == OSK_CAMERA_FIRST ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
-        c->distance = 0; /* ease out from the head */
-    }
     if (c->mode == OSK_CAMERA_THIRD) {
         if (in->buttons & s->btn_zoom_in) c->zoom -= s->zoom_speed * dt;
         if (in->buttons & s->btn_zoom_out) c->zoom += s->zoom_speed * dt;
         c->zoom = gm_clampf(c->zoom, s->third_dist_min, s->third_dist_max);
     }
 }
+
+/* ------------------------------------------------------------------ shake */
+#define SHAKE_YAW 0.018f   /* radians at strength 1 */
+#define SHAKE_PITCH 0.022f
+#define SHAKE_ROLL 0.012f
+#define SHAKE_MAX 0.08f    /* whatever adds up */
+
+static f32 shake_level(const OskCameraShake *k, int i) {
+    if (k->s[i].t <= 0.f) return 0.f;
+    const f32 r = k->s[i].t / k->s[i].len, age = k->s[i].len - k->s[i].t;
+    return k->s[i].strength * r * r * gm_minf(age / 0.04f, 1.f); /* (no jump on the first frame) */
+}
+
+void osk_camera_shake_add(OskCamera *c, f32 strength, f32 seconds) {
+    if (!(strength > 0.f) || !(seconds > 0.f)) return;
+    int at = 0;
+    f32 low = 1e9f;
+    for (int i = 0; i < OSK_CAMERA_SHAKES; i++) { /* over the one with the least left to give */
+        const f32 r = c->shake.s[i].t > 0.f ? c->shake.s[i].t / c->shake.s[i].len : 0.f, v = c->shake.s[i].strength * r * r;
+        if (v < low) low = v, at = i;
+    }
+    strength = gm_minf(strength, 1.f);
+    if (low > strength) return;
+    c->shake.s[at].strength = strength;
+    c->shake.s[at].t = c->shake.s[at].len = seconds;
+}
+
+void osk_camera_shake_at(OskCamera *c, const f32 at[3], f32 radius, f32 strength, f32 seconds) {
+    f32 d[3];
+    gm_sub(d, at, c->pos);
+    const f32 r = radius > 0.f ? gm_len(d) / radius : 1.f;
+    if (r < 1.f) osk_camera_shake_add(c, strength * (1.f - r), seconds);
+}
+
+f32 osk_camera_hit_strength(f32 damage_frac, int heavy, int stagger, int blocked) {
+    f32 k = 1.5f * gm_clampf(damage_frac, 0.f, 0.35f);
+    if (k < 0.09f) k = 0.f; /* a scratch */
+    if (heavy) k += 0.3f;
+    if (stagger) k += 0.15f;
+    if (blocked) k *= 0.5f;
+    return gm_minf(k, 0.8f);
+}
+
+void osk_camera_shake_update(OskCamera *c, f32 dt, const f32 extra[3]) {
+    OskCameraShake *k = &c->shake;
+    if (!(dt > 0.f)) return;
+    f32 level = 0.f;
+    for (int i = 0; i < OSK_CAMERA_SHAKES; i++) {
+        if (k->s[i].t <= 0.f) continue;
+        k->s[i].t -= dt;
+        level = gm_maxf(level, shake_level(k, i));
+    }
+    k->clock = level > 0.f ? k->clock + dt : 0.f;
+    const f32 t = k->clock; /* 5 to 8 times a second, never in step */
+    k->pitch = level * SHAKE_PITCH * (0.7f * sinf(t * 47.f) + 0.3f * sinf(t * 31.f + 1.f));
+    k->yaw = level * SHAKE_YAW * (0.7f * sinf(t * 37.f + 2.f) + 0.3f * sinf(t * 53.f));
+    k->roll = level * SHAKE_ROLL * sinf(t * 33.f + 4.f);
+    if (extra) k->pitch += extra[0], k->yaw += extra[1], k->roll += extra[2];
+    k->pitch = gm_clampf(k->pitch, -SHAKE_MAX, SHAKE_MAX);
+    k->yaw = gm_clampf(k->yaw, -SHAKE_MAX, SHAKE_MAX);
+    k->roll = gm_clampf(k->roll, -SHAKE_MAX, SHAKE_MAX);
+}
+
+void osk_camera_shake_stop(OskCamera *c) { memset(&c->shake, 0, sizeof c->shake); }
 
 /* Fraction of `motion` a camera-sized sphere centred on `from` can travel. */
 static f32 sphere_cast(const OskCollisionWorld *w, f32 radius, const f32 from[3], const f32 motion[3]) {
@@ -190,7 +282,15 @@ void osk_camera_free_move(OskCamera *c, const OskInput *in, f32 dt) {
 void osk_camera_frame_view(const OskCamera *c, OskFrameView *v) {
     const OskGameSettings *s = c->settings;
     f32 f[3], r[3], u[3];
-    osk_camera_basis(c, f, r, u);
+    if (c->mode == OSK_CAMERA_FREE) {
+        osk_camera_basis(c, f, r, u);
+    } else {
+        OskCamera shaken = *c;
+        shaken.yaw += c->shake.yaw;
+        shaken.pitch += c->shake.pitch;
+        shaken.roll += c->shake.roll;
+        osk_camera_basis(&shaken, f, r, u);
+    }
 
     const f32 view[16] = {
         r[0],  r[1],  r[2],  -gm_dot(r, c->pos),
