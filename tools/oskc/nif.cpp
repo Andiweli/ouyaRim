@@ -426,6 +426,12 @@ private:
         visiting_.erase(b);
     }
 
+    void show(AVObject &o) const { // opt.shown over its own hidden flag
+        if (!opt_.shown) return;
+        const auto it = opt_.shown->find(o.name);
+        if (it != opt_.shown->end()) o.flags = it->second ? o.flags & ~1u : o.flags | 1u;
+    }
+
     // The topmost of opt.moving this hangs on, or is.
     std::string moves(const Ctx &ctx, const AVObject &o, const Xf &parent) {
         if (!ctx.moving.empty() || !opt_.moving || !opt_.moving->count(o.name)) return ctx.moving;
@@ -472,6 +478,7 @@ private:
             const auto it = opt_.node_local->find(o.name);
             if (it != opt_.node_local->end()) std::memcpy(o.local.m, it->second.data(), 48);
         }
+        show(o);
         if (depth == 1 && pctx.mps_root && type(b) == "NiNode") {
             // BSMasterParticleSystem add-on NIFs (MPSFlamesFire, MPSFrostMAGIceSpray, MPSFireBoltFire01) author a
             // -90 deg X rotation on their root child NiNode, which Skyrim replaces with the host BSValueNode's world
@@ -557,6 +564,7 @@ private:
         Reader r = block(b);
         AVObject o;
         read_av(r, o);
+        show(o);
         if (o.collision >= 0) out_.stats.collision_objects++;
         if ((o.flags & 1) && b != unhide_ && !(opt_.particles && emitter_meshes_.count(b))) {
             out_.stats.hidden_skipped++;

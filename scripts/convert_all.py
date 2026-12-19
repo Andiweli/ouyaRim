@@ -59,8 +59,11 @@ OPTIONAL_STAGES = ["pvs"]
 #   v0.6.0-beta: records v5 (18 parity tables: relationships, factions, diseases, default objects ...), audio v3 (reverb
 #   sends, sound categories, acoustic spaces). Converters changed in 0.5.0 without a new number: scripts v2 (overridden
 #   methods), questai v2, physics v4 (havok-on-hit props).
-#   after v0.6.0-beta: ui v3 (which harvestables are gone once picked: coin purses, hanging game).
-STAGE_FORMAT = {"records": 5, "scripts": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2,
+#   After v0.6.0-beta: ui v3 (which harvestables are gone once picked: coin purses, hanging game), scripts v3 (scripts a
+#   reference removes from its base), doors v2 (models that rest at the end of their opening with per-part collision, set
+#   pieces that fall: the keep hallway, the cave bridge), records v6 (AOBJ: the AnimObjects of each clip; NPCA: where the
+#   head's meshes begin), actors v4 (the AnimObjects' meshes).
+STAGE_FORMAT = {"records": 6, "scripts": 3, "doors": 2, "questai": 2, "actors": 4, "player": 4, "meshes": 2, "world": 2,
                 "world2": 2, "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 3, "audio": 3, "voices": 2,
                 "occmesh": 2, "physics": 4}
 

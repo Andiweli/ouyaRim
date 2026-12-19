@@ -990,3 +990,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       ST_Perch_Tower_Shout.
     - The hole sequence (land, bite, inhale, flame, leave) was already right and is unchanged.
     - No pak rebuild: anims.osk already has both clips.
+  - Issue #16, Helgen (branch t3/21b7fe8f, 2026-12-20; HOST + Vita build, hardware pending). Contracts: INTERFACES.md
+    "Helgen: props, the bear, the hallway, the bridge, black spots".
+    - Paks to rebuild (STAGE_FORMAT does it): records.osk + actor_records.osk (records 6), actors_static(_tex) (actors 4),
+      scripts.osk (3), doors.osk (2), then atsolid.osk. An engine with older paks runs, without the fixes that need them.
+    - Checked on the host: Hadvar holds the book and the quill until stage 85; both companions sneak past the bear and say
+      their lines; the hallway falls at stage 310; the bridge is up until the lever.
+    - Open:
+      - The other set pieces converted by the same rule were not looked at one by one.
+      - A bot run with Hadvar stood still after stage 490 (90,000 frames); cause unknown.
+      - `app_chargen_body` drops all of the player's head parts but the face under a helmet, eyes too.

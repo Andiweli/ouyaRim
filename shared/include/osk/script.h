@@ -281,9 +281,12 @@ typedef struct OskScrBindForm {
     u32 frag_off;    /* OskScrBindFrag[frag_count] */
 } OskScrBindForm;
 
+/* A reference can take a script of its base's away (VMAD script status 2, "removed"; 253 do in Skyrim.esm): the row then
+ * only names the class, which is not to be attached to the reference. */
+#define OSK_SCR_ATTACH_REMOVED 0xFFFFu
 typedef struct OskScrBindAttach {
     u32 class_name;  /* name id */
-    u16 alias;       /* quest alias index + 1 (0 = the form itself) */
+    u16 alias;       /* quest alias index + 1 (0 = the form itself), or OSK_SCR_ATTACH_REMOVED */
     u16 prop_count;
     u32 prop_off;    /* OskScrBindProp[prop_count] */
 } OskScrBindAttach;

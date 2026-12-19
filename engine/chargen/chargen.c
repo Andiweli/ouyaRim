@@ -962,8 +962,8 @@ static void *build_skin(const OskCgLook *l, const char *path1, const SkinEnt *e,
     free(pos);
     OskMaterial *mat = (OskMaterial *)(m1 + h->material_offset);
     for (u32 i = 0; i < h->material_count; i++) {
+        if (mat[i].shader_class != OSK_SHADER_SKIN) continue; /* (the bodies' underwear has its own texture: the skin's on it was issue #16's black spots) */
         if (e) { skin_dress(&mat[i], e); continue; }
-        if (mat[i].shader_class != OSK_SHADER_SKIN) continue;
         u32 slot = skin_slot_of(mat[i].diffuse_key);
         const OskCgRaceSex *rs = rsex(l);
         SkinEnt s;

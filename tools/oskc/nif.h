@@ -259,6 +259,7 @@ struct NifParseOptions {
     bool ref_root = true;     // T-ROOTXF: model placed by a reference: Skyrim replaces the root node's local transform with the
                               // reference's, so the NIF's own one (e.g. wrbreezebase.nif, -90 deg about Z) is never applied
     const std::map<std::string, std::array<f32, 12>> *node_local = nullptr; // nodes that stand elsewhere than in the file (3x4, row-major, in the parent)
+    const std::map<std::string, bool> *shown = nullptr; // nodes and shapes an animation shows (true) or hides, whatever their own flag says
     const std::set<std::string> *moving = nullptr; // nodes a sequence moves: NifGeom::moving, NifFile::moving
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };

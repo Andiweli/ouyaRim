@@ -40,3 +40,5 @@ endif()
 if(TARGET oskc_lib)
   osk_add_test(test_oskc_physics_vmad oskc_physics_vmad_test.cpp LIBS oskc_lib)
 endif()
+# Issue #16: set pieces (the keep's hallway that falls in): drawn before, during and after
+osk_add_test(test_world_pieces world_pieces_test.c LIBS osk_world)

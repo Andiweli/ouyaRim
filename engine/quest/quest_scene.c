@@ -252,6 +252,13 @@ static void finish_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32
     }
 }
 
+/* The current phase is over (or skipped): so are the actions that end in it. MQ101KeepScene5A skips its phase 15 once the
+ * player went ahead; the walk of phases 12-15 then ran for ever, and kept Hadvar from every later one (the bear's). */
+static void finish_phase_actions(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, const OskRecSceneAction *a) {
+    for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
+        if ((r->act[i] == SA_RUNNING || r->act[i] == SA_LOOP_WAIT) && a[i].end_phase <= (u32)r->phase) finish_action(qs, r, s, i, &a[i]);
+}
+
 static void enter_phase(OskQuestSys *qs, SceneRun *r, const OskRecScen *s) {
     r->phase_time = 0;
     r->phase_started = 1;
@@ -330,6 +337,9 @@ int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
     for (u32 i = 0; i < OSK_Q_MAX_SCENES && !r; i++) if (!qs->scenes[i].scene) r = &qs->scenes[i];
     if (!r) { OSK_LOGW("quest: no free scene slot for %08X", scene); return 0; }
     memset(r, 0, sizeof *r);
+    for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) /* (starts again at 1 whenever no scene runs: 16 bits last) */
+        if (qs->scenes[i].scene && qs->scenes[i].order >= r->order) r->order = (u16)(qs->scenes[i].order + (qs->scenes[i].order < 0xFFFFu));
+    if (!r->order) r->order = 1;
     r->scene = scene;
     r->phase = 0;
     qs->q2.scenes_started++;
@@ -449,7 +459,13 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 if (r->settle_stack && !osk_script_stack_alive(qs->vm, r->settle_stack)) r->settle = 0.f;
                 else { r->settle -= dt; return; }
             }
-            if (!osk_quest_cond_eval(qs, p->start, &ctx)) { osk_trace("phase", "scene %08X phase %d skipped", (unsigned)r->scene, r->phase); r->phase++; continue; } /* skipped */
+            if (!osk_quest_cond_eval(qs, p->start, &ctx)) { /* skipped: what was to end in it ends all the same */
+                osk_trace("phase", "scene %08X phase %d skipped", (unsigned)r->scene, r->phase);
+                finish_phase_actions(qs, r, s, a);
+                if (!r->scene) return;
+                r->phase++;
+                continue;
+            }
             osk_trace("phase", "scene %08X phase %d enter", (unsigned)r->scene, r->phase);
             enter_phase(qs, r, s);
             if (!r->scene) return;
@@ -540,9 +556,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
             }
         }
         if (!done) return;
-        for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
-            if ((r->act[i] == SA_RUNNING || r->act[i] == SA_LOOP_WAIT) && a[i].end_phase <= (u32)r->phase)
-                finish_action(qs, r, s, i, &a[i]);
+        finish_phase_actions(qs, r, s, a);
         const u32 stack = qs->bind ? osk_script_run_fragment(qs->vm, qs->bind, r->scene, OSK_SCR_FK_PHASE_END, (u16)r->phase) : 0;
         if (!r->scene) return; /* the fragment stopped the scene */
         /* (MQ101: "the key is Ralof's" is set at the end of one phase, and the next two go by it) */

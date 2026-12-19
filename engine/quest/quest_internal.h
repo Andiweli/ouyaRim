@@ -116,7 +116,9 @@ typedef struct SceneRun {
     u32 settle_stack;  /* that fragment's stack (0 = deferred / none): the wait ends when it does */
     f32 phase_time;
     u8 phase_started;
-    u8 pad[3];
+    u8 pad[1];
+    u16 order;              /* which scene began after which (1 up): an actor two scenes want is the later one's. 0 = a save
+                             * from before this was kept (these bytes were padding) */
     u8 act[OSK_Q_SCENE_ACTIONS];      /* SA_* per action (table order) */
     f32 act_left[OSK_Q_SCENE_ACTIONS];/* seconds left for a running dialogue/timer action */
     u32 act_info[OSK_Q_SCENE_ACTIONS];/* INFO being said (end fragment) */
@@ -669,6 +671,7 @@ void osk_q_ai_reset(OskQuestSys *qs);
 void osk_q_ai_after_load(OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
 int osk_q_ai_greeting(OskQuestSys *qs, u32 ref);
+int osk_q_ai_sneaks(const OskQuestSys *qs, u32 ref); /* its package or a script has it sneak */
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
 void osk_q_ai_scene_end(OskQuestSys *qs, u32 scene);

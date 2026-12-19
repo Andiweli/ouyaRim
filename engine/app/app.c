@@ -80,6 +80,7 @@
 #endif
 #include "app/app_chargen.h"
 #include "app/app_skills.h"
+#include "world/pieces.h"
 #include "world/world.h"
 #include "world/world_sunmap.h"
 #include <osk/emittance.h>
@@ -1059,6 +1060,9 @@ typedef struct Swing {
     u32 cell, idx, form, base;
     f32 t;            /* 0 shut .. 1 open */
     u8 open, col, frame; /* open: where it is going; col: its own collision is out; frame: 0 no, 1 asked for, 2 in, 3 has none */
+    u8 parts;         /* OSK_DOORF_REVERSED, raised: the parts' own collision: 0 no, 1 asked for, 2 in */
+    f32 col_t;        /* its own collision goes past this (0: as it begins) */
+    f32 age;          /* s since its cell came in: what a script's OnLoad sets is there at once */
     f32 leaf[4];      /* sphere of the first part as it stands */
 } Swing;
 static struct {
@@ -1075,7 +1079,7 @@ static int swing_anim(u32 base) { /* index in SW.anim, -1 = none */
         if (SW.anim[i].used < SW.anim[old].used) old = i;
     }
     OskRecDoorAnim a;
-    if (!ui_row("DRAN", base, &a, sizeof a) || !a.parts || a.parts > OSK_DOOR_PARTS) return -1;
+    if (!ui_row("DRAN", base, &a, sizeof a) || (!a.parts && !(a.flags & OSK_DOORF_PIECES)) || a.parts > OSK_DOOR_PARTS) return -1;
     SW.anim[old].base = 0;
     for (u32 p = 0; p < a.parts; p++) {
         const OskRecList l = {a.part[p].keys, OSK_DOOR_KEYS * 7};
@@ -1091,18 +1095,25 @@ static Swing *swing_at(u32 cell, u32 idx) {
         if (SW.d[i].cell == cell && SW.d[i].idx == idx) return &SW.d[i];
     return NULL;
 }
+static int swing_gone(const Swing *s) { return s->col_t > 0.f ? s->t > s->col_t : s->open || s->t > 0.f; }
 static int swing_open_at(u32 cell, u32 idx) {
     const Swing *s = swing_at(cell, idx);
-    return s && (s->open || s->t > 0.f);
+    return s && swing_gone(s);
 }
 static u64 swing_frame_key(const OskRecDoorAnim *a) { return (u64)a->frame[1] << 32 | a->frame[0]; }
+static u64 swing_part_key(const OskRecDoorPart *p) { return (u64)p->mesh[1] << 32 | p->mesh[0]; }
+static void swing_parts_release(Swing *s, const OskRecDoorAnim *a) {
+    for (u32 p = 0; s->parts && p < a->parts; p++) scol_release(swing_part_key(&a->part[p]));
+    s->parts = 0;
+}
 /* The cell's collision goes (or the cell): so did the frame's. */
 static void swing_col_out(u32 cell) {
     for (u32 i = 0; i < SW.n; i++) {
         Swing *s = &SW.d[i];
         if (s->cell != cell) continue;
-        const int a = s->frame ? swing_anim(s->base) : -1;
-        if (a >= 0) scol_release(swing_frame_key(&SW.anim[a].a));
+        const int a = s->frame || s->parts ? swing_anim(s->base) : -1;
+        if (a >= 0) swing_parts_release(s, &SW.anim[a].a);
+        if (a >= 0 && s->frame) scol_release(swing_frame_key(&SW.anim[a].a));
         s->col = s->frame = 0;
     }
 }
@@ -1128,6 +1139,8 @@ static void swing_cell_event(int event, const OskWorldCell *c) {
         s->base = r->base_form_id;
         s->open = (u8)osk_quest_door_open(qs, s->form);
         s->t = s->open ? 1.f : 0.f;
+        OskRecPieces pc;
+        if (a.flags & OSK_DOORF_PIECES && ui_row("DPCE", s->base, &pc, sizeof pc)) s->col_t = pc.col_t;
     }
 }
 static const OskCellRef *swing_ref(const Swing *s) {
@@ -1157,6 +1170,11 @@ static void swing_mul(const f32 a[12], const f32 b[12], f32 o[12]) {
 static void swing_sphere(const f32 m[12], const f32 s[4], f32 scale, f32 o[4]) {
     for (int i = 0; i < 3; i++) o[i] = m[i * 4] * s[0] + m[i * 4 + 1] * s[1] + m[i * 4 + 2] * s[2] + m[i * 4 + 3];
     o[3] = s[3] * scale;
+}
+/* A set piece's row, in place (NULL: the base is none). */
+static const OskRecPieces *swing_pieces(u32 base) {
+    const OskRecLookup *t = ui_tab("DPCE");
+    return t ? (const OskRecPieces *)osk_rec_lookup_row_ptr(t, base) : NULL;
 }
 /* People open the doors they walk up to. */
 static void swing_people(OskQuestSys *qs) {
@@ -1201,6 +1219,7 @@ static void swing_frame(f32 dt) {
         const OskCellRef *r = swing_ref(s);
         if (!r) continue;
         const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1], d2 = dx * dx + dy * dy;
+        if (s->age < 1.f) s->age += dt;
         if (moved) {
             const u8 open = (u8)osk_quest_door_open(qs, s->form);
             if (open != s->open) {
@@ -1213,12 +1232,13 @@ static void swing_frame(f32 dt) {
         }
         const f32 to = s->open ? 1.f : 0.f;
         const int out = s->open || s->t > 0.f;
-        if (!out && !s->col) continue;
+        const OskRecPieces *pc = d2 < 12000.f * 12000.f ? swing_pieces(s->base) : NULL;
+        if (!out && !s->col && !pc) continue;
         const int ai = swing_anim(s->base);
         if (ai < 0) continue;
         const OskRecDoorAnim *a = &SW.anim[ai].a;
         if (s->t != to) {
-            const f32 len = s->open ? a->open_s : a->close_s, step = d2 > 6000.f * 6000.f || len < 0.05f ? 1.f : dt / len;
+            const f32 len = s->open ? a->open_s : a->close_s, step = d2 > 6000.f * 6000.f || len < 0.05f || s->age < 1.f ? 1.f : dt / len;
             s->t = s->t < to ? (s->t + step > to ? to : s->t + step) : (s->t - step < to ? to : s->t - step);
         }
         /* what one bumps into */
@@ -1226,15 +1246,24 @@ static void swing_frame(f32 dt) {
         for (u32 k = 0; k < SCOL_CELLS && !cc; k++)
             if (SC.cell[k].id == s->cell) cc = &SC.cell[k];
         if (cc && cc->added && cc->in) {
-            const int now = s->open || s->t > 0.f;
+            const int now = swing_gone(s);
             if (now != s->col) {
                 if (!now && s->frame) {
                     osk_collision_remove_owner(A.col, s->cell, (s->cell << 16) | s->idx);
+                    swing_parts_release(s, a);
                     scol_release(swing_frame_key(a));
                     s->frame = 0;
                 }
                 s->col = (u8)now;
                 scol_ref_sync(cc, s->idx);
+            }
+            const int raised = a->flags & OSK_DOORF_REVERSED && s->t >= 1.f;
+            if (now && s->parts && !raised) { /* it comes down: what stood in the way does no longer (the frame goes back in below) */
+                if (s->parts == 2) {
+                    osk_collision_remove_owner(A.col, s->cell, (s->cell << 16) | s->idx);
+                    if (s->frame == 2) s->frame = 1;
+                }
+                swing_parts_release(s, a);
             }
             if (now && s->frame < 2) {
                 if (!s->frame) scol_acquire(swing_frame_key(a)), s->frame = 1;
@@ -1242,12 +1271,37 @@ static void swing_frame(f32 dt) {
                 if (!m || m->state == SC_NONE || m->state == SC_BAD) s->frame = 3;
                 else if (m->state == SC_READY) scol_add(m, r->world, s->cell, (s->cell << 16) | s->idx, 0), s->frame = 2;
             }
+            if (now && raised && s->parts < 2) {
+                for (u32 p = 0; !s->parts && p < a->parts; p++) scol_acquire(swing_part_key(&a->part[p]));
+                s->parts = 1;
+                u32 wait = 0;
+                for (u32 p = 0; p < a->parts; p++) {
+                    const SColMesh *m = scol_find(swing_part_key(&a->part[p]), 0);
+                    wait += m && m->state != SC_NONE && m->state != SC_BAD && m->state != SC_READY;
+                }
+                for (u32 p = 0; !wait && p < a->parts; p++) {
+                    const SColMesh *m = scol_find(swing_part_key(&a->part[p]), 0);
+                    f32 at[12], world[12];
+                    if (!m || m->state != SC_READY) continue;
+                    swing_part((const f32(*)[7])SW.anim[ai].key[p], 1.f, at);
+                    swing_mul(r->world, at, world);
+                    scol_add(m, world, s->cell, (s->cell << 16) | s->idx, 0);
+                }
+                if (!wait) s->parts = 2;
+            }
         }
-        if (s->t <= 0.f || d2 > 12000.f * 12000.f || nd == OSK_WORLD_DOORS || !osk_world_ref_enabled(s->cell, s->idx)) continue;
+        if ((s->t <= 0.f && !pc) || d2 > 12000.f * 12000.f || nd == OSK_WORLD_DOORS || !osk_world_ref_enabled(s->cell, s->idx)) continue;
+        if (pc) {
+            u32 n;
+            const u32 *data = (const u32 *)osk_rec_lookup_list_ptr(ui_tab("DPCE"), (OskRecList){pc->first, pc->count * OSK_PIECE_U32S(pc->keys)}, 1, &n);
+            nd += osk_pieces_draw(pc, data, s->t, d2 < 3000.f * 3000.f, s->form, s->base, r->world, r->scale > 0.f ? r->scale : 1.f, draw + nd, OSK_WORLD_DOORS - nd);
+            continue;
+        }
         OskWorldDoor *o = &draw[nd++];
         o->form_id = s->form;
         o->base_form_id = s->base;
         o->wall = !(r->flags & OSK_REFF_DOOR);
+        o->slot = o->hold = 0;
         o->parts = 0;
         const f32 scale = r->scale > 0.f ? r->scale : 1.f;
         for (u32 p = 0; p < a->parts; p++) {
@@ -5969,7 +6023,13 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     (void)user, (void)p2;
     const int pc = ref == 0x14u;
     switch (func) {
-    case OSK_CF_IS_SNEAKING: *v = (f32)(pc && A.player.sneaking); return 1;
+    case OSK_CF_IS_SNEAKING: {
+        OskActorState as;
+        if (pc) { *v = (f32)(A.player.sneaking != 0); return 1; }
+        if (!osk_actors_get_loaded(ref, &as)) return 0; /* (elsewhere: what its package says) */
+        *v = (f32)as.sneaking;
+        return 1;
+    }
     case OSK_CF_GET_OFFERS_SERVICES_NOW: *v = (f32)(ref && !pc && vendor_open(ref)); return 1;
     case OSK_CF_IS_RAINING: *v = (f32)(A.env_ok && A.env_state.rain > 0.1f); return 1;
     case OSK_CF_IS_SNOWING: *v = (f32)(A.env_ok && A.env_state.snow > 0.1f); return 1;
@@ -7077,6 +7137,7 @@ static void qg_directives(f32 dt) {
         ad.speed = d[i].speed;
         ad.unarmed = d[i].unarmed != 0 || d[i].tied;
         ad.drawn = d[i].drawn && !ad.unarmed;
+        ad.sneaks = d[i].sneaks != 0;
         ad.tied = d[i].tied != 0;
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
@@ -7096,7 +7157,7 @@ static void qg_directives(f32 dt) {
                 const f32 fx = ad.anchor[0] - ap[0], fy = ad.anchor[1] - ap[1];
                 memcpy(ad.goal, ad.anchor, sizeof ad.goal);
                 ad.heading = ad.anchor_rot[2];
-                if (fx * fx + fy * fy < 64.f * 64.f) ad.kind = 2;
+                if (fx * fx + fy * fy < 64.f * 64.f) ad.kind = 2, ad.afoot = 1;
                 else ad.idle_clip = 0, ad.exact = 1, ad.faces = 1;
             } else if (osk_quest_rider_seat(qs, d[i].ref, ad.goal, &ad.heading)) {
                 /* T-QUEST2: a cart rider sits in its seat (before: it walked after the moving cart on the ground,
@@ -7528,7 +7589,7 @@ static int qcb_action(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f,
             return 1;
         }
         return 0;
-    case OSK_QDO_START_SNEAKING: if (pc) A.player.sneaking = 1; return 1;
+    case OSK_QDO_START_SNEAKING: if (pc) A.player.sneaking = 1; return 1; /* (an NPC: OskQuestAiDirective.sneaks) */
     case OSK_QDO_EXPRESSION:
         if (ref && !pc) {
             if ((s32)a < 0) osk_actors_set_emotion(ref, OSK_EMO_NEUTRAL, 0.f, 0.f);
@@ -9548,7 +9609,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     app_perk_engine_sync();
     osk_app_install_console_callbacks();
     { /* Pre-open gameplay UI/record lookup tables at boot so cell loads and targeting never do sync card reads. */
-        static const char k_prewarm[][5] = {"DWAL", "DRAN", "ULCK", "UNAM", "UHRV", "UFRN", "UOWN", "UALI",
+        static const char k_prewarm[][5] = {"DWAL", "DRAN", "DPCE", "ULCK", "UNAM", "UHRV", "UFRN", "UOWN", "UALI",
                                             "MESG", "USND", "VEND", "STRU", "STRP", "BOOK"};
         for (u32 i = 0; i < OSK_ARRAY_COUNT(k_prewarm); i++) (void)ui_tab(k_prewarm[i]);
     }

@@ -17,3 +17,5 @@ osk_add_test(test_game_world_systems game_world_systems.c LIBS osk_game osk_save
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_game_world_systems PRIVATE m)
 endif()
+# Issue #16: the race's skin stays off the underwear (engine/chargen/chargen.c included by the test)
+osk_add_test(test_chargen_skin chargen_skin_test.c LIBS osk_asset osk_platform osk_core)

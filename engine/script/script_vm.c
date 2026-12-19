@@ -2033,6 +2033,16 @@ static const OskScrBindFrag *frag_find(const void *bindings, u32 form_id, u16 ki
         vm->async = _a;                  \
     } while (0)
 
+/* The reference has this script of its base's taken away. (The Helgen cave's drawbridge swaps its base's two-state script
+ * for one of its own: with both, one raised it again as the other let it down.) */
+static int bound_removed(const void *bindings, u32 ref, u32 class_name) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, ref);
+    const OskScrBindAttach *at = f ? (const OskScrBindAttach *)((const u8 *)bindings + f->attach_off) : NULL;
+    for (u32 i = 0; f && i < f->attach_count; i++)
+        if (at[i].alias == OSK_SCR_ATTACH_REMOVED && at[i].class_name == class_name) return 1;
+    return 0;
+}
+
 u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id) {
     const OskScrBindForm *f = osk_script_bindings_find(bindings, src_form);
     if (!f) return 0;
@@ -2051,6 +2061,7 @@ u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_fo
     const OskScrBindAttach *at = (const OskScrBindAttach *)(b + f->attach_off);
     u32 made = 0;
     for (u32 i = 0; i < f->attach_count; i++) {
+        if (at[i].alias == OSK_SCR_ATTACH_REMOVED || (src_form != form_id && bound_removed(bindings, form_id, at[i].class_name))) continue;
         OskScriptInst inst = osk_script_instance_create(vm, form_id, at[i].alias, at[i].class_name);
         if (!inst) continue;
         made++;

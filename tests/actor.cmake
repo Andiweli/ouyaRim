@@ -27,3 +27,7 @@ osk_add_test(test_actor_sched ${CMAKE_CURRENT_SOURCE_DIR}/actor_sched_test.cpp $
 if(TARGET osk_chargen)
   osk_add_test(test_actor_race_stats ${CMAKE_CURRENT_SOURCE_DIR}/actor_race_stats_test.cpp LIBS osk_chargen osk_asset osk_platform osk_core)
 endif()
+# Issue #16: AnimObjects in an actor's hands, sneaking, what a helmet hides (engine/actor/actor.c included by the test).
+if(TARGET osk_actor)
+  osk_add_test(test_actor_props ${CMAKE_CURRENT_SOURCE_DIR}/actor_props_test.c LIBS osk_actor)
+endif()

@@ -2126,3 +2126,26 @@ named new field/flag rather than changing existing layouts.
   - `OskActorDirective.act_aim` / `act_at[3]` pass it to the actor.
   - While a ground or perch breath has an aim ahead of the head (within about 100 degrees of the heading), the flame
     points from the mouth at it. Otherwise it keeps the old fixed pitch.
+
+### Helgen: props, the bear, the hallway, the bridge, black spots (issue #16, 2026-12-20; additive)
+- **AnimObjects (`osk/packages.h` 'AOBJ', `engine/actor/anim_props.h`):**
+  - Key: the low half of a clip's path key. Row: OskRecList of `OskClipProp` (mesh, bone, from, until).
+  - osk-records reads them out of the behaviour graphs (tools/oskc/anim_props.cpp): the AnimObjLoad / AnimObjDraw events of
+    states, the AnimObjDraw / AnimObjectUnequip triggers of clips. The bone is the prop NIF's "Prn".
+  - The actor acquires the meshes when a clip that has some begins (resource cache, never waited for) and draws them, with
+    their shadows, like attachments. `OskActorInfo.props`: how many are in hand.
+  - `OskActorDirective.afoot`: a directive's clip is played standing on its mark, not in a vehicle.
+- **Sneaking:** `OskQuestAiDirective.sneaks` (the package's "Always Sneak", PKDT 0x20000, or Actor.StartSneaking) ->
+  `OskActorState.sneaking`. Humans go crouched with the sneak clips at their own pace; a fight stands them up.
+- **Scenes:** an actor in two running scenes belongs to the one that began last (`SceneRun.order`, in what was padding, so
+  saves stay valid). A skipped phase ends the actions due to end in it.
+- **Scripts (`osk/script.h`):** an `OskScrBindAttach` with alias `OSK_SCR_ATTACH_REMOVED` names a script of its base's that
+  the reference takes away (VMAD status 2 bit).
+- **Doors (`osk/records_door.h`):**
+  - `OSK_DOORF_REVERSED`: the model rests lowered / open; t = 1 is raised / shut. Collision goes with each part.
+  - `OSK_DOORF_PIECES` + 'DPCE': a set piece (`engine/world/pieces.h`), drawn as it was before, piece by piece while it falls,
+    and as it is after. "PlayAnim02" brings it down, "PlayAnim01" puts it back. Its end collision comes in at `col_t`.
+- **Heads (`osk/actors.h`):** NPCA `flags` bits 8..15 say where the head's meshes begin (`osk_look_head_first`; 0 in older
+  tables: nothing is hidden). `osk_head_part_hidden(partition, covered)`: hair, long hair and ears under what covers their
+  slots; a helmet on slot 30 leaves the neck only.
+- **Player's skin (`chargen.c`):** the race's body texture goes on SKIN materials only, never on the underwear.

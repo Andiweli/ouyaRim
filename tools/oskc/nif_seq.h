@@ -109,6 +109,18 @@ struct Track {
 struct Sequence {
     f32 start = 0, stop = 0;
     std::map<std::string, Track> nodes;
+    std::map<std::string, std::vector<std::pair<f32, u8>>> shown; // NiVisController: from when on it is seen (1) or not (0)
+    std::map<std::string, bool> shown_at(f32 t) const {
+        std::map<std::string, bool> r;
+        for (const auto &v : shown) {
+            u8 on = v.second.front().second;
+            for (const auto &k : v.second)
+                if (k.first <= t) on = k.second;
+            r[v.first] = on != 0;
+        }
+        return r;
+    }
+    std::vector<std::pair<f32, std::string>> text; // NiTextKeyExtraData
 };
 
 struct File {
@@ -159,6 +171,20 @@ struct File {
         if (!keys(p, e, 3, t.move)) { why = "short"; return false; }
         return true;
     }
+    // A NiBoolInterpolator's keys (its value, when it has none: at 0).
+    std::vector<std::pair<f32, u8>> bools(s32 ip) const {
+        std::vector<std::pair<f32, u8>> r;
+        if (!nif.blocks.valid(ip) || nif.blocks.type(ip) != "NiBoolInterpolator" || nif.blocks.sizes[(size_t)ip] < 5) return r;
+        const s32 dt = (s32)rd32(block(ip) + 1);
+        if (nif.blocks.valid(dt) && nif.blocks.type(dt) == "NiBoolData" && nif.blocks.sizes[(size_t)dt] >= 4) {
+            const u8 *p = block(dt);
+            const u32 n = rd32(p);
+            p += 8;
+            for (u32 i = 0; i < n && p + 5 <= end(dt); i++, p += 5) r.emplace_back(rdf(p), p[4]);
+        }
+        if (r.empty() && block(ip)[0] < 2) r.emplace_back(0.f, block(ip)[0]);
+        return r;
+    }
     bool sequence(const char *name, Sequence &q, std::string &why) const {
         for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
             if (nif.blocks.type((s32)b) != "NiControllerSequence") continue;
@@ -167,11 +193,22 @@ struct File {
             const u32 n = rd32(p + 4);
             p += 12;
             for (u32 i = 0; i < n; i++, p += 29) {
+                if (str(rd32(p + 17)) == "NiVisController") {
+                    auto v = bools((s32)rd32(p));
+                    if (!v.empty()) q.shown.emplace(str(rd32(p + 9)), std::move(v));
+                    continue;
+                }
                 if (str(rd32(p + 17)) != "NiTransformController") continue;
                 Track t;
                 if (track((s32)rd32(p), t, why)) q.nodes.emplace(str(rd32(p + 9)), t);
             }
             q.start = rdf(p + 16), q.stop = rdf(p + 20);
+            if (const s32 tk = (s32)rd32(p + 4); nif.blocks.valid(tk) && nif.blocks.type(tk) == "NiTextKeyExtraData" && nif.blocks.sizes[(size_t)tk] >= 8) {
+                const u8 *k = block(tk) + 4;
+                const u32 m = rd32(k);
+                k += 4;
+                for (u32 i = 0; i < m && k + 8 <= end(tk); i++, k += 8) q.text.emplace_back(rdf(k), str(rd32(k + 4)));
+            }
             return true;
         }
         return false;
