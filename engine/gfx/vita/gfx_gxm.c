@@ -655,8 +655,8 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         g_gfx.effect_fast = diag_toggle("effect_fast.txt", "OSK_EFFECT_FAST", 1, NULL, NULL); /* T-EFFECT2: hw29, -3.3 ms at waterfalls, same picture */
         GFX_LOGI("T-EFFECT2: effect_fast %s", g_gfx.effect_fast ? "ON" : "off");
         int sd_seen = 0;
-        g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 420.0f, &sd_seen);
-        if (!sd_seen) g_gfx.spec_dist = 420.0f;
+        g_gfx.spec_dist = diag_toggle_f32("spec_dist.txt", "OSK_SPEC_DIST", 600.0f, &sd_seen);
+        if (!sd_seen) g_gfx.spec_dist = 600.0f;
         g_gfx.spec_dist_def = g_gfx.spec_dist;
         int ga_seen = 0;
         g_gfx.gov_at_us = diag_toggle_f32("gov_at.txt", "OSK_GOV_AT", 14.0f, &ga_seen);

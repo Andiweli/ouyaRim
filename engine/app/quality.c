@@ -95,29 +95,36 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->vblank_interval = 1;
         q->frame_budget_ms = 16.7f;
         q->frame_dt = 1.f / 60.f;
-        /* native 960x544; locked 60 FPS with strictly increased draw distances, full particles, & responsive governor */
-        q->detail_radius = 1;   /* 3x3 full-detail drawn cells + 5x5 RAM/GPU structural preload halo (zero mesh-cache eviction) */
-        q->terrain_radius = 2;  /* 5x5 full-detail terrain (up from 3x3) */
-        q->lod_switch_cells[0] = 1.25f; /* +25%-+40% longer high-detail LOD reach (up from {1.0, 2.2, 5.0}) */
-        q->lod_switch_cells[1] = 2.8f;
-        q->lod_switch_cells[2] = 7.0f;
-        q->lod_radius_cells = 18.0f; /* ~1050 m full Skyrim mountain horizon (2.0x up from 9.0) */
-        q->tree_lod_cells = 7.5f;    /* ~440 m distant pine forests (1.67x up from 4.5) */
-        q->min_screen_px = 2.4f;     /* draws smaller/farther objects (down from 3.0 px) */
-        q->grass_radius = 768.f;     /* +20% grass reach (up from 640 u) */
-        q->grass_max_tris = 3000;    /* +25% grass density cap (up from 2400) */
-        q->point_lights_max = 2;     /* framewide cap; per-draw light_sets give up to 4 lights indoors */
-        q->mesh_lod_px = 2.0f;  /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
-        q->nm_lod_px = 384.f;   /* 1.33x farther outdoor normal maps (down from 512 px); 48 px inside interiors */
-        q->gov_budget_ms = 14.0f;
-        q->ptc_max = 2048;      /* full m1 particle pool (up from 280): eliminates particles.pool_full */
-        q->ptc_emitters = 64;   /* full m1 emitter cap (up from 18): eliminates particles.emitters_full */
-        q->ptc_radius = 3200.f; /* +25% particle draw distance (up from 2560 u) */
-        q->ptc_px = 11500.f;    /* 60 FPS Alduin firestorm fill budget (keeps all 64 emitters active without overdraw hitches) */
-        q->ptc_birth = 0.85f;   /* +21% particle birth rate (up from 0.70) */
-        q->gov_base_ms = 5.6f;
-        q->gov_max_px = 44.f;   /* 22% gentler worst-case culling (down from 56 px); closed loop keeps cull=0 when on time */
-        q->gov_lod_max = 5.5f;  /* 22% sharper worst-case mesh LOD (down from x7.0) */
+        /* native 960x544; locked 60 FPS using banked CPU/GPU headroom for dramatically wider draw distances & detail */
+        q->detail_radius = 1;   /* 3x3 full-detail drawn cells + 5x5 RAM/GPU structural preload halo */
+        q->terrain_radius = 2;  /* 5x5 full-detail terrain (seamless handoff to L4 .btr at 2 cells; preserves VRAM) */
+        q->lod_switch_cells[0] = 1.65f; /* 1.32x-1.43x farther crisp L4/L8/L16 object & terrain LOD (up from {1.25,2.8,7}) */
+        q->lod_switch_cells[1] = 3.6f;
+        q->lod_switch_cells[2] = 10.0f;
+        q->lod_radius_cells = 36.0f;    /* ~2.1 km mountain/terrain horizon (2.0x up from 18) */
+        q->lod_obj_radius_cells = 18.0f;/* decoupled L16 .bto castles/ruins/mountains out to 18 cells (2.6x up from 7!) */
+        q->tree_lod_cells = 9.0f;       /* 1.20x farther full-density 4x4 pine forests (up from 7.5) */
+        q->tree_far_cells = 20.0f;      /* merged 16x16 far forest super-blocks out to 20 cells (was off!) */
+        q->tree_far_density = 0.16f;
+        q->fade_range_mult = 5.8f;      /* +16% farther static props/rocks/clutter fade-out (up from 5.0) */
+        q->min_screen_px = 1.9f;        /* 1.26x smaller/farther objects drawn (down from 2.4 px) */
+        q->z_far = 262144.f;            /* 2.0x far clip plane so distant mountain peaks never clip */
+        q->grass_radius = 864.f;        /* +12.5% farther grass reach (up from 768 u) */
+        q->grass_max_tris = 3300;       /* +10% grass density cap (up from 3000) */
+        q->actor_far_cull_px = 18.f;    /* 1.39x farther visible NPCs/creatures (down from 25 px) */
+        q->actor_spawn_radius = 7500.f; /* +25% farther NPC/wildlife spawn radius (up from 6000 u) */
+        q->point_lights_max = 2;        /* framewide cap; per-draw light_sets give up to 4 lights indoors */
+        q->mesh_lod_px = 2.0f;          /* crisp near/mid geometry; >120px hero/trees protected <=2.2px in gfx_submit.c */
+        q->nm_lod_px = 336.f;           /* 1.14x farther crisp outdoor normal maps (down from 384 px); 48 px indoors */
+        q->gov_budget_ms = 14.8f;       /* recalibrated for post-optimization CPU/GPU headroom */
+        q->ptc_max = 2048;              /* full m1 particle pool */
+        q->ptc_emitters = 64;           /* full m1 emitter cap */
+        q->ptc_radius = 3800.f;         /* +19% particle draw distance (up from 3200 u) without valley mist spikes */
+        q->ptc_px = 11500.f;            /* 60 FPS waterfall/firestorm fillrate cap */
+        q->ptc_birth = 0.90f;           /* higher particle birth rate (up from 0.85) */
+        q->gov_base_ms = 5.0f;
+        q->gov_max_px = 42.f;           /* safety net for peak flythrough frames while staying low normally */
+        q->gov_lod_max = 5.0f;          /* sharper worst-case mesh LOD (down from x5.5) */
     }
 }
 
@@ -239,13 +246,17 @@ void osk_quality_apply_drawdist(OskQuality *q, f32 mult) {
     }
     /* 2. Distant terrain LOD (.btr): scale lod_radius_cells by m (18 -> 180 cells = full Tamriel). */
     if (q->lod_radius_cells > 0.f) q->lod_radius_cells *= m;
-    /* 3. Distant object LOD (.bto): decouple L16 .bto from L32 .btr splitting -> 10x reach (7 -> 70 cells) at 0 extra tex RAM. */
+    /* 3. Distant object LOD (.bto): decouple L16 .bto from L32 .btr splitting -> scale reach without extra tex RAM. */
     {
-        f32 base_obj = q->lod_switch_cells[2] > 0.f ? q->lod_switch_cells[2] : 32.f;
+        f32 base_obj = q->lod_obj_radius_cells > 0.f ? q->lod_obj_radius_cells
+                       : (q->lod_switch_cells[2] > 0.f ? q->lod_switch_cells[2] : 32.f);
         q->lod_obj_radius_cells = base_obj * m;
     }
-    /* 4. Tree LOD (.btt): keep crisp near 4x4 blocks, add merged thinned 32x32 far super-blocks out to m x tree_lod_cells. */
-    q->tree_far_cells = q->tree_lod_cells * m;
+    /* 4. Tree LOD (.btt): keep crisp near 4x4 blocks, add merged thinned 32x32 far super-blocks out to m x tree reach. */
+    {
+        f32 base_tree = q->tree_far_cells > q->tree_lod_cells ? q->tree_far_cells : q->tree_lod_cells;
+        q->tree_far_cells = base_tree * m;
+    }
     q->tree_far_density = 0.18f;
     /* 5. Static object fade range & small-object culling (protected by T-SPIKE governor on heavy routes). */
     q->fade_range_mult *= m;

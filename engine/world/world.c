@@ -177,8 +177,9 @@ typedef struct WorldState {
     s32 min_x, min_y, grid_w, grid_h;
     u32 *grid;       /* entry + 1 */
     u16 *entry_slot; /* slot + 1 */
-    u32 *lod_sorted; /* lod entry indices sorted by lod_key */
-    u64 *lod_keys;
+    u64 *lod_hkeys;  /* O(1) open-addressing hash table for lod_find() (size = lod_hmask + 1) */
+    u32 *lod_hvals;  /* entry + 1 (0 = empty) */
+    u32 lod_hmask;
     f32 *lod_z;      /* 2 per entry */
     u32 *lod_active_idx; /* active + 1 */
     u8 *derived_mem;
@@ -359,15 +360,24 @@ static u64 lod_key(u32 level, s32 bx, s32 by, u32 kind) {
     return ((u64)level << 40) | ((u64)(u16)(s16)bx << 24) | ((u64)(u16)(s16)by << 8) | (u64)kind;
 }
 
+static inline u32 lod_hash_slot(u64 k, u32 mask) {
+    u64 h = k ^ (k >> 33);
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    return (u32)h & mask;
+}
+
 static u32 lod_find(u32 level, s32 bx, s32 by, u32 kind) {
-    u64 k = lod_key(level, bx, by, kind);
-    u32 lo = 0, hi = W.hdr ? W.hdr->lod_count : 0;
-    while (lo < hi) {
-        u32 mid = (lo + hi) >> 1;
-        if (W.lod_keys[mid] < k) lo = mid + 1;
-        else hi = mid;
+    const u32 mask = W.lod_hmask;
+    if (!mask || !W.lod_hvals) return NONE;
+    const u64 k = lod_key(level, bx, by, kind);
+    u32 slot = lod_hash_slot(k, mask);
+    for (;;) {
+        const u32 v = W.lod_hvals[slot];
+        if (!v) return NONE;
+        if (W.lod_hkeys[slot] == k) return v - 1u;
+        slot = (slot + 1u) & mask;
     }
-    return (W.hdr && lo < W.hdr->lod_count && W.lod_keys[lo] == k) ? W.lod_sorted[lo] : NONE;
 }
 
 static u64 make_sort_key(u32 pass, u32 shader, u32 material, f32 dist, const OskFrameView *v) {
@@ -3773,6 +3783,9 @@ void osk_world_close(void) {
     W.index_uncached = 0;
     oskshim_free(W.derived_mem);
     W.index_mem = W.derived_mem = NULL;
+    W.lod_hkeys = NULL;
+    W.lod_hvals = NULL;
+    W.lod_hmask = 0;
     W.hdr = NULL;
     W.cells_idx = NULL;
     W.lods = NULL;
@@ -3904,26 +3917,7 @@ u32 osk_world_lod_blocks(u32 world_form, const OskWorldLodEntry **out) {
     return h->lod_count;
 }
 
-static void lod_sift(u64 *k, u32 *v, u32 root, u32 n) {
-    for (;;) {
-        u32 c = 2 * root + 1;
-        if (c >= n) return;
-        if (c + 1 < n && k[c + 1] > k[c]) c++;
-        if (k[root] >= k[c]) return;
-        u64 tk = k[root]; k[root] = k[c]; k[c] = tk;
-        u32 tv = v[root]; v[root] = v[c]; v[c] = tv;
-        root = c;
-    }
-}
-static void lod_heapsort(u64 *k, u32 *v, u32 n) {
-    if (n < 2) return;
-    for (u32 i = n / 2; i-- > 0;) lod_sift(k, v, i, n);
-    for (u32 end = n - 1; end > 0; end--) {
-        u64 tk = k[0]; k[0] = k[end]; k[end] = tk;
-        u32 tv = v[0]; v[0] = v[end]; v[end] = tv;
-        lod_sift(k, v, 0, end);
-    }
-}
+/* O(1) open-addressing hash table replaces binary search in lod_find() (eliminates 14-step RAM chases in lod_update). */
 
 OskResult osk_world_open(u64 world_key) {
     if (!W.initialized) return OSK_ERR_GENERIC;
@@ -3982,8 +3976,14 @@ OskResult osk_world_open(u64 world_key) {
             if (lx1 > W.lod_root[2]) W.lod_root[2] = lx1;
             if (ly1 > W.lod_root[3]) W.lod_root[3] = ly1;
         }
+    u32 hcap = 0;
+    if (nlod) {
+        hcap = 16u;
+        while (hcap < nlod * 2u) hcap <<= 1;
+    }
     size_t gbytes = (size_t)W.grid_w * (size_t)W.grid_h * sizeof(u32);
-    size_t bytes = gbytes + ncell * sizeof(u16) + 8 + nlod * (sizeof(u32) * 2 + sizeof(u64) + 2 * sizeof(f32)) + 64;
+    size_t bytes = gbytes + ncell * sizeof(u16) + 8 + (size_t)hcap * (sizeof(u64) + sizeof(u32)) +
+                   nlod * (sizeof(u32) + 2 * sizeof(f32)) + 64;
     W.derived_mem = (u8 *)oskshim_alloc(bytes);
     if (!W.derived_mem) {
         if (W.index_uncached) oskshim_free(mem);
@@ -3992,14 +3992,15 @@ OskResult osk_world_open(u64 world_key) {
         return OSK_ERR_NOMEM;
     }
     u8 *p = W.derived_mem;
-    W.lod_keys = (u64 *)p;
-    p += nlod * sizeof(u64);
+    W.lod_hkeys = hcap ? (u64 *)p : NULL;
+    p += (size_t)hcap * sizeof(u64);
     W.lod_z = (f32 *)p;
     p += nlod * 2 * sizeof(f32);
     W.grid = (u32 *)p;
     p += gbytes;
-    W.lod_sorted = (u32 *)p;
-    p += nlod * sizeof(u32);
+    W.lod_hvals = hcap ? (u32 *)p : NULL;
+    p += (size_t)hcap * sizeof(u32);
+    W.lod_hmask = hcap ? hcap - 1u : 0u;
     W.lod_active_idx = (u32 *)p;
     p += nlod * sizeof(u32);
     W.entry_slot = (u16 *)p;
@@ -4012,14 +4013,15 @@ OskResult osk_world_open(u64 world_key) {
         if (x < 0 || y < 0 || x >= W.grid_w || y >= W.grid_h) continue;
         W.grid[(u32)y * (u32)W.grid_w + (u32)x] = i + 1;
     }
-    /* LOD lookup: (key, index) sorted by key. T-WORLD: the whole map has thousands of entries (Tamriel 2,973), so
-     * a heap sort (O(n log n), no allocation) replaced the insertion sort. */
+    /* O(1) LOD lookup hash table (open addressing, <=50% load factor). */
     for (u32 i = 0; i < nlod; i++) {
         const OskWorldLodEntry *l = &W.lods[i];
-        W.lod_keys[i] = lod_key(l->level, l->grid_x, l->grid_y, l->kind);
-        W.lod_sorted[i] = i;
+        const u64 k = lod_key(l->level, l->grid_x, l->grid_y, l->kind);
+        u32 slot = lod_hash_slot(k, W.lod_hmask);
+        while (W.lod_hvals[slot]) slot = (slot + 1u) & W.lod_hmask;
+        W.lod_hkeys[slot] = k;
+        W.lod_hvals[slot] = i + 1u;
     }
-    lod_heapsort(W.lod_keys, W.lod_sorted, nlod);
     for (u32 i = 0; i < nlod; i++) {
         const OskWorldLodEntry *l = &W.lods[i];
         /* vertical bounds from the cells the block covers */
@@ -4983,7 +4985,7 @@ static u32 cull_shadow_spheres(const f32 *sx, const f32 *sy, const f32 *sz, cons
     const float32x4_t vRx = vdupq_n_f32(R[0]), vRy = vdupq_n_f32(R[1]), vRz = vdupq_n_f32(R[2]), vRo = vdupq_n_f32(ro);
     const float32x4_t vUx = vdupq_n_f32(U[0]), vUy = vdupq_n_f32(U[1]), vUz = vdupq_n_f32(U[2]), vUo = vdupq_n_f32(uo);
     const float32x4_t vLx = vdupq_n_f32(-L[0]), vLy = vdupq_n_f32(-L[1]), vLz = vdupq_n_f32(-L[2]), vLo = vdupq_n_f32(lo);
-    const float32x4_t vRad = vdupq_n_f32(rad), vMinR = vdupq_n_f32(48.0f);
+    const float32x4_t vRad = vdupq_n_f32(rad), vMinR = vdupq_n_f32(40.0f);
     const float32x4_t vZmin = vdupq_n_f32(z_min_pad), vZmax = vdupq_n_f32(z_max_pad);
     for (u32 k = 0; k < n4; k += 4) {
         const float32x4_t vr = vld1q_f32(sr + k);
@@ -5007,7 +5009,7 @@ static u32 cull_shadow_spheres(const f32 *sx, const f32 *sy, const f32 *sz, cons
 #else
     for (u32 k = 0; k < n4; k++) {
         const f32 r = sr[k];
-        if (r < 48.0f) continue;
+        if (r < 40.0f) continue;
         const f32 lim = rad + r;
         if (fabsf(R[0] * sx[k] + R[1] * sy[k] + R[2] * sz[k] + ro) > lim) continue;
         if (fabsf(U[0] * sx[k] + U[1] * sy[k] + U[2] * sz[k] + uo) > lim) continue;

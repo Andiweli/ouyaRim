@@ -26,7 +26,7 @@
 #include "gfx_internal.h"
 #include "shaders/shader_abi.h"
 
-#define SH_MAX_CASTERS 2048u
+#define SH_MAX_CASTERS 2560u
 #define SH_KEEP_ON_FULL (SH_MAX_CASTERS / 2u) /* best casters kept when the candidate buffer fills (>= any draw cap) */
 #define SH_SUNMAP_MAX  128u
 #define SH_GRID        4u  /* tiles across a map */
@@ -35,23 +35,24 @@
 #define SH_SLOTS       (SH_ATLAS_N * SH_ATLAS_N)
 #define SH_RING        3u  /* clear texels around the map: a receiver beyond its box reads them (clamped) and is lit */
 #define SH_PAD         16u /* a slot's margin, so a blurred tile meets its neighbours */
-#define SH_BLUR_TAP    1.18f /* texels from the blur's centre to its taps */
-#define SH_ST_MAX      2048u
-#define SH_RAW_DRAWS   40u       /* a second raw tile in the same frame only after one with fewer draws */
-#define SH_LIT_A_FRAME 4u        /* lit tiles blurred in a frame */
-#define SH_ST_AT_MAX   640u      /* alpha-tested ones (they discard) among the static casters */
+#define SH_BLUR_TAP    1.10f /* texels from the blur's centre to its taps (crisp penumbra without aliasing) */
+#define SH_ST_MAX      2560u
+#define SH_RAW_DRAWS   28u       /* a second raw tile in the same frame only if first tile was light (draws & tris) */
+#define SH_RAW_TRIS    12000u    /* triangle ceiling for doubling up a second raw tile in the same frame */
+#define SH_LIT_A_FRAME 2u        /* 2 lit tiles blurred per frame: halves background blur GPU burst (0.13s total) */
+#define SH_ST_AT_MAX   700u      /* alpha-tested ones (they discard) among the static casters */
 #define SH_RECENTER    300.0f    /* the box's centre may be this far from where the camera wants it */
 #define SH_ST_MIN_GAP  45u       /* frames between rebuilds for a changed caster set (cells coming in) */
-#define SH_SUN_STEP    0.010f    /* |d(sun dir)|_1 that redraws the static layer: ~7 s at Skyrim's time scale */
-#define SH_FADE        500.0f    /* the shadows fade over the last this many units before they end */
+#define SH_SUN_STEP    0.008f    /* |d(sun dir)|_1 that redraws the static layer: smoother sun progression */
+#define SH_FADE        540.0f    /* the shadows fade over the last this many units before they end */
 #define SH_FAR_GROW    25.0f     /* units a frame their end moves out at most */
 #define SH_Z_MIN      -1800.0f   /* the box along the light: towards the sun (casters beyond are flattened onto it) */
 #define SH_Z_MAX       2000.0f
 #define SH_BIAS_MIN    4.0f      /* receivers' depth bias on ground that faces the sun (tight boot and cart contact) ... */
 #define SH_BIAS_SLOPE  24.0f     /* ... and what it grows by where the light grazes (towers, stairs) */
 #define SH_GROUND_DROP 25.0f     /* the land lies this much deeper in the map: it must not shade itself */
-#define SH_LOD_ERR     4.0f      /* units */
-#define SH_MAX_DYN     64u
+#define SH_LOD_ERR     2.8f      /* units (1.43x crisper static shadow silhouettes vs 4.0) */
+#define SH_MAX_DYN     72u
 
 static const f32 k_id34[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 static const f32 k_sh_bias = 0.85f; /* casters' inward normal offset, world units */
@@ -203,8 +204,11 @@ static void shadow_publish(void) {
     if (!S.ready || !S.rt_full || S.quality == 0u) mode = SH_PUB_NEVER;
     else if (S.want_casters_now || !S.active) mode = SH_PUB_ALWAYS;
     else if (S.mv_n || S.mv_clear) mode = SH_PUB_NEVER;
-    else if (S.stage == SH_MOVERS || S.quality >= 3u) mode = SH_PUB_ALWAYS;
-    else mode = SH_PUB_CADENCE | (S.mv_behind ? 4u : 6u) << 8;
+    else if (S.stage == SH_MOVERS) mode = SH_PUB_ALWAYS;
+    else {
+        const u32 gap = S.quality >= 3u ? 2u : (S.mv_behind ? 4u : 6u);
+        mode = SH_PUB_CADENCE | (gap << 8);
+    }
     atomic_store_explicit(&s_pub, ((unsigned long long)mode << 32) | S.last_render_frame, memory_order_release);
 }
 
@@ -222,7 +226,7 @@ static u32 read_quality_toggle(void) {
         u32 q = (u32)strtoul(buf, NULL, 10);
         return q > 3u ? 3u : q;
     }
-    return 2u; /* Default: Medium (opaque + foliage + actors) */
+    return 2u; /* Default: Medium+ (1024x1024 + foliage + crisp 2.0u LOD + 15 Hz movers, locked 60 FPS) */
 }
 
 static void apply_quality_params(u32 q) {
@@ -614,8 +618,8 @@ static int caster_in_box(const ShBox *B, const OskDrawItem *it, const GfxMeshObj
     f32 r = m->sphere[3] * sx;
     if (skinned) {
         if (r < 64.0f) r = 128.0f; /* skinned actors use conservative actor radius */
-    } else if (r < 50.0f) {
-        return 0; /* skip tiny clutter (cups, plates, pebbles, small bushes) */
+    } else if (r < 42.0f) {
+        return 0; /* skip tiny clutter (cups, plates, pebbles) while keeping medium props (barrels/crates/stalls) */
     }
     const f32 d[3] = {W[0] * m->sphere[0] + W[1] * m->sphere[1] + W[2] * m->sphere[2] + W[3] - B->center[0],
                       W[4] * m->sphere[0] + W[5] * m->sphere[1] + W[6] * m->sphere[2] + W[7] - B->center[1],
@@ -644,9 +648,9 @@ static int static_bucket(const OskDrawItem *it, const GfxMeshObj *m, f32 scale) 
     const u32 lv = caster_lod(m, scale);
     if (lv && m->lod_ranges[(lv - 1u) * m->sub_count + it->submesh].index_count < 3u) return -1;
     if (it->pass == OSK_PASS_ALPHA_TEST && !(sd->program_solid > 0)) /* tree crowns, thatch, lattices; no undergrowth */
-        return S.allow_at && mh >= 120.0f && sd->index_count >= 18u ? 1 : -1;
-    /* Skip flat ground/road slabs (height < 24 u) and tiny trim submeshes (< 24 indices) */
-    return mh < 24.0f || sd->index_count < 24u ? -1 : 0;
+        return S.allow_at && mh >= 104.0f && sd->index_count >= 14u ? 1 : -1;
+    /* Skip flat ground/road slabs (height < 20 u) and tiny trim submeshes (< 16 indices) */
+    return mh < 20.0f || sd->index_count < 16u ? -1 : 0;
 }
 
 static const GfxMeshObj *caster_mesh(const OskDrawItem *it) {
@@ -946,7 +950,8 @@ static void draw_caster(ShDraw *c, const GfxMeshObj *m, u32 si, u8 bucket, u32 l
 }
 
 /* What stands still, into one tile of the next box's raw map, or (t = SH_TILES) all of it. Returns the draws. */
-static u32 raw_scene(u32 t) {
+static u32 raw_scene(u32 t, u32 *tris_out) {
+    if (tris_out) *tris_out = 0;
     const int all = t == SH_TILES;
     const u32 size = all ? S.res : S.tile;
     SceGxmColorSurface cs;
@@ -965,6 +970,7 @@ static u32 raw_scene(u32 t) {
     sceGxmEndScene(g_gfx.ctx, NULL, NULL);
     g_gfx_extra_building.shadow_draws += d.draws;
     g_gfx_extra_building.shadow_tris += d.tris;
+    if (tris_out) *tris_out = d.tris;
     return d.draws;
 }
 
@@ -1084,7 +1090,7 @@ static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *item
                 f32 lm[12], bias;
                 caster_matrix(B, it, m, lm, &bias);
                 const f32 *W = it->world ? it->world : k_id34;
-                const u32 lod = bk == 2 ? m->lod_levels : caster_lod(m, sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]));
+                const u32 lod = bk == 2 ? (m->lod_levels > 2u ? 2u : (m->lod_levels > 1u ? 1u : 0u)) : caster_lod(m, sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]));
                 draw_caster(&d, m, it->submesh, bk, lod, lm, bias, it->bones);
             }
     }
@@ -1210,7 +1216,7 @@ static void shadow_render(void) {
         }
         const u32 b = S.cur ^ 1u;
         static_begin(view, list->shadow_casters, nst, 1);
-        raw_scene(SH_TILES);
+        raw_scene(SH_TILES, NULL);
         lit_scene(b, SH_TILES, -1);
         mover_scene(view, b, list->shadow_casters, nst, list->shadow_caster_count, list->shadow_dynamic_near);
         mover_blur();
@@ -1225,6 +1231,7 @@ static void shadow_render(void) {
         if (S.stage == SH_MOVERS && S.mv_box != S.cur) S.stage = SH_READY;
         goto done;
     }
+    const u32 mv_gap = S.quality >= 3u ? 2u : (S.mv_behind ? 4u : 6u);
     if (S.stage == SH_IDLE) {
         int rebuild = off2 > SH_RECENTER * SH_RECENTER || N->radius != osk_shadow_radius(view) || dsun > SH_SUN_STEP;
         if (rebuild && !have) S.want_casters_now = 1;
@@ -1234,11 +1241,14 @@ static void shadow_render(void) {
             S.want_casters_now = 0;
             static_begin(view, list->shadow_casters, nst, dsun > SH_SUN_STEP);
         }
-    } else if (have && (S.stage == SH_MOVERS || S.quality >= 3u || g_gfx.frame - S.last_render_frame >= (S.mv_behind ? 4u : 6u))) {
+    } else if (have && (S.stage == SH_MOVERS || g_gfx.frame - S.last_render_frame >= (S.quality >= 3u ? 3u : mv_gap))) {
+        /* Never starve SH_RAW/SH_LIT background rebuilds even at quality 3 (wait >=3 frames between mover passes). */
         goto movers;
     }
     if (S.stage == SH_RAW) {
-        if (raw_scene(S.next_tile++) < SH_RAW_DRAWS && S.next_tile < SH_TILES) raw_scene(S.next_tile++);
+        u32 rt = 0;
+        if (raw_scene(S.next_tile++, &rt) < SH_RAW_DRAWS && rt < SH_RAW_TRIS && S.next_tile < SH_TILES)
+            raw_scene(S.next_tile++, NULL);
         if (S.next_tile >= SH_TILES) S.stage = SH_LIT, S.next_tile = 0;
         goto done;
     }
@@ -1247,7 +1257,7 @@ static void shadow_render(void) {
         if (S.next_tile >= SH_TILES) S.stage = SH_MOVERS, S.lit_frame = g_gfx.frame;
         goto done;
     }
-    if (!have || S.stage != SH_IDLE || (S.quality < 3u && g_gfx.frame - S.last_render_frame < (S.mv_behind ? 4u : 6u))) goto done;
+    if (!have || S.stage != SH_IDLE || g_gfx.frame - S.last_render_frame < mv_gap) goto done;
 movers:
     mover_scene(view, S.stage == SH_MOVERS ? S.cur ^ 1u : S.cur, list->shadow_casters, nst, list->shadow_caster_count,
                 list->shadow_dynamic_near);

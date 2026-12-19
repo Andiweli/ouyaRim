@@ -1979,6 +1979,10 @@ void osk_res_update(void) {
         k -= issued < k ? issued : k;
         if (blocked == blocked_before) break;
     }
+    /* Rebind immediately if issue() downgraded live textures or created sidecar tails: downgrade_lowest() destroys
+     * the old GPU texture handle synchronously, so deferring rebind to the next frame caused 1-frame white flashes
+     * (default white fallback texture) on any visible mesh referencing a downgraded texture! */
+    if (R.dirty_count) rebind_dirty();
 #ifndef __vita__
     res_debug_dump();
 #endif

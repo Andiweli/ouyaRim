@@ -107,8 +107,8 @@ typedef struct OskShadowDraw {
 /* Half extent of the sun's shadow map in units (gfx_shadow.c); the shadows fade out OSK_SHADOW_MARGIN short of it.
  * Skyrim's fShadowDistance is 2000 (low) to 2500 (medium / high). One that looks down from a height (a tower, a cliff, a
  * flying dragon, a scene's camera) sees the ground farther away, so the map reaches farther there. */
-#define OSK_SHADOW_RADIUS 2200.0f
-#define OSK_SHADOW_RADIUS_HIGH 3800.0f
+#define OSK_SHADOW_RADIUS 2450.0f
+#define OSK_SHADOW_RADIUS_HIGH 4200.0f
 #define OSK_SHADOW_MARGIN 100.0f
 
 typedef struct OskDrawList {

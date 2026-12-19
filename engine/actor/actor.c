@@ -5650,7 +5650,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         const u32 every = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? 1u : 0u;
         u32 interval = every ? every : seen < G.cfg.lod_dist[0] ? 1u : seen < G.cfg.lod_dist[1] ? 2u :
                        seen < G.cfg.lod_dist[2] ? 4u : seen < 6000.f ? 8u : 16u;
-        a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1150.f &&
+        a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1800.f &&
                               !(a->q_dir == 2 && a->qi_slot >= 0 && !a->q_once));
         a->anim_due = 0;
         if (a->visible) {

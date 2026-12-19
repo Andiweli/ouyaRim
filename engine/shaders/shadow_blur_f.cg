@@ -13,6 +13,6 @@ half2 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1,
     float2 m = tex2D(uSrc, vUV0).rg * 0.24 +
                (tex2D(uSrc, vUV1).rg + tex2D(uSrc, vUV2).rg +
                 tex2D(uSrc, vUV3).rg + tex2D(uSrc, vUV4).rg) * 0.19;
-    float k = 0.5 * rsqrt(max(m.y - m.x * m.x, 8.0e-6)); /* at least ~11 units of depth */
+    float k = 0.5 * rsqrt(max(m.y - m.x * m.x, 6.5e-6)); /* crisper edges (~9.8 units of depth) */
     return half2((half)(1.0 + k * m.x), (half)k);
 }

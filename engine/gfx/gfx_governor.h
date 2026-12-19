@@ -194,7 +194,7 @@ static inline void osk_gov_pl_shed(OskGov *g) { g->cur.pl_shed++; }
  * from the camera (bounding-sphere surface distance, world units; about 21 m). Its thresholds are screen sizes, and
  * small clutter weighted down to a few pixels was dropped a few metres away. Nearer objects keep the detail the
  * player sees; the threshold for the farther ones rises to make up the cost. */
-#define OSK_GOV_NEAR_UNITS 1500.0f
+#define OSK_GOV_NEAR_UNITS 1600.0f
 /* k = osk_meshlod_k of the object (scale x proj_scale / distance): 1 = far enough for the governor to touch. */
 static inline int osk_gov_far(f32 k, f32 proj_scale) { return k * OSK_GOV_NEAR_UNITS < proj_scale; }
 
