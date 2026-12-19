@@ -202,7 +202,7 @@ int main(int argc, char **argv) {
             oska::nif_parse(nd.data(), nd.size(), po, nif, err);
             if (v != variants.by_base.end()) oska::apply_variant(nif, variants.by_path[path]);
             oska::MeshOptions mo;
-            bool shifted = false;
+            bool shifted = false, ends_at_rest = true; // where the opening begins / ends against the model as it is
             auto emit = [&](const std::string &node, const std::string &name, u32 key[2], f32 sphere[4]) {
                 oska::NifFile part = nif;
                 part.geoms.clear();
@@ -218,6 +218,7 @@ int main(int argc, char **argv) {
                 bound(part, sphere);
                 return true;
             };
+            std::vector<std::string> part_node;
             for (auto &m : nif.moving) {
                 if (x.parts == OSK_DOOR_PARTS) { why = "too many parts"; break; }
                 OskRecDoorPart &p = x.part[x.parts];
@@ -239,21 +240,36 @@ int main(int argc, char **argv) {
                     const double ang = 2 * std::acos(std::min(1.0, std::fabs(q[3]))) * 57.29578;
                     const double mv = std::sqrt(rel[3] * rel[3] + rel[7] * rel[7] + rel[11] * rel[11]);
                     if (!k) off = ang + mv, shifted |= off > 2;
+                    if (k == OSK_DOOR_KEYS - 1) ends_at_rest &= ang + mv <= 2;
                     turn = std::max(turn, ang);
                 }
+                part_node.push_back(m.first);
                 x.parts++;
                 if (verbose || off > 1) std::printf("%-70s %-22s turns %5.1f%s\n", path.c_str(), m.first.c_str(), turn, off > 1 ? "  NOT AT REST WHEN SHUT" : "");
             }
-            if (act && shifted) x.parts = 0; // it starts the game elsewhere than its model has it: left as it is
+            // what moves is in the way where it stands: its collision, in the model's space as the mesh is
+            auto emit_collision = [&](const std::string &node, const std::string &name) {
+                oska::NifFile part = nif;
+                part.collisions.erase(std::remove_if(part.collisions.begin(), part.collisions.end(), [&](const oska::NifCollisionRef &c) { return c.moving != node; }), part.collisions.end());
+                oska::ColSoup soup;
+                oska::ColStats st;
+                std::vector<u8> col;
+                if (oska::extract_collision(part, nd.data(), nd.size(), oska::ColOptions(), soup, st, err) && oska::build_collision_payload(soup, col, st, err) && !col.empty())
+                    w.add(oska::collision_key(osk_path_key(name.c_str())), OSK_ASSET_COLLISION, col.data(), col.size(), name);
+            };
+            if (act && shifted && ends_at_rest && x.parts) { // the model has it open (a bridge down): the keys backwards
+                x.flags = OSK_DOORF_REVERSED;
+                for (u32 p = 0; p < x.parts; p++) {
+                    u32 *key = &anim.lists[x.part[p].keys];
+                    for (int k = 0; k < OSK_DOOR_KEYS / 2; k++) std::swap_ranges(key + k * 7, key + k * 7 + 7, key + (OSK_DOOR_KEYS - 1 - k) * 7);
+                    emit_collision(part_node[p], path + "#" + std::to_string(p));
+                }
+                if (verbose) std::printf("%-70s rests open: kept backwards\n", path.c_str());
+            } else if (act && shifted) x.parts = 0; // it starts the game elsewhere than its model has it: left as it is
             if (!why.empty()) std::printf("%s: %s\n", path.c_str(), why.c_str());
             const std::string frame = path + "#f";
             emit("", frame, x.frame, x.frame_sphere);
-            nif.collisions.erase(std::remove_if(nif.collisions.begin(), nif.collisions.end(), [](const oska::NifCollisionRef &c) { return !c.moving.empty(); }), nif.collisions.end());
-            oska::ColSoup soup;
-            oska::ColStats st;
-            std::vector<u8> col;
-            if (oska::extract_collision(nif, nd.data(), nd.size(), oska::ColOptions(), soup, st, err) && oska::build_collision_payload(soup, col, st, err) && !col.empty())
-                w.add(oska::collision_key(osk_path_key(frame.c_str())), OSK_ASSET_COLLISION, col.data(), col.size(), frame);
+            emit_collision("", frame);
             const u64 fk = osk_path_key(frame.c_str());
             x.frame[0] = (u32)fk, x.frame[1] = (u32)(fk >> 32);
             if (x.frame_sphere[3] <= 0) x.frame_sphere[3] = -1; // nothing to draw
@@ -261,8 +277,9 @@ int main(int argc, char **argv) {
         }
         if (!it->second.first) continue;
         OskRecDoorAnim x = it->second.second;
+        const u32 reversed = x.flags;
         if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0];
-        if (act) x.flags = OSK_DOORF_HIDDEN | (wall ? OSK_DOORF_WALL : OSK_DOORF_SCRIPTED); // nobody's to open
+        if (act) x.flags = OSK_DOORF_HIDDEN | (wall ? OSK_DOORF_WALL : OSK_DOORF_SCRIPTED) | reversed; // nobody's to open
         if (!act) x.open_sound = form_of(r, "SNAM"), x.close_sound = form_of(r, "ANAM");
         anim.rows[r.form_id].assign((const u8 *)&x, (const u8 *)&x + sizeof x);
     }

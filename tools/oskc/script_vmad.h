@@ -26,7 +26,7 @@ struct VmadStats {
     std::map<std::string, size_t> records_with_vmad;  // by record type
     std::map<std::string, size_t> parse_failures;     // by record type
     std::map<std::string, size_t> trailing_bytes;     // parsed but bytes left over (format doubt), by type
-    size_t scripts_attached = 0, properties = 0, fragments = 0, alias_scripts = 0;
+    size_t scripts_attached = 0, properties = 0, fragments = 0, alias_scripts = 0, scripts_removed = 0;
     size_t missing_class_refs = 0;
     std::map<std::string, size_t> missing_classes;    // script name -> count
     std::string first_error;

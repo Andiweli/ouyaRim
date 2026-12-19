@@ -596,7 +596,9 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   set Q S          sets a stage                                       tp X Y Z H    puts the player there (same space)
  *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
  *   save FILE        writes a save                                      dump R        logs the actors within R
+ *   walk T           the player walks straight on for T seconds
  *   limit T          every wait gives up after T seconds                quit          ends the run */
+static int s_script_walks; /* the player walks straight on */
 static int sim_script(const OskAppFrame *F, f32 dt) {
     static FILE *f;
     static int init, have;
@@ -626,6 +628,9 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
             if (osk_quest_get_stage(qs, q) < (s32)st) printf("script: GAVE UP on '%s' after %.0f s\n", line, (double)waited);
         } else if (!strcmp(cmd, "wait")) {
             if (waited < (f32)atof(a)) return 0;
+        } else if (!strcmp(cmd, "walk")) {
+            s_script_walks = waited < (f32)atof(a);
+            if (s_script_walks) return 0;
         } else if (!strcmp(cmd, "limit")) limit = (f32)atof(a);
         else if (!strcmp(cmd, "set")) { sscanf(a, "%x %u", &q, &st); osk_quest_set_stage(qs, q, st); }
         else if (!strcmp(cmd, "tp")) { sscanf(a, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]); osk_app_teleport(v, v[3]); }
@@ -881,6 +886,7 @@ int main(int argc, char **argv) {
                 qp = *end == ',' ? end + 1 : NULL;
             }
         }
+        if (s_script_walks) in.ly = 1.f;
         F = osk_app_frame(&in, dt);
         if (sim_script(F, dt)) break;
         hgp_frame(); /* T-VMEM */

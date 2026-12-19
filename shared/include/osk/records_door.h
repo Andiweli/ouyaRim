@@ -4,6 +4,12 @@
  * model's space as it is shut); the rest, if any, is the frame. A part at time t of the opening is drawn at
  * reference * part transform(t); the Close sequence is the opening backwards.
  *
+ * Some scripted models rest the other way round: the retractable bridges and the PortGatePole03s lie in the NIF as their
+ * "lower" / "open" animation leaves them, and a script's OnLoad raises or shuts them. Their keys are kept backwards
+ * (OSK_DOORF_REVERSED: t = 0 the model as it is = lowered / open, t = 1 raised / shut), so that one nobody touched stands
+ * as its model has it. Raised, it is in the way: each part's own collision (in the model's space, under the collision
+ * key of the part's mesh) goes where the part is.
+ *
  * Tables in doors.osk (osk/records.h):
  *   'DRAN' key = DOOR/ACTI/FURN form   row = OskRecDoorAnim    lists = OSK_DOOR_KEYS x 7 f32 bits a part (position, quaternion xyzw)
  *   'DROP' key = REFR form         row = u32 1             doors that stand open when the game begins (ONAM)
@@ -20,7 +26,8 @@
 enum { /* DOOR FNAM */
     OSK_DOORF_AUTOMATIC = 2, OSK_DOORF_HIDDEN = 4, OSK_DOORF_MINIMAL = 8, OSK_DOORF_SLIDING = 16,
     OSK_DOORF_WALL = 32 /* not a door: a wall a dragon comes through (FURN), opened once */,
-    OSK_DOORF_SCRIPTED = 64 /* not a door: a gate, a bridge, a lever; a script's PlayAnimation moves it */
+    OSK_DOORF_SCRIPTED = 64 /* not a door: a gate, a bridge, a lever; a script's PlayAnimation moves it */,
+    OSK_DOORF_REVERSED = 128 /* scripted, and the model rests open / lowered: t = 1 is shut / raised */
 };
 
 typedef struct OskRecDoorPart {

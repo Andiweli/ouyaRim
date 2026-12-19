@@ -59,7 +59,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   v0.6.0-beta: records v5 (18 parity tables: relationships, factions, diseases, default objects ...), audio v3 (reverb
 #   sends, sound categories, acoustic spaces). Converters changed in 0.5.0 without a new number: scripts v2 (overridden
 #   methods), questai v2, physics v4 (havok-on-hit props).
-STAGE_FORMAT = {"records": 5, "scripts": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2,
+#   After v0.6.0-beta: scripts v3 (scripts a reference removes from its base), doors v2 (models that rest at the end of
+#   their opening, per-part collision).
+STAGE_FORMAT = {"records": 5, "scripts": 3, "doors": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2,
                 "world2": 2, "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 2, "audio": 3, "voices": 2,
                 "occmesh": 2, "physics": 4}
 

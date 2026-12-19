@@ -5584,6 +5584,7 @@ static void anim_swing(OskQuestSys *qs, u32 ref, const char *name) {
     int to = -1;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(there); i++) if (strstr(n, there[i])) to = 1;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(back); i++) if (strstr(n, back[i])) to = 0;
+    if (to >= 0 && a->flags & OSK_DOORF_REVERSED) to = !to; /* "open" of the reference = away from how its model lies */
     if (to >= 0 && to != osk_quest_door_open(qs, ref)) osk_quest_door_set_open(qs, ref, to);
 }
 static int n_play_anim(OskScriptCall *c, void *u) { /* PlayIdle / PlayAnimation(AndWait) / PlayGamebryoAnimation */

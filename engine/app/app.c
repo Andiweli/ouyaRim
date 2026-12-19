@@ -1059,6 +1059,8 @@ typedef struct Swing {
     u32 cell, idx, form, base;
     f32 t;            /* 0 shut .. 1 open */
     u8 open, col, frame; /* open: where it is going; col: its own collision is out; frame: 0 no, 1 asked for, 2 in, 3 has none */
+    u8 parts;         /* OSK_DOORF_REVERSED, raised: the parts' own collision: 0 no, 1 asked for, 2 in */
+    f32 age;          /* s since its cell came in: what a script's OnLoad sets is there at once */
     f32 leaf[4];      /* sphere of the first part as it stands */
 } Swing;
 static struct {
@@ -1096,13 +1098,19 @@ static int swing_open_at(u32 cell, u32 idx) {
     return s && (s->open || s->t > 0.f);
 }
 static u64 swing_frame_key(const OskRecDoorAnim *a) { return (u64)a->frame[1] << 32 | a->frame[0]; }
+static u64 swing_part_key(const OskRecDoorPart *p) { return (u64)p->mesh[1] << 32 | p->mesh[0]; }
+static void swing_parts_release(Swing *s, const OskRecDoorAnim *a) {
+    for (u32 p = 0; s->parts && p < a->parts; p++) scol_release(swing_part_key(&a->part[p]));
+    s->parts = 0;
+}
 /* The cell's collision goes (or the cell): so did the frame's. */
 static void swing_col_out(u32 cell) {
     for (u32 i = 0; i < SW.n; i++) {
         Swing *s = &SW.d[i];
         if (s->cell != cell) continue;
-        const int a = s->frame ? swing_anim(s->base) : -1;
-        if (a >= 0) scol_release(swing_frame_key(&SW.anim[a].a));
+        const int a = s->frame || s->parts ? swing_anim(s->base) : -1;
+        if (a >= 0) swing_parts_release(s, &SW.anim[a].a);
+        if (a >= 0 && s->frame) scol_release(swing_frame_key(&SW.anim[a].a));
         s->col = s->frame = 0;
     }
 }
@@ -1201,6 +1209,7 @@ static void swing_frame(f32 dt) {
         const OskCellRef *r = swing_ref(s);
         if (!r) continue;
         const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1], d2 = dx * dx + dy * dy;
+        if (s->age < 1.f) s->age += dt;
         if (moved) {
             const u8 open = (u8)osk_quest_door_open(qs, s->form);
             if (open != s->open) {
@@ -1218,7 +1227,7 @@ static void swing_frame(f32 dt) {
         if (ai < 0) continue;
         const OskRecDoorAnim *a = &SW.anim[ai].a;
         if (s->t != to) {
-            const f32 len = s->open ? a->open_s : a->close_s, step = d2 > 6000.f * 6000.f || len < 0.05f ? 1.f : dt / len;
+            const f32 len = s->open ? a->open_s : a->close_s, step = d2 > 6000.f * 6000.f || len < 0.05f || s->age < 1.f ? 1.f : dt / len;
             s->t = s->t < to ? (s->t + step > to ? to : s->t + step) : (s->t - step < to ? to : s->t - step);
         }
         /* what one bumps into */
@@ -1230,17 +1239,44 @@ static void swing_frame(f32 dt) {
             if (now != s->col) {
                 if (!now && s->frame) {
                     osk_collision_remove_owner(A.col, s->cell, (s->cell << 16) | s->idx);
+                    swing_parts_release(s, a);
                     scol_release(swing_frame_key(a));
                     s->frame = 0;
                 }
                 s->col = (u8)now;
                 scol_ref_sync(cc, s->idx);
             }
+            const int raised = a->flags & OSK_DOORF_REVERSED && s->t >= 1.f;
+            if (now && s->parts && !raised) { /* it comes down: what stood in the way does no longer (the frame goes back in below) */
+                if (s->parts == 2) {
+                    osk_collision_remove_owner(A.col, s->cell, (s->cell << 16) | s->idx);
+                    if (s->frame == 2) s->frame = 1;
+                }
+                swing_parts_release(s, a);
+            }
             if (now && s->frame < 2) {
                 if (!s->frame) scol_acquire(swing_frame_key(a)), s->frame = 1;
                 const SColMesh *m = scol_find(swing_frame_key(a), 0);
                 if (!m || m->state == SC_NONE || m->state == SC_BAD) s->frame = 3;
                 else if (m->state == SC_READY) scol_add(m, r->world, s->cell, (s->cell << 16) | s->idx, 0), s->frame = 2;
+            }
+            if (now && raised && s->parts < 2) {
+                for (u32 p = 0; !s->parts && p < a->parts; p++) scol_acquire(swing_part_key(&a->part[p]));
+                s->parts = 1;
+                u32 wait = 0;
+                for (u32 p = 0; p < a->parts; p++) {
+                    const SColMesh *m = scol_find(swing_part_key(&a->part[p]), 0);
+                    wait += m && m->state != SC_NONE && m->state != SC_BAD && m->state != SC_READY;
+                }
+                for (u32 p = 0; !wait && p < a->parts; p++) {
+                    const SColMesh *m = scol_find(swing_part_key(&a->part[p]), 0);
+                    f32 at[12], world[12];
+                    if (!m || m->state != SC_READY) continue;
+                    swing_part((const f32(*)[7])SW.anim[ai].key[p], 1.f, at);
+                    swing_mul(r->world, at, world);
+                    scol_add(m, world, s->cell, (s->cell << 16) | s->idx, 0);
+                }
+                if (!wait) s->parts = 2;
             }
         }
         if (s->t <= 0.f || d2 > 12000.f * 12000.f || nd == OSK_WORLD_DOORS || !osk_world_ref_enabled(s->cell, s->idx)) continue;

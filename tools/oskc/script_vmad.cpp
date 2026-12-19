@@ -27,6 +27,7 @@ struct Prop {
 struct Attach {
     u32 cls;
     u16 alias;
+    bool removed = false; // the reference takes this script of its base's away
     std::vector<Prop> props;
 };
 struct FormB {
@@ -72,7 +73,7 @@ struct P {
             Attach a;
             a.cls = cls_name(wstr());
             a.alias = alias;
-            if (version >= 4) u8_();
+            a.removed = version >= 4 && (u8_() & 2) != 0; // status: 0 its own, 1 inherited, 3 inherited and removed
             u16 np = u16_();
             for (u16 k = 0; k < np; k++) {
                 Prop pr{};
@@ -106,8 +107,14 @@ struct P {
                 a.props.push_back(std::move(pr));
                 st.properties++;
             }
-            st.scripts_attached++;
-            if (alias) st.alias_scripts++;
+            if (a.removed) {
+                st.scripts_removed++;
+                if (alias) continue; // an alias inherits nothing: there is no script to keep away
+                a.props.clear();
+            } else {
+                st.scripts_attached++;
+                if (alias) st.alias_scripts++;
+            }
             out.push_back(std::move(a));
         }
     }
@@ -296,7 +303,7 @@ std::vector<u8> build_bindings(const LoadOrder &lo, Compiler &c, VmadStats &st) 
             u32 po = b.put_vec(props);
             OskScrBindAttach *ap = b.at<OskScrBindAttach>(bf.attach_off + (u32)(k * sizeof(OskScrBindAttach)));
             ap->class_name = a.cls;
-            ap->alias = a.alias == 0xFFFF ? 0 : a.alias;
+            ap->alias = a.removed ? OSK_SCR_ATTACH_REMOVED : a.alias == 0xFFFF ? 0 : a.alias;
             ap->prop_count = (u16)a.props.size();
             ap->prop_off = po;
         }
