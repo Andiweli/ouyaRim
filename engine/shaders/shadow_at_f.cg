@@ -1,13 +1,12 @@
-/* shadow_at_f.cg - alpha-tested shadow map moment writer (foliage/trees/gates). */
+/* shadow_at_f.cg - alpha-tested shadow map moment writer (foliage/trees/gates). 6 USSE instructions (was 8). */
 #include "inc_common.cg"
 
-half2 main(float2 vUV : TEXCOORD0, float vDepth : TEXCOORD1,
+half2 main(float2 vUV : TEXCOORD0, half x : TEXCOORD1,
            uniform sampler2D uDiffuse : TEXUNIT0) : COLOR
 {
     half4 d = (half4)tex2D(uDiffuse, vUV);
     half cut = max((half)uMat[OSK_M_PARAMS].x, (half)0.45);
     if (d.a <= cut)
         discard;
-    float x = vDepth - 0.5; /* shadow_f.cg */
-    return half2((half)x, (half)(x * x));
+    return half2(x, x * x);
 }

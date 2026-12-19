@@ -81,7 +81,7 @@ static void run_job(void) {
     const u64 t0 = oskshim_time_us();
     u32 picks = 0, tris = 0;
     b->meshes = b->hidden = 0;
-    memset(S.occluder, 0, sizeof S.occluder);
+    if (b->count) memset(S.occluder, 0, b->count);
     osk_occ_neon_begin(b->vp, b->cam, b->near_w);
     picks = pick_top(b, S.pick);
     for (u32 p = 0; p < picks && b->meshes < MAX_OCCLUDERS && tris < MAX_TRIS; p++) {
@@ -94,12 +94,14 @@ static void run_job(void) {
     }
     for (u32 t = 0; t < b->terr_count; t++)
         if (osk_occ_neon_add_terrain(b->terr[t].x0, b->terr[t].y0, b->terr[t].h)) b->meshes++;
-    osk_occ_neon_finish();
-    for (u32 k = 0; k < b->count && b->meshes; k++) {
-        OskOccAsyncObj *o = &b->obj[k];
-        if (S.occluder[k]) continue;
-        o->hidden = (u8)osk_occ_neon_test_obb_pad(o->lod ? NULL : o->world, o->mn, o->mx, b->pad);
-        b->hidden += o->hidden != 0;
+    if (b->meshes) {
+        osk_occ_neon_finish();
+        for (u32 k = 0; k < b->count; k++) {
+            OskOccAsyncObj *o = &b->obj[k];
+            if (S.occluder[k]) continue;
+            o->hidden = (u8)osk_occ_neon_test_obb_pad(o->lod ? NULL : o->world, o->mn, o->mx, b->pad);
+            b->hidden += o->hidden != 0;
+        }
     }
     b->us = (u32)(oskshim_time_us() - t0);
 }

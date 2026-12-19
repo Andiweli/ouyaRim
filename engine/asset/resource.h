@@ -210,6 +210,14 @@ OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
 /* Draw info for a resident mesh: returns the gpu handle (0 if not resident) and its submeshes.
  * sphere (optional) receives the object-space bounding sphere from the mesh header. */
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]);
+/* Combined draw/bounds/state query in a single slot lookup (hot world emit loop).
+ * Always writes *draw_state_out (if non-NULL); returns gpu handle (0 if not drawable).
+ * If drawable and bmin/bmax are non-NULL, copies the mesh's object-space AABB (sets *has_bounds if non-NULL). */
+OskGpuMesh osk_res_mesh_emit_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count,
+                                  f32 bmin[3], f32 bmax[3], int *has_bounds, u32 *draw_state_out);
+/* Combined touch + emit_info in a single slot_of() lookup (hot world ref loop). */
+OskGpuMesh osk_res_mesh_touch_emit_info(OskResMesh h, f32 priority, int ahead, const OskResSubmeshInfo **subs,
+                                        u32 *count, f32 bmin[3], f32 bmax[3], int *has_bounds, u32 *draw_state_out);
 /* issue #4: the weapon-blood submeshes (osk/mesh.h OSK_SUBMESH_WEAPON_BLOOD) of a drawable mesh, which
  * osk_res_mesh_draw_info leaves out: their count (0 = none, *subs untouched). Drawn with the same gpu handle. */
 u32 osk_res_mesh_blood_subs(OskResMesh h, const OskResSubmeshInfo **subs);

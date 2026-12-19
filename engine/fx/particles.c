@@ -758,6 +758,15 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
         /* the slab is allocated once per frame on the main thread (osk_particles_frame), menu model included */
         if (build && !s->inst) build = 0, s->ninst = 0;
     }
+    const int has_subtex = (e->flags & OSK_PSYS_F_SUBTEX) && e->uv_count;
+    u32 st_first = 0, st_last = 0, st_nf = 1;
+    f32 st_fc = 1.f;
+    if (has_subtex) {
+        st_first = (u32)clampf(e->subtex[0], 0.f, (f32)(e->uv_count - 1));
+        st_last = e->subtex[2] > e->subtex[0] ? (u32)clampf(e->subtex[2], 0.f, (f32)(e->uv_count - 1)) : (u32)e->uv_count - 1u;
+        st_nf = st_last >= st_first ? st_last - st_first + 1 : 1;
+        st_fc = e->subtex[3] > 0.f ? e->subtex[3] : (f32)st_nf;
+    }
     for (u32 i = 0; i < s->n;) {
         Particle *q = &s->pt[i];
         q->age += dt;
@@ -841,13 +850,9 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
                     o->rot[1] = (s16)(sinf(q->rot) * 32767.f);
                 }
                 u32 fr = q->frame;
-                if ((e->flags & OSK_PSYS_F_SUBTEX) && e->uv_count) {
-                    u32 first = (u32)clampf(e->subtex[0], 0.f, (f32)(e->uv_count - 1));
-                    u32 last = e->subtex[2] > e->subtex[0] ? (u32)clampf(e->subtex[2], 0.f, (f32)(e->uv_count - 1)) : (u32)e->uv_count - 1u;
-                    u32 nf = last >= first ? last - first + 1 : 1;
-                    f32 fc = e->subtex[3] > 0.f ? e->subtex[3] : (f32)nf;
-                    fr = q->frame + (u32)(t * fc);
-                    if (fr > last) fr = first + (fr - first) % nf;
+                if (has_subtex) {
+                    fr = q->frame + (u32)(t * st_fc);
+                    if (fr > st_last) fr = st_first + (fr - st_first) % st_nf;
                 }
                 if (e->uv_count) {
                     /* stored as in the NIF: u offset, u size, v offset, v size (read as corners it drew a zero-width slice of
@@ -1395,7 +1400,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
                     src[m++] = &s->inst[q];
                 }
             }
-            qsort(dk, m, sizeof *dk, depth_cmp);
+            if (m > 1u) qsort(dk, m, sizeof *dk, depth_cmp);
             for (u32 q = 0; q < m; q++) inst[q] = *src[dk[q].i];
         }
         if (shrink < 1.f)

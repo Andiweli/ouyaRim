@@ -1,0 +1,5 @@
+/* litnm_spec_shi_inst_v.cg - instanced interior-of-shadow-box twin of litnm_spec_inst_v (-12 USSE insns). */
+#define OSK_SPEC 1
+#define OSK_INST 1
+#define OSK_SHADOW_IN 1
+#include "inc_litnm_obj.cg"

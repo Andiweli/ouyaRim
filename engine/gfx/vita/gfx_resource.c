@@ -845,6 +845,7 @@ static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
 }
 
 GfxMeshTable g_gfx_mesh_tab;
+GfxTexTable g_gfx_tex_tab;
 
 static int validate_mesh(const OskMeshHeader *h, u32 size) {
     if (size < sizeof *h || h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION) return -1;
@@ -1492,19 +1493,7 @@ OskGpuTexture gfx_texture_create_raw(const void *data, SceGxmTextureFormat fmt, 
     return tex_register(&t, NULL, w, h, mips, 0);
 }
 
-const SceGxmTexture *gfx_texture_get(OskGpuTexture h) {
-    int i = gfx_handles_index(&s_tex_h, h);
-    if (i < 0) i = gfx_handles_index(&s_tex_h, s_default_tex);
-    return &s_tex[i].tex;
-}
-
-const SceGxmTexture *gfx_default_texture(void) { return gfx_texture_get(s_default_tex); }
-
-const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h) {
-    int i = gfx_handles_index(&s_tex_h, h);
-    if (i < 0) i = gfx_handles_index(&s_tex_h, s_default_normal);
-    return &s_tex[i].tex;
-}
+/* gfx_texture_get / gfx_default_texture / gfx_normal_texture_get are static inline in gfx_internal.h */
 
 /* ---- terrain --------------------------------------------------------------------------------- */
 
@@ -1717,6 +1706,9 @@ int gfx_resources_init(void) {
     g_gfx_mesh_tab.gen = s_mesh_gen;
     g_gfx_mesh_tab.cap = GFX_MAX_MESHES;
     gfx_handles_init(&s_tex_h, s_tex_gen, s_tex_free, GFX_MAX_TEXTURES);
+    g_gfx_tex_tab.obj = s_tex;
+    g_gfx_tex_tab.gen = s_tex_gen;
+    g_gfx_tex_tab.cap = GFX_MAX_TEXTURES;
     memset(s_pend, 0, sizeof s_pend);
     s_cpu_arena = (u8 *)malloc(GFX_CPU_ARENA_BYTES);
     if (!s_cpu_arena) return -1;
@@ -1740,6 +1732,8 @@ int gfx_resources_init(void) {
     sceGxmTextureInitSwizzled(&t, nm.ptr, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 8, 8, 1);
     tex_sampling(&t, 1);
     s_default_normal = tex_register(&t, &nm, 8, 8, 1, OSK_TEX_RGBA8);
+    g_gfx_tex_tab.def_tex = &s_tex[gfx_handles_index(&s_tex_h, s_default_tex)].tex;
+    g_gfx_tex_tab.def_norm = &s_tex[gfx_handles_index(&s_tex_h, s_default_normal)].tex;
 
     /* shared 17x17 terrain quadrant topology: 16x16 quads, 512 triangles, CCW seen from +Z (same triangles and diagonal
      * as the converter's OSKL indices). T-E6 order: 4-quad-wide column bands, rows within a band, so the previous row's

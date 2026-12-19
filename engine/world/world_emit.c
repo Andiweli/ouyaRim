@@ -69,4 +69,18 @@ static const u8 *lookup(const OskEmitRef *r, u32 n, u32 form) {
 
 const u8 *osk_world_emit_lookup(u32 ref_form_id) { return lookup(E.refs, E.ref_count, ref_form_id); }
 
+s32 osk_world_emit_curve_index(u32 ref_form_id) {
+    u32 lo = 0, hi = E.ref_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (E.refs[mid].ref_form_id < ref_form_id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < E.ref_count && E.refs[lo].ref_form_id == ref_form_id ? (s32)E.refs[lo].curve : -1;
+}
+
+const u8 *osk_world_emit_curve_color(u32 curve) {
+    return curve < E.curve_count ? E.cur[curve] : NULL;
+}
+
 const u8 *osk_world_emit_light(u32 ref_form_id) { return lookup(E.lights, E.light_count, ref_form_id); }

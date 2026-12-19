@@ -374,7 +374,7 @@ half osk_shadow_vis_floor(half2 m, half z, half floor_v)
 float osk_shadow_box(float3 sh)
 {
     float2 e2 = abs(sh.xy - 0.5);
-    return saturate((0.47 - max(e2.x, e2.y)) * 12.0) * saturate((0.52 - abs(sh.z + 0.03)) * 20.0);
+    return saturate(5.64 - 12.0 * max(e2.x, e2.y)) * saturate(10.4 - 20.0 * abs(sh.z + 0.03));
 }
 float osk_shadow_box_far(float3 sh, float w)
 {

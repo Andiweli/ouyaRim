@@ -1,7 +1,6 @@
-/* shadow_f.cg - shadow map moments of an opaque caster (F16F16_GR): x = light depth - 0.5 and x^2. The box is centred on
- * the camera, so half floats are finest where it matters. shadow_blur_f turns them into what the receivers read. */
-half2 main(float vDepth : TEXCOORD0) : COLOR
+/* shadow_f.cg - shadow map moments of an opaque caster (F16F16_GR): x = light depth - 0.5 (from VS) and x^2.
+ * shadow_blur_f turns them into what the receivers read. 2 USSE instructions (was 4). */
+half2 main(half x : TEXCOORD0) : COLOR
 {
-    float x = vDepth - 0.5;
-    return half2((half)x, (half)(x * x));
+    return half2(x, x * x);
 }

@@ -1,0 +1,49 @@
+/* inc_grass_vert.cg - dedicated procedural grass vertex shader (OSK_SYNTH_GRASS, world == identity).
+ * Exploits identity chunk world matrix (uModel[0..2].w = -cam_pos, no rotation) and baked unit normals:
+ *   - Skips 3x dot4 world transform & normalize(osk_world_dir)
+ *   - Uses 0.001-max-error parabolic sine for smooth wind wave (identical motion, -14 USSE insns vs FP32 sin())
+ *   - Supports OSK_SHADOW_IN (interior of shadow box, k_sh == 1.0) and OSK_GRASS_NOSH (outside shadow box / night). */
+#define OSK_NO_SHADOW 1
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+          uniform float4 uModel[3],
+#ifndef OSK_GRASS_NOSH
+          uniform sampler2D uShadowMap : TEXUNIT1,
+#endif
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vLight : TEXCOORD1,
+          out half4 vFog : TEXCOORD2)
+{
+    float3 p = aPos.xyz * uMat[OSK_M_POS_SCALE].xyz + uMat[OSK_M_POS_BIAS].xyz;
+    float3 wp = p + float3(uModel[0].w, uModel[1].w, uModel[2].w);
+    {
+        float4 gw = uFrame[OSK_F_GRASS_WIND];
+        float a = (float)aColor.a;
+        float t = frac((p.x + p.y) * (1.0 / 128.0) + gw.w) * 2.0 - 1.0;
+        float y = 4.0 * t * (1.0 - abs(t));
+        float sway = (y * (0.775 + 0.225 * abs(y))) * gw.z * (a * a);
+        wp.xy += gw.xy * sway;
+    }
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+#ifndef OSK_GRASS_NOSH
+    float2 sh_m;
+    float3 sh_v = osk_shadow_vert_fetch(cpos, uShadowMap, sh_m);
+#endif
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    float3 n = aNormal;
+    float3 amb_part = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
+    half alpha = (half)(uMat[OSK_M_EMIT].a * saturate(uMat[OSK_M_EXTRA0].x - length(wp) * uMat[OSK_M_EXTRA0].y));
+    vFog = osk_fog(cpos);
+#ifndef OSK_GRASS_NOSH
+#ifdef OSK_SHADOW_IN
+    sun_part *= saturate(sh_m.x - sh_m.y * (sh_v.z - uFrame[OSK_F_SHADOW_PARAMS].y - 0.0085));
+#else
+    sun_part *= osk_shadow_vert_finish(sh_v, sh_m, 0.0085);
+#endif
+#endif
+    vLight = half4((half3)(amb_part + sun_part) * (aColor.rgb * vFog.a), alpha);
+}

@@ -113,9 +113,17 @@ static int proc_completes(u8 proc) {
     }
 }
 
-/* Per-AiActor auxiliary state for Sandbox, Wander, Wait, Guard, Pursue, Dialogue, Done & TreeConditionalItem.
+static int quest_trace_on(void) {
+    static int cached = -1;
+    if (cached < 0) cached = getenv("OSK_QUEST_TRACE") != NULL;
+    return cached;
+}
+
+/* Per-AiActor auxiliary state for Sandbox, Wander, Wait, Guard, Pursue, Dialogue, Done, TreeConditionalItem,
+ * and cached door_toward() result (eliminates scanning ~7,500 doors/actor/frame in move_step).
  * Indexed by (a - qs->ai); zero heap allocation. */
 typedef struct AiProcAux {
+    const OskQuestSys *door_qs;
     u32 ref;
     f32 anchor[3];
     u32 anchor_world, anchor_cell;
@@ -126,6 +134,10 @@ typedef struct AiProcAux {
     u8 has_anchor;
     u8 guard_phase;
     u8 pad;
+    /* Cached door_toward() result for move_step (multi == 0): -1 uncached, -2 none, >=0 row index in qs->t.door. */
+    s32 door_row;
+    u32 door_sw, door_sc, door_tw, door_tc, door_egen;
+    f32 door_pos[2];
 } AiProcAux;
 static AiProcAux s_ai_aux[OSK_Q_AI_MAX];
 
@@ -136,6 +148,7 @@ static AiProcAux *ai_aux(const OskQuestSys *qs, const AiActor *a) {
     if (x->ref != a->ref) {
         memset(x, 0, sizeof *x);
         x->ref = a->ref;
+        x->door_row = -1;
         x->rng = a->ref ^ 0x9E3779B9u;
         if (!x->rng) x->rng = 0x13579BDFu;
     }
@@ -290,21 +303,59 @@ static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const 
     const u32 *keys = (const u32 *)((const u8 *)qs->t.door + h->keys_offset);
     const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
     DrSpace hop = dr_space(tw, tc);
-    int have_hop = multi ? door_first_hop(qs, dr_space(w, c), hop, &hop) : 1;
+    const int have_hop = multi ? door_first_hop(qs, dr_space(w, c), hop, &hop) : 1;
     const OskRecDoor *best = NULL, *any_out = NULL;
-    f32 bd = 1e30f, ad = 1e30f;
+    f32 bd2 = 1e30f, ad2 = 1e30f;
     u32 bf = 0, af = 0;
+    const f32 px = pos[0], py = pos[1];
     for (u32 i = 0; i < h->count; i++) {
         const OskRecDoor *d = &rows[i];
-        if (!same_space(d->world, d->cell, w, c)) continue;
-        if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
-        f32 dd = dist2d(d->pos, pos);
-        if (have_hop && dr_eq(dr_space(d->dest_world, d->dest_cell), hop)) { if (dd < bd) { bd = dd; best = d; bf = keys[i]; } }
-        else if (c && !d->dest_cell && d->dest_world && dd < ad) { ad = dd; any_out = d; af = keys[i]; }
+        if (c ? d->cell != c : (d->cell || d->world != w)) continue;
+        /* Check destination BEFORE distance and BEFORE osk_quest_ref_disabled: eliminates >99.9% of Tamriel's ~3000 doors! */
+        const int is_hop = have_hop && (hop.c ? d->dest_cell == hop.c : (!d->dest_cell && d->dest_world == hop.w));
+        if (is_hop) {
+            const f32 dx = d->pos[0] - px, dy = d->pos[1] - py, dd2 = dx * dx + dy * dy;
+            if (dd2 >= bd2) continue;
+            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            bd2 = dd2; best = d; bf = keys[i];
+        } else if (!best && c && !d->dest_cell && d->dest_world) {
+            const f32 dx = d->pos[0] - px, dy = d->pos[1] - py, dd2 = dx * dx + dy * dy;
+            if (dd2 >= ad2) continue;
+            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            ad2 = dd2; any_out = d; af = keys[i];
+        }
     }
     if (best) { if (form) *form = bf; return best; }
     if (form) *form = af;
     return any_out;
+}
+
+/* Cached door_toward() for move_step (multi == 0): avoids rescanning all ~7,500 doors every frame while an actor
+ * walks toward a door in the same space. Re-queries when space, goal, enable_gen, or >512 u position changes. */
+static const OskRecDoor *door_toward_cached(const OskQuestSys *qs, const AiActor *a, u32 w, u32 c, const f32 pos[3],
+                                            u32 tw, u32 tc) {
+    if (!qs->t.door) return NULL;
+    AiProcAux *ax = ai_aux(qs, a);
+    const OskRecTableHeader *h = th(qs->t.door);
+    const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
+    if (ax && ax->door_qs == qs && ax->door_row != -1 &&
+        ax->door_sw == w && ax->door_sc == c && ax->door_tw == tw && ax->door_tc == tc &&
+        ax->door_egen == qs->enable_gen) {
+        if (ax->door_row == -2) return NULL;
+        const f32 dx = pos[0] - ax->door_pos[0], dy = pos[1] - ax->door_pos[1];
+        if (dx * dx + dy * dy < 512.f * 512.f && (u32)ax->door_row < h->count)
+            return &rows[ax->door_row];
+    }
+    const OskRecDoor *d = door_toward(qs, w, c, pos, tw, tc, NULL, 0);
+    if (ax) {
+        ax->door_qs = qs;
+        ax->door_sw = w; ax->door_sc = c;
+        ax->door_tw = tw; ax->door_tc = tc;
+        ax->door_egen = qs->enable_gen;
+        ax->door_pos[0] = pos[0]; ax->door_pos[1] = pos[1];
+        ax->door_row = d ? (s32)(d - rows) : -2;
+    }
+    return d;
 }
 /* A point to aim for inside interior cell `cell`: the arrival marker of a door leading into it. */
 static int cell_entry(const OskQuestSys *qs, u32 cell, Spot *s) {
@@ -992,7 +1043,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     }
     if (here) path_target(qs, a, &cur, kSpeed[a->speed & 3] * dt, tgt);
     else {
-        door = door_toward(qs, cur.world, cur.cell, cur.pos, a->goal_world, a->goal_cell, NULL, 0);
+        door = door_toward_cached(qs, a, cur.world, cur.cell, cur.pos, a->goal_world, a->goal_cell);
         if (!door) { /* no route: appear there once the trip time is over */
             if (a->t > 5.f) { set_logical(qs, a->ref, a->goal, a->goal_world, a->goal_cell); qs->ai_st.door_hops++; }
             return 0;
@@ -2115,10 +2166,56 @@ static void load_event(OskQuestSys *qs, const AiLoad *l, int loaded) {
 /* T-QUEST7: Actor.OnLocationChange for NPC aliases (MQ203EsbernScript: Esbern reaching Sky Haven Temple). The player's
  * comes from osk_quest_player_changed_location; here an actor whose alias script handles the event is watched at the
  * load scan's pace. */
+/* Cached per-quest bind lookup + per-AiLoad OnLocationChange handler check (eliminates 333+ binary searches and
+ * hundreds of VM handler lookups per second inside load_pass_step). */
+#define QBIND_CACHE_MAX 2048u
+static struct {
+    const OskQuestSys *qs;
+    const void *bind;
+    u32 nquest;
+    const OskScrBindForm *bf[QBIND_CACHE_MAX];
+} s_qbind;
+static const OskScrBindForm *qbind_of(const OskQuestSys *qs, u32 qi) {
+    if (qi >= QBIND_CACHE_MAX) return osk_script_bindings_find(qs->bind, qs->qkeys[qi]);
+    if (s_qbind.qs != qs || s_qbind.bind != qs->bind || s_qbind.nquest != qs->nquest) {
+        s_qbind.qs = qs;
+        s_qbind.bind = qs->bind;
+        s_qbind.nquest = qs->nquest;
+        const u32 lim = qs->nquest < QBIND_CACHE_MAX ? qs->nquest : QBIND_CACHE_MAX;
+        for (u32 i = 0; i < lim; i++) s_qbind.bf[i] = osk_script_bindings_find(qs->bind, qs->qkeys[i]);
+    }
+    return s_qbind.bf[qi];
+}
+static struct {
+    const OskQuestSys *qs;
+    const void *vm;
+    u32 n_onloc;
+    u32 quest[OSK_Q_LOAD_MAX];
+    u16 alias[OSK_Q_LOAD_MAX];
+    u8 handles[OSK_Q_LOAD_MAX]; /* 0 unknown, 1 no, 2 yes */
+} s_loc_h;
 static void loc_step(OskQuestSys *qs, AiLoad *l, const OskRecRefLoc *rl) {
     if (!(rl->flags & OSK_REFL_ACTOR) || qs->n_onlocchange == OSK_SCR_NONE) return;
+    if (s_loc_h.qs != qs || s_loc_h.vm != qs->vm || s_loc_h.n_onloc != qs->n_onlocchange) {
+        memset(&s_loc_h, 0, sizeof s_loc_h);
+        s_loc_h.qs = qs;
+        s_loc_h.vm = qs->vm;
+        s_loc_h.n_onloc = qs->n_onlocchange;
+    }
+    const u32 idx = (u32)(l - qs->load);
     const OskScriptValue self = osk_script_obj(l->quest, (u16)(l->alias + 1));
-    if (!osk_script_handles(qs->vm, self, qs->n_onlocchange)) return;
+    int handles;
+    if (idx < OSK_Q_LOAD_MAX && s_loc_h.handles[idx] && s_loc_h.quest[idx] == l->quest && s_loc_h.alias[idx] == l->alias) {
+        handles = s_loc_h.handles[idx] == 2u;
+    } else {
+        handles = osk_script_handles(qs->vm, self, qs->n_onlocchange);
+        if (idx < OSK_Q_LOAD_MAX) {
+            s_loc_h.quest[idx] = l->quest;
+            s_loc_h.alias[idx] = l->alias;
+            s_loc_h.handles[idx] = (u8)(handles ? 2u : 1u);
+        }
+    }
+    if (!handles) return;
     const u32 loc = osk_q_ref_location(qs, l->ref), old = l->loc;
     const int known = l->loc_known;
     l->loc = loc;
@@ -2126,7 +2223,7 @@ static void loc_step(OskQuestSys *qs, AiLoad *l, const OskRecRefLoc *rl) {
     if (!known || loc == old) return;
     const OskScriptValue a[2] = {osk_script_obj(old, 0), osk_script_obj(loc, 0)};
     osk_script_send_event(qs->vm, self, qs->n_onlocchange, a, 2);
-    if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE location %s alias %u ref %08X: %08X -> %08X", osk_quest_edid(qs, l->quest), l->alias, l->ref, (unsigned)old, (unsigned)loc);
+    if (quest_trace_on()) OSK_LOGI("TRACE location %s alias %u ref %08X: %08X -> %08X", osk_quest_edid(qs, l->quest), l->alias, l->ref, (unsigned)old, (unsigned)loc);
 }
 #define LOAD_EVENTS_PER_SCAN 24 /* transitions per update (<= 3 VM events each): a new game loads ~300 at once */
 #define LOAD_PASS_FRAMES 24     /* T-QSPIKE: spread load pass across 24 frames (~0.4 s at 60 Hz) to eliminate 3-5 ms AI spikes */
@@ -2144,13 +2241,19 @@ static void load_pass_step(OskQuestSys *qs) {
     u32 sent = 0;
     const u64 t_lp0 = osk_time_us();
     const u32 end = qs->load_qi + qs->nquest / LOAD_PASS_FRAMES + 1 < qs->nquest ? qs->load_qi + qs->nquest / LOAD_PASS_FRAMES + 1 : qs->nquest;
+    const int assume = qs->cfg.assume_loaded != 0;
+    const s32 px = (s32)floorf(qs->player_pos[0] * (1.f / 4096.f));
+    const s32 py = (s32)floorf(qs->player_pos[1] * (1.f / 4096.f));
+    const s32 dr = (s32)qs->cfg.detail_radius;
     u32 cur = qs->load_cur; /* entries were appended in this walk order: the next one usually matches */
     u32 qi = qs->load_qi;
     for (; qi < end; qi++) {
         if (qi > qs->load_qi && (osk_time_us() - t_lp0) >= 350u) break;
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
-        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, qs->qkeys[qi]);
+        const OskScrBindForm *bf = qbind_of(qs, qi);
         if (!bf) continue;
+        const OskRecQust *qr = &qs->qrows[qi];
+        const OskRecQuestAlias *qa = qr->aliases.count ? (const OskRecQuestAlias *)osk_q_list(qs->t.qust, qr->aliases, 16) : NULL;
         const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off);
         for (u32 k = 0; k < bf->attach_count; k++) {
             if (!at[k].alias) continue;
@@ -2168,12 +2271,34 @@ static void load_pass_step(OskQuestSys *qs) {
             }
             if (l->seen) continue; /* several scripts on one alias: one state */
             l->seen = 1;
-            u32 ref = osk_quest_alias_ref(qs, quest, alias);
+            /* Direct alias lookup via already-known qi (avoids binary searching qs->qkeys per alias). */
+            u32 ref = 0;
+            if (qa) {
+                for (u32 ai = 0; ai < qr->aliases.count; ai++) {
+                    if (qa[ai].id == alias) { ref = qs->alias_fill[qr->aliases.first + ai]; break; }
+                }
+            }
             if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; l->loc_known = 0; }
             const OskRecRefLoc *rl = ref && ref != OSK_PLAYER_REF ? osk_q_refl(qs, ref) : NULL;
             if (!rl) continue; /* refs with a known placement only */
             loc_step(qs, l, rl);
-            int now = osk_q_ref_loaded(qs, ref); /* the cell: disabled refs get OnCellLoad too, not OnLoad */
+            int now;
+            if (assume) {
+                now = 1;
+            } else {
+                const RefState *rs = osk_q_ref(qs, ref, 0);
+                if ((rs && (rs->flags & RS_MOVED)) || osk_q_kv(qs, KV_INCONT, ref, 0, 0)) {
+                    now = osk_q_ref_loaded(qs, ref);
+                } else if (rl->cell) {
+                    now = rl->cell == qs->player_cell;
+                } else if (rl->world != qs->player_world || qs->player_cell) {
+                    now = 0;
+                } else {
+                    const s32 gx = (s32)floorf(rl->pos[0] * (1.f / 4096.f));
+                    const s32 gy = (s32)floorf(rl->pos[1] * (1.f / 4096.f));
+                    now = gx >= px - dr && gx <= px + dr && gy >= py - dr && gy <= py + dr;
+                }
+            }
             if (now != l->loaded) {
                 if (sent >= LOAD_EVENTS_PER_SCAN) { qs->load_backlog = 1; continue; } /* next pass */
                 sent++;
@@ -3654,7 +3779,7 @@ static void cell_pass_step(OskQuestSys *qs) {
  * cells), again after he went away and came back, as the game does when their 3D loads. Presentation only: these
  * scripts set no quest state, so this is on, unlike the general exterior pass below. */
 #define FX_ONLOAD_MAX 1024
-static struct { const OskQuestSys *qs; u32 n, tick; u32 ref[FX_ONLOAD_MAX]; u8 loaded[FX_ONLOAD_MAX]; } g_fx;
+static struct { const OskQuestSys *qs; u32 n, tick; u32 ref[FX_ONLOAD_MAX], world[FX_ONLOAD_MAX]; f32 px[FX_ONLOAD_MAX], py[FX_ONLOAD_MAX]; u8 loaded[FX_ONLOAD_MAX]; } g_fx;
 static void fx_onload_step(OskQuestSys *qs) {
     if (!qs->t.refl || !qs->bind) return;
     if (g_fx.qs != qs) {
@@ -3664,13 +3789,21 @@ static void fx_onload_step(OskQuestSys *qs) {
         const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
         const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
         for (u32 i = 0; i < h->count && g_fx.n < FX_ONLOAD_MAX; i++)
-            if (rows[i].flags & OSK_REFL_FX_ONLOAD) g_fx.loaded[g_fx.n] = 0, g_fx.ref[g_fx.n++] = keys[i];
+            if (rows[i].flags & OSK_REFL_FX_ONLOAD) {
+                const u32 k = g_fx.n++;
+                g_fx.loaded[k] = 0;
+                g_fx.ref[k] = keys[i];
+                g_fx.world[k] = rows[i].world;
+                g_fx.px[k] = rows[i].pos[0];
+                g_fx.py[k] = rows[i].pos[1];
+            }
     }
     if ((g_fx.tick++ % 10u) != 0 || qs->player_cell || !qs->player_world) return;
+    const u32 pw = qs->player_world;
+    const f32 ppx = qs->player_pos[0], ppy = qs->player_pos[1];
     for (u32 i = 0; i < g_fx.n; i++) {
-        const OskRecRefLoc *l = osk_q_refl(qs, g_fx.ref[i]);
-        if (!l || l->world != qs->player_world) { g_fx.loaded[i] = 0; continue; }
-        const f32 dx = l->pos[0] - qs->player_pos[0], dy = l->pos[1] - qs->player_pos[1], d2 = dx * dx + dy * dy;
+        if (g_fx.world[i] != pw) { g_fx.loaded[i] = 0; continue; }
+        const f32 dx = g_fx.px[i] - ppx, dy = g_fx.py[i] - ppy, d2 = dx * dx + dy * dy;
         if (g_fx.loaded[i]) { if (d2 > 14000.f * 14000.f) g_fx.loaded[i] = 0; continue; }
         if (d2 > 10240.f * 10240.f || osk_quest_ref_disabled(qs, g_fx.ref[i])) continue;
         g_fx.loaded[i] = 1;
@@ -3692,8 +3825,11 @@ static void fx_onload_step(OskQuestSys *qs) {
 static struct {
     const OskQuestSys *qs;
     const void *bind;
-    u32 n;
-    u32 ref[CARRIAGE_ONLOAD_MAX];
+    u32 n, last_world, last_egen;
+    s32 last_gx, last_gy;
+    u8 valid_cell;
+    u32 ref[CARRIAGE_ONLOAD_MAX], world[CARRIAGE_ONLOAD_MAX];
+    s16 rx[CARRIAGE_ONLOAD_MAX], ry[CARRIAGE_ONLOAD_MAX];
     u8 loaded[CARRIAGE_ONLOAD_MAX];
 } g_carriage;
 static int cx_in(s32 gx, s32 gy, u32 w, u32 cw, s32 cgx, s32 cgy);
@@ -3703,6 +3839,7 @@ static void carriage_onload_step(OskQuestSys *qs) {
         g_carriage.qs = qs;
         g_carriage.bind = qs->bind;
         g_carriage.n = 0;
+        g_carriage.valid_cell = 0;
         const u32 c_tether = osk_script_name(qs->vm, "cartandhorsetether");
         const u32 c_driver = osk_script_name(qs->vm, "cartdriverscript");
         if (c_tether != OSK_SCR_NONE || c_driver != OSK_SCR_NONE) {
@@ -3721,31 +3858,44 @@ static void carriage_onload_step(OskQuestSys *qs) {
                         match = 1;
                 }
                 if (match) {
-                    g_carriage.loaded[g_carriage.n] = 0;
-                    g_carriage.ref[g_carriage.n++] = f[i].form_id;
+                    const u32 ci = g_carriage.n++;
+                    g_carriage.loaded[ci] = 0;
+                    g_carriage.ref[ci] = f[i].form_id;
+                    g_carriage.world[ci] = l->world;
+                    g_carriage.rx[ci] = (s16)floorf(l->pos[0] / 4096.f);
+                    g_carriage.ry[ci] = (s16)floorf(l->pos[1] / 4096.f);
                 }
             }
         }
     }
     if (!g_carriage.n || qs->player_cell || !qs->player_world) return;
     const s32 gx = (s32)floorf(qs->player_pos[0] / 4096.f), gy = (s32)floorf(qs->player_pos[1] / 4096.f);
-    u32 sent = 0;
+    if (g_carriage.valid_cell && g_carriage.last_world == qs->player_world && g_carriage.last_gx == gx &&
+        g_carriage.last_gy == gy && g_carriage.last_egen == qs->enable_gen)
+        return;
+    u32 sent = 0, more = 0;
     for (u32 i = 0; i < g_carriage.n; i++) {
         const u32 ref = g_carriage.ref[i];
-        const OskRecRefLoc *l = osk_q_refl(qs, ref);
-        if (!l || l->cell || l->world != qs->player_world) { g_carriage.loaded[i] = 0; continue; }
-        const s32 rx = (s32)floorf(l->pos[0] / 4096.f), ry = (s32)floorf(l->pos[1] / 4096.f);
+        if (g_carriage.world[i] != qs->player_world) { g_carriage.loaded[i] = 0; continue; }
+        const s32 rx = g_carriage.rx[i], ry = g_carriage.ry[i];
         if (g_carriage.loaded[i]) {
             if (rx < gx - 3 || rx > gx + 3 || ry < gy - 3 || ry > gy + 3) g_carriage.loaded[i] = 0;
             continue;
         }
-        if (sent >= CARRIAGE_ONLOAD_BUDGET) continue;
-        if (!cx_in(rx, ry, l->world, qs->player_world, gx, gy) || osk_quest_ref_disabled(qs, ref)) continue;
+        if (!cx_in(rx, ry, g_carriage.world[i], qs->player_world, gx, gy) || osk_quest_ref_disabled(qs, ref)) continue;
+        if (sent >= CARRIAGE_ONLOAD_BUDGET) { more = 1; continue; }
         g_carriage.loaded[i] = 1;
         if (cell_pass_send(qs, ref)) {
             qs->ai_st.cell_load_refs++;
             sent++;
         }
+    }
+    if (!more) {
+        g_carriage.valid_cell = 1;
+        g_carriage.last_world = qs->player_world;
+        g_carriage.last_gx = gx;
+        g_carriage.last_gy = gy;
+        g_carriage.last_egen = qs->enable_gen;
     }
 }
 
@@ -3806,7 +3956,7 @@ static void ext_cell_pass_step(OskQuestSys *qs) {
 #define AI_ENGAGE_RANGE 6144.f
 static void engage_check(OskQuestSys *qs, AiActor *a) {
     if (a->live || a->ref == OSK_PLAYER_REF || ref_dead(qs, a->ref) || osk_quest_ref_disabled(qs, a->ref) ||
-        osk_quest_actor_restrained(qs, a->ref))
+        (qs->nrestrained && osk_quest_actor_restrained(qs, a->ref)))
         return;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a->ref, 0, 0);
     if (ct && *ct) return;
@@ -3932,8 +4082,9 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
         u64 teval0 = osk_time_us();
         s_acting.valid = 0;
         for (u32 n = 0; n < OSK_Q_AI_MAX; n++) {
-            AiActor *a = &qs->ai[(qs->ai_rr + n) % OSK_Q_AI_MAX];
-            if (!a->ref) continue;
+            const u32 slot = (qs->ai_rr + n) % OSK_Q_AI_MAX;
+            if (!qs->ai_ref[slot]) continue;
+            AiActor *a = &qs->ai[slot];
             a->eval_t -= dt;
             if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE &&
                 (evals == 0 || osk_time_us() - teval0 < 450u)) {
@@ -3947,7 +4098,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
                 if (a->here && ref_spot(qs, a->ref, &at)) { memcpy(a->goal, at.pos, 12); a->goal_world = at.world; a->goal_cell = at.cell; }
                 continue;
             }
-            if (a->ref != OSK_PLAYER_REF && osk_quest_actor_restrained(qs, a->ref)) {
+            if (qs->nrestrained && a->ref != OSK_PLAYER_REF && osk_quest_actor_restrained(qs, a->ref)) {
                 a->moving = 0;
                 a->walking = 0;
                 continue;
@@ -4025,8 +4176,9 @@ int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 row, const OskRecScene
 }
 int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        if (!qs->ai_ref[i]) continue;
         const AiActor *a = &qs->ai[i];
-        if (!a->ref || a->quest != quest || !a->pkg || a->done) continue;
+        if (a->quest != quest || !a->pkg || a->done) continue;
         if (a->proc == OSK_AIPROC_FOLLOW || a->proc == OSK_AIPROC_ORBIT || a->proc == OSK_AIPROC_HOVER ||
             (a->proc == OSK_AIPROC_FORCE_GREET && a->kind == OSK_QAI_DIR_GOTO)) continue; /* with / circling / waiting for someone */
         if (a->moving || a->kind == OSK_QAI_DIR_GOTO || a->proc == OSK_AIPROC_PATROL || a->proc == OSK_AIPROC_TRAVEL ||
@@ -4037,14 +4189,15 @@ int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest) {
 }
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 row) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
-        if (qs->ai[i].ref && qs->ai[i].src == AI_SRC_SCENE && qs->ai[i].scene == scene && qs->ai[i].scene_act == (s16)row)
+        if (qs->ai_ref[i] && qs->ai[i].src == AI_SRC_SCENE && qs->ai[i].scene == scene && qs->ai[i].scene_act == (s16)row)
             qs->ai[i].eval_t = 0.f;
 }
 void osk_q_ai_scene_end(OskQuestSys *qs, u32 scene) {
     if (!qs || !scene) return;
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        if (!qs->ai_ref[i]) continue;
         AiActor *a = &qs->ai[i];
-        if (!a->ref || a->src != AI_SRC_SCENE || a->scene != scene) continue;
+        if (a->src != AI_SRC_SCENE || a->scene != scene) continue;
         a->eval_t = 0.f;
         if (qs->t.pkai) evaluate(qs, a);
         else { a->pkg = 0; a->src = 0; a->scene = 0; a->scene_act = -1; }
@@ -4125,7 +4278,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
         d->rides = a->mount || a->mounted;
         const OskRecRefLoc *ml = a->mark ? osk_q_refl(qs, a->mark) : NULL;
         d->exact = ml && !(ml->flags & OSK_REFL_ACTOR) && a->proc != OSK_AIPROC_PATROL && a->proc != OSK_AIPROC_ESCORT && a->proc != OSK_AIPROC_SIT && a->proc != OSK_AIPROC_SLEEP && a->proc != OSK_AIPROC_EAT;
-        const u32 base = a->mark && a->mark != OSK_PLAYER_REF ? osk_q_ref_base((OskQuestSys *)qs, a->mark) : 0;
+        const u32 base = a->mark && a->mark != OSK_PLAYER_REF ? (ml ? ml->base : osk_q_ref_base((OskQuestSys *)qs, a->mark)) : 0;
         if (base && (base == 0x34u || a->proc == OSK_AIPROC_USE_IDLE_MARKER) && osk_q_ref_loc(qs, a->mark, mp, rot, NULL, NULL) &&
             dist2d(mp, a->goal) < 8.f) {
             d->faces = 1;
@@ -4157,7 +4310,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
         if (!there) d->exact = d->faces = 0, d->radius = 48.f;
     }
     /* Actor.SetRestrained(true) / Actor.EnableAI(false): halt movement/package walking/combat in place. */
-    if (a->ref != OSK_PLAYER_REF && osk_quest_actor_restrained(qs, a->ref)) {
+    if (qs->nrestrained && a->ref != OSK_PLAYER_REF && osk_quest_actor_restrained(qs, a->ref)) {
         Spot cur;
         if (ref_spot(qs, a->ref, &cur)) {
             memcpy(d->goal, cur.pos, 12);
@@ -4189,10 +4342,21 @@ static int fill_restrained_dir(const OskQuestSys *qs, u32 ref, OskQuestAiDirecti
     d->radius = 16.f;
     return 1;
 }
-u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32 cap) {
+u32 osk_quest_ai_directives_space(const OskQuestSys *qs, u32 world, u32 cell, OskQuestAiDirective *out, u32 cap) {
     u32 n = 0;
-    for (u32 i = 0; i < OSK_Q_AI_MAX && n < cap; i++)
-        if (qs->ai[i].ref && qs->ai[i].pkg) fill_dir(qs, &qs->ai[i], &out[n++]);
+    const int filter = (world || cell);
+    for (u32 i = 0; i < OSK_Q_AI_MAX && n < cap; i++) {
+        const u32 ref = qs->ai_ref[i];
+        if (!ref) continue;
+        const AiActor *a = &qs->ai[i];
+        if (!a->pkg) continue;
+        if (filter && ref != OSK_PLAYER_REF && !qs->nrestrained && a->kind != OSK_QAI_DIR_FOLLOW) {
+            const u32 dw = a->walking ? (a->walk_cell ? 0u : a->walk_world) : a->goal_world;
+            const u32 dc = a->walking ? a->walk_cell : a->goal_cell;
+            if (!same_space(dw, dc, world, cell)) continue;
+        }
+        fill_dir(qs, a, &out[n++]);
+    }
     /* Restrained / AI-disabled actors without an active quest package hold still at their current spot. */
     for (u32 r = 0; r < qs->nrestrained && n < cap; r++) {
         const u32 ref = qs->restrained[r];
@@ -4210,6 +4374,7 @@ u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32
         f32 hp[3], hh;
         u32 hw = 0, hc = 0;
         if (!veh_loc((OskQuestSys *)qs, h, hp, &hh, &hw, &hc)) continue;
+        if (filter && !same_space(hw, hc, world, cell)) continue;
         OskQuestAiDirective *d = &out[n++];
         memset(d, 0, sizeof *d);
         d->ref = h;
@@ -4223,6 +4388,9 @@ u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32
         d->radius = 16.f;
     }
     return n;
+}
+u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32 cap) {
+    return osk_quest_ai_directives_space(qs, 0, 0, out, cap);
 }
 int osk_quest_ai_directive(const OskQuestSys *qs, u32 ref, OskQuestAiDirective *out) {
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
@@ -4736,17 +4904,58 @@ int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref) {
     const u32 base = qs->t.furn && ref ? osk_q_ref_base(qs, ref) : 0;
     return base && osk_rec_find(qs->t.furn, base) != NULL;
 }
-/* T-QUEST8: does using the ref do something for a script: scripts on it, on its base, in an alias, or children it activates */
-static int use_matters(const OskQuestSys *qs, u32 ref, const OskRecRefLoc *l, const OskRecActv *a) {
-    if (a->kind == OSK_FOURCC('T', 'A', 'C', 'T')) return 1;
-    if (osk_script_bindings_find(qs->bind, ref) || osk_script_bindings_find(qs->bind, l->base)) return 1;
-    if (qs->t.xapr && osk_rec_find(qs->t.xapr, ref)) return 1;
+/* Cached open-addressing set of all filled alias refs across running quests (rebuilt only on alias/running change):
+ * turns use_matters()'s O(1815 quests * aliases) scan per nearby activator into an O(1) L1 hash probe! */
+#define RUN_ALIAS_HASH 4096u
+static struct {
+    const OskQuestSys *qs;
+    u32 gen, nrun, overflow;
+    u32 tab[RUN_ALIAS_HASH];
+} s_run_alias;
+static int ref_in_running_alias(const OskQuestSys *qs, u32 ref) {
+    if (!ref) return 0;
+    if (s_run_alias.qs != qs || s_run_alias.gen != qs->alias_gen + 1u || s_run_alias.nrun != qs->st.quests_running) {
+        s_run_alias.qs = qs;
+        s_run_alias.gen = qs->alias_gen + 1u;
+        s_run_alias.nrun = qs->st.quests_running;
+        s_run_alias.overflow = 0;
+        memset(s_run_alias.tab, 0, sizeof s_run_alias.tab);
+        u32 count = 0;
+        for (u32 qi = 0; qi < qs->nquest; qi++) {
+            if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+            const OskRecList al = qs->qrows[qi].aliases;
+            for (u32 i = 0; i < al.count; i++) {
+                const u32 f = qs->alias_fill[al.first + i];
+                if (!f) continue;
+                if (count >= RUN_ALIAS_HASH * 3u / 4u) { s_run_alias.overflow = 1; break; }
+                u32 slot = (f * 2654435761u) & (RUN_ALIAS_HASH - 1u);
+                while (s_run_alias.tab[slot] && s_run_alias.tab[slot] != f) slot = (slot + 1u) & (RUN_ALIAS_HASH - 1u);
+                if (!s_run_alias.tab[slot]) { s_run_alias.tab[slot] = f; count++; }
+            }
+            if (s_run_alias.overflow) break;
+        }
+    }
+    if (!s_run_alias.overflow) {
+        u32 slot = (ref * 2654435761u) & (RUN_ALIAS_HASH - 1u);
+        while (s_run_alias.tab[slot]) {
+            if (s_run_alias.tab[slot] == ref) return 1;
+            slot = (slot + 1u) & (RUN_ALIAS_HASH - 1u);
+        }
+        return 0;
+    }
     for (u32 qi = 0; qi < qs->nquest; qi++) {
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskRecList al = qs->qrows[qi].aliases;
         for (u32 i = 0; i < al.count; i++) if (qs->alias_fill[al.first + i] == ref) return 1;
     }
     return 0;
+}
+/* T-QUEST8: does using the ref do something for a script: scripts on it, on its base, in an alias, or children it activates */
+static int use_matters(const OskQuestSys *qs, u32 ref, const OskRecRefLoc *l, const OskRecActv *a) {
+    if (a->kind == OSK_FOURCC('T', 'A', 'C', 'T')) return 1;
+    if (osk_script_bindings_find(qs->bind, ref) || osk_script_bindings_find(qs->bind, l->base)) return 1;
+    if (qs->t.xapr && osk_rec_find(qs->t.xapr, ref)) return 1;
+    return ref_in_running_alias(qs, ref);
 }
 #define NEAR_ROWS 1024   /* 'REFL' rows looked at per update */
 #define NEAR_REACH 6144.f
@@ -4773,17 +4982,18 @@ static void near_step(OskQuestSys *qs) {
     }
     const OskRecTableHeader *h = th(qs->t.refl);
     if (qs->near_next >= h->count || (!qs->near_cell && !world)) return;
+    if (qs->nnear >= OSK_Q_NEAR_USE) { qs->near_next = h->count; return; }
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
     const u32 end = qs->near_next + NEAR_ROWS < h->count ? qs->near_next + NEAR_ROWS : h->count;
-    for (u32 i = qs->near_next; i < end; i++) {
+    for (u32 i = qs->near_next; i < end && qs->nnear < OSK_Q_NEAR_USE; i++) {
         const OskRecRefLoc *l = &rows[i];
         if (l->cell != qs->near_cell || l->flags & OSK_REFL_ACTOR) continue;
         if (!l->cell && (l->world != world || fabsf(l->pos[0] - qs->near_at[0]) > NEAR_REACH || fabsf(l->pos[1] - qs->near_at[1]) > NEAR_REACH)) continue;
         const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, l->base);
         const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, l->base) != NULL;
-        const int use = a && qs->nnear < OSK_Q_NEAR_USE && use_matters(qs, keys[i], l, a);
-        if ((!use && !breaks) || qs->nnear >= OSK_Q_NEAR_USE) continue;
+        const int use = a && use_matters(qs, keys[i], l, a);
+        if (!use && !breaks) continue;
         u32 k = 0;
         while (k < qs->nnear && qs->near_use[k].ref != keys[i]) k++;
         if (k < qs->nnear) continue;
@@ -4841,7 +5051,7 @@ static void wacti_step(OskQuestSys *qs) {
         qs->near_use[qs->nnear].use = (u32)use;
         qs->near_use[qs->nnear].breaks = (u32)breaks;
         memcpy(qs->near_use[qs->nnear++].pos, wa[i].pos, 12);
-        if (getenv("OSK_QUEST_TRACE"))
+        if (quest_trace_on())
             OSK_LOGI("TRACE world activator %08X (base %08X) at (%.0f %.0f %.0f) usable", (unsigned)ref, (unsigned)wa[i].base,
                      (double)wa[i].pos[0], (double)wa[i].pos[1], (double)wa[i].pos[2]);
     }

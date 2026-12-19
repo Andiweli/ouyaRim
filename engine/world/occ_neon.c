@@ -109,34 +109,57 @@ void osk_occ_neon_begin(const f32 view_proj[16], const f32 cam[3], f32 near_w) {
     memset(N.raw, 0, sizeof N.raw);
 }
 
+/* Compose rows 0, 1, 3 of m = VP * [world; 0 0 0 1] (row 2 is never used by 1/w occlusion). */
+static inline void compose_rows_013(f32 m[16], const f32 *world) {
+    if (!world) {
+        memcpy(m, N.vp, sizeof(f32) * 8);
+        memcpy(m + 12, N.vp + 12, sizeof(f32) * 4);
+        return;
+    }
+#if OCCN_HAVE_NEON
+    if (!N.force_scalar) {
+        const float32x4_t w0 = vld1q_f32(world);
+        const float32x4_t w1 = vld1q_f32(world + 4);
+        const float32x4_t w2 = vld1q_f32(world + 8);
+        const f32 *v0 = N.vp, *v1 = N.vp + 4, *v3 = N.vp + 12;
+        float32x4_t r0 = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(w0, v0[0]), w1, v0[1]), w2, v0[2]);
+        float32x4_t r1 = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(w0, v1[0]), w1, v1[1]), w2, v1[2]);
+        float32x4_t r3 = vmlaq_n_f32(vmlaq_n_f32(vmulq_n_f32(w0, v3[0]), w1, v3[1]), w2, v3[2]);
+        vst1q_f32(m, r0);
+        vst1q_f32(m + 4, r1);
+        vst1q_f32(m + 12, r3);
+        m[3] += v0[3];
+        m[7] += v1[3];
+        m[15] += v3[3];
+        return;
+    }
+#endif
+    static const int k_rows[3] = {0, 1, 3};
+    for (int ri = 0; ri < 3; ri++) {
+        const int r = k_rows[ri];
+        const f32 *v = N.vp + r * 4;
+        f32 *o = m + r * 4;
+        o[0] = v[0] * world[0] + v[1] * world[4] + v[2] * world[8];
+        o[1] = v[0] * world[1] + v[1] * world[5] + v[2] * world[9];
+        o[2] = v[0] * world[2] + v[1] * world[6] + v[2] * world[10];
+        o[3] = v[0] * world[3] + v[1] * world[7] + v[2] * world[11] + v[3];
+    }
+}
+
 /* Compose m = VP * [world; 0 0 0 1]. Returns 0 if world has negative determinant (mirrored). */
 static int compose_check(f32 m[16], const f32 *world) {
-    if (!world) {
-        memcpy(m, N.vp, sizeof(f32) * 16);
-        return 1;
+    if (world) {
+        f32 det = world[0] * (world[5] * world[10] - world[6] * world[9]) -
+                  world[1] * (world[4] * world[10] - world[6] * world[8]) +
+                  world[2] * (world[4] * world[9] - world[5] * world[8]);
+        if (det <= 1e-12f) return 0; /* skip degenerate or mirrored transforms */
     }
-    f32 det = world[0] * (world[5] * world[10] - world[6] * world[9]) -
-              world[1] * (world[4] * world[10] - world[6] * world[8]) +
-              world[2] * (world[4] * world[9] - world[5] * world[8]);
-    if (det <= 1e-12f) return 0; /* skip degenerate or mirrored transforms */
-    for (int r = 0; r < 4; r++) {
-        const f32 *v = N.vp + r * 4;
-        for (int c = 0; c < 4; c++)
-            m[r * 4 + c] = v[0] * world[c] + v[1] * world[4 + c] + v[2] * world[8 + c] + (c == 3 ? v[3] : 0.0f);
-    }
+    compose_rows_013(m, world);
     return 1;
 }
 
 static void compose_any(f32 m[16], const f32 *world) {
-    if (!world) {
-        memcpy(m, N.vp, sizeof(f32) * 16);
-        return;
-    }
-    for (int r = 0; r < 4; r++) {
-        const f32 *v = N.vp + r * 4;
-        for (int c = 0; c < 4; c++)
-            m[r * 4 + c] = v[0] * world[c] + v[1] * world[4 + c] + v[2] * world[8 + c] + (c == 3 ? v[3] : 0.0f);
-    }
+    compose_rows_013(m, world);
 }
 
 /* Rasterise one screen-space triangle (x0,y0,i0), (x1,y1,i1), (x2,y2,i2).
@@ -658,19 +681,52 @@ int osk_occ_neon_test_pub_aabb(const f32 mn[3], const f32 mx[3], f32 pad) {
     const f32 ax1 = m[1] * ey, ay1 = m[5] * ey, aw1 = m[13] * ey;
     const f32 ax2 = m[2] * ez, ay2 = m[6] * ez, aw2 = m[14] * ez;
     f32 minx = 3.4e38f, maxx = -3.4e38f, miny = 3.4e38f, maxy = -3.4e38f, maxi = 0.0f;
-    for (int k = 0; k < 8; k++) {
-        f32 x = bx0 + ((k & 1) ? ax0 : 0.0f) + ((k & 2) ? ax1 : 0.0f) + ((k & 4) ? ax2 : 0.0f);
-        f32 y = by0 + ((k & 1) ? ay0 : 0.0f) + ((k & 2) ? ay1 : 0.0f) + ((k & 4) ? ay2 : 0.0f);
-        f32 w = bw0 + ((k & 1) ? aw0 : 0.0f) + ((k & 2) ? aw1 : 0.0f) + ((k & 4) ? aw2 : 0.0f);
-        if (w < P->near_w) return 0;
-        f32 iw = 1.0f / w;
-        f32 sx = x * iw * P->sx + P->ox;
-        f32 sy = y * iw * P->sy + P->oy;
-        if (sx < minx) minx = sx;
-        if (sx > maxx) maxx = sx;
-        if (sy < miny) miny = sy;
-        if (sy > maxy) maxy = sy;
-        if (iw > maxi) maxi = iw;
+#if OCCN_HAVE_NEON
+    if (!(s_n && s_n->force_scalar)) {
+        static const f32 k_b0[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+        static const f32 k_b1[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        float32x4_t vb0 = vld1q_f32(k_b0), vb1 = vld1q_f32(k_b1);
+        float32x4_t vnw = vdupq_n_f32(P->near_w);
+        float32x4_t cx0 = vmlaq_f32(vmlaq_f32(vdupq_n_f32(bx0), vdupq_n_f32(ax0), vb0), vdupq_n_f32(ax1), vb1);
+        float32x4_t cy0 = vmlaq_f32(vmlaq_f32(vdupq_n_f32(by0), vdupq_n_f32(ay0), vb0), vdupq_n_f32(ay1), vb1);
+        float32x4_t cw0 = vmlaq_f32(vmlaq_f32(vdupq_n_f32(bw0), vdupq_n_f32(aw0), vb0), vdupq_n_f32(aw1), vb1);
+        float32x4_t cx1 = vaddq_f32(cx0, vdupq_n_f32(ax2));
+        float32x4_t cy1 = vaddq_f32(cy0, vdupq_n_f32(ay2));
+        float32x4_t cw1 = vaddq_f32(cw0, vdupq_n_f32(aw2));
+        uint32x4_t near_m = osk_vcltq_f32(vminq_f32(cw0, cw1), vnw);
+        uint32x2_t near_or = vorr_u32(vget_low_u32(near_m), vget_high_u32(near_m));
+        if (vget_lane_u64(vreinterpret_u64_u32(near_or), 0) != 0ull) return 0;
+        float32x4_t iw0 = neon_rcp_f32(cw0), iw1 = neon_rcp_f32(cw1);
+        float32x4_t vsx = vdupq_n_f32(P->sx), vox = vdupq_n_f32(P->ox);
+        float32x4_t vsy = vdupq_n_f32(P->sy), voy = vdupq_n_f32(P->oy);
+        float32x4_t sx0 = vmlaq_f32(vox, vmulq_f32(cx0, iw0), vsx), sx1 = vmlaq_f32(vox, vmulq_f32(cx1, iw1), vsx);
+        float32x4_t sy0 = vmlaq_f32(voy, vmulq_f32(cy0, iw0), vsy), sy1 = vmlaq_f32(voy, vmulq_f32(cy1, iw1), vsy);
+        float32x4_t vx_lo = vminq_f32(sx0, sx1), vx_hi = vmaxq_f32(sx0, sx1);
+        float32x4_t vy_lo = vminq_f32(sy0, sy1), vy_hi = vmaxq_f32(sy0, sy1);
+        float32x4_t vi_hi = vmaxq_f32(iw0, iw1);
+        float32x2_t p;
+        p = vpmin_f32(vget_low_f32(vx_lo), vget_high_f32(vx_lo)); minx = vget_lane_f32(vpmin_f32(p, p), 0);
+        p = vpmax_f32(vget_low_f32(vx_hi), vget_high_f32(vx_hi)); maxx = vget_lane_f32(vpmax_f32(p, p), 0);
+        p = vpmin_f32(vget_low_f32(vy_lo), vget_high_f32(vy_lo)); miny = vget_lane_f32(vpmin_f32(p, p), 0);
+        p = vpmax_f32(vget_low_f32(vy_hi), vget_high_f32(vy_hi)); maxy = vget_lane_f32(vpmax_f32(p, p), 0);
+        p = vpmax_f32(vget_low_f32(vi_hi), vget_high_f32(vi_hi)); maxi = vget_lane_f32(vpmax_f32(p, p), 0);
+    } else
+#endif
+    {
+        for (int k = 0; k < 8; k++) {
+            f32 x = bx0 + ((k & 1) ? ax0 : 0.0f) + ((k & 2) ? ax1 : 0.0f) + ((k & 4) ? ax2 : 0.0f);
+            f32 y = by0 + ((k & 1) ? ay0 : 0.0f) + ((k & 2) ? ay1 : 0.0f) + ((k & 4) ? ay2 : 0.0f);
+            f32 w = bw0 + ((k & 1) ? aw0 : 0.0f) + ((k & 2) ? aw1 : 0.0f) + ((k & 4) ? aw2 : 0.0f);
+            if (w < P->near_w) return 0;
+            f32 iw = 1.0f / w;
+            f32 sx = x * iw * P->sx + P->ox;
+            f32 sy = y * iw * P->sy + P->oy;
+            if (sx < minx) minx = sx;
+            if (sx > maxx) maxx = sx;
+            if (sy < miny) miny = sy;
+            if (sy > maxy) maxy = sy;
+            if (iw > maxi) maxi = iw;
+        }
     }
     f32 fx0 = floorf(minx - pad), fx1 = floorf(maxx + pad), fy0 = floorf(miny - pad), fy1 = floorf(maxy + pad);
     if (fx1 < 0.0f || fy1 < 0.0f || fx0 > (f32)(W - 1u) || fy0 > (f32)(H - 1u)) return 0;
@@ -687,6 +743,23 @@ int osk_occ_neon_test_pub_aabb(const f32 mn[3], const f32 mx[3], f32 pad) {
         for (u32 tx = tx0; tx <= tx1; tx++)
             if (!(P->tile_min[ty * TW + tx] > test_iw)) { all = 0; break; }
     if (all) return hidden;
+#if OCCN_HAVE_NEON
+    if (!(s_n && s_n->force_scalar) && x1 - x0 >= 3) {
+        float32x4_t vt = vdupq_n_f32(test_iw);
+        for (s32 y = y0; y <= y1; y++) {
+            const f32 *row = P->z + (u32)y * W;
+            s32 x = x0;
+            for (; x + 4 <= x1 + 1; x += 4) {
+                uint32x4_t gt = osk_vcgtq_f32(vld1q_f32(row + x), vt);
+                uint32x2_t a = vand_u32(vget_low_u32(gt), vget_high_u32(gt));
+                if (vget_lane_u64(vreinterpret_u64_u32(a), 0) != ~0ull) return 0;
+            }
+            for (; x <= x1; x++)
+                if (!(row[x] > test_iw)) return 0;
+        }
+        return hidden;
+    }
+#endif
     for (s32 y = y0; y <= y1; y++) {
         const f32 *row = P->z + (u32)y * W;
         for (s32 x = x0; x <= x1; x++)

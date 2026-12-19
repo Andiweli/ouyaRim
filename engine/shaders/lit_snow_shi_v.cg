@@ -1,0 +1,4 @@
+/* lit_snow_shi_v.cg - interior-of-shadow-box twin of lit_snow_v (-20 USSE insns). */
+#define OSK_SNOW 1
+#define OSK_SHADOW_IN 1
+#include "inc_lit_obj.cg"

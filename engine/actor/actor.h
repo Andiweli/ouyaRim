@@ -666,6 +666,8 @@ typedef struct OskActorState {
     u8 moving;
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
+/* Fast path for callers that only care about currently loaded (spawned) actors: skips scheduled/sim/dead lookups when not loaded. */
+int osk_actors_get_loaded(u32 ref_id, OskActorState *out);
 /* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first
  * pose). Combat target gathering uses this instead of walking osk_actors_debug_info slots. */
 u32 osk_actors_list(OskActorState *out, u32 cap);

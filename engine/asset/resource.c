@@ -80,8 +80,9 @@ typedef struct ResSlot {
     u8 whole;          /* texture: a colour table (effect palette), kept at full size whatever its priority */
     u8 settled;        /* resident with all its textures at the last full osk_res_touch */
     u8 lod_stage;      /* mesh (T-ACTORLOD): the outstanding read is 1 = the mesh, its levels follow; 2 = the levels */
-    u32 unready_pos;
-    u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */   /* position in the unready list (resident, waiting on textures), NONE if absent */
+    u32 unready_pos;   /* position in the unready list (resident, waiting on textures), NONE if absent */
+    u32 dg_pos;        /* position in downgradeable[] list (resident full-res sidecar textures), NONE if absent */
+    u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */
 } ResSlot;
 
 typedef struct ResState {
@@ -94,7 +95,9 @@ typedef struct ResState {
     u32 free_head;
     u32 *pending;
     u32 pending_count;
+    u32 pending_type[OSK_RES_TYPE_COUNT]; /* per-type pending counts so blocked passes skip immediately */
     u32 *with_deps; /* resident meshes/terrain with dependency lists (rebind scan) */
+    u64 *with_deps_bloom; /* 2-hash 64-bit bloom of dep slot indices, parallel to with_deps[] */
     u32 with_deps_count;
     u32 *waiting;
     u32 waiting_count;
@@ -102,6 +105,9 @@ typedef struct ResState {
     u32 dirty_count;
     u32 *unready; /* resident meshes/terrain whose textures are not all resident yet (draw gate) */
     u32 unready_count;
+    u32 *downgradeable; /* resident sidecar textures above tail mip (compact scan for downgrade_lowest) */
+    u32 downgradeable_count;
+    u32 *dirty_bits; /* 1-bit-per-slot dirty bitmap (L1-resident fast filter for rebind_dirty) */
     /* mip-tail sidecar (osk/textail.h) */
     void *tail_mem;
     const OskTexTailEntry *tail_ents;
@@ -194,6 +200,7 @@ static void pending_add(u32 idx) {
     s->flags |= F_PENDING;
     s->pend_pos = R.pending_count;
     R.pending[R.pending_count++] = idx;
+    R.pending_type[s->type]++;
 }
 
 static void pending_remove(u32 idx) {
@@ -203,6 +210,7 @@ static void pending_remove(u32 idx) {
     R.pending[s->pend_pos] = last;
     R.slots[last].pend_pos = s->pend_pos;
     s->flags &= (u8)~F_PENDING;
+    R.pending_type[s->type]--;
 }
 
 static void list_add(u32 *list, u32 *count, u32 *pos_field, u32 idx) {
@@ -211,11 +219,35 @@ static void list_add(u32 *list, u32 *count, u32 *pos_field, u32 idx) {
     list[(*count)++] = idx;
 }
 
+static inline u64 dep_bloom_bits(u32 ti) {
+    return (1ull << (ti & 63u)) | (1ull << (((ti >> 6) ^ (ti * 37u)) & 63u));
+}
+
+static void with_deps_add(u32 idx) {
+    ResSlot *s = &R.slots[idx];
+    if (s->res_pos != NONE) return;
+    u64 bloom = 0;
+    if (s->meta) {
+        const OskResHandle *deps = s->meta->deps;
+        const u32 nd = s->meta->dep_count;
+        for (u32 d = 0; d < nd; d++) {
+            const OskResHandle dh = deps[d];
+            if (dh) bloom |= dep_bloom_bits(dh & IDX_MASK);
+        }
+    }
+    const u32 pos = R.with_deps_count++;
+    s->res_pos = pos;
+    R.with_deps[pos] = idx;
+    R.with_deps_bloom[pos] = bloom;
+}
+
 static void with_deps_remove(u32 idx) {
     ResSlot *s = &R.slots[idx];
     if (s->res_pos == NONE) return;
-    u32 last = R.with_deps[--R.with_deps_count];
+    const u32 last_pos = --R.with_deps_count;
+    const u32 last = R.with_deps[last_pos];
     R.with_deps[s->res_pos] = last;
+    R.with_deps_bloom[s->res_pos] = R.with_deps_bloom[last_pos];
     R.slots[last].res_pos = s->res_pos;
     s->res_pos = NONE;
 }
@@ -236,6 +268,27 @@ static void unready_remove(u32 idx) {
     R.unready[s->unready_pos] = last;
     R.slots[last].unready_pos = s->unready_pos;
     s->unready_pos = NONE;
+}
+
+static void dg_remove(u32 idx) {
+    ResSlot *s = &R.slots[idx];
+    if (s->dg_pos == NONE) return;
+    u32 last = R.downgradeable[--R.downgradeable_count];
+    R.downgradeable[s->dg_pos] = last;
+    R.slots[last].dg_pos = s->dg_pos;
+    s->dg_pos = NONE;
+}
+
+static void dg_sync(u32 idx) {
+    ResSlot *s = &R.slots[idx];
+    const int want = R.tail_count && s->refcount != 0xFFFFFFFFu && s->type == OSK_RES_TEXTURE &&
+                     s->state == OSK_RES_RESIDENT && s->sidecar && !s->whole &&
+                     s->first_mip < R.tail_ents[s->tail_idx].first_mip;
+    if (want) {
+        if (s->dg_pos == NONE) list_add(R.downgradeable, &R.downgradeable_count, &s->dg_pos, idx);
+    } else {
+        dg_remove(idx);
+    }
 }
 
 static void lru_push(u32 idx) {
@@ -276,6 +329,7 @@ static void slot_free(u32 idx) {
     with_deps_remove(idx);
     waiting_remove(idx);
     unready_remove(idx);
+    dg_remove(idx);
     tex_hdr_free(s);
     hash_remove(s->key);
     u16 gen = (u16)((s->gen + 1) & GEN_MASK);
@@ -283,7 +337,7 @@ static void slot_free(u32 idx) {
     s->gen = gen ? gen : 1;
     s->refcount = 0xFFFFFFFFu; /* marks free */
     s->lru_next = R.free_head;
-    s->res_pos = s->wait_pos = s->unready_pos = NONE;
+    s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = NONE;
     R.free_head = idx;
     R.stats.slots_used--;
 }
@@ -352,7 +406,7 @@ static OskResHandle acquire(u64 key, OskResType type, f32 priority) {
         s->type = (u8)type;
         s->state = OSK_RES_UNLOADED;
         s->lru_prev = s->lru_next = NONE;
-        s->res_pos = s->wait_pos = s->unready_pos = NONE;
+        s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = NONE;
         s->touch_frame = R.frame;
         hash_insert(idx);
         R.stats.slots_used++;
@@ -431,6 +485,7 @@ static void unload_resident(u32 idx) {
     s->ready = OSK_RES_DRAW_NONE;
     with_deps_remove(idx);
     unready_remove(idx);
+    dg_remove(idx);
     meta_free(s);
 }
 
@@ -467,14 +522,11 @@ void osk_res_release(OskResHandle h) {
 }
 
 static int g_touch_ahead; /* osk_res_touch_ahead: wanted soon, not on screen */
-void osk_res_touch(OskResHandle h, f32 priority) {
-    u32 idx;
-    ResSlot *s = slot_of(h, &idx);
-    if (!s) return;
+static void touch_slot(u32 idx, ResSlot *s, f32 priority) {
     if (!g_touch_ahead) s->seen_frame = R.frame + 1u; /* T-P5: wanted by something on screen this frame */
     /* resident with everything it needs: its place in the cache needs no more than a refresh every few updates (each one
      * walks the mesh's textures, all over memory) */
-    if (s->settled && R.frame - s->touch_frame < 2u + (idx & 1u) && priority <= s->priority * 1.25f) return;
+    if (s->settled && R.frame - s->touch_frame < 4u + (idx & 3u) && priority <= s->priority * 1.25f) return;
     if (s->touch_frame == R.frame && priority <= s->priority) return;
     s->priority = (s->touch_frame == R.frame && s->priority > priority) ? s->priority : priority;
     s->touch_frame = R.frame;
@@ -486,14 +538,27 @@ void osk_res_touch(OskResHandle h, f32 priority) {
         /* per material slot (RES_MAT_DEPS = 5: diffuse, normal, glow, env, extra); was indexed i & 3 (audit #16) */
         static const f32 kind_w[5] = {1.0f, 0.5f, 0.5f, 0.25f, 0.25f};
         u8 settled = s->state == OSK_RES_RESIDENT;
-        for (u32 i = 0; i < s->meta->dep_count; i++)
-            if (s->meta->deps[i]) {
-                osk_res_touch(s->meta->deps[i], s->priority * (s->type == OSK_RES_MESH ? kind_w[i % 5u] : 1.0f));
-                const ResSlot *t = slot_of(s->meta->deps[i], NULL);
-                if (!t || t->state != OSK_RES_RESIDENT || (t->flags & (F_UPGRADING | F_PENDING))) settled = 0;
+        const int is_mesh = s->type == OSK_RES_MESH;
+        for (u32 i = 0; i < s->meta->dep_count; i++) {
+            const OskResHandle dh = s->meta->deps[i];
+            if (!dh) continue;
+            u32 tidx;
+            ResSlot *t = slot_of(dh, &tidx);
+            if (t) {
+                touch_slot(tidx, t, s->priority * (is_mesh ? kind_w[i % 5u] : 1.0f));
+                if (t->state != OSK_RES_RESIDENT || (t->flags & (F_UPGRADING | F_PENDING))) settled = 0;
+            } else {
+                settled = 0;
             }
+        }
         s->settled = settled;
     } else s->settled = s->state == OSK_RES_RESIDENT && s->type != OSK_RES_TEXTURE;
+}
+
+void osk_res_touch(OskResHandle h, f32 priority) {
+    u32 idx;
+    ResSlot *s = slot_of(h, &idx);
+    if (s) touch_slot(idx, s, priority);
 }
 
 void osk_res_touch_ahead(OskResHandle h, f32 priority) {
@@ -524,6 +589,57 @@ OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, 
     if (count) *count = s->meta->submesh_count;
     if (sphere) memcpy(sphere, s->meta->sphere, sizeof(f32) * 4);
     return s->gpu;
+}
+
+static OskGpuMesh mesh_emit_info_slot(const ResSlot *s, const OskResSubmeshInfo **subs, u32 *count,
+                                      f32 bmin[3], f32 bmax[3], int *has_bounds, u32 *draw_state_out) {
+    if (!s || s->type != OSK_RES_MESH || s->state != OSK_RES_RESIDENT) {
+        if (draw_state_out) *draw_state_out = OSK_RES_DRAW_NONE;
+        if (count) *count = 0;
+        if (has_bounds) *has_bounds = 0;
+        return 0;
+    }
+    if (draw_state_out) *draw_state_out = s->ready;
+    if (!s->meta || (R.cfg.draw_gate && s->ready < OSK_RES_DRAW_LOW_MIP)) {
+        if (count) *count = 0;
+        if (has_bounds) *has_bounds = 0;
+        return 0;
+    }
+    if (subs) *subs = s->meta->subs;
+    if (count) *count = s->meta->submesh_count;
+    if (bmin && bmax) {
+        const f32 *b = s->meta->bounds;
+        const int ok = b[0] <= b[3] && b[1] <= b[4] && b[2] <= b[5];
+        if (has_bounds) *has_bounds = ok;
+        if (ok) {
+            bmin[0] = b[0]; bmin[1] = b[1]; bmin[2] = b[2];
+            bmax[0] = b[3]; bmax[1] = b[4]; bmax[2] = b[5];
+        }
+    } else if (has_bounds) {
+        *has_bounds = 0;
+    }
+    return s->gpu;
+}
+
+OskGpuMesh osk_res_mesh_emit_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count,
+                                  f32 bmin[3], f32 bmax[3], int *has_bounds, u32 *draw_state_out) {
+    return mesh_emit_info_slot(slot_of(h, NULL), subs, count, bmin, bmax, has_bounds, draw_state_out);
+}
+
+OskGpuMesh osk_res_mesh_touch_emit_info(OskResMesh h, f32 priority, int ahead, const OskResSubmeshInfo **subs,
+                                        u32 *count, f32 bmin[3], f32 bmax[3], int *has_bounds, u32 *draw_state_out) {
+    u32 idx;
+    ResSlot *s = slot_of(h, &idx);
+    if (s) {
+        if (ahead) {
+            g_touch_ahead = 1;
+            touch_slot(idx, s, priority);
+            g_touch_ahead = 0;
+        } else {
+            touch_slot(idx, s, priority);
+        }
+    }
+    return mesh_emit_info_slot(s, subs, count, bmin, bmax, has_bounds, draw_state_out);
 }
 
 u32 osk_res_mesh_blood_subs(OskResMesh h, const OskResSubmeshInfo **subs) {
@@ -617,6 +733,7 @@ static void mark_dirty(u32 idx) {
     ResSlot *s = &R.slots[idx];
     if (s->flags & F_DIRTY) return;
     s->flags |= F_DIRTY;
+    R.dirty_bits[idx >> 5] |= 1u << (idx & 31u);
     R.dirty[R.dirty_count++] = idx;
 }
 
@@ -649,7 +766,7 @@ static void finish_resident(u32 idx, u32 gpu) {
     ts->resident_bytes += s->bytes;
     ts->resident_count++;
     ts->loads++;
-    if (s->meta && s->meta->dep_count) list_add(R.with_deps, &R.with_deps_count, &s->res_pos, idx);
+    if (s->meta && s->meta->dep_count) with_deps_add(idx);
     if (s->type != OSK_RES_TEXTURE) update_ready(idx);
     if (s->refcount == 0) lru_push(idx);
 }
@@ -847,7 +964,11 @@ static int on_mesh_payload(u32 idx) {
         for (u32 k = 0; k < RES_MAT_DEPS; k++)
             m->deps[i * RES_MAT_DEPS + k] = keys[k] ? osk_res_texture_acquire(keys[k], s->priority) : 0;
         const u32 pal = m->deps[i * RES_MAT_DEPS + 3];
-        if (pal && (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA))) R.slots[pal & IDX_MASK].whole = 1;
+        if (pal && (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA))) {
+            u32 pi = pal & IDX_MASK;
+            R.slots[pi].whole = 1;
+            dg_remove(pi);
+        }
     }
     const OskSubmesh *subs = (const OskSubmesh *)(p + h->submesh_offset);
     u32 nblood = 0;
@@ -1066,6 +1187,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
                     R.stats.tex_tail_resident--;
                 }
                 mark_dirty(idx);
+                dg_sync(idx);
                 R.stats.tex_upgrades++;
                 if (s->refcount && needs_upgrade(s, s->priority)) pending_add(idx); /* came closer meanwhile */
             }
@@ -1081,6 +1203,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
         finish_resident(idx, gpu);
         if (gpu) {
             mark_dirty(idx);
+            dg_sync(idx);
         } else if (s->first_mip) {
             R.stats.tex_tail_resident--;
         }
@@ -1144,7 +1267,7 @@ OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 
     s->type = OSK_RES_MESH;
     s->flags = F_MEMORY;
     s->lru_prev = s->lru_next = NONE;
-    s->res_pos = s->wait_pos = s->unready_pos = NONE;
+    s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = NONE;
     s->touch_frame = R.frame;
     s->priority = priority;
     s->refcount = 1;
@@ -1209,6 +1332,13 @@ static u32 downgrade_lowest(f32 below, u32 need);
 
 /* Issue-order priority (T-S1): decays with the updates since the last touch, so pending requests of refs that left
  * the view (or were only acquired at cell load and never seen) lose to visible ones. */
+static inline f32 decayed_priority_inv(const ResSlot *s, f32 inv_decay) {
+    if (inv_decay <= 0.0f) return s->priority;
+    f32 age = (f32)(R.frame - s->touch_frame);
+    f32 k = 1.0f / (1.0f + age * inv_decay);
+    return s->priority * (k < 0.25f ? 0.25f : k);
+}
+
 static f32 decayed_priority(const ResSlot *s) {
     if (R.cfg.stale_decay_frames <= 0.0f) return s->priority;
     f32 age = (f32)(R.frame - s->touch_frame);
@@ -1408,20 +1538,18 @@ static int try_tail(u32 idx) {
 }
 
 /* Screen-importance eviction (T-S1): replaces up to 8 of the lowest-priority full-resolution textures whose
- * priority is below `below` with their sidecar tail. Bounded: one scan of the slot table per update. Returns bytes
- * freed. */
+ * priority is below `below` with their sidecar tail. Scans only R.downgradeable[] (~300 entries vs 8192 slots). */
 static u32 downgrade_lowest(f32 below, u32 need) {
-    if (!R.tail_count || R.downgrade_frame == R.frame + 1u) return 0;
+    if (!R.tail_count || !R.downgradeable_count || R.downgrade_frame == R.frame + 1u) return 0;
     R.downgrade_frame = R.frame + 1u;
     enum { K = 8 };
     u32 cand[K];
     f32 cp[K];
     u32 n = 0;
-    for (u32 i = 0; i < R.cfg.max_resources; i++) {
+    for (u32 j = 0; j < R.downgradeable_count; j++) {
+        const u32 i = R.downgradeable[j];
         const ResSlot *s = &R.slots[i];
-        if (s->refcount == 0xFFFFFFFFu || s->type != OSK_RES_TEXTURE || s->state != OSK_RES_RESIDENT || !s->sidecar ||
-            (s->flags & F_UPGRADING) || s->stream || s->whole || s->first_mip >= R.tail_ents[s->tail_idx].first_mip)
-            continue;
+        if ((s->flags & F_UPGRADING) || s->stream || s->whole) continue;
         f32 age = (f32)(R.frame - s->touch_frame);
         f32 p = s->refcount ? s->priority / (1.0f + age * 0.125f) : 0.0f;
         if (p >= below) continue;
@@ -1443,6 +1571,7 @@ static u32 downgrade_lowest(f32 below, u32 need) {
         s->first_mip = t->first_mip;
         s->flags |= F_TAIL;
         R.stats.tex_downgrades++;
+        dg_remove(cand[c]);
         mark_dirty(cand[c]);
     }
     return freed;
@@ -1705,13 +1834,30 @@ static int issue(u32 idx, u32 *evictions_left) {
 
 /* ---------------- update ---------------- */
 static void rebind_dirty(void) {
-    for (u32 i = 0; i < R.with_deps_count; i++) {
+    const u32 *db = R.dirty_bits;
+    const u64 *bloom = R.with_deps_bloom;
+    const u32 nwd = R.with_deps_count;
+    const int single = R.dirty_count == 1u;
+    u64 mask = 0;
+    if (single) {
+        mask = dep_bloom_bits(R.dirty[0]);
+    } else {
+        for (u32 i = 0; i < R.dirty_count; i++) mask |= 1ull << (R.dirty[i] & 63u);
+    }
+    for (u32 i = 0; i < nwd; i++) {
+        if (single ? ((bloom[i] & mask) != mask) : !(bloom[i] & mask)) continue;
         ResSlot *s = &R.slots[R.with_deps[i]];
         if (!late_binding(s->type) || !s->meta) continue;
         int dirty = 0;
-        for (u32 d = 0; d < s->meta->dep_count && !dirty; d++) {
-            ResSlot *t = s->meta->deps[d] ? slot_of(s->meta->deps[d], NULL) : NULL;
-            dirty = t && (t->flags & F_DIRTY);
+        const OskResHandle *deps = s->meta->deps;
+        const u32 nd = s->meta->dep_count;
+        for (u32 d = 0; d < nd; d++) {
+            const OskResHandle dh = deps[d];
+            if (!dh) continue;
+            const u32 ti = dh & IDX_MASK;
+            if (!(db[ti >> 5] & (1u << (ti & 31u)))) continue;
+            const ResSlot *t = slot_of(dh, NULL);
+            if (t && (t->flags & F_DIRTY)) { dirty = 1; break; }
         }
         if (!dirty) continue;
         if (s->unready_pos == NONE) s->ready = deps_state(s->meta); /* low mip <-> full after up/downgrades */
@@ -1725,7 +1871,11 @@ static void rebind_dirty(void) {
         }
         R.stats.rebinds++;
     }
-    for (u32 i = 0; i < R.dirty_count; i++) R.slots[R.dirty[i]].flags &= (u8)~F_DIRTY;
+    for (u32 i = 0; i < R.dirty_count; i++) {
+        const u32 di = R.dirty[i];
+        R.slots[di].flags &= (u8)~F_DIRTY;
+        R.dirty_bits[di >> 5] &= ~(1u << (di & 31u));
+    }
     R.dirty_count = 0;
 }
 
@@ -1772,26 +1922,40 @@ void osk_res_update(void) {
         while (i < R.pending_count && R.slots[R.pending[i]].state == OSK_RES_RESIDENT) i++;
         if (i == R.pending_count) upg_cap = R.cfg.max_upgrades_idle;
     }
+    const f32 inv_decay = R.cfg.stale_decay_frames > 0.0f ? 1.0f / R.cfg.stale_decay_frames : 0.0f;
     for (u32 pass = 0; pass < OSK_RES_TYPE_COUNT && k && R.pending_count; pass++) {
+        u32 avail = 0;
+        for (u32 t = 0; t < OSK_RES_TYPE_COUNT; t++)
+            if (!(blocked & (1u << t))) avail += R.pending_type[t];
+        if (!avail) break;
         const u32 blocked_before = blocked;
         u32 issued = 0;
         u32 top[MAX_ISSUE];
         f32 topp[MAX_ISSUE];
         u32 n = 0;
+        const int upg_full = upg_cap && R.upg_in_flight >= upg_cap;
         for (u32 i = 0; i < R.pending_count;) {
             u32 idx = R.pending[i];
             ResSlot *ps = &R.slots[idx];
-            if (ps->state == OSK_RES_RESIDENT && ps->type == OSK_RES_TEXTURE &&
-                !(ps->flags & F_UPGRADING) && (!ps->refcount || !needs_upgrade(ps, decayed_priority(ps)))) {
-                pending_remove(idx); /* upgrade no longer wanted (out of view / far); a later touch re-adds it */
-                continue;
+            f32 dp = -1.0f;
+            if (ps->state == OSK_RES_RESIDENT && ps->type == OSK_RES_TEXTURE && !(ps->flags & F_UPGRADING)) {
+                if (!ps->refcount) {
+                    pending_remove(idx);
+                    continue;
+                }
+                dp = decayed_priority_inv(ps, inv_decay);
+                if (!needs_upgrade(ps, dp)) {
+                    pending_remove(idx); /* upgrade no longer wanted (out of view / far); a later touch re-adds it */
+                    continue;
+                }
             }
             i++;
             if (blocked & (1u << ps->type)) continue;
             /* T-P5: texture upgrades never hold more than max_upgrades_in_flight of the in-flight slots, so a ref that
              * comes into view finds a free slot instead of waiting behind long full-chain reads */
-            if (ps->state == OSK_RES_RESIDENT && upg_cap && R.upg_in_flight >= upg_cap) continue;
-            f32 p = eff_priority(ps);
+            if (ps->state == OSK_RES_RESIDENT && upg_full) continue;
+            if (dp < 0.0f) dp = decayed_priority_inv(ps, inv_decay);
+            f32 p = dp * class_weight(ps);
             if (n == k && p <= topp[n - 1]) continue;
             u32 j = n < k ? n++ : n - 1;
             while (j > 0 && topp[j - 1] < p) {
@@ -1985,17 +2149,20 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     u32 n = R.cfg.max_resources;
     u32 hcap = 1;
     while (hcap < n * 2) hcap <<= 1;
+    const u32 db_words = (n + 31u) >> 5;
     R.slots = (ResSlot *)oskshim_alloc(sizeof(ResSlot) * n);
     R.hash = (u32 *)oskshim_alloc(sizeof(u32) * hcap);
-    R.pending = (u32 *)oskshim_alloc(sizeof(u32) * n * 5);
+    R.pending = (u32 *)oskshim_alloc(sizeof(u32) * (n * 6 + db_words));
+    R.with_deps_bloom = (u64 *)oskshim_alloc(sizeof(u64) * n);
     R.tex_headers = (OskTextureHeader *)oskshim_alloc(sizeof(OskTextureHeader) * (R.cfg.max_tex_headers + 1));
     R.tex_hdr_free = (u16 *)oskshim_alloc(sizeof(u16) * (R.cfg.max_tex_headers + 1));
     R.meta_mem = oskshim_alloc(R.cfg.meta_heap_bytes);
     R.meta_heap = R.meta_mem ? oskshim_heap_create(R.meta_mem, R.cfg.meta_heap_bytes) : NULL;
-    if (!R.slots || !R.hash || !R.pending || !R.tex_headers || !R.tex_hdr_free || !R.meta_heap) {
+    if (!R.slots || !R.hash || !R.pending || !R.with_deps_bloom || !R.tex_headers || !R.tex_hdr_free || !R.meta_heap) {
         oskshim_free(R.slots);
         oskshim_free(R.hash);
         oskshim_free(R.pending);
+        oskshim_free(R.with_deps_bloom);
         oskshim_free(R.tex_headers);
         oskshim_free(R.tex_hdr_free);
         oskshim_free(R.meta_mem);
@@ -2006,12 +2173,15 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     R.waiting = R.pending + 2 * n;
     R.dirty = R.pending + 3 * n;
     R.unready = R.pending + 4 * n;
+    R.downgradeable = R.pending + 5 * n;
+    R.dirty_bits = R.pending + 6 * n;
+    memset(R.dirty_bits, 0, sizeof(u32) * db_words);
     R.hash_mask = hcap - 1;
     R.free_head = NONE;
     for (u32 i = n; i-- > 0;) {
         R.slots[i].gen = 1;
         R.slots[i].refcount = 0xFFFFFFFFu;
-        R.slots[i].res_pos = R.slots[i].wait_pos = R.slots[i].unready_pos = NONE;
+        R.slots[i].res_pos = R.slots[i].wait_pos = R.slots[i].unready_pos = R.slots[i].dg_pos = NONE;
         R.slots[i].lru_next = R.free_head;
         R.free_head = i;
     }
@@ -2057,6 +2227,7 @@ void osk_res_shutdown(void) {
     oskshim_free(R.slots);
     oskshim_free(R.hash);
     oskshim_free(R.pending);
+    oskshim_free(R.with_deps_bloom);
     oskshim_free(R.tex_headers);
     oskshim_free(R.tex_hdr_free);
     oskshim_free(R.meta_mem);

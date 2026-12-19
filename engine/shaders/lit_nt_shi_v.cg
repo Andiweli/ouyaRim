@@ -1,0 +1,4 @@
+/* lit_nt_shi_v.cg - interior-of-shadow-box twin of lit_nt_v (-20 USSE insns). */
+#define OSK_NMTILT 1
+#define OSK_SHADOW_IN 1
+#include "inc_lit_obj.cg"

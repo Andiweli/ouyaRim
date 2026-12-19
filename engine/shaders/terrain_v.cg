@@ -22,7 +22,9 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
 #if defined(OSK_PL4) || defined(OSK_PL1)
           uniform float4 uModel[3],
 #endif
+#ifndef OSK_SHADOW_IN
           uniform sampler2D uSunMap : TEXUNIT0,
+#endif
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vLight : TEXCOORD1,
@@ -47,13 +49,16 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
 #else
     float4 cpos = osk_d_clip(uDraw, aPos.xyz);
+#ifndef OSK_SHADOW_IN
     float sm_raw;
     float2 sm_uv = osk_sunmap_vert_fetch(cpos, uSunMap, sm_raw);
+#endif
     vUV = aPos.xy * float2(uMat[OSK_M_EXTRA0].x, uMat[OSK_M_EXTRA1].y) + float2(uMat[OSK_M_EXTRA0].w, uMat[OSK_M_EXTRA1].w);
     float3 n = aNormal;
     float3 amb_part = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
     float ndl = dot(n, uDraw[OSK_D_SUN].xyz);
-    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
+    float sunf = saturate(ndl);
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * sunf;
 #ifdef OSK_PL1
     amb_part += osk_point_light1(osk_world_pos(aPos, uModel), n);
 #elif defined(OSK_PL4)
@@ -63,12 +68,21 @@ void main(float4 aPos, float3 aNormal, half4 aColor, half4 aWeights,
     oPos = cpos;
     vWeights = aWeights;
     vFog = osk_fog(cpos);
-    float sm_vis = osk_sunmap_vert_finish(sm_uv, sm_raw);
     half3 k = aColor.rgb * vFog.a;
 #ifdef OSK_NO_SHADOW
+    float sm_vis = osk_sunmap_vert_finish(sm_uv, sm_raw);
     sun_part *= sm_vis;
     vLight = half4((half3)(amb_part + sun_part) * k, 1.0);
+#elif defined(OSK_SHADOW_IN)
+    /* Strictly inside the live shadow box and before the far fade at full strength (k_sh == 1.0 identically):
+     * lerp(sm_vis, 1.0, 1.0) == 1.0 -> skips uSunMap vertex texture fetch + osk_shadow_box_far (-34 USSE insns!). */
+    float3 sh_tmp = osk_shadow_coord(cpos);
+    float bias = uFrame[OSK_F_SHADOW_PARAMS].y + uFrame[OSK_F_SHADOW_PARAMS].w * (1.0 - sunf);
+    vLight = half4((half3)amb_part * k, 1.0);
+    vSun = half4((half3)sun_part * k, (half)(sh_tmp.z - bias));
+    vShUV = sh_tmp.xy;
 #else
+    float sm_vis = osk_sunmap_vert_finish(sm_uv, sm_raw);
     float3 sh_tmp;
     float k_sh;
     osk_shadow_vs_evsm_ndl(cpos, ndl, sh_tmp, k_sh);

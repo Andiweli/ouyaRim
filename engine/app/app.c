@@ -5593,7 +5593,7 @@ static int q3_walker(void *user, u32 ref, f32 pos[3]) {
     OskActorState as;
     f32 p[3], h[3];
     u64 clip;
-    if (DR.phase != OSK_APP_TRANSITION_NONE || !osk_actors_get(ref, &as) || !as.loaded || as.dead || as.dragon) return 0;
+    if (DR.phase != OSK_APP_TRANSITION_NONE || !osk_actors_get_loaded(ref, &as) || as.dead || as.dragon) return 0;
     if (osk_quest_ref_pose(qs, ref, p, h, &clip, NULL, NULL) || osk_quest_rider_seat(qs, ref, p, &h[0])) return 0;
     memcpy(pos, as.pos, sizeof as.pos);
     return as.talking || as.combat || as.visible ? 2 : 1;
@@ -5962,7 +5962,7 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
             return 1;
         }
         OskActorState s;
-        const int have = osk_actors_get(ref, &s) && s.loaded;
+        const int have = osk_actors_get_loaded(ref, &s);
         if (func == OSK_CF_HAS_LOADED_3D) {
             if (!have) return 0; /* (a thing, or someone elsewhere: not known) */
             *v = 1.f;
@@ -6985,11 +6985,13 @@ static void qg_directives(f32 dt) {
         OSK_LOGI("quest: race menu closed, MQ101 continues");
     }
     OskQuestAiDirective d[QG_DIRECTED];
-    u32 n = osk_quest_ai_directives(qs, d, QG_DIRECTED);
     u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
+    u32 n = osk_quest_ai_directives_space(qs, here_world, here_cell, d, QG_DIRECTED);
     u32 now[QG_DIRECTED], nnow = 0;
+    static int qg_trace = -1;
+    if (qg_trace < 0) qg_trace = getenv("OSK_QG_TRACE") != NULL;
     /* (the player riding a vehicle is placed by ride_player before the camera update, T-INTROVIS) */
-    if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0) {
+    if (qg_trace && (A.frame_index % 150u) == 0) {
         OskQuestAiStats st;
         osk_quest_ai_stats(qs, &st);
         f32 vs[3];
@@ -7002,7 +7004,7 @@ static void qg_directives(f32 dt) {
     for (u32 i = 0; i < n; i++) {
         int here = d[i].cell ? d[i].cell == here_cell : (!here_cell && d[i].world == here_world);
         if (d[i].ref == 0x14u) {
-            if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0)
+            if (qg_trace && (A.frame_index % 150u) == 0)
                 OSK_LOGI("QG player pkg %08x proc %u done %d ai %d here %d goal (%.0f %.0f %.0f) w %08x c %08x at (%.0f %.0f %.0f) ctl %x",
                          (unsigned)d[i].package, d[i].proc, d[i].done, QG.ai_driven, here, (double)d[i].goal[0],
                          (double)d[i].goal[1], (double)d[i].goal[2], (unsigned)d[i].world, (unsigned)d[i].cell,
@@ -7035,11 +7037,11 @@ static void qg_directives(f32 dt) {
             continue;
         }
         if (!here || nnow >= QG_DIRECTED) continue;
-        f32 ap[3];
+        f32 ap[3] = {0};
         OskActorState as;
-        int known = osk_actors_get(d[i].ref, &as) && as.loaded; /* loaded actors walk; the rest are the quest's */
+        int known = osk_actors_get_loaded(d[i].ref, &as); /* loaded actors walk; the rest are the quest's */
         if (known) memcpy(ap, as.pos, sizeof ap);
-        if (getenv("OSK_QG_TRACE") && (A.frame_index % 150u) == 0) {
+        if (qg_trace && (A.frame_index % 150u) == 0) {
             f32 ddx = d[i].goal[0] - A.player.pos[0], ddy = d[i].goal[1] - A.player.pos[1];
             if (ddx * ddx + ddy * ddy < 8000.f * 8000.f)
                 OSK_LOGI("QG  %08x pkg %08x proc %u done %d goal (%.0f %.0f) actor %d at (%.0f %.0f)", (unsigned)d[i].ref,
@@ -7134,7 +7136,7 @@ static void qg_directives(f32 dt) {
         if (!osk_quest_ref_moved(qs, riders[r], lp, lr, &lw, &lc) || (lc ? lc != here_cell : (here_cell || lw != here_world)))
             continue;
         OskActorState as;
-        if (!osk_actors_get(riders[r], &as) || !as.loaded) continue;
+        if (!osk_actors_get_loaded(riders[r], &as)) continue;
         OskActorDirective ad;
         memset(&ad, 0, sizeof ad);
         if (!osk_quest_rider_seat(qs, riders[r], ad.goal, &ad.heading)) continue;
@@ -7160,7 +7162,7 @@ static void qg_directives(f32 dt) {
         for (u32 k = 0; k < nnow && !dup; k++) dup = now[k] == horses[h];
         if (dup) continue;
         OskActorState as;
-        if (!osk_actors_get(horses[h], &as) || !as.loaded) continue;
+        if (!osk_actors_get_loaded(horses[h], &as)) continue;
         OskActorDirective ad;
         memset(&ad, 0, sizeof ad);
         int hmov = 0;
@@ -7294,7 +7296,7 @@ static int q3_has_los(void *user, u32 from_ref, u32 to_ref) {
         fwd[2] = sinf(A.camera.pitch);
     } else {
         OskActorState fa;
-        if (!osk_actors_get(from_ref, &fa) || !fa.loaded) return -1;
+        if (!osk_actors_get_loaded(from_ref, &fa)) return -1;
         eye[0] = fa.pos[0];
         eye[1] = fa.pos[1];
         eye[2] = fa.pos[2] + (fa.cap_height > 0.f ? 0.85f * fa.cap_height : 104.f);
@@ -7308,7 +7310,7 @@ static int q3_has_los(void *user, u32 from_ref, u32 to_ref) {
         tc = cur_c;
     } else {
         OskActorState ta;
-        if (osk_actors_get(to_ref, &ta) && ta.loaded) {
+        if (osk_actors_get_loaded(to_ref, &ta)) {
             tp[0] = ta.pos[0];
             tp[1] = ta.pos[1];
             tp[2] = ta.pos[2] + (ta.cap_height > 0.f ? 0.7f * ta.cap_height : 84.f);
@@ -9841,7 +9843,7 @@ static void bot_frame(f32 dt) {
             const u32 who[2] = {0x0002bfa2u, 0x0002bf9eu};
             f32 near = 1e9f;
             for (u32 i = 0; i < 2; i++) {
-                f32 ap[3];
+                f32 ap[3] = {0};
                 if (!osk_actors_position(who[i], ap, NULL)) continue;
                 const f32 ex = ap[0] - A.player.pos[0], ey = ap[1] - A.player.pos[1], e2 = ex * ex + ey * ey;
                 OskActorState as;

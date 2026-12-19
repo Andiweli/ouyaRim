@@ -1,0 +1,4 @@
+/* lit_shi_inst_v.cg - instanced interior-of-shadow-box twin of lit_inst_v (-20 USSE insns). */
+#define OSK_INST 1
+#define OSK_SHADOW_IN 1
+#include "inc_lit_obj.cg"

@@ -7,12 +7,12 @@ void main(float4 aPos, float3 aNormal,
           uniform float4 uModel[3],
           uniform float uShBias,
           out float4 oPos : POSITION,
-          out float vDepth : TEXCOORD0)
+          out half vDepth : TEXCOORD0)
 {
     float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
     p.xyz -= aNormal * uShBias;
     float3 lp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
     float zc = max(lp.z, 0.0);
     oPos = float4(lp.x, lp.y, zc, 1.0);
-    vDepth = zc;
+    vDepth = (half)(zc - 0.5);
 }

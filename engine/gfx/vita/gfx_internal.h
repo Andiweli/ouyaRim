@@ -145,6 +145,7 @@ typedef struct GfxProgram {
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
     u8 fast_f;               /* T-NEON2: fragment program is a *_fast_f twin (stats; no per-draw strstr) */
     u8 is_lodsnowpx;         /* 1 = lodsnowpx_v (avoids per-draw strcmp in item_prog_q) */
+    u16 v_ub_mask, f_ub_mask;/* bitmask of BUFFER[0..13] containers referenced by vgxp / fgxp (exact GXM reflection) */
     s16 sun_twin;            /* as inst_twin: the *_sun_v twin (OskDrawItem.sun_verts) */
     s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
 } GfxProgram;
@@ -163,6 +164,26 @@ int gfx_dbg_program_q(int idx, int lazy);
 void gfx_dbg_remap_sync(void);
 /* T-V3: pre-T-V3 twin of a per-draw-block vertex program ("lit_v" -> "lit_legacy_v"), NULL for any other name. */
 const char *gfx_dbg_legacy_vs(const char *vs);
+extern GfxProgram g_gfx_progs[GFX_MAX_PROGRAMS];
+static inline GfxProgram *gfx_program(int idx) {
+    return (u32)idx < GFX_MAX_PROGRAMS ? &g_gfx_progs[idx] : NULL;
+}
+extern s16 g_gfx_twin_nm_far[GFX_MAX_PROGRAMS], g_gfx_twin_cut[GFX_MAX_PROGRAMS], g_gfx_twin_dither[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_cpuskin[GFX_MAX_PROGRAMS], g_gfx_twin_fast_frag[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_pl1[GFX_MAX_PROGRAMS], g_gfx_twin_plv[GFX_MAX_PROGRAMS], g_gfx_twin_fol_nosoft[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_no_spec[GFX_MAX_PROGRAMS], g_gfx_twin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_shi[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_nosm[GFX_MAX_PROGRAMS], g_gfx_twin_skin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_snow[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_nmtilt[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_pl_omni[3][GFX_MAX_PROGRAMS];
+
+static inline int gfx_twin_lookup_q(const s16 *tab, int idx, int lazy, int (*slow)(int)) {
+    if ((u32)idx >= GFX_MAX_PROGRAMS) return -1;
+    const s16 v = tab[idx];
+    if (v) return v > 0 ? (int)v - 1 : -1;
+    if (!g_gfx_progs[idx].used) return -1;
+    return lazy ? slow(idx) : -2;
+}
+
 /* T-M2: instanced twin (same fragment program / layout / blend, *_inst_v vertex program) of a per-draw-block program,
  * created on first use (prewarmed with its original); -1 when the program has none. */
 int gfx_program_inst(int idx);
@@ -176,48 +197,101 @@ int gfx_program_at_split(int idx, int *depth, int *colour);
  * litnm_spec_v -> lit_v, litnm_pl2_v -> lit_pl4_v, fragment -> lit_f; same layout and blend), -1 when none. */
 int gfx_program_nm_far(int idx);
 /* T-CPU60: the same lookups without creating anything (job workers): -2 = not resolved yet (call the lazy one on the
- * game thread) */
-int gfx_program_inst_q(int idx, int lazy);
-int gfx_program_sun_q(int idx, int lazy); /* gfx_program_sun, -2 = not resolved yet and lazy 0 (job workers) */
-int gfx_program_nm_far_q(int idx, int lazy);
+ * game thread). Inlined fast paths hit the cached s16 twin tables directly without a cross-TU call. */
+static inline int gfx_program_inst_q(int idx, int lazy) {
+    if ((u32)idx >= GFX_MAX_PROGRAMS) return -1;
+    const s16 v = g_gfx_progs[idx].inst_twin;
+    if (v) return v > 0 ? (int)v - 1 : -1;
+    if (!g_gfx_progs[idx].used) return -1;
+    return lazy ? gfx_program_inst(idx) : -2;
+}
+static inline int gfx_program_sun_q(int idx, int lazy) {
+    if ((u32)idx >= GFX_MAX_PROGRAMS) return -1;
+    const s16 v = g_gfx_progs[idx].sun_twin;
+    if (v) return v > 0 ? (int)v - 1 : -1;
+    if (!g_gfx_progs[idx].used) return -1;
+    return lazy ? gfx_program_sun(idx) : -2;
+}
+static inline int gfx_program_nm_far_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_nm_far, idx, lazy, gfx_program_nm_far);
+}
 int gfx_program_at_split_q(int idx, int *depth, int *colour, int lazy);
 /* T-LODHOLE: cell-cut twin of an object-LOD program (lodmsn_v + lodmsn_f -> lodmsn_cut_v + lodmsn_cut_f, lod_v + lit_f /
  * lit_at_f -> lod_cut_v + lit_cut_f / lit_at_cut_f; same layout and blend), -1 when none. _q: -2 = not resolved yet. */
 int gfx_program_cut(int idx);
-int gfx_program_cut_q(int idx, int lazy);
+static inline int gfx_program_cut_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_cut, idx, lazy, gfx_program_cut);
+}
 int gfx_program_dither(int idx);
-int gfx_program_dither_q(int idx, int lazy);
+static inline int gfx_program_dither_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_dither, idx, lazy, gfx_program_dither);
+}
 /* T-NEON: static uDraw[8] twin (GFX_VL_STATIC_NM) of a non-MSN skinned program, and trimmed *_fast_f fragment twin. */
 int gfx_program_cpuskin(int idx);
-int gfx_program_cpuskin_q(int idx, int lazy);
+static inline int gfx_program_cpuskin_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_cpuskin, idx, lazy, gfx_program_cpuskin);
+}
 int gfx_program_fast_frag(int idx);
-int gfx_program_nmtilt_q(int idx, int lazy);
-int gfx_program_fast_frag_q(int idx, int lazy);
+int gfx_program_nmtilt(int idx);
+static inline int gfx_program_nmtilt_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_nmtilt, idx, lazy, gfx_program_nmtilt);
+}
+static inline int gfx_program_fast_frag_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_fast_frag, idx, lazy, gfx_program_fast_frag);
+}
 /* T-NEON2 (Plan #5): single-light _pl1 twins and soft-light-free foliage twins. */
 int gfx_program_pl1(int idx);
-int gfx_program_pl1_q(int idx, int lazy);
+static inline int gfx_program_pl1_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_pl1, idx, lazy, gfx_program_pl1);
+}
 int gfx_program_plv(int idx); /* T-LIGHTSETS: per-vertex point-light twin */
-int gfx_program_plv_q(int idx, int lazy);
+static inline int gfx_program_plv_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_plv, idx, lazy, gfx_program_plv);
+}
 int gfx_program_foliage_nosoft(int idx);
-int gfx_program_foliage_nosoft_q(int idx, int lazy);
+static inline int gfx_program_foliage_nosoft_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_fol_nosoft, idx, lazy, gfx_program_foliage_nosoft);
+}
 /* T-NEON2 (Plan #7, spec_dist.txt): non-specular twin of litnm_spec_v + litnm_spec*_f. */
 int gfx_program_no_spec(int idx);
-int gfx_program_no_spec_q(int idx, int lazy);
+static inline int gfx_program_no_spec_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_no_spec, idx, lazy, gfx_program_no_spec);
+}
 int gfx_program_nosh(int idx);
-int gfx_program_nosh_q(int idx, int lazy);
+static inline int gfx_program_nosh_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_nosh, idx, lazy, gfx_program_nosh);
+}
+int gfx_program_shi(int idx);
+static inline int gfx_program_shi_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_shi, idx, lazy, gfx_program_shi);
+}
 int gfx_program_nosm(int idx);
-int gfx_program_nosm_q(int idx, int lazy);
+static inline int gfx_program_nosm_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_nosm, idx, lazy, gfx_program_nosm);
+}
 int gfx_program_skin_nosh(int idx);
-int gfx_program_skin_nosh_q(int idx, int lazy);
+static inline int gfx_program_skin_nosh_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_skin_nosh, idx, lazy, gfx_program_skin_nosh);
+}
 /* Omni (no spotlight cone) point-light specialisation (pl_mode: 0 = 3-4 lights, 1 = <=2 lights, 2 = 1 light in slot 0). */
 int gfx_program_pl_omni(int idx, int pl_mode);
-int gfx_program_pl_omni_q(int idx, int pl_mode, int lazy);
+static inline int gfx_program_pl_omni_q(int idx, int pl_mode, int lazy) {
+    if ((u32)idx >= GFX_MAX_PROGRAMS) return -1;
+    if (pl_mode < 0) pl_mode = 0;
+    else if (pl_mode > 2) pl_mode = 2;
+    const s16 v = g_gfx_twin_pl_omni[pl_mode][idx];
+    if (v) return v > 0 ? (int)v - 1 : -1;
+    if (!g_gfx_progs[idx].used) return -1;
+    return lazy ? gfx_program_pl_omni(idx, pl_mode) : -2;
+}
 /* Compact skinned palette twins (1-bone rigid / 4-bone 2-weight / 4-bone / 24-bone) */
 int gfx_program_skin_compact(int idx, u32 bone_count, u32 max_weights);
 int gfx_program_skin_compact_q(int idx, u32 bone_count, u32 max_weights, int lazy);
 /* T-SNOW (osk/snow.h): projected-snow twin of a static lit / normal-mapped program, opaque or alpha-tested; -1 when none. */
 int gfx_program_snow(int idx);
-int gfx_program_snow_q(int idx, int lazy);
+static inline int gfx_program_snow_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_snow, idx, lazy, gfx_program_snow);
+}
 void gfx_programs_prewarm_snow(void); /* the snow twins (+ instanced) of every program made so far */
 void gfx_cpuskin_selftime(void);
 /* T-V3: log the per-draw block's CPU cost on this device (gfx_submit.c, called once by osk_gfx_init). */
@@ -286,7 +360,6 @@ void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
 extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
-GfxProgram *gfx_program(int idx);
 int gfx_programs_init(void);
 void gfx_programs_shutdown(void);
 /* Writes `n` floats of uniform `u` into a reserved default uniform buffer. */
@@ -426,9 +499,31 @@ static inline GfxMeshObj *gfx_mesh_fast(OskGpuMesh h) {
 static inline const void *gfx_mesh_slot_hint(OskGpuMesh h) {
     return &g_gfx_mesh_tab.obj[((h & 0xFFFFFu) - 1u) & (GFX_MAX_MESHES - 1u)];
 }
-const SceGxmTexture *gfx_texture_get(OskGpuTexture h); /* falls back to the default texture */
-const SceGxmTexture *gfx_default_texture(void);
-const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h); /* falls back to a flat normal */
+typedef struct GfxTexTable {
+    GfxTextureObj *obj;
+    const u16 *gen;
+    u32 cap;
+    const SceGxmTexture *def_tex;
+    const SceGxmTexture *def_norm;
+} GfxTexTable;
+extern GfxTexTable g_gfx_tex_tab;
+static inline const SceGxmTexture *gfx_texture_get(OskGpuTexture h) {
+    u32 idx = h & 0xFFFFFu;
+    if (idx && idx <= g_gfx_tex_tab.cap) {
+        idx--;
+        if ((g_gfx_tex_tab.gen[idx] & 0xFFFu) == (h >> 20)) return &g_gfx_tex_tab.obj[idx].tex;
+    }
+    return g_gfx_tex_tab.def_tex;
+}
+static inline const SceGxmTexture *gfx_default_texture(void) { return g_gfx_tex_tab.def_tex; }
+static inline const SceGxmTexture *gfx_normal_texture_get(OskGpuTexture h) {
+    u32 idx = h & 0xFFFFFu;
+    if (idx && idx <= g_gfx_tex_tab.cap) {
+        idx--;
+        if ((g_gfx_tex_tab.gen[idx] & 0xFFFu) == (h >> 20)) return &g_gfx_tex_tab.obj[idx].tex;
+    }
+    return g_gfx_tex_tab.def_norm;
+}
 /* Creates a texture over memory owned by gfx (font atlas, bench). */
 OskGpuTexture gfx_texture_create_raw(const void *data, SceGxmTextureFormat fmt, u32 w, u32 h, u32 mips, int swizzled);
 const u16 *gfx_terrain_indices(u32 *count);
@@ -511,7 +606,8 @@ typedef struct GfxState {
     const void *cur_vp, *cur_fp; /* T-CPU60: programs last set on the context (gfx_bind_filter.txt bit 1) */
     const SceGxmTexture *cur_tex[5];
     const void *cur_vb[2];
-    const void *cur_mat_ub;
+    const void *cur_vmat_ub;
+    const void *cur_fmat_ub;
 
     /* built-in programs */
     int prog_clear, prog_text, prog_fade, prog_localmap;

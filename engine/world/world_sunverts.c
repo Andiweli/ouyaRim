@@ -161,18 +161,27 @@ void w_sunverts_update(u32 world, const f32 *cam) {
     }
 }
 
-u32 w_sunverts_find(s32 gx, s32 gy, u32 form, u64 mesh) {
+const void *w_sunverts_cell(s32 gx, s32 gy) {
     for (u32 i = 0; i < SV_CELLS; i++) {
         const SvCell *c = &V.c[i];
-        if (c->state != SV_READY || c->gx != gx || c->gy != gy) continue;
-        u32 lo = 0, hi = c->count;
-        while (lo < hi) {
-            const u32 mid = (lo + hi) >> 1;
-            if (c->refs[mid].form_id < form) lo = mid + 1;
-            else hi = mid;
-        }
-        if (lo < c->count && c->refs[lo].form_id == form && c->refs[lo].mesh == mesh) return c->block << 26 | c->refs[lo].offset >> 2;
-        return 0;
+        if (c->state == SV_READY && c->gx == gx && c->gy == gy) return c;
     }
+    return NULL;
+}
+
+u32 w_sunverts_find_in(const void *cell, u32 form, u64 mesh) {
+    if (!cell) return 0;
+    const SvCell *c = (const SvCell *)cell;
+    u32 lo = 0, hi = c->count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) >> 1;
+        if (c->refs[mid].form_id < form) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < c->count && c->refs[lo].form_id == form && c->refs[lo].mesh == mesh) return c->block << 26 | c->refs[lo].offset >> 2;
     return 0;
+}
+
+u32 w_sunverts_find(s32 gx, s32 gy, u32 form, u64 mesh) {
+    return w_sunverts_find_in(w_sunverts_cell(gx, gy), form, mesh);
 }

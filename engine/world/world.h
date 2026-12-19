@@ -514,6 +514,8 @@ int osk_world_emit_set(const void *payload, u32 size);
 u32 osk_world_emit_count(void);
 void osk_world_emit_update(const f32 tod_weight[4]);
 const u8 *osk_world_emit_lookup(u32 ref_form_id);
+s32 osk_world_emit_curve_index(u32 ref_form_id); /* -1 = not listed; O(1) lookup via osk_world_emit_curve_color */
+const u8 *osk_world_emit_curve_color(u32 curve);
 const u8 *osk_world_emit_light(u32 ref_form_id); /* a placed light whose colour follows an XEMI target, else NULL */
 
 /* T-SNOW projected snow (osk/snow.h, world_snow.c): `payload` (OSK_SNOW_KEY_PATH entry) must outlive the world; NULL = none.
@@ -540,6 +542,8 @@ void osk_world_set_sunverts_gpu(const OskWorldSunVertsGpu *gpu);
 /* world's own */
 void w_sunverts_update(u32 world, const f32 *cam); /* a frame; world 0 = indoors */
 void w_sunverts_close(void);
+const void *w_sunverts_cell(s32 gx, s32 gy); /* opaque ready SvCell* for (gx,gy), or NULL */
+u32 w_sunverts_find_in(const void *cell, u32 form, u64 mesh);
 u32 w_sunverts_find(s32 gx, s32 gy, u32 form, u64 mesh); /* OskDrawItem.sun_verts of a reference, 0 = none */
 
 #ifdef __cplusplus

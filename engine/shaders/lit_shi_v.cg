@@ -1,0 +1,3 @@
+/* lit_shi_v.cg - interior-of-shadow-box twin of lit_v (k_sh == 1.0 identically, -20 USSE insns). */
+#define OSK_SHADOW_IN 1
+#include "inc_lit_obj.cg"

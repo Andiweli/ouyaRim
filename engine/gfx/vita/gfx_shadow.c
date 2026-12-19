@@ -69,6 +69,7 @@ typedef struct ShStatic {
     u16 submesh;
     u16 tiles;             /* the ones it reaches */
     u8 bucket, lod;
+    u32 sort_key;          /* state-sort key: (pass_order | layout | cull | mat/tex | mesh) */
     f32 light_model[12];
     f32 bias;
 } ShStatic;
@@ -88,6 +89,21 @@ static int cmp_caster_score(const void *a, const void *b) {
     const f32 sa = ((const ShCaster *)a)->score;
     const f32 sb = ((const ShCaster *)b)->score;
     return (sa < sb) ? -1 : (sa > sb ? 1 : 0);
+}
+
+static int cmp_static_sort(const void *a, const void *b) {
+    const u32 ka = ((const ShStatic *)a)->sort_key;
+    const u32 kb = ((const ShStatic *)b)->sort_key;
+    return (ka < kb) ? -1 : (ka > kb ? 1 : 0);
+}
+
+static u32 static_sort_key(const GfxMeshObj *m, u32 submesh, u8 bucket, OskGpuMesh mesh) {
+    const GfxSubDraw *sd = &m->subs[submesh];
+    const u32 ord = bucket == 3u ? 0u : (bucket == 0u ? 1u : 2u); /* land -> opaque -> alpha-test (TBDR HSR) */
+    const u32 nm = m->layout == GFX_VL_STATIC_NM ? 1u : 0u;
+    const u32 cull = ((sd->state & GFX_ST_TWO_SIDED) || bucket == 3u) ? 1u : 0u;
+    const u32 mat = bucket == 1u ? (sd->diffuse & 0x3FFFu) : (((u32)((uintptr_t)sd->mat_ub >> 6)) & 0x3FFFu);
+    return (ord << 30) | (nm << 29) | (cull << 28) | (mat << 14) | (mesh & 0x3FFFu);
 }
 
 /* Half pairs (G << 16 | R): no caster, in the moment maps (depth 1: x = 0.5, x^2 = 0.25) and in the blurred one (b = 1, k = 0:
@@ -741,11 +757,13 @@ static void static_begin(const OskFrameView *view, const OskDrawItem *items, u32
         const GfxMeshObj *m = caster_mesh(it);
         f32 r, sc, d2;
         if (land_mesh(it) && S.st_n < SH_ST_MAX) { /* drawn first; osk_world_build_shadow_casters sent only what is near */
+            const GfxMeshObj *lm = land_mesh(it);
             ShStatic *q = &s_static[S.st_n++];
             *q = (ShStatic){.mesh = it->mesh, .submesh = it->submesh, .bucket = 3};
-            caster_matrix(B, it, land_mesh(it), q->light_model, &q->bias);
+            caster_matrix(B, it, lm, q->light_model, &q->bias);
             q->light_model[11] += SH_GROUND_DROP / (SH_Z_MAX - SH_Z_MIN);
-            q->tiles = (u16)static_tiles(land_mesh(it), it->submesh, 1, q->light_model);
+            q->tiles = (u16)static_tiles(lm, it->submesh, 1, q->light_model);
+            q->sort_key = static_sort_key(lm, it->submesh, 3u, it->mesh);
             hash += static_item_hash(it);
             continue;
         }
@@ -780,7 +798,9 @@ static void static_begin(const OskFrameView *view, const OskDrawItem *items, u32
         q->lod = (u8)caster_lod(m, sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]));
         caster_matrix(B, it, m, q->light_model, &q->bias);
         q->tiles = (u16)static_tiles(m, it->submesh, 0, q->light_model);
+        q->sort_key = static_sort_key(m, it->submesh, q->bucket, it->mesh);
     }
+    if (S.st_n > 1u) qsort(s_static, S.st_n, sizeof(ShStatic), cmp_static_sort);
     S.stage = SH_RAW;
     S.next_tile = 0;
     S.mv_tiles[S.cur ^ 1u] = 0;
@@ -1330,7 +1350,9 @@ int osk_gfx_shadow_wants_casters(void) {
     return (__atomic_load_n(&g_gfx.frame, __ATOMIC_RELAXED) - last) + 2u >= gap;
 }
 
-/* World position, against the live box. */
+/* World position, against the live box.
+ * Returns: 0 = outside shadow box, 1 = inside/straddling box or far fade,
+ *          2 = strictly inside box AND before far fade AND full shadow strength (k_sh == 1.0 on every vertex). */
 int gfx_shadow_sphere_in_box(f32 world_x, f32 world_y, f32 world_z, f32 r) {
     if (!S.active || S.res == 0) return 0;
     const ShBox *B = &S.box[S.cur];
@@ -1342,10 +1364,20 @@ int gfx_shadow_sphere_in_box(f32 world_x, f32 world_y, f32 world_z, f32 r) {
                   (world_z - S.view_cam[2]) * S.view_fwd[2];
     if (w - r > S.far) return 0;
     const f32 lim = B->radius + r;
-    const f32 lx = B->r[0] * dx + B->r[1] * dy + B->r[2] * dz;
-    if (fabsf(lx) > lim) return 0;
-    const f32 ly = B->u[0] * dx + B->u[1] * dy + B->u[2] * dz;
-    return fabsf(ly) <= lim;
+    const f32 lx = fabsf(B->r[0] * dx + B->r[1] * dy + B->r[2] * dz);
+    if (lx > lim) return 0;
+    const f32 ly = fabsf(B->u[0] * dx + B->u[1] * dy + B->u[2] * dz);
+    if (ly > lim) return 0;
+    /* Interior fast path: osk_shadow_box saturates to 1.0 when |u-0.5| <= 0.3867 (<= 0.773*radius) and
+     * sh.z in [-0.50, +0.44] (lz in [SH_Z_MIN+32, SH_Z_MAX-256]); far fade saturates to 1.0 when w <= S.far - SH_FADE. */
+    if (S.strength >= 0.999f && w + r <= S.far - SH_FADE - 8.0f) {
+        const f32 in_lim = B->radius * 0.76f - r;
+        if (lx <= in_lim && ly <= in_lim) {
+            const f32 lz = -(B->l[0] * dx + B->l[1] * dy + B->l[2] * dz);
+            if (lz - r >= SH_Z_MIN + 64.0f && lz + r <= SH_Z_MAX - 280.0f) return 2;
+        }
+    }
+    return 1;
 }
 
 int gfx_sunmap_sphere_in_box(f32 world_x, f32 world_y, f32 r) {

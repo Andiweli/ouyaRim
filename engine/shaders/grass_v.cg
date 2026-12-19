@@ -1,8 +1,2 @@
-/* grass_v.cg - procedural grass chunks (W2, engine/grass, synthetic mesh OSK_SYNTH_GRASS). Pair with lit_at_f.
- * Per-vertex lit like lit_v (vertex colour tints, alpha from the texture), plus a distance fade that feeds the
- * alpha test: alpha *= sat(EXTRA0.x - dist * EXTRA0.y) (EXTRA0.x = fade_end / band, y = 1 / band), so blades
- * dissolve by texture alpha instead of popping at the grass radius. Skyrim's wind sway moves the blade tips
- * (vertex alpha = sway weight, frame row OSK_F_GRASS_WIND); the normals are the instances' up axes. */
-#define OSK_NO_VALPHA 1
-#define OSK_GRASS_FADE 1
-#include "inc_lit_vert.cg"
+/* grass_v.cg - procedural grass chunks (W2, engine/grass, synthetic mesh OSK_SYNTH_GRASS). Pair with lit_at_nosh_f. */
+#include "inc_grass_vert.cg"

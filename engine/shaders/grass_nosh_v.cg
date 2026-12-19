@@ -1,0 +1,3 @@
+/* grass_nosh_v.cg - procedural grass outside the near shadow box or at night (skips uShadowMap vertex fetch). */
+#define OSK_GRASS_NOSH 1
+#include "inc_grass_vert.cg"
