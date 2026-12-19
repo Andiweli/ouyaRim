@@ -6,7 +6,7 @@
 //       Entries of an existing --out pak that this run does not produce are kept (--no-keep-existing: not kept).
 //       The run refuses (exit 3, nothing written) to drop any table/entry the existing --out pak holds unless
 //       --allow-drop is given (records_guard.h, T-P2).
-//   osk-records dump [--pak records.osk] --form 0x00012EB7 | --edid IronSword | --table WEAP [--limit N] | --gmst fJumpHeightMin
+//   osk-records dump [--pak records.osk] --form 0x00012EB7 | --edid IronSword | --table WEAP [--limit N | --key 0x..] | --gmst fJumpHeightMin
 //                    | --stats
 #include "plugin_list.h"
 #include "esm_reader.h"
@@ -14,6 +14,9 @@
 #include "records_guard.h"
 #include <osk/records_quest.h>
 #include <osk/records_magic.h>
+#include <osk/records_dobj.h>
+#include <osk/records_ext.h>
+#include <osk/records_parity.h>
 #include "strings_table.h"
 #include "world_bsa_list.h"
 
@@ -204,6 +207,46 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FX(OskRecRefLoc, enable_flags), FX(OskRecRefLoc, location), FE(OskRecRefLoc, linked, 2)}},
         {fourcc_of("LCTN"), {FS(OskRecLctn, name), FX(OskRecLctn, parent), FX(OskRecLctn, marker), FE(OskRecLctn, keywords, 1),
                              FE(OskRecLctn, refs, 2), FE(OskRecLctn, uniques, 2)}},
+        // v1.6 / v1.7 parity tables (osk/records_ext.h, osk/records_parity.h, osk/records_dobj.h)
+        {fourcc_of("PRKE"), {FE(OskRecPerkEntries, entries, 8), FE(OskRecPerkEntries, conds, 9), FE(OskRecPerkEntries, perk_conds, 8),
+                             FX(OskRecPerkEntries, next_perk), FX(OskRecPerkEntries, data)}},
+        {fourcc_of("RELA"), {FX(OskRecRela, parent), FX(OskRecRela, child), FH(OskRecRela, rank), FB(OskRecRela, flags), FX(OskRecRela, association)}},
+        {fourcc_of("RELX"), {FE(OskRecRelx, entries, 4)}},
+        {fourcc_of("ASTP"), {FS(OskRecAstp, male_parent), FS(OskRecAstp, female_parent), FS(OskRecAstp, male_child),
+                             FS(OskRecAstp, female_child), FX(OskRecAstp, flags)}},
+        {fourcc_of("LCRT"), {FS(OskRecLcrt, edid), FA(OskRecLcrt, color, 'B', 4)}},
+        {fourcc_of("AACT"), {FS(OskRecAact, edid), FA(OskRecAact, color, 'B', 4)}},
+        {fourcc_of("BPTD"), {FS(OskRecBptd, model), FK(OskRecBptd, model_key), FE(OskRecBptd, parts, sizeof(OskRecBodyPart) / 4)}},
+        {fourcc_of("DUAL"), {FX(OskRecDual, projectile), FX(OskRecDual, explosion), FX(OskRecDual, effect_shader),
+                             FX(OskRecDual, hit_effect_art), FX(OskRecDual, impact_set), FX(OskRecDual, inherit_scale)}},
+        {fourcc_of("EFSH"), {FA(OskRecEfsh, texture, 'S', OSK_EFSH_TEX_COUNT), FU(OskRecEfsh, data_size), FX(OskRecEfsh, d.flags),
+                             FA(OskRecEfsh, d.fill_color, 'B', 4), FA(OskRecEfsh, d.edge_color, 'B', 4),
+                             FA(OskRecEfsh, d.fill_alpha_fade_in, 'F', 8), FF(OskRecEfsh, d.lifetime), FF(OskRecEfsh, d.lifetime_var),
+                             FA(OskRecEfsh, d.scale_key1, 'F', 4), FA(OskRecEfsh, d.particle_color, 'B', 12),
+                             FA(OskRecEfsh, d.particle_alpha, 'F', 6), FX(OskRecEfsh, d.addon_models), FX(OskRecEfsh, d.ambient_sound),
+                             FU(OskRecEfsh, d.tex_count_u), FU(OskRecEfsh, d.tex_count_v)}},
+        {fourcc_of("RFCT"), {FX(OskRecRfct, art), FX(OskRecRfct, shader), FX(OskRecRfct, flags)}},
+        {fourcc_of("ANIO"), {FS(OskRecAnio, model), FK(OskRecAnio, model_key), FS(OskRecAnio, unload_event)}},
+        {fourcc_of("CAMS"), {FS(OskRecCams, model), FX(OskRecCams, image_space), FU(OskRecCams, action), FU(OskRecCams, location),
+                             FU(OskRecCams, target), FX(OskRecCams, flags), FA(OskRecCams, player_time_mult, 'F', 7)}},
+        {fourcc_of("CPTH"), {FX(OskRecCpth, parent), FX(OskRecCpth, previous), FU(OskRecCpth, zoom), FE(OskRecCpth, shots, 1),
+                             FE(OskRecCpth, conds, 8)}},
+        {fourcc_of("FSTP"), {FX(OskRecFstp, impact_set), FS(OskRecFstp, tag)}},
+        {fourcc_of("FSTS"), {FE(OskRecFsts, set[0], 1), FE(OskRecFsts, set[1], 1), FE(OskRecFsts, set[2], 1), FE(OskRecFsts, set[3], 1),
+                             FE(OskRecFsts, set[4], 1)}},
+        {fourcc_of("EYES"), {FS(OskRecEyes, name), FS(OskRecEyes, texture), FX(OskRecEyes, flags)}},
+        {fourcc_of("FACX"), {FX(OskRecFacx, flags), FX(OskRecFacx, merchant_chest), FX(OskRecFacx, merchant_base), FX(OskRecFacx, vendor_list),
+                             FH(OskRecFacx, start_hour), FH(OskRecFacx, end_hour), FH(OskRecFacx, radius), FB(OskRecFacx, buys_stolen),
+                             FB(OskRecFacx, not_sell_buy), FU(OskRecFacx, loc_type), FX(OskRecFacx, loc_form), FU(OskRecFacx, loc_radius),
+                             FX(OskRecFacx, jail_marker), FX(OskRecFacx, wait_marker), FX(OskRecFacx, stolen_chest), FX(OskRecFacx, player_chest),
+                             FX(OskRecFacx, crime_group), FX(OskRecFacx, jail_outfit), FB(OskRecFacx, arrest), FB(OskRecFacx, attack_on_sight),
+                             FH(OskRecFacx, murder), FH(OskRecFacx, assault), FH(OskRecFacx, trespass), FH(OskRecFacx, pickpocket),
+                             FF(OskRecFacx, steal_mult), FH(OskRecFacx, escape), FH(OskRecFacx, werewolf), FE(OskRecFacx, ranks, 4),
+                             FE(OskRecFacx, conds, 8)}},
+        {fourcc_of("DISE"), {FS(OskRecDise, name), FS(OskRecDise, desc), FU(OskRecDise, base_cost), FX(OskRecDise, flags),
+                             FB(OskRecDise, cast_type), FB(OskRecDise, delivery), FF(OskRecDise, charge_time),
+                             FE(OskRecDise, effects, sizeof(OskRecDiseEffect) / 4), FE(OskRecDise, conds, 8)}},
+        {fourcc_of("DOBJ"), {FX(OskRecDobj, form), FA(OskRecDobj, tag, 'B', 4)}},
     };
     return m;
 }
@@ -314,7 +357,7 @@ struct Dumper {
 };
 
 static int dump_main(int argc, char **argv) {
-    std::string pak_path = kDefaultOut, form, edid_name, table, gm;
+    std::string pak_path = kDefaultOut, form, edid_name, table, gm, key;
     int limit = 20;
     bool stats = false;
     for (int i = 2; i < argc; i++) {
@@ -326,6 +369,7 @@ static int dump_main(int argc, char **argv) {
         else if (a == "--table") table = next();
         else if (a == "--limit") limit = std::atoi(next().c_str());
         else if (a == "--gmst") gm = next();
+        else if (a == "--key") key = next();
         else if (a == "--stats") stats = true;
         else { std::fprintf(stderr, "unknown dump arg %s\n", a.c_str()); return 2; }
     }
@@ -355,6 +399,14 @@ static int dump_main(int argc, char **argv) {
         const OskRecTableHeader *h = (const OskRecTableHeader *)tab->data();
         const u32 *keys = (const u32 *)(tab->data() + h->keys_offset);
         std::printf("%s: %u rows\n", table.c_str(), h->count);
+        if (!key.empty()) { // one full row (tables keyed by something else than their own form: FACX, DISE, PRKE, RELX, DOBJ)
+            const u32 k = (u32)std::strtoul(key.c_str(), nullptr, 0);
+            const u8 *r = (const u8 *)osk_rec_find(tab->data(), k);
+            if (!r) { std::printf("key 0x%08X not in %s\n", k, table.c_str()); return 1; }
+            std::printf("0x%08X %s\n", k, h->key_kind == OSK_REC_KEY_FORM_ID ? d.edid_of(k).c_str() : "");
+            d.row(t, *tab, r, false);
+            return 0;
+        }
         for (u32 i = 0; i < h->count && (int)i < limit; i++) {
             std::printf("0x%08X %s\n", keys[i], h->key_kind == OSK_REC_KEY_FORM_ID ? d.edid_of(keys[i]).c_str() : "");
             d.row(t, *tab, tab->data() + h->rows_offset + (size_t)i * h->row_size, true);
@@ -383,7 +435,7 @@ int main(int argc, char **argv) {
             std::fprintf(stderr,
                          "usage: osk-records --data <Skyrim Data> [--out records.osk] [--lang English] [--plugins a.esm,b.esm] [--no-book-text]\n"
                          "                   [--no-keep-existing] [--allow-drop]\n"
-                         "       osk-records dump [--pak records.osk] --form 0x.. | --edid Name | --table WEAP [--limit N] | --gmst Name | --stats\n");
+                         "       osk-records dump [--pak records.osk] --form 0x.. | --edid Name | --table WEAP [--limit N | --key 0x..] | --gmst Name | --stats\n");
             return 2;
         }
     }

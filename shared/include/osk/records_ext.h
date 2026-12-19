@@ -191,7 +191,8 @@ typedef struct OskRecPerkEntry {
     u8 param_type;         /* EPFT OSK_PERK_PARAM_* */
     u8 cond_tabs;          /* DATA @2 (number of condition tabs of the entry point) */
     u8 pad0;
-    u32 form;              /* quest: QUST; ability: SPEL; entry point: EPFD form (LVLI, SPEL), or actor value index */
+    u32 form;              /* quest: QUST; ability: SPEL; entry point: EPFD form (LVLI, SPEL); AV_FLOAT: the first
+                            * EPFD word, i.e. the BITS of the actor value index as a float (145.0f) */
     u32 stage_or_flags;    /* quest: stage; entry point: EPF3 script flags */
     f32 value[2];          /* EPFD floats (FLOAT, FLOAT2, AV_FLOAT value in [0]) */
     u16 cond_first;        /* into OskRecPerkEntries.conds, relative to this perk */

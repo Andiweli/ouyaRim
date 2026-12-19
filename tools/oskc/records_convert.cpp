@@ -7,7 +7,10 @@
 
 #include <osk/actor_values.h>
 #include <osk/hash.h>
+#include <osk/records_dobj.h>
 #include <osk/records_ext.h>
+#include <osk/records_magic.h>
+#include <osk/records_parity.h>
 #include <osk/pak.h>
 
 #include <algorithm>
@@ -266,7 +269,10 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     static const char *kTypes[] = {"GMST", "KYWD", "MOVT", "RACE", "NPC_", "WEAP", "ARMO", "MISC", "BOOK", "ALCH", "INGR",
                                    "KEYM", "AMMO", "SLGM", "CONT", "OTFT", "LVLI", "LVLN", "FACT", "CLAS", "AVIF",
                                    // records contract v1.6 (osk/records_ext.h)
-                                   "SCRL", "LVSP", "CSTY", "ECZN", "SPGD", "ASPC", "REVB", "EQUP", "PERK"};
+                                   "SCRL", "LVSP", "CSTY", "ECZN", "SPGD", "ASPC", "REVB", "EQUP", "PERK",
+                                   // records contract v1.7 (osk/records_parity.h)
+                                   "RELA", "ASTP", "LCRT", "AACT", "BPTD", "DUAL", "EFSH", "RFCT", "ANIO", "CAMS", "CPTH",
+                                   "FSTP", "FSTS", "EYES", "SPEL"};
     std::unordered_map<u32, std::vector<const Record *>> by_type;
     for (const char *t : kTypes) by_type[tag(*(const char(*)[5])t)];
     int deleted = 0;
@@ -1011,6 +1017,406 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
             scrl.rows.size(), lvsp.rows.size(), csty.rows.size(), eczn.rows.size(), spgd.rows.size(), aspc.rows.size(),
             revb.rows.size(), equp.rows.size(), prke.rows.size(), prke_entries, prke_conds);
 
+    // ---- records contract v1.7 (osk/records_parity.h, osk/records_dobj.h): relationships, association / location
+    // reference types, actions, body parts, dual cast data, effect shaders, visual effects, animated objects, camera
+    // shots and paths, footsteps, eyes, faction vendor / crime extras, diseases, default objects. After every older
+    // table: their strings and editor ids keep their offsets and EDHX winners, so the older payloads do not change. ----
+    auto model_of = [&](const RecordData &d, OskRecStr &str, u64 &key) {
+        std::string m = c.asset(d.zstring(tag("MODL")), "meshes/", "model");
+        str = c.strp.add(m);
+        key = m.empty() ? 0 : osk_path_key(m.c_str());
+    };
+    auto texture_of = [&](const RecordData &d, const char (&sub)[5], OskRecStr &str, u64 &key) {
+        std::string m = c.asset(d.zstring(tag(sub)), "textures/", "texture");
+        str = c.strp.add(m);
+        key = m.empty() ? 0 : osk_path_key(m.c_str());
+    };
+    auto flat_of = [](const auto &v) {
+        std::vector<u32> f(v.size() * sizeof(v[0]) / 4);
+        if (!v.empty()) std::memcpy(f.data(), v.data(), f.size() * 4);
+        return f;
+    };
+
+    Table<OskRecRela> rela(fourcc("RELA"));
+    std::map<u32, std::vector<OskRecRelxEntry>> rel_by_npc;
+    each("RELA", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        const Subrecord *s = d.find(tag("DATA"));
+        if (!s || s->size < 16) return;
+        OskRecRela x{};
+        x.parent = c.ref(r, rd32(s->data), "DATA.parent");
+        x.child = c.ref(r, rd32(s->data + 4), "DATA.child");
+        x.rank = rd16(s->data + 8);
+        x.unknown = s->data[10];
+        x.flags = s->data[11];
+        x.association = c.ref(r, rd32(s->data + 12), "DATA.association");
+        if (!rela.add(r.form_id, x)) return;
+        note(r, edid);
+        for (int k = 0; k < 2; k++) {
+            OskRecRelxEntry e{};
+            e.other = k ? x.parent : x.child;
+            e.rela = r.form_id;
+            e.rank = x.rank;
+            e.flags = x.flags;
+            e.is_parent = (u8)(k == 0);
+            e.association = x.association;
+            const u32 me = k ? x.child : x.parent;
+            if (me && e.other) rel_by_npc[me].push_back(e);
+        }
+    });
+    Table<OskRecRelx> relx(fourcc("RELX"));
+    for (auto &kv : rel_by_npc) {
+        std::stable_sort(kv.second.begin(), kv.second.end(), [](const auto &a, const auto &b) { return a.other < b.other; });
+        OskRecRelx x{};
+        x.entries = relx.list(flat_of(kv.second), 4);
+        relx.add(kv.first, x);
+    }
+
+    Table<OskRecAstp> astp(fourcc("ASTP"));
+    each("ASTP", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecAstp x{};
+        x.male_parent = c.strp.add(d.zstring(tag("MPRT")));
+        x.female_parent = c.strp.add(d.zstring(tag("FPRT")));
+        x.male_child = c.strp.add(d.zstring(tag("MCHT")));
+        x.female_child = c.strp.add(d.zstring(tag("FCHT")));
+        d.get(tag("DATA"), x.flags);
+        astp.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecLcrt> lcrt(fourcc("LCRT")), aact(fourcc("AACT"));
+    auto coloured = [&](Table<OskRecLcrt> &t, const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecLcrt x{};
+        x.edid = c.strp.add(edid);
+        d.get(tag("CNAM"), x.color);
+        t.add(r.form_id, x);
+        note(r, edid);
+    };
+    each("LCRT", [&](const Record &r, const RecordData &d, const std::string &e) { coloured(lcrt, r, d, e); });
+    each("AACT", [&](const Record &r, const RecordData &d, const std::string &e) { coloured(aact, r, d, e); });
+
+    Table<OskRecBptd> bptd(fourcc("BPTD"));
+    int bptd_parts = 0;
+    each("BPTD", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecBptd x{};
+        model_of(d, x.model, x.model_key);
+        std::vector<OskRecBodyPart> parts;
+        // BPTN starts a part; a part without one (seen in old plugins) starts at its BPNN
+        bool open = false, has_node = false;
+        auto begin = [&] { parts.push_back(OskRecBodyPart{}); parts.back().actor_value = -1; open = true; has_node = false; };
+        for (const auto &s : d.subs()) {
+            const std::string z((const char *)s.data, strnlen((const char *)s.data, s.size));
+            if (s.type == tag("BPTN")) { begin(); parts.back().name = c.strp.add(lstr_at(r, s)); continue; }
+            if (s.type == tag("BPNN") && (!open || has_node)) begin();
+            if (!open) continue;
+            OskRecBodyPart &p = parts.back();
+            if (s.type == tag("BPNN")) { p.node = c.strp.add(z); has_node = true; }
+            else if (s.type == tag("BPNT")) p.target_node = c.strp.add(z);
+            else if (s.type == tag("BPNI")) p.ik_start_node = c.strp.add(z);
+            else if (s.type == tag("NAM1")) p.limb_model = c.strp.add(z.empty() ? z : esm::normalize_asset_path(z, "meshes/"));
+            else if (s.type == tag("NAM4")) p.gore_bone = c.strp.add(z);
+            else if (s.type == tag("BPND") && s.size >= 84) {
+                const u8 *q = s.data;
+                p.damage_mult = rdf(q);
+                p.flags = q[4];
+                p.part_type = q[5];
+                p.health_percent = q[6];
+                p.actor_value = (s8)q[7];
+                p.hit_chance = q[8];
+                p.explodable_chance = q[9];
+                p.explodable_debris_count = rd16(q + 10);
+                p.explodable_debris = c.ref(r, rd32(q + 12), "BPND.debris");
+                p.explodable_explosion = c.ref(r, rd32(q + 16), "BPND.explosion");
+                p.tracking_max_angle = rdf(q + 20);
+                p.explodable_debris_scale = rdf(q + 24);
+                p.severable_debris_count = (s32)rd32(q + 28);
+                p.severable_debris = c.ref(r, rd32(q + 32), "BPND.debris");
+                p.severable_explosion = c.ref(r, rd32(q + 36), "BPND.explosion");
+                p.severable_debris_scale = rdf(q + 40);
+                for (int k = 0; k < 3; k++) p.gore_pos[k] = rdf(q + 44 + k * 4), p.gore_rot[k] = rdf(q + 56 + k * 4);
+                p.severable_impact = c.ref(r, rd32(q + 68), "BPND.impact");
+                p.explodable_impact = c.ref(r, rd32(q + 72), "BPND.impact");
+                p.severable_decals = q[76];
+                p.explodable_decals = q[77];
+                p.limb_scale = rdf(q + 80);
+            }
+        }
+        bptd_parts += (int)parts.size();
+        x.parts = bptd.list(flat_of(parts), sizeof(OskRecBodyPart) / 4);
+        bptd.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecDual> dual(fourcc("DUAL"));
+    each("DUAL", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        const Subrecord *s = d.find(tag("DATA"));
+        if (!s || s->size < 24) return;
+        OskRecDual x{};
+        x.projectile = c.ref(r, rd32(s->data), "DATA.projectile");
+        x.explosion = c.ref(r, rd32(s->data + 4), "DATA.explosion");
+        x.effect_shader = c.ref(r, rd32(s->data + 8), "DATA.shader");
+        x.hit_effect_art = c.ref(r, rd32(s->data + 12), "DATA.art");
+        x.impact_set = c.ref(r, rd32(s->data + 16), "DATA.impact");
+        x.inherit_scale = rd32(s->data + 20);
+        dual.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecEfsh> efsh(fourcc("EFSH"));
+    each("EFSH", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecEfsh x{};
+        texture_of(d, "ICON", x.texture[OSK_EFSH_TEX_FILL], x.texture_key[OSK_EFSH_TEX_FILL]);
+        texture_of(d, "ICO2", x.texture[OSK_EFSH_TEX_PARTICLE], x.texture_key[OSK_EFSH_TEX_PARTICLE]);
+        texture_of(d, "NAM7", x.texture[OSK_EFSH_TEX_HOLES], x.texture_key[OSK_EFSH_TEX_HOLES]);
+        texture_of(d, "NAM8", x.texture[OSK_EFSH_TEX_MEMBRANE_PALETTE], x.texture_key[OSK_EFSH_TEX_MEMBRANE_PALETTE]);
+        texture_of(d, "NAM9", x.texture[OSK_EFSH_TEX_PARTICLE_PALETTE], x.texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE]);
+        if (const Subrecord *s = d.find(tag("DATA"))) {
+            x.data_size = s->size;
+            std::memcpy(&x.d, s->data, std::min<size_t>(s->size, sizeof x.d));
+            x.d.addon_models = c.ref(r, x.d.addon_models, "DATA.debris");
+            x.d.ambient_sound = c.ref(r, x.d.ambient_sound, "DATA.sound");
+        }
+        efsh.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecRfct> rfct(fourcc("RFCT"));
+    each("RFCT", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        const Subrecord *s = d.find(tag("DATA"));
+        if (!s || s->size < 12) return;
+        OskRecRfct x{};
+        x.art = c.ref(r, rd32(s->data), "DATA.art");
+        x.shader = c.ref(r, rd32(s->data + 4), "DATA.shader");
+        x.flags = rd32(s->data + 8);
+        rfct.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecAnio> anio(fourcc("ANIO"));
+    each("ANIO", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecAnio x{};
+        model_of(d, x.model, x.model_key);
+        x.unload_event = c.strp.add(d.zstring(tag("BNAM")));
+        anio.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecCams> cams(fourcc("CAMS"));
+    each("CAMS", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecCams x{};
+        model_of(d, x.model, x.model_key);
+        x.image_space = c.sub_ref(r, d, "MNAM");
+        if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 40) {
+            std::memcpy(&x.action, s->data, std::min<u32>(s->size, 44)); // action .. near_distance: DATA's own order
+            x.data_size = s->size;
+        }
+        cams.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecCpth> cpth(fourcc("CPTH"));
+    each("CPTH", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecCpth x{};
+        std::vector<u32> shots;
+        std::vector<OskRecCond> conds;
+        for (const auto &s : d.subs()) {
+            OskRecCond cd;
+            if (s.type == tag("CTDA") && ctda_to_cond(lo, r, s, cd)) conds.push_back(cd);
+            else if (s.type == tag("SNAM") && s.size >= 4) shots.push_back(c.ref(r, rd32(s.data), "SNAM"));
+            else if (s.type == tag("ANAM") && s.size >= 8) {
+                x.parent = c.ref(r, rd32(s.data), "ANAM.parent");
+                x.previous = c.ref(r, rd32(s.data + 4), "ANAM.previous");
+            } else if (s.type == tag("DATA") && s.size >= 1) x.zoom = s.data[0];
+        }
+        x.shots = cpth.list(shots, 1);
+        x.conds = cpth.list(flat_of(conds), 8);
+        cpth.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecFstp> fstp(fourcc("FSTP"));
+    each("FSTP", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecFstp x{};
+        x.impact_set = c.sub_ref(r, d, "DATA");
+        x.tag = c.strp.add(d.zstring(tag("ANAM")));
+        fstp.add(r.form_id, x);
+        note(r, edid);
+    });
+    Table<OskRecFsts> fsts(fourcc("FSTS"));
+    each("FSTS", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecFsts x{};
+        const Subrecord *n = d.find(tag("XCNT")), *s = d.find(tag("DATA"));
+        u32 at = 0;
+        for (u32 k = 0; n && s && k < OSK_FSTS_COUNT && (k + 1) * 4 <= n->size; k++) {
+            std::vector<u32> v;
+            for (u32 i = rd32(n->data + k * 4); i-- > 0 && at + 4 <= s->size; at += 4) v.push_back(c.ref(r, rd32(s->data + at), "DATA"));
+            x.set[k] = fsts.list(v, 1);
+        }
+        fsts.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    Table<OskRecEyes> eyes(fourcc("EYES"));
+    each("EYES", [&](const Record &r, const RecordData &d, const std::string &edid) {
+        OskRecEyes x{};
+        x.name = c.strp.add(c.lstr(r, d, tag("FULL")));
+        texture_of(d, "ICON", x.texture, x.texture_key);
+        if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 1) x.flags = s->data[0];
+        eyes.add(r.form_id, x);
+        note(r, edid);
+    });
+
+    // FACT extras ('FACX'); the EDID / FDIR entries stay with the 'FACT' table
+    Table<OskRecFacx> facx(fourcc("FACX"));
+    int facx_vendors = 0;
+    each("FACT", [&](const Record &r, const RecordData &d, const std::string &) {
+        OskRecFacx x{};
+        d.get(tag("DATA"), x.flags);
+        x.merchant_chest = c.sub_ref(r, d, "VENC");
+        if (const Record *b = x.merchant_chest ? lo.winner(x.merchant_chest) : nullptr) {
+            RecordData bd;
+            if (lo.read(*b, bd))
+                if (const Subrecord *s = bd.find(tag("NAME")); s && s->size >= 4) x.merchant_base = lo.resolve(b->plugin, rd32(s->data));
+        }
+        x.vendor_list = c.sub_ref(r, d, "VEND");
+        if (const Subrecord *s = d.find(tag("VENV")); s && s->size >= 12) {
+            x.start_hour = rd16(s->data);
+            x.end_hour = rd16(s->data + 2);
+            x.radius = rd16(s->data + 4);
+            x.unused6 = rd16(s->data + 6);
+            x.buys_stolen = s->data[8];
+            x.not_sell_buy = s->data[9];
+            x.unused10 = s->data[10];
+            x.has_venv = 1;
+        }
+        if (const Subrecord *s = d.find(tag("PLVD")); s && s->size >= 12) {
+            x.loc_type = rd32(s->data);
+            const u32 raw = rd32(s->data + 4);
+            const bool is_form = x.loc_type == OSK_PLVD_NEAR_REF || x.loc_type == OSK_PLVD_IN_CELL || x.loc_type == OSK_PLVD_OBJECT_ID ||
+                                 x.loc_type == OSK_PLVD_NEAR_LINKED_REF;
+            x.loc_form = is_form ? c.ref(r, raw, "PLVD") : raw;
+            x.loc_radius = rd32(s->data + 8);
+        }
+        x.jail_marker = c.sub_ref(r, d, "JAIL");
+        x.wait_marker = c.sub_ref(r, d, "WAIT");
+        x.stolen_chest = c.sub_ref(r, d, "STOL");
+        x.player_chest = c.sub_ref(r, d, "PLCN");
+        x.crime_group = c.sub_ref(r, d, "CRGR");
+        x.jail_outfit = c.sub_ref(r, d, "JOUT");
+        if (const Subrecord *s = d.find(tag("CRVA")); s && s->size >= 12) {
+            const u8 *p = s->data;
+            x.arrest = p[0];
+            x.attack_on_sight = p[1];
+            x.murder = rd16(p + 2);
+            x.assault = rd16(p + 4);
+            x.trespass = rd16(p + 6);
+            x.pickpocket = rd16(p + 8);
+            x.crva_unknown = rd16(p + 10);
+            if (s->size >= 16) x.steal_mult = rdf(p + 12);
+            if (s->size >= 20) { x.escape = rd16(p + 16); x.werewolf = rd16(p + 18); }
+            x.crva_size = s->size;
+        }
+        std::vector<OskRecFacxRank> ranks;
+        std::vector<OskRecCond> conds;
+        for (const auto &s : d.subs()) {
+            OskRecCond cd;
+            if (s.type == tag("RNAM") && s.size >= 4) { ranks.push_back(OskRecFacxRank{}); ranks.back().rank = rd32(s.data); }
+            else if (s.type == tag("MNAM") && !ranks.empty()) ranks.back().male_title = c.strp.add(lstr_at(r, s));
+            else if (s.type == tag("FNAM") && !ranks.empty()) ranks.back().female_title = c.strp.add(lstr_at(r, s));
+            else if (s.type == tag("CTDA") && ctda_to_cond(lo, r, s, cd)) conds.push_back(cd);
+        }
+        x.ranks = facx.list(flat_of(ranks), 4);
+        x.conds = facx.list(flat_of(conds), 8);
+        facx_vendors += x.merchant_chest != 0;
+        facx.add(r.form_id, x);
+    });
+
+    // diseases ('DISE'); the SPEL rows, EDID and FDIR entries come from magic_records.cpp
+    Table<OskRecDise> dise(fourcc("DISE"));
+    each("SPEL", [&](const Record &r, const RecordData &d, const std::string &) {
+        const Subrecord *sp = d.find(tag("SPIT"));
+        if (!sp || sp->size < 36 || rd32(sp->data + 8) != OSK_SPEL_DISEASE) return;
+        OskRecDise x{};
+        x.name = c.strp.add(c.lstr(r, d, tag("FULL")));
+        x.desc = c.strp.add(c.lstr(r, d, tag("DESC")));
+        x.base_cost = rd32(sp->data);
+        x.flags = rd32(sp->data + 4);
+        x.charge_time = rdf(sp->data + 12);
+        x.cast_type = (u8)rd32(sp->data + 16);
+        x.delivery = (u8)rd32(sp->data + 20);
+        std::vector<OskRecDiseEffect> fx;
+        std::vector<OskRecCond> conds;
+        for (const auto &s : d.subs()) {
+            OskRecCond cd;
+            if (s.type == tag("EFID") && s.size >= 4) {
+                OskRecDiseEffect e{};
+                e.mgef = c.ref(r, rd32(s.data), "EFID");
+                e.actor_value = e.second_av = -1;
+                e.cond_first = (u32)conds.size();
+                RecordData md;
+                const Record *m = lo.winner(e.mgef);
+                if (const Subrecord *q = m && lo.read(*m, md) ? md.find(tag("DATA")) : nullptr; q && q->size >= 92) {
+                    e.mgef_flags = rd32(q->data);
+                    e.second_av_weight = rdf(q->data + 60);
+                    e.archetype = rd32(q->data + 64);
+                    e.actor_value = (s32)rd32(q->data + 68);
+                    e.second_av = (s32)rd32(q->data + 88);
+                }
+                fx.push_back(e);
+            } else if (fx.empty()) continue;
+            else if (s.type == tag("EFIT") && s.size >= 12) {
+                fx.back().magnitude = rdf(s.data);
+                fx.back().area = rd32(s.data + 4);
+                fx.back().duration = rd32(s.data + 8);
+            } else if (s.type == tag("CTDA") && ctda_to_cond(lo, r, s, cd)) { conds.push_back(cd); fx.back().cond_count++; }
+        }
+        x.effects = dise.list(flat_of(fx), sizeof(OskRecDiseEffect) / 4);
+        x.conds = dise.list(flat_of(conds), 8);
+        dise.add(r.form_id, x);
+    });
+
+    // default objects: every version of the record, load order: each plugin overrides the tags it names
+    Table<OskRecDobj> dobj(fourcc("DOBJ"));
+    dobj.key_kind = OSK_REC_KEY_DOBJ_SLOT;
+    {
+        static const u32 kTags[OSK_DOBJ_COUNT] = {
+#define OSK_DOBJ_TAG_(slot, id, name, a, b, cc, dd, type, form) OSK_FOURCC(a, b, cc, dd),
+            OSK_DOBJ_LIST(OSK_DOBJ_TAG_)
+#undef OSK_DOBJ_TAG_
+        };
+        std::unordered_map<u32, u32> slot_of;
+        for (u32 i = 0; i < OSK_DOBJ_COUNT; i++) slot_of[kTags[i]] = i;
+        std::vector<OskRecDobj> rows(OSK_DOBJ_COUNT);
+        for (u32 i = 0; i < OSK_DOBJ_COUNT; i++) rows[i].tag = kTags[i];
+        int versions = 0, filled = 0;
+        std::string unknown;
+        c.cur_type = tag("DOBJ");
+        for (const Record &r : lo.records()) {
+            RecordData d;
+            if (r.type != tag("DOBJ") || r.deleted() || !lo.read(r, d)) continue;
+            c.cur_form = r.form_id;
+            versions++;
+            for (const auto &s : d.subs()) {
+                if (s.type != tag("DNAM")) continue;
+                for (u32 i = 0; i + 8 <= s.size; i += 8) {
+                    const u32 t = rd32(s.data + i), f = rd32(s.data + i + 4);
+                    if (!t || !f) continue; // the files are padded with empty pairs
+                    auto it = slot_of.find(t);
+                    if (it == slot_of.end()) { unknown += " " + esm::tag_str(t); continue; }
+                    rows[it->second].form = c.ref(r, f, "DNAM");
+                }
+            }
+        }
+        if (versions)
+            for (u32 i = 0; i < OSK_DOBJ_COUNT; i++) { dobj.add(i, rows[i]); filled += rows[i].form != 0; }
+        appendf(rep, "\nDOBJ: %d versions merged, %d of %d slots filled, unknown tags:%s\n", versions, filled, OSK_DOBJ_COUNT,
+                unknown.empty() ? " none" : unknown.c_str());
+    }
+    appendf(rep, "records v1.7: RELA %zu (RELX %zu npcs), ASTP %zu, LCRT %zu, AACT %zu, BPTD %zu (%d parts), DUAL %zu, EFSH %zu, "
+                 "RFCT %zu, ANIO %zu, CAMS %zu, CPTH %zu, FSTP %zu, FSTS %zu, EYES %zu, FACX %zu (%d merchants), DISE %zu\n",
+            rela.rows.size(), relx.rows.size(), astp.rows.size(), lcrt.rows.size(), aact.rows.size(), bptd.rows.size(), bptd_parts,
+            dual.rows.size(), efsh.rows.size(), rfct.rows.size(), anio.rows.size(), cams.rows.size(), cpth.rows.size(),
+            fstp.rows.size(), fsts.rows.size(), eyes.rows.size(), facx.rows.size(), facx_vendors, dise.rows.size());
+
     // ---- aux tables ----
     Table<u32> edid_t(fourcc("EDID")), edhx(fourcc("EDHX")), fdir(fourcc("FDIR"));
     edhx.key_kind = OSK_REC_KEY_EDID_HASH;
@@ -1059,6 +1465,24 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     push(revb.payload("records:REVB"), "REVB", revb.rows.size());
     push(equp.payload("records:EQUP"), "EQUP", equp.rows.size());
     push(prke.payload("records:PRKE"), "PRKE", prke.rows.size());
+    push(rela.payload("records:RELA"), "RELA", rela.rows.size());
+    push(relx.payload("records:RELX"), "RELX", relx.rows.size());
+    push(astp.payload("records:ASTP"), "ASTP", astp.rows.size());
+    push(lcrt.payload("records:LCRT"), "LCRT", lcrt.rows.size());
+    push(aact.payload("records:AACT"), "AACT", aact.rows.size());
+    push(bptd.payload("records:BPTD"), "BPTD", bptd.rows.size());
+    push(dual.payload("records:DUAL"), "DUAL", dual.rows.size());
+    push(efsh.payload("records:EFSH"), "EFSH", efsh.rows.size());
+    push(rfct.payload("records:RFCT"), "RFCT", rfct.rows.size());
+    push(anio.payload("records:ANIO"), "ANIO", anio.rows.size());
+    push(cams.payload("records:CAMS"), "CAMS", cams.rows.size());
+    push(cpth.payload("records:CPTH"), "CPTH", cpth.rows.size());
+    push(fstp.payload("records:FSTP"), "FSTP", fstp.rows.size());
+    push(fsts.payload("records:FSTS"), "FSTS", fsts.rows.size());
+    push(eyes.payload("records:EYES"), "EYES", eyes.rows.size());
+    push(facx.payload("records:FACX"), "FACX", facx.rows.size());
+    push(dise.payload("records:DISE"), "DISE", dise.rows.size());
+    push(dobj.payload("records:DOBJ"), "DOBJ", dobj.rows.size());
     for (auto &qp : quest_payloads) out.payloads.push_back(std::move(qp));
     auto pool = [&](u32 t, const char *name, const StrPool &p) {
         world::Payload pl;
