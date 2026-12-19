@@ -198,6 +198,16 @@ static inline void osk_gov_pl_shed(OskGov *g) { g->cur.pl_shed++; }
 /* k = osk_meshlod_k of the object (scale x proj_scale / distance): 1 = far enough for the governor to touch. */
 static inline int osk_gov_far(f32 k, f32 proj_scale) { return k * OSK_GOV_NEAR_UNITS < proj_scale; }
 
+/* How much an object of bounding-sphere radius r counts for against its size on screen: buildings, cliffs and trees stay
+ * longest, small clutter and undergrowth go first. A property of the whole model, never of one of its materials: every
+ * submesh of a model gets the same size and so is kept or dropped with the others. (By material, the alpha-tested leaves
+ * of Whiterun's doors went long before the black panel behind them, hanging signs lost their boards and trees their
+ * crowns.) plant = undergrowth: nothing but alpha-tested foliage, whose every pixel is shaded whether it is kept or not. */
+static inline f32 osk_gov_weight(f32 r, int plant) {
+    if (plant) return r >= 200.0f ? 1.50f : r < 140.0f ? 0.24f : 0.34f;
+    return r >= 200.0f ? 4.50f : r >= 50.0f ? 1.80f : 0.72f;
+}
+
 /* Per-mesh LOD threshold to use this frame (base = the renderer's normal threshold). */
 static inline f32 osk_gov_lod_px(const OskGov *g, f32 base) { return g->on ? base * g->lod_mult : base; }
 

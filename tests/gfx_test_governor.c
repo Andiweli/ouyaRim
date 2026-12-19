@@ -29,6 +29,13 @@ int main(void) {
     /* cost model */
     CHECK(fabsf(osk_gov_cost(&c, 1000, 300000) - (7.2f + 8.54f + 10.62f)) < 1e-3f);
 
+    /* a model counts as one thing, undergrowth for less than anything solid of its size (Whiterun's door, r 111, whose
+     * alpha-tested leaves went before the panel behind them; a small tree; clutter) */
+    for (f32 r = 10.0f; r < 1500.0f; r += 10.0f) {
+        CHECK(osk_gov_weight(r, 0) > osk_gov_weight(r, 1));
+        CHECK(osk_gov_weight(r, 0) <= osk_gov_weight(r + 10.0f, 0));
+    }
+
     /* off: nothing culled or scaled, LOD multiplier 1, pred == kept */
     frame(&g, 0, 1200, 200, 1200);
     CHECK(g.last.culled_draws == 0 && g.last.scaled_draws == 0 && g.last.eligible == 0);

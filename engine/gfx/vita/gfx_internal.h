@@ -368,6 +368,7 @@ typedef struct GfxMeshObj {
                                 carries its cell origin + z bias here instead of in the material block, so every
                                 quadrant with the same z step shares one block (E4) */
     u8 has_model_bias;
+    u8 plant;                /* undergrowth: all of it alpha-tested foliage (osk_gov_weight) */
     u8 synth;                /* OSK_SYNTH_* (W2 runtime-built meshes), 0 = converted */
     /* T-E6 [v1.5] per-mesh LODs (osk/mesh.h OskMeshLodTable, selected per draw in gfx_submit.c) */
     u8 lod_levels;           /* 0 = none */

@@ -2038,14 +2038,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess) {
             }
         }
         if (elig && gov_far) {
-            /* Size-tiered screen-size weighting for exact governor cost solving:
-             * - Structural geometry (walls/cliffs/towers/houses/trees >= 180 u): 1.80x weight (stays visible ~2x further!)
-             * - Medium rocks/fences/shrubs (80..180 u): 1.18x weight
-             * - Tiny clutter (pebbles/flowers/pots < 80 u): 0.78x weight (trimmed first to lock 60.0 FPS!) */
-            const f32 wr = m->sphere[3];
-            const f32 tier_w = s_at[i] ? (wr >= 200.0f ? 1.50f : (wr < 140.0f ? 0.24f : 0.34f))
-                                       : (wr >= 200.0f ? 4.50f : (wr >= 50.0f ? 1.80f : 0.72f));
-            s_rpx[i] = wr * k * tier_w;
+            s_rpx[i] = m->sphere[3] * k * osk_gov_weight(m->sphere[3], m->plant);
         }
     }
     if (s_pl[i] && !c->ls && !osk_gov_pl_keep(&s_gov, s_rpx[i] >= 0.0f, s_rpx[i])) { /* T-GOVPL third lever */

@@ -1036,6 +1036,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         else
             GFX_LOGE("mesh_create: skinned mesh with an invalid OskSkinHeader (bind pose only)");
     }
+    int plant = h->submesh_count > 0;
     for (u32 i = 0; i < h->submesh_count; i++) {
         GfxSubDraw *d = &subs[i];
         const OskMaterial *mt = h->material_count ? &mat[sm[i].material] : &k_default_mat;
@@ -1141,7 +1142,10 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             return 0;
         }
         m->tri_count += sm[i].index_count / 3;
+        plant &= (mt->flags & OSK_MAT_ALPHA_TEST) && !(d->program_solid > 0) &&
+                 (mt->shader_class == OSK_SHADER_FOLIAGE || (mt->flags & OSK_MAT_TREE_ANIM));
     }
+    m->plant = (u8)plant;
     p->kind = PEND_FREE; /* memory ownership moves to the mesh */
     return handle;
 }
