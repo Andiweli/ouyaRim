@@ -129,7 +129,8 @@ void we_shutdown(void) {
 /* 0 = not a candidate, 1 = candidate, 2 = candidate that is a pickable item (world.c: item fade range) */
 static int candidate(const OskCellRef *r) {
     if ((r->flags & OSK_REFF_MARKER) && r->base_form_id != 0x21u) return 0; /* 21: CollisionMarker, the invisible walls */
-    if (E.fn && E.cand_fn && E.cand_fn(E.cand_user, r)) return 2;
+    const int cand = E.fn && E.cand_fn ? E.cand_fn(E.cand_user, r) : 0;
+    if (cand) return cand == OSK_WORLD_CAND_REF ? 1 : 2;
     if (r->flags & OSK_REFF_ENABLE_PARENT) return 1;
     return E.fn && (r->flags & OSK_REFF_PERSISTENT);
 }

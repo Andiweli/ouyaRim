@@ -1186,6 +1186,146 @@ static void test_dynamic_abilities_powers_save_and_cost() {
     std::remove(pak_path.c_str());
 }
 
+// ---------------- Part 5: issue #16: no shout before a word of it is unlocked ----------------
+static u32 g_words[4]; // per WOOP 0xA01..0xA03: bit 0 learned, bit 1 unlocked
+static int t_unlocked(const u32 w[3]) {
+    int n = 0;
+    while (n < 3 && w[n] >= 0xA01 && w[n] <= 0xA03 && (g_words[w[n] - 0xA01] & 2u)) n++;
+    return n;
+}
+static int t_learned(const u32 w[3]) {
+    for (int i = 0; i < 3; i++)
+        if (w[i] >= 0xA01 && w[i] <= 0xA03 && g_words[w[i] - 0xA01]) return 1;
+    return 0;
+}
+static int t_unlock_next(u32, const u32 w[3]) { // a dragon soul
+    for (int i = 0; i < 3; i++)
+        if (w[i] >= 0xA01 && w[i] <= 0xA03 && g_words[w[i] - 0xA01] == 1u) return g_words[w[i] - 0xA01] = 3u, 1;
+    return 0;
+}
+
+static void test_shouts_are_learned_first() {
+    enum : u32 { RACE_NORD = 0x00013746u, SHO_FORCE = 0x00013E07u, SHO_OTHER = 0x00070000u, POWER = 0x000E40C4u, MGEF = 0x900u };
+    Bytes mgefs = group(label_tag("MGEF"), 0, mgef_rec(MGEF, "Push", "Push", OSK_MGEF_F_HOSTILE, 0.f, -1, -1, OSK_MGEF_ARCH_VALUE_MOD,
+                                                      24, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED));
+    Bytes sp = spel_rec(POWER, "Cry", "Battle Cry", 0, OSK_SPEL_POWER, 0.f, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF,
+                        OSK_EQUP_VOICE, MGEF, 1.f, 1);
+    Bytes woops, snam, snam2;
+    for (u32 k = 0; k < 3; k++) {
+        sp = cat({sp, spel_rec(0xB01 + k, "Force", "Force", 0, OSK_SPEL_SPELL, 0.f, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED,
+                               OSK_EQUP_VOICE, MGEF, 1.f, 1)});
+        woops = cat({woops, record("WOOP", 0, 0xA01 + k, sub("FULL", zs("Fus"))), record("WOOP", 0, 0xA11 + k, sub("FULL", zs("Yol")))});
+        snam = cat({snam, sub("SNAM", cat({pod(0xA01u + k), pod(0xB01u + k), pod(15.f + 15.f * (f32)k)}))});
+        snam2 = cat({snam2, sub("SNAM", cat({pod(0xA11u + k), pod(0xB01u + k), pod(10.f)}))});
+    }
+    Bytes shou = cat({record("SHOU", 0, SHO_FORCE, cat({sub("FULL", zs("Unrelenting Force")), snam})),
+                      record("SHOU", 0, SHO_OTHER, cat({sub("FULL", zs("Other")), snam2}))});
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), mgefs, group(label_tag("SPEL"), 0, sp), group(label_tag("WOOP"), 0, woops),
+                        group(label_tag("SHOU"), 0, shou), group(label_tag("NPC_"), 0, npc_rec(7, "Player", RACE_NORD, {})),
+                        group(label_tag("RACE"), 0, race_rec(RACE_NORD, "NordRace", "Nord", {}))});
+    std::string pak_path = tmp_path("shouts.osk"), err;
+    esm::LoadOrder lo;
+    CHECK(lo.add_bytes("shouts.esm", plugin, &err) && lo.build(&err));
+    rec::Result rres;
+    CHECK(rec::convert_records(lo, nullptr, rec::Options{}, rres, &err));
+    PakWriter pw;
+    CHECK(pw.open(pak_path));
+    for (const auto &p : rres.payloads) pw.add(p.key, p.type, p.bytes.data(), p.bytes.size());
+    CHECK(pw.finish());
+    osk_pak_unmount_all();
+    CHECK(osk_pak_mount(pak_path.c_str()) != nullptr);
+
+    OskActorValues av{};
+    for (int k = 0; k < 3; k++) av.base[k] = av.cur[k] = 100.f;
+    AppMagicInit mi{};
+    mi.player_av = &av;
+    mi.player_race = RACE_NORD;
+    const OskUiMagic *ui = osk_app_ui_magic();
+    OskUiSpell list[32];
+    auto words = [&](u32 form) { // -1 not in the menu
+        const u32 n = ui->list(list, 32);
+        for (u32 i = 0; i < n; i++)
+            if (list[i].form == form && list[i].kind == OSK_UI_SHOUT) return (int)list[i].words;
+        return -1;
+    };
+    AppMagicFrame mf{};
+    mf.dt = 1.f / 30.f, mf.controllable = 1, mf.ready = 1;
+    mf.fwd[1] = 1.f, mf.right[0] = 1.f;
+    OskGameSettings gs;
+    osk_game_settings_defaults(&gs);
+    auto shout_for = [&](int frames) { // the shout button held, then let go; how many shouts left the voice slot
+        const u32 n0 = app_magic_state()->shouts;
+        for (int k = 0; k < frames + 5; k++) {
+            OskInput in{};
+            if (k < frames) in.buttons = gs.btn_shout, in.pressed = k ? 0 : gs.btn_shout;
+            app_magic_filter_input(&in, &gs, mf.dt, 1, 0);
+            app_magic_pre_body(&mf);
+        }
+        return app_magic_state()->shouts - n0;
+    };
+
+    // no quest data at all (no callback): nothing, not all three words
+    app_magic_init(&mi);
+    CHECK(words(SHO_FORCE) == -1 && app_magic_state()->shout == nullptr);
+    ui->select(SHO_FORCE, 0);
+    CHECK(app_magic_state()->shout == nullptr && shout_for(40) == 0);
+    app_magic_shutdown();
+
+    mi.shout_words = t_unlocked, mi.shout_learned = t_learned, mi.unlock_shout = t_unlock_next;
+    app_magic_init(&mi);
+    // the starting loadout and a new game (Helgen)
+    for (int pass = 0; pass < 2; pass++) {
+        CHECK(app_magic_state()->shout == nullptr && words(SHO_FORCE) == -1 && words(SHO_OTHER) == -1);
+        ui->select(SHO_FORCE, 0); // a favourite, the console
+        CHECK(app_magic_state()->shout == nullptr && shout_for(40) == 0);
+        app_magic_new_game(RACE_NORD);
+    }
+    // a word wall taught the first word: listed with 0 words (greyed out), still no shout
+    g_words[0] = 1;
+    CHECK(words(SHO_FORCE) == 0 && words(SHO_OTHER) == -1);
+    ui->select(SHO_FORCE, 0);
+    CHECK(app_magic_state()->shout == nullptr && shout_for(40) == 0);
+    // Dragon Rising / a soul unlocks it: one word, however long the button is held
+    CHECK(ui->unlock_shout(SHO_FORCE) == 1 && words(SHO_FORCE) == 1);
+    ui->select(SHO_FORCE, 0);
+    CHECK(app_magic_state()->shout && app_magic_state()->shout->form_id == SHO_FORCE && app_magic_state()->words_known == 1);
+    CHECK(shout_for(90) == 1 && app_magic_state()->shout_level_last == 1);
+    // the second and third word reach the equipped shout
+    g_words[1] = 1;
+    CHECK(ui->unlock_shout(SHO_FORCE) == 1);
+    CHECK(words(SHO_FORCE) == 2 && app_magic_state()->words_known == 2);
+    g_words[2] = 3; // Game.UnlockWord: picked up within 30 frames
+    for (int k = 0; k < 31; k++) app_magic_pre_body(&mf);
+    CHECK(words(SHO_FORCE) == 3 && app_magic_state()->words_known == 3);
+
+    // saved and loaded; a save made with a shout nobody had taught (before this fix) loads with an empty voice slot
+    static u8 buf[64 * 1024];
+    OskSaveWriter w;
+    osk_save_writer_init(&w, buf, sizeof buf);
+    app_magic_save(&w);
+    OskSaveMeta meta{};
+    meta.label = "Test";
+    const u32 sz = osk_save_finish(&w, &meta);
+    OskSaveImage img{};
+    CHECK(sz > 0 && osk_save_parse(buf, sz, &img) == OSK_OK);
+    app_magic_new_game(RACE_NORD);
+    app_magic_load(&img);
+    CHECK(app_magic_state()->shout && app_magic_state()->shout->form_id == SHO_FORCE && app_magic_state()->words_known == 3);
+    std::memset(g_words, 0, sizeof g_words);
+    app_magic_load(&img);
+    CHECK(app_magic_state()->shout == nullptr && words(SHO_FORCE) == -1);
+
+    // a power in the slot that is lost leaves the slot empty, it does not bring Unrelenting Force
+    CHECK(app_magic_learn(POWER) == 1);
+    ui->select(POWER, 0);
+    CHECK(app_magic_state()->shout && app_magic_state()->shout->form_id == POWER);
+    CHECK(app_magic_unlearn(POWER) == 1 && app_magic_state()->shout == nullptr);
+
+    app_magic_shutdown();
+    osk_pak_unmount_all();
+    std::remove(pak_path.c_str());
+}
+
 int main() {
     static u8 frame_buf[512 * 1024];
     osk_frame_init(frame_buf, sizeof frame_buf);
@@ -1196,6 +1336,7 @@ int main() {
     test_real_skyrim_1p_magic_clips();
     test_dragon_breath_art_time();
     test_dynamic_abilities_powers_save_and_cost();
+    test_shouts_are_learned_first();
     std::printf("test_magic_hands: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

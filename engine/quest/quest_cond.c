@@ -115,13 +115,18 @@ const char *osk_q_aist(const OskQuestSys *qs, u32 off) {
     return off && qs->t.aist && off < hdr(qs->t.aist)->count ? (const char *)qs->t.aist + hdr(qs->t.aist)->rows_offset + off : "";
 }
 
+static u32 template_name(const OskQuestSys *qs, const OskRecNpc *n) {
+    for (int d = 0; n && d < 8; d++) {
+        if (n->name) return n->name;
+        n = n->template_form && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form) : NULL;
+    }
+    return 0;
+}
 const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
     const OskRecNpc *n = npc_of(qs, ref);
-    for (int d = 0; n && d < 8; d++) {
-        if (n->name) return osk_q_str(qs, n->name);
-        if (!n->template_form || !qs->t.npc) break;
-        n = (const OskRecNpc *)osk_rec_find(qs->t.npc, n->template_form);
-    }
+    u32 name = template_name(qs, n);
+    if (n && !name) name = template_name(qs, osk_q_traits_npc(qs, ref)); /* the template is a levelled list (soldiers) */
+    if (name) return osk_q_str(qs, name);
     const OskRecActv *a = n ? NULL : osk_q_actv(qs, ref); /* T-QUEST8 */
     if (a && a->name) return osk_q_aist(qs, a->name);
     return "";

@@ -24,6 +24,7 @@
 #define OSK_INVENTORY_H
 
 #include <osk/actor_values.h>
+#include <osk/actors.h>
 #include <osk/types.h>
 
 #ifdef __cplusplus
@@ -117,8 +118,12 @@ int osk_item_in_category(u8 kind, u32 cat);
 int osk_items_container_info(u32 cont_form, char *name, u32 cap, u32 *flags);
 /* Keywords of an item (of the base of a thing the player made). Returns how many were written. */
 u32 osk_items_keywords(u32 form, u32 *out, u32 cap);
-/* Display name of an NPC_ (FULL). */
+/* Display name of an NPC_: its own (FULL), else its template's (soldiers, guards and bandits are named by theirs). An
+ * NPC_ template is followed here; one that is a levelled list was resolved offline, see osk_items_set_npc_look_fn.
+ * Returns 0 (and "") for a nameless one. */
 int osk_items_npc_name(u32 npc_form, char *name, u32 cap);
+/* Where the 'NPCA' rows are (the actor module has them in memory: osk_actors_npc_look). NULL = NPC_ templates only. */
+void osk_items_set_npc_look_fn(const OskRecNpcLook *(*fn)(u32 npc));
 /* 3rd-person male model key of an armour (ARMA MOD2, weight-slider variant _1 applied) and whether it exists in the
  * mounted paks. Returns 0 when unknown. */
 u64 osk_items_armor_model(u32 armo_form, int first_person);
@@ -467,13 +472,17 @@ u32 osk_staff_enchant(u32 blank, u32 ench, u32 stone, s32 stones);
 #define OSK_WITEMS_DROPPED_MAX 256
 
 enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4,
-       OSK_WTARGET_USE = 5 /* a bed or a workbench (osk_witems_set_use_fn) */ };
+       OSK_WTARGET_USE = 5 /* a bed, a workbench or something to harvest (osk_witems_set_use_fn) */ };
+/* OskWorldItemTarget.kind of an OSK_WTARGET_USE */
+enum { OSK_WUSE_BED = 1, OSK_WUSE_BENCH,
+       OSK_WUSE_PLANT,  /* harvested once, the plant stays */
+       OSK_WUSE_PICKUP  /* harvested once and gone: coin purses, hanging game */ };
 
 typedef struct OskWorldItemTarget {
     u32 type;            /* OSK_WTARGET_* */
     u32 ref;             /* REFR / ACHR form id (dropped: 0xFF000000 | slot) */
     u32 base;            /* item / CONT / NPC_ form */
-    u8 kind;             /* OskItemKind (items) */
+    u8 kind;             /* OskItemKind (items), OSK_WUSE_* */
     u8 owned;            /* owned by someone else: taking = stealing (marker only) */
     u16 pad;
     s32 count;
@@ -486,17 +495,21 @@ typedef struct OskWorldItemTarget {
 void osk_witems_reset(void);              /* clears the taken set, dropped items and the container store */
 /* Cell listener hook (app forwards engine/world READY/UNLOADING events): indexes pickable refs. */
 void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
-/* engine/world candidate predicate: 1 when the ref is a pickable item (world then asks the ref-state callback). */
+/* engine/world candidate predicate (world then asks the ref-state callback): OSK_WORLD_CAND_ITEM for a pickable item,
+ * OSK_WORLD_CAND_REF for a harvestable that is gone once taken, else 0. */
 int osk_witems_ref_candidate(const struct OskCellRef *r);
 /* The physics moved ref `ref_index` of ready cell `cell_id`: its pick sphere centre is now `c`. */
 void osk_witems_move_ref(u32 cell_id, u32 ref_index, const f32 c[3]);
-/* Kind (> 0, OskWorldItemTarget.kind) of a base form the player can use, 0 = not such a thing. Set before cells load. */
+/* Kind (OSK_WUSE_*) of a base form the player can use, 0 = not such a thing. Set before cells load. */
 void osk_witems_set_use_fn(u8 (*fn)(u32 base));
 int osk_witems_is_taken(u32 ref);
+/* Taken and no longer in the world. A picked OSK_WUSE_PLANT is taken but stands (known once its cell is indexed). */
+int osk_witems_is_gone(u32 ref);
 /* Nearest pickable along the ray within reach that is not behind an occluder: `occluder` = distance of the first
  * static-collision hit along the ray (pass a large value when unknown); hits within max(1.5 r, 40) units before the
  * target's centre do not occlude (its own collision, the cart / basket / shelf it lies in). Items, containers and
- * dropped items; corpses are picked by the caller (actors). */
+ * dropped items; corpses are picked by the caller (actors). A small thing under the crosshair (an item, a harvestable)
+ * comes before the container, bed or workbench it lies in, on or in front of. */
 int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out);
 /* Picks up an ITEM / DROPPED target into the player inventory and marks the ref taken. Returns the count taken. */
 s32 osk_witems_take(const OskWorldItemTarget *t);

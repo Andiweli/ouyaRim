@@ -279,7 +279,8 @@ named new field/flag rather than changing existing layouts.
       (`osk_witems_drop`, `osk_witems_dropped`) and `osk_witems_set_player`.
     - Save blobs: `osk_inv_save/load`, `osk_witems_save/load`, `osk_loot_save/load`.
   - `engine/world/world.h`: `OskWorldRefCandidateFn` + `osk_world_set_ref_candidate_fn(fn, user)` (refs for which the
-    ref-state callback is consulted besides persistent / enable-parent refs; evaluated once per ref on cell READY) and
+    ref-state callback is consulted besides persistent / enable-parent refs; evaluated once per ref on cell READY;
+    returns `OSK_WORLD_CAND_ITEM` (item fade range), `OSK_WORLD_CAND_REF` (the ref's own fade range) or 0) and
     `osk_world_ref_state_changed()` (re-evaluate masks on the next update). Semantics of existing calls unchanged.
   - `engine/quest/quest.h`:
     - `OskQuestItemFns {count, add, user}` + `osk_quest_sys_set_item_fns(qs, fns)`: AddItem/RemoveItem/GetItemCount and

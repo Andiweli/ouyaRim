@@ -25,6 +25,7 @@ static struct {
     IndexEnt idx[OSK_WITEMS_INDEX_MAX];
     u32 nidx;
     u32 taken[OSK_WITEMS_TAKEN_MAX]; /* sorted */
+    u8 stands[OSK_WITEMS_TAKEN_MAX]; /* per taken ref: a plant, still there without its crop (not saved: from the index) */
     u32 ntaken;
     u32 revision;
     OskDroppedItem drop[OSK_WITEMS_DROPPED_MAX];
@@ -80,17 +81,38 @@ int osk_witems_is_taken(u32 ref) {
     return ref && taken_pos(ref, &p);
 }
 
+int osk_witems_is_gone(u32 ref) {
+    u32 p;
+    return ref && taken_pos(ref, &p) && !W.stands[p];
+}
+
+/* A loaded ref is a plant that stays: if it was picked, it is not gone. */
+static void plant_stands(u32 ref) {
+    u32 p;
+    if (!taken_pos(ref, &p) || W.stands[p]) return;
+    W.stands[p] = 1;
+    W.revision++; /* the world may have hidden it already */
+}
+static void index_stands(u32 ref) { /* 0 = every plant of the index */
+    for (u32 i = 0; i < W.nidx; i++)
+        if (W.idx[i].type == OSK_WTARGET_USE && W.idx[i].kind == OSK_WUSE_PLANT && (!ref || W.idx[i].ref == ref)) plant_stands(W.idx[i].ref);
+}
+
 void osk_witems_set_taken(u32 ref, int taken) {
     u32 p;
     int have = taken_pos(ref, &p);
     if (taken && !have) {
         if (W.ntaken >= OSK_WITEMS_TAKEN_MAX) { OSK_LOGW("items: taken-ref set full (%u)", OSK_WITEMS_TAKEN_MAX); return; }
         memmove(&W.taken[p + 1], &W.taken[p], (W.ntaken - p) * 4u);
+        memmove(&W.stands[p + 1], &W.stands[p], W.ntaken - p);
         W.taken[p] = ref;
+        W.stands[p] = 0;
         W.ntaken++;
         W.revision++;
+        index_stands(ref);
     } else if (!taken && have) {
         memmove(&W.taken[p], &W.taken[p + 1], (W.ntaken - p - 1) * 4u);
+        memmove(&W.stands[p], &W.stands[p + 1], W.ntaken - p - 1);
         W.ntaken--;
         W.revision++;
     }
@@ -105,7 +127,8 @@ void osk_witems_set_use_fn(u8 (*fn)(u32 base)) { s_use_fn = fn; }
 
 int osk_witems_ref_candidate(const OskCellRef *r) {
     if (r->flags & OSK_REFF_MARKER) return 0;
-    return osk_items_kind(r->base_form_id) != OSK_ITEM_NONE;
+    if (osk_items_kind(r->base_form_id) != OSK_ITEM_NONE) return OSK_WORLD_CAND_ITEM;
+    return s_use_fn && s_use_fn(r->base_form_id) == OSK_WUSE_PICKUP ? OSK_WORLD_CAND_REF : 0;
 }
 
 void osk_witems_cell_event(int ready, const OskWorldCell *c) {
@@ -133,6 +156,7 @@ void osk_witems_cell_event(int ready, const OskWorldCell *c) {
             e->type = type;
             e->kind = kind;
             memcpy(e->sphere, r->sphere, sizeof e->sphere);
+            if (type == OSK_WTARGET_USE && kind == OSK_WUSE_PLANT) plant_stands(e->ref);
         }
     }
     W.st.indexed = W.nidx;
@@ -169,10 +193,21 @@ static int ray_sphere(const f32 o[3], const f32 d[3], const f32 c[3], f32 r, f32
     return 1;
 }
 
+/* Furniture: what small things lie in, on or in front of. */
+static int big_target(u32 type, u8 kind) {
+    return type == OSK_WTARGET_CONTAINER || (type == OSK_WTARGET_USE && (kind == OSK_WUSE_BED || kind == OSK_WUSE_BENCH));
+}
+/* The crosshair is on the thing itself, not just within the forgiving radius the ray is tested with: `off` = how far the
+ * ray passes its centre. Long things (a bow's sphere) count near their middle only. */
+static int crosshair_on(f32 off, f32 radius) { return off <= (radius < 8.f ? 8.f : radius > 16.f ? 16.f : radius); }
+
 int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out) {
     u64 t0 = osk_time_us();
     memset(out, 0, sizeof *out);
-    f32 best = 1e30f;
+    f32 best = 1e30f, best_on = 1e30f;
+    OskWorldItemTarget on; /* the best small thing right under the crosshair */
+    f32 in[4] = {0};       /* the sphere of the furniture in *out */
+    memset(&on, 0, sizeof on);
     W.st.picks++;
     for (u32 i = 0; i < W.nidx; i++) {
         const IndexEnt *e = &W.idx[i];
@@ -191,16 +226,23 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         if (near_t > reach || occluder < t - slack) continue;
         if (osk_world_cell(e->cell_id) && !osk_world_ref_enabled(e->cell_id, e->ref_index)) continue; /* script-disabled / enable parent */
         f32 score = t + miss * 24.f; /* prefer what the crosshair is on */
-        if (score >= best) continue;
-        best = score;
-        out->type = e->type;
-        out->ref = e->ref;
-        out->base = e->base;
-        out->kind = e->kind;
-        out->count = 1;
-        out->dist = t;
-        out->cell = osk_world_cell(e->cell_id) ? osk_world_cell(e->cell_id)->form_id : 0;
-        memcpy(out->pos, e->sphere, sizeof out->pos);
+        const int big = big_target(e->type, e->kind), hot = !big && score < best_on && crosshair_on(miss * r, e->sphere[3]);
+        if (score >= best && !hot) continue;
+        OskWorldItemTarget c;
+        memset(&c, 0, sizeof c);
+        c.type = e->type;
+        c.ref = e->ref;
+        c.base = e->base;
+        c.kind = e->kind;
+        c.count = 1;
+        c.dist = t;
+        c.cell = osk_world_cell(e->cell_id) ? osk_world_cell(e->cell_id)->form_id : 0;
+        memcpy(c.pos, e->sphere, sizeof c.pos);
+        if (hot) best_on = score, on = c;
+        if (score < best) {
+            best = score, *out = c;
+            if (big) memcpy(in, e->sphere, sizeof in);
+        }
     }
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {
         const OskDroppedItem *d = &W.drop[i];
@@ -209,15 +251,25 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         f32 c[3] = {d->pos[0], d->pos[1], d->pos[2] + 8.f}, t, miss;
         if (!ray_sphere(eye, dir, c, 20.f, &t, &miss) || t - 10.f > reach || occluder < t - 40.f) continue;
         f32 score = t + miss * 24.f;
-        if (score >= best) continue;
-        best = score;
-        out->type = OSK_WTARGET_DROPPED;
-        out->ref = 0xFF000000u | i;
-        out->base = d->form;
-        out->kind = osk_items_kind(d->form);
-        out->count = d->count;
-        out->dist = t;
-        memcpy(out->pos, d->pos, sizeof out->pos);
+        const int hot = score < best_on && crosshair_on(miss * 20.f, 8.f);
+        if (score >= best && !hot) continue;
+        OskWorldItemTarget n;
+        memset(&n, 0, sizeof n);
+        n.type = OSK_WTARGET_DROPPED;
+        n.ref = 0xFF000000u | i;
+        n.base = d->form;
+        n.kind = osk_items_kind(d->form);
+        n.count = d->count;
+        n.dist = t;
+        memcpy(n.pos, d->pos, sizeof n.pos);
+        if (hot) best_on = score, on = n;
+        if (score < best) best = score, *out = n;
+    }
+    /* issue #16: an open cupboard's middle is nearer, or nearer the crosshair, than the potion on its shelf. Behind the
+     * furniture is another matter: what is out of it there keeps the score's order. */
+    if (on.type != OSK_WTARGET_NONE && big_target(out->type, out->kind)) {
+        const f32 d[3] = {on.pos[0] - in[0], on.pos[1] - in[1], on.pos[2] - in[2]};
+        if (on.dist <= out->dist || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= in[3] * in[3]) *out = on;
     }
     W.st.last_pick_us = (u32)(osk_time_us() - t0);
     return out->type != OSK_WTARGET_NONE;
@@ -371,6 +423,8 @@ OskResult osk_witems_load(const void *src, u32 size) {
     }
     memcpy(W.taken, p, nt * 4u);
     W.ntaken = nt;
+    memset(W.stands, 0, sizeof W.stands);
+    index_stands(0);
     p += nt * 4u;
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) free_drop(i);
     for (u32 i = 0; i < nd; i++) {

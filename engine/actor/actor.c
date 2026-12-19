@@ -552,6 +552,7 @@ static const OskRecActorRef *achr_row(u32 id) {
     return G.achr ? (const OskRecActorRef *)osk_rec_find(G.achr, id) : NULL;
 }
 static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcLook *)osk_rec_find(G.npca, id) : NULL; }
+const OskRecNpcLook *osk_actors_npc_look(u32 npc) { return look_row(npc); }
 
 /* T-CHARS: per-draw actor colours from the look (NPCA rows of 64 B; older 56 B tables have none). Skin = QNAM (scale 1)
  * for SKIN-class shapes; hair = HCLF (scale 2, osk/actors.h) for HAIR-class shapes of head-part looks only: FaceGen hair

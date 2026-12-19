@@ -81,7 +81,8 @@ paths could not be resolved.
 
 ## World refs
 
-`osk_world_set_ref_candidate_fn` lets the inventory module mark loose item refs as needing the ref-state callback. A
+`osk_world_set_ref_candidate_fn` lets the inventory module mark loose item refs, and plants or purses that are gone once
+picked (`OSK_WUSE_PICKUP`: `OSK_HARVESTF_GONE` in 'UHRV'), as needing the ref-state callback. Other plants stay. A
 taken ref then reports disabled, and the renderer and collision drop it. `osk_world_ref_state_changed()` re-evaluates
 the masks after a take or a save load, so taken items stay hidden after a reload or a cell reload.
 

@@ -757,6 +757,32 @@ static void test_q5_doors(Env &e) {
     CHECK(osk_quest_door_route(e.qs, 0, C1, o, 0, C3, nullptr, nullptr, nullptr, nullptr) == 0x106); // interior: out
     e.qs->t.door = old;
 }
+// issue #16: an unnamed NPC_ shows its template's name; a template that is a levelled list (no NPC_ row) is the game's to
+// resolve (traits world fn).
+static u32 traits_named(void *, u32 ref) { return ref == 0xF00012 ? 0x5011 : 0; }
+static void test_template_names(Env &e) {
+    const OskRecNpc *named = (const OskRecNpc *)osk_rec_find(e.qs->t.npc, NPC);
+    CHECK(named && named->name);
+    if (!named) return;
+    OskRecNpc top{}, mid{}, leaf{}, levelled{};
+    top.name = named->name;
+    mid.template_form = 0x5010, leaf.template_form = 0x5011, levelled.template_form = 0x50FF;
+    static std::vector<u8> t = oskr_table<OskRecNpc>(OSK_FOURCC('N', 'P', 'C', '_'), {{0x5010, top}, {0x5011, mid}, {0x5012, leaf}, {0x5013, levelled}});
+    const void *old = e.qs->t.npc;
+    e.qs->t.npc = t.data();
+    const u32 refs[3] = {0xF00011, 0xF00012, 0xF00013}, base[3] = {0x5012, 0x5013, 0x5013};
+    for (int i = 0; i < 3; i++)
+        if (RefState *r = osk_q_ref(e.qs, refs[i], 1)) r->flags |= RS_DYNAMIC, r->base = base[i];
+    CHECK(!std::strcmp(osk_quest_ref_name(e.qs, refs[0]), "Bandit Chief"));
+    CHECK(!*osk_quest_ref_name(e.qs, refs[1]));
+    OskQuestWorldFns wf = {};
+    wf.actor_traits_npc = traits_named;
+    osk_quest_sys_set_world_fns(e.qs, &wf);
+    CHECK(!std::strcmp(osk_quest_ref_name(e.qs, refs[1]), "Bandit Chief"));
+    CHECK(!*osk_quest_ref_name(e.qs, refs[2]));
+    osk_quest_sys_set_world_fns(e.qs, nullptr);
+    e.qs->t.npc = old;
+}
 // Template parts (ACBS TPLT flags): AI data from the "use AI data" (0x10) template, not "use stats" (0x2); a hostile
 // AI template makes the actor hostile to the player.
 static void test_q5_templates(Env &e) {
@@ -2930,6 +2956,7 @@ int main() {
     test_q3(e);
     test_q5_doors(e);
     test_q5_templates(e);
+    test_template_names(e);
     test_q5_words(e);
     test_q6(e);
     test_q7(e);

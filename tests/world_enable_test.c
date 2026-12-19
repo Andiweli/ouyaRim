@@ -19,6 +19,10 @@ static int parent_fn(void *user, u32 form) { /* T-GLITCH2: initial state of pare
     (void)user;
     return form == 0x201 ? 0 : form == 0x202 ? 1 : -1;
 }
+static int cand_fn(void *user, const OskCellRef *r) { /* R_PLAIN a loose item, R_PLAIN_OFF a coin purse */
+    (void)user;
+    return r->form_id == R_PLAIN ? OSK_WORLD_CAND_ITEM : r->form_id == R_PLAIN_OFF ? OSK_WORLD_CAND_REF : 0;
+}
 static u32 g_test_gen = 1;
 static u32 gen_fn(void *user) { (void)user; return g_test_gen; }
 static void set_state(u32 form, int s) {
@@ -206,6 +210,29 @@ int main(void) {
         frame += 8;
         we_update(frame);
         CHECK(hidden(1, 1));
+        osk_world_set_ref_state_fn(NULL, NULL);
+        we_cell_event(1, &cell, 0, 0);
+    }
+    /* issue #16: things picked up. Both kinds vanish when their state says taken (also when the cell comes back); only the
+     * loose item fades at the items' distance (2). */
+    {
+        memset(g_state, 0, sizeof g_state);
+        set_state(R_PLAIN_OFF, 0);
+        osk_world_set_ref_state_fn(state_fn, NULL);
+        osk_world_set_ref_candidate_fn(cand_fn, NULL);
+        we_cell_event(1, &cell, 1, sizeof buf);
+        we_update(++frame);
+        CHECK(we_cand(1)[3] == 2 && we_cand(1)[4] == 1);
+        CHECK(!hidden(1, 3) && !hidden(1, 4));
+        set_state(R_PLAIN, 1), set_state(R_PLAIN_OFF, 1);
+        osk_world_ref_state_changed();
+        we_update(++frame);
+        CHECK(hidden(1, 3) && hidden(1, 4));
+        we_cell_event(1, &cell, 0, 0);
+        we_cell_event(1, &cell, 1, sizeof buf);
+        we_update(++frame);
+        CHECK(hidden(1, 3) && hidden(1, 4));
+        osk_world_set_ref_candidate_fn(NULL, NULL);
         osk_world_set_ref_state_fn(NULL, NULL);
         we_cell_event(1, &cell, 0, 0);
     }
