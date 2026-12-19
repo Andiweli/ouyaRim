@@ -2,7 +2,8 @@
  * equipment -> combat stats, consumables, levelled-list loot, world item pickup and save blobs.
  *
  * Pure C11, game thread only. Fixed storage (no per-frame allocation): the player inventory holds
- * OSK_INV_PLAYER_CAP stacks, the container store OSK_CONT_MAX opened containers/corpses of OSK_CONT_STACKS stacks,
+ * OSK_INV_PLAYER_CAP stacks, the container store OSK_CONT_MAX opened containers/corpses (12288 stacks in all, at most
+ * OSK_CONT_STACKS in one),
  * the taken-ref set OSK_WITEMS_TAKEN_MAX refs, the pickable index OSK_WITEMS_INDEX_MAX refs of the loaded cells.
  * The only allocations are the record key columns at osk_items_init (load time).
  *
@@ -114,6 +115,8 @@ const char *osk_item_category_name(u32 cat);
 int osk_item_in_category(u8 kind, u32 cat);
 /* Container base data: name + CONT flags. Returns 1 when found. */
 int osk_items_container_info(u32 cont_form, char *name, u32 cap, u32 *flags);
+/* Keywords of an item (of the base of a thing the player made). Returns how many were written. */
+u32 osk_items_keywords(u32 form, u32 *out, u32 cap);
 /* Display name of an NPC_ (FULL). */
 int osk_items_npc_name(u32 npc_form, char *name, u32 cap);
 /* 3rd-person male model key of an armour (ARMA MOD2, weight-slider variant _1 applied) and whether it exists in the
@@ -167,7 +170,8 @@ enum {
     OSK_INVF_QUEST = 1u << 1,  /* quest item: cannot be dropped / stored */
     OSK_INVF_STOLEN = 1u << 2, /* taken from an owned container / ref */
     OSK_INVF_EQUIP_R = 1u << 3,/* equipped in right hand (weapons / scrolls) */
-    OSK_INVF_EQUIP_L = 1u << 4 /* equipped in left hand (offhand weapon / shield / torch / scroll) */
+    OSK_INVF_EQUIP_L = 1u << 4,/* equipped in left hand (offhand weapon / shield / torch / scroll) */
+    OSK_INVF_EXTRA_MASK = 0xF000u /* with `pad`: the stack's extra data (osk_inv_stack_extra); not for callers */
 };
 
 typedef struct OskInvStack {
@@ -175,8 +179,40 @@ typedef struct OskInvStack {
     s32 count;
     u16 flags;           /* OSK_INVF_* */
     u8 kind;             /* OskItemKind */
-    u8 pad;
+    u8 pad;              /* extra data, see OSK_INVF_EXTRA_MASK; 0 in a stack made by hand */
 } OskInvStack;           /* 12 B */
+
+/* Extra data: what one particular item has over the others of its form (the original's ExtraDataList). It lives in a
+ * pool shared by all inventories and dropped piles; a stack with none costs nothing. Items with different extra data do
+ * not stack; a stack's data moves with it (transfer, drop, save) and goes when the stack goes. */
+enum { /* OskItemExtra.has: which fields count */
+    OSK_XD_CHARGE = 1u << 0,      /* ExtraCharge: charge left in an enchanted weapon (absent = full) */
+    OSK_XD_SOUL = 1u << 1,        /* ExtraSoul: soul in this gem, 1..5 */
+    OSK_XD_OWNER = 1u << 2,       /* ExtraOwnership: the NPC_ / FACT it belongs to */
+    OSK_XD_POISON = 1u << 3,      /* ExtraPoison: ALCH and the doses left */
+    OSK_XD_NAME = 1u << 4,        /* ExtraTextDisplayData: a name of its own */
+    OSK_XD_HEALTH = 1u << 5,      /* ExtraHealth: tempering, 1.1 fine .. 1.6 legendary and on */
+    OSK_XD_CANNOT_WEAR = 1u << 6, /* ExtraCannotWear: cannot be equipped */
+    OSK_XD_OUTFIT = 1u << 7,      /* ExtraOutfitItem: part of the outfit an actor was given */
+    OSK_XD_DROPPER = 1u << 8,     /* ExtraItemDropper: the reference that dropped it (goes when it is picked up) */
+    OSK_XD_LEVELED = 1u << 9,     /* ExtraLeveledItem: the LVLI it came from and the level that was rolled for */
+    OSK_XD_ZONE = 1u << 10        /* ExtraEncounterZone: ECZN */
+};
+typedef struct OskItemExtra { /* clear it first */
+    u32 has;             /* OSK_XD_* */
+    f32 charge;
+    f32 health;
+    u32 owner;
+    u32 poison;
+    u32 dropper;
+    u32 leveled;
+    u32 zone;
+    u16 level;
+    u8 poison_doses;
+    u8 soul;
+    char name[44];
+} OskItemExtra;          /* 80 B */
+#define OSK_XD_MAX 1023  /* items with extra data at a time, everywhere */
 
 typedef struct OskInventory {
     OskInvStack *s;
@@ -201,6 +237,20 @@ f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weig
 u32 osk_inv_list(const OskInventory *inv, u32 category, u16 *out, u32 cap);
 /* Moves count of stack `idx` from src to dst (keeps the stolen flag; equipped is cleared). Returns moved. */
 s32 osk_inv_transfer(OskInventory *src, u32 idx, s32 count, OskInventory *dst, u16 add_flags);
+
+/* Extra data of a stack. Returns its `has` (0 = none; out, optional, is cleared then). */
+u32 osk_inv_stack_extra(const OskInvStack *s, OskItemExtra *out);
+/* Gives one item of stack idx this extra data (NULL or has = 0: takes it away). With more than one in the stack that
+ * item is split off, with the stack's equipped flags. Returns the item's stack index, -1 when there is no room. */
+int osk_inv_set_extra(OskInventory *inv, u32 idx, const OskItemExtra *x);
+/* osk_inv_add of items that have extra data (NULL = none). They join a stack with the same data. */
+s32 osk_inv_add_extra(OskInventory *inv, u32 form, s32 count, u16 flags, const OskItemExtra *x);
+/* osk_items_get of this very item: its own name, its tempering. */
+int osk_inv_stack_info(const OskInvStack *s, OskItemInfo *out);
+u32 osk_inv_extra_used(void);
+/* Tempering grade (OskMadeItem.quality: 1 fine .. 6 legendary) <-> ExtraHealth. */
+u32 osk_item_health_quality(f32 health);
+f32 osk_item_quality_health(u32 quality);
 
 /* ---- the player ---- */
 #define OSK_INV_PLAYER_CAP 1024
@@ -242,6 +292,8 @@ typedef struct OskInvEquipStats {
 OskResult osk_inv_equip(u32 form, int on);
 /* Hand-targeted equip: hand 0 = right (default), hand 1 = left (dual-wield 1H weapons, shields, torches, scrolls). */
 OskResult osk_inv_equip_hand(u32 form, int hand, int on);
+/* The same for the item of one stack of the player's (two swords of one form can differ in charge, poison, name). */
+OskResult osk_inv_equip_stack(u32 idx, int hand, int on);
 int osk_inv_is_equipped(u32 form);
 void osk_inv_equip_stats(OskInvEquipStats *out);
 u32 osk_inv_equip_revision(void); /* changes whenever the equipped set changes */
@@ -260,6 +312,8 @@ typedef struct OskInvEnchBonuses {
     f32 av_mod[OSK_AV_NAMED_COUNT]; /* flat AV modifiers (Health, Magicka, Stamina, CarryWeight, Resist*, Skills, etc.) */
     f32 school_cost_pct[5];         /* Alteration..Restoration spell cost reduction % (e.g. 25 = 25% cheaper) */
     f32 weapon_dmg_pct[3];          /* One-Handed, Two-Handed, Archery Fortify damage % */
+    f32 school_power_pct[5];        /* Alteration..Restoration potions: +% duration (Alteration, Conjuration) or magnitude */
+    f32 armor_taken_pct[2];         /* Heavy, Light Armor potions: -% damage taken in that armor */
     f32 fortify_smithing;           /* +% Smithing improvement */
     f32 fortify_alchemy;            /* +% Alchemy potion strength */
     f32 fortify_enchanting;         /* +% Enchanting strength */
@@ -283,14 +337,16 @@ void osk_inv_consume_cures(u32 *cured_disease, u32 *cured_poison);
 /* Breaks active consumable Invisibility (e.g. on attack/activate). */
 void osk_inv_break_invisibility(void);
 
-/* Active weapon poison queries & consumption (stored per weapon; default queries the active equipped weapon). */
+/* Charge and poison belong to one weapon, not to its form: these find it by form, the one in the hand first. */
+/* Active weapon poison queries & consumption (default: the active equipped weapon). */
 u32 osk_inv_weapon_poison(u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx);
 u32 osk_inv_weapon_poison_for(u32 weapon_form, u32 *poison_form, u32 *charges_left, OskItemEffect *out_fx, u32 max_fx);
 u32 osk_inv_weapon_consume_poison(OskItemEffect *out_fx, u32 max_fx);
 OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form);
 
 /* Soul gem & Azura's Star / Black Star helpers. */
-u8 osk_inv_soulgem_soul_level(u32 soulgem_form);
+u8 osk_inv_soulgem_soul_level(u32 soulgem_form); /* also finds a gem of the player's that has the soul as extra data */
+u8 osk_inv_stack_soul(const OskInvStack *s);
 /* Consumes one filled soul gem (emptying Azura's Star / Black Star in place instead of removing it). Returns 1 on success. */
 int osk_inv_soulgem_consume(u32 soulgem_form);
 /* Captures a trapped soul into the smallest fitting empty soul gem in player inventory (black souls require Black Soul Gem / Black Star). */
@@ -311,6 +367,7 @@ typedef struct OskWeaponStrikeResult {
 int osk_inv_weapon_charge(u32 weapon_form, f32 *cur, f32 *max_charge, f32 *cost_per_use);
 /* Triggers weapon enchantment (draining charge) and/or active weapon poison on strike. Returns 1 if anything triggered. */
 int osk_inv_weapon_strike(u32 weapon_form, OskWeaponStrikeResult *out);
+int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult *out); /* hand 0 right, 1 left */
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
 
@@ -326,7 +383,7 @@ u32 osk_loot_resolve_npc(u32 npc_form, u32 seed, u32 level, OskInventory *out);
 
 /* Container / corpse store: only contents that were opened live here; untouched containers are re-resolved. */
 #define OSK_CONT_MAX 256
-#define OSK_CONT_STACKS 48
+#define OSK_CONT_STACKS 512 /* at most; a container takes of the shared pool what it needs, inv->s moves when it grows */
 enum { OSK_CONT_KIND_CONTAINER = 0, OSK_CONT_KIND_CORPSE = 1, OSK_CONT_KIND_PILE = 2 };
 /* Sets/reads the player/encounter level used by osk_loot_open() (default 1). */
 void osk_loot_set_level(u32 level);
@@ -342,9 +399,67 @@ OskInventory *osk_loot_open_level(u32 ref, u32 base, u32 kind, u32 level);
 /* Adds what a quest put in a container or on an actor, when its contents are first looked up. */
 typedef void (*OskLootExtraFn)(u32 ref, OskInventory *inv, u32 *seed);
 void osk_loot_set_extra(OskLootExtraFn fn);
+/* The same in an encounter zone (kept with the contents). */
+OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zone);
+/* The level and zone the contents of an opened container were rolled for. Returns 1 when it is in the store. */
+int osk_loot_origin(u32 ref, u32 *level, u32 *zone);
+/* Forgets the contents: the next opening rolls them anew. */
+void osk_loot_forget(u32 ref);
 /* Marks the container as changed by the player (kept + saved). */
 void osk_loot_touch(u32 ref);
 u32 osk_loot_stored(void);   /* modified containers in the store */
+
+/* ------------------------------------------------------------------ merchants (economy.c)
+ * A merchant sells out of the container of a vendor faction (FACT VENC, 'FACX'; 'VEND' of ui_records.osk when the paks
+ * are older). Its contents are rolled when the player first trades and again when iDaysToRespawnVendor (2) days have
+ * passed, counted in whole days of GameDaysPassed as TESV.exe does (0x55cf60). Saved with the containers (LOOT). */
+#define OSK_MERCHANT_MAX 192
+#define OSK_MERCHANT_INVESTMENT 500
+typedef struct OskMerchantInfo {
+    u32 faction;
+    u32 chest, base;         /* REFR and its CONT */
+    u32 list;                /* FLST of keywords, 0 = trades in everything */
+    u16 start_hour, end_hour;
+    u8 buys_stolen;          /* a fence */
+    u8 not_list;             /* the list names what they do not trade in */
+    u8 pad[2];
+} OskMerchantInfo;
+int osk_merchant_info(u32 faction, OskMerchantInfo *out); /* 0 = not a vendor faction */
+int osk_merchant_open_now(const OskMerchantInfo *m, f32 hour);
+/* The player opens the barter menu: rolls new stock and gold when it is time. Returns 1 when it did. */
+int osk_merchant_visit(u32 chest, f32 game_days);
+/* visit + osk_loot_open: what the merchant has. */
+OskInventory *osk_merchant_open(const OskMerchantInfo *m, f32 game_days);
+s32 osk_merchant_gold(u32 chest);                 /* of an opened one */
+s32 osk_merchant_last_restock(u32 chest);         /* day, -1 = never */
+/* Investor: the player pays InvestAmount (500) and the merchant has that much more at every restock from then on.
+ * OSK_ERR_UNSUPPORTED: no perk, or done already. OSK_ERR_NOT_FOUND: not enough gold. When the quest's own script does
+ * the deal (it sets the store's PerkInvestor<store> global to 0), that alone has the same effect. */
+OskResult osk_merchant_invest(u32 chest);
+int osk_merchant_invested(u32 chest);
+u32 osk_merchant_invest_global(u32 cont);         /* the store's PerkInvestor<store> GLOB, 0 = none */
+/* Master Trader: +1000 gold at every restock, for the chests that have LVLI 0x10C1CC (or: GLOB 0x10C1CB set to 0). */
+void osk_merchant_set_master_trader(int on);
+int osk_merchant_master_trader(void);
+/* Will they buy it? Rules of TESV.exe 0x6c3300 / 0x842830: no keys, quest items or unplayable things; a keyword of the
+ * list (unless `any_goods`, the Merchant perk); stolen goods only for a fence, or with `any_stolen`, the Fence perk. */
+int osk_merchant_buys(const OskMerchantInfo *m, const OskInvStack *s, int any_goods, int any_stolen);
+void osk_merchant_player_perks(int *any_goods, int *any_stolen); /* through osk_inv_set_perk_fn */
+
+/* Staff enchanter: recipes are the COBJ records of a bench keyword that make a staff out of an unenchanted one. */
+typedef struct OskStaffRecipe {
+    u32 created;
+    u32 blank;               /* the unenchanted staff */
+    u32 stone;               /* what is used up with it (a heart stone), 0 = nothing */
+    s32 stone_count;
+    u32 cobj;
+} OskStaffRecipe;
+int osk_staff_is_blank(u32 form);                 /* a staff without an enchantment */
+u32 osk_staff_recipes(u32 bench_keyword, OskStaffRecipe *out, u32 cap); /* returns how many there are */
+/* Takes the ingredients from the player and gives the staff. OSK_ERR_NOT_FOUND = something is missing. */
+OskResult osk_staff_craft(const OskStaffRecipe *r);
+/* A staff of the player's making: blank + ENCH (its charge and cost) for `stones` of `stone`. Returns its form, 0 = no. */
+u32 osk_staff_enchant(u32 blank, u32 ench, u32 stone, s32 stones);
 
 /* ------------------------------------------------------------------ world items */
 #define OSK_WITEMS_TAKEN_MAX 4096
@@ -365,6 +480,7 @@ typedef struct OskWorldItemTarget {
     f32 dist;            /* along the ray */
     f32 pos[3];
     u32 cell;            /* CELL form the ref is in, 0 unknown */
+    u32 owner;           /* the NPC_ / FACT it belongs to when known (the app): kept as extra data of what is stolen */
 } OskWorldItemTarget;
 
 void osk_witems_reset(void);              /* clears the taken set, dropped items and the container store */
@@ -400,6 +516,7 @@ typedef struct OskDroppedItem {
     u16 used;
 } OskDroppedItem;
 const OskDroppedItem *osk_witems_dropped(u32 i); /* i < OSK_WITEMS_DROPPED_MAX, NULL if free */
+u32 osk_witems_dropped_extra(u32 i, OskItemExtra *out); /* as osk_inv_stack_extra; the dropper is the player */
 /* Changes each time something is dropped into pile i this session (the app lets it fall); 0 for loaded piles. */
 u32 osk_witems_drop_serial(u32 i);
 /* Pile i came to rest elsewhere (it fell): picked and saved there. */
@@ -417,8 +534,8 @@ typedef struct OskWitemsStats {
 void osk_witems_stats(OskWitemsStats *out);
 
 /* ------------------------------------------------------------------ save blobs (engine/save chunks, app writes) */
-/* 'INVT' v1: player inventory + active effects. 'WITM' v1: taken refs + dropped items. 'LOOT' v1: modified
- * containers. Layouts: docs/save/SAVE_FORMAT.md. Each returns bytes written (0 = does not fit). */
+/* 'INVT' v4: player inventory + active effects. 'WITM' v2: taken refs + dropped items. 'LOOT' v2: modified containers
+ * + merchants. Each ends with the extra data of its items; older versions load. Returns bytes written (0 = does not fit). */
 u32 osk_inv_save(void *dst, u32 cap);
 OskResult osk_inv_load(const void *src, u32 size);
 u32 osk_witems_save(void *dst, u32 cap);
