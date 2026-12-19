@@ -564,6 +564,15 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
             }
         }
     }
+    /* ground hazards (walls, Blizzard): a few licks a second from each, when the game's model is not there */
+    for (u32 i = 0; m->hazard_n && i < OSK_MAGIC_MAX_HAZARDS; i++) {
+        const OskMagicHazard *z = &m->hazard[i];
+        if (!z->live || z->art || frand() > dt * 9.f) continue;
+        const f32 a = frand() * 6.2831853f, r = sqrtf(frand()) * z->radius * 0.7f;
+        const f32 p[3] = {z->pos[0] + cosf(a) * r, z->pos[1] + sinf(a) * r, z->pos[2] + 6.f};
+        const f32 v[3] = {(frand() - 0.5f) * 20.f, (frand() - 0.5f) * 20.f, 55.f + 45.f * frand()};
+        emit(p, v, 0.55f, 13.f, 4.f, z->fx ? z->fx : (u8)OSK_MAGIC_FX_GENERIC, frand() < 0.5f, 2);
+    }
     /* Candlelight orb */
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
         const OskMagicActive *a = &m->active[i];

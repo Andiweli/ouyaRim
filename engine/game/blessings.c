@@ -222,6 +222,15 @@ OskDisease osk_blessings_disease_of_creature(const char *name) {
     return OSK_DISEASE_COUNT;
 }
 
+f32 osk_blessings_disease_chance(OskDisease d) {
+    switch (d) {
+    case OSK_DISEASE_ATAXIA: case OSK_DISEASE_ROCKJOINT: return 2.f;
+    case OSK_DISEASE_RATTLES: case OSK_DISEASE_WITBANE: case OSK_DISEASE_BONE_BREAK_FEVER: return 5.f;
+    case OSK_DISEASE_BRAIN_ROT: case OSK_DISEASE_SANGUINARE_VAMPIRIS: return 10.f;
+    default: return 0.f;
+    }
+}
+
 int osk_blessings_owns_spell(u32 f) {
     if (!f) return 0;
     if (osk_blessings_stone_from_form(f) != OSK_STONE_NONE || osk_blessings_shrine_from_form(f) != OSK_SHRINE_NONE ||

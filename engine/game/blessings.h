@@ -389,6 +389,8 @@ OskDisease osk_blessings_disease_from_form(u32 spell_form);
  * wolf and fox Rockjoint, skeever Ataxia, bear Bone Break Fever, sabre cat Witbane, chaurus Rattles, hagraven Brain Rot,
  * vampires Sanguinare Vampiris. OSK_DISEASE_COUNT none. */
 OskDisease osk_blessings_disease_of_creature(const char *name);
+/* Chance that one hit of such a creature passes it on (RACE attack spell chance), percent, before disease resistance. */
+f32 osk_blessings_disease_chance(OskDisease d);
 /* 1 when the state here already carries the SPEL's effects (stones, shrines, diseases, vampire and werewolf abilities):
  * the generic ability path must not add them a second time. */
 int osk_blessings_owns_spell(u32 spell_form);

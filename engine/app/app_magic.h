@@ -60,6 +60,14 @@ typedef struct AppMagicInit {
     void (*on_ability_changed)(u32 spell, int added);
     /* Optional HUD notice callback (e.g., osk_ui_notice) for special magic events (Soul Trap, Cure, Dispel, etc.). */
     void (*on_notice)(const char *msg);
+    /* Optional (appended): what lies under the crosshair for unlock, Telekinesis, reanimation and corpse feeding spells:
+     * the nearest reference of `kinds` (OSK_MREF_*) along the aim. 1 when found. */
+    int (*aim_ref)(u32 kinds, const f32 from[3], const f32 dir[3], f32 range, OskMagicRefInfo *out);
+    /* Optional (appended): Clairvoyance: navmesh corner points from `from` to the tracked quest target; 0 = none. At most
+     * twice a second, only while the spell is held. */
+    u32 (*guide_path)(const f32 from[3], f32 (*out)[3], u32 cap);
+    /* Optional (appended): extra OSK_MTGT_* bits of an actor the records cannot tell (OSK_MTGT_SUMMONED). */
+    u32 (*actor_flags)(u32 ref);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -78,6 +86,7 @@ typedef struct AppMagicFrame {
     const OskCombatCapsule *caps;
     const u32 *cap_ref;
     u32 cap_n;
+    int interior;            /* appended: in an interior cell (Detect Life range, Storm Call, Clear Skies) */
 } AppMagicFrame;
 
 void app_magic_init(const AppMagicInit *init);
@@ -115,9 +124,32 @@ const char *app_magic_status(void);
 const OskMagic *app_magic_state(void);
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
 f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
+/* Player only: app_magic_av_bonus without what stones, shrines, the base diseases and vampire / werewolf abilities give:
+ * use this one wherever the OskBlessings bonuses are added as well, else those count twice. */
+f32 app_magic_av_bonus_own(s32 skyrim_av);
 f32 app_magic_time_scale(void);
 int app_magic_has_status(u32 target, u8 archetype);
 void app_magic_break_invisibility(u32 target);
+/* ---- live effects per actor (ref 0 or 0x14 = the player, whose abilities count too) ---- */
+int app_magic_actor_has_effect(u32 ref, u32 mgef);      /* HasMagicEffect */
+int app_magic_actor_has_spell(u32 ref, u32 spell);      /* an active effect of it, or an ability / disease */
+int app_magic_actor_has_keyword(u32 ref, u32 kywd);     /* HasMagicEffectKeyword */
+f32 app_magic_actor_active_magnitude(u32 ref, u32 mgef);
+u32 app_magic_actor_shader(u32 ref, f32 *age);          /* EFSH on the actor now, 0 none */
+int app_magic_detects(u32 ref, f32 dist);               /* Detect Life / Dead shows this actor */
+f32 app_magic_weapon_speed_mult(u32 ref, int ranged, int enchanted); /* Elemental Fury */
+f32 app_magic_night_eye(void);                          /* 0..1 weight for the night eye grade */
+f32 app_magic_light_mult(u32 ref);                      /* Darkness: light level on the actor */
+f32 app_magic_camera_shake(f32 out[3]);                 /* Concussion: pitch, yaw, roll offsets */
+int app_magic_disguise(u32 ref, u32 *faction);
+void app_magic_break_disguise(u32 ref);
+/* Creature type of an actor as the spell conditions see it (OSK_MTGT_*; TYPED when its race is known). */
+u8 app_magic_actor_type(u32 ref);
+/* Vampirism and the two forms: the stage's powers join the list (Sight, Servant, Seduction, Embrace, Vampiric Drain), the
+ * ones of another stage leave it, spells that hit the player see their resistances, and the transformation powers know
+ * whether to start or end a form. Call it after any change of the blessings state and once after a load. */
+struct OskBlessings;
+void app_magic_sync_afflictions(const struct OskBlessings *b);
 /* Dynamic ability / power queries (Standing Stones, Shrines, Quest powers, Diseases). */
 int app_magic_has_ability(u32 form);
 u32 app_magic_abilities(u32 *out, u32 cap);
