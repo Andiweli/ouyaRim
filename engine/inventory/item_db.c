@@ -90,6 +90,7 @@ const OskRecLookup *inv_tab(int which) {
     case INV_TAB_MGEF: return &D.t[T_MGEF];
     case INV_TAB_SLGM: return &D.t[T_SLGM];
     case INV_TAB_GLOB: return &D.t[T_GLOB];
+    case INV_TAB_WEAP: return &D.t[T_WEAP];
     default: return NULL;
     }
 }
@@ -287,6 +288,17 @@ int osk_items_get(u32 form, OskItemInfo *out) {
     victim->used = 1;
     victim->info = *out;
     return known;
+}
+
+u32 osk_items_keywords(u32 form, u32 *out, u32 cap) {
+    static const u8 tabs[] = {T_WEAP, T_ARMO, T_MISC, T_ALCH, T_INGR, T_BOOK, T_AMMO, T_KEYM, T_SLGM, T_SCRL};
+    form = osk_item_base(form);
+    for (u32 i = 0; form && i < sizeof tabs; i++) {
+        OskRecItem it; /* every item row starts with it */
+        if (!inv_tab_has(tabs[i], form)) continue;
+        return osk_rec_lookup_row(&D.t[tabs[i]], form, &it, sizeof it) ? osk_rec_lookup_list(&D.t[tabs[i]], it.keywords, 1, out, cap) : 0;
+    }
+    return 0;
 }
 
 int osk_items_container_info(u32 cont, char *name, u32 cap, u32 *flags) {

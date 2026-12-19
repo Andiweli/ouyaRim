@@ -6,8 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#define ENCH_MAX 128
-#define INGR_MAX 192
+#define ENCH_MAX 256
+#define INGR_MAX 256
 typedef struct Ingr { u32 form, known; } Ingr;
 static struct {
     OskMadeItem m[OSK_MADE_MAX];

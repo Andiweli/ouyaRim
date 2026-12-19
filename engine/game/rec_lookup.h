@@ -11,6 +11,12 @@
 #define OSK_GAME_REC_LOOKUP_H
 
 #include <osk/records.h>
+#include <osk/records_dobj.h>
+#include <osk/records_parity.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct OskRecLookup {
     OskRecTableHeader hdr;
@@ -43,5 +49,88 @@ u32 osk_rec_lookup_list(const OskRecLookup *t, OskRecList l, u32 entry_u32s, u32
 int osk_rec_lookup_list_range(const OskRecLookup *t, OskRecList l, u32 entry_u32s, u32 cap_entries, u32 *off, u32 *bytes);
 /* NUL-terminated string at `off` of a string pool table ('STRP'): copies up to cap-1 bytes. */
 int osk_rec_lookup_str(const OskRecLookup *pool, u32 off, char *out, u32 cap);
+
+/* In place, no copy: the row of `key` / the entries of list l inside the resident payload, or NULL when there is no
+ * such row or the table is not resident (use the copying calls then). Valid while the lookup is open. */
+const void *osk_rec_lookup_row_ptr(const OskRecLookup *t, u32 key);
+const void *osk_rec_lookup_list_ptr(const OskRecLookup *t, OskRecList l, u32 entry_u32s, u32 *out_count);
+
+/* ------------------------------------------------------------------ shared tables (records contract v1.7)
+ * Opened on first use and kept (game thread only); nothing is read for a table nobody asks for. A records.osk without
+ * a table answers NULL / 0 and is asked again only after another pak was mounted. Pointers stay valid until
+ * osk_rec_shared_reset or until a later mounted pak replaces the table.
+ *   osk_rec_shared_preload  opens every table now (a loading screen: the first use is a synchronous pak read)
+ *   osk_rec_shared_reset    closes them (call it before paks are unmounted); GMST caches and default objects refresh */
+void osk_rec_shared_preload(void);
+void osk_rec_shared_reset(void);
+/* The shared lookup of one of the tables below or 'GMST' / 'PRKE' / 'STRP' / 'FLST' / 'VEND' /
+ * 'COBJ'; NULL = the paks have none. */
+const OskRecLookup *osk_rec_shared(u32 fourcc);
+/* Copies a 'STRP' string ("" when there is none). Returns 1 for a non-empty string. */
+int osk_rec_shared_str(OskRecStr s, char *out, u32 cap);
+
+const OskRecRela *osk_rec_rela(u32 form);
+const OskRecAstp *osk_rec_astp(u32 form);
+const OskRecLcrt *osk_rec_lcrt(u32 form);
+const OskRecAact *osk_rec_aact(u32 form);
+const OskRecBptd *osk_rec_bptd(u32 form);
+const OskRecBodyPart *osk_rec_bptd_parts(u32 form, u32 *out_count);
+/* The part whose bone is `node` (case-insensitive), NULL = none. */
+const OskRecBodyPart *osk_rec_bptd_part_of_node(u32 form, const char *node);
+const OskRecDual *osk_rec_dual(u32 form);
+const OskRecEfsh *osk_rec_efsh(u32 form);
+const OskRecRfct *osk_rec_rfct(u32 form);
+const OskRecAnio *osk_rec_anio(u32 form);
+const OskRecCams *osk_rec_cams(u32 form);
+const OskRecCpth *osk_rec_cpth(u32 form);
+const u32 *osk_rec_cpth_shots(u32 form, u32 *out_count);           /* CAMS forms */
+const OskRecCond *osk_rec_cpth_conds(u32 form, u32 *out_count);
+const OskRecFstp *osk_rec_fstp(u32 form);
+const u32 *osk_rec_fsts(u32 form, int gait, u32 *out_count);       /* FSTP forms, gait = OSK_FSTS_* */
+const u32 *osk_rec_flst(u32 form, u32 *out_count);                 /* entries of a form list */
+const OskRecEyes *osk_rec_eyes(u32 form);
+const OskRecFacx *osk_rec_facx(u32 form);
+const OskRecFacxRank *osk_rec_facx_ranks(u32 form, u32 *out_count);
+const OskRecCond *osk_rec_facx_conds(u32 form, u32 *out_count);
+const OskRecDise *osk_rec_dise(u32 form);
+const OskRecDiseEffect *osk_rec_dise_effects(u32 form, u32 *out_count);
+const OskRecCond *osk_rec_dise_conds(u32 form, u32 *out_count);    /* of all effects, see cond_first / cond_count */
+
+/* Relationships of an NPC_ (sorted by `other`), and the one between two NPCs (NULL = strangers). */
+const OskRecRelxEntry *osk_rec_relationships(u32 npc, u32 *out_count);
+const OskRecRelxEntry *osk_rec_relationship(u32 npc, u32 other);
+/* GetRelationshipRank as authored: 4 lover .. 0 acquaintance (also strangers) .. -4 archnemesis. */
+int osk_rec_relationship_rank(u32 npc, u32 other);
+
+/* Default object of a slot (OSK_DOBJ_*, records_dobj.h): one array read. Vanilla's form when the paks have no 'DOBJ'
+ * table; 0 = the slot is empty or does not exist. */
+u32 osk_rec_dobj(u32 slot);
+u32 osk_rec_dobj_by_tag(u32 tag);   /* OSK_FOURCC('G','O','L','D') -> 0xF; walks the slots */
+int osk_rec_dobj_form_type(u32 slot); /* the form type the slot takes, -1 = no such slot */
+
+/* Game settings by name ('GMST'); def when the paks do not have the setting or it is a string. Integers convert. */
+f32 osk_rec_gmst_f32(const char *name, f32 def);
+s32 osk_rec_gmst_i32(const char *name, s32 def);
+/* The same with the value kept at the call site, for loops:
+ *     static OskRecGmstCache c;
+ *     x *= osk_rec_gmst_f32_cached(&c, "fDiffMultHPToPCN", 1.f);
+ * costs a compare and a load after the first call. A cache belongs to one name and one type. */
+typedef struct OskRecGmstCache {
+    u32 generation; /* 0 = not looked up */
+    union { f32 f; s32 i; } v;
+} OskRecGmstCache;
+extern u32 osk_rec_gmst_generation; /* never 0 */
+f32 osk_rec_gmst_f32_fill(OskRecGmstCache *c, const char *name, f32 def);
+s32 osk_rec_gmst_i32_fill(OskRecGmstCache *c, const char *name, s32 def);
+static inline f32 osk_rec_gmst_f32_cached(OskRecGmstCache *c, const char *name, f32 def) {
+    return c->generation == osk_rec_gmst_generation ? c->v.f : osk_rec_gmst_f32_fill(c, name, def);
+}
+static inline s32 osk_rec_gmst_i32_cached(OskRecGmstCache *c, const char *name, s32 def) {
+    return c->generation == osk_rec_gmst_generation ? c->v.i : osk_rec_gmst_i32_fill(c, name, def);
+}
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

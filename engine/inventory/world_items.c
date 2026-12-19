@@ -29,12 +29,20 @@ static struct {
     u32 revision;
     OskDroppedItem drop[OSK_WITEMS_DROPPED_MAX];
     u32 drop_serial[OSK_WITEMS_DROPPED_MAX]; /* bumped by each drop into the pile (not saved) */
+    u16 drop_x[OSK_WITEMS_DROPPED_MAX];      /* extra data entry of the pile, 0 = none */
     u32 space_world, space_cell;
     f32 player_pos[3], player_heading;
     OskWitemsStats st;
 } W;
 
+static void free_drop(u32 i) {
+    inv_xd_free(W.drop_x[i]);
+    W.drop_x[i] = 0;
+    memset(&W.drop[i], 0, sizeof W.drop[i]);
+}
+
 void osk_witems_reset(void) {
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) free_drop(i);
     u32 nidx = W.nidx;
     static IndexEnt keep[OSK_WITEMS_INDEX_MAX]; /* the index describes loaded cells: survives a reset */
     memcpy(keep, W.idx, sizeof(IndexEnt) * nidx);
@@ -47,11 +55,12 @@ void osk_witems_reset(void) {
     memcpy(W.player_pos, pp, sizeof pp), W.player_heading = ph;
     W.revision = rev + 1;
     inv_loot_reset();
+    inv_merchant_reset();
 }
 
 u32 osk_inventory_static_bytes(void) {
     return (u32)(sizeof W + OSK_INV_PLAYER_CAP * sizeof(OskInvStack) +
-                 OSK_CONT_MAX * (OSK_CONT_STACKS * sizeof(OskInvStack) + 32u) + 512u * (sizeof(OskItemInfo) + 8u));
+                 inv_loot_bytes() + inv_xd_bytes() + 512u * (sizeof(OskItemInfo) + 8u));
 }
 
 /* ------------------------------------------------------------------ taken set */
@@ -218,7 +227,10 @@ s32 osk_witems_take(const OskWorldItemTarget *t) {
     OskInventory *inv = osk_inv_player();
     if (t->type == OSK_WTARGET_ITEM) {
         if (osk_witems_is_taken(t->ref)) return 0;
-        s32 n = osk_inv_add(inv, t->base, t->count > 0 ? t->count : 1, t->owned ? OSK_INVF_STOLEN : 0);
+        OskItemExtra x;
+        if (t->owned && t->owner) memset(&x, 0, sizeof x), x.has = OSK_XD_OWNER, x.owner = t->owner;
+        s32 n = osk_inv_add_extra(inv, t->base, t->count > 0 ? t->count : 1, t->owned ? OSK_INVF_STOLEN : 0,
+                                  t->owned && t->owner ? &x : NULL);
         if (n > 0) osk_witems_set_taken(t->ref, 1);
         return n;
     }
@@ -226,10 +238,16 @@ s32 osk_witems_take(const OskWorldItemTarget *t) {
         u32 i = t->ref & 0xFFFFu;
         if (i >= OSK_WITEMS_DROPPED_MAX || !W.drop[i].used) return 0;
         OskDroppedItem *d = &W.drop[i];
-        s32 n = osk_inv_add(inv, d->form, d->count, d->flags);
+        OskItemExtra x;
+        if (inv_xd_get(W.drop_x[i], &x) & OSK_XD_DROPPER) { /* nobody's drop any more */
+            x.has &= ~(u32)OSK_XD_DROPPER;
+            W.drop_x[i] = (u16)inv_xd_set(W.drop_x[i], &x);
+        }
+        s32 n = inv_add_id(inv, d->form, d->count, d->flags, W.drop_x[i]);
         if (n > 0) {
+            W.drop_x[i] = 0; /* the inventory's now */
             d->count -= n;
-            if (d->count <= 0) memset(d, 0, sizeof *d);
+            if (d->count <= 0) free_drop(i);
             W.revision++;
         }
         return n;
@@ -247,9 +265,10 @@ s32 osk_witems_drop(u32 idx, s32 count) {
     if (s.flags & OSK_INVF_QUEST) return 0;
     if (count > s.count) count = s.count;
     const u16 drop_flags = (u16)(s.flags & OSK_INVF_STOLEN);
+    const u32 own = inv_xid(&s);
     OskDroppedItem *d = NULL;
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX && !d; i++) /* merge with a pile of the same item & stolen flag right here */
-        if (W.drop[i].used && W.drop[i].form == s.form && W.drop[i].flags == drop_flags &&
+        if (W.drop[i].used && W.drop[i].form == s.form && W.drop[i].flags == drop_flags && inv_xd_equal(W.drop_x[i], own) &&
             W.drop[i].world == world && W.drop[i].cell == cell &&
             fabsf(W.drop[i].pos[0] - pos[0]) < 1.f && fabsf(W.drop[i].pos[1] - pos[1]) < 1.f)
             d = &W.drop[i];
@@ -264,11 +283,12 @@ s32 osk_witems_drop(u32 idx, s32 count) {
         d->world = world;
         d->cell = cell;
         d->flags = drop_flags;
+        W.drop_x[d - W.drop] = (u16)inv_xd_clone(own);
     }
     s32 n = osk_inv_remove_at(inv, idx, count);
     d->count += n;
     if (n > 0) W.drop_serial[d - W.drop]++;
-    if (d->count <= 0) memset(d, 0, sizeof *d);
+    if (d->count <= 0) free_drop((u32)(d - W.drop));
     W.revision++;
     return n;
 }
@@ -279,6 +299,17 @@ void osk_witems_set_dropped_pos(u32 i, const f32 pos[3]) {
 }
 const OskDroppedItem *osk_witems_dropped(u32 i) {
     return i < OSK_WITEMS_DROPPED_MAX && W.drop[i].used ? &W.drop[i] : NULL;
+}
+
+u32 osk_witems_dropped_extra(u32 i, OskItemExtra *out) {
+    OskItemExtra x;
+    memset(&x, 0, sizeof x);
+    if (i < OSK_WITEMS_DROPPED_MAX && W.drop[i].used) {
+        inv_xd_get(W.drop_x[i], &x);
+        if (!(x.has & OSK_XD_DROPPER)) x.has |= OSK_XD_DROPPER, x.dropper = OSK_FORM_PLAYER; /* only the player drops piles */
+    }
+    if (out) *out = x;
+    return x.has;
 }
 
 void osk_witems_stats(OskWitemsStats *o) {
@@ -295,37 +326,43 @@ void osk_witems_stats(OskWitemsStats *o) {
     *o = W.st;
 }
 
-/* ------------------------------------------------------------------ WITM blob */
+/* ------------------------------------------------------------------ WITM blob
+ * v1: magic, version, taken, piles; the taken refs; the piles. v2: then a count and {pile, OskItemExtra} of those with
+ * extra data. */
 #define WITM_MAGIC OSK_FOURCC('O', 'S', 'W', 'I')
 u32 osk_witems_save(void *dst, u32 cap) {
-    u32 nd = 0;
-    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) nd += W.drop[i].used;
-    u32 need = 16u + W.ntaken * 4u + nd * (u32)sizeof(OskDroppedItem);
+    u32 nd = 0, nx = 0;
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) nd += W.drop[i].used, nx += W.drop[i].used && W.drop_x[i];
+    const u32 need = 20u + W.ntaken * 4u + nd * (u32)sizeof(OskDroppedItem) + nx * INV_XD_SAVED;
     if (cap < need) return 0;
     u8 *p = (u8 *)dst;
-    u32 magic = WITM_MAGIC, ver = 1;
-    INV_PUT(p, magic);
-    INV_PUT(p, ver);
-    INV_PUT(p, W.ntaken);
-    INV_PUT(p, nd);
+    const u32 head[4] = {WITM_MAGIC, 2, W.ntaken, nd};
+    INV_PUT(p, head);
     memcpy(p, W.taken, W.ntaken * 4u);
     p += W.ntaken * 4u;
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++)
         if (W.drop[i].used) { memcpy(p, &W.drop[i], sizeof W.drop[i]); p += sizeof W.drop[i]; }
-    return (u32)(p - (u8 *)dst);
+    INV_PUT(p, nx);
+    for (u32 i = 0, at = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {
+        if (!W.drop[i].used) continue;
+        OskItemExtra x;
+        if (inv_xd_get(W.drop_x[i], &x)) { INV_PUT(p, at); INV_PUT(p, x); }
+        at++;
+    }
+    return need;
 }
 
 OskResult osk_witems_load(const void *src, u32 size) {
     const u8 *p = (const u8 *)src;
-    u32 magic, ver, nt, nd;
-    if (size < 16) return OSK_ERR_FORMAT;
-    INV_GET(p, magic);
-    INV_GET(p, ver);
-    INV_GET(p, nt);
-    INV_GET(p, nd);
-    if (magic != WITM_MAGIC || ver != 1 || nt > OSK_WITEMS_TAKEN_MAX || nd > OSK_WITEMS_DROPPED_MAX ||
-        size < 16u + nt * 4u + nd * sizeof(OskDroppedItem))
-        return OSK_ERR_FORMAT;
+    u32 head[4], nx = 0;
+    if (size < sizeof head) return OSK_ERR_FORMAT;
+    INV_GET(p, head);
+    const u32 ver = head[1], nt = head[2], nd = head[3];
+    if (head[0] != WITM_MAGIC || (ver != 1 && ver != 2) || nt > OSK_WITEMS_TAKEN_MAX || nd > OSK_WITEMS_DROPPED_MAX) return OSK_ERR_FORMAT;
+    const u32 body = 16u + nt * 4u + nd * (u32)sizeof(OskDroppedItem);
+    if (size < body + (ver == 2 ? 4u : 0u)) return OSK_ERR_FORMAT;
+    if (ver == 2) memcpy(&nx, (const u8 *)src + body, 4);
+    if (nx > nd || (nx && size < body + 4u + nx * INV_XD_SAVED)) return OSK_ERR_FORMAT;
     for (u32 i = 1; i < nt; i++) { /* must be strictly ascending */
         u32 a, b;
         memcpy(&a, p + (i - 1) * 4u, 4);
@@ -335,11 +372,19 @@ OskResult osk_witems_load(const void *src, u32 size) {
     memcpy(W.taken, p, nt * 4u);
     W.ntaken = nt;
     p += nt * 4u;
-    memset(W.drop, 0, sizeof W.drop);
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) free_drop(i);
     for (u32 i = 0; i < nd; i++) {
         memcpy(&W.drop[i], p, sizeof W.drop[i]);
         W.drop[i].used = 1;
         p += sizeof W.drop[i];
+    }
+    p += 4;
+    for (u32 i = 0; i < nx; i++) {
+        u32 at;
+        OskItemExtra x;
+        INV_GET(p, at);
+        INV_GET(p, x);
+        if (at < nd && !W.drop_x[at]) W.drop_x[at] = (u16)inv_xd_new(&x);
     }
     W.revision++;
     return OSK_OK;
