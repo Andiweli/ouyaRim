@@ -5581,7 +5581,7 @@ static void anim_swing(OskQuestSys *qs, u32 ref, const char *name) {
     u32 k = 0;
     for (; name[k] && k < sizeof n - 1; k++) n[k] = name[k] >= 'A' && name[k] <= 'Z' ? (char)(name[k] + 32) : name[k];
     n[k] = 0;
-    int to = -1;
+    int to = a->flags & OSK_DOORF_PIECES ? (strstr(n, "anim02") ? 1 : strstr(n, "anim01") ? 0 : -1) : -1; /* a set piece: PlayAnim02, there; 01, back */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(there); i++) if (strstr(n, there[i])) to = 1;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(back); i++) if (strstr(n, back[i])) to = 0;
     if (to >= 0 && a->flags & OSK_DOORF_REVERSED) to = !to; /* "open" of the reference = away from how its model lies */

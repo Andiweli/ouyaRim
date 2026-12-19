@@ -4790,6 +4790,7 @@ static struct {
     u32 n, walls;
     struct {
         u32 form, parts, look;
+        u8 slot, hold, show; /* show: drawn (it and the form's others are in) */
         u8 ready;
         u8 dead;        /* dropped: tombstoned until rt_reclaimable (render thread may read world[]) */
         u32 dead_frame;
@@ -4803,7 +4804,7 @@ static struct {
 static int dw_hidden(const OskCellRef *r) {
     if (!DW.n || !((r->flags & OSK_REFF_DOOR) || DW.walls)) return 0;
     for (u32 i = 0; i < DW.n; i++)
-        if (!DW.e[i].dead && DW.e[i].form == r->form_id) return DW.e[i].ready;
+        if (!DW.e[i].dead && !DW.e[i].hold && DW.e[i].form == r->form_id) return DW.e[i].show;
     return 0;
 }
 static void dw_drop(u32 i) {
@@ -4816,10 +4817,10 @@ void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
     for (u32 i = 0; i < DW.n; i++) { /* tombstone dropped doors (see rt_reclaimable) */
         if (DW.e[i].dead) continue;
         u32 k = 0;
-        while (k < count && d[k].form_id != DW.e[i].form) k++;
+        while (k < count && (d[k].form_id != DW.e[i].form || d[k].slot != DW.e[i].slot)) k++;
         if (k < count) continue;
         DW.e[i].dead = 1;
-        DW.e[i].ready = 0;
+        DW.e[i].ready = DW.e[i].show = 0;
         DW.e[i].dead_frame = W.frame;
     }
     while (DW.n && DW.e[DW.n - 1].dead && rt_reclaimable(DW.e[DW.n - 1].dead_frame)) dw_drop(--DW.n);
@@ -4827,7 +4828,7 @@ void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
     for (u32 k = 0; k < count; k++) {
         u32 i = 0;
         DW.walls += d[k].wall;
-        while (i < DW.n && (DW.e[i].dead || DW.e[i].form != d[k].form_id)) i++;
+        while (i < DW.n && (DW.e[i].dead || DW.e[i].form != d[k].form_id || DW.e[i].slot != d[k].slot)) i++;
         if (i == DW.n) {
             u32 f = 0;
             while (f < DW.n && !(DW.e[f].dead && rt_reclaimable(DW.e[f].dead_frame))) f++;
@@ -4839,10 +4840,12 @@ void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
                 DW.n++;
             }
             DW.e[i].form = d[k].form_id;
+            DW.e[i].slot = d[k].slot;
             DW.e[i].parts = d[k].parts < OSK_WORLD_DOOR_PARTS ? d[k].parts : OSK_WORLD_DOOR_PARTS;
             DW.e[i].look = (u32)osk_world_snow_lookup(d[k].base_form_id) | osk_world_shade_lookup(d[k].form_id) << 8;
             for (u32 p = 0; p < DW.e[i].parts; p++) DW.e[i].mesh[p] = osk_res_mesh_acquire(d[k].part[p].mesh, 1.0f);
         }
+        DW.e[i].hold = d[k].hold;
         for (u32 p = 0; p < DW.e[i].parts; p++) {
             memcpy(DW.e[i].at[p], d[k].part[p].world, sizeof d[k].part[p].world);
             memcpy(DW.e[i].sphere[p], d[k].part[p].sphere, sizeof d[k].part[p].sphere);
@@ -4850,6 +4853,11 @@ void osk_world_set_doors(const OskWorldDoor *d, u32 count) {
     }
 }
 static void dw_emit(const OskFrameView *v, OskDrawList *out) {
+    for (u32 i = 0; i < DW.n; i++) { /* all of a form at once */
+        u8 show = !DW.e[i].dead && !DW.e[i].hold;
+        for (u32 k = 0; k < DW.n && show; k++) show = DW.e[k].form != DW.e[i].form || DW.e[k].dead || DW.e[k].hold || DW.e[k].ready;
+        DW.e[i].show = show;
+    }
     for (u32 i = 0; i < DW.n; i++) {
         if (DW.e[i].dead) continue;
         u8 ready = 1;
@@ -4858,8 +4866,8 @@ static void dw_emit(const OskFrameView *v, OskDrawList *out) {
         for (u32 p = 0; p < DW.e[i].parts; p++) {
             const f32 *c = DW.e[i].sphere[p];
             const f32 dx = c[0] - v->cam_pos[0], dy = c[1] - v->cam_pos[1], dz = c[2] - v->cam_pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
-            osk_res_touch(DW.e[i].mesh[p], osk_res_priority(dist, c[3], W.proj_scale, 1.0f));
-            if (DW.e[i].ready && osk_frustum_sphere(&W.frustum, c, c[3]) != OSK_CULL_OUT) emit_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p], dist, v, 0, NULL, DW.e[i].look, 0, 0);
+            osk_res_touch(DW.e[i].mesh[p], osk_res_priority(dist, c[3] < 0.f ? 64.f : c[3], W.proj_scale, 1.0f));
+            if (DW.e[i].show && c[3] >= 0.f && osk_frustum_sphere(&W.frustum, c, c[3]) != OSK_CULL_OUT) emit_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p], dist, v, 0, NULL, DW.e[i].look, 0, 0);
         }
         DW.e[i].ready = ready; /* the placement goes in the next build, as these come */
     }
@@ -5181,10 +5189,11 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
 
     /* Swinging / open doors */
     for (u32 i = 0; i < DW.n; i++) {
-        if (!DW.e[i].ready) continue;
+        if (!DW.e[i].show) continue;
         for (u32 p = 0; p < DW.e[i].parts; p++) {
             const f32 *c = DW.e[i].sphere[p];
             const f32 dx = c[0] - cen[0], dy = c[1] - cen[1], dz = c[2] - cen[2];
+            if (c[3] < 0.f) continue;
             if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + c[3]) continue;
             if (fabsf(U[0] * dx + U[1] * dy + U[2] * dz) > rad + c[3]) continue;
             emit_shadow_mesh(out, DW.e[i].mesh[p], DW.e[i].world[W.mtx_flip][p]);

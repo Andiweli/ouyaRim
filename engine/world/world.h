@@ -473,10 +473,12 @@ typedef struct OskWorldPhysRef { u32 cell_id, ref_index; f32 world[12]; } OskWor
 void osk_world_set_phys_refs(const OskWorldPhysRef *refs, u32 count);
 /* Doors that stand open or swing: each is drawn as these meshes instead of its placement, as soon as all of them are
  * loaded. Replaces the list (max OSK_WORLD_DOORS); call every frame. */
-#define OSK_WORLD_DOORS 24
+#define OSK_WORLD_DOORS 32
 #define OSK_WORLD_DOOR_PARTS 13
-typedef struct OskWorldDoorPart { u64 mesh; f32 world[12], sphere[4]; } OskWorldDoorPart;
-typedef struct OskWorldDoor { u32 form_id, base_form_id, parts, wall; /* wall: not a DOOR */ OskWorldDoorPart part[OSK_WORLD_DOOR_PARTS]; } OskWorldDoor;
+typedef struct OskWorldDoorPart { u64 mesh; f32 world[12], sphere[4]; /* radius < 0: not seen now */ } OskWorldDoorPart;
+/* Several entries may share a form_id, each with a `slot` of its own (a set piece's dozens of stones): they show, and the
+ * reference itself goes, once all of them are in memory. `hold`: only kept in memory, for when it is needed. */
+typedef struct OskWorldDoor { u32 form_id, base_form_id, parts; u8 wall /* not a DOOR */, slot, hold, pad; OskWorldDoorPart part[OSK_WORLD_DOOR_PARTS]; } OskWorldDoor;
 void osk_world_set_doors(const OskWorldDoor *doors, u32 count);
 /* How much of the sun a thing a script moved loses where it is now (0 none, 255 all); NULL = it stands in full sun. */
 void osk_world_set_sun_probe(u8 (*fn)(u32 key, const f32 p[3]));

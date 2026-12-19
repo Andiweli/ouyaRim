@@ -10,8 +10,15 @@
  * as its model has it. Raised, it is in the way: each part's own collision (in the model's space, under the collision
  * key of the part's mesh) goes where the part is.
  *
+ * Set pieces: models with the sequences AnimIdle01 / AnimTrans01 / AnimIdle02 (the keep hallway that falls in, the cave
+ * bridge the dragon breaks) which a script's "PlayAnim02" brings down dozens of stones and boards, skinned one bone
+ * each. Their DRAN row (OSK_DOORF_PIECES, no parts) says how long it takes and has the collision of the end state (the
+ * frame); 'DPCE' has the model as it is before, as it is after, and each piece with its way from one to the other.
+ *
  * Tables in doors.osk (osk/records.h):
- *   'DRAN' key = DOOR/ACTI/FURN form   row = OskRecDoorAnim    lists = OSK_DOOR_KEYS x 7 f32 bits a part (position, quaternion xyzw)
+ *   'DRAN' key = DOOR/ACTI/FURN/MSTT form   row = OskRecDoorAnim    lists = OSK_DOOR_KEYS x 7 f32 bits a part (position, quaternion xyzw)
+ *   'DPCE' key = the same form     row = OskRecPieces      lists = the pieces (OskRecPiece), then OskRecPieces.keys x 8 s16
+ *                                                          for each: centre (1/16 unit), 0, quaternion xyzw (1/32767)
  *   'DROP' key = REFR form         row = u32 1             doors that stand open when the game begins (ONAM)
  *   'DXAP' key = REFR form         row = OskRecList        lists = {REFR, DOOR base, f32 delay}: doors that are not scripted
  *                                                          and open when the key (a lever, a chain) is used
@@ -27,7 +34,8 @@ enum { /* DOOR FNAM */
     OSK_DOORF_AUTOMATIC = 2, OSK_DOORF_HIDDEN = 4, OSK_DOORF_MINIMAL = 8, OSK_DOORF_SLIDING = 16,
     OSK_DOORF_WALL = 32 /* not a door: a wall a dragon comes through (FURN), opened once */,
     OSK_DOORF_SCRIPTED = 64 /* not a door: a gate, a bridge, a lever; a script's PlayAnimation moves it */,
-    OSK_DOORF_REVERSED = 128 /* scripted, and the model rests open / lowered: t = 1 is shut / raised */
+    OSK_DOORF_REVERSED = 128 /* scripted, and the model rests open / lowered: t = 1 is shut / raised */,
+    OSK_DOORF_PIECES = 256 /* scripted, a set piece: 'DPCE' has what is drawn; t = 1 is after */
 };
 
 typedef struct OskRecDoorPart {
@@ -47,3 +55,19 @@ typedef struct OskRecDoorAnim {
     OskRecDoorPart part[OSK_DOOR_PARTS];
 } OskRecDoorAnim;           /* 304 B */
 OSK_STATIC_ASSERT(sizeof(OskRecDoorAnim) == 432, "OskRecDoorAnim size");
+
+typedef struct OskRecPiece {
+    u32 mesh[2];    /* mesh key; in the model's space, as it is when the fall begins */
+    f32 sphere[4];  /* of that */
+    f32 on, off;    /* seen between these parts of the way (0..1) */
+} OskRecPiece;      /* 32 B */
+
+typedef struct OskRecPieces {
+    u32 count, keys;        /* keys each, evenly spread */
+    u32 first;              /* first u32 in the lists */
+    f32 col_t;              /* how far through the end state's collision comes in */
+    u32 before[2], during[2], after[2]; /* mesh keys: the whole model before and after; what stays while it falls (0 = nothing) */
+    f32 before_sphere[4], during_sphere[4], after_sphere[4];
+} OskRecPieces;             /* 88 B */
+OSK_STATIC_ASSERT(sizeof(OskRecPiece) == 32 && sizeof(OskRecPieces) == 88, "OskRecPieces size");
+#define OSK_PIECE_U32S(keys) (8u + (keys) * 4u)

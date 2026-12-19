@@ -486,12 +486,15 @@ void apply_variant(NifFile &nif, const oskv::Variant &v) {
     }
 }
 
+f32 bake_skin(NifGeom &g, bool node_pose) { return bake_skinned_static(g, node_pose); }
+
 bool convert_nif(const u8 *data, size_t size, const std::string &path, const MeshOptions &opt, MeshResult &out,
                  std::string &err) {
     NifFile nif;
     NifParseOptions po;
     po.skinned = opt.bake_skinned;
     if (!opt.pose.empty()) po.node_local = &opt.pose;
+    if (!opt.shown.empty()) po.shown = &opt.shown;
     po.ref_root = path.rfind("meshes/sky/", 0) != 0; // T-ROOTXF: the sky is not placed by references
     if (!nif_parse(data, size, po, nif, err)) {
         if (!po.skinned) return false;

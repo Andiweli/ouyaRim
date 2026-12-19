@@ -34,6 +34,7 @@ struct MeshOptions {
     // node pose into static geometry (OSK_SUBMESH_SKIN_BAKED). Actors go through osk-skin instead.
     bool bake_skinned = true;
     std::map<std::string, std::array<f32, 12>> pose; // nodes' places from an animation (books: open), baked in
+    std::map<std::string, bool> shown;   // what that animation shows and hides (NifParseOptions::shown)
     bool skinned_node_pose = false;  // bake with the NIF node pose instead of the bind pose (banners; --node-pose-list)
     // T-E6 vertex work (SGX543: vertex and fragment work do not overlap; cost ~ transformed vertices):
     bool weld = true;        // merge byte-identical vertices before the vertex-cache pass (lossless)
@@ -153,6 +154,8 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
                            std::vector<std::string> &tex_paths, MeshStats &st);
 bool convert_nif(const u8 *data, size_t size, const std::string &norm_path, const MeshOptions &opt, MeshResult &out,
                  std::string &err);
+// A skinned shape as plain geometry, as its bones (node_pose) or as the shape itself has it.
+f32 bake_skin(NifGeom &g, bool node_pose);
 // Puts a variant's textures on the model's shapes.
 void apply_variant(NifFile &nif, const oskv::Variant &v);
 // Converts already-parsed geometry.
