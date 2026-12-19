@@ -537,8 +537,12 @@ static struct Speech *speech_of(u32 speaker) {
         if (D.speech[i].speaker == speaker) return &D.speech[i];
     return NULL;
 }
+static void line_emotion(u32 speaker, const OskRecInfoResponse *r) {
+    osk_quest_set_line_emotion(D.qs, speaker, r ? (int)(r->emotion & 0xFFu) : -1, r ? (int)(r->emotion >> 8 & 0xFFu) : 0);
+}
 static void speech_say(struct Speech *s) {
     const OskRecInfoResponse *r = &s->r[s->i];
+    line_emotion(s->speaker, r);
     s->left = response_seconds(s->info, r, s->speaker, NULL, 1);
     s->wait = 0.f;
     s->started = 0;
@@ -556,6 +560,7 @@ static void speech_start(u32 speaker, u32 info, const OskRecInfoResponse *r, u32
         if (!D.speech[i].speaker) s = &D.speech[i];
     if (!s) s = &D.speech[0];
     if (s->speaker && s->voice) osk_audio_stop(s->voice, 0.1f);
+    if (s->speaker && s->speaker != speaker) line_emotion(s->speaker, NULL);
     *s = (struct Speech){speaker, info, r, n, 0, 0.f, 0.f, 0, (u8)scene, 0};
     speech_say(s);
 }
@@ -588,10 +593,12 @@ static void speech_update(f32 dt) {
         if (++s->i < s->n) { speech_say(s); continue; }
         const u32 speaker = s->speaker, info = s->info;
         s->speaker = 0;
+        if (D.state == ST_IDLE || D.speaker != speaker) line_emotion(speaker, NULL);
         if (!s->scene) fragment(info, speaker, OSK_SCR_FK_END);
     }
 }
 int osk_dialogue_speaking(u32 ref) { return speech_of(ref) != NULL; }
+int osk_dialogue_emotion(u32 ref, int *type, int *value) { return D.ok && ref && osk_quest_line_emotion(D.qs, ref, type, value); }
 
 static f32 game_hour(void) { return osk_quest_global(D.qs, 0x00000039u) * 24.f; } /* GameDaysPassed */
 static int said_lately(u32 info, f32 within) {
@@ -697,8 +704,69 @@ static void note_lately(u32 info) {
     D.lately[D.nlately % OSK_ARRAY_COUNT(D.lately)].info = info;
     D.lately[D.nlately++ % OSK_ARRAY_COUNT(D.lately)].hour = game_hour();
 }
+/* ---- speech checks ---- */
+static int has_tag(const char *s, const char *tag) { /* tag in lower case */
+    for (; *s; s++) {
+        u32 i = 0;
+        while (tag[i] && (s[i] >= 'A' && s[i] <= 'Z' ? s[i] + 32 : s[i]) == tag[i]) i++;
+        if (!tag[i]) return 1;
+    }
+    return 0;
+}
+/* What the conditions of an INFO ask of the player's speech: a kind (0 none), and the skill */
+static int info_check(const OskRecInfo *in, s32 *skill) {
+    const OskRecTableHeader *h = hdr(D.t->cndp);
+    if (!h || !in || (u64)in->cond.first + in->cond.count > h->count) return OSK_QSPEECH_NONE;
+    const OskRecCond *c = (const OskRecCond *)((const u8 *)h + h->rows_offset) + in->cond.first;
+    int kind = OSK_QSPEECH_NONE;
+    for (u32 i = 0; i < in->cond.count; i++) {
+        const f32 v = c[i].flags & OSK_COND_F_USE_GLOBAL ? osk_quest_global(D.qs, c[i].value.glob) : c[i].value.f;
+        const int least = c[i].op == OSK_COND_GE || c[i].op == OSK_COND_GT, is1 = c[i].op == OSK_COND_EQ && v == 1.f;
+        if (c[i].func == OSK_CF_GET_BRIBE_SUCCESS && is1) return OSK_QSPEECH_BRIBE;
+        if (c[i].func == OSK_CF_GET_INTIMIDATE_SUCCESS && is1) return OSK_QSPEECH_INTIMIDATE;
+        if (c[i].func == OSK_CF_GET_ACTOR_VALUE && c[i].param1 == 17u && least) kind = OSK_QSPEECH_PERSUADE, *skill = (s32)(v + 0.5f);
+        if (c[i].func == OSK_CF_GET_EQUIPPED && c[i].param1 == 0xF759Cu && is1) kind = OSK_QSPEECH_PERSUADE; /* TGAmuletofArticulationList */
+    }
+    return kind;
+}
+int osk_dialogue_check(u32 topic, u32 info, u32 speaker, OskDialogueCheck *out) {
+    OskDialogueCheck k;
+    memset(&k, 0, sizeof k);
+    const OskRecDial *d = D.ok ? dial_of(topic) : NULL;
+    const OskRecInfo *in = d ? info_of(info) : NULL;
+    if (in) {
+        /* the player's line says so ("(Persuade)"); in a translation the conditions still tell, but for a brawl */
+        const char *p = osk_quest_strp(D.qs, in->prompt ? in->prompt : d->name);
+        k.kind = !strchr(p, '(') ? 0 : has_tag(p, "(persuade") ? OSK_QSPEECH_PERSUADE : has_tag(p, "(intimidate") ? OSK_QSPEECH_INTIMIDATE
+               : has_tag(p, "(brawl") ? OSK_QSPEECH_BRAWL : has_tag(p, "<bribecost>") || has_tag(p, "(bribe") ? OSK_QSPEECH_BRIBE : OSK_QSPEECH_NONE;
+        if (!k.kind) { /* the intimidation and bribe topics of the favour dialogue */
+            if (d->subtype == OSK_FOURCC('I', 'N', 'T', 'I')) k.kind = OSK_QSPEECH_INTIMIDATE;
+            if (d->subtype == OSK_FOURCC('B', 'R', 'I', 'B')) k.kind = OSK_QSPEECH_BRIBE;
+        }
+        const u32 *infos = osk_rec_list(D.t->dial, d->infos, 1);
+        s32 skill = 0;
+        const int mine = info_check(in, &skill);
+        k.tested = mine && (!k.kind || mine == k.kind);
+        if (!k.kind) k.kind = (u8)mine;
+        for (u32 i = 0; i < d->infos.count && !k.tested; i++) { /* the answer to a failed try has no test of its own */
+            const int other = infos[i] == info ? 0 : info_check(info_of(infos[i]), &skill);
+            if (!other || (k.kind && other != k.kind)) continue;
+            k.kind = (u8)other, k.tested = 1;
+        }
+        if (k.kind == OSK_QSPEECH_PERSUADE) k.need = skill, k.passes = !k.tested || mine == OSK_QSPEECH_PERSUADE;
+        if (k.kind == OSK_QSPEECH_BRIBE) k.need = osk_quest_bribe_cost(D.qs, speaker), k.passes = (u8)osk_quest_bribe_succeeds(D.qs, speaker);
+        if (k.kind == OSK_QSPEECH_INTIMIDATE) k.passes = !k.tested || osk_quest_intimidate_succeeds(D.qs, speaker);
+        if (k.kind == OSK_QSPEECH_BRAWL) k.passes = 1;
+    }
+    if (out) *out = k;
+    return k.kind;
+}
+
 static void start_response(void) {
     const OskRecInfoResponse *r = &D.resps[D.resp];
+    line_emotion(D.speaker, r);
+    D.view.emotion = (int)(r->emotion & 0xFFu);
+    D.view.emotion_value = (int)(r->emotion >> 8 & 0xFFu);
     subst(D.info, D.speaker, osk_quest_strd(D.qs, r->text), D.line_text, sizeof D.line_text);
     D.view.line = D.line_text;
     D.left = response_seconds(D.info, r, D.speaker, &D.view.line_timed_by_clip, 1);
@@ -747,6 +815,7 @@ static void build_choices(const u32 *topics, u32 n) {
         D.view.choice_topic[k] = topics[i];
         D.choice_info[k] = info;
         D.view.choice_new[k] = (u8)!heard(info);
+        osk_dialogue_check(topics[i], info, D.speaker, &D.view.choice_check[k]);
     }
     D.view.selected = 0;
     D.st.topics_listed += D.view.nchoices;
@@ -778,6 +847,8 @@ static void enter_choosing(const OskRecInfo *last) {
     }
     if (!D.view.nchoices) { osk_dialogue_end(); return; }
     D.state = ST_CHOOSING;
+    line_emotion(D.speaker, NULL);
+    D.view.emotion = -1, D.view.emotion_value = 0;
     D.view.speaking = 0;
     D.view.line = "";
     D.view.turn++;
@@ -809,7 +880,7 @@ static int say(u32 topic, u32 info) {
         OskScriptValue arg = osk_script_obj(D.speaker, 0);
         if (osk_script_run_fragment_args(osk_quest_vm(D.qs), bind, info, OSK_SCR_FK_BEGIN, 0, &arg, 1)) D.st.fragments++;
     }
-    if (!D.nresp) { D.view.line = ""; D.left = 0.1f; D.view.turn++; return 1; }
+    if (!D.nresp) { D.view.line = ""; D.view.emotion = -1; line_emotion(D.speaker, NULL); D.left = 0.1f; D.view.turn++; return 1; }
     start_response();
     return 1;
 }
@@ -872,6 +943,7 @@ int osk_dialogue_begin(u32 actor) {
     if (!D.ok || !actor) return 0;
     if (D.state != ST_IDLE) osk_dialogue_end();
     memset(&D.view, 0, sizeof D.view);
+    D.view.emotion = -1;
     D.speaker = actor;
     osk_quest_set_talking(D.qs, actor);
     snprintf(D.name, sizeof D.name, "%s", osk_quest_ref_name(D.qs, actor));
@@ -900,6 +972,7 @@ int osk_dialogue_begin_topic(u32 actor, u32 topic) {
     if (!info) return osk_dialogue_begin(actor);
     if (D.state != ST_IDLE) osk_dialogue_end();
     memset(&D.view, 0, sizeof D.view);
+    D.view.emotion = -1;
     D.speaker = actor;
     osk_quest_set_talking(D.qs, actor);
     snprintf(D.name, sizeof D.name, "%s", osk_quest_ref_name(D.qs, actor));
@@ -920,11 +993,13 @@ static int force_greet_hook(void *user, u32 actor, u32 topic) {
 
 void osk_dialogue_end(void) {
     if (D.voice) { osk_audio_stop(D.voice, 0.2f); D.voice = 0; }
+    if (D.state != ST_IDLE) line_emotion(D.speaker, NULL);
     D.state = ST_IDLE;
     osk_quest_set_talking(D.qs, 0);
     D.leaving = 0;
     D.nchain = 0;
     memset(&D.view, 0, sizeof D.view);
+    D.view.emotion = -1;
 }
 
 int osk_dialogue_active(void) { return D.state != ST_IDLE; }
@@ -949,6 +1024,14 @@ int osk_dialogue_choose(u32 index) {
     u32 info = osk_dialogue_pick_info(topic, D.speaker);
     if (!info) info = D.choice_info[index];
     if (!info) return 0;
+    OskDialogueCheck k;
+    if (osk_dialogue_check(topic, info, D.speaker, &k)) {
+        D.st.checks++;
+        D.st.checks_passed += k.passes;
+        OSK_LOGI("dialogue: speech check %d with %s: %s (needs %d)", k.kind, osk_quest_ref_name(D.qs, D.speaker), k.passes ? "works" : "fails", (int)k.need);
+        if (D.cfg.speech_check) D.cfg.speech_check(D.cfg.user, k.kind, k.passes, D.speaker, info);
+    }
+    D.view.check = k;
     return say(topic, info);
 }
 
@@ -1109,6 +1192,7 @@ void osk_dialogue_reset_memory(void) {
     if (D.state != ST_IDLE) osk_dialogue_end();
     for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech); i++) {
         if (D.speech[i].voice) osk_audio_stop(D.speech[i].voice, 0.05f);
+        if (D.ok && D.speech[i].speaker) line_emotion(D.speech[i].speaker, NULL);
         D.speech[i].speaker = 0;
         D.speech[i].voice = 0;
     }

@@ -10,6 +10,10 @@ function(osk_add_test name)
 endfunction()
 
 osk_add_test(test_contracts test_contracts.cpp)
+# Papyrus VM, natives, conditions, story manager and speech against TESV.exe's tables (synthetic data).
+if(TARGET osk_quest AND TARGET osk_dialogue)
+  osk_add_test(test_papyrus_quest_parity test_papyrus_quest_parity.c LIBS osk_dialogue osk_audio osk_quest osk_script osk_platform osk_core)
+endif()
 
 # Per-module test lists (each owned by the module's agent) are included if present.
 file(GLOB test_lists CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cmake)

@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "game/rec_lookup.h"
 
 #define MAX_HELD 64
 /* (Q2) held tables: records 16 + scripts 2 (+ T-QUEST quest_ai 8) */
@@ -275,15 +276,77 @@ static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
     free(shou);
 }
 
-/* Class payloads: demand loaded, never unloaded (v1). Kept on a list (16-byte link header keeps the payload 16-byte
- * aligned) and freed at shutdown.
+/* Item, magic and setting rows for conditions and natives (OskQuestCallbacks.form_row / form_list / game_setting). The
+ * lookups share their resident copies with the inventory and magic modules, and stay open over a New Game. The usual
+ * tables are opened with the init, so that no condition reads the pak during play. */
+static struct { u32 fourcc; OskRecLookup t; } g_rows[24];
+static u32 g_nrows;
+#define RARE_PRKE OSK_FOURCC('P', 'R', 'K', 'E') /* read when the player takes a perk only: not kept (94 KB) */
+static const OskRecLookup *rows_of(u32 fourcc) {
+    for (u32 i = 0; i < g_nrows; i++) if (g_rows[i].fourcc == fourcc) return g_rows[i].t.ok ? &g_rows[i].t : NULL;
+    if (g_nrows >= sizeof g_rows / sizeof g_rows[0]) return NULL;
+    g_rows[g_nrows].fourcc = fourcc; /* a table the pak does not have is remembered too */
+    return osk_rec_lookup_open(&g_rows[g_nrows].t, fourcc) ? &g_rows[g_nrows++].t : (g_nrows++, NULL);
+}
+static int app_form_row(void *user, u32 fourcc, u32 form, void *row, u32 cap) {
+    (void)user;
+    if (fourcc == RARE_PRKE) {
+        OskRecLookup r;
+        const int ok = osk_rec_lookup_open(&r, fourcc) && osk_rec_lookup_row(&r, form, row, cap);
+        osk_rec_lookup_close(&r);
+        return ok;
+    }
+    const OskRecLookup *t = rows_of(fourcc);
+    return t && osk_rec_lookup_row(t, form, row, cap);
+}
+static u32 app_form_list(void *user, u32 fourcc, OskRecList l, u32 width, u32 *out, u32 cap) {
+    (void)user;
+    if (fourcc == RARE_PRKE) {
+        OskRecLookup r;
+        const u32 n = osk_rec_lookup_open(&r, fourcc) ? osk_rec_lookup_list(&r, l, width, out, cap) : 0;
+        osk_rec_lookup_close(&r);
+        return n;
+    }
+    const OskRecLookup *t = rows_of(fourcc);
+    return t ? osk_rec_lookup_list(t, l, width, out, cap) : 0;
+}
+static int app_game_setting(void *user, const char *name, f32 *f, s32 *i, const char **str) {
+    (void)user;
+    const OskRecLookup *t = name && *name ? rows_of(OSK_FOURCC('G', 'M', 'S', 'T')) : NULL;
+    OskRecGmst g;
+    if (!t || !osk_rec_lookup_row(t, osk_rec_edid_hash(name), &g, sizeof g)) return 0;
+    if (g.type == 's') {
+        const OskRecTableHeader *sp = (const OskRecTableHeader *)table(OSK_FOURCC('S', 'T', 'R', 'P'));
+        if (str && sp && g.v.s < sp->count) *str = (const char *)sp + sp->rows_offset + g.v.s;
+        return 1;
+    }
+    if (f) *f = g.type == 'f' ? g.v.f : (f32)g.v.i;
+    if (i) *i = g.type == 'f' ? (s32)g.v.f : g.v.i;
+    return 1;
+}
+static void install_row_callbacks(OskQuestSys *qs) {
+    static const char kTabs[][5] = {"GMST", "WEAP", "ARMO", "AMMO", "MISC", "BOOK", "ALCH", "INGR", "SCRL", "SLGM", "KEYM",
+                                    "ENCH", "SPEL", "MGEF", "OTFT"};
+    for (u32 i = 0; i < sizeof kTabs / sizeof kTabs[0]; i++)
+        rows_of(OSK_FOURCC(kTabs[i][0], kTabs[i][1], kTabs[i][2], kTabs[i][3]));
+    OskQuestCallbacks cb;
+    memset(&cb, 0, sizeof cb);
+    cb.form_row = app_form_row;
+    cb.form_list = app_form_list;
+    cb.game_setting = app_game_setting;
+    osk_quest_sys_set_callbacks(qs, &cb);
+}
+
+/* Class payloads: loaded on demand, given back to the heap when the VM releases a class nobody uses (release_class;
+ * class_budget below), kept over a New Game. The 16-byte header keeps the payload 16-byte aligned.
  * T-P4: after init the VM loads classes asynchronously: class_request streams the payload (osk_stream, IO thread) and
  * the VM suspends / queues whatever needed it (script_vm.h); load_class then returns the resident copy. Synchronous
  * reads remain for init (start-game quests), save flushes and loads. */
 typedef struct ClassNode { struct ClassNode *next; u32 size; u32 pad[2]; } ClassNode;
-static ClassNode *g_classes;
+static ClassNode *g_classes; /* payloads without a g_cls entry (table full): these stay */
 #define CLS_CAP 8192u /* > VM max_classes (4096, below): open addressing stays sparse */
-enum { CE_NONE = 0, CE_PENDING, CE_READY, CE_MISSING };
+/* CE_GONE: not loaded (any more), but the entry stays: the probe chains run over it */
+enum { CE_NONE = 0, CE_PENDING, CE_READY, CE_MISSING, CE_GONE };
 typedef struct ClassEnt { u32 name; u8 state; OskStreamId sid; ClassNode *node, *pend; } ClassEnt;
 static ClassEnt *g_cls; /* open addressing by name id */
 static struct { u32 requests, sync_loads, sync_after_init, failed; int after_init; } g_cst;
@@ -308,9 +371,8 @@ static ClassEnt *cls_ent(u32 name, int create) {
 }
 
 static void cls_keep(ClassEnt *c, ClassNode *n, u32 size) {
-    n->next = g_classes;
+    n->next = NULL;
     n->size = size;
-    g_classes = n;
     osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)size);
     c->node = n;
     c->state = CE_READY;
@@ -358,7 +420,7 @@ static const void *load_class(void *user, u32 name_id, u64 key, u32 *size) {
             free(c->pend);
             c->pend = NULL;
             c->sid = 0;
-            c->state = CE_NONE;
+            c->state = CE_GONE;
         } else {
             for (int spin = 0; c->state == CE_PENDING && spin < 200000; spin++) osk_stream_pump(1000);
         }
@@ -388,6 +450,16 @@ static const void *load_class(void *user, u32 name_id, u64 key, u32 *size) {
     return n + 1;
 }
 
+static void release_class(void *user, u32 name_id, u64 key) {
+    (void)user, (void)key;
+    ClassEnt *c = cls_ent(name_id, 0);
+    if (!c || c->state != CE_READY) return;
+    osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)c->node->size);
+    free(c->node);
+    c->node = NULL;
+    c->state = CE_GONE;
+}
+
 void osk_quest_class_load_stats(u32 *requests, u32 *sync_loads, u32 *sync_after_init) {
     if (requests) *requests = g_cst.requests;
     if (sync_loads) *sync_loads = g_cst.sync_loads;
@@ -400,6 +472,7 @@ void osk_quest_app_default_config(OskQuestAppConfig *cfg) {
     cfg->world_form_id = 0x3C;
     cfg->detail_radius = 2;
     cfg->vm_mem_kb = 4096;
+    cfg->class_budget_kb = 2048; /* a new game holds 1.2 MB, all in use; the pak has 12 MB */
     cfg->start_game_quests = 1;
     cfg->instant_scenes = 0;          /* Q2: timed scenes (falls back to instant without SCEN data) */
     cfg->scene_phase_timeout = 20.f;
@@ -498,12 +571,14 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     sc.mem = G.vm_mem;
     sc.mem_size = G.vm_mem_size;
     sc.max_events = 1024;
-    /* T-QUEST6: classes are never unloaded and the main quest alone loads more than 1024 (the VM default): the chain
+    /* T-QUEST6: a class keeps its slot when its payload goes, and the main quest alone loads more than 1024 (the VM default): the chain
      * filled the table during MQ301 and every later class (MQ304 / MQ305, Sovngarde) failed to load ("class table
      * full"). 4096 slots = 96 KB of the VM arena on the Vita (24-byte ClassRT). */
     sc.max_classes = 4096;
     sc.max_deferred = 512; /* a new game queues hundreds of start-up fragments while every thread is busy */
     sc.load_class = load_class;
+    sc.release_class = release_class;
+    sc.class_budget = cfg->class_budget_kb << 10;
     sc.class_request = class_request; /* T-P4: used once async classes are on (end of init) */
     sc.form_is_a = osk_quest_vm_form_is_a;
     sc.attach_on_demand = osk_quest_vm_attach_on_demand;
@@ -528,6 +603,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     G.qs = osk_quest_sys_create(&qc);
     if (!G.qs) return OSK_ERR_GENERIC;
     G.vmu.sys = G.qs;
+    install_row_callbacks(G.qs);
     if (cfg->start_game_quests) osk_quest_sys_start_game(G.qs, cfg->new_game_quest);
     else if (cfg->new_game_quest) osk_quest_start(G.qs, cfg->new_game_quest);
     G.ok = 1;
@@ -595,7 +671,7 @@ void osk_quest_shutdown(void) {
                 free(g_cls[i].pend);
                 g_cls[i].pend = NULL;
                 g_cls[i].sid = 0;
-                g_cls[i].state = CE_NONE;
+                g_cls[i].state = CE_GONE;
             } else for (int spin = 0; g_cls[i].state == CE_PENDING && spin < 200000; spin++) osk_stream_pump(1000);
         }
     memset(&g_cst, 0, sizeof g_cst); /* the tables and classes stay (g_keep, g_cls) */

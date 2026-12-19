@@ -81,10 +81,27 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_RACE /* (actor, 0) = race set by Actor.SetRace */,
        KV_GHOSTSET /* reserved */,
        KV_CRIMEFLAGS /* reserved */,
-       KV_OUTFIT /* (actor, 0 default / 1 sleep) = outfit set by Actor.SetOutfit */ };
-s32 osk_q_bribe_amount(const OskQuestSys *qs, u32 actor); /* T-QUEST8: the gold a bribe of `actor` takes */
+       KV_OUTFIT /* (actor, 0 default / 1 sleep) = outfit set by Actor.SetOutfit */,
+       KV_XSTATE /* (ref, OSK_QX_*) = state the parity natives keep; ref 0: the game's */,
+       KV_SHADER /* (ref, EFSH) = f32 fx_clock second it ends, < 0 until stopped (EffectShader.Play) */,
+       KV_DEPANIM /* (ref, ref) = 1 (AddDependentAnimatedObjectReference) */,
+       KV_INGR /* (INGR, 0) = bits of the effects the player knows (Ingredient.Learn*) */,
+       KV_LVLADD /* (levelled list, 0) = entries added; (list, 1 + 3i .. 3 + 3i) = form, level, count (Leveled*.AddForm) */,
+       KV_CRIME /* (faction, OSK_QC_*): expelled, infamy, stolen goods */ };
+enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
+       OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
+       OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
+       OSK_QX_FLY_EX, OSK_QX_KEEP_OFFSET, OSK_QX_CRITICAL,
+       /* ref 0 */
+       OSK_QX_LAST_HORSE = 64, OSK_QX_CHARGEN, OSK_QX_GAMEFLAGS /* OSK_QG_* */, OSK_QX_PERK_POINTS, OSK_QX_CAMERA_TARGET };
+enum { OSK_QG_GOD = 1u, OSK_QG_NO_FAST_TRAVEL = 2u, OSK_QG_BEAST = 4u, OSK_QG_NO_REPORT = 8u, OSK_QG_LANDING = 16u };
+enum { OSK_QC_EXPELLED = 0, OSK_QC_INFAMY, OSK_QC_INFAMY_VIOLENT, OSK_QC_STOLEN, OSK_QC_STOLEN_NOCRIME, OSK_QC_MURDER, OSK_QC_ATTACK };
+#define osk_q_bribe_amount osk_quest_bribe_cost
 s32 osk_q_actor_level(OskQuestSys *qs, u32 actor);
+int osk_q_detects(const OskQuestSys *qs, u32 who, u32 whom);
 int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
+void osk_q_perk_quests(OskQuestSys *qs, u32 perk);                      /* the stages a perk of the player's sets */
+void osk_q_service(OskQuestSys *qs, int service, u32 actor, s32 amount); /* OskQuestCallbacks.service */
 #define OSK_Q_SLEEP_REG 16
 #define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
@@ -202,6 +219,31 @@ typedef struct QFillScan {
 #define OSK_Q_STOP_CLEARS 32   /* T-QUEST8: stopped quests whose alias fills are still kept for their last fragments */
 #define OSK_Q_OPEN_OBJ 256    /* running quests' open objectives (the journal, the HUD, the map) */
 #define OSK_Q_START_WAITERS 8
+/* A story event's walk through the story manager's tree (quest_story.c). It stops where a quest's start needs more frames
+ * and goes on when that start is decided: a quest whose required alias stayed empty leaves the event to the next one, as
+ * if every start had been decided at once. */
+#define OSK_Q_SM_DEPTH 13
+typedef struct SmWalk {
+    OskStoryEvent ev;
+    u32 seq;            /* of the event's first start job (QStartJob.seq; 0 = none yet) */
+    s32 root;           /* event node being walked (row), the next one is looked for after it */
+    s16 qnode;          /* quest node whose quests are tried (row, -1 = none) */
+    u16 k, first;       /* its next quest (tried from `first` on) */
+    u16 n_here;         /* quests it started for this event */
+    u16 started;        /* quests the event started */
+    u8 depth, fresh;    /* levels in lv; "do all before repeating": only quests that never ran */
+    struct { s16 node, cur; u16 left; } lv[OSK_Q_SM_DEPTH]; /* branch, next child, children left */
+} SmWalk;
+/* What a start changed before its aliases were all there (start_abort puts it back) */
+#define OSK_Q_UNDO_BITS 512
+typedef struct QStartUndo {
+    u8 restarted;                       /* the quest ran before: stages, objectives below */
+    s32 stage;
+    u8 stages[OSK_Q_UNDO_BITS / 8], objectives[128];
+    u8 kept[OSK_Q_UNDO_BITS / 8];       /* aliases filled before the start (ForceRefTo on a stopped quest) */
+    u8 disabled[OSK_Q_UNDO_BITS / 8];   /* aliases whose reference this start disabled ("Initially Disabled") */
+    u8 was_set[OSK_Q_UNDO_BITS / 8];    /* ... and a script had enabled before */
+} QStartUndo;
 typedef struct QStartJob {
     s32 qi;
     u32 seq;            /* order of creation (SendStoryEventAndWait waits for every job up to its event's last) */
@@ -213,6 +255,9 @@ typedef struct QStartJob {
     u32 updates;        /* frames (job runs) it took */
     u32 us;             /* time spent filling */
     QFillScan scan;
+    QStartUndo undo;
+    u8 has_walk;        /* the story event that started it goes on when this start is decided */
+    SmWalk walk;
 } QStartJob;
 
 /* Generic key-value slot: the full (kind, a, b) triple is the key (no packing, so kinds >= 16 and dynamic 0xFF...
@@ -250,6 +295,12 @@ static inline int osk_q_kv_slot_a0(const KvSlot *s, u32 kind, u32 *a) {
     return 1;
 }
 
+/* What a thread of the script VM waits for (osk_script_call_latent kinds; they are in saves: append only) */
+enum { OSK_QL_ANIM = 1 /* (ref, event name hash) */, OSK_QL_PATH /* (actor, target) */, OSK_QL_MESSAGE /* (MESG, 0) */, OSK_QL_GIFT /* (actor, 0) */, OSK_QL_SOUND /* (SNDR, ref) */ };
+#define OSK_Q_PATHS 8
+#define OSK_Q_COND_NATIVES 48
+typedef struct OskQCondNative { OskQuestSys *qs; u32 row; } OskQCondNative;
+
 struct OskQuestSys {
     OskQuestConfig cfg;
     OskScriptVM *vm;
@@ -280,6 +331,7 @@ struct OskQuestSys {
     /* T-QSPIKE: time-sliced quest starts (quest.c) */
     QStartJob start_jobs[OSK_Q_START_JOBS]; /* FIFO */
     u32 nstart_jobs, start_seq;
+    u32 walk_seq;           /* a resumed story event starts quests: their jobs count as its first one's (waiters) */
     s32 start_left_us;      /* start work left in this update period */
     u8 start_busy, pad_start[3];
     struct { u32 stack, seq, quest; u8 ok; } start_waiters[OSK_Q_START_WAITERS]; /* SendStoryEventAndWait / Quest.Start threads */
@@ -336,6 +388,8 @@ struct OskQuestSys {
     OskQuestWorldFns wf;
     OskQuestItemFns itf;     /* I1: real inventories */
     OskQuestAvFns avf;       /* T-SKILLS: player skills / level */
+    OskQuestCallbacks cb;    /* Skyrim parity callbacks */
+    u8 save_request;         /* Game.RequestSave / RequestAutoSave not taken yet (osk_quest_take_save_request) */
     s32 clock_glob[6];       /* GLOB row of GameYear, GameMonth, GameDay, GameHour, GameDaysPassed, TimeScale (-1 none) */
     f32 clock_written[6];    /* values last written by osk_quest_sys_sync_clock */
     int clock_external;      /* sync_clock called: the game owns the clock */
@@ -443,6 +497,11 @@ struct OskQuestSys {
     struct { OskScriptValue self; u32 who, what; u8 once, sees; } los[OSK_Q_LOS]; /* RegisterForLOS */
     f32 los_t;
     u32 talking; /* who the player talks to */
+    struct { u32 actor; s16 type, value; } emotion[8]; /* TRDT emotion of the lines being said (osk_quest_set_line_emotion) */
+    struct { u32 stack, actor, target; f32 left; } paths[OSK_Q_PATHS]; /* Actor.PathToReference nobody walks: there after the time it takes */
+    OskScriptNativeFn play_anim; /* PlayAnimationAndWait without the wait (quest_ai.c: it swings the gate) */
+    f32 shader_next;         /* seconds to the next look at timed effect shaders, < 0 = none */
+    OskQCondNative cond_native[OSK_Q_COND_NATIVES]; /* natives that are a condition function (quest_more.c) */
     /* osk_quest_set_save_extra: another module's state (dialogue) inside the quest blob */
     u32 (*xsave)(void *user, void *out, u32 cap);
     void (*xload)(void *user, const void *data, u32 size);
@@ -491,6 +550,27 @@ void osk_q_untether_horse(OskQuestSys *qs, u32 horse);          /* remove tether
 void osk_q_ai_cond_state(const OskQuestSys *qs, u32 ref, int *moving, int *sitting, int *flying_state);
 u32 osk_q_fdir(const OskQuestSys *qs, u32 form); /* table fourcc or 0 */
 void osk_q_bind_natives(OskQuestSys *qs);
+/* quest_cond.c: the value of condition function `func` (CTDA index) for `ref`, as a native sees it */
+f32 osk_q_cond_value(OskQuestSys *qs, u32 func, u32 ref, u32 p1, u32 p2);
+int osk_q_cond_known(u32 func); /* TESV.exe has that condition function */
+u32 osk_q_x(const OskQuestSys *qs, u32 ref, u32 key);          /* KV_XSTATE value, 0 = none */
+void osk_q_x_set(OskQuestSys *qs, u32 ref, u32 key, u32 val);  /* 0 removes it */
+int osk_q_relation(const OskQuestSys *qs, u32 ref_a, u32 ref_b, u32 i, OskQuestRelation *out); /* by reference; b 0: the i-th */
+int osk_q_worn_keyword(OskQuestSys *qs, u32 actor, u32 kw, int armor_only); /* worn items with the keyword: count */
+int osk_q_item_has_keyword(const OskQuestSys *qs, u32 item, u32 kw);        /* WEAP / ARMO / ... rows: -1 unknown */
+u32 osk_q_worn_item(OskQuestSys *qs, u32 actor, int left_hand, u32 type); /* quest_more.c: equipped WEAP / ARMO form */
+s32 osk_q_equipped_type(OskQuestSys *qs, u32 actor, int hand);
+s32 osk_q_faction_stat(const OskQuestSys *qs, u32 faction, u32 what); /* KV_CRIME */
+int osk_q_item_row(const OskQuestSys *qs, u32 form, OskRecItem *out, u32 *fourcc); /* value, weight, keywords of any item */
+int osk_q_speech_state(const OskQuestSys *qs, u32 actor, u32 bit); /* 1 bribed, 2 intimidated: for one day */
+f32 osk_q_graph_variable(OskQuestSys *qs, u32 ref, const char *name, int kind); /* behaviour graph variable: 0 float, 1 int, 2 bool */
+int osk_q_hostile_to(OskQuestSys *qs, u32 a, u32 b);                        /* Actor.IsHostileToActor */
+int osk_q_effect_on(OskQuestSys *qs, u32 ref, u32 mgef, u32 keyword);       /* the game's active effects, else the module's log */
+f32 osk_q_heading(const OskQuestSys *qs, u32 a, u32 b);                     /* quest_cond.c: GetHeadingAngle, degrees */
+int osk_q_los(OskQuestSys *qs, u32 from, u32 to);                           /* quest_cond.c: GetLineOfSight, Actor.HasLOS */
+void osk_q_crime_note(OskQuestSys *qs, u32 faction, s32 gold, int violent, u32 what); /* infamy; what: OSK_QC_MURDER / ATTACK, 0 */
+void osk_q_speech_set(OskQuestSys *qs, u32 actor, u32 bit, int on);          /* Actor.SetBribed (1) / SetIntimidated (2) */
+u32 osk_q_furniture_of(OskQuestSys *qs, u32 ref);                           /* quest_cond.c: furniture the actor uses */
 void osk_q_more_natives(OskQuestSys *qs);
 void osk_q_slides_step(OskQuestSys *qs, f32 dt);
 void osk_q_los_step(OskQuestSys *qs, f32 dt);
@@ -543,7 +623,9 @@ u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
  * with the same scan state to continue. At least one candidate is checked per call. */
 int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, QFillScan *sc, u64 deadline, u32 *out);
 /* T-QSPIKE quest start jobs (quest.c) */
-int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* story manager start; 1 = starting */
+int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* 0 no, 1 runs, 2 its aliases are still being filled */
+void osk_q_start_walk(OskQuestSys *qs, u32 quest, SmWalk *w); /* the walk goes on (osk_q_story_resume) when that start is decided */
+void osk_q_story_resume(OskQuestSys *qs, SmWalk *w, u32 quest, int started);
 u32 osk_q_reftype_count(OskQuestSys *qs, u32 loc, u32 ref_type, int dead); /* T-QUEST8: alive / dead actors of a location ref type */
 int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw);
 int osk_q_form_has_keyword(OskQuestSys *qs, u32 form, u32 kw); /* any form: own, base, race keywords */
