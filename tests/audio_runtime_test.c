@@ -490,6 +490,68 @@ static void test_parity_spatial_reverb_doppler(void)
     osk_audio_shutdown();
 }
 
+/* Issue #19: indoors the reverb took the buses as Q15 (they are s16), so it fed itself on the sign bit alone and
+ * added its wet signal 32768 times too loud: a crackle, then the output stuck on the rail and everything silent. */
+static s32 render_peak(int grains)
+{
+    s32 peak = 0;
+    for (int g = 0; g < grains; g++) {
+        step();
+        for (u32 i = 0; i < 2 * 512; i++)
+            if (abs(g_out[i]) > peak)
+                peak = abs(g_out[i]);
+    }
+    return peak;
+}
+
+static void test_interior_reverb_level(const char *pak)
+{
+    static const OskAudioReverb rooms[] = {
+        /* the soundscape's room for interiors without an acoustic space */
+        { .wet = 0.28f, .decay = 0.45f, .damping = 0.35f, .delay_ms = 32.0f, .early_wet = 0.14f,
+          .early_delay_ms = 14.0f, .diffusion = 0.65f, .density = 0.75f },
+        /* longest tail the runtime allows (Skyrim's large stone halls) */
+        { .wet = 0.374f, .decay = 0.92f, .damping = 0.30f, .delay_ms = 59.0f, .early_wet = 0.197f,
+          .early_delay_ms = 20.0f, .diffusion = 1.0f, .density = 1.0f },
+    };
+    for (u32 r = 0; r < sizeof rooms / sizeof rooms[0]; r++) {
+        init_audio(pak, 1024);
+        OskPlayParams p;
+        osk_audio_default_params(&p);
+        p.volume = 0.25f;
+        OskVoice v = osk_audio_play(KEY_LOOP, &p);
+        const s32 dry = render_peak(50);
+        CHECK(dry > 1500 && dry < 4000);
+
+        osk_audio_set_reverb(&rooms[r]);
+        const s32 wet = render_peak(200);
+        CHECK(wet > dry + dry / 20); /* the room is heard ... */
+        CHECK(wet < dry * 4);        /* ... over the source, not instead of it */
+
+        osk_audio_stop(v, 0.0f);
+        CHECK(render_peak(1) > 50); /* rings on after the source */
+        render_peak(300);
+        CHECK(render_peak(20) <= 16); /* and dies away */
+
+        /* music skips the room and must still come through it */
+        p.category = OSK_SCAT_MUSIC;
+        CHECK(osk_audio_play(KEY_LOOP, &p));
+        NEAR(render_peak(50), dry, 32);
+        osk_audio_shutdown();
+    }
+
+    /* Full-scale input: may clip, must recover. */
+    init_audio(pak, 1024);
+    const OskAudioReverb most = { .wet = 1.0f, .decay = 0.92f, .delay_ms = 20.0f, .early_wet = 1.0f,
+                                  .early_delay_ms = 10.0f, .diffusion = 1.0f, .density = 1.0f };
+    osk_audio_set_reverb(&most);
+    for (int i = 0; i < 8; i++)
+        CHECK(osk_audio_play(KEY_LOUD, NULL));
+    render_peak(400);
+    CHECK(render_peak(20) <= 32);
+    osk_audio_shutdown();
+}
+
 static void test_soundscape_landing_fades_and_ducking(const char *pak)
 {
     init_audio(pak, 4096);
@@ -651,6 +713,7 @@ int main(void)
     test_voices_music_descriptors(pak);
     test_threaded(pak);
     test_parity_spatial_reverb_doppler();
+    test_interior_reverb_level(pak);
     test_soundscape_landing_fades_and_ducking(pak);
     remove(pak);
     printf("audio runtime: ok\n");

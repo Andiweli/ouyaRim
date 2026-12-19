@@ -453,17 +453,17 @@ void osk_audio_render(s16 *out, u32 frames)
                 const s32 d0 = ((lpf0 * self_q15) + (lpf1 * xfeed_q15)) >> 15;
                 const s32 d1 = ((lpf1 * self_q15) + (lpf0 * xfeed_q15)) >> 15;
 
-                const s32 dry0 = acc0[i] >> 15;
-                const s32 dry1 = acc1[i] >> 15;
-                s32 fb0 = dry0 + ((d1 * dec_q15) >> 15);
-                s32 fb1 = dry1 + ((d0 * dec_q15) >> 15);
+                /* The buses are already in s16 units (osk_mix_add shifts the Q15 gain out): the send takes
+                 * them as they are, and the Q15 wet products below are shifted down before they are added. */
+                s32 fb0 = acc0[i] + ((d1 * dec_q15) >> 15);
+                s32 fb1 = acc1[i] + ((d0 * dec_q15) >> 15);
                 if (fb0 > 32767) fb0 = 32767; else if (fb0 < -32768) fb0 = -32768;
                 if (fb1 > 32767) fb1 = 32767; else if (fb1 < -32768) fb1 = -32768;
                 rb0[wp] = (s16)fb0;
                 rb1[wp] = (s16)fb1;
 
-                acc0[i] += d0 * wet_q15 + e_l * early_q15;
-                acc1[i] += d1 * wet_q15 + e_r * early_q15;
+                acc0[i] += (d0 * wet_q15 + e_l * early_q15) >> 15;
+                acc1[i] += (d1 * wet_q15 + e_r * early_q15) >> 15;
                 wp = (wp + 1u) & OSK_AUDIO_REVERB_MASK;
             }
             a->rev_pos = wp;
