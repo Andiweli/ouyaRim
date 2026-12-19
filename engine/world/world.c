@@ -1579,10 +1579,11 @@ void osk_world_active_fade_mults(f32 *out_obj, f32 *out_item, f32 *out_actor) {
 }
 
 f32 osk_world_compute_fov_lod_scale(f32 proj_y) {
-    /* Default Skyrim LE vertical FOV = 65 deg -> tan(32.5 deg) = 0.63707026, proj_y_ref = 1.5696856.
-     * C = tan(fov_y / 2) / tan(32.5 deg) = 1 / (proj_y * 0.63707026). Zooming in (larger proj_y) lowers C. */
+    /* Default Skyrim LE Hor+ FOV = 65 deg (4:3) -> vertical tan(fov_y/2) = tan(32.5 deg) * 0.75 = 0.47780270
+     * (matching camera.c:205 & ui_swf_map.c:111), proj_y_ref = 2.092914.
+     * C = tan(fov_y / 2) / tan_ref = 1 / (proj_y * 0.47780270). Zooming in (larger proj_y) lowers C. */
     if (!isfinite(proj_y) || proj_y < 0.1f) return 1.0f;
-    f32 c = 1.0f / (proj_y * 0.63707026f);
+    f32 c = 1.0f / (proj_y * 0.47780270f);
     if (c < 0.25f) c = 0.25f;
     else if (c > 4.0f) c = 4.0f;
     return c;
@@ -2291,15 +2292,8 @@ static int emit_mesh(OskDrawList *out, OskResMesh m, const f32 *world, f32 dist,
     const u32 sun = look >> 8;
     const int hourly = (sun & OSK_SUNSHADE_BY_HOUR) != 0;
     u8 shade = (u8)((hourly ? sun >> (2u * W.shade_hour) & 3u : sun & 3u) * 85u);
-    if (W.mode == MODE_EXTERIOR && !lod && !shade) {
-        /* Dynamic Skyrim-style macro mountain/valley sun visibility (smooth 15-level quantisation, O(1) L1 lookup). */
-        f32 mvis = osk_sunmap_sample(world[3], world[7]);
-        if (mvis < 0.96f) {
-            u32 q = (u32)((1.0f - mvis) * 15.0f + 0.5f);
-            if (q > 15u) q = 15u;
-            shade = (u8)(q * 17u);
-        }
-    }
+    /* Near static meshes receive smooth per-pixel/per-vertex real-time EVSM shadows (never single-point
+     * coarse sunmap shading at the mesh pivot, which created razor-sharp dark seams across open courtyards). */
     W.stats.refs_shaded += shade != 0;
     u32 nbb = 0;
     const OskMeshBillboard *bb = NULL;
@@ -4842,8 +4836,9 @@ static const OskOccTerrainCell *sunmap_find_terr(u32 tw, s32 gx, s32 gy) {
 
 void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *h_terr, f32 *h_canopy) {
     if (!h_terr || !h_canopy || !size) return;
+    static const f32 k_no_terr = -1.0e9f;
     if (!W.initialized || W.mode != MODE_EXTERIOR) {
-        for (u32 i = 0; i < size * size; i++) h_terr[i] = h_canopy[i] = 0.0f;
+        for (u32 i = 0; i < size * size; i++) h_terr[i] = h_canopy[i] = k_no_terr;
         return;
     }
     const u32 tw = W.terrain_world ? W.terrain_world : W.world_form; /* same key as cell_load's occ_terr lookup */
@@ -4852,11 +4847,14 @@ void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *
     const s32 gy0 = floor_div_cell(origin_y);
     const s32 gx1 = floor_div_cell(origin_x + span - 1.0f);
     const s32 gy1 = floor_div_cell(origin_y + span - 1.0f);
-    const f32 def_z = W.hdr ? W.hdr->default_land_height : -2048.0f;
 
-    for (u32 i = 0; i < size * size; i++) h_terr[i] = def_z;
+    /* Unmapped cells (outside occmesh terrain coverage, e.g. walled-city borders) use k_no_terr so they
+     * stay sunlit and never fabricate +1300u phantom border cliffs from default_land_height or ref z_max. */
+    for (u32 i = 0; i < size * size; i++) h_terr[i] = k_no_terr;
 
-    /* 1. Fill terrain heights cell by cell from 5x5 occ_neon terrain cells (or cell index z bounds). */
+    /* Fill pure terrain elevation cell by cell from 5x5 occ_neon terrain cells. Real-time EVSM handles all
+     * buildings, platforms, walls, arches and trees; stamping static bounding spheres into h_canopy turned
+     * flat city roads and terraces (sr >= 1400) into 600-1000u tall fake occluders over sunlit plazas. */
     for (s32 gy = gy0; gy <= gy1; gy++) {
         const f32 cy0 = (f32)gy * OSK_CELL_SIZE;
         s32 ty0 = (s32)floorf((cy0 - origin_y) / step);
@@ -4897,55 +4895,10 @@ void w_sunmap_fill_heights(f32 origin_x, f32 origin_y, f32 step, u32 size, f32 *
                         h_terr[(u32)ty * size + (u32)tx] = hx0 + (hx1 - hx0) * fy;
                     }
                 }
-            } else {
-                u32 e = grid_entry(gx, gy);
-                f32 cz = def_z;
-                if (e != NONE && W.cells_idx[e].z_min <= W.cells_idx[e].z_max)
-                    cz = 0.5f * (W.cells_idx[e].z_min + W.cells_idx[e].z_max);
-                for (s32 ty = ty0; ty < ty1; ty++)
-                    for (s32 tx = tx0; tx < tx1; tx++) h_terr[(u32)ty * size + (u32)tx] = cz;
             }
         }
     }
     memcpy(h_canopy, h_terr, (size_t)size * size * sizeof(f32));
-
-    /* 2. Rasterize only colossal non-flora landmarks (city keeps, giant cliffs, archways) into h_canopy.
-     * Normal houses, porches, and trees are handled cleanly by the real-time shadow map; stamping them
-     * at 256 u/texel would throw bogus dark blobs over villages like Riverwood at midday. */
-    const u16 skip_flags = OSK_REFF_MARKER | OSK_REFF_FLORA | OSK_REFF_LIGHT | OSK_REFF_DISABLED |
-                           OSK_REFF_ACTIVATOR | OSK_REFF_CONTAINER | OSK_REFF_DOOR;
-    const f32 inv_step = 1.0f / step;
-    for (u32 ci = 0; ci < W.max_cells; ci++) {
-        const CellSlot *s = &W.cells[ci];
-        if (!s->used || s->cstate != C_READY || !s->nren) continue;
-        const u8 *hid = we_mask(ci + 1u);
-        /* The SoA is [unbatched | pad][batched | pad] (n4 entries): i < nren read pad slots and missed the batched
-         * tail. Pad slots carry OSK_CULL_PAD_RADIUS, rejected by the size test below. */
-        for (u32 i = 0; i < s->n4; i++) {
-            const f32 sr = s->sr[i];
-            if (sr < 1400.0f) continue; /* only colossal mountain/citadel-scale landmarks (local towers/walls use EVSM) */
-            const u32 ri = s->ref_src[i];
-            if (hid && hid[ri]) continue;
-            if (s->refs[ri].flags & skip_flags) continue;
-            const f32 cx = s->sx[i], cy = s->sy[i], cz = s->sz[i];
-            const f32 r_xy = sr * 0.40f;
-            const f32 top_z = cz + sr * 0.40f;
-            s32 tx0 = (s32)floorf((cx - r_xy - origin_x) * inv_step);
-            s32 tx1 = (s32)floorf((cx + r_xy - origin_x) * inv_step);
-            s32 ty0 = (s32)floorf((cy - r_xy - origin_y) * inv_step);
-            s32 ty1 = (s32)floorf((cy + r_xy - origin_y) * inv_step);
-            if (tx1 < 0 || ty1 < 0 || tx0 >= (s32)size || ty0 >= (s32)size) continue;
-            if (tx0 < 0) tx0 = 0;
-            if (ty0 < 0) ty0 = 0;
-            if (tx1 >= (s32)size) tx1 = (s32)size - 1;
-            if (ty1 >= (s32)size) ty1 = (s32)size - 1;
-            for (s32 ty = ty0; ty <= ty1; ty++) {
-                f32 *row = h_canopy + (u32)ty * size;
-                for (s32 tx = tx0; tx <= tx1; tx++)
-                    if (top_z > row[tx]) row[tx] = top_z;
-            }
-        }
-    }
 }
 
 /* Frustum-independent light-space shadow caster emission: iterates loaded cells, batches, unbatched refs,

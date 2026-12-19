@@ -693,7 +693,11 @@ void osk_audio_set_portal_occlusion(u32 portal_id, const f32 pos[3], f32 radius,
     int free_i = -1;
     for (u32 i = 0; i < OSK_AUDIO_MAX_PORTALS; i++) {
         if (a->portals[i].active && a->portals[i].id == portal_id) {
-            if (occlusion <= 0.001f) { a->portals[i].active = 0; return; }
+            if (occlusion <= 0.001f) {
+                a->portals[i].active = 0;
+                if (a->portal_active_count) a->portal_active_count--;
+                return;
+            }
             memcpy(a->portals[i].pos, pos, sizeof a->portals[i].pos);
             a->portals[i].radius = radius;
             a->portals[i].occlusion = occlusion;
@@ -707,6 +711,7 @@ void osk_audio_set_portal_occlusion(u32 portal_id, const f32 pos[3], f32 radius,
     a->portals[free_i].radius = radius;
     a->portals[free_i].occlusion = occlusion;
     a->portals[free_i].active = 1;
+    a->portal_active_count++;
 }
 
 void osk_audio_clear_portal_occlusions(void)
@@ -714,12 +719,13 @@ void osk_audio_clear_portal_occlusions(void)
     OskAudio *a = osk_audio_state;
     if (!a) return;
     memset(a->portals, 0, sizeof a->portals);
+    a->portal_active_count = 0;
 }
 
 f32 osk_audio_eval_portal_occlusion(const f32 listener_pos[3], const f32 emitter_pos[3])
 {
     OskAudio *a = osk_audio_state;
-    if (!a || !listener_pos || !emitter_pos) return 0.0f;
+    if (!a || !a->portal_active_count || !listener_pos || !emitter_pos) return 0.0f;
     const f32 dx = emitter_pos[0] - listener_pos[0];
     const f32 dy = emitter_pos[1] - listener_pos[1];
     const f32 dz = emitter_pos[2] - listener_pos[2];
@@ -892,10 +898,10 @@ void osk_audio_update(const OskAudioListener *listener)
     OskAudio *a = osk_audio_state;
     if (!a)
         return;
-    const u64 now = osk_time_us();
-    const f32 dt = a->last_update_us && now >= a->last_update_us ? (f32)(now - a->last_update_us) * 1e-6f : 0.0f;
-    a->last_update_us = now;
     if (a->highlight_voice) {
+        const u64 now = osk_time_us();
+        const f32 dt = a->last_update_us && now >= a->last_update_us ? (f32)(now - a->last_update_us) * 1e-6f : 0.0f;
+        a->last_update_us = now;
         if (osk_audio_is_playing(a->highlight_voice)) {
             a->speech_overlap_rem = a->speech_overlap_sec;
         } else if (a->speech_overlap_rem > 0.0f) {
@@ -907,6 +913,8 @@ void osk_audio_update(const OskAudioListener *listener)
         } else {
             a->highlight_voice = 0;
         }
+    } else {
+        a->last_update_us = 0;
     }
     if (listener)
         a->listener = *listener;

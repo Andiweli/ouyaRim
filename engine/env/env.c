@@ -962,26 +962,28 @@ static void adapt_from_raw(OskEnv *env, const OskEnvState *drawn, f32 raw_luma, 
         env->fast_luma = raw_luma;
     }
 
-    /* Contrast pivot tracks slow-adapted luminance within safe Skyrim bounds [0.13, 0.38]. */
+    /* Contrast pivot tracks slow-adapted luminance within safe Skyrim bounds [0.13, 0.27] so high-contrast
+     * weathers never subtract -0.14+ from shaded NPC faces and crush them to black. */
     f32 target_pivot = env->adapt_luma;
     if (target_pivot < 0.13f) target_pivot = 0.13f;
-    if (target_pivot > 0.38f) target_pivot = 0.38f;
+    if (target_pivot > 0.27f) target_pivot = 0.27f;
     f32 pto = target_pivot / fmaxf(base_est, 0.05f);
-    if (pto < 0.50f) pto = 0.50f;
-    if (pto > 1.70f) pto = 1.70f;
+    if (pto < 0.75f) pto = 0.75f;
+    if (pto > 1.15f) pto = 1.15f;
     env->pivot_scale = pto;
 
-    /* Iris exposure gain relative to the weather's steady-state reference luminance. */
+    /* Gentle iris exposure gain relative to the weather's steady-state reference luminance: keeps bright sky
+     * framing from slamming exposure down to 0.80x and darkening the entire map / NPC faces. */
     f32 base_ref = base_est;
     if (base_ref < 0.16f) base_ref = 0.16f;
-    if (base_ref > 0.34f) base_ref = 0.34f;
+    if (base_ref > 0.32f) base_ref = 0.32f;
     f32 str = drawn->image.eye_adapt_strength;
-    f32 gamma = (str > 1.5f) ? (str * 0.075f) : (str > 0.05f ? str * 0.45f : 0.34f);
-    if (gamma < 0.24f) gamma = 0.24f;
-    if (gamma > 0.44f) gamma = 0.44f;
+    f32 gamma = (str > 1.5f) ? (str * 0.050f) : (str > 0.05f ? str * 0.30f : 0.22f);
+    if (gamma < 0.16f) gamma = 0.16f;
+    if (gamma > 0.28f) gamma = 0.28f;
     f32 k_exp = powf(base_ref / fmaxf(env->adapt_luma, 0.08f), gamma);
-    if (k_exp < 0.80f) k_exp = 0.80f;
-    if (k_exp > 1.24f) k_exp = 1.24f;
+    if (k_exp < 0.92f) k_exp = 0.92f;
+    if (k_exp > 1.18f) k_exp = 1.18f;
     env->exposure_scale = k_exp;
 }
 

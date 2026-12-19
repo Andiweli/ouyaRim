@@ -150,6 +150,7 @@ typedef struct OskAudio {
     OskAudioOcclusionFn occ_fn;
     void *occ_user;
     OskAudioPortal portals[OSK_AUDIO_MAX_PORTALS];
+    u32 portal_active_count;
     /* Hierarchical SNCT tree & SOPM/SNDR metadata links (game thread) */
     const OskSscSoundCategory *snct;
     u32 snct_count;

@@ -326,7 +326,8 @@ int main() {
             double far = std::min(2048.0 * 2.0 * wc.detail_radius - r.r, 10.0 * r.r);
             double near = 0.6 * far;
             if (near < 500.0) { near = 500.0; if (far < 1000.0) far = 1000.0; }
-            double range_margin = wc.fade_range > 0.f ? wc.fade_range * wc.fade_range_mult * (near + 0.7 * (far - near)) - dist : 1e9;
+            double inv_fov_c = 1.0 / (double)osk_world_compute_fov_lod_scale(v.proj[5]);
+            double range_margin = wc.fade_range > 0.f ? wc.fade_range * wc.fade_range_mult * inv_fov_c * (near + 0.7 * (far - near)) - dist : 1e9;
             if (std::fabs(m) < 0.05 || std::fabs(size_margin) < 0.01 || std::fabs(range_margin) < 0.5) { boundary++; continue; }
             auto key = std::make_pair((int)std::lround(r.x * 8), (int)std::lround(r.y * 8));
             bool vis = m >= 0 && size_margin >= 0 && range_margin >= 0;

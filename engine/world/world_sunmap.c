@@ -114,6 +114,10 @@ static void march_rows_buf(const f32 *h_terr, const f32 *h_canopy, u8 *vis_out, 
         for (u32 y = y0; y < y0 + count && y < N; y++) {
             for (u32 x = 0; x < N; x++) {
                 const u32 idx = y * N + x;
+                if (h_terr[idx] < -1.0e8f) {
+                    vis_out[idx] = 255u;
+                    continue;
+                }
                 const f32 diff = h_canopy[idx] - h_terr[idx];
                 f32 v = diff > 160.0f ? 0.35f : 1.0f;
                 vis_out[idx] = (u8)(v * 255.0f + 0.5f);
@@ -131,6 +135,10 @@ static void march_rows_buf(const f32 *h_terr, const f32 *h_canopy, u8 *vis_out, 
         u8 *out_row = vis_out + y * N;
         for (u32 x = 0; x < N; x++) {
             const u32 idx0 = y * N + x;
+            if (h_terr[idx0] < -1.0e8f) {
+                out_row[x] = 255u;
+                continue;
+            }
             const f32 z0 = h_terr[idx0] + 128.0f; /* above local ground ripples so only true hills/ridges occlude */
             const f32 fx = (f32)x + 0.5f;
             f32 vis = 1.0f;
@@ -143,6 +151,7 @@ static void march_rows_buf(const f32 *h_terr, const f32 *h_canopy, u8 *vis_out, 
                 const u32 ix = (u32)tx;
                 const u32 iy = (u32)ty;
                 const f32 z_occ = h_canopy[iy * N + ix];
+                if (z_occ < -1.0e8f) continue;
                 const f32 z_ray = z0 + t * slope_step;
                 const f32 diff = z_ray - z_occ;
                 const f32 penumbra = t * (STEP * 0.065f) + 96.0f;

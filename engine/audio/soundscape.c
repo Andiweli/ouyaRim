@@ -104,6 +104,8 @@ static struct {
     u32 active_aspc_idx;     /* OSK_SSC_NONE if none */
     u32 override_aspc_form;  /* 0 = follow cell */
     u32 last_revb_idx;       /* OSK_SSC_NONE = none/legacy */
+    u32 cached_ac_cell;      /* cached cell form_id for find_cell_acoustic */
+    u32 cached_ac_aspc_idx;  /* cached acoustic space index (OSK_SSC_NONE if none) */
     f32 reverb_trans_sec;
     u8 combat_music_override;
     OskWaterAudioPoint water_pts[SS_MAX_WATER_PTS];
@@ -216,6 +218,8 @@ static void reset_state(void)
     S.mus_state = MUS_IDLE;
     S.mus_order_pos = 0;
     S.mus_played = 0;
+    S.cached_ac_cell = 0;
+    S.cached_ac_aspc_idx = OSK_SSC_NONE;
     memset(S.beds, 0, sizeof S.beds);
     memset(S.emit, 0, sizeof S.emit);
     S.roll_timer = SS_ROLL_PERIOD * 0.5f;
@@ -779,6 +783,8 @@ static void music_update(const OskSoundscapeInput *in, const OskSscCell *cell, u
         const int leaving_combat = S.mus_type < S.type_count && S.types[S.mus_type].kind == OSK_SSC_MUS_COMBAT;
         S.mus_type = want;
         S.mus_played = 0;
+    S.cached_ac_cell = 0;
+    S.cached_ac_aspc_idx = OSK_SSC_NONE;
         S.mus_order_pos = 0;
         S.mus_last = OSK_SSC_NONE;
         if (leaving_combat) {
@@ -1269,9 +1275,14 @@ void osk_soundscape_update(const OskSoundscapeInput *in)
     if (S.override_aspc_form)
         target_aspc = find_aspc_index(S.override_aspc_form);
     else if (cell) {
-        const OskSscCellAcoustic *ca = find_cell_acoustic(cell->form_id);
-        if (ca && ca->acoustic_space_index < S.aspc_count)
-            target_aspc = ca->acoustic_space_index;
+        if (cell->form_id != S.cached_ac_cell) {
+            S.cached_ac_cell = cell->form_id;
+            S.cached_ac_aspc_idx = OSK_SSC_NONE;
+            const OskSscCellAcoustic *ca = find_cell_acoustic(cell->form_id);
+            if (ca && ca->acoustic_space_index < S.aspc_count)
+                S.cached_ac_aspc_idx = ca->acoustic_space_index;
+        }
+        target_aspc = S.cached_ac_aspc_idx;
     }
     S.active_aspc_idx = target_aspc;
     if (target_aspc < S.aspc_count && S.aspc[target_aspc].reverb_index < S.reverb_count) {

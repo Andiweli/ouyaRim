@@ -1059,8 +1059,8 @@ f32 osk_gfx_screen_luma(void) {
         full += ((c >> 8) & 0xFFu) > 250u;
     }
     if (!(r | g | bl)) return last = -1.f; /* black, or the emulator, which does not show the CPU its pictures */
-    /* The game measures before the picture is cut off at white; what is white here was half as bright again (estimate). */
-    return last = (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N) + 0.5f * (f32)full / N;
+    /* Mild clipped-sky headroom estimate (0.12 prevents bright sky patches from inflating luma to 0.65 and darkening faces). */
+    return last = (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N) + 0.12f * (f32)full / N;
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats_pub; }

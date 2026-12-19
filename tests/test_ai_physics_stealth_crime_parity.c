@@ -1498,9 +1498,9 @@ static void test_zero_cost_world_parity(void) {
 
     osk_world_set_fade_context(OSK_FADE_CTX_DEFAULT);
 
-    /* 10b. Camera FOV LOD scale C (1.0 at 65 deg vertical FOV, < 1.0 when zoomed in) */
-    f32 proj_65 = 1.0f / tanf(65.0f * 0.5f * 3.14159265f / 180.0f);
-    f32 proj_32 = 1.0f / tanf(32.5f * 0.5f * 3.14159265f / 180.0f);
+    /* 10b. Camera FOV LOD scale C (1.0 at default 65 deg Hor+ FOV = tan(32.5)*0.75, < 1.0 when zoomed in) */
+    f32 proj_65 = 1.0f / (tanf(65.0f * 0.5f * 3.14159265f / 180.0f) * 0.75f);
+    f32 proj_32 = 1.0f / (tanf(32.5f * 0.5f * 3.14159265f / 180.0f) * 0.75f);
     f32 c_65 = osk_world_compute_fov_lod_scale(proj_65);
     f32 c_32 = osk_world_compute_fov_lod_scale(proj_32);
     CHECK_NEAR(c_65, 1.0f, 0.01f);
