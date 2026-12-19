@@ -46,6 +46,9 @@ typedef struct OskStream {
     u64 offset;
     u32 size;
     int loop_override;
+    f32 loop_start_sec;
+    f32 loop_end_sec;
+    u32 loop_count;
     OskSoundHeader hdr;
     OskStreamRing ring;
     u8 *buf;
@@ -53,16 +56,19 @@ typedef struct OskStream {
 
 enum { CMD_START, CMD_STOP, CMD_GAIN, CMD_PITCH, CMD_PAUSE, CMD_REVERB };
 typedef struct OskCmd {
-    u8 type, slot, category;
+    u8 type, slot, category, reverb_send_pct;
     s8 loop;
+    u8 pad_c[3];
     u32 gen;
+    u32 loop_count;
     s16 cache, stream; /* index or -1 */
-    f32 a, b, c, d;    /* START: volume, pan, pitch, fade_in. STOP: fade. GAIN: volume, pan, lpf. REVERB: wet, decay, damp, delay_ms */
+    f32 a, b, c, d;    /* START: vol, pan, pitch, fade_in. STOP: fade. GAIN: vol, pan, lpf. REVERB: wet, decay, damp, delay_ms */
+    f32 e, f, g, h;    /* START: loop_start_sec, loop_end_sec. REVERB: early_wet, early_delay_ms, diffusion, transition_sec */
 } OskCmd;
 
 enum { VOICE_IDLE = 0, VOICE_WAIT, VOICE_PLAY };
 typedef struct OskMixVoice { /* mixer thread only */
-    u8 state, category, channels;
+    u8 state, category, channels, reverb_send_pct;
     s8 loop_req;
     int loop;
     u32 gen;
@@ -71,7 +77,8 @@ typedef struct OskMixVoice { /* mixer thread only */
     const u8 *data; /* resident block data */
     const u8 *blk;  /* current block group */
     u32 block, block_bytes, block_frames, rate;
-    u32 frame, end, loop_start;
+    u32 frame, end, total_frames, loop_start, loop_remaining;
+    f32 loop_start_sec, loop_end_sec;
     int decoded;
     u64 phase, step;
     f32 volume, pan, pitch, lpf;
@@ -88,13 +95,27 @@ typedef struct OskMixVoice { /* mixer thread only */
 typedef struct OskGameVoice { /* main thread only */
     u32 gen;
     u8 category, priority, positional, stopping;
+    u8 reverb_send_pct;
+    u8 pad_gv[3];
+    u32 snct_form_id;
     f32 volume, pan, pitch;
     f32 pos[3], vel[3];
     OskAttenuation atten;
     f32 sent_volume, sent_pan, sent_lpf, sent_pitch;
 } OskGameVoice;
 
-#define OSK_AUDIO_REVERB_MAX_SAMPLES 3072u /* 64 ms @ 48 kHz */
+#define OSK_AUDIO_REVERB_SAMPLES 4096u /* power-of-two ring (~85.3 ms @ 48 kHz), zero modulo divisions */
+#define OSK_AUDIO_REVERB_MASK (OSK_AUDIO_REVERB_SAMPLES - 1u)
+#define OSK_AUDIO_MAX_PORTALS 32u
+#define OSK_AUDIO_MAX_SNCT 64u
+
+typedef struct OskAudioPortal {
+    u32 id;
+    f32 pos[3];
+    f32 radius;
+    f32 occlusion;
+    u8 active;
+} OskAudioPortal;
 
 typedef struct OskAudio {
     OskAudioConfig cfg;
@@ -123,23 +144,45 @@ typedef struct OskAudio {
     f32 master, category_volume[OSK_SCAT_COUNT];
     OskAudioListener listener;
     f32 listener_vel[3];
+    f32 doppler_scale;
     OskAudioReverb reverb_game;
+    f32 reverb_transition_sec;
     OskAudioOcclusionFn occ_fn;
     void *occ_user;
+    OskAudioPortal portals[OSK_AUDIO_MAX_PORTALS];
+    /* Hierarchical SNCT tree & SOPM/SNDR metadata links (game thread) */
+    const OskSscSoundCategory *snct;
+    u32 snct_count;
+    f32 snct_duck[OSK_AUDIO_MAX_SNCT];
+    const OskSscSndrLink *sndr_links;
+    u32 sndr_link_count;
+    const OskSscSoundOutput *sopms;
+    u32 sopm_count;
+    /* Speech overlap / highlight attenuation (Skyrim.ini fNonHighlightSpeechAtten / fHighlightSpeechOverlap) */
+    OskVoice highlight_voice;
+    f32 speech_atten_linear;
+    f32 speech_overlap_sec;
+    f32 speech_overlap_rem;
+    u64 last_update_us;
     u32 rng;
 
     OskMixVoice mix[OSK_AUDIO_VOICES];
     u32 pause_mask; /* mixer */
-    /* mixer-thread lightweight interior reverb delay line (fixed storage, 0 heap alloc) */
+    /* mixer-thread multi-tap early-reflection + diffuse late-tail reverb (fixed storage, 0 alloc, 0 div) */
     OskAudioReverb reverb_mix;
-    s16 rev_buf[2][OSK_AUDIO_REVERB_MAX_SAMPLES];
+    s16 rev_buf[2][OSK_AUDIO_REVERB_SAMPLES];
     s32 rev_lpf[2];
-    s32 rev_wet_q15; /* smoothed reverb wet gain (lives on OskAudio so shutdown resets it cleanly) */
+    s32 rev_wet_q15;       /* current smoothed late wet gain (Q15) */
+    s32 rev_early_q15;     /* current smoothed early reflection wet gain (Q15) */
+    s32 rev_wet_step_q15;  /* per-sample Q15 ramp step (Q15.8 fixed) */
+    s32 rev_wet_acc;       /* Q15.8 accumulator for smooth multi-grain crossfade */
+    s32 rev_early_acc;     /* Q15.8 accumulator for early reflection crossfade */
+    s32 rev_early_step;
     u32 rev_pos;
     s16 src[2][OSK_AUDIO_SCRATCH];
     s16 res[2][OSK_AUDIO_MAX_GRAIN];
     s32 acc[2][OSK_AUDIO_MAX_GRAIN];     /* reverb-eligible buses (SFX, Ambient, Voice) */
-    s32 acc_dry[2][OSK_AUDIO_MAX_GRAIN]; /* dry-only buses excluded from interior reverb (Music, UI) */
+    s32 acc_dry[2][OSK_AUDIO_MAX_GRAIN]; /* dry-only buses excluded from interior reverb (Music, UI, dry split) */
     s16 *out[2];
 
     OskThread *mix_thread, *io_thread;

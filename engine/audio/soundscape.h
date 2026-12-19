@@ -18,6 +18,22 @@ struct OskEnvState;
 /* Footstep armor weight categories (bare / light / heavy armor). */
 enum { OSK_FOOT_BARE = 0, OSK_FOOT_LIGHT = 1, OSK_FOOT_HEAVY = 2 };
 
+/* Combat music variants for the MUSC priority stack (0 = default MUSCombat when in_combat != 0). */
+enum {
+    OSK_COMBAT_MUS_NONE = 0,
+    OSK_COMBAT_MUS_NORMAL = 1,
+    OSK_COMBAT_MUS_BOSS = 2,
+    OSK_COMBAT_MUS_DRAGON = 3,
+    OSK_COMBAT_MUS_CIVILWAR = 4
+};
+
+/* Multi-point water ambient emitter sample (WATR SNAM proximity driver). */
+typedef struct OskWaterAudioPoint {
+    f32 pos[3];
+    f32 radius;       /* attenuation falloff radius in Skyrim units (0 = default 1536) */
+    u32 water_form_id;/* WATR form_id (0 = use current cell's XCWT or default water) */
+} OskWaterAudioPoint;
+
 typedef struct OskSoundscapeInput {
     const char *data_root;            /* first call only: directory holding soundscape.osk ("" = cwd) */
     f32 dt;                           /* real seconds since the previous call */
@@ -32,7 +48,8 @@ typedef struct OskSoundscapeInput {
     u8 grounded, sneaking, sprinting;
     u8 in_combat;
     u8 armor_weight;                  /* OSK_FOOT_BARE / LIGHT / HEAVY */
-    u8 pad[2];
+    u8 combat_music_kind;             /* OSK_COMBAT_MUS_* (0 = normal when in_combat) */
+    u8 pad;
     u32 ground_material;              /* SkyrimHavokMaterial CRC under the feet, 0 = default (dirt) */
     /* Additive Skyrim LE landing & audio fade/ducking inputs (zero-init safe): */
     int landed;                       /* 1 if player landed this frame (OskPlayer.landed) */
@@ -69,6 +86,14 @@ void osk_soundscape_update(const OskSoundscapeInput *in);
 void osk_soundscape_preload(const char *data_root);
 /* Scripts' music (MusicType.Add / Remove): plays over the place's own when it matters more. form 0 = forget them all. */
 void osk_soundscape_music(u32 form, int add);
+void osk_soundscape_music_push(u32 form);
+void osk_soundscape_music_pop(u32 form);
+void osk_soundscape_set_combat_music(u8 combat_music_kind);
+/* Active acoustic space override (0 = follow cell XCAS automatically) and reverb transition time. */
+void osk_soundscape_set_acoustic_space(u32 aspc_form_id);
+void osk_soundscape_set_reverb_transition_time(f32 seconds);
+/* Multi-point water ambient proximity driver (WATR SNAM). Pass count=0 to clear. */
+void osk_soundscape_set_water_points(const OskWaterAudioPoint *pts, u32 count);
 /* Optional dynamic ref enable-state predicate (returns 1 if ref is currently enabled, 0 if disabled). */
 typedef int (*OskSoundscapeRefEnabledFn)(void *user, u32 ref_form_id, int initially_disabled);
 void osk_soundscape_set_ref_enabled_fn(OskSoundscapeRefEnabledFn fn, void *user);

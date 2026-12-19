@@ -11,6 +11,7 @@
 #define OSK_AUDIO_AUDIO_H
 
 #include <osk/audio.h>
+#include <osk/soundscape.h>
 #include "audio/spatial.h"
 
 #ifdef __cplusplus
@@ -46,8 +47,15 @@ typedef struct OskPlayParams {
     s8 loop;      /* -1 = as authored, 0 = once, 1 = loop */
     u8 stream;    /* 1 = force streaming */
     u8 positional;
+    u8 reverb_send_enc; /* 0 = default (100% world, 0% music/UI); 1..101 = explicit (pct + 1) */
+    u8 pad_p[2];
     f32 pos[3];
     OskAttenuation atten; /* used when positional */
+    /* Optional MUST LNAM mid-track loop cue points (0 = disabled/full track). */
+    f32 loop_start_sec;
+    f32 loop_end_sec;
+    u32 loop_count;       /* 0 = infinite when looping; >0 = finite repeat count then outro */
+    u32 snct_form_id;     /* optional SNCT form_id for hierarchical category volume/ducking */
 } OskPlayParams;
 
 typedef struct OskAudioStats {
@@ -83,21 +91,47 @@ void osk_audio_set_position(OskVoice v, const f32 pos[3]);
 /* Moving emitter/listener velocities for Doppler pitch shift (Skyrim units/s). */
 void osk_audio_set_velocity(OskVoice v, const f32 vel[3]);
 void osk_audio_set_listener_velocity(const f32 vel[3]);
+void osk_audio_set_doppler_scale(f32 scale);
 int osk_audio_is_playing(OskVoice v);
 
-/* Lightweight interior acoustic reverb (ASPC/REVB parameters). wet=0 disables reverb. */
+/* Lightweight interior acoustic reverb (ASPC/REVB I3DL2 parameters). wet=0 disables reverb. */
 typedef struct OskAudioReverb {
-    f32 wet;       /* 0..1 wet mix (0 = off / outdoors, 0.25 small room, 0.45 cavern) */
-    f32 decay;     /* 0..0.85 feedback decay */
-    f32 damping;   /* 0..1 high-frequency damping */
-    f32 delay_ms;  /* 12..60 ms early reflection / comb delay */
+    f32 wet;            /* 0..1 late reverb wet mix (0 = off / outdoors, 0.25 small room, 0.45 cavern) */
+    f32 decay;          /* 0..0.92 feedback decay */
+    f32 damping;        /* 0..1 high-frequency damping */
+    f32 delay_ms;       /* 12..80 ms late reverb comb delay */
+    /* Extended multi-tap early-reflection & I3DL2 fields (zero-init safe: derived from wet/delay when 0). */
+    f32 early_wet;      /* 0..1 early reflection wet mix */
+    f32 early_delay_ms; /* 2..65 ms early reflection delay */
+    f32 diffusion;      /* 0..1 stereo diffusion */
+    f32 density;        /* 0..1 modal density */
+    f32 transition_sec; /* crossfade duration in seconds (0 = default fReverbTransitionTime) */
 } OskAudioReverb;
+void osk_audio_reverb_from_ssc(const OskSscReverb *src, OskAudioReverb *dst);
 void osk_audio_set_reverb(const OskAudioReverb *rev);
+void osk_audio_set_reverb_ssc(const OskSscReverb *revb, f32 transition_sec);
 void osk_audio_get_reverb(OskAudioReverb *out);
+void osk_audio_set_reverb_transition_time(f32 seconds);
 
 /* Optional wall/door occlusion callback for positional voices: returns 0.0 (clear) .. 1.0 (fully occluded). */
 typedef f32 (*OskAudioOcclusionFn)(void *user, const f32 listener_pos[3], const f32 emitter_pos[3]);
 void osk_audio_set_occlusion_fn(OskAudioOcclusionFn fn, void *user);
+
+/* Interior room-portal acoustic occlusion helper (combines with occ_fn automatically). */
+void osk_audio_set_portal_occlusion(u32 portal_id, const f32 pos[3], f32 radius, f32 occlusion);
+void osk_audio_clear_portal_occlusions(void);
+f32 osk_audio_eval_portal_occlusion(const f32 listener_pos[3], const f32 emitter_pos[3]);
+
+/* Hierarchical SNCT sound category tree & SOPM/SNDR metadata links (loaded from soundscape.osk OSX1). */
+void osk_audio_set_snct_tree(const OskSscSoundCategory *cats, u32 count);
+void osk_audio_set_snct_duck(u32 snct_form_id, f32 scale);
+f32 osk_audio_snct_effective_volume(u32 snct_form_id);
+void osk_audio_set_sndr_links(const OskSscSndrLink *links, u32 link_count,
+                              const OskSscSoundOutput *sopms, u32 sopm_count);
+
+/* Speech overlap / highlight attenuation (Skyrim.ini fNonHighlightSpeechAtten, fHighlightSpeechOverlap). */
+void osk_audio_set_highlight_voice(OskVoice v);
+void osk_audio_set_speech_atten(f32 non_highlight_db, f32 overlap_seconds);
 
 /* Life cycle of a voice handle (H3). PENDING: accepted, data not arrived yet (nothing audible). PLAYING: the mixer
  * started it. DONE: it played out, was stopped or stolen, or its data failed to load (a handle whose slot was reused
@@ -133,6 +167,9 @@ OskVoice osk_audio_play_desc_ex(const OskSoundDesc *d, const f32 pos[3], f32 vol
 OskVoice osk_audio_music_play(u64 key, f32 crossfade_seconds, int loop);
 /* Asymmetric music crossfade: new track fades in over fade_in_seconds, old track fades out over fade_out_seconds. */
 OskVoice osk_audio_music_play_ex(u64 key, f32 fade_in_seconds, f32 fade_out_seconds, int loop);
+/* Music playback with MUST LNAM mid-track loop cue points (seconds; loop_count=0 -> infinite). */
+OskVoice osk_audio_music_play_looped(u64 key, f32 fade_in_seconds, f32 fade_out_seconds,
+                                     f32 loop_start_sec, f32 loop_end_sec, u32 loop_count);
 void osk_audio_music_stop(f32 fade_seconds);
 
 void osk_audio_set_master_volume(f32 v);

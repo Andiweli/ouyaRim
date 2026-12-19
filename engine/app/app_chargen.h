@@ -23,5 +23,11 @@ void app_chargen_save(OskSaveWriter *w);
 void app_chargen_load(const OskSaveImage *img); /* absent chunk = no look (default body) */
 /* Height scale of the look's race (1 without a look). */
 float app_chargen_height(void);
+/* Vampire / Werewolf facial state hook (rebuilds face tint & eyes when look is active). */
+void app_chargen_set_creature_form(OskCgCreatureForm form);
+/* Compute RaceSexCamera world eye/yaw/pitch around player_pos/player_yaw. */
+void app_chargen_camera(f32 orbit_yaw, f32 orbit_pitch, f32 distance, f32 target_z,
+                        const f32 player_pos[3], f32 player_yaw,
+                        f32 out_eye[3], f32 *out_yaw, f32 *out_pitch);
 
 #endif

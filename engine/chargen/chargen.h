@@ -116,6 +116,38 @@ int osk_chargen_race_stats_edid(const char *edid, OskCgRaceStats *out);
 /* Tests: NPC_ NAM9 entry i -> RaceSex menu slider (-1 none) and the sign the preset value is multiplied by. */
 int osk_cg_nam9_map(u32 i, int *slider, int *sign);
 
+/* Vampire / Werewolf facial state hooks (Skyrim LE creature transform / vampirism parity). */
+typedef enum OskCgCreatureForm {
+    OSK_CG_FORM_NORMAL = 0,
+    OSK_CG_FORM_VAMPIRE = 1,
+    OSK_CG_FORM_VAMPIRE_LORD = 2,
+    OSK_CG_FORM_WEREWOLF = 3
+} OskCgCreatureForm;
+void osk_cg_set_creature_form(OskCgCreatureForm form);
+OskCgCreatureForm osk_cg_get_creature_form(void);
+u32 osk_cg_vampire_race_form(u32 base_race_form);
+u32 osk_cg_base_race_form(u32 race_form);
+
+/* Ordered facial tint layer compositing state (warpaint, dirt, complexion, makeup, vampire overlay). */
+#define OSK_CG_MAX_TINT_LAYERS 16u
+typedef struct OskCgTintLayer {
+    u8 type;       /* OSK_CG_TINT_* */
+    u8 active;
+    u16 preset;
+    f32 rgb[3];
+    f32 alpha;
+} OskCgTintLayer;
+
+typedef struct OskCgTintLayerState {
+    f32 skin_rgb[3];
+    f32 eye_tint_rgb[3];
+    u8 vampire_eyes;
+    u8 creature_form; /* OskCgCreatureForm */
+    u16 layer_count;
+    OskCgTintLayer layers[OSK_CG_MAX_TINT_LAYERS];
+} OskCgTintLayerState;
+int osk_cg_compose_tint_state(const OskCgLook *l, OskCgTintLayerState *out);
+
 /* Save chunk payload (fixed size, little endian): the look as-is. */
 #define OSK_CG_SAVE_CHUNK OSK_FOURCC('C', 'H', 'G', 'N')
 

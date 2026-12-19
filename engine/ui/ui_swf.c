@@ -31,6 +31,7 @@ static const struct {
     {OSK_UI_PAUSE, "quest_journal", &swf_menu_journal},
     {OSK_UI_TITLE, "startmenu", &swf_menu_title},
     {OSK_UI_BARTER, "bartermenu", &swf_menu_barter},
+    {OSK_UI_GIFT, "giftmenu", &swf_menu_gift},
     {OSK_UI_CONTAINER, "containermenu", &swf_menu_container},
     {OSK_UI_MAGIC, "magicmenu", &swf_menu_magic},
     {OSK_UI_TALK, "dialoguemenu", &swf_menu_talk},

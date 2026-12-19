@@ -11,6 +11,8 @@
 #include <set>
 #include <unordered_map>
 
+#include <osk/audio.h>
+
 using namespace osk::esm;
 
 namespace ossc {
@@ -154,6 +156,7 @@ std::vector<u8> build(const LoadOrder &lo, const Options &opt, Report *rep) {
     };
 
     std::map<u32, const Record *> musc, must, regn, wthr, sndr_soun;
+    std::map<u32, const Record *> revb_rec, aspc_rec, watr_rec, snct_rec, sopm_rec;
     std::unordered_map<u32, const Record *> cells;      // CELL form id -> record
     std::unordered_map<u32, bool> loc_town;             // LCTN form id -> LocTypeTown/LocTypeCity keyword
     std::vector<const Record *> refrs;
@@ -167,6 +170,11 @@ std::vector<u8> build(const LoadOrder &lo, const Options &opt, Report *rep) {
         else if (t == tag("REGN")) regn[r.form_id] = &r;
         else if (t == tag("WTHR")) wthr[r.form_id] = &r;
         else if (t == tag("SNDR")) sndr_soun[r.form_id] = &r;
+        else if (t == tag("REVB")) revb_rec[r.form_id] = &r;
+        else if (t == tag("ASPC")) aspc_rec[r.form_id] = &r;
+        else if (t == tag("WATR")) watr_rec[r.form_id] = &r;
+        else if (t == tag("SNCT")) snct_rec[r.form_id] = &r;
+        else if (t == tag("SOPM")) sopm_rec[r.form_id] = &r;
         else if (t == tag("CELL")) cells[r.form_id] = &r;
         else if (t == tag("LCTN")) {
             RecordData d;
@@ -199,6 +207,7 @@ std::vector<u8> build(const LoadOrder &lo, const Options &opt, Report *rep) {
 
     // ---------------- music tracks ----------------
     std::vector<OskSscTrack> tracks;
+    std::vector<OskSscTrackLoop> track_loops;
     std::unordered_map<u32, u32> track_index;
     for (auto &kv : must) track_index[kv.first] = (u32)tracks.size(), tracks.push_back(OskSscTrack{});
     std::vector<std::vector<u32>> palette_children(tracks.size());
@@ -218,6 +227,14 @@ std::vector<u8> build(const LoadOrder &lo, const Options &opt, Report *rep) {
                                                                                           : OSK_SSC_TRK_SINGLE;
                 d.get(tag("FLTV"), t.duration);
                 d.get(tag("DNAM"), t.fade_out);
+                if (const Subrecord *ln = d.find(tag("LNAM")); ln && ln->size >= 12) {
+                    OskSscTrackLoop lp{};
+                    lp.track_index = i;
+                    lp.loop_begin_sec = rdf(ln->data);
+                    lp.loop_end_sec = rdf(ln->data + 4);
+                    lp.loop_count = rd32(ln->data + 8);
+                    if (lp.loop_end_sec > lp.loop_begin_sec) track_loops.push_back(lp);
+                }
                 std::string anam = d.zstring(tag("ANAM"));
                 if (t.type == OSK_SSC_TRK_SINGLE) {
                     std::string p = music_path(anam);
@@ -543,6 +560,173 @@ std::vector<u8> build(const LoadOrder &lo, const Options &opt, Report *rep) {
         std::sort(steps.begin(), steps.end(), [](auto &a, auto &b) { return a.material_crc < b.material_crc; });
     }
 
+    // ---------------- extended parity sections (REVB, ASPC, CELL acoustics, WATR, SNCT, SOPM, SNDR links) ----------------
+    std::vector<OskSscReverb> reverbs;
+    std::unordered_map<u32, u32> revb_index;
+    for (auto &kv : revb_rec) {
+        RecordData d;
+        if (!lo.read(*kv.second, d)) continue;
+        OskSscReverb rv{};
+        rv.form_id = kv.first;
+        copy_name(rv.name, d.zstring(tag("EDID")));
+        if (const Subrecord *da = d.find(tag("DATA")); da && da->size >= 14) {
+            rv.decay_ms = (u16)(da->data[0] | (da->data[1] << 8));
+            rv.hf_ref_hz = (u16)(da->data[2] | (da->data[3] << 8));
+            rv.room_filter_db = (s8)da->data[4];
+            rv.room_hf_filter_db = (s8)da->data[5];
+            rv.reflections_db = (s8)da->data[6];
+            rv.reverb_amp_db = (s8)da->data[7];
+            rv.decay_hf_ratio_pct = da->data[8];
+            rv.reflect_delay_ms = da->data[9];
+            rv.reverb_delay_ms = da->data[10];
+            rv.diffusion_pct = da->data[11];
+            rv.density_pct = da->data[12];
+            rv.flags = da->data[13];
+        }
+        revb_index[rv.form_id] = (u32)reverbs.size();
+        reverbs.push_back(rv);
+    }
+
+    std::vector<OskSscAcousticSpace> aspc_list;
+    std::unordered_map<u32, u32> aspc_index;
+    for (auto &kv : aspc_rec) {
+        const Record &r = *kv.second;
+        RecordData d;
+        if (!lo.read(r, d)) continue;
+        OskSscAcousticSpace sp{};
+        sp.form_id = r.form_id;
+        sp.reverb_index = OSK_SSC_NONE;
+        u32 ref = 0;
+        if (d.get(tag("SNAM"), ref) && ref) sp.ambient_sound = lo.resolve(r.plugin, ref);
+        if (d.get(tag("RDAT"), ref) && ref) sp.region_override = lo.resolve(r.plugin, ref);
+        if (d.get(tag("BNAM"), ref) && ref) {
+            auto it = revb_index.find(lo.resolve(r.plugin, ref));
+            if (it != revb_index.end()) sp.reverb_index = it->second;
+        }
+        aspc_index[sp.form_id] = (u32)aspc_list.size();
+        aspc_list.push_back(sp);
+    }
+
+    std::vector<OskSscCellAcoustic> cell_acoustics;
+    for (auto &kv : cells) {
+        const Record &r = *kv.second;
+        RecordData d;
+        if (!lo.read(r, d)) continue;
+        u8 cflags = 0;
+        if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 1) cflags = s->data[0];
+        const bool interior = (cflags & 1) != 0;
+        if (interior && !opt.interiors) continue;
+        if (!interior) {
+            const Subrecord *x = d.find(tag("XCLC"));
+            if (!x || x->size < 8 || !r.parent_world) continue;
+            s32 gx = (s32)rd32(x->data), gy = (s32)rd32(x->data + 4);
+            if (!in_bounds(r.parent_world, gx, gy)) continue;
+        }
+        u32 xcas = 0, xcwt = 0;
+        d.get(tag("XCAS"), xcas);
+        d.get(tag("XCWT"), xcwt);
+        u32 aspc_idx = OSK_SSC_NONE;
+        if (xcas) {
+            auto it = aspc_index.find(lo.resolve(r.plugin, xcas));
+            if (it != aspc_index.end()) aspc_idx = it->second;
+        }
+        u32 water_id = xcwt ? lo.resolve(r.plugin, xcwt) : 0u;
+        if (aspc_idx == OSK_SSC_NONE && !water_id) continue;
+        OskSscCellAcoustic ca{};
+        ca.cell_form_id = r.form_id;
+        ca.acoustic_space_index = aspc_idx;
+        ca.water_form_id = water_id;
+        ca.flags = interior ? 1u : 0u;
+        cell_acoustics.push_back(ca);
+    }
+    std::sort(cell_acoustics.begin(), cell_acoustics.end(),
+              [](const OskSscCellAcoustic &a, const OskSscCellAcoustic &b) { return a.cell_form_id < b.cell_form_id; });
+
+    std::vector<OskSscWaterSound> water_sounds;
+    for (auto &kv : watr_rec) {
+        const Record &r = *kv.second;
+        RecordData d;
+        u32 snam = 0;
+        if (!lo.read(r, d) || !d.get(tag("SNAM"), snam) || !snam) continue;
+        water_sounds.push_back({r.form_id, lo.resolve(r.plugin, snam)});
+    }
+
+    auto snct_cat_of = [](std::string name) -> u8 {
+        name = lower(name);
+        if (name.rfind("audiocategory", 0) == 0) name.erase(0, 13);
+        if (name.rfind("amb", 0) == 0) return OSK_SCAT_AMBIENT;
+        if (name.rfind("mus", 0) == 0) return OSK_SCAT_MUSIC;
+        if (name.rfind("ui", 0) == 0 || name.rfind("pausedduringmenu_ui", 0) == 0) return OSK_SCAT_UI;
+        if (name.rfind("voc", 0) == 0 || name.rfind("voice", 0) == 0 || name.rfind("dialogue", 0) == 0)
+            return OSK_SCAT_VOICE;
+        return OSK_SCAT_SFX;
+    };
+    std::vector<OskSscSoundCategory> snct_list;
+    std::unordered_map<u32, u32> snct_index;
+    for (auto &kv : snct_rec) {
+        const Record &r = *kv.second;
+        RecordData d;
+        if (!lo.read(r, d)) continue;
+        OskSscSoundCategory c{};
+        c.form_id = r.form_id;
+        std::string edid = d.zstring(tag("EDID"));
+        copy_name(c.name, edid);
+        u32 pnam = 0;
+        if (d.get(tag("PNAM"), pnam) && pnam) c.parent_form_id = lo.resolve(r.plugin, pnam);
+        d.get(tag("FNAM"), c.flags);
+        c.static_vol_u16 = 65535u;
+        c.default_menu_u16 = 65535u;
+        if (const Subrecord *s = d.find(tag("VNAM")); s && s->size >= 2)
+            c.static_vol_u16 = (u16)(s->data[0] | (s->data[1] << 8));
+        if (const Subrecord *s = d.find(tag("UNAM")); s && s->size >= 2)
+            c.default_menu_u16 = (u16)(s->data[0] | (s->data[1] << 8));
+        c.category = snct_cat_of(edid);
+        snct_index[c.form_id] = (u32)snct_list.size();
+        snct_list.push_back(c);
+    }
+
+    std::vector<OskSscSoundOutput> sopm_list;
+    std::unordered_map<u32, u32> sopm_index;
+    for (auto &kv : sopm_rec) {
+        const Record &r = *kv.second;
+        RecordData d;
+        if (!lo.read(r, d)) continue;
+        OskSscSoundOutput o{};
+        o.form_id = r.form_id;
+        if (const Subrecord *s = d.find(tag("NAM1")); s && s->size >= 1) {
+            o.nam1_flags = s->data[0];
+            if (s->size >= 4) o.reverb_send_pct = s->data[3] > 100 ? 100 : s->data[3];
+        }
+        d.get(tag("MNAM"), o.mnam_type);
+        if (const Subrecord *s = d.find(tag("ONAM")); s && s->size >= 24) {
+            std::memcpy(o.onam_weights, s->data, 24);
+            o.has_onam = 1;
+        }
+        sopm_index[o.form_id] = (u32)sopm_list.size();
+        sopm_list.push_back(o);
+    }
+
+    std::vector<OskSscSndrLink> sndr_links;
+    for (auto &kv : sndr_soun) {
+        const Record &r = *kv.second;
+        RecordData d;
+        if (!lo.read(r, d)) continue;
+        OskSscSndrLink lk{};
+        lk.sndr_form_id = r.form_id;
+        lk.snct_index = OSK_SSC_NONE;
+        lk.sopm_index = OSK_SSC_NONE;
+        u32 ref = 0;
+        if (d.get(tag("GNAM"), ref) && ref) {
+            auto it = snct_index.find(lo.resolve(r.plugin, ref));
+            if (it != snct_index.end()) lk.snct_index = it->second;
+        }
+        if (d.get(tag("ONAM"), ref) && ref) {
+            auto it = sopm_index.find(lo.resolve(r.plugin, ref));
+            if (it != sopm_index.end()) lk.sopm_index = it->second;
+        }
+        if (lk.snct_index != OSK_SSC_NONE || lk.sopm_index != OSK_SSC_NONE) sndr_links.push_back(lk);
+    }
+
     // world default music: the world's region with RDMO is per cell; no WRLD music subrecord in LE (ZNAM?)
     OskSscHeader h{};
     h.magic = OSK_SSC_MAGIC;
@@ -571,6 +755,44 @@ std::vector<u8> build(const LoadOrder &lo, const Options &opt, Report *rep) {
     put(OSK_SSC_SEC_CELLS, out_cells.data(), sizeof(OskSscCell), out_cells.size());
     put(OSK_SSC_SEC_EMITTERS, emitters.data(), sizeof(OskSscEmitter), emitters.size());
     put(OSK_SSC_SEC_FOOTSTEPS, steps.data(), sizeof(OskSscFootstep), steps.size());
+
+    // Append backwards-compatible OSX1 extension block if any extended data was parsed.
+    const bool has_ext = !reverbs.empty() || !aspc_list.empty() || !cell_acoustics.empty() ||
+                         !water_sounds.empty() || !track_loops.empty() || !snct_list.empty() ||
+                         !sopm_list.empty() || !sndr_links.empty();
+    if (has_ext) {
+        while (out.size() % 8) out.push_back(0);
+        const u32 ext_off = (u32)out.size();
+        OskSscExtHeader eh{};
+        eh.magic = OSK_SSC_EXT_MAGIC;
+        eh.version = OSK_SSC_EXT_VERSION;
+        eh.header_size = sizeof eh;
+        out.insert(out.end(), sizeof eh, 0);
+        auto put_ext = [&](u32 sec, const void *data, size_t elem, size_t n) {
+            while (out.size() % 8) out.push_back(0);
+            eh.sec[sec].offset = (u32)out.size();
+            eh.sec[sec].count = (u32)n;
+            const u8 *p = (const u8 *)data;
+            out.insert(out.end(), p, p + elem * n);
+        };
+        put_ext(OSK_SSC_EXT_REVERBS, reverbs.data(), sizeof(OskSscReverb), reverbs.size());
+        put_ext(OSK_SSC_EXT_ACOUSTIC_SPACES, aspc_list.data(), sizeof(OskSscAcousticSpace), aspc_list.size());
+        put_ext(OSK_SSC_EXT_CELL_ACOUSTICS, cell_acoustics.data(), sizeof(OskSscCellAcoustic), cell_acoustics.size());
+        put_ext(OSK_SSC_EXT_WATER_SOUNDS, water_sounds.data(), sizeof(OskSscWaterSound), water_sounds.size());
+        put_ext(OSK_SSC_EXT_TRACK_LOOPS, track_loops.data(), sizeof(OskSscTrackLoop), track_loops.size());
+        put_ext(OSK_SSC_EXT_SNCT, snct_list.data(), sizeof(OskSscSoundCategory), snct_list.size());
+        put_ext(OSK_SSC_EXT_SOPM, sopm_list.data(), sizeof(OskSscSoundOutput), sopm_list.size());
+        put_ext(OSK_SSC_EXT_SNDR_LINKS, sndr_links.data(), sizeof(OskSscSndrLink), sndr_links.size());
+        while (out.size() % 8) out.push_back(0);
+        std::memcpy(out.data() + ext_off, &eh, sizeof eh);
+        h.reserved[0] = ext_off;
+        h.reserved[1] = OSK_SSC_EXT_MAGIC;
+        h.reserved[2] = (u32)(out.size() - ext_off);
+        log("  ext OSX1: %u revb, %u aspc, %u cell_acoustics, %u water, %u track_loops, %u snct, %u sopm, %u sndr_links\n",
+            (unsigned)reverbs.size(), (unsigned)aspc_list.size(), (unsigned)cell_acoustics.size(),
+            (unsigned)water_sounds.size(), (unsigned)track_loops.size(), (unsigned)snct_list.size(),
+            (unsigned)sopm_list.size(), (unsigned)sndr_links.size());
+    }
     while (out.size() % 8) out.push_back(0);
     std::memcpy(out.data(), &h, sizeof h);
 

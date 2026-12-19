@@ -1,10 +1,56 @@
 /* The conversation menu's movie: the speaker's lines and the player's choices. */
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
 #define W ui_swf
+
+/* Skyrim.esm GMST speech challenge thresholds (iSpeechChallengeDifficulty*). */
+static const int k_speech_diff[5] = {10, 40, 55, 70, 80};
+
+int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amulet_bonus) {
+    if (difficulty_tier < 0) difficulty_tier = 0;
+    if (difficulty_tier > 4) difficulty_tier = 4;
+    const f32 eff = speech_skill + (has_amulet_bonus ? 10.0f : 0.0f);
+    return eff >= (f32)k_speech_diff[difficulty_tier] ? 1 : 0;
+}
+
+/* Skyrim.esm GMST bribe cost: fBribeCostCurve=1.4, fBribeScale=0.5, fBribeSpeechcraftMult=0.1. */
+s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill) {
+    if (player_level < 1) player_level = 1;
+    const f32 base = powf((f32)player_level, 1.4f) * 20.0f * 0.5f;
+    f32 mult = 1.0f - (speech_skill * 0.01f * 0.1f * 4.0f);
+    if (mult < 0.25f) mult = 0.25f;
+    s32 cost = (s32)floorf(base * mult + 0.5f);
+    return cost < 10 ? 10 : cost;
+}
+
+static int has_ci_sub(const char *hay, const char *needle) {
+    if (!hay || !needle) return 0;
+    const size_t nlen = strlen(needle);
+    for (; *hay; hay++)
+        if (strncasecmp(hay, needle, nlen) == 0) return 1;
+    return 0;
+}
+
+void osk_ui_talk_format_choice(const char *text, u8 tag, s32 bribe_cost, char *out, u32 cap) {
+    if (!out || !cap) return;
+    const char *src = text ? text : "";
+    if (tag == OSK_SPEECH_PERSUADE && !has_ci_sub(src, "(Persuade)")) {
+        snprintf(out, cap, "%s (Persuade)", src);
+    } else if (tag == OSK_SPEECH_INTIMIDATE && !has_ci_sub(src, "(Intimidate)")) {
+        snprintf(out, cap, "%s (Intimidate)", src);
+    } else if (tag == OSK_SPEECH_BRIBE && !has_ci_sub(src, "(Bribe")) {
+        if (bribe_cost > 0) snprintf(out, cap, "%s (Bribe: %d Gold)", src, (int)bribe_cost);
+        else snprintf(out, cap, "%s (Bribe)", src);
+    } else {
+        snprintf(out, cap, "%s", src);
+    }
+}
 
 static struct {
     u32 turn;
@@ -63,7 +109,11 @@ static void talk_tick(f32 dt) {
     V.shown = 1;
     u32 n = 0;
     for (u32 i = 0; i < t->n && i < 64; i++) {
-        a[n++] = swfm_str(t->choices[i]);
+        char fmt[256];
+        const u8 tag = t->speech_tag ? t->speech_tag[i] : OSK_SPEECH_NONE;
+        const s32 bcost = t->bribe_cost ? t->bribe_cost[i] : 0;
+        osk_ui_talk_format_choice(t->choices[i], tag, bcost, fmt, sizeof fmt);
+        a[n++] = swfm_str(fmt);
         a[n++] = swf_bool(t->fresh[i]);
         a[n++] = swf_num(i);
     }

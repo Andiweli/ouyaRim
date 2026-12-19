@@ -93,4 +93,74 @@ int osk_game_settings_set_gmst(OskGameSettings *s, const char *editor_id, f32 va
 /* Apply a converted MOVT record (first 8 floats of SPED). */
 void osk_game_settings_set_movt(OskGameSettings *s, OskMoveType type, const f32 sped[8]);
 
+/* Runtime Skyrim.ini / SkyrimPrefs.ini overrides (loaded once at startup; zero alloc per frame). */
+typedef struct OskIniOverrides {
+    /* Gameplay / General / Interface */
+    f32 timescale;
+    int difficulty;
+    s32 inventory_ask_quantity_at;   /* iInventoryAskQuantityAt (default 5) */
+    int show_floating_markers;       /* bShowFloatingQuestMarkers */
+    int show_compass;                /* bShowCompass */
+    int dialogue_subtitles;          /* bDialogueSubtitles */
+    int general_subtitles;           /* bGeneralSubtitles */
+    f32 hud_opacity;                 /* fHUDOpacity */
+    int always_run;                  /* bAlwaysRunByDefault */
+    u32 interior_cell_buffer;        /* uInterior Cell Buffer (default 3) */
+    u32 exterior_cell_buffer;        /* uExterior Cell Buffer (default 36) */
+    int preemptively_unload_cells;   /* bPreemptivelyUnloadCells */
+    /* Audio */
+    f32 master_volume;
+    f32 music_volume;
+    f32 effects_volume;
+    f32 voice_volume;
+    f32 reverb_transition_time;      /* fReverbTransitionTime:Audio (2.0 s) */
+    f32 non_highlight_speech_atten;  /* fNonHighlightSpeechAtten:Audio (-6.0 dB) */
+    f32 highlight_speech_overlap;    /* fHighlightSpeechOverlap:Audio (0.5 s) */
+    f32 as_fade_in_time;             /* fASFadeInTime:Audio (3.0 s) */
+    f32 as_fade_out_time;            /* fASFadeOutTime:Audio (8.0 s) */
+    f32 water_fade_in_sec;           /* fWaterAudioFadeInSeconds:Audio (3.0 s) */
+    f32 water_fade_out_sec;          /* fWaterAudioFadeOutSeconds:Audio (5.0 s) */
+    f32 menu_fade_in_time;           /* fMenuModeFadeInTime:Audio (0.5 s) */
+    f32 menu_fade_out_time;          /* fMenuModeFadeOutTime:Audio (0.5 s) */
+    f32 voice_duck_fade_in;          /* fNonDialogVoiceDuckingFadeIn:Audio (1.0 s) */
+    f32 voice_duck_fade_out;         /* fNonDialogVoiceDuckingFadeOut:Audio (1.5 s) */
+    f32 hard_landing_threshold;      /* fHardLandingDamageThreshold:Audio (500.0) */
+    /* SaveGame */
+    int disable_auto_save;           /* bDisableAutoSave:SaveGame */
+    f32 autosave_every_x_mins;       /* fAutosaveEveryXMins:SaveGame (15.0) */
+    int save_on_travel;              /* bSaveOnTravel */
+    int save_on_wait;                /* bSaveOnWait */
+    int save_on_rest;                /* bSaveOnRest */
+    int save_on_pause;               /* bSaveOnPause */
+    /* Stealth / Combat */
+    f32 sneak_max_distance;          /* fSneakMaxDistance (2500.0) */
+    f32 sneak_running_mult;          /* fSneakRunningMult (1.5) */
+    f32 sneak_light_mult;            /* fSneakLightMult (0.33) */
+    f32 combat_aim_assist;           /* fCombatAimAssist */
+    /* LOD / Display */
+    f32 lod_fade_actors;             /* fLODFadeOutMultActors (6.0) */
+    f32 lod_fade_items;              /* fLODFadeOutMultItems (3.0) */
+    f32 lod_fade_objects;            /* fLODFadeOutMultObjects (5.0) */
+    f32 lod_fade_skycell;            /* fLODFadeOutMultSkyCell (1.0) */
+    f32 lod_fade_percent;            /* fLODFadeOutPercent (0.6) */
+    f32 lod_bound_radius_mult;       /* fLODBoundRadiusMult (3.0) */
+    f32 lod_distance_mult;           /* fDistanceMultiplier (1.0) */
+    f32 lod_fade_out_thresh;         /* fFadeOutThreshold (0.3) */
+    f32 lod_fade_in_thresh;          /* fFadeInThreshold (0.7) */
+    f32 lod_fade_in_time;            /* fFadeInTime (2.0) */
+    f32 lod_fade_out_time;           /* fFadeOutTime (2.0) */
+    int display_lod_land;            /* bDisplayLODLand (1) */
+    int reflect_lod_land;            /* bReflectLODLand (1) */
+    u32 keys_applied;
+} OskIniOverrides;
+
+void osk_ini_defaults(OskIniOverrides *ini);
+/* Zero-allocation INI buffer parser. Applies overrides to gs (optional) and ini (optional). Returns # of keys applied. */
+int osk_settings_parse_ini_buffer(OskGameSettings *gs, OskIniOverrides *ini, const char *text, size_t len);
+/* Load optional Skyrim.ini / SkyrimPrefs.ini from disk (e.g. "ux0:data/opensk/Skyrim.ini").
+ * Returns -1 if file is absent (zero cost), otherwise count of recognized overrides applied. */
+int osk_settings_load_ini(OskGameSettings *gs, OskIniOverrides *ini, const char *path);
+/* Global runtime INI snapshot (initialized to Skyrim LE defaults, updated by osk_settings_load_ini). */
+const OskIniOverrides *osk_settings_ini(void);
+
 #endif

@@ -186,6 +186,149 @@ static inline const void *osk_ssc_section(const void *payload, u32 sec, u32 *cou
     return (const u8 *)payload + h->sec[sec].offset;
 }
 
+/* ------------------------------------------------------------------ Backwards-compatible extension block ("OSX1")
+ * Appended after the v1 sections when present:
+ *   OskSscHeader.reserved[0] = byte offset of OskSscExtHeader from payload start (8-byte aligned; 0 in v1 paks)
+ *   OskSscHeader.reserved[1] = OSK_SSC_EXT_MAGIC
+ *   OskSscHeader.reserved[2] = total byte size of extension block (including OskSscExtHeader and its sections)
+ * Existing v1 paks have reserved[0..3] == 0 and continue to work unchanged. */
+#define OSK_SSC_EXT_MAGIC OSK_FOURCC('O', 'S', 'X', '1')
+#define OSK_SSC_EXT_VERSION 1u
+
+enum {
+    OSK_SSC_EXT_REVERBS = 0,     /* OskSscReverb[], sorted by form_id */
+    OSK_SSC_EXT_ACOUSTIC_SPACES, /* OskSscAcousticSpace[], sorted by form_id */
+    OSK_SSC_EXT_CELL_ACOUSTICS,  /* OskSscCellAcoustic[], sorted by cell_form_id */
+    OSK_SSC_EXT_WATER_SOUNDS,    /* OskSscWaterSound[], sorted by water_form_id */
+    OSK_SSC_EXT_TRACK_LOOPS,     /* OskSscTrackLoop[], sorted by track_index */
+    OSK_SSC_EXT_SNCT,            /* OskSscSoundCategory[], sorted by form_id */
+    OSK_SSC_EXT_SOPM,            /* OskSscSoundOutput[], sorted by form_id */
+    OSK_SSC_EXT_SNDR_LINKS,      /* OskSscSndrLink[], sorted by sndr_form_id */
+    OSK_SSC_EXT_COUNT
+};
+
+typedef struct OskSscExtHeader {
+    u32 magic;       /* OSK_SSC_EXT_MAGIC */
+    u16 version;     /* OSK_SSC_EXT_VERSION */
+    u16 header_size; /* sizeof(OskSscExtHeader) */
+    OskSscSection sec[OSK_SSC_EXT_COUNT]; /* offsets are relative to payload start */
+    u32 reserved[2];
+} OskSscExtHeader;
+OSK_STATIC_ASSERT(sizeof(OskSscExtHeader) == 8 + 8 * OSK_SSC_EXT_COUNT + 8, "OskSscExtHeader size");
+
+/* REVB record (all 14 I3DL2 parameters from Skyrim.esm REVB DATA). */
+typedef struct OskSscReverb {
+    u32 form_id;
+    u16 decay_ms;           /* 0..20000 ms (reverberation decay time) */
+    u16 hf_ref_hz;          /* 20..20000 Hz (HF reference frequency) */
+    s8 room_filter_db;      /* -100..0 dB (room master filter) */
+    s8 room_hf_filter_db;   /* -100..0 dB (room HF filter) */
+    s8 reflections_db;      /* -100..10 dB (early reflections gain) */
+    s8 reverb_amp_db;       /* -100..20 dB (late reverb gain) */
+    u8 decay_hf_ratio_pct;  /* 10..200 (percent, 100 = 1.00) */
+    u8 reflect_delay_ms;    /* 0..255 ms (early reflection delay) */
+    u8 reverb_delay_ms;     /* 0..100 ms (late reverb delay) */
+    u8 diffusion_pct;       /* 0..100% */
+    u8 density_pct;         /* 0..100% */
+    u8 flags;               /* REVB DATA byte 13 */
+    u8 pad[2];
+    char name[28];          /* EDID, NUL-terminated */
+} OskSscReverb;             /* 48 B */
+OSK_STATIC_ASSERT(sizeof(OskSscReverb) == 48, "OskSscReverb size");
+
+/* ASPC record (Acoustic Space). */
+typedef struct OskSscAcousticSpace {
+    u32 form_id;
+    u32 ambient_sound;      /* SNAM: SNDR/SOUN ambient loop form_id (0 = none) */
+    u32 region_override;    /* RDAT: REGN form_id for region sound override (0 = none) */
+    u32 reverb_index;       /* BNAM -> index into OSK_SSC_EXT_REVERBS (OSK_SSC_NONE = none) */
+} OskSscAcousticSpace;      /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskSscAcousticSpace) == 16, "OskSscAcousticSpace size");
+
+/* Per-cell acoustic space (XCAS) and water type (XCWT). */
+typedef struct OskSscCellAcoustic {
+    u32 cell_form_id;
+    u32 acoustic_space_index; /* index into OSK_SSC_EXT_ACOUSTIC_SPACES (OSK_SSC_NONE = none) */
+    u32 water_form_id;        /* XCWT WATR form_id (0 = default/none) */
+    u32 flags;                /* bit 0 = interior */
+} OskSscCellAcoustic;         /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskSscCellAcoustic) == 16, "OskSscCellAcoustic size");
+
+/* WATR SNAM water ambient loop. */
+typedef struct OskSscWaterSound {
+    u32 water_form_id;
+    u32 ambient_sound;      /* SNAM: SNDR/SOUN form_id */
+} OskSscWaterSound;         /* 8 B */
+OSK_STATIC_ASSERT(sizeof(OskSscWaterSound) == 8, "OskSscWaterSound size");
+
+/* MUST LNAM mid-track loop cue points. */
+typedef struct OskSscTrackLoop {
+    u32 track_index;        /* index into OSK_SSC_SEC_TRACKS */
+    u32 loop_count;         /* 0 = infinite loop, >0 = repeat count */
+    f32 loop_begin_sec;     /* LNAM @0 */
+    f32 loop_end_sec;       /* LNAM @4 */
+} OskSscTrackLoop;          /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskSscTrackLoop) == 16, "OskSscTrackLoop size");
+
+/* SNCT Sound Category parent-child hierarchy. */
+enum {
+    OSK_SSC_SNCTF_MUTE_SUBMERGED = 1u << 0,
+    OSK_SSC_SNCTF_ON_MENU = 1u << 1,
+    OSK_SSC_SNCTF_PAUSE_MENU = 1u << 2,
+    OSK_SSC_SNCTF_PAUSE_LOAD = 1u << 3
+};
+typedef struct OskSscSoundCategory {
+    u32 form_id;
+    u32 parent_form_id;     /* PNAM (0 = root) */
+    u32 flags;              /* FNAM */
+    u16 static_vol_u16;     /* VNAM (0..65535 -> 0..1) */
+    u16 default_menu_u16;   /* UNAM (0..65535 -> 0..1) */
+    u8 category;            /* resolved OSK_SCAT_* */
+    u8 pad[3];
+    char name[28];          /* EDID */
+} OskSscSoundCategory;      /* 48 B */
+OSK_STATIC_ASSERT(sizeof(OskSscSoundCategory) == 48, "OskSscSoundCategory size");
+
+/* SOPM Output Model extra parameters (NAM1 reverb send %, MNAM type, ONAM channel weights). */
+typedef struct OskSscSoundOutput {
+    u32 form_id;
+    u32 mnam_type;          /* MNAM (0 = Mono, 1 = Stereo / uses ONAM) */
+    u8 nam1_flags;          /* NAM1[0] */
+    u8 reverb_send_pct;     /* NAM1[3] (0..100%) */
+    u8 has_onam;            /* 1 if ONAM channel weights present */
+    u8 pad;
+    u8 onam_weights[24];    /* ONAM 24-byte channel matrix weights (0..100) */
+} OskSscSoundOutput;        /* 36 B */
+OSK_STATIC_ASSERT(sizeof(OskSscSoundOutput) == 36, "OskSscSoundOutput size");
+
+/* SNDR -> SNCT / SOPM cross-reference for runtime reverb send % and hierarchical SNCT volume. */
+typedef struct OskSscSndrLink {
+    u32 sndr_form_id;
+    u32 snct_index;         /* index into OSK_SSC_EXT_SNCT (OSK_SSC_NONE = none) */
+    u32 sopm_index;         /* index into OSK_SSC_EXT_SOPM (OSK_SSC_NONE = none) */
+    u32 pad;
+} OskSscSndrLink;           /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskSscSndrLink) == 16, "OskSscSndrLink size");
+
+static inline const OskSscExtHeader *osk_ssc_ext_header(const void *payload, u32 payload_size) {
+    const OskSscHeader *h = (const OskSscHeader *)payload;
+    if (!h || h->reserved[1] != OSK_SSC_EXT_MAGIC || h->reserved[0] < sizeof(OskSscHeader) ||
+        (h->reserved[0] & 7u) != 0 || (u64)h->reserved[0] + sizeof(OskSscExtHeader) > payload_size)
+        return NULL;
+    const OskSscExtHeader *eh = (const OskSscExtHeader *)((const u8 *)payload + h->reserved[0]);
+    if (eh->magic != OSK_SSC_EXT_MAGIC || eh->version != OSK_SSC_EXT_VERSION || eh->header_size != sizeof(*eh))
+        return NULL;
+    return eh;
+}
+
+static inline const void *osk_ssc_ext_section(const void *payload, u32 payload_size, u32 ext_sec, u32 *count) {
+    if (count) *count = 0;
+    const OskSscExtHeader *eh = osk_ssc_ext_header(payload, payload_size);
+    if (!eh || ext_sec >= OSK_SSC_EXT_COUNT || !eh->sec[ext_sec].count) return NULL;
+    if (count) *count = eh->sec[ext_sec].count;
+    return (const u8 *)payload + eh->sec[ext_sec].offset;
+}
+
 /* Bit for an hour in [0, 24). */
 static inline u64 osk_ssc_hour_bit(f32 hour) {
     int h = (int)(hour * 2.0f);

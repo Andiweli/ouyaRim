@@ -52,6 +52,9 @@ typedef enum OskUiScreen {
     OSK_UI_TRAIN,      /* osk_ui_open_train */
     OSK_UI_LOCK,       /* osk_ui_open_lock */
     OSK_UI_BOOK,       /* osk_ui_open_book */
+    OSK_UI_GIFT,       /* osk_ui_open_gift: GiftMenu for followers/spouses/children */
+    OSK_UI_CREDITS,    /* osk_ui_open_credits: scrollable CreditsMenu */
+    OSK_UI_TUTORIAL,   /* osk_ui_open_tutorial: TutorialMenu / Journal Help viewer */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -76,6 +79,22 @@ typedef struct OskUiEvent {
     int slot;
 } OskUiEvent;
 
+/* Remappable gameplay control actions (persisted in OskUiSettings.keybinds). */
+typedef enum OskControlAction {
+    OSK_ACT_LEFT_HAND = 0,
+    OSK_ACT_RIGHT_HAND,
+    OSK_ACT_ACTIVATE,
+    OSK_ACT_READY,
+    OSK_ACT_TWEEN,
+    OSK_ACT_POV,
+    OSK_ACT_JUMP,
+    OSK_ACT_SPRINT,
+    OSK_ACT_SHOUT,
+    OSK_ACT_SNEAK,
+    OSK_ACT_JOURNAL,
+    OSK_ACT_COUNT
+} OskControlAction;
+
 typedef struct OskUiSettings {
     f32 timescale;     /* game seconds per real second */
     int hud;           /* debug HUD visible */
@@ -90,6 +109,9 @@ typedef struct OskUiSettings {
     /* Autosave toggles and fade sliders (0..1) */
     int autosave_rest, autosave_wait, autosave_travel, autosave_character;
     f32 fade_actor, fade_item, fade_object;
+    /* Appended backwards-compatibly (older settings.oss keeps defaults): */
+    u32 keybinds[OSK_ACT_COUNT]; /* Vita OSK_BTN_* bit per OskControlAction */
+    s32 quantity_threshold;      /* Skyrim.esm iInventoryAskQuantityAt (default 5) */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
@@ -107,6 +129,9 @@ typedef struct OskUiMagic { /* the app's magic (app_magic.c) */
     int (*unlock_shout)(u32 shout_form); /* spend 1 Dragon Soul to unlock next learned word; 1 on success */
 } OskUiMagic;
 
+/* Dialogue speech check tags (Persuade / Intimidate / Bribe). */
+enum { OSK_SPEECH_NONE = 0, OSK_SPEECH_PERSUADE = 1, OSK_SPEECH_INTIMIDATE = 2, OSK_SPEECH_BRIBE = 3 };
+
 typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
     int active, speaking;        /* speaking: `line` is being said; else the choices are up */
     const char *speaker, *line;
@@ -117,7 +142,17 @@ typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
     void (*choose)(u32 index);
     void (*skip)(void);
     void (*leave)(void);
+    /* Optional trailing fields (zero-init safe): per-choice speech check tag & bribe gold cost. */
+    const u8 *speech_tag;        /* OSK_SPEECH_* per choice (NULL = auto-detect from text) */
+    const s32 *bribe_cost;       /* gold amount when OSK_SPEECH_BRIBE (NULL = omit amount) */
 } OskUiTalk;
+
+/* Format dialogue choice with (Persuade) / (Intimidate) / (Bribe: X Gold) suffix if not already present. */
+void osk_ui_talk_format_choice(const char *text, u8 tag, s32 bribe_cost, char *out, u32 cap);
+/* Skyrim.esm GMST speech check (tier: 0 VeryEasy=10, 1 Easy=40, 2 Average=55, 3 Hard=70, 4 VeryHard=80). */
+int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amulet_bonus);
+/* Skyrim.esm GMST bribe cost (fBribeCostCurve=1.4, fBribeScale=0.5, fBribeSpeechcraftMult=0.1). */
+s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill);
 
 /* What the local map can show. */
 typedef struct OskUiLocalMap {
@@ -202,6 +237,43 @@ void osk_ui_draw_status(const OskUiDraw *d);
 /* Settings persistence (a SETT chunk in its own small file, same container format). */
 u32 osk_ui_settings_image(void *buf, u32 cap);
 int osk_ui_settings_from_image(const void *data, u32 size);
+
+/* Controls remapping with conflict swap & persistence in settings.oss. */
+void osk_ui_controls_defaults(u32 out_binds[OSK_ACT_COUNT]);
+int osk_ui_controls_remap(int action, u32 vita_btn);
+void osk_ui_controls_reset(void);
+const char *osk_ui_controls_button_name(u32 vita_btn);
+const char *osk_ui_controls_action_name(int action);
+
+/* QuantityMenu / stack-split slider popup (Skyrim.esm iInventoryAskQuantityAt, default 5). */
+typedef void (*OskUiQuantityFn)(void *user, s32 amount); /* amount <= 0 means cancelled */
+void osk_ui_set_quantity_threshold(s32 threshold);
+s32 osk_ui_quantity_threshold(void);
+int osk_ui_open_quantity(const char *prompt, s32 min_val, s32 max_val, s32 initial, OskUiQuantityFn fn, void *user);
+int osk_ui_quantity_active(void);
+s32 osk_ui_quantity_value(void);
+
+/* GiftMenu (followers, spouses, children). */
+typedef struct OskUiGift {
+    u32 target_ref;
+    u32 target_base;
+    u32 filter_list;   /* optional FLST of accepted items, 0 = all non-quest items */
+    const char *name;
+    s32 disposition;   /* current disposition (0..100), updated on gift */
+    void (*on_gift)(void *user, u32 target_ref, u32 item_form, s32 count, s32 value);
+    void *user;
+} OskUiGift;
+int osk_ui_open_gift(const OskUiGift *g);
+
+/* CreditsMenu and TutorialMenu / Journal Help viewer. */
+void osk_ui_open_credits(void);
+void osk_ui_open_tutorial(u32 topic_index);
+u32 osk_ui_tutorial_count(void);
+const char *osk_ui_tutorial_title(u32 index);
+const char *osk_ui_tutorial_body(u32 index);
+
+/* Staff Enchanter workbench mode (Dragonborn / Skyrim parity). */
+int osk_ui_open_staff_enchanter(u32 furniture);
 
 /* ---- the map's places (ui_map.c), the journal (ui_records.c) ---- */
 typedef struct OskUiMarker {

@@ -1,6 +1,7 @@
 /* App glue for engine/chargen (T-CHARGEN): see app_chargen.h. */
 #include "app/app_chargen.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -173,3 +174,34 @@ void osk_app_race_menu_closed(void) {
 }
 
 int osk_app_race_menu_open(void) { return RQ.open; }
+
+void app_chargen_set_creature_form(OskCgCreatureForm form) {
+    if (osk_cg_get_creature_form() == form) return;
+    osk_cg_set_creature_form(form);
+    if (C.ready && C.look.race) {
+        OskCgLook copy = C.look;
+        OskCgBuilt old = C.built;
+        memset(&C.built, 0, sizeof C.built);
+        osk_cg_build(&copy, &C.built);
+        for (u32 i = 0; i < C.built.count; i++) osk_body_alias_mesh(C.built.key[i], C.built.src_key[i]);
+        C.rev++;
+        osk_app_refresh_body();
+        for (u32 i = 0; i < old.count; i++) osk_body_alias_mesh(old.key[i], 0);
+        osk_cg_built_release(&old);
+    }
+}
+
+void app_chargen_camera(f32 orbit_yaw, f32 orbit_pitch, f32 distance, f32 target_z,
+                        const f32 player_pos[3], f32 player_yaw,
+                        f32 out_eye[3], f32 *out_yaw, f32 *out_pitch) {
+    if (!player_pos || !out_eye) return;
+    const f32 dist = distance > 20.0f ? distance : 58.0f;
+    const f32 ang = player_yaw + orbit_yaw;
+    const f32 cp = cosf(orbit_pitch), sp = sinf(orbit_pitch);
+    /* Front of character is along (sin(player_yaw), cos(player_yaw)); camera stands in front looking back. */
+    out_eye[0] = player_pos[0] + sinf(ang) * dist * cp;
+    out_eye[1] = player_pos[1] + cosf(ang) * dist * cp;
+    out_eye[2] = player_pos[2] + target_z + sinf(orbit_pitch) * dist * 0.6f;
+    if (out_yaw) *out_yaw = ang + 3.14159265f;
+    if (out_pitch) *out_pitch = -orbit_pitch * 0.5f - (sp * 0.1f);
+}

@@ -14,6 +14,7 @@
 #define W ui_swf
 #define GRINDSTONE 0x00088108u
 #define ARMOR_BENCH 0x000ADB78u
+#define STAFF_ENCHANTER_KW 0x04017739u /* DLC2CraftingStaffEnchanter */
 
 Craft craft;
 static int s_ready, s_clear; /* can craft, clear */
@@ -229,15 +230,32 @@ int osk_ui_open_craft(u32 furniture) {
     craft.base = furniture;
     craft.name[0] = 0;
     switch (craft.f.bench) {
-    case 3: case 4: craft.mode = &craft_mode_enchant; break;
+    case 3: case 4:
+        craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff : &craft_mode_enchant;
+        break;
     case 5: case 6: craft.mode = &craft_mode_alchemy; break;
+    case 7: craft.mode = &craft_mode_staff; break;
     default:
         if (!craft.f.keyword) return 0;
-        craft.mode = craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH ? &craft_mode_improve : &craft_mode_make;
+        craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff
+                   : (craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH) ? &craft_mode_improve : &craft_mode_make;
     }
     if (ui_row("UNAM", furniture, &name, sizeof name)) ui_stru(name.name, craft.name, sizeof craft.name);
     if (craft.mode == &craft_mode_improve) snprintf(craft.name, sizeof craft.name, craft.f.keyword == GRINDSTONE ? "Weapon Smithing" : "Armor Smithing");
+    if (craft.mode == &craft_mode_staff) snprintf(craft.name, sizeof craft.name, "Staff Enchanter");
     if (craft.mode->clear || craft.mode == &craft_mode_enchant) snprintf(craft.name, sizeof craft.name, "%s", osk_av_names[craft.f.skill]);
+    osk_ui_open(OSK_UI_CRAFT);
+    return 1;
+}
+
+int osk_ui_open_staff_enchanter(u32 furniture) {
+    memset(&craft, 0, sizeof craft);
+    craft.base = furniture;
+    craft.f.bench = 7;
+    craft.f.skill = OSK_AV_ENCHANTING;
+    craft.f.keyword = STAFF_ENCHANTER_KW;
+    craft.mode = &craft_mode_staff;
+    snprintf(craft.name, sizeof craft.name, "Staff Enchanter");
     osk_ui_open(OSK_UI_CRAFT);
     return 1;
 }

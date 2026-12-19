@@ -51,7 +51,12 @@ OSK_STATIC_ASSERT(sizeof(OskSaveHeader) == 128, "OskSaveHeader size");
 
 /* bits 8..15 level (capped at 255; the full level is in `reserved`), 16..23 race (form - 13740h + 1).
  * PACKED_LABEL: label holds "place\0name\0" back to back (a name longer than 15 characters). */
-enum { OSK_SAVEF_QUICK = 1u << 0, OSK_SAVEF_NEW_GAME = 1u << 1, OSK_SAVEF_PACKED_LABEL = 1u << 2 };
+enum {
+    OSK_SAVEF_QUICK = 1u << 0,
+    OSK_SAVEF_NEW_GAME = 1u << 1,
+    OSK_SAVEF_PACKED_LABEL = 1u << 2,
+    OSK_SAVEF_AUTO = 1u << 3
+};
 
 typedef struct OskSaveChunk {
     u32 fourcc;
@@ -67,7 +72,7 @@ typedef struct OskSaveChunk {
 #define OSK_SAVE_CHUNK_QUEST OSK_FOURCC('Q', 'U', 'S', 'T')    /* osk_quest_save blob (quests, globals, refs, VM) */
 #define OSK_SAVE_CHUNK_MAP OSK_FOURCC('M', 'A', 'P', 'D')      /* ui: discovered map markers */
 #define OSK_SAVE_CHUNK_FOG OSK_FOURCC('F', 'O', 'G', 'W')      /* ui: where the player has been (the local map's fog of war) */
-#define OSK_SAVE_CHUNK_THUMB OSK_FOURCC('T', 'H', 'M', 'B')    /* optional thumbnail (reserved, not written yet) */
+#define OSK_SAVE_CHUNK_THUMB OSK_FOURCC('T', 'H', 'M', 'B')    /* optional downsampled thumbnail (OskSaveThumbHeader + pixels) */
 #define OSK_SAVE_CHUNK_ACTORS OSK_FOURCC('A', 'C', 'T', 'R')   /* A1: osk_actors_save blob (dead refs, moved actors) */
 #define OSK_SAVE_CHUNK_COMBAT OSK_FOURCC('C', 'M', 'B', 'T')   /* A1: app: player combat state + NPC combatant registry */
 #define OSK_SAVE_CHUNK_MADE OSK_FOURCC('M', 'A', 'D', 'E')
@@ -77,6 +82,9 @@ typedef struct OskSaveChunk {
 #define OSK_SAVE_CHUNK_LOOT OSK_FOURCC('L', 'O', 'O', 'T')     /* I1: osk_loot_save (containers/corpses the player changed) */
 #define OSK_SAVE_CHUNK_FAVORITES OSK_FOURCC('F', 'A', 'V', 'S') /* osk_favorites_save */
 #define OSK_SAVE_CHUNK_MAGIC OSK_FOURCC('M', 'A', 'G', 'C')    /* M1: OskMagicSave (known/equipped spells, shout cooldown, Light) */
+#define OSK_SAVE_CHUNK_PHYS OSK_FOURCC('P', 'H', 'Y', 'S')     /* optional moved physics clutter bodies */
+#define OSK_SAVE_CHUNK_WSTA OSK_FOURCC('W', 'S', 'T', 'A')     /* optional world/door/weather/IMAD/active-anim deltas */
+#define OSK_SAVE_CHUNK_XDAT OSK_FOURCC('X', 'D', 'A', 'T')     /* optional extended per-instance ExtraData */
 
 u32 osk_crc32(u32 crc, const void *data, size_t size); /* crc = 0 to start; standard reflected 0xEDB88320 */
 u32 osk_save_build_hash(void);
@@ -146,10 +154,112 @@ OskResult osk_savefs_remove(const char *path);             /* OK if missing */
 OskResult osk_savefs_write(const char *path, const void *data, u32 size); /* create/truncate + write + close */
 u64 osk_savefs_now(void);                                  /* seconds since 1970, 0 unknown */
 
+/* ---- optional chunks: thumbnails (THMB), physics (PHYS), world state (WSTA), ExtraData (XDAT) ---- */
+#define OSK_SAVE_THUMB_W 128u
+#define OSK_SAVE_THUMB_H 72u
+#define OSK_SAVE_THUMB_FMT_RGB565 1u /* 128x72x2 = 18432 B (18 KB) */
+#define OSK_SAVE_THUMB_FMT_RGB888 2u /* 128x72x3 = 27648 B */
+#define OSK_SAVE_THUMB_MAX_BYTES (OSK_SAVE_THUMB_W * OSK_SAVE_THUMB_H * 3u)
+
+typedef struct OskSaveThumbHeader {
+    u16 width;
+    u16 height;
+    u16 format; /* OSK_SAVE_THUMB_FMT_* */
+    u16 flags;
+} OskSaveThumbHeader;
+OSK_STATIC_ASSERT(sizeof(OskSaveThumbHeader) == 8, "OskSaveThumbHeader size");
+
+u32 osk_save_thumb_byte_size(u16 width, u16 height, u16 format);
+u32 osk_save_thumb_downsample_rgba(const u8 *src_rgba, u32 src_w, u32 src_h, u32 src_stride,
+                                   u16 dst_w, u16 dst_h, u16 format, void *dst_pixels);
+int osk_save_thumb_to_rgba(const OskSaveThumbHeader *hdr, const void *pixels, u8 *dst_rgba, u32 dst_cap);
+void osk_save_put_thumb(OskSaveWriter *w, u16 width, u16 height, u16 format, const void *pixels);
+int osk_save_read_thumb(const OskSaveImage *img, OskSaveThumbHeader *out_hdr,
+                        const void **out_pixels, u32 *out_bytes);
+OskResult osk_save_read_file_thumb(const char *path, OskSaveThumbHeader *out_hdr,
+                                   void *dst_pixels, u32 dst_cap, u32 *out_bytes);
+
+typedef struct OskSavePhysBody {
+    u32 ref_form;
+    u32 cell_form;
+    f32 pos[3];
+    f32 rot[4];     /* quaternion xyzw */
+    f32 lin_vel[3];
+    f32 ang_vel[3];
+    u32 flags;      /* bit 0: sleeping, bit 1: settled, bit 2: disabled */
+} OskSavePhysBody;
+
+typedef struct OskSaveDoorState {
+    u32 ref_form;
+    u8 open_state;  /* 0 closed, 1 opening, 2 open, 3 closing */
+    u8 lock_level;  /* 0..100 */
+    u8 locked;
+    u8 flags;
+    f32 open_frac;  /* 0..1 */
+} OskSaveDoorState;
+
+typedef struct OskSaveAnimState {
+    u32 ref_form;
+    u32 anim_hash;
+    f32 anim_time;
+    u32 flags;
+} OskSaveAnimState;
+
+typedef struct OskSaveWorldState {
+    u32 weather_form;
+    u32 prev_weather_form;
+    f32 weather_blend;
+    f32 weather_timer;
+    u32 imad_form;
+    f32 imad_strength;
+    f32 imad_time;
+    f32 timescale;
+    u32 door_count;
+    u32 anim_count;
+} OskSaveWorldState;
+
+typedef struct OskSaveExtraData {
+    u32 ref_form;
+    u32 owner_form;
+    u32 ench_form;
+    f32 charge;
+    f32 health_pct;     /* tempering quality: 1.0 = base, >1.0 = tempered */
+    u32 soul_level;
+    u32 poison_form;
+    u16 poison_count;
+    u16 flags;
+    char custom_name[32];
+} OskSaveExtraData;
+
+void osk_save_put_phys(OskSaveWriter *w, const OskSavePhysBody *bodies, u32 count);
+u32 osk_save_read_phys(const OskSaveImage *img, OskSavePhysBody *out, u32 cap);
+
+void osk_save_put_wsta(OskSaveWriter *w, const OskSaveWorldState *ws,
+                       const OskSaveDoorState *doors, u32 door_count,
+                       const OskSaveAnimState *anims, u32 anim_count);
+int osk_save_read_wsta(const OskSaveImage *img, OskSaveWorldState *out_ws,
+                       OskSaveDoorState *out_doors, u32 door_cap, u32 *out_door_count,
+                       OskSaveAnimState *out_anims, u32 anim_cap, u32 *out_anim_count);
+
+void osk_save_put_xdat(OskSaveWriter *w, const OskSaveExtraData *items, u32 count);
+u32 osk_save_read_xdat(const OskSaveImage *img, OskSaveExtraData *out, u32 cap);
+
 /* ---- slots + worker thread (save_io.c) ---- */
 #define OSK_SAVE_SLOT_QUICK 0
-#define OSK_SAVE_SLOTS 24   /* quick + 23 */
-#define OSK_SAVE_SLOT_SETTINGS OSK_SAVE_SLOTS /* settings.oss: WRITE/READ only, not listed by SCAN */
+#define OSK_SAVE_SLOTS 24          /* legacy count (quick + 23); preserved for backwards compatibility */
+#define OSK_SAVE_MANUAL_FIRST 1
+#define OSK_SAVE_MANUAL_SLOTS 64   /* slot1.oss .. slot64.oss */
+#define OSK_SAVE_SLOT_AUTO_BASE (OSK_SAVE_MANUAL_FIRST + OSK_SAVE_MANUAL_SLOTS) /* 65: autosave1..3.oss */
+#define OSK_SAVE_AUTO_SLOTS 3
+#define OSK_SAVE_TOTAL_SLOTS (1 + OSK_SAVE_MANUAL_SLOTS + OSK_SAVE_AUTO_SLOTS) /* 68 */
+#define OSK_SAVE_SLOT_SETTINGS OSK_SAVE_TOTAL_SLOTS /* settings.oss: WRITE/READ only, not listed by SCAN */
+
+static inline int osk_save_slot_is_auto(int slot) {
+    return slot >= OSK_SAVE_SLOT_AUTO_BASE && slot < OSK_SAVE_SLOT_AUTO_BASE + OSK_SAVE_AUTO_SLOTS;
+}
+static inline int osk_save_slot_is_manual(int slot) {
+    return slot >= OSK_SAVE_MANUAL_FIRST && slot < OSK_SAVE_MANUAL_FIRST + OSK_SAVE_MANUAL_SLOTS;
+}
 
 typedef struct OskSaveSlotInfo {
     int valid;          /* 1 = header readable and consistent */
@@ -186,6 +296,37 @@ int osk_save_io_poll(OskSaveIoResult *out);
 const OskSaveSlotInfo *osk_save_io_slot(int slot);
 /* Newest valid slot by save_index then timestamp, -1 if none. */
 int osk_save_io_latest(void);
+/* Highest save_index across all valid slots (0 if none). */
+u32 osk_save_io_max_index(void);
+
+/* ---- rotating autosaves (3 slots: autosave1..3.oss) ---- */
+typedef enum OskAutosaveReason {
+    OSK_AUTOSAVE_NONE = 0,
+    OSK_AUTOSAVE_CELL,          /* cell / interior door transition */
+    OSK_AUTOSAVE_TRAVEL,        /* fast travel */
+    OSK_AUTOSAVE_WAIT,          /* Wait finished */
+    OSK_AUTOSAVE_REST,          /* Sleep/Rest finished */
+    OSK_AUTOSAVE_MENU_TIMER,    /* fAutosaveEveryXMins elapsed on character/tween menu */
+    OSK_AUTOSAVE_SCRIPT,        /* Papyrus Game.RequestAutoSave() */
+    OSK_AUTOSAVE_REQUEST_SAVE   /* Papyrus Game.RequestSave() */
+} OskAutosaveReason;
+
+typedef struct OskAutosaveConfig {
+    int enabled;                /* master toggle (default 1) */
+    int on_rest;                /* OskUiSettings.autosave_rest (default 1) */
+    int on_wait;                /* OskUiSettings.autosave_wait (default 1) */
+    int on_travel;              /* OskUiSettings.autosave_travel (default 1; covers fast travel & cell transitions) */
+    int on_menu;                /* OskUiSettings.autosave_character (default 1) */
+    f32 every_x_mins;           /* Skyrim.ini fAutosaveEveryXMins (default 15.0f; <= 0 disables menu timer) */
+} OskAutosaveConfig;
+
+void osk_save_autosave_configure(const OskAutosaveConfig *cfg);
+void osk_save_autosave_get_config(OskAutosaveConfig *out);
+void osk_save_autosave_reset(void);
+void osk_save_autosave_tick(f32 dt_sec, int in_character_menu);
+int osk_save_request_autosave(OskAutosaveReason reason);
+int osk_save_next_auto_slot(void);
+int osk_save_take_autosave_request(int *out_slot, OskAutosaveReason *out_reason);
 
 #ifdef __cplusplus
 }

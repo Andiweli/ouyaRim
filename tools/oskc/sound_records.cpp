@@ -36,12 +36,26 @@ struct OutputModel {
     bool attenuates = false;
     f32 min_distance = 0, max_distance = 0;
     u8 curve[5] = {100, 50, 20, 5, 0};
+    u8 nam1_flags = 0;
+    u8 reverb_send_pct = 0;
+    bool has_reverb_send = false;
+    u32 mnam_type = 0;
+    bool has_onam = false;
+    u8 onam_weights[24] = {};
+};
+
+struct SnctNode {
+    u32 parent = 0;
+    std::string edid;
+    u8 cat = OSK_SCAT_SFX;
+    bool explicit_cat = false;
 };
 
 }  // namespace
 
 SoundRecords read_sound_records(const osk::esm::LoadOrder &lo) {
     SoundRecords out;
+    std::unordered_map<u32, SnctNode> snct_nodes;
     std::unordered_map<u32, u8> categories;
     std::unordered_map<u32, OutputModel> models;
     std::unordered_map<u32, std::string> quests;
@@ -67,11 +81,41 @@ SoundRecords read_sound_records(const osk::esm::LoadOrder &lo) {
         } else if (!winner) {
             continue;
         } else if (r.type == tag("SNCT")) {
-            if (lo.read(r, d)) categories[r.form_id] = category_of(d.zstring(tag("EDID")));
+            if (lo.read(r, d)) {
+                SnctNode n;
+                n.edid = d.zstring(tag("EDID"));
+                u32 p = 0;
+                if (d.get(tag("PNAM"), p) && p) n.parent = lo.resolve(r.plugin, p);
+                n.cat = category_of(n.edid);
+                std::string lo_name = n.edid;
+                for (auto &c : lo_name) c = (char)std::tolower((unsigned char)c);
+                if (lo_name.rfind("audiocategory", 0) == 0) lo_name.erase(0, 13);
+                n.explicit_cat = (lo_name.rfind("amb", 0) == 0 || lo_name.rfind("mus", 0) == 0 ||
+                                  lo_name.rfind("ui", 0) == 0 || lo_name.rfind("voc", 0) == 0 ||
+                                  lo_name.rfind("voice", 0) == 0 || lo_name.rfind("dialogue", 0) == 0 ||
+                                  lo_name.rfind("sfx", 0) == 0 || lo_name.rfind("fst", 0) == 0 ||
+                                  lo_name.rfind("mag", 0) == 0);
+                snct_nodes[r.form_id] = std::move(n);
+            }
         } else if (r.type == tag("SOPM")) {
             if (!lo.read(r, d)) continue;
             OutputModel m;
-            if (const auto *s = d.find(tag("NAM1"))) m.attenuates = s->size >= 1 && (s->data[0] & 1);
+            if (const auto *s = d.find(tag("NAM1"))) {
+                if (s->size >= 1) {
+                    m.nam1_flags = s->data[0];
+                    m.attenuates = (s->data[0] & 1) != 0;
+                }
+                if (s->size >= 4) {
+                    m.reverb_send_pct = s->data[3] > 100 ? 100 : s->data[3];
+                    m.has_reverb_send = true;
+                }
+            }
+            u32 mnam = 0;
+            if (d.get(tag("MNAM"), mnam)) m.mnam_type = mnam;
+            if (const auto *s = d.find(tag("ONAM")); s && s->size >= 24) {
+                std::memcpy(m.onam_weights, s->data, 24);
+                m.has_onam = true;
+            }
             if (const auto *s = d.find(tag("ANAM"))) {
                 if (s->size >= 17) {
                     std::memcpy(&m.min_distance, s->data + 4, 4);
@@ -107,6 +151,22 @@ SoundRecords read_sound_records(const osk::esm::LoadOrder &lo) {
         }
     }
 
+    // Resolve SNCT parent-child hierarchy so child categories inherit parent OSK_SCAT_* when unnamed/generic.
+    for (const auto &kv : snct_nodes) {
+        u32 cur = kv.first;
+        u8 resolved = kv.second.cat;
+        for (int depth = 0; cur && depth < 12; depth++) {
+            auto it = snct_nodes.find(cur);
+            if (it == snct_nodes.end()) break;
+            if (it->second.explicit_cat) {
+                resolved = it->second.cat;
+                break;
+            }
+            cur = it->second.parent;
+        }
+        categories[kv.first] = resolved;
+    }
+
     for (auto &it : sndr) {
         const Record &r = *it.second;
         RecordData d;
@@ -137,10 +197,14 @@ SoundRecords read_sound_records(const osk::esm::LoadOrder &lo) {
                     s.d.max_distance = m->second.max_distance;
                     std::memcpy(s.d.curve, m->second.curve, 5);
                 }
+                if (m->second.has_reverb_send) {
+                    /* Encode reverb_send_pct (0..100) as 1..101 in reserved so 0 remains legacy default (100%). */
+                    s.d.reserved = (u8)(m->second.reverb_send_pct + 1u);
+                }
             }
         }
         if (const auto *sub = d.find(tag("LNAM")))
-            if (sub->size >= 2 && (sub->data[1] & 0x08)) s.d.flags |= OSK_SDESC_LOOP;
+            if (sub->size >= 2 && (sub->data[1] & 0x38)) s.d.flags |= OSK_SDESC_LOOP;
         s.d.priority = 128;
         if (const auto *sub = d.find(tag("BNAM"))) {
             if (sub->size >= 6) {

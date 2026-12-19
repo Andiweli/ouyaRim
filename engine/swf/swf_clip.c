@@ -48,14 +48,203 @@ static void grow(float b[4], int *any, const float *m, float x0, float y0, float
         if (y > b[3]) b[3] = y;
     }
 }
+/* ---- vector drawing & morph interpolation ------------------------------------------------------------------------- */
+void swfi_vec_free(SwfVec *v) {
+    if (!v) return;
+    free(v->quads);
+    free(v);
+}
+
+static SwfVec *vec_ensure(Clip *c) {
+    if (!c->vec) c->vec = (SwfVec *)calloc(1, sizeof *c->vec);
+    return c->vec;
+}
+
+static u32 swf_rgb_alpha(u32 rgb, float alpha_pct) {
+    if (alpha_pct < 0.f) alpha_pct = 0.f;
+    if (alpha_pct > 100.f) alpha_pct = 100.f;
+    u32 a = (u32)(alpha_pct * 2.55f + 0.5f);
+    u32 r = (rgb >> 16) & 255u, g = (rgb >> 8) & 255u, b = rgb & 255u;
+    return (a << 24) | (b << 16) | (g << 8) | r; /* 0xAABBGGRR */
+}
+
+static void vec_push_quad(SwfVec *v, const float x[4], const float y[4], u32 rgba) {
+    if (v->nquad == v->cquad) {
+        u32 nc = v->cquad ? v->cquad * 2u : 16u;
+        SwfVecQuad *nq = (SwfVecQuad *)realloc(v->quads, nc * sizeof *nq);
+        if (!nq) return;
+        v->quads = nq;
+        v->cquad = nc;
+    }
+    SwfVecQuad *q = &v->quads[v->nquad++];
+    for (int i = 0; i < 4; i++) {
+        q->x[i] = x[i];
+        q->y[i] = y[i];
+        if (!v->has_b) {
+            v->b[0] = v->b[2] = x[i];
+            v->b[1] = v->b[3] = y[i];
+            v->has_b = 1;
+        } else {
+            if (x[i] < v->b[0]) v->b[0] = x[i];
+            if (x[i] > v->b[2]) v->b[2] = x[i];
+            if (y[i] < v->b[1]) v->b[1] = y[i];
+            if (y[i] > v->b[3]) v->b[3] = y[i];
+        }
+    }
+    q->rgba = rgba;
+}
+
+static void vec_flush_fill(SwfVec *v) {
+    if (!v || !v->filling || v->nfill < 3u) {
+        if (v) v->nfill = 0;
+        return;
+    }
+    /* Fast path for 4-vertex quad (common DrawRect pattern), else triangle fan emitted as degenerate quads. */
+    if (v->nfill == 4u) {
+        float xs[4] = {v->fill_x[0], v->fill_x[1], v->fill_x[2], v->fill_x[3]};
+        float ys[4] = {v->fill_y[0], v->fill_y[1], v->fill_y[2], v->fill_y[3]};
+        vec_push_quad(v, xs, ys, v->fill_rgba);
+    } else {
+        for (u32 i = 1; i + 1u < v->nfill; i++) {
+            float xs[4] = {v->fill_x[0], v->fill_x[i], v->fill_x[i + 1u], v->fill_x[i + 1u]};
+            float ys[4] = {v->fill_y[0], v->fill_y[i], v->fill_y[i + 1u], v->fill_y[i + 1u]};
+            vec_push_quad(v, xs, ys, v->fill_rgba);
+        }
+    }
+    v->nfill = 0;
+}
+
+static void vec_stroke_seg(SwfVec *v, float x0, float y0, float x1, float y1) {
+    if (v->line_w <= 0.0f) return;
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = hypotf(dx, dy);
+    if (len < 1e-4f) return;
+    float hw = v->line_w * 0.5f;
+    float nx = (-dy / len) * hw, ny = (dx / len) * hw;
+    float xs[4] = {x0 + nx, x1 + nx, x1 - nx, x0 - nx};
+    float ys[4] = {y0 + ny, y1 + ny, y1 - ny, y0 - ny};
+    vec_push_quad(v, xs, ys, v->line_rgba);
+}
+
+void swfi_vec_clear(Clip *c) {
+    if (!c || !c->vec) return;
+    c->vec->nquad = 0;
+    c->vec->nfill = 0;
+    c->vec->filling = 0;
+    c->vec->has_pen = 0;
+    c->vec->has_b = 0;
+    c->vec->line_w = 0.0f;
+}
+
+void swfi_vec_begin_fill(Clip *c, u32 rgb, float alpha_pct) {
+    SwfVec *v = vec_ensure(c);
+    if (!v) return;
+    vec_flush_fill(v);
+    v->filling = 1;
+    v->fill_rgba = swf_rgb_alpha(rgb, alpha_pct);
+    v->nfill = 0;
+    if (v->has_pen) {
+        v->fill_x[0] = v->px;
+        v->fill_y[0] = v->py;
+        v->nfill = 1;
+    }
+}
+
+void swfi_vec_line_style(Clip *c, float thickness, u32 rgb, float alpha_pct) {
+    SwfVec *v = vec_ensure(c);
+    if (!v) return;
+    v->line_w = thickness > 0.0f ? thickness : 0.0f;
+    v->line_rgba = swf_rgb_alpha(rgb, alpha_pct);
+}
+
+void swfi_vec_move_to(Clip *c, float x, float y) {
+    SwfVec *v = vec_ensure(c);
+    if (!v) return;
+    if (v->filling && v->nfill >= 3u) vec_flush_fill(v);
+    v->px = x;
+    v->py = y;
+    v->has_pen = 1;
+    if (v->filling) {
+        v->fill_x[0] = x;
+        v->fill_y[0] = y;
+        v->nfill = 1;
+    }
+}
+
+void swfi_vec_line_to(Clip *c, float x, float y) {
+    SwfVec *v = vec_ensure(c);
+    if (!v) return;
+    if (!v->has_pen) { v->px = 0.0f; v->py = 0.0f; v->has_pen = 1; }
+    vec_stroke_seg(v, v->px, v->py, x, y);
+    if (v->filling && v->nfill < 64u) {
+        if (v->nfill == 0u) { v->fill_x[0] = v->px; v->fill_y[0] = v->py; v->nfill = 1u; }
+        if (v->nfill < 64u) { v->fill_x[v->nfill] = x; v->fill_y[v->nfill] = y; v->nfill++; }
+    }
+    v->px = x;
+    v->py = y;
+}
+
+void swfi_vec_curve_to(Clip *c, float cx, float cy, float ax, float ay) {
+    SwfVec *v = vec_ensure(c);
+    if (!v) return;
+    if (!v->has_pen) { v->px = 0.0f; v->py = 0.0f; v->has_pen = 1; }
+    const float x0 = v->px, y0 = v->py;
+    for (int s = 1; s <= 4; s++) {
+        const float t = (float)s * 0.25f;
+        const float u = 1.0f - t;
+        const float x = u * u * x0 + 2.0f * u * t * cx + t * t * ax;
+        const float y = u * u * y0 + 2.0f * u * t * cy + t * t * ay;
+        swfi_vec_line_to(c, x, y);
+    }
+}
+
+void swfi_vec_end_fill(Clip *c) {
+    if (!c || !c->vec) return;
+    vec_flush_fill(c->vec);
+    c->vec->filling = 0;
+}
+
+void swfi_morph_lerp_rect(const float a[4], const float b[4], float ratio, float out[4]) {
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+    for (int i = 0; i < 4; i++) out[i] = a[i] + (b[i] - a[i]) * ratio;
+}
+
+u32 swfi_morph_lerp_rgba(u32 c0, u32 c1, float ratio) {
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+    u32 out = 0;
+    for (int i = 0; i < 4; i++) {
+        float a = (float)((c0 >> (i * 8)) & 255u);
+        float b = (float)((c1 >> (i * 8)) & 255u);
+        u32 v = (u32)(a + (b - a) * ratio + 0.5f);
+        if (v > 255u) v = 255u;
+        out |= v << (i * 8);
+    }
+    return out;
+}
+
 int swfi_bounds(P *p, Clip *c, const float *m, float b[4], int any) {
     if (c->kind == 1) {
         const u32 *r = PAK(p, char_rec(p, c->ch)[1]);
         if (r[4]) grow(b, &any, m, wf(r[0]), wf(r[1]), wf(r[2]), wf(r[3]));
+    } else if (c->kind == 4) {
+        const u32 *r = PAK(p, char_rec(p, c->ch)[1]);
+        if (r[4] >= 2u) {
+            const u32 *q0 = r + 5, *q1 = r + 15;
+            const float a[4] = {wf(q0[1]), wf(q0[2]), wf(q0[3]), wf(q0[4])};
+            const float e[4] = {wf(q1[1]), wf(q1[2]), wf(q1[3]), wf(q1[4])};
+            float lr[4];
+            swfi_morph_lerp_rect(a, e, c->morph_ratio, lr);
+            grow(b, &any, m, lr[0], lr[1], lr[2], lr[3]);
+        } else if (r[4]) {
+            grow(b, &any, m, wf(r[0]), wf(r[1]), wf(r[2]), wf(r[3]));
+        }
     } else if (c->kind == 3) {
         if (c->tx->dirty) swfi_text_layout(p, c->tx);
         grow(b, &any, m, c->tx->x0, c->tx->y0, c->tx->x1, c->tx->y1);
     }
+    if (c->vec && c->vec->has_b) grow(b, &any, m, c->vec->b[0], c->vec->b[1], c->vec->b[2], c->vec->b[3]);
     for (u32 i = 0; i < c->nkid; i++) {
         float k[6];
         swfi_mul(m, c->kid[i]->m, k);
@@ -113,6 +302,7 @@ int swfi_clip_get(P *p, Clip *c, Str *k, Val *out) {
     else if (k == p->a._root || k == p->a._level0) *out = V_clip(p->root);
     else if (k == p->a._target) *out = V_str(swfi_tostr(p, V_clip(c)));
     else if (k == p->a._url) *out = V_str(p->a.empty);
+    else if (!strcmp(k->c, "_morphRatio")) *out = V_num(c->morph_ratio);
     else if (k == p->a._xmouse || k == p->a._ymouse) {
         float m[6];
         swfi_world(c, m);
@@ -132,6 +322,11 @@ int swfi_clip_set(P *p, Clip *c, Str *k, Val v) {
     }
     if (k == p->a._name) {
         c->name = swfi_tostr(p, v);
+        return 1;
+    }
+    if (!strcmp(k->c, "_morphRatio")) {
+        float f = (float)swfi_num(p, v);
+        c->morph_ratio = f < 0.f ? 0.f : f > 1.f ? 1.f : f;
         return 1;
     }
     int known = k == p->a._x || k == p->a._y || k == p->a._alpha || k == p->a._xscale || k == p->a._yscale || k == p->a._rotation ||
@@ -626,6 +821,26 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
         }
         return;
     }
+    if (c->kind == 4) { /* MorphShape: interpolate paired start/end quads by c->morph_ratio */
+        const u32 *r = PAK(p, char_rec(p, c->ch)[1]);
+        const u32 npairs = r[4] / 2u;
+        for (u32 i = 0; i < npairs; i++) {
+            const u32 *q0 = r + 5 + (i * 2u) * 10u;
+            const u32 *q1 = q0 + 10u;
+            const float r0[4] = {wf(q0[1]), wf(q0[2]), wf(q0[3]), wf(q0[4])};
+            const float r1[4] = {wf(q1[1]), wf(q1[2]), wf(q1[3]), wf(q1[4])};
+            const float uv0[4] = {wf(q0[5]), wf(q0[6]), wf(q0[7]), wf(q0[8])};
+            const float uv1[4] = {wf(q1[5]), wf(q1[6]), wf(q1[7]), wf(q1[8])};
+            float lr[4], luv[4];
+            swfi_morph_lerp_rect(r0, r1, c->morph_ratio, lr);
+            swfi_morph_lerp_rect(uv0, uv1, c->morph_ratio, luv);
+            u32 qm[10];
+            memcpy(qm, q0, sizeof qm);
+            qm[9] = swfi_morph_lerp_rgba(q0[9], q1[9], c->morph_ratio);
+            draw_quad(p, ds, m, qm, lr, luv, mul, add, clip);
+        }
+        return;
+    }
     if (c->kind == 3) {
         swfi_text_draw(p, c->tx, m, mul, add, ds->emit, ds->user, clip,
                        p->h[1] >= 2 && c->place && c->place[22] ? c->place + 22 : NULL);
@@ -643,13 +858,34 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
     if (c->mask && !c->mask->gone) {
         float w[6], b[4];
         swfi_world(c->mask, w);
-        float s[6] = {p->scale, 0, 0, p->scale, 0, 0};
+        float s[6] = {p->scale, 0, 0, p->scale, p->stage_x, p->stage_y};
         swfi_mul(s, w, w);
         if (swfi_bounds(p, c->mask, w, b, 0)) {
             if (b[0] > sub[0]) sub[0] = b[0];
             if (b[1] > sub[1]) sub[1] = b[1];
             if (b[2] < sub[2]) sub[2] = b[2];
             if (b[3] < sub[3]) sub[3] = b[3];
+            if (sub[2] <= sub[0] || sub[3] <= sub[1]) return; /* completely clipped by mask */
+        }
+    }
+    /* Emit script-drawn vector quads (beginFill/lineStyle/moveTo/lineTo/curveTo) if present on this clip. */
+    if (c->vec && c->vec->nquad > 0u) {
+        for (u32 i = 0; i < c->vec->nquad; i++) {
+            const SwfVecQuad *vq = &c->vec->quads[i];
+            SwfQuad o;
+            memset(&o, 0, sizeof o);
+            o.img = -1;
+            for (int k = 0; k < 4; k++) {
+                o.x[k] = m[0] * vq->x[k] + m[2] * vq->y[k] + m[4];
+                o.y[k] = m[1] * vq->x[k] + m[3] * vq->y[k] + m[5];
+            }
+            float col[4];
+            for (int k = 0; k < 4; k++)
+                col[k] = (float)((vq->rgba >> (k * 8)) & 255u) / 255.f * mul[k] + add[k];
+            o.rgba = pack_rgba(col);
+            if (!(o.rgba >> 24)) continue;
+            p->quads++;
+            ds->emit(ds->user, &o);
         }
     }
     float mask[4];
@@ -670,17 +906,24 @@ static void draw_clip(P *p, Clip *c, const float *pm, const float *pmul, const f
             until = (s32)k->clip_depth - 16384;
             continue;
         }
+        const float *use_clip = k->depth <= until ? mask : sub;
+        if (use_clip[2] <= use_clip[0] || use_clip[3] <= use_clip[1]) continue;
         ds->grid = gridded && k->kind == 1 ? &grid : NULL;
-        draw_clip(p, k, m, mul, add, k->depth <= until ? mask : sub, ds, guard + 1);
+        draw_clip(p, k, m, mul, add, use_clip, ds, guard + 1);
     }
 }
 void swf_draw_at(P *p, float scale, float x, float y, const float clip[4], SwfEmit emit, void *user) {
     DrawState ds = {emit, user, NULL};
-    const float m[6] = {scale, 0, 0, scale, x, y}, one[4] = {1, 1, 1, 1}, zero[4] = {0, 0, 0, 0}, was = p->scale;
+    const float m[6] = {scale, 0, 0, scale, x, y}, one[4] = {1, 1, 1, 1}, zero[4] = {0, 0, 0, 0};
+    const float was = p->scale, was_x = p->stage_x, was_y = p->stage_y;
     p->quads = 0;
     p->scale = scale;
+    p->stage_x = x;
+    p->stage_y = y;
     draw_clip(p, p->root, m, one, zero, clip, &ds, 0);
     p->scale = was;
+    p->stage_x = was_x;
+    p->stage_y = was_y;
 }
 void swf_draw(P *p, SwfEmit emit, void *user) {
     static const float clip[4] = {0, 0, 960, 544};
@@ -764,6 +1007,7 @@ void swf_close(P *p) {
         if (o->kind == K_CLIP) {
             free(((Clip *)o)->kid);
             if (((Clip *)o)->tx) swfi_text_free(((Clip *)o)->tx);
+            if (((Clip *)o)->vec) swfi_vec_free(((Clip *)o)->vec);
         }
         free(o);
     }

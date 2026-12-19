@@ -28,10 +28,13 @@ static struct {
     u32 ncat;
     struct { u32 quest, objective; } target[MAX_T];
     u32 ntarget;
-    int slot[OSK_SAVE_SLOTS]; /* save list row -> slot */
+    int slot[OSK_SAVE_TOTAL_SLOTS]; /* save list row -> slot */
     u32 nslot;
     int saving;
     f32 shot_t;
+    /* Real interactive controls remapping state */
+    int remapping;
+    int remap_action;
 } J_ = {.show_misc = 1};
 
 static u32 today(char *date, size_t n) {
@@ -209,7 +212,7 @@ static int newer(const OskSaveHeader *a, const OskSaveHeader *b) {
 /* Fills the movie's save list, newest first. Returns how many. */
 u32 ui_swf_save_list(SwfVal list, int *slots) {
     u32 n = 0;
-    for (int s = 0; s < OSK_SAVE_SLOTS; s++) {
+    for (int s = 0; s < OSK_SAVE_TOTAL_SLOTS; s++) {
         const OskSaveSlotInfo *si = osk_save_io_slot(s);
         if (!si || (!si->valid && !si->corrupt)) continue;
         u32 at = n++;
@@ -219,10 +222,15 @@ u32 ui_swf_save_list(SwfVal list, int *slots) {
     for (u32 i = 0; i < n; i++) {
         const OskSaveSlotInfo *si = osk_save_io_slot(slots[i]);
         SwfVal e = swf_object(W.p);
-        char place[33];
-        snprintf(place, sizeof place, "%.32s", si->valid && si->hdr.label[0] ? si->hdr.label : "Skyrim");
-        swfm_sets(e, "text", slots[i] == OSK_SAVE_SLOT_QUICK ? "Quicksave" : place);
-        swfm_setn(e, "fileNum", slots[i] == OSK_SAVE_SLOT_QUICK ? 0 : si->valid ? si->hdr.save_index % 1000u : (u32)slots[i]);
+        char place[48];
+        if (slots[i] == OSK_SAVE_SLOT_QUICK) snprintf(place, sizeof place, "Quicksave");
+        else if (osk_save_slot_is_auto(slots[i]))
+            snprintf(place, sizeof place, "Autosave %d", slots[i] - OSK_SAVE_SLOT_AUTO_BASE + 1);
+        else snprintf(place, sizeof place, "%.32s", si->valid && si->hdr.label[0] ? si->hdr.label : "Skyrim");
+        swfm_sets(e, "text", place);
+        swfm_setn(e, "fileNum",
+                  (slots[i] == OSK_SAVE_SLOT_QUICK || osk_save_slot_is_auto(slots[i])) ? 0
+                  : si->valid ? si->hdr.save_index % 1000u : (u32)slots[i]);
         swfm_setb(e, "corrupt", !si->valid);
         swfm_setb(e, "obsolete", 0);
         swf_push(W.p, list, e);
@@ -244,9 +252,9 @@ void ui_swf_save_info(SwfVal e, int slot) {
     swfm_date(b, sizeof b, si->hdr.game_hour, si->hdr.game_day);
     swfm_sets(e, "dateString", b);
 }
-static int free_slot(void) { /* an empty one, else the oldest */
-    int old = 1;
-    for (int s = 1; s < OSK_SAVE_SLOTS; s++) {
+static int free_slot(void) { /* an empty manual slot (1..64), else the oldest manual slot */
+    int old = OSK_SAVE_MANUAL_FIRST;
+    for (int s = OSK_SAVE_MANUAL_FIRST; s < OSK_SAVE_MANUAL_FIRST + OSK_SAVE_MANUAL_SLOTS; s++) {
         const OskSaveSlotInfo *si = osk_save_io_slot(s);
         if (!si || (!si->valid && !si->corrupt)) return s;
         if (newer(&osk_save_io_slot(old)->hdr, &si->hdr)) old = s;
@@ -321,10 +329,10 @@ static void opt_set(int id, double v) {
     case OPT_VOLUME + 3: s->voice_volume = f; break;
     case OPT_HUD_SIZE: s->hud_scale = slider_to_size(v, OSK_HUD_SCALE_MAX); break;
     case OPT_SUB_SIZE: s->subtitle_scale = slider_to_size(v, OSK_HUD_SUBTITLE_SCALE_MAX); break;
-    case OPT_SAVE_REST: s->autosave_rest = v != 0; break;
-    case OPT_SAVE_WAIT: s->autosave_wait = v != 0; break;
-    case OPT_SAVE_TRAVEL: s->autosave_travel = v != 0; break;
-    case OPT_SAVE_CHAR: s->autosave_character = v != 0; break;
+    case OPT_SAVE_REST: s->autosave_rest = v != 0; { OskAutosaveConfig ac; osk_save_autosave_get_config(&ac); ac.on_rest = s->autosave_rest; osk_save_autosave_configure(&ac); } break;
+    case OPT_SAVE_WAIT: s->autosave_wait = v != 0; { OskAutosaveConfig ac; osk_save_autosave_get_config(&ac); ac.on_wait = s->autosave_wait; osk_save_autosave_configure(&ac); } break;
+    case OPT_SAVE_TRAVEL: s->autosave_travel = v != 0; { OskAutosaveConfig ac; osk_save_autosave_get_config(&ac); ac.on_travel = s->autosave_travel; osk_save_autosave_configure(&ac); } break;
+    case OPT_SAVE_CHAR: s->autosave_character = v != 0; { OskAutosaveConfig ac; osk_save_autosave_get_config(&ac); ac.on_menu = s->autosave_character; osk_save_autosave_configure(&ac); } break;
     case OPT_FADE_ACTOR: s->fade_actor = f; break;
     case OPT_FADE_ITEM: s->fade_item = f; break;
     case OPT_FADE_OBJECT: s->fade_object = f; break;
@@ -406,18 +414,29 @@ static void display_options(SwfVal list) {
     ensure_opt(list, "Subtitle Size", 0, OPT_SUB_SIZE, 0);
 }
 static void mappings(SwfVal list) {
-    static const struct { const char *what, *art; } k[] = {
-        {"Move", "PS3_LS"}, {"Look", "PS3_RS"}, {"Left Attack/Block", "PS3_LB"}, {"Right Attack/Block", "PS3_RB"}, {"Activate", "PS3_A"},
-        {"Ready Weapon", "PS3_X"}, {"Tween Menu", "PS3_Back"}, {"Toggle POV", "PS3_LR"}, {"Jump", "PS3_Y"}, {"Sprint", "PS3_B"},
-        {"Shout", "PS3_X"}, {"Sneak", "PS3_UD"}, {"Journal", "PS3_Start"},
-    };
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) {
+    const OskUiSettings *st = osk_ui_settings();
+    /* Analog sticks first (non-remappable movement/look), then all OSK_ACT_COUNT remappable Vita button bindings. */
+    SwfVal mv = swf_object(W.p);
+    swfm_sets(mv, "text", "Move"); swfm_sets(mv, "buttonName", "PS3_LS"); swfm_setn(mv, "sortIndex", 0);
+    swf_push(W.p, list, mv);
+    SwfVal lk = swf_object(W.p);
+    swfm_sets(lk, "text", "Look"); swfm_sets(lk, "buttonName", "PS3_RS"); swfm_setn(lk, "sortIndex", 1);
+    swf_push(W.p, list, lk);
+    for (int i = 0; i < OSK_ACT_COUNT; i++) {
         SwfVal e = swf_object(W.p);
-        swfm_sets(e, "text", k[i].what);
-        swfm_sets(e, "buttonName", k[i].art);
-        swfm_setn(e, "sortIndex", i);
+        swfm_sets(e, "text", osk_ui_controls_action_name(i));
+        swfm_sets(e, "buttonName", osk_ui_controls_button_name(st->keybinds[i]));
+        swfm_setn(e, "sortIndex", i + 2);
+        swfm_setn(e, "actionID", i);
         swf_push(W.p, list, e);
     }
+}
+
+static int find_action_by_name(const char *name) {
+    if (!name) return -1;
+    for (int i = 0; i < OSK_ACT_COUNT; i++)
+        if (opt_name_eq(name, osk_ui_controls_action_name(i))) return i;
+    return -1;
 }
 
 /* ---- the menu ---- */
@@ -510,15 +529,68 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
     } else if (!strcmp(n, "RequestInputMappings")) {
         mappings(a0);
     } else if (!strcmp(n, "StartRemapMode")) {
-        SwfVal no = swf_bool(0);
-        swf_delegate(W.p, "FinishRemapMode", 1, &no);
+        int act = -1;
+        if (argc > 0) {
+            if (argv[0].t == SWF_STR) act = find_action_by_name(swf_tostr(W.p, argv[0]));
+            else if (argv[0].t == SWF_NUM) {
+                int idx = (int)swf_tonum(W.p, argv[0]);
+                act = idx >= 2 ? idx - 2 : idx;
+            }
+        }
+        if (act >= 0 && act < OSK_ACT_COUNT) {
+            J_.remapping = 1;
+            J_.remap_action = act;
+        } else {
+            SwfVal no = swf_bool(0);
+            swf_delegate(W.p, "FinishRemapMode", 1, &no);
+        }
+    } else if (!strcmp(n, "DefaultControls") || !strcmp(n, "ResetControls")) {
+        osk_ui_controls_reset();
+        if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
+        if (argc > 0 && a0.t == SWF_OBJ) {
+            swf_set(W.p, a0, "length", swf_num(0));
+            mappings(a0);
+        }
+        swf_delegate(W.p, "SettingsSaved", 0, NULL);
+    } else if (!strcmp(n, "RequestHelpTopics")) {
+        if (a0.t == SWF_OBJ) {
+            const u32 nt = osk_ui_tutorial_count();
+            for (u32 i = 0; i < nt; i++) {
+                SwfVal e = swf_object(W.p);
+                swfm_sets(e, "text", osk_ui_tutorial_title(i));
+                swfm_sets(e, "body", osk_ui_tutorial_body(i));
+                swfm_setn(e, "index", i);
+                swf_push(W.p, a0, e);
+            }
+        }
+    } else if (!strcmp(n, "OpenHelpMenu") || !strcmp(n, "ShowTutorial")) {
+        u32 topic = argc > 0 ? (u32)swf_tonum(W.p, argv[0]) : 0u;
+        osk_ui_open_tutorial(topic);
+        swfm_go(OSK_UI_TUTORIAL);
     } else if (!strcmp(n, "CloseMenu")) {
+        J_.remapping = 0;
         J_.tab = (int)swf_tonum(W.p, a0);
         if (argc > 1 && argv[1].t == SWF_NUM) J_.quest = (u32)argv[1].n;
         if (W.out && !W.out->done) swfm_go(OSK_UI_NONE);
     }
 }
 static int journal_buttons(u32 pressed) {
+    if (J_.remapping) {
+        if (!pressed) return 1;
+        if (pressed & OSK_BTN_START) {
+            /* Cancel remap mode without changing binding */
+            J_.remapping = 0;
+            SwfVal no = swf_bool(0);
+            swf_delegate(W.p, "FinishRemapMode", 1, &no);
+            return 1;
+        }
+        int ok = osk_ui_controls_remap(J_.remap_action, pressed);
+        J_.remapping = 0;
+        if (ok && W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
+        SwfVal a[2] = {swf_bool(ok), swfm_str(ok ? osk_ui_controls_button_name(osk_ui_settings()->keybinds[J_.remap_action]) : "")};
+        swf_delegate(W.p, "FinishRemapMode", ok ? 2 : 1, a);
+        return 1;
+    }
     if (pressed & OSK_BTN_START) {
         swf_delegate(W.p, "StartCloseMenu", 0, NULL);
         return 1;

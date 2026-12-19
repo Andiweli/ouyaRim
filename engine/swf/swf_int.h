@@ -86,10 +86,31 @@ typedef struct Text {
     int maxchars, scroll_line;
 } Text;
 
+typedef struct SwfVecQuad {
+    float x[4], y[4];
+    u32 rgba; /* 0xAABBGGRR */
+} SwfVecQuad;
+
+typedef struct SwfVec {
+    SwfVecQuad *quads;
+    u32 nquad, cquad;
+    /* current pen & fill/stroke state */
+    float px, py;
+    int has_pen;
+    int filling;
+    u32 fill_rgba;
+    float fill_x[64], fill_y[64];
+    u32 nfill;
+    float line_w;
+    u32 line_rgba;
+    float b[4]; /* cached local bounding box */
+    int has_b;
+} SwfVec;
+
 typedef struct Clip {
     Obj o;
     u32 ch;
-    u8 kind; /* 1 shape, 2 sprite, 3 text */
+    u8 kind; /* 1 shape, 2 sprite, 3 text, 4 morphshape */
     u8 visible, playing, gone, timeline, moved, loaded, recolored, has_enter, picture;
     struct Clip *parent;
     s32 depth;
@@ -102,8 +123,10 @@ typedef struct Clip {
     float m[6]; /* a b c d tx ty */
     float xs, ys, rot;
     float mul[4], add[4];
+    float morph_ratio; /* 0..1 MorphShape interpolation ratio */
     struct Clip *mask;
     Text *tx;
+    SwfVec *vec; /* lazily allocated only when script uses beginFill/lineStyle/moveTo/lineTo/curveTo */
     u32 inst;
 } Clip;
 
@@ -169,7 +192,7 @@ struct SwfPlayer {
     Clip *hover, *press;
     Obj *listeners_key, *listeners_mouse, *listeners_sel, *listeners_stage;
     Obj *classes, *callbacks;
-    float scale;
+    float scale, stage_x, stage_y;
     u32 rnd;
     char tmp[64];
 };
@@ -232,6 +255,17 @@ int swfi_bounds(P *p, Clip *c, const float *m, float b[4], int any);
 void swfi_world(Clip *c, float m[6]);
 void swfi_mul(const float *a, const float *b, float *o);
 u32 swfi_export(P *p, const char *name);
+/* vector drawing & morph helpers */
+void swfi_vec_free(SwfVec *v);
+void swfi_vec_clear(Clip *c);
+void swfi_vec_begin_fill(Clip *c, u32 rgb, float alpha_pct);
+void swfi_vec_line_style(Clip *c, float thickness, u32 rgb, float alpha_pct);
+void swfi_vec_move_to(Clip *c, float x, float y);
+void swfi_vec_line_to(Clip *c, float x, float y);
+void swfi_vec_curve_to(Clip *c, float cx, float cy, float ax, float ay);
+void swfi_vec_end_fill(Clip *c);
+void swfi_morph_lerp_rect(const float a[4], const float b[4], float ratio, float out[4]);
+u32 swfi_morph_lerp_rgba(u32 c0, u32 c1, float ratio);
 /* text */
 Text *swfi_text_new(P *p, u32 ch);
 void swfi_text_free(Text *t);
