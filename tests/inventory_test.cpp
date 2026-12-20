@@ -106,8 +106,8 @@ enum : u32 {
     PURSE = 0xA00, NEST = 0xA01, BENCH = 0xA02, CUPBOARD = 0xA03,
 };
 
-static void test_carries(u32 npc, u32 *inventory, u32 *weapon) {
-    *inventory = npc == LVL_BANDIT ? BANDIT_PICK : 0, *weapon = npc == LVL_BANDIT ? DAGGER : 0;
+static void test_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield) {
+    *inventory = npc == LVL_BANDIT ? BANDIT_PICK : 0, *weapon = npc == LVL_BANDIT ? DAGGER : 0, *shield = npc == LVL_BANDIT ? IRON_SHIELD : 0;
 }
 static OskRecNpcLook g_look_lvl, g_look_traits;
 static const OskRecNpcLook *test_look(u32 npc) {
@@ -415,6 +415,7 @@ static void test_loot() {
     CHECK_EQ(osk_inv_count(&ib, 0xF), 5);
     CHECK_EQ(osk_inv_count(&ib, CUIRASS), 1);
     CHECK_EQ(osk_inv_count(&ib, DAGGER), 1);
+    CHECK_EQ(osk_inv_count(&ib, IRON_SHIELD), 1);
     CHECK_EQ(osk_inv_count(&ib, GREATSWORD), 0);
     CHECK_EQ(osk_inv_count(&ib, IRON_SWORD), 1);
     CHECK_EQ(osk_inv_count(&ib, BOW), 1);

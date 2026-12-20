@@ -481,6 +481,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             }
         }
         L.covered = covered;
+        out.look_slots[base.form] = covered;
         // race (or NPC) skin parts not covered by the outfit
         u32 skin = traits->skin ? traits->skin : (rc ? rc->skin : 0);
         for (u32 ad : db.addons_for(skin, L.race)) {
@@ -544,6 +545,18 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
 
     // ---- ACHR ----
     TableBuilder achr_t(OSK_FOURCC('A', 'C', 'H', 'R'), sizeof(OskRecActorRef));
+    TableBuilder alvl_t(OSK_FOURCC('A', 'L', 'V', 'L'), sizeof(OskRecActorLevel));
+    // encounter zones: of a cell (exterior ones by their place: a persistent ref's parent is the world's own cell)
+    std::unordered_map<u32, u32> zone_of;                      // CELL / WRLD -> ECZN
+    std::map<std::pair<u32, u32>, u32> zone_at;                // world, grid key -> ECZN
+    for (const Record &r : lo.records()) {
+        if ((r.type != tag("CELL") && r.type != tag("WRLD")) || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        const Subrecord *z = d.find(tag("XEZN")), *g = d.find(tag("XCLC"));
+        if (!z || z->size < 4) continue;
+        const u32 f = zone_of[r.form_id] = db.ref(r, rd32(z->data));
+        if (r.type == tag("CELL") && g && g->size >= 8 && r.parent_world)
+            zone_at[{r.parent_world, osk_rec_grid_key((s32)rd32(g->data), (s32)rd32(g->data + 4))}] = f;
+    }
     std::map<u32, std::map<u32, std::vector<u32>>> cells;  // world -> (grid key | cell id) -> refs
     out.placements_csv = "ref,base,npc,world,cell,gx,gy,x,y,z,flags,edid,race,meshes\n";
     for (const Record *r : achrs) {
@@ -594,6 +607,22 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         a.grid_x = (s16)std::floor(a.pos[0] / OSK_CELL_SIZE);
         a.grid_y = (s16)std::floor(a.pos[1] / OSK_CELL_SIZE);
         if (db.lvln.count(a.base)) { a.flags |= OSK_ACTOR_F_LEVELLED; S.achr_levelled++; }
+        {
+            OskRecActorLevel v{};
+            if (const Subrecord *s = d.find(tag("XLCM")); s && s->size >= 4 && rd32(s->data) < 4) v.mod = (u8)(rd32(s->data) + 1);
+            if (const Subrecord *s = d.find(tag("XEZN")); s && s->size >= 4) v.zone = db.ref(*r, rd32(s->data));
+            auto in = [&](u32 f) { auto it = zone_of.find(f); return it == zone_of.end() ? 0u : it->second; };
+            if (!v.zone && a.world)
+                if (auto it = zone_at.find({a.world, osk_rec_grid_key(a.grid_x, a.grid_y)}); it != zone_at.end()) v.zone = it->second;
+            if (!v.zone) v.zone = in(a.cell);
+            if (!v.zone) v.zone = in(a.world);
+            RecordData zd;
+            if (const Record *z = v.zone ? lo.winner(v.zone) : nullptr; z && z->type == tag("ECZN") && lo.read(*z, zd)) {
+                if (const Subrecord *s = zd.find(tag("DATA")); s && s->size >= 12)
+                    v.min_level = s->data[9], v.zone_flags = s->data[10], v.max_level = s->data[11];
+            } else v.zone = 0;
+            if (v.zone || v.mod) { alvl_t.add(r->form_id, v); S.achr_level++; S.achr_zone += v.zone != 0; }
+        }
         const Npc *n = db.npc_of(a.base, r->form_id);
         if (n) { // T-CHARS4: a levelled creature (LvlAnimalForestPredator -> wolf | bear | sabre cat...) is the creature its
             // traits template picks for this placement; the look used to be built once per base NPC with the first
@@ -683,6 +712,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
     }
     out.payloads.push_back(achr_t.payload(rtab_key(OSK_FOURCC('A', 'C', 'H', 'R')), "records:ACHR"));
+    out.payloads.push_back(alvl_t.payload(rtab_key(OSK_FOURCC('A', 'L', 'V', 'L')), "records:ALVL"));
     out.payloads.push_back(look_t.payload(rtab_key(OSK_FOURCC('N', 'P', 'C', 'A')), "records:NPCA"));
     out.payloads.push_back(arma_t.payload(rtab_key(OSK_FOURCC('A', 'R', 'M', 'A')), "records:ARMA"));
     out.payloads.push_back(hdpt_t.payload(rtab_key(OSK_FOURCC('H', 'D', 'P', 'T')), "records:HDPT"));
@@ -720,10 +750,20 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                           "decapitatedheadgorehumanoidfemale_1.nif"})
         meshes_needed.insert(std::string("meshes/actors/character/character assets/") + g);
     out.meshes_needed.assign(meshes_needed.begin(), meshes_needed.end());
+    for (const auto &am : db.armo) {
+        if (!(am.second.biped & 0x200u) || (am.second.biped & 0x4u)) continue;
+        for (u32 ad : am.second.addons) {
+            auto ai = db.arma.find(ad);
+            if (ai == db.arma.end() || ai->second.model[0].empty()) continue;
+            out.shields[am.first] = ai->second.model[0];
+            break;
+        }
+    }
 
     appendf(rep, "\n== actors (F3) ==\n");
     appendf(rep, "ACHR: %d placed (%d deleted skipped), %d levelled bases, %d initially disabled, %d enabled by default (XESP chain), "
             "%d unresolved bases\n", S.achr, S.achr_deleted, S.achr_levelled, S.achr_disabled, S.achr_enabled, S.achr_unresolved);
+    appendf(rep, "ALVL: %d placed with a level modifier or an encounter zone (%d with a zone)\n", S.achr_level, S.achr_zone);
     appendf(rep, "NPCA: %d looks (%d FaceGen heads, %d head-part heads, %d without skeleton, %d without meshes)\n", S.looks,
             S.looks_facegen, S.looks_head_parts, S.looks_no_skeleton, S.looks_no_meshes);
     appendf(rep, "mesh refs %d, unique skinned meshes %zu, paths missing from the BSA listing %d\n", S.mesh_refs,

@@ -906,6 +906,89 @@ static void test_levelled_hostility(Env &e) {
     osk_quest_sys_set_world_fns(e.qs, nullptr);
     e.qs->t.npc = old, e.qs->t.lvln = oldl;
 }
+// What somebody has at the player's level: the entry of its levelled list, by its encounter zone and level modifier, and the
+// health that record has (numbers of Skyrim.esm: a level 1 bandit 35, a giant 591).
+static s32 g_player_level;
+static void test_levels(Env &e) {
+    OskRecRace man{}, bear{};
+    man.skeleton_key[0] = 1, man.start_health = 50.f, man.start_magicka = 50.f, man.start_stamina = 50.f;
+    man.skill_boosts[0] = OSK_AV_FIRST_SKILL, man.skill_boosts[1] = 10;
+    bear.skeleton_key[0] = 2, bear.start_health = 200.f;
+    OskRecClas cl{};
+    cl.health_weight = 2, cl.stamina_weight = 1, cl.skill_weights[0] = 3, cl.skill_weights[1] = 1;
+    auto npc = [](s16 level, s16 offset, u32 flags, u32 race) {
+        OskRecNpc n{};
+        n.level = level, n.health_offset = offset, n.acbs_flags = flags, n.race = race, n.klass = 0x5301, n.health = 999;
+        n.skill_values[0] = 33;
+        return n;
+    };
+    OskRecNpc filler = npc(1, 0, 0x10, 0x5201);
+    filler.template_form = 0x51F0, filler.template_flags = 0xFFF;
+    static std::vector<u8> t = oskr_table<OskRecNpc>(OSK_FOURCC('N', 'P', 'C', '_'), {{0x5100, filler}, {0x5111, npc(1, -15, 0x10, 0x5201)},
+        {0x5112, npc(5, 0, 0x10, 0x5201)}, {0x5113, npc(14, 100, 0x10, 0x5201)}, {0x5114, npc(16, 0, 0x10, 0x5202)},
+        {0x5115, npc(32, 541, 0, 0x5201)}, {0x5116, npc(1000, 0, 0x90, 0x5201)}});
+    static std::vector<u8> r = oskr_table<OskRecRace>(OSK_FOURCC('R', 'A', 'C', 'E'), {{0x5201, man}, {0x5202, bear}});
+    static std::vector<u8> c = oskr_table<OskRecClas>(OSK_FOURCC('C', 'L', 'A', 'S'), {{0x5301, cl}});
+    static std::vector<u8> l = oskr_table<OskRecLvl>(OSK_FOURCC('L', 'V', 'L', 'N'), {{0x51F0, OskRecLvl{}}});
+    const u32 ent[] = {1, 0x5111, 1, 5, 0x5112, 1, 14, 0x5113, 1, 14, 0x5114, 1};
+    const u32 lo = ((OskRecTableHeader *)l.data())->lists_offset;
+    l.resize(lo + sizeof ent);
+    std::memcpy(l.data() + lo, ent, sizeof ent);
+    OskRecTableHeader *h = (OskRecTableHeader *)l.data();
+    h->lists_count = 12;
+    ((OskRecLvl *)(l.data() + h->rows_offset))->entries.count = 4;
+    static const OskRecActorLevel zone = {0x5401, 3, 8, 20, 0}, easy = {0, 1, 0, 0, 0}; // hard, levels 8 to 20; easy
+    static std::vector<u8> z = oskr_table<OskRecActorLevel>(OSK_FOURCC('A', 'L', 'V', 'L'), {{0xF20002, easy}, {0xF20003, zone}, {0xF20004, zone}});
+    OskQuestSys *qs = e.qs;
+    const OskQuestTables old = qs->t;
+    const OskQuestAvFns avf = qs->avf;
+    const double day = qs->game_days;
+    qs->t.npc = t.data(), qs->t.race = r.data(), qs->t.clas = c.data(), qs->t.lvln = l.data(), qs->t.alvl = z.data();
+    qs->avf = OskQuestAvFns{};
+    qs->avf.level = [](void *, u32 a) -> s32 { return a == OSK_PLAYER_REF ? g_player_level : -1; };
+    auto at = [&](u32 ref, u32 npc, s32 level) {
+        OskQuestActorStats st{};
+        g_player_level = level;
+        CHECK(osk_quest_actor_stats(qs, ref, npc, &st) == 1);
+        return st;
+    };
+    const u32 plain = 0xF20001, weak = 0xF20002, zoned = 0xF20003, beside = 0xF20004;
+    CHECK(at(plain, 0x5100, 1).npc == 0x5111 && at(plain, 0x5100, 1).health == 35.f);
+    CHECK(at(plain, 0x5100, 4).npc == 0x5111 && at(plain, 0x5100, 5).npc == 0x5112);
+    CHECK(std::fabs(at(plain, 0x5100, 5).health - (50.f + 4 * 5 + 4 * 10 * 2 / 3.f)) < 1e-2f); // the level, and the class's share
+    CHECK(at(plain, 0x5100, 5).magicka == 50.f && std::fabs(at(plain, 0x5100, 5).stamina - (50.f + 4 * 10 / 3.f)) < 1e-2f);
+    CHECK(at(plain, 0x5100, 5).level == 5 && at(plain, 0x5100, 5).skill[0] == 33);
+    for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc >= 0x5113); // either of the two at 14...
+    CHECK(at(weak, 0x5100, 14).npc == 0x5111 && at(weak, 0x5100, 16).npc == 0x5112); // a third of the player's level
+    // ... but a man does not turn out to have a bear's
+    OskQuestWorldFns wf = {};
+    wf.actor_traits_npc = [](void *, u32) -> u32 { return 0x5111; };
+    osk_quest_sys_set_world_fns(qs, &wf);
+    for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc == 0x5113);
+    CHECK(std::fabs(at(plain, 0x5100, 40).health - (50.f + 100.f + 13 * 5 + 13 * 10 * 2 / 3.f)) < 1e-2f); // its offset once
+    osk_quest_sys_set_world_fns(qs, nullptr);
+    // a zone keeps the level it was first seen at, for everybody in it, until it resets
+    CHECK(at(zoned, 0x5100, 1).npc == 0x5112);
+    CHECK(at(beside, 0x5100, 30).npc == 0x5112);
+    qs->game_days += 11.;
+    CHECK(osk_q_encounter_level(qs, beside, 0) == 20);
+    qs->game_days = day;
+    // nobody's level but its own, and one that goes with the player's
+    CHECK(at(0xF20030, 0x5115, 1).health == 591.f && at(0xF20030, 0x5115, 60).health == 591.f && at(0xF20030, 0x5115, 60).level == 32);
+    const OskQuestActorStats ten = at(0xF20031, 0x5116, 10);
+    CHECK(ten.level == 10 && std::fabs(ten.health - (50.f + 9 * 5 + 9 * 10 * 2 / 3.f)) < 1e-2f);
+    CHECK(ten.skill[0] == 15 + 10 + 9 * 8 * 3 / 4 && ten.skill[1] == 15 + 9 * 8 / 4 && ten.skill[2] == 15);
+    // and scripts and conditions see the same
+    f32 hp = 0.f;
+    wf.actor_base = [](void *, u32) -> u32 { return 0x5100; };
+    osk_quest_sys_set_world_fns(qs, &wf);
+    g_player_level = 5;
+    CHECK(osk_quest_actor_value(qs, 0xF20040, OSK_AV_IDX_HEALTH, 1, &hp) && std::fabs(hp - 96.6667f) < 1e-2f);
+    CHECK(osk_q_actor_level(qs, 0xF20040) == 5);
+    osk_quest_sys_set_world_fns(qs, nullptr);
+    qs->t = old, qs->avf = avf;
+    std::memset(qs->stats_memo, 0, sizeof qs->stats_memo);
+}
 // Words of power, spells / shouts and the voice slot: kept in the value store and saved with the quest state;
 // equipping the same shout again sends no second OnObjectEquipped.
 static void test_q5_words(Env &e) {
@@ -2902,18 +2985,18 @@ static void test_ghidra_audit_quest_fixes() {
     {
         f32 cur = 0.f, base = 0.f;
         osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
-        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 60.f) < 1e-3f);
-        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 1, &base) && std::fabs(base - 100.f) < 1e-3f);
-        // Condition OSK_CF_GET_BASE_ACTOR_VALUE == 100 must pass even while current health is 60!
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 10.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 1, &base) && std::fabs(base - 50.f) < 1e-3f);
+        // Condition OSK_CF_GET_BASE_ACTOR_VALUE == 50 must pass even while current health is 10!
         OskRecCond c{};
-        c.op = OSK_COND_EQ; c.func = OSK_CF_GET_BASE_ACTOR_VALUE; c.value.f = 100.f; c.param1 = OSK_AV_IDX_HEALTH;
+        c.op = OSK_COND_EQ; c.func = OSK_CF_GET_BASE_ACTOR_VALUE; c.value.f = 50.f; c.param1 = OSK_AV_IDX_HEALTH;
         OskCondCtx ctx{Q_HOST, REF_NPC1, OSK_PLAYER_REF, nullptr, 0, 0, 0};
         CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 1);
-        // ResetHealthAndLimbs restores damaged health back to base (100)
+        // ResetHealthAndLimbs restores damaged health back to base (50)
         OskScriptValue a1 = osk_script_obj(REF_NPC1, 0);
         osk_script_call(vm, hi, osk_script_name(vm, "TestHealAndRes"), &a1, 1);
         osk_quest_sys_update(qs, 0.01f, 0);
-        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 100.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 50.f) < 1e-3f);
     }
 
     // Item 7a: RemoveSpell removes starting/base spells (player + NPC, native + condition)
@@ -2990,7 +3073,7 @@ static void test_ghidra_audit_quest_fixes() {
         f32 hp = 0.f;
         CHECK(!osk_quest_ref_dead(qs, REF_NPC2));
         CHECK(!osk_quest_actor_bleeding(qs, REF_NPC2));
-        CHECK(osk_quest_actor_value(qs, REF_NPC2, OSK_AV_IDX_HEALTH, 0, &hp) && std::fabs(hp - 100.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC2, OSK_AV_IDX_HEALTH, 0, &hp) && std::fabs(hp - 50.f) < 1e-3f);
     }
 
     // Item 7g: RemoveFromAllFactions clears dynamic KV_FACTION entries as well as base factions
@@ -3244,6 +3327,7 @@ int main() {
     test_q5_doors(e);
     test_q5_templates(e);
     test_levelled_hostility(e);
+    test_levels(e);
     test_template_names(e);
     test_q5_words(e);
     test_q6(e);

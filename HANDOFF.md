@@ -1027,7 +1027,6 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - HOST, all 10,504 placed actors against Skyrim.esm: 1,323 wrongly ignored the player before, 0 after; none attacks who should not.
     - HOST, live: 56 kinds of those 1,323, each with the player next to it: 0 engage before, 56 after. No fights in 21 towns, inns and halls.
     - HOST, Helgen with both companions: same stages as before, within the bot's run-to-run spread.
-    - Open: levelled enemies all have the filler record's 55 health.
   - Enemies without weapons (branch fix/unarmed-enemies, 2026-12-20; HOST + Vita build, hardware pending). NEEDS A RECONVERSION: records
     v8, actors v5, anims v3 (older data still runs, without the new weapons). Contracts: INTERFACES.md "What an actor fights with".
     - Cause 1: ATTA read the placed record's own inventory. Weapons that come through a levelled NPC list, an outfit or a nested item
@@ -1039,7 +1038,36 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - HOST, bodies: 5,868 actors hold a weapon and each has it on the body. Empty bodies 1,771 -> 33 (horses and the like).
     - HOST, Helgen with both companions: to stage 800, no stage lost. No fights in 21 towns, inns and halls.
     - Cost: actors_static.osk 4.1 -> 6.7 MB, its textures 33 -> 48 MB, anims.osk +0.3 MB; the draugr clip set 93 -> 373 KB in memory.
-    - Open: dwarven spheres (built-in crossbow) and shields that only an inventory list gives.
+  - Health of everybody, shields, dwarven spheres (branch fix/enemy-stats, 2026-12-20). NEEDS A RECONVERSION: records v9, actors v6,
+    anims v4 (older data still runs, without the new shields, bolts and zones). Contracts: INTERFACES.md "Level and stats of an actor".
+    - Cause, health: an actor whose stats come from a levelled list had its filler record's (55), and where the record was the right one
+      its health offset counted twice (a Draugr Deathlord had 1,660, not 1,000). Scripts and conditions added 50 to everybody's.
+    - HOST, all 10,504 placed actors at player levels 1, 12 and 35 against a separate script that reads Skyrim.esm (zones, modifiers,
+      lists, formula): the same NPC_ and the same health, level, magicka and stamina. Exception: predators whose species the converter
+      already picked (a bear where the list has only wolves at level 1; 527 / 422 / 243 of them) keep their own species' stats.
+      Known values: giant 591, horker 175, Shadowmere 1,637, dragon 905.
+    - Shields: 615 placed actors had one in their inventory only, and went without; about 290 archers and two-handed fighters held
+      their outfit's. Now one-handed fighters have one, the others none. It blocks, counts as armour and is on the body.
+      As in the game, an outfit's shield (guards, Stormcloaks) is always on the arm; one that is only in the inventory (Hadvar's) is
+      taken up with the weapon for a fight and goes back 4 s after it. HOST, 40 places: 19 of 19 took it up, none without a fight;
+      Helgen: Hadvar has none until the fights in the keep.
+    - Spheres: all 81 shoot (crossbow 35 + bolt 10) and strike (55) when the target is near.
+    - HOST, live: 77 fights with bandits, draugr, falmer, skeletons, forsworn and spheres: all with the health they should have.
+      No fights in 21 towns, inns and halls.
+    - HOST, Helgen with both companions: stage 800. The test player can die in the keep (as before) and the quest then waits for him.
+    - HARDWARE (USB, 2026-12-20, builds 4cc294bd / 131b1059, the player stands still among them; new `capture.txt ... play` and `env.txt`,
+      docs/VITA_AUTOMATION.md). Every health as on the host:
+      - Fort Dunstad, 17 bandits at once (35 each, chief 155): shields on the arms, archers shoot; median 19.6 ms, p99 24.7 ms.
+      - Arcwind Point, 6 draugr: 16.7 ms, p99 16.7. Hillgrund's Tomb, 5 draugr: the same. Snow Veil Sanctum, 7 enemies: median 16.7,
+        one frame in ten 33 ms, all of it in gfx (actors 1.9 ms in slow and fast frames alike).
+      - Avanchnzel, a sphere (315 health): aims its crossbow, 45 a bolt, 55 when it strikes near.
+      - Actors' memory peaks at 9.2 to 9.4 MB, 226 MB in all; no load failed.
+      - Helgen from the cart into the keep with Hadvar (build 8a90a683, 22 min, the test player): pictures of Hadvar every 25 s, no
+        shield until the first fight in the keep, with it in the fights, put away between them. The test player died in the torture
+        room and the game loaded its save.
+    - Cost: records.osk +0.1 MB, actors_static.osk 6.7 -> 6.9 MB, its textures 48 -> 52 MB.
+    - Left alone: which tier of a weapon or armour an enemy carries, and its name ("Bandit", not "Bandit Marauder"), are still those
+      of a level 1 pick by the converter.
   - Issue #21, quest markers at a dungeon's way out (branch fix/issue21-quest-markers, 2026-12-20; HOST + Vita build, hardware pending).
     Contracts: INTERFACES.md "Quest marker routes".
     - Cause: the marker took the fewest doors. Bleak Falls Barrow's way out is one door from the Dragonstone, its entrance two. The

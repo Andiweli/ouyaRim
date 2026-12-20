@@ -17,7 +17,7 @@ namespace osk {
 namespace actors {
 
 struct Stats {
-    int achr = 0, achr_deleted = 0, achr_unresolved = 0, achr_levelled = 0, achr_disabled = 0, achr_enabled = 0;
+    int achr = 0, achr_deleted = 0, achr_unresolved = 0, achr_levelled = 0, achr_disabled = 0, achr_enabled = 0, achr_level = 0, achr_zone = 0;
     int looks = 0, looks_facegen = 0, looks_head_parts = 0, looks_no_skeleton = 0, looks_no_meshes = 0;
     int looks_skin_color = 0, looks_hair_color = 0;  // T-CHARS: QNAM / HCLF resolved
     int arma = 0, hdpt = 0, cell_tables = 0;
@@ -37,6 +37,8 @@ struct Result {
     std::vector<std::string> meshes_needed;  // every skinned .nif referenced by an 'NPCA' row (sorted, unique)
     std::vector<std::string> static_meshes_needed;  // F4: rigid attachments ('ATTA' weapons), static .nif
     std::map<u32, LookParts> look_parts;     // key = the 'NPCA' key
+    std::map<u32, std::string> shields;      // ARMO worn on the arm (biped slot 39, no body) -> its model
+    std::map<u32, u32> look_slots;           // key = the 'NPCA' key: biped slots of the outfit
     std::string placements_csv;              // ref,base,npc,world,gx,gy,x,y,z,flags,edid,meshes
     std::string report;
     Stats stats;

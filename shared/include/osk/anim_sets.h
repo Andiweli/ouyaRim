@@ -247,6 +247,7 @@ enum { OSK_ARM_KINDS = 3, OSK_ARM_CLIPS = 6 };
 typedef struct OskArmSetDesc {
     const char *dir;                                /* what OskAnimSetDesc.skeleton starts with */
     const char *clip[OSK_ARM_KINDS * OSK_ARM_CLIPS];
+    unsigned char built_in;                         /* the weapon is a part of it: nothing to draw, or to find on its body */
 } OskArmSetDesc;
 static const OskArmSetDesc kOskArmSets[] = {
     {OSK_AS_A "character/",
@@ -255,25 +256,31 @@ static const OskArmSetDesc kOskArmSets[] = {
       OSK_AS_H "2hm_idle.hkx", OSK_AS_H "2hm_walkforward.hkx", OSK_AS_H "2hm_runforward.hkx", OSK_AS_H "2hm_attackright.hkx",
       OSK_AS_H "2hm_attackleft.hkx", OSK_AS_H "2hw_equip.hkx",
       OSK_AS_H "bow_idleheld.hkx", OSK_AS_H "bow_walkforward.hkx", OSK_AS_H "bow_runforward.hkx", OSK_AS_H "bow_drawlight.hkx",
-      OSK_AS_H "bow_release.hkx", OSK_AS_H "bow_equip.hkx"}},
+      OSK_AS_H "bow_release.hkx", OSK_AS_H "bow_equip.hkx"}, 0},
     {OSK_AS_A "draugr/", /* and the skeletons */
      {OSK_AS_D "1hmidle.hkx", OSK_AS_D "1hmforward.hkx", OSK_AS_D "1hmfastforward.hkx", OSK_AS_D "1hmattacka.hkx",
       OSK_AS_D "1hmattackf.hkx", OSK_AS_D "1hmequip.hkx",
       OSK_AS_D "2hmidle.hkx", OSK_AS_D "2hmforward.hkx", OSK_AS_D "2hmfastforward.hkx", OSK_AS_D "2hmattacka.hkx",
       OSK_AS_D "2hmattackc.hkx", OSK_AS_D "_2hmequipaxe.hkx",
       OSK_AS_D "bowidle.hkx", OSK_AS_D "bowforward.hkx", OSK_AS_D "bowfastforward.hkx", OSK_AS_D "bow_draw.hkx",
-      OSK_AS_D "bowrelease.hkx", OSK_AS_D "bow_equip.hkx"}},
+      OSK_AS_D "bowrelease.hkx", OSK_AS_D "bow_equip.hkx"}, 0},
     {OSK_AS_A "falmer/",
      {OSK_AS_P("falmer", "1hmidle.hkx"), 0, 0, OSK_AS_P("falmer", "1hm_attack1.hkx"), OSK_AS_P("falmer", "1hm_attack2.hkx"),
       OSK_AS_P("falmer", "1hmequip.hkx"),
       0, 0, 0, 0, 0, 0,
       OSK_AS_P("falmer", "bowidle.hkx"), OSK_AS_P("falmer", "bowwalkforward.hkx"), 0, OSK_AS_P("falmer", "bowdraw.hkx"),
-      OSK_AS_P("falmer", "bowdrawnrelease.hkx"), OSK_AS_P("falmer", "bowequip.hkx")}},
+      OSK_AS_P("falmer", "bowdrawnrelease.hkx"), OSK_AS_P("falmer", "bowequip.hkx")}, 0},
     {OSK_AS_A "giant/", /* the club */
      {0, 0, 0, 0, 0, 0,
       OSK_AS_P("giant", "combatidle.hkx"), OSK_AS_P("giant", "combatwalkforward.hkx"), OSK_AS_P("giant", "runforward.hkx"),
       OSK_AS_P("giant", "attack1.hkx"), OSK_AS_P("giant", "attack2.hkx"), OSK_AS_P("giant", "equip.hkx"),
-      0, 0, 0, 0, 0, 0}},
+      0, 0, 0, 0, 0, 0}, 0},
+    {OSK_AS_A "dwarvenspherecenturion/", /* the crossbow in its arm */
+     {0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0,
+      OSK_AS_P("dwarvenspherecenturion", "ranged_drawnidle.hkx"), OSK_AS_P("dwarvenspherecenturion", "ranged_drawnforward.hkx"), 0,
+      OSK_AS_P("dwarvenspherecenturion", "ranged_draw.hkx"), OSK_AS_P("dwarvenspherecenturion", "ranged_release.hkx"),
+      OSK_AS_P("dwarvenspherecenturion", "ranged_equip.hkx")}, 1},
 };
 #define OSK_ARM_SET_COUNT ((unsigned)(sizeof kOskArmSets / sizeof kOskArmSets[0]))
 /* The row for a skeleton, NULL = it fights without a weapon in hand. */

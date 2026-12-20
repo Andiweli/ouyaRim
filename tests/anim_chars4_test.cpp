@@ -246,6 +246,10 @@ void test_set_table_and_builtin_list() {
                           "draugr/character assets/skeletonf.hkx", "falmer/character assets/skeleton.hkx", "giant/character assets/skeleton.hkx"})
         ACHECK(osk_arm_set((std::string("meshes/actors/") + s).c_str()) != nullptr);
     ACHECK(osk_arm_set("meshes/actors/canine/character assets wolf/skeleton.hkx") == nullptr);
+    // a dwarven sphere shoots with a part of itself, nobody else
+    const OskArmSetDesc *sphere = osk_arm_set("meshes/actors/dwarvenspherecenturion/character assets/skeleton.hkx");
+    ACHECK(sphere && sphere->built_in && sphere->clip[2 * OSK_ARM_CLIPS] && !sphere->clip[0]);
+    for (const OskArmSetDesc &a : kOskArmSets) ACHECK(!a.built_in || &a == sphere);
     for (const OskArmSetDesc &a : kOskArmSets)
         for (int k = 0; k < OSK_ARM_KINDS; k++) ACHECK(!a.clip[k * OSK_ARM_CLIPS] == !a.clip[k * OSK_ARM_CLIPS + 3]);
     ACHECK(human == 4);     // male, female, beast male, beast female

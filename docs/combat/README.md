@@ -28,7 +28,7 @@ reactions: stagger, death and attack-back for hostile actors.
   - WEAP Iron Sword `00012EB7` (damage 7, weight 9, reach 1).
   - ARMO iron armour `12E49`, `12E46`, `12E4B` and `12E4D`, plus the iron shield `12EB6` (AR 80 over 5 pieces).
   - RACE NordRace `13746` (skill boosts and regen rates).
-  - For NPCs: NPC_ health, ATTA weapon, aggression and essential flag.
+  - For NPCs: stats at their level (`osk_quest_actor_stats`), ATTA weapon, shield and ammunition, aggression and essential flag.
 
 ## Formulas
 

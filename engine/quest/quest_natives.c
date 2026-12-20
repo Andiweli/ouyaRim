@@ -469,7 +469,11 @@ static int r_place_at_me(OskScriptCall *c, void *u) {
  * use, OnInit first) */
 static int r_place_actor_at_me(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    return ret_o(c, osk_q_place(qs, aform(c, 0), sref(qs, c)));
+    const u32 f = osk_q_place(qs, aform(c, 0), sref(qs, c));
+    const s32 mod = ai(c, 1, 4); /* 4 = none */
+    u32 *k = f && mod >= 0 && mod < 4 ? osk_q_kv(qs, KV_XSTATE, f, OSK_QX_LEVEL_MOD, 1) : NULL;
+    if (k) *k = (u32)mod + 1u;
+    return ret_o(c, f);
 }
 static int r_get_distance(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -769,6 +773,12 @@ int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out) {
     return 0;
 }
 
+void osk_q_av_of_record(OskQuestSys *qs, u32 actor, int av, f32 *out) {
+    const OskQuestActorStats *s = actor == OSK_PLAYER_REF ? NULL : osk_q_stats(qs, actor);
+    if (s && osk_q_stats_av(s, av, out)) return;
+    osk_q_av_record_default(osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS), av, out);
+}
+#define av_of_record osk_q_av_of_record
 static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base) {
     f32 f;
     if (av == OSK_Q_AV_WARD && osk_quest_ward_up(qs, actor)) return 40.f; /* T-QUEST8: WardPower */
@@ -782,8 +792,7 @@ static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base
         if (v) { memcpy(&f, v, 4); return f; }
     }
     /* T-QUEST5: AI values come from the "use AI data" template, stats and skills from "use stats" */
-    const OskRecNpc *n = osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
-    osk_q_av_record_default(n, av, &f);
+    av_of_record(qs, actor, av, &f);
     return f;
 }
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av) { return av_get(qs, actor, av, NULL, 0); }
@@ -826,8 +835,7 @@ int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out
     u32 *v = base ? osk_q_kv(qs, KV_AVBASE, actor, h, 0) : osk_q_kv(qs, KV_AV, actor, h, 0);
     if (!v && !base) v = osk_q_kv(qs, KV_AVBASE, actor, h, 0);
     if (v) { memcpy(out, v, 4); return 1; }
-    const OskRecNpc *n = osk_q_actor_npc_part(qs, actor, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
-    osk_q_av_record_default(n, av, out);
+    av_of_record(qs, actor, av, out);
     return 1; /* named and not stored: the engine default (0 unless the record says otherwise) */
 }
 
@@ -870,6 +878,8 @@ static int a_get_level(OskScriptCall *c, void *u) {
 }
 s32 osk_q_actor_level(OskQuestSys *qs, u32 a) {
     s32 l = qs->avf.level ? qs->avf.level(qs->avf.user, a) : -1;
+    const OskQuestActorStats *s = l < 0 && a != OSK_PLAYER_REF ? osk_q_stats(qs, a) : NULL;
+    if (s) return s->level;
     if (l < 0) {
         u32 b = osk_q_ref_base(qs, a);
         const OskRecNpc *n = b && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
@@ -1650,10 +1660,7 @@ static int a_av_percentage(OskScriptCall *c, void *u) {
     int av = osk_av_index(nm);
     f32 cur = av_get(qs, a, av, nm, 0), base = av_get(qs, a, av, nm, 1);
     /* the value store holds current values; the record default is the base */
-    if (!qs->avf.get) {
-        const OskRecNpc *n = osk_q_npc_part(qs, osk_q_ref_base(qs, a), OSK_TPL_STATS);
-        osk_q_av_record_default(n, av, &base);
-    }
+    if (!qs->avf.get) av_of_record(qs, a, av, &base);
     return ret_f(c, base > 0.f ? cur / base : 1.f);
 }
 static int a_flying_state(OskScriptCall *c, void *u) { /* the quest AI's flight (dragons): 0 not flying .. 5 perched */

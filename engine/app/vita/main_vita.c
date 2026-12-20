@@ -764,7 +764,7 @@ static void menu_script_frame(OskInput *in, f32 dt) {
 }
 
 /* ------------------------------------------------------------------ capture mode (W2) */
-static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; } CAP;
+static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; int play; } CAP;
 
 static void capture_load(void) {
     char path[256];
@@ -772,13 +772,14 @@ static void capture_load(void) {
     FILE *f = fopen(path, "rb");
     if (!f) return;
     CAP.weather = 0;
-    int n = fscanf(f, "%f %f %f %f %f %f %x", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour,
-                   &CAP.weather);
+    int n = fscanf(f, "%f %f %f %f %f %f", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour);
     char tok[32];
     CAP.cell = CAP.world = CAP.travel = 0;
     while (n >= 6 && fscanf(f, "%31s", tok) == 1) { /* T-PARTICLES: [cell=CELL | world=WRLD] */
         if (!strncmp(tok, "cell=", 5)) CAP.cell = (u32)strtoul(tok + 5, NULL, 16);
         else if (!strncmp(tok, "world=", 6)) CAP.world = (u32)strtoul(tok + 6, NULL, 16);
+        else if (!strchr(tok, '=') && strspn(tok, "0123456789abcdefABCDEFxX") == strlen(tok)) CAP.weather = (unsigned)strtoul(tok, NULL, 16);
+        else if (!strcmp(tok, "play")) CAP.play = 1; /* the player stands there and the game goes on: fights, HUD */
     }
     fclose(f);
     if (n < 6) { OSK_LOGW("capture.txt: expected 'x y z yaw pitch hour [weather]'"); return; }
@@ -807,7 +808,7 @@ static void capture_travel(const OskAppFrame *F) {
         return;
     }
     if (CAP.travel) return;
-    f32 pos[3] = {CAP.pos[0], CAP.pos[1], 0.f};
+    f32 pos[3] = {CAP.pos[0], CAP.pos[1], CAP.play ? CAP.pos[2] : 0.f};
     OskResult r = osk_app_travel(CAP.cell ? 0 : CAP.world, CAP.cell, pos, CAP.yaw);
     CAP.travel = 1;
     OSK_LOGI("capture: travel to %s %08x (%s)", CAP.cell ? "cell" : "world", (unsigned)(CAP.cell ? CAP.cell : CAP.world),
@@ -840,6 +841,22 @@ static int file_present(const char *path) {
     if (osk_file_open(&f, path) != OSK_OK) return 0;
     osk_file_close(&f);
     return 1;
+}
+
+/* env.txt: one NAME=VALUE per line, the switches the host tests set as environment variables (OSK_FIGHT_TRACE=1 ...) */
+static void env_load(void) {
+    FILE *f = fopen("ux0:data/opensk/env.txt", "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *eq = strchr(line, '=');
+        if (!eq || eq == line) continue;
+        *eq = 0;
+        setenv(line, eq + 1, 1);
+        OSK_LOGI("env.txt: %s=%s", line, eq + 1);
+    }
+    fclose(f);
 }
 
 static struct {
@@ -1126,6 +1143,7 @@ int main(void) {
         else osk_log_set_async(1);
     }
     OSK_LOGI("OpenSK Vita starting");
+    env_load();
     if (file_present("ux0:data/opensk/dragon_trace.txt")) setenv("OSK_DRAGON_TRACE", "1", 1); /* for scripts/dragon_trace.py */
     osk_usb_link_start();
     { /* clocks + device state logged so HARDWARE runs taken at different times are comparable */
@@ -1522,11 +1540,11 @@ int main(void) {
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
         if (!route_owns_input) menu_script_frame(&in, dt > 0.1f ? 0.1f : dt);
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
-        const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
+        const int quiet = (CAP.on && !CAP.play) || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
             capture_travel(F);
             memset(&in, 0, sizeof in);
-            osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
+            if (!CAP.play) osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
             osk_app_set_time(CAP.hour);
         }
         handle_io();

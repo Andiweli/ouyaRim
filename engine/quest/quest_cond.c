@@ -1150,10 +1150,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_GET_TALKED_TO_PC: *v = (f32)(osk_q_kv(qs, KV_TALKED, subj, 0, 0) != NULL); return 1;
     case OSK_CF_GET_LEVEL: {
-        s32 l = qs->avf.level ? qs->avf.level(qs->avf.user, subj) : -1; /* T-SKILLS: the player's level */
-        if (l >= 0) { *v = (f32)l; return 1; }
-        const OskRecNpc *n = npc_of(qs, subj);
-        *v = subj == OSK_PLAYER_REF ? 1.f : (n ? (f32)(n->level > 0 ? n->level : 1) : 1.f);
+        *v = (f32)osk_q_actor_level(qs, subj);
         return 1;
     }
     case OSK_CF_HAS_PERK: *v = (f32)osk_q_has_perk(qs, subj, RP(p1)); return 1;
@@ -1177,8 +1174,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         u32 *k = base ? osk_q_kv(qs, KV_AVBASE, subj, h, 0) : osk_q_kv(qs, KV_AV, subj, h, 0);
         if (!k && !base) k = osk_q_kv(qs, KV_AVBASE, subj, h, 0);
         if (k) { memcpy(v, k, 4); return 1; }
-        const OskRecNpc *n = osk_q_actor_npc_part(qs, subj, av >= OSK_AV_AGGRESSION && av <= OSK_AV_MOOD ? OSK_TPL_AI_DATA : OSK_TPL_STATS);
-        osk_q_av_record_default(n ? n : npc_of(qs, subj), av, v);
+        osk_q_av_of_record(qs, subj, av, v);
         return 1;
     }
     case OSK_CF_IS_IN_DIALOGUE_WITH_PLAYER: *v = (f32)(ctx && subj && subj == ctx->dialogue_actor); return 1;
