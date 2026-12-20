@@ -1080,8 +1080,24 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         shield until the first fight in the keep, with it in the fights, put away between them. The test player died in the torture
         room and the game loaded its save.
     - Cost: records.osk +0.1 MB, actors_static.osk 6.7 -> 6.9 MB, its textures 48 -> 52 MB.
-    - Left alone: which tier of a weapon or armour an enemy carries, and its name ("Bandit", not "Bandit Marauder"), are still those
-      of a level 1 pick by the converter.
+    - The tier of the weapons and armour, and the name ("Bandit", not "Bandit Marauder"): see the next entry.
+  - Who somebody from a levelled list is (branch fix/enemy-tiers, 2026-12-20; HOST + HARDWARE). Contracts: INTERFACES.md "Who somebody
+    from a levelled list is".
+    - Cause: the converter chose one look, weapon and name for each levelled person, at level 1. Only health and damage followed the
+      level. Now the engine picks the entry per placed actor at its level (`osk_quest_person`); name, race, body, clothes, weapon,
+      shield, ammunition, stats, AI, voice, spells and loot all follow from that one pick. The level an actor was met at is kept (saved).
+    - Paks to rebuild (STAGE_FORMAT does it): records 10 (`BODY` table), actors 7, and what follows from them. `actorlod` is now redone
+      after actors; an upgrade used to keep the old one. Old paks still work, with the old looks.
+    - Overlay paks on a card (actors_npc_fix, actors_chars4, actors_made) hide the new people: remove them. atsolid and textures_tail
+      must come from the same meshes.osk / textures.osk as the card's.
+    - HOST, all 10,512 placed actors at levels 1, 5, 12, 35 and 50, checked by a separate script that reads Skyrim.esm: no mistake left.
+      Known and right: 4 people changed by Update.esm; staffs nobody wields yet (Maramal, Wylandriah, Lu'ah Al-Skaven, a skeleton mage).
+    - HOST, live: about 80 fights at levels 1 to 50, right names and tiers; 14 of 14 people the same after save and load.
+    - A new actor is drawn when all its meshes are there (8 s at most); hands and boots used to float ahead of the body.
+    - HARDWARE (USB, build 74c311c1): Fort Dunstad, 17 bandits: level 1 median 20.1 / p99 25.8 ms, level 50 19.7 / 24.5 (before: 19.6 /
+      25.1). Snow Veil Sanctum at level 50: median 16.7, p99 33.4 (as before). Everybody met is who the host says. Actors' memory 9.3 to
+      9.7 MB, 226 MB in all; no load failed.
+    - Cost on the card: actors_npc 223 -> 300 MB, its textures 211 -> 246 MB; BODY 264 KB.
   - Issue #21, quest markers at a dungeon's way out (branch fix/issue21-quest-markers, 2026-12-20; HOST + Vita build, hardware pending).
     Contracts: INTERFACES.md "Quest marker routes".
     - Cause: the marker took the fewest doors. Bleak Falls Barrow's way out is one door from the Dragonstone, its entrance two. The
