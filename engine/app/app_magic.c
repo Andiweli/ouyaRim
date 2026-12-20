@@ -22,6 +22,7 @@
 #include "game/stats.h"
 #include "inventory/inventory.h"
 #include "app/app_skills.h"
+#include "app/people.h"
 #include "magic/magic_data.h"
 #include "ui/ui.h"
 #include <osk/records_magic.h>
@@ -238,15 +239,19 @@ static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once
     M.rc[slot].level = 0.f;
     OskRecNpc n;
     OskRecRace r;
-    u32 *forms = M.rc[slot].forms, k = 0, kr = 0, off = 0, bytes = 0;
-    if (!osk_rec_lookup_row(&M.npc, npc_id, &n, sizeof n)) return;
+    u32 *forms = M.rc[slot].forms, k = 0, kr = 0, off = 0, bytes = 0, traits = npc_id, spells = npc_id;
+    s32 level = 0;
+    app_person_records(ref, npc_id, &traits, &spells, &level);
+    if (!osk_rec_lookup_row(&M.npc, traits, &n, sizeof n)) return;
     if (osk_rec_lookup_row(&M.race, n.race, &r, sizeof r)) {
         kr = osk_rec_lookup_list(&M.race, r.spells, 1, forms + 12, 12);
         u32 kw[16];
         const u32 kn = osk_rec_lookup_list(&M.race, r.keywords, 1, kw, 16);
         M.rc[slot].type = (u8)(type_of_keywords(kw, kn) | OSK_MTGT_TYPED | ((n.acbs_flags & 0x4000u) ? OSK_MTGT_SUMMONED : 0u));
     }
-    if (n.level > 0) { /* ACBS: a level, or thousandths of the player's within limits */
+    if (spells != traits && !osk_rec_lookup_row(&M.npc, spells, &n, sizeof n)) return;
+    if (level > 0) M.rc[slot].level = (f32)level;
+    else if (n.level > 0) { /* ACBS: a level, or thousandths of the player's within limits */
         f32 lv = (f32)n.level;
         if (n.acbs_flags & 0x80u) {
             const OskPlayerSkills *ps = app_skills();
@@ -351,15 +356,17 @@ void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *
 
 int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
     if (!app_magic_consume_soul_trap(ref)) return 0;
-    u32 soul_lv = 1u;
+    u32 soul_lv = 1u, spells;
+    s32 level = 0;
     int is_black = 0;
     OskRecNpc nr;
+    app_person_records(ref, npc_id, &npc_id, &spells, &level);
     if (npc_id && M.data.ok && osk_rec_lookup_row(&M.npc, npc_id, &nr, sizeof nr)) {
         is_black = race_is_black_soul(nr.race);
         if (is_black) {
             soul_lv = 5u;
         } else {
-            u32 lv = nr.level > 0 ? (u32)nr.level : 1u;
+            u32 lv = level > 0 ? (u32)level : nr.level > 0 ? (u32)nr.level : 1u;
             soul_lv = lv >= 38u ? 5u : lv >= 28u ? 4u : lv >= 16u ? 3u : lv >= 4u ? 2u : 1u;
         }
     }

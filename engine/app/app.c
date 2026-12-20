@@ -1,4 +1,5 @@
 /* Integration layer, see app.h. Owner: lead. */
+#include "app/people.h"
 #include "app/app.h"
 #include "core/fidelity.h"
 #include "app/imod.h"
@@ -2463,7 +2464,7 @@ static struct {
     int ok, autoplay;
     OskCombatGmst gmst;
     OskPlayerCombat pc;
-    OskRecLookup npc, race, weap, armo, atta, gmst_tab, strp, ammo, proj;
+    OskRecLookup npc, race, weap, armo, gmst_tab, strp, ammo, proj;
     u32 weapon_anim;     /* WEAP animation type of what is in hand */
     u32 ammo_form;       /* the arrows that go with it (0 none) */
     f32 ammo_damage;
@@ -2735,7 +2736,6 @@ static void combat_init(void) {
     osk_rec_lookup_open(&CB.race, OSK_FOURCC('R', 'A', 'C', 'E'));
     osk_rec_lookup_open(&CB.weap, OSK_FOURCC('W', 'E', 'A', 'P'));
     osk_rec_lookup_open(&CB.armo, OSK_FOURCC('A', 'R', 'M', 'O'));
-    osk_rec_lookup_open(&CB.atta, OSK_FOURCC('A', 'T', 'T', 'A'));
     osk_rec_lookup_open(&CB.strp, OSK_FOURCC('S', 'T', 'R', 'P'));
     osk_rec_lookup_open(&CB.ammo, OSK_FOURCC('A', 'M', 'M', 'O'));
     osk_rec_lookup_open(&CB.proj, OSK_FOURCC('P', 'R', 'O', 'J'));
@@ -3313,7 +3313,7 @@ static void app_crime_arrest_choice(void *user, int btn) {
             char nm[48] = {0};
             OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
             if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
-            osk_items_npc_name(CB.caps[i].id, nm, sizeof nm);
+            app_person_name(CB.cap_ref[i], CB.caps[i].id, nm, sizeof nm);
             if (strstr(nm, "Guard") || strstr(nm, "Soldier") || strstr(nm, "Legate")) cb_angers(c);
         }
         osk_ui_notice("Resisting arrest!");
@@ -3330,10 +3330,10 @@ static void app_crime_show_arrest(OskHold hold) {
     CB.guard_cd = 15.f;
 }
 
-static OskStatKillKind app_classify_kill(u32 npc_id, int is_dragon) {
+static OskStatKillKind app_classify_kill(u32 ref, u32 npc_id, int is_dragon) {
     if (is_dragon) return OSK_STAT_KILL_CREATURE;
     char nm[64] = {0};
-    osk_items_npc_name(npc_id, nm, sizeof nm);
+    app_person_name(ref, npc_id, nm, sizeof nm);
     if (strstr(nm, "Rabbit") || strstr(nm, "Bunny")) return OSK_STAT_KILL_BUNNY;
     if (strstr(nm, "Draugr") || strstr(nm, "Skeleton") || strstr(nm, "Vampire") || strstr(nm, "Dragon Priest") || strstr(nm, "Ghost"))
         return OSK_STAT_KILL_UNDEAD;
@@ -3348,7 +3348,8 @@ static OskStatKillKind app_classify_kill(u32 npc_id, int is_dragon) {
         strstr(nm, "Spriggan") || strstr(nm, "Hagraven") || strstr(nm, "Wisp") || strstr(nm, "Ice Wraith"))
         return OSK_STAT_KILL_CREATURE;
     OskRecNpc n;
-    if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, npc_id, &n, sizeof n)) {
+    const u32 looks = app_person_traits(ref);
+    if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, looks ? looks : npc_id, &n, sizeof n)) {
         OskCgRaceStats rs;
         if (osk_chargen_race_stats(n.race, &rs)) return OSK_STAT_KILL_PERSON;
         /* Non-playable race fallback */
@@ -3527,7 +3528,7 @@ static void combat_shutdown(void) {
     app_skills_shutdown(); /* T-SKILLS */
     osk_body_shutdown();
     osk_rec_lookup_close(&CB.npc); osk_rec_lookup_close(&CB.race); osk_rec_lookup_close(&CB.weap);
-    osk_rec_lookup_close(&CB.armo); osk_rec_lookup_close(&CB.atta); osk_rec_lookup_close(&CB.strp);
+    osk_rec_lookup_close(&CB.armo); osk_rec_lookup_close(&CB.strp);
     osk_rec_lookup_close(&CB.ammo); osk_rec_lookup_close(&CB.proj);
     osk_arrows_clear();
     CB.ok = 0;
@@ -3543,13 +3544,12 @@ static void cb_essential(OskCombatant *c) {
 /* An NPC on first sight: health and skills at its level (osk_quest_actor_stats), and what it fights with (ATTA): weapon,
  * shield and ammunition, else the race's unarmed damage; hostility comes from osk_quest_actor_hostile (below). */
 static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
-    OskRecList l;
-    u32 e[4 * 4];
+    u32 k = 0;
     f32 shield = 0.f;
     osk_actors_armor(c->ref_id, &c->def.armor_rating, &c->def.armor_pieces, &shield); /* A1: worn outfit (NPCA ARMA -> ARMO) */
     if (shield > 0.f) c->def.shield = 1, c->def.shield_base_ar = shield;
-    if (!CB.atta.ok || !osk_rec_lookup_row(&CB.atta, npc_id, &l, sizeof l)) return;
-    const u32 k = osk_rec_lookup_list(&CB.atta, l, 4, e, 4);
+    const u32 *e = osk_actors_held(c->ref_id, npc_id, &k);
+    if (!e) return;
     int armed = 0;
     for (u32 i = 0; i < k; i++) {
         const u32 f = e[i * 4 + 3];
@@ -3618,8 +3618,8 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
 }
 
 /* The name over an enemy's health bar; a form id never shows there (issue #16): a nameless NPC_ gets a bar without one. */
-static void cb_name(u32 npc_id, char *out, u32 cap) {
-    if (!osk_items_npc_name(npc_id, out, cap)) out[0] = 0;
+static void cb_name(u32 ref, u32 npc_id, char *out, u32 cap) {
+    if (!app_person_name(ref, npc_id, out, cap)) out[0] = 0;
 }
 
 static int cb_cap(u32 ref) {
@@ -4257,7 +4257,7 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
         const int cap_i = cb_cap(c->ref_id);
         if (cap_i >= 0) {
             char nm[64] = {0};
-            osk_items_npc_name(CB.caps[cap_i].id, nm, sizeof nm);
+            app_person_name(CB.cap_ref[cap_i], CB.caps[cap_i].id, nm, sizeof nm);
             const OskDisease dis = osk_blessings_disease_of_creature(nm);
             const f32 chance = dis != OSK_DISEASE_COUNT ? osk_blessings_disease_chance(dis) : 0.f;
             if (dis != OSK_DISEASE_COUNT && ((f32)(app_prng_next() % 1000u) * 0.001f) < chance) {
@@ -4543,7 +4543,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if (!forgives) cb_angers(c); /* attacked: fights back */
     /* Crime reporting: assaulting or murdering a non-hostile person in view of witnesses (skip during brawls). */
     if (!was_hostile && !forgives && !osk_combat_brawl_with(&s_brawl, c->ref_id) &&
-        app_classify_kill(CB.caps[i].id, CB.cap_dragon[i]) == OSK_STAT_KILL_PERSON) {
+        app_classify_kill(CB.cap_ref[i], CB.caps[i].id, CB.cap_dragon[i]) == OSK_STAT_KILL_PERSON) {
         const OskHold hold = app_current_hold();
         const OskCrimeKind ct = r.killed ? OSK_CRIME_MURDER : OSK_CRIME_ASSAULT;
         app_crime_report_witnessed(hold, ct, 0, r.killed ? 0u : c->ref_id);
@@ -4566,7 +4566,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
         osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
         CB.kills++;
-        osk_stat_record_kill(app_classify_kill(CB.caps[i].id, CB.cap_dragon[i]));
+        osk_stat_record_kill(app_classify_kill(CB.cap_ref[i], CB.caps[i].id, CB.cap_dragon[i]));
         app_magic_try_capture_soul(c->ref_id, CB.caps[i].id);
         {   /* Recover stuck arrows into the corpse's inventory on death. */
             u32 rec_ammo[8], rec_cnt[8];
@@ -4589,7 +4589,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if (power && !CB.by_arrow) osk_camera_shake_add(&A.camera, 0.35f, 0.3f); /* his own arm's jolt */
     CB.enemy_ref = c->ref_id;
     CB.enemy_t = 0.f;
-    cb_name(CB.caps[i].id, CB.enemy, sizeof CB.enemy);
+    cb_name(CB.cap_ref[i], CB.caps[i].id, CB.enemy, sizeof CB.enemy);
     OSK_LOGI("combat: player hits %08x (%s)%s: %.1f damage -> %.0f/%.0f%s", (unsigned)c->ref_id, CB.enemy,
              power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
     return 1;
@@ -4817,7 +4817,7 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     if (e->hostile) {
         CB.enemy_ref = ref;
         CB.enemy_t = 0.f;
-        cb_name(npc_id, CB.enemy, sizeof CB.enemy);
+        cb_name(ref, npc_id, CB.enemy, sizeof CB.enemy);
     }
 }
 
@@ -5336,7 +5336,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                 const f32 gdx = CB.caps[i].feet[0] - A.player.pos[0], gdy = CB.caps[i].feet[1] - A.player.pos[1];
                 if (gdx * gdx + gdy * gdy > 380.f * 380.f) continue;
                 char nm_buf[48] = {0};
-                osk_items_npc_name(CB.caps[i].id, nm_buf, sizeof nm_buf);
+                app_person_name(CB.cap_ref[i], CB.caps[i].id, nm_buf, sizeof nm_buf);
                 if (!strstr(nm_buf, "Guard") && !strstr(nm_buf, "Soldier")) continue;
                 const OskGuardReaction ga = osk_crime_guard_check(&s_crime, hold);
                 if (ga == OSK_GUARD_ARREST) { app_crime_show_arrest(hold); break; }
@@ -6184,7 +6184,7 @@ static void quest_world_frame(void) {
                  (unsigned)q3.clock_script_writes);
     }
 }
-static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return osk_actors_traits_npc(ref); } /* H3 voice type */
+static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return app_person_traits(ref); } /* H3 voice type */
 static u32 quest_actor_base(void *user, u32 ref) { (void)user; return osk_actors_base(ref); }
 
 /* The factions whose members trade, and the hours they do. */
@@ -7653,7 +7653,7 @@ static int is_mountable_horse(u32 ref, u32 npc_id) {
         if (osk_quest_actor_hostile(qs, ref)) return 0;
     }
     const void *npc_tab = osk_quest_app_table(OSK_FOURCC('N', 'P', 'C', '_'));
-    const u32 tn = osk_actors_traits_npc(ref);
+    const u32 tn = app_person_traits(ref);
     const OskRecNpc *n = npc_tab ? (const OskRecNpc *)osk_rec_find(npc_tab, tn ? tn : npc_id) : NULL;
     if (n && n->race == 0x000131FDu) return 1;
     for (u32 i = 0; i < 64; i++) {
@@ -8012,6 +8012,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         vendors_read();
         OskQuestSys *qs = osk_quest_app_sys();
         osk_quest_sys_set_world_fns(qs, &wf);
+        app_people_init();
         {
             OskQuestCallbacks qcb;
             memset(&qcb, 0, sizeof qcb);
@@ -8083,13 +8084,15 @@ static void quest_step(f32 dt, const OskInput *in) {
         if (best && A.player.sneaking && osk_actors_get(best, &as) && !as.dead && !as.combat) {
             int tskill = 15;
             OskRecNpc nr;
-            if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, as.npc_id, &nr, sizeof nr))
+            OskQuestActorStats st;
+            if (osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), best, as.npc_id, &st)) tskill = st.skill[OSK_AV_PICKPOCKET - 6];
+            else if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, as.npc_id, &nr, sizeof nr))
                 tskill = (int)nr.skill_values[OSK_AV_PICKPOCKET - 6];
             osk_ui_set_pickpocket(1, best, tskill, 0, CB.detection >= 0.8f);
             const char *pnm = osk_quest_app_sys() ? osk_quest_ref_name(osk_quest_app_sys(), best) : "";
             if (!pnm || !pnm[0]) {
                 static char pp_nbuf[48];
-                if (osk_items_npc_name(as.npc_id, pp_nbuf, sizeof pp_nbuf)) pnm = pp_nbuf;
+                if (app_person_name(best, as.npc_id, pp_nbuf, sizeof pp_nbuf)) pnm = pp_nbuf;
                 else pnm = "Target";
             }
             items_request_pickpocket(best, as.npc_id, pnm);
@@ -8719,7 +8722,7 @@ static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
     if (t->type == OSK_WTARGET_CONTAINER) osk_items_container_info(t->base, out, cap, NULL);
     else if (t->type == OSK_WTARGET_USE) form_name(t->base, out, cap);
     else if (t->type == OSK_WTARGET_CORPSE) {
-        if (!osk_items_npc_name(t->base, out, cap)) snprintf(out, cap, "Body");
+        if (!app_person_name(t->ref, t->base, out, cap)) snprintf(out, cap, "Body");
     } else {
         OskItemInfo it;
         osk_items_get(t->base, &it);
@@ -9825,6 +9828,11 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     items_init();            /* I1: item tables, starting inventory, world item hooks */
     app_perk_engine_sync();
     osk_app_install_console_callbacks();
+    if (getenv("OSK_CONSOLE_RUN")) { /* tests: console commands at the start, "player.setlevel 30;..." */
+        char b[256];
+        snprintf(b, sizeof b, "%s", getenv("OSK_CONSOLE_RUN"));
+        for (char *c = strtok(b, ";"); c; c = strtok(NULL, ";")) OSK_LOGI("app: console: %s: %s", c, osk_console_exec(c) ? "done" : "failed");
+    }
     { /* Pre-open gameplay UI/record lookup tables at boot so cell loads and targeting never do sync card reads. */
         static const char k_prewarm[][5] = {"DWAL", "DRAN", "DPCE", "ULCK", "UNAM", "UHRV", "UFRN", "UOWN", "UALI",
                                             "MESG", "USND", "VEND", "STRU", "STRP", "BOOK"};

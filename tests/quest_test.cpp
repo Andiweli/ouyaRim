@@ -444,7 +444,7 @@ static bool setup(Env &e) {
     qc.tables.fact = table(e, "FACT");
     qc.tables.strp = table(e, "STRP");
     qc.max_refs = 64;
-    qc.max_values = 64;
+    qc.max_values = 256;
     qc.hooks.objective = on_objective;
     qc.hooks.user = &e;
     e.qs_mem.resize(osk_quest_sys_mem_size(&qc));
@@ -986,6 +986,45 @@ static void test_levels(Env &e) {
     CHECK(osk_quest_actor_value(qs, 0xF20040, OSK_AV_IDX_HEALTH, 1, &hp) && std::fabs(hp - 96.6667f) < 1e-2f);
     CHECK(osk_q_actor_level(qs, 0xF20040) == 5);
     osk_quest_sys_set_world_fns(qs, nullptr);
+    // the game shows the list's own entry: every part is that one's, and it stays the one that was met
+    osk_quest_people_follow(qs, 1);
+    auto who = [&](u32 ref, u32 npc, s32 level, int met) {
+        OskQuestPerson p{};
+        g_player_level = level;
+        CHECK(osk_quest_person(qs, ref, npc, met, &p) == 1);
+        return p;
+    };
+    const u32 one = 0xF20050, two = 0xF20051;
+    OskQuestPerson p = who(one, 0x5100, 1, 0);
+    CHECK(p.base == 0x5100 && p.entry == 0x5111 && p.level == 1);
+    CHECK(p.traits == 0x5111 && p.stats == 0x5111 && p.ai == 0x5111 && p.inventory == 0x5111 && p.named == 0x5111 && p.spells == 0x5111);
+    CHECK(who(one, 0x5100, 5, 0).entry == 0x5112); // only looked at
+    CHECK(who(one, 0x5100, 5, 1).entry == 0x5112 && who(one, 0x5100, 40, 0).entry == 0x5112 && who(one, 0x5100, 40, 1).level == 5);
+    CHECK(at(one, 0x5100, 40).npc == 0x5112); // its health too
+    p = who(0xF20060, 0x5100, 40, 1);
+    CHECK((p.entry == 0x5113 || p.entry == 0x5114) && p.traits == p.entry && at(0xF20060, 0x5100, 40).npc == p.entry);
+    CHECK(who(zoned, 0x5100, 40, 0).level == 8); // the zone still has it
+    p = who(0xF20061, 0x5115, 40, 1);            // nobody chose: itself
+    CHECK(!p.entry && p.traits == 0x5115 && p.inventory == 0x5115);
+    who(two, 0x5100, 5, 1);
+    osk_quest_actor_killed(qs, two, OSK_PLAYER_REF);
+    std::vector<u8> sv(1 << 20);
+    const OskQuestTables mine = qs->t;
+    qs->t = old; // (the fixture's scripts are in its own)
+    const u32 sn = osk_quest_save(qs, sv.data(), (u32)sv.size());
+    qs->t = mine;
+    qs->game_days += 11.; // its cell reset; the dead lie there as they were
+    CHECK(who(one, 0x5100, 40, 0).entry >= 0x5113 && who(two, 0x5100, 40, 0).entry == 0x5112);
+    for (u32 k = 0; k < 3000; k++) who(0xF30000 + k, 0x5100, 40, 1); // a long walk: the first ones are forgotten, the dead not
+    u32 met = 0;
+    for (u32 i = 0; i < qs->kv_cap; i++) met += qs->kv[i].kind == KV_XSTATE && qs->kv[i].b == OSK_QX_MET;
+    CHECK(met && met <= qs->kv_cap / 4 && who(two, 0x5100, 40, 0).entry == 0x5112 && who(0xF30000 + 2999, 0x5100, 5, 0).level == 40);
+    qs->t = old;
+    CHECK(sn && osk_quest_load(qs, sv.data(), sn) == OSK_OK);
+    qs->t = mine;
+    qs->game_days = day;
+    CHECK(who(one, 0x5100, 40, 0).entry == 0x5112 && who(two, 0x5100, 40, 0).entry == 0x5112); // and after loading
+    osk_quest_people_follow(qs, 0);
     qs->t = old, qs->avf = avf;
     std::memset(qs->stats_memo, 0, sizeof qs->stats_memo);
 }
@@ -1584,7 +1623,7 @@ static void test_mq101_triggers_and_scenes() {
     qc.tables.trig = find_tab(ar.payloads, "TRIG");
     qc.tables.aref = find_tab(ar.payloads, "AREF");
     qc.max_refs = 64;
-    qc.max_values = 64;
+    qc.max_values = 256;
     qc.scene_phase_timeout = 20.f;
     qc.hooks.scene_line = mq_scene_line;
     qc.hooks.user = &log;
@@ -1876,7 +1915,7 @@ static void test_issue10_greeters_and_world_acti() {
     qc.tables.actv = find_tab(ar.payloads, "ACTV");
     qc.tables.aist = find_tab(ar.payloads, "AIST");
     qc.max_refs = 64;
-    qc.max_values = 64;
+    qc.max_values = 256;
     qc.hooks.force_greet = fg_hook;
     qc.hooks.user = &log;
     qs_mem.resize(osk_quest_sys_mem_size(&qc));
@@ -3232,7 +3271,7 @@ static void test_issue18_dragon_flight() {
     qc.tables.fdir = tab(rr.payloads, "FDIR"), qc.tables.npc = tab(rr.payloads, "NPC_");
     qc.tables.pkai = tab(ar.payloads, "PKAI"), qc.tables.aicn = tab(ar.payloads, "AICN"), qc.tables.npkg = tab(ar.payloads, "NPKG");
     qc.tables.actv = tab(ar.payloads, "ACTV"), qc.tables.aist = tab(ar.payloads, "AIST"), qc.tables.qapk = tab(ar.payloads, "QAPK");
-    qc.max_refs = 64, qc.max_values = 64;
+    qc.max_refs = 64, qc.max_values = 256;
     qs_mem.resize(osk_quest_sys_mem_size(&qc));
     qc.mem = qs_mem.data(), qc.mem_size = qs_mem.size();
     OskQuestSys *qs = osk_quest_sys_create(&qc);

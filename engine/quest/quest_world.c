@@ -292,6 +292,7 @@ void osk_quest_q3_stats(const OskQuestSys *qs, OskQuestQ3Stats *out) { *out = qs
 
 const OskRecNpc *osk_q_traits_npc(const OskQuestSys *qs, u32 ref) {
     if (!qs->t.npc || !ref) return NULL;
+    if (qs->people && ref != OSK_PLAYER_REF) return osk_q_actor_npc_part(qs, ref, OSK_TPL_TRAITS);
     if (qs->wf.actor_traits_npc && ref != OSK_PLAYER_REF) {
         u32 n = qs->wf.actor_traits_npc(qs->wf.user, ref);
         const OskRecNpc *row = n ? (const OskRecNpc *)osk_rec_find(qs->t.npc, n) : NULL;

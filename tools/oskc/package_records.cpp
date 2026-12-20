@@ -741,6 +741,13 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         att_meshes.insert(w.model);
         S.attach_npcs++;
     }
+    for (u32 npc : A.gear) {  // what the game may give the people it picks from levelled lists
+        auto n = npcs.find(npc);
+        if (n == npcs.end()) continue;
+        for (u32 f : n->second.items) loot_meshes(f);
+        if (auto o = otft.find(n->second.outfit); o != otft.end()) for (u32 f : o->second) loot_meshes(f);
+    }
+    att_meshes.insert(A.worn_static.begin(), A.worn_static.end());
     {   // NPCA shields (biped slot 0x200 without body 0x4): static NIFs drawn rigidly on the SHIELD node
         std::unordered_map<u64, const std::string *> by_key;
         for (const auto &m : A.meshes_needed) by_key[osk_path_key(m.c_str())] = &m;

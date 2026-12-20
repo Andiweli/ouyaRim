@@ -1071,6 +1071,18 @@ typedef struct OskQuestActorStats {
     u8 pad[2];
 } OskQuestActorStats;
 int osk_quest_actor_stats(OskQuestSys *qs, u32 actor, u32 npc, OskQuestActorStats *out);
+/* Who it is at that level: the entry of its levelled list, and the NPC_ each part of it comes from (its own record's, where
+ * that does not take the part from the list). met = it is there now: it stays that one, and its zone keeps the level, until
+ * its cell resets; a dead body for good. 0 = not known.
+ * osk_quest_people_follow(1): the game shows them so (a records pak with 'BODY'). Scripts, conditions, factions and stats
+ * then ask that entry too; without it, the one the converter drew once. */
+typedef struct OskQuestPerson {
+    u32 base, entry;                /* entry 0: nobody chose */
+    u32 traits, stats, ai, inventory, named, spells;
+    s32 level;                      /* for its levelled items */
+} OskQuestPerson;
+int osk_quest_person(OskQuestSys *qs, u32 actor, u32 npc, int met, OskQuestPerson *out);
+void osk_quest_people_follow(OskQuestSys *qs, int on);
 /* T-CHARS4: an animation event the engine raised on `sender` (dragon "DragonLandEffect", "DragonTakeoffEffect"...):
  * OnAnimationEvent to every script that registered for it (RegisterForAnimationEvent). Returns receivers reached. */
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name);

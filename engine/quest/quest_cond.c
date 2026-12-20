@@ -123,8 +123,8 @@ static u32 template_name(const OskQuestSys *qs, const OskRecNpc *n) {
     return 0;
 }
 const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref) {
-    const OskRecNpc *n = npc_of(qs, ref);
-    u32 name = template_name(qs, n);
+    const OskRecNpc *n = npc_of(qs, ref), *own = qs->people && n ? osk_q_actor_npc_part(qs, ref, OSK_TPL_BASE_DATA) : NULL;
+    u32 name = template_name(qs, own ? own : n);
     if (n && !name) name = template_name(qs, osk_q_traits_npc(qs, ref)); /* the template is a levelled list (soldiers) */
     if (name) return osk_q_str(qs, name);
     const OskRecActv *a = n ? NULL : osk_q_actv(qs, ref); /* T-QUEST8 */

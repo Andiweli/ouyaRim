@@ -68,7 +68,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   inventory a look carries), anims v3 (weapon clips of draugr, skeletons, falmer and giants).
 #   records v9 (ALVL: encounter zones and level modifiers of placed actors; ATTA: shields and ammunition), actors v6
 #   (those shields' meshes), anims v4 (the dwarven sphere's crossbow clips).
-STAGE_FORMAT = {"records": 9, "scripts": 3, "doors": 2, "questai": 3, "actors": 6, "player": 4, "meshes": 2, "world": 2,
+#   records v10 (BODY: everybody the levelled lists may give, so the game picks and dresses them at their level), actors v7
+#   (their faces, and every piece and weapon of those lists).
+STAGE_FORMAT = {"records": 10, "scripts": 3, "doors": 2, "questai": 3, "actors": 7, "player": 4, "meshes": 2, "world": 2,
                 "world2": 2, "lodblk": 2, "anims": 4, "collision": 2, "effects": 4, "ui": 3, "audio": 3, "voices": 2,
                 "occmesh": 2, "physics": 4}
 

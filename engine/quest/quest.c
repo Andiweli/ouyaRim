@@ -2021,6 +2021,8 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
      * timers, suspended threads and queued events of the session being replaced) before its blob is loaded */
     memset(qs->scenes, 0, sizeof qs->scenes); /* (version 2 saves bring the running ones back below) */
     memset(qs->once, 0, sizeof qs->once);
+    memset(qs->stats_memo, 0, sizeof qs->stats_memo);
+    memset(qs->entry_memo, 0, sizeof qs->entry_memo);
     qs->once_at = 0;
     qs->nstop_clear = 0;
     qs->nscene_stop = 0;

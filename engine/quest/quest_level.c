@@ -1,6 +1,8 @@
 /* Levels and stats of actors: which entry of a levelled list somebody is at the player's level (and the encounter zone's),
  * and the health, magicka, stamina and skills that NPC_ has.
  *
+ * With osk_quest_people_follow the rest of it is that entry's as well: face, name, gear, loot (osk_quest_person).
+ *
  * Health of Skyrim.esm's NPC_ (checked on all 5,118, and with known values: giant 591, Wispmother 600, frost dragon 1860):
  *   race's starting health + ACBS offset, and with "auto calc stats" for every level after the first fNPCHealthLevelBonus
  *   + iAVDhmsLevelUp times the class's share of health. DNAM's number has the offset in it already, and is left over from
@@ -55,6 +57,123 @@ s32 osk_q_encounter_level(OskQuestSys *qs, u32 actor, int met) {
     return l < 1 ? 1 : l;
 }
 
+/* ---- who it is ---- */
+/* The level somebody was met at is kept for it (KV_XSTATE, OSK_QX_MET: level | hour it was last met << 8) as a zone's is
+ * for everybody in it: who it is, what it wears and carries all follow from the level, and a man must not turn into another
+ * one because the player learnt something. A dead body keeps it for good. */
+#define MET_MAX 1024u /* so many are remembered, a quarter of the values at most; the ones not seen for longest go first */
+static int met_kept(const OskQuestSys *qs, u32 v, u32 hour) {
+    return hour >= v >> 8 && (f32)(hour - (v >> 8)) < osk_quest_game_setting_f(qs, "iHoursToRespawnCell", 240.f);
+}
+static void met_prune(OskQuestSys *qs, u32 hour) {
+    const u32 max = qs->kv_cap / 4u < MET_MAX ? qs->kv_cap / 4u : MET_MAX;
+    u32 n = 0;
+#define MET(i) (qs->kv[i].kind == KV_XSTATE && qs->kv[i].b == OSK_QX_MET)
+    for (u32 i = 0; i < qs->kv_cap; i++) n += MET(i);
+    if (n < max) return;
+    for (u32 age = 240u, dead = 0; n > max * 3u / 4u && dead < 2u; age ? (age /= 2u) : dead++)
+        for (u32 i = 0; i < qs->kv_cap; i++) /* (what is removed leaves its slot to another: the same one again) */
+            while (MET(i) && n > max * 3u / 4u && hour - (qs->kv[i].val >> 8) >= age && (dead || !osk_q_ref_dead(qs, qs->kv[i].a)))
+                osk_q_kv_remove(qs, KV_XSTATE, qs->kv[i].a, OSK_QX_MET), n--;
+#undef MET
+}
+static s32 level_of(OskQuestSys *qs, u32 actor, int met) {
+    const u32 hour = (u32)(qs->game_days * 24.0) & 0xFFFFFFu;
+    u32 *k = osk_q_kv(qs, KV_XSTATE, actor, OSK_QX_MET, 0);
+    const int kept = k && (met_kept(qs, *k, hour) || osk_q_ref_dead(qs, actor));
+    const s32 l = kept ? (s32)(*k & 0xFFu) : osk_q_encounter_level(qs, actor, met);
+    if (!met || (kept && *k >> 8 == hour)) return l;
+    if (kept) osk_q_encounter_level(qs, actor, 1); /* its zone was visited */
+    if (!k) met_prune(qs, hour), k = osk_q_kv(qs, KV_XSTATE, actor, OSK_QX_MET, 1);
+    if (k) *k = (u32)(l > 255 ? 255 : l) | hour << 8;
+    return l;
+}
+static u32 mix(u32 h) {
+    h ^= h >> 16, h *= 0x7feb352du, h ^= h >> 15, h *= 0x846ca68bu;
+    return h ^ h >> 16;
+}
+/* Whom a levelled list gives at the level: one of its entries of the highest level that is not above it (of any level up to
+ * it with "all levels"), its lowest when they all come later; a list in it decides in its turn. */
+static u32 list_gives(const OskQuestSys *qs, u32 list, s32 level, u32 seed) {
+    for (u32 d = 0; list && d < 10; d++) {
+        if (npc_row(qs, list)) return list;
+        const OskRecLvl *l = qs->t.lvln ? (const OskRecLvl *)osk_rec_find(qs->t.lvln, list) : NULL;
+        const u32 *e = l && l->entries.count ? (const u32 *)osk_rec_list(qs->t.lvln, l->entries, 3) : NULL;
+        if (!e) return 0;
+        u32 top = 0, low = ~0u, n = 0;
+        for (u32 i = 0; i < l->entries.count; i++) {
+            if (e[3 * i] <= (u32)level && e[3 * i] > top) top = e[3 * i];
+            if (e[3 * i] < low) low = e[3 * i];
+        }
+        const int none = low > (u32)level, any = (l->flags & 1u) != 0;
+#define GIVES(i) (none ? e[3 * (i)] == low : e[3 * (i)] <= (u32)level && (any || e[3 * (i)] == top))
+        for (u32 i = 0; i < l->entries.count; i++) n += GIVES(i);
+        u32 pick = mix(seed + d * 977u) % n;
+        list = 0;
+        for (u32 i = 0; i < l->entries.count && !list; i++)
+            if (GIVES(i) && !pick--) list = e[3 * i + 1];
+#undef GIVES
+    }
+    return 0;
+}
+/* The levelled list an NPC_ takes any of its parts from, 0 = it is itself. */
+static u32 list_of(const OskQuestSys *qs, u32 base) {
+    for (u32 d = 0; d < 8; d++) {
+        const OskRecNpc *n = npc_row(qs, base);
+        if (!n) return qs->t.lvln && osk_rec_find(qs->t.lvln, base) ? base : 0;
+        if (!n->template_form || !n->template_flags) return 0;
+        base = n->template_form;
+    }
+    return 0;
+}
+static u32 base_of(const OskQuestSys *qs, u32 actor, u32 npc) {
+    u32 base = osk_q_ref_base(qs, actor);
+    if (!base && qs->wf.actor_base) base = qs->wf.actor_base(qs->wf.user, actor);
+    return base ? base : npc;
+}
+/* The entry of its levelled list an actor is; asked many times a frame (its factions, its aggression...). */
+static u32 entry_of(OskQuestSys *qs, u32 actor, u32 base, int met, s32 *level) {
+    const u32 list = list_of(qs, base);
+    const s32 player = osk_q_actor_level(qs, OSK_PLAYER_REF), day = (s32)qs->game_days;
+    struct OskQEntryMemo *m = &qs->entry_memo[mix(actor) % OSK_Q_STATS_MEMO];
+    if (!met && m->actor == actor && m->base == base && m->player == player && m->day == day) {
+        if (level) *level = m->level;
+        return m->entry;
+    }
+    m->actor = actor, m->base = base, m->player = player, m->day = day;
+    m->level = level_of(qs, actor, met);
+    m->entry = list ? list_gives(qs, list, m->level, actor) : 0;
+    if (level) *level = m->level;
+    return m->entry;
+}
+u32 osk_q_entry(const OskQuestSys *cqs, u32 actor, u32 base) {
+    OskQuestSys *qs = (OskQuestSys *)cqs; /* (its memory of the last answers) */
+    return actor == OSK_PLAYER_REF || !base ? 0 : entry_of(qs, actor, base, 0, NULL);
+}
+static u32 part_from(const OskQuestSys *qs, u32 base, u32 entry, u32 tpl) {
+    const u32 f = osk_q_npc_part_form(qs, base, tpl);
+    const OskRecNpc *n = npc_row(qs, f);
+    if (n && !(n->template_form && (n->template_flags & tpl))) return f;
+    return entry ? osk_q_npc_part_form(qs, entry, tpl) : n ? f : 0;
+}
+int osk_quest_person(OskQuestSys *qs, u32 actor, u32 npc, int met, OskQuestPerson *o) {
+    memset(o, 0, sizeof *o);
+    if (!qs || !qs->t.npc || !actor || actor == OSK_PLAYER_REF || !(o->base = base_of(qs, actor, npc))) return 0;
+    o->entry = entry_of(qs, actor, o->base, met, &o->level);
+    o->traits = part_from(qs, o->base, o->entry, OSK_TPL_TRAITS);
+    o->stats = part_from(qs, o->base, o->entry, OSK_TPL_STATS);
+    o->ai = part_from(qs, o->base, o->entry, OSK_TPL_AI_DATA);
+    o->inventory = part_from(qs, o->base, o->entry, OSK_TPL_INVENTORY);
+    o->named = part_from(qs, o->base, o->entry, OSK_TPL_BASE_DATA);
+    o->spells = part_from(qs, o->base, o->entry, OSK_TPL_SPELL_LIST);
+    return o->traits != 0;
+}
+void osk_quest_people_follow(OskQuestSys *qs, int on) {
+    qs->people = (u8)(on != 0);
+    memset(qs->stats_memo, 0, sizeof qs->stats_memo);
+    memset(qs->entry_memo, 0, sizeof qs->entry_memo);
+}
+
 /* ---- whose stats ---- */
 typedef struct Leaves { u32 n, form[LEAVES]; u64 skeleton; } Leaves;
 static u64 skeleton_of(const OskQuestSys *qs, const OskRecNpc *n) {
@@ -91,15 +210,14 @@ static void leaves(const OskQuestSys *qs, u32 list, s32 level, int depth, Leaves
         else if (next) leaves(qs, next, level, depth + 1, out);
     }
 }
-static u32 mix(u32 h) {
-    h ^= h >> 16, h *= 0x7feb352du, h ^= h >> 15, h *= 0x846ca68bu;
-    return h ^ h >> 16;
-}
 static u32 stats_npc(OskQuestSys *qs, u32 actor, u32 npc, u32 looks, int met) {
-    u32 base = osk_q_ref_base(qs, actor), list, l, s;
-    if (!base && qs->wf.actor_base) base = qs->wf.actor_base(qs->wf.user, actor);
-    if (!base) base = npc;
+    const u32 base = base_of(qs, actor, npc);
+    u32 list, l, s;
     if ((s = stats_walk(qs, base, &list)) || actor == OSK_PLAYER_REF) return s ? s : base;
+    if (qs->people) { /* what one sees is who it is */
+        const u32 e = entry_of(qs, actor, base, met, NULL);
+        return e ? osk_q_npc_part_form(qs, e, OSK_TPL_STATS) : osk_q_npc_part_form(qs, base, OSK_TPL_STATS);
+    }
     Leaves v;
     v.n = 0, v.skeleton = skeleton_of(qs, npc_row(qs, looks));
     leaves(qs, list, osk_q_encounter_level(qs, actor, met), 0, &v);
@@ -163,7 +281,8 @@ int osk_q_npc_stats(const OskQuestSys *qs, const OskRecNpc *n, const OskRecRace 
 static int stats_of(OskQuestSys *qs, u32 actor, u32 npc, int met, OskQuestActorStats *out) {
     memset(out, 0, sizeof *out);
     if (!qs || !qs->t.npc || !actor) return 0;
-    const u32 looks = qs->wf.actor_traits_npc && actor != OSK_PLAYER_REF ? qs->wf.actor_traits_npc(qs->wf.user, actor) : 0;
+    OskQuestPerson p;
+    const u32 looks = qs->people && osk_quest_person(qs, actor, npc, met, &p) ? p.traits : qs->wf.actor_traits_npc && actor != OSK_PLAYER_REF ? qs->wf.actor_traits_npc(qs->wf.user, actor) : 0;
     out->npc = stats_npc(qs, actor, npc, looks, met);
     const OskRecNpc *l = npc_row(qs, looks), *n = npc_row(qs, out->npc);
     return osk_q_npc_stats(qs, n, l ? race_row(qs, l->race) : NULL, actor == OSK_PLAYER_REF ? 1 : osk_q_actor_level(qs, OSK_PLAYER_REF), out);

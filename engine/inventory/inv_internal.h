@@ -2,6 +2,7 @@
 #ifndef OSK_INV_INTERNAL_H
 #define OSK_INV_INTERNAL_H
 
+#include <osk/actors.h>
 #include <osk/hash.h>
 #include <osk/records.h>
 #include <osk/records_magic.h>
@@ -10,7 +11,7 @@
 #include "game/rec_lookup.h"
 #include "inventory/inventory.h"
 
-enum { INV_TAB_CONT = 1, INV_TAB_LVLI, INV_TAB_OTFT, INV_TAB_NPC, INV_TAB_ENCH, INV_TAB_MGEF, INV_TAB_SLGM, INV_TAB_GLOB, INV_TAB_WEAP };
+enum { INV_TAB_CONT = 1, INV_TAB_LVLI, INV_TAB_OTFT, INV_TAB_NPC, INV_TAB_ENCH, INV_TAB_MGEF, INV_TAB_SLGM, INV_TAB_GLOB, INV_TAB_WEAP, INV_TAB_ARMO, INV_TAB_ARMA };
 
 const OskRecLookup *inv_tab(int which);
 int inv_is_lvli(u32 form);
@@ -67,6 +68,9 @@ u32 inv_merchant_load(const u8 *p, u32 size);         /* bytes read, 0 = malform
 int inv_perk(u32 perk);
 
 void inv_made_info(const OskMadeItem *m, OskItemInfo *o); /* o: the base's */
+/* Every item the lists give somebody (loot.c), into form[]; from *outfit_at on they are its outfit's. Returns how many. */
+u32 inv_roll_person(u32 inventory, u32 ref, u32 level, u32 *form, u32 cap, u32 *outfit_at);
+u64 inv_arma_key(const OskRecArma *a, int female, f32 weight); /* item_db.c: the model as one of that build wears it */
 void inv_loot_reset(void);
 int inv_loot_grow(OskInventory *inv); /* 1 = a full container got more stacks (its s moved) */
 u32 inv_loot_bytes(void);

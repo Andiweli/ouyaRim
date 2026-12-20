@@ -6,6 +6,10 @@
  *   'NPCA' key = osk_synth_key(RECORDS, 'RTAB', 'NPCA', 0)  key = NPC_ form id, row OskRecNpcLook: the RESOLVED
  *          appearance (templates, levelled lists, outfit, race skin, coverage) of every NPC placed by an ACHR.
  *          The runtime needs nothing else to pick meshes.
+ *   'BODY' key = osk_synth_key(RECORDS, 'RTAB', 'BODY', 0)  key = NPC_ form id, row OskRecNpcLook: who somebody is under
+ *          what they wear: no outfit (outfit, covered = 0), every skin part, the head. For everyone the runtime picks
+ *          and dresses itself, at their level: the traits NPC_ of whoever comes from a levelled list, or has levelled
+ *          gear (optional, records format 10; without it 'NPCA' is what everybody looks like).
  *   'ARMA' key = osk_synth_key(RECORDS, 'RTAB', 'ARMA', 0)  key = ARMA form id, row OskRecArma
  *   'HDPT' key = osk_synth_key(RECORDS, 'RTAB', 'HDPT', 0)  key = HDPT form id, row OskRecHdpt
  *   'ASTR' string pool (same layout as 'STRP') for the OskRecStr fields of the four tables above.
@@ -105,7 +109,7 @@ typedef struct OskRecNpcLook {
                            shapes carry exactly that as their NIF tint); used for head-part (non-FaceGen) looks */
     /* ---- appended 2026-12-20: present only when the table's row_size >= OSK_REC_NPC_LOOK_SIZE ---- */
     u32 inventory_npc;  /* NPC_ whose inventory and outfit were used, through levelled lists too ("use inventory") */
-    u32 pad0;
+    u32 pad0;           /* 'BODY' rows: the race whose armour this one wears where a piece has none for its own (RACE RNAM) */
 } OskRecNpcLook;        /* 72 B (64 B before inventory_npc, 56 B before T-CHARS) */
 #define OSK_REC_NPC_LOOK_V1_SIZE 56u
 #define OSK_REC_NPC_LOOK_COLORS_SIZE 64u /* rows from here on have the colours */
