@@ -772,13 +772,13 @@ static void capture_load(void) {
     FILE *f = fopen(path, "rb");
     if (!f) return;
     CAP.weather = 0;
-    int n = fscanf(f, "%f %f %f %f %f %f %x", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour,
-                   &CAP.weather);
+    int n = fscanf(f, "%f %f %f %f %f %f", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour);
     char tok[32];
     CAP.cell = CAP.world = CAP.travel = 0;
     while (n >= 6 && fscanf(f, "%31s", tok) == 1) { /* T-PARTICLES: [cell=CELL | world=WRLD] */
         if (!strncmp(tok, "cell=", 5)) CAP.cell = (u32)strtoul(tok + 5, NULL, 16);
         else if (!strncmp(tok, "world=", 6)) CAP.world = (u32)strtoul(tok + 6, NULL, 16);
+        else if (!strchr(tok, '=') && strspn(tok, "0123456789abcdefABCDEFxX") == strlen(tok)) CAP.weather = (unsigned)strtoul(tok, NULL, 16);
         else if (!strcmp(tok, "play")) CAP.play = 1; /* the player stands there and the game goes on: fights, HUD */
     }
     fclose(f);
