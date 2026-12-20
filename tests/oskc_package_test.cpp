@@ -10,6 +10,7 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 
+#include <algorithm>
 #include <chrono>
 #include <osk/packages.h>
 
