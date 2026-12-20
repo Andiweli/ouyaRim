@@ -161,6 +161,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     }
     qs->next_dyn = OSK_DYN_REF_BASE;
     qs->enable_gen = 1u; /* T-NEON2: non-zero initial generation */
+    osk_q_route_reset();
     qs->game_days = cfg->start_game_days;
     qs->st.quests = qs->nquest;
     qs->n_oninit = osk_script_name(qs->vm, "oninit");
@@ -477,6 +478,7 @@ void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked) {
     RefState *r = ref ? osk_q_ref(qs, ref, 1) : NULL;
     if (!r) return;
     r->flags |= RS_LOCKED_SET;
+    qs->lock_gen++;
     if (locked) r->flags |= RS_LOCKED;
     else r->flags &= ~RS_LOCKED;
 }

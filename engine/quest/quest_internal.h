@@ -354,6 +354,7 @@ struct OskQuestSys {
     u32 refl_hits, refl_misses;
     u32 door_gen;           /* a door opened or shut */
     u32 enable_gen;         /* T-NEON2: bumped on every RS_DISABLED_SET/RS_DISABLED/RS_DELETED mutation or load */
+    u32 lock_gen;           /* issue #21: bumped when a reference is locked or unlocked */
     u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted (osk_q2_lcrt_build) */
     u32 nlcrt;
     s16 *sm_first, *sm_next; /* SMND row -> first child / next sibling row (-1 none), quest_story.c */
@@ -643,6 +644,11 @@ void osk_q_start_complete_all(OskQuestSys *qs);
 int osk_q_start_wait(OskQuestSys *qs, u32 stack);      /* SendStoryEventAndWait: 1 = registered (latent) */
 int osk_q_start_wait_ex(OskQuestSys *qs, u32 stack, int initial_ok);
 int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start(): 0/1 done, -1 latent */
+/* quest_route.c: t->pos/world/cell = the target's place; leaves there what the player's marker points at (and door, approx,
+ * way). 0 = the target is in another space and no doors lead there (nothing but way is written). */
+int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t);
+void osk_q_route_budget(u32 renewals); /* ways looked for again, until set anew, only because someone walked on (~0: all) */
+void osk_q_route_reset(void);
 int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref); /* runtime RS_LOCKED override, else ESM DOOR/REFL lock data */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);

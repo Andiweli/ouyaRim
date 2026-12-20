@@ -136,6 +136,17 @@ static int in_area(const f32 p[3]) {
     return p[0] > a[0] && p[0] < a[2] && p[1] > a[1] && p[1] < a[3];
 }
 
+/* Where the world map marks a quest's target: the last place of the way to it that is on the map (the entrance of the
+ * dungeon it is in, wherever the player is). NULL = none is. */
+const f32 *ui_map_quest_at(const OskQuestTarget *t, u32 *door) {
+    for (u32 i = t->nway; i-- > 0;)
+        if (ui_map_covers(t->way[i].world)) {
+            *door = t->way[i].door;
+            return t->way[i].pos;
+        }
+    return NULL;
+}
+
 static void pins(void) {
     SwfVal data = swf_array(W.p);
     const int local = C.local;
@@ -156,8 +167,9 @@ static void pins(void) {
     OskQuestTarget t[MAX_QUEST];
     const u32 nt = W.ctx->quests ? osk_quest_active_targets(W.ctx->quests, t, MAX_QUEST) : 0;
     for (u32 i = 0; i < nt; i++) {
-        if (local ? !t[i].in_player_space : t[i].cell || !ui_map_covers(t[i].world)) continue;
-        if (!(p = add_pin(data, t[i].pos, t[i].door ? ICON_QUEST_DOOR : ICON_QUEST, 1))) continue;
+        u32 door = t[i].door;
+        const f32 *at = local ? (t[i].in_player_space ? t[i].pos : NULL) : ui_map_quest_at(&t[i], &door);
+        if (!at || !(p = add_pin(data, at, door ? ICON_QUEST_DOOR : ICON_QUEST, 1))) continue;
         p->quest = (s8)i;
         osk_quest_objective_text(W.ctx->quests, t[i].quest, t[i].objective, C.quest_text[i], sizeof C.quest_text[i]);
     }
