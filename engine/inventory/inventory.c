@@ -9,6 +9,8 @@
 
 #include "core/log.h"
 
+#define MAX_COUNT 0x3FFFFFFF
+
 /* ------------------------------------------------------------------ generic inventory */
 void osk_inv_init(OskInventory *inv, OskInvStack *storage, u32 cap) {
     inv->s = storage;
@@ -52,7 +54,7 @@ s32 inv_add_id(OskInventory *inv, u32 form, s32 count, u16 flags, u32 id) {
     } else if (id && inv_xid(&inv->s[i]) != id) {
         inv_xd_free(id);
     }
-    if (inv->s[i].count > 0x3FFFFFFF - count) count = 0x3FFFFFFF - inv->s[i].count;
+    if (count > MAX_COUNT - inv->s[i].count) count = MAX_COUNT - inv->s[i].count;
     inv->s[i].count += count;
     inv->revision++;
     return count;
@@ -240,7 +242,7 @@ static int rejoin(OskInventory *inv, int idx) {
     const u16 key = s->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST);
     for (u32 i = 0; i < inv->n; i++) {
         OskInvStack *o = &inv->s[i];
-        if ((int)i == idx || o->form != s->form || (o->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) != key || !inv_xd_equal(inv_xid(o), inv_xid(s))) continue;
+        if ((int)i == idx || o->form != s->form || (o->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) != key || !inv_xd_equal(inv_xid(o), inv_xid(s)) || o->count > MAX_COUNT - s->count) continue;
         o->count += s->count;
         o->flags |= s->flags & (OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
         inv_xd_free(inv_xid(s));
@@ -271,6 +273,25 @@ int osk_inv_set_extra(OskInventory *inv, u32 idx, const OskItemExtra *x) {
     inv->revision++;
     if (inv->s[at].flags & OSK_INVF_EQUIPPED) inv_player_mark_dirty();
     return x && x->has && !inv_xid(&inv->s[at]) ? -1 : at;
+}
+
+int osk_inv_remake(OskInventory *inv, u32 idx, u32 form, u32 drop) {
+    if (!inv || !form || idx >= inv->n) return -1;
+    int at = isolate(inv, idx, -1);
+    OskInvStack *s = &inv->s[at];
+    if (s->count != 1) return -1;
+    OskItemExtra x;
+    if (osk_inv_stack_extra(s, &x) & drop) {
+        x.has &= ~drop;
+        inv_set_xid(s, inv_xd_set(inv_xid(s), &x));
+    }
+    s->form = form;
+    const u8 k = osk_items_kind(form);
+    if (k) s->kind = k;
+    at = rejoin(inv, at);
+    inv->revision++;
+    if (inv->s[at].flags & OSK_INVF_EQUIPPED) inv_player_mark_dirty();
+    return at;
 }
 
 static void apply_extra(const OskInvStack *s, OskItemInfo *it) {
@@ -937,7 +958,7 @@ OskResult osk_inv_use(u32 form) {
 
 u32 osk_inv_effects_tick(f32 dt, f32 delta[3]) {
     player_init_once();
-    if (dt < 0.f) dt = 0.f;
+    if (!(dt > 0.f)) dt = 0.f;
     u32 w = 0;
     for (u32 i = 0; i < P.nfx; i++) {
         ActiveEffect *e = &P.fx[i];
@@ -1440,7 +1461,7 @@ OskResult osk_inv_load(const void *src, u32 size) {
         u8 k = osk_items_kind(s->form); /* kinds as this build's tables have them */
         if (k) s->kind = k;
         else if (!s->kind || s->kind >= OSK_ITEM_KIND_COUNT) s->kind = OSK_ITEM_MISC;
-        if (s->count <= 0) s->count = 1;
+        s->count = s->count <= 0 ? 1 : s->count > MAX_COUNT ? MAX_COUNT : s->count;
     }
     for (u32 i = 0; i < nfx; i++, p += fxs) {
         ActiveEffect *e = &P.fx[i];
@@ -1457,11 +1478,15 @@ OskResult osk_inv_load(const void *src, u32 size) {
             memcpy(e, p, sizeof *e);
         }
         if (!(e->left >= 0.f && e->left <= 86400.f)) e->left = 0.f;
+        if (!isfinite(e->per_s) || fabsf(e->per_s) > 1e6f) e->per_s = e->left = 0.f;
+        if (!isfinite(e->instant) || fabsf(e->instant) > 1e6f) e->instant = 0.f;
     }
     P.nfx = nfx;
     memset(P.loose, 0, sizeof P.loose);
-    P.star_soul[0] = ver >= INVT_VER_V3 ? (s8)(head[6] & 0xFFu) : -1;
-    P.star_soul[1] = ver >= INVT_VER_V3 ? (s8)((head[6] >> 8) & 0xFFu) : -1;
+    for (u32 i = 0; i < 2; i++) {
+        const u32 soul = head[6] >> (8 * i) & 0xFFu;
+        P.star_soul[i] = ver >= INVT_VER_V3 && soul < 6 ? (s8)soul : -1;
+    }
     P.inv.revision++;
     P.equip_rev++;
     for (u32 i = 0; i < np; i++, p += ps) {

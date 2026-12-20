@@ -1,5 +1,6 @@
 #include "game/stealth.h"
 
+#include "game/num.h"
 #include "game/rec_lookup.h"
 
 #include <math.h>
@@ -11,7 +12,7 @@
 #define REF_LIGHT_MULT 0.33f
 #define REF_ACTION_MULT 2.f
 
-static f32 st_clamp(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+static f32 st_clamp(f32 v, f32 lo, f32 hi) { return osk_f32_in(v, lo, hi); }
 
 void osk_stealth_gmst_defaults(OskStealthGmst *g) {
     if (!g) return;
@@ -119,8 +120,10 @@ void osk_stealth_apply_perks(OskStealthIn *in, const OskPerkOwner *sneaker, u32 
     in->muffle = 1.f - st_clamp(osk_perk_value2(sneaker, OSK_EP_MOD_DETECTION_MOVEMENT, observer_ref, noise), 0.f, 1.f);
     in->sneak_skill = osk_perk_value2(sneaker, OSK_EP_MODIFY_DETECTION_SNEAK_SKILL, observer_ref, in->sneak_skill);
     if (osk_perks_entry_count(sneaker, OSK_EP_MOD_DETECTION_LIGHT)) {
+        static OskRecGmstCache ext;
         OskStealthGmst g;
         osk_stealth_gmst_defaults(&g);
+        g.light_exterior_mult = osk_rec_gmst_f32_cached(&ext, "fSneakLightExteriorMult", g.light_exterior_mult);
         in->light_level = osk_perk_value2(sneaker, OSK_EP_MOD_DETECTION_LIGHT, observer_ref, light_on(&g, in));
         in->has_light_level = 1;
     }
@@ -198,7 +201,7 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
 
     const f32 dx = in->player[0] - o->pos[0], dy = in->player[1] - o->pos[1], dz = in->player[2] - o->pos[2];
     const f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (d >= maxd) return 0.f;
+    if (!(d < maxd) || !isfinite(o->heading)) return 0.f;
 
     /* View cone driven by fDetectionViewCone (default 190 deg -> 95 deg half-angle) */
     const f32 half_rad = st_clamp(g->view_cone_deg, 60.f, 360.f) * (0.5f * 3.14159265f / 180.f);
@@ -226,6 +229,8 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
     f32 pts;
     if (has_los && !in->invisible) {
         pts = 100.f * dist_f * light * (g->light_mult / REF_LIGHT_MULT) * vis_move * skill + g->base_value;
+        /* Close-range direct eye contact: crouching right in front of someone in a lit room is seen (TESV.exe). */
+        if (d < 280.f) pts += (1.f - d / 280.f) * 150.f * light * (g->light_mult / REF_LIGHT_MULT) * skill;
         if (o->blindness > 0.f) { /* TESV.exe 0x6d9eae: what it sees counts (100 - Blindness) %, what it hears stays */
             const f32 seen = 1.f - st_clamp(o->blindness * 0.01f, 0.f, 1.f), snd = 100.f * dist_f * g->sound_los_mult * sound_move * skill + g->base_value;
             if (pts > snd) pts = snd + (pts - snd) * seen;

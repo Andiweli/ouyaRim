@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "game/num.h"
 
 /* ------------------------------------------------------------------ what enchantments use and are worth */
 static f32 skill_share(f32 skill, f32 per_point, f32 exponent) { /* what is left of a cost at this skill */
@@ -17,11 +18,12 @@ f32 osk_ench_charge_drain(f32 cost, f32 skill, f32 fortify) {
     static OskRecGmstCache c[2];
     const f32 k = skill_share(skill, osk_rec_gmst_f32_cached(&c[0], "fMagicCasterPCSkillCostBase", 0.0025f),
                               osk_rec_gmst_f32_cached(&c[1], "fMagicPCSkillCostScale", 0.65f));
-    return cost * k * (1.f - (fortify < 0.f ? 0.f : fortify > 1.f ? 1.f : fortify));
+    return osk_f32_in(cost, 0.f, 1e9f) * k * (1.f - osk_f32_in(fortify, 0.f, 1.f));
 }
 f32 osk_ench_crafted_cost(f32 cost, f32 skill) {
     static OskRecGmstCache c[4];
     if (!(cost > 0.f)) return 0.f;
+    cost = osk_f32_in(cost, 0.f, 1e9f);
     return osk_rec_gmst_f32_cached(&c[0], "fEnchantingSkillCostMult", 3.f) * powf(cost, osk_rec_gmst_f32_cached(&c[1], "fEnchantingCostExponent", 1.1f)) *
            skill_share(skill, osk_rec_gmst_f32_cached(&c[2], "fEnchantingSkillCostBase", 0.005f), osk_rec_gmst_f32_cached(&c[3], "fEnchantingSkillCostScale", 0.5f));
 }
@@ -206,6 +208,6 @@ void inv_xd_load(OskInvStack *s, u32 n, const u8 *p, u32 k) {
 
 u32 osk_item_health_quality(f32 h) {
     const f32 q = (h - 1.f) * 10.f + 0.5f;
-    return q < 1.f ? 0u : q > 200.f ? 200u : (u32)q;
+    return (u32)osk_f32_in(q, 0.f, 200.f);
 }
 f32 osk_item_quality_health(u32 q) { return 1.f + 0.1f * (f32)q; }

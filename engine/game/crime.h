@@ -242,13 +242,15 @@ u32 osk_crime_bounty_for_hold(const OskCrimeSys *c, OskHold hold, OskCrimeKind k
 int osk_crime_enter_jail(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem *player_items, u32 item_count,
                          OskJailInfo *out_info);
 /* Player sleeps in the jail bed to serve their sentence: clears bounty, applies days served, returns legitimate gear
- * from Prisoner's Belongings Chest (stolen items remain in the Evidence Chest). */
+ * from Prisoner's Belongings Chest (stolen items remain in the Evidence Chest). What does not fit in out_returned stays
+ * there for osk_crime_loot_chest. NULL: the caller has them already, the chest is emptied. */
 int osk_crime_sleep_in_jail_bed(OskCrimeSys *c, u32 *out_days_served, f32 *out_skill_xp_lost,
                                 OskConfiscatedItem *out_returned, u32 max_items, u32 *out_returned_count);
 /* Player breaks out of jail (picking cell door lock or using secret escape route): adds escape bounty (CRVA/GMST
  * iCrimeGoldEscape), leaves confiscated gear in the physical chests so player can steal it back. */
 int osk_crime_escape_jail(OskCrimeSys *c, int used_secret_route, u32 witness_ref);
-/* Loots items from a Hold's Evidence Chest (is_evidence_chest != 0) or Prisoner's Belongings Chest (0). Returns count. */
+/* Loots items from a Hold's Evidence Chest (is_evidence_chest != 0) or Prisoner's Belongings Chest (0). Returns how many rows went
+ * into out_items; what does not fit stays in the chest for the next call. NULL empties the chest. */
 u32 osk_crime_loot_chest(OskCrimeSys *c, OskHold hold, int is_evidence_chest,
                          OskConfiscatedItem *out_items, u32 max_items);
 u32 osk_crime_chest_count(const OskCrimeSys *c, OskHold hold, int is_evidence_chest);
@@ -339,7 +341,7 @@ void osk_crime_pickpocket_fill_perks(OskPickpocketParams *p, OskPerkHasFn has_pe
  * a perk is missing. TESV.exe 0x598db0: a sum of skills, value and weight, then the perks, then the limits (so a key with
  * Keymaster has the maximum, not 100). */
 f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p);
-/* With these settings. `thief` (may be NULL): the entries of "Modify Pickpocket Chance" (conditions on the target and the
+/* With these settings (NULL: the loaded ones). `thief` (may be NULL): the entries of "Modify Pickpocket Chance" (conditions on the target and the
  * item) take the place of the Light Fingers, Night Thief, Cutpurse and Keymaster fields, "Can Pickpocket Equipped Item" of
  * Misdirection and Perfect Touch, "Should Apply Placed Item" of Poisoned. */
 f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeGmst *g, const OskPerkOwner *thief,

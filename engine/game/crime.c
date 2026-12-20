@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "game/num.h"
 #include "game/play_perks.h"
 #include "game/rec_lookup.h"
 
@@ -68,7 +69,7 @@ void osk_crime_gmst_defaults(OskCrimeGmst *g) {
 int osk_crime_gmst_set(OskCrimeSys *c, const char *name, f32 value) {
     if (!c || !name) return 0;
     OskCrimeGmst *g = &c->gmst;
-    u32 uval = value > 0.f ? (u32)(value + 0.5f) : 0u;
+    const u32 uval = osk_u32_of(value + 0.5f);
     if (!strcmp(name, "iCrimeGoldAttack"))           { g->gold_attack = uval; g->loaded++; return 1; }
     if (!strcmp(name, "iCrimeGoldEscape"))           { g->gold_escape = uval; g->loaded++; return 1; }
     if (!strcmp(name, "iCrimeGoldMinValue"))         { g->gold_min_value = uval; g->loaded++; return 1; }
@@ -93,6 +94,8 @@ int osk_crime_gmst_set(OskCrimeSys *c, const char *name, f32 value) {
     return 0;
 }
 
+static u16 crva_gold(u32 v) { return (u16)(v < 0xFFFFu ? v : 0xFFFFu); }
+
 static void init_default_crva(OskCrimeSys *c) {
     for (int i = 0; i < OSK_HOLD_COUNT; i++) {
         OskCrimeFactCrva *v = &c->crva[i];
@@ -102,12 +105,12 @@ static void init_default_crva(OskCrimeSys *c) {
         v->attack_on_sight      = 1;
         v->cell_lock_level      = kHolds[i].cell_lock;
         v->has_secret_escape    = kHolds[i].has_secret;
-        v->murder               = (u16)c->gmst.gold_murder;
-        v->assault              = (u16)c->gmst.gold_attack;
-        v->trespass             = (u16)c->gmst.gold_trespass;
-        v->pickpocket           = (u16)c->gmst.gold_pickpocket;
-        v->escape               = (u16)c->gmst.gold_escape;
-        v->werewolf             = (u16)c->gmst.gold_werewolf;
+        v->murder               = crva_gold(c->gmst.gold_murder);
+        v->assault              = crva_gold(c->gmst.gold_attack);
+        v->trespass             = crva_gold(c->gmst.gold_trespass);
+        v->pickpocket           = crva_gold(c->gmst.gold_pickpocket);
+        v->escape               = crva_gold(c->gmst.gold_escape);
+        v->werewolf             = crva_gold(c->gmst.gold_werewolf);
         v->steal_mult           = c->gmst.gold_steal_mult;
         v->jail_cell_form       = kHolds[i].jail_cell;
         memcpy(v->jail_pos, kHolds[i].jail_pos, 12);
@@ -119,7 +122,6 @@ static void init_default_crva(OskCrimeSys *c) {
 }
 
 static int bad_hold(OskHold hold) { return (u32)hold >= (u32)OSK_HOLD_COUNT; }
-static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 const char *osk_crime_hold_name(OskHold hold) {
     return bad_hold(hold) ? "Unknown" : kHolds[hold].name;
@@ -174,7 +176,7 @@ int osk_crime_register_faction_crva(OskCrimeSys *c, OskHold hold, const OskCrime
     if (!dst->jail_door_ref) dst->jail_door_ref = prev.jail_door_ref;
     if (!dst->evidence_chest_ref) dst->evidence_chest_ref = prev.evidence_chest_ref;
     if (!dst->belongings_chest_ref) dst->belongings_chest_ref = prev.belongings_chest_ref;
-    if (dst->steal_mult <= 0.f) dst->steal_mult = c->gmst.gold_steal_mult;
+    if (!(dst->steal_mult > 0.f) || !isfinite(dst->steal_mult)) dst->steal_mult = c->gmst.gold_steal_mult;
     c->rev++;
     return 1;
 }
@@ -191,7 +193,7 @@ u32 osk_crime_bounty_for_hold(const OskCrimeSys *c, OskHold hold, OskCrimeKind k
     switch (kind) {
     case OSK_CRIME_THEFT: {
         const f32 mult = v->steal_mult > 0.f ? v->steal_mult : g->gold_steal_mult;
-        const u32 b = (u32)floorf((f32)item_value * mult);
+        const u32 b = mult == 0.5f ? item_value / 2u : osk_u32_of((f32)item_value * mult); /* a float has 24 bits */
         return b >= 1u ? b : 1u;
     }
     case OSK_CRIME_PICKPOCKET:         return v->pickpocket ? v->pickpocket : g->gold_pickpocket;
@@ -250,9 +252,9 @@ int osk_crime_report(OskCrimeSys *c, OskHold hold, OskCrimeKind kind, u32 amount
     }
     const u32 violent_add = osk_crime_kind_is_violent(kind) ? bounty_add : 0u;
 
-    h->bounty += bounty_add;
-    h->violent_bounty += violent_add;
-    h->lifetime_bounty += bounty_add;
+    h->bounty = osk_u32_add(h->bounty, bounty_add);
+    h->violent_bounty = osk_u32_add(h->violent_bounty, violent_add);
+    h->lifetime_bounty = osk_u32_add(h->lifetime_bounty, bounty_add);
     if (kind == OSK_CRIME_MURDER) h->has_active_murder = 1;
     if (h->bounty > c->largest_bounty) c->largest_bounty = h->bounty;
 
@@ -330,8 +332,8 @@ u32 osk_crime_witness_killed(OskCrimeSys *c, u32 witness_ref, char *out_msg, siz
             h->bounty -= rem_b;
             h->violent_bounty -= rem_v;
             if (h->violent_bounty > h->bounty) h->violent_bounty = h->bounty;
-            removed_per_hold[inc->hold] += rem_b;
-            total_removed += rem_b;
+            removed_per_hold[inc->hold] = osk_u32_add(removed_per_hold[inc->hold], rem_b);
+            total_removed = osk_u32_add(total_removed, rem_b);
             const OskHold hold = (OskHold)inc->hold;
             memset(inc, 0, sizeof *inc);
             refresh_active_murder(c, hold);
@@ -420,8 +422,7 @@ int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32
     if (h->bounty == 0u) return 0;
 
     /* Skyrim LE: 1 day per 100 gold, clamped to [1, 7] days. */
-    u32 days = (h->bounty + 99u) / 100u;
-    if (days < 1u) days = 1u;
+    u32 days = h->bounty / 100u + (h->bounty % 100u != 0u);
     if (days > 7u) days = 7u;
     const f32 xp_lost_frac = (f32)days / 7.0f;
     s_sentence_gold = h->bounty;
@@ -480,19 +481,20 @@ void osk_crime_pickpocket_fill_perks(OskPickpocketParams *p, OskPerkHasFn has_pe
     p->perk_poisoned = (u8)(has_perk && has_perk(user, OSK_PERK_POISONED) ? 1 : 0);
 }
 
-f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p) {
-    static OskRecGmstCache c[sizeof kPick / sizeof kPick[0]];
-    OskCrimeGmst g;
-    memset(&g, 0, sizeof g);
-    for (u32 i = 0; i < sizeof kPick / sizeof kPick[0]; i++) *pick_field(&g, i) = osk_rec_gmst_f32_cached(&c[i], kPick[i].name, kPick[i].def);
-    return osk_crime_pickpocket_chance_ex(p, &g, NULL, 0u, 0u);
-}
+f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p) { return osk_crime_pickpocket_chance_ex(p, NULL, NULL, 0u, 0u); }
 
-static f32 at_least_0(f32 v) { return v > 0.f ? v : 0.f; } /* NaN too */
+static f32 at_least_0(f32 v) { return osk_f32_in(v, 0.f, 1e9f); }
 
 f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeGmst *g, const OskPerkOwner *thief,
                                    u32 target_ref, u32 item_form) {
-    if (!p || !g) return 0.f;
+    OskCrimeGmst loaded;
+    if (!p) return 0.f;
+    if (!g) {
+        static OskRecGmstCache c[sizeof kPick / sizeof kPick[0]];
+        memset(&loaded, 0, sizeof loaded);
+        for (u32 i = 0; i < sizeof kPick / sizeof kPick[0]; i++) *pick_field(&loaded, i) = osk_rec_gmst_f32_cached(&c[i], kPick[i].name, kPick[i].def);
+        g = &loaded;
+    }
     /* what cannot be taken or placed at all */
     if (thief) {
         if ((p->is_equipped_weapon || p->is_equipped_armor) && !osk_pperk_can_steal_worn(thief, target_ref, item_form)) return 0.f;
@@ -516,7 +518,7 @@ f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeG
         if (p->target_sleeping && p->perk_night_thief) chance += 25.f;
         if (p->is_key && p->perk_keymaster) chance = 100.f;
     }
-    return clampf(chance, g->pickpocket_min_chance, g->pickpocket_max_chance);
+    return osk_f32_in(chance, g->pickpocket_min_chance, g->pickpocket_max_chance);
 }
 
 /* ---- OSKV Save Chunk 'CRIM' ---- */
@@ -592,15 +594,28 @@ int osk_crime_save_apply(OskCrimeSys *c, const void *chunk, u32 size) {
 }
 
 /* ---- Playable Jail State Machine & Physical Evidence / Belongings Chests ---- */
-static void chest_push(OskConfiscatedItem *chest, u32 *count, const OskConfiscatedItem *it) {
-    if (!it || !it->form_id || !it->count) return;
+/* 0 when it is full: the player keeps what does not go in. */
+static int chest_push(OskConfiscatedItem *chest, u32 *count, const OskConfiscatedItem *it) {
+    if (!it || !it->form_id || !it->count) return 0;
     for (u32 i = 0; i < *count; i++) {
         if (chest[i].form_id == it->form_id && chest[i].stolen == it->stolen) {
-            chest[i].count += it->count;
-            return;
+            chest[i].count = osk_u32_add(chest[i].count, it->count);
+            return 1;
         }
     }
-    if (*count < OSK_CRIME_CHEST_CAP) chest[(*count)++] = *it;
+    if (*count >= OSK_CRIME_CHEST_CAP) return 0;
+    chest[(*count)++] = *it;
+    return 1;
+}
+
+/* Takes the first rows out, as many as there is room for; the rest stays in the chest. NULL: all of it, unseen. */
+static u32 chest_take(OskConfiscatedItem *chest, u32 *count, OskConfiscatedItem *out, u32 max) {
+    const u32 n = !out || *count < max ? *count : max;
+    if (!n) return 0u;
+    if (out) memcpy(out, chest, n * sizeof *chest);
+    *count -= n;
+    memmove(chest, chest + n, *count * sizeof *chest);
+    return n;
 }
 
 u32 osk_crime_confiscate_stolen_to_evidence(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem *items, u32 count) {
@@ -608,8 +623,7 @@ u32 osk_crime_confiscate_stolen_to_evidence(OskCrimeSys *c, OskHold hold, const 
     u32 moved = 0u;
     for (u32 i = 0; i < count; i++) {
         if (!items[i].stolen || !items[i].form_id || !items[i].count) continue;
-        chest_push(c->evidence_chest[hold], &c->evidence_count[hold], &items[i]);
-        moved++;
+        moved += (u32)chest_push(c->evidence_chest[hold], &c->evidence_count[hold], &items[i]);
     }
     if (moved) c->rev++;
     return moved;
@@ -627,8 +641,7 @@ int osk_crime_enter_jail(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem 
             OskConfiscatedItem it = player_items[i];
             if (!it.form_id || !it.count) continue;
             if (it.stolen) {
-                chest_push(c->evidence_chest[hold], &c->evidence_count[hold], &it);
-                ev_moved++;
+                ev_moved += (u32)chest_push(c->evidence_chest[hold], &c->evidence_count[hold], &it);
             } else {
                 /* Skyrim LE: prisoner always keeps 1 lockpick in their cell to pick the cell door! */
                 if (!kept_lockpick && it.form_id == OSK_LOCKPICK_FORM_ID) {
@@ -636,8 +649,7 @@ int osk_crime_enter_jail(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem 
                     if (it.count <= 1u) continue;
                     it.count -= 1u;
                 }
-                chest_push(c->belongings_chest[hold], &c->belongings_count[hold], &it);
-                bel_moved++;
+                bel_moved += (u32)chest_push(c->belongings_chest[hold], &c->belongings_count[hold], &it);
             }
         }
     }
@@ -674,11 +686,8 @@ int osk_crime_sleep_in_jail_bed(OskCrimeSys *c, u32 *out_days_served, f32 *out_s
     if (!osk_crime_go_to_jail(c, hold, out_days_served, out_skill_xp_lost)) return 0;
 
     /* Return Prisoner's Belongings Chest items; stolen items remain in the Hold Evidence Chest! */
-    const u32 n = c->belongings_count[hold];
-    const u32 copy = (out_returned && max_items > 0u) ? (n < max_items ? n : max_items) : 0u;
-    if (copy > 0u) memcpy(out_returned, c->belongings_chest[hold], copy * sizeof(OskConfiscatedItem));
-    if (out_returned_count) *out_returned_count = copy;
-    c->belongings_count[hold] = 0u;
+    const u32 n = chest_take(c->belongings_chest[hold], &c->belongings_count[hold], out_returned, max_items);
+    if (out_returned_count) *out_returned_count = out_returned ? n : 0u;
     c->jail_phase = OSK_JAIL_SERVED;
     c->rev++;
     return 1;
@@ -694,8 +703,8 @@ int osk_crime_escape_jail(OskCrimeSys *c, int used_secret_route, u32 witness_ref
         osk_crime_report(c, hold, OSK_CRIME_JAILBREAK, escape_bounty, witness_ref);
     } else {
         OskHoldCrime *h = &c->holds[hold];
-        h->bounty += escape_bounty;
-        h->lifetime_bounty += escape_bounty;
+        h->bounty = osk_u32_add(h->bounty, escape_bounty);
+        h->lifetime_bounty = osk_u32_add(h->lifetime_bounty, escape_bounty);
         if (h->bounty > c->largest_bounty) c->largest_bounty = h->bounty;
     }
     c->jail_escapes++;
@@ -709,15 +718,10 @@ int osk_crime_escape_jail(OskCrimeSys *c, int used_secret_route, u32 witness_ref
 u32 osk_crime_loot_chest(OskCrimeSys *c, OskHold hold, int is_evidence_chest,
                          OskConfiscatedItem *out_items, u32 max_items) {
     if (!c || bad_hold(hold)) return 0u;
-    OskConfiscatedItem *chest = is_evidence_chest ? c->evidence_chest[hold] : c->belongings_chest[hold];
-    u32 *cnt = is_evidence_chest ? &c->evidence_count[hold] : &c->belongings_count[hold];
-    const u32 n = *cnt;
-    if (!n) return 0u;
-    const u32 copy = (out_items && max_items > 0u) ? (n < max_items ? n : max_items) : 0u;
-    if (copy > 0u) memcpy(out_items, chest, copy * sizeof(OskConfiscatedItem));
-    *cnt = 0u;
-    c->rev++;
-    return copy > 0u ? copy : n;
+    const u32 n = is_evidence_chest ? chest_take(c->evidence_chest[hold], &c->evidence_count[hold], out_items, max_items)
+                                    : chest_take(c->belongings_chest[hold], &c->belongings_count[hold], out_items, max_items);
+    if (n) c->rev++;
+    return n;
 }
 
 u32 osk_crime_chest_count(const OskCrimeSys *c, OskHold hold, int is_evidence_chest) {
@@ -808,10 +812,10 @@ u32 osk_crime_bribe_cost(const OskCrimeSys *c, OskHold hold, f32 speech_skill, i
     }
     /* The speech term of the dialogue bribe (osk_speech_bribe_cost: 1 + points short of 100 x fBribeSpeechcraftMult, to
      * the power fBribeCostCurve) as a share of what it is without any skill, on the bounty instead of the levels. */
-    const f32 sk = clampf(speech_skill, 0.f, 100.f), sm = c->gmst.bribe_speech_mult > 0.f ? c->gmst.bribe_speech_mult : 0.f;
+    const f32 sk = osk_f32_in(speech_skill, 0.f, 100.f), sm = c->gmst.bribe_speech_mult > 0.f ? c->gmst.bribe_speech_mult : 0.f;
     const f32 speech_disc = powf((1.f + (100.f - sk) * sm) / (1.f + 100.f * sm), c->gmst.bribe_cost_curve);
     const f32 raw = (c->gmst.bribe_base + (f32)bounty * (1.0f + c->gmst.bribe_mult)) * c->gmst.bribe_scale * speech_disc;
-    const u32 out = (u32)floorf(raw + 0.5f);
+    const u32 out = osk_u32_of(raw + 0.5f);
     return out > 0u ? out : 1u;
 }
 

@@ -27,17 +27,22 @@ typedef struct ClassRT {
     u32 used;  /* osk_script_run it was last looked up in (load_class) */
     struct ClassRT *parent;
     u32 *lit; /* literal index -> string handle */
+    u32 *set; /* bit per variable: a function of the class or a parent writes it (slots_written) */
 } ClassRT;
 
 typedef struct Instance {
     ClassRT *cls; /* NULL = free */
     u32 form;
     u16 alias;
-    u16 flags;
+    u16 flags;  /* IN_INIT */
     u32 state;
     OskScriptValue *vars;
     u32 next; /* next instance on the same object (index + 1) */
 } Instance;
+
+/* its OnInit is queued and has not begun: a script that calls it or reads it now (the engine attaches a reference's scripts
+ * when something first touches it; in the game they began long ago) waits until it has */
+#define IN_INIT 1u
 
 typedef struct Frame {
     ClassRT *cls;
@@ -69,6 +74,9 @@ typedef struct Stack {
     u8 locked;
     u8 lt_flags;             /* OSK_SCRIPT_LATENT_* */
     u32 lt_kind, lt_a, lt_b; /* ST_WAIT_LATENT: what it waits for (osk_script_call_latent; kind 0 = not named); wake: until */
+    u32 seq;                 /* start order (vm->start_seq); meaningful while `fresh` */
+    OskScriptInst init;      /* runs this instance's OnInit (IN_INIT goes after its first run) */
+    u8 fresh;                /* started and not run yet: calls on one object begin in the order they were made */
     u32 ord;                 /* osk_script_load: its place in 'STK2' + 1 ('STKX' entries name it) */
 } Stack;
 #define NO_WAKE 1e300        /* a latent wait without a time limit */
@@ -154,11 +162,12 @@ struct OskScriptVM {
     double time;
     double real_time;   /* seconds, also while the game is paused in a menu (Utility.WaitMenuMode, GetCurrentRealTime) */
     u32 rng;            /* Utility.Random* state (seeded at create, saved) */
+    u32 start_seq;      /* Stack.seq of the last thread started */
     u32 nlocked;        /* stacks holding an object lock */
     int menu_mode;      /* osk_script_set_menu_mode: a menu pauses the game (Utility.IsInMenuMode) */
     double game_hours;  /* T-QUEST2: game clock for game-time timers (osk_script_set_game_hours) */
     OskScriptStats st;
-    u32 err_logged;
+    u32 err_logged, defects_logged;
     const char *err_kind[16];
     u32 err_kind_n[16];
     void (*trace)(void *, u32, u32, u32);
@@ -389,7 +398,7 @@ static void gc(OskScriptVM *vm) {
         if (!in->cls) continue;
         for (u32 k = 0; k < in->cls->total_vars; k++) mark_value(vm, &in->vars[k]);
     }
-    for (u32 s = 0; s < vm->cfg.max_stacks; s++) {
+    for (u32 s = 0; s <= vm->cfg.max_stacks; s++) {
         Stack *st = &vm->stacks[s];
         if (st->state == ST_FREE || !st->nframes) continue;
         Frame *top = &st->frames[st->nframes - 1];
@@ -543,6 +552,8 @@ static u32 class_release(OskScriptVM *vm, ClassRT *c) {
         vm->strs_live--;
     }
     if (c->lit) osk_heap_free(vm->heap, c->lit);
+    if (c->set) osk_heap_free(vm->heap, c->set);
+    c->set = NULL;
     const u32 size = c->h->size;
     OskScrClassDir d;
     const int known = class_dir(vm, c->name, &d);
@@ -564,7 +575,7 @@ static size_t classes_trim(OskScriptVM *vm, size_t target, u32 max, u32 age) {
     for (u32 i = 0; i < vm->class_cap; i++) vm->classes[i].keep = 0;
     for (u32 i = 0; i < vm->inst_cap; i++)
         for (ClassRT *c = vm->inst[i].cls; c && !(c->keep & 1); c = c->parent) c->keep |= 1, c->used = vm->runs;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i <= vm->cfg.max_stacks; i++) {
         const Stack *st = &vm->stacks[i];
         for (u32 f = 0; st->state != ST_FREE && f < st->nframes; f++)
             for (ClassRT *c = st->frames[f].cls; c && !(c->keep & 1); c = c->parent) c->keep |= 1, c->used = vm->runs;
@@ -726,6 +737,32 @@ OskScriptInst osk_script_instance_find(const OskScriptVM *vm, u32 form_id, u16 a
     return find_instance(vm, form_id, alias, class_name_id);
 }
 
+/* Where a None object came from, kept in OskScriptValue.elem (objects do not use it) while the value is copied about:
+ * UNBOUND: an object property the game's data gives no value (or None) and none of its script's functions sets either;
+ * CAST: a cast to a script class that is not among the scripts of an object whose scripts are attached, or to an engine
+ * type that the object is not of ("akActionRef as Actor" when a trigger did it); LINK: the linked
+ * reference of one the data links to nothing. A call or property access on such a None fails in the game too:
+ * rt_error_recv reports it apart from the engine's errors. */
+enum { NONE_PLAIN = 0, NONE_UNBOUND = 1, NONE_CAST = 2, NONE_LINK = 3 };
+static OskScriptValue none_from(u8 why) {
+    OskScriptValue v = type_default(OSK_SCR_T_OBJECT, 0);
+    v.elem = why;
+    return v;
+}
+static u8 none_why(OskScriptValue v) { return (v.type == OSK_SCR_T_OBJECT || v.type == OSK_SCR_T_NONE) && !v.v.u ? v.elem : NONE_PLAIN; }
+OskScriptValue osk_script_none_unlinked(void) { return none_from(NONE_LINK); }
+static const u32 *slots_written(OskScriptVM *vm, ClassRT *c);
+/* the object properties of an instance whose variables were just initialised */
+static void mark_unbound(OskScriptVM *vm, ClassRT *cls, OskScriptValue *vars) {
+    const u32 *set = slots_written(vm, cls);
+    for (const ClassRT *c = cls; set && c; c = c->parent) {
+        const OskScrProp *p = (const OskScrProp *)(c->base + c->h->prop_off);
+        for (u32 i = 0; i < c->h->prop_count; i++) {
+            const u32 k = p[i].var_slot;
+            if (k < cls->total_vars && vars[k].type == OSK_SCR_T_OBJECT && !vars[k].v.u && !(set[k >> 5] >> (k & 31) & 1)) vars[k].elem = NONE_UNBOUND;
+        }
+    }
+}
 static OskScriptValue init_value(OskScriptVM *vm, ClassRT *c, const OskScrVar *v) {
     OskScriptValue r = v->init;
     const OskScrTypeRef *t = typeref(c, v->type);
@@ -757,6 +794,7 @@ OskScriptInst osk_script_instance_create(OskScriptVM *vm, u32 form_id, u16 alias
             const OskScrVar *v = (const OskScrVar *)(k->base + k->h->var_off);
             for (u32 i = 0; i < k->h->var_count; i++) vars[k->h->var_base + i] = init_value(vm, k, &v[i]);
         }
+        mark_unbound(vm, c, vars);
     }
     head = objmap_slot(vm, form_id, alias, 1);
     if (!head) { OSK_LOGE("script: object map full"); if (vars) osk_heap_free(vm->heap, vars); return 0; }
@@ -782,16 +820,24 @@ OskScriptInst osk_script_instance_create(OskScriptVM *vm, u32 form_id, u16 alias
     return idx + 1;
 }
 
+static int run_setter(OskScriptVM *vm, ClassRT *owner, const OskScrProp *p, OskScriptInst h, OskScriptValue v);
+
 OskResult osk_script_instance_set_property(OskScriptVM *vm, OskScriptInst h, u32 prop, OskScriptValue v) {
     Instance *in = inst_get(vm, h);
     if (!in) return OSK_ERR_NOT_FOUND;
     ClassRT *owner;
     const OskScrProp *p = find_prop(in->cls, prop, &owner);
     if (!p) return OSK_ERR_NOT_FOUND;
-    if (p->var_slot == 0xFFFF || p->var_slot >= in->cls->total_vars) return OSK_ERR_UNSUPPORTED;
+    if (p->var_slot == 0xFFFF) /* a full property: its value goes through the script's own Set */
+        return p->setter == OSK_SCR_NONE ? OSK_ERR_UNSUPPORTED : run_setter(vm, owner, p, h, v) ? OSK_OK : OSK_ERR_GENERIC;
+    if (p->var_slot >= in->cls->total_vars) return OSK_ERR_UNSUPPORTED;
     const OskScrTypeRef *t = typeref(owner, p->type);
     if (t->type == OSK_SCR_T_FLOAT && v.type == OSK_SCR_T_INT) v = osk_script_float((f32)v.v.i);
     if (t->type == OSK_SCR_T_INT && v.type == OSK_SCR_T_FLOAT) v = osk_script_int((s32)v.v.f);
+    if (none_why(v) == NONE_UNBOUND) { /* the data says None: for good only if no function sets it */
+        const u32 *set = slots_written(vm, in->cls);
+        if (!set || (set[p->var_slot >> 5] >> (p->var_slot & 31) & 1)) v.elem = NONE_PLAIN;
+    }
     in->vars[p->var_slot] = v;
     return OSK_OK;
 }
@@ -942,9 +988,9 @@ static void rt_error(OskScriptVM *vm, const Frame *fr, const char *what, u32 nam
     }
     if (vm->err_logged < 32) {
         vm->err_logged++;
-        OSK_LOGW("script error: %s '%s' in %s.%s @%u", what, name != OSK_SCR_NONE ? osk_script_name_str(vm, name) : "",
+        OSK_LOGW("script error: %s '%s' in %s.%s @%u on %08x/%u", what, name != OSK_SCR_NONE ? osk_script_name_str(vm, name) : "",
                  fr ? osk_script_name_str(vm, fr->cls->name) : "?", fr ? osk_script_name_str(vm, fr->fn->name) : "?",
-                 fr ? fr->pc : 0);
+                 fr ? fr->pc : 0, fr && fr->self.type == OSK_SCR_T_OBJECT ? (unsigned)fr->self.v.u : 0u, fr ? (unsigned)fr->self.aux : 0u);
     }
 }
 
@@ -964,16 +1010,80 @@ static int local_never_set(const Frame *fr, u32 w) {
     }
     return 1;
 }
-static void rt_error_recv(OskScriptVM *vm, const Frame *fr, const char *what, u32 name, u32 w) {
-    if (!local_never_set(fr, w)) { rt_error(vm, fr, what, name); return; }
-    vm->st.script_defects++;
-    if (vm->err_logged < 32) {
-        vm->err_logged++;
-        OSK_LOGI("script: %s '%s' in %s.%s @%u through local %u that the function never assigns (the original script "
-                 "fails the same way)", what, name != OSK_SCR_NONE ? osk_script_name_str(vm, name) : "",
-                 osk_script_name_str(vm, fr->cls->name), osk_script_name_str(vm, fr->fn->name), fr->pc,
-                 (unsigned)OSK_SCR_OPERAND_INDEX(w));
+static u32 call_dest(const u32 *ip);
+/* the operand an instruction writes (0xFFFFFFFF = none) */
+static u32 op_dest(const u32 *ip) {
+    const u32 op = ip[0] & 0xFF, argc = (ip[0] >> 8) & 0xFF;
+    switch (op) {
+    case OSK_SCR_OP_CALLMETHOD: case OSK_SCR_OP_CALLSTATIC: case OSK_SCR_OP_CALLNATIVE: case OSK_SCR_OP_PROPGET: case OSK_SCR_OP_CALLPARENT:
+        return call_dest(ip);
+    case OSK_SCR_OP_NOP: case OSK_SCR_OP_JMP: case OSK_SCR_OP_JMPT: case OSK_SCR_OP_JMPF: case OSK_SCR_OP_RETURN: case OSK_SCR_OP_PROPSET:
+    case OSK_SCR_OP_ARRAY_SETELEMENT: return 0xFFFFFFFFu;
+    case OSK_SCR_OP_ARRAY_FINDELEMENT: case OSK_SCR_OP_ARRAY_RFINDELEMENT: return argc > 1 ? ip[2] : 0xFFFFFFFFu;
+    default: return argc ? ip[1] : 0xFFFFFFFFu;
     }
+}
+/* The variables a function of the class (or of a parent) writes: None there may be the engine's fault (an OnInit that came
+ * too late). Read off the code once per class. */
+static const u32 *slots_written(OskScriptVM *vm, ClassRT *c) {
+    if (c->set || !c->total_vars) return c->set;
+    const u32 bytes = ((c->total_vars + 31u) >> 5) * 4u;
+    u32 *set = (u32 *)osk_heap_alloc(vm->heap, bytes, 0);
+    if (!set) return NULL;
+    memset(set, 0, bytes);
+    for (const ClassRT *k = c; k; k = k->parent)
+        for (u32 f = 0; f < k->h->func_count; f++) {
+            const OskScrFunc *fn = &funcs(k)[f];
+            if (fn->flags & OSK_SCR_FF_NATIVE) continue;
+            const u32 *ip = code(k) + fn->code_start, *end = ip + fn->code_words;
+            for (; ip < end; ip += 1 + ((ip[0] >> 8) & 0xFF)) {
+                u32 slot = OSK_SCR_NONE;
+                const u32 w = op_dest(ip);
+                if (w != 0xFFFFFFFFu && OSK_SCR_OPERAND_KIND(w) == OSK_SCR_OPK_VAR) slot = OSK_SCR_OPERAND_INDEX(w);
+                else if ((ip[0] & 0xFF) == OSK_SCR_OP_PROPSET) {
+                    ClassRT *owner;
+                    const OskScrProp *p = find_prop(c, OSK_SCR_OPERAND_INDEX(ip[1]), &owner);
+                    if (p && p->var_slot != 0xFFFF) slot = p->var_slot;
+                }
+                if (slot < c->total_vars) set[slot >> 5] |= 1u << (slot & 31);
+            }
+        }
+    return c->set = set;
+}
+/* The local in operand `w` is set only inside a block that was skipped because a None of the data was tested ("While
+ * CurrentLink: LastLink = CurrentLink ..." on a property left empty, then LastLink.IsEnabled()). */
+static int local_skipped(OskScriptVM *vm, const Frame *fr, const OskScriptValue *regs, u32 w) {
+    if (OSK_SCR_OPERAND_KIND(w) != OSK_SCR_OPK_REG || OSK_SCR_OPERAND_INDEX(w) < fr->fn->param_count) return 0;
+    const u32 *start = code(fr->cls) + fr->fn->code_start, *end = start + fr->fn->code_words, *lo = NULL, *hi = NULL;
+    for (const u32 *ip = start; ip < end; ip += 1 + ((ip[0] >> 8) & 0xFF))
+        if (op_dest(ip) == w) { if (!lo) lo = ip; hi = ip; }
+    if (!lo) return 0;
+    for (const u32 *ip = start; ip < lo; ip += 1 + ((ip[0] >> 8) & 0xFF)) {
+        if ((ip[0] & 0xFF) != OSK_SCR_OP_JMPF || start + OSK_SCR_OPERAND_INDEX(ip[2]) <= hi) continue;
+        const u32 k = OSK_SCR_OPERAND_KIND(ip[1]), i = OSK_SCR_OPERAND_INDEX(ip[1]);
+        const Instance *in = inst_get(vm, fr->inst);
+        if (k == OSK_SCR_OPK_REG ? none_why(regs[fr->base + i]) : k == OSK_SCR_OPK_VAR && in && i < in->cls->total_vars && none_why(in->vars[i])) return 1;
+    }
+    return 0;
+}
+/* A call / property access on None. Returns the None it gives (what comes of a None of the data is one too). */
+static OskScriptValue rt_error_recv(OskScriptVM *vm, const Stack *st, const Frame *fr, const char *what, u32 name, u32 w, OskScriptValue recv) {
+    const u8 why = none_why(recv);
+    const int data = why != NONE_PLAIN, skip = !data && local_skipped(vm, fr, st->regs, w), local = !data && !skip && local_never_set(fr, w);
+    if (!local && !data && !skip) { rt_error(vm, fr, what, name); return osk_script_none(); }
+    vm->st.script_defects++;
+    if (vm->defects_logged < 32) {
+        vm->defects_logged++;
+        char b[96];
+        if (local) snprintf(b, sizeof b, "through local %u that the function never assigns", (unsigned)OSK_SCR_OPERAND_INDEX(w));
+        else snprintf(b, sizeof b, "%s", skip ? "through a local set only when a property has a value the data leaves out"
+                                         : why == NONE_CAST ? "cast to what the object is not"
+                                         : why == NONE_LINK ? "through a link the reference does not have" : "through a property the data leaves empty");
+        OSK_LOGI("script: %s '%s' in %s.%s @%u on %08x %s (the original script fails the same way)", what,
+                 name != OSK_SCR_NONE ? osk_script_name_str(vm, name) : "", osk_script_name_str(vm, fr->cls->name),
+                 osk_script_name_str(vm, fr->fn->name), fr->pc, (unsigned)fr->self.v.u, b);
+    }
+    return data ? none_from(why) : osk_script_none();
 }
 
 static inline OskScriptValue rd(OskScriptVM *vm, Stack *st, Frame *fr, u32 w) {
@@ -1093,6 +1203,8 @@ static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
             st->loops = 0;
             st->nframes = 0;
             st->lt_kind = 0;
+            st->fresh = 0;
+            st->init = 0;
             st->gen = (u16)(st->gen + 1);
             if (!st->gen) st->gen = 1;
             *id = ((u32)st->gen << 16) | (i + 1);
@@ -1175,6 +1287,13 @@ static int call_native(OskScriptVM *vm, Stack *st, u32 sid, Frame *fr, u32 id, O
         return;                         \
     } while (0)
 
+/* A cast to a class of the engine's own. Most declare natives (NATIVE_BASE); Activator, Key, Book, Container and others
+ * declare nothing at all, and only the host can tell them from a script the object does not have (it answers 2). */
+static int host_type(const OskScriptVM *vm, const OskScrClassDir *d, OskScriptValue x, u32 cls) {
+    if (!vm->cfg.form_is_a) return (d->flags & OSK_SCR_CF_NATIVE_BASE) != 0;
+    return vm->cfg.form_is_a(vm->cfg.host_user, x.v.u, x.aux, cls) >= ((d->flags & OSK_SCR_CF_NATIVE_BASE) ? 1 : 2);
+}
+
 static void loop_yield(OskScriptVM *vm, Stack *st, const Frame *fr) {
     st->yielded = 1;
     vm->st.loop_yields++;
@@ -1249,10 +1368,9 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                     const int known = class_dir(vm, t->class_name, &d);
                     if (find_instance_rt(vm, x.v.u, x.aux, t->class_name)) y = x;
                     else if (vm->defer_count && obj_deferred(vm, x.v.u)) SUSPEND_CLASS();
-                    else if (known && (d.flags & OSK_SCR_CF_NATIVE_BASE) &&
-                             (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, x.v.u, x.aux, t->class_name)))
-                        y = x;
-                }
+                    else if (known && host_type(vm, &d, x, t->class_name)) y = x;
+                    else if (known && ((d.flags & OSK_SCR_CF_NATIVE_BASE) || find_instance(vm, x.v.u, x.aux, 0))) y.elem = NONE_CAST;
+                } else y.elem = none_why(x);
                 break;
             case OSK_SCR_T_ARRAY: {
                 /* an array casts to an array of its own element type (object arrays: elements of that class or None) */
@@ -1266,8 +1384,8 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                     for (u32 i = 0; ok && i < ar->len; i++) {
                         OskScriptValue e = ar->data[i];
                         if (e.type != OSK_SCR_T_OBJECT || !e.v.u || find_instance_rt(vm, e.v.u, e.aux, t->class_name)) continue;
-                        ok = known && (d.flags & OSK_SCR_CF_NATIVE_BASE) &&
-                             (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, e.v.u, e.aux, t->class_name));
+                        if (vm->defer_count && obj_deferred(vm, e.v.u)) SUSPEND_CLASS();
+                        ok = known && host_type(vm, &d, e, t->class_name);
                     }
                 }
                 if (ok) y = x;
@@ -1351,8 +1469,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
             if (op == OSK_SCR_OP_CALLMETHOD) {
                 self = rd(vm, st, fr, a[1]);
                 if (self.type != OSK_SCR_T_OBJECT || !self.v.u) {
-                    rt_error_recv(vm, fr, "method call on None", fname, a[1]);
-                    finish_call(vm, st, osk_script_none());
+                    finish_call(vm, st, rt_error_recv(vm, st, fr, "method call on None", fname, a[1], self));
                     continue;
                 }
                 u32 scls = typeref(fr->cls, aux)->class_name;
@@ -1361,7 +1478,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                            ? fr->inst
                            : find_instance_rt(vm, self.v.u, self.aux, scls);
                 Instance *in = inst_get(vm, inst);
-                if (!in && vm->defer_count && obj_deferred(vm, self.v.u)) SUSPEND_CLASS();
+                if ((!in && vm->defer_count && obj_deferred(vm, self.v.u)) || (in && (in->flags & IN_INIT) && inst != fr->inst)) SUSPEND_CLASS();
                 f = in ? find_method(in->cls, in->state, fname, &owner) : NULL;
                 if (!f) {
                     ClassRT *sc = load_class(vm, scls, 0);
@@ -1398,8 +1515,8 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
             u32 pname = OSK_SCR_OPERAND_INDEX(a[0]);
             OskScriptValue obj = rd(vm, st, fr, a[1]);
             if (obj.type != OSK_SCR_T_OBJECT || !obj.v.u) {
-                rt_error_recv(vm, fr, "property access on None", pname, a[1]);
-                if (op == OSK_SCR_OP_PROPGET) wr(vm, st, fr, a[2], osk_script_none());
+                x = rt_error_recv(vm, st, fr, "property access on None", pname, a[1], obj);
+                if (op == OSK_SCR_OP_PROPGET) wr(vm, st, fr, a[2], x);
                 break;
             }
             u32 scls = typeref(fr->cls, aux)->class_name;
@@ -1409,7 +1526,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                                      ? fr->inst
                                      : find_instance_rt(vm, obj.v.u, obj.aux, scls);
             Instance *in = inst_get(vm, inst);
-            if (!in && vm->defer_count && obj_deferred(vm, obj.v.u)) SUSPEND_CLASS();
+            if ((!in && vm->defer_count && obj_deferred(vm, obj.v.u)) || (in && (in->flags & IN_INIT) && inst != fr->inst)) SUSPEND_CLASS();
             ClassRT *owner = NULL;
             ClassRT *c = in ? in->cls : load_class(vm, scls, 0);
             if (!c && class_pending(vm, scls)) SUSPEND_CLASS();
@@ -1487,6 +1604,35 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
     }
 }
 
+static void stack_set_lock(OskScriptVM *vm, Stack *st);
+#define SETTER_INSTRUCTIONS 4096u
+/* A placed value of a property with a Set function of its own (TrapTriggerBase.TriggerType: "any of these sets the trap
+ * off"). The function runs here and now, as the game fills an object's properties before its first event. Every thread
+ * busy (a new game attaches thousands of scripts): the spare one, which can't wait. 1 = done or under way. */
+static int run_setter(OskScriptVM *vm, ClassRT *owner, const OskScrProp *p, OskScriptInst h, OskScriptValue v) {
+    const Instance *in = inst_get(vm, h);
+    const OskScrFunc *f = &funcs(owner)[p->setter];
+    if (f->flags & OSK_SCR_FF_NATIVE) return 0;
+    u32 id = 0;
+    Stack *st = stack_alloc(vm, &id);
+    const int spare = !st;
+    if (spare) {
+        st = &vm->stacks[vm->cfg.max_stacks]; /* no id: a native that would wait is told its thread is gone */
+        if (st->state != ST_FREE) return 0;
+        st->state = ST_READY;
+        st->nframes = st->loops = 0;
+        st->yielded = 0;
+    }
+    if (push_frame(vm, st, owner, f, h, osk_script_obj(in->form, in->alias), &v, 1)) { st->state = ST_FREE; return 0; }
+    u64 left = SETTER_INSTRUCTIONS;
+    exec(vm, st, id, &left);
+    if (st->state == ST_FREE) return 1;
+    if (!spare) { stack_set_lock(vm, st); return 1; } /* it waits for something: goes on as any thread */
+    OSK_LOGW("script: %s.%s did not finish on the spare thread", osk_script_name_str(vm, owner->name), osk_script_name_str(vm, p->name));
+    st->state = ST_FREE;
+    return 0;
+}
+
 /* ------------------------------------------------------------------------------------------------ */
 /* events, calls, timers                                                                             */
 /* ------------------------------------------------------------------------------------------------ */
@@ -1517,6 +1663,7 @@ OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 name
     e->name = name;
     e->argc = argc;
     for (u32 i = 0; i < argc; i++) e->args[i] = args[i];
+    if (name == vm->bn[OSK_SCR_BN_ONINIT]) inst_get(vm, inst)->flags |= IN_INIT;
     return OSK_OK;
 }
 
@@ -1564,6 +1711,8 @@ int osk_script_handles(OskScriptVM *vm, OskScriptValue target, u32 name) {
 static u32 start_call(OskScriptVM *vm, OskScriptInst inst, u32 fname, const OskScriptValue *args, u32 argc, int skip_empty) {
     Instance *in = inst_get(vm, inst);
     if (!in) return 0;
+    const int init = fname == vm->bn[OSK_SCR_BN_ONINIT] && (in->flags & IN_INIT);
+    if (init) in->flags &= (u16)~IN_INIT; /* unless it starts (below) */
     ClassRT *owner;
     const OskScrFunc *f = find_method(in->cls, in->state, fname, &owner);
     if (!f || (f->flags & OSK_SCR_FF_NATIVE)) return 0;
@@ -1575,7 +1724,45 @@ static u32 start_call(OskScriptVM *vm, OskScriptInst inst, u32 fname, const OskS
         st->state = ST_FREE;
         return 0;
     }
+    st->fresh = 1;
+    st->seq = ++vm->start_seq;
+    st->init = init ? inst : 0;
+    if (init) in->flags |= IN_INIT;
     return id;
+}
+/* The events queued for the scripts of one form (its aliases too), started now and in order: a call the engine makes on it
+ * directly (a fragment) comes after them, as in the game's one queue. A quest's start-up stage ran before its OnInit
+ * otherwise (CWResetGarrisonScript.OnInit fills the CWs its stage 0 reads). 0 = no free thread for the rest. */
+static int events_first(OskScriptVM *vm, u32 form) {
+    for (u32 n = 0; n < vm->ev_count; n++) {
+        Event *e = &vm->events[(vm->ev_head + n) % vm->cfg.max_events];
+        const Instance *in = e->inst ? inst_get(vm, e->inst) : NULL;
+        if (!in || in->form != form) continue;
+        if (!stack_free_any(vm)) return 0;
+        const Event now = *e;
+        e->inst = 0; /* its place in the ring stays, empty */
+        start_call(vm, now.inst, now.name, now.args, now.argc, 1);
+        vm->st.events_dispatched++;
+    }
+    return 1;
+}
+static int stack_blocked(const OskScriptVM *vm, const Stack *st);
+/* The thread to begin next: new threads begin in the order they were made (a script sets the stages of two quests, and the
+ * second one's fragment reads the alias the first one's fills: MQ102B 10, then MQ102 14). One that waits for an object
+ * somebody holds lets those of other forms go first. NULL = none can now. */
+static Stack *first_fresh(OskScriptVM *vm) {
+    Stack *best = NULL;
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        Stack *o = &vm->stacks[i];
+        if (o->fresh && o->state == ST_READY && !o->yielded && (!best || (s32)(o->seq - best->seq) < 0) && !stack_blocked(vm, o)) best = o;
+    }
+    for (u32 i = 0; best && vm->nlocked && i < vm->cfg.max_stacks; i++) {
+        const Stack *o = &vm->stacks[i];
+        if (o != best && o->fresh && o->state == ST_READY && !o->yielded && o->nframes && (s32)(o->seq - best->seq) < 0 &&
+            o->frames[0].self.v.u == best->frames[0].self.v.u)
+            return NULL;
+    }
+    return best;
 }
 
 u32 osk_script_call(OskScriptVM *vm, OskScriptInst inst, u32 fname, const OskScriptValue *args, u32 argc) {
@@ -1948,8 +2135,10 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
             int has_free = 0;
             for (u32 i = 0; i < vm->cfg.max_stacks && !has_free; i++) has_free = vm->stacks[i].state == ST_FREE;
             if (!has_free) break;
-            start_call(vm, e->inst, e->name, e->args, e->argc, 1);
-            vm->st.events_dispatched++;
+            if (e->inst) {
+                start_call(vm, e->inst, e->name, e->args, e->argc, 1);
+                vm->st.events_dispatched++;
+            }
             vm->ev_head = (vm->ev_head + 1) % vm->cfg.max_events;
             vm->ev_count--;
         }
@@ -1958,10 +2147,20 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
             u32 i = (vm->rr + n) % vm->cfg.max_stacks;
             Stack *st = &vm->stacks[i];
             if (st->state != ST_READY || st->yielded) continue;
-            if (stack_blocked(vm, st)) continue;
+            if (st->fresh) { /* this turn goes to the one that is next to begin */
+                st = first_fresh(vm);
+                if (!st) continue;
+                i = (u32)(st - vm->stacks);
+            } else if (stack_blocked(vm, st)) continue;
+            st->fresh = 0;
             u64 slice = budget < SLICE_INSTRUCTIONS ? budget : SLICE_INSTRUCTIONS;
             u64 left = slice;
             exec(vm, st, ((u32)st->gen << 16) | (i + 1), &left);
+            if (st->init) { /* begun, whatever it waits for now: two scripts that start together may call each other */
+                Instance *in = inst_get(vm, st->init);
+                if (in) in->flags &= (u16)~IN_INIT;
+                st->init = 0;
+            }
             stack_set_lock(vm, st);
             budget -= slice - left;
             ran = 1;
@@ -2000,6 +2199,7 @@ static OskScriptValue bind_value(OskScriptVM *vm, const u8 *b, OskScrValue v) {
         for (u32 i = 0; i < n; i++) d[i] = src[i].type == OSK_SCR_T_STRING ? vstr(str_static(vm, (const char *)(b + src[i].v.u))) : src[i];
         return arr;
     }
+    if (v.type == OSK_SCR_T_OBJECT && !v.v.u) return none_from(NONE_UNBOUND);
     return v;
 }
 
@@ -2092,6 +2292,7 @@ void osk_script_reinit_object(OskScriptVM *vm, u32 form_id, u16 alias) {
             for (u32 i = 0; i < k->h->var_count; i++) in->vars[k->h->var_base + i] = init_value(vm, k, &v[i]);
             if (!in->state) in->state = k->h->auto_state;
         }
+        if (in->vars) mark_unbound(vm, in->cls, in->vars);
     }
 }
 
@@ -2127,7 +2328,8 @@ static u32 run_fragment(OskScriptVM *vm, const void *bindings, u32 form_id, u16 
     if (!fg) return 0;
     /* Queue it (in order per object) while its class is still loading (T-P4) or while every script thread is busy (a
      * new game starts hundreds of quests at once): a dropped stage fragment breaks the quest. */
-    if (!vm->defer_bypass && (obj_deferred(vm, form_id) || !stack_free_any(vm) ||
+    const int seats = events_first(vm, form_id) && stack_free_any(vm);
+    if (!vm->defer_bypass && (obj_deferred(vm, form_id) || !seats ||
                               (vm->async && (!class_ready(vm, fg->class_name) ||
                                              (f->attach_count && !bound_ready(vm, bindings, form_id)))))) {
         Defer *d = defer_push(vm, DF_FRAGMENT, form_id, args, argc);
@@ -2706,8 +2908,8 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     vm->objmap_cap = pow2(c.max_instances * 2);
     CARVE(vm->objmap_key, u64, vm->objmap_cap);
     CARVE(vm->objmap_val, u32, vm->objmap_cap);
-    CARVE(vm->stacks, Stack, c.max_stacks);
-    for (u32 i = 0; i < c.max_stacks; i++) {
+    CARVE(vm->stacks, Stack, c.max_stacks + 1); /* the last one: run_setter's spare */
+    for (u32 i = 0; i <= c.max_stacks; i++) {
         CARVE(vm->stacks[i].frames, Frame, c.max_frames);
         CARVE(vm->stacks[i].regs, OskScriptValue, c.stack_values);
     }

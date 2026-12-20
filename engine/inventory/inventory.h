@@ -248,6 +248,9 @@ u32 osk_inv_stack_extra(const OskInvStack *s, OskItemExtra *out);
 /* Gives one item of stack idx this extra data (NULL or has = 0: takes it away). With more than one in the stack that
  * item is split off, with the stack's equipped flags. Returns the item's stack index, -1 when there is no room. */
 int osk_inv_set_extra(OskInventory *inv, u32 idx, const OskItemExtra *x);
+/* Makes one item of stack idx this form, in place: it keeps its owner's marks, the hand that holds it and its extra data but
+ * for drop (OSK_XD_*). Returns its stack index, -1 when there is no room to take it out of its stack (nothing changes). */
+int osk_inv_remake(OskInventory *inv, u32 idx, u32 form, u32 drop);
 /* osk_inv_add of items that have extra data (NULL = none). They join a stack with the same data. */
 s32 osk_inv_add_extra(OskInventory *inv, u32 form, s32 count, u16 flags, const OskItemExtra *x);
 /* osk_items_get of this very item: its own name, its tempering. */

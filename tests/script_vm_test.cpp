@@ -292,6 +292,22 @@ static std::vector<Obj> make_scripts() {
         Obj o;
         o.name = "ChildScript";
         o.parent = "TestScript";
+        o.vars = {{"Int", "limit_v", N(0)}, {"Int", "slow_v", N(0)}, {"Int", "sets", N(0)}};
+        Prop lim;  // a full property: its Set keeps 1..100 and turns anything else into 1 (TrapTriggerBase.TriggerCount)
+        lim.type = "Int", lim.name = "Limit", lim.flags = 3;
+        lim.get.ret = "Int";
+        lim.get.code = {op(RET, {I("limit_v")})};
+        lim.set.params = {{"Int", "value"}};
+        lim.set.locals = {{"Bool", "::b"}};
+        lim.set.code = {op(IADD, {I("sets"), I("sets"), N(1)}), op(CMP_LE, {I("::b"), I("value"), N(100)}), op(JMPF, {I("::b"), N(3)}),
+                        op(ASSIGN, {I("limit_v"), I("value")}), op(JMP, {N(2)}), op(ASSIGN, {I("limit_v"), N(1)})};
+        o.props.push_back(lim);
+        Prop slow = lim;  // ... and one whose Set waits
+        slow.name = "Slow";
+        slow.get.code = {op(RET, {I("slow_v")})};
+        slow.set.locals = {};
+        slow.set.code = {call(CALLSTATIC, {I("utility"), I("Wait"), I("::NoneVar")}, {F(1.0f)}), op(ASSIGN, {I("slow_v"), I("value")})};
+        o.props.push_back(slow);
         State d;
         Fn f;
         f.name = "Add";
@@ -323,6 +339,45 @@ static std::vector<Obj> make_scripts() {
             full.code.push_back(report(I(full.params.back().second.c_str())));
         }
         d.fns.push_back(full);
+        o.states.push_back(d);
+        v.push_back(o);
+    }
+    {  // NoneScript: where a None came from (the data, or a script that cleared the value)
+        Obj o;
+        o.name = "NoneScript";
+        o.parent = "ObjectReference";
+        for (const char *n : {"Unset", "Filled"}) {
+            const std::string var = std::string("::") + n + "_var";
+            o.vars.push_back({"TestScript", var, None()});
+            Prop p;
+            p.type = "TestScript", p.name = n, p.flags = 7, p.autovar = var;
+            o.props.push_back(p);
+        }
+        State d;
+        auto use = [](const char *name, const char *var) {
+            Fn f;
+            f.name = name;
+            f.locals = {{"Int", "::i"}};
+            f.code = {op(PROPGET, {I("Count"), I(var), I("::i")})};
+            return f;
+        };
+        d.fns.push_back(use("UseUnset", "::Unset_var"));
+        d.fns.push_back(use("UseFilled", "::Filled_var"));
+        Fn clear;  // a function of the class writes it: None may be the engine's fault
+        clear.name = "Clear";
+        clear.code = {op(ASSIGN, {I("::Filled_var"), None()})};
+        d.fns.push_back(clear);
+        Fn cast;  // a cast to a script the object does not have
+        cast.name = "UseCast";
+        cast.params = {{"ObjectReference", "ref"}};
+        cast.locals = {{"TestScript", "::t"}, {"Int", "::i"}};
+        cast.code = {op(CAST, {I("::t"), I("ref")}), op(PROPGET, {I("Count"), I("::t"), I("::i")})};
+        d.fns.push_back(cast);
+        Fn say;
+        say.name = "Say";
+        say.params = {{"Int", "n"}};
+        say.code = {report(I("n"))};
+        d.fns.push_back(say);
         o.states.push_back(d);
         v.push_back(o);
     }
@@ -1379,6 +1434,119 @@ static void test_long_events() {
     CHECK(e3.reports == want);
 }
 
+// A placed value of a property with a Set function goes through that function at attach (the reference's after its base's),
+// before the script's first event, also with every thread busy, and again when the bindings are applied anew.
+static void test_bound_setters() {
+    struct Bind {
+        OskScrBindHeader h;
+        OskScrBindForm f[2];
+        OskScrBindAttach a[2];
+        OskScrBindProp p[4];
+    };
+    auto bindings = [](Env &e, s32 base_limit, s32 ref_limit, s32 slow) {
+        Bind b{};
+        b.h.magic = OSK_SCR_MAGIC_BIND, b.h.version = OSK_SCR_VERSION, b.h.size = sizeof b;
+        b.h.form_count = 2, b.h.form_off = offsetof(Bind, f);
+        for (u32 i = 0; i < 2; i++) {
+            b.f[i].form_id = i ? 0x2000 : 0x1000, b.f[i].kind = OSK_SCR_BK_REFR;
+            b.f[i].attach_count = 1, b.f[i].attach_off = (u32)(offsetof(Bind, a) + i * sizeof b.a[0]);
+            b.a[i].class_name = nm(e, "ChildScript");
+            b.a[i].prop_count = i ? 2 : 1, b.a[i].prop_off = (u32)(offsetof(Bind, p) + i * sizeof b.p[0]);
+        }
+        b.p[0].name = nm(e, "Limit"), b.p[0].value = osk_script_int(base_limit);
+        b.p[1].name = nm(e, "Limit"), b.p[1].value = osk_script_int(ref_limit);
+        b.p[2].name = nm(e, "Slow"), b.p[2].value = osk_script_int(slow);
+        std::vector<u8> v(sizeof b);
+        std::memcpy(v.data(), &b, sizeof b);
+        return v;
+    };
+    Env e;
+    CHECK(setup(e));
+    auto bind = bindings(e, 12, 34, 56);
+    CHECK(osk_script_attach_reference(e.vm, bind.data(), 0x2000, 0x1000) == 2);
+    const OskScriptInst in = osk_script_instance_find(e.vm, 0x2000, 0, nm(e, "ChildScript"));
+    CHECK(in && var_i(e, in, "limit_v") == 34 && var_i(e, in, "sets") == 2);  // at once, no osk_script_run
+    CHECK(var_i(e, in, "slow_v") == 0);
+    osk_script_run(e.vm, 0.f, 0, 0);
+    CHECK(var_i(e, in, "slow_v") == 0);
+    osk_script_run(e.vm, 1.5f, 0, 0);
+    CHECK(var_i(e, in, "slow_v") == 56);  // a Set that waits goes on as any thread
+    osk_script_reinit_object(e.vm, 0x2000, 0);
+    CHECK(var_i(e, in, "limit_v") == 0);
+    osk_script_reapply_bound(e.vm, bind.data(), 0x2000);
+    CHECK(var_i(e, in, "limit_v") == 34);
+    osk_script_run(e.vm, 1.5f, 0, 0);
+    auto over = bindings(e, 1, 500, 0);
+    osk_script_reapply_bound(e.vm, over.data(), 0x2000);
+    CHECK(var_i(e, in, "limit_v") == 1);  // the function's own rule
+    osk_script_run(e.vm, 1.5f, 0, 0);
+    Env e2;  // all 8 threads waiting
+    CHECK(setup(e2));
+    const OskScriptInst busy = osk_script_instance_create(e2.vm, 0x3000, 0, nm(e2, "TestScript"));
+    while (osk_script_call(e2.vm, busy, nm(e2, "Latent"), nullptr, 0)) {}
+    osk_script_run(e2.vm, 0.f, 0, 0);
+    auto bind2 = bindings(e2, 12, 34, 56);
+    CHECK(osk_script_attach_reference(e2.vm, bind2.data(), 0x2000, 0x1000) == 2);
+    const OskScriptInst in2 = osk_script_instance_find(e2.vm, 0x2000, 0, nm(e2, "ChildScript"));
+    CHECK(in2 && var_i(e2, in2, "limit_v") == 34 && var_i(e2, in2, "slow_v") == 56);  // the spare thread does not wait
+    OskScriptStats st;
+    osk_script_stats(e.vm, &st);
+    CHECK(st.errors == 0);
+    osk_script_stats(e2.vm, &st);
+    CHECK(st.errors == 0);
+}
+
+// Using None is the engine's error only when the data did not say None: a property nobody fills and no function writes, and
+// a cast to a script the object does not have, fail in the original game too and are counted apart.
+static void test_none_from_data() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.vm) return;
+    const OskScriptInst in = osk_script_instance_create(e.vm, 0x5000, 0, nm(e, "NoneScript"));
+    const OskScriptInst other = osk_script_instance_create(e.vm, 0x5001, 0, nm(e, "NoneScript"));
+    CHECK(in && other);
+    auto use = [&](const char *fn, const OskScriptValue *a, u32 n, u32 &errors, u32 &defects) {
+        OskScriptStats b, c;
+        osk_script_stats(e.vm, &b);
+        CHECK(osk_script_call(e.vm, in, nm(e, fn), a, n));
+        osk_script_run(e.vm, 0.f, 0, 0);
+        osk_script_stats(e.vm, &c);
+        errors = (u32)(c.errors - b.errors), defects = (u32)(c.script_defects - b.script_defects);
+    };
+    u32 err = 0, def = 0;
+    use("UseUnset", nullptr, 0, err, def);
+    CHECK(err == 0 && def == 1);
+    use("UseFilled", nullptr, 0, err, def);
+    CHECK(err == 1 && def == 0);
+    use("Clear", nullptr, 0, err, def);
+    use("UseFilled", nullptr, 0, err, def);
+    CHECK(err == 1 && def == 0);
+    const OskScriptValue ref = osk_script_obj(0x5001, 0);
+    use("UseCast", &ref, 1, err, def);
+    CHECK(err == 0 && def == 1);
+}
+
+// New threads begin in the order they were made, whatever object they are on and wherever the scheduler's turn is.
+static void test_start_order() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.vm) return;
+    OskScriptInst in[3];
+    for (u32 i = 0; i < 3; i++) in[i] = osk_script_instance_create(e.vm, 0x6000 + i, 0, nm(e, "NoneScript"));
+    osk_script_run(e.vm, 0.f, 0, 0);
+    for (u32 round = 0; round < 12; round++) {
+        e.reports.clear();
+        const u32 n = 2 + round % 5;
+        for (u32 i = 0; i < n; i++) {
+            const OskScriptValue v = osk_script_int((s32)i);
+            CHECK(osk_script_call(e.vm, in[(round + i * 2) % 3], nm(e, "Say"), &v, 1));
+        }
+        osk_script_run(e.vm, 0.f, 0, 0);
+        CHECK(e.reports.size() == n);
+        for (u32 i = 0; i < e.reports.size(); i++) CHECK(e.reports[i] == (s32)i);
+    }
+}
+
 int main() {
     test_reader();
     Env e;
@@ -1391,6 +1559,9 @@ int main() {
     test_parity(e);
     test_async_classes();
     test_long_events();
+    test_bound_setters();
+    test_none_from_data();
+    test_start_order();
     test_audit_fixes();
     test_timers_and_clocks();
     bench(e);

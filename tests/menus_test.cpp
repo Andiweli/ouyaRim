@@ -3,7 +3,9 @@
 #define SwfImage EngineSwfImage // the converter has one too
 extern "C" {
 #include "combat/combat.h"
+#include "game/crime.h"
 #include "game/favorites.h"
+#include "game/perks.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
 #include "ui/ui_console.h"
@@ -14,6 +16,7 @@ extern "C" {
 #include "ui/ui_swf_int.h"
 f32 osk_ui_wait_fade(void); // ui_swf_wait.c
 void osk_ui_set_blessing_mods(f32 barter_bonus_pct, f32 pp_penalty_pct, f32 carry_weight_bonus, int weightless_armor); // ui_swf_menus.c
+void osk_ui_set_pickpocket_cb(void (*fn)(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value));
 }
 #undef SwfImage
 #define main osk_hud_tool_main
@@ -59,7 +62,7 @@ static int s_checks, s_fails;
 #define EXPECT_NEAR(a, b, e) EXPECT(std::fabs((double)(a) - (double)(b)) <= (e))
 
 enum : u32 {
-    KW_FLOWER = 0x900, FLST_FLOWERS = 0x901, ROSE = 0x910, LILY = 0x911, ROCK = 0x912, RELIC = 0x913, PICK = 0xA, SKELETON_KEY = 0x3A070,
+    KW_FLOWER = 0x900, FLST_FLOWERS = 0x901, ROSE = 0x910, LILY = 0x911, ROCK = 0x912, RELIC = 0x913, PICK = 0xA, GOLD = 0xF, SKELETON_KEY = 0x3A070,
     SWORD = 0x920, INGOT = 0x921, GEM_GRAND = 0x922, GEM_PETTY = 0x923, HERB_A = 0x924, HERB_B = 0x925,
     BOOK = 0x930, NOTE = 0x931, TOME = 0x932, BLANK = 0x933,
     FX_HEAL = 0x940, FX_FIRE = 0x941, FX_WARD = 0x942, ENCH_FIRE = 0x943,
@@ -327,7 +330,7 @@ static void write_talk_movie(const std::string &dir) {
 }
 static void write_movies(const std::string &dir) {
     for (const char *n : {"giftmenu", "magicmenu", "favoritesmenu", "sleepwaitmenu", "loadingmenu", "trainingmenu", "craftingmenu", "lockpickingmenu",
-                          "bookmenu", "messagebox", "statsmenu", "inventorymenu", "bartermenu"})
+                          "bookmenu", "messagebox", "statsmenu", "inventorymenu", "bartermenu", "containermenu"})
         write_movie(dir, n);
     write_talk_movie(dir);
     { // pages 0..4; turning past either end does nothing and says so
@@ -938,6 +941,199 @@ static void barter_menu() {
     s_sk = keep;
 }
 
+// ---- pickpocketing: what is shown is what is rolled
+struct Picked { int n, ok; u32 ref, form; s32 count, value; };
+static Picked s_pocket;
+static const char *const SELECTED = "Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc.iSelectedIndex";
+static void pickpocket_menu() {
+    const OskPlayerSkills keep = s_sk;
+    OskInventory *inv = osk_inv_player();
+    osk_ui_set_pickpocket_cb([](u32 ref, int ok, u32 form, s32 count, s32 value) { s_pocket = Picked{s_pocket.n + 1, ok, ref, form, count, value}; });
+    auto &base = s_sk.base[OSK_AV_PICKPOCKET - OSK_AV_FIRST_SKILL];
+    u32 ref = 0xB000;
+    OskInventory *his = nullptr;
+    auto open = [&](u32 form, s32 n, u16 flags, bool mine = false) { // his pocket with one thing in it, or a thing of the player's
+        leave();
+        osk_inv_clear(inv);
+        his = osk_loot_open(++ref, 0, OSK_CONT_KIND_CONTAINER);
+        osk_inv_clear(his);
+        osk_inv_add(mine ? inv : his, form, n, flags);
+        s_pocket = {};
+        osk_ui_set_pickpocket(1, ref, 15, 0, 0);
+        EXPECT(osk_ui_open_container(ref, 0, OSK_CONT_KIND_CONTAINER, 1, "Target", 0) && up(OSK_UI_CONTAINER));
+        put(SELECTED, swf_num(0));
+    };
+    auto item = [](u32 f) { OskItemInfo it; osk_items_get(f, &it); return it; };
+    OskItemInfo rose = item(ROSE), relic = item(RELIC);
+    int took = 0, caught = 0;
+    for (int skill : {15, 30, 100}) {
+        base = (f32)skill;
+        OskPickpocketParams p{};
+        p.player_skill = (f32)skill, p.target_skill = 15, p.item_value = 30, p.item_weight = 1;
+        for (unsigned seed = 1; seed <= 12; seed++) {
+            open(ROSE, 1, 0);
+            const int pct = osk_ui_pickpocket_chance(&rose, 1, 15, 0, 0);
+            EXPECT(pct > 0 && std::fabs(pct - osk_crime_pickpocket_chance(&p)) <= .5f + 1e-3f);
+            srand(seed);
+            const bool ok = rand() % 100 < osk_crime_pickpocket_chance(&p);
+            srand(seed);
+            ask("ItemTransfer", {1});
+            ok ? took++ : caught++;
+            EXPECT(s_pocket.n == 1 && s_pocket.ok == ok && s_pocket.ref == ref && s_pocket.form == ROSE && s_pocket.count == 1 && s_pocket.value == 30);
+            EXPECT(osk_inv_count(inv, ROSE) == ok && osk_inv_count(his, ROSE) == !ok); // who is caught has nothing
+            EXPECT(said("caught pickpocketing") == !ok);
+        }
+    }
+    EXPECT(took > 5 && caught > 5);
+    // too precious: never; a number past the stack asks for the stack
+    base = 15;
+    open(RELIC, 1, 0);
+    EXPECT(osk_ui_pickpocket_chance(&relic, 1, 15, 0, 0) == 0);
+    ask("ItemTransfer", {1});
+    EXPECT(s_pocket.n == 1 && !s_pocket.ok && osk_inv_count(his, RELIC) == 1);
+    base = 100;
+    srand(3);
+    open(LILY, 2, 0);
+    osk_inv_add(his, SWORD, 1, 0); // moves up into its place
+    step();
+    ask("ItemTransfer", {2147483647});
+    EXPECT(s_pocket.n == 1 && s_pocket.form == LILY && s_pocket.count == 2 && s_pocket.value == 8);
+    // what is in the hand takes Misdirection, and the list says so
+    for (int perk = 0; perk < 2; perk++) {
+        if (perk) osk_skills_add_perk(&s_sk, OSK_PERK_MISDIRECTION);
+        open(SWORD, 1, 0);
+        his->s[0].flags |= OSK_INVF_EQUIPPED, his->revision++;
+        step();
+        const std::string LIST = "Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc.entryList";
+        EXPECT((shown((LIST + ".0.pickpocketChance").c_str()) == "0") == !perk);
+        if (!perk) ask("ItemTransfer", {1});
+        EXPECT(!s_pocket.ok && osk_inv_count(his, SWORD) == 1);
+    }
+    // all at once is no way to do it
+    open(ROSE, 1, 0);
+    ask("TakeAllItems");
+    EXPECT(s_pocket.n == 0 && osk_inv_count(his, ROSE) == 1);
+    osk_ui_set_pickpocket(0, 0, 0, 0, 0);
+    osk_ui_set_pickpocket_cb(nullptr);
+    s_sk = keep;
+}
+
+static void fill_up(OskInventory *inv, u32 but) { // every place but these taken
+    for (u32 f = 0x4000; inv->n + but < inv->cap; f++) osk_inv_add(inv, f, 1, 0);
+    EXPECT(inv->n + but == inv->cap);
+}
+static void trade_menu() {
+    OskInventory *inv = osk_inv_player();
+    OskUiBarter b{};
+    b.chest = 0x7100, b.name = "Trader";
+    auto open = [&] {
+        leave();
+        osk_inv_clear(inv);
+        EXPECT(osk_ui_open_barter(&b));
+        OskInventory *shop = ui_inv_container(nullptr);
+        osk_inv_clear(shop);
+        return shop;
+    };
+    OskInventory *shop = open();
+    osk_inv_add(shop, ROSE, 3, 0), osk_inv_add(inv, GOLD, 100, 0);
+    EXPECT(ui_inv_trade(1, 0, 5, 50) == 3); // three of five: three fifths of the price
+    EXPECT(osk_inv_count(inv, ROSE) == 3 && osk_inv_count(inv, GOLD) == 70 && osk_inv_count(shop, GOLD) == 30);
+    EXPECT(ui_inv_trade(1, (u32)osk_inv_find(shop, GOLD), 1, 71) == 0 && said("enough gold"));
+    // a shop with little gold pays what it has; one with a price below nothing pays nothing
+    const int at = osk_inv_find(inv, ROSE);
+    EXPECT(ui_inv_trade(0, (u32)at, 1, 500) == 1 && osk_inv_count(inv, GOLD) == 100 && osk_inv_count(shop, GOLD) == 0);
+    EXPECT(ui_inv_trade(0, (u32)osk_inv_find(inv, ROSE), 1, -50) == 1 && osk_inv_count(inv, GOLD) == 100);
+    EXPECT(ui_inv_trade(0, 999, 1, 5) == 0);
+    // no place left for it: the gold stays too
+    shop = open();
+    osk_inv_add(shop, ROSE, 1, 0), osk_inv_add(inv, GOLD, 100, 0);
+    fill_up(inv, 0);
+    EXPECT(ui_inv_trade(1, 0, 1, 50) == 0 && osk_inv_count(inv, GOLD) == 100 && osk_inv_count(shop, GOLD) == 0 && osk_inv_count(shop, ROSE) == 1);
+    leave();
+    // a gift worth more than a number holds
+    osk_inv_clear(inv);
+    osk_inv_add(inv, RELIC, 50000000, 0);
+    static s32 worth;
+    OskUiGift g{};
+    g.target_ref = 0xA0A9, g.name = "Friend", g.on_gift = [](void *, u32, u32, s32, s32 v) { worth = v; };
+    EXPECT(osk_ui_open_gift(&g) && up(OSK_UI_GIFT));
+    EXPECT(ui_inv_give_gift(0, 50000000) == 50000000 && worth == 0x7FFFFFFF);
+    leave();
+    osk_inv_clear(inv);
+}
+
+// ---- tempering and enchanting change the thing, they do not swap it for another
+static void making_keeps() {
+    const OskPlayerSkills keep = s_sk;
+    OskInventory *inv = osk_inv_player();
+    osk_skills_init(&s_sk);
+    osk_skills_set_base(&s_sk, OSK_AV_SMITHING - OSK_AV_FIRST_SKILL, 50);
+    auto sword = [&] {
+        osk_inv_clear(inv);
+        osk_inv_add(inv, SWORD, 1, OSK_INVF_STOLEN);
+        OskItemExtra x{};
+        x.has = OSK_XD_NAME;
+        snprintf(x.name, sizeof x.name, "Widowmaker");
+        return x;
+    };
+    OskItemExtra x = sword(), y;
+    EXPECT(osk_inv_set_extra(inv, 0, &x) == 0);
+    inv->s[0].flags |= OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L;
+    osk_inv_add(inv, INGOT, 1, 0);
+    EXPECT(osk_ui_open_craft(STONE) && up(OSK_UI_CRAFT) && craft.n == 1 && !strcmp(craft.row[0].name, "Widowmaker"));
+    ask("ChooseItem", {0}), step(OSK_BTN_SQUARE);
+    EXPECT(osk_ui_box_active() && answer_box(0));
+    int at = osk_inv_find(inv, made_of(SWORD));
+    EXPECT(at >= 0 && osk_inv_stack_extra(&inv->s[at], &y) == OSK_XD_NAME && !strcmp(y.name, "Widowmaker"));
+    EXPECT(at >= 0 && (inv->s[at].flags & (OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L | OSK_INVF_EQUIP_R | OSK_INVF_STOLEN)) == (OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L | OSK_INVF_STOLEN));
+    leave();
+    // found already better than this smith can make it: not on the list; worse: it is
+    for (u32 q : {1u, 2u, 5u}) {
+        x = sword();
+        x.has = OSK_XD_HEALTH, x.health = osk_item_quality_health(q);
+        EXPECT(osk_inv_set_extra(inv, 0, &x) == 0);
+        osk_inv_add(inv, INGOT, 1, 0);
+        EXPECT(osk_ui_open_craft(STONE) && up(OSK_UI_CRAFT) && craft.n == (q < 2));
+        if (q < 2) {
+            ask("ChooseItem", {0}), step(OSK_BTN_SQUARE);
+            EXPECT(osk_ui_box_active() && answer_box(0));
+            at = osk_inv_find(inv, made_of(SWORD));
+            EXPECT(at >= 0 && osk_inv_stack_extra(&inv->s[at], nullptr) == 0 && osk_item_made(inv->s[at].form)->quality == 2); // not twice better
+        }
+        leave();
+    }
+    // the enchanter: the name stays unless another is given
+    osk_ench_learn(ENCH_FIRE);
+    x = sword();
+    osk_inv_set_extra(inv, 0, &x);
+    inv->s[0].flags |= OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R;
+    osk_inv_add(inv, GEM_GRAND, 1, 0);
+    EXPECT(osk_ui_open_craft(TABLE) && up(OSK_UI_CRAFT));
+    for (u32 f : {(u32)SWORD, (u32)ENCH_FIRE, (u32)GEM_GRAND}) ask("ChooseItem", {(double)row_of(f)});
+    step(OSK_BTN_SQUARE);
+    if (osk_ui_box_active()) EXPECT(answer_box(0));
+    at = osk_inv_find(inv, made_of(SWORD));
+    EXPECT(at >= 0 && osk_inv_stack_extra(&inv->s[at], &y) == OSK_XD_NAME && !strcmp(y.name, "Widowmaker"));
+    EXPECT(at >= 0 && (inv->s[at].flags & OSK_INVF_EQUIP_R) && (inv->s[at].flags & OSK_INVF_STOLEN) && osk_inv_count(inv, GEM_GRAND) == 0);
+    leave();
+    // nowhere to put a potion: the herbs stay
+    for (u32 room : {0u, 1u}) {
+        osk_inv_clear(inv);
+        osk_inv_add(inv, HERB_A, 2, 0), osk_inv_add(inv, HERB_B, 2, 0);
+        fill_up(inv, room);
+        s_made_form = 0;
+        EXPECT(osk_ui_open_craft(LAB) && up(OSK_UI_CRAFT));
+        for (u32 f : {(u32)HERB_A, (u32)HERB_B}) ask("ChooseItem", {(double)row_of(f)});
+        ask("CraftButtonPress");
+        if (osk_ui_box_active()) EXPECT(answer_box(0));
+        EXPECT(osk_inv_count(inv, HERB_A) == 2 - (s32)room && osk_inv_count(inv, HERB_B) == 2 - (s32)room && (s_made_form != 0) == (room != 0));
+        EXPECT(said("Inventory is full") == !room);
+        leave();
+    }
+    osk_inv_clear(inv);
+    s_sk = keep;
+}
+
 // ---- conversations
 static std::vector<std::string> s_topics;
 static int s_topic;
@@ -1236,7 +1432,7 @@ static int run() {
     const std::pair<const char *, void (*)()> all[] = {
         {"magic", magic_menu}, {"favorites", favorites_menu}, {"gift", gift_menu}, {"book", book_menu}, {"wait", wait_menu}, {"training", training_menu},
         {"skills and level up", skills_menu}, {"lockpicking", lock_menu}, {"crafting", crafting_menu}, {"loading", loading_menu}, {"titles", titles},
-        {"credits and help", credits_and_help}, {"console help", console_help}, {"barter", barter_menu}, {"talk", talk_sizes}};
+        {"credits and help", credits_and_help}, {"console help", console_help}, {"barter", barter_menu}, {"pickpocket", pickpocket_menu}, {"trade", trade_menu}, {"making keeps", making_keeps}, {"talk", talk_sizes}};
     for (auto &t : all) {
         const int before = s_fails;
         t.second();
@@ -1254,7 +1450,7 @@ static int run() {
     }
     if (mounted) osk_pak_unmount(mounted);
     for (const char *n : {"giftmenu", "magicmenu", "favoritesmenu", "sleepwaitmenu", "loadingmenu", "trainingmenu", "craftingmenu", "lockpickingmenu", "bookmenu",
-                          "messagebox", "statsmenu", "inventorymenu", "book", "levelupmenu", "titles", "bartermenu", "dialoguemenu"})
+                          "messagebox", "statsmenu", "inventorymenu", "book", "levelupmenu", "titles", "bartermenu", "containermenu", "dialoguemenu"})
         unlink((dir + n + ".oswf").c_str());
     unlink(pak.c_str()), unlink(tmp);
     printf("menus: behaviour: %d checks, %d failed\n", s_checks, s_fails);

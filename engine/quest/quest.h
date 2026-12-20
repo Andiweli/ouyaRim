@@ -379,6 +379,11 @@ typedef struct OskQuestQ2Stats {
     u32 starts_failed;          /* starts undone: a required alias stayed empty */
 } OskQuestQ2Stats;
 void osk_quest_q2_stats(const OskQuestSys *qs, OskQuestQ2Stats *out);
+/* 1: no work is cut off by the wall clock (load passes, package evaluations, barks, quest starts): the same inputs give
+ * the same run on any machine under any load (replays, tests). Pair it with a large script budget and a fixed
+ * OSK_SCRIPT_SEED. The app leaves it 0. */
+void osk_quest_sys_set_repeatable(OskQuestSys *qs, int on);
+int osk_quest_sys_repeatable(const OskQuestSys *qs);
 /* T-QSPIKE: change OskQuestConfig.start_slice_us after create, from the next osk_quest_sys_update on (0 = synchronous;
  * finishes pending starts). */
 void osk_quest_sys_set_start_slice(OskQuestSys *qs, u32 us);

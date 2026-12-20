@@ -21,6 +21,12 @@ const OskRecLookup *ui_tab(const char type[5]) {
     }
     return NULL;
 }
+void ui_data_reset(void) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_tab); i++) {
+        if (s_tab[i].open) osk_rec_lookup_close(&s_tab[i].t);
+    }
+    memset(s_tab, 0, sizeof s_tab);
+}
 int ui_row(const char type[5], u32 form, void *out, u32 size) {
     const OskRecLookup *t = ui_tab(type);
     memset(out, 0, size);

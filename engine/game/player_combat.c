@@ -4,6 +4,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "game/num.h"
 #include "game/rec_lookup.h"
 
 #define REVIVE_S 6.0f /* no save/load yet: the player gets back up after this (debug convenience) */
@@ -227,6 +228,16 @@ static void start_power(OskPlayerCombat *pc, f32 weight, const OskCombatGmst *g)
     osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_power_attack_cost_ex(weight, am, pc->perk_power_stance, g), g);
 }
 
+/* Stamina for Eagle Eye, which ends with it. TESV.exe FUN_0074ef80: emptying it that way waits fBowZoomStaminaRegenDelay
+ * (3 s), not the 5 s of any other. */
+static void eagle_drain(OskPlayerCombat *pc, f32 dt, const OskCombatGmst *g) {
+    const f32 was = pc->av.delay[OSK_AV_STAMINA], zoom = g->bow_zoom_stamina_regen_delay > 0.f ? g->bow_zoom_stamina_regen_delay : 3.f;
+    if (!osk_av_damage(&pc->av, OSK_AV_STAMINA, (pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.f) * dt, g)) return;
+    pc->av.delay[OSK_AV_STAMINA] = was > zoom ? was : zoom;
+    pc->eagle_zoom = 0;
+    pc->zoom_fov_mult = pc->time_scale = 1.f;
+}
+
 /* Crossbow: attack held = aim (Eagle Eye works as with a bow), let go = the bolt flies at full power, then reload. */
 static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const OskGameSettings *s, f32 dt, const OskCombatGmst *g) {
     const int busy_now = busy(pc) && pc->action != OSK_BODY_ACT_BOW_LOOSE;
@@ -254,7 +265,7 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
                 pc->eagle_zoom = 1;
                 pc->zoom_fov_mult = pc->bow_zoom_fov > 0.f ? pc->bow_zoom_fov : 0.6f;
                 pc->time_scale = zoom_time(pc);
-                osk_av_damage(&pc->av, OSK_AV_STAMINA, (pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.f) * dt, g);
+                eagle_drain(pc, dt, g);
             }
             break;
         }
@@ -293,7 +304,8 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
 
 void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSettings *s, const OskPlayer *pl, f32 dt,
                         const OskCombatGmst *g) {
-    pc->combat_t += dt;
+    dt = isfinite(dt) ? osk_f32_in(dt, 0.f, 60.f) : 0.f;
+    pc->combat_t = fminf(pc->combat_t + dt, 1e9f);
     /* Keep in_combat active while hostile enemies remain engaged (don't drop unconditionally after 10s). */
     pc->in_combat = (u8)(pc->combat_t < 10.f || pc->hostiles_engaged > 0);
     /* fall damage (on landing): respects water submersion >= 0.7, height_scale, and Cushioned Heavy Armor perk */
@@ -400,16 +412,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                 pc->eagle_zoom = 1;
                 pc->zoom_fov_mult = pc->bow_zoom_fov > 0.f ? pc->bow_zoom_fov : 0.6f;
                 pc->time_scale = zoom_time(pc);
-                f32 dps = pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.0f;
-                /* TESV.exe FUN_0074ef80: emptying stamina during Eagle Eye uses fBowZoomStaminaRegenDelay (3.0s), not 5.0s. */
-                f32 prev_delay = pc->av.delay[OSK_AV_STAMINA];
-                f32 zoom_delay = (g && g->bow_zoom_stamina_regen_delay > 0.f) ? g->bow_zoom_stamina_regen_delay : 3.0f;
-                if (osk_av_damage(&pc->av, OSK_AV_STAMINA, dps * dt, g)) {
-                    pc->av.delay[OSK_AV_STAMINA] = prev_delay > zoom_delay ? prev_delay : zoom_delay;
-                    pc->eagle_zoom = 0;
-                    pc->zoom_fov_mult = 1.0f;
-                    pc->time_scale = 1.0f;
-                }
+                eagle_drain(pc, dt, g);
             } else {
                 pc->eagle_zoom = 0;
                 pc->zoom_fov_mult = 1.0f;
@@ -576,10 +579,11 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             } else if (pc->attack_queued && pc->weapon_drawn && !swimming) {
                 pc->attack_queued = 0;
                 pc->power_dir = OSK_PATK_NONE;
-                pc->dual_power = 0;
-                start(pc, pc->swing_left ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
-                pc->swing_left ^= 1;
+                pc->dual_power = pc->offhand_swing = 0;
+                start(pc, pc->swing_left && !pc->dual_wield ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
+                if (!pc->dual_wield) pc->swing_left ^= 1;
                 pc->attacks++;
+                pc->combat_t = 0.f;
             }
         }
     }
@@ -610,6 +614,7 @@ OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const 
     if (pc->dead) { memset(&r, 0, sizeof r); return r; }
     OskHit scaled = *hit;
     scaled.weapon_damage *= osk_difficulty_taken;
+    scaled.crit_damage *= osk_difficulty_taken; /* the whole blow (osk_combat_difficulty_mult), not only what is no critical */
     r = osk_combat_resolve(&scaled, &d, &pc->av, g);
     pc->hits_taken++;
     pc->combat_t = 0.f;

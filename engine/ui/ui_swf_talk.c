@@ -4,6 +4,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "game/num.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
@@ -24,8 +25,8 @@ s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill) {
     if (player_level < 1) player_level = 1;
     const f32 base = powf((f32)player_level, 1.4f) * 20.0f * 0.5f;
     f32 mult = 1.0f - (speech_skill * 0.01f * 0.1f * 4.0f);
-    if (mult < 0.25f) mult = 0.25f;
-    s32 cost = (s32)floorf(base * mult + 0.5f);
+    if (!(mult > 0.25f)) mult = 0.25f;
+    const s32 cost = osk_s32_of(base * mult + 0.5f);
     return cost < 10 ? 10 : cost;
 }
 

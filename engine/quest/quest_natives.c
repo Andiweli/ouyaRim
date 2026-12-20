@@ -473,7 +473,8 @@ static int r_move_to_editor(OskScriptCall *c, void *u) {
 }
 static int r_place_at_me(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    u32 f = osk_q_place(qs, aform(c, 0), sref(qs, c));
+    const u32 base = aform(c, 0);
+    u32 f = base ? osk_q_place(qs, base, sref(qs, c)) : 0; /* nothing to place: None, as in the game */
     if (f && ab(c, 3, 0)) set_disabled(qs, f, 1);
     return ret_o(c, f);
 }
@@ -540,7 +541,9 @@ static int r_linked_ref(OskScriptCall *c, void *u) {
         const u32 *e = osk_rec_list(qs->t.aref, a->linked, 2);
         for (u32 i = 0; i < a->linked.count; i++) if (e[2 * i] == kw) return ret_o(c, e[2 * i + 1]);
     }
-    return ret_o(c, 0);
+    if (l) c->ret = osk_script_none_unlinked(); /* a placed reference the data gives no such link */
+    else ret_o(c, 0);
+    return OSK_SCRIPT_DONE;
 }
 static int r_base_object(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
 static int r_parent_cell(OskScriptCall *c, void *u) {
@@ -565,10 +568,8 @@ static int r_current_location(OskScriptCall *c, void *u) { return ret_o(c, ref_l
 static int r_editor_location(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     const u32 ref = sref(qs, c);
-    const OskRecRefLoc *l = osk_q_refl(qs, ref);
-    if (!l) return ret_o(c, ref == OSK_PLAYER_REF ? 0 : ref_location(qs, ref));
-    if (l->location) return ret_o(c, l->location);
-    return ret_o(c, qs->wf.location ? qs->wf.location(qs->wf.user, l->pos, l->world, l->cell) : 0);
+    if (!osk_q_refl(qs, ref)) return ret_o(c, ref == OSK_PLAYER_REF ? 0 : ref_location(qs, ref));
+    return ret_o(c, osk_q_editor_location(qs, ref));
 }
 static int r_is_in_location(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);

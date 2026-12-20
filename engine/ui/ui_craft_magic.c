@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <strings.h>
 
+#include "game/num.h"
 #include "game/perks.h"
 #include "game/skills.h"
 #include "ui/ui_internal.h"
@@ -111,7 +112,7 @@ static Fx brewed(const OskItemEffect *e) {
     if (hostile && craft_perk(OSK_PERK_POISONER)) power *= 1.25f;
     f.flags = m.flags;
     if (m.flags & OSK_MGEF_F_POWER_MAGNITUDE) f.mag = roundf(f.mag * power);
-    if (m.flags & OSK_MGEF_F_POWER_DURATION) f.dur = (u32)roundf((f32)f.dur * power);
+    if (m.flags & OSK_MGEF_F_POWER_DURATION) f.dur = osk_u32_of(roundf((f32)f.dur * power));
     f.cost = m.base_cost * powf(f.mag < 1.f ? 1.f : f.mag, 1.1f) * powf(f.dur ? (f32)f.dur / 10.f : 1.f, 1.1f);
     return f;
 }
@@ -175,7 +176,7 @@ static int brew(OskMadeItem *m, int *known) {
         m->fx[i].magnitude = out[i].mag;
         m->fx[i].duration = out[i].dur;
     }
-    m->value = value > 1.f ? (s32)value : 1;
+    m->value = value > 1.f ? osk_s32_of(value) : 1;
     snprintf(m->name, sizeof m->name, "%s%.30s", bad ? "Poison of " : "Potion of ", name);
     return 1;
 }
@@ -257,6 +258,10 @@ static void alchemy_craft(void) {
     if (makes) {
         m.base = bottle(&m);
         form = osk_items_make(&m);
+        if (!form || osk_inv_add(osk_inv_player(), form, 1, 0) <= 0) { /* the ingredients stay */
+            osk_ui_notice("Inventory is full.");
+            return;
+        }
         for (u32 i = 0; i < A.n; i++) {
             OskItemInfo it, o;
             osk_items_get(A.pick[i], &it);
@@ -278,7 +283,6 @@ static void alchemy_craft(void) {
         if (osk_inv_count(osk_inv_player(), A.pick[i]) > 0) A.pick[k++] = A.pick[i];
     A.n = k;
     if (form) {
-        osk_inv_add(osk_inv_player(), form, 1, 0);
         craft_done((f32)m.value, form, 1);
         if (f > none && f + 8 < sizeof found) {
             memcpy(found + f, "</font>", 8);
@@ -305,7 +309,7 @@ static const char *const k_soul[] = {"", "Petty", "Lesser", "Common", "Greater",
 static const f32 k_charge[] = {0, 250, 500, 1000, 2000, 3000};
 
 void craft_enchant_set_slider(f32 ratio) {
-    E.charge_slider = ratio < 0.f ? 0.f : ratio > 1.f ? 1.f : ratio;
+    E.charge_slider = osk_f32_in(ratio, 0.f, 1.f);
 }
 void craft_enchant_set_name(const char *name) {
     if (!name) E.custom_name[0] = 0;
@@ -431,10 +435,7 @@ static u32 soul(void) {
 }
 /* fEnchantingSkillCostMult * cost^fEnchantingCostExponent * (1 - (fEnchantingSkillCostBase * skill)^fEnchantingSkillCostScale) */
 f32 ui_enchant_strike_cost(f32 cost_sum, f32 skill) {
-    const f32 sk = ui_gmst_f("fEnchantingSkillCostBase", 0.005f) * fmaxf(0.f, skill);
-    const f32 left = fmaxf(0.05f, 1.f - (sk > 0.f ? powf(sk, ui_gmst_f("fEnchantingSkillCostScale", 0.5f)) : 0.f));
-    if (cost_sum <= 0.f) return 0.f;
-    return ui_gmst_f("fEnchantingSkillCostMult", 3.f) * powf(cost_sum, ui_gmst_f("fEnchantingCostExponent", 1.1f)) * left;
+    return osk_ench_crafted_cost(cost_sum, skill);
 }
 f32 ui_enchant_max_charge(u32 soul) { return k_charge[soul < OSK_ARRAY_COUNT(k_charge) ? soul : OSK_ARRAY_COUNT(k_charge) - 1u]; }
 /* cost of an effect in an enchantment: base * magnitude^1.1 * (seconds / 10)^1.1, as the ENCH records' own costs */
@@ -486,7 +487,7 @@ static int enchanted(OskMadeItem *m) {
         m->charge_cost = fmaxf(1.f, ui_enchant_strike_cost(ench_cost(m->ench, fill) + ench_cost(m->ench2, fill), craft_skill()));
         value += soul_cap * ui_gmst_f("fEnchantmentPointsMult", 0.12f);
     }
-    m->value = (s32)value;
+    m->value = osk_s32_of(value);
     return 1;
 }
 static void enchant_show(const CraftRow *r) {
@@ -573,7 +574,7 @@ static void take(void *user, int button) {
     ui_strp(e.name, name, sizeof name);
     snprintf(t, sizeof t, "You learned the %s enchantment from destroying this item.", name);
     osk_ui_notice(t);
-    craft_done((f32)it.value * 0.0025f, 0, 0);
+    craft_done((f32)it.value * ui_gmst_f("fDisenchantSkillUse", 0.0025f), 0, 0);
 }
 static void enchant_choose(CraftRow *r) {
     if (r->what == TAKE) {
@@ -603,27 +604,15 @@ static void enchant(void *user, int button) {
     OskMadeItem m;
     if (!E.pick[SOUL] || !enchanted(&m)) return;
     const u32 form = osk_items_make(&m);
-    if (!form) return;
     OskInventory *inv = osk_inv_player();
-    const int sidx = osk_inv_find(inv, E.pick[ITEM]);
-    const u16 old_flags = sidx >= 0 ? inv->s[sidx].flags : 0;
-    const u16 keep_flags = (u16)(old_flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST));
-    const int worn = (old_flags & OSK_INVF_EQUIPPED) != 0;
-    const int worn_r = (old_flags & OSK_INVF_EQUIP_R) != 0;
-    const int worn_l = (old_flags & OSK_INVF_EQUIP_L) != 0;
+    const int at = osk_inv_find(inv, E.pick[ITEM]);
     const f32 xp = k_charge[soul()] * 0.0002f;
-    if (osk_inv_add(inv, form, 1, keep_flags) <= 0) {
+    if (at < 0 || !form || osk_inv_remake(inv, (u32)at, form, OSK_XD_CHARGE | (E.custom_name[0] ? OSK_XD_NAME : 0u)) < 0) {
         osk_ui_notice("Inventory is full.");
         return;
     }
-    if (sidx >= 0) osk_inv_remove_at(inv, (u32)sidx, 1);
-    else osk_inv_remove(inv, E.pick[ITEM], 1);
     /* Azura's Star & The Black Star empty in place instead of disappearing! */
     osk_inv_soulgem_consume(E.pick[SOUL]);
-    if (worn) {
-        if (worn_l && !worn_r) osk_inv_equip_hand(form, 1, 1);
-        else osk_inv_equip(form, 1);
-    }
     memset(&E, 0, sizeof E);
     E.charge_slider = 0.5f;
     craft_done(xp, form, 1);

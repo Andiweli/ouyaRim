@@ -5,7 +5,10 @@
 #include <stddef.h>
 #include <string.h>
 
-static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+#include "game/num.h"
+
+#define MAX_DAMAGE 1e9f /* of one blow: whatever a mod makes of the numbers, they stay numbers */
+static f32 clampf(f32 v, f32 lo, f32 hi) { return osk_f32_in(v, lo, hi); } /* NaN: lo */
 
 static u32 s_cbt_rng = 0x51A9C3E7u;
 static f32 cbt_roll(f32 override_roll) {
@@ -178,9 +181,9 @@ void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst 
 }
 
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
-    if (amount <= 0.f) return v->cur[av] <= 0.f;
+    if (!(amount > 0.f)) return v->cur[av] <= 0.f;
     v->cur[av] -= amount;
-    int empty = v->cur[av] <= 0.f;
+    int empty = !(v->cur[av] > 0.f);
     if (empty) v->cur[av] = 0.f;
     f32 d = g->damaged_regen_delay[av];
     /* TESV.exe FUN_006deb40: skip fDamagedHealthRegenDelay when AV CombatHealthRegenMult != 0. */
@@ -240,7 +243,7 @@ f32 osk_combat_fall_damage_ex(f32 h, int npc, f32 height_scale, f32 water_submer
     f32 mu = npc ? g->fall_mult_npc : g->fall_mult;
     f32 ex = npc ? g->fall_exp_npc : g->fall_exp;
     if (!(h > mn)) return 0.f;
-    f32 dmg = powf((h - mn) * mu, ex);
+    f32 dmg = clampf(powf((h - mn) * mu, ex), 0.f, MAX_DAMAGE);
     if (cushioned_heavy_armor) dmg *= 0.5f;
     return dmg;
 }
@@ -455,6 +458,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
     }
 
     if (hit->hitzone_mult > 0.f && (kind == OSK_HIT_MELEE || kind == OSK_HIT_ARROW)) r.raw *= hit->hitzone_mult; /* BPTD */
+    r.raw = clampf(r.raw, 0.f, MAX_DAMAGE);
 
     f32 d = r.raw;
 
@@ -495,7 +499,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
                        : kind == OSK_HIT_FROST ? def->frost_resist
                        : kind == OSK_HIT_SHOCK ? def->shock_resist : 0.f;
             f32 er_pct = isfinite(er_raw) ? (er_raw > cap ? cap : er_raw) : 0.f;
-            d *= (1.f - er_pct * 0.01f);
+            d = clampf(d * (1.f - er_pct * 0.01f), 0.f, MAX_DAMAGE);
         }
         r.damage = d;
         r.killed = (u8)(t->cur[OSK_AV_HEALTH] > 0.f && osk_av_damage(t, OSK_AV_HEALTH, d, g));
@@ -525,6 +529,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
                     /* TESV.exe FUN_0059a600: fStaminaBlockBase + fStaminaBlockStaggerMult*hs + fStaminaBlockDmgMult*bf*d */
                     r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
                                 g->stamina_block_mult * r.blocked;
+                    r.stamina = clampf(r.stamina, 0.f, MAX_DAMAGE);
                     if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
                 }
             }
@@ -540,6 +545,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
             /* TESV.exe FUN_0059a600: fStaminaBlockBase + fStaminaBlockStaggerMult*hs + fStaminaBlockDmgMult*bf*d */
             r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
                         g->stamina_block_mult * r.blocked;
+            r.stamina = clampf(r.stamina, 0.f, MAX_DAMAGE);
             if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
         }
     }
@@ -770,11 +776,13 @@ void osk_combatant_apply_hit_stagger(OskCombatant *c, const OskHitResult *r) {
 
 void osk_combatant_apply_bleed(OskCombatant *c, f32 dps, f32 duration) {
     if (!c || !(dps > 0.f) || !(duration > 0.f)) return;
+    dps = clampf(dps, 0.f, MAX_DAMAGE), duration = clampf(duration, 0.f, MAX_DAMAGE);
     if (dps >= c->bleed_dps) c->bleed_dps = dps;
     if (duration > c->bleed_t) c->bleed_t = duration;
 }
 
 void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
+    if (!(dt > 0.f) || !isfinite(dt)) dt = 0.f;
     s_tick++;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
         OskCombatant *c = &s_cbt[i];
@@ -889,7 +897,7 @@ OskBrawlState osk_combat_brawl_check(OskBrawl *b, u32 attacker, u32 victim, int 
 
 OskBrawlState osk_combat_brawl_update(OskBrawl *b, f32 dt, f32 dist) {
     if (!osk_combat_brawl_active(b)) return b ? (OskBrawlState)b->state : OSK_BRAWL_NONE;
-    b->t += dt > 0.f ? dt : 0.f;
+    b->t += dt > 0.f && isfinite(dt) ? dt : 0.f;
     if (dist > OSK_BRAWL_LEAVE_DIST) b->state = OSK_BRAWL_ABORTED;
     return (OskBrawlState)b->state;
 }

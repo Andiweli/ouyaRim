@@ -301,7 +301,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             for (const Subrecord &x : d.subs()) {
                 if (x.type != tag("DSTD") || x.size < 8 || ds.n >= OSK_DEST_STAGES) continue;
                 auto &st = ds.stage[ds.n++];
-                st.pct = x.data[0], st.index = x.data[1], st.flags = x.data[3], st.dps = (s32)rd32(x.data + 4);
+                st.pct = x.data[0], st.index = x.data[2] /* the model damage stage: what scripts are told */, st.flags = x.data[3], st.dps = (s32)rd32(x.data + 4);
             }
             if (ds.n && ds.health > 0) dest.add(r.form_id, ds);
         }

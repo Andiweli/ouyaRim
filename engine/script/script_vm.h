@@ -64,7 +64,8 @@ typedef struct OskScriptConfig {
      * while the VM lives, or until release_class gives them back. */
     const void *(*load_class)(void *user, u32 class_name_id, u64 key, u32 *size);
     void *loader_user;
-    /* Optional engine type check used by casts to native base types (Actor, Quest...). NULL = always succeeds. */
+    /* Optional engine type check used by casts to the engine's types (Actor, Quest...): 0 no, 1 yes, 2 yes and the class is
+     * the engine's even if its script declares no natives (Activator, Key, Book...). NULL = always succeeds. */
     int (*form_is_a)(void *user, u32 form_id, u16 alias, u32 class_name_id);
     void *host_user;
     /* Optional: called when script code needs an instance on (form, alias) that does not exist (cast or call to a
@@ -181,6 +182,7 @@ static inline OskScriptValue osk_script_int(s32 i) { OskScriptValue v; v.type = 
 static inline OskScriptValue osk_script_float(f32 f) { OskScriptValue v; v.type = OSK_SCR_T_FLOAT; v.elem = 0; v.aux = 0; v.v.f = f; return v; }
 static inline OskScriptValue osk_script_bool(int b) { OskScriptValue v; v.type = OSK_SCR_T_BOOL; v.elem = 0; v.aux = 0; v.v.i = b ? 1 : 0; return v; }
 static inline OskScriptValue osk_script_none(void) { OskScriptValue v; v.type = OSK_SCR_T_NONE; v.elem = 0; v.aux = 0; v.v.u = 0; return v; }
+OskScriptValue osk_script_none_unlinked(void); /* None for a link the data gives a reference none of: using it is the script's defect, not the engine's */
 
 #define OSK_SCRIPT_MAX_EVENT_ARGS 12 /* the longest vanilla events (OnTrapHit, OnTrapHitStart) have ten */
 /* Queues an event for every script instance on `target` (all scripts attached to the object). */

@@ -40,7 +40,8 @@ typedef enum OskResult {
     OSK_ERR_NOT_FOUND = -5,
     OSK_ERR_BUSY = -6,
     OSK_ERR_UNSUPPORTED = -7,
-    OSK_ERR_GPU = -8
+    OSK_ERR_GPU = -8,
+    OSK_ERR_CANCELLED = -100
 } OskResult;
 
 #endif

@@ -169,6 +169,7 @@ f32 osk_avs_percent(const OskAvStack *s, const OskAvPool *p, const OskAvSource *
 /* ------------------------------------------------------------------ changing */
 int osk_avs_mod_layer(OskAvStack *s, OskAvPool *p, const OskAvSource *src, int av, OskAvLayer layer, f32 amount) {
     if (!ok(av) || (u32)layer >= OSK_AVL_COUNT) return 0;
+    if (!isfinite(amount)) return 0;
     if (amount == 0.f) return 1;
     const u32 f = kFlags[av];
     if (layer == OSK_AVL_DAMAGE && amount < 0.f && (f & OSK_AVF_NO_OVERDAMAGE)) {
@@ -197,7 +198,7 @@ int osk_avs_mod_layer(OskAvStack *s, OskAvPool *p, const OskAvSource *src, int a
 }
 
 int osk_avs_set(OskAvStack *s, OskAvPool *p, int av, f32 v) {
-    OskAvNode *n = ok(av) ? node_make(s, p, av) : NULL;
+    OskAvNode *n = ok(av) && isfinite(v) ? node_make(s, p, av) : NULL;
     if (!n) return 0;
     n->has_base = 1;
     n->base = v;

@@ -330,7 +330,7 @@ static void *small_table(const u8 *t, const void *const *any, u32 nany, const vo
 /* Item, magic and setting rows for conditions and natives (OskQuestCallbacks.form_row / form_list / game_setting). The
  * lookups share their resident copies with the inventory and magic modules, and stay open over a New Game. The usual
  * tables are opened with the init, so that no condition reads the pak during play. */
-static struct { u32 fourcc; OskRecLookup t; } g_rows[24];
+static struct { u32 fourcc; OskRecLookup t; } g_rows[32];
 static u32 g_nrows;
 #define RARE_PRKE OSK_FOURCC('P', 'R', 'K', 'E') /* read when the player takes a perk only: not kept (94 KB) */
 static const OskRecLookup *rows_of(u32 fourcc) {
@@ -377,7 +377,7 @@ static int app_game_setting(void *user, const char *name, f32 *f, s32 *i, const 
 }
 static void install_row_callbacks(OskQuestSys *qs) {
     static const char kTabs[][5] = {"GMST", "WEAP", "ARMO", "AMMO", "MISC", "BOOK", "ALCH", "INGR", "SCRL", "SLGM", "KEYM",
-                                    "ENCH", "SPEL", "MGEF", "OTFT", "ULCK", "UOWN"};
+                                    "ENCH", "SPEL", "MGEF", "OTFT", "ULCK", "UOWN", "LVLN", "LVLI"};
     for (u32 i = 0; i < sizeof kTabs / sizeof kTabs[0]; i++)
         rows_of(OSK_FOURCC(kTabs[i][0], kTabs[i][1], kTabs[i][2], kTabs[i][3]));
     OskQuestCallbacks cb;

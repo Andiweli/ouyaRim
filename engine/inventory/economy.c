@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "game/num.h"
 #include "game/perk_engine.h"
 
 #define PERK_MERCHANT 0x00058F7Au
@@ -80,8 +81,8 @@ int osk_merchant_visit(u32 chest, f32 days) {
     static OskRecGmstCache respawn;
     Merchant *m = find(chest, 1);
     if (!m) return 0;
-    const s32 today = (s32)days;
-    if (m->last_day != -1 && (u32)(today - m->last_day) < (u32)osk_rec_gmst_i32_cached(&respawn, "iDaysToRespawnVendor", 2)) return 0;
+    const s32 today = (s32)osk_f32_in(days, 0.f, 2e9f);
+    if (m->last_day != -1 && (u32)today - (u32)m->last_day < (u32)osk_rec_gmst_i32_cached(&respawn, "iDaysToRespawnVendor", 2)) return 0;
     m->last_day = today;
     osk_loot_forget(chest);
     return 1;
@@ -188,7 +189,7 @@ void osk_merchant_player_perks(int *any_goods, int *any_stolen) {
 void osk_merchant_prices(f32 speech, const OskPerkOwner *buyer, u32 merchant_ref, f32 *buy, f32 *sell) {
     static OskRecGmstCache c[6];
     const f32 hi = osk_rec_gmst_f32_cached(&c[0], "fBarterMax", 3.3f), lo = osk_rec_gmst_f32_cached(&c[1], "fBarterMin", 2.f);
-    f32 b = hi - (hi - lo) * speech * 0.01f;
+    f32 b = hi - (hi - lo) * osk_f32_in(speech, 0.f, 1e6f) * 0.01f;
     b = fmaxf(b, osk_rec_gmst_f32_cached(&c[2], "fBarterBuyMin", 1.05f));
     f32 s = fminf(1.f / b, osk_rec_gmst_f32_cached(&c[3], "fBarterSellMax", 0.95f));
     if (buyer) {

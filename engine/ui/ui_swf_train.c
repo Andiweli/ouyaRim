@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "game/num.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -19,9 +20,9 @@ static struct {
 
 /* 10 gold a level up to 50, 30 up to 75, 50 above (fTrainingMultCost and the tiers' 1 / 3 / 5), and fTrainingBaseCost */
 s32 ui_train_cost(f32 level) {
-    const s32 lv = (s32)level;
+    const s32 lv = (s32)osk_f32_in(level, 0.f, OSK_SKILL_MAX);
     const s32 mult = lv <= 50 ? 1 : lv <= 75 ? 3 : 5;
-    return (s32)((f32)(mult * lv) * ui_gmst_f("fTrainingMultCost", 10.f) + ui_gmst_f("fTrainingBaseCost", 50.f) + 0.5f);
+    return osk_s32_of((f32)(mult * lv) * ui_gmst_f("fTrainingMultCost", 10.f) + ui_gmst_f("fTrainingBaseCost", 50.f) + 0.5f);
 }
 static void text(const char *field, const char *t) {
     char path[64];

@@ -1945,6 +1945,7 @@ static void test_cart_ai_and_natives_fixes() {
         REF_CAR1 = 0x00089040u,
         REF_CAR2 = 0x00089041u,
         REF_CAR3 = 0x00089042u,
+        ACTI_GATE = 0x00089050u, CELL_GATE = 0x00089051u, REF_GATE = 0x00089052u, REF_GATE_PLAIN = 0x00089053u,
         SND_CART = 0x00089050u,
         OTFT_A = 0x00089051u,
     };
@@ -2041,6 +2042,20 @@ static void test_cart_ai_and_natives_fixes() {
         objs.push_back(co);
     }
 
+    { // a gate that closes itself on OnLoad: its script is on the ACTI only
+        Obj co;
+        co.name = "SelfClosingGate";
+        co.parent = "ObjectReference";
+        co.vars = {{"Int", "loads", N(0)}};
+        State st;
+        Fn f;
+        f.name = "OnLoad";
+        f.code = {op(pex::OP_IADD, {I("loads"), I("loads"), N(1)})};
+        st.fns.push_back(f);
+        co.states.push_back(st);
+        objs.push_back(co);
+    }
+
     // Build synthetic ESM with MQ101 quest, a conditional scene on MQ101, cart/horse/rider/prop/carriage refs
     auto mk_vmad_script = [](const char *sname) {
         Bytes vm;
@@ -2107,7 +2122,11 @@ static void test_cart_ai_and_natives_fixes() {
     Bytes pchildren = group(CELL_E, esm::GRP_CELL_CHILDREN, group(CELL_E, esm::GRP_CELL_PERSISTENT, cell_children));
     Bytes wrld = record("WRLD", 0, WRLD_T, sub("EDID", zs("Tamriel")));
     Bytes g_wrld = group(label_tag("WRLD"), 0, cat({wrld, group(WRLD_T, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
-    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), g_glob, g_stat, g_npc, g_qust, g_scen, g_wrld});
+    Bytes g_acti = group(label_tag("ACTI"), 0, record("ACTI", 0, ACTI_GATE, cat({sub("EDID", zs("Gate")), sub("VMAD", mk_vmad_script("SelfClosingGate"))})));
+    Bytes gates = cat({mk_ref("REFR", REF_GATE, ACTI_GATE, 0.f, 0.f, 0.f), mk_ref("REFR", REF_GATE_PLAIN, STAT_C, 50.f, 0.f, 0.f)});
+    Bytes g_cell = group(label_tag("CELL"), 0, cat({record("CELL", 0, CELL_GATE, cat({sub("EDID", zs("Dungeon")), sub("DATA", pod((u16)1))})),
+                                                    group(CELL_GATE, esm::GRP_CELL_CHILDREN, group(CELL_GATE, esm::GRP_CELL_PERSISTENT, gates))}));
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), g_glob, g_stat, g_acti, g_npc, g_qust, g_scen, g_cell, g_wrld});
 
     esm::LoadOrder lo;
     std::string err;
@@ -2322,6 +2341,20 @@ static void test_cart_ai_and_natives_fixes() {
         c2 = car_loads(REF_CAR2, "CartDriverScript");
         c3 = car_loads(REF_CAR3, "CartAndHorseTether");
         CHECK(c1 == 1 && c2 == 1 && c3 == 1);
+    }
+    // The player walks into an interior: a gate with scripts on its base form only gets its OnLoad, once
+    {
+        f32 in[3] = {0.f, 0.f, 0.f};
+        auto loads = [&] {
+            OskScriptInst ins = osk_script_instance_find(vm, REF_GATE, 0, osk_script_name(vm, "SelfClosingGate"));
+            OskScriptValue v{};
+            return ins && osk_script_instance_get_var(vm, ins, osk_script_name(vm, "loads"), &v) == OSK_OK ? v.v.i : 0;
+        };
+        CHECK(loads() == 0);
+        osk_quest_sys_set_player(qs, in, 0, CELL_GATE);
+        for (int i = 0; i < 4; i++) osk_quest_sys_update(qs, 0.033f, 0);
+        CHECK(loads() == 1);
+        CHECK(!osk_q_ref(qs, REF_GATE_PLAIN, 0)); // nothing scripted: no state for it
     }
 
     osk_quest_sys_destroy(qs);
@@ -3028,6 +3061,105 @@ static void test_reference_rows_reused() {
     osk_script_vm_destroy(e.vm);
 }
 
+// A levelled list placed by a script or an alias is an NPC (an item) of the player's level at once: what reads the
+// reference's base afterwards (hostility, names, the app's actors) finds a record.
+static u32 g_list_flags, g_list_none, g_player_level;
+static int list_row(void *, u32 fourcc, u32 form, void *row, u32 cap) {
+    if (fourcc != OSK_FOURCC('L', 'V', 'L', 'N') || (form != 0xC00 && form != 0xC01) || cap < sizeof(OskRecLvl)) return 0;
+    OskRecLvl l{};
+    l.flags = form == 0xC00 ? (u8)g_list_flags : (u8)0;
+    l.chance_none = (u8)(form == 0xC00 ? g_list_none : 0);
+    l.entries.first = form, l.entries.count = form == 0xC00 ? 3 : 1;
+    std::memcpy(row, &l, sizeof l);
+    return 1;
+}
+static u32 list_entries(void *, u32, OskRecList l, u32 width, u32 *out, u32 cap) {
+    static const u32 outer[3][3] = {{1, NPC_DEER, 1}, {5, 0xC01, 1}, {30, NPC_RAIDER, 1}}, inner[1][3] = {{1, NPC_WOLF, 1}};
+    if (width != 3 || l.count > cap) return 0;
+    std::memcpy(out, l.first == 0xC00 ? outer[0] : inner[0], (size_t)l.count * 12);
+    return l.count;
+}
+static s32 list_level(void *, u32) { return (s32)g_player_level; }
+static void test_levelled_lists() {
+    Env e;
+    CHECK(setup(e, 1024));
+    if (!e.qs) return;
+    OskQuestCallbacks cb{};
+    cb.form_row = list_row;
+    cb.form_list = list_entries;
+    osk_quest_sys_set_callbacks(e.qs, &cb);
+    e.qs->avf.level = list_level;
+    // the plugin has no LVLN record: name the two lists in the form directory of this test
+    OskRecTableHeader *h = nullptr;
+    std::vector<u8> dir;
+    {
+        const auto *t = (const OskRecTableHeader *)table(e, "FDIR");
+        const u32 n = t->count + 2;
+        const u32 *k = (const u32 *)((const u8 *)t + t->keys_offset), *r = (const u32 *)((const u8 *)t + t->rows_offset);
+        std::map<u32, u32> all;
+        for (u32 i = 0; i < t->count; i++) all[k[i]] = r[i];
+        all[0xC00] = all[0xC01] = OSK_FOURCC('L', 'V', 'L', 'N');
+        dir.resize(sizeof *t + (size_t)n * 8 + 64);
+        h = (OskRecTableHeader *)dir.data();
+        *h = *t;
+        h->count = (u32)all.size();
+        h->keys_offset = (u32)sizeof *t;
+        h->rows_offset = h->keys_offset + h->count * 4;
+        u32 i = 0;
+        for (auto &kv : all) {
+            std::memcpy(dir.data() + h->keys_offset + i * 4, &kv.first, 4);
+            std::memcpy(dir.data() + h->rows_offset + i * 4, &kv.second, 4);
+            i++;
+        }
+    }
+    e.qs->t.fdir = dir.data();
+    CHECK(osk_q_fdir(e.qs, 0xC00) == OSK_FOURCC('L', 'V', 'L', 'N') && osk_q_fdir(e.qs, NPC_WOLF) == OSK_FOURCC('N', 'P', 'C', '_'));
+    auto made = [&](u32 level) {
+        g_player_level = level;
+        const u32 f = osk_q_place(e.qs, 0xC00, REF_MARKER);
+        return f ? osk_quest_dynamic_base(e.qs, f) : 0u;
+    };
+    CHECK(made(1) == NPC_DEER);
+    const u32 f = osk_q_place(e.qs, 0xC00, REF_MARKER);
+    CHECK(f && !osk_quest_actor_hostile(e.qs, f));
+    for (int i = 0; i < 8; i++) CHECK(made(12) == NPC_WOLF);  // the highest level reached, through a list in the list
+    CHECK(made(40) == NPC_RAIDER);
+    g_list_flags = 1;  // "from all levels up to the player's"
+    std::set<u32> seen;
+    for (int i = 0; i < 64; i++) seen.insert(made(40));
+    CHECK(seen == (std::set<u32>{NPC_DEER, NPC_WOLF, NPC_RAIDER}));
+    g_list_none = 100;
+    CHECK(made(40) == 0);
+    g_list_none = g_list_flags = 0;
+    f32 p[3] = {0, 0, 0};
+    u32 w = 0, c = 0, near[8];
+    g_player_level = 12;
+    const u32 wolf = osk_q_place(e.qs, 0xC00, REF_MARKER);
+    CHECK(wolf && osk_quest_ref_position(e.qs, wolf, p, &w, &c) && osk_quest_actor_hostile(e.qs, wolf));
+    const u32 n = osk_quest_dynamic_actors_near(e.qs, p, w, c, 500.f, near, 8);
+    CHECK(n > 0);  // the app gets to see it
+    osk_quest_sys_destroy(e.qs);
+    osk_script_vm_destroy(e.vm);
+}
+
+// "x as Activator": the engine's types need no natives in their script to be known; a base form is no reference.
+static void test_casts_to_base_types() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.qs) return;
+    auto is = [&](u32 form, const char *cls) {
+        const u32 id = osk_script_name(e.vm, cls);
+        return id == OSK_SCR_NONE ? -1 : osk_quest_vm_form_is_a(&e.vmu, form, 0, id);
+    };
+    CHECK(is(REF_CHEST, "ObjectReference") > 0);
+    CHECK(is(QUEST, "Quest") > 0 && is(QUEST, "ObjectReference") == 0);
+    const u32 rows = e.qs->ref_used;
+    CHECK(!osk_quest_vm_attach_on_demand(&e.vmu, e.vm, T7ACTI, 0)); // scripts of an activator run on its references
+    CHECK(e.qs->ref_used == rows && !osk_q_ref(e.qs, T7ACTI, 0));
+    osk_quest_sys_destroy(e.qs);
+    osk_script_vm_destroy(e.vm);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -3049,6 +3181,8 @@ int main() {
     test_ghidra_audit_quest_fixes();
     test_location_without_list();
     test_reference_rows_reused();
+    test_levelled_lists();
+    test_casts_to_base_types();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

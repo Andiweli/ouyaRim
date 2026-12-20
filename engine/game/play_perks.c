@@ -1,6 +1,7 @@
 /* engine/game/play_perks: see play_perks.h. Addresses are the functions of TESV.exe 1.9.32 that ask each entry point. */
 #include "game/play_perks.h"
 
+#include "game/num.h"
 #include "game/rec_lookup.h"
 
 #include <math.h>
@@ -55,7 +56,7 @@ static f32 at_least_0(f32 v) { return v > 0.f ? v : 0.f; }
 static f32 ask1(const OskPerkOwner *o, int ep, f32 v) { return o ? osk_perk_value1(o, ep, v) : v; }
 static f32 ask2(const OskPerkOwner *o, int ep, u32 a, f32 v) { return o ? osk_perk_value2(o, ep, a, v) : v; }
 static f32 ask3(const OskPerkOwner *o, int ep, u32 a, u32 b, f32 v) { return o ? osk_perk_value3(o, ep, a, b, v) : v; }
-static u32 whole(f32 v) { return v > 0.f ? (u32)(v + 0.5f) : 0u; } /* rounded, as the counts are */
+static u32 whole(f32 v) { return osk_u32_of(v + 0.5f); } /* rounded, as the counts are */
 static f32 percent(f32 v) { return v >= 100.f ? 1.f : at_least_0(v) * 0.01f; }
 
 /* ------------------------------------------------------------------ the body */
@@ -167,8 +168,9 @@ u32 osk_pperk_temper(const OskPerkOwner *o, u32 item, f32 skill, u32 now) {
     const f32 has = now ? (f32)(now - 1u) : 0.f;
     const f32 gain = ((skill - 15.f) * gs(G_fSmithingConditionFactor) + 1.f) * 0.05f - has;
     if (gain <= 0.f) return now;
-    const u32 q = 1u + (u32)(at_least_0(ask2(o, OSK_EP_MODIFY_TEMPERING_HEALTH, item, gain)) + has + 0.5f);
-    return q < now ? now : q > 200u ? 200u : q;
+    const f32 steps = at_least_0(ask2(o, OSK_EP_MODIFY_TEMPERING_HEALTH, item, gain)) + has + 0.5f;
+    const u32 q = 1u + (u32)osk_f32_in(steps, 0.f, 199.f);
+    return q < now ? now : q;
 }
 
 /* ------------------------------------------------------------------ souls and poisons */

@@ -642,8 +642,8 @@ static inline int osk_magic_hand_busy(const OskMagic *m, int hand) {
     return m->hand[hand].state != OSK_MAGIC_ST_IDLE;
 }
 static inline f32 osk_magic_shout_progress(const OskMagic *m) {
-    return m->shout && m->shout_cooldown > 0.f && m->shout_level_last
-               ? m->shout_cooldown / m->shout->recovery[m->shout_level_last - 1] : 0.f;
+    const f32 all = m->shout && m->shout_cooldown > 0.f && m->shout_level_last ? m->shout->recovery[m->shout_level_last - 1] : 0.f;
+    return !(all > 0.f) ? 0.f : m->shout_cooldown < all ? m->shout_cooldown / all : 1.f;
 }
 
 /* ---- save blob (chunk 'MAGC', docs/save/SAVE_FORMAT.md) ---- */
@@ -661,6 +661,14 @@ typedef struct OskMagicSavedEffect {
     f32 rate, second_w, remaining, area;
 } OskMagicSavedEffect; /* 44 B */
 
+/* Where a saved effect came from: what Dispel, keyword conditions and Detect Life ask of it. */
+typedef struct OskMagicSavedSource {
+    u32 caster;
+    f32 cost, magnitude;
+    u32 keywords[OSK_MAGIC_EFFECT_KW];
+    u8 keyword_n, need, deny, known; /* known: 0 in saves written before this was */
+} OskMagicSavedSource;
+
 typedef struct OskMagicSave {
     u32 version;             /* OSK_MAGIC_SAVE_VERSION (v1 loaded compatibly) */
     u32 equipped[OSK_MAGIC_HANDS]; /* SPEL forms (0 empty) */
@@ -674,6 +682,7 @@ typedef struct OskMagicSave {
     u32 known[OSK_MAGIC_SAVE_KNOWN]; /* SPEL forms known */
     u32 active_count;
     OskMagicSavedEffect active[OSK_MAGIC_SAVE_ACTIVE]; /* active timed effects (non-Light) */
+    OskMagicSavedSource source[OSK_MAGIC_SAVE_ACTIVE]; /* appended: of active[i]; shorter v2 payloads load without it */
 } OskMagicSave;
 /* Snapshot of the runtime part (hands, shout, cooldown, Light, active effects) + the caller's known-spell list. */
 void osk_magic_save_fill(const OskMagic *m, const u32 *known, u32 known_n, OskMagicSave *out);

@@ -1473,7 +1473,7 @@ static Bytes ai_plugin() {
         grp("IDLM", 0x114, {S("IDLT", pack(12.5f))}),
         grp("FURN", 0x115, {S("FULL", "Chair")}),
         grp("ACTI", 0x116, {S("VMAD", vmad("Lever")), S("FULL", "Lever"), S("RNAM", "Pull"), S("DEST", pack(40, b8(1), b8(0), h16(0))),
-                            S("DSTD", pack(b8(50), b8(2), b8(0), b8(4), 6, 0u, 0u, 0))}),
+                            S("DSTD", pack(b8(50), b8(1), b8(2), b8(4), 6, 0u, 0u, 0))}),
         grp("ACTI", 0x11B, {S("FULL", "Plain box")}),
         grp("TACT", 0x117, {S("FULL", "Statue"), S("VNAM", pack(0xD21u))}),
         grp("RACE", 0x118, {S("EDID", "HorseRace"), S("KWDA", pack(0xD31u, 0xD32u))}),

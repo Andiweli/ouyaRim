@@ -343,6 +343,7 @@ struct OskQuestSys {
     RefState *refs;
     u32 ref_cap, ref_used, ref_kept /* used after the last osk_q_refs_reclaim */;
     u8 ref_full_told;
+    u8 refs_own, kv_own; /* the table outgrew the state block and is on the heap (refs_make_room, kv_make_room) */
     KvSlot *kv;
     u32 kv_cap, kv_used;
     u32 kv_legacy;          /* KV_LEGACY slots still in the table (version 1 save) */
@@ -358,6 +359,7 @@ struct OskQuestSys {
     QStartJob start_jobs[OSK_Q_START_JOBS]; /* FIFO */
     u32 nstart_jobs, start_seq;
     u32 walk_seq;           /* a resumed story event starts quests: their jobs count as its first one's (waiters) */
+    int repeatable;         /* osk_quest_sys_set_repeatable */
     s32 start_left_us;      /* start work left in this update period */
     u8 start_busy, pad_start[3];
     struct { u32 stack, seq, quest; u8 ok; } start_waiters[OSK_Q_START_WAITERS]; /* SendStoryEventAndWait / Quest.Start threads */
@@ -721,6 +723,8 @@ int osk_q_ref_is_quest_item(const OskQuestSys *qs, u32 ref); /* held by a runnin
 int osk_q_door_swing(OskQuestSys *qs, u32 ref);
 void osk_q_activate_children(OskQuestSys *qs, u32 parent); /* T-QUEST7: activate parents (XAPR) */
 void osk_q_activate_children_step(OskQuestSys *qs, f32 dt);
+u32 osk_q_loc_up_kw(const OskQuestSys *qs, u32 loc, u32 kw); /* loc or its nearest parent with the keyword; 0 = none */
+u32 osk_q_editor_location(const OskQuestSys *qs, u32 ref); /* where it was placed: its XLCN, else its cell's LCTN */
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref); /* current LCTN (player: CLOC; NPC: wf.location of where it is) */
 int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);

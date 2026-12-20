@@ -650,7 +650,7 @@ static void bark_say(u32 speaker, u32 info) {
 static void bark_look(void) {
     if (!D.nask) return;
     if (D.state != ST_IDLE) { D.nask = 0, D.look.on = 0; return; }
-    const u64 until = osk_time_us() + OSK_DIALOGUE_BARK_US;
+    const u64 until = osk_quest_sys_repeatable(D.qs) ? ~0ull : osk_time_us() + OSK_DIALOGUE_BARK_US;
     const u32 speaker = D.ask[0].speaker, sub = D.ask[0].sub;
     if (!D.look.on) {
         u32 lo = 0, hi = D.nbarks;

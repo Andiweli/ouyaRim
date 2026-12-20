@@ -237,7 +237,7 @@ static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u
 #define DR_CACHE 32u
 typedef struct { u32 w, c; } DrSpace; /* normalised: an interior has w == 0 */
 typedef struct { DrSpace s, hop; u8 level, used; } DrNode;
-typedef struct { const void *tab; DrSpace from, to, hop; u8 ok; } DrCache;
+typedef struct { const void *tab; DrSpace from, to, hop; u32 egen; u8 ok; } DrCache;
 static DrNode g_dr_nodes[DR_HASH];
 static DrCache g_dr_cache[DR_CACHE];
 static u32 g_dr_next;
@@ -257,13 +257,14 @@ static DrNode *dr_slot(DrSpace s, int add) {
     }
     return NULL;
 }
-/* First space on a shortest door chain from `from` to `to`; 0 when none within DR_DEPTH doors. */
+/* First space on a shortest chain of enabled doors from `from` to `to`; 0 when none within DR_DEPTH doors. */
 static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpace *hop) {
     for (u32 i = 0; i < DR_CACHE; i++) {
         const DrCache *k = &g_dr_cache[i];
-        if (k->tab == qs->t.door && dr_eq(k->from, from) && dr_eq(k->to, to)) { *hop = k->hop; return k->ok; }
+        if (k->tab == qs->t.door && k->egen == qs->enable_gen && dr_eq(k->from, from) && dr_eq(k->to, to)) { *hop = k->hop; return k->ok; }
     }
     const OskRecTableHeader *h = th(qs->t.door);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.door + h->keys_offset);
     const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
     memset(g_dr_nodes, 0, sizeof g_dr_nodes);
     DrNode *root = dr_slot(from, 1);
@@ -278,7 +279,7 @@ static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpa
             if (!src || src->level != lv) continue;
             DrSpace ds = dr_space(d->dest_world, d->dest_cell);
             if (!ds.w && !ds.c) continue;
-            if (dr_slot(ds, 0)) continue;
+            if (dr_slot(ds, 0) || osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
             DrNode *n = dr_slot(ds, 1);
             if (!n) continue;
             n->level = (u8)(lv + 1);
@@ -292,6 +293,7 @@ static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpa
     k->tab = qs->t.door;
     k->from = from;
     k->to = to;
+    k->egen = qs->enable_gen;
     k->hop = res;
     k->ok = (u8)found;
     *hop = res;
@@ -2585,7 +2587,7 @@ static void load_pass_step(OskQuestSys *qs) {
     u32 cur = qs->load_cur; /* entries were appended in this walk order: the next one usually matches */
     u32 qi = qs->load_qi;
     for (; qi < end; qi++) {
-        if (qi > qs->load_qi && (osk_time_us() - t_lp0) >= 350u) break;
+        if (qi > qs->load_qi && !qs->repeatable && (osk_time_us() - t_lp0) >= 350u) break;
         if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
         const OskScrBindForm *bf = qbind_of(qs, qi);
         if (!bf) continue;
@@ -4075,10 +4077,11 @@ int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]) {
 
 /* T-QUEST2: the interior the player enters loads with its scripted references: their own scripts get OnCellLoad /
  * OnLoad / OnCellAttach (puzzle rings take their start position there and the keyhole counts the solved ones;
- * HallofStoriesDiskScript). Scripts attach on demand otherwise, so this pass walks the bindings (sorted by form) for
- * placed REFRs in that cell: CELL_PASS_FORMS forms and at most CELL_PASS_SENDS refs per update (T-QSPIKE: no spike
+ * HallofStoriesDiskScript). Scripts attach on demand otherwise, so this pass walks the placed references for scripted
+ * ones in that cell: CELL_PASS_ROWS of them and at most CELL_PASS_SENDS events per update (T-QSPIKE: no spike
  * on entering a big interior). Exteriors: refs are attached when touched (osk_quest_vm_attach_on_demand). */
 #define CELL_PASS_FORMS 1024
+#define CELL_PASS_ROWS 4096 /* REFL rows: one compare each, unless it is in the cell */
 #define CELL_PASS_SENDS 6
 static int cell_pass_send(OskQuestSys *qs, u32 ref) {
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE cell load %08X disabled %d", ref, osk_quest_ref_disabled(qs, ref));
@@ -4091,6 +4094,14 @@ static int cell_pass_send(OskQuestSys *qs, u32 ref) {
     if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellattach, NULL, 0);
     return 1;
 }
+/* scripts of its own, or of the thing it is made from (most gates: default2StateActivator is on the ACTI only, and closes
+ * them on OnLoad; without the pass that came with the lever's OnActivate and raced with its "open") */
+static int cell_pass_scripted(const OskQuestSys *qs, u32 ref, const OskRecRefLoc *l) {
+    const OskScrBindForm *b = osk_script_bindings_find(qs->bind, ref);
+    const OskScrBindAttach *at = b ? (const OskScrBindAttach *)((const u8 *)qs->bind + b->attach_off) : NULL;
+    for (u32 k = 0; b && b->kind == OSK_SCR_BK_REFR && k < b->attach_count; k++) if (at[k].alias == 0) return 1;
+    return l->base && !(l->flags & OSK_REFL_ACTOR) && osk_script_bindings_find(qs->bind, l->base) != NULL;
+}
 static void cell_pass_step(OskQuestSys *qs) {
     if (qs->player_cell != qs->cl_cell) {
         qs->cl_cell = qs->player_cell;
@@ -4098,25 +4109,20 @@ static void cell_pass_step(OskQuestSys *qs) {
         qs->cl_active = qs->player_cell && qs->bind && qs->t.refl;
     }
     if (!qs->cl_active) return;
-    const OskScrBindHeader *h = (const OskScrBindHeader *)qs->bind;
-    const OskScrBindForm *f = (const OskScrBindForm *)((const u8 *)h + h->form_off);
-    u32 end = qs->cl_next + CELL_PASS_FORMS < h->form_count ? qs->cl_next + CELL_PASS_FORMS : h->form_count, sent = 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    const u32 *keys = (const u32 *)((const u8 *)h + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)h + h->rows_offset);
+    u32 end = qs->cl_next + CELL_PASS_ROWS < h->count ? qs->cl_next + CELL_PASS_ROWS : h->count, sent = 0;
     for (; qs->cl_next < end && sent < CELL_PASS_SENDS; qs->cl_next++) {
-        const OskScrBindForm *b = &f[qs->cl_next];
-        if (b->kind != OSK_SCR_BK_REFR) continue;
-        const OskRecRefLoc *l = osk_q_refl(qs, b->form_id);
-        if (!l || l->cell != qs->cl_cell) continue;
-        const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + b->attach_off);
-        int own = 0;
-        for (u32 k = 0; k < b->attach_count && !own; k++) own = at[k].alias == 0;
-        if (!own) continue;
-        const RefState *r = osk_q_ref(qs, b->form_id, 0);
+        if (rows[qs->cl_next].cell != qs->cl_cell) continue;
+        const u32 ref = keys[qs->cl_next];
+        const RefState *r = osk_q_ref(qs, ref, 0);
         if (r && (r->flags & RS_MOVED) && r->cell != qs->cl_cell) continue; /* T-QUEST8: it is not here any more */
-        if (!cell_pass_send(qs, b->form_id)) continue;
+        if (!cell_pass_scripted(qs, ref, &rows[qs->cl_next]) || !cell_pass_send(qs, ref)) continue;
         qs->ai_st.cell_load_refs++;
         sent++;
     }
-    if (qs->cl_next < h->form_count) return;
+    if (qs->cl_next < h->count) return;
     /* T-QUEST8: then the refs that were moved into the cell (CW03: the Legate in Dragonsreach; his OnLoad starts the
      * siege) */
     end = qs->cl_mnext + CELL_PASS_FORMS < qs->ref_cap ? qs->cl_mnext + CELL_PASS_FORMS : qs->ref_cap;
@@ -4450,7 +4456,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             AiActor *a = &qs->ai[slot];
             a->eval_t -= dt;
             if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE &&
-                (evals == 0 || osk_time_us() - teval0 < 450u)) {
+                (evals == 0 || qs->repeatable || osk_time_us() - teval0 < 450u)) {
                 evaluate_now(qs, a);
                 evals++;
                 engage_check(qs, a);

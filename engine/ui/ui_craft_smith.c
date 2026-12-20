@@ -222,9 +222,11 @@ const CraftMode craft_mode_make = {"ConstructibleObject", "Choose an item to cre
 enum { FLAG_WEAPON = 1, FLAG_ARMOR = 2 };
 enum { CAN, NO_PARTS, NO_SKILL, NO_PERK, NO_ARCANE };
 static int enchanted(u32 form) { return ui_item_ench(form) != 0; }
-static u32 quality_of(u32 form) {
-    const OskMadeItem *m = osk_item_made(form);
-    return m ? m->quality : 0;
+static u32 quality_of(const OskInvStack *s) { /* made by the player, or found so (its extra health) */
+    const OskMadeItem *m = osk_item_made(s->form);
+    OskItemExtra x;
+    const u32 q = m ? m->quality : 0, h = osk_inv_stack_extra(s, &x) & OSK_XD_HEALTH ? osk_item_health_quality(x.health) : 0;
+    return h > q ? h : q;
 }
 static u32 reachable(u32 form) {
     const u32 m = metal_of(form);
@@ -250,10 +252,13 @@ static void improve_rows(void) {
         if (!osk_rec_lookup_row_at(t, k, &c, sizeof c) || c.bench != craft.f.keyword) continue;
         for (u32 i = 0; i < inv->n; i++) {
             const u32 form = inv->s[i].form;
-            if (osk_item_base(form) != c.created || reachable(form) <= quality_of(form)) continue;
+            if (osk_item_base(form) != c.created || reachable(form) <= quality_of(&inv->s[i])) continue;
             CraftRow *r = craft_add(form, (u32)inv->s[i].count, osk_items_kind(form) == OSK_ITEM_WEAPON ? FLAG_WEAPON : FLAG_ARMOR);
             if (!r) break;
             r->rec = k;
+            r->stack = i;
+            OskItemInfo it;
+            if (osk_inv_stack_extra(&inv->s[i], NULL) & (OSK_XD_NAME | OSK_XD_HEALTH)) osk_inv_stack_info(&inv->s[i], &it), snprintf(r->name, sizeof r->name, "%s", it.name);
             r->what = (u8)(!allowed(&c, enchanted(form), form) ? enchanted(form) && !craft_perk(ARCANE_BLACKSMITH) ? NO_ARCANE : NO_PERK
                            : !have_parts(k)                                                                        ? NO_PARTS
                                                                                                                    : CAN);
@@ -287,31 +292,18 @@ static void improve(void *user, int button) {
     const CraftRow r = *picked();
     craft_can(0);
     if (!r.ok || !have_parts(r.rec)) return;
-    const u32 old_q = quality_of(r.form);
+    OskInventory *inv = osk_inv_player();
+    if (r.stack >= inv->n || inv->s[r.stack].form != r.form) return;
+    const u32 old_q = quality_of(&inv->s[r.stack]);
     const OskMadeItem m = improved(r.form);
     const u32 form = osk_items_make(&m);
     OskItemInfo base_it;
-    if (!form) return;
     osk_items_get(osk_item_base(r.form), &base_it);
-    OskInventory *inv = osk_inv_player();
-    const int sidx = osk_inv_find(inv, r.form);
-    const u16 old_flags = sidx >= 0 ? inv->s[sidx].flags : 0;
-    const u16 keep_flags = (u16)(old_flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST));
-    const int worn = (old_flags & OSK_INVF_EQUIPPED) != 0;
-    const int worn_r = (old_flags & OSK_INVF_EQUIP_R) != 0;
-    const int worn_l = (old_flags & OSK_INVF_EQUIP_L) != 0;
-    if (osk_inv_add(inv, form, 1, keep_flags) <= 0) {
+    if (!form || osk_inv_remake(inv, r.stack, form, OSK_XD_HEALTH) < 0) {
         osk_ui_notice("Inventory is full.");
         return;
     }
     use_parts(r.rec);
-    if (sidx >= 0) osk_inv_remove_at(inv, (u32)sidx, 1);
-    else osk_inv_remove(inv, r.form, 1);
-    /* Preserve equipped hand (do NOT force right hand when tempering an offhand weapon or shield). */
-    if (worn) {
-        if (worn_l && !worn_r) osk_inv_equip_hand(form, 1, 1);
-        else osk_inv_equip(form, 1);
-    }
     craft_done(ui_smith_improve_xp(base_it.value, osk_item_quality_health(old_q), osk_item_quality_health(m.quality)), 0, 0);
 }
 static void improve_choose(CraftRow *r) {

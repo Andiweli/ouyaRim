@@ -7,6 +7,7 @@
 
 #include "game/crime.h"
 #include "game/favorites.h"
+#include "game/num.h"
 #include "game/perks.h"
 #include "game/skills.h"
 #include "game/stats.h"
@@ -226,10 +227,9 @@ static struct {
     u32 pp_target_ref;
 } V;
 
-/* Unified Skyrim LE pickpocket chance formula (TESV.exe FUN_00598db0 via osk_crime_pickpocket_chance). */
-int osk_ui_pickpocket_chance(const OskItemInfo *item, s32 count, int target_skill, int target_sleeping, int player_detected) {
-    if (!item) return 0;
-    const s32 qty = count > 1 ? count : 1;
+/* The chance to take count of this (or to put it there) out of the pockets of osk_ui_set_pickpocket's target. flags: the
+ * stack's OSK_INVF_*; what is worn can only be taken, and poison only placed, with the perk for it. */
+static f32 pick_chance(const OskItemInfo *it, s32 count, u32 flags, int placing, int target_skill, int sleeping, int detected) {
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
     OskPickpocketParams pp;
@@ -237,15 +237,24 @@ int osk_ui_pickpocket_chance(const OskItemInfo *item, s32 count, int target_skil
     osk_crime_pickpocket_fill_perks(&pp, ui_has_perk_cb, NULL);
     pp.player_skill = skill(OSK_AV_PICKPOCKET) * (1.f + (eb.fortify_pickpocket > 0.f ? eb.fortify_pickpocket : 0.f) * 0.01f);
     pp.target_skill = target_skill > 0 ? (f32)target_skill : 15.f;
-    pp.item_value = (f32)(item->value > 0 ? item->value : 0) * (f32)qty;
-    pp.item_weight = (item->weight > 0.f ? item->weight : 0.f) * (f32)qty;
-    pp.is_gold = (u8)(item->kind == OSK_ITEM_GOLD);
-    pp.is_key = (u8)(item->kind == OSK_ITEM_KEY);
-    pp.target_sleeping = (u8)(target_sleeping != 0);
-    pp.target_detected = (u8)(player_detected != 0);
+    pp.item_value = (f32)(it->value > 0 ? it->value : 0) * (f32)count;
+    pp.item_weight = (it->weight > 0.f ? it->weight : 0.f) * (f32)count;
+    pp.is_gold = (u8)(it->kind == OSK_ITEM_GOLD);
+    pp.is_key = (u8)(it->kind == OSK_ITEM_KEY);
+    pp.is_equipped_weapon = (u8)(!placing && (flags & OSK_INVF_EQUIPPED) && it->kind == OSK_ITEM_WEAPON);
+    pp.is_equipped_armor = (u8)(!placing && (flags & OSK_INVF_EQUIPPED) && it->kind == OSK_ITEM_ARMOR);
+    pp.is_poison_plant = (u8)(placing && it->kind == OSK_ITEM_POISON);
+    pp.target_sleeping = (u8)(sleeping != 0);
+    pp.target_detected = (u8)(detected != 0);
     pp.disease_penalty_pct = s_ui_bless_pp_penalty;
-    const struct OskPerkOwner *perks = W.ctx ? W.ctx->perks : NULL;
-    return (int)floorf(osk_crime_pickpocket_chance_ex(&pp, NULL, perks, V.pp_target_ref, item->form) + 0.5f);
+    return osk_crime_pickpocket_chance_ex(&pp, NULL, W.ctx ? W.ctx->perks : NULL, V.pp_target_ref, it->form);
+}
+int osk_ui_pickpocket_chance(const OskItemInfo *item, s32 count, int target_skill, int target_sleeping, int player_detected) {
+    return item ? (int)floorf(pick_chance(item, count > 1 ? count : 1, 0, 0, target_skill, target_sleeping, player_detected) + 0.5f) : 0;
+}
+static int row_chance(const OskInvStack *s, const OskItemInfo *it, int cont) { /* in %, as the list and the card show it */
+    if (s->flags & OSK_INVF_QUEST) return 0;
+    return (int)floorf(pick_chance(it, s->count, s->flags, !cont, V.pp_target_skill, V.pp_sleeping, V.pp_detected) + 0.5f);
 }
 
 void osk_ui_set_pickpocket(int active, u32 target_ref, int target_skill, int target_sleeping, int player_detected) {
@@ -357,10 +366,7 @@ static void fill_list(void) {
         swfm_setb(e, "bestInClass", !cont && best(inv, V.row[i].idx));
         swfm_setb(e, "isStealing", (cont && !V.barter && (ui_inv_container_owned() || V.pickpocket)) || (!cont && (s->flags & OSK_INVF_STOLEN)));
         if (V.pickpocket && !V.barter) {
-            const int pct = (s->flags & OSK_INVF_QUEST)
-                                ? 0
-                                : osk_ui_pickpocket_chance(&it, s->count, V.pp_target_skill, V.pp_sleeping, V.pp_detected);
-            swfm_setn(e, "pickpocketChance", pct);
+            swfm_setn(e, "pickpocketChance", row_chance(s, &it, cont));
         }
         swf_push(W.p, a, e);
     }
@@ -439,9 +445,7 @@ static int item_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
             if (V.cont && V.pickpocket && !V.barter) {
                 OskItemInfo it;
                 osk_items_get(s->form, &it);
-                const int pct = (s->flags & OSK_INVF_QUEST)
-                                    ? 0
-                                    : osk_ui_pickpocket_chance(&it, s->count, V.pp_target_skill, V.pp_sleeping, V.pp_detected);
+                const int pct = row_chance(s, &it, V.row[sel].cont);
                 swfm_setn(o, "pickpocketChance", pct);
                 swfm_setb(o, "isPickpocket", 1);
                 char pp[64];
@@ -499,6 +503,11 @@ static struct {
     s32 each;
 } Q_;
 
+static s32 trade(int buy, u32 idx, s32 count, s32 each) {
+    const s32 n = ui_inv_trade(buy, idx, count, osk_s32_sat((s64)count * each)), worth = osk_s32_sat((s64)n * each);
+    if (n > 0 && worth > 0 && s_ui_trade_cb) s_ui_trade_cb(worth, buy != 0);
+    return n;
+}
 static void swf_qty_cb(void *user, s32 amount) {
     (void)user;
     if (amount <= 0) return;
@@ -510,9 +519,7 @@ static void swf_qty_cb(void *user, s32 amount) {
         ui_inv_move(Q_.cont, Q_.idx, amount);
         break;
     case 3:
-        if (ui_inv_trade(Q_.cont, Q_.idx, amount, amount * Q_.each)) {
-            if (s_ui_trade_cb && amount * Q_.each > 0) s_ui_trade_cb(amount * Q_.each, Q_.cont != 0);
-        }
+        trade(Q_.cont, Q_.idx, amount, Q_.each);
         break;
     case 4:
         ui_inv_give_gift(Q_.idx, amount);
@@ -601,38 +608,21 @@ static void cont_close(void) {
 static int try_pickpocket_transfer(const OskInvStack *s, int from_cont, u32 idx, s32 qty) {
     if (!V.pickpocket || !s) return 1;
     OskItemInfo it;
-    osk_items_get(s->form, &it);
-    const s32 count = qty > 0 ? qty : 1;
-    OskInvEnchBonuses eb;
-    osk_inv_total_bonuses(&eb);
-    OskPickpocketParams pp;
-    memset(&pp, 0, sizeof pp);
-    osk_crime_pickpocket_fill_perks(&pp, ui_has_perk_cb, NULL);
-    pp.player_skill = skill(OSK_AV_PICKPOCKET) * (1.f + (eb.fortify_pickpocket > 0.f ? eb.fortify_pickpocket : 0.f) * 0.01f);
-    pp.target_skill = V.pp_target_skill > 0 ? (f32)V.pp_target_skill : 15.f;
-    pp.item_value = (f32)(it.value > 0 ? it.value : 0) * (f32)count;
-    pp.item_weight = (it.weight > 0.f ? it.weight : 0.f) * (f32)count;
-    pp.is_gold = (u8)(it.kind == OSK_ITEM_GOLD);
-    pp.is_key = (u8)(it.kind == OSK_ITEM_KEY);
-    pp.is_equipped_weapon = (u8)(from_cont && (s->flags & OSK_INVF_EQUIPPED) && it.kind == OSK_ITEM_WEAPON);
-    pp.is_equipped_armor = (u8)(from_cont && (s->flags & OSK_INVF_EQUIPPED) && it.kind == OSK_ITEM_ARMOR);
-    pp.is_poison_plant = (u8)(!from_cont && it.kind == OSK_ITEM_POISON);
-    pp.target_sleeping = (u8)(V.pp_sleeping != 0);
-    pp.target_detected = (u8)(V.pp_detected != 0);
-    pp.disease_penalty_pct = s_ui_bless_pp_penalty;
-    const struct OskPerkOwner *perks = W.ctx ? W.ctx->perks : NULL;
-    const f32 chance = osk_crime_pickpocket_chance_ex(&pp, NULL, perks, V.pp_target_ref, s->form);
+    const u32 form = s->form; /* the stack is gone when all of it moves */
+    osk_items_get(form, &it);
+    const s32 count = qty < 1 ? 1 : qty < s->count ? qty : s->count;
+    const f32 chance = pick_chance(&it, count, s->flags, !from_cont, V.pp_target_skill, V.pp_sleeping, V.pp_detected);
     const f32 roll = (f32)(rand() % 100);
     if (roll < chance) {
         s32 moved = ui_inv_move(from_cont, idx, count);
         if (moved > 0) {
             osk_stat_add("Pockets Picked", 1);
-            if (s_ui_pickpocket_cb) s_ui_pickpocket_cb(V.pp_target_ref, 1, s->form, moved, it.value * moved);
+            if (s_ui_pickpocket_cb) s_ui_pickpocket_cb(V.pp_target_ref, 1, form, moved, osk_s32_sat((s64)it.value * moved));
         }
         return 1;
     }
     osk_ui_notice("You were caught pickpocketing!");
-    if (s_ui_pickpocket_cb) s_ui_pickpocket_cb(V.pp_target_ref, 0, s->form, count, it.value * count);
+    if (s_ui_pickpocket_cb) s_ui_pickpocket_cb(V.pp_target_ref, 0, form, count, osk_s32_sat((s64)it.value * count));
     swfm_go(OSK_UI_NONE);
     return 0;
 }
@@ -707,6 +697,7 @@ static void barter_check_refresh(const OskUiBarter *b) {
     }
     if (slot < 0) slot = 0;
     if (s_merch_visit[slot].chest == b->chest) {
+        if (now < s_merch_visit[slot].last_hours) s_merch_visit[slot].last_hours = now; /* an earlier save was loaded */
         if (now - s_merch_visit[slot].last_hours >= 48.f) {
             if (W.ctx->barter_refresh) W.ctx->barter_refresh(b->chest, b->base, now);
             s_merch_visit[slot].last_hours = now;
@@ -759,8 +750,7 @@ static void barter_request(const char *n, SwfVal id, int argc, const SwfVal *arg
         if (sel >= 0 && count <= 0 && s && s->count >= osk_ui_quantity_threshold()) {
             Q_.kind = 3; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx; Q_.each = each;
             osk_ui_open_quantity(V.row[sel].cont ? "BUY HOW MANY?" : "SELL HOW MANY?", 1, s->count, 1, swf_qty_cb, NULL);
-        } else if (sel >= 0 && ui_inv_trade(V.row[sel].cont, V.row[sel].idx, count > 0 ? count : 1, (count > 0 ? count : 1) * each)) {
-            if (s_ui_trade_cb && (count > 0 ? count : 1) * each > 0) s_ui_trade_cb((count > 0 ? count : 1) * each, V.row[sel].cont != 0);
+        } else if (sel >= 0 && trade(V.row[sel].cont, V.row[sel].idx, count > 0 ? count : 1, each) > 0) {
             fill_list();
         }
     } else if (!strcmp(n, "GetRawDealWarningString") && argc) {

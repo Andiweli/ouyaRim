@@ -182,7 +182,11 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     return qs;
 }
 
-void osk_quest_sys_destroy(OskQuestSys *qs) { (void)qs; }
+void osk_quest_sys_destroy(OskQuestSys *qs) { /* the state is the caller's; only tables that outgrew it are ours */
+    if (!qs) return;
+    if (qs->refs_own) { free(qs->refs); qs->refs = NULL, qs->ref_cap = 0, qs->refs_own = 0; }
+    if (qs->kv_own) { free(qs->kv); qs->kv = NULL, qs->kv_cap = 0, qs->kv_own = 0; }
+}
 void osk_quest_sys_set_hooks(OskQuestSys *qs, const OskQuestHooks *hooks) { qs->cfg.hooks = *hooks; }
 void osk_quest_sys_get_hooks(const OskQuestSys *qs, OskQuestHooks *out) { *out = qs->cfg.hooks; }
 
@@ -293,6 +297,31 @@ u32 osk_q_refs_reclaim(OskQuestSys *qs) {
     if (had != qs->ref_used) OSK_LOGI("quest: reference states %u -> %u", (unsigned)had, (unsigned)qs->ref_used);
     return had - qs->ref_used;
 }
+/* What a whole questline leaves behind is more than the tables start with (the Dark Brotherhood with its contracts: over
+ * 3072 references moved, killed or created), and a full table loses the next change for good. They double, up to
+ * OSK_Q_TABLE_MAX slots, before that: between two updates or while a save loads, as callers hold pointers into them. */
+#define OSK_Q_TABLE_MAX 65536u
+static u32 table_size_for(u32 cap, u32 used) { /* at most 5/8 full */
+    while ((u64)used * 8 >= (u64)cap * 5 && cap < OSK_Q_TABLE_MAX) cap *= 2;
+    return cap;
+}
+static void refs_make_room(OskQuestSys *qs, u32 used) {
+    const u32 cap = table_size_for(qs->ref_cap, used), m = cap - 1;
+    if (cap == qs->ref_cap) return;
+    RefState *t = (RefState *)calloc(cap, sizeof *t);
+    if (!t) return; /* as before: full at 3/4 */
+    for (u32 i = 0; i < qs->ref_cap; i++) {
+        if (!qs->refs[i].form) continue;
+        u32 j = hash32(qs->refs[i].form) & m;
+        while (t[j].form) j = (j + 1) & m;
+        t[j] = qs->refs[i];
+    }
+    if (qs->refs_own) free(qs->refs);
+    OSK_LOGI("quest: reference state table %u -> %u slots (%u used)", (unsigned)qs->ref_cap, (unsigned)cap, (unsigned)qs->ref_used);
+    qs->refs = t;
+    qs->ref_cap = cap;
+    qs->refs_own = 1;
+}
 
 int osk_q_ref_dead(OskQuestSys *qs, u32 form) {
     const RefState *r = osk_q_ref(qs, form, 0);
@@ -336,6 +365,21 @@ static KvSlot *kv_insert_raw(OskQuestSys *qs, const KvSlot *src) {
             return &qs->kv[j];
         }
     return NULL;
+}
+
+static void kv_make_room(OskQuestSys *qs, u32 used) {
+    const u32 cap = table_size_for(qs->kv_cap, used), was = qs->kv_cap, legacy = qs->kv_legacy;
+    if (cap == was) return;
+    KvSlot *t = (KvSlot *)calloc(cap, sizeof *t), *old = qs->kv;
+    if (!t) return;
+    qs->kv = t;
+    qs->kv_cap = cap;
+    qs->kv_used = 0;
+    for (u32 i = 0; i < was; i++) if (old[i].kind) kv_insert_raw(qs, &old[i]);
+    qs->kv_legacy = legacy;
+    if (qs->kv_own) free(old);
+    qs->kv_own = 1;
+    OSK_LOGI("quest: value table %u -> %u slots (%u used)", (unsigned)was, (unsigned)cap, (unsigned)qs->kv_used);
 }
 
 /* A version 1 save's slot of this key (packed u64 key), taken out of the table: 1 = found (*val set). */
@@ -593,22 +637,36 @@ u32 osk_quest_exterior_location(const OskQuestSys *qs, u32 world, s32 gx, s32 gy
     return loc ? loc : xloc_find(qs, world, OSK_XLOC_WORLD, OSK_XLOC_WORLD);
 }
 
+/* the location a place belongs to: the game's cell table, then records.osk's exterior cells (T-QUEST7: outside the
+ * slice the game's table knows nothing) */
+static u32 place_location(const OskQuestSys *qs, const f32 p[3], u32 w, u32 c) {
+    const u32 loc = qs->wf.location ? qs->wf.location(qs->wf.user, p, w, c) : 0;
+    if (loc || c || !w) return loc;
+    return osk_quest_exterior_location(qs, w, (s32)floorf(p[0] / OSK_CELL_SIZE), (s32)floorf(p[1] / OSK_CELL_SIZE));
+}
+/* Where a reference was placed: its own location (XLCN), else the one of the cell it stands in. Map markers and the
+ * location centre markers carry none of their own: without the cell's, no alias asking for "the marker in the same
+ * location as ..." ever filled, and no quest with such an alias (the radiant ones, most world encounters) started. */
+u32 osk_q_editor_location(const OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    return !l ? 0 : l->location ? l->location : place_location(qs, l->pos, l->world, l->cell);
+}
+
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref) {
     if (ref == OSK_PLAYER_REF) return qs->player_location;
     const OskRecRefLoc *l = osk_q_refl(qs, ref);
-    u32 ed = l ? l->location : 0;
-    if (!qs->wf.location) return ed;
+    if (!qs->wf.location) return osk_q_editor_location(qs, ref);
     f32 p[3];
     u32 w = 0, c = 0;
     const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
     int have = 0;
     if (r && (r->flags & RS_MOVED)) { memcpy(p, r->pos, 12); w = r->world; c = r->cell; have = 1; }
     else if (l && (l->flags & OSK_REFL_ACTOR) && qs->wf.ref_position) have = qs->wf.ref_position(qs->wf.user, ref, p, &w, &c);
-    if (!have) return ed;
-    u32 loc = qs->wf.location(qs->wf.user, p, w, c);
-    /* T-QUEST7: outside the slice the game's cell table knows nothing; records.osk covers every exterior cell */
-    if (!loc && !c && w) loc = osk_quest_exterior_location(qs, w, (s32)floorf(p[0] / OSK_CELL_SIZE), (s32)floorf(p[1] / OSK_CELL_SIZE));
-    return loc;
+    if (!have) { /* where it was placed: the cell's, not its own (XLCN names the town of somebody who is at home in a house) */
+        const u32 at = l ? place_location(qs, l->pos, l->world, l->cell) : 0;
+        return at ? at : osk_q_editor_location(qs, ref);
+    }
+    return place_location(qs, p, w, c);
 }
 
 int osk_quest_ref_position(const OskQuestSys *qs, u32 ref, f32 pos[3], u32 *world, u32 *cell) {
@@ -652,7 +710,39 @@ int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], 
     return 1;
 }
 
+/* What a levelled list gives at the player's level: an LVLN an NPC_, an LVLI an item (lists in lists too). 0 = nothing
+ * (its chance of none, or every entry is above the player's level); any other form, or a list without its record, is
+ * itself. The random numbers are the scripts' (saved with the game). */
+static u32 from_levelled_list(OskQuestSys *qs, u32 form) {
+    enum { MAX_ENTRIES = 128 };
+    const u32 npcs = OSK_FOURCC('L', 'V', 'L', 'N'), items = OSK_FOURCC('L', 'V', 'L', 'I');
+    u32 kind = osk_q_fdir(qs, form), e[MAX_ENTRIES][3];
+    if ((kind != npcs && kind != items) || !qs->cb.form_row || !qs->cb.form_list) return form;
+    const s32 pl = osk_q_actor_level(qs, OSK_PLAYER_REF);
+    const u32 level = pl > 1 ? (u32)pl : 1u;
+    for (int depth = 0; kind == npcs || kind == items; depth++, kind = osk_q_fdir(qs, form)) {
+        OskRecLvl l;
+        if (depth > 8) return 0;
+        if (!qs->cb.form_row(qs->cb.user, kind, form, &l, sizeof l)) return depth ? 0 : form;
+        const u32 n = qs->cb.form_list(qs->cb.user, kind, l.entries, 3, e[0], MAX_ENTRIES);
+        const f32 none = l.global ? osk_quest_global(qs, l.global) : (f32)l.chance_none;
+        u32 top = 0, fits = 0, r = osk_script_rng_state(qs->vm);
+        for (int k = 0; k < 2; k++) r ^= r << 13, r ^= r >> 17, r ^= r << 5;
+        osk_script_seed(qs->vm, r);
+        if ((f32)(r % 100u) < none) return 0;
+        for (u32 i = 0; i < n; i++) if (e[i][0] <= level && e[i][0] > top) top = e[i][0];
+        for (u32 i = 0; i < n; i++) fits += e[i][0] <= level && ((l.flags & 1u) || e[i][0] == top);
+        if (!fits) return 0;
+        u32 pick = (r >> 8) % fits, got = 0;
+        for (u32 i = 0; i < n && !got; i++)
+            if (e[i][0] <= level && ((l.flags & 1u) || e[i][0] == top) && pick-- == 0) got = e[i][1];
+        form = got;
+    }
+    return form;
+}
+
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref) {
+    if (!(base = from_levelled_list(qs, base))) return 0;
     u32 f = qs->next_dyn++;
     RefState *r = osk_q_ref(qs, f, 1);
     if (!r) return 0;
@@ -686,11 +776,15 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     if (!qs->clock_external) qs->game_days += (double)dt * qs->cfg.timescale / 86400.0; /* else the game's clock (sync_clock) */
     qs->fx_clock += dt; /* T-QUEST6: real seconds (recent magic effects) */
     osk_q_live_step(qs, dt);
-    /* again only once a sixteenth of the table has come on top of what the last pass had to keep */
-    if (qs->ref_used * 8 >= qs->ref_cap * 5 && qs->ref_used >= qs->ref_kept + qs->ref_cap / 16 && !qs->cl_active) {
+    /* again only once a sixteenth of the table has come on top of what the last pass had to keep (the cell-load pass walks
+     * the table in its second half only: not moved then) */
+    const int walked = qs->cl_active && qs->cl_mnext;
+    if (qs->ref_used * 8 >= qs->ref_cap * 5 && qs->ref_used >= qs->ref_kept + qs->ref_cap / 16 && !walked) {
         osk_q_refs_reclaim(qs);
+        refs_make_room(qs, qs->ref_used);
         qs->ref_kept = qs->ref_used;
     }
+    if (qs->kv_used * 8 >= qs->kv_cap * 5 && !walked) kv_make_room(qs, qs->kv_used);
     if (qs->nstop_clear) stop_clear_step(qs, dt);
     if (qs->sleep_stop && !--qs->sleep_stop) osk_quest_sleep_event(qs, 0, 0.f, 0.f);
     osk_quest_scenes_update(qs, dt);
@@ -839,6 +933,9 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                     const OskRecRefLoc *l = osk_q_refl(qs, r);
                     u32 loc = osk_q_ref_location(qs, r);
                     if (!loc && l) loc = l->location;
+                    if (!loc && osk_q_fdir(qs, r) == OSK_FOURCC('L', 'C', 'T', 'N')) loc = r;
+                    /* with a keyword: the nearest one up from there that has it ("the Hold of the centre marker") */
+                    if (a[i].ref_type) loc = osk_q_loc_up_kw(qs, loc, a[i].ref_type);
                     if (loc || qs->t.refl || qs->wf.location) f = loc;
                 }
             }
@@ -1268,6 +1365,11 @@ void osk_quest_sys_set_start_slice(OskQuestSys *qs, u32 us) {
     qs->start_left_us = 0; /* the new slice applies from the next update period */
     if (!us) osk_q_start_complete_all(qs);
 }
+void osk_quest_sys_set_repeatable(OskQuestSys *qs, int on) {
+    qs->repeatable = on;
+    if (on && qs->cfg.start_slice_us) osk_quest_sys_set_start_slice(qs, 1000000000u);
+}
+int osk_quest_sys_repeatable(const OskQuestSys *qs) { return qs->repeatable; }
 u32 osk_quest_starts_pending(const OskQuestSys *qs) { return qs->nstart_jobs; }
 void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]) { memcpy(out, qs->upd_us, sizeof qs->upd_us); }
 
@@ -1761,6 +1863,9 @@ u32 osk_q_form_type(const OskQuestSys *qs, u32 form) {
     if (table_has(qs->t.fact, form)) return FCC("FACT");
     if (table_has(qs->t.npc, form)) return FCC("NPC_");
     if (table_has(qs->t.door, form)) return FCC("DOOR");
+    const OskScrBindForm *bf = qs->bind ? osk_script_bindings_find(qs->bind, form) : NULL; /* the converter's 'FDIR' leaves some bases out */
+    if (bf && bf->kind == OSK_SCR_BK_ACTI) return FCC("ACTI");
+    if (bf && bf->kind == OSK_SCR_BK_NPC_) return FCC("NPC_");
     if (r) return FCC("REFR"); /* a reference a script touched (no table knows its base) */
     return osk_q_magic_form_type(qs, form);
 }
@@ -1801,7 +1906,8 @@ static int alias_kind_of(const OskQuestSys *qs, u32 quest, u16 alias_obj) {
     return -1;
 }
 
-/* A cast to a native class: 1 when the object is of that class (or one derived from it). Forms whose record type no
+/* A cast to a native class: 1 when the object is of that class (or one derived from it), 2 when the table above says so
+ * (the class is the engine's for certain, though its script declares nothing). Forms whose record type no
  * table knows are let through (the engine cannot tell; the cast used to succeed for everything). */
 int osk_quest_vm_form_is_a(void *user, u32 form, u16 alias, u32 cls) {
     OskQuestSys *qs = ((OskQuestVmUser *)user)->sys;
@@ -1831,7 +1937,7 @@ int osk_quest_vm_form_is_a(void *user, u32 form, u16 alias, u32 cls) {
     }
     if (cls == qs->cls_quest) return t == FCC("QUST") || (!t && !qs->nquest);
     for (u32 i = 0; i < sizeof kClassTypes / sizeof kClassTypes[0]; i++)
-        if (osk_name_ieq(cn, kClassTypes[i].cls)) return t ? types_has(kClassTypes[i].types, t) : 1;
+        if (osk_name_ieq(cn, kClassTypes[i].cls)) return t ? types_has(kClassTypes[i].types, t) ? 2 : 0 : 2;
     return 1; /* a native class this table does not list: no way to check */
 }
 #undef FCC
@@ -1851,7 +1957,14 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
         return osk_script_attach_bound(vm, qs->bind, form) > 0;
     }
     if (alias) return 0;
-    RefState *r = osk_q_ref(qs, form, 1);
+    RefState *r = osk_q_ref(qs, form, 0);
+    if (!r && form < OSK_DYN_REF_BASE && !osk_q_ref_base(qs, form)) {
+        /* A base form: its scripts run on the references made of it, never on itself. A cast of one ("GetAt(i) as
+         * Activator") took it for a reference, gave it a place in the reference table and started its scripts. */
+        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, form);
+        if (!bf || bf->kind == OSK_SCR_BK_ACTI || bf->kind == OSK_SCR_BK_NPC_) return 0;
+    }
+    if (!r) r = osk_q_ref(qs, form, 1);
     if (!r || (r->flags & (1u << 31))) return 0; /* tried before */
     r->flags |= 1u << 31;
     /* T-QUEST5: an actor base with the "use script" template flag runs its template's scripts (Mirmulnir ->
@@ -2174,6 +2287,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     /* the saved clock globals are the saved clock (the caller restores its clock too): not a script write */
     for (int k = 0; k < 6; k++) qs->clock_written[k] = qs->clock_glob[k] >= 0 ? qs->glob_val[qs->clock_glob[k]] : 0.f;
     u32 nref = qr32(&r);
+    if (!r.bad && nref <= OSK_Q_TABLE_MAX) refs_make_room(qs, nref);
     for (u32 i = 0; i < nref && !r.bad; i++) {
         RefState rs;
         qr(&r, &rs, sizeof rs);
@@ -2181,6 +2295,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
         if (d) *d = rs;
     }
     u32 nkv = qr32(&r);
+    if (!r.bad && nkv <= OSK_Q_TABLE_MAX) kv_make_room(qs, nkv);
     for (u32 i = 0; i < nkv && !r.bad; i++) {
         KvSlot s;
         if (version == 1) { /* packed u64 key: kept as is until its key is looked up (osk_q_kv) */

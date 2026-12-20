@@ -321,7 +321,7 @@ static void h_av_mod(void *user, u32 id, s32 skyrim_av, f32 delta) {
     if (id == 0) return; /* player bonuses are queried live via app_magic_av_bonus() */
     OskCombatant *c = osk_combatant_get(id);
     if (!c) return;
-    if (skyrim_av == 39) c->def.armor_rating = fmaxf(0.f, c->def.armor_rating + delta);
+    if (skyrim_av == 39) c->def.armor_rating += delta;
     const int r = osk_magic_resist_index(skyrim_av), i = r >= 0 ? rc_find(id) : -1;
     if (i >= 0) M.rc[i].res[r] += delta;
 }
@@ -1562,21 +1562,60 @@ u32 app_magic_dispel(u32 ref, u32 spell) {
     }
     return n;
 }
-u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) {
-    static OskMagicSpell s; /* (big; the effects it leaves keep no pointer to it) */
-    if (!M.ok || !spell || !osk_magic_load_spell(&M.data, spell, &s)) return 0;
-    for (u32 i = 0; i < s.effect_count; i++)
-        if (s.effects[i].archetype == OSK_MGEF_ARCH_SUMMON || s.effects[i].archetype == OSK_MGEF_ARCH_REANIMATE) return 0;
+static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagicHitFn hit) {
     const AppMagicHitFn on_hit = M.on_hit;
     f32 pos[3] = {0.f, 0.f, 0.f};
     const f32 dir[3] = {0.f, 1.f, 0.f};
     if (target != 0x14u) osk_actors_position(target, pos, NULL);
     M.on_hit = hit;
     M.silent = 1;
-    const u32 n = osk_magic_apply_spell_from(&M.m, &s, caster == 0x14u ? 0u : caster ? caster : 1u, actor_id(target), 1.f, pos, dir, 1);
+    const u32 n = osk_magic_apply_spell_from(&M.m, s, caster == 0x14u ? 0u : caster ? caster : 1u, actor_id(target), 1.f, pos, dir, 1);
     M.silent = 0;
     M.on_hit = on_hit;
     return n;
+}
+u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) {
+    static OskMagicSpell s; /* (big; the effects it leaves keep no pointer to it) */
+    if (!M.ok || !spell || !osk_magic_load_spell(&M.data, spell, &s)) return 0;
+    for (u32 i = 0; i < s.effect_count; i++)
+        if (s.effects[i].archetype == OSK_MGEF_ARCH_SUMMON || s.effects[i].archetype == OSK_MGEF_ARCH_REANIMATE) return 0;
+    return script_apply(caster, &s, target, hit);
+}
+/* The enchantment last struck with stays read: a trap shoots twenty darts of one kind. */
+u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit) {
+    static OskMagicSpell s;
+    static u32 once[OSK_MAGIC_MAX_EFFECTS / 32u + 1u];
+    if (!M.ok || !ench) return 0;
+    if (s.form_id != ench) {
+        OskRecLookup t;
+        OskRecEnch r;
+        u32 e[OSK_MAGIC_MAX_EFFECTS * 4], n = 0;
+        memset(&s, 0, sizeof s), memset(once, 0, sizeof once);
+        if (!osk_rec_lookup_open(&t, OSK_FOURCC('E', 'N', 'C', 'H'))) return 0;
+        const int ok = osk_rec_lookup_row(&t, ench, &r, sizeof r);
+        if (ok) n = osk_rec_lookup_list(&t, r.effects, 4, e, OSK_MAGIC_MAX_EFFECTS);
+        osk_rec_lookup_close(&t);
+        if (!ok) return 0;
+        s.form_id = ench, s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.delivery = OSK_DELIVERY_CONTACT, s.skill = -1;
+        for (u32 i = 0; i < n; i++) {
+            OskMagicEffect *fx = &s.effects[s.effect_count];
+            OskRecMgef m;
+            if ((i < 32u && r.cond_mask >> i & 1u) || !osk_rec_lookup_row(&M.data.mgef, e[i * 4], &m, sizeof m)) continue;
+            fx->mgef = e[i * 4], fx->flags = m.flags, fx->area = e[i * 4 + 2], fx->duration = (f32)e[i * 4 + 3];
+            memcpy(&fx->magnitude, &e[i * 4 + 1], 4);
+            fx->archetype = (u8)m.archetype, fx->cast_type = m.cast_type, fx->delivery = m.delivery, fx->from_record = 1;
+            fx->av = (s16)m.actor_value, fx->second_av = (s16)m.second_av, fx->resist_av = (s16)m.resist_av, fx->skill = -1;
+            fx->second_av_weight = m.second_av_weight, fx->taper_weight = m.taper_weight, fx->taper_duration = m.taper_duration;
+            fx->assoc = m.assoc_item, fx->hit_shader = m.hit_shader, fx->base_cost = m.base_cost;
+            fx->keyword_n = (u8)osk_rec_lookup_list(&M.data.mgef, m.keywords, 1, fx->keywords, OSK_MAGIC_EFFECT_KW);
+            /* conditions nobody has compiled: those of weapon effects say "not while it has it already" (TrapPoisonFFContactEffect) */
+            if (m.conditions && !osk_magic_gate_lookup(fx->mgef, &fx->gate)) once[s.effect_count / 32u] |= 1u << (s.effect_count % 32u);
+            s.effect_count++;
+        }
+    }
+    for (u32 i = 0; i < s.effect_count; i++)
+        s.effects[i].skipped = (once[i / 32u] >> (i % 32u) & 1u) && osk_magic_actor_has_effect(&M.m, actor_id(target), s.effects[i].mgef);
+    return script_apply(caster, &s, target, hit);
 }
 int app_magic_casting(void) {
     if (!M.ok) return 0;
@@ -1585,7 +1624,8 @@ int app_magic_casting(void) {
     return n > 1 && M.m.hand[0].spell == M.m.hand[1].spell ? 2 : n != 0;
 }
 #define HAZARD_STAYS 1.5f
-static struct { OskMagicHazardDef def; u64 model; } s_stands[12]; /* Skyrim.esm places 8 kinds */
+static struct { OskMagicHazardDef def; u64 model; } s_stands[32]; /* Skyrim.esm places 8 kinds, its scripts and explosions some more */
+static f32 s_stands_life[OSK_ARRAY_COUNT(s_stands)];
 static u32 s_stands_n;
 static u32 stands_find(u32 hazd) {
     u32 i = 0;
@@ -1606,10 +1646,15 @@ int app_magic_hazard_known(u32 hazd) {
     h->form = hazd, h->flags = r.flags & ~(u32)(OSK_HAZD_F_INHERIT_DURATION | OSK_HAZD_F_INHERIT_RADIUS);
     h->limit = 0; /* (the limit is for what one caster leaves) */
     h->radius = r.radius * 21.333f, h->lifetime = HAZARD_STAYS, h->interval = r.target_interval;
-    s_stands[i].model = r.model_key;
+    s_stands[i].model = r.model_key, s_stands_life[i] = r.lifetime;
     s_stands_n++;
     return 1;
 }
+f32 app_magic_hazard_life(u32 hazd) {
+    const u32 i = stands_find(hazd);
+    return i < s_stands_n ? s_stands_life[i] : 0.f;
+}
+int app_magic_explosion(u32 expl, OskRecExpl *out) { return M.ok && expl && osk_rec_lookup_row(&M.data.expl, expl, out, sizeof *out); }
 void app_magic_hazard_stands(u32 hazd, const f32 pos[3]) {
     const u32 i = stands_find(hazd);
     if (!M.ok || i == s_stands_n) return;

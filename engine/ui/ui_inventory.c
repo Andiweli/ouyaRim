@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "core/profile.h"
+#include "game/num.h"
 #include "game/stats.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -214,7 +215,7 @@ s32 ui_inv_give_gift(u32 idx, s32 count) {
         msgf("Cannot give that item.");
         return 0;
     }
-    const s32 total_val = it.value * moved;
+    const s32 total_val = osk_s32_sat((s64)it.value * moved);
     /* Skyrim disposition boost scales with gift value (clamped 0..100). */
     const s32 disp_add = total_val >= 100 ? 15 : total_val >= 25 ? 10 : 5;
     I.gift.disposition += disp_add;
@@ -360,24 +361,29 @@ static s32 move_stack(OskInventory *src, u32 idx, OskInventory *dst, int to_play
     return n;
 }
 
-static s32 pay(OskInventory *from, OskInventory *to, s32 gold) {
-    if (gold <= 0) return 0;
-    osk_inv_remove(from, OSK_FORM_GOLD, gold);
-    return osk_inv_add(to, OSK_FORM_GOLD, gold, 0);
-}
+/* The price is for count of them; whoever gets fewer pays for those. Returns how many changed hands. */
 s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price) {
     OskInventory *p = osk_inv_player(), *from = buy ? I.cont : p, *to = buy ? p : I.cont;
     const s32 has = osk_inv_count(to, OSK_FORM_GOLD);
     if (!I.cont || idx >= from->n) return 0;
+    const OskInvStack s = from->s[idx];
+    const s32 want = count > 0 && count < s.count ? count : s.count;
+    if (price < 0) price = 0;
+    if (count > want) price = (s32)((s64)price * want / count);
     if (buy && has < price) {
         msgf("You don't have enough gold.");
         return 0;
     }
-    const OskInvStack s = from->s[idx];
-    const s32 n = osk_inv_transfer(from, idx, count > 0 && count < s.count ? count : s.count, to, 0);
-    if (n <= 0) return 0;
-    const s32 paid = price < has ? price : has;
-    pay(to, from, paid);
+    /* the gold first: nothing is given away when there is no place for it */
+    const s32 offer = price < has ? price : has, got = osk_inv_add(from, OSK_FORM_GOLD, offer, 0);
+    const s32 n = got == offer ? osk_inv_transfer(from, idx, want, to, 0) : 0;
+    const s32 paid = n <= 0 ? 0 : (s32)((s64)offer * n / want);
+    osk_inv_remove(from, OSK_FORM_GOLD, got - paid);
+    osk_inv_remove(to, OSK_FORM_GOLD, paid);
+    if (n <= 0) {
+        msgf("There is no room for that.");
+        return 0;
+    }
     osk_loot_touch(I.ref);
     osk_stat_add("Barters", 1);
     if (buy && I.lis.acquired) I.lis.acquired(I.lis.user, s.form, n, I.ref, 0);

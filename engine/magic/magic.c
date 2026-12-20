@@ -3,6 +3,7 @@
 
 #include "core/profile.h"
 #include "game/combat_perks.h"
+#include "game/num.h"
 #include "game/perk_engine.h"
 #include "game/perks.h"
 
@@ -103,8 +104,8 @@ const char *osk_magic_gmst_name(u32 i) { return i < osk_magic_gmst_count() ? kFi
 
 /* ------------------------------------------------------------------ formulas */
 f32 osk_magic_effect_cost(f32 base_cost, f32 magnitude, f32 duration, int concentration) {
-    f32 m = magnitude < 1.f ? 1.f : magnitude;
-    f32 d = concentration ? 1.f : (duration / 10.f < 1.f ? 1.f : duration / 10.f);
+    f32 m = !(magnitude >= 1.f) ? 1.f : magnitude;
+    f32 d = concentration ? 1.f : (!(duration / 10.f >= 1.f) ? 1.f : duration / 10.f);
     return base_cost * powf(m, 1.1f) * powf(d, 1.1f);
 }
 
@@ -134,15 +135,15 @@ f32 osk_magic_spell_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill) {
     else cost *= osk_perk_spell_cost_mult(m->hooks.has_perk, m->hooks.user, s->skill, s->min_skill);
     int sidx = s->skill - OSK_AVI_ALTERATION;
     if (sidx >= 0 && sidx < 5) {
-        f32 red = m->school_cost_pct[sidx];
-        if (red > 100.f) red = 100.f;
-        if (red > 0.f) cost *= (1.f - red * 0.01f);
+        const f32 red = m->school_cost_pct[sidx];
+        if (red >= 100.f) return 0.f; /* free: 1 - 100 * 0.01f is not 0 where the compiler fuses the two */
+        if (red > 0.f) cost *= (100.f - red) / 100.f;
     }
-    return cost < 0.f ? 0.f : cost;
+    return cost > 0.f ? cost : 0.f;
 }
 
 f32 osk_magic_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g) {
-    if (skill < 0.f) skill = 0.f;
+    if (!(skill > 0.f)) skill = 0.f;
     f32 x = skill * g->skill_cost_base;
     f32 k = 1.f - (x > 0.f ? powf(x, g->skill_cost_scale) : 0.f);
     if (k < 0.f) k = 0.f;
@@ -150,7 +151,7 @@ f32 osk_magic_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g) {
 }
 
 f32 osk_magic_npc_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g) {
-    if (skill < 0.f) skill = 0.f;
+    if (!(skill > 0.f)) skill = 0.f;
     const f32 mult = g && g->npc_cost_mult > 0.f ? g->npc_cost_mult : 0.5f;
     const f32 base = g && g->npc_cost_base > 0.f ? g->npc_cost_base : 0.005f;
     const f32 scale = g && g->npc_cost_scale > 0.f ? g->npc_cost_scale : 0.5f;
@@ -173,6 +174,7 @@ int osk_magic_resist_index(s32 av) {
 }
 
 static f32 one_res(f32 r, f32 max) {
+    if (r != r) r = 0.f;
     if (r > max) r = max;
     return 1.f - r / 100.f; /* negative resistance (weakness) increases damage */
 }
@@ -238,8 +240,11 @@ void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_know
 
 void osk_magic_set_targets(OskMagic *m, const OskCombatCapsule *caps, const u32 *ids, u32 n) {
     if (n > OSK_MAGIC_MAX_TARGETS) n = OSK_MAGIC_MAX_TARGETS;
-    memcpy(m->caps, caps, n * sizeof *caps);
-    memcpy(m->cap_ids, ids, n * sizeof *ids);
+    if (!caps || !ids) n = 0;
+    if (n) {
+        memcpy(m->caps, caps, n * sizeof *caps);
+        memcpy(m->cap_ids, ids, n * sizeof *ids);
+    }
     m->cap_n = n;
 }
 
@@ -344,19 +349,37 @@ static OskMagicSpecialKind special_kind_for_arch(u8 arch) {
     }
 }
 
-/* Moves a held actor value by `delta`: a raise also fills the bar by as much, a drop only cuts what no longer fits. */
-static void shift_av(OskMagic *m, u32 target, s32 skyrim_av, f32 delta) {
-    if (delta == 0.f) return;
+/* Moves a held actor value by `delta`: a raise with `fill` also fills the bar by as much, a drop only cuts what no longer
+ * fits. Returns what it really moved: a drain stops at 1, and only as much as it took may come back when it ends. The rates
+ * of the live effects on a health, magicka or stamina therefore always add up to what separates it from its own maximum. */
+static f32 shift_av(OskMagic *m, u32 target, s32 skyrim_av, f32 delta, int fill) {
+    if (delta == 0.f) return 0.f;
     const int avi = av_index(skyrim_av);
     OskMagicTargetInfo ti;
     memset(&ti, 0, sizeof ti);
     if (avi >= 0 && m->hooks.target && m->hooks.target(m->hooks.user, target, &ti) && ti.av) {
-        ti.av->base[avi] += delta;
-        if (ti.av->base[avi] < 1.f) ti.av->base[avi] = 1.f;
-        if (delta > 0.f) ti.av->cur[avi] += delta;
+        const f32 before = ti.av->base[avi], low = before < 1.f ? before : 1.f;
+        if (before + delta < low) delta = low - before;
+        ti.av->base[avi] = before + delta;
+        if (delta > 0.f && fill) ti.av->cur[avi] += delta;
         if (ti.av->cur[avi] > ti.av->base[avi]) ti.av->cur[avi] = ti.av->base[avi];
     }
-    if (m->hooks.av_mod) m->hooks.av_mod(m->hooks.user, target, skyrim_av, delta);
+    if (delta != 0.f && m->hooks.av_mod) m->hooks.av_mod(m->hooks.user, target, skyrim_av, delta);
+    return delta;
+}
+
+/* Ends `delta` of a held actor value. What a raise cannot give back because a drain already holds the value at its lowest is
+ * taken off the drains still running: they give back that much less. */
+static void unshift_av(OskMagic *m, u32 target, s32 skyrim_av, f32 delta) {
+    f32 rest = shift_av(m, target, skyrim_av, delta, 1) - delta;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE && rest > 0.f; i++) {
+        OskMagicActive *a = &m->active[i];
+        if (a->remaining <= 0.f || a->kind != OSK_MAGIC_ACT_RECOVER || a->target != target || a->skyrim_av != skyrim_av || !(a->rate < 0.f))
+            continue;
+        const f32 k = rest < -a->rate ? rest : -a->rate;
+        a->rate += k;
+        rest -= k;
+    }
 }
 
 /* Peak Value Modifier: of the effects on an actor that share a keyword and an actor value only the strongest counts.
@@ -372,8 +395,8 @@ static void peak_settle(OskMagic *m, u32 target, u32 keyword, s16 av, f32 held, 
         const f32 d = best ? fabsf(a->second_w) - fabsf(best->second_w) : 1.f;
         if (d > 0.f || (d == 0.f && a == newest)) best = a;
     }
-    if (best) best->rate = best->second_w;
-    shift_av(m, target, av, (best ? best->rate : 0.f) - held);
+    if (best) best->rate = held + shift_av(m, target, av, best->second_w - held, 1);
+    else unshift_av(m, target, av, -held);
 }
 
 static void end_active_slot(OskMagic *m, OskMagicActive *a) {
@@ -385,24 +408,17 @@ static void end_active_slot(OskMagic *m, OskMagicActive *a) {
         return;
     }
     if (a->kind == OSK_MAGIC_ACT_RECOVER && a->rate != 0.f) {
-        int avi = av_index(a->skyrim_av);
-        if (avi >= 0 && m->hooks.target) {
-            OskMagicTargetInfo ti;
-            memset(&ti, 0, sizeof ti);
-            if (m->hooks.target(m->hooks.user, a->target, &ti) && ti.av) {
-                ti.av->base[avi] -= a->rate;
-                if (ti.av->base[avi] < 1.f) ti.av->base[avi] = 1.f;
-                if (ti.av->cur[avi] > ti.av->base[avi]) ti.av->cur[avi] = ti.av->base[avi];
-            }
-        }
-        if (m->hooks.av_mod) m->hooks.av_mod(m->hooks.user, a->target, a->skyrim_av, -a->rate);
+        const f32 held = a->rate;
         a->rate = 0.f;
+        unshift_av(m, a->target, a->skyrim_av, -held);
     } else if (a->kind == OSK_MAGIC_ACT_STATUS) {
         OskMagicSpecialKind sk = special_kind_for_arch(a->archetype);
+        const u32 casting = m->event_caster; /* whoever's spell ends this one is still being handled */
         m->event_caster = a->caster;
         if (a->archetype == OSK_MGEF_ARCH_CONCUSSION && a->target == 0) m->concussion.t = 0.f;
         if (sk != OSK_MSPEC_NONE)
             emit_special(m, a->target, sk, a->spell, a->mgef, a->assoc, a->archetype, 0, 0, a->rate, 0.f, a->area, NULL);
+        m->event_caster = casting;
     }
     a->remaining = 0.f;
 }
@@ -418,7 +434,7 @@ static f32 mage_armor_mult(const OskMagic *m, const OskMagicTargetInfo *ti, cons
 f32 osk_magic_ward_absorb_dir(OskMagic *m, f32 incoming_damage, const f32 travel_dir[3], int *ward_broke, f32 *magicka_restored) {
     if (ward_broke) *ward_broke = 0;
     if (magicka_restored) *magicka_restored = 0.f;
-    if (!m || !m->ward_active || m->ward_power <= 0.f || incoming_damage <= 0.f) return incoming_damage;
+    if (!m || !m->ward_active || !(m->ward_power > 0.f) || !(incoming_damage > 0.f)) return incoming_damage > 0.f ? incoming_damage : 0.f;
     /* Enforce fWardAngleForExplosions facing cone when incoming direction is supplied. */
     if (travel_dir) {
         f32 hlen = sqrtf(travel_dir[0] * travel_dir[0] + travel_dir[1] * travel_dir[1]);
@@ -523,7 +539,7 @@ u32 osk_magic_summon_limit(const OskMagic *m, u32 spell) { /* TESV.exe 0x725849 
     f32 v = m->gmst.max_summons;
     if (m->perks) v = osk_perk_value2(m->perks, OSK_EP_MODIFY_COMMANDED_ACTOR_LIMIT, spell, v);
     else if (has_perk(m, OSK_PERK_TWIN_SOULS)) v = 2.f;
-    return v > 0.f ? (u32)(v + 0.5f) : 0u;
+    return v > 0.f ? osk_u32_of(v + 0.5f) : 0u;
 }
 
 f32 osk_magic_telekinesis_damage(const OskMagic *m, u32 target_ref, f32 damage) { /* TESV.exe 0x798dbd */
@@ -568,7 +584,7 @@ u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude) { /* TESV.ex
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
         OskMagicActive *a = &m->active[i];
         if (a->remaining <= 0.f || a->target != target || (a->spell_type != OSK_SPEL_SPELL && a->spell_type != SPEL_SCROLL)) continue;
-        if (a->cost > magnitude * m->gmst.dispel_mult) continue;
+        if (!(a->cost <= magnitude * m->gmst.dispel_mult)) continue;
         end_active_slot(m, a);
         n++;
     }
@@ -637,7 +653,7 @@ static OskMagicActive *start_active(OskMagic *m, const OskMagicSpell *s, const O
 
 /* Damage `amount` of AV index `avi` on a target; returns health removed (0 for other AVs) and sets *killed. */
 static f32 hurt(OskMagicTargetInfo *ti, int avi, f32 amount, u8 *killed) {
-    if (amount <= 0.f || avi < 0) return 0.f;
+    if (!(amount > 0.f) || avi < 0) return 0.f;
     f32 before = ti->av->cur[avi];
     f32 after = before - amount;
     if (after < 0.f) after = 0.f;
@@ -648,7 +664,7 @@ static f32 hurt(OskMagicTargetInfo *ti, int avi, f32 amount, u8 *killed) {
     return avi == OSK_AV_HEALTH ? before - after : 0.f;
 }
 static f32 heal(OskMagicTargetInfo *ti, int avi, f32 amount) {
-    if (amount <= 0.f || avi < 0) return 0.f;
+    if (!(amount > 0.f) || avi < 0) return 0.f;
     f32 before = ti->av->cur[avi], after = before + amount;
     if (after > ti->av->base[avi]) after = ti->av->base[avi];
     ti->av->cur[avi] = after;
@@ -887,6 +903,8 @@ static void entry_factors(const OskPerkOwner *po, const OskPerkOwner *to, const 
     }
 }
 
+#define MAX_AMOUNT 1e9f /* of a magnitude or duration: past any game value, and sums of them stay finite */
+
 /* Applies the effects in `only` to one actor. base: 1 for a fire and forget cast, dt for a concentration frame. */
 static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, f32 base, int dual, u32 only,
                     const f32 pos[3], const f32 dir[3], int first) {
@@ -894,6 +912,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
     OskMagicTargetInfo ti;
     memset(&ti, 0, sizeof ti);
     if (!m->hooks.target(m->hooks.user, id, &ti) || !ti.av) return 0;
+    if (!isfinite(base)) base = 0.f;
     const int caster_is_player = (caster_id == 0);
     const int fire_forget = s->cast_type != OSK_CAST_CONCENTRATION;
     const u8 is_dual = dual ? 1 : 0;
@@ -962,6 +981,15 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
     for (u32 k = 0; k < s->effect_count; k++) {
         if (!(go & (1u << k))) continue;
         const OskMagicEffect *e = &s->effects[k];
+        OskMagicEffect fixed;
+        if (!(fabsf(e->magnitude) <= MAX_AMOUNT) || !(fabsf(e->duration) <= MAX_AMOUNT) ||
+            !(fabsf(e->second_av_weight) <= MAX_AMOUNT)) { /* a broken record */
+            fixed = *e;
+            fixed.magnitude = osk_f32_in(e->magnitude, e->magnitude < 0.f ? -MAX_AMOUNT : 0.f, MAX_AMOUNT);
+            fixed.duration = osk_f32_in(e->duration, 0.f, MAX_AMOUNT);
+            fixed.second_av_weight = osk_f32_in(e->second_av_weight, e->second_av_weight < 0.f ? -MAX_AMOUNT : 0.f, MAX_AMOUNT);
+            e = &fixed;
+        }
         f32 kmag, kdur;
         dual_factors(m, s, e, dual, &kmag, &kdur);
         f32 mag = e->magnitude * kmag * pmag;                 /* per cast, or per second */
@@ -1002,14 +1030,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                     peak_settle(m, id, e->assoc, (s16)av, 0.f, a);
                     continue;
                 }
-                a->rate = delta;
-                if (ai >= 0) {
-                    ti.av->base[ai] += delta;
-                    if (ti.av->base[ai] < 1.f) ti.av->base[ai] = 1.f;
-                    if (delta > 0.f) ti.av->cur[ai] += delta;
-                    if (ti.av->cur[ai] > ti.av->base[ai]) ti.av->cur[ai] = ti.av->base[ai];
-                }
-                if (m->hooks.av_mod) m->hooks.av_mod(m->hooks.user, id, av, delta);
+                a->rate = shift_av(m, id, av, delta, 1);
             }
             if (first_mod) {
                 applied++;
@@ -1109,7 +1130,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                 m->ward_active = 1;
                 if (max_w > m->ward_max) m->ward_max = max_w;
                 /* Accumulate to full strength in ~0.5s while held; base = dt for concentration. */
-                m->ward_power += max_w * 2.0f * (base > 0.f ? base : 0.033f) * kmag;
+                m->ward_power += max_w * 2.0f * (base > 0.f ? base : 0.033f); /* max_w has the dual cast in it */
                 if (m->ward_power > m->ward_max) m->ward_power = m->ward_max;
             }
             ev.magnitude = m->ward_power;
@@ -1512,7 +1533,7 @@ static int ray_target(const OskMagic *m, const f32 o[3], const f32 dir[3], f32 r
         f32 s, t;
         f32 d2 = osk_combat_seg_seg_dist2(o, b, q0, q1, &s, &t);
         f32 rr = r + c->radius;
-        if (d2 > rr * rr) continue;
+        if (!(d2 <= rr * rr)) continue;
         f32 along = s * range;
         if (along < bd) bd = along, best = (int)i;
     }
@@ -1837,7 +1858,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
         }
         /* fall through */
     case OSK_MAGIC_ST_CASTING: {
-        const int oom = mp < cost * in->dt || (in->caster_av && mp <= 0.f);
+        const int oom = cost > 0.f && (mp < cost * in->dt || mp <= 0.f); /* what is free can always be cast */
         if (!h0 || !h1 || oom) {
             stop_loop(m, c0);
             stop_loop(m, c1);
@@ -1912,7 +1933,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         c->stream_len = 0.f;
         if (!c->want_cast || !in->ready) break;
         c->want_cast = 0;
-        if (mp < (conc ? cost * 0.1f : cost) || mp <= 0.f) { /* not enough magicka (Skyrim: the bar flashes) */
+        if (cost > 0.f && (mp < (conc ? cost * 0.1f : cost) || mp <= 0.f)) { /* not enough magicka (Skyrim: the bar flashes) */
             c->fizzled = 1;
             m->st.fizzles++;
             break;
@@ -1942,7 +1963,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
         }
         /* fallthrough */
     case OSK_MAGIC_ST_CASTING:
-        if (!held || !in->ready || mp < cost * in->dt || (in->caster_av && mp <= 0.f)) {
+        if (!held || !in->ready || (cost > 0.f && (mp < cost * in->dt || mp <= 0.f))) {
             stop_loop(m, c);
             c->state = OSK_MAGIC_ST_IDLE;
             c->t = 0.f;
@@ -2004,6 +2025,7 @@ static void update_shout(OskMagic *m, const OskMagicFrameIn *in) {
         m->shout_hold += in->dt;
         if (m->shout_hold < 1.2f || maxl < 3) return; /* Skyrim: hold longer for more words; full shout fires itself */
     } else if (m->shout_hold <= 0.f) {
+        m->shout_hold = 0.f; /* let go of a shout that fired itself: the next hold counts again */
         return;
     }
     u32 level = 1 + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD2_S) + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD3_S);
@@ -2178,8 +2200,8 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
                                in->caster_pos[2] + eye + 30.f};
                 f32 k = in->dt * 6.f > 1.f ? 1.f : in->dt * 6.f;
                 f32 dx = want[0] - m->light_pos[0], dy = want[1] - m->light_pos[1], dz = want[2] - m->light_pos[2];
-                if (dx * dx + dy * dy + dz * dz > 400.f * 400.f) k = 1.f; /* teleport / first frame */
-                m->light_pos[0] += dx * k, m->light_pos[1] += dy * k, m->light_pos[2] += dz * k;
+                if (dx * dx + dy * dy + dz * dz <= 400.f * 400.f) m->light_pos[0] += dx * k, m->light_pos[1] += dy * k, m->light_pos[2] += dz * k;
+                else memcpy(m->light_pos, want, sizeof want); /* teleport / first frame */
             }
             n++;
             continue;
@@ -2326,6 +2348,7 @@ static void update_hazards(OskMagic *m, f32 dt) {
     m->hazard_n = live;
 }
 
+#define MAX_STEP_S 86400.f /* a day in one step ends whatever runs */
 static void update_shaders(OskMagic *m, f32 dt) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_MAGIC_MAX_SHADERS; i++) {
@@ -2340,6 +2363,12 @@ static void update_shaders(OskMagic *m, f32 dt) {
 
 void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
     u64 t0 = osk_time_us();
+    OskMagicFrameIn capped;
+    if (!(in->dt >= 0.f && in->dt <= MAX_STEP_S)) {
+        capped = *in;
+        capped.dt = osk_f32_in(in->dt, 0.f, MAX_STEP_S);
+        in = &capped;
+    }
     memset(m->flash, 0, sizeof m->flash);
     m->ready = in->ready;
     m->in_combat = in->in_combat;
@@ -2374,7 +2403,7 @@ void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
                 const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
                 const f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
                 const f32 mp = in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
-                if (mp >= (conc ? cost * 0.1f : cost) && mp > 0.f) {
+                if (!(cost > 0.f) || (mp >= (conc ? cost * 0.1f : cost) && mp > 0.f)) {
                     const int was_casting = conc && (m->hand[0].state == OSK_MAGIC_ST_CASTING || m->hand[1].state == OSK_MAGIC_ST_CASTING);
                     u32 keep_voice = 0;
                     f32 keep_cast_t = 0.f;
@@ -2537,8 +2566,14 @@ void osk_magic_save_fill(const OskMagic *m, const u32 *known, u32 known_n, OskMa
         se->second_w = a->second_w;
         se->remaining = a->remaining;
         se->area = a->area;
+        OskMagicSavedSource *so = &out->source[out->active_count - 1u];
+        so->caster = a->caster, so->cost = a->cost, so->magnitude = a->magnitude;
+        memcpy(so->keywords, a->keywords, sizeof so->keywords);
+        so->keyword_n = a->keyword_n, so->need = a->need, so->deny = a->deny, so->known = 1;
     }
 }
+
+static int in_range(f32 v, f32 lim) { return v >= -lim && v <= lim; } /* NaN is not */
 
 int osk_magic_save_parse(const void *data, u32 size, OskMagicSave *out) {
     if (!data || size < 4u) return 0;
@@ -2565,9 +2600,10 @@ int osk_magic_save_parse(const void *data, u32 size, OskMagicSave *out) {
         memcpy(out->known, v1.known, v1.known_count * sizeof(u32));
         return 1;
     }
-    if (ver != OSK_MAGIC_SAVE_VERSION || size < sizeof *out) return 0;
+    if (ver != OSK_MAGIC_SAVE_VERSION || (size < sizeof *out && size != offsetof(OskMagicSave, source))) return 0;
     OskMagicSave s;
-    memcpy(&s, data, sizeof s);
+    memset(&s, 0, sizeof s); /* saves before `source` end there */
+    memcpy(&s, data, size < sizeof s ? offsetof(OskMagicSave, source) : sizeof s);
     if (s.known_count > OSK_MAGIC_SAVE_KNOWN || s.active_count > OSK_MAGIC_SAVE_ACTIVE ||
         s.words_known > 3 || s.shout_level_last > 3)
         return 0;
@@ -2577,6 +2613,11 @@ int osk_magic_save_parse(const void *data, u32 size, OskMagicSave *out) {
     for (u32 i = 0; i < s.active_count; i++) {
         const OskMagicSavedEffect *se = &s.active[i];
         if (!(se->remaining > 0.f && se->remaining < 1e6f) || se->kind > OSK_MAGIC_ACT_CLOAK) return 0;
+        const int vital = se->av < OSK_AV_COUNT, timed = se->kind == OSK_MAGIC_ACT_VALUE || se->kind == OSK_MAGIC_ACT_TAPER;
+        if ((!vital && (timed || se->av != 255)) || (se->second_av >= OSK_AV_COUNT && se->second_av != 255)) return 0;
+        if (!in_range(se->rate, MAX_AMOUNT) || !in_range(se->second_w, MAX_AMOUNT) || !in_range(se->area, MAX_AMOUNT)) return 0;
+        OskMagicSavedSource *so = &s.source[i];
+        if (so->known > 1 || so->keyword_n > OSK_MAGIC_EFFECT_KW || !in_range(so->cost, MAX_AMOUNT) || !in_range(so->magnitude, MAX_AMOUNT)) return 0;
     }
     *out = s;
     return 1;
@@ -2631,19 +2672,14 @@ void osk_magic_save_apply(OskMagic *m, const OskMagicSave *s, const OskMagicSpel
         a->spell_type = se->pad[0];
         a->peak = (u8)(se->pad[1] == 1u && a->kind == OSK_MAGIC_ACT_RECOVER);
         a->magnitude = fabsf(a->peak ? a->second_w : a->rate);
-        if (a->kind == OSK_MAGIC_ACT_STATUS && a->archetype == OSK_MGEF_ARCH_NIGHT_EYE && a->target == 0) m->links = 1;
-        if (a->kind == OSK_MAGIC_ACT_RECOVER && a->rate != 0.f) {
-            int avi = av_index(a->skyrim_av);
-            if (avi >= 0 && m->hooks.target) {
-                OskMagicTargetInfo ti;
-                memset(&ti, 0, sizeof ti);
-                if (m->hooks.target(m->hooks.user, a->target, &ti) && ti.av) {
-                    ti.av->base[avi] += a->rate;
-                    if (ti.av->base[avi] < 1.f) ti.av->base[avi] = 1.f;
-                }
-            }
-            if (m->hooks.av_mod) m->hooks.av_mod(m->hooks.user, a->target, a->skyrim_av, a->rate);
+        const OskMagicSavedSource *so = &s->source[i];
+        if (so->known) {
+            a->caster = so->caster, a->cost = so->cost, a->magnitude = so->magnitude;
+            memcpy(a->keywords, so->keywords, sizeof a->keywords);
+            a->keyword_n = so->keyword_n, a->need = so->need, a->deny = so->deny;
         }
+        if (a->kind == OSK_MAGIC_ACT_STATUS && a->archetype == OSK_MGEF_ARCH_NIGHT_EYE && a->target == 0) m->links = 1;
+        if (a->kind == OSK_MAGIC_ACT_RECOVER) a->rate = shift_av(m, a->target, a->skyrim_av, a->rate, 0);
     }
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) /* a full save may have left out the strongest of a group */
         if (m->active[i].remaining > 0.f && m->active[i].peak)

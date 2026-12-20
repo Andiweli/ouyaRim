@@ -149,11 +149,11 @@ static void test_reverb_i3dl2_and_bench(void) {
     u64 us_new = osk_time_us() - t0;
 
     u64 t1 = osk_time_us();
-    s32 sum_old = 0;
+    u32 sum_old = 0; /* only keeps the work from being optimised away: may wrap */
     for (int it = 0; it < ITERS; it++) {
         s32 s = 0;
         legacy_comb_reverb_bench(buf_old, NFRAMES, &s);
-        sum_old += s;
+        sum_old += (u32)s;
     }
     u64 us_old = osk_time_us() - t1;
     (void)sum_old;

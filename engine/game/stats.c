@@ -1,5 +1,8 @@
 #include "game/stats.h"
 
+#include "game/num.h"
+
+#include <math.h>
 #include <string.h>
 
 static const struct {
@@ -62,7 +65,7 @@ static int find(const char *name) {
 }
 void osk_stat_add(const char *name, s32 n) {
     int i = find(name);
-    if (i >= 0) g_v[i] += n;
+    if (i >= 0) g_v[i] = osk_s32_sat((s64)g_v[i] + n);
 }
 void osk_stat_max(const char *name, s32 v) {
     int i = find(name);
@@ -94,7 +97,7 @@ void osk_stat_used(OskStatFav kind, u32 form) {
     u32 low = 0;
     for (u32 i = 0; i < OSK_STAT_FAV_SLOTS; i++) {
         if (f[i].form == form) {
-            f[i].uses++;
+            f[i].uses = osk_s32_sat((s64)f[i].uses + 1);
             return;
         }
         if (f[i].uses < f[low].uses) low = i;
@@ -119,9 +122,12 @@ void osk_stat_record_speech(OskStatSpeech kind) {
 }
 void osk_stat_record_time(f32 *hours_acc, f32 hours, int slept, int waited) {
     if (!hours_acc || !(hours > 0.f)) return;
+    hours = osk_f32_in(hours, 0.f, 1e6f);
     if (slept) osk_stat_add("Hours Slept", (s32)(hours + 0.5f));
     else if (waited) osk_stat_add("Hours Waiting", (s32)(hours + 0.5f));
-    for (*hours_acc += hours; *hours_acc >= 24.f; *hours_acc -= 24.f) osk_stat_add("Days Passed", 1);
+    const f32 all = osk_f32_in(*hours_acc, 0.f, 24.f) + hours;
+    osk_stat_add("Days Passed", (s32)(all / 24.f));
+    *hours_acc = fmodf(all, 24.f);
 }
 void osk_stat_record_bounty(s32 added) {
     if (added <= 0) return;

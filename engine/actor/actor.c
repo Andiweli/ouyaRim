@@ -844,7 +844,7 @@ static int furn_use_ready(AnimSet *S, int use) {
 /* T-INTROVIS: a quest idle clip of the set (cart idles), loaded through the furniture clip reader on first use.
  * Returns the slot when bound, -1 while loading or unavailable. */
 static int qidle_get(AnimSet *S, u64 key) {
-    if (!key || !S->furn) return -1; /* human sets only (the cart idles are character clips) */
+    if (!key) return -1; /* (whoever asks names a clip of this skeleton) */
     int k = 0;
     while (k < QIDLE_MAX && S->qidle[k].key && S->qidle[k].key != key) k++;
     if (k == QIDLE_MAX) return -1;
@@ -4072,7 +4072,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             if (qi != a->qi_slot) a->qi_t = 0.f;
             /* body centre for culling; the male set may not hold the clip yet (a female rider): retried until it does */
             if ((qi != a->qi_slot || (a->qi_body[0] == 0.f && a->qi_body[1] == 0.f)) &&
-                !osk_actors_idle_bone(a->q_idle, "NPC Pelvis [Pelv]", a->qi_body))
+                (!S->furn || !osk_actors_idle_bone(a->q_idle, "NPC Pelvis [Pelv]", a->qi_body))) /* (people's clips: it reads them on the male set) */
                 memset(a->qi_body, 0, sizeof a->qi_body);
             memcpy(a->pos, a->q_anchor, sizeof a->pos);
             a->heading = a->q_anchor_rot[2];

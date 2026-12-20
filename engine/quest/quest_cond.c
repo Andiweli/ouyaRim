@@ -140,8 +140,7 @@ static u32 ref_location(const OskQuestSys *qs, u32 ref) {
     return l ? l : is_lctn(qs, ref) ? ref : 0;
 }
 static u32 editor_location(const OskQuestSys *qs, u32 ref) {
-    const OskRecRefLoc *l = ref == OSK_PLAYER_REF ? NULL : osk_q_refl(qs, ref);
-    return l ? l->location : ref == OSK_PLAYER_REF ? qs->player_location : 0;
+    return ref == OSK_PLAYER_REF ? qs->player_location : osk_q_editor_location(qs, ref);
 }
 static int loc_is_or_child(const OskQuestSys *qs, u32 loc, u32 anc) {
     for (int d = 0; loc && d < 16; d++) {
@@ -155,7 +154,7 @@ static int loc_is_or_child(const OskQuestSys *qs, u32 loc, u32 anc) {
 int osk_quest_location_in(const OskQuestSys *qs, u32 location, u32 of) { return loc_is_or_child(qs, location, of); }
 /* T-QUEST3: a location subject, and a location taken up to its first ancestor (itself included) with keyword kw */
 static int is_lctn(const OskQuestSys *qs, u32 f) { return f && osk_q_fdir(qs, f) == OSK_FOURCC('L', 'C', 'T', 'N'); }
-static u32 loc_up_kw(const OskQuestSys *qs, u32 loc, u32 kw) {
+u32 osk_q_loc_up_kw(const OskQuestSys *qs, u32 loc, u32 kw) {
     if (!kw) return loc;
     for (int d = 0; loc && d < 16; d++) {
         const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
@@ -656,8 +655,8 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     case CF_IS_CURRENT_FURNITURE_OBJ: { const u32 o = osk_q_furniture_of(qs, subj); RET(o && p1 && osk_q_ref_base(qs, o) == p1); }
     case CF_IS_PC_A_MURDERER: RET(osk_stat_get("Murders") > 0);
     case CF_HAS_SAME_EDITOR_LOC_AS_REF: {
-        const u32 o = RP(p1), a = loc_up_kw(qs, is_lctn(qs, subj) ? subj : editor_location(qs, subj), p2);
-        RET(o && a && a == loc_up_kw(qs, is_lctn(qs, o) ? o : editor_location(qs, o), p2));
+        const u32 o = RP(p1), a = osk_q_loc_up_kw(qs, is_lctn(qs, subj) ? subj : editor_location(qs, subj), p2);
+        RET(o && a && a == osk_q_loc_up_kw(qs, is_lctn(qs, o) ? o : editor_location(qs, o), p2));
     }
     case CF_GET_PC_EXPELLED: RET(osk_q_faction_stat(qs, p1, OSK_QC_EXPELLED) != 0);
     case CF_GET_PC_FACTION_MURDER: RET(osk_q_faction_stat(qs, p1, OSK_QC_MURDER) != 0);
@@ -1229,8 +1228,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)(l && loc_is_or_child(qs, ref_location(qs, subj), l));
         return 1;
     }
-    case OSK_CF_GET_IS_EDITOR_LOCATION: *v = (f32)(editor_location(qs, subj) == p1 && p1); return 1;
-    case OSK_CF_GET_IS_EDITOR_LOC_ALIAS: { u32 l = alias_of(qs, quest, p1); *v = (f32)(l && editor_location(qs, subj) == l); return 1; }
+    /* ... or a place within it, as GetInCurrentLoc: the bounty quests look for the Jarl whose home is in the alias's Hold */
+    case OSK_CF_GET_IS_EDITOR_LOCATION: *v = (f32)(p1 && loc_is_or_child(qs, editor_location(qs, subj), p1)); return 1;
+    case OSK_CF_GET_IS_EDITOR_LOC_ALIAS: { u32 l = alias_of(qs, quest, p1); *v = (f32)(l && loc_is_or_child(qs, editor_location(qs, subj), l)); return 1; }
     case OSK_CF_LOC_ALIAS_IS_LOCATION: *v = (f32)(alias_of(qs, quest, p1) == p2 && p2); return 1;
     case OSK_CF_HAS_SAME_EDITOR_LOC_AS_REF_ALIAS: case OSK_CF_IS_IN_SAME_CURRENT_LOC_AS_REF_ALIAS: {
         /* T-QUEST3: (RefAlias, Keyword): both locations, each taken up to its first ancestor with the keyword (the Favor
@@ -1238,22 +1238,21 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
          * fill) is its own location. */
         u32 r = alias_of(qs, quest, p1);
         u32 (*lf)(const OskQuestSys *, u32) = c->func == OSK_CF_HAS_SAME_EDITOR_LOC_AS_REF_ALIAS ? editor_location : ref_location;
-        u32 a = loc_up_kw(qs, is_lctn(qs, subj) ? subj : lf(qs, subj), p2), b = r ? loc_up_kw(qs, is_lctn(qs, r) ? r : lf(qs, r), p2) : 0;
+        u32 a = osk_q_loc_up_kw(qs, is_lctn(qs, subj) ? subj : lf(qs, subj), p2), b = r ? osk_q_loc_up_kw(qs, is_lctn(qs, r) ? r : lf(qs, r), p2) : 0;
         *v = (f32)(r && a && a == b);
         return 1;
     }
     case OSK_CF_IS_IN_SAME_CURRENT_LOC_AS_REF: {
         u32 o = RP(p1);
-        u32 a = loc_up_kw(qs, is_lctn(qs, subj) ? subj : ref_location(qs, subj), p2), b = o ? loc_up_kw(qs, is_lctn(qs, o) ? o : ref_location(qs, o), p2) : 0;
+        u32 a = osk_q_loc_up_kw(qs, is_lctn(qs, subj) ? subj : ref_location(qs, subj), p2), b = o ? osk_q_loc_up_kw(qs, is_lctn(qs, o) ? o : ref_location(qs, o), p2) : 0;
         *v = (f32)(a && a == b);
         return 1;
     }
-    case OSK_CF_LOCATION_HAS_KEYWORD: { /* subject is a location (run on a location alias) or a ref's location */
-        u32 loc = osk_q_fdir(qs, subj) == OSK_FOURCC('L', 'C', 'T', 'N') ? subj : ref_location(qs, subj);
-        const OskRecLctn *l = loc && qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
-        int has = 0;
-        if (l) { const u32 *k = osk_rec_list(qs->t.lctn, l->keywords, 1); for (u32 i = 0; i < l->keywords.count; i++) has |= k[i] == p1; }
-        *v = (f32)has;
+    case OSK_CF_LOCATION_HAS_KEYWORD: { /* a location (run on a location alias) is asked itself: TGRGF's "City" is no house
+                                         * in one. A reference is in its location and in those around it: CR08's victim is
+                                         * somebody of a Habitation who sits at home */
+        const u32 loc = is_lctn(qs, subj) ? subj : ref_location(qs, subj), up = p1 ? osk_q_loc_up_kw(qs, loc, p1) : 0;
+        *v = (f32)(up && (loc != subj || up == loc));
         return 1;
     }
     case OSK_CF_GET_LOCATION_CLEARED: *v = (f32)(osk_q_kv(qs, KV_CLEARED, p1, 0, 0) != NULL); return 1;
@@ -1296,16 +1295,18 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
             *v = (f32)has;
             return 1;
         }
-        if (qs->t.lctn) {
+        if (qs->t.lctn && c->func == OSK_CF_LOCATION_HAS_REF_TYPE) { /* a location, or the one a reference is in */
+            const u32 loc = is_lctn(qs, subj) ? subj : ref_location(qs, subj);
+            const OskRecLctn *l = loc ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
+            const u32 *e = l ? osk_rec_list(qs->t.lctn, l->refs, 2) : NULL;
+            for (u32 k = 0; l && k < l->refs.count && !has; k++) has = e[2 * k] == p1;
+        } else if (qs->t.lctn) {
             const OskRecTableHeader *h = hdr(qs->t.lctn);
             const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
-            u32 loc = c->func == OSK_CF_LOCATION_HAS_REF_TYPE ? subj : 0;
             for (u32 i = 0; i < h->count && !has; i++) {
-                const u32 *keys = (const u32 *)((const u8 *)qs->t.lctn + h->keys_offset);
-                if (loc && keys[i] != loc) continue;
                 const u32 *e = osk_rec_list(qs->t.lctn, rows[i].refs, 2);
                 for (u32 k = 0; k < rows[i].refs.count; k++)
-                    if (e[2 * k] == p1 && (loc || e[2 * k + 1] == subj)) { has = 1; break; }
+                    if (e[2 * k] == p1 && e[2 * k + 1] == subj) { has = 1; break; }
             }
         }
         *v = (f32)has;
@@ -1762,6 +1763,8 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
                 const OskRecTableHeader *h = hdr(qs->t.lctn);
                 const u32 *keys = (const u32 *)((const u8 *)qs->t.lctn + h->keys_offset);
                 for (u32 i = 0; i < h->count && !found; i++) {
+                    /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
+                    if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, keys[i])) continue;
                     ctx.subject = keys[i];
                     if (osk_quest_cond_eval(qs, mine->cond, &ctx)) found = keys[i];
                 }
