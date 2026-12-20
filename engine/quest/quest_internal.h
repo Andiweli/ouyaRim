@@ -614,9 +614,12 @@ u32 osk_q_spell_flags(const OskQuestSys *qs, u32 spell); /* OSK_QSPELL_* (0: not
 void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target); /* T-QUEST8: its effects and hit, for scripts */
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
 const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag);
-/* T-QUEST6: same for a reference: when the walk ends on a levelled list (MQ106Dragon -> lvlDragon -> LCharDragonAny) or
- * the base is one, the NPC_ the game resolved for the ref (world fns actor_traits_npc: the app's levelled pick, the
- * converter's LVLN pick in the replay) gives the part. */
+/* The same for a reference, and the only right way to ask about an actor. Its own placed record comes first; where that takes
+ * the part from a levelled list (most bandits, soldiers, Falmer...: LvlBanditMissile -> LCharBanditMissile), what the game
+ * picked has it: `npc` (what it looks like, 0 = not known), its traits NPC_ (world fns), else an entry of the list. NULL =
+ * nothing known. (Alduin at Helgen looks like AlduinBase, which is aggressive; his own record is not, and he leaves the
+ * player alone until a script sets him on.) */
+const struct OskRecNpc *osk_q_actor_npc_part_as(const OskQuestSys *qs, u32 actor, u32 npc, u32 tpl_flag);
 const struct OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag);
 u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag); /* the same, as a form id (base if none) */
 #define OSK_TPL_SCRIPT 0x200u

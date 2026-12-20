@@ -107,6 +107,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (qs->t.lctn && !table_ok(qs->t.lctn, OSK_FOURCC('L', 'C', 'T', 'N'), sizeof(OskRecLctn))) qs->t.lctn = NULL;
     if (qs->t.fdir && !table_ok(qs->t.fdir, OSK_FOURCC('F', 'D', 'I', 'R'), 4)) qs->t.fdir = NULL;
     if (qs->t.npc && !table_ok(qs->t.npc, OSK_FOURCC('N', 'P', 'C', '_'), sizeof(OskRecNpc))) qs->t.npc = NULL;
+    if (qs->t.lvln && !table_ok(qs->t.lvln, OSK_FOURCC('L', 'V', 'L', 'N'), sizeof(OskRecLvl))) qs->t.lvln = NULL;
     if (qs->t.fact && !table_ok(qs->t.fact, OSK_FOURCC('F', 'A', 'C', 'T'), sizeof(OskRecFact))) qs->t.fact = NULL;
     if (qs->t.strp && !table_ok(qs->t.strp, OSK_FOURCC('S', 'T', 'R', 'P'), 1)) qs->t.strp = NULL;
     osk_q2_init(qs);

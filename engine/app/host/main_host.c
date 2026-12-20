@@ -639,6 +639,8 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
  *   save FILE        writes a save                                      dump R        logs the actors within R
  *   walk T           the player walks straight on for T seconds
+ *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
+ *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
  *   limit T          every wait gives up after T seconds                quit          ends the run */
 static int s_script_walks; /* the player walks straight on */
 static int sim_script(const OskAppFrame *F, f32 dt) {
@@ -698,6 +700,20 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
                 if (osk_actors_debug_info(k, &ai) && (ai.props || ai.furn_state))
                     printf("script: actor %08x holds %u, furniture %08x (kind %u, state %u) at %.0f %.0f %.0f\n", ai.ref_id, ai.props, ai.furn_ref, ai.furn_kind, ai.furn_state, (double)ai.pos[0], (double)ai.pos[1], (double)ai.pos[2]);
             }
+        } else if (!strcmp(cmd, "hostiles")) {
+            char in[100] = "", out[100] = "", row[512];
+            sscanf(a, "%99s %99s", in, out);
+            FILE *fi = fopen(in, "r"), *fo = fi ? fopen(out, "w") : NULL;
+            u32 n = 0, yes = 0, ref, base, npc;
+            while (fo && fgets(row, sizeof row, fi)) {
+                if (sscanf(row, "%x,%x,%x", &ref, &base, &npc) != 3) continue; /* the header, the rest of a long row */
+                const f32 range = osk_quest_actor_aggro_range(qs, ref, npc, 1024.f);
+                fprintf(fo, "%08X,%.0f\n", ref, (double)range);
+                n++, yes += range > 0.f;
+            }
+            if (fo) fclose(fo);
+            if (fi) fclose(fi);
+            printf("script: %u of %u actors attack the player\n", yes, n);
         } else if (!strcmp(cmd, "quit")) return 1;
         printf("script: [%.1f s] %s | player %.0f %.0f %.0f\n", (double)waited, line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2]);
         have = 0;

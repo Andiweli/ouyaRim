@@ -811,6 +811,78 @@ static void test_q5_templates(Env &e) {
     }
     e.qs->t.npc = old;
 }
+// issue #22: who attacks the player when the record only names a levelled list ("LvlBanditMissile" -> LCharBanditMissile): the
+// record's own AI data and factions are the editor's filler (Unaggressive, no faction), and the game ignored the player
+// wherever most bandits, soldiers, Falmer or Forsworn stood.
+static u32 base22(void *, u32 ref) { return ref == 0xF10002 ? 0x5100 : ref == 0xF10003 ? 0x5102 : 0; }
+static u32 traits22(void *, u32 ref) { return ref == 0xF10002 ? 0x5110 : 0; }
+static void test_levelled_hostility(Env &e) {
+    OskRecNpc lvl{}, partly{}, near_by{}, nested{}, bandit{}, deer{}, horker{}, worker{};
+    lvl.template_form = 0x51F0, lvl.template_flags = 0xFFF;                                       // everything from the list
+    partly = lvl, partly.template_flags = 0xFFF & ~OSK_TPL_AI_DATA;                               // "...Aggro1024": its own AI data
+    partly.ai[0] = 1, partly.ai[1] = 4, partly.ai[6] = 1, partly.aggro_radius = 600;
+    nested.template_form = 0x51F1, nested.template_flags = 0xFFF;                                 // a list of a list
+    near_by = partly, near_by.ai[0] = 0, near_by.ai[1] = 2;                                       // Unaggressive, Average: "LvlForswornMissileAggro1024"
+    bandit.ai[0] = 2, bandit.ai[1] = 4;
+    deer.ai[6] = 1;                                                                               // Cowardly: flees
+    horker.ai[0] = 1, horker.ai[1] = 2, horker.ai[6] = 1;                                         // no radius in the record
+    worker.ai[0] = 1, worker.ai[1] = 4;                                                           // Aggressive, no enemy: a guard
+    static std::vector<u8> t = oskr_table<OskRecNpc>(OSK_FOURCC('N', 'P', 'C', '_'), {{0x5100, lvl}, {0x5101, partly}, {0x5102, nested},
+        {0x5103, near_by}, {0x5110, bandit}, {0x5111, deer}, {0x5112, horker}, {0x5113, worker}});
+    // LVLN: two lists, entries {level, form, count}
+    static std::vector<u8> l = oskr_table<OskRecLvl>(OSK_FOURCC('L', 'V', 'L', 'N'), {{0x51F0, OskRecLvl{}}, {0x51F1, OskRecLvl{}}});
+    const u32 ent[] = {1, 0x5110, 1, 25, 0x5110, 1, 1, 0x51F0, 1};
+    OskRecTableHeader *h = (OskRecTableHeader *)l.data();
+    const u32 lo = h->lists_offset;
+    l.resize(lo + sizeof ent);
+    h = (OskRecTableHeader *)l.data();
+    std::memcpy(l.data() + lo, ent, sizeof ent);
+    h->lists_count = 9;
+    OskRecLvl *lr = (OskRecLvl *)(l.data() + h->rows_offset);
+    lr[0].entries.first = 0, lr[0].entries.count = 2, lr[1].entries.first = 2, lr[1].entries.count = 1;
+    const void *old = e.qs->t.npc, *oldl = e.qs->t.lvln;
+    e.qs->t.npc = t.data();
+    e.qs->t.lvln = nullptr;
+    const u32 ref = 0xF10001, placed = 0xF10002, deep = 0xF10003; // ref: known to the quest tables; the others are not
+    if (RefState *r = osk_q_ref(e.qs, ref, 1)) r->flags |= RS_DYNAMIC, r->base = 0x5100;
+    CHECK(!osk_quest_actor_hostile_as(e.qs, ref, 0x5100)); // nobody can say: the filler
+    OskQuestWorldFns wf = {};
+    wf.actor_traits_npc = traits22;
+    wf.actor_base = base22;
+    osk_quest_sys_set_world_fns(e.qs, &wf);
+    // what the game picked has it: given (as), or by its looks
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5110) == 1);
+    CHECK(osk_quest_actor_hostile_as(e.qs, placed, 0x5100) == 1); // the app names the placed record itself: the issue
+    CHECK(osk_quest_actor_hostile(e.qs, placed) == 1);
+    CHECK(osk_q_av_get(e.qs, placed, OSK_AV_AGGRESSION) == 2.f);
+    CHECK(osk_quest_actor_hostile(e.qs, deep) == 0);
+    // nothing picked: an entry of the list, through nested lists
+    e.qs->t.lvln = l.data();
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5100) == 1);
+    CHECK(osk_quest_actor_hostile(e.qs, deep) == 1);
+    CHECK(osk_quest_actor_aggro_range(e.qs, placed, 0x5100, 1024.f) == 1024.f); // on sight
+    // aggro radius: whoever comes near, at any aggression, unless Cowardly
+    auto as = [&](u32 base) { if (RefState *r = osk_q_ref(e.qs, ref, 1)) r->base = base; };
+    as(0x5101);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5101) == 1);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 600.f);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 300.f) == 300.f);
+    as(0x5103);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5103) == 1);
+    as(0x5112);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5112, 1024.f) == 1024.f); // older paks: no radius
+    as(0x5111);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    as(0x5113);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5113) == 0 && osk_quest_actor_aggro_range(e.qs, ref, 0x5113, 1024.f) == 0.f);
+    // a script set it on the player: from as far as it sees
+    as(0x5101);
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 1024.f);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    osk_quest_sys_set_world_fns(e.qs, nullptr);
+    e.qs->t.npc = old, e.qs->t.lvln = oldl;
+}
 // Words of power, spells / shouts and the voice slot: kept in the value store and saved with the quest state;
 // equipping the same shout again sends no second OnObjectEquipped.
 static void test_q5_words(Env &e) {
@@ -3148,6 +3220,7 @@ int main() {
     test_q3(e);
     test_q5_doors(e);
     test_q5_templates(e);
+    test_levelled_hostility(e);
     test_template_names(e);
     test_q5_words(e);
     test_q6(e);

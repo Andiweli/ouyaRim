@@ -6447,6 +6447,10 @@ u32 osk_actors_traits_npc(u32 ref) {
     const OskRecNpcLook *l = look_row(r->npc);
     return l && l->traits_npc ? l->traits_npc : r->npc;
 }
+u32 osk_actors_base(u32 ref) {
+    const OskRecActorRef *r = achr_row(ref);
+    return r ? r->base : 0;
+}
 
 /* ------------------------------------------------------------------ G1 combat hooks (see actor.h) */
 static Actor *find_actor(u32 ref) {

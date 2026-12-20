@@ -80,8 +80,9 @@ These are additive hooks in `actor.h`, reported as an interface change:
 - `OskActorInfo` gains `combat` and `dead`.
 - Clip tables are provided for the human male and female, wolf and dog skeletons.
 
-Hostile actors (aggression ≥ 1, e.g. wolves) chase the player within 1024 units, or 3000 once in combat. Actors that are
-struck become hostile.
+Hostile actors chase the player within 1024 units, or 3000 once in combat. Who is hostile follows the game's records
+(INTERFACES.md "Who attacks the player"). An actor that only minds who comes near (giants, horkers, mudcrabs) waits until
+the player is inside its aggro radius. Actors that are struck become hostile.
 
 ## Controls (Vita)
 

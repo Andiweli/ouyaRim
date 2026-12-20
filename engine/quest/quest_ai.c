@@ -4179,8 +4179,10 @@ static void engage_check(OskQuestSys *qs, AiActor *a) {
     Spot s;
     if (!osk_q_ref_loc(qs, a->ref, s.pos, NULL, &s.world, &s.cell)) return;
     if (qs->player_cell ? s.cell != qs->player_cell : (s.cell || s.world != qs->player_world)) return;
-    f32 dx = s.pos[0] - qs->player_pos[0], dy = s.pos[1] - qs->player_pos[1], dz = s.pos[2] - qs->player_pos[2];
-    if (dx * dx + dy * dy + dz * dz > AI_ENGAGE_RANGE * AI_ENGAGE_RANGE || !osk_quest_actor_hostile(qs, a->ref)) return;
+    const f32 dx = s.pos[0] - qs->player_pos[0], dy = s.pos[1] - qs->player_pos[1], dz = s.pos[2] - qs->player_pos[2], d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > AI_ENGAGE_RANGE * AI_ENGAGE_RANGE) return;
+    const f32 range = osk_quest_actor_aggro_range(qs, a->ref, 0, AI_ENGAGE_RANGE);
+    if (d2 > range * range || range <= 0.f) return;
     qs->ai_st.engages++;
     osk_quest_actor_combat_state(qs, a->ref, OSK_PLAYER_REF, 1);
 }
@@ -5419,10 +5421,15 @@ int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b) {
     return 0;
 }
 
+/* In a faction its record has it in with `rank` (-1: named, not in it yet), unless a script moved it. */
+static int still_in(OskQuestSys *qs, u32 actor, u32 f, s32 rank) {
+    const u32 *v = osk_q_kv(qs, KV_FACTION, actor, f, 0); /* rank + 1000, 0 = no say (quest_natives.c faction_rank) */
+    return v && *v ? *v >= 1000u : rank >= 0;
+}
 /* Faction f of `actor` against the player: 1 enemy, 2 friendly, 0 neutral (member factions with a relation to one of
  * the player's factions). */
-static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, int *enemy, int *friendly) {
-    if (osk_q_faction_rank(qs, actor, f) < 0) return 0; /* removed by a script */
+static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, s32 rank, int *enemy, int *friendly) {
+    if (!still_in(qs, actor, f, rank)) return 0;
     if (osk_q_faction_rank(qs, OSK_PLAYER_REF, f) >= 0) *friendly = 1;
     const OskRecFact *fr = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, f) : NULL;
     const u32 *e = fr ? osk_q_list(qs->t.fact, fr->relations, 3) : NULL;
@@ -5447,15 +5454,6 @@ static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, int *enemy, int 
  * ALFC factions of the aliases it fills) against the player's factions, script reactions (SetEnemy) included. Before,
  * both template walks followed flag 0x2 ("use stats"), so a dragon such as Mirmulnir read its template's AI data
  * (aggression 0, no factions) and never fought. */
-/* The NPC_ that gives `actor` a part (OSK_TPL_*): its own record and what that takes the part from; `npc`, what it looks
- * like, only where that ends on a levelled list. (Alduin at Helgen looks like AlduinBase, which is aggressive; his own
- * record is not, and he leaves the player alone until a script sets him on.) */
-static const OskRecNpc *actor_part(const OskQuestSys *qs, u32 actor, u32 npc, u32 tpl) {
-    const OskRecNpc *n = osk_q_npc_part(qs, osk_q_ref_base(qs, actor), tpl);
-    if (n && !(n->template_form && (n->template_flags & tpl))) return n;
-    const OskRecNpc *p = npc ? osk_q_npc_part(qs, npc, tpl) : NULL;
-    return p ? p : osk_q_actor_npc_part(qs, actor, tpl);
-}
 static f32 actor_aggression(OskQuestSys *qs, u32 actor, const OskRecNpc *na) {
     const u32 *v = osk_q_kv(qs, KV_AV, actor, osk_rec_edid_hash(osk_av_names[OSK_AV_AGGRESSION]), 0); /* a script's SetAV */
     f32 ag = na ? (f32)na->ai[0] : 0.f;
@@ -5469,36 +5467,51 @@ int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor) {
     return pk && pk->pkdt_flags & 0x100000u;
 }
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) { return osk_quest_actor_hostile_as(qs, actor, 0); }
-/* T-CHARS4: `npc` = the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). Predators (EncWolf,
- * bears, sabre cats, mudcrabs, spriggans) are AIDT Unaggressive with the "aggro radius" flag (ai[6] bit 0) and
- * Brave/Foolhardy confidence (ai[1] >= 3): they attack whoever enters their attack radius [ASSUMED: no warn phase].
- * Deer, elk, hares, goats and foxes carry the same flag with Cowardly confidence and stay passive. */
-int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
-    if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor) || osk_quest_ignores_combat(qs, actor)) return 0;
+/* T-CHARS4: `npc` = the NPC_ the actor actually is (a levelled creature's pick; 0 = not known). Who attacks the player:
+ *  - on sight (HOSTILE_SIGHT): a script's StartCombat; Aggressive and up against an enemy faction; Very Aggressive and up
+ *    against anyone who is no friend.
+ *  - who comes near (HOSTILE_NEAR): "aggro radius behaviour" (ai[6] bit 0) is for those who are neither friend nor enemy,
+ *    whatever the aggression: Unaggressive wolves and bears, Aggressive skeevers, giants and the ...Aggro1024 bandits of
+ *    the towers and camps. Deer, elk, hares, goats and foxes carry the flag too, with Cowardly confidence, and flee. */
+enum { HOSTILE_NO, HOSTILE_NEAR, HOSTILE_SIGHT };
+static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) {
+    if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor) || osk_quest_ignores_combat(qs, actor)) return HOSTILE_NO;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
-    if (ct && *ct == OSK_PLAYER_REF) return 1; /* StartCombat(player) from a script */
-    const OskRecNpc *nf = actor_part(qs, actor, npc, OSK_TPL_FACTIONS), *na = actor_part(qs, actor, npc, OSK_TPL_AI_DATA);
-    if (!nf || !na) return 0;
+    if (ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
+    const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS), *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
+    if (!nf || !na) return HOSTILE_NO;
     const f32 ag = actor_aggression(qs, actor, na);
-    int territorial = ag < 0.5f && (na->ai[6] & 1) && na->ai[1] >= 3;
-    if (ag < 0.5f && !territorial) return 0;
+    const int territorial = (na->ai[6] & 1) && na->ai[1] >= 2;
+    if (ag < 0.5f && !territorial) return HOSTILE_NO;
     int enemy = 0, friendly = 0;
     const u32 *fe = osk_q_list(qs->t.npc, nf->factions, 2);
-    for (u32 i = 0; i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], &enemy, &friendly);
+    for (u32 i = 0; i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly);
     for (u32 k = 0, held = alias_factions(qs); k < held; k++) /* alias factions of the aliases it fills (running quests) */
         if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
-            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, &enemy, &friendly);
-    if (friendly && !enemy) return 0;
-    return enemy || ag >= 1.5f || territorial;
+            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly);
+    if (friendly && !enemy) return HOSTILE_NO;
+    if (ag >= 1.5f || (enemy && ag >= 0.5f)) return HOSTILE_SIGHT;
+    if (!territorial) return HOSTILE_NO;
+    *radius = na->aggro_radius;
+    return HOSTILE_NEAR;
+}
+int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
+    u32 r;
+    return hostile_how(qs, actor, npc, &r) != HOSTILE_NO;
+}
+f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight) {
+    u32 r = 0;
+    const int how = hostile_how(qs, actor, npc, &r);
+    return how == HOSTILE_NO ? 0.f : how == HOSTILE_NEAR && r && (f32)r < sight ? (f32)r : sight;
 }
 
 /* The factions of an actor: its record's, and those of the aliases it fills. */
 static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap) {
     u32 n = 0;
-    const OskRecNpc *nf = actor_part(qs, actor, npc, OSK_TPL_FACTIONS);
+    const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS);
     const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
     for (u32 i = 0; nf && i < nf->factions.count && n < cap; i++)
-        if (osk_q_faction_rank(qs, actor, fe[2 * i]) >= 0) out[n++] = fe[2 * i];
+        if (still_in(qs, actor, fe[2 * i], (s32)fe[2 * i + 1])) out[n++] = fe[2 * i];
     for (u32 k = 0, held = alias_factions(qs); k < held && n < cap; k++)
         if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING)) out[n++] = qs->qafc[s_held.e[k].i].faction;
     return n;
@@ -5540,7 +5553,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
     if (osk_quest_ignores_combat(qs, a)) return 0;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a, 0, 0);
     if (ct && *ct == b) return 1;
-    if (actor_aggression(qs, a, actor_part(qs, a, npc_a, OSK_TPL_AI_DATA)) < 0.5f) return 0;
+    if (actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) < 0.5f) return 0;
     u32 fa[24], fb[24];
     const u32 na = actor_factions(qs, a, npc_a, fa, 24), nb = actor_factions(qs, b, npc_b, fb, 24);
     int enemy = 0, friendly = 0;
@@ -5551,7 +5564,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
             else if (re >= 2) friendly = 1;
         }
     if (friendly) return 0; /* MQ101TemporaryFriendsFaction keeps the two sides' soldiers at Helgen off each other */
-    return enemy || actor_aggression(qs, a, actor_part(qs, a, npc_a, OSK_TPL_AI_DATA)) >= 1.5f;
+    return enemy || actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) >= 1.5f;
 }
 
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
@@ -5563,10 +5576,10 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     const OskRecNpc *nf = osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
     int enemy = 0, friendly = 0;
     const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
-    for (u32 i = 0; nf && i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], &enemy, &friendly);
+    for (u32 i = 0; nf && i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly);
     for (u32 k = 0, held = alias_factions(qs); k < held; k++)
         if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
-            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, &enemy, &friendly);
+            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly);
     return friendly && !enemy;
 }
 
