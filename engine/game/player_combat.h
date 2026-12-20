@@ -66,7 +66,7 @@ typedef struct OskPlayerCombat {
     f32 time_scale;          /* 1.0 normal, 0.75 / 0.50 while Steady Hand slow-time is active */
     f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye (default 15) */
     f32 bash_hold_t;
-    u8 reload_requested;     /* 1 = death camera elapsed; app should reload last save */
+    u8 reload_requested;     /* 1 = death camera elapsed: the last save is loaded (osk_app_death_over) */
     u8 debug_auto_revive;    /* 0 = Skyrim LE death/reload; 1 = debug auto-revive after 6 s */
     u8 power_dir;            /* OskPowerAttackDir of current/last power attack */
     u8 bash_event;           /* event for caller (clear after handling): 1=bash, 2=power bash, 3=shield charge */
@@ -128,6 +128,11 @@ void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *
 /* After osk_player_update: actions, stamina, regen, fall damage. */
 void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSettings *s, const OskPlayer *player, f32 dt,
                         const OskCombatGmst *g);
+/* The player dies: health 0, the death camera starts; reload_requested follows after death_cam_s. The one way in:
+ * osk_pcombat_update calls it as soon as health is gone, whatever took it. */
+void osk_pcombat_kill(OskPlayerCombat *pc);
+/* Alive again and at rest (a loaded save, a new game): nothing of the last fight or death is left. Health 0 -> full. */
+void osk_pcombat_revive(OskPlayerCombat *pc);
 /* 1 while the current attack's hit window is open ([hit_t - 0.1, hit_t + 0.12] of the clip). power is set for power attacks. */
 int osk_pcombat_swing_window(const OskPlayerCombat *pc, int *power);
 /* Marks the swing as resolved (one hit test outcome per swing; hits on several targets are allowed in the same frame). */

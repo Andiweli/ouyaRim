@@ -651,6 +651,10 @@ void osk_quest_set_actor_state(OskQuestSys *qs, u32 ref, u32 bits, int on);
 f32 osk_quest_ref_scale(const OskQuestSys *qs, u32 ref);                /* SetScale, else the placement's */
 int osk_quest_expression(const OskQuestSys *qs, u32 actor, s32 *mood, s32 *strength); /* SetExpressionOverride: 1 = set */
 u32 osk_quest_landing_marker(const OskQuestSys *qs, u32 actor);         /* SetForcedLandingMarker */
+f32 osk_quest_actor_alpha(const OskQuestSys *qs, u32 ref);              /* Actor.SetAlpha, 1 = opaque */
+/* An actor came into being in the game (its NPC_: `npc`): starts the scripts of its abilities that show on it (a ghost's, a
+ * conjured familiar's: magicSetActorAlphaScript) and returns the EFSH it wears for good, 0 none. Once per actor. */
+u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc);
 /* Effect shaders scripts have on `ref` (EffectShader.Play): EFSH forms; left[] = seconds left, < 0 until stopped. */
 u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *left, u32 cap);
 u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap); /* AddDependentAnimatedObjectReference */
@@ -964,7 +968,7 @@ int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor);
  * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
 /* What `actor` makes of a blow from the player: 0 an attack, 1 a friend's slip (forgiven iFriendHitCombatAllowed times
- * during a fight), 2 never minded (Actor.IgnoreFriendlyHits). */
+ * during a fight), 2 never minded (Actor.IgnoreFriendlyHits; what the player commands). */
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor);
 /* T-QUEST5: magic events from the game (or the replay bot), each to the ref's own scripts and its alias scripts:
  * OnMagicEffectApply(akCaster, akEffect) on the target of each applied effect, OnSpellCast(akSpell) on the caster
@@ -1006,6 +1010,8 @@ u64 osk_quest_ref_pose_next(const OskQuestSys *qs, u32 ref); /* the clip that fo
 int osk_quest_ref_beheaded(const OskQuestSys *qs, u32 ref);
 /* issue #4: the actor's NPC_ record lists that spell / ability (SPLO), e.g. AbDragonFrost 0xF77F9 for a frost dragon. */
 int osk_quest_npc_has_spell(OskQuestSys *qs, u32 ref, u32 spell);
+/* Makes a `base` at pos (PlaceAtMe from the game), an actor of which obeys `commander` (0 nobody). Returns the new ref. */
+u32 osk_quest_spawn(OskQuestSys *qs, u32 base, const f32 pos[3], f32 heading, u32 commander);
 u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref); /* what it was made of */
 u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
@@ -1032,6 +1038,13 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
 f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight);
 /* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
+/* `actor` obeys `commander` (0x14 = the player; 0 = nobody any more): conjured, raised or commanded. It is never hostile
+ * to the one it obeys or to anybody on that side, and fights and is fought as that one is: every hostility question above
+ * answers so (SetPlayerTeammate followers count to the player's side too, until a script sets them on the player). Saved
+ * with the quests. osk_quest_release_commanded: everybody `commander` commands goes free; returns how many. */
+void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander);
+u32 osk_quest_commander(const OskQuestSys *qs, u32 actor);
+u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);
 /* What it is doing has the Ignore Combat flag: it fights nobody meanwhile (Alduin on his rounds over Helgen's keep). */

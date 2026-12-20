@@ -700,6 +700,29 @@ static void test_hostility(Env &e) {
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_TPL_STATS) == 0);  // template for stats only: own AI (Unaggressive)
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_TRAITS) == 0);     // no AIDT
     CHECK(osk_quest_actor_hostile_as(e.qs, 0x14, NPC_WOLF) == 0);      // never the player
+
+    // Who obeys somebody is on that one's side, whatever its own record makes of people (a conjured wolf is a predator)
+    const u32 foe = 0x00FACE02, third = 0x00FACE03;
+    osk_quest_set_commander(e.qs, ref, OSK_PLAYER_REF);
+    CHECK(osk_quest_commander(e.qs, ref) == OSK_PLAYER_REF);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 0);
+    CHECK(osk_quest_actor_friend(e.qs, ref) == 2);                     // struck by its master: never minds
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);        // not even a fight begun in error sets it on him
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 0);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    CHECK(osk_quest_actors_hostile(e.qs, ref, NPC_WOLF, foe, NPC_RAIDER) == 1);   // the player's enemy is its enemy
+    CHECK(osk_quest_actors_hostile(e.qs, foe, NPC_RAIDER, ref, NPC_WOLF) == 1);   // ... and the other way about
+    CHECK(osk_quest_actors_hostile(e.qs, ref, NPC_WOLF, foe, NPC_DEER) == 0);     // it leaves in peace who does him nothing
+    osk_quest_set_commander(e.qs, third, ref);                         // what it commands in turn is the player's too
+    CHECK(osk_quest_actor_hostile_as(e.qs, third, NPC_RAIDER) == 0);
+    CHECK(osk_quest_actors_hostile(e.qs, third, NPC_RAIDER, ref, NPC_WOLF) == 0); // one side: no fights among them
+    CHECK(osk_quest_release_commanded(e.qs, OSK_PLAYER_REF) == 1);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 1);       // free: a wild wolf again
+    osk_quest_set_commander(e.qs, ref, third);                         // (a ring: nobody obeys itself round a corner)
+    CHECK(osk_quest_commander(e.qs, ref) == 0);
+    osk_quest_set_commander(e.qs, third, 0);
+    CHECK(osk_quest_commander(e.qs, third) == 0);
+    CHECK(osk_quest_actor_hostile_as(e.qs, third, NPC_RAIDER) == 1);
 }
 
 // ---------------------------------------------------------------- T-QUEST5

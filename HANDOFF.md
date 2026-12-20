@@ -1040,3 +1040,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - HOST, osk-sim with MQ103 at stage 50: the world map's pin moves from the way out (0002893F) to the entrance (00015DA5).
     - Open: osk-navmesh drops 33 navmeshes with a stray vertex (Ustengrav01 and others), so actors have none there. The markers keep
       them. Not touched here.
+  - Summons, death, sound indoors (branch fix/dungeon-audio-summon-death, 2026-12-20; HOST + Vita build, hardware pending). Contracts:
+    INTERFACES.md "Commanded actors, see-through actors, the player's death".
+    - Summons: nothing recorded whose side a conjured actor was on, so the familiar (a territorial predator by its record) attacked
+      the player, and its ability (SetAlpha script + EFSH) was never run. HOST: obeys, fights skeletons (00027D1C), fades after 60 s.
+    - Death: `reload_requested` was set and read by nobody. HOST: dies, 3.5 s, the save loads, alive; twice in a row.
+    - EMULATOR: the familiar is see-through and blue in Riverwood; after the player's death slot 1 loads and the game goes on.
+    - Sound indoors (issue #19): v0.6.0-beta's mixer clips in 560 of 561 interiors, the one since b8762cc0 in none. Here only an
+      s32 overflow at full wet + early gain is gone.
+    - Open: Reanimate only gives a notice (no corpse rises). EffectShader.Play and the hit shaders of spells are not drawn.

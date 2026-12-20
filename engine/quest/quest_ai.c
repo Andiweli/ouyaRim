@@ -1425,19 +1425,30 @@ u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target) {
     if (slot < OSK_Q_SUMMONS) {
         u32 old = qs->summons[slot].ref;
         if (old && !osk_q_ref_dead(qs, old) && !osk_quest_ref_disabled(qs, old)) return 0; /* still there */
-        if (old) { RefState *rs = osk_q_ref(qs, old, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); }
+        if (old) { RefState *rs = osk_q_ref(qs, old, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); osk_q_kv_remove(qs, KV_COMMANDER, old, 0); }
     } else {
         slot = qs->summon_rr++ % OSK_Q_SUMMONS;
-        if (qs->summons[slot].ref) { RefState *rs = osk_q_ref(qs, qs->summons[slot].ref, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); }
+        if (qs->summons[slot].ref) { RefState *rs = osk_q_ref(qs, qs->summons[slot].ref, 0); if (rs) rs->flags |= RS_DELETED, osk_q_bump_enable_gen(qs); osk_q_kv_remove(qs, KV_COMMANDER, qs->summons[slot].ref, 0); }
     }
     u32 f = osk_q_place(qs, npc, target ? target : caster);
     qs->summons[slot].caster = caster;
     qs->summons[slot].ref = f;
+    osk_quest_set_commander(qs, f, caster);
     qs->ai_st.summons++;
     if (f) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0); /* the base's scripts (phantom form) */
     if (getenv("OSK_QUEST_TRACE"))
         OSK_LOGI("TRACE %08X casts %08X: conjures %08X (base %08X) at %08X", (unsigned)caster, (unsigned)form, (unsigned)f, (unsigned)npc,
                  (unsigned)(target ? target : caster));
+    return f;
+}
+u32 osk_quest_spawn(OskQuestSys *qs, u32 base, const f32 pos[3], f32 heading, u32 commander) {
+    const u32 f = qs && base ? osk_q_place(qs, base, OSK_PLAYER_REF) : 0;
+    RefState *r = f ? osk_q_ref(qs, f, 0) : NULL;
+    if (!r) return 0;
+    if (pos && fabsf(pos[0]) + fabsf(pos[1]) + fabsf(pos[2]) > 1.f) memcpy(r->pos, pos, sizeof r->pos);
+    r->rot[0] = r->rot[1] = 0.f, r->rot[2] = heading;
+    if (commander && osk_rec_find(qs->t.npc, base)) osk_quest_set_commander(qs, f, commander);
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
     return f;
 }
 u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref) {
@@ -4927,6 +4938,12 @@ static void fx_script_event(OskQuestSys *qs, u32 slot, const char *ev) {
     OskScriptValue a[2] = {osk_script_obj(qs->fx_recent[slot].target, 0), osk_script_obj(qs->fx_recent[slot].caster, 0)};
     osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, ev), a, 2);
 }
+void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef) { /* (no slot: it never runs out) */
+    if (!qs->bind || !osk_script_bindings_find(qs->bind, mgef)) return;
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, mgef, 0);
+    OskScriptValue a[2] = {osk_script_obj(actor, 0), osk_script_obj(actor, 0)};
+    osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, "oneffectstart"), a, 2);
+}
 static void fx_script_finish(OskQuestSys *qs, u32 slot) {
     if (!qs->fx_recent[slot].scripted) return;
     qs->fx_recent[slot].scripted = 0;
@@ -5454,6 +5471,49 @@ static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, s32 rank, int *e
  * ALFC factions of the aliases it fills) against the player's factions, script reactions (SetEnemy) included. Before,
  * both template walks followed flag 0x2 ("use stats"), so a dragon such as Mirmulnir read its template's AI data
  * (aggression 0, no factions) and never fought. */
+/* Commanded actors: what somebody conjured, raised or took command of fights on that one's side. Its own record says
+ * nothing about it (EncSummonFamiliar is a wolf that goes for whoever comes near), so who is whose enemy is asked of the
+ * one it obeys. */
+void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander) {
+    if (!qs || !actor || actor == OSK_PLAYER_REF) return;
+    for (u32 i = 0; !commander && i < OSK_Q_SUMMONS; i++) /* (command over somebody's summon ends: its conjurer's again) */
+        if (qs->summons[i].ref == actor) commander = qs->summons[i].caster;
+    for (u32 c = commander, hop = 0; c && hop < 8; c = osk_quest_commander(qs, c), hop++)
+        if (c == actor) commander = 0; /* nobody obeys itself, round any corner */
+    if (!commander) { osk_q_kv_remove(qs, KV_COMMANDER, actor, 0); return; }
+    u32 *k = osk_q_kv(qs, KV_COMMANDER, actor, 0, 1);
+    if (k) *k = commander;
+    u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0); /* what it was fighting before is over */
+    if (ct && *ct) osk_quest_actor_combat_state(qs, actor, 0, 0);
+    osk_q_combat_over(qs, actor);
+}
+u32 osk_quest_commander(const OskQuestSys *qs, u32 actor) {
+    const u32 *k = qs && actor ? osk_q_kv((OskQuestSys *)qs, KV_COMMANDER, actor, 0, 0) : NULL;
+    return k ? *k : 0;
+}
+u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander) {
+    u32 n = 0;
+    for (u32 i = 0; qs && i < qs->kv_cap;) {
+        const KvSlot *s = &qs->kv[i];
+        if (s->kind != KV_COMMANDER || s->val != commander) { i++; continue; }
+        osk_q_kv_remove(qs, KV_COMMANDER, s->a, 0); /* another slot may move in here: looked at again */
+        n++;
+    }
+    return n;
+}
+/* Whose side `actor` is on: the living commander at the end of the chain, the player for a teammate nobody has turned
+ * against the player, else itself. */
+static u32 side_of(OskQuestSys *qs, u32 actor) {
+    for (int hop = 0; hop < 8 && actor && actor != OSK_PLAYER_REF; hop++) {
+        const u32 c = osk_quest_commander(qs, actor);
+        if (c && !ref_dead(qs, c)) { actor = c; continue; }
+        const u32 *mate = osk_q_kv(qs, KV_TEAMMATE, actor, 0, 0), *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
+        if (mate && *mate && !(ct && *ct == OSK_PLAYER_REF)) return OSK_PLAYER_REF;
+        break;
+    }
+    return actor;
+}
+int osk_q_same_side(OskQuestSys *qs, u32 a, u32 b) { return a && b && side_of(qs, a) == side_of(qs, b); }
 static f32 actor_aggression(OskQuestSys *qs, u32 actor, const OskRecNpc *na) {
     const u32 *v = osk_q_kv(qs, KV_AV, actor, osk_rec_edid_hash(osk_av_names[OSK_AV_AGGRESSION]), 0); /* a script's SetAV */
     f32 ag = na ? (f32)na->ai[0] : 0.f;
@@ -5476,6 +5536,9 @@ int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) { return osk_quest_actor
 enum { HOSTILE_NO, HOSTILE_NEAR, HOSTILE_SIGHT };
 static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor) || osk_quest_ignores_combat(qs, actor)) return HOSTILE_NO;
+    const u32 side = side_of(qs, actor);
+    if (side == OSK_PLAYER_REF) return HOSTILE_NO;                /* the player's own */
+    if (side != actor) return hostile_how(qs, side, 0, radius);   /* as whom it fights for */
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
     const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS), *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
@@ -5520,6 +5583,7 @@ static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap
  * faction counts as allies), 0 neutral. */
 int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
     if (!qs || !a || !b || a == b) return 0;
+    if ((osk_quest_commander(qs, a) || osk_quest_commander(qs, b)) && osk_q_same_side(qs, a, b)) return 2;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a, 0, 0), *cb = osk_q_kv(qs, KV_COMBAT, b, 0, 0);
     if ((ct && *ct == b) || (cb && *cb == a)) return 1;
     if (b == OSK_PLAYER_REF && osk_quest_actor_hostile(qs, a)) return 1;
@@ -5552,7 +5616,16 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
     if (!qs || !a || !b || a == b || ref_dead(qs, a) || ref_dead(qs, b)) return 0;
     if (osk_quest_ignores_combat(qs, a)) return 0;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a, 0, 0);
+    const u32 sa = side_of(qs, a), sb = side_of(qs, b);
+    if (sa == sb) return ct && *ct == b && !osk_quest_commander(qs, a) && !osk_quest_commander(qs, b); /* (a script's brawl) */
     if (ct && *ct == b) return 1;
+    if (sa != a || sb != b) { /* somebody's own: the quarrels of the one it fights for, whoever began them */
+        if (sa == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sb, sb == b ? npc_b : 0)) return 1; }
+        else if (sb == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sa, sa == a ? npc_a : 0)) return 1; }
+        else if (osk_quest_actors_hostile(qs, sa, sa == a ? npc_a : 0, sb, sb == b ? npc_b : 0) ||
+                 osk_quest_actors_hostile(qs, sb, sb == b ? npc_b : 0, sa, sa == a ? npc_a : 0)) return 1;
+        if (osk_quest_commander(qs, a) || osk_quest_commander(qs, b)) return 0; /* a follower has its own enemies besides */
+    }
     if (actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) < 0.5f) return 0;
     u32 fa[24], fb[24];
     const u32 na = actor_factions(qs, a, npc_a, fa, 24), nb = actor_factions(qs, b, npc_b, fb, 24);
@@ -5570,6 +5643,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     const RefState *r = osk_q_ref(qs, actor, 0);
     if (r && r->flags & RS_IGNORE_FRIEND) return 2;
+    if (osk_quest_commander(qs, actor) && side_of(qs, actor) == OSK_PLAYER_REF) return 2; /* a summon never turns on its master */
     const u32 *rel = osk_q_kv(qs, KV_REL, actor, OSK_PLAYER_REF, 0), *mate = osk_q_kv(qs, KV_TEAMMATE, actor, 0, 0);
     if (mate && *mate) return 1;
     if (rel && *rel != 1000u) return *rel > 1000u;
@@ -6004,6 +6078,11 @@ void osk_q_ai_reset(OskQuestSys *qs) {
 /* After a version 2 load restored the runtime tables: values that point into the replaced session are rebuilt. */
 void osk_q_ai_after_load(OskQuestSys *qs) {
     for (u32 i = 0; i < qs->ntethers; i++) qs->tethers[i].settled = 0; /* snap the cart springs to the saved pose */
+    for (u32 i = 0; i < OSK_Q_SUMMONS; i++) /* a save from before KV_COMMANDER */
+        if (qs->summons[i].ref && qs->summons[i].caster && !osk_quest_commander(qs, qs->summons[i].ref)) {
+            u32 *k = osk_q_kv(qs, KV_COMMANDER, qs->summons[i].ref, 0, 1);
+            if (k) *k = qs->summons[i].caster;
+        }
     u32 nfx = 0;
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++) nfx += qs->fx_recent[i].scripted && qs->fx_recent[i].until > qs->fx_clock;
     qs->nfx_scripted = nfx;

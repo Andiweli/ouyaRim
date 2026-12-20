@@ -388,6 +388,7 @@ static struct {
     int played;           /* unpaused frames since boot / last new game */
     int settings_dirty;
     int pending_slot;     /* slot of an in-flight READ (-1 none) */
+    OskSaveReload death;  /* the player died: which saves were tried */
     int pending_save;     /* slot of an in-flight WRITE (-1 none) */
     u32 last_ser_us;
     OskMenuInput menu_input;
@@ -470,6 +471,7 @@ static void apply_settings(void) {
 }
 
 static void do_save(int slot, const OskUiContext *c) {
+    if (osk_app_player_dead()) { osk_ui_message("YOU CANNOT SAVE NOW", 2.f); return; }
     char label[48];
     osk_ui_location_label(label, sizeof label, c);
     OskSaveMeta m;
@@ -500,10 +502,10 @@ static void start_load(int slot) {
     }
 }
 
-static void apply_image(const void *data, u32 size, const char *what) {
+static int apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
-    if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return; }
-    if (r == OSK_ERR_FORMAT) { osk_ui_message("SAVE IS CORRUPT", 3.f); return; }
+    if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return 0; }
+    if (r == OSK_ERR_FORMAT) { osk_ui_message("SAVE IS CORRUPT", 3.f); return 0; }
     OskSaveImage img;
     if (osk_save_parse(data, size, &img) == OSK_OK) osk_ui_map_read_chunk(&img);
     osk_ui_open(OSK_UI_NONE);
@@ -512,6 +514,25 @@ static void apply_image(const void *data, u32 size, const char *what) {
     char msg[64];
     snprintf(msg, sizeof msg, "LOADED %s", what);
     osk_ui_message(msg, 2.5f);
+    osk_save_autosave_drop();
+    return 1;
+}
+
+/* The player died: after the death camera the last save loads by itself, an older one if that fails, and without any the
+ * title screen comes (New Game starts over). */
+static void death_frame(int route_owns_input) {
+    int slot = -1;
+    if (S.pending_slot >= 0 && !S.death.reading) return; /* the player picked a save meanwhile */
+    const OskReloadStep st = osk_save_reload_tick(&S.death, osk_app_death_over() && !route_owns_input, &slot);
+    if (st == OSK_RELOAD_READING) {
+        OSK_LOGI("death: loading slot %d", slot);
+        S.pending_slot = slot;
+        osk_ui_message("LOADING...", 10.f);
+    } else if (st == OSK_RELOAD_NONE_LEFT) {
+        OSK_LOGI("death: no save to load: title screen");
+        osk_ui_open(OSK_UI_TITLE);
+        osk_app_pause(1);
+    }
 }
 
 static void handle_io(void) {
@@ -532,13 +553,15 @@ static void handle_io(void) {
     } else if (r.op == OSK_SAVE_OP_READ && r.slot != OSK_SAVE_SLOT_SETTINGS) {
         OSK_LOGI("save: read slot %d %u bytes in %u us (worker) -> %d", r.slot, r.size, r.io_us, (int)r.result);
         S.pending_slot = -1;
+        int ok = 0;
         if (r.result == OSK_OK) {
             u64 t0 = osk_time_us();
-            apply_image(r.data, r.size, r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME");
+            ok = apply_image(r.data, r.size, r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME");
             OSK_LOGI("save: apply %u us (game thread)", (unsigned)(osk_time_us() - t0));
         } else {
             osk_ui_message(r.result == OSK_ERR_FORMAT ? "SAVE IS CORRUPT" : "LOAD FAILED", 3.f);
         }
+        if (!ok) osk_save_reload_failed(&S.death);
     }
     if (r.op != OSK_SAVE_OP_READ) { /* scans happen after writes/deletes too: keep save_index ahead of every slot */
         const u32 mx = osk_save_io_max_index();
@@ -1515,7 +1538,7 @@ int main(void) {
                 sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
             int auto_slot = -1;
             OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
-            if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 &&
+            if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead() &&
                 osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
                 do_save(auto_slot, &ctx);
             }
@@ -1529,6 +1552,7 @@ int main(void) {
             osk_console_update(&in, dt > 0.1f ? 0.1f : dt);
             memset(&in, 0, sizeof in);
         }
+        death_frame(route_owns_input || CAP.on || osk_app_combat_info()->autoplay);
         if (S.settings_dirty && !osk_save_io_busy()) {
             u32 n = osk_ui_settings_image(S.img, IMG_CAP);
             if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
@@ -1542,6 +1566,10 @@ int main(void) {
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() &&
             F && F->transition == OSK_APP_TRANSITION_NONE && !route_owns_input);
+        if (osk_app_player_dead()) { /* the dead open nothing but the system menu */
+            shortcut = OSK_MENU_SHORTCUT_NONE;
+            if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;
+        }
         if (rm_frame(&in, dt)) {
             memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
         } else if (!osk_ui_active() && osk_app_magic_menu_open()) {

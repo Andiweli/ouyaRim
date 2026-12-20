@@ -197,17 +197,35 @@ const OskSaveSlotInfo *osk_save_io_slot(int slot) {
     return &IO.slots[slot];
 }
 
-int osk_save_io_latest(void) {
+static int slot_newer(int a, int b) { /* of two valid slots; equals: the lower slot */
+    const OskSaveHeader *x = &IO.slots[a].hdr, *y = &IO.slots[b].hdr;
+    if (x->save_index != y->save_index) return x->save_index > y->save_index;
+    if (x->timestamp != y->timestamp) return x->timestamp > y->timestamp;
+    return a < b;
+}
+int osk_save_io_latest_before(int slot) {
     int best = -1;
+    if (slot >= OSK_SAVE_TOTAL_SLOTS) return -1;
     for (int s = 0; s < OSK_SAVE_TOTAL_SLOTS; s++) {
-        const OskSaveSlotInfo *si = &IO.slots[s];
-        if (!si->valid) continue;
-        if (best < 0) { best = s; continue; }
-        const OskSaveHeader *a = &si->hdr, *b = &IO.slots[best].hdr;
-        if (a->save_index > b->save_index || (a->save_index == b->save_index && a->timestamp > b->timestamp)) best = s;
+        if (s == slot || !IO.slots[s].valid || (slot >= 0 && !slot_newer(slot, s))) continue;
+        if (best < 0 || slot_newer(s, best)) best = s;
     }
     return best;
 }
+int osk_save_io_latest(void) { return osk_save_io_latest_before(-1); }
+
+OskReloadStep osk_save_reload_tick(OskSaveReload *r, int wanted, int *slot) {
+    if (!wanted) { memset(r, 0, sizeof *r); return OSK_RELOAD_NOTHING; }
+    if (r->reading || r->gave_up || osk_save_io_busy()) return OSK_RELOAD_NOTHING;
+    const int s = osk_save_io_latest_before(r->tried - 1);
+    if (s < 0) { r->gave_up = 1; return OSK_RELOAD_NONE_LEFT; }
+    if (osk_save_io_read(s) != OSK_OK) return OSK_RELOAD_NOTHING; /* the next tick asks again */
+    r->tried = s + 1;
+    r->reading = 1;
+    if (slot) *slot = s;
+    return OSK_RELOAD_READING;
+}
+void osk_save_reload_failed(OskSaveReload *r) { r->reading = 0; }
 
 u32 osk_save_io_max_index(void) {
     u32 best = 0;
@@ -253,6 +271,11 @@ void osk_save_autosave_get_config(OskAutosaveConfig *out) {
 void osk_save_autosave_reset(void) {
     memset(&AUTO, 0, sizeof AUTO);
     auto_ensure_init();
+}
+
+void osk_save_autosave_drop(void) {
+    AUTO.pending = OSK_AUTOSAVE_NONE;
+    AUTO.menu_elapsed_sec = 0.0f;
 }
 
 static int auto_reason_allowed(OskAutosaveReason reason) {

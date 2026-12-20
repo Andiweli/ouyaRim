@@ -1855,6 +1855,7 @@ static void fol_release(Actor *a);
 static void fol_ref_state(u32 ref, OskActorRefState *st);
 static int fol_follows(u32 ref);
 static void followers_step(const f32 player[3]);
+static void veils_step(f32 dt);
 static void killmove_step(Actor *a, f32 dt);
 static const OskRagdollDef *rag_def_of(const AnimSet *S);
 static f32 clampf(f32 v, f32 lo, f32 hi);
@@ -5695,6 +5696,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     }
     spawn_update(cam, col);
     followers_step(player);
+    veils_step(dt);
     if (G.nav_ok) { /* F5: stream navmesh cells around the camera, run queued path searches (budgeted) */
         osk_nav_update(cam);
         st->nav_us = osk_nav_stats()->update_us;
@@ -5995,6 +5997,89 @@ static void mat34_mul(const f32 *a, const f32 *b, f32 *o) { /* o = a * b (3x4 af
     }
 }
 
+/* ---- see-through actors (actor.h osk_actors_set_alpha) */
+#define VEILS 48
+#define VEIL_GLOW_COVER 0.35f /* the shader's film shows where the body does not: a ghost of alpha 0.1 is still to be seen */
+static struct Veil {
+    u32 ref, used;
+    f32 alpha[3], there[3]; /* now, to, per second */
+    u8 glow[3];
+} s_veil[VEILS];
+static u32 s_veil_n;
+static struct Veil *veil_find(u32 ref, int create) {
+    u32 at = 0;
+    for (u32 i = 0; i < s_veil_n; i++)
+        if (s_veil[i].ref == ref) return &s_veil[i];
+    if (!create || !ref) return NULL;
+    if (s_veil_n < VEILS) at = s_veil_n++;
+    else
+        for (u32 i = 1; i < VEILS; i++) if (s_veil[i].used < s_veil[at].used) at = i; /* the one longest out of sight */
+    memset(&s_veil[at], 0, sizeof s_veil[at]);
+    s_veil[at].ref = ref;
+    s_veil[at].used = G.frame;
+    s_veil[at].alpha[0] = s_veil[at].alpha[1] = s_veil[at].there[0] = s_veil[at].there[1] = 1.f;
+    return &s_veil[at];
+}
+static void veil_to(f32 v[3], f32 to, f32 fade_s) {
+    to = to > 0.f ? (to < 1.f ? to : 1.f) : 0.f;
+    v[1] = to;
+    v[2] = fade_s > 0.f ? fabsf(to - v[0]) / fade_s : 0.f;
+    if (fade_s <= 0.f) v[0] = to;
+}
+static void veil_step(f32 v[3], f32 dt) {
+    const f32 d = v[1] - v[0], s = v[2] * dt;
+    v[0] = fabsf(d) <= s || v[2] <= 0.f ? v[1] : v[0] + (d > 0.f ? s : -s);
+}
+static void veils_step(f32 dt) {
+    for (u32 i = 0; i < s_veil_n;) {
+        struct Veil *v = &s_veil[i];
+        veil_step(v->alpha, dt), veil_step(v->there, dt);
+        if (v->alpha[0] >= 1.f && v->alpha[1] >= 1.f && v->there[0] >= 1.f && v->there[1] >= 1.f && !(v->glow[0] | v->glow[1] | v->glow[2]))
+            *v = s_veil[--s_veil_n]; /* as anybody else */
+        else i++;
+    }
+}
+void osk_actors_set_alpha(u32 ref, f32 alpha, f32 fade_s) {
+    struct Veil *v = veil_find(ref, alpha < 1.f);
+    if (v) veil_to(v->alpha, alpha, fade_s);
+}
+void osk_actors_set_presence(u32 ref, f32 to, f32 fade_s) {
+    struct Veil *v = veil_find(ref, to < 1.f);
+    if (v) veil_to(v->there, to, fade_s);
+}
+void osk_actors_set_glow(u32 ref, const u8 rgb[3]) {
+    struct Veil *v = veil_find(ref, rgb && (rgb[0] | rgb[1] | rgb[2]));
+    if (v && rgb) memcpy(v->glow, rgb, 3);
+    else if (v) memset(v->glow, 0, 3);
+}
+void osk_actors_clear_looks(void) { s_veil_n = 0; }
+static f32 veil_cover(const struct Veil *v) {
+    const f32 a = v->alpha[0];
+    if (a <= 0.01f) return 0.f; /* SetAlpha(0): not to be seen at all */
+    return v->there[0] * (v->glow[0] | v->glow[1] | v->glow[2] ? a + (1.f - a) * VEIL_GLOW_COVER : a);
+}
+f32 osk_actors_opacity(u32 ref, u8 glow[3]) {
+    const struct Veil *v = veil_find(ref, 0);
+    if (glow) { if (v) memcpy(glow, v->glow, 3); else memset(glow, 0, 3); }
+    return v ? veil_cover(v) : 1.f;
+}
+static u16 s_emit_fade;   /* the actor being drawn: OskDrawItem.dither_fade, and the tint that goes with it */
+static u8 s_emit_glow[4];
+static int veil_begin(const Actor *a) { /* 0 = nothing of it is drawn */
+    struct Veil *v = s_veil_n ? veil_find(a->ref_id, 0) : NULL;
+    s_emit_fade = 0;
+    if (!v) return 1;
+    v->used = G.frame;
+    const f32 c = veil_cover(v);
+    const int glows = (v->glow[0] | v->glow[1] | v->glow[2]) != 0;
+    if (c < 0.02f) return 0;
+    if (c >= 0.995f && !glows) return 1;
+    s_emit_fade = (u16)(c >= 0.995f ? 254.f : c * 254.f + 0.5f);
+    memcpy(s_emit_glow, v->glow, 3);
+    s_emit_glow[3] = glows ? 255 : 0;
+    return 1;
+}
+
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones,
                 const Actor *a, u8 sun_shade) {
     if (out->count >= out->capacity) return 0;
@@ -6003,6 +6088,10 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     memset(it->actor_tint, 0, sizeof it->actor_tint);
     it->sun_shade = sun_shade; /* T-CHARS3: the whole actor (skin, clothes, hair, attachments) in or out of the sun */
     it->lod_cell_mask = 0;
+    if (s_emit_fade) {
+        if (sub->pass == OSK_PASS_TRANSLUCENT) it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = (u8)s_emit_fade;
+        else it->dither_fade = s_emit_fade, memcpy(it->tint, s_emit_glow, 4);
+    }
     it->snow = OSK_DRAW_BODY;
     if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
     else if (a && sub->shader == OSK_SHADER_HAIR) memcpy(it->actor_tint, a->hair_tint, 4);
@@ -6098,6 +6187,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 continue;
             }
         }
+        if (!veil_begin(a)) continue;
         f32 t = (a->dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         u32 d = (u32)(t * 16777215.0f);
@@ -6215,7 +6305,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             for (u32 j = 0; j < bn; j++) {
                 if (!emit(out, g, &subs[j], d, aw, NULL, NULL, shade)) goto done;
                 OskDrawItem *it = &out->items[out->count - 1];
-                it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = wba;
+                it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = s_emit_fade ? (u8)(wba * s_emit_fade / 255u) : wba;
                 attach++;
             }
         }
@@ -6228,7 +6318,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 if (!emit(out, g, &subs[j], d, aw, NULL, NULL, shade)) goto done;
         }
         /* (who rides in a cart throws none: the cart has none for theirs to go with) */
-        if (s_shadows_on && !v->interior && sv > 0.5f && !in_vehicle(a) && a->dist < 2200.f && !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate)) {
+        if (s_shadows_on && !s_emit_fade && !v->interior && sv > 0.5f && !in_vehicle(a) && a->dist < 2200.f && !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate)) {
             u32 at = cast_n; /* the nearest, in order */
             while (at && cast[at - 1].dist > a->dist) at--;
             if (at < OSK_ARRAY_COUNT(cast)) {
@@ -6239,6 +6329,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
     }
 done:
+    s_emit_fade = 0;
     s_shadow_n = 0;
     for (u32 k = 0; k < cast_n; k++)
         s_shadow_n += osk_shadow_rig_caps(&G.sets[cast[k].a->set].shadow, &G.sets[cast[k].a->set].skel, (const f32(*)[12])cast[k].a->model,
@@ -6284,6 +6375,7 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         const Actor *a = &G.actors[i];
         if (!a->active || !a->model_valid || (!a->visible && !a->shadow_near)) continue;
+        if (s_veil_n && osk_actors_opacity(a->ref_id, NULL) < 0.995f) continue; /* (a ghost throws no shadow) */
         /* Riders sitting inside carts cast no separate shadow (matching commit 8a64f543 & saving cart-ride GPU!). */
         if (in_vehicle(a)) continue;
         const f32 dx = a->pos[0] - cen[0], dy = a->pos[1] - cen[1], dz = a->pos[2] - cen[2];

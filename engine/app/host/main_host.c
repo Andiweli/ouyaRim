@@ -31,6 +31,8 @@
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/host/ui_shots.h"
 #include "app/app.h"
+#include "app/app_magic.h"
+#include "ui/ui_console.h"
 #include "app/route.h"
 #include "app/quality.h"
 #include "actor/actor.h"
@@ -641,6 +643,9 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   walk T           the player walks straight on for T seconds
  *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
  *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
+ *   cast SPELL       the player's spell takes effect (hex), 150 units north     hurt N   the player loses N health
+ *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
+ *                                                                       death camera to end, then loads FILE
  *   limit T          every wait gives up after T seconds                quit          ends the run */
 static int s_script_walks; /* the player walks straight on */
 static int sim_script(const OskAppFrame *F, f32 dt) {
@@ -683,6 +688,19 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
             const u32 n = save_now();
             if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
         }
+        else if (!strcmp(cmd, "cast")) {
+            sscanf(a, "%x", &q);
+            const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
+            printf("script: cast %08x: %d effects\n", q, app_magic_cast_now(q, p));
+        }
+        else if (!strcmp(cmd, "hurt")) { char t[64]; snprintf(t, sizeof t, "player.modav health -%s", a); osk_console_exec(t); }
+        else if (!strcmp(cmd, "console")) osk_console_exec(a);
+        else if (!strcmp(cmd, "reload")) {
+            if (!osk_app_death_over() && waited < limit) return 0;
+            printf("script: dead %d, death over %d after %.1f s, health %.0f\n", osk_app_player_dead(), osk_app_death_over(), (double)waited, (double)osk_app_combat_info()->av[0]);
+            if (load_file(a, 0)) printf("script: load FAILED\n");
+            printf("script: after the load: dead %d, health %.0f\n", osk_app_player_dead(), (double)osk_app_combat_info()->av[0]);
+        }
         else if (!strcmp(cmd, "killfoes") || !strcmp(cmd, "dump")) {
             OskActorState as[64];
             const u32 n = osk_actors_list(as, 64);
@@ -691,6 +709,10 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
                 const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
                 if (dx * dx + dy * dy > r * r) continue;
                 const OskCombatant *c = osk_combatant_get(as[i].ref_id);
+                u8 gl[3];
+                const f32 op = osk_actors_opacity(as[i].ref_id, gl);
+                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
+                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (double)op, gl[0], gl[1], gl[2]);
                 if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
                 else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
             }
