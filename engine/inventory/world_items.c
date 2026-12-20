@@ -42,6 +42,28 @@ static void free_drop(u32 i) {
     memset(&W.drop[i], 0, sizeof W.drop[i]);
 }
 
+/* The levelled lists dropped in a save from before issue #29: what each gives lies in its place. */
+u32 inv_drops_unlist(void) {
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {
+        if (!W.drop[i].used || !inv_is_lvli(W.drop[i].form)) continue;
+        const OskDroppedItem was = W.drop[i];
+        OskInvStack st[16];
+        OskInventory got;
+        osk_inv_init(&got, st, 16);
+        osk_inv_add(&got, was.form, was.count, 0);
+        free_drop(i);
+        for (u32 g = 0, k = 0; g < got.n && k < OSK_WITEMS_DROPPED_MAX; k++) {
+            if (W.drop[k].used) continue;
+            W.drop[k] = was;
+            W.drop[k].form = got.s[g].form, W.drop[k].count = got.s[g].count;
+            g++;
+        }
+        n++;
+    }
+    return n;
+}
+
 void osk_witems_reset(void) {
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) free_drop(i);
     u32 nidx = W.nidx;

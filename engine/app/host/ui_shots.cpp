@@ -113,7 +113,7 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     Step &st = g_step[g_at];
     OskItemInfo info;
     for (auto &g : g_give)
-        if (osk_items_get(g.first, &info)) osk_inv_add(osk_inv_player(), g.first, g.second, 0);
+        if (osk_items_is_list(g.first) || osk_items_get(g.first, &info)) osk_inv_add(osk_inv_player(), g.first, g.second, 0);
         else app_magic_learn(g.first);
     g_give.clear();
     if (!st.open.empty()) {

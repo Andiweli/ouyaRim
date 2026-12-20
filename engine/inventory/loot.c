@@ -349,6 +349,13 @@ u32 osk_loot_stored(void) {
 
 /* v1: magic, version, containers; each {ref, base, kind, stacks} + the stacks.
  * v2: each {ref, base, kind, stacks, level, zone, extras} + the stacks + their extra data; then the merchants. */
+u32 osk_loot_unlist(void) {
+    u32 n = inv_unlist(osk_inv_player());
+    for (u32 i = 0; i < OSK_CONT_MAX; i++)
+        if (C.s[i].used) n += inv_unlist(&C.s[i].inv);
+    return n + inv_drops_unlist();
+}
+
 #define LOOT_MAGIC OSK_FOURCC('O', 'S', 'L', 'T')
 u32 osk_loot_save(void *dst, u32 cap) {
     u8 *p = (u8 *)dst, *end = p + cap;

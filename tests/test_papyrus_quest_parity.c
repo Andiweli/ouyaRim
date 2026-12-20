@@ -84,6 +84,8 @@ static const Nat kNat[] = {
     {"game", "setinchargen", "bbb", 'n', 1}, {"game", "addachievement", "i", 'n', 1}, {"game", "precachechargen", "", 'n', 1}, {"game", "precachechargenclear", "", 'n', 1},
     {"objectreference", "adddependentanimatedobjectreference", "o", 'b', 0}, {"objectreference", "removedependentanimatedobjectreference", "o", 'b', 0},
     {"objectreference", "hasnode", "s", 'b', 0}, {"objectreference", "playimpacteffect", "osffffbb", 'b', 0}, {"weather", "getclassification", "", 'i', 0},
+    {"objectreference", "additem", "oi", 'n', 0}, {"objectreference", "removeitem", "oi", 'n', 0}, {"objectreference", "placeatme", "oi", 'o', 0},
+    {"objectreference", "getbaseobject", "", 'o', 0},
     {"quest", "isstarting", "", 'b', 0}, {"quest", "isstopping", "", 'b', 0}, {"quest", "start", "", 'b', 0}, {"quest", "stop", "", 'n', 0}, {"quest", "isrunning", "", 'b', 0},
     {"actor", "getequippeditemtype", "i", 'i', 0}, {"actor", "hasmagiceffect", "o", 'b', 0}, {"actor", "hasmagiceffectwithkeyword", "o", 'b', 0},
     {"objectreference", "setscale", "f", 'n', 0}, {"objectreference", "getscale", "", 'f', 0}, {"objectreference", "setactorowner", "o", 'n', 0}, {"objectreference", "getactorowner", "", 'o', 0},
@@ -547,6 +549,23 @@ static int who(u32 a) { return a == PLAYER ? 0 : a == ANNA ? 1 : a == BORIS ? 2 
 static int av_get(void *u, u32 a, int av, int base, f32 *out) { (void)u, (void)base; if (av != AV_SPEECH || who(a) < 0) return 0; *out = G.speech[who(a)]; return 1; }
 static s32 av_level(void *u, u32 a) { (void)u; return who(a) < 0 ? -1 : (s32)G.level[who(a)]; }
 static s32 item_count(void *u, u32 c, u32 item) { (void)u; return c == PLAYER && item == 0xF ? G.gold : -1; }
+enum { LVL_GOLD = 0x520, LVL_TWO = 0x521, LVL_NOTHING = 0x522, GOLD = 0xF, AXE = 0x523 }; /* issue #29: levelled lists */
+static int item_roll(void *u, u32 list, s32 count, u32 *form, s32 *n, u32 cap) {
+    (void)u;
+    CHECK(cap >= 2 && count > 0);
+    if (list == LVL_GOLD) { form[0] = GOLD, n[0] = 250 * count; return 1; }
+    if (list == LVL_TWO) { form[0] = AXE, n[0] = count, form[1] = GOLD, n[1] = 5; return 2; }
+    return list == LVL_NOTHING ? 0 : -1;
+}
+static s32 held(World *w, u32 ref, u32 item) {
+    u32 it[32];
+    s32 n[32], sum = 0;
+    for (u32 i = 0, k = osk_quest_held_items(w->qs, ref, it, n, 32); i < k; i++) {
+        CHECK(it[i] < LVL_GOLD || it[i] > LVL_NOTHING); /* never the list itself */
+        if (it[i] == item) sum += n[i];
+    }
+    return sum;
+}
 static int world_cond(void *u, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     (void)u, (void)p1, (void)p2;
     if (func == 711 && ref == PLAYER) { *v = G.light; return 1; }
@@ -568,7 +587,7 @@ static void world_open(World *w, int callbacks, u32 slice_us) {
     OskQuestItemFns it;
     OskQuestWorldFns wf;
     memset(&it, 0, sizeof it), memset(&wf, 0, sizeof wf);
-    it.count = item_count, wf.condition = world_cond;
+    it.count = item_count, it.roll = item_roll, wf.condition = world_cond;
     osk_quest_sys_set_av_fns(w->qs, &av);
     osk_quest_sys_set_item_fns(w->qs, &it);
     osk_quest_sys_set_world_fns(w->qs, &wf);
@@ -972,6 +991,25 @@ static int is(u32 func, u32 p1, u32 p2, u32 subj, f32 value) {
     if (!k) { printf("condition %u is not known\n", (unsigned)func); CHECK(0); }
     return r;
 }
+/* issue #29: a reward that is a levelled list, given by AddItem, as a form list's item, or as a reference made of it */
+static void test_list_rewards(void) {
+    memset(&G, 0, sizeof G);
+    world_open(&W, 1, 0);
+    CALL("objectreference", "additem", CRATE, O(LVL_GOLD), I(1));
+    CHECK(held(&W, CRATE, GOLD) == 250);
+    CALL("objectreference", "additem", CRATE, O(LVL_TWO), I(2));
+    CHECK(held(&W, CRATE, GOLD) == 255 && held(&W, CRATE, AXE) == 2);
+    CALL("objectreference", "additem", CRATE, O(LVL_NOTHING), I(1));
+    CALL("objectreference", "additem", CRATE, O(VOICES), I(3)); /* (any form list will do) */
+    CHECK(held(&W, CRATE, VOICE_B) == 3 && held(&W, CRATE, VOICES) == 0);
+    CALL("objectreference", "removeitem", CRATE, O(VOICES), I(2));
+    CHECK(held(&W, CRATE, VOICE_B) == 1);
+    const u32 ref = CALL("objectreference", "placeatme", ANNA, O(LVL_GOLD), I(1)).v.u;
+    CHECK(ref && CALL0("objectreference", "getbaseobject", ref).v.u == GOLD);
+    CALL("objectreference", "additem", ANNA, O(ref), I(1));
+    CHECK(held(&W, ANNA, GOLD) == 250);
+    world_close(&W);
+}
 static void test_conditions(void) {
     memset(&G, 0, sizeof G);
     G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15, G.intimidation = 1.f, G.light = 73.f;
@@ -1191,6 +1229,7 @@ int main(void) {
     test_vm_lru();
     test_latent_natives();
     test_natives();
+    test_list_rewards();
     test_conditions();
     test_story(0);
     test_story(50);

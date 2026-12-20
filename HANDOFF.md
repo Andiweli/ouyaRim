@@ -1038,6 +1038,20 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - HOST, bodies: 5,868 actors hold a weapon and each has it on the body. Empty bodies 1,771 -> 33 (horses and the like).
     - HOST, Helgen with both companions: to stage 800, no stage lost. No fights in 21 towns, inns and halls.
     - Cost: actors_static.osk 4.1 -> 6.7 MB, its textures 33 -> 48 MB, anims.osk +0.3 MB; the draugr clip set 93 -> 373 KB in memory.
+  - Issue #29, "chcraftMult" for gold, "000C0404" for a reward (branch fix/issue29-item-rewards, 2026-12-20; HOST + HARDWARE).
+    Contracts: INTERFACES.md "Levelled lists are never items". No pak to rebuild.
+    - Cause, gold: its row was copied from memory nobody had filled, so it had the name, value and weight of whatever was there.
+    - Cause, 000C0404 and 000CD9EF: they are levelled lists, and a script's AddItem put the list itself in the bag. 115 lists are named
+      by scripts, 157 quest alias items are lists and 30 quests place an item from one.
+    - Now: the bag, containers, quest items, PlaceAtMe and plants all roll a list at the player's level. Lists in old saves (bag,
+      opened containers, dropped) become what they give, once, after the load.
+    - A row that is not found reads as zeros everywhere. Both compilers' checks for unset memory over the whole engine: one more wrong
+      card, an item being enchanted under a typed name showed the soul gem's numbers. Fixed.
+    - HOST: all 7,790 items have the name, value and weight of Skyrim.esm (but for 8 of Update.esm and torches); all 3,075 lists at
+      levels 1, 10, 25 and 50 give only named items; MQ102's reward is "Studded Imperial Armor"; pictures of the inventory.
+    - HARDWARE (USB, builds 3b3c415b / e01bea60): MQ102 stage 160 says "Studded Imperial Armor Added"; the inventory lists it (25, 6, 125)
+      and "Gold (250)", value 1.
+    - Unattended runs (autoexit.txt) save to saves_test/ now. Their autosaves had been replacing the player's.
   - Health of everybody, shields, dwarven spheres (branch fix/enemy-stats, 2026-12-20). NEEDS A RECONVERSION: records v9, actors v6,
     anims v4 (older data still runs, without the new shields, bolts and zones). Contracts: INTERFACES.md "Level and stats of an actor".
     - Cause, health: an actor whose stats come from a levelled list had its filler record's (55), and where the record was the right one

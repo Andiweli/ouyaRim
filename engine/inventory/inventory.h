@@ -389,6 +389,11 @@ u32 osk_loot_resolve_container(u32 cont_form, u32 seed, u32 level, OskInventory 
 /* NPC_ inventory (CNTO, following "use inventory" templates), worn outfit (DOFT) and death item (INAM). */
 u32 osk_loot_resolve_npc(u32 npc_form, u32 seed, u32 level, OskInventory *out);
 
+/* Saves from before issue #29 hold levelled lists as items (the player's, in containers, dropped): each becomes what it gives at
+ * osk_loot_level(). Call it once the loaded game's level is known. Returns how many there were. */
+u32 osk_loot_unlist(void);
+int osk_items_is_list(u32 form); /* LVLI: osk_inv_add adds what it gives, never the list */
+
 /* Container / corpse store: only contents that were opened live here; untouched containers are re-resolved. */
 #define OSK_CONT_MAX 256
 #define OSK_CONT_STACKS 512 /* at most; a container takes of the shared pool what it needs, inv->s moves when it grows */

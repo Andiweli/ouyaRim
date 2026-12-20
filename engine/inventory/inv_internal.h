@@ -57,6 +57,8 @@ s32 inv_add_id(OskInventory *inv, u32 form, s32 count, u16 flags, u32 id);
 
 /* merchants (economy.c) */
 u32 inv_merchant_begin(u32 chest, u32 seed);          /* the contents of this container are being rolled: its seed */
+u32 inv_unlist(OskInventory *inv);
+u32 inv_drops_unlist(void); /* world_items.c: the same for what lies dropped */
 int inv_merchant_unlocks(u32 global, const u32 *entries, u32 n); /* LVLI entries (3 u32) a deal has made certain */
 void inv_merchant_end(OskInventory *inv);
 void inv_merchant_reset(void);

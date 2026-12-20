@@ -86,6 +86,7 @@
 int _newlib_heap_size_user = 160 * 1024 * 1024;
 
 #define SAVE_DIR "ux0:data/opensk/saves/"
+#define SAVE_DIR_TEST "ux0:data/opensk/saves_test/" /* unattended runs: their autosaves took the place of the player's */
 #define IMG_CAP (4u << 20) /* largest save image (Riverwood after the opening: ~0.25 MB) */
 
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
@@ -720,8 +721,9 @@ static struct { int on, done; } MD; /* isolated menu capture; 32 s (one four-scr
 
 /* ------------------------------------------------------------------ menu script (opt-in, unattended menu pictures)
  * ux0:data/opensk/menu_script.txt: one step per line, "<seconds to wait> <buttons joined with + or -> [shot]": presses the
- * buttons for one frame; with "shot" the screen is saved as shot_90<step>.bmp just before them. The run ends after it. */
-static struct { int on, done; u32 n, at, shot; f32 t; struct { f32 wait; u32 press; u8 shot; } s[96]; } MS;
+ * buttons for one frame; with "shot" the screen is saved as shot_90<step>.bmp just before them. The run ends after it.
+ * "<seconds to wait> console <command>": a command of the console, e.g. "setstage 4E50D 160". */
+static struct { int on, done; u32 n, at, shot; f32 t; struct { f32 wait; u32 press; u8 shot; char cmd[48]; } s[96]; } MS;
 static void menu_script_load(void) {
     FILE *f = fopen("ux0:data/opensk/menu_script.txt", "r");
     if (!f) return;
@@ -735,6 +737,7 @@ static void menu_script_load(void) {
         if (sscanf(line, "%f %63s %15s", &w, b, sh) < 2) continue;
         MS.s[MS.n].wait = w;
         MS.s[MS.n].shot = !strcmp(sh, "shot");
+        if (!strcmp(b, "console")) sscanf(line, "%*f %*s %47[^\r\n]", MS.s[MS.n].cmd);
         for (char *q = strtok(b, "+"); q; q = strtok(NULL, "+"))
             for (u32 i = 0; i < OSK_ARRAY_COUNT(nm); i++)
                 if (!strcmp(q, nm[i])) MS.s[MS.n].press |= bit[i];
@@ -757,6 +760,7 @@ static void menu_script_frame(OskInput *in, f32 dt) {
         MS.s[MS.at].shot = 2;
         return;
     }
+    if (MS.s[MS.at].cmd[0]) osk_console_exec(MS.s[MS.at].cmd);
     in->pressed |= MS.s[MS.at].press;
     in->buttons |= MS.s[MS.at].press;
     MS.t = 0;
@@ -1326,7 +1330,7 @@ int main(void) {
         const OskUiItemListener il = {ui_item_acquired, NULL};
         osk_ui_set_item_listener(&il);
     }
-    if (osk_save_io_init(SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
+    if (osk_save_io_init(file_present("ux0:data/opensk/autoexit.txt") ? SAVE_DIR_TEST : SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
     {
         char path[256];
         snprintf(path, sizeof path, "%ssettings.oss", SAVE_DIR);

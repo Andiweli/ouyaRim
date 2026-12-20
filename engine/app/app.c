@@ -8186,7 +8186,7 @@ static struct {
     u32 corpse_ref, corpse_npc;
     char prompt[96], notice[64];
     u32 use_req;
-    u8 last_bed_owned;
+    u8 last_bed_owned, unlist;
     f32 notice_t;
     u32 equip_rev, witems_rev;
     OskAppLootRequest req;
@@ -8254,6 +8254,21 @@ static s32 items_q_add(void *u, u32 container, u32 item, s32 n) {
              (unsigned)item, it.name);
     return done;
 }
+/* issue #29: what a levelled list gives `count` times at the player's level; -1 = it is none */
+static int items_q_roll(void *u, u32 list, s32 count, u32 *form, s32 *n, u32 cap) {
+    (void)u;
+    if (!osk_items_is_list(list)) return -1;
+    static u32 rolled;
+    u32 seed = osk_loot_seed(list ^ (u32)(app_game_days_now() * 86400.f) ^ ++rolled * 2654435761u), k = 0;
+    OskInvStack st[32];
+    OskInventory got;
+    osk_inv_init(&got, st, OSK_ARRAY_COUNT(st));
+    osk_loot_resolve_lvli(list, count, &seed, osk_loot_level(), &got);
+    for (; k < got.n && k < cap; k++) form[k] = st[k].form, n[k] = st[k].count;
+    OSK_LOGI("items: levelled list %08x x%d at level %u gives %u: %08x x%d", (unsigned)list, (int)count, (unsigned)osk_loot_level(), k,
+             k ? (unsigned)form[0] : 0u, k ? (int)n[0] : 0);
+    return (int)k;
+}
 /* T-INTROVIS: Actor.EquipItem / UnequipItem and RemoveAllItems on the player (MQ101: prisoner rags) */
 static int items_q_equip(void *u, u32 actor, u32 item, int on) {
     (void)u;
@@ -8305,7 +8320,7 @@ static u32 items_q_equipped_weapon(void *u, u32 actor, int left_hand) {
 }
 static void items_quest_hook(OskQuestSys *qs) {
     if (!qs) return;
-    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all, items_q_equipped, items_q_equipped_type, items_q_equipped_weapon};
+    OskQuestItemFns f = {items_q_count, items_q_add, NULL, items_q_equip, items_q_remove_all, items_q_equipped, items_q_equipped_type, items_q_equipped_weapon, items_q_roll};
     osk_quest_sys_set_item_fns(qs, &f);
 }
 
@@ -8567,12 +8582,12 @@ static void loot_extra(u32 ref, OskInventory *inv, u32 *seed) {
     OskRecAliasItem a;
     for (u32 i = 0; t && t->ok && i < t->hdr.count; i++)
         if (osk_rec_lookup_row_at(t, i, &a, sizeof a) && osk_quest_alias_ref(qs, a.quest, a.alias) == ref)
-            osk_loot_add_entry(a.item, (s32)a.count, seed, 1, inv);
+            osk_loot_add_entry(a.item, (s32)a.count, seed, osk_loot_level(), inv);
     u32 item[32];
     s32 count[32];
     const u32 n = osk_quest_held_items(qs, ref, item, count, 32);
     for (u32 i = 0; i < n; i++) {
-        if (count[i] > 0) osk_loot_add_entry(item[i], count[i], seed, 1, inv);
+        if (count[i] > 0) osk_loot_add_entry(item[i], count[i], seed, osk_loot_level(), inv);
         else osk_inv_remove(inv, item[i], -count[i]);
     }
 }
@@ -8777,7 +8792,7 @@ static void items_activate(void) {
             u32 seed = osk_loot_seed(t->ref);
             osk_inv_init(&got, st, 8);
             if (!ui_row("UHRV", t->base, &h, sizeof h)) return;
-            osk_loot_add_entry(h.item, 1, &seed, 1, &got);
+            osk_loot_add_entry(h.item, 1, &seed, osk_loot_level(), &got);
             osk_witems_set_taken(t->ref, 1);
             for (u32 i = 0; i < got.n; i++) {
                 OskItemInfo it;
@@ -9022,6 +9037,10 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     u64 t0 = osk_time_us();
     OSK_ZONE_BEGIN("items");
     IT.frame++;
+    if (IT.unlist && !--IT.unlist) {
+        const u32 n = osk_loot_unlist();
+        if (n) OSK_LOGI("items: %u levelled lists in the saved bags became what they give (level %u)", (unsigned)n, (unsigned)osk_loot_level());
+    }
     if (osk_inv_equip_revision() != IT.equip_rev) items_apply_equipment();
     f32 d[3] = {0.f, 0.f, 0.f};
     osk_inv_effects_tick(dt, d);
@@ -9176,6 +9195,7 @@ static void items_load(const OskSaveImage *img) {
         osk_inv_player_reset(); /* saves made before I1: the G1 starting set */
     }
     IT.equip_rev = 0; /* re-applied on the next frame */
+    IT.unlist = 3;    /* frames: the level of the loaded game is known by then */
     IT.have_req = 0;
     IT.notice_t = 0.f;
 }

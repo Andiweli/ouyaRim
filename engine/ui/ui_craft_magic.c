@@ -523,12 +523,12 @@ static void enchant_show(const CraftRow *r) {
         n = effects_of_cap(E.pick[ENCH] ? E.pick[ENCH] : r->form, enchanting_strength(), f, OSK_ITEM_EFFECTS);
     for (u32 i = 0; i < n; i++) e[i] = (UiEffect){f[i].mgef, f[i].magnitude, 0, f[i].duration};
     if (n) ui_effects_text(e, n, fx, sizeof fx);
-    if (E.custom_name[0]) {
+    if (form) osk_items_get(form, &it); /* also under a typed name: "it" was the soul gem then */
+    if (E.custom_name[0])
         snprintf(name, sizeof name, "%s", E.custom_name);
-    } else if (form) {
-        osk_items_get(form, &it);
+    else if (form)
         snprintf(name, sizeof name, "%s", it.name);
-    } else if (r->name[0])
+    else if (r->name[0])
         snprintf(name, sizeof name, "%s", r->name);
     swfm_setn(o, "type", 15);
     swfm_sets(o, "name", name);

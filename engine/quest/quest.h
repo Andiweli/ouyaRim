@@ -494,6 +494,9 @@ typedef struct OskQuestItemFns {
     int (*equipped_type)(void *user, u32 actor, int hand);
     /* Actor.GetEquippedWeapon(left_hand 0 right / 1 left): equipped WEAP base form id, 0 if none / not handled */
     u32 (*equipped_weapon)(void *user, u32 actor, int left_hand);
+    /* issue #29 (appended, optional): what the levelled list gives `count` times at the player's level, in form[] / n[].
+     * Returns how many (0: nothing this time), -1 = not a levelled list */
+    int (*roll)(void *user, u32 list, s32 count, u32 *form, s32 *n, u32 cap);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
 /* T-SKILLS: actor values the game owns (the player's skills and character level, engine/game/skills.h via the app).

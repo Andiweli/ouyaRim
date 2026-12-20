@@ -38,6 +38,7 @@ u32 osk_rec_lookup_resident_bytes(void);
 int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc);
 void osk_rec_lookup_close(OskRecLookup *t);
 /* Copies the row for `key` into out (row_size bytes, at most cap). Returns 1 when found. */
+/* `out` is zeroed first: without a row, and past the end of an older pak's shorter one, it holds zeros. */
 int osk_rec_lookup_row(const OskRecLookup *t, u32 key, void *out, u32 cap);
 /* Row by index (0..count-1). */
 int osk_rec_lookup_row_at(const OskRecLookup *t, u32 index, void *out, u32 cap);

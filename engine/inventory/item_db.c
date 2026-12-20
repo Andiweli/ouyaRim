@@ -128,6 +128,7 @@ u8 osk_items_kind(u32 form) {
 
 int osk_items_is_container(u32 f) { return f && inv_tab_has(T_CONT, f); }
 int osk_items_is_npc(u32 f) { return f && inv_tab_has(T_NPC, f); }
+int osk_items_is_list(u32 f) { return inv_is_lvli(f); }
 int inv_is_lvli(u32 f) { return f && inv_tab_has(T_LVLI, f); }
 
 static void str_of(int pool, u32 off, char *out, u32 cap) {
@@ -186,8 +187,9 @@ static int load_info(u32 form, OskItemInfo *o) {
         if (u.a.addons.count && osk_rec_lookup_list(&D.t[T_ARMO], u.a.addons, 1, &addon, 1)) o->addon = addon;
         return 1;
     }
-    if (form == OSK_FORM_GOLD || (inv_tab_has(T_MISC, form) && osk_rec_lookup_row(&D.t[T_MISC], form, &u.m, sizeof u.m))) {
-        if (inv_tab_has(T_MISC, form)) fill_common(o, &u.m);
+    const int misc = inv_tab_has(T_MISC, form) && osk_rec_lookup_row(&D.t[T_MISC], form, &u.m, sizeof u.m);
+    if (misc || form == OSK_FORM_GOLD) {
+        if (misc) fill_common(o, &u.m); /* issue #29: gold's row was filled in without being read */
         if (form == OSK_FORM_GOLD && !o->name[0]) snprintf(o->name, sizeof o->name, "Gold"), o->value = 1;
         o->fourcc = fcc("MISC"), o->kind = form == OSK_FORM_GOLD ? OSK_ITEM_GOLD : OSK_ITEM_MISC;
         if (form == OSK_FORM_GOLD) o->weight = 0.f;
