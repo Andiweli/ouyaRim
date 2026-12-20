@@ -2211,6 +2211,7 @@ named new field/flag rather than changing existing layouts.
   Never add the offset to `OskRecNpc.health`: that number has it already, and is stale where stats are not calculated.
 - **'ATTA' entries:** the weapon first. Then may follow a shield (bone SHIELD, ARMO form; one-handed weapons only, and only when the
   outfit has none) and the ammunition (AMMO form, no mesh, no bone). Read them by what the form is, not by position.
+  This shield is seen, and blocks in `iLeftHandType`, only in a fight and for 4 s after it (Hadvar has none in the intro).
 - **The shield of an outfit** (NPCA, slot 39) is not worn with a two-handed weapon or a bow: `osk_actors_armor` leaves it out too, and
   gives the rating of a worn one apart. A creature's slot 39 is a part of its body and always stays.
 - **`OskArmSetDesc.built_in`:** the weapon is a part of the body (the dwarven sphere's crossbow): nothing is attached or looted. Such an

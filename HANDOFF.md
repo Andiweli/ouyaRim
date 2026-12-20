@@ -1062,6 +1062,9 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         one frame in ten 33 ms, all of it in gfx (actors 1.9 ms in slow and fast frames alike).
       - Avanchnzel, a sphere (315 health): aims its crossbow, 45 a bolt, 55 when it strikes near.
       - Actors' memory peaks at 9.2 to 9.4 MB, 226 MB in all; no load failed.
+      - Helgen from the cart into the keep with Hadvar (build 8a90a683, 22 min, the test player): pictures of Hadvar every 25 s, no
+        shield until the first fight in the keep, with it in the fights, put away between them. The test player died in the torture
+        room and the game loaded its save.
     - Cost: records.osk +0.1 MB, actors_static.osk 6.7 -> 6.9 MB, its textures 48 -> 52 MB.
     - Left alone: which tier of a weapon or armour an enemy carries, and its name ("Bandit", not "Bandit Marauder"), are still those
       of a level 1 pick by the converter.
