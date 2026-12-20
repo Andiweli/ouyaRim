@@ -47,7 +47,7 @@ STAGES = ("records scripts questai env world anims actors player meshes world2 l
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
 # runs again, so an install converted by an older release gets every file the engine now needs (and the stages that
-# follow from those files: lodsnow, textail, relayout, atsolid). Raise a stage's number when its converter's output
+# follow from those files: lodsnow, actorlod, textail, relayout, atsolid). Raise a stage's number when its converter's output
 # changes in a way the engine depends on. Since v0.2.1-beta (2026-12-17):
 #   records  magic tables (effect art, shout words), weapon-blood packages   actors  gore meshes, FaceGen jaws (--lip)
 #   player   combatsnd v2 (impact sets), weapon blood, 1P magic clips (v3)   meshes  weapon blood, billboards (v1.10)
@@ -1048,6 +1048,9 @@ def main(argv):
         if s in ("lodsnow", "textail", "relayout") and ran & {"world", "world2", "meshes", "collision", "actors", "lodblk"}:
             if s != "lodsnow" or ("meshes" in ran or "lodblk" in ran):
                 redo.add(s)
+        # people's lower-detail levels are made from their meshes
+        if s == "actorlod" and ran & {"actors", "player"}:
+            redo.add(s)
         # the alpha table records where each mesh is in the paks the game reads it from
         if s == "atsolid" and ran & {"env", "actors", "player", "meshes", "lodblk", "effects", "ui", "relayout"}:
             redo.add(s)

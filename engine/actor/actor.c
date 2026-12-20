@@ -41,6 +41,7 @@
 #define MAX_ACTORS 64
 #define MAX_SETS 48           /* T-CHARS4: 45 skeleton sets in osk/anim_sets.h */
 #define MAX_MESHES 10         /* skinned meshes per actor */
+#define WHOLE_WAIT 8.f        /* ... somebody new is not drawn before they are all there, this long (s) at most */
 #define MAX_LOOK 40           /* ... and what one could wear, before what covers what */
 #define FADES 12              /* actors going from one animation into another at a time */
 #define MAX_BONES 128         /* skeleton bones per actor (humans 99) */
@@ -244,6 +245,7 @@ typedef struct Actor {
     u8 skin_tint[4], hair_tint[4]; /* T-CHARS: OskDrawItem.actor_tint for SKIN / HAIR class submeshes ([3] = 0 none) */
     u8 active, set, mode, on_terrain;
     u8 visible, anim_due, model_valid, mesh_count;
+    f32 whole_t;                   /* how long he has waited for his meshes, < 0: they all came, he is drawn (WHOLE_WAIT) */
     u8 shadow_near;                /* within directional shadow box (animated/paletted even offscreen) */
     u8 travel, after_turn, attach_count, speed_class;
     s16 sim;                       /* index into G.sims (scheduled actors), -1 none */
@@ -5998,6 +6000,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             props_step(a);
             for (u32 k = 0; k < a->prop_n; k++) osk_res_touch(a->prop_res[k], prio);
         }
+        u32 pending = 0;
         for (u32 m = 0; m < a->mesh_count; m++) {
             a->pal[m] = NULL;
             const int ready = a->res[m] && osk_res_mesh_gpu(a->res[m]) && a->skin[m] >= 0 && G.skins[a->skin[m]].state == SKIN_READY;
@@ -6012,8 +6015,14 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 int failed = !a->res[m] || osk_res_state(a->res[m]) == OSK_RES_FAILED || a->skin[m] < 0 ||
                              G.skins[a->skin[m]].state == SKIN_FAILED;
                 if (failed) st->meshes_failed++;
-                else st->meshes_pending++;
+                else st->meshes_pending++, pending++;
             }
+        }
+        /* hands and boots come first: no walking about without a body */
+        if (a->whole_t >= 0.f) {
+            a->whole_t += dt;
+            if (!pending || a->whole_t > WHOLE_WAIT) a->whole_t = -1.f;
+            else a->visible = a->shadow_near = 0;
         }
     }
     /* animation + palettes: jobs over the slots that have work (T-CPU60: split by work, not by slot range: the few
