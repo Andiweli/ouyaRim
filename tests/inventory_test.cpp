@@ -9,6 +9,7 @@
 #include <cmath>
 #include <map>
 
+#include <osk/anim.h>
 #include <osk/actors.h>
 #include <osk/records.h>
 #include <osk/records_ui.h>
@@ -103,6 +104,8 @@ enum : u32 {
     SOLDIER_T = 0x710, SOLDIER_M = 0x711, SOLDIER = 0x712, SOLDIER_LVL = 0x713, SOLDIER_TRAITS = 0x714, NAMELESS = 0x715,
     LOOP_A = 0x716, LOOP_B = 0x717, LVLN_SOLDIER = 0x71F,
     LVL_BANDIT = 0x720, BANDIT_PICK = 0x721, LVLN_BANDIT = 0x722, LVL_SWORDS = 0x504,
+    RAIDER = 0x730, LATE = 0x731, HOOD = 0x202, WOOD_SHIELD = 0x203, ARMA_HOOD = 0x901, ARMA_SHIELD = 0x902, RAIDER_OUTFIT = 0x801,
+    LVL_ARROWS = 0x510, LVL_GEAR = 0x511, LVL_SHIELD = 0x512, LVL_HOOD = 0x513, LVL_LATE = 0x514, MAN = 0x13746, ELDER = 0x67CD8,
     PURSE = 0xA00, NEST = 0xA01, BENCH = 0xA02, CUPBOARD = 0xA03,
 };
 
@@ -154,7 +157,15 @@ static std::string build_pak() {
         r.model[0] = astr.add("Armor\\Iron\\HelmetM_0.nif");
         r.weight_slider[0] = 2;
         arma.put(ARMA_HELM, r);
+        OskRecArma h{}, d{}; /* what men wear: elders wear it too, and nobody else */
+        h.race = MAN, h.biped_flags = 0x2, h.priority[0] = 5;
+        h.model[0] = astr.add("Armor\\Hood_1.nif"), h.model_key[0] = osk_path_key("meshes/armor/hood_1.nif");
+        arma.put(ARMA_HOOD, h);
+        d.race = MAN, d.biped_flags = 0x200, d.model[0] = astr.add("Armor\\Shield.nif"), d.model_key[0] = osk_path_key("meshes/armor/shield.nif");
+        arma.put(ARMA_SHIELD, d);
     }
+    a(HOOD, "Hood", 5.f, 0x2, 1.f, ARMA_HOOD);
+    a(WOOD_SHIELD, "Wooden Shield", 10.f, 0x200, 8.f, ARMA_SHIELD);
     auto al = [&](u32 f, const char *n, u32 flags, std::vector<u32> fx) {
         OskRecAlch r{};
         r.item = item(n, 5, 0.5f);
@@ -185,6 +196,11 @@ static std::string build_pak() {
     lv(LVL_NONE, 100, 0, {1, GEM, 1});
     lv(LVL_EACH, 0, 3, {1, GEM, 1, 1, POTION, 1});
     lv(LVL_SWORDS, 0, 0, {1, GREATSWORD, 1});
+    lv(LVL_ARROWS, 0, 3, {1, ARROW, 1});
+    lv(LVL_GEAR, 0, 0, {1, DAGGER, 1, 10, GREATSWORD, 1});
+    lv(LVL_SHIELD, 0, 0, {1, WOOD_SHIELD, 1});
+    lv(LVL_HOOD, 0, 0, {1, HOOD, 1});
+    lv(LVL_LATE, 0, 0, {8, GREATSWORD, 1});
     {
         OskRecCont r{};
         r.name = strp.add("Chest");
@@ -192,6 +208,7 @@ static std::string build_pak() {
         cont.put(CHEST, r);
     }
     { OskRecOtft r{}; r.items = otft.list({HELMET, CUIRASS}, 1); otft.put(OUTFIT, r); }
+    { OskRecOtft r{}; r.items = otft.list({LVL_HOOD, CUIRASS}, 1); otft.put(RAIDER_OUTFIT, r); }
     {
         OskRecNpc r{};
         r.name = strp.add("Bandit");
@@ -209,6 +226,13 @@ static std::string build_pak() {
         npc.put(BANDIT_PICK, q);
         p.template_form = LVLN_BANDIT, p.template_flags = 0x100;
         npc.put(LVL_BANDIT, p);
+        /* people of the levelled lists, dressed at the level they are met at; more arrows than there is room to list */
+        OskRecNpc rd{}, lt{};
+        rd.inventory = npc.list({LVL_ARROWS, 12, LVL_ARROWS, 100, LVL_ARROWS, 100, LVL_ARROWS, 100, LVL_ARROWS, 100, LVL_GEAR, 1, LVL_SHIELD, 1, BOW, 1}, 2);
+        rd.outfit = RAIDER_OUTFIT;
+        npc.put(RAIDER, rd);
+        lt.inventory = npc.list({LVL_LATE, 1}, 2);
+        npc.put(LATE, lt);
         /* issue #16: SOLDIER -> SOLDIER_M -> SOLDIER_T "Stormcloak Soldier"; the others through a levelled list */
         auto tpl = [&](u32 f, const char *n, u32 of) {
             OskRecNpc x{};
@@ -406,6 +430,45 @@ static void inv_snapshot(const OskInventory *inv, std::map<u32, s32> &m) {
     for (u32 i = 0; i < inv->n; i++) m[inv->s[i].form] += inv->s[i].count;
 }
 
+/* What somebody from a levelled list wears and holds at its level, and that its body has just that. */
+static OskLootPerson g_person;
+static int test_person(u32 ref, u32, OskLootPerson *out) { *out = g_person; return ref == 0x7200; }
+static void test_dress() {
+    CHECK(osk_items_levelled_gear(RAIDER) && osk_items_levelled_gear(LATE) && !osk_items_levelled_gear(BANDIT) && !osk_items_levelled_gear(0));
+    OskDressWho w = {0x7200, RAIDER, 1, 1, MAN, 0, 60.f, 0, 0};
+    OskDress d;
+    CHECK(osk_loot_dress(&w, &d));
+    CHECK(d.weapon == DAGGER && d.shield == WOOD_SHIELD && !d.ammo && d.held_n == 2);
+    CHECK(d.held[0][3] == DAGGER && d.held[1][3] == WOOD_SHIELD && d.held[1][2] == osk_anim_name_hash("SHIELD"));
+    CHECK(d.worn_n == 1 && d.worn[0][3] == ARMA_HOOD && d.worn[0][2] == 0x2 && d.covered == 0x2);
+    const u64 hood = osk_path_key("meshes/armor/hood_1.nif");
+    CHECK(d.worn[0][0] == (u32)hood && d.worn[0][1] == (u32)(hood >> 32));
+    w.level = 10; /* both hands: no shield */
+    CHECK(osk_loot_dress(&w, &d) && d.weapon == GREATSWORD && !d.shield && d.held_n == 1);
+    w.bow = 1;
+    CHECK(osk_loot_dress(&w, &d) && d.weapon == BOW && d.ammo == ARROW && !d.shield && d.held_n == 2);
+    w.race = ELDER, w.armor_race = MAN;
+    CHECK(osk_loot_dress(&w, &d) && d.worn_n == 1);
+    w.armor_race = 0;
+    CHECK(osk_loot_dress(&w, &d) && d.worn_n == 0 && d.covered == 0);
+    OskDressWho late = {0x7201, LATE, 1, 1, MAN, 0, 60.f, 0, 0}; /* no list has a weapon for it yet: its own level's */
+    CHECK(osk_loot_dress(&late, &d) && !d.weapon);
+    late.own_level = 9;
+    CHECK(osk_loot_dress(&late, &d) && d.weapon == GREATSWORD);
+
+    osk_loot_set_person_fn(test_person);
+    g_person = OskLootPerson{BANDIT, RAIDER, RAIDER, 10, GREATSWORD, 0};
+    const OskInventory *c = osk_loot_open(0x7200, BANDIT, OSK_CONT_KIND_CORPSE);
+    CHECK(c != nullptr);
+    if (c) {
+        CHECK(osk_inv_count(c, GREATSWORD) >= 1 && osk_inv_count(c, DAGGER) == 0 && osk_inv_count(c, HOOD) == 1 && osk_inv_count(c, WOOD_SHIELD) == 1);
+        CHECK(osk_inv_count(c, HELMET) == 0 && osk_inv_count(c, 0xF) == 0);                                  // not the placed record's own
+        CHECK(osk_inv_count(c, GEM) + osk_inv_count(c, POTION) + osk_inv_count(c, GREATSWORD) == 2);          // and the death item of that
+    }
+    c = osk_loot_open(0x7201, BANDIT, OSK_CONT_KIND_CORPSE); // somebody else: as the record has it
+    CHECK(c && osk_inv_count(c, HELMET) == 1 && osk_inv_count(c, 0xF) == 5);
+    osk_loot_set_person_fn(nullptr);
+}
 static void test_loot() {
     OskInvStack a[48], b[48];
     OskInventory ia, ib;
@@ -1289,6 +1352,7 @@ int main() {
     test_npc_names();
     test_inventory();
     test_loot();
+    test_dress();
     test_player();
     test_world_items();
     test_purses_and_shelves();

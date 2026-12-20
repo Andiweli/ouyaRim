@@ -1076,6 +1076,7 @@ const OskRecNpc *osk_q_actor_npc_part_as(const OskQuestSys *qs, u32 actor, u32 n
     if (!base && qs->wf.actor_base) base = qs->wf.actor_base(qs->wf.user, actor); /* most placed actors are in no quest table */
     const OskRecNpc *own = part_walk(qs, base ? base : npc, tpl_flag, &list), *n;
     if ((own && !list) || actor == OSK_PLAYER_REF) return own;
+    if (qs->people && (l = osk_q_entry(qs, actor, base ? base : npc)) != 0) return osk_q_npc_part(qs, l, tpl_flag);
     if (npc && (n = part_walk(qs, npc, tpl_flag, &l)) && !l) return n;
     if (qs->wf.actor_traits_npc && (n = part_walk(qs, qs->wf.actor_traits_npc(qs->wf.user, actor), tpl_flag, &l)) && !l) return n;
     n = part_from_list(qs, list, actor, tpl_flag);

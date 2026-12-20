@@ -394,6 +394,33 @@ u32 osk_loot_resolve_npc(u32 npc_form, u32 seed, u32 level, OskInventory *out);
 u32 osk_loot_unlist(void);
 int osk_items_is_list(u32 form); /* LVLI: osk_inv_add adds what it gives, never the list */
 
+/* ---- people from levelled lists (dress.c). Who somebody is, at which level, is for the game to say (osk_quest_person);
+ * what the lists then give it is rolled from its reference, so what it wears and holds is what its body has. ---- */
+typedef struct OskDressWho {
+    u32 ref, inventory;  /* whose items and outfit: an NPC_ */
+    u32 level;           /* for the lists */
+    u32 own_level;       /* its own: for a weapon, where no list gives one yet at `level` */
+    u32 race, armor_race;
+    f32 weight;          /* 0..100: which build of a piece */
+    u8 female, bow;      /* fights with a bow if it has one */
+} OskDressWho;
+#define OSK_DRESS_WORN 24
+#define OSK_DRESS_HELD 3
+typedef struct OskDress {
+    u32 worn[OSK_DRESS_WORN][4]; /* as the mesh entries of 'NPCA': key lo, key hi, biped slots, ARMA */
+    u32 held[OSK_DRESS_HELD][4]; /* as 'ATTA': key lo, key hi, bone, WEAP / ARMO / AMMO */
+    u32 worn_n, held_n, covered;
+    u32 weapon, shield, ammo;
+} OskDress;
+/* Is there a weapon or something to wear among its levelled items? */
+int osk_items_levelled_gear(u32 npc);
+int osk_loot_dress(const OskDressWho *who, OskDress *out);
+/* Who the body is: inventory = whose things are on it (0: as osk_loot_resolve_npc has it, at `level`), base and entry where
+ * its death item is looked for, and the weapon and shield it was seen with. Returns 0 when not known. */
+typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield; } OskLootPerson;
+typedef int (*OskLootPersonFn)(u32 ref, u32 base, OskLootPerson *out);
+void osk_loot_set_person_fn(OskLootPersonFn fn);
+
 /* Container / corpse store: only contents that were opened live here; untouched containers are re-resolved. */
 #define OSK_CONT_MAX 256
 #define OSK_CONT_STACKS 512 /* at most; a container takes of the shared pool what it needs, inv->s moves when it grows */

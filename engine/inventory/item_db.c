@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "asset/pak.h"
 #include "core/log.h"
 #include "game/rec_lookup.h"
 
@@ -94,6 +95,8 @@ const OskRecLookup *inv_tab(int which) {
     case INV_TAB_SLGM: return &D.t[T_SLGM];
     case INV_TAB_GLOB: return &D.t[T_GLOB];
     case INV_TAB_WEAP: return &D.t[T_WEAP];
+    case INV_TAB_ARMO: return &D.t[T_ARMO];
+    case INV_TAB_ARMA: return &D.t[T_ARMA];
     default: return NULL;
     }
 }
@@ -394,6 +397,20 @@ int osk_items_armor_path(u32 armo, u32 race, int female, int first_person, char 
         snprintf(full, cap, "meshes/%s", rel);
     }
     return 1;
+}
+/* (the rule of tools/oskc/actor_records.cpp arma_model: _0 below weight 50 where there is one) */
+u64 inv_arma_key(const OskRecArma *a, int female, f32 weight) {
+    char p[200];
+    const int sx = (female && a->model[1]) || !a->model[0] ? 1 : 0;
+    if (!a->model[sx]) return 0;
+    str_of(T_ASTR, a->model[sx], p, sizeof p);
+    const size_t n = strlen(p);
+    if (n > 6 && p[n - 6] == '_' && (p[n - 5] == '0' || p[n - 5] == '1') && !strcmp(p + n - 4, ".nif")) {
+        p[n - 5] = weight < 50.f ? '0' : '1';
+        const u64 k = inv_path_key(p);
+        if (osk_assets_find(k, NULL)) return k;
+    }
+    return a->model_key[sx];
 }
 u64 osk_items_armor_model(u32 armo, int first_person) {
     char full[220];

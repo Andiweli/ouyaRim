@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -106,7 +107,7 @@ struct Npc {
     f32 qnam[3] = {1.f, 1.f, 1.f}; // QNAM texture lighting (skin colour), rgb 0..1
     u16 tflags = 0;
     f32 height = 1.f, weight = 50.f;
-    std::vector<u32> head_parts;
+    std::vector<u32> head_parts, items;  // items: CNTO
     std::string name, edid;
 };
 struct Race {
@@ -140,6 +141,7 @@ struct Db {
     std::unordered_map<u32, Arma> arma;
     std::unordered_map<u32, Hdpt> hdpt;
     std::unordered_map<u32, std::vector<u32>> otft;
+    std::unordered_set<u32> weap;
     std::unordered_map<u32, Lvl> lvln, lvli;
     std::unordered_map<u32, u32> clfm;  // CLFM form -> CNAM rgba (u8 x4, little-endian r in the low byte)
     explicit Db(const esm::LoadOrder &l) : lo(l) {}
@@ -243,8 +245,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         if (r.deleted()) continue;
         u32 t = r.type;
         if (t != tag("NPC_") && t != tag("RACE") && t != tag("ARMO") && t != tag("ARMA") && t != tag("HDPT") &&
-            t != tag("OTFT") && t != tag("LVLN") && t != tag("LVLI") && t != tag("CLFM"))
+            t != tag("WEAP") && t != tag("OTFT") && t != tag("LVLN") && t != tag("LVLI") && t != tag("CLFM"))
             continue;
+        if (t == tag("WEAP")) { db.weap.insert(r.form_id); continue; }
         if (!lo.read(r, d)) continue;
         if (t == tag("NPC_")) {
             Npc n;
@@ -268,6 +271,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             d.get(tag("NAM7"), n.weight);
             for (const auto &s : d.subs())
                 if (s.type == tag("PNAM") && s.size >= 4) n.head_parts.push_back(db.ref(r, rd32(s.data)));
+                else if (s.type == tag("CNTO") && s.size >= 4) n.items.push_back(db.ref(r, rd32(s.data)));
             db.npc[r.form_id] = std::move(n);
         } else if (t == tag("RACE")) {
             Race x;
@@ -392,9 +396,11 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     std::unordered_map<u32, std::vector<std::string>> look_paths;
     const char *dbg_env = std::getenv("OSK_ACTOR_DEBUG");
     u32 dbg = dbg_env ? (u32)std::strtoul(dbg_env, nullptr, 16) : 0;
-    auto build_look = [&](const Npc &base, u32 seed) {
-        if (look_done.count(base.form)) return;
-        look_done.insert(base.form);
+    // 'BODY': who somebody is under what they wear (the race's skin whole, the head): the game dresses the people it picks
+    // from levelled lists itself, at their level (osk/actors.h).
+    TableBuilder body_t(OSK_FOURCC('B', 'O', 'D', 'Y'), sizeof(OskRecNpcLook));
+    auto build_look = [&](const Npc &base, u32 seed, bool body = false) {
+        if (!body && !look_done.insert(base.form).second) return;
         bool templated = false;
         const Npc *traits = db.follow(&base, 0x0001, seed, &templated);
         const Npc *inv = db.follow(&base, 0x0100, seed, &templated);
@@ -402,7 +408,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         L.traits_npc = traits->form;
         L.inventory_npc = inv->form;
         bool any = false;
-        out.look_parts[base.form] = {inv->form, db.follow(&base, 0x0010, seed, &any)->form, db.follow(&base, 0x0002, seed, &any)->form};
+        if (!body) out.look_parts[base.form] = {inv->form, db.follow(&base, 0x0010, seed, &any)->form, db.follow(&base, 0x0002, seed, &any)->form};
         L.race = traits->race;
         int sex = (traits->flags & 1) ? 1 : 0;
         L.flags = (sex ? OSK_LOOK_F_FEMALE : 0) | (templated ? OSK_LOOK_F_TEMPLATED : 0);
@@ -458,8 +464,8 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         // outfit
         std::vector<std::pair<u32, u32>> outfit_addons;  // (arma, priority)
         u32 covered = 0;
-        L.outfit = inv->outfit;
-        if (auto oi = db.otft.find(inv->outfit); oi != db.otft.end()) {
+        L.outfit = body ? 0 : inv->outfit;
+        if (auto oi = db.otft.find(L.outfit); oi != db.otft.end()) {
             std::vector<u32> items;
             for (u32 item : oi->second) db.expand_items(item, seed, items);
             // T-INTROVIS: equip conflicts use the ARMO's own biped slots (as the game does); the ARMA slots only say
@@ -481,7 +487,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             }
         }
         L.covered = covered;
-        out.look_slots[base.form] = covered;
+        if (!body) out.look_slots[base.form] = covered;
         // race (or NPC) skin parts not covered by the outfit
         u32 skin = traits->skin ? traits->skin : (rc ? rc->skin : 0);
         for (u32 ad : db.addons_for(skin, L.race)) {
@@ -537,7 +543,8 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
         if (flat.size() / 4 >= head_at && head_at < 256) L.flags |= head_at << OSK_LOOK_HEAD_SHIFT;
         if (flat.empty()) S.looks_no_meshes++;
-        L.meshes = look_t.list(flat, 4);
+        L.meshes = (body ? body_t : look_t).list(flat, 4);
+        if (body) { L.pad0 = rc ? rc->armor_race : 0; body_t.add(base.form, L); S.bodies++; return; }
         look_t.add(base.form, L);
         look_paths[base.form] = paths;
         S.looks++;
@@ -557,6 +564,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         if (r.type == tag("CELL") && g && g->size >= 8 && r.parent_world)
             zone_at[{r.parent_world, osk_rec_grid_key((s32)rd32(g->data), (s32)rd32(g->data + 4))}] = f;
     }
+    std::set<u32> placed_bases;
     std::map<u32, std::map<u32, std::vector<u32>>> cells;  // world -> (grid key | cell id) -> refs
     out.placements_csv = "ref,base,npc,world,cell,gx,gy,x,y,z,flags,edid,race,meshes\n";
     for (const Record *r : achrs) {
@@ -644,6 +652,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             S.achr_unresolved++;
         }
         achr_t.add(r->form_id, a);
+        placed_bases.insert(a.base);
         S.achr++;
         std::string race_edid;
         { // T-CHARS4: placements per skeleton (and race) for the report
@@ -685,6 +694,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         auto take = [&](const Record &r, u32 local) {
             const u32 f = local ? lo.resolve(r.plugin, local) : 0;
             if (f && db.npc.count(f) && !look_done.count(f)) made.insert(f);
+            else if (f && db.lvln.count(f)) placed_bases.insert(f);
         };
         for (const Record &r : lo.records()) {
             if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
@@ -696,6 +706,94 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
         for (u32 f : made) build_look(db.npc.at(f), f);
         appendf(rep, "looks of NPCs only scripts make: %zu\n", made.size());
+    }
+
+    // ---- everybody the game may pick (osk_quest_person): their bodies, and every piece they may wear ----
+    {
+        std::unordered_map<u32, bool> has_gear;  // LVLI -> a weapon or a piece of armour in it
+        std::function<bool(u32, int)> gear = [&](u32 f, int depth) -> bool {
+            auto l = db.lvli.find(f);
+            if (l == db.lvli.end()) return db.armo.count(f) || db.weap.count(f);
+            if (auto k = has_gear.find(f); k != has_gear.end()) return k->second;
+            has_gear[f] = false;
+            bool any = false;
+            for (u32 e : l->second.forms) any = (depth < 10 && gear(e, depth + 1)) || any;
+            return has_gear[f] = any;
+        };
+        std::function<void(u32, std::set<u32> &, std::set<u32> &)> leaves = [&](u32 f, std::set<u32> &seen, std::set<u32> &to) {
+            if (!seen.insert(f).second) return;
+            if (auto l = db.lvln.find(f); l != db.lvln.end()) for (u32 e : l->second.forms) leaves(e, seen, to);
+            else if (db.npc.count(f)) to.insert(f);
+        };
+        // the NPC_ a part of `n` comes from; the list its templates end in (0: none)
+        auto part = [&](const Npc *n, u16 flag, u32 *list) {
+            *list = 0;
+            for (int d = 0; d < 8 && (n->tflags & flag) && n->tplt; d++) {
+                auto t = db.npc.find(n->tplt);
+                if (t == db.npc.end()) { *list = n->tplt; break; }
+                n = &t->second;
+            }
+            return n;
+        };
+        std::set<std::pair<u32, u32>> pairs;  // (traits, inventory)
+        std::set<u32> who(look_done.begin(), look_done.end()), bodies;
+        who.insert(placed_bases.begin(), placed_bases.end());  // (a creature's look is the one its list gave the converter)
+        for (u32 f : who) {
+            std::set<u32> bases, seen;
+            leaves(f, seen, bases);
+            for (u32 b : bases) {
+                const Npc *n = &db.npc.at(b);
+                u32 lt, li;
+                const Npc *t = part(n, 0x0001, &lt), *i = part(n, 0x0100, &li);
+                if (lt || li) {
+                    std::set<u32> e;
+                    seen.clear();
+                    leaves(lt ? lt : li, seen, e);
+                    for (u32 x : e) {
+                        u32 none;
+                        const Npc *en = &db.npc.at(x);
+                        pairs.insert({lt ? part(en, 0x0001, &none)->form : t->form, li ? part(en, 0x0100, &none)->form : i->form});
+                    }
+                    continue;
+                }
+                bool levelled = false;
+                for (u32 x : i->items) levelled = levelled || (db.lvli.count(x) && gear(x, 0));
+                if (auto o = db.otft.find(i->outfit); o != db.otft.end())
+                    for (u32 x : o->second) levelled = levelled || db.lvli.count(x);
+                if (levelled) pairs.insert({t->form, i->form});
+            }
+        }
+        std::function<void(u32, std::set<u32> &, std::set<u32> &)> items = [&](u32 f, std::set<u32> &seen, std::set<u32> &to) {
+            if (!seen.insert(f).second) return;
+            if (auto l = db.lvli.find(f); l != db.lvli.end()) for (u32 e : l->second.forms) items(e, seen, to);
+            else to.insert(f);
+        };
+        std::map<u32, std::set<u32>> worn;  // OTFT -> every ARMO it may give
+        std::set<std::pair<u32, u32>> dressed;  // (traits, outfit)
+        for (auto &pr : pairs) {
+            const Npc &t = db.npc.at(pr.first), &inv = db.npc.at(pr.second);
+            if (bodies.insert(t.form).second) build_look(t, t.form, true);
+            out.gear.insert(inv.form);
+            if (!inv.outfit || !db.otft.count(inv.outfit) || !dressed.insert({t.form, inv.outfit}).second) continue;
+            auto w = worn.find(inv.outfit);
+            if (w == worn.end()) {
+                w = worn.emplace(inv.outfit, std::set<u32>()).first;
+                std::set<u32> seen;
+                for (u32 x : db.otft.at(inv.outfit)) items(x, seen, w->second);
+            }
+            const int sex = (t.flags & 1) ? 1 : 0;
+            for (u32 a : w->second)
+                for (u32 ad : db.addons_for(a, t.race)) {
+                    const Arma &am = db.arma.at(ad);
+                    const std::string m = db.arma_model(am, sex, t.weight);
+                    if (m.empty()) continue;
+                    const bool shield = (am.biped & 0x200u) && !(am.biped & 0x4u);  // a static NIF on the arm
+                    if (!db.has(m)) { S.mesh_paths_missing++; continue; }
+                    (shield ? out.worn_static : meshes_needed).insert(m);
+                }
+        }
+        appendf(rep, "people the game picks itself: %zu traits and inventories together, %zu inventories, %d bodies, %zu outfits\n",
+                pairs.size(), out.gear.size(), S.bodies, worn.size());
     }
 
     // ---- payloads ----
@@ -714,6 +812,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     out.payloads.push_back(achr_t.payload(rtab_key(OSK_FOURCC('A', 'C', 'H', 'R')), "records:ACHR"));
     out.payloads.push_back(alvl_t.payload(rtab_key(OSK_FOURCC('A', 'L', 'V', 'L')), "records:ALVL"));
     out.payloads.push_back(look_t.payload(rtab_key(OSK_FOURCC('N', 'P', 'C', 'A')), "records:NPCA"));
+    out.payloads.push_back(body_t.payload(rtab_key(OSK_FOURCC('B', 'O', 'D', 'Y')), "records:BODY"));
     out.payloads.push_back(arma_t.payload(rtab_key(OSK_FOURCC('A', 'R', 'M', 'A')), "records:ARMA"));
     out.payloads.push_back(hdpt_t.payload(rtab_key(OSK_FOURCC('H', 'D', 'P', 'T')), "records:HDPT"));
     for (auto &w : cells) {

@@ -96,6 +96,7 @@ enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EX
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
        OSK_QX_FLY_EX, OSK_QX_KEEP_OFFSET, OSK_QX_CRITICAL, OSK_QX_ALPHA /* f32 1 + Actor.SetAlpha, unset: opaque */,
        OSK_QX_LEVEL_MOD /* PlaceActorAtMe's level modifier + 1 */,
+       OSK_QX_MET /* the level it was met at | the hour << 8 (quest_level.c) */,
        /* ref 0 */
        OSK_QX_LAST_HORSE = 64, OSK_QX_CHARGEN, OSK_QX_GAMEFLAGS /* OSK_QG_* */, OSK_QX_PERK_POINTS, OSK_QX_CAMERA_TARGET };
 enum { OSK_QG_GOD = 1u, OSK_QG_NO_FAST_TRAVEL = 2u, OSK_QG_BEAST = 4u, OSK_QG_NO_REPORT = 8u, OSK_QG_LANDING = 16u };
@@ -376,6 +377,8 @@ struct OskQuestSys {
     u32 player_world, player_cell;
     double game_days;
     struct OskQStatsMemo { u32 actor; s32 player, day; int ok; OskQuestActorStats s; } stats_memo[OSK_Q_STATS_MEMO]; /* quest_level.c */
+    struct OskQEntryMemo { u32 actor, base, entry; s32 player, day, level; } entry_memo[OSK_Q_STATS_MEMO];
+    u8 people;              /* osk_quest_people_follow */
     struct { u32 ref, pkg; s32 day; } once[32]; /* packages done that are for once a day (PKDT 0x400) */
     u32 once_at;
     /* HUD: most recently displayed open objective */
@@ -618,6 +621,7 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 #define OSK_TPL_FACTIONS 0x4u
 #define OSK_TPL_SPELL_LIST 0x8u
 #define OSK_TPL_STATS 0x2u
+#define OSK_TPL_INVENTORY 0x100u
 #define OSK_PLAYER_FACTION 0x00000DB1u /* Skyrim.esm PlayerFaction */
 #define OSK_TPL_AI_DATA 0x10u
 #define OSK_Q_AV_WARD 63 /* actor value WardPower */
@@ -635,6 +639,7 @@ const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_
  * player alone until a script sets him on.) */
 const struct OskRecNpc *osk_q_actor_npc_part_as(const OskQuestSys *qs, u32 actor, u32 npc, u32 tpl_flag);
 const struct OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag);
+u32 osk_q_entry(const OskQuestSys *qs, u32 actor, u32 base); /* the levelled list's entry it is, 0 = its base takes from none */
 u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag); /* the same, as a form id (base if none) */
 #define OSK_TPL_SCRIPT 0x200u
 /* Fills a condition / find-matching / from-event alias; returns the form or 0. */

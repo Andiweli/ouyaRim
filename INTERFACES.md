@@ -2209,8 +2209,8 @@ named new field/flag rather than changing existing layouts.
 - **Level for a levelled list:** the player's, clamped to the zone's min and max, times `fLeveledActorMult*` of the reference's modifier
   (XLCM; `PlaceActorAtMe` gives one too), at least 1. Data: records.osk 'ALVL' (`OskRecActorLevel`, key = ACHR; only where there is
   a zone or a modifier). Without it: the player's level.
-- **Which entry:** one per reference, the same every time, of those whose skeleton is that of the look. The converter picks the look
-  at level 1, so a placement shown as a bear has a bear's stats even where the list has none yet at that level.
+- **Which entry:** one per reference, the same every time (see below). With paks before records v10: of those whose skeleton is that of
+  the look, which the converter picked at level 1.
 - **Health** = race start + ACBS offset + (auto calc) (level - 1) * (`fNPCHealthLevelBonus` + `iAVDhmsLevelUp` * the class's share).
   Never add the offset to `OskRecNpc.health`: that number has it already, and is stale where stats are not calculated.
 - **'ATTA' entries:** the weapon first. Then may follow a shield (bone SHIELD, ARMO form; one-handed weapons only, and only when the
@@ -2221,6 +2221,24 @@ named new field/flag rather than changing existing layouts.
 - **`OskArmSetDesc.built_in`:** the weapon is a part of the body (the dwarven sphere's crossbow): nothing is attached or looted. Such an
   actor strikes when its target is near: `osk_actors_by_hand`, decided by `cb_near` in app.c.
 - **NPC arrows** are of the AMMO they carry, count its damage, and can be picked up where it is playable.
+
+### Who somebody from a levelled list is (2026-12-20; records v10, actors v7)
+- **`osk_quest_person(qs, actor, npc, met, &p)`** (`engine/quest/quest_level.c`) is the one answer to "who is this": the entry its
+  levelled list gives at its level, and the NPC_ each part comes from (traits, stats, AI, inventory, name, spells). Name, face, clothes,
+  weapon, shield, stats, side, voice and loot all follow from that one entry. Never ask the placed record for them.
+- **It stays that one:** `met = 1` when it comes into the world keeps its level (`KV_XSTATE`, `OSK_QX_MET`, saved) until its cell resets
+  (`iHoursToRespawnCell`), a dead body's for good. At most 1024 are remembered, the dead last to go.
+- **`osk_quest_people_follow(qs, 1)`**: scripts, conditions, factions and stats ask that entry too. `app_people_init` turns it on when
+  actor_records.osk has 'BODY'; with older paks everything is as before (one draw per placed record, at level 1).
+- **'BODY' (`osk/actors.h`)**: rows of 'NPCA' for every traits NPC_ the lists may give: the race's skin whole and the head, no clothes
+  (`covered`, `outfit` 0; `pad0` = the race whose armour it wears). The converter also takes every piece and weapon of their lists
+  into the paks, so whatever is rolled has its mesh.
+- **`osk_loot_dress` (`engine/inventory/dress.c`)** rolls clothes, weapon, shield and ammunition from the reference's own seed, as `loot.c`
+  rolls the body, so one has on it what it wore. Two pieces for one slot: the first. The best weapon at hand, a bow for who prefers it.
+- **`engine/app/people.c`** joins the two (`osk_actors_set_person_fn`, `osk_loot_set_person_fn`) and names them (`app_person_name`,
+  `app_person_traits`, `app_person_records`). An actor's `npc_id` is then the entry: ask for a part, not for that record's own data.
+- **Tests:** `osk-sim --people 1,5,12,35,50 FILE` writes who every placed actor is at those levels. `OSK_PEOPLE_LOG=1` logs each one met,
+  `OSK_CONSOLE_RUN="player.setlevel 30;..."` runs console commands at the start (both also from env.txt on the Vita).
 
 ### Quest marker routes (issue #21, 2026-12-20; additive)
 - **Contract:** a target in another space is marked at the first door of the shortest way on foot (`engine/quest/quest_route.c`,

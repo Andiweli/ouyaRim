@@ -26,6 +26,9 @@
  *                 scripted movement; --race-accept S accepts the placeholder race menu after S seconds (default 5)
  *   --autoloot    I1 item capture script headless (as autoloot.txt): take the nearest item, open the nearest
  *                 container, search the nearest corpse; transfer screens are emulated (take all). Prints HOST timings.
+ *   --people LEVELS FILE   who every placed actor is at these player levels (1,12,35), as CSV: level, ref, ACHR.npc, dressed,
+ *                 base, entry, traits, stats, inventory, name source, its level, name, weapon, shield, ammunition, slots,
+ *                 worn ARMAs, loot; then exits
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
@@ -33,6 +36,7 @@
 #include "app/app.h"
 #include "app/app_magic.h"
 #include "ui/ui_console.h"
+#include "app/people.h"
 #include "app/route.h"
 #include "app/quality.h"
 #include "actor/actor.h"
@@ -752,6 +756,57 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
     return 0;
 }
 
+static int people_census(const char *levels, const char *file) {
+    OskRecLookup t;
+    FILE *f = fopen(file, "w");
+    u32 *ids, n;
+    if (!f || !osk_rec_lookup_open(&t, OSK_FOURCC('A', 'C', 'H', 'R'))) return 1;
+    n = t.hdr.count, ids = t.keys;
+    for (const char *p = levels; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL) {
+        const int level = atoi(p);
+        char cmd[48];
+        snprintf(cmd, sizeof cmd, "player.setlevel %d", level);
+        osk_console_exec(cmd);
+        for (u32 i = 0; i < n; i++) {
+            OskRecActorRef r;
+            OskQuestPerson q;
+            static OskActorPerson a;
+            char name[64];
+            if (!osk_rec_lookup_row(&t, ids[i], &r, sizeof r)) continue;
+            memset(&a, 0, sizeof a);
+            const int own = app_person_dress(ids[i], r.npc, 0, &a);
+            osk_quest_person(osk_quest_app_sys(), ids[i], r.npc, 0, &q);
+            app_person_name(ids[i], own ? a.npc : r.npc, name, sizeof name);
+            u32 h[3] = {0, 0, 0};
+            for (u32 k = 0; k < a.held_n; k++) {
+                const u8 kd = osk_items_kind(a.held[k][3]);
+                h[kd == OSK_ITEM_WEAPON ? 0 : kd == OSK_ITEM_ARMOR ? 1 : 2] = a.held[k][3];
+                const u64 key = (u64)a.held[k][0] | (u64)a.held[k][1] << 32;
+                if (key && !osk_assets_find(key, NULL)) printf("people: %08x holds %08x: no mesh\n", ids[i], a.held[k][3]);
+            }
+            fprintf(f, "%d,%08X,%08X,%d,%08X,%08X,%08X,%08X,%08X,%08X,%d,%s,%08X,%08X,%08X,%X,", level, ids[i], r.npc, own, q.base, q.entry,
+                    q.traits, q.stats, q.inventory, q.named, q.level, name, h[0], h[1], h[2], a.covered);
+            u32 meshes = 0;
+            for (u32 k = 0; k < a.worn_n; k++) {
+                const u64 key = (u64)a.worn[k][0] | (u64)a.worn[k][1] << 32;
+                if (!osk_assets_find(key, NULL)) printf("people: %08x wears %08x: no mesh\n", ids[i], a.worn[k][3]);
+                fprintf(f, "%s%08X", k ? " " : "", a.worn[k][3]);
+                meshes += !(a.worn[k][2] & 0x200u) || (a.worn[k][2] & 4u);
+            }
+            const OskRecNpcLook *b = own ? osk_actors_body(a.traits) : NULL;
+            fprintf(f, ",%u,%u", meshes, b ? b->meshes.count : 0);
+            fprintf(f, ",");
+            OskInventory *c = osk_loot_open(ids[i], own ? a.npc : r.npc, OSK_CONT_KIND_CORPSE);
+            for (u32 k = 0; c && k < c->n; k++) fprintf(f, "%s%08X*%d", k ? " " : "", osk_item_base(c->s[k].form), (int)c->s[k].count);
+            osk_loot_forget(ids[i]);
+            fprintf(f, "\n");
+        }
+    }
+    fclose(f);
+    osk_rec_lookup_close(&t);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *data = "/Users/jwalr/OpenSK-Vita-data/", *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
@@ -769,6 +824,7 @@ int main(int argc, char **argv) {
     u32 probe_interior = 0;
     const char *save_path = NULL, *load_path = NULL, *save_test_dir = NULL;
     int autoloot = 0;
+    const char *people_levels = NULL, *people_file = NULL;
     const char *menus = NULL; /* --menus SCRIPT: pictures of the menus (ui_shots.cpp), then quit */
     int new_game = 0; /* T-NEWGAME: --new-game = MQ101 intro from stage 0 (player input: none) */
     f32 race_accept_s = 5.f; /* --race-accept S: accept the placeholder race menu after S seconds */
@@ -801,6 +857,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--load") && i + 1 < argc) load_path = argv[++i];
         else if (!strcmp(argv[i], "--save-test") && i + 1 < argc) save_test_dir = argv[++i];
         else if (!strcmp(argv[i], "--menus") && i + 1 < argc) menus = argv[++i], still = 1;
+        else if (!strcmp(argv[i], "--people") && i + 2 < argc) people_levels = argv[++i], people_file = argv[++i];
         else if (!strcmp(argv[i], "--autoloot")) { autoloot = 1; still = 1; }
         else if (!strcmp(argv[i], "--new-game")) { new_game = 1; still = 1; }
         else if (!strcmp(argv[i], "--race-accept") && i + 1 < argc) race_accept_s = (f32)atof(argv[++i]);
@@ -888,6 +945,7 @@ int main(int argc, char **argv) {
     mock_submit_set_quality(q.mesh_lod_px, q.gov_budget_ms, q.gov_base_ms, q.gov_max_px, q.gov_lod_max);
     g_frame_dt = q.frame_dt;
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
+    if (people_levels) return people_census(people_levels, people_file);
     mock_submit_set_actor_lod(osk_app_actor_lod_px());
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);

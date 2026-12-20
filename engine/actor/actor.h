@@ -258,6 +258,26 @@ const OskRecNpcLook *osk_actors_npc_look(u32 npc);
  * 'NPCA' had it) and the weapon it fights with ('ATTA' WEAP, 0 = none). */
 void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield);
 
+/* People from levelled lists: the game says who each one is (the converter drew one for all that share a base: 'NPCA'), as it
+ * comes into sight. traits: whose body and head ('BODY' row); worn / held: mesh entries as in 'NPCA' / 'ATTA'. */
+#define OSK_ACTOR_WORN 24
+#define OSK_ACTOR_HELD 3
+typedef struct OskActorPerson {
+    u32 npc;                 /* whom it goes by (OskActorState.npc_id) */
+    u32 traits, covered, worn_n, held_n;
+    u32 worn[OSK_ACTOR_WORN][4], held[OSK_ACTOR_HELD][4];
+} OskActorPerson;
+/* npc: ACHR.npc. Returns 0 for one who is always the same: as the converter has it. */
+typedef int (*OskActorPersonFn)(void *user, u32 ref, u32 npc, OskActorPerson *out);
+void osk_actors_set_person_fn(OskActorPersonFn fn, void *user);
+/* The 'BODY' row of an NPC_: race, sex, weight, the skin whole, the head. NULL = none (a records pak from before it). */
+const OskRecNpcLook *osk_actors_body(u32 traits_npc);
+int osk_actors_have_bodies(void);
+/* What a loaded actor holds (its own, else its NPC_'s 'ATTA'): n entries of 4 words; NULL = nothing. */
+const u32 *osk_actors_held(u32 ref_id, u32 npc, u32 *n);
+/* The same as osk_actors_npc_carries for a loaded one that the game dressed: 0 = it did not. */
+int osk_actors_person(u32 ref_id, const OskActorPerson **out);
+
 /* ---- Combat hooks (Agent G1). Combat maths and state live in engine/combat; these only drive the actor's body:
  * reaction clips (stagger, death, attack: per-skeleton clip table in actor.c), chasing a target and the attack hit
  * event. Killed actors are remembered (512 refs, saved) and respawn dead. */
