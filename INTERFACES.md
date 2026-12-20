@@ -2197,3 +2197,22 @@ named new field/flag rather than changing existing layouts.
   door's state changed, a HUD refresh looks again for one way. Host: 33 us on average, 290 us at worst.
 - **Older quest_ai.osk:** works, with every space as one region (the shortest way over the doors, wrong at one-way exits).
 - **Tests:** tests/quest_route_test.cpp (synthetic), `--real` on converted data (skipped without it).
+
+### Commanded actors, see-through actors, the player's death (2026-12-20; additive)
+- **Commander (`quest.h`, `KV_COMMANDER`, saved):** `osk_quest_set_commander(actor, commander)` says whom an actor obeys: who
+  conjured, raised or commands it. Every hostility question (`osk_quest_actor_hostile_as`, `osk_quest_actors_hostile`,
+  `osk_quest_actor_friend`, IsHostileToActor, IsCommandedActor) is asked of the one at the end of that chain, not of the actor's
+  own record. Teammates count to the player's side until a script sets them on the player. NPCs' summons obey their caster.
+- **The player's summons (app.c `s_summon`):** one at a time, more with perk entry Modify Commanded Actor Limit. They go when their
+  time is up, they die, they are banished, or a newer one takes the place. An effect that names no actor conjures nobody.
+- **Looks (`actor.h`):** `osk_actors_set_alpha` (Actor.SetAlpha, saved as `OSK_QX_ALPHA`), `osk_actors_set_glow` (the EFSH's colour),
+  `osk_actors_set_presence` (fade in / out of the world), `osk_actors_opacity`. Drawn with the dither programs, whose new uniform
+  `uVeil` (hue, weight) colours the body; no shadow. `osk_quest_actor_visual_abilities` starts the scripts of an actor's abilities that have a hit
+  shader and returns the shader: ghosts, familiars, the heroes of Sovngarde.
+- **Death (`player_combat.h`):** `osk_pcombat_kill` is the only way to die and runs whenever health is gone, whatever took it;
+  `osk_pcombat_revive` is the only way back (a load, a new game). After the death camera `osk_app_death_over()` is 1 and the front
+  end ticks `osk_save_reload_tick` (`save.h`): the newest save, an older one if it cannot be loaded, else the title screen. The dead
+  cannot save and open only the system menu.
+- **Removed:** `app_magic_summon_state` (a second clock for the same summon, used by nobody).
+- **osk-sim script:** `cast SPELL`, `hurt N`, `console LINE`, `reload FILE`; `dump` shows commander, hostility, opacity and glow. With
+  `--fast` set `OSK_VISUAL_TIMEOUT_S=0`, or the player stays held behind the loading screen.

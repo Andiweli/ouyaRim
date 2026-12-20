@@ -202,6 +202,10 @@ void osk_app_shutdown(void);
 void osk_app_pause(int paused);
 void osk_app_menu_tick(f32 real_dt); /* advances WaitMenuMode script timers while an interactive UI menu is open */
 int osk_app_is_paused(void);
+/* The player is dead (nothing can be saved, no menu but the system one); ..._over: and the death camera has had its time:
+ * the front end loads the last save (osk_save_reload_tick). A loaded save or a new game ends both. */
+int osk_app_player_dead(void);
+int osk_app_death_over(void);
 u64 osk_app_playtime_ms(void);
 /* Extra chunks (e.g. UI map discoveries) appended after the app's PLYR/LOCN/ENVT/QUST chunks. */
 typedef void (*OskAppSaveExtraFn)(void *user, OskSaveWriter *w);
@@ -284,8 +288,6 @@ const OskAppItemInfo *osk_app_item_info(void);
 void osk_art_flush_anim_times(void);
 /* ObjectReference.SetMotionType bridge for non-cart Havok clutter/props (app_physics.c). */
 void app_phys_set_motion_type(u32 ref_form, s32 mode);
-/* Summoned creature state query (app_magic.c; fSummonedCreatureFadeOutSeconds = 1.5 s). */
-int app_magic_summon_state(u32 *npc_out, f32 *rem_out, f32 *fade_out);
 /* Map ambient loop audio fade-in / fade-out (fMapLoopFadeTimeSeconds = 1.0 s). */
 void osk_app_map_audio(int open, f32 fade_s);
 /* Current in-game days elapsed (for merchant 48h restock, Avoid Death, etc.). */

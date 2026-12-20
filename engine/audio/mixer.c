@@ -462,8 +462,8 @@ void osk_audio_render(s16 *out, u32 frames)
                 rb0[wp] = (s16)fb0;
                 rb1[wp] = (s16)fb1;
 
-                acc0[i] += (d0 * wet_q15 + e_l * early_q15) >> 15;
-                acc1[i] += (d1 * wet_q15 + e_r * early_q15) >> 15;
+                acc0[i] += ((d0 * wet_q15) >> 15) + ((e_l * early_q15) >> 15);
+                acc1[i] += ((d1 * wet_q15) >> 15) + ((e_r * early_q15) >> 15);
                 wp = (wp + 1u) & OSK_AUDIO_REVERB_MASK;
             }
             a->rev_pos = wp;

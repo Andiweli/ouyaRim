@@ -172,6 +172,28 @@ int main(void) {
     CHECK(!pc.dead && pc.av.cur[OSK_AV_HEALTH] == pc.av.base[OSK_AV_HEALTH]);
     pc.debug_auto_revive = 0;
 
+    /* whatever took the health (a spell, poison, a script), the player dies of it, also without moving (no OskPlayer, as
+     * behind a door's fade), and can play again after a load: no state of the dead is left */
+    osk_pcombat_init(&pc);
+    pc.weapon_drawn = 1;
+    hold(&pc, &pl, S.btn_attack, 0.1f);
+    pc.av.cur[OSK_AV_HEALTH] = 0.f;
+    step(&pc, NULL, 0, 0);
+    CHECK(pc.dead && pc.action == OSK_BODY_ACT_DEATH && !pc.reload_requested);
+    osk_pcombat_kill(&pc); /* dies once: the death camera does not begin again */
+    idle(&pc, NULL, 2.f);
+    osk_pcombat_kill(&pc);
+    idle(&pc, NULL, 2.f);
+    CHECK(pc.dead && pc.reload_requested);
+    osk_pcombat_revive(&pc);
+    CHECK(!pc.dead && !pc.reload_requested && pc.av.cur[OSK_AV_HEALTH] == pc.av.base[OSK_AV_HEALTH]);
+    idle(&pc, &pl, 5.f);
+    CHECK(!pc.dead && !pc.reload_requested && pc.action == OSK_BODY_ACT_NONE);
+    memset(&in, 0, sizeof in);
+    in.lx = 1.f;
+    osk_pcombat_filter_input(&pc, &S, &in);
+    CHECK(in.lx == 1.f); /* walks again */
+
     /* bow draw power formula, quick-release, draw-cancel, Eagle Eye + Steady Hand, Quick Shot, Ranger */
     CHECK(fabsf(osk_pcombat_bow_power(0.2f, 1.0f) - 0.35f) < 1e-5f);
     CHECK(fabsf(osk_pcombat_bow_power(0.8f, 1.0f) - 0.35f) < 1e-5f);

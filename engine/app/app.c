@@ -2582,15 +2582,29 @@ static int cb_fighting_dragon(void) {
     }
     return 0;
 }
+/* What the player conjured. Each is a dynamic actor of its own that the player commands (osk_quest_set_commander), follows
+ * the player, and goes when its time is up, it dies, it is dispelled or a newer one takes its place. */
 #define SUMMON_REF_BASE 0xFF800000u
 #define SUMMON_FADE_OUT_S 1.5f /* fSummonedCreatureFadeOutSeconds */
-#define SUMMON_FAMILIAR_NPC 0x000640B6u
+#define SUMMON_FADE_IN_S 0.5f  /* [ASSUMED] */
+#define SUMMON_MAX 8           /* those on their way out included */
+typedef struct AppSummon {
+    u32 ref, npc, spell, world, cell, serial;
+    f32 pos[3], heading; /* where it was put / last seen */
+    f32 left, fade_out_t; /* seconds it stays; seconds of going */
+    u8 place, fading, gone;
+} AppSummon;
 static struct {
-    u32 ref, npc, world, cell, gen;
-    f32 pos[3], heading;
-    f32 fade_out_t;
-    u8 active, fading, dirty;
+    AppSummon e[SUMMON_MAX]; /* ref 0 = free */
+    u32 gen, serial;         /* gen: the last ref handed out (never starts over in a session) */
+    u8 dirty;
 } s_summon;
+static AppSummon *summon_find(u32 ref) {
+    for (u32 i = 0; ref && i < SUMMON_MAX; i++)
+        if (s_summon.e[i].ref == ref) return &s_summon.e[i];
+    return NULL;
+}
+static void summon_reset(void);
 static int s_world_sys_inited;
 static void world_sys_ensure(void) {
     if (s_world_sys_inited) return;
@@ -2605,7 +2619,6 @@ static void world_sys_ensure(void) {
     osk_combat_killmove_defaults(&s_km_cfg);
     osk_avpool_init(&s_av_pool, s_av_nodes, OSK_ARRAY_COUNT(s_av_nodes));
     osk_avs_init(&s_player_av_stack, 0x14u);
-    memset(&s_summon, 0, sizeof s_summon);
     s_world_sys_inited = 1;
 }
 static int read_book(u32 form);
@@ -2858,17 +2871,155 @@ static void app_decal_push(const f32 pos[3], const f32 normal[3], f32 size, cons
 }
 
 static int q3_ground(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, f32 *z);
-static void summon_clear(void) {
-    if (s_summon.ref) osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_DISMISS);
-    s_summon.active = 0;
-    s_summon.fading = 0;
-    s_summon.fade_out_t = 0.f;
+static f32 qcb_perk_entry(void *user, u32 actor, int entry, u32 target, f32 value);
+/* How actors look by what they are: a ghost's or a conjured creature's abilities make it see-through and put a film of light
+ * over it. Looked up once per actor, when it is first there; what scripts do to it later comes with OSK_QDO_ALPHA. */
+static struct { u32 ref[128]; u32 n, at; f32 player; } s_looks = {.player = 1.f};
+static void looks_forget(u32 ref) {
+    for (u32 i = 0; i < s_looks.n; i++) if (s_looks.ref[i] == ref) s_looks.ref[i] = 0;
+}
+static void looks_reset(void) {
+    memset(&s_looks, 0, sizeof s_looks);
+    s_looks.player = 1.f;
+    osk_actors_clear_looks();
+}
+static void looks_tick(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs || (A.frame_index % 5u) != 0) return;
+    OskActorState as[64];
+    const u32 n = osk_actors_list(as, 64);
+    for (u32 i = 0, done = 0; i < n && done < 4; i++) {
+        u32 k = 0;
+        while (k < s_looks.n && s_looks.ref[k] != as[i].ref_id) k++;
+        if (k < s_looks.n) continue;
+        done++;
+        if (s_looks.n < OSK_ARRAY_COUNT(s_looks.ref)) s_looks.ref[s_looks.n++] = as[i].ref_id;
+        else s_looks.ref[s_looks.at++ % OSK_ARRAY_COUNT(s_looks.ref)] = as[i].ref_id;
+        if ((as[i].ref_id & 0xFFFF0000u) != SUMMON_REF_BASE) { /* (those numbers are used again by another session) */
+            const f32 al = osk_quest_actor_alpha(qs, as[i].ref_id);
+            if (al < 1.f) osk_actors_set_alpha(as[i].ref_id, al, 0.f);
+        }
+        const u32 sh = osk_quest_actor_visual_abilities(qs, as[i].ref_id, as[i].npc_id);
+        const OskRecEfsh *e = sh ? osk_rec_efsh(sh) : NULL;
+        if (!e) continue;
+        const u8 *ec = e->d.edge_color, *fc = e->d.fill_color;
+        u8 glow[3];
+        for (int c = 0; c < 3; c++) glow[c] = ec[c] > fc[c] ? ec[c] : fc[c];
+        osk_actors_set_glow(as[i].ref_id, glow);
+        OSK_LOGI("app: %08x (npc %08x) wears shader %08x (%u %u %u)", (unsigned)as[i].ref_id, (unsigned)as[i].npc_id, (unsigned)sh, glow[0], glow[1], glow[2]);
+    }
+}
+static void summon_drop(AppSummon *m) { /* out of the world. The actor goes some frames later: until then it is still the player's */
+    osk_actors_follower_cmd(m->ref, OSK_FOLLOW_CMD_DISMISS);
+    m->fading = m->gone = 1;
     s_summon.dirty = 1;
 }
+static void summon_free(AppSummon *m) {
+    looks_forget(m->ref);
+    osk_actors_set_presence(m->ref, 1.f, 0.f);
+    osk_actors_set_glow(m->ref, NULL);
+    osk_actors_set_alpha(m->ref, 1.f, 0.f);
+    memset(m, 0, sizeof *m);
+}
+static void summon_fade(AppSummon *m) {
+    if (!m->ref || m->fading) return;
+    m->fading = 1;
+    m->fade_out_t = SUMMON_FADE_OUT_S;
+    osk_actors_set_presence(m->ref, 0.f, SUMMON_FADE_OUT_S);
+}
+static void summon_reset(void) { /* a new game, a loaded save */
+    for (u32 i = 0; i < SUMMON_MAX; i++)
+        if (s_summon.e[i].ref) summon_drop(&s_summon.e[i]), summon_free(&s_summon.e[i]);
+    if (osk_quest_app_sys()) osk_quest_release_commanded(osk_quest_app_sys(), 0x14u);
+    looks_reset();
+}
 static void summon_tick(f32 dt) {
-    if (!s_summon.active || !s_summon.fading || dt <= 0.f) return;
-    s_summon.fade_out_t -= dt;
-    if (s_summon.fade_out_t <= 0.f) summon_clear();
+    if (dt <= 0.f) return;
+    for (u32 i = 0; i < SUMMON_MAX; i++) {
+        AppSummon *m = &s_summon.e[i];
+        if (!m->ref) continue;
+        OskActorState as;
+        const int here = osk_actors_get_loaded(m->ref, &as);
+        if (m->gone) {
+            if (here) continue;
+            if (osk_quest_app_sys()) osk_quest_set_commander(osk_quest_app_sys(), m->ref, 0);
+            summon_free(m);
+            continue;
+        }
+        if (DR.phase == OSK_APP_TRANSITION_NONE && here) { /* it comes back where it was last, not where it was conjured */
+            memcpy(m->pos, as.pos, sizeof m->pos);
+            m->heading = as.heading;
+            m->world = DR.interior ? 0 : DR.cur_world;
+            m->cell = DR.interior ? DR.interior_cell : 0;
+        }
+        const OskCombatant *c = osk_combatant_get(m->ref);
+        if (!m->fading && ((m->left -= dt) <= 0.f || (c && (c->flags & OSK_CBT_F_DEAD)))) summon_fade(m);
+        if (m->fading && (m->fade_out_t -= dt) <= 0.f) summon_drop(m);
+    }
+}
+/* How many the player may have at once: one, more with perks (Twin Souls: Modify Commanded Actor Limit). */
+static u32 summon_limit(u32 spell) {
+    const f32 n = qcb_perk_entry(NULL, 0x14u, OSK_EP_MODIFY_COMMANDED_ACTOR_LIMIT, spell, 1.f);
+    return n < 1.f ? 1u : n > (f32)(SUMMON_MAX - 2) ? (u32)(SUMMON_MAX - 2) : (u32)(n + 0.5f);
+}
+static void summon_conjure(const OskMagicSpecialEvent *e) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!e->assoc) { OSK_LOGW("app: spell %08x conjures nobody (its effect names no actor)", (unsigned)e->spell); return; }
+    const u32 limit = summon_limit(e->spell);
+    for (;;) { /* the oldest makes room */
+        AppSummon *old = NULL;
+        u32 n = 0;
+        for (u32 i = 0; i < SUMMON_MAX; i++) {
+            AppSummon *m = &s_summon.e[i];
+            if (!m->ref || m->fading) continue;
+            n++;
+            if (!old || (s32)(m->serial - old->serial) < 0) old = m;
+        }
+        if (n < limit) break;
+        summon_fade(old);
+    }
+    AppSummon *m = NULL;
+    for (u32 i = 0; i < SUMMON_MAX && !m; i++)
+        if (!s_summon.e[i].ref) m = &s_summon.e[i];
+    for (u32 i = 0; i < SUMMON_MAX && !m; i++)
+        if (s_summon.e[i].fading) { m = &s_summon.e[i]; summon_drop(m), summon_free(m); } /* (it stays the player's until the next load) */
+    if (!m) return;
+    u32 ref;
+    do ref = SUMMON_REF_BASE | (++s_summon.gen & 0xFFFFu); /* not one that a loaded save has dead */
+    while (osk_actors_is_dead(ref) || (qs && osk_quest_ref_dead(qs, ref)));
+    memset(m, 0, sizeof *m);
+    m->ref = ref;
+    m->npc = e->assoc;
+    m->spell = e->spell;
+    m->serial = ++s_summon.serial;
+    m->left = e->duration > 0.f ? e->duration : 60.f;
+    m->place = 1;
+    if (fabsf(e->pos[0]) + fabsf(e->pos[1]) + fabsf(e->pos[2]) > 1.f) memcpy(m->pos, e->pos, 12);
+    else {
+        m->pos[0] = A.player.pos[0] + sinf(A.player.heading) * 140.f;
+        m->pos[1] = A.player.pos[1] + cosf(A.player.heading) * 140.f;
+        m->pos[2] = A.player.pos[2];
+    }
+    m->world = DR.interior ? 0 : DR.cur_world;
+    m->cell = DR.interior ? DR.interior_cell : 0;
+    f32 gz = m->pos[2];
+    if (!DR.interior && q3_ground(NULL, m->pos[0], m->pos[1], m->pos[2] + 32.f, m->world, 0, &gz)) m->pos[2] = gz;
+    m->heading = A.player.heading;
+    if (qs) osk_quest_set_commander(qs, ref, 0x14u);
+    osk_actors_set_presence(ref, 0.f, 0.f); /* it takes shape */
+    osk_actors_set_presence(ref, 1.f, SUMMON_FADE_IN_S);
+    osk_actors_add_dynamic(ref, m->npc);
+    osk_actors_follower_cmd(ref, OSK_FOLLOW_CMD_FOLLOW);
+    s_summon.dirty = 1;
+    OSK_LOGI("app: the player conjures %08x (npc %08x, %.0f s) at %.0f %.0f %.0f", (unsigned)ref, (unsigned)m->npc, (double)m->left,
+             (double)m->pos[0], (double)m->pos[1], (double)m->pos[2]);
+}
+/* Calm from now on: nothing it was fighting is remembered. */
+static void cb_calm(u32 ref) {
+    OskCombatant *c = osk_combatant_get(ref);
+    if (!c) return;
+    c->flags &= ~(u32)(OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT);
+    c->foe = 0;
 }
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     if (!e) return;
@@ -2887,10 +3038,12 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     } else if (e->kind == OSK_MSPEC_DISARM && e->active && target_ref) {
         osk_actors_command(target_ref, OSK_ACTOR_CMD_STAGGER);
         osk_ui_notice("Target disarmed!");
-    } else if (e->kind == OSK_MSPEC_COMMAND && e->active && target_ref) {
-        osk_actors_follower_cmd(target_ref, OSK_FOLLOW_CMD_FOLLOW);
-        OskCombatant *tc = osk_combatant_get(target_ref);
-        if (tc) tc->flags &= ~(u32)(OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT);
+    } else if (e->kind == OSK_MSPEC_COMMAND && target_ref && !e->caster) { /* obeys the player while it lasts */
+        if (qs) osk_quest_set_commander(qs, target_ref, e->active ? 0x14u : 0u);
+        osk_actors_follower_cmd(target_ref, e->active ? OSK_FOLLOW_CMD_FOLLOW : OSK_FOLLOW_CMD_DISMISS);
+        cb_calm(target_ref);
+    } else if (e->kind == OSK_MSPEC_BANISH && e->active && summon_find(target_ref)) {
+        summon_fade(summon_find(target_ref));
     } else if ((e->kind == OSK_MSPEC_LOCK || e->kind == OSK_MSPEC_OPEN) && e->active && target_ref) {
         if (qs) osk_quest_ref_set_locked(qs, target_ref, e->kind == OSK_MSPEC_LOCK ? 1 : 0);
         if (e->kind == OSK_MSPEC_OPEN) osk_ui_notice("Unlocked.");
@@ -2947,41 +3100,15 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     } else if (e->kind == OSK_MSPEC_DISINTEGRATE && e->active && target_ref) {
         if (qs) osk_quest_set_actor_state(qs, target_ref, OSK_QAS_ASH_PILE, 1);
     } else if (e->kind == OSK_MSPEC_SPAWN_REF && e->active && e->assoc) {
-        osk_actors_add_dynamic(SUMMON_REF_BASE | ((++s_summon.gen) & 0xFFFFu), e->assoc);
+        if (qs) osk_quest_spawn(qs, e->assoc, e->pos, A.player.heading, e->caster ? e->caster : 0x14u);
     } else if (e->kind == OSK_MSPEC_HAZARD && e->active) {
         const f32 up[3] = {0.f, 0.f, 1.f}, col[4] = {0.9f, 0.45f, 0.1f, 0.7f};
         app_decal_push(e->pos, up, e->area > 20.f ? fminf(e->area * 0.4f, 64.f) : 28.f, col, e->duration > 1.f ? e->duration : 12.f);
-    } else if (e->kind == OSK_MSPEC_SUMMON) {
-        if (e->active) {
-            if (s_summon.ref) osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_DISMISS);
-            s_summon.gen++;
-            s_summon.ref = SUMMON_REF_BASE | (s_summon.gen & 0xFFFFu);
-            s_summon.npc = e->assoc ? e->assoc : SUMMON_FAMILIAR_NPC;
-            const int has_pos = fabsf(e->pos[0]) + fabsf(e->pos[1]) + fabsf(e->pos[2]) > 1.f;
-            if (has_pos) memcpy(s_summon.pos, e->pos, 12);
-            else {
-                s_summon.pos[0] = A.player.pos[0] + sinf(A.player.heading) * 140.f;
-                s_summon.pos[1] = A.player.pos[1] + cosf(A.player.heading) * 140.f;
-                s_summon.pos[2] = A.player.pos[2];
-            }
-            s_summon.world = DR.interior ? 0 : DR.cur_world;
-            s_summon.cell = DR.interior ? DR.interior_cell : 0;
-            f32 gz = s_summon.pos[2];
-            if (!DR.interior && q3_ground(NULL, s_summon.pos[0], s_summon.pos[1], s_summon.pos[2] + 32.f, s_summon.world, 0, &gz))
-                s_summon.pos[2] = gz;
-            s_summon.heading = A.player.heading;
-            s_summon.active = 1;
-            s_summon.fading = 0;
-            s_summon.fade_out_t = 0.f;
-            s_summon.dirty = 1;
-            osk_actors_add_dynamic(s_summon.ref, s_summon.npc);
-            osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_FOLLOW);
-            OSK_LOGI("app: spawned allied summon ref %08x (npc %08x) at %.0f %.0f %.0f", (unsigned)s_summon.ref,
-                     (unsigned)s_summon.npc, (double)s_summon.pos[0], (double)s_summon.pos[1], (double)s_summon.pos[2]);
-        } else if (s_summon.active && !s_summon.fading) {
-            s_summon.fading = 1;
-            s_summon.fade_out_t = SUMMON_FADE_OUT_S;
-        }
+    } else if (e->kind == OSK_MSPEC_SUMMON && !e->caster) {
+        if (e->active) summon_conjure(e);
+        else
+            for (u32 i = 0; i < SUMMON_MAX; i++) /* the effect ended (time, dispel): what that spell brought */
+                if (s_summon.e[i].ref && s_summon.e[i].spell == e->spell) summon_fade(&s_summon.e[i]);
     }
 }
 
@@ -4300,7 +4427,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     }
     if (r.reflected && r.reflect_damage > 0.f && !CB.pc.dead) {
         CB.pc.av.cur[0] = fmaxf(0.f, CB.pc.av.cur[0] - r.reflect_damage);
-        if (CB.pc.av.cur[0] <= 0.f) CB.pc.dead = 1;
+        if (CB.pc.av.cur[0] <= 0.f) osk_pcombat_kill(&CB.pc);
     }
     if (r.disarmed) {
         osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
@@ -4868,11 +4995,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const OskPlayerSkills *sk = app_skills();
         if (sk && sk->rev != CB.skills_rev) cb_apply_skills();
     }
-    osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, &A.player, frozen ? 0.f : dt, &CB.gmst);
-    if (!frozen && !free_cam && A.player.drown_damage > 0.f && !CB.pc.dead) {
-        CB.pc.av.cur[0] -= A.player.drown_damage;
-        if (CB.pc.av.cur[0] <= 0.f) CB.pc.av.cur[0] = 0.f, CB.pc.dead = 1;
-    }
+    /* (the player's last landing and breath are not taken again while the player does not move) */
+    osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
     osk_pcombat_sync_player(&CB.pc, &A.player);
     A.camera.fov_mult = CB.pc.zoom_fov_mult > 0.f ? CB.pc.zoom_fov_mult : 1.f;
     if (CB.pc.bash_event) {
@@ -4951,7 +5075,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.action = CB.pc.action;
     bf.action_t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     bf.actor_fade_out = 1.0f - A.camera.actor_fade;
-    osk_body_set_actor_fade(A.camera.actor_fade);
+    osk_body_set_actor_fade(A.camera.actor_fade * s_looks.player);
     osk_body_update(&bf, dt);
     F->fp_first = 0;
     F->fp_count = 0;
@@ -5066,6 +5190,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && (osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id)))
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
+        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)
+            cb_calm(c->ref_id); /* on the player's side now */
         /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
         const f32 sight = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
         if (alive && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
@@ -5527,6 +5653,8 @@ void osk_app_magic_menu(void) { app_magic_menu_toggle(); } /* M1 */
 int osk_app_magic_menu_open(void) { return app_magic_menu_open(); }
 
 void osk_app_message(const char *text) { osk_hud_message(&CB.hud, text); }
+int osk_app_player_dead(void) { return CB.ok && CB.pc.dead; }
+int osk_app_death_over(void) { return CB.ok && CB.pc.dead && CB.pc.reload_requested; }
 const OskAppCombatInfo *osk_app_combat_info(void) {
     static OskAppCombatInfo ci;
     memset(&ci, 0, sizeof ci);
@@ -5696,18 +5824,16 @@ static void q3_look_at(void *user, u32 actor, u32 target, int mode) {
 static int q3_actor_dead(u32 ref) { return osk_quest_ref_dead(osk_quest_app_sys(), ref); }
 static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
     (void)user;
-    if (s_summon.ref && ref == s_summon.ref) {
-        if (s_summon.active) {
-            out->enable = 0;
-            out->moved = 1;
-            out->place = (u8)s_summon.gen;
-            memcpy(out->pos, s_summon.pos, 12);
-            out->heading = s_summon.heading;
-            out->world = s_summon.world;
-            out->cell = s_summon.cell;
-        } else {
-            out->enable = 1;
-        }
+    if ((ref & 0xFFFF0000u) == SUMMON_REF_BASE) {
+        const AppSummon *m = summon_find(ref);
+        out->enable = m && !m->gone ? 0 : 1;
+        if (out->enable) return;
+        out->moved = 1;
+        out->place = m->place;
+        memcpy(out->pos, m->pos, 12);
+        out->heading = m->heading;
+        out->world = m->world;
+        out->cell = m->cell;
         return;
     }
     const OskQuestSys *qs = osk_quest_app_sys();
@@ -7280,10 +7406,11 @@ static void qg_directives(f32 dt) {
     if ((A.frame_index % 30u) == 0 || s_summon.dirty) { /* quest-moved actors & player summon here may spawn */
         s_summon.dirty = 0;
         u32 vis[64], nv = 0;
-        if (s_summon.active && s_summon.ref &&
-            (s_summon.cell ? s_summon.cell == here_cell : (!here_cell && s_summon.world == here_world))) {
-            osk_actors_add_dynamic(s_summon.ref, s_summon.npc);
-            vis[nv++] = s_summon.ref;
+        for (u32 i = 0; i < SUMMON_MAX; i++) {
+            const AppSummon *m = &s_summon.e[i];
+            if (!m->ref || m->gone || (m->cell ? m->cell != here_cell : (here_cell || m->world != here_world))) continue;
+            osk_actors_add_dynamic(m->ref, m->npc);
+            vis[nv++] = m->ref;
         }
         u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
         for (u32 i = 0; i < nm; i++) osk_actors_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
@@ -7315,7 +7442,7 @@ void osk_app_new_game(int intro) {
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
     osk_grab_init(&s_grab);
-    memset(&s_summon, 0, sizeof s_summon);
+    summon_reset();
     s_world_sys_inited = 1;
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
@@ -7338,7 +7465,7 @@ void osk_app_new_game(int intro) {
     app_skills_new_game();     /* T-SKILLS: skills 15 + race boosts, level 1, clears owned perks */
     if (CB.ok) {               /* Reset level-up Health/Magicka/Stamina gains so prior playthrough never leaks into New Game */
         for (int k = 0; k < 3; k++) CB.pc.av.base[k] = CB.pc.av.cur[k] = 100.f, CB.pc.av.delay[k] = 0.f;
-        CB.pc.dead = 0;
+        osk_pcombat_revive(&CB.pc);
         cb_apply_skills();
     }
     {
@@ -7531,7 +7658,7 @@ static u32 app_magic_guide_path(const f32 from[3], f32 (*out)[3], u32 cap) {
     return 0;
 }
 static u32 app_magic_actor_flags(u32 ref) {
-    return (s_summon.active && s_summon.ref && ref == s_summon.ref) ? OSK_MTGT_SUMMONED : 0u;
+    return osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), ref) ? OSK_MTGT_SUMMONED : 0u; /* the player's or not */
 }
 static int app_perk_cond_cb(void *user, const OskRecCond *c, u32 subject) {
     (void)user;
@@ -7639,6 +7766,10 @@ static int qcb_action(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f,
             s_gift_pending_stack = sid;
         }
         return 0; /* let caller finish via gift UI or fallback */
+    case OSK_QDO_ALPHA: /* Actor.SetAlpha(f[0], a = fade) */
+        if (pc) s_looks.player = nf ? f[0] : 1.f;
+        else osk_actors_set_alpha(ref, nf ? f[0] : 1.f, a ? 1.f : 0.f);
+        return 1;
     case OSK_QDO_GOD_MODE: s_god_mode = (a != 0); return 1;
     case OSK_QDO_TOGGLE_AI: s_ai_disabled = !s_ai_disabled; return 1;
     case OSK_QDO_TOGGLE_COLLISIONS: s_no_clip = !s_no_clip; return 1;
@@ -10204,6 +10335,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     qg_help_tick(dt, in);
     qg_sound_wait_tick(dt);
     summon_tick(dt);
+    looks_tick();
     OskAppFrame *F = &A.frame;
     F->dt = dt;
     F->decal_clear = 0;
@@ -10706,6 +10838,7 @@ static void combat_load(const OskSaveImage *img) {
     const u8 *cp = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_COMBAT, &sz, NULL);
     if (!CB.ok) return;
     osk_combatants_reset();
+    osk_pcombat_revive(&CB.pc); /* whatever the save has of the player, it is alive */
     if (!cp || sz < sizeof(SaveCombat)) return;
     SaveCombat c;
     memcpy(&c, cp, sizeof c);
@@ -10714,7 +10847,6 @@ static void combat_load(const OskSaveImage *img) {
         CB.pc.av.cur[k] = c.cur[k] > 0.f ? (c.cur[k] < CB.pc.av.base[k] ? c.cur[k] : CB.pc.av.base[k]) : (k ? 0.f : CB.pc.av.base[k]);
         CB.pc.av.delay[k] = 0.f;
     }
-    CB.pc.dead = 0; /* a save made while dead loads alive (health restored above) */
     CB.pc.weapon_drawn = (u8)(c.weapon_drawn != 0);
     CB.pc.action = OSK_BODY_ACT_NONE;
     CB.pc.hits_dealt = c.hits_dealt;
@@ -10954,7 +11086,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         osk_mount_init(&s_mount);
         osk_sit_init(&s_sit);
         osk_grab_init(&s_grab);
-        memset(&s_summon, 0, sizeof s_summon);
+        summon_reset();
         s_world_sys_inited = 1;
         const void *bp = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, NULL);
         if (bp) osk_blessings_save_apply(&s_bless, bp, n);
@@ -11107,7 +11239,7 @@ static int con_get_stage(void *u, const char *qid, s32 *out) {
 }
 static int con_kill(void *u, u32 ref) {
     (void)u;
-    if (ref == 0 || ref == 0x14u) { CB.pc.av.cur[0] = 0.f; CB.pc.dead = 1; return 1; }
+    if (ref == 0 || ref == 0x14u) { osk_pcombat_kill(&CB.pc); return 1; }
     OskCombatant *c = osk_combatant_get(ref);
     if (!c) return 0;
     c->av.cur[0] = 0.f;

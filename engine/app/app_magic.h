@@ -96,6 +96,7 @@ typedef struct AppMagicFrame {
 
 void app_magic_init(const AppMagicInit *init);
 void app_magic_shutdown(void);
+int app_magic_cast_now(u32 spell, const f32 pos[3]); /* the player's spell takes effect at pos (tests, console): effects applied */
 int app_magic_learn(u32 spell);   /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
 int app_magic_unlearn(u32 spell); /* Actor.RemoveSpell / chargen race change: removes a known spell */
 void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */

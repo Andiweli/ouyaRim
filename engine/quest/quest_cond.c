@@ -917,8 +917,7 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_IS_COMMANDED_ACTOR: {
-        *v = 0.f;
-        for (u32 i = 0; subj && i < OSK_Q_SUMMONS; i++) if (qs->summons[i].ref == subj) *v = 1.f;
+        *v = (f32)(osk_quest_commander(qs, subj) != 0);
         return 1;
     }
     case OSK_CF_GET_SHOULD_ATTACK: { const u32 o = use_alias ? alias_of(qs, quest, p1) : p1; *v = (f32)osk_q_hostile_to(qs, subj, o); return 1; }
