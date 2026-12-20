@@ -30,6 +30,7 @@ typedef struct OskQuestSys OskQuestSys;
 /* records.osk payloads (each the start of an OSKR table payload, used in place). Any may be NULL. */
 typedef struct OskQuestTables {
     const void *qust, *glob, *refl, *lctn, *fdir, *npc, *fact, *strp;
+    const void *lvln; /* issue #22: levelled actor lists (records.osk 'LVLN', optional), see osk_q_actor_npc_part_as */
     /* Q2 (osk/records_dialogue.h): conditions, quest condition blocks, dialogue, scenes, story manager */
     const void *cndp, *qcnd, *dial, *info, *scen, *smnd, *vtyp, *strd;
     /* T-QUEST (quest_ai.osk, osk/records_ai.h): AI packages + condition pool, alias / scene / NPC package lists,
@@ -464,6 +465,9 @@ typedef struct OskQuestWorldFns {
     void (*push_actor_away)(void *user, u32 source_ref, u32 actor_ref, f32 force);
     /* (appended, optional) Actor.SetOutfit(akOutfit, abSleepOutfit) */
     void (*set_outfit)(void *user, u32 actor_ref, u32 outfit_form, int sleep_outfit);
+    /* issue #22: the base form (NPC_ / LVLN) a placed actor has, for the many that are in no quest table. 0 = unknown.
+     * Optional. */
+    u32 (*actor_base)(void *user, u32 ref);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 
@@ -1017,6 +1021,9 @@ void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
 int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
+/* From how far off it attacks the player: `sight` where it attacks whom it sees, less for one that only minds who comes
+ * near (its aggro radius; `sight` too with a records.osk older than format 7), 0 = it does not. */
+f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight);
 /* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */

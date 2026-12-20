@@ -310,7 +310,8 @@ typedef struct OskRecNpc {
     u8 skill_offsets[18]; /* DNAM @18 */
     u16 health, magicka, stamina; /* DNAM @36..41 (base) */
     u8 ai[8];             /* AIDT @0..7: aggression, confidence, energy, morality, mood, assistance, aggro radius flag, unknown */
-    u16 pad0;
+    u16 aggro_radius;     /* AIDT @12, units: with ai[6] bit 0, how near the actor lets one who is neither friend nor enemy come
+                             before it attacks (@16, then @8, where @12 is 0). 0 = none, or records.osk before format 7 */
     OskRecList factions;  /* entry = 2 u32: faction, s32 rank (SNAM) */
     OskRecList packages;  /* entry = 1 u32 (PKID, AI package form ids, priority order as stored) */
     OskRecList inventory; /* entry = 2 u32: item, s32 count (CNTO) */

@@ -1030,17 +1030,40 @@ const OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag) {
     base = osk_q_npc_part_form(qs, base, tpl_flag);
     return base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
 }
-const OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag) {
-    u32 base = osk_q_ref_base(qs, actor);
-    const OskRecNpc *n = osk_q_npc_part(qs, base, tpl_flag);
-    int lvl = n ? n->template_form && (n->template_flags & tpl_flag) && !osk_rec_find(qs->t.npc, n->template_form) : base != 0;
-    if (lvl && actor != OSK_PLAYER_REF && qs->wf.actor_traits_npc) {
-        u32 pk = qs->wf.actor_traits_npc(qs->wf.user, actor);
-        const OskRecNpc *p = pk && pk != base ? osk_q_npc_part(qs, pk, tpl_flag) : NULL;
-        if (p) return p;
-    }
+/* The NPC_ with the part, from `form` on. *list = the levelled list the walk ends on (its entries hold the part, not the NPC_
+ * before it, whose own data is the editor's filler), 0 when the NPC_ returned holds it. */
+static const OskRecNpc *part_walk(const OskQuestSys *qs, u32 form, u32 tpl_flag, u32 *list) {
+    const OskRecNpc *n = osk_q_npc_part(qs, form, tpl_flag);
+    *list = !n ? form : n->template_form && (n->template_flags & tpl_flag) ? n->template_form : 0;
     return n;
 }
+static u32 lvl_mix(u32 h) { /* the converter's (actor_records.cpp mix): the same actor gets the same entry */
+    h ^= h >> 16, h *= 0x7feb352du, h ^= h >> 15, h *= 0x846ca68bu;
+    return h ^ h >> 16;
+}
+/* An entry of a levelled list that has the part, the same one each time for an actor. The player's level is not asked:
+ * the entries of a list differ in their stats, not in whose side they are on. */
+static const OskRecNpc *part_from_list(const OskQuestSys *qs, u32 list, u32 actor, u32 tpl_flag) {
+    for (u32 d = 0; list && qs->t.lvln && d < 12; d++) {
+        const OskRecLvl *l = (const OskRecLvl *)osk_rec_find(qs->t.lvln, list);
+        const u32 *e = l && l->entries.count ? (const u32 *)osk_rec_list(qs->t.lvln, l->entries, 3) : NULL;
+        if (!e) return NULL;
+        const OskRecNpc *n = part_walk(qs, e[3 * (lvl_mix(actor + d * 977u) % l->entries.count) + 1], tpl_flag, &list);
+        if (n && !list) return n;
+    }
+    return NULL;
+}
+const OskRecNpc *osk_q_actor_npc_part_as(const OskQuestSys *qs, u32 actor, u32 npc, u32 tpl_flag) {
+    u32 base = osk_q_ref_base(qs, actor), list, l;
+    if (!base && qs->wf.actor_base) base = qs->wf.actor_base(qs->wf.user, actor); /* most placed actors are in no quest table */
+    const OskRecNpc *own = part_walk(qs, base ? base : npc, tpl_flag, &list), *n;
+    if ((own && !list) || actor == OSK_PLAYER_REF) return own;
+    if (npc && (n = part_walk(qs, npc, tpl_flag, &l)) && !l) return n;
+    if (qs->wf.actor_traits_npc && (n = part_walk(qs, qs->wf.actor_traits_npc(qs->wf.user, actor), tpl_flag, &l)) && !l) return n;
+    n = part_from_list(qs, list, actor, tpl_flag);
+    return n ? n : own;
+}
+const OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag) { return osk_q_actor_npc_part_as(qs, actor, 0, tpl_flag); }
 static void faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 1);
     if (v) *v = (u32)(rank + 1000);

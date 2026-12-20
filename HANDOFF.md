@@ -1020,3 +1020,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       stayed in the barracks), so the test player no longer enters the city there and MS01IntroWorldScene starts in the other logs only.
     - Open: a dragon's Travel to the ground without a shout circles instead of landing. test_actor_data crashes now and then
       (2026-12-17, -19, -20; three different places, so memory is overwritten somewhere); four ASan runs found nothing.
+  - Issue #22, enemies that ignore the player (branch fix/issue22-hostile-detection, 2026-12-20; HOST + Vita build, hardware pending).
+    Contracts: INTERFACES.md "Who attacks the player".
+    - Cause: an NPC_ that takes its AI data and factions from a levelled list was read as its filler record (Unaggressive, no
+      faction). Also: the aggro radius counted for Unaggressive actors only, not for Aggressive ones (skeevers, giants, ...Aggro1024).
+    - HOST, all 10,504 placed actors against Skyrim.esm: 1,323 wrongly ignored the player before, 0 after; none attacks who should not.
+    - HOST, live: 56 kinds of those 1,323, each with the player next to it: 0 engage before, 56 after. No fights in 21 towns, inns and halls.
+    - HOST, Helgen with both companions: same stages as before, within the bot's run-to-run spread.
+    - Open: levelled bandits have no weapon (no ATTA row: the converter does not follow levelled lists for inventory), so they fight
+      with their fists (5 damage), and all have the filler record's 55 health.

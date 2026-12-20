@@ -2171,3 +2171,15 @@ named new field/flag rather than changing existing layouts.
   tables: nothing is hidden). `osk_head_part_hidden(partition, covered)`: hair, long hair and ears under what covers their
   slots; a helmet on slot 30 leaves the neck only.
 - **Player's skin (`chargen.c`):** the race's body texture goes on SKIN materials only, never on the underwear.
+
+### Who attacks the player (issue #22, 2026-12-20; additive)
+- **The record that counts:** ask about an actor's template-controlled data (`OSK_TPL_*`) only through `osk_q_actor_npc_part_as` /
+  `osk_q_actor_npc_part`. Most enemies are placed as an NPC_ whose template is a levelled list (LvlBanditMissile ->
+  LCharBanditMissile): its own AI data and factions are filler (Unaggressive, no faction). Order: the placed record, the NPC_ the
+  game picked, its traits NPC_, an entry of the list (`OskQuestTables.lvln`, records.osk 'LVLN', 45 KB).
+- **`OskQuestWorldFns.actor_base`** (new, optional): the base form of a placed actor. Most are in no quest table.
+- **Rule:** Aggressive attacks enemies, Very Aggressive also neutrals, both on sight. With the aggro radius flag
+  (`OskRecNpc.ai[6]` bit 0) a neutral is attacked when near, at any aggression, unless the actor is Cowardly or Cautious.
+- **`osk_quest_actor_aggro_range(qs, actor, npc, sight)`**: from how far off, 0 = it does not. Uses `OskRecNpc.aggro_radius` (was
+  `pad0`; records format 7). With older paks it is 0 and `sight` is used, so the fix needs no new conversion.
+- **Test on the whole game:** `hostiles IN OUT` in an OSK_SIM_SCRIPT file (osk-sim) asks for every actor of a CSV.

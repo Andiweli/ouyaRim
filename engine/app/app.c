@@ -5066,9 +5066,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && (osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id)))
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
-        if (alive && !(c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
+        /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
+        const f32 sight = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
+        if (alive && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
-            if (qs && osk_quest_actor_hostile_as(qs, c->ref_id, CB.caps[i].id)) c->flags |= OSK_CBT_F_HOSTILE;
+            const f32 range = qs ? osk_quest_actor_aggro_range(qs, c->ref_id, CB.caps[i].id, sight) : 0.f;
+            if (range > 0.f) c->flags |= OSK_CBT_F_HOSTILE;
+            c->aggro = (u16)range;
         }
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
@@ -5078,8 +5082,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                 app_bleedout(qs, c->ref_id);
             }
         }
-        /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
-        f32 eng = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
+        const f32 eng = c->aggro ? (f32)c->aggro : sight;
         const int spotted = !A.player.sneaking || CB.detection >= 0.8f || (c->flags & OSK_CBT_F_IN_COMBAT);
         int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && spotted &&
                      (d < eng || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < keep));
@@ -6000,6 +6003,7 @@ static void quest_world_frame(void) {
     }
 }
 static u32 dialogue_traits_npc(void *user, u32 ref) { (void)user; return osk_actors_traits_npc(ref); } /* H3 voice type */
+static u32 quest_actor_base(void *user, u32 ref) { (void)user; return osk_actors_base(ref); }
 
 /* The factions whose members trade, and the hours they do. */
 static struct { u32 n; struct { u32 faction; f32 from, to; } e[160]; } VENDORS;
@@ -7806,6 +7810,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         OskQuestWorldFns wf = {0}; /* Q3 */
         wf.ref_position = q3_ref_position;
         wf.actor_traits_npc = dialogue_traits_npc;
+        wf.actor_base = quest_actor_base;
         wf.location = q3_location;
         wf.ground = q3_ground;
         wf.look_at = q3_look_at;
