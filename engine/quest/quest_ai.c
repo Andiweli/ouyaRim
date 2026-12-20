@@ -5598,12 +5598,6 @@ int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
         }
     return best;
 }
-u32 osk_quest_stats_npc(const OskQuestSys *qs, u32 actor, u32 npc) {
-    if (!qs || !qs->t.npc) return npc;
-    const u32 own = osk_q_npc_part_form(qs, osk_q_ref_base(qs, actor), OSK_TPL_STATS);
-    const OskRecNpc *n = own ? (const OskRecNpc *)osk_rec_find(qs->t.npc, own) : NULL;
-    return n && !(n->template_form && (n->template_flags & OSK_TPL_STATS)) ? own : osk_q_npc_part_form(qs, npc, OSK_TPL_STATS);
-}
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor) {
     const u32 *ct = qs ? osk_q_kv(qs, KV_COMBAT, actor, 0, 0) : NULL;
     return ct && *ct != OSK_PLAYER_REF;

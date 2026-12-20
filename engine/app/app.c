@@ -3540,8 +3540,38 @@ static void cb_essential(OskCombatant *c) {
     int ess = (osk_quest_actor_protection(qs, c->ref_id) & (OSK_QACT_ESSENTIAL | OSK_QACT_INVULNERABLE | OSK_QACT_GHOST)) != 0;
     c->flags = ess ? c->flags | OSK_CBT_F_ESSENTIAL : c->flags & ~(u32)OSK_CBT_F_ESSENTIAL;
 }
-/* Stats of an NPC on first sight: NPC_ health (DNAM base + ACBS offset, race start health when 0), weapon = first ATTA
- * WEAP (else race unarmed damage), One-handed skill DNAM[0]; hostility comes from osk_quest_actor_hostile (below). */
+/* An NPC on first sight: health and skills at its level (osk_quest_actor_stats), and what it fights with (ATTA): weapon,
+ * shield and ammunition, else the race's unarmed damage; hostility comes from osk_quest_actor_hostile (below). */
+static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
+    OskRecList l;
+    u32 e[4 * 4];
+    f32 shield = 0.f;
+    osk_actors_armor(c->ref_id, &c->def.armor_rating, &c->def.armor_pieces, &shield); /* A1: worn outfit (NPCA ARMA -> ARMO) */
+    if (shield > 0.f) c->def.shield = 1, c->def.shield_base_ar = shield;
+    if (!CB.atta.ok || !osk_rec_lookup_row(&CB.atta, npc_id, &l, sizeof l)) return;
+    const u32 k = osk_rec_lookup_list(&CB.atta, l, 4, e, 4);
+    int armed = 0;
+    for (u32 i = 0; i < k; i++) {
+        const u32 f = e[i * 4 + 3];
+        OskRecWeap w;
+        OskRecArmo s;
+        OskRecAmmo am;
+        if (!f) continue;
+        if (!armed && osk_rec_lookup_row(&CB.weap, f, &w, sizeof w) && w.damage) {
+            armed = 1;
+            c->ranged = w.anim_type == 7 || w.anim_type == 9;
+            c->attack.weapon_damage = c->def.weapon_base_dmg = (f32)w.damage;
+            if (skill) c->attack.skill = (f32)skill[c->ranged ? 2 : w.anim_type == 5 || w.anim_type == 6 ? 1 : 0];
+            c->reach = (w.reach > 0.f ? w.reach : 1.f) * CB.gmst.combat_distance;
+        } else if (armed && osk_rec_lookup_row(&CB.armo, f, &s, sizeof s)) {
+            c->def.shield = 1, c->def.shield_base_ar = s.armor_rating;
+            c->def.armor_rating += s.armor_rating, c->def.armor_pieces++;
+        } else if (armed && c->ranged && osk_rec_lookup_row(&CB.ammo, f, &am, sizeof am)) {
+            c->ammo = f;
+            c->attack.weapon_damage += am.damage;
+        }
+    }
+}
 static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     OskCombatant *c = osk_combatant_get(ref);
     if (c) {
@@ -3552,37 +3582,30 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     if (!c) return NULL;
     OskRecNpc n;
     OskRecRace r;
-    int have_n = osk_rec_lookup_row(&CB.npc, osk_quest_app_sys() ? osk_quest_stats_npc(osk_quest_app_sys(), ref, npc_id) : npc_id, &n, sizeof n);
-    int have_r = have_n && osk_rec_lookup_row(&CB.race, n.race, &r, sizeof r);
-    f32 h = have_n ? (f32)n.health + (f32)n.health_offset : 50.f;
-    if (h < 10.f && have_r) h = r.start_health + (have_n ? (f32)n.health_offset : 0.f);
-    if (h < 10.f) h = 50.f;
+    OskQuestActorStats st;
+    const int have_s = osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), ref, npc_id, &st);
+    const int have_n = osk_rec_lookup_row(&CB.npc, have_s ? st.npc : npc_id, &n, sizeof n);
+    const int have_r = have_n && osk_rec_lookup_row(&CB.race, n.race, &r, sizeof r);
+    if (!have_s) { /* without the quest system: as the record has it */
+        memset(&st, 0, sizeof st);
+        st.health = have_n && n.health ? (f32)n.health : 50.f, st.magicka = have_n ? (f32)n.magicka : 50.f, st.stamina = have_n ? (f32)n.stamina : 50.f;
+        if (have_n) memcpy(st.skill, n.skill_values, sizeof st.skill);
+    }
+    f32 h = fmaxf(1.f, st.health); /* (Helgen's prisoners and the like have one) */
     { /* T-CHARS4 HOST tests: OSK_NPC_HEALTH_MUL=0.1 shortens fights (a 565-health dragon vs a 7-damage sword) */
         const char *e = getenv("OSK_NPC_HEALTH_MUL");
         if (e && atof(e) > 0.0) h *= (f32)atof(e);
     }
-    osk_av_init(&c->av, h, have_n ? (f32)n.magicka : 50.f, have_n && n.stamina ? (f32)n.stamina : 50.f);
+    osk_av_init(&c->av, h, st.magicka, st.stamina);
     c->attack.weapon_damage = have_r && r.unarmed_damage > 0.f ? r.unarmed_damage : 4.f;
-    c->attack.skill = have_n ? (f32)n.skill_values[0] : 15.f;
+    c->attack.skill = (f32)st.skill[0];
     /* RACE DATA unarmed reach is in game units (WolfRace 64), not a fCombatDistance multiplier like WEAP reach
      * (T-CHARS4: creatures have no ATTA weapon, so 64 * 141 = 9024 units made wolves "attack" from 500 units away) */
     c->reach = have_r && r.unarmed_reach > 4.f ? r.unarmed_reach
                : (have_r && r.unarmed_reach > 0.f ? r.unarmed_reach : 1.f) * CB.gmst.combat_distance;
-    if (CB.atta.ok) {
-        OskRecList l;
-        u32 e[4 * 4];
-        if (osk_rec_lookup_row(&CB.atta, npc_id, &l, sizeof l)) {
-            u32 k = osk_rec_lookup_list(&CB.atta, l, 4, e, 4);
-            OskRecWeap w;
-            for (u32 i = 0; i < k; i++)
-                if (e[i * 4 + 3] && osk_rec_lookup_row(&CB.weap, e[i * 4 + 3], &w, sizeof w) && w.damage) {
-                    c->ranged = w.anim_type == 7;
-                    c->attack.weapon_damage = (f32)w.damage;
-                    c->reach = (w.reach > 0.f ? w.reach : 1.f) * CB.gmst.combat_distance;
-                    break;
-                }
-        }
-    }
+    c->other_damage = c->attack.weapon_damage, c->other_reach = c->reach;
+    c->def.block_skill = (f32)st.skill[3];
+    cb_held(c, npc_id, st.skill);
     /* Hostility toward the player: Skyrim's rule (osk_quest_actor_hostile, checked every 15 frames in the combat loop:
      * Aggressive = attacks ENEMIES only (an enemy faction reaction with a faction the player is in), Very Aggressive =
      * enemies and neutrals, plus script StartCombat and faction changes). It used to be "AIDT aggression >= 1" here,
@@ -3591,8 +3614,6 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     if (have_n && n.ai[0] >= 2 && !osk_quest_app_sys()) c->flags |= OSK_CBT_F_HOSTILE;
     if (have_n && (n.acbs_flags & 0x2)) c->flags |= OSK_CBT_F_ESSENTIAL;
     cb_essential(c);
-    c->def.block_skill = have_n ? (f32)n.skill_values[3] : 0.f;
-    osk_actors_armor(ref, &c->def.armor_rating, &c->def.armor_pieces); /* A1: worn outfit (NPCA ARMA -> ARMO) */
     return c;
 }
 
@@ -3844,6 +3865,13 @@ static void cb_voices(f32 dt, int quiet) {
         c->chat_at = CB.clock + 5.f + 25.f * cb_rand();
     }
 }
+/* What flies for an AMMO (its PROJ's model); *a is its row, zeroed where it has none. */
+static u64 cb_arrow_mesh(u32 ammo, OskRecAmmo *a) {
+    OskRecProj p;
+    memset(a, 0, sizeof *a);
+    return ammo && osk_rec_lookup_row(&CB.ammo, ammo, a, sizeof *a) && osk_rec_lookup_row(&CB.proj, a->projectile, &p, sizeof p) && p.model_key &&
+                   osk_assets_find(p.model_key, NULL) ? p.model_key : CB_ARROW_MESH;
+}
 static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
     const f32 *p = CB.caps[i].feet;
     const f32 at[3] = {to[0], to[1], to[2] + up};
@@ -3860,7 +3888,17 @@ static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up)
         d[0] /= l, d[1] /= l, d[2] /= l;
     }
     for (int k = 0; k < 3; k++) from[k] += d[k] * 40.f;
-    osk_arrow_loose(c->ref_id, 0, CB_ARROW_MESH, from, d, OSK_ARROW_SPEED, c->attack.weapon_damage, cb_place());
+    OskArrowFire af;
+    OskRecAmmo am;
+    memset(&af, 0, sizeof af);
+    af.shooter = c->ref_id, af.mesh = cb_arrow_mesh(c->ammo, &am);
+    if (c->ammo && !(am.flags & 0x2u)) af.ammo = c->ammo; /* (non-playable: nobody picks it up) */
+    memcpy(af.from, from, sizeof af.from), memcpy(af.dir, d, sizeof af.dir);
+    af.speed = OSK_ARROW_SPEED, af.gravity = OSK_ARROW_FALL; /* what osk_arrow_aim reckons with */
+    af.damage = c->attack.weapon_damage, af.shooter_skill = c->attack.skill;
+    af.place = cb_place();
+    osk_arrows_fire_ex(&af);
+    if (getenv("OSK_FIGHT_TRACE")) OSK_LOGI("combat: %08x shoots %08x for %.0f", (unsigned)c->ref_id, (unsigned)c->ammo, (double)af.damage);
 }
 /* ---- issue #4: the game's own effect models at gameplay events (fx/particles.h osk_particles_fx_*): Alduin's fire breath
  * (PROJ DragonFireProjectile02 -> magic/magdragonfire01.nif, IPCT MAGDragonFireImpact01, HAZD FireDragonHazard), blood
@@ -4037,6 +4075,17 @@ static void fxe_frame_update(f32 dt, const OskFrameView *v) {
 }
 
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t);
+/* Who shoots with a part of its body strikes with another when its target is near (a dwarven sphere). */
+static void cb_near(OskCombatant *c, const f32 *to, const f32 *at, f32 radius) {
+    const f32 dx = to[0] - at[0], dy = to[1] - at[1], r = ((c->close ? c->reach : c->other_reach) + radius) * (c->close ? 2.f : 1.2f);
+    const int near = osk_actors_by_hand(c->ref_id, dx * dx + dy * dy < r * r);
+    if (near == c->close) return;
+    const f32 damage = c->attack.weapon_damage, reach = c->reach;
+    c->attack.weapon_damage = c->other_damage, c->reach = c->other_reach;
+    c->other_damage = damage, c->other_reach = reach;
+    c->close = (u8)near;
+    if (getenv("OSK_FIGHT_TRACE")) OSK_LOGI("combat: %08x %s, %.0f damage", (unsigned)c->ref_id, near ? "strikes now" : "shoots again", (double)c->attack.weapon_damage);
+}
 /* One character's blow lands on another. */
 static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
     const int j = cb_cap(c->foe);
@@ -4085,7 +4134,9 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs && osk_quest_actor_bleeding(qs, t->ref_id)) return; /* issue #4: down in bleedout: left alone, as in Skyrim */
     cb_essential(t);
-    const OskHitResult r = osk_combat_resolve(&c->attack, &t->def, &t->av, &CB.gmst);
+    OskDefense d = t->def;
+    d.blocking = (u8)osk_actors_is_blocking(t->ref_id);
+    const OskHitResult r = osk_combat_resolve(&c->attack, &d, &t->av, &CB.gmst);
     int killed = r.killed;
     t->last_hit_t = 0.f;
     const int at = cb_cap(t->ref_id);
@@ -4592,14 +4643,10 @@ static void cb_apply_hits(const u8 *hit, int power) {
 /* ---- arrows (arrows.h) */
 static void cb_arrow_look(u32 ammo) { /* the arrows in use: what flies, what they are called */
     CB.ammo_form = ammo;
-    CB.arrow_mesh = CB_ARROW_MESH;
+    OskRecAmmo a;
+    CB.arrow_mesh = cb_arrow_mesh(ammo ? osk_item_base(ammo) : 0, &a);
     CB.ammo_name[0] = 0;
     if (!ammo) return;
-    OskRecAmmo a;
-    OskRecProj p;
-    if (osk_rec_lookup_row(&CB.ammo, osk_item_base(ammo), &a, sizeof a) && osk_rec_lookup_row(&CB.proj, a.projectile, &p, sizeof p) &&
-        p.model_key && osk_assets_find(p.model_key, NULL))
-        CB.arrow_mesh = p.model_key;
     OskItemInfo it;
     if (osk_items_get(ammo, &it)) snprintf(CB.ammo_name, sizeof CB.ammo_name, "%s", it.name);
 }
@@ -4622,7 +4669,10 @@ static int cb_arrow_lands(const OskArrowHit *h) {
         if (CB.pc.dead) return 0;
         const f32 from[3] = {h->pos[0] - h->dir[0] * 200.f, h->pos[1] - h->dir[1] * 200.f, h->pos[2]};
         if (c && (c->flags & OSK_CBT_F_HOSTILE)) {
+            const OskHit now = c->attack; /* (what it was shot with, not what it has by now) */
+            c->attack.weapon_damage = h->damage, c->attack.kind = OSK_HIT_ARROW;
             cb_npc_strikes_player(c, from);
+            c->attack = now;
         } else if (!c && h->damage > 0.f) {
             /* Fired arrow still deals its snapshotted damage even if the archer died or evicted mid-flight. */
             OskHit ah;
@@ -4637,7 +4687,12 @@ static int cb_arrow_lands(const OskArrowHit *h) {
     }
     OskCombatant *t = osk_combatant_get(h->victim);
     if (!t || (t->flags & OSK_CBT_F_DEAD)) return 0;
-    if (c && c->foe == t->ref_id) cb_npc_strikes(c, t);
+    if (c && c->foe == t->ref_id) {
+        const OskHit now = c->attack;
+        c->attack.weapon_damage = h->damage, c->attack.kind = OSK_HIT_ARROW;
+        cb_npc_strikes(c, t);
+        c->attack = now;
+    }
     return 1;
 }
 static int cb_arrow_hit(void *user, const OskArrowHit *h) {
@@ -5241,6 +5296,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!tg && wk >= 0) to = CB.caps[wk].feet, tg = 3;
         if (tg) {
             f32 reach = c->reach * 0.8f + CB.caps[i].radius;
+            if (c->ranged) cb_near(c, to, CB.caps[i].feet, CB.caps[i].radius);
             if (tg == 3) reach = 1e5f;
             else if (c->ranged && osk_actors_has_bow(c->ref_id)) {
                 if (((CB.frame + i) % 20u) == 0) c->sees = (u8)cb_sees(CB.caps[i].feet, to);

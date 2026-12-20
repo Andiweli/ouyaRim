@@ -182,6 +182,7 @@ typedef struct AnimSet {
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
     s16 hand_bone, off_bone;    /* a weapon / a bow in hand */
+    u8 armed, arm_built_in;     /* osk_arm_set has a row for it; what it shoots with is a part of its body */
     s16 com_bone;               /* the body's own: what hangs on it is the body */
     OskShadowRig shadow;
     s16 neck_bone, head_bone;   /* A1: look-at bones (-1 = skeleton without them: body turn only) */
@@ -261,6 +262,8 @@ typedef struct Actor {
     f32 combat_cool;               /* G1: seconds until the next attack */
     /* the weapon: what it is (AK_*), its attachment, in hand, being drawn (1) / in hand (2) / being put away (3) */
     u8 arm_kind, arm_out, arm_st, atk_clip, combat_soft, q_drawn, arm_dropped;
+    u8 shield;                  /* one on its arm */
+    u8 by_hand;                 /* has something to shoot with, and strikes: its target is near (osk_actors_by_hand) */
     s8 arm_att;
     u32 arm_scb; /* issue 4: the armed attachment's scabbard submeshes (osk_scabbard_mask), left on the sheath when drawn */
     u8 shod;                       /* something on the feet */
@@ -566,11 +569,14 @@ static const OskRecActorRef *achr_row(u32 id) {
 }
 static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcLook *)osk_rec_find(G.npca, id) : NULL; }
 const OskRecNpcLook *osk_actors_npc_look(u32 npc) { return look_row(npc); }
-void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon) {
+void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield) {
     const OskRecNpcLook *L = look_row(npc);
     const OskRecList *att = G.atta ? (const OskRecList *)osk_rec_find(G.atta, npc) : NULL;
+    const u32 *al = att ? osk_rec_list(G.atta, *att, 4) : NULL, on_arm = osk_anim_name_hash("SHIELD");
+    *shield = 0;
+    for (u32 i = 1; al && i < att->count; i++) if (al[i * 4 + 2] == on_arm) *shield = al[i * 4 + 3];
     *inventory = L && ((const OskRecTableHeader *)G.npca)->row_size >= OSK_REC_NPC_LOOK_SIZE ? L->inventory_npc : 0;
-    *weapon = att && att->count ? osk_rec_list(G.atta, *att, 4)[3] : 0;
+    *weapon = att && att->count ? al[3] : 0;
 }
 
 /* T-CHARS: per-draw actor colours from the look (NPCA rows of 64 B; older 56 B tables have none). Skin = QNAM (scale 1)
@@ -1184,6 +1190,8 @@ static void ik_bones(AnimSet *S) {
 }
 
 static void look_bones(AnimSet *S) {
+    const OskArmSetDesc *arm = osk_arm_set(S->desc->skeleton);
+    S->armed = arm != NULL, S->arm_built_in = arm && arm->built_in;
     S->com_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC COM [COM ]"));
     S->neck_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("NPC Neck [Neck]"));
     S->hand_bone = (s16)osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("WEAPON"));
@@ -1975,6 +1983,23 @@ static int arm_kind_of(u32 bone_hash) {
     for (int i = 0; i < 6; i++) if (h[i] == bone_hash) return i < 4 ? AK_1H : i == 4 ? AK_2H : AK_BOW;
     return AK_NONE;
 }
+/* An NPC_'s weapon, shield and ammunition (ATTA: 4 words each). */
+static const u32 *held_list(u32 npc, u32 *n) {
+    const OskRecList *l = G.atta ? (const OskRecList *)osk_rec_find(G.atta, npc) : NULL;
+    *n = l ? l->count : 0;
+    return l ? osk_rec_list(G.atta, *l, 4) : NULL;
+}
+/* Whether the weapon takes both hands: the shield of its outfit stays off then. */
+static int held_both(u32 npc) {
+    u32 n;
+    const u32 *al = held_list(npc, &n);
+    for (u32 i = 0; i < n; i++) {
+        const int kind = arm_kind_of(al[i * 4 + 2]);
+        if (kind) return kind != AK_1H;
+    }
+    return 0;
+}
+static int is_shield(u32 slots) { return (slots & 0x200u) && !(slots & 0x4u); } /* biped slot 39 */
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, int set,
                        const OskCollisionWorld *col) {
     OskAnimMat34 *model = a->model;
@@ -2053,15 +2078,18 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     const u32 head_at = osk_look_head_first(L->flags, L->meshes.count);
     a->covered = L->covered;
     a->head_first = MAX_MESHES, a->head_end = 0;
+    const int hands = S->armed && !S->arm_built_in, both = hands && held_both(r->npc); /* (a creature's slot 39 is a part of it) */
     for (u32 i = 0; i < L->meshes.count; i++) {
         if (i == head_at) a->head_first = a->mesh_count;
         u64 key = (u64)ml[i * 4] | ((u64)ml[i * 4 + 1] << 32);
         u32 slots = ml[i * 4 + 2];
-        if ((slots & 0x200u) && !(slots & 0x4u)) { /* shield (biped slot 39): static NIF, rigid on the SHIELD node */
+        if (is_shield(slots)) { /* static NIF, rigid on the SHIELD node */
+            if (both) continue;
             int b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SHIELD"));
             if (b >= 0 && a->attach_count < MAX_ATTACH) {
                 a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
                 a->att_bone[a->attach_count++] = (u16)b;
+                a->shield = (u8)hands;
             }
             continue;
         }
@@ -2071,16 +2099,22 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         a->mesh_count++;
     }
     if (a->head_first < a->mesh_count) a->head_end = a->mesh_count; /* (a severed head's gore comes after) */
-    const OskRecList *att = G.atta ? (const OskRecList *)osk_rec_find(G.atta, r->npc) : NULL;
-    if (att) {
-        const u32 *al = osk_rec_list(G.atta, *att, 4);
-        for (u32 i = 0; i < att->count && a->attach_count < MAX_ATTACH; i++) {
+    u32 held_n;
+    const u32 *al = held_list(r->npc, &held_n);
+    if (al) {
+        for (u32 i = 0; i < held_n && a->attach_count < MAX_ATTACH; i++) {
+            const int kind = arm_kind_of(al[i * 4 + 2]);
+            if (kind && S->arm_built_in) { /* part of its body: nothing to hang on it */
+                if (!a->weapon) a->weapon = al[i * 4 + 3];
+                if (!a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)]) a->arm_kind = (u8)kind, a->arm_att = -1;
+                continue;
+            }
             int b = osk_anim_skeleton_find(&S->skel, al[i * 4 + 2]);
             if (b < 0) continue;
             u64 key = (u64)al[i * 4] | ((u64)al[i * 4 + 1] << 32);
             if (!osk_assets_find(key, NULL)) continue; /* weapon mesh not converted (actors_static.osk) */
-            const int kind = arm_kind_of(al[i * 4 + 2]);
             if (kind && !a->weapon) a->weapon = al[i * 4 + 3];
+            if (!kind && !a->shield && hands && (int)b == S->off_bone) a->shield = 1;
             if (kind && !a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)])
                 a->arm_kind = (u8)kind, a->arm_att = (s8)a->attach_count, a->arm_scb = osk_scabbard_mask(key);
             a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
@@ -6974,7 +7008,7 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
         ein.distance = d;
         ein.melee_reach = reach;
         ein.has_melee = (u8)has_melee(a);
-        ein.has_shield = (u8)(S->off_bone >= 0 ? 1 : 0);
+        ein.has_shield = a->shield;
         ein.disarmed = a->disarmed;
         ein.has_dropped_weapon = a->has_dropped_weapon;
         ein.backup_weapon = a->backup_weapon;
@@ -7194,7 +7228,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         if (a->combat == 4) a->combat = 0;
         return 0;
     }
-    const int ready = !a->arm_kind || a->arm_st == 2 || (a->q_dir && a->q_unarmed);
+    const int ready = !a->arm_kind || a->by_hand || a->arm_st == 2 || (a->q_dir && a->q_unarmed);
     /* chase: turn + run towards the target, attack within reach */
     a->combat = 4;
     if (a->combat_cool > 0.f) a->combat_cool -= dt;
@@ -7247,7 +7281,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         if (a->combat_cool <= 0.f && fabsf(dh) < 0.6f && ready && S->have[CLIP_ATTACK] &&
             (!a->combat_soft || a->arm_kind == AK_BOW)) {
             a->atk_clip = 0;
-            if (a->arm_kind && a->arm_out) {
+            if (a->arm_kind && a->arm_out && !a->by_hand) {
                 int k = ARM_CLIP(a->arm_kind, AC_ATK1);
                 if (a->arm_kind != AK_BOW && rng_f(&a->rng) < 0.5f && S->have[k + 1]) k++;
                 if (S->have[k]) a->atk_clip = (u8)k;
@@ -7463,7 +7497,13 @@ int osk_actors_heard(u32 ref, OskActorHeard *o) {
 }
 int osk_actors_has_bow(u32 ref) {
     const Actor *a = find_actor(ref);
-    return a && a->arm_kind == AK_BOW && !(a->q_dir && a->q_unarmed);
+    return a && a->arm_kind == AK_BOW && !a->by_hand && !(a->q_dir && a->q_unarmed);
+}
+int osk_actors_by_hand(u32 ref, int on) {
+    Actor *a = find_actor(ref);
+    if (!a || a->arm_kind != AK_BOW || !G.sets[a->set].arm_built_in || !G.sets[a->set].have[CLIP_ATTACK]) return 0;
+    if (a->combat != 3) a->by_hand = (u8)(on != 0); /* (not half way through a shot) */
+    return a->by_hand;
 }
 
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user) {
@@ -8099,7 +8139,7 @@ s32 osk_actors_get_anim_var_int(u32 ref, const char *name) {
         if (a->arm_kind == AK_BOW) return 7;
         return 0;
     }
-    if (nh == hkb_hash("iLeftHandType")) return a->blocking ? 10 : 0;
+    if (nh == hkb_hash("iLeftHandType")) return a->shield ? 10 : 0;
     if (nh == hkb_hash("iState")) return (s32)a->mode;
     return 0;
 }
@@ -9012,8 +9052,9 @@ int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]) { /* T-INTR
 }
 int osk_actors_cart_exit(u64 clip_key) { return cart_exit(clip_key); }
 
-int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces) {
+int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces, f32 *shield) {
     if (rating) *rating = 0.f;
+    if (shield) *shield = 0.f;
     if (pieces) *pieces = 0;
     const OskRecActorRef *r = G.ok ? achr_row(ref) : NULL;
     const OskRecNpcLook *L = r ? look_row(r->npc) : NULL;
@@ -9022,8 +9063,10 @@ int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces) {
     u32 seen[16], ns = 0;
     f32 sum = 0.f;
     u32 np = 0;
+    const int both = held_both(r->npc);
     for (u32 i = 0; i < L->meshes.count; i++) {
         u32 src = ml[i * 4 + 3];
+        if (both && is_shield(ml[i * 4 + 2])) continue;
         const u32 *e = G.armor_map ? armor_find(src) : NULL;
         if (!e) continue; /* head parts, FaceGen (NPC_/HDPT sources) */
         int dup = 0;
@@ -9033,6 +9076,7 @@ int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces) {
         f32 ar;
         memcpy(&ar, &e[1], 4);
         if (ar > 0.f) { sum += ar; np++; }
+        if (shield && is_shield(ml[i * 4 + 2])) *shield = ar;
     }
     if (rating) *rating = sum;
     if (pieces) *pieces = np;

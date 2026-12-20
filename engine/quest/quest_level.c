@@ -1,0 +1,193 @@
+/* Levels and stats of actors: which entry of a levelled list somebody is at the player's level (and the encounter zone's),
+ * and the health, magicka, stamina and skills that NPC_ has.
+ *
+ * Health of Skyrim.esm's NPC_ (checked on all 5,118, and with known values: giant 591, Wispmother 600, frost dragon 1860):
+ *   race's starting health + ACBS offset, and with "auto calc stats" for every level after the first fNPCHealthLevelBonus
+ *   + iAVDhmsLevelUp times the class's share of health. DNAM's number has the offset in it already, and is left over from
+ *   the editor where the stats are not calculated (Wispmother: 231). */
+#include "quest/quest_internal.h"
+
+#include <osk/actor_values.h>
+#include <osk/actors.h>
+#include <osk/records_ext.h>
+
+#include <math.h>
+#include <string.h>
+
+#define F_AUTO_CALC 0x10u
+#define F_PC_LEVEL 0x80u
+#define LEAVES 64
+
+static const OskRecNpc *npc_row(const OskQuestSys *qs, u32 f) { return f && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, f) : NULL; }
+static const OskRecRace *race_row(const OskQuestSys *qs, u32 f) { return f && qs->t.race ? (const OskRecRace *)osk_rec_find(qs->t.race, f) : NULL; }
+
+/* ---- the level ---- */
+/* KV_ZONELVL (ECZN, 0): level | the hour somebody of the zone was last met << 8. A zone keeps the level the player first
+ * came with until its cells reset. */
+static s32 zone_level(OskQuestSys *qs, const OskRecActorLevel *z, s32 player, int met) {
+    const u32 hour = (u32)(qs->game_days * 24.0) & 0xFFFFFFu;
+    u32 *kept = osk_q_kv(qs, KV_ZONELVL, z->zone, 0, 0);
+    if (kept && !(z->zone_flags & OSK_ECZN_F_NEVER_RESETS) && hour - (*kept >> 8) >= (u32)osk_quest_game_setting_f(qs, "iHoursToRespawnCell", 240.f) &&
+        hour >= *kept >> 8)
+        kept = NULL;
+    s32 l = kept ? (s32)(*kept & 0xFFu) : player;
+    if (!kept) {
+        if (l < z->min_level && !(z->zone_flags & OSK_ECZN_F_MATCH_PC_BELOW_MIN)) l = z->min_level;
+        if (z->max_level && l > z->max_level) l = z->max_level;
+        l = l < 1 ? 1 : l > 255 ? 255 : l;
+    }
+    if (met) {
+        u32 *k = osk_q_kv(qs, KV_ZONELVL, z->zone, 0, 1);
+        if (k) *k = (u32)l | hour << 8;
+    }
+    return l;
+}
+s32 osk_q_encounter_level(OskQuestSys *qs, u32 actor, int met) {
+    static const char *const gm[4] = {"fLeveledActorMultEasy", "fLeveledActorMultMedium", "fLeveledActorMultHard", "fLeveledActorMultVeryHard"};
+    static const f32 def[4] = {0.33f, 0.67f, 1.f, 1.25f};
+    const OskRecActorLevel *z = qs->t.alvl ? (const OskRecActorLevel *)osk_rec_find(qs->t.alvl, actor) : NULL;
+    const u32 *placed = z ? NULL : osk_q_kv(qs, KV_XSTATE, actor, OSK_QX_LEVEL_MOD, 0); /* PlaceActorAtMe's */
+    const u32 mod = z ? z->mod : placed ? *placed : 0;
+    s32 l = osk_q_actor_level(qs, OSK_PLAYER_REF);
+    if (l < 1) l = 1;
+    if (z && z->zone) l = zone_level(qs, z, l, met);
+    if (mod && mod <= 4) l = (s32)((f32)l * osk_quest_game_setting_f(qs, gm[mod - 1], def[mod - 1]) + 1e-3f);
+    return l < 1 ? 1 : l;
+}
+
+/* ---- whose stats ---- */
+typedef struct Leaves { u32 n, form[LEAVES]; u64 skeleton; } Leaves;
+static u64 skeleton_of(const OskQuestSys *qs, const OskRecNpc *n) {
+    const OskRecRace *r = n ? race_row(qs, n->race) : NULL;
+    return r ? r->skeleton_key[0] : 0;
+}
+/* The NPC_ holding the stats, from `form` on; *list = the levelled list it ends on instead. */
+static u32 stats_walk(const OskQuestSys *qs, u32 form, u32 *list) {
+    const u32 f = osk_q_npc_part_form(qs, form, OSK_TPL_STATS);
+    const OskRecNpc *n = npc_row(qs, f);
+    *list = !n ? form : n->template_form && (n->template_flags & OSK_TPL_STATS) ? n->template_form : 0;
+    return n && !*list ? f : 0;
+}
+/* Everybody a list can give at the level (its lowest entries when they all come later) who is built like the one seen. */
+static void leaves(const OskQuestSys *qs, u32 list, s32 level, int depth, Leaves *out) {
+    const OskRecLvl *l = qs->t.lvln && depth < 10 ? (const OskRecLvl *)osk_rec_find(qs->t.lvln, list) : NULL;
+    const u32 *e = l && l->entries.count ? (const u32 *)osk_rec_list(qs->t.lvln, l->entries, 3) : NULL;
+    if (!e) return;
+    u32 top = 0, low = ~0u;
+    for (u32 i = 0; i < l->entries.count; i++) {
+        if (e[3 * i] <= (u32)level && e[3 * i] > top) top = e[3 * i];
+        if (e[3 * i] < low) low = e[3 * i];
+    }
+    const int none = low > (u32)level;
+    for (u32 i = 0; i < l->entries.count && out->n < LEAVES; i++) {
+        const u32 lv = e[3 * i], f = e[3 * i + 1];
+        if (none ? lv != low : lv > (u32)level || (!(l->flags & 1u) && lv != top)) continue;
+        if (!npc_row(qs, f)) { leaves(qs, f, level, depth + 1, out); continue; }
+        u32 next;
+        const u32 s = stats_walk(qs, f, &next);
+        const u64 sk = skeleton_of(qs, osk_q_npc_part(qs, f, OSK_TPL_TRAITS));
+        if (out->skeleton && sk && sk != out->skeleton) continue;
+        if (s) out->form[out->n++] = s;
+        else if (next) leaves(qs, next, level, depth + 1, out);
+    }
+}
+static u32 mix(u32 h) {
+    h ^= h >> 16, h *= 0x7feb352du, h ^= h >> 15, h *= 0x846ca68bu;
+    return h ^ h >> 16;
+}
+static u32 stats_npc(OskQuestSys *qs, u32 actor, u32 npc, u32 looks, int met) {
+    u32 base = osk_q_ref_base(qs, actor), list, l, s;
+    if (!base && qs->wf.actor_base) base = qs->wf.actor_base(qs->wf.user, actor);
+    if (!base) base = npc;
+    if ((s = stats_walk(qs, base, &list)) || actor == OSK_PLAYER_REF) return s ? s : base;
+    Leaves v;
+    v.n = 0, v.skeleton = skeleton_of(qs, npc_row(qs, looks));
+    leaves(qs, list, osk_q_encounter_level(qs, actor, met), 0, &v);
+    if (v.n) return v.form[mix(actor) % v.n];
+    /* nobody like that at this level (the wolf pack's list has come to bears): the one seen, as it is */
+    if (npc && (s = stats_walk(qs, npc, &l))) return s;
+    if (looks && (s = stats_walk(qs, looks, &l))) return s;
+    v.skeleton = 0;
+    leaves(qs, list, osk_q_encounter_level(qs, actor, met), 0, &v);
+    return v.n ? v.form[mix(actor) % v.n] : osk_q_npc_part_form(qs, base, OSK_TPL_STATS);
+}
+
+/* ---- the numbers ---- */
+static f32 at_least(f32 v, f32 low) { return v > low ? v : low; }
+int osk_q_npc_stats(const OskQuestSys *qs, const OskRecNpc *n, const OskRecRace *race, s32 player_level, OskQuestActorStats *o) {
+    if (!n) return 0;
+    const OskRecClas *c = qs->t.clas ? (const OskRecClas *)osk_rec_find(qs->t.clas, n->klass) : NULL;
+    if (!race) race = race_row(qs, n->race);
+    if (!race) { /* (a records.osk without races) what the editor wrote down */
+        o->health = (f32)n->health, o->magicka = (f32)n->magicka, o->stamina = (f32)n->stamina;
+        o->level = n->acbs_flags & F_PC_LEVEL ? player_level : n->level;
+        memcpy(o->skill, n->skill_values, sizeof o->skill);
+    } else {
+        s32 l = n->level;
+        if (n->acbs_flags & F_PC_LEVEL) {
+            l = (s32)((f32)player_level * (f32)n->level * 0.001f + 1e-3f);
+            if (l < n->calc_min_level) l = n->calc_min_level;
+            if (n->calc_max_level && l > n->calc_max_level) l = n->calc_max_level;
+            if (l < 1) l = 1;
+        }
+        o->level = l;
+        o->health = race->start_health + (f32)n->health_offset;
+        o->magicka = race->start_magicka + (f32)n->magicka_offset;
+        o->stamina = race->start_stamina + (f32)n->stamina_offset;
+        memcpy(o->skill, n->skill_values, sizeof o->skill);
+        if (n->acbs_flags & F_AUTO_CALC) {
+            const f32 up = at_least((f32)(l - 1), 0.f), gain = osk_quest_game_setting_f(qs, "iAVDhmsLevelUp", 10.f);
+            const f32 all = c ? (f32)(c->health_weight + c->magicka_weight + c->stamina_weight) : 0.f;
+            o->health += (f32)(l - 1) * osk_quest_game_setting_f(qs, "fNPCHealthLevelBonus", 5.f);
+            if (all > 0.f) {
+                o->health += up * gain * (f32)c->health_weight / all;
+                o->magicka += up * gain * (f32)c->magicka_weight / all;
+                o->stamina += up * gain * (f32)c->stamina_weight / all;
+            }
+            if (n->acbs_flags & F_PC_LEVEL && c) { /* the record's skills are for the editor's level */
+                f32 sum = 0.f;
+                for (int i = 0; i < 18; i++) sum += (f32)c->skill_weights[i];
+                const f32 by = sum > 0.f ? up * osk_quest_game_setting_f(qs, "iAVDSkillsLevelUp", 8.f) / sum : 0.f;
+                for (int i = 0; i < 18; i++) {
+                    f32 v = 15.f + by * (f32)c->skill_weights[i] + (f32)(s8)n->skill_offsets[i];
+                    for (int k = 0; k < 7; k++) if (race->skill_boosts[2 * k] == OSK_AV_FIRST_SKILL + i) v += (f32)(s8)race->skill_boosts[2 * k + 1];
+                    o->skill[i] = (u8)(v < 0.f ? 0.f : v > 100.f ? 100.f : v + 0.5f);
+                }
+            }
+        }
+    }
+    if (o->level < 1) o->level = 1;
+    o->health = at_least(o->health, 1.f), o->magicka = at_least(o->magicka, 0.f), o->stamina = at_least(o->stamina, 0.f);
+    return 1;
+}
+static int stats_of(OskQuestSys *qs, u32 actor, u32 npc, int met, OskQuestActorStats *out) {
+    memset(out, 0, sizeof *out);
+    if (!qs || !qs->t.npc || !actor) return 0;
+    const u32 looks = qs->wf.actor_traits_npc && actor != OSK_PLAYER_REF ? qs->wf.actor_traits_npc(qs->wf.user, actor) : 0;
+    out->npc = stats_npc(qs, actor, npc, looks, met);
+    const OskRecNpc *l = npc_row(qs, looks), *n = npc_row(qs, out->npc);
+    return osk_q_npc_stats(qs, n, l ? race_row(qs, l->race) : NULL, actor == OSK_PLAYER_REF ? 1 : osk_q_actor_level(qs, OSK_PLAYER_REF), out);
+}
+int osk_quest_actor_stats(OskQuestSys *qs, u32 actor, u32 npc, OskQuestActorStats *out) { return stats_of(qs, actor, npc, 1, out); }
+
+/* Conditions ask for a level or an actor value many times a second. */
+const OskQuestActorStats *osk_q_stats(OskQuestSys *qs, u32 actor) {
+    const s32 player = osk_q_actor_level(qs, OSK_PLAYER_REF);
+    struct OskQStatsMemo *m = &qs->stats_memo[mix(actor) % OSK_Q_STATS_MEMO];
+    if (m->actor != actor || m->player != player || m->day != (s32)qs->game_days || !m->ok) {
+        m->ok = stats_of(qs, actor, 0, 0, &m->s);
+        m->actor = actor, m->player = player, m->day = (s32)qs->game_days;
+    }
+    return m->ok ? &m->s : NULL;
+}
+int osk_q_stats_av(const OskQuestActorStats *s, int av, f32 *out) {
+    switch (av) {
+    case OSK_AV_IDX_HEALTH: *out = s->health; return 1;
+    case OSK_AV_IDX_MAGICKA: *out = s->magicka; return 1;
+    case OSK_AV_IDX_STAMINA: *out = s->stamina; return 1;
+    default: break;
+    }
+    if (!osk_av_is_skill(av)) return 0;
+    *out = (f32)s->skill[av - OSK_AV_FIRST_SKILL];
+    return 1;
+}

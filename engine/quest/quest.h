@@ -66,6 +66,8 @@ typedef struct OskQuestTables {
     /* issue #4: races (records.osk 'RACE', optional): the player's voice type is its race's VTCK for the player's sex
      * (rows of 168 B and more; older paks: the Player NPC_'s own voice) */
     const void *race;
+    const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
+    const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
@@ -1055,8 +1057,17 @@ int osk_quest_actor_restrained(const OskQuestSys *qs, u32 actor);
 u32 osk_quest_actor_outfit(const OskQuestSys *qs, u32 actor, int sleep_outfit);
 /* It fought somebody, and not the player any more: a script stopped the fight. */
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor);
-/* The NPC_ its health and skills come from (npc: what it looks like, as above). */
-u32 osk_quest_stats_npc(const OskQuestSys *qs, u32 actor, u32 npc);
+/* What `actor` has at the player's level, and in its encounter zone (quest_level.c): the levelled list's entry for it, with
+ * its health, magicka, stamina and skills. npc: what it looks like, as above. Ask when it is met: from then on its zone keeps
+ * the level. 0 = no record. */
+typedef struct OskQuestActorStats {
+    u32 npc;                        /* the NPC_ they come from */
+    s32 level;
+    f32 health, magicka, stamina;
+    u8 skill[18];                   /* OSK_AV_FIRST_SKILL + i */
+    u8 pad[2];
+} OskQuestActorStats;
+int osk_quest_actor_stats(OskQuestSys *qs, u32 actor, u32 npc, OskQuestActorStats *out);
 /* T-CHARS4: an animation event the engine raised on `sender` (dragon "DragonLandEffect", "DragonTakeoffEffect"...):
  * OnAnimationEvent to every script that registered for it (RegisterForAnimationEvent). Returns receivers reached. */
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name);

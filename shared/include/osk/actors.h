@@ -52,6 +52,15 @@ typedef struct OskRecActorRef {
     u32 enable_parent;  /* XESP parent ref (0 = none) */
 } OskRecActorRef;       /* 56 B */
 
+/* 'ALVL' (records.osk, key = ACHR ref form id; optional, records format 9): what decides the level of who is placed there.
+ * Only refs with an encounter zone (their own, else their cell's, else their world's) or a level modifier have a row. */
+typedef struct OskRecActorLevel {
+    u32 zone;           /* ECZN, 0 = none */
+    u8 mod;             /* XLCM + 1: 1 easy, 2 medium, 3 hard, 4 very hard (fLeveledActorMult*), 0 = none */
+    u8 min_level, max_level; /* the zone's; max 0 = no maximum */
+    u8 zone_flags;      /* OSK_ECZN_F_* */
+} OskRecActorLevel;     /* 8 B */
+
 /* NPCA mesh list entry = 4 u32: mesh key lo, mesh key hi (osk_path_key of the skinned .nif), biped slot mask the
  * mesh covers (ARMA BODT), source form (ARMA, or NPC_/HDPT for heads). Order: race skin parts not covered by the
  * outfit, outfit addons (higher ARMA priority first), then the head (FaceGen geometry or head parts). */
@@ -124,6 +133,7 @@ typedef struct OskRecHdpt {
 
 #if defined(__cplusplus)
 static_assert(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
+static_assert(sizeof(OskRecActorLevel) == 8, "OskRecActorLevel");
 static_assert(sizeof(OskRecNpcLook) == OSK_REC_NPC_LOOK_SIZE, "OskRecNpcLook");
 static_assert(sizeof(OskRecArma) == 48, "OskRecArma");
 static_assert(sizeof(OskRecHdpt) == 24, "OskRecHdpt");

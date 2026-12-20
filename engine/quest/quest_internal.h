@@ -88,11 +88,13 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_INGR /* (INGR, 0) = bits of the effects the player knows (Ingredient.Learn*) */,
        KV_LVLADD /* (levelled list, 0) = entries added; (list, 1 + 3i .. 3 + 3i) = form, level, count (Leveled*.AddForm) */,
        KV_CRIME /* (faction, OSK_QC_*): expelled, infamy, stolen goods */,
-       KV_COMMANDER /* (actor, 0) = whom it obeys: who conjured, raised or commands it (osk_quest_set_commander) */ };
+       KV_COMMANDER /* (actor, 0) = whom it obeys: who conjured, raised or commands it (osk_quest_set_commander) */,
+       KV_ZONELVL /* (ECZN, 0) = its level | the hour somebody there was last met << 8 (quest_level.c) */ };
 enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
        OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
        OSK_QX_FLY_EX, OSK_QX_KEEP_OFFSET, OSK_QX_CRITICAL, OSK_QX_ALPHA /* f32 1 + Actor.SetAlpha, unset: opaque */,
+       OSK_QX_LEVEL_MOD /* PlaceActorAtMe's level modifier + 1 */,
        /* ref 0 */
        OSK_QX_LAST_HORSE = 64, OSK_QX_CHARGEN, OSK_QX_GAMEFLAGS /* OSK_QG_* */, OSK_QX_PERK_POINTS, OSK_QX_CAMERA_TARGET };
 enum { OSK_QG_GOD = 1u, OSK_QG_NO_FAST_TRAVEL = 2u, OSK_QG_BEAST = 4u, OSK_QG_NO_REPORT = 8u, OSK_QG_LANDING = 16u };
@@ -104,6 +106,12 @@ int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
 void osk_q_perk_quests(OskQuestSys *qs, u32 perk);                      /* the stages a perk of the player's sets */
 void osk_q_service(OskQuestSys *qs, int service, u32 actor, s32 amount); /* OskQuestCallbacks.service */
 #define OSK_Q_SLEEP_REG 16
+#define OSK_Q_STATS_MEMO 64
+const OskQuestActorStats *osk_q_stats(OskQuestSys *qs, u32 actor); /* quest_level.c: of somebody not met yet, NULL = no record */
+int osk_q_stats_av(const OskQuestActorStats *s, int av, f32 *out); /* 0 = not one of them */
+s32 osk_q_encounter_level(OskQuestSys *qs, u32 actor, int met); /* for its levelled lists */
+struct OskRecRace;
+int osk_q_npc_stats(const OskQuestSys *qs, const struct OskRecNpc *n, const struct OskRecRace *race, s32 player_level, OskQuestActorStats *o);
 #define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
 /* Q2 scenes */
@@ -366,6 +374,7 @@ struct OskQuestSys {
     f32 player_pos[3];
     u32 player_world, player_cell;
     double game_days;
+    struct OskQStatsMemo { u32 actor; s32 player, day; int ok; OskQuestActorStats s; } stats_memo[OSK_Q_STATS_MEMO]; /* quest_level.c */
     struct { u32 ref, pkg; s32 day; } once[32]; /* packages done that are for once a day (PKDT 0x400) */
     u32 once_at;
     /* HUD: most recently displayed open objective */
@@ -708,6 +717,7 @@ void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: 
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
 /* T-SKILLS: actor value default from an NPC_ row (n may be NULL): Health / Magicka / Stamina = DNAM + 50, AI data,
  * skills = DNAM skill values. Returns 0 when the value has no record default (0 then). */
+void osk_q_av_of_record(OskQuestSys *qs, u32 actor, int av, f32 *out); /* what it starts with */
 int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out);
 void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to); /* T-QUEST8: with the events of the move */
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);

@@ -248,7 +248,7 @@ named new field/flag rather than changing existing layouts.
       world/cell, loaded/dead/combat/talking), plus `osk_actors_is_dead`.
     - `osk_actors_set_talking(ref, listener)` and `osk_actors_talking()`: the speaker stops its package, faces the
       listener and turns its head.
-    - `osk_actors_armor(ref, &rating, &pieces)`: outfit armour from the ARMA→ARMO map. The app feeds it to combatant
+    - `osk_actors_armor(ref, &rating, &pieces, &shield)`: outfit armour from the ARMA→ARMO map. The app feeds it to combatant
       `def.armor_rating`.
     - `osk_actors_save_bound`, `osk_actors_save` and `osk_actors_load`.
     - `OskActorStats` gains `furn_clip_sets/furn_clip_bytes/mem_bytes/armor_map/talking`.
@@ -2192,11 +2192,30 @@ named new field/flag rather than changing existing layouts.
   only if its mesh is in a pak.
 - **`OskRecNpcLook.inventory_npc`** (row 64 -> 72 B): the NPC_ whose inventory this look carries. Check the row size
   (`OSK_REC_NPC_LOOK_COLORS_SIZE`, `OSK_REC_NPC_LOOK_SIZE`): older paks have the short row.
-- **Bodies:** `osk_actors_npc_carries(npc, &inventory, &weapon)`, given to the inventory with `osk_items_set_npc_carries_fn`. The body
-  has the inventory of the NPC_ the game picked, and always the weapon it fought with.
+- **Bodies:** `osk_actors_npc_carries(npc, &inventory, &weapon, &shield)`, given to the inventory with `osk_items_set_npc_carries_fn`. The body
+  has the inventory of the NPC_ the game picked, and always the weapon and shield it fought with.
 - **Arm clips (`osk/anim_sets.h`):** `kOskArmSets` lists, per skeleton, the idle, walk, run, two attack and equip clips for one-handed,
   two-handed and bow. Without the idle that kind of weapon stays sheathed. `osk_arm_set(skeleton)` is NULL for a skeleton that holds
   no weapon. A new armed creature is a row there plus a conversion.
+
+### Level and stats of an actor (2026-12-20; records v9, actors v6, anims v4)
+- **`osk_quest_actor_stats(qs, actor, npc, &out)`** (`engine/quest/quest_level.c`) is the one source of an actor's level, health, magicka,
+  stamina and skills: for combat (`cb_register`), script actor values, `GetLevel` and conditions. Ask it when the actor is met: from
+  then on its encounter zone keeps the level (`KV_ZONELVL`, saved) until it resets (`iHoursToRespawnCell`; never with flag 1).
+- **Level for a levelled list:** the player's, clamped to the zone's min and max, times `fLeveledActorMult*` of the reference's modifier
+  (XLCM; `PlaceActorAtMe` gives one too), at least 1. Data: records.osk 'ALVL' (`OskRecActorLevel`, key = ACHR; only where there is
+  a zone or a modifier). Without it: the player's level.
+- **Which entry:** one per reference, the same every time, of those whose skeleton is that of the look. The converter picks the look
+  at level 1, so a placement shown as a bear has a bear's stats even where the list has none yet at that level.
+- **Health** = race start + ACBS offset + (auto calc) (level - 1) * (`fNPCHealthLevelBonus` + `iAVDhmsLevelUp` * the class's share).
+  Never add the offset to `OskRecNpc.health`: that number has it already, and is stale where stats are not calculated.
+- **'ATTA' entries:** the weapon first. Then may follow a shield (bone SHIELD, ARMO form; one-handed weapons only, and only when the
+  outfit has none) and the ammunition (AMMO form, no mesh, no bone). Read them by what the form is, not by position.
+- **The shield of an outfit** (NPCA, slot 39) is not worn with a two-handed weapon or a bow: `osk_actors_armor` leaves it out too, and
+  gives the rating of a worn one apart. A creature's slot 39 is a part of its body and always stays.
+- **`OskArmSetDesc.built_in`:** the weapon is a part of the body (the dwarven sphere's crossbow): nothing is attached or looted. Such an
+  actor strikes when its target is near: `osk_actors_by_hand`, decided by `cb_near` in app.c.
+- **NPC arrows** are of the AMMO they carry, count its damage, and can be picked up where it is playable.
 
 ### Quest marker routes (issue #21, 2026-12-20; additive)
 - **Contract:** a target in another space is marked at the first door of the shortest way on foot (`engine/quest/quest_route.c`,

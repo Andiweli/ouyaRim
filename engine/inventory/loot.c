@@ -106,24 +106,28 @@ u32 osk_loot_resolve_container(u32 cont, u32 seed, u32 level, OskInventory *out)
     return added;
 }
 
-static void (*s_carries_fn)(u32 npc, u32 *inventory, u32 *weapon);
-void osk_items_set_npc_carries_fn(void (*fn)(u32 npc, u32 *inventory, u32 *weapon)) { s_carries_fn = fn; }
+static void (*s_carries_fn)(u32 npc, u32 *inventory, u32 *weapon, u32 *shield);
+void osk_items_set_npc_carries_fn(void (*fn)(u32 npc, u32 *inventory, u32 *weapon, u32 *shield)) { s_carries_fn = fn; }
 
-/* The weapon someone was seen with is on the body: in place of the one the levelled lists gave here (they were rolled
- * apart from the converter's), or added. own = the NPC_'s items, what is not from a list stays. */
-static u32 add_held(u32 weapon, const u32 *own, u32 n, OskInventory *out) {
-    OskItemInfo w, it;
-    if (!osk_items_get(weapon, &w) || w.kind != OSK_ITEM_WEAPON || osk_inv_count(out, weapon)) return 0;
-    const int bow = w.anim_type == 7 || w.anim_type == 9;
+/* What one takes in hand: 0 nothing, 1 a weapon, 2 a bow, 3 a shield. */
+static int held_as(const OskItemInfo *i) {
+    if (i->kind == OSK_ITEM_WEAPON) return i->anim_type == 7 || i->anim_type == 9 ? 2 : 1;
+    return i->kind == OSK_ITEM_ARMOR && i->biped & 0x200u ? 3 : 0;
+}
+/* The weapon and the shield someone was seen with are on the body: in place of the one the levelled lists gave here (they
+ * were rolled apart from the converter's), or added. own = the NPC_'s items, what is not from a list stays. */
+static u32 add_held(u32 form, const u32 *own, u32 n, OskInventory *out) {
+    OskItemInfo h, it;
+    const int as = osk_items_get(form, &h) ? held_as(&h) : 0;
+    if (!as || osk_inv_count(out, form)) return 0;
     for (u32 i = 0; i < out->n; i++) {
         u32 k = 0;
         while (k < n && own[k * 2] != out->s[i].form) k++;
-        if (k < n || !osk_items_get(out->s[i].form, &it) || it.kind != OSK_ITEM_WEAPON) continue;
-        if ((it.anim_type == 7 || it.anim_type == 9) != bow) continue;
+        if (k < n || !osk_items_get(out->s[i].form, &it) || held_as(&it) != as) continue;
         osk_inv_remove(out, out->s[i].form, 1);
         break;
     }
-    return add_item(out, weapon, 1);
+    return add_item(out, form, 1);
 }
 
 u32 osk_loot_resolve_npc(u32 npc, u32 seed, u32 level, OskInventory *out) {
@@ -138,8 +142,8 @@ u32 osk_loot_resolve_npc(u32 npc, u32 seed, u32 level, OskInventory *out) {
         n = tn;
         if (!death_item) death_item = n.death_item;
     }
-    u32 from = 0, held = 0;
-    if (s_carries_fn) s_carries_fn(npc, &from, &held);
+    u32 from = 0, held = 0, shield = 0;
+    if (s_carries_fn) s_carries_fn(npc, &from, &held, &shield);
     if ((n.template_flags & 0x100u) && n.template_form && from) { /* ... and where that is a levelled list, from its pick */
         OskRecNpc tn;
         if (osk_rec_lookup_row(t, from, &tn, sizeof tn)) {
@@ -158,6 +162,7 @@ u32 osk_loot_resolve_npc(u32 npc, u32 seed, u32 level, OskInventory *out) {
         for (u32 i = 0; i < m; i++) added += osk_loot_add_entry(items[i], 1, &seed, level, out);
     }
     if (held) added += add_held(held, e, k, out);
+    if (shield) added += add_held(shield, e, k, out);
     if (death_item) added += osk_loot_add_entry(death_item, 1, &seed, level, out);
     return added;
 }

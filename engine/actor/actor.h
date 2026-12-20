@@ -256,7 +256,7 @@ u32 osk_actors_base(u32 ref_id);
 const OskRecNpcLook *osk_actors_npc_look(u32 npc);
 /* What one of that look carries: the NPC_ its inventory comes from (through levelled lists; 0 = paks from before
  * 'NPCA' had it) and the weapon it fights with ('ATTA' WEAP, 0 = none). */
-void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon);
+void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield);
 
 /* ---- Combat hooks (Agent G1). Combat maths and state live in engine/combat; these only drive the actor's body:
  * reaction clips (stagger, death, attack: per-skeleton clip table in actor.c), chasing a target and the attack hit
@@ -271,6 +271,9 @@ void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
 /* After the above: the weapon is out and the target is faced (arrows are shot at it), but walking somewhere comes first. */
 void osk_actors_combat_soft(u32 ref_id);
 int osk_actors_has_bow(u32 ref_id);
+/* Its target is near (on) or not any more: who has the thing it shoots with built in (a dwarven sphere) strikes instead, and
+ * has no bow for osk_actors_has_bow meanwhile. Returns whether it strikes: never for someone with a bow in hand. */
+int osk_actors_by_hand(u32 ref_id, int on);
 /* What there is to hear of an actor: RACE, the WEAP it carries and whether that is in hand, shoes, how far off. */
 typedef struct OskActorHeard {
     u32 race, weapon;
@@ -776,8 +779,9 @@ void osk_actors_set_visitors(const u32 *refs, u32 n);
 
 /* Worn armour of an NPC from its resolved outfit (NPCA mesh list ARMA -> ARMO through the ARMO table's addon lists,
  * base records preferred over enchanted templates). rating = sum of ARMO armour ratings, pieces = items with a
- * rating > 0. Returns 1 when the actor tables know the ref (rating may be 0: clothes). Works loaded or not. */
-int osk_actors_armor(u32 ref_id, f32 *rating, u32 *pieces);
+ * rating > 0, shield = that of the shield among them (its outfit's: not one it has from its inventory, ATTA). The outfit's
+ * shield is left out, as it is not worn, with a two-handed weapon or a bow. Any may be NULL. Returns 1 when the actor tables know the ref (rating may be 0: clothes). Works loaded or not. */
+int osk_actors_armor(u32 ref_id, f32 *rating, u32 *pieces, f32 *shield);
 
 /* Persistence (save chunk OSK_SAVE_CHUNK_ACTORS 'ACTR', docs/save/SAVE_FORMAT.md): killed refs, positions of moved
  * unscheduled actors (loaded + the 64 remembered after despawn), where dead scheduled actors lie. Schedules, packages

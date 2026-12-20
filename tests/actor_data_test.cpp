@@ -607,8 +607,8 @@ static void a1_checks(OskCollisionWorld *col) {
     {
         f32 ar = 0.f, ar2 = 0.f;
         u32 pc = 0, pc2 = 0;
-        CHECK(osk_actors_armor(0x1B743, &ar, &pc));  // Imperial guard
-        CHECK(osk_actors_armor(0x13482, &ar2, &pc2)); // Alvor (clothes)
+        CHECK(osk_actors_armor(0x1B743, &ar, &pc, nullptr));  // Imperial guard
+        CHECK(osk_actors_armor(0x13482, &ar2, &pc2, nullptr)); // Alvor (clothes)
         std::printf("a1 armour: guard 0001B743 %.0f (%u pieces), Alvor %.0f (%u pieces)\n", ar, pc, ar2, pc2);
         CHECK(ar > 20.f && pc >= 2);
     }

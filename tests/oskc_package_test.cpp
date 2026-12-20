@@ -53,7 +53,7 @@ enum : u32 {
     W_DAGGER = 0xA60, W_BOW = 0xA61, W_BIGBOW = 0xA62, W_AXE = 0xA63, SHIELD = 0xA64, LAMP = 0xA65,
     L_BOWS = 0xA70, L_ARCHER = 0xA71, L_SOLDIER = 0xA72, L_GUARD = 0xA73, L_LAMP = 0xA74, L_NEVER = 0xA75,
     ARCHER = 0xC10, ARCHERS = 0xC11, LVL_ARCHER = 0xC12, SOLDIER = 0xC13, GUARD = 0xC14, UNLUCKY = 0xC15, UNARMED = 0xC16,
-    DRAUGR = 0xC17, CS_ARCHER = 0xD00, CS_ANY = 0xD01, CL_SOLDIER = 0xD10, CL_ARCHER = 0xD11
+    DRAUGR = 0xC17, CS_ARCHER = 0xD00, CS_ANY = 0xD01, CL_SOLDIER = 0xD10, CL_ARCHER = 0xD11, TARGE = 0xA66, AA_SHIELD = 0xA67, AA_TARGE = 0xA68, ARROW = 0xA69, GOOD_ARROW = 0xA6A
 };
 
 static Bytes lvl(const char *t, u32 form, u8 none, u8 flags, std::vector<std::pair<u16, u32>> entries) {
@@ -68,6 +68,13 @@ static Bytes weapon(u32 form, u8 anim, u16 damage) {
     std::snprintf(model, sizeof model, "Weapons\\%X.nif", (unsigned)form);
     return record("WEAP", 0, form, cat({sub("MODL", zs(model)), sub("DATA", cat({pod((u32)1), floats({1}), pod(damage)})), sub("DNAM", dnam)}));
 }
+static Bytes shield(u32 form, u32 addon, u32 rating) {
+    return record("ARMO", 0, form, cat({sub("BOD2", cat({pod((u32)0x200), pod((u32)0)})), sub("MODL", pod(addon)), sub("DNAM", pod(rating * 100))}));
+}
+static Bytes shield_addon(u32 form, const char *model) {
+    return record("ARMA", 0, form, cat({sub("BOD2", cat({pod((u32)0x200), pod((u32)0)})), sub("RNAM", pod((u32)RACE)), sub("MOD2", zs(model))}));
+}
+static Bytes arrow(u32 form, f32 damage) { return record("AMMO", 0, form, sub("DATA", cat({pod((u32)0), pod((u32)0), pod(damage), pod((u32)1)}))); }
 static Bytes fighter(u32 form, u32 tmpl, std::vector<u32> items, u32 style, u32 cls) {
     Bytes acbs(24, 0);
     const u16 level = 1, tflags = tmpl ? 0x1FFF : 0;
@@ -106,13 +113,15 @@ static Bytes make_plugin() {
                fighter(UNLUCKY, 0, {L_LAMP}, 0, 0), fighter(UNARMED, 0, {L_NEVER, SHIELD}, 0, 0),
                fighter(DRAUGR, 0, {W_AXE, L_ARCHER}, CS_ANY, CL_ARCHER)});
     Bytes lists = cat({
-        group(label_tag("ARMO"), 0, record("ARMO", 0, SHIELD, sub("EDID", zs("Shield")))),
+        group(label_tag("ARMO"), 0, cat({shield(SHIELD, AA_SHIELD, 20), shield(TARGE, AA_TARGE, 16)})),
+        group(label_tag("ARMA"), 0, cat({shield_addon(AA_SHIELD, "Armor\\Shield.nif"), shield_addon(AA_TARGE, "Armor\\Targe.nif")})),
+        group(label_tag("AMMO"), 0, cat({arrow(ARROW, 8), arrow(GOOD_ARROW, 10)})),
         group(label_tag("LIGH"), 0, record("LIGH", 0, LAMP, sub("DATA", Bytes(48, 0)))),  // a room's: nobody carries it
         group(label_tag("LVLN"), 0, lvl("LVLN", ARCHERS, 0, 1, {{1, ARCHER}, {5, ARCHER}})),
         group(label_tag("LVLI"), 0, cat({lvl("LVLI", L_BOWS, 0, 1, {{1, W_BOW}, {20, W_BIGBOW}}),            // not at level 1
-                                         lvl("LVLI", L_ARCHER, 0, 4, {{1, SHIELD}, {1, L_BOWS}}),            // both
+                                         lvl("LVLI", L_ARCHER, 0, 4, {{1, SHIELD}, {1, ARROW}, {1, L_BOWS}, {1, GOOD_ARROW}}),  // all of it
                                          lvl("LVLI", L_SOLDIER, 0, 4, {{1, W_BOW}, {1, WEAP}}),
-                                         lvl("LVLI", L_GUARD, 0, 4, {{1, SHIELD}, {1, W_AXE}, {1, SHIELD}}),
+                                         lvl("LVLI", L_GUARD, 0, 4, {{1, TARGE}, {1, W_AXE}, {1, SHIELD}}),
                                          lvl("LVLI", L_LAMP, 0, 3, {{1, LAMP}, {1, LAMP}, {1, LAMP}, {1, W_AXE}}),
                                          lvl("LVLI", L_NEVER, 100, 3, {{1, W_AXE}})})),
         group(label_tag("CSTY"), 0, cat({combat_style(CS_ARCHER, 0.83f, 3.2f), combat_style(CS_ANY, 1.f, 1.f)})),
@@ -236,11 +245,21 @@ int main() {
         if (got != c.second) std::printf("%X carries %X, not %X\n", (unsigned)c.first, (unsigned)got, (unsigned)c.second);
         CHECK(got == c.second);
     }
+    // with a one-handed weapon the best shield it has, with a bow its best arrows and no shield
+    auto also = [&](u32 npc, u32 k) -> const u32 * {
+        const OskRecList *l = (const OskRecList *)osk_rec_find(atta->bytes.data(), npc);
+        return l && l->count > k ? osk_rec_list(atta->bytes.data(), *l, 4) + 4 * k : nullptr;
+    };
+    const u32 *guards = also(GUARD, 1), *arrows = also(LVL_ARCHER, 1);
+    CHECK(guards && guards[3] == SHIELD && guards[2] == osk_anim_name_hash("SHIELD") &&
+          ((u64)guards[0] | (u64)guards[1] << 32) == osk_path_key("meshes/armor/shield.nif") && !also(GUARD, 2));
+    CHECK(arrows && arrows[3] == GOOD_ARROW && !arrows[0] && !arrows[1] && !arrows[2] && !also(LVL_ARCHER, 2));
+    CHECK(!also(SOLDIER, 1) && !also(UNARMED, 0));
     const world::Payload *npca = find(res.payloads, rtab(OSK_FOURCC('N', 'P', 'C', 'A')));
     const OskRecNpcLook *look = npca ? (const OskRecNpcLook *)osk_rec_find(npca->bytes.data(), LVL_ARCHER) : nullptr;
     CHECK(look && look->inventory_npc == ARCHER);
     // the models of all of them, and of what a body may have at another level (the player can take it)
-    CHECK(statics.size() == 5 && std::count(statics.begin(), statics.end(), "meshes/weapons/iron/longsword.nif") == 1 &&
+    CHECK(statics.size() == 7 && std::count(statics.begin(), statics.end(), "meshes/armor/shield.nif") == 1 && std::count(statics.begin(), statics.end(), "meshes/weapons/iron/longsword.nif") == 1 &&
           std::count(statics.begin(), statics.end(), "meshes/weapons/a62.nif") == 1);
 
     // ---- runtime (engine/actor/schedule.c) over the converted tables ----
