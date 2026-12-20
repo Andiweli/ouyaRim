@@ -400,6 +400,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         const Npc *inv = db.follow(&base, 0x0100, seed, &templated);
         OskRecNpcLook L{};
         L.traits_npc = traits->form;
+        L.inventory_npc = inv->form;
+        bool any = false;
+        out.look_parts[base.form] = {inv->form, db.follow(&base, 0x0010, seed, &any)->form, db.follow(&base, 0x0002, seed, &any)->form};
         L.race = traits->race;
         int sex = (traits->flags & 1) ? 1 : 0;
         L.flags = (sex ? OSK_LOOK_F_FEMALE : 0) | (templated ? OSK_LOOK_F_TEMPLATED : 0);

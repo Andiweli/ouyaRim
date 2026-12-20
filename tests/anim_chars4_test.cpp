@@ -237,7 +237,17 @@ void test_set_table_and_builtin_list() {
             }
         for (const char *t : {d.turn_l, d.turn_r})
             if (t) ACHECK(lower_hkx_path(t) && have.count("anim " + cs + " " + t) == 1);
+        if (const OskArmSetDesc *a = osk_arm_set(d.skeleton))  // a weapon in hand: every clip the engine looks for is converted
+            for (const char *c : a->clip)
+                if (c) ACHECK(lower_hkx_path(c) && have.count("anim " + cs + " " + c) == 1);
     }
+    // people, draugr and skeletons, falmer and giants draw what they carry; nobody has a swing without the stance for it
+    for (const char *s : {"character/character assets female/skeletonbeast_female.hkx", "draugr/character assets/skeletons.hkx",
+                          "draugr/character assets/skeletonf.hkx", "falmer/character assets/skeleton.hkx", "giant/character assets/skeleton.hkx"})
+        ACHECK(osk_arm_set((std::string("meshes/actors/") + s).c_str()) != nullptr);
+    ACHECK(osk_arm_set("meshes/actors/canine/character assets wolf/skeleton.hkx") == nullptr);
+    for (const OskArmSetDesc &a : kOskArmSets)
+        for (int k = 0; k < OSK_ARM_KINDS; k++) ACHECK(!a.clip[k * OSK_ARM_CLIPS] == !a.clip[k * OSK_ARM_CLIPS + 3]);
     ACHECK(human == 4);     // male, female, beast male, beast female
     ACHECK(dragon == 1);
     ACHECK(extended == 2);  // the beast skeletons

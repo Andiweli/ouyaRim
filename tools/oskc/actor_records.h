@@ -24,11 +24,19 @@ struct Stats {
     int mesh_refs = 0, mesh_paths_missing = 0;
 };
 
+// Where an NPC look's parts come from: the NPC_ the template flags lead to, levelled lists picked as for the look.
+struct LookParts {
+    u32 inventory = 0;  // 0x100: items and outfit
+    u32 ai = 0;         // 0x10: combat style
+    u32 stats = 0;      // 0x2: class
+};
+
 struct Result {
     std::vector<world::Payload> payloads;
     std::set<u64> payload_keys;              // keys of the payloads above (filled when moved into records.osk)
     std::vector<std::string> meshes_needed;  // every skinned .nif referenced by an 'NPCA' row (sorted, unique)
     std::vector<std::string> static_meshes_needed;  // F4: rigid attachments ('ATTA' weapons), static .nif
+    std::map<u32, LookParts> look_parts;     // key = the 'NPCA' key
     std::string placements_csv;              // ref,base,npc,world,gx,gy,x,y,z,flags,edid,meshes
     std::string report;
     Stats stats;

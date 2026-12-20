@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -152,18 +153,32 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     auto ref = [&](const Record &r, u32 local) -> u32 { return local ? lo.resolve(r.plugin, local) : 0; };
     const char *dbg_env = std::getenv("OSK_PACK_DEBUG");  // NPC_ form id (hex): print its schedule resolution
 
-    // ---- pass 1: PACK, NPC_ (packages + inventory), FLST, WEAP, LVLI ----
+    // ---- pass 1: PACK, NPC_ (packages + inventory), FLST, WEAP, LVLI, and what says who is an archer: CSTY, CLAS ----
     std::unordered_map<u32, Pack> packs;
-    struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; std::vector<u32> items; std::string edid; };
+    struct Npc { u32 tplt = 0; u16 tflags = 0; std::vector<u32> pkid; u32 dplt = 0; std::vector<u32> items; std::string edid;
+                 u32 outfit = 0, style = 0, cls = 0, level = 1; };
     std::unordered_map<u32, Npc> npcs;
-    std::unordered_map<u32, std::vector<u32>> flst, lvli;
-    struct Weap { std::string model; u8 anim = 0; };
+    std::unordered_map<u32, std::vector<u32>> flst, otft;
+    struct Lvli { u8 none = 0, flags = 0; std::vector<std::pair<u32, u32>> entries; };  // entries: level, form
+    std::unordered_map<u32, Lvli> lvli;
+    std::unordered_map<u32, std::pair<f32, f32>> style;    // CSTY: how much a melee / a ranged weapon is liked
+    std::unordered_map<u32, std::array<u8, 3>> cls;        // CLAS: weights of One-handed, Two-handed, Archery
+    struct Weap { std::string model; u8 anim = 0; u16 damage = 0; };
     std::unordered_map<u32, Weap> weaps;
     RecordData d;
+    // (LItemWeapon1HIronAndSteelOnly has the light of a room for its third weapon: whoever rolled it had none)
+    auto can_carry = [&](u32 form) {
+        const Record *r = lo.winner(form);
+        RecordData rd;
+        if (!r || r->type != tag("LIGH")) return r != nullptr;
+        const Subrecord *s = lo.read(*r, rd) ? rd.find(tag("DATA")) : nullptr;
+        return s && s->size >= 16 && (rd32(s->data + 12) & 0x2u) != 0;
+    };
     for (const Record &r : lo.records()) {
         if (lo.winner(r.form_id) != &r || r.deleted()) continue;
         const u32 t = r.type;
-        if (t != tag("PACK") && t != tag("NPC_") && t != tag("FLST") && t != tag("WEAP") && t != tag("LVLI")) continue;
+        if (t != tag("PACK") && t != tag("NPC_") && t != tag("FLST") && t != tag("WEAP") && t != tag("LVLI") &&
+            t != tag("OTFT") && t != tag("CSTY") && t != tag("CLAS")) continue;
         if (!lo.read(r, d)) continue;
         if (t == tag("PACK")) {
             Pack p;
@@ -219,8 +234,15 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             Npc n;
             n.edid = d.zstring(tag("EDID"));
             if (const Subrecord *s = d.find(tag("TPLT")); s && s->size >= 4) n.tplt = ref(r, rd32(s->data));
-            if (const Subrecord *s = d.find(tag("ACBS")); s && s->size >= 20) n.tflags = rd16(s->data + 18);
+            if (const Subrecord *s = d.find(tag("ACBS")); s && s->size >= 20) {
+                n.tflags = rd16(s->data + 18);
+                // PC Level Mult (0x80): the level is a share of the player's, at least the lowest one given
+                n.level = std::max<u32>(1, rd16(s->data + (rd32(s->data) & 0x80u ? 10 : 8)));
+            }
             if (const Subrecord *s = d.find(tag("DPLT")); s && s->size >= 4) n.dplt = ref(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("DOFT")); s && s->size >= 4) n.outfit = ref(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("ZNAM")); s && s->size >= 4) n.style = ref(r, rd32(s->data));
+            if (const Subrecord *s = d.find(tag("CNAM")); s && s->size >= 4) n.cls = ref(r, rd32(s->data));
             for (const auto &s : d.subs()) {
                 if (s.type == tag("PKID") && s.size >= 4) n.pkid.push_back(ref(r, rd32(s.data)));
                 else if (s.type == tag("CNTO") && s.size >= 4) n.items.push_back(ref(r, rd32(s.data)));
@@ -236,12 +258,25 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             w.model = d.zstring(tag("MODL"));
             if (!w.model.empty()) w.model = esm::normalize_asset_path(w.model, "meshes/");
             if (const Subrecord *s = d.find(tag("DNAM")); s && s->size >= 1) w.anim = s->data[0];
+            if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 10) w.damage = rd16(s->data + 8);
             weaps[r.form_id] = std::move(w);
-        } else {
+        } else if (t == tag("OTFT")) {
             std::vector<u32> v;
+            if (const Subrecord *s = d.find(tag("INAM")))
+                for (u32 i = 0; i + 4 <= s->size; i += 4) v.push_back(ref(r, rd32(s->data + i)));
+            otft[r.form_id] = std::move(v);
+        } else if (t == tag("CSTY")) {
+            if (const Subrecord *s = d.find(tag("CSGD")); s && s->size >= 24) style[r.form_id] = {rdf(s->data + 12), rdf(s->data + 20)};
+        } else if (t == tag("CLAS")) {
+            if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 9) cls[r.form_id] = {s->data[6], s->data[7], s->data[8]};
+        } else {
+            Lvli l;
+            if (const Subrecord *s = d.find(tag("LVLD")); s && s->size >= 1) l.none = s->data[0];
+            if (const Subrecord *s = d.find(tag("LVLF")); s && s->size >= 1) l.flags = s->data[0];
             for (const auto &s : d.subs())
-                if (s.type == tag("LVLO") && s.size >= 8) v.push_back(ref(r, rd32(s.data + 4)));
-            lvli[r.form_id] = std::move(v);
+                if (s.type == tag("LVLO") && s.size >= 8)
+                    if (const u32 f = ref(r, rd32(s.data + 4)); f && can_carry(f)) l.entries.push_back({rd16(s.data), f});
+            lvli[r.form_id] = std::move(l);
         }
     }
 
@@ -568,7 +603,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         S.doors++;
     }
 
-    // ---- ATTA: one sheathed weapon per placed NPC look (inventory after the TPLT inventory chain) ----
+    // ---- ATTA: one sheathed weapon per placed NPC look ----
     TableBuilder att_t(OSK_FOURCC('A', 'T', 'T', 'A'), sizeof(OskRecList));
     std::set<std::string> att_meshes;
     std::unordered_set<u32> att_done;
@@ -583,6 +618,68 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         case 9: return "WeaponCrossBow";
         default: return nullptr;  // hand-to-hand, staff (held, no sheath node)
         }
+    };
+    // What an item or levelled list gives (the rules of engine/inventory/loot.c, rolled once and for good): "use all"
+    // (0x4) gives every entry up to the level, others one of them, of the highest level only without 0x1.
+    std::function<void(u32, u32, u32, int, std::vector<u32> &)> give = [&](u32 form, u32 seed, u32 level, int depth, std::vector<u32> &to) {
+        auto it = lvli.find(form);
+        if (it == lvli.end()) { to.push_back(form); return; }
+        const Lvli &l = it->second;
+        if (depth >= 8 || (l.none && mix(seed ^ form) % 100u < l.none)) return;
+        u32 top = 0;
+        for (auto &e : l.entries) if (e.first <= level) top = std::max(top, e.first);
+        std::vector<u32> can;
+        for (auto &e : l.entries) if (e.first <= level && ((l.flags & 0x5) || e.first == top)) can.push_back(e.second);
+        if (can.empty()) return;
+        if (l.flags & 0x4) for (u32 f : can) give(f, seed, level, depth + 1, to);
+        else give(can[mix(seed + (u32)depth * 977u) % can.size()], seed, level, depth + 1, to);
+    };
+    // Every weapon an inventory may turn out to have, at any level: who loots it off the body holds it, so its model has to
+    // be there (a weapon no list names and no place shows is in no other pak).
+    std::unordered_set<u32> loot_seen;
+    std::function<void(u32)> loot_meshes = [&](u32 form) {
+        if (!loot_seen.insert(form).second) return;
+        if (auto it = lvli.find(form); it != lvli.end()) for (auto &e : it->second.entries) loot_meshes(e.second);
+        else if (auto w = weaps.find(form); w != weaps.end() && !w->second.model.empty() && bone_for(w->second.anim)) att_meshes.insert(w->second.model);
+    };
+    // The weapon someone fights with. Inventory, combat style and class may come from an NPC_ a levelled list picked: most
+    // bandits, soldiers, guards and forsworn are a placeholder in front of one.
+    auto weapon_of = [&](u32 npc) -> u32 {
+        auto own = npcs.find(npc);
+        if (own == npcs.end()) return 0;
+        auto pi = A.look_parts.find(npc);
+        const actors::LookParts parts = pi != A.look_parts.end() ? pi->second : actors::LookParts{npc, npc, npc};
+        auto part = [&](u32 f) -> const Npc & { auto it = npcs.find(f); return it == npcs.end() ? own->second : it->second; };
+        const Npc &inv = part(parts.inventory);
+        for (u32 f : inv.items) loot_meshes(f);
+        // the bow first: the combat style says so; when it does not care, an archer's class does
+        f32 melee = 1.f, ranged = 1.f;
+        if (auto s = style.find(part(parts.ai).style); s != style.end()) melee = s->second.first, ranged = s->second.second;
+        if (melee == ranged)
+            if (auto c = cls.find(part(parts.stats).cls); c != cls.end() && c->second[2] >= c->second[0] && c->second[2] > c->second[1])
+                ranged += 1.f;
+        // the level the game fights at (osk_quest_stats_npc: the templates up to a levelled list)
+        const Npc *st = &own->second;
+        for (int k = 0; k < 8 && (st->tflags & 0x2) && st->tplt; k++) {
+            auto it = npcs.find(st->tplt);
+            if (it == npcs.end()) break;
+            st = &it->second;
+        }
+        for (u32 level : {st->level, std::max(st->level, inv.level)}) {  // (lists that start at the picked one's level)
+            std::vector<u32> items;
+            for (u32 f : inv.items) give(f, npc, level, 0, items);
+            if (auto o = otft.find(inv.outfit); o != otft.end()) for (u32 f : o->second) give(f, npc, level, 0, items);
+            u32 best[2] = {0, 0};  // melee, ranged: the one that hurts most, the first of equals
+            for (u32 f : items) {
+                auto w = weaps.find(f);
+                if (w == weaps.end() || w->second.model.empty() || !bone_for(w->second.anim)) continue;
+                u32 &b = best[w->second.anim == 7 || w->second.anim == 9];
+                if (!b || w->second.damage > weaps[b].damage) b = f;
+            }
+            const int bow = ranged > melee;
+            if (best[bow] || best[!bow]) return best[bow] ? best[bow] : best[!bow];
+        }
+        return 0;
     };
     std::vector<u32> armed;
     for (u32 i = 0; i < ah->count; i++)
@@ -606,25 +703,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             S.attach_npcs++;
             continue;
         }
-        u32 cur = npc;
-        for (int k = 0; k < 8; k++) {  // TPLT "use inventory" 0x100
-            auto it = npcs.find(cur);
-            if (it == npcs.end() || !(it->second.tflags & 0x100) || !it->second.tplt || !npcs.count(it->second.tplt)) break;
-            cur = it->second.tplt;
-        }
-        auto nit = npcs.find(cur);
-        if (nit == npcs.end()) continue;
-        u32 best = 0;
-        for (u32 item : nit->second.items) {
-            u32 f = item;
-            for (int depth = 0; depth < 8 && lvli.count(f); depth++) {
-                const auto &v = lvli[f];
-                if (v.empty()) { f = 0; break; }
-                f = v[mix(npc + (u32)depth * 977u) % v.size()];
-            }
-            auto w = weaps.find(f);
-            if (w != weaps.end() && !w->second.model.empty() && bone_for(w->second.anim)) { best = f; break; }
-        }
+        const u32 best = weapon_of(npc);
         if (!best) continue;
         const Weap &w = weaps[best];
         u64 k = osk_path_key(w.model.c_str());

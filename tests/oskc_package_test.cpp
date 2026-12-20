@@ -10,6 +10,7 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 
+#include <algorithm>
 #include <chrono>
 #include <osk/packages.h>
 
@@ -47,8 +48,47 @@ static Bytes xtel(u32 dest, f32 x, f32 y, f32 z) { return cat({pod(dest), floats
 enum : u32 {
     RACE = 0x100, NPC = 0xC00, HOME = 0x800, EXT_CELL = 0x710, MARKER = 0x900, DOOR_EXT = 0x901, DOOR_INT = 0x902,
     P_SLEEP = 0xF00, P_WORK = 0xF01, P_QUEST = 0xF02, P_HOME = 0xF03, P_CARRY = 0xF04, T_SANDBOX = 0xF10, WEAP = 0xA50,
-    ACTOR = 0xE02
+    ACTOR = 0xE02,
+    // who carries what (test_weapons): a placeholder in front of a levelled list of archers, a soldier, a guard
+    W_DAGGER = 0xA60, W_BOW = 0xA61, W_BIGBOW = 0xA62, W_AXE = 0xA63, SHIELD = 0xA64, LAMP = 0xA65,
+    L_BOWS = 0xA70, L_ARCHER = 0xA71, L_SOLDIER = 0xA72, L_GUARD = 0xA73, L_LAMP = 0xA74, L_NEVER = 0xA75,
+    ARCHER = 0xC10, ARCHERS = 0xC11, LVL_ARCHER = 0xC12, SOLDIER = 0xC13, GUARD = 0xC14, UNLUCKY = 0xC15, UNARMED = 0xC16,
+    DRAUGR = 0xC17, CS_ARCHER = 0xD00, CS_ANY = 0xD01, CL_SOLDIER = 0xD10, CL_ARCHER = 0xD11
 };
+
+static Bytes lvl(const char *t, u32 form, u8 none, u8 flags, std::vector<std::pair<u16, u32>> entries) {
+    Bytes b = cat({sub("LVLD", pod(none)), sub("LVLF", pod(flags))});
+    for (auto &e : entries) b = cat({b, sub("LVLO", cat({pod((u32)e.first), pod(e.second), pod((u32)1)}))});
+    return record(t, 0, form, b);
+}
+static Bytes weapon(u32 form, u8 anim, u16 damage) {
+    Bytes dnam(100, 0);
+    dnam[0] = anim;
+    char model[32];
+    std::snprintf(model, sizeof model, "Weapons\\%X.nif", (unsigned)form);
+    return record("WEAP", 0, form, cat({sub("MODL", zs(model)), sub("DATA", cat({pod((u32)1), floats({1}), pod(damage)})), sub("DNAM", dnam)}));
+}
+static Bytes fighter(u32 form, u32 tmpl, std::vector<u32> items, u32 style, u32 cls) {
+    Bytes acbs(24, 0);
+    const u16 level = 1, tflags = tmpl ? 0x1FFF : 0;
+    std::memcpy(acbs.data() + 8, &level, 2), std::memcpy(acbs.data() + 18, &tflags, 2);
+    Bytes b = cat({sub("ACBS", acbs), sub("RNAM", pod((u32)RACE))});
+    if (tmpl) b = cat({b, sub("TPLT", pod(tmpl))});
+    for (u32 i : items) b = cat({b, sub("CNTO", cat({pod(i), pod((s32)1)}))});
+    if (cls) b = cat({b, sub("CNAM", pod(cls))});
+    if (style) b = cat({b, sub("ZNAM", pod(style))});
+    return record("NPC_", 0, form, b);
+}
+static Bytes combat_style(u32 form, f32 melee, f32 ranged) {
+    return record("CSTY", 0, form, sub("CSGD", floats({0.5f, 0.5f, 0.5f, melee, 1.f, ranged, 1.f, 1.f})));
+}
+static Bytes fighter_class(u32 form, u8 one, u8 two, u8 bow) {
+    Bytes d(36, 0);
+    d[6] = one, d[7] = two, d[8] = bow;
+    return record("CLAS", 0, form, sub("DATA", d));
+}
+static const std::pair<u32, u32> kCarries[] = {  // who, the weapon
+    {LVL_ARCHER, W_BOW}, {SOLDIER, WEAP}, {GUARD, W_AXE}, {UNLUCKY, W_AXE}, {UNARMED, 0}, {DRAUGR, W_BOW}};
 
 static Bytes make_plugin() {
     Bytes race = record("RACE", 0, RACE, cat({sub("EDID", zs("TestRace")), sub("DATA", Bytes(128, 0)), sub("MNAM", {}),
@@ -58,7 +98,28 @@ static Bytes make_plugin() {
                        cat({sub("EDID", zs("TestSmith")), sub("ACBS", acbs), sub("RNAM", pod(RACE)), sub("PKID", pod(P_QUEST)),
                             sub("PKID", pod(P_CARRY)), sub("PKID", pod(P_SLEEP)), sub("PKID", pod(P_WORK)), sub("PKID", pod(P_HOME)),
                             sub("CNTO", cat({pod(WEAP), pod((s32)1)}))}));
-    Bytes weap = record("WEAP", 0, WEAP, cat({sub("MODL", zs("Weapons\\Iron\\LongSword.nif")), sub("DNAM", Bytes(100, 1))}));
+    Bytes weap = record("WEAP", 0, WEAP, cat({sub("MODL", zs("Weapons\\Iron\\LongSword.nif")),
+                                         sub("DATA", cat({pod((u32)1), floats({1}), pod((u16)7)})), sub("DNAM", Bytes(100, 1))}));
+    weap = cat({weap, weapon(W_DAGGER, 2, 4), weapon(W_BOW, 7, 6), weapon(W_BIGBOW, 7, 19), weapon(W_AXE, 3, 9)});
+    npc = cat({npc, fighter(ARCHER, 0, {W_DAGGER, L_ARCHER}, CS_ARCHER, 0), fighter(LVL_ARCHER, ARCHERS, {}, 0, 0),
+               fighter(SOLDIER, 0, {W_DAGGER, L_SOLDIER}, CS_ANY, CL_SOLDIER), fighter(GUARD, 0, {L_GUARD}, 0, 0),
+               fighter(UNLUCKY, 0, {L_LAMP}, 0, 0), fighter(UNARMED, 0, {L_NEVER, SHIELD}, 0, 0),
+               fighter(DRAUGR, 0, {W_AXE, L_ARCHER}, CS_ANY, CL_ARCHER)});
+    Bytes lists = cat({
+        group(label_tag("ARMO"), 0, record("ARMO", 0, SHIELD, sub("EDID", zs("Shield")))),
+        group(label_tag("LIGH"), 0, record("LIGH", 0, LAMP, sub("DATA", Bytes(48, 0)))),  // a room's: nobody carries it
+        group(label_tag("LVLN"), 0, lvl("LVLN", ARCHERS, 0, 1, {{1, ARCHER}, {5, ARCHER}})),
+        group(label_tag("LVLI"), 0, cat({lvl("LVLI", L_BOWS, 0, 1, {{1, W_BOW}, {20, W_BIGBOW}}),            // not at level 1
+                                         lvl("LVLI", L_ARCHER, 0, 4, {{1, SHIELD}, {1, L_BOWS}}),            // both
+                                         lvl("LVLI", L_SOLDIER, 0, 4, {{1, W_BOW}, {1, WEAP}}),
+                                         lvl("LVLI", L_GUARD, 0, 4, {{1, SHIELD}, {1, W_AXE}, {1, SHIELD}}),
+                                         lvl("LVLI", L_LAMP, 0, 3, {{1, LAMP}, {1, LAMP}, {1, LAMP}, {1, W_AXE}}),
+                                         lvl("LVLI", L_NEVER, 100, 3, {{1, W_AXE}})})),
+        group(label_tag("CSTY"), 0, cat({combat_style(CS_ARCHER, 0.83f, 3.2f), combat_style(CS_ANY, 1.f, 1.f)})),
+        group(label_tag("CLAS"), 0, cat({fighter_class(CL_SOLDIER, 2, 2, 2), fighter_class(CL_ARCHER, 3, 2, 3)}))});
+    Bytes placed;
+    for (size_t i = 0; i < sizeof kCarries / sizeof *kCarries; i++)
+        placed = cat({placed, record("ACHR", 0, 0xE10 + (u32)i, cat({sub("NAME", pod(kCarries[i].first)), sub("DATA", floats({0, 0, 0, 0, 0, 0}))}))});
     Bytes packs = cat({
         // template: Sandbox procedure with a default location (near self)
         record("PACK", 0, T_SANDBOX, cat({sub("EDID", zs("Sandbox")), sub("PKDT", pkdt(19, 0)), sub("PSDT", psdt(-1, 0)),
@@ -94,12 +155,12 @@ static Bytes make_plugin() {
     Bytes icell = record("CELL", 0, HOME, cat({sub("EDID", zs("SmithHouse")), sub("DATA", pod((u16)0x1))}));
     Bytes ichildren = group(HOME, esm::GRP_CELL_CHILDREN,
                             group(HOME, esm::GRP_CELL_TEMPORARY,
-                                  cat({record("ACHR", 0, ACTOR, cat({sub("NAME", pod(NPC)), sub("DATA", floats({-50, 60, 5, 0, 0, 0}))})),
+                                  cat({placed, record("ACHR", 0, ACTOR, cat({sub("NAME", pod(NPC)), sub("DATA", floats({-50, 60, 5, 0, 0, 0}))})),
                                        record("REFR", 0, DOOR_INT, cat({sub("NAME", pod((u32)0x31)), sub("DATA", floats({0, 0, 0, 0, 0, 0})),
                                                                         sub("XTEL", xtel(DOOR_EXT, 400, 400, 0))}))})));
     Bytes cells = group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, cat({icell, ichildren}))));
     return cat({tes4(esm::REC_MASTER, {}), group(label_tag("RACE"), 0, race), group(label_tag("NPC_"), 0, npc),
-                group(label_tag("WEAP"), 0, weap), group(label_tag("PACK"), 0, packs), wgroup, cells});
+                group(label_tag("WEAP"), 0, weap), group(label_tag("PACK"), 0, packs), lists, wgroup, cells});
 }
 
 static const world::Payload *find(const std::vector<world::Payload> &v, u64 key) {
@@ -167,7 +228,20 @@ int main() {
         CHECK(((u64)a[0] | ((u64)a[1] << 32)) == osk_path_key("meshes/weapons/iron/longsword.nif"));
         CHECK(a[2] == osk_anim_name_hash("WeaponSword") && a[3] == WEAP);
     }
-    CHECK(statics.size() == 1 && statics[0] == "meshes/weapons/iron/longsword.nif");
+    // an archer behind a levelled list has the bow of a level 1 one, not the dagger it also has; a soldier who could use
+    // either has the sword, a draugr of an archer's class the bow; lists that give all they hold give the weapon too
+    for (auto &c : kCarries) {
+        const OskRecList *l = (const OskRecList *)osk_rec_find(atta->bytes.data(), c.first);
+        const u32 got = l && l->count ? osk_rec_list(atta->bytes.data(), *l, 4)[3] : 0;
+        if (got != c.second) std::printf("%X carries %X, not %X\n", (unsigned)c.first, (unsigned)got, (unsigned)c.second);
+        CHECK(got == c.second);
+    }
+    const world::Payload *npca = find(res.payloads, rtab(OSK_FOURCC('N', 'P', 'C', 'A')));
+    const OskRecNpcLook *look = npca ? (const OskRecNpcLook *)osk_rec_find(npca->bytes.data(), LVL_ARCHER) : nullptr;
+    CHECK(look && look->inventory_npc == ARCHER);
+    // the models of all of them, and of what a body may have at another level (the player can take it)
+    CHECK(statics.size() == 5 && std::count(statics.begin(), statics.end(), "meshes/weapons/iron/longsword.nif") == 1 &&
+          std::count(statics.begin(), statics.end(), "meshes/weapons/a62.nif") == 1);
 
     // ---- runtime (engine/actor/schedule.c) over the converted tables ----
     OskSchedTables t = {pack->bytes.data(), asch->bytes.data(), ador->bytes.data()};

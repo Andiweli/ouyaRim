@@ -747,6 +747,9 @@ std::vector<std::string> anim_builtin_lines(const std::string &which) {
             for (int k = 0; k < n[l] && lists[l][k]; k++) push(an, "anim " + cs + " " + lists[l][k]);
         if (d.turn_l) push(an, "anim " + cs + " " + d.turn_l);
         if (d.turn_r) push(an, "anim " + cs + " " + d.turn_r);
+        if (const OskArmSetDesc *a = osk_arm_set(d.skeleton))
+            for (const char *c : a->clip)
+                if (c) push(an, "anim " + cs + " " + c);
     }
     const char *dragon[] = {OSK_DRAGON_CLIP_GROUND_IDLE, OSK_DRAGON_CLIP_GROUND_WALK, OSK_DRAGON_CLIP_LAND, OSK_DRAGON_CLIP_TAKEOFF,
                             OSK_DRAGON_CLIP_INHALE, OSK_DRAGON_CLIP_BREATH, OSK_DRAGON_CLIP_HOVER_INHALE,

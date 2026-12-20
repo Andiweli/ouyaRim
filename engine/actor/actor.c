@@ -80,18 +80,12 @@ enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK
        CLIP_D_WIDLE, CLIP_D_WLAND, CLIP_D_WLEAVE, CLIP_D_WINHALE, CLIP_D_WFLAME,
        CLIP_D_TINHALE, CLIP_D_TFLAME, /* issue #4: a shout from a tower perch: inhale, exhale */
        CLIP_D_END,
-       CLIP_ARM = CLIP_D_END, CLIP_COUNT = CLIP_ARM + 3 * 6 }; /* weapon in hand: AK_* x AC_*, human sets */
+       CLIP_ARM = CLIP_D_END, CLIP_COUNT = CLIP_ARM + 3 * 6 }; /* weapon in hand: AK_* x AC_* (osk_arm_set) */
 /* What is carried, by the node it hangs from when put away, and the clips of fighting with it. */
 enum { AK_NONE = 0, AK_1H, AK_2H, AK_BOW };
 enum { AC_IDLE = 0, AC_WALK, AC_RUN, AC_ATK1, AC_ATK2, AC_EQUIP, AC_COUNT };
 #define ARM_CLIP(kind, c) (CLIP_ARM + ((kind) - 1) * AC_COUNT + (c))
-static const char *const kArmClips[3 * AC_COUNT] = {
-    OSK_AS_H "1hm_idle.hkx", OSK_AS_H "1hm_walkforward.hkx", OSK_AS_H "1hm_runforward.hkx", OSK_AS_H "1hm_attackright.hkx",
-    OSK_AS_H "1hm_attackleft.hkx", OSK_AS_H "1hm_equip.hkx",
-    OSK_AS_H "2hm_idle.hkx", OSK_AS_H "2hm_walkforward.hkx", OSK_AS_H "2hm_runforward.hkx", OSK_AS_H "2hm_attackright.hkx",
-    OSK_AS_H "2hm_attackleft.hkx", OSK_AS_H "2hw_equip.hkx",
-    OSK_AS_H "bow_idleheld.hkx", OSK_AS_H "bow_walkforward.hkx", OSK_AS_H "bow_runforward.hkx", OSK_AS_H "bow_drawlight.hkx",
-    OSK_AS_H "bow_release.hkx", OSK_AS_H "bow_equip.hkx"};
+OSK_STATIC_ASSERT(AK_BOW == OSK_ARM_KINDS && AC_COUNT == OSK_ARM_CLIPS, "arm clips");
 #define CLIP_BASE_COUNT CLIP_D_GIDLE
 static const char *const kDragonClips[CLIP_D_END - CLIP_BASE_COUNT] = {
     OSK_DRAGON_CLIP_GROUND_IDLE, OSK_DRAGON_CLIP_GROUND_WALK, OSK_DRAGON_CLIP_LAND, OSK_DRAGON_CLIP_TAKEOFF,
@@ -572,6 +566,12 @@ static const OskRecActorRef *achr_row(u32 id) {
 }
 static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcLook *)osk_rec_find(G.npca, id) : NULL; }
 const OskRecNpcLook *osk_actors_npc_look(u32 npc) { return look_row(npc); }
+void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon) {
+    const OskRecNpcLook *L = look_row(npc);
+    const OskRecList *att = G.atta ? (const OskRecList *)osk_rec_find(G.atta, npc) : NULL;
+    *inventory = L && ((const OskRecTableHeader *)G.npca)->row_size >= OSK_REC_NPC_LOOK_SIZE ? L->inventory_npc : 0;
+    *weapon = att && att->count ? osk_rec_list(G.atta, *att, 4)[3] : 0;
+}
 
 /* T-CHARS: per-draw actor colours from the look (NPCA rows of 64 B; older 56 B tables have none). Skin = QNAM (scale 1)
  * for SKIN-class shapes; hair = HCLF (scale 2, osk/actors.h) for HAIR-class shapes of head-part looks only: FaceGen hair
@@ -579,7 +579,7 @@ const OskRecNpcLook *osk_actors_npc_look(u32 npc) { return look_row(npc); }
 static void look_tints(Actor *a, const OskRecNpcLook *L) {
     memset(a->skin_tint, 0, sizeof a->skin_tint);
     memset(a->hair_tint, 0, sizeof a->hair_tint);
-    if (!G.npca || ((const OskRecTableHeader *)G.npca)->row_size < sizeof(OskRecNpcLook)) return;
+    if (!G.npca || ((const OskRecTableHeader *)G.npca)->row_size < OSK_REC_NPC_LOOK_COLORS_SIZE) return;
     if (L->skin_color[3]) { memcpy(a->skin_tint, L->skin_color, 3); a->skin_tint[3] = 1; }
     if (L->hair_color[3] && !(L->flags & OSK_LOOK_F_FACEGEN)) { memcpy(a->hair_tint, L->hair_color, 3); a->hair_tint[3] = 2; }
 }
@@ -1304,8 +1304,8 @@ static int set_load_sync(AnimSet *S) {
     S->have[CLIP_DEATH] = (u8)clip_try(S, CLIP_DEATH, d->death, 2, &cache);
     if (d->flags & OSK_ASET_DRAGON)
         for (int k = CLIP_BASE_COUNT; k < CLIP_D_END; k++) S->have[k] = (u8)clip_try(S, k, &kDragonClips[k - CLIP_BASE_COUNT], 1, &cache);
-    if (d->flags & OSK_ASET_HUMAN)
-        for (int k = CLIP_ARM; k < CLIP_COUNT; k++) S->have[k] = (u8)clip_try(S, k, &kArmClips[k - CLIP_ARM], 1, &cache);
+    const OskArmSetDesc *arm = osk_arm_set(d->skeleton);
+    for (int k = CLIP_ARM; arm && k < CLIP_COUNT; k++) S->have[k] = (u8)clip_try(S, k, &arm->clip[k - CLIP_ARM], 1, &cache);
     free(cache.mem);
     for (int k = 0; k < CLIP_COUNT; k++) G.tracked += clip_remap_cost(&S->clip[k]);
     return 1;
@@ -1388,6 +1388,8 @@ static void set_request(AnimSet *S) {
                                 set_pick(tr, 2), set_pick(d->attack, 2), set_pick(d->stagger, 2), set_pick(d->death, 2)};
     if (d->flags & OSK_ASET_DRAGON)
         for (int k = CLIP_BASE_COUNT; k < CLIP_D_END; k++) keys[k] = set_pick(&kDragonClips[k - CLIP_BASE_COUNT], 1);
+    const OskArmSetDesc *arm = osk_arm_set(d->skeleton);
+    for (int k = CLIP_ARM; arm && k < CLIP_COUNT; k++) keys[k] = set_pick(&arm->clip[k - CLIP_ARM], 1);
     keys[CLIP_COUNT] = S->skel_key;
     S->load_state = SL_FLIGHT;
     S->pend_n = 0;

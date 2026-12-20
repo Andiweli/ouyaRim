@@ -64,8 +64,10 @@ OPTIONAL_STAGES = ["pvs"]
 #   pieces that fall: the keep hallway, the cave bridge), records v6 (AOBJ: the AnimObjects of each clip; NPCA: where the
 #   head's meshes begin), actors v4 (the AnimObjects' meshes), records v7 (NPC_: aggro radius), questai v3 (DNAV, RGNR,
 #   RGNP: where one can walk between the doors, for the quest markers).
-STAGE_FORMAT = {"records": 7, "scripts": 3, "doors": 2, "questai": 3, "actors": 4, "player": 4, "meshes": 2, "world": 2,
-                "world2": 2, "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 3, "audio": 3, "voices": 2,
+#   records v8 (ATTA: weapons from levelled lists and outfits), actors v5 (those weapons' meshes; NPCA: the NPC_ whose
+#   inventory a look carries), anims v3 (weapon clips of draugr, skeletons, falmer and giants).
+STAGE_FORMAT = {"records": 8, "scripts": 3, "doors": 2, "questai": 3, "actors": 5, "player": 4, "meshes": 2, "world": 2,
+                "world2": 2, "lodblk": 2, "anims": 3, "collision": 2, "effects": 4, "ui": 3, "audio": 3, "voices": 2,
                 "occmesh": 2, "physics": 4}
 
 

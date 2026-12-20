@@ -2184,6 +2184,20 @@ named new field/flag rather than changing existing layouts.
   `pad0`; records format 7). With older paks it is 0 and `sight` is used, so the fix needs no new conversion.
 - **Test on the whole game:** `hostiles IN OUT` in an OSK_SIM_SCRIPT file (osk-sim) asks for every actor of a CSV.
 
+### What an actor fights with (2026-12-20; records v8, actors v5, anims v3)
+- **'ATTA' (records.osk), one weapon per look:** the converter rolls the inventory once by `loot.c`'s rules (levelled lists with
+  level, chance none and use-all; nested lists; the outfit) and takes the best damage. A bow wins when the combat style prefers
+  ranged, or on a tie when the class is an archer. Each part comes from the NPC_ it is taken from (`LookParts`: inventory, AI, stats).
+- **`actors_static_needed.txt`** holds every weapon an inventory could give, not only the rolled ones: the player's weapon shows
+  only if its mesh is in a pak.
+- **`OskRecNpcLook.inventory_npc`** (row 64 -> 72 B): the NPC_ whose inventory this look carries. Check the row size
+  (`OSK_REC_NPC_LOOK_COLORS_SIZE`, `OSK_REC_NPC_LOOK_SIZE`): older paks have the short row.
+- **Bodies:** `osk_actors_npc_carries(npc, &inventory, &weapon)`, given to the inventory with `osk_items_set_npc_carries_fn`. The body
+  has the inventory of the NPC_ the game picked, and always the weapon it fought with.
+- **Arm clips (`osk/anim_sets.h`):** `kOskArmSets` lists, per skeleton, the idle, walk, run, two attack and equip clips for one-handed,
+  two-handed and bow. Without the idle that kind of weapon stays sheathed. `osk_arm_set(skeleton)` is NULL for a skeleton that holds
+  no weapon. A new armed creature is a row there plus a conversion.
+
 ### Quest marker routes (issue #21, 2026-12-20; additive)
 - **Contract:** a target in another space is marked at the first door of the shortest way on foot (`engine/quest/quest_route.c`,
   `osk_q_route`), never at the nearest door of its dungeon. `OskQuestTarget.door / pos / world / cell` are that door's, as before.

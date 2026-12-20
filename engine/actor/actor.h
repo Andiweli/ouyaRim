@@ -254,6 +254,9 @@ u32 osk_actors_traits_npc(u32 ref_id);
 u32 osk_actors_base(u32 ref_id);
 /* The resolved look of an NPC_ ('NPCA' row: templates through levelled lists, its name in 'ASTR'), NULL = none. */
 const OskRecNpcLook *osk_actors_npc_look(u32 npc);
+/* What one of that look carries: the NPC_ its inventory comes from (through levelled lists; 0 = paks from before
+ * 'NPCA' had it) and the weapon it fights with ('ATTA' WEAP, 0 = none). */
+void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon);
 
 /* ---- Combat hooks (Agent G1). Combat maths and state live in engine/combat; these only drive the actor's body:
  * reaction clips (stagger, death, attack: per-skeleton clip table in actor.c), chasing a target and the attack hit

@@ -94,8 +94,13 @@ typedef struct OskRecNpcLook {
                            colour T for SKIN-class (BSLightingShaderProperty type 5) shapes, osk/mesh.h [v1.6] */
     u8 hair_color[4];   /* traits NPC_ HCLF -> CLFM CNAM rgb; [3] = 1 valid. HAIR-class tint = 2 * rgb / 255 (FaceGen hair
                            shapes carry exactly that as their NIF tint); used for head-part (non-FaceGen) looks */
-} OskRecNpcLook;        /* 64 B (56 B before T-CHARS) */
+    /* ---- appended 2026-12-20: present only when the table's row_size >= OSK_REC_NPC_LOOK_SIZE ---- */
+    u32 inventory_npc;  /* NPC_ whose inventory and outfit were used, through levelled lists too ("use inventory") */
+    u32 pad0;
+} OskRecNpcLook;        /* 72 B (64 B before inventory_npc, 56 B before T-CHARS) */
 #define OSK_REC_NPC_LOOK_V1_SIZE 56u
+#define OSK_REC_NPC_LOOK_COLORS_SIZE 64u /* rows from here on have the colours */
+#define OSK_REC_NPC_LOOK_SIZE 72u
 
 typedef struct OskRecArma {
     u64 model_key[2];   /* biped models, male (MOD2) / female (MOD3), path as stored; 0 = none */
@@ -119,12 +124,12 @@ typedef struct OskRecHdpt {
 
 #if defined(__cplusplus)
 static_assert(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
-static_assert(sizeof(OskRecNpcLook) == 64, "OskRecNpcLook");
+static_assert(sizeof(OskRecNpcLook) == OSK_REC_NPC_LOOK_SIZE, "OskRecNpcLook");
 static_assert(sizeof(OskRecArma) == 48, "OskRecArma");
 static_assert(sizeof(OskRecHdpt) == 24, "OskRecHdpt");
 #else
 OSK_STATIC_ASSERT(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
-OSK_STATIC_ASSERT(sizeof(OskRecNpcLook) == 64, "OskRecNpcLook");
+OSK_STATIC_ASSERT(sizeof(OskRecNpcLook) == OSK_REC_NPC_LOOK_SIZE, "OskRecNpcLook");
 #endif
 
 #endif
