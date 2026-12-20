@@ -872,7 +872,7 @@ int osk_q_item_has_keyword(const OskQuestSys *qs, u32 item, u32 kw) {
     return 0;
 }
 /* The magic effects of a spell, enchantment, potion, ingredient or scroll. */
-static u32 magic_effects(OskQuestSys *qs, u32 form, u32 *out, u32 cap) {
+u32 osk_q_magic_effects(OskQuestSys *qs, u32 form, u32 *out, u32 cap) {
     union { OskRecSpel sp; OskRecEnch en; OskRecAlch al; OskRecIngr in; OskRecScrl sc; } r;
     const u32 t = osk_q_form_type(qs, form);
     OskRecList l = {0, 0};
@@ -1148,7 +1148,9 @@ static int a_set_alert(OskScriptCall *c, void *u) { return flag_native(c, u, OSK
 static int a_dont_move(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_DONT_MOVE, ab(c, 0, 1), OSK_QDO_DONT_MOVE); }
 static int a_unconscious(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_UNCONSCIOUS, ab(c, 0, 1), OSK_QDO_UNCONSCIOUS); }
 static int a_doing_favor(OskScriptCall *c, void *u) {
-    osk_q_service(QS(u), OSK_QSVC_FAVOR, self_of(QS(u), c), ab(c, 0, 1) != 0);
+    const u32 a = self_of(QS(u), c);
+    osk_q_service(QS(u), OSK_QSVC_FAVOR, a, ab(c, 0, 1) != 0);
+    if (a && ab(c, 0, 1) && !(osk_quest_actor_state(QS(u), a) & OSK_QAS_DOING_FAVOR)) osk_quest_story_player_favor(QS(u), a); /* 'PRFV' */
     return flag_native(c, u, OSK_QAS_DOING_FAVOR, ab(c, 0, 1), 0);
 }
 static int r_no_favor(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_NO_FAVOR, ab(c, 0, 1), 0); }
@@ -1162,15 +1164,15 @@ static int a_pc_dialogue(OskScriptCall *c, void *u) {
     osk_quest_set_actor_state(QS(u), self_of(QS(u), c), OSK_QAS_PC_DIALOGUE_ON | OSK_QAS_PC_DIALOGUE_OFF, 0);
     return flag_native(c, u, on ? OSK_QAS_PC_DIALOGUE_ON : OSK_QAS_PC_DIALOGUE_OFF, 1, 0);
 }
-static int a_clear_arrested(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_ARRESTED, 0, OSK_QDO_ARREST); }
+static int a_clear_arrested(OskScriptCall *c, void *u) { osk_q_live_arrest_over(QS(u), self_of(QS(u), c)); return flag_native(c, u, OSK_QAS_ARRESTED, 0, OSK_QDO_ARREST); }
 static int a_set_controls(OskScriptCall *c, void *u) {
     const int on = ab(c, 0, 1);
     act(QS(u), OSK_QDO_PLAYER_CONTROLS, self_of(QS(u), c), (u32)on, 0, NULL, 0, NULL);
-    return flag_native(c, u, OSK_QAS_NO_PLAYER_CONTROLS, !on, 0);
+    return flag_native(c, u, OSK_QAS_NO_PLAYER_CONTROLS, self_of(QS(u), c) == OSK_PLAYER_REF ? !on : on, 0);
 }
 static int a_get_controls(OskScriptCall *c, void *u) {
     const u32 a = self_of(QS(u), c);
-    return ret_b(c, a == OSK_PLAYER_REF && !(osk_quest_actor_state(QS(u), a) & OSK_QAS_NO_PLAYER_CONTROLS));
+    return ret_b(c, (a == OSK_PLAYER_REF) != ((osk_quest_actor_state(QS(u), a) & OSK_QAS_NO_PLAYER_CONTROLS) != 0)); /* (the bit: not as it usually is) */
 }
 /* StartDeferredKill: what would kill it waits for EndDeferredKill (osk_quest_actor_killed keeps it). */
 static int a_defer_kill(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_DEFERRED_KILL, 1, 0); }
@@ -1392,7 +1394,7 @@ static int a_dispel(OskScriptCall *c, void *u, u32 spell) {
     OskQuestSys *qs = QS(u);
     const u32 a = self_of(qs, c);
     u32 fx[16];
-    const u32 n = spell ? magic_effects(qs, spell, fx, 16) : 0;
+    const u32 n = spell ? osk_q_magic_effects(qs, spell, fx, 16) : 0;
     int had = 0;
     for (u32 i = 0; a && i < OSK_Q_FX_RECENT; i++) {
         if (qs->fx_recent[i].target != a || qs->fx_recent[i].until <= qs->fx_clock) continue;
@@ -1407,7 +1409,13 @@ static int a_dispel(OskScriptCall *c, void *u, u32 spell) {
 }
 static int a_dispel_spell(OskScriptCall *c, void *u) { const u32 sp = arg_of(QS(u), c, 0); return sp ? a_dispel(c, u, sp) : ret_b(c, 0); }
 static int a_dispel_all(OskScriptCall *c, void *u) { return a_dispel(c, u, 0); }
-static int a_trespass_alarm(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_TRESPASS_ALARM, arg_of(QS(u), c, 0)); }
+static int a_trespass_alarm(OskScriptCall *c, void *u) {
+    const u32 who = arg_of(QS(u), c, 0);
+    u32 cell = 0;
+    QLive *l = osk_q_live_set(QS(u), who, OSK_QLIVE_TRESPASS, OSK_Q_LIVE_STAYS); /* while they stay (IsTrespassing) */
+    if (l) { osk_q_ref_loc(QS(u), who, NULL, NULL, NULL, &cell); l->a = cell; }
+    return plain(c, u, OSK_QDO_TRESPASS_ALARM, who);
+}
 static int a_assault_alarm(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_ASSAULT_ALARM, 0); }
 static int r_steal_alarm(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_STEAL_ALARM, arg_of(QS(u), c, 0)); }
 static int a_faction_relation(OskScriptCall *c, void *u) { return ret_i(c, osk_q_actor_relation(QS(u), self_of(QS(u), c), arg_of(QS(u), c, 0))); }
@@ -1502,7 +1510,7 @@ static int f_hostile(OskScriptCall *c, void *u) { /* 0x8f9bd0: it has hostile ef
     OskQuestSys *qs = QS(u);
     u32 fx[16];
     OskRecMgef m;
-    const u32 n = magic_effects(qs, self_of(qs, c), fx, 16);
+    const u32 n = osk_q_magic_effects(qs, self_of(qs, c), fx, 16);
     for (u32 i = 0; i < n; i++) if (qs->cb.form_row(qs->cb.user, FCC4('M', 'G', 'E', 'F'), fx[i], &m, sizeof m) && (m.flags & OSK_MGEF_F_HOSTILE)) return ret_b(c, 1);
     return ret_b(c, 0);
 }
@@ -1607,7 +1615,7 @@ static int r_spline_node(OskScriptCall *c, void *u) { /* SplineTranslateToRefNod
     return slide_to(c, qs, ref, p, rot, af(c, 3, 100.f));
 }
 static int r_interrupt(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_INTERRUPT_CAST, 0); }
-static int r_deleted(OskScriptCall *c, void *u) { const RefState *r = osk_q_ref(QS(u), self_of(QS(u), c), 0); return ret_b(c, r && (r->flags & RS_DELETED)); }
+static int r_deleted(OskScriptCall *c, void *u) { return ret_b(c, osk_q_ref_gone(QS(u), self_of(QS(u), c))); }
 static int r_voice(OskScriptCall *c, void *u) { return ret_o(c, osk_quest_voice_type(QS(u), self_of(QS(u), c))); }
 static int r_ragdoll_on(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_RAGDOLL, 1); }
 static int r_ragdoll_off(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_RAGDOLL, 0); }
@@ -1688,7 +1696,7 @@ static int r_impact(OskScriptCall *c, void *u) { /* PlayImpactEffect(data set, n
     return ret_b(c, act(QS(u), OSK_QDO_IMPACT, ref, set, (ab(c, 6, 0) ? 1u : 0u) | (ab(c, 7, 0) ? 2u : 0u), f, 4, str_of(c, 1)));
 }
 static int r_impulse(OskScriptCall *c, void *u) { const f32 f[4] = {af(c, 0, 0.f), af(c, 1, 0.f), af(c, 2, 0.f), af(c, 3, 0.f)}; act(QS(u), OSK_QDO_HAVOK_IMPULSE, self_of(QS(u), c), 0, 0, f, 4, NULL); return done(c); }
-static int r_knock(OskScriptCall *c, void *u) { const f32 f[2] = {af(c, 0, 0.f), af(c, 1, 0.f)}; act(QS(u), OSK_QDO_KNOCK_AREA, self_of(QS(u), c), 0, 0, f, 2, NULL); return done(c); }
+static int r_knock(OskScriptCall *c, void *u) { const f32 f[2] = {af(c, 0, 0.f), af(c, 1, 0.f)}; osk_q_live_knock_area(QS(u), self_of(QS(u), c), f[0] > 0.f ? f[1] : 0.f); act(QS(u), OSK_QDO_KNOCK_AREA, self_of(QS(u), c), 0, 0, f, 2, NULL); return done(c); }
 static int r_detection(OskScriptCall *c, void *u) { act(QS(u), OSK_QDO_DETECTION, self_of(QS(u), c), arg_of(QS(u), c, 0), (u32)ai(c, 1, 0), NULL, 0, NULL); return done(c); }
 static int r_cause(OskScriptCall *c, void *u) {
     const u32 a = arg_of(QS(u), c, 0);

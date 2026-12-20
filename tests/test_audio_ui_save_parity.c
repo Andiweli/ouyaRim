@@ -24,6 +24,7 @@
 #include "chargen/chargen.h"
 #include "core/profile.h"
 #include "game/settings.h"
+#include "inventory/inventory.h"
 #include "platform/thread.h"
 #include "save/save.h"
 #include "swf/swf.h"
@@ -32,6 +33,7 @@
 #include "ui/ui.h"
 #include "ui/ui_console.h"
 #include "ui/ui_swf_craft.h"
+#include "ui/ui_swf_int.h"
 
 static int g_checks = 0;
 static int g_fails = 0;
@@ -664,6 +666,113 @@ static void test_developer_console(void) {
     CHECK(!osk_console_is_open());
 }
 
+/* Every command, by its short and its long name, reaches the same callback with the same arguments. */
+typedef struct CmdNote { char cmd[24], arg[3][32]; u32 ref; int argc, calls, answer; const char *say; } CmdNote;
+static int note_command(void *u, const char *cmd, u32 ref, int argc, const char *const argv[], char *out, u32 cap) {
+    CmdNote *n = (CmdNote *)u;
+    snprintf(n->cmd, sizeof n->cmd, "%s", cmd);
+    memset(n->arg, 0, sizeof n->arg);
+    for (int i = 0; i < argc && i < 3; i++) snprintf(n->arg[i], sizeof n->arg[i], "%s", argv[i]);
+    n->ref = ref, n->argc = argc, n->calls++;
+    if (n->say) snprintf(out, cap, "%s", n->say);
+    return n->answer;
+}
+static int note_flag(void *u, const char *flag, int *out) {
+    CmdNote *n = (CmdNote *)u;
+    (void)out;
+    snprintf(n->cmd, sizeof n->cmd, "%s", flag);
+    n->calls++;
+    return n->answer;
+}
+static int log_has(const char *text) {
+    for (u32 i = 0; i < osk_console_log_count(); i++)
+        if (strstr(osk_console_log_line(i), text)) return 1;
+    return 0;
+}
+static void test_console_names(void) {
+    static const char *const k_flags[][2] = {
+        {"tgm", "ToggleGodMode"}, {"tim", "ToggleImmortalMode"}, {"tcl", "ToggleCollision"}, {"tfc", "ToggleFreeFlyCamera"},
+        {"tfc", "ToggleFlyCam"}, {"tai", "ToggleAI"}, {"tcai", "ToggleCombatAI"}, {"tdetect", "ToggleDetection"},
+        {"tm", "ToggleMenus"}, {"twf", "ToggleWireframe"}, {"tb", "ToggleBorders"}, {"tg", "ToggleGrass"},
+        {"ts", "ToggleSky"}, {"tt", "ToggleTrees"}, {"tws", "ToggleWaterSystem"}, {"tll", "ToggleLODLand"},
+    };
+    static const struct { const char *shrt, *lng, *args; } k_app[] = {
+        {"sqv", "ShowQuestVars", "MQ101"}, {"sqs", "ShowQuestStages", "MQ101"}, {"sgtm", "SetGlobalTimeMultiplier", "0.5"},
+        {"sucsm", "SetUFOCamSpeedMult", "4"}, {"psb", "PlayerSpellBook", ""}, {"killall", "KillAllActors", ""},
+        {"resetai", "ResetAI", ""}, {"removespell", "RemoveSpellFromActor", "00012FCD"}, {"removeperk", "RemovePerkFromActor", "000BABED"},
+        {"addshout", "AddShoutToActor", "00013E07"}, {"startquest", "StartQuest", "MQ102"}, {"stopquest", "StopQuest", "MQ102"},
+        {"fw", "ForceWeather", "0010A230"}, {"sw", "SetWeather", "0010A230"}, {"movetoqt", "MoveToQuestTarget", "MQ101"},
+        {"sexchange", "SexChange", ""}, {"coe", "CenterOnExterior", "5 -3"}, {"inv", "ShowInventory", ""},
+        {"rw", "ReleaseWeatherOverride", ""},
+    };
+    static const char *const k_same[][2] = {
+        {"coc", "CenterOnCell"}, {"qqq", "QuitGame"}, {"tmm", "ToggleMapMarkers"}, {"fov", "SetCameraFOV"}, {"showracemenu", "ShowRaceMenu"},
+        {"save", "SaveGame"}, {"load", "LoadGame"}, {"prid", "PickRefByID"}, {"getav", "GetActorValue"}, {"setav", "SetActorValue"},
+        {"modav", "ModActorValue"}, {"forceav", "ForceActorValue"}, {"sqt", "ShowQuestTargets"}, {"help", "Help"}, {"setstage", "SetStage"},
+        {"getstage", "GetStage"}, {"completequest", "CompleteQuest"}, {"additem", "AddItem"}, {"removeitem", "RemoveItem"},
+        {"addspell", "AddSpell"}, {"addperk", "AddPerk"}, {"kill", "Kill"}, {"resurrect", "Resurrect"}, {"lock", "Lock"}, {"unlock", "Unlock"},
+        {"enable", "Enable"}, {"disable", "Disable"}, {"setscale", "SetScale"}, {"getscale", "GetScale"}, {"advskill", "AdvancePCSkill"},
+    };
+    CmdNote n;
+    char line[96];
+    OskConsoleCallbacks cb;
+    memset(&n, 0, sizeof n);
+    memset(&cb, 0, sizeof cb);
+    cb.user = &n, cb.toggle_flag = note_flag, cb.command = note_command;
+    osk_console_init();
+    osk_console_set_callbacks(&cb);
+    n.answer = 1;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_flags); i++) {
+        CHECK(osk_console_exec(k_flags[i][0]) == 1 && strcmp(n.cmd, k_flags[i][0]) == 0);
+        CHECK(osk_console_flag(k_flags[i][0]) == 1 && osk_console_flag(k_flags[i][1]) == 1);
+        n.cmd[0] = 0;
+        CHECK(osk_console_exec(k_flags[i][1]) == 1 && strcmp(n.cmd, k_flags[i][0]) == 0); /* the long name undoes it */
+        CHECK(osk_console_flag(k_flags[i][0]) == 0);
+    }
+    n.answer = 0; /* what the game cannot do is not shown as on */
+    CHECK(osk_console_exec("twf") == 0 && osk_console_flag("twf") == 0 && log_has("twf: not available"));
+    n.answer = 1;
+    osk_console_set_target(0x1A695u);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_app); i++)
+        for (int lng = 0; lng < 2; lng++) {
+            memset(n.cmd, 0, sizeof n.cmd);
+            snprintf(line, sizeof line, "%s %s", lng ? k_app[i].lng : k_app[i].shrt, k_app[i].args);
+            CHECK(osk_console_exec(line) == 1 && strcmp(n.cmd, k_app[i].shrt) == 0 && n.ref == 0x1A695u);
+            CHECK(strncmp(k_app[i].args, n.arg[0], strlen(n.arg[0])) == 0 && (n.argc > 0) == (k_app[i].args[0] != 0));
+        }
+    CHECK(osk_console_exec("coe 5 -3") == 1 && n.argc == 2 && strcmp(n.arg[1], "-3") == 0);
+    CHECK(osk_console_exec("PLAYER.psb") == 1 && n.ref == 0x14u);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_same); i++) {
+        CHECK(osk_console_command(k_same[i][1]) != NULL && strcmp(osk_console_command(k_same[i][1]), k_same[i][0]) == 0);
+        CHECK(osk_console_command(k_same[i][0]) == osk_console_command(k_same[i][1]));
+    }
+    /* answers: failed, unknown, several lines */
+    n.answer = 0;
+    CHECK(osk_console_exec("startquest NoSuchQuest") == 0 && log_has("startquest failed"));
+    n.answer = -1;
+    CHECK(osk_console_exec("sexchange") == 0 && log_has("sexchange: not available"));
+    n.answer = 1, n.say = "first line\nsecond line";
+    CHECK(osk_console_exec("sqv MQ101") == 1);
+    CHECK(strcmp(osk_console_log_line(0), "second line") == 0 && strcmp(osk_console_log_line(1), "first line") == 0);
+    /* arguments missing or wrong, no callback: nothing is done and nothing is claimed */
+    n.calls = 0;
+    CHECK(osk_console_exec("sqv") == 0 && osk_console_exec("sgtm") == 0 && osk_console_exec("coe 5") == 0);
+    CHECK(osk_console_exec("fw NoSuchWeather") == 0 && n.calls == 0);
+    CHECK(osk_console_exec("player.additem f 1") == 0 && log_has("additem: not available"));
+    CHECK(osk_console_exec("kill") == 0 && osk_console_exec("save x") == 0 && osk_console_exec("qqq") == 0);
+    CHECK(osk_console_exec("NoSuchCommand") == 0 && log_has("\"NoSuchCommand\" not found"));
+    osk_console_set_target(0);
+    CHECK(osk_console_exec("resetai") == 0 && n.calls == 0); /* needs a picked reference */
+    /* help finds a command by either name */
+    osk_console_exec("ClearConsole");
+    CHECK(osk_console_log_count() == 0);
+    CHECK(osk_console_exec("help toggledetection") == 1 && log_has("ToggleDetection (tdetect)"));
+    osk_console_exec("cls");
+    CHECK(osk_console_exec("help tdetect 1") == 1 && log_has("ToggleDetection") && !log_has("ToggleGrass"));
+    CHECK(osk_console_exec("help qwertyuiop") == 1 && log_has("Nothing matches"));
+    osk_console_init();
+}
+
 static struct { int n; u32 rgba; char text[64]; } g_drawn;
 static void draw_note(void *user, int x, int y, u32 rgba, const char *t) {
     (void)user, (void)x, (void)y;
@@ -800,12 +909,68 @@ static void test_menus_controls_speech(void) {
     osk_ui_talk_format_choice("Look the other way.", OSK_SPEECH_BRIBE, 125, fmt, sizeof fmt);
     CHECK(strstr(fmt, "(Bribe: 125 Gold)") != NULL);
 
-    CHECK(osk_ui_talk_speech_check(15.0f, 0, 0) == 1); /* VeryEasy=10 */
-    CHECK(osk_ui_talk_speech_check(50.0f, 2, 0) == 0); /* Average=55 */
-    CHECK(osk_ui_talk_speech_check(50.0f, 2, 1) == 1); /* +10 Amulet = 60 >= 55 */
+    /* Skyrim.esm GLOB SpeechVeryEasy .. SpeechVeryHard; the Amulet of Articulation is worth 10 */
+    static const f32 k_need[5] = {10.0f, 25.0f, 50.0f, 75.0f, 100.0f};
+    for (int t = 0; t < 5; t++) {
+        CHECK(osk_ui_talk_speech_check(k_need[t], t, 0) == 1);
+        CHECK(osk_ui_talk_speech_check(k_need[t] - 1.0f, t, 0) == 0);
+        CHECK(osk_ui_talk_speech_check(k_need[t] - 10.0f, t, 1) == 1);
+        CHECK(osk_ui_talk_speech_check(k_need[t] - 11.0f, t, 1) == 0);
+    }
     s32 b_low = osk_ui_talk_bribe_cost(10, 15.0f);
     s32 b_hi  = osk_ui_talk_bribe_cost(10, 80.0f);
     CHECK(b_low > b_hi && b_hi > 0);
+}
+
+/* What the crafting, lockpicking and training menus reckon with, without records: the game's own defaults. */
+static void test_menu_formulas(void) {
+    /* locks: the tier a level falls in; at skill 20 the sweet spot (x 0.94), the part around it (x 1.075), how long a pick lasts (x 1.1) */
+    static const struct { u32 level; int tier; } tiers[] = {{0, 0}, {1, 0}, {24, 0}, {25, 1}, {49, 1}, {50, 2}, {74, 2}, {75, 3}, {99, 3}, {100, 4}, {255, 4}};
+    static const f32 at20[5][3] = {{28.2f, 23.65f, 2.2f}, {14.1f, 19.35f, 1.1f}, {7.05f, 15.05f, 0.825f}, {3.525f, 10.75f, 0.55f}, {1.7625f, 6.45f, 0.275f}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(tiers); i++) CHECK(ui_lock_tier(tiers[i].level) == tiers[i].tier);
+    for (int t = 0; t < 5; t++) {
+        const UiLockTuning a = ui_lock_tuning(t, 20.f, 1.f, 0), perk = ui_lock_tuning(t, 20.f, 2.f, 0), master = ui_lock_tuning(t, 100.f, 1.f, 0);
+        CHECK_NEAR(a.sweet, at20[t][0], 1e-3f);
+        CHECK_NEAR(a.partial, at20[t][1], 1e-3f);
+        CHECK_NEAR(a.breaks, at20[t][2], 1e-4f);
+        CHECK_NEAR(perk.sweet, 2.f * at20[t][0], 1e-3f);
+        CHECK_NEAR(perk.partial, at20[t][1], 1e-3f);
+        CHECK_NEAR(master.sweet / a.sweet, 1.42f / 0.94f, 1e-3f);
+        CHECK_NEAR(master.breaks / a.breaks, 1.5f / 1.1f, 1e-3f);
+    }
+    /* training: 10, 30 above 50, 50 above 75 a level, and 50 */
+    static const s32 train[][2] = {{0, 50}, {15, 200}, {50, 550}, {51, 1580}, {75, 2300}, {76, 3850}, {99, 5000}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(train); i++) CHECK(ui_train_cost((f32)train[i][0]) == train[i][1]);
+    /* tempering: the skill Superior (2) to Legendary (6) and the one beyond are first reached at; without and with the metal's perk */
+    static const f32 first[2][6] = {{31, 65, 100, 134, 168, 203}, {22, 40, 57, 74, 91, 108}};
+    CHECK(osk_item_quality(14.f, 0) == 1 && osk_item_quality(14.f, 1) == 1);
+    for (int perk = 0; perk < 2; perk++)
+        for (u32 q = 0; q < 6; q++) {
+            CHECK(osk_item_quality(first[perk][q], perk) == q + 2);
+            CHECK(osk_item_quality(first[perk][q] - 1.f, perk) == q + 1);
+        }
+    CHECK_NEAR(osk_item_quality_health(1), 1.1f, 1e-5f);
+    CHECK_NEAR(osk_item_quality_health(6), 1.6f, 1e-5f);
+    /* Smithing: 3 x value^0.65 + 25 for a thing made, (8 x value^0.6 + 25) x what its health gained for one improved */
+    CHECK_NEAR(ui_smith_make_xp(100, 1), 84.858f, 0.01f);
+    CHECK_NEAR(ui_smith_make_xp(10, 10), 84.858f, 0.01f);
+    CHECK_NEAR(ui_smith_improve_xp(100, 1.f, 1.2f), 30.358f, 0.01f);
+    CHECK(ui_smith_improve_xp(100, 1.2f, 1.1f) == 0.f);
+    /* Alchemy: 4, half as much again at skill 100; perks and Fortify Alchemy multiply */
+    CHECK_NEAR(ui_alchemy_power(15.f, 1.f, 0.f), 4.3f, 1e-4f);
+    CHECK_NEAR(ui_alchemy_power(100.f, 1.f, 0.f), 6.f, 1e-4f);
+    CHECK_NEAR(ui_alchemy_power(100.f, 2.f, 50.f), 18.f, 1e-4f);
+    /* Enchanting: magnitude a quarter more at 100, next to nothing before; the soul is the charge; skill halves and more what a hit takes */
+    CHECK_NEAR(ui_enchant_strength(15.f, 0.f, 1.f), 1.00044f, 1e-4f);
+    CHECK_NEAR(ui_enchant_strength(50.f, 0.f, 1.f), 1.05294f, 1e-4f);
+    CHECK_NEAR(ui_enchant_strength(99.f, 0.f, 2.f), 2.495f, 1e-4f);
+    CHECK_NEAR(ui_enchant_strength(50.f, 98.f, 1.f), 1.2475f, 1e-4f);
+    static const f32 charge[6] = {0, 250, 500, 1000, 2000, 3000};
+    for (u32 i = 1; i < 6; i++) CHECK(ui_enchant_max_charge(i) == charge[i]);
+    CHECK_NEAR(ui_enchant_strike_cost(10.f, 0.f), 37.768f, 0.01f);
+    CHECK_NEAR(ui_enchant_strike_cost(10.f, 50.f), 18.884f, 0.01f);
+    CHECK_NEAR(ui_enchant_strike_cost(10.f, 100.f), 11.062f, 0.01f);
+    CHECK(ui_enchant_strike_cost(0.f, 50.f) == 0.f);
 }
 
 static void test_racemenu_chargen_ime(void) {
@@ -1237,8 +1402,10 @@ int main(void) {
     test_soundscape_musc_aspc_water_and_snct();
     printf("-> test_developer_console\n");
     test_developer_console();
+    test_console_names();
     printf("-> test_menus_controls_speech\n");
     test_menus_controls_speech();
+    test_menu_formulas();
     test_status_line();
     test_over_world();
     printf("-> test_racemenu_chargen_ime\n");

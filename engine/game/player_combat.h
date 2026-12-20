@@ -112,6 +112,8 @@ typedef struct OskPlayerCombat {
     f32 xbow_t, reload_time; /* reload clock; seconds of a reload at weapon speed 1 (0 = OSK_XBOW_RELOAD_S) */
     f32 game_days;           /* GameDaysPassed, set by the app: Avoid Death works once a day */
     f32 avoid_death_next;    /* game day from which it works again */
+    f32 left_speed_mult;     /* actor value LeftWeaponSpeedMult (0 = 1) */
+    f32 bow_speed_bonus;     /* actor value BowSpeedBonus (0 = not given: by perk_steady_hand) */
 } OskPlayerCombat;
 
 void osk_pcombat_init(OskPlayerCombat *pc);

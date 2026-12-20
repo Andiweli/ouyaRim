@@ -3,64 +3,126 @@
 
 #include <ctype.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
+#include <osk/records.h>
+#include <osk/records_magic.h>
+#include <osk/records_quest.h>
+
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 
 #define PLAYER_REF 0x00000014u
 
-typedef struct ConsoleCmdHelp {
-    const char *name;
-    const char *usage;
-} ConsoleCmdHelp;
+typedef struct ConArgs {
+    const struct ConCmd *cmd;
+    u32 ref;       /* the prefix's reference, else the picked one, 0 = none */
+    int player;    /* the prefix was "player." */
+    int n;         /* tokens, tok[0] = the command as typed */
+    char tok[OSK_CONSOLE_MAX_ARGS][OSK_CONSOLE_ARG_LEN];
+} ConArgs;
+typedef int (*ConHandler)(const ConArgs *a);
+typedef struct ConCmd {
+    const char *name;     /* what the callbacks and osk_console_flag are given */
+    const char *alias[3]; /* the long name and others TESV.exe takes */
+    const char *usage;    /* after the name: arguments - what it does */
+    ConHandler run;
+    u8 need;              /* arguments it cannot do without */
+} ConCmd;
 
-static const ConsoleCmdHelp k_help[] = {
-    {"coc", "coc <cell_edid> - Center on cell"},
-    {"tgm", "tgm - Toggle God Mode"},
-    {"tcl", "tcl - Toggle Collision"},
-    {"tfc", "tfc - Toggle Freefly Camera"},
-    {"tai", "tai - Toggle AI"},
-    {"tcai", "tcai - Toggle Combat AI"},
-    {"prid", "prid <ref_id> - Pick reference by ID"},
-    {"additem", "player.additem <form_id> [count] - Add item"},
-    {"removeitem", "player.removeitem <form_id> [count] - Remove item"},
-    {"addspell", "player.addspell <form_id> - Teach spell"},
-    {"addperk", "player.addperk <form_id> - Add perk"},
-    {"setlevel", "player.setlevel <level> - Set player level"},
-    {"advskill", "advskill <skill> <amount> - Advance skill XP"},
-    {"setav", "setav <av> <value> - Set actor value"},
-    {"modav", "modav <av> <delta> - Modify actor value"},
-    {"forceav", "forceav <av> <value> - Force actor value"},
-    {"getav", "getav <av> - Query actor value"},
-    {"setstage", "setstage <quest> <stage> - Set quest stage"},
-    {"getstage", "getstage <quest> - Get quest stage"},
-    {"sqt", "sqt - Show current quest targets"},
-    {"completequest", "completequest <quest> - Complete quest"},
-    {"showracemenu", "showracemenu - Open character creator"},
-    {"moveto", "moveto <ref_id> - Move target to reference"},
-    {"kill", "kill - Kill selected target"},
-    {"resurrect", "resurrect - Resurrect selected target"},
-    {"setscale", "setscale <scale> - Set target scale"},
-    {"getscale", "getscale - Get target scale"},
-    {"tmm", "tmm <0|1> [0|1] [0|1] - Toggle map markers"},
-    {"unlock", "unlock - Unlock selected lock"},
-    {"lock", "lock [level] - Lock selected target"},
-    {"disable", "disable - Disable selected reference"},
-    {"enable", "enable - Enable selected reference"},
-    {"fov", "fov <world_deg> [1st_deg] - Set field of view"},
-    {"set", "set <global> to <value> - Set global / timescale"},
-    {"help", "help [filter] - List commands"},
-    {"save", "save [name] - Save game"},
-    {"load", "load [name] - Load game"},
-    {"qqq", "qqq - Fast quit"},
+static int c_prid(const ConArgs *a), c_flag(const ConArgs *a), c_coc(const ConArgs *a), c_item(const ConArgs *a);
+static int c_spell(const ConArgs *a), c_perk(const ConArgs *a), c_level(const ConArgs *a), c_advskill(const ConArgs *a);
+static int c_av(const ConArgs *a), c_setstage(const ConArgs *a), c_getstage(const ConArgs *a), c_sqt(const ConArgs *a);
+static int c_complete(const ConArgs *a), c_race(const ConArgs *a), c_moveto(const ConArgs *a), c_kill(const ConArgs *a);
+static int c_resurrect(const ConArgs *a), c_setscale(const ConArgs *a), c_getscale(const ConArgs *a), c_tmm(const ConArgs *a);
+static int c_lock(const ConArgs *a), c_enable(const ConArgs *a), c_fov(const ConArgs *a), c_set(const ConArgs *a);
+static int c_help(const ConArgs *a), c_save(const ConArgs *a), c_load(const ConArgs *a), c_quit(const ConArgs *a);
+static int c_clear(const ConArgs *a), c_app(const ConArgs *a), c_app_ref(const ConArgs *a), c_app_form(const ConArgs *a);
+
+static const ConCmd k_cmds[] = {
+    /* toggles (c_flag): the state is kept here, the app does the work */
+    {"tgm", {"ToggleGodMode"}, "- Toggle god mode", c_flag, 0},
+    {"tim", {"ToggleImmortalMode"}, "- Toggle immortal mode", c_flag, 0},
+    {"tcl", {"ToggleCollision"}, "- Toggle collision", c_flag, 0},
+    {"tfc", {"ToggleFlyCam", "ToggleFreeFlyCamera"}, "- Toggle free camera", c_flag, 0},
+    {"tai", {"ToggleAI"}, "- Toggle AI", c_flag, 0},
+    {"tcai", {"ToggleCombatAI"}, "- Toggle combat AI", c_flag, 0},
+    {"tdetect", {"ToggleDetection"}, "- Toggle detection of the player", c_flag, 0},
+    {"tm", {"ToggleMenus"}, "- Toggle the HUD", c_flag, 0},
+    {"twf", {"ToggleWireframe"}, "- Toggle wireframe", c_flag, 0},
+    {"tb", {"ToggleBorders"}, "- Toggle cell borders", c_flag, 0},
+    {"tg", {"ToggleGrass"}, "- Toggle grass", c_flag, 0},
+    {"ts", {"ToggleSky"}, "- Toggle the sky", c_flag, 0},
+    {"tt", {"ToggleTrees"}, "- Toggle trees", c_flag, 0},
+    {"tws", {"ToggleWaterSystem"}, "- Toggle water", c_flag, 0},
+    {"tll", {"ToggleLODLand"}, "- Toggle distant land", c_flag, 0},
+    /* references */
+    {"prid", {"PickRefByID"}, "<ref> - Pick a reference (none: let go)", c_prid, 0},
+    {"moveto", {"MoveTo"}, "<ref> - Move to a reference", c_moveto, 1},
+    {"kill", {"KillActor"}, "- Kill the actor", c_kill, 0},
+    {"killall", {"KillAllActors"}, "- Kill the actors around", c_app, 0},
+    {"resurrect", {"ResurrectActor"}, "- Bring the actor back to life", c_resurrect, 0},
+    {"resetai", {"ResetAI"}, "- Restart the actor's AI", c_app_ref, 0},
+    {"lock", {"LockObject"}, "[level] - Lock the reference", c_lock, 0},
+    {"unlock", {"UnlockObject"}, "- Unlock the reference", c_lock, 0},
+    {"enable", {NULL}, "- Enable the reference", c_enable, 0},
+    {"disable", {NULL}, "- Disable the reference", c_enable, 0},
+    {"setscale", {"SetObjectScale"}, "<scale> - Scale the reference", c_setscale, 1},
+    {"getscale", {"GetObjectScale"}, "- The reference's scale", c_getscale, 0},
+    {"sexchange", {"SexChange"}, "- Change the actor's sex", c_app, 0},
+    /* the player and other actors */
+    {"additem", {"AddItemToContainer"}, "<form> [count] - Add an item", c_item, 1},
+    {"removeitem", {"RemoveItemFromContainer"}, "<form> [count] - Remove an item", c_item, 1},
+    {"addspell", {"AddSpellToActor"}, "<form> - Teach a spell", c_spell, 1},
+    {"removespell", {"RemoveSpellFromActor"}, "<form> - Take a spell away", c_app_form, 1},
+    {"addshout", {"AddShoutToActor"}, "<form> - Teach a shout", c_app_form, 1},
+    {"addperk", {"AddPerkToActor"}, "<form> - Add a perk", c_perk, 1},
+    {"removeperk", {"RemovePerkFromActor"}, "<form> - Take a perk away", c_app_form, 1},
+    {"setlevel", {"SetActorLevel"}, "<level> - Set the level", c_level, 1},
+    {"advskill", {"AdvancePCSkill", "AdvSkill"}, "<skill> <amount> - Add skill experience", c_advskill, 2},
+    {"getav", {"GetActorValue"}, "<av> - An actor value", c_av, 1},
+    {"setav", {"SetActorValue"}, "<av> <value> - Set an actor value", c_av, 2},
+    {"modav", {"ModActorValue"}, "<av> <delta> - Change an actor value", c_av, 2},
+    {"forceav", {"ForceActorValue"}, "<av> <value> - Force an actor value", c_av, 2},
+    {"psb", {"PlayerSpellBook"}, "- Every spell for the player", c_app, 0},
+    {"inv", {"ShowInventory"}, "- What the reference carries", c_app, 0},
+    {"showracemenu", {"ShowRaceMenu"}, "- Open the character creator", c_race, 0},
+    /* quests */
+    {"setstage", {"SetStage"}, "<quest> <stage> - Set a quest's stage", c_setstage, 2},
+    {"getstage", {"GetStage"}, "<quest> - A quest's stage", c_getstage, 1},
+    {"startquest", {"StartQuest"}, "<quest> - Start a quest", c_app, 1},
+    {"stopquest", {"StopQuest"}, "<quest> - Stop a quest", c_app, 1},
+    {"completequest", {"CompleteQuest"}, "<quest> - Complete a quest", c_complete, 1},
+    {"sqt", {"ShowQuestTargets"}, "- The active quest's targets", c_sqt, 0},
+    {"sqv", {"ShowQuestVars"}, "<quest> - A quest's state", c_app, 1},
+    {"sqs", {"ShowQuestStages"}, "<quest> - A quest's stages", c_app, 1},
+    {"movetoqt", {"MoveToQuestTarget"}, "[quest] - Go to the quest's target", c_app, 0},
+    /* world */
+    {"coc", {"CenterOnCell"}, "<cell> - Go to a cell", c_coc, 1},
+    {"coe", {"CenterOnExterior", "CenterOnWorld"}, "<x> <y> - Go to an exterior cell", c_app, 2},
+    {"tmm", {"ToggleMapMarkers"}, "<0|1> [discovered] [fast travel] - Map markers", c_tmm, 1},
+    {"fw", {"ForceWeather"}, "<weather> - Change the weather at once", c_app_form, 1},
+    {"sw", {"SetWeather"}, "<weather> - Change the weather slowly", c_app_form, 1},
+    {"rw", {"ReleaseWeatherOverride"}, "- Let the weather go its way", c_app, 0},
+    {"sgtm", {"SetGlobalTimeMultiplier"}, "<multiplier> - Speed of the game", c_app, 1},
+    {"fov", {"SetCameraFOV"}, "<degrees> [first person] - Field of view", c_fov, 1},
+    {"sucsm", {"SetUFOCamSpeedMult"}, "<multiplier> - Speed of the free camera", c_app, 1},
+    {"set", {NULL}, "<global> to <value> - Set a global", c_set, 2},
+    /* the game */
+    {"save", {"SaveGame"}, "[name] - Save", c_save, 0},
+    {"load", {"LoadGame"}, "[name] - Load", c_load, 0},
+    {"qqq", {"QuitGame"}, "- Quit", c_quit, 0},
+    {"clear", {"ClearConsole", "cls"}, "- Empty this log", c_clear, 0},
+    {"help", {NULL}, "[text] [0 all|1 commands|2 settings|4 forms] - Search", c_help, 0},
 };
 
 static const char *const k_presets[] = {
-    "tgm", "tcl", "tfc", "tai", "tcai", "tmm 1", "showracemenu",
-    "set timescale to 20", "player.additem f 1000", "unlock", "help"
+    "tgm", "tcl", "tfc", "tai", "tcai", "tm", "tmm 1", "showracemenu",
+    "set timescale to 20", "player.additem f 1000", "psb", "movetoqt", "unlock", "help"
 };
 
 static struct {
@@ -80,8 +142,7 @@ static struct {
     u32 input_len;
     /* Vita D-pad quick preset selector when no hardware keyboard */
     int preset_sel;
-    /* built-in toggle flags */
-    int f_tgm, f_tcl, f_tfc, f_tai, f_tcai;
+    u8 flag[OSK_ARRAY_COUNT(k_cmds)]; /* the toggles, by command */
 } C;
 
 void osk_console_init(void) {
@@ -129,23 +190,22 @@ const char *osk_console_log_line(u32 age_from_newest) {
     return C.log[idx];
 }
 
-int osk_console_flag(const char *flag_name) {
-    if (!flag_name) return 0;
-    if (!strcasecmp(flag_name, "tgm")) return C.f_tgm;
-    if (!strcasecmp(flag_name, "tcl")) return C.f_tcl;
-    if (!strcasecmp(flag_name, "tfc")) return C.f_tfc;
-    if (!strcasecmp(flag_name, "tai")) return C.f_tai;
-    if (!strcasecmp(flag_name, "tcai")) return C.f_tcai;
-    return 0;
-}
-
-static int *flag_ptr(const char *name) {
-    if (!strcasecmp(name, "tgm")) return &C.f_tgm;
-    if (!strcasecmp(name, "tcl")) return &C.f_tcl;
-    if (!strcasecmp(name, "tfc")) return &C.f_tfc;
-    if (!strcasecmp(name, "tai")) return &C.f_tai;
-    if (!strcasecmp(name, "tcai")) return &C.f_tcai;
+static const ConCmd *find_cmd(const char *name) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_cmds); i++) {
+        const ConCmd *c = &k_cmds[i];
+        if (!strcasecmp(name, c->name)) return c;
+        for (u32 k = 0; k < OSK_ARRAY_COUNT(c->alias) && c->alias[k]; k++)
+            if (!strcasecmp(name, c->alias[k])) return c;
+    }
     return NULL;
+}
+const char *osk_console_command(const char *name) {
+    const ConCmd *c = name ? find_cmd(name) : NULL;
+    return c ? c->name : NULL;
+}
+int osk_console_flag(const char *flag_name) {
+    const ConCmd *c = flag_name ? find_cmd(flag_name) : NULL;
+    return c && c->run == c_flag ? C.flag[c - k_cmds] : 0;
 }
 
 static int parse_hex_u32(const char *s, u32 *out) {
@@ -184,20 +244,21 @@ static int ci_contains(const char *hay, const char *needle) {
     return 0;
 }
 
-static int tokenize(const char *line, char toks[8][64]) {
+static int tokenize(const char *line, char toks[OSK_CONSOLE_MAX_ARGS][OSK_CONSOLE_ARG_LEN]) {
+    const int max = (int)OSK_CONSOLE_ARG_LEN - 1;
     int n = 0;
     const char *p = line;
-    while (*p && n < 8) {
+    while (*p && n < (int)OSK_CONSOLE_MAX_ARGS) {
         while (*p && isspace((unsigned char)*p)) p++;
         if (!*p || *p == ';') break;
         char *dst = toks[n];
         int len = 0;
         if (*p == '"') {
             p++;
-            while (*p && *p != '"' && len < 63) dst[len++] = *p++;
+            while (*p && *p != '"') { if (len < max) dst[len++] = *p; p++; }
             if (*p == '"') p++;
         } else {
-            while (*p && !isspace((unsigned char)*p) && *p != ';' && len < 63) dst[len++] = *p++;
+            while (*p && !isspace((unsigned char)*p) && *p != ';') { if (len < max) dst[len++] = *p; p++; }
         }
         dst[len] = '\0';
         n++;
@@ -213,6 +274,400 @@ static void push_history(const char *line) {
     C.hist_pos = -1;
 }
 
+/* ---------------- the commands ---------------- */
+static int usage(const ConCmd *c) {
+    osk_console_print("Usage: %s %s", c->name, c->usage);
+    return 0;
+}
+static int unavailable(const ConCmd *c) {
+    osk_console_print("%s: not available in this game", c->name);
+    return 0;
+}
+static u32 actor_of(const ConArgs *a) { return a->ref ? a->ref : PLAYER_REF; }
+/* A reference must have been picked: TESV.exe never takes the player for these. */
+static int need_ref(const ConArgs *a) {
+    if (a->ref) return 1;
+    osk_console_print("%s: no reference picked (prid <ref>)", a->cmd->name);
+    return 0;
+}
+/* A form by its hexadecimal id or its editor id. */
+static int parse_form(const char *s, u32 *out) {
+    if (!strcasecmp(s, "player")) { *out = PLAYER_REF; return 1; }
+    if (parse_hex_u32(s, out)) return 1;
+    if (ui_row("EDHX", osk_rec_edid_hash(s), out, sizeof *out) && *out) return 1;
+    osk_console_print("No form '%s'", s);
+    return 0;
+}
+
+static int c_prid(const ConArgs *a) {
+    if (a->n < 2) {
+        C.target_ref = 0;
+        osk_console_print("Target cleared");
+        return 1;
+    }
+    u32 r = 0;
+    if (!parse_form(a->tok[1], &r)) return 0;
+    C.target_ref = r;
+    osk_console_print("Target set to %08X", (unsigned)r);
+    return 1;
+}
+static int c_flag(const ConArgs *a) {
+    u8 *f = &C.flag[a->cmd - k_cmds];
+    int state = !*f;
+    if (C.cb.toggle_flag && !C.cb.toggle_flag(C.cb.user, a->cmd->name, &state)) return unavailable(a->cmd);
+    *f = state != 0;
+    osk_console_print("%s -> %s", a->cmd->alias[0], *f ? "ON" : "OFF");
+    return 1;
+}
+static int c_coc(const ConArgs *a) {
+    if (!C.cb.coc) return unavailable(a->cmd);
+    const int ok = C.cb.coc(C.cb.user, a->tok[1]);
+    osk_console_print(ok ? "Going to %s" : "Unknown cell: %s", a->tok[1]);
+    return ok;
+}
+static int c_item(const ConArgs *a) {
+    const int remove = !strcmp(a->cmd->name, "removeitem");
+    u32 form = 0;
+    s32 count = 1;
+    if (!C.cb.add_item) return unavailable(a->cmd);
+    if (!parse_form(a->tok[1], &form)) return 0;
+    if (a->n >= 3 && !parse_int_s32(a->tok[2], &count)) { osk_console_print("Invalid count: %s", a->tok[2]); return 0; }
+    if (count < 1) count = 1;
+    const int ok = C.cb.add_item(C.cb.user, actor_of(a), form, remove ? -count : count);
+    if (ok) osk_console_print("%s %d x %08X (%08X)", remove ? "Removed" : "Added", (int)count, (unsigned)form, (unsigned)actor_of(a));
+    else osk_console_print("Failed: %s %08X", a->cmd->name, (unsigned)form);
+    return ok;
+}
+static int c_spell(const ConArgs *a) {
+    u32 form = 0;
+    if (!C.cb.add_spell) return unavailable(a->cmd);
+    if (!parse_form(a->tok[1], &form)) return 0;
+    const int ok = C.cb.add_spell(C.cb.user, actor_of(a), form);
+    osk_console_print(ok ? "Added spell %08X" : "Failed to add spell %08X", (unsigned)form);
+    return ok;
+}
+static int c_perk(const ConArgs *a) {
+    u32 form = 0;
+    if (!C.cb.add_perk) return unavailable(a->cmd);
+    if (!parse_form(a->tok[1], &form)) return 0;
+    const int ok = C.cb.add_perk(C.cb.user, actor_of(a), form);
+    osk_console_print(ok ? "Added perk %08X" : "Failed to add perk %08X", (unsigned)form);
+    return ok;
+}
+static int c_level(const ConArgs *a) {
+    s32 lvl = 0;
+    if (!C.cb.set_level) return unavailable(a->cmd);
+    if (!parse_int_s32(a->tok[1], &lvl) || lvl < 1) return usage(a->cmd);
+    const int ok = C.cb.set_level(C.cb.user, actor_of(a), lvl);
+    if (ok) osk_console_print("Level set to %d", (int)lvl);
+    else osk_console_print("Failed to set level");
+    return ok;
+}
+static int c_advskill(const ConArgs *a) {
+    f32 amt = 0.0f;
+    if (!C.cb.adv_skill) return unavailable(a->cmd);
+    if (!parse_f32(a->tok[2], &amt)) return usage(a->cmd);
+    const int ok = C.cb.adv_skill(C.cb.user, a->tok[1], amt);
+    if (ok) osk_console_print("Advanced %s by %.1f", a->tok[1], (double)amt);
+    else osk_console_print("Unknown skill: %s", a->tok[1]);
+    return ok;
+}
+static int c_av(const ConArgs *a) {
+    const char *n = a->cmd->name;
+    const int op = !strcmp(n, "getav") ? 0 : !strcmp(n, "setav") ? 1 : !strcmp(n, "modav") ? 2 : 3;
+    f32 val = 0.0f, out = 0.0f;
+    if (!C.cb.actor_value) return unavailable(a->cmd);
+    if (op && !parse_f32(a->tok[2], &val)) { osk_console_print("Invalid value: %s", a->tok[2]); return 0; }
+    if (!C.cb.actor_value(C.cb.user, actor_of(a), op, a->tok[1], val, &out)) {
+        osk_console_print("Unknown actor value: %s", a->tok[1]);
+        return 0;
+    }
+    if (!op) osk_console_print("GetActorValue: %s >> %.2f", a->tok[1], (double)out);
+    else osk_console_print("%s %s %.2f", n, a->tok[1], (double)val);
+    return 1;
+}
+static int c_setstage(const ConArgs *a) {
+    s32 stage = 0;
+    if (!C.cb.set_stage) return unavailable(a->cmd);
+    if (!parse_int_s32(a->tok[2], &stage)) return usage(a->cmd);
+    const int ok = C.cb.set_stage(C.cb.user, a->tok[1], stage);
+    if (ok) osk_console_print("Quest %s stage -> %d", a->tok[1], (int)stage);
+    else osk_console_print("Quest %s: stage %d not set", a->tok[1], (int)stage);
+    return ok;
+}
+static int c_getstage(const ConArgs *a) {
+    s32 stage = 0;
+    if (!C.cb.get_stage) return unavailable(a->cmd);
+    const int ok = C.cb.get_stage(C.cb.user, a->tok[1], &stage);
+    if (ok) osk_console_print("GetStage: %s >> %d", a->tok[1], (int)stage);
+    else osk_console_print("Unknown quest: %s", a->tok[1]);
+    return ok;
+}
+static void print_lines(char *s) {
+    for (char *e; s && *s; s = e) {
+        e = strchr(s, '\n');
+        if (e) *e++ = '\0';
+        osk_console_print("%s", s);
+    }
+}
+static int c_sqt(const ConArgs *a) {
+    char buf[512] = "";
+    if (!C.cb.sqt) return unavailable(a->cmd);
+    if (!C.cb.sqt(C.cb.user, buf, sizeof buf) || !buf[0]) snprintf(buf, sizeof buf, "No active quest targets.");
+    print_lines(buf);
+    return 1;
+}
+static int c_complete(const ConArgs *a) {
+    if (!C.cb.complete_quest) return unavailable(a->cmd);
+    const int ok = C.cb.complete_quest(C.cb.user, a->tok[1]);
+    osk_console_print(ok ? "Completed quest %s" : "Unknown quest: %s", a->tok[1]);
+    return ok;
+}
+static int c_race(const ConArgs *a) {
+    if (!C.cb.show_race_menu || !C.cb.show_race_menu(C.cb.user)) return unavailable(a->cmd);
+    osk_console_print("Opening the race menu");
+    return 1;
+}
+static int c_moveto(const ConArgs *a) {
+    u32 dest = 0;
+    if (!C.cb.move_to) return unavailable(a->cmd);
+    if (!parse_form(a->tok[1], &dest)) return 0;
+    const u32 mover = a->player ? PLAYER_REF : actor_of(a);
+    const int ok = C.cb.move_to(C.cb.user, mover, dest);
+    if (ok) osk_console_print("Moved %08X to %08X", (unsigned)mover, (unsigned)dest);
+    else osk_console_print("MoveTo failed");
+    return ok;
+}
+static int c_kill(const ConArgs *a) {
+    if (!C.cb.kill) return unavailable(a->cmd);
+    const int ok = C.cb.kill(C.cb.user, actor_of(a));
+    osk_console_print(ok ? "Killed %08X" : "Kill failed: %08X", (unsigned)actor_of(a));
+    return ok;
+}
+static int c_resurrect(const ConArgs *a) {
+    if (!C.cb.resurrect) return unavailable(a->cmd);
+    const int ok = C.cb.resurrect(C.cb.user, actor_of(a));
+    osk_console_print(ok ? "Resurrected %08X" : "Resurrect failed: %08X", (unsigned)actor_of(a));
+    return ok;
+}
+static int c_setscale(const ConArgs *a) {
+    f32 sc = 0.0f;
+    if (!C.cb.set_scale) return unavailable(a->cmd);
+    if (!parse_f32(a->tok[1], &sc) || !(sc > 0.0f)) return usage(a->cmd);
+    const int ok = C.cb.set_scale(C.cb.user, actor_of(a), sc);
+    if (ok) osk_console_print("Scale(%08X) = %.2f", (unsigned)actor_of(a), (double)sc);
+    else osk_console_print("SetScale failed");
+    return ok;
+}
+static int c_getscale(const ConArgs *a) {
+    f32 sc = 1.0f;
+    if (!C.cb.get_scale) return unavailable(a->cmd);
+    const int ok = C.cb.get_scale(C.cb.user, actor_of(a), &sc);
+    if (ok) osk_console_print("GetScale(%08X) >> %.2f", (unsigned)actor_of(a), (double)sc);
+    else osk_console_print("GetScale failed");
+    return ok;
+}
+static int c_tmm(const ConArgs *a) {
+    s32 v[3] = {1, 1, 1};
+    for (int i = 0; i < 3 && i + 1 < a->n; i++)
+        if (!parse_int_s32(a->tok[i + 1], &v[i])) return usage(a->cmd);
+    osk_ui_map_show_all(v[0] != 0);
+    const int ok = C.cb.tmm ? C.cb.tmm(C.cb.user, v[0] != 0, v[1] != 0, v[2] != 0) : 1;
+    osk_console_print("Map markers: show=%d discovered=%d", (int)(v[0] != 0), (int)(v[1] != 0));
+    return ok;
+}
+static int c_lock(const ConArgs *a) {
+    const int lock = !strcmp(a->cmd->name, "lock");
+    s32 lvl = 50;
+    if (!C.cb.set_lock) return unavailable(a->cmd);
+    if (!need_ref(a)) return 0;
+    if (lock && a->n >= 2 && !parse_int_s32(a->tok[1], &lvl)) return usage(a->cmd);
+    const int ok = C.cb.set_lock(C.cb.user, a->ref, lock, lvl);
+    if (!ok) osk_console_print("%s failed: %08X", a->cmd->name, (unsigned)a->ref);
+    else if (lock) osk_console_print("Locked %08X (level %d)", (unsigned)a->ref, (int)lvl);
+    else osk_console_print("Unlocked %08X", (unsigned)a->ref);
+    return ok;
+}
+static int c_enable(const ConArgs *a) {
+    const int on = !strcmp(a->cmd->name, "enable");
+    if (!C.cb.set_enabled) return unavailable(a->cmd);
+    if (!need_ref(a)) return 0;
+    const int ok = C.cb.set_enabled(C.cb.user, a->ref, on);
+    if (ok) osk_console_print("%s %08X", on ? "Enabled" : "Disabled", (unsigned)a->ref);
+    else osk_console_print("%s failed: %08X", a->cmd->name, (unsigned)a->ref);
+    return ok;
+}
+static int c_fov(const ConArgs *a) {
+    f32 world = 0.0f, first = 0.0f;
+    if (!C.cb.set_fov) return unavailable(a->cmd);
+    if (!parse_f32(a->tok[1], &world) || (a->n >= 3 && !parse_f32(a->tok[2], &first))) return usage(a->cmd);
+    const int ok = C.cb.set_fov(C.cb.user, world, first);
+    osk_console_print(ok ? "FOV -> %.1f" : "FOV %.1f is out of range", (double)world);
+    return ok;
+}
+static int c_set(const ConArgs *a) { /* set <global> to <value> */
+    f32 val = 0.0f;
+    const int at = a->n >= 4 && !strcasecmp(a->tok[2], "to") ? 3 : 2;
+    if (!parse_f32(a->tok[at], &val)) return usage(a->cmd);
+    const int clock = !strcasecmp(a->tok[1], "timescale");
+    if (clock) osk_ui_settings()->timescale = val;
+    if (!C.cb.set_global && !clock) return unavailable(a->cmd);
+    const int ok = C.cb.set_global ? C.cb.set_global(C.cb.user, a->tok[1], val) : 1;
+    if (ok) osk_console_print("Global %s = %.3f", a->tok[1], (double)val);
+    else osk_console_print("Unknown global: %s", a->tok[1]);
+    return ok;
+}
+static int c_save(const ConArgs *a) {
+    const char *nm = a->n >= 2 ? a->tok[1] : "quicksave";
+    if (!C.cb.save_game) return unavailable(a->cmd);
+    const int ok = C.cb.save_game(C.cb.user, nm);
+    osk_console_print(ok ? "Saving '%s'..." : "Save failed: %s", nm);
+    return ok;
+}
+static int c_load(const ConArgs *a) {
+    const char *nm = a->n >= 2 ? a->tok[1] : "quicksave";
+    if (!C.cb.load_game) return unavailable(a->cmd);
+    const int ok = C.cb.load_game(C.cb.user, nm);
+    osk_console_print(ok ? "Loading '%s'..." : "Load failed: %s", nm);
+    return ok;
+}
+static int c_quit(const ConArgs *a) {
+    if (!C.cb.quit_game) return unavailable(a->cmd);
+    osk_console_print("Quitting...");
+    return C.cb.quit_game(C.cb.user);
+}
+static int c_clear(const ConArgs *a) {
+    (void)a;
+    osk_console_clear_log();
+    return 1;
+}
+
+/* The rest go to the app by name. */
+static int send_app(const ConArgs *a, u32 ref, const char *const *argv, int argc) {
+    char out[1024] = "";
+    const int r = C.cb.command ? C.cb.command(C.cb.user, a->cmd->name, ref, argc, argv, out, sizeof out) : -1;
+    if (r < 0) return unavailable(a->cmd);
+    if (out[0]) print_lines(out);
+    else osk_console_print(r ? "%s: done" : "%s failed", a->cmd->name);
+    return r > 0;
+}
+static int app_args(const ConArgs *a, const char *argv[OSK_CONSOLE_MAX_ARGS]) {
+    for (int i = 1; i < a->n; i++) argv[i - 1] = a->tok[i];
+    return a->n - 1;
+}
+static int c_app(const ConArgs *a) {
+    const char *argv[OSK_CONSOLE_MAX_ARGS] = {0};
+    const int argc = app_args(a, argv);
+    return send_app(a, actor_of(a), argv, argc);
+}
+static int c_app_ref(const ConArgs *a) { return need_ref(a) ? c_app(a) : 0; }
+static int c_app_form(const ConArgs *a) { /* the first argument is a form: handed on as its id */
+    const char *argv[OSK_CONSOLE_MAX_ARGS] = {0};
+    const int argc = app_args(a, argv);
+    char id[12];
+    u32 form = 0;
+    if (!parse_form(a->tok[1], &form)) return 0;
+    snprintf(id, sizeof id, "%08X", (unsigned)form);
+    argv[0] = id;
+    return send_app(a, actor_of(a), argv, argc);
+}
+
+/* ---------------- help: the commands, the game settings and the forms that match ---------------- */
+enum { HELP_COMMANDS = 1, HELP_SETTINGS = 2, HELP_FORMS = 4, HELP_MAX = 40 };
+static u32 help_commands(const char *flt) {
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_cmds); i++) {
+        const ConCmd *c = &k_cmds[i];
+        int hit = !flt || ci_contains(c->name, flt) || ci_contains(c->usage, flt);
+        for (u32 k = 0; !hit && k < OSK_ARRAY_COUNT(c->alias) && c->alias[k]; k++) hit = ci_contains(c->alias[k], flt);
+        if (!hit) continue;
+        if (c->alias[0] && strcasecmp(c->alias[0], c->name)) osk_console_print("  %s (%s) %s", c->alias[0], c->name, c->usage);
+        else osk_console_print("  %s %s", c->name, c->usage);
+        n++;
+    }
+    return n;
+}
+/* The game settings the plugins carry (the rest have TESV.exe's values and no record). */
+static u32 help_settings(const char *flt, u32 room) {
+    const OskRecLookup *tab = ui_tab("GMST");
+    u32 n = 0, more = 0;
+    for (u32 i = 0; tab && i < tab->hdr.count; i++) {
+        OskRecGmst g;
+        char name[80], t[80];
+        if (!osk_rec_lookup_row_at(tab, i, &g, sizeof g)) continue;
+        ui_strp(g.name, name, sizeof name);
+        if (!name[0] || !ci_contains(name, flt)) continue;
+        if (n >= room) { more++; continue; }
+        if (g.type == 'f') osk_console_print("GMST: %s = %.4f", name, (double)g.v.f);
+        else if (g.type == 's') ui_strp(g.v.s, t, sizeof t), osk_console_print("GMST: %s = \"%s\"", name, t);
+        else osk_console_print("GMST: %s = %d", name, (int)g.v.i);
+        n++;
+    }
+    if (more) osk_console_print("... and %u more settings", (unsigned)more);
+    return n + more;
+}
+static const struct { char type[5]; u16 size, name, edid; } k_help_tab[] = {
+#define T_ITEM(t, s) {t, sizeof(s), offsetof(OskRecItem, name), 0xffffu}
+    T_ITEM("WEAP", OskRecWeap), T_ITEM("ARMO", OskRecArmo), T_ITEM("AMMO", OskRecAmmo), T_ITEM("MISC", OskRecItem),
+    T_ITEM("KEYM", OskRecItem), T_ITEM("ALCH", OskRecAlch), T_ITEM("INGR", OskRecIngr), T_ITEM("BOOK", OskRecBook),
+    T_ITEM("SLGM", OskRecSlgm),
+#undef T_ITEM
+    {"SPEL", sizeof(OskRecSpel), offsetof(OskRecSpel, name), 0xffffu},
+    {"SHOU", sizeof(OskRecShou), offsetof(OskRecShou, name), 0xffffu},
+    {"MGEF", sizeof(OskRecMgef), offsetof(OskRecMgef, name), 0xffffu},
+    {"ENCH", sizeof(OskRecEnch), offsetof(OskRecEnch, name), 0xffffu},
+    {"NPC_", sizeof(OskRecNpc), offsetof(OskRecNpc, name), 0xffffu},
+    {"RACE", sizeof(OskRecRace), offsetof(OskRecRace, name), 0xffffu},
+    {"QUST", sizeof(OskRecQust), offsetof(OskRecQust, name), offsetof(OskRecQust, edid)},
+    {"KYWD", sizeof(OskRecKywd), 0xffffu, offsetof(OskRecKywd, edid)},
+};
+static const char *rec_str(const u8 *row, u32 size, u16 at, char *buf, u32 cap) {
+    OskRecStr s;
+    buf[0] = 0;
+    if (at == 0xffffu || at + sizeof s > size) return buf;
+    memcpy(&s, row + at, sizeof s);
+    ui_strp(s, buf, cap);
+    return buf;
+}
+static u32 help_forms(const char *flt, u32 room) {
+    u32 n = 0, more = 0, form = 0;
+    if (ui_row("EDHX", osk_rec_edid_hash(flt), &form, sizeof form) && form) {
+        osk_console_print("FORM: %s (%08X)", flt, (unsigned)form);
+        n++;
+    }
+    for (u32 t = 0; t < OSK_ARRAY_COUNT(k_help_tab); t++) {
+        const OskRecLookup *tab = ui_tab(k_help_tab[t].type);
+        _Alignas(8) u8 row[512];
+        if (!tab || tab->hdr.row_size > sizeof row) continue;
+        const u32 size = tab->hdr.row_size < k_help_tab[t].size ? tab->hdr.row_size : k_help_tab[t].size;
+        for (u32 i = 0; i < tab->hdr.count; i++) {
+            char name[96], edid[64];
+            if (!osk_rec_lookup_row_at(tab, i, row, sizeof row)) continue;
+            rec_str(row, size, k_help_tab[t].name, name, sizeof name);
+            rec_str(row, size, k_help_tab[t].edid, edid, sizeof edid);
+            if (!(name[0] && ci_contains(name, flt)) && !(edid[0] && ci_contains(edid, flt))) continue;
+            if (n >= room) { more++; continue; }
+            osk_console_print("%s: %s%s(%08X) '%s'", k_help_tab[t].type, edid, edid[0] ? " " : "", (unsigned)tab->keys[i], name);
+            n++;
+        }
+    }
+    if (more) osk_console_print("... and %u more forms", (unsigned)more);
+    return n + more;
+}
+static int c_help(const ConArgs *a) {
+    const char *flt = a->n >= 2 && a->tok[1][0] ? a->tok[1] : NULL;
+    s32 what = 0;
+    if (a->n >= 3 && !parse_int_s32(a->tok[2], &what)) return usage(a->cmd);
+    if (what == 0) what = HELP_COMMANDS | HELP_SETTINGS | HELP_FORMS;
+    u32 n = 0;
+    /* (the log's newest lines are the ones seen: forms first, commands last) */
+    if (flt && (what & HELP_FORMS)) n += help_forms(flt, HELP_MAX);
+    if (flt && (what & HELP_SETTINGS)) n += help_settings(flt, HELP_MAX / 2);
+    if (what & HELP_COMMANDS) n += help_commands(flt);
+    if (!n) osk_console_print("Nothing matches '%s'", flt ? flt : "");
+    return 1;
+}
+
 int osk_console_exec(const char *cmdline) {
     if (!cmdline) return 0;
     while (*cmdline && isspace((unsigned char)*cmdline)) cmdline++;
@@ -220,307 +675,31 @@ int osk_console_exec(const char *cmdline) {
     push_history(cmdline);
     osk_console_print("> %s", cmdline);
 
-    char tok[8][64];
-    int ntok = tokenize(cmdline, tok);
-    if (ntok <= 0) return 0;
+    ConArgs a;
+    memset(&a, 0, sizeof a);
+    a.n = tokenize(cmdline, a.tok);
+    if (a.n <= 0) return 0;
+    a.ref = C.target_ref;
 
-    /* Split optional prefix: "player.additem" or "00013478.kill" */
-    u32 ref = C.target_ref;
-    int explicit_player = 0;
-    const char *cmd = tok[0];
-    const char *dot = strchr(tok[0], '.');
+    /* "player.additem", "00013478.kill" */
+    const char *cmd = a.tok[0];
+    char *dot = strchr(a.tok[0], '.');
     if (dot) {
-        char pfx[64];
-        size_t pl = (size_t)(dot - tok[0]);
-        if (pl >= sizeof pfx) pl = sizeof pfx - 1;
-        memcpy(pfx, tok[0], pl);
-        pfx[pl] = '\0';
-        if (!strcasecmp(pfx, "player")) {
-            ref = PLAYER_REF;
-            explicit_player = 1;
-        } else {
-            u32 parsed_ref = 0;
-            if (!parse_hex_u32(pfx, &parsed_ref)) {
-                osk_console_print("Invalid reference prefix '%s'", pfx);
-                return 0;
-            }
-            ref = parsed_ref;
+        *dot = '\0';
+        a.player = !strcasecmp(a.tok[0], "player");
+        if (a.player) a.ref = PLAYER_REF;
+        else if (!parse_hex_u32(a.tok[0], &a.ref)) {
+            osk_console_print("Invalid reference prefix '%s'", a.tok[0]);
+            return 0;
         }
         cmd = dot + 1;
     }
-
-    /* prid <ref> */
-    if (!strcasecmp(cmd, "prid")) {
-        if (ntok < 2) {
-            C.target_ref = 0;
-            osk_console_print("Target cleared");
-            return 1;
-        }
-        u32 r = 0;
-        if (!strcasecmp(tok[1], "player")) r = PLAYER_REF;
-        else if (!parse_hex_u32(tok[1], &r)) {
-            osk_console_print("Invalid ref ID: %s", tok[1]);
-            return 0;
-        }
-        C.target_ref = r;
-        osk_console_print("Target set to %08X", (unsigned)r);
-        return 1;
+    a.cmd = find_cmd(cmd);
+    if (!a.cmd) {
+        osk_console_print("Script command \"%s\" not found.", cmd);
+        return 0;
     }
-
-    /* Toggle flags: tgm, tcl, tfc, tai, tcai */
-    if (flag_ptr(cmd)) {
-        int *fp = flag_ptr(cmd);
-        int state = !*fp;
-        if (C.cb.toggle_flag) C.cb.toggle_flag(C.cb.user, cmd, &state);
-        *fp = state != 0;
-        osk_console_print("%s -> %s", cmd, *fp ? "ON" : "OFF");
-        return 1;
-    }
-
-    /* coc <cell> */
-    if (!strcasecmp(cmd, "coc")) {
-        if (ntok < 2) { osk_console_print("Usage: coc <cell>"); return 0; }
-        int ok = C.cb.coc ? C.cb.coc(C.cb.user, tok[1]) : 1;
-        osk_console_print(ok ? "Teleporting to %s" : "Unknown cell: %s", tok[1]);
-        return ok;
-    }
-
-    /* additem / removeitem */
-    if (!strcasecmp(cmd, "additem") || !strcasecmp(cmd, "removeitem")) {
-        const int is_remove = !strcasecmp(cmd, "removeitem");
-        if (ntok < 2) { osk_console_print("Usage: %s <form_id> [count]", cmd); return 0; }
-        u32 form = 0;
-        if (!parse_hex_u32(tok[1], &form)) { osk_console_print("Invalid form ID: %s", tok[1]); return 0; }
-        s32 count = 1;
-        if (ntok >= 3 && !parse_int_s32(tok[2], &count)) { osk_console_print("Invalid count: %s", tok[2]); return 0; }
-        if (count < 1) count = 1;
-        const u32 target = ref ? ref : PLAYER_REF;
-        const s32 delta = is_remove ? -count : count;
-        int ok = C.cb.add_item ? C.cb.add_item(C.cb.user, target, form, delta) : 1;
-        osk_console_print(ok ? "%s %d x %08X (%08X)" : "Failed: %s %08X", is_remove ? "Removed" : "Added",
-                          (int)count, (unsigned)form, (unsigned)target);
-        return ok;
-    }
-
-    /* addspell / addperk / setlevel */
-    if (!strcasecmp(cmd, "addspell")) {
-        u32 form = 0;
-        if (ntok < 2 || !parse_hex_u32(tok[1], &form)) { osk_console_print("Usage: addspell <form_id>"); return 0; }
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.add_spell ? C.cb.add_spell(C.cb.user, target, form) : 1;
-        osk_console_print(ok ? "Added spell %08X" : "Failed to add spell %08X", (unsigned)form);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "addperk")) {
-        u32 form = 0;
-        if (ntok < 2 || !parse_hex_u32(tok[1], &form)) { osk_console_print("Usage: addperk <form_id>"); return 0; }
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.add_perk ? C.cb.add_perk(C.cb.user, target, form) : 1;
-        osk_console_print(ok ? "Added perk %08X" : "Failed to add perk %08X", (unsigned)form);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "setlevel")) {
-        s32 lvl = 1;
-        if (ntok < 2 || !parse_int_s32(tok[1], &lvl) || lvl < 1) { osk_console_print("Usage: setlevel <level>"); return 0; }
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.set_level ? C.cb.set_level(C.cb.user, target, lvl) : 1;
-        osk_console_print(ok ? "Level set to %d" : "Failed to set level", (int)lvl);
-        return ok;
-    }
-
-    /* advskill <skill> <amount> */
-    if (!strcasecmp(cmd, "advskill")) {
-        f32 amt = 0.0f;
-        if (ntok < 3 || !parse_f32(tok[2], &amt)) { osk_console_print("Usage: advskill <skill> <amount>"); return 0; }
-        int ok = C.cb.adv_skill ? C.cb.adv_skill(C.cb.user, tok[1], amt) : 1;
-        osk_console_print(ok ? "Advanced %s by %.1f" : "Unknown skill: %s", tok[1], (double)amt);
-        return ok;
-    }
-
-    /* getav / setav / modav / forceav */
-    if (!strcasecmp(cmd, "getav") || !strcasecmp(cmd, "setav") || !strcasecmp(cmd, "modav") || !strcasecmp(cmd, "forceav")) {
-        const int op = !strcasecmp(cmd, "getav") ? 0 : !strcasecmp(cmd, "setav") ? 1 : !strcasecmp(cmd, "modav") ? 2 : 3;
-        if (ntok < (op == 0 ? 2 : 3)) { osk_console_print("Usage: %s <av>%s", cmd, op ? " <val>" : ""); return 0; }
-        f32 val = 0.0f, out_v = 0.0f;
-        if (op != 0 && !parse_f32(tok[2], &val)) { osk_console_print("Invalid value: %s", tok[2]); return 0; }
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.actor_value ? C.cb.actor_value(C.cb.user, target, op, tok[1], val, &out_v) : 1;
-        if (!ok) { osk_console_print("Unknown actor value: %s", tok[1]); return 0; }
-        if (op == 0) osk_console_print("%s = %.2f", tok[1], (double)out_v);
-        else osk_console_print("%s %s -> %.2f", cmd, tok[1], (double)(C.cb.actor_value ? out_v : val));
-        return 1;
-    }
-
-    /* setstage / getstage / sqt / completequest */
-    if (!strcasecmp(cmd, "setstage")) {
-        s32 stg = 0;
-        if (ntok < 3 || !parse_int_s32(tok[2], &stg)) { osk_console_print("Usage: setstage <quest> <stage>"); return 0; }
-        int ok = C.cb.set_stage ? C.cb.set_stage(C.cb.user, tok[1], stg) : 1;
-        osk_console_print(ok ? "Quest %s stage -> %d" : "Unknown quest: %s", tok[1], (int)stg);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "getstage")) {
-        if (ntok < 2) { osk_console_print("Usage: getstage <quest>"); return 0; }
-        s32 stg = 0;
-        int ok = C.cb.get_stage ? C.cb.get_stage(C.cb.user, tok[1], &stg) : 1;
-        osk_console_print(ok ? "GetStage %s >> %d" : "Unknown quest: %s", tok[1], (int)stg);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "sqt")) {
-        char buf[256] = "No active quest targets.";
-        if (C.cb.sqt) C.cb.sqt(C.cb.user, buf, sizeof buf);
-        osk_console_print("%s", buf);
-        return 1;
-    }
-    if (!strcasecmp(cmd, "completequest")) {
-        if (ntok < 2) { osk_console_print("Usage: completequest <quest>"); return 0; }
-        int ok = C.cb.complete_quest ? C.cb.complete_quest(C.cb.user, tok[1]) : 1;
-        osk_console_print(ok ? "Completed quest %s" : "Unknown quest: %s", tok[1]);
-        return ok;
-    }
-
-    /* showracemenu */
-    if (!strcasecmp(cmd, "showracemenu")) {
-        int ok = C.cb.show_race_menu ? C.cb.show_race_menu(C.cb.user) : 1;
-        osk_console_print("Opening RaceMenu");
-        return ok;
-    }
-
-    /* moveto */
-    if (!strcasecmp(cmd, "moveto")) {
-        u32 dest = 0;
-        if (ntok < 2) { osk_console_print("Usage: moveto <ref_id>"); return 0; }
-        if (!strcasecmp(tok[1], "player")) dest = PLAYER_REF;
-        else if (!parse_hex_u32(tok[1], &dest)) { osk_console_print("Invalid ref ID: %s", tok[1]); return 0; }
-        const u32 mover = (explicit_player || !ref) ? PLAYER_REF : ref;
-        int ok = C.cb.move_to ? C.cb.move_to(C.cb.user, mover, dest) : 1;
-        osk_console_print(ok ? "Moved %08X to %08X" : "MoveTo failed", (unsigned)mover, (unsigned)dest);
-        return ok;
-    }
-
-    /* kill / resurrect */
-    if (!strcasecmp(cmd, "kill")) {
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.kill ? C.cb.kill(C.cb.user, target) : 1;
-        osk_console_print(ok ? "Killed %08X" : "Kill failed", (unsigned)target);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "resurrect")) {
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.resurrect ? C.cb.resurrect(C.cb.user, target) : 1;
-        osk_console_print(ok ? "Resurrected %08X" : "Resurrect failed", (unsigned)target);
-        return ok;
-    }
-
-    /* setscale / getscale */
-    if (!strcasecmp(cmd, "setscale")) {
-        f32 sc = 1.0f;
-        if (ntok < 2 || !parse_f32(tok[1], &sc) || sc <= 0.0f) { osk_console_print("Usage: setscale <float>"); return 0; }
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.set_scale ? C.cb.set_scale(C.cb.user, target, sc) : 1;
-        osk_console_print(ok ? "Scale(%08X) = %.2f" : "SetScale failed", (unsigned)target, (double)sc);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "getscale")) {
-        f32 sc = 1.0f;
-        const u32 target = ref ? ref : PLAYER_REF;
-        int ok = C.cb.get_scale ? C.cb.get_scale(C.cb.user, target, &sc) : 1;
-        osk_console_print(ok ? "GetScale(%08X) >> %.2f" : "GetScale failed", (unsigned)target, (double)sc);
-        return ok;
-    }
-
-    /* tmm <show> [discovered] [fast_travel] */
-    if (!strcasecmp(cmd, "tmm")) {
-        s32 show = 1, disc = 1, ft = 1;
-        if (ntok < 2 || !parse_int_s32(tok[1], &show)) { osk_console_print("Usage: tmm <0|1> [0|1] [0|1]"); return 0; }
-        if (ntok >= 3) parse_int_s32(tok[2], &disc);
-        if (ntok >= 4) parse_int_s32(tok[3], &ft);
-        osk_ui_map_show_all(show != 0);
-        int ok = C.cb.tmm ? C.cb.tmm(C.cb.user, show != 0, disc != 0, ft != 0) : 1;
-        osk_console_print("Map markers: show=%d discovered=%d", (int)(show != 0), (int)(disc != 0));
-        return ok;
-    }
-
-    /* unlock / lock [level] */
-    if (!strcasecmp(cmd, "unlock") || !strcasecmp(cmd, "lock")) {
-        const int is_lock = !strcasecmp(cmd, "lock");
-        s32 lvl = 50;
-        if (is_lock && ntok >= 2) parse_int_s32(tok[1], &lvl);
-        int ok = C.cb.set_lock ? C.cb.set_lock(C.cb.user, ref, is_lock, lvl) : 1;
-        osk_console_print(ok ? (is_lock ? "Locked %08X (level %d)" : "Unlocked %08X") : "Lock op failed",
-                          (unsigned)ref, (int)lvl);
-        return ok;
-    }
-
-    /* disable / enable */
-    if (!strcasecmp(cmd, "disable") || !strcasecmp(cmd, "enable")) {
-        const int en = !strcasecmp(cmd, "enable");
-        int ok = C.cb.set_enabled ? C.cb.set_enabled(C.cb.user, ref, en) : 1;
-        osk_console_print(ok ? "%s %08X" : "Enable/Disable failed", en ? "Enabled" : "Disabled", (unsigned)ref);
-        return ok;
-    }
-
-    /* fov <world> [first] */
-    if (!strcasecmp(cmd, "fov")) {
-        f32 wf = 65.0f, fp = 0.0f;
-        if (ntok < 2 || !parse_f32(tok[1], &wf)) { osk_console_print("Usage: fov <world_deg> [1st_deg]"); return 0; }
-        if (ntok >= 3) parse_f32(tok[2], &fp);
-        int ok = C.cb.set_fov ? C.cb.set_fov(C.cb.user, wf, fp) : 1;
-        osk_console_print("FOV -> %.1f", (double)wf);
-        return ok;
-    }
-
-    /* set <global> to <val> (including set timescale to <val>) */
-    if (!strcasecmp(cmd, "set")) {
-        f32 val = 0.0f;
-        int val_idx = (ntok >= 4 && !strcasecmp(tok[2], "to")) ? 3 : (ntok >= 3 ? 2 : -1);
-        if (val_idx < 0 || !parse_f32(tok[val_idx], &val)) {
-            osk_console_print("Usage: set <global> to <value>");
-            return 0;
-        }
-        if (!strcasecmp(tok[1], "timescale")) {
-            osk_ui_settings()->timescale = val;
-        }
-        int ok = C.cb.set_global ? C.cb.set_global(C.cb.user, tok[1], val) : 1;
-        osk_console_print("Global %s = %.3f", tok[1], (double)val);
-        return ok;
-    }
-
-    /* help [filter] */
-    if (!strcasecmp(cmd, "help")) {
-        const char *flt = ntok >= 2 ? tok[1] : NULL;
-        int shown = 0;
-        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_help); i++) {
-            if (!flt || ci_contains(k_help[i].name, flt) || ci_contains(k_help[i].usage, flt)) {
-                osk_console_print("  %s", k_help[i].usage);
-                shown++;
-            }
-        }
-        if (!shown) osk_console_print("No commands matching '%s'", flt);
-        return 1;
-    }
-
-    /* save / load / qqq */
-    if (!strcasecmp(cmd, "save")) {
-        const char *nm = ntok >= 2 ? tok[1] : "quicksave";
-        int ok = C.cb.save_game ? C.cb.save_game(C.cb.user, nm) : 1;
-        osk_console_print(ok ? "Saving '%s'..." : "Save failed", nm);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "load")) {
-        const char *nm = ntok >= 2 ? tok[1] : "quicksave";
-        int ok = C.cb.load_game ? C.cb.load_game(C.cb.user, nm) : 1;
-        osk_console_print(ok ? "Loading '%s'..." : "Load failed", nm);
-        return ok;
-    }
-    if (!strcasecmp(cmd, "qqq")) {
-        osk_console_print("Quitting...");
-        if (C.cb.quit_game) C.cb.quit_game(C.cb.user);
-        return 1;
-    }
-
-    osk_console_print("Script command \"%s\" not found.", cmd);
-    return 0;
+    return a.n <= (int)a.cmd->need ? usage(a.cmd) : a.cmd->run(&a);
 }
 
 void osk_console_char(char ch) {

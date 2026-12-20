@@ -1161,6 +1161,168 @@ static void test_audit_fixes() {
     }
 }
 
+// The clocks a script can register on: OnUpdate (game seconds), OnUpdateGameTime (hours of the game's clock), each with
+// its Unregister, and the real clock and the menu flag scripts ask for.
+static void test_timers_and_clocks() {
+    Env e;
+    for (auto &o : [] {
+             std::vector<Obj> v;
+             Obj fo;
+             fo.name = "Form";
+             State fs;
+             for (const char *n : {"RegisterForSingleUpdate", "RegisterForUpdate", "RegisterForSingleUpdateGameTime", "RegisterForUpdateGameTime"})
+                 fs.fns.push_back(native_fn(n, "None", {{"Float", "t"}}, false));
+             for (const char *n : {"UnregisterForUpdate", "UnregisterForUpdateGameTime"}) fs.fns.push_back(native_fn(n, "None", {}, false));
+             fo.states.push_back(fs);
+             v.push_back(fo);
+             Obj ut;
+             ut.name = "Utility";
+             State us;
+             us.fns.push_back(native_fn("GetCurrentRealTime", "Float", {}, true));
+             us.fns.push_back(native_fn("IsInMenuMode", "Bool", {}, true));
+             ut.states.push_back(us);
+             v.push_back(ut);
+             Obj t;
+             t.name = "Clock";
+             t.parent = "Form";
+             t.vars = {{"Int", "ticks", N(0)}, {"Int", "hours", N(0)}, {"Float", "real", F(-1.f)}, {"Bool", "menu", B(false)}};
+             State s;
+             auto add = [&](const char *name, std::vector<std::pair<std::string, std::string>> params, std::vector<Ins> code) {
+                 Fn f;
+                 f.name = name;
+                 f.params = std::move(params);
+                 f.locals = {{"None", "::n"}};
+                 f.code = std::move(code);
+                 s.fns.push_back(f);
+             };
+             add("OnUpdate", {}, {op(IADD, {I("ticks"), I("ticks"), N(1)})});
+             add("OnUpdateGameTime", {}, {op(IADD, {I("hours"), I("hours"), N(1)})});
+             const char *fwd[][2] = {{"Once", "RegisterForSingleUpdate"}, {"Every", "RegisterForUpdate"}, {"OnceGT", "RegisterForSingleUpdateGameTime"}, {"EveryGT", "RegisterForUpdateGameTime"}};
+             for (auto &f : fwd) add(f[0], {{"Float", "t"}}, {call(CALLMETHOD, {I(f[1]), I("self"), I("::n")}, {I("t")})});
+             add("Stop", {}, {call(CALLMETHOD, {I("UnregisterForUpdate"), I("self"), I("::n")}, {})});
+             add("StopGT", {}, {call(CALLMETHOD, {I("UnregisterForUpdateGameTime"), I("self"), I("::n")}, {})});
+             add("Ask", {}, {call(CALLSTATIC, {I("Utility"), I("GetCurrentRealTime"), I("real")}, {}), call(CALLSTATIC, {I("Utility"), I("IsInMenuMode"), I("menu")}, {})});
+             t.states.push_back(s);
+             v.push_back(t);
+             return v;
+         }()) {
+        Writer w;
+        auto bytes = w.build(o);
+        auto f = std::make_unique<pex::File>();
+        std::string err;
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        e.comp.add(std::move(f));
+    }
+    std::string err;
+    CHECK(e.comp.compile(&err));
+    for (auto *c : e.comp.classes()) e.by_id[c->name_id] = c;
+    e.index = e.comp.index_payload();
+    auto make = [&](std::vector<u8> &mem) {
+        mem.assign(2u << 20, 0);
+        OskScriptConfig cfg{};
+        cfg.mem = mem.data(), cfg.mem_size = mem.size();
+        cfg.max_instances = 16, cfg.max_stacks = 8, cfg.max_strings = 64, cfg.max_arrays = 8, cfg.max_timers = 16;
+        cfg.load_class = loader, cfg.loader_user = &e;
+        return osk_script_vm_create(&cfg, e.index.data(), (u32)e.index.size());
+    };
+    e.vm = make(e.mem);
+    CHECK(e.vm != nullptr);
+    if (!e.vm) return;
+    const OskScriptInst a = osk_script_instance_create(e.vm, 0x500, 0, nm(e, "Clock")), b = osk_script_instance_create(e.vm, 0x501, 0, nm(e, "Clock"));
+    CHECK(a && b);
+    double hours = 100.0;
+    auto sec = [&](f32 dt) { osk_script_run(e.vm, dt, 0, 0); };
+    auto clock = [&](double h) { osk_script_set_game_hours(e.vm, hours += h); osk_script_run(e.vm, 0.f, 0, 0); osk_script_run(e.vm, 0.f, 0, 0); };
+    auto tell = [&](OskScriptInst in, const char *fn, f32 t) { OskScriptValue v = osk_script_float(t); osk_script_call(e.vm, in, nm(e, fn), &v, 1); sec(0.f); };
+    auto stop = [&](OskScriptInst in, const char *fn) { osk_script_call(e.vm, in, nm(e, fn), nullptr, 0); sec(0.f); };
+    auto ticks = [&](OskScriptInst in) { return var_i(e, in, "ticks"); };
+    auto hrs = [&](OskScriptInst in) { return var_i(e, in, "hours"); };
+    clock(0.0);
+
+    // RegisterForSingleUpdateGameTime: once, when the game's clock gets there; real seconds do not matter
+    tell(a, "OnceGT", 2.f);
+    CHECK(osk_script_next_game_timer(e.vm, 0x500) == 102.0 && osk_script_next_game_timer(e.vm, 0x501) < 0);
+    sec(60.f);
+    clock(1.9);
+    CHECK(hrs(a) == 0);
+    clock(0.2);
+    CHECK(hrs(a) == 1 && hrs(b) == 0 && ticks(a) == 0);
+    clock(10.0);
+    CHECK(hrs(a) == 1 && osk_script_next_game_timer(e.vm, 0) < 0);
+
+    // RegisterForUpdateGameTime: again and again, until UnregisterForUpdateGameTime; another object's goes on
+    tell(a, "EveryGT", 1.f), tell(b, "EveryGT", 1.f);
+    for (int i = 0; i < 3; i++) clock(1.01);
+    CHECK(hrs(a) == 4 && hrs(b) == 3);
+    stop(a, "Stop"); // the other kind of registration
+    clock(1.01);
+    CHECK(hrs(a) == 5 && hrs(b) == 4);
+    stop(a, "StopGT");
+    for (int i = 0; i < 3; i++) clock(1.01);
+    CHECK(hrs(a) == 5 && hrs(b) == 7);
+    stop(b, "StopGT");
+
+    // UnregisterForUpdate: a pending single one, and a repeating one; the game-time one stays
+    tell(a, "Once", 1.f), tell(b, "Once", 1.f);
+    stop(a, "Stop");
+    sec(1.1f), sec(0.f);
+    CHECK(ticks(a) == 0 && ticks(b) == 1);
+    sec(5.f), sec(0.f);
+    CHECK(ticks(b) == 1);
+    tell(a, "Every", 0.5f), tell(a, "OnceGT", 1.f);
+    for (int i = 0; i < 4; i++) sec(0.51f);
+    sec(0.f);
+    CHECK(ticks(a) == 4);
+    stop(a, "StopGT");
+    sec(0.51f), sec(0.f);
+    CHECK(ticks(a) == 5);
+    clock(2.0);
+    CHECK(hrs(a) == 5);
+    tell(a, "OnceGT", 1.f), stop(a, "Stop");
+    sec(5.f), sec(0.f);
+    CHECK(ticks(a) == 5);
+    clock(1.1);
+    CHECK(hrs(a) == 6);
+
+    // the timers are in the save: a loaded game goes on where it was, with those that were taken back gone
+    tell(a, "OnceGT", 3.f), tell(b, "EveryGT", 1.f), stop(b, "StopGT");
+    std::vector<u8> save(64 * 1024);
+    const u32 n = osk_script_save(e.vm, save.data(), (u32)save.size());
+    CHECK(n > 0);
+    std::vector<u8> mem2;
+    OskScriptVM *first = e.vm, *vm2 = make(mem2);
+    osk_script_set_game_hours(vm2, hours); // as osk_quest_load does: the timers are saved as what is left of them
+    CHECK(vm2 && osk_script_load(vm2, save.data(), n) == OSK_OK);
+    e.vm = vm2;
+    const OskScriptInst a2 = osk_script_instance_find(vm2, 0x500, 0, nm(e, "Clock")), b2 = osk_script_instance_find(vm2, 0x501, 0, nm(e, "Clock"));
+    clock(2.5);
+    CHECK(hrs(a2) == 6);
+    clock(1.0);
+    CHECK(hrs(a2) == 7 && hrs(b2) == 7);
+    e.vm = first;
+
+    // Utility.GetCurrentRealTime / IsInMenuMode: real seconds also pass in a menu, game seconds and Waits do not
+    auto real = [&] {
+        osk_script_call(e.vm, a, nm(e, "Ask"), nullptr, 0);
+        osk_script_run(e.vm, 0.f, 0, 0);
+        OskScriptValue v{};
+        osk_script_instance_get_var(e.vm, a, nm(e, "real"), &v);
+        return v.v.f;
+    };
+    const f32 r0 = real();
+    CHECK(r0 > 0.f && var_i(e, a, "menu") == 0);
+    sec(1.5f);
+    CHECK(std::fabs(real() - r0 - 1.5f) < 1e-3f);
+    const double t0 = osk_script_time(e.vm);
+    osk_script_set_menu_mode(e.vm, 1);
+    osk_script_tick_real(e.vm, 2.f);
+    CHECK(std::fabs(real() - r0 - 3.5f) < 1e-3f && var_i(e, a, "menu") == 1 && osk_script_time(e.vm) == t0);
+    osk_script_set_menu_mode(e.vm, 0);
+    CHECK(std::fabs(real() - r0 - 3.5f) < 1e-3f && var_i(e, a, "menu") == 0);
+    osk_script_vm_destroy(vm2);
+    osk_script_vm_destroy(e.vm);
+}
+
 int main() {
     test_reader();
     Env e;
@@ -1173,6 +1335,7 @@ int main() {
     test_parity(e);
     test_async_classes();
     test_audit_fixes();
+    test_timers_and_clocks();
     bench(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");

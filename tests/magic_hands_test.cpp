@@ -1204,6 +1204,13 @@ static int t_unlock_next(u32, const u32 w[3]) { // a dragon soul
     return 0;
 }
 
+static struct { u32 n, shout, words_then; } g_word_ev;
+static void t_word_unlocked(u32 shout) {
+    g_word_ev.n++;
+    g_word_ev.shout = shout;
+    g_word_ev.words_then = (u32)t_unlocked((const u32[3]){0xA01u, 0xA02u, 0xA03u});
+}
+
 static void test_shouts_are_learned_first() {
     enum : u32 { RACE_NORD = 0x00013746u, SHO_FORCE = 0x00013E07u, SHO_OTHER = 0x00070000u, POWER = 0x000E40C4u, MGEF = 0x900u };
     Bytes mgefs = group(label_tag("MGEF"), 0, mgef_rec(MGEF, "Push", "Push", OSK_MGEF_F_HOSTILE, 0.f, -1, -1, OSK_MGEF_ARCH_VALUE_MOD,
@@ -1272,6 +1279,8 @@ static void test_shouts_are_learned_first() {
     app_magic_shutdown();
 
     mi.shout_words = t_unlocked, mi.shout_learned = t_learned, mi.unlock_shout = t_unlock_next;
+    mi.on_word_unlocked = t_word_unlocked;
+    g_word_ev = {};
     app_magic_init(&mi);
     // the starting loadout and a new game (Helgen)
     for (int pass = 0; pass < 2; pass++) {
@@ -1281,12 +1290,16 @@ static void test_shouts_are_learned_first() {
         app_magic_new_game(RACE_NORD);
     }
     // a word wall taught the first word: listed with 0 words (greyed out), still no shout
+    CHECK(ui->unlock_shout(SHO_FORCE) == 0 && g_word_ev.n == 0); // no word learned: nothing to unlock, no New Voice Power
     g_words[0] = 1;
     CHECK(words(SHO_FORCE) == 0 && words(SHO_OTHER) == -1);
     ui->select(SHO_FORCE, 0);
     CHECK(app_magic_state()->shout == nullptr && shout_for(40) == 0);
     // Dragon Rising / a soul unlocks it: one word, however long the button is held
     CHECK(ui->unlock_shout(SHO_FORCE) == 1 && words(SHO_FORCE) == 1);
+    CHECK(g_word_ev.n == 1 && g_word_ev.shout == SHO_FORCE && g_word_ev.words_then == 1); // the word is usable when it is told
+    CHECK(ui->unlock_shout(SHO_FORCE) == 0 && ui->unlock_shout(SHO_OTHER) == 0 && ui->unlock_shout(0x1234u) == 0);
+    CHECK(g_word_ev.n == 1);
     ui->select(SHO_FORCE, 0);
     CHECK(app_magic_state()->shout && app_magic_state()->shout->form_id == SHO_FORCE && app_magic_state()->words_known == 1);
     CHECK(shout_for(90) == 1 && app_magic_state()->shout_level_last == 1);
@@ -1294,6 +1307,7 @@ static void test_shouts_are_learned_first() {
     g_words[1] = 1;
     CHECK(ui->unlock_shout(SHO_FORCE) == 1);
     CHECK(words(SHO_FORCE) == 2 && app_magic_state()->words_known == 2);
+    CHECK(g_word_ev.n == 2 && g_word_ev.words_then == 2);
     g_words[2] = 3; // Game.UnlockWord: picked up within 30 frames
     for (int k = 0; k < 31; k++) app_magic_pre_body(&mf);
     CHECK(words(SHO_FORCE) == 3 && app_magic_state()->words_known == 3);
@@ -1326,6 +1340,194 @@ static void test_shouts_are_learned_first() {
     std::remove(pak_path.c_str());
 }
 
+// ---------------- Part 6: ActiveMagicEffect: what the quests hear of an effect and for how long ----------------
+struct FxNote { u32 ref, spell, mgef, caster; f32 dur, mag; };
+static std::vector<FxNote> g_fx;
+static void t_effect_ex(u32 ref, u32 spell, u32 mgef, u32 caster, f32 dur, f32 mag) { g_fx.push_back({ref, spell, mgef, caster, dur, mag}); }
+static std::vector<FxNote> g_fx_old;
+static void t_effect_old(u32 ref, u32 spell, u32 mgef) { g_fx_old.push_back({ref, spell, mgef, 0, 0.f, 0.f}); }
+
+static bool mount_plugin(const char *name, const Bytes &plugin, std::string &pak_path) {
+    esm::LoadOrder lo;
+    std::string err;
+    rec::Result rres;
+    PakWriter pw;
+    pak_path = tmp_path(name);
+    if (!lo.add_bytes("fixture.esm", plugin, &err) || !lo.build(&err)) return false;
+    if (!rec::convert_records(lo, nullptr, rec::Options{}, rres, &err) || !pw.open(pak_path)) return false;
+    for (const auto &p : rres.payloads) pw.add(p.key, p.type, p.bytes.data(), p.bytes.size());
+    if (!pw.finish()) return false;
+    osk_pak_unmount_all();
+    return osk_pak_mount(pak_path.c_str()) != nullptr;
+}
+
+static void test_script_effects() {
+    enum : u32 { RACE_NORD = 0x00013746u, MG_SCRIPT = 0x901u, MG_ARMOR = 0x902u, MG_HOLD = 0x903u,
+                 SP_SCRIPT = 0xC01u, SP_ARMOR = 0xC02u, SP_HOLD = 0xC03u };
+    const Bytes mgefs = cat({mgef_rec(MG_SCRIPT, "ScriptFF", "Script", 0, 0.f, -1, -1, OSK_MGEF_ARCH_SCRIPT, -1, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF),
+                             mgef_rec(MG_ARMOR, "ArmorFF", "Armor", 0, 0.f, -1, -1, OSK_MGEF_ARCH_VALUE_MOD, 39, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF),
+                             mgef_rec(MG_HOLD, "ScriptConc", "Held", 0, 0.f, -1, -1, OSK_MGEF_ARCH_SCRIPT, -1, OSK_CAST_CONCENTRATION, OSK_DELIVERY_SELF)});
+    const Bytes spels = cat({spel_rec(SP_SCRIPT, "ScriptSpell", "Script Spell", 5, OSK_SPEL_SPELL, 0.f, OSK_CAST_FIRE_AND_FORGET,
+                                      OSK_DELIVERY_SELF, OSK_EQUP_EITHER_HAND, MG_SCRIPT, 7.f, 25),
+                             spel_rec(SP_ARMOR, "ArmorSpell", "Armor Spell", 5, OSK_SPEL_SPELL, 0.f, OSK_CAST_FIRE_AND_FORGET,
+                                      OSK_DELIVERY_SELF, OSK_EQUP_EITHER_HAND, MG_ARMOR, 40.f, 60),
+                             spel_rec(SP_HOLD, "HeldSpell", "Held Spell", 1, OSK_SPEL_SPELL, 0.f, OSK_CAST_CONCENTRATION,
+                                      OSK_DELIVERY_SELF, OSK_EQUP_EITHER_HAND, MG_HOLD, 3.f, 1)});
+    std::string pak;
+    CHECK(mount_plugin("fx.osk", cat({tes4(esm::REC_MASTER, {}), group(label_tag("MGEF"), 0, mgefs), group(label_tag("SPEL"), 0, spels),
+                                      group(label_tag("NPC_"), 0, npc_rec(7, "Player", RACE_NORD, {})),
+                                      group(label_tag("RACE"), 0, race_rec(RACE_NORD, "NordRace", "Nord", {}))}), pak));
+    OskActorValues av{};
+    for (int k = 0; k < 3; k++) av.base[k] = av.cur[k] = 500.f;
+    AppMagicInit mi{};
+    mi.player_av = &av;
+    mi.player_race = RACE_NORD;
+    mi.on_effect = t_effect_old;
+    mi.on_effect_ex = t_effect_ex;
+    app_magic_init(&mi);
+    AppMagicFrame mf{};
+    mf.dt = 1.f / 30.f, mf.controllable = 1, mf.ready = 1, mf.eye_height = 120.f;
+    mf.fwd[1] = 1.f, mf.right[0] = 1.f;
+    OskGameSettings gs;
+    osk_game_settings_defaults(&gs);
+    auto cast = [&](u32 spell, int hold) { // into the right hand, the button held for so many frames
+        CHECK(app_magic_learn(spell) == 1);
+        osk_app_ui_magic()->select(spell, 0);
+        for (int k = 0; k < 30; k++) app_magic_pre_body(&mf);
+        g_fx.clear();
+        g_fx_old.clear();
+        for (int k = 0; k < hold + 20; k++) {
+            OskInput in{};
+            if (k < hold) in.buttons = gs.btn_attack, in.pressed = k ? 0 : gs.btn_attack;
+            app_magic_filter_input(&in, &gs, mf.dt, 1, 0);
+            app_magic_pre_body(&mf);
+        }
+        CHECK(app_magic_unlearn(spell) == 1);
+    };
+    cast(SP_SCRIPT, 40);
+    CHECK(g_fx.size() == 1); // started once, not doubled by the module's own event
+    if (!g_fx.empty()) {
+        CHECK(g_fx[0].ref == 0x14u && g_fx[0].caster == 0x14u && g_fx[0].spell == SP_SCRIPT && g_fx[0].mgef == MG_SCRIPT);
+        CHECK(std::fabs(g_fx[0].dur - 25.f) < .01f && std::fabs(g_fx[0].mag - 7.f) < .01f); // its OnEffectFinish is due in 25 s
+    }
+    CHECK(g_fx_old.empty());
+    cast(SP_ARMOR, 40); // any other archetype: at once, with the spell's numbers
+    CHECK(g_fx.size() == 1);
+    if (!g_fx.empty()) CHECK(g_fx[0].mgef == MG_ARMOR && std::fabs(g_fx[0].dur - 60.f) < .01f && std::fabs(g_fx[0].mag - 40.f) < .01f);
+    cast(SP_HOLD, 90); // held for three seconds: the script runs once, not once a frame
+    CHECK(g_fx.size() >= 1 && g_fx.size() <= 4);
+    for (const FxNote &n : g_fx) CHECK(n.mgef == MG_HOLD && n.ref == 0x14u);
+
+    // a script's spell: there at once, nothing told (its caller does that); dispelled by name, or all
+    auto frames = [&](int n) { for (int k = 0; k < n; k++) app_magic_pre_body(&mf); };
+    CHECK(app_magic_dispel(0x14u, 0) >= 1);
+    frames(2);
+    CHECK(!app_magic_actor_has_spell(0x14u, SP_ARMOR) && app_magic_dispel(0x14u, 0) == 0);
+    g_fx.clear();
+    CHECK(app_magic_script_cast(0x14u, SP_ARMOR, 0x14u, nullptr) == 1 && app_magic_actor_has_spell(0x14u, SP_ARMOR) && g_fx.empty());
+    CHECK(app_magic_script_cast(0x14u, 0xDEAD, 0x14u, nullptr) == 0);
+    CHECK(app_magic_dispel(0x14u, SP_HOLD) == 0 && app_magic_dispel(0x1234u, SP_ARMOR) == 0);
+    frames(2);
+    CHECK(app_magic_actor_has_spell(0x14u, SP_ARMOR)); // another spell, another actor
+    CHECK(app_magic_dispel(0x14u, SP_ARMOR) == 1);
+    frames(2);
+    CHECK(!app_magic_actor_has_spell(0x14u, SP_ARMOR));
+    // into a hand and out again
+    CHECK(app_magic_hold(0xDEAD, OSK_APP_HAND_LEFT, 1) == 0 && app_magic_hold(SP_ARMOR, 3, 1) == 0);
+    CHECK(app_magic_learn(SP_ARMOR) == 1 && app_magic_learn(SP_SCRIPT) == 1);
+    auto held = [&](u32 spell) { // as the menu shows it
+        OskUiSpell l[32];
+        const u32 n = osk_app_ui_magic()->list(l, 32);
+        for (u32 i = 0; i < n; i++) if (l[i].form == spell) return l[i].equip != 0;
+        return false;
+    };
+    CHECK(app_magic_hold(SP_ARMOR, OSK_APP_HAND_LEFT, 1) == 1 && app_magic_hold(SP_SCRIPT, OSK_APP_HAND_RIGHT, 1) == 1);
+    CHECK(held(SP_ARMOR) && held(SP_SCRIPT));
+    CHECK(app_magic_hold(SP_SCRIPT, OSK_APP_HAND_LEFT, 0) == 1 && held(SP_ARMOR)); // not what that hand holds
+    CHECK(app_magic_hold(SP_ARMOR, OSK_APP_HAND_LEFT, 0) == 1 && !held(SP_ARMOR) && held(SP_SCRIPT));
+    CHECK(app_magic_hold(0, OSK_APP_HAND_RIGHT, 0) == 1 && !held(SP_SCRIPT));
+    app_magic_set_voice_recovery(12.f);
+    CHECK(app_magic_state()->shout_cooldown == 12.f);
+    app_magic_set_voice_recovery(-1.f);
+    CHECK(app_magic_state()->shout_cooldown == 0.f);
+    app_magic_shutdown();
+
+    mi.on_effect_ex = nullptr; // an app with only the old callback still hears of both kinds
+    app_magic_init(&mi);
+    cast(SP_SCRIPT, 40);
+    CHECK(g_fx.empty() && g_fx_old.size() == 1 && g_fx_old[0].mgef == MG_SCRIPT);
+    app_magic_shutdown();
+    osk_pak_unmount_all();
+    std::remove(pak.c_str());
+}
+
+// ---------------- Part 7: app_skills reads its numbers from the game settings ----------------
+static void test_skill_game_settings() {
+    // every setting gets a value of its own, so one that is read into the wrong place (or not at all) shows
+    static const char *const names[] = {
+        "fSkillUseCurve", "fXPLevelUpBase", "fXPLevelUpMult", "fXPPerSkillRank", "fSkillUsageLockPickVeryEasy", "fSkillUsageLockPickEasy",
+        "fSkillUsageLockPickAverage", "fSkillUsageLockPickHard", "fSkillUsageLockPickVeryHard", "fSkillUsageLockPickBroken",
+        "fSneakAttackSkillUsageMelee", "fSneakAttackSkillUsageRanged", "fSkillUsageSneakPerSecond", "fTemperingSkillUseMult",
+        "fDisenchantSkillUse", "fSkillUsageRechargeMult", "fIntimidateConfidenceMultCowardly", "fIntimidateConfidenceMultCautious",
+        "fIntimidateConfidenceMultAverage", "fIntimidateConfidenceMultBrave", "fIntimidateConfidenceMultFoolhardy",
+        "fIntimidateSpeechcraftCurve", "fBribeScale", "fBribeNPCLevelMult", "fBribeSpeechcraftMult", "fBribeCostCurve"};
+    const u32 n = (u32)(sizeof names / sizeof names[0]);
+    auto expect = [&](const f32 *want) {
+        const OskPlayerSkills *s = app_skills();
+        const OskSkillUsage *u = app_skills_usage();
+        const OskSpeechGmst *sp = app_skills_speech_gmst();
+        const f32 got[] = {s->g.use_curve, s->g.level_up_base, s->g.level_up_mult, s->g.xp_per_rank, u->lockpick[0], u->lockpick[1],
+                           u->lockpick[2], u->lockpick[3], u->lockpick[4], u->lockpick_broken, u->sneak_attack, u->sneak_attack_ranged,
+                           u->sneak_per_second, u->tempering_mult, u->disenchant, u->recharge_mult, sp->intimidate_conf[0],
+                           sp->intimidate_conf[1], sp->intimidate_conf[2], sp->intimidate_conf[3], sp->intimidate_conf[4],
+                           sp->intimidate_curve, sp->bribe_scale, sp->bribe_npc_level, sp->bribe_speech, sp->bribe_curve};
+        CHECK(sizeof got / sizeof got[0] == n);
+        for (u32 i = 0; i < n; i++) {
+            if (std::fabs(got[i] - want[i]) > 1e-4f) std::fprintf(stderr, "  %s: %g, expected %g\n", names[i], (double)got[i], (double)want[i]);
+            CHECK(std::fabs(got[i] - want[i]) <= 1e-4f);
+        }
+    };
+    // without the records: Skyrim.esm's and TESV.exe's values
+    osk_pak_unmount_all();
+    app_skills_init(0x00013746u, nullptr);
+    const OskSkillUsage *u = app_skills_usage();
+    CHECK(app_skills() && app_skills()->g.use_curve == 1.95f && app_skills()->g.level_up_base == 75.f);
+    CHECK(app_skills()->g.level_up_mult == 25.f && app_skills()->g.xp_per_rank == 1.f);
+    CHECK(u->lockpick[0] == 2.f && u->lockpick[1] == 3.f && u->lockpick[2] == 5.f && u->lockpick[3] == 8.f && u->lockpick[4] == 13.f);
+    CHECK(u->lockpick_broken == 0.25f);
+    // a better lock and a broken pick teach what their settings say
+    auto learned = [](int opened, u32 level) {
+        const int k = 14 - OSK_AV_FIRST_SKILL; // Lockpicking; a level too far away to come in between
+        OskPlayerSkills *s = app_skills();
+        app_skills_new_game();
+        s->curve[k].use_mult = 1.f, s->curve[k].use_offset = 0.f, s->curve[k].improve_offset = 1e6f;
+        app_skills_lockpick(opened, level);
+        return s->xp[k];
+    };
+    const f32 base[5] = {learned(1, 1), learned(1, 25), learned(1, 50), learned(1, 75), learned(1, 100)}, broke = learned(0, 50);
+    CHECK(base[0] == 2.f && base[1] == 3.f && base[2] == 5.f && base[3] == 8.f && base[4] == 13.f && broke == 0.25f);
+    app_skills_shutdown();
+
+    Bytes gmst;
+    std::vector<f32> want(n);
+    for (u32 i = 0; i < n; i++) {
+        want[i] = 1.25f + 0.5f * (f32)i;
+        gmst = cat({gmst, record("GMST", 0, 0xD00u + i, cat({sub("EDID", zs(names[i])), sub("DATA", pod(want[i]))}))});
+    }
+    std::string pak;
+    CHECK(mount_plugin("skills.osk", cat({tes4(esm::REC_MASTER, {}), group(label_tag("GMST"), 0, gmst),
+                                          group(label_tag("RACE"), 0, race_rec(0x00013746u, "NordRace", "Nord", {}))}), pak));
+    app_skills_init(0x00013746u, nullptr);
+    expect(want.data());
+    CHECK(std::fabs(app_skills_sneak_rate() - want[12]) < 1e-4f);
+    static const u32 lv[5] = {1, 25, 50, 75, 100}; // and the XP follows
+    for (int t = 0; t < 5; t++) CHECK(std::fabs(learned(1, lv[t]) - want[4 + t]) < 1e-3f);
+    CHECK(std::fabs(learned(0, 50) - want[9]) < 1e-3f);
+    app_skills_shutdown();
+    osk_pak_unmount_all();
+    std::remove(pak.c_str());
+}
+
 int main() {
     static u8 frame_buf[512 * 1024];
     osk_frame_init(frame_buf, sizeof frame_buf);
@@ -1337,6 +1539,8 @@ int main() {
     test_dragon_breath_art_time();
     test_dynamic_abilities_powers_save_and_cost();
     test_shouts_are_learned_first();
+    test_script_effects();
+    test_skill_game_settings();
     std::printf("test_magic_hands: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

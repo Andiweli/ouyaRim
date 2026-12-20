@@ -373,7 +373,7 @@ typedef struct OskMagicActive {
     u32 target;              /* 0 = player */
     u32 spell, mgef, assoc;
     u8 kind, av, second_av, hostile; /* av: OSK_AV_* index (255 none) */
-    u8 archetype, pad_a[3];
+    u8 archetype, peak, pad_a[2]; /* peak: only the strongest of its keyword and actor value counts; its delta is second_w */
     s16 skyrim_av, resist_av; /* full Skyrim AV index for RECOVER / CLOAK */
     f32 rate;                /* VALUE: per second (signed); TAPER: amount left; RECOVER: applied delta; STATUS: mag/range */
     f32 second_w;
@@ -500,6 +500,7 @@ typedef struct OskMagic {
     struct { u32 target, spell, mgef; f32 dist, pos[3], dir[3]; u8 held, fresh, pad[2]; } grip;
     struct { f32 path[OSK_MAGIC_GUIDE_MAX][3]; u32 n, spell; f32 remaining, query_t; } guide;
     struct { f32 t, duration, magnitude; } concussion;
+    const struct OskPerkOwner *perks; /* osk_magic_set_perks */
 } OskMagic;
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 
@@ -533,6 +534,12 @@ f32 osk_magic_ward_absorb(OskMagic *m, f32 incoming_damage, int *ward_broke, f32
 f32 osk_magic_ward_absorb_dir(OskMagic *m, f32 incoming_damage, const f32 travel_dir[3], int *ward_broke, f32 *magicka_restored);
 /* Sets Fortify <School> enchantment cost reduction percentages (Alteration..Restoration) without mutating spell base_cost. */
 void osk_magic_set_school_cost(OskMagic *m, const f32 pct[5]);
+/* The player's perk entries (NULL = none). With them, "Mod Spell Cost", "Mod Spell Magnitude" and "Mod Spell Duration" take
+ * the place of the perks the has_perk hook is asked about for the same values (Novice Destruction, Augmented Flames,
+ * Stability, Mage Armor, Regeneration, Necromage, Atromancy). `o` stays the caller's; osk_magic_init forgets it. */
+void osk_magic_set_perks(OskMagic *m, const struct OskPerkOwner *o);
+/* How loud a cast is to those who listen: `loudness` through "Mod Spell Casting Sound Event" (Quiet Casting: 0). */
+f32 osk_magic_cast_loudness(const OskMagic *m, const OskMagicSpell *s, f32 loudness);
 /* Applies a spell's effects with explicit caster_id (0 = player, non-zero = NPC/enemy so player perks do not leak). */
 u32 osk_magic_apply_spell_from(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 target_id, f32 scale,
                                const f32 pos[3], const f32 dir[3], int first);

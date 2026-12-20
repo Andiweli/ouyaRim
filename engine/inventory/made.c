@@ -89,6 +89,7 @@ void osk_item_preview(const OskMadeItem *m, OskItemInfo *out) {
 /* fSkillUse... the original's improvement table: Fine from 14, Legendary from 100 (57 with the metal's perk). */
 u32 osk_item_quality(f32 skill, int perk) {
     const f32 eff = perk ? (skill - 13.29f) * 2.f + 13.29f : skill;
+    if (eff < 14.f) return 0u;
     const f32 q = floorf((eff + 38.f) * 3.f / 103.f);
     return q < 1.f ? 0u : q > 200.f ? 200u : (u32)q;
 }

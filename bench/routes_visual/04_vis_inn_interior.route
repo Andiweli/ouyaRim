@@ -1,0 +1,13 @@
+# Fast visual test route 4: Sleeping Giant Inn interior (CELL 0x000133C6, warm point lights, fire, ambient/fog, actors).
+route vis_inn_interior
+requires interior
+interior 0x000133C6
+mode walk
+dt 0.0333333
+warmup 3
+hour 12
+duration 6
+lookahead 80
+wp 0.0 -250 -300 0 path 0
+wp 3.0 -550 -150 0 path 0
+wp 6.0 -550 -150 0 path 0

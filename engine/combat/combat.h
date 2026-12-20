@@ -58,6 +58,21 @@ typedef struct OskCombatGmst {
     f32 power_attack_stamina_penalty;         /* fPowerAttackStaminaPenalty 1.0 */
     f32 bow_zoom_stamina_regen_delay;         /* fBowZoomStaminaRegenDelay 3.0 */
     f32 stamina_bash_base, stamina_power_bash_base; /* fStaminaBashBase 35, fStaminaPowerBashBase 55 (Skyrim.esm) */
+    /* Difficulty, by OskDifficulty: damage the player takes / deals (Skyrim.esm; Legendary: Update.esm) */
+    f32 diff_to_pc[6];                        /* fDiffMultHPToPC VE .5, E .75, N 1, H 1.5, VH 2, L 3 */
+    f32 diff_by_pc[6];                        /* fDiffMultHPByPC VE 2, E 1.5, N 1, H .75, VH .5, L .25 */
+    /* Stagger: exe defaults where Skyrim.esm has no record */
+    f32 stagger_attack_base, stagger_attack_mult;       /* fStaggerAttackBase 0.5, fStaggerAttackMult 0.01 (x Block) */
+    f32 stagger_shield, stagger_1h, stagger_2h;         /* fStaggerShieldMult 1, fStagger1WeapMult .2, 2WeapMult .5 */
+    f32 stagger_recoiling, stagger_running, stagger_blocking; /* 1.5, 1.5, 0 */
+    f32 stagger_min;                                    /* fStaggerMin 0 */
+    f32 stagger_mass_base, stagger_mass_mult;           /* 0, 1 */
+    f32 stagger_mass_offset_base, stagger_mass_offset_mult; /* 2.1, 0.15 */
+    f32 stagger_player_mass;                            /* fStaggerPlayerMassMult 2.5 */
+    f32 stagger_block_base, stagger_block_mult;         /* fStaggerBlockBase .001, fStaggerBlockMult .005 */
+    f32 stagger_block_item_base, stagger_block_item_mult; /* fStaggerBlockAttackShieldBase .01, ...ShieldMult .001 */
+    f32 stagger_ar_dagger, stagger_ar_1h, stagger_ar_2h, stagger_ar_bow; /* 5, 10, 15, 5 */
+    f32 stagger_max_duration;                           /* fStaggerMaxDuration 3 s */
 } OskCombatGmst;
 
 void osk_combat_gmst_defaults(OskCombatGmst *g);
@@ -119,6 +134,47 @@ f32 osk_combat_block_fraction_ex(f32 block_skill, int shield, f32 base_ar_or_dmg
 f32 osk_combat_bash_damage(int shield, int bow, f32 shield_base_ar, int power_bash, int deadly_bash);
 f32 osk_combat_bash_cost(int power_bash);                          /* the Skyrim.esm defaults: 35 / 55 */
 f32 osk_combat_bash_cost_ex(int power_bash, const OskCombatGmst *g); /* ... from the loaded GMSTs */
+
+/* ------------------------------------------------------------------ difficulty */
+typedef enum OskDifficulty {
+    OSK_DIFF_NOVICE = 0, OSK_DIFF_APPRENTICE, OSK_DIFF_ADEPT, OSK_DIFF_EXPERT, OSK_DIFF_MASTER, OSK_DIFF_LEGENDARY, OSK_DIFF_COUNT
+} OskDifficulty;
+/* Health damage multiplier of a tier (out of range: the nearest one): to_player = what the player takes, else deals. */
+f32 osk_combat_difficulty_mult(int tier, int to_player, const OskCombatGmst *g);
+/* Sets osk_difficulty_dealt / osk_difficulty_taken. */
+void osk_combat_set_difficulty(int tier, const OskCombatGmst *g);
+
+/* ------------------------------------------------------------------ stagger (magnitude: 0.25 small .. 1 large) */
+/* A hit: weapon stagger (DNAM) x the attack's stagger multiplier over the target's mass, less what a heavy target shrugs
+ * off. mass = actor value Mass (1 for people). bow_bonus = actor value BowStaggerBonus, for bows and crossbows only. */
+f32 osk_combat_stagger(f32 weapon_stagger, f32 attack_stagger_mult, f32 target_mass, int target_is_player, f32 bow_bonus,
+                       const OskCombatGmst *g);
+/* A bash: (base + Block skill x mult) x what it is done with (1 shield, 2 two-handed or bow, else 0) over the mass. */
+typedef struct OskBashStagger {
+    f32 block_skill, attack_stagger_mult, target_mass;
+    u8 item;             /* 0 one-handed or nothing, 1 shield, 2 two-handed weapon or bow */
+    u8 recoiling, running, blocking; /* the target */
+} OskBashStagger;
+f32 osk_combat_bash_stagger(const OskBashStagger *b, const OskCombatGmst *g);
+/* What is left of a stagger when it is blocked with an item of rating `item_ar`. Never below 0. */
+f32 osk_combat_stagger_blocked(f32 magnitude, f32 block_skill, f32 item_ar, f32 target_mass, const OskCombatGmst *g);
+/* The rating a weapon (WEAP animation type) blocks stagger with. */
+f32 osk_combat_stagger_weapon_ar(u32 anim_type, const OskCombatGmst *g);
+f32 osk_combat_stagger_duration(f32 seconds, const OskCombatGmst *g); /* at most fStaggerMaxDuration */
+
+/* ------------------------------------------------------------------ actor values that change a blow */
+/* LeftWeaponSpeedMult / WeaponSpeedMult: 0 (the default) and below leave the weapon's own speed. */
+static inline f32 osk_combat_weapon_speed(f32 weapon_speed, f32 speed_mult_av) {
+    return (weapon_speed > 0.f ? weapon_speed : 1.f) * (speed_mult_av > 0.f ? speed_mult_av : 1.f);
+}
+/* BowSpeedBonus: how fast the world runs while the bow is zoomed (Steady Hand lowers it); 0 = fDefaultBowSpeedBonus, 1. */
+static inline f32 osk_combat_bow_zoom_time(f32 bow_speed_bonus_av) { return bow_speed_bonus_av > 0.f ? bow_speed_bonus_av : 1.f; }
+/* ReflectDamage: the share (0..1) of a blow that goes back to the attacker. Nothing shot or cast is reflected. */
+static inline f32 osk_combat_reflect_fraction(f32 reflect_damage_av, int ranged) {
+    return ranged || !(reflect_damage_av > 0.f) ? 0.f : reflect_damage_av >= 100.f ? 1.f : reflect_damage_av * 0.01f;
+}
+/* DragonRend: 1 while the shout holds the dragon down (it must land and cannot take off). */
+static inline int osk_combat_dragonrend_grounds(f32 dragonrend_av) { return dragonrend_av > 0.f; }
 
 /* ------------------------------------------------------------------ per-piece armor scaling */
 typedef struct OskArmorPiece {
@@ -200,7 +256,10 @@ typedef struct OskHit {
                             1.5); 0 = 1 + fPowerAttackDefaultBonus. Only used when `power` is set */
     f32 hitzone_mult;    /* BPTD damage multiplier of the body part that was struck (0 = 1.0: unknown) */
     u8 hitzone;          /* OskHitZone */
-    u8 pad_z[3];
+    u8 crit_on_death;    /* CRDT flag: the critical's spell only when the hit kills */
+    u8 crit_exact;       /* crit_damage is the final bonus, also when it is 0 (osk_cperk_prepare_hit) */
+    u8 pad_z;
+    u32 crit_spell;      /* CRDT SPEL, cast on the target by a critical hit; 0 none */
 } OskHit;
 
 typedef struct OskDefense {
@@ -223,6 +282,7 @@ typedef struct OskDefense {
     f32 stagger_resist;  /* 0..1 (Tower of Strength = 0.5) */
     f32 reflect_chance;  /* 0..1 (Reflect Blows = 0.1) */
     f32 dodge_chance;    /* 0..1 (Deft Movement = 0.1) */
+    f32 reflect_damage;  /* actor value ReflectDamage, %: this much of the health a melee blow takes is returned */
 } OskDefense;
 
 typedef struct OskHitResult {
@@ -232,11 +292,12 @@ typedef struct OskHitResult {
     f32 stamina;         /* stamina spent blocking */
     u8 killed, stagger, block_hit, guard_break; /* guard_break: blocking emptied stamina -> stagger */
     u8 critical;         /* 1 = critical hit triggered */
-    u8 reflected;        /* 1 = Reflect Blows triggered */
+    u8 reflected;        /* 1 = reflect_damage goes back: Reflect Blows (then damage is 0), actor value ReflectDamage */
     u8 dodged;           /* 1 = Deft Movement dodged hit */
     u8 disarmed;         /* 1 = Disarming Bash disarmed target */
     f32 stagger_mag;     /* stagger duration/magnitude in seconds */
     f32 reflect_damage;  /* damage reflected back to attacker */
+    u32 crit_spell;      /* the caller casts this spell on the target; 0 none */
 } OskHitResult;
 
 /* Applies the hit to `target`: block, then armour (or elemental/magic resist + ward + Elemental Protection). */

@@ -149,7 +149,7 @@ typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
 
 /* Format dialogue choice with (Persuade) / (Intimidate) / (Bribe: X Gold) suffix if not already present. */
 void osk_ui_talk_format_choice(const char *text, u8 tag, s32 bribe_cost, char *out, u32 cap);
-/* Skyrim.esm GMST speech check (tier: 0 VeryEasy=10, 1 Easy=40, 2 Average=55, 3 Hard=70, 4 VeryHard=80). */
+/* Skyrim.esm GLOB speech check (tier: 0 VeryEasy=10, 1 Easy=25, 2 Average=50, 3 Hard=75, 4 VeryHard=100). */
 int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amulet_bonus);
 /* Skyrim.esm GMST bribe cost (fBribeCostCurve=1.4, fBribeScale=0.5, fBribeSpeechcraftMult=0.1). */
 s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill);
@@ -259,11 +259,12 @@ s32 osk_ui_quantity_value(void);
 typedef struct OskUiGift {
     u32 target_ref;
     u32 target_base;
-    u32 filter_list;   /* optional FLST of accepted items, 0 = all non-quest items */
+    u32 filter_list;   /* optional FLST of accepted items or their keywords, 0 = all non-quest items */
     const char *name;
     s32 disposition;   /* current disposition (0..100), updated on gift */
     void (*on_gift)(void *user, u32 target_ref, u32 item_form, s32 count, s32 value);
     void *user;
+    int stolen;        /* 1 = stolen things can be given too */
 } OskUiGift;
 int osk_ui_open_gift(const OskUiGift *g);
 

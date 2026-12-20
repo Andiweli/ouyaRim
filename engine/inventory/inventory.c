@@ -1143,16 +1143,10 @@ int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult 
                     school_av = gm.skill;
                 const int sidx = school_av - OSK_AV_ALTERATION;
                 f32 sk = player_skill(school_av);
-                if (sk < 0.f) sk = 0.f;
-                f32 x = sk * 0.0025f; /* fMagicCasterPCSkillCostBase */
-                f32 skill_mult = 1.f - (x > 0.f ? powf(x, 0.65f) : 0.f); /* fMagicPCSkillCostScale */
-                if (skill_mult < 0.f) skill_mult = 0.f;
                 OskInvEnchBonuses eb;
                 osk_inv_total_bonuses(&eb);
                 f32 red = (sidx >= 0 && sidx < 5) ? eb.school_cost_pct[sidx] * 0.01f : 0.f;
-                if (red < 0.f) red = 0.f;
-                if (red > 1.f) red = 1.f;
-                cur -= cst * skill_mult * (1.f - red);
+                cur -= osk_ench_charge_drain(cst, sk, red);
                 if (cur <= 0.f) { cur = 0.f; out->depleted = 1; }
                 set_charge(weapon_form, at, hand, cur, mx);
                 out->triggered_ench = 1;

@@ -8,6 +8,30 @@
 
 #include "core/log.h"
 
+/* ------------------------------------------------------------------ what enchantments use and are worth */
+static f32 skill_share(f32 skill, f32 per_point, f32 exponent) { /* what is left of a cost at this skill */
+    const f32 x = skill * per_point, k = x > 0.f ? 1.f - powf(x, exponent) : 1.f;
+    return k > 0.f ? k : 0.f;
+}
+f32 osk_ench_charge_drain(f32 cost, f32 skill, f32 fortify) {
+    static OskRecGmstCache c[2];
+    const f32 k = skill_share(skill, osk_rec_gmst_f32_cached(&c[0], "fMagicCasterPCSkillCostBase", 0.0025f),
+                              osk_rec_gmst_f32_cached(&c[1], "fMagicPCSkillCostScale", 0.65f));
+    return cost * k * (1.f - (fortify < 0.f ? 0.f : fortify > 1.f ? 1.f : fortify));
+}
+f32 osk_ench_crafted_cost(f32 cost, f32 skill) {
+    static OskRecGmstCache c[4];
+    if (!(cost > 0.f)) return 0.f;
+    return osk_rec_gmst_f32_cached(&c[0], "fEnchantingSkillCostMult", 3.f) * powf(cost, osk_rec_gmst_f32_cached(&c[1], "fEnchantingCostExponent", 1.1f)) *
+           skill_share(skill, osk_rec_gmst_f32_cached(&c[2], "fEnchantingSkillCostBase", 0.005f), osk_rec_gmst_f32_cached(&c[3], "fEnchantingSkillCostScale", 0.5f));
+}
+f32 osk_ench_item_value(f32 base, f32 max_charge, f32 ench_cost) {
+    static OskRecGmstCache c[2];
+    if (base == 0.f) return 0.f;
+    return base + osk_rec_gmst_f32_cached(&c[0], "fEnchantmentPointsMult", 0.12f) * max_charge +
+           osk_rec_gmst_f32_cached(&c[1], "fEnchantmentEffectPointsMult", 8.f) * ench_cost;
+}
+
 #define XD_NAMES 64
 typedef struct Xd {
     u16 has, level;

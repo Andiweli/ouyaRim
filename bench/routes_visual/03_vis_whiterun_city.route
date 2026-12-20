@@ -1,0 +1,12 @@
+# Fast visual test route 3: Whiterun Plains District (separate worldspace 0x0001A26F, dense city statics, doors, Dragonsreach).
+route vis_whiterun_city
+mode free
+world 0x0001A26F
+dt 0.0333333
+warmup 4
+hour 12
+weather 0x0010A240
+duration 6
+wp 0 22600 -8200 -3150 35 -5
+wp 3 24500 -7200 -3120 20 -5
+wp 6 24500 -7200 -3120 20 -5

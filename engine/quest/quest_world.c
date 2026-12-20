@@ -210,6 +210,8 @@ void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
     if (from && from != to) osk_q_item_add(qs, from, base, -count);
     if (to) osk_q_item_add(qs, to, ref == item && ref ? ref : base, count);
     if (base) item_moved_events(qs, ref, base, count, from, to);
+    /* 'REMP'. V1, the kind of removal, stays 0: the calls that end here do not say */
+    if (base && count > 0 && from == OSK_PLAYER_REF && to != OSK_PLAYER_REF) osk_quest_story_item_removed(qs, OSK_PLAYER_REF, ref, 0, base, 0);
 }
 void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container) {
     if (qs && base && container && count > 0) osk_q_item_move(qs, base, count, OSK_PLAYER_REF, container);
@@ -306,11 +308,17 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
 }
 
 /* who killed whom, lately (the ragdoll takes the blow from the killer's side) */
-static struct { u32 victim, killer; } s_kills[16];
+static struct { u32 victim, killer, source; } s_kills[16];
 static u32 s_kill_n;
 u32 osk_quest_ref_killer(u32 victim) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_kills); i++)
         if (s_kills[i].victim == victim) return s_kills[i].killer;
+    return 0;
+}
+
+u32 osk_q_kill_source(u32 victim) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_kills); i++)
+        if (s_kills[i].victim == victim) return s_kills[i].source;
     return 0;
 }
 
@@ -320,6 +328,8 @@ u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
     if (killer) {
         s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].victim = victim;
         s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].killer = killer;
+        const QLive *hit = osk_q_live(qs, victim, OSK_QLIVE_HIT);
+        s_kills[s_kill_n % OSK_ARRAY_COUNT(s_kills)].source = hit && hit->a == killer ? hit->src : 0;
         s_kill_n++;
     }
     if (osk_quest_actor_state(qs, victim) & OSK_QAS_DEFERRED_KILL) { /* Actor.StartDeferredKill: it dies at EndDeferredKill */
@@ -327,6 +337,8 @@ u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer) {
         return 0;
     }
     osk_q_actor_died(qs, victim, killer);
+    QLive *body = victim != OSK_PLAYER_REF ? osk_q_live_set(qs, victim, OSK_QLIVE_BODY, OSK_Q_LIVE_STAYS) : NULL; /* until somebody finds it ('DEAD') */
+    if (body) body->a = killer;
     qs->q3.kills++;
     const OskRecRefLoc *l = osk_q_refl(qs, victim);
     u32 loc = l && l->location ? l->location : qs->player_location;

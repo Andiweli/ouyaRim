@@ -113,6 +113,12 @@ static struct {
     AppMagicHitFn on_hit;
     void (*on_cast)(u32 spell);
     void (*on_effect)(u32 ref, u32 spell, u32 mgef);
+    void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+    void (*on_word_unlocked)(u32 shout);
+    int silent;              /* a script's cast: it tells the quests itself */
+    OskMagicSpell fx_spell;  /* the last one effect_report looked up */
+    struct { u32 id, spell, mgef; } fx_script[8]; /* script effects reaching somebody, until their own event tells how long */
+    u32 fx_script_n;
     void (*on_equip_shout)(u32 shout);
     int (*shout_words)(const u32 words[3]);
     int (*shout_learned)(const u32 words[3]);
@@ -431,10 +437,46 @@ int app_magic_summon_state(u32 *npc_out, f32 *rem_out, f32 *fade_out) {
     return M.summon_npc != 0;
 }
 
+/* An effect takes hold of `ref` (0 = the player): the quests' scripts hear of it, and with on_effect_ex for how long. */
+static void effect_tell(u32 ref, u32 spell, u32 mgef, f32 duration, f32 magnitude) {
+    if (M.silent) return;
+    if (!ref) ref = 0x14u;
+    const u32 c = M.m.event_caster; /* 0 the player, 1 nobody known */
+    if (M.on_effect_ex) M.on_effect_ex(ref, spell, mgef, c == 0 ? 0x14u : c == 1u ? 0u : c, duration, magnitude);
+    else if (M.on_effect) M.on_effect(ref, spell, mgef);
+}
+static const OskMagicEffect *effect_of(u32 spell, u32 mgef) {
+    if (M.fx_spell.form_id != spell && !osk_magic_load_spell(&M.data, spell, &M.fx_spell)) {
+        memset(&M.fx_spell, 0, sizeof M.fx_spell);
+        return NULL;
+    }
+    for (u32 i = 0; i < M.fx_spell.effect_count; i++)
+        if (M.fx_spell.effects[i].mgef == mgef) return &M.fx_spell.effects[i];
+    return NULL;
+}
+static void effect_report(u32 ref, u32 spell, u32 mgef) { /* as the spell's record has it */
+    const OskMagicEffect *e = effect_of(spell, mgef);
+    effect_tell(ref, spell, mgef, e ? (f32)e->duration : 0.f, e ? e->magnitude : 0.f);
+}
+/* Archetype Script: all it does is run its ActiveMagicEffect script. The magic module's event has the duration and the
+ * magnitude after the perks and a dual cast, so the script is started from there; only once per contact (a concentration
+ * spell sends the event every frame). */
+static void script_effect(u32 id, const OskMagicSpecialEvent *e) {
+    for (u32 i = 0; i < M.fx_script_n; i++) {
+        if (M.fx_script[i].id != id || M.fx_script[i].spell != e->spell || M.fx_script[i].mgef != e->mgef) continue;
+        M.fx_script[i] = M.fx_script[--M.fx_script_n];
+        OSK_LOGI("magic: script effect %08x on %08x (spell %08x, mag %.1f, %.0f s)", (unsigned)e->mgef, (unsigned)id,
+                 (unsigned)e->spell, (double)e->magnitude, (double)e->duration);
+        effect_tell(id, e->spell, e->mgef, e->duration, e->magnitude);
+        return;
+    }
+}
+
 static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     (void)user;
     if (!e) return;
     switch (e->kind) {
+    case OSK_MSPEC_SCRIPT: script_effect(id, e); break;
     case OSK_MSPEC_SUMMON:
         if (e->active) {
             M.summon_spell = e->spell;
@@ -655,7 +697,18 @@ static void h_cast(void *user, u32 spell) {
 }
 static void h_effect(void *user, u32 id, u32 spell, u32 mgef) {
     (void)user;
-    if (M.on_effect) M.on_effect(id ? id : 0x14u, spell, mgef);
+    const OskMagicEffect *e = effect_of(spell, mgef);
+    if (!e || e->archetype != OSK_MGEF_ARCH_SCRIPT) {
+        effect_report(id, spell, mgef);
+        return;
+    }
+    const u32 cap = OSK_ARRAY_COUNT(M.fx_script);
+    for (u32 i = 0; i < M.fx_script_n; i++)
+        if (M.fx_script[i].id == id && M.fx_script[i].spell == spell && M.fx_script[i].mgef == mgef) return;
+    if (M.fx_script_n == cap) memmove(M.fx_script, M.fx_script + 1, sizeof M.fx_script[0] * --M.fx_script_n);
+    M.fx_script[M.fx_script_n].id = id;
+    M.fx_script[M.fx_script_n].spell = spell;
+    M.fx_script[M.fx_script_n++].mgef = mgef;
 }
 /* Words of a shout the player has unlocked. None until the quests (Dragon Rising) or a dragon soul unlock the first:
  * such a shout cannot be equipped, so a new game cannot shout (issue #16). */
@@ -1167,6 +1220,8 @@ void app_magic_init(const AppMagicInit *in) {
     M.on_hit = in->on_hit;
     M.on_cast = in->on_cast;
     M.on_effect = in->on_effect;
+    M.on_effect_ex = in->on_effect_ex;
+    M.on_word_unlocked = in->on_word_unlocked;
     M.on_equip_shout = in->on_equip_shout;
     M.shout_words = in->shout_words;
     M.shout_learned = in->shout_learned;
@@ -1272,6 +1327,7 @@ void app_magic_shutdown(void) {
 
 int app_magic_autoplay(void) { return M.auto_showcase ? 2 : M.autoplay; }
 const OskMagic *app_magic_state(void) { return &M.m; }
+void app_magic_set_perks(const struct OskPerkOwner *o) { osk_magic_set_perks(&M.m, o); }
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored) {
     return M.ok ? osk_magic_ward_absorb(&M.m, incoming_damage, ward_broke, magicka_restored) : incoming_damage;
 }
@@ -1450,6 +1506,7 @@ static int spell_unlock_shout(u32 form) {
         if (!M.shout_ok[i] || M.shouts[i].form_id != form) continue;
         if (!M.unlock_shout(form, M.shout_woops[i])) return 0;
         if (M.cur_shout == i) shout_equip_i(i, 0);
+        if (M.on_word_unlocked) M.on_word_unlocked(form);
         return 1;
     }
     return 0;
@@ -1458,6 +1515,73 @@ static int spell_unlock_shout(u32 form) {
 const OskUiMagic *osk_app_ui_magic(void) {
     static const OskUiMagic m = {spell_list, spell_select, spell_unlock_shout};
     return &m;
+}
+
+/* ------------------------------------------------------------------ scripts and the console */
+static u32 voice_form(void) { return !M.m.shout ? 0u : power_on() ? M.power.form_id : M.m.shout->form_id; }
+int app_magic_hold(u32 form, int slot, int on) {
+    if (!M.ok || slot < OSK_APP_HAND_LEFT || slot > OSK_APP_HAND_VOICE) return 0;
+    if (slot == OSK_APP_HAND_VOICE) {
+        const u32 now = voice_form();
+        if (!on) {
+            if (!now || (form && form != now)) return 1;
+            if (power_on()) power_unequip_if_active(now);
+            else voice_clear();
+            return 1;
+        }
+        if (form && form == now) return 1;
+        for (int i = 0; i < MAX_SHOUTS; i++)
+            if (M.shout_ok[i] && M.shouts[i].form_id == form) {
+                shout_equip_i(i, 1);
+                return voice_form() == form;
+            }
+        if (!app_magic_has_power(form)) app_magic_learn(form);
+        if (!app_magic_has_power(form)) return 0;
+        power_equip(form);
+        return voice_form() == form;
+    }
+    if (!on) {
+        const int i = M.equipped[slot];
+        if (i >= 0 && (!form || M.spells[i].form_id == form)) equip(slot, -1);
+        return 1;
+    }
+    const int i = spell_index(form);
+    if (i < 0) return 0;
+    if (M.equipped[slot] != i) equip(slot, i);
+    return M.equipped[slot] == i;
+}
+u32 app_magic_dispel(u32 ref, u32 spell) {
+    if (!M.ok) return 0;
+    const u32 id = actor_id(ref);
+    if (!spell) return osk_magic_dispel(&M.m, id, 0.f);
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) { /* the module's next update ends them, and undoes what they changed */
+        OskMagicActive *a = &M.m.active[i];
+        if (a->remaining > 0.f && a->target == id && a->spell == spell) a->remaining = 1e-5f, n++;
+    }
+    return n;
+}
+u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) {
+    static OskMagicSpell s; /* (big; the effects it leaves keep no pointer to it) */
+    if (!M.ok || !spell || !osk_magic_load_spell(&M.data, spell, &s)) return 0;
+    for (u32 i = 0; i < s.effect_count; i++)
+        if (s.effects[i].archetype == OSK_MGEF_ARCH_SUMMON || s.effects[i].archetype == OSK_MGEF_ARCH_REANIMATE) return 0;
+    const AppMagicHitFn on_hit = M.on_hit;
+    f32 pos[3] = {0.f, 0.f, 0.f};
+    const f32 dir[3] = {0.f, 1.f, 0.f};
+    if (target != 0x14u) osk_actors_position(target, pos, NULL);
+    M.on_hit = hit;
+    M.silent = 1;
+    const u32 n = osk_magic_apply_spell_from(&M.m, &s, caster == 0x14u ? 0u : caster ? caster : 1u, actor_id(target), 1.f, pos, dir, 1);
+    M.silent = 0;
+    M.on_hit = on_hit;
+    return n;
+}
+void app_magic_interrupt(void) {
+    if (M.ok) osk_magic_cancel(&M.m);
+}
+void app_magic_set_voice_recovery(f32 seconds) {
+    if (M.ok) M.m.shout_cooldown = seconds > 0.f ? seconds : 0.f;
 }
 
 void app_magic_weapon_taken(void) {
@@ -2067,9 +2191,9 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
         if (M.m.shout && M.on_shout && lv >= 1 && lv <= 3)
             nr = M.on_shout(M.m.shout->form_id, lv, M.m.shout->spells[lv - 1].form_id, f->fwd, reached, 16);
         const OskMagicSpell *sp = nr ? &M.m.shout->spells[lv - 1] : NULL;
-        for (u32 r = 0; r < nr && M.on_effect; r++)
+        for (u32 r = 0; r < nr; r++)
             for (u32 e = 0; e < sp->effect_count; e++)
-                M.on_effect(reached[r], sp->form_id, sp->effects[e].mgef); /* conditioned ones too: the quest checks them */
+                effect_report(reached[r], sp->form_id, sp->effects[e].mgef); /* conditioned ones too: the quest checks them */
     }
     { /* T-HUD2: a hand fizzle (not enough magicka) flashes the magicka bar; a fizzle that no hand made is a shout
        * pressed while it recharges (osk_magic shout path) and flashes the shout meter */

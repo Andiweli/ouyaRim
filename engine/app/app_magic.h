@@ -73,6 +73,12 @@ typedef struct AppMagicInit {
     /* Optional (appended): the player knows a word of the shout, unlocked or not (a word wall taught it): the menu lists
      * it, greyed out until a dragon soul unlocks its first word. */
     int (*shout_learned)(const u32 words[3]);
+    /* Optional (appended): a dragon soul unlocked the next word of the shout (story event New Voice Power). */
+    void (*on_word_unlocked)(u32 shout);
+    /* Optional (appended): on_effect with who cast it (0x14 = the player, 0 = not known), its seconds (0 = none of its own)
+     * and its magnitude; takes on_effect's place. An effect of archetype Script comes once each time it takes hold of
+     * somebody, so that its ActiveMagicEffect script starts, and finishes when the duration is over. */
+    void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -127,6 +133,8 @@ void app_magic_load(const OskSaveImage *img); /* no MAGC chunk = starting loadou
 /* One-line summary for logs / osk-sim (valid until the next call). */
 const char *app_magic_status(void);
 const OskMagic *app_magic_state(void);
+struct OskPerkOwner;
+void app_magic_set_perks(const struct OskPerkOwner *o);
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
 f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
 /* Player only: app_magic_av_bonus without what stones, shrines, the base diseases and vampire / werewolf abilities give:
@@ -166,5 +174,19 @@ int app_magic_is_soul_trapped(u32 ref);
 int app_magic_consume_soul_trap(u32 ref);
 /* issue #4: SHOU `form` breathes fire (a spell of it does fire damage). 1 when it cannot be told, so no breath is lost. */
 int app_magic_shout_is_fire(u32 form);
+
+/* What scripts and the console do with magic. Refs: 0x14 (or 0) = the player. */
+enum { OSK_APP_HAND_LEFT = 0, OSK_APP_HAND_RIGHT = 1, OSK_APP_HAND_VOICE = 2 };
+/* Puts a spell, power or shout (learnt first when needed) into a hand or the voice slot, or takes it out: form 0 =
+ * whatever is there. 1 when the slot is now as asked. */
+int app_magic_hold(u32 form, int slot, int on);
+/* Ends what `spell` (0 = every spell) does to the actor now; abilities stay. Returns how many effects. */
+u32 app_magic_dispel(u32 ref, u32 spell);
+/* A spell of a script reaches `target` at once (Spell.RemoteCast, DoCombatSpellApply). Nothing is told to the quests:
+ * the caller does. hit: what the app makes of it, in place of AppMagicInit.on_hit. Conjurations are left out (the quest
+ * system makes those). Returns the number of effects applied. */
+u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
+void app_magic_interrupt(void);               /* the player's cast breaks off */
+void app_magic_set_voice_recovery(f32 seconds); /* until the next shout */
 
 #endif

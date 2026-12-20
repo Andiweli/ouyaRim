@@ -169,9 +169,11 @@ typedef struct AnimSet {
     u8 lazy, load_state;        /* T-CHARS4: on-demand set (creatures), SL_* */
     u8 pend_n, pend_fail;       /* reads in flight; 1 = a read failed, 2 = could not queue (retry) */
     void *pend[CLIP_COUNT + 1]; /* read buffers (clips, then the skeleton) */
+    OskStreamId pend_sid[CLIP_COUNT + 1]; /* stream ids for in-flight clip/skeleton reads */
     u32 pend_size[CLIP_COUNT + 1];
     u64 pend_key[CLIP_COUNT + 1];
     void *src_pend;             /* T-DRAUGRF: async read of a clip's source skeleton (not resident in any set) */
+    OskStreamId src_sid;        /* stream id for in-flight source skeleton read */
     u32 src_size;
     u64 src_key;                /* the source being / last read (one attempt per set load) */
     f32 unused_t;               /* seconds without an active actor (on-demand sets unload after 30 s) */
@@ -223,6 +225,7 @@ typedef struct SkinSlot {
     u8 set;
     u8 state;
     u16 submesh_count;
+    OskStreamId sid;          /* in-flight stream request id (header or skin data) */
     u32 refs;
     u32 entries;              /* palette_index_count */
     u32 skin_off, skin_size;
@@ -1034,9 +1037,19 @@ static void furn_cancel_pending(int wait) {
     for (u32 i = 0; i < G.set_count; i++) {
         AnimSet *S = &G.sets[i];
         bleed_drop(S); /* issue #4 (every set) */
-        if (!S->furn) continue;
-        for (int k = 0; k < FU_COUNT * FC_COUNT + QIDLE_MAX; k++) {
-            FurnClip *fc = k < FU_COUNT * FC_COUNT ? &S->furn[k] : &S->qidle[k - FU_COUNT * FC_COUNT];
+        if (S->furn) {
+            for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
+                FurnClip *fc = &S->furn[k];
+                if (fc->pend_state == FP_READY) { free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
+                else if (fc->pend_state == FP_FLIGHT) {
+                    int c = osk_stream_cancel(fc->pend_id);
+                    if (c == 1 || c < 0) { if (c == 1) free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
+                    else fc->pend_drop = 1; /* the callback frees it */
+                } else fc->pend_state = FP_NONE;
+            }
+        }
+        for (int k = 0; k < QIDLE_MAX; k++) {
+            FurnClip *fc = &S->qidle[k];
             if (fc->pend_state == FP_READY) { free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
             else if (fc->pend_state == FP_FLIGHT) {
                 int c = osk_stream_cancel(fc->pend_id);
@@ -1045,8 +1058,8 @@ static void furn_cancel_pending(int wait) {
             } else fc->pend_state = FP_NONE;
         }
     }
-    if (!wait) return;
-    for (u32 spin = 0; spin < 20000; spin++) {
+    if (!wait || !osk_stream_initialized()) return;
+    for (u32 spin = 0;; spin++) {
         int busy = 0;
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; G.sets[i].furn && k < FU_COUNT * FC_COUNT && !busy; k++) busy = G.sets[i].furn[k].pend_state == FP_FLIGHT;
@@ -1056,7 +1069,8 @@ static void furn_cancel_pending(int wait) {
             for (int k = 0; k < 3 + SN_COUNT && !busy; k++)
                 busy = (k < 3 ? &G.sets[i].bleed[k] : &G.sets[i].sneak[k - 3])->pend_state == FP_FLIGHT;
         if (!busy) return;
-        osk_stream_pump(1000);
+        if (spin == 20000) OSK_LOGW("actors: furn_cancel_pending still draining slow IO");
+        osk_stream_pump(10000);
         osk_thread_sleep_us(100);
     }
 }
@@ -1370,11 +1384,15 @@ static void set_read_done(void *user, OskStreamId id, OskResult r, void *dst, u3
     AnimSet *S = &G.sets[rd->set];
     (void)id;
     if (rd->slot == CLIP_COUNT + 1) { /* T-DRAUGRF source skeleton */
+        S->src_sid = 0;
+        if (S->load_state != SL_FLIGHT) { free(dst); S->src_pend = NULL; return; }
         if (r != OSK_OK) { free(dst); S->src_pend = NULL; }
         else S->src_size = size;
         if (S->pend_n) S->pend_n--;
         return;
     }
+    S->pend_sid[rd->slot] = 0;
+    if (S->load_state != SL_FLIGHT) { free(dst); S->pend[rd->slot] = NULL; return; }
     if (r != OSK_OK) { free(dst); S->pend[rd->slot] = NULL; S->pend_fail = 1; }
     else S->pend_size[rd->slot] = size;
     if (S->pend_n) S->pend_n--;
@@ -1394,8 +1412,10 @@ static void set_request(AnimSet *S) {
     S->pend_fail = 0;
     S->src_pend = NULL;
     S->src_key = 0;
+    S->src_sid = 0;
     for (int k = 0; k <= CLIP_COUNT; k++) {
         S->pend[k] = NULL;
+        S->pend_sid[k] = 0;
         S->pend_key[k] = keys[k];
         if (!keys[k]) continue;
         OskPak *pak = NULL;
@@ -1406,7 +1426,8 @@ static void set_request(AnimSet *S) {
         S->pend_n++;
         G.set_reads[S - G.sets][k].set = (u8)(S - G.sets);
         G.set_reads[S - G.sets][k].slot = (u8)k;
-        if (!osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, set_read_done, &G.set_reads[S - G.sets][k])) {
+        S->pend_sid[k] = osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, set_read_done, &G.set_reads[S - G.sets][k]);
+        if (!S->pend_sid[k]) {
             free(p); /* stream queue full: retry the whole set later */
             S->pend[k] = NULL;
             S->pend_n--;
@@ -1458,7 +1479,8 @@ static int set_request_source(AnimSet *S, u64 key) {
     S->pend_n++;
     G.set_reads[si][CLIP_COUNT + 1].set = (u8)si;
     G.set_reads[si][CLIP_COUNT + 1].slot = (u8)(CLIP_COUNT + 1);
-    if (!osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, set_read_done, &G.set_reads[si][CLIP_COUNT + 1])) {
+    S->src_sid = osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, set_read_done, &G.set_reads[si][CLIP_COUNT + 1]);
+    if (!S->src_sid) {
         free(p);
         S->src_pend = NULL;
         S->pend_n--;
@@ -1655,9 +1677,49 @@ static void skin_parse(SkinSlot *s) {
     s->state = SKIN_READY;
 }
 
+static void set_cancel_pending(void) {
+    for (u32 i = 0; i < G.set_count; i++) {
+        AnimSet *S = &G.sets[i];
+        if (S->load_state == SL_FLIGHT) S->load_state = SL_NONE;
+        for (int k = 0; k <= CLIP_COUNT; k++) {
+            if (S->pend_sid[k]) {
+                int c = osk_stream_cancel(S->pend_sid[k]);
+                if (c == 1 || c < 0) {
+                    if (c == 1) { free(S->pend[k]); S->pend[k] = NULL; }
+                    S->pend_sid[k] = 0;
+                }
+            }
+        }
+        if (S->src_sid) {
+            int c = osk_stream_cancel(S->src_sid);
+            if (c == 1 || c < 0) {
+                if (c == 1) { free(S->src_pend); S->src_pend = NULL; }
+                S->src_sid = 0;
+            }
+        }
+    }
+    if (osk_stream_initialized()) {
+        for (u32 spin = 0;; spin++) {
+            int busy = 0;
+            for (u32 i = 0; i < G.set_count && !busy; i++) {
+                if (G.sets[i].src_sid) busy = 1;
+                for (int k = 0; k <= CLIP_COUNT && !busy; k++)
+                    if (G.sets[i].pend_sid[k]) busy = 1;
+            }
+            if (!busy) break;
+            if (spin == 20000) OSK_LOGW("actors: set_cancel_pending still draining slow IO");
+            osk_stream_pump(10000);
+            osk_thread_sleep_us(100);
+        }
+    }
+    for (u32 i = 0; i < G.set_count; i++) set_drop_pending(&G.sets[i]);
+}
+
 static void skin_data_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
     SkinSlot *s = (SkinSlot *)user;
-    (void)id; (void)dst; (void)size;
+    (void)dst; (void)size;
+    if (s->sid != id) return;
+    s->sid = 0;
     if (s->state != SKIN_DATA) return;
     if (r != OSK_OK) { skin_fail(s); return; }
     skin_parse(s);
@@ -1665,7 +1727,9 @@ static void skin_data_done(void *user, OskStreamId id, OskResult r, void *dst, u
 
 static void skin_hdr_done(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
     SkinSlot *s = (SkinSlot *)user;
-    (void)id; (void)dst; (void)size;
+    (void)dst; (void)size;
+    if (s->sid != id) return;
+    s->sid = 0;
     if (s->state != SKIN_HDR) return;
     const OskPakEntry *e = osk_assets_find(s->key, NULL);
     if (r != OSK_OK || !e || s->hdr.magic != OSK_MESH_MAGIC || !(s->hdr.flags & OSK_MESH_F_SKINNED) ||
@@ -1678,7 +1742,8 @@ static void skin_hdr_done(void *user, OskStreamId id, OskResult r, void *dst, u3
     s->raw = (u8 *)osk_heap_alloc(G.heap, s->skin_size, 16);
     if (!s->raw) { s->state = SKIN_FAILED; return; }
     s->state = SKIN_DATA;
-    if (!osk_stream_request_range(s->key, s->skin_off, s->raw, s->skin_size, 0x7ffffe00u, skin_data_done, s)) {
+    s->sid = osk_stream_request_range(s->key, s->skin_off, s->raw, s->skin_size, 0x7ffffe00u, skin_data_done, s);
+    if (!s->sid) {
         osk_heap_free(G.heap, s->raw);
         s->raw = NULL;
         s->state = SKIN_RETRY; /* stream pool full: re-issued by skin_pump */
@@ -1688,7 +1753,29 @@ static void skin_hdr_done(void *user, OskStreamId id, OskResult r, void *dst, u3
 static void skin_issue_hdr(SkinSlot *s) {
     s->state = SKIN_HDR;
     memset(&s->hdr, 0, sizeof s->hdr);
-    if (!osk_stream_request_range(s->key, 0, &s->hdr, sizeof s->hdr, 0x7ffffe00u, skin_hdr_done, s)) s->state = SKIN_RETRY;
+    s->sid = osk_stream_request_range(s->key, 0, &s->hdr, sizeof s->hdr, 0x7ffffe00u, skin_hdr_done, s);
+    if (!s->sid) s->state = SKIN_RETRY;
+}
+
+static void skin_cancel_pending(void) {
+    for (u32 i = 0; i < SKIN_SLOTS; i++) {
+        SkinSlot *s = &G.skins[i];
+        if (s->state == SKIN_HDR || s->state == SKIN_DATA) s->state = SKIN_FAILED;
+        if (s->sid) {
+            int c = osk_stream_cancel(s->sid);
+            if (c == 1 || c < 0) s->sid = 0;
+        }
+    }
+    if (!osk_stream_initialized()) return;
+    for (u32 spin = 0;; spin++) {
+        int busy = 0;
+        for (u32 i = 0; i < SKIN_SLOTS && !busy; i++)
+            if (G.skins[i].sid) busy = 1;
+        if (!busy) return;
+        if (spin == 20000) OSK_LOGW("actors: skin_cancel_pending still draining slow IO");
+        osk_stream_pump(10000);
+        osk_thread_sleep_us(100);
+    }
 }
 
 static s16 skin_acquire(u64 key, u8 set) {
@@ -1702,7 +1789,7 @@ static s16 skin_acquire(u64 key, u8 set) {
     if (free_i < 0) {  /* evict an unreferenced slot */
         for (u32 i = 0; i < SKIN_SLOTS && free_i < 0; i++) {
             SkinSlot *s = &G.skins[i];
-            if (s->refs == 0 && (s->state == SKIN_READY || s->state == SKIN_FAILED)) {
+            if (s->refs == 0 && !s->sid && (s->state == SKIN_READY || s->state == SKIN_FAILED)) {
                 if (s->subs) osk_heap_free(G.heap, s->subs);
                 if (s->entry_skel) osk_heap_free(G.heap, s->entry_skel);
                 if (s->entry_inv) osk_heap_free(G.heap, s->entry_inv);
@@ -5064,6 +5151,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
 }
 
 void osk_actors_shutdown(void) {
+    skin_cancel_pending(); /* drain in-flight skin header/payload reads before freeing G.heap_mem or zeroing G */
+    set_cancel_pending();  /* drain in-flight on-demand anim set reads before zeroing G.set_reads */
     if (G.ok) {
         for (u32 i = 0; i < G.cfg.max_actors; i++)
             if (G.actors[i].active) actor_release(&G.actors[i]);

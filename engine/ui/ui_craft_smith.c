@@ -180,17 +180,22 @@ static void make_show(const CraftRow *r) {
     show_item(r->form, r->count);
     show_parts(r->rec);
 }
-static f32 make_xp(u32 form, u32 count) { /* Skyrim LE: 3 * (value * count)^0.65 + 25 */
+f32 ui_smith_make_xp(s32 value, u32 count) {
+    f32 total = (f32)value * (f32)(count ? count : 1u);
+    if (total < 1.f) total = 1.f;
+    return ui_gmst_f("fConstructibleSkillUseMult", 3.f) * powf(total, ui_gmst_f("fConstructibleSkilluseExp", 0.65f)) +
+           ui_gmst_f("fConstructibleSkillUseConst", 25.f);
+}
+f32 ui_smith_improve_xp(s32 value, f32 h0, f32 h1) {
+    const f32 v = value > 1 ? (f32)value : 1.f;
+    return fmaxf(0.f, h1 - h0) * ui_gmst_f("fTemperingSkillUseMult", 1.f) *
+           (ui_gmst_f("fTemperingSkillUseItemValMult", 8.f) * powf(v, ui_gmst_f("fTemperingSkillUseItemValExp", 0.6f)) +
+            ui_gmst_f("fTemperingSkillUseItemValConst", 25.f));
+}
+static f32 make_xp(u32 form, u32 count) {
     OskItemInfo it;
     osk_items_get(form, &it);
-    f32 total = (f32)it.value * (f32)(count ? count : 1u);
-    if (total < 1.f) total = 1.f;
-    return 3.f * powf(total, 0.65f) + 25.f;
-}
-static f32 smith_gmst(const char *name, f32 fallback) {
-    OskRecGmst g;
-    if (ui_row("GMST", osk_rec_edid_hash(name), &g, sizeof g) && g.type == 'f' && isfinite(g.v.f)) return g.v.f;
-    return fallback;
+    return ui_smith_make_xp(it.value, count);
 }
 static void make(void *user, int button) {
     (void)user, (void)button;
@@ -307,15 +312,7 @@ static void improve(void *user, int button) {
         if (worn_l && !worn_r) osk_inv_equip_hand(form, 1, 1);
         else osk_inv_equip(form, 1);
     }
-    /* TESV.exe FUN_0059b720: (newQ - oldQ) * fTemperingSkillUseMult * (fTemperingSkillUseScale * pow(val, fTemperingSkillUseExp) + fTemperingSkillUseOffset). */
-    const f32 base_val = base_it.value > 1 ? (f32)base_it.value : 1.f;
-    const f32 dq = m.quality > old_q ? (f32)(m.quality - old_q) : 1.f;
-    const f32 t_mult = smith_gmst("fTemperingSkillUseMult", 1.0f);
-    const f32 t_scale = smith_gmst("fTemperingSkillUseScale", 3.0f);
-    const f32 t_exp = smith_gmst("fTemperingSkillUseExp", 0.65f);
-    const f32 t_off = smith_gmst("fTemperingSkillUseOffset", 25.0f);
-    const f32 xp = dq * t_mult * (t_scale * powf(base_val, t_exp) + t_off);
-    craft_done(xp, 0, 0);
+    craft_done(ui_smith_improve_xp(base_it.value, osk_item_quality_health(old_q), osk_item_quality_health(m.quality)), 0, 0);
 }
 static void improve_choose(CraftRow *r) {
     static const char *const no[] = {"", "You lack the required components to improve this item", "You lack the required skill to improve this item",

@@ -199,7 +199,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
     for (u32 k = 0; k < g_ntgt && !want_rumor; k++) want_rumor = is_rumor_topic(qs, g_tgt[k]);
     for (u32 c = 0; g_ntgt && c < v->nchoices; c++) {
         int seen = 0;
-        for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == pick_key(v->choice_topic[c], v->speaker) && g_pickn[k] >= 3) seen = 1;
+        for (u32 k = 0; k < g_npicked; k++) if (g_picked[k] == pick_key(v->choice_topic[c], v->speaker) && g_pickn[k] >= 5) seen = 1;
         if (seen || topic_sets_skipped_stage(qs, quest, v->choice_topic[c])) continue;
         int dd = want_rumor && is_rumor_topic(qs, v->choice_topic[c]) ? 1 : topic_depth(qs, v->choice_topic[c]);
         /* T-QUEST8: a line that led nowhere (a persuasion that failed, MQ301's Balgruuf): another way first */
@@ -1087,7 +1087,7 @@ static void bot_equip_shout(OskQuestSys *qs, f32 dt) {
  * OnSpellCast on the player, OnMagicEffectApply of each of the spell's effects on each target. 0 = nothing to use. */
 static int bot_shout(OskQuestSys *qs) {
     if (!g_spel || g_bot.nshout_tried >= 64) return 0;
-    u32 best = 0, best_uses = 6, best_lv = 0;
+    u32 best = 0, best_uses = 14, best_lv = 0;
     const OskRecShou *sh = NULL;
     for (u32 i = 0; i < shou_count(); i++) { /* T-QUEST7: the least used one first, so every known shout gets its turn */
         u32 form;
@@ -1362,6 +1362,7 @@ static int bot_odahviing(OskQuestSys *qs, u32 quest) {
     static const f32 kTrap[3] = {30589.f, 4135.f, -80.f};
     s32 st = quest == MQ301 ? osk_quest_get_stage(qs, quest) : 0;
     if (st < 150 || st >= 180 || g_bot.world != WORLD || !bot_beaten(ODAHVIING)) return 0;
+    if (replay_var_int(qs, MQ301, "::dragonattackstage_var") < 4) return 0; /* down first: the trap's trigger only counts him then */
     RefState *r = osk_q_ref(qs, ODAHVIING, 1);
     if (!r || bot_d2(r->pos, kTrap) < 1.f) return 0;
     memcpy(r->pos, kTrap, 12);

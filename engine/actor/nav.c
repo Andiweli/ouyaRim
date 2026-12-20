@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "platform/thread.h"
 
 #define MAX_SLOTS 64
 #define SLOT_SHIFT 20
@@ -742,6 +743,17 @@ void osk_nav_shutdown(void) {
     if (!N.ok) return;
     for (u32 i = 0; i < MAX_SLOTS; i++)
         if (N.slots[i].state != SLOT_FREE || N.slots[i].key) slot_free(&N.slots[i]);
+    if (osk_stream_initialized()) {
+        for (u32 spin = 0;; spin++) {
+            int busy = 0;
+            for (u32 i = 0; i < MAX_SLOTS && !busy; i++)
+                if (N.slots[i].state == SLOT_LOADING && N.slots[i].sid) busy = 1;
+            if (!busy) break;
+            if (spin == 20000) OSK_LOGW("nav: osk_nav_shutdown still draining slow IO");
+            osk_stream_pump(10000);
+            osk_thread_sleep_us(100);
+        }
+    }
     route_drop();
     free(N.nodes); free(N.hash); free(N.heap); free(N.corridor);
     osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)(sizeof(Node) * NODE_CAP + sizeof(s32) * HASH_CAP +

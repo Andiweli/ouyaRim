@@ -9,8 +9,8 @@
 
 #define W ui_swf
 
-/* Skyrim.esm GMST speech challenge thresholds (iSpeechChallengeDifficulty*). */
-static const int k_speech_diff[5] = {10, 40, 55, 70, 80};
+/* Skyrim.esm GLOB SpeechVeryEasy .. SpeechVeryHard, the same as osk_quest_persuade_skill. */
+static const int k_speech_diff[5] = {10, 25, 50, 75, 100};
 
 int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amulet_bonus) {
     if (difficulty_tier < 0) difficulty_tier = 0;

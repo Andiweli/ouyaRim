@@ -7,6 +7,7 @@
 
 #include <osk/types.h>
 
+#include "game/perk_engine.h"
 #include "game/perks.h"
 #include "game/skills.h"
 
@@ -114,9 +115,9 @@ typedef struct OskCrimeGmst {
     f32 skill_penalty_mult;   /* fCrimeGoldSkillPenaltyMult (0.1) */
     f32 bribe_base;           /* fBribeBase (10.0) */
     f32 bribe_mult;           /* fBribeMult (0.3) */
-    f32 bribe_scale;          /* fBribeScale (1.0) */
-    f32 bribe_cost_curve;     /* fBribeCostCurve (1.5) */
-    f32 bribe_speech_mult;    /* fBribeSpeechcraftMult (0.03) */
+    f32 bribe_scale;          /* fBribeScale (0.5 Skyrim.esm) */
+    f32 bribe_cost_curve;     /* fBribeCostCurve (1.4 Skyrim.esm) */
+    f32 bribe_speech_mult;    /* fBribeSpeechcraftMult (0.1 Skyrim.esm) */
     f32 pickpocket_min_chance;/* fPickPocketMinChance (5.0) */
     f32 pickpocket_max_chance;/* fPickPocketMaxChance (90.0) */
     u32 loaded;
@@ -253,6 +254,9 @@ void osk_crime_set_thane(OskCrimeSys *c, OskHold hold, int is_thane);
 int osk_crime_can_use_thane(const OskCrimeSys *c, OskHold hold);
 int osk_crime_use_thane_immunity(OskCrimeSys *c, OskHold hold);
 void osk_crime_set_thieves_guild(OskCrimeSys *c, int is_member, int is_guildmaster, u32 influence_hold_mask);
+/* Thieves Guild: half the bounty, a quarter for the guildmaster or where the guild has its influence back (both: nothing up
+ * to 100 gold). Anyone else: (fBribeBase + bounty x (1 + fBribeMult)) x fBribeScale x a speech term (fBribeSpeechcraftMult,
+ * fBribeCostCurve) that falls from 1 at skill 0. Dialogue bribes are osk_speech_bribe_cost's. */
 u32 osk_crime_bribe_cost(const OskCrimeSys *c, OskHold hold, f32 speech_skill, int use_thieves_guild);
 /* Pays a guard bribe (Thieves Guild or Speechcraft Bribery): clears bounty & hostility WITHOUT confiscating stolen items. */
 int osk_crime_pay_bribe(OskCrimeSys *c, OskHold hold, u32 player_gold, f32 speech_skill, int use_thieves_guild,
@@ -286,7 +290,11 @@ int osk_crime_pay_fine(OskCrimeSys *c, OskHold hold, u32 player_gold, u32 *out_g
 /* Serves jail time in `hold`. Clears bounty, outputs days served (1..7, 1 day per 100 gold) and skill XP loss
  * fraction (0..1 of current level progress). Returns 1 if jailed, 0 if bounty == 0. */
 int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32 *out_skill_xp_lost);
-/* Applies Skyrim LE jail XP loss (reduces progress toward next skill level without lowering base skill levels). */
+/* What jail does to skills (TESV.exe 0x75fef0): floor(crime gold x fCrimeGoldSkillPenaltyMult) skills lose their whole
+ * progress to the next level, the least progress first; levels stay. Returns how many lost it. */
+u32 osk_crime_jail_skill_penalty(OskPlayerSkills *skills, u32 crime_gold, f32 penalty_mult);
+/* The same for the sentence osk_crime_go_to_jail / osk_crime_sleep_in_jail_bed ended last (100 gold a day when there
+ * was none), with the loaded setting. */
 void osk_crime_apply_jail_xp_loss(OskPlayerSkills *skills, u32 days_served);
 
 /* ---- Pickpocketing (exact Skyrim LE mechanics) ---- */
@@ -315,8 +323,13 @@ typedef struct OskPickpocketParams {
 
 /* Populates perk fields in `p` from a perk predicate (e.g. osk_skills_has_perk). */
 void osk_crime_pickpocket_fill_perks(OskPickpocketParams *p, OskPerkHasFn has_perk, void *user);
-/* Returns pickpocket success chance in [0.0, 90.0], or 100.0 for a key with Keymaster. */
+/* Success chance in [fPickPocketMinChance, fPickPocketMaxChance] of the loaded settings (5 and 90 without records), 0 when
+ * a perk is missing, 100 for a key with Keymaster. */
 f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p);
+/* With these settings. `thief` (may be NULL): the entries of "Modify Pickpocket Chance" (conditions on the target and the
+ * item) take the place of the Light Fingers, Night Thief and Cutpurse fields. */
+f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeGmst *g, const OskPerkOwner *thief,
+                                   u32 target_ref, u32 item_form);
 
 /* ---- OSKV Save Chunk 'CRIM' ---- */
 #define OSK_SAVE_CHUNK_CRIME OSK_FOURCC('C', 'R', 'I', 'M')

@@ -608,6 +608,8 @@ static int said_lately(u32 info, f32 within) {
 }
 
 int osk_dialogue_bark(u32 speaker, u32 subtype, int now) {
+    /* the game has them complain about being bumped into: a small bump, unless it said more (osk_quest_actor_bumped) */
+    if (D.ok && subtype == OSK_FOURCC('B', 'U', 'M', 'P')) osk_quest_actor_bump_noted(D.qs, speaker, PLAYER_REF);
     if (!D.ok || !D.nbarks || !speaker || D.state != ST_IDLE || !scene_audible(speaker)) return 0;
     const struct Speech *s = speech_of(speaker);
     if (s && (!now || s->scene)) return 0;
@@ -635,6 +637,7 @@ static void bark_say(u32 speaker, u32 info) {
     if (in->flags & OSK_INFO_F_SAY_ONCE) osk_quest_note_dialogue(D.qs, 0, info);
     const OskRecInfoResponse *r = (const OskRecInfoResponse *)osk_rec_list(D.t->info, src->responses, 4);
     fragment(info, speaker, OSK_SCR_FK_BEGIN);
+    if (D.nask && D.ask[0].sub == OSK_FOURCC('H', 'E', 'L', 'O')) osk_quest_story_hello(D.qs, 0, speaker, PLAYER_REF); /* 'AHEL' */
     speech_start(speaker, info, r, src->responses.count, 0);
     D.st.barks++;
     const u32 w = D.said_n < 8 ? D.said_n++ : 7;
@@ -942,6 +945,7 @@ void osk_dialogue_leave(void) {
 int osk_dialogue_begin(u32 actor) {
     if (!D.ok || !actor) return 0;
     if (D.state != ST_IDLE) osk_dialogue_end();
+    if (!osk_quest_is_talking_activator(D.qs, actor)) osk_quest_story_activate_actor(D.qs, 0, actor); /* 'AFAV': the player came up to them */
     memset(&D.view, 0, sizeof D.view);
     D.view.emotion = -1;
     D.speaker = actor;

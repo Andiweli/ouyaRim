@@ -220,7 +220,7 @@ static struct {
     OskInventory *cont;
     double saved[16];
     int nsaved, to_tween;
-    int barter;
+    int barter, gift;
     f32 rate;    /* what the merchant asks for a thing of value 1, and the other way */
     /* Live-NPC pickpocket preview state (set via osk_ui_set_pickpocket before opening container menu). */
     int pickpocket, pp_target_skill, pp_sleeping, pp_detected;
@@ -292,7 +292,7 @@ static u32 rows_of(const OskInventory *inv, Row *out, int cont) {
     const u32 all = osk_inv_list(inv, OSK_ICAT_ALL, idx, OSK_ARRAY_COUNT(idx));
     u32 n = 0;
     for (u32 i = 0; i < all; i++)
-        if (!V.barter || traded(&inv->s[idx[i]], cont)) out[n++] = (Row){idx[i], (u16)cont};
+        if ((!V.barter || traded(&inv->s[idx[i]], cont)) && (!V.gift || ui_gift_takes(&inv->s[idx[i]]))) out[n++] = (Row){idx[i], (u16)cont};
     s_sort = inv;
     qsort(out, n, sizeof *out, by_name);
     return n;
@@ -771,6 +771,7 @@ const SwfMenu swf_menu_barter = {barter_open, barter_request, inv_start, barter_
 /* ---- GiftMenu (followers, spouses, children) ---------------------------------------------------------------------- */
 static void gift_open(void) {
     V.barter = 0;
+    V.gift = 1;
     V.pickpocket = 0;
     open_lists(NULL);
     const OskUiGift *g = ui_inv_gift();
@@ -798,11 +799,12 @@ static void gift_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
         swfm_go(OSK_UI_NONE);
     }
 }
+static void gift_close(void) { V.gift = 0; }
 static void gift_tick(f32 dt) {
     (void)dt;
     if (V.rev != osk_inv_player()->revision) fill_list();
 }
-const SwfMenu swf_menu_gift = {gift_open, gift_request, inv_start, gift_tick, NULL, NULL};
+const SwfMenu swf_menu_gift = {gift_open, gift_request, inv_start, gift_tick, gift_close, NULL};
 
 /* ---- the four-way menu -------------------------------------------------------------------------------------------- */
 static void tween_open(void) {

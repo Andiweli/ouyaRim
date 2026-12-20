@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "game/rec_lookup.h"
+
 static const struct {
     const char *name;
     u32 faction_form;
@@ -44,9 +46,9 @@ void osk_crime_gmst_defaults(OskCrimeGmst *g) {
     g->skill_penalty_mult    = 0.1f;                          /* fCrimeGoldSkillPenaltyMult = 0.1 */
     g->bribe_base            = 10.0f;                         /* fBribeBase = 10.0 */
     g->bribe_mult            = 0.3f;                          /* fBribeMult = 0.3 */
-    g->bribe_scale           = 1.0f;                          /* fBribeScale = 1.0 */
-    g->bribe_cost_curve      = 1.5f;                          /* fBribeCostCurve = 1.5 */
-    g->bribe_speech_mult     = 0.03f;                         /* fBribeSpeechcraftMult = 0.03 */
+    g->bribe_scale           = 0.5f;                          /* fBribeScale = 0.5 (Skyrim.esm) */
+    g->bribe_cost_curve      = 1.4f;                          /* fBribeCostCurve = 1.4 (Skyrim.esm) */
+    g->bribe_speech_mult     = 0.1f;                          /* fBribeSpeechcraftMult = 0.1 (Skyrim.esm) */
     g->pickpocket_min_chance = 5.0f;                          /* fPickPocketMinChance = 5.0 */
     g->pickpocket_max_chance = 90.0f;                         /* fPickPocketMaxChance = 90.0 (Skyrim.esm) */
 }
@@ -392,6 +394,8 @@ int osk_crime_pay_fine(OskCrimeSys *c, OskHold hold, u32 player_gold, u32 *out_g
     return 1;
 }
 
+static u32 s_sentence_gold; /* crime gold of the sentence served last: what its skill penalty is reckoned from */
+
 int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32 *out_skill_xp_lost) {
     if (out_days_served) *out_days_served = 0u;
     if (out_skill_xp_lost) *out_skill_xp_lost = 0.f;
@@ -404,6 +408,7 @@ int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32
     if (days < 1u) days = 1u;
     if (days > 7u) days = 7u;
     const f32 xp_lost_frac = (f32)days / 7.0f;
+    s_sentence_gold = h->bounty;
 
     h->bounty = 0u;
     h->violent_bounty = 0u;
@@ -419,33 +424,28 @@ int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32
     return 1;
 }
 
+u32 osk_crime_jail_skill_penalty(OskPlayerSkills *skills, u32 crime_gold, f32 penalty_mult) {
+    if (!skills || !(penalty_mult > 0.f)) return 0u;
+    const f32 want = floorf((f32)crime_gold * penalty_mult);
+    u32 n = 0u;
+    while ((f32)n < want) {
+        int low = -1;
+        for (int i = 0; i < OSK_SKILL_COUNT; i++)
+            if (skills->xp[i] > 0.f && (low < 0 || skills->xp[i] < skills->xp[low])) low = i;
+        if (low < 0) break;
+        skills->xp[low] = 0.f;
+        n++;
+    }
+    if (n) skills->rev++;
+    return n;
+}
+
 void osk_crime_apply_jail_xp_loss(OskPlayerSkills *skills, u32 days_served) {
+    static OskRecGmstCache mult;
     if (!skills || days_served == 0u) return;
-    if (days_served > 7u) days_served = 7u;
-    /* Skyrim LE: deduct XP progress from up to `days_served` random skills with progress (never wiping all 18 skills!). */
-    int cand[OSK_SKILL_COUNT];
-    u32 cand_n = 0u;
-    for (int i = 0; i < OSK_SKILL_COUNT; i++) {
-        if (skills->xp[i] > 0.f) cand[cand_n++] = i;
-    }
-    if (cand_n == 0u) return;
-    u32 rng = (skills->rev ^ (days_served * 0x9E3779B9u) ^ 0xA511E9B3u);
-    if (!rng) rng = 0x51A9C3E7u;
-    const u32 count = days_served < cand_n ? days_served : cand_n;
-    const f32 keep = 1.0f - ((f32)days_served / 8.0f);
-    for (u32 k = 0; k < count; k++) {
-        rng ^= rng << 13;
-        rng ^= rng >> 17;
-        rng ^= rng << 5;
-        const u32 pick = k + (rng % (cand_n - k));
-        const int tmp = cand[k];
-        cand[k] = cand[pick];
-        cand[pick] = tmp;
-        const int sk = cand[k];
-        skills->xp[sk] *= keep;
-        if (skills->xp[sk] < 0.001f) skills->xp[sk] = 0.f;
-    }
-    skills->rev++;
+    const u32 gold = s_sentence_gold ? s_sentence_gold : days_served * 100u;
+    s_sentence_gold = 0u;
+    osk_crime_jail_skill_penalty(skills, gold, osk_rec_gmst_f32_cached(&mult, "fCrimeGoldSkillPenaltyMult", 0.1f));
 }
 
 /* ---- Pickpocketing ---- */
@@ -465,7 +465,17 @@ void osk_crime_pickpocket_fill_perks(OskPickpocketParams *p, OskPerkHasFn has_pe
 }
 
 f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p) {
-    if (!p) return 0.f;
+    static OskRecGmstCache lo, hi;
+    OskCrimeGmst g;
+    osk_crime_gmst_defaults(&g);
+    g.pickpocket_min_chance = osk_rec_gmst_f32_cached(&lo, "fPickPocketMinChance", g.pickpocket_min_chance);
+    g.pickpocket_max_chance = osk_rec_gmst_f32_cached(&hi, "fPickPocketMaxChance", g.pickpocket_max_chance);
+    return osk_crime_pickpocket_chance_ex(p, &g, NULL, 0u, 0u);
+}
+
+f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeGmst *g, const OskPerkOwner *thief,
+                                   u32 target_ref, u32 item_form) {
+    if (!p || !g) return 0.f;
     /* Hard perk gates */
     if (p->is_equipped_weapon && !p->perk_misdirection) return 0.f;
     if (p->is_equipped_armor && !p->perk_perfect_touch) return 0.f;
@@ -478,7 +488,7 @@ f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p) {
     const f32 t_skill = p->target_skill == p->target_skill ? (p->target_skill > 0.f ? p->target_skill : 0.f) : 0.f;
     const f32 val = p->item_value == p->item_value && p->item_value > 0.f ? p->item_value : 0.f;
     const f32 wt = p->item_weight == p->item_weight && p->item_weight > 0.f ? p->item_weight : 0.f;
-    const u8 lf = p->light_fingers_rank > 5u ? 5u : p->light_fingers_rank;
+    const u8 lf = thief ? 0u : p->light_fingers_rank > 5u ? 5u : p->light_fingers_rank;
 
     /* Base Skyrim LE Pickpocket formula with Light Fingers, Cutpurse, Night Thief, detection & equipped penalties. */
     const f32 skill_term = 40.0f + 1.5f * p_skill - 0.5f * t_skill;
@@ -490,13 +500,15 @@ f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p) {
     const f32 equip_pen = (p->is_equipped_weapon || p->is_equipped_armor) ? 25.0f : 0.0f;
 
     f32 chance = (skill_term - value_pen - weight_pen - detect_pen - equip_pen) * lf_mult;
-    if (p->is_gold && p->perk_cutpurse) chance *= 1.50f;
-    if (p->target_sleeping && p->perk_night_thief) chance += 25.0f;
+    if (!thief && p->is_gold && p->perk_cutpurse) chance *= 1.50f;
+    if (!thief && p->target_sleeping && p->perk_night_thief) chance += 25.0f;
     if (p->disease_penalty_pct == p->disease_penalty_pct && p->disease_penalty_pct > 0.f)
         chance -= p->disease_penalty_pct;
 
-    /* TESV.exe FUN_00598db0: clamp non-gated pickpocket chance to [fPickPocketMinChance (5%), fPickPocketMaxChance (90%)]. */
-    return clampf(chance, 5.0f, 90.0f);
+    if (thief) chance = osk_perk_value3(thief, OSK_EP_MODIFY_PICKPOCKET_CHANCE, target_ref, item_form, chance);
+
+    /* TESV.exe 0x598db0: the perks, then the clamp. */
+    return clampf(chance, g->pickpocket_min_chance, g->pickpocket_max_chance);
 }
 
 /* ---- OSKV Save Chunk 'CRIM' ---- */
@@ -736,9 +748,10 @@ u32 osk_crime_bribe_cost(const OskCrimeSys *c, OskHold hold, f32 speech_skill, i
         const u32 cost = bounty / 2u;
         return cost > 0u ? cost : 1u;
     }
-    /* Standard Speechcraft Bribery perk driven by Skyrim LE GMSTs (fBribeBase / fBribeMult / fBribeScale / fBribeSpeechcraftMult) */
-    const f32 sk = clampf(speech_skill, 0.f, 100.f);
-    const f32 speech_disc = clampf(1.0f - sk * (c->gmst.bribe_speech_mult * 0.2f), 0.35f, 1.0f);
+    /* The speech term of the dialogue bribe (osk_speech_bribe_cost: 1 + points short of 100 x fBribeSpeechcraftMult, to
+     * the power fBribeCostCurve) as a share of what it is without any skill, on the bounty instead of the levels. */
+    const f32 sk = clampf(speech_skill, 0.f, 100.f), sm = c->gmst.bribe_speech_mult > 0.f ? c->gmst.bribe_speech_mult : 0.f;
+    const f32 speech_disc = powf((1.f + (100.f - sk) * sm) / (1.f + 100.f * sm), c->gmst.bribe_cost_curve);
     const f32 raw = (c->gmst.bribe_base + (f32)bounty * (1.0f + c->gmst.bribe_mult)) * c->gmst.bribe_scale * speech_disc;
     const u32 out = (u32)floorf(raw + 0.5f);
     return out > 0u ? out : 1u;

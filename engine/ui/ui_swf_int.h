@@ -86,4 +86,20 @@ s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price); /* pays too; price for
 s32 ui_inv_move(int take, u32 idx, s32 count); /* take from / put into it; count 0 = the whole stack */
 void ui_inv_take_all(void);
 
+/* ---- the formulas of the skill menus, apart from their movies (game settings first, TESV.exe's values without them) ---- */
+/* ui_swf_lock.c. tier 0 Novice .. 4 Master */
+typedef struct UiLockTuning { f32 sweet, partial, breaks; } UiLockTuning; /* degrees, degrees, seconds a pick lasts */
+int ui_lock_tier(u32 lock_level);
+UiLockTuning ui_lock_tuning(int tier, f32 skill, f32 easier, u32 broken_picks);
+/* ui_swf_train.c: gold for the next level of a skill that is at `level` */
+s32 ui_train_cost(f32 level);
+/* ui_craft_smith.c: XP of making count things worth value each; of improving one from health h0 to h1 (1 + tier / 10) */
+f32 ui_smith_make_xp(s32 value, u32 count);
+f32 ui_smith_improve_xp(s32 value, f32 h0, f32 h1);
+/* ui_craft_magic.c */
+f32 ui_alchemy_power(f32 skill, f32 perks, f32 fortify_pct);  /* what an ingredient's magnitude or duration is multiplied by */
+f32 ui_enchant_strength(f32 skill, f32 fortify_pct, f32 perks);
+f32 ui_enchant_strike_cost(f32 cost_sum, f32 skill);          /* charge one hit takes; cost_sum of all its effects */
+f32 ui_enchant_max_charge(u32 soul);                          /* 1 petty .. 5 grand */
+
 #endif

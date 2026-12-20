@@ -1363,6 +1363,31 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     qs->ai_st.door_hops++;
 }
 
+/* Lock Doors / Unlock Doors: the doors at the package's location that have a lock, either side of them. Indoors that is the
+ * cell, as the location is where they sleep or work [ASSUMED], outside its radius. A door without a lock stays as it is. */
+static void ai_doors(OskQuestSys *qs, const AiActor *a, int lock) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!qs->t.door || !p || a->leaf >= p->leaves.count || (!a->goal_cell && !a->goal_world)) return;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    f32 radius = 0.f;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        if (in[i].role) continue;
+        if (in[i].kind == OSK_AIIN_BOOL && !in[i].a) return; /* "Lock Doors?" no */
+        if (in[i].kind == OSK_AIIN_LOCATION) radius = (f32)in[i].b;
+    }
+    const OskRecTableHeader *h = th(qs->t.door);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.door + h->keys_offset);
+    const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
+    for (u32 i = 0; i < h->count; i++) {
+        const OskRecDoor *d = &rows[i];
+        if (a->goal_cell ? d->cell != a->goal_cell : d->cell || d->world != a->goal_world || dist2d(d->pos, a->goal) > radius) continue;
+        const OskRecDoor *o = d->dest_door ? (const OskRecDoor *)osk_rec_find(qs->t.door, d->dest_door) : NULL;
+        if ((d->flags & 0x100u) && osk_q_ref_is_locked(qs, keys[i]) != lock) osk_quest_ref_set_locked(qs, keys[i], lock);
+        if (o && (o->flags & 0x100u) && osk_q_ref_is_locked(qs, d->dest_door) != lock) osk_quest_ref_set_locked(qs, d->dest_door, lock);
+    }
+}
+
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     a->walking = 0;
     if (!a->pkg || a->done) return;
@@ -1478,7 +1503,11 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             fin = 1;
         }
         break;
-    case OSK_AIPROC_ACQUIRE: case OSK_AIPROC_LOCK_DOORS: case OSK_AIPROC_UNLOCK_DOORS:
+    case OSK_AIPROC_ACQUIRE: /* quest_ai.osk does not say what they go for: on to what they do with it */
+        fin = 1;
+        break;
+    case OSK_AIPROC_LOCK_DOORS: case OSK_AIPROC_UNLOCK_DOORS:
+        ai_doors(qs, a, a->proc == OSK_AIPROC_LOCK_DOORS);
         fin = 1;
         break;
     case OSK_AIPROC_SAY: case OSK_AIPROC_DIALOGUE_ACTIVATE: {
@@ -1724,7 +1753,9 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         if (a->kind == OSK_QAI_DIR_HOLD && a->t < 60.f) move_step(qs, a, dt, a->radius);
         break;
     }
-    if (fin && !next_leaf(qs, a)) package_done(qs, a);
+    if (!fin) return;
+    a->moving = 0; /* there: the last step of a walk left it on, and IsMoving said so for good */
+    if (!next_leaf(qs, a)) package_done(qs, a);
 }
 
 /* ---------------------------------------------------------------- selection */
@@ -2335,7 +2366,7 @@ static void load_pass_step(OskQuestSys *qs) {
 /* ---------------------------------------------------------------- triggers */
 static int trig_disabled(OskQuestSys *qs, u32 form, const OskRecTrig *t) {
     const RefState *r = osk_q_ref(qs, form, 0);
-    if (r && (r->flags & RS_DELETED)) return 1;
+    if (osk_q_ref_gone(qs, form)) return 1;
     if (r && (r->flags & RS_DISABLED_SET)) return (r->flags & RS_DISABLED) != 0;
     if (osk_q_refl(qs, form)) return osk_quest_ref_disabled(qs, form);
     if (!t->enable_parent) return (t->flags & OSK_TRIG_F_INITIALLY_DISABLED) != 0;
@@ -4055,6 +4086,12 @@ int osk_q_destruction_stage(const OskQuestSys *qs, u32 ref) {
     const u32 st = k < OSK_Q_BREAK ? qs->breaks[k].stage : d ? dest_first(d) : 0xFF;
     return d && st != 0xFF ? (int)d->stage[st].index : -1;
 }
+int osk_q_destroyed(const OskQuestSys *qs, u32 ref) { /* its stage is one that destroys it, or a script said so (SetDestroyed) */
+    const OskRecDest *d = dest_of(qs, ref);
+    const u32 k = d ? break_slot((OskQuestSys *)qs, ref) : OSK_Q_BREAK;
+    if (k < OSK_Q_BREAK && qs->breaks[k].stage != 0xFF && (d->stage[qs->breaks[k].stage].flags & OSK_DESTF_DESTROY)) return 1;
+    return (osk_quest_actor_state(qs, ref) & OSK_QAS_DESTROYED) != 0;
+}
 void osk_q_clear_destruction(OskQuestSys *qs, u32 ref) {
     const u32 k = ref ? break_slot(qs, ref) : OSK_Q_BREAK;
     if (k == OSK_Q_BREAK) return;
@@ -4593,6 +4630,7 @@ void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 sour
     a[2] = osk_script_obj(projectile, 0);
     for (int i = 3; i < 7; i++) a[i] = osk_script_bool((flags >> (i - 3)) & 1u);
     qs->ai_st.hits++;
+    osk_q_live_hit(qs, victim, aggressor, source, flags);
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
     if (qs->t.dest) osk_quest_damage_object(qs, victim, OSK_QUEST_OBJECT_HIT_DAMAGE);
 }
@@ -4862,6 +4900,7 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
     a[1].type = OSK_SCR_T_INT;
     a[1].v.i = state;
     osk_q_ref_event(qs, actor, qs->n_oncombatstatechanged, a, 2);
+    if (!state) osk_q_live_combat_over(qs, actor);
     if (!state) osk_q_combat_over(qs, actor);
     else if (target == OSK_PLAYER_REF) combat_assist(qs, actor);
 }
@@ -5179,6 +5218,7 @@ static int activate_ref(OskQuestSys *qs, u32 target, u32 actor) {
     RefState *r = osk_q_ref(qs, target, 0);
     int blocked = r && (r->flags & RS_BLOCK_ACT);
     qs->ai_st.activations++;
+    if (!blocked && actor == OSK_PLAYER_REF && is_actor(qs, target) && !osk_q_ref_dead(qs, target)) osk_quest_story_activate_actor(qs, 0, target); /* 'AFAV' */
     const int was_open = osk_quest_door_open(qs, target), locked = osk_q_ref_is_locked(qs, target);
     if (!blocked) osk_q_activate_children(qs, target);
     if (!blocked && !(locked && is_actor(qs, actor))) osk_q_door_swing(qs, target);
@@ -5511,6 +5551,8 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 self = self_ref(qs, c), idle = arg_ref(qs, c, 0);
     if (getenv("OSK_QG_TRACE")) OSK_LOGI("QG idle %08x plays %08x", (unsigned)self, (unsigned)idle);
+    QLive *last = self && idle ? osk_q_live_set(qs, self, OSK_QLIVE_IDLE, OSK_Q_LIVE_STAYS) : NULL; /* IsLastIdlePlayed */
+    if (last) last->a = idle;
     if (self && idle && is_rider(qs, self)) {
         u32 i = 0;
         while (i < qs->nidle_play && qs->idle_play[i].ref != self) i++;
@@ -5782,6 +5824,8 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->nnear = qs->near_next = qs->near_cell = qs->near_world = 0;
     qs->cl_active = qs->cx_active = 0;
     qs->sleep_stop = 0;
+    qs->nlive = 0;
+    qs->body_t = 0.f;
 }
 
 /* After a version 2 load restored the runtime tables: values that point into the replaced session are rebuilt. */

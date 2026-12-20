@@ -302,6 +302,7 @@ u32 osk_quest_story_pick_lock(OskQuestSys *qs, u32 actor, u32 lock_ref);        
 u32 osk_quest_story_activate_actor(OskQuestSys *qs, u32 loc, u32 actor);                                   /* 'AFAV' */
 u32 osk_quest_story_dialogue(OskQuestSys *qs, u32 loc, u32 actor1, u32 actor2);                            /* 'ADIA' */
 u32 osk_quest_story_hello(OskQuestSys *qs, u32 loc, u32 actor1, u32 actor2);                               /* 'AHEL' */
+u32 osk_quest_story_quest_start(OskQuestSys *qs, u32 quest); /* 'QSTR': the module raises it itself when a quest has started */
 u32 osk_quest_story_item_removed(OskQuestSys *qs, u32 owner, u32 item_ref, u32 loc, u32 item, s32 remove_type); /* 'REMP' */
 u32 osk_quest_story_infection(OskQuestSys *qs, u32 from_actor, u32 disease);                               /* 'INFC' */
 u32 osk_quest_story_cure(OskQuestSys *qs, u32 disease);                                                    /* 'CURE' */
@@ -593,7 +594,8 @@ enum {
     OSK_QASK_FURNITURE /* form bits of the furniture the actor uses */, OSK_QASK_MARKER_IN_USE /* a = marker, b = ignore reserved */,
     OSK_QASK_FRAME_RATE /* a = 0 average, 1 min, 2 max */,
     OSK_QASK_GRAPH_VARIABLE /* s, a = 0 float, 1 int, 2 bool: one the scripts did not set */,
-    OSK_QASK_GIFT_FILTER /* ref = NPC_: form bits of its FLST (GNAM) */, OSK_QASK_CRIME_GROUP /* ref = FACT, a = FACT in its crime group */
+    OSK_QASK_GIFT_FILTER /* ref = NPC_: form bits of its FLST (GNAM) */, OSK_QASK_CRIME_GROUP /* ref = FACT, a = FACT in its crime group */,
+    OSK_QASK_KNOCK_STATE /* OSK_QKNOCK_* of an actor */
 };
 /* RELA record between two actor bases. rank: -4 archnemesis .. 4 lover. assoc: ASTP form; parent: `a` is the association's
  * parent side (ASTP "parent" title); family: ASTP "family association" flag. */
@@ -656,6 +658,20 @@ u32 osk_quest_leveled_added(const OskQuestSys *qs, u32 list, u32 i, u32 *form, s
 u32 osk_quest_ingredient_known(const OskQuestSys *qs, u32 ingr); /* Ingredient.Learn*: bit i = effect i */
 void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse);       /* the player mounted it */
 void osk_quest_add_stolen_value(OskQuestSys *qs, u32 faction, s32 value, int crime); /* GetStolenItemValue*: stolen from its members */
+/* ---- live state: what only the game sees, for the condition functions and natives that ask for it (quest_live.c).
+ * Nothing of it is saved. Without these calls the conditions answer from what the quest module itself knows. */
+enum { OSK_QDOOR_NONE = 0, OSK_QDOOR_OPEN, OSK_QDOOR_OPENING, OSK_QDOOR_CLOSED, OSK_QDOOR_CLOSING }; /* GetOpenState */
+int osk_quest_door_state(const OskQuestSys *qs, u32 ref);        /* on its way for as long as its DRAN row says */
+void osk_quest_ref_set_lock_broken(OskQuestSys *qs, u32 ref);    /* the lock was forced: IsLockBroken until it is locked again */
+enum { OSK_QKNOCK_NORMAL = 0, OSK_QKNOCK_EXPLODE, OSK_QKNOCK_EXPLODE_LEAD_IN, OSK_QKNOCK_OUT, OSK_QKNOCK_OUT_LEAD_IN, OSK_QKNOCK_QUEUED,
+       OSK_QKNOCK_GET_UP, OSK_QKNOCK_DOWN, OSK_QKNOCK_WAIT }; /* GetKnockStateEnum */
+void osk_quest_actor_knocked(OskQuestSys *qs, u32 actor, int state, f32 seconds); /* seconds <= 0: not known; then it gets up */
+/* Somebody walked into `actor`: a small bump, or a large one (at a run). direction: degrees from the way it faces. */
+void osk_quest_actor_bumped(OskQuestSys *qs, u32 actor, u32 by, int small, f32 direction);
+void osk_quest_actor_bump_noted(OskQuestSys *qs, u32 actor, u32 by); /* a small one, unless osk_quest_actor_bumped just told */
+enum { OSK_QMOT_ATTACK = 1, OSK_QMOT_POWER_ATTACK = 2, OSK_QMOT_STAGGERED = 4, OSK_QMOT_RECOILING = 8, OSK_QMOT_CASTING = 16, OSK_QMOT_DUAL_CASTING = 32 };
+void osk_quest_actor_motion(OskQuestSys *qs, u32 actor, u32 motion); /* OSK_QMOT_* bits, whenever they change */
+
 int osk_quest_in_chargen(const OskQuestSys *qs, int *no_save, int *no_wait, int *show_message); /* Game.SetInChargen */
 
 /* TRDT emotion of the line an actor says now: 0 neutral, 1 anger, 2 disgust, 3 fear, 4 sad, 5 happy, 6 surprise, 7 puzzled;
@@ -919,6 +935,7 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
 #define OSK_QHIT_SNEAK 2u
 #define OSK_QHIT_BASH 4u
 #define OSK_QHIT_BLOCKED 8u
+#define OSK_QHIT_CRITICAL 16u /* not an argument of OnHit: GetLastHitCritical */
 void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 projectile, u32 flags);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
 /* T-QUEST7: a shout (spell `spell`) blown from `pos` along `dir` (NULL: all around): OnHit with the spell as the source

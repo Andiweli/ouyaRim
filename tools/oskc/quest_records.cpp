@@ -166,6 +166,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     const u32 T_QUST = tag("QUST"), T_GLOB = tag("GLOB"), T_LCTN = tag("LCTN"), T_ACHR = tag("ACHR"),
               T_REFR = tag("REFR"), T_CELL = tag("CELL"), T_VMAD = tag("VMAD");
     std::vector<const Record *> qust, glob, lctn, achr, refr;
+    std::unordered_map<u32, std::vector<const Record *>> lctn_stack; /* all plugin versions in load order */
     std::unordered_map<u32, u32> cell_loc;  // interior CELL -> XLCN
     std::vector<const Record *> cells, ext_cells;
     // T-QUEST7: activators that answer a shout (MQShoutTrigger and its children: the fog of MQ204 and Sovngarde): placed
@@ -202,6 +203,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         if (r.type != T_QUST && r.type != T_GLOB && r.type != T_LCTN && r.type != T_ACHR && r.type != T_REFR &&
             r.type != T_CELL)
             continue;
+        if (r.type == T_LCTN && !r.deleted()) lctn_stack[r.form_id].push_back(&r);
         if (lo.winner(r.form_id) != &r || r.deleted()) continue;
         if (r.type == T_QUST) qust.push_back(&r);
         else if (r.type == T_GLOB) glob.push_back(&r);
@@ -377,22 +379,32 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         if (const Subrecord *s = d.find(tag("KWDA")))
             for (u32 i = 0; i + 4 <= s->size; i += 4) kw.push_back(sink.ref(*r, rd32(s->data + i), "KWDA"));
         LocInfo &li = locs[r->form_id];
-        for (const auto &s : d.subs()) {
-            if (s.type == tag("LCSR") || s.type == tag("ACSR")) {  // {LCRT, ref, world/cell, s16 x, s16 y}
-                for (u32 i = 0; i + 16 <= s.size; i += 16) {
-                    u32 t = sink.ref(*r, rd32(s.data + i), "LCSR.type"), rf = sink.ref(*r, rd32(s.data + i + 4), "LCSR");
-                    refs.push_back(t);
-                    refs.push_back(rf);
-                    li.refs.emplace_back(t, rf);
-                    extra_refs.insert(rf);
-                }
-            } else if (s.type == tag("LCUN") || s.type == tag("ACUN")) {  // {NPC_, ref, location}
-                for (u32 i = 0; i + 12 <= s.size; i += 12) {
-                    u32 n = sink.ref(*r, rd32(s.data + i), "LCUN.npc"), rf = sink.ref(*r, rd32(s.data + i + 4), "LCUN");
-                    uniq.push_back(n);
-                    uniq.push_back(rf);
-                    li.uniques.emplace_back(n, rf);
-                    extra_refs.insert(rf);
+        std::set<std::pair<u32, u32>> seen_refs, seen_uniques;
+        const auto &stack = lctn_stack[r->form_id];
+        for (const Record *lr : stack) {
+            RecordData ld;
+            if (!lo.read(*lr, ld)) continue;
+            for (const auto &s : ld.subs()) {
+                if (s.type == tag("LCSR") || s.type == tag("ACSR")) {  // {LCRT, ref, world/cell, s16 x, s16 y}
+                    for (u32 i = 0; i + 16 <= s.size; i += 16) {
+                        u32 t = sink.ref(*lr, rd32(s.data + i), "LCSR.type"), rf = sink.ref(*lr, rd32(s.data + i + 4), "LCSR");
+                        if (seen_refs.insert({t, rf}).second) {
+                            refs.push_back(t);
+                            refs.push_back(rf);
+                            li.refs.emplace_back(t, rf);
+                            extra_refs.insert(rf);
+                        }
+                    }
+                } else if (s.type == tag("LCUN") || s.type == tag("ACUN")) {  // {NPC_, ref, location}
+                    for (u32 i = 0; i + 12 <= s.size; i += 12) {
+                        u32 n = sink.ref(*lr, rd32(s.data + i), "LCUN.npc"), rf = sink.ref(*lr, rd32(s.data + i + 4), "LCUN");
+                        if (seen_uniques.insert({n, rf}).second) {
+                            uniq.push_back(n);
+                            uniq.push_back(rf);
+                            li.uniques.emplace_back(n, rf);
+                            extra_refs.insert(rf);
+                        }
+                    }
                 }
             }
         }

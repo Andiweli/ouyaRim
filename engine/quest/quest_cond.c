@@ -14,6 +14,7 @@
 
 #include <osk/actor_values.h>
 #include <osk/packages.h>
+#include <osk/records_magic.h>
 
 #include <math.h>
 #include <stddef.h>
@@ -275,7 +276,10 @@ static u32 pkg_ref(const OskQuestSys *qs, u32 actor, u32 index) {
     default: return in->a;
     }
 }
-static int is_child(const OskQuestSys *qs, u32 ref) {
+static u32 race_of(OskQuestSys *qs, u32 ref);
+static int is_child(OskQuestSys *qs, u32 ref) { /* the race says so (DATA 0x4); without race records, the voice */
+    const OskRecRace *r = qs->t.race ? (const OskRecRace *)osk_rec_find(qs->t.race, race_of(qs, ref)) : NULL;
+    if (r) return (r->flags & 4u) != 0;
     switch (osk_quest_voice_type(qs, ref)) { case 0x13ae8u: case 0x13ae9u: return 1; default: return 0; } /* MaleChild, FemaleChild */
 }
 /* ---- every other condition function of TESV.exe (its script function table, opcode 0x1000 + index) ----
@@ -308,7 +312,16 @@ enum {
     CF_GET_GRAPH_VARIABLE_INT = 675, CF_WORN_HAS_KEYWORD = 682, CF_GET_NO_BLEEDOUT_RECOVERY = 694, CF_GET_SHOULD_HELP = 705,
     CF_IS_IGNORING_COMBAT = 710, CF_IS_UNDEAD = 715, CF_GET_REAL_HOURS_PASSED = 716, CF_IS_UNLOCKED_DOOR = 718, CF_IS_HOSTILE_TO_ACTOR = 719,
     CF_GET_TARGET_HEIGHT = 720, CF_IS_POISON = 721, CF_WORN_APPAREL_HAS_KEYWORD_COUNT = 722, CF_GET_ITEM_HEALTH_PERCENT = 723,
-    CF_DOES_NOT_EXIST = 726
+    CF_DOES_NOT_EXIST = 726,
+    /* live state (quest_live.c), packages, spells */
+    CF_MENU_MODE = 36, CF_GET_KNOCKED_STATE = 107, CF_IS_WAITING = 111, CF_IS_PC_SLEEPING = 175, CF_IS_TIME_PASSING = 265, CF_IS_HORSE_STOLEN = 282,
+    CF_IS_ACTOR_USING_A_TORCH = 306, CF_GET_TOTAL_PERSUASION_NUMBER = 315, CF_IS_FLEEING = 329, CF_IS_TALKING_ACTIVATOR_ACTOR = 370,
+    CF_IS_KILLER_OBJECT = 409, CF_GET_GROUP_TARGET_COUNT = 416, CF_IS_LAST_IDLE_PLAYED = 450, CF_GET_LAST_HIT_CRITICAL = 508,
+    CF_GET_ACTORS_IN_HIGH = 554, CF_GET_CURRENT_CASTING_TYPE = 571, CF_IS_DUAL_CASTING = 627, CF_GET_LAST_BUMP_DIRECTION = 642,
+    CF_EP_TEMPERING_ITEM_IS_ENCHANTED = 659, CF_EP_TEMPERING_ITEM_HAS_KEYWORD = 660, CF_IS_ATTACKING = 672, CF_IS_POWER_ATTACKING = 673,
+    CF_EP_MAGIC_SPELL_HAS_KEYWORD = 693, CF_EP_MAGIC_SPELL_HAS_SKILL = 696, CF_IS_STAGGERED = 701, CF_IS_RECOILING = 702, CF_IS_PATHING = 704,
+    CF_GET_COMBAT_GROUP_MEMBER_COUNT = 709, CF_SPELL_HAS_CASTING_PERK = 713, CF_IS_BEING_RIDDEN = 714,
+    CF_GET_KNOCK_STATE_ENUM = 725, CF_IS_ON_FLYING_MOUNT = 730
 };
 /* What TESV.exe's function leaves as its result when its subject is missing or nothing of the kind has happened, by
  * index ('.' = not a condition function). Live state none of the module's data tells (animation, combat moves, VATS, the
@@ -488,6 +501,21 @@ static f32 extreme_rank(OskQuestSys *qs, u32 subj, int highest) {
         if (!any || (highest ? v > best : v < best)) best = v;
     }
     return (f32)best;
+}
+static int spell_row(const OskQuestSys *qs, u32 form, OskRecSpel *out) {
+    return form && qs->cb.form_row && qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), form, out, sizeof *out);
+}
+static u32 motion_of(OskQuestSys *qs, u32 ref) { const QLive *l = osk_q_live(qs, ref, OSK_QLIVE_MOTION); return l ? l->b : 0; }
+static u32 fights(OskQuestSys *qs, u32 ref) { /* whom, 0 nobody */
+    const u32 *k = ref ? osk_q_kv(qs, KV_COMBAT, ref, 0, 0) : NULL;
+    return k && *k && !ref_dead(qs, ref) && !ref_dead(qs, *k) ? *k : 0;
+}
+/* Those who fight `subj`'s enemy with it, itself included. */
+static u32 combat_group(OskQuestSys *qs, u32 subj) {
+    const u32 enemy = fights(qs, subj);
+    u32 n = enemy != 0;
+    for (u32 i = 0; enemy && i < OSK_Q_AI_MAX; i++) n += qs->ai_ref[i] && qs->ai_ref[i] != subj && fights(qs, qs->ai_ref[i]) == enemy;
+    return n;
 }
 /* ---- the conditions with no case above. Always known for a condition function of the game. ---- */
 static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskCondCtx *ctx, f32 *v) {
@@ -724,7 +752,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     case CF_IS_CARRYABLE: RET(subj && osk_q_item_row(qs, osk_q_ref_base(qs, subj), NULL, NULL));
     case CF_PLAYER_KNOWS: { const u32 *k = p1 ? osk_q_kv(qs, KV_WORD, p1, 0, 0) : NULL; RET(k && *k); }
     case CF_GET_PERMANENT_ACTOR_VALUE: { f32 f = 0.f; if (is_actor(qs, subj)) osk_quest_actor_value(qs, subj, (int)p1, 1, &f); RET(f); }
-    case CF_GET_IS_LOCK_BROKEN: RET(0);
+    case CF_GET_IS_LOCK_BROKEN: { const RefState *r = subj ? osk_q_ref(qs, subj, 0) : NULL; RET(r && (r->flags & RS_LOCK_BROKEN)); }
     case CF_IS_IN_CRITICAL_STAGE: RET(subj && osk_q_x(qs, subj, OSK_QX_CRITICAL) == p1);
     case CF_GET_INFAMY: case CF_GET_INFAMY_VIOLENT: case CF_GET_INFAMY_NON_VIOLENT: {
         const u32 f = p1 ? p1 : is_actor(qs, subj) ? osk_q_crime_faction(qs, subj) : 0;
@@ -789,7 +817,101 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_GET_ITEM_HEALTH_PERCENT: { f32 f = subj ? 1.f : 0.f; if (subj) ask(qs, OSK_QASK_ITEM_HEALTH, subj, 0, 0, NULL, &f); RET(f); }
     case CF_DOES_NOT_EXIST: RET(subj == 0);
-    case 725: RET(is_actor(qs, subj) ? 0 : -1); /* GetKnockStateEnum: 0 = on its feet */
+    case CF_GET_KNOCK_STATE_ENUM: RET(is_actor(qs, subj) ? osk_q_knock_state(qs, subj) : -1); /* OSK_QKNOCK_*: 0 = on its feet */
+    case CF_GET_KNOCKED_STATE: RET(is_actor(qs, subj) && osk_q_knock_state(qs, subj) != OSK_QKNOCK_NORMAL);
+    case CF_GET_SECONDS_PASSED: RET(qs->last_dt);
+    case CF_MENU_MODE: RET(qs->vm && osk_script_menu_mode(qs->vm)); /* (which menu, p1, is not told) */
+    case CF_GET_ATTACKED: RET(osk_q_live(qs, subj, OSK_QLIVE_HIT) != NULL);
+    case CF_GET_LAST_HIT_CRITICAL: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_HIT); RET(l && (l->b & OSK_QHIT_CRITICAL)); }
+    case OSK_CF_GET_FRIEND_HIT: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_FRIEND_HIT); RET(l ? l->v : 0); }
+    case OSK_CF_IS_ACTOR_A_VICTIM: RET(osk_q_live(qs, subj, OSK_QLIVE_VICTIM) != NULL);
+    case CF_IS_WAITING: case CF_IS_FLEEING: {
+        const AiActor *a = ai_of(qs, subj);
+        RET(a && a->pkg && !a->done && a->proc == (func == CF_IS_WAITING ? OSK_AIPROC_WAIT : OSK_AIPROC_FLEE));
+    }
+    case OSK_CF_IS_TRESPASSING: {
+        u32 cell = 0;
+        const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_TRESPASS);
+        if (l) osk_q_ref_loc(qs, subj, NULL, NULL, NULL, &cell);
+        RET(l && cell == l->a);
+    }
+    case CF_IS_PC_SLEEPING: case CF_IS_TIME_PASSING: RET(qs->sleep_stop != 0);
+    case CF_IS_HORSE_STOLEN: { /* the horse the player rode last is somebody else's */
+        u32 o = 0;
+        RET(subj && osk_q_x(qs, 0, OSK_QX_LAST_HORSE) == subj && osk_quest_owner(qs, subj, &o) && o && o != 7u && o != OSK_PLAYER_REF);
+    }
+    case CF_IS_ACTOR_USING_A_TORCH: RET(is_actor(qs, subj) && osk_q_equipped_type(qs, subj, 0) == 11);
+    case CF_GET_TOTAL_PERSUASION_NUMBER: RET(osk_stat_get("Persuasions"));
+    case CF_IS_TALKING_ACTIVATOR_ACTOR: RET(subj && osk_quest_is_talking_activator(qs, subj));
+    case CF_IS_KILLER_OBJECT: { const u32 w = subj && ref_dead(qs, subj) ? osk_q_kill_source(subj) : 0; RET(w && p1 && (w == p1 || osk_q_form_in_list(qs, p1, w))); }
+    case OSK_CF_GET_GROUP_MEMBER_COUNT: case CF_GET_COMBAT_GROUP_MEMBER_COUNT: RET(combat_group(qs, subj));
+    case CF_GET_GROUP_TARGET_COUNT: RET(fights(qs, subj) != 0); /* one enemy each is all that is kept */
+    case CF_IS_LAST_IDLE_PLAYED: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_IDLE); RET(l && p1 && l->a == p1); }
+    case CF_GET_ACTORS_IN_HIGH: {
+        u32 n = 0;
+        for (u32 i = 0; i < OSK_Q_AI_MAX; i++) n += qs->ai_ref[i] && !ref_dead(qs, qs->ai_ref[i]) && osk_q_ref_loaded(qs, qs->ai_ref[i]) && !osk_quest_ref_disabled(qs, qs->ai_ref[i]);
+        RET(n);
+    }
+    case CF_GET_CURRENT_CASTING_TYPE: { OskRecSpel s; RET(subj && spell_row(qs, hand_spell(qs, subj, p1), &s) ? s.cast_type : 0); } /* 1 fire and forget, 2 concentration */
+    case CF_SPELL_HAS_CASTING_PERK: { /* the perk that halves the cost of the spell: the subject, or what it has in hand */
+        OskRecSpel s;
+        RET(p1 && (spell_row(qs, subj, &s) || spell_row(qs, hand_spell(qs, subj, 1), &s)) && s.half_cost_perk == p1);
+    }
+    case CF_EP_MAGIC_SPELL_HAS_KEYWORD: { /* the entry point's spell: of itself or of its effects */
+        const u32 *k = NULL;
+        u32 n = 0, has = 0, fx[16];
+        if (subj && osk_q_form_keywords_magic(qs, subj, &k, &n)) for (u32 i = 0; i < n; i++) has |= k[i] == p1;
+        const u32 nfx = subj && !has ? osk_q_magic_effects(qs, subj, fx, 16) : 0;
+        for (u32 e = 0; e < nfx && !has; e++)
+            if (osk_q_form_keywords_magic(qs, fx[e], &k, &n)) for (u32 i = 0; i < n; i++) has |= k[i] == p1;
+        RET(has);
+    }
+    case CF_EP_MAGIC_SPELL_HAS_SKILL: { /* actor value p1 (Destruction ...) */
+        u32 fx[16], has = 0;
+        const u32 n = subj ? osk_q_magic_effects(qs, subj, fx, 16) : 0;
+        OskRecMgef m;
+        for (u32 i = 0; i < n; i++) has |= qs->cb.form_row(qs->cb.user, OSK_FOURCC('M', 'G', 'E', 'F'), fx[i], &m, sizeof m) && (u32)m.skill == p1;
+        RET(has);
+    }
+    case CF_EP_TEMPERING_ITEM_IS_ENCHANTED: { /* the item on the bench: what its record says */
+        const u32 b = osk_q_ref_base(qs, subj), f = b ? b : subj, t = osk_q_fdir(qs, f);
+        OskRecWeap w;
+        OskRecArmo a;
+        if (!f || !qs->cb.form_row) RET(0);
+        if (t == OSK_FOURCC('W', 'E', 'A', 'P')) RET(qs->cb.form_row(qs->cb.user, t, f, &w, sizeof w) && w.enchantment);
+        RET(t == OSK_FOURCC('A', 'R', 'M', 'O') && qs->cb.form_row(qs->cb.user, t, f, &a, sizeof a) && a.enchantment);
+    }
+    case CF_EP_TEMPERING_ITEM_HAS_KEYWORD: { const u32 b = subj ? osk_q_ref_base(qs, subj) : 0; RET(subj && osk_q_item_has_keyword(qs, b ? b : subj, p1) > 0); }
+    case OSK_CF_IS_CASTING: RET((motion_of(qs, subj) & (OSK_QMOT_CASTING | OSK_QMOT_DUAL_CASTING)) != 0);
+    case CF_IS_DUAL_CASTING: RET((motion_of(qs, subj) & OSK_QMOT_DUAL_CASTING) != 0);
+    case CF_IS_ATTACKING: { /* the game's GetAttackState, or what it told */
+        f32 f = 0.f;
+        if (qs->wf.condition && subj && qs->wf.condition(qs->wf.user, 574, subj, 0, 0, &f) && f > 0.f) RET(1);
+        RET((motion_of(qs, subj) & (OSK_QMOT_ATTACK | OSK_QMOT_POWER_ATTACK)) != 0);
+    }
+    case CF_IS_POWER_ATTACKING: RET((motion_of(qs, subj) & OSK_QMOT_POWER_ATTACK) != 0);
+    case CF_IS_STAGGERED: RET((motion_of(qs, subj) & OSK_QMOT_STAGGERED) != 0);
+    case CF_IS_RECOILING: RET((motion_of(qs, subj) & OSK_QMOT_RECOILING) != 0);
+    case CF_GET_LAST_BUMP_DIRECTION: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_BUMP); RET(l ? l->v : 0); }
+    case OSK_CF_GET_ARRESTING_ACTOR: RET(osk_q_live(qs, subj, OSK_QLIVE_ARRESTING) != NULL);
+    case CF_IS_PATHING: { const AiActor *a = ai_of(qs, subj); RET(a && (a->moving || a->walking)); }
+    case CF_IS_BEING_RIDDEN: {
+        u32 n = 0;
+        for (u32 i = 0; subj && i < OSK_Q_AI_MAX; i++) n += qs->ai_ref[i] && qs->ai[i].mount == subj;
+        RET(n != 0);
+    }
+    case CF_IS_ON_FLYING_MOUNT: {
+        const AiActor *a = ai_of(qs, subj), *m = a && a->mount ? ai_of(qs, a->mount) : NULL;
+        RET(m && m->fly != 0);
+    }
+    case OSK_CF_GET_DISEASE: {
+        u32 sp = 0, n = 0;
+        for (u32 i = 0; subj && i < qs->kv_cap && !n; i++) {
+            const OskQuestSpellRow *r = qs->kv[i].kind && qs->kv[i].val && osk_q_kv_slot_ab(&qs->kv[i], KV_SPELL, subj, &sp) ? spell_info(qs, sp) : NULL;
+            n = r && r->type == OSK_SPEL_DISEASE;
+        }
+        RET(n);
+    }
     default: break;
     }
 #undef RET
@@ -864,13 +986,13 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)!(osk_quest_actor_state(qs, subj) & OSK_QAS_UNCONSCIOUS);
         return 1;
     case OSK_CF_IS_ALLOWED_TO_FLY: *v = (f32)(is_actor(qs, subj) && !(osk_quest_actor_state(qs, subj) & OSK_QAS_NO_FLY)); return 1;
-    case OSK_CF_IS_SMALL_BUMP: *v = (f32)is_actor(qs, subj); return 1; /* an actor whose last bump was no large one */
+    case OSK_CF_IS_SMALL_BUMP: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_BUMP); *v = (f32)(l && l->b); return 1; }
     case OSK_CF_GET_EQUIPPED_SHOUT: { /* issue #4: the shout it has in its voice slot (VoicePowers lines pick by it) */
         const u32 eq = ctx && ctx->shout && (subj == ctx->subject) ? ctx->shout : osk_quest_equipped_shout(qs, subj);
         *v = (f32)(p1 && eq == p1);
         return 1;
     }
-    case OSK_CF_GET_OPEN_STATE: *v = subj && osk_quest_door_open(qs, subj) ? 1.f : 3.f; return 1; /* 1 open, 3 closed */
+    case OSK_CF_GET_OPEN_STATE: *v = (f32)osk_quest_door_state(qs, subj); return 1; /* 1 open, 2 opening, 3 closed, 4 closing */
     case OSK_CF_IS_MOVING: {
         int mv = 0;
         osk_q_ai_cond_state(qs, subj, &mv, NULL, NULL);
@@ -905,7 +1027,7 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_DESTRUCTION_STAGE: *v = subj ? (f32)osk_q_destruction_stage(qs, subj) : 0.f; return 1;
-    case OSK_CF_GET_DESTROYED: *v = (f32)(subj && osk_q_destruction_stage(qs, subj) > 0 && ref_dead(qs, subj)); return 1;
+    case OSK_CF_GET_DESTROYED: *v = (f32)(subj && osk_q_destroyed(qs, subj)); return 1;
     case OSK_CF_IS_BLEEDING_OUT: *v = (f32)(subj && osk_quest_actor_bleeding(qs, subj)); return 1;
     case OSK_CF_GET_TALKED_TO_PC_PARAM: { const u32 o = use_alias ? alias_of(qs, quest, p1) : p1; *v = (f32)(o && osk_q_kv(qs, KV_TALKED, o, 0, 0) != NULL); return 1; }
     case OSK_CF_IS_IN_FAVOR_STATE: *v = (f32)((osk_quest_actor_state(qs, subj) & OSK_QAS_DOING_FAVOR) != 0); return 1;

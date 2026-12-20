@@ -1,4 +1,20 @@
 // Offline menu bake + presentation integration; all fixtures here are original test geometry.
+// The menus' behaviour (test_menu_behaviour) runs in a process of its own: they open each record table once.
+#define SwfImage EngineSwfImage // the converter has one too
+extern "C" {
+#include "combat/combat.h"
+#include "game/favorites.h"
+#include "game/skills.h"
+#include "inventory/inventory.h"
+#include "ui/ui_console.h"
+#include "ui/ui_loading.h"
+#include "ui/ui_model.h"
+#include "ui/ui_swf.h"
+#include "ui/ui_swf_craft.h"
+#include "ui/ui_swf_int.h"
+f32 osk_ui_wait_fade(void); // ui_swf_wait.c
+}
+#undef SwfImage
 #define main osk_hud_tool_main
 #include "../tools/oskc/main_hud.cpp"
 #undef main
@@ -11,8 +27,15 @@ extern "C" {
 #include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 }
+#include <common/pak_writer.h>
 #include <osk/oswz.h>
 #include <osk/texture.h>
+#include <osk/hash.h>
+#include <osk/records_magic.h>
+#include <osk/records_ui.h>
+#include <chrono>
+#include <cstdarg>
+#include <thread>
 #include <unistd.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "menus: %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
 
@@ -25,7 +48,969 @@ static void sprite(SwfMovie &m, u16 id, std::initializer_list<SwfPlace> list) {
     for (auto p : list) s.frames[0][depth++] = p;
     m.sprites[id] = s;
 }
-int main() {
+// ================================================================== what the menus do ==================================
+// Records of our own in a pak, movies of our own (an empty stage, some with a few lines of script), the real menu code.
+namespace beh {
+using osk::PakWriter;
+static int s_checks, s_fails;
+#define EXPECT(x) do { s_checks++; if (!(x)) { s_fails++; fprintf(stderr, "menus: %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
+#define EXPECT_NEAR(a, b, e) EXPECT(std::fabs((double)(a) - (double)(b)) <= (e))
+
+enum : u32 {
+    KW_FLOWER = 0x900, FLST_FLOWERS = 0x901, ROSE = 0x910, LILY = 0x911, ROCK = 0x912, RELIC = 0x913, PICK = 0xA, SKELETON_KEY = 0x3A070,
+    SWORD = 0x920, INGOT = 0x921, GEM_GRAND = 0x922, GEM_PETTY = 0x923, HERB_A = 0x924, HERB_B = 0x925,
+    BOOK = 0x930, NOTE = 0x931, TOME = 0x932, BLANK = 0x933,
+    FX_HEAL = 0x940, FX_FIRE = 0x941, FX_WARD = 0x942, ENCH_FIRE = 0x943,
+    SP_BOLT = 0x950, SP_WARD = 0x951, SHOUT = 0x952, POWER = 0x953,
+    PERK_A1 = 0x960, PERK_A2 = 0x961, PERK_B = 0x962,
+    LAB = 0x970, STONE = 0x971, TABLE = 0x972, KW_STONE = 0x88108, KW_LAB = 0x979,
+    LOAD_QUEST = 0x980, LOAD_NEVER = 0x981, LOAD_PLAIN = 0x982,
+};
+
+// ---- record tables
+struct Pool {
+    std::vector<u8> b{0};
+    u32 add(const char *t) { const u32 at = (u32)b.size(); b.insert(b.end(), t, t + strlen(t) + 1); return at; }
+};
+struct Rows {
+    u32 size = 0;
+    std::map<u32, std::vector<u8>> row;
+    std::vector<u32> lists;
+    template <class T> void put(u32 key, const T &r) { size = sizeof r; row[key].assign((const u8 *)&r, (const u8 *)&r + sizeof r); }
+    OskRecList list(const std::vector<u32> &e, u32 width) {
+        while (lists.size() % width) lists.push_back(0);
+        const OskRecList l = {(u32)(lists.size() / width), (u32)(e.size() / width)};
+        lists.insert(lists.end(), e.begin(), e.end());
+        return l;
+    }
+};
+static u32 tag(const std::string &t) { return OSK_FOURCC(t[0], t[1], t[2], t[3]); }
+static u32 bits(f32 f) { u32 u; memcpy(&u, &f, 4); return u; }
+static void add_payload(PakWriter &w, const std::string &type, OskRecTableHeader h, const std::vector<u8> &body) {
+    std::vector<u8> out(64 + body.size());
+    h.magic = OSK_RECORDS_MAGIC, h.version = OSK_RECORDS_VERSION, h.rec_type = tag(type);
+    memcpy(out.data(), &h, sizeof h);
+    memcpy(out.data() + 64, body.data(), body.size());
+    while (out.size() % 16) out.push_back(0);
+    w.add(osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, tag(type), 0), OSK_ASSET_RECORDS, out.data(), out.size());
+}
+static void add_table(PakWriter &w, const std::string &type, const Rows &t) {
+    OskRecTableHeader h{};
+    h.count = (u32)t.row.size(), h.row_size = t.size, h.keys_offset = 64;
+    h.rows_offset = (64 + h.count * 4 + 15) & ~15u;
+    h.lists_offset = (h.rows_offset + h.count * t.size + 15) & ~15u;
+    h.lists_count = (u32)t.lists.size();
+    std::vector<u8> body(h.lists_offset - 64 + t.lists.size() * 4, 0);
+    u32 i = 0;
+    for (auto &kv : t.row) {
+        memcpy(&body[i * 4], &kv.first, 4);
+        memcpy(&body[h.rows_offset - 64 + i++ * t.size], kv.second.data(), t.size);
+    }
+    if (!t.lists.empty()) memcpy(&body[h.lists_offset - 64], t.lists.data(), t.lists.size() * 4);
+    add_payload(w, type, h, body);
+}
+static void add_pool(PakWriter &w, const std::string &type, const Pool &p) {
+    OskRecTableHeader h{};
+    h.count = (u32)p.b.size(), h.row_size = 1, h.rows_offset = 64, h.key_kind = 0xFFFF;
+    add_payload(w, type, h, p.b);
+}
+static std::vector<u32> cond(u32 op, f32 want, u32 fn, u32 p1) { return {op << 5, bits(want), fn, p1, 0, 0, 0, 0}; }
+static const u64 k_model = 0x1234567890ull;
+
+static void write_records(const std::string &path) {
+    std::map<std::string, Rows> t;
+    Pool strp, stru, strl;
+    auto item = [&](const char *type, const char *name, s32 value, f32 weight, std::vector<u32> kw = {}) {
+        OskRecItem it{};
+        it.name = strp.add(name), it.value = value, it.weight = weight;
+        it.keywords = t[type].list(kw, 1);
+        return it;
+    };
+    auto misc = [&](u32 form, const char *name, s32 value, std::vector<u32> kw = {}) { t["MISC"].put(form, item("MISC", name, value, 1, kw)); };
+    misc(0xF, "Gold", 1);
+    misc(PICK, "Lockpick", 2);
+    misc(ROSE, "Rose", 30, {KW_FLOWER});
+    misc(LILY, "Lily", 4, {KW_FLOWER});
+    misc(ROCK, "Rock", 5);
+    misc(RELIC, "Relic", 500, {KW_FLOWER});
+    misc(INGOT, "Ingot", 7);
+    t["FLST"].put(FLST_FLOWERS, t["FLST"].list({KW_FLOWER}, 1));
+    OskRecWeap sword{};
+    sword.item = item("WEAP", "Test Sword", 100, 9), sword.damage = 10, sword.anim_type = 1, sword.speed = sword.reach = 1, sword.skill = OSK_AV_ONE_HANDED;
+    t["WEAP"].put(SWORD, sword);
+    OskRecSlgm gem{};
+    gem.item = item("SLGM", "Grand Gem", 200, 1), gem.soul = gem.capacity = 5;
+    t["SLGM"].put(GEM_GRAND, gem);
+    gem.item = item("SLGM", "Petty Gem", 10, 1), gem.soul = gem.capacity = 1;
+    t["SLGM"].put(GEM_PETTY, gem);
+    for (u32 k = 0; k < 2; k++) {
+        OskRecIngr g{};
+        g.item = item("INGR", k ? "Herb B" : "Herb A", 3, .1f);
+        g.effects = t["INGR"].list({FX_HEAL, bits(10.f), 0, 0}, 4);
+        t["INGR"].put(HERB_A + k, g);
+    }
+    auto book = [&](u32 form, const char *name, const char *text, u8 flags) {
+        OskRecBook b{};
+        b.item = item("BOOK", name, 10, 1), b.flags = flags, b.text = text ? strl.add(text) : 0;
+        t["BOOK"].put(form, b);
+    };
+    book(BOOK, "A Test of Books", "Once there was a test.", 0);
+    book(NOTE, "Note", "Read me.", 0);
+    book(TOME, "Spell Tome: Bolt", "Words of power.", 4);
+    book(BLANK, "Blank Book", nullptr, 0);
+    OskRecUbok ub{};
+    ub.model_key = 1, t["UBOK"].put(BOOK, ub);
+    ub.note = 1, t["UBOK"].put(NOTE, ub);
+    auto fx = [&](u32 form, const char *name, u32 flags, f32 cost, s32 skill, u32 min_skill, s32 av) {
+        OskRecMgef m{};
+        m.name = strp.add(name), m.flags = flags, m.base_cost = cost, m.skill = skill, m.min_skill = min_skill, m.actor_value = av, m.resist_av = m.second_av = -1;
+        t["MGEF"].put(form, m);
+    };
+    fx(FX_HEAL, "Restore Health", OSK_MGEF_F_POWER_MAGNITUDE | OSK_MGEF_F_NO_DURATION, .5f, -1, 0, OSK_AV_HEALTH);
+    fx(FX_FIRE, "Fire Damage", OSK_MGEF_F_HOSTILE | OSK_MGEF_F_DETRIMENTAL, 1.f, OSK_AV_DESTRUCTION, 25, OSK_AV_HEALTH);
+    fx(FX_WARD, "Ward", 0, .5f, OSK_AV_RESTORATION, 0, -1);
+    OskRecEnch en{};
+    en.name = strp.add("Burning"), en.delivery = 1, en.type = 6, en.effects = t["ENCH"].list({FX_FIRE, bits(20.f), 0, 0}, 4);
+    t["ENCH"].put(ENCH_FIRE, en);
+    auto spell = [&](u32 form, const char *name, u8 type, u32 mgef) {
+        OskRecSpel sp{};
+        sp.name = strp.add(name), sp.type = type, sp.cast_type = 1, sp.effects = t["SPEL"].list({mgef, bits(25.f), 0, 0}, 4);
+        t["SPEL"].put(form, sp);
+    };
+    spell(SP_BOLT, "Bolt", OSK_SPEL_SPELL, FX_FIRE);
+    spell(SP_WARD, "Ward", OSK_SPEL_SPELL, FX_WARD);
+    spell(POWER, "Old Power", OSK_SPEL_POWER, FX_WARD);
+    OskRecShou sh{};
+    sh.name = strp.add("Test Shout"), sh.spells[0] = SP_BOLT, sh.recovery[0] = 15, sh.recovery[1] = 20, sh.recovery[2] = 45;
+    for (u32 k = 0; k < 3; k++) {
+        OskRecWoop wo{};
+        wo.name = strp.add(k == 0 ? "FUS" : k == 1 ? "RO" : "DAH"), wo.translation = strp.add("word");
+        sh.words[k] = 0x990 + k, t["WOOP"].put(0x990 + k, wo);
+    }
+    t["SHOU"].put(SHOUT, sh);
+    // the first skill of the ring (Enchanting): a star with two ranks, one above it that needs the first and 40
+    OskRecPerk pk{};
+    pk.name = stru.add("Sparks"), pk.desc = stru.add("First"), pk.next = PERK_A2, pk.ranks = 2, pk.conds = t["PERK"].list({}, OSK_REC_COND_U32);
+    t["PERK"].put(PERK_A1, pk);
+    pk.desc = stru.add("Second"), pk.next = 0, pk.conds = t["PERK"].list(cond(3, 20.f, 277, OSK_AV_ENCHANTING), OSK_REC_COND_U32);
+    t["PERK"].put(PERK_A2, pk);
+    std::vector<u32> both = cond(3, 40.f, 277, OSK_AV_ENCHANTING), has = cond(0, 1.f, 448, PERK_A1);
+    both.insert(both.end(), has.begin(), has.end());
+    pk.name = stru.add("Blaze"), pk.desc = stru.add("Above"), pk.ranks = 1, pk.conds = t["PERK"].list(both, OSK_REC_COND_U32);
+    t["PERK"].put(PERK_B, pk);
+    OskRecTree tr{};
+    tr.name = stru.add("Enchanting"), tr.desc = stru.add("About it");
+    tr.nodes = t["PTRE"].list({0, 0, 0, 0, 0, 0, 1, PERK_A1, 2, 0, 0, 0, 2, PERK_B, 2, 1, 0, 0}, 6);
+    tr.links = t["PTRE"].list({0, 1, 1, 2}, 2);
+    t["PTRE"].put(0x44C + OSK_AV_ENCHANTING - OSK_AV_FIRST_SKILL, tr);
+    auto bench = [&](u32 form, u32 kw, u8 kind, int av) {
+        OskRecFurn f{};
+        f.keyword = kw, f.bench = kind, f.skill = (u8)av;
+        t["UFRN"].put(form, f);
+    };
+    bench(LAB, KW_LAB, OSK_BENCH_ALCHEMY, OSK_AV_ALCHEMY);
+    bench(STONE, KW_STONE, OSK_BENCH_NONE, OSK_AV_SMITHING);
+    bench(TABLE, KW_LAB, OSK_BENCH_ENCHANT, OSK_AV_ENCHANTING);
+    OskRecCobj c{};
+    c.created = SWORD, c.bench = KW_STONE, c.count = 1, c.items = t["COBJ"].list({INGOT, 1}, 2), c.conds = t["COBJ"].list({}, OSK_REC_COND_U32);
+    t["COBJ"].put(0x9A0, c);
+    auto loading = [&](u32 form, const char *text, std::vector<u32> conds) {
+        OskRecLscr l{};
+        l.model_key = k_model, l.text = stru.add(text), l.scale = 1, l.conds = t["LSCR"].list(conds, OSK_REC_COND_U32);
+        t["LSCR"].put(form, l);
+    };
+    loading(LOAD_QUEST, "Only at stage 10", cond(0, 10.f, 58, 0x123));
+    loading(LOAD_NEVER, "Never", cond(4, 0.f, 77, 0));
+    loading(LOAD_PLAIN, "Doors lead to other places.", {});
+    OskRecGmst g{};
+    g.form_id = 0x9B0, g.name = strp.add("fTestSettingForHelp"), g.type = 'f', g.v.f = 2.5f;
+    t["GMST"].put(osk_rec_edid_hash("fTestSettingForHelp"), g);
+    PakWriter w;
+    w.open(path);
+    for (auto &kv : t) add_table(w, kv.first, kv.second);
+    add_pool(w, "STRP", strp), add_pool(w, "STRU", stru), add_pool(w, "STRL", strl);
+    const u8 mesh[16] = {};
+    w.add(k_model, OSK_ASSET_MESH, mesh, sizeof mesh);
+    w.finish();
+}
+
+// ---- movies: ActionScript 2 by hand
+struct Script {
+    std::vector<u8> b;
+    Script &op(u8 o) { b.push_back(o); return *this; }
+    Script &u16_(u32 v) { b.push_back((u8)v), b.push_back((u8)(v >> 8)); return *this; }
+    Script &str(const char *t) { op(0x96).u16_((u32)strlen(t) + 2).op(0); b.insert(b.end(), t, t + strlen(t) + 1); return *this; }
+    Script &num(s32 v) { op(0x96).u16_(5).op(7); for (int i = 0; i < 4; i++) b.push_back((u8)((u32)v >> (8 * i))); return *this; }
+    Script &yes(int v) { return op(0x96).u16_(2).op(5).op((u8)v); }
+    Script &var(const char *n) { return str(n).op(0x1c); }
+    Script &get(const char *n) { return str(n).op(0x4e); }
+    Script &object(const char *n) { return str(n).num(0).op(0x43).op(0x1d); }
+    Script &set(const char *o, const char *n, s32 v) { return var(o).str(n).num(v).op(0x4f); }
+    Script &call(int argc, const char *method) { (void)argc; return str(method).op(0x52).op(0x17); } // arguments, their number and the object are on the stack
+    Script &method(const char *o, const char *n, const char *param, const Script &body) {
+        var(o).str(n);
+        op(0x9b).u16_(1 + 2 + (param ? (u32)strlen(param) + 1 : 0) + 2).op(0).u16_(param ? 1 : 0);
+        if (param) b.insert(b.end(), param, param + strlen(param) + 1);
+        u16_((u32)body.b.size());
+        b.insert(b.end(), body.b.begin(), body.b.end());
+        return op(0x4f);
+    }
+};
+static void write_movie(const std::string &dir, const char *name, const Script &init = {}) {
+    std::vector<u32> h(52 + (init.b.size() + 3) / 4, 0);
+    const f32 wh[3] = {1280, 720, 30};
+    h[0] = 0x4657534F, h[1] = 2;
+    memcpy(&h[2], wh, 12);
+    h[5] = 1, h[6] = 128;
+    if (!init.b.empty()) {
+        h[9] = 1, h[10] = 48 * 4;
+        h[48] = 52 * 4, h[49] = (u32)init.b.size();
+        memcpy(&h[52], init.b.data(), init.b.size());
+    }
+    h[19] = h[20] = (u32)h.size() * 4;
+    h[32] = 2, h[33] = 144, h[36] = 1, h[37] = 168, h[39] = 168;
+    std::ofstream((dir + name + ".oswf").c_str(), std::ios::binary).write((const char *)h.data(), (std::streamsize)h.size() * 4);
+}
+static void write_movies(const std::string &dir) {
+    for (const char *n : {"giftmenu", "magicmenu", "favoritesmenu", "sleepwaitmenu", "loadingmenu", "trainingmenu", "craftingmenu", "lockpickingmenu",
+                          "bookmenu", "messagebox", "statsmenu", "inventorymenu"})
+        write_movie(dir, n);
+    { // pages 0..4; turning past either end does nothing and says so
+        Script turn, no, go, all;
+        turn.str("to").str("this").op(0x1c).get("iLeftPageNumber").var("by").op(0x47).op(0x3c);
+        turn.var("to").num(0).op(0x48).num(4).var("to").op(0x48).op(0x11);
+        go.var("this").str("iLeftPageNumber").var("to").op(0x4f).yes(1).op(0x3e);
+        no.yes(0).op(0x3e);
+        turn.op(0x9d).u16_(2).u16_((u32)go.b.size());
+        turn.b.insert(turn.b.end(), go.b.begin(), go.b.end());
+        turn.b.insert(turn.b.end(), no.b.begin(), no.b.end());
+        all.object("BookMenu_mc").set("BookMenu_mc", "iLeftPageNumber", 0).set("BookMenu_mc", "iPageSetIndex", 0).method("BookMenu_mc", "TurnPage", "by", turn);
+        write_movie(dir, "book", all);
+    }
+    { // each button tells the game its name, as the original's
+        Script all;
+        all.object("LevelUpMenu_mc");
+        for (const char *n : {"addHealth", "addMagicka", "addStamina"}) {
+            Script body;
+            body.num(0).str(n).num(2).var("flash").get("external").get("ExternalInterface").call(2, "call");
+            all.method("LevelUpMenu_mc", n, nullptr, body);
+        }
+        write_movie(dir, "levelupmenu", all);
+    }
+    { // one title, which draws a triangle
+        Script draw, all;
+        auto line = [&](const char *fn, s32 x, s32 y) { draw.num(y).num(x).num(2).var("_root").call(2, fn); };
+        line("beginFill", 0xff0000, 100), line("moveTo", 10, 10), line("lineTo", 200, 10), line("lineTo", 100, 200);
+        draw.num(0).var("_root").call(0, "endFill");
+        all.object("firsttitle").method("firsttitle", "gotoAndPlay", "frame", draw);
+        write_movie(dir, "titles", all);
+    }
+}
+
+// ---- the game around them
+static std::vector<std::string> s_sounds, s_notices;
+static int s_polys;
+static OskPlayerSkills s_sk;
+static OskUiContext s_ctx;
+static std::map<std::string, std::vector<std::string>> s_told; // what the movie was told last, by name
+static std::map<std::string, std::string> s_card;              // fields of the last answer
+static std::vector<std::pair<u32, int>> s_selected;
+static u32 s_take_book, s_picked, s_broken, s_unlocked, s_made_form;
+static f32 s_made_xp;
+static int s_made_skill;
+static OskUiSpell s_spell[4];
+
+static int count(const std::vector<std::string> &v, const char *what) { return (int)std::count(v.begin(), v.end(), std::string(what)); }
+static int said(const char *part) {
+    for (auto &n : s_notices) if (n.find(part) != std::string::npos) return 1;
+    return 0;
+}
+static OskUiEvent step(u32 pressed = 0, f32 dt = 1.f / 30.f, u32 held = 0, f32 lx = 0) {
+    OskInput in{};
+    in.pressed = pressed, in.buttons = held, in.lx = lx;
+    const OskUiEvent e = osk_ui_update(&in, &s_ctx, dt);
+    osk_ui_swf_tick();
+    return e;
+}
+static SwfVal told(SwfPlayer *p, SwfVal, int argc, const SwfVal *argv) {
+    std::vector<std::string> v;
+    for (int i = 1; i < argc; i++) v.push_back(swf_tostr(p, argv[i]));
+    if (argc) s_told[swf_tostr(p, argv[0])] = v;
+    return swf_undef();
+}
+static SwfVal answered(SwfPlayer *p, SwfVal, int argc, const SwfVal *argv) {
+    s_card.clear();
+    for (const char *k : {"name", "type", "spellCost", "castLevel", "magicSchoolName", "word0", "unlocked0", "unlocked1", "value"})
+        if (argc > 1 && argv[1].t == SWF_OBJ) s_card[k] = swf_tostr(p, swf_get(p, argv[1], k));
+    if (argc > 1 && argv[1].t != SWF_OBJ) s_card["text"] = swf_tostr(p, argv[1]);
+    return swf_undef();
+}
+// The menu's movie is up (it loads on a thread); time stands still meanwhile. It hears GameDelegate from here on.
+static bool up(OskUiScreen s) {
+    for (int i = 0; i < 2000 && (osk_ui_screen() != s || !ui_swf.p); i++) {
+        step(0, 0.f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (osk_ui_screen() != s || !ui_swf.p) return false;
+    ui_swf.ctx = &s_ctx;
+    const char *names[2] = {"call", "respond"};
+    const SwfNative fn[2] = {told, answered};
+    for (int i = 0; i < 2; i++) {
+        SwfVal a[3] = {swf_string(ui_swf.p, names[i]), swf_object(ui_swf.p), swf_func(ui_swf.p, fn[i])};
+        swf_call(ui_swf.p, "_global.flash.external.ExternalInterface.addCallback", 3, a);
+    }
+    return true;
+}
+static void put(const char *path, SwfVal v) { // makes the objects on the way there
+    std::string left = path, at = "_root";
+    for (size_t dot; (dot = left.find('.')) != std::string::npos; left = left.substr(dot + 1)) {
+        const std::string name = left.substr(0, dot);
+        if (swf_path(ui_swf.p, (at + "." + name).c_str()).t != SWF_OBJ) swf_set(ui_swf.p, swf_path(ui_swf.p, at.c_str()), name.c_str(), swf_object(ui_swf.p));
+        at += "." + name;
+    }
+    swf_set(ui_swf.p, swf_path(ui_swf.p, at.c_str()), left.c_str(), v);
+}
+static std::string shown(const char *path) { return swf_tostr(ui_swf.p, swf_path(ui_swf.p, path)); }
+static SwfResult ask(const char *what, std::vector<double> args = {}) { // the movie asks
+    SwfResult r{};
+    SwfVal a[4];
+    for (size_t i = 0; i < args.size(); i++) a[i] = swf_num(args[i]);
+    ui_swf.out = &r;
+    ui_swf.menu->request(what, swf_num(1), (int)args.size(), a);
+    ui_swf.out = nullptr;
+    return r;
+}
+static bool answer_box(int button) { // 0 the first, 1 the last
+    for (int i = 0; button && i < 300; i++) step(OSK_BTN_RIGHT, 0.f), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    for (int i = 0; osk_ui_box_active() && i < 2000; i++) step(OSK_BTN_CROSS, 0.f), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return !osk_ui_box_active();
+}
+static void leave() { // back in the game, nothing open
+    osk_ui_open(OSK_UI_NONE);
+    osk_ui_swf_tick();
+    s_notices.clear(), s_sounds.clear(), s_told.clear(), s_card.clear();
+}
+
+static void magic_menu() {
+    const char *ITEMS = "Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc";
+    osk_ui_open(OSK_UI_MAGIC);
+    EXPECT(up(OSK_UI_MAGIC));
+    const std::string sel = std::string(ITEMS) + ".iSelectedIndex";
+    auto on = [&](int i) { put(sel.c_str(), swf_num(i)); };
+    // by name: Bolt, Old Power, Test Shout, Ward
+    on(0), ask("RequestItemCardInfo");
+    EXPECT(s_card["name"] == "Bolt" && s_card["spellCost"] == "41" && s_card["castLevel"] == "Apprentice" && s_card["magicSchoolName"] == "Destruction");
+    on(1), ask("RequestItemCardInfo");
+    EXPECT(s_card["name"] == "Old Power" && s_card["type"] == "13" && s_card["spellCost"] == "Once a day");
+    on(2), ask("RequestItemCardInfo");
+    EXPECT(s_card["name"] == "Test Shout" && s_card["type"] == "10" && s_card["spellCost"] == "15, 20, 45" && s_card["unlocked0"] == "true" && s_card["unlocked1"] == "false");
+    on(3), ask("RequestItemCardInfo");
+    EXPECT(s_card["name"] == "Ward" && s_card["castLevel"] == "Novice" && s_card["spellCost"] == "12");
+    // a hand each, the voice, and none selected
+    s_selected.clear();
+    on(0), ask("ItemSelect", {0});
+    on(3), ask("ItemSelect", {1});
+    on(2), ask("ItemSelect", {0});
+    on(-1), ask("ItemSelect", {0});
+    EXPECT(s_selected.size() == 3 && s_selected[0] == std::make_pair((u32)SP_BOLT, 0) && s_selected[1] == std::make_pair((u32)SP_WARD, 1) &&
+           s_selected[2] == std::make_pair((u32)SHOUT, 0));
+    EXPECT(shown((std::string(ITEMS) + ".entryList.0.equipState").c_str()) == "3" && shown((std::string(ITEMS) + ".entryList.3.equipState").c_str()) == "2" &&
+           shown((std::string(ITEMS) + ".entryList.2.equipState").c_str()) == "1");
+    step(OSK_BTN_L);
+    EXPECT(s_told["AttemptEquip"] == std::vector<std::string>{"1"});
+    // favourites; a dragon soul for a word
+    on(0), step(OSK_BTN_TRIANGLE);
+    EXPECT(osk_favorite(SP_BOLT) && shown((std::string(ITEMS) + ".entryList.0.favorite").c_str()) == "true");
+    s_ctx.dragon_souls = 0, s_unlocked = 0;
+    on(2), step(OSK_BTN_SQUARE);
+    EXPECT(!s_unlocked && said("Dragon Souls are required"));
+    s_ctx.dragon_souls = 1;
+    step(OSK_BTN_SQUARE);
+    EXPECT(s_unlocked == SHOUT && count(s_sounds, "UIShoutUnlock") == 1);
+    EXPECT(ask("CloseMenu").done && step(OSK_BTN_START).action == OSK_UI_ACT_RESUME && osk_ui_screen() == OSK_UI_NONE);
+    leave();
+}
+
+static void favorites_menu() {
+    OskInventory *inv = osk_inv_player();
+    osk_inv_clear(inv);
+    osk_inv_add(inv, SWORD, 1, 0);
+    osk_favorites_load(nullptr, 0);
+    for (u32 f : {(u32)SWORD, (u32)SP_WARD, (u32)SHOUT, (u32)ROCK}) osk_favorite_toggle(f); // no rock is carried
+    for (auto &s : s_spell) s.equip = 0;
+    s_selected.clear();
+    osk_ui_open(OSK_UI_FAVORITES);
+    EXPECT(up(OSK_UI_FAVORITES));
+    auto on = [&](int i) { put("MenuHolder.Menu_mc.selectedIndex", swf_num(i)); };
+    put("MenuHolder.Menu_mc.ItemList.x", swf_num(0));
+    int sword = -1, ward = -1, shout = -1;
+    on(99), ask("ItemSelect");
+    EXPECT(s_selected.empty() && !osk_inv_is_equipped(SWORD));
+    for (int i = 0; i < 3; i++) { // which is which: what choosing it does
+        on(i), ask("ItemSelect");
+        const std::string t = shown(("MenuHolder.Menu_mc.ItemList.entryList." + std::to_string(i) + ".text").c_str());
+        (t == "Test Sword" ? sword : t == "Ward" ? ward : shout) = i;
+    }
+    EXPECT(sword >= 0 && ward >= 0 && shout >= 0 && shown("MenuHolder.Menu_mc.ItemList.entryList.length") == "3");
+    EXPECT(osk_inv_is_equipped(SWORD) && s_selected.size() == 2);
+    EXPECT(shown(("MenuHolder.Menu_mc.ItemList.entryList." + std::to_string(sword) + ".equipState").c_str()) == "3");
+    s_selected.clear();
+    on(ward), step(OSK_BTN_L), step(OSK_BTN_R);
+    EXPECT(s_selected.size() == 2 && s_selected[0] == std::make_pair((u32)SP_WARD, 1) && s_selected[1] == std::make_pair((u32)SP_WARD, 0));
+    on(sword), ask("ItemSelect");
+    EXPECT(!osk_inv_is_equipped(SWORD));
+    EXPECT(ask("FadeDone").done);
+    leave();
+}
+
+struct Gifts { int n; u32 form; s32 count, value; };
+static void gift_menu() {
+    const char *SEL = "Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc.iSelectedIndex";
+    const std::string LIST = "Menu_mc.InventoryLists_mc.ItemsListHolder.List_mc.entryList";
+    OskInventory *inv = osk_inv_player();
+    osk_inv_clear(inv);
+    osk_inv_add(inv, ROSE, 8, 0), osk_inv_add(inv, LILY, 1, 0), osk_inv_add(inv, ROCK, 1, 0);
+    osk_inv_add(inv, RELIC, 1, OSK_INVF_QUEST), osk_inv_add(inv, LILY, 2, OSK_INVF_STOLEN);
+    Gifts got{};
+    OskUiGift g{};
+    g.target_ref = 0xA0A0, g.name = "Friend", g.filter_list = FLST_FLOWERS, g.disposition = 50, g.user = &got;
+    g.on_gift = [](void *u, u32, u32 form, s32 n, s32 value) { Gifts *r = (Gifts *)u; r->n++, r->form = form, r->count = n, r->value = value; };
+    EXPECT(osk_ui_open_gift(&g) && up(OSK_UI_GIFT));
+    put(SEL, swf_num(0));
+    osk_inv_add(inv, ROCK, 1, 0), step(); // the list follows the inventory
+    // flowers only: no rock, nothing a quest needs, nothing stolen
+    EXPECT(shown((LIST + ".length").c_str()) == "2" && shown((LIST + ".0.text").c_str()) == "Lily" && shown((LIST + ".1.text").c_str()) == "Rose");
+    ask("ItemSelect"); // one lily: gone at once
+    EXPECT(got.n == 1 && got.form == LILY && got.count == 1 && got.value == 4 && ui_inv_gift()->disposition == 55);
+    EXPECT(shown((LIST + ".length").c_str()) == "1");
+    ask("ItemSelect"); // eight roses: how many?
+    EXPECT(osk_ui_quantity_active() && got.n == 1);
+    step(OSK_BTN_RIGHT), step(OSK_BTN_RIGHT), step(OSK_BTN_RIGHT), step(OSK_BTN_CROSS);
+    EXPECT(got.n == 2 && got.form == ROSE && got.count == 4 && got.value == 120 && ui_inv_gift()->disposition == 70);
+    EXPECT(osk_inv_count(inv, ROSE) == 4);
+    const OskInventory *theirs = osk_loot_open(0xA0A0, 0, OSK_CONT_KIND_CONTAINER);
+    EXPECT(theirs && osk_inv_count(theirs, ROSE) == 4 && osk_inv_count(theirs, LILY) == 1);
+    // past the list: refused
+    for (u32 i = 0; i < inv->n; i++)
+        if (inv->s[i].form == ROCK || inv->s[i].flags) EXPECT(ui_inv_give_gift(i, 1) == 0);
+    EXPECT(got.n == 2 && said("Quest Items cannot be given") && said("Cannot give that item"));
+    EXPECT(ask("CloseMenu").done);
+    leave();
+    g.filter_list = 0, g.stolen = 1, g.disposition = 99; // anything but a quest's
+    EXPECT(osk_ui_open_gift(&g) && up(OSK_UI_GIFT));
+    put(SEL, swf_num(0));
+    osk_inv_add(inv, ROCK, 1, 0), step();
+    EXPECT(shown((LIST + ".length").c_str()) == "3");
+    ask("GiveItem", {1});
+    EXPECT(got.n == 3 && ui_inv_gift()->disposition == 100);
+    leave();
+}
+
+static void book_menu() {
+    EXPECT(!osk_ui_open_book(BLANK, 0, 0, 0) && osk_ui_screen() == OSK_UI_NONE); // nothing to read
+    EXPECT(osk_ui_open_book(BOOK, 0xB00C, 1, 0) && up(OSK_UI_BOOK));
+    EXPECT(count(s_sounds, "ITMBookOpenSD") == 1);
+    OskUiBookPose pose{};
+    osk_ui_book_pose(&pose);
+    EXPECT(!pose.note && pose.model == 1);
+    const char *next = "ITMBookPageTurnForwardSD", *prev = "ITMBookPageTurnBackwardSD";
+    step(OSK_BTN_LEFT);
+    EXPECT(count(s_sounds, prev) == 0); // the first page
+    step(OSK_BTN_RIGHT), step(OSK_BTN_R);
+    EXPECT(count(s_sounds, next) == 2);
+    step(OSK_BTN_RIGHT); // two pages at a time: 4 was the last
+    EXPECT(count(s_sounds, next) == 2);
+    step(OSK_BTN_L), step(OSK_BTN_LEFT), step(OSK_BTN_LEFT);
+    EXPECT(count(s_sounds, prev) == 2 && osk_ui_screen() == OSK_UI_BOOK);
+    s_take_book = 0;
+    EXPECT(step(OSK_BTN_CROSS).action == OSK_UI_ACT_RESUME && s_take_book == 0xB00C && osk_ui_screen() == OSK_UI_NONE);
+    EXPECT(count(s_sounds, "ITMBookCloseSD") == 1);
+    leave();
+    s_take_book = 0;
+    EXPECT(osk_ui_open_book(NOTE, 0, 0, 0) && up(OSK_UI_BOOK)); // one sheet at a time, and there is nothing to take
+    for (int i = 0; i < 6; i++) step(OSK_BTN_RIGHT);
+    EXPECT(count(s_sounds, "ITMNotePageTurn") == 4);
+    step(OSK_BTN_CROSS);
+    EXPECT(osk_ui_screen() == OSK_UI_BOOK && !s_take_book);
+    step(OSK_BTN_CIRCLE);
+    EXPECT(osk_ui_screen() == OSK_UI_NONE && count(s_sounds, "ITMNoteClose") == 1);
+    leave();
+    // from the inventory the game is asked first: a tome is learnt instead of read, a skill book is both
+    static std::vector<u32> read;
+    read.clear();
+    osk_ui_set_book_hook([](u32 form) { read.push_back(form); return (int)(form != TOME); });
+    OskInventory *inv = osk_inv_player();
+    osk_inv_clear(inv);
+    osk_inv_add(inv, TOME, 1, 0), osk_inv_add(inv, BOOK, 1, 0);
+    osk_ui_open_inventory();
+    EXPECT(up(OSK_UI_INVENTORY));
+    SwfResult r{};
+    ui_swf.out = &r;
+    ui_inv_activate_stack((u32)osk_inv_find(inv, TOME));
+    EXPECT(read == std::vector<u32>{TOME} && !r.done);
+    ui_inv_activate_stack((u32)osk_inv_find(inv, BOOK));
+    EXPECT(read.size() == 2 && read[1] == BOOK && r.done && r.to == OSK_UI_BOOK);
+    ui_swf.out = nullptr;
+    osk_ui_set_book_hook(nullptr);
+    leave();
+}
+
+static void wait_menu() {
+    for (int sleep = 0; sleep < 2; sleep++) {
+        osk_ui_open_wait(sleep);
+        EXPECT(up(OSK_UI_WAIT));
+        static double moved;
+        put("SleepWaitMenu_mc.HoursSlider.value", swf_num(1));
+        put("SleepWaitMenu_mc.modifySliderValue", swf_func(ui_swf.p, [](SwfPlayer *p, SwfVal, int, const SwfVal *a) { moved = swf_tonum(p, a[0]); return swf_undef(); }));
+        const std::pair<u32, int> k[] = {{OSK_BTN_RIGHT, 1}, {OSK_BTN_LEFT, -1}, {OSK_BTN_R, 4}, {OSK_BTN_L, -4}};
+        for (auto &b : k) {
+            step(b.first);
+            EXPECT(moved == b.second);
+        }
+        EXPECT(osk_ui_wait_fade() == 0.f && step().action == OSK_UI_ACT_NONE); // nothing passes before the choice
+        ask("OK", {sleep ? 24. : 3.});
+        const int hours = sleep ? 24 : 3;
+        std::vector<int> slots;
+        f32 t = 0, first = 0, last = 0;
+        for (; t < 30 && osk_ui_screen() == OSK_UI_WAIT; t += .05f) {
+            const OskUiEvent e = step(0, .05f);
+            if (e.action != OSK_UI_ACT_WAIT_HOUR) continue;
+            if (slots.empty()) first = t;
+            last = t;
+            EXPECT(osk_ui_wait_fade() == 1.f);
+            slots.push_back(e.slot);
+            if ((int)slots.size() < hours) EXPECT(shown("SleepWaitMenu_mc.HoursSlider.value") == std::to_string(hours - (int)slots.size()));
+        }
+        EXPECT((int)slots.size() == hours && osk_ui_screen() == OSK_UI_NONE && osk_ui_wait_fade() == 0.f);
+        for (int i = 0; i < (int)slots.size(); i++)
+            EXPECT(slots[(size_t)i] == ((sleep ? OSK_UI_HOUR_ASLEEP : 0) | (i == 0 ? OSK_UI_HOUR_FIRST : 0) | (i == hours - 1 ? OSK_UI_HOUR_LAST : 0)));
+        EXPECT_NEAR(first, 1.05, .11); // the screen goes black (0.7 s), then 0.4 s an hour
+        EXPECT_NEAR(last - first, .4 * (hours - 1), .11);
+        leave();
+    }
+    osk_ui_open_wait(0);
+    EXPECT(up(OSK_UI_WAIT));
+    ask("OK", {10});
+    int n = 0;
+    for (int i = 0; i < 40; i++) n += step(0, .05f).action == OSK_UI_ACT_WAIT_HOUR;
+    EXPECT(n == 3);
+    step(OSK_BTN_CIRCLE); // up early
+    EXPECT(osk_ui_screen() == OSK_UI_NONE && osk_ui_wait_fade() == 0.f);
+    leave();
+}
+
+static void training_menu() {
+    const int k = OSK_AV_ONE_HANDED - OSK_AV_FIRST_SKILL;
+    OskInventory *inv = osk_inv_player();
+    osk_inv_clear(inv);
+    osk_skills_init(&s_sk);
+    osk_skills_set_base(&s_sk, k, 49);
+    const struct { f32 level; s32 cost; } price[] = {{15, 200}, {49, 540}, {50, 550}, {51, 1580}, {75, 2300}, {76, 3850}, {89, 4500}};
+    for (auto &p : price) EXPECT(ui_train_cost(p.level) == p.cost); // 10 / 30 / 50 a level, and 50
+    osk_inv_add(inv, OSK_FORM_GOLD, 2000, 0);
+    osk_ui_open_train(k, 75, "One-Handed");
+    EXPECT(up(OSK_UI_TRAIN));
+    for (const char *f : {"SkillName", "TimesTrained", "TrainCost", "CurrentGold"}) put((std::string("TrainingMenuObj.TrainingCard.") + f + ".text").c_str(), swf_undef());
+    ask("Train");
+    EXPECT(osk_skills_base(&s_sk, k) == 50 && osk_inv_count(inv, OSK_FORM_GOLD) == 1460 && s_sk.trained == 1);
+    EXPECT(shown("TrainingMenuObj.TrainingCard.SkillName.text") == "One-Handed 50" && shown("TrainingMenuObj.TrainingCard.TimesTrained.text") == "1/5" &&
+           shown("TrainingMenuObj.TrainingCard.TrainCost.text") == "550" && shown("TrainingMenuObj.TrainingCard.CurrentGold.text") == "1460");
+    step(OSK_BTN_CROSS);
+    EXPECT(osk_skills_base(&s_sk, k) == 51 && osk_inv_count(inv, OSK_FORM_GOLD) == 910);
+    step(OSK_BTN_CROSS); // 1580 now
+    EXPECT(osk_skills_base(&s_sk, k) == 51 && osk_inv_count(inv, OSK_FORM_GOLD) == 910 && said("insufficient gold"));
+    osk_inv_add(inv, OSK_FORM_GOLD, 100000, 0);
+    for (int i = 0; i < 3; i++) step(OSK_BTN_CROSS);
+    EXPECT(osk_skills_base(&s_sk, k) == 54 && s_sk.trained == 5);
+    const s32 gold = osk_inv_count(inv, OSK_FORM_GOLD);
+    step(OSK_BTN_CROSS); // five a level
+    EXPECT(osk_skills_base(&s_sk, k) == 54 && osk_inv_count(inv, OSK_FORM_GOLD) == gold && said("You must level up to train more"));
+    s_sk.trained = 0, s_notices.clear();
+    osk_skills_set_base(&s_sk, k, 75); // as good as the teacher
+    step(OSK_BTN_CROSS);
+    EXPECT(osk_skills_base(&s_sk, k) == 75 && osk_inv_count(inv, OSK_FORM_GOLD) == gold && said("cannot help you train any higher"));
+    step(OSK_BTN_CIRCLE);
+    EXPECT(osk_ui_screen() == OSK_UI_NONE);
+    leave();
+}
+
+static void skills_menu() {
+    const int k = OSK_AV_ENCHANTING - OSK_AV_FIRST_SKILL;
+    osk_skills_init(&s_sk);
+    s_sk.perk_points = 3;
+    osk_ui_open(OSK_UI_SKILLS);
+    EXPECT(up(OSK_UI_SKILLS));
+    auto name = [] { return s_told["SetDescriptionCard"].size() > 4 ? s_told["SetDescriptionCard"][1] : std::string(); };
+    auto needs = [] { return s_told["SetDescriptionCard"].size() > 4 ? s_told["SetDescriptionCard"][4] : std::string(); };
+    // once around the ring, both ways
+    step(OSK_BTN_RIGHT);
+    const std::string second = name();
+    std::set<std::string> seen{second};
+    for (int i = 0; i < 17; i++) step(OSK_BTN_RIGHT), seen.insert(name());
+    EXPECT(seen.size() == 18 && name() == "Enchanting");
+    step(OSK_BTN_RIGHT);
+    EXPECT(name() == second);
+    step(OSK_BTN_LEFT), step(OSK_BTN_TRIANGLE);
+    EXPECT(name() == "Enchanting" && !osk_ui_box_active()); // legendary only from 100
+    // among its stars
+    step(OSK_BTN_UP);
+    EXPECT(name() == "Sparks (0/2)" && s_told["SetDescriptionCard"][0] == "true");
+    step(OSK_BTN_UP);
+    EXPECT(name() == "Blaze" && needs().find("40") != std::string::npos);
+    step(OSK_BTN_CROSS);
+    EXPECT(!osk_ui_box_active() && count(s_sounds, "UIMenuCancel") == 1); // locked
+    step(OSK_BTN_DOWN), step(OSK_BTN_CROSS);
+    EXPECT(osk_ui_box_active() && answer_box(1) && s_sk.perk_count == 0 && s_sk.perk_points == 3); // No
+    step(OSK_BTN_CROSS);
+    EXPECT(osk_ui_box_active() && answer_box(0));
+    step();
+    EXPECT(osk_skills_has_perk(&s_sk, PERK_A1) && s_sk.perk_points == 2 && name() == "Sparks (1/2)" && needs().find("20") != std::string::npos);
+    step(OSK_BTN_CROSS); // the second rank needs 20
+    EXPECT(!osk_ui_box_active());
+    osk_skills_set_base(&s_sk, k, 40);
+    step(), step(OSK_BTN_UP), step(OSK_BTN_CROSS);
+    EXPECT(name() == "Blaze" && osk_ui_box_active() && answer_box(0) && osk_skills_has_perk(&s_sk, PERK_B) && s_sk.perk_points == 1);
+    s_sk.perk_points = 0, step(), step(OSK_BTN_DOWN), step(OSK_BTN_CROSS); // open, but no point left
+    EXPECT(!osk_ui_box_active() && !osk_skills_has_perk(&s_sk, PERK_A2));
+    // legendary: back to 15, the points come back, once
+    osk_skills_set_base(&s_sk, k, 100);
+    step(), step(OSK_BTN_CIRCLE), step(OSK_BTN_TRIANGLE);
+    EXPECT(osk_ui_box_active() && answer_box(1) && osk_skills_base(&s_sk, k) == 100);
+    step(OSK_BTN_TRIANGLE);
+    EXPECT(osk_ui_box_active() && answer_box(0));
+    EXPECT(osk_skills_base(&s_sk, k) == 15 && s_sk.legendary[k] == 1 && s_sk.perk_points == 2 && s_sk.perk_count == 0 && said("Enchanting is now Legendary"));
+    // a new level: one attribute, Health first
+    const struct { u32 way; int n; int attr; } pick[] = {{0, 0, 0}, {OSK_BTN_LEFT, 1, 1}, {OSK_BTN_LEFT, 3, 1}, {OSK_BTN_RIGHT, 1, 2}};
+    for (auto &p : pick) {
+        const u32 level = s_sk.level, points = s_sk.perk_points, before = s_sk.attribute_ups[p.attr];
+        s_sk.level_xp = osk_skills_level_xp_needed(&s_sk) + 1;
+        EXPECT(osk_skills_level_waiting(&s_sk));
+        for (int i = 0; i < 60; i++) step(0, 1.f / 30.f), std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        for (int i = 0; i < p.n; i++) step(p.way);
+        EXPECT(s_sk.level == level);
+        step(OSK_BTN_CROSS);
+        EXPECT(s_sk.level == level + 1 && s_sk.perk_points == points + 1 && s_sk.attribute_ups[p.attr] == before + 1 && !osk_skills_level_waiting(&s_sk));
+        step(), step();
+    }
+    EXPECT(s_sk.attribute_ups[0] == 1 && s_sk.attribute_ups[1] == 2 && s_sk.attribute_ups[2] == 1);
+    step(OSK_BTN_CIRCLE);
+    EXPECT(osk_ui_screen() == OSK_UI_TWEEN);
+    leave();
+}
+
+static OskUiLockPose lock_at() { OskUiLockPose p{}; osk_ui_lock_pose(&p); return p; }
+static void lock_menu() {
+    OskInventory *inv = osk_inv_player();
+    osk_skills_init(&s_sk);
+    srand(7);
+    int stuck = 0;
+    for (int lock = 0; lock < 4; lock++) {
+        osk_inv_clear(inv);
+        osk_inv_add(inv, PICK, 60, 0);
+        s_picked = s_broken = 0;
+        osk_ui_open_lock(0x10C, 1);
+        EXPECT(up(OSK_UI_LOCK));
+        for (int i = 0; i < 40; i++) step();
+        // from one end to the other, a try every 8 degrees
+        f32 farthest = 0;
+        for (f32 at = -88; at <= 88 && osk_ui_screen() == OSK_UI_LOCK; at += 8) {
+            for (int i = 0; i < 400 && std::fabs(lock_at().pick - at) > 2; i++) {
+                const f32 d = at - lock_at().pick;
+                step(0, 1.f / 60.f, 0, std::fabs(d) > 12 ? (d > 0 ? 1.f : -1.f) : (d > 0 ? .4f : -.4f));
+            }
+            for (int i = 0; i < 70 && osk_ui_screen() == OSK_UI_LOCK; i++) step(0, 1.f / 60.f, OSK_BTN_CROSS), farthest = std::max(farthest, lock_at().turn);
+            if (osk_ui_screen() != OSK_UI_LOCK) break;
+            stuck += lock_at().turn < 1;
+            for (int i = 0; i < 80; i++) step(0, 1.f / 60.f);
+        }
+        EXPECT(s_picked == 0x10C && osk_ui_screen() == OSK_UI_NONE && farthest == 1);
+        EXPECT(count(s_sounds, "UILockpickingUnlock") == 1 && (u32)osk_inv_count(inv, PICK) == 60 - s_broken);
+        leave();
+    }
+    EXPECT(stuck > 0); // the place matters
+    // forced at the wrong place a pick breaks, sooner in a master's lock; the last one ends it
+    f32 lasts[2];
+    for (int m = 0; m < 2; m++) {
+        osk_inv_clear(inv);
+        osk_inv_add(inv, PICK, 1, 0);
+        s_broken = 0, s_picked = 0;
+        do { // not where it happens to open
+            leave(), osk_ui_open_lock(0x10D, m ? 100 : 1);
+            EXPECT(up(OSK_UI_LOCK));
+            for (int i = 0; i < 40; i++) step();
+            for (int i = 0; i < 30; i++) step(0, 1.f / 60.f, OSK_BTN_CROSS);
+        } while (lock_at().turn > .5f && !s_broken && (osk_inv_count(inv, PICK) == 1));
+        f32 t = 0.5f;
+        for (; t < 6 && !s_broken; t += 1.f / 60.f) step(0, 1.f / 60.f, OSK_BTN_CROSS);
+        lasts[m] = t;
+        EXPECT(s_broken == 1 && osk_inv_count(inv, PICK) == 0 && !s_picked);
+        for (int i = 0; i < 60; i++) step();
+        EXPECT(osk_ui_screen() == OSK_UI_NONE && said("out of lockpicks"));
+        leave();
+    }
+    EXPECT(lasts[0] > 1.9f && lasts[1] < 1.2f);
+    osk_inv_clear(inv);
+    osk_inv_add(inv, PICK, 1, 0), osk_inv_add(inv, SKELETON_KEY, 1, 0);
+    s_broken = 0;
+    osk_ui_open_lock(0x10E, 100);
+    EXPECT(up(OSK_UI_LOCK));
+    for (int i = 0; i < 400; i++) step(0, 1.f / 30.f, OSK_BTN_CROSS);
+    EXPECT(!s_broken && osk_inv_count(inv, PICK) == 1);
+    leave();
+}
+
+static int row_of(u32 form) {
+    for (u32 i = 0; i < craft.n; i++) if (craft.row[i].form == form) return (int)i;
+    return -1;
+}
+static u32 made_of(u32 base) { // the thing the player made
+    const OskInventory *inv = osk_inv_player();
+    for (u32 i = 0; i < inv->n; i++) if (osk_item_made(inv->s[i].form) && (!base || osk_item_base(inv->s[i].form) == base)) return inv->s[i].form;
+    return 0;
+}
+static void crafting_menu() {
+    OskInventory *inv = osk_inv_player();
+    osk_skills_init(&s_sk);
+    EXPECT(!osk_ui_open_craft(ROCK));
+    // alchemy: 4 x (1 + 0.5 x skill / 100) at skill 15 = 4.3 times the ingredient's 10
+    osk_inv_clear(inv);
+    osk_inv_add(inv, HERB_A, 2, 0), osk_inv_add(inv, HERB_B, 1, 0);
+    EXPECT(osk_ui_open_craft(LAB) && up(OSK_UI_CRAFT) && craft.n == 2);
+    ask("ChooseItem", {(double)row_of(HERB_A)});
+    s_made_form = 0;
+    ask("CraftButtonPress"); // one is not enough
+    EXPECT(!s_made_form && osk_inv_count(inv, HERB_A) == 2);
+    ask("ChooseItem", {(double)row_of(HERB_B)});
+    step(OSK_BTN_SQUARE);
+    const OskMadeItem *m = osk_item_made(s_made_form);
+    EXPECT(m && m->kind == OSK_ITEM_POTION && m->n == 1 && m->fx[0].mgef == FX_HEAL && m->fx[0].magnitude == 43 && !strcmp(m->name, "Potion of Restore Health"));
+    EXPECT(osk_inv_count(inv, HERB_A) == 1 && osk_inv_count(inv, HERB_B) == 0 && osk_inv_count(inv, s_made_form) == 1);
+    EXPECT(s_made_skill == OSK_AV_ALCHEMY && m && s_made_xp == (f32)m->value && (osk_ingr_known(HERB_A) & 1) && (osk_ingr_known(HERB_B) & 1));
+    EXPECT(osk_ui_box_active() && answer_box(0)); // what was discovered
+    leave();
+    // the grindstone: Smithing 50 without a perk makes it Superior (2), from its value of 100
+    osk_inv_clear(inv);
+    osk_inv_add(inv, SWORD, 1, 0);
+    osk_skills_set_base(&s_sk, OSK_AV_SMITHING - OSK_AV_FIRST_SKILL, 50);
+    EXPECT(osk_ui_open_craft(STONE) && up(OSK_UI_CRAFT) && craft.n == 1 && !craft.row[0].ok);
+    ask("ChooseItem", {0});
+    EXPECT(said("lack the required components"));
+    osk_inv_add(inv, INGOT, 1, 0), step();
+    ask("ChooseItem", {0}), step(OSK_BTN_SQUARE);
+    EXPECT(osk_ui_box_active() && answer_box(0));
+    m = osk_item_made(made_of(SWORD));
+    EXPECT(m && m->quality == 2 && osk_inv_find(inv, SWORD) < 0 && osk_inv_count(inv, SWORD) == 1 && osk_inv_count(inv, INGOT) == 0 && s_made_skill == OSK_AV_SMITHING);
+    EXPECT_NEAR(s_made_xp, .2 * (8 * std::pow(100., .6) + 25), .05);
+    step();
+    EXPECT(craft.n == 0); // no better at this skill
+    leave();
+    // the enchanter: the gem gives the charge, the slider (half way) and the skill the magnitude
+    osk_ench_learn(ENCH_FIRE);
+    for (u32 gem : {(u32)GEM_GRAND, (u32)GEM_PETTY}) {
+        osk_inv_clear(inv);
+        osk_inv_add(inv, SWORD, 1, 0), osk_inv_add(inv, gem, 1, 0);
+        EXPECT(osk_ui_open_craft(TABLE) && up(OSK_UI_CRAFT) && craft.n == 3);
+        for (u32 f : {(u32)SWORD, (u32)ENCH_FIRE, gem}) ask("ChooseItem", {(double)row_of(f)});
+        step(OSK_BTN_SQUARE);
+        if (osk_ui_box_active()) EXPECT(answer_box(0));
+        m = osk_item_made(made_of(SWORD));
+        EXPECT(m && m->ench == ENCH_FIRE && m->max_charge == (gem == GEM_GRAND ? 3000.f : 250.f) && m->fx[0].magnitude == 12);
+        EXPECT(m && m->charge_cost > 1 && osk_inv_count(inv, gem) == 0 && osk_inv_find(inv, SWORD) < 0 && osk_inv_count(inv, SWORD) == 1 && s_made_skill == OSK_AV_ENCHANTING);
+        leave();
+    }
+}
+
+static void loading_menu() {
+    OskInput in{};
+    EXPECT(!osk_ui_loading_tick(OSK_UI_LOAD_NONE, &in, &s_ctx, .03f));
+    s_sk.level = 7, s_sk.level_xp = osk_skills_level_xp_needed(&s_sk) * .25f;
+    for (int again = 0; again < 8; again++) { // of three screens only one's conditions hold
+        EXPECT(osk_ui_loading_tick(OSK_UI_LOAD_SOON, &in, &s_ctx, .03f));
+        for (int i = 0; i < 2000 && !(i && ui_swf.p); i++) {
+            osk_ui_loading_tick(OSK_UI_LOAD_ON, &in, &s_ctx, .03f), osk_ui_swf_tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT(ui_swf.p && ui_swf.menu == &swf_menu_loading);
+        if (!ui_swf.p) return;
+        ui_swf.ctx = &s_ctx;
+        SwfVal a[3] = {swf_string(ui_swf.p, "respond"), swf_object(ui_swf.p), swf_func(ui_swf.p, answered)};
+        swf_call(ui_swf.p, "_global.flash.external.ExternalInterface.addCallback", 3, a);
+        ask("RequestLoadingText");
+        EXPECT(s_card["text"] == "Doors lead to other places.");
+        ask("RequestPlayerInfo");
+        EXPECT(s_card["text"] == "7");
+        in.pressed = OSK_BTN_CROSS;
+        osk_ui_loading_tick(OSK_UI_LOAD_ON, &in, &s_ctx, .03f);
+        EXPECT(!(in.pressed & OSK_BTN_CROSS)); // the game does not get it
+        in.pressed = 0;
+        EXPECT(osk_ui_loading_tick(OSK_UI_LOAD_OVER, &in, &s_ctx, .03f));
+        for (int i = 0; i < 4; i++) osk_ui_loading_tick(OSK_UI_LOAD_NONE, &in, &s_ctx, .03f), osk_ui_swf_tick();
+        EXPECT(!ui_swf.p);
+    }
+    osk_ui_loading_next(LOAD_QUEST);
+    osk_ui_loading_tick(OSK_UI_LOAD_SOON, &in, &s_ctx, .03f);
+    for (int i = 0; i < 2000 && !(i && ui_swf.p); i++) osk_ui_loading_tick(OSK_UI_LOAD_ON, &in, &s_ctx, .03f), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (ui_swf.p) {
+        SwfVal a[3] = {swf_string(ui_swf.p, "respond"), swf_object(ui_swf.p), swf_func(ui_swf.p, answered)};
+        swf_call(ui_swf.p, "_global.flash.external.ExternalInterface.addCallback", 3, a);
+        ui_swf.ctx = &s_ctx, ask("RequestLoadingText");
+    }
+    EXPECT(s_card["text"] == "Only at stage 10"); // asked for by name
+    osk_ui_loading_next(0);
+    for (int i = 0; i < 4; i++) osk_ui_loading_tick(OSK_UI_LOAD_NONE, &in, &s_ctx, .03f), osk_ui_swf_tick();
+    leave();
+}
+
+static void titles() {
+    auto frame = [](f32 dt = .03f) { s_polys = 0; osk_ui_titles_draw(dt); return s_polys; };
+    osk_ui_title("FirstTitle"); // no movie yet: nothing
+    EXPECT(frame() == 0);
+    osk_ui_titles(1);
+    EXPECT(frame() == 0);
+    osk_ui_title("NoSuchTitle");
+    EXPECT(frame() == 0);
+    osk_ui_title("FirstTitle"); // names as the scripts have them
+    EXPECT(frame() > 0);
+    for (int i = 0; i < 50; i++) frame(1.f);
+    EXPECT(frame() > 0);
+    osk_ui_title("FirstTitle"); // each one starts the clock again
+    for (int i = 0; i < 50; i++) frame(1.f);
+    EXPECT(frame() > 0);
+    for (int i = 0; i < 12; i++) frame(1.f); // a minute without another: away
+    osk_ui_title("FirstTitle");
+    EXPECT(frame() == 0);
+    osk_ui_titles(1), osk_ui_title("FirstTitle");
+    EXPECT(frame() > 0);
+    osk_ui_titles(0);
+    EXPECT(frame() == 0);
+}
+
+static std::vector<std::pair<int, std::string>> s_lines;
+static void draw() {
+    s_lines.clear();
+    const OskUiDraw d = {[](void *, int, int y, u32, const char *t) { if (strspn(t, " ") != strlen(t)) s_lines.push_back({y, t}); }, nullptr};
+    osk_ui_draw(&d, &s_ctx);
+}
+static void credits_and_help() {
+    for (OskUiScreen root : {OSK_UI_TITLE, OSK_UI_PAUSE}) {
+        osk_ui_open(root);
+        osk_ui_open_credits();
+        draw();
+        const auto start = s_lines;
+        EXPECT(!start.empty());
+        for (int i = 0; i < 10; i++) step(0, .1f);
+        draw();
+        EXPECT(!s_lines.empty() && s_lines[0].second == start[0].second && std::abs(start[0].first - s_lines[0].first - 28) <= 1); // 28 a second, upward
+        for (int i = 0; i < 10; i++) step(0, .1f, OSK_BTN_DOWN);
+        draw();
+        EXPECT(start[0].first - s_lines[0].first > 100);
+        for (int i = 0; i < 40; i++) step(0, .1f, OSK_BTN_UP); // back, no further than the beginning
+        draw();
+        EXPECT(s_lines[0].first == start[0].first);
+        f32 t = 0;
+        for (; t < 300 && osk_ui_screen() == OSK_UI_CREDITS; t += .1f) step(0, .1f);
+        EXPECT(osk_ui_screen() == root && t > 10 && t < 300); // they end by themselves
+        for (u32 b : {OSK_BTN_CIRCLE, OSK_BTN_START, OSK_BTN_CROSS}) {
+            osk_ui_open_credits(), step(b);
+            EXPECT(osk_ui_screen() == root);
+        }
+        const u32 n = osk_ui_tutorial_count();
+        EXPECT(n > 2 && !osk_ui_tutorial_title(n)[0]);
+        osk_ui_open_tutorial(0), draw();
+        const auto first = s_lines;
+        std::set<std::vector<std::pair<int, std::string>>> pages{first};
+        for (u32 i = 1; i < n; i++) step(OSK_BTN_DOWN), draw(), pages.insert(s_lines);
+        EXPECT(pages.size() == n); // every topic has its own page
+        const auto last = s_lines;
+        step(OSK_BTN_DOWN), draw();
+        EXPECT(s_lines == first);
+        step(OSK_BTN_UP), draw();
+        EXPECT(s_lines == last);
+        osk_ui_open_tutorial(n - 1), draw();
+        EXPECT(s_lines == last);
+        osk_ui_open_tutorial(n + 5), draw();
+        EXPECT(s_lines == first);
+        step(OSK_BTN_CIRCLE);
+        EXPECT(osk_ui_screen() == root);
+    }
+    leave();
+}
+
+static bool logged(const char *part) {
+    for (u32 i = 0; i < osk_console_log_count(); i++) if (strstr(osk_console_log_line(i), part)) return true;
+    return false;
+}
+static void console_help() { // what is in the records, besides the commands
+    osk_console_init();
+    EXPECT(osk_console_exec("help \"test sword\"") == 1 && logged("WEAP") && logged("00000920"));
+    osk_console_exec("cls");
+    EXPECT(osk_console_exec("help ftestsetting") == 1 && logged("fTestSettingForHelp") && logged("2.5"));
+    osk_console_exec("cls");
+    EXPECT(osk_console_exec("help bolt 1") == 1 && !logged("SPEL")); // commands only
+    EXPECT(osk_console_exec("help bolt 4") == 1 && logged("SPEL") && logged("00000950"));
+    osk_console_init();
+}
+
+static int run() {
+    char tmp[] = "/tmp/osk-menu-behaviour-XXXXXX";
+    const int fd = mkstemp(tmp); // the folder is the name with a tail
+    if (fd < 0) return 1;
+    close(fd);
+    const std::string dir = std::string(tmp) + "-", pak = dir + "records.osk";
+    write_records(pak);
+    write_movies(dir);
+    OskPak *mounted = osk_pak_mount(pak.c_str());
+    EXPECT(mounted);
+    osk_items_init();
+    osk_ui_init();
+    osk_ui_box_enable(1);
+    osk_ui_set_notice([](const char *t) { s_notices.push_back(t); });
+    static const OskUiSwfHost host = {[](const EngineSwfImage *) { return 1; }, [](int) {}, [](int, const SwfQuad *) { s_polys++; },
+                                      [](const char *n) { s_sounds.push_back(n); }, nullptr};
+    osk_ui_swf_init(dir.c_str(), &host);
+    s_spell[0] = OskUiSpell{SP_BOLT, OSK_UI_SPELL, 0, 0, 40.6f, 0}, s_spell[1] = OskUiSpell{SP_WARD, OSK_UI_SPELL, 0, 0, 12.3f, 0};
+    s_spell[2] = OskUiSpell{SHOUT, OSK_UI_SHOUT, 0, 1, 0, 0}, s_spell[3] = OskUiSpell{POWER, OSK_UI_POWER, 0, 0, 0, 0};
+    static const OskUiMagic magic = {
+        [](OskUiSpell *out, u32 cap) { u32 n = 0; for (; n < 4 && n < cap; n++) out[n] = s_spell[n]; return n; },
+        [](u32 form, int left) {
+            s_selected.push_back({form, left});
+            for (auto &s : s_spell) if (s.form == form) s.equip = (u8)(s.kind != OSK_UI_SPELL ? 1 : left ? 2 : 3);
+        },
+        [](u32 shout) { s_unlocked = shout; return 1; }};
+    osk_skills_init(&s_sk);
+    s_ctx.magic = &magic, s_ctx.skills = &s_sk, s_ctx.player_name = "Tester", s_ctx.hour = 12;
+    s_ctx.level_up = [](int a) { return osk_skills_level_up(&s_sk, a); };
+    s_ctx.has_perk = [](u32 p) -> int { return osk_skills_has_perk(&s_sk, p); };
+    s_ctx.take_perk = [](u32 p) -> int { if (!s_sk.perk_points || !osk_skills_add_perk(&s_sk, p)) return 0; s_sk.perk_points--, s_sk.rev++; return 1; };
+    s_ctx.train = [](int k) { return osk_skills_train(&s_sk, k); };
+    s_ctx.crafted = [](int skill, f32 xp, u32 form, s32) { s_made_skill = skill, s_made_xp = xp, s_made_form = form; };
+    s_ctx.picked = [](u32 ref) { s_picked = ref; };
+    s_ctx.pick_broke = [] { s_broken++; };
+    s_ctx.take_book = [](u32 ref) { s_take_book = ref; };
+    const std::pair<const char *, void (*)()> all[] = {
+        {"magic", magic_menu}, {"favorites", favorites_menu}, {"gift", gift_menu}, {"book", book_menu}, {"wait", wait_menu}, {"training", training_menu},
+        {"skills and level up", skills_menu}, {"lockpicking", lock_menu}, {"crafting", crafting_menu}, {"loading", loading_menu}, {"titles", titles},
+        {"credits and help", credits_and_help}, {"console help", console_help}};
+    for (auto &t : all) {
+        const int before = s_fails;
+        t.second();
+        leave();
+        if (s_fails != before) fprintf(stderr, "menus: %s: %d failed\n", t.first, s_fails - before);
+    }
+    if (mounted) osk_pak_unmount(mounted);
+    for (const char *n : {"giftmenu", "magicmenu", "favoritesmenu", "sleepwaitmenu", "loadingmenu", "trainingmenu", "craftingmenu", "lockpickingmenu", "bookmenu",
+                          "messagebox", "statsmenu", "inventorymenu", "book", "levelupmenu", "titles"})
+        unlink((dir + n + ".oswf").c_str());
+    unlink(pak.c_str()), unlink(tmp);
+    printf("menus: behaviour: %d checks, %d failed\n", s_checks, s_fails);
+    return s_fails != 0;
+}
+} // namespace beh
+
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "behaviour")) return beh::run();
+    CHECK(std::system(("\"" + std::string(argv[0]) + "\" behaviour").c_str()) == 0);
+    fflush(stdout);
     Interface ui;
     auto m = std::make_unique<SwfMovie>();
     SwfShape shape; shape.id = 1; shape.bounds = {0, 200, 0, 200};

@@ -37,7 +37,8 @@ enum { /* RefState.flags */
     RS_ALIVE_SET = 1u << 12 /* T-QUEST4: resurrected (overrides the ACHR "Starts Dead" flag) */,
     RS_OPEN_SET = 1u << 14 /* RS_OPEN says whether the door stands open (else as it was placed) */,
     RS_IGNORE_FRIEND = 1u << 15 /* Actor.IgnoreFriendlyHits */,
-    RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */
+    RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */,
+    RS_LOCK_BROKEN = 1u << 16 /* its lock was forced (IsLockBroken) */
 };
 
 #define OSK_Q_NEAR_USE 128
@@ -303,6 +304,16 @@ enum { OSK_QL_ANIM = 1 /* (ref, event name hash) */, OSK_QL_PATH /* (actor, targ
 #define OSK_Q_COND_NATIVES 48
 typedef struct OskQCondNative { OskQuestSys *qs; u32 row; } OskQCondNative;
 
+/* What is going on with a reference at the moment: a blow, a bump, a fall, a door on its way. Not in saves: a game that is
+ * loaded begins with nobody in the middle of any of it. One slot per (reference, kind); the one that ends first makes room. */
+#define OSK_Q_LIVE 96
+#define OSK_Q_LIVE_STAYS 1e9f   /* until something else is said of it */
+enum { OSK_QLIVE_NONE = 0, OSK_QLIVE_DOOR /* v = 2 opening, 4 closing */, OSK_QLIVE_KNOCK /* v = OSK_QKNOCK_* */,
+       OSK_QLIVE_BUMP /* a = who, b = 1 small, v = direction */, OSK_QLIVE_HIT /* a = aggressor, b = flags, src = weapon */,
+       OSK_QLIVE_FRIEND_HIT /* v = blows of a friend's */, OSK_QLIVE_IDLE /* a = the last idle played */, OSK_QLIVE_ARRESTING /* a = whom */,
+       OSK_QLIVE_TRESPASS /* a = cell */, OSK_QLIVE_MOTION /* b = OSK_QMOT_* */, OSK_QLIVE_VICTIM /* a = who did them wrong */, OSK_QLIVE_BODY /* a = killer; nobody has found it yet */ };
+typedef struct QLive { u32 ref, a, b, src; f32 v, until; u32 kind; } QLive;
+
 struct OskQuestSys {
     OskQuestConfig cfg;
     OskScriptVM *vm;
@@ -318,7 +329,8 @@ struct OskQuestSys {
     u32 *alias_fill;         /* per absolute alias entry: filled form id */
     f32 *glob_val;           /* per GLOB row */
     RefState *refs;
-    u32 ref_cap, ref_used;
+    u32 ref_cap, ref_used, ref_kept /* used after the last osk_q_refs_reclaim */;
+    u8 ref_full_told;
     KvSlot *kv;
     u32 kv_cap, kv_used;
     u32 kv_legacy;          /* KV_LEGACY slots still in the table (version 1 save) */
@@ -498,6 +510,11 @@ struct OskQuestSys {
     struct { u32 ref; f32 to[3], turn[3], speed; } slides[OSK_Q_SLIDES]; /* ObjectReference.TranslateTo */
     struct { OskScriptValue self; u32 who, what; u8 once, sees; } los[OSK_Q_LOS]; /* RegisterForLOS */
     f32 los_t;
+    QLive live[OSK_Q_LIVE];
+    u32 nlive;              /* slots in use, at the front */
+    f32 last_dt, body_t;    /* the last update's seconds; until the next look for bodies */
+    u8 sm_quest_start;      /* the story tree has an event node for quest starts ('QSTR') */
+    u8 sm_quest_busy;
     u32 talking; /* who the player talks to */
     struct { u32 actor; s16 type, value; } emotion[8]; /* TRDT emotion of the lines being said (osk_quest_set_line_emotion) */
     struct { u32 stack, actor, target; f32 left; } paths[OSK_Q_PATHS]; /* Actor.PathToReference nobody walks: there after the time it takes */
@@ -516,6 +533,8 @@ static inline const u32 *osk_q_list(const void *tab, OskRecList l, u32 w) { retu
 int osk_q_index(const OskQuestSys *qs, u32 quest);  /* row index or -1 */
 const char *osk_q_str(const OskQuestSys *qs, u32 off);
 RefState *osk_q_ref(OskQuestSys *qs, u32 form, int create);
+int osk_q_ref_gone(const OskQuestSys *qs, u32 form);
+u32 osk_q_refs_reclaim(OskQuestSys *qs); /* frees rows that say nothing; returns how many */
 /* T-QUEST4: dead = killed / Kill() (RS_DEAD), or a placed body (ACHR "Starts Dead") not resurrected */
 int osk_q_ref_dead(OskQuestSys *qs, u32 form);
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
@@ -685,6 +704,7 @@ void osk_q_set_disabled(OskQuestSys *qs, u32 ref, int dis); /* ObjectReference.D
 void osk_q_set_restrained(OskQuestSys *qs, u32 ref, int on); /* Actor.SetRestrained / EnableAI(false) */
 void osk_q_set_motion_type(OskQuestSys *qs, u32 ref, s32 mode); /* ObjectReference.SetMotionType (Keyframed/Fixed freezes cart) */
 int osk_q_destruction_stage(const OskQuestSys *qs, u32 ref);
+int osk_q_destroyed(const OskQuestSys *qs, u32 ref);
 void osk_q_clear_destruction(OskQuestSys *qs, u32 ref);
 const OskRecActv *osk_q_actv(const OskQuestSys *qs, u32 ref); /* T-QUEST8: its base's 'ACTV' row */
 const char *osk_q_aist(const OskQuestSys *qs, u32 off);
@@ -703,5 +723,20 @@ void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
 int osk_q_is_objref(OskQuestSys *qs, u32 form);
 u32 osk_q_ref_container(OskQuestSys *qs, u32 ref);
 void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container);
+
+/* quest_live.c */
+QLive *osk_q_live(OskQuestSys *qs, u32 ref, int kind);                  /* NULL: not so now */
+QLive *osk_q_live_set(OskQuestSys *qs, u32 ref, int kind, f32 seconds); /* its slot; what it held is kept */
+void osk_q_live_clear(OskQuestSys *qs, u32 ref, int kind);
+void osk_q_live_step(OskQuestSys *qs, f32 dt);
+void osk_q_live_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 flags);
+void osk_q_live_door(OskQuestSys *qs, u32 ref, int open);                /* it sets off now */
+void osk_q_live_combat_over(OskQuestSys *qs, u32 actor);
+void osk_q_live_arrest_over(OskQuestSys *qs, u32 who);
+u32 osk_q_magic_effects(OskQuestSys *qs, u32 form, u32 *out, u32 cap); /* MGEF of a spell, enchantment, potion ... (quest_more.c) */
+int osk_q_knock_state(OskQuestSys *qs, u32 actor);
+u32 osk_q_kill_source(u32 victim);                                      /* what the killer had in hand (osk_quest_ref_killer) */
+void osk_q_live_knock_area(OskQuestSys *qs, u32 from, f32 radius);
+void osk_q_story_quest_started(OskQuestSys *qs, u32 quest);             /* 'QSTR', when the story tree listens for it */
 
 #endif

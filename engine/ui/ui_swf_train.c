@@ -4,6 +4,7 @@
 
 #include "game/skills.h"
 #include "inventory/inventory.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
@@ -16,10 +17,11 @@ static struct {
     char name[32];
 } V;
 
-static s32 cost(f32 level) { /* Skyrim LE: mult = (skill <= 50 ? 1 : skill <= 75 ? 3 : 5); cost = mult * 10 * skill + 50 */
+/* 10 gold a level up to 50, 30 up to 75, 50 above (fTrainingMultCost and the tiers' 1 / 3 / 5), and fTrainingBaseCost */
+s32 ui_train_cost(f32 level) {
     const s32 lv = (s32)level;
     const s32 mult = lv <= 50 ? 1 : lv <= 75 ? 3 : 5;
-    return mult * 10 * lv + 50;
+    return (s32)((f32)(mult * lv) * ui_gmst_f("fTrainingMultCost", 10.f) + ui_gmst_f("fTrainingBaseCost", 50.f) + 0.5f);
 }
 static void text(const char *field, const char *t) {
     char path[64];
@@ -35,7 +37,7 @@ static void fill(void) {
     text("TrainerSkill", V.max >= 90 ? "Master" : V.max >= 75 ? "Expert" : "Common");
     snprintf(t, sizeof t, "%u/%u", (unsigned)W.ctx->skills->trained, (unsigned)OSK_SKILLS_TRAININGS);
     text("TimesTrained", t);
-    snprintf(t, sizeof t, "%d", (int)cost(level));
+    snprintf(t, sizeof t, "%d", (int)ui_train_cost(level));
     text("TrainCost", t);
     snprintf(t, sizeof t, "%d", (int)osk_inv_count(osk_inv_player(), OSK_FORM_GOLD));
     text("CurrentGold", t);
@@ -50,7 +52,7 @@ static void train_open(void) {
 }
 static void train(void) {
     const f32 level = osk_skills_base(W.ctx->skills, V.skill);
-    const s32 price = cost(level);
+    const s32 price = ui_train_cost(level);
     if (level >= (f32)V.max) osk_ui_notice("This NPC cannot help you train any higher.");
     else if (W.ctx->skills->trained >= OSK_SKILLS_TRAININGS) osk_ui_notice("You must level up to train more.");
     else if (osk_inv_count(osk_inv_player(), OSK_FORM_GOLD) < price) osk_ui_notice("You have insufficient gold to train.");

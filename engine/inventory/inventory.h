@@ -373,6 +373,15 @@ int osk_inv_weapon_charge(u32 weapon_form, f32 *cur, f32 *max_charge, f32 *cost_
 /* Triggers weapon enchantment (draining charge) and/or active weapon poison on strike. Returns 1 if anything triggered. */
 int osk_inv_weapon_strike(u32 weapon_form, OskWeaponStrikeResult *out);
 int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult *out); /* hand 0 right, 1 left */
+/* Charge one strike uses: cost x (1 - (skill x fMagicCasterPCSkillCostBase) ^ fMagicPCSkillCostScale) x (1 - fortify). `skill` is
+ * that of the enchantment's school, `school_fortify` 0..1 what Fortify <School> takes off. */
+f32 osk_ench_charge_drain(f32 cost, f32 skill, f32 school_fortify);
+/* Charge a strike uses for a weapon enchanted by the player (TESV.exe 0x59b660): fEnchantingSkillCostMult x cost ^
+ * fEnchantingCostExponent x (1 - (skill x fEnchantingSkillCostBase) ^ fEnchantingSkillCostScale), skill = Enchanting. */
+f32 osk_ench_crafted_cost(f32 effects_cost, f32 enchanting_skill);
+/* Gold value of an enchanted item (0x59b0c0): its own + fEnchantmentPointsMult x the maximum charge +
+ * fEnchantmentEffectPointsMult x the enchantment's cost. Something without a value stays without one. */
+f32 osk_ench_item_value(f32 base_value, f32 max_charge, f32 ench_cost);
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
 
@@ -406,6 +415,15 @@ typedef void (*OskLootExtraFn)(u32 ref, OskInventory *inv, u32 *seed);
 void osk_loot_set_extra(OskLootExtraFn fn);
 /* The same in an encounter zone (kept with the contents). */
 OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zone);
+/* Encounter zones (ECZN) and levelled actors. The level that counts in a zone: the player's between the zone's minimum and
+ * maximum (0 = none); below the minimum still the player's when the zone says so. zone 0 or unknown: player_level. */
+struct OskRecEczn;
+u32 osk_zone_level(const struct OskRecEczn *z, u32 player_level);
+u32 osk_zone_level_form(u32 zone, u32 player_level);
+/* A placed levelled actor's difficulty (ACHR XLCM): the level its list is rolled for, level x fLeveledActorMult<...>,
+ * rounded, at least 1 (TESV.exe 0x420e90). Any other number leaves the level as it is. */
+enum { OSK_LVL_EASY = 0, OSK_LVL_MEDIUM = 1, OSK_LVL_HARD = 2, OSK_LVL_VERY_HARD = 3, OSK_LVL_NONE = 4 };
+u32 osk_leveled_actor_level(u32 level, int difficulty);
 /* The level and zone the contents of an opened container were rolled for. Returns 1 when it is in the store. */
 int osk_loot_origin(u32 ref, u32 *level, u32 *zone);
 /* Forgets the contents: the next opening rolls them anew. */
@@ -450,6 +468,11 @@ int osk_merchant_master_trader(void);
  * list (unless `any_goods`, the Merchant perk); stolen goods only for a fence, or with `any_stolen`, the Fence perk. */
 int osk_merchant_buys(const OskMerchantInfo *m, const OskInvStack *s, int any_goods, int any_stolen);
 void osk_merchant_player_perks(int *any_goods, int *any_stolen); /* through osk_inv_set_perk_fn */
+/* What things cost and bring, as multiples of their value (TESV.exe 0x59b1b0, 0x8446a5): from Speech (over 100 counts),
+ * fBarterMax / Min / BuyMin / SellMax, then "Modify Buy Prices" (8) and "Modify Sell Prices" (60) of `buyer` (the player's
+ * perk entries with the merchant as their target; NULL = none), then fMinBuyMult and fMaxSellMult. */
+struct OskPerkOwner;
+void osk_merchant_prices(f32 speech, const struct OskPerkOwner *buyer, u32 merchant_ref, f32 *buy, f32 *sell);
 
 /* Staff enchanter: recipes are the COBJ records of a bench keyword that make a staff out of an unenchanted one. */
 typedef struct OskStaffRecipe {

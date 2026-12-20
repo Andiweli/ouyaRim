@@ -24,8 +24,11 @@
 
 #include "asset/pak.h"
 #include "game/av_stack.h"
+#include "game/combat_perks.h"
+#include "game/crime.h"
 #include "game/perk_engine.h"
 #include "game/rec_lookup.h"
+#include "game/stealth.h"
 #include "inventory/inventory.h"
 
 static int g_fail, g_checks;
@@ -938,6 +941,236 @@ static int ep_of_result(int res) {
 static u32 g_has;
 static int has_one(void *u, u32 perk) { (void)u; return perk == g_has; }
 
+/* ------------------------------------------------------------------ the modules that ask: real PRKE rows through osk_perk_value */
+typedef struct EpWorld { PerkWorld w; OskPerkActive act[64]; u32 perks[64]; OskPerkOwner me, foe; } EpWorld;
+enum { WEAPON = 0x500, OTHER_WEAPON = 0x502, VICTIM = 0x900, ITEM = 0x600 };
+#define ONLY(tab_i, form) pc(&m, tab_i, OSK_COND_EQ, 0, FN_IS, form, 1.f)
+static void test_perk_consumers(void) {
+    static PerkMaker m;
+    memset(&m, 0, sizeof m);
+    m.t = tab(FCC("PRKE"), sizeof(OskRecPerkEntries));
+    /* perk 0x1000 + entry point: one entry, with a condition on its last tab */
+    static const struct { int ep, fn; f32 v; u32 tab, only; } k[] = {
+        {OSK_EP_CALCULATE_WEAPON_DAMAGE, OSK_EPF_ADD, 3.f, 1, WEAPON}, {OSK_EP_CALCULATE_MY_CRITICAL_HIT_CHANCE, OSK_EPF_ADD, 20.f, 1, WEAPON},
+        {OSK_EP_CALCULATE_MY_CRITICAL_HIT_DAMAGE, OSK_EPF_MULTIPLY, 1.5f, 2, VICTIM}, {OSK_EP_MODIFY_BUY_PRICES, OSK_EPF_MULTIPLY, 0.8f, 1, VICTIM},
+        {OSK_EP_MODIFY_ENEMY_CRITICAL_HIT_CHANCE, OSK_EPF_MULTIPLY, 0.5f, 1, WEAPON}, {OSK_EP_MODIFY_SNEAK_ATTACK_MULT, OSK_EPF_MULTIPLY, 2.f, 1, WEAPON},
+        {OSK_EP_MOD_BASHING_DAMAGE, OSK_EPF_MULTIPLY, 5.f, 1, VICTIM}, {OSK_EP_MOD_POWER_ATTACK_STAMINA, OSK_EPF_MULTIPLY, 0.75f, 1, WEAPON},
+        {OSK_EP_MOD_POWER_ATTACK_DAMAGE, OSK_EPF_MULTIPLY, 1.25f, 1, WEAPON}, {OSK_EP_MOD_INCOMING_STAGGER, OSK_EPF_MULTIPLY, 0.5f, 1, 0x14},
+        {OSK_EP_MOD_TARGET_STAGGER, OSK_EPF_ADD, 0.25f, 1, VICTIM}, {OSK_EP_MOD_ATTACK_DAMAGE, OSK_EPF_MULTIPLY, 1.2f, 1, WEAPON},
+        {OSK_EP_MOD_INCOMING_DAMAGE, OSK_EPF_MULTIPLY, 0.5f, 2, WEAPON}, {OSK_EP_MOD_TARGET_DAMAGE_RESISTANCE, OSK_EPF_MULTIPLY, 0.75f, 1, WEAPON},
+        {OSK_EP_MOD_PERCENT_BLOCKED, OSK_EPF_MULTIPLY, 1.2f, 0, 0x900}, {OSK_EP_MOD_DETECTION_MOVEMENT, OSK_EPF_MULTIPLY, 0.5f, 1, VICTIM},
+        {OSK_EP_MODIFY_PICKPOCKET_CHANCE, OSK_EPF_ADD, 25.f, 2, ITEM}, {OSK_EP_MODIFY_DETECTION_SNEAK_SKILL, OSK_EPF_MULTIPLY, 1.4f, 1, VICTIM},
+        {OSK_EP_MODIFY_FALLING_DAMAGE, OSK_EPF_MULTIPLY, 0.5f, 0, 0x14}, {OSK_EP_MODIFY_SELL_PRICES, OSK_EPF_MULTIPLY, 1.25f, 1, VICTIM},
+        {OSK_EP_MODIFY_ARMOR_RATING, OSK_EPF_MULTIPLY, 1.25f, 1, ITEM}};
+    for (u32 i = 0; i < N_OF(k); i++) {
+        pe(&m, k[i].ep, k[i].fn, 0, k[i].v);
+        ONLY(k[i].tab, k[i].only);
+        perk_done(&m, 0x1000u + (u32)k[i].ep);
+    }
+    /* two zones, and no settings: the defaults count */
+    Tab z = tab(FCC("ECZN"), sizeof(OskRecEczn));
+    const OskRecEczn fort = {.min_level = 12, .max_level = 24}, cave = {.min_level = 12, .flags = OSK_ECZN_F_MATCH_PC_BELOW_MIN};
+    t_row(&z, 0xE1, &fort), t_row(&z, 0xE2, &cave);
+    PakMaker pk;
+    pk_init(&pk);
+    t_done(&pk, &m.t), t_done(&pk, &z);
+    const char *path = tmp_path("consumers.osk");
+    pk_write(&pk, path);
+    CHECK(osk_pak_mount(path) != NULL);
+    osk_rec_shared_reset();
+
+    static EpWorld e;
+    static OskPerkActive act2[16];
+    static u32 perks2[16];
+    memset(&e, 0, sizeof e);
+    const OskPerkFns fns = {world_cond, world_av, world_random, world_add, world_remove, world_stage, &e.w};
+    osk_perks_init(&e.me, 0x14, osk_perk_table(), &fns, e.act, N_OF(e.act), e.perks, N_OF(e.perks));
+    osk_perks_init(&e.foe, VICTIM, osk_perk_table(), &fns, act2, N_OF(act2), perks2, N_OF(perks2));
+    OskPerkOwner *me = &e.me, *foe = &e.foe;
+#define WITH(o, ep_) CHECK(osk_perks_add(o, 0x1000u + (u32)(ep_), 0) && osk_perks_entry_count(o, ep_) == 1)
+    OskCombatGmst g;
+    osk_combat_gmst_defaults(&g);
+    OskBlow b;
+    memset(&b, 0, sizeof b);
+    b.attacker_ref = 0x14, b.target_ref = VICTIM, b.weapon = WEAPON, b.anim_type = 1, b.crit_chance_mult = 1.f;
+
+    /* nobody's perks: every value as it came */
+    CHECK_F(osk_cperk_weapon_damage(NULL, WEAPON, VICTIM, 1, 10.f), 10.f);
+    CHECK_F(osk_cperk_attack_damage(&b, 10.f), 10.f);
+    CHECK_F(osk_cperk_crit_chance(&b, 0.f), 0.f);
+    CHECK_F(osk_cperk_crit_damage(&b, 4.f), 4.f);
+    CHECK_F(osk_cperk_bash_damage(NULL, VICTIM, 4.f), 4.f);
+    CHECK_F(osk_cperk_power_attack_cost(NULL, WEAPON, 10.f, 0.f, &g), 30.f);
+    CHECK_F(osk_cperk_stagger(&b, .5f), .5f);
+    CHECK_F(osk_cperk_armor_fraction(&b), 1.f);
+    CHECK_F(osk_cperk_block_fraction(NULL, .5f, &g), .5f);
+    CHECK_F(osk_cperk_fall_damage(NULL, 30.f), 30.f);
+    CHECK_F(osk_cperk_armor_rating(NULL, ITEM, 40.f), 40.f);
+
+    /* 0, 28: a power attack's entry first, and only for it */
+    WITH(me, OSK_EP_CALCULATE_WEAPON_DAMAGE);
+    CHECK_F(osk_cperk_weapon_damage(me, WEAPON, VICTIM, 1, 10.f), 13.f);
+    CHECK_F(osk_cperk_weapon_damage(me, OTHER_WEAPON, VICTIM, 1, 10.f), 10.f);
+    WITH(me, OSK_EP_MOD_POWER_ATTACK_DAMAGE);
+    CHECK_F(osk_cperk_weapon_damage(me, WEAPON, VICTIM, 1, 10.f), 15.5f);
+    CHECK_F(osk_cperk_weapon_damage(me, WEAPON, VICTIM, 0, 10.f), 13.f);
+    /* 35 the attacker's, 36 the target's */
+    b.attacker = me, b.target = foe;
+    WITH(me, OSK_EP_MOD_ATTACK_DAMAGE);
+    CHECK_F(osk_cperk_attack_damage(&b, 10.f), 12.f);
+    WITH(foe, OSK_EP_MOD_INCOMING_DAMAGE);
+    CHECK_F(osk_cperk_attack_damage(&b, 10.f), 6.f);
+    b.weapon = OTHER_WEAPON;
+    CHECK_F(osk_cperk_attack_damage(&b, 10.f), 10.f);
+    b.weapon = WEAPON;
+    /* 1 x CRDT, 17; 2 */
+    CHECK_F(osk_cperk_crit_chance(&b, 0.f), 0.f);
+    WITH(me, OSK_EP_CALCULATE_MY_CRITICAL_HIT_CHANCE);
+    CHECK_F(osk_cperk_crit_chance(&b, 0.f), .2f);
+    b.crit_chance_mult = 1.5f;
+    CHECK_F(osk_cperk_crit_chance(&b, 0.f), .3f);
+    WITH(foe, OSK_EP_MODIFY_ENEMY_CRITICAL_HIT_CHANCE);
+    CHECK_F(osk_cperk_crit_chance(&b, 0.f), .15f);
+    CHECK_F(osk_cperk_crit_chance(&b, 500.f), 1.f);
+    WITH(me, OSK_EP_CALCULATE_MY_CRITICAL_HIT_DAMAGE);
+    CHECK_F(osk_cperk_crit_damage(&b, 4.f), 6.f);
+    b.target_ref = 0x901;
+    CHECK_F(osk_cperk_crit_damage(&b, 4.f), 4.f);
+    b.target_ref = VICTIM;
+    /* 26, 27, 34 / 33, 37, 39, 58, 85 */
+    WITH(me, OSK_EP_MOD_BASHING_DAMAGE); WITH(me, OSK_EP_MOD_POWER_ATTACK_STAMINA); WITH(me, OSK_EP_MOD_TARGET_STAGGER);
+    WITH(me, OSK_EP_MOD_TARGET_DAMAGE_RESISTANCE); WITH(me, OSK_EP_MODIFY_FALLING_DAMAGE); WITH(me, OSK_EP_MODIFY_ARMOR_RATING);
+    CHECK_F(osk_cperk_bash_damage(me, VICTIM, 4.f), 20.f);
+    CHECK_F(osk_cperk_bash_damage(me, 0x901, 4.f), 4.f);
+    CHECK_F(osk_cperk_power_attack_cost(me, WEAPON, 10.f, 0.f, &g), 22.5f);
+    CHECK_F(osk_cperk_power_attack_cost(me, WEAPON, 10.f, .5f, &g), 11.25f);
+    CHECK_F(osk_cperk_power_attack_cost(me, OTHER_WEAPON, 10.f, 0.f, &g), 30.f);
+    CHECK_F(osk_cperk_stagger(&b, .5f), .75f);
+    WITH(foe, OSK_EP_MOD_INCOMING_STAGGER);
+    CHECK_F(osk_cperk_stagger(&b, .5f), .375f);
+    CHECK_F(osk_cperk_armor_fraction(&b), .75f);
+    CHECK_F(osk_cperk_fall_damage(me, 30.f), 15.f);
+    CHECK_F(osk_cperk_armor_rating(me, ITEM, 40.f), 50.f);
+    CHECK_F(osk_cperk_armor_rating(me, ITEM + 1, 40.f), 40.f);
+    WITH(foe, OSK_EP_MOD_PERCENT_BLOCKED);
+    CHECK_F(osk_cperk_block_fraction(foe, .5f, &g), .6f);
+    CHECK_F(osk_cperk_block_fraction(foe, .8f, &g), .85f); /* fPlayerMaxResistance */
+
+    /* 18: one-handed weapons do x3 unseen */
+    CHECK_F(osk_stealth_sneak_attack_mult_perks(NULL, WEAPON, VICTIM, 1, 0), osk_stealth_sneak_attack_mult(1, 0, 0, 0, 0));
+    CHECK_F(osk_stealth_sneak_attack_mult_perks(me, WEAPON, VICTIM, 1, 0), 3.f);
+    WITH(me, OSK_EP_MODIFY_SNEAK_ATTACK_MULT);
+    CHECK_F(osk_stealth_sneak_attack_mult_perks(me, WEAPON, VICTIM, 1, 0), 6.f);
+    CHECK_F(osk_stealth_sneak_attack_mult_perks(me, OTHER_WEAPON, VICTIM, 1, 0), 3.f);
+    CHECK_F(osk_stealth_sneak_attack_mult_perks(me, WEAPON, VICTIM, 7, 1), 4.f);
+
+    /* a whole power attack: ((10 x 1.5 skill x 2) x 1.25 + 3) x 6 unseen x 1.2 x 0.5 x AttackDamageMult 2, a critical hit's 6
+     * on top, against 100% x 0.75 of 30% armour */
+    OskHit h;
+    OskDefense d;
+    memset(&h, 0, sizeof h), memset(&d, 0, sizeof d);
+    h.weapon_damage = 10.f, h.skill = 100.f, h.power = 1, h.crit_damage = 4.f, h.crit_chance = 5.f, h.stagger = .5f, h.crit_spell = 0x77;
+    d.armor_rating = 250.f;
+    b.sneak_attack = 1, b.attack_damage_mult = 2.f;
+    OskActorValues v;
+    osk_av_init(&v, 10000.f, 0.f, 0.f);
+    osk_cperk_prepare_hit(&b, &h, &d, &g);
+    CHECK_F(h.crit_chance, 1.f);
+    CHECK_F(h.stagger, .375f);
+    OskHitResult r = osk_combat_resolve(&h, &d, &v, &g);
+    CHECK(r.critical && r.crit_spell == 0x77);
+    CHECK(fabsf(r.raw - ((30.f * 1.25f + 3.f) * 6.f * 1.2f * .5f * 2.f + 6.f)) < 1e-2f);
+    CHECK(fabsf(r.damage - r.raw * (1.f - .3f * .75f)) < 1e-2f);
+    /* no chance from perks, none from the weapon: no critical hit, whatever its CRDT damage */
+    memset(&h, 0, sizeof h);
+    h.weapon_damage = 10.f, h.crit_damage = 4.f;
+    b.crit_chance_mult = 0.f, b.sneak_attack = 0, b.attack_damage_mult = 0.f, b.weapon = OTHER_WEAPON;
+    osk_cperk_prepare_hit(&b, &h, NULL, &g);
+    r = osk_combat_resolve(&h, NULL, &v, &g);
+    CHECK(!r.critical);
+    CHECK(fabsf(r.damage - 10.f) < 1e-4f);
+    /* a block: 45% + shield and skill, x 1.2 */
+    memset(&h, 0, sizeof h), memset(&d, 0, sizeof d);
+    h.weapon_damage = 100.f, d.blocking = d.shield = 1, d.shield_base_ar = 20.f;
+    const f32 plain = osk_combat_block_fraction_ex(0.f, 1, 20.f, 0.f, 1.f, 0, &g);
+    osk_av_init(&v, 10000.f, 0.f, 10000.f);
+    osk_cperk_prepare_hit(&b, &h, &d, &g);
+    CHECK(fabsf(osk_combat_resolve(&h, &d, &v, &g).blocked - 100.f * plain * 1.2f) < 1e-2f);
+
+    /* 48, 57: what this observer hears and how good the sneaking is against them */
+    OskStealthIn in;
+    memset(&in, 0, sizeof in);
+    in.sneak_skill = 50.f, in.muffle = .2f;
+    osk_stealth_apply_perks(&in, me, VICTIM);
+    CHECK_F(in.sneak_skill, 50.f);
+    CHECK_F(in.muffle, .2f);
+    WITH(me, OSK_EP_MOD_DETECTION_MOVEMENT); WITH(me, OSK_EP_MODIFY_DETECTION_SNEAK_SKILL);
+    OskStealthIn other = in;
+    osk_stealth_apply_perks(&in, me, VICTIM), osk_stealth_apply_perks(&other, me, 0x901);
+    CHECK_F(in.sneak_skill, 70.f);
+    CHECK_F(in.muffle, .6f); /* half of the 0.8 that was left */
+    CHECK_F(other.sneak_skill, 50.f);
+    CHECK_F(other.muffle, .2f);
+
+    /* 56: before the clamp to 5..90 */
+    OskCrimeGmst cg;
+    osk_crime_gmst_defaults(&cg);
+    OskPickpocketParams pp;
+    memset(&pp, 0, sizeof pp);
+    pp.player_skill = 10.f, pp.target_skill = 15.f;
+    const f32 chance = osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM);
+    CHECK_F(chance, osk_crime_pickpocket_chance_ex(&pp, &cg, NULL, VICTIM, ITEM));
+    WITH(me, OSK_EP_MODIFY_PICKPOCKET_CHANCE);
+    CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM), chance + 25.f);
+    CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM + 1), chance);
+    pp.player_skill = 100.f;
+    CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM), 90.f);
+
+    /* 8, 60 and fBarterMax 3.3, fBarterMin 2, fBarterBuyMin 1.05, fBarterSellMax .95, fMinBuyMult 1.05, fMaxSellMult 1 */
+    f32 buy = 0.f, sell = 0.f;
+    osk_merchant_prices(0.f, NULL, VICTIM, &buy, &sell);
+    CHECK(fabsf(buy - 3.3f) < 1e-5f && fabsf(sell - 1.f / 3.3f) < 1e-5f);
+    osk_merchant_prices(100.f, me, VICTIM, &buy, &sell);
+    CHECK(fabsf(buy - 2.f) < 1e-5f && fabsf(sell - .5f) < 1e-5f);
+    osk_merchant_prices(300.f, NULL, VICTIM, &buy, &sell);
+    CHECK(fabsf(buy - 1.05f) < 1e-5f && fabsf(sell - .95f) < 1e-5f);
+    WITH(me, OSK_EP_MODIFY_BUY_PRICES); WITH(me, OSK_EP_MODIFY_SELL_PRICES);
+    osk_merchant_prices(100.f, me, VICTIM, &buy, &sell);
+    CHECK(fabsf(buy - 1.6f) < 1e-5f && fabsf(sell - .625f) < 1e-5f);
+    osk_merchant_prices(100.f, me, 0x901, &buy, &sell);
+    CHECK(fabsf(buy - 2.f) < 1e-5f && fabsf(sell - .5f) < 1e-5f);
+    osk_merchant_prices(300.f, me, VICTIM, &buy, &sell);
+    CHECK(fabsf(buy - 1.05f) < 1e-5f && fabsf(sell - 1.f) < 1e-5f);
+
+    /* encounter zones: 12..24; 12 and up, but the player's level below it */
+    static const struct { u32 zone, pc, want; } zw[] = {{0xE1, 1, 12}, {0xE1, 12, 12}, {0xE1, 18, 18}, {0xE1, 24, 24}, {0xE1, 60, 24},
+                                                        {0xE2, 5, 5}, {0xE2, 60, 60}, {0xE3, 5, 5}, {0, 5, 5}};
+    for (u32 i = 0; i < N_OF(zw); i++) CHECK_EQ(osk_zone_level_form(zw[i].zone, zw[i].pc), zw[i].want);
+    u32 lv = 0, zn = 0;
+    osk_loot_open_zone(0xF00D, 0, OSK_CONT_KIND_PILE, 60, 0xE1);
+    CHECK(osk_loot_origin(0xF00D, &lv, &zn) && lv == 24 && zn == 0xE1);
+    osk_loot_forget(0xF00D);
+    /* levelled actors: x 0.33, 0.67, 1, 1.25, rounded, never 0 */
+    static const struct { int d; u32 lv, want; } lw[] = {{OSK_LVL_EASY, 20, 7}, {OSK_LVL_MEDIUM, 20, 13}, {OSK_LVL_HARD, 20, 20}, {OSK_LVL_VERY_HARD, 20, 25},
+                                                         {OSK_LVL_EASY, 100, 33}, {OSK_LVL_MEDIUM, 100, 67}, {OSK_LVL_NONE, 20, 20}, {OSK_LVL_EASY, 1, 1}, {-1, 20, 20}};
+    for (u32 i = 0; i < N_OF(lw); i++) CHECK_EQ(osk_leveled_actor_level(lw[i].lv, lw[i].d), lw[i].want);
+
+    /* what an enchantment uses and is worth */
+    CHECK(fabsf(osk_ench_charge_drain(20.f, 0.f, 0.f) - 20.f) < 1e-5f);
+    CHECK(fabsf(osk_ench_charge_drain(20.f, 100.f, 0.f) - 11.8774f) < 1e-3f); /* 1 - 0.25 ^ 0.65 */
+    CHECK(fabsf(osk_ench_charge_drain(20.f, 100.f, .25f) - 8.9080f) < 1e-3f);
+    CHECK(osk_ench_charge_drain(20.f, 400.f, 0.f) == 0.f && osk_ench_charge_drain(20.f, 0.f, 2.f) == 0.f);
+    CHECK(fabsf(osk_ench_crafted_cost(10.f, 0.f) - 37.7678f) < 1e-3f);        /* 3 x 10 ^ 1.1 */
+    CHECK(fabsf(osk_ench_crafted_cost(10.f, 50.f) - 18.8839f) < 1e-3f);       /* 1 - 0.25 ^ 0.5 */
+    CHECK(fabsf(osk_ench_item_value(100.f, 500.f, 25.f) - 360.f) < 1e-3f);    /* 100 + 0.12 x 500 + 8 x 25 */
+    CHECK(osk_ench_item_value(0.f, 500.f, 25.f) == 0.f);
+#undef WITH
+    /* iDaysToRespawnVendor: 2 whole days */
+    CHECK(osk_merchant_visit(0xCE57, 10.5f) && !osk_merchant_visit(0xCE57, 11.99f) && osk_merchant_visit(0xCE57, 12.f));
+    osk_perks_clear(me), osk_perks_clear(foe);
+    unmount();
+}
+
 static void test_perks(void) {
     /* the tables of TESV.exe */
     static const struct { int ep; const char *n; int tabs, res; } k[] = {
@@ -1794,6 +2027,7 @@ int main(void) {
 #endif
     test_actor_values();
     test_perks();
+    test_perk_consumers();
     test_items();
 #ifdef OSK_RECORDS_EXE
     test_skyrim();

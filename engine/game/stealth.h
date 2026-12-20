@@ -1,14 +1,16 @@
 /* engine/game/stealth: how close the sneaking player is to being detected (drives the HUD sneak eye).
  *
- * Skyrim's detection code is not public; this is an approximation built from the stealth game settings Skyrim.esm
- * sets (values in stealth.c): observers within fSneakMaxDistance (x fSneakExteriorDistanceMult outdoors) score
- * 100 x distance factor x line of sight (in the view cone, else fSneakSoundLosMult: heard only) x light x movement
- * (fSneakRunningMult when sprinting) x skill (1 - sneak x fSneakSkillMult / 100) + fSneakBaseValue; the highest
- * observer wins. Platform-free, no allocation. */
+ * The settings are TESV.exe 0x598970's (OskStealthGmst); the score is an approximation on a 0..100 scale: observers
+ * within fSneakMaxDistance (x fSneakExteriorDistanceMult outdoors) score 100 x distance factor x movement
+ * (fSneakRunningMult when sprinting, the weight worn) x skill (1 - sneak x fSneakSkillMult / 100), x light x
+ * fSneakLightMult when they see the player (in the view cone), else x fSneakSoundLosMult (heard only), + fSneakBaseValue;
+ * the highest observer wins. Platform-free, no allocation. */
 #ifndef OSK_GAME_STEALTH_H
 #define OSK_GAME_STEALTH_H
 
 #include <osk/types.h>
+
+#include "game/perk_engine.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,13 +58,20 @@ typedef struct OskStealthObserver {
     f32 heading;       /* radians, 0 = +Y, clockwise */
 } OskStealthObserver;
 
-/* Detection level 0..1 (0 hidden, 1 detected). */
+/* Detection level 0..1 (0 hidden, 1 detected), with Skyrim.esm's settings. osk_stealth_detection_gmst takes others. */
 f32 osk_stealth_detection(const OskStealthIn *in, const OskStealthObserver *obs, u32 count);
 
-/* Skyrim LE sneak attack multiplier (1H base = 2.0x, Backstab = 6.0x, Assassin's Blade dagger = 15.0x,
- * Bow/Crossbow = 2.0x base / 3.0x Deadly Aim, 2H/Unarmed = 2.0x). */
+/* Skyrim LE sneak attack multiplier (fCombatSneak<weapon>Mult: 1H = 3.0x, Backstab = 6.0x, Assassin's Blade dagger =
+ * 15.0x, Bow/Crossbow = 2.0x base / 3.0x Deadly Aim, 2H/Unarmed = 2.0x, Staff 1.0x). */
 f32 osk_stealth_sneak_attack_mult(u32 weapon_anim, int is_arrow, int has_backstab, int has_deadly_aim,
                                   int has_assassins_blade);
+
+/* The same multiplier from the attacker's perk entries ("Modify Sneak Attack Mult", conditions on the weapon and the
+ * target) instead of the three perks above. NULL owner: the weapon's own multiplier. */
+f32 osk_stealth_sneak_attack_mult_perks(const OskPerkOwner *attacker, u32 weapon_form, u32 target_ref, u32 weapon_anim,
+                                        int is_arrow);
+/* Applies the sneaker's entries of "Mod Detection Movement" (to the noise: muffle) and "Modify Detection Sneak Skill". */
+void osk_stealth_apply_perks(OskStealthIn *in, const OskPerkOwner *sneaker, u32 observer_ref);
 
 /* 1 when a sneaking hit qualifies as a sneak attack ([HIDDEN], i.e. detection < 0.4f).
  * Allowed even if the target currently has IN_COMBAT, matching Skyrim LE re-hiding. */
@@ -85,22 +94,24 @@ typedef struct OskStealthGmst {
     f32 skill_mult;            /* fSneakSkillMult (0.5) */
     f32 base_value;            /* fSneakBaseValue (-15.0) */
     f32 light_exterior_mult;   /* fSneakLightExteriorMult (0.5 Skyrim.esm) */
-    f32 light_mult;            /* fSneakLightMult (1.4) */
+    f32 light_mult;            /* fSneakLightMult (0.33 Skyrim.esm) */
     f32 light_move_mult;       /* fSneakLightMoveMult (0.01) */
     f32 light_run_mult;        /* fSneakLightRunMult (0.2) */
     f32 equipped_weight_base;  /* fSneakEquippedWeightBase (12.0) */
     f32 equipped_weight_mult;  /* fSneakEquippedWeightMult (0.5) */
     f32 dist_atten_exp;        /* fSneakDistanceAttenuationExponent (2.0) */
-    f32 alert_mod;             /* fSneakAlertMod (0.2) */
-    f32 sleep_mod;             /* fSneakSleepMod (-0.2) */
-    f32 sounds_mult;           /* fSneakSoundsMult (1.6) */
+    f32 alert_mod;             /* fSneakAlertMod (0.2 TESV.exe) */
+    f32 sleep_mod;             /* fSneakSleepMod (-0.2 TESV.exe) */
+    f32 sounds_mult;           /* fSneakSoundsMult (1.0 Skyrim.esm) */
     f32 view_cone_deg;         /* fDetectionViewCone (190.0 deg) */
     f32 action_timer;          /* fDetectionActionTimer (1.2 s) */
+    f32 action_mult;           /* fSneakActionMult (2.0 Skyrim.esm): how loud blows, shots and spells are */
     u32 loaded;
 } OskStealthGmst;
 
 void osk_stealth_gmst_defaults(OskStealthGmst *g);
 int osk_stealth_gmst_set(OskStealthGmst *g, const char *name, f32 value);
+f32 osk_stealth_detection_gmst(const OskStealthGmst *g, const OskStealthIn *in, const OskStealthObserver *obs, u32 count);
 
 typedef enum OskDetectBand {
     OSK_DETECT_HIDDEN = 0,     /* meter < 25 */

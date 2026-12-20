@@ -8,6 +8,7 @@
 #include "inventory/inv_internal.h"
 
 #include <osk/records.h>
+#include <osk/records_ext.h>
 
 #include <string.h>
 
@@ -30,6 +31,25 @@ static OskLootGlobalFn s_global_fn;
 void osk_loot_set_level(u32 level) { s_loot_level = level ? level : 1u; }
 u32 osk_loot_level(void) { return s_loot_level ? s_loot_level : 1u; }
 void osk_loot_set_global_fn(OskLootGlobalFn fn) { s_global_fn = fn; }
+
+/* ------------------------------------------------------------------ encounter levels */
+u32 osk_zone_level(const OskRecEczn *z, u32 level) {
+    if (!z) return level;
+    if (level < z->min_level && !(z->flags & OSK_ECZN_F_MATCH_PC_BELOW_MIN)) return z->min_level;
+    return z->max_level && level > z->max_level ? z->max_level : level;
+}
+u32 osk_zone_level_form(u32 zone, u32 level) {
+    const OskRecLookup *t = zone ? osk_rec_shared(OSK_FOURCC('E', 'C', 'Z', 'N')) : NULL;
+    return osk_zone_level(t ? (const OskRecEczn *)osk_rec_lookup_row_ptr(t, zone) : NULL, level);
+}
+u32 osk_leveled_actor_level(u32 level, int difficulty) {
+    static const struct { const char *name; f32 def; } k[4] = {
+        {"fLeveledActorMultEasy", 0.33f}, {"fLeveledActorMultMedium", 0.67f}, {"fLeveledActorMultHard", 1.f}, {"fLeveledActorMultVeryHard", 1.25f}};
+    static OskRecGmstCache c[4];
+    const f32 m = difficulty >= 0 && difficulty < 4 ? osk_rec_gmst_f32_cached(&c[difficulty], k[difficulty].name, k[difficulty].def) : 1.f;
+    const f32 v = (f32)level * m + 0.5f;
+    return v < 1.f ? 1u : (u32)v;
+}
 
 static u32 add_item(OskInventory *out, u32 form, s32 count) {
     if (count <= 0) return 0;
@@ -270,7 +290,7 @@ OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zon
         s->base = base;
         s->kind = (u8)kind;
         u32 seed = inv_merchant_begin(ref, osk_loot_seed(ref));
-        u32 lv = level ? level : osk_loot_level();
+        u32 lv = osk_zone_level_form(zone, level ? level : osk_loot_level());
         s->level = lv;
         s->zone = zone;
         if (kind == OSK_CONT_KIND_CORPSE) osk_loot_resolve_npc(base, seed, lv, &s->inv);

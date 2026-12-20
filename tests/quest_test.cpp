@@ -48,6 +48,7 @@ enum : u8 { CALLMETHOD = 0x17, RET = 0x1A };
 enum : u32 {
     QUEST = 0xA00, GLOBV = 0xA10, GLOBC = 0xA11, NPC = 0xA20, KW = 0xA30, LCRT = 0xA31, LOC = 0xA40, FACTN = 0xA50,
     WCELL = 0xA60, ACHR_BOSS = 0xA61, REF_CHEST = 0xA62, REF_MARKER = 0xA63, REF_CHILD = 0xA64, STAT = 0xA70,
+    Q_NOLIST = 0xA01, Q_NOTYPE = 0xA02, LCRT_B = 0xA32, // required "reference of a type in that location" aliases
     NPC_TRAITS = 0xA21, VTYP_A = 0xA80,
     // T-QUEST7: a second location (the world's own), an exterior cell with its own location, a lever, what it activates
     // (T7B, linked to T7C), a ref that starts disabled, a shout trigger (base script, non-persistent), a scripted effect
@@ -332,7 +333,14 @@ static Bytes make_plugin() {
              sub("ALLS", pod((u32)2)), sub("ALID", zs("Loc")), sub("FNAM", pod((u32)0)), sub("ALFL", pod((u32)LOC)), sub("ALED", {}),
              sub("ALST", pod((u32)3)), sub("ALID", zs("Marker")), sub("FNAM", pod((u32)0)), sub("ALFA", pod((u32)2)),
              sub("ALRT", pod((u32)LCRT)), sub("ALED", {})});
-    Bytes qust = group(label_tag("QUST"), 0, record("QUST", 0, QUEST, q));
+    // two quests that need a reference of a type LOC has none of: from LOC2 (no list of references at all) and from LOC
+    auto needs = [](const char *edid, u32 loc) {
+        return cat({sub("EDID", zs(edid)), sub("DNAM", cat({pod((u16)0), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)6)})), sub("ANAM", pod((u32)2)),
+                    sub("ALLS", pod((u32)0)), sub("ALID", zs("Place")), sub("FNAM", pod((u32)0)), sub("ALFL", pod(loc)), sub("ALED", {}),
+                    sub("ALST", pod((u32)1)), sub("ALID", zs("Thing")), sub("FNAM", pod((u32)0)), sub("ALFA", pod((u32)0)), sub("ALRT", pod((u32)LCRT_B)), sub("ALED", {})});
+    };
+    Bytes qust = group(label_tag("QUST"), 0, cat({record("QUST", 0, QUEST, q), record("QUST", 0, Q_NOLIST, needs("NeedsNoList", LOC2)),
+                                                  record("QUST", 0, Q_NOTYPE, needs("NeedsNoType", LOC))}));
     // world: persistent cell with the boss (ACHR, linked to the marker), the chest, the marker, and an enable child
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL, cat({sub("DATA", pod((u16)0))}));
     Bytes boss = record("ACHR", esm::REC_PERSISTENT, ACHR_BOSS,
@@ -397,7 +405,7 @@ static void on_objective(void *user, u32, u32 obj, int state, const char *text) 
     ((Env *)user)->objectives.push_back(b);
 }
 
-static bool setup(Env &e) {
+static bool setup(Env &e, u32 max_refs = 64) {
     std::string err;
     if (!e.lo.add_bytes("Q.esm", make_plugin(), &err) || !e.lo.build(&err)) { std::printf("esm: %s\n", err.c_str()); return false; }
     rec::Options opt;
@@ -443,7 +451,7 @@ static bool setup(Env &e) {
     qc.tables.npc = table(e, "NPC_");
     qc.tables.fact = table(e, "FACT");
     qc.tables.strp = table(e, "STRP");
-    qc.max_refs = 64;
+    qc.max_refs = max_refs;
     qc.max_values = 64;
     qc.hooks.objective = on_objective;
     qc.hooks.user = &e;
@@ -2947,6 +2955,71 @@ static void test_ghidra_audit_quest_fixes() {
     osk_script_vm_destroy(vm);
 }
 
+// A required alias that asks a fixed location for a reference of a type: the quest starts without it only when the tables
+// hold no references for that location at all (nothing could ever fill it); a list without that type still stops the start.
+static void test_location_without_list() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.qs) return;
+    const OskRecLctn *no_list = (const OskRecLctn *)osk_rec_find(table(e, "LCTN"), LOC2), *list = (const OskRecLctn *)osk_rec_find(table(e, "LCTN"), LOC);
+    CHECK(no_list && !no_list->refs.count && list && list->refs.count == 1);
+    CHECK(osk_quest_start(e.qs, Q_NOLIST));
+    run(e);
+    CHECK(osk_quest_is_running(e.qs, Q_NOLIST) && osk_quest_alias_ref(e.qs, Q_NOLIST, 0) == LOC2 && !osk_quest_alias_ref(e.qs, Q_NOLIST, 1));
+    osk_quest_start(e.qs, Q_NOTYPE);
+    run(e);
+    CHECK(!osk_quest_is_running(e.qs, Q_NOTYPE));
+    osk_quest_sys_destroy(e.qs);
+    osk_script_vm_destroy(e.vm);
+}
+
+// A long game creates and deletes more references than the table has rows: the rows of deleted ones are used again, the
+// deleted ones stay deleted, and what was said about every other reference stays.
+static void test_reference_rows_reused() {
+    Env e;
+    CHECK(setup(e, 1024));
+    if (!e.qs) return;
+    OskQuestSys *qs = e.qs;
+    osk_quest_ref_set_locked(qs, REF_CHEST, 1);
+    RefState *dead = osk_q_ref(qs, ACHR_BOSS, 1);
+    CHECK(dead != nullptr);
+    if (!dead) return;
+    dead->flags |= RS_DEAD;
+    std::vector<u32> kept, gone;
+    for (u32 i = 0; i < qs->ref_cap * 3u; i++) {
+        const u32 f = osk_q_place(qs, STAT, REF_MARKER);
+        CHECK(f >= OSK_DYN_REF_BASE);
+        if (!f) return;
+        if (i % 64 == 0) {
+            kept.push_back(f);
+            osk_q_ref(qs, f, 1)->pos[2] = (f32)i;
+        } else {
+            gone.push_back(f);
+            osk_q_ref(qs, f, 1)->flags |= RS_DELETED;
+        }
+        if (i % 16 == 0) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+    }
+    CHECK(gone.size() > qs->ref_cap);
+    osk_q_refs_reclaim(qs);
+    CHECK(qs->ref_used < qs->ref_cap / 8);
+    bool all = true;
+    for (u32 f : gone) all = all && osk_q_ref_gone(qs, f) && osk_quest_ref_disabled(qs, f);
+    CHECK(all);
+    all = true;
+    for (size_t i = 0; i < kept.size(); i++) {
+        const RefState *r = osk_q_ref(qs, kept[i], 0);
+        all = all && r && r->base == STAT && r->pos[2] == (f32)(i * 64) && !osk_q_ref_gone(qs, kept[i]) && !osk_quest_ref_disabled(qs, kept[i]);
+    }
+    CHECK(all);
+    CHECK(osk_quest_ref_dead(qs, ACHR_BOSS) && (osk_q_ref(qs, REF_CHEST, 0)->flags & RS_LOCKED));
+    CHECK(osk_q_ref(qs, gone[0], 1) && osk_quest_ref_disabled(qs, gone[0])); // a script that still holds it does not bring it back
+    CHECK(!osk_q_ref_gone(qs, qs->next_dyn) && !osk_q_ref_gone(qs, REF_MARKER));
+    const u32 next = osk_q_place(qs, STAT, REF_MARKER);
+    CHECK(next && !osk_q_ref_gone(qs, next) && !osk_quest_ref_disabled(qs, next));
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(e.vm);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -2966,6 +3039,8 @@ int main() {
     test_issue10_greeters_and_world_acti();
     test_cart_ai_and_natives_fixes();
     test_ghidra_audit_quest_fixes();
+    test_location_without_list();
+    test_reference_rows_reused();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

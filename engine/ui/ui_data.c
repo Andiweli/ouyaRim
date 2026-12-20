@@ -4,6 +4,7 @@
 #include "game/skills.h"
 #include "inventory/inventory.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,6 +25,12 @@ int ui_row(const char type[5], u32 form, void *out, u32 size) {
     const OskRecLookup *t = ui_tab(type);
     memset(out, 0, size);
     return t && form && osk_rec_lookup_row(t, form, out, size);
+}
+f32 ui_gmst_f(const char *name, f32 fallback) {
+    OskRecGmst g;
+    if (!ui_row("GMST", osk_rec_edid_hash(name), &g, sizeof g)) return fallback;
+    if (g.type == 'i') return (f32)g.v.i;
+    return g.type == 'f' && isfinite(g.v.f) ? g.v.f : fallback;
 }
 static void str_in(const char *pool, OskRecStr s, char *out, u32 cap) {
     const OskRecLookup *t = ui_tab(pool);

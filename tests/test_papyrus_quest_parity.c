@@ -5,12 +5,17 @@
  * registrations, the bribe / intimidation numbers its two formulas with its default settings. */
 #include "core_check.h"
 #include "dialogue/dialogue.h"
+#include "game/perk_engine.h"
+#include "game/stats.h"
 #include "quest/quest.h"
 #include "script/script_vm.h"
 
 #include <osk/actor_values.h>
+#include <osk/packages.h>
+#include <osk/records_ai.h>
 #include <osk/records_dialogue.h>
 #include <osk/records_door.h>
+#include <osk/records_magic.h>
 #include <osk/records_quest.h>
 #include <osk/script.h>
 
@@ -47,7 +52,7 @@ static void *table(const char *type, u32 row, u32 n, const u32 *keys, const void
     if (nl) memcpy(b + lo, lists, nl * 4u);
     return b;
 }
-typedef struct Pool { char b[2048]; u32 n; } Pool;
+typedef struct Pool { char b[4096]; u32 n; } Pool;
 static u32 pool_add(Pool *p, const char *s) {
     if (!p->n) p->n = 1;
     const u32 at = p->n, len = (u32)strlen(s) + 1u;
@@ -58,7 +63,7 @@ static u32 pool_add(Pool *p, const char *s) {
 }
 
 /* ---------------------------------------------------------------- scripts */
-#define MAX_NAMES 600
+#define MAX_NAMES 1400
 static char s_name[MAX_NAMES][48];
 static u32 s_names = 1; /* 0 = "" */
 static u32 name_id(const char *s) {
@@ -109,7 +114,94 @@ static const Nat kNat[] = {
     {"math", "logicaland", "ii", 'i', 1}, {"math", "logicalor", "ii", 'i', 1}, {"math", "logicalxor", "ii", 'i', 1}, {"math", "logicalnot", "i", 'i', 1},
     {"ingredient", "learneffect", "i", 'n', 0}, {"ingredient", "learnnexteffect", "", 'i', 0}, {"ingredient", "learnalleffects", "", 'n', 0},
     {"leveleditem", "addform", "oii", 'n', 0}, {"leveleditem", "revert", "", 'n', 0},
-    {"spell", "remotecast", "ooo", 'n', 0}, {"weapon", "fire", "oo", 'n', 0}, {"debug", "setgodmode", "b", 'n', 1}, {"debug", "quitgame", "", 'n', 1}};
+    {"spell", "remotecast", "ooo", 'n', 0}, {"weapon", "fire", "oo", 'n', 0}, {"debug", "setgodmode", "b", 'n', 1}, {"debug", "quitgame", "", 'n', 1},
+    /* the town's (test_town_natives) */
+    {"actor", "setcriticalstage", "i", 'n', 0}, {"actor", "sendtrespassalarm", "o", 'n', 0}, {"actor", "playidle", "o", 'b', 0}, {"form", "getformid", "", 'i', 0}, {"form", "getgoldvalue", "", 'i', 0}, {"form", "haskeyword", "o", 'b', 0}, {"form", "playerknows", "", 'b', 0},
+    {"quest", "setcurrentstageid", "i", 'b', 0}, {"quest", "getcurrentstageid", "", 'i', 0}, {"quest", "isstagedone", "i", 'b', 0}, {"quest", "iscompleted", "", 'b', 0},
+    {"quest", "completequest", "", 'n', 0}, {"quest", "isstopped", "", 'b', 0}, {"quest", "isactive", "", 'b', 0}, {"quest", "setactive", "b", 'n', 0}, {"quest", "reset", "", 'n', 0},
+    {"quest", "setobjectivedisplayed", "ibb", 'n', 0}, {"quest", "setobjectivecompleted", "ib", 'n', 0}, {"quest", "setobjectivefailed", "ib", 'n', 0},
+    {"quest", "isobjectivedisplayed", "i", 'b', 0}, {"quest", "isobjectivecompleted", "i", 'b', 0}, {"quest", "isobjectivefailed", "i", 'b', 0},
+    {"quest", "completeallobjectives", "", 'n', 0}, {"quest", "failallobjectives", "", 'n', 0}, {"quest", "getalias", "i", 'o', 0}, {"quest", "updatecurrentinstanceglobal", "o", 'b', 0},
+    {"referencealias", "getreference", "", 'o', 0}, {"referencealias", "forcerefto", "o", 'n', 0}, {"referencealias", "clear", "", 'n', 0},
+    {"locationalias", "getlocation", "", 'o', 0}, {"locationalias", "forcelocationto", "o", 'n', 0}, {"locationalias", "clear", "", 'n', 0},
+    {"alias", "getowningquest", "", 'o', 0}, {"scene", "getowningquest", "", 'o', 0}, {"scene", "start", "", 'n', 0}, {"scene", "forcestart", "", 'n', 0}, {"scene", "stop", "", 'n', 0},
+    {"scene", "isplaying", "", 'b', 0}, {"scene", "isactioncomplete", "i", 'b', 0},
+    {"globalvariable", "getvalue", "", 'f', 0}, {"globalvariable", "setvalue", "f", 'n', 0},
+    {"utility", "randomint", "ii", 'i', 1}, {"utility", "randomfloat", "ff", 'f', 1}, {"utility", "getcurrentgametime", "", 'f', 1}, {"utility", "getcurrentrealtime", "", 'f', 1},
+    {"utility", "isinmenumode", "", 'b', 1}, {"utility", "waitmenumode", "f", 'n', 1},
+    {"math", "abs", "f", 'f', 1}, {"math", "floor", "f", 'i', 1}, {"math", "ceiling", "f", 'i', 1}, {"math", "pow", "ff", 'f', 1}, {"math", "sqrt", "f", 'f', 1},
+    {"math", "leftshift", "ii", 'i', 1}, {"math", "rightshift", "ii", 'i', 1},
+    {"formlist", "addform", "o", 'n', 0}, {"formlist", "find", "o", 'i', 0}, {"formlist", "getat", "i", 'o', 0}, {"formlist", "getsize", "", 'i', 0}, {"formlist", "hasform", "o", 'b', 0},
+    {"formlist", "removeaddedform", "o", 'n', 0}, {"formlist", "revert", "", 'n', 0},
+    {"faction", "getreaction", "o", 'i', 0}, {"faction", "setreaction", "oi", 'n', 0}, {"faction", "modreaction", "oi", 'n', 0}, {"faction", "setally", "obb", 'n', 0}, {"faction", "setenemy", "obb", 'n', 0},
+    {"faction", "setplayerenemy", "b", 'n', 0}, {"faction", "setplayerexpelled", "b", 'n', 0}, {"faction", "isplayerexpelled", "", 'b', 0},
+    {"faction", "getcrimegold", "", 'i', 0}, {"faction", "getcrimegoldviolent", "", 'i', 0}, {"faction", "getcrimegoldnonviolent", "", 'i', 0}, {"faction", "setcrimegold", "i", 'n', 0},
+    {"faction", "setcrimegoldviolent", "i", 'n', 0}, {"faction", "modcrimegold", "ib", 'n', 0}, {"faction", "canpaycrimegold", "", 'b', 0}, {"faction", "playerpaycrimegold", "bb", 'n', 0},
+    {"faction", "sendplayertojail", "bb", 'n', 0}, {"faction", "getinfamy", "", 'i', 0}, {"faction", "getinfamyviolent", "", 'i', 0}, {"faction", "getinfamynonviolent", "", 'i', 0},
+    {"faction", "getstolenitemvaluecrime", "", 'i', 0}, {"faction", "getstolenitemvaluenocrime", "", 'i', 0},
+    {"location", "getkeyworddata", "o", 'f', 0}, {"location", "setkeyworddata", "of", 'n', 0}, {"location", "iscleared", "", 'b', 0}, {"location", "setcleared", "b", 'n', 0},
+    {"location", "ischild", "o", 'b', 0}, {"location", "hascommonparent", "oo", 'b', 0}, {"location", "hasreftype", "o", 'b', 0}, {"location", "isloaded", "", 'b', 0},
+    {"location", "getreftypealivecount", "o", 'i', 0}, {"location", "getreftypedeadcount", "o", 'i', 0},
+    {"objectreference", "getpositionx", "", 'f', 0}, {"objectreference", "getpositiony", "", 'f', 0}, {"objectreference", "getpositionz", "", 'f', 0},
+    {"objectreference", "getanglex", "", 'f', 0}, {"objectreference", "getangley", "", 'f', 0}, {"objectreference", "getanglez", "", 'f', 0},
+    {"objectreference", "setposition", "fff", 'n', 0}, {"objectreference", "setangle", "fff", 'n', 0}, {"objectreference", "getdistance", "o", 'f', 0}, {"objectreference", "getheadingangle", "o", 'f', 0},
+    {"objectreference", "enable", "b", 'n', 0}, {"objectreference", "disable", "b", 'n', 0}, {"objectreference", "enablenowait", "b", 'n', 0}, {"objectreference", "disablenowait", "b", 'n', 0},
+    {"objectreference", "isdisabled", "", 'b', 0}, {"objectreference", "delete", "", 'n', 0}, {"objectreference", "isdeleted", "", 'b', 0},
+    {"objectreference", "lock", "bb", 'n', 0}, {"objectreference", "islocked", "", 'b', 0}, {"objectreference", "getlocklevel", "", 'i', 0}, {"objectreference", "setlocklevel", "i", 'n', 0},
+    {"objectreference", "islockbroken", "", 'b', 0}, {"objectreference", "setopen", "b", 'n', 0}, {"objectreference", "getopenstate", "", 'i', 0},
+    {"objectreference", "additem", "oib", 'n', 0}, {"objectreference", "removeitem", "oibo", 'n', 0}, {"objectreference", "getitemcount", "o", 'i', 0}, {"objectreference", "removeallitems", "obb", 'n', 0},
+    {"objectreference", "dropobject", "oi", 'o', 0}, {"objectreference", "getlinkedref", "o", 'o', 0}, {"objectreference", "getnthlinkedref", "i", 'o', 0},
+    {"objectreference", "getbaseobject", "", 'o', 0}, {"objectreference", "getparentcell", "", 'o', 0}, {"objectreference", "getworldspace", "", 'o', 0}, {"objectreference", "getcurrentlocation", "", 'o', 0},
+    {"objectreference", "geteditorlocation", "", 'o', 0}, {"objectreference", "getvoicetype", "", 'o', 0}, {"objectreference", "hasreftype", "o", 'b', 0},
+    {"objectreference", "setfactionowner", "o", 'n', 0}, {"objectreference", "getfactionowner", "", 'o', 0},
+    {"objectreference", "blockactivation", "b", 'n', 0}, {"objectreference", "isactivationblocked", "", 'b', 0}, {"objectreference", "is3dloaded", "", 'b', 0},
+    {"objectreference", "setanimationvariablebool", "sb", 'n', 0}, {"objectreference", "setanimationvariableint", "si", 'n', 0}, {"objectreference", "setanimationvariablefloat", "sf", 'n', 0},
+    {"objectreference", "getanimationvariablebool", "s", 'b', 0}, {"objectreference", "getanimationvariableint", "s", 'i', 0}, {"objectreference", "getanimationvariablefloat", "s", 'f', 0},
+    {"objectreference", "ignorefriendlyhits", "b", 'n', 0}, {"objectreference", "isignoringfriendlyhits", "", 'b', 0}, {"objectreference", "damageobject", "f", 'n', 0},
+    {"objectreference", "getcurrentdestructionstage", "", 'i', 0}, {"objectreference", "cleardestruction", "", 'n', 0}, {"objectreference", "placeatme", "oibb", 'o', 0},
+    {"objectreference", "placeactoratme", "oio", 'o', 0}, {"objectreference", "moveto", "offfb", 'n', 0}, {"objectreference", "movetomyeditorlocation", "", 'n', 0},
+    {"objectreference", "isfurnitureinuse", "b", 'b', 0}, {"objectreference", "getcurrentscene", "", 'o', 0}, {"objectreference", "isindialoguewithplayer", "", 'b', 0},
+    {"objectreference", "reset", "o", 'n', 0}, {"objectreference", "processtraphit", "offfffffiif", 'n', 0}, {"objectreference", "getitemhealthpercent", "", 'f', 0},
+    {"objectreference", "ismapmarkervisible", "", 'b', 0}, {"objectreference", "addtomap", "b", 'n', 0}, {"objectreference", "pushactoraway", "of", 'n', 0}, {"objectreference", "activate", "ob", 'b', 0},
+    {"actor", "getlevel", "", 'i', 0}, {"actor", "getrace", "", 'o', 0}, {"actor", "setrace", "o", 'n', 0}, {"actor", "getleveledactorbase", "", 'o', 0}, {"actor", "isdead", "", 'b', 0},
+    {"actor", "kill", "o", 'n', 0}, {"actor", "killsilent", "o", 'n', 0}, {"actor", "resurrect", "", 'n', 0}, {"actor", "getbaseactorvalue", "s", 'f', 0}, {"actor", "resethealthandlimbs", "", 'n', 0},
+    {"actor", "isinfaction", "o", 'b', 0}, {"actor", "getfactionrank", "o", 'i', 0}, {"actor", "setfactionrank", "oi", 'n', 0}, {"actor", "modfactionrank", "oi", 'n', 0},
+    {"actor", "removefromfaction", "o", 'n', 0}, {"actor", "removefromallfactions", "", 'n', 0}, {"actor", "getfactionreaction", "o", 'i', 0},
+    {"actor", "setplayerteammate", "bb", 'n', 0}, {"actor", "isplayerteammate", "", 'b', 0}, {"actor", "setghost", "b", 'n', 0}, {"actor", "isghost", "", 'b', 0}, {"actor", "setrestrained", "b", 'n', 0},
+    {"actor", "addspell", "ob", 'b', 0}, {"actor", "removespell", "o", 'b', 0}, {"actor", "hasspell", "o", 'b', 0}, {"actor", "addshout", "o", 'b', 0}, {"actor", "removeshout", "o", 'b', 0},
+    {"actor", "equipshout", "o", 'n', 0}, {"actor", "getequippedshout", "", 'o', 0}, {"actor", "equipspell", "oi", 'n', 0}, {"actor", "unequipspell", "oi", 'n', 0}, {"actor", "getequippedspell", "i", 'o', 0},
+    {"actor", "equipitem", "obb", 'n', 0}, {"actor", "unequipitem", "obb", 'n', 0}, {"actor", "isequipped", "o", 'b', 0}, {"actor", "getequippedweapon", "b", 'o', 0}, {"actor", "getequippedshield", "", 'o', 0},
+    {"actor", "wornhaskeyword", "o", 'b', 0}, {"actor", "addperk", "o", 'n', 0}, {"actor", "removeperk", "o", 'n', 0}, {"actor", "hasperk", "o", 'b', 0},
+    {"actor", "startcombat", "o", 'n', 0}, {"actor", "stopcombat", "", 'n', 0}, {"actor", "stopcombatalarm", "", 'n', 0}, {"actor", "isincombat", "", 'b', 0}, {"actor", "getcombatstate", "", 'i', 0},
+    {"actor", "getcombattarget", "", 'o', 0}, {"actor", "ishostiletoactor", "o", 'b', 0}, {"actor", "ischild", "", 'b', 0}, {"actor", "isguard", "", 'b', 0}, {"actor", "isalerted", "", 'b', 0}, {"actor", "setalert", "b", 'n', 0},
+    {"actor", "getcrimefaction", "", 'o', 0}, {"actor", "setcrimefaction", "o", 'n', 0}, {"actor", "isessential", "", 'b', 0}, {"actor", "isarrested", "", 'b', 0}, {"actor", "isbleedingout", "", 'b', 0},
+    {"actor", "isdetectedby", "o", 'b', 0}, {"actor", "haslos", "o", 'b', 0}, {"actor", "getlowestrelationshiprank", "", 'i', 0}, {"actor", "gethighestrelationshiprank", "", 'i', 0},
+    {"actor", "getlightlevel", "", 'f', 0}, {"actor", "getsitstate", "", 'i', 0}, {"actor", "getsleepstate", "", 'i', 0}, {"actor", "isrunning", "", 'b', 0}, {"actor", "issprinting", "", 'b', 0}, {"actor", "isflying", "", 'b', 0},
+    {"actor", "getflyingstate", "", 'i', 0}, {"actor", "isonmount", "", 'b', 0}, {"actor", "isinkillmove", "", 'b', 0}, {"actor", "iscommandedactor", "", 'b', 0},
+    {"actor", "setnobleedoutrecovery", "b", 'n', 0}, {"actor", "getnobleedoutrecovery", "", 'b', 0}, {"actor", "setvoicerecoverytime", "f", 'n', 0}, {"actor", "getvoicerecoverytime", "", 'f', 0},
+    {"actor", "setplayercontrols", "b", 'n', 0}, {"actor", "getplayercontrols", "", 'b', 0}, {"actor", "setforcedlandingmarker", "o", 'n', 0}, {"actor", "getforcedlandingmarker", "", 'o', 0},
+    {"actor", "isplayerslastriddenhorse", "", 'b', 0}, {"actor", "getdialoguetarget", "", 'o', 0}, {"actor", "setattackactoronsight", "b", 'n', 0}, {"actor", "getcurrentpackage", "", 'o', 0},
+    {"actorbase", "getsex", "", 'i', 0}, {"actorbase", "getrace", "", 'o', 0}, {"actorbase", "getclass", "", 'o', 0}, {"actorbase", "isunique", "", 'b', 0}, {"actorbase", "isessential", "", 'b', 0},
+    {"actorbase", "isprotected", "", 'b', 0}, {"actorbase", "isinvulnerable", "", 'b', 0}, {"actorbase", "setessential", "b", 'n', 0}, {"actorbase", "setprotected", "b", 'n', 0},
+    {"actorbase", "setinvulnerable", "b", 'n', 0}, {"actorbase", "getdeadcount", "", 'i', 0},
+    {"cell", "isinterior", "", 'b', 0}, {"cell", "isattached", "", 'b', 0}, {"cell", "setactorowner", "o", 'n', 0}, {"cell", "getactorowner", "", 'o', 0}, {"cell", "setfactionowner", "o", 'n', 0},
+    {"cell", "getfactionowner", "", 'o', 0}, {"cell", "setpublic", "b", 'n', 0},
+    {"game", "getplayer", "", 'o', 1}, {"game", "getform", "i", 'o', 1}, {"game", "getformfromfile", "is", 'o', 1}, {"game", "incrementstat", "si", 'n', 1}, {"game", "querystat", "s", 'i', 1},
+    {"game", "teachword", "o", 'n', 1}, {"game", "unlockword", "o", 'n', 1}, {"game", "iswordunlocked", "o", 'b', 1}, {"game", "calculatefavorcost", "i", 'i', 1},
+    {"game", "findclosestreferenceoftype", "offff", 'o', 1}, {"game", "findrandomreferenceoftype", "offff", 'o', 1}, {"game", "findclosestreferenceofanytypeinlist", "offff", 'o', 1},
+    {"game", "findrandomreferenceofanytypeinlist", "offff", 'o', 1}, {"game", "findclosestactor", "ffff", 'o', 1}, {"game", "findrandomactor", "ffff", 'o', 1},
+    {"game", "enablefasttravel", "b", 'n', 1}, {"game", "isfasttravelenabled", "", 'b', 1}, {"game", "fasttravel", "o", 'n', 1}, {"game", "setbeastform", "b", 'n', 1}, {"game", "clearprison", "", 'n', 1},
+    {"game", "getplayergrabbedref", "", 'o', 1}, {"game", "setplayeraidriven", "b", 'n', 1}, {"game", "forcethirdperson", "", 'n', 1}, {"game", "forcefirstperson", "", 'n', 1},
+    {"game", "fadeoutgame", "bbffb", 'n', 1}, {"game", "shakecamera", "off", 'n', 1}, {"game", "advanceskill", "sf", 'n', 1}, {"game", "incrementskill", "s", 'n', 1}, {"game", "incrementskillby", "si", 'n', 1},
+    {"keyword", "sendstoryevent", "oooii", 'n', 0}, {"keyword", "sendstoryeventandwait", "oooii", 'b', 0},
+    {"debug", "notification", "s", 'n', 1}, {"debug", "messagebox", "s", 'n', 1},
+    {"spell", "ishostile", "", 'b', 0}, {"potion", "ishostile", "", 'b', 0}, {"magiceffect", "getassociatedskill", "", 's', 0}, {"spell", "cast", "oo", 'n', 0},
+    {"leveledactor", "addform", "oi", 'n', 0}, {"leveledactor", "revert", "", 'n', 0}, {"leveledspell", "addform", "oi", 'n', 0}, {"leveledspell", "revert", "", 'n', 0},
+    {"weather", "forceactive", "b", 'n', 0}, {"weather", "setactive", "bb", 'n', 0}, {"weather", "releaseoverride", "", 'n', 1}, {"weather", "getcurrentweather", "", 'o', 1},
+    {"weather", "getcurrentweathertransition", "", 'f', 1}, {"weather", "findweather", "i", 'o', 1}, {"imagespacemodifier", "apply", "f", 'n', 0}, {"imagespacemodifier", "remove", "", 'n', 0},
+    {"imagespacemodifier", "popto", "of", 'n', 0}, {"imagespacemodifier", "applycrossfade", "f", 'n', 0}, {"imagespacemodifier", "removecrossfade", "f", 'n', 1},
+    {"musictype", "add", "", 'n', 0}, {"musictype", "remove", "", 'n', 0}, {"sound", "play", "o", 'i', 0}, {"sound", "stopinstance", "i", 'n', 1},
+    {"visualeffect", "play", "ofo", 'n', 0}, {"visualeffect", "stop", "o", 'n', 0}};
 #define NNAT ((u32)(sizeof kNat / sizeof kNat[0]))
 /* The story manager's events and the members their OnStory* event hands over (r R refs, l L locations, k form, v V numbers). */
 static const struct { const char *type, *event, *args; } kEvents[] = {
@@ -120,11 +212,11 @@ static const struct { const char *type, *event, *args; } kEvents[] = {
     {"FLAT", "onstoryflatternpc", "r"}, {"PRFV", "onstoryplayergetsfavor", "r"}, {"NVPE", "onstorynewvoicepower", "rk"}, {"DEAD", "onstorydiscoverdeadbody", "rRl"},
     {"ESJA", "onstoryescapejail", "lk"}, {"STIJ", "onstoryservedtime", "lkvV"}, {"CHRR", "onstoryrelationshipchange", "rRvV"}, {"LOCK", "onstorypicklock", "rR"},
     {"AFAV", "onstoryactivateactor", "lr"}, {"AHEL", "onstoryhello", "lrR"}, {"INFC", "onstoryinfection", "rk"}, {"CURE", "onstorycure", "k"},
-    {"SKIL", "onstoryincreaseskill", "s"}, {"ADCR", "onstorycrimegold", "rRkvV"}};
+    {"SKIL", "onstoryincreaseskill", "s"}, {"ADCR", "onstorycrimegold", "rRkvV"}, {"QSTR", "onstoryqueststart", ""}};
 #define NEV ((u32)(sizeof kEvents / sizeof kEvents[0]))
 
 typedef struct Fn { u32 name, nparam, nreg, ncode, flags; u8 reg[16]; u32 code[96]; } Fn;
-static Fn s_fn[256];
+static Fn s_fn[640];
 static u8 type_of(char c) {
     switch (c) { case 'i': return OSK_SCR_T_INT; case 'f': return OSK_SCR_T_FLOAT; case 'b': return OSK_SCR_T_BOOL; case 's': return OSK_SCR_T_STRING; case 'o': return OSK_SCR_T_OBJECT; default: return OSK_SCR_T_NONE; }
 }
@@ -366,13 +458,14 @@ static OskScriptVM *make_vm(u32 budget) {
     CHECK(!osk_script_bind_native(vm, "test", "nap", n_nap, NULL));
     return vm;
 }
+static u32 s_self_aux; /* alias id + 1 while the natives of an alias are called */
 static u32 begin(OskScriptVM *vm, const char *cls, const char *fn, u32 self, const OskScriptValue *a, u32 n) {
     const u32 i = nat(cls, fn);
     char nm[16];
-    OskScriptValue v[12];
+    OskScriptValue v[13];
     snprintf(nm, sizeof nm, "c%u", (unsigned)i);
     CHECK(n == strlen(kNat[i].args));
-    v[0] = osk_script_obj(self, 0);
+    v[0] = osk_script_obj(self, s_self_aux);
     for (u32 k = 0; k < n; k++) v[k + 1] = a[k];
     s_nlog = 0;
     const u32 id = osk_script_call_static(vm, osk_script_name(vm, "t_call"), osk_script_name(vm, nm), v, n + 1);
@@ -440,10 +533,12 @@ static void make_tables(void) {
         al[i].fill = i & 1 ? OSK_QFILL_FROM_EVENT : OSK_QFILL_FORCED_REF;
         al[i].forced = al[i].resolved = i & 1 ? 0 : (u32)ANNA;
     }
-    memcpy(ql, al, 4 * sizeof al[0]);
+    al[4] = al[0];
+    memcpy(ql, al, 5 * sizeof al[0]);
+    q[NEV + 2].aliases.first = 4, q[NEV + 2].aliases.count = 1;
     q[NEV].aliases.first = 0, q[NEV].aliases.count = 2, q[NEV + 1].aliases.first = 2, q[NEV + 1].aliases.count = 2;
     q[NEV].event = q[NEV + 1].event = FCC("SCPT");
-    s_t.qust = table("QUST", sizeof q[0], NQ, qk, q, ql, 64);
+    s_t.qust = table("QUST", sizeof q[0], NQ, qk, q, ql, 80);
     s_t.qcnd = table("QCND", sizeof qc[0], NQ, qk, qc, NULL, 0);
     /* story tree: event -> quest; the script event's: node(Q_FAIL), branch(node(Q_FAIL2, the event's quest)) */
     OskRecSmnd sm[2 * NEV + 2];
@@ -452,6 +547,7 @@ static void make_tables(void) {
     u32 scpt = 0;
     for (u32 i = 0; i < NEV; i++) { sk[ns] = SM_EVENT + i, sm[ns].type = OSK_SM_EVENT, sm[ns++].event = FCC(kEvents[i].type); if (!strcmp(kEvents[i].type, "SCPT")) scpt = i; }
     for (u32 i = 0; i < NEV; i++) sk[ns] = SM_NODE + i, sm[ns].type = OSK_SM_QUEST, sm[ns].parent = SM_EVENT + i, sm[ns].quests.first = i, sm[ns++].quests.count = 1, sl[i] = Q_STORY + i;
+    sm[2 * NEV - 1].cond.first = 9, sm[2 * NEV - 1].cond.count = 1;
     sl[NEV] = Q_FAIL2, sl[NEV + 1] = Q_STORY + scpt;
     OskRecSmnd *node = &sm[NEV + scpt];
     sl[scpt] = Q_FAIL; /* first child: only the quest that cannot start */
@@ -464,6 +560,8 @@ static void make_tables(void) {
     memset(c, 0, sizeof c);
     for (u32 i = 0; i < 16; i++) c[i].param3 = -1;
     c[8].func = OSK_CF_GET_ACTOR_VALUE, c[8].param1 = AV_SPEECH, c[8].op = OSK_COND_GE, c[8].flags = OSK_COND_F_USE_GLOBAL, c[8].value.glob = 0xD16A4, c[8].run_on = OSK_COND_RUN_REFERENCE, c[8].reference = PLAYER;
+    /* 'QSTR' (a quest started): its quest wants that to be Q_PLAIN (Q1), or every start would start it */
+    c[9].func = OSK_CF_GET_EVENT_DATA, c[9].param1 = 0x31510000u, c[9].param2 = Q_PLAIN, c[9].value.f = 1.f;
     s_t.cndp = table("CNDP", sizeof c[0], 16, NULL, c, NULL, 0);
     s_cond = (OskRecCond *)(void *)((u8 *)(size_t)s_t.cndp + ((const OskRecTableHeader *)s_t.cndp)->rows_offset);
     static const u32 tk[] = {T_HELLO, T_PERSUADE, T_BRIBE, T_THREAT, T_BRAWL, T_PLAIN}, ik[] = {I_HELLO, I_YES, I_NO, I_BRIBE, I_THREAT, I_BRAWL, I_PLAIN};
@@ -505,7 +603,6 @@ static struct {
     s32 amount;
     f32 level[3], speech[3]; /* player, Anna, Boris */
     s32 gold;
-    f32 intimidation;
     int checks, check_kind, check_passed;
     f32 light;
 } G;
@@ -534,7 +631,8 @@ static int cb_rel(void *u, u32 a, u32 b, u32 i, OskQuestRelation *o) { /* Anna i
     o->rank = 1, o->assoc = ASSOC, o->family = 1, o->parent = a == NPC_ANNA;
     return 1;
 }
-static f32 cb_perk(void *u, u32 actor, int entry, u32 target, f32 v) { (void)u, (void)actor, (void)target; return entry == 43 ? v * G.intimidation : v; }
+static OskPerkOwner s_owner; /* the player's perks: the engine's own runtime over PRKE records (test_perk_speech) */
+static f32 cb_perk(void *u, u32 actor, int entry, u32 target, f32 v) { (void)u; return actor == PLAYER && osk_perk_ep_tabs(entry) == 2 ? osk_perk_value2(&s_owner, entry, target, v) : v; }
 static void cb_service(void *u, int s, u32 actor, s32 amount) { (void)u, (void)actor; G.service = s, G.amount = amount, G.service_n++; }
 static int cb_gmst(void *u, const char *n, f32 *f, s32 *i, const char **s) {
     (void)u;
@@ -781,7 +879,7 @@ static void test_latent_natives(void) {
 /* ---------------------------------------------------------------- 2: natives */
 static void test_natives(void) {
     memset(&G, 0, sizeof G);
-    G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15, G.intimidation = 1.f;
+    G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15;
     world_open(&W, 1, 0);
     for (u32 i = 0; i < NNAT; i++) if (!osk_script_native_bound(W.vm, s_native_row[i])) { printf("unbound: %s.%s\n", kNat[i].cls, kNat[i].fn); CHECK(0); }
     /* what were stubs */
@@ -974,7 +1072,7 @@ static int is(u32 func, u32 p1, u32 p2, u32 subj, f32 value) {
 }
 static void test_conditions(void) {
     memset(&G, 0, sizeof G);
-    G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15, G.intimidation = 1.f, G.light = 73.f;
+    G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15, G.light = 73.f;
     world_open(&W, 1, 0);
     u32 n = 0, bad = 0;
     for (u32 f = 0; f < 760; f++) {
@@ -1000,7 +1098,7 @@ static void test_conditions(void) {
     CHECK(is(698 /* IsAllowedToFly */, 0, 0, ANNA, 1.f));
     osk_quest_set_actor_state(W.qs, ANNA, OSK_QAS_NO_FLY | OSK_QAS_UNCONSCIOUS, 1);
     CHECK(is(698, 0, 0, ANNA, 0.f) && is(242 /* GetUnconscious */, 0, 0, ANNA, 1.f) && is(242, 0, 0, BORIS, 0.f));
-    CHECK(is(503 /* GetAllowWorldInteractions */, 0, 0, BORIS, 1.f) && is(503, 0, 0, ANNA, 0.f) && is(274 /* IsSmallBump */, 0, 0, ANNA, 1.f) && is(274, 0, 0, CRATE, 0.f));
+    CHECK(is(503 /* GetAllowWorldInteractions */, 0, 0, BORIS, 1.f) && is(503, 0, 0, ANNA, 0.f));
     CHECK(is(258 /* HasAssociationType */, BORIS, ASSOC, ANNA, 1.f) && is(258, BORIS, KEYWORD, ANNA, 0.f) && is(259 /* HasFamilyRelationship */, ANNA, 0, BORIS, 1.f));
     CHECK(is(617 /* HasAssociationTypeAny */, ASSOC, 0, BORIS, 1.f) && is(615 /* GetHighestRelationshipRank */, 0, 0, ANNA, 1.f) && is(403 /* GetRelationshipRank */, ANNA, 0, BORIS, 1.f));
     CHECK(is(214 /* HasMagicEffect */, EFFECT, 0, BORIS, 1.f) && is(699 /* HasMagicEffectKeyword */, KEYWORD, 0, BORIS, 1.f) && is(699, KEYWORD, 0, ANNA, 0.f));
@@ -1066,11 +1164,12 @@ static u32 raise_event(u32 i, OskStoryEvent *e) { /* through the entry point the
     case OSK_FOURCC('C', 'U', 'R', 'E'): EV(0, 0, 0, 0, SPELL, 0, 0); return osk_quest_story_cure(q, SPELL);
     case OSK_FOURCC('S', 'K', 'I', 'L'): EV(0, 0, 0, 0, 0, AV_SPEECH, 0); return osk_quest_story_skill_up(q, AV_SPEECH);
     case OSK_FOURCC('A', 'D', 'C', 'R'): EV(ANNA, PLAYER, 0, 0, FACTION, 40, 4); return osk_quest_story_crime_gold(q, ANNA, PLAYER, FACTION, 40, 4);
+    case OSK_FOURCC('Q', 'S', 'T', 'R'): return osk_quest_start(q, Q_PLAIN) && osk_quest_is_running(q, Q_STORY + i); /* any quest that starts */
     default: CHECK(0); return 0;
     }
 }
 static void test_story(u32 slice_us) {
-    CHECK(NEV == 30);
+    CHECK(NEV == 31);
     for (u32 i = 0; i < NEV; i++) {
         memset(&G, 0, sizeof G);
         world_open(&W, 1, slice_us);
@@ -1116,7 +1215,7 @@ static void test_story(u32 slice_us) {
 static void on_check(void *u, int kind, int passed, u32 speaker, u32 info) { (void)u, (void)speaker, (void)info; G.checks++, G.check_kind = kind, G.check_passed = passed; }
 static void test_speech(void) {
     memset(&G, 0, sizeof G);
-    G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15, G.intimidation = 1.f;
+    G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15;
     world_open(&W, 1, 0);
     /* bribe: fBribeScale (1 + morality * fBribeMoralityMult) (player level + level * 0.1 + (100 - speech difference) * 0.1) ^ 1.4 */
     const f32 base = 20.f + 10.f * 0.1f + (100.f - 25.f) * 0.1f;
@@ -1135,8 +1234,7 @@ static void test_speech(void) {
     CHECK(is(655 /* GetIntimidateSuccess */, 0, 0, ANNA, 1.f) && is(655, 0, 0, BORIS, 0.f) && CALL0("actor", "willintimidatesucceed", ANNA).v.i == 1);
     G.level[1] = 28.f; /* 20 * 1.25 ^ 1.5 = 27.95 */
     CHECK(is(655, 0, 0, ANNA, 0.f));
-    G.intimidation = 2.f;
-    CHECK(is(655, 0, 0, ANNA, 1.f));
+    /* (with a perk that says more of it: test_perk_speech) */
     CALL("actor", "setintimidated", ANNA, B(1));
     CHECK(CALL0("actor", "isintimidated", ANNA).v.i == 1 && G.service == OSK_QSVC_INTIMIDATED);
     static const f32 need[5] = {10, 25, 50, 75, 100};
@@ -1183,6 +1281,1441 @@ static void test_speech(void) {
     world_close(&W);
 }
 
+/* ---------------------------------------------------------------- 6: a small town, for the natives and the conditions
+ * A second set of records: people who differ (a guard, a child, a wolf, a horse), doors, a chair, locations inside one
+ * another, factions, a quest with stages, objectives, aliases and a scene. Expectations are written down as the game
+ * answers them; a miss is printed and counted, so that one run shows all of them. */
+enum {
+    GUARD = 0x202, CHILD = 0x203, HORSE_R = 0x204, WOLF = 0x205, DOOR_R = 0x211, CHAIR = 0x212, GEM = 0x213, DOOR_O = 0x214, EXT = 0x215, SWORD_R = 0x216, CHEST = 0x217, DRAGON = 0x218, PK_A = 0x1500,
+    NPC_GUARD = 0x302, NPC_CHILD = 0x303, NPC_HORSE = 0x304, NPC_WOLF = 0x305, NPC_DRAGON = 0x306, B_DOOR = 0x311, B_CHAIR = 0x312, B_GEM = 0x313, B_STAT = 0x314, B_CHEST = 0x315,
+    HOLD = 0x401, DEEP = 0x402, FAR = 0x403, FAC_FOE = 0x411, FAC_PAL = 0x412, FAC_KIDS = 0x413, CELL2 = 0x441, WORLD = 0x3C, LISTF = 0x423, LIST_LOC = 0x424, LIST_W = 0x425,
+    KW_TOWN = 0x510, KW_LINK = 0x511, KW_NPC = 0x512, RT_BOSS = 0x513, RT_CHEST = 0x514, KW_METAL = 0x515, KW_FIRE = 0x516,
+    HELM = 0x520, POISON = 0x521, SPELL_B = 0x523, PERKF = 0x524, SHOUT = 0x525, WORD = 0x526, PLAGUE = 0x527, IDLE_A = 0x528, MGEF_H = 0x529, SHIELD = 0x52A, GREATSWORD = 0x52B,
+    RACE_MAN = 0x13746, RACE_WOLF = 0x1320A, RACE_CHILD = 0x2C659, CLASS_B = 0x431, GLOB_A = 0x540, GLOB_C = 0x541, EQ_RIGHT = 0x13F42,
+    PC_FACTION = 0xDB1, Q_LIFE = 0x1300, Q_OTHER = 0x1301, SCENE_A = 0x1400, FAC_GUARD = 0x86EEE
+};
+typedef struct Lists { u32 w[1024], n; } Lists;
+static OskRecList put_list(Lists *l, u32 width, const void *data, u32 count) { /* `first` counts entries of this width */
+    l->n = (l->n + width - 1) / width * width;
+    CHECK(l->n + width * count <= 1024);
+    const OskRecList r = {l->n / width, count};
+    memcpy(l->w + l->n, data, width * count * 4u);
+    l->n += width * count;
+    return r;
+}
+static u32 s_miss, s_var[3];
+#define EXPECT(c) do { if (!(c)) { printf("  miss %s:%d %s\n", __FILE__, __LINE__, #c); s_miss++; } } while (0)
+static OskQuestTables s_first; /* the tables of the tests above */
+static OskRecCond *s_first_cond;
+static Lists s_fl; /* what form_list reads */
+static OskRecWeap s_weap[2];
+static OskRecArmo s_armo[2];
+static OskRecSpel s_spel[3];
+static OskRecMgef s_mgef[2];
+static OskRecAlch s_alch;
+static struct { OskQuestSpellFx h; OskQuestSpellRow r[3]; u32 fx[3]; } s_sfx;
+static struct { OskQuestFormKw h; u32 r[3 * 2], kw[2]; } s_fkw;
+static int t_form_row(void *u, u32 fourcc, u32 form, void *row, u32 cap) {
+    (void)u;
+    const void *r = NULL;
+    u32 n = 0;
+    if (fourcc == FCC("WEAP") && (form == SWORD || form == GREATSWORD)) r = &s_weap[form == GREATSWORD], n = sizeof s_weap[0];
+    if (fourcc == FCC("ARMO") && (form == HELM || form == SHIELD)) r = &s_armo[form == SHIELD], n = sizeof s_armo[0];
+    if (fourcc == FCC("SPEL") && (form == SPELL || form == SPELL_B || form == PLAGUE)) r = &s_spel[form == SPELL ? 0 : form == SPELL_B ? 1 : 2], n = sizeof s_spel[0];
+    if (fourcc == FCC("MGEF") && (form == EFFECT || form == MGEF_H)) r = &s_mgef[form == MGEF_H], n = sizeof s_mgef[0];
+    if (fourcc == FCC("ALCH") && form == POISON) r = &s_alch, n = sizeof s_alch;
+    if (!r) return 0;
+    memcpy(row, r, n < cap ? n : cap);
+    return 1;
+}
+static u32 t_form_list(void *u, u32 fourcc, OskRecList l, u32 width, u32 *out, u32 cap) {
+    (void)u, (void)fourcc;
+    const u32 n = l.count < cap / 1u ? l.count : cap;
+    memcpy(out, s_fl.w + l.first * width, n * width * 4u);
+    return n;
+}
+static u32 s_worn[2]; /* Anna's helmet, the guard's shield */
+static u32 s_weather;
+static f32 s_real_hours;
+static f32 as_form(u32 v) { f32 f; memcpy(&f, &v, 4); return f; }
+static int t_query(void *u, int what, u32 ref, u32 a, u32 b, const char *s, f32 *v) { /* nothing about encounter levels: the engine's own formula answers */
+    (void)u, (void)b, (void)s;
+    if (what == OSK_QASK_WORN_IN_SLOT) { *v = as_form(ref == ANNA && a == 30 ? s_worn[0] : ref == GUARD && a == 39 ? s_worn[1] : 0); return 1; }
+    if (what == OSK_QASK_WEATHER) { *v = as_form(s_weather); return 1; }
+    if (what == OSK_QASK_WEATHER_TRANSITION) { *v = 0.25f; return 1; }
+    if (what == OSK_QASK_REAL_HOURS) { *v = s_real_hours; return 1; }
+    if (what == OSK_QASK_GRABBED_REF) { *v = as_form(GEM); return 1; }
+    if (what == OSK_QASK_ITEM_HEALTH && ref == SWORD_R) { *v = 1.2f; return 1; }
+    if (what == OSK_QASK_IN_KILL_MOVE) { *v = ref == WOLF; return 1; }
+    return 0;
+}
+static s32 t_weather_class(void *u, u32 w) { (void)u; return w == WEATHER ? 1 : w == WEATHER + 0x1000 ? 2 : -1; }
+static u32 t_find_weather(void *u, s32 k) { (void)u; return k == 1 ? (u32)WEATHER : 0; }
+static void add_ref(OskRecRefLoc *r, u32 base, f32 x, f32 y, f32 z, u32 cell, u32 world, u32 loc, u32 flags) {
+    memset(r, 0, sizeof *r);
+    r->base = base, r->pos[0] = x, r->pos[1] = y, r->pos[2] = z, r->cell = cell, r->world = world, r->location = loc, r->scale = 1.f, r->flags = OSK_REFL_PERSISTENT | flags;
+}
+static void make_town(void) {
+    s_first = s_t, s_first_cond = s_cond;
+    memset(&s_t, 0, sizeof s_t);
+    Lists l;
+    memset(&l, 0, sizeof l), memset(&s_fl, 0, sizeof s_fl);
+    enum { NR = 16 };
+    static const u32 rk[NR] = {PLAYER, ANNA, BORIS, GUARD, CHILD, HORSE_R, WOLF, CRATE, DOOR_R, CHAIR, GEM, DOOR_O, EXT, SWORD_R, CHEST, DRAGON};
+    OskRecRefLoc r[NR];
+    add_ref(&r[0], NPC_PLAYER, 0, 0, 0, CELL, 0, TOWN, OSK_REFL_ACTOR);
+    add_ref(&r[1], NPC_ANNA, 100, 0, 0, CELL, 0, TOWN, OSK_REFL_ACTOR);
+    add_ref(&r[2], NPC_BORIS, 200, 0, 0, CELL, 0, TOWN, OSK_REFL_ACTOR);
+    add_ref(&r[3], NPC_GUARD, 300, 0, 64, CELL, 0, TOWN, OSK_REFL_ACTOR);
+    add_ref(&r[4], NPC_CHILD, 10, 0, 0, CELL2, 0, DEEP, OSK_REFL_ACTOR);
+    add_ref(&r[5], NPC_HORSE, 400, 0, 0, CELL, 0, TOWN, OSK_REFL_ACTOR);
+    add_ref(&r[6], NPC_WOLF, 500, 0, 0, CELL, 0, TOWN, OSK_REFL_ACTOR);
+    add_ref(&r[7], BASE_CRATE, 300, 0, 0, CELL, 0, TOWN, 0);
+    add_ref(&r[8], B_DOOR, 0, 100, 0, CELL, 0, TOWN, 0);
+    add_ref(&r[9], B_CHAIR, 0, 200, 50, CELL, 0, TOWN, 0);
+    add_ref(&r[10], B_GEM, 0, 300, 0, CELL, 0, TOWN, OSK_REFL_INITIALLY_DISABLED);
+    add_ref(&r[11], B_DOOR, 0, 400, 0, CELL, 0, TOWN, 0);
+    add_ref(&r[12], B_STAT, 5000, 5000, 100, 0, WORLD, FAR, 0);
+    add_ref(&r[13], SWORD, 0, 500, 0, CELL, 0, TOWN, 0);
+    add_ref(&r[14], B_CHEST, 0, 600, 0, CELL, 0, TOWN, 0);
+    add_ref(&r[15], NPC_DRAGON, 3000, 3000, 0, CELL, 0, TOWN, OSK_REFL_ACTOR);
+    r[1].rot[0] = 0.1f, r[1].rot[1] = 0.2f, r[1].rot[2] = 1.5707963f;
+    const u32 link[] = {0, CRATE, KW_LINK, BORIS}, chain[] = {0, CHAIR};
+    r[1].linked = put_list(&l, 2, link, 2), r[7].linked = put_list(&l, 2, chain, 1);
+    s_t.refl = table("REFL", sizeof r[0], NR, rk, r, l.w, l.n);
+    /* people */
+    static const u32 nk[] = {NPC_PLAYER, NPC_ANNA, NPC_BORIS, NPC_GUARD, NPC_CHILD, NPC_HORSE, NPC_WOLF, NPC_DRAGON};
+    static const char *const nn[] = {"Prisoner", "Anna", "Boris", "Guard", "Child", "Horse", "Wolf", "Dragon"};
+    OskRecNpc np[8];
+    memset(np, 0, sizeof np), memset(&l, 0, sizeof l);
+    for (u32 i = 0; i < 8; i++) {
+        np[i].name = pool_add(&s_strp, nn[i]), np[i].level = (s16)(i ? 5 * i : 1), np[i].klass = i == 2 ? CLASS_B : CLASS_A, np[i].race = RACE_MAN;
+        np[i].ai[1] = 2, np[i].voice = VOICE_A, np[i].health = 50, np[i].stamina = 30; /* and 50 that everybody has */
+    }
+    np[1].acbs_flags = 1 | 0x20 | 2, np[2].acbs_flags = 0x800, np[2].voice = VOICE_B, np[4].race = RACE_CHILD, np[5].race = np[6].race = RACE_WOLF;
+    np[1].crime_faction = np[3].crime_faction = FACTION;
+    const u32 f1[] = {FACTION, 2, FAC_KIDS, 1}, f2[] = {FACTION, 0}, f3[] = {FAC_GUARD, 0, FAC_PAL, 0}, f6[] = {FAC_FOE, 0}, f0[] = {PC_FACTION, 0};
+    np[0].factions = put_list(&l, 2, f0, 1), np[1].factions = put_list(&l, 2, f1, 2), np[2].factions = put_list(&l, 2, f2, 1), np[3].factions = put_list(&l, 2, f3, 2), np[6].factions = put_list(&l, 2, f6, 1);
+    const u32 kw[] = {KW_NPC}, undead[] = {0x13796}, dragon[] = {0x35D59}, sp[] = {SPELL};
+    np[1].keywords = put_list(&l, 1, kw, 1), np[6].keywords = put_list(&l, 1, undead, 1), np[7].keywords = put_list(&l, 1, dragon, 1), np[1].spells = put_list(&l, 1, sp, 1);
+    s_t.npc = table("NPC_", sizeof np[0], 8, nk, np, l.w, l.n);
+    static const u32 ck[] = {RACE_WOLF, RACE_MAN, RACE_CHILD};
+    OskRecRace rc[3];
+    memset(rc, 0, sizeof rc);
+    rc[1].flags = 1, rc[2].flags = 4; /* playable; child */
+    s_t.race = table("RACE", sizeof rc[0], 3, ck, rc, NULL, 0);
+    /* what every form is */
+    static const struct { u32 k; const char *t; } fd[] = {{NPC_PLAYER, "NPC_"}, {0xF, "MISC"}, {NPC_ANNA, "NPC_"}, {NPC_BORIS, "NPC_"}, {NPC_GUARD, "NPC_"}, {NPC_CHILD, "NPC_"}, {NPC_HORSE, "NPC_"}, {NPC_WOLF, "NPC_"}, {NPC_DRAGON, "NPC_"},
+        {BASE_CRATE, "ACTI"}, {B_DOOR, "DOOR"}, {B_CHAIR, "FURN"}, {B_GEM, "MISC"}, {B_STAT, "STAT"}, {B_CHEST, "CONT"}, {TOWN, "LCTN"}, {HOLD, "LCTN"}, {DEEP, "LCTN"}, {FAR, "LCTN"},
+        {FACTION, "FACT"}, {FAC_FOE, "FACT"}, {FAC_PAL, "FACT"}, {FAC_KIDS, "FACT"}, {VOICE_A, "VTYP"}, {VOICE_B, "VTYP"}, {VOICES, "FLST"}, {LISTF, "FLST"}, {LIST_LOC, "FLST"}, {LIST_W, "FLST"},
+        {EFFECT, "MGEF"}, {SWORD, "WEAP"}, {SPELL, "SPEL"}, {HELM, "ARMO"}, {POISON, "ALCH"}, {SPELL_B, "SPEL"}, {PERKF, "PERK"}, {SHOUT, "SHOU"}, {WORD, "WOOP"}, {PLAGUE, "SPEL"}, {MGEF_H, "MGEF"},
+        {SHIELD, "ARMO"}, {GREATSWORD, "WEAP"}, {FAC_GUARD, "FACT"}, {0x02001234, "MISC"}};
+    u32 fk[OSK_ARRAY_COUNT(fd)], ft[OSK_ARRAY_COUNT(fd)];
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(fd); i++) fk[i] = fd[i].k, ft[i] = FCC(fd[i].t);
+    s_t.fdir = table("FDIR", 4, OSK_ARRAY_COUNT(fd), fk, ft, NULL, 0);
+    memset(&l, 0, sizeof l);
+    static const u32 flk[] = {VOICES, LISTF, LIST_LOC, LIST_W};
+    OskRecFlst fl[4];
+    const u32 v0[] = {VOICE_B}, v1[] = {NPC_ANNA, CRATE, BASE_CRATE}, v2[] = {DEEP, TOWN}, v3[] = {SWORD};
+    fl[0].forms = put_list(&l, 1, v0, 1), fl[1].forms = put_list(&l, 1, v1, 3), fl[2].forms = put_list(&l, 1, v2, 2), fl[3].forms = put_list(&l, 1, v3, 1);
+    s_t.flst = table("FLST", sizeof fl[0], 4, flk, fl, l.w, l.n);
+    /* TOWN and DEEP lie in HOLD; FAR is by itself */
+    memset(&l, 0, sizeof l);
+    static const u32 lk[] = {TOWN, HOLD, DEEP, FAR};
+    OskRecLctn lc[4];
+    memset(lc, 0, sizeof lc);
+    const u32 lw[] = {KW_TOWN}, hw[] = {KW_LINK}, tr[] = {RT_BOSS, BORIS, RT_BOSS, GUARD, RT_CHEST, CRATE};
+    lc[0].parent = lc[2].parent = HOLD, lc[0].marker = CRATE, lc[3].marker = EXT;
+    lc[0].keywords = put_list(&l, 1, lw, 1), lc[1].keywords = put_list(&l, 1, hw, 1), lc[0].refs = put_list(&l, 2, tr, 3);
+    s_t.lctn = table("LCTN", sizeof lc[0], 4, lk, lc, l.w, l.n);
+    /* FACTION hates FAC_FOE and is allied with FAC_PAL */
+    memset(&l, 0, sizeof l);
+    static const u32 fak[] = {FACTION, FAC_FOE, FAC_PAL, FAC_KIDS, FAC_GUARD};
+    OskRecFact fa[5];
+    memset(fa, 0, sizeof fa);
+    const u32 rel[] = {FAC_FOE, 0, 1, FAC_PAL, 0, 2}, rel2[] = {FACTION, 0, 1, PC_FACTION, 0, 1};
+    fa[0].relations = put_list(&l, 3, rel, 2), fa[1].relations = put_list(&l, 3, rel2, 2), fa[0].jail_marker = CHAIR;
+    s_t.fact = table("FACT", sizeof fa[0], 5, fak, fa, l.w, l.n);
+    static const u32 gk[] = {GLOB_A, GLOB_C};
+    OskRecGlob g[2] = {{3.5f, 'f', 0, 0}, {7.f, 's', OSK_GLOB_F_CONSTANT, 0}};
+    s_t.glob = table("GLOB", sizeof g[0], 2, gk, g, NULL, 0);
+    static const u32 dk[] = {B_DOOR}, dok[] = {DOOR_O};
+    OskRecDoorAnim da;
+    memset(&da, 0, sizeof da), da.open_s = 1.f, da.close_s = 2.f;
+    const u32 one = 1;
+    s_t.dran = table("DRAN", sizeof da, 1, dk, &da, NULL, 0), s_t.drop = table("DROP", 4, 1, dok, &one, NULL, 0);
+    static const u32 brk[] = {BASE_CRATE}; /* 100 points; stage 1 at half, stage 2 broken */
+    OskRecDest ds;
+    memset(&ds, 0, sizeof ds);
+    ds.health = 100, ds.n = 3, ds.stage[0].pct = 100, ds.stage[1].pct = 50, ds.stage[1].index = 1, ds.stage[2].pct = 0, ds.stage[2].index = 2, ds.stage[2].flags = OSK_DESTF_DESTROY;
+    s_t.dest = table("DEST", sizeof ds, 1, brk, &ds, NULL, 0);
+    /* the quest, its scene */
+    memset(&l, 0, sizeof l);
+    static const u32 qk[] = {Q_LIFE, Q_OTHER};
+    OskRecQust q[2];
+    OskRecQcnd qc[2];
+    OskRecQuestAlias al[7];
+    memset(q, 0, sizeof q), memset(qc, 0, sizeof qc), memset(al, 0, sizeof al);
+    const OskRecQuestStage st[] = {{10, 0, 0, 0}, {20, 0, 0, 0}, {30, 0, 0, 1}};
+    const OskRecQuestLog lg[] = {{30, OSK_QLOG_F_COMPLETE_QUEST, 0, 0}};
+    OskRecQuestObjective ob[3];
+    memset(ob, 0, sizeof ob);
+    for (u32 i = 0; i < 3; i++) ob[i].index = 10 * (i + 1), ob[i].text = pool_add(&s_strp, "Do it");
+    for (u32 i = 0; i < 7; i++) al[i].id = i, al[i].alias_ref = -1, al[i].fill = OSK_QFILL_FORCED_REF;
+    al[0].forced = al[0].resolved = ANNA, al[1].kind = OSK_QALIAS_LOC, al[1].fill = OSK_QFILL_SPECIFIC_LOC, al[1].forced = al[1].resolved = TOWN;
+    al[2].flags = OSK_QALIAS_F_OPTIONAL, al[3].forced = al[3].resolved = CHILD, al[4].forced = al[4].resolved = BORIS, al[5].forced = al[5].resolved = HORSE_R, al[6].forced = al[6].resolved = DRAGON;
+    q[0].name = pool_add(&s_strp, "A Life"), q[0].type = 6, q[0].priority = 40;
+    q[0].aliases = put_list(&l, 16, al, 7), q[0].stages = put_list(&l, 4, st, 3), q[0].logs = put_list(&l, 4, lg, 1), q[0].objectives = put_list(&l, 8, ob, 3);
+    const u32 qg[] = {GLOB_A};
+    q[0].globals = put_list(&l, 1, qg, 1);
+    s_t.qust = table("QUST", sizeof q[0], 2, qk, q, l.w, l.n);
+    s_t.qcnd = table("QCND", sizeof qc[0], 2, qk, qc, NULL, 0);
+    memset(&l, 0, sizeof l);
+    static const u32 sk[] = {SCENE_A};
+    OskRecScen sc;
+    memset(&sc, 0, sizeof sc);
+    const u32 who2[] = {0, 0};
+    OskRecScenePhase ph[2];
+    OskRecSceneAction ac[2];
+    memset(ph, 0, sizeof ph), memset(ac, 0, sizeof ac);
+    for (u32 i = 0; i < 2; i++) ac[i].type = OSK_SCEN_ACT_TIMER, ac[i].timer = 2.f, ac[i].start_phase = ac[i].end_phase = i, ac[i].index = i + 1;
+    sc.quest = Q_LIFE, sc.actors = put_list(&l, 2, who2, 1), sc.phases = put_list(&l, 6, ph, 2), sc.actions = put_list(&l, 8, ac, 2);
+    s_t.scen = table("SCEN", sizeof sc, 1, sk, &sc, l.w, l.n);
+    OskRecCond c[4];
+    memset(c, 0, sizeof c);
+    s_t.cndp = table("CNDP", sizeof c[0], 4, NULL, c, NULL, 0);
+    s_cond = (OskRecCond *)(void *)((u8 *)(size_t)s_t.cndp + ((const OskRecTableHeader *)s_t.cndp)->rows_offset);
+    s_t.strp = table("STRP", 1, s_strp.n, NULL, s_strp.b, NULL, 0);
+    s_var[0] = pool_add(&s_strd, "Speed"), s_var[1] = pool_add(&s_strd, "iPose"), s_var[2] = pool_add(&s_strd, "bNothing"); /* CIS2 */
+    s_t.strd = table("STRD", 1, s_strd.n, NULL, s_strd.b, NULL, 0);
+    /* items and magic */
+    memset(s_weap, 0, sizeof s_weap), memset(s_armo, 0, sizeof s_armo), memset(s_spel, 0, sizeof s_spel), memset(s_mgef, 0, sizeof s_mgef), memset(&s_alch, 0, sizeof s_alch);
+    const u32 metal[] = {KW_METAL}, fire[] = {KW_FIRE}, e0[] = {EFFECT, 0, 0, 0}, e1[] = {MGEF_H, 0, 0, 0};
+    s_weap[0].item.value = 45, s_weap[0].item.keywords = put_list(&s_fl, 1, metal, 1), s_weap[0].skill = 6, s_weap[0].anim_type = 1, s_weap[0].equip_type = EQ_RIGHT, s_weap[0].enchantment = 0x600;
+    s_weap[1].item.value = 90, s_weap[1].skill = 7, s_weap[1].anim_type = 5;
+    s_armo[0].item.value = 60, s_armo[0].item.keywords = s_weap[0].item.keywords, s_armo[0].biped_flags = 1, s_armo[1].item.value = 30, s_armo[1].biped_flags = 1u << 9;
+    s_spel[0].effects = put_list(&s_fl, 4, e0, 1), s_spel[0].cast_type = 1, s_spel[0].half_cost_perk = PERKF, s_spel[0].delivery = 0;
+    s_spel[1].effects = put_list(&s_fl, 4, e1, 1), s_spel[1].cast_type = 2, s_spel[1].delivery = 3, s_spel[2].type = OSK_SPEL_DISEASE;
+    s_mgef[0].skill = 22, s_mgef[1].skill = 20, s_mgef[1].flags = OSK_MGEF_F_HOSTILE, s_mgef[1].keywords = put_list(&s_fl, 1, fire, 1);
+    s_alch.flags = 0x20000, s_alch.effects = s_spel[1].effects, s_alch.item.value = 12;
+    memset(&s_sfx, 0, sizeof s_sfx), memset(&s_fkw, 0, sizeof s_fkw);
+    s_sfx.h.count = 3, s_sfx.h.fx_count = 3;
+    const OskQuestSpellRow rows[3] = {{SPELL, 0, 1, 0, 0, 0, 0}, {SPELL_B, 1, 1, 0, 3, OSK_QSPELL_HITS, 0}, {PLAGUE, 2, 1, OSK_SPEL_DISEASE, 0, 0, 0}};
+    memcpy(s_sfx.r, rows, sizeof rows), s_sfx.fx[0] = EFFECT, s_sfx.fx[1] = MGEF_H, s_sfx.fx[2] = EFFECT;
+    s_fkw.h.count = 2, s_fkw.h.kw_count = 2, s_fkw.r[0] = SPELL_B, s_fkw.r[1] = 0, s_fkw.r[2] = 1, s_fkw.r[3] = MGEF_H, s_fkw.r[4] = 1, s_fkw.r[5] = 1, s_fkw.kw[0] = s_fkw.kw[1] = KW_FIRE;
+    s_t.sfx = &s_sfx, s_t.fkw = &s_fkw;
+}
+static struct { int weather[3], imod[6], music[2], visual, sound, shake, fade, marker, moved, box, note, stages, spell, driven, camera; u32 a, b; f32 f; } H; /* what the hooks heard */
+static void h_weather(void *u, u32 w, int mode) { (void)u; H.weather[mode]++, H.a = w; }
+static void h_imod(void *u, int op, u32 m, u32 o, f32 v) { (void)u; H.imod[op]++, H.a = m, H.b = o, H.f = v; }
+static void h_music(void *u, u32 m, int add) { (void)u; H.music[add]++, H.a = m; }
+static void h_visual(void *u, u32 e, u32 ref, f32 s) { (void)u; H.visual++, H.a = e, H.b = ref, H.f = s; }
+static void h_shake(void *u, f32 k, f32 s) { (void)u, (void)s; H.shake++, H.f = k; }
+static void h_fade(void *u, int out, f32 w, f32 s) { (void)u, (void)w; H.fade += out ? 1 : 10, H.f = s; }
+static void h_marker(void *u, u32 ref) { (void)u; H.marker++, H.a = ref; }
+static void h_moved(void *u, const f32 p[3], f32 r, u32 w, u32 c) { (void)u, (void)r, (void)w; H.moved++, H.f = p[1], H.a = c; }
+static void h_text(void *u, u32 form, const char *t, int kind) { (void)u, (void)form, (void)t; if (kind == 2) H.box++; else H.note++; }
+static void h_stage(void *u, u32 q, u32 s) { (void)u; H.stages++, H.a = q, H.b = s; }
+static void h_spell(void *u, u32 sp, int add) { (void)u; H.spell += add ? 1 : 10, H.a = sp; }
+static void h_controls(void *u, u32 off, int driven, int camera) { (void)u, (void)off; H.driven = driven, H.camera = camera; }
+static s32 t_sound(void *u, u32 form, u32 ref) { (void)u; H.sound++, H.a = form, H.b = ref; return 31; }
+static void t_sound_stop(void *u, s32 i) { (void)u; H.sound += 10, H.a = (u32)i; }
+static int t_skill(void *u, int av, int op, f32 n) { (void)u; H.a = (u32)av, H.b = (u32)op, H.f = n; return 1; }
+static void town_open(void) { /* the town and its game: what people wear, the weather, forms */
+    memset(&G, 0, sizeof G), memset(&H, 0, sizeof H);
+    s_worn[0] = HELM, s_worn[1] = SHIELD, s_weather = WEATHER, s_real_hours = 12.5f;
+    G.level[0] = 20, G.level[1] = 5, G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15;
+    W.vm = make_vm(0);
+    OskQuestConfig cfg;
+    osk_quest_default_config(&cfg);
+    cfg.vm = W.vm, cfg.tables = s_t, cfg.assume_loaded = 0, cfg.instant_scenes = 0;
+    OskQuestHooks *h = &cfg.hooks;
+    h->weather = h_weather, h->imagespace = h_imod, h->music = h_music, h->visual = h_visual, h->camera_shake = h_shake, h->fade = h_fade, h->map_marker = h_marker;
+    h->player_moved = h_moved, h->message = h_text, h->stage = h_stage, h->player_spell = h_spell, h->player_controls = h_controls;
+    cfg.mem_size = osk_quest_sys_mem_size(&cfg);
+    cfg.mem = W.mem = malloc(cfg.mem_size);
+    W.qs = osk_quest_sys_create(&cfg);
+    CHECK(W.qs);
+    OskQuestAvFns av;
+    OskQuestWorldFns wf;
+    OskQuestCallbacks cb;
+    memset(&av, 0, sizeof av), memset(&wf, 0, sizeof wf), memset(&cb, 0, sizeof cb);
+    av.get = av_get, av.level = av_level, av.skill = t_skill;
+    wf.sound_play = t_sound, wf.sound_stop = t_sound_stop;
+    cb.action = cb_action, cb.query = t_query, cb.weather_class = t_weather_class, cb.find_weather = t_find_weather, cb.form_row = t_form_row, cb.form_list = t_form_list, cb.relationship = cb_rel;
+    osk_quest_sys_set_av_fns(W.qs, &av), osk_quest_sys_set_world_fns(W.qs, &wf), osk_quest_sys_set_callbacks(W.qs, &cb);
+    const f32 pos[3] = {0, 0, 0};
+    osk_quest_sys_set_player(W.qs, pos, 0, CELL);
+    osk_quest_sys_set_player_location(W.qs, TOWN);
+}
+#define N(cls, fn, self, ...) CALL(cls, fn, self, __VA_ARGS__)
+#define Nb(cls, fn, self, ...) (CALL(cls, fn, self, __VA_ARGS__).v.i != 0)
+#define N0b(cls, fn, self) (CALL0(cls, fn, self).v.i != 0)
+#define N0i(cls, fn, self) CALL0(cls, fn, self).v.i
+#define N0u(cls, fn, self) CALL0(cls, fn, self).v.u
+#define N0f(cls, fn, self) CALL0(cls, fn, self).v.f
+static void tick(f32 s) { for (f32 t = 0.f; t < s; t += 0.05f) osk_quest_sys_update(W.qs, 0.05f, 0); }
+static void town_forms_quests(void) {
+    town_open();
+    EXPECT(N0i("form", "getformid", SWORD) == SWORD && N0i("form", "getgoldvalue", SWORD) == 45 && N0i("form", "getgoldvalue", HELM) == 60 && N0i("form", "getgoldvalue", NPC_ANNA) == 0);
+    EXPECT(Nb("form", "haskeyword", SWORD, O(KW_METAL)) && !Nb("form", "haskeyword", SWORD, O(KW_FIRE)) && Nb("form", "haskeyword", ANNA, O(KW_NPC)) && !Nb("form", "haskeyword", BORIS, O(KW_NPC)));
+    EXPECT(!N0b("form", "playerknows", WORD) && !Nb("game", "iswordunlocked", 0, O(WORD)));
+    N("game", "teachword", 0, O(WORD));
+    EXPECT(N0b("form", "playerknows", WORD) && !Nb("game", "iswordunlocked", 0, O(WORD)));
+    N("game", "unlockword", 0, O(WORD));
+    EXPECT(Nb("game", "iswordunlocked", 0, O(WORD)));
+    /* stages */
+    EXPECT(N0b("quest", "isstopped", Q_LIFE) && N0b("quest", "start", Q_LIFE) && !N0b("quest", "isstopped", Q_LIFE) && N0i("quest", "getcurrentstageid", Q_LIFE) == 0);
+    EXPECT(Nb("quest", "setcurrentstageid", Q_LIFE, I(20)) && N0i("quest", "getcurrentstageid", Q_LIFE) == 20 && H.stages == 1 && H.b == 20);
+    EXPECT(Nb("quest", "isstagedone", Q_LIFE, I(20)) && !Nb("quest", "isstagedone", Q_LIFE, I(10)) && !Nb("quest", "setcurrentstageid", Q_LIFE, I(15)));
+    EXPECT(Nb("quest", "setcurrentstageid", Q_LIFE, I(10)) && N0i("quest", "getcurrentstageid", Q_LIFE) == 20); /* an earlier one is done, the quest does not go back */
+    EXPECT(!N0b("quest", "isactive", Q_LIFE));
+    N("quest", "setactive", Q_LIFE, B(1));
+    EXPECT(N0b("quest", "isactive", Q_LIFE));
+    N("quest", "setactive", Q_LIFE, B(0));
+    EXPECT(!N0b("quest", "isactive", Q_LIFE));
+    /* objectives */
+    N("quest", "setobjectivedisplayed", Q_LIFE, I(10), B(1), B(0));
+    EXPECT(Nb("quest", "isobjectivedisplayed", Q_LIFE, I(10)) && !Nb("quest", "isobjectivedisplayed", Q_LIFE, I(20)) && !Nb("quest", "isobjectivecompleted", Q_LIFE, I(10)));
+    N("quest", "setobjectivecompleted", Q_LIFE, I(10), B(1));
+    EXPECT(Nb("quest", "isobjectivecompleted", Q_LIFE, I(10)) && !Nb("quest", "isobjectivefailed", Q_LIFE, I(10)));
+    N("quest", "setobjectivedisplayed", Q_LIFE, I(20), B(1), B(0)), N("quest", "setobjectivefailed", Q_LIFE, I(20), B(1));
+    EXPECT(Nb("quest", "isobjectivefailed", Q_LIFE, I(20)) && !Nb("quest", "isobjectivecompleted", Q_LIFE, I(20)));
+    N("quest", "setobjectivedisplayed", Q_LIFE, I(30), B(1), B(0)), CALL0("quest", "completeallobjectives", Q_LIFE);
+    EXPECT(Nb("quest", "isobjectivecompleted", Q_LIFE, I(30)));
+    CALL0("quest", "reset", Q_LIFE);
+    EXPECT(N0i("quest", "getcurrentstageid", Q_LIFE) == 0 && !Nb("quest", "isstagedone", Q_LIFE, I(20)) && !Nb("quest", "isobjectivecompleted", Q_LIFE, I(10)));
+    N0b("quest", "start", Q_LIFE);
+    N("quest", "setobjectivedisplayed", Q_LIFE, I(10), B(1), B(0)), CALL0("quest", "failallobjectives", Q_LIFE);
+    EXPECT(Nb("quest", "isobjectivefailed", Q_LIFE, I(10)));
+    EXPECT(Nb("quest", "updatecurrentinstanceglobal", Q_LIFE, O(GLOB_A)) && !Nb("quest", "updatecurrentinstanceglobal", Q_LIFE, O(GLOB_C)));
+    /* aliases: a script object of the quest with the alias' number */
+    const OskScriptValue al = N("quest", "getalias", Q_LIFE, I(0));
+    EXPECT(al.type == OSK_SCR_T_OBJECT && al.v.u == Q_LIFE && al.aux == 1);
+    s_self_aux = 1;
+    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == ANNA && N0u("alias", "getowningquest", Q_LIFE) == Q_LIFE);
+    N("referencealias", "forcerefto", Q_LIFE, O(BORIS));
+    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == BORIS && osk_quest_alias_ref(W.qs, Q_LIFE, 0) == BORIS);
+    CALL0("referencealias", "clear", Q_LIFE);
+    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == 0);
+    s_self_aux = 2;
+    EXPECT(N0u("locationalias", "getlocation", Q_LIFE) == TOWN);
+    N("locationalias", "forcelocationto", Q_LIFE, O(DEEP));
+    EXPECT(N0u("locationalias", "getlocation", Q_LIFE) == DEEP);
+    CALL0("locationalias", "clear", Q_LIFE);
+    EXPECT(N0u("locationalias", "getlocation", Q_LIFE) == 0);
+    s_self_aux = 3;
+    EXPECT(N0u("referencealias", "getreference", Q_LIFE) == 0);
+    s_self_aux = 0;
+    /* a scene of two phases, two seconds each */
+    EXPECT(N0u("scene", "getowningquest", SCENE_A) == Q_LIFE && !N0b("scene", "isplaying", SCENE_A));
+    CALL0("scene", "start", SCENE_A);
+    EXPECT(N0b("scene", "isplaying", SCENE_A) && !Nb("scene", "isactioncomplete", SCENE_A, I(1)));
+    tick(3.f);
+    EXPECT(N0b("scene", "isplaying", SCENE_A) && Nb("scene", "isactioncomplete", SCENE_A, I(1)) && !Nb("scene", "isactioncomplete", SCENE_A, I(2)));
+    tick(3.f);
+    EXPECT(!N0b("scene", "isplaying", SCENE_A));
+    CALL0("scene", "forcestart", SCENE_A);
+    EXPECT(N0b("scene", "isplaying", SCENE_A));
+    CALL0("scene", "stop", SCENE_A);
+    EXPECT(!N0b("scene", "isplaying", SCENE_A));
+    /* done: the log entry says so, or the script */
+    EXPECT(!N0b("quest", "iscompleted", Q_LIFE) && Nb("quest", "setcurrentstageid", Q_LIFE, I(30)) && N0b("quest", "iscompleted", Q_LIFE));
+    EXPECT(!N0b("quest", "iscompleted", Q_OTHER) && N0b("quest", "start", Q_OTHER));
+    CALL0("quest", "completequest", Q_OTHER);
+    EXPECT(N0b("quest", "iscompleted", Q_OTHER));
+    /* globals: what is constant stays */
+    EXPECT(N0f("globalvariable", "getvalue", GLOB_A) == 3.5f);
+    N("globalvariable", "setvalue", GLOB_A, F(8.f)), N("globalvariable", "setvalue", GLOB_C, F(9.f));
+    EXPECT(N0f("globalvariable", "getvalue", GLOB_A) == 8.f && osk_quest_global(W.qs, GLOB_A) == 8.f && N0f("globalvariable", "getvalue", GLOB_C) == 7.f);
+    /* form lists: the record's entries first, then what scripts added */
+    EXPECT(N0i("formlist", "getsize", LISTF) == 3 && N("formlist", "getat", LISTF, I(1)).v.u == CRATE && N("formlist", "getat", LISTF, I(9)).v.u == 0);
+    EXPECT(N("formlist", "find", LISTF, O(BASE_CRATE)).v.i == 2 && N("formlist", "find", LISTF, O(SWORD)).v.i < 0 && !Nb("formlist", "hasform", LISTF, O(SWORD)));
+    N("formlist", "addform", LISTF, O(SWORD)), N("formlist", "addform", LISTF, O(SWORD));
+    EXPECT(N0i("formlist", "getsize", LISTF) == 4 && Nb("formlist", "hasform", LISTF, O(SWORD)) && N("formlist", "getat", LISTF, I(3)).v.u == SWORD);
+    N("formlist", "removeaddedform", LISTF, O(SWORD)), N("formlist", "removeaddedform", LISTF, O(CRATE)); /* only what was added */
+    EXPECT(N0i("formlist", "getsize", LISTF) == 3 && Nb("formlist", "hasform", LISTF, O(CRATE)));
+    N("formlist", "addform", LISTF, O(HELM)), CALL0("formlist", "revert", LISTF);
+    EXPECT(N0i("formlist", "getsize", LISTF) == 3 && !Nb("formlist", "hasform", LISTF, O(HELM)));
+    /* sums */
+    EXPECT(N("math", "abs", 0, F(-2.5f)).v.f == 2.5f && N("math", "abs", 0, F(3.f)).v.f == 3.f && N("math", "floor", 0, F(-1.5f)).v.i == -2 && N("math", "floor", 0, F(1.9f)).v.i == 1);
+    EXPECT(N("math", "ceiling", 0, F(-1.5f)).v.i == -1 && N("math", "ceiling", 0, F(1.1f)).v.i == 2 && near(N("math", "pow", 0, F(2.f), F(10.f)).v.f, 1024.f) && near(N("math", "sqrt", 0, F(2.25f)).v.f, 1.5f));
+    EXPECT(N("math", "leftshift", 0, I(3), I(4)).v.i == 48 && N("math", "rightshift", 0, I(48), I(4)).v.i == 3);
+    u32 seen = 0;
+    int in = 1;
+    for (int i = 0; i < 200; i++) {
+        const s32 k = N("utility", "randomint", 0, I(3), I(6)).v.i;
+        const f32 f = N("utility", "randomfloat", 0, F(-2.f), F(-1.f)).v.f;
+        in &= k >= 3 && k <= 6 && f >= -2.f && f <= -1.f;
+        if (k >= 3 && k <= 6) seen |= 1u << (k - 3);
+    }
+    EXPECT(in && seen == 15 && N("utility", "randomint", 0, I(5), I(5)).v.i == 5); /* both ends are in it */
+    /* clocks: the game's goes 20 times as fast; the real one is the real one, menus and waiting included */
+    const f32 d0 = N0f("utility", "getcurrentgametime", 0), r0 = N0f("utility", "getcurrentrealtime", 0);
+    tick(36.f);
+    EXPECT(near(N0f("utility", "getcurrentgametime", 0) - d0, 36.f * 20.f / 86400.f) && fabsf(N0f("utility", "getcurrentrealtime", 0) - r0 - 36.f) < 0.2f);
+    osk_quest_wait(W.qs, 12.f);
+    EXPECT(fabsf(N0f("utility", "getcurrentgametime", 0) - d0 - 0.5f - 36.f * 20.f / 86400.f) < 1e-3f && fabsf(N0f("utility", "getcurrentrealtime", 0) - r0 - 36.f) < 0.2f);
+    EXPECT(!N0b("utility", "isinmenumode", 0));
+    osk_script_set_menu_mode(W.vm, 1);
+    EXPECT(N0b("utility", "isinmenumode", 0));
+    osk_script_set_menu_mode(W.vm, 0);
+    EXPECT(!N0b("utility", "isinmenumode", 0));
+    const OskScriptValue one = F(1.f); /* WaitMenuMode */
+    const u32 waits = begin(W.vm, "utility", "waitmenumode", 0, &one, 1);
+    osk_quest_sys_update(W.qs, 0.f, 0);
+    osk_quest_sys_update(W.qs, 0.5f, 0);
+    EXPECT(s_nlog == 0 && osk_script_stack_alive(W.vm, waits));
+    osk_quest_sys_update(W.qs, 0.6f, 0), osk_quest_sys_update(W.qs, 0.f, 0);
+    EXPECT(s_nlog == 2);
+    /* statistics, forms, words */
+    osk_stats_reset();
+    N("game", "incrementstat", 0, S("Persuasions"), I(3));
+    EXPECT(N("game", "querystat", 0, S("Persuasions")).v.i == 3 && N("game", "querystat", 0, S("Bribes")).v.i == 0);
+    EXPECT(N0u("game", "getplayer", 0) == PLAYER && N("game", "getform", 0, I(SWORD)).v.u == SWORD && N("game", "getformfromfile", 0, I(0x1234), S("Dawnguard.esm")).v.u == 0x02001234);
+    EXPECT(N("game", "getformfromfile", 0, I(SWORD), S("NotThere.esp")).v.u == 0);
+    /* all of it at no Speech, half at 100: at 40, 0.8 */
+    EXPECT(N("game", "calculatefavorcost", 0, I(1000)).v.i == 800);
+    G.speech[0] = 100;
+    EXPECT(N("game", "calculatefavorcost", 0, I(1000)).v.i == 500);
+    /* magic: what harms is hostile */
+    EXPECT(N0b("spell", "ishostile", SPELL_B) && !N0b("spell", "ishostile", SPELL) && N0b("potion", "ishostile", POISON));
+    CALL0("magiceffect", "getassociatedskill", MGEF_H);
+    EXPECT(!strcmp(s_said, "Destruction"));
+    N("leveledactor", "addform", LIST, O(NPC_WOLF), I(3));
+    u32 form = 0;
+    s32 lv = 0, cnt = 0;
+    EXPECT(osk_quest_leveled_added(W.qs, LIST, 0, &form, &lv, &cnt) == 1 && form == NPC_WOLF && lv == 3);
+    CALL0("leveledactor", "revert", LIST);
+    EXPECT(!osk_quest_leveled_added(W.qs, LIST, 0, &form, &lv, &cnt));
+    N("leveledspell", "addform", LIST, O(SPELL_B), I(7));
+    EXPECT(osk_quest_leveled_added(W.qs, LIST, 0, &form, &lv, &cnt) == 1 && form == SPELL_B && lv == 7);
+    CALL0("leveledspell", "revert", LIST);
+    EXPECT(!osk_quest_leveled_added(W.qs, LIST, 0, &form, &lv, &cnt));
+    world_close(&W);
+}
+static void town_factions_places(void) {
+    town_open();
+    /* 0 neutral, 1 enemy, 2 ally, 3 friend */
+    EXPECT(N("faction", "getreaction", FACTION, O(FAC_FOE)).v.i == 1 && N("faction", "getreaction", FACTION, O(FAC_PAL)).v.i == 2 && N("faction", "getreaction", FACTION, O(FAC_KIDS)).v.i == 0);
+    N("faction", "setreaction", FACTION, O(FAC_KIDS), I(3));
+    EXPECT(N("faction", "getreaction", FACTION, O(FAC_KIDS)).v.i == 3 && N("faction", "getreaction", FAC_KIDS, O(FACTION)).v.i == 0); /* one way */
+    N("faction", "modreaction", FACTION, O(FAC_KIDS), I(-2));
+    EXPECT(N("faction", "getreaction", FACTION, O(FAC_KIDS)).v.i == 1);
+    N("faction", "setally", FACTION, O(FAC_FOE), B(0), B(1));
+    EXPECT(N("faction", "getreaction", FACTION, O(FAC_FOE)).v.i == 2 && N("faction", "getreaction", FAC_FOE, O(FACTION)).v.i == 3); /* friends are what the flag asks for */
+    N("faction", "setenemy", FACTION, O(FAC_FOE), B(0), B(1));
+    EXPECT(N("faction", "getreaction", FACTION, O(FAC_FOE)).v.i == 1 && N("faction", "getreaction", FAC_FOE, O(FACTION)).v.i == 0);
+    EXPECT(is(197, FAC_PAL, 0, PLAYER, 0.f));
+    N("faction", "setplayerenemy", FAC_PAL, B(1));
+    EXPECT(is(197 /* GetPCEnemyofFaction */, FAC_PAL, 0, PLAYER, 1.f));
+    N("faction", "setplayerenemy", FAC_PAL, B(0));
+    EXPECT(is(197, FAC_PAL, 0, PLAYER, 0.f));
+    EXPECT(!N0b("faction", "isplayerexpelled", FACTION));
+    N("faction", "setplayerexpelled", FACTION, B(1));
+    EXPECT(N0b("faction", "isplayerexpelled", FACTION) && !N0b("faction", "isplayerexpelled", FAC_PAL) && is(193, FACTION, 0, PLAYER, 1.f));
+    N("faction", "setplayerexpelled", FACTION, B(0));
+    EXPECT(!N0b("faction", "isplayerexpelled", FACTION));
+    /* a bounty in its two parts */
+    N("faction", "setcrimegold", FACTION, I(40)), N("faction", "setcrimegoldviolent", FACTION, I(100)), N("faction", "modcrimegold", FACTION, I(5), B(0)), N("faction", "modcrimegold", FACTION, I(10), B(1));
+    EXPECT(N0i("faction", "getcrimegold", FACTION) == 155 && N0i("faction", "getcrimegoldnonviolent", FACTION) == 45 && N0i("faction", "getcrimegoldviolent", FACTION) == 110);
+    EXPECT(is(459, FACTION, 0, PLAYER, 155.f) && is(375, FACTION, 0, PLAYER, 110.f) && is(376, FACTION, 0, PLAYER, 45.f) && is(459, FAC_PAL, 0, PLAYER, 0.f));
+    EXPECT(is(458 /* GetActorCrimePlayerEnemy */, 0, 0, ANNA, 1.f) && is(458, 0, 0, BORIS, 0.f));
+    EXPECT(N0i("faction", "getinfamynonviolent", FACTION) == 5 && N0i("faction", "getinfamyviolent", FACTION) == 10 && N0i("faction", "getinfamy", FACTION) == 15); /* what was added: it is never paid off */
+    N("objectreference", "additem", PLAYER, O(0xF), I(150), B(1));
+    EXPECT(!N0b("faction", "canpaycrimegold", FACTION) && is(497, FACTION, 0, PLAYER, 0.f));
+    N("objectreference", "additem", PLAYER, O(0xF), I(50), B(1));
+    EXPECT(N0b("faction", "canpaycrimegold", FACTION) && is(497, FACTION, 0, PLAYER, 1.f));
+    N("faction", "playerpaycrimegold", FACTION, B(0), B(0));
+    EXPECT(N0i("faction", "getcrimegold", FACTION) == 0 && N("objectreference", "getitemcount", PLAYER, O(0xF)).v.i == 45 && N0i("faction", "getinfamy", FACTION) == 15 && !H.moved);
+    N("faction", "setcrimegold", FACTION, I(40)), N("faction", "sendplayertojail", FACTION, B(1), B(1));
+    EXPECT(N0i("faction", "getcrimegold", FACTION) == 0 && H.moved && H.f == 200.f); /* at the jail's marker */
+    osk_quest_add_stolen_value(W.qs, FACTION, 30, 1), osk_quest_add_stolen_value(W.qs, FACTION, 12, 0);
+    EXPECT(N0i("faction", "getstolenitemvaluecrime", FACTION) == 30 && N0i("faction", "getstolenitemvaluenocrime", FACTION) == 12 && N0i("faction", "getstolenitemvaluecrime", FAC_PAL) == 0);
+    /* locations */
+    EXPECT(N("location", "getkeyworddata", TOWN, O(KW_TOWN)).v.f == 0.f);
+    N("location", "setkeyworddata", TOWN, O(KW_TOWN), F(6.5f));
+    EXPECT(N("location", "getkeyworddata", TOWN, O(KW_TOWN)).v.f == 6.5f && N("location", "getkeyworddata", DEEP, O(KW_TOWN)).v.f == 0.f && is(651, KW_TOWN, 0, ANNA, 6.5f) && is(651, KW_TOWN, 0, CHILD, 0.f));
+    EXPECT(!N0b("location", "iscleared", DEEP));
+    N("location", "setcleared", DEEP, B(1));
+    EXPECT(N0b("location", "iscleared", DEEP) && !N0b("location", "iscleared", TOWN));
+    N("location", "setcleared", DEEP, B(0));
+    EXPECT(!N0b("location", "iscleared", DEEP));
+    EXPECT(Nb("location", "ischild", HOLD, O(TOWN)) && !Nb("location", "ischild", TOWN, O(HOLD)) && !Nb("location", "ischild", HOLD, O(FAR)));
+    EXPECT(Nb("location", "hascommonparent", TOWN, O(DEEP), O(0)) && Nb("location", "hascommonparent", TOWN, O(DEEP), O(KW_LINK)) && !Nb("location", "hascommonparent", TOWN, O(DEEP), O(KW_TOWN)) && !Nb("location", "hascommonparent", TOWN, O(FAR), O(0)));
+    EXPECT(Nb("location", "hasreftype", TOWN, O(RT_BOSS)) && !Nb("location", "hasreftype", DEEP, O(RT_BOSS)) && N0b("location", "isloaded", TOWN) && !N0b("location", "isloaded", FAR));
+    EXPECT(N("location", "getreftypealivecount", TOWN, O(RT_BOSS)).v.i == 2 && N("location", "getreftypedeadcount", TOWN, O(RT_BOSS)).v.i == 0);
+    N("actor", "kill", BORIS, O(0));
+    EXPECT(N("location", "getreftypealivecount", TOWN, O(RT_BOSS)).v.i == 1 && N("location", "getreftypedeadcount", TOWN, O(RT_BOSS)).v.i == 1);
+    /* cells */
+    EXPECT(N0b("cell", "isinterior", CELL) && N0b("cell", "isattached", CELL) && !N0b("cell", "isattached", CELL2));
+    N("cell", "setactorowner", CELL, O(NPC_ANNA));
+    EXPECT(N0u("cell", "getactorowner", CELL) == NPC_ANNA && !N0u("cell", "getfactionowner", CELL));
+    N("cell", "setfactionowner", CELL, O(FACTION));
+    EXPECT(N0u("cell", "getfactionowner", CELL) == FACTION && !N0u("cell", "getactorowner", CELL) && is(146 /* IsInMyOwnedCell */, 0, 0, ANNA, 1.f) && is(146, 0, 0, WOLF, 0.f));
+    N("cell", "setpublic", CELL, B(1));
+    EXPECT(!N0u("cell", "getfactionowner", CELL) && is(146, 0, 0, ANNA, 0.f));
+    /* what is near: the nearest of a kind, any of a kind */
+    EXPECT(N("game", "findclosestreferenceoftype", 0, O(B_DOOR), F(0), F(350), F(0), F(1000)).v.u == DOOR_O && N("game", "findclosestreferenceoftype", 0, O(B_DOOR), F(0), F(120), F(0), F(1000)).v.u == DOOR_R);
+    EXPECT(!N("game", "findclosestreferenceoftype", 0, O(B_DOOR), F(0), F(250), F(0), F(50)).v.u && !N("game", "findclosestreferenceoftype", 0, O(B_STAT), F(5000), F(5000), F(100), F(500)).v.u); /* another world */
+    EXPECT(N("game", "findclosestreferenceofanytypeinlist", 0, O(LISTF), F(280), F(0), F(0), F(500)).v.u == CRATE && N("game", "findclosestreferenceofanytypeinlist", 0, O(LISTF), F(110), F(0), F(0), F(500)).v.u == ANNA);
+    EXPECT(N("game", "findclosestactor", 0, F(480), F(0), F(0), F(300)).v.u == WOLF && !N("game", "findclosestactor", 0, F(0), F(5000), F(0), F(300)).v.u);
+    u32 got = 0;
+    for (int i = 0; i < 60; i++) {
+        const u32 d = N("game", "findrandomreferenceoftype", 0, O(B_DOOR), F(0), F(250), F(0), F(400)).v.u, a = N("game", "findrandomactor", 0, F(450), F(0), F(0), F(60)).v.u;
+        const u32 m = N("game", "findrandomreferenceofanytypeinlist", 0, O(LISTF), F(200), F(0), F(0), F(400)).v.u;
+        got |= d == DOOR_R ? 1u : d == DOOR_O ? 2u : 64u, got |= a == WOLF ? 4u : a == HORSE_R ? 8u : 64u, got |= m == ANNA ? 16u : m == CRATE ? 32u : 64u;
+    }
+    EXPECT(got == 63);
+    world_close(&W);
+}
+static void town_things(void) {
+    town_open();
+    EXPECT(N0f("objectreference", "getpositionx", GUARD) == 300.f && N0f("objectreference", "getpositiony", CHAIR) == 200.f && N0f("objectreference", "getpositionz", CHAIR) == 50.f);
+    EXPECT(near(N0f("objectreference", "getanglex", ANNA), 5.7296f) && near(N0f("objectreference", "getangley", ANNA), 11.4592f) && near(N0f("objectreference", "getanglez", ANNA), 90.f));
+    EXPECT(near(N("objectreference", "getdistance", ANNA, O(BORIS)).v.f, 100.f) && near(N("objectreference", "getheadingangle", ANNA, O(BORIS)).v.f, 0.f) && near(N("objectreference", "getheadingangle", BORIS, O(GUARD)).v.f, 90.f));
+    EXPECT(near(N("objectreference", "getheadingangle", BORIS, O(ANNA)).v.f, -90.f));
+    N("objectreference", "setposition", CRATE, F(10), F(20), F(30)), N("objectreference", "setangle", CRATE, F(0), F(0), F(45));
+    EXPECT(N0f("objectreference", "getpositionx", CRATE) == 10.f && N0f("objectreference", "getpositiony", CRATE) == 20.f && N0f("objectreference", "getpositionz", CRATE) == 30.f && near(N0f("objectreference", "getanglez", CRATE), 45.f));
+    EXPECT(is(6, 'Z', 0, CRATE, 30.f) && is(10, 'Z', 0, CRATE, 0.f) && is(11 /* GetStartingAngle */, 'Z', 0, ANNA, 90.f));
+    CALL0("objectreference", "movetomyeditorlocation", CRATE);
+    EXPECT(N0f("objectreference", "getpositionx", CRATE) == 300.f);
+    N("objectreference", "moveto", CRATE, O(CHAIR), F(1), F(2), F(3), B(1));
+    EXPECT(N0f("objectreference", "getpositionx", CRATE) == 1.f && N0f("objectreference", "getpositiony", CRATE) == 202.f && N0f("objectreference", "getpositionz", CRATE) == 53.f);
+    N("objectreference", "moveto", CRATE, O(CHILD), F(0), F(0), F(0), B(1));
+    EXPECT(N0u("objectreference", "getparentcell", CRATE) == CELL2 && is(32 /* GetInSameCell */, CHILD, 0, CRATE, 1.f) && is(32, ANNA, 0, CRATE, 0.f));
+    N("objectreference", "reset", CRATE, O(0));
+    EXPECT(N0u("objectreference", "getparentcell", CRATE) == CELL);
+    /* where, and what it is */
+    EXPECT(N0u("objectreference", "getbaseobject", ANNA) == NPC_ANNA && !N0u("objectreference", "getworldspace", ANNA) && N0u("objectreference", "getworldspace", EXT) == WORLD && !N0u("objectreference", "getparentcell", EXT));
+    EXPECT(N0u("objectreference", "getcurrentlocation", ANNA) == TOWN && N0u("objectreference", "geteditorlocation", CHILD) == DEEP && N0u("objectreference", "getvoicetype", BORIS) == VOICE_B);
+    EXPECT(Nb("objectreference", "hasreftype", BORIS, O(RT_BOSS)) && !Nb("objectreference", "hasreftype", BORIS, O(RT_CHEST)) && !Nb("objectreference", "hasreftype", ANNA, O(RT_BOSS)));
+    EXPECT(N("objectreference", "getlinkedref", ANNA, O(0)).v.u == CRATE && N("objectreference", "getlinkedref", ANNA, O(KW_LINK)).v.u == BORIS && !N("objectreference", "getlinkedref", BORIS, O(0)).v.u);
+    EXPECT(N("objectreference", "getnthlinkedref", ANNA, I(1)).v.u == CRATE && N("objectreference", "getnthlinkedref", ANNA, I(2)).v.u == CHAIR && !N("objectreference", "getnthlinkedref", ANNA, I(3)).v.u);
+    /* there or not */
+    EXPECT(N0b("objectreference", "isdisabled", GEM) && !N0b("objectreference", "is3dloaded", GEM) && N0b("objectreference", "is3dloaded", CRATE));
+    N("objectreference", "enable", GEM, B(0));
+    EXPECT(!N0b("objectreference", "isdisabled", GEM) && is(35, 0, 0, GEM, 0.f));
+    N("objectreference", "disable", GEM, B(0));
+    EXPECT(N0b("objectreference", "isdisabled", GEM) && is(35 /* GetDisabled */, 0, 0, GEM, 1.f));
+    N("objectreference", "enablenowait", GEM, B(0));
+    EXPECT(!N0b("objectreference", "isdisabled", GEM));
+    N("objectreference", "disablenowait", GEM, B(0));
+    EXPECT(N0b("objectreference", "isdisabled", GEM));
+    const u32 made = N("objectreference", "placeatme", CHAIR, O(B_GEM), I(1), B(0), B(0)).v.u, hidden = N("objectreference", "placeatme", CHAIR, O(B_GEM), I(1), B(0), B(1)).v.u;
+    EXPECT(made && hidden && made != hidden && N0u("objectreference", "getbaseobject", made) == B_GEM && N0f("objectreference", "getpositiony", made) == 200.f && !N0b("objectreference", "isdisabled", made) && N0b("objectreference", "isdisabled", hidden));
+    const u32 pup = N("objectreference", "placeactoratme", CHAIR, O(NPC_WOLF), I(4), O(0)).v.u;
+    EXPECT(pup && N0u("objectreference", "getbaseobject", pup) == NPC_WOLF && !N0b("actor", "isdead", pup));
+    EXPECT(!N0b("objectreference", "isdeleted", made));
+    N("objectreference", "disable", made, B(0)), CALL0("objectreference", "delete", made);
+    tick(0.2f);
+    EXPECT(N0b("objectreference", "isdeleted", made) && N0b("objectreference", "isdisabled", made) && !N0b("objectreference", "isdeleted", hidden));
+    /* locks */
+    EXPECT(!N0b("objectreference", "islocked", DOOR_R) && !N0b("objectreference", "islockbroken", DOOR_R) && is(5, 0, 0, DOOR_R, 0.f) && is(718 /* IsUnlockedDoor */, 0, 0, DOOR_R, 1.f) && is(718, 0, 0, CHEST, 0.f));
+    N("objectreference", "setlocklevel", DOOR_R, I(75)), N("objectreference", "lock", DOOR_R, B(1), B(0));
+    EXPECT(N0b("objectreference", "islocked", DOOR_R) && N0i("objectreference", "getlocklevel", DOOR_R) == 75 && is(5, 0, 0, DOOR_R, 1.f) && is(65, 0, 0, DOOR_R, 75.f) && is(718, 0, 0, DOOR_R, 0.f));
+    osk_quest_ref_set_lock_broken(W.qs, DOOR_R); /* bashed in: open, and no lock any more until somebody locks it */
+    EXPECT(N0b("objectreference", "islockbroken", DOOR_R) && is(519, 0, 0, DOOR_R, 1.f) && is(519, 0, 0, DOOR_O, 0.f));
+    N("objectreference", "lock", DOOR_R, B(1), B(0));
+    EXPECT(N0b("objectreference", "islocked", DOOR_R) && !N0b("objectreference", "islockbroken", DOOR_R) && is(519, 0, 0, DOOR_R, 0.f));
+    N("objectreference", "lock", DOOR_R, B(0), B(0));
+    EXPECT(!N0b("objectreference", "islocked", DOOR_R));
+    /* all five of GetOpenState: opens in one second, shuts in two */
+    EXPECT(N0i("objectreference", "getopenstate", DOOR_R) == 3 && N0i("objectreference", "getopenstate", DOOR_O) == 1 && N0i("objectreference", "getopenstate", CRATE) == 0 && N0i("objectreference", "getopenstate", ANNA) == 0);
+    EXPECT(is(157, 0, 0, DOOR_R, 3.f) && is(157 /* GetOpenState */, 0, 0, DOOR_O, 1.f) && is(157, 0, 0, CRATE, 0.f) && is(215 /* GetDefaultOpen */, 0, 0, DOOR_O, 1.f) && is(215, 0, 0, DOOR_R, 0.f));
+    N("objectreference", "setopen", DOOR_R, B(1));
+    tick(0.5f);
+    EXPECT(N0i("objectreference", "getopenstate", DOOR_R) == 2 && is(157, 0, 0, DOOR_R, 2.f));
+    tick(0.8f);
+    EXPECT(N0i("objectreference", "getopenstate", DOOR_R) == 1 && is(157, 0, 0, DOOR_R, 1.f));
+    N("objectreference", "setopen", DOOR_R, B(0));
+    tick(1.5f);
+    EXPECT(N0i("objectreference", "getopenstate", DOOR_R) == 4 && is(157, 0, 0, DOOR_R, 4.f));
+    tick(0.8f);
+    EXPECT(N0i("objectreference", "getopenstate", DOOR_R) == 3 && is(157, 0, 0, DOOR_R, 3.f));
+    /* what is in it */
+    N("objectreference", "additem", CHEST, O(SWORD), I(3), B(1));
+    EXPECT(N("objectreference", "getitemcount", CHEST, O(SWORD)).v.i == 3 && is(47, SWORD, 0, CHEST, 3.f) && is(47 /* GetItemCount */, HELM, 0, CHEST, 0.f) && is(47, LIST_W, 0, CHEST, 3.f) && is(465 /* GetKeywordItemCount */, KW_METAL, 0, CHEST, 3.f) && is(465, KW_FIRE, 0, CHEST, 0.f));
+    N("objectreference", "removeitem", CHEST, O(SWORD), I(1), B(1), O(ANNA));
+    EXPECT(N("objectreference", "getitemcount", CHEST, O(SWORD)).v.i == 2 && N("objectreference", "getitemcount", ANNA, O(SWORD)).v.i == 1);
+    const u32 fell = N("objectreference", "dropobject", ANNA, O(SWORD), I(1)).v.u;
+    EXPECT(fell && N0u("objectreference", "getbaseobject", fell) == SWORD && N("objectreference", "getitemcount", ANNA, O(SWORD)).v.i == 0 && !N("objectreference", "dropobject", ANNA, O(SWORD), I(1)).v.u);
+    N("objectreference", "removeallitems", CHEST, O(0), B(0), B(0));
+    EXPECT(N("objectreference", "getitemcount", CHEST, O(SWORD)).v.i == 0);
+    N("objectreference", "additem", CHEST, O(0xF), I(70), B(1)), N("objectreference", "additem", PLAYER, O(0xF), I(12), B(1));
+    EXPECT(is(48 /* GetGold */, 0, 0, CHEST, 70.f) && is(48, 0, 0, PLAYER, 12.f) && is(48, 0, 0, ANNA, 0.f));
+    /* a reference carried off */
+    N("objectreference", "additem", CHEST, O(SWORD_R), I(1), B(1));
+    EXPECT(is(624 /* GetInContainer */, CHEST, 0, SWORD_R, 1.f) && is(624, ANNA, 0, SWORD_R, 0.f) && N("objectreference", "getitemcount", CHEST, O(SWORD_R)).v.i == 1);
+    /* whose, shut, variables, hits, health */
+    N("objectreference", "setfactionowner", CRATE, O(FACTION));
+    EXPECT(N0u("objectreference", "getfactionowner", CRATE) == FACTION && !N0u("objectreference", "getactorowner", CRATE) && is(278 /* IsOwner */, FACTION, 0, CRATE, 1.f) && is(278, FAC_PAL, 0, CRATE, 0.f));
+    N("objectreference", "setactorowner", CHAIR, O(NPC_PLAYER));
+    EXPECT(is(278, 0, 0, CHAIR, 1.f) && is(278, 0, 0, CRATE, 0.f));
+    EXPECT(!N0b("objectreference", "isactivationblocked", CHAIR));
+    N("objectreference", "blockactivation", CHAIR, B(1));
+    EXPECT(N0b("objectreference", "isactivationblocked", CHAIR));
+    N("objectreference", "blockactivation", CHAIR, B(0));
+    EXPECT(!N0b("objectreference", "isactivationblocked", CHAIR));
+    N("objectreference", "setanimationvariablebool", ANNA, S("bReady"), B(1)), N("objectreference", "setanimationvariableint", ANNA, S("iPose"), I(5)), N("objectreference", "setanimationvariablefloat", ANNA, S("Speed"), F(2.75f));
+    EXPECT(Nb("objectreference", "getanimationvariablebool", ANNA, S("bReady")) && N("objectreference", "getanimationvariableint", ANNA, S("iPose")).v.i == 5 && N("objectreference", "getanimationvariablefloat", ANNA, S("speed")).v.f == 2.75f);
+    EXPECT(!Nb("objectreference", "getanimationvariablebool", BORIS, S("bReady")) && N("objectreference", "getanimationvariableint", ANNA, S("iNone")).v.i == 0);
+    EXPECT(!N0b("objectreference", "isignoringfriendlyhits", ANNA));
+    N("objectreference", "ignorefriendlyhits", ANNA, B(1));
+    EXPECT(N0b("objectreference", "isignoringfriendlyhits", ANNA) && is(338, 0, 0, ANNA, 1.f) && is(338, 0, 0, BORIS, 0.f));
+    N("objectreference", "ignorefriendlyhits", ANNA, B(0));
+    EXPECT(!N0b("objectreference", "isignoringfriendlyhits", ANNA));
+    EXPECT(N0f("objectreference", "getitemhealthpercent", SWORD_R) == 1.2f && is(723, 0, 0, SWORD_R, 1.2f) && is(723, 0, 0, CRATE, 1.f));
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 0);
+    N("objectreference", "damageobject", CRATE, F(60.f));
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 1 && is(470 /* GetDestructionStage */, 0, 0, CRATE, 1.f) && is(203 /* GetDestroyed */, 0, 0, CRATE, 0.f));
+    N("objectreference", "damageobject", CRATE, F(60.f));
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 2 && is(203, 0, 0, CRATE, 1.f));
+    CALL0("objectreference", "cleardestruction", CRATE);
+    EXPECT(N0i("objectreference", "getcurrentdestructionstage", CRATE) == 0 && is(203, 0, 0, CRATE, 0.f));
+    /* the map, a place to sit, a trap */
+    N("objectreference", "addtomap", EXT, B(0));
+    EXPECT(H.marker == 1 && H.a == EXT);
+    EXPECT(!Nb("objectreference", "isfurnitureinuse", CHAIR, B(0)));
+    N("objectreference", "processtraphit", ANNA, O(CRATE), F(25), F(0), F(0), F(0), F(0), F(0), F(0), I(0), I(0), F(0));
+    EXPECT(near(N("actor", "getactorvalue", ANNA, S("Health")).v.f, 75.f));
+    N("objectreference", "pushactoraway", CRATE, O(ANNA), F(10.f));
+    EXPECT(is(107 /* GetKnockedState */, 0, 0, ANNA, 1.f) && is(107, 0, 0, BORIS, 0.f));
+    tick(6.f);
+    EXPECT(is(107, 0, 0, ANNA, 0.f));
+    EXPECT(Nb("objectreference", "activate", DOOR_R, O(ANNA), B(0)));
+    world_close(&W);
+}
+static void town_people(void) {
+    town_open();
+    EXPECT(N0i("actor", "getlevel", ANNA) == 5 && N0i("actor", "getlevel", GUARD) == 15 && N0i("actor", "getlevel", PLAYER) == 20 && N0u("actor", "getrace", WOLF) == RACE_WOLF && N0u("actor", "getleveledactorbase", ANNA) == NPC_ANNA);
+    N("actor", "setrace", BORIS, O(RACE_WOLF));
+    EXPECT(N0u("actor", "getrace", BORIS) == RACE_WOLF && is(69 /* GetIsRace */, RACE_WOLF, 0, BORIS, 1.f) && is(69, RACE_MAN, 0, BORIS, 0.f) && is(254 /* GetIsPlayableRace */, 0, 0, BORIS, 0.f));
+    N("actor", "setrace", BORIS, O(0));
+    EXPECT(N0u("actor", "getrace", BORIS) == RACE_MAN && is(254, 0, 0, BORIS, 1.f));
+    EXPECT(N0i("actorbase", "getsex", NPC_ANNA) == 1 && N0i("actorbase", "getsex", NPC_BORIS) == 0 && N0u("actorbase", "getrace", NPC_WOLF) == RACE_WOLF && N0u("actorbase", "getclass", NPC_BORIS) == CLASS_B);
+    EXPECT(N0b("actorbase", "isunique", NPC_ANNA) && !N0b("actorbase", "isunique", NPC_BORIS) && is(641, 0, 0, ANNA, 1.f) && is(641, 0, 0, BORIS, 0.f));
+    EXPECT(N0b("actorbase", "isessential", NPC_ANNA) && !N0b("actorbase", "isessential", NPC_BORIS) && N0b("actor", "isessential", ANNA) && !N0b("actor", "isessential", BORIS) && is(354 /* IsEssential */, 0, 0, ANNA, 1.f) && is(354, 0, 0, BORIS, 0.f));
+    EXPECT(N0b("actorbase", "isprotected", NPC_BORIS) && !N0b("actorbase", "isprotected", NPC_ANNA) && is(476 /* IsProtected */, 0, 0, BORIS, 1.f) && is(476, 0, 0, GUARD, 0.f));
+    N("actorbase", "setessential", NPC_ANNA, B(0)), N("actorbase", "setprotected", NPC_BORIS, B(0));
+    EXPECT(!N0b("actorbase", "isessential", NPC_ANNA) && !N0b("actor", "isessential", ANNA) && !N0b("actorbase", "isprotected", NPC_BORIS));
+    EXPECT(!N0b("actorbase", "isinvulnerable", NPC_WOLF));
+    N("actorbase", "setinvulnerable", NPC_WOLF, B(1));
+    EXPECT(N0b("actorbase", "isinvulnerable", NPC_WOLF));
+    /* factions: ranks from the record, then what scripts make of them; -2 no member */
+    EXPECT(Nb("actor", "isinfaction", ANNA, O(FACTION)) && !Nb("actor", "isinfaction", WOLF, O(FACTION)) && N("actor", "getfactionrank", ANNA, O(FACTION)).v.i == 2 && N("actor", "getfactionrank", WOLF, O(FACTION)).v.i == -2);
+    EXPECT(is(60 /* GetFactionRankDifference */, FACTION, BORIS, ANNA, 2.f) && is(60, FACTION, WOLF, ANNA, 0.f) && is(42 /* SameFaction */, BORIS, 0, ANNA, 1.f) && is(42, WOLF, 0, ANNA, 0.f) && is(133 /* SameFactionAsPC */, 0, 0, ANNA, 0.f));
+    EXPECT(is(73 /* GetFactionRank */, FACTION, 0, ANNA, 2.f) && is(132 /* GetPCInFaction */, FACTION, 0, ANNA, 0.f) && is(132, PC_FACTION, 0, ANNA, 1.f));
+    N("actor", "setfactionrank", WOLF, O(FACTION), I(4)), N("actor", "modfactionrank", WOLF, O(FACTION), I(-1));
+    EXPECT(N("actor", "getfactionrank", WOLF, O(FACTION)).v.i == 3 && Nb("actor", "isinfaction", WOLF, O(FACTION)));
+    N("actor", "removefromfaction", WOLF, O(FACTION));
+    EXPECT(!Nb("actor", "isinfaction", WOLF, O(FACTION)));
+    EXPECT(N("actor", "getfactionreaction", ANNA, O(WOLF)).v.i == 1 && N("actor", "getfactionreaction", ANNA, O(GUARD)).v.i == 2 && N("actor", "getfactionreaction", GUARD, O(CHILD)).v.i == 0);
+    EXPECT(is(410 /* GetFactionCombatReaction */, FACTION, FAC_FOE, ANNA, 1.f) && is(410, FACTION, FAC_KIDS, ANNA, 0.f) && is(705 /* GetShouldHelp */, GUARD, 0, ANNA, 1.f) && is(705, WOLF, 0, ANNA, 0.f));
+    EXPECT(Nb("actor", "ishostiletoactor", WOLF, O(ANNA)) && !Nb("actor", "ishostiletoactor", GUARD, O(ANNA)) && is(719, ANNA, 0, WOLF, 1.f) && is(719 /* IsHostileToActor */, ANNA, 0, GUARD, 0.f) && is(66 /* GetShouldAttack */, ANNA, 0, WOLF, 1.f) && is(66, ANNA, 0, GUARD, 0.f));
+    CALL0("actor", "removefromallfactions", ANNA);
+    EXPECT(!Nb("actor", "isinfaction", ANNA, O(FACTION)) && !Nb("actor", "isinfaction", ANNA, O(FAC_KIDS)));
+    EXPECT(N0u("actor", "getcrimefaction", GUARD) == FACTION && !N0u("actor", "getcrimefaction", WOLF) && is(152 /* GetIsCrimeFaction */, FACTION, 0, GUARD, 1.f) && is(152, FACTION, 0, WOLF, 0.f) && is(652 /* GetInSharedCrimeFaction */, ANNA, 0, GUARD, 1.f) && is(652, WOLF, 0, GUARD, 0.f));
+    N("actor", "setcrimefaction", WOLF, O(FAC_PAL));
+    EXPECT(N0u("actor", "getcrimefaction", WOLF) == FAC_PAL);
+    EXPECT(N0b("actor", "isguard", GUARD) && !N0b("actor", "isguard", ANNA) && is(125, 0, 0, GUARD, 1.f) && N0b("actor", "ischild", CHILD) && !N0b("actor", "ischild", ANNA) && is(365, 0, 0, CHILD, 1.f));
+    /* switches */
+    static const struct { const char *set, *get; u32 cf; } sw[] = {{"setghost", "isghost", 237}, {"setalert", "isalerted", 91}, {"setnobleedoutrecovery", "getnobleedoutrecovery", 694}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(sw); i++) {
+        EXPECT(!N0b("actor", sw[i].get, GUARD) && is(sw[i].cf, 0, 0, GUARD, 0.f));
+        N("actor", sw[i].set, GUARD, B(1));
+        EXPECT(N0b("actor", sw[i].get, GUARD) && is(sw[i].cf, 0, 0, GUARD, 1.f) && !N0b("actor", sw[i].get, ANNA));
+        N("actor", sw[i].set, GUARD, B(0));
+        EXPECT(!N0b("actor", sw[i].get, GUARD) && is(sw[i].cf, 0, 0, GUARD, 0.f));
+    }
+    N("actor", "setrestrained", GUARD, B(1));
+    EXPECT(is(244 /* GetRestrained */, 0, 0, GUARD, 1.f) && is(244, 0, 0, ANNA, 0.f));
+    N("actor", "setrestrained", GUARD, B(0));
+    EXPECT(is(244, 0, 0, GUARD, 0.f));
+    EXPECT(!N0b("actor", "isplayerteammate", ANNA) && is(454 /* GetPlayerTeammateCount */, 0, 0, PLAYER, 0.f));
+    N("actor", "setplayerteammate", ANNA, B(1), B(1));
+    EXPECT(N0b("actor", "isplayerteammate", ANNA) && is(453 /* GetPlayerTeammate */, 0, 0, ANNA, 1.f) && is(453, 0, 0, BORIS, 0.f) && is(454, 0, 0, PLAYER, 1.f));
+    N("actor", "setplayerteammate", ANNA, B(0), B(1));
+    EXPECT(!N0b("actor", "isplayerteammate", ANNA) && is(454, 0, 0, PLAYER, 0.f));
+    /* values */
+    EXPECT(near(N("actor", "getbaseactorvalue", ANNA, S("Health")).v.f, 100.f) && is(494 /* GetPermanentActorValue */, OSK_AV_IDX_HEALTH, 0, ANNA, 100.f));
+    N("actor", "modactorvalue", ANNA, S("Magicka"), F(25.f));
+    EXPECT(near(N("actor", "getactorvalue", ANNA, S("Magicka")).v.f, 75.f));
+    N("actor", "forceactorvalue", ANNA, S("Magicka"), F(33.f));
+    EXPECT(near(N("actor", "getactorvalue", ANNA, S("Magicka")).v.f, 33.f));
+    N("actor", "damageactorvalue", ANNA, S("Health"), F(50.f)), N("actor", "damageactorvalue", ANNA, S("Stamina"), F(20.f));
+    EXPECT(is(430 /* GetHealthPercentage */, 0, 0, ANNA, 0.5f) && is(128 /* GetStaminaPercentage */, 0, 0, ANNA, 0.75f) && is(430, 0, 0, BORIS, 1.f));
+    CALL0("actor", "resethealthandlimbs", ANNA);
+    EXPECT(is(430, 0, 0, ANNA, 1.f));
+    N("game", "advanceskill", 0, S("OneHanded"), F(12.f));
+    EXPECT(H.a == 6 && H.f == 12.f);
+    const u32 op = H.b;
+    N("game", "incrementskillby", 0, S("Sneak"), I(3));
+    EXPECT(H.a == 15 && H.f == 3.f && H.b != op);
+    CALL("game", "incrementskill", 0, S("Alchemy"));
+    EXPECT(H.a == 16 && H.f == 1.f);
+    /* what it knows and holds */
+    EXPECT(Nb("actor", "hasspell", ANNA, O(SPELL)) && !Nb("actor", "hasspell", ANNA, O(SPELL_B)));
+    EXPECT(Nb("actor", "addspell", ANNA, O(SPELL_B), B(0)) && Nb("actor", "hasspell", ANNA, O(SPELL_B)) && is(264, SPELL_B, 0, ANNA, 1.f));
+    EXPECT(Nb("actor", "removespell", ANNA, O(SPELL_B)) && !Nb("actor", "hasspell", ANNA, O(SPELL_B)) && is(264, SPELL_B, 0, ANNA, 0.f));
+    Nb("actor", "addspell", PLAYER, O(SPELL_B), B(0));
+    EXPECT(H.spell == 1 && H.a == SPELL_B);
+    EXPECT(!is(378, SHOUT, 0, ANNA, 1.f) && Nb("actor", "addshout", ANNA, O(SHOUT)) && is(378 /* HasShout */, SHOUT, 0, ANNA, 1.f));
+    EXPECT(!N0u("actor", "getequippedshout", ANNA) && is(579, SHOUT, 0, ANNA, 0.f));
+    N("actor", "equipshout", ANNA, O(SHOUT));
+    EXPECT(N0u("actor", "getequippedshout", ANNA) == SHOUT && is(579 /* GetEquippedShout */, SHOUT, 0, ANNA, 1.f));
+    EXPECT(Nb("actor", "removeshout", ANNA, O(SHOUT)) && is(378, SHOUT, 0, ANNA, 0.f));
+    EXPECT(!Nb("actor", "hasperk", ANNA, O(PERKF)));
+    N("actor", "addperk", ANNA, O(PERKF));
+    EXPECT(Nb("actor", "hasperk", ANNA, O(PERKF)) && is(448, PERKF, 0, ANNA, 1.f) && is(448 /* HasPerk */, PERKF, 0, BORIS, 0.f));
+    N("actor", "removeperk", ANNA, O(PERKF));
+    EXPECT(!Nb("actor", "hasperk", ANNA, O(PERKF)));
+    N("actor", "equipspell", ANNA, O(SPELL_B), I(1));
+    EXPECT(N("actor", "getequippedspell", ANNA, I(1)).v.u == SPELL_B && !N("actor", "getequippedspell", ANNA, I(0)).v.u && is(570 /* HasEquippedSpell */, 1, 0, ANNA, 1.f) && is(570, 0, 0, ANNA, 0.f));
+    EXPECT(is(595 /* IsCurrentSpell */, SPELL_B, 1, ANNA, 1.f) && is(595, SPELL, 1, ANNA, 0.f) && is(572 /* GetCurrentDeliveryType */, 1, 0, ANNA, 3.f) && is(571 /* GetCurrentCastingType */, 1, 0, ANNA, 2.f) && is(596 /* SpellHasKeyword */, 1, KW_FIRE, ANNA, 1.f) && is(596, 1, KW_METAL, ANNA, 0.f));
+    EXPECT(is(597 /* GetEquippedItemType */, 1, 0, ANNA, 9.f) && is(101 /* IsWeaponMagicOut */, 0, 0, BORIS, 0.f));
+    N("actor", "unequipspell", ANNA, O(SPELL_B), I(1));
+    EXPECT(!N("actor", "getequippedspell", ANNA, I(1)).v.u && is(570, 1, 0, ANNA, 0.f));
+    N("objectreference", "additem", BORIS, O(GREATSWORD), I(1), B(1)), N("actor", "equipitem", BORIS, O(GREATSWORD), B(0), B(1));
+    EXPECT(Nb("actor", "isequipped", BORIS, O(GREATSWORD)) && N("actor", "getequippedweapon", BORIS, B(0)).v.u == GREATSWORD && is(182 /* GetEquipped */, GREATSWORD, 0, BORIS, 1.f) && is(182, SWORD, 0, BORIS, 0.f));
+    EXPECT(is(597, 1, 0, BORIS, 5.f) && is(108 /* GetWeaponAnimType */, 0, 0, BORIS, 5.f) && is(636 /* HasTwoHandedWeaponEquipped */, 0, 0, BORIS, 1.f) && is(398 /* IsWeaponInList */, LIST_W, 0, BORIS, 0.f));
+    N("actor", "unequipitem", BORIS, O(GREATSWORD), B(0), B(1));
+    EXPECT(!Nb("actor", "isequipped", BORIS, O(GREATSWORD)) && is(636, 0, 0, BORIS, 0.f));
+    N("objectreference", "additem", BORIS, O(SWORD), I(1), B(1)), N("actor", "equipitem", BORIS, O(SWORD), B(0), B(1));
+    EXPECT(is(108, 0, 0, BORIS, 1.f) && is(636, 0, 0, BORIS, 0.f) && is(398, LIST_W, 0, BORIS, 1.f));
+    EXPECT(N0u("actor", "getequippedshield", GUARD) == SHIELD && !N0u("actor", "getequippedshield", ANNA) && is(103 /* IsShieldOut */, 0, 0, GUARD, 1.f) && is(103, 0, 0, BORIS, 0.f));
+    EXPECT(Nb("actor", "wornhaskeyword", ANNA, O(KW_METAL)) && !Nb("actor", "wornhaskeyword", ANNA, O(KW_FIRE)) && is(682, KW_METAL, 0, ANNA, 1.f) && is(722 /* WornApparelHasKeywordCount */, KW_METAL, 0, ANNA, 1.f) && is(722, KW_METAL, 0, GUARD, 0.f) && is(41 /* GetClothingValue */, 0, 0, ANNA, 60.f) && is(41, 0, 0, GUARD, 30.f));
+    /* a fight */
+    EXPECT(!N0b("actor", "isincombat", WOLF) && N0i("actor", "getcombatstate", WOLF) == 0 && !N0u("actor", "getcombattarget", WOLF));
+    N("actor", "startcombat", WOLF, O(ANNA));
+    EXPECT(N0b("actor", "isincombat", WOLF) && N0i("actor", "getcombatstate", WOLF) == 1 && N0u("actor", "getcombattarget", WOLF) == ANNA);
+    EXPECT(is(289 /* IsInCombat */, 0, 0, WOLF, 1.f) && is(323 /* GetCombatState */, 0, 0, WOLF, 1.f) && is(513 /* IsCombatTarget */, ANNA, 0, WOLF, 1.f) && is(513, BORIS, 0, WOLF, 0.f) && is(289, 0, 0, HORSE_R, 0.f));
+    EXPECT(is(707 /* GetCombatTargetHasKeyword */, KW_NPC, 0, WOLF, 1.f) && is(707, KW_METAL, 0, WOLF, 0.f) && is(416 /* GetGroupTargetCount */, 0, 0, WOLF, 1.f) && is(416, 0, 0, HORSE_R, 0.f) && is(415 /* GetGroupMemberCount */, 0, 0, WOLF, 1.f));
+    CALL0("actor", "stopcombat", WOLF);
+    EXPECT(!N0b("actor", "isincombat", WOLF) && is(323, 0, 0, WOLF, 0.f));
+    N("actor", "startcombat", GUARD, O(PLAYER)), CALL0("actor", "stopcombatalarm", GUARD);
+    EXPECT(!N0b("actor", "isincombat", GUARD));
+    /* sees, notices */
+    EXPECT(Nb("actor", "haslos", ANNA, O(BORIS)) && !Nb("actor", "haslos", ANNA, O(CHILD)) && is(27 /* GetLineOfSight */, BORIS, 0, ANNA, 1.f) && is(27, CHILD, 0, ANNA, 0.f));
+    EXPECT(Nb("actor", "isdetectedby", ANNA, O(BORIS)) && !Nb("actor", "isdetectedby", ANNA, O(CHILD)) && is(45 /* GetDetected */, ANNA, 0, BORIS, 1.f) && is(45, ANNA, 0, CHILD, 0.f));
+    EXPECT(N0i("actor", "gethighestrelationshiprank", ANNA) == 1 && N0i("actor", "getlowestrelationshiprank", ANNA) == 1);
+    N("actor", "setrelationshiprank", ANNA, O(PLAYER), I(-2));
+    EXPECT(N0i("actor", "getlowestrelationshiprank", ANNA) == -2 && N0i("actor", "gethighestrelationshiprank", ANNA) == 1 && is(616, 0, 0, ANNA, -2.f));
+    /* standing about, on foot */
+    EXPECT(N0i("actor", "getsitstate", ANNA) == 0 && N0i("actor", "getsleepstate", ANNA) == 0 && !N0b("actor", "isrunning", ANNA) && !N0b("actor", "issprinting", ANNA) && !N0b("actor", "isflying", ANNA) && N0i("actor", "getflyingstate", ANNA) == 0 && !N0b("actor", "isonmount", ANNA));
+    EXPECT(N0b("actor", "isinkillmove", WOLF) && !N0b("actor", "isinkillmove", ANNA) && !N0b("actor", "iscommandedactor", ANNA) && !N0b("actor", "isarrested", ANNA) && !N0b("actor", "isbleedingout", ANNA));
+    osk_quest_actor_bleedout(W.qs, GUARD);
+    EXPECT(N0b("actor", "isbleedingout", GUARD) && is(580, 0, 0, GUARD, 1.f));
+    N("actor", "setvoicerecoverytime", PLAYER, F(10.f));
+    tick(4.f);
+    EXPECT(fabsf(N0f("actor", "getvoicerecoverytime", PLAYER) - 6.f) < 0.2f && N0f("actor", "getvoicerecoverytime", ANNA) == 0.f);
+    N("actor", "setplayercontrols", HORSE_R, B(1));
+    EXPECT(N0b("actor", "getplayercontrols", HORSE_R) && !N0b("actor", "getplayercontrols", ANNA));
+    N("actor", "setforcedlandingmarker", WOLF, O(CRATE));
+    EXPECT(N0u("actor", "getforcedlandingmarker", WOLF) == CRATE && !N0u("actor", "getforcedlandingmarker", ANNA));
+    osk_quest_set_last_horse(W.qs, HORSE_R);
+    EXPECT(N0b("actor", "isplayerslastriddenhorse", HORSE_R) && !N0b("actor", "isplayerslastriddenhorse", WOLF) && is(339, 0, 0, HORSE_R, 1.f) && is(282 /* IsHorseStolen */, 0, 0, HORSE_R, 0.f));
+    N("objectreference", "setactorowner", HORSE_R, O(NPC_BORIS));
+    EXPECT(is(282, 0, 0, HORSE_R, 1.f) && is(282, 0, 0, WOLF, 0.f));
+    osk_quest_set_talking(W.qs, ANNA);
+    EXPECT(N0u("actor", "getdialoguetarget", ANNA) == PLAYER && !N0u("actor", "getdialoguetarget", BORIS) && N0b("objectreference", "isindialoguewithplayer", ANNA) && !N0b("objectreference", "isindialoguewithplayer", BORIS));
+    osk_quest_set_talking(W.qs, 0);
+    EXPECT(!N0u("actor", "getdialoguetarget", ANNA) && !N0u("actor", "getcurrentpackage", ANNA));
+    /* dying */
+    EXPECT(!N0b("actor", "isdead", BORIS) && N0i("actorbase", "getdeadcount", NPC_BORIS) == 0 && is(361 /* GetTimeDead */, 0, 0, BORIS, 0.f));
+    N("actor", "kill", BORIS, O(PLAYER));
+    EXPECT(N0b("actor", "isdead", BORIS) && N0u("actor", "getkiller", BORIS) == PLAYER && N0i("actorbase", "getdeadcount", NPC_BORIS) == 1 && is(84 /* GetDeadCount */, NPC_BORIS, 0, PLAYER, 1.f) && is(84, NPC_ANNA, 0, PLAYER, 0.f));
+    osk_quest_wait(W.qs, 3.f);
+    EXPECT(cond(361, 0, 0, BORIS, 0, OSK_COND_GE, 2.9f, NULL) && cond(361, 0, 0, BORIS, 0, OSK_COND_LE, 3.1f, NULL));
+    CALL0("actor", "resurrect", BORIS);
+    EXPECT(!N0b("actor", "isdead", BORIS) && is(46, 0, 0, BORIS, 0.f));
+    N("actor", "killsilent", WOLF, O(0));
+    EXPECT(N0b("actor", "isdead", WOLF));
+    /* the encounter's level when the game does not say: the player's 20 by fLeveledActorMult*: easy a third, ... */
+    static const s32 enc[5] = {6, 13, 20, 25, 20};
+    for (s32 i = 0; i < 5; i++) EXPECT(N("objectreference", "calculateencounterlevel", CRATE, I(i)).v.i == enc[i]);
+    G.level[0] = 1;
+    EXPECT(N("objectreference", "calculateencounterlevel", CRATE, I(0)).v.i == 1); /* never 0 */
+    world_close(&W);
+}
+static void town_game(void) { /* what natives ask of the rest of the game */
+    town_open();
+    EXPECT(N0b("game", "isfasttravelenabled", 0));
+    N("game", "enablefasttravel", 0, B(0));
+    EXPECT(!N0b("game", "isfasttravelenabled", 0));
+    N("game", "enablefasttravel", 0, B(1));
+    EXPECT(N0b("game", "isfasttravelenabled", 0));
+    N("game", "fasttravel", 0, O(CHAIR));
+    EXPECT(H.moved == 1 && H.f == 200.f && H.a == CELL);
+    N("game", "setbeastform", 0, B(1));
+    EXPECT(G.action[OSK_QDO_BEAST_FORM] == 1);
+    EXPECT(N0u("game", "getplayergrabbedref", 0) == GEM && is(463 /* IsPlayerGrabbedRef */, GEM, 0, PLAYER, 1.f) && is(463, CRATE, 0, PLAYER, 0.f));
+    N("game", "setplayeraidriven", 0, B(1)), CALL0("game", "forcethirdperson", 0);
+    EXPECT(H.driven == 1 && H.camera == 3);
+    N("game", "setplayeraidriven", 0, B(0)), CALL0("game", "forcefirstperson", 0);
+    EXPECT(H.driven == 0 && H.camera == 1);
+    N("game", "fadeoutgame", 0, B(1), B(1), F(0), F(2.f), B(0));
+    EXPECT(H.fade == 1 && H.f == 2.f);
+    N("game", "shakecamera", 0, O(0), F(0.4f), F(1.f));
+    EXPECT(H.shake == 1 && near(H.f, 0.4f));
+    CALL("debug", "notification", 0, S("Hello")), CALL("debug", "messagebox", 0, S("Hello"));
+    EXPECT(H.note == 1 && H.box == 1);
+    /* the sky */
+    EXPECT(N0u("weather", "getcurrentweather", 0) == WEATHER && near(N0f("weather", "getcurrentweathertransition", 0), 0.25f) && N("weather", "findweather", 0, I(1)).v.u == WEATHER && !N("weather", "findweather", 0, I(3)).v.u);
+    EXPECT(is(267 /* IsCloudy */, 0, 0, PLAYER, 1.f) && is(148 /* GetCurrentWeatherPercent */, 0, 0, PLAYER, 0.25f));
+    s_weather = WEATHER + 0x1000;
+    EXPECT(is(267, 0, 0, PLAYER, 0.f));
+    N("weather", "forceactive", WEATHER, B(0));
+    EXPECT(H.weather[1] == 1 && H.a == WEATHER);
+    N("weather", "setactive", WEATHER, B(0), B(0));
+    EXPECT(H.weather[2] == 1);
+    CALL0("weather", "releaseoverride", 0);
+    EXPECT(H.weather[0] == 1);
+    /* pictures and sounds */
+    N("imagespacemodifier", "apply", SHADER, F(0.5f));
+    EXPECT(H.imod[1] == 1 && H.a == SHADER && H.f == 0.5f);
+    CALL0("imagespacemodifier", "remove", SHADER), N("imagespacemodifier", "popto", SHADER, O(EFFECT), F(1.f));
+    EXPECT(H.imod[2] == 1 && H.imod[3] == 1 && H.b == EFFECT);
+    N("imagespacemodifier", "applycrossfade", SHADER, F(3.f)), N("imagespacemodifier", "removecrossfade", 0, F(2.f));
+    EXPECT(H.imod[4] == 1 && H.imod[5] == 1 && H.f == 2.f);
+    CALL0("musictype", "add", MESG), CALL0("musictype", "remove", MESG);
+    EXPECT(H.music[1] == 1 && H.music[0] == 1 && H.a == MESG);
+    EXPECT(N("sound", "play", SOUND, O(ANNA)).v.i == 31 && H.sound == 1 && H.a == SOUND && H.b == ANNA);
+    N("sound", "stopinstance", 0, I(31));
+    EXPECT(H.sound == 11 && H.a == 31);
+    N("visualeffect", "play", SHADER, O(ANNA), F(4.f), O(0));
+    EXPECT(H.visual == 1 && H.b == ANNA && H.f == 4.f);
+    N("visualeffect", "stop", SHADER, O(ANNA));
+    EXPECT(H.visual == 2 && H.f == 0.f);
+    OskScriptStats st;
+    osk_script_stats(W.vm, &st);
+    EXPECT(!st.unbound_native_calls && !st.errors);
+    world_close(&W);
+}
+
+/* The same with the alias flag, a quest, a name (CIS2), an event's or a conversation's context. */
+static f32 value_of(u32 func, u32 p1, u32 p2, u32 subj, u32 flags, u32 quest, u32 str) { /* by halving: what the comparison says */
+    OskRecCond *c = &s_cond[0];
+    memset(c, 0, sizeof *c);
+    c->func = (u16)func, c->param1 = p1, c->param2 = p2, c->param3 = -1, c->flags = (u8)flags, c->str = str, c->op = OSK_COND_LE;
+    const OskCondCtx ctx = {.quest = quest, .subject = subj, .target = PLAYER};
+    const OskRecCondRef r = {0, 1};
+    f32 lo = -65536.f, hi = 65536.f;
+    for (int i = 0; i < 60; i++) {
+        const f32 m = c->value.f = 0.5f * (lo + hi);
+        if (osk_quest_cond_eval(W.qs, r, &ctx)) hi = m; else lo = m;
+    }
+    return hi;
+}
+static f32 val(u32 func, u32 p1, u32 p2, u32 subj) { return value_of(func, p1, p2, subj, 0, 0, 0); }
+static int ia(u32 func, u32 p1, u32 p2, u32 subj, f32 v) { /* alias parameters of Q_LIFE */
+    OskRecCond *c = &s_cond[0];
+    memset(c, 0, sizeof *c);
+    c->func = (u16)func, c->param1 = p1, c->param2 = p2, c->param3 = -1, c->flags = OSK_COND_F_USE_ALIASES, c->value.f = v;
+    const OskCondCtx ctx = {.quest = Q_LIFE, .subject = subj, .target = PLAYER};
+    const OskRecCondRef r = {0, 1};
+    return osk_quest_cond_eval(W.qs, r, &ctx);
+}
+static struct { u32 func, ref, p1, p2; f32 v; } s_ask; /* the one question the game answers */
+static int t_condition(void *u, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
+    (void)u;
+    if (func != s_ask.func || ref != s_ask.ref || p1 != s_ask.p1 || p2 != s_ask.p2) return 0;
+    *v = s_ask.v;
+    return 1;
+}
+static u32 s_torch; /* who carries one */
+static s32 t_eqtype(void *u, u32 actor, int hand) { (void)u; return actor == s_torch && !hand ? 11 : -1; }
+static u32 s_fight; /* whose attack the game reports */
+static int t_attack(void *u, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) { (void)u, (void)p1, (void)p2; if (func != 574 || ref != s_fight) return 0; *v = 2.f; return 1; }
+static void town_conditions(void) {
+    town_open();
+    OskQuestCallbacks cb;
+    osk_quest_sys_get_callbacks(W.qs, &cb);
+    cb.equipped_type = t_eqtype, s_torch = 0;
+    osk_quest_sys_set_callbacks(W.qs, &cb);
+    /* clocks */
+    const f32 h0 = val(18 /* GetCurrentTime */, 0, 0, 0), d0 = val(170 /* GetDayOfWeek */, 0, 0, 0);
+    EXPECT(h0 >= 0.f && h0 < 24.f && near(h0, (f32)((osk_quest_game_days(W.qs) - floor(osk_quest_game_days(W.qs))) * 24.0)));
+    osk_quest_wait(W.qs, 2.f);
+    EXPECT(fabsf(val(18, 0, 0, 0) - fmodf(h0 + 2.f, 24.f)) < 0.01f);
+    osk_quest_wait(W.qs, 22.f);
+    EXPECT(fabsf(val(18, 0, 0, 0) - h0) < 0.01f && val(170, 0, 0, 0) == fmodf(d0 + 1.f, 7.f));
+    osk_quest_wait(W.qs, 24.f * 6.f);
+    EXPECT(val(170, 0, 0, 0) == d0);
+    EXPECT(near(val(716 /* GetRealHoursPassed */, 0, 0, PLAYER), 12.5f));
+    osk_quest_sys_update(W.qs, 0.03f, 0);
+    EXPECT(fabsf(val(12 /* GetSecondsPassed */, 0, 0, 0) - 0.03f) < 1e-4f);
+    osk_quest_sys_update(W.qs, 0.05f, 0);
+    EXPECT(fabsf(val(12, 0, 0, 0) - 0.05f) < 1e-4f);
+    EXPECT(is(36 /* MenuMode */, 0, 0, 0, 0.f));
+    osk_script_set_menu_mode(W.vm, 1);
+    EXPECT(is(36, 0, 0, 0, 1.f));
+    osk_script_set_menu_mode(W.vm, 0);
+    int below = 0, out = 0;
+    for (int i = 0; i < 400; i++) below += cond(77 /* GetRandomPercent */, 0, 0, 0, 0, OSK_COND_LT, 25.f, NULL), out += !cond(77, 0, 0, 0, 0, OSK_COND_LE, 99.f, NULL) || !cond(77, 0, 0, 0, 0, OSK_COND_GE, 0.f, NULL);
+    EXPECT(!out && below > 60 && below < 140); /* a quarter of the time */
+    /* sleep */
+    EXPECT(is(175 /* IsPCSleeping */, 0, 0, PLAYER, 0.f) && is(265 /* IsTimePassing */, 0, 0, PLAYER, 0.f));
+    osk_quest_sleep(W.qs, 24.f);
+    EXPECT(is(175, 0, 0, PLAYER, 1.f) && is(265, 0, 0, PLAYER, 1.f));
+    tick(0.2f);
+    EXPECT(is(175, 0, 0, PLAYER, 0.f) && is(265, 0, 0, PLAYER, 0.f));
+    /* quests: running, done */
+    EXPECT(is(56 /* GetQuestRunning */, Q_LIFE, 0, 0, 0.f) && is(543 /* GetQuestCompleted */, Q_LIFE, 0, 0, 0.f) && osk_quest_start(W.qs, Q_LIFE));
+    EXPECT(is(56, Q_LIFE, 0, 0, 1.f) && is(56, Q_OTHER, 0, 0, 0.f) && is(58 /* GetStage */, Q_LIFE, 0, 0, 0.f) && osk_quest_set_stage(W.qs, Q_LIFE, 20) && is(58, Q_LIFE, 0, 0, 20.f) && is(59 /* GetStageDone */, Q_LIFE, 20, 0, 1.f) && is(59, Q_LIFE, 10, 0, 0.f));
+    /* who: the subject, its alias, its kind */
+    EXPECT(ia(566 /* GetIsAliasRef */, 0, 0, ANNA, 1.f) && ia(566, 0, 0, BORIS, 0.f) && ia(566, 2, 0, ANNA, 0.f) && is(72 /* GetIsID */, NPC_ANNA, 0, ANNA, 1.f) && is(72, NPC_ANNA, 0, BORIS, 0.f) && is(136 /* GetIsReference */, ANNA, 0, ANNA, 1.f) && is(136, ANNA, 0, BORIS, 0.f));
+    EXPECT(is(414 /* Exists */, ANNA, 0, BORIS, 1.f) && is(414, ANNA, 0, 0, 0.f) && is(414, ANNA, 0, ANNA, 0.f) && is(726 /* DoesNotExist */, 0, 0, 0, 1.f) && is(726, 0, 0, ANNA, 0.f));
+    EXPECT(is(372 /* IsInList */, LISTF, 0, ANNA, 1.f) && is(372, LISTF, 0, CRATE, 1.f) && is(372, LISTF, 0, BORIS, 0.f));
+    /* the Creation Kit's numbers: 4 door, 12 weapon, 13 NPC, 15 spell, 22 furniture */
+    EXPECT(is(432 /* GetIsObjectType */, 4, 0, DOOR_R, 1.f) && is(432, 22, 0, CHAIR, 1.f) && is(432, 13, 0, ANNA, 1.f) && is(432, 12, 0, SWORD_R, 1.f) && is(432, 4, 0, CHAIR, 0.f));
+    EXPECT(is(247 /* GetIsUsedItemType */, 12, 0, SWORD, 1.f) && is(247, 15, 0, SPELL, 1.f) && is(247, 12, 0, SPELL, 0.f) && is(246 /* GetIsUsedItem */, SWORD, 0, SWORD, 1.f) && is(246, LIST_W, 0, SWORD_R, 1.f) && is(246, HELM, 0, SWORD, 0.f));
+    EXPECT(is(479 /* GetIsUsedItemEquipType */, EQ_RIGHT, 0, SWORD, 1.f) && is(479, EQ_RIGHT, 0, GREATSWORD, 0.f) && is(479, EQ_RIGHT, 0, HELM, 0.f) && is(109 /* IsWeaponSkillType */, 6, 0, SWORD_R, 1.f) && is(109, 7, 0, SWORD_R, 0.f) && is(109, 6, 0, CRATE, 0.f));
+    EXPECT(is(487 /* IsCarryable */, 0, 0, SWORD_R, 1.f) && is(487, 0, 0, CHAIR, 0.f) && is(721 /* IsPoison */, 0, 0, POISON, 1.f) && is(721, 0, 0, SWORD, 0.f));
+    EXPECT(is(659 /* EPTemperingItemIsEnchanted */, 0, 0, SWORD, 1.f) && is(659, 0, 0, GREATSWORD, 0.f) && is(659, 0, 0, HELM, 0.f) && is(660 /* EPTemperingItemHasKeyword */, KW_METAL, 0, HELM, 1.f) && is(660, KW_FIRE, 0, HELM, 0.f) && is(660, KW_METAL, 0, SHIELD, 0.f));
+    EXPECT(is(693 /* EPMagic_SpellHasKeyword */, KW_FIRE, 0, SPELL_B, 1.f) && is(693, KW_METAL, 0, SPELL_B, 0.f) && is(693, KW_FIRE, 0, SPELL, 0.f) && is(696 /* EPMagic_SpellHasSkill */, 20, 0, SPELL_B, 1.f) && is(696, 22, 0, SPELL_B, 0.f) && is(696, 22, 0, SPELL, 1.f));
+    EXPECT(is(713 /* SpellHasCastingPerk */, PERKF, 0, SPELL, 1.f) && is(713, PERKF, 0, SPELL_B, 0.f) && is(713, KW_FIRE, 0, SPELL, 0.f));
+    /* the player's race and sex, and who shares them */
+    EXPECT(is(130 /* GetPCIsRace */, RACE_MAN, 0, 0, 1.f) && is(131 /* GetPCIsSex */, 0, 0, 0, 1.f) && is(134 /* SameRaceAsPC */, 0, 0, ANNA, 1.f) && is(134, 0, 0, WOLF, 0.f) && is(135 /* SameSexAsPC */, 0, 0, BORIS, 1.f) && is(135, 0, 0, ANNA, 0.f));
+    osk_quest_set_player_race(W.qs, RACE_WOLF, 1);
+    EXPECT(is(130, RACE_MAN, 0, 0, 0.f) && is(130, RACE_WOLF, 0, 0, 1.f) && is(131, 1, 0, 0, 1.f) && is(134, 0, 0, ANNA, 0.f) && is(134, 0, 0, WOLF, 1.f) && is(135, 0, 0, ANNA, 1.f) && is(135, 0, 0, BORIS, 0.f));
+    osk_quest_set_player_race(W.qs, 0, 0);
+    EXPECT(is(228 /* GetIsClassDefault */, CLASS_A, 0, PLAYER, 1.f) && is(228, CLASS_B, 0, PLAYER, 0.f) && is(715 /* IsUndead */, 0, 0, WOLF, 1.f) && is(715, 0, 0, ANNA, 0.f));
+    EXPECT(is(618 /* HasFamilyRelationshipAny */, 0, 0, ANNA, 1.f) && is(618, 0, 0, GUARD, 0.f) && is(261 /* HasParentRelationship */, BORIS, 0, ANNA, 1.f) && is(261, ANNA, 0, BORIS, 0.f));
+    /* conversation */
+    EXPECT(is(50 /* GetTalkedToPC */, 0, 0, ANNA, 0.f) && is(172 /* GetTalkedToPCParam */, ANNA, 0, 0, 0.f) && is(141 /* IsTalking */, 0, 0, ANNA, 0.f) && is(116 /* IsIntimidatedbyPlayer */, 0, 0, ANNA, 0.f));
+    osk_quest_note_dialogue(W.qs, ANNA, 0x9000), osk_quest_set_talking(W.qs, ANNA);
+    EXPECT(is(50, 0, 0, ANNA, 1.f) && is(50, 0, 0, BORIS, 0.f) && is(172, ANNA, 0, BORIS, 1.f) && is(172, BORIS, 0, ANNA, 0.f) && ia(172, 0, 0, 0, 1.f) && ia(172, 4, 0, 0, 0.f) && is(141, 0, 0, ANNA, 1.f) && is(141, 0, 0, BORIS, 0.f));
+    osk_quest_set_talking(W.qs, 0);
+    for (u32 i = 0; i < 2; i++) { /* IsInDialogueWithPlayer: the one the conversation is with */
+        memset(&s_cond[0], 0, sizeof s_cond[0]);
+        s_cond[0].func = 249, s_cond[0].value.f = 1.f, s_cond[0].param3 = -1;
+        const OskCondCtx ctx = {.quest = Q_LIFE, .subject = i ? BORIS : ANNA, .target = PLAYER, .dialogue_actor = ANNA};
+        const OskRecCondRef r = {0, 1};
+        EXPECT(osk_quest_cond_eval(W.qs, r, &ctx) == !i);
+    }
+    N("actor", "setintimidated", ANNA, B(1));
+    EXPECT(is(116, 0, 0, ANNA, 1.f) && is(116, 0, 0, BORIS, 0.f));
+    /* where */
+    EXPECT(is(67 /* GetInCell */, CELL, 0, ANNA, 1.f) && is(67, CELL2, 0, ANNA, 0.f) && is(67, CELL, 0, EXT, 0.f) && is(230 /* GetInCellParam */, CELL2, CHILD, 0, 1.f) && is(230, CELL2, ANNA, 0, 0.f));
+    EXPECT(is(300 /* IsInInterior */, 0, 0, ANNA, 1.f) && is(300, 0, 0, EXT, 0.f) && is(310 /* GetInWorldspace */, WORLD, 0, EXT, 1.f) && is(310, WORLD, 0, ANNA, 0.f));
+    EXPECT(is(359 /* GetInCurrentLoc */, TOWN, 0, ANNA, 1.f) && is(359, HOLD, 0, ANNA, 1.f) && is(359, TOWN, 0, CHILD, 0.f) && is(359, FAR, 0, ANNA, 0.f) && ia(360 /* GetInCurrentLocAlias */, 1, 0, ANNA, 1.f) && ia(360, 1, 0, CHILD, 0.f));
+    EXPECT(is(444 /* GetInCurrentLocFormList */, LIST_LOC, 0, ANNA, 1.f) && is(444, LIST_LOC, 0, CHILD, 1.f) && is(444, LIST_LOC, 0, EXT, 0.f) && is(565 /* GetIsEditorLocation */, TOWN, 0, ANNA, 1.f) && is(565, HOLD, 0, ANNA, 0.f) && ia(567 /* GetIsEditorLocAlias */, 1, 0, ANNA, 1.f) && ia(567, 1, 0, CHILD, 0.f));
+    EXPECT(is(180 /* HasSameEditorLocAsRef */, BORIS, 0, ANNA, 1.f) && is(180, CHILD, 0, ANNA, 0.f) && is(180, CHILD, KW_LINK, ANNA, 1.f) /* both in the hold */ && is(180, EXT, KW_LINK, ANNA, 0.f));
+    EXPECT(ia(181 /* HasSameEditorLocAsRefAlias */, 4, 0, ANNA, 1.f) && ia(181, 3, 0, ANNA, 0.f) && ia(181, 3, KW_LINK, ANNA, 1.f));
+    EXPECT(is(603 /* IsInSameCurrentLocAsRef */, BORIS, 0, ANNA, 1.f) && is(603, CHILD, 0, ANNA, 0.f) && is(603, CHILD, KW_LINK, ANNA, 1.f) && ia(604 /* IsInSameCurrentLocAsRefAlias */, 4, 0, ANNA, 1.f) && ia(604, 3, 0, ANNA, 0.f) && ia(604, 3, KW_LINK, ANNA, 1.f));
+    N("objectreference", "moveto", CRATE, O(CHILD), F(0), F(0), F(0), B(1)); /* where it is now, not where it was put */
+    EXPECT(is(180, CRATE, 0, ANNA, 1.f) && is(67, CELL2, 0, CRATE, 1.f));
+    N("objectreference", "reset", CRATE, O(0));
+    EXPECT(is(562 /* LocationHasKeyword */, KW_TOWN, 0, ANNA, 1.f) && is(562, KW_TOWN, 0, CHILD, 0.f) && is(562, KW_LINK, 0, HOLD, 1.f) && is(562, KW_LINK, 0, TOWN, 0.f) && ia(610 /* LocAliasHasKeyword */, 1, KW_TOWN, 0, 1.f) && ia(610, 1, KW_LINK, 0, 0.f));
+    EXPECT(is(561 /* HasRefType */, RT_BOSS, 0, BORIS, 1.f) && is(561, RT_BOSS, 0, ANNA, 0.f) && is(561, RT_CHEST, 0, CRATE, 1.f) && is(563 /* LocationHasRefType */, RT_BOSS, 0, TOWN, 1.f) && is(563, RT_BOSS, 0, DEEP, 0.f) && ia(605 /* LocAliasIsLocation */, 1, TOWN, 0, 1.f) && ia(605, 1, DEEP, 0, 0.f));
+    EXPECT(is(625 /* IsLocationLoaded */, TOWN, 0, 0, 1.f) && is(625, HOLD, 0, 0, 1.f) && is(625, FAR, 0, 0, 0.f) && ia(626 /* IsLocAliasLoaded */, 1, 0, 0, 1.f));
+    osk_quest_sys_set_player_location(W.qs, FAR);
+    EXPECT(ia(626, 1, 0, 0, 0.f) && is(625, FAR, 0, 0, 1.f));
+    osk_quest_sys_set_player_location(W.qs, TOWN);
+    EXPECT(is(250 /* GetLocationCleared */, TOWN, 0, 0, 0.f) && ia(598 /* GetLocationAliasCleared */, 1, 0, 0, 0.f));
+    N("location", "setcleared", TOWN, B(1)), N("location", "setkeyworddata", TOWN, O(KW_LINK), F(3.5f));
+    EXPECT(is(250, TOWN, 0, 0, 1.f) && is(250, DEEP, 0, 0, 0.f) && ia(598, 1, 0, 0, 1.f) && is(606 /* GetKeywordDataForLocation */, TOWN, KW_LINK, 0, 3.5f) && is(606, TOWN, KW_TOWN, 0, 0.f) && is(606, DEEP, KW_LINK, 0, 0.f) && ia(608 /* GetKeywordDataForAlias */, 1, KW_LINK, 0, 3.5f) && ia(608, 3, KW_LINK, 0, 0.f));
+    EXPECT(is(592 /* GetRefTypeAliveCount */, TOWN, RT_BOSS, 0, 2.f) && is(591 /* GetRefTypeDeadCount */, TOWN, RT_BOSS, 0, 0.f) && ia(601 /* GetLocAliasRefTypeAliveCount */, 1, RT_BOSS, 0, 2.f) && ia(600 /* GetLocAliasRefTypeDeadCount */, 1, RT_BOSS, 0, 0.f));
+    /* near, far, above; the links; the list of furniture */
+    EXPECT(fabsf(val(99 /* GetHeadingAngle */, BORIS, 0, ANNA)) < 1e-2f && near(val(99, GUARD, 0, BORIS), 90.f) && near(val(99, ANNA, 0, BORIS), -90.f) && near(val(584 /* GetRelativeAngle */, BORIS, 'Z', ANNA), 90.f) && near(val(584, ANNA, 'Z', BORIS), -90.f) && is(584, GUARD, 'Z', BORIS, 0.f));
+    EXPECT(is(577 /* IsCloserToAThanB */, ANNA, GUARD, PLAYER, 1.f) && is(577, GUARD, ANNA, PLAYER, 0.f) && is(639 /* GetWithinDistance */, BORIS, 100, ANNA, 1.f) && is(639, BORIS, 99, ANNA, 0.f) && is(639, CHILD, 9999, ANNA, 0.f) && is(720 /* GetTargetHeight */, GUARD, 0, ANNA, 64.f) && is(720, ANNA, 0, GUARD, -64.f));
+    EXPECT(is(362 /* HasLinkedRef */, KW_LINK, 0, ANNA, 1.f) && is(362, KW_FIRE, 0, ANNA, 0.f) && is(362, KW_LINK, 0, BORIS, 0.f) && is(650 /* IsLinkedTo */, BORIS, KW_LINK, ANNA, 1.f) && is(650, BORIS, 0, ANNA, 0.f) && is(650, CRATE, 0, ANNA, 1.f) && ia(650, 4, KW_LINK, ANNA, 1.f) && ia(650, 3, KW_LINK, ANNA, 0.f));
+    /* ownership of cells, things taken, notes, words, a wound that cannot be healed */
+    EXPECT(is(280 /* IsCellOwner */, CELL, NPC_ANNA, 0, 0.f));
+    N("cell", "setactorowner", CELL, O(NPC_ANNA));
+    EXPECT(is(280, CELL, NPC_ANNA, 0, 1.f) && is(280, CELL, NPC_BORIS, 0, 0.f) && is(280, CELL2, NPC_ANNA, 0, 0.f));
+    osk_quest_add_stolen_value(W.qs, FACTION, 30, 1), osk_quest_add_stolen_value(W.qs, FACTION, 12, 0);
+    EXPECT(is(373 /* GetStolenItemValue */, FACTION, 0, 0, 30.f) && is(366 /* GetStolenItemValueNoCrime */, FACTION, 0, 0, 12.f) && is(373, FAC_PAL, 0, 0, 0.f) && is(366, FAC_PAL, 0, 0, 0.f));
+    EXPECT(is(381 /* GetHasNote */, SWORD, 0, 0, 0.f) && is(493 /* PlayerKnows */, WORD, 0, 0, 0.f));
+    N("objectreference", "additem", PLAYER, O(SWORD), I(1), B(1)), N("game", "teachword", 0, O(WORD));
+    EXPECT(is(381, SWORD, 0, 0, 1.f) && is(381, HELM, 0, 0, 0.f) && is(493, WORD, 0, 0, 1.f));
+    EXPECT(is(528 /* IsInCriticalStage */, 2, 0, BORIS, 0.f) && is(528, 0, 0, BORIS, 1.f));
+    N("actor", "setcriticalstage", BORIS, I(2));
+    EXPECT(is(528, 2, 0, BORIS, 1.f) && is(528, 3, 0, BORIS, 0.f) && is(528, 2, 0, ANNA, 0.f));
+    /* the law */
+    osk_stats_reset();
+    EXPECT(is(176 /* IsPCAMurderer */, 0, 0, 0, 0.f) && is(199 /* GetPCFactionAttack */, FACTION, 0, 0, 0.f) && is(314 /* IsActorAVictim */, 0, 0, ANNA, 0.f));
+    osk_quest_story_assault(W.qs, ANNA, PLAYER, 0);
+    EXPECT(is(199, FACTION, 0, 0, 0.f) && is(314, 0, 0, ANNA, 0.f)); /* no crime */
+    osk_quest_story_assault(W.qs, ANNA, PLAYER, 1);
+    EXPECT(is(199, FACTION, 0, 0, 1.f) && is(199, FAC_PAL, 0, 0, 0.f) && is(314, 0, 0, ANNA, 1.f) && is(314, 0, 0, BORIS, 0.f));
+    EXPECT(is(195 /* GetPCFactionMurder */, FACTION, 0, 0, 0.f));
+    osk_quest_crime_gold(W.qs, ANNA, PLAYER, FACTION, 40, 0, 0), osk_quest_crime_gold(W.qs, ANNA, PLAYER, FACTION, 100, 1, 0);
+    EXPECT(is(533 /* GetInfamy */, FACTION, 0, 0, 140.f) && is(534 /* GetInfamyViolent */, FACTION, 0, 0, 100.f) && is(535 /* GetInfamyNonViolent */, FACTION, 0, 0, 40.f) && is(533, 0, 0, GUARD, 140.f) && is(533, FAC_PAL, 0, 0, 0.f) && is(534, FAC_PAL, 0, 0, 0.f) && is(535, FAC_PAL, 0, 0, 0.f));
+    osk_stat_add("Murders", 1), osk_stat_add("Persuasions", 4);
+    EXPECT(is(176, 0, 0, 0, 1.f) && is(315 /* GetTotalPersuasionNumber */, 0, 0, 0, 4.f));
+    const char *nm = NULL;
+    s32 have = 0;
+    u32 st = 0;
+    while (st < 200 && (osk_stat_at(st, &nm, &have) < 0 || strcmp(nm, "Persuasions"))) st++;
+    EXPECT(st < 200 && is(312 /* GetPCMiscStat */, st, 0, 0, 4.f) && is(312, 9999, 0, 0, 0.f));
+    osk_stats_reset();
+    EXPECT(is(656 /* GetArrestedState */, 0, 0, GUARD, 0.f) && is(657 /* GetArrestingActor */, 0, 0, GUARD, 0.f));
+    osk_quest_story_arrest(W.qs, GUARD, PLAYER, TOWN, 1);
+    EXPECT(is(657, 0, 0, GUARD, 1.f) && is(657, 0, 0, ANNA, 0.f));
+    osk_quest_set_actor_state(W.qs, BORIS, OSK_QAS_ARRESTED, 1), osk_quest_set_actor_state(W.qs, WOLF, OSK_QAS_EATEN, 1);
+    EXPECT(is(656, 0, 0, BORIS, 1.f) && is(656, 0, 0, ANNA, 0.f) && is(127 /* HasBeenEaten */, 0, 0, WOLF, 1.f) && is(127, 0, 0, ANNA, 0.f));
+    /* what scripts keep the player from doing */
+    EXPECT(is(98 /* GetPlayerControlsDisabled */, 1, 0, 0, 0.f) && is(98, 0, 1, 0, 0.f));
+    N("game", "disableplayercontrols", 0, B(1), B(0), B(0), B(0), B(0), B(0), B(0), B(0), I(0));
+    EXPECT(is(98, 1, 0, 0, 1.f) && is(98, 0, 1, 0, 0.f) && is(98, 1, 1, 0, 1.f));
+    N("game", "enableplayercontrols", 0, B(1), B(1), B(1), B(1), B(1), B(1), B(1), B(1), I(0));
+    EXPECT(is(98, 1, 0, 0, 0.f));
+    /* graph variables by name */
+    N("objectreference", "setanimationvariablefloat", ANNA, S("Speed"), F(2.75f)), N("objectreference", "setanimationvariableint", ANNA, S("iPose"), I(5));
+    EXPECT(near(value_of(447 /* GetGraphVariableFloat */, 0, 0, ANNA, 0, 0, s_var[0]), 2.75f) && value_of(447, 0, 0, ANNA, 0, 0, s_var[2]) < 1e-3f && value_of(447, 0, 0, BORIS, 0, 0, s_var[0]) < 1e-3f);
+    EXPECT(near(value_of(675 /* GetGraphVariableInt */, 0, 0, ANNA, 0, 0, s_var[1]), 5.f) && value_of(675, 0, 0, BORIS, 0, 0, s_var[1]) < 1e-3f);
+    /* in the hands */
+    EXPECT(is(102 /* IsTorchOut */, 0, 0, GUARD, 0.f) && is(306 /* IsActorUsingATorch */, 0, 0, GUARD, 0.f));
+    s_torch = GUARD;
+    EXPECT(is(102, 0, 0, GUARD, 1.f) && is(306, 0, 0, GUARD, 1.f) && is(102, 0, 0, ANNA, 0.f) && is(306, 0, 0, ANNA, 0.f));
+    /* magic on somebody */
+    EXPECT(is(223 /* IsSpellTarget */, SPELL, 0, ANNA, 0.f) && is(602 /* IsWardState */, 0, 0, ANNA, 1.f) && is(602, 1, 0, ANNA, 0.f) && is(39 /* GetDisease */, 0, 0, ANNA, 0.f));
+    osk_quest_magic_effect_applied_ex(W.qs, ANNA, BORIS, EFFECT, 60.f, 5.f);
+    N("actor", "addspell", ANNA, O(PLAGUE), B(0));
+    EXPECT(is(223, SPELL, 0, ANNA, 1.f) && is(223, SPELL_B, 0, ANNA, 0.f) && is(223, SPELL, 0, BORIS, 0.f) && is(39, 0, 0, ANNA, 1.f) && is(39, 0, 0, BORIS, 0.f));
+    N("actor", "removespell", ANNA, O(PLAGUE));
+    EXPECT(is(39, 0, 0, ANNA, 0.f));
+    tick(61.f);
+    EXPECT(is(223, SPELL, 0, ANNA, 0.f)); /* it wore off */
+    /* somewhere it should not be, for as long as it stays in that cell; the last idle */
+    EXPECT(is(145 /* IsTrespassing */, 0, 0, BORIS, 0.f) && is(450 /* IsLastIdlePlayed */, IDLE_A, 0, BORIS, 0.f));
+    N("actor", "sendtrespassalarm", GUARD, O(BORIS)), N("actor", "playidle", BORIS, O(IDLE_A));
+    EXPECT(is(145, 0, 0, BORIS, 1.f) && is(145, 0, 0, GUARD, 0.f) && is(450, IDLE_A, 0, BORIS, 1.f) && is(450, KW_FIRE, 0, BORIS, 0.f) && is(450, IDLE_A, 0, ANNA, 0.f));
+    N("objectreference", "moveto", BORIS, O(CHILD), F(0), F(0), F(0), B(1));
+    EXPECT(is(145, 0, 0, BORIS, 0.f));
+    N("objectreference", "reset", BORIS, O(0));
+    /* bumps, falls, blows, casts */
+    EXPECT(is(274 /* IsSmallBump */, 0, 0, BORIS, 0.f));
+    osk_quest_actor_bumped(W.qs, BORIS, PLAYER, 1, -45.f);
+    EXPECT(is(274, 0, 0, BORIS, 1.f) && is(642 /* GetLastBumpDirection */, 0, 0, BORIS, -45.f) && is(274, 0, 0, ANNA, 0.f) && is(642, 0, 0, ANNA, 0.f));
+    osk_quest_actor_bumped(W.qs, BORIS, PLAYER, 0, 120.f);
+    EXPECT(is(274, 0, 0, BORIS, 0.f) && is(642, 0, 0, BORIS, 120.f)); /* a large one */
+    tick(6.f);
+    EXPECT(is(642, 0, 0, BORIS, 0.f));
+    EXPECT(is(725 /* GetKnockStateEnum */, 0, 0, BORIS, 0.f) && is(107, 0, 0, BORIS, 0.f) && is(725, 0, 0, CRATE, -1.f));
+    for (int k = OSK_QKNOCK_EXPLODE; k <= OSK_QKNOCK_WAIT; k++) {
+        osk_quest_actor_knocked(W.qs, BORIS, k, 2.f);
+        EXPECT(is(725, 0, 0, BORIS, (f32)k) && is(107, 0, 0, BORIS, 1.f) && is(725, 0, 0, ANNA, 0.f));
+    }
+    osk_quest_actor_knocked(W.qs, BORIS, OSK_QKNOCK_DOWN, 1.f);
+    tick(1.2f);
+    EXPECT(is(725, 0, 0, BORIS, (f32)OSK_QKNOCK_GET_UP)); /* then it gets up, then it stands */
+    tick(1.2f);
+    EXPECT(is(725, 0, 0, BORIS, 0.f) && is(107, 0, 0, BORIS, 0.f));
+    static const struct { u32 bits, on[4]; } mo[] = {{OSK_QMOT_ATTACK, {672}}, {OSK_QMOT_POWER_ATTACK, {672, 673}}, {OSK_QMOT_STAGGERED, {701}}, {OSK_QMOT_RECOILING, {702}}, {OSK_QMOT_CASTING, {632}}, {OSK_QMOT_DUAL_CASTING, {632, 627}}, {0, {0}}};
+    static const u32 mc[6] = {672 /* IsAttacking */, 673 /* IsPowerAttacking */, 701 /* IsStaggered */, 702 /* IsRecoiling */, 632 /* IsCasting */, 627 /* IsDualCasting */};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(mo); i++) {
+        osk_quest_actor_motion(W.qs, WOLF, mo[i].bits);
+        for (u32 k = 0; k < 6; k++) EXPECT(is(mc[k], 0, 0, WOLF, (f32)(mo[i].on[0] == mc[k] || mo[i].on[1] == mc[k])) && is(mc[k], 0, 0, ANNA, 0.f));
+    }
+    EXPECT(is(63 /* GetAttacked */, 0, 0, ANNA, 0.f) && is(508 /* GetLastHitCritical */, 0, 0, ANNA, 0.f) && is(288 /* GetFriendHit */, 0, 0, ANNA, 0.f));
+    osk_quest_actor_hit_ex(W.qs, ANNA, WOLF, SWORD, 0, OSK_QHIT_CRITICAL);
+    EXPECT(is(63, 0, 0, ANNA, 1.f) && is(508, 0, 0, ANNA, 1.f) && is(288, 0, 0, ANNA, 0.f) && is(63, 0, 0, BORIS, 0.f));
+    osk_quest_actor_hit_ex(W.qs, ANNA, WOLF, SWORD, 0, 0);
+    EXPECT(is(508, 0, 0, ANNA, 0.f));
+    osk_quest_actor_hit_ex(W.qs, ANNA, GUARD, SWORD, 0, 0), osk_quest_actor_hit_ex(W.qs, ANNA, GUARD, SWORD, 0, 0); /* allies, by their factions */
+    EXPECT(is(288, 0, 0, ANNA, 2.f) && is(288, 0, 0, GUARD, 0.f));
+    /* the group: those who fight the same one; what killed them */
+    N("actor", "startcombat", WOLF, O(BORIS));
+    EXPECT(is(709 /* GetCombatGroupMemberCount */, 0, 0, WOLF, 1.f) && is(709, 0, 0, HORSE_R, 0.f));
+    EXPECT(is(409 /* IsKillerObject */, SWORD, 0, WOLF, 0.f));
+    osk_quest_actor_hit_ex(W.qs, WOLF, PLAYER, SWORD, 0, 0);
+    N("actor", "kill", WOLF, O(PLAYER));
+    EXPECT(is(409, SWORD, 0, WOLF, 1.f) && is(409, HELM, 0, WOLF, 0.f) && is(409, LIST_W, 0, WOLF, 1.f) && is(409, SWORD, 0, ANNA, 0.f));
+    N("actor", "kill", GUARD, O(0));
+    EXPECT(is(591, TOWN, RT_BOSS, 0, 1.f) && is(592, TOWN, RT_BOSS, 0, 1.f) && ia(600, 1, RT_BOSS, 0, 1.f) && ia(601, 1, RT_BOSS, 0, 1.f));
+    osk_quest_actor_killed(W.qs, ANNA, PLAYER);
+    EXPECT(is(195, FACTION, 0, 0, 1.f) && is(195, FAC_PAL, 0, 0, 0.f));
+    /* what only the game sees is asked of it, with the subject and both parameters; its answer is the value */
+    OskQuestWorldFns wf;
+    memset(&wf, 0, sizeof wf);
+    wf.condition = t_condition;
+    osk_quest_sys_set_world_fns(W.qs, &wf);
+    static const u16 game[] = {0 /* GetWantBlocking */, 49 /* GetSleeping */, 62 /* IsRaining */, 75 /* IsSnowing */, 149 /* GetIsCurrentWeather */, 185 /* IsSwimming */, 255 /* GetOffersServicesNow */, 266 /* IsPleasant */,
+        287 /* IsRunning */, 491 /* GetMapMarkerVisible */, 568 /* IsSprinting */, 569 /* IsBlocking */, 574 /* GetAttackState */};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(game); i++) {
+        s_ask.func = game[i], s_ask.ref = BORIS, s_ask.p1 = 0x77, s_ask.p2 = 5, s_ask.v = 3.f + (f32)i;
+        EXPECT(is(game[i], 0x77, 5, BORIS, 3.f + (f32)i) && is(game[i], 0x77, 5, HORSE_R, 0.f) && is(game[i], 0x78, 5, BORIS, 0.f) && is(game[i], 0x77, 6, BORIS, 0.f));
+    }
+    s_fight = HORSE_R, wf.condition = t_attack;
+    osk_quest_sys_set_world_fns(W.qs, &wf);
+    EXPECT(is(672, 0, 0, HORSE_R, 1.f) && is(672, 0, 0, BORIS, 0.f)); /* IsAttacking follows its GetAttackState */
+    world_close(&W);
+}
+
+/* ---------------------------------------------------------------- 7: packages
+ * One package with the steps a test wants, on one alias of a running quest. */
+typedef struct Step { u8 proc, kind, sub; u32 a; s32 b; f32 secs; u32 topic; u8 no; } Step;
+static void set_work(u32 quest, u32 alias, const Step *s, u32 n, u32 flags, u32 pkdt, int in_scene) {
+    Lists l;
+    memset(&l, 0, sizeof l);
+    OskRecPkai p;
+    OskRecPkaiLeaf lf[4];
+    OskRecPkaiInput in[12];
+    memset(&p, 0, sizeof p), memset(lf, 0, sizeof lf), memset(in, 0, sizeof in);
+    u32 ni = 0;
+    for (u32 i = 0; i < n; i++) {
+        lf[i].proc = s[i].proc, lf[i].branch = n > 1 ? OSK_AIBR_SEQUENCE : OSK_AIBR_ROOT, lf[i].depth = 1, lf[i].input_first = ni;
+        in[ni].kind = s[i].kind, in[ni].sub = s[i].sub, in[ni].a = s[i].a, in[ni].b = s[i].b, ni++;
+        if (s[i].secs > 0.f) in[ni].kind = OSK_AIIN_FLOAT, memcpy(&in[ni].a, &s[i].secs, 4), ni++;
+        if (s[i].topic) in[ni].kind = OSK_AIIN_TOPIC, in[ni++].a = s[i].topic;
+        if (s[i].no) in[ni].kind = OSK_AIIN_BOOL, in[ni++].a = 0;
+        lf[i].input_count = ni - lf[i].input_first;
+    }
+    for (u32 i = 0; i < ni; i++) in[i].index = (u8)i;
+    p.proc = s[0].proc, p.flags = (u8)flags, p.pkdt_flags = pkdt, p.quest = quest, p.month = p.day_of_week = p.hour = -1;
+    p.leaves = put_list(&l, 5, lf, n), p.inputs = put_list(&l, 4, in, ni);
+    static const u32 pk[] = {PK_A};
+    s_t.pkai = table("PKAI", sizeof p, 1, pk, &p, l.w, l.n);
+    const u32 pair[2] = {in_scene ? 1 : alias, PK_A}, key = in_scene ? (u32)SCENE_A : quest;
+    const OskRecList one = {0, 1};
+    s_t.qapk = in_scene ? NULL : table("QAPK", sizeof one, 1, &key, &one, pair, 2);
+    s_t.scap = in_scene ? table("SCAP", sizeof one, 1, &key, &one, pair, 2) : NULL;
+}
+static int h_greet(void *u, u32 actor, u32 topic) { (void)u; H.a = actor, H.b = topic, H.box++; return H.note; } /* H.note: the conversation begins */
+static void at_work(u32 alias, const Step *s, u32 n, u32 flags, u32 pkdt) { /* Q_LIFE runs; the package has been picked */
+    set_work(Q_LIFE, alias, s, n, flags, pkdt, 0);
+    town_open();
+    OskQuestHooks h;
+    osk_quest_sys_get_hooks(W.qs, &h);
+    h.force_greet = h_greet;
+    osk_quest_sys_set_hooks(W.qs, &h);
+    osk_quest_start(W.qs, Q_LIFE);
+}
+static OskQuestAiDirective dir(u32 ref) {
+    OskQuestAiDirective d;
+    memset(&d, 0, sizeof d);
+    osk_quest_ai_directive(W.qs, ref, &d);
+    return d;
+}
+static f32 far_from(u32 ref, u32 to) {
+    f32 a[3], b[3];
+    u32 w, c;
+    osk_quest_ref_position(W.qs, ref, a, &w, &c), osk_quest_ref_position(W.qs, to, b, &w, &c);
+    return hypotf(a[0] - b[0], a[1] - b[1]);
+}
+static u32 activations(void) { OskQuestAiStats s; osk_quest_ai_stats(W.qs, &s); return s.activations; }
+#define WAIT_FOR(c, most) do { for (f32 w_ = 0.f; !(c) && w_ < (most); w_ += 0.05f) tick(0.05f); EXPECT(c); } while (0)
+static void town_work(void) {
+    const Step ref = {0, OSK_AIIN_SINGLE_REF, OSK_AITGT_REF, 0, 0, 0.f, 0, 0}, loc = {0, OSK_AIIN_LOCATION, OSK_PLOC_NEAR_REF, 0, 0, 0.f, 0, 0};
+    Step s[3];
+    /* FollowTo, Find: walk to it, and that was it */
+    static const struct { u8 proc; u32 to; } go[] = {{OSK_AIPROC_FOLLOW_TO, DOOR_O}, {OSK_AIPROC_FIND, CHAIR}};
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = ref, s[0].proc = go[i].proc, s[0].a = go[i].to;
+        at_work(4, s, 1, 0, 0);
+        const f32 far = far_from(BORIS, go[i].to);
+        EXPECT(is(161 /* GetIsCurrentPackage */, PK_A, 0, BORIS, 0.f) && is(110 /* GetCurrentAIPackage */, 0, 0, BORIS, 0.f) && is(554 /* GetActorsInHigh */, 0, 0, 0, 0.f));
+        tick(1.f);
+        OskQuestAiDirective d = dir(BORIS);
+        EXPECT(d.proc == go[i].proc && d.kind == OSK_QAI_DIR_GOTO && !d.done && far_from(BORIS, go[i].to) < far - 20.f && far_from(BORIS, go[i].to) > 50.f);
+        EXPECT(is(161, PK_A, 0, BORIS, 1.f) && is(161, PK_A, 0, ANNA, 0.f) && is(110, 0, 0, BORIS, 18.f) && is(110, 0, 0, ANNA, 0.f) && is(554, 0, 0, 0, 1.f));
+        EXPECT(is(25 /* IsMoving */, 0, 0, BORIS, 1.f) && is(25, 0, 0, ANNA, 0.f) && is(704 /* IsPathing */, 0, 0, BORIS, 1.f) && is(704, 0, 0, ANNA, 0.f));
+        WAIT_FOR(dir(BORIS).done, 20.f);
+        EXPECT(far_from(BORIS, go[i].to) <= 128.f && is(25, 0, 0, BORIS, 0.f) && is(704, 0, 0, BORIS, 0.f));
+        world_close(&W);
+    }
+    /* Eat, Sit, UseIdleMarker: there first, then for a while; the thing is used once */
+    static const u8 use[] = {OSK_AIPROC_EAT, OSK_AIPROC_SIT, OSK_AIPROC_USE_IDLE_MARKER};
+    static const f32 stay[] = {1.5f, 1.5f, 4.f};
+    OskRecAiRef ar;
+    memset(&ar, 0, sizeof ar);
+    ar.base = B_CHAIR, ar.cell = CELL, ar.pos[1] = 200.f, ar.pos[2] = 50.f, ar.param = 4.f, ar.flags = OSK_AREF_F_IDLE_MARKER;
+    static const u32 ak[] = {CHAIR};
+    s_t.aref = table("AREF", sizeof ar, 1, ak, &ar, NULL, 0);
+    for (u32 i = 0; i < 3; i++) {
+        s[0] = ref, s[0].proc = use[i], s[0].a = CHAIR;
+        at_work(4, s, 1, 0, 0);
+        tick(1.f);
+        const u32 before = activations();
+        EXPECT(dir(BORIS).kind == OSK_QAI_DIR_USE && dir(BORIS).target == CHAIR && dir(BORIS).proc == use[i] && !dir(BORIS).done && !before && is(159 /* GetSitting */, 0, 0, BORIS, 0.f));
+        WAIT_FOR(activations() == 1, 20.f);
+        EXPECT(far_from(BORIS, CHAIR) <= 64.f && !dir(BORIS).done);
+        if (use[i] == OSK_AIPROC_SIT) {
+            EXPECT(is(159, 0, 0, BORIS, 3.f) && is(159, 0, 0, ANNA, 0.f) && is(162 /* IsCurrentFurnitureRef */, CHAIR, 0, BORIS, 1.f) && is(162, CRATE, 0, BORIS, 0.f) && is(162, CHAIR, 0, ANNA, 0.f));
+            EXPECT(is(163 /* IsCurrentFurnitureObj */, B_CHAIR, 0, BORIS, 1.f) && is(163, B_DOOR, 0, BORIS, 0.f) && N0i("actor", "getsitstate", BORIS) == 3);
+        }
+        tick(stay[i] - 0.4f);
+        EXPECT(!dir(BORIS).done);
+        tick(0.8f);
+        EXPECT(dir(BORIS).done && activations() == 1);
+        world_close(&W);
+    }
+    s_t.aref = NULL;
+    /* Activate: what a door does when it is used */
+    s[0] = ref, s[0].proc = OSK_AIPROC_ACTIVATE, s[0].a = DOOR_R;
+    at_work(4, s, 1, 0, 0);
+    tick(0.5f);
+    EXPECT(dir(BORIS).target == DOOR_R && dir(BORIS).kind == OSK_QAI_DIR_GOTO && !osk_quest_door_open(W.qs, DOOR_R));
+    WAIT_FOR(dir(BORIS).done, 10.f);
+    EXPECT(osk_quest_door_open(W.qs, DOOR_R) && activations() == 1);
+    world_close(&W);
+    /* Acquire: on to what is done with it */
+    s[0] = ref, s[0].proc = OSK_AIPROC_ACQUIRE, s[0].a = SWORD_R, s[1] = ref, s[1].proc = OSK_AIPROC_EAT, s[1].a = CHAIR;
+    at_work(4, s, 2, 0, 0);
+    tick(0.3f);
+    EXPECT(dir(BORIS).proc == OSK_AIPROC_EAT && dir(BORIS).target == CHAIR && !dir(BORIS).done);
+    WAIT_FOR(dir(BORIS).done, 20.f);
+    world_close(&W);
+    /* LockDoors, UnlockDoors: those that have a lock, unless the package says no */
+    static const u32 dk[] = {DOOR_R, DOOR_O};
+    OskRecDoor dr[2];
+    memset(dr, 0, sizeof dr);
+    dr[0].cell = dr[1].cell = CELL, dr[0].flags = 0x100, dr[0].pos[1] = 100.f, dr[1].pos[1] = 400.f;
+    s_t.door = table("DOOR", sizeof dr[0], 2, dk, dr, NULL, 0);
+    for (u32 i = 0; i < 4; i++) {
+        const int lock = i & 1, no = i > 1;
+        s[0] = loc, s[0].proc = lock ? OSK_AIPROC_LOCK_DOORS : OSK_AIPROC_UNLOCK_DOORS, s[0].a = CHAIR, s[0].b = 500, s[0].no = (u8)no;
+        at_work(4, s, 1, 0, 0);
+        N("objectreference", "lock", DOOR_R, B(!lock), B(0));
+        EXPECT(N0b("objectreference", "islocked", DOOR_R) == !lock && !N0b("objectreference", "islocked", DOOR_O));
+        tick(0.5f);
+        EXPECT(dir(BORIS).done && N0b("objectreference", "islocked", DOOR_R) == (no ? !lock : lock) && !N0b("objectreference", "islocked", DOOR_O));
+        world_close(&W);
+    }
+    s_t.door = NULL;
+    /* KeepAnEyeOn: stands there and looks, for good */
+    s[0] = ref, s[0].proc = OSK_AIPROC_KEEP_EYE_ON, s[0].a = ANNA;
+    at_work(4, s, 1, 0, 0);
+    tick(15.f);
+    EXPECT(dir(BORIS).proc == OSK_AIPROC_KEEP_EYE_ON && dir(BORIS).target == ANNA && !dir(BORIS).done && far_from(BORIS, ANNA) == 100.f);
+    world_close(&W);
+    /* DialogueActivate: uses it, two seconds; the player is spoken to about the topic */
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = ref, s[0].proc = OSK_AIPROC_DIALOGUE_ACTIVATE, s[0].a = i ? PLAYER : CRATE, s[0].topic = 0x3333;
+        at_work(4, s, 1, 0, 0);
+        tick(1.f);
+        EXPECT(dir(BORIS).proc == OSK_AIPROC_DIALOGUE_ACTIVATE && !dir(BORIS).done && activations() == !i && H.box == (int)i);
+        if (i) EXPECT(H.a == BORIS && H.b == 0x3333);
+        tick(1.5f);
+        EXPECT(dir(BORIS).done && activations() == !i && H.box == (int)i);
+        world_close(&W);
+    }
+    /* Wait, Flee */
+    s[0] = loc, s[0].proc = OSK_AIPROC_WAIT, s[0].kind = OSK_AIIN_NONE, s[0].secs = 2.f;
+    at_work(4, s, 1, 0, 0x100000);
+    tick(1.f);
+    EXPECT(is(111 /* IsWaiting */, 0, 0, BORIS, 1.f) && is(111, 0, 0, ANNA, 0.f) && is(329 /* IsFleeing */, 0, 0, BORIS, 0.f) && is(710 /* IsIgnoringCombat */, 0, 0, BORIS, 1.f) && is(710, 0, 0, ANNA, 0.f));
+    /* its data: nothing in the first input, two seconds in the second */
+    EXPECT(is(611 /* IsNullPackageData */, 0, 0, BORIS, 1.f) && is(611, 1, 0, BORIS, 0.f) && is(612 /* GetNumericPackageData */, 1, 0, BORIS, 2.f));
+    tick(1.5f);
+    EXPECT(dir(BORIS).done && is(111, 0, 0, BORIS, 0.f));
+    world_close(&W);
+    s[0].proc = OSK_AIPROC_FLEE, s[0].secs = 0.f;
+    at_work(4, s, 1, 0, 0x20000);
+    tick(1.f);
+    EXPECT(is(329, 0, 0, BORIS, 1.f) && is(329, 0, 0, ANNA, 0.f) && is(111, 0, 0, BORIS, 0.f) && is(710, 0, 0, BORIS, 0.f) && is(286 /* IsSneaking: the package always does */, 0, 0, BORIS, 1.f) && is(286, 0, 0, ANNA, 0.f));
+    world_close(&W);
+    /* inside the package's location or not */
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = loc, s[0].proc = OSK_AIPROC_KEEP_EYE_ON, s[0].a = CHAIR, s[0].b = i ? 400 : 100;
+        at_work(4, s, 1, 0, 0);
+        tick(0.1f);
+        EXPECT(is(325 /* GetWithinPackageLocation */, 0, 0, BORIS, (f32)i));
+        world_close(&W);
+    }
+    /* ForceGreet: greets until there is an answer */
+    s[0] = ref, s[0].proc = OSK_AIPROC_FORCE_GREET, s[0].a = PLAYER, s[0].topic = 0x3333;
+    at_work(4, s, 1, 0, 0);
+    tick(1.f);
+    EXPECT(H.box > 0 && H.a == BORIS && H.b == 0x3333 && is(123 /* IsGreetingPlayer */, 0, 0, BORIS, 1.f) && is(123, 0, 0, ANNA, 0.f) && N0b("actor", "isalerted", BORIS) == 0);
+    H.note = 1;
+    tick(0.5f);
+    EXPECT(dir(BORIS).done && is(123, 0, 0, BORIS, 0.f));
+    world_close(&W);
+    /* on a horse, when the package allows */
+    const u32 hk = NPC_HORSE, race = RACE_WOLF;
+    s_t.hrse = table("HRSE", 4, 1, &hk, &race, NULL, 0);
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = ref, s[0].proc = OSK_AIPROC_TRAVEL, s[0].a = DOOR_O;
+        at_work(4, s, 1, i ? OSK_PKAI_F_RIDE_HORSE : 0, 0);
+        tick(1.f);
+        EXPECT(is(327 /* IsRidingMount */, 0, 0, BORIS, (f32)i) && is(714 /* IsBeingRidden */, 0, 0, HORSE_R, (f32)i) && is(327, 0, 0, ANNA, 0.f) && is(714, 0, 0, WOLF, 0.f) && is(730 /* IsOnFlyingMount */, 0, 0, BORIS, 0.f));
+        world_close(&W);
+    }
+    s_t.hrse = NULL;
+    /* a dragon in the air */
+    s[0] = ref, s[0].proc = OSK_AIPROC_HOVER, s[0].a = CHAIR;
+    at_work(6, s, 1, 0, 0);
+    EXPECT(is(594 /* GetIsFlying */, 0, 0, DRAGON, 0.f) && is(633 /* GetFlyingState */, 0, 0, DRAGON, 0.f));
+    tick(1.f);
+    EXPECT(is(594, 0, 0, DRAGON, 1.f) && is(633, 0, 0, DRAGON, 3.f) && is(594, 0, 0, BORIS, 0.f) && is(633, 0, 0, BORIS, 0.f) && N0b("actor", "isflying", DRAGON) && N0i("actor", "getflyingstate", DRAGON) == 3);
+    world_close(&W);
+    /* a scene's package (its second action is still a timer): the phase waits for who walks */
+    s[0] = ref, s[0].proc = OSK_AIPROC_TRAVEL, s[0].a = DOOR_O;
+    set_work(Q_LIFE, 0, s, 1, 0, 0, 1);
+    OskRecSceneAction *ac = (OskRecSceneAction *)(size_t)osk_rec_list(s_t.scen, ((const OskRecScen *)osk_rec_find(s_t.scen, SCENE_A))->actions, 8);
+    const u32 was = ac->type;
+    for (u32 i = 0; i < 2; i++) {
+        ac->type = i ? OSK_SCEN_ACT_PACKAGE : was;
+        town_open();
+        osk_quest_start(W.qs, Q_LIFE);
+        EXPECT(is(248 /* IsScenePlaying */, SCENE_A, 0, 0, 0.f) && is(590 /* IsInScene */, 0, 0, ANNA, 0.f));
+        CALL0("scene", "start", SCENE_A);
+        tick(1.f);
+        EXPECT(is(248, SCENE_A, 0, 0, 1.f) && is(590, 0, 0, ANNA, 1.f) && is(590, 0, 0, BORIS, 0.f));
+        EXPECT(is(429 /* IsScenePackageRunning */, 0, 0, ANNA, (f32)i) && is(429, 0, 0, BORIS, 0.f));
+        if (!i) {
+            EXPECT(is(550 /* IsSceneActionComplete */, SCENE_A, 1, 0, 0.f));
+            tick(1.5f);
+            EXPECT(is(550, SCENE_A, 1, 0, 1.f) && is(550, SCENE_A, 2, 0, 0.f) && is(248, SCENE_A, 0, 0, 1.f));
+        }
+        tick(4.f);
+        EXPECT(i || (is(248, SCENE_A, 0, 0, 0.f) && is(590, 0, 0, ANNA, 0.f)));
+        world_close(&W);
+    }
+    ac->type = was;
+    s_t.pkai = s_t.scap = NULL;
+    /* a thing that talks; whom somebody conjured */
+    const u32 tk = B_STAT, summ[3] = {1, SPELL_B, NPC_WOLF};
+    OskRecActv av;
+    memset(&av, 0, sizeof av);
+    av.kind = FCC("TACT"), av.voice = VOICE_A;
+    s_t.actv = table("ACTV", sizeof av, 1, &tk, &av, NULL, 0), s_t.summ = summ;
+    town_open();
+    EXPECT(is(370 /* IsTalkingActivatorActor */, 0, 0, EXT, 1.f) && is(370, 0, 0, CRATE, 0.f) && is(370, 0, 0, ANNA, 0.f));
+    const u32 pet = osk_quest_actor_cast(W.qs, BORIS, SPELL_B, 0);
+    EXPECT(pet && N0u("objectreference", "getbaseobject", pet) == NPC_WOLF && is(700 /* IsCommandedActor */, 0, 0, pet, 1.f) && is(700, 0, 0, WOLF, 0.f) && is(700, 0, 0, BORIS, 0.f) && N0b("actor", "iscommandedactor", pet));
+    world_close(&W);
+    s_t.actv = s_t.summ = NULL;
+}
+
+/* ---------------------------------------------------------------- 8: story events out of what happens, not out of the call that sends them */
+static u32 event_index(const char *type) { for (u32 i = 0; i < NEV; i++) if (!strcmp(kEvents[i].type, type)) return i; CHECK(0); return 0; }
+static int heard(const char *type) { for (int k = 0; k < 5; k++) osk_quest_sys_update(W.qs, 0.033f, 0); return osk_quest_is_running(W.qs, Q_STORY + event_index(type)); }
+static void live_open(void) { memset(&G, 0, sizeof G); G.gold = 100; world_open(&W, 1, 0); }
+static void test_live_events(void) {
+    live_open(); /* 'QSTR': Q_PLAIN starts, by whatever way; another one does not count */
+    CHECK(osk_quest_start(W.qs, Q_TALK) && !heard("QSTR"));
+    CHECK(CALL0("quest", "start", Q_PLAIN).v.i == 1 && heard("QSTR"));
+    world_close(&W);
+    live_open(); /* 'AFAV': the player comes up to somebody; not somebody else, not a thing */
+    osk_quest_activate(W.qs, CRATE, PLAYER), osk_quest_activate(W.qs, ANNA, BORIS);
+    CHECK(!heard("AFAV"));
+    osk_quest_activate(W.qs, ANNA, PLAYER);
+    CHECK(heard("AFAV"));
+    world_close(&W);
+    live_open(); /* 'PRFV': asked for a favour; being sent away again is none */
+    CALL("actor", "setdoingfavor", ANNA, B(0));
+    CHECK(!heard("PRFV"));
+    CALL("actor", "setdoingfavor", ANNA, B(1));
+    CHECK(heard("PRFV"));
+    world_close(&W);
+    live_open(); /* 'FLAT': persuaded, in a conversation */
+    CALL("game", "incrementstat", 0, S("Persuasions"), I(1));
+    CHECK(!heard("FLAT"));
+    osk_quest_set_talking(W.qs, ANNA);
+    CALL("game", "incrementstat", 0, S("Bribes"), I(1));
+    CHECK(!heard("FLAT"));
+    CALL("game", "incrementstat", 0, S("Persuasions"), I(1));
+    CHECK(heard("FLAT"));
+    world_close(&W);
+    for (int i = 0; i < 2; i++) { /* 'REMP': out of the player's bags, by a script or into a chest; not out of Anna's */
+        live_open();
+        CALL("objectreference", "additem", ANNA, O(SWORD), I(1), B(1)), CALL("objectreference", "removeitem", ANNA, O(SWORD), I(1), B(1), O(0));
+        CHECK(!heard("REMP"));
+        if (i) osk_quest_item_given(W.qs, SWORD, 1, CRATE);
+        else CALL("objectreference", "additem", PLAYER, O(SWORD), I(1), B(1)), CALL("objectreference", "removeitem", PLAYER, O(SWORD), I(1), B(1), O(0));
+        CHECK(heard("REMP"));
+        world_close(&W);
+    }
+    live_open(); /* 'AHEL', 'AFAV' of a conversation */
+    OskDialogueConfig dc;
+    osk_dialogue_default_config(&dc);
+    dc.use_audio = 0;
+    const OskDialogueInput none = {0, 0, 0, 0, 0};
+    CHECK(osk_quest_start(W.qs, Q_TALK) && !osk_dialogue_init(W.qs, &dc));
+    CHECK(osk_dialogue_bark(ANNA, FCC("HELO"), 1));
+    for (int i = 0; i < 40; i++) osk_dialogue_update(0.05f, &none);
+    CHECK(heard("AHEL") && !heard("AFAV") && is(274 /* IsSmallBump */, 0, 0, ANNA, 0.f));
+    osk_dialogue_bark(ANNA, FCC("BUMP"), 1); /* what they say when they are bumped into */
+    CHECK(is(274, 0, 0, ANNA, 1.f) && is(274, 0, 0, BORIS, 0.f));
+    for (int i = 0; i < 200; i++) osk_dialogue_update(0.05f, &none);
+    CHECK(osk_dialogue_begin(ANNA) && heard("AFAV"));
+    osk_dialogue_end(), osk_dialogue_shutdown();
+    world_close(&W);
+    /* 'DEAD': somebody who is about finds the body, the killer does not count; nor does one whom nobody sees */
+    const OskQuestTables keep = s_t;
+    const Step stand = {OSK_AIPROC_KEEP_EYE_ON, OSK_AIIN_SINGLE_REF, OSK_AITGT_REF, CRATE, 0, 0.f, 0, 0};
+    set_work(Q_PLAIN, 0, &stand, 1, 0, 0, 0);
+    for (int i = 0; i < 3; i++) {
+        live_open();
+        if (i) osk_quest_start(W.qs, Q_PLAIN); /* Anna has a package: she is somebody the game runs */
+        for (int k = 0; k < 8; k++) osk_quest_sys_update(W.qs, 0.25f, 0);
+        CHECK(!heard("DEAD"));
+        osk_quest_actor_killed(W.qs, BORIS, i == 2 ? ANNA : PLAYER);
+        for (int k = 0; k < 12; k++) osk_quest_sys_update(W.qs, 0.25f, 0);
+        if (heard("DEAD") != (i == 1)) { printf("DEAD %d\n", i); CHECK(0); }
+        world_close(&W);
+    }
+    s_t = keep;
+}
+
+/* ---------------------------------------------------------------- 9: the perks' say in bribes and threats, out of their records */
+static int perk_cond(void *u, const OskRecCond *c, u32 subject) { (void)u; const OskCondCtx ctx = {.quest = Q_TALK, .subject = subject}; return osk_quest_cond_eval_list(W.qs, c, 1, &ctx); }
+static void perk_world(void) {
+    live_open();
+    G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15;
+}
+static void test_perk_speech(void) {
+    enum { P_THREAT = 0x700, P_BRIBE, P_WOMEN };
+    static const u32 pk[] = {P_THREAT, P_BRIBE, P_WOMEN};
+    Lists l;
+    memset(&l, 0, sizeof l);
+    OskRecPerkEntry e[4];
+    OskRecPerkCond pc;
+    OskRecPerkEntries p[3];
+    memset(e, 0, sizeof e), memset(&pc, 0, sizeof pc), memset(p, 0, sizeof p);
+    static const struct { u8 ep; f32 mult; } k[4] = {{43, 2.f}, {46, 0.5f}, {43, 1.5f}, {46, 0.25f}};
+    for (u32 i = 0; i < 4; i++) e[i].type = OSK_PERK_ENTRY_POINT, e[i].entry_point = k[i].ep, e[i].function = OSK_EPF_MULTIPLY, e[i].param_type = OSK_PERK_PARAM_FLOAT, e[i].cond_tabs = 2, e[i].value[0] = k[i].mult;
+    e[2].cond_count = e[3].cond_count = 1; /* of women only: the target's tab */
+    pc.tab = 1, pc.cond.func = 70, pc.cond.param1 = 1, pc.cond.value.f = 1.f, pc.cond.param3 = -1;
+    p[0].entries = put_list(&l, 8, &e[0], 1), p[1].entries = put_list(&l, 8, &e[1], 1), p[2].entries = put_list(&l, 8, &e[2], 2), p[2].conds = put_list(&l, 9, &pc, 1);
+    const void *t = table("PRKE", sizeof p[0], 3, pk, p, l.w, l.n);
+    static OskPerkActive active[8];
+    static u32 had[8];
+    OskPerkFns fns;
+    memset(&fns, 0, sizeof fns);
+    fns.cond = perk_cond;
+    CHECK(!strcmp(osk_perk_ep_name(43), "Mod Player Intimidation") && !strcmp(osk_perk_ep_name(46), "Mod Bribe Amount"));
+    osk_perks_init(&s_owner, PLAYER, t, &fns, active, 8, had, 8);
+    perk_world();
+    /* without a perk: 20 * 1.25 ^ 1.5 = 27.95. Average people (x1) give in up to level 27, foolhardy ones (x100) only to
+     * somebody a hundred times as strong; cautious ones (x0.5) up to 55, brave ones (x1.5) up to 18, cowards (x0) always */
+    const f32 full = 0.5f * powf(20.f + 1.f + 7.5f, 1.4f);
+#define THREAT(who, lvl) (G.level[(who) == ANNA ? 1 : 2] = (f32)(lvl), CALL0("actor", "willintimidatesucceed", who).v.i)
+    static const struct { f32 conf; int most; } c[5] = {{0.f, 1000}, {1.f, 55}, {2.f, 27}, {3.f, 18}, {4.f, 0}};
+    for (u32 i = 0; i < 5; i++) {
+        CALL("actor", "setactorvalue", ANNA, S("Confidence"), F(c[i].conf));
+        if (c[i].most) CHECK(THREAT(ANNA, c[i].most) && is(655 /* GetIntimidateSuccess */, 0, 0, ANNA, 1.f));
+        if (c[i].most < 1000) CHECK(!THREAT(ANNA, c[i].most + 1) && is(655, 0, 0, ANNA, 0.f));
+    }
+    CALL("actor", "setactorvalue", ANNA, S("Confidence"), F(2.f));
+    G.level[0] = 80.f; /* 80 * 1.25 ^ 1.5 = 111.8: a foolhardy one of level 1 gives in, one of level 2 does not */
+    CHECK(THREAT(BORIS, 1) && !THREAT(BORIS, 2) && THREAT(ANNA, 111) && !THREAT(ANNA, 112));
+    G.level[0] = 71.f; /* 99.2 */
+    CHECK(!THREAT(BORIS, 1) && THREAT(ANNA, 99) && !THREAT(ANNA, 100));
+    G.level[0] = 20.f, G.level[1] = G.level[2] = 10.f;
+    CHECK(osk_quest_bribe_cost(W.qs, ANNA) == (s32)full && osk_quest_bribe_cost(W.qs, BORIS) == (s32)(4.f * full));
+    /* with them */
+    CHECK(osk_perks_add(&s_owner, P_THREAT, 1));
+    CHECK(THREAT(ANNA, 55) && !THREAT(ANNA, 56)); /* 55.9 */
+    G.level[1] = 10.f;
+    CHECK(osk_quest_bribe_cost(W.qs, ANNA) == (s32)full); /* not its business */
+    CHECK(osk_perks_add(&s_owner, P_BRIBE, 1) && osk_quest_bribe_cost(W.qs, ANNA) == (s32)(0.5f * full) && CALL0("actor", "getbribeamount", BORIS).v.i == (s32)(2.f * full));
+    G.gold = (s32)(0.5f * full);
+    CHECK(is(654 /* GetBribeSuccess */, 0, 0, ANNA, 1.f) && is(654, 0, 0, BORIS, 0.f));
+    CHECK(osk_perks_remove(&s_owner, P_THREAT) && osk_perks_remove(&s_owner, P_BRIBE) && !THREAT(ANNA, 28) && osk_perks_add(&s_owner, P_WOMEN, 1));
+    G.level[1] = 10.f;
+    CHECK(osk_quest_bribe_cost(W.qs, ANNA) == (s32)(0.25f * full) && osk_quest_bribe_cost(W.qs, BORIS) == (s32)(4.f * full)); /* Anna is one */
+    CHECK(THREAT(ANNA, 41) && !THREAT(ANNA, 42)); /* 41.9 */
+#undef THREAT
+    osk_perks_clear(&s_owner);
+    world_close(&W);
+}
+
 int main(void) {
     make_scripts();
     make_tables();
@@ -1195,6 +2728,17 @@ int main(void) {
     test_story(0);
     test_story(50);
     test_speech();
+    test_live_events();
+    test_perk_speech();
+    make_town();
+    town_forms_quests();
+    town_factions_places();
+    town_things();
+    town_people();
+    town_game();
+    town_conditions();
+    town_work();
+    CHECK(!s_miss);
     printf("papyrus/quest parity: ok\n");
     return 0;
 }

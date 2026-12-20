@@ -578,7 +578,7 @@ static int r_is_activation_blocked(OskScriptCall *c, void *u) {
 }
 static int r_lock(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
-    if (r) { r->flags |= RS_LOCKED_SET; if (ab(c, 0, 1)) r->flags |= RS_LOCKED; else r->flags &= ~RS_LOCKED; }
+    if (r) { r->flags |= RS_LOCKED_SET; if (ab(c, 0, 1)) r->flags = (r->flags | RS_LOCKED) & ~(u32)RS_LOCK_BROKEN; else r->flags &= ~RS_LOCKED; }
     return done(c);
 }
 static int r_is_locked(OskScriptCall *c, void *u) {
@@ -603,8 +603,8 @@ static int r_set_open(OskScriptCall *c, void *u) {
     osk_quest_door_set_open(QS(u), sref(QS(u), c), ab(c, 0, 1));
     return done(c);
 }
-static int r_open_state(OskScriptCall *c, void *u) { /* 1 open, 3 closed */
-    return ret_i(c, osk_quest_door_open(QS(u), sref(QS(u), c)) ? 1 : 3);
+static int r_open_state(OskScriptCall *c, void *u) { /* OSK_QDOOR_* */
+    return ret_i(c, osk_quest_door_state(QS(u), sref(QS(u), c)));
 }
 static int r_activate(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -670,7 +670,11 @@ static int r_remove_item(OskScriptCall *c, void *u) {
     if (n > have && qs->itf.count && qs->itf.count(qs->itf.user, self, item) >= 0) n = have; /* real inventories never go negative */
     u32 other = c->argc > 3 && c->args[3].type == OSK_SCR_T_OBJECT ? c->args[3].v.u : 0; /* akOtherContainer */
     if (other && n > 0) osk_q_item_move(qs, item, n, self, other);
-    else if (n > 0) osk_q_item_add(qs, self, item, -n);
+    else if (n > 0) {
+        const int obj = osk_q_is_objref(qs, item);
+        osk_q_item_add(qs, self, item, -n);
+        if (self == OSK_PLAYER_REF && item) osk_quest_story_item_removed(qs, self, obj ? item : 0, 0, obj ? osk_q_ref_base(qs, item) : item, 0); /* 'REMP' */
+    }
     return done(c);
 }
 /* T-INTROVIS: MQ101 strips the player (RemoveAllItems) and dresses them in the prisoner rags (EquipItem). */
@@ -1443,6 +1447,7 @@ static int r_push_actor_away(OskScriptCall *c, void *u) {
     present_log(qs, PK_FX, c);
     const u32 src = sref(qs, c), actor = aref(qs, c, 0);
     const f32 force = af(c, 1, 0.f);
+    if (actor && force > 0.f && !osk_q_ref_dead(qs, actor)) osk_quest_actor_knocked(qs, actor, OSK_QKNOCK_EXPLODE, 0.f);
     if (actor && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, src, actor, force);
     return done(c);
 }
@@ -1545,8 +1550,11 @@ static int g_inc_stat(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     const char *name = av_name_arg(c);
     osk_stat_add(name, ai(c, 1, 1));
-    if (qs->cb.service && qs->talking) { /* FavorDialogueScript.Persuade, PerkInvestorQuestScript.GoldTransfer */
-        if (!strcmp(name, "Persuasions")) osk_q_service(qs, OSK_QSVC_PERSUADED, qs->talking, 0);
+    if (qs->talking) { /* FavorDialogueScript.Persuade, PerkInvestorQuestScript.GoldTransfer */
+        if (!strcmp(name, "Persuasions")) {
+            osk_q_service(qs, OSK_QSVC_PERSUADED, qs->talking, 0);
+            osk_quest_story_flatter(qs, qs->talking); /* 'FLAT': talked round */
+        }
         else if (!strcmp(name, "Stores Invested In")) osk_q_service(qs, OSK_QSVC_INVEST, qs->talking, (s32)osk_quest_global(qs, 0xF7CB2u)); /* InvestAmount */
     }
     return done(c);

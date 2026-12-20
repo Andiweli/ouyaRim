@@ -4,6 +4,7 @@
 #include "core_check.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -232,6 +233,158 @@ static void test_resolve(void) {
     CHECK(!r.killed); /* already dead */
 }
 
+/* ------------------------------------------------------------------ difficulty, stagger, criticals, reflected damage */
+static void test_difficulty(void) {
+    OskCombatGmst g;
+    osk_combat_gmst_defaults(&g);
+    static const struct { const char *suffix; f32 taken, dealt; } k[OSK_DIFF_COUNT] = {
+        {"VE", 0.5f, 2.f}, {"E", 0.75f, 1.5f}, {"N", 1.f, 1.f}, {"H", 1.5f, 0.75f}, {"VH", 2.f, 0.5f}, {"L", 3.f, 0.25f}};
+    const f32 d0 = osk_difficulty_dealt, t0 = osk_difficulty_taken;
+    for (int i = 0; i < OSK_DIFF_COUNT; i++) {
+        NEAR(osk_combat_difficulty_mult(i, 1, &g), k[i].taken, 0.f);
+        NEAR(osk_combat_difficulty_mult(i, 0, &g), k[i].dealt, 0.f);
+        osk_combat_set_difficulty(i, &g);
+        NEAR(osk_difficulty_taken, k[i].taken, 0.f);
+        NEAR(osk_difficulty_dealt, k[i].dealt, 0.f);
+        char to[32], by[32];
+        snprintf(to, sizeof to, "fDiffMultHPToPC%s", k[i].suffix), snprintf(by, sizeof by, "fDiffMultHPByPC%s", k[i].suffix);
+        OskCombatGmst m = g;
+        CHECK(osk_combat_gmst_set(&m, to, 7.f) && osk_combat_gmst_set(&m, by, 9.f));
+        for (int j = 0; j < OSK_DIFF_COUNT; j++) {
+            NEAR(osk_combat_difficulty_mult(j, 1, &m), j == i ? 7.f : k[j].taken, 0.f);
+            NEAR(osk_combat_difficulty_mult(j, 0, &m), j == i ? 9.f : k[j].dealt, 0.f);
+        }
+    }
+    NEAR(osk_combat_difficulty_mult(-1, 1, &g), 0.5f, 0.f);
+    NEAR(osk_combat_difficulty_mult(99, 1, &g), 3.f, 0.f);
+    osk_difficulty_dealt = d0, osk_difficulty_taken = t0;
+}
+
+static void test_stagger(void) {
+    OskCombatGmst g;
+    osk_combat_gmst_defaults(&g);
+    /* a hit: weapon x attack over the mass */
+    NEAR(osk_combat_stagger(0.75f, 1.f, 1.f, 0, 0.f, &g), 0.75f, 1e-5f);
+    NEAR(osk_combat_stagger(1.f, 1.25f, 2.f, 0, 0.f, &g), 0.625f, 1e-5f);
+    NEAR(osk_combat_stagger(4.f, 1.f, 4.1f, 0, 0.f, &g), 4.f / 4.1f - 2.f * 0.15f, 1e-5f); /* over 2.1: shrugs some off */
+    NEAR(osk_combat_stagger(1.f, 1.f, 1.f, 1, 0.f, &g), 1.f / 2.5f - 0.4f * 0.15f, 1e-5f); /* the player weighs 2.5 times as much */
+    NEAR(osk_combat_stagger(0.1f, 1.f, 10.f, 0, 0.f, &g), 0.f, 0.f);
+    NEAR(osk_combat_stagger(0.f, 1.f, 1.f, 0, 0.25f, &g), 0.25f, 1e-5f);                   /* BowStaggerBonus of Power Shot */
+    /* a bash: (0.5 + 0.01 x Block) x what it is done with */
+    OskBashStagger b = {40.f, 1.f, 1.f, 1, 0, 0, 0};
+    NEAR(osk_combat_bash_stagger(&b, &g), 0.9f, 1e-5f);
+    b.item = 0;
+    NEAR(osk_combat_bash_stagger(&b, &g), 0.18f, 1e-5f);
+    b.item = 2;
+    NEAR(osk_combat_bash_stagger(&b, &g), 0.45f, 1e-5f);
+    b.recoiling = 1;
+    NEAR(osk_combat_bash_stagger(&b, &g), 0.675f, 1e-5f);
+    b.recoiling = 0, b.running = 1, b.target_mass = 2.f, b.attack_stagger_mult = 0.5f;
+    NEAR(osk_combat_bash_stagger(&b, &g), 0.45f * 1.5f / 4.f, 1e-5f);
+    b.blocking = 1;
+    NEAR(osk_combat_bash_stagger(&b, &g), 0.f, 0.f);
+    CHECK(osk_combat_gmst_set(&g, "fStaggerMin", 0.05f));
+    NEAR(osk_combat_bash_stagger(&b, &g), 0.05f, 0.f);
+    osk_combat_gmst_defaults(&g);
+    /* blocked: skill, the item and a heavy body each take some */
+    NEAR(osk_combat_stagger_blocked(1.f, 50.f, 20.f, 1.f, &g), 1.f - 0.251f - 0.03f, 1e-5f);
+    NEAR(osk_combat_stagger_blocked(1.f, 50.f, 20.f, 3.1f, &g), 1.f - 0.251f - 0.03f - 0.15f, 1e-5f);
+    NEAR(osk_combat_stagger_blocked(0.2f, 100.f, 20.f, 1.f, &g), 0.f, 0.f);
+    static const f32 ar[10] = {0.f, 10.f, 5.f, 10.f, 10.f, 15.f, 15.f, 5.f, 0.f, 5.f};
+    for (u32 i = 0; i < 10; i++) NEAR(osk_combat_stagger_weapon_ar(i, &g), ar[i], 0.f);
+    NEAR(osk_combat_stagger_duration(2.9f, &g), 2.9f, 0.f);
+    NEAR(osk_combat_stagger_duration(5.f, &g), 3.f, 0.f);
+    OskActorValues t;
+    osk_av_init(&t, 1000.f, 0.f, 0.f);
+    const OskHit h = {.weapon_damage = 1.f, .stagger = 8.f};
+    const OskHitResult r = osk_combat_resolve(&h, NULL, &t, &g);
+    CHECK(r.stagger);
+    NEAR(r.stagger_mag, 3.f, 0.f);
+}
+
+static void test_settings(void) { /* defaults, and that each number is the one used */
+    OskCombatGmst g, m;
+    osk_combat_gmst_defaults(&g);
+    NEAR(osk_combat_bash_cost_ex(0, &g), 35.f, 0.f);
+    NEAR(osk_combat_bash_cost_ex(1, &g), 55.f, 0.f);
+    NEAR(osk_combat_power_attack_cost(10.f, &g), 30.f, 1e-5f);
+    NEAR(g.combat_distance, 141.f, 0.f);
+    NEAR(g.bow_zoom_stamina_regen_delay, 3.f, 0.f);
+    for (int i = 0; i < 3; i++) NEAR(g.damaged_regen_delay[i], 0.5f, 0.f);
+    m = g;
+    CHECK(osk_combat_gmst_set(&m, "fStaminaBashBase", 12.f) && osk_combat_gmst_set(&m, "fStaminaPowerBashBase", 13.f));
+    CHECK(osk_combat_gmst_set(&m, "fPowerAttackStaminaPenalty", 2.f) && osk_combat_gmst_set(&m, "fCombatDistance", 100.f));
+    CHECK(osk_combat_gmst_set(&m, "fBowZoomStaminaRegenDelay", 4.f) && osk_combat_gmst_set(&m, "fDamagedMagickaRegenDelay", 2.f));
+    CHECK(osk_combat_gmst_set(&m, "fDamagedHealthRegenDelay", 1.5f));
+    NEAR(osk_combat_bash_cost_ex(0, &m), 12.f, 0.f);
+    NEAR(osk_combat_bash_cost_ex(1, &m), 13.f, 0.f);
+    NEAR(osk_combat_power_attack_cost(10.f, &m), 60.f, 1e-5f);
+    NEAR(m.combat_distance, 100.f, 0.f);
+    NEAR(m.bow_zoom_stamina_regen_delay, 4.f, 0.f);
+    const OskCombatGmst *set[2] = {&g, &m};
+    for (int i = 0; i < 2; i++) {
+        OskActorValues v;
+        osk_av_init(&v, 100.f, 100.f, 100.f);
+        osk_av_damage(&v, OSK_AV_MAGICKA, 10.f, set[i]);
+        NEAR(v.delay[OSK_AV_MAGICKA], i ? 2.f : 0.5f, 0.f);
+        osk_av_set_combat_health_regen(&v, 0.f); /* only one who does not heal in combat waits */
+        osk_av_damage(&v, OSK_AV_HEALTH, 10.f, set[i]);
+        NEAR(v.delay[OSK_AV_HEALTH], i ? 1.5f : 0.5f, 0.f);
+    }
+}
+
+static void test_crit_spell_and_avs(void) {
+    OskCombatGmst g;
+    osk_combat_gmst_defaults(&g);
+    OskActorValues t;
+    /* the spell of a critical hit: only of one, and for an "on death" spell only of a killing one */
+    OskHit h = {.weapon_damage = 10.f, .crit_damage = 5.f, .crit_chance = 1.f, .crit_spell = 0x1234u};
+    osk_av_init(&t, 100.f, 0.f, 0.f);
+    OskHitResult r = osk_combat_resolve(&h, NULL, &t, &g);
+    CHECK(r.critical && r.crit_spell == 0x1234u);
+    NEAR(r.damage, 15.f, 1e-4f);
+    h.crit_on_death = 1;
+    r = osk_combat_resolve(&h, NULL, &t, &g);
+    CHECK(r.critical && !r.killed && r.crit_spell == 0);
+    t.cur[0] = 15.f;
+    r = osk_combat_resolve(&h, NULL, &t, &g);
+    CHECK(r.killed && r.crit_spell == 0x1234u);
+    h.crit_on_death = 0, h.crit_chance = 0.f;
+    osk_av_init(&t, 100.f, 0.f, 0.f);
+    r = osk_combat_resolve(&h, NULL, &t, &g);
+    CHECK(!r.critical && r.crit_spell == 0);
+    /* no CRDT damage: half the weapon's, unless the caller says 0 is meant */
+    h.crit_chance = 1.f, h.crit_damage = 0.f;
+    NEAR(osk_combat_resolve(&h, NULL, &t, &g).damage, 15.f, 1e-4f);
+    h.crit_exact = 1;
+    NEAR(osk_combat_resolve(&h, NULL, &t, &g).damage, 10.f, 1e-4f);
+
+    /* ReflectDamage: that share of what the blow did after armour goes back as well; at most all, never of an arrow */
+    OskDefense d;
+    memset(&d, 0, sizeof d);
+    d.armor_rating = 250.f, d.reflect_damage = 40.f; /* 30% armour */
+    const OskHit blow = {.weapon_damage = 10.f};
+    osk_av_init(&t, 100.f, 0.f, 0.f);
+    r = osk_combat_resolve(&blow, &d, &t, &g);
+    NEAR(r.damage, 7.f, 1e-4f);
+    NEAR(r.reflect_damage, 2.8f, 1e-4f);
+    CHECK(r.reflected);
+    d.reflect_damage = 150.f;
+    NEAR(osk_combat_resolve(&blow, &d, &t, &g).reflect_damage, 7.f, 1e-4f);
+    const OskHit arrow = {.weapon_damage = 10.f, .kind = OSK_HIT_ARROW};
+    r = osk_combat_resolve(&arrow, &d, &t, &g);
+    CHECK(r.reflect_damage == 0.f && !r.reflected);
+    NEAR(osk_combat_reflect_fraction(-5.f, 0), 0.f, 0.f);
+
+    /* LeftWeaponSpeedMult, BowSpeedBonus, DragonRend */
+    NEAR(osk_combat_weapon_speed(1.3f, 0.f), 1.3f, 0.f);
+    NEAR(osk_combat_weapon_speed(1.3f, 1.35f), 1.755f, 1e-5f);
+    NEAR(osk_combat_weapon_speed(0.f, 1.2f), 1.2f, 1e-5f);
+    NEAR(osk_combat_bow_zoom_time(0.f), 1.f, 0.f);
+    NEAR(osk_combat_bow_zoom_time(0.5f), 0.5f, 0.f);
+    CHECK(!osk_combat_dragonrend_grounds(0.f) && osk_combat_dragonrend_grounds(1.f) && !osk_combat_dragonrend_grounds(-1.f));
+}
+
 static void test_seg(void) {
     f32 p0[3] = {0, 0, 0}, p1[3] = {10, 0, 0}, q0[3] = {5, 5, -5}, q1[3] = {5, 5, 5}, s, t;
     NEAR(osk_combat_seg_seg_dist2(p0, p1, q0, q1, &s, &t), 25.f, 1e-4f);
@@ -424,6 +577,10 @@ int main(void) {
     test_formulas();
     test_regen();
     test_resolve();
+    test_difficulty();
+    test_stagger();
+    test_settings();
+    test_crit_spell_and_avs();
     test_seg();
     test_detection();
     test_registry();

@@ -13,6 +13,7 @@
 #include "core/profile.h"
 #include "game/stats.h"
 #include "inventory/inventory.h"
+#include "ui/ui_data.h"
 
 #define GW UI_GW
 #define LH UI_LH
@@ -31,6 +32,7 @@ typedef struct List {
     u16 idx[OSK_INV_PLAYER_CAP];
     u32 n, rev, cat;
     int sel, scroll;
+    int gift; /* only what the gift menu takes */
     const OskInventory *inv;
 } List;
 
@@ -80,7 +82,16 @@ static void list_reset(List *l, const OskInventory *inv, u32 cat) {
     l->cat = cat;
     l->rev = 0;
     l->n = 0;
-    l->sel = l->scroll = 0;
+    l->sel = l->scroll = l->gift = 0;
+}
+
+int ui_gift_takes(const OskInvStack *s) {
+    OskItemInfo it;
+    if (s->flags & OSK_INVF_QUEST || (s->flags & OSK_INVF_STOLEN && !I.gift.stolen)) return 0;
+    if (!I.gift.filter_list) return 1;
+    osk_items_get(s->form, &it);
+    const char type[5] = {(char)it.fourcc, (char)(it.fourcc >> 8), (char)(it.fourcc >> 16), (char)(it.fourcc >> 24), 0};
+    return ui_item_in_list(osk_item_base(s->form), type, I.gift.filter_list);
 }
 
 static void list_sync(List *l, int rows) {
@@ -88,6 +99,12 @@ static void list_sync(List *l, int rows) {
     if (l->rev != l->inv->revision || l->rev == 0) {
         u64 t0 = osk_time_us();
         l->n = osk_inv_list(l->inv, l->cat, l->idx, OSK_INV_PLAYER_CAP);
+        if (l->gift) {
+            u32 n = 0;
+            for (u32 i = 0; i < l->n; i++)
+                if (ui_gift_takes(&l->inv->s[l->idx[i]])) l->idx[n++] = l->idx[i];
+            l->n = n;
+        }
         l->rev = l->inv->revision;
         u32 us = (u32)(osk_time_us() - t0);
         I.st.builds++;
@@ -164,6 +181,7 @@ int osk_ui_open_gift(const OskUiGift *g) {
     snprintf(I.title, sizeof I.title, "%s", I.gift_name);
     osk_ui_sanitize(I.name, sizeof I.name, I.gift_name);
     list_reset(&I.pl, osk_inv_player(), OSK_ICAT_ALL);
+    I.pl.gift = 1;
     ui_enter_screen(OSK_UI_GIFT, OSK_UI_NONE);
     return 1;
 }
@@ -176,6 +194,10 @@ s32 ui_inv_give_gift(u32 idx, s32 count) {
     const OskInvStack s = p->s[idx];
     if (s.flags & OSK_INVF_QUEST) {
         msgf("Quest Items cannot be given as gifts.");
+        return 0;
+    }
+    if (!ui_gift_takes(&s)) {
+        msgf("Cannot give that item.");
         return 0;
     }
     const s32 qty = (count > 0 && count < s.count) ? count : s.count;

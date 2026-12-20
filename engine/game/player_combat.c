@@ -186,11 +186,17 @@ int osk_pcombat_avoid_death(OskPlayerCombat *pc) {
     return 1;
 }
 
+/* How fast the world runs while the bow is zoomed: actor value BowSpeedBonus when the app gives it, else Steady Hand's rank. */
+static f32 zoom_time(const OskPlayerCombat *pc) {
+    if (pc->bow_speed_bonus > 0.f) return osk_combat_bow_zoom_time(pc->bow_speed_bonus);
+    return pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
+}
+
 static void start(OskPlayerCombat *pc, u32 action) {
     pc->action = action;
     pc->action_t = 0.f;
     const int attack = action == OSK_BODY_ACT_ATTACK_R || action == OSK_BODY_ACT_ATTACK_L || action == OSK_BODY_ACT_POWER || action == OSK_BODY_ACT_BOW_DRAW;
-    f32 spd = (pc->dual_wield && pc->offhand_swing && pc->offhand_speed > 0.f) ? pc->offhand_speed
+    f32 spd = (pc->dual_wield && pc->offhand_swing && pc->offhand_speed > 0.f) ? osk_combat_weapon_speed(pc->offhand_speed, pc->left_speed_mult)
               : (pc->speed > 0.f ? pc->speed : 1.f);
     if (action == OSK_BODY_ACT_BOW_DRAW && pc->perk_quick_shot) spd *= 1.30f;
     if (pc->dual_wield && attack && action != OSK_BODY_ACT_BOW_DRAW) {
@@ -240,7 +246,7 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
             if (pc->perk_eagle_eye && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                 pc->eagle_zoom = 1;
                 pc->zoom_fov_mult = 0.55f;
-                pc->time_scale = pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
+                pc->time_scale = zoom_time(pc);
                 osk_av_damage(&pc->av, OSK_AV_STAMINA, (pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.f) * dt, g);
             }
             break;
@@ -386,7 +392,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             } else if (pc->perk_eagle_eye && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                 pc->eagle_zoom = 1;
                 pc->zoom_fov_mult = 0.55f;
-                pc->time_scale = pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
+                pc->time_scale = zoom_time(pc);
                 f32 dps = pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.0f;
                 /* TESV.exe FUN_0074ef80: emptying stamina during Eagle Eye uses fBowZoomStaminaRegenDelay (3.0s), not 5.0s. */
                 f32 prev_delay = pc->av.delay[OSK_AV_STAMINA];

@@ -78,6 +78,8 @@ static void test_curve(void) {
         for (int lv = 15; lv <= 99; lv += 7)
             CHECK_NEAR(osk_skill_xp_for_level(&c[k], (f32)lv, 1.95f),
                        c[k].improve_mult * pow(lv, 1.95) + c[k].improve_offset, 1e-3 * pow(lv, 1.95) + 1e-3);
+    CHECK_NEAR(osk_skill_xp_for_level(&c[ONE], 20.f, g.use_curve), 2. * pow(20., 1.95), 1e-2); /* fSkillUseCurve, as a number */
+    CHECK(fabs(osk_skill_xp_for_level(&c[ONE], 20.f, 1.9f) - 2. * pow(20., 1.95)) > 50.);
     /* AVSK values of Skyrim.esm (osk-records AVIF report) */
     CHECK_NEAR(c[ONE].use_mult, 6.3, 1e-6);
     CHECK_NEAR(c[ENCH].improve_offset, 170, 0);

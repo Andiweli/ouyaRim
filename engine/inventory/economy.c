@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "game/perk_engine.h"
 
 #define PERK_MERCHANT 0x00058F7Au
 #define PERK_FENCE 0x00058F79u
@@ -180,6 +181,20 @@ int osk_merchant_buys(const OskMerchantInfo *m, const OskInvStack *s, int any_go
 void osk_merchant_player_perks(int *any_goods, int *any_stolen) {
     *any_goods = inv_perk(PERK_MERCHANT);
     *any_stolen = inv_perk(PERK_FENCE);
+}
+
+void osk_merchant_prices(f32 speech, const OskPerkOwner *buyer, u32 merchant_ref, f32 *buy, f32 *sell) {
+    static OskRecGmstCache c[6];
+    const f32 hi = osk_rec_gmst_f32_cached(&c[0], "fBarterMax", 3.3f), lo = osk_rec_gmst_f32_cached(&c[1], "fBarterMin", 2.f);
+    f32 b = hi - (hi - lo) * speech * 0.01f;
+    b = fmaxf(b, osk_rec_gmst_f32_cached(&c[2], "fBarterBuyMin", 1.05f));
+    f32 s = fminf(1.f / b, osk_rec_gmst_f32_cached(&c[3], "fBarterSellMax", 0.95f));
+    if (buyer) {
+        b = osk_perk_value2(buyer, OSK_EP_MODIFY_BUY_PRICES, merchant_ref, b);
+        s = osk_perk_value2(buyer, OSK_EP_MODIFY_SELL_PRICES, merchant_ref, s);
+    }
+    if (buy) *buy = fmaxf(fmaxf(b, osk_rec_gmst_f32_cached(&c[4], "fMinBuyMult", 1.05f)), 1.f);
+    if (sell) *sell = fminf(fminf(s, osk_rec_gmst_f32_cached(&c[5], "fMaxSellMult", 1.f)), 1.f);
 }
 
 /* ------------------------------------------------------------------ saved with the containers: count, master trader, Merchant each */
