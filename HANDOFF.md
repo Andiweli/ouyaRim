@@ -1048,10 +1048,20 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       Known values: giant 591, horker 175, Shadowmere 1,637, dragon 905.
     - Shields: 615 placed actors had one in their inventory only, and went without; about 290 archers and two-handed fighters held
       their outfit's. Now one-handed fighters have one, the others none. It blocks, counts as armour and is on the body.
+      As in the game, an outfit's shield (guards, Stormcloaks) is always on the arm; one that is only in the inventory (Hadvar's) is
+      taken up with the weapon for a fight and goes back 4 s after it. HOST, 40 places: 19 of 19 took it up, none without a fight;
+      Helgen: Hadvar has none until the fights in the keep.
     - Spheres: all 81 shoot (crossbow 35 + bolt 10) and strike (55) when the target is near.
     - HOST, live: 77 fights with bandits, draugr, falmer, skeletons, forsworn and spheres: all with the health they should have.
       No fights in 21 towns, inns and halls.
     - HOST, Helgen with both companions: stage 800. The test player can die in the keep (as before) and the quest then waits for him.
+    - HARDWARE (USB, 2026-12-20, builds 4cc294bd / 131b1059, the player stands still among them; new `capture.txt ... play` and `env.txt`,
+      docs/VITA_AUTOMATION.md). Every health as on the host:
+      - Fort Dunstad, 17 bandits at once (35 each, chief 155): shields on the arms, archers shoot; median 19.6 ms, p99 24.7 ms.
+      - Arcwind Point, 6 draugr: 16.7 ms, p99 16.7. Hillgrund's Tomb, 5 draugr: the same. Snow Veil Sanctum, 7 enemies: median 16.7,
+        one frame in ten 33 ms, all of it in gfx (actors 1.9 ms in slow and fast frames alike).
+      - Avanchnzel, a sphere (315 health): aims its crossbow, 45 a bolt, 55 when it strikes near.
+      - Actors' memory peaks at 9.2 to 9.4 MB, 226 MB in all; no load failed.
     - Cost: records.osk +0.1 MB, actors_static.osk 6.7 -> 6.9 MB, its textures 48 -> 52 MB.
     - Left alone: which tier of a weapon or armour an enemy carries, and its name ("Bandit", not "Bandit Marauder"), are still those
       of a level 1 pick by the converter.

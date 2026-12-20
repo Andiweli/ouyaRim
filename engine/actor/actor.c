@@ -262,7 +262,10 @@ typedef struct Actor {
     f32 combat_cool;               /* G1: seconds until the next attack */
     /* the weapon: what it is (AK_*), its attachment, in hand, being drawn (1) / in hand (2) / being put away (3) */
     u8 arm_kind, arm_out, arm_st, atk_clip, combat_soft, q_drawn, arm_dropped;
-    u8 shield;                  /* one on its arm */
+    u8 shield;                  /* it has one to block with */
+    u8 shield_up;               /* ... of its inventory (attachment shield_att - 1): on the arm, only while it fights */
+    u8 shield_att;              /* 0: an outfit's, always worn */
+    f32 shield_rest;            /* seconds since the last fight */
     u8 by_hand;                 /* has something to shoot with, and strikes: its target is near (osk_actors_by_hand) */
     s8 arm_att;
     u32 arm_scb; /* issue 4: the armed attachment's scabbard submeshes (osk_scabbard_mask), left on the sheath when drawn */
@@ -1999,6 +2002,7 @@ static int held_both(u32 npc) {
     }
     return 0;
 }
+static int att_seen(const Actor *a, u32 k) { return k + 1 != a->shield_att || a->shield_up; }
 static int is_shield(u32 slots) { return (slots & 0x200u) && !(slots & 0x4u); } /* biped slot 39 */
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, int set,
                        const OskCollisionWorld *col) {
@@ -2114,7 +2118,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             u64 key = (u64)al[i * 4] | ((u64)al[i * 4 + 1] << 32);
             if (!osk_assets_find(key, NULL)) continue; /* weapon mesh not converted (actors_static.osk) */
             if (kind && !a->weapon) a->weapon = al[i * 4 + 3];
-            if (!kind && !a->shield && hands && (int)b == S->off_bone) a->shield = 1;
+            if (!kind && !a->shield && hands && (int)b == S->off_bone) a->shield = 1, a->shield_att = (u8)(a->attach_count + 1);
             if (kind && !a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)])
                 a->arm_kind = (u8)kind, a->arm_att = (s8)a->attach_count, a->arm_scb = osk_scabbard_mask(key);
             a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
@@ -6313,7 +6317,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed) && !skip_att; k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
-            OskGpuMesh g = a->att_res[k] ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
+            OskGpuMesh g = a->att_res[k] && att_seen(a, k) ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) goto done;
@@ -6467,7 +6471,7 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
         for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed); k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
-            OskGpuMesh g = a->att_res[k] ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
+            OskGpuMesh g = a->att_res[k] && att_seen(a, k) ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) return out->shadow_caster_count - start;
@@ -6596,6 +6600,7 @@ static void hit_frame(void *user, const OskAnimEvent *ev, const char *text) {
 }
 /* combat: 0 none, 1 stagger, 2 dead, 3 attack, 4 chase (locomotion towards the target). Returns 1 when the regular
  * behaviour must not run this frame. */
+#define ARM_REST_S 4.f
 /* The weapon comes out for a fight and goes back when it has been over for a while. */
 static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
     if (!a->arm_kind || a->combat_dead) return;
@@ -6609,13 +6614,19 @@ static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
         if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponDraw", a->pos);
     }
     if (a->arm_st == 1 && (a->arm_t += dt * 1.2f) >= dur) a->arm_st = 2, a->arm_t = dur;
-    else if (a->arm_st == 2 && a->arm_rest > 4.f && a->combat != 3) {
+    else if (a->arm_st == 2 && a->arm_rest > ARM_REST_S && a->combat != 3) {
         a->arm_st = 3, a->arm_t = dur;
         if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponSheathe", a->pos);
     }
     else if (a->arm_st == 3 && (a->arm_t -= dt * 1.2f) <= 0.f) a->arm_st = 0, a->arm_t = 0.f;
     if (a->arm_st & 1) a->arm_out = a->arm_t > dur * 0.45f;
     else a->arm_out = a->arm_st == 2;
+    /* what the outfit does not have is taken up for a fight and goes back with the weapon (Hadvar's shield) */
+    if (a->combat_reach > 0.f) a->shield_rest = 0.f;
+    else if (a->shield_rest < 100.f) a->shield_rest += dt;
+    const int up = a->arm_out && a->shield_rest <= (a->shield_up ? ARM_REST_S : 0.f);
+    if (a->shield_att && up != a->shield_up) OSK_LOGI("actor: %08x %s its shield", (unsigned)a->ref_id, up ? "takes up" : "puts away");
+    a->shield_up = (u8)up;
     a->arm_w = approach(a->arm_w, a->arm_out ? 1.f : 0.f, dt * 3.f);
     a->arm_it += dt;
     if (a->arm_it > 3600.f) a->arm_it = 0.f;
@@ -8139,7 +8150,7 @@ s32 osk_actors_get_anim_var_int(u32 ref, const char *name) {
         if (a->arm_kind == AK_BOW) return 7;
         return 0;
     }
-    if (nh == hkb_hash("iLeftHandType")) return a->shield ? 10 : 0;
+    if (nh == hkb_hash("iLeftHandType")) return a->shield && (!a->shield_att || a->shield_up) ? 10 : 0;
     if (nh == hkb_hash("iState")) return (s32)a->mode;
     return 0;
 }
