@@ -8427,6 +8427,7 @@ static void items_init(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(warm); i++) ui_tab(warm[i]);
     osk_witems_set_use_fn(use_kind);
     osk_items_set_npc_look_fn(osk_actors_npc_look);
+    osk_items_set_npc_carries_fn(osk_actors_npc_carries);
     osk_items_init();
     osk_witems_reset();
     osk_inv_player_reset();

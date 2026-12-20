@@ -124,6 +124,9 @@ u32 osk_items_keywords(u32 form, u32 *out, u32 cap);
 int osk_items_npc_name(u32 npc_form, char *name, u32 cap);
 /* Where the 'NPCA' rows are (the actor module has them in memory: osk_actors_npc_look). NULL = NPC_ templates only. */
 void osk_items_set_npc_look_fn(const OskRecNpcLook *(*fn)(u32 npc));
+/* What an NPC_ carries where its templates lead to a levelled list, and the weapon it was seen with (osk_actors_npc_carries):
+ * both are on its body (osk_loot_resolve_npc). NULL = its NPC_ templates only. */
+void osk_items_set_npc_carries_fn(void (*fn)(u32 npc, u32 *inventory, u32 *weapon));
 /* 3rd-person male model key of an armour (ARMA MOD2, weight-slider variant _1 applied) and whether it exists in the
  * mounted paks. Returns 0 when unknown. */
 u64 osk_items_armor_model(u32 armo_form, int first_person);

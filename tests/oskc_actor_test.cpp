@@ -149,7 +149,7 @@ int main() {
     CHECK(T && (T->flags & OSK_LOOK_F_TEMPLATED) && T->traits_npc == 0xC00 && !(T->flags & OSK_LOOK_F_FEMALE) && T->outfit == 0xB00);
     // T-CHARS: QNAM skin colour + HCLF hair colour of the traits NPC (the templated NPC inherits them)
     if (L) {
-        CHECK(((const OskRecTableHeader *)npca->bytes.data())->row_size == 64);
+        CHECK(((const OskRecTableHeader *)npca->bytes.data())->row_size == OSK_REC_NPC_LOOK_SIZE);
         CHECK(L->skin_color[0] == 204 && L->skin_color[1] == 153 && L->skin_color[2] == 128 && L->skin_color[3] == 1);
         CHECK(L->hair_color[0] == 0x30 && L->hair_color[1] == 0x20 && L->hair_color[2] == 0x10 && L->hair_color[3] == 1);
     }

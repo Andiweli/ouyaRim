@@ -1027,5 +1027,16 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - HOST, all 10,504 placed actors against Skyrim.esm: 1,323 wrongly ignored the player before, 0 after; none attacks who should not.
     - HOST, live: 56 kinds of those 1,323, each with the player next to it: 0 engage before, 56 after. No fights in 21 towns, inns and halls.
     - HOST, Helgen with both companions: same stages as before, within the bot's run-to-run spread.
-    - Open: levelled bandits have no weapon (no ATTA row: the converter does not follow levelled lists for inventory), so they fight
-      with their fists (5 damage), and all have the filler record's 55 health.
+    - Open: levelled enemies all have the filler record's 55 health.
+  - Enemies without weapons (branch fix/unarmed-enemies, 2026-12-20; HOST + Vita build, hardware pending). NEEDS A RECONVERSION: records
+    v8, actors v5, anims v3 (older data still runs, without the new weapons). Contracts: INTERFACES.md "What an actor fights with".
+    - Cause 1: ATTA read the placed record's own inventory. Weapons that come through a levelled NPC list, an outfit or a nested item
+      list were missing: 684 looks, about 2,770 placed actors (bandits, soldiers, guards, forsworn, hunters, draugr, skeletons).
+    - Cause 2: only the human skeleton had weapon clips, so draugr, skeletons, falmer and giants never drew what they had.
+    - HOST, all placed actors against Skyrim.esm: 0 without a weapon they should have; animals and creatures still have none.
+    - HOST, live: 150 of the newly armed kinds fought with fists before, 0 after. 755 blows of draugr, skeletons, falmer and giants,
+      all with the weapon in hand. Archers shoot.
+    - HOST, bodies: 5,868 actors hold a weapon and each has it on the body. Empty bodies 1,771 -> 33 (horses and the like).
+    - HOST, Helgen with both companions: to stage 800, no stage lost. No fights in 21 towns, inns and halls.
+    - Cost: actors_static.osk 4.1 -> 6.7 MB, its textures 33 -> 48 MB, anims.osk +0.3 MB; the draugr clip set 93 -> 373 KB in memory.
+    - Open: dwarven spheres (built-in crossbow) and shields that only an inventory list gives.

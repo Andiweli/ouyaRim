@@ -102,9 +102,13 @@ enum : u32 {
     CHEST = 0x600, BANDIT = 0x700, BANDIT_T = 0x701, OUTFIT = 0x800, ARMA_HELM = 0x900, MISSING = 0x999,
     SOLDIER_T = 0x710, SOLDIER_M = 0x711, SOLDIER = 0x712, SOLDIER_LVL = 0x713, SOLDIER_TRAITS = 0x714, NAMELESS = 0x715,
     LOOP_A = 0x716, LOOP_B = 0x717, LVLN_SOLDIER = 0x71F,
+    LVL_BANDIT = 0x720, BANDIT_PICK = 0x721, LVLN_BANDIT = 0x722, LVL_SWORDS = 0x504,
     PURSE = 0xA00, NEST = 0xA01, BENCH = 0xA02, CUPBOARD = 0xA03,
 };
 
+static void test_carries(u32 npc, u32 *inventory, u32 *weapon) {
+    *inventory = npc == LVL_BANDIT ? BANDIT_PICK : 0, *weapon = npc == LVL_BANDIT ? DAGGER : 0;
+}
 static OskRecNpcLook g_look_lvl, g_look_traits;
 static const OskRecNpcLook *test_look(u32 npc) {
     return npc == SOLDIER_LVL ? &g_look_lvl : npc == SOLDIER_TRAITS ? &g_look_traits : nullptr;
@@ -180,6 +184,7 @@ static std::string build_pak() {
     lv(LVL_ALL, 0, 4, {1, 0xF, 10, 1, LVL_PICK, 1, 10, GREATSWORD, 1});
     lv(LVL_NONE, 100, 0, {1, GEM, 1});
     lv(LVL_EACH, 0, 3, {1, GEM, 1, 1, POTION, 1});
+    lv(LVL_SWORDS, 0, 0, {1, GREATSWORD, 1});
     {
         OskRecCont r{};
         r.name = strp.add("Chest");
@@ -198,6 +203,12 @@ static std::string build_pak() {
         t.template_form = BANDIT, t.template_flags = 0x100;
         t.inventory = npc.list({KEY, 1}, 2);
         npc.put(BANDIT_T, t);
+        /* a bandit whose inventory a levelled list of NPC_s picks */
+        OskRecNpc q{}, p{};
+        q.inventory = npc.list({0xF, 5, IRON_SWORD, 1, LVL_SWORDS, 1, BOW, 1}, 2), q.outfit = OUTFIT;
+        npc.put(BANDIT_PICK, q);
+        p.template_form = LVLN_BANDIT, p.template_flags = 0x100;
+        npc.put(LVL_BANDIT, p);
         /* issue #16: SOLDIER -> SOLDIER_M -> SOLDIER_T "Stormcloak Soldier"; the others through a levelled list */
         auto tpl = [&](u32 f, const char *n, u32 of) {
             OskRecNpc x{};
@@ -395,6 +406,23 @@ static void test_loot() {
     CHECK_EQ(osk_inv_count(&ib, 0xF), 5);
     CHECK_EQ(osk_inv_count(&ib, CUIRASS), 1);
     CHECK_EQ(osk_loot_resolve_npc(MISSING, 3, 1, &ib), 0);
+    // one whose inventory is behind a levelled list: nothing without the converter's pick; with it the pick's things, and
+    // the weapon it was seen with in place of the one the lists rolled (its own sword and the bow stay)
+    osk_inv_init(&ib, b, 48);
+    CHECK_EQ(osk_loot_resolve_npc(LVL_BANDIT, 3, 1, &ib), 0);
+    osk_items_set_npc_carries_fn(test_carries);
+    osk_loot_resolve_npc(LVL_BANDIT, 3, 1, &ib);
+    CHECK_EQ(osk_inv_count(&ib, 0xF), 5);
+    CHECK_EQ(osk_inv_count(&ib, CUIRASS), 1);
+    CHECK_EQ(osk_inv_count(&ib, DAGGER), 1);
+    CHECK_EQ(osk_inv_count(&ib, GREATSWORD), 0);
+    CHECK_EQ(osk_inv_count(&ib, IRON_SWORD), 1);
+    CHECK_EQ(osk_inv_count(&ib, BOW), 1);
+    osk_inv_init(&ib, b, 48);
+    osk_loot_resolve_npc(BANDIT_T, 3, 1, &ib);
+    CHECK_EQ(osk_inv_count(&ib, 0xF), 5);
+    CHECK_EQ(osk_inv_count(&ib, DAGGER), 0);
+    osk_items_set_npc_carries_fn(nullptr);
 }
 
 static void test_player() {

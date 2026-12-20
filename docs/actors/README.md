@@ -168,11 +168,11 @@ matrices 24 × 6 KB, job poses 8 × 2 × 8.3 KB, clips and skeletons about 250 K
 | `PACK` | PACK form id | `OskRecPackage` 48 B: procedure class (template chain resolved: Sleep > Eat > Sit > Sandbox > UseIdleMarker > Patrol > Wander > Follow/Escort > Travel > Wait), PSDT schedule (month, day of week, date, hour, minute, duration), preferred speed, PLDT location + PTDA target as stored, condition list (4 u32 each, not evaluated), flags (conditions, quest-stage/running = false at game start, alias, template) |
 | `ASCH` | ACHR form id | `OskRecActorSched` 16 B + entries of 8 u32 (`OskRecSchedEntry`): the actor's packages in priority order (NPC PKID after the TPLT "use AI packages" chain, then the DPLT default list) with the location RESOLVED per actor: near reference, in cell (own cell = placement, other interiors = the teleport marker of a door into the cell, exterior cells = cell centre), near editor location, near linked ref (XLKR). Rows only for actors that change cell or move > 1024 u. |
 | `ADOR` | door REFR form id | `OskDoorLink` (osk/cell_ext.h, `ref_index` = 0xFFFF) for every XTEL door touching a cell a schedule uses, both directions. Door A's cell = partner's destination; A's approach point = the partner's teleport marker. |
-| `ATTA` | NPC_ form id | `OskRecList` of 4 u32: static mesh key, bone name hash (`WeaponSword`, `WeaponDagger`, `WeaponAxe`, `WeaponMace`, `WeaponBack`, `WeaponBow`, `WeaponCrossBow`), WEAP form: first weapon of the NPC inventory (TPLT inventory chain, LVLI picked by NPC id). |
+| `ATTA` | NPC_ form id | `OskRecList` of 4 u32: static mesh key, bone name hash (`WeaponSword`, `WeaponDagger`, `WeaponAxe`, `WeaponMace`, `WeaponBack`, `WeaponBow`, `WeaponCrossBow`), WEAP form: the weapon the actor fights with, rolled once from its inventory and outfit (template chain through levelled NPC lists, levelled item lists; INTERFACES.md "What an actor fights with"). |
 
 Skyrim LE (`records_report.txt`): 1,777 packages used (507 with conditions, 254 of those quest stage/running), 1,273
-scheduled actors (3,980 entries, 6 unresolved alias/missing-ref entries dropped), 824 door links over 265 cells, 1,157
-NPC looks with a sheathed weapon, 84 static attachment meshes. Tables: ASCH 153 KB, PACK 104 KB, ADOR 46 KB, ATTA 32 KB.
+scheduled actors (3,980 entries, 6 unresolved alias/missing-ref entries dropped), 824 door links over 265 cells, 1,932
+NPC looks with a sheathed weapon, 112 static attachment meshes. Tables: ASCH 153 KB, PACK 104 KB, ADOR 46 KB, ATTA 53 KB.
 
 Static attachments (weapons + NPCA shields, which are static NIFs) are converted from `actors_static_needed.txt`:
 ```
