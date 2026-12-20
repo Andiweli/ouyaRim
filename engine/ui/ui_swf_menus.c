@@ -221,7 +221,6 @@ static struct {
     double saved[16];
     int nsaved, to_tween;
     int barter, gift;
-    f32 rate;    /* what the merchant asks for a thing of value 1, and the other way */
     /* Live-NPC pickpocket preview state (set via osk_ui_set_pickpocket before opening container menu). */
     int pickpocket, pp_target_skill, pp_sleeping, pp_detected;
     u32 pp_target_ref;
@@ -716,25 +715,36 @@ static void barter_check_refresh(const OskUiBarter *b) {
     }
 }
 
-static void barter_open(void) {
-    const OskUiBarter *b = ui_inv_barter();
-    barter_check_refresh(b);
+/* What this merchant asks for a thing of value 1, and gives for one. The Speech formula, its limits and the perks' own entries
+ * are osk_merchant_prices; on top come the bonuses the game keeps in the SpeechcraftMod and SpeechcraftPowerMod values, which
+ * PerkSkillBoosts and AlchemySkillBoosts turn into buy x (1 - v / 100) and sell x (1 + v / 100). */
+static void barter_prices(const OskUiBarter *b, f32 *buy, f32 *sell) {
+    static OskRecGmstCache c[2];
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
-    /* Skyrim LE: do NOT pre-clamp speech to 100; Allure requires opposite-sex merchant; sell capped at fBarterSellMax (0.95). */
-    const f32 sk = skill(OSK_AV_SPEECHCRAFT);
-    const int opp_sex = (b && b->opposite_sex) || (W.ctx && W.ctx->barter_opposite_sex && W.ctx->barter_opposite_sex());
-    const f32 perk_bonus = osk_perk_haggling_bonus(ui_has_perk_cb, NULL) +
-                           (opp_sex && ui_has_perk_cb(NULL, OSK_PERK_ALLURE) ? 0.10f : 0.f) +
-                           (eb.fortify_barter + s_ui_bless_barter_bonus) * 0.01f;
+    /* entries with a condition on the merchant (Allure, the College's vendors) need to know who that is */
+    const struct OskPerkOwner *perks = W.ctx && b->merchant_ref ? W.ctx->perks : NULL;
+    osk_merchant_prices(skill(OSK_AV_SPEECHCRAFT), perks, b->merchant_ref, buy, sell); /* speech is not limited to 100 */
+    if (!perks) { /* a caller that only knows which perks there are */
+        *buy *= osk_perk_haggling_buy_mult(ui_has_perk_cb, NULL);
+        *sell *= 1.f + osk_perk_haggling_bonus(ui_has_perk_cb, NULL);
+        if ((b->opposite_sex || (W.ctx && W.ctx->barter_opposite_sex && W.ctx->barter_opposite_sex())) && ui_has_perk_cb(NULL, OSK_PERK_ALLURE))
+            *buy *= OSK_PERK_ALLURE_BUY_MULT, *sell *= OSK_PERK_ALLURE_SELL_MULT;
+    }
+    const f32 boost = (eb.fortify_barter + s_ui_bless_barter_bonus) * 0.01f;
+    *buy = fmaxf(*buy * (1.f - boost), fmaxf(osk_rec_gmst_f32_cached(&c[0], "fMinBuyMult", 1.05f), 1.f));
+    *sell = fminf(*sell * (1.f + boost), fminf(osk_rec_gmst_f32_cached(&c[1], "fMaxSellMult", 1.f), 1.f));
+}
+
+static void barter_open(void) {
+    const OskUiBarter *b = ui_inv_barter();
+    f32 buy, sell;
+    barter_check_refresh(b);
+    barter_prices(b, &buy, &sell);
     V.barter = 1;
     V.pickpocket = 0;
-    V.rate = (3.3f - (3.3f - 2.0f) * (sk / 100.0f)) / (1.0f + perk_bonus); /* fBarterMax, fBarterMin */
-    if (V.rate < 1.05f) V.rate = 1.05f; /* fBarterBuyMin */
-    f32 sell_mult = 1.0f / V.rate;
-    if (sell_mult > 0.95f) sell_mult = 0.95f; /* fBarterSellMax */
     open_lists(ui_inv_container(NULL));
-    SwfVal a[2] = {swf_num(V.rate), swf_num(sell_mult)};
+    SwfVal a[2] = {swf_num(buy), swf_num(sell)};
     swf_delegate(W.p, "SetBarterMultipliers", 2, a);
     swfm_call("Menu_mc.ShowItemsList", 0, NULL);
 }

@@ -141,6 +141,7 @@ enum {
     OSK_REFL_FX_ONLOAD = 0x00001000,     /* exterior ref of an FX* presentation script (own or base): OnLoad when near */
     OSK_REFL_BASE_SCRIPT = 0x00002000,   /* issue #9 (records v1.6): non-persistent REFR whose base ACTI carries a script
                                             (Standing Stones, shrines); attach the base's VMAD scripts to the ref */
+    OSK_REFL_PARENT_ACTIVATE_ONLY = 0x00008000, /* REFR.XAPD bit 0: player cannot activate directly; activated only by XAPR parent */
     OSK_REFL_ACTOR = 0x80000000u         /* ACHR */
 };
 typedef struct OskRecRefLoc {

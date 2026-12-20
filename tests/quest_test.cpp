@@ -2817,6 +2817,14 @@ static void test_ghidra_audit_quest_fixes() {
         osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
         CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 60.f) < 1e-3f);
         CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 1, &base) && std::fabs(base - 100.f) < 1e-3f);
+        { /* the game takes it over when the actor comes near, and only once */
+            f32 full = 70.f, hurt = 0.f;
+            osk_quest_actor_value_take(qs, REF_NPC1, OSK_AV_IDX_HEALTH, &full, &hurt);
+            CHECK(full == 70.f && std::fabs(hurt - 40.f) < 1e-3f);
+            osk_quest_actor_value_take(qs, REF_NPC1, OSK_AV_IDX_HEALTH, &full, &hurt);
+            CHECK(full == 70.f && hurt == 0.f);
+            osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
+        }
         // Condition OSK_CF_GET_BASE_ACTOR_VALUE == 100 must pass even while current health is 60!
         OskRecCond c{};
         c.op = OSK_COND_EQ; c.func = OSK_CF_GET_BASE_ACTOR_VALUE; c.value.f = 100.f; c.param1 = OSK_AV_IDX_HEALTH;

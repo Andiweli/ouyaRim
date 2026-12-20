@@ -480,20 +480,38 @@ int osk_q_ref_loaded(const OskQuestSys *qs, u32 form) {
 
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction) { return osk_q_faction_rank(qs, actor, faction) >= 0; }
 
+/* The other side of a load door (XTEL): one lock holds both. The data has it on one side only, for most shops the inside. */
+u32 osk_quest_door_partner(const OskQuestSys *qs, u32 ref) {
+    const OskRecDoor *d = qs && ref && qs->t.door ? (const OskRecDoor *)osk_rec_find(qs->t.door, ref) : NULL;
+    return d && d->dest_door != ref && osk_rec_find(qs->t.door, d->dest_door) ? d->dest_door : 0;
+}
+
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
-    const RefState *r = ref ? osk_q_ref((OskQuestSys *)qs, ref, 0) : NULL;
-    if (level) *level = r ? r->lock_level : 0;
-    if (!r || !(r->flags & RS_LOCKED_SET)) return -1;
-    return (r->flags & RS_LOCKED) != 0;
+    OskQuestSys *q = (OskQuestSys *)qs;
+    if (level) *level = 0;
+    if (!qs || !ref) return -1;
+    const RefState *r = osk_q_ref(q, ref, 0);
+    const u32 other = osk_quest_door_partner(qs, ref);
+    const RefState *o = other ? osk_q_ref(q, other, 0) : NULL;
+    if (level) *level = r && r->lock_level ? r->lock_level : o ? o->lock_level : 0;
+    const int hours = osk_q_door_hours(q, ref);
+    const RefState *s = r && (r->flags & RS_LOCKED_SET) ? r : o && (o->flags & RS_LOCKED_SET) ? o : NULL;
+    if (s && !(hours == 0 && (s->flags & RS_LOCK_BROKEN))) return (s->flags & RS_LOCKED) != 0;
+    if (s) { /* opening time: the owner has seen to the forced lock, it holds again from tonight on */
+        RefState *w[2] = {osk_q_ref(q, ref, 0), other ? osk_q_ref(q, other, 0) : NULL};
+        for (u32 i = 0; i < 2; i++) if (w[i]) w[i]->flags &= ~(u32)(RS_LOCKED_SET | RS_LOCK_BROKEN);
+    }
+    return hours;
 }
 
 int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref) {
     if (!qs || !ref) return 0;
-    const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
-    if (r && (r->flags & RS_LOCKED_SET)) return (r->flags & RS_LOCKED) != 0;
+    const int st = osk_quest_ref_lock(qs, ref, NULL);
+    if (st >= 0) return st;
     if (qs->t.door) {
         const OskRecDoor *d = (const OskRecDoor *)osk_rec_find(qs->t.door, ref);
-        if (d && (d->flags & 0x100u)) return 1;
+        const OskRecDoor *o = d ? (const OskRecDoor *)osk_rec_find(qs->t.door, d->dest_door) : NULL;
+        if ((d && (d->flags & 0x100u)) || (o && (o->flags & 0x100u))) return 1;
     }
     const OskRecRefLoc *l = osk_q_refl(qs, ref);
     return l && (l->flags & OSK_REFL_LOCKED_BIT) != 0;
@@ -505,16 +523,21 @@ int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner) {
     return k != NULL;
 }
 
+static void lock_flags(OskQuestSys *qs, u32 ref, u32 clear, u32 set) {
+    const u32 side[2] = {ref, osk_quest_door_partner(qs, ref)};
+    for (u32 i = 0; i < 2; i++) {
+        RefState *r = side[i] ? osk_q_ref(qs, side[i], 1) : NULL;
+        if (r) r->flags = (r->flags & ~clear) | set;
+    }
+}
 void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked) {
-    RefState *r = ref ? osk_q_ref(qs, ref, 1) : NULL;
-    if (!r) return;
-    r->flags |= RS_LOCKED_SET;
-    if (locked) r->flags = (r->flags | RS_LOCKED) & ~(u32)RS_LOCK_BROKEN; /* a lock that holds again */
-    else r->flags &= ~RS_LOCKED;
+    if (!qs || !ref) return;
+    /* (a lock that is locked again is not broken any more) */
+    if (locked) lock_flags(qs, ref, RS_LOCK_BROKEN, RS_LOCKED_SET | RS_LOCKED);
+    else lock_flags(qs, ref, RS_LOCKED, RS_LOCKED_SET);
 }
 void osk_quest_ref_set_lock_broken(OskQuestSys *qs, u32 ref) {
-    RefState *r = qs && ref ? osk_q_ref(qs, ref, 1) : NULL;
-    if (r) r->flags = (r->flags | RS_LOCKED_SET | RS_LOCK_BROKEN) & ~(u32)RS_LOCKED;
+    if (qs && ref) lock_flags(qs, ref, RS_LOCKED, RS_LOCKED_SET | RS_LOCK_BROKEN);
 }
 
 int osk_quest_door_open(const OskQuestSys *qs, u32 ref) {

@@ -154,9 +154,12 @@ static int open_stream(OskAudio *a, OskStream *s)
         }
     }
     u32 total = (h->num_frames + h->block_frames - 1) / h->block_frames;
-    return osk_stream_ring_init(&s->ring, s->buf, a->cfg.stream_chunk_bytes, a->cfg.stream_chunks,
-                                (u32)h->block_bytes * h->channels, total, loop, loop_start / h->block_frames,
-                                (loop_end - 1) / h->block_frames + 1);
+    if (!osk_stream_ring_init(&s->ring, s->buf, a->cfg.stream_chunk_bytes, a->cfg.stream_chunks,
+                              (u32)h->block_bytes * h->channels, total, loop, loop_start / h->block_frames,
+                              (loop_end - 1) / h->block_frames + 1))
+        return 0;
+    osk_stream_ring_set_loop_count(&s->ring, s->loop_count); /* the mixer leaves the loop after as many passes */
+    return 1;
 }
 
 int osk_audio_pump_io(void)

@@ -342,6 +342,13 @@ static void voice_mix(OskAudio *a, const OskGameVoice *g, u32 slot, f32 *volume,
         if (uw_lpf < *lpf)
             *lpf = uw_lpf;
     }
+    /* A NaN never compares as a change, so one bad position would leave the voice silent for good. */
+    if (!(v >= 0.0f))
+        v = 0.0f;
+    if (*pan != *pan)
+        *pan = 0.0f;
+    if (*lpf != *lpf)
+        *lpf = 1.0f;
     *volume = v;
 }
 
@@ -354,7 +361,7 @@ static f32 effective_pitch(const OskAudio *a, const OskGameVoice *g)
         if (moving)
             p *= osk_audio_doppler_pitch(a->listener.pos, a->listener_vel, g->pos, g->vel, a->doppler_scale);
     }
-    return p;
+    return p == p ? p : 1.0f;
 }
 
 static void send_gain(OskAudio *a, u32 slot)
@@ -405,8 +412,6 @@ static int pick_slot(OskAudio *a, u8 priority)
             victim_score = score;
         }
     }
-    if (victim >= 0)
-        atomic_fetch_add(&a->stolen, 1);
     return victim;
 }
 
@@ -468,8 +473,13 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
             if (atomic_load_explicit(&a->streams[i].state, memory_order_acquire) == STREAM_FREE)
                 stream_slot = (int)i;
         if (stream_slot < 0) {
-            atomic_fetch_add(&a->rejected, 1);
-            return 0;
+            /* Every stream is taken (music crossfade, beds): a sound of moderate size, such as a long voice
+             * line, plays from memory rather than not at all. */
+            if (p.category == OSK_SCAT_MUSIC || e->size / 4u > a->cfg.stream_threshold) {
+                atomic_fetch_add(&a->rejected, 1);
+                return 0;
+            }
+            stream = 0;
         }
     }
     int slot = pick_slot(a, p.priority);
@@ -498,6 +508,8 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
         atomic_fetch_add(&a->cache[cache_slot].refs, 1);
     }
 
+    if (slot_busy(a, (u32)slot))
+        atomic_fetch_add(&a->stolen, 1);
     u32 gen = (a->game[slot].gen + 1) & 0xffffff;
     g.gen = gen ? gen : 1;
     g.sent_volume = volume;
@@ -518,14 +530,36 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     return (g.gen << 8) | (u32)slot;
 }
 
+static void send_stop(OskAudio *a, u32 slot)
+{
+    OskGameVoice *g = &a->game[slot];
+    const OskCmd c = { .type = CMD_STOP, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = g->stop_fade };
+    g->stop_pending = !push(a, &c);
+}
+
+static void send_reverb(OskAudio *a)
+{
+    const OskAudioReverb *r = &a->reverb_game;
+    const OskCmd c = { .type = CMD_REVERB, .cache = -1, .stream = -1,
+                       .a = r->wet, .b = r->decay, .c = r->damping, .d = r->delay_ms,
+                       .e = r->early_wet, .f = r->early_delay_ms, .g = r->diffusion, .h = r->transition_sec };
+    a->reverb_pending = !push(a, &c);
+}
+
+static void send_pause(OskAudio *a)
+{
+    const OskCmd c = { .type = CMD_PAUSE, .gen = a->pause_game, .cache = -1, .stream = -1 };
+    a->pause_pending = !push(a, &c);
+}
+
 void osk_audio_stop(OskVoice h, f32 fade)
 {
     u32 slot;
     OskGameVoice *g = lookup(h, &slot);
     if (!g)
         return;
-    OskCmd c = { .type = CMD_STOP, .slot = (u8)slot, .gen = g->gen, .cache = -1, .stream = -1, .a = fade };
-    push(osk_audio_state, &c);
+    g->stop_fade = fade;
+    send_stop(osk_audio_state, slot);
     g->stopping = 1; /* first in line for stealing while it fades */
     g->priority = 0;
 }
@@ -652,10 +686,7 @@ void osk_audio_set_reverb(const OskAudioReverb *rev)
         r.transition_sec = rev->transition_sec;
     }
     a->reverb_game = r;
-    OskCmd c = { .type = CMD_REVERB, .cache = -1, .stream = -1,
-                 .a = r.wet, .b = r.decay, .c = r.damping, .d = r.delay_ms,
-                 .e = r.early_wet, .f = r.early_delay_ms, .g = r.diffusion, .h = r.transition_sec };
-    push(a, &c);
+    send_reverb(a);
 }
 
 void osk_audio_set_reverb_ssc(const OskSscReverb *revb, f32 transition_sec)
@@ -918,9 +949,18 @@ void osk_audio_update(const OskAudioListener *listener)
     }
     if (listener)
         a->listener = *listener;
+    /* Commands that found the queue full. Losing one would leave a sound looping, a room's echo outdoors or a
+     * category silent for good, so they are sent again (gain and pitch repeat themselves below). */
+    if (a->pause_pending)
+        send_pause(a);
+    if (a->reverb_pending)
+        send_reverb(a);
     for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
-        if (slot_busy(a, i))
+        if (slot_busy(a, i)) {
+            if (a->game[i].stop_pending)
+                send_stop(a, i);
             send_gain(a, i);
+        }
 }
 
 void osk_audio_set_master_volume(f32 v)
@@ -971,9 +1011,10 @@ void osk_audio_set_underwater(f32 depth)
 
 void osk_audio_set_paused(u32 mask)
 {
-    OskCmd c = { .type = CMD_PAUSE, .gen = mask, .cache = -1, .stream = -1 };
-    if (osk_audio_state)
-        push(osk_audio_state, &c);
+    if (!osk_audio_state)
+        return;
+    osk_audio_state->pause_game = mask;
+    send_pause(osk_audio_state);
 }
 
 /* ---- music ---- */

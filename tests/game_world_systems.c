@@ -481,7 +481,7 @@ static void test_crime_and_pickpocket(void) {
 
     /* CRIM save chunk round-trip */
     osk_crime_report(&c, OSK_HOLD_EASTMARCH, OSK_CRIME_HORSE_THEFT, 0, 0x4001u);
-    static u8 buf[4096];
+    static u8 buf[sizeof(OskCrimeSave) + 1024];
     OskSaveWriter w;
     osk_save_writer_init(&w, buf, sizeof buf);
     OskCrimeSave sv;

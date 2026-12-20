@@ -180,18 +180,22 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     // levers, chests of puzzles... Placed non-persistent, nothing else put their refs in REFL, so the engine had no
     // placement to attach the base's script to and offered no activation. Their refs go into REFL flagged
     // OSK_REFL_BASE_SCRIPT.
-    std::unordered_set<u32> scripted_acti;
+    // The same for talking activators (TACT) and movable statics (MSTT) that carry a script (none in Skyrim.esm, some in
+    // plugins).
+    std::unordered_set<u32> scripted_acti, acti_bases;
     {
         RecordData bd;
         for (const Record &r : lo.records()) {
-            if (r.type != tag("ACTI") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, bd)) continue;
+            const bool acti = r.type == tag("ACTI");
+            if ((!acti && r.type != tag("TACT") && r.type != tag("MSTT")) || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, bd)) continue;
+            if (acti) acti_bases.insert(r.form_id);
             const Subrecord *v = bd.find(T_VMAD);
-            if (v && vmad_names(*v, "shouttrigger")) shout_bases.insert(r.form_id);
-            if (v && vmad_first_script(*v).rfind("fx", 0) == 0) fx_bases.insert(r.form_id);
+            if (acti && v && vmad_names(*v, "shouttrigger")) shout_bases.insert(r.form_id);
+            if (acti && v && vmad_first_script(*v).rfind("fx", 0) == 0) fx_bases.insert(r.form_id);
             if (v && !vmad_first_script(*v).empty()) scripted_acti.insert(r.form_id);
         }
     }
-    int base_script_refs = 0;
+    int base_script_refs = 0, parent_only = 0;
     RecordData rb;
     auto ref_base = [&](const Record &r) -> u32 {
         if (u32 b = body_base(r)) return lo.resolve(r.plugin, b);
@@ -211,7 +215,9 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if (r.type == T_ACHR) achr.push_back(&r);
         else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); else if (!(r.flags & 0x400)) ext_cells.push_back(&r); }
         else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD) || body_has(r, tag("XESP")) ||
-                 body_has(r, tag("XLKR")) || body_has(r, tag("XLOC"))) refr.push_back(&r);
+                 body_has(r, tag("XLKR")) || body_has(r, tag("XLOC")) || body_has(r, tag("XAPR")) ||
+                 body_has(r, tag("XAPD"))) refr.push_back(&r); // XAPR / XAPD: what its activate parents do to it
+        else if (body_has(r, tag("XPRM")) && acti_bases.count(ref_base(r))) refr.push_back(&r); // every trigger box
         else if (!shout_bases.empty() && shout_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
         else if (r.parent_world && !fx_bases.empty() && fx_bases.count(lo.resolve(r.plugin, body_base(r)))) refr.push_back(&r);
         else if (!scripted_acti.empty() && scripted_acti.count(ref_base(r))) refr.push_back(&r);
@@ -290,6 +296,10 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         x.flags = (r.flags & (OSK_REFL_PERSISTENT | OSK_REFL_INITIALLY_DISABLED)) | (r.type == T_ACHR ? OSK_REFL_ACTOR : 0u) |
                   (r.type == T_ACHR && (r.flags & OSK_REFL_STARTS_DEAD) ? OSK_REFL_STARTS_DEAD : 0u) |
                   (d.find(tag("XLOC")) != nullptr ? 0x00004000u : 0u); /* T-QUEST4 + XLOC locked flag */
+        if (const Subrecord *s = d.find(tag("XAPD")); s && s->size >= 1 && s->data[0] & 1) {
+            x.flags |= kReflParentActivateOnly;
+            parent_only++;
+        }
         if (r.type == T_REFR && x.base && scripted_acti.count(x.base)) {
             x.flags |= OSK_REFL_BASE_SCRIPT;
             base_script_refs++;
@@ -327,6 +337,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     // Activate parents: a ref lists the refs whose activation activates it. Kept for children that carry a script (their
     // own or their base's): nothing else reacts to an activation at runtime.
     TableB txapr(tag("XAPR"), sizeof(OskRecXapr));
+    std::set<u32> activate_parents;  // of every such ref, scripted or not (doors: osk-doors' DXAP)
     {
         std::map<u32, std::vector<u32>> kids;
         std::unordered_map<u32, bool> base_scripted;
@@ -336,6 +347,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             const Subrecord *nm = d.find(tag("NAME"));
             if (!nm || nm->size < 4) continue;
             u32 base = lo.resolve(r.plugin, rd32(nm->data));
+            for (const auto &s : d.subs())
+                if (s.type == tag("XAPR") && s.size >= 4) activate_parents.insert(lo.resolve(r.plugin, rd32(s.data)));
             bool scripted = d.find(T_VMAD) != nullptr;
             if (!scripted) {
                 auto it = base_scripted.find(base);
@@ -606,6 +619,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             }
         }
     }
+    // The refs whose activation activates others (levers, chains): the engine needs their placement.
+    extra_refs.insert(activate_parents.begin(), activate_parents.end());
     // Refs named by aliases or locations that are not yet in REFL (non-persistent): add them.
     for (auto &w : quests)
         for (auto &a : w.aliases)
@@ -671,6 +686,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     appendf(rep, "  FX presentation refs (OnLoad when near, exteriors): %d\n", st.fx_onload);
     appendf(rep, "  refs of scripted activator bases (issue #9, OSK_REFL_BASE_SCRIPT): %d (%zu scripted ACTI bases)\n",
             base_script_refs, scripted_acti.size());
+    appendf(rep, "  refs only their activate parents activate (XAPD bit 0, REFL flag 0x%x): %d\n", kReflParentActivateOnly,
+            parent_only);
     appendf(rep, "  alias extras (QALX): %zu quests; spells %d, items %d, factions %d, packages %d, keywords %d\n",
             tqalx.rows.size(), qalx_kind[0], qalx_kind[1], qalx_kind[2], qalx_kind[3], qalx_kind[4]);
     appendf(rep, "  globals %d, locations %d, script-relevant refs (REFL) %d (persistent REFR + ACHR + VMAD REFR + alias/location refs)\n",

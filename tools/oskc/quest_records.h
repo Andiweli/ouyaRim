@@ -23,6 +23,11 @@ struct QuestSink {
     std::function<void(const esm::Record &, const std::string &edid)> note;  // EDID/FDIR registration
 };
 
+// OskRecRefLoc.flags (REFL): REFR XAPD bit 0, "Parent Activate Only": using the ref itself does nothing, only its activate
+// parents (XAPR) activate it. A free bit of the row (the record flag of that value is not stored there), so older readers
+// are not affected. To be named OSK_REFL_PARENT_ACTIVATE_ONLY in osk/records_quest.h by the engine side.
+constexpr u32 kReflParentActivateOnly = 0x00008000u;
+
 struct QuestStats {
     int quests = 0, stages = 0, logs = 0, objectives = 0, targets = 0, aliases = 0, aliases_resolved = 0;
     int start_game_enabled = 0, globals = 0, refs = 0, locations = 0;

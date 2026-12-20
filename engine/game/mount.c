@@ -7,6 +7,7 @@
 #include "game/game_math.h"
 
 #define HORSE_SKIN 0.5f
+#define MOUNT_RESUME_DIST 256.f /* the rider of a saved game is in the saddle, not further from the horse */
 #define MOUNT_BOW_MIN_S 0.8f
 #define MOUNT_BOW_DRAW_S 1.6667f
 #define MOUNT_BOW_MIN_POWER 0.35f
@@ -38,6 +39,7 @@ int osk_mount_enter(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 headi
     if (!m || !horse_ref || !pos || !finite3(pos) || !isfinite(heading)) return 0;
     const int same_horse = (m->horse_ref == horse_ref && m->max_stamina > 0.f);
     m->active = 1;
+    m->resume_ref = 0;
     m->horse_ref = horse_ref;
     gm_copy(m->pos, pos);
     gm_copy(m->prev_pos, pos);
@@ -107,6 +109,7 @@ void osk_mount_set_owned_horse(OskMountState *m, u32 horse_ref, const f32 pos[3]
 u32 osk_mount_owned_horse(const OskMountState *m) { return m ? m->owned_horse_ref : 0u; }
 
 int osk_mount_fast_travel_transfer(OskMountState *m, const f32 dest_pos[3], f32 dest_heading) {
+    if (m) m->resume_ref = 0;
     if (!m || !m->owned_horse_ref || !dest_pos || !finite3(dest_pos) || !isfinite(dest_heading)) return 0;
     gm_copy(m->owned_horse_pos, dest_pos);
     m->owned_horse_heading = wrap_pi(dest_heading);
@@ -396,18 +399,53 @@ void osk_mount_save_fill(const OskMountState *m, OskMountSave *out) {
     out->owned_horse_ref = m->owned_horse_ref;
     gm_copy(out->owned_horse_pos, m->owned_horse_pos);
     out->owned_horse_heading = m->owned_horse_heading;
+    out->ridden_ref = m->active ? m->horse_ref : m->resume_ref;
+    if (out->ridden_ref) {
+        gm_copy(out->ridden_pos, m->pos);
+        out->ridden_heading = m->heading;
+        out->stamina = m->stamina;
+        out->max_stamina = m->max_stamina;
+        out->stamina_exhausted = m->stamina_exhausted;
+    }
 }
 
 int osk_mount_save_apply(OskMountState *m, const void *chunk, u32 size) {
-    if (!m || !chunk || size < sizeof(OskMountSave)) return 0;
+    if (!m || !chunk || size < OSK_MOUNT_SAVE_V1) return 0;
     OskMountSave v;
-    memcpy(&v, chunk, sizeof v);
+    u32 ver;
+    memcpy(&ver, chunk, sizeof ver);
+    if (ver >= 2u && size < sizeof v) return 0;
+    memset(&v, 0, sizeof v);
+    memcpy(&v, chunk, ver >= 2u ? sizeof v : OSK_MOUNT_SAVE_V1);
+    if (v.ridden_ref && (!finite3(v.ridden_pos) || !isfinite(v.ridden_heading) || !isfinite(v.max_stamina) || v.max_stamina <= 0.f ||
+                         !(v.stamina >= 0.f && v.stamina <= v.max_stamina)))
+        return 0;
     if (v.version < 1u || !finite3(v.owned_horse_pos) || !isfinite(v.owned_horse_heading)) return 0;
     m->owned_horse_ref = v.owned_horse_ref;
     gm_copy(m->owned_horse_pos, v.owned_horse_pos);
     m->owned_horse_heading = wrap_pi(v.owned_horse_heading);
+    m->active = 0;
+    m->resume_ref = v.ridden_ref;
+    if (v.ridden_ref) {
+        m->horse_ref = v.ridden_ref; /* osk_mount_enter keeps the stamina of the same horse */
+        gm_copy(m->pos, v.ridden_pos);
+        m->heading = wrap_pi(v.ridden_heading);
+        m->stamina = v.stamina;
+        m->max_stamina = v.max_stamina;
+        m->stamina_exhausted = (u8)(v.stamina_exhausted != 0);
+    }
     m->rev++;
     return 1;
+}
+
+int osk_mount_resume(OskMountState *m, const f32 player_pos[3]) {
+    const u32 ref = osk_mount_pending(m);
+    if (!ref || !player_pos) return 0;
+    m->resume_ref = 0;
+    const f32 dx = player_pos[0] - m->pos[0], dy = player_pos[1] - m->pos[1], dz = player_pos[2] - m->pos[2];
+    if (!(dx * dx + dy * dy + dz * dz < MOUNT_RESUME_DIST * MOUNT_RESUME_DIST)) return 0; /* walked off since */
+    const f32 pos[3] = {m->pos[0], m->pos[1], m->pos[2]};
+    return osk_mount_enter(m, ref, pos, m->heading);
 }
 
 /* ============================================================================

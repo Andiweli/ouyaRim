@@ -41,7 +41,14 @@ enum { /* RefState.flags */
     RS_LOCK_BROKEN = 1u << 16 /* its lock was forced (IsLockBroken) */
 };
 
-#define OSK_Q_NEAR_USE 128
+#define OSK_Q_NEAR_USE 384
+typedef struct QNearUse { /* something near the player that can be used or broken */
+    u32 ref, base;
+    f32 pos[3], rot[3], scale; /* scale: of one the tables do not hold */
+    f32 sphere[4];             /* of what is drawn there ([3] 0 = not known) */
+    u8 use, breaks;
+    u8 gone;                   /* a script took it somewhere else */
+} QNearUse;
 #define OSK_Q_GREETERS 128 /* issue #10: non-alias force greet NPCs remembered (Skyrim has ~70) */
 typedef struct RefState {
     u32 form;           /* 0 = free slot */
@@ -476,8 +483,9 @@ struct OskQuestSys {
     u8 cl_active, cx_active, cx_on, pad_cl[1];
     /* T-QUEST8: what the player can use around them (levers, altars, scripted furniture, talking activators): a list
      * built a slice of 'REFL' at a time when the space changes (near_step); osk_quest_use_target looks in it */
-    struct { u32 ref; f32 pos[3]; u32 use, breaks; } near_use[OSK_Q_NEAR_USE];
-    u32 nnear, near_next, near_cell, near_world;
+    QNearUse near_use[OSK_Q_NEAR_USE];
+    u32 nnear, near_next, near_cell, near_world, near_alias_gen;
+    f32 near_again;
     f32 near_at[2];
     /* issue #10: NPCs that are in no alias whose own (NPC_) package list has a force greet: placed actors found in
      * 'REFL' a slice at a time (fg_next; fg_built once walked), and the loaded ones the game reports (near_actors_fn) */
@@ -504,7 +512,7 @@ struct OskQuestSys {
     u32 player_controls;
     u8 player_ai_driven, race_menu_open, camera, pad_ai;
     u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_ontrigger, n_onanimationevent;
-    u32 n_oncombatstatechanged, n_onhit;
+    u32 n_oncombatstatechanged, n_onhit, n_ontraphit, n_ontraphitstart, n_ontraphitstop;
     OskQuestAiStats ai_st;
     /* quest_more.c */
     struct { u32 ref; f32 to[3], turn[3], speed; } slides[OSK_Q_SLIDES]; /* ObjectReference.TranslateTo */
@@ -518,6 +526,7 @@ struct OskQuestSys {
     u32 talking; /* who the player talks to */
     struct { u32 actor; s16 type, value; } emotion[8]; /* TRDT emotion of the lines being said (osk_quest_set_line_emotion) */
     struct { u32 stack, actor, target; f32 left; } paths[OSK_Q_PATHS]; /* Actor.PathToReference nobody walks: there after the time it takes */
+    f32 anim_s; /* how long the game takes for what play_anim was just asked to play, 0 = it does not play it */
     OskScriptNativeFn play_anim; /* PlayAnimationAndWait without the wait (quest_ai.c: it swings the gate) */
     f32 shader_next;         /* seconds to the next look at timed effect shaders, < 0 = none */
     OskQCondNative cond_native[OSK_Q_COND_NATIVES]; /* natives that are a condition function (quest_more.c) */
@@ -658,6 +667,9 @@ void osk_q_start_complete_all(OskQuestSys *qs);
 int osk_q_start_wait(OskQuestSys *qs, u32 stack);      /* SendStoryEventAndWait: 1 = registered (latent) */
 int osk_q_start_wait_ex(OskQuestSys *qs, u32 stack, int initial_ok);
 int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start(): 0/1 done, -1 latent */
+/* Opening hours of a door from outside into a place with an owner and a lock: 1 locked now, 0 open, -1 = no such door */
+int osk_q_door_hours(OskQuestSys *qs, u32 ref);
+f32 osk_q_prop_anim(OskQuestSys *qs, u32 ref, const char *anim, const char *event); /* OSK_QDO_ANIM(_WAIT): seconds */
 int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref); /* runtime RS_LOCKED override, else ESM DOOR/REFL lock data */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
@@ -669,6 +681,11 @@ s32 osk_q_bounty(OskQuestSys *qs, u32 faction, int violent);
 u32 osk_q_crime_faction(OskQuestSys *qs, u32 actor);
 int osk_q_faction_reaction(OskQuestSys *qs, u32 a, u32 b); /* 0 neutral 1 enemy 2 ally 3 friend */
 int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b); /* GetFactionRelation between two actors */
+QNearUse *osk_q_near_slot(OskQuestSys *qs, u32 ref, const f32 pos[3]); /* its entry, a new one, or NULL: full of nearer ones */
+int osk_q_near_judge(OskQuestSys *qs, u32 ref, u32 base, QNearUse *n);  /* fills base, use, breaks */
+int osk_q_use_does(const OskQuestSys *qs, u32 ref, u32 base);           /* using it does something */
+int osk_q_in_running_alias(const OskQuestSys *qs, u32 ref);
+int osk_q_spell_aimed(const OskQuestSys *qs, u32 spell);
 void osk_q_anim_waiters(OskQuestSys *qs, u32 sender, const char *name); /* WaitForAnimationEvent: the event came */
 void osk_q_tracked_register(OskQuestSys *qs, OskScriptValue self, int on); /* RegisterForTrackedStatsEvent */
 void osk_q_more_step(OskQuestSys *qs, f32 dt); /* quest_more.c timers (WaitForAnimationEvent give-up) */

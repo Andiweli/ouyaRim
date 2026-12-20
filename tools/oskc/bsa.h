@@ -56,14 +56,20 @@ private:
     std::unordered_map<u64, u32> index_;
 };
 
+// The archives of one language beside "Skyrim - <name>.bsa", in the order they are opened: "Skyrim - Voices_German.bsa",
+// "Skyrim - Voices_de0.bsa" ... (any case). `lang` as in the string tables' names; empty = none. Skyrim (2011) keeps its
+// translated voices in "Skyrim - Voices.bsa" itself; the other names come from installs with several languages.
+std::vector<std::string> language_archives(const std::string &data_dir, const std::string &name, const std::string &lang);
+
 // Ordered set of archives; later archives override earlier ones (Update.bsa over Skyrim - *.bsa).
 class BsaSet {
 public:
     bool add(const std::string &path, std::string *err = nullptr);
     void add_archive(std::unique_ptr<BsaArchive> a);
-    // Opens Skyrim - <names>.bsa then Update.bsa (if present) from a Data directory.
+    // Opens Skyrim - <names>.bsa then Update.bsa (if present) from a Data directory. With a language, that language's
+    // archives of the same names override them (and may stand in for a missing one).
     bool open_data_dir(const std::string &data_dir, const std::vector<std::string> &names, std::string *err,
-                       const std::vector<std::string> &optional_names = {});
+                       const std::vector<std::string> &optional_names = {}, const std::string &lang = {});
     const BsaFile *find(const std::string &path, const BsaArchive **owner = nullptr) const;
     bool extract(const std::string &path, std::vector<u8> &out, std::string *err = nullptr) const;
     // All visible (non-overridden) paths, sorted.

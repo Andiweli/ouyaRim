@@ -75,12 +75,13 @@ typedef struct OskPlayerSkills {
     u32 perk_count;
     u32 uses, skill_ups, level_ups; /* counters (logs, tests) */
     u32 rev;                     /* bumped on every change */
-    /* Issue #9 (Part 3): Mod Skill Advance XP multipliers (persisted via BLES chunk; SKIL stays 100% compatible). */
+    /* Issue #9 (Part 3): Mod Skill Advance XP multipliers. The flags are rebuilt from BLES; xp_mult is in SKIL v4. */
     f32 xp_mult[OSK_SKILL_COUNT]; /* extra per-skill multiplier (<= 0 counts as 1.0) */
     u32 xp_stone_mask;            /* OSK_SKILL_STONE_* bitmask */
     u8 xp_rested;                 /* OSK_SKILL_RESTED_* */
     u8 xp_werewolf;               /* 1 = Lycanthropy (disables rested bonuses) */
     u8 xp_pad[2];
+    u32 dragon_souls;             /* absorbed and not spent yet (SKIL v4) */
     f32 bless_mod[OSK_SKILL_COUNT]; /* transient skill bonuses from blessings/shrines (rebuilt from BLES; not saved in SKIL) */
 } OskPlayerSkills;
 
@@ -222,7 +223,7 @@ int osk_skills_make_legendary(OskPlayerSkills *s, int skill, const u32 *tree_per
 /* ---- save chunk 'SKIL' (OSKV container, engine/save). Absent (saves before T-SKILLS) = new character values for the
  * current race. Fields are appended in later versions; readers take the v1 prefix of a newer chunk. */
 #define OSK_SKILLS_SAVE_CHUNK OSK_FOURCC('S', 'K', 'I', 'L')
-#define OSK_SKILLS_SAVE_VERSION 3u
+#define OSK_SKILLS_SAVE_VERSION 4u
 #define OSK_SKILLS_SAVE_V1 264u
 typedef struct OskSkillsSave {
     u32 version;                 /* OSK_SKILLS_SAVE_VERSION */
@@ -237,7 +238,9 @@ typedef struct OskSkillsSave {
     u32 uses, skill_ups, level_ups;
     u32 perk_points, attribute_ups[3]; /* v2 */
     u32 trained;                       /* v3 */
-} OskSkillsSave;                 /* 284 B */
+    u32 dragon_souls;                  /* v4 */
+    f32 xp_mult[OSK_SKILL_COUNT];      /* v4 */
+} OskSkillsSave;                 /* 360 B */
 void osk_skills_save_fill(const OskPlayerSkills *s, OskSkillsSave *out);
 /* Validates (version >= 1, size >= v1, finite values, level >= 1) and applies. Returns 1, 0 = rejected (unchanged). */
 int osk_skills_save_apply(OskPlayerSkills *s, const void *chunk, u32 size);

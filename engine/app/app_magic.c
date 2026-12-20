@@ -3,6 +3,7 @@
 #include "app/app_physics.h"
 #include "app/app.h"
 
+#include <osk/records_ext.h>
 #include <osk/records.h>
 #include <math.h>
 #include <stdio.h>
@@ -65,7 +66,7 @@ static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define MAX_POWERS 16
 #define MAX_ABILITIES 32
 #define MAX_SOUL_TRAPPED 16
-#define ABILITY_AV_MAX 128
+#define ABILITY_AV_MAX OSK_AV_NAMED_COUNT
 #define APP_MAGIC_CHUNK_ABLP OSK_FOURCC('A', 'B', 'L', 'P')
 #define APP_MAGIC_ABLP_VER 1u
 #define SHOUT_TAP_S 0.25f   /* SQUARE shorter than this = draw / sheathe */
@@ -1577,6 +1578,46 @@ u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) 
     M.on_hit = on_hit;
     return n;
 }
+int app_magic_casting(void) {
+    if (!M.ok) return 0;
+    int n = 0;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) n += M.m.hand[h].spell && M.m.hand[h].state != OSK_MAGIC_ST_IDLE && M.m.hand[h].state != OSK_MAGIC_ST_RELEASE;
+    return n > 1 && M.m.hand[0].spell == M.m.hand[1].spell ? 2 : n != 0;
+}
+#define HAZARD_STAYS 1.5f
+static struct { OskMagicHazardDef def; u64 model; } s_stands[12]; /* Skyrim.esm places 8 kinds */
+static u32 s_stands_n;
+static u32 stands_find(u32 hazd) {
+    u32 i = 0;
+    while (i < s_stands_n && s_stands[i].def.form != hazd) i++;
+    return i;
+}
+int app_magic_hazard_known(u32 hazd) {
+    u32 i = stands_find(hazd);
+    if (!M.ok || !hazd) return 0;
+    if (i < s_stands_n) return 1;
+    OskRecLookup t;
+    OskRecHazd r;
+    if (i == OSK_ARRAY_COUNT(s_stands) || !osk_rec_lookup_open(&t, OSK_FOURCC('H', 'A', 'Z', 'D'))) return 0;
+    const int ok = osk_rec_lookup_row(&t, hazd, &r, sizeof r);
+    osk_rec_lookup_close(&t);
+    OskMagicHazardDef *h = &s_stands[i].def;
+    if (!ok || !osk_magic_load_spell(&M.data, r.spell, &h->payload)) return 0;
+    h->form = hazd, h->flags = r.flags & ~(u32)(OSK_HAZD_F_INHERIT_DURATION | OSK_HAZD_F_INHERIT_RADIUS);
+    h->limit = 0; /* (the limit is for what one caster leaves) */
+    h->radius = r.radius * 21.333f, h->lifetime = HAZARD_STAYS, h->interval = r.target_interval;
+    s_stands[i].model = r.model_key;
+    s_stands_n++;
+    return 1;
+}
+void app_magic_hazard_stands(u32 hazd, const f32 pos[3]) {
+    const u32 i = stands_find(hazd);
+    if (!M.ok || i == s_stands_n) return;
+    const OskMagicHazardDef *h = &s_stands[i].def;
+    if (!osk_magic_place_hazard(&M.m, h, 1u, h->payload.form_id, h->payload.fx, pos, 0.f, 0) || s_stands[i].model) return;
+    for (u32 k = 0; k < OSK_MAGIC_MAX_HAZARDS; k++) /* one without a model is not to be seen at all */
+        if (M.m.hazard[k].live && M.m.hazard[k].def == h) M.m.hazard[k].art = 1;
+}
 void app_magic_interrupt(void) {
     if (M.ok) osk_magic_cancel(&M.m);
 }
@@ -1847,7 +1888,9 @@ static void art_release(OskArtId *id) {
     if (*id) osk_art_stop(*id), *id = 0;
 }
 /* HAZD models (Skyrim.esm MODL); the ones without a model show nothing but their effect */
-static u64 hazard_model(u32 form) {
+static u64 hazard_model(const OskMagicHazardDef *d) {
+    const u32 form = d->form;
+    for (u32 i = 0; i < s_stands_n; i++) if (&s_stands[i].def == d) return s_stands[i].model;
     static const struct { u32 form; const char *path; } k[] = {
         {0x0008F3EEu, "meshes/magic/firewallfx01.nif"},  {0x0008F3F4u, "meshes/magic/frostbarrier01.nif"},
         {0x000591A5u, "meshes/magic/shockwallfx01.nif"}, {0x000B79F9u, "meshes/magic/blizzardhazard.nif"},
@@ -1866,12 +1909,12 @@ static void art_hazards(OskMagic *m) {
         if (!h->live) continue;
         any = 1;
         if (MA.hazard[i] || h->art) continue;
-        const u64 model = hazard_model(h->def->form);
+        const u64 model = hazard_model(h->def);
         if (!model || !osk_art_has(model)) continue;
         f32 w[12];
         const f32 up[3] = {0.f, 0.f, 1.f};
         osk_art_frame_at(w, h->pos, up, 2);
-        MA.hazard[i] = osk_art_start(model, w, h->remaining, NULL);
+        MA.hazard[i] = osk_art_start(model, w, h->def->lifetime == HAZARD_STAYS ? 0.f : h->remaining, NULL); /* a standing one: till it is gone */
         h->art = MA.hazard[i] != 0;
     }
     MA.hazard_any = any;

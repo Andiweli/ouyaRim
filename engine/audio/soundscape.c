@@ -111,6 +111,8 @@ static struct {
     OskWaterAudioPoint water_pts[SS_MAX_WATER_PTS];
     u32 water_pt_count;
     f32 water_amb_fade;
+    u32 water_last_form;     /* water heard last: the bed fades out there once the player is out of range */
+    f32 water_last_pos[3];
 
     u64 rng;
     /* music */
@@ -783,8 +785,6 @@ static void music_update(const OskSoundscapeInput *in, const OskSscCell *cell, u
         const int leaving_combat = S.mus_type < S.type_count && S.types[S.mus_type].kind == OSK_SSC_MUS_COMBAT;
         S.mus_type = want;
         S.mus_played = 0;
-    S.cached_ac_cell = 0;
-    S.cached_ac_aspc_idx = OSK_SSC_NONE;
         S.mus_order_pos = 0;
         S.mus_last = OSK_SSC_NONE;
         if (leaving_combat) {
@@ -981,10 +981,8 @@ static void ambience_update(const OskSoundscapeInput *in, const OskSscCell *cell
         }
     }
     /* Multi-point water ambient proximity driver (WATR SNAM). */
-    if (S.water_pt_count > 0) {
+    if (S.water_pt_count > 0 || S.water_amb_fade > 0.0f) {
         f32 best_gain = 0.0f;
-        u32 best_water = 0;
-        f32 best_pos[3] = {lp[0], lp[1], lp[2]};
         for (u32 i = 0; i < S.water_pt_count; i++) {
             const OskWaterAudioPoint *wp = &S.water_pts[i];
             const f32 rad = wp->radius > 1.0f ? wp->radius : 1536.0f;
@@ -994,8 +992,8 @@ static void ambience_update(const OskSoundscapeInput *in, const OskSscCell *cell
             const f32 g = 1.0f - (dist / rad);
             if (g > best_gain) {
                 best_gain = g;
-                best_water = wp->water_form_id;
-                best_pos[0] = wp->pos[0]; best_pos[1] = wp->pos[1]; best_pos[2] = wp->pos[2];
+                S.water_last_form = wp->water_form_id;
+                memcpy(S.water_last_pos, wp->pos, sizeof S.water_last_pos);
             }
         }
         const f32 target_w = best_gain;
@@ -1007,14 +1005,14 @@ static void ambience_update(const OskSoundscapeInput *in, const OskSscCell *cell
             S.water_amb_fade = S.water_amb_fade - step < target_w ? target_w : S.water_amb_fade - step;
         }
         if (S.water_amb_fade > 0.01f) {
-            u32 wform = best_water;
+            u32 wform = S.water_last_form;
             if (!wform && cell) {
                 const OskSscCellAcoustic *ca = find_cell_acoustic(cell->form_id);
                 if (ca) wform = ca->water_form_id;
             }
             const u32 wsnd = find_water_sound(wform);
             if (wsnd)
-                bed_want(wsnd, 4, S.water_amb_fade, best_pos);
+                bed_want(wsnd, 4, S.water_amb_fade, S.water_last_pos);
         }
     }
     u32 active = 0;
@@ -1059,10 +1057,15 @@ static void add_cell_cands(const OskSscCell *c, const f32 lp[3], Cand *cand, u32
         if (!d)
             continue;
         const f32 dx = e->pos[0] - lp[0], dy = e->pos[1] - lp[1], dz = e->pos[2] - lp[2];
-        const f32 d2 = dx * dx + dy * dy + dz * dz;
+        f32 d2 = dx * dx + dy * dy + dz * dz;
         const f32 range = (d->flags & OSK_SDESC_3D) ? d->max_distance : 1024.0f;
         if (d2 > range * range)
             continue;
+        for (u32 k = 0; k < SS_MAX_EMIT; k++) /* one that sounds keeps its place against an equally near one */
+            if (S.emit[k].ref == e->ref_form_id && S.emit[k].voice) {
+                d2 *= 0.8f;
+                break;
+            }
         if (*n < cap) {
             cand[(*n)++] = (Cand){e, d, d2};
         } else { /* replace the farthest */

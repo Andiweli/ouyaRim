@@ -211,7 +211,17 @@ static int a_heal(OskScriptCall *c, void *u) {
         osk_q_av_mod(QS(u), a, OSK_AV_IDX_HEALTH, full - is);
     return done(c);
 }
-static int r_trap_hit(OskScriptCall *c, void *u) { osk_q_av_mod(QS(u), self_of(QS(u), c), OSK_AV_IDX_HEALTH, -af(c, 1, 0.f)); return done(c); }
+/* ProcessTrapHit(akTrap, afDamage, afPushback, velocity xyz, position xyz, aeMaterial, afStagger) */
+static int r_trap_hit(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 who = self_of(qs, c);
+    const f32 dmg = af(c, 1, 0.f), push = af(c, 2, 0.f), stagger = af(c, 10, 0.f);
+    if (dmg > 0.f) osk_q_av_mod(qs, who, OSK_AV_IDX_HEALTH, -dmg);
+    /* the game's push is an impulse; PushActorAway's scale is about a tenth of it, and from 2 on it staggers [ASSUMED] */
+    const f32 force = fmaxf(fminf(0.1f * push, 10.f), stagger > 0.f ? 2.f : 0.f);
+    if (who && force > 0.f && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, arg_of(qs, c, 0), who, force);
+    return done(c);
+}
 int osk_q_detects(const OskQuestSys *qs, u32 who, u32 whom) { /* near enough to notice: how well anyone hides is not asked */
     f32 a[3], b[3];
     u32 wa = 0, wb = 0, ca = 0, cb = 0;
@@ -502,29 +512,35 @@ static int r_anim_set(OskScriptCall *c, void *u) {
     return done(c);
 }
 
-/* ---- WaitForAnimationEvent: the caller waits for the event (true), across a save too. What opens and shuts (doors.osk)
- * moves without a behaviour graph: its events come when the movement is over. Anything else that never sends the event gives
- * up (false) after ANIM_WAIT_S: the game would wait until the object unloads. Without 3D there is no graph: false at once. ---- */
+/* ---- WaitForAnimationEvent: the caller waits for the event (true), across a save too. The game says how long what it plays
+ * on a prop takes (OSK_QDO_ANIM_WAIT) and when it is over; should it never say so, the caller goes on a little later all the
+ * same. Without a game to play it, what opens and shuts (doors.osk) takes the time its movement has. Anything else that never
+ * sends the event gives up (false) after ANIM_WAIT_S: the game would wait until the object unloads. Without 3D: false. ---- */
 #define ANIM_WAIT_S 5.f
-static int anim_wait_on(OskScriptCall *c, OskQuestSys *qs, u32 ref, const char *name) {
+#define ANIM_SLACK_S 1.f
+static int anim_wait_on(OskScriptCall *c, OskQuestSys *qs, u32 ref, const char *name, f32 plays) {
     if (!ref || !name[0] || !osk_q_ref_loaded(qs, ref)) return ret_b(c, 0);
     const u32 base = osk_q_ref_base(qs, ref);
     const OskRecDoorAnim *d = qs->t.dran && base ? (const OskRecDoorAnim *)osk_rec_find(qs->t.dran, base) : NULL;
-    const f32 move = d ? fmaxf(d->open_s, d->close_s) : 0.f;
+    const f32 move = plays > 0.f ? plays + ANIM_SLACK_S : d ? fmaxf(d->open_s, d->close_s) : 0.f;
     c->ret = osk_script_bool(move > 0.f);
     return osk_script_call_latent(c, OSK_QL_ANIM, ref, osk_rec_edid_hash(name), move > 0.f ? move : ANIM_WAIT_S, 0);
 }
 static int anim_wait_ev(OskScriptCall *c, void *u) {
-    return anim_wait_on(c, QS(u), self_of(QS(u), c), c->argc ? osk_script_string_get(c->vm, c->args[0]) : "");
+    const char *name = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
+    const u32 ref = self_of(QS(u), c);
+    return anim_wait_on(c, QS(u), ref, name, name[0] ? osk_q_prop_anim(QS(u), ref, "", name) : 0.f);
 }
-/* PlayAnimationAndWait: gates, bridges and levers (doors.osk) take the time their animation has. Nothing tells the end of any
- * other animation yet: those go on at once, as if it were over (the engine plays them on its own). */
+/* PlayAnimationAndWait: as long as the game says it takes; without one, gates, bridges and levers (doors.osk) take the time
+ * their animation has, and the rest goes on at once, as if it were over. */
 static int anim_play_wait(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
+    qs->anim_s = 0.f;
     const int r = qs->play_anim ? qs->play_anim(c, qs) : ret_b(c, 1);
+    const f32 plays = qs->anim_s;
     const u32 ref = self_of(qs, c), base = ref && qs->t.dran ? osk_q_ref_base(qs, ref) : 0;
-    if (!base || c->argc < 2 || !osk_rec_find(qs->t.dran, base) || !osk_q_ref_loaded(qs, ref)) return r;
-    return anim_wait_on(c, qs, ref, osk_script_string_get(c->vm, c->args[1]));
+    if (c->argc < 2 || (plays <= 0.f && (!base || !osk_rec_find(qs->t.dran, base))) || !osk_q_ref_loaded(qs, ref)) return r;
+    return anim_wait_on(c, qs, ref, osk_script_string_get(c->vm, c->args[1]), plays);
 }
 void osk_q_anim_waiters(OskQuestSys *qs, u32 sender, const char *name) {
     if (name && osk_script_latent_count(qs->vm, 0)) osk_script_latent_resume(qs->vm, OSK_QL_ANIM, sender, osk_rec_edid_hash(name), osk_script_bool(1));
@@ -1591,14 +1607,14 @@ static int fx_particles(OskScriptCall *c, void *u, u32 on) { const f32 f = af(c,
 static int fx_particles_on(OskScriptCall *c, void *u) { return fx_particles(c, u, 1); }
 static int fx_particles_off(OskScriptCall *c, void *u) { return fx_particles(c, u, 0); }
 /* -- references -- */
-static int r_set_scale(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
-    const u32 ref = self_of(qs, c);
-    f32 s = af(c, 0, 1.f);
+void osk_quest_ref_set_scale(OskQuestSys *qs, u32 ref, f32 s) {
+    if (!qs || !ref) return;
     s = s < 0.f ? 0.f : s > 10.f ? 10.f : s;
-    if (!ref) return done(c);
     osk_q_x_set(qs, ref, OSK_QX_SCALE, f_bits(s > 0.f ? s : 1e-6f));
     act(qs, OSK_QDO_SCALE, ref, 0, 0, &s, 1, NULL);
+}
+static int r_set_scale(OskScriptCall *c, void *u) {
+    osk_quest_ref_set_scale(QS(u), self_of(QS(u), c), af(c, 0, 1.f));
     return done(c);
 }
 static int r_get_scale(OskScriptCall *c, void *u) { return ret_f(c, osk_quest_ref_scale(QS(u), self_of(QS(u), c))); }
@@ -1632,7 +1648,7 @@ static int synced(OskScriptCall *c, OskQuestSys *qs, const char *a, u32 other, c
 static int r_synced(OskScriptCall *c, void *u) { return ret_b(c, synced(c, QS(u), str_of(c, 0), arg_of(QS(u), c, 1), str_of(c, 2))); }
 static int r_synced_wait(OskScriptCall *c, void *u) { /* (anim, event, other ref, other anim, other event): until this one's event comes */
     if (!synced(c, QS(u), str_of(c, 0), arg_of(QS(u), c, 2), str_of(c, 3))) return ret_b(c, 0);
-    return anim_wait_on(c, QS(u), self_of(QS(u), c), str_of(c, 1));
+    return anim_wait_on(c, QS(u), self_of(QS(u), c), str_of(c, 1), 0.f);
 }
 static int r_marker_busy(OskScriptCall *c, void *u) { /* IsFurnitureMarkerInUse(marker, ignore reserved) */
     f32 v = 0.f;

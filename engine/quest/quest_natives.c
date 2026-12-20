@@ -377,6 +377,11 @@ static int f_has_keyword(OskScriptCall *c, void *u) {
 /* ---------------------------------------------------------------- ObjectReference */
 static int set_disabled(OskQuestSys *qs, u32 ref, int dis);
 void osk_q_set_disabled(OskQuestSys *qs, u32 ref, int dis) { set_disabled(qs, ref, dis); }
+void osk_quest_ref_set_disabled(OskQuestSys *qs, u32 ref, int dis) { if (qs && ref) set_disabled(qs, ref, dis); }
+void osk_quest_ref_set_lock_level(OskQuestSys *qs, u32 ref, s32 level) {
+    RefState *r = qs && ref ? osk_q_ref(qs, ref, 1) : NULL;
+    if (r) r->lock_level = level;
+}
 static int set_disabled(OskQuestSys *qs, u32 ref, int dis) {
     int was = osk_quest_ref_disabled(qs, ref);
     RefState *r = osk_q_ref(qs, ref, 1);
@@ -577,8 +582,11 @@ static int r_is_activation_blocked(OskScriptCall *c, void *u) {
     return ret_b(c, r && (r->flags & RS_BLOCK_ACT));
 }
 static int r_lock(OskScriptCall *c, void *u) {
-    RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
-    if (r) { r->flags |= RS_LOCKED_SET; if (ab(c, 0, 1)) r->flags = (r->flags | RS_LOCKED) & ~(u32)RS_LOCK_BROKEN; else r->flags &= ~RS_LOCKED; }
+    OskQuestSys *qs = QS(u);
+    const u32 ref = sref(qs, c);
+    const int was = osk_q_ref_is_locked(qs, ref), now = ab(c, 0, 1);
+    osk_quest_ref_set_locked(qs, ref, now);
+    if (!was != !now) osk_quest_ref_lock_changed(qs, ref);
     return done(c);
 }
 static int r_is_locked(OskScriptCall *c, void *u) {
@@ -791,8 +799,21 @@ static f32 av_get(OskQuestSys *qs, u32 actor, int av, const char *name, int base
     return f;
 }
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av) { return av_get(qs, actor, av, NULL, 0); }
+static int av_has_bar(int av) { return av >= OSK_AV_IDX_HEALTH && av <= OSK_AV_IDX_STAMINA; }
 static void av_set(OskQuestSys *qs, u32 actor, int av, const char *name, int op, f32 f) {
-    if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, op, f)) return;
+    if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, op, f)) {
+        /* the game has an NPC's live numbers only while it is about: the maximum a script gave it is kept here */
+        if (av_has_bar(av) && op != OSK_QAV_MOD && actor != OSK_PLAYER_REF && qs->avf.get && qs->avf.get(qs->avf.user, actor, av, 1, &f)) {
+            u32 *b = osk_q_kv(qs, KV_AVBASE, actor, av_hash(av, name), 1), *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 0);
+            if (b) memcpy(b, &f, 4);
+            if (v) memcpy(v, &f, 4);
+        }
+        return;
+    }
+    if (op == OSK_QAV_MOD_MAX) { /* the maximum and what is left of it move together */
+        f += av_get(qs, actor, av, name, 1);
+        op = OSK_QAV_SET;
+    }
     if (op == OSK_QAV_SET) { /* SetActorValue sets the base: the current value moves with it (damage / buffs stay) */
         f32 old_base = av_get(qs, actor, av, name, 1), cur = av_get(qs, actor, av, name, 0);
         u32 *b = osk_q_kv(qs, KV_AVBASE, actor, av_hash(av, name), 1);
@@ -814,12 +835,29 @@ static void av_restore(OskQuestSys *qs, u32 actor, int av, const char *name, f32
 static void av_force(OskQuestSys *qs, u32 actor, int av, const char *name, f32 value) {
     if (!actor) return;
     f32 cur = av_get(qs, actor, av, name, 0);
+    if (av_has_bar(av)) { av_set(qs, actor, av, name, OSK_QAV_MOD_MAX, value - cur); return; }
     if (qs->avf.set && qs->avf.set(qs->avf.user, actor, av, OSK_QAV_MOD, value - cur)) return;
     u32 *v = osk_q_kv(qs, KV_AV, actor, av_hash(av, name), 1);
     if (v) memcpy(v, &value, 4);
 }
 
 void osk_q_av_mod(OskQuestSys *qs, u32 actor, int av, f32 by) { if (actor) av_set(qs, actor, av, NULL, OSK_QAV_MOD, by); }
+
+void osk_quest_actor_value_take(OskQuestSys *qs, u32 actor, int av, f32 *base, f32 *damage) {
+    *damage = 0.f;
+    if (!qs || !actor || !av_has_bar(av)) return;
+    const u32 h = av_hash(av, NULL);
+    const u32 *b = osk_q_kv(qs, KV_AVBASE, actor, h, 0);
+    f32 full, is;
+    if (b) memcpy(base, b, 4);
+    if (b) full = *base;
+    else osk_q_av_record_default(osk_q_actor_npc_part(qs, actor, OSK_TPL_STATS), av, &full);
+    u32 *v = osk_q_kv(qs, KV_AV, actor, h, 0);
+    if (!v) return;
+    memcpy(&is, v, 4);
+    *damage = full - is;
+    memcpy(v, &full, 4);
+}
 
 int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out) {
     *out = 0.f;
@@ -850,7 +888,7 @@ static int a_set_av(OskScriptCall *c, void *u) {
 }
 static int a_mod_av(OskScriptCall *c, void *u) {
     const char *nm = av_name_arg(c);
-    av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, OSK_QAV_MOD, af(c, 1, 0));
+    av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, av_has_bar(osk_av_index(nm)) ? OSK_QAV_MOD_MAX : OSK_QAV_MOD, af(c, 1, 0));
     return done(c);
 }
 static int a_restore_av(OskScriptCall *c, void *u) {
@@ -933,9 +971,8 @@ static int a_kill(OskScriptCall *c, void *u) {
     osk_quest_actor_killed(qs, f, aref(qs, c, 0));
     return done(c);
 }
-static int a_resurrect(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
-    u32 f = sref(qs, c);
+int osk_quest_ref_resurrect(OskQuestSys *qs, u32 f) {
+    if (!qs || f == OSK_PLAYER_REF) return 0;
     RefState *r = f ? osk_q_ref(qs, f, 1) : NULL;
     if (r) {
         r->flags = (r->flags & ~(u32)RS_DEAD) | RS_ALIVE_SET; /* T-QUEST4: also undoes "Starts Dead" */
@@ -951,6 +988,10 @@ static int a_resurrect(OskScriptCall *c, void *u) {
         osk_quest_ai_evaluate(qs, f);
         osk_q_bump_enable_gen(qs);
     }
+    return r != NULL;
+}
+static int a_resurrect(OskScriptCall *c, void *u) {
+    osk_quest_ref_resurrect(QS(u), sref(QS(u), c));
     return done(c);
 }
 /* T-QUEST7: ActorBase.SetEssential / SetProtected / SetInvulnerable: the app spares those actors (a base a script made

@@ -295,6 +295,15 @@ static inline f32 osk_perk_haggling_bonus(OskPerkHasFn has, void *u) {
     return r > 0 ? 0.05f + 0.05f * (f32)r : 0.f;
 }
 
+/* The same perks on what the player pays: their "Modify Buy Prices" entries are not 1 / (1 + bonus). */
+static inline f32 osk_perk_haggling_buy_mult(OskPerkHasFn has, void *u) {
+    static const u32 k[5] = {OSK_PERK_HAGGLING_1, OSK_PERK_HAGGLING_2, OSK_PERK_HAGGLING_3, OSK_PERK_HAGGLING_4, OSK_PERK_HAGGLING_5};
+    static const f32 m[6] = {1.f, 0.91f, 0.87f, 0.83f, 0.80f, 0.77f};
+    return m[osk_perk_rank_count(has, u, k, 5)];
+}
+#define OSK_PERK_ALLURE_BUY_MULT  0.91f
+#define OSK_PERK_ALLURE_SELL_MULT 1.10f
+
 /* Recovery magicka regen multiplier (1.0, 1.25, 1.50). */
 static inline f32 osk_perk_magicka_regen_mult(OskPerkHasFn has, void *u) {
     static const u32 k[2] = {OSK_PERK_RECOVERY_1, OSK_PERK_RECOVERY_2};

@@ -3,6 +3,8 @@
 #ifndef OSK_GAME_MOUNT_H
 #define OSK_GAME_MOUNT_H
 
+#include <stddef.h>
+
 #include <osk/types.h>
 
 #include "game/collision.h"
@@ -28,8 +30,8 @@ extern "C" {
 #define OSK_HORSE_JUMP_VEL        430.0f /* units/s upward impulse */
 #define OSK_HORSE_GRAVITY         980.0f /* units/s^2 */
 #define OSK_HORSE_MAX_SLOPE_DEG   70.0f  /* Skyrim steep-slope horse climbing (vs ~47 deg on foot) */
-#define OSK_HORSE_CAPSULE_RADIUS  36.0f
-#define OSK_HORSE_CAPSULE_HEIGHT  128.0f
+#define OSK_HORSE_CAPSULE_RADIUS  31.8f  /* the horse skeleton's BSBound (game/collision.h osk_body_shape) */
+#define OSK_HORSE_CAPSULE_HEIGHT  169.0f
 #define OSK_HORSE_SADDLE_HEIGHT   96.0f
 #define OSK_HORSE_DISMOUNT_OFFSET 72.0f
 #define OSK_HORSE_STAMINA_MAX     100.0f
@@ -118,6 +120,7 @@ typedef struct OskMountState {
     f32 bow_draw_t;
     f32 bow_shot_power;  /* Skyrim LE 0.35..1.0 curve */
     u32 rev;
+    u32 resume_ref;      /* a loaded save was made riding this horse: osk_mount_resume */
 } OskMountState;
 
 void osk_mount_init(OskMountState *m);
@@ -173,17 +176,29 @@ typedef struct OskHorseAiState {
 
 void osk_mount_horse_ai_update(OskHorseAiState *h, const f32 threat_pos[3], int under_attack, f32 dt);
 
-/* Optional OSKV save chunk 'MNTS' for owned-horse persistence */
+/* Optional OSKV save chunk 'MNTS': the owned horse, and the horse being ridden */
 #define OSK_SAVE_CHUNK_MOUNT OSK_FOURCC('M', 'N', 'T', 'S')
-#define OSK_MOUNT_SAVE_VERSION 1u
+#define OSK_MOUNT_SAVE_VERSION 2u
 typedef struct OskMountSave {
     u32 version;
     u32 owned_horse_ref;
     f32 owned_horse_pos[3];
     f32 owned_horse_heading;
+    /* v2 (a v1 chunk ends above) */
+    u32 ridden_ref;                 /* 0 = on foot */
+    f32 ridden_pos[3], ridden_heading;
+    f32 stamina, max_stamina;
+    u32 stamina_exhausted;
 } OskMountSave;
+#define OSK_MOUNT_SAVE_V1 ((u32)offsetof(OskMountSave, ridden_ref))
 void osk_mount_save_fill(const OskMountState *m, OskMountSave *out);
 int osk_mount_save_apply(OskMountState *m, const void *chunk, u32 size);
+/* After osk_mount_save_apply: the horse the save was made on (0 = on foot). The player is on foot until the caller has
+ * that horse in the world and calls osk_mount_resume: in the saddle again where it stood, with the stamina it had (0 and no
+ * more offer when the player is not there any more). Getting on any horse, or a fast travel, ends the offer. A save made
+ * before that still says the player rides. */
+static inline u32 osk_mount_pending(const OskMountState *m) { return m && !m->active ? m->resume_ref : 0u; }
+int osk_mount_resume(OskMountState *m, const f32 player_pos[3]);
 
 /* ============================================================================
  * 2. FURNITURE SITTING (CHAIRS, BENCHES, THRONES, BEDS)

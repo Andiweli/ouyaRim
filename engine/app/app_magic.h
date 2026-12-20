@@ -186,6 +186,11 @@ u32 app_magic_dispel(u32 ref, u32 spell);
  * the caller does. hit: what the app makes of it, in place of AppMagicInit.on_hit. Conjurations are left out (the quest
  * system makes those). Returns the number of effects applied. */
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
+int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */
+/* A hazard that was placed in the world (record PHZD). known: 1 = its record and spell are there (read now, at the start).
+ * stands: it burns on for a moment at pos, nobody's in particular; call it again at least every second. */
+int app_magic_hazard_known(u32 hazd);
+void app_magic_hazard_stands(u32 hazd, const f32 pos[3]);
 void app_magic_interrupt(void);               /* the player's cast breaks off */
 void app_magic_set_voice_recovery(f32 seconds); /* until the next shout */
 

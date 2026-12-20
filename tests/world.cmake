@@ -42,3 +42,5 @@ if(TARGET oskc_lib)
 endif()
 # Issue #16: set pieces (the keep's hallway that falls in): drawn before, during and after
 osk_add_test(test_world_pieces world_pieces_test.c LIBS osk_world)
+# Props: animation of placed references, their collision, TranslateTo, ray picking (world_prop.h) in a streamed cell
+osk_add_test(test_world_prop_anim test_world_prop_anim.cpp LIBS osk_game osk_world osk_asset)

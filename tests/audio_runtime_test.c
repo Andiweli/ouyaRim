@@ -148,6 +148,19 @@ static void test_stream_ring(void)
         }
     }
     CHECK(got == 7);
+    /* two passes of [2, 6), then on to the end */
+    static const u8 order[] = { 0, 1, 2, 3, 4, 5, 2, 3, 4, 5, 6 };
+    CHECK(osk_stream_ring_init(&r, buf, 24, 3, 8, 7, 1, 2, 6));
+    osk_stream_ring_set_loop_count(&r, 2);
+    got = 0;
+    while (!osk_stream_ring_finished(&r)) {
+        osk_stream_ring_fill(&r, ring_read, &src);
+        while (osk_stream_ring_pop(&r, blk)) {
+            CHECK(got < sizeof order && blk[0] == order[got]);
+            got++;
+        }
+    }
+    CHECK(got == sizeof order);
     CHECK(!osk_stream_ring_init(&r, buf, 4, 3, 8, 7, 0, 0, 7));
 }
 
@@ -698,6 +711,345 @@ static void test_soundscape_landing_fades_and_ducking(const char *pak)
     osk_audio_shutdown();
 }
 
+/* Largest step between neighbouring output frames, carried across grains. */
+static s16 g_prev[2];
+static s32 render_jump(int grains)
+{
+    s32 jump = 0;
+    for (int g = 0; g < grains; g++) {
+        step();
+        for (u32 i = 0; i < 512; i++)
+            for (u32 c = 0; c < 2; c++) {
+                const s32 d = abs(g_out[2 * i + c] - g_prev[c]);
+                if (d > jump)
+                    jump = d;
+                g_prev[c] = g_out[2 * i + c];
+            }
+    }
+    return jump;
+}
+
+/* A voice cut mid-wave (stop without a fade, theft, pause) must glide to 0, not jump there. */
+static void test_cuts_do_not_click(const char *pak)
+{
+    init_audio(pak, 4096);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    OskVoice v = osk_audio_play(KEY_DC, &p); /* about 5657 per channel */
+    render_jump(3);
+    CHECK(g_prev[0] > 5000);
+    osk_audio_stop(v, 0.0f);
+    CHECK(render_jump(4) < 200);
+    CHECK(!osk_audio_is_playing(v) && g_prev[0] == 0 && g_prev[1] == 0);
+
+    v = osk_audio_play(KEY_DC, &p);
+    render_jump(3);
+    osk_audio_set_paused(1u << OSK_SCAT_SFX);
+    CHECK(render_jump(4) < 200);
+    CHECK(g_prev[0] == 0);
+    osk_audio_set_paused(0);
+    CHECK(render_jump(3) < 200); /* and ramps in again */
+    CHECK(g_prev[0] > 5000);
+    osk_audio_stop(v, 0.0f);
+    render_jump(4);
+
+    /* stolen: all slots hold quiet loops but one, the silent newcomer takes the loud, least important one */
+    OskVoice loud = 0;
+    for (u32 i = 0; i < OSK_AUDIO_VOICES; i++) {
+        p.volume = i ? 0.0f : 1.0f;
+        p.priority = i ? 200 : 100;
+        v = osk_audio_play(KEY_DC, &p);
+        CHECK(v);
+        if (!i)
+            loud = v;
+    }
+    render_jump(3);
+    p.volume = 0.0f;
+    p.priority = 150;
+    CHECK(osk_audio_play(KEY_DC, &p));
+    CHECK(render_jump(4) < 200);
+    CHECK(!osk_audio_is_playing(loud) && g_prev[0] == 0);
+    osk_audio_shutdown();
+}
+
+/* A door closing: the low-pass must take over from the level the signal has. */
+static void test_occlusion_does_not_click(const char *pak)
+{
+    init_audio(pak, 4096);
+    f32 occ = 0.0f;
+    osk_audio_set_occlusion_fn(test_occ_cb, &occ);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    p.positional = 1;
+    p.pos[1] = 100.0f;
+    CHECK(osk_audio_play(KEY_DC, &p));
+    render_jump(3);
+    const s32 open_level = g_prev[0];
+    CHECK(open_level > 5000);
+    for (int i = 0; i < 6; i++) {
+        occ = i & 1 ? 0.0f : 1.0f;
+        osk_audio_update(NULL);
+        CHECK(render_jump(3) < 200);
+    }
+    NEAR(g_prev[0], open_level, 8);
+    osk_audio_shutdown();
+}
+
+static s16 gen_left(u32 i, u32 c) { return c ? 0 : 10000; }
+
+/* A stereo sound off to the right still carries what was recorded on its left channel. */
+static void test_panned_stereo_keeps_both_channels(void)
+{
+    const char *tmp = getenv("TMPDIR");
+    char path[512];
+    snprintf(path, sizeof path, "%s/osk_audio_left.osk", tmp ? tmp : ".");
+    FixSound s = fix_sound(KEY_LONG, 48000, 2, 8000, 0, 0, gen_left);
+    CHECK(fix_write_pak(path, &s, 1));
+    init_audio(path, 4096);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    OskVoice v = osk_audio_play(KEY_LONG, &p);
+    render_peak(2);
+    NEAR(g_out[200], 10000, 60); /* centred: untouched */
+    NEAR(g_out[201], 0, 60);
+    osk_audio_stop(v, 0.0f);
+    p.pan = 1.0f;
+    CHECK(osk_audio_play(KEY_LONG, &p));
+    render_peak(4);
+    NEAR(g_out[200], 0, 60);
+    NEAR(g_out[201], 5000, 60);
+    osk_audio_shutdown();
+    remove(path);
+}
+
+/* Commands that find the queue full are sent again, not lost. */
+static void test_full_queue_loses_nothing(const char *pak)
+{
+    init_audio(pak, 4096);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    OskVoice v = osk_audio_play(KEY_DC, &p), w = osk_audio_play(KEY_DC, &p);
+    const OskAudioReverb room = { .wet = 0.5f, .decay = 0.5f, .delay_ms = 30.0f, .early_wet = 0.2f };
+    osk_audio_set_reverb(&room);
+    step();
+    for (int i = 0; i < 600; i++)
+        osk_audio_set_pitch(w, i & 1 ? 1.0f : 1.5f);
+    osk_audio_stop(v, 0.0f);
+    osk_audio_set_reverb(NULL);
+    osk_audio_set_paused(1u << OSK_SCAT_SFX);
+    OskAudioStats st;
+    osk_audio_get_stats(&st);
+    CHECK(st.dropped_commands > 3);
+    step();
+    CHECK(osk_audio_is_playing(v)); /* the stop did not fit */
+    osk_audio_update(NULL);
+    render_peak(4);
+    CHECK(!osk_audio_is_playing(v) && osk_audio_is_playing(w));
+    CHECK(render_peak(2) == 0); /* paused, and no reverb left over */
+    osk_audio_shutdown();
+}
+
+/* An old room's last sounds must not come back in the next one, and changing rooms must not jump. */
+static void test_reverb_room_changes(const char *pak)
+{
+    init_audio(pak, 4096);
+    OskAudioReverb room = { .wet = 0.5f, .decay = 0.6f, .delay_ms = 60.0f, .early_wet = 0.4f, .early_delay_ms = 40.0f };
+    osk_audio_set_reverb(&room);
+    OskVoice v = osk_audio_play(KEY_LOUD, NULL);
+    render_peak(3);
+    osk_audio_stop(v, 0.0f);
+    osk_audio_set_reverb(NULL);
+    render_peak(6);
+    CHECK(render_peak(20) == 0);
+    osk_audio_set_reverb(&room);
+    CHECK(render_peak(20) == 0);
+
+    /* steady signal, then a room with other delays and feedback at the same wet level */
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    p.volume = 0.2f;
+    p.category = OSK_SCAT_SFX;
+    CHECK(osk_audio_play(KEY_LOOP, &p));
+    render_jump(60);
+    const s32 steady = render_jump(60);
+    for (int i = 0; i < 10; i++) {
+        room.delay_ms = i & 1 ? 60.0f : 17.0f;
+        room.early_delay_ms = i & 1 ? 40.0f : 6.0f;
+        osk_audio_set_reverb(&room);
+        CHECK(render_jump(6) < steady * 2);
+    }
+    osk_audio_shutdown();
+
+    /* Both wet products at full scale: their sum used to overflow 32 bits and flip the sign. */
+    init_audio(pak, 4096);
+    const OskAudioReverb most = { .wet = 1.0f, .decay = 0.92f, .delay_ms = 20.0f, .early_wet = 1.0f,
+                                  .early_delay_ms = 10.0f, .diffusion = 1.0f, .density = 1.0f };
+    osk_audio_set_reverb(&most);
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    for (int i = 0; i < 4; i++)
+        CHECK(osk_audio_play(KEY_LOUD, &p));
+    render_peak(60);
+    for (int g = 0; g < 20; g++) {
+        step();
+        for (u32 i = 0; i < 2 * 512; i++)
+            CHECK(g_out[i] == 32767); /* a positive signal stays on the positive rail */
+    }
+    osk_audio_shutdown();
+}
+
+static s16 gen_sections(u32 i, u32 c) { return i < 4000 ? 2000 : i < 12000 ? 8000 : 16000; }
+
+/* MUST LNAM with a finite count: intro, N passes of the loop, then the outro; streamed like from memory. */
+static void test_finite_loop_reaches_outro(void)
+{
+    const char *tmp = getenv("TMPDIR");
+    char path[512];
+    snprintf(path, sizeof path, "%s/osk_audio_outro.osk", tmp ? tmp : ".");
+    FixSound s = fix_sound(KEY_LONG, 48000, 1, 20000, 0, 0, gen_sections);
+    CHECK(fix_write_pak(path, &s, 1));
+    static s16 got[2][90 * 512];
+    for (int streamed = 0; streamed < 2; streamed++) {
+        init_audio(path, 1024);
+        OskPlayParams p;
+        osk_audio_default_params(&p);
+        p.stream = (u8)streamed;
+        p.loop = 1;
+        p.loop_start_sec = 5000.0f / 48000.0f;
+        p.loop_end_sec = 11000.0f / 48000.0f;
+        p.loop_count = 3;
+        OskVoice v = osk_audio_play(KEY_LONG, &p);
+        CHECK(v);
+        u32 frames = 0, outro = 0;
+        for (int g = 0; g < 90; g++) {
+            step();
+            for (u32 i = 0; i < 512; i++) {
+                got[streamed][g * 512 + i] = g_out[2 * i];
+                frames += g_out[2 * i] > 700;
+                outro += g_out[2 * i] > 9000;
+            }
+        }
+        NEAR(frames, 20000 + 2 * 6000, 80);
+        NEAR(outro, 8000, 80);
+        CHECK(!osk_audio_is_playing(v));
+        osk_audio_shutdown();
+    }
+    CHECK(!memcmp(got[0], got[1], sizeof got[0]));
+    remove(path);
+}
+
+/* All stream slots taken: a long voice line still plays (from memory); music is refused. */
+static void test_streams_busy_fallback(const char *pak)
+{
+    init_audio(pak, 4096);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    p.stream = 1;
+    p.volume = 0.0f;
+    OskAudioStats st;
+    do {
+        CHECK(osk_audio_play(KEY_LONG, &p));
+        osk_audio_get_stats(&st);
+    } while (st.active_streams < 6);
+    p.volume = 1.0f;
+    p.category = OSK_SCAT_VOICE;
+    p.loop = 0;
+    OskVoice line = osk_audio_play(KEY_LONG, &p);
+    CHECK(line);
+    CHECK(render_peak(3) > 4000 && osk_audio_voice_state(line) == OSK_VOICE_PLAYING);
+    p.category = OSK_SCAT_MUSIC;
+    CHECK(!osk_audio_play(KEY_LONG, &p));
+    osk_audio_shutdown();
+}
+
+/* One bad position (NaN) must not silence a voice for good. */
+static void test_nan_position_recovers(const char *pak)
+{
+    init_audio(pak, 4096);
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    p.positional = 1;
+    p.pos[1] = 100.0f;
+    OskVoice v = osk_audio_play(KEY_DC, &p);
+    render_peak(2);
+    const f32 bad[3] = { NAN, 0, 0 }, good[3] = { 0, 100, 0 };
+    osk_audio_set_position(v, bad);
+    osk_audio_update(NULL);
+    render_peak(3);
+    CHECK(render_peak(2) == 0);
+    osk_audio_set_position(v, good);
+    osk_audio_update(NULL);
+    render_peak(2);
+    CHECK(render_peak(2) > 5000);
+    osk_audio_shutdown();
+}
+
+/* Leaving a river: its sound fades out where the water is, not on top of the player. */
+static void test_water_bed_stays_at_the_water(const char *pak)
+{
+    init_audio(pak, 4096);
+    static _Alignas(8) u8 tbl[1024];
+    memset(tbl, 0, sizeof tbl);
+    OskSscHeader *h = (OskSscHeader *)tbl;
+    h->magic = OSK_SSC_MAGIC;
+    h->version = OSK_SSC_VERSION;
+    h->header_size = sizeof *h;
+    h->world_music_type[0] = 0x3C;
+    h->world_music_type[1] = OSK_SSC_NONE;
+    const u32 ext = (u32)OSK_ALIGN_UP(sizeof *h, 8u), water = ext + (u32)sizeof(OskSscExtHeader);
+    h->reserved[0] = ext;
+    h->reserved[1] = OSK_SSC_EXT_MAGIC;
+    h->reserved[2] = (u32)sizeof(OskSscExtHeader) + (u32)sizeof(OskSscWaterSound);
+    OskSscExtHeader *eh = (OskSscExtHeader *)(tbl + ext);
+    eh->magic = OSK_SSC_EXT_MAGIC;
+    eh->version = OSK_SSC_EXT_VERSION;
+    eh->header_size = sizeof *eh;
+    eh->sec[OSK_SSC_EXT_WATER_SOUNDS].offset = water;
+    eh->sec[OSK_SSC_EXT_WATER_SOUNDS].count = 1;
+    const OskSscWaterSound ws = { 0x77, 0x1234 };
+    memcpy(tbl + water, &ws, sizeof ws);
+    CHECK(osk_soundscape_init_table(tbl, water + (u32)sizeof ws) == OSK_OK);
+
+    OskAudioListener ls = { { 0, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+    OskSoundscapeInput in;
+    memset(&in, 0, sizeof in);
+    in.dt = 1.0f / 60.0f;
+    in.listener = &ls;
+    in.world_form_id = 0x3C;
+    const OskWaterAudioPoint river = { .pos = { 0, 200, 0 }, .radius = 1000, .water_form_id = 0x77 };
+    osk_soundscape_set_water_points(&river, 1);
+    for (int i = 0; i < 300; i++) {
+        osk_audio_update(&ls);
+        osk_soundscape_update(&in);
+        step();
+    }
+    OskSoundscapeStats st;
+    osk_soundscape_get_stats(&st);
+    CHECK(st.beds_active == 1);
+    for (int gone = 0; gone < 2; gone++) { /* out of its range; then no water near at all */
+        ls.pos[1] = -900.0f; /* 1100 from the water: past the sound's 1000 */
+        if (gone)
+            osk_soundscape_set_water_points(NULL, 0);
+        s32 peak = 0;
+        for (int i = 0; i < 60; i++) {
+            osk_audio_update(&ls);
+            osk_soundscape_update(&in);
+            const s32 k = render_peak(1);
+            if (i > 3 && k > peak)
+                peak = k;
+        }
+        CHECK(peak < 50);
+    }
+    osk_audio_shutdown();
+}
+
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -715,6 +1067,15 @@ int main(void)
     test_parity_spatial_reverb_doppler();
     test_interior_reverb_level(pak);
     test_soundscape_landing_fades_and_ducking(pak);
+    test_cuts_do_not_click(pak);
+    test_occlusion_does_not_click(pak);
+    test_panned_stereo_keeps_both_channels();
+    test_full_queue_loses_nothing(pak);
+    test_reverb_room_changes(pak);
+    test_finite_loop_reaches_outro();
+    test_streams_busy_fallback(pak);
+    test_nan_position_recovers(pak);
+    test_water_bed_stays_at_the_water(pak);
     remove(pak);
     printf("audio runtime: ok\n");
     return 0;

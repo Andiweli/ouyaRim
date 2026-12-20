@@ -318,7 +318,9 @@ static void test_perks_and_legendary(void) {
     CHECK(osk_skills_has_perk(&b, OSK_PERK_ARMSMAN_1) && osk_skills_has_perk(&b, OSK_PERK_RECOVERY_2));
 
     /* New character clears perks & legendary counts */
-    osk_skills_new_character(&s, 0x13746, kNord);
+    u8 nord[OSK_SKILL_COUNT];
+    osk_skills_race_boosts(kNord, nord);
+    osk_skills_new_character(&s, 0x13746, nord);
     CHECK(s.perk_count == 0 && s.legendary[DEST] == 0);
 }
 
@@ -397,7 +399,9 @@ static void test_xp_multipliers(void) {
 
     /* New character clears XP flags & multipliers. */
     osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_MAGE, OSK_SKILL_WELL_RESTED, 1);
-    osk_skills_new_character(&s, 0x13746, kNord);
+    u8 nord[OSK_SKILL_COUNT];
+    osk_skills_race_boosts(kNord, nord);
+    osk_skills_new_character(&s, 0x13746, nord);
     CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.00f, 1e-6);
 }
 

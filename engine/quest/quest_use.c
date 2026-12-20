@@ -1,0 +1,324 @@
+/* What the player can use or strike around them: which of the activators near the crosshair it is on, and what hears a
+ * blow. The list of candidates (OskQuestSys.near_use) is kept by quest_ai.c (near_step: the placed ones of 'REFL';
+ * wacti_step: the ones the game reports from its loaded cells). Nothing here knows any one dungeon: a thing is usable
+ * because of its record (a name, a script, children it activates), and where it is hit because of its bounds. */
+#include "quest/quest_internal.h"
+
+#include <osk/records_subrec.h>
+#include <osk/records_ui.h>
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define FCC(s) OSK_FOURCC((s)[0], (s)[1], (s)[2], (s)[3])
+#define NEAR_SLACK 256.f     /* a ref may have been moved since the list was made: looked up again within this */
+#define USE_TIGHT 4.f        /* the bounds and this much round them are the thing itself */
+#define USE_ASSIST 12.f      /* fActivatePickRadius is 16: the pick is not a hair's breadth .. */
+#define USE_ASSIST_DIST 0.1f /* .. and gives more further away */
+#define USE_BEHIND 24.f      /* a lever is set into the wall it is on: so far behind what the ray hit is still it */
+#define USE_SPHERE_MAX 128.f /* a mesh's sphere says little about a long thing */
+
+/* REFR.XAPD bit 0, "Parent Activate Only": the player cannot use it, what it is the child of does. */
+int osk_quest_parent_only(const OskQuestSys *qs, u32 ref) {
+    const u32 *v = qs && qs->t.rsub && ref ? osk_rec_fsub(qs->t.rsub, ref, FCC("XAPD"), OSK_FSUB_NO_SCOPE, 0) : NULL;
+    return v && (*v & 1u);
+}
+
+static void ref_axes(const f32 rot[3], f32 m[9]) { /* as tools/oskc/world_math.h skyrim_ref_matrix: object -> world, by rows */
+    const f32 cx = cosf(rot[0]), sx = sinf(rot[0]), cy = cosf(rot[1]), sy = sinf(rot[1]), cz = cosf(rot[2]), sz = sinf(rot[2]);
+    m[0] = cy * cz, m[1] = cy * sz, m[2] = -sy;
+    m[3] = sx * sy * cz - cx * sz, m[4] = sx * sy * sz + cx * cz, m[5] = sx * cy;
+    m[6] = cx * sy * cz + sx * sz, m[7] = cx * sy * sz - sx * cz, m[8] = cx * cy;
+}
+typedef struct Box { f32 lo[3], hi[3], m[9], pos[3]; } Box; /* lo, hi: at the ref's scale */
+
+static int box_of(const OskQuestSys *qs, const QNearUse *n, Box *b) {
+    const OskRecObnd *o = qs->t.obnd ? (const OskRecObnd *)osk_rec_find(qs->t.obnd, n->base) : NULL;
+    memcpy(b->pos, n->pos, 12);
+    if (o) {
+        f32 s = osk_quest_ref_scale(qs, n->ref);
+        if (s == 1.f && !osk_q_refl(qs, n->ref)) s = n->scale;
+        for (int k = 0; k < 3; k++) b->lo[k] = (f32)o->min[k] * s, b->hi[k] = (f32)o->max[k] * s;
+        ref_axes(n->rot, b->m);
+        return 1;
+    }
+    const OskRecTrig *t = qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, n->ref) : NULL;
+    if (!t) return 0;
+    for (int k = 0; k < 3; k++) b->lo[k] = -t->half[k], b->hi[k] = t->half[k]; /* no model: the box it was drawn as */
+    memcpy(b->m, t->rot, sizeof b->m);
+    return 1;
+}
+/* Where the ray (unit) goes into the box, `grow` larger on every side; -1 = past it. From inside: 0. */
+static f32 ray_box(const Box *b, const f32 eye[3], const f32 fwd[3], f32 grow) {
+    const f32 e[3] = {eye[0] - b->pos[0], eye[1] - b->pos[1], eye[2] - b->pos[2]};
+    f32 t0 = 0.f, t1 = 1e9f;
+    for (int k = 0; k < 3; k++) {
+        const f32 o = b->m[k] * e[0] + b->m[3 + k] * e[1] + b->m[6 + k] * e[2];
+        const f32 d = b->m[k] * fwd[0] + b->m[3 + k] * fwd[1] + b->m[6 + k] * fwd[2];
+        const f32 lo = b->lo[k] - grow, hi = b->hi[k] + grow;
+        if (fabsf(d) < 1e-6f) {
+            if (o < lo || o > hi) return -1.f;
+            continue;
+        }
+        f32 a = (lo - o) / d, c = (hi - o) / d;
+        if (a > c) { const f32 x = a; a = c; c = x; }
+        if (a > t0) t0 = a;
+        if (c < t1) t1 = c;
+        if (t0 > t1) return -1.f;
+    }
+    return t0;
+}
+/* How far from its position the thing can reach. */
+static f32 extent_of(const QNearUse *n, const Box *b) {
+    f32 r2 = 0.f;
+    if (b)
+        for (int k = 0; k < 3; k++) { const f32 v = fmaxf(fabsf(b->lo[k]), fabsf(b->hi[k])); r2 += v * v; }
+    f32 r = sqrtf(r2);
+    if (!b && n->sphere[3] > 0.f) {
+        const f32 d[3] = {n->sphere[0] - n->pos[0], n->sphere[1] - n->pos[1], n->sphere[2] - n->pos[2]};
+        r = n->sphere[3] + sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    }
+    return r;
+}
+static void refresh(const OskQuestSys *qs, QNearUse *n) { /* a script may have moved or turned it */
+    f32 p[3], r[3];
+    u32 w = 0, c = 0;
+    const RefState *rs = osk_q_ref((OskQuestSys *)qs, n->ref, 0);
+    if (!rs || !(rs->flags & RS_MOVED) || !osk_q_ref_loc(qs, n->ref, p, r, &w, &c)) return;
+    for (int k = 0; k < 3; k++) n->sphere[k] += p[k] - n->pos[k];
+    memcpy(n->pos, p, 12);
+    memcpy(n->rot, r, 12);
+    n->gone = c != qs->player_cell || (!c && w != qs->player_world);
+}
+
+static const char *use_name(const OskQuestSys *qs, u32 ref, u32 base) {
+    const char *s = osk_quest_ref_name(qs, ref);
+    if (s && s[0]) return s;
+    OskRecUnam u; /* doors and what else has a name on screen (ui_records) */
+    if (!base || !qs->cb.form_row || !qs->cb.form_row(qs->cb.user, FCC("UNAM"), base, &u, sizeof u) || !u.name) return "";
+    s = osk_q_str(qs, u.name);
+    return s ? s : "";
+}
+
+enum { HIT_RAY, HIT_BOUNDS, HIT_NEAR, HIT_CONE, HIT_NONE }; /* the best first */
+static int aimed_at(const OskQuestSys *qs, const QNearUse *n, const OskQuestUseRay *r, const f32 fwd[3], f32 wall, f32 *dist) {
+    if (r->hit_ref == n->ref && r->hit_dist > 0.f && r->hit_dist <= r->reach) { *dist = r->hit_dist; return HIT_RAY; }
+    Box b;
+    const int boxed = box_of(qs, n, &b);
+    const f32 d[3] = {n->pos[0] - r->eye[0], n->pos[1] - r->eye[1], n->pos[2] - r->eye[2]};
+    const f32 far2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    const f32 ext = extent_of(n, boxed ? &b : NULL) + r->reach + USE_ASSIST + USE_ASSIST_DIST * r->reach;
+    if (boxed) {
+        if (far2 > ext * ext) return HIT_NONE;
+        f32 t = ray_box(&b, r->eye, fwd, USE_TIGHT), grow = 0.f;
+        int how = HIT_BOUNDS;
+        if (t < 0.f) {
+            f32 c[3];
+            for (int k = 0; k < 3; k++) {
+                c[k] = d[k];
+                for (int j = 0; j < 3; j++) c[k] += b.m[3 * k + j] * 0.5f * (b.lo[j] + b.hi[j]);
+            }
+            grow = USE_ASSIST + USE_ASSIST_DIST * fminf(r->reach, sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+            t = ray_box(&b, r->eye, fwd, grow);
+            how = HIT_NEAR;
+        }
+        if (t < 0.f || t > r->reach || t + grow > wall + USE_BEHIND) return HIT_NONE;
+        if (t <= 0.f) { /* the eye is in it: only when it is looked at, and what is in front of its middle goes first */
+            f32 c = 0.f;
+            for (int k = 0; k < 3; k++) {
+                f32 q = d[k];
+                for (int j = 0; j < 3; j++) q += b.m[3 * k + j] * 0.5f * (b.lo[j] + b.hi[j]);
+                c += q * fwd[k];
+            }
+            if (c < 0.f) return HIT_NONE;
+            t = fminf(c, r->reach);
+        }
+        *dist = t;
+        return how;
+    }
+    if (n->sphere[3] > 0.f) { /* no bounds in the records: the sphere of what is drawn there */
+        if (far2 > ext * ext) return HIT_NONE;
+        const f32 v[3] = {n->sphere[0] - r->eye[0], n->sphere[1] - r->eye[1], n->sphere[2] - r->eye[2]};
+        const f32 rad = fminf(n->sphere[3], USE_SPHERE_MAX), t = v[0] * fwd[0] + v[1] * fwd[1] + v[2] * fwd[2];
+        const f32 off = sqrtf(fmaxf(0.f, v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - t * t));
+        if (t < 0.f || t - rad > r->reach || t - rad > wall + USE_BEHIND || off > rad + USE_ASSIST) return HIT_NONE;
+        *dist = fmaxf(0.f, t - rad);
+        return off <= 0.75f * rad ? HIT_BOUNDS : HIT_NEAR;
+    }
+    /* nothing but where it stands: what is ahead, whatever its height */
+    if (fabsf(d[0]) > r->reach || fabsf(d[1]) > r->reach || fabsf(d[2]) > 220.f) return HIT_NONE;
+    const f32 fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]), dl = sqrtf(d[0] * d[0] + d[1] * d[1]);
+    if (fl < 1e-3f || dl > r->reach || dl > wall + 64.f) return HIT_NONE;
+    const f32 cs = dl > 30.f ? (d[0] * fwd[0] + d[1] * fwd[1]) / (dl * fl) : 1.f;
+    if (cs < 0.82f) return HIT_NONE;
+    *dist = dl * (2.f - cs) + 0.25f * fabsf(d[2]);
+    return HIT_CONE;
+}
+
+u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *out) {
+    if (out) memset(out, 0, sizeof *out);
+    if (!qs || !ray || qs->player_cell != qs->near_cell) return 0;
+    const f32 l = sqrtf(ray->fwd[0] * ray->fwd[0] + ray->fwd[1] * ray->fwd[1] + ray->fwd[2] * ray->fwd[2]);
+    if (l < 1e-6f) return 0;
+    const f32 fwd[3] = {ray->fwd[0] / l, ray->fwd[1] / l, ray->fwd[2] / l}, wall = ray->hit_dist > 0.f ? ray->hit_dist : 1e9f;
+    const QNearUse *best = NULL;
+    int best_how = HIT_NONE;
+    f32 best_d = 1e9f;
+    for (u32 i = 0; i < qs->nnear; i++) {
+        QNearUse *n = &qs->near_use[i];
+        if (!n->use) continue;
+        refresh(qs, n);
+        if (n->gone) continue;
+        f32 d = 0.f;
+        const int how = aimed_at(qs, n, ray, fwd, wall, &d);
+        if (how == HIT_NONE || how > best_how || (how == best_how && d >= best_d)) continue;
+        if (osk_quest_ref_disabled(qs, n->ref) || osk_q_destroyed(qs, n->ref)) continue;
+        best = n, best_how = how, best_d = d;
+    }
+    if (!best) return 0;
+    if (out) {
+        const OskRecActv *a = osk_q_actv(qs, best->ref);
+        const char *verb = a && a->verb && osk_q_aist(qs, a->verb)[0] ? osk_q_aist(qs, a->verb)
+                           : a && a->kind == FCC("TACT") ? "Talk to" : a && a->kind == FCC("FURN") ? "Use" : "Activate";
+        const char *name = use_name(qs, best->ref, best->base);
+        out->ref = best->ref;
+        out->base = best->base;
+        out->dist = best_d;
+        snprintf(out->prompt, sizeof out->prompt, "%s%s%s", verb, name[0] ? " " : "", name);
+    }
+    return best->ref;
+}
+u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {
+    OskQuestUseRay r;
+    OskQuestUse u;
+    memset(&r, 0, sizeof r);
+    memcpy(r.eye, eye, 12);
+    memcpy(r.fwd, fwd, 12);
+    r.reach = reach;
+    const u32 ref = osk_quest_use_pick(qs, &r, &u);
+    if (ref && prompt && cap) snprintf(prompt, cap, "%s", u.prompt);
+    return ref;
+}
+
+/* ---- what is struck ---- */
+int osk_quest_hears_hit(const OskQuestSys *qs, u32 ref, u32 base) {
+    if (!qs || !ref || ref == OSK_PLAYER_REF) return 0;
+    if (!base) base = osk_q_ref_base(qs, ref);
+    if (qs->bind && (osk_script_bindings_find(qs->bind, ref) || (base && osk_script_bindings_find(qs->bind, base)))) return 1;
+    if (qs->t.dest && base && osk_rec_find(qs->t.dest, base)) return 1;
+    return osk_q_in_running_alias(qs, ref);
+}
+static int struck(OskQuestSys *qs, u32 ref, u32 base) {
+    if (!osk_quest_hears_hit(qs, ref, base) || osk_quest_ref_disabled(qs, ref) || osk_q_destroyed(qs, ref)) return 0;
+    if (base && !osk_q_ref_base(qs, ref)) { /* placed in a cell, in no table: its base is what its scripts hang on */
+        RefState *r = osk_q_ref(qs, ref, 1);
+        if (!r) return 0;
+        r->base = base;
+    }
+    return 1;
+}
+int osk_quest_object_hit(OskQuestSys *qs, u32 ref, u32 base, u32 aggressor, u32 source, u32 projectile, u32 flags) {
+    if (!struck(qs, ref, base)) return 0;
+    osk_quest_actor_hit_ex(qs, ref, aggressor, source, projectile, flags);
+    return 1;
+}
+/* The event has ten arguments, more than the VM's event queue holds: it is called on each of the trap's scripts. */
+static void trap_event(OskQuestSys *qs, u32 trap, u32 name, const OskScriptValue *a, u32 n) {
+    const u32 form[2] = {trap, osk_q_ref_base(qs, trap)};
+    if (name == OSK_SCR_NONE) return;
+    for (u32 i = 0; i < 2; i++) {
+        const OskScrBindForm *f = form[i] ? osk_script_bindings_find(qs->bind, form[i]) : NULL;
+        const OskScrBindAttach *at = f ? (const OskScrBindAttach *)((const u8 *)qs->bind + f->attach_off) : NULL;
+        for (u32 k = 0; f && k < f->attach_count; k++) {
+            const OskScriptInst in = at[k].alias ? 0 : osk_script_instance_find(qs->vm, trap, 0, at[k].class_name);
+            if (in) osk_script_call(qs->vm, in, name, a, n);
+        }
+    }
+}
+int osk_quest_trap_hit(OskQuestSys *qs, u32 trap, u32 trap_base, u32 victim, int phase, const f32 vel[3], const f32 pos[3], s32 material) {
+    if (!qs || !victim || !osk_quest_hears_hit(qs, trap, trap_base) || osk_quest_ref_disabled(qs, trap)) return 0;
+    if (trap_base && !osk_q_ref_base(qs, trap)) {
+        RefState *r = osk_q_ref(qs, trap, 1);
+        if (!r) return 0;
+        r->base = trap_base;
+    }
+    /* (akTarget, velocity xyz, position xyz, aeMaterial, abInitialHit, aeMotionType) */
+    OskScriptValue a[10];
+    a[0] = osk_script_obj(victim, 0);
+    for (int k = 0; k < 3; k++) a[1 + k] = osk_script_float(vel ? vel[k] : 0.f), a[4 + k] = osk_script_float(pos ? pos[k] : 0.f);
+    a[7] = osk_script_int(material);
+    a[8] = osk_script_bool(phase == OSK_QTRAP_START);
+    a[9] = osk_script_int(4); /* Motion_Keyframed: what an animation moves */
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, trap, 0);
+    if (phase == OSK_QTRAP_STOP) trap_event(qs, trap, qs->n_ontraphitstop, a, 1);
+    else {
+        if (phase == OSK_QTRAP_START) trap_event(qs, trap, qs->n_ontraphitstart, a, 10);
+        trap_event(qs, trap, qs->n_ontraphit, a, 10);
+    }
+    return 1;
+}
+int osk_quest_spell_object(OskQuestSys *qs, u32 caster, u32 spell, u32 ref, u32 base) {
+    if (!osk_q_spell_aimed(qs, spell) || !struck(qs, ref, base)) return 0;
+    osk_q_spell_lands(qs, caster, spell, ref);
+    return 1;
+}
+u32 osk_quest_swing_pick(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach) {
+    if (!qs || qs->player_cell != qs->near_cell) return 0;
+    u32 best = 0;
+    f32 bd = reach;
+    for (u32 i = 0; i < qs->nnear; i++) {
+        QNearUse *n = &qs->near_use[i];
+        if (!n->breaks) continue;
+        const f32 lo = fabsf(n->pos[0] - pos[0]) + fabsf(n->pos[1] - pos[1]);
+        if (lo > 2.f * reach + NEAR_SLACK + USE_SPHERE_MAX) continue;
+        refresh(qs, n);
+        if (n->gone) continue;
+        Box b;
+        const f32 wide = box_of(qs, n, &b) ? fminf(USE_SPHERE_MAX, 0.5f * fmaxf(b.hi[0] - b.lo[0], b.hi[1] - b.lo[1])) : 0.f;
+        const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], c = sqrtf(dx * dx + dy * dy), d = fmaxf(0.f, c - wide);
+        if (d >= bd || fabsf(n->pos[2] - pos[2]) > 220.f || dx * dir[0] + dy * dir[1] < 0.7f * c) continue;
+        if (osk_quest_ref_disabled(qs, n->ref)) continue;
+        best = n->ref;
+        bd = d;
+    }
+    return best;
+}
+u32 osk_quest_swing_object(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach) {
+    const u32 ref = osk_quest_swing_pick(qs, pos, dir, reach);
+    if (ref) osk_quest_actor_hit(qs, ref, OSK_PLAYER_REF, 0);
+    return ref;
+}
+
+/* ---- the candidates ---- */
+QNearUse *osk_q_near_slot(OskQuestSys *qs, u32 ref, const f32 pos[3]) {
+    QNearUse *far_ = NULL;
+    f32 fd = 0.f;
+    for (u32 i = 0; i < qs->nnear; i++) if (qs->near_use[i].ref == ref) return &qs->near_use[i];
+    QNearUse *n = NULL;
+    if (qs->nnear < OSK_Q_NEAR_USE) n = &qs->near_use[qs->nnear++];
+    else { /* full: the furthest one goes, when this one is nearer */
+        const f32 dx = pos[0] - qs->player_pos[0], dy = pos[1] - qs->player_pos[1], dz = pos[2] - qs->player_pos[2];
+        for (u32 i = 0; i < qs->nnear; i++) {
+            const f32 *p = qs->near_use[i].pos;
+            const f32 x = p[0] - qs->player_pos[0], y = p[1] - qs->player_pos[1], z = p[2] - qs->player_pos[2], d = x * x + y * y + z * z;
+            if (d > fd) fd = d, far_ = &qs->near_use[i];
+        }
+        if (!far_ || dx * dx + dy * dy + dz * dz >= fd) return NULL;
+        n = far_;
+    }
+    memset(n, 0, sizeof *n);
+    n->ref = ref;
+    n->scale = 1.f;
+    memcpy(n->pos, pos, 12);
+    return n;
+}
+/* What the thing is good for, from its records: 0 = nothing of interest. Only named activators are the player's to use (no
+ * static, movable or not, has a name in Skyrim.esm): the 316 of those with scripts are worked by their activate parents. */
+int osk_q_near_judge(OskQuestSys *qs, u32 ref, u32 base, QNearUse *n) {
+    const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, base);
+    const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, base) != NULL;
+    const int use = a && (a->kind == FCC("TACT") || osk_q_use_does(qs, ref, base)) && !osk_quest_parent_only(qs, ref);
+    if (n) n->base = base, n->use = (u8)use, n->breaks = (u8)breaks;
+    return use || breaks;
+}

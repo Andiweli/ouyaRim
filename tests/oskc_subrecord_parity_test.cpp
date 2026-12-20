@@ -7,6 +7,7 @@
 // Synthetic records only (tests/oskc_world_builders.h); never Bethesda data.
 #include "oskc_world_builders.h"
 
+#include "quest_records.h"
 #include "ai_records.h"
 #include "cell_build.h"
 #include "cell_interior.h"
@@ -1277,7 +1278,8 @@ static const std::vector<Case> kPlaced = {
                       triple("XAPR", row<OskRecXapr>("XAPR", 0xF11).children)[1] == 0x120 && rsf(0x210, "XAPR", 1) == 2.5f),
     T("REFR", "XACT", rs(0x210, "XACT") == 3),
     T("REFR", "XALP", rs(0x210, "XALP") == 7 && rs(0x210, "XALP", 1) == 9),
-    T("REFR", "XAPD", rs(0x210, "XAPD") == 1),
+    T("REFR", "XAPD", rs(0x210, "XAPD") == 1 && (REFL_(0x210).flags & rec::kReflParentActivateOnly) &&
+                      !(REFL_(0x211).flags & rec::kReflParentActivateOnly)),
     T("REFR", "XCNT", rs(0x210, "XCNT") == 12),
     T("REFR", "XCVL", rsf(0x210, "XCVL") == 1.f && rs(0x210, "XCVL", 1) == 2 && rsf(0x210, "XCVL", 2) == 3.f),
     T("REFR", "XCZA", rs(0x210, "XCZA") == 0xF12),
@@ -1472,6 +1474,7 @@ static Bytes ai_plugin() {
         grp("FURN", 0x115, {S("FULL", "Chair")}),
         grp("ACTI", 0x116, {S("VMAD", vmad("Lever")), S("FULL", "Lever"), S("RNAM", "Pull"), S("DEST", pack(40, b8(1), b8(0), h16(0))),
                             S("DSTD", pack(b8(50), b8(2), b8(0), b8(4), 6, 0u, 0u, 0))}),
+        grp("ACTI", 0x11B, {S("FULL", "Plain box")}),
         grp("TACT", 0x117, {S("FULL", "Statue"), S("VNAM", pack(0xD21u))}),
         grp("RACE", 0x118, {S("EDID", "HorseRace"), S("KWDA", pack(0xD31u, 0xD32u))}),
         grp("FLST", 0x119, {S("LNAM", pack(0x101u))}),
@@ -1486,6 +1489,7 @@ static Bytes ai_plugin() {
             raw("REFR", 0x306, {S("NAME", pack(0x121u)), S("XTEL", pack(0x305u, 4.f, 5.f, 6.f, 0.f, 0.f, 0.f, 0u)), S("DATA", at2)}),
             raw("REFR", 0x307, {S("NAME", pack(0x120u)), S("DATA", at)}),
             raw("REFR", 0x309, {S("NAME", pack(0x116u)), S("XPRM", pack(5.f, 5.f, 5.f, 0.f, 0.f, 0.f, 0.f, 1u)), S("DATA", at)}),
+            raw("REFR", 0x30A, {S("NAME", pack(0x11Bu)), S("XPRM", pack(6.f, 7.f, 8.f, 0.f, 0.f, 0.f, 0.f, 1u)), S("DATA", at)}),
             raw("ACHR", 0x308, {S("NAME", pack(0x11Au)), S("XLKR", pack(0x307u)), S("DATA", at2)}),
         })),
     });
@@ -1553,7 +1557,9 @@ static const std::vector<Case> kAi = {
     T("NPC_", "DPLT", form("NPKG", row<OskRecList>("NPKG", 0x11A), 1) == 0x101),
     T("FLST", "LNAM", form("NPKG", row<OskRecList>("NPKG", 0x11A), 1) == 0x101),
     T("REFR", "VMAD", TRIG_.flags == (OSK_TRIG_F_REF_SCRIPT | (u32)OSK_TRIG_BOX << 16)),
-    T("REFR", "XPRM", TRIG_.half[2] == 12.f),
+    // a volume of an activator without any script is there too, and says so
+    T("REFR", "XPRM", TRIG_.half[2] == 12.f && row<OskRecTrig>("TRIG", 0x30A).half[1] == 7.f &&
+                      row<OskRecTrig>("TRIG", 0x30A).flags == (u32)OSK_TRIG_BOX << 16),
     T("REFR", "XSCL", TRIG_.half[0] == 3.f),
     T("REFR", "XESP", TRIG_.enable_parent == 0xD51 && TRIG_.enable_flags == 1),
     T("REFR", "NAME", AREF_(0x302).base == 0x115 && AREF_(0x302).flags == (OSK_AREF_F_FURNITURE | OSK_AREF_F_INITIALLY_DISABLED)),

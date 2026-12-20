@@ -208,6 +208,7 @@ typedef struct OskCrimeSys {
     u32 evidence_count[OSK_HOLD_COUNT];
     OskConfiscatedItem belongings_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
     u32 belongings_count[OSK_HOLD_COUNT];
+    u8 jail_resume; /* 1 = a loaded save was made in jail_hold's cell: osk_crime_jail_resume */
 } OskCrimeSys;
 
 /* ---- Hold metadata helpers ---- */
@@ -248,6 +249,11 @@ u32 osk_crime_chest_count(const OskCrimeSys *c, OskHold hold, int is_evidence_ch
 /* Confiscates stolen items from an inventory slice into the Hold's Evidence Chest (e.g. when paying a fine). */
 u32 osk_crime_confiscate_stolen_to_evidence(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem *items, u32 count);
 OskJailPhase osk_crime_jail_phase(const OskCrimeSys *c, OskHold *out_hold);
+/* After osk_crime_save_apply: 1 = the save was made in a jail cell (its hold in `out_hold`). The phase stays NONE until the
+ * caller has found the cell again and calls osk_crime_jail_resume, which puts the player back in it (1, or 0 when there
+ * is nothing to resume). A save made before that still says the player is in jail. */
+int osk_crime_jail_pending(const OskCrimeSys *c, OskHold *out_hold);
+int osk_crime_jail_resume(OskCrimeSys *c);
 
 /* ---- Thane Immunity (once per hold) & Thieves Guild Guard Bribe / Guildmaster Discount ---- */
 void osk_crime_set_thane(OskCrimeSys *c, OskHold hold, int is_thane);
@@ -333,7 +339,7 @@ f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeG
 
 /* ---- OSKV Save Chunk 'CRIM' ---- */
 #define OSK_SAVE_CHUNK_CRIME OSK_FOURCC('C', 'R', 'I', 'M')
-#define OSK_CRIME_SAVE_VERSION 1u
+#define OSK_CRIME_SAVE_VERSION 2u
 
 typedef struct OskCrimeSave {
     u32 version;
@@ -343,7 +349,15 @@ typedef struct OskCrimeSave {
     u32 days_jailed;
     u32 fines_paid;
     u32 largest_bounty;
+    /* v2 (a v1 chunk ends above) */
+    u8 jail_phase, jail_hold, tg_member, tg_guildmaster;
+    u32 tg_influence_mask;
+    u32 jail_escapes;
+    u32 evidence_count[OSK_HOLD_COUNT], belongings_count[OSK_HOLD_COUNT];
+    OskConfiscatedItem evidence_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
+    OskConfiscatedItem belongings_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
 } OskCrimeSave;
+#define OSK_CRIME_SAVE_V1 ((u32)offsetof(OskCrimeSave, jail_phase))
 
 void osk_crime_save_fill(const OskCrimeSys *c, OskCrimeSave *out);
 int osk_crime_save_apply(OskCrimeSys *c, const void *chunk, u32 size);

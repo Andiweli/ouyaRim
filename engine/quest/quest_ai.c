@@ -13,6 +13,7 @@
 #include <osk/packages.h>
 #include <osk/records_door.h>
 #include <osk/records_magic.h>
+#include <osk/records_ui.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -1381,6 +1382,7 @@ static void ai_doors(OskQuestSys *qs, const AiActor *a, int lock) {
     const OskRecDoor *rows = (const OskRecDoor *)((const u8 *)qs->t.door + h->rows_offset);
     for (u32 i = 0; i < h->count; i++) {
         const OskRecDoor *d = &rows[i];
+        if (!d->cell != !d->dest_cell && osk_q_door_hours(qs, keys[i]) >= 0) continue; /* kept by its owners' hours */
         if (a->goal_cell ? d->cell != a->goal_cell : d->cell || d->world != a->goal_world || dist2d(d->pos, a->goal) > radius) continue;
         const OskRecDoor *o = d->dest_door ? (const OskRecDoor *)osk_rec_find(qs->t.door, d->dest_door) : NULL;
         if ((d->flags & 0x100u) && osk_q_ref_is_locked(qs, keys[i]) != lock) osk_quest_ref_set_locked(qs, keys[i], lock);
@@ -1952,6 +1954,124 @@ static u32 npc_first_pkg(OskQuestSys *qs, u32 ref, u32 base) {
         if (!done_today(qs, ref, e[j]) && pkg_ok(qs, e[j], 0, ref, 1)) return e[j];
     return 0;
 }
+/* ---------------------------------------------------------------- opening hours (issue #13) */
+/* Shops and houses are locked by the people who live there: the sleep packages have a Lock Doors procedure, the others an
+ * Unlock Doors one. The AI here runs only those who are in an alias or greet somebody, so who keeps a shop never came round
+ * to its door, and it stood open all night. This asks their package lists instead what they would be at now. */
+#define HOURS_OPEN 8.f /* nobody of the house says anything: the shops' hours [ASSUMED] */
+#define HOURS_SHUT 20.f
+#define HOURS_WHO 8
+static struct {
+    const OskQuestSys *qs;
+    u32 cell, owner, stamp;
+    u8 n, res;
+    u32 base[HOURS_WHO], ref[HOURS_WHO];
+} s_hours[8];
+static u32 s_hours_next;
+
+static void hours_people(OskQuestSys *qs, u32 owner, u32 *base, u32 *ref, u8 *n) {
+    *n = 0;
+    if (!qs->t.npkg || !qs->t.npc) return;
+    if (osk_rec_find(qs->t.npc, owner)) base[(*n)++] = owner;
+    else {
+        const OskRecTableHeader *h = th(qs->t.npc);
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.npc + h->keys_offset);
+        for (u32 i = 0; i < h->count && *n < HOURS_WHO; i++) {
+            const OskRecNpc *p = (const OskRecNpc *)osk_rec_find(qs->t.npc, keys[i]);
+            const u32 *f = p ? osk_rec_list(qs->t.npc, p->factions, 2) : NULL;
+            for (u32 j = 0; f && j < p->factions.count; j++)
+                if (f[2 * j] == owner && (s32)f[2 * j + 1] >= 0) {
+                    if (keys[i] != 7u && osk_rec_find(qs->t.npkg, keys[i])) base[(*n)++] = keys[i];
+                    break;
+                }
+        }
+    }
+    const OskRecTableHeader *h = *n && qs->t.refl ? th(qs->t.refl) : NULL;
+    const u32 *keys = h ? (const u32 *)((const u8 *)qs->t.refl + h->keys_offset) : NULL;
+    for (u32 i = 0; h && i < h->count; i++) {
+        const OskRecRefLoc *l = osk_q_refl(qs, keys[i]);
+        for (u32 j = 0; l && j < *n; j++) if (l->base == base[j] && !ref[j]) ref[j] = keys[i];
+    }
+}
+
+/* What one of them does about the doors of `cell` at this hour: 1 locked, 0 open, -1 nothing. */
+static int hours_one(OskQuestSys *qs, u32 base, u32 ref, u32 cell) {
+    if (ref && (osk_q_ref_dead(qs, ref) || osk_quest_ref_disabled(qs, ref))) return -1;
+    const u32 pkg = npc_first_pkg(qs, ref, base);
+    const OskRecPkai *p = pkg ? pkai_of(qs, pkg) : NULL;
+    if (!p) return -1;
+    const OskRecPkaiLeaf *lf = leaves_of(qs, p);
+    AiActor who;
+    memset(&who, 0, sizeof who);
+    who.ref = ref;
+    who.pkg = pkg;
+    int sleeps = 0, eats = 0, r = -1;
+    for (u32 i = 0; i < p->leaves.count; i++) {
+        eats |= lf[i].proc == OSK_AIPROC_EAT;
+        const int lock = lf[i].proc == OSK_AIPROC_LOCK_DOORS;
+        if (lf[i].proc == OSK_AIPROC_SLEEP) sleeps = 1;
+        if (r >= 0 || (!lock && lf[i].proc != OSK_AIPROC_UNLOCK_DOORS)) continue;
+        const OskRecPkaiInput *in = inputs_of(qs, p) + lf[i].input_first;
+        int here = 0, does = 1;
+        for (u32 j = 0; j < lf[i].input_count; j++) {
+            Spot s;
+            u32 t;
+            if (in[j].kind == OSK_AIIN_BOOL && !in[j].a) does = 0;
+            if (in[j].kind != OSK_AIIN_LOCATION || in[j].role) continue;
+            /* where they were placed is taken for home when they are not in the data's list of references */
+            here = !ref && in[j].sub == OSK_PLOC_NEAR_EDITOR ? 1 : input_spot(qs, &who, &in[j], &s, &t, NULL) && s.cell == cell;
+        }
+        if (here && does) r = lock;
+    }
+    if (r == 1 || (r < 0 && sleeps)) return 1;
+    /* Open for business is a package with its hours. One without (what they do with the rest of the day) and a meal have the
+     * procedure too, with "Unlock on Arrival" off in the package's data, which the records do not carry. */
+    return r == 0 && p->hour >= 0 && !eats ? 0 : -1;
+}
+
+int osk_quest_door_hours(OskQuestSys *qs, u32 ref) { return osk_q_door_hours(qs, ref); }
+int osk_q_door_hours(OskQuestSys *qs, u32 ref) {
+    const OskRecDoor *d = qs && qs->t.door && ref ? (const OskRecDoor *)osk_rec_find(qs->t.door, ref) : NULL;
+    if (!d || !d->cell == !d->dest_cell || !qs->cb.form_row) return -1;
+    const OskRecDoor *o = (const OskRecDoor *)osk_rec_find(qs->t.door, d->dest_door);
+    OskRecLock lk, lo;
+    const u32 cell = d->cell ? d->cell : d->dest_cell;
+    const int a = qs->cb.form_row(qs->cb.user, OSK_FOURCC('U', 'L', 'C', 'K'), ref, &lk, sizeof lk);
+    const int b = o && qs->cb.form_row(qs->cb.user, OSK_FOURCC('U', 'L', 'C', 'K'), d->dest_door, &lo, sizeof lo);
+    if (!a && !b && !((d->flags | (o ? o->flags : 0u)) & 0x100u)) return -1; /* no lock: an inn, a temple, a hall */
+    const s32 level = a ? (s32)lk.level : b ? (s32)lo.level : 1;
+    if (level > 100) return -1; /* needs a key, whatever the hour */
+    u32 owner = 0;
+    OskRecOwn own;
+    if (!osk_quest_owner(qs, cell, &owner) && qs->cb.form_row(qs->cb.user, OSK_FOURCC('U', 'O', 'W', 'N'), cell, &own, sizeof own))
+        owner = own.owner;
+    if (!owner || owner == 7u || owner == OSK_PLAYER_REF || osk_q_faction_rank(qs, OSK_PLAYER_REF, owner) >= 0) return -1; /* the player's */
+    const u32 stamp = 1u + (u32)(qs->game_days * 96.0); /* every quarter of an hour */
+    u32 k = 0;
+    while (k < OSK_ARRAY_COUNT(s_hours) && (s_hours[k].qs != qs || s_hours[k].cell != cell || s_hours[k].owner != owner)) k++;
+    if (k == OSK_ARRAY_COUNT(s_hours)) {
+        k = s_hours_next++ % OSK_ARRAY_COUNT(s_hours);
+        memset(&s_hours[k], 0, sizeof s_hours[k]);
+        s_hours[k].qs = qs;
+        s_hours[k].cell = cell;
+        s_hours[k].owner = owner;
+        hours_people(qs, owner, s_hours[k].base, s_hours[k].ref, &s_hours[k].n);
+    }
+    if (s_hours[k].stamp != stamp) {
+        int open = 0, shut = 0;
+        for (u32 i = 0; i < s_hours[k].n; i++) {
+            const int r = hours_one(qs, s_hours[k].base[i], s_hours[k].ref[i], cell);
+            open |= r == 0;
+            shut |= r == 1;
+        }
+        const f32 h = (f32)fmod(qs->game_days * 24.0, 24.0);
+        /* a better lock is for keeping people out: it opens only for somebody who says so */
+        s_hours[k].res = open ? 0 : shut ? 1 : level > 1 ? 1 : h < HOURS_OPEN || h >= HOURS_SHUT;
+        s_hours[k].stamp = stamp;
+    }
+    return s_hours[k].res;
+}
+
 static int pkg_greets(const OskQuestSys *qs, u32 pkg) {
     const OskRecPkai *p = pkai_of(qs, pkg);
     if (!p) return 0;
@@ -2690,7 +2810,9 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref) {
     f32 prev_buf[3];
     const f32 *prev_pos = NULL;
     if (ref == OSK_PLAYER_REF) {
-        if (qs->player_trig_valid && qs->player_trig_space == sp) {
+        /* not across what lies between when a script moved the player: no horse makes 512 units in one update */
+        const f32 dx = s.pos[0] - qs->player_trig_prev[0], dy = s.pos[1] - qs->player_trig_prev[1];
+        if (qs->player_trig_valid && qs->player_trig_space == sp && dx * dx + dy * dy < 512.f * 512.f) {
             memcpy(prev_buf, qs->player_trig_prev, sizeof prev_buf);
             prev_pos = prev_buf;
         }
@@ -4107,7 +4229,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (qs->nfx_scripted) fx_scripts_step(qs);
     if (qs->nbreak_self) break_step(qs, dt);
     carriage_onload_step(qs);
-    if (!qs->t.pkai && !qs->t.trig && !qs->ai_st.anim_regs) return;
+    if (!qs->t.pkai && !qs->t.trig && !qs->t.actv && !qs->ai_st.anim_regs) return;
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
     fx_onload_step(qs);
@@ -4561,7 +4683,9 @@ int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_wo
     const OskRecDoor *d = qs->t.door ? (const OskRecDoor *)osk_rec_find(qs->t.door, door) : NULL;
     if (!d) return 0;
     const RefState *r = osk_q_ref(qs, door, 0);
-    int locked = r && (r->flags & RS_LOCKED_SET) ? (r->flags & RS_LOCKED) != 0 : (d->flags & 0x100) != 0;
+    /* The people of the place: opening hours are for the player, they have the key. Nobody is locked in. */
+    int locked = osk_q_door_hours(qs, door) >= 0 || (d->cell && !d->dest_cell) ? 0
+               : r && (r->flags & RS_LOCKED_SET) ? (r->flags & RS_LOCKED) != 0 : (d->flags & 0x100) != 0;
     if (locked) return 0;
     memcpy(dest_pos, d->dest_pos, 12);
     *dest_world = d->dest_cell ? 0 : d->dest_world;
@@ -4653,6 +4777,10 @@ u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 p
     }
     if (hits && getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %u objects", (unsigned)spell, (unsigned)hits);
     return hits;
+}
+int osk_q_spell_aimed(const OskQuestSys *qs, u32 spell) { /* it flies at something: no shout, and not at the caster */
+    const OskQuestSpellRow *r = qs && spell ? spell_row(qs, spell) : NULL;
+    return r && !(r->flags & OSK_QSPELL_SHOUT) && r->delivery != OSK_DELIVERY_SELF;
 }
 u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 pos[3], const f32 dir[2], f32 range) {
     const OskQuestSpellRow *sr = qs && qs->bind && qs->t.refl && spell ? spell_row(qs, spell) : NULL;
@@ -4915,7 +5043,8 @@ void osk_q_activate_children(OskQuestSys *qs, u32 parent) {
     const OskRecXapr *x = tabs[t] ? (const OskRecXapr *)osk_rec_find(tabs[t], parent) : NULL;
     if (!x) continue;
     const OskRecXaprChild *k = (const OskRecXaprChild *)osk_rec_list(tabs[t], x->children, 3);
-    for (u32 i = 0; i < x->children.count && qs->nxact < OSK_Q_XACT; i++) {
+    for (u32 i = 0; i < x->children.count; i++) {
+        if (qs->nxact >= OSK_Q_XACT) { OSK_LOGW("quest: %08x: no room for %u of its activate children", (unsigned)parent, (unsigned)(x->children.count - i)); break; }
         qs->xact[qs->nxact].ref = k[i].ref;
         qs->xact[qs->nxact].base = k[i].base;
         qs->xact[qs->nxact].parent = parent;
@@ -5012,15 +5141,16 @@ static int ref_in_running_alias(const OskQuestSys *qs, u32 ref) {
     }
     return 0;
 }
-/* T-QUEST8: does using the ref do something for a script: scripts on it, on its base, in an alias, or children it activates */
-static int use_matters(const OskQuestSys *qs, u32 ref, const OskRecRefLoc *l, const OskRecActv *a) {
-    if (a->kind == OSK_FOURCC('T', 'A', 'C', 'T')) return 1;
-    if (osk_script_bindings_find(qs->bind, ref) || osk_script_bindings_find(qs->bind, l->base)) return 1;
-    if (qs->t.xapr && osk_rec_find(qs->t.xapr, ref)) return 1;
+/* T-QUEST8: does using the ref do something: scripts on it, on its base, in an alias, or children it activates */
+int osk_q_in_running_alias(const OskQuestSys *qs, u32 ref) { return ref_in_running_alias(qs, ref); }
+int osk_q_use_does(const OskQuestSys *qs, u32 ref, u32 base) {
+    if (osk_script_bindings_find(qs->bind, ref) || osk_script_bindings_find(qs->bind, base)) return 1;
+    if ((qs->t.xapr && osk_rec_find(qs->t.xapr, ref)) || (qs->t.dxap && osk_rec_find(qs->t.dxap, ref))) return 1;
     return ref_in_running_alias(qs, ref);
 }
 #define NEAR_ROWS 1024   /* 'REFL' rows looked at per update */
 #define NEAR_REACH 6144.f
+#define NEAR_AGAIN 10.f   /* seconds between two such looks for the sake of a quest */
 #define NEAR_MOVE 2048.f /* exteriors: the list is built again after this much walking */
 static void near_step(OskQuestSys *qs) {
     if (!qs->t.actv || !qs->t.refl || !qs->bind) return;
@@ -5032,6 +5162,8 @@ static void near_step(OskQuestSys *qs) {
         qs->near_at[0] = qs->player_pos[0];
         qs->near_at[1] = qs->player_pos[1];
         qs->near_next = 0;
+        qs->near_alias_gen = qs->alias_gen;
+        qs->wacti_frame = 0; /* and the game is asked at once */
         u32 w = 0; /* what is still close stays while the list is built again */
         for (u32 i = 0; i < qs->nnear; i++) {
             f32 p[3];
@@ -5043,36 +5175,40 @@ static void near_step(OskQuestSys *qs) {
         qs->nnear = w;
     }
     const OskRecTableHeader *h = th(qs->t.refl);
+    /* a quest that starts or ends makes other things usable (the scripts of its aliases): looked through once more */
+    if (qs->near_next >= h->count && qs->near_alias_gen != qs->alias_gen && qs->fx_clock >= qs->near_again)
+        qs->near_next = 0, qs->near_alias_gen = qs->alias_gen, qs->near_again = qs->fx_clock + NEAR_AGAIN;
     if (qs->near_next >= h->count || (!qs->near_cell && !world)) return;
-    if (qs->nnear >= OSK_Q_NEAR_USE) { qs->near_next = h->count; return; }
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
     const u32 end = qs->near_next + NEAR_ROWS < h->count ? qs->near_next + NEAR_ROWS : h->count;
-    for (u32 i = qs->near_next; i < end && qs->nnear < OSK_Q_NEAR_USE; i++) {
+    for (u32 i = qs->near_next; i < end; i++) {
         const OskRecRefLoc *l = &rows[i];
         if (l->cell != qs->near_cell || l->flags & OSK_REFL_ACTOR) continue;
         if (!l->cell && (l->world != world || fabsf(l->pos[0] - qs->near_at[0]) > NEAR_REACH || fabsf(l->pos[1] - qs->near_at[1]) > NEAR_REACH)) continue;
-        const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, l->base);
-        const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, l->base) != NULL;
-        const int use = a && use_matters(qs, keys[i], l, a);
-        if (!use && !breaks) continue;
-        u32 k = 0;
-        while (k < qs->nnear && qs->near_use[k].ref != keys[i]) k++;
-        if (k < qs->nnear) continue;
-        f32 p[3];
+        QNearUse is;
+        const int good = osk_q_near_judge(qs, keys[i], l->base, &is);
+        f32 p[3], rot[3];
         u32 w = 0, c = 0;
-        if (!osk_q_ref_loc(qs, keys[i], p, NULL, &w, &c)) continue;
-        qs->near_use[qs->nnear].ref = keys[i];
-        qs->near_use[qs->nnear].use = (u32)use;
-        qs->near_use[qs->nnear].breaks = (u32)breaks;
-        memcpy(qs->near_use[qs->nnear++].pos, p, 12);
+        if (good && !osk_q_ref_loc(qs, keys[i], p, rot, &w, &c)) continue;
+        if (!good) {
+            for (u32 k = 0; k < qs->nnear; k++) if (qs->near_use[k].ref == keys[i]) { qs->near_use[k] = qs->near_use[--qs->nnear]; break; }
+            continue;
+        }
+        QNearUse *n = osk_q_near_slot(qs, keys[i], p);
+        if (!n) continue;
+        n->base = l->base, n->use = is.use, n->breaks = is.breaks;
+        memcpy(n->pos, p, 12);
+        memcpy(n->rot, rot, 12);
     }
     qs->near_next = end;
 }
-/* Issue #9: activators of the loaded cells the tables do not hold (non-persistent REFRs, script on the base ACTI):
- * the game reports them (world_acti_fn) a few times a second; the scripted ones join the use list. */
+/* Issue #9: activators of the loaded cells the tables do not hold (non-persistent REFRs, script on the base):
+ * the game reports them (world_acti_fn) a few times a second; the scripted ones join the use list. For those the tables
+ * do hold it knows how big what is drawn there is. */
 #define WACTI_PERIOD 15u     /* updates */
 #define WACTI_RADIUS 3072.f
+#define WACTI_MAX 192u
 void osk_quest_set_world_acti_fn(OskQuestSys *qs, OskQuestWorldActiFn fn, void *user) {
     if (!qs) return;
     qs->world_acti_fn = fn;
@@ -5086,80 +5222,35 @@ static void wacti_step(OskQuestSys *qs) {
         if (qs->t.refl) return;
         qs->near_cell = qs->player_cell, qs->near_world = world, qs->nnear = 0;
     }
-    OskQuestWorldActi wa[64];
-    u32 n = qs->world_acti_fn(qs->world_acti_user, world, qs->player_cell, qs->player_pos, WACTI_RADIUS, wa, 64);
-    if (n > 64) n = 64;
+    static OskQuestWorldActi wa[WACTI_MAX];
+    memset(wa, 0, sizeof wa);
+    u32 n = qs->world_acti_fn(qs->world_acti_user, world, qs->player_cell, qs->player_pos, WACTI_RADIUS, wa, WACTI_MAX);
+    if (n > WACTI_MAX) n = WACTI_MAX;
     for (u32 i = 0; i < n; i++) {
         const u32 ref = wa[i].ref;
-        if (!ref || !wa[i].base || osk_q_refl(qs, ref)) continue; /* the 'REFL' ones are near_step's */
-        const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, wa[i].base);
-        if (!a) continue;
-        u32 k = 0;
-        while (k < qs->nnear && qs->near_use[k].ref != ref) k++;
-        if (k < qs->nnear) { memcpy(qs->near_use[k].pos, wa[i].pos, 12); continue; }
-        if (qs->nnear >= OSK_Q_NEAR_USE) break;
+        if (!ref || !wa[i].base) continue;
+        if (osk_q_refl(qs, ref)) { /* the 'REFL' ones are near_step's */
+            for (u32 k = 0; k < qs->nnear; k++)
+                if (qs->near_use[k].ref == ref && qs->near_use[k].sphere[3] <= 0.f) memcpy(qs->near_use[k].sphere, wa[i].sphere, 16);
+            continue;
+        }
+        QNearUse is;
+        if (!osk_q_near_judge(qs, ref, wa[i].base, &is)) continue;
         RefState *r = osk_q_ref(qs, ref, 1); /* its base, for the scripts (bindings by base), the name and the verb */
         if (!r) break;
         if (!r->base) r->base = wa[i].base;
-        OskRecRefLoc l;
-        memset(&l, 0, sizeof l);
-        l.base = wa[i].base;
-        memcpy(l.pos, wa[i].pos, 12);
-        l.world = world, l.cell = qs->player_cell;
-        const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, wa[i].base) != NULL;
-        const int use = use_matters(qs, ref, &l, a);
-        if (!use && !breaks) continue;
-        qs->near_use[qs->nnear].ref = ref;
-        qs->near_use[qs->nnear].use = (u32)use;
-        qs->near_use[qs->nnear].breaks = (u32)breaks;
-        memcpy(qs->near_use[qs->nnear++].pos, wa[i].pos, 12);
-        if (quest_trace_on())
+        const u32 had = qs->nnear;
+        QNearUse *u = osk_q_near_slot(qs, ref, wa[i].pos);
+        if (!u) continue;
+        u->base = wa[i].base, u->use = is.use, u->breaks = is.breaks;
+        memcpy(u->pos, wa[i].pos, 12);
+        memcpy(u->rot, wa[i].rot, 12);
+        memcpy(u->sphere, wa[i].sphere, 16);
+        u->scale = wa[i].scale > 0.f ? wa[i].scale : 1.f;
+        if (qs->nnear != had && quest_trace_on())
             OSK_LOGI("TRACE world activator %08X (base %08X) at (%.0f %.0f %.0f) usable", (unsigned)ref, (unsigned)wa[i].base,
                      (double)wa[i].pos[0], (double)wa[i].pos[1], (double)wa[i].pos[2]);
     }
-}
-
-u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {
-    if (!qs || (qs->player_cell != qs->near_cell)) return 0;
-    const f32 fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
-    u32 best = 0;
-    f32 best_s = 1e9f;
-    for (u32 i = 0; fl > 1e-3f && i < qs->nnear; i++) {
-        const f32 *p = qs->near_use[i].pos;
-        if (!qs->near_use[i].use) continue;
-        const f32 d[3] = {p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]};
-        if (fabsf(d[0]) > reach || fabsf(d[1]) > reach || fabsf(d[2]) > 220.f) continue;
-        const f32 dl = sqrtf(d[0] * d[0] + d[1] * d[1]);
-        if (dl > reach) continue;
-        const f32 cs = dl > 30.f ? (d[0] * fwd[0] + d[1] * fwd[1]) / (dl * fl) : 1.f;
-        if (cs < 0.82f) continue;
-        const f32 s = dl * (2.f - cs) + 0.25f * fabsf(d[2]);
-        if (s >= best_s || osk_quest_ref_disabled(qs, qs->near_use[i].ref)) continue;
-        best = qs->near_use[i].ref;
-        best_s = s;
-    }
-    if (best && prompt && cap) {
-        const OskRecActv *a = osk_q_actv(qs, best);
-        const char *verb = a && a->verb && osk_q_aist(qs, a->verb)[0] ? osk_q_aist(qs, a->verb)
-                           : a && a->kind == OSK_FOURCC('T', 'A', 'C', 'T') ? "Talk to" : a && a->kind == OSK_FOURCC('F', 'U', 'R', 'N') ? "Use" : "Activate";
-        snprintf(prompt, cap, "%s %s", verb, osk_quest_ref_name(qs, best));
-    }
-    return best;
-}
-u32 osk_quest_swing_object(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach) {
-    if (!qs || qs->player_cell != qs->near_cell) return 0;
-    u32 best = 0;
-    f32 bd = reach;
-    for (u32 i = 0; i < qs->nnear; i++) {
-        if (!qs->near_use[i].breaks) continue;
-        const f32 dx = qs->near_use[i].pos[0] - pos[0], dy = qs->near_use[i].pos[1] - pos[1], d = sqrtf(dx * dx + dy * dy);
-        if (d >= bd || fabsf(qs->near_use[i].pos[2] - pos[2]) > 220.f || dx * dir[0] + dy * dir[1] < 0.7f * d) continue;
-        if (osk_quest_ref_disabled(qs, qs->near_use[i].ref)) continue;
-        best = qs->near_use[i].ref;
-        bd = d;
-    }
-    if (best) osk_quest_actor_hit(qs, best, OSK_PLAYER_REF, 0);
-    return best;
 }
 
 /* T-QUEST8: the player leaves the furniture: OnGetUp */
@@ -5630,9 +5721,42 @@ static void anim_swing(OskQuestSys *qs, u32 ref, const char *name) {
     if (to >= 0 && a->flags & OSK_DOORF_REVERSED) to = !to; /* "open" of the reference = away from how its model lies */
     if (to >= 0 && to != osk_quest_door_open(qs, ref)) osk_quest_door_set_open(qs, ref, to);
 }
+/* The game plays it on the loaded prop: how long that takes, 0 = it does not. event: what the script waits for (or NULL) */
+f32 osk_q_prop_anim(OskQuestSys *qs, u32 ref, const char *anim, const char *event) {
+    if (!qs->cb.action || !ref || (!anim[0] && !event) || is_actor(qs, ref) || !osk_q_ref_loaded(qs, ref)) return 0.f;
+    const u32 base = osk_q_ref_base(qs, ref);
+    const OskRecDoorAnim *d = qs->t.dran && base ? (const OskRecDoorAnim *)osk_rec_find(qs->t.dran, base) : NULL;
+    const f32 known = d ? fmaxf(d->open_s, d->close_s) : 0.f;
+    char s[160];
+    snprintf(s, sizeof s, event ? "%s\n%s" : "%s", anim, event ? event : "");
+    const int ms = qs->cb.action(qs->cb.user, event ? OSK_QDO_ANIM_WAIT : OSK_QDO_ANIM, ref, 0, 0, &known, 1, s);
+    const f32 len = ms > 0 ? (f32)ms * 0.001f : 0.f;
+    /* the events a script listens for come when it is over; by themselves only if the game forgets to say so */
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS && len > 0.f; i++)
+        if (qs->anim[i].name && qs->anim[i].sender == ref && qs->anim[i].left > 0.f) qs->anim[i].left = len + 0.5f;
+    return len;
+}
+u32 osk_quest_prop_anim_end(OskQuestSys *qs, u32 ref, const char *event) {
+    u32 n = 0;
+    if (!qs || !ref) return 0;
+    if (event && event[0]) n += osk_quest_anim_event(qs, ref, event);
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
+        char name[sizeof qs->anim_names[0]];
+        if (!qs->anim[i].name || qs->anim[i].sender != ref || qs->anim[i].left <= 0.f) continue;
+        memcpy(name, qs->anim_names[i], sizeof name);
+        n += osk_quest_anim_event(qs, ref, name);
+        qs->anim[i].left = 0.f;
+    }
+    return n;
+}
 static int n_play_anim(OskScriptCall *c, void *u) { /* PlayIdle / PlayAnimation(AndWait) / PlayGamebryoAnimation */
-    if (c->argc) anim_swing(QS(u), self_ref(QS(u), c), osk_script_string_get(c->vm, c->args[0]));
-    osk_q_ai_anim_sent(QS(u), self_ref(QS(u), c));
+    OskQuestSys *qs = QS(u);
+    const u32 self = self_ref(qs, c);
+    const char *name = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
+    const char *event = c->argc > 1 && c->args[1].type == OSK_SCR_T_STRING ? osk_script_string_get(c->vm, c->args[1]) : NULL;
+    if (c->argc) anim_swing(qs, self, name);
+    osk_q_ai_anim_sent(qs, self);
+    qs->anim_s = name[0] ? osk_q_prop_anim(qs, self, name, event) : 0.f;
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;
 }
@@ -5754,6 +5878,9 @@ void osk_q_ai_init(OskQuestSys *qs) {
     qs->n_onanimationevent = osk_script_name(qs->vm, "onanimationevent");
     qs->n_oncombatstatechanged = osk_script_name(qs->vm, "oncombatstatechanged");
     qs->n_onhit = osk_script_name(qs->vm, "onhit");
+    qs->n_ontraphit = osk_script_name(qs->vm, "ontraphit");
+    qs->n_ontraphitstart = osk_script_name(qs->vm, "ontraphitstart");
+    qs->n_ontraphitstop = osk_script_name(qs->vm, "ontraphitstop");
     qs->n_onload = osk_script_name(qs->vm, "onload");
     qs->n_onlocchange = osk_script_name(qs->vm, "onlocationchange");
     qs->n_onopen = osk_script_name(qs->vm, "onopen");
@@ -5821,7 +5948,9 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     memset(qs->player_vehicle_pos, 0, sizeof qs->player_vehicle_pos);
     qs->player_move_pending = 0;
     qs->player_trig_valid = 0;
-    qs->nnear = qs->near_next = qs->near_cell = qs->near_world = 0;
+    qs->nnear = qs->near_next = qs->near_cell = qs->near_world = qs->near_alias_gen = 0;
+    qs->near_again = 0.f;
+    memset(s_hours, 0, sizeof s_hours);
     qs->cl_active = qs->cx_active = 0;
     qs->sleep_stop = 0;
     qs->nlive = 0;

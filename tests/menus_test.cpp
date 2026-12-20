@@ -13,6 +13,7 @@ extern "C" {
 #include "ui/ui_swf_craft.h"
 #include "ui/ui_swf_int.h"
 f32 osk_ui_wait_fade(void); // ui_swf_wait.c
+void osk_ui_set_blessing_mods(f32 barter_bonus_pct, f32 pp_penalty_pct, f32 carry_weight_bonus, int weightless_armor); // ui_swf_menus.c
 }
 #undef SwfImage
 #define main osk_hud_tool_main
@@ -23,7 +24,7 @@ f32 osk_ui_wait_fade(void); // ui_swf_wait.c
 #include "ui/menu_input.h"
 extern "C" {
 #include "asset/pak.h"
-#include "game/perks.h"
+#include "game/perk_engine.h"
 #include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 }
@@ -35,6 +36,7 @@ extern "C" {
 #include <osk/records_ui.h>
 #include <chrono>
 #include <cstdarg>
+#include <functional>
 #include <thread>
 #include <unistd.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "menus: %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
@@ -45,7 +47,7 @@ static SwfPlace place(u16 id, const char *name, float x = 0, float y = 0) {
 static void sprite(SwfMovie &m, u16 id, std::initializer_list<SwfPlace> list) {
     SwfSprite s; s.id = id; s.frames.resize(1);
     u16 depth = 1;
-    for (auto p : list) s.frames[0][depth++] = p;
+    for (auto p : list) p.depth = depth, s.frames[0][depth++] = p;
     m.sprites[id] = s;
 }
 // ================================================================== what the menus do ==================================
@@ -198,6 +200,12 @@ static void write_records(const std::string &path) {
     both.insert(both.end(), has.begin(), has.end());
     pk.name = stru.add("Blaze"), pk.desc = stru.add("Above"), pk.ranks = 1, pk.conds = t["PERK"].list(both, OSK_REC_COND_U32);
     t["PERK"].put(PERK_B, pk);
+    OskRecPerkEntry pe[2] = {}; // a bargain of its own: pays a fifth less, gets a quarter more
+    for (auto &e : pe) e.type = OSK_PERK_ENTRY_POINT, e.function = OSK_EPF_MULTIPLY, e.param_type = OSK_PERK_PARAM_FLOAT, e.cond_tabs = 2;
+    pe[0].entry_point = OSK_EP_MODIFY_BUY_PRICES, pe[0].value[0] = .8f, pe[1].entry_point = OSK_EP_MODIFY_SELL_PRICES, pe[1].value[0] = 1.25f;
+    OskRecPerkEntries pr{};
+    pr.entries = t["PRKE"].list(std::vector<u32>((const u32 *)pe, (const u32 *)(pe + 2)), 8);
+    t["PRKE"].put(PERK_B, pr);
     OskRecTree tr{};
     tr.name = stru.add("Enchanting"), tr.desc = stru.add("About it");
     tr.nodes = t["PTRE"].list({0, 0, 0, 0, 0, 0, 1, PERK_A1, 2, 0, 0, 0, 2, PERK_B, 2, 1, 0, 0}, 6);
@@ -271,10 +279,57 @@ static void write_movie(const std::string &dir, const char *name, const Script &
     h[32] = 2, h[33] = 144, h[36] = 1, h[37] = 168, h[39] = 168;
     std::ofstream((dir + name + ".oswf").c_str(), std::ios::binary).write((const char *)h.data(), (std::streamsize)h.size() * 4);
 }
+// A conversation menu: the original's clips by name and place, its texts in a font of squares. Its list is laid out by the
+// test (talk_list), through the function the original has for it.
+#define TALK "DialogueMenu_mc"
+#define TALK_LIST TALK ".TopicListHolder.List_mc"
+static void write_talk_movie(const std::string &dir) {
+    Interface ui;
+    auto m = std::make_unique<SwfMovie>(), lib = std::make_unique<SwfMovie>();
+    SwfFont f; f.id = 1; f.name = "Menu test"; f.ascent = 800; f.descent = 200;
+    for (int c = 32; c < 127; c++) {
+        SwfGlyph g; g.code = (u16)c; g.advance = 400;
+        if (c > 32) g.edges = {{0,0,150,0,300,0,false,-1,0,-1}, {300,0,300,-350,300,-700,false,-1,0,-1},
+                               {300,-700,150,-700,0,-700,false,-1,0,-1}, {0,-700,0,-350,0,0,false,-1,0,-1}};
+        f.glyphs.push_back(g);
+    }
+    lib->fonts[1] = f;
+    ui.fontlibs.push_back("fixture.swf");
+    for (const char *n : {"$EverywhereFont", "$EverywhereMediumFont", "$EverywhereBoldFont"}) ui.font_map[n] = {"Menu test", false};
+    m->stage = {0, 1280 * 20, 0, 720 * 20}, m->fps = 30;
+    auto text = [&](u16 id, float w, float px, u8 align) {
+        SwfEditText t; t.id = id, t.bounds = {0, w * 20, 0, (px * 1.2f + 4) * 20}, t.height = px * 20, t.align = align, t.leading = 100;
+        t.font_class = "$EverywhereMediumFont", t.multiline = t.word_wrap = true, t.text = "Text";
+        m->edit_texts[id] = t;
+    };
+    text(1, 350, 24, 0), text(2, 800, 22, 2), text(3, 200, 22, 2);
+    auto clip = [&](u16 id, std::initializer_list<SwfPlace> list) { sprite(*m, id, list); };
+    clip(10, {place(1, "textField", 2, 5.8f)});
+    clip(11, {place(1, "textField", 2, 8.2f)});
+    clip(12, {place(10, "Entry0"), place(10, "Entry1"), place(10, "Entry2"), place(10, "Entry3"), place(11, "Entry4", 0, 160), place(10, "Entry5"),
+              place(10, "Entry6"), place(10, "Entry7")});
+    clip(13, {place(11, "TextCopy_mc", 50, 430), place(12, "List_mc", 50, 270)});
+    SwfPlace holder = place(13, "TopicListHolder", 148.1f, -220);
+    holder.m.a = holder.m.d = .8f;
+    clip(14, {holder, place(2, "SubtitleText", -351, 267), place(3, "SpeakerName", -53, 126.15f)});
+    m->root.frames.resize(1), m->root.frames[0][1] = place(14, TALK, 599.5f, 309.7f), m->root.frames[0][1].depth = 1;
+    Script init, body;
+    body.num(0).var("_root").call(0, "layout");
+    for (std::string t : {TALK_LIST ".Entry0.textField", TALK_LIST ".Entry1.textField", TALK_LIST ".Entry2.textField", TALK_LIST ".Entry3.textField",
+                          TALK_LIST ".Entry4.textField", TALK_LIST ".Entry5.textField", TALK_LIST ".Entry6.textField", TALK_LIST ".Entry7.textField",
+                          TALK ".TopicListHolder.TextCopy_mc.textField", TALK ".SubtitleText", TALK ".SpeakerName"})
+        init.var(t.c_str()).str("verticalAutoSize").str("top").op(0x4f);
+    init.method(TALK_LIST, "UpdateList", nullptr, body).op(0);
+    SwfActionBlock act; act.bytes = init.b;
+    m->actions.push_back(act);
+    ui.movies["interface/fixture.swf"] = std::move(lib), ui.movies["interface/dialoguemenu.swf"] = std::move(m);
+    EXPECT(cmd_swf(ui, "dialoguemenu.swf", (dir + "dialoguemenu.oswf").c_str(), 0, nullptr) == 0);
+}
 static void write_movies(const std::string &dir) {
     for (const char *n : {"giftmenu", "magicmenu", "favoritesmenu", "sleepwaitmenu", "loadingmenu", "trainingmenu", "craftingmenu", "lockpickingmenu",
-                          "bookmenu", "messagebox", "statsmenu", "inventorymenu"})
+                          "bookmenu", "messagebox", "statsmenu", "inventorymenu", "bartermenu"})
         write_movie(dir, n);
+    write_talk_movie(dir);
     { // pages 0..4; turning past either end does nothing and says so
         Script turn, no, go, all;
         turn.str("to").str("this").op(0x1c).get("iLeftPageNumber").var("by").op(0x47).op(0x3c);
@@ -310,6 +365,8 @@ static void write_movies(const std::string &dir) {
 // ---- the game around them
 static std::vector<std::string> s_sounds, s_notices;
 static int s_polys;
+static std::vector<SwfQuad> s_quads;
+static std::function<void(const std::string &, int, const SwfVal *)> s_on_told; // the movie's side of a call
 static OskPlayerSkills s_sk;
 static OskUiContext s_ctx;
 static std::map<std::string, std::vector<std::string>> s_told; // what the movie was told last, by name
@@ -336,6 +393,7 @@ static SwfVal told(SwfPlayer *p, SwfVal, int argc, const SwfVal *argv) {
     std::vector<std::string> v;
     for (int i = 1; i < argc; i++) v.push_back(swf_tostr(p, argv[i]));
     if (argc) s_told[swf_tostr(p, argv[0])] = v;
+    if (argc && s_on_told) s_on_told(swf_tostr(p, argv[0]), argc - 1, argv + 1);
     return swf_undef();
 }
 static SwfVal answered(SwfPlayer *p, SwfVal, int argc, const SwfVal *argv) {
@@ -820,6 +878,194 @@ static void crafting_menu() {
     }
 }
 
+// ---- trading: what the movie is told to multiply values by
+static void barter_menu() {
+    static f32 s_bonus; // no potions or enchantments here: a blessing
+    auto set_speech = [](int v) { s_sk.base[OSK_AV_SPEECHCRAFT - OSK_AV_FIRST_SKILL] = (f32)v; };
+    auto prices = [&](u32 ref, int opposite, f32 &buy, f32 &sell) {
+        osk_ui_set_blessing_mods(s_bonus, 0, 0, 0);
+        OskUiBarter b{};
+        b.chest = 0x7001, b.name = "Trader", b.merchant_ref = ref, b.opposite_sex = (u8)opposite;
+        s_told.clear();
+        EXPECT(osk_ui_open_barter(&b));
+        EXPECT(up(OSK_UI_BARTER));
+        ui_swf.menu->open(); // once more: now it is heard
+        const auto &v = s_told["SetBarterMultipliers"];
+        EXPECT(v.size() == 2);
+        buy = v.size() == 2 ? (f32)atof(v[0].c_str()) : 0, sell = v.size() == 2 ? (f32)atof(v[1].c_str()) : 0;
+        leave();
+    };
+    const OskPlayerSkills keep = s_sk;
+    f32 buy, sell, b, s;
+    s_ctx.perks = nullptr;
+    for (int sp : {15, 60, 100}) { // the engine's formula, not one of the menu's own
+        set_speech(sp);
+        osk_merchant_prices((f32)sp, nullptr, 0, &b, &s);
+        prices(0x14, 0, buy, sell);
+        EXPECT_NEAR(buy, b, 1e-4); EXPECT_NEAR(sell, s, 1e-4);
+        EXPECT_NEAR(buy, 3.3 - 1.3 * sp / 100, 1e-4);
+    }
+    // the perks by name: Haggling's first two ranks, Allure with the other sex only (2 x 0.87 x 0.91, 0.5 x 1.15 x 1.1)
+    osk_skills_add_perk(&s_sk, OSK_PERK_HAGGLING_1), osk_skills_add_perk(&s_sk, OSK_PERK_HAGGLING_2), osk_skills_add_perk(&s_sk, OSK_PERK_ALLURE);
+    prices(0, 0, buy, sell);
+    EXPECT_NEAR(buy, 1.74, 1e-4); EXPECT_NEAR(sell, .575, 1e-4);
+    prices(0, 1, buy, sell);
+    EXPECT_NEAR(buy, 1.5834, 1e-4); EXPECT_NEAR(sell, .6325, 1e-4);
+    s_bonus = 10; // better by a tenth each way
+    prices(0, 0, buy, sell);
+    EXPECT_NEAR(buy, 1.566, 1e-4); EXPECT_NEAR(sell, .6325, 1e-4);
+    s_bonus = 80; // never below what a thing is worth
+    prices(0, 1, buy, sell);
+    EXPECT_NEAR(buy, 1.05, 1e-4); EXPECT_NEAR(sell, 1, 1e-4);
+    s_bonus = 0;
+    // the same perks by their entries: whatever the records say, and only once
+    static OskPerkActive act[8];
+    static u32 ids[8];
+    static OskPerkOwner own;
+    static OskPerkFns fns{};
+    osk_perks_init(&own, 0x14, osk_perk_table(), &fns, act, 8, ids, 8);
+    s_ctx.perks = &own;
+    prices(0x7002, 1, buy, sell);
+    EXPECT_NEAR(buy, 2, 1e-4); EXPECT_NEAR(sell, .5, 1e-4); // an owner without entries: has_perk is not asked too
+    EXPECT(osk_perks_add(&own, PERK_B, 1));
+    osk_merchant_prices(100, &own, 0x7002, &b, &s);
+    prices(0x7002, 1, buy, sell);
+    EXPECT_NEAR(buy, 1.6, 1e-4); EXPECT_NEAR(sell, .625, 1e-4);
+    EXPECT_NEAR(buy, b, 1e-4); EXPECT_NEAR(sell, s, 1e-4);
+    prices(0, 1, buy, sell);
+    EXPECT_NEAR(buy, 1.5834, 1e-4); // nobody to test the entries' conditions on
+    s_ctx.perks = nullptr;
+    s_sk = keep;
+}
+
+// ---- conversations
+static std::vector<std::string> s_topics;
+static int s_topic;
+static bool s_real; // the original's own movie, when its data is here
+static SwfVal at(const std::string &path) { return swf_path(ui_swf.p, path.c_str()); }
+static double val(const std::string &path) { return swf_tonum(ui_swf.p, at(path)); }
+static SwfVal talk_list(SwfPlayer *p, SwfVal, int, const SwfVal *) { // rows from the middle out, each as high as its text
+    auto row = [&](int i) { return std::string(TALK_LIST ".Entry") + std::to_string(i); };
+    auto high = [&](int i) { return val(row(i) + ".textField._height") + 8; };
+    double y;
+    for (int k = 0; k < 8; k++) {
+        const int t = s_topic + k - 4;
+        const bool there = t >= 0 && t < (int)s_topics.size();
+        swf_set(p, at(row(k) + ".textField"), "text", swf_string(p, there ? s_topics[(size_t)t].c_str() : " "));
+        swf_set(p, at(row(k)), "_visible", swf_bool(there));
+    }
+    y = 182.7 - high(4) / 2; // the selected row's middle stays
+    const double from = y;
+    for (int k = 4; k < 8; k++) swf_set(p, at(row(k)), "_y", swf_num(y)), y += high(k);
+    y = from;
+    for (int k = 3; k >= 0; k--) y -= high(k), swf_set(p, at(row(k)), "_y", swf_num(y));
+    return swf_undef();
+}
+struct TalkLook { double row, name, glyph; int rows; bool selected; };
+static TalkLook look_at_talk() { // every row and glyph where it can be read
+    TalkLook l{};
+    struct Box { double y0, y1; };
+    std::vector<Box> box;
+    for (int i = 0; i < 8; i++) {
+        const std::string e = std::string(TALK_LIST ".Entry") + std::to_string(i), t = e + ".textField.";
+        if (!swf_tobool(ui_swf.p, at(e + "._visible")) || shown((t + "text").c_str()).size() < 2) continue;
+        const double top = (309.7 - 220 + .8 * (270 + val(e + "._y") + val(t + "_y"))) * .75, left = (599.5 + 148.1 + .8 * (50 + val(t + "_x"))) * .75;
+        box.push_back({top, top + val(t + "textHeight") * .6});
+        EXPECT(top >= 0 && box.back().y1 <= 500); // above the exit button
+        EXPECT(left >= 0 && left + val(t + "_width") * .6 <= 960);
+        if (i == 4) l.row = val(t + "textHeight"), l.selected = true;
+    }
+    std::sort(box.begin(), box.end(), [](const Box &a, const Box &b) { return a.y0 < b.y0; });
+    for (size_t i = 1; i < box.size(); i++) EXPECT(box[i].y0 >= box[i - 1].y1);
+    l.rows = (int)box.size(), l.name = val(TALK ".SpeakerName.textHeight");
+    s_quads.clear();
+    osk_ui_swf_draw();
+    for (auto &q : s_quads) {
+        if (!(q.rgba >> 24)) continue;
+        if (!s_real) l.glyph = std::max(l.glyph, (double)std::fabs(q.y[2] - q.y[0]));
+        if (s_real) continue; // its panel's art may reach out of the picture
+        for (int k = 0; k < 4; k++) EXPECT(q.x[k] >= 0 && q.x[k] <= 960 && q.y[k] >= 0 && q.y[k] <= 544);
+    }
+    return l;
+}
+static std::string s_line;
+static OskUiTalk s_talk;
+static std::vector<const char *> s_choice;
+static void talk_with(const std::vector<std::string> &topics) {
+    static const u8 fresh[64] = {};
+    s_topics = topics, s_topic = 0, s_choice.clear();
+    for (auto &t : s_topics) s_choice.push_back(t.c_str());
+    s_talk.active = 1, s_talk.speaking = 0, s_talk.speaker = "Somebody", s_talk.line = "", s_talk.turn++;
+    s_talk.n = (u32)s_topics.size(), s_talk.choices = s_choice.data(), s_talk.fresh = fresh;
+    s_talk.choose = [](u32) {}, s_talk.skip = [] {}, s_talk.leave = [] {};
+    s_ctx.talk = &s_talk;
+}
+static void talk_update(int frames = 1) { for (int i = 0; i < frames; i++) step(); }
+static bool talk_up() {
+    osk_ui_open(OSK_UI_TALK);
+    if (!s_real) {
+        if (!up(OSK_UI_TALK)) return false;
+        swf_set(ui_swf.p, at("_root"), "layout", swf_func(ui_swf.p, talk_list));
+        s_on_told = [](const std::string &n, int argc, const SwfVal *argv) {
+            if (n == "PopulateDialogueList") swf_call(ui_swf.p, TALK_LIST ".UpdateList", 0, nullptr);
+            if (n == "ShowDialogueText" && argc) swf_set(ui_swf.p, at(TALK ".SubtitleText"), "text", argv[0]);
+        };
+        s_talk.turn++; // said again, now that the list can be laid out
+    } else {
+        for (int i = 0; i < 3000 && !ui_swf.p; i++) step(0, 0.f), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!ui_swf.p) return false;
+    }
+    talk_update(s_real ? 90 : 2);
+    return true;
+}
+static void talk_down() { // one topic on
+    if (s_real) step(OSK_BTN_DOWN), talk_update(30);
+    else s_topic++, swf_call(ui_swf.p, TALK_LIST ".UpdateList", 0, nullptr);
+}
+static void talk_sizes() {
+    const std::string far = "I have been looking for somebody who could tell me the way to the College of Winterhold, could you help me with that please?";
+    const std::string huge = far + " It is a long way from here, the roads are bad, and I would rather not meet another bear on them before winter.";
+    const std::vector<std::string> some = {"What is this place?", far, "Tell me about dragons.", far, "Goodbye.", "One more.", far, "And another."};
+    EXPECT_NEAR(osk_ui_dialogue_font_scale(), 1.2, 1e-6);
+    osk_ui_set_dialogue_font_scale(9); EXPECT_NEAR(osk_ui_dialogue_font_scale(), 1.6, 1e-6);
+    osk_ui_set_dialogue_font_scale(-1); EXPECT_NEAR(osk_ui_dialogue_font_scale(), .85, 1e-6);
+    osk_ui_set_dialogue_font_scale(NAN); EXPECT_NEAR(osk_ui_dialogue_font_scale(), 1.2, 1e-6);
+    TalkLook one{};
+    for (f32 scale : {1.f, .85f, 1.2f, 1.6f}) {
+        osk_ui_set_dialogue_font_scale(scale);
+        talk_with(some);
+        EXPECT(talk_up());
+        TalkLook l = look_at_talk();
+        EXPECT(l.selected && l.rows >= 2);
+        if (scale == 1.f) one = l;
+        EXPECT(one.row > 10);
+        EXPECT_NEAR(l.row / one.row, scale, .05); // a short row is one line at every size
+        EXPECT_NEAR(l.name / one.name, scale, .05);
+        if (!s_real) EXPECT(scale < 1 ? l.glyph <= one.glyph : std::fabs(l.glyph / one.glyph - scale) < .08); // baked at whole pixels, a size near enough as it is
+        for (size_t i = 1; i < some.size(); i++) {
+            talk_down();
+            EXPECT(look_at_talk().selected); // the original's list can lose it behind long rows
+        }
+        // a choice of five lines and more is still all there
+        talk_with({huge, "Goodbye."}), talk_update(s_real ? 60 : 2);
+        if (s_real) step(OSK_BTN_UP), talk_update(30); // it keeps its place in the list
+        l = look_at_talk();
+        EXPECT(l.selected && l.row > one.row);
+        // the spoken line: on the screen, above the buttons and below the name, as long as it may be
+        for (const std::string &said : {std::string("Short."), far, huge + " " + huge + " " + huge}) {
+            s_line = said;
+            s_talk.speaking = 1, s_talk.line = s_line.c_str(), s_talk.turn++;
+            talk_update(s_real ? 30 : 2);
+            const std::string t = TALK ".SubtitleText.";
+            const double top = (309.7 + val(t + "_y")) * .75, bottom = top + val(t + "textHeight") * .75, left = (599.5 + val(t + "_x")) * .75;
+            EXPECT(shown((t + "text").c_str()) == said);
+            EXPECT(top > 355 && bottom <= 503 && left >= 0 && left + val(t + "_width") * .75 <= 960);
+        }
+        s_on_told = nullptr, s_talk.active = 0, s_ctx.talk = nullptr;
+        leave();
+    }
+    osk_ui_set_dialogue_font_scale(OSK_DIALOGUE_FONT_SCALE_DEFAULT);
+}
 static void loading_menu() {
     OskInput in{};
     EXPECT(!osk_ui_loading_tick(OSK_UI_LOAD_NONE, &in, &s_ctx, .03f));
@@ -965,7 +1211,7 @@ static int run() {
     osk_ui_init();
     osk_ui_box_enable(1);
     osk_ui_set_notice([](const char *t) { s_notices.push_back(t); });
-    static const OskUiSwfHost host = {[](const EngineSwfImage *) { return 1; }, [](int) {}, [](int, const SwfQuad *) { s_polys++; },
+    static const OskUiSwfHost host = {[](const EngineSwfImage *) { return 1; }, [](int) {}, [](int, const SwfQuad *q) { s_polys++, s_quads.push_back(*q); },
                                       [](const char *n) { s_sounds.push_back(n); }, nullptr};
     osk_ui_swf_init(dir.c_str(), &host);
     s_spell[0] = OskUiSpell{SP_BOLT, OSK_UI_SPELL, 0, 0, 40.6f, 0}, s_spell[1] = OskUiSpell{SP_WARD, OSK_UI_SPELL, 0, 0, 12.3f, 0};
@@ -990,16 +1236,25 @@ static int run() {
     const std::pair<const char *, void (*)()> all[] = {
         {"magic", magic_menu}, {"favorites", favorites_menu}, {"gift", gift_menu}, {"book", book_menu}, {"wait", wait_menu}, {"training", training_menu},
         {"skills and level up", skills_menu}, {"lockpicking", lock_menu}, {"crafting", crafting_menu}, {"loading", loading_menu}, {"titles", titles},
-        {"credits and help", credits_and_help}, {"console help", console_help}};
+        {"credits and help", credits_and_help}, {"console help", console_help}, {"barter", barter_menu}, {"talk", talk_sizes}};
     for (auto &t : all) {
         const int before = s_fails;
         t.second();
         leave();
         if (s_fails != before) fprintf(stderr, "menus: %s: %d failed\n", t.first, s_fails - before);
     }
+    const char *env = getenv("OSK_DATA"), *home = getenv("HOME"); // the same with the original's movie, from the user's own data
+    const std::string data = std::string(env ? env : home ? std::string(home) + "/OpenSK-Vita-data" : ".") + "/";
+    if (!access((data + "dialoguemenu.oswf").c_str(), R_OK) || !access((data + "dialoguemenu.oswz").c_str(), R_OK)) {
+        s_real = true;
+        osk_ui_swf_init(data.c_str(), &host);
+        const int before = s_fails;
+        talk_sizes();
+        printf("menus: the original's conversation menu: %d failed\n", s_fails - before);
+    }
     if (mounted) osk_pak_unmount(mounted);
     for (const char *n : {"giftmenu", "magicmenu", "favoritesmenu", "sleepwaitmenu", "loadingmenu", "trainingmenu", "craftingmenu", "lockpickingmenu", "bookmenu",
-                          "messagebox", "statsmenu", "inventorymenu", "book", "levelupmenu", "titles"})
+                          "messagebox", "statsmenu", "inventorymenu", "book", "levelupmenu", "titles", "bartermenu", "dialoguemenu"})
         unlink((dir + n + ".oswf").c_str());
     unlink(pak.c_str()), unlink(tmp);
     printf("menus: behaviour: %d checks, %d failed\n", s_checks, s_fails);

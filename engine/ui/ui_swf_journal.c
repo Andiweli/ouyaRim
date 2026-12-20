@@ -275,12 +275,13 @@ enum {
     OPT_VOLUME,
     OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE,
     OPT_SAVE_REST, OPT_SAVE_WAIT, OPT_SAVE_TRAVEL, OPT_SAVE_CHAR,
-    OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT
+    OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT, OPT_TALK_SIZE
 };
 /* issue #4: HUD and subtitle size sliders (0..1 on the slider = 1 .. the largest size) */
 static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
 static double size_to_slider(f32 v, f32 max) { return v > 1.f ? (double)((v - 1.f) / (max - 1.f)) : 0.0; }
 static f32 slider_to_size(double v, f32 max) { return 1.f + (f32)(v < 0 ? 0 : v > 1 ? 1 : v) * (max - 1.f); }
+#define TALK_SIZE_RANGE (OSK_DIALOGUE_FONT_SCALE_MAX - OSK_DIALOGUE_FONT_SCALE_MIN)
 static const struct { const char *text; double def; } k_volume[] = {
     {"$Master", 1.0}, {"$Music", 0.8}, {"$Effects", 1.0}, {"$Voice", 1.0},
 };
@@ -301,6 +302,7 @@ static double opt_get(int id) {
     case OPT_VOLUME + 3: return (double)s->voice_volume;
     case OPT_HUD_SIZE: return size_to_slider(s->hud_scale, OSK_HUD_SCALE_MAX);
     case OPT_SUB_SIZE: return size_to_slider(s->subtitle_scale, OSK_HUD_SUBTITLE_SCALE_MAX);
+    case OPT_TALK_SIZE: return (double)((osk_ui_dialogue_font_scale() - OSK_DIALOGUE_FONT_SCALE_MIN) / TALK_SIZE_RANGE);
     case OPT_SAVE_REST: return s->autosave_rest != 0;
     case OPT_SAVE_WAIT: return s->autosave_wait != 0;
     case OPT_SAVE_TRAVEL: return s->autosave_travel != 0;
@@ -329,6 +331,7 @@ static void opt_set(int id, double v) {
     case OPT_VOLUME + 3: s->voice_volume = f; break;
     case OPT_HUD_SIZE: s->hud_scale = slider_to_size(v, OSK_HUD_SCALE_MAX); break;
     case OPT_SUB_SIZE: s->subtitle_scale = slider_to_size(v, OSK_HUD_SUBTITLE_SCALE_MAX); break;
+    case OPT_TALK_SIZE: osk_ui_set_dialogue_font_scale(OSK_DIALOGUE_FONT_SCALE_MIN + f * TALK_SIZE_RANGE); break;
     case OPT_SAVE_REST: s->autosave_rest = v != 0; { OskAutosaveConfig ac; osk_save_autosave_get_config(&ac); ac.on_rest = s->autosave_rest; osk_save_autosave_configure(&ac); } break;
     case OPT_SAVE_WAIT: s->autosave_wait = v != 0; { OskAutosaveConfig ac; osk_save_autosave_get_config(&ac); ac.on_wait = s->autosave_wait; osk_save_autosave_configure(&ac); } break;
     case OPT_SAVE_TRAVEL: s->autosave_travel = v != 0; { OskAutosaveConfig ac; osk_save_autosave_get_config(&ac); ac.on_travel = s->autosave_travel; osk_save_autosave_configure(&ac); } break;
@@ -412,6 +415,8 @@ static void display_options(SwfVal list) {
     ensure_opt(list, "$Object Fade", 0, OPT_FADE_OBJECT, 1);
     ensure_opt(list, "HUD Size", 0, OPT_HUD_SIZE, 0);
     ensure_opt(list, "Subtitle Size", 0, OPT_SUB_SIZE, 0);
+    ensure_opt(list, "Dialogue Text Size", 0, OPT_TALK_SIZE,
+               (double)((OSK_DIALOGUE_FONT_SCALE_DEFAULT - OSK_DIALOGUE_FONT_SCALE_MIN) / TALK_SIZE_RANGE));
 }
 static void mappings(SwfVal list) {
     const OskUiSettings *st = osk_ui_settings();

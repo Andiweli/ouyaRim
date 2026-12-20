@@ -164,4 +164,52 @@ void osk_collision_move_slide(const OskCollisionWorld *w, const OskCapsule *cap,
 int osk_collision_capsule_overlaps_aabb(const f32 feet[3], f32 radius, f32 height,
                                         const f32 box_center[3], const f32 box_half[3]);
 
+/* ---- Bodies: how much room an actor takes, and two of them not standing in the same place ----
+ * A body is an upright shape of half-width `radius` about a level segment of half-length `half_len` along its heading
+ * (people: a point, so a plain capsule; a horse: its back), `height` tall from the feet. The sizes are the race
+ * skeletons' own bounds (BSBound "BBX" of each skeleton.nif: half x = width, half y = length, 2 * half z = height),
+ * unscaled: multiply by the actor's scale. */
+typedef enum OskBodyClass {
+    OSK_BODY_HUMANOID = 0, /* people, draugr, falmer, trolls, spriggans ...: upright */
+    OSK_BODY_QUADRUPED,    /* wolves, bears, deer, cattle, big cats ... */
+    OSK_BODY_HORSE,
+    OSK_BODY_SPIDER,       /* wide and low: spiders, mudcrabs, chaurus, dwarven spiders */
+    OSK_BODY_SMALL,        /* chickens, hares, fish */
+    OSK_BODY_LARGE,        /* giants, mammoths, steam centurions */
+    OSK_BODY_DRAGON
+} OskBodyClass;
+typedef struct OskBodyShape {
+    u8 cls;                /* OskBodyClass */
+    f32 radius, half_len, height;
+} OskBodyShape;
+/* By the race's skeleton (".../actors/<body>/character assets.../skeleton*.hkx" or .nif, any case; NULL or a body not
+ * in the table: a person). Returns 1 when the table has it. */
+int osk_body_shape(const char *skeleton, OskBodyShape *out);
+/* One round capsule for callers that know no heading: as wide as the body is on average, never fatter than it is tall. */
+void osk_body_capsule(const OskBodyShape *s, f32 scale, OskCapsule *out);
+
+typedef struct OskBody {
+    f32 pos[3], heading;           /* feet; radians, 0 = +Y, clockwise */
+    f32 radius, half_len, height;  /* scaled */
+    f32 inv_mass;                  /* who gives way: 0 = held in place (seated, riding, placed by a scene) */
+    f32 max_move;                  /* how far it may be moved by one call */
+    f32 side;                      /* walking: how much of a push becomes a step to the side (0 = none) */
+    u32 group;                     /* bodies of one group (not 0) never push each other: a rider and his horse */
+    f32 moved;                     /* out: how far it was moved */
+    u8 contact;                    /* out: touches another body (within OSK_BODY_TOUCH) */
+} OskBody;
+#define OSK_BODY_TOUCH 6.f
+/* Where the body would stand at pos (x, y set, z = now): writes pos[2], returns 0 when it cannot stand there. */
+typedef int (*OskBodyGroundFn)(void *user, u32 body, f32 pos[3]);
+/* Moves overlapping bodies apart, level, until none overlap or each has used its max_move. The lighter one goes
+ * further; what a wall (or `ground`) keeps one from doing, the other does. No body is moved into or through a wall.
+ * w, ground may be NULL. Returns how many pairs overlapped at the start. */
+u32 osk_bodies_separate(const OskCollisionWorld *w, OskBody *b, u32 n, OskBodyGroundFn ground, void *user);
+/* How deep two bodies are in each other (<= 0: apart by that much); n = the level way out for `a`. -1e30 when one is
+ * above the other. */
+f32 osk_bodies_overlap(const OskBody *a, const OskBody *b, f32 n[2]);
+/* A long body's nose and tail against the walls (a horse turning by a house): shifts it along itself to fit, centred
+ * when neither end has room. Returns 1 when it moved. */
+int osk_body_fit_walls(const OskCollisionWorld *w, f32 pos[3], f32 heading, f32 reach, f32 probe_height);
+
 #endif

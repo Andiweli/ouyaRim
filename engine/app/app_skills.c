@@ -258,16 +258,20 @@ void app_skills_load(const OskSaveImage *img) {
 }
 
 /* ---- quest hooks (OskQuestAvFns) */
+static AppLiveAvFns s_live;
+void app_skills_live_av(AppLiveAvFns f) { s_live = f; }
 static int q_get(void *user, u32 actor, int av, int base, f32 *out) {
     (void)user;
-    if (actor != PLAYER_REF || !SK.ok || !osk_av_is_skill(av)) return 0;
+    if (av >= OSK_AV_IDX_HEALTH && av <= OSK_AV_IDX_STAMINA) return s_live.get && s_live.get(actor, av, base, out);
+   if (actor != PLAYER_REF || !SK.ok || !osk_av_is_skill(av)) return 0;
     int k = av - OSK_AV_FIRST_SKILL;
     *out = base ? osk_skills_base(&SK.s, k) : osk_skills_value(&SK.s, k);
     return 1;
 }
 static int q_set(void *user, u32 actor, int av, int op, f32 amount) {
     (void)user;
-    if (actor != PLAYER_REF || !SK.ok || !osk_av_is_skill(av)) return 0;
+    if (av >= OSK_AV_IDX_HEALTH && av <= OSK_AV_IDX_STAMINA) return s_live.set && s_live.set(actor, av, op, amount);
+   if (actor != PLAYER_REF || !SK.ok || !osk_av_is_skill(av)) return 0;
     int k = av - OSK_AV_FIRST_SKILL;
     if (op == OSK_QAV_SET) osk_skills_set_base(&SK.s, k, amount);
     else osk_skills_mod(&SK.s, k, amount);

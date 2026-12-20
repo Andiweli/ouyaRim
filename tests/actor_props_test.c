@@ -217,7 +217,135 @@ static void helmets(void) {
     CHECK(osk_look_head_first(OSK_LOOK_F_FACEGEN, 9) == 9); /* a table from before it was written: nothing is the head's */
 }
 
+/* Two actors in one place (issue #20): pushed apart by actors_separate, whoever is held by something else stays. */
+static Actor *stand(u32 i, u8 set, f32 x, f32 y) {
+    Actor *a = &G.actors[i];
+    memset(a, 0, sizeof *a);
+    a->active = 1, a->set = set, a->ref_id = 0x100u + i, a->scale = 1.f, a->pos[0] = x, a->pos[1] = y;
+    a->qi_slot = a->tied_slot = a->sim = a->furn_res = -1;
+    a->model_valid = 1, a->visible = 1;
+    G.actor_refs[i] = a->ref_id;
+    return a;
+}
+static f32 gap(const Actor *a, const Actor *b) { return hypotf(a->pos[0] - b->pos[0], a->pos[1] - b->pos[1]); }
+static const AnimSetDesc *desc_of(const char *what) {
+    for (u32 i = 0; i < OSK_ANIM_SET_COUNT; i++)
+        if (strstr(kOskAnimSets[i].skeleton, what)) return &kOskAnimSets[i];
+    return NULL;
+}
+static void separates(void) {
+    enum { MEN = 1, HORSES, SPIDERS };
+    memset(&G.sets[MEN], 0, sizeof G.sets[0] * 3);
+    G.sets[MEN].desc = desc_of("actors/character/"), G.sets[HORSES].desc = desc_of("actors/horse/"), G.sets[SPIDERS].desc = desc_of("actors/frostbitespider/");
+    for (int k = MEN; k <= SPIDERS; k++) G.sets[k].set_flags = G.sets[k].desc->flags;
+    G.cfg.max_actors = 8, G.nav_ok = 0, G.ok = 1;
+    const f32 dt = 1.f / 60.f;
+
+    /* what the rest of the game is told: a spider is wide and low, a horse long and tall, neither a person's 128 */
+    Actor *a = stand(0, SPIDERS, 0.f, 0.f), *b = stand(1, HORSES, 5000.f, 0.f);
+    OskActorState st[8];
+    CHECK(osk_actors_list(st, 8) == 2);
+    CHECK(st[0].body_class == OSK_BODY_SPIDER && fabsf(st[0].body_radius - 47.5f) < 0.1f && st[0].cap_radius > 47.f && st[0].body_height < 100.f);
+    CHECK(st[1].body_class == OSK_BODY_HORSE && fabsf(st[1].body_height - 169.f) < 0.1f && st[1].cap_height >= 169.f - 0.1f && st[1].body_half_len > 70.f);
+    a->scale = 2.f; /* a giant one */
+    CHECK(osk_actors_list(st, 8) == 2 && fabsf(st[0].body_radius - 95.f) < 0.1f);
+
+    /* two soldiers on one marker: out of each other in well under a second, not in one jump */
+    a = stand(0, MEN, 100.f, 100.f), b = stand(1, MEN, 100.f, 100.f);
+    CHECK(actors_separate(NULL, dt) == 1);
+    CHECK(gap(a, b) > 1.f && gap(a, b) <= 2.f * 150.f * dt + 1e-3f);
+    for (int i = 0; i < 30; i++) actors_separate(NULL, dt);
+    CHECK(fabsf(gap(a, b) - 44.f) < 0.2f && a->sep_touch > 0.f && b->sep_touch > 0.f);
+    a->visible = 0, b->visible = 0; /* nobody looks: at once */
+    memcpy(b->pos, a->pos, sizeof b->pos);
+    actors_separate(NULL, dt);
+    CHECK(fabsf(gap(a, b) - 44.f) < 0.2f);
+
+    /* a scene's actor, one in a seat, a harnessed or ridden horse: they stay, the other goes */
+    for (int k = 0; k < 3; k++) {
+        a = stand(0, k == 2 ? HORSES : MEN, 0.f, 0.f), b = stand(1, MEN, 10.f, 4.f);
+        if (k == 0) a->q_dir = 2, a->q_afoot = 1;
+        if (k == 1) a->furn_state = FS_LOOP;
+        if (k == 2) a->q_dir = 3;
+        for (int i = 0; i < 60; i++) actors_separate(NULL, dt);
+        CHECK(a->pos[0] == 0.f && a->pos[1] == 0.f);
+        CHECK(gap(a, b) > (k == 2 ? 53.f : 43.8f));
+    }
+    /* who rides takes no part: neither the horse nor the rider is moved */
+    b = stand(1, MEN, 0.f, 0.f);
+    b->q_dir = 2;
+    CHECK(actors_separate(NULL, dt) == 0 && b->pos[0] == 0.f && a->pos[0] == 0.f);
+    /* two on a bench, a killmove's pair, the dead */
+    a = stand(0, MEN, 0.f, 0.f), b = stand(1, MEN, 20.f, 0.f);
+    a->furn_state = FS_LOOP, b->furn_state = FS_ALIGN;
+    CHECK(actors_separate(NULL, dt) == 0 && b->pos[0] == 20.f);
+    a->furn_state = b->furn_state = FS_NONE;
+    a->km_on = b->km_on = 1;
+    CHECK(actors_separate(NULL, dt) == 0);
+    a->km_on = b->km_on = 0, a->combat_dead = 1;
+    CHECK(actors_separate(NULL, dt) == 0);
+    /* a long beast fights as near as its bite needs */
+    a = stand(0, HORSES, 0.f, 0.f), b = stand(1, MEN, 0.f, 80.f);
+    a->combat_reach = 100.f;
+    CHECK(actors_separate(NULL, dt) == 0);
+    a->combat_reach = 0.f;
+    CHECK(actors_separate(NULL, dt) == 1);
+    /* held up for good by someone who does not move: he squeezes by */
+    a = stand(0, MEN, 0.f, 0.f), b = stand(1, MEN, 0.f, -44.f);
+    a->furn_state = FS_LOOP;
+    b->mode = MODE_TRAVEL, b->speed = 80.f;
+    int passed = 0;
+    for (int i = 0; i < 60 * 6 && !passed; i++) {
+        b->pos[0] = 0.f, b->pos[1] += 80.f * dt; /* (a doorway: no way round) */
+        actors_separate(NULL, dt);
+        passed = b->pos[1] > 44.f;
+    }
+    CHECK(passed);
+    G.ok = 0;
+    memset(G.actor_refs, 0, sizeof G.actor_refs);
+}
+
+/* where despawned actors were, through a save: more than the 64 loaded ones' worth, the oldest go first when it is too much */
+static int where(u32 ref, f32 *x) {
+    for (u32 k = 0; k < REMEMBER; k++)
+        if (G.remember[k].ref == ref) return *x = G.remember[k].pos[0], 1;
+    return 0;
+}
+static void remembers(void) {
+    static u8 blob[64 << 10];
+    const u32 loaded = 8;
+    f32 x = 0.f;
+    G.ok = 1, G.cfg.max_actors = loaded;
+    G.loc.world = 0x3Cu;
+    memset(G.remember, 0, sizeof G.remember);
+    G.remember_next = 0;
+    for (u32 k = 0; k < REMEMBER; k++) remember(0x5000u + k, (const f32[3]){(f32)k, 1.f, 2.f}, 0.5f);
+    remember(0x5000u + 7u, (const f32[3]){777.f, 1.f, 2.f}, 0.5f); /* seen again: one place, the new one */
+    CHECK(where(0x5007u, &x) && x == 777.f);
+    for (u32 i = 0; i < loaded; i++) stand(i, 1, 9000.f + (f32)i, 0.f);
+    const u32 n = osk_actors_save(blob, sizeof blob);
+    CHECK(n && n <= osk_actors_save_bound());
+    for (u32 i = 0; i < loaded; i++) memset(&G.actors[i], 0, sizeof G.actors[i]), G.actors[i].sim = -1;
+    memset(G.actor_refs, 0, sizeof G.actor_refs);
+    memset(G.remember, 0, sizeof G.remember);
+    CHECK(osk_actors_load(blob, n) == OSK_OK);
+    for (u32 i = 0; i < loaded; i++) CHECK(where(0x100u + i, &x) && x == 9000.f + (f32)i);
+    u32 kept = 0;
+    for (u32 k = 0; k < REMEMBER; k++)
+        if (where(0x5000u + k, &x)) {
+            CHECK(x == (k == 7u ? 777.f : (f32)k));
+            kept++;
+        }
+    CHECK(kept == REMEMBER - loaded);
+    CHECK(!where(0x5001u, &x) && where(0x5000u + REMEMBER - 1u, &x) && where(0x5007u, &x));
+    CHECK(osk_actors_load(blob, n - 1) == OSK_ERR_FORMAT);
+    memset(G.remember, 0, sizeof G.remember);
+    G.remember_next = 0, G.ok = 0, G.loc.world = 0;
+}
+
 int main(void) {
+    separates();
+    remembers();
     table();
     shown();
     props();

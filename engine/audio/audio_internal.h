@@ -86,6 +86,9 @@ typedef struct OskMixVoice { /* mixer thread only */
     s32 gl, gr;                       /* current Q15 gains */
     s32 tl, tr;                       /* target Q15 gains before fade */
     s32 lpf_state[2];                 /* 1-pole occlusion low-pass state */
+    f32 lpf_cur;                      /* low-pass amount reached at the end of the last grain */
+    s32 fold;                         /* Q15: how far a panned stereo source is folded to mono */
+    s32 last[2];                      /* last sample this voice put on the buses (declick) */
     u32 ncarry;
     s16 carry[2][2];
     u8 blk_copy[OSK_SOUND_MAX_CHANNELS * OSK_SOUND_BLOCK_BYTES];
@@ -96,7 +99,9 @@ typedef struct OskGameVoice { /* main thread only */
     u32 gen;
     u8 category, priority, positional, stopping;
     u8 reverb_send_pct;
-    u8 pad_gv[3];
+    u8 stop_pending; /* CMD_STOP did not fit in the queue: osk_audio_update sends it again */
+    u8 pad_gv[2];
+    f32 stop_fade;
     u32 snct_form_id;
     f32 volume, pan, pitch;
     f32 pos[3], vel[3];
@@ -146,6 +151,8 @@ typedef struct OskAudio {
     f32 listener_vel[3];
     f32 doppler_scale;
     OskAudioReverb reverb_game;
+    u32 pause_game;                     /* last requested pause mask */
+    u8 reverb_pending, pause_pending;   /* command did not fit in the queue: sent again by osk_audio_update */
     f32 reverb_transition_sec;
     OskAudioOcclusionFn occ_fn;
     void *occ_user;
@@ -180,6 +187,10 @@ typedef struct OskAudio {
     s32 rev_early_acc;     /* Q15.8 accumulator for early reflection crossfade */
     s32 rev_early_step;
     u32 rev_pos;
+    u32 rev_late_d, rev_early_d;        /* tap delays in use (frames); a new room crossfades to its own */
+    s32 rev_dec_q15, rev_xfeed_q15;     /* feedback and cross-feed in use, ramped to the room's over a grain */
+    u8 rev_running;                     /* 0 = skipped: the ring holds an old room's sound, clear before use */
+    s32 declick[2];                     /* Q8 residual of voices cut mid-wave, decaying to 0 */
     s16 src[2][OSK_AUDIO_SCRATCH];
     s16 res[2][OSK_AUDIO_MAX_GRAIN];
     s32 acc[2][OSK_AUDIO_MAX_GRAIN];     /* reverb-eligible buses (SFX, Ambient, Voice) */

@@ -64,6 +64,9 @@ typedef struct OskQuestTables {
     /* issue #4: races (records.osk 'RACE', optional): the player's voice type is its race's VTCK for the player's sex
      * (rows of 168 B and more; older paks: the Player NPC_'s own voice) */
     const void *race;
+    /* osk/records_subrec.h: bounds of base forms ('OBND'), fields of placed references ('RSUB': XAPD, Parent Activate
+     * Only). Optional; quest_app.c keeps only the rows that matter. Without them things are aimed at by what is drawn. */
+    const void *obnd, *rsub;
 } OskQuestTables;
 
 /* T-QUEST6: compact keyword index. Header, then `count` rows {form, first, n} sorted by form, then kw_count keywords. */
@@ -383,6 +386,16 @@ int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
 /* The owner a script gave a reference or cell (0 = nobody): 1 if one did. */
 int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner);
+/* The load door at the other end of one (XTEL), 0 = none. One lock holds both: osk_quest_ref_lock / _set_locked /
+ * _set_lock_broken take either side. osk_quest_ref_lock also keeps the opening hours of places with an owner (issue #13). */
+u32 osk_quest_door_partner(const OskQuestSys *qs, u32 ref);
+/* Opening hours of a load door into a place with an owner and a lock: 1 shut now, 0 open now, -1 = it keeps none. */
+int osk_quest_door_hours(OskQuestSys *qs, u32 ref);
+/* The console and the game's own use of ObjectReference.Enable / Disable, SetLockLevel, SetScale and Actor.Resurrect */
+void osk_quest_ref_set_disabled(OskQuestSys *qs, u32 ref, int disabled);
+void osk_quest_ref_set_lock_level(OskQuestSys *qs, u32 ref, s32 level);
+void osk_quest_ref_set_scale(OskQuestSys *qs, u32 ref, f32 scale);
+int osk_quest_ref_resurrect(OskQuestSys *qs, u32 ref);
 /* A door that swings: 1 it stands open, 0 shut. The generation changes when a script or somebody moves one. */
 int osk_quest_door_open(const OskQuestSys *qs, u32 ref);
 void osk_quest_door_set_open(OskQuestSys *qs, u32 ref, int open);
@@ -496,11 +509,12 @@ void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
  *   get():   Actor.GetActorValue / GetAV (base 0), GetBaseActorValue (base 1), and the GetActorValue (14) /
  *            GetBaseActorValue (277) conditions.
  *   set():   op OSK_QAV_SET = SetActorValue (sets the base), OSK_QAV_MOD = ModActorValue / RestoreActorValue (+) /
- *            DamageActorValue (-, amount passed negative).
+ *            DamageActorValue (-, amount passed negative); OSK_QAV_MOD_MAX = ModActorValue / ForceActorValue on Health,
+ *            Magicka and Stamina, whose maximum moves with the value (any other handler may treat it as OSK_QAV_MOD).
  *   skill(): Game.AdvanceSkill (op OSK_QAV_ADVANCE, amount = skill usage, scaled by the skill's use mult/offset) and
  *            Game.IncrementSkill / IncrementSkillBy (op OSK_QAV_INCREMENT, amount = levels). Player only.
  *   level(): the GetLevel condition / Actor.GetLevel for `actor`; -1 = not handled (NPC_ level, as before). */
-enum { OSK_QAV_SET = 0, OSK_QAV_MOD = 1, OSK_QAV_ADVANCE = 2, OSK_QAV_INCREMENT = 3 };
+enum { OSK_QAV_SET = 0, OSK_QAV_MOD = 1, OSK_QAV_ADVANCE = 2, OSK_QAV_INCREMENT = 3, OSK_QAV_MOD_MAX = 4 };
 typedef struct OskQuestAvFns {
     int (*get)(void *user, u32 actor, int av, int base, f32 *out);
     int (*set)(void *user, u32 actor, int av, int op, f32 amount);
@@ -513,6 +527,9 @@ void osk_quest_sys_set_av_fns(OskQuestSys *qs, const OskQuestAvFns *fns);
  * defaults: NPC_ health/magicka/stamina + 50, AI data, DNAM skill values). Returns 0 for an index the module cannot
  * name or the hook / store do not know (the caller treats it as unknown). */
 int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out);
+/* What scripts did to an actor's Health, Magicka or Stamina while the game had no live numbers for it: *base is written
+ * when a script set the maximum, *damage is what is missing from it (0 = nothing). The damage is handed over once. */
+void osk_quest_actor_value_take(OskQuestSys *qs, u32 actor, int av, f32 *base, f32 *damage);
 
 /* ---- Skyrim parity callbacks (natives and conditions whose subject the game layer owns) ----
  * Every pointer is optional: without one the native keeps the state scripts gave it (saved with the quest state) and
@@ -576,6 +593,10 @@ enum {
     OSK_QDO_GOD_MODE /* a = on */, OSK_QDO_TOGGLE_AI, OSK_QDO_TOGGLE_COLLISIONS, OSK_QDO_TOGGLE_MENUS, OSK_QDO_FOOT_IK /* a */,
     OSK_QDO_CENTER_ON_CELL /* s, a = wait */, OSK_QDO_SCREENSHOT /* s */,
     OSK_QDO_INI /* s = name, a = OSK_QINI_*, f[0] or b = value */,
+    /* A prop (not an actor) plays an animation of its own. The answer is how long it takes in MILLISECONDS, 0 = the game
+     * does not play it. When it is over: osk_quest_prop_anim_end; each text key on the way: osk_quest_anim_event. */
+    OSK_QDO_ANIM /* s = animation, f[0] = seconds it is known to take, 0 = not known */,
+    OSK_QDO_ANIM_WAIT /* the same for PlayAnimationAndWait, s = "animation\nevent"; no animation = what plays already */,
     OSK_QDO_COUNT
 };
 enum { OSK_QMOVE_DIRECTION = 0, OSK_QMOVE_SPEED, OSK_QMOVE_ROTATION_SPEED, OSK_QMOVE_TARGET_ANGLE, OSK_QMOVE_TARGET_DIRECTION, OSK_QMOVE_TARGET_SPEED };
@@ -879,13 +900,37 @@ int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor);
 /* T-QUEST8: the player's weapon swings through the air at `pos` along `dir`: the breakable object in front takes a hit
  * (OnHit, its destruction stages). Returns it, 0 = none. */
 u32 osk_quest_swing_object(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach);
+u32 osk_quest_swing_pick(OskQuestSys *qs, const f32 pos[3], const f32 dir[2], f32 reach); /* only which one */
 u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap);
+/* The same with what the view ray hit: the reference it ran into (0: none, terrain) and how far off (<= 0: nothing), so
+ * that a pillar is used wherever it is looked at and nothing is used through a wall. A thing is hit by its bounds (OBND
+ * at its place, turn and scale; a primitive by its box), a little round them, else by the sphere of its mesh. References
+ * that are "Parent Activate Only" (XAPD) are never offered. Returns out->ref, 0 = nothing. */
+typedef struct OskQuestUseRay { f32 eye[3], fwd[3], reach; u32 hit_ref; f32 hit_dist; } OskQuestUseRay;
+typedef struct OskQuestUse { u32 ref, base; f32 dist; char prompt[64]; } OskQuestUse;
+u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *out);
+/* 1 = the player cannot use it, only its activate parent can (doors and containers too). */
+int osk_quest_parent_only(const OskQuestSys *qs, u32 ref);
+/* A weapon, an arrow or a spell struck a reference that is not an actor: OnHit on its scripts and aliases, its
+ * destruction stages. `base` is needed for one the tables do not hold. flags: OSK_QHIT_*. 0 = it hears nothing. */
+int osk_quest_object_hit(OskQuestSys *qs, u32 ref, u32 base, u32 aggressor, u32 source, u32 projectile, u32 flags);
+int osk_quest_hears_hit(const OskQuestSys *qs, u32 ref, u32 base);
+/* A trap's moving part (a blade, a swinging log, a falling gate) touches somebody: OnTrapHitStart and OnTrapHit (START, STAY)
+ * or OnTrapHitStop on the trap's scripts; they deal the damage (ObjectReference.ProcessTrapHit). vel, pos: of the part where
+ * it touches, may be NULL. Returns 1 when the trap has scripts at all. */
+enum { OSK_QTRAP_START = 0, OSK_QTRAP_STAY, OSK_QTRAP_STOP };
+int osk_quest_trap_hit(OskQuestSys *qs, u32 trap, u32 trap_base, u32 victim, int phase, const f32 vel[3], const f32 pos[3], s32 material);
+int osk_quest_spell_object(OskQuestSys *qs, u32 caster, u32 spell, u32 ref, u32 base); /* the same of an aimed spell, with its effects */
 /* Issue #9: activators of the loaded cells that 'REFL' does not hold (non-persistent REFRs whose VMAD script sits on
  * the base ACTI: the 13 standing stones, the shrines of the Divines), so current paks need no new records.osk. The game
  * reports the activator references (OSK_REFF_ACTIVATOR) of its loaded cells near pos: up to cap of (ref, base ACTI,
  * position). They are offered by osk_quest_use_target (prompt from the base's ACTV name / verb) and activated through
  * osk_quest_activate (the base's script runs: OnActivate). Asked a few times a second. NULL clears. */
-typedef struct OskQuestWorldActi { u32 ref, base; f32 pos[3]; } OskQuestWorldActi;
+typedef struct OskQuestWorldActi {
+    u32 ref, base;
+    f32 pos[3];
+    f32 rot[3], scale, sphere[4]; /* how it stands and the world sphere of its mesh (zeroed before the call: not known) */
+} OskQuestWorldActi;
 typedef u32 (*OskQuestWorldActiFn)(void *user, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out,
                                    u32 cap);
 void osk_quest_set_world_acti_fn(OskQuestSys *qs, OskQuestWorldActiFn fn, void *user);
@@ -1047,6 +1092,9 @@ int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor);
 u32 osk_quest_stats_npc(const OskQuestSys *qs, u32 actor, u32 npc);
 /* T-CHARS4: an animation event the engine raised on `sender` (dragon "DragonLandEffect", "DragonTakeoffEffect"...):
  * OnAnimationEvent to every script that registered for it (RegisterForAnimationEvent). Returns receivers reached. */
+/* An animation the game played on a prop (OSK_QDO_ANIM / _ANIM_WAIT) is over: sends `event` (may be NULL), what the caller
+ * of PlayAnimationAndWait waits for, and what scripts listen for on it as real OnAnimationEvents. Returns the receivers. */
+u32 osk_quest_prop_anim_end(OskQuestSys *qs, u32 ref, const char *event);
 u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name);
 typedef struct OskQuestAiStats {
     u32 tracked, tracked_peak, packages_started, packages_completed, package_changes, fragments_run;

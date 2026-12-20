@@ -523,16 +523,35 @@ void osk_crime_save_fill(const OskCrimeSys *c, OskCrimeSave *out) {
     out->days_jailed = c->days_jailed;
     out->fines_paid = c->fines_paid;
     out->largest_bounty = c->largest_bounty;
+    out->jail_phase = osk_crime_jail_pending(c, NULL) ? (u8)OSK_JAIL_IN_CELL : c->jail_phase;
+    out->jail_hold = c->jail_hold;
+    out->tg_member = c->tg_member;
+    out->tg_guildmaster = c->tg_guildmaster;
+    out->tg_influence_mask = c->tg_influence_mask;
+    out->jail_escapes = c->jail_escapes;
+    for (u32 h = 0; h < OSK_HOLD_COUNT; h++) { /* only what is in them: a looted chest's old rows stay out of the file */
+        const u32 ne = c->evidence_count[h] < OSK_CRIME_CHEST_CAP ? c->evidence_count[h] : OSK_CRIME_CHEST_CAP;
+        const u32 nb = c->belongings_count[h] < OSK_CRIME_CHEST_CAP ? c->belongings_count[h] : OSK_CRIME_CHEST_CAP;
+        out->evidence_count[h] = ne;
+        out->belongings_count[h] = nb;
+        memcpy(out->evidence_chest[h], c->evidence_chest[h], ne * sizeof(OskConfiscatedItem));
+        memcpy(out->belongings_chest[h], c->belongings_chest[h], nb * sizeof(OskConfiscatedItem));
+    }
 }
 
 int osk_crime_save_apply(OskCrimeSys *c, const void *chunk, u32 size) {
-    if (!c || !chunk || size < sizeof(OskCrimeSave)) return 0;
+    if (!c || !chunk || size < OSK_CRIME_SAVE_V1) return 0;
     OskCrimeSave v;
-    memcpy(&v, chunk, sizeof v);
-    if (v.version < 1u) return 0;
+    u32 ver;
+    memcpy(&ver, chunk, sizeof ver);
+    if (ver < 1u || (ver >= 2u && size < sizeof v)) return 0; /* v2 says it has the jail and the chests */
+    memset(&v, 0, sizeof v);
+    memcpy(&v, chunk, ver >= 2u ? sizeof v : OSK_CRIME_SAVE_V1);
+    if (v.jail_phase > OSK_JAIL_SERVED || v.jail_hold >= OSK_HOLD_COUNT) return 0;
 
     for (u32 i = 0; i < OSK_HOLD_COUNT; i++) {
         if (v.holds[i].violent_bounty > v.holds[i].bounty) return 0;
+        if (v.evidence_count[i] > OSK_CRIME_CHEST_CAP || v.belongings_count[i] > OSK_CRIME_CHEST_CAP) return 0;
     }
     for (u32 i = 0; i < OSK_CRIME_MAX_INCIDENTS; i++) {
         if (v.incidents[i].active) {
@@ -548,6 +567,17 @@ int osk_crime_save_apply(OskCrimeSys *c, const void *chunk, u32 size) {
     c->days_jailed = v.days_jailed;
     c->fines_paid = v.fines_paid;
     c->largest_bounty = v.largest_bounty;
+    c->jail_resume = (u8)(v.jail_phase == OSK_JAIL_IN_CELL);
+    c->jail_phase = c->jail_resume ? (u8)OSK_JAIL_NONE : v.jail_phase;
+    c->jail_hold = v.jail_hold;
+    c->tg_member = v.tg_member;
+    c->tg_guildmaster = v.tg_guildmaster;
+    c->tg_influence_mask = v.tg_influence_mask;
+    c->jail_escapes = v.jail_escapes;
+    memcpy(c->evidence_count, v.evidence_count, sizeof c->evidence_count);
+    memcpy(c->belongings_count, v.belongings_count, sizeof c->belongings_count);
+    memcpy(c->evidence_chest, v.evidence_chest, sizeof c->evidence_chest);
+    memcpy(c->belongings_chest, v.belongings_chest, sizeof c->belongings_chest);
     c->last_message[0] = '\0';
     c->rev++;
     return 1;
@@ -606,6 +636,7 @@ int osk_crime_enter_jail(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem 
 
     c->jail_phase = OSK_JAIL_IN_CELL;
     c->jail_hold = (u8)hold;
+    c->jail_resume = 0;
     c->holds[hold].resisted_arrest = 0;
     c->rev++;
 
@@ -690,6 +721,25 @@ OskJailPhase osk_crime_jail_phase(const OskCrimeSys *c, OskHold *out_hold) {
     if (!c) return OSK_JAIL_NONE;
     if (out_hold) *out_hold = (OskHold)c->jail_hold;
     return (OskJailPhase)c->jail_phase;
+}
+
+int osk_crime_jail_pending(const OskCrimeSys *c, OskHold *out_hold) {
+    /* no bounty left (paid, pardoned, bribed): there is no sentence to go back to */
+    if (!c || !c->jail_resume || c->jail_phase != OSK_JAIL_NONE || bad_hold((OskHold)c->jail_hold) ||
+        c->holds[c->jail_hold].bounty == 0u)
+        return 0;
+    if (out_hold) *out_hold = (OskHold)c->jail_hold;
+    return 1;
+}
+
+int osk_crime_jail_resume(OskCrimeSys *c) {
+    const int go = osk_crime_jail_pending(c, NULL);
+    if (!c) return 0;
+    c->jail_resume = 0;
+    if (!go) return 0;
+    c->jail_phase = OSK_JAIL_IN_CELL;
+    c->rev++;
+    return 1;
 }
 
 /* ---- Thane Immunity & Thieves Guild Guard Bribe / Guildmaster Discount ---- */

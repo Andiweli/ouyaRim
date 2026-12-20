@@ -5,6 +5,7 @@
 //
 // Opens the install READ-ONLY.
 #include "plugin_list.h"
+#include "prop_clips.h"
 #include "bsa.h"
 #include "collision.h"
 #include "esm_reader.h"
@@ -138,19 +139,6 @@ struct SetPiece {
 };
 constexpr f32 kPieceHz = 15;
 
-std::map<std::string, std::array<f32, 12>> pose_at(const Sequence &q, f32 t, const std::map<std::string, std::array<f32, 12>> &rest) {
-    std::map<std::string, std::array<f32, 12>> r;
-    for (const auto &n : q.nodes) {
-        const auto it = rest.find(n.first);
-        if (it == rest.end()) continue;
-        M l = wide(it->second);
-        const double s = std::sqrt(l[0] * l[0] + l[4] * l[4] + l[8] * l[8]);
-        n.second.at(t, l);
-        const double s2 = std::sqrt(l[0] * l[0] + l[4] * l[4] + l[8] * l[8]);
-        for (int i = 0; i < 12; i++) r[n.first][(size_t)i] = (f32)(l[(size_t)i] * (i % 4 == 3 || s2 < 1e-9 ? 1 : s / s2));
-    }
-    return r;
-}
 // The triangles of g whose vertices `of` gives to `id`.
 oska::NifGeom some_of(const oska::NifGeom &g, const std::vector<u16> &of, u16 id) {
     oska::NifGeom o = g;
@@ -584,6 +572,42 @@ int main(int argc, char **argv) {
         const std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "doors:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());
+    }
+    // every named sequence of every placed model (prop_clip_format.h)
+    oska::PropClipTables props;
+    {
+        std::map<std::string, oska::PropModel> read;
+        std::map<std::string, u32> unread, clip_names;
+        u32 nclips = 0, nmodels = 0;
+        for (const Record &r : lo.records()) {
+            if (r.type != tag("DOOR") && r.type != tag("ACTI") && r.type != tag("TACT") && r.type != tag("MSTT") &&
+                r.type != tag("FURN") && r.type != tag("CONT") && r.type != tag("FLOR") && r.type != tag("LIGH") && r.type != tag("STAT"))
+                continue;
+            if (lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            const std::string model = esm::normalize_asset_path(std::string(d.zstring(tag("MODL"))), "meshes/");
+            if (model.empty()) continue;
+            auto it = read.find(model);
+            if (it == read.end()) {
+                it = read.emplace(model, oska::PropModel()).first;
+                std::vector<u8> nd;
+                if (!bsa.find(model) || !bsa.extract(model, nd, &err)) continue;
+                if (!oska::read_prop_model(nd, it->second, err)) { if (verbose) std::printf("clips: %s: %s\n", model.c_str(), err.c_str()); continue; }
+                nmodels += !it->second.empty();
+                for (const oska::PropClip &c : it->second.clips) {
+                    nclips++;
+                    clip_names[c.name]++;
+                    if (!c.unread.empty()) unread[c.unread]++;
+                    if (verbose) std::printf("clip %s \"%s\" %.2f s cycle %u, %zu nodes, %zu texts\n", model.c_str(), c.name.c_str(), c.seconds, c.cycle, c.nodes.size(), c.texts.size());
+                }
+            }
+            props.add(r.form_id, model, it->second);
+        }
+        std::printf("clips: %u in %u models\n", nclips, nmodels);
+        for (const auto &u : unread) std::printf("clips: %u with a node moved by a %s (left out)\n", u.second, u.first.c_str());
+        const std::vector<u8> cb = props.clips(), sb = props.strings();
+        w.add(rec::table_key(tag("PCLP")), OSK_ASSET_RECORDS, cb.data(), cb.size(), "doors:PCLP");
+        w.add(rec::table_key(tag("PCLS")), OSK_ASSET_RECORDS, sb.data(), sb.size(), "doors:PCLS");
+        std::printf("PCLP %zu rows %zu bytes\nPCLS %zu bytes\n", props.models(), cb.size(), sb.size());
     }
     std::printf("%zu models, %u without an Open sequence, %u not read\n", models.size(), still, bad);
     if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); return 1; }
