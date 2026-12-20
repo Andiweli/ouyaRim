@@ -62,8 +62,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   After v0.6.0-beta: ui v3 (which harvestables are gone once picked: coin purses, hanging game), scripts v3 (scripts a
 #   reference removes from its base), doors v2 (models that rest at the end of their opening with per-part collision, set
 #   pieces that fall: the keep hallway, the cave bridge), records v6 (AOBJ: the AnimObjects of each clip; NPCA: where the
-#   head's meshes begin), actors v4 (the AnimObjects' meshes), records v7 (NPC_: aggro radius).
-STAGE_FORMAT = {"records": 7, "scripts": 3, "doors": 2, "questai": 2, "actors": 4, "player": 4, "meshes": 2, "world": 2,
+#   head's meshes begin), actors v4 (the AnimObjects' meshes), records v7 (NPC_: aggro radius), questai v3 (DNAV, RGNR,
+#   RGNP: where one can walk between the doors, for the quest markers).
+STAGE_FORMAT = {"records": 7, "scripts": 3, "doors": 2, "questai": 3, "actors": 4, "player": 4, "meshes": 2, "world": 2,
                 "world2": 2, "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 3, "audio": 3, "voices": 2,
                 "occmesh": 2, "physics": 4}
 

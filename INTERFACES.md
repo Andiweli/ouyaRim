@@ -2183,3 +2183,17 @@ named new field/flag rather than changing existing layouts.
 - **`osk_quest_actor_aggro_range(qs, actor, npc, sight)`**: from how far off, 0 = it does not. Uses `OskRecNpc.aggro_radius` (was
   `pad0`; records format 7). With older paks it is 0 and `sight` is used, so the fix needs no new conversion.
 - **Test on the whole game:** `hostiles IN OUT` in an OSK_SIM_SCRIPT file (osk-sim) asks for every actor of a CSV.
+
+### Quest marker routes (issue #21, 2026-12-20; additive)
+- **Contract:** a target in another space is marked at the first door of the shortest way on foot (`engine/quest/quest_route.c`,
+  `osk_q_route`), never at the nearest door of its dungeon. `OskQuestTarget.door / pos / world / cell` are that door's, as before.
+- **`OskQuestTarget.way[nway]`** (new): the places of the way that are in a worldspace, first to last (doors; the target itself has
+  door 0). The world map marks the last one it covers (`ui_map_quest_at`), so the entrance shows while the player is indoors too.
+- **Data:** quest_ai.osk 'DNAV', 'RGNR', 'RGNP' (shared/include/osk/records_ai.h), from the navmeshes by tools/oskc/door_regions.cpp.
+  Triangles joined both ways are a region; a drop leads one way. Only spaces whose doors lie in several regions are listed (48 of 577).
+- **What cannot be walked** is a detour, not left out, in this order: locked door (unless QSTA flag 1 "ignores locks"), door no
+  navmesh leads up to, no way between two regions, disabled door. So a marker shows whenever doors lead there at all.
+- **Cost:** a way is kept until its target or the player is in another space or region. When one of them moved 512 units, or a
+  door's state changed, a HUD refresh looks again for one way. Host: 33 us on average, 290 us at worst.
+- **Older quest_ai.osk:** works, with every space as one region (the shortest way over the doors, wrong at one-way exits).
+- **Tests:** tests/quest_route_test.cpp (synthetic), `--real` on converted data (skipped without it).

@@ -476,7 +476,9 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
         const u32 t = (u32)swf_tonum(W.p, a0);
         OskQuestTarget q;
         if (t < J_.ntarget && osk_quest_objective_targets(W.ctx->quests, J_.target[t].quest, J_.target[t].objective, &q, 1)) {
-            ui_map_look_at(q.pos);
+            u32 door;
+            const f32 *at = ui_map_quest_at(&q, &door);
+            if (at) ui_map_look_at(at);
             swfm_go(OSK_UI_MAP);
         }
     } else if (!strcmp(n, "updateStats")) {

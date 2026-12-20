@@ -1029,3 +1029,14 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - HOST, Helgen with both companions: same stages as before, within the bot's run-to-run spread.
     - Open: levelled bandits have no weapon (no ATTA row: the converter does not follow levelled lists for inventory), so they fight
       with their fists (5 damage), and all have the filler record's 55 health.
+  - Issue #21, quest markers at a dungeon's way out (branch fix/issue21-quest-markers, 2026-12-20; HOST + Vita build, hardware pending).
+    Contracts: INTERFACES.md "Quest marker routes".
+    - Cause: the marker took the fewest doors. Bleak Falls Barrow's way out is one door from the Dragonstone, its entrance two. The
+      search also gave up after 16 spaces (no markers at all inside Dragonsreach for most quests).
+    - Pak to rebuild (STAGE_FORMAT does it): quest_ai.osk (questai 3), 1 s.
+    - HOST, every quest and location ref of the game from 6 places (72,762 pairs), checked by a separate script that reads Skyrim.esm:
+      where a way on foot exists, 15,330 markers were wrong before, 0 after. 5,675 have none in a new game (holding cells, doors a quest
+      enables first).
+    - HOST, osk-sim with MQ103 at stage 50: the world map's pin moves from the way out (0002893F) to the entrance (00015DA5).
+    - Open: osk-navmesh drops 33 navmeshes with a stray vertex (Ustengrav01 and others), so actors have none there. The markers keep
+      them. Not touched here.
