@@ -310,6 +310,19 @@ static std::vector<Obj> make_scripts() {
         lazy.locals = {{"Int", "::temp0"}};
         lazy.code = {call(CALLSTATIC, {I("LazyScript"), I("Twice"), I("::temp0")}, {N(21)}), report(I("::temp0"))};
         d.fns.push_back(lazy);
+        Fn trap;  // the longest vanilla event: ten arguments of every kind
+        trap.name = "OnTrapHit";
+        trap.params = {{"ObjectReference", "akTarget"}, {"Float", "afXVel"}, {"Float", "afYVel"}, {"Float", "afZVel"}, {"Float", "afXPos"},
+                       {"Float", "afYPos"}, {"Float", "afZPos"}, {"Int", "aeMaterial"}, {"Bool", "abInitialHit"}, {"Int", "aeMotionType"}};
+        for (const auto &p : trap.params) trap.code.push_back(report(I(p.second.c_str())));
+        d.fns.push_back(trap);
+        Fn full;  // as many as the queue holds
+        full.name = "OnFull";
+        for (int i = 0; i < OSK_SCRIPT_MAX_EVENT_ARGS; i++) {
+            full.params.push_back({"Int", "p" + std::to_string(i)});
+            full.code.push_back(report(I(full.params.back().second.c_str())));
+        }
+        d.fns.push_back(full);
         o.states.push_back(d);
         v.push_back(o);
     }
@@ -1323,6 +1336,49 @@ static void test_timers_and_clocks() {
     osk_script_vm_destroy(e.vm);
 }
 
+// Events with as many arguments as the longest vanilla ones have: through the queue, behind classes that are still
+// loading, and through a save made while they wait.
+static void test_long_events() {
+    OskScriptValue trap[10], full[OSK_SCRIPT_MAX_EVENT_ARGS + 1];
+    trap[0] = osk_script_obj(0x14, 0);
+    for (int i = 1; i < 7; i++) trap[i] = osk_script_float(1.5f * (f32)i);
+    trap[7] = osk_script_int(3), trap[8] = osk_script_bool(1), trap[9] = osk_script_int(4);
+    for (int i = 0; i <= OSK_SCRIPT_MAX_EVENT_ARGS; i++) full[i] = osk_script_int(100 + i);
+    std::vector<s32> want;
+    for (const auto &v : trap) want.push_back(v.v.i);
+    for (int i = 0; i < OSK_SCRIPT_MAX_EVENT_ARGS; i++) want.push_back(100 + i);
+    const OskScriptValue ref = osk_script_obj(0x3000, 0);
+    auto send = [&](Env &e) {
+        CHECK(osk_script_send_event(e.vm, ref, nm(e, "OnTrapHit"), trap, 10) == OSK_OK);
+        CHECK(osk_script_send_event(e.vm, ref, nm(e, "OnFull"), full, OSK_SCRIPT_MAX_EVENT_ARGS) == OSK_OK);
+    };
+    Env e;
+    CHECK(setup(e));
+    auto bind = make_bindings(e, 0x3000);
+    CHECK(osk_script_attach_bound(e.vm, bind.data(), 0x3000) == 1);
+    CHECK(osk_script_send_event(e.vm, ref, nm(e, "OnFull"), full, OSK_SCRIPT_MAX_EVENT_ARGS + 1) != OSK_OK); // one too many is refused
+    send(e);
+    std::vector<u8> save(64 * 1024);
+    const u32 n = osk_script_save(e.vm, save.data(), (u32)save.size()); // both still in the queue
+    CHECK(n > 0);
+    osk_script_run(e.vm, 0.f, 0, 0);
+    CHECK(e.reports == want);
+    Env e2;
+    CHECK(setup(e2));
+    CHECK(osk_script_load(e2.vm, save.data(), n) == OSK_OK);
+    osk_script_run(e2.vm, 0.f, 0, 0);
+    CHECK(e2.reports == want);
+    g_arrived.clear(), g_requested.clear();
+    Env e3;
+    CHECK(setup(e3, 4 << 20, true));
+    osk_script_set_async_classes(e3.vm, 1);
+    auto bind3 = make_bindings(e3, 0x3000);
+    CHECK(osk_script_attach_bound(e3.vm, bind3.data(), 0x3000) == 0);
+    send(e3);
+    for (int i = 0; i < 10; i++) osk_script_run(e3.vm, 0.f, 0, 0), arrive();
+    CHECK(e3.reports == want);
+}
+
 int main() {
     test_reader();
     Env e;
@@ -1334,6 +1390,7 @@ int main() {
     test_threads(e);
     test_parity(e);
     test_async_classes();
+    test_long_events();
     test_audit_fixes();
     test_timers_and_clocks();
     bench(e);

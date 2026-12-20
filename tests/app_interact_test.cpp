@@ -7,6 +7,9 @@
 //  - #13: a shop's door is open by day and shut at night (its lock is in the data on the inner side only), and whoever is
 //    inside always gets out
 //  - traps: what a moving part touches (OnTrapHitStart, OnTrapHit, OnTrapHitStop), fires that stand in the world (PHZD)
+//  - machines, as the app itself runs them (a second start, with doors.osk): a blade whose own clip carries it through the
+//    player, things that glide and turn (TranslateTo), an arrow that strikes a target without collision
+//  - a save made among them: the blade, the lift, the pillar, the wounds of who fought, dragon souls, jail, horse, summon, seat
 //  - a trigger box walked through (OnTriggerEnter, OnTriggerLeave), a blow on something that is nobody (OnHit, destruction)
 #include "app_interact.h"
 #include "app_test_paks.h"
@@ -14,7 +17,15 @@
 #include <map>
 
 extern "C" {
+#include "actor/actor.h"
+#include "app/app_skills.h"
+#include "app/arrows.h"
+#include "combat/combat.h"
+#include "game/crime.h"
+#include "game/mount.h"
 #include "quest/quest.h"
+#include "save/save.h"
+#include "world/world_prop.h"
 #include "ui/ui_console.h"
 #include "script/script_vm.h"
 }
@@ -143,6 +154,10 @@ static void build_world(const std::string &dir) {
         auto dungeon = cell_of(0, 0, 0,
                                {floor, {R_PILLAR, B_PILLAR, PILLAR, PILLAR_POS, 100.f, A}, {R_LEVER, B_LEVER, SMALL, LEVER_POS, 40.f, A},
                                 {R_GATE, B_GATE, WALL, GATE_POS, 120.f, A}, {R_GRILLE, B_GATE, WALL, GRILLE_POS, 120.f, A},
+                                {R_BLADE, B_BLADE, WALL, BLADE_POS, 130.f, A}, {R_LIFT, B_LIFT, PILLAR, LIFT_POS, 100.f, A},
+                                {R_DIAL, B_DIAL, PILLAR, DIAL_POS, 100.f, A}, {R_TARGET, B_TARGET, SMALL, TARGET_POS, 40.f, A},
+                                {R_SWITCH_BLADE, B_LEVER, SMALL, SWITCH_BLADE_POS, 40.f, A}, {R_SWITCH_LIFT, B_LEVER, SMALL, SWITCH_LIFT_POS, 40.f, A},
+                                {R_SWITCH_DIAL, B_LEVER, SMALL, SWITCH_DIAL_POS, 40.f, A},
                                 {R_URN, B_URN, PILLAR, URN_POS, 90.f, A}, {R_ROCK, B_ROCK, PILLAR, ROCK_POS, 90.f, 0}},
                                0, OSK_CELLF_INTERIOR, DUNGEON);
         w.add(dk, OSK_ASSET_CELL, dungeon.data(), dungeon.size());
@@ -435,15 +450,318 @@ static void shop() {
     CHECK_EQ(osk_quest_ref_lock(osk_quest_app_sys(), R_DOOR_OUT, nullptr), 1);
 }
 
-int main() {
-    const std::string dir = test_tmp_path("interact/");
-    test_mkdirs(dir);
-    CHECK(interact_write_records(dir));
-    build_world(dir);
-    OskGpuApi api = mock_gpu();
+// ---------------------------------------------------------------- machines
+enum : u32 { R_NOBODY = 0x00ABE003u };
+static const f32 *matrix(u32 ref) {
+    static f32 m[12];
+    CHECK_EQ(osk_world_ref_matrix(ref, m), 1);
+    return m;
+}
+static bool at(u32 ref, f32 x, f32 y, f32 z) {
+    const f32 *m = matrix(ref);
+    const bool ok = std::fabs(m[3] - x) < 1.f && std::fabs(m[7] - y) < 1.f && std::fabs(m[11] - z) < 1.f;
+    if (!ok) std::printf("%x is at %.1f %.1f %.1f, not %.1f %.1f %.1f\n", (unsigned)ref, (double)m[3], (double)m[7], (double)m[11], (double)x, (double)y, (double)z);
+    return ok;
+}
+static bool turned90(u32 ref) { const f32 *m = matrix(ref); return std::fabs(m[0]) < 0.01f && std::fabs(std::fabs(m[1]) - 1.f) < 0.01f; }
+/* Is this thing's collision there (a ray from the south, at chest height)? */
+static bool solid_at(u32 ref, f32 x, f32 y) {
+    const f32 o[3] = {x, y - 150.f, 80.f}, d[3] = {0.f, 1.f, 0.f};
+    OskWorldPickHit h{};
+    return osk_world_pick_ref(o, d, 300.f, OSK_PICK_ANY, &h) && h.ref_id == ref && h.exact;
+}
+static void native(const char *cls, const char *fn, u32 ref, std::vector<f32> args) {
+    OskScriptVM *vm = osk_quest_app_vm();
+    void *user = nullptr;
+    OskScriptNativeFn f = osk_script_native_fn(vm, cls, fn, &user);
+    CHECK(f != nullptr);
+    if (!f) return;
+    std::vector<OskScriptValue> v;
+    for (f32 a : args) v.push_back(osk_script_float(a));
+    OskScriptCall c{};
+    c.vm = vm, c.self = osk_script_obj(ref, 0), c.args = v.data(), c.argc = (u32)v.size(), c.native_id = OSK_SCR_NONE;
+    f(&c, user);
+}
+static void machines() {
+    travel(DUNGEON, 0.f, -100.f);
+    /* the blade comes through where its switch is worked from: its clip moves its collision, and that strikes */
+    stand(SWITCH_BLADE_POS, 110.f);
+    CHECK(offered("Lever"));
+    CHECK(at(R_BLADE, BLADE_POS[0], BLADE_POS[1], 0.f) && solid_at(R_BLADE, BLADE_POS[0], BLADE_POS[1]));
+    const f32 h0 = health();
+    press(OSK_BTN_CROSS, 8);
+    CHECK_EQ(var(R_BLADE, "used"), 1);
+    CHECK_EQ(var(R_BLADE, "swung"), 0);
+    idle(50);
+    std::printf("blade: struck %d let %d, health %.1f -> %.1f\n", (int)var(R_BLADE, "struck"), (int)var(R_BLADE, "let"), (double)h0, (double)health());
+    CHECK_EQ(var(R_BLADE, "swung"), 1);
+    CHECK(var(R_BLADE, "struck") == 1 && var(R_BLADE, "let") == 1);
+    CHECK(health() < h0 - 15.f && health() > h0 - 21.f);
+    const f32 bx = BLADE_POS[0] + BLADE_WAY;
+    CHECK(at(R_BLADE, bx, BLADE_POS[1], 0.f));
+    CHECK(solid_at(R_BLADE, bx, BLADE_POS[1]) && !solid_at(R_BLADE, BLADE_POS[0], BLADE_POS[1]));
+    OskWorldPropState st{};
+    CHECK(osk_world_prop_state(R_BLADE, &st) && st.source == OSK_PROP_PLAY_TRACK && st.moved && !st.animating && st.owns_collision);
+
+    /* TranslateTo: degrees, the speed asked for, and word of it once */
+    stand(SWITCH_LIFT_POS, 110.f);
+    press(OSK_BTN_CROSS, 15);
+    CHECK_EQ(var(R_LIFT, "used"), 1);
+    CHECK_EQ(var(R_LIFT, "there"), 0);
+    const f32 y = matrix(R_LIFT)[7];
+    CHECK(y > LIFT_POS[1] + 20.f && y < LIFT_POS[1] + LIFT_WAY - 20.f);
+    idle(45);
+    CHECK_EQ(var(R_LIFT, "there"), 1);
+    CHECK(at(R_LIFT, LIFT_POS[0], LIFT_POS[1] + LIFT_WAY, 0.f) && turned90(R_LIFT));
+    CHECK(solid_at(R_LIFT, LIFT_POS[0], LIFT_POS[1] + LIFT_WAY));
+    /* only a turn: it takes as long as the turn does */
+    stand(SWITCH_DIAL_POS, 110.f);
+    press(OSK_BTN_CROSS, 20);
+    CHECK_EQ(var(R_DIAL, "there"), 0);
+    CHECK(!turned90(R_DIAL));
+    idle(30);
+    CHECK_EQ(var(R_DIAL, "there"), 1);
+    CHECK(at(R_DIAL, DIAL_POS[0], DIAL_POS[1], 0.f) && turned90(R_DIAL));
+
+    /* up with the player on it, and stopped half way */
+    const f32 top[3] = {LIFT_POS[0], LIFT_POS[1] + LIFT_WAY, 161.f};
+    osk_app_teleport(top, 0.f);
+    const f32 z0 = idle(20)->player_pos[2];
+    CHECK(std::fabs(z0 - 160.f) < 4.f);
+    native("ObjectReference", "TranslateTo", R_LIFT, {top[0], top[1], 200.f, 0.f, 0.f, 90.f, 100.f, 0.f});
+    const f32 z1 = idle(30)->player_pos[2];
+    native("ObjectReference", "StopTranslation", R_LIFT, {});
+    idle(30);
+    const f32 lz = matrix(R_LIFT)[11], z2 = idle(1)->player_pos[2];
+    std::printf("lift: player %.1f -> %.1f, lift %.1f, at rest %.1f\n", (double)z0, (double)z1, (double)lz, (double)z2);
+    CHECK(z1 > z0 + 80.f && lz > 80.f && lz < 120.f && std::fabs(z2 - z0 - lz) < 6.f);
+    CHECK_EQ(var(R_LIFT, "there"), 1);
+    native("ObjectReference", "TranslateTo", R_LIFT, {top[0], top[1], 0.f, 0.f, 0.f, 90.f, 0.f, 0.f}); /* no speed: at once */
+    idle(5);
+    CHECK(at(R_LIFT, top[0], top[1], 0.f));
+    CHECK_EQ(var(R_LIFT, "there"), 2);
+
+    /* the pillar's behaviour file says it is one: a third of the way round */
+    stand(PILLAR_POS, 130.f);
+    press(OSK_BTN_CROSS, 90);
+    CHECK_EQ(var(R_PILLAR, "turned"), 1);
+    CHECK(osk_world_prop_state(R_PILLAR, &st) && st.source == OSK_PROP_PLAY_MOTION && st.value == 1.f);
+
+    /* an arrow at a target that has no collision */
+    stand(TARGET_POS, 500.f);
+    CHECK(var(R_TARGET, "hits") <= 0);
+    const f32 from[3] = {TARGET_POS[0], TARGET_POS[1] - 450.f, 104.f}, beside[3] = {TARGET_POS[0] + 60.f, from[1], 104.f}, north[3] = {0.f, 1.f, 0.f};
+    osk_arrows_fire(OSK_ARROW_PLAYER, 0, 0, beside, north, 0.f, 20.f, DUNGEON);
+    idle(20);
+    CHECK(var(R_TARGET, "hits") <= 0);
+    osk_arrows_fire(OSK_ARROW_PLAYER, 0, 0, from, north, 0.f, 20.f, DUNGEON);
+    idle(20);
+    std::printf("target: hits %d stages %d\n", (int)var(R_TARGET, "hits"), (int)var(R_TARGET, "stages"));
+    CHECK_EQ(var(R_TARGET, "hits"), 1);
+    CHECK_EQ(var(R_TARGET, "stages"), 1);
+
+    /* a dead actor that a script has back: the body is told, too */
+    osk_actors_command(R_NOBODY, OSK_ACTOR_CMD_DIE);
+    CHECK(osk_actors_is_dead(R_NOBODY));
+    native("Actor", "Resurrect", R_NOBODY, {});
+    CHECK(!osk_actors_is_dead(R_NOBODY));
+}
+
+// ---------------------------------------------------------------- saves
+static std::vector<u8> save() {
+    std::vector<u8> b(4u << 20);
+    b.resize(osk_app_save_state(b.data(), (u32)b.size(), nullptr, nullptr, nullptr));
+    CHECK(!b.empty());
+    return b;
+}
+static void load(const std::vector<u8> &b) {
+    const u32 done = idle(1)->transitions_done;
+    CHECK_EQ(osk_app_load_state(b.data(), (u32)b.size()), OSK_OK);
+    settle(done);
+    idle(40);
+}
+static std::vector<u8> chunk(const std::vector<u8> &b, u32 id, u32 *version = nullptr) {
+    OskSaveImage im;
+    u32 n = 0;
+    CHECK_EQ(osk_save_parse(b.data(), (u32)b.size(), &im), OSK_OK);
+    const u8 *p = (const u8 *)osk_save_find(&im, id, &n, version);
+    return p ? std::vector<u8>(p, p + n) : std::vector<u8>();
+}
+/* The same save with one chunk of another content. */
+static std::vector<u8> with(const std::vector<u8> &b, u32 id, u32 version, const std::vector<u8> &data) {
+    static const u32 all[] = {OSK_SAVE_CHUNK_PLAYER, OSK_SAVE_CHUNK_LOCATION, OSK_SAVE_CHUNK_QUEST, OSK_SAVE_CHUNK_ACTORS, OSK_SAVE_CHUNK_COMBAT,
+                              OSK_SAVE_CHUNK_CRIME, OSK_SAVE_CHUNK_MOUNT, OSK_SAVE_CHUNK_WSTA, OSK_SKILLS_SAVE_CHUNK};
+    std::vector<u8> o(b.size() + data.size() + 4096);
+    OskSaveWriter w;
+    osk_save_writer_init(&w, o.data(), (u32)o.size());
+    for (u32 c : all) {
+        u32 v = 0;
+        const auto old = chunk(b, c, &v);
+        if (c == id) osk_save_put(&w, c, version, data.data(), (u32)data.size());
+        else if (!old.empty()) osk_save_put(&w, c, v, old.data(), (u32)old.size());
+    }
+    OskSaveMeta m{};
+    m.interior_cell = DUNGEON;
+    o.resize(osk_save_finish(&w, &m));
+    CHECK(!o.empty());
+    return o;
+}
+template <class T> static T from(const std::vector<u8> &b) { T t{}; CHECK(b.size() >= sizeof t); if (b.size() >= sizeof t) std::memcpy(&t, b.data(), sizeof t); return t; }
+static void saves() {
+    const u32 foe = 0x00ABE001u, horse = 0x00ABE002u;
+    const f32 bx = BLADE_POS[0] + BLADE_WAY, ly = LIFT_POS[1] + LIFT_WAY;
+    OskWorldPropState st{};
+    OskCombatant *c = osk_combatant_add(foe);
+    CHECK(c != nullptr);
+    osk_av_init(&c->av, 180.f, 90.f, 70.f);
+    c->av.cur[0] = 33.f, c->av.cur[1] = 44.f, c->av.cur[2] = 55.f;
+    c->flags = OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT, c->def.armor_rating = 12.5f, c->attack.weapon_damage = 9.f, c->attack.crit_spell = 0x77u, c->bleed_t = 100.f;
+    CHECK(app_skills() != nullptr);
+    app_skills()->dragon_souls = 3;
+    /* the lift is under way when it is saved */
+    native("ObjectReference", "TranslateTo", R_LIFT, {LIFT_POS[0], ly, 100.f, 0.f, 0.f, 90.f, 50.f, 0.f});
+    idle(30);
+    const s32 there = var(R_LIFT, "there"), swung = var(R_BLADE, "swung"), used = var(R_BLADE, "used");
+    const f32 z = matrix(R_LIFT)[11];
+    CHECK(z > 40.f && z < 60.f);
+    const std::vector<u8> a = save();
+    u32 ver = 0;
+    const auto cmbt = chunk(a, OSK_SAVE_CHUNK_COMBAT, &ver);
+    CHECK_EQ(ver, 2);
+    CHECK(!chunk(a, OSK_SAVE_CHUNK_WSTA).empty());
+
+    /* all of it undone: then the save has it back */
+    osk_world_prop_clear_all();
+    app_skills()->dragon_souls = 0;
+    osk_combatants_reset();
+    idle(5);
+    CHECK(at(R_BLADE, BLADE_POS[0], BLADE_POS[1], 0.f) && solid_at(R_BLADE, BLADE_POS[0], BLADE_POS[1]));
+    const u32 done = idle(1)->transitions_done;
+    CHECK_EQ(osk_app_load_state(a.data(), (u32)a.size()), OSK_OK);
+    settle(done);
+    idle(10);
+    CHECK(at(R_BLADE, bx, BLADE_POS[1], 0.f) && solid_at(R_BLADE, bx, BLADE_POS[1]) && !solid_at(R_BLADE, BLADE_POS[0], BLADE_POS[1]));
+    CHECK(osk_world_prop_state(R_PILLAR, &st) && st.value == 1.f && st.moved);
+    CHECK(turned90(R_DIAL));
+    CHECK_EQ(osk_app_dragon_souls(), 3);
+    c = osk_combatant_get(foe);
+    CHECK(c != nullptr);
+    if (c) {
+        CHECK(c->av.cur[0] >= 33.f && c->av.cur[0] < 60.f && c->av.base[0] == 180.f && c->av.base[2] == 70.f);
+        CHECK(c->flags == OSK_CBT_F_HOSTILE && c->def.armor_rating == 12.5f && c->attack.weapon_damage == 9.f && c->attack.crit_spell == 0x77u && c->bleed_t > 50.f);
+    }
+    const f32 zl = matrix(R_LIFT)[11];
+    std::printf("lift: saved at %.1f, %.1f a moment after the load\n", (double)z, (double)zl);
+    CHECK(zl >= z - 1.f && zl <= 100.f);
+    idle(60);
+    CHECK(at(R_LIFT, LIFT_POS[0], ly, 100.f));
+    CHECK_EQ(var(R_LIFT, "there"), there + 1);
+    CHECK(var(R_BLADE, "swung") == swung && var(R_BLADE, "used") == used); /* shown as it was: no script ran for it */
+
+    /* saved again before its cell is seen, and loaded: nothing is lost on the way */
+    const std::vector<u8> b = save();
+    const u32 d2 = idle(1)->transitions_done;
+    CHECK_EQ(osk_app_load_state(b.data(), (u32)b.size()), OSK_OK);
+    CHECK(chunk(save(), OSK_SAVE_CHUNK_WSTA) == chunk(b, OSK_SAVE_CHUNK_WSTA));
+    settle(d2);
+    idle(10);
+    CHECK(at(R_BLADE, bx, BLADE_POS[1], 0.f));
+
+    /* v1 of CMBT from another build: the player's values count, its combatants are left out; a longer v2 record is read */
+    {
+        auto old = cmbt;
+        u32 size = 1000;
+        std::memcpy(&old[sizeof(f32) * 6 + 4 * 12], &size, 4); /* SaveCombat.combatant_size */
+        load(with(a, OSK_SAVE_CHUNK_COMBAT, 1, old));
+        CHECK(osk_combatant_get(foe) == nullptr);
+        u32 n, rec;
+        std::memcpy(&n, &cmbt[sizeof(f32) * 6 + 4 * 11], 4), std::memcpy(&rec, &cmbt[sizeof(f32) * 6 + 4 * 12], 4);
+        const size_t head = cmbt.size() - (size_t)n * rec;
+        std::vector<u8> longer(cmbt.begin(), cmbt.begin() + (long)head);
+        size = rec + 8;
+        std::memcpy(&longer[sizeof(f32) * 6 + 4 * 12], &size, 4);
+        for (u32 i = 0; i < n; i++) {
+            longer.insert(longer.end(), cmbt.begin() + (long)(head + i * rec), cmbt.begin() + (long)(head + (i + 1) * rec));
+            longer.insert(longer.end(), 8, 0xEE);
+        }
+        load(with(a, OSK_SAVE_CHUNK_COMBAT, 2, longer));
+        c = osk_combatant_get(foe);
+        CHECK(c && c->av.base[0] == 180.f && c->def.armor_rating == 12.5f);
+    }
+
+    /* a summoned creature and a seat: 'WSTA' is a header of 8 words, the things, the summon, the seat */
+    {
+        auto w = chunk(a, OSK_SAVE_CHUNK_WSTA, &ver);
+        struct { u32 npc, world, cell, gen; f32 pos[3], heading, fade, health[3]; u32 fading, pad; } s = {B_KEEPER, 0, DUNGEON, 7, {50.f, -300.f, 0.f}, 1.f, 0.f, {40.f, 0.f, 0.f}, 0, 0};
+        struct { u32 furn, kind, settled, has_entry; f32 seat[3], entry[3], yaw, look[2]; } q = {R_ROCK, OSK_SIT_FURN_CHAIR, 1, 1, {500.f, -300.f, 20.f}, {500.f, -240.f, 0.f}, 0.5f, {0.f, 0.f}};
+        const u32 sizes[2] = {sizeof s, sizeof q};
+        std::memcpy(&w[12], sizes, sizeof sizes);
+        w.insert(w.end(), (u8 *)&s, (u8 *)&s + sizeof s);
+        w.insert(w.end(), (u8 *)&q, (u8 *)&q + sizeof q);
+        load(with(a, OSK_SAVE_CHUNK_WSTA, ver, w));
+        const OskAppFrame *F = idle(5);
+        CHECK(std::fabs(F->player_pos[0] - 500.f) < 1.f && std::fabs(F->player_pos[1] + 300.f) < 1.f && std::fabs(F->player_pos[2] - 20.f) < 1.f);
+        const auto again = chunk(save(), OSK_SAVE_CHUNK_WSTA);
+        u32 got[2] = {0, 0};
+        std::memcpy(got, &again[12], sizeof got);
+        CHECK(got[0] == sizeof s && got[1] == sizeof q);
+        if (got[0] == sizeof s && got[1] == sizeof q) {
+            auto s2 = s;
+            auto q2 = q;
+            std::memcpy(&s2, &again[again.size() - sizeof q - sizeof s], sizeof s2), std::memcpy(&q2, &again[again.size() - sizeof q], sizeof q2);
+            CHECK(s2.npc == B_KEEPER && s2.cell == DUNGEON && s2.gen == 7 && s2.pos[1] == -300.f);
+            CHECK(q2.furn == R_ROCK && q2.kind == OSK_SIT_FURN_CHAIR && q2.settled == 1 && q2.entry[1] == -240.f);
+        }
+        OskInput in{};
+        in.ly = 1.f;
+        F = play(in, 2); /* the stick gets him up, where he sat down from */
+        CHECK(std::fabs(F->player_pos[1] + 240.f) < 30.f);
+        idle(5);
+        std::memcpy(got, &chunk(save(), OSK_SAVE_CHUNK_WSTA)[12], sizeof got);
+        CHECK(got[0] == sizeof s && got[1] == 0);
+    }
+
+    /* in jail: still in the cell after the load (who leaves it then has escaped) */
+    {
+        OskCrimeSys cr;
+        osk_crime_init(&cr);
+        cr.holds[OSK_HOLD_WHITERUN].bounty = 500, cr.jail_phase = OSK_JAIL_IN_CELL, cr.jail_hold = OSK_HOLD_WHITERUN;
+        std::vector<u8> v(sizeof(OskCrimeSave));
+        OskCrimeSave cs;
+        osk_crime_save_fill(&cr, &cs);
+        std::memcpy(v.data(), &cs, sizeof cs);
+        load(with(a, OSK_SAVE_CHUNK_CRIME, OSK_CRIME_SAVE_VERSION, v));
+        cs = from<OskCrimeSave>(chunk(save(), OSK_SAVE_CHUNK_CRIME));
+        CHECK(cs.jail_phase == OSK_JAIL_IN_CELL && cs.jail_escapes == 0);
+        stand(ROCK_POS, 130.f); /* the marker */
+        travel(SHOP, 0.f, 0.f);
+        cs = from<OskCrimeSave>(chunk(save(), OSK_SAVE_CHUNK_CRIME));
+        std::printf("jail: phase %d, %u escape(s)\n", (int)cs.jail_phase, (unsigned)cs.jail_escapes);
+        CHECK(cs.jail_phase != OSK_JAIL_IN_CELL && cs.jail_escapes == 1);
+    }
+    /* on a horse that is not here (yet): asked for until it is, in the next save too */
+    {
+        OskMountState ms;
+        osk_mount_init(&ms);
+        const f32 p[3] = {0.f, -100.f, 0.f};
+        CHECK_EQ(osk_mount_enter(&ms, horse, p, 0.f), 1);
+        OskMountSave sv;
+        osk_mount_save_fill(&ms, &sv);
+        std::vector<u8> v(sizeof sv);
+        std::memcpy(v.data(), &sv, sizeof sv);
+        load(with(a, OSK_SAVE_CHUNK_MOUNT, OSK_MOUNT_SAVE_VERSION, v));
+        CHECK_EQ(from<OskMountSave>(chunk(save(), OSK_SAVE_CHUNK_MOUNT)).ridden_ref, horse);
+    }
+    /* a new game has nothing of this one */
+    osk_app_new_game(0);
+    CHECK_EQ(osk_app_dragon_souls(), 0);
+    CHECK(!osk_world_prop_state(R_BLADE, &st));
+}
+
+static void start(const std::string &dir, OskGpuApi *api) {
     OskAppConfig cfg;
     osk_app_default_config(&cfg);
-    cfg.gpu = &api;
+    cfg.gpu = api;
     cfg.data_root = dir.c_str();
     cfg.no_audio = 1;
     cfg.spawn[0] = 5700.f, cfg.spawn[1] = DOOR_OUT_POS[1], cfg.spawn[2] = -1e10f;
@@ -451,15 +769,31 @@ int main() {
     CHECK_EQ(osk_app_init(&cfg), OSK_OK);
     settle(0);
     CHECK(osk_quest_app_sys() != nullptr);
+    idle(10);
+}
+
+int main() {
+    const std::string dir = test_tmp_path("interact/");
+    test_mkdirs(dir);
+    CHECK(interact_write_records(dir));
+    build_world(dir);
+    OskGpuApi api = mock_gpu();
+    start(dir, &api);
     if (osk_quest_app_sys()) {
         osk_console_init();
         osk_app_install_console_callbacks();
-        idle(10);
         puzzle();
         plate();
         blows();
         traps();
         shop();
+    }
+    osk_app_shutdown();
+    CHECK(interact_write_doors(dir)); /* (without it, the first time: a pak from before the clips) */
+    start(dir, &api);
+    if (osk_quest_app_sys()) {
+        machines();
+        saves();
     }
     osk_app_shutdown();
     test_rmtree(dir);

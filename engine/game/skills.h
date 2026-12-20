@@ -83,7 +83,13 @@ typedef struct OskPlayerSkills {
     u8 xp_pad[2];
     u32 dragon_souls;             /* absorbed and not spent yet (SKIL v4) */
     f32 bless_mod[OSK_SKILL_COUNT]; /* transient skill bonuses from blessings/shrines (rebuilt from BLES; not saved in SKIL) */
+    const struct OskPerkOwner *perk_owner; /* osk_skills_set_perks; not saved */
+    u8 using_skill;               /* 1 + the skill osk_skills_use is asking the perks about, else 0: the answer to condition
+                                   * function 681 (EPModSkillUsage_IsAdvanceSkill), whose parameter is actor value 6 + skill */
 } OskPlayerSkills;
+/* The player's perk entries (NULL = none): "Modify Skill Use" on the XP of each use. While the owner has such an entry (the
+ * stones and the rested perks are nothing else), it counts in place of osk_skills_set_xp_flags. */
+void osk_skills_set_perks(OskPlayerSkills *s, const struct OskPerkOwner *o);
 
 /* Skyrim.esm curves and GMSTs (the values osk-records reports for 'AVIF' / GMST; used without the table). */
 void osk_skills_defaults(OskSkillCurve curve[OSK_SKILL_COUNT], OskSkillGmst *g);

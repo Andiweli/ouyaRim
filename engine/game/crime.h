@@ -118,8 +118,14 @@ typedef struct OskCrimeGmst {
     f32 bribe_scale;          /* fBribeScale (0.5 Skyrim.esm) */
     f32 bribe_cost_curve;     /* fBribeCostCurve (1.4 Skyrim.esm) */
     f32 bribe_speech_mult;    /* fBribeSpeechcraftMult (0.1 Skyrim.esm) */
-    f32 pickpocket_min_chance;/* fPickPocketMinChance (5.0) */
+    f32 pickpocket_min_chance;/* fPickPocketMinChance (0.0 Skyrim.esm; TESV.exe alone has 5) */
     f32 pickpocket_max_chance;/* fPickPocketMaxChance (90.0) */
+    /* the sum of TESV.exe 0x598db0 */
+    f32 pick_actor_base, pick_actor_mult;   /* fPickPocketActorSkillBase (20) / Mult (1) */
+    f32 pick_target_base, pick_target_mult; /* fPickPocketTargetSkillBase (20) / Mult (-0.25) */
+    f32 pick_amount_base, pick_amount_mult; /* fPickPocketAmountBase (0) / Mult (-0.1), x gold value */
+    f32 pick_weight_base, pick_weight_mult; /* fPickPocketWeightBase (0) / Mult (-4), x weight */
+    f32 pick_detected;                      /* fPickPocketDetected (25), off when the target sees the thief */
     u32 loaded;
 } OskCrimeGmst;
 
@@ -311,16 +317,16 @@ typedef struct OskPickpocketParams {
     f32 item_weight;         /* weight of item (or stack) */
     f32 disease_penalty_pct; /* e.g. 25.0 when afflicted by Ataxia */
     u8 target_detected;      /* 1 = target has detected the player */
-    u8 target_sleeping;      /* 1 = target is asleep (Night Thief +25%) */
-    u8 is_gold;              /* 1 = stealing gold (Cutpurse +50%) */
-    u8 is_key;               /* 1 = stealing a key (Keymaster -> 100%) */
+    u8 target_sleeping;      /* 1 = target is asleep (Night Thief +25) */
+    u8 is_gold;              /* 1 = stealing gold (Cutpurse +50) */
+    u8 is_key;               /* 1 = stealing a key (Keymaster: the maximum) */
     u8 is_equipped_weapon;   /* 1 = equipped weapon (requires Misdirection) */
     u8 is_equipped_armor;    /* 1 = equipped armor/clothing (requires Perfect Touch) */
     u8 is_poison_plant;      /* 1 = reverse-pickpocketing a poison (requires Poisoned) */
-    u8 light_fingers_rank;   /* 0..5 (+20%..+100%) */
-    u8 perk_night_thief;     /* 1 = Night Thief (+25% on sleeping target) */
-    u8 perk_cutpurse;        /* 1 = Cutpurse (+50% on gold) */
-    u8 perk_keymaster;       /* 1 = Keymaster (keys always 100%) */
+    u8 light_fingers_rank;   /* 0..5 (+20 each) */
+    u8 perk_night_thief;     /* 1 = Night Thief (+25 on sleeping target) */
+    u8 perk_cutpurse;        /* 1 = Cutpurse (+50 on gold) */
+    u8 perk_keymaster;       /* 1 = Keymaster (keys: 100 before the maximum) */
     u8 perk_misdirection;    /* 1 = can steal equipped weapons */
     u8 perk_perfect_touch;   /* 1 = can steal equipped armor */
     u8 perk_poisoned;        /* 1 = can reverse-pickpocket poisons */
@@ -329,11 +335,13 @@ typedef struct OskPickpocketParams {
 
 /* Populates perk fields in `p` from a perk predicate (e.g. osk_skills_has_perk). */
 void osk_crime_pickpocket_fill_perks(OskPickpocketParams *p, OskPerkHasFn has_perk, void *user);
-/* Success chance in [fPickPocketMinChance, fPickPocketMaxChance] of the loaded settings (5 and 90 without records), 0 when
- * a perk is missing, 100 for a key with Keymaster. */
+/* Success chance in [fPickPocketMinChance, fPickPocketMaxChance] of the loaded settings (0 and 90 without records), 0 when
+ * a perk is missing. TESV.exe 0x598db0: a sum of skills, value and weight, then the perks, then the limits (so a key with
+ * Keymaster has the maximum, not 100). */
 f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p);
 /* With these settings. `thief` (may be NULL): the entries of "Modify Pickpocket Chance" (conditions on the target and the
- * item) take the place of the Light Fingers, Night Thief and Cutpurse fields. */
+ * item) take the place of the Light Fingers, Night Thief, Cutpurse and Keymaster fields, "Can Pickpocket Equipped Item" of
+ * Misdirection and Perfect Touch, "Should Apply Placed Item" of Poisoned. */
 f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeGmst *g, const OskPerkOwner *thief,
                                    u32 target_ref, u32 item_form);
 

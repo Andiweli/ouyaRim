@@ -172,6 +172,13 @@ int main(void) {
     CHECK(!pc.dead && pc.av.cur[OSK_AV_HEALTH] == pc.av.base[OSK_AV_HEALTH]);
     pc.debug_auto_revive = 0;
 
+    pc.weapon_drawn = 0;
+    osk_pcombat_sync_player(&pc, &pl);
+    CHECK(!pl.weapon_drawn);
+    pc.weapon_drawn = 1;
+    osk_pcombat_sync_player(&pc, &pl);
+    CHECK(pl.weapon_drawn); /* his armour slows him more now */
+
     /* bow draw power formula, quick-release, draw-cancel, Eagle Eye + Steady Hand, Quick Shot, Ranger */
     CHECK(fabsf(osk_pcombat_bow_power(0.2f, 1.0f) - 0.35f) < 1e-5f);
     CHECK(fabsf(osk_pcombat_bow_power(0.8f, 1.0f) - 0.35f) < 1e-5f);

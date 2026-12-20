@@ -321,7 +321,15 @@ enum {
     CF_EP_TEMPERING_ITEM_IS_ENCHANTED = 659, CF_EP_TEMPERING_ITEM_HAS_KEYWORD = 660, CF_IS_ATTACKING = 672, CF_IS_POWER_ATTACKING = 673,
     CF_EP_MAGIC_SPELL_HAS_KEYWORD = 693, CF_EP_MAGIC_SPELL_HAS_SKILL = 696, CF_IS_STAGGERED = 701, CF_IS_RECOILING = 702, CF_IS_PATHING = 704,
     CF_GET_COMBAT_GROUP_MEMBER_COUNT = 709, CF_SPELL_HAS_CASTING_PERK = 713, CF_IS_BEING_RIDDEN = 714,
-    CF_GET_KNOCK_STATE_ENUM = 725, CF_IS_ON_FLYING_MOUNT = 730
+    CF_GET_KNOCK_STATE_ENUM = 725, CF_IS_ON_FLYING_MOUNT = 730,
+    CF_GET_ALARMED = 61, CF_GET_WALK_SPEED = 142, CF_GET_TRESPASS_WARNING_LEVEL = 144, CF_GET_VAMPIRE_FEED = 226, CF_GET_CANNIBAL = 227,
+    CF_GET_PAIRED_ANIMATION = 313, CF_IS_PLAYER_MOVING_INTO_NEW_SPACE = 358, CF_IS_PC_1ST_PERSON = 391, CF_GET_VELOCITY = 446,
+    CF_GET_DAYS_IN_JAIL = 499, CF_EP_MAKING_POISON = 500, CF_EP_EFFECT_HAS_KEYWORD = 501, CF_GET_MOVEMENT_DIRECTION = 589,
+    CF_IS_FURNITURE_ANIM_TYPE = 613, CF_GET_PATHING_TARGET_ANGLE = 620, CF_GET_PATHING_TARGET_SPEED = 621,
+    CF_GET_PATHING_TARGET_SPEED_ANGLE = 622, CF_GET_MOVEMENT_SPEED = 623, CF_IS_IN_FRIEND_STATE_WITH_PLAYER = 638,
+    CF_IS_IN_FURNITURE_STATE = 644, CF_IS_LAST_HOSTILE_ACTOR = 674, CF_EP_IS_ADVANCE_SKILL = 681, CF_GET_PATHING_CURRENT_SPEED = 683,
+    CF_GET_PATHING_CURRENT_SPEED_ANGLE = 684, CF_EP_ADVANCE_OBJECT_HAS_KEYWORD = 691, CF_EP_IS_ADVANCE_ACTION = 692,
+    CF_EP_IS_ATTACK_TYPE = 697, CF_HAS_BOUND_WEAPON_EQUIPPED = 706, CF_EFFECT_WAS_DUAL_CAST = 724, CF_IS_WIN32 = 521
 };
 /* What TESV.exe's function leaves as its result when its subject is missing or nothing of the kind has happened, by
  * index ('.' = not a condition function). Live state none of the module's data tells (animation, combat moves, VATS, the
@@ -516,6 +524,28 @@ static u32 combat_group(OskQuestSys *qs, u32 subj) {
     u32 n = enemy != 0;
     for (u32 i = 0; enemy && i < OSK_Q_AI_MAX; i++) n += qs->ai_ref[i] && qs->ai_ref[i] != subj && fights(qs, qs->ai_ref[i]) == enemy;
     return n;
+}
+static int magic_has_keyword(OskQuestSys *qs, u32 form, u32 kw) {
+    const u32 *k = NULL;
+    u32 n = 0;
+    if (form && kw && osk_q_form_keywords_magic(qs, form, &k, &n)) for (u32 i = 0; i < n; i++) if (k[i] == kw) return 1;
+    return 0;
+}
+static f32 turn360(f32 rad) { const f32 d = fmodf(rad * 57.29578f, 360.f); return d < 0.f ? d + 360.f : d; }
+/* The way it goes from the way it faces, about `axis`: Z clockwise 0 .. 360 (90 = to its right), X up and down. */
+static f32 move_angle(OskQuestSys *qs, u32 ref, const f32 v[3], u32 axis) {
+    f32 r[3] = {0.f, 0.f, 0.f};
+    const f32 h = sqrtf(v[0] * v[0] + v[1] * v[1]);
+    if (h < 1.f && fabsf(v[2]) < 1.f) return 0.f;
+    if (!osk_q_ref_loc(qs, ref, NULL, r, NULL, NULL)) return 0.f;
+    if (axis == 'X') return turn360(atan2f(-v[2], h) - r[0]);
+    return axis == 'Z' && h >= 1.f ? turn360(atan2f(v[0], v[1]) - r[2]) : 0.f;
+}
+/* How somebody uses furniture: 0 not at all, 1 sits, 2 lies, 4 leans (and what else an idle marker has one do). */
+static u32 furniture_use(OskQuestSys *qs, u32 ref) {
+    if (!osk_q_furniture_of(qs, ref)) return 0;
+    const AiActor *a = ai_of(qs, ref);
+    return !a || a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_EAT ? 1 : a->proc == OSK_AIPROC_SLEEP ? 2 : a->proc == OSK_AIPROC_USE_IDLE_MARKER ? 4 : 1;
 }
 /* ---- the conditions with no case above. Always known for a condition function of the game. ---- */
 static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskCondCtx *ctx, f32 *v) {
@@ -753,6 +783,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     case CF_PLAYER_KNOWS: { const u32 *k = p1 ? osk_q_kv(qs, KV_WORD, p1, 0, 0) : NULL; RET(k && *k); }
     case CF_GET_PERMANENT_ACTOR_VALUE: { f32 f = 0.f; if (is_actor(qs, subj)) osk_quest_actor_value(qs, subj, (int)p1, 1, &f); RET(f); }
     case CF_GET_IS_LOCK_BROKEN: { const RefState *r = subj ? osk_q_ref(qs, subj, 0) : NULL; RET(r && (r->flags & RS_LOCK_BROKEN)); }
+    case CF_IS_WIN32: RET(1); /* as Debug.GetPlatformName says: the data is the PC game's */
     case CF_IS_IN_CRITICAL_STAGE: RET(subj && osk_q_x(qs, subj, OSK_QX_CRITICAL) == p1);
     case CF_GET_INFAMY: case CF_GET_INFAMY_VIOLENT: case CF_GET_INFAMY_NON_VIOLENT: {
         const u32 f = p1 ? p1 : is_actor(qs, subj) ? osk_q_crime_faction(qs, subj) : 0;
@@ -845,6 +876,69 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     case CF_IS_TALKING_ACTIVATOR_ACTOR: RET(subj && osk_quest_is_talking_activator(qs, subj));
     case CF_IS_KILLER_OBJECT: { const u32 w = subj && ref_dead(qs, subj) ? osk_q_kill_source(subj) : 0; RET(w && p1 && (w == p1 || osk_q_form_in_list(qs, p1, w))); }
     case OSK_CF_GET_GROUP_MEMBER_COUNT: case CF_GET_COMBAT_GROUP_MEMBER_COUNT: RET(combat_group(qs, subj));
+    case CF_IS_LAST_HOSTILE_ACTOR: { /* nobody else still fights the player */
+        u32 n = 0;
+        if (fights(qs, subj) != OSK_PLAYER_REF) RET(0);
+        for (u32 i = 0; i < OSK_Q_AI_MAX; i++) n += qs->ai_ref[i] && qs->ai_ref[i] != subj && fights(qs, qs->ai_ref[i]) == OSK_PLAYER_REF;
+        RET(n == 0);
+    }
+    case CF_GET_ALARMED: RET(is_actor(qs, subj) && osk_q_live(qs, subj, OSK_QLIVE_ALARMED) != NULL);
+    case CF_GET_TRESPASS_WARNING_LEVEL: RET(is_actor(qs, subj) ? osk_quest_trespass_level(qs, subj) : -1);
+    case CF_GET_VAMPIRE_FEED: case CF_GET_CANNIBAL: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_FEEDS); RET(l && l->b == (func == CF_GET_VAMPIRE_FEED ? 1u : 2u)); }
+    case CF_GET_PAIRED_ANIMATION: {
+        f32 f = 0.f;
+        if (subj) ask(qs, OSK_QASK_IN_KILL_MOVE, subj, 0, 0, NULL, &f);
+        RET(f != 0.f || (subj && osk_q_live(qs, subj, OSK_QLIVE_FEEDS)));
+    }
+    case CF_IS_PLAYER_MOVING_INTO_NEW_SPACE: RET(qs->player_new_space || qs->player_move_pending);
+    case CF_IS_PC_1ST_PERSON: { f32 f = qs->camera == 1; ask(qs, OSK_QASK_FIRST_PERSON, 0, 0, 0, NULL, &f); RET(f != 0.f); }
+    case CF_GET_DAYS_IN_JAIL: RET(osk_stat_get("Days Jailed"));
+    case CF_IS_IN_FRIEND_STATE_WITH_PLAYER: { /* a friend, or made to be one for now (bribed, intimidated) */
+        OskQuestRelation r;
+        const u32 *k = subj ? osk_q_kv(qs, KV_REL, subj, OSK_PLAYER_REF, 0) : NULL;
+        const s32 rank = k ? (s32)*k - 1000 : subj && osk_q_relation(qs, subj, OSK_PLAYER_REF, 0, &r) ? r.rank : 0;
+        RET(is_actor(qs, subj) && (rank >= 1 || osk_q_speech_state(qs, subj, 1) || osk_q_speech_state(qs, subj, 2)));
+    }
+    case OSK_CF_GET_SLEEPING: RET(furniture_use(qs, subj) == 2 ? 3 : 0); /* 3 = asleep (2, 4: lies down, gets up) */
+    case CF_IS_FURNITURE_ANIM_TYPE: case CF_IS_IN_FURNITURE_STATE: RET(p1 && subj && furniture_use(qs, subj) == p1);
+    case CF_GET_WALK_SPEED: RET(is_actor(qs, subj) ? 95.f * osk_quest_ref_scale(qs, subj) : 0.f); /* kSpeed[0] (quest_ai.c) */
+    case CF_GET_VELOCITY: { f32 m[3]; osk_q_velocity(qs, subj, m); RET(axis_of(m, p1)); }
+    case CF_GET_MOVEMENT_SPEED: case CF_GET_PATHING_CURRENT_SPEED: case CF_GET_PATHING_TARGET_SPEED: {
+        f32 m[3];
+        osk_q_velocity(qs, subj, m);
+        RET(sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]));
+    }
+    case CF_GET_MOVEMENT_DIRECTION: { /* 0 stands, 1 ahead, 2 right, 3 back, 4 left (TESV.exe: floor(frac(turn + 1/8) * 4) + 1) */
+        f32 m[3];
+        osk_q_velocity(qs, subj, m);
+        if (m[0] * m[0] + m[1] * m[1] < 1.f) RET(0);
+        RET(floorf(fmodf(move_angle(qs, subj, m, 'Z') / 360.f + 0.125f, 1.f) * 4.f) + 1.f);
+    }
+    case CF_GET_PATHING_TARGET_ANGLE: case CF_GET_PATHING_TARGET_SPEED_ANGLE: case CF_GET_PATHING_CURRENT_SPEED_ANGLE: {
+        f32 m[3];
+        osk_q_velocity(qs, subj, m);
+        RET(subj ? move_angle(qs, subj, m, p1) : 0.f);
+    }
+    case CF_HAS_BOUND_WEAPON_EQUIPPED: { /* (source 0 left, 1 right): the weapon in that hand is one a bound weapon effect on it made */
+        const u32 w = is_actor(qs, subj) && p1 < 2 ? osk_q_worn_item(qs, subj, p1 == 0, OSK_FOURCC('W', 'E', 'A', 'P')) : 0;
+        OskRecMgef m;
+        for (u32 i = 0; w && qs->cb.form_row && i < OSK_Q_FX_RECENT; i++)
+            if (qs->fx_recent[i].target == subj && qs->fx_recent[i].until > qs->fx_clock &&
+                qs->cb.form_row(qs->cb.user, OSK_FOURCC('M', 'G', 'E', 'F'), qs->fx_recent[i].mgef, &m, sizeof m) &&
+                m.archetype == OSK_MGEF_ARCH_BOUND_WEAPON && m.assoc_item == w) RET(1);
+        RET(0);
+    }
+    /* a perk's entry point: what it is worked out for (OskCondCtx.entry) */
+    case CF_EP_MAKING_POISON: RET(ctx && ctx->entry && ctx->entry->poison);
+    case CF_EP_EFFECT_HAS_KEYWORD: RET(ctx && ctx->entry && magic_has_keyword(qs, ctx->entry->effect, p1));
+    case CF_EP_IS_ADVANCE_SKILL: RET(ctx && ctx->entry && ctx->entry->skill >= 0 && ctx->entry->skill == (s32)p1);
+    case CF_EP_ADVANCE_OBJECT_HAS_KEYWORD: {
+        const u32 o = ctx && ctx->entry ? ctx->entry->skill_object : 0, b = o ? osk_q_ref_base(qs, o) : 0;
+        RET(o && (osk_q_item_has_keyword(qs, b ? b : o, p1) > 0 || magic_has_keyword(qs, o, p1)));
+    }
+    case CF_EP_IS_ADVANCE_ACTION: RET(ctx && ctx->entry && ctx->entry->has_action && ctx->entry->skill_action == p1);
+    case CF_EP_IS_ATTACK_TYPE: RET(ctx && ctx->entry && p1 && ctx->entry->attack_type == p1);
+    case CF_EFFECT_WAS_DUAL_CAST: RET((motion_of(qs, subj) & OSK_QMOT_DUAL_CASTING) != 0); /* (the subject of an effect's condition is its caster or target) */
     case CF_GET_GROUP_TARGET_COUNT: RET(fights(qs, subj) != 0); /* one enemy each is all that is kept */
     case CF_IS_LAST_IDLE_PLAYED: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_IDLE); RET(l && p1 && l->a == p1); }
     case CF_GET_ACTORS_IN_HIGH: {
@@ -1345,6 +1439,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
             if (qs->t.aist && o < hdr(qs->t.aist)->count) name = (const char *)qs->t.aist + hdr(qs->t.aist)->rows_offset + o;
         } else if (c->str && qs->t.strd) name = (const char *)qs->t.strd + hdr(qs->t.strd)->rows_offset + c->str;
         if (!name || !qs->vm) return 0;
+        if (obj && obj != OSK_PLAYER_REF) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, obj, 0); /* nothing has touched it yet: what its variables start with */
         /* "::bFoo_var" names the auto property's backing variable; compiled classes keep the "::" prefix (try both) */
         OskScriptValue val;
         u32 id = osk_script_name(qs->vm, name);
@@ -1384,7 +1479,7 @@ f32 osk_q_cond_value(OskQuestSys *qs, u32 func, u32 ref, u32 p1, u32 p2) {
     c.func = (u16)func;
     c.param1 = p1;
     c.param2 = p2;
-    const OskCondCtx ctx = {0, ref, OSK_PLAYER_REF, NULL, 0, 0, 0};
+    const OskCondCtx ctx = {0, ref, OSK_PLAYER_REF, NULL, 0, 0, 0, NULL};
     f32 v = 0.f;
     return func_value(qs, &c, ref, &ctx, &v) ? v : 0.f;
 }
@@ -1486,7 +1581,7 @@ int osk_q2_event_fits(OskQuestSys *qs, int qi, const OskStoryEvent *ev) {
             const OskRecCond *c = &qs->conds[cr.first + n];
             ask = !(c->flags & OSK_COND_F_USE_ALIASES) && c->run_on != OSK_COND_RUN_ALIAS;
         }
-        OskCondCtx ctx = {quest, f, OSK_PLAYER_REF, ev, 0, 0};
+        OskCondCtx ctx = {quest, f, OSK_PLAYER_REF, ev, 0, 0, 0, NULL};
         if (ask && !osk_quest_cond_eval(qs, cr, &ctx)) return 0;
     }
     return 1;
@@ -1630,7 +1725,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     u32 quest = qs->qkeys[qi];
     *out = 0;
     u64 t0 = osk_time_us();
-    OskCondCtx ctx = {quest, 0, OSK_PLAYER_REF, qs->cur_event, 0, 0};
+    OskCondCtx ctx = {quest, 0, OSK_PLAYER_REF, qs->cur_event, 0, 0, 0, NULL};
     const OskRecQuestAliasCond *mine = (const OskRecQuestAliasCond *)sc->mine;
     if (!sc->active) {
         memset(sc, 0, sizeof *sc);

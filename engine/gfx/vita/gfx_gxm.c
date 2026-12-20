@@ -801,9 +801,9 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
             g_gfx_mip_nearest = diag_file_num("tex_mip_nearest.txt", 1, &ff) != 0; /* single-cycle bilinear nearest-mip on SGX543 TPU */
             if (!g_gfx_mip_nearest) GFX_LOGI("tex_mip_nearest OFF (trilinear via tex_mip_nearest.txt)");
             ff = 0;
-            g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 3, &ff) & 3u);
+            g_gfx.bind_filter = (u8)(diag_file_num("gfx_bind_filter.txt", 7, &ff) & 7u);
             GFX_LOGI("T-CPU60: bind filter %u (1 = only the changed vertex / fragment program, 2 = uniform buffers kept "
-                     "across program changes)%s", (unsigned)g_gfx.bind_filter, ff ? " (gfx_bind_filter.txt)" : "");
+                     "across program changes, 4 = default uniform buffers written again only when they change)%s", (unsigned)g_gfx.bind_filter, ff ? " (gfx_bind_filter.txt)" : "");
             static const char *const k_pp[3] = {"serial", "parallel", "parallel + serial check"};
             GFX_LOGI("T-CPU60: submit prep %s%s, cached blocks with the %s frame's camera%s", k_pp[g_gfx.par_prep],
                      fp ? " (gfx_par_prep.txt)" : "", g_gfx.blk_fresh ? "current" : "previous",
@@ -996,8 +996,8 @@ void osk_gfx_end_frame(void) {
     if (g_gfx.frame % g_osk_stats_period == 0) { /* counters are exact; times are only meaningful on hardware (EMULATOR in Vita3K) */
         u32 mb_u, mb_r, mb_z, mb_p;
         gfx_matblock_stats(&mb_u, &mb_r, &mb_z, &mb_p);
-        GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u transl %u skin %u sky %u pl %u skip %u sh %u/%u/%uus submit %.2f ms%s",
-                 g_gfx.frame, s->draw_calls, s->triangles, s->program_changes, s->texture_changes, g_gfx_extra.ub_binds,
+        GFX_LOGI("stats f%u: draws %u tris %u prog %u tex %u ub %u (+%u reused) transl %u skin %u sky %u pl %u skip %u sh %u/%u/%uus submit %.2f ms%s",
+                 g_gfx.frame, s->draw_calls, s->triangles, s->program_changes, s->texture_changes, g_gfx_extra.ub_binds, g_gfx_extra.ub_reuses,
                  g_gfx_extra.translucent_draws, g_gfx_extra.skinned_draws, g_gfx_extra.sky_draws, g_gfx_extra.point_lights,
                  g_gfx_skipped_submeshes, g_gfx_extra.shadow_draws, g_gfx_extra.shadow_tris, g_gfx_extra.shadow_us,
                  (double)s->cpu_submit_ms,

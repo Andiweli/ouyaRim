@@ -234,6 +234,15 @@ void osk_quest_fill_text(const OskQuestSys *qs, u32 quest, const char *in, char 
 int osk_quest_active_objective(const OskQuestSys *qs, char *buf, u32 cap, u32 *quest_out);
 
 /* ---- Q2: conditions (CTDA), story manager, scenes ---- */
+/* What a perk entry point is worked out for: the EP* condition functions read it. Zeroes = nothing of the kind. */
+typedef struct OskCondEntry {
+    s32 skill;          /* EPModSkillUsage_IsAdvanceSkill: the actor value that is going up; -1 none */
+    u32 skill_action;   /* EPModSkillUsage_IsAdvanceAction: the AVIF usage (0 swing / cast ..) */
+    u32 skill_object;   /* EPModSkillUsage_AdvanceObjectHasKeyword: what was made, read, picked ... (its form) */
+    u32 effect;         /* EPAlchemyEffectHasKeyword: the MGEF of the potion being mixed */
+    u32 attack_type;    /* EPModSkillUsage / IsAttackType: the KYWD of the attack (RACE ATKD) */
+    u8 poison, has_action; /* EPAlchemyGetMakingPoison; skill_action is set */
+} OskCondEntry;
 typedef struct OskCondCtx {
     u32 quest;          /* owning quest (aliases, "use aliases" parameters) */
     u32 subject, target;/* refs (0x14 = player) */
@@ -241,6 +250,7 @@ typedef struct OskCondCtx {
     u32 dialogue_actor; /* IsInDialogueWithPlayer: the actor currently talking with the player */
     int strict;         /* 1: functions the evaluator does not know FAIL (dialogue selection); 0: cfg.cond_unknown_pass */
     u32 shout;          /* issue #4: GetEquippedShout of the subject while it shouts this (0: its equipped one) */
+    const OskCondEntry *entry; /* a perk's entry point (NULL: the conditions are not a perk's) */
 } OskCondCtx;
 /* Evaluates a condition run with Skyrim semantics (OR binds to the next condition, groups AND-ed). Empty = true. */
 int osk_quest_cond_eval(OskQuestSys *qs, OskRecCondRef ref, const OskCondCtx *ctx);
@@ -597,6 +607,10 @@ enum {
      * does not play it. When it is over: osk_quest_prop_anim_end; each text key on the way: osk_quest_anim_event. */
     OSK_QDO_ANIM /* s = animation, f[0] = seconds it is known to take, 0 = not known */,
     OSK_QDO_ANIM_WAIT /* the same for PlayAnimationAndWait, s = "animation\nevent"; no animation = what plays already */,
+    /* TranslateTo / SplineTranslateTo[RefNode]: a = 1 sets out (f = x, y, z, turn x, y, z in radians, units/s, radians/s or 0 =
+     * along with the way, bend or 0 = straight), 0 stopped, 2 there. The quest state moves the reference (osk_quest_ref_position) and
+     * sends OnTranslation*: the game only draws it, and collides. */
+    OSK_QDO_TRANSLATE,
     OSK_QDO_COUNT
 };
 enum { OSK_QMOVE_DIRECTION = 0, OSK_QMOVE_SPEED, OSK_QMOVE_ROTATION_SPEED, OSK_QMOVE_TARGET_ANGLE, OSK_QMOVE_TARGET_DIRECTION, OSK_QMOVE_TARGET_SPEED };
@@ -616,7 +630,8 @@ enum {
     OSK_QASK_FRAME_RATE /* a = 0 average, 1 min, 2 max */,
     OSK_QASK_GRAPH_VARIABLE /* s, a = 0 float, 1 int, 2 bool: one the scripts did not set */,
     OSK_QASK_GIFT_FILTER /* ref = NPC_: form bits of its FLST (GNAM) */, OSK_QASK_CRIME_GROUP /* ref = FACT, a = FACT in its crime group */,
-    OSK_QASK_KNOCK_STATE /* OSK_QKNOCK_* of an actor */
+    OSK_QASK_KNOCK_STATE /* OSK_QKNOCK_* of an actor */,
+    OSK_QASK_FIRST_PERSON /* 1 = the camera is the player's eyes */
 };
 /* RELA record between two actor bases. rank: -4 archnemesis .. 4 lover. assoc: ASTP form; parent: `a` is the association's
  * parent side (ASTP "parent" title); family: ASTP "family association" flag. */
@@ -692,6 +707,11 @@ void osk_quest_actor_bumped(OskQuestSys *qs, u32 actor, u32 by, int small, f32 d
 void osk_quest_actor_bump_noted(OskQuestSys *qs, u32 actor, u32 by); /* a small one, unless osk_quest_actor_bumped just told */
 enum { OSK_QMOT_ATTACK = 1, OSK_QMOT_POWER_ATTACK = 2, OSK_QMOT_STAGGERED = 4, OSK_QMOT_RECOILING = 8, OSK_QMOT_CASTING = 16, OSK_QMOT_DUAL_CASTING = 32 };
 void osk_quest_actor_motion(OskQuestSys *qs, u32 actor, u32 motion); /* OSK_QMOT_* bits, whenever they change */
+
+/* `warner` tells `who` to leave the place they broke into: GetTrespassWarningLevel of the warner is 0 with the first
+ * warning, 1 with the second, 2 with the last one (which osk_quest_story_trespass and Actor.SendTrespassAlarm are too). */
+void osk_quest_trespass_warned(OskQuestSys *qs, u32 warner, u32 who);
+int osk_quest_trespass_level(OskQuestSys *qs, u32 warner); /* -1 = warns nobody */
 
 int osk_quest_in_chargen(const OskQuestSys *qs, int *no_save, int *no_wait, int *show_message); /* Game.SetInChargen */
 
@@ -1034,6 +1054,8 @@ void osk_quest_ref_lock_changed(OskQuestSys *qs, u32 ref);
 void osk_quest_ref_reset(OskQuestSys *qs, u32 ref);
 void osk_quest_ref_grabbed(OskQuestSys *qs, u32 ref, int grabbed);
 void osk_quest_item_sold(OskQuestSys *qs, u32 item_ref, u32 seller);
+/* The player let an arrow or bolt go (OnPlayerBowShot): power 0 .. 1, sun_gazing 1 while they look into the sun. */
+void osk_quest_player_bow_shot(OskQuestSys *qs, u32 weapon, u32 ammo, f32 power, int sun_gazing);
 void osk_quest_player_load_game(OskQuestSys *qs);
 void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value);
 /* T-QUEST6: `target` had `mgef` (or, mgef 0, an effect with `keyword`) applied in the last 10 s (durations are not

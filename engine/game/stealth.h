@@ -70,7 +70,8 @@ f32 osk_stealth_sneak_attack_mult(u32 weapon_anim, int is_arrow, int has_backsta
  * target) instead of the three perks above. NULL owner: the weapon's own multiplier. */
 f32 osk_stealth_sneak_attack_mult_perks(const OskPerkOwner *attacker, u32 weapon_form, u32 target_ref, u32 weapon_anim,
                                         int is_arrow);
-/* Applies the sneaker's entries of "Mod Detection Movement" (to the noise: muffle) and "Modify Detection Sneak Skill". */
+/* Applies the sneaker's entries of "Mod Detection Movement" (46, to the noise: muffle), "Modify Detection Sneak Skill" (48),
+ * "Mod Detection Light" (47: the light on it) and "Ignore Running During Detection" (15). */
 void osk_stealth_apply_perks(OskStealthIn *in, const OskPerkOwner *sneaker, u32 observer_ref);
 
 /* 1 when a sneaking hit qualifies as a sneak attack ([HIDDEN], i.e. detection < 0.4f).
@@ -129,6 +130,7 @@ typedef struct OskStealthObserverEx {
     u8 sleeping;               /* 1 = observer is asleep (fSneakSleepMod penalty) */
     u8 alert;                  /* 1 = already searching/alert (fSneakAlertMod bonus) */
     u8 pad[2];
+    f32 blindness;             /* actor value Blindness, 0..100 %: that much less of what it sees */
 } OskStealthObserverEx;
 
 typedef struct OskStealthTarget {

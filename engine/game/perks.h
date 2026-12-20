@@ -196,6 +196,7 @@ typedef int (*OskPerkHasFn)(void *user, u32 perk_form);
 #define OSK_PERK_SNAKEBLOOD     0x00105F2Cu
 
 #define OSK_PERK_ENCHANTER_1    0x000BEE97u
+#define OSK_PERK_TWIN_SOULS     0x000D5F1Cu
 #define OSK_PERK_FIRE_ENCH      0x00058F80u
 #define OSK_PERK_FROST_ENCH     0x00058F81u
 #define OSK_PERK_STORM_ENCH     0x00058F82u

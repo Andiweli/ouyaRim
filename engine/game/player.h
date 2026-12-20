@@ -61,14 +61,18 @@ typedef struct OskPlayer {
     /* Landing impact velocity and jump animation delay (additive; 0-init safe) */
     f32 last_land_vz;     /* vertical velocity (< 0) captured in set_grounded() before vel[2] is zeroed */
     f32 jump_cd;          /* fJumpAnimDelay countdown (seconds remaining while grounded before next jump) */
-    /* Skyrim LE drowning (FUN_0059b080): once breath (fActorSwimBreathBase 20 s) runs out, fActorSwimBreathDamage
-     * 0.2 x maximum health per second. The app sets the player's maximum health here; 0 = unknown -> the flat
+    /* Skyrim LE drowning (FUN_0059b080): once breath (OskGameSettings.breath_max, 20 s) runs out, fActorSwimBreathDamage
+     * 0.08 x maximum health per second (TESV.exe 0x6c7d28). The app sets the player's maximum health here; 0 = unknown -> the flat
      * OskGameSettings.drown_dps fallback. */
     f32 health_max;
+    /* Moving platforms (PAD07): what he stands on (owner of the collision instance, OSK_COL_OWNER_NONE on terrain or in
+     * the air) and how far it moved since the last substep */
+    u32 ground_owner;
+    f32 platform_delta[3];
+    u8 weapon_drawn;      /* worn armour slows him more with a weapon in hand (osk_pcombat_sync_player) */
 } OskPlayer;
 
-#define OSK_SWIM_BREATH_BASE 20.0f  /* fActorSwimBreathBase: seconds of breath (fActorSwimBreathMult 0) */
-#define OSK_SWIM_BREATH_DAMAGE 0.2f /* fActorSwimBreathDamage: share of maximum health lost per second */
+#define OSK_SWIM_BREATH_BASE 20.0f  /* seconds of breath when the settings have none */
 
 /* Issue #4: a character the player cannot walk through (an NPC's controller capsule: vertical, feet at pos). The
  * player's moves stop at it and slide round it; one that walks into the player pushes him aside, through the same
@@ -85,6 +89,11 @@ void osk_player_init(OskPlayer *p, const OskGameSettings *s, const f32 pos[3], f
 void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading);
 /* Advance by frame time dt. input may be NULL (no input). */
 void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCollisionWorld *w);
+/* What he stands on (ground_owner) moved by `delta` since the last call: an elevator, a bridge, a drawbridge. For one that
+ * turns, the way of the point under his feet. Move its collision first, then call this, then osk_player_update: he goes
+ * along through the world's collision before his own steps, without falling, landing or lagging behind what is drawn.
+ * Nothing in the air, in water or while jumping. */
+void osk_player_apply_platform_delta(OskPlayer *p, const f32 delta[3]);
 /* Interpolated feet position for rendering. */
 void osk_player_render_pos(const OskPlayer *p, f32 out[3]);
 /* T-QUEST6: dash along `heading` (radians, 0 = +Y) at `speed` units/s for `seconds` (Whirlwind Sprint). */

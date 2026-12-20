@@ -701,6 +701,7 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     osk_q_slides_step(qs, dt);
     osk_q_more_step(qs, dt);
     osk_q_los_step(qs, dt);
+    osk_q_stats_step(qs);
     osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
     u64 t3 = osk_time_us();
     osk_script_set_game_hours(qs->vm, qs->game_days * 24.0); /* T-QUEST2: game-time timers */
@@ -1331,7 +1332,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
         pass_mask = 0;
         const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
         const OskRecQuestLogCond *lc = qc ? (const OskRecQuestLogCond *)osk_rec_list(qs->t.qcnd, qc->logs, 4) : NULL;
-        OskCondCtx ctx = {quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0};
+        OskCondCtx ctx = {quest, OSK_PLAYER_REF, OSK_PLAYER_REF, NULL, 0, 0, 0, NULL};
         for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
             int pass = 1;
             for (u32 c = 0; lc && c < qc->logs.count; c++)
@@ -1914,7 +1915,8 @@ static void qw32(QW *w, u32 v) { qw(w, &v, 4); }
     X(OSK_FOURCC('I', 'D', 'L', 'P'), qs->idle_play) X(OSK_FOURCC('F', 'X', 'R', 'C'), qs->fx_recent)                  \
     X(OSK_FOURCC('S', 'U', 'M', 'N'), qs->summons) X(OSK_FOURCC('B', 'R', 'K', 'S'), qs->breaks)                       \
     X(OSK_FOURCC('X', 'A', 'C', 'T'), qs->xact) X(OSK_FOURCC('P', 'T', 'R', 'G'), qs->pending_trigs)                   \
-    X(OSK_FOURCC('S', 'C', 'S', 'T'), qs->scene_stop)
+    X(OSK_FOURCC('S', 'C', 'S', 'T'), qs->scene_stop) X(OSK_FOURCC('S', 'L', 'D', '2'), qs->slide_way)                   \
+    X(OSK_FOURCC('S', 'A', 'Y', 'S'), qs->says)
 
 static void qw_chunk(QW *w, u32 tag, const void *d, u32 k) {
     qw32(w, tag);

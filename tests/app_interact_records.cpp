@@ -8,6 +8,7 @@
 
 #include "oskc/ai_records.h"
 #include "oskc/pex.h"
+#include "oskc/prop_clips.h"
 #include "oskc/records_convert.h"
 #include "oskc/script_compile.h"
 #include "oskc/script_vmad.h"
@@ -68,8 +69,11 @@ static std::vector<Obj> scripts() {
                        {native_fn("Activate", "Bool", {{"ObjectReference", "akActivator"}, {"Bool", "abDefaultProcessingOnly"}}),
                         native_fn("ProcessTrapHit", "None", {{"ObjectReference", "akTrap"}, {"Float", "afDamage"}, {"Float", "afPushback"}, {"Float", "afXVel"}, {"Float", "afYVel"},
                                                             {"Float", "afZVel"}, {"Float", "afXPos"}, {"Float", "afYPos"}, {"Float", "afZPos"}, {"Int", "aeMaterial"}, {"Float", "afStagger"}}),
+                        native_fn("StopTranslation", "None", {}),
+                        native_fn("TranslateTo", "None", {{"Float", "afX"}, {"Float", "afY"}, {"Float", "afZ"}, {"Float", "afXAngle"}, {"Float", "afYAngle"}, {"Float", "afZAngle"},
+                                                         {"Float", "afSpeed"}, {"Float", "afMaxRotationSpeed"}}),
                         native_fn("PlayAnimationAndWait", "Bool", {{"String", "asAnimation"}, {"String", "asEventName"}})}));
-    v.push_back(class_of("Actor", "ObjectReference", {}, {}));
+    v.push_back(class_of("Actor", "ObjectReference", {}, {native_fn("Resurrect", "None", {})}));
     /* turns, says so, and only then works what hangs on it once more, without hearing its own OnActivate again */
     v.push_back(class_of("TstPillar", "ObjectReference", {"used", "turned", "heard"},
                        {event_fn("OnActivate", who,
@@ -85,6 +89,22 @@ static std::vector<Obj> scripts() {
                         event_fn("OnTrapHitStart", trap,
                                  {count("struck"), call(pex::OP_CALLMETHOD, {I("ProcessTrapHit"), I("akTarget"), I("::NoneVar")},
                                                         {I("self"), pexb::F(20.f), pexb::F(0.f), I("vx"), I("vy"), I("vz"), I("px"), I("py"), I("pz"), I("m"), pexb::F(0.f)})})}));
+    v.push_back(class_of("TstBlade", "ObjectReference", {"used", "swung", "struck", "let"},
+                       {event_fn("OnActivate", who, {count("used"), plays("Swing", "Swung"), count("swung")}),
+                        event_fn("OnTrapHitStop", {{"ObjectReference", "akTarget"}}, {count("let")}),
+                        event_fn("OnTrapHitStart", trap,
+                                 {count("struck"), call(pex::OP_CALLMETHOD, {I("ProcessTrapHit"), I("akTarget"), I("::NoneVar")},
+                                                        {I("self"), pexb::F(20.f), pexb::F(0.f), I("vx"), I("vy"), I("vz"), I("px"), I("py"), I("pz"), I("m"), pexb::F(0.f)})})}));
+    auto glides = [](const f32 p[3], f32 dy, f32 speed, f32 turn) {
+        return call(pex::OP_CALLMETHOD, {I("TranslateTo"), I("self"), I("::NoneVar")},
+                    {pexb::F(p[0]), pexb::F(p[1] + dy), pexb::F(p[2]), pexb::F(0.f), pexb::F(0.f), pexb::F(90.f), pexb::F(speed), pexb::F(turn)});
+    };
+    v.push_back(class_of("TstLift", "ObjectReference", {"used", "there"},
+                       {event_fn("OnActivate", who, {count("used"), glides(LIFT_POS, LIFT_WAY, LIFT_SPEED, 0.f)}), event_fn("OnTranslationComplete", {}, {count("there")})}));
+    v.push_back(class_of("TstDial", "ObjectReference", {"used", "there"}, /* turns where it stands, 90 degrees a second */
+                       {event_fn("OnActivate", who, {count("used"), glides(DIAL_POS, 0.f, 100.f, 90.f)}), event_fn("OnTranslationComplete", {}, {count("there")})}));
+    v.push_back(class_of("TstTarget", "ObjectReference", {"hits", "stages"},
+                       {event_fn("OnHit", hit, {count("hits")}), event_fn("OnDestructionStageChanged", {{"Int", "aiOldStage"}, {"Int", "aiCurrentStage"}}, {count("stages")})}));
     v.push_back(class_of("TstUrn", "ObjectReference", {"hits"}, {event_fn("OnHit", hit, {count("hits")})}));
     v.push_back(class_of("TstPlate", "ObjectReference", {"on", "off"}, {event_fn("OnTriggerEnter", who, {count("on")}), event_fn("OnTriggerLeave", who, {count("off")})}));
     return v;
@@ -128,6 +148,11 @@ static Bytes plugin() {
                        acti(B_LEVER, "TstLeverBase", "TstLever", "Lever", obnd(-14, -10, -24, 14, 10, 24)),
                        acti(B_GATE, "TstGateBase", "TstGate", "Gate", obnd(-64, -8, 0, 64, 8, 200)),
                        acti(B_URN, "TstUrnBase", "TstUrn", nullptr, obnd(-20, -20, 0, 20, 20, 160), breaks),
+                       acti(B_BLADE, "TstBladeBase", "TstBlade", nullptr, obnd(-64, -8, 0, 64, 8, 200)),
+                       acti(B_LIFT, "TstLiftBase", "TstLift", nullptr, obnd(-30, -30, 0, 30, 30, 160)),
+                       acti(B_DIAL, "TstDialBase", "TstDial", nullptr, obnd(-30, -30, 0, 30, 30, 160)),
+                       acti(B_TARGET, "TstTargetBase", "TstTarget", nullptr, obnd(-14, -10, -24, 14, 10, 24),
+                            cat({sub("DEST", cat({pod((s32)1), pod((u8)1), pod((u8)0), pod((u16)0)})), dstd(50, 0, 0)})),
                        acti(B_PLATE, "TstPlateBase", "TstPlate", nullptr, {})});
     Bytes rock = record("MSTT", 0, B_ROCK, cat({sub("EDID", zs("TstRock")), obnd(-30, -30, 0, 30, 30, 160), sub("DATA", pod((u8)0))}));
     Bytes door = record("DOOR", 0, B_DOOR, cat({sub("EDID", zs("TstDoor")), sub("FULL", zs("Door")), obnd(-60, -8, -100, 60, 8, 100)}));
@@ -142,6 +167,10 @@ static Bytes plugin() {
                       cat({placed(R_PILLAR, B_PILLAR, PILLAR_POS), placed(R_LEVER, B_LEVER, LEVER_POS),
                            placed(R_GATE, B_GATE, GATE_POS, cat({by_parent, child_of(R_LEVER, GATE_DELAY)})),
                            placed(R_GRILLE, B_GATE, GRILLE_POS, cat({by_parent, child_of(R_PILLAR, 0.f)})), placed(R_URN, B_URN, URN_POS),
+                           placed(R_SWITCH_BLADE, B_LEVER, SWITCH_BLADE_POS), placed(R_SWITCH_LIFT, B_LEVER, SWITCH_LIFT_POS),
+                           placed(R_SWITCH_DIAL, B_LEVER, SWITCH_DIAL_POS), placed(R_BLADE, B_BLADE, BLADE_POS, cat({by_parent, child_of(R_SWITCH_BLADE, 0.f)})),
+                           placed(R_LIFT, B_LIFT, LIFT_POS, cat({by_parent, child_of(R_SWITCH_LIFT, 0.f)})),
+                           placed(R_DIAL, B_DIAL, DIAL_POS, cat({by_parent, child_of(R_SWITCH_DIAL, 0.f)})), placed(R_TARGET, B_TARGET, TARGET_POS),
                            placed(R_PLATE, B_PLATE, PLATE_POS, sub("XPRM", box)), fire(R_FIRE, FIRE_POS),
                            fire(R_FIRE_OFF, FIRE_OFF_POS, sub("XESP", cat({pod((u32)R_ROCK), pod((u32)1)}))), /* burns only while the rock is gone */ placed(R_ROCK, B_ROCK, ROCK_POS, cat({vmad("TstLever"), child_of(R_GATE, 0.f)}))}));
     /* as most shops: the owner has the cell, and the lock is on the inner side of the door only */
@@ -154,6 +183,7 @@ static Bytes plugin() {
                        group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, group(TAMRIEL_CELL, esm::GRP_CELL_CHILDREN, group(TAMRIEL_CELL, esm::GRP_CELL_PERSISTENT, out))}))});
     auto top = [](const char *t, const Bytes &b) { return group(label_tag(t), 0, b); };
     return cat({tes4(esm::REC_MASTER, {}), top("ACTI", actis), top("MSTT", rock), top("DOOR", door), top("NPC_", keeper), top("QUST", quest), burning(),
+                top("FACT", record("FACT", 0, F_WHITERUN, cat({sub("EDID", zs("CrimeFactionWhiterun")), sub("DATA", pod((u32)0x40)), sub("JAIL", pod((u32)R_ROCK))}))),
                 top("CELL", group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, cat({shop, room})))), top("WRLD", world)});
 }
 
@@ -161,6 +191,26 @@ static bool write_pak(const std::string &path, const std::vector<world::Payload>
     PakWriter w;
     if (!w.open(path)) return false;
     for (const auto &p : pl) w.add(p.key, p.type, p.bytes.data(), p.bytes.size(), p.name);
+    return w.finish();
+}
+bool interact_write_doors(const std::string &dir) {
+    oska::PropModel blade, pillar;
+    oska::PropClip c;
+    oska::PropClip::Node n;
+    n.name = "Blade", n.flags = OSK_PROPN_WHOLE;
+    for (u32 k = 0; k < OSK_PROP_KEYS; k++) n.key[k] = {BLADE_WAY * (f32)k / (OSK_PROP_KEYS - 1), 0, 0, 0, 0, 0, 1};
+    c.name = "Swing", c.seconds = 1.f, c.nodes.push_back(n);
+    c.texts = {{0.f, "start"}, {0.5f, "Swung"}, {1.f, "end"}};
+    blade.clips.push_back(c);
+    pillar.behavior = "meshes/t/tstpuzzlepillar.hkx";
+    oska::PropClipTables t;
+    t.add(B_BLADE, "meshes/t/wall.nif", blade);
+    t.add(B_PILLAR, "meshes/t/pillar.nif", pillar);
+    const auto a = t.clips(), b = t.strings();
+    PakWriter w;
+    if (!w.open(dir + "doors.osk")) return false;
+    w.add(rec::table_key(OSK_FOURCC('P', 'C', 'L', 'P')), OSK_ASSET_RECORDS, a.data(), a.size());
+    w.add(rec::table_key(OSK_FOURCC('P', 'C', 'L', 'S')), OSK_ASSET_RECORDS, b.data(), b.size());
     return w.finish();
 }
 bool interact_write_records(const std::string &dir) {

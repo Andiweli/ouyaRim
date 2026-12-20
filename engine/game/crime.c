@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "game/play_perks.h"
 #include "game/rec_lookup.h"
 
 static const struct {
@@ -31,6 +32,18 @@ static const struct {
     {"Winterhold", OSK_CRIME_FACTION_WINTERHOLD, 0x0001521Au, {   0.f, -200.f, 0.f}, 0x0006E8BFu, 0x0006E8C0u, 0x000370C0u, 0x000370C1u, 3, 1},
 };
 
+static const struct { const char *name; u32 at; f32 def; } kPick[] = {
+#define PICK(n, f, d) {"fPickPocket" n, (u32)offsetof(OskCrimeGmst, f), d}
+    PICK("MinChance", pickpocket_min_chance, 0.f),      PICK("MaxChance", pickpocket_max_chance, 90.f),
+    PICK("ActorSkillBase", pick_actor_base, 20.f),      PICK("ActorSkillMult", pick_actor_mult, 1.f),
+    PICK("TargetSkillBase", pick_target_base, 20.f),    PICK("TargetSkillMult", pick_target_mult, -.25f),
+    PICK("AmountBase", pick_amount_base, 0.f),          PICK("AmountMult", pick_amount_mult, -.1f),
+    PICK("WeightBase", pick_weight_base, 0.f),          PICK("WeightMult", pick_weight_mult, -4.f),
+    PICK("Detected", pick_detected, 25.f),
+#undef PICK
+};
+static f32 *pick_field(OskCrimeGmst *g, u32 i) { return (f32 *)((u8 *)g + kPick[i].at); }
+
 void osk_crime_gmst_defaults(OskCrimeGmst *g) {
     if (!g) return;
     memset(g, 0, sizeof *g);
@@ -49,8 +62,7 @@ void osk_crime_gmst_defaults(OskCrimeGmst *g) {
     g->bribe_scale           = 0.5f;                          /* fBribeScale = 0.5 (Skyrim.esm) */
     g->bribe_cost_curve      = 1.4f;                          /* fBribeCostCurve = 1.4 (Skyrim.esm) */
     g->bribe_speech_mult     = 0.1f;                          /* fBribeSpeechcraftMult = 0.1 (Skyrim.esm) */
-    g->pickpocket_min_chance = 5.0f;                          /* fPickPocketMinChance = 5.0 */
-    g->pickpocket_max_chance = 90.0f;                         /* fPickPocketMaxChance = 90.0 (Skyrim.esm) */
+    for (u32 i = 0; i < sizeof kPick / sizeof kPick[0]; i++) *pick_field(g, i) = kPick[i].def;
 }
 
 int osk_crime_gmst_set(OskCrimeSys *c, const char *name, f32 value) {
@@ -72,8 +84,12 @@ int osk_crime_gmst_set(OskCrimeSys *c, const char *name, f32 value) {
     if (!strcmp(name, "fBribeScale"))                { g->bribe_scale = value; g->loaded++; return 1; }
     if (!strcmp(name, "fBribeCostCurve"))            { g->bribe_cost_curve = value; g->loaded++; return 1; }
     if (!strcmp(name, "fBribeSpeechcraftMult"))      { g->bribe_speech_mult = value; g->loaded++; return 1; }
-    if (!strcmp(name, "fPickPocketMinChance"))       { g->pickpocket_min_chance = value; g->loaded++; return 1; }
-    if (!strcmp(name, "fPickPocketMaxChance"))       { g->pickpocket_max_chance = value; g->loaded++; return 1; }
+    for (u32 i = 0; i < sizeof kPick / sizeof kPick[0]; i++)
+        if (!strcmp(name, kPick[i].name)) {
+            *pick_field(g, i) = value;
+            g->loaded++;
+            return 1;
+        }
     return 0;
 }
 
@@ -465,49 +481,41 @@ void osk_crime_pickpocket_fill_perks(OskPickpocketParams *p, OskPerkHasFn has_pe
 }
 
 f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p) {
-    static OskRecGmstCache lo, hi;
+    static OskRecGmstCache c[sizeof kPick / sizeof kPick[0]];
     OskCrimeGmst g;
-    osk_crime_gmst_defaults(&g);
-    g.pickpocket_min_chance = osk_rec_gmst_f32_cached(&lo, "fPickPocketMinChance", g.pickpocket_min_chance);
-    g.pickpocket_max_chance = osk_rec_gmst_f32_cached(&hi, "fPickPocketMaxChance", g.pickpocket_max_chance);
+    memset(&g, 0, sizeof g);
+    for (u32 i = 0; i < sizeof kPick / sizeof kPick[0]; i++) *pick_field(&g, i) = osk_rec_gmst_f32_cached(&c[i], kPick[i].name, kPick[i].def);
     return osk_crime_pickpocket_chance_ex(p, &g, NULL, 0u, 0u);
 }
+
+static f32 at_least_0(f32 v) { return v > 0.f ? v : 0.f; } /* NaN too */
 
 f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeGmst *g, const OskPerkOwner *thief,
                                    u32 target_ref, u32 item_form) {
     if (!p || !g) return 0.f;
-    /* Hard perk gates */
-    if (p->is_equipped_weapon && !p->perk_misdirection) return 0.f;
-    if (p->is_equipped_armor && !p->perk_perfect_touch) return 0.f;
-    if (p->is_poison_plant && !p->perk_poisoned) return 0.f;
+    /* what cannot be taken or placed at all */
+    if (thief) {
+        if ((p->is_equipped_weapon || p->is_equipped_armor) && !osk_pperk_can_steal_worn(thief, target_ref, item_form)) return 0.f;
+        if (p->is_poison_plant && !osk_pperk_applies_placed(thief, target_ref, item_form)) return 0.f;
+    } else {
+        if (p->is_equipped_weapon && !p->perk_misdirection) return 0.f;
+        if (p->is_equipped_armor && !p->perk_perfect_touch) return 0.f;
+        if (p->is_poison_plant && !p->perk_poisoned) return 0.f;
+    }
 
-    /* Keymaster: keys are always 100% (bypasses the 90% cap). */
-    if (p->is_key && p->perk_keymaster) return 100.f;
-
-    const f32 p_skill = p->player_skill == p->player_skill ? (p->player_skill > 0.f ? p->player_skill : 0.f) : 0.f;
-    const f32 t_skill = p->target_skill == p->target_skill ? (p->target_skill > 0.f ? p->target_skill : 0.f) : 0.f;
-    const f32 val = p->item_value == p->item_value && p->item_value > 0.f ? p->item_value : 0.f;
-    const f32 wt = p->item_weight == p->item_weight && p->item_weight > 0.f ? p->item_weight : 0.f;
-    const u8 lf = thief ? 0u : p->light_fingers_rank > 5u ? 5u : p->light_fingers_rank;
-
-    /* Base Skyrim LE Pickpocket formula with Light Fingers, Cutpurse, Night Thief, detection & equipped penalties. */
-    const f32 skill_term = 40.0f + 1.5f * p_skill - 0.5f * t_skill;
-    const f32 lf_mult = 1.0f + 0.20f * (f32)lf;
-    const f32 pen_scale = 1.0f / (1.0f + 0.10f * (f32)lf);
-    const f32 value_pen = val * 0.075f * pen_scale;
-    const f32 weight_pen = wt * 2.0f * pen_scale;
-    const f32 detect_pen = p->target_detected ? 25.0f : 0.0f;
-    const f32 equip_pen = (p->is_equipped_weapon || p->is_equipped_armor) ? 25.0f : 0.0f;
-
-    f32 chance = (skill_term - value_pen - weight_pen - detect_pen - equip_pen) * lf_mult;
-    if (!thief && p->is_gold && p->perk_cutpurse) chance *= 1.50f;
-    if (!thief && p->target_sleeping && p->perk_night_thief) chance += 25.0f;
-    if (p->disease_penalty_pct == p->disease_penalty_pct && p->disease_penalty_pct > 0.f)
-        chance -= p->disease_penalty_pct;
-
-    if (thief) chance = osk_perk_value3(thief, OSK_EP_MODIFY_PICKPOCKET_CHANCE, target_ref, item_form, chance);
-
-    /* TESV.exe 0x598db0: the perks, then the clamp. */
+    f32 chance = g->pick_actor_base + g->pick_actor_mult * at_least_0(p->player_skill) +
+                 g->pick_target_base + g->pick_target_mult * at_least_0(p->target_skill) +
+                 g->pick_amount_base + g->pick_amount_mult * at_least_0(p->item_value) +
+                 g->pick_weight_base + g->pick_weight_mult * at_least_0(p->item_weight) -
+                 (p->target_detected ? g->pick_detected : 0.f) - at_least_0(p->disease_penalty_pct);
+    if (thief) {
+        chance = osk_perk_value3(thief, OSK_EP_MODIFY_PICKPOCKET_CHANCE, target_ref, item_form, chance);
+    } else { /* Skyrim.esm's entries of the same perks */
+        chance += 20.f * (f32)(p->light_fingers_rank > 5u ? 5u : p->light_fingers_rank);
+        if (p->is_gold && p->perk_cutpurse) chance += 50.f;
+        if (p->target_sleeping && p->perk_night_thief) chance += 25.f;
+        if (p->is_key && p->perk_keymaster) chance = 100.f;
+    }
     return clampf(chance, g->pickpocket_min_chance, g->pickpocket_max_chance);
 }
 

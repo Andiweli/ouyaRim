@@ -73,6 +73,10 @@ typedef struct OskCombatGmst {
     f32 stagger_block_item_base, stagger_block_item_mult; /* fStaggerBlockAttackShieldBase .01, ...ShieldMult .001 */
     f32 stagger_ar_dagger, stagger_ar_1h, stagger_ar_2h, stagger_ar_bow; /* 5, 10, 15, 5 */
     f32 stagger_max_duration;                           /* fStaggerMaxDuration 3 s */
+    f32 npc_skill_min, npc_skill_max;                   /* fDamageSkillMin 1, fDamageSkillMax 3: an NPC's weapon skill */
+    f32 armor_pc_base, armor_pc_max;                    /* fArmorRatingPCBase 1, fArmorRatingPCMax 1.4: the player's armour skill */
+    f32 regen_delay_max[3];                             /* fHealthRegenDelayMax 5, fMagickaRegenDelayMax 5; stamina: above */
+    f32 essential_down_regen;                           /* fEssentialDownCombatHealthRegenMult 0.75 */
 } OskCombatGmst;
 
 void osk_combat_gmst_defaults(OskCombatGmst *g);
@@ -92,7 +96,8 @@ typedef struct OskActorValues {
     f32 delay[OSK_AV_COUNT];  /* seconds until regen resumes */
     f32 combat_health_regen_mult; /* AV CombatHealthRegenMult (default 0.7 => 0.49%/s in combat) */
     u8 combat_health_regen_set;   /* 1 when explicitly initialized (0 falls back to 0.7) */
-    u8 av_pad[3];
+    u8 essential_down;            /* in bleedout: mends in combat even when CombatHealthRegenMult is 0 */
+    u8 av_pad[2];
 } OskActorValues;
 
 /* Player defaults: 100/100/100, rates 0.7/3/5 %/s, combat_health_regen_mult 0.7. */
@@ -111,6 +116,10 @@ f32 osk_combat_weapon_damage(f32 base_damage, f32 skill, int power, const OskCom
 f32 osk_combat_unarmed_damage(f32 race_unarmed_base, f32 heavy_gauntlet_base_ar, int fists_of_steel, f32 fortify_unarmed);
 /* Default Skyrim LE racial unarmed base damage (Khajiit 22, Argonian 10, others 4). */
 f32 osk_combat_race_unarmed_base(u32 race_form_id);
+/* The same for anybody: an NPC's skill counts fDamageSkillMin..Max (1..3), the player's fDamagePCSkillMin..Max (1..1.5). */
+f32 osk_combat_skill_factor(f32 skill, int npc, const OskCombatGmst *g);
+/* What armour skill makes of a piece's rating: the player fArmorRatingPCBase..PCMax, others fArmorRatingBase..Max. */
+f32 osk_combat_armor_skill_factor(f32 skill, int npc, const OskCombatGmst *g);
 /* Fraction of damage removed by armour (0..fMaxArmorRating/100). */
 f32 osk_combat_armor_reduction(f32 armor_rating, u32 pieces, const OskCombatGmst *g);
 f32 osk_combat_fall_damage(f32 height, int npc, const OskCombatGmst *g);
@@ -196,7 +205,8 @@ typedef struct OskArmorCalcIn {
     u8 tower_of_strength; /* 50% stagger resist if 4+ heavy pieces */
     u8 reflect_blows;     /* 10% melee damage reflect if 4+ heavy pieces */
     u8 deft_movement;     /* 10% melee dodge chance if 4+ light pieces */
-    u8 pad;
+    u8 npc;               /* the wearer is not the player */
+    const OskCombatGmst *gmst; /* NULL: the defaults */
 } OskArmorCalcIn;
 
 typedef struct OskArmorCalcOut {
@@ -238,7 +248,7 @@ typedef struct OskHit {
     f32 weapon_damage;   /* WEAP DATA damage (unarmed: RACE unarmed damage + Fists of Steel + Fortify Unarmed) */
     f32 skill;           /* attacker weapon skill 0..100 */
     u8 power;            /* power attack */
-    u8 npc_attacker;     /* reserved for NPC difficulty multipliers (Adept: 1.0 both ways) */
+    u8 npc_attacker;     /* not the player: the weapon skill counts as an NPC's does (osk_combat_skill_factor) */
     u8 pad[2];
     /* Extended Skyrim LE hit attributes (zero-initialized = standard melee hit): */
     u8 kind;             /* OskHitKind */

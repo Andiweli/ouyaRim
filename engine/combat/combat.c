@@ -66,6 +66,10 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->stagger_block_item_base = 0.01f, g->stagger_block_item_mult = 0.001f;
     g->stagger_ar_dagger = 5.f, g->stagger_ar_1h = 10.f, g->stagger_ar_2h = 15.f, g->stagger_ar_bow = 5.f;
     g->stagger_max_duration = 3.f;
+    g->npc_skill_min = 1.f, g->npc_skill_max = 3.f;
+    g->armor_pc_base = 1.f, g->armor_pc_max = 1.4f;
+    g->regen_delay_max[0] = g->regen_delay_max[1] = g->regen_delay_max[2] = 5.f;
+    g->essential_down_regen = 0.75f;
 }
 
 typedef struct GmstField { const char *name; size_t off; } GmstField;
@@ -108,6 +112,10 @@ static const GmstField kFields[] = {
     F("fStaggerBlockAttackShieldMult", stagger_block_item_mult), F("fStaggerDaggerAR", stagger_ar_dagger),
     F("fStagger1WeapAR", stagger_ar_1h), F("fStagger2WeapAR", stagger_ar_2h), F("fStaggerBowAR", stagger_ar_bow),
     F("fStaggerMaxDuration", stagger_max_duration),
+    F("fDamageSkillMin", npc_skill_min), F("fDamageSkillMax", npc_skill_max),
+    F("fArmorRatingPCBase", armor_pc_base), F("fArmorRatingPCMax", armor_pc_max),
+    F("fHealthRegenDelayMax", regen_delay_max[0]), F("fMagickaRegenDelayMax", regen_delay_max[1]),
+    F("fEssentialDownCombatHealthRegenMult", essential_down_regen),
 };
 #undef F
 
@@ -159,6 +167,7 @@ void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst 
         if (in_combat) {
             if (i == OSK_AV_HEALTH) {
                 f32 hm = v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f;
+                if (hm == 0.f && v->essential_down) hm = g->essential_down_regen; /* TESV.exe 0x6df645 */
                 r *= hm;
             } else {
                 r *= g->combat_regen_mult[i];
@@ -180,16 +189,28 @@ int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g)
         if (hm != 0.f) d = 0.f;
     }
     if (av == OSK_AV_STAMINA && empty) d = g->stamina_regen_delay_max;
+    else if (av != OSK_AV_STAMINA && g->regen_delay_max[av] > 0.f && d > g->regen_delay_max[av]) d = g->regen_delay_max[av];
+    else if (av == OSK_AV_STAMINA && g->stamina_regen_delay_max > 0.f && d > g->stamina_regen_delay_max) d = g->stamina_regen_delay_max;
     if (d > v->delay[av]) v->delay[av] = d;
     return empty;
 }
 
 /* ------------------------------------------------------------------ formulas */
 f32 osk_combat_weapon_damage(f32 base, f32 skill, int power, const OskCombatGmst *g) {
-    /* TESV.exe FUN_00599900: does NOT clamp skill to 100 (Fortify skill > 100 scales linearly). */
-    f32 s = (isfinite(skill) && skill > 0.f ? skill : 0.f) * 0.01f;
-    f32 skill_mult = g->damage_skill_min + (g->damage_skill_max - g->damage_skill_min) * s;
-    return base * skill_mult * (1.f + (power ? g->power_attack_bonus : 0.f));
+    return base * osk_combat_skill_factor(skill, 0, g) * (1.f + (power ? g->power_attack_bonus : 0.f));
+}
+
+static f32 skill_lerp(f32 lo, f32 hi, f32 skill) { /* does NOT clamp skill to 100 (Fortify skill > 100 scales linearly) */
+    return lo + (hi - lo) * ((isfinite(skill) && skill > 0.f ? skill : 0.f) * 0.01f);
+}
+
+f32 osk_combat_skill_factor(f32 skill, int npc, const OskCombatGmst *g) { /* TESV.exe FUN_00599900 */
+    return npc ? skill_lerp(g->npc_skill_min, g->npc_skill_max, skill) : skill_lerp(g->damage_skill_min, g->damage_skill_max, skill);
+}
+
+f32 osk_combat_armor_skill_factor(f32 skill, int npc, const OskCombatGmst *g) { /* TESV.exe FUN_00599e30 */
+    if (!g) return npc ? skill_lerp(1.f, 2.5f, skill) : skill_lerp(1.f, 1.4f, skill);
+    return npc ? skill_lerp(g->armor_rating_base, g->armor_rating_max, skill) : skill_lerp(g->armor_pc_base, g->armor_pc_max, skill);
 }
 
 f32 osk_combat_race_unarmed_base(u32 race_form_id) {
@@ -303,6 +324,8 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
     if (!pieces || !count || !in) return;
     f32 h_skill = in->heavy_skill > 0.f ? in->heavy_skill : 0.f;
     f32 l_skill = in->light_skill > 0.f ? in->light_skill : 0.f;
+    const f32 h_factor = osk_combat_armor_skill_factor(h_skill, in->npc, in->gmst);
+    const f32 l_factor = osk_combat_armor_skill_factor(l_skill, in->npc, in->gmst);
     f32 h_perk = in->juggernaut_mult > 0.f ? in->juggernaut_mult : 1.0f;
     f32 l_perk = in->agile_def_mult > 0.f ? in->agile_def_mult : 1.0f;
     f32 h_ar = 0.f, l_ar = 0.f;
@@ -313,7 +336,7 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
         f32 ar = p->base_ar > 0.f ? p->base_ar : 0.f;
         out->total_pieces++;
         if (p->is_heavy) {
-            h_ar += ar * (1.0f + 0.004f * h_skill) * h_perk;
+            h_ar += ar * h_factor * h_perk;
             if (!p->is_shield) {
                 out->heavy_pieces++;
                 if (p->set_tag == 0) h_match = 0;
@@ -322,7 +345,7 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
             }
             if (p->is_gauntlet && ar > out->heavy_gauntlet_base_ar) out->heavy_gauntlet_base_ar = ar;
         } else {
-            l_ar += ar * (1.0f + 0.004f * l_skill) * l_perk;
+            l_ar += ar * l_factor * l_perk;
             if (!p->is_shield) {
                 out->light_pieces++;
                 if (p->set_tag == 0) l_match = 0;
@@ -417,7 +440,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
     } else if (hit->unarmed) {
         r.raw = (hit->weapon_damage > 0.f ? hit->weapon_damage : 0.f) * pmult;
     } else {
-        r.raw = osk_combat_weapon_damage(hit->weapon_damage, hit->skill, 0, g) * pmult;
+        r.raw = hit->weapon_damage * osk_combat_skill_factor(hit->skill, hit->npc_attacker, g) * pmult;
     }
 
     /* 2. Critical hits (WEAP CRDT + Bladesman / Deep Wounds / Critical Shot / Critical Charge) */

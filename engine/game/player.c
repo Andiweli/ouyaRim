@@ -39,6 +39,8 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading) {
     p->breath = (p->settings && p->settings->breath_max > 0.f) ? p->settings->breath_max : 20.0f;
     p->wedged = 0;
     p->blk_valid = 0;
+    p->ground_owner = OSK_COL_OWNER_NONE;
+    gm_set(p->platform_delta, 0, 0, 0);
     p->dash_t = 0.f; /* T-QUEST6: a teleport ends a dash */
 }
 
@@ -108,8 +110,8 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
     if (p->attacking) mult *= 0.70f;
     if (p->bow_drawn && !p->perk_ranger) mult *= 0.45f;
     if (!p->perk_conditioning && p->armor_weight > 0.f) {
-        f32 pen = gm_clampf(p->armor_weight * 0.002f, 0.f, 0.20f);
-        mult *= (1.0f - pen);
+        const f32 lo = s->encum_weight_min, hi = s->encum_weight_max, e = p->weapon_drawn ? s->encum_effect : s->encum_effect_no_weapon;
+        if (hi > lo) mult *= gm_maxf(0.f, 1.0f - e * gm_clampf((p->armor_weight - lo) / (hi - lo), 0.f, 1.f));
     }
     f32 speed = directional_speed(&s->move[type], right, fwd, !walk) * mult;
     f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
@@ -199,6 +201,7 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
             q[2] -= down * h.t;
             gm_copy(p->pos, q);
             set_grounded(p);
+            p->ground_owner = h.owner;
             return 0;
         }
     }
@@ -209,6 +212,7 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
     if (hit && ground_hit(w, &h, walk_cos)) {
         p->pos[2] -= s->step_height * h.t;
         set_grounded(p);
+        p->ground_owner = h.owner;
         return 1;
     } else if (!(p->wedged && hit && s->step_height * h.t < 1.0f && horizontal_dist2(p->pos, start) < 0.01f)) {
         p->wedged = 0;
@@ -376,10 +380,42 @@ static int has_headroom(const OskPlayer *p, const OskCollisionWorld *w) {
     return rise <= 0 || !osk_collision_sweep_capsule(w, &low, p->pos, up, s->skin, NULL);
 }
 
+void osk_player_apply_platform_delta(OskPlayer *p, const f32 delta[3]) {
+    if (!p || !delta) return;
+    if (!isfinite(delta[0]) || !isfinite(delta[1]) || !isfinite(delta[2])) return;
+    gm_add(p->platform_delta, p->platform_delta, delta);
+}
+
+/* Goes along with the ground: up first (its surface has come up into the feet already: only the head is swept), level, then
+ * down. A wall or a ceiling stops him. */
+static void platform_carry(OskPlayer *p, const OskCollisionWorld *w, f32 walk_cos) {
+    f32 d[3];
+    gm_copy(d, p->platform_delta);
+    gm_set(p->platform_delta, 0, 0, 0);
+    if (!p->grounded || p->swimming || gm_dot(d, d) < 1e-10f) return;
+    const f32 skin = p->settings->skin;
+    const OskCapsule cap = osk_player_capsule(p);
+    OskSweepHit h;
+    if (d[2] > 0.f) {
+        const OskCapsule head = { cap.radius, 2.f * cap.radius };
+        const f32 at[3] = { p->pos[0], p->pos[1], p->pos[2] + cap.height - head.height }, up[3] = { 0, 0, d[2] };
+        p->pos[2] += osk_collision_sweep_capsule(w, &head, at, up, skin, &h) ? d[2] * h.t : d[2];
+    }
+    const f32 level[3] = { d[0], d[1], 0 };
+    osk_collision_move_slide(w, &cap, p->pos, level, skin, walk_cos, 1, NULL);
+    if (d[2] < 0.f) {
+        const f32 down[3] = { 0, 0, d[2] };
+        p->pos[2] += osk_collision_sweep_capsule(w, &cap, p->pos, down, skin, &h) ? d[2] * h.t : d[2];
+    }
+    p->fall_peak_z = p->pos[2];
+    p->blk_valid = 0;
+}
+
 static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w) {
     const OskGameSettings *s = p->settings;
     const f32 dt = OSK_PLAYER_STEP_DT;
     const f32 walk_cos = cosf(s->max_slope);
+    platform_carry(p, w, walk_cos);
     gm_copy(p->prev_pos, p->pos);
 
     /* streaming not caught up: hold still rather than fall through the world */
@@ -503,15 +539,17 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     if (p->underwater && !p->waterbreathing) {
         p->breath = gm_maxf(0.f, p->breath - dt);
         if (p->breath <= 0.f) {
-            /* Skyrim LE: fActorSwimBreathDamage (0.2) x maximum health per second, so drowning takes ~5 s at any
+            /* Skyrim LE: fActorSwimBreathDamage (0.08) x maximum health per second, so drowning takes 12.5 s at any
              * level (a flat 15 HP/s killed a level-1 character in 7 s and a level-50 one in 30+ s) */
-            const f32 dps = p->health_max > 0.f ? OSK_SWIM_BREATH_DAMAGE * p->health_max
+            const f32 dps = p->health_max > 0.f ? s->swim_breath_damage * p->health_max
                                                 : (s->drown_dps > 0.f ? s->drown_dps : 15.0f);
             p->drown_damage += dps * dt;
         }
     } else {
         p->breath = gm_minf(bmax, p->breath + bmax * 0.5f * dt);
     }
+
+    if (!p->grounded) p->ground_owner = OSK_COL_OWNER_NONE;
 
     /* do not walk into cells whose terrain is not resident */
     if (osk_collision_is_blocked_unloaded(w, p->pos[0], p->pos[1])) {

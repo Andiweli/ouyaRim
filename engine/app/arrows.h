@@ -45,6 +45,8 @@ typedef struct OskArrowWorld {
     u64 place;                      /* where this is (worldspace or cell): arrows do not follow elsewhere */
     /* NULL, or told each frame of each arrow's flight from -> to (at vel): loose things on the way are knocked */
     void (*through)(const f32 from[3], const f32 to[3], const f32 vel[3]);
+    /* NULL, or asked what stands in the way that has no collision (dir is of unit length): 1 = it strikes that */
+    int (*thing)(const f32 from[3], const f32 dir[3], f32 len, OskRayHit *out);
 } OskArrowWorld;
 
 typedef struct OskArrowFire {

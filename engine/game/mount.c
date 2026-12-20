@@ -5,12 +5,10 @@
 #include <string.h>
 
 #include "game/game_math.h"
+#include "game/player_combat.h"
 
 #define HORSE_SKIN 0.5f
 #define MOUNT_RESUME_DIST 256.f /* the rider of a saved game is in the saddle, not further from the horse */
-#define MOUNT_BOW_MIN_S 0.8f
-#define MOUNT_BOW_DRAW_S 1.6667f
-#define MOUNT_BOW_MIN_POWER 0.35f
 #define MOUNT_BOW_ARC_RAD GM_DEG(135.0f) /* +/- 135 deg around horse heading */
 
 static f32 wrap_pi(f32 a) {
@@ -142,11 +140,7 @@ void osk_mount_rider_pos(const OskMountState *m, f32 out_pos[3]) {
 }
 
 static f32 mount_bow_power(f32 draw_t) {
-    const f32 t = draw_t - MOUNT_BOW_MIN_S;
-    if (t <= 0.f) return MOUNT_BOW_MIN_POWER;
-    const f32 span = MOUNT_BOW_DRAW_S - MOUNT_BOW_MIN_S;
-    if (t >= span) return 1.0f;
-    return MOUNT_BOW_MIN_POWER + (1.0f - MOUNT_BOW_MIN_POWER) * (t / span);
+    return osk_pcombat_bow_power(draw_t, 1.f); /* as on foot */
 }
 
 static void update_mounted_combat(OskMountState *m, const OskMountInput *in, f32 dt) {

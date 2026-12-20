@@ -6,6 +6,10 @@
 #include "app_world_test.cpp"
 #undef main
 #include "actor/actor.h"
+extern "C" {
+#include "app/app_skills.h"
+#include "combat/combat.h"
+}
 #include "inventory/inventory.h"
 #include "save/save.h"
 
@@ -66,6 +70,22 @@ int main() {
     CHECK(chest != nullptr);
     if (chest) CHECK_EQ(osk_inv_add(chest, kItem, 7, 0), 7);
     osk_loot_touch(kChestRef);
+    // CMBT v2: who fought keeps their wounds; SKIL v4: the dragon souls
+    const u32 kFoe = 0x00ABE001u;
+    auto foe = [&](f32 hp, f32 mp, f32 sp) {
+        OskCombatant *c = osk_combatant_add(kFoe);
+        CHECK(c != nullptr);
+        if (!c) return;
+        osk_av_init(&c->av, 250.f, 120.f, 80.f);
+        c->av.cur[0] = hp, c->av.cur[1] = mp, c->av.cur[2] = sp;
+        c->flags = OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT, c->reach = 141.f;
+        for (int k = 0; k < 3; k++) c->av.rate[k] = 0.f; /* no healing in between: exact numbers */
+    };
+    osk_combatants_reset();
+    foe(17.f, 18.f, 19.f);
+    CHECK(app_skills() != nullptr);
+    if (app_skills()) app_skills()->dragon_souls = 4;
+    CHECK_EQ(osk_app_dragon_souls(), 4);
     // exterior save
     std::vector<u8> a(4u << 20), b(4u << 20);
     OskSaveMeta m{};
@@ -81,6 +101,9 @@ int main() {
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_ACTORS, &asz, nullptr) != nullptr && asz >= 16 + 4);
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, nullptr) != nullptr);
         std::printf("A1 chunks: ACTR %u bytes, CMBT %u bytes\n", asz, csz);
+        u32 ver = 0;
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, &ver) != nullptr && ver == 2);
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_WSTA, &csz, &ver) != nullptr && csz == 32); // nothing moved: the header alone
         u32 isz = 0, wsz = 0, lsz = 0;
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_INVENTORY, &isz, nullptr) != nullptr);
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_WORLD_ITEMS, &wsz, nullptr) != nullptr);
@@ -91,6 +114,8 @@ int main() {
         CHECK_EQ(osk_actors_load(junk, sizeof junk), OSK_ERR_FORMAT);
         CHECK(osk_actors_is_dead(kDeadA));
     }
+    foe(200.f, 100.f, 60.f);
+    if (app_skills()) app_skills()->dragon_souls = 9;
     osk_inv_remove(pinv, kItem, 3); // I1: changes after the exterior save must not survive loading it
     osk_witems_set_taken(kTakenRef, 0);
     if (chest) osk_inv_clear(chest);
@@ -121,6 +146,12 @@ int main() {
     CHECK_EQ(F->location_form, WORLD);
     for (int k = 0; k < 3; k++) CHECK(std::fabs(F->player_pos[k] - p0[k]) < 0.01f);
     CHECK_EQ(osk_app_playtime_ms(), play_ms); // restored from the header
+    {
+        const OskCombatant *c = osk_combatant_get(kFoe);
+        CHECK(c && c->av.cur[0] == 17.f && c->av.cur[1] == 18.f && c->av.cur[2] == 19.f && c->av.base[0] == 250.f);
+        CHECK(c && c->flags == OSK_CBT_F_HOSTILE && c->reach == 141.f); // fights do not resume across a load
+        CHECK_EQ(osk_app_dragon_souls(), 4);
+    }
     CHECK(osk_actors_is_dead(kDeadA));          // A1: killed before the save
     CHECK(!osk_actors_is_dead(kDeadB));         // killed after it
     CHECK_EQ(osk_inv_count(osk_inv_player(), kItem), 3); // I1
@@ -147,6 +178,8 @@ int main() {
     for (int k = 0; k < 3; k++) CHECK(std::fabs(F->player_pos[k] - pi[k]) < 0.01f);
     CHECK_EQ(osk_inv_count(osk_inv_player(), kItem), 0); // I1: saved after the perturbation
     CHECK(!osk_witems_is_taken(kTakenRef));
+    CHECK(osk_combatant_get(kFoe) && osk_combatant_get(kFoe)->av.cur[0] == 200.f);
+    CHECK_EQ(osk_app_dragon_souls(), 9);
     {
         OskInventory *c3 = osk_loot_open(kChestRef, 0x00ABD201u, OSK_CONT_KIND_CONTAINER);
         CHECK(c3 && osk_inv_count(c3, kItem) == 0);

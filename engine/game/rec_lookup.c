@@ -71,7 +71,7 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
     t->pak = pak;
     t->entry = e;
     int is_pool = t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'P') || t->hdr.rec_type == OSK_FOURCC('A', 'S', 'T', 'R') ||
-                  t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'L'); /* string pools have no key column */
+                  t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'L') || t->hdr.rec_type == OSK_FOURCC('P', 'C', 'L', 'S'); /* string pools have no key column */
     if (e->size <= OSK_REC_RESIDENT_FULL_KB * 1024u) {
         t->res = res_acquire(pak, e, 0, e->size);
         t->res_off = 0;

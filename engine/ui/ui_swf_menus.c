@@ -244,7 +244,8 @@ int osk_ui_pickpocket_chance(const OskItemInfo *item, s32 count, int target_skil
     pp.target_sleeping = (u8)(target_sleeping != 0);
     pp.target_detected = (u8)(player_detected != 0);
     pp.disease_penalty_pct = s_ui_bless_pp_penalty;
-    return (int)floorf(osk_crime_pickpocket_chance(&pp) + 0.5f);
+    const struct OskPerkOwner *perks = W.ctx ? W.ctx->perks : NULL;
+    return (int)floorf(osk_crime_pickpocket_chance_ex(&pp, NULL, perks, V.pp_target_ref, item->form) + 0.5f);
 }
 
 void osk_ui_set_pickpocket(int active, u32 target_ref, int target_skill, int target_sleeping, int player_detected) {
@@ -619,7 +620,8 @@ static int try_pickpocket_transfer(const OskInvStack *s, int from_cont, u32 idx,
     pp.target_sleeping = (u8)(V.pp_sleeping != 0);
     pp.target_detected = (u8)(V.pp_detected != 0);
     pp.disease_penalty_pct = s_ui_bless_pp_penalty;
-    const f32 chance = osk_crime_pickpocket_chance(&pp);
+    const struct OskPerkOwner *perks = W.ctx ? W.ctx->perks : NULL;
+    const f32 chance = osk_crime_pickpocket_chance_ex(&pp, NULL, perks, V.pp_target_ref, s->form);
     const f32 roll = (f32)(rand() % 100);
     if (roll < chance) {
         s32 moved = ui_inv_move(from_cont, idx, count);

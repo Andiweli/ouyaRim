@@ -179,8 +179,10 @@ int osk_merchant_buys(const OskMerchantInfo *m, const OskInvStack *s, int any_go
 }
 
 void osk_merchant_player_perks(int *any_goods, int *any_stolen) {
-    *any_goods = inv_perk(PERK_MERCHANT);
-    *any_stolen = inv_perk(PERK_FENCE);
+    OskInvEnchBonuses b; /* actor values BypassVendorStolenCheck 93, BypassVendorKeywordCheck 94 (TESV.exe 0x842da8) */
+    osk_inv_total_bonuses(&b);
+    *any_goods = inv_perk(PERK_MERCHANT) || b.av_mod[94] != 0.f;
+    *any_stolen = inv_perk(PERK_FENCE) || b.av_mod[93] != 0.f;
 }
 
 void osk_merchant_prices(f32 speech, const OskPerkOwner *buyer, u32 merchant_ref, f32 *buy, f32 *sell) {

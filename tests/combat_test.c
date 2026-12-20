@@ -96,6 +96,60 @@ static void test_formulas(void) {
     NEAR(ao.total_ar, 96.f * 1.4f * 2.0f * 1.25f * 1.25f, 1e-2f);
 }
 
+/* The player's skill and an NPC's go through different settings, for blows and for armour. */
+static void test_skill_factors(void) {
+    OskCombatGmst g;
+    osk_combat_gmst_defaults(&g);
+    OskActorValues v;
+    OskHit h = {.weapon_damage = 10.f, .skill = 50.f};
+    osk_av_init(&v, 1000.f, 100.f, 100.f);
+    NEAR(osk_combat_resolve(&h, NULL, &v, &g).raw, 12.5f, 1e-4f);
+    h.npc_attacker = 1;
+    NEAR(osk_combat_resolve(&h, NULL, &v, &g).raw, 20.f, 1e-4f);
+    CHECK(osk_combat_gmst_set(&g, "fDamageSkillMin", 2.f) && osk_combat_gmst_set(&g, "fDamageSkillMax", 4.f));
+    NEAR(osk_combat_resolve(&h, NULL, &v, &g).raw, 30.f, 1e-4f);
+    h.npc_attacker = 0;
+    NEAR(osk_combat_resolve(&h, NULL, &v, &g).raw, 12.5f, 1e-4f);
+
+    const OskArmorPiece pc[2] = {{10.f, 1, 0, 0, 0}, {20.f, 0, 0, 0, 0}};
+    OskArmorCalcIn in = {.heavy_skill = 50.f, .light_skill = 100.f};
+    OskArmorCalcOut out;
+    osk_combat_calc_armor(pc, 2, &in, &out);
+    NEAR(out.total_ar, 12.f + 28.f, 1e-3f); /* 1 .. 1.4 */
+    in.npc = 1;
+    osk_combat_calc_armor(pc, 2, &in, &out);
+    NEAR(out.total_ar, 17.5f + 50.f, 1e-3f); /* 1 .. 2.5 */
+    in.gmst = &g;
+    CHECK(osk_combat_gmst_set(&g, "fArmorRatingPCBase", 2.f) && osk_combat_gmst_set(&g, "fArmorRatingPCMax", 3.f));
+    osk_combat_calc_armor(pc, 2, &in, &out);
+    NEAR(out.total_ar, 67.5f, 1e-3f);
+    in.npc = 0;
+    osk_combat_calc_armor(pc, 2, &in, &out);
+    NEAR(out.total_ar, 25.f + 60.f, 1e-3f);
+
+    /* no regeneration delay is longer than its maximum */
+    osk_combat_gmst_set(&g, "fDamagedMagickaRegenDelay", 9.f), osk_combat_gmst_set(&g, "fDamagedHealthRegenDelay", 9.f);
+    osk_combat_gmst_set(&g, "fDamagedStaminaRegenDelay", 9.f);
+    osk_av_init(&v, 100.f, 100.f, 100.f);
+    osk_av_set_combat_health_regen(&v, 0.f);
+    for (int i = 0; i < 3; i++) { osk_av_damage(&v, i, 1.f, &g); NEAR(v.delay[i], 5.f, 1e-5f); v.delay[i] = 0.f; }
+    CHECK(osk_combat_gmst_set(&g, "fHealthRegenDelayMax", 2.f) && osk_combat_gmst_set(&g, "fMagickaRegenDelayMax", 3.f));
+    osk_av_damage(&v, 0, 1.f, &g), osk_av_damage(&v, 1, 1.f, &g);
+    NEAR(v.delay[0], 2.f, 1e-5f);
+    NEAR(v.delay[1], 3.f, 1e-5f);
+
+    /* down and essential: mends in a fight although its CombatHealthRegenMult is 0 */
+    v.cur[0] = 50.f, v.delay[0] = 0.f;
+    osk_av_regen(&v, 1, 1.f, &g);
+    NEAR(v.cur[0], 50.f, 1e-5f);
+    v.essential_down = 1;
+    osk_av_regen(&v, 1, 1.f, &g);
+    NEAR(v.cur[0], 50.f + .7f * .75f, 1e-4f);
+    CHECK(osk_combat_gmst_set(&g, "fEssentialDownCombatHealthRegenMult", .5f));
+    osk_av_regen(&v, 1, 1.f, &g);
+    NEAR(v.cur[0], 50.f + .7f * 1.25f, 1e-4f);
+}
+
 static void test_regen(void) {
     OskCombatGmst g;
     osk_combat_gmst_defaults(&g);
@@ -575,6 +629,7 @@ static void bench(void) {
 int main(void) {
     test_gmst();
     test_formulas();
+    test_skill_factors();
     test_regen();
     test_resolve();
     test_difficulty();

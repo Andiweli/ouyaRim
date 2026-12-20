@@ -229,7 +229,7 @@ static int quest_ok(u32 quest, u32 speaker) {
     if (!osk_quest_is_running(D.qs, quest)) return 0;
     const OskRecQcnd *qc = D.t->qcnd ? (const OskRecQcnd *)osk_rec_find(D.t->qcnd, quest) : NULL;
     if (!qc || !qc->dialogue.count) return 1;
-    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1};
+    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1, 0, NULL};
     return osk_quest_cond_eval(D.qs, qc->dialogue, &ctx);
 }
 
@@ -241,7 +241,7 @@ static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) 
         /* T-QUEST8: for a talking activator it only names whose voice it is (the Augur of Dunlain) */
         if (l && l->base != in->speaker && !osk_quest_is_talking_activator(D.qs, speaker)) return 0;
     }
-    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1};
+    OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1, 0, NULL};
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);
 }
 
@@ -451,7 +451,7 @@ static u32 shout_line(int k, u32 speaker, u32 shout) {
     const u32 *infos = osk_rec_list(D.t->dial, d->infos, 1);
     for (u32 i = 0; i < d->infos.count; i++) {
         const OskRecInfo *in = info_of(infos[i]);
-        OskCondCtx ctx = {d->quest, speaker, PLAYER_REF, NULL, speaker, 1, shout};
+        OskCondCtx ctx = {d->quest, speaker, PLAYER_REF, NULL, speaker, 1, shout, NULL};
         if (in && in->responses.count && osk_quest_cond_eval(D.qs, in->cond, &ctx)) return infos[i];
     }
     return 0;
@@ -1166,16 +1166,17 @@ u32 osk_dialogue_save(void *user, void *out, u32 cap) {
     (void)user;
     if (!out) return (u32)sizeof(DlgSave);
     if (cap < sizeof(DlgSave)) return 0;
-    DlgSave *sv = (DlgSave *)out;
-    memset(sv, 0, sizeof *sv);
-    sv->magic = DLG_SAVE_MAGIC;
-    sv->nheard = OSK_ARRAY_COUNT(s_heard);
-    sv->heard_at = s_heard_at;
-    sv->nlately_total = D.nlately;
-    sv->rumor_next = D.rumor_next;
-    sv->rnd = D.rnd;
-    memcpy(sv->heard, s_heard, sizeof sv->heard);
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.lately); i++) sv->lately[i].info = D.lately[i].info, sv->lately[i].hour = D.lately[i].hour;
+    DlgSave sv;
+    memset(&sv, 0, sizeof sv);
+    sv.magic = DLG_SAVE_MAGIC;
+    sv.nheard = OSK_ARRAY_COUNT(s_heard);
+    sv.heard_at = s_heard_at;
+    sv.nlately_total = D.nlately;
+    sv.rumor_next = D.rumor_next;
+    sv.rnd = D.rnd;
+    memcpy(sv.heard, s_heard, sizeof sv.heard);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.lately); i++) sv.lately[i].info = D.lately[i].info, sv.lately[i].hour = D.lately[i].hour;
+    memcpy(out, &sv, sizeof sv);
     return (u32)sizeof(DlgSave);
 }
 void osk_dialogue_load(void *user, const void *data, u32 size) {

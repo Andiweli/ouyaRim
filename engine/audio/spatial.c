@@ -17,7 +17,7 @@ f32 osk_audio_attenuate(const OskAttenuation *a, f32 distance)
 {
     if (distance <= a->min_distance)
         return (f32)a->curve[0] * 0.01f;
-    if (distance >= a->max_distance || a->max_distance <= a->min_distance)
+    if (!(distance < a->max_distance) || a->max_distance <= a->min_distance)
         return 0.0f;
     f32 t = (distance - a->min_distance) / (a->max_distance - a->min_distance) * 4.0f;
     int i = (int)t;

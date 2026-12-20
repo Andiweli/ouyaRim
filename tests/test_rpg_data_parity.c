@@ -27,6 +27,8 @@
 #include "game/combat_perks.h"
 #include "game/crime.h"
 #include "game/perk_engine.h"
+#include "game/play_perks.h"
+#include "game/player_combat.h"
 #include "game/rec_lookup.h"
 #include "game/stealth.h"
 #include "inventory/inventory.h"
@@ -1073,6 +1075,18 @@ static void test_perk_consumers(void) {
     d.armor_rating = 250.f;
     b.sneak_attack = 1, b.attack_damage_mult = 2.f;
     OskActorValues v;
+    { /* an NPC's: the entries see 10 x 3 (fDamageSkillMax) instead of 10 x 1.5, so what one adds weighs otherwise */
+        OskBlow nb = b;
+        OskHit pc = {.weapon_damage = 10.f, .skill = 100.f}, npc = pc;
+        nb.sneak_attack = 0, nb.attack_damage_mult = 0.f;
+        npc.npc_attacker = 1;
+        osk_cperk_prepare_hit(&nb, &pc, NULL, &g), osk_cperk_prepare_hit(&nb, &npc, NULL, &g);
+        CHECK(pc.weapon_damage != npc.weapon_damage);
+        const f32 seen_pc = osk_cperk_attack_damage(&nb, osk_cperk_weapon_damage(me, WEAPON, VICTIM, 0, 15.f));
+        const f32 seen_npc = osk_cperk_attack_damage(&nb, osk_cperk_weapon_damage(me, WEAPON, VICTIM, 0, 30.f));
+        CHECK_F(pc.weapon_damage * 1.5f, seen_pc);
+        CHECK_F(npc.weapon_damage * 3.f, seen_npc);
+    }
     osk_av_init(&v, 10000.f, 0.f, 0.f);
     osk_cperk_prepare_hit(&b, &h, &d, &g);
     CHECK_F(h.crit_chance, 1.f);
@@ -1112,13 +1126,14 @@ static void test_perk_consumers(void) {
     CHECK_F(other.sneak_skill, 50.f);
     CHECK_F(other.muffle, .2f);
 
-    /* 56: before the clamp to 5..90 */
+    /* 56: before the clamp to 0..90 */
     OskCrimeGmst cg;
     osk_crime_gmst_defaults(&cg);
     OskPickpocketParams pp;
     memset(&pp, 0, sizeof pp);
     pp.player_skill = 10.f, pp.target_skill = 15.f;
     const f32 chance = osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM);
+    CHECK_F(chance, 46.25f);
     CHECK_F(chance, osk_crime_pickpocket_chance_ex(&pp, &cg, NULL, VICTIM, ITEM));
     WITH(me, OSK_EP_MODIFY_PICKPOCKET_CHANCE);
     CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM), chance + 25.f);
@@ -1168,6 +1183,355 @@ static void test_perk_consumers(void) {
     /* iDaysToRespawnVendor: 2 whole days */
     CHECK(osk_merchant_visit(0xCE57, 10.5f) && !osk_merchant_visit(0xCE57, 11.99f) && osk_merchant_visit(0xCE57, 12.f));
     osk_perks_clear(me), osk_perks_clear(foe);
+    unmount();
+}
+
+/* The rest of the entry points (play_perks, combat_perks, stealth, pickpocketing, skill use): one real PRKE row each, asked
+ * without the perk, with it, and with it about something its condition excludes. */
+#define OTHER 0x7777u
+static void gmst_tab(PakMaker *m, const char *const *names, const f32 *v, u32 n) {
+    Tab g = tab(FCC("GMST"), sizeof(OskRecGmst));
+    g.key_kind = OSK_REC_KEY_EDID_HASH;
+    for (u32 i = 0; i < n; i++) {
+        OskRecGmst r;
+        memset(&r, 0, sizeof r);
+        r.form_id = 0x100 + i, r.name = pk_str(m, names[i]), r.type = (u8)(names[i][0] == 'i' ? 'i' : 'f');
+        if (r.type == 'i') r.v.i = (s32)v[i];
+        else r.v.f = v[i];
+        t_row(&g, osk_rec_edid_hash(names[i]), &r);
+    }
+    t_done(m, &g);
+}
+static void test_play_perks(void) {
+    static PerkMaker m;
+    memset(&m, 0, sizeof m);
+    m.t = tab(FCC("PRKE"), sizeof(OskRecPerkEntries));
+    PakMaker pk;
+    pk_init(&pk);
+    enum { SPELL = 0x800, LIST = 0x801, SOUL_LIST = 0x802 };
+    const u32 verb = pk_str(&pk, "Feed"), graph = pk_str(&pk, "bPerkQuickDraw"), other_graph = pk_str(&pk, "bPerkShieldCharge");
+    /* perk 0x2000 + entry point; only = the form its condition wants on tab `tab`, 0 = none */
+    static const struct { int ep, fn; f32 v; u32 tab, only; } k[] = {
+        {OSK_EP_CALCULATE_MINE_EXPLODE_CHANCE, OSK_EPF_MULTIPLY, .25f, 1, ITEM}, {OSK_EP_ADJUST_LIMB_DAMAGE, OSK_EPF_MULTIPLY, .5f, 2, WEAPON},
+        {OSK_EP_ADJUST_BOOK_SKILL_POINTS, OSK_EPF_ADD, 1.f, 0, 0}, {OSK_EP_MODIFY_RECOVERED_HEALTH, OSK_EPF_MULTIPLY, 1.5f, 0, 0},
+        {OSK_EP_GET_SHOULD_ATTACK, OSK_EPF_SET, 0.f, 1, VICTIM}, {OSK_EP_GET_MAX_CARRY_WEIGHT, OSK_EPF_ADD, 100.f, 0, 0},
+        {OSK_EP_IGNORE_RUNNING_DURING_DETECTION, OSK_EPF_SET, 1.f, 0, 0}, {OSK_EP_IGNORE_BROKEN_LOCK, OSK_EPF_SET, 1.f, 0, 0},
+        {OSK_EP_MODIFY_MAX_PLACEABLE_MINES, OSK_EPF_ADD, 2.f, 0, 0}, {OSK_EP_MODIFY_BOW_ZOOM, OSK_EPF_SET, .6f, 1, WEAPON},
+        {OSK_EP_MODIFY_RECOVER_ARROW_CHANCE, OSK_EPF_MULTIPLY, 2.f, 0, 0}, {OSK_EP_MODIFY_SKILL_USE, OSK_EPF_MULTIPLY, 1.2f, 0, 0},
+        {OSK_EP_MOD_ARMOR_WEIGHT, OSK_EPF_MULTIPLY, 0.f, 1, ITEM}, {OSK_EP_MOD_SHIELD_DEFLECT_ARROW_CHANCE, OSK_EPF_ADD, 100.f, 0, 0},
+        {OSK_EP_MOD_DETECTION_LIGHT, OSK_EPF_MULTIPLY, .5f, 1, VICTIM}, {OSK_EP_MOD_SOUL_GEM_RECHARGE, OSK_EPF_ADD, 250.f, 1, WEAPON},
+        {OSK_EP_SET_SWEEP_ATTACK, OSK_EPF_SET, 1.f, 1, WEAPON}, {OSK_EP_MODIFY_LOCKPICK_SWEET_SPOT, OSK_EPF_MULTIPLY, 1.5f, 1, VICTIM},
+        {OSK_EP_CAN_PICKPOCKET_EQUIPPED_ITEM, OSK_EPF_SET, 1.f, 2, ITEM}, {OSK_EP_SET_LOCKPICK_STARTING_ARC, OSK_EPF_SET, 45.f, 0, 0},
+        {OSK_EP_MAKE_LOCKPICKS_UNBREAKABLE, OSK_EPF_SET, 1.f, 0, 0}, {OSK_EP_MODIFY_ALCHEMY_EFFECTIVENESS, OSK_EPF_MULTIPLY, 1.2f, 0, 0},
+        {OSK_EP_MODIFY_INITIAL_INGREDIENT_EFFECTS_LEARNED, OSK_EPF_SET, 2.f, 1, ITEM}, {OSK_EP_PURIFY_ALCHEMY_INGREDIENTS, OSK_EPF_SET, 1.f, 0, 0},
+        {OSK_EP_FILTER_ACTIVATION, OSK_EPF_SET, 1.f, 1, VICTIM}, {OSK_EP_MODIFY_TEMPERING_HEALTH, OSK_EPF_MULTIPLY, 2.f, 1, ITEM},
+        {OSK_EP_MODIFY_ENCHANTMENT_POWER, OSK_EPF_MULTIPLY, 1.25f, 1, SPELL}, {OSK_EP_MODIFY_SOUL_PCT_CAPTURED_TO_WEAPON, OSK_EPF_SET, .05f, 1, VICTIM},
+        {OSK_EP_MOD_SOUL_GEM_ENCHANTING, OSK_EPF_MULTIPLY, 2.f, 2, WEAPON}, {OSK_EP_MOD_NUM_APPLIED_ENCHANTMENTS_ALLOWED, OSK_EPF_SET, 2.f, 0, 0},
+        {OSK_EP_MOD_POISON_DOSE_COUNT, OSK_EPF_MULTIPLY, 2.f, 1, WEAPON}, {OSK_EP_SHOULD_APPLY_PLACED_ITEM, OSK_EPF_SET, 1.f, 2, ITEM},
+        {OSK_EP_MODIFY_LOCKPICKING_CRIME_CHANCE, OSK_EPF_SET, 0.f, 1, VICTIM}, {OSK_EP_MODIFY_INGREDIENTS_HARVESTED, OSK_EPF_SET, 2.f, 1, ITEM},
+        {OSK_EP_MODIFY_POTIONS_CREATED, OSK_EPF_SET, 2.f, 1, ITEM}, {OSK_EP_MODIFY_LOCKPICKING_KEY_REWARD_CHANCE, OSK_EPF_SET, 100.f, 1, VICTIM},
+        {OSK_EP_ALLOW_MOUNT_ACTOR, OSK_EPF_SET, 1.f, 1, VICTIM},
+        /* the ones that yield a spell, a list or a text */
+        {OSK_EP_ADD_LEVELED_LIST_ON_DEATH, OSK_EPF_ADD_LEVELED_LIST, 0.f, 1, VICTIM}, {OSK_EP_ACTIVATE, OSK_EPF_ADD_ACTIVATE_CHOICE, 0.f, 1, VICTIM},
+        {OSK_EP_APPLY_COMBAT_HIT_SPELL, OSK_EPF_SELECT_SPELL, 0.f, 1, WEAPON}, {OSK_EP_APPLY_BASHING_SPELL, OSK_EPF_SELECT_SPELL, 0.f, 1, VICTIM},
+        {OSK_EP_APPLY_REANIMATE_SPELL, OSK_EPF_SELECT_SPELL, 0.f, 1, ITEM}, {OSK_EP_SET_BOOLEAN_GRAPH_VARIABLE, OSK_EPF_SELECT_TEXT, 0.f, 0, 0},
+        {OSK_EP_APPLY_WEAPON_SWING_SPELL, OSK_EPF_SELECT_SPELL, 0.f, 2, WEAPON}, {OSK_EP_APPLY_SNEAKING_SPELL, OSK_EPF_SELECT_SPELL, 0.f, 0, 0},
+        {OSK_EP_SET_ACTIVATE_LABEL, OSK_EPF_SET_TEXT, 0.f, 1, VICTIM}};
+    for (u32 i = 0; i < N_OF(k); i++) {
+        OskRecPerkEntry *en = pe(&m, k[i].ep, k[i].fn, 0, k[i].v);
+        en->form = k[i].fn == OSK_EPF_ADD_LEVELED_LIST ? LIST : k[i].fn == OSK_EPF_SELECT_SPELL || k[i].fn == OSK_EPF_ADD_ACTIVATE_CHOICE ? SPELL + 0x100u + (u32)k[i].ep : 0u;
+        en->label = k[i].fn == OSK_EPF_SELECT_TEXT ? graph : verb;
+        if (k[i].only) ONLY(k[i].tab, k[i].only);
+        perk_done(&m, 0x2000u + (u32)k[i].ep);
+    }
+    { OskRecPerkEntry *en = pe(&m, OSK_EP_SET_BOOLEAN_GRAPH_VARIABLE, OSK_EPF_SELECT_TEXT, 0, 0.f); en->label = other_graph; perk_done(&m, 0x3000u); }
+    { OskRecPerkEntry *en = pe(&m, OSK_EP_ADD_LEVELED_LIST_ON_DEATH, OSK_EPF_ADD_LEVELED_LIST, 0, 0.f); en->form = SOUL_LIST; perk_done(&m, 0x3001u); }
+    t_done(&pk, &m.t);
+    const char *path = tmp_path("play.osk");
+    pk_write(&pk, path);
+    CHECK(osk_pak_mount(path) != NULL);
+    osk_rec_shared_reset();
+    static EpWorld e;
+    static OskPerkActive act2[8];
+    static u32 perks2[8];
+    memset(&e, 0, sizeof e);
+    const OskPerkFns fns = {world_cond, world_av, world_random, world_add, world_remove, world_stage, &e.w};
+    osk_perks_init(&e.me, 0x14, osk_perk_table(), &fns, e.act, N_OF(e.act), e.perks, N_OF(e.perks));
+    osk_perks_init(&e.foe, VICTIM, osk_perk_table(), &fns, act2, N_OF(act2), perks2, N_OF(perks2));
+    OskPerkOwner *me = &e.me, *foe = &e.foe;
+#define WITH(o, ep_) CHECK(osk_perks_add(o, 0x2000u + (u32)(ep_), 0) && osk_perks_entry_count(o, ep_) == 1)
+/* expr with and without the perk: what it is for nobody, for somebody without it, and for the owner */
+#define EP(ep_, expr, plain, with) do { const OskPerkOwner *o = NULL; CHECK_F(expr, plain); o = me; CHECK_F(expr, plain); \
+                                        WITH(me, ep_); CHECK_F(expr, with); } while (0)
+
+    /* the body */
+    EP(OSK_EP_GET_MAX_CARRY_WEIGHT, osk_pperk_carry_weight(o, 300.f), 300.f, 400.f);
+    EP(OSK_EP_MOD_ARMOR_WEIGHT, osk_pperk_armor_weight(o, ITEM, 30.f), 30.f, 0.f);
+    CHECK_F(osk_pperk_armor_weight(me, OTHER, 30.f), 30.f);
+    EP(OSK_EP_MODIFY_RECOVERED_HEALTH, osk_pperk_regen_health(o, 2.f), 2.f, 3.f);
+    EP(OSK_EP_ADJUST_BOOK_SKILL_POINTS, osk_pperk_book_points(o), 1, 2);
+    EP(OSK_EP_ALLOW_MOUNT_ACTOR, osk_pperk_can_mount(o, VICTIM), 0, 1);
+    CHECK(!osk_pperk_can_mount(me, OTHER));
+    EP(OSK_EP_SET_BOOLEAN_GRAPH_VARIABLE, osk_pperk_graph_variable(o, "bperkquickdraw"), 0, 1);
+    CHECK(!osk_pperk_graph_variable(me, "bPerkQuickDraw2") && !osk_pperk_graph_variable(me, "bPerkQuick") && !osk_pperk_graph_variable(me, "bPerkShieldCharge"));
+    CHECK(osk_perks_add(me, 0x3000, 0));
+    CHECK(osk_pperk_graph_variable(me, "bPerkShieldCharge") && osk_pperk_graph_variable(me, "bPerkQuickDraw")); /* every one, not the last */
+
+    /* activation */
+    const OskPerkActive *ch[2];
+    u32 ls[2] = {0, 0};
+    char text[32];
+    EP(OSK_EP_FILTER_ACTIVATION, osk_pperk_activation_blocked(o, VICTIM), 0, 1);
+    CHECK(!osk_pperk_activation_blocked(me, OTHER));
+    EP(OSK_EP_ACTIVATE, osk_pperk_activate_choices(o, VICTIM, ch, 2), 0, 1);
+    CHECK(osk_rec_shared_str(ch[0]->entry->label, text, sizeof text) && !strcmp(text, "Feed") && ch[0]->entry->form == SPELL + 0x100u + OSK_EP_ACTIVATE);
+    CHECK_EQ(osk_pperk_activate_choices(me, OTHER, ch, 2), 0);
+    EP(OSK_EP_SET_ACTIVATE_LABEL, osk_pperk_activate_label(o, VICTIM), 0, verb);
+    CHECK_EQ(osk_pperk_activate_label(me, OTHER), 0);
+    EP(OSK_EP_ADD_LEVELED_LIST_ON_DEATH, osk_pperk_death_lists(o, VICTIM, ls, 2), 0, 1);
+    CHECK(osk_perks_add(me, 0x3001, 0) && osk_pperk_death_lists(me, VICTIM, ls, 2) == 2 && ls[0] + ls[1] == LIST + SOUL_LIST);
+    CHECK(osk_pperk_death_lists(me, OTHER, ls, 2) == 1 && ls[0] == SOUL_LIST);
+    EP(OSK_EP_MODIFY_INGREDIENTS_HARVESTED, osk_pperk_harvest(o, ITEM, 3), 3, 6);
+    CHECK_EQ(osk_pperk_harvest(me, OTHER, 3), 3);
+    EP(OSK_EP_CAN_PICKPOCKET_EQUIPPED_ITEM, osk_pperk_can_steal_worn(o, VICTIM, ITEM), 0, 1);
+    CHECK(!osk_pperk_can_steal_worn(me, VICTIM, OTHER));
+    EP(OSK_EP_SHOULD_APPLY_PLACED_ITEM, osk_pperk_applies_placed(o, VICTIM, ITEM), 0, 1);
+    CHECK(!osk_pperk_applies_placed(me, VICTIM, OTHER));
+    {   /* the two gates in the pickpocketing itself: the perks by name do not open them for an owner of entries */
+        OskCrimeGmst cg;
+        osk_crime_gmst_defaults(&cg);
+        OskPickpocketParams pp;
+        memset(&pp, 0, sizeof pp);
+        pp.player_skill = 30.f, pp.perk_misdirection = pp.perk_perfect_touch = pp.perk_poisoned = 1;
+        pp.is_equipped_weapon = 1;
+        CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM), 70.f);
+        CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, OTHER), 0.f);
+        pp.is_equipped_weapon = 0, pp.is_equipped_armor = 1;
+        CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM), 70.f);
+        CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, OTHER), 0.f);
+        pp.is_equipped_armor = 0, pp.is_poison_plant = 1;
+        CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, ITEM), 70.f);
+        CHECK_F(osk_crime_pickpocket_chance_ex(&pp, &cg, me, VICTIM, OTHER), 0.f);
+    }
+
+    /* locks and traps */
+    OskLockPerks lk;
+#define LOCK(field) (osk_pperk_lock(o, VICTIM, &lk), lk.field)
+    EP(OSK_EP_MODIFY_LOCKPICK_SWEET_SPOT, LOCK(sweet_spot_mult), 1.f, 1.5f);
+    EP(OSK_EP_SET_LOCKPICK_STARTING_ARC, LOCK(start_arc_deg), 0.f, 45.f);
+    EP(OSK_EP_MODIFY_LOCKPICKING_CRIME_CHANCE, LOCK(crime_chance), 1.f, 0.f);
+    EP(OSK_EP_MODIFY_LOCKPICKING_KEY_REWARD_CHANCE, LOCK(key_chance), 0.f, 1.f);
+    EP(OSK_EP_MAKE_LOCKPICKS_UNBREAKABLE, LOCK(unbreakable), 0, 1);
+    EP(OSK_EP_IGNORE_BROKEN_LOCK, LOCK(broken_lock_level), 1, 2);
+#undef LOCK
+    /* a novice lock, 50 skill: 0.5 x 48 x (0.006 x 50 + 0.82) */
+    CHECK_F(osk_lock_sweet_spot(48.f, 50.f, 3, NULL), 26.88f);
+    CHECK_F(osk_lock_sweet_spot(48.f, 50.f, 3, &lk), 40.32f);
+    osk_pperk_lock(me, OTHER, &lk);
+    CHECK(lk.sweet_spot_mult == 1.f && lk.crime_chance == 1.f && lk.key_chance == 0.f && lk.unbreakable);
+    EP(OSK_EP_CALCULATE_MINE_EXPLODE_CHANCE, osk_pperk_mine_explodes(o, ITEM), 1.f, .25f);
+    CHECK_F(osk_pperk_mine_explodes(me, OTHER), 1.f);
+    EP(OSK_EP_MODIFY_MAX_PLACEABLE_MINES, osk_pperk_max_mines(o), 1, 3);
+
+    /* crafting: 4 x (1 + 0.5 x 0.5) */
+    EP(OSK_EP_MODIFY_ALCHEMY_EFFECTIVENESS, osk_pperk_alchemy_power(o, 50.f), 5.f, 6.f);
+    EP(OSK_EP_PURIFY_ALCHEMY_INGREDIENTS, osk_pperk_purifies(o), 0, 1);
+    EP(OSK_EP_MODIFY_POTIONS_CREATED, osk_pperk_potions_made(o, ITEM), 1, 2);
+    CHECK_EQ(osk_pperk_potions_made(me, OTHER), 1);
+    EP(OSK_EP_MODIFY_INITIAL_INGREDIENT_EFFECTS_LEARNED, osk_pperk_ingredient_effects(o, ITEM, 4), 1, 2);
+    CHECK(osk_pperk_ingredient_effects(me, OTHER, 4) == 1 && osk_pperk_ingredient_effects(me, ITEM, 1) == 1);
+    EP(OSK_EP_MODIFY_ENCHANTMENT_POWER, osk_pperk_enchant_power(o, SPELL, WEAPON, 99.f, 10.f), 12.475f, 15.59375f);
+    CHECK_F(osk_pperk_enchant_power(me, OTHER, WEAPON, 99.f, 10.f), 12.475f);
+    EP(OSK_EP_MOD_SOUL_GEM_ENCHANTING, osk_pperk_enchant_charge(o, SPELL, WEAPON, 500.f), 500.f, 1000.f);
+    CHECK_F(osk_pperk_enchant_charge(me, SPELL, OTHER, 500.f), 500.f);
+    EP(OSK_EP_MOD_NUM_APPLIED_ENCHANTMENTS_ALLOWED, osk_pperk_enchantments_allowed(o), 1, 2);
+    /* Legendary (6) at 100 with the perk, Exquisite or so (3) without: (85 x 0.5825 + 1) x 0.05 = 2.53 */
+    EP(OSK_EP_MODIFY_TEMPERING_HEALTH, osk_pperk_temper(o, ITEM, 100.f, 0), 4, 6);
+    CHECK_EQ(osk_pperk_temper(me, OTHER, 100.f, 0), 4);
+    CHECK_EQ(osk_pperk_temper(me, ITEM, 100.f, 6), 6);
+    CHECK_EQ(osk_pperk_temper(me, ITEM, 13.f, 0), 0);
+
+    /* souls and poisons */
+    CHECK_F(osk_soul_charge(3), 1000.f);
+    static const struct { u32 lv, soul; } sl[] = {{1, 1}, {3, 1}, {4, 2}, {15, 2}, {16, 3}, {27, 3}, {28, 4}, {37, 4}, {38, 5}, {80, 5}};
+    for (u32 i = 0; i < N_OF(sl); i++) CHECK_EQ(osk_soul_of_level(sl[i].lv), sl[i].soul);
+    EP(OSK_EP_MOD_SOUL_GEM_RECHARGE, osk_pperk_recharge(o, WEAPON, 1), 250.f, 500.f);
+    CHECK(osk_pperk_recharge(me, OTHER, 1) == 250.f && osk_pperk_recharge(me, WEAPON, 0) == 0.f);
+    EP(OSK_EP_MODIFY_SOUL_PCT_CAPTURED_TO_WEAPON, osk_pperk_soul_siphon(o, VICTIM, WEAPON, 40), 0.f, 150.f);
+    CHECK_F(osk_pperk_soul_siphon(me, OTHER, WEAPON, 40), 0.f);
+    EP(OSK_EP_MOD_POISON_DOSE_COUNT, osk_pperk_poison_doses(o, WEAPON, ITEM), 1, 2);
+    CHECK_EQ(osk_pperk_poison_doses(me, OTHER, ITEM), 1);
+
+    /* a blow: whose perks are asked matters */
+    OskBlow b;
+    memset(&b, 0, sizeof b);
+    b.attacker_ref = 0x14, b.target_ref = VICTIM, b.weapon = WEAPON, b.attacker = me, b.target = foe;
+    CHECK_F(osk_cperk_limb_damage(&b, 10.f), 10.f);
+    WITH(me, OSK_EP_ADJUST_LIMB_DAMAGE);
+    CHECK_F(osk_cperk_limb_damage(&b, 10.f), 10.f);
+    WITH(foe, OSK_EP_ADJUST_LIMB_DAMAGE);
+    CHECK_F(osk_cperk_limb_damage(&b, 10.f), 5.f);
+    CHECK(osk_cperk_should_attack(NULL, VICTIM, 1) && !osk_cperk_should_attack(NULL, VICTIM, 0) && osk_cperk_should_attack(me, VICTIM, 1));
+    WITH(me, OSK_EP_GET_SHOULD_ATTACK);
+    CHECK(!osk_cperk_should_attack(me, VICTIM, 1) && osk_cperk_should_attack(me, OTHER, 1));
+    EP(OSK_EP_SET_SWEEP_ATTACK, osk_cperk_sweeps(o, WEAPON), 0, 1);
+    CHECK(!osk_cperk_sweeps(me, OTHER));
+    EP(OSK_EP_MODIFY_BOW_ZOOM, osk_cperk_bow_zoom(o, WEAPON), 0.f, .6f);
+    CHECK_F(osk_cperk_bow_zoom(me, OTHER), 0.f);
+    EP(OSK_EP_MODIFY_RECOVER_ARROW_CHANCE, osk_cperk_arrow_recovery(o), .33f, .66f);
+    b.target_ref = VICTIM;
+    CHECK_EQ(osk_cperk_hit_spell(&b), 0);
+    WITH(me, OSK_EP_APPLY_COMBAT_HIT_SPELL);
+    CHECK_EQ(osk_cperk_hit_spell(&b), SPELL + 0x100 + OSK_EP_APPLY_COMBAT_HIT_SPELL);
+    EP(OSK_EP_APPLY_BASHING_SPELL, osk_cperk_bash_spell(o, VICTIM), 0, SPELL + 0x100 + OSK_EP_APPLY_BASHING_SPELL);
+    CHECK_EQ(osk_cperk_bash_spell(me, OTHER), 0);
+    EP(OSK_EP_APPLY_REANIMATE_SPELL, osk_cperk_reanimate_spell(o, ITEM, VICTIM), 0, SPELL + 0x100 + OSK_EP_APPLY_REANIMATE_SPELL);
+    CHECK_EQ(osk_cperk_reanimate_spell(me, OTHER, VICTIM), 0);
+    EP(OSK_EP_APPLY_SNEAKING_SPELL, osk_cperk_sneak_spell(o), 0, SPELL + 0x100 + OSK_EP_APPLY_SNEAKING_SPELL);
+    WITH(me, OSK_EP_APPLY_WEAPON_SWING_SPELL);
+    CHECK_EQ(osk_cperk_swing_spell(&b), 0); /* the one who is swung at answers */
+    WITH(foe, OSK_EP_APPLY_WEAPON_SWING_SPELL);
+    CHECK_EQ(osk_cperk_swing_spell(&b), SPELL + 0x100 + OSK_EP_APPLY_WEAPON_SWING_SPELL);
+    b.weapon = OTHER;
+    CHECK(osk_cperk_hit_spell(&b) == 0 && osk_cperk_swing_spell(&b) == 0);
+    b.weapon = WEAPON;
+    {   /* an arrow on a raised shield: gone with the perk, only blocked without it, and only arrows */
+        OskCombatGmst g;
+        osk_combat_gmst_defaults(&g);
+        OskActorValues v;
+        CHECK_F(osk_cperk_deflect_chance(foe), 0.f);
+        for (int with = 0; with < 2; with++)
+            for (int arrow = 0; arrow < 2; arrow++) {
+                OskHit h;
+                OskDefense d;
+                memset(&h, 0, sizeof h), memset(&d, 0, sizeof d);
+                h.kind = arrow ? OSK_HIT_ARROW : OSK_HIT_MELEE, h.weapon_damage = 50.f, h.rng_roll = 1.f;
+                d.blocking = d.shield = 1, d.shield_base_ar = 20.f;
+                osk_av_init(&v, 1000.f, 0.f, 1000.f);
+                osk_cperk_prepare_hit(&b, &h, &d, &g);
+                const f32 took = osk_combat_resolve(&h, &d, &v, &g).damage;
+                CHECK(with && arrow ? took == 0.f : took > 1.f);
+                if (with == 0 && arrow) { WITH(foe, OSK_EP_MOD_SHIELD_DEFLECT_ARROW_CHANCE); CHECK_F(osk_cperk_deflect_chance(foe), 1.f); }
+            }
+    }
+
+    /* 15, 47: how the sneaker runs and what light is on them */
+    OskStealthIn in, run;
+    memset(&in, 0, sizeof in);
+    in.exterior = 1, in.daylight = 1.f, in.sprinting = 1, in.speed = 300.f;
+    run = in;
+    osk_stealth_apply_perks(&run, me, VICTIM);
+    CHECK(run.sprinting && !run.has_light_level);
+    WITH(me, OSK_EP_IGNORE_RUNNING_DURING_DETECTION);
+    osk_stealth_apply_perks(&run, me, VICTIM);
+    CHECK(!run.sprinting);
+    WITH(me, OSK_EP_MOD_DETECTION_LIGHT);
+    run = in, osk_stealth_apply_perks(&run, me, VICTIM);
+    CHECK(run.has_light_level);
+    CHECK_F(run.light_level, .5f); /* half of daylight */
+    run = in, run.has_light_level = 1, run.light_level = .4f, osk_stealth_apply_perks(&run, me, VICTIM);
+    CHECK_F(run.light_level, .2f);
+    run = in, run.exterior = 0, osk_stealth_apply_perks(&run, me, OTHER);
+    CHECK_F(run.light_level, .6f);
+    OskStealthObserver ob = {{0.f, 500.f, 0.f}, 3.14159f};
+    run = in, osk_stealth_apply_perks(&run, me, VICTIM);
+    CHECK(osk_stealth_detection(&run, &ob, 1) < osk_stealth_detection(&in, &ob, 1) * .6f);
+
+    /* 22: in place of the stones and the rested bonus, not on top of them */
+    static OskPlayerSkills sk, sk0;
+    osk_skills_init(&sk), osk_skills_init(&sk0);
+    osk_skills_set_xp_flags(&sk, OSK_SKILL_STONE_WARRIOR, 0, 0), osk_skills_set_xp_flags(&sk0, OSK_SKILL_STONE_WARRIOR, 0, 0);
+    const f32 stone = osk_skills_use(&sk0, 0, 2.f);
+    osk_skills_set_perks(&sk, me);
+    CHECK_F(osk_skills_use(&sk, 0, 2.f), stone); /* no such entry: the stone as before */
+    osk_skills_set_xp_flags(&sk, 0, 0, 0);
+    const f32 plain = osk_skills_use(&sk, 0, 2.f);
+    CHECK_F(stone, plain * 1.2f);
+    WITH(me, OSK_EP_MODIFY_SKILL_USE);
+    CHECK_F(osk_pperk_skill_use(NULL, 10.f), 10.f);
+    CHECK_F(osk_skills_use(&sk, 0, 2.f), plain * 1.2f);
+    osk_skills_set_xp_flags(&sk, OSK_SKILL_STONE_WARRIOR, 0, 0);
+    CHECK_F(osk_skills_use(&sk, 0, 2.f), plain * 1.2f);
+#undef EP
+#undef WITH
+    osk_perks_clear(me), osk_perks_clear(foe);
+    unmount();
+
+    /* the settings behind them: other numbers in the records, other answers */
+    static const char *const names[] = {"fLockpickSkillSweetSpotMult", "fLockpickSkillSweetSpotBase", "fLockpickBrokenPicksMult", "iMaxPlayerRunes",
+        "fAlchemySkillFactor", "fAlchemyIngredientInitMult", "fEnchantingSkillFactor", "fSmithingConditionFactor", "iSoulLevelValuePetty",
+        "iSoulLevelValueLesser", "iSoulLevelValueCommon", "iSoulLevelValueGreater", "iSoulLevelValueGrand", "iGrandSoulActorLevel",
+        "iGreaterSoulActorLevel", "iCommonSoulActorLevel", "iLesserSoulActorLevel", "iArrowInventoryChance"};
+    static const f32 vals[] = {.01f, 1.f, 2.f, 4.f, 2.f, 3.f, 2.f, 1.f, 1.f, 2.f, 3.f, 4.f, 5.f, 50.f, 40.f, 30.f, 20.f, 50.f};
+    pk_init(&pk);
+    gmst_tab(&pk, names, vals, N_OF(names));
+    path = tmp_path("play_gmst.osk");
+    pk_write(&pk, path);
+    CHECK(osk_pak_mount(path) != NULL);
+    osk_rec_shared_reset();
+    CHECK_F(osk_lock_sweet_spot(10.f, 50.f, 3, NULL), 0.5f * (10.f * 1.5f + 3.f * 2.f));
+    CHECK_EQ(osk_pperk_max_mines(NULL), 4);
+    CHECK_F(osk_pperk_alchemy_power(NULL, 50.f), 4.5f);
+    CHECK_F(osk_pperk_enchant_power(NULL, 1, 2, 99.f, 10.f), 19.9f);
+    CHECK_EQ(osk_pperk_temper(NULL, 1, 100.f, 0), 5);
+    for (u32 i = 1; i <= 5; i++) CHECK_F(osk_soul_charge(i), i);
+    static const struct { u32 lv, soul; } s2[] = {{19, 1}, {20, 2}, {29, 2}, {30, 3}, {39, 3}, {40, 4}, {49, 4}, {50, 5}};
+    for (u32 i = 0; i < N_OF(s2); i++) CHECK_EQ(osk_soul_of_level(s2[i].lv), s2[i].soul);
+    CHECK_F(osk_cperk_arrow_recovery(NULL), .5f);
+    unmount();
+}
+
+/* Drawing a bow: the least power, when it starts to grow and when it is full. */
+static void test_bow_settings(void) {
+    static const char *const n[] = {"fArrowMinPower", "fArrowBowMinTime", "fBowDrawTime"};
+    static const f32 v[] = {.2f, 1.f, 3.f};
+    PakMaker pk;
+    pk_init(&pk);
+    gmst_tab(&pk, n, v, N_OF(n));
+    const char *path = tmp_path("bow.osk");
+    pk_write(&pk, path);
+    osk_rec_shared_reset();
+    CHECK_F(osk_pcombat_bow_power(.5f, 1.f), .35f);
+    CHECK_F(osk_pcombat_bow_power(1.6667f, 1.f), 1.f);
+    CHECK(osk_pak_mount(path) != NULL);
+    osk_rec_shared_reset();
+    CHECK_F(osk_pcombat_bow_power(1.f, 1.f), .2f);
+    CHECK_F(osk_pcombat_bow_power(2.f, 1.f), .6f);
+    CHECK_F(osk_pcombat_bow_power(1.5f, 2.f), .6f);
+    CHECK_F(osk_pcombat_bow_power(2.9f, 1.f), .96f);
+    CHECK_F(osk_pcombat_bow_power(3.f, 1.f), 1.f);
+    unmount();
+    osk_rec_shared_reset();
+}
+
+/* Pickpocketing: every term of the sum has its setting. */
+static void test_pickpocket_settings(void) {
+    static const char *const n[] = {"fPickPocketActorSkillBase", "fPickPocketActorSkillMult", "fPickPocketTargetSkillBase", "fPickPocketTargetSkillMult",
+        "fPickPocketAmountBase", "fPickPocketAmountMult", "fPickPocketWeightBase", "fPickPocketWeightMult", "fPickPocketDetected", "fPickPocketMinChance", "fPickPocketMaxChance"};
+    static const f32 v[] = {1.f, .5f, 2.f, -.1f, 3.f, -.02f, 4.f, -1.f, 6.f, 7.f, 80.f};
+    PakMaker pk;
+    pk_init(&pk);
+    gmst_tab(&pk, n, v, N_OF(n));
+    const char *path = tmp_path("pick.osk");
+    pk_write(&pk, path);
+    CHECK(osk_pak_mount(path) != NULL);
+    osk_rec_shared_reset();
+    OskPickpocketParams p;
+    memset(&p, 0, sizeof p);
+    p.player_skill = 60.f, p.target_skill = 20.f, p.item_value = 50.f, p.item_weight = 2.f;
+    CHECK_F(osk_crime_pickpocket_chance(&p), 1.f + 30.f + 2.f - 2.f + 3.f - 1.f + 4.f - 2.f);
+    p.target_detected = 1;
+    CHECK_F(osk_crime_pickpocket_chance(&p), 29.f);
+    p.item_weight = 99.f;
+    CHECK_F(osk_crime_pickpocket_chance(&p), 7.f);
+    p.item_weight = 0.f, p.light_fingers_rank = 5;
+    CHECK_F(osk_crime_pickpocket_chance(&p), 80.f);
+    OskCrimeSys *c = (OskCrimeSys *)calloc(1, sizeof *c);
+    for (u32 i = 0; i < N_OF(n); i++) CHECK(osk_crime_gmst_set(c, n[i], v[i]));
+    CHECK_F(osk_crime_pickpocket_chance_ex(&p, &c->gmst, NULL, 0, 0), 80.f);
+    p.light_fingers_rank = 0, p.item_weight = 2.f;
+    CHECK_F(osk_crime_pickpocket_chance_ex(&p, &c->gmst, NULL, 0, 0), 29.f);
+    free(c);
     unmount();
 }
 
@@ -1408,7 +1772,8 @@ enum {
     STONE = 0x420, JUNK = 0x421, FIRE_FX = 0x500, POISON_FX = 0x501, FIRE_ENCH = 0x510, STAFF_ENCH = 0x511,
     CHEST = 0x600, CHEST2 = 0x601, REF = 0x6000, REF2 = 0x6001, FACTION = 0x610, FENCE = 0x611, OLD_FACTION = 0x612, NOT_VENDOR = 0x613,
     WEAPON_LIST = 0x620, KW_WEAPON = 0x630, KW_JUNK = 0x631, BENCH = 0x632, INVEST_LIST = 0x640, STOCK_LIST = 0x641, INVEST_GLOB = 0x650,
-    GEAR = 0x700
+    GEAR = 0x700, HERB = 0x310, GEM_PETTY = 0x402, BIG_FLAME = 0x104, BIG_ENCH = 0x512,
+    AV_FX = 0x2000, AV_ENCH = 0x3000, AV_RING = 0x5000, AV_POTION = 0x8000
 };
 
 static void make_items(const char *path) {
@@ -1416,7 +1781,7 @@ static void make_items(const char *path) {
     pk_init(&m);
     Tab t = tab(FCC("WEAP"), sizeof(OskRecWeap));
     static const struct { u32 f; const char *n; u8 anim; u32 ench; } ws[] = {
-        {SWORD, "Sword", 1, 0}, {FLAME, "Flame Sword", 1, FIRE_ENCH}, {STAFF, "Unenchanted Staff", 8, 0}, {STAFF_FIRE, "Staff of Fire", 8, STAFF_ENCH}};
+        {SWORD, "Sword", 1, 0}, {FLAME, "Flame Sword", 1, FIRE_ENCH}, {STAFF, "Unenchanted Staff", 8, 0}, {STAFF_FIRE, "Staff of Fire", 8, STAFF_ENCH}, {BIG_FLAME, "Big Flame", 1, BIG_ENCH}};
     for (u32 i = 0; i < N_OF(ws) + 40; i++) {
         OskRecWeap r;
         memset(&r, 0, sizeof r);
@@ -1430,7 +1795,9 @@ static void make_items(const char *path) {
     }
     t_done(&m, &t);
     t = tab(FCC("ARMO"), sizeof(OskRecArmo));
-    { OskRecArmo r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Helmet"), r.item.value = 60, r.armor_rating = 15.f, r.biped_flags = 2, r.armor_type = 1; t_row(&t, HELMET, &r); }
+    { OskRecArmo r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Helmet"), r.item.value = 60, r.item.weight = 8.f, r.armor_rating = 15.f, r.biped_flags = 2, r.armor_type = 1; t_row(&t, HELMET, &r); }
+    for (u32 av = 0; av < OSK_AV_TOTAL; av++) { /* a ring of every actor value, and a potion below */
+        OskRecArmo r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Ring"), r.biped_flags = 1u << 6, r.armor_type = 2, r.enchantment = AV_ENCH + av; t_row(&t, AV_RING + av, &r); }
     t_done(&m, &t);
     t = tab(FCC("MISC"), sizeof(OskRecItem));
     static const struct { u32 f; const char *n; u32 kw; } ms[] = {{OSK_FORM_GOLD, "Gold", 0}, {STONE, "Heart Stone", KW_JUNK}, {JUNK, "Plate", 0}};
@@ -1447,9 +1814,24 @@ static void make_items(const char *path) {
     t_done(&m, &t);
     t = tab(FCC("ALCH"), sizeof(OskRecAlch));
     { OskRecAlch r; const u32 fx[4] = {POISON_FX, fbits(12.f), 0, 0}; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Poison"), r.flags = 0x20000; r.effects = t_list(&t, fx, 1, 4); t_row(&t, POISON, &r); }
+    for (u32 av = 0; av < OSK_AV_TOTAL; av++) {
+        OskRecAlch r; const u32 fx[4] = {AV_FX + av, fbits(30.f), 0, 60}; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Potion"), r.effects = t_list(&t, fx, 1, 4); t_row(&t, AV_POTION + av, &r); }
     t_done(&m, &t);
+    t = tab(FCC("INGR"), sizeof(OskRecIngr));
+    { OskRecIngr r; u32 fx[16]; memset(&r, 0, sizeof r); for (u32 i = 0; i < 16; i++) fx[i] = i % 4 ? 0 : POISON_FX; r.item.name = pk_str(&m, "Herb"), r.effects = t_list(&t, fx, 4, 4); t_row(&t, HERB, &r); }
+    t_done(&m, &t);
+    {
+        static PerkMaker p;
+        static const struct { int ep, fn; f32 v; u32 tab, only; } k[] = {{OSK_EP_MOD_ARMOR_WEIGHT, OSK_EPF_MULTIPLY, 0.f, 1, HELMET},
+            {OSK_EP_MOD_SOUL_GEM_RECHARGE, OSK_EPF_ADD, 250.f, 1, BIG_FLAME}, {OSK_EP_MODIFY_INITIAL_INGREDIENT_EFFECTS_LEARNED, OSK_EPF_SET, 3.f, 1, HERB},
+            {OSK_EP_MODIFY_SOUL_PCT_CAPTURED_TO_WEAPON, OSK_EPF_SET, .05f, 1, VICTIM}, {OSK_EP_MOD_POISON_DOSE_COUNT, OSK_EPF_SET, 3.f, 2, POISON}};
+        memset(&p, 0, sizeof p);
+        p.t = tab(FCC("PRKE"), sizeof(OskRecPerkEntries));
+        for (u32 i = 0; i < N_OF(k); i++) { pe(&p, k[i].ep, k[i].fn, 0, k[i].v); pc(&p, k[i].tab, OSK_COND_EQ, 0, FN_IS, k[i].only, 1.f); perk_done(&p, 0x4000u + (u32)k[i].ep); }
+        t_done(&m, &p.t);
+    }
     t = tab(FCC("SLGM"), sizeof(OskRecSlgm));
-    for (u32 i = 0; i < 2; i++) { OskRecSlgm r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Grand Soul Gem"), r.capacity = 5, r.soul = i ? 5 : 0; t_row(&t, GEM + i, &r); }
+    for (u32 i = 0; i < 3; i++) { OskRecSlgm r; memset(&r, 0, sizeof r); r.item.name = pk_str(&m, "Grand Soul Gem"), r.capacity = 5, r.soul = i == 2 ? 1 : i ? 5 : 0; t_row(&t, GEM + i, &r); }
     t_done(&m, &t);
     t = tab(FCC("MGEF"), sizeof(OskRecMgef));
     for (u32 i = 0; i < 2; i++) {
@@ -1459,15 +1841,17 @@ static void make_items(const char *path) {
         r.actor_value = OSK_AV_IDX_HEALTH, r.second_av = -1;
         t_row(&t, FIRE_FX + i, &r);
     }
+    for (u32 av = 0; av < OSK_AV_TOTAL; av++) { OskRecMgef r; memset(&r, 0, sizeof r); r.name = pk_str(&m, "Fortify"), r.flags = OSK_MGEF_F_RECOVER, r.archetype = OSK_MGEF_ARCH_PEAK_VALUE_MOD, r.skill = r.resist_av = r.second_av = -1, r.actor_value = (s32)av; t_row(&t, AV_FX + av, &r); }
     t_done(&m, &t);
     t = tab(FCC("ENCH"), sizeof(OskRecEnch));
-    for (u32 i = 0; i < 2; i++) {
+    for (u32 i = 0; i < 3; i++) {
         OskRecEnch r;
         const u32 fx[4] = {FIRE_FX, fbits(10.f), 0, 1};
         memset(&r, 0, sizeof r);
-        r.name = pk_str(&m, "Fire"), r.cost = 10, r.charge = i ? 3000 : 500, r.type = i ? 12 : 6, r.effects = t_list(&t, fx, 1, 4);
+        r.name = pk_str(&m, "Fire"), r.cost = 10, r.charge = i == 2 ? 5000 : i ? 3000 : 500, r.type = i == 1 ? 12 : 6, r.effects = t_list(&t, fx, 1, 4);
         t_row(&t, FIRE_ENCH + i, &r);
     }
+    for (u32 av = 0; av < OSK_AV_TOTAL; av++) { OskRecEnch r; const u32 fx[4] = {AV_FX + av, fbits(20.f), 0, 0}; memset(&r, 0, sizeof r); r.name = pk_str(&m, "Worn"), r.type = 6, r.effects = t_list(&t, fx, 1, 4); t_row(&t, AV_ENCH + av, &r); }
     t_done(&m, &t);
     t = tab(FCC("GLOB"), sizeof(OskRecGlob));
     { const u32 f[3] = {0xF7CB2, 0x10C1CB, INVEST_GLOB}; const f32 v[3] = {500.f, 100.f, 100.f};
@@ -1906,6 +2290,135 @@ static void test_staffs(void) {
     osk_made_reset();
 }
 
+/* The perk entries the inventory asks: worn armour's weight, ingredients, poison doses, soul gems, Soul Siphon. */
+static void test_inventory_perks(void) {
+    static PerkWorld w;
+    static OskPerkActive act[8];
+    static u32 perks[8];
+    const OskPerkFns fns = {world_cond, world_av, world_random, world_add, world_remove, world_stage, &w};
+    OskPerkOwner o;
+    osk_perks_init(&o, 0x14, osk_perk_table(), &fns, act, N_OF(act), perks, N_OF(perks));
+    OskInventory *inv = osk_inv_player();
+    OskInvEquipStats st;
+    osk_inv_clear(inv);
+    osk_inv_set_perks(&o);
+
+    /* 32: the worn one weighs nothing, the spare one and somebody else's do */
+    osk_inv_add(inv, HELMET, 2, 0);
+    CHECK_EQ(osk_inv_equip(HELMET, 1), OSK_OK);
+    CHECK_F(osk_inv_carry_weight(inv, 0, 0), 16.f);
+    osk_inv_equip_stats(&st);
+    CHECK_F(st.equip_weight, 8.f);
+    CHECK(osk_perks_add(&o, 0x4000 + OSK_EP_MOD_ARMOR_WEIGHT, 0));
+    CHECK_F(osk_inv_carry_weight(inv, 0, 0), 8.f);
+    osk_inv_equip_stats(&st);
+    CHECK_F(st.equip_weight, 0.f);
+    OskInvStack bs[4];
+    OskInventory box;
+    osk_inv_init(&box, bs, 4);
+    osk_inv_add(&box, HELMET, 1, 0);
+    box.s[0].flags |= OSK_INVF_EQUIPPED;
+    CHECK_F(osk_inv_carry_weight(&box, 0, 0), 8.f);
+    osk_inv_clear(inv);
+
+    /* 72 */
+    CHECK_EQ(osk_ingr_known(HERB), 0);
+    osk_inv_add(inv, HERB, 3, 0);
+    CHECK_EQ(osk_inv_use(HERB), OSK_OK);
+    CHECK_EQ(osk_ingr_known(HERB), 1);
+    CHECK(osk_perks_add(&o, 0x4000 + OSK_EP_MODIFY_INITIAL_INGREDIENT_EFFECTS_LEARNED, 0));
+    CHECK_EQ(osk_inv_use(HERB), OSK_OK);
+    CHECK_EQ(osk_ingr_known(HERB), 7);
+    osk_inv_clear(inv);
+
+    /* 83 */
+    u32 poison = 0, doses = 0;
+    osk_inv_add(inv, FLAME, 1, 0), osk_inv_add(inv, POISON, 2, 0);
+    CHECK_EQ(osk_inv_equip_stack(0, 0, 1), OSK_OK);
+    CHECK_EQ(osk_inv_apply_poison(FLAME, POISON), OSK_OK);
+    osk_inv_weapon_poison_for(FLAME, &poison, &doses, NULL, 0);
+    CHECK(poison == POISON && doses == 1);
+    osk_inv_clear(inv);
+    CHECK(osk_perks_add(&o, 0x4000 + OSK_EP_MOD_POISON_DOSE_COUNT, 0));
+    osk_inv_add(inv, FLAME, 1, 0), osk_inv_add(inv, POISON, 1, 0);
+    CHECK_EQ(osk_inv_equip_stack(0, 0, 1), OSK_OK);
+    CHECK_EQ(osk_inv_apply_poison(FLAME, POISON), OSK_OK);
+    osk_inv_weapon_poison_for(FLAME, &poison, &doses, NULL, 0);
+    CHECK_EQ(doses, 3);
+    osk_inv_clear(inv);
+
+    /* 49, 78 on a weapon with 100 of 5000 charge */
+    f32 cur = 0.f, mx = 0.f, cost = 0.f;
+    OskItemExtra x;
+    memset(&x, 0, sizeof x);
+    x.has = OSK_XD_CHARGE, x.charge = 100.f;
+    osk_inv_add_extra(inv, BIG_FLAME, 1, 0, &x);
+    CHECK_EQ(osk_inv_equip_stack(0, 0, 1), OSK_OK);
+    osk_inv_add(inv, GEM_PETTY, 2, 0);
+    CHECK_EQ(osk_inv_weapon_recharge(BIG_FLAME, GEM_PETTY), OSK_OK);
+    CHECK(osk_inv_weapon_charge(BIG_FLAME, &cur, &mx, &cost));
+    CHECK_F(mx, 5000.f);
+    CHECK_F(cur, 350.f);
+    CHECK(osk_perks_add(&o, 0x4000 + OSK_EP_MOD_SOUL_GEM_RECHARGE, 0));
+    CHECK_EQ(osk_inv_weapon_recharge(BIG_FLAME, GEM_PETTY), OSK_OK);
+    osk_inv_weapon_charge(BIG_FLAME, &cur, &mx, &cost);
+    CHECK_F(cur, 850.f); /* 250 + 250 */
+    CHECK_F(osk_inv_weapon_soul_siphon(BIG_FLAME, 0, VICTIM, 40), 0.f);
+    CHECK(osk_perks_add(&o, 0x4000 + OSK_EP_MODIFY_SOUL_PCT_CAPTURED_TO_WEAPON, 0));
+    CHECK_F(osk_inv_weapon_soul_siphon(BIG_FLAME, 0, VICTIM, 40), 150.f);
+    CHECK_F(osk_inv_weapon_soul_siphon(BIG_FLAME, 0, OTHER, 40), 0.f);
+    osk_inv_weapon_charge(BIG_FLAME, &cur, &mx, &cost);
+    CHECK_F(cur, 1000.f);
+    osk_inv_set_perks(NULL);
+    CHECK_F(osk_inv_weapon_soul_siphon(BIG_FLAME, 0, VICTIM, 40), 0.f);
+    osk_inv_clear(inv);
+    osk_perks_clear(&o);
+}
+
+/* Every <skill>Mod (96..113, enchantments) and <skill>PowerMod (135..152, potions) reaches the bonus it stands for. */
+static void test_skill_mods(void) {
+#define B(f) (int)offsetof(OskInvEnchBonuses, f)
+    static const int mod[18] = {B(weapon_dmg_pct[0]), B(weapon_dmg_pct[1]), B(weapon_dmg_pct[2]), B(fortify_block), B(fortify_smithing),
+        B(av_mod[OSK_AV_HEAVY_ARMOR]), B(av_mod[OSK_AV_LIGHT_ARMOR]), B(fortify_pickpocket), B(fortify_lockpicking), B(fortify_sneak), B(fortify_alchemy),
+        B(fortify_barter), B(school_cost_pct[0]), B(school_cost_pct[1]), B(school_cost_pct[2]), B(school_cost_pct[3]), B(school_cost_pct[4]), B(fortify_enchanting)};
+    static const int power[18] = {B(weapon_dmg_pct[0]), B(weapon_dmg_pct[1]), B(weapon_dmg_pct[2]), B(fortify_block), B(fortify_smithing),
+        B(armor_taken_pct[0]), B(armor_taken_pct[1]), B(fortify_pickpocket), B(fortify_lockpicking), B(fortify_sneak), B(fortify_alchemy),
+        B(fortify_barter), B(school_power_pct[0]), B(school_power_pct[1]), B(school_power_pct[2]), B(school_power_pct[3]), B(school_power_pct[4]), B(fortify_enchanting)};
+#undef B
+    OskInventory *inv = osk_inv_player();
+    OskInvEnchBonuses b;
+    const f32 *v = (const f32 *)&b;
+    for (u32 pass = 0; pass < 2; pass++)
+        for (u32 i = 0; i < 18; i++) {
+            const u32 av = (pass ? 135u : 96u) + i, item = (pass ? AV_POTION : AV_RING) + av;
+            const u32 want = (u32)(pass ? power : mod)[i] / 4u;
+            osk_inv_clear(inv);
+            osk_inv_add(inv, item, 1, 0);
+            CHECK_EQ(pass ? osk_inv_use(item) : osk_inv_equip(item, 1), OSK_OK);
+            osk_inv_total_bonuses(&b);
+            CHECK_F(v[want], pass ? 30.f : 20.f);
+            u32 others = 0; /* nothing else changes but the value itself */
+            for (u32 k = 0; k < offsetof(OskInvEnchBonuses, waterbreathing) / 4u; k++) others += k != want && k != av && v[k] != 0.f;
+            CHECK_EQ(others, 0);
+            f32 d[3];
+            osk_inv_effects_tick(1000.f, d); /* the potion wears off */
+        }
+    /* BypassVendorStolenCheck, BypassVendorKeywordCheck: what the perks Fence and Merchant say, without them */
+    int goods = 9, stolen = 9;
+    memset(g_perk, 0, sizeof g_perk);
+    osk_inv_clear(inv);
+    osk_merchant_player_perks(&goods, &stolen);
+    CHECK(!goods && !stolen);
+    osk_inv_add(inv, AV_RING + 93u, 1, 0), osk_inv_add(inv, AV_RING + 94u, 1, 0);
+    CHECK_EQ(osk_inv_equip(AV_RING + 93u, 1), OSK_OK);
+    osk_merchant_player_perks(&goods, &stolen);
+    CHECK(!goods && stolen);
+    CHECK_EQ(osk_inv_equip(AV_RING + 94u, 1), OSK_OK);
+    osk_merchant_player_perks(&goods, &stolen);
+    CHECK(goods && !stolen);
+    osk_inv_clear(inv);
+}
+
 static void test_items(void) {
     const char *path = tmp_path("items.osk");
     make_items(path);
@@ -1914,6 +2427,8 @@ static void test_items(void) {
     CHECK_EQ(osk_items_init(), OSK_OK);
     osk_inv_set_perk_fn(player_has);
     test_extra_data();
+    test_inventory_perks();
+    test_skill_mods();
     test_made();
     test_merchants();
     test_staffs();
@@ -2028,6 +2543,9 @@ int main(void) {
     test_actor_values();
     test_perks();
     test_perk_consumers();
+    test_play_perks();
+    test_pickpocket_settings();
+    test_bow_settings();
     test_items();
 #ifdef OSK_RECORDS_EXE
     test_skyrim();

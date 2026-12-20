@@ -428,14 +428,20 @@ static void gc(OskScriptVM *vm) {
 /* classes                                                                                           */
 /* ------------------------------------------------------------------------------------------------ */
 
-static const OskScrClassDir *class_dir(const OskScriptVM *vm, u32 name) {
-    const OskScrClassDir *d = (const OskScrClassDir *)(vm->ixb + vm->ix->class_off);
+/* The index is used where the pak loaded it: its class rows (u64 key) need not sit on an 8 byte boundary, so they are
+ * copied out, never pointed at. 1 = found. */
+static int class_dir(const OskScriptVM *vm, u32 name, OskScrClassDir *out) {
+    const u8 *d = vm->ixb + vm->ix->class_off;
     u32 lo = 0, hi = vm->ix->class_count;
     while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (d[mid].name < name) lo = mid + 1; else hi = mid;
+        const u32 mid = (lo + hi) / 2;
+        u32 n;
+        memcpy(&n, d + (size_t)mid * sizeof *out + offsetof(OskScrClassDir, name), sizeof n);
+        if (n < name) lo = mid + 1; else hi = mid;
     }
-    return (lo < vm->ix->class_count && d[lo].name == name) ? &d[lo] : NULL;
+    if (lo >= vm->ix->class_count) return 0;
+    memcpy(out, d + (size_t)lo * sizeof *out, sizeof *out);
+    return out->name == name;
 }
 
 static ClassRT *class_slot(OskScriptVM *vm, u32 name, int create) {
@@ -461,16 +467,16 @@ static ClassRT *load_class(OskScriptVM *vm, u32 name, int depth) {
     if (c->status == 1) { c->used = vm->runs; return c; }
     if (c->status == 2 || c->status == 4) return NULL; /* failed / cycle */
     if (c->status == 5) { c->status = 0; vm->st.class_reloads++; }
-    const OskScrClassDir *d = class_dir(vm, name);
-    if (!d || !vm->cfg.load_class) { c->status = 2; return NULL; }
+    OskScrClassDir d;
+    if (!class_dir(vm, name, &d) || !vm->cfg.load_class) { c->status = 2; return NULL; }
     if (!c->h) {
-        if (vm->async && vm->cfg.class_request && !vm->cfg.class_request(vm->cfg.loader_user, name, d->key)) {
+        if (vm->async && vm->cfg.class_request && !vm->cfg.class_request(vm->cfg.loader_user, name, d.key)) {
             if (c->status != 3) vm->st.class_requests++;
             c->status = 3;
             return NULL;
         }
         u32 size = 0;
-        const OskScrClassHeader *h = (const OskScrClassHeader *)vm->cfg.load_class(vm->cfg.loader_user, name, d->key, &size);
+        const OskScrClassHeader *h = (const OskScrClassHeader *)vm->cfg.load_class(vm->cfg.loader_user, name, d.key, &size);
         if (!h || size < sizeof *h || h->magic != OSK_SCR_MAGIC_CLASS || h->version != OSK_SCR_VERSION || h->size > size) {
             OSK_LOGE("script: bad class payload for %s (%s, size %u, magic %08x version %u hsize %u)",
                      osk_script_name_str(vm, name), h ? "payload" : "no payload", (unsigned)size,
@@ -538,7 +544,8 @@ static u32 class_release(OskScriptVM *vm, ClassRT *c) {
     }
     if (c->lit) osk_heap_free(vm->heap, c->lit);
     const u32 size = c->h->size;
-    const OskScrClassDir *d = class_dir(vm, c->name);
+    OskScrClassDir d;
+    const int known = class_dir(vm, c->name, &d);
     c->lit = NULL;
     c->h = NULL;
     c->parent = NULL;
@@ -547,7 +554,7 @@ static u32 class_release(OskScriptVM *vm, ClassRT *c) {
     vm->st.class_bytes -= size;
     vm->st.class_evictions++;
     vm->st.classes_loaded--;
-    vm->cfg.release_class(vm->cfg.loader_user, c->name, d ? d->key : 0);
+    vm->cfg.release_class(vm->cfg.loader_user, c->name, known ? d.key : 0);
     return size;
 }
 
@@ -1238,10 +1245,11 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                 if (x.type == OSK_SCR_T_OBJECT && x.v.u) {
                     /* A script class needs an instance of it (or a subclass) on the object, else None.
                      * Engine base types (classes that declare natives: Form, Actor, Quest...) ask the engine. */
-                    const OskScrClassDir *d = class_dir(vm, t->class_name);
+                    OskScrClassDir d;
+                    const int known = class_dir(vm, t->class_name, &d);
                     if (find_instance_rt(vm, x.v.u, x.aux, t->class_name)) y = x;
                     else if (vm->defer_count && obj_deferred(vm, x.v.u)) SUSPEND_CLASS();
-                    else if (d && (d->flags & OSK_SCR_CF_NATIVE_BASE) &&
+                    else if (known && (d.flags & OSK_SCR_CF_NATIVE_BASE) &&
                              (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, x.v.u, x.aux, t->class_name)))
                         y = x;
                 }
@@ -1253,11 +1261,12 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                 if (!ar || (t->elem && ar->elem && ar->elem != t->elem)) break;
                 int ok = 1;
                 if (t->elem == OSK_SCR_T_OBJECT && t->class_name && t->class_name != OSK_SCR_NONE) {
-                    const OskScrClassDir *d = class_dir(vm, t->class_name);
+                    OskScrClassDir d;
+                    const int known = class_dir(vm, t->class_name, &d);
                     for (u32 i = 0; ok && i < ar->len; i++) {
                         OskScriptValue e = ar->data[i];
                         if (e.type != OSK_SCR_T_OBJECT || !e.v.u || find_instance_rt(vm, e.v.u, e.aux, t->class_name)) continue;
-                        ok = d && (d->flags & OSK_SCR_CF_NATIVE_BASE) &&
+                        ok = known && (d.flags & OSK_SCR_CF_NATIVE_BASE) &&
                              (!vm->cfg.form_is_a || vm->cfg.form_is_a(vm->cfg.host_user, e.v.u, e.aux, t->class_name));
                     }
                 }

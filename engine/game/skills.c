@@ -1,6 +1,8 @@
 /* Player skills (T-SKILLS). See skills.h. */
 #include "game/skills.h"
 
+#include "game/play_perks.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -162,9 +164,14 @@ void osk_skills_set_xp_mult(OskPlayerSkills *s, int skill, f32 mult) {
     s->rev++;
 }
 
+void osk_skills_set_perks(OskPlayerSkills *s, const OskPerkOwner *o) { if (s) s->perk_owner = o; }
+
+static int use_by_perks(const OskPlayerSkills *s) { return s->perk_owner && osk_perks_entry_count(s->perk_owner, OSK_EP_MODIFY_SKILL_USE); }
+
 f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill) {
     if (!s || bad(skill)) return 1.f;
     f32 mult = (s->xp_mult[skill] > 0.f && s->xp_mult[skill] == s->xp_mult[skill]) ? s->xp_mult[skill] : 1.f;
+    if (use_by_perks(s)) return mult;
     const u32 grp = osk_skills_stone_group(skill);
     if (grp && (s->xp_stone_mask & grp)) mult *= 1.20f;
     const int has_lover = (s->xp_stone_mask & OSK_SKILL_STONE_LOVER) != 0;
@@ -180,6 +187,11 @@ f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill) {
 f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp) {
     if (bad(skill) || !(base_xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return 0.f;
     f32 xp = (base_xp * s->curve[skill].use_mult + s->curve[skill].use_offset) * osk_skills_xp_mult(s, skill);
+    if (use_by_perks(s)) {
+        s->using_skill = (u8)(skill + 1);
+        xp = osk_pperk_skill_use(s->perk_owner, xp);
+        s->using_skill = 0;
+    }
     s->uses++;
     osk_skills_add_xp(s, skill, xp);
     return xp;

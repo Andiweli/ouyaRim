@@ -236,7 +236,7 @@ s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count);
 s32 osk_inv_count(const OskInventory *inv, u32 form);
 int osk_inv_find(const OskInventory *inv, u32 form); /* first stack index, -1 */
 f32 osk_inv_weight(const OskInventory *inv);         /* gold weighs 0 */
-/* Effective carry weight honoring weightless equipped Heavy (Conditioning) / Light (Unhindered) / all (Steed Stone) armor. */
+/* Effective carry weight honoring the perk entries ("Mod Armor Weight", the player's own inventory) and weightless equipped Heavy (Conditioning) / Light (Unhindered) / all (Steed Stone) armor. */
 f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weightless_light);
 /* Stack indices of a category, sorted (equipped first, then by name). Returns the count. */
 u32 osk_inv_list(const OskInventory *inv, u32 category, u16 *out, u32 cap);
@@ -265,6 +265,11 @@ OskInventory *osk_inv_player(void);
 void osk_inv_player_reset(void);
 /* Optional perk predicate for inventory runtime (Experimenter, Concentrated Poison, etc.). */
 void osk_inv_set_perk_fn(int (*fn)(u32 perk));
+/* The player's perk entries (game/perk_engine.h; NULL = none, the perk_fn is asked instead). They decide how much a worn
+ * piece of armour weighs, how many hits a poison lasts, what eating an ingredient teaches and what a soul gem puts back. `o`
+ * stays the caller's. */
+struct OskPerkOwner;
+void osk_inv_set_perks(const struct OskPerkOwner *o);
 /* Optional skill value callback (Skyrim AV index -> effective skill) for weapon enchantment charge drain scaling. */
 void osk_inv_set_skill_fn(f32 (*fn)(int av));
 
@@ -384,6 +389,9 @@ f32 osk_ench_crafted_cost(f32 effects_cost, f32 enchanting_skill);
 f32 osk_ench_item_value(f32 base_value, f32 max_charge, f32 ench_cost);
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
+/* The player killed `target_ref` (of this level) with this enchanted weapon: Soul Siphon recharges it with a share of the
+ * soul. hand as in osk_inv_weapon_strike_hand. Returns the charge it got. */
+f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 target_level);
 
 /* ------------------------------------------------------------------ loot (CONT / NPC_ / OTFT / LVLI) */
 u32 osk_loot_seed(u32 ref);  /* deterministic per-ref seed */

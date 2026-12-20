@@ -441,6 +441,7 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
         qs->player_move_pending = 900; /* the game's teleport / load takes frames: keep the target until it lands */
         return;
     }
+    const int was_loaded = osk_q_ref_loaded(qs, ref);
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return;
     f32 old_rot[3];
@@ -451,6 +452,7 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
     r->world = w;
     r->cell = cl;
     r->flags = RS_PLACE_NEXT(r->flags);
+    osk_q_cell_crossed(qs, ref, was_loaded);
 }
 static int r_move_to(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
@@ -460,8 +462,13 @@ static int r_move_to(OskScriptCall *c, void *u) {
 }
 static int r_move_to_editor(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    RefState *r = osk_q_ref(qs, sref(qs, c), 0);
-    if (r) r->flags &= ~RS_MOVED;
+    const u32 ref = sref(qs, c);
+    RefState *r = osk_q_ref(qs, ref, 0);
+    if (r) {
+        const int was_loaded = osk_q_ref_loaded(qs, ref);
+        r->flags &= ~RS_MOVED;
+        osk_q_cell_crossed(qs, ref, was_loaded);
+    }
     return done(c);
 }
 static int r_place_at_me(OskScriptCall *c, void *u) {
@@ -636,33 +643,33 @@ static int r_activate(OskScriptCall *c, void *u) {
     return ret_b(c, !blocked || ab(c, 1, 0));
 }
 /* inventory: the app's real inventories for the refs it handles (I1: the player), else count deltas per (container, item) */
-/* T-QUEST2: inventory event filters (OnItemAdded / OnItemRemoved go only to script objects with a filter). Keyed by
- * the script object's form: an alias script's quest (its aliases share the filters), else the reference. */
+/* Inventory event filters: OnItemAdded / OnItemRemoved of a script object (a reference, an alias, an effect on somebody)
+ * come for every item as long as it has none, then for those only. Rows (form, osk_q_invfilt_key(alias, filter)) = alias + 1;
+ * (form, key of filter 0) = how many it has. */
 static int inv_filter_add(OskScriptCall *c, void *u) {
-    u32 obj = self_form(c), f = aform(c, 0);
-    u32 *k = obj && f ? osk_q_kv(QS(u), KV_INVFILT, obj, f, 1) : NULL;
-    if (k) *k = 1;
-    k = obj && f ? osk_q_kv(QS(u), KV_INVFILT, obj, 0, 1) : NULL;
-    if (k) *k = 1;
+    const u32 obj = self_form(c), f = aform(c, 0), al = c->self.aux;
+    u32 *k = obj && f ? osk_q_kv(QS(u), KV_INVFILT, obj, osk_q_invfilt_key(al, f), 1) : NULL;
+    if (!k || *k) return done(c);
+    *k = al + 1u;
+    k = osk_q_kv(QS(u), KV_INVFILT, obj, osk_q_invfilt_key(al, 0), 1);
+    if (k) (*k)++;
     return done(c);
 }
 static int inv_filter_remove(OskScriptCall *c, void *u) {
-    u32 *k = osk_q_kv(QS(u), KV_INVFILT, self_form(c), aform(c, 0), 0);
-    if (k) *k = 0; /* the "has filters" marker stays: other filters may remain */
+    const u32 obj = self_form(c), f = aform(c, 0), al = c->self.aux;
+    u32 *k = obj && f ? osk_q_kv(QS(u), KV_INVFILT, obj, osk_q_invfilt_key(al, f), 0) : NULL;
+    if (!k || !*k) return done(c);
+    *k = 0;
+    k = osk_q_kv(QS(u), KV_INVFILT, obj, osk_q_invfilt_key(al, 0), 0);
+    if (k && *k) (*k)--;
     return done(c);
 }
 static int inv_filter_clear(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    u32 obj = self_form(c);
-    if (obj) {
-        /* Clear every individual (obj, filter) entry as well as the (obj, 0) has-filters marker */
-        for (u32 i = 0; i < qs->kv_cap; i++) {
-            u32 f = 0;
-            if (qs->kv[i].kind && osk_q_kv_slot_ab(&qs->kv[i], KV_INVFILT, obj, &f))
-                qs->kv[i].val = 0;
-        }
-        u32 *k = osk_q_kv(qs, KV_INVFILT, obj, 0, 0);
-        if (k) *k = 0;
+    const u32 obj = self_form(c), al = c->self.aux, mark = osk_q_invfilt_key(al, 0);
+    for (u32 i = 0; obj && i < qs->kv_cap; i++) {
+        u32 f = 0;
+        if (qs->kv[i].kind && osk_q_kv_slot_ab(&qs->kv[i], KV_INVFILT, obj, &f) && (f == mark || qs->kv[i].val == al + 1u)) qs->kv[i].val = 0;
     }
     return done(c);
 }

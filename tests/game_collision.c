@@ -1,5 +1,7 @@
 #include "game_test.h"
 
+#include "game/game_math.h"
+
 #include <osk/anim_sets.h>
 
 #define QV OSK_TERRAIN_QUAD_VERTS
@@ -409,7 +411,98 @@ static void test_bodies_and_walls(void) {
     free(wm), free(scratch), free(mem);
 }
 
+/* PAD07: the collision of a platform (owner 77) moves, then the player is told. */
+static u32 slab(OskCollisionWorld *w, f32 x, f32 y, f32 z) {
+    const f32 a[3] = {x - 100, y - 100, z}, b[3] = {x + 100, y - 100, z}, c[3] = {x + 100, y + 100, z}, d[3] = {x - 100, y + 100, z};
+    return test_quad(w, a, b, c, d, 77);
+}
+typedef struct Ride { OskCollisionWorld *w; OskPlayer p; u32 id; f32 at[3]; int lands, airborne; f32 lag; } Ride;
+static void ride_start(Ride *r, const OskGameSettings *s, f32 z) {
+    r->at[0] = r->at[1] = 0, r->at[2] = z, r->lands = r->airborne = 0, r->lag = 0.f;
+    r->id = slab(r->w, 0, 0, z);
+    const f32 pos[3] = {10, 20, z + 0.5f};
+    osk_player_init(&r->p, s, pos, 0);
+    test_run(&r->p, NULL, 20, 1.0f / 60, r->w);
+}
+static void ride(Ride *r, const f32 step[3], int frames, int tell, const OskInput *in) {
+    for (int i = 0; i < frames; i++) {
+        osk_collision_remove_instance(r->w, r->id);
+        gm_add(r->at, r->at, step);
+        r->id = slab(r->w, r->at[0], r->at[1], r->at[2]);
+        if (tell) osk_player_apply_platform_delta(&r->p, step);
+        osk_player_update(&r->p, in, 1.0f / 60, r->w);
+        r->lands += r->p.landed, r->airborne += !r->p.grounded;
+        f32 seen[3];
+        osk_player_render_pos(&r->p, seen);
+        r->lag = gm_maxf(r->lag, fabsf(seen[2] - r->at[2] - 0.5f));
+    }
+}
+static void test_platform_carry(void) {
+    OskGameSettings s;
+    osk_game_settings_defaults(&s);
+    Ride r;
+    r.w = test_world();
+    test_floor(r.w, -3000, -3000, 3000, 3000, -2000);
+    ride_start(&r, &s, 0);
+    CHECK(r.p.grounded && r.p.ground_owner == 77);
+    /* up, sideways and down at 240, 180 and 480 units a second: he stays where he stood on it, drawn without a lag */
+    const f32 up[3] = {0, 0, 4}, side[3] = {3, -2, 0}, down[3] = {1, 0, -8};
+    ride(&r, up, 60, 1, NULL);
+    CHECK_NEAR(r.p.pos[2], 240.5f, 0.3f);
+    ride(&r, side, 60, 1, NULL);
+    CHECK_NEAR(r.p.pos[0] - r.at[0], 10.f, 0.1f);
+    CHECK_NEAR(r.p.pos[1] - r.at[1], 20.f, 0.1f);
+    ride(&r, down, 60, 1, NULL);
+    CHECK_NEAR(r.p.pos[0] - r.at[0], 10.f, 0.1f);
+    CHECK_NEAR(r.p.pos[2], 240.5f - 480.f, 0.3f);
+    CHECK(r.p.grounded && r.p.ground_owner == 77 && r.lands == 0 && r.airborne == 0);
+    CHECK(r.lag < 0.5f && r.p.last_fall_height == 0.f);
+    /* his own steps add to it */
+    const OskInput fwd = test_forward(1);
+    const f32 y0 = r.p.pos[1] - r.at[1], x3[3] = {3, 0, 0};
+    ride(&r, x3, 10, 1, &fwd);
+    CHECK(r.p.pos[1] - r.at[1] > y0 + 15.f);
+    CHECK_NEAR(r.p.pos[0] - r.at[0], 10.f, 0.1f);
+    /* not told, or in the air: it slides away under him */
+    const f32 x0 = r.p.pos[0];
+    ride(&r, x3, 10, 0, NULL);
+    CHECK_NEAR(r.p.pos[0], x0, 0.1f);
+    OskInput jump = test_forward(0);
+    jump.buttons = jump.pressed = s.btn_jump;
+    osk_player_update(&r.p, &jump, 1.0f / 60, r.w);
+    CHECK(!r.p.grounded && r.p.ground_owner == OSK_COL_OWNER_NONE);
+    const f32 x1 = r.p.pos[0];
+    ride(&r, x3, 3, 1, NULL);
+    CHECK_NEAR(r.p.pos[0], x1, 0.1f);
+    const f32 bad[3] = {NAN, 0, 0};
+    osk_player_apply_platform_delta(&r.p, bad);
+    ride(&r, x3, 60, 0, NULL);
+    CHECK(isfinite(r.p.pos[0]) && isfinite(r.p.pos[1]) && isfinite(r.p.pos[2]));
+
+    /* a wall it passes holds him back; he is not pushed through */
+    r.w = test_world();
+    test_wall_y(r.w, 120, -500, 500, -100, 400);
+    ride_start(&r, &s, 0);
+    const f32 y3[3] = {0, 3, 0};
+    ride(&r, y3, 35, 1, NULL);
+    CHECK(r.p.pos[1] < 120.f - s.radius + 0.1f && r.p.pos[1] > 80.f - s.radius);
+    /* ... nor past it in one long step */
+    ride_start(&r, &s, 0);
+    r.p.pos[1] = 0;
+    const f32 y400[3] = {0, 400, 0};
+    osk_player_apply_platform_delta(&r.p, y400);
+    osk_player_update(&r.p, NULL, 1.0f / 60, r.w);
+    CHECK(r.p.pos[1] < 120.f - s.radius + 0.1f && r.p.pos[1] > 80.f - s.radius);
+    /* ... and a ceiling over a lift */
+    r.w = test_world();
+    test_floor(r.w, -500, -500, 500, 500, 200);
+    ride_start(&r, &s, 0);
+    ride(&r, up, (int)((200.f - s.height) / 4.f) + 3, 1, NULL);
+    CHECK(r.p.pos[2] + s.height <= 200.1f && r.p.pos[2] + s.height > 190.f);
+}
+
 int main(void) {
+    test_platform_carry();
     test_body_shapes();
     test_bodies_separate();
     test_bodies_and_walls();

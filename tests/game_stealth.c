@@ -132,6 +132,24 @@ int main(void) {
     in.player[1] = 500.f;
     CHECK(osk_stealth_detection(&in, NULL, 0) == 0.f);
 
+    /* Blindness takes from what it sees, not from what it hears */
+    {
+        static OskDetectionTable tb;
+        static const f32 b[5] = {0.f, 50.f, 100.f, 100.f, 0.f};
+        f32 got[5];
+        for (int i = 0; i < 5; i++) {
+            osk_stealth_state_init(&tb);
+            OskStealthObserverEx ox;
+            OskStealthTarget tg;
+            memset(&ox, 0, sizeof ox), memset(&tg, 0, sizeof tg);
+            ox.ref_id = 1, ox.blindness = b[i], tg.ref_id = 2, tg.pos[1] = 1200.f, tg.speed = 80.f, tg.sneak_skill = 15.f, tg.light_level = 1.f;
+            if (i >= 3) tg.pos[1] = 300.f, ox.heading = i == 4 ? 3.14159f : 0.f;
+            for (int k = 0; k < 100; k++) got[i] = osk_stealth_npc_detect(&tb, &ox, &tg, NULL, NULL, 0.1f);
+        }
+        CHECK(got[0] > got[1] && got[1] > got[2]);
+        CHECK(got[3] > 0.f && fabsf(got[3] - got[4]) < 1e-3f); /* blind: as if it looked the other way */
+    }
+
     /* Muffled Movement perk reduces detection at normal sneak speed (222 u/s) */
     in.exterior = 1; in.daylight = 1.f; in.speed = 222.f; in.player[1] = -300.f;
     f32 loud_sneak = osk_stealth_detection(&in, &o, 1);

@@ -235,7 +235,7 @@ static void talk_tick(f32 dt) {
      * bAllowProgress == false and every choice becomes permanently unclickable. Keep it armed whenever idle in state 1. */
     if (!t->speaking) {
         SwfVal dm = swf_path(W.p, "DialogueMenu_mc");
-        if ((int)swf_tonum(W.p, swf_get(W.p, dm, "eMenuState")) == 1 &&
+        if (swf_tonum(W.p, swf_get(W.p, dm, "eMenuState")) == 1.0 &&
             !swf_tobool(W.p, swf_get(W.p, dm, "bAllowProgress"))) {
             swf_call(W.p, "DialogueMenu_mc.SetAllowProgress", 0, NULL);
             swf_set(W.p, dm, "bAllowProgress", swf_bool(1));

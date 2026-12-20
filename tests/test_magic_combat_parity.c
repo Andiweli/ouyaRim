@@ -30,6 +30,7 @@
 static OskActorValues g_av[3];
 static f32 g_res[3][OSK_MAGIC_RES_COUNT], g_level[3], g_moved[3][256];
 static u8 g_type[3], g_dead[3];
+static const OskPerkOwner *g_owner[3];
 static OskMagicSpecialEvent g_ev[64];
 static u32 g_ev_id[64], g_ev_n;
 static OskMagicHitEvent g_hit[3];
@@ -48,6 +49,7 @@ static int w_target(void *u, u32 id, OskMagicTargetInfo *o) {
     o->dead = (u8)(g_dead[i] || g_av[i].cur[0] <= 0.f);
     o->type_flags = g_type[i];
     o->level = g_level[i];
+    o->perks = g_owner[i];
     return 1;
 }
 static void w_hit(void *u, u32 id, const OskMagicHitEvent *e) {
@@ -100,7 +102,7 @@ static OskMagicFrameIn F;
 static void world(void) {
     for (int i = 0; i < 3; i++) osk_av_init(&g_av[i], 100.f, 100.f, 100.f), g_level[i] = 10.f;
     memset(g_res, 0, sizeof g_res), memset(g_moved, 0, sizeof g_moved), memset(g_type, 0, sizeof g_type);
-    memset(g_dead, 0, sizeof g_dead), memset(g_hits, 0, sizeof g_hits), memset(g_hit, 0, sizeof g_hit);
+    memset(g_owner, 0, sizeof g_owner), memset(g_dead, 0, sizeof g_dead), memset(g_hits, 0, sizeof g_hits), memset(g_hit, 0, sizeof g_hit);
     g_ev_n = g_perk_n = g_paths = g_ref_asked = 0;
     memset(&g_ref, 0, sizeof g_ref);
     g_floor = -1e9f;
@@ -404,20 +406,24 @@ static void test_status_archetypes(void) {
     OskMagicSpell s;
     const OskMagicSpecialEvent *e;
 
-    /* 2 Dispel: takes back what it finds up to its magnitude, stronger magic and other actors keep theirs */
+    /* 2 Dispel: takes back the spells that cost little enough for its magnitude; dearer ones, powers and other actors keep theirs */
     world();
     OskMagicSpell weak = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, 39, 40.f, 60.f, OSK_MGEF_F_RECOVER), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
     OskMagicSpell strong = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, 39, 100.f, 60.f, OSK_MGEF_F_RECOVER), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
     strong.effects[0].mgef = 0x701u;
+    weak.base_cost = 250.f, strong.base_cost = 251.f; /* fMagicDispelMagnitudeMult: 5 of cost for each point */
     cast_on(&weak, FOE, FOE), cast_on(&strong, FOE, FOE), cast_on(&weak, ALLY, ALLY);
     NEAR(g_moved[1][39], 140.f, 1e-3f);
     s = spell(effect(OSK_MGEF_ARCH_DISPEL, -1, 50.f, 0.f, 0), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
     CHECK(cast_on(&s, 0, FOE) == 1 && event(OSK_MSPEC_DISPEL, 1, &id) && id == FOE);
     NEAR(g_moved[1][39], 100.f, 1e-3f);
     NEAR(g_moved[2][39], 40.f, 1e-3f);
-    s.effects[0].magnitude = 0.f; /* without a limit it takes all */
+    CHECK(osk_magic_gmst_set(&M.gmst, "fMagicDispelMagnitudeMult", 6.f));
     cast_on(&s, 0, FOE);
     NEAR(g_moved[1][39], 0.f, 1e-3f);
+    weak.type = OSK_SPEL_LESSER_POWER; /* not a spell */
+    cast_on(&weak, FOE, FOE), cast_on(&s, 0, FOE);
+    NEAR(g_moved[1][39], 40.f, 1e-3f);
 
     /* 8 Frenzy, 38 Rally: up to the level of the magnitude, for the duration, ends with an event */
     static const u8 mind[2] = {OSK_MGEF_ARCH_FRENZY, OSK_MGEF_ARCH_RALLY};
@@ -856,6 +862,312 @@ static void test_settings(void) {
     for (int i = 0; i < 60 && g_av[0].cur[OSK_AV_MAGICKA] >= 100.f; i++) { run(DT); F.held[OSK_MAGIC_HAND_RIGHT] = 0; }
     CHECK(g_av[0].cur[OSK_AV_MAGICKA] < 100.f);
     NEAR(g_av[0].delay[OSK_AV_MAGICKA], 0.5f, 1e-4f);
+}
+
+/* The other entry points of the magic module, over the same kind of table. */
+typedef struct PkRow { u8 ep, fn, tab; f32 v; u32 only, form; } PkRow;
+enum { PK2 = 0xD00, PK2_MAX = 16 };
+static const void *perk_table2(const PkRow *k, u32 n) { /* perk PK2 + entry point: one entry, on tab `tab` subject == only (0: no condition) */
+    static struct {
+        OskRecTableHeader h;
+        u32 keys[PK2_MAX];
+        OskRecPerkEntries rows[PK2_MAX];
+        u32 lists[PK2_MAX * (9 + 9) + 9];
+    } t;
+    const u32 c0 = (PK2_MAX * 8 + 8) / 9; /* conditions are rows of nine words */
+    memset(&t, 0, sizeof t);
+    t.h.magic = OSK_RECORDS_MAGIC, t.h.version = OSK_RECORDS_VERSION, t.h.rec_type = OSK_FOURCC('P', 'R', 'K', 'E');
+    t.h.count = n, t.h.row_size = sizeof t.rows[0];
+    t.h.keys_offset = (u32)((u8 *)t.keys - (u8 *)&t), t.h.rows_offset = (u32)((u8 *)t.rows - (u8 *)&t), t.h.lists_offset = (u32)((u8 *)t.lists - (u8 *)&t);
+    t.h.lists_count = sizeof t.lists / 4;
+    for (u32 i = 0; i < n; i++) {
+        OskRecPerkEntry e;
+        OskRecPerkCond c;
+        memset(&e, 0, sizeof e), memset(&c, 0, sizeof c);
+        e.type = OSK_PERK_ENTRY_POINT, e.entry_point = k[i].ep, e.function = k[i].fn, e.value[0] = k[i].v, e.form = k[i].form;
+        e.cond_tabs = (u8)osk_perk_ep_tabs(k[i].ep), e.cond_count = k[i].only != 0;
+        c.tab = k[i].tab, c.cond.op = OSK_COND_EQ, c.cond.param1 = k[i].only, c.cond.value.f = 1.f;
+        memcpy(t.lists + i * 8, &e, sizeof e);
+        memcpy(t.lists + (c0 + i) * 9, &c, sizeof c);
+        t.keys[i] = PK2 + k[i].ep; /* ascending: the rows are in the order of their entry points */
+        t.rows[i].entries.first = i, t.rows[i].entries.count = 1;
+        t.rows[i].conds.first = c0 + i, t.rows[i].conds.count = k[i].only != 0;
+    }
+    return &t;
+}
+static f32 tk_perk(const OskPerkOwner *o, f32 dist, int what) { /* the thing held (0: how far, -1 none) or let go (1: its damage) */
+    world();
+    osk_magic_set_perks(&M, o);
+    OskMagicSpell s = spell(effect(OSK_MGEF_ARCH_TELEKINESIS, -1, 1.f, 0.f, 0), OSK_CAST_CONCENTRATION, OSK_DELIVERY_SELF);
+    g_ref.ref = 0x70u, g_ref.kind = OSK_MREF_ITEM, g_ref.dist = dist;
+    osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s);
+    F.held[OSK_MAGIC_HAND_RIGHT] = 1;
+    run(0.5f);
+    f32 at[3] = {0.f, 0.f, 0.f};
+    if (!osk_magic_telekinesis(&M, at)) return -1.f;
+    if (!what) return at[1];
+    F.held[OSK_MAGIC_HAND_RIGHT] = 0;
+    run(0.2f);
+    const OskMagicSpecialEvent *e = event(OSK_MSPEC_TELEKINESIS, 0, NULL);
+    return e ? e->damage : -1.f;
+}
+static f32 rune_flies(const OskPerkOwner *o, u32 form, f32 floor_at) { /* a target-location spell aimed 45 degrees down: 1 = it got there */
+    world();
+    osk_magic_set_perks(&M, o);
+    g_floor = floor_at;
+    OskMagicSpell s = spell(effect(OSK_MGEF_ARCH_SUMMON, -1, 1.f, 10.f, 0), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_TARGET_LOCATION);
+    s.form_id = form, s.effects[0].assoc = 0xABCu;
+    s.proj.form = 1, s.proj.type = OSK_PROJ_LOBBER, s.proj.speed = 2000.f, s.proj.range = 400.f;
+    osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s);
+    F.aim_dir[0] = 0.f, F.aim_dir[1] = F.aim_dir[2] = -0.70710678f, F.aim_dir[1] = 0.70710678f;
+    F.held[OSK_MAGIC_HAND_RIGHT] = 1;
+    run(0.2f);
+    F.held[OSK_MAGIC_HAND_RIGHT] = 0;
+    f32 far = 0.f;
+    for (int i = 0; i < 90; i++) {
+        for (u32 p = 0; p < OSK_MAGIC_MAX_PROJ; p++) if (M.proj[p].range > far) far = M.proj[p].range;
+        run(DT);
+    }
+    return far;
+}
+static void test_more_perk_entries(void) {
+    static const PkRow k[] = {
+        {OSK_EP_MODIFY_TELEKINESIS_DISTANCE, OSK_EPF_MULTIPLY, 0, 2.f, 0, 0},
+        {OSK_EP_MODIFY_TELEKINESIS_DAMAGE_MULT, OSK_EPF_MULTIPLY, 0, 3.f, 0, 0},
+        {OSK_EP_MODIFY_TELEKINESIS_DAMAGE, OSK_EPF_ADD, 1, 7.f, FOE, 0},
+        {OSK_EP_MOD_SECONDARY_VALUE_WEIGHT, OSK_EPF_MULTIPLY, 1, 2.f, 0x900u, 0},
+        {OSK_EP_MOD_INCOMING_SPELL_MAGNITUDE, OSK_EPF_MULTIPLY, 1, 0.5f, 0x900u, 0},
+        {OSK_EP_MOD_INCOMING_SPELL_DURATION, OSK_EPF_MULTIPLY, 1, 0.25f, 0x900u, 0},
+        {OSK_EP_APPLY_REANIMATE_SPELL, OSK_EPF_SELECT_SPELL, 1, 0.f, 0x900u + OSK_MGEF_ARCH_REANIMATE, 0xDEAu},
+        {OSK_EP_MODIFY_COMMANDED_ACTOR_LIMIT, OSK_EPF_SET, 1, 2.f, 0x900u, 0},
+        {OSK_EP_MODIFY_PLAYER_MAGIC_SLOWDOWN, OSK_EPF_SET, 1, 1.f, 0x900u + OSK_MGEF_ARCH_SLOW_TIME, 0},
+        {OSK_EP_MODIFY_WARD_MAGICKA_ABSORPTION_PCT, OSK_EPF_SET, 1, 0.25f, 0x900u, 0},
+        {OSK_EP_CAN_DUAL_CAST_SPELL, OSK_EPF_SET, 1, 1.f, 0x900u, 0},
+        {OSK_EP_MOD_SHOUT_OK, OSK_EPF_SET, 1, 0.f, 0, 0},
+        {OSK_EP_MODIFY_SPELL_RANGE_LOC, OSK_EPF_MULTIPLY, 1, 5.f, 0x900u, 0}};
+    enum { N = sizeof k / sizeof k[0] };
+    static const OskPerkFns fns = {.cond = only_subject};
+    OskPerkActive act[PK2_MAX], act2[4];
+    u32 perks[PK2_MAX], perks2[4];
+    OskPerkOwner o, foe, none;
+    const void *t = perk_table2(k, N);
+    osk_perks_init(&o, 0x14, t, &fns, act, PK2_MAX, perks, PK2_MAX);
+    osk_perks_init(&foe, FOE, t, &fns, act2, 4, perks2, 4);
+    osk_perks_init(&none, 0x14, t, &fns, NULL, 0, NULL, 0);
+    for (u32 i = 0; i < N; i++) CHECK(osk_perks_add(&o, PK2 + k[i].ep, 0) && osk_perks_entry_count(&o, k[i].ep) == 1);
+    const OskMagicActive *a[2];
+
+    /* 23 reach, 24 damage multiplier: (5 + 1) x 1 x 3; 25 against whom it hits */
+    NEAR(tk_perk(&none, 3000.f, 0), -1.f, 0.f);
+    NEAR(tk_perk(&o, 3000.f, 0), 3000.f, 1.f);
+    NEAR(tk_perk(&o, 4300.f, 0), -1.f, 0.f);
+    NEAR(tk_perk(&none, 500.f, 1), 6.f, 1e-3f);
+    NEAR(tk_perk(&o, 500.f, 1), 18.f, 1e-3f);
+    NEAR(osk_magic_telekinesis_damage(&M, FOE, 18.f), 25.f, 1e-3f);
+    NEAR(osk_magic_telekinesis_damage(&M, ALLY, 18.f), 18.f, 1e-3f);
+    osk_magic_set_perks(&M, NULL);
+    NEAR(osk_magic_telekinesis_damage(&M, FOE, 18.f), 18.f, 1e-3f);
+
+    /* 31: what Frostbite does to stamina besides health */
+    OskMagicEffect e = effect(OSK_MGEF_ARCH_DUAL_VALUE_MOD, OSK_AVI_HEALTH, 10.f, 0.f, HOSTILE);
+    e.second_av = OSK_AVI_STAMINA, e.second_av_weight = 1.f;
+    OskMagicSpell s = spell(e, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    for (int i = 0; i < 3; i++) {
+        world();
+        osk_magic_set_perks(&M, i ? &o : &none);
+        s.form_id = i == 2 ? 0x901u : 0x900u;
+        cast_on(&s, 0, FOE);
+        NEAR(g_av[1].cur[OSK_AV_HEALTH], 90.f, 1e-3f);
+        NEAR(g_av[1].cur[OSK_AV_STAMINA], i == 1 ? 80.f : 90.f, 1e-3f);
+    }
+
+    /* 41, 42: the one a spell lands on, whoever cast it; the player's perks do nothing for others */
+    s = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, 39, 40.f, 8.f, OSK_MGEF_F_RECOVER), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    s.form_id = 0x900u;
+    world();
+    osk_magic_set_perks(&M, &o);
+    cast_on(&s, FOE, 0);
+    CHECK(osk_magic_actor_effects(&M, 0, a, 2) == 1);
+    NEAR(a[0]->magnitude, 20.f, 1e-3f);
+    NEAR(a[0]->remaining, 2.f, 1e-3f);
+    cast_on(&s, 0, FOE);
+    CHECK(osk_magic_actor_effects(&M, FOE, a, 2) == 1);
+    NEAR(a[0]->magnitude, 40.f, 1e-3f);
+    NEAR(a[0]->remaining, 8.f, 1e-3f);
+    g_owner[1] = &foe;
+    CHECK(osk_perks_add(&foe, PK2 + OSK_EP_MOD_INCOMING_SPELL_MAGNITUDE, 0) && osk_perks_add(&foe, PK2 + OSK_EP_MOD_INCOMING_SPELL_DURATION, 0));
+    world();
+    g_owner[1] = &foe;
+    cast_on(&s, 0, FOE);
+    CHECK(osk_magic_actor_effects(&M, FOE, a, 2) == 1);
+    NEAR(a[0]->magnitude, 20.f, 1e-3f);
+    NEAR(a[0]->remaining, 2.f, 1e-3f);
+
+    /* 53: the spell that goes onto a raised body */
+    s = spell(effect(OSK_MGEF_ARCH_REANIMATE, -1, 20.f, 60.f, 0), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    for (int i = 0; i < 3; i++) {
+        world();
+        g_dead[1] = 1;
+        osk_magic_set_perks(&M, i ? &o : &none);
+        CHECK(cast_on(&s, i == 2 ? ALLY : 0u, FOE) == 1);
+        const OskMagicSpecialEvent *ev = event(OSK_MSPEC_REANIMATE, 1, NULL);
+        CHECK(ev && ev->also_cast == (i == 1 ? 0xDEAu : 0u));
+    }
+
+    /* 68 */
+    world();
+    CHECK(osk_magic_summon_limit(&M, 0x900u) == 1);
+    g_perks[g_perk_n++] = OSK_PERK_TWIN_SOULS;
+    CHECK(osk_magic_summon_limit(&M, 0x900u) == 2);
+    osk_magic_set_perks(&M, &o);
+    CHECK(osk_magic_summon_limit(&M, 0x900u) == 2 && osk_magic_summon_limit(&M, 0x901u) == 1); /* and not by name */
+    CHECK(osk_magic_gmst_set(&M.gmst, "iMaxSummonedCreatures", 4.f) && osk_magic_summon_limit(&M, 0x901u) == 4);
+
+    /* 70: the world at a third, the player at 0.6 or not slowed */
+    s = spell(effect(OSK_MGEF_ARCH_SLOW_TIME, -1, 0.3f, 10.f, 0), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
+    for (int i = 0; i < 2; i++) {
+        world();
+        osk_magic_set_perks(&M, i ? &o : &none);
+        NEAR(osk_magic_player_time_scale(&M), 1.f, 0.f);
+        cast_on(&s, 0, 0);
+        CHECK(osk_magic_time_scale(&M) < 1.f);
+        NEAR(osk_magic_player_time_scale(&M), i ? 1.f : 0.6f, 1e-5f);
+        CHECK(osk_magic_gmst_set(&M.gmst, "fVATSPlayerMagicTimeSlowdownMult", 0.8f));
+        NEAR(osk_magic_player_time_scale(&M), i ? 1.f : 0.8f, 1e-5f);
+    }
+
+    /* 71: a quarter of what the ward of that spell took */
+    for (int i = 0; i < 3; i++) {
+        world();
+        osk_magic_set_perks(&M, i ? &o : &none);
+        s = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, 39, 40.f, 0.f, OSK_MGEF_F_RECOVER), OSK_CAST_CONCENTRATION, OSK_DELIVERY_SELF);
+        s.is_ward = 1, s.form_id = i == 2 ? 0x901u : 0x900u;
+        osk_magic_equip(&M, OSK_MAGIC_HAND_LEFT, &s);
+        M.ward_active = 1, M.ward_power = M.ward_max = 40.f;
+        f32 back = -1.f;
+        NEAR(osk_magic_ward_absorb(&M, 30.f, NULL, &back), 0.f, 1e-3f);
+        NEAR(back, i == 1 ? 7.5f : 0.f, 1e-3f);
+        NEAR(osk_magic_ward_absorb(&M, 30.f, NULL, &back), 20.f, 1e-3f); /* 10 left: the rest went through */
+        NEAR(back, i == 1 ? 2.5f : 0.f, 1e-3f);
+    }
+
+    /* 75 */
+    for (int i = 0; i < 4; i++) {
+        world();
+        g_perks[g_perk_n++] = osk_perk_dual_cast_for_skill(OSK_AV_DESTRUCTION);
+        osk_magic_set_perks(&M, i == 0 ? NULL : i == 1 ? &none : &o);
+        s = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 10.f, 0.f, HOSTILE), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+        s.skill = OSK_AV_DESTRUCTION, s.form_id = i == 3 ? 0x901u : 0x900u;
+        osk_magic_equip(&M, OSK_MAGIC_HAND_LEFT, &s), osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s);
+        CHECK(osk_magic_can_dual_cast(&M) == (i == 0 || i == 2));
+    }
+
+    /* 82: asked of a beast or a Vampire Lord only */
+    world();
+    osk_magic_set_perks(&M, &o);
+    CHECK(osk_magic_shout_ok(&M));
+    osk_magic_set_forms(&M, 1, 0);
+    CHECK(!osk_magic_shout_ok(&M));
+    OskMagicShout sh;
+    memset(&sh, 0, sizeof sh);
+    sh.word_count = 1, sh.recovery[0] = 20.f;
+    sh.spells[0] = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 1.f, 0.f, 0), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
+    osk_magic_set_shout(&M, &sh, 1);
+    F.shout_held = 1, run(0.1f), F.shout_held = 0, run(0.1f);
+    CHECK(M.shouts == 0 && M.st.fizzles == 1);
+    osk_magic_set_perks(&M, &none);
+    F.shout_held = 1, run(0.1f), F.shout_held = 0, F.shout_cooldown_mult = 0.5f, run(DT);
+    CHECK(M.shouts == 1);
+    NEAR(M.shout_cooldown, 10.f, 0.05f); /* ShoutRecoveryMult */
+
+    /* 88 */
+    NEAR(rune_flies(&none, 0x900u, 0.f), 400.f, 1e-2f);
+    NEAR(rune_flies(&o, 0x900u, 0.f), 2000.f, 1e-2f);
+    NEAR(rune_flies(&o, 0x901u, 0.f), 400.f, 1e-2f);
+    world();
+
+    /* 82 again: an entry that says yes (Dragonborn's beast form) lets the beast shout */
+    static const PkRow yes[] = {{OSK_EP_MOD_SHOUT_OK, OSK_EPF_SET, 1, 1.f, 0, 0}};
+    osk_perks_init(&o, 0x14, perk_table2(yes, 1), &fns, act, PK2_MAX, perks, PK2_MAX);
+    CHECK(osk_perks_add(&o, PK2 + OSK_EP_MOD_SHOUT_OK, 0));
+    osk_magic_set_perks(&M, &o);
+    osk_magic_set_forms(&M, 1, 0);
+    CHECK(osk_magic_shout_ok(&M));
+    world();
+}
+
+/* The second half of the magic settings: each changes what it is there for. */
+static void test_more_settings(void) {
+    OskMagicGmst g;
+    osk_magic_gmst_defaults(&g);
+    static const struct { const char *name; size_t off; f32 def; } k[] = {
+        {"fMagicCasterPCSkillCostMult", offsetof(OskMagicGmst, pc_cost_mult), 1.f}, {"fMagicDualCastingCostBase", offsetof(OskMagicGmst, dual_cost_base), 0.f},
+        {"fMagicDualCastingTimeBase", offsetof(OskMagicGmst, dual_time_base), 0.f}, {"fMagicDispelMagnitudeMult", offsetof(OskMagicGmst, dispel_mult), 5.f},
+        {"iMaxSummonedCreatures", offsetof(OskMagicGmst, max_summons), 1.f}, {"fVATSPlayerMagicTimeSlowdownMult", offsetof(OskMagicGmst, player_slow_mult), .6f},
+        {"fMagicTelekinesiDistanceMult", offsetof(OskMagicGmst, tk_distance_mult), 1.f}};
+    for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
+        f32 *f = (f32 *)(void *)((u8 *)&g + k[i].off);
+        NEAR(*f, k[i].def, 1e-5f);
+        CHECK(osk_magic_gmst_set(&g, k[i].name, 7.5f));
+        NEAR(*f, 7.5f, 0.f);
+    }
+    NEAR(tk_drop("fMagicTelekinesiDistanceMult", 2.f, 3000.f, 0, 0), 3000.f, 1.f);
+    osk_magic_gmst_defaults(&g);
+    const f32 c = osk_magic_skill_cost(100.f, 50.f, &g);
+    g.pc_cost_mult = 0.5f;
+    NEAR(osk_magic_skill_cost(100.f, 50.f, &g), c * 0.5f, 1e-4f);
+    /* dual casting costs 2.8 x 10 and takes its time; the bases come on top */
+    f32 left[3], when[3];
+    for (int i = 0; i < 3; i++) {
+        world();
+        if (i == 1) osk_magic_gmst_set(&M.gmst, "fMagicDualCastingCostBase", 9.f);
+        if (i == 2) osk_magic_gmst_set(&M.gmst, "fMagicDualCastingTimeBase", 1.f);
+        g_perks[g_perk_n++] = osk_perk_dual_cast_for_skill(OSK_AVI_RESTORATION);
+        OskMagicSpell s = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 1.f, 0.f, 0), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
+        s.skill = OSK_AVI_RESTORATION, s.charge_time = 0.5f;
+        osk_magic_equip(&M, OSK_MAGIC_HAND_LEFT, &s), osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s);
+        F.held[0] = F.held[1] = 1;
+        when[i] = 0.f;
+        while (g_av[0].cur[OSK_AV_MAGICKA] >= 100.f && when[i] < 5.f) {
+            run(DT), when[i] += DT;
+            if (when[i] > (i == 2 ? 1.7f : 0.7f)) F.held[0] = F.held[1] = 0;
+        }
+        left[i] = g_av[0].cur[OSK_AV_MAGICKA];
+        CHECK(when[i] < 5.f);
+    }
+    NEAR(left[0] - left[1], 9.f, 1e-2f);
+    NEAR(left[0], left[2], 1e-2f);
+    CHECK(when[2] > when[0] + 0.8f);
+}
+
+/* Resistances: fire, frost and shock up to 85 %, then magic's 85 % on what is left; poison and disease their own, whole. */
+static void test_resistances(void) {
+    OskMagicGmst g;
+    osk_magic_gmst_defaults(&g);
+    f32 r[OSK_MAGIC_RES_COUNT] = {0};
+    static const struct { s32 av; int i; } k[] = {{40, OSK_MAGIC_RES_POISON}, {41, OSK_MAGIC_RES_FIRE}, {42, OSK_MAGIC_RES_SHOCK},
+                                                  {43, OSK_MAGIC_RES_FROST}, {44, OSK_MAGIC_RES_MAGIC}, {45, OSK_MAGIC_RES_DISEASE}};
+    for (u32 i = 0; i < 6; i++) CHECK(osk_magic_resist_index(k[i].av) == k[i].i);
+    CHECK(osk_magic_resist_index(39) == -1 && osk_magic_resist_index(46) == -1);
+    r[OSK_MAGIC_RES_FIRE] = 50.f, r[OSK_MAGIC_RES_MAGIC] = 20.f, r[OSK_MAGIC_RES_POISON] = 30.f;
+    NEAR(osk_magic_resist_mult(r, 41, &g), 0.5f * 0.8f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 40, &g), 0.7f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 45, &g), 1.f, 1e-5f);
+    r[OSK_MAGIC_RES_FIRE] = 200.f, r[OSK_MAGIC_RES_POISON] = r[OSK_MAGIC_RES_DISEASE] = 100.f;
+    NEAR(osk_magic_resist_mult(r, 41, &g), 0.15f * 0.8f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 40, &g), 0.f, 1e-5f);
+    NEAR(osk_magic_resist_mult(r, 45, &g), 0.f, 1e-5f);
+    /* and in a spell: a poison does not care about magic resistance, a weakness makes it worse */
+    OskMagicEffect e = effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 20.f, 0.f, HOSTILE);
+    e.resist_av = 40;
+    const OskMagicSpell s = spell(e, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    static const struct { f32 poison, magic, took; } w[] = {{0.f, 50.f, 20.f}, {50.f, 0.f, 10.f}, {-50.f, 0.f, 30.f}, {100.f, 0.f, 0.f}};
+    for (u32 i = 0; i < 4; i++) {
+        world();
+        g_res[1][OSK_MAGIC_RES_POISON] = w[i].poison, g_res[1][OSK_MAGIC_RES_MAGIC] = w[i].magic;
+        cast_on(&s, 0, FOE);
+        NEAR(100.f - g_av[1].cur[OSK_AV_HEALTH], w[i].took, 1e-3f);
+    }
 }
 
 static void test_queries(void) {
@@ -1633,6 +1945,9 @@ int main(void) {
     test_peak();
     test_perk_entries();
     test_settings();
+    test_more_perk_entries();
+    test_more_settings();
+    test_resistances();
     test_queries();
     test_dual_and_perks();
     test_walls_and_beams();

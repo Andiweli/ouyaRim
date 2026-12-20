@@ -108,11 +108,24 @@ f32 osk_stealth_sneak_attack_mult_perks(const OskPerkOwner *attacker, u32 weapon
     return attacker ? osk_perk_value3(attacker, OSK_EP_MODIFY_SNEAK_ATTACK_MULT, weapon_form, target_ref, base) : base;
 }
 
+static f32 light_on(const OskStealthGmst *g, const OskStealthIn *in) {
+    if (in->has_light_level) return st_clamp(in->light_level, 0.05f, 1.f);
+    return in->exterior ? g->light_exterior_mult + (1.f - g->light_exterior_mult) * st_clamp(in->daylight, 0.f, 1.f) : INTERIOR_LIGHT;
+}
+
 void osk_stealth_apply_perks(OskStealthIn *in, const OskPerkOwner *sneaker, u32 observer_ref) {
     if (!in || !sneaker) return;
     const f32 noise = in->silence_perk ? 0.f : 1.f - st_clamp(in->muffle, 0.f, 1.f);
     in->muffle = 1.f - st_clamp(osk_perk_value2(sneaker, OSK_EP_MOD_DETECTION_MOVEMENT, observer_ref, noise), 0.f, 1.f);
     in->sneak_skill = osk_perk_value2(sneaker, OSK_EP_MODIFY_DETECTION_SNEAK_SKILL, observer_ref, in->sneak_skill);
+    if (osk_perks_entry_count(sneaker, OSK_EP_MOD_DETECTION_LIGHT)) {
+        OskStealthGmst g;
+        osk_stealth_gmst_defaults(&g);
+        in->light_level = osk_perk_value2(sneaker, OSK_EP_MOD_DETECTION_LIGHT, observer_ref, light_on(&g, in));
+        in->has_light_level = 1;
+    }
+    /* TESV.exe 0x598970: any answer but 0 makes a runner as quiet as a walker */
+    if (osk_perk_value1(sneaker, OSK_EP_IGNORE_RUNNING_DURING_DETECTION, 0.f) != 0.f) in->sprinting = 0;
 }
 
 int osk_stealth_can_sneak_attack(int sneaking, f32 detection) {
@@ -167,13 +180,7 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
     if (out_los) *out_los = 0;
     if (out_heard_sound) *out_heard_sound = 0;
     const f32 maxd = g->max_distance * (in->exterior ? g->exterior_dist_mult : 1.f);
-    f32 light;
-    if (in->has_light_level) {
-        light = st_clamp(in->light_level, 0.05f, 1.f);
-    } else {
-        const f32 day = st_clamp(in->daylight, 0.f, 1.f);
-        light = in->exterior ? g->light_exterior_mult + (1.f - g->light_exterior_mult) * day : INTERIOR_LIGHT;
-    }
+    const f32 light = light_on(g, in);
     const int moving = in->sprinting || in->speed > 10.f;
     const f32 move_base = in->sprinting ? g->running_mult : (moving ? 1.f : STILL_MULT);
     const f32 eff_muffle = in->silence_perk ? 1.f : st_clamp(in->muffle, 0.f, 1.f);
@@ -219,6 +226,10 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
     f32 pts;
     if (has_los && !in->invisible) {
         pts = 100.f * dist_f * light * (g->light_mult / REF_LIGHT_MULT) * vis_move * skill + g->base_value;
+        if (o->blindness > 0.f) { /* TESV.exe 0x6d9eae: what it sees counts (100 - Blindness) %, what it hears stays */
+            const f32 seen = 1.f - st_clamp(o->blindness * 0.01f, 0.f, 1.f), snd = 100.f * dist_f * g->sound_los_mult * sound_move * skill + g->base_value;
+            if (pts > snd) pts = snd + (pts - snd) * seen;
+        }
     } else {
         pts = 100.f * dist_f * g->sound_los_mult * sound_move * skill + g->base_value;
     }

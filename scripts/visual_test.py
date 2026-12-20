@@ -372,13 +372,12 @@ def run_vita_visual(args) -> int:
     sheet_items: list[tuple[str, Path]] = []
     hw_summary = {}
 
-    # 1. Run fast 4-scene visual route suite with route_shots.txt capturing settled frames
-    print("[visual-vita] Pass 1: running bench/routes_visual (4 scenes + route_shots.txt) on physical Vita...", flush=True)
+    # 1. Run fast 4-scene visual route suite WITHOUT route_shots.txt so BMP disk stalls never skew 60-FPS telemetry!
+    print("[visual-vita] Pass 1: running bench/routes_visual (clean 60-FPS telemetry, no BMP stalls) on physical Vita...", flush=True)
     cmd = [
         sys.executable, "scripts/vita_usb.py", "run",
         "--eboot", "--allow-dirty",
         "--routes", "bench/routes_visual",
-        "--file", "route_shots.txt=90 165",
         "--file", "gfx_gpu_timing=60",
         "--timeout", "10",
         "--tag", f"{tag}_routes",

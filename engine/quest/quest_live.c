@@ -113,6 +113,34 @@ void osk_q_live_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 
     const int friendly = (mate && *mate && (aggressor == OSK_PLAYER_REF || victim == OSK_PLAYER_REF)) || osk_q_actor_relation(qs, victim, aggressor) >= 2;
     if (friendly && (l = osk_q_live_set(qs, victim, OSK_QLIVE_FRIEND_HIT, OSK_Q_LIVE_STAYS)) != NULL) l->v += 1.f;
 }
+/* [ASSUMED] as long as the shouting lasts: the game runs its "alarm" package for it */
+#define ALARM_S 10.f
+void osk_q_live_alarm(OskQuestSys *qs, u32 who, u32 criminal) {
+    QLive *l = who && who != OSK_PLAYER_REF ? osk_q_live_set(qs, who, OSK_QLIVE_ALARMED, ALARM_S) : NULL;
+    if (l) l->a = criminal;
+}
+#define WARN_S 60.f /* [ASSUMED] a warning older than that is forgotten */
+int osk_quest_trespass_level(OskQuestSys *qs, u32 warner) {
+    const QLive *l = qs ? osk_q_live(qs, warner, OSK_QLIVE_WARNS) : NULL;
+    return l ? (int)l->v : -1;
+}
+void osk_quest_trespass_warned(OskQuestSys *qs, u32 warner, u32 who) {
+    if (!qs || !warner || !who) return;
+    const QLive *had = osk_q_live(qs, warner, OSK_QLIVE_WARNS);
+    const f32 level = had && had->a == who ? (had->v < 2.f ? had->v + 1.f : 2.f) : 0.f;
+    QLive *l = osk_q_live_set(qs, warner, OSK_QLIVE_WARNS, WARN_S);
+    if (l) { l->a = who; l->v = level; }
+    u32 cell = 0;
+    osk_q_ref_loc(qs, who, NULL, NULL, NULL, &cell);
+    l = osk_q_live_set(qs, who, OSK_QLIVE_TRESPASS, OSK_Q_LIVE_STAYS); /* while they stay (IsTrespassing) */
+    if (l) l->a = cell;
+}
+void osk_q_live_reported(OskQuestSys *qs, u32 victim, u32 trespasser) { /* no more warnings: they call the guards */
+    osk_quest_trespass_warned(qs, victim, trespasser);
+    QLive *l = victim ? osk_q_live(qs, victim, OSK_QLIVE_WARNS) : NULL;
+    if (l) l->v = 2.f;
+    osk_q_live_alarm(qs, victim, trespasser);
+}
 void osk_q_live_combat_over(OskQuestSys *qs, u32 actor) {
     osk_q_live_clear(qs, actor, OSK_QLIVE_HIT);
     osk_q_live_clear(qs, actor, OSK_QLIVE_FRIEND_HIT);
@@ -150,6 +178,21 @@ static void look_for_bodies(OskQuestSys *qs) {
 }
 void osk_q_live_step(OskQuestSys *qs, f32 dt) {
     qs->last_dt = dt;
+    if (dt > 0.f) { /* the player's speed, and whether a door just took them somewhere else */
+        const int same = qs->player_seen && qs->player_was_cell == qs->player_cell && (qs->player_cell || qs->player_was_world == qs->player_world);
+        f32 d2 = 0.f;
+        for (int i = 0; i < 3; i++) {
+            const f32 d = qs->player_pos[i] - qs->player_was[i];
+            d2 += d * d;
+            qs->player_vel[i] = d / dt;
+            qs->player_was[i] = qs->player_pos[i];
+        }
+        if (!same || d2 > 512.f * 512.f) memset(qs->player_vel, 0, sizeof qs->player_vel); /* that was no walk */
+        qs->player_new_space = qs->player_seen && !same;
+        qs->player_was_world = qs->player_world;
+        qs->player_was_cell = qs->player_cell;
+        qs->player_seen = 1;
+    }
     for (u32 i = 0; i < qs->nlive;) {
         QLive *l = &qs->live[i];
         if (l->until > qs->fx_clock) { i++; continue; }

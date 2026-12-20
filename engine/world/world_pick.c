@@ -60,12 +60,29 @@ static int ray_box(const f32 o[3], const f32 d[3], const f32 mn[3], const f32 mx
     *t = t0;
     return 1;
 }
+/* True if the ray [0, max_t] intersects the axis-aligned box [mn, mx] (including origin inside box pointing any direction). */
+static int ray_aabb_hit(const f32 o[3], const f32 d[3], const f32 mn[3], const f32 mx[3], f32 max_t) {
+    f32 t0 = 0.f, t1 = max_t;
+    for (int a = 0; a < 3; a++) {
+        if (fabsf(d[a]) < 1e-12f) {
+            if (o[a] < mn[a] || o[a] > mx[a]) return 0;
+            continue;
+        }
+        f32 x = (mn[a] - o[a]) / d[a], y = (mx[a] - o[a]) / d[a];
+        if (x > y) { const f32 s = x; x = y, y = s; }
+        if (x > t0) t0 = x;
+        if (y < t1) t1 = y;
+        if (t0 > t1) return 0;
+    }
+    return t1 >= 0.f;
+}
 static int ray_sphere(const f32 o[3], const f32 d[3], const f32 s[4], f32 *t) { /* unit d */
     const f32 v[3] = {s[0] - o[0], s[1] - o[1], s[2] - o[2]}, b = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
     const f32 vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2], h = s[3] * s[3] - (vv - b * b);
-    if (h < 0.f || b < 0.f) return 0;
-    const f32 in = b - sqrtf(h);
-    *t = in > 0.f ? in : b;
+    if (h < 0.f) return 0;
+    const f32 sh = sqrtf(h);
+    if (b + sh < 0.f) return 0;
+    *t = b > sh ? b - sh : 0.f;
     return 1;
 }
 /* A mesh at `world`, whose axes all have the same length. */
@@ -158,15 +175,13 @@ int osk_world_pick_ref(const f32 origin[3], const f32 dir[3], f32 max_dist, u32 
     const u32 slots = w_cell_slots();
     for (u32 ci = 0; ci < slots; ci++) {
         WCellRefs v;
-        f32 t;
-        int axis;
         if (!w_cell_refs(ci, &v)) continue;
         for (int a = 0; a < 3; a++) v.bmin[a] -= 64.f, v.bmax[a] += 64.f;
-        if (!ray_box(origin, d, v.bmin, v.bmax, &t, &axis) || (axis >= 0 && t > p.best)) continue;
+        if (!ray_aabb_hit(origin, d, v.bmin, v.bmax, p.best)) continue;
         for (u32 k = 0; k < v.n4; k++) {
             const f32 x = v.x[k] - origin[0], y = v.y[k] - origin[1], z = v.z[k] - origin[2], r = v.r[k];
             const f32 b = x * d[0] + y * d[1] + z * d[2];
-            if (r <= 0.f || b < 0.f || b - r > p.best || x * x + y * y + z * z - b * b > r * r) continue;
+            if (r <= 0.f || b + r < 0.f || b - r > p.best || x * x + y * y + z * z - b * b > r * r) continue;
             const u32 ri = v.src[k];
             f32 pos[3], rot[3];
             if ((v.bits[0] && v.bits[0][ri >> 5] >> (ri & 31u) & 1u) || (v.bits[1] && v.bits[1][ri >> 5] >> (ri & 31u) & 1u)) continue;

@@ -2,6 +2,7 @@
 #include "magic/magic.h"
 
 #include "core/profile.h"
+#include "game/combat_perks.h"
 #include "game/perk_engine.h"
 #include "game/perks.h"
 
@@ -41,6 +42,11 @@ void osk_magic_gmst_defaults(OskMagicGmst *g) {
     g->grab_draw_speed = 100.f;
     g->grab_min_distance = 90.f;
     g->grab_throw = 25.f;
+    g->pc_cost_mult = 1.f;
+    g->dispel_mult = 5.f;
+    g->max_summons = 1.f;
+    g->player_slow_mult = 0.6f;
+    g->tk_distance_mult = 1.f;
 }
 
 typedef struct { const char *name; size_t off; } MGmstField;
@@ -74,6 +80,13 @@ static const MGmstField kFields[] = {
     {"fMagicGrabActorDrawSpeed", offsetof(OskMagicGmst, grab_draw_speed)},
     {"fMagicGrabActorMinDistance", offsetof(OskMagicGmst, grab_min_distance)},
     {"fMagicGrabActorThrowForce", offsetof(OskMagicGmst, grab_throw)},
+    {"fMagicCasterPCSkillCostMult", offsetof(OskMagicGmst, pc_cost_mult)},
+    {"fMagicDualCastingCostBase", offsetof(OskMagicGmst, dual_cost_base)},
+    {"fMagicDualCastingTimeBase", offsetof(OskMagicGmst, dual_time_base)},
+    {"fMagicDispelMagnitudeMult", offsetof(OskMagicGmst, dispel_mult)},
+    {"iMaxSummonedCreatures", offsetof(OskMagicGmst, max_summons)},
+    {"fVATSPlayerMagicTimeSlowdownMult", offsetof(OskMagicGmst, player_slow_mult)},
+    {"fMagicTelekinesiDistanceMult", offsetof(OskMagicGmst, tk_distance_mult)},
 };
 
 int osk_magic_gmst_set(OskMagicGmst *g, const char *name, f32 value) {
@@ -133,7 +146,7 @@ f32 osk_magic_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g) {
     f32 x = skill * g->skill_cost_base;
     f32 k = 1.f - (x > 0.f ? powf(x, g->skill_cost_scale) : 0.f);
     if (k < 0.f) k = 0.f;
-    return base_cost * k;
+    return base_cost * k * g->pc_cost_mult;
 }
 
 f32 osk_magic_npc_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g) {
@@ -149,6 +162,8 @@ f32 osk_magic_npc_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g) {
 
 int osk_magic_resist_index(s32 av) {
     switch (av) {
+    case 40: return OSK_MAGIC_RES_POISON;
+    case 45: return OSK_MAGIC_RES_DISEASE;
     case 41: return OSK_MAGIC_RES_FIRE;
     case 42: return OSK_MAGIC_RES_SHOCK;
     case 43: return OSK_MAGIC_RES_FROST;
@@ -165,6 +180,8 @@ static f32 one_res(f32 r, f32 max) {
 f32 osk_magic_resist_mult(const f32 resist[OSK_MAGIC_RES_COUNT], s32 resist_av, const OskMagicGmst *g) {
     if (!resist) return 1.f;
     int i = osk_magic_resist_index(resist_av);
+    if (i == OSK_MAGIC_RES_POISON || i == OSK_MAGIC_RES_DISEASE) /* no magic, and the dead are immune: up to 100 % */
+        return one_res(resist[i], 100.f);
     f32 k = i >= 0 && i != OSK_MAGIC_RES_MAGIC ? one_res(resist[i], g->max_resist) : 1.f;
     /* magic resistance applies to every hostile spell effect (UESP Skyrim:Magic Resistance; from memory, the page
      * refused automated access on 2026-12-08) */
@@ -297,6 +314,7 @@ static void emit_special(OskMagic *m, u32 id, OskMagicSpecialKind kind, u32 spel
     se.duration = dur;
     se.area = area;
     se.caster = m->event_caster;
+    se.also_cast = m->also_cast;
     if (pos) memcpy(se.pos, pos, sizeof se.pos);
     m->hooks.special(m->hooks.user, id, &se);
 }
@@ -412,8 +430,16 @@ f32 osk_magic_ward_absorb_dir(OskMagic *m, f32 incoming_damage, const f32 travel
             if (dot < cosf(half_deg * 0.017453293f)) return incoming_damage;
         }
     }
-    if (has_perk(m, OSK_PERK_WARD_ABSORB) && magicka_restored) {
-        *magicka_restored = incoming_damage * 0.25f;
+    if (magicka_restored) { /* TESV.exe 0x6ecfe6: a share of what the ward took, not of what went through */
+        const f32 took = incoming_damage < m->ward_power ? incoming_damage : m->ward_power;
+        f32 share = !m->perks && has_perk(m, OSK_PERK_WARD_ABSORB) ? 0.25f : 0.f;
+        for (int h = 0; h < OSK_MAGIC_HANDS && m->perks; h++) {
+            const OskMagicSpell *w = m->hand[h].spell;
+            if (!w || !w->is_ward) continue;
+            const f32 v = osk_perk_value2(m->perks, OSK_EP_MODIFY_WARD_MAGICKA_ABSORPTION_PCT, w->form_id, 0.f);
+            if (v > share) share = v;
+        }
+        *magicka_restored = took * share;
     }
     if (incoming_damage <= m->ward_power) {
         m->ward_power -= incoming_damage;
@@ -480,6 +506,37 @@ f32 osk_magic_time_scale(const OskMagic *m) {
     return best;
 }
 
+f32 osk_magic_player_time_scale(const OskMagic *m) { /* TESV.exe 0x66cb82 */
+    if (!m || !m->active_n) return 1.f;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        const OskMagicActive *a = &m->active[i];
+        if (a->remaining <= 0.f || a->caster || a->kind != OSK_MAGIC_ACT_STATUS || a->archetype != OSK_MGEF_ARCH_SLOW_TIME) continue;
+        const f32 v = m->perks ? osk_perk_value2(m->perks, OSK_EP_MODIFY_PLAYER_MAGIC_SLOWDOWN, a->spell, m->gmst.player_slow_mult)
+                               : m->gmst.player_slow_mult;
+        return v > 0.f ? v : 0.f;
+    }
+    return 1.f;
+}
+
+u32 osk_magic_summon_limit(const OskMagic *m, u32 spell) { /* TESV.exe 0x725849 */
+    if (!m) return 1u;
+    f32 v = m->gmst.max_summons;
+    if (m->perks) v = osk_perk_value2(m->perks, OSK_EP_MODIFY_COMMANDED_ACTOR_LIMIT, spell, v);
+    else if (has_perk(m, OSK_PERK_TWIN_SOULS)) v = 2.f;
+    return v > 0.f ? (u32)(v + 0.5f) : 0u;
+}
+
+f32 osk_magic_telekinesis_damage(const OskMagic *m, u32 target_ref, f32 damage) { /* TESV.exe 0x798dbd */
+    const f32 v = m && m->perks ? osk_perk_value2(m->perks, OSK_EP_MODIFY_TELEKINESIS_DAMAGE, target_ref, damage) : damage;
+    return v > 0.f ? v : 0.f;
+}
+
+int osk_magic_shout_ok(const OskMagic *m) { /* TESV.exe 0x73ca77 */
+    if (!m) return 0;
+    if (!(m->form_beast || m->form_lord) || !m->perks || !osk_perks_entry_count(m->perks, OSK_EP_MOD_SHOUT_OK)) return 1;
+    return osk_perk_value1(m->perks, OSK_EP_MOD_SHOUT_OK, 0.f) > 0.f;
+}
+
 void osk_magic_break_invisibility(OskMagic *m, u32 target) {
     if (no_effects(m, target)) return;
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
@@ -498,6 +555,20 @@ u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag) {
         OskMagicActive *a = &m->active[i];
         if (a->remaining <= 0.f || a->target != target) continue;
         if (max_mag > 0.f && fabsf(a->peak ? a->second_w : a->rate) > max_mag) continue;
+        end_active_slot(m, a);
+        n++;
+    }
+    return n;
+}
+
+#define SPEL_SCROLL 13
+u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude) { /* TESV.exe 0x65bc30 */
+    if (no_effects(m, target)) return 0;
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        OskMagicActive *a = &m->active[i];
+        if (a->remaining <= 0.f || a->target != target || (a->spell_type != OSK_SPEL_SPELL && a->spell_type != SPEL_SCROLL)) continue;
+        if (a->cost > magnitude * m->gmst.dispel_mult) continue;
         end_active_slot(m, a);
         n++;
     }
@@ -558,6 +629,7 @@ static OskMagicActive *start_active(OskMagic *m, const OskMagicSpell *s, const O
     a->shader = e->hit_shader;
     a->magnitude = mag;
     a->spell_type = s->type;
+    a->cost = s->base_cost;
     a->keyword_n = e->keyword_n;
     memcpy(a->keywords, e->keywords, sizeof a->keywords);
     return a;
@@ -692,14 +764,18 @@ static int tk_hold(OskMagic *m, const OskMagicSpell *s, const OskMagicEffect *e,
     const OskMagicGmst *g = &m->gmst;
     int started = 0;
     if (!m->tk.held) {
+        /* TESV.exe 0x733db1: the reach; 0x66f1ed: the multiplier of the damage, the dual cast's own in place of the other */
+        const f32 reach = g->tk_distance_mult * (m->perks ? osk_perk_value1(m->perks, OSK_EP_MODIFY_TELEKINESIS_DISTANCE, g->tk_distance) : g->tk_distance);
+        f32 dmult = dual ? g->tk_dual_damage : g->tk_damage_mult;
+        if (m->perks) dmult = osk_perk_value1(m->perks, OSK_EP_MODIFY_TELEKINESIS_DAMAGE_MULT, dmult);
         OskMagicRefInfo ri;
         memset(&ri, 0, sizeof ri);
-        if (!m->hooks.aim_ref || !m->hooks.aim_ref(m->hooks.user, OSK_MREF_ITEM, m->aim_origin, m->aim_dir, g->tk_distance, &ri) || !ri.ref)
+        if (!m->hooks.aim_ref || !m->hooks.aim_ref(m->hooks.user, OSK_MREF_ITEM, m->aim_origin, m->aim_dir, reach, &ri) || !ri.ref)
             return 0;
         memset(&m->tk, 0, sizeof m->tk);
         m->tk.ref = ri.ref, m->tk.spell = s->form_id, m->tk.mgef = e->mgef, m->tk.held = 1, m->tk.dual = (u8)dual;
-        m->tk.dist = ri.dist < g->tk_distance_min ? g->tk_distance_min : ri.dist > g->tk_distance ? g->tk_distance : ri.dist;
-        m->tk.damage = (g->tk_damage_base + mag) * g->tk_damage_mult * (dual ? g->tk_dual_damage : 1.f);
+        m->tk.dist = ri.dist < g->tk_distance_min ? g->tk_distance_min : ri.dist > reach ? reach : ri.dist;
+        m->tk.damage = (g->tk_damage_base + mag) * dmult;
         m->tk.speed = g->tk_throw * (dual ? g->tk_dual_throw : 1.f);
         special_at(m, ri.ref, OSK_MSPEC_TELEKINESIS, s, e->mgef, e->archetype, 1, (u8)dual, mag, m->tk.dist, ri.pos, m->aim_dir, 0.f, m->tk.damage);
         started = 1;
@@ -793,11 +869,22 @@ static u32 bits_if(const OskMagicSpell *s, int area) { /* effects with an area (
     return b;
 }
 
-/* "Mod Spell Magnitude" and "Mod Spell Duration" of the caster's perk entries on one effect. */
-static void entry_factors(const OskPerkOwner *po, const OskMagicSpell *s, const OskMagicEffect *e, u32 target_ref, f32 *mag, f32 *kdur) {
-    if (!po) return;
-    if (*mag > 0.f) *mag = osk_perk_value3(po, OSK_EP_MOD_SPELL_MAGNITUDE, s->form_id, target_ref, *mag);
-    if (e->duration > 0.f) *kdur *= osk_perk_value3(po, OSK_EP_MOD_SPELL_DURATION, s->form_id, target_ref, e->duration) / e->duration;
+/* Perk entries on one effect, in the order of TESV.exe 0x654a90: "Mod Spell Duration" and "Mod Spell Magnitude" of the caster,
+ * then "Mod Incoming Spell Duration" and "Mod Incoming Spell Magnitude" of the target. Either may be NULL. */
+static void entry_factors(const OskPerkOwner *po, const OskPerkOwner *to, const OskMagicSpell *s, const OskMagicEffect *e, u32 target_ref,
+                          f32 *mag, f32 *kdur) {
+    if (!po && !to) return;
+    if (e->duration > 0.f) {
+        f32 d = e->duration;
+        if (po) d = osk_perk_value3(po, OSK_EP_MOD_SPELL_DURATION, s->form_id, target_ref, d);
+        if (to) d = osk_perk_value2(to, OSK_EP_MOD_INCOMING_SPELL_DURATION, s->form_id, d);
+        *kdur *= d > 0.f ? d / e->duration : 0.f;
+    }
+    if (*mag > 0.f) {
+        if (po) *mag = osk_perk_value3(po, OSK_EP_MOD_SPELL_MAGNITUDE, s->form_id, target_ref, *mag);
+        if (to) *mag = osk_perk_value2(to, OSK_EP_MOD_INCOMING_SPELL_MAGNITUDE, s->form_id, *mag);
+        if (*mag < 0.f) *mag = 0.f;
+    }
 }
 
 /* Applies the effects in `only` to one actor. base: 1 for a fire and forget cast, dt for a concentration frame. */
@@ -867,6 +954,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
     /* Only apply player perks when the caster is the player (never when an enemy casts at the player!). */
     const OskPerkOwner *po = caster_is_player ? m->perks : NULL; /* its entries, or else the perks by name */
     const int by_name = caster_is_player && !po;
+    const OskPerkOwner *to = id == 0 ? m->perks : ti.perks;
     const u32 target_ref = id || !po ? id : po->ref;
     f32 pmag = 1.f, pdur = (by_name && s->skill == OSK_AV_ALTERATION && has_perk(m, OSK_PERK_STABILITY)) ? 1.5f : 1.f;
     if (by_name && (ti.type_flags & OSK_MTGT_UNDEAD) && has_perk(m, OSK_PERK_NECROMAGE)) pmag = 1.25f, pdur *= 1.5f;
@@ -877,7 +965,9 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
         f32 kmag, kdur;
         dual_factors(m, s, e, dual, &kmag, &kdur);
         f32 mag = e->magnitude * kmag * pmag;                 /* per cast, or per second */
-        entry_factors(po, s, e, target_ref, &mag, &kdur);
+        entry_factors(po, to, s, e, target_ref, &mag, &kdur);
+        f32 weight2 = e->second_av_weight;                    /* TESV.exe 0x65bde9: "Mod Secondary Value Weight" */
+        if (po && e->second_av >= 0) weight2 = osk_perk_value3(po, OSK_EP_MOD_SECONDARY_VALUE_WEIGHT, s->form_id, target_ref, weight2);
         const f32 amount = mag * base;                        /* this call's share */
         const f32 durk = kdur * pdur;
         const u32 applied0 = applied;
@@ -901,7 +991,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                 if (!(w ? second_mod : first_mod)) continue;
                 const s32 av = w ? e->second_av : e->av;
                 const int ai = w ? avi2 : avi;
-                f32 v = mag * (fire_forget ? base : 1.f) * (w ? e->second_av_weight : 1.f);
+                f32 v = mag * (fire_forget ? base : 1.f) * (w ? weight2 : 1.f);
                 if (!det && caster_is_player) v *= mage_armor_mult(m, &ti, s, av);
                 const f32 delta = det ? -v : v;
                 OskMagicActive *a = start_active(m, s, e, caster_id, id, OSK_MAGIC_ACT_RECOVER, av, v, NULL);
@@ -931,7 +1021,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                 if (fire_forget && e->duration > 0.f && e->archetype != OSK_MGEF_ARCH_ABSORB) { /* damage over time */
                     const f32 rate = amount * elem_mult * mult;
                     OskMagicActive *a = start_active(m, s, e, caster_id, id, OSK_MAGIC_ACT_VALUE, e->av, rate, NULL);
-                    a->av = (u8)avi, a->second_av = (u8)(avi2 < 0 ? 255 : avi2), a->second_w = e->second_av_weight;
+                    a->av = (u8)avi, a->second_av = (u8)(avi2 < 0 ? 255 : avi2), a->second_w = weight2;
                     a->rate = -rate, a->remaining = e->duration * durk;
                 } else {
                     f32 amt = amount * elem_mult * mult;
@@ -947,7 +1037,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                     }
                     f32 dealt_hp = hurt(&ti, avi, amt, &ev.killed);
                     ev.damage += dealt_hp;
-                    if (avi2 >= 0) hurt(&ti, avi2, amt * e->second_av_weight, NULL);
+                    if (avi2 >= 0) hurt(&ti, avi2, amt * weight2, NULL);
                     if (ev.killed && e->gate.perk == OSK_PERK_DISINTEGRATE)
                         emit_special(m, id, OSK_MSPEC_DISINTEGRATE, s->form_id, e->mgef, 0, e->archetype, 1, is_dual, amt, 0.f, 0.f, pos);
                     /* Absorb archetype: restore caster's matching AV (Health/Magicka/Stamina) by absorbed amount. */
@@ -982,7 +1072,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                     const f32 raw = amount * heal_mult;
                     f32 h = heal(&ti, avi, raw);
                     ev.restored += h;
-                    if (avi2 >= 0) ev.restored += heal(&ti, avi2, raw * e->second_av_weight);
+                    if (avi2 >= 0) ev.restored += heal(&ti, avi2, raw * weight2);
                     if (avi == OSK_AV_HEALTH) {
                         m->st.healed += h;
                         /* Respite perk: healing spells also restore Stamina by the same amount. */
@@ -1098,8 +1188,10 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             OskMagicActive *a = start_active(m, s, e, caster_id, id, OSK_MAGIC_ACT_STATUS, -1, mag, NULL);
             a->rate = e->magnitude;
             a->remaining = final_dur;
+            m->also_cast = po && e->archetype == OSK_MGEF_ARCH_REANIMATE ? osk_cperk_reanimate_spell(po, s->form_id, id) : 0u;
             emit_special(m, id, special_kind_for_arch(e->archetype), s->form_id, e->mgef, e->assoc, e->archetype, 1,
                          is_dual, fire_forget ? amount : mag, final_dur, (f32)e->area, pos);
+            m->also_cast = 0;
             applied++;
             break;
         }
@@ -1134,7 +1226,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             break;
         }
         case OSK_MGEF_ARCH_DISPEL: {
-            osk_magic_dispel(m, id, e->magnitude);
+            osk_magic_dispel_effect(m, id, mag);
             emit_special(m, id, OSK_MSPEC_DISPEL, s->form_id, e->mgef, 0, e->archetype, 1, is_dual, e->magnitude, 0.f, 0.f, pos);
             applied++;
             break;
@@ -1486,6 +1578,14 @@ static u32 apply_self(OskMagic *m, const OskMagicSpell *s, f32 base, int dual, c
     return hit;
 }
 
+/* TESV.exe 0x660f60: how far away a rune or a summon can be put (Rune Master x5, Summoner x2 and x3). */
+static f32 location_range(const OskMagic *m, const OskMagicSpell *s, f32 range) {
+    if (m->perks) return osk_perk_value2(m->perks, OSK_EP_MODIFY_SPELL_RANGE_LOC, s->form_id, range);
+    for (u32 k = 0; k < s->effect_count; k++)
+        if (s->effects[k].archetype == OSK_MGEF_ARCH_SUMMON) return range * osk_perk_summon_range_mult(m->hooks.has_perk, m->hooks.user);
+    return range;
+}
+
 static void spawn_projectile_ex(OskMagic *m, const OskMagicSpell *s, const f32 o[3], const f32 dir[3], int wave, int dual) {
     OskMagicProjectile *p = NULL;
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ && !p; i++)
@@ -1508,7 +1608,8 @@ static void spawn_projectile_ex(OskMagic *m, const OskMagicSpell *s, const f32 o
     f32 v = pd->speed > 0.f ? pd->speed : 1500.f;
     madd(p->vel, (f32[3]){0, 0, 0}, dir, v);
     p->range = pd->range > 0.f ? pd->range : 4096.f;
-    if (!wave && p->range > 6000.f) p->range = 6000.f; /* slice budget: missiles live <= 6000 units */
+    if (s->delivery == OSK_DELIVERY_TARGET_LOCATION) p->range = location_range(m, s, p->range);
+    if (!wave && p->range > 6000.f && s->delivery != OSK_DELIVERY_TARGET_LOCATION) p->range = 6000.f; /* slice budget: missiles live <= 6000 units */
     m->st.projectiles_fired++;
     play(m, pd->sound, o, 0);
 }
@@ -1551,7 +1652,7 @@ static void cast_release_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFrameI
                             const f32 dir[3], int dual) {
     const OskMagicSpell *s = c->spell;
     const f32 xp_mult = dual ? dual_cost_mult(m) : 1.f;
-    const f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * xp_mult;
+    const f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * xp_mult + (dual ? m->gmst.dual_cost_base : 0.f);
     if (in->caster_av) drain(in->caster_av, cost, &m->gmst);
     play(m, s->sounds[OSK_MGEF_SND_RELEASE], origin, 0);
     c->casts++;
@@ -1665,6 +1766,7 @@ int osk_magic_can_dual_cast(const OskMagic *m) {
     if (!m) return 0;
     const OskMagicSpell *s0 = m->hand[0].spell, *s1 = m->hand[1].spell;
     if (!s0 || !s1 || s0->form_id != s1->form_id || (s0->flags & OSK_SPEL_F_NO_DUAL_MOD)) return 0;
+    if (m->perks) return osk_perk_value2(m->perks, OSK_EP_CAN_DUAL_CAST_SPELL, s0->form_id, 0.f) != 0.f; /* TESV.exe 0x6ea1b7 */
     const u32 perk = osk_perk_dual_cast_for_skill(s0->skill);
     return perk && has_perk(m, perk);
 }
@@ -1690,7 +1792,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
     if (s->delivery != OSK_DELIVERY_SELF) aim_from(m->dual_origin, in, m->dual_dir);
     else memcpy(m->dual_dir, in->aim_dir, sizeof m->dual_dir);
 
-    f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m);
+    f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
     f32 mp = in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
     const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
     c0->t += in->dt;
@@ -1719,7 +1821,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
             }
             break;
         }
-        if (c0->t < s->charge_time * dual_time_mult(m)) break;
+        if (c0->t < s->charge_time * dual_time_mult(m) + m->gmst.dual_time_base) break;
         if (conc) {
             c0->state = c1->state = OSK_MAGIC_ST_CASTING;
             c0->t = c1->t = 0.f;
@@ -1907,7 +2009,7 @@ static void update_shout(OskMagic *m, const OskMagicFrameIn *in) {
     u32 level = 1 + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD2_S) + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD3_S);
     if (level > maxl) level = maxl;
     m->shout_hold = in->shout_held ? -1e9f : 0.f; /* fired: ignore the rest of this hold */
-    if (m->shout_cooldown > 0.f) { m->st.fizzles++; return; }
+    if (m->shout_cooldown > 0.f || !osk_magic_shout_ok(m)) { m->st.fizzles++; return; }
     fire_shout(m, level, in);
 }
 
@@ -1987,7 +2089,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
                     f32 km, kd;
                     dual_factors(m, s, e, p->dual, &km, &kd);
                     f32 mag = e->magnitude * km;
-                    entry_factors(m->perks, s, e, 0u, &mag, &kd);
+                    entry_factors(m->perks, NULL, s, e, 0u, &mag, &kd);
                     if (e->archetype == OSK_MGEF_ARCH_SUMMON || e->archetype == OSK_MGEF_ARCH_SPAWN_SCRIPTED_REF) {
                         const int sum = e->archetype == OSK_MGEF_ARCH_SUMMON;
                         const f32 dur = (e->duration > 0.f ? e->duration : 60.f) * kd * (sum && !m->perks && has_perk(m, OSK_PERK_ATROMANCY) ? 2.f : 1.f);
@@ -2270,7 +2372,7 @@ void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
             if (both_fresh) {
                 const OskMagicSpell *s = m->hand[0].spell;
                 const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
-                const f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m);
+                const f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
                 const f32 mp = in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
                 if (mp >= (conc ? cost * 0.1f : cost) && mp > 0.f) {
                     const int was_casting = conc && (m->hand[0].state == OSK_MAGIC_ST_CASTING || m->hand[1].state == OSK_MAGIC_ST_CASTING);

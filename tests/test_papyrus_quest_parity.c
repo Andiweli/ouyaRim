@@ -17,9 +17,11 @@
 #include <osk/records_door.h>
 #include <osk/records_magic.h>
 #include <osk/records_quest.h>
+#include <osk/records_subrec.h>
 #include <osk/script.h>
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,13 +65,13 @@ static u32 pool_add(Pool *p, const char *s) {
 }
 
 /* ---------------------------------------------------------------- scripts */
-#define MAX_NAMES 1400
-static char s_name[MAX_NAMES][48];
+#define MAX_NAMES 2400
+static char s_name[MAX_NAMES][64];
 static u32 s_names = 1; /* 0 = "" */
 static u32 name_id(const char *s) {
-    char low[48];
+    char low[64];
     u32 n = 0;
-    for (; s[n] && n < 47; n++) low[n] = (char)(s[n] >= 'A' && s[n] <= 'Z' ? s[n] + 32 : s[n]);
+    for (; s[n] && n < 63; n++) low[n] = (char)(s[n] >= 'A' && s[n] <= 'Z' ? s[n] + 32 : s[n]);
     low[n] = 0;
     for (u32 i = 0; i < s_names; i++) if (!strcmp(s_name[i], low)) return i;
     CHECK(s_names < MAX_NAMES);
@@ -81,7 +83,8 @@ typedef struct Nat { const char *cls, *fn, *args; char ret; u8 global; } Nat;
 static const Nat kNat[] = {
     {"test", "put", "o", 'n', 1}, {"test", "nap", "i", 'i', 1},
     {"utility", "wait", "f", 'n', 1}, {"utility", "waitgametime", "f", 'n', 1}, {"utility", "gametimetostring", "f", 's', 1},
-    {"objectreference", "playanimationandwait", "ss", 'b', 0}, {"objectreference", "waitforanimationevent", "s", 'b', 0},
+    {"objectreference", "playgamebryoanimation", "sbf", 'b', 0}, {"objectreference", "playsyncedanimationandwaitss", "ssoss", 'b', 0}, {"objectreference", "gettriggerobjectcount", "", 'i', 0},
+    {"objectreference", "isactivatechild", "o", 'b', 0}, {"objectreference", "playanimationandwait", "ss", 'b', 0}, {"objectreference", "waitforanimationevent", "s", 'b', 0},
     {"message", "show", "fffffffff", 'i', 0}, {"sound", "playandwait", "o", 'b', 0}, {"actor", "pathtoreference", "of", 'b', 0},
     {"actor", "showgiftmenu", "bobb", 'i', 0},
     {"effectshader", "play", "of", 'n', 0}, {"effectshader", "stop", "o", 'n', 0}, {"actor", "setallowflying", "b", 'n', 0}, {"actor", "isallowedtofly", "", 'b', 0},
@@ -201,7 +204,62 @@ static const Nat kNat[] = {
     {"weather", "getcurrentweathertransition", "", 'f', 1}, {"weather", "findweather", "i", 'o', 1}, {"imagespacemodifier", "apply", "f", 'n', 0}, {"imagespacemodifier", "remove", "", 'n', 0},
     {"imagespacemodifier", "popto", "of", 'n', 0}, {"imagespacemodifier", "applycrossfade", "f", 'n', 0}, {"imagespacemodifier", "removecrossfade", "f", 'n', 1},
     {"musictype", "add", "", 'n', 0}, {"musictype", "remove", "", 'n', 0}, {"sound", "play", "o", 'i', 0}, {"sound", "stopinstance", "i", 'n', 1},
-    {"visualeffect", "play", "ofo", 'n', 0}, {"visualeffect", "stop", "o", 'n', 0}};
+    {"visualeffect", "play", "ofo", 'n', 0}, {"visualeffect", "stop", "o", 'n', 0},
+    {"form", "registerforlos", "oo", 'n', 0}, {"form", "unregisterforlos", "oo", 'n', 0}, {"form", "registerforsinglelosgain", "oo", 'n', 0},
+    {"form", "registerforsingleloslost", "oo", 'n', 0}, {"form", "registerforsleep", "", 'n', 0}, {"form", "unregisterforsleep", "", 'n', 0},
+    {"form", "registerforanimationevent", "os", 'b', 0}, {"form", "unregisterforanimationevent", "os", 'n', 0}, {"form", "registerfortrackedstatsevent", "", 'n', 0},
+    {"form", "unregisterfortrackedstatsevent", "", 'n', 0}, {"activemagiceffect", "dispel", "", 'n', 0}, {"activemagiceffect", "getcasteractor", "", 'o', 0},
+    {"activemagiceffect", "gettargetactor", "", 'o', 0}, {"activemagiceffect", "addinventoryeventfilter", "o", 'n', 0},
+    {"activemagiceffect", "removeinventoryeventfilter", "o", 'n', 0}, {"activemagiceffect", "removeallinventoryeventfilters", "", 'n', 0},
+    {"objectreference", "addinventoryeventfilter", "o", 'n', 0}, {"objectreference", "removeinventoryeventfilter", "o", 'n', 0},
+    {"objectreference", "removeallinventoryeventfilters", "", 'n', 0}, {"referencealias", "addinventoryeventfilter", "o", 'n', 0},
+    {"referencealias", "removeinventoryeventfilter", "o", 'n', 0}, {"referencealias", "removeallinventoryeventfilters", "", 'n', 0},
+    {"actor", "allowbleedoutdialogue", "b", 'n', 0}, {"actor", "allowpcdialogue", "b", 'n', 0}, {"actor", "clearextraarrows", "", 'n', 0},
+    {"actor", "keepoffsetfromactor", "offffffff", 'n', 0}, {"actor", "clearkeepoffsetfromactor", "", 'n', 0}, {"actor", "setlookat", "ob", 'n', 0},
+    {"actor", "clearlookat", "", 'n', 0}, {"actor", "setheadtracking", "b", 'n', 0}, {"actor", "dismount", "", 'b', 0}, {"actor", "docombatspellapply", "oo", 'n', 0},
+    {"actor", "enableai", "b", 'n', 0}, {"actor", "evaluatepackage", "", 'n', 0}, {"actor", "movetopackagelocation", "", 'n', 0}, {"actor", "openinventory", "b", 'n', 0},
+    {"actor", "showbartermenu", "", 'n', 0}, {"actor", "playsubgraphanimation", "s", 'n', 0}, {"actor", "setsubgraphfloatvariable", "sf", 'n', 0},
+    {"actor", "sendassaultalarm", "", 'n', 0}, {"actor", "setnotshowonstealthmeter", "b", 'n', 0}, {"actor", "setoutfit", "ob", 'n', 0},
+    {"actor", "setplayerresistingarrest", "", 'n', 0}, {"actor", "setvehicle", "o", 'n', 0}, {"actor", "startvampirefeed", "o", 'n', 0},
+    {"actor", "startcannibal", "o", 'n', 0}, {"actor", "trapsoul", "o", 'b', 0}, {"actor", "unequipitemslot", "i", 'n', 0}, {"actor", "unequipshout", "o", 'n', 0},
+    {"actor", "isalarmed", "", 'b', 0}, {"actor", "isarrestingtarget", "", 'b', 0}, {"actor", "isbeingridden", "", 'b', 0}, {"actor", "istrespassing", "", 'b', 0},
+    {"actor", "cleararrested", "", 'n', 0}, {"actor", "clearforcedmovement", "", 'n', 0}, {"actor", "forcemovementdirection", "fff", 'n', 0},
+    {"actor", "forcemovementdirectionramp", "ffff", 'n', 0}, {"actor", "forcemovementspeed", "f", 'n', 0}, {"actor", "forcemovementspeedramp", "ff", 'n', 0},
+    {"actor", "forcemovementrotationspeed", "fff", 'n', 0}, {"actor", "forcemovementrotationspeedramp", "ffff", 'n', 0}, {"actor", "forcetargetangle", "fff", 'n', 0},
+    {"actor", "forcetargetdirection", "fff", 'n', 0}, {"actor", "forcetargetspeed", "f", 'n', 0}, {"actor", "setalpha", "fb", 'n', 0}, {"actor", "seteyetexture", "o", 'n', 0},
+    {"actor", "setallowflyingex", "bbb", 'n', 0}, {"actor", "playidlewithtarget", "oo", 'b', 0}, {"actor", "dispelallspells", "", 'b', 0},
+    {"actor", "dispelspell", "o", 'b', 0}, {"actor", "attachashpile", "o", 'n', 0}, {"actor", "unlockowneddoorsincell", "", 'n', 0}, {"actorbase", "setoutfit", "ob", 'n', 0},
+    {"actorbase", "getgiftfilter", "", 'o', 0}, {"cell", "setfogcolor", "iiiiii", 'n', 0}, {"cell", "setfogplanes", "ff", 'n', 0}, {"cell", "setfogpower", "f", 'n', 0},
+    {"cell", "reset", "", 'n', 0}, {"faction", "sendassaultalarm", "", 'n', 0}, {"faction", "isfactionincrimegroup", "o", 'b', 0},
+    {"message", "showashelpmessage", "sffi", 'n', 0}, {"objectreference", "forceaddragdolltoworld", "", 'n', 0}, {"objectreference", "forceremoveragdollfromworld", "", 'n', 0},
+    {"objectreference", "getwidth", "", 'f', 0}, {"objectreference", "getlength", "", 'f', 0}, {"objectreference", "getheight", "", 'f', 0},
+    {"objectreference", "getmass", "", 'f', 0}, {"objectreference", "getkey", "", 'o', 0}, {"objectreference", "interruptcast", "", 'n', 0},
+    {"objectreference", "knockareaeffect", "ff", 'n', 0}, {"objectreference", "say", "oob", 'n', 0}, {"objectreference", "sendstealalarm", "o", 'n', 0},
+    {"objectreference", "setmotiontype", "ib", 'n', 0}, {"objectreference", "setnofavorallowed", "b", 'n', 0}, {"objectreference", "setactorcause", "o", 'n', 0},
+    {"objectreference", "translateto", "ffffffff", 'n', 0}, {"objectreference", "splinetranslateto", "fffffffff", 'n', 0},
+    {"objectreference", "splinetranslatetorefnode", "osfff", 'n', 0}, {"objectreference", "stoptranslation", "", 'n', 0}, {"objectreference", "tethertohorse", "o", 'n', 0},
+    {"objectreference", "movetonode", "os", 'n', 0}, {"objectreference", "movetointeractionlocation", "o", 'n', 0}, {"objectreference", "playterraineffect", "ss", 'n', 0},
+    {"objectreference", "playsyncedanimationss", "sos", 'b', 0}, {"objectreference", "canfasttraveltomarker", "", 'b', 0},
+    {"objectreference", "isfurnituremarkerinuse", "ib", 'b', 0}, {"package", "gettemplate", "", 'o', 0}, {"soundcategory", "mute", "", 'n', 0},
+    {"soundcategory", "unmute", "", 'n', 0}, {"soundcategory", "pause", "", 'n', 0}, {"soundcategory", "unpause", "", 'n', 0}, {"soundcategory", "setvolume", "f", 'n', 0},
+    {"soundcategory", "setfrequency", "f", 'n', 0}, {"spell", "preload", "", 'n', 0}, {"spell", "unload", "", 'n', 0}, {"weather", "getoutgoingweather", "", 'o', 1},
+    {"weather", "getskymode", "", 'i', 1}, {"shaderparticlegeometry", "apply", "f", 'n', 0}, {"shaderparticlegeometry", "remove", "f", 'n', 0},
+    {"debug", "centeroncell", "s", 'n', 1}, {"debug", "centeroncellandwait", "s", 'f', 1}, {"debug", "playermovetoandwait", "s", 'f', 1},
+    {"debug", "sendanimationevent", "os", 'n', 1}, {"debug", "setfootik", "b", 'n', 1}, {"debug", "toggleai", "", 'n', 1}, {"debug", "togglecollisions", "", 'n', 1},
+    {"debug", "togglemenus", "", 'n', 1}, {"debug", "trace", "si", 'n', 1}, {"debug", "dbsendplayerposition", "", 'n', 1}, {"debug", "showrefposition", "o", 'n', 1},
+    {"debug", "getconfigname", "", 's', 1}, {"debug", "getplatformname", "", 's', 1}, {"debug", "getversionnumber", "", 's', 1}, {"debug", "openuserlog", "s", 'b', 1},
+    {"debug", "traceuser", "ssi", 'b', 1}, {"debug", "takescreenshot", "s", 'n', 1}, {"game", "cleartempeffects", "", 'n', 1}, {"game", "hidetitlesequencemenu", "", 'n', 1},
+    {"game", "showtitlesequencemenu", "", 'n', 1}, {"game", "starttitlesequence", "s", 'n', 1}, {"game", "sendwerewolftransformation", "", 'n', 1},
+    {"game", "sethudcartmode", "b", 'n', 1}, {"game", "setplayerreportcrime", "b", 'n', 1}, {"game", "setsittingrotation", "f", 'n', 1},
+    {"game", "setsungazeimagespacemodifier", "o", 'n', 1}, {"game", "shakecontroller", "fff", 'n', 1}, {"game", "showfirstpersongeometry", "b", 'n', 1},
+    {"game", "showlimitedracemenu", "", 'n', 1}, {"game", "showracemenu", "", 'n', 1}, {"game", "showtrainingmenu", "o", 'n', 1}, {"game", "getrealhourspassed", "", 'f', 1},
+    {"game", "getsunpositionx", "", 'f', 1}, {"game", "getsunpositiony", "", 'f', 1}, {"game", "getsunpositionz", "", 'f', 1}, {"game", "isplayersungazing", "", 'b', 1},
+    {"game", "playbink", "sbbbb", 'n', 1}, {"game", "addhavokballandsocketconstraint", "ososffffff", 'b', 1}, {"game", "removehavokconstraints", "osos", 'b', 1},
+    {"game", "requestmodel", "s", 'n', 1}, {"game", "setallowflyingmountlandingrequests", "b", 'n', 1}, {"game", "setcameratarget", "o", 'n', 1},
+    {"game", "usinggamepad", "", 'b', 1}, {"message", "resethelpmessage", "s", 'n', 1}, {"sound", "setinstancevolume", "if", 'n', 1}, {"utility", "setinibool", "sb", 'n', 1},
+    {"utility", "setinifloat", "sf", 'n', 1}, {"utility", "setiniint", "si", 'n', 1}, {"utility", "setinistring", "ss", 'n', 1}, {"utility", "getaverageframerate", "", 'f', 1},
+    {"utility", "getminframerate", "", 'f', 1}, {"utility", "getmaxframerate", "", 'f', 1}, {"utility", "getcurrentmemory", "", 'i', 1},
+    {"utility", "getbudgetcount", "", 'i', 1}, {"utility", "overbudget", "i", 'b', 1}};
 #define NNAT ((u32)(sizeof kNat / sizeof kNat[0]))
 /* The story manager's events and the members their OnStory* event hands over (r R refs, l L locations, k form, v V numbers). */
 static const struct { const char *type, *event, *args; } kEvents[] = {
@@ -215,8 +273,17 @@ static const struct { const char *type, *event, *args; } kEvents[] = {
     {"SKIL", "onstoryincreaseskill", "s"}, {"ADCR", "onstorycrimegold", "rRkvV"}, {"QSTR", "onstoryqueststart", ""}};
 #define NEV ((u32)(sizeof kEvents / sizeof kEvents[0]))
 
+/* Events a script on a reference, an alias or a magic effect hears (class t_ev). */
+enum { EV_SLIDE_NEAR, EV_SLIDE_DONE, EV_SLIDE_FAILED, EV_ADDED, EV_REMOVED, EV_GAIN_LOS, EV_LOST_LOS, EV_SLEEP, EV_WAKE, EV_ANIM, EV_STAT, EV_DYING, EV_TRAP_START,
+       EV_TRAP, EV_TRAP_STOP, EV_FX_START, EV_FX_FINISH, EV_ATTACHED, EV_DETACHED, EV_BOW_SHOT, NHEAR };
+static const struct { const char *event, *args; } kHear[NHEAR] = {
+    {"ontranslationalmostcomplete", ""}, {"ontranslationcomplete", ""}, {"ontranslationfailed", ""}, {"onitemadded", "oioo"}, {"onitemremoved", "oioo"},
+    {"ongainlos", "oo"}, {"onlostlos", "oo"}, {"onsleepstart", "ff"}, {"onsleepstop", "b"}, {"onanimationevent", "os"}, {"ontrackedstatsevent", "si"}, {"ondying", "o"},
+    {"ontraphitstart", "offffffibi"}, {"ontraphit", "offffffibi"}, {"ontraphitstop", "o"}, {"oneffectstart", "oo"}, {"oneffectfinish", "oo"},
+    {"onattachedtocell", ""}, {"ondetachedfromcell", ""}, {"onplayerbowshot", "oofb"}};
+
 typedef struct Fn { u32 name, nparam, nreg, ncode, flags; u8 reg[16]; u32 code[96]; } Fn;
-static Fn s_fn[640];
+static Fn s_fn[960];
 static u8 type_of(char c) {
     switch (c) { case 'i': return OSK_SCR_T_INT; case 'f': return OSK_SCR_T_FLOAT; case 'b': return OSK_SCR_T_BOOL; case 's': return OSK_SCR_T_STRING; case 'o': return OSK_SCR_T_OBJECT; default: return OSK_SCR_T_NONE; }
 }
@@ -274,6 +341,15 @@ static OskScrClassHeader *make_class(const char *name, const Fn *fn, u32 nfn, u3
         memcpy(b + p, fn[i].code, fn[i].ncode * 4u);
         p += fn[i].ncode * 4u;
         h.code_words += fn[i].ncode;
+    }
+    if (!strcmp(name, "t_ev")) { /* two variables a condition can ask for */
+        OskScrVar v[2];
+        memset(v, 0, sizeof v);
+        v[0].name = name_id("speed"), v[0].type = v[0].init.type = OSK_SCR_T_FLOAT, v[0].init.v.f = 2.75f;
+        v[1].name = name_id("::isopen_var"), v[1].type = v[1].init.type = OSK_SCR_T_INT, v[1].init.v.i = 7;
+        h.var_off = p, h.var_count = 2;
+        memcpy(b + p, v, sizeof v);
+        p += sizeof v;
     }
     h.size = p + extra;
     CHECK(h.size <= cap);
@@ -350,6 +426,16 @@ static void make_scripts(void) {
     Fn *init = &s_fn[NEV];
     init->name = name_id("oninit"), emit_put(init, IMM(777)), emit_ret(init);
     s_cls[s_ncls++] = make_class("t_story", s_fn, NEV + 1, 0);
+    /* t_ev: one function per event below that puts its number and its arguments */
+    memset(s_fn, 0, sizeof s_fn);
+    for (u32 i = 0; i < NHEAR; i++) {
+        Fn *f = &s_fn[i];
+        f->name = name_id(kHear[i].event), f->nparam = f->nreg = (u32)strlen(kHear[i].args);
+        emit_put(f, IMM(9000 + i));
+        for (u32 k = 0; k < f->nparam; k++) f->reg[k] = type_of(kHear[i].args[k]), emit_put(f, REG(k));
+        emit_ret(f);
+    }
+    s_cls[s_ncls++] = make_class("t_ev", s_fn, NHEAR, 0);
     /* t_big0..5: 20 KB each */
     memset(s_fn, 0, sizeof s_fn);
     for (u32 i = 0; i < 6; i++) {
@@ -598,8 +684,9 @@ static World W;
 static struct {
     int action[OSK_QDO_COUNT], service, service_n, saves, fx_kw;
     u32 a, b, ref, nf, stack, shown;
-    f32 f[8];
+    f32 f[10];
     char s[64];
+    int refuse; /* the game does none of it */
     s32 amount;
     f32 level[3], speech[3]; /* player, Anna, Boris */
     s32 gold;
@@ -609,10 +696,10 @@ static struct {
 static int cb_action(void *u, int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf, const char *s) {
     (void)u;
     G.action[what]++, G.ref = ref, G.a = a, G.b = b, G.nf = nf;
-    for (u32 i = 0; i < nf && i < 8; i++) G.f[i] = f[i];
+    for (u32 i = 0; i < nf && i < OSK_ARRAY_COUNT(G.f); i++) G.f[i] = f[i];
     snprintf(G.s, sizeof G.s, "%s", s ? s : "");
     if (what == OSK_QDO_GIFT_MENU) memcpy(&G.stack, f, 4);
-    return 1;
+    return !G.refuse;
 }
 static int cb_query(void *u, int what, u32 ref, u32 a, u32 b, const char *s, f32 *v) {
     (void)u, (void)ref, (void)b;
@@ -1303,7 +1390,7 @@ static OskRecList put_list(Lists *l, u32 width, const void *data, u32 count) { /
     l->n += width * count;
     return r;
 }
-static u32 s_miss, s_var[3];
+static u32 s_miss, s_var[4];
 #define EXPECT(c) do { if (!(c)) { printf("  miss %s:%d %s\n", __FILE__, __LINE__, #c); s_miss++; } } while (0)
 static OskQuestTables s_first; /* the tables of the tests above */
 static OskRecCond *s_first_cond;
@@ -1338,8 +1425,10 @@ static u32 s_worn[2]; /* Anna's helmet, the guard's shield */
 static u32 s_weather;
 static f32 s_real_hours;
 static f32 as_form(u32 v) { f32 f; memcpy(&f, &v, 4); return f; }
+static struct { int what; u32 ref, a; f32 v; } s_tell; /* one more question with an answer */
 static int t_query(void *u, int what, u32 ref, u32 a, u32 b, const char *s, f32 *v) { /* nothing about encounter levels: the engine's own formula answers */
     (void)u, (void)b, (void)s;
+    if (what == s_tell.what && what && ref == s_tell.ref && a == s_tell.a) { *v = s_tell.v; return 1; }
     if (what == OSK_QASK_WORN_IN_SLOT) { *v = as_form(ref == ANNA && a == 30 ? s_worn[0] : ref == GUARD && a == 39 ? s_worn[1] : 0); return 1; }
     if (what == OSK_QASK_WEATHER) { *v = as_form(s_weather); return 1; }
     if (what == OSK_QASK_WEATHER_TRANSITION) { *v = 0.25f; return 1; }
@@ -1486,7 +1575,7 @@ static void make_town(void) {
     s_t.cndp = table("CNDP", sizeof c[0], 4, NULL, c, NULL, 0);
     s_cond = (OskRecCond *)(void *)((u8 *)(size_t)s_t.cndp + ((const OskRecTableHeader *)s_t.cndp)->rows_offset);
     s_t.strp = table("STRP", 1, s_strp.n, NULL, s_strp.b, NULL, 0);
-    s_var[0] = pool_add(&s_strd, "Speed"), s_var[1] = pool_add(&s_strd, "iPose"), s_var[2] = pool_add(&s_strd, "bNothing"); /* CIS2 */
+    s_var[0] = pool_add(&s_strd, "Speed"), s_var[1] = pool_add(&s_strd, "iPose"), s_var[2] = pool_add(&s_strd, "bNothing"), s_var[3] = pool_add(&s_strd, "::isOpen_var"); /* CIS2 */
     s_t.strd = table("STRD", 1, s_strd.n, NULL, s_strd.b, NULL, 0);
     /* items and magic */
     memset(s_weap, 0, sizeof s_weap), memset(s_armo, 0, sizeof s_armo), memset(s_spel, 0, sizeof s_spel), memset(s_mgef, 0, sizeof s_mgef), memset(&s_alch, 0, sizeof s_alch);
@@ -1521,17 +1610,28 @@ static void h_controls(void *u, u32 off, int driven, int camera) { (void)u, (voi
 static s32 t_sound(void *u, u32 form, u32 ref) { (void)u; H.sound++, H.a = form, H.b = ref; return 31; }
 static void t_sound_stop(void *u, s32 i) { (void)u; H.sound += 10, H.a = (u32)i; }
 static int t_skill(void *u, int av, int op, f32 n) { (void)u; H.a = (u32)av, H.b = (u32)op, H.f = n; return 1; }
+static struct { int look[4], menu[4], races, help, show[8], lines, outfit, motion; u32 ref, form; f32 v; char s[32]; int n; } P; /* and more of them */
+static const void *s_town_bind; /* the scripts of the town's forms */
+static void p_look(void *u, u32 a, u32 t, int mode) { (void)u; P.look[mode]++, P.ref = a, P.form = t; }
+static void p_menu(void *u, int menu, u32 a) { (void)u; P.menu[menu]++, P.ref = a; }
+static void p_race(void *u) { (void)u; P.races++; }
+static void p_help(void *u, u32 form, const char *ev, f32 d, f32 i, int most) { (void)u, (void)i; P.help++, P.form = form, P.v = d, P.n = most, snprintf(P.s, sizeof P.s, "%s", ev); }
+static void p_shows(void *u, int what, f32 v, const char *n) { (void)u; P.show[what]++, P.v = v, snprintf(P.s, sizeof P.s, "%s", n); }
+static f32 p_line(void *u, u32 who, u32 topic, u32 info) { (void)u, (void)info; P.lines++, P.ref = who, P.form = topic; return 3.f; }
+static void p_outfit(void *u, u32 a, u32 o, int sleep) { (void)u; P.outfit++, P.ref = a, P.form = o, P.n = sleep; }
+static void p_motion(void *u, u32 ref, s32 m) { (void)u; P.motion++, P.ref = ref, P.n = m; }
 static void town_open(void) { /* the town and its game: what people wear, the weather, forms */
-    memset(&G, 0, sizeof G), memset(&H, 0, sizeof H);
+    memset(&G, 0, sizeof G), memset(&H, 0, sizeof H), memset(&P, 0, sizeof P), memset(&s_tell, 0, sizeof s_tell);
     s_worn[0] = HELM, s_worn[1] = SHIELD, s_weather = WEATHER, s_real_hours = 12.5f;
     G.level[0] = 20, G.level[1] = 5, G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15;
     W.vm = make_vm(0);
     OskQuestConfig cfg;
     osk_quest_default_config(&cfg);
-    cfg.vm = W.vm, cfg.tables = s_t, cfg.assume_loaded = 0, cfg.instant_scenes = 0;
+    cfg.vm = W.vm, cfg.tables = s_t, cfg.assume_loaded = 0, cfg.instant_scenes = 0, cfg.bindings = s_town_bind;
     OskQuestHooks *h = &cfg.hooks;
     h->weather = h_weather, h->imagespace = h_imod, h->music = h_music, h->visual = h_visual, h->camera_shake = h_shake, h->fade = h_fade, h->map_marker = h_marker;
     h->player_moved = h_moved, h->message = h_text, h->stage = h_stage, h->player_spell = h_spell, h->player_controls = h_controls;
+    h->actor_menu = p_menu, h->race_menu = p_race, h->help = p_help, h->show = p_shows, h->scene_line = p_line;
     cfg.mem_size = osk_quest_sys_mem_size(&cfg);
     cfg.mem = W.mem = malloc(cfg.mem_size);
     W.qs = osk_quest_sys_create(&cfg);
@@ -1541,7 +1641,7 @@ static void town_open(void) { /* the town and its game: what people wear, the we
     OskQuestCallbacks cb;
     memset(&av, 0, sizeof av), memset(&wf, 0, sizeof wf), memset(&cb, 0, sizeof cb);
     av.get = av_get, av.level = av_level, av.skill = t_skill;
-    wf.sound_play = t_sound, wf.sound_stop = t_sound_stop;
+    wf.sound_play = t_sound, wf.sound_stop = t_sound_stop, wf.look_at = p_look, wf.set_outfit = p_outfit, wf.set_motion_type = p_motion;
     cb.action = cb_action, cb.query = t_query, cb.weather_class = t_weather_class, cb.find_weather = t_find_weather, cb.form_row = t_form_row, cb.form_list = t_form_list, cb.relationship = cb_rel;
     osk_quest_sys_set_av_fns(W.qs, &av), osk_quest_sys_set_world_fns(W.qs, &wf), osk_quest_sys_set_callbacks(W.qs, &cb);
     const f32 pos[3] = {0, 0, 0};
@@ -2347,7 +2447,7 @@ static void town_conditions(void) {
 
 /* ---------------------------------------------------------------- 7: packages
  * One package with the steps a test wants, on one alias of a running quest. */
-typedef struct Step { u8 proc, kind, sub; u32 a; s32 b; f32 secs; u32 topic; u8 no; } Step;
+typedef struct Step { u8 proc, kind, sub; u32 a; s32 b; f32 secs; u32 topic; u8 no; f32 third; /* the third number, after 0 */ u32 form; /* an object id */ } Step;
 static void set_work(u32 quest, u32 alias, const Step *s, u32 n, u32 flags, u32 pkdt, int in_scene) {
     Lists l;
     memset(&l, 0, sizeof l);
@@ -2360,6 +2460,8 @@ static void set_work(u32 quest, u32 alias, const Step *s, u32 n, u32 flags, u32 
         lf[i].proc = s[i].proc, lf[i].branch = n > 1 ? OSK_AIBR_SEQUENCE : OSK_AIBR_ROOT, lf[i].depth = 1, lf[i].input_first = ni;
         in[ni].kind = s[i].kind, in[ni].sub = s[i].sub, in[ni].a = s[i].a, in[ni].b = s[i].b, ni++;
         if (s[i].secs > 0.f) in[ni].kind = OSK_AIIN_FLOAT, memcpy(&in[ni].a, &s[i].secs, 4), ni++;
+        if (s[i].third > 0.f) in[ni++].kind = OSK_AIIN_FLOAT, in[ni].kind = OSK_AIIN_FLOAT, memcpy(&in[ni].a, &s[i].third, 4), ni++;
+        if (s[i].form) in[ni].kind = OSK_AIIN_SINGLE_REF, in[ni].sub = OSK_AITGT_OBJECT_ID, in[ni++].a = s[i].form;
         if (s[i].topic) in[ni].kind = OSK_AIIN_TOPIC, in[ni++].a = s[i].topic;
         if (s[i].no) in[ni].kind = OSK_AIIN_BOOL, in[ni++].a = 0;
         lf[i].input_count = ni - lf[i].input_first;
@@ -2399,7 +2501,7 @@ static f32 far_from(u32 ref, u32 to) {
 static u32 activations(void) { OskQuestAiStats s; osk_quest_ai_stats(W.qs, &s); return s.activations; }
 #define WAIT_FOR(c, most) do { for (f32 w_ = 0.f; !(c) && w_ < (most); w_ += 0.05f) tick(0.05f); EXPECT(c); } while (0)
 static void town_work(void) {
-    const Step ref = {0, OSK_AIIN_SINGLE_REF, OSK_AITGT_REF, 0, 0, 0.f, 0, 0}, loc = {0, OSK_AIIN_LOCATION, OSK_PLOC_NEAR_REF, 0, 0, 0.f, 0, 0};
+    const Step ref = {0, OSK_AIIN_SINGLE_REF, OSK_AITGT_REF, 0, 0, 0.f, 0, 0, 0.f, 0}, loc = {0, OSK_AIIN_LOCATION, OSK_PLOC_NEAR_REF, 0, 0, 0.f, 0, 0, 0.f, 0};
     Step s[3];
     /* FollowTo, Find: walk to it, and that was it */
     static const struct { u8 proc; u32 to; } go[] = {{OSK_AIPROC_FOLLOW_TO, DOOR_O}, {OSK_AIPROC_FIND, CHAIR}};
@@ -2638,7 +2740,7 @@ static void test_live_events(void) {
     world_close(&W);
     /* 'DEAD': somebody who is about finds the body, the killer does not count; nor does one whom nobody sees */
     const OskQuestTables keep = s_t;
-    const Step stand = {OSK_AIPROC_KEEP_EYE_ON, OSK_AIIN_SINGLE_REF, OSK_AITGT_REF, CRATE, 0, 0.f, 0, 0};
+    const Step stand = {OSK_AIPROC_KEEP_EYE_ON, OSK_AIIN_SINGLE_REF, OSK_AITGT_REF, CRATE, 0, 0.f, 0, 0, 0.f, 0};
     set_work(Q_PLAIN, 0, &stand, 1, 0, 0, 0);
     for (int i = 0; i < 3; i++) {
         live_open();
@@ -2716,6 +2818,1057 @@ static void test_perk_speech(void) {
     world_close(&W);
 }
 
+/* ---------------------------------------------------------------- 10: events that a registration, a filter or a glide brings */
+static void hears(u32 form, u32 aux) { CHECK(osk_script_instance_create(W.vm, form, (u16)aux, osk_script_name(W.vm, "t_ev"))); }
+static u32 times(int ev) { u32 n = 0; for (u32 i = 0; i < s_nlog; i++) n += s_log[i].type == OSK_SCR_T_INT && s_log[i].v.i == 9000 + ev; return n; }
+static const OskScriptValue *arg_heard(int ev, u32 k) { /* argument k of the first one */
+    static const OskScriptValue none;
+    for (u32 i = 0; i + k + 1 < s_nlog; i++) if (s_log[i].type == OSK_SCR_T_INT && s_log[i].v.i == 9000 + ev) return &s_log[i + k + 1];
+    return &none;
+}
+static const char *text_heard(int ev, u32 k) { const OskScriptValue *a = arg_heard(ev, k); return a >= s_log && a < s_log + 256 ? s_text[a - s_log] : ""; }
+static void place_of(u32 ref, f32 p[3]) { u32 w, c; osk_quest_ref_position(W.qs, ref, p, &w, &c); }
+static void hush(f32 s) { s_nlog = 0; tick(s); }
+static void bind_ev(u32 form) { /* t_ev is a script of this form from now on (town_open) */
+    static u32 blob[64];
+    const u32 at = (u32)(sizeof(OskScrBindHeader) + sizeof(OskScrBindForm));
+    const OskScrBindHeader bh = {OSK_SCR_MAGIC_BIND, OSK_SCR_VERSION, at + (u32)sizeof(OskScrBindAttach), 1, sizeof(OskScrBindHeader), 0, {0, 0}};
+    const OskScrBindForm bf = {form, OSK_SCR_BK_OTHER, 1, at, 0, at};
+    const OskScrBindAttach ba = {name_id("t_ev"), 0, 0, at};
+    memcpy(blob, &bh, sizeof bh), memcpy((u8 *)blob + sizeof bh, &bf, sizeof bf), memcpy((u8 *)blob + at, &ba, sizeof ba);
+    s_town_bind = blob;
+}
+static void town_events(void) {
+    /* who sees what */
+    town_open();
+    hears(BORIS, 0);
+    N("form", "registerforlos", BORIS, O(ANNA), O(DOOR_O));
+    hush(1.f);
+    EXPECT(times(EV_GAIN_LOS) == 1 && arg_heard(EV_GAIN_LOS, 0)->v.u == ANNA && arg_heard(EV_GAIN_LOS, 1)->v.u == DOOR_O && !times(EV_LOST_LOS));
+    hush(2.f);
+    EXPECT(!times(EV_GAIN_LOS)); /* only when it changes */
+    N("objectreference", "disable", DOOR_O, B(0));
+    hush(1.f);
+    EXPECT(times(EV_LOST_LOS) == 1 && !times(EV_GAIN_LOS) && arg_heard(EV_LOST_LOS, 1)->v.u == DOOR_O);
+    N("form", "unregisterforlos", BORIS, O(ANNA), O(DOOR_O)), N("objectreference", "enable", DOOR_O, B(0));
+    hush(1.f);
+    EXPECT(!times(EV_GAIN_LOS));
+    N("form", "registerforsinglelosgain", BORIS, O(ANNA), O(DOOR_O)), N("form", "registerforsingleloslost", BORIS, O(ANNA), O(CRATE));
+    hush(1.f);
+    EXPECT(times(EV_GAIN_LOS) == 1 && !times(EV_LOST_LOS));
+    N("objectreference", "disable", DOOR_O, B(0)), N("objectreference", "disable", CRATE, B(0));
+    hush(1.f);
+    EXPECT(times(EV_LOST_LOS) == 1 && arg_heard(EV_LOST_LOS, 1)->v.u == CRATE);
+    N("objectreference", "enable", DOOR_O, B(0)), N("objectreference", "enable", CRATE, B(0)), N("objectreference", "disable", CRATE, B(0));
+    hush(1.f);
+    EXPECT(!times(EV_GAIN_LOS) && !times(EV_LOST_LOS)); /* once was all */
+    /* sleep */
+    CALL0("form", "registerforsleep", BORIS), s_nlog = 0;
+    const f32 now = (f32)osk_quest_game_days(W.qs);
+    osk_quest_sleep(W.qs, 8.f);
+    tick(0.3f);
+    EXPECT(times(EV_SLEEP) == 1 && times(EV_WAKE) == 1 && near(arg_heard(EV_SLEEP, 0)->v.f, now) && near(arg_heard(EV_SLEEP, 1)->v.f - now, 8.f / 24.f) && !arg_heard(EV_WAKE, 0)->v.i);
+    CALL0("form", "unregisterforsleep", BORIS), s_nlog = 0;
+    osk_quest_sleep(W.qs, 8.f);
+    tick(0.3f);
+    EXPECT(!times(EV_SLEEP) && !times(EV_WAKE));
+    /* animation events: of that thing, of that name */
+    EXPECT(Nb("form", "registerforanimationevent", BORIS, O(CRATE), S("Boo")) && !Nb("form", "registerforanimationevent", BORIS, O(0), S("Boo")));
+    s_nlog = 0;
+    EXPECT(osk_quest_anim_event(W.qs, CRATE, "Boo") == 1 && !osk_quest_anim_event(W.qs, CRATE, "Bah") && !osk_quest_anim_event(W.qs, CHAIR, "Boo"));
+    tick(0.1f);
+    EXPECT(times(EV_ANIM) == 1 && arg_heard(EV_ANIM, 0)->v.u == CRATE && !strcmp(text_heard(EV_ANIM, 1), "Boo"));
+    N("debug", "sendanimationevent", 0, O(CRATE), S("Whatever")); /* nothing plays it: what it leads to comes a moment later */
+    hush(6.f);
+    EXPECT(times(EV_ANIM) <= 1);
+    N("form", "unregisterforanimationevent", BORIS, O(CRATE), S("Boo")), s_nlog = 0;
+    EXPECT(!osk_quest_anim_event(W.qs, CRATE, "Boo"));
+    tick(0.1f);
+    EXPECT(!times(EV_ANIM));
+    /* statistics, whoever counts them */
+    osk_stats_reset();
+    tick(0.1f);
+    CALL0("form", "registerfortrackedstatsevent", BORIS);
+    hush(0.2f);
+    EXPECT(!times(EV_STAT));
+    osk_stat_add("Persuasions", 3);
+    hush(0.2f);
+    EXPECT(times(EV_STAT) == 1 && !strcmp(text_heard(EV_STAT, 0), "Persuasions") && arg_heard(EV_STAT, 1)->v.i == 3);
+    N("game", "incrementstat", 0, S("Bribes"), I(2));
+    hush(0.2f);
+    EXPECT(times(EV_STAT) == 1 && !strcmp(text_heard(EV_STAT, 0), "Bribes") && arg_heard(EV_STAT, 1)->v.i == 2);
+    CALL0("form", "unregisterfortrackedstatsevent", BORIS), osk_stat_add("Persuasions", 1);
+    hush(0.2f);
+    EXPECT(!times(EV_STAT));
+    /* a trap's blow: ten arguments, through the queue as every event */
+    world_close(&W);
+    bind_ev(CRATE);
+    town_open();
+    const f32 vel[3] = {1.f, 2.f, 3.f}, at[3] = {4.f, 5.f, 6.f};
+    s_nlog = 0;
+    EXPECT(!osk_quest_trap_hit(W.qs, CHAIR, B_CHAIR, ANNA, OSK_QTRAP_START, vel, at, 7)); /* no script */
+    osk_quest_trap_hit(W.qs, CRATE, BASE_CRATE, ANNA, OSK_QTRAP_START, vel, at, 7);
+    EXPECT(!times(EV_TRAP_START));
+    tick(0.1f);
+    EXPECT(times(EV_TRAP_START) == 1 && times(EV_TRAP) == 1 && arg_heard(EV_TRAP_START, 0)->v.u == ANNA);
+    EXPECT(arg_heard(EV_TRAP, 1)->v.f == 1.f && arg_heard(EV_TRAP, 3)->v.f == 3.f && arg_heard(EV_TRAP, 4)->v.f == 4.f && arg_heard(EV_TRAP, 6)->v.f == 6.f && arg_heard(EV_TRAP, 7)->v.i == 7);
+    osk_quest_trap_hit(W.qs, CRATE, BASE_CRATE, ANNA, OSK_QTRAP_STOP, NULL, NULL, 0);
+    hush(0.1f);
+    EXPECT(times(EV_TRAP_STOP) == 1 && !times(EV_TRAP) && arg_heard(EV_TRAP_STOP, 0)->v.u == ANNA);
+    s_town_bind = NULL;
+    world_close(&W);
+}
+static void given(u32 who, u32 item, s32 n) { N("objectreference", "additem", who, O(item), I(n), B(1)); tick(0.1f); }
+static void town_filters(void) {
+    bind_ev(EFFECT);
+    town_open();
+    osk_quest_start(W.qs, Q_LIFE);
+    /* a reference without a filter hears of everything, with some only of those */
+    hears(GUARD, 0);
+    given(GUARD, HELM, 2);
+    EXPECT(times(EV_ADDED) == 1 && arg_heard(EV_ADDED, 0)->v.u == HELM && arg_heard(EV_ADDED, 1)->v.i == 2 && arg_heard(EV_ADDED, 3)->v.u == 0);
+    N("objectreference", "addinventoryeventfilter", GUARD, O(LIST_W)), N("objectreference", "addinventoryeventfilter", GUARD, O(POISON));
+    given(GUARD, HELM, 1);
+    EXPECT(!times(EV_ADDED));
+    given(GUARD, SWORD, 1); /* on the list */
+    EXPECT(times(EV_ADDED) == 1);
+    given(GUARD, POISON, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    N("objectreference", "removeitem", GUARD, O(SWORD), I(1), B(1), O(CHEST)), tick(0.1f);
+    EXPECT(times(EV_REMOVED) == 1 && arg_heard(EV_REMOVED, 0)->v.u == SWORD && arg_heard(EV_REMOVED, 3)->v.u == CHEST);
+    N("objectreference", "removeinventoryeventfilter", GUARD, O(LIST_W));
+    given(GUARD, SWORD, 1);
+    EXPECT(!times(EV_ADDED));
+    N("objectreference", "removeinventoryeventfilter", GUARD, O(POISON)); /* the last one */
+    given(GUARD, HELM, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    N("objectreference", "addinventoryeventfilter", GUARD, O(SWORD)), N("objectreference", "addinventoryeventfilter", GUARD, O(POISON));
+    CALL0("objectreference", "removeallinventoryeventfilters", GUARD);
+    given(GUARD, HELM, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    /* aliases: each its own, also two of one quest, and the player's */
+    hears(Q_LIFE, 1), hears(Q_LIFE, 5), hears(Q_LIFE, 3);
+    s_self_aux = 3, N("referencealias", "forcerefto", Q_LIFE, O(PLAYER));
+    s_self_aux = 1, N("referencealias", "addinventoryeventfilter", Q_LIFE, O(HELM));
+    s_self_aux = 5, N("referencealias", "addinventoryeventfilter", Q_LIFE, O(SWORD));
+    s_self_aux = 0;
+    given(ANNA, SWORD, 1);
+    EXPECT(!times(EV_ADDED));
+    given(ANNA, HELM, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    given(BORIS, HELM, 1);
+    EXPECT(!times(EV_ADDED));
+    given(BORIS, SWORD, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    given(PLAYER, POISON, 3);
+    EXPECT(times(EV_ADDED) == 1 && arg_heard(EV_ADDED, 1)->v.i == 3); /* no filter: all of it */
+    s_self_aux = 3, N("referencealias", "addinventoryeventfilter", Q_LIFE, O(HELM)), s_self_aux = 0;
+    given(PLAYER, POISON, 1);
+    EXPECT(!times(EV_ADDED));
+    s_self_aux = 3, CALL0("referencealias", "removeallinventoryeventfilters", Q_LIFE), s_self_aux = 0;
+    given(PLAYER, POISON, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    s_self_aux = 1, N("referencealias", "removeinventoryeventfilter", Q_LIFE, O(HELM)), s_self_aux = 0;
+    given(ANNA, SWORD, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    given(BORIS, HELM, 1);
+    EXPECT(!times(EV_ADDED)); /* the others keep theirs */
+    /* a magic effect on somebody: whose, on whom, what it hears of them */
+    s_self_aux = 1, N("referencealias", "addinventoryeventfilter", Q_LIFE, O(PLAGUE)), s_self_aux = 0;
+    s_nlog = 0;
+    osk_quest_magic_effect_applied_ex(W.qs, ANNA, BORIS, EFFECT, 60.f, 5.f);
+    tick(0.1f);
+    EXPECT(times(EV_FX_START) == 1 && arg_heard(EV_FX_START, 0)->v.u == ANNA && arg_heard(EV_FX_START, 1)->v.u == BORIS);
+    EXPECT(N0u("activemagiceffect", "gettargetactor", EFFECT) == ANNA && N0u("activemagiceffect", "getcasteractor", EFFECT) == BORIS);
+    given(ANNA, SWORD, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    N("activemagiceffect", "addinventoryeventfilter", EFFECT, O(HELM));
+    given(ANNA, SWORD, 1);
+    EXPECT(!times(EV_ADDED));
+    N("activemagiceffect", "removeinventoryeventfilter", EFFECT, O(HELM));
+    given(ANNA, SWORD, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    N("activemagiceffect", "addinventoryeventfilter", EFFECT, O(HELM)), CALL0("activemagiceffect", "removeallinventoryeventfilters", EFFECT);
+    given(ANNA, SWORD, 1);
+    EXPECT(times(EV_ADDED) == 1);
+    CALL0("activemagiceffect", "dispel", EFFECT), tick(0.1f);
+    EXPECT(times(EV_FX_FINISH) == 1 && is(223 /* IsSpellTarget */, SPELL, 0, ANNA, 0.f));
+    osk_quest_magic_effect_applied_ex(W.qs, WOLF, BORIS, EFFECT, 60.f, 5.f);
+    N("actor", "kill", WOLF, O(BORIS)), tick(0.1f);
+    EXPECT(times(EV_DYING) == 1 && arg_heard(EV_DYING, 0)->v.u == BORIS); /* (the ash pile is made there) */
+    s_town_bind = NULL;
+    world_close(&W);
+}
+static void town_glides(void) {
+    f32 p[3], q[3];
+    town_open();
+    hears(CRATE, 0);
+    const f32 turn = 90.f;
+    N("objectreference", "translateto", CRATE, F(500.f), F(0.f), F(20.f), F(0.f), F(0.f), F(turn), F(100.f), F(0.f));
+    EXPECT(G.action[OSK_QDO_TRANSLATE] == 1 && G.ref == CRATE && G.a == 1 && G.f[0] == 500.f && G.f[2] == 20.f && near(G.f[5], 1.5707963f) && G.f[6] == 100.f && G.f[7] == 0.f && G.f[8] == 0.f);
+    hush(1.f);
+    place_of(CRATE, p);
+    EXPECT(fabsf(p[0] - 400.f) < 8.f && fabsf(p[2] - 10.f) < 1.f && fabsf(N0f("objectreference", "getanglez", CRATE) - 45.f) < 4.f);
+    hush(0.9f);
+    EXPECT(times(EV_SLIDE_NEAR) == 1 && !times(EV_SLIDE_DONE));
+    hush(0.4f);
+    place_of(CRATE, p);
+    EXPECT(times(EV_SLIDE_DONE) == 1 && !times(EV_SLIDE_NEAR) && p[0] == 500.f && p[2] == 20.f && near(N0f("objectreference", "getanglez", CRATE), turn) && G.action[OSK_QDO_TRANSLATE] == 2 && G.a == 2);
+    /* a turn speed of its own: there before it has turned */
+    N("objectreference", "translateto", CRATE, F(500.f), F(100.f), F(20.f), F(0.f), F(0.f), F(0.f), F(100.f), F(30.f));
+    hush(1.5f);
+    place_of(CRATE, p);
+    EXPECT(p[1] == 100.f && fabsf(N0f("objectreference", "getanglez", CRATE) - 45.f) < 4.f && !times(EV_SLIDE_DONE) && near(G.f[7], 30.f / 57.29578f));
+    hush(1.7f);
+    EXPECT(times(EV_SLIDE_DONE) == 1 && fabsf(N0f("objectreference", "getanglez", CRATE)) < 0.01f);
+    /* stopped; sent somewhere else on the way */
+    N("objectreference", "translateto", CRATE, F(0.f), F(100.f), F(20.f), F(0.f), F(0.f), F(0.f), F(100.f), F(0.f));
+    tick(1.f);
+    CALL0("objectreference", "stoptranslation", CRATE);
+    place_of(CRATE, p);
+    hush(0.f), tick(1.f);
+    place_of(CRATE, q);
+    EXPECT(p[0] < 420.f && p[0] > 380.f && p[0] == q[0] && G.a == 0 && G.action[OSK_QDO_TRANSLATE] == 6);
+    CALL0("objectreference", "stoptranslation", CRATE);
+    EXPECT(!times(EV_SLIDE_FAILED)); /* it was not on its way */
+    N("objectreference", "translateto", CRATE, F(0.f), F(100.f), F(20.f), F(0.f), F(0.f), F(0.f), F(100.f), F(0.f));
+    CALL0("objectreference", "stoptranslation", CRATE), tick(0.1f);
+    EXPECT(times(EV_SLIDE_FAILED) == 1 && !times(EV_SLIDE_DONE));
+    /* the curve: it sets out the way it faces and comes in the way it will face (+Y both) */
+    place_of(CRATE, p);
+    N("objectreference", "splinetranslateto", CRATE, F(p[0] + 400.f), F(p[1]), F(p[2]), F(0.f), F(0.f), F(0.f), F(600.f), F(200.f), F(0.f));
+    EXPECT(G.f[8] == 600.f);
+    f32 up = 0.f, down = 0.f;
+    s_nlog = 0;
+    for (int i = 0; i < 200 && !times(EV_SLIDE_DONE); i++) tick(0.05f), place_of(CRATE, q), up = fmaxf(up, q[1] - p[1]), down = fminf(down, q[1] - p[1]);
+    EXPECT(times(EV_SLIDE_DONE) == 1 && times(EV_SLIDE_NEAR) == 1 && up > 30.f && down < -30.f && near(q[0], p[0] + 400.f) && q[1] == p[1]);
+    N("objectreference", "splinetranslatetorefnode", CRATE, O(CHAIR), S("Seat"), F(0.f), F(1000.f), F(0.f));
+    hush(2.f);
+    place_of(CRATE, q);
+    EXPECT(times(EV_SLIDE_DONE) == 1 && q[0] == 0.f && q[1] == 200.f && q[2] == 50.f);
+    /* in the middle of it: saved and loaded */
+    N("objectreference", "translateto", CRATE, F(1000.f), F(200.f), F(50.f), F(0.f), F(0.f), F(0.f), F(100.f), F(0.f));
+    tick(1.f);
+    const u32 n = osk_quest_save(W.qs, s_blob, sizeof s_blob);
+    EXPECT(n && !osk_quest_load(W.qs, s_blob, n));
+    place_of(CRATE, p);
+    tick(1.f);
+    place_of(CRATE, q);
+    EXPECT(q[0] - p[0] > 80.f && q[0] - p[0] < 120.f);
+    world_close(&W);
+}
+
+/* ---------------------------------------------------------------- 11: the rest of what packages have people do */
+static void put(u32 ref, f32 x, f32 y, f32 z) { N("objectreference", "setposition", ref, F(x), F(y), F(z)); }
+static void town_work2(void) {
+    const Step ref = {0, OSK_AIIN_SINGLE_REF, OSK_AITGT_REF, 0, 0, 0.f, 0, 0, 0.f, 0}, loc = {0, OSK_AIIN_LOCATION, OSK_PLOC_NEAR_REF, 0, 0, 0.f, 0, 0, 0.f, 0};
+    Step s[3];
+    f32 p[3], q[3];
+    /* Travel: there, and that was it */
+    s[0] = loc, s[0].proc = OSK_AIPROC_TRAVEL, s[0].a = DOOR_O, s[0].b = 100;
+    at_work(4, s, 1, 0, 0);
+    tick(1.f);
+    EXPECT(dir(BORIS).kind == OSK_QAI_DIR_GOTO && dir(BORIS).goal[1] == 400.f && !dir(BORIS).done && far_from(BORIS, DOOR_O) < 440.f);
+    WAIT_FOR(dir(BORIS).done, 20.f);
+    EXPECT(far_from(BORIS, DOOR_O) <= 100.f);
+    world_close(&W);
+    /* Escort: waits for the one who stays behind, goes on once they are near, ends at the place */
+    s[0] = loc, s[0].proc = OSK_AIPROC_ESCORT, s[0].a = DOOR_O, s[0].b = 100;
+    set_work(Q_LIFE, 4, s, 1, 0, 0, 0);
+    { /* the escorted one in the same leaf */
+        const OskRecPkai *pk = (const OskRecPkai *)osk_rec_find(s_t.pkai, PK_A);
+        OskRecPkaiLeaf *lf = (OskRecPkaiLeaf *)(size_t)osk_rec_list(s_t.pkai, pk->leaves, 5);
+        OskRecPkaiInput *in = (OskRecPkaiInput *)(size_t)osk_rec_list(s_t.pkai, pk->inputs, 4);
+        memset(&in[1], 0, sizeof in[1]);
+        in[1].kind = OSK_AIIN_SINGLE_REF, in[1].a = ANNA, in[1].index = 1, lf->input_count = 2;
+    }
+    town_open();
+    osk_quest_start(W.qs, Q_LIFE);
+    put(ANNA, 1500.f, -1500.f, 0.f);
+    tick(3.f);
+    place_of(BORIS, p);
+    EXPECT(dir(BORIS).target == ANNA && !dir(BORIS).done && hypotf(p[0] - 200.f, p[1]) < 120.f);
+    tick(3.f);
+    place_of(BORIS, q);
+    EXPECT(p[0] == q[0] && p[1] == q[1]);
+    put(ANNA, p[0] + 50.f, p[1] - 100.f, 0.f);
+    tick(1.f);
+    EXPECT(far_from(BORIS, DOOR_O) < hypotf(q[0], q[1] - 400.f) - 40.f);
+    put(ANNA, 0.f, 350.f, 0.f);
+    WAIT_FOR(dir(BORIS).done, 20.f);
+    EXPECT(far_from(BORIS, DOOR_O) <= 100.f);
+    world_close(&W);
+    /* Follow: behind them for good, through doors too */
+    s[0] = ref, s[0].proc = OSK_AIPROC_FOLLOW, s[0].a = ANNA;
+    at_work(4, s, 1, 0, 0);
+    tick(0.2f), put(ANNA, 1500.f, 0.f, 0.f);
+    tick(0.5f);
+    EXPECT(dir(BORIS).kind == OSK_QAI_DIR_FOLLOW && dir(BORIS).target == ANNA && dir(BORIS).speed == 2); /* runs */
+    WAIT_FOR(far_from(BORIS, ANNA) <= 300.f, 20.f);
+    tick(5.f);
+    EXPECT(far_from(BORIS, ANNA) > 150.f && !dir(BORIS).done);
+    N("objectreference", "moveto", ANNA, O(CHILD), F(0.f), F(0.f), F(0.f), B(1));
+    tick(1.f);
+    EXPECT(N0u("objectreference", "getparentcell", BORIS) == CELL);
+    tick(2.f);
+    EXPECT(N0u("objectreference", "getparentcell", BORIS) == CELL2 && far_from(BORIS, ANNA) < 300.f);
+    world_close(&W);
+    /* Patrol: from one marker to the one it is linked to */
+    s[0] = ref, s[0].proc = OSK_AIPROC_PATROL, s[0].a = CRATE;
+    at_work(4, s, 1, 0, 0);
+    tick(0.1f);
+    EXPECT(dir(BORIS).goal[0] == 300.f);
+    WAIT_FOR(dir(BORIS).goal[1] == 200.f, 10.f);
+    EXPECT(far_from(BORIS, CRATE) <= 80.f && !dir(BORIS).done);
+    WAIT_FOR(dir(BORIS).done, 20.f);
+    EXPECT(far_from(BORIS, CHAIR) <= 60.f);
+    world_close(&W);
+    /* Guard, Hold Position: there, and stays; back when somebody moves him away */
+    static const u8 stands[] = {OSK_AIPROC_GUARD, OSK_AIPROC_HOLD_POSITION};
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = loc, s[0].proc = stands[i], s[0].a = DOOR_O, s[0].b = 100;
+        at_work(4, s, 1, 0, 0);
+        tick(1.f);
+        WAIT_FOR(is(25 /* IsMoving */, 0, 0, BORIS, 0.f), 20.f);
+        EXPECT(far_from(BORIS, DOOR_O) <= 100.f);
+        place_of(BORIS, p), tick(30.f), place_of(BORIS, q);
+        EXPECT(dir(BORIS).proc == stands[i] && !dir(BORIS).done && hypotf(p[0] - q[0], p[1] - q[1]) < 10.f && is(25 /* IsMoving */, 0, 0, BORIS, 0.f));
+        world_close(&W);
+    }
+    /* Sandbox, Wander: about the place, never far from it, never done */
+    static const u8 roams[] = {OSK_AIPROC_SANDBOX, OSK_AIPROC_WANDER};
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = loc, s[0].proc = roams[i], s[0].a = DOOR_O, s[0].b = 300;
+        at_work(4, s, 1, 0, 0);
+        WAIT_FOR(far_from(BORIS, DOOR_O) <= 301.f, 20.f);
+        u32 moved = 0, stood = 0;
+        f32 most = 0.f;
+        for (int k = 0; k < 600; k++) {
+            place_of(BORIS, p), tick(0.2f), place_of(BORIS, q);
+            if (hypotf(p[0] - q[0], p[1] - q[1]) > 1.f) moved++; else stood++;
+            most = fmaxf(most, far_from(BORIS, DOOR_O));
+        }
+        EXPECT(moved > 30 && stood > 30 && most <= 301.f && !dir(BORIS).done && dir(BORIS).proc == roams[i]);
+        world_close(&W);
+    }
+    /* Sleep: in the bed (one use of it), asleep for GetSleeping / GetSleepState */
+    s[0] = ref, s[0].proc = OSK_AIPROC_SLEEP, s[0].a = CHAIR;
+    at_work(4, s, 1, 0, 0);
+    tick(0.5f);
+    EXPECT(N0i("actor", "getsleepstate", BORIS) == 0 && is(644 /* IsInFurnitureState */, 2, 0, BORIS, 0.f));
+    WAIT_FOR(activations() == 1, 20.f);
+    EXPECT(N0i("actor", "getsleepstate", BORIS) == 3 && N0i("actor", "getsleepstate", ANNA) == 0 && N0i("actor", "getsitstate", BORIS) == 0);
+    EXPECT(is(644, 2, 0, BORIS, 1.f) && is(644, 1, 0, BORIS, 0.f) && is(613 /* IsFurnitureAnimType */, 2, 0, BORIS, 1.f) && is(613, 4, 0, BORIS, 0.f) && is(644, 2, 0, ANNA, 0.f));
+    world_close(&W);
+    s[0].proc = OSK_AIPROC_SIT;
+    at_work(4, s, 1, 0, 0);
+    WAIT_FOR(activations() == 1, 20.f);
+    EXPECT(is(644, 1, 0, BORIS, 1.f) && is(644, 2, 0, BORIS, 0.f) && is(613, 1, 0, BORIS, 1.f));
+    world_close(&W);
+    /* Say: the line at once, from where he stands; over when it has been said */
+    s_t.dial = s_first.dial, s_t.info = s_first.info;
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = ref, s[0].proc = OSK_AIPROC_SAY, s[0].a = i ? PLAYER : ANNA, s[0].topic = T_PLAIN;
+        at_work(4, s, 1, 0, 0);
+        place_of(BORIS, p);
+        tick(1.f);
+        place_of(BORIS, q);
+        EXPECT(P.lines == 1 && P.ref == BORIS && P.form == T_PLAIN && H.box == 0 && !dir(BORIS).done && p[0] == q[0] && osk_quest_info_said(W.qs, I_PLAIN));
+        tick(2.5f); /* (its voice: 3 s) */
+        EXPECT(dir(BORIS).done && P.lines == 1);
+        world_close(&W);
+    }
+    s[0].topic = 0; /* no topic of its own: a greeting, which is a conversation */
+    at_work(4, s, 1, 0, 0);
+    tick(1.f);
+    EXPECT(!P.lines && H.box == 1 && H.a == BORIS);
+    world_close(&W);
+    /* ObjectReference.Say: what the thing says, or somebody in its place */
+    town_open();
+    N("objectreference", "say", CRATE, O(T_PLAIN), O(0), B(0));
+    EXPECT(P.lines == 1 && P.ref == CRATE && P.form == T_PLAIN);
+    N("objectreference", "say", CRATE, O(T_PLAIN), O(ANNA), B(0));
+    EXPECT(P.lines == 2 && P.ref == ANNA);
+    N("objectreference", "say", CRATE, O(0x3999), O(0), B(0));
+    EXPECT(P.lines == 2);
+    world_close(&W);
+    s_t.dial = s_t.info = NULL;
+    /* UseWeapon: fires at them for as long as it takes; whom a quest needs lives */
+    for (u32 i = 0; i < 3; i++) {
+        static const u32 at[] = {GUARD, ANNA /* essential */, PLAYER};
+        s[0] = ref, s[0].proc = OSK_AIPROC_USE_WEAPON, s[0].a = at[i];
+        at_work(4, s, 1, 0, 0);
+        tick(2.f);
+        EXPECT(dir(BORIS).fires_at == at[i] && dir(BORIS).target == at[i] && !dir(BORIS).done && !N0b("actor", "isdead", GUARD));
+        tick(2.5f);
+        EXPECT(dir(BORIS).done && N0b("actor", "isdead", GUARD) == !i && !osk_quest_ref_dead(W.qs, at[i]) == (i > 0));
+        if (!i) EXPECT(osk_quest_ref_killer(GUARD) == BORIS);
+        world_close(&W);
+    }
+    /* UseMagic, Shout: the spell, once, after the wind-up; where it was aimed */
+    static const u8 casts[] = {OSK_AIPROC_USE_MAGIC, OSK_AIPROC_SHOUT};
+    for (u32 i = 0; i < 2; i++) {
+        s[0] = ref, s[0].proc = casts[i], s[0].a = ANNA, s[0].form = SPELL_B;
+        at_work(4, s, 1, 0, 0);
+        tick(0.3f);
+        EXPECT(!dir(BORIS).act_n && is(223 /* IsSpellTarget */, SPELL_B, 0, ANNA, 0.f));
+        tick(0.5f);
+        EXPECT(dir(BORIS).act_n == 1 && dir(BORIS).act == OSK_QAI_ACT_SHOUT && dir(BORIS).act_form == SPELL_B && dir(BORIS).act_at == ANNA);
+        EXPECT(is(223, SPELL_B, 0, ANNA, 1.f) && is(223, SPELL_B, 0, BORIS, 0.f) && is(63 /* GetAttacked */, 0, 0, ANNA, 1.f) && !dir(BORIS).done);
+        tick(i ? 1.5f : 3.6f);
+        EXPECT(dir(BORIS).done && dir(BORIS).act_n == 1);
+        world_close(&W);
+    }
+    /* Flee: away from them until it is far enough; or to a place */
+    s[0] = ref, s[0].proc = OSK_AIPROC_FLEE, s[0].a = ANNA, s[0].secs = 64.f, s[0].third = 700.f;
+    at_work(4, s, 1, 0, 0);
+    tick(1.f);
+    place_of(BORIS, p);
+    EXPECT(is(329 /* IsFleeing */, 0, 0, BORIS, 1.f) && dir(BORIS).kind == OSK_QAI_DIR_GOTO && p[0] > 250.f && fabsf(p[1]) < 5.f);
+    put(ANNA, p[0] + 100.f, 0.f, 0.f); /* she cuts him off: the other way */
+    tick(4.f);
+    place_of(BORIS, q);
+    EXPECT(q[0] < p[0] - 50.f);
+    WAIT_FOR(dir(BORIS).done, 20.f);
+    EXPECT(far_from(BORIS, ANNA) >= 700.f && is(329, 0, 0, BORIS, 0.f));
+    world_close(&W);
+    s[0].a = 0, s[0].kind = OSK_AIIN_NONE; /* no name: whoever he fights */
+    at_work(4, s, 1, 0, 0);
+    N("actor", "startcombat", BORIS, O(GUARD));
+    tick(1.f);
+    place_of(BORIS, p);
+    EXPECT(p[0] < 150.f);
+    world_close(&W);
+    s[0] = loc, s[0].proc = OSK_AIPROC_FLEE, s[0].a = DOOR_O, s[0].secs = 100.f, s[0].no = 1;
+    at_work(4, s, 1, 0, 0);
+    tick(0.5f);
+    EXPECT(dir(BORIS).goal[1] == 400.f && !dir(BORIS).done);
+    WAIT_FOR(dir(BORIS).done, 20.f);
+    EXPECT(far_from(BORIS, DOOR_O) <= 100.f);
+    world_close(&W);
+    /* a dragon: Orbit, Flight Grab; one that may not fly any more lands, and takes off again when it may */
+    s[0] = ref, s[0].proc = OSK_AIPROC_FLIGHT_GRAB, s[0].a = DOOR_O;
+    at_work(6, s, 1, 0, 0);
+    tick(0.5f);
+    EXPECT(dir(DRAGON).target == DOOR_O && dir(DRAGON).proc == OSK_AIPROC_FLIGHT_GRAB && !dir(DRAGON).done);
+    WAIT_FOR(dir(DRAGON).done, 12.f);
+    world_close(&W);
+    s[0] = ref, s[0].proc = OSK_AIPROC_ORBIT, s[0].a = CHAIR;
+    at_work(6, s, 1, 0, 0);
+    tick(12.f);
+    f32 lo = 1e9f, hi = 0.f, low = 1e9f;
+    for (int k = 0; k < 100; k++) { tick(0.2f); const f32 d = far_from(DRAGON, CHAIR); place_of(DRAGON, p); lo = fminf(lo, d), hi = fmaxf(hi, d), low = fminf(low, p[2]); }
+    EXPECT(lo > 500.f && hi < 2500.f && low > 600.f && !dir(DRAGON).done && is(633 /* GetFlyingState */, 0, 0, DRAGON, 2.f)); /* cruises */
+    for (u32 i = 0; i < 2; i++) { /* on its marker, or where it is sent */
+        N("actor", "setforcedlandingmarker", DRAGON, O(i ? DOOR_O : 0));
+        EXPECT(G.action[OSK_QDO_LANDING_MARKER] == (int)i + 1 && N0u("actor", "getforcedlandingmarker", DRAGON) == (i ? DOOR_O : 0u));
+        N("actor", "setallowflying", DRAGON, B(0));
+        EXPECT(G.a == 0 && G.ref == DRAGON);
+        WAIT_FOR(is(633, 0, 0, DRAGON, 4.f), 20.f); /* landing */
+        EXPECT(N0b("actor", "isflying", DRAGON));
+        WAIT_FOR(is(633, 0, 0, DRAGON, 0.f), 10.f);
+        place_of(DRAGON, p);
+        EXPECT(p[2] == (i ? 0.f : 50.f) && far_from(DRAGON, i ? DOOR_O : CHAIR) < 1.f && !N0b("actor", "isflying", DRAGON) && is(594 /* GetIsFlying */, 0, 0, DRAGON, 0.f));
+        tick(5.f);
+        place_of(DRAGON, p);
+        EXPECT(p[2] < 60.f && is(633, 0, 0, DRAGON, 0.f)); /* on its feet from now on */
+        N("actor", "setallowflyingex", DRAGON, B(1), B(0), B(1));
+        EXPECT(G.a == 1 && G.b == 2);
+        tick(4.f);
+        place_of(DRAGON, p);
+        EXPECT(p[2] > 100.f && is(594, 0, 0, DRAGON, 1.f));
+    }
+    world_close(&W);
+    /* Pursue: after them, at a run, until he has them; Done */
+    s[0] = ref, s[0].proc = OSK_AIPROC_OTHER, s[0].a = ANNA;
+    at_work(4, s, 1, 0, 0);
+    put(ANNA, 1500.f, 0.f, 0.f);
+    tick(1.f);
+    EXPECT(dir(BORIS).speed == 2 && !dir(BORIS).done);
+    put(ANNA, 1200.f, 300.f, 0.f);
+    WAIT_FOR(dir(BORIS).done, 20.f);
+    EXPECT(far_from(BORIS, ANNA) <= 161.f);
+    world_close(&W);
+    s[0].kind = OSK_AIIN_NONE, s[0].a = 0;
+    at_work(4, s, 1, 0, 0);
+    tick(0.2f);
+    EXPECT(dir(BORIS).done);
+    world_close(&W);
+    s_t.pkai = s_t.qapk = NULL;
+}
+
+/* ---------------------------------------------------------------- 12: natives the rest of the game carries out: told once, the right thing; what the state keeps of it */
+static int told(int what, u32 ref, u32 a, u32 b) { /* since the last time; the one thing the game was asked to do */
+    int n = 0;
+    for (int i = 0; i < OSK_QDO_COUNT; i++) n += G.action[i];
+    const int ok = n == 1 && G.action[what] == 1 && G.ref == ref && G.a == a && G.b == b;
+    if (!ok) printf("  told %d times, %d of it %d: %x %x %x\n", n, G.action[what], what, (unsigned)G.ref, (unsigned)G.a, (unsigned)G.b);
+    memset(G.action, 0, sizeof G.action);
+    return ok;
+}
+static int tells(int what, u32 ref, u32 a, f32 v) { s_tell.what = what, s_tell.ref = ref, s_tell.a = a, s_tell.v = v; return 1; }
+static int floats(u32 n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    int ok = G.nf == n;
+    for (u32 i = 0; i < n; i++) { const f32 f = (f32)va_arg(ap, double); ok &= near(G.f[i], f); }
+    va_end(ap);
+    return ok;
+}
+static void town_actors2(void) {
+    town_open();
+    f32 p[3];
+    /* flags of an actor */
+    static const struct { const char *fn; u32 bit; } fl[] = {{"allowbleedoutdialogue", OSK_QAS_BLEEDOUT_DIALOGUE}, {"setnotshowonstealthmeter", OSK_QAS_NOT_ON_STEALTH_METER}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(fl); i++) {
+        N("actor", fl[i].fn, ANNA, B(1));
+        EXPECT(osk_quest_actor_state(W.qs, ANNA) == fl[i].bit && !osk_quest_actor_state(W.qs, BORIS));
+        N("actor", fl[i].fn, ANNA, B(0));
+        EXPECT(!osk_quest_actor_state(W.qs, ANNA));
+    }
+    N("objectreference", "setnofavorallowed", CRATE, B(1));
+    EXPECT(osk_quest_actor_state(W.qs, CRATE) == OSK_QAS_NO_FAVOR);
+    N("actor", "allowpcdialogue", ANNA, B(1));
+    EXPECT(osk_quest_actor_state(W.qs, ANNA) == OSK_QAS_PC_DIALOGUE_ON);
+    N("actor", "allowpcdialogue", ANNA, B(0)); /* one or the other */
+    EXPECT(osk_quest_actor_state(W.qs, ANNA) == OSK_QAS_PC_DIALOGUE_OFF);
+    CALL0("actor", "setplayerresistingarrest", GUARD);
+    EXPECT(osk_quest_actor_state(W.qs, GUARD) == OSK_QAS_RESISTING_ARREST);
+    memset(G.action, 0, sizeof G.action);
+    N("actor", "setalert", BORIS, B(1));
+    EXPECT(told(OSK_QDO_ALERT, BORIS, 1, 0) && N0b("actor", "isalerted", BORIS));
+    osk_quest_set_actor_state(W.qs, BORIS, OSK_QAS_ARRESTED, 1);
+    EXPECT(N0b("actor", "isarrested", BORIS));
+    CALL0("actor", "cleararrested", BORIS);
+    EXPECT(told(OSK_QDO_ARREST, BORIS, 0, 0) && !N0b("actor", "isarrested", BORIS));
+    EXPECT(!N0b("actor", "isarrestingtarget", GUARD));
+    osk_quest_story_arrest(W.qs, GUARD, PLAYER, TOWN, 1);
+    EXPECT(N0b("actor", "isarrestingtarget", GUARD) && !N0b("actor", "isarrestingtarget", ANNA));
+    memset(G.action, 0, sizeof G.action);
+    /* alarms */
+    EXPECT(!N0b("actor", "isalarmed", ANNA) && is(61 /* GetAlarmed */, 0, 0, ANNA, 0.f));
+    CALL0("actor", "sendassaultalarm", ANNA);
+    EXPECT(told(OSK_QDO_ASSAULT_ALARM, ANNA, 0, 0) && N0b("actor", "isalarmed", ANNA) && !N0b("actor", "isalarmed", BORIS) && is(61, 0, 0, ANNA, 1.f));
+    tick(11.f);
+    EXPECT(!N0b("actor", "isalarmed", ANNA));
+    CALL0("faction", "sendassaultalarm", FACTION);
+    EXPECT(told(OSK_QDO_ASSAULT_ALARM, FACTION, 0, 0));
+    N("objectreference", "sendstealalarm", CRATE, O(BORIS));
+    EXPECT(told(OSK_QDO_STEAL_ALARM, CRATE, BORIS, 0));
+    EXPECT(!N0b("actor", "istrespassing", BORIS));
+    N("actor", "sendtrespassalarm", ANNA, O(BORIS));
+    EXPECT(told(OSK_QDO_TRESPASS_ALARM, ANNA, BORIS, 0) && N0b("actor", "istrespassing", BORIS) && !N0b("actor", "istrespassing", ANNA) && N0b("actor", "isalarmed", ANNA));
+    /* where they look */
+    N("actor", "setlookat", ANNA, O(CRATE), B(0));
+    EXPECT(P.look[1] == 1 && P.ref == ANNA && P.form == CRATE);
+    CALL0("actor", "clearlookat", ANNA);
+    EXPECT(P.look[0] == 1);
+    N("actor", "setheadtracking", BORIS, B(0)), N("actor", "setheadtracking", BORIS, B(1));
+    EXPECT(P.look[2] == 1 && P.look[3] == 1 && P.ref == BORIS);
+    /* menus with somebody */
+    N("actor", "openinventory", ANNA, B(1)), CALL0("actor", "showbartermenu", BORIS);
+    EXPECT(P.menu[OSK_QMENU_CARRY] == 1 && P.menu[OSK_QMENU_BARTER] == 1 && P.ref == BORIS);
+    N("game", "showtrainingmenu", 0, O(GUARD));
+    EXPECT(P.menu[OSK_QMENU_TRAIN] == 1 && P.ref == GUARD);
+    /* how they move */
+    N("actor", "keepoffsetfromactor", ANNA, O(BORIS), F(1.f), F(2.f), F(3.f), F(4.f), F(5.f), F(6.f), F(30.f), F(7.f));
+    EXPECT(told(OSK_QDO_KEEP_OFFSET, ANNA, BORIS, 0) && floats(8, 1., 2., 3., 4., 5., 6., 30., 7.));
+    CALL0("actor", "clearkeepoffsetfromactor", ANNA);
+    EXPECT(told(OSK_QDO_CLEAR_OFFSET, ANNA, 0, 0));
+    static const struct { const char *fn; u32 kind, n; int ramp; } mv[] = {{"forcemovementdirection", OSK_QMOVE_DIRECTION, 3, 0}, {"forcemovementdirectionramp", OSK_QMOVE_DIRECTION, 3, 1}, {"forcemovementspeed", OSK_QMOVE_SPEED, 1, 0},
+        {"forcemovementspeedramp", OSK_QMOVE_SPEED, 1, 1}, {"forcemovementrotationspeed", OSK_QMOVE_ROTATION_SPEED, 3, 0}, {"forcemovementrotationspeedramp", OSK_QMOVE_ROTATION_SPEED, 3, 1}, {"forcetargetangle", OSK_QMOVE_TARGET_ANGLE, 3, 0},
+        {"forcetargetdirection", OSK_QMOVE_TARGET_DIRECTION, 3, 0}, {"forcetargetspeed", OSK_QMOVE_TARGET_SPEED, 1, 0}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(mv); i++) {
+        const OskScriptValue v[4] = {F(10.f), F(20.f), F(30.f), F(0.5f)}, w[2] = {F(10.f), F(0.5f)};
+        call("actor", mv[i].fn, BORIS, mv[i].n + (u32)mv[i].ramp, mv[i].n == 1 ? w : v);
+        EXPECT(told(OSK_QDO_FORCE_MOVE, BORIS, mv[i].kind, 0) && G.nf == mv[i].n + 1 && G.f[0] == 10.f && (mv[i].n == 1 || (G.f[1] == 20.f && G.f[2] == 30.f)) && G.f[mv[i].n] == (mv[i].ramp ? 0.5f : 0.f));
+    }
+    CALL0("actor", "clearforcedmovement", BORIS);
+    EXPECT(told(OSK_QDO_CLEAR_FORCED_MOVE, BORIS, 0, 0));
+    EXPECT(N0b("actor", "dismount", BORIS) && told(OSK_QDO_DISMOUNT, BORIS, 0, 0));
+    G.refuse = 1;
+    EXPECT(!N0b("actor", "dismount", BORIS));
+    G.refuse = 0, memset(G.action, 0, sizeof G.action);
+    N("actor", "enableai", ANNA, B(0));
+    EXPECT(osk_quest_actor_restrained(W.qs, ANNA) && !osk_quest_actor_restrained(W.qs, BORIS));
+    N("actor", "enableai", ANNA, B(1));
+    EXPECT(!osk_quest_actor_restrained(W.qs, ANNA));
+    /* on a cart: where it goes they go, until they are off it */
+    N("actor", "setvehicle", ANNA, O(CRATE));
+    u32 on = 0;
+    EXPECT(osk_quest_rider_vehicle(W.qs, ANNA, p, NULL, &on) && on == CRATE);
+    N("objectreference", "setposition", CRATE, F(1300.f), F(50.f), F(0.f)), tick(0.2f);
+    place_of(ANNA, p);
+    EXPECT(fabsf(p[0] - 1100.f) < 2.f && fabsf(p[1] - 50.f) < 2.f);
+    N("actor", "setvehicle", ANNA, O(0));
+    EXPECT(!osk_quest_rider_vehicle(W.qs, ANNA, p, NULL, &on));
+    N("objectreference", "setposition", CRATE, F(300.f), F(0.f), F(0.f)), N("objectreference", "setposition", ANNA, F(100.f), F(0.f), F(0.f));
+    N("objectreference", "tethertohorse", CRATE, O(HORSE_R)); /* the horse is put before the cart, 200 ahead of it */
+    place_of(HORSE_R, p);
+    EXPECT(fabsf(p[0] - 300.f) < 1.f && fabsf(p[1] - 200.f) < 1.f);
+    N("objectreference", "setmotiontype", CHAIR, I(1), B(1));
+    EXPECT(P.motion == 1 && P.ref == CHAIR && P.n == 1);
+    /* bodies, looks */
+    N("actor", "setalpha", ANNA, F(0.25f), B(1));
+    EXPECT(told(OSK_QDO_ALPHA, ANNA, 1, 0) && floats(1, .25));
+    N("actor", "seteyetexture", ANNA, O(0x777));
+    EXPECT(told(OSK_QDO_EYE_TEXTURE, ANNA, 0x777, 0));
+    N("actor", "playsubgraphanimation", ANNA, S("Sub"));
+    EXPECT(told(OSK_QDO_SUBGRAPH_ANIM, ANNA, 0, 0) && !strcmp(G.s, "Sub"));
+    N("actor", "setsubgraphfloatvariable", ANNA, S("fSub"), F(1.5f));
+    EXPECT(told(OSK_QDO_SUBGRAPH_VARIABLE, ANNA, 0, 0) && floats(1, 1.5) && !strcmp(G.s, "fSub"));
+    EXPECT(Nb("actor", "playidlewithtarget", ANNA, O(IDLE_A), O(BORIS)) && told(OSK_QDO_PLAY_IDLE_TARGET, ANNA, IDLE_A, BORIS) && !Nb("actor", "playidlewithtarget", ANNA, O(0), O(BORIS)));
+    CALL0("actor", "clearextraarrows", ANNA);
+    EXPECT(told(OSK_QDO_CLEAR_ARROWS, ANNA, 0, 0));
+    N("actor", "attachashpile", WOLF, O(BASE_CRATE));
+    EXPECT(told(OSK_QDO_ASH_PILE, WOLF, BASE_CRATE, 0) && osk_quest_actor_state(W.qs, WOLF) & OSK_QAS_ASH_PILE);
+    /* bites */
+    EXPECT(is(226 /* GetVampireFeed */, 0, 0, ANNA, 0.f) && is(227 /* GetCannibal */, 0, 0, ANNA, 0.f) && is(313 /* GetPairedAnimation */, 0, 0, ANNA, 0.f));
+    N("actor", "startvampirefeed", ANNA, O(BORIS));
+    EXPECT(told(OSK_QDO_VAMPIRE_FEED, ANNA, BORIS, 0) && is(226, 0, 0, ANNA, 1.f) && is(227, 0, 0, ANNA, 0.f) && is(313, 0, 0, ANNA, 1.f) && is(226, 0, 0, BORIS, 0.f));
+    tick(5.5f);
+    EXPECT(is(226, 0, 0, ANNA, 0.f));
+    N("actor", "startcannibal", ANNA, O(WOLF));
+    EXPECT(told(OSK_QDO_CANNIBAL, ANNA, WOLF, 0) && is(227, 0, 0, ANNA, 1.f) && is(226, 0, 0, ANNA, 0.f) && is(127 /* HasBeenEaten */, 0, 0, WOLF, 1.f));
+    tells(OSK_QASK_IN_KILL_MOVE, BORIS, 0, 1.f);
+    EXPECT(is(313, 0, 0, BORIS, 1.f));
+    s_tell.what = 0;
+    EXPECT(Nb("actor", "trapsoul", BORIS, O(WOLF)) && told(OSK_QDO_TRAP_SOUL, BORIS, WOLF, 0));
+    /* magic */
+    N("actor", "docombatspellapply", BORIS, O(SPELL_B), O(ANNA));
+    EXPECT(told(OSK_QDO_COMBAT_SPELL, BORIS, SPELL_B, ANNA) && is(223 /* IsSpellTarget */, SPELL_B, 0, ANNA, 0.f)); /* the game casts it */
+    G.refuse = 1;
+    N("actor", "docombatspellapply", BORIS, O(SPELL_B), O(ANNA));
+    EXPECT(is(223, SPELL_B, 0, ANNA, 1.f)); /* or it lands at once */
+    EXPECT(Nb("actor", "dispelspell", ANNA, O(SPELL_B)) && is(223, SPELL_B, 0, ANNA, 0.f) && !Nb("actor", "dispelspell", ANNA, O(SPELL_B)));
+    osk_quest_magic_effect_applied_ex(W.qs, ANNA, BORIS, EFFECT, 60.f, 5.f), osk_quest_magic_effect_applied_ex(W.qs, ANNA, BORIS, MGEF_H, 60.f, 5.f);
+    EXPECT(N0b("actor", "dispelallspells", ANNA) && is(223, SPELL, 0, ANNA, 0.f) && is(223, SPELL_B, 0, ANNA, 0.f) && !N0b("actor", "dispelallspells", ANNA));
+    G.refuse = 0, memset(G.action, 0, sizeof G.action);
+    osk_quest_magic_effect_applied_ex(W.qs, PLAYER, BORIS, EFFECT, 60.f, 5.f);
+    CALL0("game", "cleartempeffects", 0);
+    EXPECT(told(OSK_QDO_CLEAR_TEMP_EFFECTS, 0, 0, 0) && is(223, SPELL, 0, PLAYER, 0.f));
+    CALL0("objectreference", "interruptcast", ANNA);
+    EXPECT(told(OSK_QDO_INTERRUPT_CAST, ANNA, 0, 0));
+    /* clothes: their own before their base's */
+    EXPECT(!osk_quest_actor_outfit(W.qs, ANNA, 0));
+    N("actorbase", "setoutfit", NPC_ANNA, O(0x880), B(0));
+    EXPECT(osk_quest_actor_outfit(W.qs, ANNA, 0) == 0x880 && !osk_quest_actor_outfit(W.qs, ANNA, 1) && !osk_quest_actor_outfit(W.qs, BORIS, 0));
+    P.outfit = 0;
+    N("actor", "setoutfit", ANNA, O(0x881), B(0)), N("actor", "setoutfit", ANNA, O(0x882), B(1));
+    EXPECT(osk_quest_actor_outfit(W.qs, ANNA, 0) == 0x881 && osk_quest_actor_outfit(W.qs, ANNA, 1) == 0x882 && P.outfit == 2 && P.ref == ANNA && P.form == 0x882 && P.n == 1);
+    memset(G.action, 0, sizeof G.action);
+    N("actor", "unequipitemslot", ANNA, I(30));
+    EXPECT(told(OSK_QDO_UNEQUIP_SLOT, ANNA, 30, 0));
+    N("actor", "addshout", ANNA, O(SHOUT)), N("actor", "equipshout", ANNA, O(SHOUT)), memset(G.action, 0, sizeof G.action);
+    EXPECT(osk_quest_equipped_shout(W.qs, ANNA) == SHOUT);
+    N("actor", "unequipshout", ANNA, O(WORD));
+    EXPECT(osk_quest_equipped_shout(W.qs, ANNA) == SHOUT); /* another one */
+    memset(G.action, 0, sizeof G.action);
+    N("actor", "unequipshout", ANNA, O(SHOUT));
+    EXPECT(told(OSK_QDO_UNEQUIP_SHOUT, ANNA, SHOUT, 0) && !osk_quest_equipped_shout(W.qs, ANNA));
+    tells(OSK_QASK_GIFT_FILTER, NPC_ANNA, 0, as_form(LISTF));
+    EXPECT(N0u("actorbase", "getgiftfilter", NPC_ANNA) == LISTF && !N0u("actorbase", "getgiftfilter", NPC_BORIS));
+    world_close(&W);
+    /* packages: where this one is, the next one now */
+    const Step go = {OSK_AIPROC_TRAVEL, OSK_AIIN_LOCATION, OSK_PLOC_NEAR_REF, DOOR_O, 100, 0.f, 0, 0, 0.f, 0};
+    at_work(4, &go, 1, 0, 0);
+    tick(0.2f);
+    CALL0("actor", "movetopackagelocation", BORIS);
+    EXPECT(far_from(BORIS, DOOR_O) < 1.f && far_from(ANNA, DOOR_O) > 300.f);
+    WAIT_FOR(dir(BORIS).done, 2.f);
+    N("objectreference", "setposition", BORIS, F(200.f), F(0.f), F(0.f));
+    tick(0.2f);
+    CALL0("actor", "evaluatepackage", BORIS), tick(1.f);
+    EXPECT(dir(BORIS).package == PK_A);
+    N("objectreference", "setposition", CRATE, F(250.f), F(0.f), F(0.f)), N("objectreference", "setposition", BORIS, F(200.f), F(0.f), F(0.f));
+    N("objectreference", "knockareaeffect", CRATE, F(1.f), F(20.f)); /* out of its reach */
+    EXPECT(is(107 /* GetKnockState */, 0, 0, BORIS, 0.f));
+    N("objectreference", "knockareaeffect", CRATE, F(1.f), F(90.f));
+    EXPECT(is(107, 0, 0, BORIS, 1.f));
+    EXPECT(!N0u("package", "gettemplate", PK_A));
+    ((OskRecPkai *)(size_t)osk_rec_find(s_t.pkai, PK_A))->root_template = 0x6006;
+    EXPECT(N0u("package", "gettemplate", PK_A) == 0x6006);
+    world_close(&W);
+    /* a horse that is ridden; doors of their own */
+    const u32 hk = NPC_HORSE, race = RACE_WOLF;
+    s_t.hrse = table("HRSE", 4, 1, &hk, &race, NULL, 0);
+    at_work(4, &go, 1, OSK_PKAI_F_RIDE_HORSE, 0);
+    EXPECT(!N0b("actor", "isbeingridden", HORSE_R));
+    tick(1.f);
+    EXPECT(N0b("actor", "isbeingridden", HORSE_R) && !N0b("actor", "isbeingridden", WOLF));
+    world_close(&W);
+    s_t.hrse = s_t.pkai = s_t.qapk = NULL;
+    static const u32 dk[] = {DOOR_R, DOOR_O};
+    OskRecDoor dr[2];
+    memset(dr, 0, sizeof dr);
+    dr[0].cell = dr[1].cell = CELL, dr[0].flags = dr[1].flags = 0x100;
+    s_t.door = table("DOOR", sizeof dr[0], 2, dk, dr, NULL, 0);
+    town_open();
+    G.refuse = 1;
+    N("objectreference", "lock", DOOR_R, B(1), B(0)), N("objectreference", "lock", DOOR_O, B(1), B(0));
+    N("objectreference", "setfactionowner", DOOR_R, O(FACTION)), N("objectreference", "setfactionowner", DOOR_O, O(FAC_PAL));
+    CALL0("actor", "unlockowneddoorsincell", ANNA);
+    EXPECT(!N0b("objectreference", "islocked", DOOR_R) && N0b("objectreference", "islocked", DOOR_O));
+    world_close(&W);
+    s_t.door = NULL;
+}
+static void town_things2(void) {
+    OskRecObnd ob = {{-10, -20, 0}, {30, 40, 50}};
+    static const u32 ok[] = {BASE_CRATE};
+    s_t.obnd = table("OBND", sizeof ob, 1, ok, &ob, NULL, 0);
+    town_open();
+    f32 p[3];
+    /* as big as its bounds and its scale; what it weighs */
+    EXPECT(N0f("objectreference", "getwidth", CRATE) == 40.f && N0f("objectreference", "getlength", CRATE) == 60.f && N0f("objectreference", "getheight", CRATE) == 50.f && N0f("objectreference", "getheight", CHAIR) == 0.f);
+    memset(G.action, 0, sizeof G.action);
+    N("objectreference", "setscale", CRATE, F(2.f));
+    EXPECT(told(OSK_QDO_SCALE, CRATE, 0, 0) && floats(1, 2.) && N0f("objectreference", "getwidth", CRATE) == 80.f && osk_quest_ref_scale(W.qs, CRATE) == 2.f);
+    s_weap[0].item.weight = 9.f;
+    EXPECT(N0f("objectreference", "getmass", SWORD_R) == 9.f && N0f("objectreference", "getmass", CHAIR) == 0.f);
+    tells(OSK_QASK_MASS, CHAIR, 0, 25.f);
+    EXPECT(N0f("objectreference", "getmass", CHAIR) == 25.f);
+    tells(OSK_QASK_KEY, DOOR_R, 0, as_form(GEM));
+    EXPECT(N0u("objectreference", "getkey", DOOR_R) == GEM && !N0u("objectreference", "getkey", DOOR_O));
+    tells(OSK_QASK_CAN_FAST_TRAVEL, EXT, 0, 1.f);
+    EXPECT(N0b("objectreference", "canfasttraveltomarker", EXT) && !N0b("objectreference", "canfasttraveltomarker", CHAIR));
+    N("objectreference", "addtomap", CHAIR, B(1));
+    OskQuestWorldFns wf;
+    memset(&wf, 0, sizeof wf), wf.condition = t_condition;
+    s_ask.func = 491, s_ask.ref = CHAIR, s_ask.p1 = s_ask.p2 = 0, s_ask.v = 1.f; /* 0 unknown, 1 known, 2 one can travel to it */
+    osk_quest_sys_set_world_fns(W.qs, &wf);
+    EXPECT(N0b("objectreference", "ismapmarkervisible", CHAIR) && !N0b("objectreference", "ismapmarkervisible", EXT) && !N0b("objectreference", "canfasttraveltomarker", CHAIR));
+    s_ask.v = 2.f;
+    EXPECT(N0b("objectreference", "canfasttraveltomarker", CHAIR));
+    s_ask.func = 0;
+    tells(OSK_QASK_MARKER_IN_USE, CHAIR, 1, 1.f);
+    EXPECT(Nb("objectreference", "isfurnituremarkerinuse", CHAIR, I(1), B(0)) && !Nb("objectreference", "isfurnituremarkerinuse", CHAIR, I(2), B(0)));
+    /* physics */
+    memset(G.action, 0, sizeof G.action);
+    CALL0("objectreference", "forceaddragdolltoworld", WOLF);
+    EXPECT(told(OSK_QDO_RAGDOLL, WOLF, 1, 0));
+    CALL0("objectreference", "forceremoveragdollfromworld", WOLF);
+    EXPECT(told(OSK_QDO_RAGDOLL, WOLF, 0, 0));
+    N("objectreference", "knockareaeffect", CRATE, F(1.f), F(150.f)); /* whoever is within 150 of it falls */
+    EXPECT(told(OSK_QDO_KNOCK_AREA, CRATE, 0, 0) && floats(2, 1., 150.));
+    N("objectreference", "setactorcause", CRATE, O(ANNA));
+    EXPECT(told(OSK_QDO_ACTOR_CAUSE, CRATE, ANNA, 0));
+    N("objectreference", "setdestroyed", CRATE, B(1));
+    EXPECT(told(OSK_QDO_DESTROYED, CRATE, 1, 0) && osk_quest_actor_state(W.qs, CRATE) == OSK_QAS_DESTROYED);
+    N("objectreference", "setdestroyed", CRATE, B(0));
+    EXPECT(told(OSK_QDO_DESTROYED, CRATE, 0, 0) && !osk_quest_actor_state(W.qs, CRATE));
+    N("objectreference", "createdetectionevent", CRATE, O(ANNA), I(50));
+    EXPECT(told(OSK_QDO_DETECTION, CRATE, ANNA, 50));
+    EXPECT(Nb("objectreference", "playimpacteffect", CRATE, O(0x900), S("Node"), F(0.f), F(1.f), F(-1.f), F(64.f), B(1), B(0)) && told(OSK_QDO_IMPACT, CRATE, 0x900, 1) && floats(4, 0., 1., -1., 64.) && !strcmp(G.s, "Node"));
+    N("objectreference", "playterraineffect", DRAGON, S("a.nif"), S("Bone"));
+    EXPECT(told(OSK_QDO_TERRAIN_EFFECT, DRAGON, 0, 0) && !strcmp(G.s, "a.nif\nBone"));
+    EXPECT(Nb("objectreference", "playsyncedanimationss", ANNA, S("A"), O(BORIS), S("B")) && told(OSK_QDO_SYNCED_ANIM, ANNA, BORIS, 0) && !strcmp(G.s, "A\nB"));
+    EXPECT(Nb("objectreference", "adddependentanimatedobjectreference", CRATE, O(CHAIR)) && told(OSK_QDO_DEPENDENT_ANIM, CRATE, CHAIR, 1));
+    EXPECT(Nb("objectreference", "removedependentanimatedobjectreference", CRATE, O(CHAIR)) && told(OSK_QDO_DEPENDENT_ANIM, CRATE, CHAIR, 0) && !Nb("objectreference", "removedependentanimatedobjectreference", CRATE, O(CHAIR)));
+    /* to a node, to where somebody using it stands: the game, or else to the thing */
+    memset(G.action, 0, sizeof G.action);
+    N("objectreference", "movetonode", ANNA, O(CHAIR), S("Seat"));
+    place_of(ANNA, p);
+    EXPECT(told(OSK_QDO_MOVE_TO_NODE, ANNA, CHAIR, 0) && !strcmp(G.s, "Seat") && p[0] == 100.f);
+    N("objectreference", "movetointeractionlocation", ANNA, O(CHAIR));
+    EXPECT(told(OSK_QDO_INTERACTION_LOCATION, ANNA, CHAIR, 0));
+    G.refuse = 1;
+    N("objectreference", "movetonode", ANNA, O(CHAIR), S("Seat")), N("objectreference", "movetointeractionlocation", BORIS, O(DOOR_O));
+    EXPECT(far_from(ANNA, CHAIR) == 0.f && far_from(BORIS, DOOR_O) == 0.f);
+    G.refuse = 0, memset(G.action, 0, sizeof G.action);
+    /* cells */
+    N("cell", "setfogplanes", CELL, F(100.f), F(900.f));
+    EXPECT(told(OSK_QDO_FOG, CELL, OSK_QFOG_PLANES, 0) && floats(2, 100., 900.));
+    N("cell", "setfogpower", CELL, F(0.7f));
+    EXPECT(told(OSK_QDO_FOG, CELL, OSK_QFOG_POWER, 0) && floats(1, .7));
+    N("cell", "setfogcolor", CELL, I(255), I(0), I(51), I(102), I(153), I(204));
+    EXPECT(told(OSK_QDO_FOG, CELL, OSK_QFOG_COLOR, 0) && floats(6, 1., 0., .2, .4, .6, .8));
+    CALL0("cell", "reset", CELL2);
+    EXPECT(told(OSK_QDO_CELL_RESET, CELL2, 0, 0));
+    /* sounds, effects, spells, weapons, the sky */
+    static const struct { const char *fn; u32 op; int arg; } sc[] = {{"mute", OSK_QSND_MUTE, 0}, {"unmute", OSK_QSND_UNMUTE, 0}, {"pause", OSK_QSND_PAUSE, 0}, {"unpause", OSK_QSND_UNPAUSE, 0}, {"setvolume", OSK_QSND_VOLUME, 1}, {"setfrequency", OSK_QSND_FREQUENCY, 1}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(sc); i++) {
+        const OskScriptValue half = F(0.5f);
+        call("soundcategory", sc[i].fn, 0x910, (u32)sc[i].arg, &half);
+        EXPECT(told(OSK_QDO_SOUND_CATEGORY, 0x910, sc[i].op, 0) && floats(1, sc[i].arg ? .5 : 0.));
+    }
+    N("sound", "setinstancevolume", 0, I(31), F(0.3f));
+    EXPECT(told(OSK_QDO_SOUND_VOLUME, 0, 31, 0) && floats(1, .3));
+    N("effectshader", "play", SHADER, O(ANNA), F(2.f));
+    EXPECT(told(OSK_QDO_SHADER, ANNA, SHADER, 1) && floats(1, 2.));
+    N("effectshader", "stop", SHADER, O(ANNA));
+    EXPECT(told(OSK_QDO_SHADER, ANNA, SHADER, 0));
+    N("shaderparticlegeometry", "apply", 0x911, F(1.5f));
+    EXPECT(told(OSK_QDO_SHADER_PARTICLES, 0, 0x911, 1) && floats(1, 1.5));
+    N("shaderparticlegeometry", "remove", 0x911, F(0.5f));
+    EXPECT(told(OSK_QDO_SHADER_PARTICLES, 0, 0x911, 0));
+    CALL0("spell", "preload", SPELL);
+    EXPECT(told(OSK_QDO_PRELOAD_SPELL, 0, SPELL, 1));
+    CALL0("spell", "unload", SPELL);
+    EXPECT(told(OSK_QDO_PRELOAD_SPELL, 0, SPELL, 0));
+    N("weapon", "fire", SWORD, O(CRATE), O(0x912));
+    EXPECT(told(OSK_QDO_FIRE_WEAPON, CRATE, SWORD, 0x912));
+    EXPECT(N0i("weather", "getclassification", WEATHER) == 1 && N0i("weather", "getclassification", 0x999) == -1);
+    tells(OSK_QASK_WEATHER_OUT, 0, 0, as_form(WEATHER));
+    EXPECT(N0u("weather", "getoutgoingweather", 0) == WEATHER);
+    EXPECT(N0i("weather", "getskymode", 0) == 1); /* indoors */
+    tells(OSK_QASK_SKY_MODE, 0, 0, 2.f);
+    EXPECT(N0i("weather", "getskymode", 0) == 2);
+    tells(OSK_QASK_CRIME_GROUP, FACTION, FAC_PAL, 1.f);
+    EXPECT(Nb("faction", "isfactionincrimegroup", FACTION, O(FAC_PAL)) && !Nb("faction", "isfactionincrimegroup", FACTION, O(FAC_FOE)));
+    world_close(&W);
+    s_t.obnd = NULL;
+}
+static void town_game2(void) {
+    town_open();
+    /* told without an argument, or with a switch */
+    static const struct { const char *cls, *fn, *args; int what; u32 a; } g[] = {
+        {"debug", "toggleai", "", OSK_QDO_TOGGLE_AI, 0}, {"debug", "togglecollisions", "", OSK_QDO_TOGGLE_COLLISIONS, 0}, {"debug", "togglemenus", "", OSK_QDO_TOGGLE_MENUS, 0}, {"debug", "quitgame", "", OSK_QDO_QUIT, 0},
+        {"debug", "setfootik", "0", OSK_QDO_FOOT_IK, 0}, {"debug", "setfootik", "1", OSK_QDO_FOOT_IK, 1}, {"debug", "centeroncell", "s", OSK_QDO_CENTER_ON_CELL, 0}, {"debug", "centeroncellandwait", "s", OSK_QDO_CENTER_ON_CELL, 1},
+        {"debug", "playermovetoandwait", "s", OSK_QDO_CENTER_ON_CELL, 1}, {"debug", "takescreenshot", "s", OSK_QDO_SCREENSHOT, 0}, {"game", "sendwerewolftransformation", "", OSK_QDO_WEREWOLF, 0}, {"game", "showlimitedracemenu", "", OSK_QDO_LIMITED_RACE_MENU, 0},
+        {"game", "setsungazeimagespacemodifier", "o", OSK_QDO_SUN_GAZE, 0x920}, {"game", "setplayerreportcrime", "0", OSK_QDO_REPORT_CRIME, 0}, {"game", "setplayerreportcrime", "1", OSK_QDO_REPORT_CRIME, 1}, {"game", "precachechargen", "", OSK_QDO_CHARGEN_PRECACHE, 1},
+        {"game", "precachechargenclear", "", OSK_QDO_CHARGEN_PRECACHE, 0}, {"game", "addachievement", "i", OSK_QDO_ACHIEVEMENT, 12}, {"game", "requestmodel", "s", OSK_QDO_REQUEST_MODEL, 0}, {"game", "setallowflyingmountlandingrequests", "1", OSK_QDO_FLYING_MOUNT_LANDING, 1},
+        {"game", "setcameratarget", "o", OSK_QDO_CAMERA_TARGET, 0x920}, {"game", "triggerscreenblood", "i", OSK_QDO_SCREEN_BLOOD, 12}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(g); i++) {
+        const char c = g[i].args[0];
+        const OskScriptValue v = c == 's' ? S("A Name") : c == 'i' ? I(12) : c == 'o' ? O(0x920) : B(c == '1');
+        call(g[i].cls, g[i].fn, 0, c != 0, &v);
+        EXPECT(told(g[i].what, 0, g[i].a, 0) && !strcmp(G.s, c == 's' ? "A Name" : ""));
+    }
+    N("game", "playbink", 0, S("intro.bik"), B(1), B(0), B(1), B(0));
+    EXPECT(told(OSK_QDO_BINK, 0, 1u | 4u, 0) && !strcmp(G.s, "intro.bik"));
+    int save = 0, wait = 0, msg = 0;
+    N("game", "setinchargen", 0, B(1), B(0), B(1));
+    EXPECT(osk_quest_in_chargen(W.qs, &save, &wait, &msg) && save && !wait && msg && told(OSK_QDO_IN_CHARGEN, 0, 5, 0));
+    N("game", "setinchargen", 0, B(0), B(0), B(0));
+    EXPECT(!osk_quest_in_chargen(W.qs, &save, &wait, &msg));
+    memset(G.action, 0, sizeof G.action);
+    EXPECT(Nb("game", "addhavokballandsocketconstraint", 0, O(CRATE), S("a"), O(CHAIR), S("b"), F(1), F(2), F(3), F(4), F(5), F(6)) && told(OSK_QDO_HAVOK_JOINT, CRATE, CHAIR, 1) && floats(6, 1., 2., 3., 4., 5., 6.) && !strcmp(G.s, "a\nb"));
+    EXPECT(Nb("game", "removehavokconstraints", 0, O(CRATE), S("a"), O(CHAIR), S("b")) && told(OSK_QDO_HAVOK_JOINT, CRATE, CHAIR, 0));
+    /* on the screen */
+    CALL0("game", "showtitlesequencemenu", 0);
+    EXPECT(P.show[OSK_QSHOW_TITLES] == 1 && P.v == 1.f);
+    CALL0("game", "hidetitlesequencemenu", 0);
+    EXPECT(P.show[OSK_QSHOW_TITLES] == 2 && P.v == 0.f);
+    N("game", "starttitlesequence", 0, S("Logo"));
+    EXPECT(P.show[OSK_QSHOW_TITLE] == 1 && !strcmp(P.s, "Logo"));
+    N("game", "sethudcartmode", 0, B(1));
+    EXPECT(P.show[OSK_QSHOW_CART] == 1 && P.v == 1.f);
+    N("game", "setsittingrotation", 0, F(35.f));
+    EXPECT(P.show[OSK_QSHOW_SIT_TURN] == 1 && P.v == 35.f);
+    N("game", "showfirstpersongeometry", 0, B(0));
+    EXPECT(P.show[OSK_QSHOW_FP_GEOMETRY] == 1 && P.v == 0.f);
+    CALL0("game", "showracemenu", 0);
+    EXPECT(P.races == 1);
+    N("game", "shakecontroller", 0, F(0.1f), F(0.8f), F(2.f));
+    EXPECT(H.shake == 1 && H.f == 0.8f);
+    N("message", "showashelpmessage", MESG, S("Jump"), F(5.f), F(30.f), I(3));
+    EXPECT(P.help == 1 && P.form == MESG && !strcmp(P.s, "Jump") && P.v == 5.f && P.n == 3);
+    N("message", "resethelpmessage", 0, S("Jump"));
+    EXPECT(P.help == 2 && !P.form && !strcmp(P.s, "Jump") && P.n < 0);
+    /* settings */
+    N("utility", "setinibool", 0, S("bA:B"), B(1));
+    EXPECT(told(OSK_QDO_INI, 0, OSK_QINI_BOOL, 1) && !strcmp(G.s, "bA:B"));
+    N("utility", "setinifloat", 0, S("fA:B"), F(2.5f));
+    EXPECT(G.a == OSK_QINI_FLOAT && G.f[0] == 2.5f && !strcmp(G.s, "fA:B"));
+    N("utility", "setiniint", 0, S("iA:B"), I(-7));
+    EXPECT(G.a == OSK_QINI_INT && (s32)G.b == -7 && G.f[0] == -7.f);
+    N("utility", "setinistring", 0, S("sA:B"), S("text"));
+    EXPECT(G.a == OSK_QINI_STRING && !strcmp(G.s, "sA:B\ntext") && G.action[OSK_QDO_INI] == 3);
+    /* asked of the game */
+    static const struct { const char *cls, *fn; int what; u32 a; } q[] = {{"game", "getrealhourspassed", OSK_QASK_REAL_HOURS, 0}, {"game", "getsunpositionx", OSK_QASK_SUN_X, 0}, {"game", "getsunpositiony", OSK_QASK_SUN_Y, 0},
+        {"game", "getsunpositionz", OSK_QASK_SUN_Z, 0}, {"utility", "getaverageframerate", OSK_QASK_FRAME_RATE, 0}, {"utility", "getminframerate", OSK_QASK_FRAME_RATE, 1}, {"utility", "getmaxframerate", OSK_QASK_FRAME_RATE, 2}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(q); i++) {
+        tells(q[i].what, 0, q[i].a, 3.25f + (f32)i);
+        EXPECT(N0f(q[i].cls, q[i].fn, 0) == 3.25f + (f32)i);
+    }
+    s_tell.what = 0;
+    EXPECT(!N0b("game", "isplayersungazing", 0));
+    tells(OSK_QASK_SUN_GAZING, PLAYER, 0, 1.f);
+    EXPECT(N0b("game", "isplayersungazing", 0));
+    /* what it says it is */
+    CALL0("debug", "getversionnumber", 0);
+    EXPECT(!strcmp(s_said, "1.9.32.0"));
+    CALL0("debug", "getplatformname", 0);
+    EXPECT(!strcmp(s_said, "Win32"));
+    CALL0("debug", "getconfigname", 0);
+    EXPECT(!strcmp(s_said, "Release"));
+    EXPECT(Nb("debug", "openuserlog", 0, S("mine")) && Nb("debug", "traceuser", 0, S("mine"), S("text"), I(0)) && N0b("game", "usinggamepad", 0));
+    EXPECT(!N0i("utility", "getcurrentmemory", 0) && !N0i("utility", "getbudgetcount", 0) && !Nb("utility", "overbudget", 0, I(0)));
+    N("debug", "trace", 0, S("text"), I(0)), CALL0("debug", "dbsendplayerposition", 0), N("debug", "showrefposition", 0, O(CRATE)); /* the log */
+    OskScriptStats st;
+    osk_script_stats(W.vm, &st);
+    EXPECT(!st.unbound_native_calls && !st.errors);
+    world_close(&W);
+}
+
+/* ---------------------------------------------------------------- 13: what else a condition asks */
+static int entry_is(u32 func, u32 p1, const OskCondEntry *e, f32 v) { /* a perk's entry point: what is being worked out */
+    OskRecCond *c = &s_cond[0];
+    memset(c, 0, sizeof *c);
+    c->func = (u16)func, c->value.f = v, c->param1 = p1, c->param3 = -1;
+    const OskCondCtx ctx = {.subject = PLAYER, .target = PLAYER, .entry = e};
+    const OskRecCondRef r = {0, 1};
+    return osk_quest_cond_eval(W.qs, r, &ctx);
+}
+static void town_conditions2(void) {
+    town_open();
+    /* perks: none of it without an entry point, then each from its own field */
+    const OskCondEntry brew = {.skill = -1, .effect = MGEF_H, .poison = 1}, smith = {.skill = 10, .has_action = 1, .skill_action = 2, .skill_object = SWORD_R, .attack_type = KW_FIRE}, plain_ = {.skill = -1};
+    EXPECT(entry_is(500 /* EPAlchemyGetMakingPoison */, 0, &brew, 1.f) && entry_is(500, 0, &smith, 0.f) && entry_is(500, 0, NULL, 0.f));
+    EXPECT(entry_is(501 /* EPAlchemyEffectHasKeyword */, KW_FIRE, &brew, 1.f) && entry_is(501, KW_METAL, &brew, 0.f) && entry_is(501, KW_FIRE, &smith, 0.f) && entry_is(501, KW_FIRE, NULL, 0.f));
+    EXPECT(entry_is(681 /* EPModSkillUsage_IsAdvanceSkill */, 10, &smith, 1.f) && entry_is(681, 11, &smith, 0.f) && entry_is(681, (u32)-1, &plain_, 0.f) && entry_is(681, 10, NULL, 0.f));
+    EXPECT(entry_is(691 /* EPModSkillUsage_AdvanceObjectHasKeyword */, KW_METAL, &smith, 1.f) && entry_is(691, KW_FIRE, &smith, 0.f) && entry_is(691, KW_METAL, &brew, 0.f) && entry_is(691, KW_METAL, NULL, 0.f));
+    EXPECT(entry_is(692 /* EPModSkillUsage_IsAdvanceAction */, 2, &smith, 1.f) && entry_is(692, 1, &smith, 0.f) && entry_is(692, 0, &plain_, 0.f) && entry_is(692, 0, NULL, 0.f));
+    EXPECT(entry_is(697 /* IsAttackType */, KW_FIRE, &smith, 1.f) && entry_is(697, KW_METAL, &smith, 0.f) && entry_is(697, 0, &plain_, 0.f) && entry_is(697, KW_FIRE, NULL, 0.f));
+    /* warned: -1 nobody, then once, twice, the last time; somebody else starts over; calling the guards is the last */
+    EXPECT(is(144 /* GetTrespassWarningLevel */, 0, 0, ANNA, -1.f) && is(144, 0, 0, CRATE, -1.f));
+    for (int i = 0; i < 4; i++) {
+        osk_quest_trespass_warned(W.qs, ANNA, PLAYER);
+        EXPECT(is(144, 0, 0, ANNA, i < 2 ? (f32)i : 2.f) && osk_quest_trespass_level(W.qs, ANNA) == (i < 2 ? i : 2) && is(144, 0, 0, BORIS, -1.f));
+    }
+    osk_quest_trespass_warned(W.qs, ANNA, BORIS);
+    EXPECT(is(144, 0, 0, ANNA, 0.f));
+    N("actor", "sendtrespassalarm", BORIS, O(PLAYER));
+    EXPECT(is(144, 0, 0, BORIS, 2.f) && is(61 /* GetAlarmed */, 0, 0, BORIS, 1.f));
+    /* friends: by rank, or for now */
+    EXPECT(is(638 /* IsInFriendStateWithPlayer */, 0, 0, GUARD, 0.f));
+    N("actor", "setrelationshiprank", GUARD, O(PLAYER), I(1));
+    EXPECT(is(638, 0, 0, GUARD, 1.f));
+    N("actor", "setrelationshiprank", GUARD, O(PLAYER), I(0));
+    EXPECT(is(638, 0, 0, GUARD, 0.f));
+    N("actor", "setrelationshiprank", GUARD, O(PLAYER), I(-2)), N("actor", "setintimidated", GUARD, B(1));
+    EXPECT(is(638, 0, 0, GUARD, 1.f) && is(638, 0, 0, CRATE, 0.f));
+    N("actor", "setintimidated", GUARD, B(0));
+    EXPECT(is(638, 0, 0, GUARD, 0.f));
+    /* the eyes or behind the back */
+    EXPECT(is(391 /* IsPC1stPerson */, 0, 0, PLAYER, 0.f));
+    tells(OSK_QASK_FIRST_PERSON, 0, 0, 1.f);
+    EXPECT(is(391, 0, 0, PLAYER, 1.f));
+    s_tell.what = 0;
+    const f32 jail = val(499 /* GetDaysInJail */, 0, 0, PLAYER);
+    osk_stat_add("Days Jailed", 3);
+    EXPECT(val(499, 0, 0, PLAYER) == jail + 3.f);
+    osk_stat_add("Days Jailed", -3);
+    /* both hands on one spell */
+    EXPECT(is(724 /* EffectWasDualCast */, 0, 0, ANNA, 0.f));
+    osk_quest_actor_motion(W.qs, ANNA, OSK_QMOT_CASTING);
+    EXPECT(is(724, 0, 0, ANNA, 0.f));
+    osk_quest_actor_motion(W.qs, ANNA, OSK_QMOT_CASTING | OSK_QMOT_DUAL_CASTING);
+    EXPECT(is(724, 0, 0, ANNA, 1.f) && is(724, 0, 0, BORIS, 0.f));
+    /* the sword in the hand: a bound one while the effect that made it lasts */
+    N("objectreference", "additem", BORIS, O(GREATSWORD), I(1), B(1)), N("actor", "equipitem", BORIS, O(GREATSWORD), B(0), B(1));
+    const OskRecMgef was = s_mgef[0];
+    s_mgef[0].archetype = OSK_MGEF_ARCH_BOUND_WEAPON, s_mgef[0].assoc_item = GREATSWORD;
+    EXPECT(is(706 /* HasBoundWeaponEquipped */, 1, 0, BORIS, 0.f));
+    osk_quest_magic_effect_applied_ex(W.qs, BORIS, BORIS, EFFECT, 1.f, 0.f);
+    EXPECT(is(706, 1, 0, BORIS, 1.f) && is(706, 2, 0, BORIS, 0.f) && is(706, 1, 0, ANNA, 0.f));
+    s_mgef[0].assoc_item = SWORD;
+    EXPECT(is(706, 1, 0, BORIS, 0.f)); /* it made another one */
+    s_mgef[0].assoc_item = GREATSWORD, tick(1.2f);
+    EXPECT(is(706, 1, 0, BORIS, 0.f));
+    s_mgef[0] = was;
+    /* the player: how fast, which way; through a door */
+    EXPECT(is(142 /* GetWalkSpeed */, 0, 0, ANNA, 95.f) && is(142, 0, 0, CRATE, 0.f));
+    f32 pp[3] = {0.f, 0.f, 0.f};
+    osk_quest_sys_set_player(W.qs, pp, 0, CELL), tick(0.1f);
+    EXPECT(is(623 /* GetMovementSpeed */, 0, 0, PLAYER, 0.f) && is(589 /* GetMovementDirection */, 0, 0, PLAYER, 0.f) && is(358 /* IsPlayerMovingIntoNewSpace */, 0, 0, PLAYER, 0.f));
+    pp[0] = 3.f, pp[1] = -4.f, pp[2] = 12.f;
+    osk_quest_sys_set_player(W.qs, pp, 0, CELL), osk_quest_sys_update(W.qs, 0.05f, 0);
+    EXPECT(near(val(446 /* GetVelocity */, 'X', 0, PLAYER), 60.f) && near(val(446, 'Y', 0, PLAYER), -80.f) && near(val(446, 'Z', 0, PLAYER), 240.f) && fabsf(val(623, 0, 0, PLAYER) - 260.f) < 0.01f && !is(589, 0, 0, PLAYER, 0.f));
+    osk_quest_sys_set_player(W.qs, pp, 0, CELL2), osk_quest_sys_update(W.qs, 0.05f, 0);
+    EXPECT(is(358, 0, 0, PLAYER, 1.f) && is(623, 0, 0, PLAYER, 0.f));
+    osk_quest_sys_update(W.qs, 0.05f, 0);
+    EXPECT(is(358, 0, 0, PLAYER, 0.f));
+    world_close(&W);
+    /* somebody on the way: at walking speed toward where they go, the side of them that is */
+    const Step go = {OSK_AIPROC_TRAVEL, OSK_AIIN_LOCATION, OSK_PLOC_NEAR_REF, DOOR_O, 100, 0.f, 0, 0, 0.f, 0};
+    at_work(4, &go, 1, 0, 0);
+    WAIT_FOR(is(25 /* IsMoving */, 0, 0, BORIS, 1.f), 2.f);
+    f32 a[3], b[3];
+    place_of(BORIS, a), place_of(DOOR_O, b);
+    const f32 dx = b[0] - a[0], dy = b[1] - a[1], d = sqrtf(dx * dx + dy * dy), sp = val(623, 0, 0, BORIS);
+    EXPECT(sp > 50.f && near(val(683 /* GetPathingCurrentSpeed */, 0, 0, BORIS), sp) && near(val(621 /* GetPathingTargetSpeed */, 0, 0, BORIS), sp) && is(623, 0, 0, ANNA, 0.f));
+    EXPECT(fabsf(val(446, 'X', 0, BORIS) - dx / d * sp) < 1.f && fabsf(val(446, 'Y', 0, BORIS) - dy / d * sp) < 1.f && is(446, 'Z', 0, BORIS, 0.f));
+    const f32 way = atan2f(dx, dy) * 57.29578f;
+    for (int k = 0; k < 4; k++) { /* faces so that it goes ahead, right, back, left */
+        N("objectreference", "setangle", BORIS, F(0.f), F(0.f), F(way - 90.f * (f32)k));
+        const f32 turn = val(620 /* GetPathingTargetAngleOffset */, 'Z', 0, BORIS);
+        EXPECT(is(589, 0, 0, BORIS, (f32)k + 1.f) && (fabsf(turn - 90.f * (f32)k) < 1.f || fabsf(turn - 90.f * (f32)k - 360.f) < 1.f));
+        EXPECT(val(622 /* GetPathingTargetSpeedAngle */, 'Z', 0, BORIS) == turn && val(684 /* GetPathingCurrentSpeedAngle */, 'Z', 0, BORIS) == turn);
+    }
+    /* who is left of those that fight the player */
+    EXPECT(is(674 /* IsLastHostileActor */, 0, 0, BORIS, 0.f));
+    N("actor", "startcombat", BORIS, O(PLAYER));
+    EXPECT(is(674, 0, 0, BORIS, 1.f) && is(674, 0, 0, ANNA, 0.f));
+    world_close(&W);
+    s_t.pkai = s_t.qapk = NULL;
+}
+
+/* ---------------------------------------------------------------- 14: cells, boxes, who activates whom */
+static void town_cells(void) {
+    bind_ev(CRATE);
+    town_open();
+    EXPECT(near(value_of(630 /* GetVMScriptVariable */, CRATE, 0, ANNA, 0, 0, s_var[0]), 2.75f) && near(value_of(630, CRATE, 0, ANNA, 0, 0, s_var[3]), 7.f));
+    EXPECT(value_of(630, CRATE, 0, ANNA, 0, 0, s_var[2]) < 1e-3f && value_of(630, CHAIR, 0, ANNA, 0, 0, s_var[3]) < 1e-3f);
+    EXPECT(near(value_of(629 /* GetVMQuestVariable */, CRATE, 0, ANNA, 0, 0, s_var[3]), 7.f)); /* the same, of the form it names */
+    N("objectreference", "moveto", CRATE, O(CHAIR), F(0.f), F(0.f), F(0.f), B(1));
+    hush(0.1f);
+    EXPECT(!times(EV_ATTACHED) && !times(EV_DETACHED)); /* across the room */
+    N("objectreference", "moveto", CRATE, O(EXT), F(0.f), F(0.f), F(0.f), B(1));
+    tick(0.1f);
+    EXPECT(times(EV_DETACHED) == 1 && !times(EV_ATTACHED));
+    hush(0.f);
+    N("objectreference", "moveto", CRATE, O(CHAIR), F(0.f), F(0.f), F(0.f), B(1));
+    tick(0.1f);
+    EXPECT(times(EV_ATTACHED) == 1 && !times(EV_DETACHED));
+    N("objectreference", "moveto", CRATE, O(EXT), F(0.f), F(0.f), F(0.f), B(1)), tick(0.1f), hush(0.f);
+    CALL0("objectreference", "movetomyeditorlocation", CRATE), tick(0.1f);
+    EXPECT(times(EV_ATTACHED) == 1);
+    world_close(&W);
+    bind_ev(EFFECT); /* the script of an enchantment on the bow */
+    town_open();
+    osk_quest_magic_effect_applied_ex(W.qs, PLAYER, PLAYER, EFFECT, 60.f, 1.f);
+    hush(0.1f);
+    s_nlog = 0;
+    osk_quest_player_bow_shot(W.qs, SWORD, GEM, 0.75f, 1);
+    tick(0.1f);
+    EXPECT(times(EV_BOW_SHOT) == 1 && arg_heard(EV_BOW_SHOT, 0)->v.u == SWORD && arg_heard(EV_BOW_SHOT, 1)->v.u == GEM && arg_heard(EV_BOW_SHOT, 2)->v.f == 0.75f && arg_heard(EV_BOW_SHOT, 3)->v.i == 1);
+    world_close(&W);
+    s_town_bind = NULL;
+    /* a box somebody stands in; a lever and what it works */
+    static const u32 tk[] = {CHAIR}, lever[] = {DOOR_R}, worked[] = {CRATE, BASE_CRATE, 0};
+    OskRecTrig box;
+    memset(&box, 0, sizeof box);
+    box.base = BASE_CRATE, box.cell = CELL, box.flags = OSK_TRIG_F_REF_SCRIPT | OSK_TRIG_BOX << 16, box.pos[0] = 1000.f;
+    box.half[0] = box.half[1] = box.half[2] = 50.f, box.rot[0] = box.rot[4] = box.rot[8] = 1.f;
+    const OskRecXapr x = {{0, 1}};
+    s_t.trig = table("TRIG", sizeof box, 1, tk, &box, NULL, 0);
+    s_t.xapr = table("XAPR", sizeof x, 1, lever, &x, worked, 3);
+    town_open();
+    EXPECT(Nb("objectreference", "isactivatechild", DOOR_R, O(CRATE)) && !Nb("objectreference", "isactivatechild", DOOR_R, O(CHAIR)) && !Nb("objectreference", "isactivatechild", CRATE, O(DOOR_R)));
+    f32 p[3] = {0.f, 0.f, 0.f};
+    osk_quest_sys_set_player(W.qs, p, 0, CELL), tick(0.5f);
+    EXPECT(!N0i("objectreference", "gettriggerobjectcount", CHAIR));
+    p[0] = 1010.f, osk_quest_sys_set_player(W.qs, p, 0, CELL), tick(0.5f);
+    EXPECT(N0i("objectreference", "gettriggerobjectcount", CHAIR) == 1 && !N0i("objectreference", "gettriggerobjectcount", CRATE));
+    p[0] = 0.f, osk_quest_sys_set_player(W.qs, p, 0, CELL), tick(0.5f);
+    EXPECT(!N0i("objectreference", "gettriggerobjectcount", CHAIR));
+    /* one animation; one of two, until its event comes */
+    EXPECT(Nb("objectreference", "playgamebryoanimation", CRATE, S("Open"), B(1), F(0.f)));
+    memset(G.action, 0, sizeof G.action), s_nlog = 0;
+    const OskScriptValue five[5] = {S("A"), S("Done"), O(CHAIR), S("B"), S("Other")};
+    begin(W.vm, "objectreference", "playsyncedanimationandwaitss", CRATE, five, 5);
+    osk_quest_sys_update(W.qs, 0.1f, 0), osk_quest_sys_update(W.qs, 0.5f, 0);
+    EXPECT(told(OSK_QDO_SYNCED_ANIM, CRATE, CHAIR, 0) && !strcmp(G.s, "A\nB") && !s_nlog);
+    osk_quest_anim_event(W.qs, CRATE, "Other"), osk_quest_sys_update(W.qs, 0.01f, 0);
+    EXPECT(!s_nlog); /* the other one's */
+    osk_quest_anim_event(W.qs, CRATE, "Done"), osk_quest_sys_update(W.qs, 0.01f, 0);
+    EXPECT(s_nlog == 2 && s_log[0].v.i == 1);
+    EXPECT(is(521 /* IsWin32 */, 0, 0, PLAYER, 1.f) && is(309 /* IsXBox */, 0, 0, PLAYER, 0.f) && is(520 /* IsPS3 */, 0, 0, PLAYER, 0.f));
+    world_close(&W);
+    s_t.trig = s_t.xapr = NULL;
+}
+
 int main(void) {
     make_scripts();
     make_tables();
@@ -2738,6 +3891,15 @@ int main(void) {
     town_game();
     town_conditions();
     town_work();
+    town_events();
+    town_filters();
+    town_glides();
+    town_work2();
+    town_actors2();
+    town_things2();
+    town_game2();
+    town_conditions2();
+    town_cells();
     CHECK(!s_miss);
     printf("papyrus/quest parity: ok\n");
     return 0;

@@ -49,6 +49,9 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->swim_depth = 96.0f;       /* [ASSUMED] */
     s->swim_rise_speed = 80.0f;  /* [ASSUMED] */
     s->breath_max = 20.0f;       /* Skyrim LE underwater breath before drowning */
+    s->swim_breath_base = 10.f, s->swim_breath_mult = 0.2f, s->swim_breath_damage = 0.08f;
+    s->encum_effect = 0.3f, s->encum_effect_no_weapon = 0.15f;
+    s->encum_weight_min = 0.f, s->encum_weight_max = 115.f;
     s->drown_dps = 15.0f;        /* underwater drowning damage per second */
 
     s->fov_4_3 = GM_DEG(65.0f);  /* [INI] fDefaultWorldFOV:Display */
@@ -95,12 +98,32 @@ void osk_game_settings_defaults(OskGameSettings *s) {
 }
 
 int osk_game_settings_set_gmst(OskGameSettings *s, const char *editor_id, f32 value) {
-    if (!editor_id || !isfinite(value) || value <= 0.0f) return 0;
+    if (!editor_id || !isfinite(value) || value < 0.0f) return 0;
+    const struct { const char *name; f32 *to; } zero_ok[] = { /* 0 is a value like any other here */
+        {"fMoveEncumEffect", &s->encum_effect}, {"fMoveEncumEffectNoWeapon", &s->encum_effect_no_weapon},
+        {"fMoveWeightMin", &s->encum_weight_min}, {"fMoveWeightMax", &s->encum_weight_max},
+        {"fActorSwimBreathBase", &s->swim_breath_base}, {"fActorSwimBreathMult", &s->swim_breath_mult},
+        {"fActorSwimBreathDamage", &s->swim_breath_damage},
+    };
+    for (unsigned i = 0; i < sizeof zero_ok / sizeof zero_ok[0]; i++)
+        if (!strcmp(editor_id, zero_ok[i].name)) {
+            *zero_ok[i].to = value;
+            s->breath_max = s->swim_breath_base + OSK_SWIM_BREATH_POINTS * s->swim_breath_mult;
+            return 1;
+        }
+    if (value == 0.0f) return 0;
     if (strcmp(editor_id, "fJumpHeightMin") == 0) { s->jump_height = value; return 1; }
     if (strcmp(editor_id, "fJumpFallHeightMin") == 0) { s->fall_damage_min = value; return 1; }
     if (strcmp(editor_id, "fInAirFallingCharGravityMult") == 0) { s->fall_gravity_mult = value; return 1; }
     if (strcmp(editor_id, "fAutoVanityModeDelay") == 0) { s->vanity_delay = value; return 1; }
     return 0;
+}
+
+const char *osk_game_settings_gmst_name(u32 i) {
+    static const char *const k[] = {"fJumpHeightMin", "fJumpFallHeightMin", "fInAirFallingCharGravityMult", "fAutoVanityModeDelay",
+                                    "fMoveEncumEffect", "fMoveEncumEffectNoWeapon", "fMoveWeightMin", "fMoveWeightMax",
+                                    "fActorSwimBreathBase", "fActorSwimBreathMult", "fActorSwimBreathDamage"};
+    return i < sizeof k / sizeof k[0] ? k[i] : NULL;
 }
 
 void osk_game_settings_set_movt(OskGameSettings *s, OskMoveType type, const f32 sped[8]) {

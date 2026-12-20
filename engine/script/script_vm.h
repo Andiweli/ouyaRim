@@ -182,7 +182,7 @@ static inline OskScriptValue osk_script_float(f32 f) { OskScriptValue v; v.type 
 static inline OskScriptValue osk_script_bool(int b) { OskScriptValue v; v.type = OSK_SCR_T_BOOL; v.elem = 0; v.aux = 0; v.v.i = b ? 1 : 0; return v; }
 static inline OskScriptValue osk_script_none(void) { OskScriptValue v; v.type = OSK_SCR_T_NONE; v.elem = 0; v.aux = 0; v.v.u = 0; return v; }
 
-#define OSK_SCRIPT_MAX_EVENT_ARGS 8
+#define OSK_SCRIPT_MAX_EVENT_ARGS 12 /* the longest vanilla events (OnTrapHit, OnTrapHitStart) have ten */
 /* Queues an event for every script instance on `target` (all scripts attached to the object). */
 OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 event_name_id, const OskScriptValue *args, u32 argc);
 /* Queues an event (or any method call) for one instance. */

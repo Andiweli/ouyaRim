@@ -1,4 +1,5 @@
 /* Inventories, the player's equipment, consumables, poisons, runtime enchantments and the INVT save blob. */
+#include "game/play_perks.h"
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
 
@@ -140,8 +141,12 @@ f32 osk_inv_weight(const OskInventory *inv) {
     return w;
 }
 
+static const OskPerkOwner *s_perks;
+void osk_inv_set_perks(const OskPerkOwner *o) { s_perks = o; }
+
 f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weightless_light) {
     f32 w = 0.f;
+    const OskPerkOwner *po = s_perks && inv == osk_inv_player() ? s_perks : NULL;
     for (u32 i = 0; inv && i < inv->n; i++) {
         if (inv->s[i].kind == OSK_ITEM_GOLD) continue;
         OskItemInfo it;
@@ -150,6 +155,7 @@ f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weig
         if ((inv->s[i].flags & OSK_INVF_EQUIPPED) && it.kind == OSK_ITEM_ARMOR && cnt > 0) {
             int free_worn = (it.armor_type == 1 && weightless_heavy) || (it.armor_type == 0 && weightless_light);
             if (free_worn) cnt -= 1;
+            else if (po) cnt -= 1, w += osk_pperk_armor_weight(po, osk_item_base(inv->s[i].form), it.weight); /* the worn one alone */
         }
         if (cnt > 0) w += it.weight * (f32)cnt;
     }
@@ -625,7 +631,7 @@ void osk_inv_equip_stats(OskInvEquipStats *o) {
         } else if (it.kind == OSK_ITEM_ARMOR) {
             o->armor_rating += it.armor_rating;
             if (it.armor_rating > 0.f) o->armor_pieces++;
-            o->equip_weight += it.weight;
+            o->equip_weight += osk_pperk_armor_weight(s_perks, osk_item_base(s->form), it.weight);
             if (it.biped & (1u << 9)) o->shield = s->form;
             else if (o->worn_count < OSK_INV_WORN_MAX) o->worn[o->worn_count++] = s->form;
         } else if (it.kind == OSK_ITEM_AMMO) {
@@ -891,7 +897,9 @@ OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form) {
     osk_inv_stack_extra(&P.inv.s[at], &x);
     x.has |= OSK_XD_POISON;
     x.poison = poison_form;
-    x.poison_doses = player_has_perk(PERK_CONCENTRATED_POISON) ? 2u : 1u;
+    const u32 doses = s_perks ? osk_pperk_poison_doses(s_perks, osk_item_base(weapon_form), osk_item_base(poison_form))
+                              : player_has_perk(PERK_CONCENTRATED_POISON) ? 2u : 1u;
+    x.poison_doses = (u8)(doses > 255u ? 255u : doses);
     if (!(osk_inv_stack_extra(&P.inv.s[set_extra(&P.inv, at, -1, &x)], NULL) & OSK_XD_POISON)) return OSK_ERR_GENERIC;
     P.inv.revision++;
     osk_inv_remove(&P.inv, poison_form, 1);
@@ -915,6 +923,7 @@ OskResult osk_inv_use(u32 form) {
     if (it.kind == OSK_ITEM_INGREDIENT) {
         u32 reveal = 1u + (u32)player_has_perk(PERK_EXPERIMENTER_1) + (u32)player_has_perk(PERK_EXPERIMENTER_2) +
                      (u32)player_has_perk(PERK_EXPERIMENTER_3);
+        if (s_perks) reveal = osk_pperk_ingredient_effects(s_perks, form, it.effect_count);
         if (reveal > it.effect_count) reveal = it.effect_count;
         if (reveal > OSK_ITEM_EFFECTS) reveal = OSK_ITEM_EFFECTS;
         n = reveal;
@@ -1347,12 +1356,25 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     if (cur >= mx - 0.01f) return OSK_ERR_UNSUPPORTED;
     const u8 soul_lv = osk_inv_soulgem_soul_level(soulgem_form);
     if (soul_lv == 0) return OSK_ERR_UNSUPPORTED;
-    static const f32 kSoulCharge[6] = {0.f, 250.f, 500.f, 1000.f, 2000.f, 3000.f};
-    cur += kSoulCharge[soul_lv < 6 ? soul_lv : 5];
+    cur += osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul_lv);
     set_charge(weapon_form, at, -1, cur > mx ? mx : cur, mx);
     osk_inv_soulgem_consume(soulgem_form);
     P.inv.revision++;
     return OSK_OK;
+}
+
+f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 target_level) {
+    player_init_once();
+    f32 mx, cost;
+    const f32 got = s_perks ? osk_pperk_soul_siphon(s_perks, target_ref, osk_item_base(weapon_form), target_level) : 0.f;
+    if (!(got > 0.f)) return 0.f;
+    const int at = weapon_stack(weapon_form, hand);
+    if (at < 0 || !charge_limits(weapon_form, &mx, &cost)) return 0.f;
+    const f32 cur = charge_left(weapon_form, at, mx), now = cur + got > mx ? mx : cur + got;
+    if (now <= cur) return 0.f;
+    set_charge(weapon_form, at, hand, now, mx);
+    P.inv.revision++;
+    return now - cur;
 }
 
 /* ------------------------------------------------------------------ INVT blob */

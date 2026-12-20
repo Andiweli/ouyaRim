@@ -223,19 +223,6 @@ int osk_quest_object_hit(OskQuestSys *qs, u32 ref, u32 base, u32 aggressor, u32 
     osk_quest_actor_hit_ex(qs, ref, aggressor, source, projectile, flags);
     return 1;
 }
-/* The event has ten arguments, more than the VM's event queue holds: it is called on each of the trap's scripts. */
-static void trap_event(OskQuestSys *qs, u32 trap, u32 name, const OskScriptValue *a, u32 n) {
-    const u32 form[2] = {trap, osk_q_ref_base(qs, trap)};
-    if (name == OSK_SCR_NONE) return;
-    for (u32 i = 0; i < 2; i++) {
-        const OskScrBindForm *f = form[i] ? osk_script_bindings_find(qs->bind, form[i]) : NULL;
-        const OskScrBindAttach *at = f ? (const OskScrBindAttach *)((const u8 *)qs->bind + f->attach_off) : NULL;
-        for (u32 k = 0; f && k < f->attach_count; k++) {
-            const OskScriptInst in = at[k].alias ? 0 : osk_script_instance_find(qs->vm, trap, 0, at[k].class_name);
-            if (in) osk_script_call(qs->vm, in, name, a, n);
-        }
-    }
-}
 int osk_quest_trap_hit(OskQuestSys *qs, u32 trap, u32 trap_base, u32 victim, int phase, const f32 vel[3], const f32 pos[3], s32 material) {
     if (!qs || !victim || !osk_quest_hears_hit(qs, trap, trap_base) || osk_quest_ref_disabled(qs, trap)) return 0;
     if (trap_base && !osk_q_ref_base(qs, trap)) {
@@ -251,10 +238,10 @@ int osk_quest_trap_hit(OskQuestSys *qs, u32 trap, u32 trap_base, u32 victim, int
     a[8] = osk_script_bool(phase == OSK_QTRAP_START);
     a[9] = osk_script_int(4); /* Motion_Keyframed: what an animation moves */
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, trap, 0);
-    if (phase == OSK_QTRAP_STOP) trap_event(qs, trap, qs->n_ontraphitstop, a, 1);
+    if (phase == OSK_QTRAP_STOP) osk_q_ref_event(qs, trap, qs->n_ontraphitstop, a, 1);
     else {
-        if (phase == OSK_QTRAP_START) trap_event(qs, trap, qs->n_ontraphitstart, a, 10);
-        trap_event(qs, trap, qs->n_ontraphit, a, 10);
+        if (phase == OSK_QTRAP_START) osk_q_ref_event(qs, trap, qs->n_ontraphitstart, a, 10);
+        osk_q_ref_event(qs, trap, qs->n_ontraphit, a, 10);
     }
     return 1;
 }

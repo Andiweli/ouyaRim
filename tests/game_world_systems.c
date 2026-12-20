@@ -393,16 +393,16 @@ static void test_crime_and_pickpocket(void) {
     pp.item_value = 100.f;
     pp.item_weight = 1.f;
     const f32 base_ch = osk_crime_pickpocket_chance(&pp);
-    CHECK(base_ch > 40.f && base_ch < 50.f);
+    CHECK_NEAR(base_ch, 37.25f, 1e-4); /* 20 + 15 + 20 - 0.25 x 15 - 0.1 x 100 - 4 x 1 */
 
     /* Detection reduces chance */
     pp.target_detected = 1;
-    CHECK(osk_crime_pickpocket_chance(&pp) < base_ch);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), base_ch - 25.f, 1e-4);
     pp.target_detected = 0;
 
     /* Light Fingers 1..5 increases chance */
-    pp.light_fingers_rank = 3;
-    CHECK(osk_crime_pickpocket_chance(&pp) > base_ch);
+    pp.light_fingers_rank = 2;
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), base_ch + 40.f, 1e-4);
     pp.light_fingers_rank = 0;
 
     /* Night Thief (+25% sleeping) */
@@ -417,17 +417,20 @@ static void test_crime_and_pickpocket(void) {
     pp.item_weight = 0.f;
     const f32 gold_no_perk = osk_crime_pickpocket_chance(&pp);
     pp.perk_cutpurse = 1;
-    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), gold_no_perk * 1.5f, 1e-4);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), gold_no_perk + 50.f > 90.f ? 90.f : gold_no_perk + 50.f, 1e-4);
     pp.is_gold = 0;
     pp.perk_cutpurse = 0;
 
-    /* Clamp at 90% normally, 100% for keys with Keymaster */
+    /* The perks, then the clamp: a key with Keymaster has the maximum whatever it weighs */
     pp.player_skill = 100.f;
     pp.item_value = 10.f;
     CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 90.f, 1e-5);
     pp.is_key = 1;
+    pp.player_skill = 0.f, pp.item_weight = 50.f;
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 0.f, 1e-5);
     pp.perk_keymaster = 1;
-    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 100.f, 1e-5);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 90.f, 1e-5);
+    pp.player_skill = 100.f, pp.item_weight = 0.f;
     pp.is_key = 0;
     pp.perk_keymaster = 0;
 
@@ -459,7 +462,7 @@ static void test_crime_and_pickpocket(void) {
     osk_crime_pickpocket_fill_perks(&pp2, world_has_perk_cb, &sk);
     CHECK(pp2.light_fingers_rank == 2 && pp2.perk_keymaster == 1 && pp2.perk_poisoned == 1 && pp2.perk_cutpurse == 0);
     pp2.is_key = 1;
-    CHECK_NEAR(osk_crime_pickpocket_chance(&pp2), 100.f, 1e-5);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp2), 90.f, 1e-5);
 
     /* fPickPocketMinChance / fPickPocketMaxChance are the clamp */
     {
@@ -470,9 +473,9 @@ static void test_crime_and_pickpocket(void) {
         hard.player_skill = 15.f, hard.item_value = 100000.f;
         memset(&easy, 0, sizeof easy);
         easy.player_skill = 100.f;
-        CHECK_NEAR(osk_crime_pickpocket_chance(&hard), 5.f, 0);
+        CHECK_NEAR(osk_crime_pickpocket_chance(&hard), 0.f, 0);
         CHECK_NEAR(osk_crime_pickpocket_chance(&easy), 90.f, 0);
-        CHECK_NEAR(osk_crime_pickpocket_chance_ex(&hard, &d.gmst, NULL, 0, 0), 5.f, 0);
+        CHECK_NEAR(osk_crime_pickpocket_chance_ex(&hard, &d.gmst, NULL, 0, 0), 0.f, 0);
         CHECK_NEAR(osk_crime_pickpocket_chance_ex(&easy, &d.gmst, NULL, 0, 0), 90.f, 0);
         CHECK(osk_crime_gmst_set(&d, "fPickPocketMinChance", 12.f) && osk_crime_gmst_set(&d, "fPickPocketMaxChance", 75.f));
         CHECK_NEAR(osk_crime_pickpocket_chance_ex(&hard, &d.gmst, NULL, 0, 0), 12.f, 0);

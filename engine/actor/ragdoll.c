@@ -649,7 +649,7 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
     r->carry += dt;
     if (!(r->carry > -SUBSTEP) || !isfinite(r->carry)) r->carry = 0.f; /* (rounding leaves it down to -SUBSTEP / 2) */
     const f32 nsub = r->carry / SUBSTEP + 0.5f;
-    u32 n = nsub > 0.f ? (u32)nsub : 0u;
+    u32 n = !(nsub > 0.f) ? 0u : nsub >= (f32)(MAX_SUBSTEPS + 1u) ? (MAX_SUBSTEPS + 1u) : (u32)nsub;
     if (n > MAX_SUBSTEPS) n = MAX_SUBSTEPS, r->carry = 0.f;
     else r->carry -= (f32)n * SUBSTEP;
     r->st.substeps = n, r->st.pairs = 0, r->st.touching = 0;
