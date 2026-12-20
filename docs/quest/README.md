@@ -199,8 +199,8 @@ Branch t3/quest-dialogue-integration. New file engine/quest/quest_world.c; the A
    env clock (`osk_env_set_time`).
 3. **Objectives.** `osk_quest_objective_text` substitutes the filled alias names. `osk_quest_objective_targets` follows
    QSTA targets, runs their QCND target conditions and resolves each target: the game's live actor position first
-   (world fns), then the moved or placed position, then REFL. A target outside the player's world or cell points at its
-   location's MNAM marker (`approx = 1`). Disabled and deleted targets are skipped, dead ones are kept.
+   (world fns), then the moved or placed position, then REFL. A target outside the player's world or cell points at the
+   next door on the way there, or without one at its location's MNAM marker (`approx = 1`). Disabled and deleted targets are skipped, dead ones are kept.
    `osk_quest_active_targets` lists the HUD quest first. The HUD compass shows the targets in the player's space
    (refreshed every 30 frames). The ui journal uses the quest module's QUST/STRP tables and objective text, which saves
    2,469,440 B resident (the QUST + STRP payload sizes in the live records.osk).
@@ -715,8 +715,8 @@ What still blocks a player in the app (the replay does these through the quest m
 - (H3) Generic dialogue voices for the slice's actors are in voices_generic.osk (see docs/audio/AUDIO_PLAN.md section 8);
   line timing uses the clip length (osk_audio_clip_duration) with the text estimate as fallback.
 - Dialogue does not freeze the player or turn the actor. (Q3: GetIsVoiceType/GetIsRace/GetIsSex use the traits NPC_.)
-- Quest markers: no door graph, so targets in another cell point at their location's world marker, and interior targets
-  without an exterior location marker are not shown. The compass shows only targets in the player's space. Markers on
+- Quest markers: the way over the doors (`quest_route.c`, issue #21; INTERFACES.md "Quest marker routes"). A target no
+  door leads to points at its location's world marker, or is not shown without one. The compass shows only targets in the player's space. Markers on
   the local map are not drawn yet.
 - Actor hook: quest state is polled every 15 frames. MoveTo into another location releases the actor; it reappears
   when the player gets there. Actor positions are not in the save beyond the quest's moved state.

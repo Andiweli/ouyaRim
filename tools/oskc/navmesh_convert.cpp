@@ -48,18 +48,9 @@ template <typename T> T rd(const u8 *p) { T v; std::memcpy(&v, p, sizeof v); ret
 size_t align16(size_t v) { return (v + 15) & ~(size_t)15; }
 std::string lower(std::string s) { for (auto &c : s) c = (char)std::tolower((unsigned char)c); return s; }
 
-struct SrcTri { u16 v[3], e[3]; u16 flags, cover; };
-struct SrcLink { u32 type, navm; u16 tri; };
-struct SrcDoor { u16 tri; u32 door; };
-
-struct Navm {
-    u32 form = 0;
+struct Navm : SrcNavm {
     u64 cell_key = 0;           // osk_nav_cell_key of the payload it belongs to
     u32 world = 0, cell = 0;    // payload identity
-    std::vector<f32> verts;     // xyz
-    std::vector<SrcTri> tris;
-    std::vector<SrcLink> links;
-    std::vector<SrcDoor> doors;
     u32 base_tri = 0, base_vert = 0;  // offsets inside the payload
 };
 
@@ -76,8 +67,10 @@ struct CellOut {
     std::vector<OskNavDoor> doors;
 };
 
-bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, Navm &m, u32 &world, u32 &cell, s16 &gx,
-                s16 &gy) {
+}  // namespace
+
+bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, SrcNavm &m, u32 &world, u32 &cell, s16 &gx,
+                s16 &gy, bool stray) {
     const u8 *e = p + n;
     auto need = [&](size_t k) { return (size_t)(e - p) >= k; };
     if (!need(12)) return false;
@@ -142,7 +135,7 @@ bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, N
     std::memcpy(mx, p + 24, 12);
     // sanity: the bounds block must enclose the vertices (catches a wrong link/door record size)
     if (divisor > 4096) return false;
-    for (u32 i = 0; i < nv; i++)
+    for (u32 i = 0; i < nv && !stray; i++)
         for (int k = 0; k < 2; k++)
             if (m.verts[i * 3 + k] < mn[k] - 1.f || m.verts[i * 3 + k] > mx[k] + 1.f) return false;
     for (const auto &t : m.tris)
@@ -150,6 +143,8 @@ bool parse_nvnm(const esm::LoadOrder &lo, const Record &r, const u8 *p, u32 n, N
             if ((u32)t.v[k] >= nv) return false;
     return true;
 }
+
+namespace {
 
 // ------------------------------------------------------------------ furniture
 struct FurnMarkerSrc { f32 off[3]; f32 heading; u16 type, entry; };

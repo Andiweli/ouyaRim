@@ -578,7 +578,7 @@ static int r_is_activation_blocked(OskScriptCall *c, void *u) {
 }
 static int r_lock(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(QS(u), sref(QS(u), c), 1);
-    if (r) { r->flags |= RS_LOCKED_SET; if (ab(c, 0, 1)) r->flags |= RS_LOCKED; else r->flags &= ~RS_LOCKED; }
+    if (r) { QS(u)->lock_gen++; r->flags |= RS_LOCKED_SET; if (ab(c, 0, 1)) r->flags |= RS_LOCKED; else r->flags &= ~RS_LOCKED; }
     return done(c);
 }
 static int r_is_locked(OskScriptCall *c, void *u) {

@@ -551,6 +551,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.npkg = ai_table(OSK_FOURCC('N', 'P', 'K', 'G'));
         qc.tables.trig = ai_table(OSK_FOURCC('T', 'R', 'I', 'G'));
         qc.tables.door = ai_table(OSK_FOURCC('D', 'O', 'O', 'R'));
+        qc.tables.dnav = ai_table(OSK_FOURCC('D', 'N', 'A', 'V')); /* issue #21: optional */
+        qc.tables.rgnr = ai_table(OSK_FOURCC('R', 'G', 'N', 'R'));
+        qc.tables.rgnp = ai_table(OSK_FOURCC('R', 'G', 'N', 'P'));
         qc.tables.aref = ai_table(OSK_FOURCC('A', 'R', 'E', 'F'));
         qc.tables.hrse = ai_table(OSK_FOURCC('H', 'R', 'S', 'E')); /* optional (quest_ai.osk before mounts: absent) */
         qc.tables.qafc = ai_table(OSK_FOURCC('Q', 'A', 'F', 'C')); /* optional (alias factions) */
