@@ -86,6 +86,7 @@
 int _newlib_heap_size_user = 160 * 1024 * 1024;
 
 #define SAVE_DIR "ux0:data/opensk/saves/"
+#define SAVE_DIR_TEST "ux0:data/opensk/saves_test/" /* unattended runs: their autosaves took the place of the player's */
 #define IMG_CAP (4u << 20) /* largest save image (Riverwood after the opening: ~0.25 MB) */
 
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
@@ -1329,7 +1330,7 @@ int main(void) {
         const OskUiItemListener il = {ui_item_acquired, NULL};
         osk_ui_set_item_listener(&il);
     }
-    if (osk_save_io_init(SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
+    if (osk_save_io_init(file_present("ux0:data/opensk/autoexit.txt") ? SAVE_DIR_TEST : SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
     {
         char path[256];
         snprintf(path, sizeof path, "%ssettings.oss", SAVE_DIR);

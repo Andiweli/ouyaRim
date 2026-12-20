@@ -98,7 +98,7 @@ The Mac finds the Vita by scanning the local /24 for port 1338 and saves the add
 |---|---|
 | `route.txt` | benchmark routes (also skips the title screen) |
 | `gpu_matrix.txt` | GPU attribution matrix after the routes |
-| `autoexit.txt` | exit the app when every requested benchmark has finished |
+| `autoexit.txt` | exit the app when every requested benchmark has finished. Such a run saves to `saves_test/` and neither sees nor touches the player's saves |
 | `mute.txt` | master volume 0, so the Vita speaker stays silent during walk-away runs |
 | `bot.txt` | with `intro.txt`: a test player follows the quest markers. `1` with Hadvar, `2` with Ralof; `2 X Y RANGE SECONDS` also waits at that place for so long |
 | `menu_script.txt` | one step a line: `SECONDS BUTTONS [shot]` (`down+cross`, `-` = none; `shot` saves `shot_90<step>.bmp`) or `SECONDS console COMMAND`, e.g. `2 console setstage 4E50D 160`. The run ends after it |
