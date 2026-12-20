@@ -646,6 +646,7 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   cast SPELL       the player's spell takes effect (hex), 150 units north     hurt N   the player loses N health
  *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
  *                                                                       death camera to end, then loads FILE
+ *   bag              what the player carries: form, count, name, value, weight
  *   limit T          every wait gives up after T seconds                quit          ends the run */
 static int s_script_walks; /* the player walks straight on */
 static int sim_script(const OskAppFrame *F, f32 dt) {
@@ -736,6 +737,14 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
             if (fo) fclose(fo);
             if (fi) fclose(fi);
             printf("script: %u of %u actors attack the player\n", yes, n);
+        } else if (!strcmp(cmd, "bag")) { /* what the player carries, as the menus name and price it */
+            const OskInventory *inv = osk_inv_player();
+            for (u32 i = 0; i < inv->n; i++) {
+                OskItemInfo it;
+                osk_items_get(inv->s[i].form, &it);
+                printf("script: bag %08x x%d \"%s\" value %d weight %.1f%s\n", (unsigned)inv->s[i].form, (int)inv->s[i].count, it.name, (int)it.value,
+                       (double)it.weight, osk_items_is_list(inv->s[i].form) ? " A LIST" : "");
+            }
         } else if (!strcmp(cmd, "quit")) return 1;
         printf("script: [%.1f s] %s | player %.0f %.0f %.0f\n", (double)waited, line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2]);
         have = 0;

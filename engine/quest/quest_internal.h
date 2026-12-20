@@ -89,7 +89,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_LVLADD /* (levelled list, 0) = entries added; (list, 1 + 3i .. 3 + 3i) = form, level, count (Leveled*.AddForm) */,
        KV_CRIME /* (faction, OSK_QC_*): expelled, infamy, stolen goods */,
        KV_COMMANDER /* (actor, 0) = whom it obeys: who conjured, raised or commands it (osk_quest_set_commander) */,
-       KV_ZONELVL /* (ECZN, 0) = its level | the hour somebody there was last met << 8 (quest_level.c) */ };
+       KV_ZONELVL /* (ECZN, 0) = its level | the hour somebody there was last met << 8 (quest_level.c) */,
+       KV_REFCOUNT /* (object reference, 0) = how many of its base it is, when more than one (250 gold) */ };
 enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
        OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
@@ -721,6 +722,7 @@ void osk_q_av_of_record(OskQuestSys *qs, u32 actor, int av, f32 *out); /* what i
 int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out);
 void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to); /* T-QUEST8: with the events of the move */
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
+u32 osk_q_item_base(OskQuestSys *qs, u32 ref, s32 *count); /* what the reference is and how many; a levelled list is rolled now */
 /* T-QUEST4: object references in containers (quest items: created "In" an alias, taken by the player, AddItem /
  * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */
 int osk_q_is_objref(OskQuestSys *qs, u32 form);

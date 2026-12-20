@@ -245,6 +245,58 @@ static std::string build_pak() {
 }
 
 // ------------------------------------------------------------------ tests
+static __attribute__((noinline)) void dirty_stack() { // what an unread local would show
+    volatile u8 b[16384];
+    for (u32 i = 0; i < sizeof b; i++) b[i] = (u8)(i % 4 == 0 ? 4 : 0);
+}
+// issue #29: gold had the name and value of whatever was on the stack; levelled lists lay in the bag as "000C0404"
+static void test_issue29() {
+    OskItemInfo it;
+    dirty_stack();
+    CHECK(osk_items_get(0xF, &it) && std::strcmp(it.name, "Gold") == 0 && it.value == 1 && it.weight == 0.f && it.kind == OSK_ITEM_GOLD);
+    OskRecLookup t;
+    OskRecWeap row;
+    std::memset(&row, 0x5A, sizeof row);
+    CHECK(osk_rec_lookup_open(&t, F("MISC")));
+    CHECK(osk_rec_lookup_row(&t, 0xF, &row, sizeof row)); // a shorter row than asked for, as from an older pak
+    for (u32 i = (u32)sizeof(OskRecItem); i < sizeof row; i++) CHECK_EQ(((const u8 *)&row)[i], 0);
+    std::memset(&row, 0x5A, sizeof row);
+    CHECK(!osk_rec_lookup_row(&t, MISSING, &row, sizeof row));
+    for (u32 i = 0; i < sizeof row; i++) CHECK_EQ(((const u8 *)&row)[i], 0);
+    osk_rec_lookup_close(&t);
+
+    OskInvStack st[16];
+    OskInventory inv;
+    osk_inv_init(&inv, st, 16);
+    CHECK(osk_items_is_list(LVL_SWORDS) && !osk_items_is_list(GREATSWORD));
+    CHECK_EQ(osk_inv_add(&inv, LVL_SWORDS, 1, 0), 1);
+    CHECK(osk_inv_count(&inv, GREATSWORD) == 1 && osk_inv_count(&inv, LVL_SWORDS) == 0 && inv.n == 1);
+    CHECK_EQ(osk_inv_add(&inv, LVL_NONE, 1, 0), 0);
+    CHECK_EQ(inv.n, 1);
+    // an old save's bag
+    OskInventory *p = osk_inv_player();
+    const s32 gold = osk_inv_count(p, 0xF);
+    osk_inv_add(p, GEM, 1, 0);
+    for (u32 i = 0; i < p->n; i++) if (p->s[i].form == GEM) p->s[i].form = LVL_ALL;
+    CHECK_EQ(osk_loot_unlist(), 1u);
+    CHECK(osk_inv_count(p, LVL_ALL) == 0 && osk_inv_count(p, 0xF) == gold + 10);
+    CHECK_EQ(osk_loot_unlist(), 0u);
+    // the same dropped: what it gives lies there
+    const f32 at[3] = {10.f, 20.f, 30.f};
+    osk_witems_set_player(at, 0.f, 0x3C, 0);
+    osk_inv_add(p, GEM, 1, 0);
+    u32 gi = 0;
+    while (gi < p->n && p->s[gi].form != GEM) gi++;
+    CHECK_EQ(osk_witems_drop(gi, 1), 1);
+    u32 pile = 0;
+    while (pile < OSK_WITEMS_DROPPED_MAX && !osk_witems_dropped(pile)) pile++;
+    const_cast<OskDroppedItem *>(osk_witems_dropped(pile))->form = LVL_SWORDS;
+    CHECK_EQ(osk_loot_unlist(), 1u);
+    const OskDroppedItem *d = osk_witems_dropped(pile);
+    CHECK(d && d->form == GREATSWORD && d->count == 1 && d->world == 0x3C);
+    osk_witems_reset();
+    osk_inv_player_reset();
+}
 static void test_item_db() {
     OskItemDbStats st;
     osk_items_stats(&st);
@@ -1018,6 +1070,7 @@ static void test_real_data() {
     osk_items_stats(&st);
     OskItemInfo it;
     CHECK(osk_items_get(0x12EB7, &it) && it.kind == OSK_ITEM_WEAPON && it.damage == 7.f);
+    CHECK(osk_items_get(OSK_FORM_GOLD, &it) && !std::strcmp(it.name, "Gold") && it.value == 1 && it.weight == 0.f);
     CHECK(osk_items_get(0x12E49, &it) && it.kind == OSK_ITEM_ARMOR && it.armor_rating == 25.f && (it.biped & 4));
     CHECK(osk_items_get(0x12EB6, &it) && (it.biped & 0x200));
     u64 k = osk_items_armor_model(0x12E49, 0);
@@ -1044,6 +1097,28 @@ static void test_real_data() {
         std::printf("real data: %u of %u looks nameless\n", nameless, npca.hdr.count);
         osk_items_set_npc_look_fn(nullptr);
         osk_rec_lookup_close(&npca);
+    }
+    { /* issue #29: no levelled list of the game, given as an item, leaves a list, a form without a record or no name */
+        static OskRecLookup lv;
+        CHECK(osk_rec_lookup_open(&lv, F("LVLI")));
+        static OskInvStack gs[512];
+        OskInventory g;
+        u32 rolls = 0, given = 0, bad = 0;
+        for (u32 level : {1u, 10u, 25u, 50u}) {
+            osk_loot_set_level(level);
+            for (u32 i = 0; i < lv.hdr.count; i++, rolls++) {
+                osk_inv_init(&g, gs, 512);
+                osk_inv_add(&g, lv.keys[i], 1, 0);
+                for (u32 j = 0; j < g.n; j++, given++) {
+                    const int known = osk_items_get(gs[j].form, &it);
+                    if (known && it.playable && !osk_items_is_list(gs[j].form) && it.value >= 0 && it.weight >= 0.f) continue;
+                    if (bad++ < 12) std::printf("real data: list %08x gives %08x \"%s\" (value %d)\n", lv.keys[i], gs[j].form, it.name, (int)it.value);
+                }
+            }
+        }
+        std::printf("real data: %u rolls of %u lists gave %u stacks, %u bad\n", rolls, lv.hdr.count, given, bad);
+        osk_loot_set_level(1);
+        osk_rec_lookup_close(&lv);
     }
     OskInvStack s[48];
     OskInventory inv;
@@ -1209,6 +1284,7 @@ int main() {
     std::string pak = build_pak();
     CHECK(osk_pak_mount(pak.c_str()) != nullptr);
     CHECK_EQ(osk_items_init(), OSK_OK);
+    test_issue29();
     test_item_db();
     test_npc_names();
     test_inventory();

@@ -109,15 +109,19 @@ void osk_rec_lookup_close(OskRecLookup *t) {
 }
 
 int osk_rec_lookup_row_at(const OskRecLookup *t, u32 i, void *out, u32 cap) {
+    memset(out, 0, cap); /* no row, or a shorter one (an older pak): zeros, never what was on the caller's stack */
     if (!t->ok || i >= t->hdr.count) return 0;
     u32 n = t->hdr.row_size < cap ? t->hdr.row_size : cap;
     const OskPakEntry *e = (const OskPakEntry *)t->entry;
     u32 off = t->hdr.rows_offset + i * t->hdr.row_size;
     if (off + n > e->size) return 0;
-    return rec_read(t, off, out, n);
+    if (rec_read(t, off, out, n)) return 1;
+    memset(out, 0, cap);
+    return 0;
 }
 
 int osk_rec_lookup_row(const OskRecLookup *t, u32 key, void *out, u32 cap) {
+    memset(out, 0, cap);
     if (!t->ok || !t->keys) return 0;
     u32 lo = 0, hi = t->hdr.count;
     while (lo < hi) {
@@ -149,14 +153,16 @@ int osk_rec_lookup_list_range(const OskRecLookup *t, OskRecList l, u32 eu, u32 c
 }
 
 int osk_rec_lookup_str(const OskRecLookup *pool, u32 off, char *out, u32 cap) {
-    if (!pool->ok || !cap) return 0;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!pool->ok) return 0;
     const OskPakEntry *e = (const OskPakEntry *)pool->entry;
     u32 at = pool->hdr.rows_offset + off;
     if (at >= e->size) return 0;
     u32 n = e->size - at < cap - 1 ? e->size - at : cap - 1;
-    if (!rec_read(pool, at, out, n)) return 0;
-    out[n] = 0;
-    return 1;
+    const int ok = rec_read(pool, at, out, n);
+    out[ok ? n : 0] = 0;
+    return ok;
 }
 
 /* ------------------------------------------------------------------ in place */

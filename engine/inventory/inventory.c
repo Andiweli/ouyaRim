@@ -35,6 +35,13 @@ static int stack_of(const OskInventory *inv, u32 form, u16 flags, u32 id) {
 
 s32 inv_add_id(OskInventory *inv, u32 form, s32 count, u16 flags, u32 id) {
     if (!inv || !form || count <= 0) return 0;
+    if (inv_is_lvli(form)) { /* issue #29: a levelled list is never an item: what it gives goes in */
+        static u32 seed;
+        if (!seed) seed = osk_loot_seed(form);
+        if (!osk_loot_resolve_lvli(form, count, &seed, osk_loot_level(), inv)) return 0;
+        inv_xd_free(id);
+        return count;
+    }
     flags &= (u16)(OSK_INVF_STOLEN | OSK_INVF_QUEST);
     int i = stack_of(inv, form, flags, id);
     if (i < 0) {
@@ -1367,6 +1374,20 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
 #define INVT_VER_V2 2u
 #define INVT_VER_V3 3u
 #define INVT_VER_V4 4u /* v3 with each item's extra data in place of the charges and poisons by form */
+
+/* The levelled lists of a save made before issue #29 was fixed become what they give. */
+u32 inv_unlist(OskInventory *inv) {
+    u32 n = 0;
+    for (int i = (int)inv->n - 1; i >= 0; i--) {
+        const u32 form = inv->s[i].form;
+        const s32 count = inv->s[i].count;
+        if (!inv_is_lvli(form)) continue;
+        osk_inv_remove(inv, form, count);
+        osk_inv_add(inv, form, count, 0);
+        n++;
+    }
+    return n;
+}
 
 u32 osk_inv_save(void *dst, u32 cap) {
     player_init_once();

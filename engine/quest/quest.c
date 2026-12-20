@@ -604,6 +604,9 @@ u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref) {
     if (!r) return 0;
     r->flags = RS_DYNAMIC | RS_MOVED;
     r->base = base;
+    osk_q_item_base(qs, f, NULL); /* a quest's reward may be a levelled list: what it gives is decided here */
+    r = osk_q_ref(qs, f, 1);
+    if (!r) return 0;
     osk_q_ref_loc(qs, at_ref, r->pos, r->rot, &r->world, &r->cell);
     return f;
 }

@@ -274,6 +274,10 @@ named new field/flag rather than changing existing layouts.
       `osk_inv_equip_revision`, `osk_inv_use` (potions/food/ingredients), `osk_inv_effects_tick`.
     - Loot: `osk_loot_seed(ref)`, `osk_loot_resolve_lvli/container/npc` (deterministic per seed), and the
       container store `osk_loot_open(ref, base, kind)` / `osk_loot_touch`.
+    - Levelled lists are never items (issue #29): `osk_inv_add` of an LVLI adds what it gives at `osk_loot_level()`;
+      `osk_items_is_list(form)` tells; `OskQuestItemFns.roll(user, list, count, form, n, cap)` does it for quests (-1 = not a
+      list); `osk_loot_unlist()` mends the bags, containers and dropped piles of older saves. `osk_rec_lookup_row` zeroes `out`
+      when it finds nothing.
     - World items: `osk_witems_cell_event` (index of the loaded cells), `osk_witems_pick(eye, dir, reach,
       occluder)`, `osk_witems_take`, the taken set (`osk_witems_is_taken/set_taken/revision`), dropped piles
       (`osk_witems_drop`, `osk_witems_dropped`) and `osk_witems_set_player`.

@@ -92,10 +92,30 @@ s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
     return k && (s32)*k > 0 ? (s32)*k : 0;
 }
 
+#define ROLL_MAX 32
+u32 osk_q_item_base(OskQuestSys *qs, u32 ref, s32 *count) {
+    if (count) *count = 1;
+    const u32 base = osk_q_ref_base(qs, ref);
+    RefState *r = osk_q_ref(qs, ref, 0);
+    if (qs->itf.roll && r && (r->flags & RS_DYNAMIC) && base) {
+        u32 form[ROLL_MAX];
+        s32 n[ROLL_MAX];
+        if (qs->itf.roll(qs->itf.user, base, 1, form, n, ROLL_MAX) > 0) {
+            r->base = form[0];
+            u32 *k = n[0] > 1 ? osk_q_kv(qs, KV_REFCOUNT, ref, 0, 1) : NULL;
+            if (k) *k = (u32)n[0];
+        }
+    }
+    const u32 *k = osk_q_kv(qs, KV_REFCOUNT, ref, 0, 0);
+    if (count && k && *k) *count = (s32)*k;
+    return osk_q_ref_base(qs, ref);
+}
+
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count) {
     if (!container) return; /* AddItem / RemoveItem on None (an empty alias): nothing moves */
     if (osk_q_is_objref(qs, item)) { /* T-QUEST4: a reference moves; its base is what the inventory counts */
-        u32 base = osk_q_ref_base(qs, item);
+        s32 many;
+        u32 base = osk_q_item_base(qs, item, &many);
         if (count > 0) {
             osk_q_ref_set_container(qs, item, container);
             RefState *r = osk_q_ref(qs, item, 1);
@@ -107,7 +127,14 @@ void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count) {
         else return;
         if (!base) return;
         item = base;
-        count = count > 0 ? 1 : -1;
+        count = count > 0 ? many : -many;
+    }
+    if (count > 0 && qs->itf.roll) { /* issue #29: a levelled list is what it gives */
+        u32 form[ROLL_MAX];
+        s32 n[ROLL_MAX];
+        const int k = qs->itf.roll(qs->itf.user, item, count, form, n, ROLL_MAX);
+        for (int i = 0; i < k; i++) osk_q_item_add(qs, container, form[i], n[i]);
+        if (k >= 0) return;
     }
     if (qs->itf.add && qs->itf.add(qs->itf.user, container, item, count) >= 0) return;
     u32 *v = osk_q_kv(qs, KV_ITEM, container, item, 1);
@@ -200,7 +227,17 @@ static void item_moved_events(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32
 }
 void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
     u32 ref = osk_q_is_objref(qs, item) ? item : 0;
-    const u32 base = ref ? osk_q_ref_base(qs, ref) : item;
+    if (!ref && !from && to && item) { /* AddItem: a form list gives each of its items, a levelled list what it rolls */
+        u32 n = 0, form[ROLL_MAX];
+        s32 many[ROLL_MAX];
+        const u32 *e = osk_q_flst_entries(qs, item, &n);
+        for (u32 i = 0; e && i < n; i++) if (e[i] != item) osk_q_item_move(qs, e[i], count, 0, to);
+        if (e) return;
+        const int k = qs->itf.roll ? qs->itf.roll(qs->itf.user, item, count, form, many, ROLL_MAX) : -1;
+        for (int i = 0; i < k; i++) osk_q_item_move(qs, form[i], many[i], 0, to);
+        if (k >= 0) return;
+    }
+    const u32 base = ref ? osk_q_item_base(qs, ref, &count) : item;
     if (ref && !from) from = osk_q_ref_container(qs, ref);
     if (ref && from == to && to) return; /* it is there already */
     if (!ref && from && to && base) { /* the reference of it in there goes along (a quest's item) */

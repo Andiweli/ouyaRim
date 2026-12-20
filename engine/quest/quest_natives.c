@@ -671,9 +671,17 @@ static int r_remove_item(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 self = sref(qs, c), item = aform(c, 0);
     s32 n = ai(c, 1, 1), have = osk_q_item_count(qs, self, item);
+    const u32 other_c = c->argc > 3 && c->args[3].type == OSK_SCR_T_OBJECT ? c->args[3].v.u : 0;
+    u32 ln = 0;
+    const u32 *e = osk_q_flst_entries(qs, item, &ln); /* a form list: each of its items */
+    for (u32 i = 0; e && i < ln; i++) {
+        const s32 has = osk_q_item_count(qs, self, e[i]), m = n < has ? n : has;
+        if (m > 0 && other_c) osk_q_item_move(qs, e[i], m, self, other_c);
+        else if (m > 0) osk_q_item_add(qs, self, e[i], -m);
+    }
+    if (e) return done(c);
     if (n > have && qs->itf.count && qs->itf.count(qs->itf.user, self, item) >= 0) n = have; /* real inventories never go negative */
-    u32 other = c->argc > 3 && c->args[3].type == OSK_SCR_T_OBJECT ? c->args[3].v.u : 0; /* akOtherContainer */
-    if (other && n > 0) osk_q_item_move(qs, item, n, self, other);
+    if (other_c && n > 0) osk_q_item_move(qs, item, n, self, other_c); /* akOtherContainer */
     else if (n > 0) osk_q_item_add(qs, self, item, -n);
     return done(c);
 }
