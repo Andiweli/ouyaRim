@@ -141,6 +141,7 @@ typedef struct OskIniOverrides {
     int save_on_wait;                /* bSaveOnWait */
     int save_on_rest;                /* bSaveOnRest */
     int save_on_pause;               /* bSaveOnPause */
+    f32 player_health_save_on_pause_limit; /* fPlayerHealthSaveOnPauseLimit:GamePlay (0.25) */
     /* Stealth / Combat */
     f32 sneak_max_distance;          /* fSneakMaxDistance (2500.0) */
     f32 sneak_running_mult;          /* fSneakRunningMult (1.5) */

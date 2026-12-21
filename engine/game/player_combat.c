@@ -12,6 +12,7 @@
 void osk_pcombat_init(OskPlayerCombat *pc) {
     memset(pc, 0, sizeof *pc);
     osk_av_init(&pc->av, 100.f, 100.f, 100.f);
+    osk_av_set_combat_health_regen(&pc->av, 0.7f); /* NPC_ Player's PCHealRateCombat ability (AbFortifyHealRateCombat 0.7) */
     pc->weapon.weapon_damage = 7.f; /* Iron Sword (WEAP 00012EB7) until the records override it */
     pc->weapon.skill = 15.f;        /* One-handed at character creation (Nord: 15 + racial boost; overridden by the app) */
     pc->weapon.stagger = 0.75f;     /* Iron Sword WEAP DNAM stagger */
@@ -255,7 +256,7 @@ static void start_power(OskPlayerCombat *pc, f32 weight, const OskCombatGmst *g)
     pc->weapon.power_mult = pc->offhand_weapon.power_mult = osk_pcombat_power_damage_mult(mode);
     pc->weapon.power_dir = pc->offhand_weapon.power_dir = (u8)mode;
     start(pc, OSK_BODY_ACT_POWER);
-    osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_power_attack_cost_ex(weight, am, pc->perk_power_stance, g), g);
+    osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_power_attack_cost_ex(weight, am, pc->perk_power_stance, g), g);
 }
 
 /* Stamina for Eagle Eye, which ends with it. TESV.exe FUN_0074ef80: emptying it that way waits fBowZoomStaminaRegenDelay
@@ -278,7 +279,7 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
     switch (pc->xbow_state) {
     case OSK_XBOW_READY:
         if ((*pressed & s->btn_block) && !busy_now && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-            osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(0, g), g);
+            osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(0, g), g);
             pc->bash_event = 1;
             pc->attacks++;
             pc->combat_t = 0.f;
@@ -336,8 +337,9 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                         const OskCombatGmst *g) {
     dt = isfinite(dt) ? osk_f32_in(dt, 0.f, 60.f) : 0.f;
     pc->combat_t = fminf(pc->combat_t + dt, 1e9f);
-    /* Keep in_combat active while hostile enemies remain engaged (don't drop unconditionally after 10s). */
-    pc->in_combat = (u8)(pc->combat_t < 10.f || pc->hostiles_engaged > 0);
+    /* TESV.exe: the player is in combat while enemies are in combat with them, and only then (the regen multipliers,
+     * the music and the HUD go by it); swinging at the air or a blow some time ago does not count. */
+    pc->in_combat = (u8)(pc->hostiles_engaged > 0);
     /* fall damage (on landing): respects water submersion >= 0.7, height_scale, and Cushioned Heavy Armor perk */
     if (pl && pl->landed && !pc->dead) {
         f32 d = osk_combat_fall_damage_ex(pl->last_fall_height, 0, pl->height_scale, pl->submersion,
@@ -372,7 +374,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         return;
     }
     /* sprint drain */
-    if (pl && pl->sprinting) osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_sprint_drain(pc->equip_weight, g) * dt, g);
+    if (pl && pl->sprinting) osk_av_drain_sprint(&pc->av, osk_combat_sprint_drain(pc->equip_weight, g) * dt, g);
     /* buttons */
     u32 held = in ? in->buttons : 0, pressed = in ? in->pressed : 0;
     const int swimming = pl && pl->swimming;
@@ -440,7 +442,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             pc->time_scale = 1.0f;
             if ((pressed & s->btn_block) && !busy(pc) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                 /* Bow Bash */
-                osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(0, g), g);
+                osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(0, g), g);
                 pc->bash_event = 1;
                 pc->attacks++;
                 pc->combat_t = 0.f;
@@ -512,7 +514,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         if (rel || pbash || !(held & s->btn_block)) {
             pc->bash_held = 0;
             if ((held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-                osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(pbash, g), g);
+                osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(pbash, g), g);
                 pc->bash_event = (u8)(pbash ? 2 : 1);
                 pc->attacks++;
                 pc->combat_t = 0.f;
@@ -567,7 +569,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->shield_charging = 1;
         pc->bash_event = 3;
         if (!pl || !pl->sprinting)
-            osk_av_damage(&pc->av, OSK_AV_STAMINA, osk_combat_sprint_drain(pc->equip_weight, g) * dt, g);
+            osk_av_drain_sprint(&pc->av, osk_combat_sprint_drain(pc->equip_weight, g) * dt, g);
     } else {
         pc->shield_charging = 0;
     }

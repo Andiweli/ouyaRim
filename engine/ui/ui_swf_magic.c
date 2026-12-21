@@ -197,7 +197,7 @@ static void magic_open(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(cat); i++) {
         a[i * 3] = swfm_str(cat[i]);
         a[i * 3 + 1] = swf_num(flag[i]);
-        a[i * 3 + 2] = swf_bool(i != 0);
+        a[i * 3 + 2] = swf_bool(i == 1); /* TESV.exe MagicMenu: only ALL is never hidden; the rest hide while empty */
     }
     swf_delegate(W.p, "SetCategoriesList", 30, a);
     swf_set(W.p, swf_path(W.p, "Menu_mc"), "iHideButtonFlag", swf_num(F_ACTIVE));

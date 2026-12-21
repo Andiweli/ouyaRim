@@ -1002,7 +1002,7 @@ static void test_perk_consumers(void) {
     CHECK_F(osk_cperk_crit_chance(&b, 0.f), 0.f);
     CHECK_F(osk_cperk_crit_damage(&b, 4.f), 4.f);
     CHECK_F(osk_cperk_bash_damage(NULL, VICTIM, 4.f), 4.f);
-    CHECK_F(osk_cperk_power_attack_cost(NULL, WEAPON, 10.f, 0.f, &g), 30.f);
+    CHECK_F(osk_cperk_power_attack_cost(NULL, WEAPON, 10.f, 0.f, &g), 60.f);
     CHECK_F(osk_cperk_stagger(&b, .5f), .5f);
     CHECK_F(osk_cperk_armor_fraction(&b), 1.f);
     CHECK_F(osk_cperk_block_fraction(NULL, .5f, &g), .5f);
@@ -1044,9 +1044,9 @@ static void test_perk_consumers(void) {
     WITH(me, OSK_EP_MOD_TARGET_DAMAGE_RESISTANCE); WITH(me, OSK_EP_MODIFY_FALLING_DAMAGE); WITH(me, OSK_EP_MODIFY_ARMOR_RATING);
     CHECK_F(osk_cperk_bash_damage(me, VICTIM, 4.f), 20.f);
     CHECK_F(osk_cperk_bash_damage(me, 0x901, 4.f), 4.f);
-    CHECK_F(osk_cperk_power_attack_cost(me, WEAPON, 10.f, 0.f, &g), 22.5f);
-    CHECK_F(osk_cperk_power_attack_cost(me, WEAPON, 10.f, .5f, &g), 11.25f);
-    CHECK_F(osk_cperk_power_attack_cost(me, OTHER_WEAPON, 10.f, 0.f, &g), 30.f);
+    CHECK_F(osk_cperk_power_attack_cost(me, WEAPON, 10.f, 0.f, &g), 45.f);
+    CHECK_F(osk_cperk_power_attack_cost(me, WEAPON, 10.f, .5f, &g), 22.5f);
+    CHECK_F(osk_cperk_power_attack_cost(me, OTHER_WEAPON, 10.f, 0.f, &g), 60.f);
     CHECK_F(osk_cperk_stagger(&b, .5f), .75f);
     WITH(foe, OSK_EP_MOD_INCOMING_STAGGER);
     CHECK_F(osk_cperk_stagger(&b, .5f), .375f);

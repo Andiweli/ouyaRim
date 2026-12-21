@@ -79,7 +79,7 @@ typedef struct OskMagicGmst {
     f32 dual_cost_mult;      /* fMagicDualCastingCostMult 2.8 */
     f32 dual_effect_mult;    /* fMagicDualCastingEffectivenessBase 2.2 */
     f32 dual_time_mult;      /* fMagicDualCastingTimeMult 1.0: charge time of a dual cast */
-    f32 ward_angle;          /* fWardAngleForExplosions 120 deg (60 deg half-angle) */
+    f32 ward_angle;          /* fWardAngleForExplosions 90 deg (45 deg half-angle; TESV.exe) */
     f32 npc_cost_mult;       /* fMagicCasterSkillCostMult 0.5 */
     f32 npc_cost_base;       /* fMagicCasterSkillCostBase 0.005 */
     f32 npc_cost_scale;      /* fMagicSkillCostScale 0.5 */
@@ -107,6 +107,10 @@ typedef struct OskMagicGmst {
     f32 max_summons;         /* iMaxSummonedCreatures 1 */
     f32 player_slow_mult;    /* fVATSPlayerMagicTimeSlowdownMult 0.6 */
     f32 tk_distance_mult;    /* fMagicTelekinesiDistanceMult (sic) 1 */
+    /* appended: the pause a spell's damage starts (TESV.exe: Health's only for who has no CombatHealthRegenMult) */
+    f32 health_regen_delay;  /* fDamagedHealthRegenDelay 0.5 */
+    f32 stamina_regen_delay; /* fDamagedStaminaRegenDelay 0.5 */
+    f32 regen_delay_max;     /* fHealthRegenDelayMax / fMagickaRegenDelayMax / fStaminaRegenDelayMax 5 */
 } OskMagicGmst;
 void osk_magic_gmst_defaults(OskMagicGmst *g);
 int osk_magic_gmst_set(OskMagicGmst *g, const char *name, f32 value); /* 1 if used */

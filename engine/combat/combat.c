@@ -51,7 +51,7 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->player_max_resistance = 85.0f;
     g->stamina_block_stagger_mult = 5.0f;
     g->dead_combat_health_regen = 0.0f;
-    g->power_attack_stamina_penalty = 1.0f;
+    g->power_attack_stamina_penalty = 2.0f; /* Skyrim.esm (TESV.exe multiplies the whole cost by it) */
     g->bow_zoom_stamina_regen_delay = 3.0f;
     g->stamina_bash_base = 35.0f;
     g->stamina_power_bash_base = 55.0f;
@@ -73,6 +73,8 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->armor_pc_base = 1.f, g->armor_pc_max = 1.4f;
     g->regen_delay_max[0] = g->regen_delay_max[1] = g->regen_delay_max[2] = 5.f;
     g->essential_down_regen = 0.75f;
+    g->out_of_breath_delay = 3.f;      /* TESV.exe default (not in Skyrim.esm) */
+    g->essential_noncombat_heal = 5.f; /* TESV.exe default (not in Skyrim.esm) */
 }
 
 typedef struct GmstField { const char *name; size_t off; } GmstField;
@@ -119,6 +121,7 @@ static const GmstField kFields[] = {
     F("fArmorRatingPCBase", armor_pc_base), F("fArmorRatingPCMax", armor_pc_max),
     F("fHealthRegenDelayMax", regen_delay_max[0]), F("fMagickaRegenDelayMax", regen_delay_max[1]),
     F("fEssentialDownCombatHealthRegenMult", essential_down_regen),
+    F("fOutOfBreathStaminaRegenDelay", out_of_breath_delay), F("fEssentialNonCombatHealRateBonus", essential_noncombat_heal),
 };
 #undef F
 
@@ -133,6 +136,16 @@ int osk_combat_gmst_set(OskCombatGmst *g, const char *name, f32 value) {
     return 0;
 }
 
+int osk_combat_gmst_get(const OskCombatGmst *g, const char *name, f32 *out) {
+    if (!g || !name) return 0;
+    for (size_t i = 0; i < sizeof kFields / sizeof kFields[0]; i++)
+        if (!strcmp(kFields[i].name, name)) {
+            if (out) *out = *(const f32 *)((const u8 *)g + kFields[i].off);
+            return 1;
+        }
+    return 0;
+}
+
 u32 osk_combat_gmst_count(void) { return (u32)(sizeof kFields / sizeof kFields[0]); }
 const char *osk_combat_gmst_name(u32 i) { return i < osk_combat_gmst_count() ? kFields[i].name : NULL; }
 
@@ -142,10 +155,10 @@ void osk_av_init(OskActorValues *v, f32 health, f32 magicka, f32 stamina) {
     v->cur[0] = v->base[0] = health;
     v->cur[1] = v->base[1] = magicka;
     v->cur[2] = v->base[2] = stamina;
-    v->rate[0] = 0.7f;
+    v->rate[0] = 0.7f; /* RACE DATA of the playable races; creatures get theirs from the app */
     v->rate[1] = 3.0f;
     v->rate[2] = 5.0f;
-    v->combat_health_regen_mult = 0.7f;
+    v->combat_health_regen_mult = 0.f; /* AV CombatHealthRegenMult defaults to 0: NPCs do not mend in combat */
     v->combat_health_regen_set = 1;
 }
 
@@ -155,8 +168,29 @@ void osk_av_set_combat_health_regen(OskActorValues *v, f32 mult) {
     v->combat_health_regen_set = 1;
 }
 
+static f32 chrm(const OskActorValues *v) { return v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f; }
+
+f32 osk_av_regen_per_sec(const OskActorValues *v, int i, int in_combat, const OskCombatGmst *g) {
+    if (!v || !g || i < 0 || i >= OSK_AV_COUNT) return 0.f;
+    const f32 mult = 100.f + v->rate_mult_add[i];
+    f32 r = v->rate[i] > 0.f && mult > 0.f ? v->rate[i] * 0.01f * v->base[i] * mult * 0.01f : 0.f;
+    if (in_combat) {
+        if (i == OSK_AV_HEALTH) {
+            f32 hm = chrm(v);
+            if (hm == 0.f && v->essential_down) hm = g->essential_down_regen;
+            r *= hm;
+        } else {
+            r *= g->combat_regen_mult[i];
+        }
+    } else if (i == OSK_AV_HEALTH && v->essential) {
+        r += g->essential_noncombat_heal;
+    }
+    return isfinite(r) && r > 0.f ? r : 0.f;
+}
+
 void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst *g) {
     if (!v || !g || !(dt > 0.f) || !isfinite(dt)) return;
+    v->in_combat = (u8)(in_combat != 0);
     for (int i = 0; i < OSK_AV_COUNT; i++) {
         f32 step_dt = dt;
         if (v->delay[i] > 0.f) {
@@ -166,18 +200,25 @@ void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst 
             v->delay[i] = 0.f;
         }
         if (i == OSK_AV_HEALTH && v->cur[i] <= 0.f) continue; /* dead stays dead */
-        f32 r = v->rate[i] * 0.01f * v->base[i];
-        if (in_combat) {
-            if (i == OSK_AV_HEALTH) {
-                f32 hm = v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f;
-                if (hm == 0.f && v->essential_down) hm = g->essential_down_regen; /* TESV.exe 0x6df645 */
-                r *= hm;
-            } else {
-                r *= g->combat_regen_mult[i];
-            }
-        }
-        v->cur[i] = clampf(v->cur[i] + r * step_dt, 0.f, v->base[i]);
+        v->cur[i] = clampf(v->cur[i] + osk_av_regen_per_sec(v, i, in_combat, g) * step_dt, 0.f, v->base[i]);
     }
+}
+
+static f32 delay_cap(int av, const OskCombatGmst *g) {
+    return av == OSK_AV_STAMINA ? g->stamina_regen_delay_max : g->regen_delay_max[av];
+}
+
+static void delay_raise(OskActorValues *v, int av, f32 d, const OskCombatGmst *g) { /* TESV.exe: only ever longer, capped */
+    const f32 cap = delay_cap(av, g);
+    if (cap > 0.f && d > cap) d = cap;
+    if (isfinite(d) && d > v->delay[av]) v->delay[av] = d;
+}
+
+f32 osk_av_damaged_delay(const OskActorValues *v, int av, const OskCombatGmst *g) {
+    if (!v || !g || av < 0 || av >= OSK_AV_COUNT) return 0.f;
+    if (av == OSK_AV_HEALTH && chrm(v) != 0.f) return 0.f; /* who mends in combat mends at once */
+    const f32 d = g->damaged_regen_delay[av], cap = delay_cap(av, g);
+    return cap > 0.f && d > cap ? cap : d;
 }
 
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
@@ -185,16 +226,24 @@ int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g)
     v->cur[av] -= amount;
     int empty = !(v->cur[av] > 0.f);
     if (empty) v->cur[av] = 0.f;
-    f32 d = g->damaged_regen_delay[av];
-    /* TESV.exe FUN_006deb40: skip fDamagedHealthRegenDelay when AV CombatHealthRegenMult != 0. */
-    if (av == OSK_AV_HEALTH) {
-        f32 hm = v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f;
-        if (hm != 0.f) d = 0.f;
+    delay_raise(v, av, osk_av_damaged_delay(v, av, g), g);
+    return empty;
+}
+
+int osk_av_spend(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
+    if (!(amount > 0.f)) return v->cur[av] <= 0.f;
+    const f32 before = v->cur[av] > 0.f ? v->cur[av] : 0.f;
+    const int empty = osk_av_damage(v, av, amount, g);
+    if (empty) {
+        const f32 per_s = osk_av_regen_per_sec(v, av, v->in_combat, g);
+        delay_raise(v, av, per_s > 0.f ? (amount - before) / per_s : delay_cap(av, g), g);
     }
-    if (av == OSK_AV_STAMINA && empty) d = g->stamina_regen_delay_max;
-    else if (av != OSK_AV_STAMINA && g->regen_delay_max[av] > 0.f && d > g->regen_delay_max[av]) d = g->regen_delay_max[av];
-    else if (av == OSK_AV_STAMINA && g->stamina_regen_delay_max > 0.f && d > g->stamina_regen_delay_max) d = g->stamina_regen_delay_max;
-    if (d > v->delay[av]) v->delay[av] = d;
+    return empty;
+}
+
+int osk_av_drain_sprint(OskActorValues *v, f32 amount, const OskCombatGmst *g) {
+    const int empty = osk_av_damage(v, OSK_AV_STAMINA, amount, g);
+    if (empty && amount > 0.f) delay_raise(v, OSK_AV_STAMINA, g->out_of_breath_delay, g);
     return empty;
 }
 
@@ -809,7 +858,9 @@ void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
         }
         if ((c->flags & OSK_CBT_F_IN_COMBAT) && c->last_hit_t > 20.f && !(c->flags & OSK_CBT_F_HOSTILE))
             c->flags &= ~OSK_CBT_F_IN_COMBAT;
-        osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe || c->last_hit_t < 10.f, dt, g);
+        /* TESV.exe: the combat rates while the actor IS in combat (not for a while after a blow) */
+        c->av.essential = (u8)((c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED)) != 0);
+        osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe, dt, g);
     }
 }
 
