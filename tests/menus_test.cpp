@@ -865,17 +865,17 @@ static void crafting_menu() {
     step();
     EXPECT(craft.n == 0); // no better at this skill
     leave();
-    // the enchanter: the gem gives the charge, the slider (half way) and the skill the magnitude
+    // the enchanter: the gem gives the charge, the skill the magnitude, at its most unless the slider is moved
     osk_ench_learn(ENCH_FIRE);
     for (u32 gem : {(u32)GEM_GRAND, (u32)GEM_PETTY}) {
         osk_inv_clear(inv);
         osk_inv_add(inv, SWORD, 1, 0), osk_inv_add(inv, gem, 1, 0);
         EXPECT(osk_ui_open_craft(TABLE) && up(OSK_UI_CRAFT) && craft.n == 3);
-        for (u32 f : {(u32)SWORD, (u32)ENCH_FIRE, gem}) ask("ChooseItem", {(double)row_of(f)});
+        for (u32 f : {(u32)SWORD, (u32)ENCH_FIRE, gem}) ask("ChooseItem", {(double)row_of(f)}), ask("SliderClose", {1});
         step(OSK_BTN_SQUARE);
         if (osk_ui_box_active()) EXPECT(answer_box(0));
         m = osk_item_made(made_of(SWORD));
-        EXPECT(m && m->ench == ENCH_FIRE && m->max_charge == (gem == GEM_GRAND ? 3000.f : 250.f) && m->fx[0].magnitude == 12);
+        EXPECT(m && m->ench == ENCH_FIRE && m->max_charge == (gem == GEM_GRAND ? 3000.f : 250.f) && m->fx[0].magnitude == 20);
         EXPECT(m && m->charge_cost > 1 && osk_inv_count(inv, gem) == 0 && osk_inv_find(inv, SWORD) < 0 && osk_inv_count(inv, SWORD) == 1 && s_made_skill == OSK_AV_ENCHANTING);
         leave();
     }
@@ -1109,7 +1109,7 @@ static void making_keeps() {
     inv->s[0].flags |= OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R;
     osk_inv_add(inv, GEM_GRAND, 1, 0);
     EXPECT(osk_ui_open_craft(TABLE) && up(OSK_UI_CRAFT));
-    for (u32 f : {(u32)SWORD, (u32)ENCH_FIRE, (u32)GEM_GRAND}) ask("ChooseItem", {(double)row_of(f)});
+    for (u32 f : {(u32)SWORD, (u32)ENCH_FIRE, (u32)GEM_GRAND}) ask("ChooseItem", {(double)row_of(f)}), ask("SliderClose", {1});
     step(OSK_BTN_SQUARE);
     if (osk_ui_box_active()) EXPECT(answer_box(0));
     at = osk_inv_find(inv, made_of(SWORD));

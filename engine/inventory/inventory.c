@@ -400,7 +400,11 @@ int inv_perk(u32 perk) { return player_has_perk(perk); }
 static f32 (*s_skill_fn)(int av);
 void osk_inv_set_skill_fn(f32 (*fn)(int av)) { s_skill_fn = fn; }
 static u32 (*s_charge_fn)(u32 weapon_base);
-void osk_inv_set_charge_fn(u32 (*fn)(u32 weapon_base)) { s_charge_fn = fn; }
+void osk_inv_set_charge_fn(u32 (*fn)(u32 weapon_base)) {
+    s_charge_fn = fn;
+    inv_items_forget(); /* values have the charge in them */
+}
+u32 inv_weapon_eamt(u32 weapon_base) { return s_charge_fn ? s_charge_fn(weapon_base) : 0u; }
 static f32 player_skill(int av) { return s_skill_fn ? s_skill_fn(av) : 0.f; }
 
 static struct {
