@@ -1593,7 +1593,7 @@ static int try_tail(u32 idx) {
 static u32 downgrade_lowest(f32 below, u32 need) {
     if (!R.tail_count || !R.downgradeable_count || R.downgrade_frame == R.frame + 1u) return 0;
     R.downgrade_frame = R.frame + 1u;
-    enum { K = 8 };
+    enum { K = 4 };
     u32 cand[K];
     f32 cp[K];
     u32 n = 0;

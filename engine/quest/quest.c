@@ -231,6 +231,7 @@ void osk_quest_refl_cache_stats(const OskQuestSys *qs, u32 *hits, u32 *misses) {
 }
 
 u32 osk_quest_enable_gen(const OskQuestSys *qs) { return qs ? qs->enable_gen : 0u; }
+u32 osk_quest_alias_gen(const OskQuestSys *qs) { return qs ? qs->alias_gen : 0u; }
 
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form) {
     if (!qs->t.refl) return NULL;

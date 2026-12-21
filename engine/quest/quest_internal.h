@@ -362,6 +362,7 @@ struct OskQuestSys {
     u32 kv_legacy;          /* KV_LEGACY slots still in the table (version 1 save) */
     u32 next_dyn;
     u32 alias_gen;          /* bumped on every alias_fill change (AiActor qapk lists) */
+    u32 scene_gen;          /* bumped on every scene start/stop/phase/action state change (s_acting cache) */
     /* condition alias fill: candidates shared by the aliases of one quest start with identical conditions
      * (WIKill05: 20 aliases, one ref scan); valid while fill_gen is unchanged (quest_cond.c) */
     u32 fill_gen;
