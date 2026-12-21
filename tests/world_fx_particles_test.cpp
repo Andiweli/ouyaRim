@@ -35,6 +35,7 @@ static int g_guard_hit;
 
 extern "C" {
 void (*g_osk_render_sync)(void);
+int (*g_osk_render_busy)(void);
 void osk_frame_init(void *, size_t) {
     g_arena[0] = new u8[ARENA];
     g_arena[1] = new u8[ARENA];

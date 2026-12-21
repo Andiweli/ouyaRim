@@ -10,6 +10,7 @@
 #include "asset/pak.h"
 #include "asset/stream.h"
 #include "common/draw.h"
+#include "core/frame.h"
 #include <osk/hash.h>
 #include <osk/actorlod.h>
 #include <osk/atsolid.h>
@@ -24,6 +25,14 @@
 #define MAX_ISSUE 32u
 #define MESH_MAX_MATERIALS 256u
 #define TERRAIN_DEPS 20u
+#define RES_DEFER_GPU_MAX 256u
+
+typedef struct ResDeferGpu {
+    u8 kind; /* 0 = destroy, 1 = alloc_cancel */
+    u8 type; /* OskResType */
+    u32 handle;
+    void *cookie;
+} ResDeferGpu;
 
 enum {
     F_PENDING = 1u << 0,     /* in pending list */
@@ -107,6 +116,10 @@ typedef struct ResState {
     u32 unready_count;
     u32 *downgradeable; /* resident sidecar textures above tail mip (compact scan for downgrade_lowest) */
     u32 downgradeable_count;
+    OskResHandle *defer_tail; /* sidecar texture handles acquired while RT busy; materialized in osk_res_update */
+    u32 defer_tail_count;
+    ResDeferGpu defer_gpu[RES_DEFER_GPU_MAX]; /* GPU destroys/cancels deferred while RT busy */
+    u32 defer_gpu_count;
     u32 *dirty_bits; /* 1-bit-per-slot dirty bitmap (L1-resident fast filter for rebind_dirty) */
     /* mip-tail sidecar (osk/textail.h) */
     void *tail_mem;
@@ -422,7 +435,17 @@ static OskResHandle acquire(u64 key, OskResType type, f32 priority) {
     if (s->touch_frame != R.frame || priority > s->priority) s->priority = priority;
     s->touch_frame = R.frame;
     if (s->state == OSK_RES_UNLOADED && R.tl && !R.tl[idx].want) R.tl[idx].want = tl_now();
-    if (s->state == OSK_RES_UNLOADED && !(type == OSK_RES_TEXTURE && try_tail(idx))) pending_add(idx);
+    if (s->state == OSK_RES_UNLOADED) {
+        if (type == OSK_RES_TEXTURE && R.tail_count && osk_render_busy()) {
+            /* T-RTIDLE: avoid mid-frame osk_gfx_rt_sync inside try_tail(); osk_res_update() runs after RT sync. */
+            if (!(s->flags & F_PENDING)) {
+                pending_add(idx);
+                if (R.defer_tail_count < R.cfg.max_resources) R.defer_tail[R.defer_tail_count++] = make_handle(idx);
+            }
+        } else if (!(type == OSK_RES_TEXTURE && try_tail(idx))) {
+            pending_add(idx);
+        }
+    }
     return make_handle(idx);
 }
 
@@ -430,18 +453,45 @@ OskResMesh osk_res_mesh_acquire(u64 key, f32 priority) { return acquire(key, OSK
 OskResTexture osk_res_texture_acquire(u64 key, f32 priority) { return acquire(key, OSK_RES_TEXTURE, priority); }
 OskResTerrain osk_res_terrain_acquire(u64 key, f32 priority) { return acquire(key, OSK_RES_TERRAIN, priority); }
 
-static void gpu_alloc_cancel(u32 type, void *cookie) {
+static void gpu_alloc_cancel_now(u32 type, void *cookie) {
     if (!cookie) return;
     if (type == OSK_RES_MESH) R.gpu->mesh_alloc_cancel(R.gpu->user, cookie);
     else if (type == OSK_RES_TEXTURE) R.gpu->texture_alloc_cancel(R.gpu->user, cookie);
     else R.gpu->terrain_alloc_cancel(R.gpu->user, cookie);
 }
 
-static void gpu_destroy(u32 type, u32 h) {
+static void gpu_destroy_now(u32 type, u32 h) {
     if (!h) return;
     if (type == OSK_RES_MESH) R.gpu->mesh_destroy(R.gpu->user, h);
     else if (type == OSK_RES_TEXTURE) R.gpu->texture_destroy(R.gpu->user, h);
     else R.gpu->terrain_destroy(R.gpu->user, h);
+}
+
+static void defer_gpu_flush(void) {
+    for (u32 i = 0; i < R.defer_gpu_count; i++) {
+        const ResDeferGpu *d = &R.defer_gpu[i];
+        if (d->kind == 0) gpu_destroy_now(d->type, d->handle);
+        else gpu_alloc_cancel_now(d->type, d->cookie);
+    }
+    R.defer_gpu_count = 0;
+}
+
+static void gpu_alloc_cancel(u32 type, void *cookie) {
+    if (!cookie) return;
+    if (osk_render_busy() && R.defer_gpu_count < RES_DEFER_GPU_MAX) {
+        R.defer_gpu[R.defer_gpu_count++] = (ResDeferGpu){1, (u8)type, 0, cookie};
+        return;
+    }
+    gpu_alloc_cancel_now(type, cookie);
+}
+
+static void gpu_destroy(u32 type, u32 h) {
+    if (!h) return;
+    if (osk_render_busy() && R.defer_gpu_count < RES_DEFER_GPU_MAX) {
+        R.defer_gpu[R.defer_gpu_count++] = (ResDeferGpu){0, (u8)type, h, NULL};
+        return;
+    }
+    gpu_destroy_now(type, h);
 }
 
 static void meta_free(ResSlot *s) {
@@ -1319,6 +1369,7 @@ static int evict_for(u32 type) {
 
 u32 osk_res_drop_cached(void) {
     if (!R.initialized) return 0;
+    defer_gpu_flush();
     u32 n = 0;
     /* meshes and terrain first: their texture dependencies go to the texture LRU when the last user is dropped */
     while (evict_one(OSK_RES_MESH)) n++;
@@ -1886,6 +1937,20 @@ void osk_res_update(void) {
     if (!R.initialized) return;
     R.stats.budget_stalls = 0;
 
+    /* 0. T-RTIDLE: flush GPU frees/cancels and sidecar tails deferred while the render thread was busy. */
+    if (R.defer_gpu_count) defer_gpu_flush();
+    if (R.defer_tail_count) {
+        for (u32 i = 0; i < R.defer_tail_count; i++) {
+            u32 idx;
+            ResSlot *s = slot_of(R.defer_tail[i], &idx);
+            if (!s || s->type != OSK_RES_TEXTURE || s->state != OSK_RES_UNLOADED) continue;
+            pending_remove(idx);
+            if (try_tail(idx)) mark_dirty(idx);
+            else pending_add(idx);
+        }
+        R.defer_tail_count = 0;
+    }
+
     /* 1. meshes/terrain waiting for textures (v1 binding) */
     for (u32 i = 0; i < R.waiting_count;) {
         u32 idx = R.waiting[i];
@@ -2156,7 +2221,7 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     const u32 db_words = (n + 31u) >> 5;
     R.slots = (ResSlot *)oskshim_alloc(sizeof(ResSlot) * n);
     R.hash = (u32 *)oskshim_alloc(sizeof(u32) * hcap);
-    R.pending = (u32 *)oskshim_alloc(sizeof(u32) * (n * 6 + db_words));
+    R.pending = (u32 *)oskshim_alloc(sizeof(u32) * (n * 7 + db_words));
     R.with_deps_bloom = (u64 *)oskshim_alloc(sizeof(u64) * n);
     R.tex_headers = (OskTextureHeader *)oskshim_alloc(sizeof(OskTextureHeader) * (R.cfg.max_tex_headers + 1));
     R.tex_hdr_free = (u16 *)oskshim_alloc(sizeof(u16) * (R.cfg.max_tex_headers + 1));
@@ -2178,7 +2243,8 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     R.dirty = R.pending + 3 * n;
     R.unready = R.pending + 4 * n;
     R.downgradeable = R.pending + 5 * n;
-    R.dirty_bits = R.pending + 6 * n;
+    R.defer_tail = R.pending + 6 * n;
+    R.dirty_bits = R.pending + 7 * n;
     memset(R.dirty_bits, 0, sizeof(u32) * db_words);
     R.hash_mask = hcap - 1;
     R.free_head = NONE;
@@ -2217,6 +2283,8 @@ void osk_res_shutdown(void) {
         if (R.in_flight) oskshim_sleep_us(100);
     }
     /* 2. destroy dependents before their textures, then everything else */
+    R.defer_tail_count = 0;
+    defer_gpu_flush();
     for (u32 pass = 0; pass < 2; pass++)
         for (u32 i = 0; i < R.cfg.max_resources; i++) {
             ResSlot *s = &R.slots[i];
@@ -2228,6 +2296,7 @@ void osk_res_shutdown(void) {
                 meta_free(s);
             }
         }
+    defer_gpu_flush();
     oskshim_free(R.slots);
     oskshim_free(R.hash);
     oskshim_free(R.pending);

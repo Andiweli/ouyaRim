@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 
 void (*g_osk_render_sync)(void);
+int (*g_osk_render_busy)(void);
 
 static struct {
     u8 *base[2];
