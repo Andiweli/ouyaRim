@@ -12875,6 +12875,15 @@ static int mq_talked_out(u32 ref) {
 }
 /* someone with a line of the quest (*(u32 *)user) not heard yet, alive, not talked out (osk_quest_alias_targets) */
 static int mq_talked_out(u32 ref);
+/* Seconds the bot has stood within 450 units of its person without coming 40 units nearer (0 when not). */
+static f32 mq_held_near(f32 dx, f32 dy, f32 dt) {
+    static u32 ref;
+    static f32 t, best;
+    const f32 d = sqrtf(dx * dx + dy * dy);
+    if (ref != BOT.t.alias_ref || d > 450.f || d < best - 40.f) ref = BOT.t.alias_ref, t = 0.f, best = d;
+    else t += dt;
+    return t;
+}
 static int mq_has_new_line(void *user, u32 ref) {
     OskActorState as;
     if (mq_talked_out(ref) || (osk_actors_get_loaded(ref, &as) && (as.dead || as.combat))) return 0;
@@ -13971,20 +13980,29 @@ static void bot_frame(f32 dt) {
         }
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
-    } else if (MQ.on && !BOT.t.door && (BOT.stuck_t >= 5.f || (!BOT.n && BOT.stuck_t >= 1.f)) && dx * dx + dy * dy < 450.f * 450.f && /* (no way
-                * up: his casting about to find one kept the stuck clock under 5 s, MQ301 25) */
+    } else if (MQ.on && !BOT.t.door && (BOT.stuck_t >= 5.f || (!BOT.n && BOT.stuck_t >= 1.f) || mq_held_near(dx, dy, dt) > 8.f) &&
+               dx * dx + dy * dy < 450.f * 450.f && /* (no way up: his casting about to find one kept the stuck clock under 5 s,
+                                                     * MQ301 25; to and fro 200 units off the yoked Odahviing for 1800 s, 200) */
                fabsf(BOT.t.pos[2] - A.player.pos[2]) < 300.f && BOT.act_t <= 0.f) {
         /* the main-quest run, held off a person it can see (Balgruuf on his throne, 400 units away, past the dais it
          * cannot climb round): talk from here */
         OskActorState as;
         BOT.act_t = 2.f;
         const int seen = osk_actors_get_loaded(BOT.t.alias_ref, &as) && !as.dead && !as.combat;
-        if (seen && !osk_quest_actor_in_scene(qs, BOT.t.alias_ref) && osk_dialogue_begin(BOT.t.alias_ref))
+        const int in_scene = seen && osk_quest_actor_in_scene(qs, BOT.t.alias_ref);
+        OskQuestAiDirective qd; /* (in a scene but standing: as the press up close, the yoked Odahviing, MQ301 200) */
+        const int walking = in_scene && osk_quest_ai_directive(qs, BOT.t.alias_ref, &qd) && qd.walking;
+        if (seen && !walking && osk_dialogue_begin(BOT.t.alias_ref))
             OSK_LOGI("mq: talking to %08x from %.0f away", (unsigned)BOT.t.alias_ref, (double)sqrtf(dx * dx + dy * dy));
         /* one whose scene waits for him to come and talk (a force greet: Paarthurnax on his perch, MQ204 140, the bot
          * held off the rock below): the greeting he has for him */
-        else if (seen && osk_quest_actor_in_scene(qs, BOT.t.alias_ref) && osk_dialogue_force_greet(BOT.t.alias_ref))
+        else if (in_scene && osk_dialogue_force_greet(BOT.t.alias_ref))
             OSK_LOGI("mq: greeted by %08x from %.0f away", (unsigned)BOT.t.alias_ref, (double)sqrtf(dx * dx + dy * dy));
+        else {
+            static f32 why_t;
+            if (s_mq_clock > why_t) why_t = s_mq_clock + 20.f, OSK_LOGI("mq: no talk with %08x from %.0f away: loaded %d scene %d walking %d",
+                                                                      (unsigned)BOT.t.alias_ref, (double)sqrtf(dx * dx + dy * dy), seen, in_scene, walking);
+        }
     }
     if (BOT.t.alias_ref == 0x000e24c3u && !BOT.n && A.player.pos[2] > 8800.f && hypotf(A.player.pos[0] - 14900.f, A.player.pos[1] + 83400.f) < 330.f) {
         /* Helgen's tower: the way to the inn is through the hole, not through the wall beside it */
