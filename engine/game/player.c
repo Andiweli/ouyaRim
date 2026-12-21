@@ -163,11 +163,14 @@ static int lip_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk_co
         const f32 o[3] = { h->point[0] - fx / l * 2.f, h->point[1] - fy / l * 2.f, h->point[2] + 4.f };
         if (osk_collision_raycast(w, o, dn, o[2] - floor_min_z, &r) && r.normal[2] >= walk_cos) return 1;
     }
-    /* a body's width on, from as high as a step goes: floor there, and nothing just over that spot (from under a
-     * slope too steep to walk, rising on past the step's height, the floor beneath it would answer) */
+    /* a body's width on, from as high as a step goes: a level floor there (a deck, a landing: not a rock's next
+     * facet, which took him up a boulder by the road to Ivarstead he never came down from, MQ105 10), at most 20 units
+     * over where he stands (a bridge deck's 18; that boulder's top was more), and nothing just
+     * over that spot (from under a slope too steep to walk, rising on past the step's height, the floor beneath it would
+     * answer) */
     const f32 o[3] = { h->point[0] - fx / l * radius, h->point[1] - fy / l * radius, top_z + 4.f };
     return !osk_collision_raycast(w, o, up, 64.f, &r) && osk_collision_raycast(w, o, dn, o[2] - floor_min_z, &r) &&
-           r.normal[2] >= walk_cos;
+           r.normal[2] >= 0.97f && !r.terrain && r.point[2] <= floor_min_z + 52.f;
 }
 
 static void set_grounded(OskPlayer *p) {
