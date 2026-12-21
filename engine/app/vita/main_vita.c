@@ -1297,6 +1297,36 @@ static void route_shots_load(void) {
     fclose(f);
     OSK_LOGI("route_shots.txt: %u route screenshot frames", (unsigned)s_rshot_count);
 }
+/* Route frame sequences: ux0:data/opensk/route_seq.txt = "DIV FIRST COUNT [ROUTE]": frames FIRST.. of the running route (or
+ * only of the one named ROUTE's index, 0 = first), every one, at 1 / DIV size -> seq_<route>.raw (gfx/gfx_bench.h
+ * gfx_seq_*). The game keeps its speed while they are taken; the file is written once the stretch is over. */
+static struct { u32 div, first, count; int route, cur, prev_rf; u8 on; } s_seq;
+static void route_seq_load(void) {
+    FILE *f = fopen("ux0:data/opensk/route_seq.txt", "r");
+    if (!f) return;
+    s_seq.route = -1;
+    if (fscanf(f, "%u %u %u %d", &s_seq.div, &s_seq.first, &s_seq.count, &s_seq.route) >= 3) {
+        const int n = gfx_seq_init(s_seq.count, s_seq.div);
+        if (n > 0) { s_seq.count = (u32)n; s_seq.on = 1; }
+    }
+    fclose(f);
+    s_seq.cur = -1;
+    s_seq.prev_rf = -1;
+    OSK_LOGI("route_seq.txt: frames %u.. x %u at 1/%u%s", (unsigned)s_seq.first, (unsigned)s_seq.count, (unsigned)s_seq.div,
+             s_seq.on ? "" : " (off)");
+}
+static void route_seq_frame(int rf) { /* rf = the recorded route frame just submitted, -1 none */
+    if (!s_seq.on) return;
+    if (rf >= 0 && s_seq.prev_rf < 0) s_seq.cur++; /* a route started */
+    const int mine = s_seq.cur >= 0 && (s_seq.route < 0 || s_seq.route == s_seq.cur);
+    if (mine && rf >= (int)s_seq.first && s_seq.prev_rf < (int)s_seq.first) gfx_seq_record(1);
+    if (gfx_seq_count() && (rf < 0 || gfx_seq_count() >= s_seq.count)) {
+        char path[96];
+        snprintf(path, sizeof path, "ux0:data/opensk/seq_%d.raw", s_seq.cur);
+        OSK_LOGI("route sequence %s: %d frames", path, gfx_seq_write(path));
+    }
+    s_seq.prev_rf = rf;
+}
 static int route_shot_due(int rf) {
     for (u32 i = 0; rf >= 0 && i < s_rshot_count; i++)
         if (s_rshot_frames[i] == (u32)rf) return 1;
@@ -1721,6 +1751,7 @@ int main(void) {
     }
     shots_load();
     route_shots_load();
+    route_seq_load();
     const int gm = menus_demo ? 0 : osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     loadsave_init();
     const int intro_test = s_intro_test = !menus_demo && file_present("ux0:data/opensk/intro.txt");
@@ -2415,6 +2446,7 @@ int main(void) {
             OSK_LOGI("%s", osk_app_hud_text());
             osk_prof_report();
         }
+        route_seq_frame(route == OSK_ROUTE_RUNNING ? osk_route_record_frame() : -1);
         if (route == OSK_ROUTE_RUNNING && s_rshot_count) { /* route screenshot bursts (route_shots.txt) */
             const int rf = osk_route_record_frame();
             if (route_shot_due(rf)) {
