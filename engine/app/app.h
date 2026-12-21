@@ -255,6 +255,7 @@ typedef struct OskAppOptions {
     int crosshair, floating_markers;
     f32 hud_scale, subtitle_scale; /* issue #4: 1 = the original's size (0 = 1) */
     int autosave_rest, autosave_wait, autosave_travel, autosave_character;
+    int autosave_minutes; /* between two saves on opening the character menus */
     f32 fade_actor, fade_item, fade_object;
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
@@ -279,6 +280,11 @@ typedef struct OskAppCombatInfo {
 const OskAppCombatInfo *osk_app_combat_info(void);
 void osk_app_hud_messages(f32 dt, struct OskHudList *o); /* the HUD's messages alone, over a menu */
 void osk_app_message(const char *text); /* a line at the HUD's top left */
+/* Why the player cannot fast travel, or wait (sleep: go to bed), now: Skyrim's words, NULL = they can. */
+const char *osk_app_no_travel(void);
+const char *osk_app_no_rest(int sleep);
+/* Called with OSK_AUTOSAVE_TRAVEL before a fast travel leaves: 1 = saved (or not wanted), 0 = save on arrival instead. */
+void osk_app_set_save_now(int (*fn)(int reason));
 /* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
 void osk_app_magic_menu(void);
 int osk_app_magic_menu_open(void);
