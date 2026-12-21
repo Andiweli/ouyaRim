@@ -50,9 +50,9 @@ static void test_formulas(void) {
     NEAR(osk_combat_fall_damage(1000.f, 0, &g), powf(40.f, 1.45f), 1e-2f);
     NEAR(osk_combat_fall_damage(1000.f, 1, &g), powf(55.f, 1.65f), 1e-1f);
     CHECK(osk_combat_fall_damage(2000.f, 0, &g) > 100.f); /* ~2000 units kills a fresh character */
-    /* sprint: 7 * (1 + 0.02 * 9) = 8.26 /s; power attack: 20 + 9 = 29 stamina */
+    /* sprint: 7 * (1 + 0.02 * 9) = 8.26 /s; power attack: (20 + 9) * fPowerAttackStaminaPenalty 2 = 58 stamina */
     NEAR(osk_combat_sprint_drain(9.f, &g), 8.26f, 1e-4f);
-    NEAR(osk_combat_power_attack_cost(9.f, &g), 29.f, 1e-4f);
+    NEAR(osk_combat_power_attack_cost(9.f, &g), 58.f, 1e-4f);
     /* block (exact Skyrim LE formula: skillFactor = 1.0 + 1.5 * skill/100; shield AR 20, weapon dmg 7 defaults) */
     NEAR(osk_combat_block_fraction(0.f, 1, 0, &g), 0.45f + 0.20f * 1.0f * 0.20f, 1e-5f);
     NEAR(osk_combat_block_fraction(100.f, 1, 0, &g), 0.45f + 0.20f * 2.5f * 0.20f, 1e-5f);
@@ -168,6 +168,10 @@ static void test_regen(void) {
     CHECK(osk_combat_gmst_set(&g, "fCombatHealthRegenRateMult", 0.0f) == 1); /* dead GMST must not zero health regen */
     v.cur[0] = 50.f, v.cur[1] = 50.f, v.cur[2] = 50.f;
     for (int i = 0; i < 100; i++) osk_av_regen(&v, 1, 0.1f, &g);
+    NEAR(v.cur[0], 50.f, 1e-4f); /* an NPC: AV CombatHealthRegenMult defaults to 0, no health back in combat */
+    osk_av_set_combat_health_regen(&v, 0.7f); /* the player (PCHealRateCombat) */
+    v.cur[0] = 50.f, v.cur[1] = 50.f, v.cur[2] = 50.f;
+    for (int i = 0; i < 100; i++) osk_av_regen(&v, 1, 0.1f, &g);
     NEAR(v.cur[0], 50.f + 7.f * 0.7f, 1e-2f); /* 0.49%/s * 10s = +4.9 HP */
     NEAR(v.cur[1], 50.f + 30.f * 0.33f, 1e-2f);
     NEAR(v.cur[2], 50.f + 50.f * 0.35f, 1e-2f);
@@ -187,13 +191,47 @@ static void test_regen(void) {
     NEAR(v.cur[2], 60.f, 1e-5f);
     osk_av_regen(&v, 0, 0.2f, &g); /* 0.1 s past the delay */
     NEAR(v.cur[2], 60.5f, 1e-3f);
-    /* emptying stamina: fStaminaRegenDelayMax (5 s) */
+    /* TESV.exe: a loss empties the bar: still only fDamagedStaminaRegenDelay (0.5 s) */
     CHECK(osk_av_damage(&v, OSK_AV_STAMINA, 500.f, &g) == 1);
     NEAR(v.cur[2], 0.f, 1e-6f);
+    NEAR(v.delay[2], 0.5f, 1e-6f);
+    /* an action's cost empties it: wait for the overdraft (5/s out of combat: 20 over -> 4 s), capped at 5 s */
+    osk_av_init(&v, 100.f, 100.f, 100.f);
+    v.cur[2] = 10.f;
+    CHECK(osk_av_spend(&v, OSK_AV_STAMINA, 30.f, &g) == 1);
+    NEAR(v.delay[2], 4.f, 1e-4f);
+    v.cur[2] = 10.f, v.delay[2] = 0.f;
+    CHECK(osk_av_spend(&v, OSK_AV_STAMINA, 90.f, &g) == 1);
+    NEAR(v.delay[2], 5.f, 1e-4f); /* fStaminaRegenDelayMax */
     for (int i = 0; i < 49; i++) osk_av_regen(&v, 0, 0.1f, &g);
     NEAR(v.cur[2], 0.f, 1e-6f);
     for (int i = 0; i < 11; i++) osk_av_regen(&v, 0, 0.1f, &g);
     CHECK(v.cur[2] > 0.f);
+    /* sprinting it empty: fOutOfBreathStaminaRegenDelay (3 s) */
+    v.cur[2] = 1.f, v.delay[2] = 0.f;
+    CHECK(osk_av_drain_sprint(&v, 2.f, &g) == 1);
+    NEAR(v.delay[2], 3.f, 1e-6f);
+    /* Health: the player (CombatHealthRegenMult 0.7) has no pause after a blow, an NPC (0) has fDamagedHealthRegenDelay */
+    osk_av_init(&v, 100.f, 100.f, 100.f);
+    osk_av_damage(&v, OSK_AV_HEALTH, 10.f, &g);
+    NEAR(v.delay[0], 0.5f, 1e-6f);
+    osk_av_set_combat_health_regen(&v, 0.7f);
+    v.delay[0] = 0.f;
+    osk_av_damage(&v, OSK_AV_HEALTH, 10.f, &g);
+    NEAR(v.delay[0], 0.f, 1e-6f);
+    /* RateMult (enchantments, potions, perks) multiplies: +100 % = twice as fast; -100 % = none */
+    osk_av_init(&v, 200.f, 100.f, 100.f);
+    v.rate_mult_add[1] = 100.f;
+    NEAR(osk_av_regen_per_sec(&v, OSK_AV_MAGICKA, 0, &g), 6.f, 1e-4f);
+    NEAR(osk_av_regen_per_sec(&v, OSK_AV_HEALTH, 0, &g), 1.4f, 1e-4f);
+    v.rate_mult_add[0] = -100.f;
+    NEAR(osk_av_regen_per_sec(&v, OSK_AV_HEALTH, 0, &g), 0.f, 1e-6f);
+    /* essential / protected NPCs out of combat: + fEssentialNonCombatHealRateBonus (5) health a second */
+    osk_av_init(&v, 100.f, 100.f, 100.f);
+    v.essential = 1;
+    NEAR(osk_av_regen_per_sec(&v, OSK_AV_HEALTH, 0, &g), 0.7f + 5.f, 1e-4f);
+    NEAR(osk_av_regen_per_sec(&v, OSK_AV_HEALTH, 1, &g), 0.f, 1e-6f);
+    osk_av_init(&v, 100.f, 100.f, 100.f);
     /* dead stays dead */
     CHECK(osk_av_damage(&v, OSK_AV_HEALTH, 1000.f, &g) == 1);
     for (int i = 0; i < 100; i++) osk_av_regen(&v, 0, 0.1f, &g);
@@ -361,7 +399,7 @@ static void test_settings(void) { /* defaults, and that each number is the one u
     osk_combat_gmst_defaults(&g);
     NEAR(osk_combat_bash_cost_ex(0, &g), 35.f, 0.f);
     NEAR(osk_combat_bash_cost_ex(1, &g), 55.f, 0.f);
-    NEAR(osk_combat_power_attack_cost(10.f, &g), 30.f, 1e-5f);
+    NEAR(osk_combat_power_attack_cost(10.f, &g), 60.f, 1e-5f); /* (20 + 10) x fPowerAttackStaminaPenalty 2 */
     NEAR(g.combat_distance, 141.f, 0.f);
     NEAR(g.bow_zoom_stamina_regen_delay, 3.f, 0.f);
     for (int i = 0; i < 3; i++) NEAR(g.damaged_regen_delay[i], 0.5f, 0.f);

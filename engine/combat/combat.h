@@ -9,9 +9,15 @@
  *   armour          = min(fMaxArmorRating, AR * fArmorScalingFactor + pieces * fArmorBaseFactor * 100) %
  *   fall damage     = 0 if water submersion >= 0.7; else ((h - fJumpFallHeightMin * height_scale) * mult) ^ exp
  *                     (PC: min=600, mult=0.1, exp=1.45; NPC: min=450, mult=0.1, exp=1.65; Cushioned halves in Heavy Armor)
- *   regen           = rate% of base per second; in combat Health uses AV CombatHealthRegenMult (default 0.7 -> 0.49%/s),
- *                     Magicka uses fCombatMagickaRegenRateMult (0.33), Stamina uses fCombatStaminaRegenRateMult (0.35);
- *                     paused fDamaged<AV>RegenDelay after damage, fStaminaRegenDelayMax (5 s) after stamina is emptied
+ *   regen           = base * Rate% * RateMult% per second (TESV.exe): HealRate / MagickaRate / StaminaRate from the race
+ *                     (and abilities), the *RateMult AVs (100 + enchantments, potions, perks). While the actor IS in combat
+ *                     (enemies engaged, not "hit lately") Health is multiplied by AV CombatHealthRegenMult (0 for NPCs,
+ *                     0.7 for the player from PCHealRateCombat), Magicka by fCombatMagickaRegenRateMult (0.33), Stamina
+ *                     by fCombatStaminaRegenRateMult (0.35). Essential / protected NPCs out of combat mend
+ *                     fEssentialNonCombatHealRateBonus (5) more health a second.
+ *                     Delays: a loss pauses fDamaged<AV>RegenDelay (0.5 s; Health only when CombatHealthRegenMult is 0);
+ *                     an action whose stamina cost empties the bar waits overdraft / regen-per-second; sprinting it empty
+ *                     waits fOutOfBreathStaminaRegenDelay (3 s); every delay is capped by f<AV>RegenDelayMax (5 s)
  *   sprint drain    = fSprintStaminaDrainMult * (fSprintStaminaWeightBase + fSprintStaminaWeightMult * equip weight) /s
  *   power attack    = fStaminaAttackWeaponBase + weight * fStaminaAttackWeaponMult stamina
  *   block           = skillFactor = fArmorRatingBase (1.0) + (fArmorRatingMax (2.5) - 1.0) * (skill / 100);
@@ -55,7 +61,7 @@ typedef struct OskCombatGmst {
     f32 player_max_resistance;                /* fPlayerMaxResistance 85.0 (%) */
     f32 stamina_block_stagger_mult;           /* fStaminaBlockStaggerMult 5.0 */
     f32 dead_combat_health_regen;             /* unused Skyrim.esm fCombatHealthRegenRateMult sink */
-    f32 power_attack_stamina_penalty;         /* fPowerAttackStaminaPenalty 1.0 */
+    f32 power_attack_stamina_penalty;         /* fPowerAttackStaminaPenalty 2.0 (Skyrim.esm) */
     f32 bow_zoom_stamina_regen_delay;         /* fBowZoomStaminaRegenDelay 3.0 */
     f32 stamina_bash_base, stamina_power_bash_base; /* fStaminaBashBase 35, fStaminaPowerBashBase 55 (Skyrim.esm) */
     /* Difficulty, by OskDifficulty: damage the player takes / deals (Skyrim.esm; Legendary: Update.esm) */
@@ -77,11 +83,15 @@ typedef struct OskCombatGmst {
     f32 armor_pc_base, armor_pc_max;                    /* fArmorRatingPCBase 1, fArmorRatingPCMax 1.4: the player's armour skill */
     f32 regen_delay_max[3];                             /* fHealthRegenDelayMax 5, fMagickaRegenDelayMax 5; stamina: above */
     f32 essential_down_regen;                           /* fEssentialDownCombatHealthRegenMult 0.75 */
+    f32 out_of_breath_delay;                            /* fOutOfBreathStaminaRegenDelay 3 (sprinted empty) */
+    f32 essential_noncombat_heal;                       /* fEssentialNonCombatHealRateBonus 5 health/s */
 } OskCombatGmst;
 
 void osk_combat_gmst_defaults(OskCombatGmst *g);
 /* Applies one float GMST by editor id (case-sensitive Skyrim name). Returns 1 if the name is used here. */
 int osk_combat_gmst_set(OskCombatGmst *g, const char *name, f32 value);
+/* Reads one back by editor id. Returns 1 if the name is used here. */
+int osk_combat_gmst_get(const OskCombatGmst *g, const char *name, f32 *out);
 /* Names of the GMSTs used (for loaders that look rows up by name hash). */
 u32 osk_combat_gmst_count(void);
 const char *osk_combat_gmst_name(u32 i);
@@ -94,18 +104,31 @@ typedef struct OskActorValues {
     f32 base[OSK_AV_COUNT];
     f32 rate[OSK_AV_COUNT];   /* regen, percent of base per second (HealRate 0.7, MagickaRate 3, StaminaRate 5) */
     f32 delay[OSK_AV_COUNT];  /* seconds until regen resumes */
-    f32 combat_health_regen_mult; /* AV CombatHealthRegenMult (default 0.7 => 0.49%/s in combat) */
-    u8 combat_health_regen_set;   /* 1 when explicitly initialized (0 falls back to 0.7) */
+    f32 combat_health_regen_mult; /* AV CombatHealthRegenMult: 0 for an NPC (AV default), 0.7 for the player (PCHealRateCombat) */
+    u8 combat_health_regen_set;   /* 1 when explicitly initialized (else the player's 0.7) */
     u8 essential_down;            /* in bleedout: mends in combat even when CombatHealthRegenMult is 0 */
-    u8 av_pad[2];
+    u8 in_combat;                 /* as of the last osk_av_regen (the stamina overdraft delay divides by the combat rate) */
+    u8 essential;                 /* essential / protected NPC: fEssentialNonCombatHealRateBonus out of combat */
+    f32 rate_mult_add[OSK_AV_COUNT]; /* HealRateMult / MagickaRateMult / StaminaRateMult above their 100 %: enchantments,
+                                        potions, perks (0 = 100 %; -100 = no regen) */
 } OskActorValues;
 
-/* Player defaults: 100/100/100, rates 0.7/3/5 %/s, combat_health_regen_mult 0.7. */
+/* Defaults: rates 0.7/3/5 %/s (the human races' RACE DATA), RateMult 100 %, CombatHealthRegenMult 0 (an NPC's; the player
+ * gets 0.7 from osk_pcombat_init / its PCHealRateCombat ability). */
 void osk_av_init(OskActorValues *v, f32 health, f32 magicka, f32 stamina);
 void osk_av_set_combat_health_regen(OskActorValues *v, f32 mult);
+/* Health / magicka / stamina an actor gets back per second now (TESV.exe's regen rate, before delays). */
+f32 osk_av_regen_per_sec(const OskActorValues *v, int av, int in_combat, const OskCombatGmst *g);
 void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst *g);
 /* Subtracts `amount` (clamped at 0) and starts the regen delay. Returns 1 when the value reached 0. */
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
+/* An action's cost (attack, power attack, bash): as osk_av_damage, and when it empties the bar regen waits for the
+ * overdraft to be paid back (overdraft / regen per second, at most f<AV>RegenDelayMax). */
+int osk_av_spend(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
+/* Sprinting: as osk_av_damage, and running stamina out waits fOutOfBreathStaminaRegenDelay. */
+int osk_av_drain_sprint(OskActorValues *v, f32 amount, const OskCombatGmst *g);
+/* The regen delay a loss of `av` starts (fDamaged<AV>RegenDelay; Health only when CombatHealthRegenMult is 0), capped. */
+f32 osk_av_damaged_delay(const OskActorValues *v, int av, const OskCombatGmst *g);
 static inline f32 osk_av_fraction(const OskActorValues *v, int av) {
     return v->base[av] > 0.f ? v->cur[av] / v->base[av] : 0.f;
 }
@@ -344,7 +367,8 @@ int osk_combat_facing(const f32 from[3], f32 heading, const f32 target[3], f32 h
 /* ------------------------------------------------------------------ combatant registry (NPCs, keyed by ref id) */
 #define OSK_COMBATANTS_MAX 64
 
-enum { OSK_CBT_F_HOSTILE = 1u << 0, OSK_CBT_F_DEAD = 1u << 1, OSK_CBT_F_IN_COMBAT = 1u << 2, OSK_CBT_F_ESSENTIAL = 1u << 3 };
+enum { OSK_CBT_F_HOSTILE = 1u << 0, OSK_CBT_F_DEAD = 1u << 1, OSK_CBT_F_IN_COMBAT = 1u << 2, OSK_CBT_F_ESSENTIAL = 1u << 3,
+       OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */ };
 
 typedef struct OskCombatant {
     u32 ref_id;              /* 0 = free slot */
@@ -361,7 +385,7 @@ typedef struct OskCombatant {
                                 * strikes instead of shooting (cb_near) */
     f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
     f32 fight_at;            /* when it last fought */
-    u8 fought, pad2;
+    u8 fought, regen_done;   /* regen_done: its abilities' regen AVs are in av (app) */
     u16 aggro;               /* how near the player may come before it attacks, units (0 = as far as it sees); saved as it is */
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
     f32 bleed_dps;           /* active bleed damage/s (Hack and Slash / Limbsplitter) */

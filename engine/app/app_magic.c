@@ -156,7 +156,8 @@ static struct {
     int menu, menu_sel;
     /* NPC resistances (race + NPC ability spells), by actor ref */
     /* T-P4: NPC_ spell lists are outside the resident NPC_ rows: streamed on first sight (was 1 sync read) */
-    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; OskStreamId sid; u32 forms[24]; u32 race_k; u8 pending, type; f32 level; } rc[RES_CACHE];
+    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; OskStreamId sid; u32 forms[24]; u32 race_k; u8 pending, type; f32 level;
+             f32 regen[APP_MAGIC_REGEN_AVS]; /* what its race and own abilities do to the regen AVs (app_magic_npc_regen) */ } rc[RES_CACHE];
     u32 rc_n;
     u32 cap_npc[OSK_MAGIC_MAX_TARGETS], cap_ref[OSK_MAGIC_MAX_TARGETS], cap_n;
     OskRecLookup npc, race;
@@ -201,6 +202,39 @@ static int rc_find(u32 ref) {
     return -1;
 }
 
+/* The regen actor values abilities change: HealRate, MagickaRate, StaminaRate, CombatHealthRegenMult, HealRateMult,
+ * MagickaRateMult, StaminaRateMult (Skyrim AV indices) */
+static const s32 kRegenAv[APP_MAGIC_REGEN_AVS] = {27, 28, 29, 134, 155, 156, 157};
+static void regen_from_spells(const u32 *forms, u32 k, f32 out[APP_MAGIC_REGEN_AVS]) {
+    memset(out, 0, sizeof(f32) * APP_MAGIC_REGEN_AVS);
+    for (u32 i = 0; i < k; i++) {
+        OskRecSpel s;
+        if (!forms[i] || !osk_rec_lookup_row(&M.data.spel, forms[i], &s, sizeof s) || s.type != OSK_SPEL_ABILITY) continue;
+        u32 e[8 * 4];
+        const u32 n = osk_rec_lookup_list(&M.data.spel, s.effects, 4, e, 8);
+        for (u32 j = 0; j < n; j++) {
+            OskRecMgef m;
+            if (!osk_rec_lookup_row(&M.data.mgef, e[j * 4], &m, sizeof m) || m.conditions) continue;
+            if (m.archetype != OSK_MGEF_ARCH_VALUE_MOD && m.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD) continue;
+            for (int a = 0; a < APP_MAGIC_REGEN_AVS; a++)
+                if (m.actor_value == kRegenAv[a]) {
+                    f32 mag = 0.f;
+                    memcpy(&mag, &e[j * 4 + 1], 4);
+                    out[a] += (m.flags & OSK_MGEF_F_DETRIMENTAL) ? -mag : mag;
+                }
+        }
+    }
+}
+
+int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]) {
+    const int i = rc_find(ref);
+    if (i < 0 || M.rc[i].pending) return 0;
+    memcpy(out, M.rc[i].regen, sizeof M.rc[i].regen);
+    return 1;
+}
+
+f32 app_magic_player_regen_av(s32 skyrim_av) { return app_magic_av_bonus_own(skyrim_av); }
+
 static const f32 *npc_resist(u32 ref) {
     int i = rc_find(ref);
     return i >= 0 && !M.rc[i].pending ? M.rc[i].res : NULL;
@@ -217,6 +251,7 @@ static void npc_list_done(void *user, OskStreamId id, OskResult r, void *dst, u3
     u32 kn = size / 4u, k = M.rc[slot].race_k;
     memmove(M.rc[slot].forms + kn, M.rc[slot].forms + 12, k * 4u); /* [npc list | race list] */
     if (kn + k) osk_magic_resist_from_spells(&M.data, M.rc[slot].forms, kn + k, M.rc[slot].res);
+    regen_from_spells(M.rc[slot].forms, kn + k, M.rc[slot].regen);
 }
 
 /* ActorType* keywords (Skyrim.esm KYWD) -> the creature bits spell conditions ask for */
@@ -242,6 +277,7 @@ static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once
     M.rc[slot].pending = 0;
     M.rc[slot].sid = 0;
     memset(M.rc[slot].res, 0, sizeof M.rc[slot].res);
+    memset(M.rc[slot].regen, 0, sizeof M.rc[slot].regen);
     M.rc[slot].type = 0;
     M.rc[slot].level = 0.f;
     OskRecNpc n;
@@ -282,6 +318,7 @@ static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once
     memmove(forms + k, forms + 12, kr * 4u);
     k += kr;
     if (k) osk_magic_resist_from_spells(&M.data, forms, k, M.rc[slot].res);
+    regen_from_spells(forms, k, M.rc[slot].regen);
 }
 
 static int h_has_perk(void *user, u32 perk) {
@@ -1006,12 +1043,16 @@ static void load_player_base_spells(void) {
     OskRecNpc pn;
     if (M.npc.ok && osk_rec_lookup_row(&M.npc, NPC_PLAYER, &pn, sizeof pn)) {
         u32 forms[12];
-        u32 k = osk_rec_lookup_list(&M.npc, pn.spells, 1, forms, 12);
+        u32 k = osk_rec_lookup_list(&M.npc, pn.spells, 1, forms, 12), abilities = 0;
         for (u32 i = 0; i < k; i++) {
             OskRecSpel sp;
-            if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp) || sp.type != OSK_SPEL_SPELL) continue;
+            if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp)) continue;
+            /* PCHealRateCombat (CombatHealthRegenMult 0.7): the player mends in combat, NPCs do not */
+            if (sp.type == OSK_SPEL_ABILITY) abilities += (u32)ability_add_raw(forms[i]);
+            if (sp.type != OSK_SPEL_SPELL) continue;
             if (spell_index(forms[i]) >= 0) loaded++;
         }
+        if (abilities) recompute_player_abilities();
     }
     if (!loaded) {
         for (u32 i = 0; i < sizeof kPlayerFallback / sizeof kPlayerFallback[0]; i++)

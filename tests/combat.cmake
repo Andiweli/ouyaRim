@@ -8,3 +8,8 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(test_game_player_combat PRIVATE m)
 endif()
 osk_add_test(test_hud_art hud_art_test.c LIBS osk_hud osk_core)
+# Game settings vs Skyrim LE (Skyrim.esm / Update.esm, else TESV.exe defaults): tests/skyrim_gmst_truth.inc
+osk_add_test(test_gmst_parity gmst_parity_test.c LIBS osk_magic osk_combat osk_game osk_core)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(test_gmst_parity PRIVATE m)
+endif()

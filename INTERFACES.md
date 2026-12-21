@@ -2272,3 +2272,28 @@ named new field/flag rather than changing existing layouts.
 - **Removed:** `app_magic_summon_state` (a second clock for the same summon, used by nobody).
 - **osk-sim script:** `cast SPELL`, `hurt N`, `console LINE`, `reload FILE`; `dump` shows commander, hostility, opacity and glow. With
   `--fast` set `OSK_VISUAL_TIMEOUT_S=0`, or the player stays held behind the loading screen.
+
+## Regeneration, enemy bar, autosave rules (Task C1, 2026-12-21; behaviour from TESV.exe / Skyrim.esm)
+- `OskActorValues` (engine/combat/combat.h): `rate[3]` = HealRate / MagickaRate / StaminaRate (% of the maximum a second),
+  `rate_mult_add[3]` = the *RateMult AVs above 100 (0 = 100 %, -100 = none), `combat_health_regen_mult` (CombatHealthRegenMult,
+  set through `osk_av_set_combat_health_regen`; `osk_av_init` gives 0, the player gets 0.7 from PCHealRateCombat), `essential`
+  (fEssentialNonCombatHealRateBonus out of combat). `osk_av_regen_per_sec(v, av, in_combat, g)` is the one formula; in combat
+  health x CombatHealthRegenMult, magicka x fCombatMagickaRegenRateMult, stamina x fCombatStaminaRegenRateMult.
+  Delays: `osk_av_damage` (fDamaged*RegenDelay; health only when CombatHealthRegenMult is 0), `osk_av_spend` (an action that
+  empties the bar waits overdraft / regen-per-second), `osk_av_drain_sprint` (fOutOfBreathStaminaRegenDelay); all raise-only,
+  capped by f*RegenDelayMax.
+- "In combat" is the state, not a time after a blow: the player while `hostiles_engaged > 0`, an NPC while OSK_CBT_F_IN_COMBAT
+  or it has a `foe`.
+- NPC rates: RACE DATA regen + their ability spells' ValueMod / PeakValueMod on AVs 27-29 / 134 / 155-157
+  (`app_magic_npc_regen`, once per combatant, `regen_done`). Player: race base + `app_magic_player_regen_av` (abilities, potions,
+  enchantments) + perk/blessing percentages (`cb_player_regen`, every 10 frames).
+- Console: `getav/setav/modav` take healrate, magickarate, staminarate, healratemult, magickaratemult, staminaratemult,
+  combathealthregenmult; `damageav` / `restoreav` change the current value only.
+- Enemy health bar (app.c `enemy_bar_target`): none once the target is dead; kept while it is in combat with the player or loses
+  health; otherwise hidden iEnemyHealthDisplayTime:Interface (2000 ms) after the last loss or when more than
+  iEnemyHealthDisplayAngle:Interface (90 deg) off the player's heading.
+- Magic menu categories: only ALL is passed with bDontHide; FAVORITES, schools, SHOUTS, POWERS, ACTIVE EFFECTS hide while empty.
+- Autosave (engine/save/save.h): a load door requests OSK_AUTOSAVE_CELL and fast travel (map, Game.FastTravel) OSK_AUTOSAVE_TRAVEL
+  when the arrival has loaded (`DR.save_on_arrival`); the menu save needs fAutosaveEveryXMins since the last save of any kind
+  (`osk_save_autosave_note_saved` after every successful write), no combat and health above fPlayerHealthSaveOnPauseLimit
+  (`osk_save_autosave_set_player`). `quest.h osk_quest_fast_travelling` is 1 inside Game.FastTravel's player_moved hook.

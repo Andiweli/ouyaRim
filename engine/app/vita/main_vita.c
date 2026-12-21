@@ -551,6 +551,7 @@ static void handle_io(void) {
         osk_ui_message(msg, 2.5f);
         OSK_LOGI("save: slot %d %u bytes: serialise %u us (game thread), write %u us (worker) -> %d", r.slot, r.size,
                  S.last_ser_us, r.io_us, (int)r.result);
+        if (r.result == OSK_OK) osk_save_autosave_note_saved(); /* fAutosaveEveryXMins counts from the last save of any kind */
         S.pending_save = -1;
     } else if (r.op == OSK_SAVE_OP_READ && r.slot != OSK_SAVE_SLOT_SETTINGS) {
         OSK_LOGI("save: read slot %d %u bytes in %u us (worker) -> %d", r.slot, r.size, r.io_us, (int)r.result);
@@ -657,8 +658,7 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         const OskUiMarker *m;
         osk_app_pause(0);
         if ((u32)ev.slot < osk_ui_map_markers(&m)) {
-            osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading);
-            osk_save_request_autosave(OSK_AUTOSAVE_TRAVEL);
+            osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading); /* (saves on arrival) */
         }
         break;
     }
@@ -1662,6 +1662,10 @@ int main(void) {
         osk_ui_tick_status(dt > 0.1f ? 0.1f : dt);
         if (!route_owns_input && !quiet && !CAP.on && S.played && F && F->transition == OSK_APP_TRANSITION_NONE) {
             const OskUiScreen sc_now = osk_ui_screen();
+            {
+                const OskAppCombatInfo *ci = osk_app_combat_info();
+                osk_save_autosave_set_player((int)ci->in_combat, ci->av_max[0] > 0.f ? ci->av[0] / ci->av_max[0] : 1.f);
+            }
             osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
                 sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
                 sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);

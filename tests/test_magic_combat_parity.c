@@ -826,7 +826,7 @@ static void test_settings(void) {
         {"fMagicBarrierSpacing", offsetof(OskMagicGmst, barrier_spacing), 25.f},
         {"fMagicBarrierHeight", offsetof(OskMagicGmst, barrier_height), 500.f},
         {"fKnockbackTime", offsetof(OskMagicGmst, knockback_time), 0.3f},
-        {"fWardAngleForExplosions", offsetof(OskMagicGmst, ward_angle), 120.f},
+        {"fWardAngleForExplosions", offsetof(OskMagicGmst, ward_angle), 90.f}, /* TESV.exe */
         {"fDamagedMagickaRegenDelay", offsetof(OskMagicGmst, magicka_regen_delay), 0.5f}};
     for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
         f32 *f = (f32 *)(void *)((u8 *)&g + k[i].off);
@@ -846,10 +846,10 @@ static void test_settings(void) {
     const f32 d2 = tk_drop(NULL, 0.f, 500.f, 1, 1), d3 = tk_drop("fMagicTelekinesisDualCastDamageMult", 3.f, 500.f, 1, 1);
     CHECK(d2 > 6.f);
     NEAR(d3 / d2, 1.5f, 1e-4f);
-    /* a ward shields 60 degrees to either side */
+    /* a ward shields 45 degrees to either side (fWardAngleForExplosions 90, halved: TESV.exe) */
     world();
     M.ward_active = 1, M.ward_power = M.ward_max = 50.f, M.caster_heading = 0.f;
-    const f32 in59[3] = {-sinf(59.f * 0.0174533f), -cosf(59.f * 0.0174533f), 0.f}, in61[3] = {-sinf(61.f * 0.0174533f), -cosf(61.f * 0.0174533f), 0.f};
+    const f32 in59[3] = {-sinf(44.f * 0.0174533f), -cosf(44.f * 0.0174533f), 0.f}, in61[3] = {-sinf(46.f * 0.0174533f), -cosf(46.f * 0.0174533f), 0.f};
     NEAR(osk_magic_ward_absorb_dir(&M, 10.f, in59, NULL, NULL), 0.f, 1e-4f);
     NEAR(osk_magic_ward_absorb_dir(&M, 10.f, in61, NULL, NULL), 10.f, 1e-4f);
     CHECK(osk_magic_gmst_set(&M.gmst, "fWardAngleForExplosions", 130.f));

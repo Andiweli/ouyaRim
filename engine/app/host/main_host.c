@@ -651,13 +651,14 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
  *                                                                       death camera to end, then loads FILE
  *   bag              what the player carries: form, count, name, value, weight
- *   limit T          every wait gives up after T seconds                quit          ends the run */
+ *   limit T          every wait gives up after T seconds                quit          ends the run
+ *   av               prints the player's health, magicka, stamina (HOST av t=...) */
 static int s_script_walks; /* the player walks straight on */
 static int sim_script(const OskAppFrame *F, f32 dt) {
     static FILE *f;
     static int init, have;
     static char line[256];
-    static f32 waited, limit = 1e9f;
+    static f32 waited, limit = 1e9f, clock;
     if (!init) {
         init = 1;
         const char *e = getenv("OSK_SIM_SCRIPT");
@@ -665,7 +666,7 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
     }
     OskQuestSys *qs = osk_quest_app_sys();
     if (!f || !F || !qs) return 0;
-    waited += dt;
+    waited += dt, clock += dt;
     for (int guard = 0; guard < 64; guard++) {
         if (!have) {
             do if (!fgets(line, sizeof line, f)) { fclose(f); f = NULL; return 0; } while (line[0] == '#' || line[0] == '\n');
@@ -700,6 +701,12 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         }
         else if (!strcmp(cmd, "hurt")) { char t[64]; snprintf(t, sizeof t, "player.modav health -%s", a); osk_console_exec(t); }
         else if (!strcmp(cmd, "console")) osk_console_exec(a);
+        else if (!strcmp(cmd, "av")) { /* the player's health, magicka, stamina now (regen measurements) */
+            const OskAppCombatInfo *ci = osk_app_combat_info();
+            printf("HOST av t=%.2f health %.2f/%.0f magicka %.2f/%.0f stamina %.2f/%.0f combat %u\n", (double)clock,
+                   (double)ci->av[0], (double)ci->av_max[0], (double)ci->av[1], (double)ci->av_max[1], (double)ci->av[2],
+                   (double)ci->av_max[2], (unsigned)ci->in_combat);
+        }
         else if (!strcmp(cmd, "reload")) {
             if (!osk_app_death_over() && waited < limit) return 0;
             printf("script: dead %d, death over %d after %.1f s, health %.0f\n", osk_app_player_dead(), osk_app_death_over(), (double)waited, (double)osk_app_combat_info()->av[0]);
