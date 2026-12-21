@@ -2655,26 +2655,83 @@ static int want_add(u32 *want, u32 *n, u32 ref) {
     want[(*n)++] = ref;
     return 1;
 }
-/* Single-pass scan over alias actors with quest-relevant NPC packages (qs->qnpk): adds near actors directly to `want`
- * and collects far actors in `far_out` to append after alias packages if slots remain (halves REFL + ref_spot work). */
-static void qnpk_want_split(OskQuestSys *qs, u32 *want, u32 *nwant, u32 *far_out, u32 *nfar) {
-    for (u32 i = 0; i < qs->nqnpk; i++) {
-        if (!(qs->qstate[qs->qnpk[i].qi].flags & QS_RUNNING)) continue;
-        const u32 f = qs->alias_fill[qs->qnpk[i].slot];
-        if (!f || f == OSK_PLAYER_REF || !is_actor(qs, f) || ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) continue;
-        Spot sp;
-        const int here = ref_spot(qs, f, &sp) && same_space(sp.world, sp.cell, qs->player_world, qs->player_cell) &&
-                         (sp.cell || dist2d(sp.pos, qs->player_pos) < SCAN_NEAR);
-        if (here) {
-            want_add(want, nwant, f);
-            if (*nwant >= OSK_Q_AI_MAX) break;
-        } else if (*nfar < OSK_Q_AI_MAX) {
-            want_add(far_out, nfar, f);
-        }
+/* Time-sliced AI actor scan (eliminates 6-8 ms every-60-frames spikes from synchronous scan() on Vita) with an
+ * O(1) open-addressing ref status cache so actors referenced across multiple quests are validated once. */
+#define SCAN_SEEN_CAP 1024u
+#define SCAN_SEEN_MASK (SCAN_SEEN_CAP - 1u)
+enum { SCAN_ST_NONE = 0, SCAN_ST_BAD = 1, SCAN_ST_WANT = 2, SCAN_ST_OK = 3 };
+static struct {
+    const OskQuestSys *qs;
+    u32 nquest, nqapk, nqnpk;
+    u8 active, stage; /* stage 0: qnpk, stage 1: qapk, stage 2: greeters + commit */
+    u32 want[OSK_Q_AI_MAX], nwant;
+    u32 qnpk_far[OSK_Q_AI_MAX], nqnpk_far;
+    u32 late[OSK_Q_AI_MAX], nlate;
+    u32 q_first[512], q_cnt[512], nq, qo, qj, last_slot;
+    u32 qnpk_i;
+    u32 seen_ref[SCAN_SEEN_CAP];
+    u8 seen_st[SCAN_SEEN_CAP];
+} s_scan;
+
+static u32 scan_seen_slot(u32 ref) {
+    u32 h = (ref * 2654435761u) & SCAN_SEEN_MASK;
+    for (u32 step = 0; step < SCAN_SEEN_CAP; step++) {
+        const u32 idx = (h + step) & SCAN_SEEN_MASK;
+        if (!s_scan.seen_ref[idx] || s_scan.seen_ref[idx] == ref) return idx;
+    }
+    return SCAN_SEEN_CAP;
+}
+
+static u8 scan_seen_get(u32 ref) {
+    const u32 idx = scan_seen_slot(ref);
+    return (idx < SCAN_SEEN_CAP && s_scan.seen_ref[idx] == ref) ? s_scan.seen_st[idx] : SCAN_ST_NONE;
+}
+
+static void scan_seen_set(u32 ref, u8 st) {
+    const u32 idx = scan_seen_slot(ref);
+    if (idx < SCAN_SEEN_CAP) {
+        s_scan.seen_ref[idx] = ref;
+        s_scan.seen_st[idx] = st;
     }
 }
-static void scan(OskQuestSys *qs) {
-    u32 want[OSK_Q_AI_MAX], nwant = 0;
+
+static int scan_want_add(u32 ref) {
+    if (scan_seen_get(ref) == SCAN_ST_WANT) return 1;
+    if (s_scan.nwant >= OSK_Q_AI_MAX) return 0;
+    s_scan.want[s_scan.nwant++] = ref;
+    scan_seen_set(ref, SCAN_ST_WANT);
+    return 1;
+}
+
+/* Returns 1 if actor is valid & eligible (caches result in s_scan.seen_st to skip repeat REFL walks). */
+static int scan_actor_valid(OskQuestSys *qs, u32 ref) {
+    const u8 st = scan_seen_get(ref);
+    if (st == SCAN_ST_BAD) return 0;
+    if (st == SCAN_ST_WANT || st == SCAN_ST_OK) return 1;
+    if (!is_actor(qs, ref) || ref_dead(qs, ref) || osk_quest_ref_disabled(qs, ref)) {
+        scan_seen_set(ref, SCAN_ST_BAD);
+        return 0;
+    }
+    scan_seen_set(ref, SCAN_ST_OK);
+    return 1;
+}
+
+static void scan_begin(OskQuestSys *qs) {
+    s_scan.qs = qs;
+    s_scan.nquest = qs->nquest;
+    s_scan.nqapk = qs->nqapk;
+    s_scan.nqnpk = qs->nqnpk;
+    s_scan.active = 1;
+    s_scan.stage = 0;
+    s_scan.nwant = 0;
+    s_scan.nqnpk_far = 0;
+    s_scan.nlate = 0;
+    s_scan.qnpk_i = 0;
+    s_scan.nq = 0;
+    s_scan.qo = 0;
+    s_scan.qj = 0;
+    s_scan.last_slot = 0xFFFFFFFFu;
+    memset(s_scan.seen_ref, 0, sizeof s_scan.seen_ref);
     if (qs->t.scap && qs->t.scen)
         for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
             const SceneRun *r = &qs->scenes[k];
@@ -2684,23 +2741,18 @@ static void scan(OskQuestSys *qs) {
             for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
                 if (ac[i].type != OSK_SCEN_ACT_PACKAGE || r->act[i] != SA_RUNNING || ac[i].actor < 0) continue;
                 u32 f = osk_quest_alias_ref(qs, s->quest, (u32)ac[i].actor);
-                if (f && !ref_dead(qs, f)) want_add(want, &nwant, f);
+                if (f && !ref_dead(qs, f)) scan_want_add(f);
             }
         }
-    /* T-QUEST8: who follows the player keeps its slot: gone from the player's space it was one of the late ones, lost it
-     * and stayed behind the first door (Verulus, DA11) */
+    /* T-QUEST8: who follows the player keeps its slot */
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         const AiActor *a = &qs->ai[i];
         if (a->ref && a->proc == OSK_AIPROC_FOLLOW && a->used && a->target == OSK_PLAYER_REF && !ref_dead(qs, a->ref) &&
-            !osk_quest_ref_disabled(qs, a->ref)) want_add(want, &nwant, a->ref);
+            !osk_quest_ref_disabled(qs, a->ref)) scan_want_add(a->ref);
     }
-    if (qs->player_ai_driven) want_add(want, &nwant, OSK_PLAYER_REF);
-    u32 qnpk_far[OSK_Q_AI_MAX], nqnpk_far = 0;
-    qnpk_want_split(qs, want, &nwant, qnpk_far, &nqnpk_far); /* where the player is: before the alias package actors elsewhere take every slot */
+    if (qs->player_ai_driven) scan_want_add(OSK_PLAYER_REF);
     if (qs->nqapk) {
-        /* Walk the pre-flattened qs->qapk table grouped by running quest priority: avoids O(nquest) binary searches
-         * into qs->t.qapk and O(aliases) linear alias lookups on every 1-second scan! */
-        u32 q_first[512], q_cnt[512], order[512], n = 0;
+        u32 order[512], n = 0;
         for (u32 i = 0; i < qs->nqapk; ) {
             const u32 qi = qs->qapk[i].qi;
             u32 end_i = i + 1u;
@@ -2709,47 +2761,87 @@ static void scan(OskQuestSys *qs) {
                 u32 k = n++;
                 while (k && qs->qrows[order[k - 1]].priority < qs->qrows[qi].priority) {
                     order[k] = order[k - 1];
-                    q_first[k] = q_first[k - 1];
-                    q_cnt[k] = q_cnt[k - 1];
+                    s_scan.q_first[k] = s_scan.q_first[k - 1];
+                    s_scan.q_cnt[k] = s_scan.q_cnt[k - 1];
                     k--;
                 }
                 order[k] = qi;
-                q_first[k] = i;
-                q_cnt[k] = end_i - i;
+                s_scan.q_first[k] = i;
+                s_scan.q_cnt[k] = end_i - i;
             }
             i = end_i;
         }
-        /* T-QUEST8: late in the game more actors have packages than there are slots: by quest priority, the last ones
-         * to those where the player is (Mercer, who should speak to the player, found no slot in TG08B) */
-        u32 late[OSK_Q_AI_MAX], nlate = 0;
-        for (u32 o = 0; o < n && nwant < OSK_Q_AI_MAX; o++) {
-            const u32 first = q_first[o], cnt = q_cnt[o];
-            u32 last_slot = 0xFFFFFFFFu;
-            for (u32 j = 0; j < cnt; j++) {
+        s_scan.nq = n;
+    }
+}
+
+static void scan_step(OskQuestSys *qs) {
+    if (!s_scan.active || s_scan.qs != qs || s_scan.nquest != qs->nquest || s_scan.nqapk != qs->nqapk ||
+        s_scan.nqnpk != qs->nqnpk) {
+        s_scan.active = 0;
+        return;
+    }
+    const u64 t0 = osk_time_us();
+    const int timed = !qs->repeatable;
+    /* Stage 0: qnpk_want_split (alias actors with quest-relevant NPC packages) */
+    if (s_scan.stage == 0) {
+        while (s_scan.qnpk_i < qs->nqnpk && s_scan.nwant < OSK_Q_AI_MAX) {
+            const u32 i = s_scan.qnpk_i++;
+            if (!(qs->qstate[qs->qnpk[i].qi].flags & QS_RUNNING)) continue;
+            const u32 f = qs->alias_fill[qs->qnpk[i].slot];
+            if (!f || f == OSK_PLAYER_REF || scan_seen_get(f) == SCAN_ST_WANT || !scan_actor_valid(qs, f)) continue;
+            Spot sp;
+            const int here = ref_spot(qs, f, &sp) && same_space(sp.world, sp.cell, qs->player_world, qs->player_cell) &&
+                             (sp.cell || dist2d(sp.pos, qs->player_pos) < SCAN_NEAR);
+            if (here) {
+                if (!scan_want_add(f)) break;
+            } else if (s_scan.nqnpk_far < OSK_Q_AI_MAX) {
+                want_add(s_scan.qnpk_far, &s_scan.nqnpk_far, f);
+            }
+            if (timed && (i & 7u) == 7u && (osk_time_us() - t0) >= 350u) return;
+        }
+        s_scan.stage = 1;
+        if (timed && (osk_time_us() - t0) >= 350u) return;
+    }
+    /* Stage 1: running quests' alias packages in quest-priority order */
+    if (s_scan.stage == 1) {
+        while (s_scan.qo < s_scan.nq && s_scan.nwant < OSK_Q_AI_MAX) {
+            const u32 first = s_scan.q_first[s_scan.qo], cnt = s_scan.q_cnt[s_scan.qo];
+            while (s_scan.qj < cnt) {
+                const u32 j = s_scan.qj++;
                 const u32 slot = qs->qapk[first + j].slot;
-                if (slot == last_slot) continue;
-                last_slot = slot;
-                u32 f = qs->alias_fill[slot];
+                if (slot == s_scan.last_slot) continue;
+                s_scan.last_slot = slot;
+                const u32 f = qs->alias_fill[slot];
                 if (!f || (f == OSK_PLAYER_REF && !qs->player_ai_driven)) continue;
-                if (!is_actor(qs, f) || ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) continue;
-                if (nwant < OSK_Q_AI_MAX - SCAN_NEAR_SLOTS) { want_add(want, &nwant, f); continue; }
+                if (scan_seen_get(f) == SCAN_ST_WANT || !scan_actor_valid(qs, f)) continue;
+                if (s_scan.nwant < OSK_Q_AI_MAX - SCAN_NEAR_SLOTS) { scan_want_add(f); continue; }
                 Spot sp;
                 const int near_player = f == OSK_PLAYER_REF || (ref_spot(qs, f, &sp) && same_space(sp.world, sp.cell, qs->player_world, qs->player_cell) &&
-                                                         dist2d(sp.pos, qs->player_pos) < SCAN_NEAR);
-                if (near_player) { if (!want_add(want, &nwant, f)) break; }
-                else want_add(late, &nlate, f);
+                                                                dist2d(sp.pos, qs->player_pos) < SCAN_NEAR);
+                if (near_player) { if (!scan_want_add(f)) break; }
+                else want_add(s_scan.late, &s_scan.nlate, f);
+                if (timed && (j & 7u) == 7u && (osk_time_us() - t0) >= 350u) return;
             }
+            if (s_scan.qj >= cnt) {
+                s_scan.qo++;
+                s_scan.qj = 0;
+                s_scan.last_slot = 0xFFFFFFFFu;
+            }
+            if (timed && (osk_time_us() - t0) >= 350u) return;
         }
-        for (u32 k = 0; k < nlate; k++) if (!want_add(want, &nwant, late[k])) break;
+        for (u32 k = 0; k < s_scan.nlate; k++) if (!scan_want_add(s_scan.late[k])) break;
+        for (u32 k = 0; k < s_scan.nqnpk_far; k++) if (!scan_want_add(s_scan.qnpk_far[k])) break;
+        s_scan.stage = 2;
+        if (timed && (osk_time_us() - t0) >= 350u) return;
     }
-    for (u32 k = 0; k < nqnpk_far; k++) if (!want_add(want, &nwant, qnpk_far[k])) break; /* the far ones, if slots are left */
-    /* issue #10: NPCs in no alias whose own package is a force greet now (Whiterun's gate guard) */
-    greeters_want(qs, want, &nwant);
+    /* Stage 2: force-greeters + atomic commit to qs->ai[] */
+    greeters_want(qs, s_scan.want, &s_scan.nwant);
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         AiActor *a = &qs->ai[i];
         if (!a->ref) continue;
         int keep = 0;
-        for (u32 k = 0; k < nwant && !keep; k++) keep = want[k] == a->ref;
+        for (u32 k = 0; k < s_scan.nwant && !keep; k++) keep = s_scan.want[k] == a->ref;
         if (keep) continue;
         if (a->pkg && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, a->pkg);
         dismount(qs, a);
@@ -2757,8 +2849,8 @@ static void scan(OskQuestSys *qs) {
         qs->ai_ref[i] = 0;
         qs->ai_st.tracked--;
     }
-    for (u32 k = 0; k < nwant; k++) {
-        AiActor *a = ai_add(qs, want[k]);
+    for (u32 k = 0; k < s_scan.nwant; k++) {
+        AiActor *a = ai_add(qs, s_scan.want[k]);
         if (a) a->seen = 1;
     }
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) qs->ai[i].mounted = 0;
@@ -2767,6 +2859,7 @@ static void scan(OskQuestSys *qs) {
         if (a->mount && (ref_dead(qs, a->mount) || osk_quest_ref_disabled(qs, a->mount))) a->mount = 0;
         if (a->ref && a->mount) set_mounted(qs, a->mount, 1);
     }
+    s_scan.active = 0;
 }
 
 /* ---------------------------------------------------------------- load events of scripted aliases */
@@ -4818,10 +4911,14 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     if (qs->t.pkai) {
         u64 ts = osk_time_us();
         int ran = 1;
-        if ((qs->ai_scan_t -= dt) <= 0.f) { /* the load pass walks from the next update on (not in the scan's frame) */
+        if ((qs->ai_scan_t -= dt) <= 0.f) {
             qs->ai_scan_t = AI_SCAN_PERIOD;
-            scan(qs);
-            if (!qs->load_active) load_pass_begin(qs);
+            scan_begin(qs);
+            scan_step(qs);
+            if (!s_scan.active && !qs->load_active) load_pass_begin(qs);
+        } else if (s_scan.active && s_scan.qs == qs) {
+            scan_step(qs);
+            if (!s_scan.active && !qs->load_active) load_pass_begin(qs);
         } else if (qs->load_active) load_pass_step(qs);
         else ran = 0;
         if (ran) {
