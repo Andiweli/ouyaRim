@@ -46,7 +46,7 @@ int gfx_seq_init(u32 frames, u32 div) {
         sceKernelFreeMemBlock(S.uid);
         S.uid = -1;
     }
-    GFX_LOGW("seq: no memory");
+    GFX_LOGE("seq: no memory");
     return -1;
 }
 
