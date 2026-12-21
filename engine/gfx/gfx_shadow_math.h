@@ -79,6 +79,18 @@ static inline void osk_shadow_receiver_rows(f32 (*out)[4], const double inv[16],
         }
 }
 
+/* The sun has moved enough since the newest static layer to draw another (gfx_shadow.c). Skyrim (TESV.exe defaults
+ * fSunUpdateThreshold 0.5, fSunShadowUpdateTime 1.0) holds the shadow direction until the sun has moved 0.5 degrees, then
+ * glides it to the new one over 1 s, drawing its map every frame. The static layer here takes 17..25 frames to draw, so a
+ * glide would still be 2 or 3 visible steps; instead the next layer starts as soon as the last is done, with the sun of
+ * that moment, and the steps stay far below a texel (tests/gfx_test_shadowjitter.c sun_step_test). The old step (0.008)
+ * moved shadow ends up to ~1.6 texels at once every ~5.5 s. Also what a camera-only rebuild compares: under a still sun the
+ * light's basis and texel grid stay bit for bit. */
+#define OSK_SHADOW_SUN_STEP 0.0002f
+static inline int osk_shadow_sun_moved(const f32 sun[3], const f32 held[3]) {
+    return fabsf(sun[0] - held[0]) + fabsf(sun[1] - held[1]) + fabsf(sun[2] - held[2]) > OSK_SHADOW_SUN_STEP;
+}
+
 /* A load, a fast travel, a teleport: the camera itself has left the box's neighbourhood (0.4 radius^2, as before), so the
  * whole map is made at once. The swing of the lead (view turned round, speed changes) never counts: the background rebuild
  * follows it without a stall. */

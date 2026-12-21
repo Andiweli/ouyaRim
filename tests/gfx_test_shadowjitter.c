@@ -11,7 +11,11 @@
  * 2. Spin stability. The map's lead (osk_shadow_lead, app.c shadow_view) while the camera is spun round 360 degrees on the
  *    moving cart: the background rebuilds it causes (gfx_shadow.c: SH_RECENTER = 300 units of swing) and the whole-map
  *    rebuilds (osk_shadow_cam_jumped). Before: one rebuild every ~36 degrees, back to back. Also: the lead is back to
- *    full length ahead of the camera once the spin ends, and the velocity lead is continuous in the speed. */
+ *    full length ahead of the camera once the spin ends, and the velocity lead is continuous in the speed.
+ * 3. Sun steps. A day of the directional light (engine/env/env.c eval_bodies: (X, 20, 150), X from +200 to -200 over the
+ *    sun's window and back over the night, SkyrimClimate 5:30..20:30) at timescale 20 and 60 fps, a static layer taking
+ *    25 frames to draw (gfx_shadow.c): how far the shadow end of something 500 units tall moves on flat ground from one
+ *    layer to the next. Before (a layer per 0.008 of sun) it moved up to ~2 texels at once every few seconds. */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -302,7 +306,49 @@ static void spin_test(void) {
     }
 }
 
+static void sun_dir_at(f32 hour, f32 out[3]) { /* env.c eval_bodies light_dir */
+    const f32 lr = 5.5f + 2.0f, ls = 20.5f - 2.0f, ld = ls - lr;
+    const f32 lt = hour >= lr && hour < ls ? (hour - lr) / ld : 1.0f - (hour >= ls ? hour - ls : hour + 24.0f - ls) / (24.0f - ld);
+    const f32 v[3] = {200.0f * (1.0f - 2.0f * lt), 20.0f, 150.0f};
+    const f32 l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    for (int a = 0; a < 3; a++) out[a] = v[a] / l;
+}
+
+/* largest move of the shadow end of a 500 unit pole between two layers, in texels; *layers = how many were drawn */
+static f32 sun_steps(f32 step, u32 *layers) {
+    const f32 texel = 2.0f * 2450.0f / (f32)(RES - 2.0 * RING), h = 500.0f;
+    f32 held[3], worst = 0.0f;
+    sun_dir_at(0.0f, held);
+    *layers = 0;
+    for (u32 f = 25; f < 24u * 3600u * 60u / 20u; f += 25u) { /* one check per finished layer */
+        f32 sun[3];
+        sun_dir_at((f32)f * (20.0f / 3600.0f / 60.0f), sun);
+        if (fabsf(sun[0] - held[0]) + fabsf(sun[1] - held[1]) + fabsf(sun[2] - held[2]) <= step) continue;
+        const f32 dx = h * (sun[0] / sun[2] - held[0] / held[2]), dy = h * (sun[1] / sun[2] - held[1] / held[2]);
+        worst = fmaxf(worst, sqrtf(dx * dx + dy * dy) / texel);
+        memcpy(held, sun, sizeof held);
+        ++*layers;
+    }
+    return worst;
+}
+
+static void sun_step_test(void) {
+    u32 n_new, n_old;
+    const f32 now = sun_steps(OSK_SHADOW_SUN_STEP, &n_new), old = sun_steps(0.008f, &n_old);
+    printf("shadowjitter: sun steps over a day, shadow end of a 500 u pole: largest %.3f texel (%u layers), was %.2f texel "
+           "(%u layers)\n", (double)now, n_new, (double)old, n_old);
+    CHECK(now < 0.25f);
+    CHECK(old > 1.0f); /* the model shows the old steps */
+    f32 a[3], b[3];
+    sun_dir_at(12.0f, a);
+    memcpy(b, a, sizeof b);
+    CHECK(!osk_shadow_sun_moved(a, b)); /* a still sun keeps the layer */
+    sun_dir_at(12.0f + 20.0f / 3600.0f, b); /* one real second later */
+    CHECK(osk_shadow_sun_moved(b, a));
+}
+
 int main(void) {
+    sun_step_test();
     receiver_test();
     viewproj_test();
     spin_test();
