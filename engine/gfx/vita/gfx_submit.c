@@ -150,6 +150,8 @@ typedef struct PrepItem {
     u8 snow;
     u8 snow_blk;
     u8 actor_pl_culled;
+    u8 nm_zero_sun : 1;
+    u8 zero_sun : 1;
 } __attribute__((aligned(64))) PrepItem;
 static PrepItem s_pi[GFX_MAX_DRAWS] __attribute__((aligned(64)));
 static const PrepItem k_pi_zero = {
@@ -381,6 +383,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (om == -2) return -2;
         if (om >= 0) p = om;
     }
+    if (s_pi[i].zero_sun && s_pi[i].pl && !s_pi[i].plv) { /* Zero-sun interiors: drop dead vSunTS varying & sun lighting */
+        int ns = gfx_program_nosun_q(p, lazy);
+        if (ns == -2) return -2;
+        if (ns >= 0) p = ns;
+    }
     if (d->bone_count && !g_gfx_skin_compact_off) { /* Compact 1/4/24-bone actor shaders */
         const GfxProgram *gp = gfx_program(p);
         if (gp && gp->bones.param) {
@@ -394,7 +401,7 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (dt == -2) return -2;
         if (dt >= 0) p = dt;
     }
-    if (d->nm_tilt) { /* per-vertex lit (far, or alpha-tested); last: the twins above go by the lit_* names */
+    if (d->nm_tilt && !s_pi[i].nm_zero_sun) { /* per-vertex lit (far, or alpha-tested); skip on zero-sun nm drop (matches litnm_v) */
         int nt = gfx_program_nmtilt_q(p, lazy);
         if (nt == -2) return -2;
         if (nt >= 0) p = nt;
@@ -544,12 +551,20 @@ static SceGxmCullMode cull_back(void) {
  * reservation or program, so a draw whose block is the one already there (a distant mesh's index runs, the submeshes of one
  * thing, terrain quadrants of a cell) neither reserves nor writes it again. blk: the cached block the vertex buffer holds. */
 static const f32 *s_vdef_blk;
+static struct {
+    const f32 *world;
+    const GfxMeshObj *bias_mesh;
+    const f32 *bones;
+    u32 nb, tint;
+    u8 snow, valid;
+} s_vdef_m;
 static struct { int prog; u32 off, n; f32 v[4]; } s_fdef = {.prog = -1};
 /* ... and of tinted copies of material blocks: the same block and tint give the same copy all through a submit */
 static struct { const void *mat, *ub; u32 tint; } s_tint_ub[4];
 static u32 s_tint_next;
 static inline void defaults_forget(void) {
     s_vdef_blk = NULL;
+    s_vdef_m.valid = 0;
     s_fdef.prog = -1;
 }
 
@@ -944,6 +959,8 @@ static const OskShFrame *pl1_frame(const OskShFrame *base, u8 pl_mask, u8 shade)
 static const OskShFrame *s_lset_ub[OSK_LSET_MAX + 1][16];
 static u8 s_draw_lset; /* the light set of the draw abi_draw is about to make (0 = the frame block's own lights) */
 
+static inline void copy_block(f32 *dst, const f32 *src, u32 nvec);
+
 static const OskShFrame *lset_frame(const OskShFrame *base, u32 set, u8 shade) {
     u32 q = shade ? (shade + 8u) / 17u : 0u; /* shaded_frame's quantisation */
     if (!base) return base;
@@ -951,13 +968,15 @@ static const OskShFrame *lset_frame(const OskShFrame *base, u32 set, u8 shade) {
     if (!s_lset_ub[set][q]) {
         OskShFrame *f = g_gfx_extra_building.lset_blocks < GFX_LSET_BLOCKS ? (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16) : NULL;
         if (!f) return shade ? NULL : base; /* NULL: abi_draw takes the sun-shade copy instead */
-        memcpy(f, &s_frame_cpu, (OSK_F_LAST + 1) * 16u);
-        osk_lset_rows(&s_ls, s_lst.key[set], s_frame_cpu.v[OSK_F_CAM_POS], &((f32(*)[4])f->v)[OSK_F_POINT_LIGHT]);
+        /* Assemble in cached L1 memory, then stream once with NEON 16B stores to uncached ring (no ring stalls). */
+        OskShFrame tmp = s_frame_cpu;
+        osk_lset_rows(&s_ls, s_lst.key[set], s_frame_cpu.v[OSK_F_CAM_POS], &((f32(*)[4])tmp.v)[OSK_F_POINT_LIGHT]);
         if (q) {
             const f32 k = 1.0f - (f32)q * (1.0f / 15.0f);
-            for (int i = 0; i < 3; i++) f->v[OSK_F_SUN_COLOR][i] = s_frame_cpu.v[OSK_F_SUN_COLOR][i] * k;
+            for (int i = 0; i < 3; i++) tmp.v[OSK_F_SUN_COLOR][i] = s_frame_cpu.v[OSK_F_SUN_COLOR][i] * k;
             g_gfx_extra_building.sun_shade_blocks++;
         }
+        copy_block((f32 *)f, (const f32 *)&tmp, OSK_F_LAST + 1);
         s_lset_ub[set][q] = f;
         g_gfx_extra_building.lset_blocks++;
     }
@@ -1416,7 +1435,21 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
         g_gfx_extra_building.ub_reuses++;
         return;
     }
+    const int is_model = !p->draw.param;
+    const GfxMeshObj *bm = (is_model && m && m->has_model_bias) ? m : NULL;
+    const f32 *bp = (is_model && (p->bones.param || d->bone_count == 1u) && is_skinned_item(it, m)) ? it->bones : NULL;
+    const u32 mnb = (is_model && (p->bones.param || bp)) ? (d->bone_count ? d->bone_count : 1u) : 0u;
+    u32 mtv = 0u;
+    if (is_model && p->tint.param) memcpy(&mtv, it->actor_tint, 4u);
+    const u8 msn = (is_model && p->snow.param) ? it->snow : 0u;
+    if (is_model && s_vdef_m.valid && (g_gfx.bind_filter & 4u) && !g_gfx.dbg &&
+        s_vdef_m.world == it->world && s_vdef_m.bias_mesh == bm && s_vdef_m.bones == bp &&
+        s_vdef_m.nb == mnb && s_vdef_m.snow == msn && s_vdef_m.tint == mtv) {
+        g_gfx_extra_building.ub_reuses++;
+        return;
+    }
     s_vdef_blk = NULL;
+    s_vdef_m.valid = 0;
     if (sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb) < 0 || !vb) {
         /* a program without a vertex default uniform buffer reached a per-draw path (never write through NULL) */
         static u32 s_logged;
@@ -1487,6 +1520,13 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
         }
         if (p->tint.param) /* T-CHARS: actor colour (draw.h OskDrawItem.actor_tint), w = 0 = none */
             osk_actorshade_tint_uniform((float *)vb + p->tint.offset, it->actor_tint);
+        s_vdef_m.world = it->world;
+        s_vdef_m.bias_mesh = bm;
+        s_vdef_m.bones = bp;
+        s_vdef_m.nb = mnb;
+        s_vdef_m.tint = mtv;
+        s_vdef_m.snow = msn;
+        s_vdef_m.valid = 1;
     }
 }
 
@@ -1943,6 +1983,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
     }
     u32 pass = (u32)(it->sort_key >> OSK_SORT_PASS_SHIFT);
     s_pi[i] = k_pi_zero;
+    s_pi[i].zero_sun = (u8)(c->zero_sun != 0);
     s_pi[i].snow = it->snow && it->snow <= s_snow_n ? it->snow : 0;
     s_pi[i].cut_item = it->lod && it->lod_cut;
     GfxMeshObj *m = gfx_mesh_fast(it->mesh);
@@ -2121,6 +2162,25 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
         s_pi[i].pl = 0;
         s_pi[i].pl_shed = 1;
     }
+    /* Zero-sun interiors: unlit or per-vertex point-lit normal-mapped draws sample uNormal and multiply by
+     * SUN_COLOR == (0,0,0), which is identically zero. Route them to the per-vertex lit twin (0 uNormal fetches,
+     * collapsed programs, full instancing, 100% pixel-identical). */
+    if (c->zero_sun && !s_pi[i].nm && (!s_pi[i].pl || s_pi[i].plv) && !d->vb2 && d->program >= 0) {
+        const int solid = at_solid_on(d) && s_at_solid == 2;
+        const int base_p = s_pi[i].pl ? (solid && d->program_solid_pl > 0 ? d->program_solid_pl - 1 : d->program_pl)
+                                      : (solid ? d->program_solid - 1 : d->program);
+        if (base_p >= 0) {
+            int f = gfx_program_nm_far_q(base_p, lazy);
+            if (f == -2) {
+                s_pi[i].pf = PF_DEF_A;
+                return 0;
+            }
+            if (f >= 0) {
+                s_pi[i].nm = 1;
+                s_pi[i].nm_zero_sun = 1;
+            }
+        }
+    }
     /* Route interiors, night, distant LOD, and tall exterior alpha-tested foliage/trees (excluding vertex-shadowed
      * shrubs `is_shv`, decals `is_decal_at`, and low/flat alpha-tested props like rugs/pelts/curtains `mh < 160 u`
      * which MUST receive roof/wall shadows!) to *_nosh. Keep foreground & mid-ground NPCs (>= 75 px) on real-time
@@ -2222,7 +2282,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         }
     }
     if (!s_pi[i].tris) return; /* empty LOD level: no draw (counted as saved in the draw loop) */
-    if (s_pi[i].lpx >= 0.0f && !s_pi[i].nm && !(s_pi[i].rpx >= 0.0f && s_pi[i].rpx < s_gov.cull_px)) osk_lcap_add(&s_lcap, s_pi[i].lpx); /* T-LIGHTSETS */
+    if (s_pi[i].lpx >= 0.0f && (!s_pi[i].nm || s_pi[i].nm_zero_sun) && !(s_pi[i].rpx >= 0.0f && s_pi[i].rpx < s_gov.cull_px)) osk_lcap_add(&s_lcap, s_pi[i].lpx); /* T-LIGHTSETS */
     if (s_pi[i].lbox_of == LBOX_WANT) {
         const GfxSubDraw *d = s_pi[i].sub_of;
         const GfxMeshObj *m = s_pi[i].mesh_of;
@@ -3232,9 +3292,10 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                         continue;
                     }
                 }
-                /* T-NEON2 (Plan #6): merge adjacent identical-state submeshes of the same static ref into one draw. */
+                /* T-NEON2 (Plan #6): merge adjacent identical-state submeshes of the same ref (static or GPU-skinned). */
+                const int mrg_skin = is_skinned_item(it, m);
                 if (g_gfx.inst_merge && at_phase == 0 && !at_split && !dbg && k + 1 < seg[si].b && frame_ub && d->mat_ub &&
-                    !d->vb2 && !it->bones && !it->lod_cell_mask && !it->particles && !s_pi[ii].cut_item) { /* raw union test */
+                    !d->vb2 && (mrg_skin || !it->bones) && !it->lod_cell_mask && !it->particles && !s_pi[ii].cut_item) {
                     u32 stride = osk_vertex_stride(m->layout);
                     if (stride) {
                         enum { MRG_MAX = 16, MRG_IC_MAX = 16384 };
@@ -3248,7 +3309,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                                 s_pi[ij].fade != s_pi[ii].fade) break; /* sun_verts, snow, 1st-person range: same_ref_state_match */
                             const OskDrawItem *itj = &list->items[ij];
                             const GfxSubDraw *dj = s_pi[ij].sub_of;
-                            if (!dj || dj->vb2 || itj->bones || itj->lod_cell_mask || itj->particles) break; /* raw union test: see is_skinned_item */
+                            if (!dj || dj->vb2 || itj->lod_cell_mask || itj->particles) break;
+                            if (mrg_skin) {
+                                if (itj->lod || itj->bones != it->bones || dj->bone_count != d->bone_count || dj->max_weights != d->max_weights) break;
+                            } else if (itj->bones) {
+                                break;
+                            }
                             if (r > 0) {
                                 /* same pass (sorted key): a faded opaque item re-keyed into alpha-test never joins */
                                 if ((u32)(skeys[k + r] >> OSK_SORT_PASS_SHIFT) != (u32)(skeys[k] >> OSK_SORT_PASS_SHIFT)) break;

@@ -175,6 +175,7 @@ extern s16 g_gfx_twin_pl1[GFX_MAX_PROGRAMS], g_gfx_twin_plv[GFX_MAX_PROGRAMS], g
 extern s16 g_gfx_twin_no_spec[GFX_MAX_PROGRAMS], g_gfx_twin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_shi[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nosm[GFX_MAX_PROGRAMS], g_gfx_twin_skin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_snow[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nmtilt[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_nosun[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_pl_omni[3][GFX_MAX_PROGRAMS];
 
 static inline int gfx_twin_lookup_q(const s16 *tab, int idx, int lazy, int (*slow)(int)) {
@@ -284,6 +285,11 @@ static inline int gfx_program_pl_omni_q(int idx, int pl_mode, int lazy) {
     if (v) return v > 0 ? (int)v - 1 : -1;
     if (!g_gfx_progs[idx].used) return -1;
     return lazy ? gfx_program_pl_omni(idx, pl_mode) : -2;
+}
+/* Interior zero-sun twin (drops vSunTS varying and sun TBN/dot/mul while keeping 1-2 per-pixel point lights). */
+int gfx_program_nosun(int idx);
+static inline int gfx_program_nosun_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_nosun, idx, lazy, gfx_program_nosun);
 }
 /* Compact skinned palette twins (1-bone rigid / 4-bone 2-weight / 4-bone / 24-bone) */
 int gfx_program_skin_compact(int idx, u32 bone_count, u32 max_weights);

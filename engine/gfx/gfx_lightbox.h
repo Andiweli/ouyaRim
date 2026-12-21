@@ -140,23 +140,34 @@ static inline f32 osk_lbox_dist2(const OskLightBoxDraw *d, f32 lx, f32 ly, f32 l
     const f32 *W = d->W;
     f32 p[3] = {lx, ly, lz}, s = 1.0f;
     if (W) {
-        const f32 t[3] = {lx - W[3], ly - W[7], lz - W[11]};
+        const f32 t0 = lx - W[3], t1 = ly - W[7], t2 = lz - W[11];
         const f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
         if (!(s2 > 1e-12f)) return 0.0f;
-        for (int c = 0; c < 3; c++) p[c] = (W[c] * t[0] + W[4 + c] * t[1] + W[8 + c] * t[2]) / s2;
+        const f32 inv_s2 = 1.0f / s2;
+        p[0] = (W[0] * t0 + W[4] * t1 + W[8] * t2) * inv_s2;
+        p[1] = (W[1] * t0 + W[5] * t1 + W[9] * t2) * inv_s2;
+        p[2] = (W[2] * t0 + W[6] * t1 + W[10] * t2) * inv_s2;
         s = s2;
     }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const float32x4_t k0 = vdupq_n_f32(d->scale[0]), q0 = vdupq_n_f32(p[0] - d->bias[0]);
+    const float32x4_t k1 = vdupq_n_f32(d->scale[1]), q1 = vdupq_n_f32(p[1] - d->bias[1]);
+    const float32x4_t k2 = vdupq_n_f32(d->scale[2]), q2 = vdupq_n_f32(p[2] - d->bias[2]);
+    const float32x4_t z0 = vdupq_n_f32(0.0f);
     float32x4_t best = vdupq_n_f32(3.4e38f);
     for (u32 i = 0; i < OSK_LBOX_N; i += 4) {
-        float32x4_t sum = vdupq_n_f32(0.0f);
-        for (int c = 0; c < 3; c++) {
-            const float32x4_t k = vdupq_n_f32(d->scale[c]), q = vdupq_n_f32(p[c] - d->bias[c]);
-            const float32x4_t lo = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[c] + i))), k);
-            const float32x4_t hi = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[c] + i))), k);
-            const float32x4_t e = vmaxq_f32(vmaxq_f32(vsubq_f32(lo, q), vsubq_f32(q, hi)), vdupq_n_f32(0.0f));
-            sum = vmlaq_f32(sum, e, e);
-        }
+        const float32x4_t lo0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[0] + i))), k0);
+        const float32x4_t hi0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[0] + i))), k0);
+        const float32x4_t e0 = vmaxq_f32(vmaxq_f32(vsubq_f32(lo0, q0), vsubq_f32(q0, hi0)), z0);
+        float32x4_t sum = vmulq_f32(e0, e0);
+        const float32x4_t lo1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[1] + i))), k1);
+        const float32x4_t hi1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[1] + i))), k1);
+        const float32x4_t e1 = vmaxq_f32(vmaxq_f32(vsubq_f32(lo1, q1), vsubq_f32(q1, hi1)), z0);
+        sum = vmlaq_f32(sum, e1, e1);
+        const float32x4_t lo2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[2] + i))), k2);
+        const float32x4_t hi2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[2] + i))), k2);
+        const float32x4_t e2 = vmaxq_f32(vmaxq_f32(vsubq_f32(lo2, q2), vsubq_f32(q2, hi2)), z0);
+        sum = vmlaq_f32(sum, e2, e2);
         best = vminq_f32(best, sum);
     }
     float32x2_t m = vpmin_f32(vget_low_f32(best), vget_high_f32(best));

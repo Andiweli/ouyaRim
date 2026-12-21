@@ -542,6 +542,12 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
             *state |= GFX_ST_NO_ZWRITE;
             fs = "lit_decal_at_f";
         }
+        /* Zero-discard alpha-tested blended draws (NO_ZWRITE + SRC_ALPHA blend, e.g. cobwebs, cloth/foliage overlays):
+         * a = (a > ref) ? a : 0.0 is identical under SRC_ALPHA/INV_SRC_ALPHA and SRC_ALPHA/ONE blending without discard. */
+        if (!synth && at && (blend == GFX_BLEND_ALPHA || blend == GFX_BLEND_ADD_ALPHA) && (*state & GFX_ST_NO_ZWRITE)) {
+            if (!strcmp(fs, "lit_at_f")) fs = "lit_blend_at_f";
+            else if (!strcmp(fs, "lit_at_nosh_f")) fs = "lit_blend_at_nosh_f";
+        }
         /* Low ground shrubs, ferns & Whiterun yellow tundra grass (height < 240 u, excluded from shadow casters)
          * receive full real-time EVSM + macro sunmap shadows per vertex (0 fragment cost, zero pine self-shadow flicker!). */
         if (!synth && height_u > 8.0f && height_u < 240.0f && !(m->flags & OSK_MAT_DECAL)) {

@@ -177,14 +177,23 @@ static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f3
         const u32 i = (u32)__builtin_ctz(m);
         m &= m - 1u;
         f32 dx = c[0] - s->x[i], dy = c[1] - s->y[i], dz = c[2] - s->z[i];
-        const f32 dc = sqrtf(dx * dx + dy * dy + dz * dz);
-        f32 d = dc - r; /* nearest point of the draw (the shader's 1 - d^2 / R^2) */
-        const f32 d2 = bx ? osk_lbox_dist2(bx, s->x[i], s->y[i], s->z[i]) : d > 0.0f ? d * d : 0.0f;
+        f32 dc, d2;
+        if (bx) {
+            /* Test tight triangle-cover box FIRST: skip sqrtf() + division on the ~80% of lights rejected by lbox! */
+            d2 = osk_lbox_dist2(bx, s->x[i], s->y[i], s->z[i]);
+            const f32 wi_bx = s->peak[i] * (1.0f - d2 * s->ir2[i]);
+            if (wi_bx <= s->eps) continue;
+            dc = sqrtf(dx * dx + dy * dy + dz * dz);
+        } else {
+            dc = sqrtf(dx * dx + dy * dy + dz * dz);
+            const f32 d0 = dc - r; /* nearest point of the draw (the shader's 1 - d^2 / R^2) */
+            d2 = d0 > 0.0f ? d0 * d0 : 0.0f;
+        }
         const f32 wi = s->peak[i] * (1.0f - d2 * s->ir2[i]);
         if (wi <= s->eps) continue;
         /* rank: distance to the centre, so the lamps in the middle of a large draw come first. A still draw ranks a
          * fading light at its full brightness (its fade crossfades the swap below). */
-        d = dc / (r + s->r[i]);
+        const f32 d = dc / (r + s->r[i]);
         f32 v = (moving ? s->peak[i] : s->full[i]) * (1.0f - d * d);
         if (!moving && s->fade[i] < 0.0f) v += 1e6f;
         u32 j = n++;

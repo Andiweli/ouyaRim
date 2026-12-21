@@ -1,0 +1,3 @@
+/* lit_blend_at_f.cg - zero-discard alpha-blended + alpha-tested fragment shader (shadowed). */
+#define OSK_BLEND_AT 1
+#include "inc_lit_frag.cg"
