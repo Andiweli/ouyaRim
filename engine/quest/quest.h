@@ -1129,6 +1129,7 @@ int osk_quest_npc_has_spell(OskQuestSys *qs, u32 ref, u32 spell);
 u32 osk_quest_spawn(OskQuestSys *qs, u32 base, const f32 pos[3], f32 heading, u32 commander);
 u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref); /* what it was made of */
 u32 osk_quest_ref_base(const OskQuestSys *qs, u32 ref);     /* base form of a placed or made reference, 0 unknown */
+u32 osk_quest_ref_kind(const OskQuestSys *qs, u32 ref);     /* record type of its base (OSK_FOURCC('A','C','T','I'), ...), 0 unknown */
 u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
 void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout);

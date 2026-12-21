@@ -439,6 +439,10 @@ void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b) {
 }
 
 u32 osk_quest_ref_base(const OskQuestSys *qs, u32 ref) { return qs && ref ? osk_q_ref_base(qs, ref) : 0; }
+u32 osk_quest_ref_kind(const OskQuestSys *qs, u32 ref) {
+    const u32 b = osk_quest_ref_base(qs, ref);
+    return b ? osk_q_fdir(qs, b) : 0;
+}
 u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     if (form == OSK_PLAYER_REF) return 0x7; /* Player NPC_ */
     const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);

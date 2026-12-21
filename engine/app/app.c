@@ -1703,7 +1703,13 @@ int osk_app_activate(void) {
         const Swing s = SW.d[DR.swing - 1];
         OskQuestSys *qs = osk_quest_app_sys();
         const u32 lv = s.open ? 0 : ref_lock(s.form);
-        if (!qs || (lv && !unlock(s.form, lv))) return 0;
+        if (!qs) return 0;
+        if (lv && !unlock(s.form, lv)) {
+            /* a door that wants a key is still activated: its scripts hear of it, it stays shut (Esbern's door in the
+             * Ratway Warrens starts the talk through its slot, MQ202 100; nothing happened) */
+            if (lv > 100) osk_quest_door_use(qs, s.form, s.base, 0x14u);
+            return 0;
+        }
         osk_quest_door_use(qs, s.form, s.base, 0x14u);
         return 1;
     }
@@ -13233,6 +13239,31 @@ static void bot_frame(f32 dt) {
     if (!BOT.have) return;
     int aim = 0;
     f32 dx = BOT.t.pos[0] - A.player.pos[0], dy = BOT.t.pos[1] - A.player.pos[1];
+    { /* a quest's door that something beside it opens (Sky Haven Temple's dragon head, by the blood ring 480 units off:
+       * MQ203 140 "Gain entrance to Sky Haven Temple" stood for 300 s): after a while there, he tries the quest's things
+       * beside it, each once */
+        static u32 tried[16], ntried;
+        static f32 near_t, try_t;
+        const int at_door = MQ.on && !BOT.t.door && BOT.t.alias_ref && dx * dx + dy * dy < 600.f * 600.f &&
+                            osk_quest_ref_kind(qs, BOT.t.alias_ref) == OSK_FOURCC('D', 'O', 'O', 'R');
+        near_t = at_door ? near_t + dt : 0.f;
+        if (near_t > 20.f && (try_t -= dt) <= 0.f) {
+            try_t = 5.f;
+            for (u32 al = 0; al < 256; al++) {
+                const u32 r = osk_quest_alias_ref(qs, BOT.t.quest, al);
+                if (!r || r == BOT.t.alias_ref || osk_quest_ref_kind(qs, r) != OSK_FOURCC('A', 'C', 'T', 'I')) continue;
+                u32 k = 0;
+                while (k < ntried && tried[k] != r) k++;
+                f32 p[3];
+                u32 w = 0, c = 0;
+                if (k < ntried || !osk_quest_ref_position(qs, r, p, &w, &c) || hypotf(p[0] - BOT.t.pos[0], p[1] - BOT.t.pos[1]) > 900.f) continue;
+                if (ntried < OSK_ARRAY_COUNT(tried)) tried[ntried++] = r;
+                osk_quest_activate(qs, r, 0x14u);
+                OSK_LOGI("mq: door %08x: tries %08x beside it", (unsigned)BOT.t.alias_ref, (unsigned)r);
+                break;
+            }
+        }
+    }
     if (!BOT.t.door && (BOT.t.alias_ref == 0x0002bfa2u || BOT.t.alias_ref == 0x0002bf9eu) && !DR.interior &&
         osk_quest_get_stage(qs, 0x0003372Bu) >= 900 && dx * dx + dy * dy < 300.f * 300.f) return; /* behind his guide */
     /* a big door (Dragonsreach's) is used from where the bot is held off it by its frame, looking at it level: its
@@ -13303,6 +13334,7 @@ static void bot_frame(f32 dt) {
         if (lv > 100 && lv < 999 && (again -= dt) > 0.f) continue;
         if (lv > 100 && lv < 999) again = 2.f;
         if (!lv || (lv < 999 && unlock(SW.d[i].form, lv))) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u);
+        else if (lv > 100 && lv < 999) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u); /* shut for him, but tried */
     }
     for (u32 i = 0; i < BOT.n; i++) {
         f32 ax = BOT.pts[i][0] - A.player.pos[0], ay = BOT.pts[i][1] - A.player.pos[1];
