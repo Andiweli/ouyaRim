@@ -1444,6 +1444,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     }
 
     if (R.phase == PH_SETTLE) {
+        osk_app_eye_settle(); /* a jump to a new place and sky: no flash that no player would see */
         /* standing at the first waypoint (walk mode) while streaming settles; free routes then fly
          * the camera to the start pose */
         R.t += step;
@@ -1482,6 +1483,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     }
 
     if (R.phase == PH_APPROACH) {
+        osk_app_eye_settle(); /* a jump to a new place and sky: no flash that no player would see */
         R.t += step;
         f32 target[3], ty, tp, ny = yaw, np = pitch;
         path_pos(r, 0, target);
