@@ -1585,7 +1585,8 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     }
     B.act_w = approach(B.act_w, want_act, 8.f, dt);
     int armed = f->weapon_drawn;
-    if (B.r3.ok) {
+    /* 3rd-person rig is only drawn, shadowed, or blade-swept in 3rd-person mode: skip 99-bone pose in 1st person. */
+    if (B.r3.ok && !f->first_person && !f->hidden) {
         rig_pose(&B.r3, f, armed, dt);
         heading_world(B.r3.world, f->heading, f->pos);
         /* blade from the WEAPON bone (drawn) */
@@ -1597,8 +1598,14 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
             mat34_point(wm, B.weapon.axis_tip, B.tip);
             B.blade_ok = 1;
         }
+    } else {
+        B.blade_ok = 0;
     }
-    if (B.r1.ok && f->first_person) {
+    const int fp_drawn = f->weapon_drawn || f->action == OSK_BODY_ACT_EQUIP || f->action == OSK_BODY_ACT_UNEQUIP;
+    const int fp_need_pose = f->first_person && !f->hidden &&
+                             (fp_drawn || BH.magic[0] || BH.magic[1] || B.mag_rel_on[0] || B.mag_rel_on[1] ||
+                              f->action != OSK_BODY_ACT_NONE || !B.r1.model_valid);
+    if (B.r1.ok && fp_need_pose) {
         rig_pose(&B.r1, f, 1, dt);
         /* first person: skeleton placed so that the camera bone sits at the eye, rotated by yaw then pitch */
         f32 cam[3] = {0.f, 0.f, 120.f};
@@ -1616,6 +1623,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     }
     /* palettes (frame memory) for the rig that will be drawn */
     BRig *dr = f->first_person ? &B.r1 : &B.r3;
+    const int skip_pal = f->hidden || (f->first_person && !fp_drawn);
     B.st.palette_bones = 0;
     B.st.meshes = B.st.meshes_ready = B.st.meshes_failed = 0;
     for (int k = 0; k < 2; k++) {
@@ -1627,7 +1635,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
             osk_res_touch(s->res, 1e6f);
             if (osk_res_mesh_gpu(s->res)) B.st.meshes_ready++;
             else if (osk_res_state(s->res) == OSK_RES_FAILED) B.st.meshes_failed++;
-            if (r != dr || !r->model_valid || f->hidden || !osk_res_mesh_gpu(s->res)) continue;
+            if (r != dr || !r->model_valid || skip_pal || !osk_res_mesh_gpu(s->res)) continue;
             s->pal = (OskAnimMat34 *)osk_frame_alloc(sizeof(OskAnimMat34) * (s->entries ? s->entries : 1), 16);
             if (!s->pal) continue;
             osk_anim_skin_matrices((const OskAnimMat34 *)r->model, s->entry_skel, (const OskAnimMat34 *)s->entry_inv,

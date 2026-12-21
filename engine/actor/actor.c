@@ -4874,60 +4874,106 @@ static void anim_job(void *arg) {
             a->model_seq++;
             b->animated++;
         } else if (a->anim_due) {
-            osk_anim_pose_bind(&S->skel, b->pa);
-            osk_anim_sample(&S->clip[CLIP_IDLE], a->t_idle, b->pa);
-            const int armed = a->arm_kind && a->arm_w > 0.f;
-            int cw = CLIP_WALK, cr = CLIP_RUN;
-            if (armed) {
-                const OskAnimClip *ac = &S->clip[ARM_CLIP(a->arm_kind, AC_IDLE)];
-                osk_anim_pose_bind(&S->skel, b->pb);
-                osk_anim_sample(ac, osk_anim_time(ac, a->arm_it, 1), b->pb);
-                osk_anim_blend(b->pa, b->pa, b->pb, a->arm_w, S->skel.bone_count);
-                if (a->arm_out && S->have[ARM_CLIP(a->arm_kind, AC_WALK)]) cw = ARM_CLIP(a->arm_kind, AC_WALK);
-                if (a->arm_out && S->have[ARM_CLIP(a->arm_kind, AC_RUN)]) cr = ARM_CLIP(a->arm_kind, AC_RUN);
-            }
-            if (a->turn_w > 0.f) {
-                int left = a->turn_dir < 0.f;
-                const OskAnimClip *tc = (left ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
-                osk_anim_pose_bind(&S->skel, b->pb);
-                osk_anim_sample(tc, a->t_turn, b->pb);
-                osk_anim_blend(b->pa, b->pa, b->pb, a->turn_w, S->skel.bone_count);
-            }
-            if (S->have[CLIP_WALK] && a->walk_w > 0.f) {
-                osk_anim_pose_bind(&S->skel, b->pb);
-                osk_anim_sample(&S->clip[cw], a->phase * S->clip[cw].duration, b->pb);
-                if (S->have[CLIP_RUN] && a->run_w > 0.f) {
-                    /* pa = lerp(idle(+turn), walk, walk_w), then run on top (phase-synchronised) */
-                    osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
-                    osk_anim_pose_bind(&S->skel, b->pb);
-                    osk_anim_sample(&S->clip[cr], a->phase * S->clip[cr].duration, b->pb);
-                    osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w * a->run_w, S->skel.bone_count);
-                } else {
-                    osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
-                }
-            }
-            if (a->sneak_w > 0.f) sneak_pose(a, S, b->pa, b->pb);
-            if (a->q_tied && !riding_clip(a) && a->tied_slot >= 0 && S->qidle[a->tied_slot].ok) { /* hands bound in front */
-                osk_anim_pose_bind(&S->skel, b->pb);
-                osk_anim_sample(&S->qidle[a->tied_slot].clip, 0.f, b->pb);
-                for (u32 i = 0; i < S->skel.bone_count && i < MAX_BONES; i++)
-                    if (S->arm_bone[i])
-                        b->pa->qx[i] = b->pb->qx[i], b->pa->qy[i] = b->pb->qy[i], b->pa->qz[i] = b->pb->qz[i], b->pa->qw[i] = b->pb->qw[i];
-            }
-            if (a->furn_w > 0.f && S->furn && a->furn_use < FU_COUNT) { /* F5: furniture clip over the locomotion pose */
+            const int cart_full = (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok &&
+                                   !(steps_in(a) && a->q_ease_t > 0.f));
+            const FurnClip *fc_full = NULL;
+            if (!cart_full && a->furn_w >= 1.f && S->furn && a->furn_use < FU_COUNT) {
                 const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + a->furn_clip];
-                if (fc->ok) {
-                    osk_anim_pose_bind(&S->skel, b->pb);
-                    osk_anim_sample(&fc->clip, a->furn_t, b->pb);
-                    osk_anim_blend(b->pa, b->pa, b->pb, a->furn_w, S->skel.bone_count);
-                }
+                if (fc->ok) fc_full = fc;
             }
-            if (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok) { /* T-INTROVIS: cart idle replaces the pose */
-                OskAnimPose *to = steps_in(a) && a->q_ease_t > 0.f ? b->pb : b->pa;
-                osk_anim_pose_bind(&S->skel, to);
-                osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, to);
-                if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, to);
-                if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / 0.6f, S->skel.bone_count);
+            if (cart_full) {
+                osk_anim_pose_bind(&S->skel, b->pa);
+                osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, b->pa);
+                if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, b->pa);
+            } else if (fc_full) {
+                osk_anim_pose_bind(&S->skel, b->pa);
+                osk_anim_sample(&fc_full->clip, a->furn_t, b->pa);
+                if (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok) {
+                    OskAnimPose *to = steps_in(a) && a->q_ease_t > 0.f ? b->pb : b->pa;
+                    osk_anim_pose_bind(&S->skel, to);
+                    osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, to);
+                    if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, to);
+                    if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / 0.6f, S->skel.bone_count);
+                }
+            } else {
+                const int armed = a->arm_kind && a->arm_w > 0.f;
+                int cw = CLIP_WALK, cr = CLIP_RUN;
+                if (armed) {
+                    if (a->arm_out && S->have[ARM_CLIP(a->arm_kind, AC_WALK)]) cw = ARM_CLIP(a->arm_kind, AC_WALK);
+                    if (a->arm_out && S->have[ARM_CLIP(a->arm_kind, AC_RUN)]) cr = ARM_CLIP(a->arm_kind, AC_RUN);
+                }
+                const int full_walk = S->have[CLIP_WALK] && a->walk_w >= 1.f;
+                const int full_run = full_walk && S->have[CLIP_RUN] && a->run_w >= 1.f;
+                if (full_run) {
+                    osk_anim_pose_bind(&S->skel, b->pa);
+                    osk_anim_sample(&S->clip[cr], a->phase * S->clip[cr].duration, b->pa);
+                } else if (full_walk) {
+                    osk_anim_pose_bind(&S->skel, b->pa);
+                    osk_anim_sample(&S->clip[cw], a->phase * S->clip[cw].duration, b->pa);
+                    if (S->have[CLIP_RUN] && a->run_w > 0.f) {
+                        osk_anim_pose_bind(&S->skel, b->pb);
+                        osk_anim_sample(&S->clip[cr], a->phase * S->clip[cr].duration, b->pb);
+                        osk_anim_blend(b->pa, b->pa, b->pb, a->run_w, S->skel.bone_count);
+                    }
+                } else {
+                    if (armed && a->arm_w >= 1.f) {
+                        const OskAnimClip *ac = &S->clip[ARM_CLIP(a->arm_kind, AC_IDLE)];
+                        osk_anim_pose_bind(&S->skel, b->pa);
+                        osk_anim_sample(ac, osk_anim_time(ac, a->arm_it, 1), b->pa);
+                    } else {
+                        osk_anim_pose_bind(&S->skel, b->pa);
+                        osk_anim_sample(&S->clip[CLIP_IDLE], a->t_idle, b->pa);
+                        if (armed) {
+                            const OskAnimClip *ac = &S->clip[ARM_CLIP(a->arm_kind, AC_IDLE)];
+                            osk_anim_pose_bind(&S->skel, b->pb);
+                            osk_anim_sample(ac, osk_anim_time(ac, a->arm_it, 1), b->pb);
+                            osk_anim_blend(b->pa, b->pa, b->pb, a->arm_w, S->skel.bone_count);
+                        }
+                    }
+                    if (a->turn_w > 0.f) {
+                        int left = a->turn_dir < 0.f;
+                        const OskAnimClip *tc = (left ? S->have[CLIP_TURN_L] : !S->have[CLIP_TURN_R]) ? &S->clip[CLIP_TURN_L] : &S->clip[CLIP_TURN_R];
+                        osk_anim_pose_bind(&S->skel, b->pb);
+                        osk_anim_sample(tc, a->t_turn, b->pb);
+                        osk_anim_blend(b->pa, b->pa, b->pb, a->turn_w, S->skel.bone_count);
+                    }
+                    if (S->have[CLIP_WALK] && a->walk_w > 0.f) {
+                        osk_anim_pose_bind(&S->skel, b->pb);
+                        osk_anim_sample(&S->clip[cw], a->phase * S->clip[cw].duration, b->pb);
+                        if (S->have[CLIP_RUN] && a->run_w > 0.f) {
+                            /* pa = lerp(idle(+turn), walk, walk_w), then run on top (phase-synchronised) */
+                            osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
+                            osk_anim_pose_bind(&S->skel, b->pb);
+                            osk_anim_sample(&S->clip[cr], a->phase * S->clip[cr].duration, b->pb);
+                            osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w * a->run_w, S->skel.bone_count);
+                        } else {
+                            osk_anim_blend(b->pa, b->pa, b->pb, a->walk_w, S->skel.bone_count);
+                        }
+                    }
+                }
+                if (a->sneak_w > 0.f) sneak_pose(a, S, b->pa, b->pb);
+                if (a->q_tied && !riding_clip(a) && a->tied_slot >= 0 && S->qidle[a->tied_slot].ok) { /* hands bound in front */
+                    osk_anim_pose_bind(&S->skel, b->pb);
+                    osk_anim_sample(&S->qidle[a->tied_slot].clip, 0.f, b->pb);
+                    for (u32 i = 0; i < S->skel.bone_count && i < MAX_BONES; i++)
+                        if (S->arm_bone[i])
+                            b->pa->qx[i] = b->pb->qx[i], b->pa->qy[i] = b->pb->qy[i], b->pa->qz[i] = b->pb->qz[i], b->pa->qw[i] = b->pb->qw[i];
+                }
+                if (a->furn_w > 0.f && S->furn && a->furn_use < FU_COUNT) { /* F5: furniture clip over the locomotion pose */
+                    const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + a->furn_clip];
+                    if (fc->ok) {
+                        osk_anim_pose_bind(&S->skel, b->pb);
+                        osk_anim_sample(&fc->clip, a->furn_t, b->pb);
+                        osk_anim_blend(b->pa, b->pa, b->pb, a->furn_w, S->skel.bone_count);
+                    }
+                }
+                if (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok) { /* T-INTROVIS: cart idle replaces the pose */
+                    OskAnimPose *to = steps_in(a) && a->q_ease_t > 0.f ? b->pb : b->pa;
+                    osk_anim_pose_bind(&S->skel, to);
+                    osk_anim_sample(&S->qidle[a->qi_slot].clip, a->qi_t, to);
+                    if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, to);
+                    if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / 0.6f, S->skel.bone_count);
+                }
             }
             if (a->arm_st & 1 && S->have[ARM_CLIP(a->arm_kind, AC_EQUIP)]) { /* drawing or putting away the weapon: the arms */
                 const OskAnimClip *ec = &S->clip[ARM_CLIP(a->arm_kind, AC_EQUIP)];
@@ -6325,22 +6371,30 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
     }
     st->separated = actors_separate(col, dt);
-    /* animation + palettes: jobs over the slots that have work (T-CPU60: split by work, not by slot range: the few
-     * animated actors sit in the first slots and all landed in one batch; one batch of work runs here, no job) */
-    u32 nwork = 0;
+    /* animation + palettes: separate heavy full-animation actors from lightweight cache-hit palette copies
+     * and interleave both evenly across nj batches so no single core stalls holding all anim_due actors. */
+    u32 n_anim = 0, n_copy = 0;
+    u16 anim_tmp[MAX_ACTORS], copy_tmp[MAX_ACTORS];
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         if (!G.actor_refs[i]) continue;
         const Actor *a = &G.actors[i];
-        if (a->anim_due || ((a->visible || a->shadow_near) && a->model_valid)) G.anim_list[nwork++] = (u16)i;
+        if (a->anim_due) anim_tmp[n_anim++] = (u16)i;
+        else if ((a->visible || a->shadow_near) && a->model_valid) copy_tmp[n_copy++] = (u16)i;
     }
+    const u32 nwork = n_anim + n_copy;
     u32 nj = G.cfg.jobs_per_update ? G.cfg.jobs_per_update : 1;
     if (nj > nwork) nj = nwork ? nwork : 1;
     const int use_jobs = G.cfg.jobs_per_update && nj > 1;
     OskJobCounter counter;
     atomic_init(&counter.pending, 0);
+    u32 cursor = 0;
     for (u32 j = 0; j < nj; j++) {
-        G.batches[j].first = nwork * j / nj;
-        G.batches[j].count = nwork * (j + 1) / nj - G.batches[j].first;
+        G.batches[j].first = cursor;
+        for (u32 k = j; k < n_anim; k += nj) G.anim_list[cursor++] = anim_tmp[k];
+        for (u32 k = j; k < n_copy; k += nj) G.anim_list[cursor++] = copy_tmp[k];
+        G.batches[j].count = cursor - G.batches[j].first;
+    }
+    for (u32 j = 0; j < nj; j++) {
         if (use_jobs && j + 1 < nj) osk_jobs_submit(anim_job, &G.batches[j], &counter);
         else anim_job(&G.batches[j]); /* the last batch on this thread (it would wait anyway) */
     }

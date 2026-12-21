@@ -2606,6 +2606,7 @@ static struct {
     f32 enemy_t;
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
+    OskCombatant *cap_cbt[64];
     u32 weapon_form, shield_form, offhand_form; /* what the player has in hand */
     u32 offhand_anim;
     s8 offhand_skill_av;
@@ -5081,9 +5082,10 @@ static void cb_gather(void) { /* A1: capsules come from engine/actor (osk_actors
         c->height = as[i].cap_height;
         c->id = as[i].npc_id;
         CB.cap_dragon[CB.cap_n] = as[i].dragon != 0;
-        CB.cap_ref[CB.cap_n++] = as[i].ref_id;
         OskCombatant *cb = cb_register(as[i].ref_id, as[i].npc_id);
         if (cb && as[i].dead) cb->flags |= OSK_CBT_F_DEAD; /* respawned dead */
+        CB.cap_cbt[CB.cap_n] = cb;
+        CB.cap_ref[CB.cap_n++] = as[i].ref_id;
     }
 }
 
@@ -5997,6 +5999,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.sprinting = A.player.sprinting;
     bf.sneaking = A.player.sneaking; /* issue #4: the crouched clips in the third person */
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
+    bf.hidden = (s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST;
     bf.weapon_drawn = CB.pc.weapon_drawn;
     memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
     bf.yaw = A.camera.yaw;
@@ -6109,7 +6112,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     u32 nm = 0;
     u32 engaged_count = 0;
     for (u32 i = 0; i < CB.cap_n; i++) {
-        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        OskCombatant *c = CB.cap_cbt[i];
+        if (!c || c->ref_id != CB.cap_ref[i]) c = osk_combatant_get(CB.cap_ref[i]);
         if (!c) continue;
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
         int alive = !(c->flags & OSK_CBT_F_DEAD);
