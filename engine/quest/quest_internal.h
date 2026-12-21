@@ -388,6 +388,8 @@ struct OskQuestSys {
     /* T-QSPIKE: alias fill speed-ups (quest_cond.c) */
     u32 *actor_rows;        /* REFL row indices of actors (ACHR), table order: actor-only fills scan these */
     u32 nactor_rows;
+    struct { u32 cell, world, row; } *script_objs; /* non-actor REFL rows with a script binding, sorted by (cell, world, row) */
+    u32 nscript_objs;
     u32 dead0_bits[256];    /* T-QUEST4: hash set of "starts dead" actors (REFL flag): most osk_q_ref_dead calls end here */
     u32 ndead0;
 #define OSK_Q_REFL_MEMO 256u /* T-NEON2: 8 entries when cpu_opt OFF, 256 direct-mapped when ON */

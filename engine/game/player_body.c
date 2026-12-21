@@ -712,8 +712,9 @@ OskResult osk_body_init(const OskBodyConfig *cfg) {
     B.st.ok1 = (u32)B.r1.ok;
     if (B.r3.ok) {
         rig_meshes(&B.r3, cfg->meshes_3rd ? cfg->meshes_3rd : kMeshes3);
-        /* Prewarm unarmed stance (used by MQ101 strip -> prisoner rags) + rags skin headers behind boot splash -> zero 190ms hitch! */
-        rig_stance_prewarm(&B.r3, 1, kDir3, kStance3[1]);
+        /* Prewarm all combat stances + prisoner rags skin headers behind boot splash -> zero mid-play I/O hitches. */
+        for (u32 st = 1; st < OSK_STANCE_COUNT; st++)
+            rig_stance_prewarm(&B.r3, st, kDir3, kStance3[st]);
         static const char *const kPre3[] = {
             "meshes/clothes/prisoner/prisonerclothes_1.nif", "meshes/clothes/prisoner/prisonershoes_1.nif",
             "meshes/clothes/prisoner/prisonercuffs_1.nif", "meshes/actors/character/character assets/malebody_1.nif",
@@ -723,7 +724,8 @@ OskResult osk_body_init(const OskBodyConfig *cfg) {
     }
     if (B.r1.ok) {
         rig_meshes(&B.r1, cfg->meshes_1st ? cfg->meshes_1st : kMeshes1);
-        rig_stance_prewarm(&B.r1, 1, kDir1, kStance1[1]);
+        for (u32 st = 1; st < OSK_STANCE_COUNT; st++)
+            rig_stance_prewarm(&B.r1, st, kDir1, kStance1[st]);
         static const char *const kPre1[] = {
             "meshes/clothes/prisoner/1stpersonprisonerclothes_1.nif", "meshes/clothes/prisoner/prisonercuffs_1.nif",
             "meshes/actors/character/character assets/1stpersonmalebody_1.nif",
@@ -733,6 +735,10 @@ OskResult osk_body_init(const OskBodyConfig *cfg) {
     static_load(&B.weapon, cfg->weapon_mesh);
     static_load(&B.shield, cfg->shield_mesh);
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)B.tracked);
+    /* Prewarm 1P+3P magic clips after initial mem_track (rig_magic_ensure tracks its own delta): removes the ~507 ms
+     * synchronous I/O freeze on the first spell equip in gameplay (112 clips from player_anims.osk / anims.osk). */
+    if (B.r1.ok) rig_magic_ensure(&B.r1, kDir1, 1);
+    if (B.r3.ok) rig_magic_ensure(&B.r3, kDir3, 0);
     B.ok = B.r3.ok || B.r1.ok;
     B.last_action = OSK_BODY_ACT_COUNT;
     B.mag_clip[0] = B.mag_clip[1] = -1;

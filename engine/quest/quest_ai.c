@@ -5355,19 +5355,34 @@ void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 sour
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
     if (qs->t.dest) osk_quest_damage_object(qs, victim, OSK_QUEST_OBJECT_HIT_DAMAGE);
 }
+static u32 script_obj_range(const OskQuestSys *qs, u32 cell, u32 world, u32 *first_out) {
+    const u32 w = cell ? 0u : world;
+    u32 lo = 0, hi = qs->nscript_objs;
+    while (lo < hi) {
+        const u32 mid = lo + ((hi - lo) >> 1);
+        const u32 mc = qs->script_objs[mid].cell, mw = qs->script_objs[mid].world;
+        if (mc < cell || (mc == cell && mw < w)) lo = mid + 1;
+        else hi = mid;
+    }
+    *first_out = lo;
+    u32 end = lo;
+    while (end < qs->nscript_objs && qs->script_objs[end].cell == cell && qs->script_objs[end].world == w) end++;
+    return end - lo;
+}
 u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range) {
     if (!qs || !spell || !qs->t.refl || !qs->bind) return 0;
     const OskRecTableHeader *h = th(qs->t.refl);
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    u32 first = 0;
+    const u32 cnt = script_obj_range(qs, qs->player_cell, qs->player_world, &first);
     u32 hits = 0;
-    for (u32 i = 0; i < h->count && hits < 32; i++) { /* the whole table: once per shout */
+    for (u32 j = 0; j < cnt && hits < 32; j++) {
+        const u32 i = qs->script_objs[first + j].row;
         const OskRecRefLoc *l = &rows[i];
-        if ((l->flags & OSK_REFL_ACTOR) || l->cell != qs->player_cell || (!l->cell && l->world != qs->player_world)) continue;
         f32 dx = l->pos[0] - pos[0], dy = l->pos[1] - pos[1], dz = l->pos[2] - pos[2], d2 = dx * dx + dy * dy;
         if (d2 + dz * dz > range * range) continue;
         if (dir && d2 > 300.f * 300.f && dx * dir[0] + dy * dir[1] < 0.5f * sqrtf(d2 * (dir[0] * dir[0] + dir[1] * dir[1]))) continue;
-        if (!osk_script_bindings_find(qs->bind, keys[i]) && !osk_script_bindings_find(qs->bind, l->base)) continue;
         if (osk_quest_ref_disabled(qs, keys[i])) continue;
         osk_quest_actor_hit(qs, keys[i], shouter, spell);
         hits++;
@@ -5385,8 +5400,10 @@ u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 po
     const f32 dl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
     u32 best = 0;
     f32 bs = range;
+    u32 so_first = 0;
+    const u32 so_cnt = script_obj_range(qs, qs->player_cell, qs->player_world, &so_first);
     for (u32 pass = 0; pass < 2; pass++) {
-        /* scripted objects of the cell, then the objects quest aliases with scripts hold (once per cast) */
+        /* scripted objects of the cell/world (pre-indexed at init), then objects quest aliases with scripts hold */
         const OskRecTableHeader *h = th(qs->t.refl);
         const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
         const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
@@ -5395,12 +5412,11 @@ u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 po
             u32 ref = 0;
             f32 p[3];
             if (!pass) {
-                if (i >= h->count) break;
-                const OskRecRefLoc *l = &rows[i];
-                if ((l->flags & OSK_REFL_ACTOR) || l->cell != qs->player_cell || (!l->cell && l->world != qs->player_world)) continue;
+                if (i >= so_cnt) break;
+                const u32 ri = qs->script_objs[so_first + i].row;
+                const OskRecRefLoc *l = &rows[ri];
                 if (fabsf(l->pos[0] - pos[0]) > range || fabsf(l->pos[1] - pos[1]) > range) continue;
-                if (!osk_script_bindings_find(qs->bind, keys[i]) && !osk_script_bindings_find(qs->bind, l->base)) continue;
-                ref = keys[i];
+                ref = keys[ri];
                 memcpy(p, l->pos, 12);
             } else {
                 while (qi < qs->nquest && (!(qs->qstate[qi].flags & QS_RUNNING) || ai >= qs->qrows[qi].aliases.count)) qi++, ai = 0;
