@@ -1,5 +1,6 @@
-/* Normal-mapped specular + 2 omni per-pixel + 2 omni per-vertex point lights (shadowed). */
+/* Normal-mapped specular + 2 omni per-pixel + 2 omni per-vertex point lights (shadowed, opaque packed fog.a -> PA 18). */
 #define OSK_SPEC 1
 #define OSK_PL2 1
 #define OSK_PL_OMNI 1
+#define OSK_SPEC_PL2_PACK 1
 #include "inc_litnm_vert.cg"

@@ -1,0 +1,6 @@
+/* Opaque shadowed 1-light omni specular normal-mapped fragment (packed half/fog -> PA 17 -> 16). */
+#define OSK_SPEC 1
+#define OSK_PL1 1
+#define OSK_FAST_FRAG 1
+#define OSK_SPEC_PL1_PACK 1
+#include "inc_litnm_frag.cg"

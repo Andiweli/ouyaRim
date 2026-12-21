@@ -1114,12 +1114,18 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
             else if (!strcmp(p->vname, "lit_pl4_nosh_v")) vs = one ? "lit_pl1_o_nosh_v" : (two_only ? "lit_pl2_o_nosh_v" : "lit_pl4_o_nosh_v");
             else if (!strcmp(p->vname, "litnm_pl1_nosh_v")) vs = "litnm_pl1_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_pl1_v")) vs = "litnm_pl1_o_v";
-            else if (!strcmp(p->vname, "litnm_pl2_v")) vs = two_only ? "litnm_pl2_o2_v" : "litnm_pl2_o4_v";
-            else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl2_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_pl2_fast_f")) {
+                vs = two_only ? "litnm_pl2_o2_v" : "litnm_pl2_o4_v";
+                fs = "litnm_pl2_o_fast_f";
+            } else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl1_v")) vs = "litnm_spec_pl1_o_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl2_v")) vs = two_only ? "litnm_spec_pl2_o2_v" : "litnm_spec_pl2_o4_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl1_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_spec_pl1_fast_f")) {
+                vs = "litnm_spec_pl1_o_v";
+                fs = "litnm_spec_pl1_o_fast_f";
+            } else if (!strcmp(p->vname, "litnm_spec_pl2_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
+                vs = two_only ? "litnm_spec_pl2_o2_v" : "litnm_spec_pl2_o4_v";
+                fs = "litnm_spec_pl2_o_fast_f";
+            } else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
             else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = one ? "litnm_plv1_o_nosh_v" : (two_only ? "litnm_plv2_o_nosh_v" : "litnm_plv_o_nosh_v");
             else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = one ? "litnm_spec_plv1_o_nosh_v" : (two_only ? "litnm_spec_plv2_o_nosh_v" : "litnm_spec_plv_o_nosh_v");
             else if (!strcmp(p->vname, "litnm_plv_v")) vs = one ? "litnm_plv1_o_v" : (two_only ? "litnm_plv2_o_v" : "litnm_plv_o_v");
@@ -1281,7 +1287,10 @@ int gfx_program_cpuskin(int idx) {
 static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] = {
     {"effect_v", "effect_add_f", 1, 3},
     {"effect_v", "effect_add_f", 2, 3},
+    {"effect_v", "effect_at_f", 1, 0},
     {"effect_v", "effect_at_f", 2, 0},
+    {"particle_v", "effect_add_f", 11, 3},
+    {"particle_v", "effect_f", 11, 1},
     {"effect_v", "effect_f", 1, 1},
     {"effect_v", "effect_f", 2, 0},
     {"effect_v", "effect_f", 2, 1},
@@ -1308,7 +1317,11 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect2_v", "effect2_f", 1, 1}, /* T-EFFECT2: with effect_fast only */
     {"effect2_v", "effect2_pa_f", 1, 1},
     {"effect2_v", "effect2_f", 2, 1},
+    {"effect2_v", "effect2_f", 2, 274},
+    {"effect2_v", "effect2_f", 3, 1},
     {"effect2_v", "effect2_pa_f", 2, 1},
+    {"particle2_v", "effect2_f", 11, 1},
+    {"particle2_v", "effect2_pa_f", 11, 1},
     {"effect2_add_v", "effect2_add_f", 1, 3},
     {"effect2_add_v", "effect2_add_f", 2, 3},
     {"effect2_add_v", "effect2_pa_add_f", 1, 3},
@@ -1316,6 +1329,9 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"particle2_add_v", "effect2_add_f", 11, 3},
     {"particle2_add_v", "effect2_pa_add_f", 11, 3},
     {"effect2_fit_v", "effect2_fit_f", 1, 1},
+    {"effect2_fit_v", "effect2_fit_f", 1, 3},
+    {"effect2_fit_v", "effect2_fit_pa_f", 1, 1},
+    {"effect2_fit_v", "effect2_fit_pa_f", 1, 3},
     {"effect2_fit_v", "effect2_fit_f", 2, 1},
     {"effect2_fit_v", "effect2_fit_f", 2, 3},
     {"effect2_fit_v", "effect2_fit_pa_f", 2, 1},
@@ -1332,6 +1348,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"grass_v", "lit_nosh_f", 1, 0},
     {"lit_pl4_v", "lit_at_f", 2, 0},
     {"lit_pl4_v", "lit_at_f", 2, 1},
+    {"lit_pl4_v", "lit_decal_at_f", 2, 1},
     {"lit_pl4_v", "lit_f", 1, 0},
     {"lit_pl4_v", "lit_f", 2, 0},
     {"lit_pl4_v", "lit_f", 2, 1},
@@ -1345,16 +1362,19 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"lit_skin_v", "lit_nosh_f", 3, 1},
     {"lit_v", "lit_at_f", 2, 0},
     {"lit_v", "lit_at_f", 2, 1},
+    {"lit_v", "lit_decal_at_f", 2, 1},
     {"lit_v", "lit_f", 1, 0},
     {"lit_v", "lit_f", 2, 0},
     {"litnm_pl2_v", "litnm_pl2_f", 2, 0},
     {"litnm_pl2_v", "litnm_pl2_f", 2, 1},
+    {"litnm_pl2_v", "litnm_pl2_glow_f", 2, 0},
     {"litnm_skin_pl2_v", "litnm_pl2_fast_nosh_f", 3, 0},
     {"litnm_skin_pl2_v", "litnm_pl2_fast_nosh_f", 3, 1},
     {"litnm_skin_v", "litnm_fast_nosh_f", 3, 0},
     {"litnm_skin_v", "litnm_fast_nosh_f", 3, 1},
     /* skinned armour specular + its shadow-free twin (abi_pair, gfx_program_skin_nosh) */
     {"litnm_skin_spec_v", "litnm_spec_fast_nosh_f", 3, 0},
+    {"litnm_skin_spec_v", "litnm_spec_fast_nosh_f", 3, 1},
     {"litnm_skin_spec_nosh_v", "litnm_spec_fast_nosh_f", 3, 0},
     /* T-CHARS actor programs (gfx_resource.c abi_pair: HAIR, FACEGEN, SKIN tint, model-space normals) */
     {"lit_skin_hair_v", "lit_at_nosh_f", 3, 0},
@@ -1482,26 +1502,42 @@ static void programs_prewarm(void) {
                 int ff = gfx_program_fast_frag(pi);
                 if (ff >= 0) {
                     made++;
-                    if (gfx_program(ff)->draw.param && gfx_program_inst(ff) >= 0) twins++;
+                    if (gfx_program_inst(ff) >= 0) twins++;
                 }
             }
             if (g_gfx.cpu_skin) { /* T-NEON cpu_skin static uDraw twin prewarm */
                 int base = g_gfx.fast_frag && gfx_program_fast_frag(pi) >= 0 ? gfx_program_fast_frag(pi) : pi;
                 if (gfx_program_cpuskin(base) >= 0) made++;
             }
-            if (g_gfx.pl1_spec) { /* T-NEON2 (Plan #5) _pl1 single-light twins */
+            if (g_gfx.pl1_spec) { /* T-NEON2 (Plan #5) _pl1 single-light twins (+ fast_frag / nosh / inst) */
                 int p1 = gfx_program_pl1(pi);
                 if (p1 >= 0) {
                     made++;
-                    if (g_gfx.fast_frag && gfx_program_fast_frag(p1) >= 0) made++;
-                    if (gfx_program_dither(p1) >= 0) made++;
+                    int p1f = g_gfx.fast_frag ? gfx_program_fast_frag(p1) : -1;
+                    int p1use = p1f >= 0 ? p1f : p1;
+                    if (p1f >= 0) made++;
+                    if (gfx_program_inst(p1use) >= 0) twins++;
+                    int p1nsh = gfx_program_nosh(p1use);
+                    if (p1nsh >= 0) {
+                        made++;
+                        if (gfx_program_inst(p1nsh) >= 0) twins++;
+                    }
+                    if (k_prewarm[i].blend == GFX_BLEND_NONE && gfx_program_dither(p1) >= 0) made++;
                 }
             }
-            if (g_gfx.light_sets) { /* T-LIGHTSETS per-vertex lit twins */
+            if (g_gfx.light_sets) { /* T-LIGHTSETS per-vertex lit twins (+ fast_frag / nosh / inst) */
                 int pv = gfx_program_plv(pi);
                 if (pv >= 0) {
                     made++;
-                    if (g_gfx.fast_frag && gfx_program_fast_frag(pv) >= 0) made++;
+                    int pvf = g_gfx.fast_frag ? gfx_program_fast_frag(pv) : -1;
+                    int pvuse = pvf >= 0 ? pvf : pv;
+                    if (pvf >= 0) made++;
+                    if (gfx_program_inst(pvuse) >= 0) twins++;
+                    int pvnsh = gfx_program_nosh(pvuse);
+                    if (pvnsh >= 0) {
+                        made++;
+                        if (gfx_program_inst(pvnsh) >= 0) twins++;
+                    }
                 }
             }
             if (g_gfx.foliage_nosoft) { /* T-NEON2 (Plan #5) soft-light-free foliage twins (+ instanced, AT split & dither) */
@@ -1541,7 +1577,7 @@ static void programs_prewarm(void) {
                         int ffnsh = gfx_program_nosh(ff);
                         if (ffnsh >= 0) {
                             made++;
-                            if (gfx_program(ffnsh)->draw.param && gfx_program_inst(ffnsh) >= 0) twins++;
+                            if (gfx_program_inst(ffnsh) >= 0) twins++;
                         }
                         if (gfx_program_skin_nosh(ff) >= 0) made++;
                     }

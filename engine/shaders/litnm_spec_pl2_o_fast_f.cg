@@ -1,0 +1,6 @@
+/* Opaque shadowed 2-light omni specular normal-mapped fragment (fog.a in vAmb.w -> PA 19 -> 18). */
+#define OSK_SPEC 1
+#define OSK_PL2 1
+#define OSK_FAST_FRAG 1
+#define OSK_SPEC_PL2_PACK 1
+#include "inc_litnm_frag.cg"

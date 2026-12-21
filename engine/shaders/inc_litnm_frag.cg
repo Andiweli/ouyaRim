@@ -24,8 +24,8 @@
  *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
 #include "inc_common.cg"
 
-#if defined(OSK_SNOW) || (defined(OSK_SPEC) && !defined(OSK_EYE) && (defined(OSK_PL1) || defined(OSK_PL2)))
-#define OSK_VC half4 /* a = snow coverage (OSK_SNOW) or packed vHalfTS.x (OSK_SPEC_PACKED) */
+#if defined(OSK_SNOW) || defined(OSK_PL2_PACKFOG) || (defined(OSK_SPEC) && !defined(OSK_EYE) && (defined(OSK_PL1) || defined(OSK_PL2)))
+#define OSK_VC half4 /* a = snow coverage (OSK_SNOW), fog.g (OSK_PL2_PACKFOG), or packed vHalfTS.x (OSK_SPEC_PACKED) */
 #else
 #define OSK_VC half3
 #endif
@@ -37,12 +37,15 @@
 #endif
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD2,
-           half4 vSunTS : TEXCOORD3, half4 vFog : TEXCOORD4,
+           half4 vSunTS : TEXCOORD3,
+#ifndef OSK_PL2_PACKFOG
+           half4 vFog : TEXCOORD4,
+#endif
 #ifdef OSK_SPEC
 #ifdef OSK_SPEC_PACKED
-#if defined(OSK_PL1) && !defined(OSK_NO_SHADOW)
+#if defined(OSK_PL1) && !defined(OSK_NO_SHADOW) && !defined(OSK_SPEC_PL1_PACK)
            half2 vHalfTS : TEXCOORD8,
-#elif defined(OSK_PL2) && !defined(OSK_NO_SHADOW)
+#elif defined(OSK_PL2) && !defined(OSK_NO_SHADOW) && !defined(OSK_SPEC_PL2_PACK)
            half2 vHalfFog : TEXCOORD8,
 #endif
 #elif defined(OSK_EYE)
@@ -59,8 +62,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #endif
 #ifdef OSK_PL2
-#ifdef OSK_SPEC_PACKED
-           half4 vL0 : TEXCOORD5, half4 vL1 : TEXCOORD6, /* w = vHalfTS.y, vHalfTS.z */
+#if defined(OSK_SPEC_PACKED) || defined(OSK_PL2_PACKFOG)
+           half4 vL0 : TEXCOORD5, half4 vL1 : TEXCOORD6, /* w = vHalfTS.yz or fog.b + u_recv */
 #else
            half3 vL0 : TEXCOORD5, half3 vL1 : TEXCOORD6,
 #endif
@@ -155,7 +158,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #if defined(OSK_SS) || defined(OSK_NO_SHADOW)
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS.xyz));
 #else
-#ifdef OSK_LITNM_PREFOG
+#ifdef OSK_PL2_PACKFOG
+    half sv = osk_shadow_vis_floor(sh_m, vL1.w, vSunTS.a);
+#elif defined(OSK_LITNM_PREFOG)
     half sv = osk_shadow_vis_floor(sh_m, vFog.a, vSunTS.a);
 #else
     half sv = osk_shadow_vis_floor(sh_m, (half)vShPos.z, vSunTS.a);
@@ -193,6 +198,14 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_SPEC
     {
+#ifdef OSK_SPEC_PL1_PACK
+        half3 hts = half3(vVC.w, vL0.w, vAmb.w);
+        half h2 = max(dot(hts, hts), (half)0.0001);
+        half inv_h = rsqrt(h2);
+        half fog_a = max(h2 * inv_h - (half)0.0625, (half)0.0);
+        half nh = saturate(dot(n, hts) * inv_h);
+        half sp_k = nm.a * (sv * fog_a);
+#else
 #ifdef OSK_SPEC_PACKED
 #ifdef OSK_PL1
 #ifdef OSK_NO_SHADOW
@@ -206,6 +219,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         half3 hts = half3(vVC.w, vL0.w, vL1.w);
 #ifdef OSK_NO_SHADOW
         half sp_k = nm.a * vFog.a;
+#elif defined(OSK_SPEC_PL2_PACK)
+        half sp_k = nm.a * (sv * vAmb.w);
 #else
         half sp_k = nm.a * (sv * vHalfFog.x);
 #endif
@@ -226,6 +241,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #endif
         half nh = saturate(dot(n, hts)); /* n is already normalized when OSK_SPEC is active */
+#endif
         half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * sp_k;
         c += (half3)uFrame[OSK_F_SUN_COLOR].rgb * ((half3)uMat[OSK_M_SPEC].rgb * s);
     }
@@ -236,10 +252,18 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         c += env_t * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
-#ifdef OSK_LITNM_PREFOG
+#ifdef OSK_PL2_PACKFOG
+    c = osk_grade(c + half3(vAmb.w, vVC.w, vL0.w));
+    return half4(c, d.a);
+#elif defined(OSK_LITNM_PREFOG)
     c = osk_grade(osk_add_fog(c, vFog));
+#if defined(OSK_SPEC_PL1_PACK) || defined(OSK_SPEC_PL2_PACK)
+    return half4(c, d.a);
+#else
+    return half4(c, d.a * vAmb.a);
+#endif
 #else
     c = osk_grade(osk_apply_fog(c, vFog));
-#endif
     return half4(c, d.a * vAmb.a);
+#endif
 }

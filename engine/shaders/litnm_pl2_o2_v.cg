@@ -1,5 +1,6 @@
-/* Normal-mapped + 2 omni point lights per pixel (shadowed). */
+/* Normal-mapped + 2 omni point lights per pixel (shadowed, opaque packed vFog -> PA 16). */
 #define OSK_PL2 1
 #define OSK_PL2_ONLY 1
 #define OSK_PL_OMNI 1
+#define OSK_PL2_PACKFOG 1
 #include "inc_litnm_vert.cg"
