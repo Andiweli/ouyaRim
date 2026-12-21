@@ -13148,7 +13148,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             F->weather_spgd[7] = g ? g->rotation_velocity : 0.f;
             F->weather_spgd[8] = g ? g->initial_rotation : 0.f;
             /* C6: its texture (skyfx.osk), loaded only while it falls; 0 until resident (the plain shapes meanwhile) */
-            F->weather_spgd_tex = (g && g->texture_key && F->weather_precip > 0.f) ? sky_layer_texture(g->texture_key) : 0;
+            F->weather_spgd_tex = (g && g->type != 0 && g->texture_key && F->weather_precip > 0.f) ? sky_layer_texture(g->texture_key) : 0;
         }
     }
     emit_frame();

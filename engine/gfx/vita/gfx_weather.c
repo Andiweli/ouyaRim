@@ -9,8 +9,10 @@
  * without a texture. One draw per frame, alpha blended after the translucent pass, depth tested (walls, roofs and the
  * ground hide it), index count scaled with the intensity: a drizzle costs a fraction of a storm. Nothing indoors, on
  * the maps, under cover (OskGfxWeather.cover from the producer's upward ray) or without precipitation.
- * C6: with the SPGD's texture resident (OskGfxWeather.spgd_texture: FXRaindrops, FXSnowSoftSub, IceShards01) precip_tex_v
- * / precip_tex_f draw each particle as one cell of its sub-texture grid, flakes turning, instead of the plain shapes. */
+ * C6: with the SPGD's texture resident (OskGfxWeather.spgd_texture: FXSnowSoftSub, IceShards01, FXPineDroppingsSM)
+ * precip_tex_v / precip_tex_f draw each flake as one cell of its sub-texture grid, turning, instead of the plain dot.
+ * Rain keeps the plain streak: FXRaindrops' streaks are one texel wide in 8-texel cells, so Skyrim's quads (SPGD size
+ * 0.35 x 2.0) cost about 14 times the fill of the streak they show. */
 #include <math.h>
 #include <string.h>
 
@@ -26,6 +28,10 @@
 #define RAIN_STREAK 72.0f
 #define RAIN_WIDTH 0.9f
 #define SNOW_SIZE 3.2f
+/* C6, a flake from the SPGD texture (FXSnowSoftSub, IceShards01, FXPineDroppingsSM): the cell's flake covers about half
+ * of it and its alpha peaks at 0.53 (FXSnowSoftSub), so the quad is twice the plain dot and the opacity above 1. */
+#define SNOW_TEX_SIZE 2.0f
+#define SNOW_TEX_ALPHA 1.6f
 /* The constants above are the look of the shipped overcast records (SPGD RainParticles: gravity 675, size 0.35 x 2,
  * box 1300, density 1; SnowParticlesMed: gravity 100, size 1, box 740, density 3). Any other SPGD scales them by its
  * ratio to those: BlackreachSnow (gravity 0.1, size 0.4, density 14) floats, SovngardeStardust (11, 0.32, 90) drifts,
@@ -184,13 +190,15 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
         mb->v[OSK_M_EMIT][c] = snow ? 0.95f * light : (0.55f + 0.05f * (f32)c) * light;
     }
     mb->v[OSK_M_EMIT][3] = snow ? 0.85f : 0.30f + 0.25f * amount;
-    const int tex = spgd && s_w.spgd_texture && s_prog_tex >= 0;
-    if (tex) { /* the SPGD's sub-texture grid and flake spin */
+    const int tex = spgd && snow && s_w.spgd_texture && s_prog_tex >= 0;
+    if (tex) { /* the SPGD's sub-texture grid and flake spin; the flake fills about half its cell, at most 0.53 alpha */
+        mb->v[OSK_M_PARAMS][0] *= SNOW_TEX_SIZE;
+        mb->v[OSK_M_EMIT][3] = SNOW_TEX_ALPHA;
         const f32 kd = 3.14159265f / 180.0f;
         mb->v[OSK_M_UV][0] = s_w.spgd_subtex[0] >= 1.0f ? s_w.spgd_subtex[0] : 1.0f;
         mb->v[OSK_M_UV][1] = s_w.spgd_subtex[1] >= 1.0f ? s_w.spgd_subtex[1] : 1.0f;
-        mb->v[OSK_M_UV][2] = snow ? s_w.spgd_rotation[0] * kd : 0.0f;
-        mb->v[OSK_M_UV][3] = snow ? s_w.spgd_rotation[1] * kd : 0.0f;
+        mb->v[OSK_M_UV][2] = s_w.spgd_rotation[0] * kd;
+        mb->v[OSK_M_UV][3] = s_w.spgd_rotation[1] * kd;
     }
     memset(&s_sub, 0, sizeof s_sub);
     s_sub.diffuse = tex ? s_w.spgd_texture : 0;
