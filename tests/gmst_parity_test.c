@@ -62,6 +62,7 @@ static void check(const char *module, const void *def, size_t size, SetFn set, c
         if (!strcmp(kKept[i], name)) return;
     if (!probe(def, size, set, name, &v)) return;
     checked++;
+    if (getenv("OSK_GMST_LIST")) printf("%-9s %-40s %g\n", module, name, (double)v);
     const float tol = fabsf(t->value) * 1e-4f + 1e-6f;
     if (fabsf(v - t->value) > tol) {
         printf("FAIL %s %s: default %g, Skyrim %g (%s)\n", module, name, (double)v, (double)t->value, t->esm ? "esm" : "exe");

@@ -1763,7 +1763,12 @@ static void door_loading_check(void) {
             DR.solid_us = 0;
             DR.visual_frames = 0;
             DR.done++;
-            if (DR.save_on_arrival) osk_save_request_autosave((OskAutosaveReason)DR.save_on_arrival), DR.save_on_arrival = 0;
+            if (DR.save_on_arrival) {
+                const int ok = osk_save_request_autosave((OskAutosaveReason)DR.save_on_arrival);
+                OSK_LOGI("app: autosave on arrival (%s)%s", DR.save_on_arrival == OSK_AUTOSAVE_CELL ? "load door" : "fast travel",
+                         ok ? "" : ": off in the settings");
+                DR.save_on_arrival = 0;
+            }
             DR.phase = OSK_APP_TRANSITION_FADE_IN;
             DR.t = 0;
             if (s_ng_load == 2) { /* the new game's load: black until the opening's own fade (FadeOutGame) */
