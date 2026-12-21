@@ -1640,6 +1640,11 @@ int osk_app_activate(void) {
     }
     return door_go(DR.target);
 }
+/* A door the player used whose scripts blocked it, for a moment: DefaultNoFollowDoorScript (the Underforge, 2657 blocked
+ * tries in one main-quest run) answers the player's OnActivate with Activate(player, true), which goes through. */
+static OskDoorLink s_door_held;
+static f32 s_door_held_t;
+static int s_door_default; /* door_go_ex: the scripts have had it, through */
 /* Through a door to where it leads. */
 static int door_go_ex(const OskDoorLink *l, int is_auto) {
     Travel d;
@@ -1654,7 +1659,9 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
         if (lv && !unlock(l->ref_form_id, lv)) return 0;
         /* issue #4: a script's BlockActivation holds the door shut (MQ101 stage 250 on Helgen Keep's doors: the
          * alias script shows "The door is blocked from the other side."); the scripts heard it, nobody goes through */
-        if (!osk_quest_activate(qs, l->ref_form_id, 0x14u)) {
+        if (!s_door_default && !osk_quest_activate(qs, l->ref_form_id, 0x14u)) {
+            /* the scripts may still let the player through (Activate(player, true)): qcb_default_activate */
+            s_door_held = *l, s_door_held_t = 3.f;
             OSK_LOGI("app: door %08x: activation blocked", (unsigned)l->ref_form_id);
             return 0;
         }
@@ -9911,6 +9918,11 @@ static s32 qcb_equipped_type(void *user, u32 actor, int hand) {
     if (osk_actors_heard(actor, &h)) return h.armed ? 1 : 0;
     return -1;
 }
+static u32 s_default_act;
+static void qcb_default_activate(void *user, u32 ref, u32 actor) {
+    (void)user;
+    if (actor == 0x14u) s_default_act = ref; /* quest_step takes it: no travel from inside the script VM */
+}
 static int qcb_save_request(void *user, int autosave) {
     (void)user;
     osk_save_request_autosave(autosave ? OSK_AUTOSAVE_SCRIPT : OSK_AUTOSAVE_REQUEST_SAVE);
@@ -10048,6 +10060,7 @@ static void quest_step(f32 dt, const OskInput *in) {
             qcb.weather_class = qcb_weather_class;
             qcb.equipped_type = qcb_equipped_type;
             qcb.save_request = qcb_save_request;
+            qcb.default_activate = qcb_default_activate;
             qcb.relationship = qcb_relationship;
             qcb.perk_entry = qcb_perk_entry;
             qcb.service = qcb_service;
@@ -10083,6 +10096,15 @@ static void quest_step(f32 dt, const OskInput *in) {
      * good part of a loading screen's frames and little of the game's */
     if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 300u);
     osk_quest_update(dt, A.player.pos, DR.phase != OSK_APP_TRANSITION_NONE ? 1500u : 800u);
+    if (s_door_held_t > 0.f) s_door_held_t -= dt;
+    if (s_default_act && s_door_held_t > 0.f && s_default_act == s_door_held.ref_form_id && DR.phase == OSK_APP_TRANSITION_NONE) {
+        const OskDoorLink l = s_door_held; /* the door's scripts let the player through: Activate(player, true) */
+        s_door_held_t = 0.f;
+        s_door_default = 1;
+        door_go(&l);
+        s_door_default = 0;
+    }
+    s_default_act = 0;
     prop_anims_frame(dt);
     touches_frame(dt);
     hazards_frame(dt);
@@ -12782,6 +12804,15 @@ static void bot_frame(f32 dt) {
         }
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
+    } else if (MQ.on && !BOT.t.door && BOT.stuck_t >= 5.f && dx * dx + dy * dy < 450.f * 450.f &&
+               fabsf(BOT.t.pos[2] - A.player.pos[2]) < 300.f && BOT.act_t <= 0.f) {
+        /* the main-quest run, held off a person it can see (Balgruuf on his throne, 400 units away, past the dais it
+         * cannot climb round): talk from here */
+        OskActorState as;
+        BOT.act_t = 2.f;
+        if (osk_actors_get_loaded(BOT.t.alias_ref, &as) && !as.dead && !as.combat && !osk_quest_actor_in_scene(qs, BOT.t.alias_ref) &&
+            osk_dialogue_begin(BOT.t.alias_ref))
+            OSK_LOGI("mq: talking to %08x from %.0f away", (unsigned)BOT.t.alias_ref, (double)sqrtf(dx * dx + dy * dy));
     }
     if (BOT.t.alias_ref == 0x000e24c3u && !BOT.n && A.player.pos[2] > 8800.f && hypotf(A.player.pos[0] - 14900.f, A.player.pos[1] + 83400.f) < 330.f) {
         /* Helgen's tower: the way to the inn is through the hole, not through the wall beside it */

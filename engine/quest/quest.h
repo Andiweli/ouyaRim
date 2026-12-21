@@ -671,6 +671,9 @@ typedef struct OskQuestCallbacks {
     /* Actor.PathToReference: start walking; call osk_quest_path_done(qs, stack, arrived) when it ends. 1 = started */
     int (*path_to)(void *user, u32 actor, u32 target, f32 walk_run, u32 stack);
     int (*save_request)(void *user, int autosave);       /* 1 = taken; else osk_quest_take_save_request reports it */
+    /* ObjectReference.Activate(actor, abDefaultProcessingOnly = true) on `ref`: what the game does with it unscripted,
+     * past its BlockActivation (DefaultNoFollowDoorScript lets the player through a door it keeps followers out of). */
+    void (*default_activate)(void *user, u32 ref, u32 actor);
     /* RELA between two NPC_ bases (b 0: the i-th relationship of a; returns 0 past the end). */
     int (*relationship)(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRelation *out);
     /* Perk entry point `entry` of `actor` (PERK entry ids: 43 player intimidation, 46 bribe amount, ...) applied to value. */
