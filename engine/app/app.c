@@ -12770,6 +12770,13 @@ static int mq_talked_out(u32 ref) {
         if (s_mq_out[i].ref == ref && s_mq_out[i].until > s_mq_clock) return 1;
     return 0;
 }
+/* someone with a line of the quest (*(u32 *)user) not heard yet, alive, not talked out (osk_quest_alias_targets) */
+static int mq_talked_out(u32 ref);
+static int mq_has_new_line(void *user, u32 ref) {
+    OskActorState as;
+    if (mq_talked_out(ref) || (osk_actors_get_loaded(ref, &as) && (as.dead || as.combat))) return 0;
+    return osk_dialogue_quest_topic(ref, *(const u32 *)user) != 0;
+}
 static void mq_talked_out_add(u32 ref) {
     u32 k = 0;
     for (u32 i = 0; i < 8; i++)
@@ -12945,6 +12952,9 @@ static void mq_frame(f32 dt) {
                 for (u32 i = 0; i < v->nchoices && pick < 0; i++) {
                     u32 n = 0;
                     for (u32 k = 0; k < MQ.nsaid && k < 16; k++) n += MQ.said[k] == v->choice_topic[i];
+                    /* not a follower's orders: "Wait here." to Esbern on the way to Riverwood left him in the Ratway
+                     * (MQ203 10 forced) */
+                    if (osk_dialogue_topic_quest(v->choice_topic[i]) == 0x000750BAu) continue; /* DialogueFollower */
                     if ((pass || v->choice_script[i]) && v->choice_new[i] && n < 2 && (!v->choice_check[i].kind || v->choice_check[i].passes)) pick = (int)i;
                 }
             if (pick < 0) {
@@ -13493,6 +13503,47 @@ static void bot_frame(f32 dt) {
          * Elder Scroll is; the run stood on the summit for good) */
         for (u32 i = 0; only_mq && !BOT.have && i < n; i++)
             if (t[i].in_player_space && mq_quest(qs, t[i].quest) && !mq_talked_out(t[i].alias_ref) && !mq_superseded(qs, t, n, i)) BOT.t = t[i], BOT.have = 1;
+        static u32 ask_ref, ask_sig; /* the one he went to ask: kept till the stage moves (the walk to the Ragged Flagon
+                                      * outlasted Brynjolf's talked-out time, and back he went) */
+        if (ask_ref && ask_sig != MQ.sig) ask_ref = 0;
+        if (MQ.on && MQ.since > 60.f && (!BOT.have || ask_ref || (BOT.t.alias_ref && mq_talked_out(BOT.t.alias_ref)))) {
+            /* the one the quest points at has nothing new to say: someone here with a line of this quest not heard yet, as a
+             * player asks round (MQ202 10: Brynjolf's own topic waits for his job to be done; Keerava, behind the bar of the
+             * same inn, tells where the old man went: forced in every run) */
+            const u32 q = mq_current(qs);
+            u32 best = 0;
+            f32 best_d = 2500.f, bp[3] = {0};
+            for (u32 i = 0; q && i < 64; i++) {
+                OskActorInfo ai;
+                if (!osk_actors_debug_info(i, &ai) || ai.dead || ai.combat || ai.ref_id == 0x14u || mq_talked_out(ai.ref_id)) continue;
+                const f32 d = ai.ref_id == ask_ref ? 0.f : hypotf(ai.pos[0] - A.player.pos[0], ai.pos[1] - A.player.pos[1]);
+                if (d >= best_d || fabsf(ai.pos[2] - A.player.pos[2]) > 400.f || !osk_dialogue_quest_topic(ai.ref_id, q)) continue;
+                best = ai.ref_id, best_d = d, memcpy(bp, ai.pos, 12);
+            }
+            static u32 told;
+            if (best) {
+                if (told != best) told = best, OSK_LOGI("mq: %08x has a line of %s not heard yet (%.0f away): to them", (unsigned)best, osk_quest_edid(qs, q), (double)best_d);
+                ask_ref = best, ask_sig = MQ.sig;
+                memset(&BOT.t, 0, sizeof BOT.t);
+                BOT.t.quest = q, BOT.t.alias_ref = best, BOT.t.in_player_space = 1, BOT.have = 1;
+                BOT.t.world = DR.interior ? 0 : DR.cur_world, BOT.t.cell = DR.interior ? DR.interior_cell : 0;
+                memcpy(BOT.t.pos, bp, sizeof bp);
+            } else if (q) {
+                /* no one here: one of the quest's own people elsewhere (MQ202 10: Brynjolf kept in his market scene by the
+                 * job he gave; Vekel in the Ragged Flagon knows where the old man is) */
+                OskQuestTarget at[8];
+                u32 qq = q;
+                const u32 na = osk_quest_alias_targets(qs, q, mq_has_new_line, &qq, at, OSK_ARRAY_COUNT(at));
+                u32 k = 0;
+                for (u32 i = 1; i < na; i++)
+                    if ((at[i].in_player_space && !at[k].in_player_space) || (at[i].alias_ref == ask_ref && at[i].in_player_space)) k = i;
+                if (na && at[k].in_player_space) {
+                    if (told != at[k].alias_ref) told = at[k].alias_ref, OSK_LOGI("mq: %08x of %s has a line not heard yet: on the way to them", (unsigned)at[k].alias_ref, osk_quest_edid(qs, q));
+                    BOT.t = at[k], BOT.have = 1;
+                    ask_ref = at[k].alias_ref, ask_sig = MQ.sig;
+                } else ask_ref = 0;
+            }
+        }
         if (MQ.on) { /* one of the main quest will come and greet him by a place (a force greet): there, and wait (MQ204 95:
                       * Paarthurnax circling the summit lands by his word wall for one within 1200; the run stood 2400 off
                       * on its way to an old objective down the mountain, 300 s) */
@@ -13781,6 +13832,17 @@ static void bot_frame(f32 dt) {
             /* the main-quest run talks to the person itself: the crosshair over his shoulder found Alvor's forge
              * (the smithing menu stayed open for 13 minutes on the Vita) */
             const int loaded = MQ.on && !BOT.t.door && osk_actors_get_loaded(BOT.t.alias_ref, &as);
+            /* a minute of presses on one person and the stage still where it was: as talked out (Brynjolf held in TG00's
+             * market scenes by the job he gave said no, then let each talk be cut short, MQ202 10: others know the way on) */
+            static u32 no_ref, no_sig;
+            static f32 no_t;
+            if (loaded && !as.dead) {
+                if (no_ref != BOT.t.alias_ref || no_sig != MQ.sig) no_ref = BOT.t.alias_ref, no_sig = MQ.sig, no_t = 0.f;
+                if ((no_t += 1.f) > 60.f) {
+                    no_t = 0.f, mq_talked_out_add(BOT.t.alias_ref);
+                    OSK_LOGI("mq: %08x: a minute of talk and the stage where it was: talked out", (unsigned)BOT.t.alias_ref);
+                }
+            }
             /* as the player's own press does: in a scene, only one walking somewhere does not stop for a chat (Brynjolf
              * selling his elixir in Riften's market stood in TG00's scene for good) */
             OskQuestAiDirective qd;

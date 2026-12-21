@@ -826,6 +826,8 @@ typedef struct OskQuestTarget {
 u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);
 /* Targets of every displayed, open objective of running quests; the HUD objective's quest first. */
 u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap);
+/* targets (with the way there, as an objective's) for the quest's reference aliases WANT accepts (NULL: all) */
+u32 osk_quest_alias_targets(OskQuestSys *qs, u32 quest, int (*want)(void *user, u32 ref), void *user, OskQuestTarget *out, u32 cap);
 
 typedef struct OskQuestQ3Stats {
     u32 kills, kill_events, kill_quests_started;

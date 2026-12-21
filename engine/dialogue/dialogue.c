@@ -348,6 +348,25 @@ u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
     return n;
 }
 
+/* The quest a topic (DIAL) belongs to (0: none / unknown). */
+u32 osk_dialogue_topic_quest(u32 topic) {
+    const OskRecDial *d = D.ok ? dial_of(topic) : NULL;
+    return d ? d->quest : 0;
+}
+
+/* A top-level topic of QUEST the speaker has a line for that has not been heard yet (0: none). */
+u32 osk_dialogue_quest_topic(u32 speaker, u32 quest) {
+    if (!D.ok || !speaker || !quest) return 0;
+    for (u32 i = 0; i < D.ntop; i++) {
+        const u32 f = dial_key(D.toplevel[i]);
+        const OskRecDial *d = dial_of(f);
+        if (!d || d->quest != quest) continue;
+        const u32 info = osk_dialogue_pick_info(f, speaker);
+        if (info && !osk_quest_info_said(D.qs, info)) return f;
+    }
+    return 0;
+}
+
 /* ---------------------------------------------------------------- voice */
 u32 osk_dialogue_voice_type(u32 speaker) {
     if (!D.ok) return 0;

@@ -587,6 +587,24 @@ u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestT
     return n;
 }
 
+u32 osk_quest_alias_targets(OskQuestSys *qs, u32 quest, int (*want)(void *user, u32 ref), void *user, OskQuestTarget *out, u32 cap) {
+    const OskRecQust *q = qrow(qs, quest);
+    if (!q || !out || !cap) return 0;
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    u32 n = 0;
+    osk_q_route_budget(1);
+    for (u32 i = 0; i < q->aliases.count && n < cap; i++) {
+        const u32 fill = qs->alias_fill[q->aliases.first + i];
+        if (a[i].kind == OSK_QALIAS_LOC || !fill || fill == OSK_PLAYER_REF || (want && !want(user, fill))) continue;
+        OskQuestTarget *t = &out[n];
+        memset(t, 0, sizeof *t);
+        t->quest = quest;
+        if (resolve_target(qs, q, (s32)a[i].id, 0, t) && t->alias_ref == fill) n++;
+    }
+    osk_q_route_budget(~0u);
+    return n;
+}
+
 u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
     u32 hud_quest = 0;
     char tmp[8];
