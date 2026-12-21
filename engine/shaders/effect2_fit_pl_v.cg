@@ -1,0 +1,4 @@
+/* effect2_fit_pl_v.cg - effect2_fit_v lit by the draw's point lights too (Effect_Lighting, osk_effect_light). */
+#define OSK_FIT 1
+#define OSK_EFFECT_PL 1
+#include "effect2_v.cg"

@@ -1407,6 +1407,22 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
             for (u32 q = 0; q < m; q++) inst[q].half *= shrink;
         pd->inst = inst;
         pd->count = m;
+        { /* the batch's bounds: box centre, then the farthest particle's reach */
+            f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, r2 = 0.f, hmax = 0.f;
+            for (u32 q = 0; q < m; q++)
+                for (int a = 0; a < 3; a++) {
+                    if (inst[q].pos[a] < lo[a]) lo[a] = inst[q].pos[a];
+                    if (inst[q].pos[a] > hi[a]) hi[a] = inst[q].pos[a];
+                }
+            for (int a = 0; a < 3; a++) pd->sphere[a] = m ? 0.5f * (lo[a] + hi[a]) : 0.f;
+            for (u32 q = 0; q < m; q++) {
+                const f32 dx = inst[q].pos[0] - pd->sphere[0], dy = inst[q].pos[1] - pd->sphere[1], dz = inst[q].pos[2] - pd->sphere[2];
+                const f32 d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > r2) r2 = d2;
+                if (inst[q].half > hmax) hmax = inst[q].half;
+            }
+            pd->sphere[3] = m ? sqrtf(r2) + 1.4143f * hmax : 0.f;
+        }
         OskDrawItem *it = &out->items[out->count++];
         memset(it, 0, sizeof *it);
         it->sort_key = sort_key(b->dist_sum / (f32)b->count, v);

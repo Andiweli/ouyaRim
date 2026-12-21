@@ -45,6 +45,7 @@ typedef struct OskLodCut {
 typedef struct OskParticleDraw {
     const void *inst;
     u32 count;
+    f32 sphere[4];        /* absolute world centre + radius around all of them (the light set of an Effect_Lighting batch) */
 } OskParticleDraw;
 
 typedef struct OskDrawItem {
