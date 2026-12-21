@@ -35,6 +35,7 @@
 #include "app/host/ui_shots.h"
 #include "app/app.h"
 #include "app/app_magic.h"
+#include "game/player_body.h"
 #include "ui/ui_console.h"
 #include "app/people.h"
 #include "app/route.h"
@@ -985,6 +986,7 @@ int main(int argc, char **argv) {
     if (travel && osk_app_travel(travel_world, travel_int, travel_pos, travel_h) != OSK_OK)
         fprintf(stderr, "travel destination not found\n");
     if (autoloot) osk_app_items_autoloot(1);
+    if (getenv("OSK_BODY_TRACE")) osk_body_trace(1);
     if (menus && ui_shots_init(menus, data) != 0) { fprintf(stderr, "cannot open %s\n", menus); return 1; }
     if (new_game) osk_app_new_game(1);
     f32 race_open_t = 0.f;
@@ -1097,6 +1099,24 @@ int main(int argc, char **argv) {
             if (f + 1 == frames)
                 printf("ground audit: %u actor checks, sunk %u (max %.1f), floating %u (max %.1f)\n", gc, gs, (double)gsm, gf,
                        (double)gfm);
+        }
+        { /* OSK_SHOTS="F1 F2 ..." (frames): pictures of the game frame, OSK_SHOT_DIR/shot_<frame>.png (soft_draw.h) */
+            static const char *shots;
+            static int init;
+            if (!init) init = 1, shots = getenv("OSK_SHOTS");
+            for (const char *p = shots; p && *p;) {
+                char *e;
+                const long want = strtol(p, &e, 10);
+                if (e == p) break;
+                if (want == (long)f) {
+                    char png[512];
+                    const char *dir = getenv("OSK_SHOT_DIR");
+                    snprintf(png, sizeof png, "%s/shot_%05d.png", dir ? dir : ".", f);
+                    printf("shot: %s %s\n", png, ui_shots_world(&F->view, &F->draws, png) ? "FAILED" : "written");
+                }
+                p = e;
+                while (*p == ' ' || *p == ',') p++;
+            }
         }
         if (menus && (f > 900 || (f > 150 && F->fade <= 0.f))) { /* the game has settled */
             OskUiContext c;

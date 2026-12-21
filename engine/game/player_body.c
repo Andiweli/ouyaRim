@@ -1202,6 +1202,31 @@ static int mag_is_chained_clip(int prev, int next) {
     return 0;
 }
 
+/* osk_body_trace (osk-sim OSK_BODY_TRACE): one log line a frame for the drawn rig: the magic clip of each hand, its time,
+ * the blend, and where the magic nodes are (model space), to measure snaps between casting states. */
+static int s_body_trace;
+void osk_body_trace(int on) { s_body_trace = on; }
+static const char *mag_slot_name(int slot) {
+    if (slot < 0) return "-";
+    if (slot < MG_SHARED_COUNT) return kMagShared[slot];
+    const int h = (slot - MG_SHARED_COUNT) / MGH_COUNT, k = (slot - MG_SHARED_COUNT) % MGH_COUNT;
+    return kMagHand[h][k][0];
+}
+static void body_trace_line(const BRig *r, const OskBodyFrame *f, const int clip[2], const f32 t[2], const f32 blend[2]) {
+    static u32 frame;
+    frame++;
+    if (!s_body_trace) return;
+    f32 p[2][3] = {{0}};
+    for (int h = 0; h < 2; h++) {
+        const int b = h ? r->rmag_bone : r->lmag_bone;
+        if (b >= 0) p[h][0] = r->model[b][3], p[h][1] = r->model[b][7], p[h][2] = r->model[b][11];
+    }
+    OSK_LOGI("bodytrace %u %s L %d/%d %s %.3f %.2f | R %d/%d %s %.3f %.2f | lmag %.2f %.2f %.2f rmag %.2f %.2f %.2f", frame,
+             f->first_person ? "1P" : "3P", BH.hand[0].state, BH.hand[0].kind, mag_slot_name(clip[0]), (double)t[0], (double)blend[0],
+             BH.hand[1].state, BH.hand[1].kind, mag_slot_name(clip[1]), (double)t[1], (double)blend[1], (double)p[0][0], (double)p[0][1],
+             (double)p[0][2], (double)p[1][0], (double)p[1][1], (double)p[1][2]);
+}
+
 /* Pose of one rig into r->model. scale_t: 1st-person action clips are played over the 3rd-person clip's duration. */
 static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     u32 n = r->skel.bone_count;
@@ -1274,6 +1299,8 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     /* Per-hand magic animation overlay (left arm = r->arm_l, right arm = r->arm_r, or r->upper for dmag* dual casts):
      * keeps spell hands in Skyrim's open-palm magic stance & per-spell casting clips instead of punching or weapon grip. */
     const int active_rig = f->first_person ? (r == &B.r1) : (r == &B.r3);
+    int trace_clip[2] = {-1, -1};
+    f32 trace_t[2] = {0, 0};
     if (active_rig && B.mag_prev_fp != (u8)f->first_person) {
         B.mag_prev_fp = (u8)f->first_person;
         B.mag_last_valid = 0;
@@ -1294,6 +1321,7 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         }
         const u8 *masks[2] = {r->arm_l, r->arm_r};
         int frame_dmag = 0;
+        trace_clip[0] = trace_clip[1] = -1;
         for (int h = 0; h < 2; h++) {
             if (!BH.magic[h]) {
                 /* In 1st person, if only one hand holds a spell and the other hand has no weapon/shield, keep the
@@ -1310,6 +1338,8 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
             int mloop = 1, is_idle = 0;
             int mc = mag_pick_clip(r, h, f, &mt, &mloop, &is_idle);
             if (mc < 0) continue;
+            trace_clip[h] = mc, trace_t[h] = mt;
+            if (mc >= MG_DMAG_PRE_AIM_CON && mc < MG_SHARED_COUNT) trace_clip[1] = mc, trace_t[1] = mt;
             const int is_dmag = mc >= MG_DMAG_PRE_AIM_CON && mc < MG_SHARED_COUNT;
             if (is_dmag) frame_dmag = 1;
             if (is_dmag && h == 1) continue; /* dual-cast clip poses spine + both arms in a single upper-body pass */
@@ -1399,6 +1429,7 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     tail_pose(r, B.pa);
     osk_anim_model_matrices(&r->skel, B.pa, r->model);
     r->model_valid = 1;
+    if (active_rig) body_trace_line(r, f, trace_clip, trace_t, B.mag_xfade);
 }
 
 static void mat34_mul(const f32 *a, const f32 *b, f32 *o) {

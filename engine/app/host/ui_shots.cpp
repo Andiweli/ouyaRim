@@ -183,3 +183,13 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
     }
     return 1;
 }
+
+extern "C" int ui_shots_world(const OskFrameView *view, const OskDrawList *list, const char *png) {
+    std::vector<float> fb((size_t)960 * 544 * 3);
+    for (size_t i = 0; i < (size_t)960 * 544; i++) /* the sky's colour where nothing is drawn */
+        for (int k = 0; k < 3; k++) fb[i * 3 + k] = view->env_valid ? std::min(1.f, view->fog_color[k]) : 0.45f;
+    osk::soft_draw(fb, *view, *list);
+    std::vector<unsigned char> out(fb.size());
+    for (size_t i = 0; i < out.size(); i++) out[i] = (unsigned char)std::min(255.f, fb[i] * 255.f + 0.5f);
+    return osk::png_write(png, 960, 544, out.data()) ? 0 : 1;
+}
