@@ -870,6 +870,7 @@ int main(int argc, char **argv) {
             travel_h = (f32)atof(argv[++i]);
         }
     }
+    if (getenv("OSK_BOT")) still = 1; /* the test player walks by himself: no pushed stick */
     if (do_probe && !probe_interior && !have_xy) { /* spawn in the middle of the probed box */
         x = 0.5f * (probe[0] + probe[2]); y = 0.5f * (probe[1] + probe[3]); have_xy = 1;
     }
@@ -1002,6 +1003,25 @@ int main(int argc, char **argv) {
     /* T-WORLD summary: peaks over the run */
     u32 pk_res[3] = {0, 0, 0}, pk_cell_heap = 0, pk_incomplete_ms = 0, pk_lod_active = 0, first_complete_ms = 0, stall_frames = 0;
     for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
+        { /* main-quest run: OSK_MQ_SAVES=DIR keeps a save at the start of every main quest (DIR/MQ105.sav), to go back to */
+            static char mq_was[32];
+            const char *dir = osk_app_mq_state() == 1 ? getenv("OSK_MQ_SAVES") : NULL;
+            if (dir && strcmp(osk_app_mq_quest(), mq_was) && strcmp(osk_app_mq_quest(), "-")) {
+                char path[512];
+                snprintf(mq_was, sizeof mq_was, "%s", osk_app_mq_quest());
+                snprintf(path, sizeof path, "%s/%s.sav", dir, mq_was);
+                const u32 n = save_now();
+                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+            static u32 nearly;
+            if (dir && osk_app_mq_nearly_stuck() != nearly) { /* 30 s before a STUCK: DIR/stuck_<n>_<quest>.sav */
+                char path[512];
+                nearly = osk_app_mq_nearly_stuck();
+                snprintf(path, sizeof path, "%s/stuck_%u_%s.sav", dir, (unsigned)nearly, osk_app_mq_quest());
+                const u32 n = save_now();
+                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+        }
         OskInput in = {0};
         in.ly = still ? 0.f : 1.0f;         /* push forward */
         for (int k = 0; k < nact; k++)

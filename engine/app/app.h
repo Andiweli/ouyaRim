@@ -106,6 +106,7 @@ OskResult osk_app_init(const OskAppConfig *cfg);
 void osk_app_set_bot(int on); /* a test player follows the quest markers */
 /* main-quest run (OSK_BOT=mq): 0 off, 1 playing, 2 the main quest is complete; the main quest the player is on (editor id) */
 int osk_app_mq_state(void);
+u32 osk_app_mq_nearly_stuck(void);
 const char *osk_app_mq_quest(void);
 /* Test aid (issue #18): every `every` seconds, and when the actor `ref` (a dragon) lands or shouts, the view goes to it for
  * long enough to take a picture: from a place in the open near it, or every other time with the player's own eyes if he can

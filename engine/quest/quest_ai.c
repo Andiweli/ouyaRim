@@ -1375,6 +1375,18 @@ static int flee_step(OskQuestSys *qs, AiActor *a, f32 dt) {
 
 /* T-QUEST8: force greet, 1 = the player is not at the package's trigger location yet; goal = the wait location. Files
  * without these inputs: 0. A trigger "near self / current location" moves with the NPC. */
+/* The force greet's wait location (where the NPC hangs out until the player comes), 0 = it has none. */
+static int greet_wait_spot(OskQuestSys *qs, AiActor *a, Spot *out) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->leaf >= p->leaves.count) return 0;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    u32 r;
+    f32 rad;
+    for (u32 i = 0; i < lf->input_count; i++)
+        if (in[i].role == OSK_AIIN_ROLE_WAIT) return input_spot(qs, a, &in[i], out, &r, &rad);
+    return 0;
+}
 static int greet_waits(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (!p || a->used || a->leaf >= p->leaves.count) return 0;
@@ -1945,8 +1957,19 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         /* walk up to the player once it is around (same space, within sight), then open the package topic; the
          * conversation's INFO fragments move the quest on (MQ101 Ralof / Hadvar: stage 195 / 190) */
         Spot me, pl;
-        if (!ref_spot(qs, a->ref, &me) || !ref_spot(qs, OSK_PLAYER_REF, &pl) || !same_space(me.world, me.cell, pl.world, pl.cell))
+        if (!ref_spot(qs, a->ref, &me) || !ref_spot(qs, OSK_PLAYER_REF, &pl)) break;
+        if (!same_space(me.world, me.cell, pl.world, pl.cell)) {
+            /* the player is at the trigger but the greeter is in another space (Whiterun's gate guard stands in WhiterunWorld,
+             * his wait marker and the player are outside the gate in Tamriel): over there first, through the doors */
+            Spot w;
+            if (!greet_wait_spot(qs, a, &w) || !same_space(w.world, w.cell, pl.world, pl.cell)) w = pl;
+            memcpy(a->goal, w.pos, 12);
+            a->goal_world = w.world;
+            a->goal_cell = w.cell;
+            a->kind = OSK_QAI_DIR_GOTO;
+            move_step(qs, a, dt, 128.f);
             break;
+        }
         f32 d = dist2d(me.pos, pl.pos);
         if (d > 256.f) {
             if (d < AI_PLAYER_NEAR) {
@@ -2635,6 +2658,10 @@ static void scan(OskQuestSys *qs) {
     }
     if (qs->player_ai_driven) want_add(want, &nwant, OSK_PLAYER_REF);
     qnpk_want(qs, want, &nwant, 1); /* where the player is: before the alias package actors elsewhere take every slot */
+    /* issue #10: NPCs in no alias whose own package is a force greet now (Whiterun's gate guard). Only those near the player,
+     * so few; before the alias actors elsewhere, which fill every slot by then (the guard never got one: MQ102 stood at the
+     * locked gate) */
+    greeters_want(qs, want, &nwant);
     if (qs->nqapk) {
         /* Walk the pre-flattened qs->qapk table grouped by running quest priority: avoids O(nquest) binary searches
          * into qs->t.qapk and O(aliases) linear alias lookups on every 1-second scan! */
@@ -2681,8 +2708,6 @@ static void scan(OskQuestSys *qs) {
         for (u32 k = 0; k < nlate; k++) if (!want_add(want, &nwant, late[k])) break;
     }
     qnpk_want(qs, want, &nwant, 0); /* the far ones, if slots are left */
-    /* issue #10: NPCs in no alias whose own package is a force greet now (Whiterun's gate guard) */
-    greeters_want(qs, want, &nwant);
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         AiActor *a = &qs->ai[i];
         if (!a->ref) continue;

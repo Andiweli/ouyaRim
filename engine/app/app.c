@@ -12307,10 +12307,11 @@ static const u32 k_mq[] = {0x0003372Bu, 0x0004E50Du, 0x000D0800u, 0x0002610Cu, 0
 static struct {
     int on, done, shot, shot_next;
     f32 t, since, dlg_t, travel_t, fight_t, shot_t, log_t, best, best_t;
-    u32 sig, forced, travels, assists, shots, said[16], nsaid, said_to;
+    u32 sig, forced, travels, assists, shots, said[16], nsaid, said_to, nearly;
     int last[OSK_ARRAY_COUNT(k_mq)];
 } MQ;
 int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
+u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
 static int mq_quest(const OskQuestSys *qs, u32 q) {
     const char *e = qs ? osk_quest_edid(qs, q) : NULL;
     return e && e[0] == 'M' && e[1] == 'Q' && e[2] >= '0' && e[2] <= '9';
@@ -12350,6 +12351,7 @@ static void mq_frame(f32 dt) {
     MQ.shot = 0;
     if (!MQ.on || !qs || MQ.done || dt <= 0.f) return;
     s_immortal = 1;
+    if (MQ.since < MQ_STUCK_S - 30.f && MQ.since + dt >= MQ_STUCK_S - 30.f) MQ.nearly++;
     MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt;
     /* progress */
     u32 sig = 0;
@@ -12437,6 +12439,11 @@ static void mq_frame(f32 dt) {
         }
         OSK_LOGW("mq:   scene-driven %d controls %x riding %d fight %d (%.0f s) dialogue %d, travels %u", QG.ai_driven, (unsigned)QG.controls, QG.riding,
                  bot_foe(), (double)MQ.fight_t, osk_dialogue_active(), (unsigned)MQ.travels);
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_mq); i++)
+            if (!osk_quest_is_completed(qs, k_mq[i])) {
+                OSK_LOGW("mq:   next main quest %s: running %d stage %d", osk_quest_edid(qs, k_mq[i]), osk_quest_is_running(qs, k_mq[i]), osk_quest_get_stage(qs, k_mq[i]));
+                break;
+            }
         if (q) mq_force(qs, q);
         MQ.since = 0.f;
         return;
@@ -12455,7 +12462,11 @@ static void mq_frame(f32 dt) {
     f32 p[3];
     u32 w = 0, c = 0;
     /* on the way (a door in this space): to that; no way at all: to the target itself */
-    const int routed = go->in_player_space;
+    static u32 tried_door;
+    static f32 tried_at[3];
+    /* the way's door could not be used (carried to it once already and still here 150 s later): to the target itself */
+    const int door_failed = tried_door && go->door == tried_door && hypotf(tried_at[0] - A.player.pos[0], tried_at[1] - A.player.pos[1]) < 600.f;
+    const int routed = go->in_player_space && !door_failed;
     if (routed) memcpy(p, go->pos, 12), w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
     else if (!(go->alias_ref && script_ref_place(go->alias_ref, p, &w, &c))) memcpy(p, go->pos, 12), w = go->world, c = go->cell;
     const f32 dx = p[0] - A.player.pos[0], dy = p[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
@@ -12466,6 +12477,8 @@ static void mq_frame(f32 dt) {
     const int far = !routed || (d > 9000.f && !DR.interior);
     if (!far && !(MQ.best_t > 150.f && d > 400.f)) return;
     const f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
+    if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
+    else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
     MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f;
     OSK_LOGW("mq: TRAVEL to %s obj %u ref %08x (%.0f %.0f %.0f) world %08x cell %08x, %.0f away%s%s (travels %u)", osk_quest_edid(qs, go->quest),
              (unsigned)go->objective, (unsigned)go->alias_ref, (double)at[0], (double)at[1], (double)at[2], (unsigned)w, (unsigned)c, (double)d,
