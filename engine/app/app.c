@@ -10637,13 +10637,23 @@ static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remov
     (void)u;
     if (container != OSK_FORM_PLAYER) return 0;
     OskInventory *inv = osk_inv_player();
-    u32 removed = 0;
+    /* akTransferTo a container: the things go into it, as in the game (MQ201: the player's gear waits in
+     * MQ201PlayerGearContainer while they are at Elenwen's party; it used to be thrown away, all 395 of them) */
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 tb = transfer_to && qs ? osk_quest_ref_base(qs, transfer_to) : 0;
+    OskInventory *to = tb && osk_items_is_container(tb) ? osk_loot_open(transfer_to, tb, OSK_CONT_KIND_CONTAINER) : NULL;
+    u32 removed = 0, kept = 0;
     for (int i = (int)inv->n - 1; i >= 0; i--) {
         if ((inv->s[i].flags & OSK_INVF_QUEST) && !remove_quest) continue;
-        removed += (u32)osk_inv_remove(inv, inv->s[i].form, inv->s[i].count);
+        const s32 n = inv->s[i].count;
+        const s32 moved = to ? osk_inv_transfer(inv, (u32)i, n, to, 0) : 0;
+        kept += (u32)(moved > 0 ? moved : 0);
+        removed += (u32)(moved > 0 ? moved : 0);
+        if (moved < n && (u32)i < inv->n) removed += (u32)osk_inv_remove(inv, inv->s[i].form, n - (moved > 0 ? moved : 0));
     }
-    OSK_LOGI("items: script RemoveAllItems player -> %08x: %u items (container contents not kept)", (unsigned)transfer_to,
-             (unsigned)removed);
+    if (to) osk_loot_touch(transfer_to);
+    OSK_LOGI("items: script RemoveAllItems player -> %08x: %u items, %u of them into it", (unsigned)transfer_to, (unsigned)removed,
+             (unsigned)kept);
     return 1;
 }
 static int items_candidate(void *u, const OskCellRef *r) { (void)u; return osk_witems_ref_candidate(r); }
@@ -13082,15 +13092,44 @@ static void bot_frame(f32 dt) {
         OskItemInfo it;
         u32 best = 0;
         f32 top = es.weapon && osk_items_get(es.weapon, &it) && it.anim_type >= 1 && it.anim_type <= 6 ? es.weapon_damage : -1.f;
+        /* the notes and books he picks up he reads once, as a player does: quests wait on OnRead (the Thalmor dossier on
+         * Esbern, MQ201 210 "Search for information about the dragons returning"; the run stood at 200 for 600 s) */
+        static u32 read[512], nread;
+        for (u32 i = 0; i < inv->n && nread < OSK_ARRAY_COUNT(read); i++) {
+            if (inv->s[i].kind != OSK_ITEM_BOOK) continue;
+            u32 k = 0;
+            while (k < nread && read[k] != inv->s[i].form) k++;
+            if (k < nread) continue;
+            read[nread++] = inv->s[i].form;
+            book_read(inv->s[i].form, 0); /* a spell tome is learnt and gone: the list moved */
+            i = (u32)-1;
+        }
         for (u32 i = 0; i < inv->n; i++) {
             const u32 form = inv->s[i].form;
             if (inv->s[i].kind == OSK_ITEM_WEAPON) {
                 if (osk_items_get(form, &it) && it.anim_type >= 1 && it.anim_type <= 6 && it.damage > top) best = form, top = it.damage;
                 continue;
             }
+            if (inv->s[i].kind == OSK_ITEM_ARMOR && osk_quest_get_stage(qs, 0x00035D5Fu) >= 90 && osk_quest_get_stage(qs, 0x00035D5Fu) < 150 &&
+                osk_inv_count(inv, 0x000E40DFu) > 0)
+                continue; /* dressed for the party (below) */
             if (!osk_inv_is_equipped(form)) osk_inv_equip(form, 1);
         }
         if (best && !osk_inv_is_equipped(best)) osk_inv_equip(best, 1);
+    }
+    { /* Diplomatic Immunity: dressed for Elenwen's party from the stables to the escape, as the game asks (Delphine's
+       * carriage line wants the Party Clothes and Boots worn and no light or heavy armour: the run stood at stage 90) */
+        static f32 dress_t;
+        const int st = osk_quest_get_stage(qs, 0x00035D5Fu);
+        if (MQ.on && inv && st >= 90 && st < 150 && osk_inv_count(inv, 0x000E40DFu) > 0 && (dress_t -= dt) <= 0.f) {
+            dress_t = 1.f;
+            OskItemInfo it;
+            for (u32 i = 0; i < inv->n; i++)
+                if ((inv->s[i].flags & OSK_INVF_EQUIPPED) && inv->s[i].kind == OSK_ITEM_ARMOR && osk_items_get(inv->s[i].form, &it) && it.armor_type <= 1)
+                    osk_inv_equip(inv->s[i].form, 0);
+            if (!osk_inv_is_equipped(0x000E40DFu)) osk_inv_equip(0x000E40DFu, 1), OSK_LOGI("mq: dressed for the party");
+            if (osk_inv_count(inv, 0x000E40DEu) > 0 && !osk_inv_is_equipped(0x000E40DEu)) osk_inv_equip(0x000E40DEu, 1);
+        }
     }
     if (BOT.plan_t <= 0.f) {
         OskQuestTarget t[16];
