@@ -11794,6 +11794,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.tree_far_cells = A.quality.tree_far_cells;
     if (A.quality.tree_far_density > 0.0f) wc.tree_far_density = A.quality.tree_far_density;
     if (A.quality.fade_range_mult > 0.0f) wc.fade_range_mult = A.quality.fade_range_mult;
+    if (A.quality.fade_items_rel > 0.0f) wc.fade_range_mult_items = 5.0f * A.quality.fade_items_rel; /* world: relative to 5 */
     wc.min_screen_px = A.quality.min_screen_px;
     for (int k = 0; k < 3; k++)
         if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
