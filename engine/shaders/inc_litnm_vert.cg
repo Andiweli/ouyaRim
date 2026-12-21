@@ -30,13 +30,10 @@
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
 #include "inc_common.cg"
 
-#if defined(OSK_SNOW) || defined(OSK_PL2_PACKFOG) || (defined(OSK_SPEC) && !defined(OSK_EYE) && (defined(OSK_PL1) || defined(OSK_PL2)))
-#define OSK_VC half4 /* a = snow coverage (OSK_SNOW), fog.g (OSK_PL2_PACKFOG), or packed vHalfTS.x (OSK_SPEC_PACKED) */
+#if defined(OSK_SNOW) || defined(OSK_PL2_PACKFOG)
+#define OSK_VC half4 /* a = snow coverage (OSK_SNOW) or fog.g (OSK_PL2_PACKFOG) */
 #else
 #define OSK_VC half3
-#endif
-#if defined(OSK_SPEC) && !defined(OSK_EYE) && (defined(OSK_PL1) || defined(OSK_PL2))
-#define OSK_SPEC_PACKED 1
 #endif
 #if !defined(OSK_EYE)
 #define OSK_LITNM_PREFOG 1
@@ -75,12 +72,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           , out half4 vFog : TEXCOORD4
 #endif
 #ifdef OSK_SPEC
-#ifdef OSK_SPEC_PACKED
-#if defined(OSK_PL1) && !defined(OSK_NO_SHADOW) && !defined(OSK_SPEC_PL1_PACK)
-          , out half2 vHalfTS : TEXCOORD8
-#elif defined(OSK_PL2) && !defined(OSK_NO_SHADOW) && !defined(OSK_SPEC_PL2_PACK)
-          , out half2 vHalfFog : TEXCOORD8
-#endif
+#if defined(OSK_PL1) || defined(OSK_PL2)
+          , out half4 vHalfTS : TEXCOORD8
 #elif defined(OSK_EYE)
           , out half3 vHalfTS : TEXCOORD5
 #else
@@ -88,14 +81,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
 #endif
 #ifdef OSK_PL1
-#ifdef OSK_SPEC_PACKED
-          , out half4 vL0 : TEXCOORD5
-#else
           , out half3 vL0 : TEXCOORD5
 #endif
-#endif
 #ifdef OSK_PL2
-#if defined(OSK_SPEC_PACKED) || defined(OSK_PL2_PACKFOG)
+#ifdef OSK_PL2_PACKFOG
           , out half4 vL0 : TEXCOORD5
           , out half4 vL1 : TEXCOORD6
 #else
@@ -314,40 +303,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #undef OSK_SH_VS
     half sh_w = (half)(1.0 - k_sh); /* osk_shadow_vis_floor */
 #endif
-#ifdef OSK_SPEC_PACKED
-#ifdef OSK_SPEC_PL1_PACK
-    /* Opaque shadowed 1-light specular: encode fog_a in |half_ts| = fog_a + 0.0625 (normal fp16 over [0,1]) and
-     * pack z into vAmb.w (unused on opaque draws) -> drops TEXCOORD8, PA 17 -> 16 (full occupancy). */
-    half3 h_enc = half_ts * (fog_a + (half)0.0625);
-    vVC.w = h_enc.x;
-    vL0 = half4(l0_ts, h_enc.y);
-    vAmb.w = h_enc.z;
-#else
-    vVC.w = half_ts.x;
-    vL0 = half4(l0_ts, half_ts.y);
-#ifdef OSK_PL1
-#ifdef OSK_NO_SHADOW
-    sh_w = half_ts.z;
-#else
-    vHalfTS = half2(half_ts.z, fog_a);
-#endif
-#else /* OSK_PL2 */
-    vL1 = half4(l1_ts, half_ts.z);
-#ifdef OSK_SPEC_PL2_PACK
-    /* Opaque shadowed 2-light specular: pack fog_a into vAmb.w -> drops TEXCOORD8, PA 19 -> 18, -32 code B. */
-    vAmb.w = fog_a;
-#elif !defined(OSK_NO_SHADOW)
-    vHalfFog = half2(fog_a, (half)0.0);
-#endif
-#endif
-#endif
-#else
 #ifdef OSK_PL1
     vL0 = l0_ts;
 #endif
 #ifdef OSK_PL2
 #ifdef OSK_PL2_PACKFOG
-    /* Opaque shadowed 2-light diffuse: vFog packed in (vAmb.w, vVC.w, vL0.w, vL1.w) -> drops TEXCOORD4, PA 18 -> 16! */
+    /* Opaque shadowed 2-light: vFog packed in (vAmb.w, vVC.w, vL0.w, vL1.w) -> drops TEXCOORD4 (-2 PA)! */
     vL0 = half4(l0_ts, fog_v.b);
     vL1 = half4(l1_ts, (half)sh_tmp.z);
 #else
@@ -360,7 +321,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     vHalfTS = half_ts;
 #else
     vHalfTS = half4(half_ts, fog_a);
-#endif
 #endif
 #endif
     vSunTS = half4((half3)sun_ts, sh_w);

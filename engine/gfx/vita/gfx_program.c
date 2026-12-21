@@ -464,6 +464,11 @@ static const char *inst_vs(const char *vs) {
                                        {"foliage_v", "foliage_inst_v"},
                                        {"foliage_nosoft_v", "foliage_nosoft_inst_v"},
                                        {"foliage_shv_v", "foliage_shv_inst_v"},
+                                       {"foliage_pl1_v", "foliage_pl1_inst_v"},
+                                       {"foliage_pl4_v", "foliage_pl4_inst_v"},
+                                       {"foliage_pl1_o_v", "foliage_pl1_o_inst_v"},
+                                       {"foliage_pl2_o_v", "foliage_pl2_o_inst_v"},
+                                       {"foliage_pl4_o_v", "foliage_pl4_o_inst_v"},
                                        {"lod_v", "lod_inst_v"},
                                        {"lodsnow_v", "lodsnow_inst_v"},
                                        {"lodsnowpx_v", "lodsnowpx_inst_v"},
@@ -1119,10 +1124,8 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
                 fs = "litnm_pl2_o_fast_f";
             } else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl1_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_spec_pl1_fast_f")) {
-                vs = "litnm_spec_pl1_o_v";
-                fs = "litnm_spec_pl1_o_fast_f";
-            } else if (!strcmp(p->vname, "litnm_spec_pl2_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
+            else if (!strcmp(p->vname, "litnm_spec_pl1_v")) vs = "litnm_spec_pl1_o_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl2_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
                 vs = two_only ? "litnm_spec_pl2_o2_v" : "litnm_spec_pl2_o4_v";
                 fs = "litnm_spec_pl2_o_fast_f";
             } else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
@@ -1343,6 +1346,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"foliage_v", "lit_at_nosh_f", 2, 0},
     {"foliage_v", "lit_nosh_f", 2, 0},
     {"foliage_shv_v", "lit_at_nosh_f", 2, 0},
+    {"foliage_shv_v", "lit_nosh_f", 2, 0},
     {"lit_shv_v", "lit_at_nosh_f", 2, 0},
     {"grass_v", "lit_at_nosh_f", 1, 0},
     {"grass_v", "lit_nosh_f", 1, 0},
@@ -1398,21 +1402,30 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"litnm_skin_msn_tint_ss_pl2_v", "litnm_tint_ss_pl2_f", 3, 0},
     {"litnm_skin_tint_ss_v", "litnm_tint_ss_f", 3, 0},
     {"litnm_skin_tint_ss_pl2_v", "litnm_tint_ss_pl2_f", 3, 0},
+    {"litnm_skin_eye_v", "litnm_eye_f", 3, 0},
     {"litnm_skin_eye_v", "litnm_eye_f", 3, 1},
     /* issue 4: alpha-tested skin / FaceGen (Khajiit heads) */
+    {"litnm_skin_tint_ss_v", "litnm_tint_ss_at_f", 3, 0},
+    {"litnm_skin_tint_ss_pl2_v", "litnm_tint_ss_at_pl2_f", 3, 0},
     {"litnm_skin_msn_tint_ss_v", "litnm_tint_ss_at_f", 3, 0},
     {"litnm_skin_msn_tint_ss_pl2_v", "litnm_tint_ss_at_pl2_f", 3, 0},
     {"litnm_skin_msn_ss_v", "litnm_facegen_ss_at_f", 3, 0},
     {"litnm_skin_msn_ss_pl2_v", "litnm_facegen_ss_at_pl2_f", 3, 0},
-    /* T-CHARS3: normal-mapped hair tint (alpha-blended hair layers) */
+    /* T-CHARS3: normal-mapped hair tint (opaque & alpha-blended hair layers) */
+    {"litnm_skin_hair_v", "litnm_fast_nosh_f", 3, 0},
     {"litnm_skin_hair_v", "litnm_fast_nosh_f", 3, 1},
+    {"litnm_skin_hair_pl2_v", "litnm_pl2_fast_nosh_f", 3, 0},
     {"litnm_skin_hair_pl2_v", "litnm_pl2_fast_nosh_f", 3, 1},
     {"litnm_spec_v", "litnm_spec_f", 2, 0},
     {"litnm_spec_v", "litnm_spec_f", 2, 1},
+    {"litnm_spec_v", "litnm_spec_f", 2, 274},
     {"litnm_spec_pl2_v", "litnm_spec_pl2_f", 2, 0},
     {"litnm_spec_pl2_v", "litnm_spec_pl2_f", 2, 1},
+    {"litnm_spec_pl2_v", "litnm_spec_pl2_f", 2, 274},
     {"litnm_v", "litnm_f", 2, 0},
     {"litnm_v", "litnm_f", 2, 1},
+    {"litnm_v", "litnm_f", 2, 3},
+    {"litnm_pl2_v", "litnm_pl2_f", 2, 3},
     /* T-INTROVIS glow-mapped statics */
     {"litnm_v", "litnm_glow_f", 2, 0},
     {"litnm_spec_v", "litnm_spec_glow_f", 2, 0},

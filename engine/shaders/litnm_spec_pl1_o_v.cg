@@ -1,6 +1,5 @@
-/* Normal-mapped + 1 omni point light per pixel (shadowed, opaque packed half/fog -> PA 16). */
+/* Normal-mapped specular + 1 omni point light per pixel (shadowed). */
 #define OSK_SPEC 1
 #define OSK_PL1 1
 #define OSK_PL_OMNI 1
-#define OSK_SPEC_PL1_PACK 1
 #include "inc_litnm_vert.cg"
