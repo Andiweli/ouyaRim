@@ -1,0 +1,9 @@
+# visual2: effects next to lamps and fires (Effect_Lighting smoke, mist, cobwebs, dust, beams) (capture tour format: see c2_a.txt)
+-7300 900 800 32 12 12.0 cell=371DE shots=30,240 name=bfb_beams
+-7411 1082 699 90 0 12.0 cell=371DE shots=30,240 name=bleakfalls_int
+-513 -350 140 0 -10 20.0 cell=133C6 shots=30,240 name=sg_firepit
+1955 4000 0 0 -5 12.0 cell=5DE24 shots=30,240 name=helgen_keep_fire
+-448 -128 -200 90 0 12.0 cell=165A3 shots=30,240 name=dragonsreach
+-545 -2562 -872 0 0 12.0 cell=87764 shots=30,240 name=high_hrothgar_int
+20750 -45750 ~150 331 -8 22.0 0010A23B shots=30,240 name=riverwood_forge_night
+19487 -7458 -3519 134 -8 22.0 0010A240 world=1A26F shots=30,240 name=whiterun_warmaidens_night
