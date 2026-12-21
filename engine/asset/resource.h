@@ -266,6 +266,15 @@ void osk_res_set_defer_gpu(int on);
 u32 osk_res_drop_cached(void);
 const OskResStats *osk_res_stats(void);
 
+/* Optional IO-thread precomputed mesh create hints (valid only during R.gpu->mesh_create on the main thread). */
+typedef struct OskResMeshIoHint {
+    const void *btr_cells;   /* OskMeshCellRange[btr_cell_count] pre-bucketed in place on IO thread (NULL = none) */
+    u32 btr_cell_count;
+    const u8 *skin_mw;       /* u8[skin_mw_count] pre-scanned max_weights (2 or 4, 0 = unscanned) */
+    u32 skin_mw_count;
+} OskResMeshIoHint;
+const OskResMeshIoHint *osk_res_mesh_io_hint(void);
+
 /* Projected-radius priority: class_weight * radius * proj_scale / max(distance, radius, 1).
  * proj_scale = viewport_height / (2 * tan(fov_y / 2)) (~427 for 544 px and 65 deg). */
 static inline f32 osk_res_priority(f32 distance, f32 radius, f32 proj_scale, f32 class_weight) {

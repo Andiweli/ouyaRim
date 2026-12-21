@@ -17,6 +17,7 @@
 #include <osk/skin.h>
 #include <osk/world.h>
 
+#include "asset/resource.h"
 #include "gfx/gfx_actorshade.h"
 #include "gfx/gfx_lightset.h"
 #include "gfx/gfx_matpool.h"
@@ -1002,9 +1003,17 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                 }
         }
     }
+    const OskResMeshIoHint *io_hint = osk_res_mesh_io_hint();
     if (ct && subs && cell_levels) {
         OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
         memcpy(cpu, ct, cell_bytes);
+        m->lod_cells = cpu;
+        m->lod_ib = (const u16 *)(base + h->index_offset);
+    } else if (btr_l4 && subs && cell_levels && io_hint && io_hint->btr_cells &&
+               io_hint->btr_cell_count == cell_levels * h->submesh_count) {
+        /* IO thread already bucketed the index runs in place on cached S.bounce before writing CDRAM. */
+        OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
+        memcpy(cpu, io_hint->btr_cells, cell_bytes);
         m->lod_cells = cpu;
         m->lod_ib = (const u16 *)(base + h->index_offset);
     } else if (btr_l4 && subs && cell_levels) {
@@ -1167,26 +1176,29 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             if (d->bone_count <= 1u) {
                 d->max_weights = 1u;
             } else if (d->bone_count <= 4u) {
-                /* Scan bone_wt[2..3] only for <=4-bone meshes (b4w2 vs b4), preferring cached CPU copy over uncached CDRAM;
-                 * from CDRAM in 4 KiB bursts into cached memory (two uncached byte loads per vertex took ~100x longer) */
-                u8 mw = 2u;
-                if (d->cpu_vb) {
-                    const u8 *svb = (const u8 *)d->cpu_vb;
-                    for (u32 vi = 0; vi < sm[i].vertex_count; vi++) {
-                        const u8 *wt = svb + (size_t)vi * 32u + 28u;
-                        if (wt[2] | wt[3]) { mw = 4u; break; }
-                    }
+                /* Scan bone_wt[2..3] only for <=4-bone meshes (b4w2 vs b4): use IO-thread cached-RAM scan when available! */
+                if (io_hint && io_hint->skin_mw && i < io_hint->skin_mw_count && io_hint->skin_mw[i]) {
+                    d->max_weights = io_hint->skin_mw[i];
                 } else {
-                    u32 chunk[128 * 8]; /* 128 vertices of 32 B */
-                    const u8 *svb = (const u8 *)d->vb;
-                    for (u32 v0 = 0; v0 < sm[i].vertex_count && mw == 2u; v0 += 128u) {
-                        const u32 nv = sm[i].vertex_count - v0 < 128u ? sm[i].vertex_count - v0 : 128u;
-                        memcpy(chunk, svb + (size_t)v0 * 32u, (size_t)nv * 32u);
-                        for (u32 vi = 0; vi < nv; vi++)
-                            if (chunk[vi * 8u + 7u] & 0xFFFF0000u) { mw = 4u; break; } /* bytes 30..31: bone_wt[2..3] (LE) */
+                    u8 mw = 2u;
+                    if (d->cpu_vb) {
+                        const u8 *svb = (const u8 *)d->cpu_vb;
+                        for (u32 vi = 0; vi < sm[i].vertex_count; vi++) {
+                            const u8 *wt = svb + (size_t)vi * 32u + 28u;
+                            if (wt[2] | wt[3]) { mw = 4u; break; }
+                        }
+                    } else {
+                        u32 chunk[128 * 8]; /* 128 vertices of 32 B */
+                        const u8 *svb = (const u8 *)d->vb;
+                        for (u32 v0 = 0; v0 < sm[i].vertex_count && mw == 2u; v0 += 128u) {
+                            const u32 nv = sm[i].vertex_count - v0 < 128u ? sm[i].vertex_count - v0 : 128u;
+                            memcpy(chunk, svb + (size_t)v0 * 32u, (size_t)nv * 32u);
+                            for (u32 vi = 0; vi < nv; vi++)
+                                if (chunk[vi * 8u + 7u] & 0xFFFF0000u) { mw = 4u; break; } /* bytes 30..31: bone_wt[2..3] (LE) */
+                        }
                     }
+                    d->max_weights = mw;
                 }
-                d->max_weights = mw;
             } else {
                 d->max_weights = 4u;
             }

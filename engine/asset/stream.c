@@ -320,7 +320,7 @@ static void io_thread(void *arg) {
             for (u32 m = 0; m < n; m++) {
                 StreamReq *q = &S.reqs[members[m]];
                 if (!atomic_load_explicit(&q->cancelled, memory_order_acquire)) {
-                    const u8 *src = S.bounce + (q->offset - lo);
+                    u8 *src = S.bounce + (q->offset - lo);
                     if (q->io_hook) q->io_hook(q->io_user, src, q->size);
                     memcpy(q->dst, src, q->size);
                 }

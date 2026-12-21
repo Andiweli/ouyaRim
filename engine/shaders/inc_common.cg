@@ -401,8 +401,10 @@ half osk_shadow_vis_floor(half2 m, half z, half floor_v)
  * shadows is that fade, at a constant distance, not the edge of a box that moves in steps. */
 float osk_shadow_box(float3 sh)
 {
-    float2 e2 = abs(sh.xy - 0.5);
-    return saturate(5.64 - 12.0 * max(e2.x, e2.y)) * saturate(10.4 - 20.0 * abs(sh.z + 0.03));
+    half2 e2 = abs((half2)sh.xy - (half2)0.5);
+    half ex = max(e2.x, e2.y);
+    half2 s = saturate(half2(5.64, 10.4) - half2(12.0, 20.0) * half2(ex, abs((half)sh.z + (half)0.03)));
+    return (float)(s.x * s.y);
 }
 float osk_shadow_box_far(float3 sh, float w)
 {

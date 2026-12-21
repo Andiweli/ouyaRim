@@ -417,7 +417,7 @@ void we_update(u32 frame) {
     for (u32 ci = 0; ci < E.max_cells; ci++) {
         EnableCell *ec = &E.cells[ci];
         if (!ec->cell || !ec->mask) continue;
-        if (full || ec->dirty || ec->has_ext_parent) {
+        if (full || ec->dirty) {
             ec->hidden = 0;
             const u32 *cidx = ec->cand_idx;
             const u32 nc = ec->cand_count;
@@ -428,6 +428,19 @@ void we_update(u32 frame) {
                 ec->hidden += h;
             }
             ec->dirty = 0;
+        } else if (ec->has_ext_parent) {
+            /* Cell load/unload without an external-state gen change can only affect refs that have an enable parent. */
+            const OskCellEnableParent *ep = ec->ep;
+            for (u32 k = 0; k < ec->ep_count; k++) {
+                const u32 i = ep[k].ref_index;
+                if (i >= ec->cell->ref_count || !ec->cand[i]) continue;
+                const u8 old_h = ec->mask[i];
+                const u8 new_h = (u8)ref_hidden(ci, i, 0);
+                if (new_h != old_h) {
+                    ec->mask[i] = new_h;
+                    ec->hidden = ec->hidden + new_h - old_h;
+                }
+            }
         }
         E.hidden_total += ec->hidden;
     }

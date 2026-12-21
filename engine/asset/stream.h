@@ -26,8 +26,8 @@ typedef u32 OskStreamId; /* 0 = invalid */
 #define OSK_STREAM_CANCELLED ((OskResult)-100)
 
 typedef void (*OskStreamCallback)(void *user, OskStreamId id, OskResult result, void *dst, u32 size);
-/* Optional IO-thread post-read hook invoked on cached staging memory (S.bounce) before copying to uncached GPU dst. */
-typedef void (*OskStreamIoHook)(void *user, const void *cached_data, u32 size);
+/* Optional IO-thread post-read hook invoked on writable cached staging memory (S.bounce) before copying to uncached GPU dst. */
+typedef void (*OskStreamIoHook)(void *user, void *cached_data, u32 size);
 
 #define OSK_STREAM_LAT_BUCKETS 12 /* [0] <1 ms, [i] <2^i ms, [11] >= 1024 ms */
 

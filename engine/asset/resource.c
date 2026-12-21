@@ -16,8 +16,10 @@
 #include <osk/actorlod.h>
 #include <osk/atsolid.h>
 #include <osk/lodsnow.h>
+#include <osk/skin.h>
 #include <osk/textail.h>
 #include <osk/world.h>
+#include "gfx/gfx_meshlod.h"
 
 #define IDX_BITS 20u
 #define IDX_MASK ((1u << IDX_BITS) - 1u)
@@ -111,6 +113,10 @@ typedef struct ResSlot {
     u32 dg_pos;        /* position in downgradeable[] list (resident full-res sidecar textures), NONE if absent */
     u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */
     void *io_occ;      /* IO-thread built occluder (ResMeshOcc* or f32[27]); owned by IO thread while stream in flight */
+    void *io_btr_cells;/* IO-thread pre-bucketed OskMeshCellRange[] for L4 .btr meshes */
+    u32 io_btr_count;
+    u8 *io_skin_mw;    /* IO-thread pre-scanned max_weights (2 or 4) per submesh for <=4-bone skinned meshes */
+    u32 io_skin_mw_count;
     u8 io_occ_done;    /* 1 = IO-thread hook ran on cached staging buffer (main thread skips CDRAM read) */
 } ResSlot;
 
@@ -158,6 +164,8 @@ typedef struct ResState {
     u32 ls_count, ls_mode, ls_data_size;
     const OskPak *al_pak; /* T-ACTORLOD sidecar (osk/actorlod.h), NULL = none */
     u32 downgrade_frame;
+    OskResMeshIoHint cur_io_hint;
+    int has_io_hint;
     u32 lru_head[OSK_RES_TYPE_COUNT], lru_tail[OSK_RES_TYPE_COUNT];
     OskTextureHeader *tex_headers;
     u16 *tex_hdr_free;
@@ -872,6 +880,19 @@ static void finish_resident(u32 idx, u32 gpu) {
     if (s->refcount == 0) lru_push(idx);
 }
 
+static void slot_free_io(ResSlot *s) {
+    if (s->io_occ) { oskshim_free(s->io_occ); s->io_occ = NULL; }
+    if (s->io_btr_cells) { oskshim_free(s->io_btr_cells); s->io_btr_cells = NULL; }
+    if (s->io_skin_mw) { oskshim_free(s->io_skin_mw); s->io_skin_mw = NULL; }
+    s->io_btr_count = 0;
+    s->io_skin_mw_count = 0;
+    s->io_occ_done = 0;
+}
+
+const OskResMeshIoHint *osk_res_mesh_io_hint(void) {
+    return R.has_io_hint ? &R.cur_io_hint : NULL;
+}
+
 static void create_with_deps(u32 idx) {
     ResSlot *s = &R.slots[idx];
     waiting_remove(idx);
@@ -879,7 +900,17 @@ static void create_with_deps(u32 idx) {
     u32 gpu;
     if (s->type == OSK_RES_MESH) {
         build_mesh_textures(s->meta);
+        if (s->io_btr_cells || s->io_skin_mw) {
+            R.cur_io_hint.btr_cells = s->io_btr_cells;
+            R.cur_io_hint.btr_cell_count = s->io_btr_count;
+            R.cur_io_hint.skin_mw = s->io_skin_mw;
+            R.cur_io_hint.skin_mw_count = s->io_skin_mw_count;
+            R.has_io_hint = 1;
+        }
         gpu = R.gpu->mesh_create(R.gpu->user, s->cookie, R.mat_scratch);
+        R.has_io_hint = 0;
+        if (s->io_btr_cells) { oskshim_free(s->io_btr_cells); s->io_btr_cells = NULL; s->io_btr_count = 0; }
+        if (s->io_skin_mw) { oskshim_free(s->io_skin_mw); s->io_skin_mw = NULL; s->io_skin_mw_count = 0; }
     } else {
         OskGpuTexture lt[4][5];
         build_terrain_textures(s->meta, lt);
@@ -1624,15 +1655,181 @@ static void actor_lod_attach(u32 idx, u32 lod_size) {
     R.stats.actor_lod_bytes += s->pend_bytes - e->size;
 }
 
-/* IO-thread hooks (run on cached S.bounce BEFORE copying to uncached CDRAM -> 0.00 ms main-thread CDRAM read!).
- * Only touch the dedicated R.mocc_scratch and the in-flight slot's io_occ/io_occ_done (never freed while in flight). */
-static void res_io_hook_mesh(void *user, const void *cached_data, u32 size) {
+/* IO-thread hooks (run on writable cached S.bounce BEFORE copying to uncached CDRAM -> 0.00 ms main-thread CDRAM read!).
+ * Only touch the dedicated R.mocc_scratch and the in-flight slot's io_* fields (never freed while in flight). */
+static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
     ResSlot *s = (ResSlot *)user;
-    s->io_occ = mesh_occ_build((const u8 *)cached_data, size);
+    u8 *pl = (u8 *)cached_data;
+    s->io_occ = mesh_occ_build(pl, size);
+    if (size >= sizeof(OskMeshHeader)) {
+        const OskMeshHeader *h = (const OskMeshHeader *)pl;
+        if (h->magic == OSK_MESH_MAGIC && h->version == OSK_MESH_VERSION && h->submesh_count &&
+            h->material_count <= MESH_MAX_MATERIALS &&
+            (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) <= size &&
+            (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) <= size &&
+            (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride <= size &&
+            (u64)h->index_offset + (u64)h->index_count * 2u <= size) {
+            const OskSubmesh *sm = (const OskSubmesh *)(pl + h->submesh_offset);
+            /* 1. Pre-scan bone_wt[2..3] for <=4-bone skinned submeshes in cached RAM (avoids 2-3 ms CDRAM scan on Core 0). */
+            if (h->vertex_format == OSK_VF_SKINNED && h->vertex_stride == 32u && (h->flags & OSK_MESH_F_SKINNED) &&
+                h->reserved[0] && !(h->reserved[0] & 3u) && (u64)h->reserved[0] + sizeof(OskSkinHeader) <= size) {
+                const OskSkinHeader *sk = (const OskSkinHeader *)(pl + h->reserved[0]);
+                if (sk->magic == OSK_SKIN_MAGIC && sk->version == OSK_SKIN_VERSION &&
+                    sk->submesh_count == h->submesh_count && !(sk->palette_offset & 3u) &&
+                    (u64)sk->palette_offset + (u64)sk->submesh_count * sizeof(OskSkinSubmesh) <= size) {
+                    const OskSkinSubmesh *ssub = (const OskSkinSubmesh *)(pl + sk->palette_offset);
+                    int need_scan = 0;
+                    for (u32 i = 0; i < h->submesh_count; i++) {
+                        if (ssub[i].palette_count >= 2u && ssub[i].palette_count <= 4u) { need_scan = 1; break; }
+                    }
+                    if (need_scan) {
+                        u8 *mw = (u8 *)oskshim_alloc(h->submesh_count);
+                        if (mw) {
+                            for (u32 i = 0; i < h->submesh_count; i++) {
+                                u32 bc = ssub[i].palette_count;
+                                if (bc < 2u || bc > 4u || (u64)sm[i].vertex_first + sm[i].vertex_count > h->vertex_count) {
+                                    mw[i] = 0;
+                                    continue;
+                                }
+                                u8 w = 2u;
+                                const u8 *svb = pl + h->vertex_offset + (size_t)sm[i].vertex_first * 32u;
+                                for (u32 vi = 0; vi < sm[i].vertex_count; vi++) {
+                                    const u8 *wt = svb + (size_t)vi * 32u + 28u;
+                                    if (wt[2] | wt[3]) { w = 4u; break; }
+                                }
+                                mw[i] = w;
+                            }
+                            s->io_skin_mw = mw;
+                            s->io_skin_mw_count = h->submesh_count;
+                        }
+                    }
+                }
+            }
+#ifdef __vita__
+            const OskMaterial *mats = (const OskMaterial *)(pl + h->material_offset);
+            /* 2. Bucket L4 .btr terrain LOD triangles into 4x4 cell index runs IN PLACE in cached S.bounce BEFORE
+             * copying to CDRAM -> eliminates 2.6..3.4 ms uncached CDRAM read+bucket+write on Core 0! */
+            if (!osk_mesh_cell_table(h, size) && h->reserved[1] == 0 && h->vertex_format == OSK_VF_STATIC &&
+                h->vertex_stride >= 8u && h->material_count > 0 && mats[0].shader_class == OSK_SHADER_LOD &&
+                (mats[0].flags & OSK_MAT_MODEL_SPACE_NORMALS)) {
+                const f32 sx = h->bounds_max[0] - h->bounds_min[0], sy = h->bounds_max[1] - h->bounds_min[1];
+                if (sx >= 14000.0f && sx <= 17000.0f && sy >= 14000.0f && sy <= 17000.0f &&
+                    h->bounds_min[0] >= -512.0f && h->bounds_min[1] >= -512.0f) {
+                    const OskMeshLodTable *lt = osk_meshlod_table(h, size);
+                    const OskMeshLodRange *lr = lt ? osk_meshlod_ranges(lt) : NULL;
+                    u32 lod_lv = lt ? (u32)lt->level_count : 0u;
+                    if (lt && lr) {
+                        for (u32 l = 0; l < lod_lv * (u32)lt->submesh_count; l++) {
+                            if ((u64)h->index_offset + ((u64)lr[l].index_first + lr[l].index_count) * 2u > size) {
+                                lod_lv = 0;
+                                lr = NULL;
+                                break;
+                            }
+                        }
+                    }
+                    const u32 cell_levels = 1u + lod_lv;
+                    const u32 total_cr = cell_levels * h->submesh_count;
+                    OskMeshCellRange *cpu = (OskMeshCellRange *)oskshim_alloc((size_t)total_cr * sizeof(OskMeshCellRange));
+                    if (cpu) {
+                        u16 *ib_base = (u16 *)(pl + h->index_offset);
+                        const f32 sx3 = h->pos_scale[0] * (1.0f / (3.0f * 4096.0f)), bx = h->pos_bias[0] * (1.0f / 4096.0f);
+                        const f32 sy3 = h->pos_scale[1] * (1.0f / (3.0f * 4096.0f)), by = h->pos_bias[1] * (1.0f / 4096.0f);
+                        int ok = 1;
+                        for (u32 si = 0; si < h->submesh_count && ok; si++) {
+                            if ((u64)sm[si].vertex_first + sm[si].vertex_count > h->vertex_count ||
+                                (u64)sm[si].index_first + sm[si].index_count > h->index_count) {
+                                ok = 0;
+                                break;
+                            }
+                            u32 max_ic = 0;
+                            for (u32 lv = 0; lv < cell_levels; lv++) {
+                                const u32 count = lv == 0 ? sm[si].index_count
+                                                          : lr[(lv - 1u) * h->submesh_count + si].index_count;
+                                if (count >= 3u && (count % 3u) == 0u && count > max_ic) max_ic = count;
+                            }
+                            if (!max_ic) {
+                                for (u32 lv = 0; lv < cell_levels; lv++) {
+                                    const u32 first = lv == 0 ? sm[si].index_first
+                                                              : lr[(lv - 1u) * h->submesh_count + si].index_first;
+                                    const u32 count = lv == 0 ? sm[si].index_count
+                                                              : lr[(lv - 1u) * h->submesh_count + si].index_count;
+                                    OskMeshCellRange *cr = &cpu[lv * h->submesh_count + si];
+                                    cr->offsets[0] = first;
+                                    for (u32 c = 1; c <= OSK_MESH_LOD_CELLS; c++) cr->offsets[c] = first + count;
+                                }
+                                continue;
+                            }
+                            const u8 *vb_cpu = pl + h->vertex_offset + (size_t)sm[si].vertex_first * h->vertex_stride;
+                            const u32 vcnt = sm[si].vertex_count, vstr = h->vertex_stride;
+                            u8 *scratch = (u8 *)oskshim_alloc((size_t)max_ic * sizeof(u16) + (max_ic / 3u));
+                            if (!scratch) { ok = 0; break; }
+                            u16 *tmp = (u16 *)scratch;
+                            u8 *tcell = (u8 *)(tmp + max_ic);
+                            for (u32 lv = 0; lv < cell_levels; lv++) {
+                                const u32 first = lv == 0 ? sm[si].index_first
+                                                          : lr[(lv - 1u) * h->submesh_count + si].index_first;
+                                const u32 count = lv == 0 ? sm[si].index_count
+                                                          : lr[(lv - 1u) * h->submesh_count + si].index_count;
+                                OskMeshCellRange *cr = &cpu[lv * h->submesh_count + si];
+                                if (count < 3u || (count % 3u) != 0u) {
+                                    cr->offsets[0] = first;
+                                    for (u32 c = 1; c <= OSK_MESH_LOD_CELLS; c++) cr->offsets[c] = first + count;
+                                    continue;
+                                }
+                                const u32 ntri = count / 3u;
+                                u16 *src_cpu = ib_base + first;
+                                u32 cnt[OSK_MESH_LOD_CELLS] = {0};
+                                for (u32 t = 0; t < ntri; t++) {
+                                    u16 i0 = src_cpu[t * 3u], i1 = src_cpu[t * 3u + 1u], i2 = src_cpu[t * 3u + 2u];
+                                    u32 c = 0;
+                                    if (i0 < vcnt && i1 < vcnt && i2 < vcnt) {
+                                        const s16 *p0 = (const s16 *)(vb_cpu + (size_t)i0 * vstr);
+                                        const s16 *p1 = (const s16 *)(vb_cpu + (size_t)i1 * vstr);
+                                        const s16 *p2 = (const s16 *)(vb_cpu + (size_t)i2 * vstr);
+                                        s32 gx = (s32)floorf((f32)((s32)p0[0] + p1[0] + p2[0]) * sx3 + bx);
+                                        s32 gy = (s32)floorf((f32)((s32)p0[1] + p1[1] + p2[1]) * sy3 + by);
+                                        if (gx < 0) gx = 0; else if (gx > 3) gx = 3;
+                                        if (gy < 0) gy = 0; else if (gy > 3) gy = 3;
+                                        c = (u32)(gy * 4 + gx);
+                                    }
+                                    tcell[t] = (u8)c;
+                                    cnt[c]++;
+                                }
+                                u32 pos[OSK_MESH_LOD_CELLS];
+                                u32 acc = 0;
+                                cr->offsets[0] = first;
+                                for (u32 c = 0; c < OSK_MESH_LOD_CELLS; c++) {
+                                    pos[c] = acc;
+                                    acc += cnt[c] * 3u;
+                                    cr->offsets[c + 1u] = first + acc;
+                                }
+                                for (u32 t = 0; t < ntri; t++) {
+                                    u32 dst_i = pos[tcell[t]];
+                                    tmp[dst_i] = src_cpu[t * 3u];
+                                    tmp[dst_i + 1u] = src_cpu[t * 3u + 1u];
+                                    tmp[dst_i + 2u] = src_cpu[t * 3u + 2u];
+                                    pos[tcell[t]] = dst_i + 3u;
+                                }
+                                memcpy(src_cpu, tmp, (size_t)count * sizeof(u16));
+                            }
+                            oskshim_free(scratch);
+                        }
+                        if (ok) {
+                            s->io_btr_cells = cpu;
+                            s->io_btr_count = total_cr;
+                        } else {
+                            oskshim_free(cpu);
+                        }
+                    }
+                }
+            }
+#endif
+        }
+    }
     s->io_occ_done = 1;
 }
 
-static void res_io_hook_terrain(void *user, const void *cached_data, u32 size) {
+static void res_io_hook_terrain(void *user, void *cached_data, u32 size) {
     ResSlot *s = (ResSlot *)user;
     const u8 *pl = (const u8 *)cached_data;
     s->io_occ = NULL;
@@ -1669,8 +1866,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     s->lod_stage = 0;
 
     if (result == OSK_STREAM_CANCELLED || s->state == OSK_RES_EVICTING) {
-        if (s->io_occ) { oskshim_free(s->io_occ); s->io_occ = NULL; }
-        s->io_occ_done = 0;
+        slot_free_io(s);
         if (!hdr) {
             gpu_alloc_cancel(s->type, s->cookie);
             R.stats.type[s->type].in_flight_bytes -= s->pend_bytes;
@@ -1696,8 +1892,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
         result = OSK_OK; /* the mesh itself is here */
     }
     if (result != OSK_OK) {
-        if (s->io_occ) { oskshim_free(s->io_occ); s->io_occ = NULL; }
-        s->io_occ_done = 0;
+        slot_free_io(s);
         if (!hdr) {
             gpu_alloc_cancel(s->type, s->cookie);
             R.stats.type[s->type].in_flight_bytes -= s->pend_bytes;
@@ -1781,8 +1976,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     case OSK_RES_TERRAIN: {
         int ok = s->type == OSK_RES_MESH ? on_mesh_payload(idx) : on_terrain_payload(idx);
         if (!ok) {
-            if (s->io_occ) { oskshim_free(s->io_occ); s->io_occ = NULL; }
-            s->io_occ_done = 0;
+            slot_free_io(s);
             gpu_alloc_cancel(s->type, s->cookie);
             R.stats.type[s->type].in_flight_bytes -= s->pend_bytes;
             s->cookie = s->dst = NULL;
@@ -2378,6 +2572,10 @@ static int issue(u32 idx, u32 *evictions_left) {
         memcpy(dst, &R.tex_headers[s->tex_hdr - 1], sizeof(OskTextureHeader));
     }
     s->io_occ = NULL;
+    s->io_btr_cells = NULL;
+    s->io_btr_count = 0;
+    s->io_skin_mw = NULL;
+    s->io_skin_mw_count = 0;
     s->io_occ_done = 0;
     OskStreamIoHook io_hook = NULL;
     if (!upgrade && s->type == OSK_RES_MESH) io_hook = res_io_hook_mesh;

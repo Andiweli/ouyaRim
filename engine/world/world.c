@@ -1991,7 +1991,7 @@ static int obb_contains(const f32 o[16], f32 x, f32 y, f32 z) {
     return 1;
 }
 
-static int obb_touches(const f32 o[16], f32 x, f32 y, f32 z, f32 radius) {
+static f32 obb_dist2(const f32 o[16], f32 x, f32 y, f32 z) {
     f32 d[3] = {x - o[0], y - o[1], z - o[2]}, out2 = 0.0f;
     for (int a = 0; a < 3; a++) {
         const f32 *ax = &o[3 + a * 3];
@@ -1999,7 +1999,11 @@ static int obb_touches(const f32 o[16], f32 x, f32 y, f32 z, f32 radius) {
         f32 l = fabsf(d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2]) - o[12 + a];
         if (l > 0.0f) out2 += l * l / (inv2 > 1e-12f ? inv2 : 1e-12f);
     }
-    return out2 <= radius * radius;
+    return out2;
+}
+
+static int obb_touches(const f32 o[16], f32 x, f32 y, f32 z, f32 radius) {
+    return obb_dist2(o, x, y, z) <= radius * radius;
 }
 
 static void obb_corners(const f32 *m, const f32 ext[3], f32 pad, f32 out[8][3]) {
@@ -2248,8 +2252,30 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
             RQ_PUSH(r);
         }
     if (!qt) {
-        W.room_vis_ok = 0;
-        return 0;
+        /* Camera slipped slightly past a room box boundary (e.g. narrow doorway/cave seam or spline clipping a wall):
+         * instead of dropping room culling and rendering all 35+ rooms at once, seed the nearest room(s) within
+         * min_dist + 96 u with full scissor when the camera is still within 256 u of the interior's rooms. */
+        f32 d2[OSK_WORLD_MAX_ROOMS];
+        f32 best_d2 = 1e30f;
+        for (u32 r = 0; r < W.room_count; r++) {
+            d2[r] = obb_dist2(W.room_obb[r], cam[0], cam[1], cam[2]);
+            if (d2[r] < best_d2) best_d2 = d2[r];
+        }
+        if (best_d2 <= 256.0f * 256.0f) {
+            const f32 lim = sqrtf(best_d2) + 96.0f;
+            const f32 lim2 = lim * lim;
+            for (u32 r = 0; r < W.room_count; r++)
+                if (d2[r] <= lim2) {
+                    vis |= (u64)1 << r;
+                    queued |= (u64)1 << r;
+                    rect[r][0] = -1.f; rect[r][1] = -1.f; rect[r][2] = 1.f; rect[r][3] = 1.f;
+                    RQ_PUSH(r);
+                }
+        }
+        if (!qt) {
+            W.room_vis_ok = 0;
+            return 0;
+        }
     }
     while (qh != qt && pops++ < 64u * OSK_WORLD_MAX_ROOMS) { /* rects only grow (by > 1e-3): bounded anyway */
         u32 r = queue[qh++ & (OSK_WORLD_MAX_ROOMS - 1u)];
