@@ -186,6 +186,7 @@ struct OskScriptVM {
     double trim_at;     /* real time of the next look */
     Defer *defer;       /* FIFO, linear */
     u32 defer_count;
+    u64 run_deadline;   /* non-zero while osk_script_run() has a us budget; checked after native calls */
 };
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -1469,6 +1470,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
                 if (self.type == OSK_SCR_T_OBJECT && !(self.v.u == fr->self.v.u && self.aux == fr->self.aux))
                     caller = find_instance(vm, self.v.u, self.aux, aux ? typeref(fr->cls, aux)->class_name : 0);
                 call_native(vm, st, sid, fr, (u32)osk_scr_operand_imm(a[0]), self, caller, args, n);
+                if (vm->run_deadline && osk_time_us() >= vm->run_deadline) return;
                 continue;
             }
             ClassRT *owner = NULL;
@@ -1514,6 +1516,7 @@ static void exec(OskScriptVM *vm, Stack *st, u32 sid, u64 *budget) {
             }
             if (f->flags & OSK_SCR_FF_NATIVE) {
                 call_native(vm, st, sid, fr, f->native_id, self, inst ? inst : fr->inst, args, n);
+                if (vm->run_deadline && osk_time_us() >= vm->run_deadline) return;
                 continue;
             }
             if (push_frame(vm, st, owner, f, inst, self, args, n)) finish_call(vm, st, osk_script_none());
@@ -2112,6 +2115,7 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
     }
     wake_real(vm);
     u64 t0 = budget_us ? osk_time_us() : 0;
+    vm->run_deadline = budget_us ? t0 + budget_us : 0;
     if (vm->defer_count) process_deferred(vm, t0, budget_us);
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
         if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
@@ -2185,6 +2189,7 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
         if (!ran || !budget) break;
     }
 out:
+    vm->run_deadline = 0;
     return vm->st.instructions - start_instr;
 }
 

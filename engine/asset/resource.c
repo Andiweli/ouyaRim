@@ -2508,9 +2508,9 @@ static int try_tail(u32 idx) {
 static u32 downgrade_lowest(f32 below, u32 need) {
     if (!R.tail_count || !R.downgradeable_count || R.downgrade_frame == R.frame + 1u) return 0;
     R.downgrade_frame = R.frame + 1u;
-    enum { K = 2 };
-    u32 cand[K];
-    f32 cp[K];
+    enum { K = 1 };
+    u32 cand[K] = {0};
+    f32 cp[K] = {0};
     u32 n = 0;
     for (u32 j = 0; j < R.downgradeable_count; j++) {
         const u32 i = R.downgradeable[j];
@@ -2540,7 +2540,6 @@ static u32 downgrade_lowest(f32 below, u32 need) {
         dg_remove(cand[c]);
         mark_dirty(cand[c]);
     }
-    if (freed) R.upg_stall_frame = 0;
     return freed;
 }
 
@@ -2939,7 +2938,7 @@ void osk_res_update(void) {
         R.pending_count == R.pending_upg_count) {
         upg_cap = R.cfg.max_upgrades_idle;
     }
-    const int upg_stalled = R.upg_stall_frame && (R.frame + 1u - R.upg_stall_frame) < 16u;
+    const int upg_stalled = R.upg_stall_frame && (R.frame + 1u - R.upg_stall_frame) < 60u;
     const f32 inv_decay = R.cfg.stale_decay_frames > 0.0f ? 1.0f / R.cfg.stale_decay_frames : 0.0f;
     for (u32 pass = 0; pass < OSK_RES_TYPE_COUNT && k && R.pending_count; pass++) {
         u32 avail = 0;
@@ -2948,7 +2947,7 @@ void osk_res_update(void) {
         if (!avail) break;
         const int upg_full = (upg_cap && R.upg_in_flight >= upg_cap) || upg_stalled;
         const int skip_upg = upg_full || (blocked & (1u << OSK_RES_TEXTURE)) != 0;
-        const int prune_upg = !skip_upg || (R.frame & 15u) == 0u;
+        const int prune_upg = !skip_upg || (R.frame & 63u) == 0u;
         /* When only resident texture upgrades remain pending and upgrades are full/stalled, skip the O(pending) scan
          * except on periodic prune frames (unloaded meshes/textures/terrain still issue immediately on frame 0). */
         if (skip_upg && !prune_upg && R.pending_count == R.pending_upg_count) break;

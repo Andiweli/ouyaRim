@@ -42,9 +42,9 @@
 #define SH_PAD         16u /* a slot's margin, so a blurred tile meets its neighbours */
 #define SH_BLUR_TAP    1.10f /* texels from the blur's centre to its taps (crisp penumbra without aliasing) */
 #define SH_ST_MAX      2560u
-#define SH_RAW_DRAWS   28u       /* a second raw tile in the same frame only if first tile was light (draws & tris) */
-#define SH_RAW_TRIS    12000u    /* triangle ceiling for doubling up a second raw tile in the same frame */
-#define SH_LIT_A_FRAME 2u        /* 2 lit tiles blurred per frame: halves background blur GPU burst (0.13s total) */
+#define SH_RAW_DRAWS   10u       /* a second raw tile in the same frame only if both tiles are tiny (draws & tris) */
+#define SH_RAW_TRIS    3000u     /* triangle ceiling for doubling up a second raw tile in the same frame */
+#define SH_LIT_A_FRAME 1u        /* 1 lit tile blurred per frame: avoids 2-scene blur GPU bursts (0.26s total) */
 #define SH_ST_AT_MAX   700u      /* alpha-tested ones (they discard) among the static casters */
 #define SH_RECENTER    300.0f    /* the box's centre may be this far from where the camera wants it */
 #define SH_ST_MIN_GAP  45u       /* frames between rebuilds for a changed caster set (cells coming in) */
@@ -1142,8 +1142,10 @@ static void lit_scene(u32 b, u32 t, int slot, int dep) {
     sceGxmEndScene(g_gfx.ctx, NULL, NULL);
 }
 
-/* People and moved things in box b: the tiles they touch, drawn into the atlas over what stands still there. */
-static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *items, u32 first, u32 count, int dynamic_near) {
+/* People and moved things in box b: the tiles they touch, drawn into the atlas over what stands still there.
+ * all_now = 1 on initial/jump whole-map rebuilds draws all SH_SLOTS; incremental updates pace to 2 slots at quality <= 2. */
+static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *items, u32 first, u32 count,
+                        int dynamic_near, int all_now) {
     const ShBox *B = &S.box[b];
     u32 total = 0;
     for (u32 i = first; i < count && total < SH_MAX_CASTERS; i++) {
@@ -1199,7 +1201,8 @@ static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *item
     S.mv_clear = S.mv_tiles[b] & ~touched;
     S.mv_n = 0;
     S.mv_blur_i = 0;
-    while (S.mv_n < SH_SLOTS) {
+    const u32 max_slots = (all_now || S.quality >= 3u) ? SH_SLOTS : 2u;
+    while (S.mv_n < max_slots) {
         u32 best = SH_TILES;
         f32 bk = 1e29f;
         for (u32 t = 0; t < SH_TILES; t++) {
@@ -1395,7 +1398,7 @@ static void shadow_render(void) {
         raw_scene(SH_TILES, NULL);
         lit_scene(b, SH_TILES, -1, 1);
         S.lit_frame = g_gfx.frame;
-        mover_scene(view, b, list->shadow_casters, nst, list->shadow_caster_count, list->shadow_dynamic_near);
+        mover_scene(view, b, list->shadow_casters, nst, list->shadow_caster_count, list->shadow_dynamic_near, 1);
         mover_blur(1);
         promote();
         S.far = shadow_far(view, 1e9f);
@@ -1443,7 +1446,7 @@ static void shadow_render(void) {
     if (!have || S.stage != SH_IDLE || g_gfx.frame - S.last_render_frame < mv_gap) goto done;
 movers:
     mover_scene(view, S.stage == SH_MOVERS ? S.cur ^ 1u : S.cur, list->shadow_casters, nst, list->shadow_caster_count,
-                list->shadow_dynamic_near);
+                list->shadow_dynamic_near, 0);
     if (S.stage == SH_MOVERS && !S.mv_n && !S.mv_clear) S.stage = SH_READY;
     S.last_render_frame = g_gfx.frame;
 done:
