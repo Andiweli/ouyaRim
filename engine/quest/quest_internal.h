@@ -524,6 +524,7 @@ struct OskQuestSys {
     u8 fg_built, pad_fg[3];
     u32 (*near_actors_fn)(void *user, OskQuestNearActor *out, u32 cap);
     void *near_actors_user;
+    u32 dragon_ground[8]; /* fighting dragons the actor module has on the ground (landed / Dragonrend): GetFlyingState 0 */
     /* issue #9: activators of the loaded cells that are not in 'REFL' (non-persistent REFRs whose script is on the
      * base ACTI: standing stones, shrines), reported by the game (world_acti_fn) */
     u32 (*world_acti_fn)(void *user, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap);

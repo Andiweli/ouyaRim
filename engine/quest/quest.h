@@ -1026,6 +1026,9 @@ int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_wo
 /* A running scene of `quest` (0 = any) waiting for the player to come within *within of an actor (GetDistance done
  * condition): that actor, 0 = none. */
 u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within);
+/* A force greeter of one of `quests` (all when nquests is 0) waiting for the player to come within `within` of a trigger
+ * location (MQ304: Tsun on the whalebone bridge): returns the greeter, and the place in pos / world / cell. */
+u32 osk_quest_greet_player_goal(OskQuestSys *qs, const u32 *quests, u32 nquests, f32 pos[3], u32 *world, u32 *cell, f32 *within);
 /* The nearest teleport door in space (world, cell) within max_dist of pos (0 = none) and its position. */
 u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]);
 /* Trigger volumes containing `ref` (player included), up to cap. */
@@ -1066,12 +1069,17 @@ u32 osk_quest_actor_protection(const OskQuestSys *qs, u32 actor);
  * its aliases, Actor.IsBleedingOut for OSK_Q_BLEED_SECONDS. Repeated calls while it is down do nothing. */
 #define OSK_Q_BLEED_SECONDS 10u
 void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor);
+/* A fighting dragon landed (grounded 1) or took off (0): its combat flight is the actor module's, and Actor.GetFlyingState
+ * must say 0 while it is down (MQ301Script.OnUpdate waits for Odahviing on the ground before it sets DragonAttackStage 4). */
+void osk_quest_dragon_grounded(OskQuestSys *qs, u32 actor, int grounded);
 int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor);
 /* An actor hostile to the player: StartCombat(player), or aggression (AI data template) >= 1 with an enemy faction
  * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
 /* What `actor` makes of a blow from the player: 0 an attack, 1 a friend's slip (forgiven iFriendHitCombatAllowed times
- * during a fight), 2 never minded (Actor.IgnoreFriendlyHits; what the player commands). */
+ * during a fight), 2 never minded (Actor.IgnoreFriendlyHits; what the player commands), 3 an ally's slip (faction
+ * reaction Ally or relationship rank Ally+: forgiven iAllyHitNonCombatAllowed times outside a fight,
+ * iAllyHitCombatAllowed in one). */
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor);
 /* T-QUEST5: magic events from the game (or the replay bot), each to the ref's own scripts and its alias scripts:
  * OnMagicEffectApply(akCaster, akEffect) on the target of each applied effect, OnSpellCast(akSpell) on the caster

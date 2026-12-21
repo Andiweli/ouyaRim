@@ -83,6 +83,7 @@ typedef struct OskDialogueView {
     const char *choices[OSK_DIALOGUE_MAX_CHOICES];
     u32 choice_topic[OSK_DIALOGUE_MAX_CHOICES];
     u8 choice_new[OSK_DIALOGUE_MAX_CHOICES]; /* not heard yet */
+    u8 choice_script[OSK_DIALOGUE_MAX_CHOICES]; /* the line it leads to runs a script ("I'm ready." sets MQ301 120; "Not quite yet." does not) */
     u32 turn;                    /* counts up with every line and every list of choices */
     int selected;
     /* subtitle of a scene line (shown while no conversation is active) */

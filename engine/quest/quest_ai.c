@@ -1410,6 +1410,29 @@ static int greet_waits(OskQuestSys *qs, AiActor *a) {
     return 1;
 }
 
+u32 osk_quest_greet_player_goal(OskQuestSys *qs, const u32 *quests, u32 nquests, f32 pos[3], u32 *world, u32 *cell, f32 *within) {
+    for (u32 i = 0; qs && i < OSK_Q_AI_MAX; i++) {
+        AiActor *a = &qs->ai[i];
+        if (!a->ref || a->ref == OSK_PLAYER_REF || a->proc != OSK_AIPROC_FORCE_GREET || a->used) continue;
+        int ours = !nquests;
+        for (u32 k = 0; k < nquests && !ours; k++) ours = quests[k] == a->quest;
+        const OskRecPkai *p = ours ? pkai_of(qs, a->pkg) : NULL;
+        if (!p || a->leaf >= p->leaves.count) continue;
+        const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+        const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+        for (u32 j = 0; j < lf->input_count; j++) {
+            Spot s;
+            u32 r;
+            f32 rad;
+            if (in[j].role != OSK_AIIN_ROLE_TRIGGER || !input_spot(qs, a, &in[j], &s, &r, &rad) || rad <= 0.f) continue;
+            memcpy(pos, s.pos, 12);
+            *world = s.world, *cell = s.cell, *within = rad;
+            return a->ref;
+        }
+    }
+    return 0;
+}
+
 #define PKDT_ONCE_PER_DAY 0x400u
 #define PKDT_ALWAYS_SNEAK 0x20000u
 /* Done today already, and not meant to be done twice (the dragon's flight to the Western Watchtower: after it he fights). */
@@ -4276,6 +4299,8 @@ void osk_q_ai_cond_state(const OskQuestSys *qs, u32 ref, int *moving, int *sitti
                 else if (a->fly == OSK_QAI_FLY_LANDS) fly = 4;
                 else if (a->fly == OSK_QAI_FLY_SITS) fly = 5;
             }
+            for (u32 i = 0; i < OSK_ARRAY_COUNT(qs->dragon_ground); i++)
+                if (qs->dragon_ground[i] == ref) fly = 0;
         }
     }
     if (moving) *moving = mv;
@@ -5120,6 +5145,24 @@ u32 osk_quest_stage_trigger(OskQuestSys *qs, u32 quest, u32 stage, u32 world, u3
                             f32 out_pos[3]) {
     return pending_trigger(qs, &quest, 1, (s32)stage, world, cell, pos, max_dist, out_pos);
 }
+/* The point of the volume nearest `from` (a quarter of the way in from its sides): a wide stage trigger's middle may be
+ * over a drop (MQ304SetStage85 spans 6,700 units of Sovngarde's mist path; its centre has no ground under it). */
+static void trig_near_point(const OskRecTrig *t, const f32 from[3], f32 out[3]) {
+    f32 d[3] = {from[0] - t->pos[0], from[1] - t->pos[1], from[2] - t->pos[2]};
+    if ((t->flags >> 16) == OSK_TRIG_SPHERE) {
+        const f32 r = t->half[0] * 0.75f, len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const f32 k = len > r && len > 0.f ? r / len : 1.f;
+        for (int i = 0; i < 3; i++) out[i] = t->pos[i] + d[i] * k;
+        return;
+    }
+    f32 l[3];
+    for (int j = 0; j < 3; j++) {
+        l[j] = t->rot[0 * 3 + j] * d[0] + t->rot[1 * 3 + j] * d[1] + t->rot[2 * 3 + j] * d[2];
+        const f32 h = t->half[j] * 0.75f;
+        l[j] = l[j] > h ? h : l[j] < -h ? -h : l[j];
+    }
+    for (int i = 0; i < 3; i++) out[i] = t->pos[i] + t->rot[i * 3 + 0] * l[0] + t->rot[i * 3 + 1] * l[1] + t->rot[i * 3 + 2] * l[2];
+}
 static u32 pending_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, s32 only_stage, u32 world, u32 cell,
                            const f32 pos[3], f32 max_dist, f32 out_pos[3]) {
     if (!qs->t.trig || !qs->bind || !qs->vm) return 0;
@@ -5151,7 +5194,7 @@ static u32 pending_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, s32 
         best = form;
         bs = ps->value.v.i;
         bd = d2;
-        memcpy(out_pos, t->pos, 12);
+        trig_near_point(t, pos, out_pos);
     }
     return best;
 }
@@ -5356,6 +5399,16 @@ u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
 int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor) {
     const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_BLEED, actor, 0, 0);
     return k && (f32)*k > qs->fx_clock;
+}
+void osk_quest_dragon_grounded(OskQuestSys *qs, u32 actor, int grounded) {
+    if (!qs || !actor) return;
+    u32 *slot = NULL;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(qs->dragon_ground); i++) {
+        if (qs->dragon_ground[i] == actor) { slot = &qs->dragon_ground[i]; break; }
+        if (!qs->dragon_ground[i] && !slot) slot = &qs->dragon_ground[i];
+    }
+    if (grounded && slot) *slot = actor;
+    else if (!grounded && slot && *slot == actor) *slot = 0;
 }
 void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor) {
     if (!qs || !actor || osk_q_ref_dead(qs, actor) || osk_quest_actor_bleeding(qs, actor)) return;
@@ -5898,6 +5951,17 @@ static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, s32 rank, int *e
     return 1;
 }
 
+/* Faction f's combat reaction to one of the player's factions is Ally (2; Faction.SetAlly without the friend flags: MQ105
+ * stage 5 makes the Greybeards the player's allies), not merely Friend (3). */
+static int faction_ally_player(OskQuestSys *qs, u32 f) {
+    const OskRecFact *fr = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, f) : NULL;
+    const u32 *e = fr ? osk_q_list(qs->t.fact, fr->relations, 3) : NULL;
+    for (u32 k = 0; fr && k < fr->relations.count; k++)
+        if (osk_q_faction_rank(qs, OSK_PLAYER_REF, e[3 * k]) >= 0 && osk_q_faction_reaction(qs, f, e[3 * k]) == 2) return 1;
+    return osk_q_faction_rank(qs, OSK_PLAYER_REF, OSK_PLAYER_FACTION) >= 0 && osk_q_kv(qs, KV_REACTION, f, OSK_PLAYER_FACTION, 0) &&
+           osk_q_faction_reaction(qs, f, OSK_PLAYER_FACTION) == 2;
+}
+
 /* T-QUEST5: Skyrim's aggression rule against the player. Aggression (AI data, through the "use AI data" template;
  * a script's SetAV Aggression wins): 0 unaggressive, 1 aggressive (attacks enemies), 2 very aggressive (also
  * neutrals), 3 frenzied. Enemy / friend from the actor's factions (its own, through the "use factions" template, and the
@@ -6073,15 +6137,17 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     if (osk_quest_commander(qs, actor) && side_of(qs, actor) == OSK_PLAYER_REF) return 2; /* a summon never turns on its master */
     const u32 *rel = osk_q_kv(qs, KV_REL, actor, OSK_PLAYER_REF, 0), *mate = osk_q_kv(qs, KV_TEAMMATE, actor, 0, 0);
     if (mate && *mate) return 1;
-    if (rel && *rel != 1000u) return *rel > 1000u;
+    if (rel && *rel != 1000u) return *rel >= 1003u ? 3 : *rel > 1000u; /* relationship rank 3+: Ally */
     const OskRecNpc *nf = osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
-    int enemy = 0, friendly = 0;
+    int enemy = 0, friendly = 0, ally = 0;
     const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
-    for (u32 i = 0; nf && i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly);
+    for (u32 i = 0; nf && i < nf->factions.count; i++)
+        if (faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly)) ally |= faction_ally_player(qs, fe[2 * i]);
     for (u32 k = 0, held = alias_factions(qs); k < held; k++)
-        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
-            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly);
-    return friendly && !enemy;
+        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING) &&
+            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly))
+            ally |= faction_ally_player(qs, qs->qafc[s_held.e[k].i].faction);
+    return friendly && !enemy ? (ally ? 3 : 1) : 0;
 }
 
 /* ---------------------------------------------------------------- natives */

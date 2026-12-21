@@ -2001,9 +2001,11 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
     if (m->hooks.cast) m->hooks.cast(m->hooks.user, s->form_id); /* T-QUEST5 */
     osk_magic_break_invisibility(m, 0);
     play(m, s->sounds[OSK_MGEF_SND_RELEASE], o, 0);
-    if (s->proj.form && (s->proj.type & OSK_PROJ_CONE)) spawn_projectile(m, s, o, dir, 1);
+    /* a Self shout lands on the shouter whatever projectile its effect names (Call Dragon's third word, 13DF4: it went
+     * out as a cone and its script, the story event that brings Odahviing, never ran) */
+    if (s->delivery == OSK_DELIVERY_SELF) apply_self(m, s, 1.f, 0, in->caster_pos, 1);
+    else if (s->proj.form && (s->proj.type & OSK_PROJ_CONE)) spawn_projectile(m, s, o, dir, 1);
     else if (s->proj.form) spawn_projectile(m, s, o, dir, 0);
-    else if (s->delivery == OSK_DELIVERY_SELF) apply_self(m, s, 1.f, 0, in->caster_pos, 1);
     else { /* aimed without a projectile: hitscan along the aim, never the caster */
         f32 d;
         int i = ray_target(m, o, dir, s->proj.range > 0.f ? s->proj.range : 1000.f, 32.f, &d);

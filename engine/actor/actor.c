@@ -393,6 +393,7 @@ typedef struct Actor {
     f32 d_rend;          /* T-QUEST6: Dragonrend: seconds it stays on the ground */
     f32 d_roar;          /* issue #4: seconds to its next roar in flight */
     u8 d_rend_req;       /* T-QUEST6: Dragonrend hit: land now (handled in dragon_behave, which has the collision) */
+    u8 d_nofly;          /* Actor.SetAllowFlying(false): it lands and stays on the ground (MQ301 Odahviing at the trap) */
     f32 d_home[3], d_land[3];         /* patrol centre; landing point */
     /* FootIK: picked this frame (nearest visible humanoids), each foot's ground offset from the feet plane (model units,
      * eased), damped pelvis offset, ease-out frame counter, and the ground normal under each foot (model space) */
@@ -482,6 +483,8 @@ static struct {
     void *attack_user;
     OskActorDragonFn dragon_fn;    /* T-CHARS4 */
     void *dragon_user;
+    OskActorDragonLandFn dragon_land_fn; /* its forced landing marker */
+    void *dragon_land_user;
     u32 force_enable[8];           /* T-CHARS4 debug: OSK_ACTOR_ENABLE=ref,ref (hex): spawn initially-disabled refs */
     u32 force_enable_n;
     OskActorRefStateFn ref_fn;     /* Q3: quest reference state */
@@ -3394,7 +3397,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
     }
     case DS_NONE:
     case DS_PATROL:
-        if (!air && a->d_rend > 0.f) { d_state(a, DS_GROUND); a->d_gt = 0.f; a->d_ground_dur = d_roll_ground_dur(a); return 1; } /* rent: stays down */
+        if (!air && (a->d_rend > 0.f || a->d_nofly)) { d_state(a, DS_GROUND); a->d_gt = 0.f; a->d_ground_dur = d_roll_ground_dur(a); return 1; } /* rent: stays down */
         if (air) { d_state(a, DS_CIRCLE); a->d_ang = atan2f(-tdx, -tdy); a->d_lap = 0.f; d_stop(a); }
         else { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); }
         return 1;
@@ -3429,7 +3432,15 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
             if (perch >= 0) { a->d_perch = (u8)(perch + 1); d_state(a, DS_PERCH_FLY); }
             else if ((a->d_laps & 1) && a->d_bcool <= 0.f) d_state(a, DS_HOVER_BREATH);
             else {
-                if (d_find_landing(a, col, T, a->d_land)) d_state(a, DS_APPROACH);
+                f32 fm[3];
+                int forced = G.dragon_land_fn && G.dragon_land_fn(G.dragon_land_user, a->ref_id, fm) &&
+                             (fm[0] - T[0]) * (fm[0] - T[0]) + (fm[1] - T[1]) * (fm[1] - T[1]) < DRAGON_LAND_SEARCH_DIST * DRAGON_LAND_SEARCH_DIST;
+                if (forced) { /* Actor.SetForcedLandingMarker (MQ301: Odahviing on the Great Porch, short of the trap) */
+                    a->d_land[0] = fm[0], a->d_land[1] = fm[1];
+                    a->d_land[2] = ground_any(col, fm[0], fm[1], fm[2] + 100.f, &gok);
+                    if (!gok) a->d_land[2] = fm[2];
+                    d_state(a, DS_APPROACH);
+                } else if (d_find_landing(a, col, T, a->d_land)) d_state(a, DS_APPROACH);
                 else if (a->d_bcool <= 0.f) d_state(a, DS_HOVER_BREATH);
             }
             a->d_lap = 0.f;
@@ -3468,7 +3479,7 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         f32 reach = a->combat_reach;
         a->d_gt += dt;
         const f32 gdur = a->d_ground_dur > 0.f ? a->d_ground_dur : (a->d_ground_dur = d_roll_ground_dur(a));
-        if (a->d_rend <= 0.f && (a->d_gt > gdur || td > 3000.f)) { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); return 1; }
+        if (a->d_rend <= 0.f && !a->d_nofly && (a->d_gt > gdur || td > 3000.f)) { d_state(a, DS_TAKEOFF); a->d_z0 = a->pos[2]; d_event(a, OSK_DRAGON_EV_TAKEOFF, NULL); return 1; }
         if (td <= reach * 1.3f && dh > 2.3f && a->d_cool <= 0.f && S->have[CLIP_D_TAIL]) { d_state(a, DS_TAIL); return 1; }
         if (td <= reach * 1.4f && dh > 0.8f && dh <= 2.3f && a->d_cool <= 0.f && S->have[CLIP_D_LAND]) { d_state(a, DS_WING); return 1; }
         if (td <= reach * 1.1f && dh < 0.5f && a->d_cool <= 0.f && S->have[CLIP_ATTACK]) { d_state(a, DS_BITE); return 1; }
@@ -7733,6 +7744,13 @@ int osk_actors_command(u32 ref, u32 cmd) {
     }
 }
 
+int osk_actors_dragon_allow_flying(u32 ref, int allow) {
+    Actor *a = find_actor(ref);
+    if (!a || !(G.sets[a->set].set_flags & OSK_ASET_DRAGON)) return 0;
+    a->d_nofly = !allow;
+    if (!allow) a->d_rend_req = 1; /* airborne: comes down where it is */
+    return 1;
+}
 int osk_actors_dragon_rend(u32 ref, f32 seconds) {
     Actor *a = find_actor(ref);
     if (!a || a->combat_dead || !(G.sets[a->set].set_flags & OSK_ASET_DRAGON)) return 0;
@@ -7804,6 +7822,10 @@ void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user) {
     G.attack_user = user;
 }
 
+void osk_actors_set_dragon_landing_fn(OskActorDragonLandFn fn, void *user) {
+    G.dragon_land_fn = fn;
+    G.dragon_land_user = user;
+}
 void osk_actors_set_dragon_callback(OskActorDragonFn fn, void *user) {
     G.dragon_fn = fn;
     G.dragon_user = user;

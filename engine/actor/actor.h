@@ -315,6 +315,9 @@ void osk_actors_set_killer_fn(u32 (*fn)(u32 victim));
 /* T-QUEST6: Dragonrend hit a dragon: an airborne one lands where it is, and it stays on the ground for `seconds`
  * (no takeoff). Returns 0 when ref is not a loaded, living dragon. */
 int osk_actors_dragon_rend(u32 ref_id, f32 seconds);
+/* Actor.SetAllowFlying on a loaded dragon: allow 0 lands it and keeps it on the ground (no takeoff) until allowed again.
+ * Returns 0 when ref is not a loaded dragon. */
+int osk_actors_dragon_allow_flying(u32 ref_id, int allow);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
@@ -330,6 +333,9 @@ enum { OSK_DRAGON_EV_TAKEOFF = 1, OSK_DRAGON_EV_LAND = 2, OSK_DRAGON_EV_BREATH =
        OSK_DRAGON_EV_PERCH = 11 };
 typedef void (*OskActorDragonFn)(void *user, u32 ref_id, u32 event, const f32 pos[3], const f32 dir[3]);
 void osk_actors_set_dragon_callback(OskActorDragonFn fn, void *user);
+/* Where a fighting dragon must land (Actor.SetForcedLandingMarker): 1 and out = the spot, 0 = it picks one by its target. */
+typedef int (*OskActorDragonLandFn)(void *user, u32 ref_id, f32 out[3]);
+void osk_actors_set_dragon_landing_fn(OskActorDragonLandFn fn, void *user);
 /* Forgets killed actors and clears combat state (debug / new game). */
 void osk_actors_revive_all(void);
 

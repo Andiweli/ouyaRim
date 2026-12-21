@@ -836,6 +836,7 @@ static void build_choices(const u32 *topics, u32 n) {
         D.view.choice_topic[k] = topics[i];
         D.choice_info[k] = info;
         D.view.choice_new[k] = (u8)!heard(info);
+        D.view.choice_script[k] = (u8)(osk_quest_bindings(D.qs) && osk_script_bindings_find(osk_quest_bindings(D.qs), info));
         osk_dialogue_check(topics[i], info, D.speaker, &D.view.choice_check[k]);
     }
     D.view.selected = 0;
