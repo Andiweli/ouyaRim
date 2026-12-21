@@ -6317,6 +6317,18 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     memcpy(CB.tip_prev, tip, sizeof tip);
     CB.blade_prev = blade;
     if (CB.cap_n && !free_cam && (CB.frame % 3u) == 0) cb_find_foe((CB.frame / 3u) % CB.cap_n);
+    if ((CB.frame % 61u) == 0 && osk_quest_app_sys()) { /* the same for those far off, not loaded (below): the fight broke off */
+        OskQuestSys *qs = osk_quest_app_sys();
+        for (u32 k = 0; k < OSK_COMBATANTS_MAX; k++) {
+            OskCombatant *c = osk_combatant_at(k);
+            if (!c || (c->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_HOSTILE)) != OSK_CBT_F_HOSTILE || c->last_hit_t <= 60.f || c->last_hit_t >= 1e8f ||
+                cb_cap(c->ref_id) >= 0) continue;
+            if (osk_quest_actor_hostile_by_nature(qs, c->ref_id, 0)) continue;
+            OSK_LOGI("combat: %08x (away) lets it go, %.0f s since the last blow", (unsigned)c->ref_id, (double)c->last_hit_t);
+            cb_calm(c->ref_id);
+            if (osk_quest_combat_target(qs, c->ref_id) == 0x14u) quest_on_combat(c->ref_id, 0);
+        }
+    }
     /* hostile NPCs: chase + attack back while the player is alive and near */
     u32 nm = 0;
     u32 engaged_count = 0;
@@ -6349,6 +6361,18 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             const f32 range = qs ? osk_quest_actor_aggro_range(qs, c->ref_id, CB.caps[i].id, sight) : 0.f;
             if (range > 0.f) c->flags |= OSK_CBT_F_HOSTILE;
             c->aggro = (u16)range;
+        }
+        /* one only the player's blows made hostile (no faction or script of its own says so) lets it go: when the player
+         * yields (the weapon put away, no blow for 10 s) or the fight broke off (out of reach, no blow for a minute).
+         * Esbern, struck by mistake while he walked behind the main-quest run, stayed the player's foe for good, across
+         * saves, and the run would not travel to him ("a foe comes to us") */
+        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && !c->aggro && !CB.cap_dragon[i] && ((CB.frame + i) % 15u) == 0 &&
+            c->last_hit_t < 1e8f && ((!CB.pc.weapon_drawn && c->last_hit_t > 10.f) || (c->last_hit_t > 60.f && d > keep)) &&
+            !osk_quest_actor_hostile_by_nature(osk_quest_app_sys(), c->ref_id, CB.caps[i].id)) {
+            const int was = (c->flags & OSK_CBT_F_IN_COMBAT) != 0 || osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u;
+            cb_calm(c->ref_id);
+            if (was) quest_on_combat(c->ref_id, 0);
+            OSK_LOGI("combat: %08x lets it go (%.0f s since the last blow, %.0f away)", (unsigned)c->ref_id, (double)c->last_hit_t, (double)d);
         }
         if (alive && !c->regen_done && ((CB.frame + i) % 15u) == 7) cb_npc_regen(c);
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
@@ -12946,6 +12970,8 @@ static void mq_frame(f32 dt) {
             osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
             if (mq_quest(qs, t[i].quest) && !strstr(say, "(Optional)") && !mq_superseded(qs, t, n, i) && (pass || !mq_talked_out(t[i].alias_ref))) go = &t[i];
         }
+    for (u32 i = 0; i < n && !go; i++) /* nothing but optional ones: the way on (MQ205's Esbern or Arngeir) */
+        if (mq_quest(qs, t[i].quest) && !mq_superseded(qs, t, n, i) && !mq_talked_out(t[i].alias_ref)) go = &t[i];
     if (!go || !osk_quest_is_completed(qs, 0x0003372Bu)) return; /* Helgen is walked: its guides wait for him */
     if (MQ.since < 15.f) return; /* a new stage sets its scene up first (Odahviing is enabled 12000 out, then flies in) */
     { /* the target is a foe in the fight (Odahviing over the Great Porch, MQ301 150): he comes to us; carried "to" him the
@@ -13009,7 +13035,11 @@ static int mq_superseded(OskQuestSys *qs, const OskQuestTarget *t, u32 n, u32 i)
      * and "Talk to Arngeir" took him back inside */
     for (u32 o = t[i].objective + 20u; o < t[i].objective + 400u; o++) {
         const int st = osk_quest_objective_state(qs, t[i].quest, o);
-        if (st > 0 && (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) return 1;
+        if (st <= 0 || !(st & OSK_QOBJ_DISPLAYED) || (st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
+        /* an optional one does not: MQ205's "(Optional) Talk to Arngeir" hid "Learn the location of the Elder Scroll" */
+        char say[96] = "";
+        osk_quest_objective_text(qs, t[i].quest, o, say, sizeof say);
+        if (!strstr(say, "(Optional)")) return 1;
     }
     return 0;
 }
@@ -13073,6 +13103,10 @@ static void bot_frame(f32 dt) {
             if (strstr(say, "(Optional)")) continue;
             BOT.t = t[i], BOT.have = 1;
         }
+        /* the main quest shows nothing but optional ones: they are the way on (MQ205: Esbern or Arngeir tell where the
+         * Elder Scroll is; the run stood on the summit for good) */
+        for (u32 i = 0; only_mq && !BOT.have && i < n; i++)
+            if (t[i].in_player_space && mq_quest(qs, t[i].quest) && !mq_talked_out(t[i].alias_ref) && !mq_superseded(qs, t, n, i)) BOT.t = t[i], BOT.have = 1;
         f32 lure[3];
         if (MQ.on && mq_lure_odahviing(lure)) { /* to the spot past the yoke, and wait there */
             memset(&BOT.t, 0, sizeof BOT.t);

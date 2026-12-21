@@ -6038,13 +6038,13 @@ int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) { return osk_quest_actor
  *    whatever the aggression: Unaggressive wolves and bears, Aggressive skeevers, giants and the ...Aggro1024 bandits of
  *    the towers and camps. Deer, elk, hares, goats and foxes carry the flag too, with Cowardly confidence, and flee. */
 enum { HOSTILE_NO, HOSTILE_NEAR, HOSTILE_SIGHT };
-static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) {
+static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius, int kv) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor) || osk_quest_ignores_combat(qs, actor)) return HOSTILE_NO;
     const u32 side = side_of(qs, actor);
     if (side == OSK_PLAYER_REF) return HOSTILE_NO;                /* the player's own */
-    if (side != actor) return hostile_how(qs, side, 0, radius);   /* as whom it fights for */
+    if (side != actor) return hostile_how_kv(qs, side, 0, radius, kv); /* as whom it fights for */
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
-    if (ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
+    if (kv && ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
     const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS), *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
     if (!nf || !na) return HOSTILE_NO;
     const f32 ag = actor_aggression(qs, actor, na);
@@ -6073,6 +6073,12 @@ static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) {
     if (!territorial) return HOSTILE_NO;
     *radius = na->aggro_radius;
     return HOSTILE_NEAR;
+}
+static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) { return hostile_how_kv(qs, actor, npc, radius, 1); }
+/* Hostile by what it is (factions, aggression), not by the fight it is in now. */
+int osk_quest_actor_hostile_by_nature(OskQuestSys *qs, u32 actor, u32 npc) {
+    u32 r = 0;
+    return qs && hostile_how_kv(qs, actor, npc, &r, 0) != HOSTILE_NO;
 }
 int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
     u32 r;

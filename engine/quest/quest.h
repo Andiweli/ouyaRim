@@ -1151,6 +1151,7 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
 /* From how far off it attacks the player: `sight` where it attacks whom it sees, less for one that only minds who comes
  * near (its aggro radius; `sight` too with a records.osk older than format 7), 0 = it does not. */
 f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight);
+int osk_quest_actor_hostile_by_nature(OskQuestSys *qs, u32 actor, u32 npc); /* factions, aggression: not the fight it is in */
 /* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
 /* `actor` obeys `commander` (0x14 = the player; 0 = nobody any more): conjured, raised or commanded. It is never hostile
