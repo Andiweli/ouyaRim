@@ -6730,11 +6730,19 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
         if (qs && osk_quest_ai_current_package(qs, ref)) return 0;
     }
     OskActorState as;
-    if (!osk_actors_get(ref, &as)) return 0;
-    memcpy(pos, as.pos, sizeof as.pos);
     (void)user;
-    *world = DR.interior ? 0 : DR.cur_world;
-    *cell = DR.interior ? DR.interior_cell : 0;
+    if (osk_actors_get_loaded(ref, &as)) {
+        memcpy(pos, as.pos, sizeof as.pos);
+        *world = DR.interior ? 0 : DR.cur_world;
+        *cell = DR.interior ? DR.interior_cell : 0;
+        return 1;
+    }
+    /* simulated off-screen: where the simulation has it (it used to be put "here", so a quest marker for
+     * someone in another town pointed at a spot in the player's own cell) */
+    if (!osk_actors_get(ref, &as) || !(as.world || as.cell)) return 0;
+    memcpy(pos, as.pos, sizeof as.pos);
+    *world = as.cell ? 0 : as.world;
+    *cell = as.cell;
     return 1;
 }
 /* Quest actors on a long way outside: from cell to cell. */
@@ -12350,7 +12358,8 @@ static int mq_floor(f32 p[3], f32 z) { /* the nearest floor under (p.x, p.y) fro
 }
 static int mq_go(const f32 pos[3], f32 heading, u32 world, u32 cell) {
     f32 p[3] = {pos[0], pos[1], pos[2]};
-    if (space_is_here(world, cell) && A.col) {
+    const f32 dx = pos[0] - A.player.pos[0], dy = pos[1] - A.player.pos[1];
+    if (space_is_here(world, cell) && A.col && (cell || dx * dx + dy * dy < 6000.f * 6000.f)) { /* (far outdoors: not loaded yet) */
         int ok = mq_floor(p, pos[2]);
         for (int r = 1; !ok && r <= 6; r++) /* no floor right there (a trigger box over a drop): the nearest one around it */
             for (int a = 0; !ok && a < 8; a++) {
@@ -12558,6 +12567,12 @@ static void mq_frame(f32 dt) {
             OSK_LOGW("mq:   %s obj %u \"%s\" ref %08x at (%.0f %.0f %.0f) world %08x cell %08x door %08x here %u", osk_quest_edid(qs, t[i].quest),
                      (unsigned)t[i].objective, say, (unsigned)t[i].alias_ref, (double)t[i].pos[0], (double)t[i].pos[1], (double)t[i].pos[2],
                      (unsigned)t[i].world, (unsigned)t[i].cell, (unsigned)t[i].door, (unsigned)t[i].in_player_space);
+        }
+        if (q && !n) { /* no marker: which of its aliases are empty */
+            char line[256];
+            int k = snprintf(line, sizeof line, "mq:   %s aliases:", osk_quest_edid(qs, q));
+            for (u32 a = 0; a < 16 && k < (int)sizeof line - 12; a++) k += snprintf(line + k, sizeof line - (u32)k, " %u=%x", (unsigned)a, (unsigned)osk_quest_alias_ref(qs, q, a));
+            OSK_LOGW("%s", line);
         }
         OSK_LOGW("mq:   scene-driven %d controls %x riding %d fight %d (%.0f s) dialogue %d, travels %u", QG.ai_driven, (unsigned)QG.controls, QG.riding,
                  bot_foe(), (double)MQ.fight_t, osk_dialogue_active(), (unsigned)MQ.travels);

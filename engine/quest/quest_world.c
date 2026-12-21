@@ -526,8 +526,9 @@ static int resolve_target(OskQuestSys *qs, const OskRecQust *q, s32 alias_id, in
         if (fill == OSK_PLAYER_REF) return 0;
         u32 cont = osk_q_ref_container(qs, fill); /* T-QUEST4: an item in a container: the marker is on the container */
         if (cont == OSK_PLAYER_REF) return 0;     /* the player has it */
+        /* a disabled target keeps its marker, as in Skyrim (MQ105Ustengrav's "Retrieve the Horn" points at the
+         * horn activator, which stays disabled for good: without it the quest had no marker at all) */
         if (cont) { t->container = cont; fill = cont; }
-        else if (osk_quest_ref_disabled(qs, fill)) return 0;
         const RefState *r = osk_q_ref(qs, fill, 0);
         if (r && (r->flags & (RS_DEAD | RS_DELETED)) && !(al->flags & OSK_QALIAS_F_ALLOW_DISABLED)) {
             /* Skyrim still points at bodies; keep dead actors (loot quests), drop deleted refs */
@@ -595,7 +596,9 @@ u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
     osk_q_open_objectives(qs);
     if (!qs->nopen) return 0;
     osk_q_route_budget(1);
-    for (u32 qi = 0; qi < qs->nquest && !marked; qi++) marked = (qs->qstate[qi].flags & (QS_RUNNING | QS_ACTIVE)) == (QS_RUNNING | QS_ACTIVE);
+    /* (a completed quest that still runs is no longer tracked: it used to hide every other quest's markers) */
+    for (u32 qi = 0; qi < qs->nquest && !marked; qi++)
+        marked = (qs->qstate[qi].flags & (QS_RUNNING | QS_ACTIVE | QS_COMPLETED | QS_FAILED)) == (QS_RUNNING | QS_ACTIVE);
     for (int pass = 0; pass < 2 && n < cap; pass++) {
         for (u32 e = 0; e < qs->nopen && n < cap; e++) {
             u32 qi = qs->open[e].qi, quest = qs->qkeys[qi];

@@ -181,7 +181,7 @@ static int q_set_active(OskScriptCall *c, void *u) {
 }
 static int q_complete(OskScriptCall *c, void *u) {
     int qi = osk_q_index(QS(u), self_form(c));
-    if (qi >= 0) QS(u)->qstate[qi].flags |= QS_COMPLETED | QS_TOUCHED, QS(u)->journal_gen++;
+    if (qi >= 0) QS(u)->qstate[qi].flags = (u16)((QS(u)->qstate[qi].flags | QS_COMPLETED | QS_TOUCHED) & ~QS_ACTIVE), QS(u)->journal_gen++;
     return done(c);
 }
 static int q_obj_displayed(OskScriptCall *c, void *u) {

@@ -1465,8 +1465,8 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
         if (!(pass_mask & (1u << lg))) continue;
         const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first + lg;
-        if (e->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags |= QS_COMPLETED;
-        if (e->flags & OSK_QLOG_F_FAIL_QUEST) s->flags |= QS_FAILED;
+        if (e->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags = (u16)((s->flags | QS_COMPLETED) & ~QS_ACTIVE);
+        if (e->flags & OSK_QLOG_F_FAIL_QUEST) s->flags = (u16)((s->flags | QS_FAILED) & ~QS_ACTIVE);
     }
     if (qs->cfg.hooks.stage) qs->cfg.hooks.stage(qs->cfg.hooks.user, quest, stage);
     const int trace = getenv("OSK_QUEST_TRACE") != NULL;
@@ -1591,6 +1591,10 @@ const char *osk_q_objective_set(OskQuestSys *qs, u32 quest, u32 objective, u32 b
         qs->journal_gen++;
         qs->qstate[qi].flags |= QS_TOUCHED;
         if (bit == OSK_QOBJ_DISPLAYED && on) {
+            int first = 1; /* a quest's first objective: Skyrim tracks a new quest (its markers show) */
+            for (u32 k = 0; k < q->objectives.count && first; k++)
+                if (k != (u32)i && (qs->obj_state[q->objectives.first + k] & OSK_QOBJ_DISPLAYED)) first = 0;
+            if (first) qs->qstate[qi].flags |= QS_ACTIVE;
             qs->st.objectives_shown++;
             qs->hud_quest = quest;
             qs->hud_obj = objective;
