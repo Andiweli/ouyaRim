@@ -462,6 +462,9 @@ static void ib_dump(const char *tag, const IntroStats *s) {
 /* main-quest run (bot.txt "mq"): frame times per main quest, and over each 10 s */
 static IntroStats s_ib_mq, s_ib_win;
 static char s_ib_mq_name[24];
+/* ... and pictures of it: the frame after a freeze (a frame of 400 ms and more, 30 s apart) and one each 10 minutes,
+ * shot_6NNNN.bmp, at most 80 (the user saw it freeze now and then and there was nothing to see it by) */
+static struct { int due; u32 n; f32 since, every; } s_mq_shot = {0, 0, 30.f, 0.f};
 
 static void ib_write_json_to(const char *path, int mq101, int mq102, f32 elapsed_s) {
     FILE *fp = fopen(path, "w");
@@ -1926,6 +1929,12 @@ int main(void) {
                         snprintf(s_ib_mq_name, sizeof s_ib_mq_name, "%s", q);
                     }
                     if (ip_in_play) ib_add(&s_ib_mq, raw_ms), ib_add(&s_ib_win, raw_ms);
+                    if (ip_in_play && s_mq_run && s_mq_shot.n < 80u) {
+                        const f32 d = raw_ms * 0.001f > 0.1f ? 0.1f : raw_ms * 0.001f;
+                        s_mq_shot.since += d, s_mq_shot.every += d;
+                        if (raw_ms >= 400.f && s_mq_shot.since >= 30.f) s_mq_shot.due = (int)(raw_ms + 0.5f);
+                        else if (s_mq_shot.every >= 600.f) s_mq_shot.due = -1;
+                    }
                     if (s_ib_win.frames >= 600u) {
                         char tag[40];
                         snprintf(tag, sizeof tag, "mqwin %s", q);
@@ -2428,6 +2437,14 @@ int main(void) {
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+        }
+        if (s_mq_shot.due) {
+            char shot[96];
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%05u.bmp", 60000u + s_mq_shot.n++);
+            OSK_LOGI("mq: screenshot %s (%s, %s %d ms): %s", shot, osk_app_mq_quest(), s_mq_shot.due > 0 ? "after a frame of" : "every 10 min",
+                     s_mq_shot.due > 0 ? s_mq_shot.due : 0, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+            OSK_LOGI("%s", osk_app_hud_text());
+            s_mq_shot.due = 0, s_mq_shot.since = s_mq_shot.every = 0.f; /* (the picture's own write is no freeze) */
         }
         /* Export profile at benchmark end (auto_run_check), not synchronously at frame 1800 (caused a 448ms stutter). */
     }
