@@ -62,6 +62,7 @@ typedef struct OskLightSets {
     f32 age[OSK_VIEW_LIGHTS];    /* OskFrameView.light_set_age: 0..1 entering or leaving the view unseen (not in rgb) */
     f32 full[OSK_VIEW_LIGHTS];   /* peak without the fade */
     f32 cone[OSK_VIEW_LIGHTS];   /* draw.h point_lights */
+    u32 shadow;                  /* bit i: light i casts shadows in Skyrim (OskFrameView.light_set_shadow) */
     u32 n, k;                    /* lights, slots per draw (<= 4) */
     f32 eps;
     f32 px;                      /* this frame's OskLightCap threshold */
@@ -119,6 +120,7 @@ static inline void osk_lset_begin(OskLightSets *s, const OskFrameView *v, u32 k)
         s->fade[i] = L[7];
         s->age[i] = v->light_set_age[ord[i]] < 1.0f ? v->light_set_age[ord[i]] : 1.0f;
         s->cone[i] = L[8];
+        if (v->light_set_shadow >> ord[i] & 1u) s->shadow |= 1u << i;
         s->full[i] = L[7] > 0.0f && L[7] < 1.0f ? p / L[7] : p;
     }
     for (u32 i = n; i < OSK_VIEW_LIGHTS; i++) s->r[i] = -1e18f; /* the 4-wide test never hits the unused lanes */
@@ -171,8 +173,8 @@ static inline int osk_lset_settled_(const OskLightSets *s, u32 i) { return s->fa
 
 /* The set (key) of a draw with world bounding sphere (c, r); 0 = no point light reaches it. moving = its sphere changes
  * from frame to frame (actors). bx = the boxes around its triangles (a still draw; NULL = only the sphere is known). */
-static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f32 r, int moving, const OskLightBoxDraw *bx) {
-    u32 m = osk_lset_hits(s, c, r);
+static inline OskLsetKey osk_lset_pick_m(const OskLightSets *s, u32 m, const f32 c[3], f32 r, int moving,
+                                         const OskLightBoxDraw *bx) {
     if (!m) return 0;
     f32 w[OSK_VIEW_LIGHTS], rv[OSK_VIEW_LIGHTS]; /* contribution, rank value; best rank first */
     u8 l[OSK_VIEW_LIGHTS];
@@ -234,6 +236,15 @@ static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f3
         if (by[i]) { key |= (OskLsetKey)((i << OSK_LSET_WSHIFT) | by[i]) << sh; sh += 8; }
     }
     return key;
+}
+
+static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f32 r, int moving, const OskLightBoxDraw *bx) {
+    return osk_lset_pick_m(s, osk_lset_hits(s, c, r), c, r, moving, bx);
+}
+
+/* An Effect_Lighting effect's set: the lights that do not cast shadows (OskFrameView.light_set_shadow). */
+static inline OskLsetKey osk_lset_pick_fx(const OskLightSets *s, const f32 c[3], f32 r) {
+    return osk_lset_pick_m(s, osk_lset_hits(s, c, r) & ~s->shadow, c, r, 0, NULL);
 }
 
 /* The same set at `level` (0..1) of its brightness; 0 = nothing left. */

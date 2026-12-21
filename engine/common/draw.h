@@ -185,6 +185,10 @@ typedef struct OskFrameView {
      * own light changes where nobody sees it). A draw that more than 4 lights reach hands a slot to or from such a light
      * by this ramp (gfx_lightset.h osk_lset_pick), so the light it displaces does not go out at once. 1 = settled. */
     f32 light_set_age[OSK_VIEW_LIGHTS];
+    /* bit l: light_set[l] casts shadows in Skyrim (LIGH shadow spot / hemisphere / omni). Effect_Lighting effects skip it
+     * (gfx_lightset.h osk_lset_pick_fx): HARDWARE, Bleak Falls' first hall, its sunlight (fade 5.2, radius 2585) lit the
+     * beams under it to a clipped white (luma 253 where the real game shows 151). */
+    u32 light_set_shadow;
     u32 local_map;            /* 1 = the local map: straight down on the loaded cells, nothing hidden, no distant land */
     u32 world_map;            /* 1 = the map screen's picture (world_map.c), 2 = with its own land textures */
     f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */

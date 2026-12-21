@@ -1965,7 +1965,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
             } else {
                 er = osk_draw_world_sphere(it->world, d->sphere[3] > 0.0f ? d->sphere : m->sphere, ec);
             }
-            OskLsetKey key = er > 0.0f ? osk_lset_pick(c->ls, ec, er, 0, NULL) : 0;
+            OskLsetKey key = er > 0.0f ? osk_lset_pick_fx(c->ls, ec, er) : 0;
             if (key) {
                 const int pv = gfx_program_plv_q(d->program, lazy);
                 if (pv == -2) {

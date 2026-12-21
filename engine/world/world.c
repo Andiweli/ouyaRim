@@ -4552,6 +4552,7 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
             f32 f = range_pad > 0.f ? (l->radius + range_pad - dist) / (0.4f * range_pad) : 1.f;
             o->l[7] = f > 1.f ? 1.f : f;
             o->l[8] = c->light_ext ? light_cone(c, &c->light_ext[k]) : 0.f;
+            o->shadow = (u8)(c->light_ext && (c->light_ext[k].flags & 0x1C00u));
         }
     }
     return n;
