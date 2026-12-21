@@ -17,6 +17,7 @@
       --upload FILE       FILE into ux0:data/opensk under its own name; it stays there (repeatable)
       --timeout MIN (30)  --tag NAME  --sound  --out DIR
 
+Only one vita_usb.py uses the Vita at a time (any checkout): the others wait on ~/.opensk/vita.lock.
 The other end is tools/usblink (docs/VITA_AUTOMATION.md). Nothing touches the memory card while the game runs: the Vita is
 only asked whether the game is still open. Results go to bench/hardware (label HARDWARE), pictures to ~/OpenSK-Vita-shots.
 """
@@ -468,6 +469,27 @@ def run(a):
     return 0 if status == "done" else 1
 
 
+LOCK_FILE = os.path.expanduser("~/.opensk/vita.lock")  # one user of the Vita at a time, across every checkout / worktree
+
+
+def take_vita(what):
+    """Waits until no other vita_usb.py (any checkout) is using the Vita, then holds it until this process ends."""
+    import fcntl
+    os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
+    f = open(LOCK_FILE, "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.seek(0)
+        log(f"the Vita is busy ({f.read().strip() or 'another run'}): waiting")
+        fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    f.truncate()
+    f.write(f"pid {os.getpid()} {what} from {ROOT} since {datetime.now():%H:%M:%S}\n")
+    f.flush()
+    return f  # kept open: the lock lasts as long as the process
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -493,6 +515,7 @@ def main():
     r.add_argument("--out")
     r.add_argument("--sound", action="store_true")
     a = ap.parse_args()
+    lock = take_vita(a.cmd + (f" {a.tag}" if getattr(a, "tag", None) else ""))  # noqa: F841 (held until exit)
     if a.cmd in ("install", "uninstall"):
         return install(a.volume, a.cmd == "uninstall")
     if a.cmd == "run":
