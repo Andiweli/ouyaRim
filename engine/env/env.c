@@ -750,6 +750,7 @@ void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
     for (int i = 0; i < 3; i++) {
         v->fog_near_color[i] = s->fog_near_color[i];
         v->water_mult[i] = s->colors[OSK_WC_WATER_MULT][i];
+        v->effect_light[i] = s->colors[OSK_WC_EFFECT_LIGHTING][i];
         v->sky_color[0][i] = s->colors[OSK_WC_SKY_UPPER][i];
         v->sky_color[1][i] = s->colors[OSK_WC_HORIZON][i];
         v->sky_color[2][i] = s->colors[OSK_WC_SKY_LOWER][i];

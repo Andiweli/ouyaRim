@@ -1977,6 +1977,7 @@ static void apply_fade(OskFrameView *v, f32 fade) {
         v->fog_color[i] *= k;
         v->fog_near_color[i] *= k;
         v->water_mult[i] *= k;
+        v->effect_light[i] *= k;
         v->sun_disc[i] *= k;
         for (int j = 0; j < 4; j++) {
             v->ambient_matrix[i][j] *= k;

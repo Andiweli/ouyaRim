@@ -865,6 +865,8 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     grade_fold(f);
     lod_light(f, v);
     for (int i = 0; i < 3; i++) f->v[OSK_F_WATER][i] = v->env_valid ? v->water_mult[i] : 1.0f;
+    for (int i = 0; i < 3; i++) f->v[OSK_F_EFFECT_LIGHT][i] = v->env_valid ? v->effect_light[i] : 1.0f;
+    f->v[OSK_F_EFFECT_LIGHT][3] = 0.0f;
     { /* where the light is between the places the vertices' shares were made for */
         static const f32 kx[OSK_SUNVERT_KNOTS] = OSK_SUNVERT_X;
         const f32 x = v->sun_dir[2] > 0.05f ? v->sun_dir[0] / v->sun_dir[2] * 150.0f : 0.0f;
