@@ -140,6 +140,8 @@ typedef struct OskDrawList {
 #define OSK_LOCAL_MAP_FOG_H 56
 
 #define OSK_MIST_FAR 550.f
+enum { OSK_SKY_DEFAULT = 0, OSK_SKY_NONE = 1, OSK_SKY_INDOORS = 2 }; /* OskFrameView.sky_mode */
+
 typedef struct OskFrameView {
     f32 view[16];         /* row-major */
     f32 proj[16];
@@ -172,6 +174,9 @@ typedef struct OskFrameView {
     /* Up to 4 point lights for the frame (nearest/brightest chosen by the producer; shader_abi
      * OSK_F_POINT_LIGHT): world position + radius, linear rgb colour * fade. */
     u32 interior;             /* 1 = interior cell: no sky pass (engine/env sky_visible == 0 or app XCLL path) */
+    u32 sky_mode;             /* OSK_SKY_*: OSK_SKY_DEFAULT a sky pass unless interior; OSK_SKY_NONE none outdoors either
+                               * (WRLD "no sky": Blackreach is a cavern; what nothing covers shows the far fog, as indoors);
+                               * OSK_SKY_INDOORS a sky pass in an interior (CELL "show sky": the Hall of Valor's windows) */
     u32 point_light_count;
     f32 point_lights[4][9];   /* x y z radius | r g b, fade 0..1 (informative: already in rgb) | cone of a lamp that
                                * shines straight down: 1 / tan^2 of half its angle (negative = a soft one), 0 = all round */

@@ -220,6 +220,15 @@ typedef struct OskGfxWeather {
     f32 wind_speed;    /* 0..1 */
     f32 rain, snow;    /* precipitation intensity 0..1 */
     f32 cover;         /* 0 open sky .. 1 under a roof / overhang (the producer's upward ray, eased) */
+    /* The weather's SPGD (records:SPGD), Skyrim's own particle settings. spgd_type < 0 (or a zero-filled struct
+     * with precip 0): none known, rain / snow alone pick the look. Otherwise precip is the amount and the values
+     * scale the rain / snow look relative to the shipped overcast records (RainParticles, SnowParticlesMed). */
+    f32 precip;        /* 0..1 */
+    s32 spgd_type;     /* OSK_SPGD_RAIN 0 / OSK_SPGD_SNOW 1, -1 none */
+    f32 spgd_gravity;  /* fall speed, units / s (negative rises) */
+    f32 spgd_size[2];  /* particle size x (width), y (streak length) */
+    f32 spgd_box;      /* box around the camera */
+    f32 spgd_density;  /* particles per box */
 } OskGfxWeather;
 void osk_gfx_set_weather(const OskGfxWeather *w);
 
