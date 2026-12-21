@@ -711,14 +711,19 @@ static void scol_ref_set(SColCell *cc, u32 i, int want) {
     const int have = cc->in[i >> 3] >> (i & 7u) & 1;
     if (want == have) return;
     const u32 owner = (cc->id << 16) | i;
-    if (have) {
-        osk_collision_remove_owner(A.col, cc->id, owner);
+    if (have) { /* (the counts follow it: SC.instances used to wrap below 0 after a city's doors swung) */
+        u32 k = osk_collision_remove_owner(A.col, cc->id, owner);
+        if (k > cc->instances) k = cc->instances;
+        cc->instances -= k;
+        SC.instances -= k < SC.instances ? k : SC.instances;
         cc->in[i >> 3] &= (u8)~(1u << (i & 7u));
         return;
     }
     const SColMesh *sm = r->base_form_id == SCOL_WALL_BASE ? NULL : scol_find(cc->c->mesh_keys[r->mesh_index], 0);
     if (r->base_form_id != SCOL_WALL_BASE && (!sm || sm->state != SC_READY)) return;
-    cc->instances += sm ? scol_add(sm, r->world, cc->id, owner, (r->flags & OSK_REFF_DOOR) != 0) : scol_wall_add(cc->c, i);
+    const u32 n = sm ? scol_add(sm, r->world, cc->id, owner, (r->flags & OSK_REFF_DOOR) != 0) : scol_wall_add(cc->c, i);
+    cc->instances += n;
+    SC.instances += n;
     cc->in[i >> 3] |= (u8)(1u << (i & 7u));
 }
 static void scol_ref_sync(SColCell *cc, u32 i) { scol_ref_set(cc, i, scol_ref_collides(cc->c, i)); }
@@ -761,7 +766,7 @@ static void scol_cell_deactivate(SColCell *cc) {
     cc->sweep = 0;
     if (cc->added || cc->instances) {
         osk_collision_remove_group(A.col, cc->id);
-        SC.instances -= cc->instances;
+        SC.instances -= cc->instances < SC.instances ? cc->instances : SC.instances;
     }
     for (u32 m = 0; m < c->mesh_count; m++)
         if (c->mesh_keys[m]) scol_release(c->mesh_keys[m]);

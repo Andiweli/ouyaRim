@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <unordered_map>
@@ -53,7 +54,8 @@ u64 box(const f32 p[3], f32 size) {
 
 }  // namespace
 
-void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doors, DoorRegions &out) {
+void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doors, DoorRegions &out,
+                  const std::vector<InnerDoor> &locked) {
     std::vector<Mesh> meshes;
     std::unordered_map<u32, u32> mesh_of;  // NAVM -> index
     u32 ntri = 0;
@@ -81,6 +83,34 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
         return it == mesh_of.end() || tri >= meshes[it->second].m.tris.size() ? NONE : meshes[it->second].base + tri;
     };
 
+    // ---- a locked door that leads nowhere else (a jail cell's gate) parts the navmesh: what is behind it is not on the
+    // way (the marker to the Jarl went into Whiterun's jail, to the trapdoor inside a locked cell)
+    std::vector<u8> gate(ntri, 0);
+    int gates = 0, gated_doors = 0;
+    {
+        std::unordered_map<u32, std::vector<u32>> by_space;  // cell -> its meshes
+        for (u32 i = 0; i < meshes.size(); i++)
+            if (!meshes[i].exterior) by_space[meshes[i].space].push_back(i);
+        for (const InnerDoor &g : locked) {
+            auto it = by_space.find(g.cell);
+            if (it == by_space.end()) continue;
+            int n = 0;
+            for (u32 mi : it->second) {
+                const Mesh &me = meshes[mi];
+                for (u32 t = 0; t < me.m.tris.size(); t++) {
+                    f32 c[3];
+                    centre(me.m, me.m.tris[t], c);
+                    const f32 dx = c[0] - g.pos[0], dy = c[1] - g.pos[1], dz = c[2] - g.pos[2];
+                    if (dx * dx + dy * dy < 72.f * 72.f && dz > -160.f && dz < 64.f) gate[me.base + t] = 1, n++;
+                }
+            }
+            gates += n;
+            gated_doors += n > 0;
+        }
+    }
+    std::fprintf(stderr, "door regions: %d of %zu locked inner doors part their regions (%d navmesh triangles)\n", gated_doors,
+                 locked.size(), gates);
+
     // ---- connected pieces, and the drops between them
     Sets sets;
     sets.p.resize(ntri);
@@ -89,13 +119,14 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
     for (const Mesh &me : meshes)
         for (u32 i = 0; i < me.m.tris.size(); i++) {
             const SrcTri &t = me.m.tris[i];
+            if (gate[me.base + i]) continue;
             for (int e = 0; e < 3; e++) {
                 if (!(t.flags >> e & 1)) {
-                    if (t.e[e] < me.m.tris.size()) sets.join(me.base + i, me.base + t.e[e]);
+                    if (t.e[e] < me.m.tris.size() && !gate[me.base + t.e[e]]) sets.join(me.base + i, me.base + t.e[e]);
                 } else if (t.e[e] < me.m.links.size()) {
                     const SrcLink &l = me.m.links[t.e[e]];
                     const u32 to = tri_at(l.navm, l.tri);
-                    if (to == NONE) continue;
+                    if (to == NONE || gate[to]) continue;
                     if (l.type == LINK_LEDGE_DOWN) drops.emplace_back(me.base + i, to);
                     else if (l.type != LINK_LEDGE_UP) sets.join(me.base + i, to);
                 }

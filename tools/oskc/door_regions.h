@@ -22,6 +22,12 @@ struct TeleportDoor {
     u32 navm = 0, tri = 0;        // XNDP: the triangle in front of it (navm 0 = the record has none)
 };
 
+// A locked door that is no teleport door, inside (a jail cell's gate): the navmesh under it parts its regions.
+struct InnerDoor {
+    u32 form = 0, cell = 0;
+    f32 pos[3] = {};
+};
+
 struct RegionMap {
     std::vector<OskRecRegionPoint> points;
     u32 main = 0;
@@ -34,7 +40,8 @@ struct DoorRegions {
     std::string report;
 };
 
-void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doors, DoorRegions &out);
+void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doors, DoorRegions &out,
+                  const std::vector<InnerDoor> &locked = {});
 
 }  // namespace nav
 }  // namespace osk

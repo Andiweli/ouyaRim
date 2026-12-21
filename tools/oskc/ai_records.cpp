@@ -694,6 +694,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
     struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked; u32 world, cell; f32 pos[3]; u32 navm, tri; };
     std::unordered_map<u32, DoorRaw> doors;
+    std::vector<nav::InnerDoor> inner_locked;
     std::vector<u32> actor_refs;
     for (const Record *rp : refrs) {
         const Record &r = *rp;
@@ -701,6 +702,20 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         if (!lo.read(r, d)) continue;
         const Subrecord *xprm = d.find(tag("XPRM"));
         const Subrecord *xtel = d.find(tag("XTEL"));
+        if (!xtel && r.parent_cell && !r.parent_world) { /* a locked door inside (a jail cell's gate): parts the navmesh */
+            const Subrecord *xloc = d.find(tag("XLOC"));
+            const Subrecord *nm = d.find(tag("NAME"));
+            const Subrecord *dt = d.find(tag("DATA"));
+            const Record *b = nm && nm->size >= 4 ? lo.winner(ref(r, rd32(nm->data))) : nullptr;
+            if (xloc && xloc->size >= 1 && xloc->data[0] > 0 && b && b->type == tag("DOOR") && dt && dt->size >= 12 &&
+                !(r.flags & esm::REC_INITIALLY_DISABLED)) {
+                nav::InnerDoor g;
+                g.form = r.form_id;
+                g.cell = r.parent_cell;
+                for (int i = 0; i < 3; i++) g.pos[i] = rdf(dt->data + 4 * i);
+                inner_locked.push_back(g);
+            }
+        }
         if (!xprm && !xtel) continue;
         u32 base = 0;
         if (const Subrecord *s = d.find(tag("NAME")); s && s->size >= 4) base = ref(r, rd32(s->data));
@@ -787,7 +802,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     }
     std::sort(tdoors.begin(), tdoors.end(), [](const auto &a, const auto &b) { return a.form < b.form; });
     nav::DoorRegions regions;
-    nav::door_regions(lo, tdoors, regions);
+    nav::door_regions(lo, tdoors, regions, inner_locked);
     TableBuilder dnav(OSK_FOURCC('D', 'N', 'A', 'V'), sizeof(OskRecDoorNav));
     TableBuilder rgnr(OSK_FOURCC('R', 'G', 'N', 'R'), sizeof(OskRecList));
     TableBuilder rgnp(OSK_FOURCC('R', 'G', 'N', 'P'), sizeof(OskRecRegionMap));
