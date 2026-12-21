@@ -645,6 +645,8 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   set Q S          sets a stage                                       tp X Y Z H    puts the player there (same space)
  *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
  *   save FILE        writes a save                                      dump R        logs the actors within R
+ *   autosave FILE    writes a save once no quest is still starting (10 s at most), as the Vita's autosaves do
+ *   load FILE        loads a save and checks it ("load check:" lines: the state serialised again against the file's chunks)
  *   walk T           the player walks straight on for T seconds
  *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
  *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
@@ -691,7 +693,12 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "set")) { sscanf(a, "%x %u", &q, &st); osk_quest_set_stage(qs, q, st); }
         else if (!strcmp(cmd, "tp")) { sscanf(a, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]); osk_app_teleport(v, v[3]); }
         else if (!strcmp(cmd, "activate")) { sscanf(a, "%x", &q); osk_quest_activate(qs, q, 0x14u); }
-        else if (!strcmp(cmd, "save")) {
+        else if (!strcmp(cmd, "autosave")) { /* as main_vita's autosave: waits for the quests still starting, 10 s at most */
+            if (!osk_app_save_settled() && waited < 10.f) return 0;
+            printf("script: autosave after waiting %.2f s for quest starts\n", (double)waited);
+            const u32 n = save_now();
+            if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
+        } else if (!strcmp(cmd, "save")) {
             const u32 n = save_now();
             if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
         }
@@ -707,6 +714,10 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
             printf("HOST av t=%.2f health %.2f/%.0f magicka %.2f/%.0f stamina %.2f/%.0f combat %u\n", (double)clock,
                    (double)ci->av[0], (double)ci->av_max[0], (double)ci->av[1], (double)ci->av_max[1], (double)ci->av[2],
                    (double)ci->av_max[2], (unsigned)ci->in_combat);
+        }
+        else if (!strcmp(cmd, "load")) {
+            osk_app_load_check(1);
+            if (load_file(a, 0)) printf("script: load FAILED\n");
         }
         else if (!strcmp(cmd, "reload")) {
             if (!osk_app_death_over() && waited < limit) return 0;
