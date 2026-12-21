@@ -1050,6 +1050,9 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
  * on every enabled scripted object (not actors: the magic module hits those) within `range` in the player's space, about
  * 60 degrees either side. The wind barriers of MQ204 and Sovngarde's fog (MQ305) open on it. Returns how many were hit. */
 u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range);
+/* The nearest shout trigger of the player's space within `range` (an object with an MQShoutTrigger script: the fog of
+ * MQ204 / Sovngarde, what to shout Clear Skies at); 0 = none. */
+u32 osk_quest_shout_object_near(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]);
 /* T-QUEST8: an aimed spell `spell` cast from `pos` along `dir`: OnHit with the spell as the source and OnMagicEffectApply on the nearest
  * scripted object (or object whose quest alias has a script) about the aim (12 degrees). Nothing for shouts, wards and
  * spells on the caster. Returns the object hit, 0 none. */

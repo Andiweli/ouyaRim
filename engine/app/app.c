@@ -5964,6 +5964,7 @@ static void cb_autoplay(OskInput *in, f32 dt) {
 }
 
 static f32 mq_shout_hold(void); /* main-quest run (bot_frame) */
+static void mq_shout_aim(f32 *yaw, f32 *pitch);
 /* MQ301 "Trap Odahviing" (stage 150 until 180): grounded and kept from flying (DragonAttackStage 4) he goes for the player,
  * and the yoke closes when he walks into trigger 48BB4 (MQ301StartDragonAttackTrigScript, DragonAttackStage 5). The test
  * player stands past the yoke on the porch-door side (the trigger's forward axis, rot z 3.92) and does not fight him. */
@@ -6011,6 +6012,10 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     }
     const f32 mq_hold = mq_shout_hold();
     if (mq_hold > 0.f && !osk_dialogue_active() && A.settings.btn_shout) { /* main-quest run: a shout held */
+        /* standing, facing what it is for, until it goes: walking on, he turned with the path and the cone of Clear
+         * Skies went past MQ204's fog (it took the pushback trigger beside him) */
+        tmp->lx = tmp->ly = 0.f;
+        mq_shout_aim(&A.camera.yaw, &A.camera.pitch);
         tmp->buttons |= A.settings.btn_shout;
         if (mq_hold > 1.75f) tmp->pressed |= A.settings.btn_shout;
     }
@@ -12623,7 +12628,7 @@ static const u32 k_mq[] = {0x0003372Bu, 0x0004E50Du, 0x000D0800u, 0x0002610Cu, 0
                            0x00045923u, 0x00046EF0u, 0x00046EF1u, 0x00046EF2u};
 static struct {
     int on, done, shot, shot_next;
-    f32 t, since, dlg_t, travel_t, fight_t, shot_t, log_t, best, best_t, shout_t, shout_hold;
+    f32 t, since, dlg_t, travel_t, fight_t, shot_t, log_t, best, best_t, shout_t, shout_hold, shout_yaw, shout_pitch;
     u32 sig, forced, travels, assists, shots, said[16], nsaid, said_to, nearly;
     int last[OSK_ARRAY_COUNT(k_mq)];
 } MQ;
@@ -12709,6 +12714,7 @@ static void mq_force(OskQuestSys *qs, u32 q) {
     con_complete_quest(NULL, id);
 }
 static int mq_superseded(OskQuestSys *qs, const OskQuestTarget *t, u32 n, u32 i);
+static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target */
 static void mq_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     MQ.shot = 0;
@@ -12716,7 +12722,7 @@ static void mq_frame(f32 dt) {
     s_mq_clock += dt;
     s_immortal = 1;
     if (MQ.since < MQ_STUCK_S - 30.f && MQ.since + dt >= MQ_STUCK_S - 30.f) MQ.nearly++;
-    MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt;
+    MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt, s_mq_nearer_t += dt;
     /* progress */
     u32 sig = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_mq); i++) {
@@ -12881,7 +12887,10 @@ static void mq_frame(f32 dt) {
             osk_quest_objective_text(qs, st[i].quest, st[i].objective, say, sizeof say);
             for (u32 k = 0; k < OSK_ARRAY_COUNT(k_sh) && !form; k++)
                 if (strstr(say, k_sh[k].say) && st[i].in_player_space && (!st[i].door || k_sh[k].form != 0x00046B8Cu) &&
-                    hypotf(st[i].pos[0] - A.player.pos[0], st[i].pos[1] - A.player.pos[1]) < 4000.f) /* there (Call Odahviing: not at a door on the way) */
+                    hypotf(st[i].pos[0] - A.player.pos[0], st[i].pos[1] - A.player.pos[1]) < 4000.f &&
+                    /* Clear Skies at the fog itself, within the shout's reach of it (osk_quest_shout_objects: 2048): shouted at
+                     * High Hrothgar's door and from 6,700 units off, it was spent before he got there (MQ204 86) */
+                    (k_sh[k].form != 0x0003CD34u || (!st[i].door && hypotf(st[i].pos[0] - A.player.pos[0], st[i].pos[1] - A.player.pos[1]) < 1500.f)))
                     form = k_sh[k].form, memcpy(at, st[i].pos, 12);
             if (!form && strstr(say, "Clear the fog")) form = 0x0003CD34u, memcpy(at, st[i].pos, 12);
         }
@@ -12908,11 +12917,16 @@ static void mq_frame(f32 dt) {
                 ax * ax + ay * ay < 4000.f * 4000.f && CB.cap_ref[i] != 0x00032db7u)
                 form = 0x00044250u, memcpy(at, CB.caps[i].feet, 12);
         }
+        if (form == 0x0003CD34u) { /* at the fog itself, the nearest cloud with a script (MQ204's wall is an invisible
+                                     * plane: past it, he shouted at the plane with the clouds behind him) */
+            f32 fog[3];
+            if (osk_quest_shout_object_near(qs, A.player.pos, 1800.f, fog)) memcpy(at, fog, 12);
+        }
         if (form && app_magic_equip_shout(form)) {
             const f32 sx = at[0] - A.player.pos[0], sy = at[1] - A.player.pos[1];
             A.camera.yaw = atan2f(sx, sy);
             A.camera.pitch = atan2f(at[2] - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(sx * sx + sy * sy) + 1.f);
-            MQ.shout_hold = 1.8f, MQ.shout_t = 12.f;
+            MQ.shout_hold = 1.8f, MQ.shout_t = 12.f, MQ.shout_yaw = A.camera.yaw, MQ.shout_pitch = A.camera.pitch;
             OSK_LOGI("mq: shouts %08x at (%.0f %.0f %.0f)", (unsigned)form, (double)at[0], (double)at[1], (double)at[2]);
         } else if (form) MQ.shout_t = 12.f;
     }
@@ -12951,8 +12965,10 @@ static void mq_frame(f32 dt) {
         }
     }
     if (MQ.since < 1.f) hint_t = 0.f;
-    /* stuck */
-    if (MQ.since > MQ_STUCK_S) {
+    /* stuck: five minutes on a stage, and not a step nearer the target for the last minute and a half (the way to Vekel
+     * through the Ratway, a fight in every room, took longer: MQ202 20 was forced as he came in sight of him); ten
+     * minutes whatever */
+    if (MQ.since > MQ_STUCK_S && (s_mq_nearer_t > 90.f || MQ.since > 2.f * MQ_STUCK_S)) {
         const u32 q = mq_current(qs);
         OskQuestTarget t[8];
         const u32 n = osk_quest_active_targets(qs, t, 8);
@@ -13032,6 +13048,7 @@ static void mq_frame(f32 dt) {
     const f32 mx = p[0] - seen[0], my = p[1] - seen[1];
     static f32 no_gain_t; /* the same, but fights do not count: one fight after another in the Ratway held it off for good */
     const int gain = mx * mx + my * my > 200.f * 200.f || d < MQ.best - 300.f;
+    if (d < MQ.best - 300.f) s_mq_nearer_t = 0.f;
     if (gain || bot_foe()) MQ.best = d, MQ.best_t = 0.f, memcpy(seen, p, 12); /* nearer, it moves, or a fight */
     else MQ.best_t += dt;
     no_gain_t = gain ? 0.f : no_gain_t + dt;
@@ -13193,6 +13210,24 @@ static void bot_frame(f32 dt) {
             BOT.t.quest = 0x00044C56u, BOT.t.objective = 60, BOT.t.world = 0x00046033u, BOT.t.in_player_space = 1, BOT.have = 1;
             memcpy(BOT.t.pos, lure, sizeof lure);
         }
+        { /* the way on leaves this room by a door, but a main-quest stage trigger waits in it: through that first, the way
+           * the quest leads (MQ201 140: Malborn's kitchen, whose trigger sets stage 160 and the Thalmor against the player;
+           * out by the front door and round the courtyard to the solar, the torture chamber guard and the escape guards
+           * stayed friendly, nobody dropped a key, and the run stood at the trapdoor) */
+            static u32 tried;
+            static f32 tried_t;
+            f32 tp[3];
+            const u32 trig = MQ.on && BOT.have && DR.interior && BOT.t.door
+                                 ? osk_quest_pending_stage_trigger(qs, k_mq, OSK_ARRAY_COUNT(k_mq), 0, DR.interior_cell, A.player.pos, 2500.f, tp)
+                                 : 0;
+            if (trig && trig != tried) tried = trig, tried_t = 0.f, OSK_LOGI("mq: through trigger %08x on the way (%.0f away)", (unsigned)trig,
+                                                                         (double)hypotf(tp[0] - A.player.pos[0], tp[1] - A.player.pos[1]));
+            if (trig && (tried_t += 1.f) < 45.f) { /* (a minute at most: one out of reach does not hold him) */
+                memset(&BOT.t, 0, sizeof BOT.t);
+                BOT.t.quest = 0x0003372Bu, BOT.t.cell = DR.interior_cell, BOT.t.in_player_space = 1, BOT.have = 1;
+                memcpy(BOT.t.pos, tp, sizeof tp);
+            }
+        }
         const int mq = osk_quest_get_stage(qs, 0x0003372Bu);
         const f32 away = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
         if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds (250..255); no marker: after him */
@@ -13276,8 +13311,10 @@ static void bot_frame(f32 dt) {
         static u32 sweep_ref, sweep_k;
         if (sweep_ref != BOT.t.alias_ref) sweep_ref = BOT.t.alias_ref, sweep_k = 0;
         const f32 dip = BOT.t.door ? 0.f : 0.09f * (f32)(sweep_k % 7);
-        A.camera.yaw = atan2f(dx, dy);
-        A.camera.pitch = atan2f(az - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f) - dip;
+        if (MQ.shout_hold <= 0.f) { /* (a shout held keeps its own aim) */
+            A.camera.yaw = atan2f(dx, dy);
+            A.camera.pitch = atan2f(az - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f) - dip;
+        }
         aim = 1;
         /* in the seat the quest asked for (MQ302 "Take your seat"): pressing again would get up */
         if (!BOT.t.door && BOT.t.alias_ref && osk_quest_player_seat(qs) == BOT.t.alias_ref) return;
@@ -13404,6 +13441,7 @@ static void bot_frame(f32 dt) {
 }
 static int mq_shot_due(void) { return MQ.shot; }
 static f32 mq_shout_hold(void) { return MQ.on ? MQ.shout_hold : 0.f; }
+static void mq_shout_aim(f32 *yaw, f32 *pitch) { *yaw = MQ.shout_yaw, *pitch = MQ.shout_pitch; }
 /* ------------------------------------------------------------------ frame */
 static int s_pending_load_ev;
 

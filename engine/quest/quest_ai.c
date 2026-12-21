@@ -5324,10 +5324,46 @@ u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 p
         if (!osk_script_bindings_find(qs->bind, keys[i]) && !osk_script_bindings_find(qs->bind, l->base)) continue;
         if (osk_quest_ref_disabled(qs, keys[i])) continue;
         osk_quest_actor_hit(qs, keys[i], shouter, spell);
+        if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %08X", (unsigned)spell, (unsigned)keys[i]);
         hits++;
     }
     if (hits && getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %u objects", (unsigned)spell, (unsigned)hits);
     return hits;
+}
+/* a script of form's (not its aliases') is a shout trigger: MQShoutTrigger and its children (MQ204ShoutTrigger,
+ * MQSovngardeShoutTrigger), dunBlackreachDragonShoutTriggerScript */
+static int shout_trigger_form(const OskQuestSys *qs, u32 form) {
+    const OskScrBindForm *bf = form ? osk_script_bindings_find(qs->bind, form) : NULL;
+    const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+    for (u32 k = 0; bf && k < bf->attach_count; k++) {
+        const char *n = at[k].alias ? NULL : osk_script_name_str(qs->vm, at[k].class_name);
+        for (const char *c = n; c && *c; c++) { /* (any case: "mqsovngardeshouttrigger") */
+            static const char w[] = "shouttrigger";
+            u32 j = 0;
+            while (w[j] && c[j] && (c[j] | 0x20) == w[j]) j++;
+            if (!w[j]) return 1;
+        }
+    }
+    return 0;
+}
+u32 osk_quest_shout_object_near(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    if (!qs || !qs->t.refl || !qs->bind) return 0;
+    const OskRecTableHeader *h = th(qs->t.refl);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 i = 0; i < h->count; i++) { /* as osk_quest_shout_objects, without the cone */
+        const OskRecRefLoc *l = &rows[i];
+        if ((l->flags & OSK_REFL_ACTOR) || l->cell != qs->player_cell || (!l->cell && l->world != qs->player_world)) continue;
+        const f32 dx = l->pos[0] - pos[0], dy = l->pos[1] - pos[1], dz = l->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= bd) continue;
+        if (!shout_trigger_form(qs, keys[i]) && !shout_trigger_form(qs, l->base)) continue;
+        if (osk_quest_ref_disabled(qs, keys[i])) continue;
+        best = keys[i], bd = d2;
+        memcpy(out_pos, l->pos, 12);
+    }
+    return best;
 }
 int osk_q_spell_aimed(const OskQuestSys *qs, u32 spell) { /* it flies at something: no shout, and not at the caster */
     const OskQuestSpellRow *r = qs && spell ? spell_row(qs, spell) : NULL;
