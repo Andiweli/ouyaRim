@@ -72,7 +72,8 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v10 (BODY: everybody the levelled lists may give; dmdl_meshes_needed.txt), actors v7 (their faces and gear),
 #   meshes v3 / collision v3 (destruction stage models), doors v4 (PCLP/PCLS, DMDL, trap parts), audio v4 / voices v3 (xWMA rate fix).
 #   questai v4 (RGNP/DNAV: a locked inner door, a jail cell's gate, parts the navmesh regions).
-STAGE_FORMAT = {"records": 10, "scripts": 3, "doors": 4, "questai": 4, "actors": 7, "player": 4, "meshes": 3, "world": 2,
+#   questai v5: only owned "requires key" doors part them (v4's pickable dungeon gates cut MS04 off from Avanchnzel).
+STAGE_FORMAT = {"records": 10, "scripts": 3, "doors": 4, "questai": 5, "actors": 7, "player": 4, "meshes": 3, "world": 2,
                 "world2": 2, "lodblk": 2, "anims": 4, "collision": 3, "effects": 4, "ui": 3, "audio": 4, "voices": 3,
                 "occmesh": 2, "physics": 4}
 

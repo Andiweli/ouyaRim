@@ -707,7 +707,16 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             const Subrecord *nm = d.find(tag("NAME"));
             const Subrecord *dt = d.find(tag("DATA"));
             const Record *b = nm && nm->size >= 4 ? lo.winner(ref(r, rd32(nm->data))) : nullptr;
-            if (xloc && xloc->size >= 1 && xloc->data[0] > 0 && b && b->type == tag("DOOR") && dt && dt->size >= 12 &&
+            /* only a lock nobody picks (level 255, "requires key") in a place somebody owns: Dragonsreach's jail cell
+             * 4A38C. A dungeon's pickable doors and its key doors stay on the way (MS04: Avanchnzel's gates parted it
+             * from the marker, and the quest never got there) */
+            bool owned = d.find(tag("XOWN")) != nullptr;
+            if (!owned && xloc && xloc->size >= 1 && xloc->data[0] == 255) {
+                RecordData cd;
+                const Record *cr = lo.winner(r.parent_cell);
+                owned = cr && lo.read(*cr, cd) && cd.find(tag("XOWN")) != nullptr;
+            }
+            if (xloc && xloc->size >= 1 && xloc->data[0] == 255 && owned && b && b->type == tag("DOOR") && dt && dt->size >= 12 &&
                 !(r.flags & esm::REC_INITIALLY_DISABLED)) {
                 nav::InnerDoor g;
                 g.form = r.form_id;

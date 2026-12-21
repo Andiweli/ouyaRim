@@ -106,6 +106,7 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
             }
             gates += n;
             gated_doors += n > 0;
+            if (n && std::getenv("OSK_DBG_GATES")) std::fprintf(stderr, "gate %08X cell %08X tris %d\n", g.form, g.cell, n);
         }
     }
     std::fprintf(stderr, "door regions: %d of %zu locked inner doors part their regions (%d navmesh triangles)\n", gated_doors,
