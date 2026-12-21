@@ -1118,3 +1118,44 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Sound indoors (issue #19): v0.6.0-beta's mixer clips in 560 of 561 interiors, the one since b8762cc0 in none. Here only an
       s32 overflow at full wet + early gain is gone.
     - Open: Reanimate only gives a notice (no corpse rises). EffectShader.Play and the hit shaders of spells are not drawn.
+  - Task C1, gameplay values from Skyrim's data (branch t3/a0f18c4a, 2026-12-21; HOST + Vita build). Contracts: INTERFACES.md
+    "Regeneration, enemy bar, autosave rules". Ground truth: Skyrim.esm/Update.esm GMSTs and RACE data, TESV.exe behaviour
+    (settings, formulas), no code copied.
+    - Regen, cause: the player counted as "in combat" for 10 s after any blow, given or taken (magicka x0.33, health x0.7); NPCs
+      likewise; every NPC had human rates (0.7/3/5) and CombatHealthRegenMult 0.7 (Skyrim: 0 unless it has PCHealRateCombat, so
+      enemies did mend mid-fight); potions/enchantments/abilities on the regen AVs never applied; Recovery multiplied; an empty
+      stamina bar always waited 5 s; spell damage froze the player's health regen. Fix: one formula (`osk_av_regen_per_sec`),
+      "in combat" = the state, RACE rates + ability regen for NPCs and creatures, the player's from race + magic + perks, Skyrim's
+      delay rules. HOST (osk-sim, `damageav 60` each, out of combat): health +0.70/s at once, magicka +3.00/s and stamina +5.00/s
+      after 0.5 s: HealRate 0.7 / MagickaRate 3 / StaminaRate 5 % of 100.
+    - Death: an NPC bled out by Hack and Slash / Limbsplitter was marked dead but never fell (no DIE), so it stood at 0 health
+      with its bar up. Now it falls, with the kill's bookkeeping (soul trap, kill stats, OnDeath). Enemy bar: stayed 6 s after
+      every hit even on a corpse; now gone the moment its target dies, otherwise iEnemyHealthDisplayTime (2 s) / the 90 degree
+      display angle, kept while the target fights the player.
+    - Magic menu: every school was passed as never-hide; TESV.exe keeps only ALL, so FAVORITES, empty schools, SHOUTS, POWERS
+      and ACTIVE EFFECTS now hide until there is something in them.
+    - Autosave, cause: load doors never asked for one (OSK_AUTOSAVE_CELL existed, nobody used it), carriages (Game.FastTravel)
+      neither, and the menu timer restarted on requests instead of on saves. Now: load doors and fast travel (map and
+      Game.FastTravel, which also passes the hours now) save on arrival (bSaveOnTravel); wait / sleep as before; the menu save
+      needs fAutosaveEveryXMins since the last save of any kind, no combat and health above fPlayerHealthSaveOnPauseLimit (0.25).
+      HOST: test_audio_ui_save_parity pins the rules; the ingame Riverwood test logs "autosave on arrival (load door)" after
+      every door. HARDWARE (USB, build a3a6f3d5, bench/hardware/engine_20261221_1754_a3a6f3d5_c1_autosave): saves into the
+      rotating autosave slots work on the card (slot 66 at 96.8 s, slot 67 at 186.8 s, both OK; saves_test/). The first save of
+      a session serialises for 1.1 s on the game thread (a hitch), the next 92 ms: with autosaves on every load door that first
+      one is felt once per session (open, perf). Not verified on HARDWARE: loading them back. The menu script's `console load`
+      is only taken while the console is open (main_vita.c), and X on the start menu at 25 s loaded nothing (run
+      engine_20261221_1822_a3a6f3d5_c1_autosave_load).
+    - Sweep: tests/gmst_parity_test.c reads every default of the combat, magic, crime, stealth and settings tables and compares
+      with Skyrim (tests/skyrim_gmst_truth.inc, 263 names): 177 checked. Fixed fPowerAttackStaminaPenalty 1 -> 2 (Skyrim.esm;
+      power attacks cost (20 + weight) x 2), fWardAngleForExplosions 120 -> 90 (45 degrees each side). Checked by hand and right:
+      skill use / level-up GMSTs, bow draw times, timescale 20, respawn 240 h / 720 h, fall damage, stagger, carry and the
+      leveled-actor multipliers. Console: damageav / restoreav and the regen AVs (healrate ... combathealthregenmult).
+    - Paks to rebuild: none.
+    - Kept on purpose: fSneakAlertMod / fSneakSleepMod stay at the exe's 0.2 / -0.2 (Skyrim.esm has 0). stealth.c scores
+      detection its own way; with 0 a sneaker in heavy armour 3 m before a guard in sunlight is never seen
+      (test_ai_physics_stealth_crime_parity). Making the score Skyrim's (perception factor x (1 + alert x mod + combat x
+      fSneakCombatMod)) is open.
+    - Open: spell casting animation glitches (charge / release / dual cast clip chains in player_body.c mag_pick_clip use
+      hand-tuned speed-ups such as 1.8x): not changed here; needs the behaviour graph's clip speeds and before/after pictures.
+      Pre-existing failures, the same on origin/main ceb252e2: test_ingame_2_riverwood (7), test_ingame_3_whiterun (12),
+      quest_50_full. test_bleak_falls_live can fail when an NPC kills the Ansilvund draugr first (flaky, order of fights).

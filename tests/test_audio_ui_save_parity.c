@@ -1381,6 +1381,30 @@ static void test_save_parity(void) {
     osk_save_autosave_tick(0.1f, 1);  /* re-enter menu after >= 60s -> fires! */
     CHECK(osk_save_take_autosave_request(&aslot, &areason) == 1);
     CHECK(areason == OSK_AUTOSAVE_MENU_TIMER && aslot == OSK_SAVE_SLOT_AUTO_BASE + 1);
+    /* TESV.exe: the timer counts from the last save of any kind; no menu save in combat or at <= 25% health */
+    osk_save_autosave_get_config(&ac);
+    CHECK_NEAR(ac.pause_health_limit, 0.25f, 1e-6f);
+    osk_save_autosave_tick(0.1f, 0);
+    osk_save_autosave_tick(70.0f, 0);
+    osk_save_autosave_note_saved(); /* a manual save just now */
+    osk_save_autosave_tick(0.1f, 1);
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 0);
+    osk_save_autosave_tick(70.0f, 0);
+    osk_save_autosave_set_player(1, 1.0f); /* in combat */
+    osk_save_autosave_tick(0.1f, 1);
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 0);
+    osk_save_autosave_tick(0.1f, 0);
+    osk_save_autosave_set_player(0, 0.25f); /* a quarter of the health left */
+    osk_save_autosave_tick(0.1f, 1);
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 0);
+    osk_save_autosave_tick(0.1f, 0);
+    osk_save_autosave_set_player(0, 0.26f);
+    osk_save_autosave_tick(0.1f, 1);
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 1 && areason == OSK_AUTOSAVE_MENU_TIMER);
+    /* a load door saves on arrival, with no timer (bSaveOnTravel) */
+    CHECK(osk_save_request_autosave(OSK_AUTOSAVE_CELL) == 1);
+    CHECK(osk_save_take_autosave_request(&aslot, &areason) == 1 && areason == OSK_AUTOSAVE_CELL);
+    osk_save_autosave_set_player(0, 1.0f);
 
     /* Scripted RequestAutoSave / RequestSave */
     CHECK(osk_save_request_autosave(OSK_AUTOSAVE_SCRIPT) == 1);

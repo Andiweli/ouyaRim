@@ -175,6 +175,7 @@ void osk_ini_defaults(OskIniOverrides *ini) {
     ini->save_on_wait = 1;
     ini->save_on_rest = 1;
     ini->save_on_pause = 1;
+    ini->player_health_save_on_pause_limit = 0.25f; /* TESV.exe */
 
     ini->sneak_max_distance = 2500.0f;
     ini->sneak_running_mult = 1.5f;
@@ -322,6 +323,7 @@ static int apply_ini_kv(OskGameSettings *gs, OskIniOverrides *ini, const char *s
     else if (!strcasecmp(key, "bSaveOnWait")) { if (ini) ini->save_on_wait = bv; hit = 1; }
     else if (!strcasecmp(key, "bSaveOnRest")) { if (ini) ini->save_on_rest = bv; hit = 1; }
     else if (!strcasecmp(key, "bSaveOnPause")) { if (ini) ini->save_on_pause = bv; hit = 1; }
+    else if (!strcasecmp(key, "fPlayerHealthSaveOnPauseLimit")) { if (ini) ini->player_health_save_on_pause_limit = fv; hit = 1; }
     /* Stealth / Combat */
     else if (!strcasecmp(key, "fSneakMaxDistance")) { if (ini && fv > 0.f) ini->sneak_max_distance = fv; hit = 1; }
     else if (!strcasecmp(key, "fSneakRunningMult")) { if (ini && fv > 0.f) ini->sneak_running_mult = fv; hit = 1; }
