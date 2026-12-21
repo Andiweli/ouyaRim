@@ -2150,9 +2150,12 @@ static void save_ext(OskQuestSys *qs, QW *w) {
     memcpy(rt.player_seat_pos, qs->player_seat_pos, 12);
     memcpy(rt.player_vehicle_pos, qs->player_vehicle_pos, 12);
     qw_chunk(w, QEXT_RUNTIME, &rt, sizeof rt);
+    u8 settled[OSK_Q_TETHERS]; /* a load snaps the cart springs anew (settled 0): saved as 0, so a save loads back as it was */
+    for (u32 i = 0; i < OSK_Q_TETHERS; i++) settled[i] = qs->tethers[i].settled, qs->tethers[i].settled = 0;
 #define QEXT_PUT(tag, field) qw_chunk(w, tag, &field, (u32)sizeof(field));
     QEXT_TABLES(QEXT_PUT)
 #undef QEXT_PUT
+    for (u32 i = 0; i < OSK_Q_TETHERS; i++) qs->tethers[i].settled = settled[i];
     if (qs->xsave) {
         u32 at = w->n;
         qw32(w, QEXT_DIALOGUE);

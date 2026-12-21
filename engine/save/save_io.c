@@ -350,6 +350,11 @@ int osk_save_next_auto_slot(void) {
     return OSK_SAVE_SLOT_AUTO_BASE + (AUTO.cursor % OSK_SAVE_AUTO_SLOTS);
 }
 
+int osk_save_autosave_waiting(void) {
+    auto_ensure_init();
+    return AUTO.pending != OSK_AUTOSAVE_NONE;
+}
+
 int osk_save_take_autosave_request(int *out_slot, OskAutosaveReason *out_reason) {
     auto_ensure_init();
     if (AUTO.pending == OSK_AUTOSAVE_NONE) return 0;

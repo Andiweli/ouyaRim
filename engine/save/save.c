@@ -13,8 +13,11 @@
 
 u32 osk_save_build_hash(void) { return (u32)OSK_SAVE_GIT_HASH; }
 
-/* ------------------------------------------------------------------ CRC32 (reflected, 0xEDB88320, slicing-by-4) */
-static u32 g_crc_table[4][256];
+/* ------------------------------------------------------------------ CRC32 (reflected, 0xEDB88320)
+ * Slicing-by-8 (8 tables of 256): the same CRC as the byte-at-a-time table, about 4.5x faster. It was most of a save's
+ * serialise time (0.85 ms of 1.3 ms on the Mac for 450 KB, every chunk and the header). Little-endian loads (Vita,
+ * x86, arm64); big-endian hosts take the byte loop. */
+static u32 g_crc_table[8][256];
 static volatile int g_crc_ready;
 
 static void crc_init(void) {
@@ -23,34 +26,27 @@ static void crc_init(void) {
         for (int k = 0; k < 8; k++) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
         g_crc_table[0][i] = c;
     }
-    for (u32 i = 0; i < 256; i++) {
-        u32 c = g_crc_table[0][i];
-        for (u32 t = 1; t < 4; t++) {
-            c = g_crc_table[0][c & 0xFFu] ^ (c >> 8);
-            g_crc_table[t][i] = c;
-        }
-    }
+    for (int t = 1; t < 8; t++)
+        for (u32 i = 0; i < 256; i++) g_crc_table[t][i] = (g_crc_table[t - 1][i] >> 8) ^ g_crc_table[0][g_crc_table[t - 1][i] & 0xFFu];
     g_crc_ready = 1; /* racing initialisers write identical values */
 }
 
 u32 osk_crc32(u32 crc, const void *data, size_t size) {
     if (!g_crc_ready) crc_init();
     const u8 *p = (const u8 *)data;
+    const u32(*t)[256] = (const u32(*)[256])g_crc_table;
     crc = ~crc;
-    while (size && ((uintptr_t)p & 3u)) {
-        crc = g_crc_table[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
-        size--;
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    for (; size >= 8; p += 8, size -= 8) {
+        u32 a, b;
+        memcpy(&a, p, 4);
+        memcpy(&b, p + 4, 4);
+        a ^= crc;
+        crc = t[7][a & 0xFFu] ^ t[6][(a >> 8) & 0xFFu] ^ t[5][(a >> 16) & 0xFFu] ^ t[4][a >> 24] ^ t[3][b & 0xFFu] ^
+              t[2][(b >> 8) & 0xFFu] ^ t[1][(b >> 16) & 0xFFu] ^ t[0][b >> 24];
     }
-    while (size >= 4u) {
-        u32 w;
-        memcpy(&w, p, 4);
-        crc ^= w;
-        crc = g_crc_table[3][crc & 0xFFu] ^ g_crc_table[2][(crc >> 8) & 0xFFu] ^
-              g_crc_table[1][(crc >> 16) & 0xFFu] ^ g_crc_table[0][crc >> 24];
-        p += 4;
-        size -= 4u;
-    }
-    while (size--) crc = g_crc_table[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
+#endif
+    while (size--) crc = t[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
     return ~crc;
 }
 

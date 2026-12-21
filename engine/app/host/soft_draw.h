@@ -61,7 +61,10 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
         const u8 *p = (const u8 *)mock_submit_payload(it->mesh, &kind);
         if (!p || kind != 1) continue;
         const OskMeshHeader *h = (const OskMeshHeader *)p;
-        if (h->vertex_format != OSK_VF_STATIC && h->vertex_format != OSK_VF_STATIC_NM) continue;
+        /* the union: particles only on OSK_SYNTH_PARTICLE meshes (reserved[1] = 4, engine/world/synth_mesh.h) */
+        const OskParticleDraw *parts = h->reserved[1] == 4u ? it->particles : nullptr;
+        const bool skinned = h->vertex_format == OSK_VF_SKINNED && it->bones && !parts && !it->lod;
+        if (h->vertex_format != OSK_VF_STATIC && h->vertex_format != OSK_VF_STATIC_NM && !skinned) continue;
         const OskSubmesh &sm = ((const OskSubmesh *)(p + h->submesh_offset))[it->submesh];
         const OskMaterial &mt = ((const OskMaterial *)(p + h->material_offset))[sm.material];
         if (mt.flags & OSK_MAT_REFRACTION) continue;
@@ -70,10 +73,10 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
         const Texture *nrm = mtex && h->vertex_format == OSK_VF_STATIC_NM ? soft_texture(mtex[sm.material].normal) : nullptr;
         const bool effect = mt.flags & OSK_MAT_EFFECT, blend = it->pass == OSK_PASS_TRANSLUCENT;
         const float *w = it->world;
-        std::vector<Vx> vx(it->particles ? it->particles->count * 4 : sm.vertex_count);
+        std::vector<Vx> vx(parts ? parts->count * 4 : sm.vertex_count);
         std::vector<u16> quads;
-        for (u32 i = 0; it->particles && i < vx.size(); i++) { /* quads towards the camera */
-            const u8 *s = (const u8 *)it->particles->inst + (i / 4) * 32;
+        for (u32 i = 0; parts && i < vx.size(); i++) { /* quads towards the camera */
+            const u8 *s = (const u8 *)parts->inst + (i / 4) * 32;
             const float *q = (const float *)s, cx = (i % 4 == 1 || i % 4 == 2) ? 1.f : -1.f, cy = i % 4 >= 2 ? 1.f : -1.f;
             const s16 *rot = (const s16 *)(s + 20);
             const u16 *uv = (const u16 *)(s + 24);
@@ -86,15 +89,32 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
             if (i % 4 == 0)
                 for (u16 k : {0, 1, 2, 0, 2, 3}) quads.push_back((u16)(i + k));
         }
-        for (u32 i = 0; !it->particles && i < sm.vertex_count; i++) {
+        for (u32 i = 0; !parts && i < sm.vertex_count; i++) {
             const u8 *s = p + h->vertex_offset + (size_t)(sm.vertex_first + i) * h->vertex_stride;
             Vx &o = vx[i];
             const s16 *q = (const s16 *)s;
             float pos[3];
             for (int k = 0; k < 3; k++) pos[k] = q[k] * h->pos_scale[k] + h->pos_bias[k];
+            float sk[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; /* skinned: the weighted palette (skin space -> object space) */
+            if (skinned) {
+                const u8 *bi = s + 24, *bw = s + 28;
+                float sum = 0;
+                for (int j = 0; j < 4; j++) sum += bw[j];
+                if (sum > 0) {
+                    for (float &e : sk) e = 0;
+                    for (int j = 0; j < 4; j++)
+                        for (int e = 0; e < 12; e++) sk[e] += it->bones[bi[j] * 12 + e] * (bw[j] / sum);
+                }
+                float o[3];
+                for (int k = 0; k < 3; k++) o[k] = sk[k * 4] * pos[0] + sk[k * 4 + 1] * pos[1] + sk[k * 4 + 2] * pos[2] + sk[k * 4 + 3];
+                for (int k = 0; k < 3; k++) pos[k] = o[k];
+            }
+            static const float ident[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+            if (!w) w = ident;
             auto dir = [&](const s8 *d, float *out) {
-                float l = 0;
-                for (int k = 0; k < 3; k++) out[k] = (w[k * 4] * d[0] + w[k * 4 + 1] * d[1] + w[k * 4 + 2] * d[2]) / 127.f, l += out[k] * out[k];
+                float l = 0, e[3];
+                for (int k = 0; k < 3; k++) e[k] = sk[k * 4] * d[0] + sk[k * 4 + 1] * d[1] + sk[k * 4 + 2] * d[2];
+                for (int k = 0; k < 3; k++) out[k] = (w[k * 4] * e[0] + w[k * 4 + 1] * e[1] + w[k * 4 + 2] * e[2]) / 127.f, l += out[k] * out[k];
                 l = l > 0 ? 1 / std::sqrt(l) : 0;
                 for (int k = 0; k < 3; k++) out[k] *= l;
             };
@@ -105,8 +125,8 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
             for (int k = 0; k < 4; k++) o.col[k] = s[16 + k] / 255.f;
             if (h->vertex_stride >= 24) dir((const s8 *)s + 20, o.t), o.t[3] = ((const s8 *)s)[23] < 0 ? -1.f : 1.f;
         }
-        const u16 *idx = it->particles ? quads.data() : (const u16 *)(p + h->index_offset) + sm.index_first;
-        for (u32 t = 0; t + 2 < (it->particles ? quads.size() : sm.index_count); t += 3) {
+        const u16 *idx = parts ? quads.data() : (const u16 *)(p + h->index_offset) + sm.index_first;
+        for (u32 t = 0; t + 2 < (parts ? quads.size() : sm.index_count); t += 3) {
             const Vx *a[3] = {&vx[idx[t]], &vx[idx[t + 1]], &vx[idx[t + 2]]};
             float sx[3], sy[3];
             bool out = false;
@@ -116,7 +136,7 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
             }
             if (out) continue;
             const float det = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0]);
-            if (std::fabs(det) < 1e-9f || (det > 0 && !(mt.flags & OSK_MAT_TWO_SIDED) && !it->particles)) continue; /* CCW faces us */
+            if (std::fabs(det) < 1e-9f || (det > 0 && !(mt.flags & OSK_MAT_TWO_SIDED) && !parts)) continue; /* CCW faces us */
             const int x0 = std::max(0, (int)std::min({sx[0], sx[1], sx[2]})), x1 = std::min(W - 1, (int)std::max({sx[0], sx[1], sx[2]}));
             const int y0 = std::max(0, (int)std::min({sy[0], sy[1], sy[2]})), y1 = std::min(H - 1, (int)std::max({sy[0], sy[1], sy[2]}));
             for (int y = y0; y <= y1; y++)
@@ -153,7 +173,7 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
                     for (int k = 0; k < 3; k++) nl += n[k] / l * v.sun_dir[k], nh += n[k] / l * hv[k] / std::sqrt(hl);
                     float amb[3];
                     for (int k = 0; k < 3; k++) amb[k] = v.env_valid ? (v.ambient_matrix[k][0] * n[0] + v.ambient_matrix[k][1] * n[1] + v.ambient_matrix[k][2] * n[2]) / l + v.ambient_matrix[k][3] : v.ambient_color[k];
-                    float alpha = tex[3] * mt.alpha * (mt.flags & OSK_MAT_VERTEX_ALPHA || it->particles ? vc[3] : 1);
+                    float alpha = tex[3] * mt.alpha * (mt.flags & OSK_MAT_VERTEX_ALPHA || parts ? vc[3] : 1);
                     if ((mt.flags & OSK_MAT_ALPHA_TEST) && tex[3] < mt.alpha_ref / 255.f) continue;
                     const float spec = nrm && (mt.flags & OSK_MAT_SPECULAR) ? std::pow(std::max(0.f, nh), std::max(1.f, mt.specular[3])) * nm[3] : 0;
                     if (!blend) z[at] = d, alpha = 1;

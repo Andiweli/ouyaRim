@@ -349,6 +349,7 @@ void osk_save_autosave_note_saved(void);                        /* any save writ
 void osk_save_autosave_set_player(int in_combat, f32 health_frac); /* for the menu save's gate */
 int osk_save_request_autosave(OskAutosaveReason reason);
 int osk_save_next_auto_slot(void);
+int osk_save_autosave_waiting(void); /* an autosave was asked for and not taken yet */
 int osk_save_take_autosave_request(int *out_slot, OskAutosaveReason *out_reason);
 
 #ifdef __cplusplus

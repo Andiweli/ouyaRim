@@ -2642,13 +2642,14 @@ static int load_stack(OskScriptVM *vm, R *r, u32 ord) {
     if (st) st->state = ST_FREE; /* not live (GC, dispatch) until complete */
     ok = st != NULL;
     u32 max_reg_end = 0;
+    char why[96] = "";
     for (u32 f = 0; f < nf && !r->bad; f++) {
-        u16 l;
-        const char *cn = r_str(r, &l);
-        u32 cls_name = name_lookup(vm, cn, l);
+        u16 l, cl, fl;
+        const char *cn = r_str(r, &cl);
+        u32 cls_name = name_lookup(vm, cn, cl);
         u32 fidx = r_u32(r);
-        const char *fnn = r_str(r, &l);
-        u32 fn_name = name_lookup(vm, fnn, l);
+        const char *fnn = r_str(r, &fl);
+        u32 fn_name = name_lookup(vm, fnn, fl);
         u32 pc = r_u32(r), base = r_u32(r), iform = r_u32(r);
         u16 ialias = r_u16(r);
         const char *icn = r_str(r, &l);
@@ -2659,10 +2660,15 @@ static int load_stack(OskScriptVM *vm, R *r, u32 ord) {
         const OskScrFunc *fn = NULL;
         if (c && fidx < c->h->func_count && funcs(c)[fidx].name == fn_name) fn = &funcs(c)[fidx];
         if (!fn) ok = 0;
-        if (ok && (pc >= fn->code_words || base > vm->cfg.stack_values || fn->reg_count > vm->cfg.stack_values - base)) ok = 0;
+        /* pc == code_words is a frame at its end (an empty fragment queued but not run yet): exec returns from it */
+        if (ok && (pc > fn->code_words || base > vm->cfg.stack_values || fn->reg_count > vm->cfg.stack_values - base)) ok = 0;
         OskScriptInst inst = icls != OSK_SCR_NONE ? find_instance(vm, iform, ialias, icls) : 0;
         if (icls != OSK_SCR_NONE && !inst) ok = 0;
-        if (!ok) continue;
+        if (!ok) {
+            if (!why[0]) snprintf(why, sizeof why, "%.*s.%.*s on %08x/%u: %s", cl > 40 ? 40 : (int)cl, cn, fl > 24 ? 24 : (int)fl, fnn,
+                                  (unsigned)iform, (unsigned)ialias, !c ? "no class" : !fn ? "no function" : (icls != OSK_SCR_NONE && !inst) ? "no instance" : !st ? "no free thread" : "frame");
+            continue;
+        }
         u32 reg_end = base + fn->reg_count;
         if (reg_end > max_reg_end) max_reg_end = reg_end;
         Frame *fr = &st->frames[f];
@@ -2682,7 +2688,7 @@ static int load_stack(OskScriptVM *vm, R *r, u32 ord) {
     }
     if (!ok || r->bad) {
         if (st) st->state = ST_FREE;
-        OSK_LOGW("script: a saved script thread could not be restored (scripts changed?)");
+        OSK_LOGW("script: a saved script thread could not be restored (scripts changed?) %s", why);
         return 0;
     }
     st->nframes = nf;

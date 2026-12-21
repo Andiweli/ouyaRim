@@ -1559,6 +1559,7 @@ static void env_enter(void) {
 }
 
 /* Performs the switch (screen is black). Returns 0 if the destination is not converted. */
+static void load_check_switch(void); /* the load check's arrival half (osk_app_load_check) */
 static int travel_switch(const Travel *d) {
     if (!door_dest_exists(d)) {
         OSK_LOGW("app: destination %s %08x not in the mounted paks", d->interior_cell ? "interior" : "world",
@@ -1598,6 +1599,7 @@ static int travel_switch(const Travel *d) {
     A.frame.decal_clear = 1;
     osk_actors_followers_teleport(d->pos, d->heading, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0);
     save_after_switch(); /* U1: restore saved env/camera after env_enter re-rolled the weather */
+    load_check_switch();
     return 1;
 }
 
@@ -5780,8 +5782,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     in->buttons = in->pressed = 0;
     in->lx = in->ly = in->rx = in->ry = 0.f;
     if (DR.phase != OSK_APP_TRANSITION_NONE) return;
-    if (app_magic_autoplay() == 2) { /* automagic showcase: raise hands right away, stay in 1st person facing forward */
-        A.camera.mode = OSK_CAMERA_FIRST;
+    if (app_magic_autoplay() == 2) { /* automagic showcase: raise hands right away, stay in 1st (showcase3: 3rd) person facing forward */
+        A.camera.mode = app_magic_showcase_third() ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
         A.camera.pitch = -0.04f;
         if (!CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) in->buttons = in->pressed = A.settings.btn_ready;
         return;
@@ -8691,6 +8693,7 @@ static void qg_directives(f32 dt) {
     memcpy(QG.directed, now, nnow * sizeof(u32));
     QG.ndirected = nnow;
 }
+static u8 s_save_hurry; /* a save waits for the quests still starting (osk_app_save_settled) */
 static int s_quest_pristine; /* 1 after fresh quest_step(-1) until first play/start -> avoids 441 ms first-New-Game freeze */
 static void items_quest_hook(OskQuestSys *qs);
 void osk_app_new_game(int intro) {
@@ -10237,7 +10240,9 @@ static void quest_step(f32 dt, const OskInput *in) {
     quest_world_frame(); /* Q3 */
     /* starting quests of their own (a new place: dozens of searches through the whole game's references) is let have a
      * good part of a loading screen's frames and little of the game's */
-    if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 200u);
+    if (s_save_hurry && (!osk_quest_app_sys() || !osk_quest_starts_pending(osk_quest_app_sys()))) s_save_hurry = 0;
+    if (osk_quest_app_sys())
+        osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE || s_save_hurry ? 4000u : 200u);
     osk_quest_update(dt, A.player.pos, DR.phase != OSK_APP_TRANSITION_NONE ? 1500u : 800u);
     prop_anims_frame(dt);
     touches_frame(dt);
@@ -13492,8 +13497,17 @@ static int env_weather_index(u32 form, u32 *out) {
     return 1;
 }
 
+int osk_app_save_settled(void) {
+    const OskQuestSys *qs = osk_quest_app_sys();
+    const int settled = !qs || !osk_quest_starts_pending(qs);
+    s_save_hurry = (u8)!settled;
+    return settled;
+}
+
 u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSaveExtraFn extra, void *user) {
-    u64 t0 = osk_time_us();
+    u64 t0 = osk_time_us(), tp = t0;
+    u32 us[10] = {0}; /* where the time goes: base, quest, combat, items, magic, chargen, skills, stats+world, wsta, extra */
+#define SAVE_LAP(i) do { const u64 tn = osk_time_us(); us[i] = (u32)(tn - tp); tp = tn; } while (0)
     OskSaveWriter w;
     osk_save_writer_init(&w, buf, cap);
     /* mid-door: save the destination (the switch has not happened yet) or the arrival */
@@ -13530,20 +13544,31 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
         memcpy(e.scroll, A.env.scroll, sizeof e.scroll);
         osk_save_put(&w, OSK_SAVE_CHUNK_ENV, 1, &e, sizeof e);
     }
+    SAVE_LAP(0);
     OskQuestSys *qs = osk_quest_app_sys();
+    const u32 starting = qs ? osk_quest_starts_pending(qs) : 0; /* osk_quest_save finishes them first */
+    u32 qcrc = 0;
     if (qs) {
         u32 room = 0;
         u8 *dst = osk_save_begin(&w, OSK_SAVE_CHUNK_QUEST, 1, &room);
         u32 n = dst ? osk_quest_save(qs, dst, room) : 0;
         if (!n) OSK_LOGE("app: quest state does not fit the save buffer (%u bytes left)", (unsigned)room);
-        osk_save_end(&w, n);
+        const u64 tc = osk_time_us();
+        osk_save_end(&w, n); /* (the chunk's CRC) */
+        qcrc = (u32)(osk_time_us() - tc);
         if (!n) w.overflow = 1;
     }
+    SAVE_LAP(1);
     combat_save(&w); /* A1: ACTR + CMBT */
+    SAVE_LAP(2);
     items_save(&w);  /* I1: INVT + WITM + LOOT */
+    SAVE_LAP(3);
     app_magic_save(&w); /* M1: MAGC */
+    SAVE_LAP(4);
     app_chargen_save(&w); /* T-CHARGEN: CHGN (the player's look) */
+    SAVE_LAP(5);
     app_skills_save(&w); /* T-SKILLS: SKIL (skills, skill XP, level) */
+    SAVE_LAP(6);
     {
         u32 n;
         const s32 *st = osk_stats_data(&n);
@@ -13561,8 +13586,12 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
         osk_mount_save_fill(&s_mount, &ms);
         osk_save_put(&w, OSK_SAVE_CHUNK_MOUNT, OSK_MOUNT_SAVE_VERSION, &ms, (u32)sizeof ms);
     }
+    SAVE_LAP(7);
     wsta_save(&w); /* WSTA: gates, pillars, what glides; the summoned creature; the seat */
+    SAVE_LAP(8);
     if (extra) extra(user, &w);
+    SAVE_LAP(9);
+#undef SAVE_LAP
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
     if (meta_in) m = *meta_in;
@@ -13573,9 +13602,104 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     m.game_hour = A.env_ok ? (f32)A.env.hour : A.frame.hour;
     m.game_day = A.env_ok ? A.env.day : 0;
     u32 size = osk_save_finish(&w, &m);
-    OSK_LOGI("app: save state %u bytes (%u chunks) in %u us%s", (unsigned)size, (unsigned)w.chunks,
-             (unsigned)(osk_time_us() - t0), size ? "" : " - BUFFER TOO SMALL");
+    OSK_LOGI("app: save state %u bytes (%u chunks) in %u us%s (base %u quest %u [%u starting, crc %u] combat %u items %u magic %u "
+             "chargen %u skills %u world %u wsta %u extra %u)", (unsigned)size, (unsigned)w.chunks, (unsigned)(osk_time_us() - t0),
+             size ? "" : " - BUFFER TOO SMALL", us[0], us[1], (unsigned)starting, (unsigned)qcrc, us[2], us[3], us[4], us[5], us[6], us[7], us[8], us[9]);
     return size;
+}
+
+/* Load check (Vita loadsave.txt, osk-sim "load"): a loaded save is serialised again and its chunks compared with the
+ * file's. What the load applies at once (quests and the script VM, inventory, world items, containers, magic, look,
+ * skills, stats) is compared right after osk_app_load_state; where the player is (LOCN, PLYR position) and the actors
+ * (ACTR, CMBT) once the travel has switched there. "load check: ... ok" / "DIFFERS" lines in the log. */
+typedef struct LoadSig { u32 fourcc, size, crc; } LoadSig; /* ACTR, CMBT: only the part a load keeps */
+static struct {
+    u8 on, at_switch;
+    u32 n;
+    LoadSig c[48];
+    SaveLocation loc;
+    f32 pos[3];
+} LCK;
+void osk_app_load_check(int on) { LCK.on = (u8)(on != 0); }
+static u32 load_sigs(const void *data, u32 size, LoadSig *out, u32 cap) {
+    OskSaveImage img;
+    if (osk_save_parse(data, size, &img) != OSK_OK) return 0;
+    u32 off = sizeof(OskSaveHeader), n = 0;
+    for (u32 i = 0; i < img.hdr->chunk_count && n < cap; i++) {
+        OskSaveChunk c;
+        memcpy(&c, img.base + off, sizeof c);
+        out[n].fourcc = c.fourcc, out[n].size = c.size, out[n].crc = c.crc;
+        const u8 *pl = img.base + off + sizeof c;
+        u32 keep = 0;
+        if (c.fourcc == OSK_SAVE_CHUNK_ACTORS && c.size >= 16u) { /* who is dead (positions: the actors move on) */
+            u32 nd;
+            memcpy(&nd, pl + 8, 4);
+            keep = 16u + nd * 4u <= c.size ? 8u + nd * 4u : 0u, pl += 8;
+        } else if (c.fourcc == OSK_SAVE_CHUNK_COMBAT && c.size >= sizeof(SaveCombat)) {
+            keep = (u32)offsetof(SaveCombat, combatant_count); /* the player's; NPC fights do not resume across a load */
+        }
+        if (keep) out[n].size = keep, out[n].crc = osk_crc32(0, pl, keep);
+        n++;
+        off += (u32)sizeof c + ((c.size + (OSK_SAVE_ALIGN - 1)) & ~(u32)(OSK_SAVE_ALIGN - 1));
+    }
+    return n;
+}
+static const char *load_cc(u32 fourcc, char out[5]) {
+    memcpy(out, &fourcc, 4);
+    out[4] = 0;
+    return out;
+}
+/* Serialises the state now and compares the chunks `only` with the loaded file's. */
+static u32 load_check_size;
+/* Where two chunks first differ (-1: the same over the shorter one). */
+static s32 load_first_diff(const void *a, u32 asz, const void *b, u32 bsz, u32 fourcc) {
+    OskSaveImage ia, ib;
+    if (osk_save_parse(a, asz, &ia) != OSK_OK || osk_save_parse(b, bsz, &ib) != OSK_OK) return -1;
+    u32 na = 0, nb = 0;
+    const u8 *pa = (const u8 *)osk_save_find(&ia, fourcc, &na, NULL), *pb = (const u8 *)osk_save_find(&ib, fourcc, &nb, NULL);
+    if (!pa || !pb) return -1;
+    for (u32 i = 0; i < na && i < nb; i++)
+        if (pa[i] != pb[i]) return (s32)i;
+    return -1;
+}
+static const void *s_load_file; /* the loaded image, while osk_app_load_state runs */
+static void load_check_compare(const char *when, const u32 *only, u32 nonly) {
+    const u32 cap = load_check_size * 2u + (256u << 10);
+    u8 *buf = (u8 *)malloc(cap);
+    if (!buf) return;
+    const u32 n = osk_app_save_state(buf, cap, NULL, NULL, NULL);
+    LoadSig now[48];
+    const u32 nn = n ? load_sigs(buf, n, now, OSK_ARRAY_COUNT(now)) : 0;
+    u32 same = 0, diff = 0;
+    char cc[5], list[160] = "";
+    for (u32 k = 0; k < nonly; k++) {
+        const LoadSig *a = NULL, *b = NULL;
+        for (u32 i = 0; i < LCK.n; i++) if (LCK.c[i].fourcc == only[k]) a = &LCK.c[i];
+        for (u32 i = 0; i < nn; i++) if (now[i].fourcc == only[k]) b = &now[i];
+        if (!a && !b) continue;
+        const int ok = a && b && a->size == b->size && a->crc == b->crc;
+        same += (u32)ok, diff += (u32)!ok;
+        const size_t l = strlen(list);
+        snprintf(list + l, sizeof list - l, " %s %s", load_cc(only[k], cc), ok ? "=" : "DIFFERS");
+        if (!ok) OSK_LOGW("load check: %s chunk %s: file %u bytes crc %08x, now %u bytes crc %08x, first difference at byte %d", when,
+                          cc, a ? a->size : 0u, a ? a->crc : 0u, b ? b->size : 0u, b ? b->crc : 0u,
+                          s_load_file && n ? (int)load_first_diff(s_load_file, load_check_size, buf, n, only[k]) : -1);
+    }
+    free(buf);
+    OSK_LOGI("load check: %s: %u chunks as saved, %u differ:%s -> %s", when, same, diff, list, diff ? "DIFFERS" : "ok");
+}
+static void load_check_switch(void) {
+    if (!LCK.at_switch) return;
+    LCK.at_switch = 0;
+    const SaveLocation l = {DR.cur_world, DR.interior ? DR.interior_cell : 0};
+    const f32 dx = A.player.pos[0] - LCK.pos[0], dy = A.player.pos[1] - LCK.pos[1], dz = A.player.pos[2] - LCK.pos[2];
+    const f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+    const int ok = l.world == LCK.loc.world && l.interior_cell == LCK.loc.interior_cell && d < 1.f;
+    OSK_LOGI("load check: arrival: world %08x interior %08x (saved %08x %08x), player %.1f %.1f %.1f, %.2f units from the saved "
+             "place -> %s", (unsigned)l.world, (unsigned)l.interior_cell, (unsigned)LCK.loc.world, (unsigned)LCK.loc.interior_cell,
+             (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)d, ok ? "ok" : "DIFFERS");
+    static const u32 kArrive[] = {OSK_SAVE_CHUNK_ACTORS, OSK_SAVE_CHUNK_COMBAT}; /* the actors come back with the cell */
+    load_check_compare("arrival", kArrive, OSK_ARRAY_COUNT(kArrive));
 }
 
 OskResult osk_app_load_state(const void *data, u32 size) {
@@ -13669,6 +13793,19 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         A.camera.mode = p.cam_mode == OSK_CAMERA_THIRD ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
     }
     if (d.interior_cell) DR.cur_world = d.world; /* exterior world to return to (travel_switch keeps it for interiors) */
+    if (LCK.on) { /* everything but where the player is has been applied: compare it now */
+        static const u32 kNow[] = {OSK_SAVE_CHUNK_QUEST, OSK_SAVE_CHUNK_INVENTORY, OSK_SAVE_CHUNK_WORLD_ITEMS, OSK_SAVE_CHUNK_LOOT,
+                                   OSK_SAVE_CHUNK_MAGIC, OSK_CG_SAVE_CHUNK, OSK_SKILLS_SAVE_CHUNK, OSK_SKILLS_PERK_CHUNK,
+                                   OSK_STATS_CHUNK};
+        LCK.n = load_sigs(data, size, LCK.c, OSK_ARRAY_COUNT(LCK.c));
+        load_check_size = size;
+        LCK.loc = l;
+        memcpy(LCK.pos, p.pos, sizeof LCK.pos);
+        s_load_file = data;
+        load_check_compare("applied", kNow, OSK_ARRAY_COUNT(kNow));
+        s_load_file = NULL;
+        LCK.at_switch = 1;
+    }
     travel_begin_ex(&d, LOAD_GAME_FADE_S, 0.f, MIN_LOAD_FADE_IN_S);
     DR.t = DR.fade_out_s + DR.fade_wait_s; /* the menu already covered the screen: switch on the next frame */
     OSK_LOGI("app: loading save (%u bytes) -> %s %08x at %.0f %.0f %.0f, parse+apply %u us", (unsigned)size,

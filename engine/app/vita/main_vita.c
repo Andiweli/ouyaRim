@@ -577,8 +577,12 @@ static struct {
     OskSaveReload death;  /* the player died: which saves were tried */
     int pending_save;     /* slot of an in-flight WRITE (-1 none) */
     u32 last_ser_us;
+    int quick_wanted;     /* L + START: a quick save waits for the quests still starting (osk_app_save_settled) */
+    f32 save_held_s;      /* how long an autosave / quick save has waited for them (SAVE_WAIT_MAX_S at most) */
     OskMenuInput menu_input;
 } S;
+
+#define SAVE_WAIT_MAX_S 10.f
 
 static void map_extra(void *user, OskSaveWriter *w) {
     (void)user;
@@ -1113,7 +1117,8 @@ static int boot_skip_title(void) {
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
                                         "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt",
                                         "ux0:data/opensk/autoloot.txt", "ux0:data/opensk/automagic.txt",
-                                        "ux0:data/opensk/autoracemenu.txt", "ux0:data/opensk/intro.txt"};
+                                        "ux0:data/opensk/autoracemenu.txt", "ux0:data/opensk/intro.txt",
+                                        "ux0:data/opensk/loadsave.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -1150,6 +1155,56 @@ static void env_load(void) {
         OSK_LOGI("env.txt: %s=%s", line, eq + 1);
     }
     fclose(f);
+}
+
+/* loadsave.txt: "latest" (or a slot number), then optionally the seconds to wait after boot (default 20). The save loads
+ * by itself with the load check on (osk_app_load_check: "load check:" lines say whether quests, inventory, location and the
+ * rest came back as saved); with autoexit.txt the run ends 10 s after the arrival. Unattended runs keep their saves in
+ * SAVE_DIR_TEST, so "latest" is the newest save an earlier unattended run made. */
+static struct {
+    int on, slot, started, done;
+    f32 delay, t, after;
+} LS;
+static void loadsave_init(void) {
+    FILE *f = fopen("ux0:data/opensk/loadsave.txt", "r");
+    if (!f) return;
+    char w[32] = "";
+    float delay = 0.f;
+    const int n = fscanf(f, "%31s %f", w, &delay);
+    fclose(f);
+    LS.on = 1;
+    LS.slot = n >= 1 && w[0] >= '0' && w[0] <= '9' ? atoi(w) : -1;
+    LS.delay = n >= 2 && delay > 0.f ? delay : 20.f;
+    OSK_LOGI("loadsave: loadsave.txt -> %s %d after %.0f s", LS.slot < 0 ? "the latest save" : "slot", LS.slot, (double)LS.delay);
+}
+static void loadsave_frame(const OskAppFrame *F, f32 dt) {
+    if (!LS.on || LS.done) return;
+    LS.t += dt > 0.1f ? 0.1f : dt;
+    const int still = F && F->transition == OSK_APP_TRANSITION_NONE;
+    if (!LS.started) {
+        if (LS.t < LS.delay || !still || osk_save_io_busy() || S.pending_slot >= 0) return;
+        const int slot = LS.slot >= 0 ? LS.slot : osk_save_io_latest();
+        const OskSaveSlotInfo *si = slot >= 0 ? osk_save_io_slot(slot) : NULL;
+        if (!si || !si->valid) {
+            OSK_LOGW("loadsave: no save to load in %s (slot %d)", osk_save_io_dir(), slot);
+            LS.done = 1;
+            return;
+        }
+        OSK_LOGI("loadsave: loading slot %d \"%.32s\" (index %u, %u bytes, world %08x interior %08x at %.0f %.0f %.0f)", slot,
+                 si->hdr.label, (unsigned)si->hdr.save_index, (unsigned)si->hdr.file_size, (unsigned)si->hdr.world_form,
+                 (unsigned)si->hdr.interior_cell, (double)si->hdr.pos[0], (double)si->hdr.pos[1], (double)si->hdr.pos[2]);
+        osk_app_load_check(1);
+        start_load(slot);
+        LS.started = 1;
+        return;
+    }
+    if (S.pending_slot >= 0 || !still) { LS.after = 0.f; return; }
+    LS.after += dt > 0.1f ? 0.1f : dt;
+    if (LS.after >= 10.f) {
+        LS.done = 1;
+        osk_app_load_check(0);
+        OSK_LOGI("loadsave: done, %.0f s after the arrival", (double)LS.after);
+    }
 }
 
 static struct {
@@ -1264,7 +1319,8 @@ static void auto_storage_check(void) {
 static void auto_run_check(OskRouteState route, int gm) {
     auto_storage_check();
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || MS.on)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || MS.on || LS.on)) return;
+    if (LS.on && !LS.done) return;
     if (MD.on && !MD.done) return;
     if (MS.on && !MS.done) return;
     if (AUTO.intro && !AUTO.intro_done) return;
@@ -1280,8 +1336,8 @@ static void auto_run_check(OskRouteState route, int gm) {
     osk_mem_report();
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\nmenus %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on, MD.on);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\nmenus %d\nloadsave %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on, MD.on, LS.on);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
@@ -1660,6 +1716,7 @@ int main(void) {
     shots_load();
     route_shots_load();
     const int gm = menus_demo ? 0 : osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
+    loadsave_init();
     const int intro_test = s_intro_test = !menus_demo && file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
         osk_file_mark_game_thread();
@@ -1929,8 +1986,16 @@ int main(void) {
             }
             int auto_slot = -1;
             OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
-            if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead() &&
-                osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
+            /* A save finishes the quests still starting on the game thread first (1.1 s after a load door): an autosave
+             * or quick save waits for them (they get a loading screen's share of the frame meanwhile), SAVE_WAIT_MAX_S at most. */
+            const int io_free = !osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead();
+            const int want = io_free && (S.quick_wanted || osk_save_autosave_waiting());
+            const int settled = want && (osk_app_save_settled() || S.save_held_s >= SAVE_WAIT_MAX_S);
+            S.save_held_s = want && !settled ? S.save_held_s + dt : 0.f;
+            if (settled && S.quick_wanted) {
+                S.quick_wanted = 0;
+                if (F && F->transition == OSK_APP_TRANSITION_NONE) do_save(OSK_SAVE_SLOT_QUICK, &ctx);
+            } else if (settled && osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
                 do_save(auto_slot, &ctx);
             }
         }
@@ -2007,7 +2072,10 @@ int main(void) {
                     osk_ui_settings()->hud = !osk_ui_settings()->hud;
                     S.settings_dirty = 1;
                 } else if (in.buttons & OSK_BTN_L) {
-                    if (F && F->transition == OSK_APP_TRANSITION_NONE) do_save(OSK_SAVE_SLOT_QUICK, &ctx);
+                    if (F && F->transition == OSK_APP_TRANSITION_NONE) { /* saved once settled (above) */
+                        S.quick_wanted = 1;
+                        osk_ui_message("SAVING...", 10.f);
+                    }
                 } else if (in.buttons & OSK_BTN_R) {
                     const OskSaveSlotInfo *qi = osk_save_io_slot(OSK_SAVE_SLOT_QUICK);
                     if (qi && qi->valid) start_load(OSK_SAVE_SLOT_QUICK);
@@ -2288,6 +2356,7 @@ int main(void) {
         capture_tour_frame(frame);
         osk_log_tick();
         g_wd_frame++;
+        loadsave_frame(F, dt);
         auto_run_check(route, gm);
         if (++frame % 60 == 0) osk_platform_keep_awake(); /* was every 300: the first tick came after the standby */
         if (frame % g_osk_stats_period == 0) {

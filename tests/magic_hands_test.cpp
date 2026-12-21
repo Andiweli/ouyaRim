@@ -397,7 +397,7 @@ static void test_fp_magic_hands_and_turning() {
     const f32 R_FIRE_PRE[3] = {16, 40, -10}, R_FIRE_CON[3] = {12, 48, -6}; // Flames aimed concentration!
     const f32 R_FF_CHG[3] = {22, 28, -4}, R_FF_RDY[3] = {18, 34, 0}, R_FF_REL[3] = {8, 52, -2};
     const f32 L_SFF_CHG[3] = {-22, 30, 2}, L_SFF_RDY[3] = {-16, 34, 8}, L_SFF_REL[3] = {-10, 40, 12};
-    const f32 L_WARD_CHG[3] = {-14, 34, -4}, L_WARD_LOOP[3] = {-8, 42, 2};
+    const f32 L_WARD_CHG[3] = {-14, 34, -4}, L_WARD_LOOP[3] = {-8, 42, 2}, L_WARD_PRE[3] = {-11, 38, -1};
     const f32 L_DUAL_CON[3] = {-5, 42, -4}, R_DUAL_CON[3] = {5, 42, -4};   // converged dmagaimconloop!
     const f32 L_WALK0[3] = {-20, 32, -16}, L_WALK1[3] = {-20, 32, -6}; // +10 units over 8.0 s
 
@@ -423,6 +423,7 @@ static void test_fp_magic_hands_and_turning() {
     add_c("mlh_selfrelease", 0.6f, L_SFF_REL, L_SFF_REL, R_MT, R_MT);
     add_c("mlh_wardcharge", 0.5f, L_WARD_CHG, L_WARD_CHG, R_MT, R_MT);
     add_c("mlh_wardloop", 1.f, L_WARD_LOOP, L_WARD_LOOP, R_MT, R_MT);
+    add_c("mlh_prewardloop", 0.2333f, L_WARD_PRE, L_WARD_PRE, R_MT, R_MT);
     add_c("mlh_equip", 0.5f, L_MT, L_MAG, R_MT, R_MT);
     add_c("mrh_equip", 0.5f, L_MT, L_MT, R_MT, R_MAG);
     add_c("mrh_and_mlh_equip", 0.5f, L_MT, L_MAG, R_MT, R_MAG);
@@ -506,7 +507,7 @@ static void test_fp_magic_hands_and_turning() {
     step_body(20);
     CHECK(osk_body_hand_pos(0, pL) && osk_body_hand_pos(1, pR));
     CHECK_NEAR(pL[2] - bf.eye[2], L_SFF_RDY[2], 0.5f);
-    CHECK_NEAR(pR[2] - bf.eye[2], R_FF_CHG[2], 0.5f); /* Aimed FF ready uses cupped chargeloop (Skyrim LE) */
+    CHECK_NEAR(pR[2] - bf.eye[2], R_FF_RDY[2], 0.5f); /* magicbehavior: MRh_AimedReadyState plays MRh_ReadyLoop */
 
     hands[0].state = OSK_BODY_MAG_RELEASE;
     hands[1].state = OSK_BODY_MAG_RELEASE;
@@ -516,15 +517,21 @@ static void test_fp_magic_hands_and_turning() {
     CHECK_NEAR(pL[2] - bf.eye[2], L_SFF_REL[2], 0.5f);
     CHECK_NEAR(pR[1] - bf.eye[1], R_FF_REL[1], 0.5f);
 
-    // 5. Ward (Left hand: WARD): charge -> loop
+    // 5. Ward (Left hand: WARD): MLh_Ward_Behavior: charging -> MLh_WardCharge; cast -> MLh_PreWardLoop (0.233 s) -> MLh_WardLoop
     hands[0].kind = OSK_BODY_MAG_WARD;
-    hands[0].state = OSK_BODY_MAG_CASTING;
-    hands[0].t = 0.1f;
+    hands[0].state = OSK_BODY_MAG_CHARGING;
+    hands[0].t = 0.6f;
     hands[1].state = OSK_BODY_MAG_IDLE;
     osk_body_set_magic_state(hands);
     step_body(20);
     CHECK(osk_body_hand_pos(0, pL));
     CHECK_NEAR(pL[2] - bf.eye[2], L_WARD_CHG[2], 0.5f);
+    hands[0].state = OSK_BODY_MAG_CASTING;
+    hands[0].t = 0.1f;
+    osk_body_set_magic_state(hands);
+    step_body(20);
+    CHECK(osk_body_hand_pos(0, pL));
+    CHECK_NEAR(pL[2] - bf.eye[2], L_WARD_PRE[2], 0.5f);
     hands[0].t = 0.6f;
     osk_body_set_magic_state(hands);
     step_body(20);

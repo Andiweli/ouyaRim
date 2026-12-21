@@ -1159,6 +1159,48 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       hand-tuned speed-ups such as 1.8x): not changed here; needs the behaviour graph's clip speeds and before/after pictures.
       Pre-existing failures, the same on origin/main ceb252e2: test_ingame_2_riverwood (7), test_ingame_3_whiterun (12),
       quest_50_full. test_bleak_falls_live can fail when an NPC kills the Ansilvund draugr first (flaky, order of fights).
+  - Spell animations, save hitch, saves loading back (branch t3/116582ef, 2026-12-21; HOST + HARDWARE). Ground truth:
+    magicbehavior.hkx (1P and 3P) and the magic clips' own data (`osk-anim dump`), no hand-tuned speeds.
+    - Spells, cause: player_body.c chained the magic clips by hand (speed-ups such as 1.8x, made-up out times, a crossfade
+      that restarted on every clip change), so hands snapped between charge, ready, cast and release. Now the hands follow
+      Skyrim's graph: every clip at speed 1.0, the graph's out times (PreCharge 4.333, PreAimedCon 0.2997, PreWardLoop 0.2333,
+      DMag* ...), blendDefault 0.2 s smoothstep, the 2-frame 0.067 s blend PreAimedCon -> AimedConcentration, cuts where the
+      graph cuts, release clips to their Equipped_Event (Release 0.833, SelfRelease 1.0, DMagAimRelease 0.967,
+      DMagSelfRelease 0.8), dual cast through the Dual_CastBehavior chains, ReadyLoop for MRh_AimedReadyState. The clock is
+      the magic state's own. HOST (osk-sim, OSK_AUTOMAGIC=showcase / showcase3, OSK_BODY_TRACE=1): hand jumps over 5 units a
+      frame 98 -> 33 in the 1P showcase; the rest are fast motion inside the clips themselves (release thrust, ward pre ->
+      loop) and, in 3P, MRh_PreAimedCon's end -> MRh_AimedConcentration's start (46 units apart in the data, covered only by
+      the graph's 2-frame blend; kept). HARDWARE (build 32b538a4, ~/OpenSK-Vita-shots/engine_20261221_1950_32b538a4_spells_timeout):
+      firebolt ready / release / dual poses right on the Vita.
+    - NPC casting animation (actor.c mcast_*): an NPC casting a spell plays MRh_PreCharge / MRh_Release (aimed) or
+      MRh_SelfPreCharge / MRh_SelfRelease (self) on the right arm, release timed so SpellFire (0.167 / 0.367 s) lands on the
+      cast. HOST: binds and runs (Fellglow, with a test spell patch).
+    - Save hitch, cause: not the first save. Any save finished every quest still starting on the game thread
+      (osk_q_start_complete_all; CR01's alias fills: 1.1 s on the Vita, WIGreeting 92 ms). Autosaves and quick saves now
+      wait until no quest is starting (osk_app_save_settled, 10 s at most), and meanwhile the starts get a loading screen's
+      4 ms slice. Chunk CRC is slicing-by-8. HARDWARE (build b29a9155, intro + coc into the inn + console saves): the save
+      after the arrival waited for CR01 / WITavern / WIGreeting and serialised in 20.6 ms (was 1116 ms); steady saves 20.2
+      to 20.8 ms, of which the quest chunk is 19.5 ms (build 3200b342: 5.6 ms of it the chunk's CRC, 84 MB/s with
+      slicing-by-8; ~14 ms the VM blob). HOST: 0.4 ms, half of it the quest chunk's CRC.
+    - Saves load back: Vita loadsave.txt ("latest" or a slot, then the delay; vita_usb.py `--file "loadsave.txt=latest 20"`)
+      loads by itself with osk_app_load_check on: the state is serialised again and compared with the file chunk by chunk
+      ("load check:" lines). osk-sim script: `load FILE`. Found and fixed with it: a script thread saved at the end of its
+      function (an empty quest fragment queued, not run) was dropped on load; cart tethers saved `settled` though a load
+      clears it. HOST: 7 saves (interiors, exterior, the intro cart) load back exactly. HARDWARE (build 3200b342,
+      run engine_20261221_2041_3200b342_loadsave3): the newest autosave of the run before (slot 66) loaded with QUST, INVT,
+      WITM, LOOT, MAGC, SKIL, PERK, STAT, ACTR, CMBT as saved, the saved cell, 0.00 units from the saved place. (That run
+      used `coc` during the intro's cart ride: the player stays on the cart while in the inn; a test artefact. Its
+      `coc riverwood` did nothing.)
+    - Open:
+      - NPC spellcasting is not wired: nothing calls osk_actors_set_combat_spells / set_combat_style /
+        set_combat_event_callback, so NPC mages (Fellglow's apprentices) fight with their hands. The casting animation
+        above is ready for it. Staffs have no NPC clips yet.
+      - The player's projectile leaves at the button's release (magic.c RELEASE 0.22 s), not at SpellFire_Event (0.167 s
+        into Release, 0.367 s into SelfRelease).
+      - CR01's alias fills cost 1.3 s of game thread on the Vita (spread now, but still work); the steady save's 19.5 ms
+        quest chunk (VM instances write every variable's name) could shrink with a name table in the save format.
+      - test_bleak_falls_live stays flaky (arvel / Ansilvund draugr), the same on a2628523 before these changes.
+
   - Task C2, visual parity: forge, eye adaptation, lights, shadows, pop-in (branch t3/1819eb83, 2026-12-21; HOST + EMULATOR +
     HARDWARE). Pictures: ~/OpenSK-Vita-shots/engine_20261221_2008_d550faa8_c2_after/cmp_k1_*.png (before | after per stop),
     c2_emulator_20261221/.
