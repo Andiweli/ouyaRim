@@ -5768,8 +5768,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     in->buttons = in->pressed = 0;
     in->lx = in->ly = in->rx = in->ry = 0.f;
     if (DR.phase != OSK_APP_TRANSITION_NONE) return;
-    if (app_magic_autoplay() == 2) { /* automagic showcase: raise hands right away, stay in 1st person facing forward */
-        A.camera.mode = OSK_CAMERA_FIRST;
+    if (app_magic_autoplay() == 2) { /* automagic showcase: raise hands right away, stay in 1st (showcase3: 3rd) person facing forward */
+        A.camera.mode = app_magic_showcase_third() ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
         A.camera.pitch = -0.04f;
         if (!CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) in->buttons = in->pressed = A.settings.btn_ready;
         return;

@@ -1233,7 +1233,7 @@ static void automagic_load(const char *root) {
     float step = 20.f;
     sscanf(buf, "%31s %f", name, &step);
     M.autoplay = 1;
-    M.auto_showcase = !strcmp(name, "showcase");
+    M.auto_showcase = !strcmp(name, "showcase") ? 1 : !strcmp(name, "showcase3") ? 3 : 0; /* showcase3: 3rd person */
     M.auto_all = !strcmp(name, "all");
     M.auto_sc = SC_FLAMES;
     for (u32 i = 0; i < SC_COUNT; i++)
@@ -1357,6 +1357,7 @@ void app_magic_shutdown(void) {
 }
 
 int app_magic_autoplay(void) { return M.auto_showcase ? 2 : M.autoplay; }
+int app_magic_showcase_third(void) { return M.auto_showcase == 3; }
 const OskMagic *app_magic_state(void) { return &M.m; }
 void app_magic_set_perks(const struct OskPerkOwner *o) { osk_magic_set_perks(&M.m, o); }
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored) {
