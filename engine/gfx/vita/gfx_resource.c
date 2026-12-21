@@ -847,7 +847,7 @@ static GfxSubDraw *subs_alloc(u32 count, u32 *node, u32 extra) {
 GfxMeshTable g_gfx_mesh_tab;
 GfxTexTable g_gfx_tex_tab;
 
-static int validate_mesh(const OskMeshHeader *h, u32 size) {
+static int validate_mesh(const OskMeshHeader *h, const OskSubmesh *sm, u32 size) {
     if (size < sizeof *h || h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION) return -1;
     u32 stride = osk_vertex_stride(h->vertex_format);
     if (!stride || stride != h->vertex_stride) return -2;
@@ -856,7 +856,6 @@ static int validate_mesh(const OskMeshHeader *h, u32 size) {
     if ((u64)h->vertex_offset + (u64)h->vertex_count * stride > size) return -5;
     if ((u64)h->index_offset + (u64)h->index_count * 2 > size) return -6;
     if ((h->vertex_offset & 3) || (h->index_offset & 1) || (h->submesh_offset & 3) || (h->material_offset & 7)) return -7;
-    const OskSubmesh *sm = (const OskSubmesh *)((const u8 *)h + h->submesh_offset);
     for (u32 i = 0; i < h->submesh_count; i++) {
         if ((u64)sm[i].index_first + sm[i].index_count > h->index_count) return -8;
         if ((u64)sm[i].vertex_first + sm[i].vertex_count > h->vertex_count) return -9;
@@ -868,20 +867,49 @@ static int validate_mesh(const OskMeshHeader *h, u32 size) {
 static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTextures *textures) { osk_gfx_rt_sync();
     Pending *p = pend_get(cookie, PEND_MESH);
     if (!p) return 0;
-    const OskMeshHeader *h = (const OskMeshHeader *)p->mem.ptr;
-    int v = validate_mesh(h, p->size);
+    const OskMeshHeader *h_gpu = (const OskMeshHeader *)p->mem.ptr;
+    const u8 *base = (const u8 *)h_gpu;
+    if (p->size < sizeof(OskMeshHeader)) {
+        GFX_LOGE("mesh_create: invalid OSKM payload (-1)");
+        return 0;
+    }
+    /* Stage header, submesh table, and material table from uncached CDRAM into cached RAM once. */
+    OskMeshHeader hdr;
+    memcpy(&hdr, h_gpu, sizeof hdr);
+    const OskMeshHeader *h = &hdr;
+    OskSubmesh sm_stack[64];
+    OskMaterial mat_stack[64];
+    OskSubmesh *sm_heap = NULL;
+    OskMaterial *mat_heap = NULL;
+    const OskSubmesh *sm = NULL;
+    const OskMaterial *mat = NULL;
+    if (h->submesh_count && (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) <= p->size) {
+        OskSubmesh *dst = h->submesh_count <= 64u ? sm_stack : (sm_heap = (OskSubmesh *)malloc(h->submesh_count * sizeof(OskSubmesh)));
+        if (dst) { memcpy(dst, base + h->submesh_offset, h->submesh_count * sizeof(OskSubmesh)); sm = dst; }
+        else sm = (const OskSubmesh *)(base + h->submesh_offset);
+    } else if (h->submesh_count) {
+        GFX_LOGE("mesh_create: invalid OSKM payload (-3)");
+        return 0;
+    }
+    int v = validate_mesh(h, sm, p->size);
     if (v < 0) {
+        free(sm_heap);
         GFX_LOGE("mesh_create: invalid OSKM payload (%d)", v);
         return 0; /* caller cancels the allocation */
     }
+    if (h->material_count) {
+        OskMaterial *dst = h->material_count <= 64u ? mat_stack : (mat_heap = (OskMaterial *)malloc(h->material_count * sizeof(OskMaterial)));
+        if (dst) { memcpy(dst, base + h->material_offset, h->material_count * sizeof(OskMaterial)); mat = dst; }
+        else mat = (const OskMaterial *)(base + h->material_offset);
+    }
     u32 node = GFX_NONE;
     /* T-E6 [v1.5] per-mesh LOD table (converted statics; never skinned or synthetic) */
-    const OskMeshLodTable *lt = osk_synth_kind(h) ? NULL : osk_meshlod_table(h, p->size);
+    const OskMeshLodTable *lt = osk_synth_kind(h) ? NULL : osk_meshlod_table(h_gpu, p->size);
     const u32 lod_bytes = lt ? (u32)lt->level_count * lt->submesh_count * (u32)sizeof(OskMeshLodRange) : 0u;
     /* T-FXANIM [v1.6] material animation: tracks + keys copied after the LOD ranges (CPU reads every frame) */
-    const OskMatAnimTable *at = h->material_count ? osk_matanim_table(h, p->size) : NULL;
-    const OskMeshCellRange *ct = osk_mesh_cell_table(h, p->size);
-    const OskMaterial *mat0 = h->material_count ? (const OskMaterial *)((const u8 *)h + h->material_offset) : NULL;
+    const OskMatAnimTable *at = h->material_count ? osk_matanim_table(h_gpu, p->size) : NULL;
+    const OskMeshCellRange *ct = osk_mesh_cell_table(h_gpu, p->size);
+    const OskMaterial *mat0 = mat;
     int btr_l4 = 0;
     if (!ct && !osk_synth_kind(h) && h->vertex_format == OSK_VF_STATIC && h->vertex_stride >= 8u &&
         mat0 && h->submesh_count > 0 && mat0[0].shader_class == OSK_SHADER_LOD &&
@@ -904,10 +932,17 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         anim_tracks = (const OskMatAnimTrack *)dst;
         anim_keys = (const OskMatAnimKey *)(anim_tracks + at->track_count);
     }
-    if (h->submesh_count && !subs) { GFX_LOGE("mesh_create: CPU draw-record arena full"); return 0; }
+    if (h->submesh_count && !subs) {
+        free(sm_heap);
+        free(mat_heap);
+        GFX_LOGE("mesh_create: CPU draw-record arena full");
+        return 0;
+    }
     OskGpuMesh handle = gfx_handles_alloc(&s_mesh_h);
     if (!handle) {
         if (subs) gfx_range_free(&s_cpu_range, node);
+        free(sm_heap);
+        free(mat_heap);
         GFX_LOGE("mesh_create: handle pool full");
         return 0;
     }
@@ -919,7 +954,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     m->sub_count = h->submesh_count;
     m->layout = (u8)h->vertex_format;
     m->synth = (u8)osk_synth_kind(h);
-    m->vb_base = (const u8 *)h + h->vertex_offset;
+    m->vb_base = base + h->vertex_offset;
     m->vertex_count = h->vertex_count;
     memcpy(m->pos_scale, h->pos_scale, sizeof m->pos_scale);
     memcpy(m->pos_bias, h->pos_bias, sizeof m->pos_bias);
@@ -935,7 +970,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                 memcpy(cpu, m->lod_ranges_gpu, lod_bytes);
                 m->lod_ranges = cpu;
             }
-            m->lod_ib = (const u16 *)((const u8 *)h + h->index_offset);
+            m->lod_ib = (const u16 *)(base + h->index_offset);
             for (u32 l = 0; l < lt->level_count; l++) m->lod_err[l] = lt->error[l];
             for (u32 l = 0; l < (u32)lt->level_count * lt->submesh_count; l++) /* ranges must stay inside the payload */
                 if ((u64)h->index_offset + ((u64)m->lod_ranges[l].index_first + m->lod_ranges[l].index_count) * 2 > p->size) {
@@ -946,8 +981,6 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                 }
         }
     }
-    const u8 *base = (const u8 *)h;
-    const OskSubmesh *sm = (const OskSubmesh *)(base + h->submesh_offset);
     if (ct && subs && cell_levels) {
         OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
         memcpy(cpu, ct, cell_bytes);
@@ -955,14 +988,44 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         m->lod_ib = (const u16 *)(base + h->index_offset);
     } else if (btr_l4 && subs && cell_levels) {
         /* Bucket L4 .btr terrain triangles into 4x4 cell index runs at load time so partially covered terrain LOD
-         * skips covered cells on the CPU and draws 100% opaque (hardware TBDR HSR, ZERO lodmsn_cut_f discard!). */
+         * skips covered cells on the CPU and draws 100% opaque (hardware TBDR HSR, ZERO lodmsn_cut_f discard!).
+         * Outer loop over submeshes reads the uncached CDRAM vertex buffer ONCE instead of cell_levels (4) times! */
         OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
         u16 *ib_base = (u16 *)((u8 *)p->mem.ptr + h->index_offset);
         const f32 sx3 = h->pos_scale[0] * (1.0f / (3.0f * 4096.0f)), bx = h->pos_bias[0] * (1.0f / 4096.0f);
         const f32 sy3 = h->pos_scale[1] * (1.0f / (3.0f * 4096.0f)), by = h->pos_bias[1] * (1.0f / 4096.0f);
         int ok = 1;
-        for (u32 lv = 0; lv < cell_levels && ok; lv++) {
-            for (u32 s = 0; s < h->submesh_count && ok; s++) {
+        for (u32 s = 0; s < h->submesh_count && ok; s++) {
+            u32 max_ic = 0;
+            for (u32 lv = 0; lv < cell_levels; lv++) {
+                const u32 count = lv == 0 ? sm[s].index_count
+                                          : m->lod_ranges[(lv - 1u) * h->submesh_count + s].index_count;
+                if (count >= 3u && (count % 3u) == 0u && count > max_ic) max_ic = count;
+            }
+            if (!max_ic) {
+                for (u32 lv = 0; lv < cell_levels; lv++) {
+                    const u32 first = lv == 0 ? sm[s].index_first
+                                              : m->lod_ranges[(lv - 1u) * h->submesh_count + s].index_first;
+                    const u32 count = lv == 0 ? sm[s].index_count
+                                              : m->lod_ranges[(lv - 1u) * h->submesh_count + s].index_count;
+                    OskMeshCellRange *cr = &cpu[lv * h->submesh_count + s];
+                    cr->offsets[0] = first;
+                    for (u32 c = 1; c <= OSK_MESH_LOD_CELLS; c++) cr->offsets[c] = first + count;
+                }
+                continue;
+            }
+            const u8 *svb = base + h->vertex_offset + (size_t)sm[s].vertex_first * h->vertex_stride;
+            const u32 vcnt = sm[s].vertex_count, vstr = h->vertex_stride;
+            const size_t vb_sz = (size_t)vcnt * vstr;
+            const size_t max_ib_sz = (size_t)max_ic * sizeof(u16);
+            u8 *scratch = (u8 *)malloc(vb_sz + max_ib_sz * 2u + (max_ic / 3u));
+            if (!scratch) { ok = 0; break; }
+            u8 *vb_cpu = scratch;
+            u16 *src_cpu = (u16 *)(scratch + vb_sz);
+            u16 *tmp = src_cpu + max_ic;
+            u8 *tcell = (u8 *)(tmp + max_ic);
+            memcpy(vb_cpu, svb, vb_sz);
+            for (u32 lv = 0; lv < cell_levels; lv++) {
                 const u32 first = lv == 0 ? sm[s].index_first
                                           : m->lod_ranges[(lv - 1u) * h->submesh_count + s].index_first;
                 const u32 count = lv == 0 ? sm[s].index_count
@@ -974,18 +1037,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                     continue;
                 }
                 const u32 ntri = count / 3u;
-                const u8 *svb = base + h->vertex_offset + (size_t)sm[s].vertex_first * h->vertex_stride;
-                const u32 vcnt = sm[s].vertex_count, vstr = h->vertex_stride;
-                const size_t vb_sz = (size_t)vcnt * vstr;
                 const size_t ib_sz = (size_t)count * sizeof(u16);
-                /* Stage uncached CDRAM vertices & indices into cached MAIN RAM in one burst (17.6 ms -> <0.25 ms!). */
-                u8 *scratch = (u8 *)malloc(vb_sz + ib_sz * 2u + ntri);
-                if (!scratch) { ok = 0; break; }
-                u8 *vb_cpu = scratch;
-                u16 *src_cpu = (u16 *)(scratch + vb_sz);
-                u16 *tmp = src_cpu + count;
-                u8 *tcell = (u8 *)(tmp + count);
-                memcpy(vb_cpu, svb, vb_sz);
                 memcpy(src_cpu, ib_base + first, ib_sz);
                 u32 cnt[OSK_MESH_LOD_CELLS] = {0};
                 for (u32 t = 0; t < ntri; t++) {
@@ -1020,8 +1072,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                     pos[tcell[t]] = dst + 3u;
                 }
                 memcpy(ib_base + first, tmp, ib_sz);
-                free(scratch);
             }
+            free(scratch);
         }
         if (ok) {
             m->lod_cells = cpu;
@@ -1029,19 +1081,30 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
     }
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
-    const OskMaterial *mat = (const OskMaterial *)(base + h->material_offset);
     static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
-    /* skinned meshes: per-submesh palette sizes (osk/skin.h) + optional cached MAIN bind-pose vertex copy (T-NEON) */
+    /* skinned meshes: per-submesh palette sizes (osk/skin.h) + optional cached MAIN bind-pose vertex copy (T-NEON).
+     * Skip the uncached-CDRAM copy for FaceGen/Skin/Eye/MSN/Effect meshes that gfx_program_cpuskin never uses. */
     const OskSkinSubmesh *skin_sub = NULL;
     if (h->vertex_format == OSK_VF_SKINNED && g_gfx.cpu_skin && h->vertex_count && h->vertex_stride == 32u &&
         (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride <= p->size) {
-        u32 vb_bytes = h->vertex_count * h->vertex_stride;
-        void *cvb = malloc(vb_bytes);
-        if (cvb) {
-            memcpy(cvb, base + h->vertex_offset, vb_bytes);
-            m->cpu_skin_vb = cvb;
-            m->cpu_skin_vb_bytes = vb_bytes;
-            g_gfx.cskin_bind_bytes += vb_bytes;
+        int want_cskin = (h->material_count == 0);
+        for (u32 mi = 0; mi < h->material_count && !want_cskin; mi++) {
+            const OskMaterial *mt = &mat[mi];
+            if ((mt->flags & (OSK_MAT_EFFECT | OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_SKY | OSK_MAT_REFRACTION)) ||
+                mt->shader_class == OSK_SHADER_FACEGEN || mt->shader_class == OSK_SHADER_SKIN ||
+                mt->shader_class == OSK_SHADER_EYE || mt->shader_class == OSK_SHADER_EFFECT)
+                continue;
+            want_cskin = 1;
+        }
+        if (want_cskin) {
+            u32 vb_bytes = h->vertex_count * h->vertex_stride;
+            void *cvb = malloc(vb_bytes);
+            if (cvb) {
+                memcpy(cvb, base + h->vertex_offset, vb_bytes);
+                m->cpu_skin_vb = cvb;
+                m->cpu_skin_vb_bytes = vb_bytes;
+                g_gfx.cskin_bind_bytes += vb_bytes;
+            }
         }
     }
     if (h->vertex_format == OSK_VF_SKINNED && (h->flags & OSK_MESH_F_SKINNED) && h->reserved[0] &&
@@ -1156,6 +1219,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             gfx_range_free(&s_cpu_range, node);
             gfx_handles_free(&s_mesh_h, handle);
             memset(m, 0, sizeof *m);
+            free(sm_heap);
+            free(mat_heap);
             GFX_LOGE("mesh_create: material block pool exhausted");
             return 0;
         }
@@ -1164,6 +1229,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                  (mt->shader_class == OSK_SHADER_FOLIAGE || (mt->flags & OSK_MAT_TREE_ANIM));
     }
     m->plant = (u8)plant;
+    free(sm_heap);
+    free(mat_heap);
     p->kind = PEND_FREE; /* memory ownership moves to the mesh */
     return handle;
 }
