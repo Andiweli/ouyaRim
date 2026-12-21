@@ -153,9 +153,28 @@ the pre-T-LIGHT model.
 
 ### Interiors
 XCLL/LTMP replace weather lighting and fog; imagespace from `XCIM`. With "show sky", sky, clouds and
-precipitation still come from the current weather. The directional light's rotation convention
-(XY as compass azimuth, Z as elevation) is [M] and unverified. "Use sky lighting" and `XCCM` are
-stored but not applied.
+precipitation come from the weather of the cell's `XCCM` region (rolled from its chances when the cell is
+entered; the last exterior's weather when the cell has none), and the renderer draws the sky pass behind the
+interior (`OskFrameView.sky_mode` OSK_SKY_INDOORS: the Hall of Valor's windows, Sky Haven Temple, the Tower of
+Mzark). The directional light's rotation convention (XY as compass azimuth, Z as elevation) is [M] and
+unverified. "Use sky lighting" is stored but not applied.
+
+### Worldspaces without a sky
+`WRLD DATA` 0x20 (Blackreach, AlftandWorld, LabyrinthianWorld, BrinewaterGrottoWorld) has no sky: the renderer
+draws no sky pass there and clears to the far fog colour, as indoors (`OskWorldHeader.flags`, `osk_world_flags`,
+`sky_mode` OSK_SKY_NONE). Weather, fog, lighting and precipitation still come from the climate.
+
+### Effect lighting outdoors
+Effect_Lighting effects are lit by the `effect lighting` row times the imagespace sunlight scale, with the sun's
+HDR knee (`finish_light`), as the sun is. [M] Skyrim, Sovngarde (SovngardeDark): `shp ... sun 1` takes the
+MQSovngardeFog mist from 125,149,205 to 75,94,100 while lit statues barely change. Indoors the row is 1.
+
+### Precipitation
+Particles follow the weather's `MNAM` SPGD record (records.osk `records:SPGD`): type (rain / snow), gravity,
+size, box and density, scaled from the overcast records the renderer's constants were drawn for (RainParticles
+675 / 0.35 x 2 / 1300 / 1, SnowParticlesMed 100 / 1 / 740 / 3); never more than 480 quads. Any weather with an
+SPGD has particles, flags or not (SovngardeClear's stardust, flagged pleasant). No SPGD texture yet: rain draws
+streaks, snow round flakes.
 
 ### Clouds
 Up to 8 layers, most opaque first, with `[0]`/`[1]` on different textures when possible (a 2 layer sky
@@ -211,5 +230,5 @@ draw the disc at the night light, so scale `sun_glow` and the disc colour by `su
 ## 6. Open items
 - Matched PC captures (VALIDATION.md) to settle every [M] item above.
 - Convert the 13 sky textures and `meshes/sky/atmosphere.nif` / `stars.nif` / cloud domes.
-- Precipitation particles (SPGD), sky statics, IMAD, aurora, weather sounds.
+- SPGD textures, sky statics, aurora (`MODL`: SovngardeSky.nif is all of Sovngarde's sky), weather sounds.
 - Per-frame CPU cost has not been measured, on host or Vita.
