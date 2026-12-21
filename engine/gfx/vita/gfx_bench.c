@@ -1,4 +1,5 @@
 /* Bench hooks (see gfx/gfx_bench.h). */
+#include <stdlib.h>
 #include <string.h>
 
 #include <psp2/io/fcntl.h>
@@ -75,17 +76,26 @@ int gfx_bench_screenshot(const char *path) {
     memcpy(hdr + 26, &planes_bpp, 4);
     memcpy(hdr + 34, &img, 4);
     sceIoWrite(fd, hdr, sizeof hdr);
-    static u8 line[GFX_W * 4];
-    for (u32 y = 0; y < h; y++) {
-        const u8 *s = src + (size_t)(h - 1 - y) * stride * 4;
-        for (u32 x = 0; x < w; x++) {
-            line[x * 4 + 0] = s[x * 4 + 2];
-            line[x * 4 + 1] = s[x * 4 + 1];
-            line[x * 4 + 2] = s[x * 4 + 0];
-            line[x * 4 + 3] = 255;
+    /* in blocks of rows, each copied out of the frame buffer at once: a byte at a time out of it and a write a row took
+     * about 4 s a picture, and the main-quest run's pictures (one each 90 s) froze the game that long each time */
+    enum { ROWS = 32 };
+    static u32 line[GFX_W];
+    u8 *blk = (u8 *)malloc((size_t)row * ROWS);
+    for (u32 y = 0; y < h;) {
+        const u32 n = blk ? (h - y < ROWS ? h - y : ROWS) : 1;
+        u8 *dst = blk ? blk : (u8 *)line;
+        for (u32 k = 0; k < n; k++) {
+            u32 *d = (u32 *)(dst + (size_t)k * row);
+            memcpy(d, src + (size_t)(h - 1 - (y + k)) * stride * 4, row);
+            for (u32 x = 0; x < w; x++) { /* RGBA -> BGRA, opaque */
+                const u32 p = d[x];
+                d[x] = (p & 0x0000ff00u) | ((p & 0xffu) << 16) | ((p >> 16) & 0xffu) | 0xff000000u;
+            }
         }
-        sceIoWrite(fd, line, row);
+        sceIoWrite(fd, dst, row * n);
+        y += n;
     }
+    free(blk);
     sceIoClose(fd);
     return 0;
 }
