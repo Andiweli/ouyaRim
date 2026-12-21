@@ -1522,11 +1522,13 @@ static u32 prewarm_dither_all(void) {
     u32 made = 0;
     int hi = GFX_MAX_PROGRAMS;
     while (hi > 0 && !s_prog[hi - 1].used) hi--;
-    for (int i = 0; i < hi; i++) /* twins appended past hi need none: dither twins have no dither twin */
-        if (s_prog[i].used && !s_dither[i] &&
-            (s_prog[i].blend == GFX_BLEND_NONE || !strncmp(s_prog[i].fname, "lit_decal_at_", 13)) &&
+    for (int i = 0; i < hi; i++) { /* twins appended past hi need none: dither twins have no dither twin */
+        if (!s_prog[i].used || s_dither[i]) continue;
+        if (g_gfx.fast_frag && gfx_program_fast_frag(i) >= 0) continue;
+        if ((s_prog[i].blend == GFX_BLEND_NONE || !strncmp(s_prog[i].fname, "lit_decal_at_", 13)) &&
             gfx_program_dither(i) >= 0)
             made++;
+    }
     return made;
 }
 
@@ -1551,6 +1553,7 @@ static u32 prewarm_shi_all(void) {
     while (hi > 0 && !s_prog[hi - 1].used) hi--;
     for (int i = 0; i < hi; i++) {
         if (!s_prog[i].used || s_prog[i].blend == GFX_BLEND_DEPTH_ONLY || s_shi[i]) continue;
+        if (g_gfx.fast_frag && gfx_program_fast_frag(i) >= 0) continue;
         const int t = gfx_program_shi(i);
         if (t < 0) continue;
         made++;
@@ -1751,6 +1754,7 @@ void gfx_programs_prewarm_snow(void) {
     u32 made = 0, inst = 0;
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
         if (!s_prog[i].used || s_prog[i].is_snow) continue;
+        if (g_gfx.fast_frag && gfx_program_fast_frag(i) >= 0) continue;
         const int t = gfx_program_snow(i);
         if (t < 0) continue;
         made++;

@@ -1,4 +1,6 @@
 // Host tests: residency manager (budgets/LRU, dependency resolution, mip tail, cancel, priority).
+#include <cmath>
+
 #include "asset_mock_gpu.h"
 
 #include <common/pak_writer.h>
