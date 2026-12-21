@@ -11962,6 +11962,8 @@ void osk_app_teleport(const f32 pos[3], f32 heading) {
     A.camera.yaw = heading;
 }
 
+int osk_app_ground_pending(void) { return A.snap_pending; }
+
 void osk_app_set_free_camera(int on) {
     if (on && A.camera.mode != OSK_CAMERA_FREE) {
         A.camera.mode = OSK_CAMERA_FREE;
@@ -12731,6 +12733,13 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (!frozen) osk_player_update(&A.player, &none, dt, A.col);
     } else {
         scol_update(A.camera.pos);
+        if (A.snap_pending && !DR.interior) { /* a teleport under the free camera (capture tours): the player lands too */
+            col_update(A.player.pos, 0);
+            if (snap_to_ground(A.player.pos)) {
+                osk_player_place(&A.player, A.player.pos, A.player.heading);
+                A.snap_pending = 0;
+            }
+        }
         osk_camera_free_move(&A.camera, in, dt);
     }
     osk_camera_frame_view(&A.camera, &F->view);

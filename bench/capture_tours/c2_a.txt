@@ -1,8 +1,8 @@
 # C2 picture sweep, part A (capture tour: X Y Z YAW PITCH HOUR [WEATHER] [cell=|world=] [shots=] [name=]; Z "~N" = N above ground)
 17224.8 -47204.5 64.1 58.7 0 8.0 0010A23B shots=30,240 name=riverwood_coc
-20800 -45500 ~140 309 -8 13.0 0010A23B shots=30,240 name=riverwood_forge
-17500 -50500 1400 45 -9 12.0 0010A23B shots=30,240 name=riverwood_wide
-15500 -49000 ~150 200 0 15.0 0010A23B shots=30,240 name=forest_foliage
+20750 -45750 ~150 331 -8 13.0 0010A23B shots=30,240 name=riverwood_forge
+22528 -38912 ~150 200 -4 12.0 0010A23B shots=30,240 name=riverwood_bridge
+17224.8 -47204.5 64.1 240 -3 15.0 0010A23B shots=30,240 name=forest_foliage
 17224.8 -47204.5 64.1 58.7 0 19.5 0010A23B shots=30,240 name=riverwood_dusk
 17224.8 -47204.5 64.1 58.7 0 23.5 0010A23B shots=30,240 name=riverwood_night
 17224.8 -47204.5 64.1 58.7 0 12.0 0010A23D shots=30,240 name=riverwood_rain

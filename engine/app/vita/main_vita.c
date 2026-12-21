@@ -871,7 +871,7 @@ static void capture_load(void) {
 
 /* capture tour: a stop with Z "~N" keeps the camera N above the player, whom the travel put on the ground under it */
 static void capture_tour_height(const OskAppFrame *F) {
-    if (!CAPT.n || CAPT.done || !F || CAP.travel != 2 || !CAPT.s[CAPT.at].zrel) return;
+    if (!CAPT.n || CAPT.done || !F || CAP.travel != 2 || !CAPT.s[CAPT.at].zrel || osk_app_ground_pending()) return;
     CAP.pos[2] = F->player_pos[2] + CAPT.s[CAPT.at].pos[2];
 }
 
@@ -2014,7 +2014,7 @@ int main(void) {
 
         if (CAP.on && !CAP.settled) {
             const OskWorldStats *ws = osk_world_stats();
-            if (frame > 60 && (!CAPT.n || frame > CAPT.start + 30) && (!(CAP.cell || CAP.world) || CAP.travel == 2) && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
+            if (frame > 60 && (!CAPT.n || (frame > CAPT.start + 30 && (!osk_app_ground_pending() || frame > CAPT.start + 600))) && (!(CAP.cell || CAP.world) || CAP.travel == 2) && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
                 !ws->cells_detail_queued) {
                 CAP.settled = frame;
                 OSK_LOGI("capture: settled at frame %u", (unsigned)frame);
