@@ -631,10 +631,10 @@ static int parse_cell(u32 idx) {
     size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
                    4 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16 +
                    (size_t)h->ref_count * sizeof(u32) + 4 + (size_t)n4 * sizeof(u32);
-    /* T-NEON2 occ_neon: the mesh -> occluder map only exists while occmesh.osk is loaded (default OFF: no extra bytes) */
-    int want_occ = W.mode == MODE_EXTERIOR && WO.nm_mesh_count;
+    /* T-NEON2 occ_neon: the mesh -> occluder map covers both exteriors and interiors (runtime mesh_occ fills gaps). */
+    int want_occ = (W.mode == MODE_EXTERIOR || W.mode == MODE_INTERIOR) && WO.nm_mesh_count;
     if (want_occ) bytes += (size_t)h->mesh_count * sizeof(u16) + 4;
-    const u32 nhid = W.mode == MODE_EXTERIOR && OA.buf ? n4 : 0u; /* T-CORE3 */
+    const u32 nhid = (W.mode == MODE_EXTERIOR || W.mode == MODE_INTERIOR) && OA.buf ? n4 : 0u; /* T-CORE3 */
     bytes += (size_t)nhid * sizeof(u32);
     if (want_look) bytes += (size_t)n4 * sizeof(u32) + 4;
     if (want_emit) bytes += (size_t)n4 * sizeof(u16) + 2;
@@ -3080,7 +3080,7 @@ static void oa_take_results(void) {
 
 static void oa_begin(const OskFrameView *v) {
     OA.use = OA.use_edge = OA.fill = 0;
-    if (!OA.buf || W.mode != MODE_EXTERIOR || WO.off || WO.neon_on || v->local_map) return;
+    if (!OA.buf || (W.mode != MODE_EXTERIOR && W.mode != MODE_INTERIOR) || WO.off || WO.neon_on || v->local_map) return;
     const int st = osk_occ_async_poll();
     if (st < 0) { /* the test of an earlier build is still running */
         OA.skipped++;
@@ -3115,7 +3115,11 @@ static void oa_begin(const OskFrameView *v) {
         for (u32 k = 0; k < 3; k++) OA.buf_cam[k] = v->cam_pos[k] + step[k];
         for (u32 r = 0; r < 4; r++)
             OA.buf_vp[r * 4 + 3] -= OA.buf_vp[r * 4] * step[0] + OA.buf_vp[r * 4 + 1] * step[1] + OA.buf_vp[r * 4 + 2] * step[2];
-        osk_occ_async_reset(OA.buf, OA.buf_vp, OA.buf_cam, v->z_near > OA_NEAR ? v->z_near : OA_NEAR, OA_PAD);
+        const f32 step_d = sqrtf(l2);
+        f32 near_w = W.mode == MODE_INTERIOR ? (96.0f + step_d * 14.0f) : (160.0f + step_d * 16.0f);
+        if (near_w > OA_NEAR) near_w = OA_NEAR;
+        if (v->z_near > near_w) near_w = v->z_near;
+        osk_occ_async_reset(OA.buf, OA.buf_vp, OA.buf_cam, near_w, OA_PAD);
     }
     memcpy(OA.prev_cam, v->cam_pos, sizeof OA.prev_cam);
     if (OA.id && OA.age++ < OA_AGE) {
@@ -3131,8 +3135,35 @@ static void oa_begin(const OskFrameView *v) {
     }
 }
 
+/* Copy or reuse a runtime-built mesh occluder inside OA.buf's owned arena (100% safe across mesh eviction on Core 3). */
+static int oa_copy_dyn_occ(OskOccAsync *b, OskResMesh mh, const OskResMeshOcc *mo, const f32 **verts_out, const u16 **tris_out) {
+    for (u32 k = 0; k < b->dyn_cn; k++) {
+        if (b->dyn_h[k] == mh) {
+            *verts_out = b->dyn_verts + b->dyn_voff[k] * 3u;
+            *tris_out = b->dyn_tris + b->dyn_toff[k] * 3u;
+            return 1;
+        }
+    }
+    if (b->dyn_cn >= OSK_OCC_ASYNC_DYN_CACHE || b->dyn_vc + mo->vert_count > OSK_OCC_ASYNC_DYN_VERTS ||
+        b->dyn_tc + mo->tri_count > OSK_OCC_ASYNC_DYN_TRIS)
+        return 0;
+    const u32 vo = b->dyn_vc, to = b->dyn_tc, cn = b->dyn_cn++;
+    memcpy(b->dyn_verts + vo * 3u, mo->verts, (size_t)mo->vert_count * 3u * sizeof(f32));
+    memcpy(b->dyn_tris + to * 3u, mo->tris, (size_t)mo->tri_count * 3u * sizeof(u16));
+    b->dyn_h[cn] = mh;
+    b->dyn_voff[cn] = vo;
+    b->dyn_toff[cn] = to;
+    b->dyn_nv[cn] = mo->vert_count;
+    b->dyn_nt[cn] = mo->tri_count;
+    b->dyn_vc += mo->vert_count;
+    b->dyn_tc += mo->tri_count;
+    *verts_out = b->dyn_verts + vo * 3u;
+    *tris_out = b->dyn_tris + to * 3u;
+    return 1;
+}
+
 /* One drawable ref of this build (`full` = drawn where and how the cell has it: it may hide others). */
-static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, const f32 bmin[3], const f32 bmax[3], const f32 *wm, f32 dist, int full) {
+static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, OskResMesh m, const f32 bmin[3], const f32 bmax[3], const f32 *wm, f32 dist, int full) {
     const u16 bad_flags = OSK_REFF_MARKER | OSK_REFF_FLORA | OSK_REFF_LIGHT | OSK_REFF_ACTIVATOR | OSK_REFF_CONTAINER |
                           OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT | OSK_REFF_BATCHED | OSK_REFF_DOOR;
     const CellSlot *s = &W.cells[ci];
@@ -3148,14 +3179,26 @@ static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, const f32 bmin[3], const f3
     o->score = 0.0f;
     const OskCellRef *r = &s->refs[s->ref_src[i]];
     const u16 oi = s->mesh_occ ? s->mesh_occ[mi] : 0xFFFFu;
-    if (full && oi < WO.nm_mesh_count && !(r->flags & bad_flags)) {
-        const OskOccMeshEntry *oe = &WO.nm_meshes[oi];
+    if (full && !(r->flags & bad_flags)) {
         const f32 sc = r->scale > 0.0f ? r->scale : 1.0f;
-        o->score = oe->area_score * sc * sc / (dist * dist + 2500.0f);
-        o->verts = WO.nm_verts + oe->first_vert * 3u;
-        o->tris = WO.nm_tris + oe->first_tri * 3u;
-        o->vert_count = (u16)oe->vert_count;
-        o->tri_count = (u16)oe->tri_count;
+        if (oi < WO.nm_mesh_count) {
+            const OskOccMeshEntry *oe = &WO.nm_meshes[oi];
+            o->score = oe->area_score * sc * sc / (dist * dist + 2500.0f);
+            o->verts = WO.nm_verts + oe->first_vert * 3u;
+            o->tris = WO.nm_tris + oe->first_tri * 3u;
+            o->vert_count = (u16)oe->vert_count;
+            o->tri_count = (u16)oe->tri_count;
+        } else if (m) {
+            OskResMeshOcc mo;
+            if (osk_res_mesh_occ(m, &mo)) {
+                const f32 score = mo.area_score * sc * sc / (dist * dist + 2500.0f);
+                if (score >= 0.008f && oa_copy_dyn_occ(OA.buf, m, &mo, &o->verts, &o->tris)) {
+                    o->score = score;
+                    o->vert_count = mo.vert_count;
+                    o->tri_count = mo.tri_count;
+                }
+            }
+        }
     }
     OA.buf->count++;
 }
@@ -3198,6 +3241,39 @@ static void oa_submit(const OskFrameView *v) {
         t->y0 = y0;
         memcpy(t->h, th, sizeof t->h);
     }
+    for (u32 ci = 0; ci < W.max_cells && OA.buf->plane_count < OSK_OCC_ASYNC_PLANES; ci++) {
+        const CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->info.prims || !s->info.prim_count) continue;
+        if (W.mode == MODE_EXTERIOR) {
+            const f32 dx = (f32)s->gx * OSK_CELL_SIZE + 2048.0f - v->cam_pos[0];
+            const f32 dy = (f32)s->gy * OSK_CELL_SIZE + 2048.0f - v->cam_pos[1];
+            if (dx * dx + dy * dy > (OSK_CELL_SIZE * 2.5f) * (OSK_CELL_SIZE * 2.5f)) continue;
+        }
+        for (u32 k = 0; k < s->info.prim_count && OA.buf->plane_count < OSK_OCC_ASYNC_PLANES; k++) {
+            const OskCellPrim *p = &s->info.prims[k];
+            if (p->kind != OSK_PRIM_PLANE) continue;
+            if (p->ref_index < s->info.ref_count &&
+                (s->refs[p->ref_index].flags & (OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT)))
+                continue;
+            const int is_box = (p->prim_type == 1u);
+            const int is_quad = ((p->prim_type == 3u || p->prim_type == 4u) && fabsf(p->extents[1]) <= 4.0f);
+            if (!is_box && !is_quad) continue;
+            const f32 hx = fabsf(p->extents[0]) - 8.0f;
+            const f32 hy = is_box ? (fabsf(p->extents[1]) - 8.0f) : 0.0f;
+            const f32 hz = fabsf(p->extents[2]) - 8.0f;
+            if (is_box ? (hx < 16.0f || hy < 16.0f || hz < 16.0f) : (hx < 24.0f || hz < 24.0f)) continue;
+            f32 obb[16], aabb[6];
+            obb_from(p->world, p->extents, obb, aabb);
+            if (osk_frustum_aabb(&W.frustum, aabb, aabb + 3) == OSK_CULL_OUT) continue;
+            if (obb_touches(obb, v->cam_pos[0], v->cam_pos[1], v->cam_pos[2], 48.0f)) continue;
+            OskOccAsyncPlane *pl = &OA.buf->planes[OA.buf->plane_count++];
+            memcpy(pl->world, p->world, sizeof pl->world);
+            pl->ext[0] = hx;
+            pl->ext[1] = hy;
+            pl->ext[2] = hz;
+            pl->is_box = (u8)is_box;
+        }
+    }
     osk_occ_async_submit();
 }
 
@@ -3218,15 +3294,24 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
     for (u32 k = 0; k < ncand; k++) {
         const OccCand *c = &WO.cand[k];
         const CellSlot *s = &W.cells[c->slot];
-        if (!s->mesh_occ || !s->ref_stamp) continue;
+        if (!s->ref_stamp) continue;
         u32 ri = s->ref_src[c->i];
         if (s->ref_stamp[ri] != WO.build) continue; /* not drawn at full scale */
         if (s->refs[ri].flags & bad_flags) continue;
-        u16 oi = s->mesh_occ[s->ref_mesh[c->i]];
-        if (oi == 0xFFFFu || oi >= WO.nm_mesh_count) continue;
-        const OskOccMeshEntry *oe = &WO.nm_meshes[oi];
+        u16 oi = s->mesh_occ ? s->mesh_occ[s->ref_mesh[c->i]] : 0xFFFFu;
         f32 sc = s->refs[ri].scale > 0.0f ? s->refs[ri].scale : 1.0f;
-        f32 score = (oe->area_score * sc * sc) / (c->dist * c->dist + 2500.0f);
+        f32 area = 0.0f;
+        if (oi < WO.nm_mesh_count) {
+            area = WO.nm_meshes[oi].area_score;
+        } else if (c->m) {
+            OskResMeshOcc mo;
+            if (!osk_res_mesh_occ(c->m, &mo)) continue;
+            oi = 0xFFFFu;
+            area = mo.area_score;
+        } else {
+            continue;
+        }
+        f32 score = (area * sc * sc) / (c->dist * c->dist + 2500.0f);
         if (score < 0.008f) continue;
         if (npicks < 512u) {
             s_picks[npicks].cand_idx = k;
@@ -3237,17 +3322,32 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
     }
     if (npicks > 1u) qsort(s_picks, npicks, sizeof(OccNeonPick), cmp_occ_pick);
 
-    u32 tri_budget = 3072u, tris_used = 0, meshes_used = 0;
-    for (u32 p = 0; p < npicks && meshes_used < 64u && tris_used < tri_budget; p++) {
-        const OskOccMeshEntry *oe = &WO.nm_meshes[s_picks[p].occ_idx];
-        if (tris_used + oe->tri_count > tri_budget && meshes_used >= 8u) continue;
+    u32 tri_budget = 3584u, tris_used = 0, meshes_used = 0;
+    for (u32 p = 0; p < npicks && meshes_used < 80u && tris_used < tri_budget; p++) {
         const OccCand *c = &WO.cand[s_picks[p].cand_idx];
+        const f32 *verts;
+        const u16 *tris;
+        u16 vc, tc;
+        if (s_picks[p].occ_idx < WO.nm_mesh_count) {
+            const OskOccMeshEntry *oe = &WO.nm_meshes[s_picks[p].occ_idx];
+            verts = WO.nm_verts + oe->first_vert * 3u;
+            tris = WO.nm_tris + oe->first_tri * 3u;
+            vc = oe->vert_count;
+            tc = oe->tri_count;
+        } else {
+            OskResMeshOcc mo;
+            if (!c->m || !osk_res_mesh_occ(c->m, &mo)) continue;
+            verts = mo.verts;
+            tris = mo.tris;
+            vc = mo.vert_count;
+            tc = mo.tri_count;
+        }
+        if (tris_used + tc > tri_budget && meshes_used >= 8u) continue;
         st->occ_boxes_considered++;
-        u32 drawn = osk_occ_neon_add_mesh(c->wm, WO.nm_verts + oe->first_vert * 3u, oe->vert_count,
-                                          WO.nm_tris + oe->first_tri * 3u, oe->tri_count);
+        u32 drawn = osk_occ_neon_add_mesh(c->wm, verts, vc, tris, tc);
         if (drawn) {
             s_used_occ[s_picks[p].cand_idx] = 1;
-            tris_used += oe->tri_count;
+            tris_used += tc;
             meshes_used++;
             st->occ_boxes_used++;
         }
@@ -3442,7 +3542,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     WO.dbg_n = 0;
     WO.neon_ready = 0;
     if (++WO.build == 0) WO.build = 1;
-    int occ_neon = W.mode == MODE_EXTERIOR && WO.neon_on && !WO.off && (WO.nm_mesh_count || WO.nm_terr_count) && WO.cand;
+    int occ_neon = (W.mode == MODE_EXTERIOR || W.mode == MODE_INTERIOR) && WO.neon_on && !WO.off && WO.cand;
     /* T-CORE3 -> T-NEON2 switch: the async job rasterises into the same occ_neon buffers on its own thread. While one
      * is still in flight the same-frame test stays off (nothing here waits for it); its result is dropped. */
     if (occ_neon && OA.buf && osk_occ_async_poll() < 0) occ_neon = 0;
@@ -3725,10 +3825,12 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             }
                         }
                         if ((OA.fill || OA.use) && s->occ_hid && gpu) { /* T-CORE3 */
-                            if (OA.fill && em_has_bounds) oa_add_ref_bounds(ci, i, mi, em_bmin, em_bmax, wm, dist, !dither_a);
-                            /* Never stale-async-occlude nearby ground/roads/walls within 450 u of camera! */
-                            if ((dist - s->sr[i] > 450.0f) && oa_hidden(s->occ_hid[i])) {
+                            if (OA.fill && em_has_bounds) oa_add_ref_bounds(ci, i, mi, m, em_bmin, em_bmax, wm, dist, !dither_a);
+                            /* Never stale-async-occlude nearby geometry right in front of the camera. */
+                            const f32 oa_min_d = W.mode == MODE_INTERIOR ? 180.0f : 320.0f;
+                            if ((dist - s->sr[i] > oa_min_d) && oa_hidden(s->occ_hid[i])) {
                                 st->occ_refs_culled++;
+                                st->occ_draws_culled += em_n;
                                 if (!W.cfg.occlusion_measure) continue;
                                 if (WO.dbg_world && WO.dbg_n < OCC_CAND_MAX) { /* HOST oracle: drawn, and reported */
                                     WO.dbg_world[WO.dbg_n] = wm;
@@ -4437,12 +4539,13 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
         WO.neon_on = neon_on;
         if (W.cfg.occlusion_enabled) occ_load();
         if (WO.neon_on || OA.cores) occ_neon_load();
-        if (OA.cores && !WO.neon_on && (WO.nm_mesh_count || WO.nm_terr_count)) {
+        if ((WO.neon_on || OA.cores) && !WO.nm_mem) osk_occ_neon_init();
+        if (OA.cores && !WO.neon_on) {
             OA.buf = osk_occ_async_start(OA.cores);
             if (OA.buf) OSK_LOGI("T-CORE3: occlusion test on its own thread (cores 0x%x)", OA.cores);
             else OSK_LOGW("T-CORE3: the occlusion thread did not start");
         }
-        if (WO.box_count || (WO.neon_on && (WO.nm_mesh_count || WO.nm_terr_count)) || W.cfg.occlusion_measure) {
+        if (WO.box_count || WO.neon_on || W.cfg.occlusion_measure) {
             WO.cand = (OccCand *)oskshim_alloc(sizeof(OccCand) * OCC_CAND_MAX);
             if (W.cfg.occlusion_measure) {
                 WO.dbg_world = (const f32 **)oskshim_alloc(sizeof(const f32 *) * OCC_CAND_MAX);

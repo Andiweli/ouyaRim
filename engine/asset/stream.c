@@ -93,6 +93,8 @@ typedef struct StreamReq {
     void *dst;
     OskStreamCallback cb;
     void *user;
+    OskStreamIoHook io_hook;
+    void *io_user;
     u32 size;
     u32 priority;
     s32 result;
@@ -296,7 +298,8 @@ static void io_thread(void *arg) {
         S.in_flight = n;
         OskShimFile *file = r->file;
         u32 span = (u32)(hi - lo);
-        u8 *dst = n == 1 ? (u8 *)r->dst : S.bounce;
+        const int use_bounce = (n > 1) || (r->io_hook != NULL && S.bounce != NULL && span <= S.cfg.coalesce_max);
+        u8 *dst = use_bounce ? S.bounce : (u8 *)r->dst;
         u32 delay = S.cfg.debug_read_delay_us;
         int seq = S.last_file == (const void *)file && S.last_end == lo;
         u64 kib_us = ((u64)span * S.cfg.sim_us_per_kib) >> 10, sim_us = 0;
@@ -311,13 +314,16 @@ static void io_thread(void *arg) {
         u64 t0 = oskshim_time_us();
         if (delay) oskshim_sleep_us(delay);
         s64 got = oskshim_file_read_at(file, dst, span, lo);
-        if (n > 1 && got == (s64)span) {
-            /* split the merged read back to the requests; a request cancelled meanwhile (flag set under the lock by
-             * the main thread; a stale read here only costs a copy) gets no data, its callback says CANCELLED */
+        if (use_bounce && got == (s64)span) {
+            /* split the staged read back to the requests (and run optional cached-RAM IO hooks before writing CDRAM);
+             * a request cancelled meanwhile gets no hook and no copy, its callback says CANCELLED */
             for (u32 m = 0; m < n; m++) {
                 StreamReq *q = &S.reqs[members[m]];
-                if (!atomic_load_explicit(&q->cancelled, memory_order_acquire))
-                    memcpy(q->dst, S.bounce + (q->offset - lo), q->size);
+                if (!atomic_load_explicit(&q->cancelled, memory_order_acquire)) {
+                    const u8 *src = S.bounce + (q->offset - lo);
+                    if (q->io_hook) q->io_hook(q->io_user, src, q->size);
+                    memcpy(q->dst, src, q->size);
+                }
             }
         }
         u64 t1 = oskshim_time_us();
@@ -540,8 +546,9 @@ void osk_stream_shutdown(void) {
     memset(&S, 0, sizeof S);
 }
 
-OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
-                                     u32 priority, OskStreamCallback cb, void *user) {
+OskStreamId osk_stream_request_entry_hook(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
+                                          u32 priority, OskStreamCallback cb, void *user, OskStreamIoHook io_hook,
+                                          void *io_user) {
     if (!S.initialized || !pak || !e || !dst) return 0;
     if (e->flags & OSK_PAK_F_LZ4) {
         OSK_LOGE("stream: compressed payloads unsupported (key %016llx)", (unsigned long long)e->key);
@@ -570,6 +577,8 @@ OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u3
     r->dst = dst;
     r->cb = cb;
     r->user = user;
+    r->io_hook = io_hook;
+    r->io_user = io_user;
     r->size = size;
     r->priority = priority;
     r->result = 0;
@@ -582,6 +591,11 @@ OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u3
     oskshim_mutex_unlock(&S.lock);
     oskshim_sema_signal(&S.wake);
     return id;
+}
+
+OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
+                                     u32 priority, OskStreamCallback cb, void *user) {
+    return osk_stream_request_entry_hook(pak, e, offset, dst, size, priority, cb, user, NULL, NULL);
 }
 
 OskStreamId osk_stream_request_range(u64 key, u32 offset, void *dst, u32 size, u32 priority, OskStreamCallback cb,
