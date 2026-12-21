@@ -13528,6 +13528,18 @@ static const char *load_cc(u32 fourcc, char out[5]) {
 }
 /* Serialises the state now and compares the chunks `only` with the loaded file's. */
 static u32 load_check_size;
+/* Where two chunks first differ (-1: the same over the shorter one). */
+static s32 load_first_diff(const void *a, u32 asz, const void *b, u32 bsz, u32 fourcc) {
+    OskSaveImage ia, ib;
+    if (osk_save_parse(a, asz, &ia) != OSK_OK || osk_save_parse(b, bsz, &ib) != OSK_OK) return -1;
+    u32 na = 0, nb = 0;
+    const u8 *pa = (const u8 *)osk_save_find(&ia, fourcc, &na, NULL), *pb = (const u8 *)osk_save_find(&ib, fourcc, &nb, NULL);
+    if (!pa || !pb) return -1;
+    for (u32 i = 0; i < na && i < nb; i++)
+        if (pa[i] != pb[i]) return (s32)i;
+    return -1;
+}
+static const void *s_load_file; /* the loaded image, while osk_app_load_state runs */
 static void load_check_compare(const char *when, const u32 *only, u32 nonly) {
     const u32 cap = load_check_size * 2u + (256u << 10);
     u8 *buf = (u8 *)malloc(cap);
@@ -13535,7 +13547,6 @@ static void load_check_compare(const char *when, const u32 *only, u32 nonly) {
     const u32 n = osk_app_save_state(buf, cap, NULL, NULL, NULL);
     LoadSig now[48];
     const u32 nn = n ? load_sigs(buf, n, now, OSK_ARRAY_COUNT(now)) : 0;
-    free(buf);
     u32 same = 0, diff = 0;
     char cc[5], list[160] = "";
     for (u32 k = 0; k < nonly; k++) {
@@ -13547,9 +13558,11 @@ static void load_check_compare(const char *when, const u32 *only, u32 nonly) {
         same += (u32)ok, diff += (u32)!ok;
         const size_t l = strlen(list);
         snprintf(list + l, sizeof list - l, " %s %s", load_cc(only[k], cc), ok ? "=" : "DIFFERS");
-        if (!ok) OSK_LOGW("load check: %s chunk %s: file %u bytes crc %08x, now %u bytes crc %08x", when, cc, a ? a->size : 0u,
-                          a ? a->crc : 0u, b ? b->size : 0u, b ? b->crc : 0u);
+        if (!ok) OSK_LOGW("load check: %s chunk %s: file %u bytes crc %08x, now %u bytes crc %08x, first difference at byte %d", when,
+                          cc, a ? a->size : 0u, a ? a->crc : 0u, b ? b->size : 0u, b ? b->crc : 0u,
+                          s_load_file && n ? (int)load_first_diff(s_load_file, load_check_size, buf, n, only[k]) : -1);
     }
+    free(buf);
     OSK_LOGI("load check: %s: %u chunks as saved, %u differ:%s -> %s", when, same, diff, list, diff ? "DIFFERS" : "ok");
 }
 static void load_check_switch(void) {
@@ -13665,7 +13678,9 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         load_check_size = size;
         LCK.loc = l;
         memcpy(LCK.pos, p.pos, sizeof LCK.pos);
+        s_load_file = data;
         load_check_compare("applied", kNow, OSK_ARRAY_COUNT(kNow));
+        s_load_file = NULL;
         LCK.at_switch = 1;
     }
     travel_begin_ex(&d, LOAD_GAME_FADE_S, 0.f, MIN_LOAD_FADE_IN_S);
