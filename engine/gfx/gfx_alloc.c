@@ -15,19 +15,30 @@ static void node_give(GfxRange *r, u32 n) {
     r->spare = n;
 }
 
+static inline u32 range_bucket(u32 size) {
+    return size ? (31u - (u32)__builtin_clz(size)) : 0u;
+}
+
 static void free_link(GfxRange *r, u32 n) {
     GfxRangeNode *x = &r->nodes[n];
+    const u32 b = range_bucket(x->size);
     x->used = 0;
     x->free_prev = GFX_NONE;
-    x->free_next = r->free_head;
-    if (r->free_head != GFX_NONE) r->nodes[r->free_head].free_prev = n;
-    r->free_head = n;
+    x->free_next = r->free_heads[b];
+    if (r->free_heads[b] != GFX_NONE) r->nodes[r->free_heads[b]].free_prev = n;
+    r->free_heads[b] = n;
+    r->free_mask |= 1u << b;
 }
 
 static void free_unlink(GfxRange *r, u32 n) {
     GfxRangeNode *x = &r->nodes[n];
-    if (x->free_prev != GFX_NONE) r->nodes[x->free_prev].free_next = x->free_next;
-    else r->free_head = x->free_next;
+    const u32 b = range_bucket(x->size);
+    if (x->free_prev != GFX_NONE) {
+        r->nodes[x->free_prev].free_next = x->free_next;
+    } else {
+        r->free_heads[b] = x->free_next;
+        if (x->free_next == GFX_NONE) r->free_mask &= ~(1u << b);
+    }
     if (x->free_next != GFX_NONE) r->nodes[x->free_next].free_prev = x->free_prev;
     x->free_prev = x->free_next = GFX_NONE;
 }
@@ -38,8 +49,9 @@ void gfx_range_init(GfxRange *r, u32 size, GfxRangeNode *nodes, u32 node_cap) {
     r->size = size;
     r->used_bytes = r->peak_bytes = r->alloc_count = 0;
     r->spare = GFX_NONE;
+    for (u32 i = 0; i < 32u; i++) r->free_heads[i] = GFX_NONE;
+    r->free_mask = 0;
     for (u32 i = node_cap; i-- > 1;) node_give(r, i);
-    r->free_head = GFX_NONE;
     GfxRangeNode *n0 = &nodes[0];
     n0->offset = 0;
     n0->size = size;
@@ -50,16 +62,36 @@ void gfx_range_init(GfxRange *r, u32 size, GfxRangeNode *nodes, u32 node_cap) {
 u32 gfx_range_alloc(GfxRange *r, u32 size, u32 align, u32 *offset) {
     if (!size) size = 1;
     if (align < 1) align = 1;
+    const u32 b0 = range_bucket(size);
+    u32 mask = r->free_mask & (~0u << b0);
     u32 best = GFX_NONE, best_size = 0xFFFFFFFFu;
-    for (u32 n = r->free_head; n != GFX_NONE; n = r->nodes[n].free_next) {
-        const GfxRangeNode *x = &r->nodes[n];
-        if (x->size < size || x->size >= best_size) continue;
-        u32 start = (x->offset + align - 1) & ~(align - 1);
-        u32 pad = start - x->offset;
-        if ((u64)pad + size > x->size) continue;
-        best = n;
-        best_size = x->size;
-        if (x->size == size && pad == 0) break;
+    while (mask && best == GFX_NONE) {
+        const u32 b = (u32)__builtin_ctz(mask);
+        mask &= mask - 1u;
+        u32 lim = (b == b0) ? 32u : 16u;
+        for (u32 n = r->free_heads[b]; n != GFX_NONE && lim; n = r->nodes[n].free_next, lim--) {
+            const GfxRangeNode *x = &r->nodes[n];
+            if (x->size < size || x->size >= best_size) continue;
+            u32 start = (x->offset + align - 1) & ~(align - 1);
+            u32 pad = start - x->offset;
+            if ((u64)pad + size > x->size) continue;
+            best = n;
+            best_size = x->size;
+            if (x->size == size && pad == 0) break;
+        }
+    }
+    /* Rare fallback when the pool is nearly full and the only fitting block in b0 sat past entry 32. */
+    if (best == GFX_NONE && (r->free_mask & (1u << b0))) {
+        for (u32 n = r->free_heads[b0]; n != GFX_NONE; n = r->nodes[n].free_next) {
+            const GfxRangeNode *x = &r->nodes[n];
+            if (x->size < size || x->size >= best_size) continue;
+            u32 start = (x->offset + align - 1) & ~(align - 1);
+            u32 pad = start - x->offset;
+            if ((u64)pad + size > x->size) continue;
+            best = n;
+            best_size = x->size;
+            if (x->size == size && pad == 0) break;
+        }
     }
     if (best == GFX_NONE) return GFX_NONE;
 
@@ -128,18 +160,22 @@ void gfx_range_free(GfxRange *r, u32 n) {
     u32 pv = x->prev;
     if (pv != GFX_NONE && r->nodes[pv].used == 0) {
         GfxRangeNode *p = &r->nodes[pv];
+        free_unlink(r, pv);
         p->size += x->size;
         p->next = x->next;
         if (x->next != GFX_NONE) r->nodes[x->next].prev = pv;
         node_give(r, n);
+        free_link(r, pv);
         return;
     }
     free_link(r, n);
 }
 
 u32 gfx_range_largest_free(const GfxRange *r) {
+    if (!r->free_mask) return 0;
+    const u32 b = 31u - (u32)__builtin_clz(r->free_mask);
     u32 m = 0;
-    for (u32 n = r->free_head; n != GFX_NONE; n = r->nodes[n].free_next)
+    for (u32 n = r->free_heads[b]; n != GFX_NONE; n = r->nodes[n].free_next)
         if (r->nodes[n].size > m) m = r->nodes[n].size;
     return m;
 }
