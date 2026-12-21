@@ -47,7 +47,10 @@ measured with osk-view. Only formulas were reconstructed. Nothing was copied fro
 
    One law fits all four (rms 2 to 7 grey levels of 255 over 8 transients): **Avg.y rate = 0.3 x eye adapt speed x
    dt, Avg.x rate = that / eye adapt strength**, least step 1/256 a frame. At 30 fps the fitted rate a frame is 2.13x
-   the 60 fps one (settle 1.15 / 0.96 s), so the rates follow the frame time and the least step does not. After a load
+   the 60 fps one (settle 1.15 / 0.96 s), so the rates follow the frame time and the least step does not.
+   Checked without fitting on another imagespace: SkyrimFog (ISSkyrimFogDAY speed 20, strength 1.5) settles in 0.66 /
+   0.62 s; the law (0.100 and 0.067 a frame) gives rms 1.9 grey levels against 1.6 for a free fit, and the engine's
+   old reading of the same values (speed and strength as percent a frame: 0.20 and 0.015) rms 35. After a load
    (`coc` from Riverwood Trader into noon, from Riverwood into BleakFallsBarrow01) the picture fades in from black over
    0.5 s and is steady from then on: the game takes the new place as adapted at once (`ClearAdaptedLight`).
    The IMGS is the weather's per time of day outside and the cell's XCIM inside (every interior has one: Riverwood
