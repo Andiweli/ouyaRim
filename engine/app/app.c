@@ -12972,19 +12972,26 @@ static void mq_frame(f32 dt) {
         }
     for (u32 i = 0; i < n && !go; i++) /* nothing but optional ones: the way on (MQ205's Esbern or Arngeir) */
         if (mq_quest(qs, t[i].quest) && !mq_superseded(qs, t, n, i) && !mq_talked_out(t[i].alias_ref)) go = &t[i];
-    if (!go || !osk_quest_is_completed(qs, 0x0003372Bu)) return; /* Helgen is walked: its guides wait for him */
-    if (MQ.since < 15.f) return; /* a new stage sets its scene up first (Odahviing is enabled 12000 out, then flies in) */
+    static f32 why_t; /* OSK_MQ_TRAVEL_TRACE: why it does not carry him (every 20 s) */
+    const int why = getenv("OSK_MQ_TRAVEL_TRACE") && (why_t += dt) > 20.f;
+    if (why) why_t = 0.f;
+#define MQ_HOLD(cond, what) do { if (cond) { if (why) OSK_LOGI("mq: no travel: %s", what); return; } } while (0)
+    MQ_HOLD(!go, "no main-quest target");
+    MQ_HOLD(!osk_quest_is_completed(qs, 0x0003372Bu), "Helgen");
+    MQ_HOLD(MQ.since < 15.f, "a new stage"); /* a new stage sets its scene up first (Odahviing is enabled 12000 out, then flies in) */
     { /* the target is a foe in the fight (Odahviing over the Great Porch, MQ301 150): he comes to us; carried "to" him the
        * run was put down in Whiterun 4000 units below the porch, where the trap's triggers never saw him land */
         const OskCombatant *fc = go->alias_ref ? osk_combatant_get(go->alias_ref) : NULL;
-        if (fc && !(fc->flags & OSK_CBT_F_DEAD) && (fc->flags & (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT)) && !DR.interior) return;
+        MQ_HOLD(fc && !(fc->flags & OSK_CBT_F_DEAD) && (fc->flags & (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT)) && !DR.interior, "the target is a foe");
         /* a foe on the wing not loaded yet (Odahviing as he is called, 1800 units over the porch, 12000 out): the same */
         const f32 fx = go->pos[0] - A.player.pos[0], fy = go->pos[1] - A.player.pos[1];
         OskQuestAiDirective fd;
         if (go->alias_ref && !DR.interior && fx * fx + fy * fy < 20000.f * 20000.f && osk_quest_ai_directive(qs, go->alias_ref, &fd) &&
             fd.fly != OSK_QAI_FLY_NONE)
-            return;
-        if (go->alias_ref && osk_quest_ref_disabled(qs, go->alias_ref) > 0) return; /* not there yet (Odahviing until called) */
+            MQ_HOLD(1, "the target flies");
+        /* not there yet (Odahviing until called); a thing made at run time in a chest counts as disabled too (MQ201's
+         * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
+        MQ_HOLD(go->alias_ref && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
     }
     f32 p[3];
     u32 w = 0, c = 0;
@@ -13010,7 +13017,10 @@ static void mq_frame(f32 dt) {
     /* not there yet: far across, or a floor above or below (under the Ratway porthole in Riften's jail tunnel he stood
      * 130 units across and 265 below it for good) */
     const f32 dz = p[2] - A.player.pos[2];
+    if (why) OSK_LOGI("mq: travel check %08x obj %u: d %.0f dz %.0f best_t %.0f lost_t %.0f far %d routed %d", (unsigned)go->alias_ref,
+                      (unsigned)go->objective, (double)d, (double)dz, (double)MQ.best_t, (double)s_bot_lost_t, far, routed);
     if (!far && !(MQ.best_t > 150.f && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < 30.f) return;
+#undef MQ_HOLD
     s_bot_lost_t = 0.f;
     const int slow = MQ.best_t > 150.f;
     const f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
