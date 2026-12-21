@@ -192,6 +192,14 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
         if (it = largest.find(space_of(*o->second)); it != largest.end()) sides[i].arrive = it->second;
     }
 
+    if (const char *dbg = std::getenv("OSK_DBG_SPACE")) { // which piece each door of one space stands on
+        const u32 want = (u32)std::strtoul(dbg, nullptr, 16);
+        for (size_t i = 0; i < doors.size(); i++)
+            if (space_of(doors[i]) == want)
+                std::fprintf(stderr, "space %08X door %08X stands on piece %u (size %u)%s, arrives on piece %u\n", want, doors[i].form,
+                             sides[i].stand, sides[i].stand != NONE ? size[sides[i].stand] : 0u, sides[i].walked_up_to ? "" : " (nearest)",
+                             sides[i].arrive);
+    }
     // ---- number them, in spaces that have more than one
     std::vector<u32> spaces;
     for (auto &kv : pieces)

@@ -12665,13 +12665,17 @@ static void mq_frame(f32 dt) {
         }
     }
     /* a fight that goes on and on (a dragon in the air, a foe he cannot reach) */
-    MQ.fight_t = bot_foe() ? MQ.fight_t + dt : 0.f;
+    /* (a foe that steps in and out of reach, a skeever in the Ratway below his ledge, still counts: the clock stops
+     * only after 20 s without one) */
+    static f32 no_foe_t;
+    if (bot_foe()) MQ.fight_t += dt, no_foe_t = 0.f;
+    else if ((no_foe_t += dt) > 20.f) MQ.fight_t = 0.f;
     if (MQ.fight_t > 150.f) {
         for (u32 i = 0; i < CB.cap_n; i++) {
             const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
             if (!c || (c->flags & OSK_CBT_F_DEAD) || !(c->flags & OSK_CBT_F_HOSTILE) || bot_spares(CB.cap_ref[i])) continue;
             const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
-            if (dx * dx + dy * dy > 900.f * 900.f) continue;
+            if (dx * dx + dy * dy > 1500.f * 1500.f) continue;
             MQ.assists++;
             OskCombatant *wc = osk_combatant_get(CB.cap_ref[i]);
             const u32 prot = qs ? osk_quest_actor_protection(qs, CB.cap_ref[i]) : 0;
@@ -12855,11 +12859,18 @@ static void mq_frame(f32 dt) {
     const f32 dx = p[0] - A.player.pos[0], dy = p[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
     static f32 seen[3];
     const f32 mx = p[0] - seen[0], my = p[1] - seen[1];
-    if (mx * mx + my * my > 200.f * 200.f || d < MQ.best - 300.f || bot_foe()) MQ.best = d, MQ.best_t = 0.f, memcpy(seen, p, 12); /* nearer, it moves, or a fight */
+    static f32 no_gain_t; /* the same, but fights do not count: one fight after another in the Ratway held it off for good */
+    const int gain = mx * mx + my * my > 200.f * 200.f || d < MQ.best - 300.f;
+    if (gain || bot_foe()) MQ.best = d, MQ.best_t = 0.f, memcpy(seen, p, 12); /* nearer, it moves, or a fight */
     else MQ.best_t += dt;
+    no_gain_t = gain ? 0.f : no_gain_t + dt;
+    if (no_gain_t > 240.f && !bot_foe()) MQ.best_t = 151.f, no_gain_t = 0.f;
     const int far = !routed || (d > 9000.f && !DR.interior);
     s_bot_lost_t = s_bot_lost && routed ? s_bot_lost_t + dt : 0.f;
-    if (!far && !(MQ.best_t > 150.f && d > 400.f) && s_bot_lost_t < 30.f) return;
+    /* not there yet: far across, or a floor above or below (under the Ratway porthole in Riften's jail tunnel he stood
+     * 130 units across and 265 below it for good) */
+    const f32 dz = p[2] - A.player.pos[2];
+    if (!far && !(MQ.best_t > 150.f && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < 30.f) return;
     s_bot_lost_t = 0.f;
     const int slow = MQ.best_t > 150.f;
     const f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
@@ -12910,10 +12921,22 @@ static void bot_frame(f32 dt) {
     static u32 wore;
     if (inv && inv->n != wore) { /* puts on what he has found */
         wore = inv->n;
+        /* weapons: the one that hurts most in melee. Each found went into the hand, the last one stayed: a Staff of
+         * Frostbite off a Thieves Guild mage, and he struck a skeever with it for nothing for ever after */
+        OskInvEquipStats es;
+        osk_inv_equip_stats(&es);
+        OskItemInfo it;
+        u32 best = 0;
+        f32 top = es.weapon && osk_items_get(es.weapon, &it) && it.anim_type >= 1 && it.anim_type <= 6 ? es.weapon_damage : -1.f;
         for (u32 i = 0; i < inv->n; i++) {
             const u32 form = inv->s[i].form;
+            if (inv->s[i].kind == OSK_ITEM_WEAPON) {
+                if (osk_items_get(form, &it) && it.anim_type >= 1 && it.anim_type <= 6 && it.damage > top) best = form, top = it.damage;
+                continue;
+            }
             if (!osk_inv_is_equipped(form)) osk_inv_equip(form, 1);
         }
+        if (best && !osk_inv_is_equipped(best)) osk_inv_equip(best, 1);
     }
     if (BOT.plan_t <= 0.f) {
         OskQuestTarget t[16];

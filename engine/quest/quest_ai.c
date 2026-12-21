@@ -6049,6 +6049,18 @@ static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) {
     for (u32 k = 0, held = alias_factions(qs); k < held; k++) /* alias factions of the aliases it fills (running quests) */
         if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
             faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly);
+    if (getenv("OSK_HOSTILE_TRACE") && (enemy || ag >= 1.5f)) {
+        static u32 seen;
+        if (seen != actor) {
+            seen = actor;
+            OSK_LOGI("hostile: %08x to the player: aggression %.1f enemy %d friendly %d", (unsigned)actor, (double)ag, enemy, friendly);
+            for (u32 i = 0; i < nf->factions.count; i++) {
+                int e = 0, f = 0;
+                faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &e, &f);
+                OSK_LOGI("hostile:   faction %08x rank %d: enemy %d friendly %d", (unsigned)fe[2 * i], (int)(s32)fe[2 * i + 1], e, f);
+            }
+        }
+    }
     if (friendly && !enemy) return HOSTILE_NO;
     if (ag >= 1.5f || (enemy && ag >= 0.5f)) return HOSTILE_SIGHT;
     if (!territorial) return HOSTILE_NO;
