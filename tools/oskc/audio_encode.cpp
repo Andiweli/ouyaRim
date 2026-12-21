@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 namespace oskaud {
 namespace {
@@ -62,34 +63,118 @@ bool parse_wav(const u8 *data, size_t size, Pcm &out, std::string *err) {
     return true;
 }
 
+namespace {
+const u32 kXwmRates[] = {20000, 32000, 48000, 64000, 96000, 160000, 192000};  // what xWMAEncode can write
+}
+
 bool parse_xwm(const u8 *data, size_t size, XwmInfo &out, std::string *err) {
     out = XwmInfo();
     u32 decoded_bytes = 0;
     bool have_fmt = false;
+    const u8 *dpds = nullptr;
     if (!walk_riff(data, size, "XWMA", [&](const u8 *id, const u8 *p, size_t n) {
             if (!std::memcmp(id, "fmt ", 4) && n >= 16) {
                 out.format_tag = rd16(p);
                 out.channels = rd16(p + 2);
                 out.rate = rd32(p + 4);
+                out.avg_bytes = rd32(p + 8);
+                out.block_align = rd16(p + 12);
                 have_fmt = true;
             } else if (!std::memcmp(id, "dpds", 4) && n >= 4) {
+                dpds = p;
+                out.packets = (u32)(n / 4);
                 decoded_bytes = rd32(p + (n / 4 - 1) * 4);
+            } else if (!std::memcmp(id, "data", 4) && !out.payload) {
+                out.payload = p;
+                out.payload_size = n;
             }
         }))
         return fail(err, "not a RIFF XWMA file");
     if (!have_fmt || out.channels < 1 || out.channels > 8 || !out.rate) return fail(err, "bad xWMA fmt chunk");
     out.frames = decoded_bytes / (2 * out.channels);
+    if (dpds && out.frames && out.payload_size) {
+        // The last packet is padded, so it is left out when there are others.
+        u64 bytes = out.payload_size, pcm = decoded_bytes;
+        if (out.packets > 1 && rd32(dpds + (out.packets - 2) * 4) > 0) {
+            pcm = rd32(dpds + (out.packets - 2) * 4);
+            bytes = bytes / out.packets * (out.packets - 1);
+        }
+        const double bps = (double)bytes * 8 * out.rate * 2 * out.channels / (double)pcm;
+        u32 best = kXwmRates[0];
+        for (u32 r : kXwmRates)
+            if (std::fabs(std::log(bps / r)) < std::fabs(std::log(bps / best))) best = r;
+        out.measured_bps = best;
+    }
     return true;
 }
 
+std::vector<u32> xwm_repair_rates(const XwmInfo &info) {
+    std::vector<u32> rates(std::begin(kXwmRates), std::end(kXwmRates));
+    if (info.measured_bps)
+        std::stable_sort(rates.begin(), rates.end(), [&](u32 a, u32 b) {
+            return std::fabs(std::log((double)a / info.measured_bps)) < std::fabs(std::log((double)b / info.measured_bps));
+        });
+    rates.erase(std::remove(rates.begin(), rates.end(), info.avg_bytes * 8), rates.end());
+    return rates;
+}
+
+std::vector<u8> xwm_with_rate(const XwmInfo &info, u32 bits_per_second) {
+    std::vector<u8> v;
+    auto p32 = [&](u32 x) { for (int i = 0; i < 4; i++) v.push_back((u8)(x >> (8 * i))); };
+    auto p16 = [&](u32 x) { v.push_back((u8)x); v.push_back((u8)(x >> 8)); };
+    auto id = [&](const char *t) { v.insert(v.end(), t, t + 4); };
+    u32 block = info.block_align;
+    if (info.packets && (!block || info.payload_size % block) && info.payload_size % info.packets == 0)
+        block = (u32)(info.payload_size / info.packets);  // dpds has one entry per packet
+    // ffmpeg replaces the rates it knows to be false for some formats; one byte per second more keeps the one meant here.
+    u32 avg = bits_per_second / 8;
+    const bool mono = info.channels == 1, low = info.rate == 22050 || info.rate == 32000;
+    if ((bits_per_second == 192000) || (mono && low && bits_per_second == 48000) ||
+        (mono && info.rate == 44100 && bits_per_second == 96000) ||
+        (info.channels == 2 && info.rate == 22050 && bits_per_second == 48000))
+        avg++;
+    const u32 data = (u32)info.payload_size;
+    id("RIFF");
+    p32(4 + 8 + 18 + 8 + data + (data & 1));
+    id("XWMA");
+    id("fmt ");
+    p32(18);
+    p16(info.format_tag);
+    p16(info.channels);
+    p32(info.rate);
+    p32(avg);
+    p16(block);
+    p16(16);
+    p16(0);  // no extradata: ffmpeg makes up the flags xWMA implies
+    id("data");
+    p32(data);
+    v.insert(v.end(), info.payload, info.payload + info.payload_size);
+    if (data & 1) v.push_back(0);
+    return v;
+}
+
 bool split_fuz(const u8 *data, size_t size, const u8 **lip, size_t *lip_size, const u8 **xwm, size_t *xwm_size) {
-    if (size < 12 || std::memcmp(data, "FUZE", 4)) return false;
-    size_t n = rd32(data + 8);
-    if (n > size - 12) return false;
-    *lip = data + 12;
-    *lip_size = n;
-    *xwm = data + 12 + n;
-    *xwm_size = size - 12 - n;
+    auto riff = [&](size_t at) {
+        return at <= size && size - at >= 12 && !std::memcmp(data + at, "RIFF", 4) &&
+               (!std::memcmp(data + at + 8, "XWMA", 4) || !std::memcmp(data + at + 8, "WAVE", 4));
+    };
+    size_t lip_at = 0, lip_n = 0, at = 0;
+    if (!riff(0)) {
+        if (size < 12 || std::memcmp(data, "FUZE", 4)) return false;
+        lip_at = 12;
+        lip_n = rd32(data + 8);
+        if (lip_n > size - 12 || !riff(12 + lip_n)) {
+            for (at = 12; at < size && !riff(at); at++) {}
+            if (at >= size) return false;
+            lip_n = std::min(lip_n, at - 12);
+        } else {
+            at = 12 + lip_n;
+        }
+    }
+    *lip = data + lip_at;
+    *lip_size = lip_n;
+    *xwm = data + at;
+    *xwm_size = size - at;
     return true;
 }
 

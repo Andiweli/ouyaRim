@@ -80,8 +80,10 @@ typedef struct OskAppFrame {
     /* Per-frame dynamic decal commands forwarded to osk_gfx_decal_* */
     u8 decal_clear, decal_add_count;
     OskAppDecal decal_adds[8];
+    u32 hidden;                /* OSK_APP_HIDE_*: what the console's scene switches turn off in the renderer */
 } OskAppFrame;
 
+enum { OSK_APP_HIDE_WATER = 1, OSK_APP_HIDE_LOD = 2, OSK_APP_HIDE_TREE_LOD = 4, OSK_APP_HIDE_SKY = 8 }; /* OskAppFrame.hidden */
 enum {
     OSK_APP_TRANSITION_NONE = 0,
     OSK_APP_TRANSITION_FADE_OUT = 1,
@@ -216,6 +218,8 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta, OskAppSaveEx
  * through the loading state; clock/weather/camera are restored at the switch. OSK_ERR_FORMAT = corrupt (nothing
  * applied), OSK_ERR_NOT_FOUND = saved location not converted. Callers read their own chunks with osk_save_parse. */
 OskResult osk_app_load_state(const void *data, u32 size);
+struct OskPerkOwner;
+const struct OskPerkOwner *osk_app_player_perks(void);
 typedef struct OskAppOptions {
     f32 timescale;     /* game seconds per real second (< 0 = unchanged) */
     int invert_y;      /* right stick look */
@@ -292,6 +296,35 @@ void app_phys_set_motion_type(u32 ref_form, s32 mode);
 void osk_app_map_audio(int open, f32 fade_s);
 /* Current in-game days elapsed (for merchant 48h restock, Avoid Death, etc.). */
 f32 osk_app_game_days(void);
+/* ---- animations of props ----
+ * A script plays an animation on something placed that is no actor (a lever, a pillar, a gate, a trap): ObjectReference.
+ * PlayAnimation, PlayAnimationAndWait, PlayGamebryoAnimation. The app times it and tells the scripts when it is over (real
+ * OnAnimationEvents; PlayAnimationAndWait returns). What moves the model and its collision plugs in here. doors.osk's
+ * things (records 'DRAN') move by themselves and never come here. All calls are made on the main thread.
+ *   play     starts `anim` on OskCellRef `ref_index` of loaded cell `cell_id` (osk_world_cell); returns its length in
+ *            seconds, 0 = it has no such animation (the app then only keeps the time).
+ *   advance  each game frame (not while paused): t seconds into it, 0 .. seconds.
+ *   stop     it is over (finished 1: hold the last pose) or cut short (0: another follows, a new game, a load).
+ * advance and stop may be NULL; they are called only for what play accepted. */
+typedef struct OskAppPropAnimFns {
+    void *user;
+    f32 (*play)(void *user, u32 ref, u32 base, u32 cell_id, u32 ref_index, const char *anim);
+    void (*advance)(void *user, u32 ref, f32 t, f32 seconds);
+    void (*stop)(void *user, u32 ref, int finished);
+} OskAppPropAnimFns;
+void osk_app_set_prop_anim_fns(const OskAppPropAnimFns *fns); /* copied; NULL = none */
+/* A text key of the animation was passed ("SoundPlay.x", "End", "reset"): the scripts that listen for it or wait for it hear
+ * it now, not at the end. Returns how many did. */
+u32 osk_app_prop_anim_event(u32 ref, const char *event);
+typedef struct OskAppPropAnim { const char *anim; f32 t, seconds; int hooked; } OskAppPropAnim;
+int osk_app_prop_anim(u32 ref, OskAppPropAnim *out); /* 1 = one plays on it */
+/* The moving part of a prop touches somebody (a blade, a log, a gate that falls): called in each frame they touch, for 0x14 or
+ * an actor. The trap's scripts get OnTrapHitStart / OnTrapHit, and OnTrapHitStop when the calls end; they deal the damage.
+ * vel (units / s), pos: of the part where it touches; NULL = not known. */
+void osk_app_prop_touches(u32 ref, u32 base, u32 actor, const f32 vel[3], const f32 pos[3]);
+/* What the console asks of the program around the game, once: 0 nothing, else OSK_APP_SYS_*. */
+enum { OSK_APP_SYS_QUIT = 1, OSK_APP_SYS_LOAD /* *slot */ };
+int osk_app_take_system_request(int *slot);
 /* Installs app-backed console callbacks onto engine/ui/ui_console. */
 void osk_app_install_console_callbacks(void);
 

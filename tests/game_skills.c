@@ -78,6 +78,8 @@ static void test_curve(void) {
         for (int lv = 15; lv <= 99; lv += 7)
             CHECK_NEAR(osk_skill_xp_for_level(&c[k], (f32)lv, 1.95f),
                        c[k].improve_mult * pow(lv, 1.95) + c[k].improve_offset, 1e-3 * pow(lv, 1.95) + 1e-3);
+    CHECK_NEAR(osk_skill_xp_for_level(&c[ONE], 20.f, g.use_curve), 2. * pow(20., 1.95), 1e-2); /* fSkillUseCurve, as a number */
+    CHECK(fabs(osk_skill_xp_for_level(&c[ONE], 20.f, 1.9f) - 2. * pow(20., 1.95)) > 50.);
     /* AVSK values of Skyrim.esm (osk-records AVIF report) */
     CHECK_NEAR(c[ONE].use_mult, 6.3, 1e-6);
     CHECK_NEAR(c[ENCH].improve_offset, 170, 0);
@@ -316,7 +318,9 @@ static void test_perks_and_legendary(void) {
     CHECK(osk_skills_has_perk(&b, OSK_PERK_ARMSMAN_1) && osk_skills_has_perk(&b, OSK_PERK_RECOVERY_2));
 
     /* New character clears perks & legendary counts */
-    osk_skills_new_character(&s, 0x13746, kNord);
+    u8 nord[OSK_SKILL_COUNT];
+    osk_skills_race_boosts(kNord, nord);
+    osk_skills_new_character(&s, 0x13746, nord);
     CHECK(s.perk_count == 0 && s.legendary[DEST] == 0);
 }
 
@@ -395,7 +399,9 @@ static void test_xp_multipliers(void) {
 
     /* New character clears XP flags & multipliers. */
     osk_skills_set_xp_flags(&s, OSK_SKILL_STONE_MAGE, OSK_SKILL_WELL_RESTED, 1);
-    osk_skills_new_character(&s, 0x13746, kNord);
+    u8 nord[OSK_SKILL_COUNT];
+    osk_skills_race_boosts(kNord, nord);
+    osk_skills_new_character(&s, 0x13746, nord);
     CHECK_NEAR(osk_skills_xp_mult(&s, DEST), 1.00f, 1e-6);
 }
 

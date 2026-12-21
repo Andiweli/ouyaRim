@@ -86,8 +86,10 @@ void osk_item_preview(const OskMadeItem *m, OskItemInfo *out) {
     inv_made_info(m, out);
 }
 
-/* fSkillUse... the original's improvement table: Fine from 14, Legendary from 100 (57 with the metal's perk). */
+/* The original's improvement table: Fine from 14, Legendary from 100 (57 with the metal's perk). Below 14 nothing can be
+ * improved, perk or not: the perk counts twice what is over 13.29, so on its own it would let 13.65 through. */
 u32 osk_item_quality(f32 skill, int perk) {
+    if (!(skill >= 14.f)) return 0u;
     const f32 eff = perk ? (skill - 13.29f) * 2.f + 13.29f : skill;
     const f32 q = floorf((eff + 38.f) * 3.f / 103.f);
     return q < 1.f ? 0u : q > 200.f ? 200u : (u32)q;
@@ -150,6 +152,9 @@ OskResult osk_made_load(const void *src, u32 size) {
         OskMadeItem *m = &M.m[i];
         m->name[sizeof m->name - 1] = 0;
         if (m->n > OSK_ITEM_EFFECTS || m->kind >= OSK_ITEM_KIND_COUNT || m->base >= OSK_FORM_MADE) return OSK_ERR_FORMAT;
+        int bad = !isfinite(m->max_charge) || !isfinite(m->charge_cost);
+        for (u32 k = 0; k < m->n; k++) bad |= !isfinite(m->fx[k].magnitude);
+        if (bad) return OSK_ERR_FORMAT;
     }
     memcpy(M.ench, p + sizeof head + a, b);
     memcpy(M.ingr, p + sizeof head + a + b, c);

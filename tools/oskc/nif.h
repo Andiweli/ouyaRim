@@ -144,7 +144,7 @@ struct NifGeom {
     u16 billboard_mode = 0;          // its nif.xml BillboardMode (0 always face camera, 1 rotate about up, ...)
     s32 billboard_node = -1;         // its block index
     std::string parent_name;         // direct parent node name
-    std::string moving;              // the topmost of NifParseOptions::moving it hangs on, or is ("" = none)
+    std::string moving;              // the topmost (moving_nearest: nearest) of NifParseOptions::moving it hangs on, or is ("" = none)
     NifMaterial mat;
     bool skinned = false;
     NifSkin skin;  // valid when skinned
@@ -261,6 +261,8 @@ struct NifParseOptions {
     const std::map<std::string, std::array<f32, 12>> *node_local = nullptr; // nodes that stand elsewhere than in the file (3x4, row-major, in the parent)
     const std::map<std::string, bool> *shown = nullptr; // nodes and shapes an animation shows (true) or hides, whatever their own flag says
     const std::set<std::string> *moving = nullptr; // nodes a sequence moves: NifGeom::moving, NifFile::moving
+    bool moving_nearest = false; // NifGeom::moving / NifFile::moving: the nearest of `moving` above, not the topmost (parts
+                                 // that move on parts that move: a bear trap's hinges on its jaws)
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 
@@ -273,7 +275,7 @@ struct NifFile {
     std::map<std::string, std::array<f32, 12>> node_world_by_name;  // first node of each name (opt.node_worlds)
     std::map<std::string, std::string> node_parent_by_name;          // T-CHARS4: its parent node's name ("" = root)
     struct Moving { std::array<f32, 12> parent, local; }; // its parent in object space, itself in the parent
-    std::map<std::string, Moving> moving;    // opt.moving: the topmost ones
+    std::map<std::string, Moving> moving;    // opt.moving: the topmost ones (opt.moving_nearest: every one met)
     std::map<std::string, std::array<f32, 12>> node_local; // where each node stands in its parent
     std::vector<NifParticleSystem> psys;     // T-PARTICLES (opt.particles)
     std::vector<NifValueNode> value_nodes;   // T-PARTICLES (opt.particles): BSValueNode add-on points

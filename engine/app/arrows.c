@@ -293,7 +293,9 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
         for (int k = 0; k < 3; k++) a->dir[k] = d[k] / l;
         f32 end = 1.f;
         OskRayHit rh;
-        const int wall = w->col && osk_collision_raycast(w->col, a->pos, a->dir, l, &rh);
+        OskRayHit th;
+        int wall = w->col && osk_collision_raycast(w->col, a->pos, a->dir, l, &rh);
+        if (w->thing && w->thing(a->pos, a->dir, wall ? rh.distance : l, &th)) rh = th, wall = 1;
         if (wall) end = rh.distance / l;
         if (w->through) {
             const f32 to[3] = {a->pos[0] + d[0] * end, a->pos[1] + d[1] * end, a->pos[2] + d[2] * end};

@@ -42,6 +42,9 @@ static struct {
     u32 nsites, capsites;
     OskStageSetter *set;
     u32 nset, capset;
+    u32 *hkey, hcap;  /* open-addressed (quest, stage) -> first setter + 1; the setters of one key are chained in order */
+    u32 *hlast;       /* last setter + 1 of the same slot (append) */
+    u32 *next;        /* per setter: the next one of the same (quest, stage) + 1 */
     CSite *cs;
     u32 ncs, capcs;
     Call *calls;
@@ -240,14 +243,37 @@ static void scan_func(u32 cls_name, const OskScrClassHeader *h, const OskScrFunc
     }
 }
 
+/* The slot of (quest, stage): the key's own, or the free one it would take. */
+static u32 set_slot(u32 quest, u32 stage) {
+    u32 h = (quest * 2654435761u) ^ (stage * 2246822519u);
+    h ^= h >> 15;
+    for (u32 i = h & (S.hcap - 1);; i = (i + 1) & (S.hcap - 1)) {
+        const u32 k = S.hkey[i];
+        if (!k || (S.set[k - 1].quest == quest && S.set[k - 1].stage == stage)) return i;
+    }
+}
+static void set_link(u32 i) {
+    const u32 at = set_slot(S.set[i].quest, S.set[i].stage);
+    S.next[i] = 0;
+    if (S.hkey[at]) S.next[S.hlast[at] - 1] = i + 1;
+    else S.hkey[at] = i + 1;
+    S.hlast[at] = i + 1;
+}
 static void add_setter(u32 quest, u32 stage, u32 form, u32 kind, u32 cls, u32 func, u32 alias) {
-    for (u32 i = 0; i < S.nset; i++) {
-        const OskStageSetter *x = &S.set[i];
-        if (x->quest == quest && x->stage == stage && x->form == form && x->cls == cls && x->func == func && x->alias == alias) return;
+    for (u32 i = S.hcap ? S.hkey[set_slot(quest, stage)] : 0; i; i = S.next[i - 1]) {
+        const OskStageSetter *x = &S.set[i - 1];
+        if (x->form == form && x->cls == cls && x->func == func && x->alias == alias) return;
     }
     if (S.nset == S.capset) {
-        S.capset = S.capset ? S.capset * 2 : 1024;
+        S.capset = S.capset ? S.capset * 2 : 4096;
         S.set = (OskStageSetter *)realloc(S.set, S.capset * sizeof(OskStageSetter));
+        S.next = (u32 *)realloc(S.next, S.capset * 4);
+        free(S.hkey);
+        free(S.hlast);
+        S.hcap = S.capset * 2;
+        S.hkey = (u32 *)calloc(S.hcap, 4);
+        S.hlast = (u32 *)calloc(S.hcap, 4);
+        for (u32 i = 0; i < S.nset; i++) set_link(i);
     }
     OskStageSetter *o = &S.set[S.nset++];
     o->quest = quest;
@@ -258,6 +284,7 @@ static void add_setter(u32 quest, u32 stage, u32 form, u32 kind, u32 cls, u32 fu
     o->func = func;
     o->alias = alias;
     o->derived = 0;
+    set_link(S.nset - 1);
 }
 
 static const OskScrBindProp *bind_prop(const void *bind, const OskScrBindAttach *at, u32 prop_name) {
@@ -462,6 +489,9 @@ void osk_setters_free(void) {
     free(S.cls_mem);
     free(S.sites);
     free(S.set);
+    free(S.hkey);
+    free(S.hlast);
+    free(S.next);
     free(S.cs);
     free(S.calls);
     free(S.ix_mem);
@@ -471,8 +501,7 @@ void osk_setters_free(void) {
 
 u32 osk_setters_find(u32 quest, u32 stage, const OskStageSetter **out, u32 cap) {
     u32 n = 0;
-    for (u32 i = 0; i < S.nset && n < cap; i++)
-        if (S.set[i].quest == quest && S.set[i].stage == stage) out[n++] = &S.set[i];
+    for (u32 i = S.hcap ? S.hkey[set_slot(quest, stage)] : 0; i && n < cap; i = S.next[i - 1]) out[n++] = &S.set[i - 1];
     return n;
 }
 

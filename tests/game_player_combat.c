@@ -172,6 +172,13 @@ int main(void) {
     CHECK(!pc.dead && pc.av.cur[OSK_AV_HEALTH] == pc.av.base[OSK_AV_HEALTH]);
     pc.debug_auto_revive = 0;
 
+    pc.weapon_drawn = 0;
+    osk_pcombat_sync_player(&pc, &pl);
+    CHECK(!pl.weapon_drawn);
+    pc.weapon_drawn = 1;
+    osk_pcombat_sync_player(&pc, &pl);
+    CHECK(pl.weapon_drawn); /* his armour slows him more now */
+
     /* whatever took the health (a spell, poison, a script), the player dies of it, also without moving (no OskPlayer, as
      * behind a door's fade), and can play again after a load: no state of the dead is left */
     osk_pcombat_init(&pc);

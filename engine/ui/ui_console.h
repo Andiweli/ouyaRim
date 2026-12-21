@@ -13,16 +13,19 @@
 extern "C" {
 #endif
 
-#define OSK_CONSOLE_LOG_LINES 64u
+#define OSK_CONSOLE_LOG_LINES 128u
 #define OSK_CONSOLE_LINE_LEN 128u
 #define OSK_CONSOLE_HIST_MAX 16u
 #define OSK_CONSOLE_INPUT_LEN 128u
+#define OSK_CONSOLE_MAX_ARGS 8u
+#define OSK_CONSOLE_ARG_LEN 64u
 
-/* Callbacks implemented by the app layer (any callback may be NULL; built-ins handle what they can). */
+/* Callbacks implemented by the app layer (any may be NULL: its commands then say that they are not
+ * available, and do nothing). Commands are named by their short name, whichever name was typed. */
 typedef struct OskConsoleCallbacks {
     void *user;
     int (*coc)(void *user, const char *cell_name);
-    int (*toggle_flag)(void *user, const char *flag_name, int *out_state); /* tgm, tcl, tfc, tai, tcai */
+    int (*toggle_flag)(void *user, const char *flag_name, int *out_state); /* tgm, tcl, tm ..: 0 = this game cannot */
     int (*add_item)(void *user, u32 target_ref, u32 item_form, s32 count); /* player.additem / removeitem (count < 0) */
     int (*add_spell)(void *user, u32 target_ref, u32 spell_form);
     int (*add_perk)(void *user, u32 target_ref, u32 perk_form);
@@ -48,6 +51,10 @@ typedef struct OskConsoleCallbacks {
     int (*save_game)(void *user, const char *name);
     int (*load_game)(void *user, const char *name);
     int (*quit_game)(void *user);
+    /* Every other command. `ref` is the picked or prefixed reference (the player when none), argv its arguments, a form
+     * given as an editor id already as its hexadecimal id where the command takes a form. `out`: what to print, lines
+     * split by \n. 1 done, 0 failed, -1 this game has no such thing. */
+    int (*command)(void *user, const char *cmd, u32 ref, int argc, const char *const argv[], char *out, u32 cap);
 } OskConsoleCallbacks;
 
 void osk_console_init(void);
@@ -62,7 +69,7 @@ int osk_console_is_open(void);
 void osk_console_set_target(u32 ref_form_id);
 u32 osk_console_target(void);
 
-/* Execute a single Skyrim LE console command line. Returns 1 on recognized/executed command, 0 on error/unknown. */
+/* Execute a single Skyrim LE console command line. Returns 1 = done, 0 = error / unknown / not available. */
 int osk_console_exec(const char *cmdline);
 
 /* Feed text character or control key (host keyboard or Vita IME/OSK). */
@@ -81,7 +88,9 @@ const char *osk_console_log_line(u32 age_from_newest);
 void osk_console_clear_log(void);
 
 /* Built-in state flags (updated even when no app callback is registered, for queries & tests). */
-int osk_console_flag(const char *flag_name); /* tgm, tcl, tfc, tai, tcai */
+int osk_console_flag(const char *flag_name); /* tgm, tcl, tfc, tai .. (or their long names) */
+/* The short name of a command given by any of its names (letter case aside), NULL = no such command. */
+const char *osk_console_command(const char *name);
 
 #ifdef __cplusplus
 }

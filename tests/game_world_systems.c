@@ -322,7 +322,68 @@ static void test_crime_and_pickpocket(void) {
     const f32 xp_before = sk.xp[0];
     osk_crime_apply_jail_xp_loss(&sk, days);
     CHECK_NEAR(sk.base[0], base_before, 1e-6);
-    CHECK(sk.xp[0] < xp_before && sk.xp[0] > 0.f);
+    CHECK(xp_before > 0.f && sk.xp[0] == 0.f); /* 250 gold x fCrimeGoldSkillPenaltyMult: more skills than have progress */
+
+    /* Jail skill penalty: floor(gold x mult) skills lose all their progress, the least progress first */
+    {
+        OskCrimeGmst cg;
+        osk_crime_gmst_defaults(&cg);
+        CHECK_NEAR(cg.skill_penalty_mult, 0.1f, 1e-7);
+        for (int i = 0; i < OSK_SKILL_COUNT; i++) sk.xp[i] = (f32)(i + 1);
+        CHECK(osk_crime_jail_skill_penalty(&sk, 49u, cg.skill_penalty_mult) == 4u);
+        for (int i = 0; i < OSK_SKILL_COUNT; i++) CHECK_NEAR(sk.xp[i], i < 4 ? 0.f : (f32)(i + 1), 0);
+        CHECK(osk_crime_jail_skill_penalty(&sk, 49u, 0.2f) == 9u); /* mutated setting: 9 more */
+        CHECK(sk.xp[12] == 0.f && sk.xp[13] == 14.f);
+        CHECK(osk_crime_jail_skill_penalty(&sk, 49u, 0.f) == 0u && sk.xp[13] == 14.f);
+        CHECK(osk_crime_jail_skill_penalty(&sk, 1000u, cg.skill_penalty_mult) == 5u); /* until none has progress */
+        /* the sentence carries its gold to osk_crime_apply_jail_xp_loss: 40 gold = 4 skills, not the day's 100 */
+        for (int i = 0; i < OSK_SKILL_COUNT; i++) sk.xp[i] = (f32)(i + 1);
+        osk_crime_report(&c, OSK_HOLD_REACH, OSK_CRIME_ASSAULT, 0, 0x3002u);
+        CHECK(osk_crime_go_to_jail(&c, OSK_HOLD_REACH, &days, &xp_lost) == 1 && days == 1u);
+        osk_crime_apply_jail_xp_loss(&sk, days);
+        CHECK(sk.xp[3] == 0.f && sk.xp[4] == 5.f);
+        osk_crime_apply_jail_xp_loss(&sk, 1u); /* no sentence before it: 100 gold a day */
+        CHECK(sk.xp[13] == 0.f && sk.xp[14] == 15.f);
+        c.times_jailed = 1u, c.days_jailed = 3u;
+    }
+
+    /* Default bounties: literal, so a changed default fails */
+    CHECK(osk_crime_default_bounty(OSK_CRIME_JAILBREAK, 0) == 100u && osk_crime_default_bounty(OSK_CRIME_PICKPOCKET, 0) == 25u);
+    {
+        OskCrimeSys d;
+        osk_crime_init(&d);
+        CHECK(d.gmst.gold_escape == 100u && d.gmst.gold_pickpocket == 25u);
+        CHECK(osk_crime_bounty_for_hold(&d, OSK_HOLD_PALE, OSK_CRIME_JAILBREAK, 0) == 100u);
+        CHECK(osk_crime_bounty_for_hold(&d, OSK_HOLD_PALE, OSK_CRIME_PICKPOCKET, 0) == 25u);
+        osk_crime_report(&d, OSK_HOLD_PALE, OSK_CRIME_PICKPOCKET, 0, 0x3003u);
+        CHECK(d.holds[OSK_HOLD_PALE].bounty == 25u);
+
+        /* Bribes. Guards: (10 + 1.3 x 1000) x 0.5 x ((1 + 0.1 (100 - speech)) / 11) ^ 1.4 */
+        d.holds[OSK_HOLD_PALE].bounty = 1000u;
+        CHECK(osk_crime_bribe_cost(&d, OSK_HOLD_PALE, 0.f, 0) == 655u);
+        CHECK(osk_crime_bribe_cost(&d, OSK_HOLD_PALE, 50.f, 0) == 280u);
+        CHECK(osk_crime_bribe_cost(&d, OSK_HOLD_PALE, 100.f, 0) == 23u);
+        static const struct { const char *name; f32 v; u32 cost; } k[] = {
+            {"fBribeScale", 1.f, 561u}, {"fBribeCostCurve", 1.f, 357u}, {"fBribeSpeechcraftMult", 0.03f, 339u},
+            {"fBribeMult", 0.f, 216u}, {"fBribeBase", 110.f, 302u}};
+        for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
+            OskCrimeSys m = d;
+            CHECK(osk_crime_gmst_set(&m, k[i].name, k[i].v));
+            CHECK_NEAR(osk_crime_bribe_cost(&m, OSK_HOLD_PALE, 50.f, 0), k[i].cost, 0);
+        }
+        /* Thieves Guild: a share of the bounty, whatever the settings and the speech */
+        osk_crime_set_thieves_guild(&d, 1, 0, 0u);
+        osk_crime_gmst_set(&d, "fBribeScale", 9.f);
+        CHECK(osk_crime_bribe_cost(&d, OSK_HOLD_PALE, 50.f, 1) == 500u && osk_crime_bribe_cost(&d, OSK_HOLD_PALE, 0.f, 1) == 500u);
+        osk_crime_set_thieves_guild(&d, 1, 0, 1u << OSK_HOLD_PALE);
+        CHECK(osk_crime_bribe_cost(&d, OSK_HOLD_PALE, 50.f, 1) == 250u);
+        /* the same three defaults as the dialogue bribe: 0.5 x (10 + 1) x (1 + 0.1 x 100) ^ 1.4 = 157.8 */
+        OskSpeechGmst sg;
+        osk_speech_defaults(&sg);
+        osk_crime_gmst_defaults(&d.gmst);
+        CHECK(sg.bribe_scale == d.gmst.bribe_scale && sg.bribe_curve == d.gmst.bribe_cost_curve && sg.bribe_speech == d.gmst.bribe_speech_mult);
+        CHECK(osk_speech_bribe_cost(&sg, 15.f, 10u, 15.f, 10u, 0, 1.f) == 157);
+    }
 
     /* Pickpocketing formula + all Skyrim LE perks */
     OskPickpocketParams pp;
@@ -332,16 +393,16 @@ static void test_crime_and_pickpocket(void) {
     pp.item_value = 100.f;
     pp.item_weight = 1.f;
     const f32 base_ch = osk_crime_pickpocket_chance(&pp);
-    CHECK(base_ch > 40.f && base_ch < 50.f);
+    CHECK_NEAR(base_ch, 37.25f, 1e-4); /* 20 + 15 + 20 - 0.25 x 15 - 0.1 x 100 - 4 x 1 */
 
     /* Detection reduces chance */
     pp.target_detected = 1;
-    CHECK(osk_crime_pickpocket_chance(&pp) < base_ch);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), base_ch - 25.f, 1e-4);
     pp.target_detected = 0;
 
     /* Light Fingers 1..5 increases chance */
-    pp.light_fingers_rank = 3;
-    CHECK(osk_crime_pickpocket_chance(&pp) > base_ch);
+    pp.light_fingers_rank = 2;
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), base_ch + 40.f, 1e-4);
     pp.light_fingers_rank = 0;
 
     /* Night Thief (+25% sleeping) */
@@ -356,17 +417,20 @@ static void test_crime_and_pickpocket(void) {
     pp.item_weight = 0.f;
     const f32 gold_no_perk = osk_crime_pickpocket_chance(&pp);
     pp.perk_cutpurse = 1;
-    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), gold_no_perk * 1.5f, 1e-4);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), gold_no_perk + 50.f > 90.f ? 90.f : gold_no_perk + 50.f, 1e-4);
     pp.is_gold = 0;
     pp.perk_cutpurse = 0;
 
-    /* Clamp at 90% normally, 100% for keys with Keymaster */
+    /* The perks, then the clamp: a key with Keymaster has the maximum whatever it weighs */
     pp.player_skill = 100.f;
     pp.item_value = 10.f;
     CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 90.f, 1e-5);
     pp.is_key = 1;
+    pp.player_skill = 0.f, pp.item_weight = 50.f;
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 0.f, 1e-5);
     pp.perk_keymaster = 1;
-    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 100.f, 1e-5);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp), 90.f, 1e-5);
+    pp.player_skill = 100.f, pp.item_weight = 0.f;
     pp.is_key = 0;
     pp.perk_keymaster = 0;
 
@@ -398,11 +462,29 @@ static void test_crime_and_pickpocket(void) {
     osk_crime_pickpocket_fill_perks(&pp2, world_has_perk_cb, &sk);
     CHECK(pp2.light_fingers_rank == 2 && pp2.perk_keymaster == 1 && pp2.perk_poisoned == 1 && pp2.perk_cutpurse == 0);
     pp2.is_key = 1;
-    CHECK_NEAR(osk_crime_pickpocket_chance(&pp2), 100.f, 1e-5);
+    CHECK_NEAR(osk_crime_pickpocket_chance(&pp2), 90.f, 1e-5);
+
+    /* fPickPocketMinChance / fPickPocketMaxChance are the clamp */
+    {
+        OskCrimeSys d;
+        osk_crime_init(&d);
+        OskPickpocketParams hard, easy;
+        memset(&hard, 0, sizeof hard);
+        hard.player_skill = 15.f, hard.item_value = 100000.f;
+        memset(&easy, 0, sizeof easy);
+        easy.player_skill = 100.f;
+        CHECK_NEAR(osk_crime_pickpocket_chance(&hard), 0.f, 0);
+        CHECK_NEAR(osk_crime_pickpocket_chance(&easy), 90.f, 0);
+        CHECK_NEAR(osk_crime_pickpocket_chance_ex(&hard, &d.gmst, NULL, 0, 0), 0.f, 0);
+        CHECK_NEAR(osk_crime_pickpocket_chance_ex(&easy, &d.gmst, NULL, 0, 0), 90.f, 0);
+        CHECK(osk_crime_gmst_set(&d, "fPickPocketMinChance", 12.f) && osk_crime_gmst_set(&d, "fPickPocketMaxChance", 75.f));
+        CHECK_NEAR(osk_crime_pickpocket_chance_ex(&hard, &d.gmst, NULL, 0, 0), 12.f, 0);
+        CHECK_NEAR(osk_crime_pickpocket_chance_ex(&easy, &d.gmst, NULL, 0, 0), 75.f, 0);
+    }
 
     /* CRIM save chunk round-trip */
     osk_crime_report(&c, OSK_HOLD_EASTMARCH, OSK_CRIME_HORSE_THEFT, 0, 0x4001u);
-    static u8 buf[4096];
+    static u8 buf[sizeof(OskCrimeSave) + 1024];
     OskSaveWriter w;
     osk_save_writer_init(&w, buf, sizeof buf);
     OskCrimeSave sv;

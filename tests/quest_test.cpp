@@ -48,6 +48,7 @@ enum : u8 { CALLMETHOD = 0x17, RET = 0x1A };
 enum : u32 {
     QUEST = 0xA00, GLOBV = 0xA10, GLOBC = 0xA11, NPC = 0xA20, KW = 0xA30, LCRT = 0xA31, LOC = 0xA40, FACTN = 0xA50,
     WCELL = 0xA60, ACHR_BOSS = 0xA61, REF_CHEST = 0xA62, REF_MARKER = 0xA63, REF_CHILD = 0xA64, STAT = 0xA70,
+    Q_NOLIST = 0xA01, Q_NOTYPE = 0xA02, LCRT_B = 0xA32, // required "reference of a type in that location" aliases
     NPC_TRAITS = 0xA21, VTYP_A = 0xA80,
     // T-QUEST7: a second location (the world's own), an exterior cell with its own location, a lever, what it activates
     // (T7B, linked to T7C), a ref that starts disabled, a shout trigger (base script, non-persistent), a scripted effect
@@ -332,7 +333,14 @@ static Bytes make_plugin() {
              sub("ALLS", pod((u32)2)), sub("ALID", zs("Loc")), sub("FNAM", pod((u32)0)), sub("ALFL", pod((u32)LOC)), sub("ALED", {}),
              sub("ALST", pod((u32)3)), sub("ALID", zs("Marker")), sub("FNAM", pod((u32)0)), sub("ALFA", pod((u32)2)),
              sub("ALRT", pod((u32)LCRT)), sub("ALED", {})});
-    Bytes qust = group(label_tag("QUST"), 0, record("QUST", 0, QUEST, q));
+    // two quests that need a reference of a type LOC has none of: from LOC2 (no list of references at all) and from LOC
+    auto needs = [](const char *edid, u32 loc) {
+        return cat({sub("EDID", zs(edid)), sub("DNAM", cat({pod((u16)0), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)6)})), sub("ANAM", pod((u32)2)),
+                    sub("ALLS", pod((u32)0)), sub("ALID", zs("Place")), sub("FNAM", pod((u32)0)), sub("ALFL", pod(loc)), sub("ALED", {}),
+                    sub("ALST", pod((u32)1)), sub("ALID", zs("Thing")), sub("FNAM", pod((u32)0)), sub("ALFA", pod((u32)0)), sub("ALRT", pod((u32)LCRT_B)), sub("ALED", {})});
+    };
+    Bytes qust = group(label_tag("QUST"), 0, cat({record("QUST", 0, QUEST, q), record("QUST", 0, Q_NOLIST, needs("NeedsNoList", LOC2)),
+                                                  record("QUST", 0, Q_NOTYPE, needs("NeedsNoType", LOC))}));
     // world: persistent cell with the boss (ACHR, linked to the marker), the chest, the marker, and an enable child
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL, cat({sub("DATA", pod((u16)0))}));
     Bytes boss = record("ACHR", esm::REC_PERSISTENT, ACHR_BOSS,
@@ -397,7 +405,7 @@ static void on_objective(void *user, u32, u32 obj, int state, const char *text) 
     ((Env *)user)->objectives.push_back(b);
 }
 
-static bool setup(Env &e) {
+static bool setup(Env &e, u32 max_refs = 64) {
     std::string err;
     if (!e.lo.add_bytes("Q.esm", make_plugin(), &err) || !e.lo.build(&err)) { std::printf("esm: %s\n", err.c_str()); return false; }
     rec::Options opt;
@@ -443,7 +451,7 @@ static bool setup(Env &e) {
     qc.tables.npc = table(e, "NPC_");
     qc.tables.fact = table(e, "FACT");
     qc.tables.strp = table(e, "STRP");
-    qc.max_refs = 64;
+    qc.max_refs = max_refs;
     qc.max_values = 256;
     qc.hooks.objective = on_objective;
     qc.hooks.user = &e;
@@ -2154,6 +2162,7 @@ static void test_cart_ai_and_natives_fixes() {
         REF_CAR1 = 0x00089040u,
         REF_CAR2 = 0x00089041u,
         REF_CAR3 = 0x00089042u,
+        ACTI_GATE = 0x00089050u, CELL_GATE = 0x00089051u, REF_GATE = 0x00089052u, REF_GATE_PLAIN = 0x00089053u,
         SND_CART = 0x00089050u,
         OTFT_A = 0x00089051u,
     };
@@ -2250,6 +2259,20 @@ static void test_cart_ai_and_natives_fixes() {
         objs.push_back(co);
     }
 
+    { // a gate that closes itself on OnLoad: its script is on the ACTI only
+        Obj co;
+        co.name = "SelfClosingGate";
+        co.parent = "ObjectReference";
+        co.vars = {{"Int", "loads", N(0)}};
+        State st;
+        Fn f;
+        f.name = "OnLoad";
+        f.code = {op(pex::OP_IADD, {I("loads"), I("loads"), N(1)})};
+        st.fns.push_back(f);
+        co.states.push_back(st);
+        objs.push_back(co);
+    }
+
     // Build synthetic ESM with MQ101 quest, a conditional scene on MQ101, cart/horse/rider/prop/carriage refs
     auto mk_vmad_script = [](const char *sname) {
         Bytes vm;
@@ -2316,7 +2339,11 @@ static void test_cart_ai_and_natives_fixes() {
     Bytes pchildren = group(CELL_E, esm::GRP_CELL_CHILDREN, group(CELL_E, esm::GRP_CELL_PERSISTENT, cell_children));
     Bytes wrld = record("WRLD", 0, WRLD_T, sub("EDID", zs("Tamriel")));
     Bytes g_wrld = group(label_tag("WRLD"), 0, cat({wrld, group(WRLD_T, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
-    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), g_glob, g_stat, g_npc, g_qust, g_scen, g_wrld});
+    Bytes g_acti = group(label_tag("ACTI"), 0, record("ACTI", 0, ACTI_GATE, cat({sub("EDID", zs("Gate")), sub("VMAD", mk_vmad_script("SelfClosingGate"))})));
+    Bytes gates = cat({mk_ref("REFR", REF_GATE, ACTI_GATE, 0.f, 0.f, 0.f), mk_ref("REFR", REF_GATE_PLAIN, STAT_C, 50.f, 0.f, 0.f)});
+    Bytes g_cell = group(label_tag("CELL"), 0, cat({record("CELL", 0, CELL_GATE, cat({sub("EDID", zs("Dungeon")), sub("DATA", pod((u16)1))})),
+                                                    group(CELL_GATE, esm::GRP_CELL_CHILDREN, group(CELL_GATE, esm::GRP_CELL_PERSISTENT, gates))}));
+    Bytes plugin = cat({tes4(esm::REC_MASTER, {}), g_glob, g_stat, g_acti, g_npc, g_qust, g_scen, g_cell, g_wrld});
 
     esm::LoadOrder lo;
     std::string err;
@@ -2531,6 +2558,20 @@ static void test_cart_ai_and_natives_fixes() {
         c2 = car_loads(REF_CAR2, "CartDriverScript");
         c3 = car_loads(REF_CAR3, "CartAndHorseTether");
         CHECK(c1 == 1 && c2 == 1 && c3 == 1);
+    }
+    // The player walks into an interior: a gate with scripts on its base form only gets its OnLoad, once
+    {
+        f32 in[3] = {0.f, 0.f, 0.f};
+        auto loads = [&] {
+            OskScriptInst ins = osk_script_instance_find(vm, REF_GATE, 0, osk_script_name(vm, "SelfClosingGate"));
+            OskScriptValue v{};
+            return ins && osk_script_instance_get_var(vm, ins, osk_script_name(vm, "loads"), &v) == OSK_OK ? v.v.i : 0;
+        };
+        CHECK(loads() == 0);
+        osk_quest_sys_set_player(qs, in, 0, CELL_GATE);
+        for (int i = 0; i < 4; i++) osk_quest_sys_update(qs, 0.033f, 0);
+        CHECK(loads() == 1);
+        CHECK(!osk_q_ref(qs, REF_GATE_PLAIN, 0)); // nothing scripted: no state for it
     }
 
     osk_quest_sys_destroy(qs);
@@ -3026,6 +3067,14 @@ static void test_ghidra_audit_quest_fixes() {
         osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
         CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 10.f) < 1e-3f);
         CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 1, &base) && std::fabs(base - 50.f) < 1e-3f);
+        { /* the game takes it over when the actor comes near, and only once */
+            f32 full = 70.f, hurt = 0.f;
+            osk_quest_actor_value_take(qs, REF_NPC1, OSK_AV_IDX_HEALTH, &full, &hurt);
+            CHECK(full == 70.f && std::fabs(hurt - 40.f) < 1e-3f);
+            osk_quest_actor_value_take(qs, REF_NPC1, OSK_AV_IDX_HEALTH, &full, &hurt);
+            CHECK(full == 70.f && hurt == 0.f);
+            osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
+        }
         // Condition OSK_CF_GET_BASE_ACTOR_VALUE == 50 must pass even while current health is 10!
         OskRecCond c{};
         c.op = OSK_COND_EQ; c.func = OSK_CF_GET_BASE_ACTOR_VALUE; c.value.f = 50.f; c.param1 = OSK_AV_IDX_HEALTH;
@@ -3162,6 +3211,170 @@ static void test_ghidra_audit_quest_fixes() {
 
     osk_quest_sys_destroy(qs);
     osk_script_vm_destroy(vm);
+}
+
+// A required alias that asks a fixed location for a reference of a type: the quest starts without it only when the tables
+// hold no references for that location at all (nothing could ever fill it); a list without that type still stops the start.
+static void test_location_without_list() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.qs) return;
+    const OskRecLctn *no_list = (const OskRecLctn *)osk_rec_find(table(e, "LCTN"), LOC2), *list = (const OskRecLctn *)osk_rec_find(table(e, "LCTN"), LOC);
+    CHECK(no_list && !no_list->refs.count && list && list->refs.count == 1);
+    CHECK(osk_quest_start(e.qs, Q_NOLIST));
+    run(e);
+    CHECK(osk_quest_is_running(e.qs, Q_NOLIST) && osk_quest_alias_ref(e.qs, Q_NOLIST, 0) == LOC2 && !osk_quest_alias_ref(e.qs, Q_NOLIST, 1));
+    osk_quest_start(e.qs, Q_NOTYPE);
+    run(e);
+    CHECK(!osk_quest_is_running(e.qs, Q_NOTYPE));
+    osk_quest_sys_destroy(e.qs);
+    osk_script_vm_destroy(e.vm);
+}
+
+// A long game creates and deletes more references than the table has rows: the rows of deleted ones are used again, the
+// deleted ones stay deleted, and what was said about every other reference stays.
+static void test_reference_rows_reused() {
+    Env e;
+    CHECK(setup(e, 1024));
+    if (!e.qs) return;
+    OskQuestSys *qs = e.qs;
+    osk_quest_ref_set_locked(qs, REF_CHEST, 1);
+    RefState *dead = osk_q_ref(qs, ACHR_BOSS, 1);
+    CHECK(dead != nullptr);
+    if (!dead) return;
+    dead->flags |= RS_DEAD;
+    std::vector<u32> kept, gone;
+    for (u32 i = 0; i < qs->ref_cap * 3u; i++) {
+        const u32 f = osk_q_place(qs, STAT, REF_MARKER);
+        CHECK(f >= OSK_DYN_REF_BASE);
+        if (!f) return;
+        if (i % 64 == 0) {
+            kept.push_back(f);
+            osk_q_ref(qs, f, 1)->pos[2] = (f32)i;
+        } else {
+            gone.push_back(f);
+            osk_q_ref(qs, f, 1)->flags |= RS_DELETED;
+        }
+        if (i % 16 == 0) osk_quest_sys_update(qs, 1.f / 60.f, 0);
+    }
+    CHECK(gone.size() > qs->ref_cap);
+    osk_q_refs_reclaim(qs);
+    CHECK(qs->ref_used < qs->ref_cap / 8);
+    bool all = true;
+    for (u32 f : gone) all = all && osk_q_ref_gone(qs, f) && osk_quest_ref_disabled(qs, f);
+    CHECK(all);
+    all = true;
+    for (size_t i = 0; i < kept.size(); i++) {
+        const RefState *r = osk_q_ref(qs, kept[i], 0);
+        all = all && r && r->base == STAT && r->pos[2] == (f32)(i * 64) && !osk_q_ref_gone(qs, kept[i]) && !osk_quest_ref_disabled(qs, kept[i]);
+    }
+    CHECK(all);
+    CHECK(osk_quest_ref_dead(qs, ACHR_BOSS) && (osk_q_ref(qs, REF_CHEST, 0)->flags & RS_LOCKED));
+    CHECK(osk_q_ref(qs, gone[0], 1) && osk_quest_ref_disabled(qs, gone[0])); // a script that still holds it does not bring it back
+    CHECK(!osk_q_ref_gone(qs, qs->next_dyn) && !osk_q_ref_gone(qs, REF_MARKER));
+    const u32 next = osk_q_place(qs, STAT, REF_MARKER);
+    CHECK(next && !osk_q_ref_gone(qs, next) && !osk_quest_ref_disabled(qs, next));
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(e.vm);
+}
+
+// A levelled list placed by a script or an alias is an NPC (an item) of the player's level at once: what reads the
+// reference's base afterwards (hostility, names, the app's actors) finds a record.
+static u32 g_list_flags, g_list_none, g_list_player_level;
+static int list_row(void *, u32 fourcc, u32 form, void *row, u32 cap) {
+    if (fourcc != OSK_FOURCC('L', 'V', 'L', 'N') || (form != 0xC00 && form != 0xC01) || cap < sizeof(OskRecLvl)) return 0;
+    OskRecLvl l{};
+    l.flags = form == 0xC00 ? (u8)g_list_flags : (u8)0;
+    l.chance_none = (u8)(form == 0xC00 ? g_list_none : 0);
+    l.entries.first = form, l.entries.count = form == 0xC00 ? 3 : 1;
+    std::memcpy(row, &l, sizeof l);
+    return 1;
+}
+static u32 list_entries(void *, u32, OskRecList l, u32 width, u32 *out, u32 cap) {
+    static const u32 outer[3][3] = {{1, NPC_DEER, 1}, {5, 0xC01, 1}, {30, NPC_RAIDER, 1}}, inner[1][3] = {{1, NPC_WOLF, 1}};
+    if (width != 3 || l.count > cap) return 0;
+    std::memcpy(out, l.first == 0xC00 ? outer[0] : inner[0], (size_t)l.count * 12);
+    return l.count;
+}
+static s32 list_level(void *, u32) { return (s32)g_list_player_level; }
+static void test_levelled_lists() {
+    Env e;
+    CHECK(setup(e, 1024));
+    if (!e.qs) return;
+    OskQuestCallbacks cb{};
+    cb.form_row = list_row;
+    cb.form_list = list_entries;
+    osk_quest_sys_set_callbacks(e.qs, &cb);
+    e.qs->avf.level = list_level;
+    // the plugin has no LVLN record: name the two lists in the form directory of this test
+    OskRecTableHeader *h = nullptr;
+    std::vector<u8> dir;
+    {
+        const auto *t = (const OskRecTableHeader *)table(e, "FDIR");
+        const u32 n = t->count + 2;
+        const u32 *k = (const u32 *)((const u8 *)t + t->keys_offset), *r = (const u32 *)((const u8 *)t + t->rows_offset);
+        std::map<u32, u32> all;
+        for (u32 i = 0; i < t->count; i++) all[k[i]] = r[i];
+        all[0xC00] = all[0xC01] = OSK_FOURCC('L', 'V', 'L', 'N');
+        dir.resize(sizeof *t + (size_t)n * 8 + 64);
+        h = (OskRecTableHeader *)dir.data();
+        *h = *t;
+        h->count = (u32)all.size();
+        h->keys_offset = (u32)sizeof *t;
+        h->rows_offset = h->keys_offset + h->count * 4;
+        u32 i = 0;
+        for (auto &kv : all) {
+            std::memcpy(dir.data() + h->keys_offset + i * 4, &kv.first, 4);
+            std::memcpy(dir.data() + h->rows_offset + i * 4, &kv.second, 4);
+            i++;
+        }
+    }
+    e.qs->t.fdir = dir.data();
+    CHECK(osk_q_fdir(e.qs, 0xC00) == OSK_FOURCC('L', 'V', 'L', 'N') && osk_q_fdir(e.qs, NPC_WOLF) == OSK_FOURCC('N', 'P', 'C', '_'));
+    auto made = [&](u32 level) {
+        g_list_player_level = level;
+        const u32 f = osk_q_place(e.qs, 0xC00, REF_MARKER);
+        return f ? osk_quest_dynamic_base(e.qs, f) : 0u;
+    };
+    CHECK(made(1) == NPC_DEER);
+    const u32 f = osk_q_place(e.qs, 0xC00, REF_MARKER);
+    CHECK(f && !osk_quest_actor_hostile(e.qs, f));
+    for (int i = 0; i < 8; i++) CHECK(made(12) == NPC_WOLF);  // the highest level reached, through a list in the list
+    CHECK(made(40) == NPC_RAIDER);
+    g_list_flags = 1;  // "from all levels up to the player's"
+    std::set<u32> seen;
+    for (int i = 0; i < 64; i++) seen.insert(made(40));
+    CHECK(seen == (std::set<u32>{NPC_DEER, NPC_WOLF, NPC_RAIDER}));
+    g_list_none = 100;
+    CHECK(made(40) == 0);
+    g_list_none = g_list_flags = 0;
+    f32 p[3] = {0, 0, 0};
+    u32 w = 0, c = 0, near[8];
+    g_list_player_level = 12;
+    const u32 wolf = osk_q_place(e.qs, 0xC00, REF_MARKER);
+    CHECK(wolf && osk_quest_ref_position(e.qs, wolf, p, &w, &c) && osk_quest_actor_hostile(e.qs, wolf));
+    const u32 n = osk_quest_dynamic_actors_near(e.qs, p, w, c, 500.f, near, 8);
+    CHECK(n > 0);  // the app gets to see it
+    osk_quest_sys_destroy(e.qs);
+    osk_script_vm_destroy(e.vm);
+}
+
+// "x as Activator": the engine's types need no natives in their script to be known; a base form is no reference.
+static void test_casts_to_base_types() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.qs) return;
+    auto is = [&](u32 form, const char *cls) {
+        const u32 id = osk_script_name(e.vm, cls);
+        return id == OSK_SCR_NONE ? -1 : osk_quest_vm_form_is_a(&e.vmu, form, 0, id);
+    };
+    CHECK(is(REF_CHEST, "ObjectReference") > 0);
+    CHECK(is(QUEST, "Quest") > 0 && is(QUEST, "ObjectReference") == 0);
+    const u32 rows = e.qs->ref_used;
+    CHECK(!osk_quest_vm_attach_on_demand(&e.vmu, e.vm, T7ACTI, 0)); // scripts of an activator run on its references
+    CHECK(e.qs->ref_used == rows && !osk_q_ref(e.qs, T7ACTI, 0));
+    osk_quest_sys_destroy(e.qs);
+    osk_script_vm_destroy(e.vm);
 }
 
 // Issue #18: what a dragon's packages make it do in the air (Alduin over Helgen). It flies round a place without a stop, the
@@ -3377,6 +3590,10 @@ int main() {
     test_issue10_greeters_and_world_acti();
     test_cart_ai_and_natives_fixes();
     test_ghidra_audit_quest_fixes();
+    test_location_without_list();
+    test_reference_rows_reused();
+    test_levelled_lists();
+    test_casts_to_base_types();
     test_issue18_dragon_flight();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");

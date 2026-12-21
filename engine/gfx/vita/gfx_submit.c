@@ -15,11 +15,13 @@
 #include "gfx/gfx_governor.h"
 #include "gfx/gfx_lightset.h"
 #include "gfx/gfx_meshlod.h"
+#include "gfx/gfx_sort.h"
 #include "shaders/shader_abi.h"
 
 #include <osk/sunshade.h>
 
 #define GFX_MAX_DRAWS 16384
+_Static_assert(GFX_MAX_DRAWS <= OSK_SORT_MAX, "osk_sort_keys scratch");
 
 GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 const OskGfxExtraStats *osk_gfx_extra_stats(void) {
@@ -37,6 +39,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.mesh_lod_draws[1] = g_gfx_extra_pub.mesh_lod_draws[1];
     out.mesh_lod_tris_saved = g_gfx_extra_pub.mesh_lod_tris_saved;
     out.ub_binds = g_gfx_extra_pub.ub_binds;
+    out.ub_reuses = g_gfx_extra_pub.ub_reuses;
     out.matanim_evals = g_gfx_extra_pub.matanim_evals; /* T-FXANIM */
     out.matanim_live = gfx_matanim_live();
     out.terrain_draws = g_gfx_extra_pub.terrain_draws;
@@ -537,7 +540,21 @@ static SceGxmCullMode cull_back(void) {
     return (g_gfx.cfg.flags & OSK_GFX_F_FRONT_CW) ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW;
 }
 
+/* Lossless reuse of the default uniform buffers (gfx_bind_filter.txt bit 4): a reserved buffer stays bound until the next
+ * reservation or program, so a draw whose block is the one already there (a distant mesh's index runs, the submeshes of one
+ * thing, terrain quadrants of a cell) neither reserves nor writes it again. blk: the cached block the vertex buffer holds. */
+static const f32 *s_vdef_blk;
+static struct { int prog; u32 off, n; f32 v[4]; } s_fdef = {.prog = -1};
+/* ... and of tinted copies of material blocks: the same block and tint give the same copy all through a submit */
+static struct { const void *mat, *ub; u32 tint; } s_tint_ub[4];
+static u32 s_tint_next;
+static inline void defaults_forget(void) {
+    s_vdef_blk = NULL;
+    s_fdef.prog = -1;
+}
+
 void gfx_state_reset(void) {
+    defaults_forget();
     g_gfx.cur_program = -1;
     g_gfx.cur_state = -1;
     g_gfx.cur_vp = g_gfx.cur_fp = NULL;
@@ -555,6 +572,7 @@ void gfx_state_reset(void) {
 
 void gfx_set_program(int idx) {
     if (idx == g_gfx.cur_program) return;
+    defaults_forget();
     GfxProgram *p = gfx_program(idx);
     /* T-CPU60 (gfx_bind_filter.txt bit 1): an instanced twin (T-M2) or a point-light variant shares one of the two
      * programs with its original, so switching between them sets only the one that changed */
@@ -677,31 +695,6 @@ void gfx_fade_screen(void) {
 
 /* ---- sort ------------------------------------------------------------------------------------- */
 
-/* LSD radix sort on 64-bit keys, 8-bit digits, skipping digits where all keys agree. Returns the
- * buffer index (0/1) holding the sorted order. Stable. */
-static int radix_sort(u32 n) {
-    int src = 0;
-    u64 all_or = 0, all_and = ~0ull;
-    for (u32 i = 0; i < n; i++) { all_or |= s_keys[0][i]; all_and &= s_keys[0][i]; }
-    u64 varying = all_or ^ all_and;
-    for (u32 shift = 0; shift < 64; shift += 8) {
-        if (!((varying >> shift) & 0xFF)) continue;
-        u32 count[256];
-        memset(count, 0, sizeof count);
-        for (u32 i = 0; i < n; i++) count[(s_keys[src][i] >> shift) & 0xFF]++;
-        u32 sum = 0;
-        for (u32 b = 0; b < 256; b++) { u32 t = count[b]; count[b] = sum; sum += t; }
-        int dst = src ^ 1;
-        for (u32 i = 0; i < n; i++) {
-            u32 d = count[(s_keys[src][i] >> shift) & 0xFF]++;
-            s_keys[dst][d] = s_keys[src][i];
-            s_idx[dst][d] = s_idx[src][i];
-        }
-        src = dst;
-    }
-    return src;
-}
-
 /* Terrain pass refinement (E4): after the key sort, walk the terrain run and pick as next quadrant the one among the
  * next GFX_TERRAIN_GREEDY_WINDOW that changes the fewest of the 5 texture units (ties keep key order). Key order
  * alone leaves units 3/4 changing on most draws; the window costs ~window*5 compares per terrain draw. */
@@ -723,24 +716,7 @@ static void terrain_greedy(const u64 *keys, u16 *order, u32 n) {
             memset(t, 0, sizeof tex[0]);
         }
     }
-    for (u32 i = a + 1; i < b; i++) {
-        const OskGpuTexture *cur = tex[i - 1 - a];
-        u32 best = i, best_c = 6, lim = i + GFX_TERRAIN_GREEDY_WINDOW < b ? i + GFX_TERRAIN_GREEDY_WINDOW : b;
-        for (u32 j = i; j < lim && best_c; j++) {
-            const OskGpuTexture *t = tex[j - a];
-            u32 c = (t[0] != cur[0]) + (t[1] != cur[1]) + (t[2] != cur[2]) + (t[3] != cur[3]) + (t[4] != cur[4]);
-            if (c < best_c) { best_c = c; best = j; }
-        }
-        if (best != i) { /* keep the skipped run in key order: rotate [i, best] right by one */
-            u16 pick = order[best];
-            OskGpuTexture pt[5];
-            memcpy(pt, tex[best - a], sizeof pt);
-            memmove(&order[i + 1], &order[i], (best - i) * sizeof *order);
-            memmove(tex[i + 1 - a], tex[i - a], (best - i) * sizeof tex[0]);
-            order[i] = pick;
-            memcpy(tex[i - a], pt, sizeof pt);
-        }
-    }
+    osk_sort_greedy5(order + a, tex, b - a, GFX_TERRAIN_GREEDY_WINDOW);
 }
 
 /* ---- matrices --------------------------------------------------------------------------------- */
@@ -824,14 +800,9 @@ static void lod_light(OskShFrame *f, const OskFrameView *v) {
  * documented defaults (E's interface requests 1-3: one fog colour, flat ambient, fixed sky). */
 static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     memset(f, 0, sizeof *f);
-    const float *vp = v->view_proj, *c = v->cam_pos;
-    for (int r = 0; r < 4; r++) { /* view_proj * translate(+cam_pos): camera-relative world -> clip */
-        const float *row = &vp[r * 4];
-        f->v[OSK_F_VIEWPROJ + r][0] = row[0];
-        f->v[OSK_F_VIEWPROJ + r][1] = row[1];
-        f->v[OSK_F_VIEWPROJ + r][2] = row[2];
-        f->v[OSK_F_VIEWPROJ + r][3] = row[3] + row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
-    }
+    const float *c = v->cam_pos;
+    /* view_proj * translate(+cam_pos): camera-relative world -> clip, without cancelling ~1e5 terms (gfx_drawblock.h) */
+    osk_viewproj_crw(&f->v[OSK_F_VIEWPROJ], v->view, v->proj, v->view_proj, c);
     for (int i = 0; i < 3; i++) {
         f->v[OSK_F_SUN_DIR][i] = v->sun_dir[i];
         f->v[OSK_F_SUN_COLOR][i] = v->sun_color[i];
@@ -1169,14 +1140,21 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
     if (d->anim) mat_ub = gfx_matanim_ub(d->anim, mat_ub); /* T-FXANIM: this frame's animated copy (same for a whole
                                                              instanced run: one mesh + submesh, one clock) */
     if (tint && tint[3]) { /* external emittance (osk/emittance.h): a frame copy of the material block, EMIT rgb tinted */
-        OskShMaterial *t = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
-        if (t) {
+        u32 tv, ti = 0;
+        memcpy(&tv, tint, sizeof tv);
+        while (ti < 4u && !(s_tint_ub[ti].ub && s_tint_ub[ti].mat == mat_ub && s_tint_ub[ti].tint == tv)) ti++;
+        OskShMaterial *t = ti < 4u ? NULL : (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
+        if (ti < 4u) {
+            mat_ub = s_tint_ub[ti].ub;
+        } else if (t) {
             OskShMaterial tmp; /* edited in cached memory: the ring is uncached, read back it would stall */
             /* the shared block's cached copy when this is it (an animated copy lives in the ring: read that) */
             memcpy(&tmp, mat_ub == d->mat_ub ? gfx_matblock_cpu(d->mat_slot, mat_ub) : mat_ub, sizeof tmp);
             for (int c = 0; c < 3; c++) tmp.v[OSK_M_EMIT][c] *= (f32)tint[c] * (1.0f / 255.0f);
             tmp.v[OSK_M_EMIT][3] *= (f32)tint[3] * (1.0f / 255.0f); /* issue #4: weapon blood fades (emittance: 255) */
             memcpy(t, &tmp, sizeof tmp);
+            s_tint_ub[s_tint_next].mat = mat_ub, s_tint_ub[s_tint_next].ub = t, s_tint_ub[s_tint_next].tint = tv;
+            s_tint_next = (s_tint_next + 1u) & 3u;
             mat_ub = t;
         }
     }
@@ -1248,6 +1226,20 @@ static inline void fp_viewport_reset(void) {
     }
 }
 
+/* The fragment default uniform buffer of program `prog` (bound): n floats at `off`. */
+static void frag_default(int prog, u32 off, const f32 *v, u32 n) {
+    if ((g_gfx.bind_filter & 4u) && s_fdef.prog == prog && s_fdef.off == off && s_fdef.n == n && !memcmp(s_fdef.v, v, n * sizeof *v)) {
+        g_gfx_extra_building.ub_reuses++;
+        return;
+    }
+    void *fb = NULL;
+    s_fdef.prog = -1;
+    if (sceGxmReserveFragmentDefaultUniformBuffer(g_gfx.ctx, &fb) < 0 || !fb) return;
+    memcpy((float *)fb + off, v, n * sizeof *v);
+    memcpy(s_fdef.v, v, n * sizeof *v);
+    s_fdef.prog = prog, s_fdef.off = off, s_fdef.n = n;
+}
+
 static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, int prog, const OskFrameView *view,
                      const OskShFrame *frame_ub, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
@@ -1287,12 +1279,8 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         s_frag_dirty = 1;
     }
     if (p->cut.param) { /* T-LODHOLE: hidden-cell mask rows (the ABI's only fragment default-buffer uniform) */
-        void *fb = NULL;
-        if (sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fb) >= 0 && fb) {
-            static const f32 k_none[4] = {0, 0, 0, 0};
-            const f32 *rows = (it->lod && it->lod_cut) ? it->lod_cut->rows : k_none;
-            memcpy((float *)fb + p->cut.offset, rows, 4 * sizeof(f32));
-        }
+        static const f32 k_none[4] = {0, 0, 0, 0};
+        frag_default(prog, p->cut.offset, (it->lod && it->lod_cut) ? it->lod_cut->rows : k_none, 4);
         s_frag_dirty = 1; /* the bring-up path re-reserves its own fragment defaults */
         g_gfx_extra_building.lod_cut_draws++;
     }
@@ -1418,10 +1406,17 @@ static void mul34_palette(float *dst, const float *M, const float *bones, u32 nb
 }
 
 /* Per-draw vertex default uniform buffer: T-V3 block (cached copy or built here), or the legacy camera-relative uModel
- * [+ uBones palette]. Each call reserves a new buffer (one per sceGxmDraw). */
+ * [+ uBones palette]. Reserves a new buffer, unless the one bound was written from the same cached block for the same
+ * program: the block and the program say everything it holds (world, mesh, scale, snow; the camera is the frame's). */
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
                                  const OskFrameView *view, const f32 *blk) {
     void *vb = NULL;
+    const int whole = blk && p->draw.param && !p->cut.param;
+    if (whole && blk == s_vdef_blk && (g_gfx.bind_filter & 4u) && !g_gfx.dbg) {
+        g_gfx_extra_building.ub_reuses++;
+        return;
+    }
+    s_vdef_blk = NULL;
     if (sceGxmReserveVertexDefaultUniformBuffer(g_gfx.ctx, &vb) < 0 || !vb) {
         /* a program without a vertex default uniform buffer reached a per-draw path (never write through NULL) */
         static u32 s_logged;
@@ -1444,6 +1439,7 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
                 osk_drawblock_snow((float *)vb + p->draw.offset + OSK_D_SNOW * 4, it->world, s_snow_ramp[it->snow - 1u]);
         }
         if (p->model.param) write_model_rows((float *)vb + p->model.offset, it, m, view); /* terrain_pl4_v */
+        if (whole) s_vdef_blk = blk;
     } else {
         if (p->bones.param && !p->model.param) {
             /* OSK_SKIN_WORLD: pre-compose camera-relative world * bone[j] into uBones (0 uModel, 1 VS transform!) */
@@ -2977,7 +2973,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     n = kept;
     /* T-CPU60: the workers build the cached blocks while this thread sorts */
     if (blocks_pending) osk_jobs_par_begin_r(1, par_blk, &pc, nblk, PREP_BLK_GRAIN, 2);
-    int sorted = radix_sort(n);
+    const int sorted = osk_sort_keys(s_keys[0], s_keys[1], s_idx[0], s_idx[1], n);
     u16 *order = s_idx[sorted];
     if (rekey && !legacy) terrain_greedy(s_keys[sorted], order, n);
     if (blocks_pending) osk_jobs_par_end_r(1);
@@ -3018,6 +3014,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     memset(s_pl1_ub, 0, sizeof s_pl1_ub);     /* T-NEON2: pl1 light-reordered frame copies */
     s_draw_pl_mask = 0;
     s_draw_lset = 0;
+    defaults_forget(); /* the cached blocks and the ring are this submit's own */
+    memset(s_tint_ub, 0, sizeof s_tint_ub);
     int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
     int decals_done = 0;                /* draw_decals ran (it used to run inside draw_sky: interiors had no decals) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
@@ -3084,7 +3082,9 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
             if (pf && k + 3 < n) { /* T-V3b: item, PrepItem, submesh record and cached block of the draw 3 ahead */
                 const u32 ia = order[k + 3];
                 __builtin_prefetch(&list->items[ia]);
+                __builtin_prefetch((const u8 *)&list->items[ia] + 32);
                 __builtin_prefetch(&s_pi[ia]);
+                __builtin_prefetch((const u8 *)&s_pi[ia] + 32);
                 const u8 *sd = (const u8 *)s_pi[ia].sub_of;
                 if (sd) { __builtin_prefetch(sd); __builtin_prefetch(sd + 32); __builtin_prefetch(sd + 64); }
                 if (s_pi[ia].blk_of) {

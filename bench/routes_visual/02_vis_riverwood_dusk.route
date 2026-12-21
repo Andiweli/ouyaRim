@@ -1,0 +1,11 @@
+# Fast visual test route 2: Riverwood bridge dusk (low sun angle, long shadows, water fresnel, twilight sky).
+route vis_riverwood_dusk
+mode free
+dt 0.0333333
+warmup 3
+hour 18.5
+weather 0x0010A23B
+duration 6
+wp 0 22528 -38912 360 200 -4
+wp 3 22300 -39100 360 205 -4
+wp 6 22300 -39100 360 205 -4

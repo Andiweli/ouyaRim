@@ -1,5 +1,9 @@
 #include "game_test.h"
 
+#include "game/game_math.h"
+
+#include <osk/anim_sets.h>
+
 #define QV OSK_TERRAIN_QUAD_VERTS
 
 /* Build an OskTerrainHeader payload for cell (gx,gy). q_height gives the quantised s16 height at
@@ -257,7 +261,251 @@ static void test_slide_three_planes(void) {
     CHECK(f2[0] <= 300.f - 19.f && f2[1] >= 19.f);
 }
 
+/* ---- bodies ---- */
+static OskBody body(const char *skel, f32 x, f32 y, f32 heading, f32 inv_mass) {
+    OskBodyShape s;
+    osk_body_shape(skel, &s);
+    OskBody b;
+    memset(&b, 0, sizeof b);
+    b.pos[0] = x, b.pos[1] = y, b.heading = heading;
+    b.radius = s.radius, b.half_len = s.half_len, b.height = s.height;
+    b.inv_mass = inv_mass, b.max_move = 1e6f;
+    return b;
+}
+static f32 apart(const OskBody *a, const OskBody *b) { return hypotf(a->pos[0] - b->pos[0], a->pos[1] - b->pos[1]); }
+#define SK(d) "meshes/actors/" d "/character assets/skeleton.hkx"
+#define MAN SK("character")
+
+static void test_body_shapes(void) {
+    OskBodyShape man, s;
+    CHECK(osk_body_shape(MAN, &man) && man.cls == OSK_BODY_HUMANOID && man.radius == 22.f && man.half_len == 0.f && man.height == 128.f);
+    CHECK(osk_body_shape("meshes\\Actors\\Character\\Character Assets Female\\Skeleton_Female.nif", &s) && !memcmp(&s, &man, sizeof s));
+    CHECK(osk_body_shape(SK("frostbitespider"), &s) && s.cls == OSK_BODY_SPIDER);
+    CHECK(s.radius > 2.f * man.radius && s.height < 0.75f * man.height); /* wide and low */
+    CHECK(osk_body_shape(SK("horse"), &s) && s.cls == OSK_BODY_HORSE);
+    CHECK(s.radius > man.radius && s.radius + s.half_len > 100.f && s.height > 1.25f * man.height); /* long and tall */
+    CHECK(osk_body_shape("meshes/actors/canine/character assets wolf/skeleton.hkx", &s) && s.cls == OSK_BODY_QUADRUPED);
+    CHECK(s.height < man.height && s.half_len > 40.f);
+    CHECK(osk_body_shape(SK("bear"), &s) && s.cls == OSK_BODY_QUADRUPED && s.radius == 65.f);
+    CHECK(osk_body_shape(SK("ambient/hare"), &s) && s.cls == OSK_BODY_SMALL && s.height < 30.f);
+    CHECK(osk_body_shape(SK("mammoth"), &s) && s.cls == OSK_BODY_LARGE);
+    CHECK(osk_body_shape(SK("dragon"), &s) && s.cls == OSK_BODY_DRAGON && s.radius > 300.f);
+    CHECK(osk_body_shape(SK("dragonpriest"), &s) && s.cls == OSK_BODY_HUMANOID); /* not a dragon */
+    CHECK(osk_body_shape(SK("dwarvenspider"), &s) && s.cls == OSK_BODY_SPIDER);
+    CHECK(!osk_body_shape(SK("somemod"), &s) && !memcmp(&s, &man, sizeof s));
+    CHECK(!osk_body_shape(NULL, &s) && s.radius == 22.f);
+    /* every creature the animation sets know is in the table */
+    for (u32 i = 0; i < OSK_ANIM_SET_COUNT; i++) CHECK(osk_body_shape(kOskAnimSets[i].skeleton, &s));
+    OskCapsule c;
+    osk_body_shape(SK("horse"), &s);
+    osk_body_capsule(&s, 2.f, &c);
+    CHECK_NEAR(c.radius, 31.8f + 103.3f, 0.1f);
+    CHECK_NEAR(c.height, 338.f, 0.1f);
+}
+
+static int no_ground(void *user, u32 body, f32 p[3]) {
+    (void)p;
+    return body != *(u32 *)user;
+}
+static void test_bodies_separate(void) {
+    /* two people on one spot, far from the origin: r1 + r2 apart, each gone half the way */
+    OskBody b[6];
+    b[0] = body(MAN, 180000.f, -90000.f, 0.3f, 1.f), b[1] = body(MAN, 180000.f, -90000.f, 2.f, 1.f);
+    CHECK(osk_bodies_separate(NULL, b, 2, NULL, NULL) == 1);
+    CHECK_NEAR(apart(&b[0], &b[1]), 44.f, 0.1f);
+    CHECK_NEAR(b[0].moved, 22.f, 0.1f);
+    CHECK_NEAR(b[1].moved, 22.f, 0.1f);
+    CHECK(b[0].contact && b[1].contact);
+    CHECK(osk_bodies_separate(NULL, b, 2, NULL, NULL) == 0 && b[0].moved == 0.f); /* and there they stay */
+    /* a soldier inside a horse comes out at its flank; the heavy one hardly moves */
+    b[0] = body(SK("horse"), 0.f, 0.f, 1.f, 0.1f), b[1] = body(MAN, 30.f * sinf(1.f), 30.f * cosf(1.f), 0.f, 1.f);
+    osk_bodies_separate(NULL, b, 2, NULL, NULL);
+    f32 n[2];
+    CHECK_NEAR(osk_bodies_overlap(&b[0], &b[1], n), 0.f, 0.1f);
+    CHECK(b[1].moved > 5.f * b[0].moved);
+    /* before its nose: r1 + r2 from the end of the back */
+    b[0] = body(SK("horse"), 0.f, 0.f, 0.f, 0.f), b[1] = body(MAN, 0.f, 90.f, 0.f, 1.f);
+    osk_bodies_separate(NULL, b, 2, NULL, NULL);
+    CHECK_NEAR(b[1].pos[1], 103.3f + 22.f, 0.2f);
+    CHECK(b[0].moved == 0.f);
+    /* two horses across each other */
+    b[0] = body(SK("horse"), 0.f, 0.f, 0.f, 1.f), b[1] = body(SK("horse"), 10.f, 5.f, 1.5f, 1.f);
+    osk_bodies_separate(NULL, b, 2, NULL, NULL);
+    CHECK(osk_bodies_overlap(&b[0], &b[1], n) < 0.5f);
+    /* a rider and his horse, and one above the other, leave each other alone */
+    b[0] = body(SK("horse"), 0.f, 0.f, 0.f, 1.f), b[1] = body(MAN, 0.f, 0.f, 0.f, 1.f);
+    b[0].group = b[1].group = 7;
+    b[1].pos[2] = 96.f;
+    CHECK(osk_bodies_separate(NULL, b, 2, NULL, NULL) == 0 && b[0].moved == 0.f && b[1].moved == 0.f);
+    b[2] = body(MAN, 5.f, 0.f, 0.f, 1.f), b[2].pos[2] = 400.f; /* on the bridge over them */
+    CHECK(osk_bodies_separate(NULL, b, 3, NULL, NULL) == 0);
+    /* ... while both push a third away */
+    b[2] = body(MAN, 40.f, 0.f, 0.f, 1.f);
+    b[0].inv_mass = b[1].inv_mass = 0.f;
+    CHECK(osk_bodies_separate(NULL, b, 3, NULL, NULL) >= 1 && b[0].moved == 0.f && b[1].moved == 0.f);
+    CHECK(b[2].pos[0] >= 22.f + 31.8f - 0.1f);
+    /* a crowd on one marker */
+    for (int i = 0; i < 6; i++) b[i] = body(MAN, (f32)(i % 2), (f32)(i % 3), (f32)i, 1.f);
+    for (int k = 0; k < 40; k++) osk_bodies_separate(NULL, b, 6, NULL, NULL);
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < i; j++) CHECK(apart(&b[i], &b[j]) > 43.f);
+    /* at most max_move a call */
+    b[0] = body(MAN, 0.f, 0.f, 0.f, 1.f), b[1] = body(MAN, 10.f, 0.f, 0.f, 1.f);
+    b[0].max_move = b[1].max_move = 2.5f;
+    osk_bodies_separate(NULL, b, 2, NULL, NULL);
+    CHECK_NEAR(apart(&b[0], &b[1]), 15.f, 0.05f);
+    /* nowhere to stand: the other one goes all the way */
+    u32 stays = 0;
+    b[0].max_move = b[1].max_move = 100.f;
+    osk_bodies_separate(NULL, b, 2, no_ground, &stays);
+    CHECK(b[0].moved == 0.f);
+    CHECK_NEAR(apart(&b[0], &b[1]), 44.f, 0.1f);
+    /* walking right at someone who stands: round him, not on the spot against him */
+    b[0] = body(MAN, 0.f, 0.f, 0.f, 0.f), b[1] = body(MAN, 0.f, -60.f, 0.f, 1.f);
+    b[1].side = 0.6f;
+    f32 nearest = 1e9f;
+    for (int k = 0; k < 400 && b[1].pos[1] < 60.f; k++) {
+        b[1].pos[1] += 80.f / 60.f;
+        osk_bodies_separate(NULL, b, 2, NULL, NULL);
+        if (apart(&b[0], &b[1]) < nearest) nearest = apart(&b[0], &b[1]);
+    }
+    CHECK(b[1].pos[1] >= 60.f);
+    CHECK(nearest > 43.5f);
+}
+
+static void test_bodies_and_walls(void) {
+    /* a corridor along y, walls at x = 0 and x = 60 */
+    const f32 v[24] = {0, -500, 0, 0, 500, 0, 0, 500, 300, 0, -500, 300, 60, -500, 0, 60, 500, 0, 60, 500, 300, 60, -500, 300};
+    const u16 idx[12] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+    size_t size = osk_colshape_size(8, 4), ssize = osk_colshape_scratch_size(4);
+    void *mem = malloc(size), *scratch = malloc(ssize);
+    const OskColShape *shape = osk_colshape_build(mem, size, v, 8, idx, 4, scratch, ssize);
+    CHECK(shape != NULL);
+    OskCollisionConfig cfg = {1, 4, 256};
+    size_t ws = osk_collision_world_size(&cfg);
+    void *wm = malloc(ws);
+    OskCollisionWorld *w = osk_collision_world_init(wm, ws, &cfg);
+    CHECK(osk_collision_add_instance(w, shape, NULL, 1, 1) != 0);
+    OskBody b[2];
+    /* one by the wall, the other in him from the open side: the wall one cannot go further, the other goes */
+    b[0] = body(MAN, 22.6f, 0.f, 0.f, 1.f), b[1] = body(MAN, 30.f, 14.f, 0.f, 1.f);
+    for (int k = 0; k < 30; k++) osk_bodies_separate(w, b, 2, NULL, NULL);
+    CHECK_NEAR(apart(&b[0], &b[1]), 44.f, 0.5f);
+    for (int i = 0; i < 2; i++) CHECK(b[i].pos[0] >= 21.9f && b[i].pos[0] <= 38.1f);
+    /* straight into the wall: not through it, whatever the push */
+    b[0] = body(MAN, 25.f, 0.f, 0.f, 1.f), b[1] = body(MAN, 35.f, 0.f, 0.f, 1.f);
+    osk_bodies_separate(w, b, 2, NULL, NULL);
+    for (int i = 0; i < 2; i++) CHECK(b[i].pos[0] >= 21.9f && b[i].pos[0] <= 38.1f);
+    /* a horse that turned across: too long for the corridor, so it stands in the middle */
+    f32 p[3] = {20.f, 0.f, 0.f};
+    CHECK(osk_body_fit_walls(w, p, 1.5707963f, 103.f, 40.f));
+    CHECK_NEAR(p[0], 30.f, 0.1f);
+    /* outside, its nose in the wall: back by what is too much; its tail the same way round */
+    p[0] = 60.f + 70.f;
+    CHECK(osk_body_fit_walls(w, p, -1.5707963f, 103.f, 40.f));
+    CHECK_NEAR(p[0], 163.f, 0.1f);
+    p[0] = 60.f + 70.f;
+    CHECK(osk_body_fit_walls(w, p, 1.5707963f, 103.f, 40.f));
+    CHECK_NEAR(p[0], 163.f, 0.1f);
+    CHECK(!osk_body_fit_walls(w, p, 0.f, 103.f, 40.f));
+    free(wm), free(scratch), free(mem);
+}
+
+/* PAD07: the collision of a platform (owner 77) moves, then the player is told. */
+static u32 slab(OskCollisionWorld *w, f32 x, f32 y, f32 z) {
+    const f32 a[3] = {x - 100, y - 100, z}, b[3] = {x + 100, y - 100, z}, c[3] = {x + 100, y + 100, z}, d[3] = {x - 100, y + 100, z};
+    return test_quad(w, a, b, c, d, 77);
+}
+typedef struct Ride { OskCollisionWorld *w; OskPlayer p; u32 id; f32 at[3]; int lands, airborne; f32 lag; } Ride;
+static void ride_start(Ride *r, const OskGameSettings *s, f32 z) {
+    r->at[0] = r->at[1] = 0, r->at[2] = z, r->lands = r->airborne = 0, r->lag = 0.f;
+    r->id = slab(r->w, 0, 0, z);
+    const f32 pos[3] = {10, 20, z + 0.5f};
+    osk_player_init(&r->p, s, pos, 0);
+    test_run(&r->p, NULL, 20, 1.0f / 60, r->w);
+}
+static void ride(Ride *r, const f32 step[3], int frames, int tell, const OskInput *in) {
+    for (int i = 0; i < frames; i++) {
+        osk_collision_remove_instance(r->w, r->id);
+        gm_add(r->at, r->at, step);
+        r->id = slab(r->w, r->at[0], r->at[1], r->at[2]);
+        if (tell) osk_player_apply_platform_delta(&r->p, step);
+        osk_player_update(&r->p, in, 1.0f / 60, r->w);
+        r->lands += r->p.landed, r->airborne += !r->p.grounded;
+        f32 seen[3];
+        osk_player_render_pos(&r->p, seen);
+        r->lag = gm_maxf(r->lag, fabsf(seen[2] - r->at[2] - 0.5f));
+    }
+}
+static void test_platform_carry(void) {
+    OskGameSettings s;
+    osk_game_settings_defaults(&s);
+    Ride r;
+    r.w = test_world();
+    test_floor(r.w, -3000, -3000, 3000, 3000, -2000);
+    ride_start(&r, &s, 0);
+    CHECK(r.p.grounded && r.p.ground_owner == 77);
+    /* up, sideways and down at 240, 180 and 480 units a second: he stays where he stood on it, drawn without a lag */
+    const f32 up[3] = {0, 0, 4}, side[3] = {3, -2, 0}, down[3] = {1, 0, -8};
+    ride(&r, up, 60, 1, NULL);
+    CHECK_NEAR(r.p.pos[2], 240.5f, 0.3f);
+    ride(&r, side, 60, 1, NULL);
+    CHECK_NEAR(r.p.pos[0] - r.at[0], 10.f, 0.1f);
+    CHECK_NEAR(r.p.pos[1] - r.at[1], 20.f, 0.1f);
+    ride(&r, down, 60, 1, NULL);
+    CHECK_NEAR(r.p.pos[0] - r.at[0], 10.f, 0.1f);
+    CHECK_NEAR(r.p.pos[2], 240.5f - 480.f, 0.3f);
+    CHECK(r.p.grounded && r.p.ground_owner == 77 && r.lands == 0 && r.airborne == 0);
+    CHECK(r.lag < 0.5f && r.p.last_fall_height == 0.f);
+    /* his own steps add to it */
+    const OskInput fwd = test_forward(1);
+    const f32 y0 = r.p.pos[1] - r.at[1], x3[3] = {3, 0, 0};
+    ride(&r, x3, 10, 1, &fwd);
+    CHECK(r.p.pos[1] - r.at[1] > y0 + 15.f);
+    CHECK_NEAR(r.p.pos[0] - r.at[0], 10.f, 0.1f);
+    /* not told, or in the air: it slides away under him */
+    const f32 x0 = r.p.pos[0];
+    ride(&r, x3, 10, 0, NULL);
+    CHECK_NEAR(r.p.pos[0], x0, 0.1f);
+    OskInput jump = test_forward(0);
+    jump.buttons = jump.pressed = s.btn_jump;
+    osk_player_update(&r.p, &jump, 1.0f / 60, r.w);
+    CHECK(!r.p.grounded && r.p.ground_owner == OSK_COL_OWNER_NONE);
+    const f32 x1 = r.p.pos[0];
+    ride(&r, x3, 3, 1, NULL);
+    CHECK_NEAR(r.p.pos[0], x1, 0.1f);
+    const f32 bad[3] = {NAN, 0, 0};
+    osk_player_apply_platform_delta(&r.p, bad);
+    ride(&r, x3, 60, 0, NULL);
+    CHECK(isfinite(r.p.pos[0]) && isfinite(r.p.pos[1]) && isfinite(r.p.pos[2]));
+
+    /* a wall it passes holds him back; he is not pushed through */
+    r.w = test_world();
+    test_wall_y(r.w, 120, -500, 500, -100, 400);
+    ride_start(&r, &s, 0);
+    const f32 y3[3] = {0, 3, 0};
+    ride(&r, y3, 35, 1, NULL);
+    CHECK(r.p.pos[1] < 120.f - s.radius + 0.1f && r.p.pos[1] > 80.f - s.radius);
+    /* ... nor past it in one long step */
+    ride_start(&r, &s, 0);
+    r.p.pos[1] = 0;
+    const f32 y400[3] = {0, 400, 0};
+    osk_player_apply_platform_delta(&r.p, y400);
+    osk_player_update(&r.p, NULL, 1.0f / 60, r.w);
+    CHECK(r.p.pos[1] < 120.f - s.radius + 0.1f && r.p.pos[1] > 80.f - s.radius);
+    /* ... and a ceiling over a lift */
+    r.w = test_world();
+    test_floor(r.w, -500, -500, 500, 500, 200);
+    ride_start(&r, &s, 0);
+    ride(&r, up, (int)((200.f - s.height) / 4.f) + 3, 1, NULL);
+    CHECK(r.p.pos[2] + s.height <= 200.1f && r.p.pos[2] + s.height > 190.f);
+}
+
 int main(void) {
+    test_platform_carry();
+    test_body_shapes();
+    test_bodies_separate();
+    test_bodies_and_walls();
     test_slide_three_planes();
     test_terrain();
     test_shapes_and_instances();

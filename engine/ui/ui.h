@@ -112,6 +112,7 @@ typedef struct OskUiSettings {
     /* Appended backwards-compatibly (older settings.oss keeps defaults): */
     u32 keybinds[OSK_ACT_COUNT]; /* Vita OSK_BTN_* bit per OskControlAction */
     s32 quantity_threshold;      /* Skyrim.esm iInventoryAskQuantityAt (default 5) */
+    f32 dialogue_font_scale;     /* osk_ui_set_dialogue_font_scale */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
@@ -149,7 +150,7 @@ typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
 
 /* Format dialogue choice with (Persuade) / (Intimidate) / (Bribe: X Gold) suffix if not already present. */
 void osk_ui_talk_format_choice(const char *text, u8 tag, s32 bribe_cost, char *out, u32 cap);
-/* Skyrim.esm GMST speech check (tier: 0 VeryEasy=10, 1 Easy=40, 2 Average=55, 3 Hard=70, 4 VeryHard=80). */
+/* Skyrim.esm GLOB speech check (tier: 0 VeryEasy=10, 1 Easy=25, 2 Average=50, 3 Hard=75, 4 VeryHard=100). */
 int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amulet_bonus);
 /* Skyrim.esm GMST bribe cost (fBribeCostCurve=1.4, fBribeScale=0.5, fBribeSpeechcraftMult=0.1). */
 s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill);
@@ -205,6 +206,7 @@ typedef struct OskUiContext {
     int (*lock_has_key)(u32 ref, u32 *key_form); /* Wax Key: 1 + key form if lock has a key */
     void (*lock_quick_hands)(u32 ref, int has_perk); /* Quick Hands lockpicking hook */
     int (*rename_item)(char *buf, u32 cap); /* Enchanting custom item rename hook (1 = renamed) */
+    const struct OskPerkOwner *perks; /* the player's perk entries (game/perk_engine.h): prices; NULL = by has_perk */
 } OskUiContext;
 
 typedef struct OskUiDraw {
@@ -221,6 +223,14 @@ int osk_ui_active(void);                /* any menu open (the game should be pau
 OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *ctx, f32 dt);
 void osk_ui_draw(const OskUiDraw *d, const OskUiContext *ctx);
 OskUiSettings *osk_ui_settings(void);
+/* Size of the conversation menu's text (the choices, the spoken line, the name): 1 = the original's. Kept with the settings;
+ * used from the next line or list on. The text wraps in wider rows and never leaves the screen, so a very long choice or
+ * line is shown smaller than asked. */
+#define OSK_DIALOGUE_FONT_SCALE_MIN 0.85f
+#define OSK_DIALOGUE_FONT_SCALE_MAX 1.60f
+#define OSK_DIALOGUE_FONT_SCALE_DEFAULT 1.20f
+void osk_ui_set_dialogue_font_scale(f32 scale); /* limited to MIN..MAX; not a number = the default */
+f32 osk_ui_dialogue_font_scale(void);
 /* A question in a message box, over the game (which must pause while osk_ui_active) or over the open menu; several wait
  * their turn. fn gets the button's index. Returns 0 when boxes are off (unattended runs) or too many wait. */
 typedef void (*OskUiBoxFn)(void *user, int button);
@@ -259,11 +269,12 @@ s32 osk_ui_quantity_value(void);
 typedef struct OskUiGift {
     u32 target_ref;
     u32 target_base;
-    u32 filter_list;   /* optional FLST of accepted items, 0 = all non-quest items */
+    u32 filter_list;   /* optional FLST of accepted items or their keywords, 0 = all non-quest items */
     const char *name;
     s32 disposition;   /* current disposition (0..100), updated on gift */
     void (*on_gift)(void *user, u32 target_ref, u32 item_form, s32 count, s32 value);
     void *user;
+    int stolen;        /* 1 = stolen things can be given too */
 } OskUiGift;
 int osk_ui_open_gift(const OskUiGift *g);
 
@@ -360,6 +371,7 @@ typedef struct OskUiBarter {
     u8 opposite_sex;      /* 1 = merchant is opposite sex of player (Allure) */
     u8 invested;          /* 1 = player invested in this merchant (Fence) */
     u8 pad_b[2];
+    u32 merchant_ref;     /* the merchant, for the conditions of the player's perks (0 = unknown) */
 } OskUiBarter;
 int osk_ui_open_barter(const OskUiBarter *b);
 int osk_ui_open_container(u32 ref, u32 base, u32 kind, int owned, const char *name, f32 auto_close_s);

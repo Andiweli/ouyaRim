@@ -7,7 +7,8 @@ interiors, people, animations, sound, menus and the optional extras the game mou
   --data DIR         Skyrim's Data folder (default: Steam's usual folder). Opened READ ONLY.
   --out DIR          where the converted files go (default ~/OpenSK-Vita-install). Never the Data folder.
   --bin DIR          the converters (default: bin/ of a release, else build/host/tools/oskc of a checkout)
-  --lang LANGUAGE    text language (auto-detect English or German; choose explicitly if both are present)
+  --lang LANGUAGE    text and voice language: English, German, French, Italian, Spanish, Polish, Czech, Russian, Japanese
+                     (detected from Data/Strings; English when it is there too)
   --no-extra-voices  leave out voices_generic.osk (about 840 MB: the lines of people outside the main quests)
   --threads N        converter threads (default: all cores)
   --redo A,B         run these stages again even if they finished before (--redo all = everything)
@@ -62,16 +63,16 @@ OPTIONAL_STAGES = ["pvs"]
 #   After v0.6.0-beta: ui v3 (which harvestables are gone once picked: coin purses, hanging game), scripts v3 (scripts a
 #   reference removes from its base), doors v2 (models that rest at the end of their opening with per-part collision, set
 #   pieces that fall: the keep hallway, the cave bridge), records v6 (AOBJ: the AnimObjects of each clip; NPCA: where the
-#   head's meshes begin), actors v4 (the AnimObjects' meshes), records v7 (NPC_: aggro radius), questai v3 (DNAV, RGNR,
-#   RGNP: where one can walk between the doors, for the quest markers).
-#   records v8 (ATTA: weapons from levelled lists and outfits), actors v5 (those weapons' meshes; NPCA: the NPC_ whose
-#   inventory a look carries), anims v3 (weapon clips of draugr, skeletons, falmer and giants).
+#   head's meshes begin), actors v4 (the AnimObjects' meshes), records v7 (NPC_: aggro radius; REFL: activate parents),
+#   questai v3 (DNAV, RGNR, RGNP, TRIG).
+#   records v8 (ATTA: weapons from levelled lists and outfits), actors v5 (those weapons' meshes; NPCA: inventory),
+#   anims v3 (weapon & creature ambush clips).
 #   records v9 (ALVL: encounter zones and level modifiers of placed actors; ATTA: shields and ammunition), actors v6
 #   (those shields' meshes), anims v4 (the dwarven sphere's crossbow clips).
-#   records v10 (BODY: everybody the levelled lists may give, so the game picks and dresses them at their level), actors v7
-#   (their faces, and every piece and weapon of those lists).
-STAGE_FORMAT = {"records": 10, "scripts": 3, "doors": 2, "questai": 3, "actors": 7, "player": 4, "meshes": 2, "world": 2,
-                "world2": 2, "lodblk": 2, "anims": 4, "collision": 2, "effects": 4, "ui": 3, "audio": 3, "voices": 2,
+#   records v10 (BODY: everybody the levelled lists may give; dmdl_meshes_needed.txt), actors v7 (their faces and gear),
+#   meshes v3 / collision v3 (destruction stage models), doors v4 (PCLP/PCLS, DMDL, trap parts), audio v4 / voices v3 (xWMA rate fix).
+STAGE_FORMAT = {"records": 10, "scripts": 3, "doors": 4, "questai": 3, "actors": 7, "player": 4, "meshes": 3, "world": 2,
+                "world2": 2, "lodblk": 2, "anims": 4, "collision": 3, "effects": 4, "ui": 3, "audio": 4, "voices": 3,
                 "occmesh": 2, "physics": 4}
 
 
@@ -349,9 +350,11 @@ class Converter:
             raise StageFail(1)
         replace(tmp, self.o(name))
 
-    def mesh_lists(self, flag="--list"):
+    def mesh_lists(self, flag="--list", dmdl=False):
         args = []
-        for name in ("meshes_needed.txt", "worlds_meshes_needed.txt", "interiors_meshes_needed.txt"):
+        # dmdl: the models destroyed things turn into (records), drawn and solid but not loose
+        for name in ("meshes_needed.txt", "worlds_meshes_needed.txt", "interiors_meshes_needed.txt") + \
+                (("dmdl_meshes_needed.txt",) if dmdl else ()):
             if os.path.isfile(self.o(name)):
                 args += [flag, self.o(name)]
         return args
@@ -516,7 +519,7 @@ class Converter:
             if os.path.isfile(self.o(name)):
                 T += ["--tex-list", self.o(name)]
         self.run(self.t("osk-mesh"), "--outdir", self.out, "--data", self.data, "--variants",
-                 self.o("mesh_variants.txt"), *self.mesh_lists(), "--prefix", "meshes/sky", "--prefix",
+                 self.o("mesh_variants.txt"), *self.mesh_lists(dmdl=True), "--prefix", "meshes/sky", "--prefix",
                  "meshes/landscape/grass", "--out", self.o("meshes.osk.tmp"), "--textures", "--tex-out",
                  self.o("textures.osk.tmp"), *T, *self.th)
         self.publish("meshes.osk")
@@ -536,7 +539,7 @@ class Converter:
         self.rmtree(S)
 
     def stage_collision(self):
-        self.run(self.t("osk-collision"), "--outdir", self.out, "--data", self.data, *self.mesh_lists(), "--out",
+        self.run(self.t("osk-collision"), "--outdir", self.out, "--data", self.data, *self.mesh_lists(dmdl=True), "--out",
                  self.o("collision.osk.tmp"), *self.th)
         self.publish("collision.osk")
 
@@ -572,7 +575,8 @@ class Converter:
     def stage_audio(self):
         S = self.scratch("audio")
         # sounds, music, and the voices of the Helgen / Riverwood / Whiterun quests
-        self.run(self.t("osk-audio"), "--data", self.data, "--out", S, "--ffmpeg", self.ffmpeg)
+        self.run(self.t("osk-audio"), "--data", self.data, "--out", S, "--lang", self.lang, "--ffmpeg",
+                 self.ffmpeg)
         for name in sorted(os.listdir(S)):
             replace(S + "/" + name, self.o(name))
         self.run(self.t("osk-soundscape"), "--data", self.data, "--out", self.out, "--music", self.o("music.osk"))
@@ -589,7 +593,7 @@ class Converter:
         # every other line the actors can speak, minus voices.osk; writes voices_generic.osk.tmp and renames it itself
         self.run(self.t("osk-audio"), "--data", self.data, "--out", self.out, "--slice-voices", "--records",
                  self.o("records.osk"), "--actor-records", self.o("actor_records.osk"), "--exclude-pak",
-                 self.o("voices.osk"), "--budget-mb", "900", "--ffmpeg", self.ffmpeg)
+                 self.o("voices.osk"), "--budget-mb", "900", "--lang", self.lang, "--ffmpeg", self.ffmpeg)
 
     def stage_doors(self):
         self.run(self.t("osk-doors"), "--data", self.data, "--variants", self.o("mesh_variants.txt"), "--out",
@@ -836,6 +840,10 @@ def csv_set(s):
     return {x for x in (s or "").split(",") if x}
 
 
+# The languages Skyrim (2011) was sold in, as its string tables name them; English first (preferred when several are there).
+LANGUAGES = ("English", "German", "French", "Italian", "Spanish", "Polish", "Czech", "Russian", "Japanese")
+
+
 def has_strings(data, lang):
     target = f"skyrim_{lang}.strings".lower()
     try:
@@ -900,23 +908,25 @@ def main(argv):
     if not os.path.isfile(os.path.join(data, "Skyrim.esm")):
         die(f'no Skyrim.esm in "{data}": point --data at Skyrim\'s Data folder')
     for f in ("Update.esm", "Skyrim - Meshes.bsa", "Skyrim - Textures.bsa", "Skyrim - Animations.bsa",
-              "Skyrim - Interface.bsa", "Skyrim - Misc.bsa", "Skyrim - Sounds.bsa", "Skyrim - Voices.bsa", "Update.bsa"):
+              "Skyrim - Interface.bsa", "Skyrim - Misc.bsa", "Skyrim - Sounds.bsa", "Update.bsa"):
         if not os.path.isfile(os.path.join(data, f)):
             die(f'"{data}" has no "{f}". OpenSK-Vita needs Skyrim (2011) with its original archives.')
     # Select the localized text tables before doing any expensive conversion. Skyrim's English and German archives may
     # coexist; allow an explicit choice in that case.
     lang = a["lang"]
     if not lang:
-        if has_strings(data, "English"):
-            lang = "English"
-            if has_strings(data, "German"):
-                print("convert_all: English and German strings found; using English (pass --lang German to select "
-                      "German)", file=sys.stderr, flush=True)
-        elif has_strings(data, "German"):
-            lang = "German"
-        else:
-            die(f"no English or German Skyrim string table found in {data}/Strings; specify --lang LANGUAGE if using "
-                "another language")
+        found = [x for x in LANGUAGES if has_strings(data, x)]
+        if not found:
+            die(f"no Skyrim string table of a known language found in {data}/Strings; specify --lang LANGUAGE")
+        if len(found) > 1 and found[0] != "English":
+            die(f"{', '.join(found)} strings found in {data}/Strings; choose one with --lang LANGUAGE")
+        lang = found[0]
+        if len(found) > 1:
+            print(f"convert_all: {' and '.join(found)} strings found; using English (pass --lang {found[1]} to select "
+                  f"{found[1]})", file=sys.stderr, flush=True)
+    # "Skyrim - Voices.bsa" in the game's one language, or an archive of the chosen one (osk-audio --lang opens both)
+    if not any(re.fullmatch(r"skyrim - voices([ _-].*)?\.bsa", n.lower()) for n in os.listdir(data)):
+        die(f'"{data}" has no "Skyrim - Voices.bsa". OpenSK-Vita needs Skyrim (2011) with its original archives.')
     if not has_strings(data, lang):
         die(f"no Skyrim_{lang}.STRINGS found in {data}/Strings")
     out = a["out"]

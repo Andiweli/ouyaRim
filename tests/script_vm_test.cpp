@@ -292,6 +292,22 @@ static std::vector<Obj> make_scripts() {
         Obj o;
         o.name = "ChildScript";
         o.parent = "TestScript";
+        o.vars = {{"Int", "limit_v", N(0)}, {"Int", "slow_v", N(0)}, {"Int", "sets", N(0)}};
+        Prop lim;  // a full property: its Set keeps 1..100 and turns anything else into 1 (TrapTriggerBase.TriggerCount)
+        lim.type = "Int", lim.name = "Limit", lim.flags = 3;
+        lim.get.ret = "Int";
+        lim.get.code = {op(RET, {I("limit_v")})};
+        lim.set.params = {{"Int", "value"}};
+        lim.set.locals = {{"Bool", "::b"}};
+        lim.set.code = {op(IADD, {I("sets"), I("sets"), N(1)}), op(CMP_LE, {I("::b"), I("value"), N(100)}), op(JMPF, {I("::b"), N(3)}),
+                        op(ASSIGN, {I("limit_v"), I("value")}), op(JMP, {N(2)}), op(ASSIGN, {I("limit_v"), N(1)})};
+        o.props.push_back(lim);
+        Prop slow = lim;  // ... and one whose Set waits
+        slow.name = "Slow";
+        slow.get.code = {op(RET, {I("slow_v")})};
+        slow.set.locals = {};
+        slow.set.code = {call(CALLSTATIC, {I("utility"), I("Wait"), I("::NoneVar")}, {F(1.0f)}), op(ASSIGN, {I("slow_v"), I("value")})};
+        o.props.push_back(slow);
         State d;
         Fn f;
         f.name = "Add";
@@ -310,6 +326,58 @@ static std::vector<Obj> make_scripts() {
         lazy.locals = {{"Int", "::temp0"}};
         lazy.code = {call(CALLSTATIC, {I("LazyScript"), I("Twice"), I("::temp0")}, {N(21)}), report(I("::temp0"))};
         d.fns.push_back(lazy);
+        Fn trap;  // the longest vanilla event: ten arguments of every kind
+        trap.name = "OnTrapHit";
+        trap.params = {{"ObjectReference", "akTarget"}, {"Float", "afXVel"}, {"Float", "afYVel"}, {"Float", "afZVel"}, {"Float", "afXPos"},
+                       {"Float", "afYPos"}, {"Float", "afZPos"}, {"Int", "aeMaterial"}, {"Bool", "abInitialHit"}, {"Int", "aeMotionType"}};
+        for (const auto &p : trap.params) trap.code.push_back(report(I(p.second.c_str())));
+        d.fns.push_back(trap);
+        Fn full;  // as many as the queue holds
+        full.name = "OnFull";
+        for (int i = 0; i < OSK_SCRIPT_MAX_EVENT_ARGS; i++) {
+            full.params.push_back({"Int", "p" + std::to_string(i)});
+            full.code.push_back(report(I(full.params.back().second.c_str())));
+        }
+        d.fns.push_back(full);
+        o.states.push_back(d);
+        v.push_back(o);
+    }
+    {  // NoneScript: where a None came from (the data, or a script that cleared the value)
+        Obj o;
+        o.name = "NoneScript";
+        o.parent = "ObjectReference";
+        for (const char *n : {"Unset", "Filled"}) {
+            const std::string var = std::string("::") + n + "_var";
+            o.vars.push_back({"TestScript", var, None()});
+            Prop p;
+            p.type = "TestScript", p.name = n, p.flags = 7, p.autovar = var;
+            o.props.push_back(p);
+        }
+        State d;
+        auto use = [](const char *name, const char *var) {
+            Fn f;
+            f.name = name;
+            f.locals = {{"Int", "::i"}};
+            f.code = {op(PROPGET, {I("Count"), I(var), I("::i")})};
+            return f;
+        };
+        d.fns.push_back(use("UseUnset", "::Unset_var"));
+        d.fns.push_back(use("UseFilled", "::Filled_var"));
+        Fn clear;  // a function of the class writes it: None may be the engine's fault
+        clear.name = "Clear";
+        clear.code = {op(ASSIGN, {I("::Filled_var"), None()})};
+        d.fns.push_back(clear);
+        Fn cast;  // a cast to a script the object does not have
+        cast.name = "UseCast";
+        cast.params = {{"ObjectReference", "ref"}};
+        cast.locals = {{"TestScript", "::t"}, {"Int", "::i"}};
+        cast.code = {op(CAST, {I("::t"), I("ref")}), op(PROPGET, {I("Count"), I("::t"), I("::i")})};
+        d.fns.push_back(cast);
+        Fn say;
+        say.name = "Say";
+        say.params = {{"Int", "n"}};
+        say.code = {report(I("n"))};
+        d.fns.push_back(say);
         o.states.push_back(d);
         v.push_back(o);
     }
@@ -905,7 +973,11 @@ static void test_audit_fixes() {
         o.parent = "Form";
         o.vars = {{"Int[]", "::BigArr_var", None()}, {"Int", "::Sentinel_var", N(0)}, {"Int", "ticks", N(0)},
                   {"Int", "ov_add", N(0)}, {"Int", "ov_sub", N(0)}, {"Int", "ov_mul", N(0)}, {"Int", "ov_neg", N(0)},
-                  {"Int", "call_res", N(0)}, {"Int", "wait_done", N(0)}};
+                  {"Int", "call_res", N(0)}, {"Int", "wait_done", N(0)}, {"Actor", "::Who_var", None()}};
+        {
+            Prop p; p.type = "Actor"; p.name = "Who"; p.flags = 7; p.autovar = "::Who_var";
+            o.props.push_back(p);
+        }
         {
             Prop p; p.type = "Int[]"; p.name = "BigArr"; p.flags = 7; p.autovar = "::BigArr_var";
             o.props.push_back(p);
@@ -1066,6 +1138,30 @@ static void test_audit_fixes() {
         osk_script_vm_destroy(vm2);
     }
 
+    // 2b. The object resolver: a property the data fills with a form of another kind than the property's class (an
+    //     ActorBase in an Actor property: a unique NPC_'s reference) gets what the host maps it to; the rest is kept.
+    {
+        auto [vm, mem] = make_vm();
+        static u32 s_cls_seen;
+        s_cls_seen = 0;
+        const u32 actor_cls = osk_script_name(vm, "Actor");
+        osk_script_set_object_resolver(vm, [](void *u, u32 form, u32 cls) -> u32 {
+            s_cls_seen = cls;
+            return form == 0x500 && cls == *(const u32 *)u ? 0x600u : 0u;
+        }, (void *)&actor_cls);
+        OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        OskScriptValue r{};
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Who"), osk_script_obj(0x500, 0)) == OSK_OK);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "::Who_var"), &r) == OSK_OK && r.v.u == 0x600 && s_cls_seen == actor_cls);
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Who"), osk_script_obj(0x501, 0)) == OSK_OK);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "::Who_var"), &r) == OSK_OK && r.v.u == 0x501);
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Who"), osk_script_obj(0x500, 3)) == OSK_OK); // an alias: kept
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "::Who_var"), &r) == OSK_OK && r.v.u == 0x500 && r.aux == 3);
+        s_cls_seen = 0;
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Sentinel"), osk_script_int(5)) == OSK_OK && s_cls_seen == 0);
+        osk_script_vm_destroy(vm);
+    }
+
     // 3. Item 9: Loop cap on backward OP_JMPT and OP_JMPF
     {
         auto [vm, mem] = make_vm();
@@ -1161,6 +1257,324 @@ static void test_audit_fixes() {
     }
 }
 
+// The clocks a script can register on: OnUpdate (game seconds), OnUpdateGameTime (hours of the game's clock), each with
+// its Unregister, and the real clock and the menu flag scripts ask for.
+static void test_timers_and_clocks() {
+    Env e;
+    for (auto &o : [] {
+             std::vector<Obj> v;
+             Obj fo;
+             fo.name = "Form";
+             State fs;
+             for (const char *n : {"RegisterForSingleUpdate", "RegisterForUpdate", "RegisterForSingleUpdateGameTime", "RegisterForUpdateGameTime"})
+                 fs.fns.push_back(native_fn(n, "None", {{"Float", "t"}}, false));
+             for (const char *n : {"UnregisterForUpdate", "UnregisterForUpdateGameTime"}) fs.fns.push_back(native_fn(n, "None", {}, false));
+             fo.states.push_back(fs);
+             v.push_back(fo);
+             Obj ut;
+             ut.name = "Utility";
+             State us;
+             us.fns.push_back(native_fn("GetCurrentRealTime", "Float", {}, true));
+             us.fns.push_back(native_fn("IsInMenuMode", "Bool", {}, true));
+             ut.states.push_back(us);
+             v.push_back(ut);
+             Obj t;
+             t.name = "Clock";
+             t.parent = "Form";
+             t.vars = {{"Int", "ticks", N(0)}, {"Int", "hours", N(0)}, {"Float", "real", F(-1.f)}, {"Bool", "menu", B(false)}};
+             State s;
+             auto add = [&](const char *name, std::vector<std::pair<std::string, std::string>> params, std::vector<Ins> code) {
+                 Fn f;
+                 f.name = name;
+                 f.params = std::move(params);
+                 f.locals = {{"None", "::n"}};
+                 f.code = std::move(code);
+                 s.fns.push_back(f);
+             };
+             add("OnUpdate", {}, {op(IADD, {I("ticks"), I("ticks"), N(1)})});
+             add("OnUpdateGameTime", {}, {op(IADD, {I("hours"), I("hours"), N(1)})});
+             const char *fwd[][2] = {{"Once", "RegisterForSingleUpdate"}, {"Every", "RegisterForUpdate"}, {"OnceGT", "RegisterForSingleUpdateGameTime"}, {"EveryGT", "RegisterForUpdateGameTime"}};
+             for (auto &f : fwd) add(f[0], {{"Float", "t"}}, {call(CALLMETHOD, {I(f[1]), I("self"), I("::n")}, {I("t")})});
+             add("Stop", {}, {call(CALLMETHOD, {I("UnregisterForUpdate"), I("self"), I("::n")}, {})});
+             add("StopGT", {}, {call(CALLMETHOD, {I("UnregisterForUpdateGameTime"), I("self"), I("::n")}, {})});
+             add("Ask", {}, {call(CALLSTATIC, {I("Utility"), I("GetCurrentRealTime"), I("real")}, {}), call(CALLSTATIC, {I("Utility"), I("IsInMenuMode"), I("menu")}, {})});
+             t.states.push_back(s);
+             v.push_back(t);
+             return v;
+         }()) {
+        Writer w;
+        auto bytes = w.build(o);
+        auto f = std::make_unique<pex::File>();
+        std::string err;
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        e.comp.add(std::move(f));
+    }
+    std::string err;
+    CHECK(e.comp.compile(&err));
+    for (auto *c : e.comp.classes()) e.by_id[c->name_id] = c;
+    e.index = e.comp.index_payload();
+    auto make = [&](std::vector<u8> &mem) {
+        mem.assign(2u << 20, 0);
+        OskScriptConfig cfg{};
+        cfg.mem = mem.data(), cfg.mem_size = mem.size();
+        cfg.max_instances = 16, cfg.max_stacks = 8, cfg.max_strings = 64, cfg.max_arrays = 8, cfg.max_timers = 16;
+        cfg.load_class = loader, cfg.loader_user = &e;
+        return osk_script_vm_create(&cfg, e.index.data(), (u32)e.index.size());
+    };
+    e.vm = make(e.mem);
+    CHECK(e.vm != nullptr);
+    if (!e.vm) return;
+    const OskScriptInst a = osk_script_instance_create(e.vm, 0x500, 0, nm(e, "Clock")), b = osk_script_instance_create(e.vm, 0x501, 0, nm(e, "Clock"));
+    CHECK(a && b);
+    double hours = 100.0;
+    auto sec = [&](f32 dt) { osk_script_run(e.vm, dt, 0, 0); };
+    auto clock = [&](double h) { osk_script_set_game_hours(e.vm, hours += h); osk_script_run(e.vm, 0.f, 0, 0); osk_script_run(e.vm, 0.f, 0, 0); };
+    auto tell = [&](OskScriptInst in, const char *fn, f32 t) { OskScriptValue v = osk_script_float(t); osk_script_call(e.vm, in, nm(e, fn), &v, 1); sec(0.f); };
+    auto stop = [&](OskScriptInst in, const char *fn) { osk_script_call(e.vm, in, nm(e, fn), nullptr, 0); sec(0.f); };
+    auto ticks = [&](OskScriptInst in) { return var_i(e, in, "ticks"); };
+    auto hrs = [&](OskScriptInst in) { return var_i(e, in, "hours"); };
+    clock(0.0);
+
+    // RegisterForSingleUpdateGameTime: once, when the game's clock gets there; real seconds do not matter
+    tell(a, "OnceGT", 2.f);
+    CHECK(osk_script_next_game_timer(e.vm, 0x500) == 102.0 && osk_script_next_game_timer(e.vm, 0x501) < 0);
+    sec(60.f);
+    clock(1.9);
+    CHECK(hrs(a) == 0);
+    clock(0.2);
+    CHECK(hrs(a) == 1 && hrs(b) == 0 && ticks(a) == 0);
+    clock(10.0);
+    CHECK(hrs(a) == 1 && osk_script_next_game_timer(e.vm, 0) < 0);
+
+    // RegisterForUpdateGameTime: again and again, until UnregisterForUpdateGameTime; another object's goes on
+    tell(a, "EveryGT", 1.f), tell(b, "EveryGT", 1.f);
+    for (int i = 0; i < 3; i++) clock(1.01);
+    CHECK(hrs(a) == 4 && hrs(b) == 3);
+    stop(a, "Stop"); // the other kind of registration
+    clock(1.01);
+    CHECK(hrs(a) == 5 && hrs(b) == 4);
+    stop(a, "StopGT");
+    for (int i = 0; i < 3; i++) clock(1.01);
+    CHECK(hrs(a) == 5 && hrs(b) == 7);
+    stop(b, "StopGT");
+
+    // UnregisterForUpdate: a pending single one, and a repeating one; the game-time one stays
+    tell(a, "Once", 1.f), tell(b, "Once", 1.f);
+    stop(a, "Stop");
+    sec(1.1f), sec(0.f);
+    CHECK(ticks(a) == 0 && ticks(b) == 1);
+    sec(5.f), sec(0.f);
+    CHECK(ticks(b) == 1);
+    tell(a, "Every", 0.5f), tell(a, "OnceGT", 1.f);
+    for (int i = 0; i < 4; i++) sec(0.51f);
+    sec(0.f);
+    CHECK(ticks(a) == 4);
+    stop(a, "StopGT");
+    sec(0.51f), sec(0.f);
+    CHECK(ticks(a) == 5);
+    clock(2.0);
+    CHECK(hrs(a) == 5);
+    tell(a, "OnceGT", 1.f), stop(a, "Stop");
+    sec(5.f), sec(0.f);
+    CHECK(ticks(a) == 5);
+    clock(1.1);
+    CHECK(hrs(a) == 6);
+
+    // the timers are in the save: a loaded game goes on where it was, with those that were taken back gone
+    tell(a, "OnceGT", 3.f), tell(b, "EveryGT", 1.f), stop(b, "StopGT");
+    std::vector<u8> save(64 * 1024);
+    const u32 n = osk_script_save(e.vm, save.data(), (u32)save.size());
+    CHECK(n > 0);
+    std::vector<u8> mem2;
+    OskScriptVM *first = e.vm, *vm2 = make(mem2);
+    osk_script_set_game_hours(vm2, hours); // as osk_quest_load does: the timers are saved as what is left of them
+    CHECK(vm2 && osk_script_load(vm2, save.data(), n) == OSK_OK);
+    e.vm = vm2;
+    const OskScriptInst a2 = osk_script_instance_find(vm2, 0x500, 0, nm(e, "Clock")), b2 = osk_script_instance_find(vm2, 0x501, 0, nm(e, "Clock"));
+    clock(2.5);
+    CHECK(hrs(a2) == 6);
+    clock(1.0);
+    CHECK(hrs(a2) == 7 && hrs(b2) == 7);
+    e.vm = first;
+
+    // Utility.GetCurrentRealTime / IsInMenuMode: real seconds also pass in a menu, game seconds and Waits do not
+    auto real = [&] {
+        osk_script_call(e.vm, a, nm(e, "Ask"), nullptr, 0);
+        osk_script_run(e.vm, 0.f, 0, 0);
+        OskScriptValue v{};
+        osk_script_instance_get_var(e.vm, a, nm(e, "real"), &v);
+        return v.v.f;
+    };
+    const f32 r0 = real();
+    CHECK(r0 > 0.f && var_i(e, a, "menu") == 0);
+    sec(1.5f);
+    CHECK(std::fabs(real() - r0 - 1.5f) < 1e-3f);
+    const double t0 = osk_script_time(e.vm);
+    osk_script_set_menu_mode(e.vm, 1);
+    osk_script_tick_real(e.vm, 2.f);
+    CHECK(std::fabs(real() - r0 - 3.5f) < 1e-3f && var_i(e, a, "menu") == 1 && osk_script_time(e.vm) == t0);
+    osk_script_set_menu_mode(e.vm, 0);
+    CHECK(std::fabs(real() - r0 - 3.5f) < 1e-3f && var_i(e, a, "menu") == 0);
+    osk_script_vm_destroy(vm2);
+    osk_script_vm_destroy(e.vm);
+}
+
+// Events with as many arguments as the longest vanilla ones have: through the queue, behind classes that are still
+// loading, and through a save made while they wait.
+static void test_long_events() {
+    OskScriptValue trap[10], full[OSK_SCRIPT_MAX_EVENT_ARGS + 1];
+    trap[0] = osk_script_obj(0x14, 0);
+    for (int i = 1; i < 7; i++) trap[i] = osk_script_float(1.5f * (f32)i);
+    trap[7] = osk_script_int(3), trap[8] = osk_script_bool(1), trap[9] = osk_script_int(4);
+    for (int i = 0; i <= OSK_SCRIPT_MAX_EVENT_ARGS; i++) full[i] = osk_script_int(100 + i);
+    std::vector<s32> want;
+    for (const auto &v : trap) want.push_back(v.v.i);
+    for (int i = 0; i < OSK_SCRIPT_MAX_EVENT_ARGS; i++) want.push_back(100 + i);
+    const OskScriptValue ref = osk_script_obj(0x3000, 0);
+    auto send = [&](Env &e) {
+        CHECK(osk_script_send_event(e.vm, ref, nm(e, "OnTrapHit"), trap, 10) == OSK_OK);
+        CHECK(osk_script_send_event(e.vm, ref, nm(e, "OnFull"), full, OSK_SCRIPT_MAX_EVENT_ARGS) == OSK_OK);
+    };
+    Env e;
+    CHECK(setup(e));
+    auto bind = make_bindings(e, 0x3000);
+    CHECK(osk_script_attach_bound(e.vm, bind.data(), 0x3000) == 1);
+    CHECK(osk_script_send_event(e.vm, ref, nm(e, "OnFull"), full, OSK_SCRIPT_MAX_EVENT_ARGS + 1) != OSK_OK); // one too many is refused
+    send(e);
+    std::vector<u8> save(64 * 1024);
+    const u32 n = osk_script_save(e.vm, save.data(), (u32)save.size()); // both still in the queue
+    CHECK(n > 0);
+    osk_script_run(e.vm, 0.f, 0, 0);
+    CHECK(e.reports == want);
+    Env e2;
+    CHECK(setup(e2));
+    CHECK(osk_script_load(e2.vm, save.data(), n) == OSK_OK);
+    osk_script_run(e2.vm, 0.f, 0, 0);
+    CHECK(e2.reports == want);
+    g_arrived.clear(), g_requested.clear();
+    Env e3;
+    CHECK(setup(e3, 4 << 20, true));
+    osk_script_set_async_classes(e3.vm, 1);
+    auto bind3 = make_bindings(e3, 0x3000);
+    CHECK(osk_script_attach_bound(e3.vm, bind3.data(), 0x3000) == 0);
+    send(e3);
+    for (int i = 0; i < 10; i++) osk_script_run(e3.vm, 0.f, 0, 0), arrive();
+    CHECK(e3.reports == want);
+}
+
+// A placed value of a property with a Set function goes through that function at attach (the reference's after its base's),
+// before the script's first event, also with every thread busy, and again when the bindings are applied anew.
+static void test_bound_setters() {
+    struct Bind {
+        OskScrBindHeader h;
+        OskScrBindForm f[2];
+        OskScrBindAttach a[2];
+        OskScrBindProp p[4];
+    };
+    auto bindings = [](Env &e, s32 base_limit, s32 ref_limit, s32 slow) {
+        Bind b{};
+        b.h.magic = OSK_SCR_MAGIC_BIND, b.h.version = OSK_SCR_VERSION, b.h.size = sizeof b;
+        b.h.form_count = 2, b.h.form_off = offsetof(Bind, f);
+        for (u32 i = 0; i < 2; i++) {
+            b.f[i].form_id = i ? 0x2000 : 0x1000, b.f[i].kind = OSK_SCR_BK_REFR;
+            b.f[i].attach_count = 1, b.f[i].attach_off = (u32)(offsetof(Bind, a) + i * sizeof b.a[0]);
+            b.a[i].class_name = nm(e, "ChildScript");
+            b.a[i].prop_count = i ? 2 : 1, b.a[i].prop_off = (u32)(offsetof(Bind, p) + i * sizeof b.p[0]);
+        }
+        b.p[0].name = nm(e, "Limit"), b.p[0].value = osk_script_int(base_limit);
+        b.p[1].name = nm(e, "Limit"), b.p[1].value = osk_script_int(ref_limit);
+        b.p[2].name = nm(e, "Slow"), b.p[2].value = osk_script_int(slow);
+        std::vector<u8> v(sizeof b);
+        std::memcpy(v.data(), &b, sizeof b);
+        return v;
+    };
+    Env e;
+    CHECK(setup(e));
+    auto bind = bindings(e, 12, 34, 56);
+    CHECK(osk_script_attach_reference(e.vm, bind.data(), 0x2000, 0x1000) == 2);
+    const OskScriptInst in = osk_script_instance_find(e.vm, 0x2000, 0, nm(e, "ChildScript"));
+    CHECK(in && var_i(e, in, "limit_v") == 34 && var_i(e, in, "sets") == 2);  // at once, no osk_script_run
+    CHECK(var_i(e, in, "slow_v") == 0);
+    osk_script_run(e.vm, 0.f, 0, 0);
+    CHECK(var_i(e, in, "slow_v") == 0);
+    osk_script_run(e.vm, 1.5f, 0, 0);
+    CHECK(var_i(e, in, "slow_v") == 56);  // a Set that waits goes on as any thread
+    osk_script_reinit_object(e.vm, 0x2000, 0);
+    CHECK(var_i(e, in, "limit_v") == 0);
+    osk_script_reapply_bound(e.vm, bind.data(), 0x2000);
+    CHECK(var_i(e, in, "limit_v") == 34);
+    osk_script_run(e.vm, 1.5f, 0, 0);
+    auto over = bindings(e, 1, 500, 0);
+    osk_script_reapply_bound(e.vm, over.data(), 0x2000);
+    CHECK(var_i(e, in, "limit_v") == 1);  // the function's own rule
+    osk_script_run(e.vm, 1.5f, 0, 0);
+    Env e2;  // all 8 threads waiting
+    CHECK(setup(e2));
+    const OskScriptInst busy = osk_script_instance_create(e2.vm, 0x3000, 0, nm(e2, "TestScript"));
+    while (osk_script_call(e2.vm, busy, nm(e2, "Latent"), nullptr, 0)) {}
+    osk_script_run(e2.vm, 0.f, 0, 0);
+    auto bind2 = bindings(e2, 12, 34, 56);
+    CHECK(osk_script_attach_reference(e2.vm, bind2.data(), 0x2000, 0x1000) == 2);
+    const OskScriptInst in2 = osk_script_instance_find(e2.vm, 0x2000, 0, nm(e2, "ChildScript"));
+    CHECK(in2 && var_i(e2, in2, "limit_v") == 34 && var_i(e2, in2, "slow_v") == 56);  // the spare thread does not wait
+    OskScriptStats st;
+    osk_script_stats(e.vm, &st);
+    CHECK(st.errors == 0);
+    osk_script_stats(e2.vm, &st);
+    CHECK(st.errors == 0);
+}
+
+// Using None is the engine's error only when the data did not say None: a property nobody fills and no function writes, and
+// a cast to a script the object does not have, fail in the original game too and are counted apart.
+static void test_none_from_data() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.vm) return;
+    const OskScriptInst in = osk_script_instance_create(e.vm, 0x5000, 0, nm(e, "NoneScript"));
+    const OskScriptInst other = osk_script_instance_create(e.vm, 0x5001, 0, nm(e, "NoneScript"));
+    CHECK(in && other);
+    auto use = [&](const char *fn, const OskScriptValue *a, u32 n, u32 &errors, u32 &defects) {
+        OskScriptStats b, c;
+        osk_script_stats(e.vm, &b);
+        CHECK(osk_script_call(e.vm, in, nm(e, fn), a, n));
+        osk_script_run(e.vm, 0.f, 0, 0);
+        osk_script_stats(e.vm, &c);
+        errors = (u32)(c.errors - b.errors), defects = (u32)(c.script_defects - b.script_defects);
+    };
+    u32 err = 0, def = 0;
+    use("UseUnset", nullptr, 0, err, def);
+    CHECK(err == 0 && def == 1);
+    use("UseFilled", nullptr, 0, err, def);
+    CHECK(err == 1 && def == 0);
+    use("Clear", nullptr, 0, err, def);
+    use("UseFilled", nullptr, 0, err, def);
+    CHECK(err == 1 && def == 0);
+    const OskScriptValue ref = osk_script_obj(0x5001, 0);
+    use("UseCast", &ref, 1, err, def);
+    CHECK(err == 0 && def == 1);
+}
+
+// New threads begin in the order they were made, whatever object they are on and wherever the scheduler's turn is.
+static void test_start_order() {
+    Env e;
+    CHECK(setup(e));
+    if (!e.vm) return;
+    OskScriptInst in[3];
+    for (u32 i = 0; i < 3; i++) in[i] = osk_script_instance_create(e.vm, 0x6000 + i, 0, nm(e, "NoneScript"));
+    osk_script_run(e.vm, 0.f, 0, 0);
+    for (u32 round = 0; round < 12; round++) {
+        e.reports.clear();
+        const u32 n = 2 + round % 5;
+        for (u32 i = 0; i < n; i++) {
+            const OskScriptValue v = osk_script_int((s32)i);
+            CHECK(osk_script_call(e.vm, in[(round + i * 2) % 3], nm(e, "Say"), &v, 1));
+        }
+        osk_script_run(e.vm, 0.f, 0, 0);
+        CHECK(e.reports.size() == n);
+        for (u32 i = 0; i < e.reports.size(); i++) CHECK(e.reports[i] == (s32)i);
+    }
+}
+
 int main() {
     test_reader();
     Env e;
@@ -1172,7 +1586,12 @@ int main() {
     test_threads(e);
     test_parity(e);
     test_async_classes();
+    test_long_events();
+    test_bound_setters();
+    test_none_from_data();
+    test_start_order();
     test_audit_fixes();
+    test_timers_and_clocks();
     bench(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");

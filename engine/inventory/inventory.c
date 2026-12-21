@@ -1,4 +1,5 @@
 /* Inventories, the player's equipment, consumables, poisons, runtime enchantments and the INVT save blob. */
+#include "game/play_perks.h"
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
 
@@ -7,6 +8,8 @@
 #include <string.h>
 
 #include "core/log.h"
+
+#define MAX_COUNT 0x3FFFFFFF
 
 /* ------------------------------------------------------------------ generic inventory */
 void osk_inv_init(OskInventory *inv, OskInvStack *storage, u32 cap) {
@@ -58,7 +61,7 @@ s32 inv_add_id(OskInventory *inv, u32 form, s32 count, u16 flags, u32 id) {
     } else if (id && inv_xid(&inv->s[i]) != id) {
         inv_xd_free(id);
     }
-    if (inv->s[i].count > 0x3FFFFFFF - count) count = 0x3FFFFFFF - inv->s[i].count;
+    if (count > MAX_COUNT - inv->s[i].count) count = MAX_COUNT - inv->s[i].count;
     inv->s[i].count += count;
     inv->revision++;
     return count;
@@ -147,8 +150,12 @@ f32 osk_inv_weight(const OskInventory *inv) {
     return w;
 }
 
+static const OskPerkOwner *s_perks;
+void osk_inv_set_perks(const OskPerkOwner *o) { s_perks = o; }
+
 f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weightless_light) {
     f32 w = 0.f;
+    const OskPerkOwner *po = s_perks && inv == osk_inv_player() ? s_perks : NULL;
     for (u32 i = 0; inv && i < inv->n; i++) {
         if (inv->s[i].kind == OSK_ITEM_GOLD) continue;
         OskItemInfo it;
@@ -157,6 +164,7 @@ f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weig
         if ((inv->s[i].flags & OSK_INVF_EQUIPPED) && it.kind == OSK_ITEM_ARMOR && cnt > 0) {
             int free_worn = (it.armor_type == 1 && weightless_heavy) || (it.armor_type == 0 && weightless_light);
             if (free_worn) cnt -= 1;
+            else if (po) cnt -= 1, w += osk_pperk_armor_weight(po, osk_item_base(inv->s[i].form), it.weight); /* the worn one alone */
         }
         if (cnt > 0) w += it.weight * (f32)cnt;
     }
@@ -241,7 +249,7 @@ static int rejoin(OskInventory *inv, int idx) {
     const u16 key = s->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST);
     for (u32 i = 0; i < inv->n; i++) {
         OskInvStack *o = &inv->s[i];
-        if ((int)i == idx || o->form != s->form || (o->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) != key || !inv_xd_equal(inv_xid(o), inv_xid(s))) continue;
+        if ((int)i == idx || o->form != s->form || (o->flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST)) != key || !inv_xd_equal(inv_xid(o), inv_xid(s)) || o->count > MAX_COUNT - s->count) continue;
         o->count += s->count;
         o->flags |= s->flags & (OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
         inv_xd_free(inv_xid(s));
@@ -272,6 +280,25 @@ int osk_inv_set_extra(OskInventory *inv, u32 idx, const OskItemExtra *x) {
     inv->revision++;
     if (inv->s[at].flags & OSK_INVF_EQUIPPED) inv_player_mark_dirty();
     return x && x->has && !inv_xid(&inv->s[at]) ? -1 : at;
+}
+
+int osk_inv_remake(OskInventory *inv, u32 idx, u32 form, u32 drop) {
+    if (!inv || !form || idx >= inv->n) return -1;
+    int at = isolate(inv, idx, -1);
+    OskInvStack *s = &inv->s[at];
+    if (s->count != 1) return -1;
+    OskItemExtra x;
+    if (osk_inv_stack_extra(s, &x) & drop) {
+        x.has &= ~drop;
+        inv_set_xid(s, inv_xd_set(inv_xid(s), &x));
+    }
+    s->form = form;
+    const u8 k = osk_items_kind(form);
+    if (k) s->kind = k;
+    at = rejoin(inv, at);
+    inv->revision++;
+    if (inv->s[at].flags & OSK_INVF_EQUIPPED) inv_player_mark_dirty();
+    return at;
 }
 
 static void apply_extra(const OskInvStack *s, OskItemInfo *it) {
@@ -632,7 +659,7 @@ void osk_inv_equip_stats(OskInvEquipStats *o) {
         } else if (it.kind == OSK_ITEM_ARMOR) {
             o->armor_rating += it.armor_rating;
             if (it.armor_rating > 0.f) o->armor_pieces++;
-            o->equip_weight += it.weight;
+            o->equip_weight += osk_pperk_armor_weight(s_perks, osk_item_base(s->form), it.weight);
             if (it.biped & (1u << 9)) o->shield = s->form;
             else if (o->worn_count < OSK_INV_WORN_MAX) o->worn[o->worn_count++] = s->form;
         } else if (it.kind == OSK_ITEM_AMMO) {
@@ -898,7 +925,9 @@ OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form) {
     osk_inv_stack_extra(&P.inv.s[at], &x);
     x.has |= OSK_XD_POISON;
     x.poison = poison_form;
-    x.poison_doses = player_has_perk(PERK_CONCENTRATED_POISON) ? 2u : 1u;
+    const u32 doses = s_perks ? osk_pperk_poison_doses(s_perks, osk_item_base(weapon_form), osk_item_base(poison_form))
+                              : player_has_perk(PERK_CONCENTRATED_POISON) ? 2u : 1u;
+    x.poison_doses = (u8)(doses > 255u ? 255u : doses);
     if (!(osk_inv_stack_extra(&P.inv.s[set_extra(&P.inv, at, -1, &x)], NULL) & OSK_XD_POISON)) return OSK_ERR_GENERIC;
     P.inv.revision++;
     osk_inv_remove(&P.inv, poison_form, 1);
@@ -922,6 +951,7 @@ OskResult osk_inv_use(u32 form) {
     if (it.kind == OSK_ITEM_INGREDIENT) {
         u32 reveal = 1u + (u32)player_has_perk(PERK_EXPERIMENTER_1) + (u32)player_has_perk(PERK_EXPERIMENTER_2) +
                      (u32)player_has_perk(PERK_EXPERIMENTER_3);
+        if (s_perks) reveal = osk_pperk_ingredient_effects(s_perks, form, it.effect_count);
         if (reveal > it.effect_count) reveal = it.effect_count;
         if (reveal > OSK_ITEM_EFFECTS) reveal = OSK_ITEM_EFFECTS;
         n = reveal;
@@ -935,7 +965,7 @@ OskResult osk_inv_use(u32 form) {
 
 u32 osk_inv_effects_tick(f32 dt, f32 delta[3]) {
     player_init_once();
-    if (dt < 0.f) dt = 0.f;
+    if (!(dt > 0.f)) dt = 0.f;
     u32 w = 0;
     for (u32 i = 0; i < P.nfx; i++) {
         ActiveEffect *e = &P.fx[i];
@@ -1150,16 +1180,10 @@ int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult 
                     school_av = gm.skill;
                 const int sidx = school_av - OSK_AV_ALTERATION;
                 f32 sk = player_skill(school_av);
-                if (sk < 0.f) sk = 0.f;
-                f32 x = sk * 0.0025f; /* fMagicCasterPCSkillCostBase */
-                f32 skill_mult = 1.f - (x > 0.f ? powf(x, 0.65f) : 0.f); /* fMagicPCSkillCostScale */
-                if (skill_mult < 0.f) skill_mult = 0.f;
                 OskInvEnchBonuses eb;
                 osk_inv_total_bonuses(&eb);
                 f32 red = (sidx >= 0 && sidx < 5) ? eb.school_cost_pct[sidx] * 0.01f : 0.f;
-                if (red < 0.f) red = 0.f;
-                if (red > 1.f) red = 1.f;
-                cur -= cst * skill_mult * (1.f - red);
+                cur -= osk_ench_charge_drain(cst, sk, red);
                 if (cur <= 0.f) { cur = 0.f; out->depleted = 1; }
                 set_charge(weapon_form, at, hand, cur, mx);
                 out->triggered_ench = 1;
@@ -1360,12 +1384,25 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     if (cur >= mx - 0.01f) return OSK_ERR_UNSUPPORTED;
     const u8 soul_lv = osk_inv_soulgem_soul_level(soulgem_form);
     if (soul_lv == 0) return OSK_ERR_UNSUPPORTED;
-    static const f32 kSoulCharge[6] = {0.f, 250.f, 500.f, 1000.f, 2000.f, 3000.f};
-    cur += kSoulCharge[soul_lv < 6 ? soul_lv : 5];
+    cur += osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul_lv);
     set_charge(weapon_form, at, -1, cur > mx ? mx : cur, mx);
     osk_inv_soulgem_consume(soulgem_form);
     P.inv.revision++;
     return OSK_OK;
+}
+
+f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 target_level) {
+    player_init_once();
+    f32 mx, cost;
+    const f32 got = s_perks ? osk_pperk_soul_siphon(s_perks, target_ref, osk_item_base(weapon_form), target_level) : 0.f;
+    if (!(got > 0.f)) return 0.f;
+    const int at = weapon_stack(weapon_form, hand);
+    if (at < 0 || !charge_limits(weapon_form, &mx, &cost)) return 0.f;
+    const f32 cur = charge_left(weapon_form, at, mx), now = cur + got > mx ? mx : cur + got;
+    if (now <= cur) return 0.f;
+    set_charge(weapon_form, at, hand, now, mx);
+    P.inv.revision++;
+    return now - cur;
 }
 
 /* ------------------------------------------------------------------ INVT blob */
@@ -1445,7 +1482,7 @@ OskResult osk_inv_load(const void *src, u32 size) {
         u8 k = osk_items_kind(s->form); /* kinds as this build's tables have them */
         if (k) s->kind = k;
         else if (!s->kind || s->kind >= OSK_ITEM_KIND_COUNT) s->kind = OSK_ITEM_MISC;
-        if (s->count <= 0) s->count = 1;
+        s->count = s->count <= 0 ? 1 : s->count > MAX_COUNT ? MAX_COUNT : s->count;
     }
     for (u32 i = 0; i < nfx; i++, p += fxs) {
         ActiveEffect *e = &P.fx[i];
@@ -1462,11 +1499,15 @@ OskResult osk_inv_load(const void *src, u32 size) {
             memcpy(e, p, sizeof *e);
         }
         if (!(e->left >= 0.f && e->left <= 86400.f)) e->left = 0.f;
+        if (!isfinite(e->per_s) || fabsf(e->per_s) > 1e6f) e->per_s = e->left = 0.f;
+        if (!isfinite(e->instant) || fabsf(e->instant) > 1e6f) e->instant = 0.f;
     }
     P.nfx = nfx;
     memset(P.loose, 0, sizeof P.loose);
-    P.star_soul[0] = ver >= INVT_VER_V3 ? (s8)(head[6] & 0xFFu) : -1;
-    P.star_soul[1] = ver >= INVT_VER_V3 ? (s8)((head[6] >> 8) & 0xFFu) : -1;
+    for (u32 i = 0; i < 2; i++) {
+        const u32 soul = head[6] >> (8 * i) & 0xFFu;
+        P.star_soul[i] = ver >= INVT_VER_V3 && soul < 6 ? (s8)soul : -1;
+    }
     P.inv.revision++;
     P.equip_rev++;
     for (u32 i = 0; i < np; i++, p += ps) {

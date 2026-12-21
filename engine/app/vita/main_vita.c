@@ -413,7 +413,7 @@ static const OskUiTalk *ui_talk(void) {
     static OskUiTalk t;
     const OskDialogueView *v = osk_dialogue_view();
     t = (OskUiTalk){osk_dialogue_active(), v->speaking, v->speaker_name, v->line, v->turn, v->nchoices, v->choices, v->choice_new,
-                    talk_choose, osk_dialogue_skip, osk_dialogue_leave};
+                    talk_choose, osk_dialogue_skip, osk_dialogue_leave, NULL};
     return &t;
 }
 
@@ -457,6 +457,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->player_race = osk_app_player_race();
     c->in_faction = osk_app_player_in_faction;
     c->get_av = osk_app_player_get_av;
+    c->perks = osk_app_player_perks();
 }
 
 static void apply_settings(void) {
@@ -599,7 +600,7 @@ static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
         if (!osk_quest_in_faction(osk_quest_app_sys(), ref, t->keys[i]) || !osk_rec_lookup_row_at(t, i, &v, sizeof v) || !v.base) continue;
         OskMerchantInfo mi;
         if (osk_merchant_info(t->keys[i], &mi)) (void)osk_merchant_open(&mi, osk_app_game_days());
-        const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name, (u8)(p_fem != m_fem), 0, {0, 0}};
+        const OskUiBarter b = {v.chest, v.base, v.list, v.not_list, v.only_stolen, name, (u8)(p_fem != m_fem), 0, {0, 0}, ref};
         return osk_ui_open_barter(&b);
     }
     OSK_LOGW("menu: %08x has nothing to sell", (unsigned)ref);
@@ -1427,12 +1428,14 @@ int main(void) {
         OSK_LOGW("auto: watchdog thread not started");
     if (AUTO.auto_exit && !osk_thread_create("osk_heartbeat", heartbeat_fn, NULL, OSK_PRIO_LOW, OSK_CORE_ALL, 0))
         OSK_LOGW("auto: heartbeat thread not started");
+    u32 gfx_dbg = 0, app_hidden = 0;
     { /* gfx_dbg_flags.txt: OSK_GFX_DBG_* (hex) for the whole run, e.g. 8 = skinned meshes off (route A/B isolation) */
         FILE *df = fopen("ux0:data/opensk/gfx_dbg_flags.txt", "r");
         if (df) {
             char b[32] = {0};
             if (fgets(b, sizeof b, df)) {
                 u32 fl = (u32)strtoul(b, NULL, 16);
+                gfx_dbg = fl;
                 osk_gfx_set_debug(fl);
                 OSK_LOGI("auto: gfx_dbg_flags.txt %08x", (unsigned)fl);
             }
@@ -1573,6 +1576,14 @@ int main(void) {
         if (osk_console_is_open()) {
             osk_console_update(&in, dt > 0.1f ? 0.1f : dt);
             memset(&in, 0, sizeof in);
+            int slot = 0;
+            const int sys = osk_app_take_system_request(&slot);
+            if (sys == OSK_APP_SYS_QUIT) sceKernelExitProcess(0);
+            if (sys == OSK_APP_SYS_LOAD) {
+                osk_console_open(0);
+                osk_app_pause(0);
+                start_load(slot);
+            }
         }
         death_frame(route_owns_input || CAP.on || osk_app_combat_info()->autoplay);
         if (S.settings_dirty && !osk_save_io_busy()) {
@@ -1678,6 +1689,13 @@ int main(void) {
             }
         } else {
             F = osk_app_frame(&in, dt);
+            if (F && F->hidden != app_hidden) { /* console: tws, tll, tt, ts */
+                app_hidden = F->hidden;
+                osk_gfx_set_debug(gfx_dbg | (app_hidden & OSK_APP_HIDE_WATER ? OSK_GFX_DBG_SKIP_WATER : 0u) |
+                                  (app_hidden & OSK_APP_HIDE_LOD ? OSK_GFX_DBG_SKIP_LOD : 0u) |
+                                  (app_hidden & OSK_APP_HIDE_TREE_LOD ? OSK_GFX_DBG_SKIP_TREELOD : 0u) |
+                                  (app_hidden & OSK_APP_HIDE_SKY ? OSK_GFX_DBG_SKIP_SKY : 0u));
+            }
             osk_gfx_set_snow_noise(osk_app_snow_noise());
         }
         if (!map || !mv.local) {

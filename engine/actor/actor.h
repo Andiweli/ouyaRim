@@ -149,6 +149,7 @@ typedef struct OskActorStats {
     u32 blocks, casts, heals, retreats, killmoves; /* NPC combat AI decisions since init */
     u32 dragon_crashes, dragon_perches, dragon_wings, dragon_tails;
     u32 swimming;            /* humanoids held at swimming depth this update */
+    u32 separated;           /* pairs of actors found in each other's space (and pushed apart) this update */
 } OskActorStats;
 
 void osk_actors_default_config(OskActorConfig *cfg);
@@ -188,6 +189,8 @@ void osk_actors_set_scene_looks(const u32 *actor, const u32 *target, const u8 *f
 
 /* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
 void osk_actors_set_game_time(f32 hour, u32 day);
+/* Current player level for ALVL leveled-enemy scaling (default 1: uses converter pick). */
+void osk_actors_set_player_level(u32 level);
 /* Cumulative in-game hours elapsed (GameDaysPassed * 24 + GameHour) for cell/actor respawn timers.
  * Non-unique dead actors respawn after 240.0 game hours (iHoursToRespawnCell), or 720.0 hours for cleared cells. */
 void osk_actors_set_game_hours(f32 hours);
@@ -699,6 +702,10 @@ typedef struct OskActorState {
     u8 rests;                /* 1 in a seat, 2 in a bed (3, 4: on the way out of it) */
     u8 moving;
     u8 sneaking;             /* goes crouched (OskActorDirective.sneaks, or its schedule package's) */
+    u8 body_class;           /* OskBodyClass (game/collision.h) */
+    /* the room its body takes, scaled (game/collision.h OskBody): half-width, half the length of its back along the
+     * heading (0: people), height. cap_radius of a creature is the round average of these. Loaded actors only. */
+    f32 body_radius, body_half_len, body_height;
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
 /* Fast path for callers that only care about currently loaded (spawned) actors: skips scheduled/sim/dead lookups when not loaded. */

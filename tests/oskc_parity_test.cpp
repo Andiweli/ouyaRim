@@ -7,6 +7,7 @@
 #include "hkx.h"
 #include "occ_terrain.h"
 #include "plugin_list.h"
+#include "quest_records.h"
 #include "records_convert.h"
 
 #include <osk/hash.h>
@@ -141,7 +142,16 @@ static Bytes make_parity_plugin() {
     Bytes icell = record("CELL", 0, 0x500, cat({sub("EDID", zs("TestStoneCell")), sub("DATA", pod((u16)0x1))}));
     Bytes stone = refr(0x501, 0, 0x100, {10, 20, 30, 0, 0, 0});
     Bytes plain = refr(0x502, 0, 0x101, {0, 0, 0, 0, 0, 0});
-    Bytes ich = group(0x500, esm::GRP_CELL_CHILDREN, group(0x500, esm::GRP_CELL_TEMPORARY, cat({stone, plain})));
+    // an unscripted activator's trigger box; a ref with an activate parent, and that parent (nothing else names either)
+    Bytes vol;
+    for (f32 v : {64.f, 32.f, 16.f, 0.f, 0.f, 0.f, 0.f}) put(vol, v);
+    put(vol, (u32)1);
+    Bytes pos = floats({1, 2, 3, 0, 0, 0});
+    Bytes box = record("REFR", 0, 0x503, cat({sub("NAME", pod((u32)0x101)), sub("XPRM", vol), sub("DATA", pos)}));
+    Bytes child = record("REFR", 0, 0x504, cat({sub("NAME", pod((u32)0x101)), sub("XAPD", Bytes{1}),
+                                                sub("XAPR", cat({pod((u32)0x505), pod(0.5f)})), sub("DATA", pos)}));
+    Bytes parent = refr(0x505, 0, 0x101, {4, 5, 6, 0, 0, 0});
+    Bytes ich = group(0x500, esm::GRP_CELL_CHILDREN, group(0x500, esm::GRP_CELL_TEMPORARY, cat({stone, plain, box, child, parent})));
     Bytes cells = group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, cat({icell, ich}))));
     return cat({tes4(esm::REC_MASTER, {}), kywd, fact, acti, mgef, spel, scrl, lvsp, hazd, csty, eczn, lctn, spgd, revb, aspc,
                 equp, debr, perk, perk2, qust, cells});
@@ -164,6 +174,11 @@ static void test_records_v16() {
         CHECK(s && s->base == 0x100 && s->cell == 0x500 && (s->flags & OSK_REFL_BASE_SCRIPT) && !(s->flags & OSK_REFL_PERSISTENT));
         CHECK(s && s->pos[0] == 10.f && s->pos[2] == 30.f);
         CHECK(osk_rec_find(rl, 0x502) == nullptr);
+        const OskRecRefLoc *b = (const OskRecRefLoc *)osk_rec_find(rl, 0x503), *c = (const OskRecRefLoc *)osk_rec_find(rl, 0x504);
+        const OskRecRefLoc *p = (const OskRecRefLoc *)osk_rec_find(rl, 0x505);
+        CHECK(b && b->base == 0x101 && b->cell == 0x500 && !b->flags);
+        CHECK(c && c->flags == rec::kReflParentActivateOnly);
+        CHECK(p && p->pos[1] == 5.f && !p->flags);
     }
     // QALX
     const u8 *qx = table(res, "QALX");

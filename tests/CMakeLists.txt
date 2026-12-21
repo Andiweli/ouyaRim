@@ -7,6 +7,7 @@ function(osk_add_test name)
     target_link_libraries(${name} PRIVATE ${T_LIBS})
   endif()
   add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES LABELS "fast")
 endfunction()
 
 osk_add_test(test_contracts test_contracts.cpp)

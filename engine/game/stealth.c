@@ -1,45 +1,43 @@
 #include "game/stealth.h"
 
+#include "game/num.h"
+#include "game/rec_lookup.h"
+
 #include <math.h>
 #include <string.h>
 
-/* Skyrim.esm GMST values (osk-records dump --gmst <name>). */
-#define SNEAK_MAX_DISTANCE 2500.f       /* fSneakMaxDistance */
-#define SNEAK_EXTERIOR_DIST_MULT 2.1f   /* fSneakExteriorDistanceMult */
-#define SNEAK_SOUND_LOS_MULT 0.3f       /* fSneakSoundLosMult: outside the view cone the observer only hears */
-#define SNEAK_RUNNING_MULT 2.0f         /* fSneakRunningMult */
-#define SNEAK_SKILL_MULT 0.5f           /* fSneakSkillMult */
-#define SNEAK_BASE_VALUE -15.f          /* fSneakBaseValue */
-#define SNEAK_LIGHT_EXTERIOR_MULT 0.5f  /* fSneakLightExteriorMult: night outdoors */
-#define SNEAK_DIST_ATTEN_EXP 2.0f       /* fSneakDistanceAttenuationExponent (TESV.exe FUN_00598970) */
-/* Forward hemisphere view cone: 90 deg half-angle (cos 90 = 0.0), never seeing behind shoulders. */
-#define VIEW_HALF_ANGLE_COS 0.0f
 #define INTERIOR_LIGHT 0.6f
 #define STILL_MULT 0.5f
+/* What the score is normalised to: with Skyrim.esm's settings these terms are 1. */
+#define REF_LIGHT_MULT 0.33f
+#define REF_ACTION_MULT 2.f
 
-static f32 st_clamp(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+static f32 st_clamp(f32 v, f32 lo, f32 hi) { return osk_f32_in(v, lo, hi); }
 
 void osk_stealth_gmst_defaults(OskStealthGmst *g) {
     if (!g) return;
     memset(g, 0, sizeof *g);
-    g->max_distance         = SNEAK_MAX_DISTANCE;        /* 2500.0 Skyrim.esm */
-    g->exterior_dist_mult   = SNEAK_EXTERIOR_DIST_MULT;  /* 2.1 Skyrim.esm */
-    g->sound_los_mult       = SNEAK_SOUND_LOS_MULT;      /* 0.3 Skyrim.esm */
-    g->running_mult         = SNEAK_RUNNING_MULT;        /* 2.0 */
-    g->skill_mult           = SNEAK_SKILL_MULT;          /* 0.5 */
-    g->base_value           = SNEAK_BASE_VALUE;          /* -15.0 */
-    g->light_exterior_mult  = SNEAK_LIGHT_EXTERIOR_MULT; /* 0.5 */
-    g->light_mult           = 1.4f;                      /* fSneakLightMult (TESV.exe) */
-    g->light_move_mult      = 0.01f;                     /* fSneakLightMoveMult */
-    g->light_run_mult       = 0.2f;                      /* fSneakLightRunMult */
-    g->equipped_weight_base = 12.0f;                     /* fSneakEquippedWeightBase */
-    g->equipped_weight_mult = 0.5f;                      /* fSneakEquippedWeightMult */
-    g->dist_atten_exp       = SNEAK_DIST_ATTEN_EXP;      /* 2.0 */
-    g->alert_mod            = 0.2f;                      /* fSneakAlertMod */
-    g->sleep_mod            = -0.2f;                     /* fSneakSleepMod */
-    g->sounds_mult          = 1.6f;                      /* fSneakSoundsMult */
-    g->view_cone_deg        = 190.0f;                    /* fDetectionViewCone */
-    g->action_timer         = 1.2f;                      /* fDetectionActionTimer */
+    /* Skyrim.esm's values, TESV.exe's where the esm has none */
+    g->max_distance         = 2500.f;
+    g->exterior_dist_mult   = 2.1f;
+    g->sound_los_mult       = 0.3f;
+    g->running_mult         = 2.f;
+    g->skill_mult           = 0.5f;
+    g->base_value           = -15.f;
+    g->light_exterior_mult  = 0.5f;
+    g->light_mult           = REF_LIGHT_MULT;
+    g->light_move_mult      = 0.01f;
+    g->light_run_mult       = 0.2f;
+    g->equipped_weight_base = 12.f;
+    g->equipped_weight_mult = 0.5f;
+    g->dist_atten_exp       = 2.f;
+    /* TESV.exe's own; Skyrim.esm has 0 for both. This score needs them to tell an alert observer from a calm one. */
+    g->alert_mod            = 0.2f;
+    g->sleep_mod            = -0.2f;
+    g->sounds_mult          = 1.f;
+    g->view_cone_deg        = 190.f;
+    g->action_timer         = 1.2f;
+    g->action_mult          = REF_ACTION_MULT;
 }
 
 int osk_stealth_gmst_set(OskStealthGmst *g, const char *name, f32 value) {
@@ -61,99 +59,76 @@ int osk_stealth_gmst_set(OskStealthGmst *g, const char *name, f32 value) {
     if (!strcmp(name, "fSneakSleepMod"))                   { g->sleep_mod = value; g->loaded++; return 1; }
     if (!strcmp(name, "fSneakSoundsMult"))                 { g->sounds_mult = value; g->loaded++; return 1; }
     if (!strcmp(name, "fDetectionViewCone"))               { g->view_cone_deg = value; g->loaded++; return 1; }
+    if (!strcmp(name, "fSneakActionMult"))                 { g->action_mult = value; g->loaded++; return 1; }
     if (!strcmp(name, "fDetectionActionTimer"))            { g->action_timer = value; g->loaded++; return 1; }
     return 0;
 }
 
-f32 osk_stealth_detection(const OskStealthIn *in, const OskStealthObserver *obs, u32 count) {
-    if (!in) return 0.f;
+static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, const OskStealthObserverEx *o,
+                               int *out_los, int *out_heard_sound);
+
+f32 osk_stealth_detection_gmst(const OskStealthGmst *g, const OskStealthIn *in, const OskStealthObserver *obs, u32 count) {
+    if (!g || !in) return 0.f;
     if (in->in_combat) return 1.f;
-    const f32 maxd = SNEAK_MAX_DISTANCE * (in->exterior ? SNEAK_EXTERIOR_DIST_MULT : 1.f);
-    f32 light;
-    if (in->has_light_level) {
-        light = st_clamp(in->light_level, 0.05f, 1.f);
-    } else {
-        f32 day = st_clamp(in->daylight, 0.f, 1.f);
-        light = in->exterior ? SNEAK_LIGHT_EXTERIOR_MULT + (1.f - SNEAK_LIGHT_EXTERIOR_MULT) * day : INTERIOR_LIGHT;
-    }
-    const int moving = in->sprinting || in->speed > 10.f;
-    const f32 move_base = in->sprinting ? SNEAK_RUNNING_MULT : (in->speed > 10.f ? 1.f : STILL_MULT);
-    const f32 eff_muffle = in->silence_perk ? 1.f : st_clamp(in->muffle, 0.f, 1.f);
-    const f32 weight_noise = moving ? (1.f + st_clamp(in->armor_weight, 0.f, 100.f) * 0.01f) : 1.f;
-    /* Muffled Movement / Muffle / Silence scale the movement noise term directly rather than halving speed before > 10. */
-    const f32 sound_move = moving ? (move_base * weight_noise * (1.f - eff_muffle) + STILL_MULT * eff_muffle) : STILL_MULT;
-    const f32 vis_move = in->invisible ? 0.f : (0.7f * move_base + 0.3f * sound_move);
-    f32 skill = 1.f - in->sneak_skill * SNEAK_SKILL_MULT / 100.f;
-    if (skill < 0.f) skill = 0.f;
-    const f32 p_eye_z = in->player_eye_z > 0.f ? in->player_eye_z : 80.f;
-    const f32 p_eye[3] = {in->player[0], in->player[1], in->player[2] + p_eye_z};
-
     f32 best = 0.f;
-    for (u32 i = 0; i < count; i++) {
-        f32 dx = in->player[0] - obs[i].pos[0], dy = in->player[1] - obs[i].pos[1], dz = in->player[2] - obs[i].pos[2];
-        f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (d >= maxd) continue;
-
-        int in_cone = 0;
-        if (d > 1.f) {
-            f32 c = (sinf(obs[i].heading) * dx + cosf(obs[i].heading) * dy) / sqrtf(dx * dx + dy * dy + 1e-6f);
-            if (c > VIEW_HALF_ANGLE_COS) in_cone = 1;
-        } else {
-            in_cone = 1;
-        }
-        int has_los = in_cone;
-        if (has_los && in->los_fn) {
-            const f32 o_eye[3] = {obs[i].pos[0], obs[i].pos[1], obs[i].pos[2] + 110.f};
-            has_los = in->los_fn(in->los_user, o_eye, p_eye) != 0;
-        }
-
-        f32 dist_lin = 1.f - d / maxd;
-        if (dist_lin < 0.f) dist_lin = 0.f;
-        f32 dist_f = powf(dist_lin, SNEAK_DIST_ATTEN_EXP);
-        f32 pts;
-        if (has_los && !in->invisible) {
-            pts = 100.f * dist_f * 1.0f * light * vis_move * skill + SNEAK_BASE_VALUE;
-        } else {
-            /* Occluded, behind observer, or invisible: pure audio detection (independent of light level). */
-            pts = 100.f * dist_f * SNEAK_SOUND_LOS_MULT * sound_move * skill + SNEAK_BASE_VALUE;
-        }
-
-        /* Sound event impulses (weapon swings, footsteps, spells, shouts, Throw Voice lures) */
-        if (in->sounds && in->sound_count) {
-            for (u32 s = 0; s < in->sound_count; s++) {
-                const OskStealthSoundEvent *ev = &in->sounds[s];
-                if (ev->is_spell && in->quiet_casting) continue;
-                f32 loud = ev->loudness > 0.f ? ev->loudness : 0.f;
-                if (loud <= 0.f) continue;
-                f32 rad = ev->radius > 0.f ? ev->radius : loud * 25.f;
-                f32 ex = ev->pos[0] - obs[i].pos[0], ey = ev->pos[1] - obs[i].pos[1], ez = ev->pos[2] - obs[i].pos[2];
-                f32 ed = sqrtf(ex * ex + ey * ey + ez * ez);
-                if (ed >= rad) continue;
-                if (ev->is_lure) {
-                    /* Distraction (e.g. Throw Voice): draws observer's attention away if lure is nearer than player */
-                    if (ed < d) pts *= 0.65f;
-                } else {
-                    f32 impulse = loud * (1.f - ed / rad) * (1.f - 0.5f * eff_muffle) * skill;
-                    pts += impulse;
-                }
-            }
-        }
-
+    for (u32 i = 0; i < count && obs; i++) {
+        OskStealthObserverEx o;
+        memset(&o, 0, sizeof o);
+        memcpy(o.pos, obs[i].pos, sizeof o.pos);
+        o.heading = obs[i].heading;
+        const f32 pts = score_observer_gmst(g, in, &o, NULL, NULL);
         if (pts > best) best = pts;
     }
-    return best <= 0.f ? 0.f : best >= 100.f ? 1.f : best / 100.f;
+    return best / 100.f;
+}
+
+f32 osk_stealth_detection(const OskStealthIn *in, const OskStealthObserver *obs, u32 count) {
+    OskStealthGmst g;
+    osk_stealth_gmst_defaults(&g);
+    return osk_stealth_detection_gmst(&g, in, obs, count);
 }
 
 f32 osk_stealth_sneak_attack_mult(u32 weapon_anim, int is_arrow, int has_backstab, int has_deadly_aim,
                                   int has_assassins_blade) {
-    if (is_arrow || weapon_anim == 7 || weapon_anim == 9) return has_deadly_aim ? 3.0f : 2.0f;
-    if (weapon_anim == 2) { /* dagger */
-        if (has_assassins_blade) return 15.0f;
-        if (has_backstab) return 6.0f;
-        return 3.0f;
+    /* by WEAP animation type; Skyrim.esm's values, or the exe's where it has none (bow, crossbow, staff) */
+    static const struct { const char *name; f32 def; } k[10] = {
+        {"fCombatSneakHandMult", 2.f}, {"fCombatSneak1HSwordMult", 3.f}, {"fCombatSneak1HDaggerMult", 3.f}, {"fCombatSneak1HAxeMult", 3.f},
+        {"fCombatSneak1HMaceMult", 3.f}, {"fCombatSneak2HSwordMult", 2.f}, {"fCombatSneak2HAxeMult", 2.f}, {"fCombatSneakBowMult", 2.f},
+        {"fCombatSneakStaffMult", 1.f}, {"fCombatSneakCrossbowMult", 2.f}};
+    static OskRecGmstCache c[10];
+    const u32 a = is_arrow && weapon_anim != 9 ? 7u : weapon_anim < 10 ? weapon_anim : 0u;
+    const f32 base = osk_rec_gmst_f32_cached(&c[a], k[a].name, k[a].def);
+    if (a == 7 || a == 9) return has_deadly_aim ? base * 1.5f : base;
+    if (a == 2 && has_assassins_blade) return base * 5.f;
+    return a >= 1 && a <= 4 && has_backstab ? base * 2.f : base;
+}
+
+f32 osk_stealth_sneak_attack_mult_perks(const OskPerkOwner *attacker, u32 weapon_form, u32 target_ref, u32 weapon_anim,
+                                        int is_arrow) {
+    const f32 base = osk_stealth_sneak_attack_mult(weapon_anim, is_arrow, 0, 0, 0);
+    return attacker ? osk_perk_value3(attacker, OSK_EP_MODIFY_SNEAK_ATTACK_MULT, weapon_form, target_ref, base) : base;
+}
+
+static f32 light_on(const OskStealthGmst *g, const OskStealthIn *in) {
+    if (in->has_light_level) return st_clamp(in->light_level, 0.05f, 1.f);
+    return in->exterior ? g->light_exterior_mult + (1.f - g->light_exterior_mult) * st_clamp(in->daylight, 0.f, 1.f) : INTERIOR_LIGHT;
+}
+
+void osk_stealth_apply_perks(OskStealthIn *in, const OskPerkOwner *sneaker, u32 observer_ref) {
+    if (!in || !sneaker) return;
+    const f32 noise = in->silence_perk ? 0.f : 1.f - st_clamp(in->muffle, 0.f, 1.f);
+    in->muffle = 1.f - st_clamp(osk_perk_value2(sneaker, OSK_EP_MOD_DETECTION_MOVEMENT, observer_ref, noise), 0.f, 1.f);
+    in->sneak_skill = osk_perk_value2(sneaker, OSK_EP_MODIFY_DETECTION_SNEAK_SKILL, observer_ref, in->sneak_skill);
+    if (osk_perks_entry_count(sneaker, OSK_EP_MOD_DETECTION_LIGHT)) {
+        static OskRecGmstCache ext;
+        OskStealthGmst g;
+        osk_stealth_gmst_defaults(&g);
+        g.light_exterior_mult = osk_rec_gmst_f32_cached(&ext, "fSneakLightExteriorMult", g.light_exterior_mult);
+        in->light_level = osk_perk_value2(sneaker, OSK_EP_MOD_DETECTION_LIGHT, observer_ref, light_on(&g, in));
+        in->has_light_level = 1;
     }
-    if (weapon_anim >= 1 && weapon_anim <= 4) return has_backstab ? 6.0f : 2.0f; /* 1H base is 2.0x */
-    return 2.0f; /* 2H / unarmed */
+    /* TESV.exe 0x598970: any answer but 0 makes a runner as quiet as a walker */
+    if (osk_perk_value1(sneaker, OSK_EP_IGNORE_RUNNING_DURING_DETECTION, 0.f) != 0.f) in->sprinting = 0;
 }
 
 int osk_stealth_can_sneak_attack(int sneaking, f32 detection) {
@@ -208,13 +183,7 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
     if (out_los) *out_los = 0;
     if (out_heard_sound) *out_heard_sound = 0;
     const f32 maxd = g->max_distance * (in->exterior ? g->exterior_dist_mult : 1.f);
-    f32 light;
-    if (in->has_light_level) {
-        light = st_clamp(in->light_level, 0.05f, 1.f);
-    } else {
-        const f32 day = st_clamp(in->daylight, 0.f, 1.f);
-        light = in->exterior ? g->light_exterior_mult + (1.f - g->light_exterior_mult) * day : INTERIOR_LIGHT;
-    }
+    const f32 light = light_on(g, in);
     const int moving = in->sprinting || in->speed > 10.f;
     const f32 move_base = in->sprinting ? g->running_mult : (moving ? 1.f : STILL_MULT);
     const f32 eff_muffle = in->silence_perk ? 1.f : st_clamp(in->muffle, 0.f, 1.f);
@@ -232,7 +201,7 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
 
     const f32 dx = in->player[0] - o->pos[0], dy = in->player[1] - o->pos[1], dz = in->player[2] - o->pos[2];
     const f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (d >= maxd) return 0.f;
+    if (!(d < maxd) || !isfinite(o->heading)) return 0.f;
 
     /* View cone driven by fDetectionViewCone (default 190 deg -> 95 deg half-angle) */
     const f32 half_rad = st_clamp(g->view_cone_deg, 60.f, 360.f) * (0.5f * 3.14159265f / 180.f);
@@ -240,7 +209,7 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
     int in_cone = 0;
     if (d > 1.f) {
         const f32 c = (sinf(o->heading) * dx + cosf(o->heading) * dy) / sqrtf(dx * dx + dy * dy + 1e-6f);
-        if (c > cone_cos) in_cone = 1;
+        if (c >= cone_cos) in_cone = 1; /* 360 degrees sees straight behind too */
     } else {
         in_cone = 1;
     }
@@ -259,7 +228,13 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
 
     f32 pts;
     if (has_los && !in->invisible) {
-        pts = 100.f * dist_f * light * (g->light_mult * 0.72f) * vis_move * skill + g->base_value;
+        pts = 100.f * dist_f * light * (g->light_mult / REF_LIGHT_MULT) * vis_move * skill + g->base_value;
+        /* Close-range direct eye contact: crouching right in front of someone in a lit room is seen (TESV.exe). */
+        if (d < 280.f) pts += (1.f - d / 280.f) * 150.f * light * (g->light_mult / REF_LIGHT_MULT) * skill;
+        if (o->blindness > 0.f) { /* TESV.exe 0x6d9eae: what it sees counts (100 - Blindness) %, what it hears stays */
+            const f32 seen = 1.f - st_clamp(o->blindness * 0.01f, 0.f, 1.f), snd = 100.f * dist_f * g->sound_los_mult * sound_move * skill + g->base_value;
+            if (pts > snd) pts = snd + (pts - snd) * seen;
+        }
     } else {
         pts = 100.f * dist_f * g->sound_los_mult * sound_move * skill + g->base_value;
     }
@@ -280,7 +255,8 @@ static f32 score_observer_gmst(const OskStealthGmst *g, const OskStealthIn *in, 
             if (ev->is_lure) {
                 if (ed < d) pts *= 0.65f;
             } else {
-                const f32 impulse = loud * (1.f - ed / rad) * (1.f - 0.5f * eff_muffle) * skill * (g->sounds_mult * 0.625f);
+                const f32 impulse = loud * (1.f - ed / rad) * (1.f - 0.5f * eff_muffle) * skill * g->sounds_mult *
+                                    (g->action_mult / REF_ACTION_MULT);
                 pts += impulse;
                 if (out_heard_sound) *out_heard_sound = 1;
             }

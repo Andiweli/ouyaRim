@@ -64,7 +64,8 @@ typedef struct OskScriptConfig {
      * while the VM lives, or until release_class gives them back. */
     const void *(*load_class)(void *user, u32 class_name_id, u64 key, u32 *size);
     void *loader_user;
-    /* Optional engine type check used by casts to native base types (Actor, Quest...). NULL = always succeeds. */
+    /* Optional engine type check used by casts to the engine's types (Actor, Quest...): 0 no, 1 yes, 2 yes and the class is
+     * the engine's even if its script declares no natives (Activator, Key, Book...). NULL = always succeeds. */
     int (*form_is_a)(void *user, u32 form_id, u16 alias, u32 class_name_id);
     void *host_user;
     /* Optional: called when script code needs an instance on (form, alias) that does not exist (cast or call to a
@@ -181,8 +182,9 @@ static inline OskScriptValue osk_script_int(s32 i) { OskScriptValue v; v.type = 
 static inline OskScriptValue osk_script_float(f32 f) { OskScriptValue v; v.type = OSK_SCR_T_FLOAT; v.elem = 0; v.aux = 0; v.v.f = f; return v; }
 static inline OskScriptValue osk_script_bool(int b) { OskScriptValue v; v.type = OSK_SCR_T_BOOL; v.elem = 0; v.aux = 0; v.v.i = b ? 1 : 0; return v; }
 static inline OskScriptValue osk_script_none(void) { OskScriptValue v; v.type = OSK_SCR_T_NONE; v.elem = 0; v.aux = 0; v.v.u = 0; return v; }
+OskScriptValue osk_script_none_unlinked(void); /* None for a link the data gives a reference none of: using it is the script's defect, not the engine's */
 
-#define OSK_SCRIPT_MAX_EVENT_ARGS 8
+#define OSK_SCRIPT_MAX_EVENT_ARGS 12 /* the longest vanilla events (OnTrapHit, OnTrapHitStart) have ten */
 /* Queues an event for every script instance on `target` (all scripts attached to the object). */
 OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 event_name_id, const OskScriptValue *args, u32 argc);
 /* Queues an event (or any method call) for one instance. */
@@ -259,6 +261,11 @@ void osk_script_reset(OskScriptVM *vm);
 /* T-P4: async class loading on/off (needs OskScriptConfig.class_request; off = every load is synchronous, the
  * behaviour before T-P4). Turn it on after init (start-game quests load synchronously). */
 void osk_script_set_async_classes(OskScriptVM *vm, int on);
+/* Optional: the object a VMAD (data) value stands for in a property of class class_name_id; 0 = the value itself. The
+ * game fills an Actor / ObjectReference property that the data gives a unique ActorBase with that actor's reference
+ * (dunDarklightQST's stage 16 trigger waits for "TriggerActor" = Illia's NPC_ record). Set by the quest system. */
+typedef u32 (*OskScriptObjectForClassFn)(void *user, u32 form_id, u32 class_name_id);
+void osk_script_set_object_resolver(OskScriptVM *vm, OskScriptObjectForClassFn fn, void *user);
 /* T-P4: runs every queued engine call now, loading their classes synchronously, and wakes threads suspended on
  * classes. Called by osk_script_save; returns the number of calls run. */
 u32 osk_script_flush_deferred(OskScriptVM *vm);

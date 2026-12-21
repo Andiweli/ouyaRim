@@ -13,6 +13,12 @@
 #include "asset_test_util.h"
 
 extern "C" {
+#include "game/blessings.h"
+#include "game/crime.h"
+#include "game/favorites.h"
+#include "game/mount.h"
+#include "game/skills.h"
+#include "game/stats.h"
 #include "platform/thread.h"
 #include "save/save.h"
 #include "ui/ui.h"
@@ -410,6 +416,230 @@ static void ui_tests(const std::string &dir) {
     osk_save_io_shutdown();
 }
 
+// Everything the game libraries save, as the app writes it: save, forget it all, load, save again -> the same bytes.
+struct State {
+    OskBlessings bless;
+    OskCrimeSys crime;
+    OskMountState mount;
+    OskPlayerSkills skills;
+};
+static void state_reset(State &s) {
+    osk_blessings_init(&s.bless);
+    osk_crime_init(&s.crime);
+    osk_mount_init(&s.mount);
+    osk_skills_init(&s.skills);
+    osk_stats_reset();
+    osk_favorites_load(nullptr, 0);
+}
+static std::vector<u8> state_save(const State &s) {
+    std::vector<u8> buf(256u << 10);
+    OskSaveWriter w;
+    osk_save_writer_init(&w, buf.data(), (u32)buf.size());
+    OskBlessingsSave b;
+    osk_blessings_save_fill(&s.bless, &b);
+    osk_save_put(&w, OSK_SAVE_CHUNK_BLESS, OSK_BLESSINGS_SAVE_VERSION, &b, sizeof b);
+    OskCrimeSave c;
+    osk_crime_save_fill(&s.crime, &c);
+    osk_save_put(&w, OSK_SAVE_CHUNK_CRIME, OSK_CRIME_SAVE_VERSION, &c, sizeof c);
+    OskMountSave m;
+    osk_mount_save_fill(&s.mount, &m);
+    osk_save_put(&w, OSK_SAVE_CHUNK_MOUNT, OSK_MOUNT_SAVE_VERSION, &m, sizeof m);
+    OskSkillsSave k;
+    osk_skills_save_fill(&s.skills, &k);
+    osk_save_put(&w, OSK_SKILLS_SAVE_CHUNK, OSK_SKILLS_SAVE_VERSION, &k, sizeof k);
+    u32 pb[1u + OSK_SKILLS_MAX_PERKS + OSK_SKILL_COUNT];
+    osk_save_put(&w, OSK_SKILLS_PERK_CHUNK, OSK_SKILLS_PERK_VERSION, pb, osk_skills_perks_save_fill(&s.skills, pb, (u32)(sizeof pb / 4)));
+    u32 n;
+    const s32 *st = osk_stats_data(&n);
+    osk_save_put(&w, OSK_STATS_CHUNK, 1, st, n);
+    u32 fav[OSK_FAVORITES_MAX];
+    n = osk_favorites_save(fav, sizeof fav);
+    osk_save_put(&w, OSK_SAVE_CHUNK_FAVORITES, 1, fav, n);
+    OskSaveMeta meta{};
+    meta.label = "state";
+    n = osk_save_finish(&w, &meta);
+    CHECK(n > 0);
+    buf.resize(n);
+    return buf;
+}
+static void state_load(State &s, const std::vector<u8> &buf) {
+    OskSaveImage img;
+    u32 n = 0;
+    const void *p;
+    CHECK_EQ(osk_save_parse(buf.data(), (u32)buf.size(), &img), OSK_OK);
+    CHECK((p = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, nullptr)) && osk_blessings_save_apply(&s.bless, p, n));
+    CHECK((p = osk_save_find(&img, OSK_SAVE_CHUNK_CRIME, &n, nullptr)) && osk_crime_save_apply(&s.crime, p, n));
+    CHECK((p = osk_save_find(&img, OSK_SAVE_CHUNK_MOUNT, &n, nullptr)) && osk_mount_save_apply(&s.mount, p, n));
+    CHECK((p = osk_save_find(&img, OSK_SKILLS_SAVE_CHUNK, &n, nullptr)) && osk_skills_save_apply(&s.skills, p, n));
+    CHECK((p = osk_save_find(&img, OSK_SKILLS_PERK_CHUNK, &n, nullptr)) && osk_skills_perks_save_apply(&s.skills, p, n));
+    CHECK((p = osk_save_find(&img, OSK_STATS_CHUNK, &n, nullptr)) != nullptr);
+    osk_stats_load(p, n);
+    CHECK((p = osk_save_find(&img, OSK_SAVE_CHUNK_FAVORITES, &n, nullptr)) != nullptr);
+    osk_favorites_load(p, n);
+}
+
+static void state_tests() {
+    static State a, b;
+    state_reset(a);
+    // a werewolf with a stone, a blessing, a disease and rest
+    a.bless.active_stone = 3, a.bless.crown_stone = 5, a.bless.aetherial_crown_equipped = 1;
+    a.bless.active_shrine = 2, a.bless.shrine_time_left_s = 1234.5f;
+    a.bless.disease_mask = 2u, a.bless.is_werewolf = 1, a.bless.beast_form_active = 1, a.bless.beast_form_time_left_s = 77.f;
+    a.bless.rested_tier = OSK_SKILL_WELL_RESTED, a.bless.rested_hours_left = 6.25f;
+    a.bless.stones_discovered_mask = 0x1F, a.bless.wolf_perks = 1, a.bless.wolf_points = 2, a.bless.wolf_earned = 3;
+    a.bless.custom_count = 1, a.bless.custom[0].spell_form = 0x1234u, a.bless.custom[0].hours = 9.f;
+    a.bless.werewolf_days = 8, a.bless.affliction_hours = 3.f;
+    // wanted in two holds, a guild member, things kept by one jail, sitting in the cell of another
+    const OskConfiscatedItem mine[] = {{0x12EB7u, 1, 25, 0, {0}}, {OSK_LOCKPICK_FORM_ID, 7, 2, 0, {0}}, {0x64B33u, 3, 500, 1, {0}}};
+    osk_crime_set_thieves_guild(&a.crime, 1, 1, (1u << OSK_HOLD_RIFT) | 1u);
+    osk_crime_set_thane(&a.crime, OSK_HOLD_REACH, 1);
+    CHECK(osk_crime_report(&a.crime, OSK_HOLD_EASTMARCH, OSK_CRIME_MURDER, 0, 0x4001u) >= 0);
+    CHECK(osk_crime_report(&a.crime, OSK_HOLD_RIFT, OSK_CRIME_ASSAULT, 0, 0x4002u) >= 0);
+    CHECK(osk_crime_enter_jail(&a.crime, OSK_HOLD_RIFT, mine, 3, nullptr));
+    CHECK(osk_crime_escape_jail(&a.crime, 1, 0));
+    CHECK(osk_crime_enter_jail(&a.crime, OSK_HOLD_EASTMARCH, mine, 3, nullptr));
+    // riding somebody else's horse; their own waits elsewhere
+    const f32 stable[3] = {10.f, 20.f, 30.f}, here[3] = {4000.f, -5000.f, 60.f}, saddle[3] = {4000.f, -5000.f, 92.f};
+    osk_mount_set_owned_horse(&a.mount, 0x68D73u, stable, 1.f);
+    CHECK(osk_mount_enter(&a.mount, 0x55555u, here, 2.f));
+    a.mount.stamina = 33.f, a.mount.stamina_exhausted = 1;
+    // skills
+    u8 boost[OSK_SKILL_COUNT] = {10, 5};
+    osk_skills_new_character(&a.skills, 0x13746u, boost);
+    osk_skills_increment(&a.skills, 0, 12);
+    CHECK(osk_skills_level_up(&a.skills, 2));
+    osk_skills_use(&a.skills, 7, 20.f);
+    osk_skills_mod(&a.skills, 9, -3.5f);
+    osk_skills_set_xp_mult(&a.skills, 4, 1.5f);
+    a.skills.trained = 4, a.skills.dragon_souls = 6, a.skills.legendary[17] = 2;
+    for (u32 i = 0; i < OSK_SKILLS_MAX_PERKS; i++) CHECK(osk_skills_add_perk(&a.skills, 0xBABE0u + i));
+    for (u32 i = 0; i < OSK_FAVORITES_MAX; i++) osk_favorite_toggle(0x9000u + i);
+    const char *stat = nullptr;
+    s32 v = 0;
+    u32 stats = 0;
+    for (; osk_stat_at(stats, &stat, &v) >= 0; stats++) osk_stat_add(stat, (s32)(stats + 1));
+    CHECK(stats > 40);
+    for (int i = 0; i < 3; i++) osk_stat_used(OSK_STAT_FAV_SHOUT, 0x13E22u);
+
+    const std::vector<u8> one = state_save(a);
+    state_reset(b);
+    CHECK(state_save(b) != one);
+    state_load(b, one);
+    const std::vector<u8> two = state_save(b);
+    CHECK(one.size() == two.size() && std::memcmp(one.data() + sizeof(OskSaveHeader), two.data() + sizeof(OskSaveHeader), one.size() - sizeof(OskSaveHeader)) == 0);
+
+    CHECK(b.bless.active_stone == 3 && b.bless.beast_form_active && b.bless.custom[0].spell_form == 0x1234u);
+    CHECK(b.crime.tg_member && b.crime.tg_guildmaster && b.crime.tg_influence_mask == a.crime.tg_influence_mask && b.crime.jail_escapes == 1);
+    CHECK(osk_crime_bribe_cost(&b.crime, OSK_HOLD_EASTMARCH, 20.f, 1) == osk_crime_bribe_cost(&a.crime, OSK_HOLD_EASTMARCH, 20.f, 1));
+    CHECK(osk_crime_chest_count(&b.crime, OSK_HOLD_RIFT, 1) == 1 && osk_crime_chest_count(&b.crime, OSK_HOLD_RIFT, 0) == 2);
+    OskConfiscatedItem got[4];
+    CHECK(osk_crime_loot_chest(&b.crime, OSK_HOLD_RIFT, 1, got, 4) == 1 && got[0].form_id == 0x64B33u && got[0].count == 3 && got[0].stolen);
+    OskHold hold = OSK_HOLD_WHITERUN;
+    CHECK(osk_crime_jail_phase(&b.crime, nullptr) == OSK_JAIL_NONE && osk_crime_jail_pending(&b.crime, &hold) && hold == OSK_HOLD_EASTMARCH);
+    CHECK(osk_crime_jail_resume(&b.crime) && osk_crime_jail_phase(&b.crime, &hold) == OSK_JAIL_IN_CELL && hold == OSK_HOLD_EASTMARCH);
+    CHECK(!osk_crime_jail_resume(&b.crime));
+    u32 days = 0, back = 0;
+    CHECK(osk_crime_sleep_in_jail_bed(&b.crime, &days, nullptr, got, 4, &back) && days > 0 && back == 2 && got[0].form_id == 0x12EB7u);
+
+    CHECK(!b.mount.active && osk_mount_pending(&b.mount) == 0x55555u && osk_mount_owned_horse(&b.mount) == 0x68D73u);
+    State c = b;
+    CHECK(!osk_mount_resume(&c.mount, stable) && !osk_mount_pending(&c.mount) && !c.mount.active); // the player walked off
+    CHECK(osk_mount_resume(&b.mount, saddle) && b.mount.active && b.mount.horse_ref == 0x55555u);
+    CHECK(b.mount.pos[0] == here[0] && b.mount.pos[1] == here[1] && b.mount.stamina == 33.f && b.mount.stamina_exhausted);
+    CHECK(b.mount.owned_horse_pos[0] == stable[0] && !osk_mount_pending(&b.mount));
+
+    CHECK(b.skills.dragon_souls == 6 && b.skills.trained == 4 && b.skills.perk_count == OSK_SKILLS_MAX_PERKS && b.skills.legendary[17] == 2);
+    CHECK(osk_skills_xp_mult(&b.skills, 4) == osk_skills_xp_mult(&a.skills, 4));
+    CHECK(osk_favorite(0x9000u) && osk_favorite(0x9000u + OSK_FAVORITES_MAX - 1));
+    for (u32 i = 0; i < stats; i++) CHECK(osk_stat_at(i, &stat, &v) >= 0 && v >= (s32)(i + 1));
+    CHECK(osk_stat_favorite(OSK_STAT_FAV_SHOUT, &v) == 0x13E22u && v == 3);
+
+    // a new game after it keeps none of it
+    osk_skills_new_character(&b.skills, 0, nullptr);
+    CHECK(b.skills.dragon_souls == 0 && b.skills.perk_count == 0);
+    // the bounty went away some other way before the cell was found again: no sentence to go back to
+    static State d;
+    state_reset(d);
+    state_load(d, one);
+    d.crime.holds[OSK_HOLD_EASTMARCH].bounty = d.crime.holds[OSK_HOLD_EASTMARCH].violent_bounty = 0;
+    CHECK(!osk_crime_jail_resume(&d.crime) && osk_crime_jail_phase(&d.crime, nullptr) == OSK_JAIL_NONE);
+}
+
+// Chunks of earlier builds load with what they had; damaged ones leave the state alone.
+static void old_chunk_tests() {
+    static OskCrimeSys c;
+    static OskCrimeSave cs;
+    osk_crime_init(&c);
+    CHECK(osk_crime_report(&c, OSK_HOLD_REACH, OSK_CRIME_ASSAULT, 0, 7u) >= 0);
+    osk_crime_set_thieves_guild(&c, 1, 0, 3u);
+    osk_crime_save_fill(&c, &cs);
+    const u32 bounty = c.holds[OSK_HOLD_REACH].bounty;
+    cs.version = 1;
+    osk_crime_init(&c);
+    CHECK(osk_crime_save_apply(&c, &cs, OSK_CRIME_SAVE_V1) && c.holds[OSK_HOLD_REACH].bounty == bounty && !c.tg_member);
+    cs.version = OSK_CRIME_SAVE_VERSION;
+    CHECK(!osk_crime_save_apply(&c, &cs, OSK_CRIME_SAVE_V1) && !osk_crime_save_apply(&c, &cs, sizeof cs - 4));
+    cs.evidence_count[2] = OSK_CRIME_CHEST_CAP + 1;
+    CHECK(!osk_crime_save_apply(&c, &cs, sizeof cs));
+    cs.evidence_count[2] = 0, cs.jail_hold = OSK_HOLD_COUNT;
+    CHECK(!osk_crime_save_apply(&c, &cs, sizeof cs));
+    cs.jail_hold = 0;
+    CHECK(osk_crime_save_apply(&c, &cs, sizeof cs) && c.tg_member);
+
+    OskMountState m;
+    OskMountSave ms;
+    const f32 at[3] = {1.f, 2.f, 3.f};
+    osk_mount_init(&m);
+    osk_mount_set_owned_horse(&m, 5u, at, 0.5f);
+    CHECK(osk_mount_enter(&m, 5u, at, 0.5f));
+    osk_mount_save_fill(&m, &ms);
+    CHECK_EQ(OSK_MOUNT_SAVE_V1, 24u);
+    ms.version = 1;
+    osk_mount_init(&m);
+    CHECK(osk_mount_save_apply(&m, &ms, OSK_MOUNT_SAVE_V1) && osk_mount_owned_horse(&m) == 5u && !osk_mount_pending(&m));
+    ms.version = OSK_MOUNT_SAVE_VERSION;
+    CHECK(!osk_mount_save_apply(&m, &ms, OSK_MOUNT_SAVE_V1));
+    ms.stamina = ms.max_stamina + 1.f;
+    CHECK(!osk_mount_save_apply(&m, &ms, sizeof ms) && !osk_mount_pending(&m));
+    // not resumed yet (nothing near to ride): the next save still has it, a fast travel ends it
+    ms.stamina = 50.f;
+    CHECK(osk_mount_save_apply(&m, &ms, sizeof ms));
+    OskMountSave again;
+    osk_mount_save_fill(&m, &again);
+    CHECK(std::memcmp(&ms, &again, sizeof ms) == 0);
+    osk_mount_fast_travel_transfer(&m, at, 0.f);
+    CHECK(!osk_mount_pending(&m));
+
+    OskPlayerSkills s;
+    OskSkillsSave ks;
+    osk_skills_init(&s);
+    s.dragon_souls = 9;
+    osk_skills_save_fill(&s, &ks);
+    ks.version = 3;
+    CHECK(osk_skills_save_apply(&s, &ks, 284u) && s.dragon_souls == 0 && s.xp_mult[0] == 1.f); // what beta 0.6 wrote
+
+    const u32 fav[] = {0x10u, 0u, 0x10u, 0x20u};
+    const u32 *f;
+    osk_favorites_load(fav, sizeof fav);
+    CHECK(osk_favorites(&f) == 2);
+    osk_favorite_toggle(0x10u);
+    CHECK(!osk_favorite(0x10u));
+    osk_favorites_load(nullptr, 0);
+
+    // the settings file: the sizes are kept, a file of an earlier build gives the default, nonsense is put right
+    const OskUiSettings keep = *osk_ui_settings();
+    std::vector<u8> img(4096);
+    osk_ui_set_dialogue_font_scale(1.45f);
+    osk_ui_settings()->difficulty = 4, osk_ui_settings()->voice_volume = 0.25f;
+    const u32 n = osk_ui_settings_image(img.data(), (u32)img.size());
+    CHECK(n > 0);
+    osk_ui_set_dialogue_font_scale(1.f);
+    osk_ui_settings()->difficulty = 0, osk_ui_settings()->voice_volume = 1.f;
+    CHECK(osk_ui_settings_from_image(img.data(), n));
+    CHECK(osk_ui_dialogue_font_scale() == 1.45f && osk_ui_settings()->difficulty == 4 && osk_ui_settings()->voice_volume == 0.25f);
+    *osk_ui_settings() = keep;
+}
+
 int main() {
     std::string dir = test_tmp_path("saves/");
     mkdir(dir.c_str(), 0755);
@@ -418,6 +648,8 @@ int main() {
     file_tests(dir);
     worker_tests(dir);
     ui_tests(dir);
+    state_tests();
+    old_chunk_tests();
     rmdir(dir.c_str());
     std::printf("save_test: %s (%d failures)\n", g_failures ? "FAILED" : "OK", g_failures);
     return g_failures ? 1 : 0;

@@ -32,6 +32,13 @@ void app_skills_set_race(u32 race);
 void app_skills_new_game(void);
 void app_skills_save(OskSaveWriter *w);
 void app_skills_load(const OskSaveImage *img);
+/* Health, Magicka and Stamina (actor values 24..26) as scripts read and change them: the numbers the fight uses (app.c).
+ * 0: there are none for this actor now, and the quest module keeps its own. */
+typedef struct AppLiveAvFns {
+    int (*get)(u32 actor, int av, int base, f32 *out);
+    int (*set)(u32 actor, int av, int op, f32 amount);
+} AppLiveAvFns;
+void app_skills_live_av(AppLiveAvFns f);
 /* Installs the actor value hooks on a (new) quest system. */
 void app_skills_quest_hook(struct OskQuestSys *qs);
 /* fSkillUsageSneakPerSecond (0.625): Sneak base XP per second sneaking unseen. */

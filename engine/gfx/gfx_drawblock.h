@@ -11,7 +11,14 @@
  * model_bias). |R| = length of R's first column (refs are uniformly scaled).
  *
  * Cost: ~100 multiply-adds per draw. ARM NEON (Vita Cortex-A9 and arm64 hosts) does the clip product and the four
- * object-space vectors with 4-lane multiply-accumulates; the scalar path is the reference. */
+ * object-space vectors with 4-lane multiply-accumulates; the scalar path is the reference.
+ *
+ * Precision: the translation column is made as viewProj * (T - cam + R*B), the small camera-relative offset summed FIRST,
+ * never as viewProj*(T - cam) + (viewProj*R)*B. For land and LOD blocks (W = identity, B = the cell origin, ~1e5 at
+ * Helgen) the second form adds two clip vectors of ~1e5 that cancel, leaving ~0.01 of float rounding in clip z and w that
+ * changes with every camera move; the receivers' shadow lookup (M = box * inverse(viewProj), gfx_shadow_math.h) divides
+ * that by z_near: up to a texel of back-and-forth jitter of every shadow on the ground. -cam + B is exact in float
+ * (Sterbenz) for a camera near the block. */
 #ifndef OSK_GFX_DRAWBLOCK_H
 #define OSK_GFX_DRAWBLOCK_H
 
@@ -55,6 +62,44 @@ static inline void osk_drawblock_frame(OskDrawBlockFrame *f, const f32 (*vp_rows
     for (int j = 0; j < 3; j++) f->lw[j + 1] = amb_rows[j][3];
 }
 
+/* The frame's camera-relative view_proj (OSK_F_VIEWPROJ rows): view_proj * translate(+cam), the clip of a camera-relative
+ * world position. The rotation part is view_proj's own. The translation column is NOT view_proj[r][3] + view_proj[r].cam:
+ * that adds terms of ~1e5 that cancel, and view_proj[r][3] already carries ~0.01 of float rounding (camera.c), different
+ * in every row, so the rows disagree about where the camera is by a different amount every frame. It is proj times the
+ * view's camera-relative translation (view[k][3] + view[k].cam, ~0, in double): any rounding left is one rigid offset of
+ * the camera, the same in every row. Views whose proj * view is not their view_proj (filled by hand, no proj) get the
+ * direct form, in double. */
+static inline void osk_viewproj_crw(f32 (*out)[4], const f32 view[16], const f32 proj[16], const f32 view_proj[16],
+                                    const f32 cam[3]) {
+    int same = view[12] == 0.0f && view[13] == 0.0f && view[14] == 0.0f && view[15] == 1.0f;
+    for (int r = 0; r < 4 && same; r++)
+        for (int c = 0; c < 4; c++) {
+            double pv = 0.0, mag = 0.0;
+            for (int k = 0; k < 4; k++) {
+                const double t = (double)proj[r * 4 + k] * (double)view[k * 4 + c];
+                pv += t;
+                mag += fabs(t);
+            }
+            if (fabs(pv - (double)view_proj[r * 4 + c]) > 1e-5 * (1.0 + mag)) { same = 0; break; }
+        }
+    double t[4] = {0.0, 0.0, 0.0, 1.0};
+    for (int k = 0; k < 3 && same; k++)
+        t[k] = (double)view[k * 4 + 3] + (double)view[k * 4] * cam[0] + (double)view[k * 4 + 1] * cam[1] +
+               (double)view[k * 4 + 2] * cam[2];
+    for (int r = 0; r < 4; r++) {
+        const f32 *row = view_proj + r * 4;
+        out[r][0] = row[0];
+        out[r][1] = row[1];
+        out[r][2] = row[2];
+        double w = 0.0;
+        if (same)
+            for (int k = 0; k < 4; k++) w += (double)proj[r * 4 + k] * t[k];
+        else
+            w = (double)row[3] + (double)row[0] * cam[0] + (double)row[1] * cam[1] + (double)row[2] * cam[2];
+        out[r][3] = (f32)w;
+    }
+}
+
 /* Scalar reference. out = nvec float4 (OSK_D_COUNT = 8, or OSK_D_COUNT_EYE = 9 with the eye). */
 static inline void osk_drawblock_build_ref(f32 *out, u32 nvec, const OskDrawBlockFrame *f, const f32 *W, const f32 S[3],
                                            const f32 B[3]) {
@@ -90,6 +135,27 @@ static inline void osk_drawblock_build_ref(f32 *out, u32 nvec, const OskDrawBloc
     }
 }
 
+#ifdef OSK_DRAWBLOCK_NEON
+/* (T - cam, 0) from W's rows (lane 3 = translation); cam lane 3 is 0. T - cam is exact in float for a camera near T. */
+static inline float32x4_t osk_drawblock_tc(float32x4_t r0, float32x4_t r1, float32x4_t r2, const f32 *cam) {
+    const float32x4x2_t t01 = vtrnq_f32(r0, r1);                                 /* val[1] high half = (T0, T1) */
+    const float32x2_t t2 = vext_f32(vget_high_f32(r2), vdup_n_f32(0.0f), 1);     /* (T2, 0) */
+    return vsubq_f32(vcombine_f32(vget_high_f32(t01.val[1]), t2), vld1q_f32(cam));
+}
+/* T - cam + R*B, lane 3 = 0: R's columns (the transpose of the rows' lanes 0..2) times B, added to T - cam in that order
+ * (for W = identity each lane is (B - cam) + 0 + 0: exact). B is 3 floats (no over-read). */
+static inline float32x4_t osk_drawblock_tw(float32x4_t r0, float32x4_t r1, float32x4_t r2, float32x4_t tc, const f32 *B) {
+    const float32x4x2_t a = vtrnq_f32(r0, r1), b = vtrnq_f32(r2, vdupq_n_f32(0.0f));
+    const float32x4_t k0 = vcombine_f32(vget_low_f32(a.val[0]), vget_low_f32(b.val[0]));   /* (R00, R10, R20, 0) */
+    const float32x4_t k1 = vcombine_f32(vget_low_f32(a.val[1]), vget_low_f32(b.val[1]));   /* (R01, R11, R21, 0) */
+    const float32x4_t k2 = vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0])); /* (R02, R12, R22, 0) */
+    const float32x2_t bl = vld1_f32(B), bh = vld1_dup_f32(B + 2);
+    float32x4_t t = vmlaq_lane_f32(tc, k0, bl, 0);
+    t = vmlaq_lane_f32(t, k1, bl, 1);
+    return vmlaq_lane_f32(t, k2, bh, 0);
+}
+#endif
+
 /* T-V3 NEON path, kept for the T-V3b A/B (Vita file gfx_drawblock_v1, init selftime log). GCC routes its
  * float32x4x4_t and the per-light loop through the stack (store -> NEON reload stalls on the Cortex-A9): HARDWARE
  * 1.35 us per draw. */
@@ -109,18 +175,15 @@ static inline void osk_drawblock_build_v1(f32 *out, u32 nvec, const OskDrawBlock
     float32x4_t c0 = vmulq_lane_f32(v0, r0l, 0), c1 = vmulq_lane_f32(v0, r0l, 1), c2 = vmulq_lane_f32(v0, r0h, 0);
     c0 = vmlaq_lane_f32(c0, v1, r1l, 0); c1 = vmlaq_lane_f32(c1, v1, r1l, 1); c2 = vmlaq_lane_f32(c2, v1, r1h, 0);
     c0 = vmlaq_lane_f32(c0, v2, r2l, 0); c1 = vmlaq_lane_f32(c1, v2, r2l, 1); c2 = vmlaq_lane_f32(c2, v2, r2h, 0);
-    /* translation column: VP * (T - cam) (small, camera-relative, subtracted before the product) + VP*R * B + vp col 3 */
-    const f32 cam4[4] = {f->cam[0], f->cam[1], f->cam[2], 0.0f};
-    const float32x4_t tcol = vsubq_f32(vsetq_lane_f32(W[3], vsetq_lane_f32(W[7], vsetq_lane_f32(W[11], vdupq_n_f32(0.0f), 2), 1), 0),
-                                       vld1q_f32(cam4));
+    /* translation column: vp col 3 + VP * (T - cam + R*B), the camera-relative offset summed first (see the top) */
+    const float32x4_t tcol = osk_drawblock_tc(r0, r1, r2, f->cam);
     const float32x2_t tl = vget_low_f32(tcol), th = vget_high_f32(tcol);
+    const float32x4_t tw = osk_drawblock_tw(r0, r1, r2, tcol, B);
+    const float32x2_t twl = vget_low_f32(tw), twh = vget_high_f32(tw);
     float32x4x4_t clip;
-    float32x4_t c3 = vmlaq_lane_f32(v3, v0, tl, 0);
-    c3 = vmlaq_lane_f32(c3, v1, tl, 1);
-    c3 = vmlaq_lane_f32(c3, v2, th, 0);
-    c3 = vmlaq_n_f32(c3, c0, B[0]);
-    c3 = vmlaq_n_f32(c3, c1, B[1]);
-    clip.val[3] = vmlaq_n_f32(c3, c2, B[2]);
+    float32x4_t c3 = vmlaq_lane_f32(v3, v0, twl, 0);
+    c3 = vmlaq_lane_f32(c3, v1, twl, 1);
+    clip.val[3] = vmlaq_lane_f32(c3, v2, twh, 0);
     clip.val[0] = vmulq_n_f32(c0, S[0]);
     clip.val[1] = vmulq_n_f32(c1, S[1]);
     clip.val[2] = vmulq_n_f32(c2, S[2]);
@@ -191,23 +254,21 @@ static inline void osk_drawblock_build(f32 *restrict out, u32 nvec, const OskDra
                       r2l = vget_low_f32(r2), r2h = vget_high_f32(r2);
     /* S and B as (x, y) + (z, z) pairs: 3-float arrays, no over-read */
     const float32x2_t sl = vld1_f32(S), sh = vld1_dup_f32(S + 2), bl = vld1_f32(B), bh = vld1_dup_f32(B + 2);
-    /* translation column of W minus the camera (T - cam first: small, exact-ish): lane 3 of each row via VTRN */
-    const float32x4x2_t t01 = vtrnq_f32(r0, r1);                     /* val[1] high half = (T0, T1) */
-    const float32x2_t t2 = vext_f32(r2h, vdup_n_f32(0.0f), 1);       /* (T2, 0) */
-    const float32x4_t tc = vsubq_f32(vcombine_f32(vget_high_f32(t01.val[1]), t2), vld1q_f32(f->cam));
+    /* translation column of W minus the camera (T - cam first: small, exact-ish), then + R*B: the camera-relative offset
+     * of the dequantised origin, summed before it meets the view_proj (see the top: no cancelling 1e5 clip terms) */
+    const float32x4_t tc = osk_drawblock_tc(r0, r1, r2, f->cam);
     const float32x2_t tl = vget_low_f32(tc), th = vget_high_f32(tc);
-    /* phase 1: clip columns c = VP * R[:, c] * S[c], translation column */
+    /* phase 1: clip columns c = VP * R[:, c] * S[c], translation column VP * (T - cam + R*B) + vp col 3 */
     {
+        const float32x4_t tw = osk_drawblock_tw(r0, r1, r2, tc, B);
+        const float32x2_t twl = vget_low_f32(tw), twh = vget_high_f32(tw);
         const float32x4_t v0 = vld1q_f32(f->vp_col[0]), v1 = vld1q_f32(f->vp_col[1]), v2 = vld1q_f32(f->vp_col[2]);
         float32x4_t c0 = vmulq_lane_f32(v0, r0l, 0), c1 = vmulq_lane_f32(v0, r0l, 1), c2 = vmulq_lane_f32(v0, r0h, 0);
-        float32x4_t c3 = vmlaq_lane_f32(vld1q_f32(f->vp_col[3]), v0, tl, 0); /* vp col 3 + VP * (T - cam) */
+        float32x4_t c3 = vmlaq_lane_f32(vld1q_f32(f->vp_col[3]), v0, twl, 0);
         c0 = vmlaq_lane_f32(c0, v1, r1l, 0); c1 = vmlaq_lane_f32(c1, v1, r1l, 1); c2 = vmlaq_lane_f32(c2, v1, r1h, 0);
-        c3 = vmlaq_lane_f32(c3, v1, tl, 1);
+        c3 = vmlaq_lane_f32(c3, v1, twl, 1);
         c0 = vmlaq_lane_f32(c0, v2, r2l, 0); c1 = vmlaq_lane_f32(c1, v2, r2l, 1); c2 = vmlaq_lane_f32(c2, v2, r2h, 0);
-        c3 = vmlaq_lane_f32(c3, v2, th, 0);
-        c3 = vmlaq_lane_f32(c3, c0, bl, 0); /* + (VP R) * B */
-        c3 = vmlaq_lane_f32(c3, c1, bl, 1);
-        c3 = vmlaq_lane_f32(c3, c2, bh, 0);
+        c3 = vmlaq_lane_f32(c3, v2, twh, 0);
         osk_drawblock_store_t(out, vmulq_lane_f32(c0, sl, 0), vmulq_lane_f32(c1, sl, 1), vmulq_lane_f32(c2, sh, 0), c3);
     }
     /* 1/|R| from column 0 (lane 0 of r0^2 + r1^2 + r2^2), reciprocal square root estimate + 2 Newton steps */

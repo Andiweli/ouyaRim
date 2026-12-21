@@ -320,6 +320,7 @@ typedef struct GfxExtraStats {
     u32 mesh_lod_draws[OSK_MESH_MAX_LODS], mesh_lod_tris_saved; /* T-E6 per-mesh LOD draws per level, triangles saved */
     u32 pl_draws;            /* T-E6: draws that used a point-light program variant (a light sphere reaches them) */
     u32 ub_binds;            /* material uniform buffer rebinds */
+    u32 ub_reuses;           /* default uniform buffers a draw found written already */
     u32 sort_us, draw_us;    /* submit split: key build + radix sort, draw loop (gfx_time_us, 1 us resolution) */
     u32 prep_us, blk_builds; /* T-V3b: key-build passes of sort_us; per-draw blocks built */
     u32 inst_draws, inst_items; /* T-M2: instanced draws, the items they drew */
@@ -641,7 +642,8 @@ typedef struct GfxState {
     u8 par_prep;              /* T-CPU60 submit prep: 0 serial, 1 job workers, 2 workers + serial check (gfx_par_prep.txt) */
     u8 blk_fresh;             /* T-CPU60: cached blocks use this frame's camera (gfx_blk_fresh.txt 0 = previous frame's) */
     u8 bind_filter;           /* T-CPU60 gfx_bind_filter.txt: 1 = set only the changed one of vertex / fragment program,
-                                 2 = keep the frame / material uniform-buffer bindings across program changes */
+                                 2 = keep the frame / material uniform-buffer bindings across program changes,
+                                 4 = a default uniform buffer that would be written the same again stays bound */
     /* T-ALPHA run defaults (gfx_gxm.c switch files; osk_gfx_set_at_prepass / _at_order / _nm_lod change the live value) */
     u8 at_prepass_def;        /* gfx_at_prepass.txt: alpha-test depth pre-pass 0 off, 1 late, 2 early (+ EQUAL colour pass) */
     u8 at_order_def;          /* gfx_at_order.txt: alpha-test pass in coarse front-to-back distance bands */

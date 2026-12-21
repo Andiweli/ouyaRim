@@ -35,7 +35,7 @@ u32 osk_crc32(u32 crc, const void *data, size_t size) {
 }
 
 /* ------------------------------------------------------------------ writer */
-static u32 pad4(u32 n) { return (n + (OSK_SAVE_ALIGN - 1)) & ~(OSK_SAVE_ALIGN - 1); }
+static u64 pad4(u32 n) { return ((u64)n + (OSK_SAVE_ALIGN - 1)) & ~(u64)(OSK_SAVE_ALIGN - 1); } /* 64 bits: a file can say 0xFFFFFFFF */
 
 void osk_save_writer_init(OskSaveWriter *w, void *buf, u32 cap) {
     memset(w, 0, sizeof *w);
@@ -62,13 +62,13 @@ void osk_save_end(OskSaveWriter *w, u32 size) {
     OskSaveChunk c;
     memcpy(&c, w->buf + w->open_at, sizeof c);
     w->open_at = 0;
-    if (w->overflow || (u64)w->used + pad4(size) > w->cap) { w->overflow = 1; return; }
+    if (w->overflow || w->used + pad4(size) > w->cap) { w->overflow = 1; return; }
     u8 *payload = w->buf + w->used;
-    memset(payload + size, 0, pad4(size) - size);
+    memset(payload + size, 0, (size_t)(pad4(size) - size));
     c.size = size;
     c.crc = osk_crc32(osk_crc32(0, &c, 12), payload, size); /* fourcc, version, size + payload */
     memcpy(payload - sizeof c, &c, sizeof c);
-    w->used += pad4(size);
+    w->used += (u32)pad4(size);
     w->chunks++;
 }
 
@@ -170,11 +170,11 @@ OskResult osk_save_parse(const void *data, u32 size, OskSaveImage *out) {
         OskSaveChunk c;
         memcpy(&c, b + off, sizeof c);
         off += sizeof c;
-        if ((u64)off + pad4(c.size) > h->file_size) return OSK_ERR_FORMAT;
+        if (off + pad4(c.size) > h->file_size) return OSK_ERR_FORMAT;
         if (osk_crc32(osk_crc32(0, &c, 12), b + off, c.size) != c.crc) return OSK_ERR_FORMAT;
         for (u32 k = c.size; k < pad4(c.size); k++)
             if (b[off + k]) return OSK_ERR_FORMAT; /* padding must be zero: every byte of the file is checked */
-        off += pad4(c.size);
+        off += (u32)pad4(c.size);
     }
     if (off != h->file_size) return OSK_ERR_FORMAT;
     out->base = b;
@@ -195,7 +195,7 @@ const void *osk_save_find(const OskSaveImage *img, u32 fourcc, u32 *size, u32 *v
             if (version) *version = c.version;
             return img->base + off;
         }
-        off += pad4(c.size);
+        off += (u32)pad4(c.size);
     }
     return NULL;
 }
@@ -288,7 +288,8 @@ u32 osk_save_thumb_byte_size(u16 width, u16 height, u16 format) {
     if (!width || !height) return 0;
     u32 bpp = format == OSK_SAVE_THUMB_FMT_RGB565 ? 2u : format == OSK_SAVE_THUMB_FMT_RGB888 ? 3u : 0u;
     if (!bpp) return 0;
-    return (u32)width * (u32)height * bpp;
+    const u64 n = (u64)width * height * bpp;
+    return n <= 0x7FFFFFFFu ? (u32)n : 0u;
 }
 
 u32 osk_save_thumb_downsample_rgba(const u8 *src_rgba, u32 src_w, u32 src_h, u32 src_stride,
@@ -333,8 +334,8 @@ u32 osk_save_thumb_downsample_rgba(const u8 *src_rgba, u32 src_w, u32 src_h, u32
 
 int osk_save_thumb_to_rgba(const OskSaveThumbHeader *hdr, const void *pixels, u8 *dst_rgba, u32 dst_cap) {
     if (!hdr || !pixels || !dst_rgba || !hdr->width || !hdr->height) return 0;
-    u32 n = (u32)hdr->width * (u32)hdr->height;
-    if (n * 4u > dst_cap) return 0;
+    u32 n = (u32)hdr->width * (u32)hdr->height; /* 65535 x 65535 fits */
+    if ((u64)n * 4u > dst_cap) return 0;
     if (hdr->format == OSK_SAVE_THUMB_FMT_RGB565) {
         const u16 *p = (const u16 *)pixels;
         for (u32 i = 0; i < n; i++) {
@@ -410,7 +411,7 @@ OskResult osk_save_read_file_thumb(const char *path, OskSaveThumbHeader *out_hdr
         OskSaveChunk c;
         if (osk_file_read_at(&f, off, &c, sizeof c) != (s64)sizeof c) break;
         off += sizeof c;
-        if ((u64)off + pad4(c.size) > h.file_size) break;
+        if (off + pad4(c.size) > h.file_size) break;
         if (c.fourcc == OSK_SAVE_CHUNK_THUMB && c.version == 1u && c.size >= sizeof(OskSaveThumbHeader)) {
             OskSaveThumbHeader th;
             if (osk_file_read_at(&f, off, &th, sizeof th) != (s64)sizeof th) {
@@ -439,7 +440,7 @@ OskResult osk_save_read_file_thumb(const char *path, OskSaveThumbHeader *out_hdr
             if (out_bytes) *out_bytes = expected;
             return OSK_OK;
         }
-        off += pad4(c.size);
+        off += (u32)pad4(c.size);
     }
     osk_file_close(&f);
     return OSK_ERR_NOT_FOUND;

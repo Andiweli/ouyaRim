@@ -1288,3 +1288,216 @@ int osk_collision_capsule_overlaps_aabb(const f32 feet[3], f32 radius, f32 heigh
     const f32 dx = feet[0] - cx, dy = feet[1] - cy;
     return (dx * dx + dy * dy) <= radius * radius;
 }
+
+/* ======================== bodies ======================== */
+
+/* BSBound "BBX" of the skeleton .nif files of Skyrim - Meshes.bsa (half x, half y, 2 * half z), by actor folder. The
+ * flame atronach has none: a person's. */
+static const struct { const char *dir; u8 cls; f32 x, y, h; } kBodies[] = {
+    {"character", OSK_BODY_HUMANOID, 22.f, 14.f, 128.f},
+    {"draugr", OSK_BODY_HUMANOID, 29.2f, 34.8f, 144.f},
+    {"falmer", OSK_BODY_HUMANOID, 24.f, 24.f, 146.f},
+    {"hagraven", OSK_BODY_HUMANOID, 24.f, 24.f, 128.f},
+    {"spriggan", OSK_BODY_HUMANOID, 24.f, 40.9f, 154.8f},
+    {"troll", OSK_BODY_HUMANOID, 40.f, 36.f, 128.f},
+    {"werewolfbeast", OSK_BODY_HUMANOID, 22.f, 14.f, 128.f},
+    {"dragonpriest", OSK_BODY_HUMANOID, 26.8f, 18.2f, 149.8f},
+    {"wisp", OSK_BODY_HUMANOID, 26.8f, 30.4f, 133.8f},
+    {"witchlight", OSK_BODY_HUMANOID, 30.f, 30.f, 130.4f},
+    {"atronachflame", OSK_BODY_HUMANOID, 22.f, 14.f, 128.f},
+    {"atronachstorm", OSK_BODY_HUMANOID, 31.5f, 31.5f, 176.8f},
+    {"atronachfrost", OSK_BODY_LARGE, 33.f, 33.f, 167.4f},
+    {"dwarvenspherecenturion", OSK_BODY_HUMANOID, 32.f, 40.f, 128.f},
+    {"dwarvensteamcenturion", OSK_BODY_LARGE, 64.f, 64.f, 224.f},
+    {"giant", OSK_BODY_LARGE, 35.8f, 25.3f, 268.8f},
+    {"mammoth", OSK_BODY_LARGE, 107.1f, 264.7f, 388.6f},
+    {"horse", OSK_BODY_HORSE, 31.8f, 103.3f, 169.f},
+    {"canine", OSK_BODY_QUADRUPED, 20.1f, 74.2f, 78.8f},
+    {"bear", OSK_BODY_QUADRUPED, 65.f, 100.f, 98.4f},
+    {"sabrecat", OSK_BODY_QUADRUPED, 27.8f, 100.2f, 109.8f},
+    {"deer", OSK_BODY_QUADRUPED, 39.f, 105.2f, 179.8f},
+    {"cow", OSK_BODY_QUADRUPED, 25.7f, 90.4f, 100.f},
+    {"goat", OSK_BODY_QUADRUPED, 12.3f, 59.7f, 78.f},
+    {"horker", OSK_BODY_QUADRUPED, 70.1f, 114.1f, 100.f},
+    {"skeever", OSK_BODY_QUADRUPED, 15.2f, 62.3f, 56.8f},
+    {"icewraith", OSK_BODY_QUADRUPED, 12.5f, 80.f, 135.f},
+    {"frostbitespider", OSK_BODY_SPIDER, 47.5f, 67.4f, 89.2f},
+    {"dwarvenspider", OSK_BODY_SPIDER, 44.9f, 44.9f, 59.4f},
+    {"chaurus", OSK_BODY_SPIDER, 38.1f, 119.1f, 120.4f},
+    {"mudcrab", OSK_BODY_SPIDER, 39.7f, 41.3f, 56.2f},
+    {"chicken", OSK_BODY_SMALL, 9.4f, 17.4f, 35.8f},
+    {"hare", OSK_BODY_SMALL, 5.6f, 18.5f, 26.4f},
+    {"slaughterfish", OSK_BODY_SMALL, 35.3f, 35.3f, 22.4f},
+    {"dragon", OSK_BODY_DRAGON, 320.f, 352.f, 384.f},
+};
+
+static int path_char(char c) { return c == '\\' ? '/' : c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+int osk_body_shape(const char *skeleton, OskBodyShape *out) {
+    u32 found = 0;
+    int known = 0;
+    for (u32 i = 0; skeleton && i < OSK_ARRAY_COUNT(kBodies) && !known; i++) /* the folder: a whole path component ... */
+        for (const char *p = skeleton; *p && !known; p++) {
+            if (path_char(*p) != '/') continue;
+            const char *a = p + 1, *d = kBodies[i].dir;
+            while (*d && path_char(*a) == *d) a++, d++;
+            if (*d || path_char(*a) != '/') continue;
+            /* ... right above "character assets..." (the dogs', wolves' and women's have names behind it) */
+            static const char tail[] = "/character assets";
+            u32 k = 0;
+            while (tail[k] && path_char(a[k]) == tail[k]) k++;
+            if (!tail[k]) found = i, known = 1;
+        }
+    memset(out, 0, sizeof *out);
+    out->cls = kBodies[found].cls;
+    out->radius = kBodies[found].x;
+    out->half_len = gm_maxf(0.f, kBodies[found].y - kBodies[found].x);
+    out->height = kBodies[found].h;
+    return known;
+}
+
+void osk_body_capsule(const OskBodyShape *s, f32 scale, OskCapsule *out) {
+    out->radius = (s->radius + 0.5f * s->half_len) * scale;
+    out->height = s->height * scale;
+    if (out->height < 2.f * out->radius) out->height = 2.f * out->radius;
+}
+
+static void body_ends(const OskBody *b, const f32 rel[2], f32 p[2], f32 d[2]) { /* tail, and tail to nose */
+    const f32 s = sinf(b->heading) * b->half_len, c = cosf(b->heading) * b->half_len;
+    p[0] = rel[0] - s, p[1] = rel[1] - c;
+    d[0] = 2.f * s, d[1] = 2.f * c;
+}
+
+static f32 clamp01(f32 x) { return x < 0.f ? 0.f : x > 1.f ? 1.f : x; }
+
+f32 osk_bodies_overlap(const OskBody *a, const OskBody *b, f32 n[2]) {
+    n[0] = 1.f, n[1] = 0.f;
+    if (a->pos[2] >= b->pos[2] + b->height || b->pos[2] >= a->pos[2] + a->height) return -1e30f;
+    const f32 reach = a->radius + b->radius, zero[2] = {0.f, 0.f};
+    const f32 c[2] = {a->pos[0] - b->pos[0], a->pos[1] - b->pos[1]}; /* (relative to b: exact far from the origin) */
+    f32 p[2], u[2], q[2], v[2];
+    body_ends(a, c, p, u);
+    body_ends(b, zero, q, v);
+    /* closest points of the two segments, p + s u and q + t v */
+    const f32 w[2] = {p[0] - q[0], p[1] - q[1]};
+    const f32 uu = u[0] * u[0] + u[1] * u[1], vv = v[0] * v[0] + v[1] * v[1], uv = u[0] * v[0] + u[1] * v[1];
+    const f32 uw = u[0] * w[0] + u[1] * w[1], vw = v[0] * w[0] + v[1] * w[1];
+    f32 s = 0.f, t = 0.f;
+    if (uu < 1e-4f) {
+        t = vv < 1e-4f ? 0.f : clamp01(vw / vv);
+    } else if (vv < 1e-4f) {
+        s = clamp01(-uw / uu);
+    } else {
+        const f32 den = uu * vv - uv * uv;
+        s = den > 1e-4f * uu * vv ? clamp01((uv * vw - uw * vv) / den) : 0.5f;
+        t = (uv * s + vw) / vv;
+        if (t < 0.f) t = 0.f, s = clamp01(-uw / uu);
+        else if (t > 1.f) t = 1.f, s = clamp01((uv - uw) / uu);
+    }
+    const f32 d[2] = {w[0] + s * u[0] - t * v[0], w[1] + s * u[1] - t * v[1]};
+    const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1]);
+    if (l > 0.05f) {
+        n[0] = d[0] / l, n[1] = d[1] / l;
+        return reach - l;
+    }
+    /* One's axis lies on the other's: out across the longer body, to the side its middle is on already. */
+    const OskBody *across = a->half_len > b->half_len ? a : b;
+    const f32 side[2] = {cosf(across->heading), -sinf(across->heading)};
+    const f32 at = c[0] * side[0] + c[1] * side[1];
+    const f32 sign = at < -0.01f ? -1.f : 1.f;
+    n[0] = side[0] * sign, n[1] = side[1] * sign;
+    return reach;
+}
+
+/* Moves one body by `want` along the level direction d, sliding along walls; returns how far it got that way. */
+static f32 body_move(const OskCollisionWorld *w, OskBody *b, u32 i, const f32 d[2], f32 want, OskBodyGroundFn ground, void *user) {
+    if (want > b->max_move - b->moved) want = b->max_move - b->moved;
+    if (!(b->inv_mass > 0.f) || want <= 1e-3f) return 0.f;
+    f32 by[2] = {d[0] * want, d[1] * want};
+    if (w) { /* from a step's height up, as wide as the body is */
+        const f32 lift = gm_minf(32.f, 0.4f * b->height);
+        OskCapsule cap = {b->radius, b->height - lift};
+        if (cap.radius > 0.5f * cap.height) cap.radius = 0.5f * cap.height;
+        const f32 from[3] = {b->pos[0], b->pos[1], b->pos[2] + lift}, m[3] = {by[0], by[1], 0.f};
+        f32 at[3] = {from[0], from[1], from[2]};
+        osk_collision_move_slide(w, &cap, at, m, 0.5f, 2.f, 1, NULL); /* (2: no floor here, all of it is wall) */
+        by[0] = at[0] - from[0], by[1] = at[1] - from[1];
+    }
+    const f32 got = by[0] * d[0] + by[1] * d[1], l = sqrtf(by[0] * by[0] + by[1] * by[1]);
+    if (got <= 1e-3f) return 0.f;
+    f32 to[3] = {b->pos[0] + by[0], b->pos[1] + by[1], b->pos[2]};
+    if (ground && !ground(user, i, to)) return 0.f;
+    gm_copy(b->pos, to);
+    b->moved += l;
+    return got;
+}
+
+u32 osk_bodies_separate(const OskCollisionWorld *w, OskBody *b, u32 n, OskBodyGroundFn ground, void *user) {
+    u32 pairs = 0;
+    for (u32 i = 0; i < n; i++) b[i].moved = 0.f, b[i].contact = 0;
+    for (int it = 0; it < 8; it++) {
+        int any = 0;
+        for (u32 i = 0; i < n; i++)
+            for (u32 j = i + 1; j < n; j++) {
+                OskBody *a = &b[i], *o = &b[j];
+                if (a->group && a->group == o->group) continue;
+                const f32 r = a->radius + a->half_len + o->radius + o->half_len + OSK_BODY_TOUCH;
+                const f32 dx = a->pos[0] - o->pos[0], dy = a->pos[1] - o->pos[1];
+                if (fabsf(dx) > r || fabsf(dy) > r) continue;
+                f32 d[2];
+                const f32 depth = osk_bodies_overlap(a, o, d);
+                if (depth <= -OSK_BODY_TOUCH) continue;
+                a->contact = o->contact = 1;
+                if (depth <= 0.05f) continue;
+                if (!it) pairs++;
+                const f32 im = a->inv_mass + o->inv_mass;
+                if (!(im > 0.f)) continue;
+                const f32 e[2] = {-d[0], -d[1]};
+                f32 left = depth;
+                f32 got = body_move(w, a, i, d, left * a->inv_mass / im, ground, user);
+                left -= got;
+                f32 other = body_move(w, o, j, e, left, ground, user);
+                left -= other;
+                if (left > 0.05f && o->inv_mass > 0.f && a->inv_mass > 0.f) got += body_move(w, a, i, d, left, ground, user);
+                /* someone walking into another steps round him: to the side he is on, or always the same one */
+                for (int k = 0; k < 2; k++) {
+                    OskBody *m = k ? o : a;
+                    const f32 *out = k ? e : d, by = k ? other : got;
+                    if (!(m->side > 0.f) || by <= 0.f) continue;
+                    const f32 fx = sinf(m->heading), fy = cosf(m->heading);
+                    if (fx * out[0] + fy * out[1] > -0.3f) continue; /* not the way he is going */
+                    const f32 sd[2] = {out[1], -out[0]};
+                    const f32 sg = sd[0] * fx + sd[1] * fy < -0.02f ? -1.f : 1.f;
+                    const f32 way[2] = {sd[0] * sg, sd[1] * sg};
+                    body_move(w, m, k ? j : i, way, by * m->side, ground, user);
+                }
+                any |= got + other > 0.01f;
+            }
+        if (!any) break;
+    }
+    return pairs;
+}
+
+int osk_body_fit_walls(const OskCollisionWorld *w, f32 pos[3], f32 heading, f32 reach, f32 probe_height) {
+    if (!w || !(reach > 0.f)) return 0;
+    const f32 f[3] = {sinf(heading), cosf(heading), 0.f}, r[3] = {-f[0], -f[1], 0.f};
+    const f32 o[3] = {pos[0], pos[1], pos[2] + probe_height};
+    OskRayHit h;
+    /* (a slope is no wall: the body tilts with it) */
+    const f32 front = osk_collision_raycast(w, o, f, reach, &h) && fabsf(h.normal[2]) < 0.5f ? h.distance : reach;
+    const f32 back = osk_collision_raycast(w, o, r, reach, &h) && fabsf(h.normal[2]) < 0.5f ? h.distance : reach;
+    f32 by = 0.f;
+    if (front < reach && back < reach) by = 0.5f * (front - back);
+    else if (front < reach) { /* back off, as far as there is room behind */
+        const f32 need = reach - front;
+        const f32 room = osk_collision_raycast(w, o, r, reach + need, &h) && fabsf(h.normal[2]) < 0.5f ? h.distance - reach : need;
+        by = -(room < need ? 0.5f * (need + room) : need);
+    } else if (back < reach) {
+        const f32 need = reach - back;
+        const f32 room = osk_collision_raycast(w, o, f, reach + need, &h) && fabsf(h.normal[2]) < 0.5f ? h.distance - reach : need;
+        by = room < need ? 0.5f * (need + room) : need;
+    }
+    if (fabsf(by) < 0.5f) return 0;
+    pos[0] += f[0] * by, pos[1] += f[1] * by;
+    return 1;
+}

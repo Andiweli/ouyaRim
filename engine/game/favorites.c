@@ -26,5 +26,9 @@ u32 osk_favorites_save(void *dst, u32 cap) {
 }
 void osk_favorites_load(const void *src, u32 size) {
     s_n = 0;
-    for (u32 i = 0; src && i + 4 <= size && s_n < OSK_FAVORITES_MAX; i += 4) memcpy(&s_form[s_n++], (const u8 *)src + i, 4);
+    for (u32 i = 0; src && i + 4 <= size && s_n < OSK_FAVORITES_MAX; i += 4) {
+        u32 form;
+        memcpy(&form, (const u8 *)src + i, 4);
+        if (form && !osk_favorite(form)) s_form[s_n++] = form; /* a form twice would stay a favourite when taken off */
+    }
 }

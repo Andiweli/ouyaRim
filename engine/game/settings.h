@@ -22,6 +22,8 @@ typedef enum OskMoveType {
     OSK_MOVE_TYPE_COUNT
 } OskMoveType;
 
+#define OSK_SWIM_BREATH_POINTS 50.f /* TESV.exe 0x6c7bde: everybody has 50 points of breath, whatever his skill or health */
+
 typedef struct OskGameSettings {
     /* movement */
     OskMoveSpeeds move[OSK_MOVE_TYPE_COUNT];
@@ -79,6 +81,11 @@ typedef struct OskGameSettings {
     f32 unsupported_grav_mult;/* INI fUnsupportedGravMult:HAVOK (4.0x gravity when stepping off steep slopes/ledges) */
     f32 actor_fade_limit;     /* INI fActorFadeOutLimit:Camera (30.0 units) */
     f32 actor_fade_sitting;   /* INI fCameraCasterFadeSittingRadius:HAVOK (45.0 units) */
+    /* Worn armour slows its wearer: 1 - effect x (weight between min and max) (TESV.exe); effect by whether a weapon is out */
+    f32 encum_effect, encum_effect_no_weapon;      /* GMST fMoveEncumEffect 0.3, fMoveEncumEffectNoWeapon 0.15 */
+    f32 encum_weight_min, encum_weight_max;        /* GMST fMoveWeightMin 0, fMoveWeightMax 115 */
+    /* Breath: base + 50 x mult seconds = breath_max (20), then damage x maximum health a second */
+    f32 swim_breath_base, swim_breath_mult, swim_breath_damage; /* GMST fActorSwimBreathBase 10, Mult 0.2, Damage 0.08 */
 } OskGameSettings;
 
 /* Extended Vita rear-touchpad / PSTV DS4 button bits (non-overlapping with OSK_BTN_* 0x0001..0x8000): */
@@ -90,6 +97,8 @@ typedef struct OskGameSettings {
 void osk_game_settings_defaults(OskGameSettings *s);
 /* Apply a converted float GMST by editor id. Returns 1 if the name is used by the game module. */
 int osk_game_settings_set_gmst(OskGameSettings *s, const char *editor_id, f32 value);
+/* The names that function takes, for a loader; NULL past the end. */
+const char *osk_game_settings_gmst_name(u32 i);
 /* Apply a converted MOVT record (first 8 floats of SPED). */
 void osk_game_settings_set_movt(OskGameSettings *s, OskMoveType type, const f32 sped[8]);
 

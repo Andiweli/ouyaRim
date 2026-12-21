@@ -27,18 +27,35 @@
 #define OPEN_WAIT 0.4f
 
 /* By difficulty: Skyrim's own settings (fSweetSpot*, fPartialPick*, degrees; fLockpickBreak*, seconds). */
-static const struct { const char *name; f32 sweet, partial, breaks; } k_level[5] = {
-    {"Novice", 30.f, 22.f, 2.f}, {"Apprentice", 15.f, 18.f, 1.f}, {"Adept", 7.5f, 14.f, 0.75f}, {"Expert", 3.75f, 10.f, 0.5f}, {"Master", 1.875f, 6.f, 0.25f},
+static const struct { const char *name, *set; f32 sweet, partial, breaks; } k_level[5] = {
+    {"Novice", "VeryEasy", 30.f, 22.f, 2.f}, {"Apprentice", "Easy", 15.f, 18.f, 1.f}, {"Adept", "Average", 7.5f, 14.f, 0.75f},
+    {"Expert", "Hard", 3.75f, 10.f, 0.5f}, {"Master", "VeryHard", 1.875f, 6.f, 0.25f},
 };
 static const u32 k_perk[5] = {0xF392A, 0xBE125, 0xC3680, 0xC3681, 0xC3682};
 
 static f32 s_lock_penalty_pct;
 void osk_ui_lock_set_penalty(f32 penalty_pct) { s_lock_penalty_pct = penalty_pct > 0.f ? penalty_pct : 0.f; }
 
-static f32 lock_gmst(const char *name, f32 fallback) {
-    OskRecGmst g;
-    if (ui_row("GMST", osk_rec_edid_hash(name), &g, sizeof g) && g.type == 'f' && isfinite(g.v.f)) return g.v.f;
-    return fallback;
+/* Novice <= 24, Apprentice 25..49, Adept 50..74, Expert 75..99, Master >= 100 */
+int ui_lock_tier(u32 lv) { return lv >= 100 ? 4 : lv >= 75 ? 3 : lv >= 50 ? 2 : lv >= 25 ? 1 : 0; }
+static f32 by_tier(const char *prefix, const char *tier, f32 fallback) {
+    char name[48];
+    snprintf(name, sizeof name, "%s%s", prefix, tier);
+    return ui_gmst_f(name, fallback);
+}
+UiLockTuning ui_lock_tuning(int tier, f32 skill, f32 easier, u32 broken_picks) {
+    const int t = tier < 0 ? 0 : tier > 4 ? 4 : tier;
+    UiLockTuning u;
+    u.sweet = by_tier("fSweetSpot", k_level[t].set, k_level[t].sweet) *
+                  (ui_gmst_f("fLockpickSkillSweetSpotBase", 0.82f) + ui_gmst_f("fLockpickSkillSweetSpotMult", 0.006f) * skill) * easier +
+              (f32)broken_picks * ui_gmst_f("fLockpickBrokenPicksMult", 0.f);
+    u.partial = by_tier("fPartialPick", k_level[t].set, k_level[t].partial) *
+                (ui_gmst_f("fLockpickSkillPartialPickBase", 0.775f) + ui_gmst_f("fLockpickSkillPartialPickMult", 0.015f) * skill);
+    u.breaks = by_tier("fLockpickBreak", k_level[t].name, k_level[t].breaks) *
+               (ui_gmst_f("fLockpickBreakSkillBase", 1.f) + ui_gmst_f("fLockpickBreakSkillMult", 0.005f) * skill);
+    if (u.sweet < 0.5f) u.sweet = 0.5f;
+    if (u.breaks < 0.05f) u.breaks = 0.05f;
+    return u;
 }
 
 static struct {
@@ -52,13 +69,11 @@ static struct {
     int held, warned;
 } V;
 
-static void recompute_sweet(void) {
-    /* TESV.exe FUN_0059b2d0: sweet = base_diff * (0.82 + 0.012 * skill) * easier + broken_picks * fLockpickBrokenPicksMult */
-    const f32 sb = lock_gmst("fLockpickSkillSweetSpotBase", 0.82f);
-    const f32 sm = lock_gmst("fLockpickSkillSweetSpotMult", 0.012f);
-    const f32 bm = lock_gmst("fLockpickBrokenPicksMult", 0.05f);
-    V.sweet = k_level[V.diff].sweet * (sb + sm * V.skill) * V.easier + (f32)V.broken_picks * bm;
-    if (V.sweet < 0.5f) V.sweet = 0.5f;
+static void tune(void) {
+    const UiLockTuning u = ui_lock_tuning(V.diff, V.skill, V.easier, V.broken_picks);
+    V.sweet = u.sweet;
+    V.partial = u.partial;
+    V.breaks = u.breaks;
 }
 
 static int has_perk(u32 p) { return W.ctx && W.ctx->has_perk ? W.ctx->has_perk(p) : 0; }
@@ -100,18 +115,11 @@ static void lock_open(void) {
     SwfVal plat[2] = {swf_num(3), swf_bool(0)};
     swfm_call("LockpickingMenu_mc.InitExtensions", 0, NULL);
     swfm_call("LockpickingMenu_mc.SetPlatform", 2, plat);
-    /* Skyrim LE lock thresholds: Novice <= 24, Apprentice 25..49, Adept 50..74, Expert 75..99, Master >= 100 */
-    V.diff = V.level >= 100 ? 4 : V.level >= 75 ? 3 : V.level >= 50 ? 2 : V.level >= 25 ? 1 : 0;
+    V.diff = ui_lock_tier(V.level);
     V.skill = skill;
     V.easier = has_perk(k_perk[V.diff]) ? 2.f : 1.f;
     V.broken_picks = 0;
-    recompute_sweet();
-    V.partial = k_level[V.diff].partial * (0.775f + 0.015f * skill);
-    /* TESV.exe FUN_0059b4a0: scale break time by (fLockpickBreakBase + fLockpickBreakSkillMult * skill). */
-    const f32 bb = lock_gmst("fLockpickBreakBase", 1.0f);
-    const f32 bsm = lock_gmst("fLockpickBreakSkillMult", 0.005f);
-    V.breaks = k_level[V.diff].breaks * (bb + bsm * skill);
-    if (V.breaks < 0.05f) V.breaks = 0.05f;
+    tune();
     V.spot = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * (PICK_RANGE - V.sweet * 0.5f);
     if (!V.key) {
         OskRecLock ulck;
@@ -183,7 +191,7 @@ static void lock_tick(f32 dt) {
         if (V.health <= 0 && !unbreakable()) {
             V.broken = 0.001f;
             V.broken_picks++;
-            recompute_sweet();
+            tune();
             V.turn = 0;
             V.held = 0;
             ui_swf_sound("UILockpickingPickBreak");

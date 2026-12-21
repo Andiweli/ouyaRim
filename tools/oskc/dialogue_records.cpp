@@ -836,5 +836,35 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     }
 }
 
+void convert_dialogue_views(const esm::LoadOrder &lo, QuestSink &sink, std::vector<world::Payload> &out,
+                            std::map<std::string, int> &counts, std::string &rep) {
+    RecordData d;
+    TableB tview(tag("DLVW"), sizeof(OskRecDlvw));
+    size_t links = 0;
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("DLVW") || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        sink.set_cur(r.type, r.form_id);
+        OskRecDlvw x{};
+        std::vector<u32> branches, topics;
+        for (const Subrecord &s : d.subs()) {
+            if (s.type == tag("QNAM") && s.size >= 4) x.quest = sink.ref(r, rd32(s.data), "QNAM");
+            else if (s.type == tag("BNAM") && s.size >= 4) branches.push_back(sink.ref(r, rd32(s.data), "BNAM"));
+            else if (s.type == tag("TNAM") && s.size >= 4) topics.push_back(sink.ref(r, rd32(s.data), "TNAM"));
+            else if (s.type == tag("ENAM") && s.size >= 4) x.category = rd32(s.data);
+            else if (s.type == tag("DNAM") && s.size >= 1) x.show_all_text = s.data[0];
+        }
+        const std::string e = d.zstring(tag("EDID"));
+        x.edid = sink.strp(e);
+        x.branches = tview.list(branches, 1);
+        x.topics = tview.list(topics, 1);
+        links += branches.size() + topics.size();
+        tview.add(r.form_id, x);
+        sink.note(r, e);
+    }
+    out.push_back(tview.payload("records:DLVW"));
+    counts["DLVW"] = (int)tview.rows.size();
+    appendf(rep, "DLVW: %zu dialogue views, %zu branches and topics\n", tview.rows.size(), links);
+}
+
 }  // namespace rec
 }  // namespace osk

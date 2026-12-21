@@ -434,7 +434,7 @@ private:
 
     // The topmost of opt.moving this hangs on, or is.
     std::string moves(const Ctx &ctx, const AVObject &o, const Xf &parent) {
-        if (!ctx.moving.empty() || !opt_.moving || !opt_.moving->count(o.name)) return ctx.moving;
+        if ((!ctx.moving.empty() && !opt_.moving_nearest) || !opt_.moving || !opt_.moving->count(o.name)) return ctx.moving;
         NifFile::Moving m;
         std::memcpy(m.parent.data(), parent.m, 48);
         std::memcpy(m.local.data(), o.local.m, 48);

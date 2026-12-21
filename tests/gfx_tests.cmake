@@ -18,3 +18,5 @@ target_compile_options(test_gfx_lodranges PRIVATE -UNDEBUG)
 osk_add_test(test_gfx_cpuskin ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_cpuskin.c ${OSK_ROOT}/engine/gfx/gfx_cpuskin.c) # T-NEON
 osk_add_test(test_gfx_lightset ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_lightset.c) # T-LIGHTSETS
 osk_add_test(test_light_slots light_slots_test.cpp) # T-LIGHTFADE
+osk_add_test(test_gfx_sort ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_sort.c)
+osk_add_test(test_gfx_shadowjitter ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_shadowjitter.c) # tree-shadow jitter / spin rebuilds (MQ101 cart)

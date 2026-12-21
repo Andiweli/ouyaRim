@@ -4,6 +4,7 @@
 
 #include <osk/hash.h>
 #include <osk/pak.h>
+#include <osk/records_subrec.h>
 #include <osk/records_magic.h>
 #include <osk/script.h>
 
@@ -276,10 +277,60 @@ static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
     free(shou);
 }
 
+/* Two tables of records.osk of which the game needs a few rows all the time (the bounds of what can be used or broken,
+ * the references only their activate parent may use) and the rest never: read once, kept as small tables of the same
+ * layout. kept over a New Game, like the magic index. */
+static void *g_small[2];
+static void *small_table(const u8 *t, const void *const *any, u32 nany, const void *bind, u32 tag) {
+    if (!t) return NULL;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)t;
+    const u32 *keys = (const u32 *)(t + h->keys_offset);
+    const u32 row = h->row_size;
+    OskRecTableHeader o = *h;
+    u8 *out = NULL;
+    u32 n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) {
+            o.count = n;
+            o.keys_offset = (u32)sizeof o;
+            o.rows_offset = (o.keys_offset + n * 4u + 15u) & ~15u;
+            o.lists_offset = (o.rows_offset + n * row + 15u) & ~15u;
+            o.lists_count = tag ? n * 3u : 0u;
+            const size_t bytes = o.lists_offset + (size_t)o.lists_count * 4u;
+            if (!n || !(out = (u8 *)calloc(1, bytes))) return NULL;
+            memcpy(out, &o, sizeof o);
+            osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)bytes);
+            G.held_bytes += bytes;
+            n = 0;
+        }
+        for (u32 i = 0; i < h->count; i++) {
+            const u8 *r = t + h->rows_offset + (size_t)i * row;
+            if (tag) { /* 'RSUB': the rows with that field set, and of them only it */
+                const u32 *v = osk_rec_fsub(t, keys[i], tag, OSK_FSUB_NO_SCOPE, 0);
+                if (!v || !(*v & 1u)) continue;
+                if (pass) {
+                    const OskRecFsubEntry e = {tag, OSK_FSUB_NO_SCOPE, 0, *v};
+                    const OskRecFsub f = {{n, 1}};
+                    memcpy(out + o.lists_offset + (size_t)n * sizeof e, &e, sizeof e);
+                    memcpy(out + o.rows_offset + (size_t)n * row, &f, sizeof f);
+                }
+            } else {
+                int want = osk_script_bindings_find(bind, keys[i]) != NULL;
+                for (u32 k = 0; k < nany && !want; k++) want = any[k] && osk_rec_find(any[k], keys[i]) != NULL;
+                if (!want) continue;
+                if (pass) memcpy(out + o.rows_offset + (size_t)n * row, r, row);
+            }
+            if (pass) memcpy(out + o.keys_offset + n * 4u, &keys[i], 4u);
+            n++;
+        }
+    }
+    return out;
+}
+
 /* Item, magic and setting rows for conditions and natives (OskQuestCallbacks.form_row / form_list / game_setting). The
  * lookups share their resident copies with the inventory and magic modules, and stay open over a New Game. The usual
  * tables are opened with the init, so that no condition reads the pak during play. */
-static struct { u32 fourcc; OskRecLookup t; } g_rows[24];
+static struct { u32 fourcc; OskRecLookup t; } g_rows[32];
 static u32 g_nrows;
 #define RARE_PRKE OSK_FOURCC('P', 'R', 'K', 'E') /* read when the player takes a perk only: not kept (94 KB) */
 static const OskRecLookup *rows_of(u32 fourcc) {
@@ -326,7 +377,7 @@ static int app_game_setting(void *user, const char *name, f32 *f, s32 *i, const 
 }
 static void install_row_callbacks(OskQuestSys *qs) {
     static const char kTabs[][5] = {"GMST", "WEAP", "ARMO", "AMMO", "MISC", "BOOK", "ALCH", "INGR", "SCRL", "SLGM", "KEYM",
-                                    "ENCH", "SPEL", "MGEF", "OTFT"};
+                                    "ENCH", "SPEL", "MGEF", "OTFT", "ULCK", "UOWN", "LVLN", "LVLI"};
     for (u32 i = 0; i < sizeof kTabs / sizeof kTabs[0]; i++)
         rows_of(OSK_FOURCC(kTabs[i][0], kTabs[i][1], kTabs[i][2], kTabs[i][3]));
     OskQuestCallbacks cb;
@@ -567,6 +618,17 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
             qc.tables.drop = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'O', 'P'), 0), NULL);
             qc.tables.dxap = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'X', 'A', 'P'), 0), NULL);
         }
+        if (!g_small[0]) {
+            const void *const used[2] = {qc.tables.actv, qc.tables.dest};
+            u8 *t = read_temp(OSK_FOURCC('O', 'B', 'N', 'D'));
+            if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecObnd)) g_small[0] = small_table(t, used, 2, bind, 0);
+            free(t);
+            t = read_temp(OSK_FOURCC('R', 'S', 'U', 'B'));
+            if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecFsub)) g_small[1] = small_table(t, NULL, 0, NULL, OSK_FOURCC('X', 'A', 'P', 'D'));
+            free(t);
+        }
+        qc.tables.obnd = g_small[0];
+        qc.tables.rsub = g_small[1];
     } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;

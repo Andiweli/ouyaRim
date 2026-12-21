@@ -35,6 +35,8 @@ int ui_inv_update(OskUiScreen s, u32 pressed, f32 dt); /* 1 = close */
 void ui_inv_draw(OskUiScreen s, const OskUiDraw *d);
 const OskUiGift *ui_inv_gift(void);
 s32 ui_inv_give_gift(u32 idx, s32 count);
+struct OskInvStack;
+int ui_gift_takes(const struct OskInvStack *s); /* 1 = the open gift menu lists it */
 
 /* ui.c: QuantityMenu popup */
 int ui_quantity_update(u32 pressed);

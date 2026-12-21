@@ -5,6 +5,7 @@
 #include "quest_records.h"
 #include "dialogue_records.h"
 #include "magic_records.h"
+#include "subrec_records.h"
 
 #include <osk/actor_values.h>
 #include <osk/hash.h>
@@ -758,8 +759,8 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
 
     // ---- quests, globals, script-relevant refs, locations (Q1, quest_records.cpp) ----
     std::vector<world::Payload> quest_payloads;
+    QuestSink qs;
     {
-        QuestSink qs;
         qs.strp = [&](const std::string &x) { return c.strp.add(x); };
         qs.strl = [&](const std::string &x) { return c.strl.add(x); };
         qs.lstr = [&](const Record &r, const Subrecord &s) -> std::string {
@@ -1426,6 +1427,37 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
             dual.rows.size(), efsh.rows.size(), rfct.rows.size(), anio.rows.size(), cams.rows.size(), cpth.rows.size(),
             fstp.rows.size(), fsts.rows.size(), eyes.rows.size(), facx.rows.size(), facx_vendors, dise.rows.size());
 
+    // ---- records contract v1.8 (osk/records_subrec.h): attack data of races and actors, dialogue views, then the
+    // subrecords no other table carries (subrec_records.cpp). Last, so nothing older moves. ----
+    Table<OskRecAtkd> atkd(fourcc("ATKD"));
+    int atkd_attacks = 0;
+    auto attacks = [&](const Record &r, const RecordData &d, const std::string &) {
+        std::vector<OskRecAttack> v;
+        for (const auto &s : d.subs()) {
+            if (s.type == tag("ATKD") && s.size >= 44) {
+                OskRecAttack a{};
+                std::memcpy(&a, s.data, 44);
+                a.spell = c.ref(r, a.spell, "ATKD.spell");
+                a.attack_type = c.ref(r, a.attack_type, "ATKD.type");
+                v.push_back(a);
+            } else if (s.type == tag("ATKE") && !v.empty() && !v.back().event) {
+                v.back().event = c.strp.add(std::string((const char *)s.data, strnlen((const char *)s.data, s.size)));
+            }
+        }
+        OskRecAtkd x{};
+        if (r.type == tag("NPC_")) x.attack_race = c.sub_ref(r, d, "ATKR");
+        if (v.empty() && !x.attack_race) return;
+        x.attacks = atkd.list(flat_of(v), sizeof(OskRecAttack) / 4);
+        atkd.add(r.form_id, x);
+        atkd_attacks += (int)v.size();
+    };
+    each("RACE", attacks);
+    each("NPC_", attacks);
+    appendf(rep, "ATKD: %zu races and actors, %d attacks\n", atkd.rows.size(), atkd_attacks);
+    std::vector<world::Payload> subrec_payloads;
+    convert_dialogue_views(lo, qs, subrec_payloads, out.counts, rep);
+    convert_subrecord_tables(lo, qs, subrec_payloads, out.counts, rep);
+
     // ---- aux tables ----
     Table<u32> edid_t(fourcc("EDID")), edhx(fourcc("EDHX")), fdir(fourcc("FDIR"));
     edhx.key_kind = OSK_REC_KEY_EDID_HASH;
@@ -1493,6 +1525,8 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     push(dise.payload("records:DISE"), "DISE", dise.rows.size());
     push(dobj.payload("records:DOBJ"), "DOBJ", dobj.rows.size());
     for (auto &qp : quest_payloads) out.payloads.push_back(std::move(qp));
+    push(atkd.payload("records:ATKD"), "ATKD", atkd.rows.size());
+    for (auto &sp : subrec_payloads) out.payloads.push_back(std::move(sp));
     auto pool = [&](u32 t, const char *name, const StrPool &p) {
         world::Payload pl;
         pl.key = table_key(t);
@@ -1506,7 +1540,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     pool(fourcc("EDST"), "records:EDST", c.edst);
     pool(fourcc("STRL"), "records:STRL", c.strl);
     // F3: actor placements + resolved appearance (tools/oskc/actor_records.cpp)
-    actors::convert_actors(lo, st, opt.archive_files, out.actors);
+    actors::convert_actors(lo, st, opt.archive_files, out.actors, opt.pc_level);
     // F4: AI packages, schedules, door links, weapon attachments (tools/oskc/package_records.cpp)
     packages::convert_packages(lo, out.actors, out.actors.static_meshes_needed);
     props::convert_props(opt.archive_files, opt.read_file, anio_models, out.actors);

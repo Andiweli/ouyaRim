@@ -105,6 +105,10 @@ static int fa_pay_bounty(OskScriptCall *c, void *u) {
     bounty_clear(qs, f);
     return done(c);
 }
+void osk_q_cell_crossed(OskQuestSys *qs, u32 ref, int was_loaded) {
+    const int now = osk_q_ref_loaded(qs, ref);
+    if (now != was_loaded) osk_q_ref_event(qs, ref, osk_script_name(qs->vm, now ? "onattachedtocell" : "ondetachedfromcell"), NULL, 0);
+}
 static void place(OskQuestSys *qs, u32 ref, const f32 pos[3], const f32 rot[3], u32 world, u32 cell) {
     if (!ref) return;
     if (ref == OSK_PLAYER_REF) {
@@ -115,6 +119,7 @@ static void place(OskQuestSys *qs, u32 ref, const f32 pos[3], const f32 rot[3], 
         qs->player_move_pending = 900;
         return;
     }
+    const int was_loaded = osk_q_ref_loaded(qs, ref);
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return;
     if (!rot && !(r->flags & RS_MOVED)) osk_q_ref_loc(qs, ref, NULL, r->rot, NULL, NULL);
@@ -123,6 +128,7 @@ static void place(OskQuestSys *qs, u32 ref, const f32 pos[3], const f32 rot[3], 
     r->world = world;
     r->cell = cell;
     r->flags = RS_PLACE_NEXT(r->flags | RS_MOVED);
+    osk_q_cell_crossed(qs, ref, was_loaded);
 }
 static int place_at(OskQuestSys *qs, u32 ref, u32 at) {
     f32 p[3], rot[3];
@@ -149,10 +155,9 @@ static int fa_player_enemy(OskScriptCall *c, void *u) {
 }
 
 /* ---- actors ---- */
-static const OskRecNpc *npc_of(OskQuestSys *qs, u32 ref) { return osk_q_traits_npc(qs, ref); }
 u32 osk_q_crime_faction(OskQuestSys *qs, u32 actor) {
     const u32 *k = osk_q_kv(qs, KV_GLOBAL_EXTRA, actor, CRIME_FACTION, 0);
-    const OskRecNpc *n = npc_of(qs, actor);
+    const OskRecNpc *n = k ? NULL : osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
     return k ? *k : n ? n->crime_faction : 0;
 }
 static int a_crime_faction(OskScriptCall *c, void *u) {
@@ -211,11 +216,21 @@ static int a_heal(OskScriptCall *c, void *u) {
         osk_q_av_mod(QS(u), a, OSK_AV_IDX_HEALTH, full - is);
     return done(c);
 }
-static int r_trap_hit(OskScriptCall *c, void *u) { osk_q_av_mod(QS(u), self_of(QS(u), c), OSK_AV_IDX_HEALTH, -af(c, 1, 0.f)); return done(c); }
+/* ProcessTrapHit(akTrap, afDamage, afPushback, velocity xyz, position xyz, aeMaterial, afStagger) */
+static int r_trap_hit(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 who = self_of(qs, c);
+    const f32 dmg = af(c, 1, 0.f), push = af(c, 2, 0.f), stagger = af(c, 10, 0.f);
+    if (dmg > 0.f) osk_q_av_mod(qs, who, OSK_AV_IDX_HEALTH, -dmg);
+    /* the game's push is an impulse; PushActorAway's scale is about a tenth of it, and from 2 on it staggers [ASSUMED] */
+    const f32 force = fmaxf(fminf(0.1f * push, 10.f), stagger > 0.f ? 2.f : 0.f);
+    if (who && force > 0.f && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, arg_of(qs, c, 0), who, force);
+    return done(c);
+}
 int osk_q_detects(const OskQuestSys *qs, u32 who, u32 whom) { /* near enough to notice: how well anyone hides is not asked */
     f32 a[3], b[3];
     u32 wa = 0, wb = 0, ca = 0, cb = 0;
-    if (!who || !whom || osk_q_ref_dead(qs, who) || !osk_q_ref_loc(qs, whom, a, NULL, &wa, &ca) || !osk_q_ref_loc(qs, who, b, NULL, &wb, &cb) ||
+    if (!who || !whom || osk_q_ref_dead((OskQuestSys *)qs, who) || !osk_q_ref_loc(qs, whom, a, NULL, &wa, &ca) || !osk_q_ref_loc(qs, who, b, NULL, &wb, &cb) ||
         wa != wb || ca != cb)
         return 0;
     const f32 x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
@@ -308,22 +323,38 @@ static int loc_common_parent(OskScriptCall *c, void *u) { /* HasCommonParent(oth
     return ret_b(c, 0);
 }
 
-/* ---- things that glide: TranslateTo(x, y, z, turn x, y, z, speed), SplineTranslateTo(.., bend, speed): OnTranslationComplete ---- */
-static int slide_to(OskScriptCall *c, OskQuestSys *qs, u32 ref, const f32 to[3], const f32 turn[3], f32 speed) {
+/* ---- things that glide: TranslateTo(x, y, z, turn x, y, z, speed, turn speed), SplineTranslateTo(.., bend, speed, turn speed):
+ * OnTranslationAlmostComplete (time to send it on), OnTranslationComplete; OnTranslationFailed when it was stopped or is gone ---- */
+static int act(OskQuestSys *qs, int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf, const char *s);
+#define SLIDE_NEAR_S 0.25f /* [ASSUMED] how long before it is there it is "almost" there */
+static void slide_event(OskQuestSys *qs, u32 ref, const char *event) {
+    const u32 name = osk_script_name(qs->vm, event);
+    if (name != OSK_SCR_NONE) osk_q_ref_event(qs, ref, name, NULL, 0);
+}
+static void ahead(const f32 rot[3], f32 out[3]) { out[0] = sinf(rot[2]) * cosf(rot[0]), out[1] = cosf(rot[2]) * cosf(rot[0]), out[2] = -sinf(rot[0]); }
+static int slide_to(OskScriptCall *c, OskQuestSys *qs, u32 ref, const f32 to[3], const f32 turn[3], f32 bend, f32 speed, f32 turn_speed) {
     u32 w = 0, cl = 0, at = OSK_Q_SLIDES;
+    f32 p[3], rot[3];
     for (u32 i = 0; i < OSK_Q_SLIDES; i++) {
         if (qs->slides[i].ref == ref) { at = i; break; }
         if (!qs->slides[i].ref && at == OSK_Q_SLIDES) at = i;
     }
-    if (!osk_q_ref_loc(qs, ref, NULL, NULL, &w, &cl)) return done(c);
-    if (at == OSK_Q_SLIDES) { place(qs, ref, to, turn, w, cl); return done(c); }
+    if (!osk_q_ref_loc(qs, ref, p, rot, &w, &cl)) return done(c);
+    if (at == OSK_Q_SLIDES) { place(qs, ref, to, turn, w, cl); slide_event(qs, ref, "ontranslationcomplete"); return done(c); }
     memcpy(qs->slides[at].to, to, 12);
     memcpy(qs->slides[at].turn, turn, 12);
     qs->slides[at].ref = ref;
     qs->slides[at].speed = speed;
+    memset(&qs->slide_way[at], 0, sizeof qs->slide_way[at]);
+    memcpy(qs->slide_way[at].from, p, 12);
+    ahead(rot, qs->slide_way[at].dir);
+    qs->slide_way[at].bend = bend > 0.f ? bend : 0.f;
+    qs->slide_way[at].turn_speed = turn_speed > 0.f ? turn_speed / DEG : 0.f;
+    const f32 f[9] = {to[0], to[1], to[2], turn[0], turn[1], turn[2], speed, qs->slide_way[at].turn_speed, qs->slide_way[at].bend};
+    act(qs, OSK_QDO_TRANSLATE, ref, 1, 0, f, 9, NULL);
     return done(c);
 }
-static int slide_start(OskScriptCall *c, void *u, f32 speed) {
+static int slide_start(OskScriptCall *c, void *u, f32 bend, f32 speed, f32 turn_speed) {
     OskQuestSys *qs = QS(u);
     const u32 ref = self_of(qs, c);
     f32 p[3], rot[3], to[3], turn[3];
@@ -332,37 +363,73 @@ static int slide_start(OskScriptCall *c, void *u, f32 speed) {
         to[i] = af(c, i, p[i]);
         turn[i] = af(c, 3 + i, rot[i] * DEG) / DEG;
     }
-    return slide_to(c, qs, ref, to, turn, speed);
+    return slide_to(c, qs, ref, to, turn, bend, speed, turn_speed);
 }
-static int r_slide(OskScriptCall *c, void *u) { return slide_start(c, u, af(c, 6, 100.f)); }
-static int r_slide_bend(OskScriptCall *c, void *u) { return slide_start(c, u, af(c, 7, 100.f)); }
+static int r_slide(OskScriptCall *c, void *u) { return slide_start(c, u, 0.f, af(c, 6, 100.f), af(c, 7, 0.f)); }
+static int r_slide_bend(OskScriptCall *c, void *u) { return slide_start(c, u, af(c, 6, 0.f), af(c, 7, 100.f), af(c, 8, 0.f)); }
 static int r_slide_stop(OskScriptCall *c, void *u) {
-    const u32 ref = self_of(QS(u), c);
-    for (u32 i = 0; i < OSK_Q_SLIDES; i++) if (QS(u)->slides[i].ref == ref) QS(u)->slides[i].ref = 0;
+    OskQuestSys *qs = QS(u);
+    const u32 ref = self_of(qs, c);
+    for (u32 i = 0; ref && i < OSK_Q_SLIDES; i++)
+        if (qs->slides[i].ref == ref) {
+            qs->slides[i].ref = 0;
+            act(qs, OSK_QDO_TRANSLATE, ref, 0, 0, NULL, 0, NULL);
+            slide_event(qs, ref, "ontranslationfailed");
+        }
     return done(c);
 }
 void osk_q_slides_step(OskQuestSys *qs, f32 dt) {
     for (u32 i = 0; i < OSK_Q_SLIDES; i++) {
         const u32 ref = qs->slides[i].ref;
         if (!ref) continue;
-        f32 p[3], rot[3], d[3], len = 0.f;
+        f32 p[3], rot[3], left = 0.f;
         u32 w = 0, cl = 0;
-        if (!osk_q_ref_loc(qs, ref, p, rot, &w, &cl)) { qs->slides[i].ref = 0; continue; }
-        for (u32 k = 0; k < 3; k++) { d[k] = qs->slides[i].to[k] - p[k]; len += d[k] * d[k]; }
-        len = sqrtf(len);
-        const f32 step = qs->slides[i].speed * dt;
-        const f32 t = step >= len || len < 0.01f ? 1.f : step / len;
+        if (!osk_q_ref_loc(qs, ref, p, rot, &w, &cl)) { qs->slides[i].ref = 0; slide_event(qs, ref, "ontranslationfailed"); continue; }
+        const f32 *to = qs->slides[i].to, *turn = qs->slides[i].turn, step = qs->slides[i].speed * dt;
+        f32 part = 1.f; /* of the way that is left, this much now */
+        if (qs->slide_way[i].bend > 0.f) { /* a curve that sets out the way it faces and comes in the way it will face */
+            const f32 *a = qs->slide_way[i].from, b = qs->slide_way[i].bend, t0 = qs->slide_way[i].t;
+            f32 d1[3], v = 0.f;
+            ahead(turn, d1);
+            for (u32 k = 0; k < 3; k++) {
+                const f32 g = (6.f * t0 * t0 - 6.f * t0) * (a[k] - to[k]) + (3.f * t0 * t0 - 4.f * t0 + 1.f) * qs->slide_way[i].dir[k] * b + (3.f * t0 * t0 - 2.f * t0) * d1[k] * b;
+                v += g * g;
+            }
+            v = sqrtf(v);
+            f32 t = t0 + step / (v > 1.f ? v : 1.f);
+            t = t < 1.f && step > 0.f ? t : 1.f;
+            const f32 t2 = t * t, t3 = t2 * t;
+            part = t >= 1.f ? 1.f : (t - t0) / (1.f - t0);
+            for (u32 k = 0; k < 3; k++)
+                p[k] = t >= 1.f ? to[k] : (2.f * t3 - 3.f * t2 + 1.f) * a[k] + (t3 - 2.f * t2 + t) * qs->slide_way[i].dir[k] * b + (3.f * t2 - 2.f * t3) * to[k] + (t3 - t2) * d1[k] * b;
+            qs->slide_way[i].t = t;
+            left = (1.f - t) * v;
+        } else {
+            f32 d[3], len = 0.f;
+            for (u32 k = 0; k < 3; k++) { d[k] = to[k] - p[k]; len += d[k] * d[k]; }
+            len = sqrtf(len);
+            part = step <= 0.f || step >= len || len < 0.01f ? 1.f : step / len;
+            for (u32 k = 0; k < 3; k++) p[k] = part >= 1.f ? to[k] : p[k] + d[k] * part;
+            left = part >= 1.f ? 0.f : len - step;
+        }
+        int turned = 1;
         for (u32 k = 0; k < 3; k++) {
-            f32 a = qs->slides[i].turn[k] - rot[k];
+            f32 a = turn[k] - rot[k];
             a -= 6.2831853f * floorf((a + 3.14159265f) / 6.2831853f);
-            p[k] = t >= 1.f ? qs->slides[i].to[k] : p[k] + d[k] * t;
-            rot[k] = t >= 1.f ? qs->slides[i].turn[k] : rot[k] + a * t;
+            const f32 most = qs->slide_way[i].turn_speed * dt;
+            if (most > 0.f && fabsf(a) > most) { rot[k] += a > 0.f ? most : -most; turned = 0; } /* as fast as it may */
+            else if (most > 0.f || part >= 1.f) rot[k] = turn[k];
+            else rot[k] += a * part;
         }
         place(qs, ref, p, rot, w, cl);
-        if (t < 1.f) continue;
+        if (!qs->slide_way[i].near_told && left <= qs->slides[i].speed * SLIDE_NEAR_S) {
+            qs->slide_way[i].near_told = 1;
+            slide_event(qs, ref, "ontranslationalmostcomplete");
+        }
+        if (part < 1.f || !turned) continue;
         qs->slides[i].ref = 0;
-        const u32 name = osk_script_name(qs->vm, "ontranslationcomplete");
-        if (name != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), name, NULL, 0);
+        act(qs, OSK_QDO_TRANSLATE, ref, 2, 0, NULL, 0, NULL);
+        slide_event(qs, ref, "ontranslationcomplete");
     }
 }
 
@@ -502,29 +569,35 @@ static int r_anim_set(OskScriptCall *c, void *u) {
     return done(c);
 }
 
-/* ---- WaitForAnimationEvent: the caller waits for the event (true), across a save too. What opens and shuts (doors.osk)
- * moves without a behaviour graph: its events come when the movement is over. Anything else that never sends the event gives
- * up (false) after ANIM_WAIT_S: the game would wait until the object unloads. Without 3D there is no graph: false at once. ---- */
+/* ---- WaitForAnimationEvent: the caller waits for the event (true), across a save too. The game says how long what it plays
+ * on a prop takes (OSK_QDO_ANIM_WAIT) and when it is over; should it never say so, the caller goes on a little later all the
+ * same. Without a game to play it, what opens and shuts (doors.osk) takes the time its movement has. Anything else that never
+ * sends the event gives up (false) after ANIM_WAIT_S: the game would wait until the object unloads. Without 3D: false. ---- */
 #define ANIM_WAIT_S 5.f
-static int anim_wait_on(OskScriptCall *c, OskQuestSys *qs, u32 ref, const char *name) {
+#define ANIM_SLACK_S 1.f
+static int anim_wait_on(OskScriptCall *c, OskQuestSys *qs, u32 ref, const char *name, f32 plays) {
     if (!ref || !name[0] || !osk_q_ref_loaded(qs, ref)) return ret_b(c, 0);
     const u32 base = osk_q_ref_base(qs, ref);
     const OskRecDoorAnim *d = qs->t.dran && base ? (const OskRecDoorAnim *)osk_rec_find(qs->t.dran, base) : NULL;
-    const f32 move = d ? fmaxf(d->open_s, d->close_s) : 0.f;
+    const f32 move = plays > 0.f ? plays + ANIM_SLACK_S : d ? fmaxf(d->open_s, d->close_s) : 0.f;
     c->ret = osk_script_bool(move > 0.f);
     return osk_script_call_latent(c, OSK_QL_ANIM, ref, osk_rec_edid_hash(name), move > 0.f ? move : ANIM_WAIT_S, 0);
 }
 static int anim_wait_ev(OskScriptCall *c, void *u) {
-    return anim_wait_on(c, QS(u), self_of(QS(u), c), c->argc ? osk_script_string_get(c->vm, c->args[0]) : "");
+    const char *name = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
+    const u32 ref = self_of(QS(u), c);
+    return anim_wait_on(c, QS(u), ref, name, name[0] ? osk_q_prop_anim(QS(u), ref, "", name) : 0.f);
 }
-/* PlayAnimationAndWait: gates, bridges and levers (doors.osk) take the time their animation has. Nothing tells the end of any
- * other animation yet: those go on at once, as if it were over (the engine plays them on its own). */
+/* PlayAnimationAndWait: as long as the game says it takes; without one, gates, bridges and levers (doors.osk) take the time
+ * their animation has, and the rest goes on at once, as if it were over. */
 static int anim_play_wait(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
+    qs->anim_s = 0.f;
     const int r = qs->play_anim ? qs->play_anim(c, qs) : ret_b(c, 1);
+    const f32 plays = qs->anim_s;
     const u32 ref = self_of(qs, c), base = ref && qs->t.dran ? osk_q_ref_base(qs, ref) : 0;
-    if (!base || c->argc < 2 || !osk_rec_find(qs->t.dran, base) || !osk_q_ref_loaded(qs, ref)) return r;
-    return anim_wait_on(c, qs, ref, osk_script_string_get(c->vm, c->args[1]));
+    if (c->argc < 2 || (plays <= 0.f && (!base || !osk_rec_find(qs->t.dran, base))) || !osk_q_ref_loaded(qs, ref)) return r;
+    return anim_wait_on(c, qs, ref, osk_script_string_get(c->vm, c->args[1]), plays);
 }
 void osk_q_anim_waiters(OskQuestSys *qs, u32 sender, const char *name) {
     if (name && osk_script_latent_count(qs->vm, 0)) osk_script_latent_resume(qs->vm, OSK_QL_ANIM, sender, osk_rec_edid_hash(name), osk_script_bool(1));
@@ -612,7 +685,7 @@ static int g_random_list_ref(OskScriptCall *c, void *u) { return find_from(c, QS
 /* ---- actors ---- */
 static int a_sneaking(OskScriptCall *c, void *u) { return ret_b(c, osk_q_cond_value(QS(u), OSK_CF_IS_SNEAKING, self_of(QS(u), c), 0, 0) != 0.f); }
 static int a_hostile_to(OskScriptCall *c, void *u) { return ret_b(c, osk_q_hostile_to(QS(u), self_of(QS(u), c), arg_of(QS(u), c, 0))); }
-static int a_is_guard(OskScriptCall *c, void *u) { return ret_b(c, osk_q_faction_rank(QS(u), self_of(QS(u), c), 0x86EEEu) >= 0); }
+static int a_is_guard(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_guard(QS(u), self_of(QS(u), c))); }
 static u32 equipped_of_type(OskQuestSys *qs, u32 actor, u32 type, int left_hand) {
     if (!actor) return 0;
     if (type == OSK_FOURCC('W', 'E', 'A', 'P') && qs->itf.equipped_weapon) {
@@ -901,7 +974,7 @@ int osk_q_item_has_keyword(const OskQuestSys *qs, u32 item, u32 kw) {
     return 0;
 }
 /* The magic effects of a spell, enchantment, potion, ingredient or scroll. */
-static u32 magic_effects(OskQuestSys *qs, u32 form, u32 *out, u32 cap) {
+u32 osk_q_magic_effects(OskQuestSys *qs, u32 form, u32 *out, u32 cap) {
     union { OskRecSpel sp; OskRecEnch en; OskRecAlch al; OskRecIngr in; OskRecScrl sc; } r;
     const u32 t = osk_q_form_type(qs, form);
     OskRecList l = {0, 0};
@@ -1178,7 +1251,9 @@ static int a_set_alert(OskScriptCall *c, void *u) { return flag_native(c, u, OSK
 static int a_dont_move(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_DONT_MOVE, ab(c, 0, 1), OSK_QDO_DONT_MOVE); }
 static int a_unconscious(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_UNCONSCIOUS, ab(c, 0, 1), OSK_QDO_UNCONSCIOUS); }
 static int a_doing_favor(OskScriptCall *c, void *u) {
-    osk_q_service(QS(u), OSK_QSVC_FAVOR, self_of(QS(u), c), ab(c, 0, 1) != 0);
+    const u32 a = self_of(QS(u), c);
+    osk_q_service(QS(u), OSK_QSVC_FAVOR, a, ab(c, 0, 1) != 0);
+    if (a && ab(c, 0, 1) && !(osk_quest_actor_state(QS(u), a) & OSK_QAS_DOING_FAVOR)) osk_quest_story_player_favor(QS(u), a); /* 'PRFV' */
     return flag_native(c, u, OSK_QAS_DOING_FAVOR, ab(c, 0, 1), 0);
 }
 static int r_no_favor(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_NO_FAVOR, ab(c, 0, 1), 0); }
@@ -1192,15 +1267,15 @@ static int a_pc_dialogue(OskScriptCall *c, void *u) {
     osk_quest_set_actor_state(QS(u), self_of(QS(u), c), OSK_QAS_PC_DIALOGUE_ON | OSK_QAS_PC_DIALOGUE_OFF, 0);
     return flag_native(c, u, on ? OSK_QAS_PC_DIALOGUE_ON : OSK_QAS_PC_DIALOGUE_OFF, 1, 0);
 }
-static int a_clear_arrested(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_ARRESTED, 0, OSK_QDO_ARREST); }
+static int a_clear_arrested(OskScriptCall *c, void *u) { osk_q_live_arrest_over(QS(u), self_of(QS(u), c)); return flag_native(c, u, OSK_QAS_ARRESTED, 0, OSK_QDO_ARREST); }
 static int a_set_controls(OskScriptCall *c, void *u) {
     const int on = ab(c, 0, 1);
     act(QS(u), OSK_QDO_PLAYER_CONTROLS, self_of(QS(u), c), (u32)on, 0, NULL, 0, NULL);
-    return flag_native(c, u, OSK_QAS_NO_PLAYER_CONTROLS, !on, 0);
+    return flag_native(c, u, OSK_QAS_NO_PLAYER_CONTROLS, self_of(QS(u), c) == OSK_PLAYER_REF ? !on : on, 0);
 }
 static int a_get_controls(OskScriptCall *c, void *u) {
     const u32 a = self_of(QS(u), c);
-    return ret_b(c, a == OSK_PLAYER_REF && !(osk_quest_actor_state(QS(u), a) & OSK_QAS_NO_PLAYER_CONTROLS));
+    return ret_b(c, (a == OSK_PLAYER_REF) != ((osk_quest_actor_state(QS(u), a) & OSK_QAS_NO_PLAYER_CONTROLS) != 0)); /* (the bit: not as it usually is) */
 }
 /* StartDeferredKill: what would kill it waits for EndDeferredKill (osk_quest_actor_killed keeps it). */
 static int a_defer_kill(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_DEFERRED_KILL, 1, 0); }
@@ -1266,10 +1341,15 @@ static int a_unlock_doors(OskScriptCall *c, void *u) { /* the locked doors of it
     }
     return done(c);
 }
-static int a_feed(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_VAMPIRE_FEED, arg_of(QS(u), c, 0)); }
+static void feeds(OskQuestSys *qs, u32 who, u32 on, u32 how) { /* GetVampireFeed / GetCannibal while the paired animation runs */
+    QLive *l = osk_q_live_set(qs, who, OSK_QLIVE_FEEDS, 5.f); /* [ASSUMED] its length */
+    if (l) { l->a = on; l->b = how; }
+}
+static int a_feed(OskScriptCall *c, void *u) { const u32 v = arg_of(QS(u), c, 0); feeds(QS(u), self_of(QS(u), c), v, 1); return plain(c, u, OSK_QDO_VAMPIRE_FEED, v); }
 static int a_cannibal(OskScriptCall *c, void *u) {
     const u32 v = arg_of(QS(u), c, 0);
     osk_quest_set_actor_state(QS(u), v, OSK_QAS_EATEN, 1);
+    feeds(QS(u), self_of(QS(u), c), v, 2);
     return plain(c, u, OSK_QDO_CANNIBAL, v);
 }
 static int a_trap_soul(OskScriptCall *c, void *u) { return plain_b(c, u, OSK_QDO_TRAP_SOUL, arg_of(QS(u), c, 0)); }
@@ -1429,14 +1509,14 @@ static int a_dispel(OskScriptCall *c, void *u, u32 spell) {
     OskQuestSys *qs = QS(u);
     const u32 a = self_of(qs, c);
     u32 fx[16];
-    const u32 n = spell ? magic_effects(qs, spell, fx, 16) : 0;
+    const u32 n = spell ? osk_q_magic_effects(qs, spell, fx, 16) : 0;
     int had = 0;
     for (u32 i = 0; a && i < OSK_Q_FX_RECENT; i++) {
-        if (qs->fx_recent[i].target != a || qs->fx_recent[i].until <= qs->fx_clock) continue;
+        if (qs->fx_recent[i].target != a || qs->fx_recent[i].until < qs->fx_clock) continue;
         u32 k = 0;
         while (spell && k < n && fx[k] != qs->fx_recent[i].mgef) k++;
         if (spell && k == n) continue;
-        qs->fx_recent[i].until = qs->fx_clock; /* its OnEffectFinish comes with the next update */
+        qs->fx_recent[i].until = qs->fx_clock - 1.f; /* off it now; its OnEffectFinish comes with the next update */
         had = 1;
     }
     const int did = act(qs, spell ? OSK_QDO_DISPEL_SPELL : OSK_QDO_DISPEL_ALL, a, spell, 0, NULL, 0, NULL);
@@ -1444,8 +1524,12 @@ static int a_dispel(OskScriptCall *c, void *u, u32 spell) {
 }
 static int a_dispel_spell(OskScriptCall *c, void *u) { const u32 sp = arg_of(QS(u), c, 0); return sp ? a_dispel(c, u, sp) : ret_b(c, 0); }
 static int a_dispel_all(OskScriptCall *c, void *u) { return a_dispel(c, u, 0); }
-static int a_trespass_alarm(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_TRESPASS_ALARM, arg_of(QS(u), c, 0)); }
-static int a_assault_alarm(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_ASSAULT_ALARM, 0); }
+static int a_trespass_alarm(OskScriptCall *c, void *u) {
+    const u32 who = arg_of(QS(u), c, 0);
+    osk_q_live_reported(QS(u), self_of(QS(u), c), who);
+    return plain(c, u, OSK_QDO_TRESPASS_ALARM, who);
+}
+static int a_assault_alarm(OskScriptCall *c, void *u) { osk_q_live_alarm(QS(u), self_of(QS(u), c), OSK_PLAYER_REF); return plain(c, u, OSK_QDO_ASSAULT_ALARM, 0); }
 static int r_steal_alarm(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_STEAL_ALARM, arg_of(QS(u), c, 0)); }
 static int a_faction_relation(OskScriptCall *c, void *u) { return ret_i(c, osk_q_actor_relation(QS(u), self_of(QS(u), c), arg_of(QS(u), c, 0))); }
 static int a_association(OskScriptCall *c, void *u) { /* HasAssociation(type, other = None: with anyone) */
@@ -1539,7 +1623,7 @@ static int f_hostile(OskScriptCall *c, void *u) { /* 0x8f9bd0: it has hostile ef
     OskQuestSys *qs = QS(u);
     u32 fx[16];
     OskRecMgef m;
-    const u32 n = magic_effects(qs, self_of(qs, c), fx, 16);
+    const u32 n = osk_q_magic_effects(qs, self_of(qs, c), fx, 16);
     for (u32 i = 0; i < n; i++) if (qs->cb.form_row(qs->cb.user, FCC4('M', 'G', 'E', 'F'), fx[i], &m, sizeof m) && (m.flags & OSK_MGEF_F_HOSTILE)) return ret_b(c, 1);
     return ret_b(c, 0);
 }
@@ -1620,14 +1704,14 @@ static int fx_particles(OskScriptCall *c, void *u, u32 on) { const f32 f = af(c,
 static int fx_particles_on(OskScriptCall *c, void *u) { return fx_particles(c, u, 1); }
 static int fx_particles_off(OskScriptCall *c, void *u) { return fx_particles(c, u, 0); }
 /* -- references -- */
-static int r_set_scale(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
-    const u32 ref = self_of(qs, c);
-    f32 s = af(c, 0, 1.f);
+void osk_quest_ref_set_scale(OskQuestSys *qs, u32 ref, f32 s) {
+    if (!qs || !ref) return;
     s = s < 0.f ? 0.f : s > 10.f ? 10.f : s;
-    if (!ref) return done(c);
     osk_q_x_set(qs, ref, OSK_QX_SCALE, f_bits(s > 0.f ? s : 1e-6f));
     act(qs, OSK_QDO_SCALE, ref, 0, 0, &s, 1, NULL);
+}
+static int r_set_scale(OskScriptCall *c, void *u) {
+    osk_quest_ref_set_scale(QS(u), self_of(QS(u), c), af(c, 0, 1.f));
     return done(c);
 }
 static int r_get_scale(OskScriptCall *c, void *u) { return ret_f(c, osk_quest_ref_scale(QS(u), self_of(QS(u), c))); }
@@ -1641,10 +1725,10 @@ static int r_spline_node(OskScriptCall *c, void *u) { /* SplineTranslateToRefNod
     const u32 ref = self_of(qs, c), t = arg_of(qs, c, 0);
     f32 p[3], rot[3];
     if (!ref || !t || !osk_q_ref_loc(qs, t, p, rot, NULL, NULL)) return done(c);
-    return slide_to(c, qs, ref, p, rot, af(c, 3, 100.f));
+    return slide_to(c, qs, ref, p, rot, af(c, 2, 0.f), af(c, 3, 100.f), af(c, 4, 0.f));
 }
 static int r_interrupt(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_INTERRUPT_CAST, 0); }
-static int r_deleted(OskScriptCall *c, void *u) { const RefState *r = osk_q_ref(QS(u), self_of(QS(u), c), 0); return ret_b(c, r && (r->flags & RS_DELETED)); }
+static int r_deleted(OskScriptCall *c, void *u) { return ret_b(c, osk_q_ref_gone(QS(u), self_of(QS(u), c))); }
 static int r_voice(OskScriptCall *c, void *u) { return ret_o(c, osk_quest_voice_type(QS(u), self_of(QS(u), c))); }
 static int r_ragdoll_on(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_RAGDOLL, 1); }
 static int r_ragdoll_off(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_RAGDOLL, 0); }
@@ -1661,7 +1745,7 @@ static int synced(OskScriptCall *c, OskQuestSys *qs, const char *a, u32 other, c
 static int r_synced(OskScriptCall *c, void *u) { return ret_b(c, synced(c, QS(u), str_of(c, 0), arg_of(QS(u), c, 1), str_of(c, 2))); }
 static int r_synced_wait(OskScriptCall *c, void *u) { /* (anim, event, other ref, other anim, other event): until this one's event comes */
     if (!synced(c, QS(u), str_of(c, 0), arg_of(QS(u), c, 2), str_of(c, 3))) return ret_b(c, 0);
-    return anim_wait_on(c, QS(u), self_of(QS(u), c), str_of(c, 1));
+    return anim_wait_on(c, QS(u), self_of(QS(u), c), str_of(c, 1), 0.f);
 }
 static int r_marker_busy(OskScriptCall *c, void *u) { /* IsFurnitureMarkerInUse(marker, ignore reserved) */
     f32 v = 0.f;
@@ -1725,7 +1809,7 @@ static int r_impact(OskScriptCall *c, void *u) { /* PlayImpactEffect(data set, n
     return ret_b(c, act(QS(u), OSK_QDO_IMPACT, ref, set, (ab(c, 6, 0) ? 1u : 0u) | (ab(c, 7, 0) ? 2u : 0u), f, 4, str_of(c, 1)));
 }
 static int r_impulse(OskScriptCall *c, void *u) { const f32 f[4] = {af(c, 0, 0.f), af(c, 1, 0.f), af(c, 2, 0.f), af(c, 3, 0.f)}; act(QS(u), OSK_QDO_HAVOK_IMPULSE, self_of(QS(u), c), 0, 0, f, 4, NULL); return done(c); }
-static int r_knock(OskScriptCall *c, void *u) { const f32 f[2] = {af(c, 0, 0.f), af(c, 1, 0.f)}; act(QS(u), OSK_QDO_KNOCK_AREA, self_of(QS(u), c), 0, 0, f, 2, NULL); return done(c); }
+static int r_knock(OskScriptCall *c, void *u) { const f32 f[2] = {af(c, 0, 0.f), af(c, 1, 0.f)}; osk_q_live_knock_area(QS(u), self_of(QS(u), c), f[0] > 0.f ? f[1] : 0.f); act(QS(u), OSK_QDO_KNOCK_AREA, self_of(QS(u), c), 0, 0, f, 2, NULL); return done(c); }
 static int r_detection(OskScriptCall *c, void *u) { act(QS(u), OSK_QDO_DETECTION, self_of(QS(u), c), arg_of(QS(u), c, 0), (u32)ai(c, 1, 0), NULL, 0, NULL); return done(c); }
 static int r_cause(OskScriptCall *c, void *u) {
     const u32 a = arg_of(QS(u), c, 0);
@@ -1834,7 +1918,9 @@ static int g_sun_imod(OskScriptCall *c, void *u) { return g_do(c, u, OSK_QDO_SUN
 static int g_werewolf(OskScriptCall *c, void *u) { return g_do(c, u, OSK_QDO_WEREWOLF, 0, NULL); }
 static int g_serve(OskScriptCall *c, void *u) { return g_do(c, u, OSK_QDO_SERVE_TIME, 0, NULL); }
 static int g_clear_temp(OskScriptCall *c, void *u) {
-    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++) if (QS(u)->fx_recent[i].target == OSK_PLAYER_REF && QS(u)->fx_recent[i].until > QS(u)->fx_clock) QS(u)->fx_recent[i].until = QS(u)->fx_clock;
+    OskQuestSys *qs = QS(u);
+    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].target == OSK_PLAYER_REF && qs->fx_recent[i].until >= qs->fx_clock) qs->fx_recent[i].until = qs->fx_clock - 1.f;
     return g_do(c, u, OSK_QDO_CLEAR_TEMP_EFFECTS, 0, NULL);
 }
 static int g_limited_race(OskScriptCall *c, void *u) { return g_do(c, u, OSK_QDO_LIMITED_RACE_MENU, 0, NULL); }

@@ -380,6 +380,23 @@ static void test_settings(void) {
     CHECK(osk_game_settings_set_gmst(&g, "fJumpHeightMin", 152) == 1);
     CHECK(g.jump_height == 152);
     CHECK(osk_game_settings_set_gmst(&g, "fUnrelated", 1) == 0);
+    CHECK(osk_game_settings_set_gmst(&g, "fJumpHeightMin", 0) == 0 && g.jump_height == 152);
+    u32 names = 0;
+    for (const char *n; (n = osk_game_settings_gmst_name(names)); names++) {
+        OskGameSettings t;
+        osk_game_settings_defaults(&t);
+        CHECK(osk_game_settings_set_gmst(&t, n, 3.f) == 1 && memcmp(&t, &g, sizeof t) != 0);
+    }
+    CHECK(names == 11);
+    /* breath: base + 50 x mult seconds */
+    osk_game_settings_defaults(&g);
+    CHECK_NEAR(g.breath_max, 20.f, 1e-4);
+    osk_game_settings_set_gmst(&g, "fActorSwimBreathBase", 4.f);
+    CHECK_NEAR(g.breath_max, 14.f, 1e-4);
+    osk_game_settings_set_gmst(&g, "fActorSwimBreathMult", .5f);
+    CHECK_NEAR(g.breath_max, 29.f, 1e-4);
+    osk_game_settings_set_gmst(&g, "fActorSwimBreathDamage", .3f);
+    CHECK_NEAR(g.swim_breath_damage, .3f, 1e-6);
     const f32 sped[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     osk_game_settings_set_movt(&g, OSK_MOVE_SNEAK, sped);
     CHECK(g.move[OSK_MOVE_SNEAK].forward_run == 6 && g.move[OSK_MOVE_SNEAK].back_walk == 7);
@@ -561,7 +578,7 @@ static void test_landing_vz_jump_delay_and_unsupported(void) {
     CHECK(left_ledge && drop_after_10 > 25.f);
 }
 
-/* Skyrim LE drowning: 20 s of breath, then fActorSwimBreathDamage 0.2 x maximum health per second */
+/* Skyrim LE drowning: 20 s of breath, then fActorSwimBreathDamage 0.08 x maximum health per second */
 static void test_drowning_formula(void) {
     static f32 bed[33 * 33];
     for (int i = 0; i < 33 * 33; i++) bed[i] = -1000;
@@ -580,9 +597,9 @@ static void test_drowning_formula(void) {
         if (t_first >= 0) dmg += p.drown_damage;
     }
     CHECK(p.underwater);
-    CHECK(t_first >= 60 * 19 && t_first <= 60 * 21); /* fActorSwimBreathBase 20 s */
+    CHECK(t_first >= 60 * 19 && t_first <= 60 * 21); /* 10 + 50 x 0.2 s */
     const f32 secs = (f32)(60 * 25 - t_first) / 60.f;
-    CHECK_NEAR(dmg / secs, 0.2f * 250.f, 2.0); /* 50 HP/s for a 250 HP character */
+    CHECK_NEAR(dmg / secs, 0.08f * 250.f, 1.0); /* 20 HP/s for a 250 HP character */
     /* without a maximum the flat OskGameSettings.drown_dps fallback stays */
     OskPlayer q;
     osk_player_init(&q, &s, deep, 0);
@@ -590,6 +607,36 @@ static void test_drowning_formula(void) {
     osk_player_update(&q, NULL, 1.0f / 30, sea);
     osk_player_update(&q, NULL, 1.0f / 30, sea);
     CHECK_NEAR(q.drown_damage, s.drown_dps / 30.f, 0.5);
+}
+
+/* Worn armour: 1 - effect x (weight between min and max), the effect by whether a weapon is out */
+static f32 armor_speed(const OskGameSettings *g, f32 weight, int drawn) {
+    static OskCollisionWorld *w;
+    if (!w) w = flat();
+    OskPlayer p;
+    osk_player_init(&p, g, origin, 0);
+    p.armor_weight = weight, p.weapon_drawn = (u8)drawn;
+    const OskInput in = test_forward(1);
+    test_run(&p, &in, 60, 1.0f / 60, w);
+    const f32 y = p.pos[1];
+    test_run(&p, &in, 60, 1.0f / 60, w);
+    return (p.pos[1] - y) / 370.f;
+}
+static void test_encumbrance(void) {
+    CHECK_NEAR(armor_speed(&s, 0.f, 1), 1.0, 0.005);
+    CHECK_NEAR(armor_speed(&s, 57.5f, 0), 0.925, 0.005);
+    CHECK_NEAR(armor_speed(&s, 57.5f, 1), 0.85, 0.005);
+    CHECK_NEAR(armor_speed(&s, 115.f, 1), 0.70, 0.005);
+    CHECK_NEAR(armor_speed(&s, 400.f, 0), 0.85, 0.005);
+    OskGameSettings g = s;
+    osk_game_settings_set_gmst(&g, "fMoveEncumEffect", .6f), osk_game_settings_set_gmst(&g, "fMoveEncumEffectNoWeapon", .4f);
+    osk_game_settings_set_gmst(&g, "fMoveWeightMin", 20.f), osk_game_settings_set_gmst(&g, "fMoveWeightMax", 60.f);
+    CHECK_NEAR(armor_speed(&g, 20.f, 1), 1.0, 0.005);
+    CHECK_NEAR(armor_speed(&g, 40.f, 1), 0.70, 0.005);
+    CHECK_NEAR(armor_speed(&g, 40.f, 0), 0.80, 0.005);
+    CHECK_NEAR(armor_speed(&g, 60.f, 1), 0.40, 0.005);
+    osk_game_settings_set_gmst(&g, "fMoveEncumEffect", 0.f);
+    CHECK_NEAR(armor_speed(&g, 60.f, 1), 1.0, 0.005);
 }
 
 /* Stepping off a kerb (no jump, a drop well under two step heights) must not start fJumpAnimDelay */
@@ -642,6 +689,7 @@ static void test_terrain_hole_no_snap(void) {
 int main(void) {
     osk_game_settings_defaults(&s);
     test_drowning_formula();
+    test_encumbrance();
     test_kerb_no_jump_delay();
     test_terrain_hole_no_snap();
     test_speeds();

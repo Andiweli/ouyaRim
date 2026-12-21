@@ -11,6 +11,7 @@ typedef struct CraftRow {
     u32 form, count;
     u32 flag;      /* its category */
     u32 rec;       /* the mode's own */
+    u32 stack;     /* improving: the item's place in the inventory */
     u8 ok;         /* can be used: drawn bright */
     u8 on;         /* picked */
     u8 what;       /* the mode's own */

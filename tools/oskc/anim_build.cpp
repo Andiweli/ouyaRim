@@ -8,6 +8,7 @@
 #include "pak_read.h"
 
 #include <osk/anim_sets.h>
+#include "../../engine/world/world_prop_ambush.h" // the creatures' waits: their clips are converted with the sets
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -756,6 +757,24 @@ std::vector<std::string> anim_builtin_lines(const std::string &which) {
                             OSK_DRAGON_CLIP_HOVER_BREATH, OSK_DRAGON_CLIP_TAILWHIP, OSK_DRAGON_CLIP_DEATH_AIR,
                             OSK_DRAGON_CLIP_BLEEDOUT};
     for (const char *c : dragon) push(an, std::string("anim meshes/actors/dragon/character assets/skeleton.hkx ") + c);
+    // what lies in wait (engine/world/world_prop_ambush.h): the idle and the way out of each row, and the drops between,
+    // on the set's skeleton of the creature's folder. A folder the default list converts whole (draugr, character) has
+    // them already.
+    auto wait = [&](const char *actor, const char *clip) {
+        if (!clip) return;
+        const std::string folder = std::string(OSK_AS_A) + actor + "/";
+        for (unsigned i = 0; i < OSK_ANIM_SET_COUNT; i++) {
+            const OskAnimSetDesc &d = kOskAnimSets[i];
+            if (std::strncmp(d.skeleton, folder.c_str(), folder.size())) continue;
+            const std::string cs = d.clip_skeleton ? d.clip_skeleton : d.skeleton;
+            for (const char *l : kDefaultList)
+                if ("anim " + cs + " " + folder + "animations/*" == l) return;
+            push(an, "anim " + cs + " " + folder + "animations/" + clip + ".hkx");
+            return;
+        }
+    };
+    for (unsigned i = 0; i < OSK_PROP_AMBUSH_ROWS; i++) wait(kOskPropAmbush[i].actor, kOskPropAmbush[i].in), wait(kOskPropAmbush[i].actor, kOskPropAmbush[i].out);
+    for (unsigned i = 0; i < OSK_PROP_AMBUSH_MORE; i++) wait(kOskPropAmbushMore[i].actor, kOskPropAmbushMore[i].clip);
     for (auto *v : {&sk, &pr, &an}) out.insert(out.end(), v->begin(), v->end());
     return out;
 }

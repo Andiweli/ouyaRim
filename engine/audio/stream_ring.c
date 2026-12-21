@@ -19,6 +19,7 @@ int osk_stream_ring_init(OskStreamRing *r, u8 *buf, u32 chunk_bytes, u32 chunk_c
     r->loop = loop && loop_first_block < loop_end_block;
     r->loop_first_block = loop_first_block;
     r->loop_end_block = loop_end_block;
+    r->loops_left = 0;
     atomic_store_explicit(&r->head, 0, memory_order_relaxed);
     atomic_store_explicit(&r->tail, 0, memory_order_relaxed);
     atomic_store_explicit(&r->ended, 0, memory_order_relaxed);
@@ -26,6 +27,8 @@ int osk_stream_ring_init(OskStreamRing *r, u8 *buf, u32 chunk_bytes, u32 chunk_c
     r->read_block = 0;
     return 1;
 }
+
+void osk_stream_ring_set_loop_count(OskStreamRing *r, u32 count) { r->loops_left = count; }
 
 int osk_stream_ring_fill(OskStreamRing *r, OskStreamReadFn read, void *user)
 {
@@ -49,10 +52,12 @@ int osk_stream_ring_fill(OskStreamRing *r, OskStreamReadFn read, void *user)
         filled += run;
         r->next_block += run;
         if (r->next_block >= limit) {
+            if (r->loop && r->loops_left && --r->loops_left == 0)
+                r->loop = 0; /* last pass: carry on into the outro */
             if (r->loop)
                 r->next_block = r->loop_first_block;
             else
-                end = 1;
+                end = r->next_block >= r->total_blocks;
         }
     }
     r->chunk_blocks[slot] = filled;

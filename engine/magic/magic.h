@@ -54,7 +54,8 @@ enum { OSK_MAGIC_FX_NONE = 0, OSK_MAGIC_FX_FIRE, OSK_MAGIC_FX_FROST, OSK_MAGIC_F
        OSK_MAGIC_FX_LIGHT, OSK_MAGIC_FX_FORCE, OSK_MAGIC_FX_WARD, OSK_MAGIC_FX_ALTERATION, OSK_MAGIC_FX_CONJURE,
        OSK_MAGIC_FX_ILLUSION, OSK_MAGIC_FX_GENERIC, OSK_MAGIC_FX_COUNT };
 /* resistances (Skyrim actor values 41 fire, 42 shock, 43 frost, 44 magic: the MGEF resist_av of the starter set) */
-enum { OSK_MAGIC_RES_FIRE = 0, OSK_MAGIC_RES_SHOCK = 1, OSK_MAGIC_RES_FROST = 2, OSK_MAGIC_RES_MAGIC = 3, OSK_MAGIC_RES_COUNT = 4 };
+enum { OSK_MAGIC_RES_FIRE = 0, OSK_MAGIC_RES_SHOCK = 1, OSK_MAGIC_RES_FROST = 2, OSK_MAGIC_RES_MAGIC = 3,
+       OSK_MAGIC_RES_POISON = 4, OSK_MAGIC_RES_DISEASE = 5, OSK_MAGIC_RES_COUNT = 6 };
 #define OSK_AVI_HEALTH 24
 #define OSK_AVI_MAGICKA 25
 #define OSK_AVI_STAMINA 26
@@ -98,6 +99,14 @@ typedef struct OskMagicGmst {
     f32 grab_draw_speed;     /* fMagicGrabActorDrawSpeed 100 */
     f32 grab_min_distance;   /* fMagicGrabActorMinDistance 90 */
     f32 grab_throw;          /* fMagicGrabActorThrowForce 25 */
+    /* appended: the other half of the dual casting and cost formulas, dispelling, summons, the player's share of Slow Time */
+    f32 pc_cost_mult;        /* fMagicCasterPCSkillCostMult 1 */
+    f32 dual_cost_base;      /* fMagicDualCastingCostBase 0 */
+    f32 dual_time_base;      /* fMagicDualCastingTimeBase 0 */
+    f32 dispel_mult;         /* fMagicDispelMagnitudeMult 5 */
+    f32 max_summons;         /* iMaxSummonedCreatures 1 */
+    f32 player_slow_mult;    /* fVATSPlayerMagicTimeSlowdownMult 0.6 */
+    f32 tk_distance_mult;    /* fMagicTelekinesiDistanceMult (sic) 1 */
 } OskMagicGmst;
 void osk_magic_gmst_defaults(OskMagicGmst *g);
 int osk_magic_gmst_set(OskMagicGmst *g, const char *name, f32 value); /* 1 if used */
@@ -216,7 +225,7 @@ f32 osk_magic_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g);
 /* Effective NPC cost at a skill level: base * 0.5 * (1 - pow(skill * 0.005, 0.5)), never negative. */
 f32 osk_magic_npc_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g);
 f32 osk_magic_resist_mult(const f32 resist[OSK_MAGIC_RES_COUNT], s32 resist_av, const OskMagicGmst *g);
-int osk_magic_resist_index(s32 actor_value); /* AV 41..44 -> OSK_MAGIC_RES_*, else -1 */
+int osk_magic_resist_index(s32 actor_value); /* AV 40..45 -> OSK_MAGIC_RES_*, else -1 */
 
 /* ---- hooks ---- */
 enum {
@@ -237,6 +246,9 @@ typedef struct OskMagicTargetInfo {
     u8 dead, essential, type_flags, pad_t;
     f32 absorb_chance;       /* Spell Absorption % (0..100; AV AbsorbChance) */
     f32 level;               /* actor level for Illusion/Turn Undead/Banish caps (0 = level 1) */
+    /* appended: the target's own perk entries ("Mod Incoming Spell Magnitude" / "Duration"), NULL = none. The player's are the
+     * ones of osk_magic_set_perks. */
+    const struct OskPerkOwner *perks;
 } OskMagicTargetInfo;
 
 typedef struct OskMagicHitEvent {
@@ -301,6 +313,7 @@ typedef struct OskMagicSpecialEvent {
     /* appended */
     u32 caster;              /* 0 player */
     f32 dir[3], speed, damage;
+    u32 also_cast;           /* REANIMATE: SPEL the master's perks cast on the body as it rises (Dark Souls), 0 none */
 } OskMagicSpecialEvent;
 
 /* What a spell can aim at besides actors (aim_ref hook). */
@@ -373,7 +386,7 @@ typedef struct OskMagicActive {
     u32 target;              /* 0 = player */
     u32 spell, mgef, assoc;
     u8 kind, av, second_av, hostile; /* av: OSK_AV_* index (255 none) */
-    u8 archetype, pad_a[3];
+    u8 archetype, peak, pad_a[2]; /* peak: only the strongest of its keyword and actor value counts; its delta is second_w */
     s16 skyrim_av, resist_av; /* full Skyrim AV index for RECOVER / CLOAK */
     f32 rate;                /* VALUE: per second (signed); TAPER: amount left; RECOVER: applied delta; STATUS: mag/range */
     f32 second_w;
@@ -386,6 +399,7 @@ typedef struct OskMagicActive {
     f32 magnitude;           /* the effect's magnitude as applied (dual casting, perks, resistance) */
     u8 keyword_n, spell_type; /* OSK_SPEL_* */
     u8 need, deny;           /* Detect Life / Dead: creature types it shows (OSK_MTGT_*) */
+    f32 cost;                /* magicka cost of the spell: what Dispel compares */
 } OskMagicActive;
 
 typedef struct OskMagicProjectile {
@@ -500,6 +514,8 @@ typedef struct OskMagic {
     struct { u32 target, spell, mgef; f32 dist, pos[3], dir[3]; u8 held, fresh, pad[2]; } grip;
     struct { f32 path[OSK_MAGIC_GUIDE_MAX][3]; u32 n, spell; f32 remaining, query_t; } guide;
     struct { f32 t, duration, magnitude; } concussion;
+    const struct OskPerkOwner *perks; /* osk_magic_set_perks */
+    u32 also_cast;           /* of the special event being sent */
 } OskMagic;
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 
@@ -533,6 +549,13 @@ f32 osk_magic_ward_absorb(OskMagic *m, f32 incoming_damage, int *ward_broke, f32
 f32 osk_magic_ward_absorb_dir(OskMagic *m, f32 incoming_damage, const f32 travel_dir[3], int *ward_broke, f32 *magicka_restored);
 /* Sets Fortify <School> enchantment cost reduction percentages (Alteration..Restoration) without mutating spell base_cost. */
 void osk_magic_set_school_cost(OskMagic *m, const f32 pct[5]);
+/* The player's perk entries (NULL = none). With them the entry points of the original take the place of the perks the has_perk
+ * hook is asked about for the same values: cost, magnitude and duration (Novice Destruction, Augmented Flames, Stability, Mage
+ * Armor, Regeneration, Necromage, Atromancy), which spells can be dual cast, what a ward gives back, the reach of runes and
+ * summons, Telekinesis, how slow the player is in Slow Time, whether a beast can shout. `o` stays the caller's; osk_magic_init forgets it. */
+void osk_magic_set_perks(OskMagic *m, const struct OskPerkOwner *o);
+/* How loud a cast is to those who listen: `loudness` through "Mod Spell Casting Sound Event" (Quiet Casting: 0). */
+f32 osk_magic_cast_loudness(const OskMagic *m, const OskMagicSpell *s, f32 loudness);
 /* Applies a spell's effects with explicit caster_id (0 = player, non-zero = NPC/enemy so player perks do not leak). */
 u32 osk_magic_apply_spell_from(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 target_id, f32 scale,
                                const f32 pos[3], const f32 dir[3], int first);
@@ -546,6 +569,20 @@ f32 osk_magic_time_scale(const OskMagic *m);
 void osk_magic_break_invisibility(OskMagic *m, u32 target);
 /* Dispels active magic effects on `target` (reversing RECOVER AV mods and emitting end events). Returns count dispelled. */
 u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag);
+/* A Dispel effect of this magnitude: ends the spells and scrolls on `target` that cost at most magnitude x
+ * fMagicDispelMagnitudeMult; powers, abilities, potions and diseases stay. */
+u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude);
+/* How many summoned or raised actors the player can command with `spell` ("Modify Commanded Actor Limit", Twin Souls: 2);
+ * above it the oldest goes. */
+u32 osk_magic_summon_limit(const OskMagic *m, u32 spell);
+/* How fast the player itself moves while its own Slow Time runs (osk_magic_time_scale is the world's), 1 otherwise: both
+ * count from real time. "Modify Player Magic Slowdown" (Quick Reflexes: 1). */
+f32 osk_magic_player_time_scale(const OskMagic *m);
+/* Damage the thing thrown with Telekinesis does to `target_ref` ("Modify Telekinesis Damage"); `damage` from the event. */
+f32 osk_magic_telekinesis_damage(const OskMagic *m, u32 target_ref, f32 damage);
+/* May the player shout now? In beast or lord form "Mod Shout OK" decides when the owner has such an entry (the transformation
+ * quests of the original give one; howls come through the same shout slot here, so nobody who lacks it is silenced). */
+int osk_magic_shout_ok(const OskMagic *m);
 
 /* ---- live active effects of any actor (0 = player). No allocation; one byte read for an actor without effects. ---- */
 int osk_magic_actor_has_effect(const OskMagic *m, u32 target, u32 mgef);
@@ -605,8 +642,8 @@ static inline int osk_magic_hand_busy(const OskMagic *m, int hand) {
     return m->hand[hand].state != OSK_MAGIC_ST_IDLE;
 }
 static inline f32 osk_magic_shout_progress(const OskMagic *m) {
-    return m->shout && m->shout_cooldown > 0.f && m->shout_level_last
-               ? m->shout_cooldown / m->shout->recovery[m->shout_level_last - 1] : 0.f;
+    const f32 all = m->shout && m->shout_cooldown > 0.f && m->shout_level_last ? m->shout->recovery[m->shout_level_last - 1] : 0.f;
+    return !(all > 0.f) ? 0.f : m->shout_cooldown < all ? m->shout_cooldown / all : 1.f;
 }
 
 /* ---- save blob (chunk 'MAGC', docs/save/SAVE_FORMAT.md) ---- */
@@ -624,6 +661,14 @@ typedef struct OskMagicSavedEffect {
     f32 rate, second_w, remaining, area;
 } OskMagicSavedEffect; /* 44 B */
 
+/* Where a saved effect came from: what Dispel, keyword conditions and Detect Life ask of it. */
+typedef struct OskMagicSavedSource {
+    u32 caster;
+    f32 cost, magnitude;
+    u32 keywords[OSK_MAGIC_EFFECT_KW];
+    u8 keyword_n, need, deny, known; /* known: 0 in saves written before this was */
+} OskMagicSavedSource;
+
 typedef struct OskMagicSave {
     u32 version;             /* OSK_MAGIC_SAVE_VERSION (v1 loaded compatibly) */
     u32 equipped[OSK_MAGIC_HANDS]; /* SPEL forms (0 empty) */
@@ -637,6 +682,7 @@ typedef struct OskMagicSave {
     u32 known[OSK_MAGIC_SAVE_KNOWN]; /* SPEL forms known */
     u32 active_count;
     OskMagicSavedEffect active[OSK_MAGIC_SAVE_ACTIVE]; /* active timed effects (non-Light) */
+    OskMagicSavedSource source[OSK_MAGIC_SAVE_ACTIVE]; /* appended: of active[i]; shorter v2 payloads load without it */
 } OskMagicSave;
 /* Snapshot of the runtime part (hands, shout, cooldown, Light, active effects) + the caller's known-spell list. */
 void osk_magic_save_fill(const OskMagic *m, const u32 *known, u32 known_n, OskMagicSave *out);

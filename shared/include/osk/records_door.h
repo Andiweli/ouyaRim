@@ -23,6 +23,14 @@
  *   'DXAP' key = REFR form         row = OskRecList        lists = {REFR, DOOR base, f32 delay}: doors that are not scripted
  *                                                          and open when the key (a lever, a chain) is used
  *   'DWAL' key = REFR form         row = u32 layer         CollisionMarker boxes a person runs into (invisible walls)
+ *   'DMDL' key = base form (DEST)  row = OskRecList        lists = OskRecDestModel (8 u32) for each destruction stage with a
+ *                                                          replacement model (DSTD .. DMDL), in stage order. Additive
+ *                                                          (doors format 4): an older doors.osk has no such table.
+ *
+ * Destruction models: from a stage on, the base is drawn with that stage's model instead of its own (and a stage without a
+ * model keeps the one before). The mesh is meshes.osk's (osk-records lists the models for the meshes and collision stages,
+ * dmdl_meshes_needed.txt), under osk_path_key("meshes/..."); its collision is collision.osk's under the mesh's collision key
+ * when OSK_DMDLF_COLLISION. OSK_DMDLF_MISSING: the archives do not have the model: nothing is left of the thing.
  */
 #pragma once
 #include <osk/types.h>
@@ -71,3 +79,19 @@ typedef struct OskRecPieces {
 } OskRecPieces;             /* 88 B */
 OSK_STATIC_ASSERT(sizeof(OskRecPiece) == 32 && sizeof(OskRecPieces) == 88, "OskRecPieces size");
 #define OSK_PIECE_U32S(keys) (8u + (keys) * 4u)
+
+enum { /* OskRecDestModel.model_flags */
+    OSK_DMDLF_COLLISION = 1u << 0, /* the model has something to bump into */
+    OSK_DMDLF_MISSING = 1u << 1    /* not in the archives */
+};
+typedef struct OskRecDestModel {
+    u8 stage;       /* the DSTD's position among the base's stages (0-based) */
+    u8 index;       /* DSTD byte 1: the stage number scripts and conditions see (GetDestructionStage) */
+    u8 flags;       /* DSTD byte 3: OSK_DSTS_* (osk/records_subrec.h) */
+    u8 model_flags; /* OSK_DMDLF_* */
+    u32 mesh[2];    /* osk_path_key of the model, low word first */
+    f32 sphere[4];  /* bounds of the model, in its own space (radius 0: unknown) */
+    u32 damage_stage; /* DSTD byte 2: the model's damage stage */
+} OskRecDestModel;  /* 32 B */
+OSK_STATIC_ASSERT(sizeof(OskRecDestModel) == 32, "OskRecDestModel size");
+#define OSK_DEST_MODEL_U32S 8u

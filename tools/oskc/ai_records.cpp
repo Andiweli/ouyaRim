@@ -235,7 +235,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_set<u32> horse_races;  // RACE whose EDID contains "Horse"
     std::unordered_map<u32, Npc> npcs;
     std::unordered_map<u32, std::vector<u32>> flst;
-    std::unordered_set<u32> vmad_forms, furn_forms, door_bases;
+    std::unordered_set<u32> vmad_forms, furn_forms, door_bases, acti_forms;
     std::unordered_map<u32, f32> idlm_time;
     TableBuilder actv(OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv));  // T-QUEST8
     TableBuilder dest(OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest));  // T-QUEST8
@@ -285,6 +285,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         }
         if (d.find(tag("VMAD"))) vmad_forms.insert(r.form_id);
         if (t == tag("FURN")) furn_forms.insert(r.form_id);
+        if (t == tag("ACTI")) acti_forms.insert(r.form_id);
         if (t == tag("FURN") || t == tag("ACTI") || t == tag("TACT")) {
             OskRecActv a{};
             a.kind = t;
@@ -301,7 +302,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             for (const Subrecord &x : d.subs()) {
                 if (x.type != tag("DSTD") || x.size < 8 || ds.n >= OSK_DEST_STAGES) continue;
                 auto &st = ds.stage[ds.n++];
-                st.pct = x.data[0], st.index = x.data[1], st.flags = x.data[3], st.dps = (s32)rd32(x.data + 4);
+                st.pct = x.data[0], st.index = x.data[2] /* the model damage stage: what scripts are told */, st.flags = x.data[3], st.dps = (s32)rd32(x.data + 4);
             }
             if (ds.n && ds.health > 0) dest.add(r.form_id, ds);
         }
@@ -689,7 +690,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
 
     TableBuilder trig(OSK_FOURCC('T', 'R', 'I', 'G'), sizeof(OskRecTrig));
     TableBuilder door(OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor));
-    int trig_alias = 0;
+    int trig_alias = 0, trig_plain = 0;
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
     struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked; u32 world, cell; f32 pos[3]; u32 navm, tri; };
     std::unordered_map<u32, DoorRaw> doors;
@@ -727,8 +728,12 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             bool rs = d.find(tag("VMAD")) != nullptr, bs = vmad_forms.count(base) != 0;
             /* T-QUEST8: ... or the volume a quest alias names (its script sits on the alias: DA09's statue trigger) */
             const bool as = !rs && !bs && alias_refs.count(r.form_id) != 0;
-            if (!rs && !bs && !as) continue;
+            /* every volume of an activator, scripted or not (flags without OSK_TRIG_F_*_SCRIPT): a plugin's or a quest's
+             * script may look at it without the volume carrying one itself */
+            const bool plain = !rs && !bs && !as;
+            if (plain && !acti_forms.count(base)) continue;
             trig_alias += as;
+            trig_plain += plain;
             OskRecTrig t{};
             t.base = base;
             t.world = world;
@@ -894,7 +899,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     appendf(rep, "quest AI tables (T-QUEST, osk/records_ai.h)\n");
     appendf(rep, "  HRSE %zu horse actor bases; %d packages ride a horse if possible\n", hrse.rows.size(), ride_horse);
     appendf(rep, "  QAFC %zu quests, %d alias factions (ALFC)\n", qafc.rows.size(), alias_fc);
-    appendf(rep, "  TRIG: %d of them only named by a quest alias\n", trig_alias);
+    appendf(rep, "  TRIG: %d of them only named by a quest alias, %d of activators without a script\n", trig_alias, trig_plain);
     appendf(rep, "  RAKW %zu races with keywords; SMHR %zu quests with hours until reset\n", rakw.rows.size(), smhr.rows.size());
     appendf(rep, "  QAFI %zu quests, %d aliases forced into another (ALFI)\n", qafi.rows.size(), alias_fi);
     appendf(rep, "  IDLC %zu idles with a clip key derived from the animation event name\n", idlc.rows.size());

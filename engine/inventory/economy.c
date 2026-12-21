@@ -10,6 +10,8 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "game/num.h"
+#include "game/perk_engine.h"
 
 #define PERK_MERCHANT 0x00058F7Au
 #define PERK_FENCE 0x00058F79u
@@ -79,8 +81,8 @@ int osk_merchant_visit(u32 chest, f32 days) {
     static OskRecGmstCache respawn;
     Merchant *m = find(chest, 1);
     if (!m) return 0;
-    const s32 today = (s32)days;
-    if (m->last_day != -1 && (u32)(today - m->last_day) < (u32)osk_rec_gmst_i32_cached(&respawn, "iDaysToRespawnVendor", 2)) return 0;
+    const s32 today = (s32)osk_f32_in(days, 0.f, 2e9f);
+    if (m->last_day != -1 && (u32)today - (u32)m->last_day < (u32)osk_rec_gmst_i32_cached(&respawn, "iDaysToRespawnVendor", 2)) return 0;
     m->last_day = today;
     osk_loot_forget(chest);
     return 1;
@@ -178,8 +180,24 @@ int osk_merchant_buys(const OskMerchantInfo *m, const OskInvStack *s, int any_go
 }
 
 void osk_merchant_player_perks(int *any_goods, int *any_stolen) {
-    *any_goods = inv_perk(PERK_MERCHANT);
-    *any_stolen = inv_perk(PERK_FENCE);
+    OskInvEnchBonuses b; /* actor values BypassVendorStolenCheck 93, BypassVendorKeywordCheck 94 (TESV.exe 0x842da8) */
+    osk_inv_total_bonuses(&b);
+    *any_goods = inv_perk(PERK_MERCHANT) || b.av_mod[94] != 0.f;
+    *any_stolen = inv_perk(PERK_FENCE) || b.av_mod[93] != 0.f;
+}
+
+void osk_merchant_prices(f32 speech, const OskPerkOwner *buyer, u32 merchant_ref, f32 *buy, f32 *sell) {
+    static OskRecGmstCache c[6];
+    const f32 hi = osk_rec_gmst_f32_cached(&c[0], "fBarterMax", 3.3f), lo = osk_rec_gmst_f32_cached(&c[1], "fBarterMin", 2.f);
+    f32 b = hi - (hi - lo) * osk_f32_in(speech, 0.f, 1e6f) * 0.01f;
+    b = fmaxf(b, osk_rec_gmst_f32_cached(&c[2], "fBarterBuyMin", 1.05f));
+    f32 s = fminf(1.f / b, osk_rec_gmst_f32_cached(&c[3], "fBarterSellMax", 0.95f));
+    if (buyer) {
+        b = osk_perk_value2(buyer, OSK_EP_MODIFY_BUY_PRICES, merchant_ref, b);
+        s = osk_perk_value2(buyer, OSK_EP_MODIFY_SELL_PRICES, merchant_ref, s);
+    }
+    if (buy) *buy = fmaxf(fmaxf(b, osk_rec_gmst_f32_cached(&c[4], "fMinBuyMult", 1.05f)), 1.f);
+    if (sell) *sell = fminf(fminf(s, osk_rec_gmst_f32_cached(&c[5], "fMaxSellMult", 1.f)), 1.f);
 }
 
 /* ------------------------------------------------------------------ saved with the containers: count, master trader, Merchant each */

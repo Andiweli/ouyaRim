@@ -101,6 +101,7 @@ typedef struct OskGfxExtraStats {
     u32 sky_draws, skinned_draws, translucent_draws;
     u32 point_lights;        /* point lights bound this frame (0 = no-point-light program variants) */
     u32 ub_binds;            /* material uniform-buffer rebinds */
+    u32 ub_reuses;           /* default uniform buffers neither reserved nor written again: the bound one was the draw's */
     /* E4 */
     u32 terrain_draws, terrain_tex_binds;  /* terrain quadrant draws and the texture binds they caused */
     u32 mat_blocks_unique;   /* live shared material blocks (128 B each) */

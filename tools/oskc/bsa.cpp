@@ -5,6 +5,7 @@
 #include <osk/hash.h>
 
 #include <cerrno>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -12,9 +13,15 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <set>
 
 namespace oska {
+
+static std::string to_lower(std::string s) {
+    for (char &c : s) c = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+    return s;
+}
 
 BsaArchive::~BsaArchive() {
     if (fd_ >= 0) ::close(fd_);
@@ -38,7 +45,7 @@ bool BsaArchive::open_memory(std::vector<u8> bytes, const std::string &name) {
 }
 
 bool BsaArchive::read_at(u64 off, void *dst, size_t n) const {
-    if (off + n > file_size_) return false;
+    if (off > file_size_ || n > file_size_ - off) return false;
     if (fd_ < 0) {
         std::memcpy(dst, mem_.data() + off, n);
         return true;
@@ -148,7 +155,15 @@ bool BsaArchive::extract(const BsaFile &f, std::vector<u8> &out, std::string *er
     size_t p = 0;
     if (version_ == 104 && (flags_ & BSA_F_EMBED_NAMES)) {
         if (raw.empty()) return fail("empty record");
-        p = 1 + raw[0];
+        // "data\folder\file.ext" before the data. Archives from some packers set the flag without writing the names:
+        // only what names this file is taken off.
+        const size_t n = raw[0], slash = f.path.rfind('/');
+        const std::string file = slash == std::string::npos ? f.path : f.path.substr(slash + 1);
+        const std::string name = n < raw.size() ? norm_path(std::string((const char *)raw.data() + 1, n)) : std::string();
+        auto ends = [&](const std::string &s) {
+            return s.size() >= file.size() && !s.compare(s.size() - file.size(), file.size(), file);
+        };
+        if (!file.empty() ? ends(name.substr(0, name.find('\0'))) : n < raw.size()) p = 1 + n;
     }
     if (p > raw.size()) return fail("bad embedded name");
     if (!f.compressed) {
@@ -159,6 +174,7 @@ bool BsaArchive::extract(const BsaFile &f, std::vector<u8> &out, std::string *er
     u32 orig;
     std::memcpy(&orig, raw.data() + p, 4);
     p += 4;
+    if (orig / 1032 > raw.size() - p) return fail("impossible uncompressed size");  // deflate's best ratio
     out.resize(orig);
     uLongf dl = orig;
     int zr = ::uncompress(out.data(), &dl, raw.data() + p, (uLong)(raw.size() - p));
@@ -178,11 +194,52 @@ bool BsaSet::add(const std::string &path, std::string *err) {
 
 void BsaSet::add_archive(std::unique_ptr<BsaArchive> a) { arcs_.push_back(std::move(a)); }
 
+std::vector<std::string> language_archives(const std::string &data_dir, const std::string &name, const std::string &lang) {
+    // suffixes in use: the string tables' language, and the codes of the other platforms' and later editions' archives
+    static const struct { const char *lang; std::vector<const char *> codes; } kCodes[] = {
+        {"english", {"en"}},        {"german", {"de", "ger"}},  {"french", {"fr", "fre"}},
+        {"spanish", {"es", "spa"}}, {"italian", {"it", "ita"}}, {"polish", {"pl", "pol"}},
+        {"russian", {"ru", "rus"}}, {"czech", {"cs", "cz"}},    {"japanese", {"ja", "jp"}},
+    };
+    std::vector<std::string> out;
+    const std::string l = to_lower(lang);
+    if (l.empty()) return out;
+    std::vector<std::string> want;  // in the order they are opened
+    auto add_tag = [&](const std::string &t) {
+        for (const char *sep : {"_", " - ", " "}) want.push_back(to_lower("skyrim - " + name) + sep + t);
+    };
+    for (const auto &k : kCodes)
+        if (l == k.lang)
+            for (const char *c : k.codes) {
+                for (const char *n : {"", "0", "1", "2"}) add_tag(std::string(c) + n);
+            }
+    add_tag(l);
+    std::map<std::string, std::string> have;
+    if (DIR *d = ::opendir(data_dir.c_str())) {
+        while (const dirent *e = ::readdir(d)) {
+            const std::string n = e->d_name, low = to_lower(n);
+            if (low.size() > 4 && !low.compare(low.size() - 4, 4, ".bsa")) have[low.substr(0, low.size() - 4)] = data_dir + "/" + n;
+        }
+        ::closedir(d);
+    }
+    for (const std::string &w : want)
+        if (auto it = have.find(w); it != have.end()) out.push_back(it->second);
+    return out;
+}
+
 bool BsaSet::open_data_dir(const std::string &data_dir, const std::vector<std::string> &names, std::string *err,
-                           const std::vector<std::string> &optional_names) {
+                           const std::vector<std::string> &optional_names, const std::string &lang) {
+    std::vector<std::string> localized;  // opened last: they override the neutral archives
     for (auto &n : names) {
         std::string p = data_dir + "/Skyrim - " + n + ".bsa";
+        const std::vector<std::string> own = language_archives(data_dir, n, lang);
+        localized.insert(localized.end(), own.begin(), own.end());
+        if (!own.empty() && !file_exists(p)) continue;  // only under its language's name
         if (!add(p, err)) return false;
+    }
+    for (const auto &n : optional_names) {
+        const std::vector<std::string> own = language_archives(data_dir, n, lang);
+        localized.insert(localized.end(), own.begin(), own.end());
     }
     for (const auto &n : optional_names) {
         std::string p = data_dir + "/Skyrim - " + n + ".bsa";
@@ -190,6 +247,8 @@ bool BsaSet::open_data_dir(const std::string &data_dir, const std::vector<std::s
         if (::lstat(p.c_str(), &st) != 0 && errno == ENOENT) continue;
         if (!add(p, err)) return false;
     }
+    for (const std::string &p : localized)
+        if (!add(p, err)) return false;
     std::string up = data_dir + "/Update.bsa";
     if (file_exists(up) && !add(up, err)) return false;
     return true;

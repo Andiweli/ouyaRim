@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <strings.h>
 
+#include "game/num.h"
 #include "game/perks.h"
 #include "game/skills.h"
 #include "ui/ui_internal.h"
@@ -92,14 +93,17 @@ static void alchemy_rows(void) {
 typedef struct Fx { u32 mgef, flags; f32 mag, cost; u32 dur; } Fx;
 #define PERK_PURITY 0x0005821Du
 static const u32 k_alchemist[] = {0xBE127, 0xC07CA, 0xC07CB, 0xC07CC, 0xC07CD};
+f32 ui_alchemy_power(f32 skill, f32 perks, f32 fortify_pct) {
+    return ui_gmst_f("fAlchemyIngredientInitMult", 4.f) * (1.f + (ui_gmst_f("fAlchemySkillFactor", 1.5f) - 1.f) * skill / 100.f) * perks *
+           (1.f + fortify_pct * 0.01f);
+}
 static Fx brewed(const OskItemEffect *e) {
     OskRecMgef m;
     Fx f = {e->mgef, 0, e->magnitude, 0, e->duration};
     if (!ui_row("MGEF", e->mgef, &m, sizeof m)) return f;
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
-    f32 power = 4.f * (1.f + 0.005f * craft_skill()) * ranks(k_alchemist, OSK_ARRAY_COUNT(k_alchemist), 0.2f) *
-                (1.f + eb.fortify_alchemy * 0.01f);
+    f32 power = ui_alchemy_power(craft_skill(), ranks(k_alchemist, OSK_ARRAY_COUNT(k_alchemist), 0.2f), eb.fortify_alchemy);
     const int hostile = (m.flags & (OSK_MGEF_F_HOSTILE | OSK_MGEF_F_DETRIMENTAL)) != 0;
     if (!hostile && (m.actor_value == OSK_AV_IDX_HEALTH || m.actor_value == OSK_AV_IDX_MAGICKA || m.actor_value == OSK_AV_IDX_STAMINA) &&
         craft_perk(OSK_PERK_PHYSICIAN))
@@ -108,7 +112,7 @@ static Fx brewed(const OskItemEffect *e) {
     if (hostile && craft_perk(OSK_PERK_POISONER)) power *= 1.25f;
     f.flags = m.flags;
     if (m.flags & OSK_MGEF_F_POWER_MAGNITUDE) f.mag = roundf(f.mag * power);
-    if (m.flags & OSK_MGEF_F_POWER_DURATION) f.dur = (u32)roundf((f32)f.dur * power);
+    if (m.flags & OSK_MGEF_F_POWER_DURATION) f.dur = osk_u32_of(roundf((f32)f.dur * power));
     f.cost = m.base_cost * powf(f.mag < 1.f ? 1.f : f.mag, 1.1f) * powf(f.dur ? (f32)f.dur / 10.f : 1.f, 1.1f);
     return f;
 }
@@ -172,7 +176,7 @@ static int brew(OskMadeItem *m, int *known) {
         m->fx[i].magnitude = out[i].mag;
         m->fx[i].duration = out[i].dur;
     }
-    m->value = value > 1.f ? (s32)value : 1;
+    m->value = value > 1.f ? osk_s32_of(value) : 1;
     snprintf(m->name, sizeof m->name, "%s%.30s", bad ? "Poison of " : "Potion of ", name);
     return 1;
 }
@@ -254,6 +258,10 @@ static void alchemy_craft(void) {
     if (makes) {
         m.base = bottle(&m);
         form = osk_items_make(&m);
+        if (!form || osk_inv_add(osk_inv_player(), form, 1, 0) <= 0) { /* the ingredients stay */
+            osk_ui_notice("Inventory is full.");
+            return;
+        }
         for (u32 i = 0; i < A.n; i++) {
             OskItemInfo it, o;
             osk_items_get(A.pick[i], &it);
@@ -275,7 +283,6 @@ static void alchemy_craft(void) {
         if (osk_inv_count(osk_inv_player(), A.pick[i]) > 0) A.pick[k++] = A.pick[i];
     A.n = k;
     if (form) {
-        osk_inv_add(osk_inv_player(), form, 1, 0);
         craft_done((f32)m.value, form, 1);
         if (f > none && f + 8 < sizeof found) {
             memcpy(found + f, "</font>", 8);
@@ -302,7 +309,7 @@ static const char *const k_soul[] = {"", "Petty", "Lesser", "Common", "Greater",
 static const f32 k_charge[] = {0, 250, 500, 1000, 2000, 3000};
 
 void craft_enchant_set_slider(f32 ratio) {
-    E.charge_slider = ratio < 0.f ? 0.f : ratio > 1.f ? 1.f : ratio;
+    E.charge_slider = osk_f32_in(ratio, 0.f, 1.f);
 }
 void craft_enchant_set_name(const char *name) {
     if (!name) E.custom_name[0] = 0;
@@ -384,15 +391,15 @@ static void enchant_rows(void) {
 }
 static const u32 k_enchanter[] = {0xBEE97, 0xC367C, 0xC367D, 0xC367E, 0xC367F};
 /* Exact Skyrim LE quadratic enchanting skill curve + Fortify Enchanting + Enchanter ranks. */
+f32 ui_enchant_strength(f32 skill, f32 fortify_pct, f32 perks) {
+    const f32 sk = fmaxf(0.f, skill * (1.f + fortify_pct * 0.01f));
+    const f32 t = fmaxf((sk - 14.0f) / 85.0f, 0.01f);
+    return (1.f + (ui_gmst_f("fEnchantingSkillFactor", 1.25f) - 1.f) * (sk / 100.f) * t) * perks;
+}
 static f32 enchanting_strength(void) {
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
-    f32 sk = craft_skill() * (1.f + eb.fortify_enchanting * 0.01f);
-    if (sk < 0.f) sk = 0.f;
-    const f32 base_mult = 1.0f + 0.25f * (sk / 100.0f);
-    const f32 t = fmaxf((sk - 14.0f) / 85.0f, 0.01f);
-    const f32 curve = 1.0f + (base_mult - 1.0f) * t;
-    return curve * ranks(k_enchanter, OSK_ARRAY_COUNT(k_enchanter), 0.2f);
+    return ui_enchant_strength(craft_skill(), eb.fortify_enchanting, ranks(k_enchanter, OSK_ARRAY_COUNT(k_enchanter), 0.2f));
 }
 static u32 effects_of_cap(u32 ench, f32 strength, OskItemEffect *out, u32 cap) {
     OskRecEnch e;
@@ -426,10 +433,29 @@ static u32 soul(void) {
     const u8 lv = E.pick[SOUL] ? osk_inv_soulgem_soul_level(E.pick[SOUL]) : 0;
     return lv < 6 ? lv : 5;
 }
-static f32 ench_gmst(const char *name, f32 fallback) {
-    OskRecGmst g;
-    if (ui_row("GMST", osk_rec_edid_hash(name), &g, sizeof g) && g.type == 'f' && isfinite(g.v.f)) return g.v.f;
-    return fallback;
+/* fEnchantingSkillCostMult * cost^fEnchantingCostExponent * (1 - (fEnchantingSkillCostBase * skill)^fEnchantingSkillCostScale) */
+f32 ui_enchant_strike_cost(f32 cost_sum, f32 skill) {
+    return osk_ench_crafted_cost(cost_sum, skill);
+}
+f32 ui_enchant_max_charge(u32 soul) { return k_charge[soul < OSK_ARRAY_COUNT(k_charge) ? soul : OSK_ARRAY_COUNT(k_charge) - 1u]; }
+/* cost of an effect in an enchantment: base * magnitude^1.1 * (seconds / 10)^1.1, as the ENCH records' own costs */
+static f32 effect_cost(u32 mgef, f32 mag, u32 dur) {
+    OskRecMgef g;
+    if (!ui_row("MGEF", mgef, &g, sizeof g)) return 0.f;
+    return g.base_cost * powf(mag < 1.f ? 1.f : mag, 1.1f) * (dur ? powf((f32)dur * 0.1f, 1.1f) : 1.f);
+}
+static f32 ench_cost(u32 ench, f32 fill) {
+    OskRecEnch e;
+    u32 raw[OSK_ITEM_EFFECTS * 4];
+    f32 sum = 0.f;
+    if (!ench || !ui_row("ENCH", ench, &e, sizeof e)) return 0.f;
+    const u32 n = osk_rec_lookup_list(ui_tab("ENCH"), e.effects, 4, raw, OSK_ITEM_EFFECTS);
+    for (u32 i = 0; i < n; i++) {
+        f32 mag;
+        memcpy(&mag, &raw[i * 4 + 1], 4);
+        sum += effect_cost(raw[i * 4], mag, raw[i * 4 + 3]) * (mag > 0.f ? fill : 1.f);
+    }
+    return sum;
 }
 static int enchanted(OskMadeItem *m) {
     if (!E.pick[ITEM] || !E.pick[ENCH]) return 0;
@@ -453,28 +479,15 @@ static int enchanted(OskMadeItem *m) {
     OskItemInfo it;
     osk_items_get(E.pick[ITEM], &it);
     f32 value = (f32)it.value;
-    f32 strike_cost = 0.f;
-    /* TESV.exe FUN_0059b660: fEnchantingSkillCostMult * pow(cost, exp) * (1 - pow(fEnchantingSkillCostBase * skill, fEnchantingSkillCostScale)). */
-    const f32 sk = fmaxf(0.f, craft_skill());
-    const f32 sc_mult = ench_gmst("fEnchantingSkillCostMult", 1.0f);
-    const f32 sc_base = ench_gmst("fEnchantingSkillCostBase", 0.005f);
-    const f32 sc_scale = ench_gmst("fEnchantingSkillCostScale", 0.5f);
-    const f32 sc_exp = ench_gmst("fEnchantingCostExponent", 1.1f);
-    f32 skill_red = 1.0f - (sk > 0.f ? powf(sc_base * sk, sc_scale) : 0.f);
-    if (skill_red < 0.05f) skill_red = 0.05f;
-    for (u32 i = 0; i < m->n; i++) {
-        OskRecMgef g;
-        if (ui_row("MGEF", m->fx[i].mgef, &g, sizeof g)) {
-            const f32 eff_c = g.base_cost * powf(m->fx[i].magnitude < 1.f ? 1.f : m->fx[i].magnitude, sc_exp) * sc_mult * skill_red;
-            value += 8.f * eff_c;
-            strike_cost += eff_c;
-        }
-    }
+    const f32 per_point = ui_gmst_f("fEnchantmentEffectPointsMult", 8.f);
+    for (u32 i = 0; i < m->n; i++) value += per_point * effect_cost(m->fx[i].mgef, m->fx[i].magnitude, m->fx[i].duration);
     if (weapon) {
         m->max_charge = soul_cap;
-        m->charge_cost = strike_cost > 10.f ? strike_cost : 10.f;
+        /* of the enchantment as its record has it: a better enchanter's hits are stronger, not dearer; the slider makes both less */
+        m->charge_cost = fmaxf(1.f, ui_enchant_strike_cost(ench_cost(m->ench, fill) + ench_cost(m->ench2, fill), craft_skill()));
+        value += soul_cap * ui_gmst_f("fEnchantmentPointsMult", 0.12f);
     }
-    m->value = (s32)value;
+    m->value = osk_s32_of(value);
     return 1;
 }
 static void enchant_show(const CraftRow *r) {
@@ -561,7 +574,7 @@ static void take(void *user, int button) {
     ui_strp(e.name, name, sizeof name);
     snprintf(t, sizeof t, "You learned the %s enchantment from destroying this item.", name);
     osk_ui_notice(t);
-    craft_done((f32)it.value * 0.0025f, 0, 0);
+    craft_done((f32)it.value * ui_gmst_f("fDisenchantSkillUse", 0.0025f), 0, 0);
 }
 static void enchant_choose(CraftRow *r) {
     if (r->what == TAKE) {
@@ -591,27 +604,15 @@ static void enchant(void *user, int button) {
     OskMadeItem m;
     if (!E.pick[SOUL] || !enchanted(&m)) return;
     const u32 form = osk_items_make(&m);
-    if (!form) return;
     OskInventory *inv = osk_inv_player();
-    const int sidx = osk_inv_find(inv, E.pick[ITEM]);
-    const u16 old_flags = sidx >= 0 ? inv->s[sidx].flags : 0;
-    const u16 keep_flags = (u16)(old_flags & (OSK_INVF_STOLEN | OSK_INVF_QUEST));
-    const int worn = (old_flags & OSK_INVF_EQUIPPED) != 0;
-    const int worn_r = (old_flags & OSK_INVF_EQUIP_R) != 0;
-    const int worn_l = (old_flags & OSK_INVF_EQUIP_L) != 0;
+    const int at = osk_inv_find(inv, E.pick[ITEM]);
     const f32 xp = k_charge[soul()] * 0.0002f;
-    if (osk_inv_add(inv, form, 1, keep_flags) <= 0) {
+    if (at < 0 || !form || osk_inv_remake(inv, (u32)at, form, OSK_XD_CHARGE | (E.custom_name[0] ? OSK_XD_NAME : 0u)) < 0) {
         osk_ui_notice("Inventory is full.");
         return;
     }
-    if (sidx >= 0) osk_inv_remove_at(inv, (u32)sidx, 1);
-    else osk_inv_remove(inv, E.pick[ITEM], 1);
     /* Azura's Star & The Black Star empty in place instead of disappearing! */
     osk_inv_soulgem_consume(E.pick[SOUL]);
-    if (worn) {
-        if (worn_l && !worn_r) osk_inv_equip_hand(form, 1, 1);
-        else osk_inv_equip(form, 1);
-    }
     memset(&E, 0, sizeof E);
     E.charge_slider = 0.5f;
     craft_done(xp, form, 1);

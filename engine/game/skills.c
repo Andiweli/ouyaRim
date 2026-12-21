@@ -1,10 +1,18 @@
 /* Player skills (T-SKILLS). See skills.h. */
 #include "game/skills.h"
 
+#include "game/num.h"
+#include "game/play_perks.h"
+
 #include <math.h>
 #include <string.h>
 
-OSK_STATIC_ASSERT(sizeof(OskSkillsSave) == 284, "OskSkillsSave size");
+/* what osk_skills_save_apply takes back: nothing in play goes past it */
+#define MAX_XP 1e9f
+#define MAX_LEVEL_XP 1e7f
+#define MAX_MOD 1e6f
+
+OSK_STATIC_ASSERT(sizeof(OskSkillsSave) == 360, "OskSkillsSave size");
 
 static int bad(int k) { return k < 0 || k >= OSK_SKILL_COUNT; }
 static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -68,6 +76,7 @@ void osk_skills_new_character(OskPlayerSkills *s, u32 race, const u8 boost[OSK_S
     memset(s->legendary, 0, sizeof s->legendary);
     s->perk_count = 0;
     s->trained = 0;
+    s->dragon_souls = 0;
     s->rev++;
 }
 
@@ -109,7 +118,7 @@ static void skill_up(OskPlayerSkills *s, int skill, int trained) {
     if (s->base[skill] > OSK_SKILL_MAX) s->base[skill] = OSK_SKILL_MAX;
     e.skill_level = (u32)s->base[skill];
     const int waited = osk_skills_level_waiting(s);
-    s->level_xp += s->base[skill] * s->g.xp_per_rank;
+    s->level_xp = osk_f32_in(s->level_xp + s->base[skill] * s->g.xp_per_rank, 0.f, MAX_LEVEL_XP);
     e.leveled = (u8)(!waited && osk_skills_level_waiting(s));
     e.meter_end = need > 0.f ? clampf(s->level_xp / need, 0.f, 1.f) : 0.f;
     e.trained = (u8)trained;
@@ -120,7 +129,7 @@ static void skill_up(OskPlayerSkills *s, int skill, int trained) {
 
 void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp) {
     if (bad(skill) || !(xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return;
-    s->xp[skill] += xp;
+    s->xp[skill] = osk_f32_in(s->xp[skill] + xp, 0.f, MAX_XP);
     for (int guard = 0; guard < 100 && s->base[skill] < OSK_SKILL_MAX; guard++) {
         f32 need = osk_skills_xp_needed(s, skill);
         if (!(need > 0.f) || s->xp[skill] < need) break;
@@ -150,7 +159,7 @@ void osk_skills_set_xp_flags(OskPlayerSkills *s, u32 stone_mask, int rested_tier
 
 void osk_skills_set_xp_mult(OskPlayerSkills *s, int skill, f32 mult) {
     if (!s) return;
-    if (!(mult > 0.f) || mult != mult) mult = 1.f;
+    mult = mult > 0.f ? osk_f32_in(mult, 0.f, MAX_MOD) : 1.f;
     if (skill < 0) {
         for (int i = 0; i < OSK_SKILL_COUNT; i++) s->xp_mult[i] = mult;
     } else if (!bad(skill)) {
@@ -161,9 +170,14 @@ void osk_skills_set_xp_mult(OskPlayerSkills *s, int skill, f32 mult) {
     s->rev++;
 }
 
+void osk_skills_set_perks(OskPlayerSkills *s, const OskPerkOwner *o) { if (s) s->perk_owner = o; }
+
+static int use_by_perks(const OskPlayerSkills *s) { return s->perk_owner && osk_perks_entry_count(s->perk_owner, OSK_EP_MODIFY_SKILL_USE); }
+
 f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill) {
     if (!s || bad(skill)) return 1.f;
     f32 mult = (s->xp_mult[skill] > 0.f && s->xp_mult[skill] == s->xp_mult[skill]) ? s->xp_mult[skill] : 1.f;
+    if (use_by_perks(s)) return mult;
     const u32 grp = osk_skills_stone_group(skill);
     if (grp && (s->xp_stone_mask & grp)) mult *= 1.20f;
     const int has_lover = (s->xp_stone_mask & OSK_SKILL_STONE_LOVER) != 0;
@@ -178,7 +192,14 @@ f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill) {
 
 f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp) {
     if (bad(skill) || !(base_xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return 0.f;
+    base_xp = osk_f32_in(base_xp, 0.f, MAX_XP);
     f32 xp = (base_xp * s->curve[skill].use_mult + s->curve[skill].use_offset) * osk_skills_xp_mult(s, skill);
+    if (use_by_perks(s)) {
+        s->using_skill = (u8)(skill + 1);
+        xp = osk_pperk_skill_use(s->perk_owner, xp);
+        s->using_skill = 0;
+    }
+    xp = osk_f32_in(xp, 0.f, MAX_XP);
     s->uses++;
     osk_skills_add_xp(s, skill, xp);
     return xp;
@@ -252,7 +273,7 @@ void osk_skills_set_base(OskPlayerSkills *s, int skill, f32 v) {
 
 void osk_skills_mod(OskPlayerSkills *s, int skill, f32 delta) {
     if (bad(skill) || delta != delta) return;
-    s->mod[skill] += delta;
+    s->mod[skill] = osk_f32_in(s->mod[skill] + delta, -MAX_MOD, MAX_MOD);
     s->rev++;
 }
 
@@ -330,7 +351,7 @@ int osk_skills_make_legendary(OskPlayerSkills *s, int skill, const u32 *tree_per
     s->base[skill] = OSK_SKILL_START;
     s->xp[skill] = 0.f;
     s->legendary[skill]++;
-    for (u32 i = 0; i < tree_perk_count; i++) {
+    for (u32 i = 0; tree_perks && i < tree_perk_count; i++) {
         if (osk_skills_remove_perk(s, tree_perks[i])) s->perk_points++;
     }
     s->rev++;
@@ -380,6 +401,8 @@ void osk_skills_save_fill(const OskPlayerSkills *s, OskSkillsSave *out) {
     out->perk_points = s->perk_points;
     memcpy(out->attribute_ups, s->attribute_ups, sizeof out->attribute_ups);
     out->trained = s->trained;
+    out->dragon_souls = s->dragon_souls;
+    memcpy(out->xp_mult, s->xp_mult, sizeof out->xp_mult);
 }
 
 static int finite_in(f32 v, f32 lo, f32 hi) { return v == v && v >= lo && v <= hi; }
@@ -389,10 +412,16 @@ int osk_skills_save_apply(OskPlayerSkills *s, const void *chunk, u32 size) {
     if (!chunk || size < OSK_SKILLS_SAVE_V1) return 0;
     memset(&v, 0, sizeof v);
     memcpy(&v, chunk, size < sizeof v ? size : sizeof v); /* payloads are only 4-byte aligned; a newer version's tail is ignored */
-    if (v.version < 1 || v.level < 1 || v.level > 10000 || !finite_in(v.level_xp, 0.f, 1e7f)) return 0;
+    if (v.version < 1 || v.level < 1 || v.level > 10000 || !finite_in(v.level_xp, 0.f, MAX_LEVEL_XP)) return 0;
     for (int i = 0; i < OSK_SKILL_COUNT; i++)
-        if (!finite_in(v.base[i], 0.f, OSK_SKILL_MAX) || !finite_in(v.mod[i], -1e6f, 1e6f) || !finite_in(v.xp[i], 0.f, 1e9f))
+        if (!finite_in(v.base[i], 0.f, OSK_SKILL_MAX) || !finite_in(v.mod[i], -MAX_MOD, MAX_MOD) || !finite_in(v.xp[i], 0.f, MAX_XP))
             return 0;
+    if (v.version < 4) { /* what follows v3 in a file of that time is not ours */
+        v.dragon_souls = 0;
+        for (int i = 0; i < OSK_SKILL_COUNT; i++) v.xp_mult[i] = 1.f;
+    }
+    for (int i = 0; i < OSK_SKILL_COUNT; i++)
+        if (!finite_in(v.xp_mult[i], -MAX_MOD, MAX_MOD)) return 0;
     s->race = v.race;
     s->level = v.level;
     s->level_xp = v.level_xp;
@@ -406,6 +435,8 @@ int osk_skills_save_apply(OskPlayerSkills *s, const void *chunk, u32 size) {
     s->perk_points = v.version >= 2 ? v.perk_points : v.level - 1; /* nobody could spend one before version 2 */
     memcpy(s->attribute_ups, v.attribute_ups, sizeof s->attribute_ups);
     s->trained = v.trained;
+    s->dragon_souls = v.dragon_souls;
+    memcpy(s->xp_mult, v.xp_mult, sizeof s->xp_mult);
     s->rev++;
     return 1;
 }
@@ -425,7 +456,9 @@ int osk_skills_perks_save_apply(OskPlayerSkills *s, const void *chunk, u32 size)
     if (!s || !chunk || size < sizeof(u32)) return 0;
     u32 n = 0;
     memcpy(&n, chunk, sizeof n);
-    if (n > OSK_SKILLS_MAX_PERKS || size < (1u + n) * sizeof(u32)) return 0;
+    const u32 all = (1u + OSK_SKILL_COUNT) * (u32)sizeof(u32);
+    if (n > OSK_SKILLS_MAX_PERKS) return 0;
+    if (size < all + n * (u32)sizeof(u32) && size != (1u + n) * (u32)sizeof(u32)) return 0; /* cut short, or from before Legendary */
     const u8 *b = (const u8 *)chunk;
     s->perk_count = 0;
     for (u32 i = 0; i < n; i++) {

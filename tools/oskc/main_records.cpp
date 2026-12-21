@@ -1,7 +1,8 @@
 // osk-records: gameplay records -> records.osk, and a dump tool for it. Owner: B3.
 //
 //   osk-records --data <Skyrim/Data> [--out records.osk] [--lang English] [--plugins Skyrim.esm,Update.esm] [--no-book-text]
-//               [--no-keep-existing] [--allow-drop]
+//               [--no-keep-existing] [--allow-drop] [--pc-level N]
+//       --pc-level: the player's level the levelled actors are picked at (default 1, a new game; osk/actors.h 'ALVL').
 //       Writes records.osk + records_report.txt (counts, unresolved references, string lookup failures) next to --out.
 //       Entries of an existing --out pak that this run does not produce are kept (--no-keep-existing: not kept).
 //       The run refuses (exit 3, nothing written) to drop any table/entry the existing --out pak holds unless
@@ -13,6 +14,7 @@
 #include "esm_reader.h"
 #include "records_convert.h"
 #include "records_guard.h"
+#include "subrec_records.h"
 #include <osk/records_quest.h>
 #include <osk/records_magic.h>
 #include <osk/records_dobj.h>
@@ -23,6 +25,7 @@
 
 #include "common/pak_writer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -432,10 +435,11 @@ int main(int argc, char **argv) {
         else if (a == "--no-book-text") opt.book_text = false;
         else if (a == "--no-keep-existing") keep_existing = false;
         else if (a == "--allow-drop") allow_drop = true;
+        else if (a == "--pc-level") opt.pc_level = (u32)std::max(1L, std::strtol(next().c_str(), nullptr, 10));
         else {
             std::fprintf(stderr,
                          "usage: osk-records --data <Skyrim Data> [--out records.osk] [--lang English] [--plugins a.esm,b.esm] [--no-book-text]\n"
-                         "                   [--no-keep-existing] [--allow-drop]\n"
+                         "                   [--no-keep-existing] [--allow-drop] [--pc-level N]\n"
                          "       osk-records dump [--pak records.osk] --form 0x.. | --edid Name | --table WEAP [--limit N | --key 0x..] | --gmst Name | --stats\n");
             return 2;
         }
@@ -544,6 +548,19 @@ int main(int argc, char **argv) {
         std::string slist;  // F4: static attachment meshes (weapons) -> osk-mesh --list
         for (const auto &m : res.actors.static_meshes_needed) slist += m + "\n";
         write_text(out_dir + "/actors_static_needed.txt", slist);
+    }
+    {   // what destroyed things turn into (DSTD .. DMDL): the meshes and collision stages convert these models too, so the
+        // broken web, the oil pool, the barricade's last stage are in meshes.osk / collision.osk (with their textures)
+        std::set<std::string> have(opt.archive_files.begin(), opt.archive_files.end()), models;
+        u32 missing = 0;
+        for (const rec::DestModel &m : rec::destruction_models(lo))
+            if (have.empty() || have.count(m.model)) models.insert(m.model);
+            else missing++;
+        std::string list;
+        for (const auto &m : models) list += m + "\n";
+        write_text(out_dir + "/dmdl_meshes_needed.txt", list);
+        std::printf("wrote %s/dmdl_meshes_needed.txt: %zu destruction stage models (%u not in the archives)\n", out_dir.c_str(),
+                    models.size(), missing);
     }
     std::printf("wrote %s: %zu tables, %zu bytes; unresolved refs %d, string failures %d in %.2fs (report %s/records_report.txt)\n",
                 out.c_str(), res.payloads.size(), bytes, res.unresolved_refs, res.string_failures, secs(), out_dir.c_str());

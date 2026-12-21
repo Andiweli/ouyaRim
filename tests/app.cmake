@@ -11,7 +11,7 @@ if(TARGET osk-sim AND Python3_Interpreter_FOUND)
   add_test(NAME stream_readiness_real
     COMMAND ${Python3_EXECUTABLE} ${OSK_ROOT}/tests/stream_readiness_test.py $<TARGET_FILE:osk-sim>
             ${OSK_ROOT}/bench/routes/riverwood_approach.route ${CMAKE_BINARY_DIR}/stream_readiness_tmp)
-  set_tests_properties(stream_readiness_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  set_tests_properties(stream_readiness_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "slow;real_data")
 endif()
 # T-P4: no synchronous game-thread file read after init on the walk, flythrough and interior routes (HOST, memory-card
 # storage model, paced, ~40 s; every frame from route start counts). Skipped (77) without the converted paks.
@@ -19,7 +19,7 @@ if(TARGET osk-sim AND Python3_Interpreter_FOUND)
   add_test(NAME sync_io_real
     COMMAND ${Python3_EXECUTABLE} ${OSK_ROOT}/tests/sync_io_test.py $<TARGET_FILE:osk-sim>
             ${OSK_ROOT}/bench/routes ${CMAKE_BINARY_DIR}/sync_io_tmp)
-  set_tests_properties(sync_io_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  set_tests_properties(sync_io_real PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "slow;real_data")
 endif()
 # T-M3 quality profiles: presets (m1 = engine defaults), key=value overrides, fallbacks.
 osk_add_test(test_app_quality app_quality_test.c ${OSK_ROOT}/engine/app/quality.c ${OSK_ROOT}/engine/app/imod.c LIBS osk_grass osk_world osk_asset osk_platform osk_core)

@@ -65,7 +65,7 @@ const void *osk_rec_lookup_list_ptr(const OskRecLookup *t, OskRecList l, u32 ent
 void osk_rec_shared_preload(void);
 void osk_rec_shared_reset(void);
 /* The shared lookup of one of the tables below or 'GMST' / 'PRKE' / 'STRP' / 'FLST' / 'VEND' /
- * 'COBJ'; NULL = the paks have none. */
+ * 'COBJ' / 'ECZN'; NULL = the paks have none. */
 const OskRecLookup *osk_rec_shared(u32 fourcc);
 /* Copies a 'STRP' string ("" when there is none). Returns 1 for a non-empty string. */
 int osk_rec_shared_str(OskRecStr s, char *out, u32 cap);

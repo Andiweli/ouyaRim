@@ -62,7 +62,7 @@ typedef struct OskPlayerCombat {
     u32 hits_dealt, hits_taken, attacks;
     /* Extended Skyrim LE combat, archery, bash & death/reload state (0 = safe defaults): */
     f32 death_cam_s;         /* ragdoll / death camera duration before reload_requested (default 3.5 s) */
-    f32 zoom_fov_mult;       /* 1.0 normal, ~0.55 while Eagle Eye zoom is active */
+    f32 zoom_fov_mult;       /* 1.0 normal, bow_zoom_fov while Eagle Eye zoom is active */
     f32 time_scale;          /* 1.0 normal, 0.75 / 0.50 while Steady Hand slow-time is active */
     f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye (default 15) */
     f32 bash_hold_t;
@@ -112,6 +112,9 @@ typedef struct OskPlayerCombat {
     f32 xbow_t, reload_time; /* reload clock; seconds of a reload at weapon speed 1 (0 = OSK_XBOW_RELOAD_S) */
     f32 game_days;           /* GameDaysPassed, set by the app: Avoid Death works once a day */
     f32 avoid_death_next;    /* game day from which it works again */
+    f32 left_speed_mult;     /* actor value LeftWeaponSpeedMult (0 = 1) */
+    f32 bow_speed_bonus;     /* actor value BowSpeedBonus (0 = not given: by perk_steady_hand) */
+    f32 bow_zoom_fov;        /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
 } OskPlayerCombat;
 
 void osk_pcombat_init(OskPlayerCombat *pc);

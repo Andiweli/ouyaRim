@@ -107,7 +107,8 @@ struct Track {
     }
 };
 struct Sequence {
-    f32 start = 0, stop = 0;
+    f32 start = 0, stop = 0, frequency = 1;
+    u32 cycle = 2; // 0 loops, 1 goes back and forth, 2 stops at its end
     std::map<std::string, Track> nodes;
     std::map<std::string, std::vector<std::pair<f32, u8>>> shown; // NiVisController: from when on it is seen (1) or not (0)
     std::map<std::string, bool> shown_at(f32 t) const {
@@ -185,35 +186,60 @@ struct File {
         if (r.empty() && block(ip)[0] < 2) r.emplace_back(0.f, block(ip)[0]);
         return r;
     }
+    // Whether block b is a NiControllerSequence whose fields are all there.
+    bool is_sequence(size_t b) const {
+        if (nif.blocks.type((s32)b) != "NiControllerSequence" || nif.blocks.sizes[b] < 12 + 24) return false;
+        return rd32(block((s32)b) + 4) <= (nif.blocks.sizes[b] - (12 + 24)) / 29;
+    }
+    std::string sequence_name(size_t b) const { return str(rd32(block((s32)b))); }
+    // The sequence of block b. `why`: what kept a node's track from being read (its type), if anything.
+    void read_sequence(size_t b, Sequence &q, std::string &why) const {
+        const u8 *p = block((s32)b);
+        const u32 n = rd32(p + 4);
+        p += 12;
+        for (u32 i = 0; i < n; i++, p += 29) {
+            if (str(rd32(p + 17)) == "NiVisController") {
+                auto v = bools((s32)rd32(p));
+                if (!v.empty()) q.shown.emplace(str(rd32(p + 9)), std::move(v));
+                continue;
+            }
+            if (str(rd32(p + 17)) != "NiTransformController") continue;
+            Track t;
+            if (track((s32)rd32(p), t, why)) q.nodes.emplace(str(rd32(p + 9)), t);
+        }
+        q.cycle = rd32(p + 8), q.frequency = rdf(p + 12);
+        q.start = rdf(p + 16), q.stop = rdf(p + 20);
+        if (const s32 tk = (s32)rd32(p + 4); nif.blocks.valid(tk) && nif.blocks.type(tk) == "NiTextKeyExtraData" && nif.blocks.sizes[(size_t)tk] >= 8) {
+            const u8 *k = block(tk) + 4;
+            const u32 m = rd32(k);
+            k += 4;
+            for (u32 i = 0; i < m && k + 8 <= end(tk); i++, k += 8) q.text.emplace_back(rdf(k), str(rd32(k + 4)));
+        }
+    }
     bool sequence(const char *name, Sequence &q, std::string &why) const {
         for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
-            if (nif.blocks.type((s32)b) != "NiControllerSequence") continue;
-            const u8 *p = block((s32)b);
-            if (name && strcasecmp(str(rd32(p)).c_str(), name)) continue; // none named: the first
-            const u32 n = rd32(p + 4);
-            p += 12;
-            for (u32 i = 0; i < n; i++, p += 29) {
-                if (str(rd32(p + 17)) == "NiVisController") {
-                    auto v = bools((s32)rd32(p));
-                    if (!v.empty()) q.shown.emplace(str(rd32(p + 9)), std::move(v));
-                    continue;
-                }
-                if (str(rd32(p + 17)) != "NiTransformController") continue;
-                Track t;
-                if (track((s32)rd32(p), t, why)) q.nodes.emplace(str(rd32(p + 9)), t);
-            }
-            q.start = rdf(p + 16), q.stop = rdf(p + 20);
-            if (const s32 tk = (s32)rd32(p + 4); nif.blocks.valid(tk) && nif.blocks.type(tk) == "NiTextKeyExtraData" && nif.blocks.sizes[(size_t)tk] >= 8) {
-                const u8 *k = block(tk) + 4;
-                const u32 m = rd32(k);
-                k += 4;
-                for (u32 i = 0; i < m && k + 8 <= end(tk); i++, k += 8) q.text.emplace_back(rdf(k), str(rd32(k + 4)));
-            }
+            if (!is_sequence(b) || (name && strcasecmp(sequence_name(b).c_str(), name))) continue; // none named: the first
+            read_sequence(b, q, why);
             return true;
         }
         return false;
     }
 };
+
+// Where the nodes of a sequence stand in their parents at time t. `rest`: all nodes of the file (NifFile::node_local).
+inline std::map<std::string, std::array<f32, 12>> pose_at(const Sequence &q, f32 t, const std::map<std::string, std::array<f32, 12>> &rest) {
+    std::map<std::string, std::array<f32, 12>> r;
+    for (const auto &n : q.nodes) {
+        const auto it = rest.find(n.first);
+        if (it == rest.end()) continue;
+        M l = wide(it->second);
+        const double s = std::sqrt(l[0] * l[0] + l[4] * l[4] + l[8] * l[8]);
+        n.second.at(t, l);
+        const double s2 = std::sqrt(l[0] * l[0] + l[4] * l[4] + l[8] * l[8]);
+        for (int i = 0; i < 12; i++) r[n.first][(size_t)i] = (f32)(l[(size_t)i] * (i % 4 == 3 || s2 < 1e-9 ? 1 : s / s2));
+    }
+    return r;
+}
 
 } // namespace seq
 } // namespace oska

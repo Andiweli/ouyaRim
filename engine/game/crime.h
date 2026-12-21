@@ -7,6 +7,7 @@
 
 #include <osk/types.h>
 
+#include "game/perk_engine.h"
 #include "game/perks.h"
 #include "game/skills.h"
 
@@ -114,11 +115,17 @@ typedef struct OskCrimeGmst {
     f32 skill_penalty_mult;   /* fCrimeGoldSkillPenaltyMult (0.1) */
     f32 bribe_base;           /* fBribeBase (10.0) */
     f32 bribe_mult;           /* fBribeMult (0.3) */
-    f32 bribe_scale;          /* fBribeScale (1.0) */
-    f32 bribe_cost_curve;     /* fBribeCostCurve (1.5) */
-    f32 bribe_speech_mult;    /* fBribeSpeechcraftMult (0.03) */
-    f32 pickpocket_min_chance;/* fPickPocketMinChance (5.0) */
+    f32 bribe_scale;          /* fBribeScale (0.5 Skyrim.esm) */
+    f32 bribe_cost_curve;     /* fBribeCostCurve (1.4 Skyrim.esm) */
+    f32 bribe_speech_mult;    /* fBribeSpeechcraftMult (0.1 Skyrim.esm) */
+    f32 pickpocket_min_chance;/* fPickPocketMinChance (0.0 Skyrim.esm; TESV.exe alone has 5) */
     f32 pickpocket_max_chance;/* fPickPocketMaxChance (90.0) */
+    /* the sum of TESV.exe 0x598db0 */
+    f32 pick_actor_base, pick_actor_mult;   /* fPickPocketActorSkillBase (20) / Mult (1) */
+    f32 pick_target_base, pick_target_mult; /* fPickPocketTargetSkillBase (20) / Mult (-0.25) */
+    f32 pick_amount_base, pick_amount_mult; /* fPickPocketAmountBase (0) / Mult (-0.1), x gold value */
+    f32 pick_weight_base, pick_weight_mult; /* fPickPocketWeightBase (0) / Mult (-4), x weight */
+    f32 pick_detected;                      /* fPickPocketDetected (25), off when the target sees the thief */
     u32 loaded;
 } OskCrimeGmst;
 
@@ -207,6 +214,7 @@ typedef struct OskCrimeSys {
     u32 evidence_count[OSK_HOLD_COUNT];
     OskConfiscatedItem belongings_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
     u32 belongings_count[OSK_HOLD_COUNT];
+    u8 jail_resume; /* 1 = a loaded save was made in jail_hold's cell: osk_crime_jail_resume */
 } OskCrimeSys;
 
 /* ---- Hold metadata helpers ---- */
@@ -234,25 +242,35 @@ u32 osk_crime_bounty_for_hold(const OskCrimeSys *c, OskHold hold, OskCrimeKind k
 int osk_crime_enter_jail(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem *player_items, u32 item_count,
                          OskJailInfo *out_info);
 /* Player sleeps in the jail bed to serve their sentence: clears bounty, applies days served, returns legitimate gear
- * from Prisoner's Belongings Chest (stolen items remain in the Evidence Chest). */
+ * from Prisoner's Belongings Chest (stolen items remain in the Evidence Chest). What does not fit in out_returned stays
+ * there for osk_crime_loot_chest. NULL: the caller has them already, the chest is emptied. */
 int osk_crime_sleep_in_jail_bed(OskCrimeSys *c, u32 *out_days_served, f32 *out_skill_xp_lost,
                                 OskConfiscatedItem *out_returned, u32 max_items, u32 *out_returned_count);
 /* Player breaks out of jail (picking cell door lock or using secret escape route): adds escape bounty (CRVA/GMST
  * iCrimeGoldEscape), leaves confiscated gear in the physical chests so player can steal it back. */
 int osk_crime_escape_jail(OskCrimeSys *c, int used_secret_route, u32 witness_ref);
-/* Loots items from a Hold's Evidence Chest (is_evidence_chest != 0) or Prisoner's Belongings Chest (0). Returns count. */
+/* Loots items from a Hold's Evidence Chest (is_evidence_chest != 0) or Prisoner's Belongings Chest (0). Returns how many rows went
+ * into out_items; what does not fit stays in the chest for the next call. NULL empties the chest. */
 u32 osk_crime_loot_chest(OskCrimeSys *c, OskHold hold, int is_evidence_chest,
                          OskConfiscatedItem *out_items, u32 max_items);
 u32 osk_crime_chest_count(const OskCrimeSys *c, OskHold hold, int is_evidence_chest);
 /* Confiscates stolen items from an inventory slice into the Hold's Evidence Chest (e.g. when paying a fine). */
 u32 osk_crime_confiscate_stolen_to_evidence(OskCrimeSys *c, OskHold hold, const OskConfiscatedItem *items, u32 count);
 OskJailPhase osk_crime_jail_phase(const OskCrimeSys *c, OskHold *out_hold);
+/* After osk_crime_save_apply: 1 = the save was made in a jail cell (its hold in `out_hold`). The phase stays NONE until the
+ * caller has found the cell again and calls osk_crime_jail_resume, which puts the player back in it (1, or 0 when there
+ * is nothing to resume). A save made before that still says the player is in jail. */
+int osk_crime_jail_pending(const OskCrimeSys *c, OskHold *out_hold);
+int osk_crime_jail_resume(OskCrimeSys *c);
 
 /* ---- Thane Immunity (once per hold) & Thieves Guild Guard Bribe / Guildmaster Discount ---- */
 void osk_crime_set_thane(OskCrimeSys *c, OskHold hold, int is_thane);
 int osk_crime_can_use_thane(const OskCrimeSys *c, OskHold hold);
 int osk_crime_use_thane_immunity(OskCrimeSys *c, OskHold hold);
 void osk_crime_set_thieves_guild(OskCrimeSys *c, int is_member, int is_guildmaster, u32 influence_hold_mask);
+/* Thieves Guild: half the bounty, a quarter for the guildmaster or where the guild has its influence back (both: nothing up
+ * to 100 gold). Anyone else: (fBribeBase + bounty x (1 + fBribeMult)) x fBribeScale x a speech term (fBribeSpeechcraftMult,
+ * fBribeCostCurve) that falls from 1 at skill 0. Dialogue bribes are osk_speech_bribe_cost's. */
 u32 osk_crime_bribe_cost(const OskCrimeSys *c, OskHold hold, f32 speech_skill, int use_thieves_guild);
 /* Pays a guard bribe (Thieves Guild or Speechcraft Bribery): clears bounty & hostility WITHOUT confiscating stolen items. */
 int osk_crime_pay_bribe(OskCrimeSys *c, OskHold hold, u32 player_gold, f32 speech_skill, int use_thieves_guild,
@@ -286,7 +304,11 @@ int osk_crime_pay_fine(OskCrimeSys *c, OskHold hold, u32 player_gold, u32 *out_g
 /* Serves jail time in `hold`. Clears bounty, outputs days served (1..7, 1 day per 100 gold) and skill XP loss
  * fraction (0..1 of current level progress). Returns 1 if jailed, 0 if bounty == 0. */
 int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32 *out_skill_xp_lost);
-/* Applies Skyrim LE jail XP loss (reduces progress toward next skill level without lowering base skill levels). */
+/* What jail does to skills (TESV.exe 0x75fef0): floor(crime gold x fCrimeGoldSkillPenaltyMult) skills lose their whole
+ * progress to the next level, the least progress first; levels stay. Returns how many lost it. */
+u32 osk_crime_jail_skill_penalty(OskPlayerSkills *skills, u32 crime_gold, f32 penalty_mult);
+/* The same for the sentence osk_crime_go_to_jail / osk_crime_sleep_in_jail_bed ended last (100 gold a day when there
+ * was none), with the loaded setting. */
 void osk_crime_apply_jail_xp_loss(OskPlayerSkills *skills, u32 days_served);
 
 /* ---- Pickpocketing (exact Skyrim LE mechanics) ---- */
@@ -297,16 +319,16 @@ typedef struct OskPickpocketParams {
     f32 item_weight;         /* weight of item (or stack) */
     f32 disease_penalty_pct; /* e.g. 25.0 when afflicted by Ataxia */
     u8 target_detected;      /* 1 = target has detected the player */
-    u8 target_sleeping;      /* 1 = target is asleep (Night Thief +25%) */
-    u8 is_gold;              /* 1 = stealing gold (Cutpurse +50%) */
-    u8 is_key;               /* 1 = stealing a key (Keymaster -> 100%) */
+    u8 target_sleeping;      /* 1 = target is asleep (Night Thief +25) */
+    u8 is_gold;              /* 1 = stealing gold (Cutpurse +50) */
+    u8 is_key;               /* 1 = stealing a key (Keymaster: the maximum) */
     u8 is_equipped_weapon;   /* 1 = equipped weapon (requires Misdirection) */
     u8 is_equipped_armor;    /* 1 = equipped armor/clothing (requires Perfect Touch) */
     u8 is_poison_plant;      /* 1 = reverse-pickpocketing a poison (requires Poisoned) */
-    u8 light_fingers_rank;   /* 0..5 (+20%..+100%) */
-    u8 perk_night_thief;     /* 1 = Night Thief (+25% on sleeping target) */
-    u8 perk_cutpurse;        /* 1 = Cutpurse (+50% on gold) */
-    u8 perk_keymaster;       /* 1 = Keymaster (keys always 100%) */
+    u8 light_fingers_rank;   /* 0..5 (+20 each) */
+    u8 perk_night_thief;     /* 1 = Night Thief (+25 on sleeping target) */
+    u8 perk_cutpurse;        /* 1 = Cutpurse (+50 on gold) */
+    u8 perk_keymaster;       /* 1 = Keymaster (keys: 100 before the maximum) */
     u8 perk_misdirection;    /* 1 = can steal equipped weapons */
     u8 perk_perfect_touch;   /* 1 = can steal equipped armor */
     u8 perk_poisoned;        /* 1 = can reverse-pickpocket poisons */
@@ -315,12 +337,19 @@ typedef struct OskPickpocketParams {
 
 /* Populates perk fields in `p` from a perk predicate (e.g. osk_skills_has_perk). */
 void osk_crime_pickpocket_fill_perks(OskPickpocketParams *p, OskPerkHasFn has_perk, void *user);
-/* Returns pickpocket success chance in [0.0, 90.0], or 100.0 for a key with Keymaster. */
+/* Success chance in [fPickPocketMinChance, fPickPocketMaxChance] of the loaded settings (0 and 90 without records), 0 when
+ * a perk is missing. TESV.exe 0x598db0: a sum of skills, value and weight, then the perks, then the limits (so a key with
+ * Keymaster has the maximum, not 100). */
 f32 osk_crime_pickpocket_chance(const OskPickpocketParams *p);
+/* With these settings (NULL: the loaded ones). `thief` (may be NULL): the entries of "Modify Pickpocket Chance" (conditions on the target and the
+ * item) take the place of the Light Fingers, Night Thief, Cutpurse and Keymaster fields, "Can Pickpocket Equipped Item" of
+ * Misdirection and Perfect Touch, "Should Apply Placed Item" of Poisoned. */
+f32 osk_crime_pickpocket_chance_ex(const OskPickpocketParams *p, const OskCrimeGmst *g, const OskPerkOwner *thief,
+                                   u32 target_ref, u32 item_form);
 
 /* ---- OSKV Save Chunk 'CRIM' ---- */
 #define OSK_SAVE_CHUNK_CRIME OSK_FOURCC('C', 'R', 'I', 'M')
-#define OSK_CRIME_SAVE_VERSION 1u
+#define OSK_CRIME_SAVE_VERSION 2u
 
 typedef struct OskCrimeSave {
     u32 version;
@@ -330,7 +359,15 @@ typedef struct OskCrimeSave {
     u32 days_jailed;
     u32 fines_paid;
     u32 largest_bounty;
+    /* v2 (a v1 chunk ends above) */
+    u8 jail_phase, jail_hold, tg_member, tg_guildmaster;
+    u32 tg_influence_mask;
+    u32 jail_escapes;
+    u32 evidence_count[OSK_HOLD_COUNT], belongings_count[OSK_HOLD_COUNT];
+    OskConfiscatedItem evidence_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
+    OskConfiscatedItem belongings_chest[OSK_HOLD_COUNT][OSK_CRIME_CHEST_CAP];
 } OskCrimeSave;
+#define OSK_CRIME_SAVE_V1 ((u32)offsetof(OskCrimeSave, jail_phase))
 
 void osk_crime_save_fill(const OskCrimeSys *c, OskCrimeSave *out);
 int osk_crime_save_apply(OskCrimeSys *c, const void *chunk, u32 size);

@@ -11,7 +11,7 @@
 typedef struct OskReplayConfig {
     const char *data_root;   /* directory with records.osk + scripts.osk (trailing slash) */
     u32 quest;               /* default MQ101 0x0003372B */
-    u32 budget_us;           /* per-frame script budget (app: 1500) */
+    u32 budget_us;           /* per-frame script budget (app: 1500); 0 = repeatable: nothing is cut off by the wall clock */
     u32 stall_frames;        /* force the next stage after this many frames without progress */
     u32 max_frames;
     int start_game_quests;   /* also run the start-game-enabled quests (realistic background load) */

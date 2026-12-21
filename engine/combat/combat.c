@@ -5,7 +5,10 @@
 #include <stddef.h>
 #include <string.h>
 
-static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
+#include "game/num.h"
+
+#define MAX_DAMAGE 1e9f /* of one blow: whatever a mod makes of the numbers, they stay numbers */
+static f32 clampf(f32 v, f32 lo, f32 hi) { return osk_f32_in(v, lo, hi); } /* NaN: lo */
 
 static u32 s_cbt_rng = 0x51A9C3E7u;
 static f32 cbt_roll(f32 override_roll) {
@@ -52,6 +55,24 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->bow_zoom_stamina_regen_delay = 3.0f;
     g->stamina_bash_base = 35.0f;
     g->stamina_power_bash_base = 55.0f;
+    static const f32 to_pc[OSK_DIFF_COUNT] = {0.5f, 0.75f, 1.f, 1.5f, 2.f, 3.f}, by_pc[OSK_DIFF_COUNT] = {2.f, 1.5f, 1.f, 0.75f, 0.5f, 0.25f};
+    memcpy(g->diff_to_pc, to_pc, sizeof to_pc);
+    memcpy(g->diff_by_pc, by_pc, sizeof by_pc);
+    g->stagger_attack_base = 0.5f, g->stagger_attack_mult = 0.01f;
+    g->stagger_shield = 1.f, g->stagger_1h = 0.2f, g->stagger_2h = 0.5f;
+    g->stagger_recoiling = 1.5f, g->stagger_running = 1.5f, g->stagger_blocking = 0.f;
+    g->stagger_min = 0.f;
+    g->stagger_mass_base = 0.f, g->stagger_mass_mult = 1.f;
+    g->stagger_mass_offset_base = 2.1f, g->stagger_mass_offset_mult = 0.15f;
+    g->stagger_player_mass = 2.5f;
+    g->stagger_block_base = 0.001f, g->stagger_block_mult = 0.005f;
+    g->stagger_block_item_base = 0.01f, g->stagger_block_item_mult = 0.001f;
+    g->stagger_ar_dagger = 5.f, g->stagger_ar_1h = 10.f, g->stagger_ar_2h = 15.f, g->stagger_ar_bow = 5.f;
+    g->stagger_max_duration = 3.f;
+    g->npc_skill_min = 1.f, g->npc_skill_max = 3.f;
+    g->armor_pc_base = 1.f, g->armor_pc_max = 1.4f;
+    g->regen_delay_max[0] = g->regen_delay_max[1] = g->regen_delay_max[2] = 5.f;
+    g->essential_down_regen = 0.75f;
 }
 
 typedef struct GmstField { const char *name; size_t off; } GmstField;
@@ -77,6 +98,27 @@ static const GmstField kFields[] = {
     F("fCombatDistance", combat_distance), F("fPowerAttackStaminaPenalty", power_attack_stamina_penalty),
     F("fBowZoomStaminaRegenDelay", bow_zoom_stamina_regen_delay),
     F("fStaminaBashBase", stamina_bash_base), F("fStaminaPowerBashBase", stamina_power_bash_base),
+    F("fDiffMultHPToPCVE", diff_to_pc[0]), F("fDiffMultHPByPCVE", diff_by_pc[0]),
+    F("fDiffMultHPToPCE", diff_to_pc[1]), F("fDiffMultHPByPCE", diff_by_pc[1]),
+    F("fDiffMultHPToPCN", diff_to_pc[2]), F("fDiffMultHPByPCN", diff_by_pc[2]),
+    F("fDiffMultHPToPCH", diff_to_pc[3]), F("fDiffMultHPByPCH", diff_by_pc[3]),
+    F("fDiffMultHPToPCVH", diff_to_pc[4]), F("fDiffMultHPByPCVH", diff_by_pc[4]),
+    F("fDiffMultHPToPCL", diff_to_pc[5]), F("fDiffMultHPByPCL", diff_by_pc[5]),
+    F("fStaggerAttackBase", stagger_attack_base), F("fStaggerAttackMult", stagger_attack_mult),
+    F("fStaggerShieldMult", stagger_shield), F("fStagger1WeapMult", stagger_1h), F("fStagger2WeapMult", stagger_2h),
+    F("fStaggerRecoilingMult", stagger_recoiling), F("fStaggerRunningMult", stagger_running),
+    F("fStaggerBlockingMult", stagger_blocking), F("fStaggerMin", stagger_min),
+    F("fStaggerMassBase", stagger_mass_base), F("fStaggerMassMult", stagger_mass_mult),
+    F("fStaggerMassOffsetBase", stagger_mass_offset_base), F("fStaggerMassOffsetMult", stagger_mass_offset_mult),
+    F("fStaggerPlayerMassMult", stagger_player_mass), F("fStaggerBlockBase", stagger_block_base),
+    F("fStaggerBlockMult", stagger_block_mult), F("fStaggerBlockAttackShieldBase", stagger_block_item_base),
+    F("fStaggerBlockAttackShieldMult", stagger_block_item_mult), F("fStaggerDaggerAR", stagger_ar_dagger),
+    F("fStagger1WeapAR", stagger_ar_1h), F("fStagger2WeapAR", stagger_ar_2h), F("fStaggerBowAR", stagger_ar_bow),
+    F("fStaggerMaxDuration", stagger_max_duration),
+    F("fDamageSkillMin", npc_skill_min), F("fDamageSkillMax", npc_skill_max),
+    F("fArmorRatingPCBase", armor_pc_base), F("fArmorRatingPCMax", armor_pc_max),
+    F("fHealthRegenDelayMax", regen_delay_max[0]), F("fMagickaRegenDelayMax", regen_delay_max[1]),
+    F("fEssentialDownCombatHealthRegenMult", essential_down_regen),
 };
 #undef F
 
@@ -128,6 +170,7 @@ void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst 
         if (in_combat) {
             if (i == OSK_AV_HEALTH) {
                 f32 hm = v->combat_health_regen_set ? v->combat_health_regen_mult : 0.7f;
+                if (hm == 0.f && v->essential_down) hm = g->essential_down_regen; /* TESV.exe 0x6df645 */
                 r *= hm;
             } else {
                 r *= g->combat_regen_mult[i];
@@ -138,9 +181,9 @@ void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst 
 }
 
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
-    if (amount <= 0.f) return v->cur[av] <= 0.f;
+    if (!(amount > 0.f)) return v->cur[av] <= 0.f;
     v->cur[av] -= amount;
-    int empty = v->cur[av] <= 0.f;
+    int empty = !(v->cur[av] > 0.f);
     if (empty) v->cur[av] = 0.f;
     f32 d = g->damaged_regen_delay[av];
     /* TESV.exe FUN_006deb40: skip fDamagedHealthRegenDelay when AV CombatHealthRegenMult != 0. */
@@ -149,16 +192,28 @@ int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g)
         if (hm != 0.f) d = 0.f;
     }
     if (av == OSK_AV_STAMINA && empty) d = g->stamina_regen_delay_max;
+    else if (av != OSK_AV_STAMINA && g->regen_delay_max[av] > 0.f && d > g->regen_delay_max[av]) d = g->regen_delay_max[av];
+    else if (av == OSK_AV_STAMINA && g->stamina_regen_delay_max > 0.f && d > g->stamina_regen_delay_max) d = g->stamina_regen_delay_max;
     if (d > v->delay[av]) v->delay[av] = d;
     return empty;
 }
 
 /* ------------------------------------------------------------------ formulas */
 f32 osk_combat_weapon_damage(f32 base, f32 skill, int power, const OskCombatGmst *g) {
-    /* TESV.exe FUN_00599900: does NOT clamp skill to 100 (Fortify skill > 100 scales linearly). */
-    f32 s = (isfinite(skill) && skill > 0.f ? skill : 0.f) * 0.01f;
-    f32 skill_mult = g->damage_skill_min + (g->damage_skill_max - g->damage_skill_min) * s;
-    return base * skill_mult * (1.f + (power ? g->power_attack_bonus : 0.f));
+    return base * osk_combat_skill_factor(skill, 0, g) * (1.f + (power ? g->power_attack_bonus : 0.f));
+}
+
+static f32 skill_lerp(f32 lo, f32 hi, f32 skill) { /* does NOT clamp skill to 100 (Fortify skill > 100 scales linearly) */
+    return lo + (hi - lo) * ((isfinite(skill) && skill > 0.f ? skill : 0.f) * 0.01f);
+}
+
+f32 osk_combat_skill_factor(f32 skill, int npc, const OskCombatGmst *g) { /* TESV.exe FUN_00599900 */
+    return npc ? skill_lerp(g->npc_skill_min, g->npc_skill_max, skill) : skill_lerp(g->damage_skill_min, g->damage_skill_max, skill);
+}
+
+f32 osk_combat_armor_skill_factor(f32 skill, int npc, const OskCombatGmst *g) { /* TESV.exe FUN_00599e30 */
+    if (!g) return npc ? skill_lerp(1.f, 2.5f, skill) : skill_lerp(1.f, 1.4f, skill);
+    return npc ? skill_lerp(g->armor_rating_base, g->armor_rating_max, skill) : skill_lerp(g->armor_pc_base, g->armor_pc_max, skill);
 }
 
 f32 osk_combat_race_unarmed_base(u32 race_form_id) {
@@ -188,7 +243,7 @@ f32 osk_combat_fall_damage_ex(f32 h, int npc, f32 height_scale, f32 water_submer
     f32 mu = npc ? g->fall_mult_npc : g->fall_mult;
     f32 ex = npc ? g->fall_exp_npc : g->fall_exp;
     if (!(h > mn)) return 0.f;
-    f32 dmg = powf((h - mn) * mu, ex);
+    f32 dmg = clampf(powf((h - mn) * mu, ex), 0.f, MAX_DAMAGE);
     if (cushioned_heavy_armor) dmg *= 0.5f;
     return dmg;
 }
@@ -272,6 +327,8 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
     if (!pieces || !count || !in) return;
     f32 h_skill = in->heavy_skill > 0.f ? in->heavy_skill : 0.f;
     f32 l_skill = in->light_skill > 0.f ? in->light_skill : 0.f;
+    const f32 h_factor = osk_combat_armor_skill_factor(h_skill, in->npc, in->gmst);
+    const f32 l_factor = osk_combat_armor_skill_factor(l_skill, in->npc, in->gmst);
     f32 h_perk = in->juggernaut_mult > 0.f ? in->juggernaut_mult : 1.0f;
     f32 l_perk = in->agile_def_mult > 0.f ? in->agile_def_mult : 1.0f;
     f32 h_ar = 0.f, l_ar = 0.f;
@@ -282,7 +339,7 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
         f32 ar = p->base_ar > 0.f ? p->base_ar : 0.f;
         out->total_pieces++;
         if (p->is_heavy) {
-            h_ar += ar * (1.0f + 0.004f * h_skill) * h_perk;
+            h_ar += ar * h_factor * h_perk;
             if (!p->is_shield) {
                 out->heavy_pieces++;
                 if (p->set_tag == 0) h_match = 0;
@@ -291,7 +348,7 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
             }
             if (p->is_gauntlet && ar > out->heavy_gauntlet_base_ar) out->heavy_gauntlet_base_ar = ar;
         } else {
-            l_ar += ar * (1.0f + 0.004f * l_skill) * l_perk;
+            l_ar += ar * l_factor * l_perk;
             if (!p->is_shield) {
                 out->light_pieces++;
                 if (p->set_tag == 0) l_match = 0;
@@ -316,6 +373,62 @@ void osk_combat_calc_armor(const OskArmorPiece *pieces, u32 count, const OskArmo
 
 f32 osk_difficulty_dealt = 1.f, osk_difficulty_taken = 1.f;
 
+f32 osk_combat_difficulty_mult(int tier, int to_player, const OskCombatGmst *g) {
+    const int t = tier < 0 ? 0 : tier >= OSK_DIFF_COUNT ? OSK_DIFF_COUNT - 1 : tier;
+    return !g ? 1.f : to_player ? g->diff_to_pc[t] : g->diff_by_pc[t];
+}
+void osk_combat_set_difficulty(int tier, const OskCombatGmst *g) {
+    osk_difficulty_taken = osk_combat_difficulty_mult(tier, 1, g);
+    osk_difficulty_dealt = osk_combat_difficulty_mult(tier, 0, g);
+}
+
+/* ------------------------------------------------------------------ stagger */
+static f32 heavy_offset(f32 mass, const OskCombatGmst *g) { /* TESV.exe: heavier than fStaggerMassOffsetBase shrugs some off */
+    return mass > g->stagger_mass_offset_base ? (mass - g->stagger_mass_offset_base) * g->stagger_mass_offset_mult : 0.f;
+}
+static f32 over_mass(f32 v, f32 mass, const OskCombatGmst *g) {
+    const f32 d = g->stagger_mass_base + mass * g->stagger_mass_mult;
+    return d != 0.f ? v / d : v;
+}
+
+f32 osk_combat_stagger(f32 weapon_stagger, f32 attack_mult, f32 mass, int target_is_player, f32 bow_bonus, const OskCombatGmst *g) {
+    if (!g) return 0.f;
+    if (target_is_player) mass *= g->stagger_player_mass;
+    const f32 v = over_mass(weapon_stagger * attack_mult, mass, g) - heavy_offset(mass, g) + (bow_bonus > 0.f ? bow_bonus : 0.f);
+    return v > 0.f ? v : 0.f;
+}
+
+f32 osk_combat_bash_stagger(const OskBashStagger *b, const OskCombatGmst *g) {
+    if (!b || !g) return 0.f;
+    f32 k = b->item == 1 ? g->stagger_shield : b->item == 2 ? g->stagger_2h : g->stagger_1h;
+    if (b->recoiling) k *= g->stagger_recoiling;
+    if (b->running) k *= g->stagger_running;
+    if (b->blocking) k *= g->stagger_blocking;
+    const f32 v = over_mass(g->stagger_attack_base + g->stagger_attack_mult * b->block_skill, b->target_mass, g) * k * b->attack_stagger_mult;
+    return v > g->stagger_min ? v : g->stagger_min;
+}
+
+f32 osk_combat_stagger_blocked(f32 magnitude, f32 skill, f32 item_ar, f32 mass, const OskCombatGmst *g) {
+    if (!g) return magnitude;
+    const f32 v = magnitude - (g->stagger_block_base + g->stagger_block_mult * skill) -
+                  (g->stagger_block_item_base + g->stagger_block_item_mult * item_ar) - heavy_offset(mass, g);
+    return v > 0.f ? v : 0.f;
+}
+
+f32 osk_combat_stagger_weapon_ar(u32 anim_type, const OskCombatGmst *g) {
+    switch (anim_type) {
+    case 2: return g->stagger_ar_dagger;
+    case 1: case 3: case 4: return g->stagger_ar_1h;
+    case 5: case 6: return g->stagger_ar_2h;
+    case 7: case 9: return g->stagger_ar_bow;
+    default: return 0.f;
+    }
+}
+
+f32 osk_combat_stagger_duration(f32 s, const OskCombatGmst *g) {
+    return s > 0.f ? (g && g->stagger_max_duration > 0.f && s > g->stagger_max_duration ? g->stagger_max_duration : s) : 0.f;
+}
+
 OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskActorValues *t, const OskCombatGmst *g) {
     OskHitResult r;
     memset(&r, 0, sizeof r);
@@ -330,7 +443,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
     } else if (hit->unarmed) {
         r.raw = (hit->weapon_damage > 0.f ? hit->weapon_damage : 0.f) * pmult;
     } else {
-        r.raw = osk_combat_weapon_damage(hit->weapon_damage, hit->skill, 0, g) * pmult;
+        r.raw = hit->weapon_damage * osk_combat_skill_factor(hit->skill, hit->npc_attacker, g) * pmult;
     }
 
     /* 2. Critical hits (WEAP CRDT + Bladesman / Deep Wounds / Critical Shot / Critical Charge) */
@@ -338,13 +451,14 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
         f32 cc = clampf(hit->crit_chance, 0.f, 1.f);
         if (cc >= 1.f || cbt_roll(hit->rng_roll) < cc) {
             f32 cm = hit->crit_mult > 0.f ? hit->crit_mult : 1.0f;
-            f32 cbonus = (hit->crit_damage > 0.f ? hit->crit_damage : hit->weapon_damage * 0.5f) * cm;
+            f32 cbonus = (hit->crit_damage > 0.f || hit->crit_exact ? hit->crit_damage : hit->weapon_damage * 0.5f) * cm;
             r.raw += cbonus;
             r.critical = 1;
         }
     }
 
     if (hit->hitzone_mult > 0.f && (kind == OSK_HIT_MELEE || kind == OSK_HIT_ARROW)) r.raw *= hit->hitzone_mult; /* BPTD */
+    r.raw = clampf(r.raw, 0.f, MAX_DAMAGE);
 
     f32 d = r.raw;
 
@@ -385,7 +499,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
                        : kind == OSK_HIT_FROST ? def->frost_resist
                        : kind == OSK_HIT_SHOCK ? def->shock_resist : 0.f;
             f32 er_pct = isfinite(er_raw) ? (er_raw > cap ? cap : er_raw) : 0.f;
-            d *= (1.f - er_pct * 0.01f);
+            d = clampf(d * (1.f - er_pct * 0.01f), 0.f, MAX_DAMAGE);
         }
         r.damage = d;
         r.killed = (u8)(t->cur[OSK_AV_HEALTH] > 0.f && osk_av_damage(t, OSK_AV_HEALTH, d, g));
@@ -415,6 +529,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
                     /* TESV.exe FUN_0059a600: fStaminaBlockBase + fStaminaBlockStaggerMult*hs + fStaminaBlockDmgMult*bf*d */
                     r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
                                 g->stamina_block_mult * r.blocked;
+                    r.stamina = clampf(r.stamina, 0.f, MAX_DAMAGE);
                     if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
                 }
             }
@@ -430,6 +545,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
             /* TESV.exe FUN_0059a600: fStaminaBlockBase + fStaminaBlockStaggerMult*hs + fStaminaBlockDmgMult*bf*d */
             r.stamina = g->stamina_block_base + g->stamina_block_stagger_mult * hs +
                         g->stamina_block_mult * r.blocked;
+            r.stamina = clampf(r.stamina, 0.f, MAX_DAMAGE);
             if (r.stamina > 0.f && osk_av_damage(t, OSK_AV_STAMINA, r.stamina, g)) r.guard_break = 1;
         }
     }
@@ -445,6 +561,9 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
 
     r.damage = d;
     r.killed = (u8)(t->cur[OSK_AV_HEALTH] > 0.f && osk_av_damage(t, OSK_AV_HEALTH, d, g));
+    if (def) r.reflect_damage = d * osk_combat_reflect_fraction(def->reflect_damage, kind == OSK_HIT_ARROW);
+    if (r.reflect_damage > 0.f) r.reflected = 1;
+    if (r.critical && hit->crit_spell && (!hit->crit_on_death || r.killed)) r.crit_spell = hit->crit_spell;
 
     f32 sres = def ? (1.f - clampf(def->stagger_resist, 0.f, 0.9f)) : 1.f;
     if (r.guard_break) {
@@ -459,6 +578,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
         r.stagger = 1;
         r.stagger_mag = (hit->stagger > 0.f ? hit->stagger : 1.0f) * sres;
     }
+    r.stagger_mag = osk_combat_stagger_duration(r.stagger_mag, g);
     if (hit->disarm && !r.block_hit && kind != OSK_HIT_BASH) r.disarmed = 1;
     return r;
 }
@@ -656,11 +776,13 @@ void osk_combatant_apply_hit_stagger(OskCombatant *c, const OskHitResult *r) {
 
 void osk_combatant_apply_bleed(OskCombatant *c, f32 dps, f32 duration) {
     if (!c || !(dps > 0.f) || !(duration > 0.f)) return;
+    dps = clampf(dps, 0.f, MAX_DAMAGE), duration = clampf(duration, 0.f, MAX_DAMAGE);
     if (dps >= c->bleed_dps) c->bleed_dps = dps;
     if (duration > c->bleed_t) c->bleed_t = duration;
 }
 
 void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
+    if (!(dt > 0.f) || !isfinite(dt)) dt = 0.f;
     s_tick++;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
         OskCombatant *c = &s_cbt[i];
@@ -775,7 +897,7 @@ OskBrawlState osk_combat_brawl_check(OskBrawl *b, u32 attacker, u32 victim, int 
 
 OskBrawlState osk_combat_brawl_update(OskBrawl *b, f32 dt, f32 dist) {
     if (!osk_combat_brawl_active(b)) return b ? (OskBrawlState)b->state : OSK_BRAWL_NONE;
-    b->t += dt > 0.f ? dt : 0.f;
+    b->t += dt > 0.f && isfinite(dt) ? dt : 0.f;
     if (dist > OSK_BRAWL_LEAVE_DIST) b->state = OSK_BRAWL_ABORTED;
     return (OskBrawlState)b->state;
 }

@@ -239,7 +239,7 @@ s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count);
 s32 osk_inv_count(const OskInventory *inv, u32 form);
 int osk_inv_find(const OskInventory *inv, u32 form); /* first stack index, -1 */
 f32 osk_inv_weight(const OskInventory *inv);         /* gold weighs 0 */
-/* Effective carry weight honoring weightless equipped Heavy (Conditioning) / Light (Unhindered) / all (Steed Stone) armor. */
+/* Effective carry weight honoring the perk entries ("Mod Armor Weight", the player's own inventory) and weightless equipped Heavy (Conditioning) / Light (Unhindered) / all (Steed Stone) armor. */
 f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weightless_light);
 /* Stack indices of a category, sorted (equipped first, then by name). Returns the count. */
 u32 osk_inv_list(const OskInventory *inv, u32 category, u16 *out, u32 cap);
@@ -251,6 +251,9 @@ u32 osk_inv_stack_extra(const OskInvStack *s, OskItemExtra *out);
 /* Gives one item of stack idx this extra data (NULL or has = 0: takes it away). With more than one in the stack that
  * item is split off, with the stack's equipped flags. Returns the item's stack index, -1 when there is no room. */
 int osk_inv_set_extra(OskInventory *inv, u32 idx, const OskItemExtra *x);
+/* Makes one item of stack idx this form, in place: it keeps its owner's marks, the hand that holds it and its extra data but
+ * for drop (OSK_XD_*). Returns its stack index, -1 when there is no room to take it out of its stack (nothing changes). */
+int osk_inv_remake(OskInventory *inv, u32 idx, u32 form, u32 drop);
 /* osk_inv_add of items that have extra data (NULL = none). They join a stack with the same data. */
 s32 osk_inv_add_extra(OskInventory *inv, u32 form, s32 count, u16 flags, const OskItemExtra *x);
 /* osk_items_get of this very item: its own name, its tempering. */
@@ -268,6 +271,11 @@ OskInventory *osk_inv_player(void);
 void osk_inv_player_reset(void);
 /* Optional perk predicate for inventory runtime (Experimenter, Concentrated Poison, etc.). */
 void osk_inv_set_perk_fn(int (*fn)(u32 perk));
+/* The player's perk entries (game/perk_engine.h; NULL = none, the perk_fn is asked instead). They decide how much a worn
+ * piece of armour weighs, how many hits a poison lasts, what eating an ingredient teaches and what a soul gem puts back. `o`
+ * stays the caller's. */
+struct OskPerkOwner;
+void osk_inv_set_perks(const struct OskPerkOwner *o);
 /* Optional skill value callback (Skyrim AV index -> effective skill) for weapon enchantment charge drain scaling. */
 void osk_inv_set_skill_fn(f32 (*fn)(int av));
 
@@ -376,8 +384,20 @@ int osk_inv_weapon_charge(u32 weapon_form, f32 *cur, f32 *max_charge, f32 *cost_
 /* Triggers weapon enchantment (draining charge) and/or active weapon poison on strike. Returns 1 if anything triggered. */
 int osk_inv_weapon_strike(u32 weapon_form, OskWeaponStrikeResult *out);
 int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult *out); /* hand 0 right, 1 left */
+/* Charge one strike uses: cost x (1 - (skill x fMagicCasterPCSkillCostBase) ^ fMagicPCSkillCostScale) x (1 - fortify). `skill` is
+ * that of the enchantment's school, `school_fortify` 0..1 what Fortify <School> takes off. */
+f32 osk_ench_charge_drain(f32 cost, f32 skill, f32 school_fortify);
+/* Charge a strike uses for a weapon enchanted by the player (TESV.exe 0x59b660): fEnchantingSkillCostMult x cost ^
+ * fEnchantingCostExponent x (1 - (skill x fEnchantingSkillCostBase) ^ fEnchantingSkillCostScale), skill = Enchanting. */
+f32 osk_ench_crafted_cost(f32 effects_cost, f32 enchanting_skill);
+/* Gold value of an enchanted item (0x59b0c0): its own + fEnchantmentPointsMult x the maximum charge +
+ * fEnchantmentEffectPointsMult x the enchantment's cost. Something without a value stays without one. */
+f32 osk_ench_item_value(f32 base_value, f32 max_charge, f32 ench_cost);
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
+/* The player killed `target_ref` (of this level) with this enchanted weapon: Soul Siphon recharges it with a share of the
+ * soul. hand as in osk_inv_weapon_strike_hand. Returns the charge it got. */
+f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 target_level);
 
 /* ------------------------------------------------------------------ loot (CONT / NPC_ / OTFT / LVLI) */
 u32 osk_loot_seed(u32 ref);  /* deterministic per-ref seed */
@@ -441,6 +461,15 @@ typedef void (*OskLootExtraFn)(u32 ref, OskInventory *inv, u32 *seed);
 void osk_loot_set_extra(OskLootExtraFn fn);
 /* The same in an encounter zone (kept with the contents). */
 OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zone);
+/* Encounter zones (ECZN) and levelled actors. The level that counts in a zone: the player's between the zone's minimum and
+ * maximum (0 = none); below the minimum still the player's when the zone says so. zone 0 or unknown: player_level. */
+struct OskRecEczn;
+u32 osk_zone_level(const struct OskRecEczn *z, u32 player_level);
+u32 osk_zone_level_form(u32 zone, u32 player_level);
+/* A placed levelled actor's difficulty (ACHR XLCM): the level its list is rolled for, level x fLeveledActorMult<...>,
+ * rounded, at least 1 (TESV.exe 0x420e90). Any other number leaves the level as it is. */
+enum { OSK_LVL_EASY = 0, OSK_LVL_MEDIUM = 1, OSK_LVL_HARD = 2, OSK_LVL_VERY_HARD = 3, OSK_LVL_NONE = 4 };
+u32 osk_leveled_actor_level(u32 level, int difficulty);
 /* The level and zone the contents of an opened container were rolled for. Returns 1 when it is in the store. */
 int osk_loot_origin(u32 ref, u32 *level, u32 *zone);
 /* Forgets the contents: the next opening rolls them anew. */
@@ -485,6 +514,11 @@ int osk_merchant_master_trader(void);
  * list (unless `any_goods`, the Merchant perk); stolen goods only for a fence, or with `any_stolen`, the Fence perk. */
 int osk_merchant_buys(const OskMerchantInfo *m, const OskInvStack *s, int any_goods, int any_stolen);
 void osk_merchant_player_perks(int *any_goods, int *any_stolen); /* through osk_inv_set_perk_fn */
+/* What things cost and bring, as multiples of their value (TESV.exe 0x59b1b0, 0x8446a5): from Speech (over 100 counts),
+ * fBarterMax / Min / BuyMin / SellMax, then "Modify Buy Prices" (8) and "Modify Sell Prices" (60) of `buyer` (the player's
+ * perk entries with the merchant as their target; NULL = none), then fMinBuyMult and fMaxSellMult. */
+struct OskPerkOwner;
+void osk_merchant_prices(f32 speech, const struct OskPerkOwner *buyer, u32 merchant_ref, f32 *buy, f32 *sell);
 
 /* Staff enchanter: recipes are the COBJ records of a bench keyword that make a staff out of an unenchanted one. */
 typedef struct OskStaffRecipe {

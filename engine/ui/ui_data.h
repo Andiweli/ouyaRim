@@ -17,7 +17,10 @@ typedef struct UiEffect { u32 mgef; f32 mag; u32 area, dur; } UiEffect;
 
 /* The tables by record type, opened when first asked for; NULL = not in the data. */
 const OskRecLookup *ui_tab(const char type[5]);
+void ui_data_reset(void);
 int ui_row(const char type[5], u32 form, void *out, u32 size);
+/* A number among the game settings the plugins changed, else `fallback` (so: what TESV.exe has). */
+f32 ui_gmst_f(const char *name, f32 fallback);
 /* 1 = the item (of that record type) or one of its keywords is in a form list. */
 int ui_item_in_list(u32 item, const char type[5], u32 flst);
 u32 ui_item_keywords(u32 item, u32 *out, u32 cap);

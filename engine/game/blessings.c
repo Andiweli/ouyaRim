@@ -1,12 +1,14 @@
 /* Standing Stones, Divine Shrines, Diseases, Vampirism, Lycanthropy & Sleep Bonuses (Skyrim LE). */
 #include "game/blessings.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
 #include <osk/records.h>
 #include <osk/records_magic.h>
 
+#include "game/num.h"
 #include "game/rec_lookup.h"
 #include "game/stats.h"
 
@@ -808,7 +810,8 @@ void osk_blessings_update_real_time(OskBlessings *b, f32 dt_s) {
 }
 
 void osk_blessings_advance_game_hours(OskBlessings *b, f32 game_hours) {
-    if (!b || !(game_hours > 0.f) || game_hours != game_hours) return;
+    if (!b || !(game_hours > 0.f)) return;
+    game_hours = osk_f32_in(game_hours, 0.f, 1e6f); /* 114 years */
 
     /* Sleep rested bonus decays over 8 in-game hours. */
     if (b->rested_tier != OSK_SKILL_RESTED_NONE) {
@@ -823,10 +826,11 @@ void osk_blessings_advance_game_hours(OskBlessings *b, f32 game_hours) {
     /* "Days as a Vampire" / "Days as a Werewolf" */
     if (immune(b)) {
         b->affliction_hours += game_hours;
-        while (b->affliction_hours >= 24.f) {
-            b->affliction_hours -= 24.f;
-            if (b->is_werewolf) b->werewolf_days++, osk_stat_add("Days as a Werewolf", 1);
-            else b->vampire_days++, osk_stat_add("Days as a Vampire", 1);
+        const u32 days = osk_u32_of(b->affliction_hours / 24.f);
+        if (days) {
+            b->affliction_hours = fmodf(b->affliction_hours, 24.f);
+            if (b->is_werewolf) b->werewolf_days += days, osk_stat_add("Days as a Werewolf", (s32)days);
+            else b->vampire_days += days, osk_stat_add("Days as a Vampire", (s32)days);
         }
     }
 
@@ -863,8 +867,7 @@ void osk_blessings_advance_game_hours(OskBlessings *b, f32 game_hours) {
     /* Hunger: +1 stage a day unfed, up to Stage 4, never in combat. */
     b->vampire_hours_unfed += game_hours;
     if (b->in_combat) return;
-    u32 stage = 1u + (u32)(b->vampire_hours_unfed / OSK_VAMP_STAGE_STEP_H);
-    if (stage > 4u) stage = 4u;
+    const u32 stage = 1u + (u32)osk_f32_in(b->vampire_hours_unfed / OSK_VAMP_STAGE_STEP_H, 0.f, 3.f);
     if (stage > b->vampire_stage) {
         b->vampire_stage = (u8)stage;
         b->events |= OSK_BEV_VAMPIRE_STAGE;

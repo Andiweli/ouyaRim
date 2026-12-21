@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -125,7 +126,11 @@ struct Arma {
     u8 priority[2] = {0, 0}, slider[2] = {0, 0};
 };
 struct Hdpt { std::string model; u8 type = 0, flags = 0; std::vector<u32> extra; };
-struct Lvl { std::vector<u32> forms; u8 flags = 0; };
+struct Lvl {
+    std::vector<u32> forms;
+    std::vector<u32> entries; // 3 u32 each: level, form, count (as records.osk 'LVLN', osk/actors.h osk_lvln_choose)
+    u8 flags = 0, chance_none = 0;
+};
 
 u32 mix(u32 h) {  // integer hash for deterministic levelled picks
     h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
@@ -144,7 +149,13 @@ struct Db {
     std::unordered_set<u32> weap;
     std::unordered_map<u32, Lvl> lvln, lvli;
     std::unordered_map<u32, u32> clfm;  // CLFM form -> CNAM rgba (u8 x4, little-endian r in the low byte)
+    u32 level = 1;                      // what levelled lists are picked at now (osk_lvln_choose)
     explicit Db(const esm::LoadOrder &l) : lo(l) {}
+    // The entry of a levelled list the game takes at `level` (osk/actors.h osk_lvln_choose), seed choosing among equals.
+    u32 choose(const Lvl &l, u32 seed) const {
+        const int i = osk_lvln_choose(l.entries.data(), (u32)(l.entries.size() / 3), l.flags, level, seed);
+        return i < 0 ? 0 : l.entries[(size_t)i * 3 + 1];
+    }
 
     u32 ref(const Record &r, u32 local) const { return local ? lo.resolve(r.plugin, local) : 0; }
     bool has(const std::string &p) const { return archive.empty() || archive.count(p) != 0; }
@@ -155,7 +166,7 @@ struct Db {
             auto it = m.find(form);
             if (it == m.end()) return form;
             if (it->second.forms.empty()) return 0;
-            form = it->second.forms[mix(seed + (u32)depth * 977u) % it->second.forms.size()];
+            form = choose(it->second, mix(seed + (u32)depth * 977u));
         }
         return 0;
     }
@@ -164,10 +175,11 @@ struct Db {
         auto it = lvli.find(form);
         if (it == lvli.end()) { out.push_back(form); return; }
         if (depth >= 8 || it->second.forms.empty()) return;
-        if (it->second.flags & 0x4) {
-            for (u32 f : it->second.forms) expand_items(f, seed, out, depth + 1);
+        if (it->second.flags & OSK_LVLF_USE_ALL) { // every entry the level reaches
+            for (size_t i = 0; i + 2 < it->second.entries.size(); i += 3)
+                if (it->second.entries[i] <= level) expand_items(it->second.entries[i + 1], seed, out, depth + 1);
         } else {
-            expand_items(it->second.forms[mix(seed + (u32)depth * 977u) % it->second.forms.size()], seed, out, depth + 1);
+            expand_items(choose(it->second, mix(seed + (u32)depth * 977u)), seed, out, depth + 1);
         }
     }
     const Npc *npc_of(u32 form, u32 seed) const {
@@ -225,10 +237,21 @@ std::string norm_model(const std::string &raw) { return raw.empty() ? raw : esm:
 }  // namespace
 
 bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const std::vector<std::string> &archive_files,
-                    Result &out) {
+                    Result &out, u32 pc_level) {
     (void)st;
     out = Result();
     Db db(lo);
+    if (!pc_level) pc_level = 1;
+    db.level = pc_level;
+    // what the level of a levelled placement depends on: encounter zones (ECZN) of refs, cells and worlds, and the
+    // modifiers' multipliers (GMST fLeveledActorMult*)
+    struct Zone { s8 min = 0, max = 0; u8 flags = 0; };
+    std::unordered_map<u32, Zone> zones;
+    std::unordered_map<u32, u32> cell_zone, world_zone;        // CELL / WRLD -> ECZN
+    std::map<std::tuple<u32, s32, s32>, u32> grid_cell;          // exterior (world, x, y) -> CELL
+    f32 mult[4] = {1.f, 1.f, 1.f, 1.f};                          // easy, medium, hard, very hard
+    std::unordered_map<u32, u32> achr_zone;
+    std::unordered_map<u32, u8> achr_mod;
     db.archive.insert(archive_files.begin(), archive_files.end());
     Stats &S = out.stats;
     std::string &rep = out.report;
@@ -244,6 +267,24 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
         if (r.deleted()) continue;
         u32 t = r.type;
+        if (t == tag("ECZN") || t == tag("CELL") || t == tag("WRLD") || t == tag("GMST")) {
+            if (!lo.read(r, d)) continue;
+            if (t == tag("ECZN")) {
+                Zone z;
+                if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 12) z.min = (s8)s->data[9], z.flags = s->data[10], z.max = (s8)s->data[11];
+                zones[r.form_id] = z;
+            } else if (t == tag("GMST")) {
+                static const char *names[4] = {"fLeveledActorMultEasy", "fLeveledActorMultMedium", "fLeveledActorMultHard", "fLeveledActorMultVeryHard"};
+                const std::string e = d.zstring(tag("EDID"));
+                for (int k = 0; k < 4; k++)
+                    if (e == names[k]) d.get(tag("DATA"), mult[k]);
+            } else {
+                if (const Subrecord *s = d.find(tag("XEZN")); s && s->size >= 4) (t == tag("CELL") ? cell_zone : world_zone)[r.form_id] = db.ref(r, rd32(s->data));
+                if (t == tag("CELL") && r.parent_world)
+                    if (const Subrecord *s = d.find(tag("XCLC")); s && s->size >= 8) grid_cell[{r.parent_world, (s32)rd32(s->data), (s32)rd32(s->data + 4)}] = r.form_id;
+            }
+            continue;
+        }
         if (t != tag("NPC_") && t != tag("RACE") && t != tag("ARMO") && t != tag("ARMA") && t != tag("HDPT") &&
             t != tag("WEAP") && t != tag("OTFT") && t != tag("LVLN") && t != tag("LVLI") && t != tag("CLFM"))
             continue;
@@ -339,8 +380,12 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         } else {
             Lvl l;
             if (const Subrecord *s = d.find(tag("LVLF")); s && s->size >= 1) l.flags = s->data[0];
+            if (const Subrecord *s = d.find(tag("LVLD")); s && s->size >= 1) l.chance_none = s->data[0];
             for (const auto &s : d.subs())
-                if (s.type == tag("LVLO") && s.size >= 8) l.forms.push_back(db.ref(r, rd32(s.data + 4)));
+                if (s.type == tag("LVLO") && s.size >= 8) {
+                    l.forms.push_back(db.ref(r, rd32(s.data + 4)));
+                    l.entries.insert(l.entries.end(), {(u32)rd16(s.data), l.forms.back(), (u32)(s.size >= 10 ? rd16(s.data + 8) : 1)});
+                }
             (t == tag("LVLN") ? db.lvln : db.lvli)[r.form_id] = std::move(l);
         }
     }
@@ -630,6 +675,14 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                     v.min_level = s->data[9], v.zone_flags = s->data[10], v.max_level = s->data[11];
             } else v.zone = 0;
             if (v.zone || v.mod) { alvl_t.add(r->form_id, v); S.achr_level++; S.achr_zone += v.zone != 0; }
+            s32 lv = (s32)(pc_level ? pc_level : 1u);
+            if (v.zone) {
+                if (v.min_level && lv < (s32)v.min_level && !(v.zone_flags & 2)) lv = (s32)v.min_level;
+                if (v.max_level && lv > (s32)v.max_level) lv = (s32)v.max_level;
+            }
+            const f32 m = (v.mod >= 1 && v.mod <= 4) ? mult[v.mod - 1] : 1.f;
+            lv = (s32)std::floor((f32)lv * m + 0.5f);
+            db.level = (u32)(lv < 1 ? 1 : lv);
         }
         const Npc *n = db.npc_of(a.base, r->form_id);
         if (n) { // T-CHARS4: a levelled creature (LvlAnimalForestPredator -> wolf | bear | sabre cat...) is the creature its
@@ -704,6 +757,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                     for (size_t o = 0; o + 4 <= s.size; o++) take(r, rd32(s.data + o));
             }
         }
+        db.level = pc_level;
         for (u32 f : made) build_look(db.npc.at(f), f);
         appendf(rep, "looks of NPCs only scripts make: %zu\n", made.size());
     }

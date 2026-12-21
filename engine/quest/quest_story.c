@@ -10,6 +10,7 @@
  * A quest whose required alias cannot be filled is put back as it was and the walk goes on with the next quest, then the
  * node's siblings (quest.c start_abort).
  * (Before, every eligible quest of the node started: one WE trigger started 44 world encounters in one update.) */
+#include "game/stats.h"
 #include "quest/quest_internal.h"
 
 #include "core/log.h"
@@ -49,6 +50,8 @@ void osk_q_story_index(OskQuestSys *qs, s16 *mem) {
     if (v.n > 32767u) v.n = 0;
     qs->sm_first = mem;
     qs->sm_next = mem + v.n;
+    qs->sm_quest_start = 0;
+    for (u32 i = 0; i < v.n; i++) qs->sm_quest_start |= v.rows[i].type == OSK_SM_EVENT && v.rows[i].event == OSK_FOURCC('Q', 'S', 'T', 'R');
     for (u32 i = 0; i < 2 * v.n; i++) mem[i] = -1;
     for (u32 i = v.n; i-- > 0;) {
         const OskRecSmnd *r = &v.rows[i];
@@ -224,12 +227,14 @@ static const struct { u32 type; const char *event, *args; } kStoryEvents[] = {
     {OSK_FOURCC('C', 'U', 'R', 'E'), "onstorycure", "k"},
     {OSK_FOURCC('S', 'K', 'I', 'L'), "onstoryincreaseskill", "s"},
     {OSK_FOURCC('A', 'D', 'C', 'R'), "onstorycrimegold", "rRkvV"},
+    {OSK_FOURCC('Q', 'S', 'T', 'R'), NULL, ""}, /* a quest starts: the Quest script has no event for it */
 };
 
 void osk_q_story_script_event(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev) {
     if (!qs || !ev || !quest) return;
     for (u32 i = 0; i < sizeof kStoryEvents / sizeof kStoryEvents[0]; i++) {
         if (kStoryEvents[i].type != ev->type) continue;
+        if (!kStoryEvents[i].event) return;
         const u32 name = osk_script_name(qs->vm, kStoryEvents[i].event);
         if (name == OSK_SCR_NONE) return; /* no script handles it */
         OskScriptValue a[OSK_SCRIPT_MAX_EVENT_ARGS];
@@ -278,6 +283,9 @@ u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item) {
     return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, 0, 0, item, 0, 0);
 }
 u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime) {
+    QLive *l = qs && crime ? osk_q_live_set(qs, victim, OSK_QLIVE_VICTIM, 120.f) : NULL; /* [ASSUMED] as long as they go on about it (IsActorAVictim) */
+    if (l) { l->a = attacker; l->b = (u32)crime; } /* GetCrime: who, and which crime (quest.h crime types) */
+    if (qs && crime) osk_q_live_alarm(qs, victim, attacker);
     if (qs && crime && attacker == OSK_PLAYER_REF) osk_q_crime_note(qs, osk_q_crime_faction(qs, victim), 0, 1, OSK_QC_ATTACK);
     return osk_quest_story_send(qs, OSK_FOURCC('A', 'S', 'S', 'U'), victim, attacker, 0, 0, 0, crime, 0);
 }
@@ -285,10 +293,17 @@ u32 osk_quest_story_dead_body(OskQuestSys *qs, u32 finder, u32 body) {
     return osk_quest_story_send(qs, OSK_FOURCC('D', 'E', 'A', 'D'), finder, body, 0, 0, 0, 0, 0);
 }
 /* the members of each event as TESV.exe registers them (quest.h) */
-u32 osk_quest_story_jail(OskQuestSys *qs, u32 guard, u32 crime_faction, u32 loc, s32 crime_gold) { return osk_quest_story_send(qs, OSK_FOURCC('J', 'A', 'I', 'L'), guard, 0, loc, 0, crime_faction, crime_gold, 0); }
-u32 osk_quest_story_arrest(OskQuestSys *qs, u32 guard, u32 criminal, u32 loc, s32 crime) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'R', 'R', 'T'), guard, criminal, loc, 0, 0, crime, 0); }
-u32 osk_quest_story_trespass(OskQuestSys *qs, u32 victim, u32 trespasser, u32 loc, s32 crime) { return osk_quest_story_send(qs, OSK_FOURCC('T', 'R', 'E', 'S'), victim, trespasser, loc, 0, 0, crime, 0); }
-u32 osk_quest_story_pay_fine(OskQuestSys *qs, u32 criminal, u32 guard, u32 crime_faction, s32 crime_gold) { return osk_quest_story_send(qs, OSK_FOURCC('P', 'F', 'I', 'N'), criminal, guard, 0, 0, crime_faction, crime_gold, 0); }
+u32 osk_quest_story_jail(OskQuestSys *qs, u32 guard, u32 crime_faction, u32 loc, s32 crime_gold) { if (qs) { osk_q_live_arrest_over(qs, guard); osk_stat_add("Times Jailed", 1); } return osk_quest_story_send(qs, OSK_FOURCC('J', 'A', 'I', 'L'), guard, 0, loc, 0, crime_faction, crime_gold, 0); }
+u32 osk_quest_story_arrest(OskQuestSys *qs, u32 guard, u32 criminal, u32 loc, s32 crime) {
+    QLive *l = osk_q_live_set(qs, guard, OSK_QLIVE_ARRESTING, OSK_Q_LIVE_STAYS); /* GetArrestingActor, until it is settled */
+    if (l) l->a = criminal;
+    return osk_quest_story_send(qs, OSK_FOURCC('A', 'R', 'R', 'T'), guard, criminal, loc, 0, 0, crime, 0);
+}
+u32 osk_quest_story_trespass(OskQuestSys *qs, u32 victim, u32 trespasser, u32 loc, s32 crime) {
+    if (qs) osk_q_live_reported(qs, victim, trespasser);
+    return osk_quest_story_send(qs, OSK_FOURCC('T', 'R', 'E', 'S'), victim, trespasser, loc, 0, 0, crime, 0);
+}
+u32 osk_quest_story_pay_fine(OskQuestSys *qs, u32 criminal, u32 guard, u32 crime_faction, s32 crime_gold) { if (qs) osk_q_live_arrest_over(qs, criminal); return osk_quest_story_send(qs, OSK_FOURCC('P', 'F', 'I', 'N'), criminal, guard, 0, 0, crime_faction, crime_gold, 0); }
 u32 osk_quest_story_crime_gold(OskQuestSys *qs, u32 victim, u32 criminal, u32 faction, s32 gold, s32 crime) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'D', 'C', 'R'), victim, criminal, 0, 0, faction, gold, crime); }
 u32 osk_quest_story_bribe(OskQuestSys *qs, u32 actor, s32 gold) { return osk_quest_story_send(qs, OSK_FOURCC('B', 'R', 'I', 'B'), actor, 0, 0, 0, 0, gold, 0); }
 u32 osk_quest_story_intimidate(OskQuestSys *qs, u32 actor) { return osk_quest_story_send(qs, OSK_FOURCC('I', 'N', 'T', 'M'), actor, 0, 0, 0, 0, 0, 0); }
@@ -296,7 +311,7 @@ u32 osk_quest_story_flatter(OskQuestSys *qs, u32 actor) { return osk_quest_story
 u32 osk_quest_story_player_favor(OskQuestSys *qs, u32 actor) { return osk_quest_story_send(qs, OSK_FOURCC('P', 'R', 'F', 'V'), actor, 0, 0, 0, 0, 0, 0); }
 u32 osk_quest_story_voice_power(OskQuestSys *qs, u32 actor, u32 voice_power) { return osk_quest_story_send(qs, OSK_FOURCC('N', 'V', 'P', 'E'), actor, 0, 0, 0, voice_power, 0, 0); }
 u32 osk_quest_story_escape_jail(OskQuestSys *qs, u32 loc, u32 crime_faction) { return osk_quest_story_send(qs, OSK_FOURCC('E', 'S', 'J', 'A'), 0, 0, loc, 0, crime_faction, 0, 0); }
-u32 osk_quest_story_served_time(OskQuestSys *qs, u32 loc, u32 crime_faction, s32 crime_gold, s32 days) { return osk_quest_story_send(qs, OSK_FOURCC('S', 'T', 'I', 'J'), 0, 0, loc, 0, crime_faction, crime_gold, days); }
+u32 osk_quest_story_served_time(OskQuestSys *qs, u32 loc, u32 crime_faction, s32 crime_gold, s32 days) { if (qs) osk_stat_add("Days Jailed", days); return osk_quest_story_send(qs, OSK_FOURCC('S', 'T', 'I', 'J'), 0, 0, loc, 0, crime_faction, crime_gold, days); }
 u32 osk_quest_story_relationship(OskQuestSys *qs, u32 npc1, u32 npc2, s32 old_rank, s32 new_rank) { return osk_quest_story_send(qs, OSK_FOURCC('C', 'H', 'R', 'R'), npc1, npc2, 0, 0, 0, old_rank, new_rank); }
 u32 osk_quest_story_pick_lock(OskQuestSys *qs, u32 actor, u32 lock_ref) { return osk_quest_story_send(qs, OSK_FOURCC('L', 'O', 'C', 'K'), actor, lock_ref, 0, 0, 0, 0, 0); }
 u32 osk_quest_story_activate_actor(OskQuestSys *qs, u32 loc, u32 actor) { return osk_quest_story_send(qs, OSK_FOURCC('A', 'F', 'A', 'V'), actor, 0, loc, 0, 0, 0, 0); }
@@ -306,3 +321,12 @@ u32 osk_quest_story_item_removed(OskQuestSys *qs, u32 owner, u32 item_ref, u32 l
 u32 osk_quest_story_infection(OskQuestSys *qs, u32 from_actor, u32 disease) { return osk_quest_story_send(qs, OSK_FOURCC('I', 'N', 'F', 'C'), from_actor, 0, 0, 0, disease, 0, 0); }
 u32 osk_quest_story_cure(OskQuestSys *qs, u32 disease) { return osk_quest_story_send(qs, OSK_FOURCC('C', 'U', 'R', 'E'), 0, 0, 0, 0, disease, 0, 0); }
 u32 osk_quest_story_skill_up(OskQuestSys *qs, int skill_av) { return osk_quest_story_send(qs, OSK_FOURCC('S', 'K', 'I', 'L'), 0, 0, 0, 0, 0, skill_av, 0); }
+/* 'QSTR' (Q1 = the quest): only when the tree listens for it, as quests start all the time. One that such an event starts
+ * does not raise the next one inside this one. */
+u32 osk_quest_story_quest_start(OskQuestSys *qs, u32 quest) { return osk_quest_story_send(qs, OSK_FOURCC('Q', 'S', 'T', 'R'), 0, 0, 0, 0, quest, 0, 0); }
+void osk_q_story_quest_started(OskQuestSys *qs, u32 quest) {
+    if (!qs->sm_quest_start || qs->sm_quest_busy) return;
+    qs->sm_quest_busy = 1;
+    osk_quest_story_quest_start(qs, quest);
+    qs->sm_quest_busy = 0;
+}

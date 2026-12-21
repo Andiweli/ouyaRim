@@ -30,6 +30,7 @@
 #include "world/occ_neon.h"
 #include "world/occlusion.h"
 #include "world/world_landscape.h"
+#include "world/world_prop_int.h"
 #include "world/world_sunmap.h"
 
 #define NONE 0xFFFFFFFFu
@@ -112,6 +113,7 @@ typedef struct CellSlot {
     u32 lod_fade_frame;     /* W.frame + 1 when structural meshes became drawable (atomic tree/obj cross-fade start) */
     u32 wm_gen;            /* T-INTROVIS: WM.gen of the last moved-ref scan of this cell (0 = not scanned) */
     u32 *phys_bits;        /* refs the physics moved (bit per OskCellRef index, cell heap; NULL = none so far) */
+    u32 *prop_bits;        /* the same for props away from their placement (world_prop_anim.c) */
     u8 lod_object_cov;  /* object LOD suppression after the handoff delay; tree gate remains lod_cov */
     u8 lod_cov;            /* T-LODHOLE: drawn and every acquired mesh / batch drawable: hides this cell's object + tree LOD */
     u8 drawn;              /* T-FLICKER: full detail drawn (exterior): set inside the wanted squares, kept while inside the
@@ -321,6 +323,9 @@ static int dw_hidden(const OskCellRef *r);
 static inline int ph_hidden(const CellSlot *s, u32 ri) { return s->phys_bits && (s->phys_bits[ri >> 5] >> (ri & 31u) & 1u); }
 static void ph_emit(const OskFrameView *v, OskDrawList *out);
 static void ph_clear(void);
+/* props that move or stand moved (world_prop_anim.c) */
+static inline int pr_hidden(const CellSlot *s, u32 ri) { return s->prop_bits && (s->prop_bits[ri >> 5] >> (ri & 31u) & 1u); }
+static void pr_emit(const OskFrameView *v, OskDrawList *out);
 static void dw_emit(const OskFrameView *v, OskDrawList *out);
 static void dw_clear(void);
 
@@ -474,7 +479,8 @@ static void free_detail_memory(CellSlot *s) {
     cell_free((u8 *)s->ref_room);
     cell_free((u8 *)s->light_room);
     cell_free((u8 *)s->phys_bits);
-    s->phys_bits = NULL;
+    cell_free((u8 *)s->prop_bits);
+    s->phys_bits = s->prop_bits = NULL;
     s->soa = s->payload = s->ext = NULL;
     s->ref_room = NULL;
     s->light_room = NULL;
@@ -981,6 +987,7 @@ static void cell_ready(u32 idx) {
     widx_prefetch_doors(&s->info); /* T-P4 */
     we_cell_event(idx + 1, &s->info, 1, s->payload_size);
     if (W.mode == MODE_INTERIOR) build_rooms(idx);
+    wp_cell_event(&s->info, 1);
     if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_READY, &s->info);
     osk_sunmap_mark_dirty();
 }
@@ -1115,6 +1122,7 @@ static void unload_detail(u32 idx) {
         W.stats.cell_unload_unsettled += !s->settled;
         if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_UNLOADING, &s->info);
         osk_sunmap_mark_dirty();
+        wp_cell_event(&s->info, 0);
         we_cell_event(idx + 1, &s->info, 0, 0);
         free_detail_memory(s);
         s->cstate = C_NONE;
@@ -1855,6 +1863,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     if (g_osk_render_sync) s_wl_due = 1; /* T-RTIDLE: osk_world_idle_update */
     else wl_update(cam_pos, W.frame);
     we_update(W.frame);
+    wp_update(W.sim_dt);
     /* stats */
     OskWorldStats *st = &W.stats;
     { /* T-R2 cell settle: first update with every acquired mesh of a ready cell drawable (or failed) */
@@ -3481,6 +3490,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         if (dw_hidden(ref)) continue;
                         if (wm_hidden(ref)) continue; /* T-INTROVIS: drawn where a script moved it */
                         if (ph_hidden(s, src_i)) continue; /* drawn where the physics put it (ph_emit) */
+                        if (pr_hidden(s, src_i)) continue; /* drawn where its animation has it (pr_emit) */
                         if (rooms_on && s->ref_room && s->ref_room[i] && !(s->ref_room[i] & W.room_visible)) {
                             st->refs_culled_room++;
                             continue;
@@ -3612,6 +3622,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     wm_emit(v, out); /* T-INTROVIS: script-moved refs */
     dw_emit(v, out);
     ph_emit(v, out);
+    pr_emit(v, out);
     /* distant LOD */
     horiz_build(cp.cam);
     for (u32 i = 0; i < W.lod_active_count && !v->local_map; i++) {
@@ -4318,6 +4329,7 @@ void osk_world_shutdown(void) {
     if (!W.initialized) return;
     ap_trace_dump();
     osk_world_close();
+    wp_shutdown();
     wl_shutdown();
     oskshim_free(LF.mem);
     oskshim_free(LF.level);
@@ -4692,7 +4704,7 @@ static void wm_emit(const OskFrameView *v, OskDrawList *out) {
     if (!WM.n) return;
     wm_resolve();
     for (u32 i = 0; i < WM.n; i++) {
-        if (!WM.e[i].found || WM.e[i].dead) continue;
+        if (!WM.e[i].found || WM.e[i].dead || wp_draws_form(WM.e[i].form)) continue;
         f32 *m = WM.e[i].world[W.mtx_flip];
         wm_matrix(WM.e[i].pos, WM.e[i].rot, WM.e[i].scale, m);
         f32 c[3];
@@ -4875,6 +4887,107 @@ static void dw_emit(const OskFrameView *v, OskDrawList *out) {
 void osk_world_set_sun_probe(u8 (*fn)(u32 key, const f32 p[3])) { W.sun_probe = fn; }
 static void dw_clear(void) {
     while (DW.n) dw_drop(--DW.n);
+}
+
+/* ---------------- props (world_prop_anim.c): draws and what it needs of the cells ---------------- */
+static void pr_emit(const OskFrameView *v, OskDrawList *out) {
+    const WpDraw *d;
+    const u32 n = wp_build(W.mtx_flip, &d);
+    for (u32 i = 0; i < n; i++) {
+        const f32 *c = d[i].sphere, rad = c[3];
+        if (osk_frustum_sphere(&W.frustum, c, rad) == OSK_CULL_OUT) continue;
+        const f32 dx = c[0] - v->cam_pos[0], dy = c[1] - v->cam_pos[1], dz = c[2] - v->cam_pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        osk_res_touch(d[i].mesh, osk_res_priority(dist, rad, W.proj_scale, 1.0f));
+        if (!v->local_map) {
+            const f32 far_at = d[i].ref_flags & OSK_REFF_VISIBLE_DISTANT ? 0.f : osk_world_fade_range_limit(rad, OSK_WORLD_FADE_OBJECT);
+            if ((far_at > 0.f && dist > far_at) || !osk_world_room_visible_sphere(c, rad)) continue;
+        }
+        const u8 *glow = osk_world_emit_lookup(d[i].form);
+        emit_mesh(out, d[i].mesh, d[i].world, dist, v, 0, glow, d[i].look, 0, 0);
+    }
+}
+int w_ref_find(u32 form, u32 *cell_id, u32 *ref_index) {
+    if (!W.initialized || W.mode == MODE_CLOSED) return 0;
+    for (int pass = 0; pass < 2; pass++) /* they are sorted by form id; a table that is not is looked through */
+        for (u32 i = 0; i < W.max_cells; i++) {
+            const CellSlot *s = &W.cells[i];
+            if (!s->used || s->cstate != C_READY) continue;
+            u32 k = pass ? 0 : light_ref(&s->info, form);
+            for (; pass && k < s->info.ref_count && s->info.refs[k].form_id != form; k++) {}
+            if (k >= s->info.ref_count) continue;
+            *cell_id = i + 1u;
+            *ref_index = k;
+            return 1;
+        }
+    return 0;
+}
+OskResMesh w_ref_mesh(u32 cell_id, u32 ri) {
+    const CellSlot *s = ph_cell(cell_id);
+    return s && ri < s->ref_total && s->refs[ri].mesh_index < s->mesh_count ? s->mesh_res[s->refs[ri].mesh_index] : 0;
+}
+int w_ref_set_prop(u32 cell_id, u32 ri, int on) {
+    CellSlot *s = ph_cell(cell_id);
+    if (!s || ri >= s->ref_total) return 0;
+    if (!s->prop_bits) {
+        const u32 bytes = ((s->ref_total + 31u) >> 5) * 4u;
+        if (!on) return 1;
+        s->prop_bits = (u32 *)oskshim_heap_alloc(W.cell_heap, bytes);
+        if (!s->prop_bits) return 0;
+        memset(s->prop_bits, 0, bytes);
+    }
+    if (on) s->prop_bits[ri >> 5] |= 1u << (ri & 31u);
+    else s->prop_bits[ri >> 5] &= ~(1u << (ri & 31u));
+    return 1;
+}
+/* One of a static batch moves: the batch's references are drawn one by one from here on. */
+void w_ref_unbatch(u32 cell_id, u32 ri) {
+    CellSlot *s = ph_cell(cell_id);
+    if (!s || !s->nbatch || ri >= s->ref_total || !(s->refs[ri].flags & OSK_REFF_BATCHED)) return;
+    for (u32 k = s->n4a; k < s->n4; k++)
+        if (s->ref_src[k] == ri && s->ref_batch[k] != 0xFFFFu) {
+            batch_fallback(s, s->ref_batch[k]);
+            return;
+        }
+}
+int w_script_moved(u32 form, f32 pos[3], f32 rot[3]) {
+    for (u32 i = 0; i < WM.n; i++) {
+        if (WM.e[i].dead || WM.e[i].form != form) continue;
+        memcpy(pos, WM.e[i].pos, sizeof WM.e[i].pos);
+        memcpy(rot, WM.e[i].rot, sizeof WM.e[i].rot);
+        return 1;
+    }
+    return 0;
+}
+int w_script_moved_at(u32 i, u32 *form, f32 pos[3], f32 rot[3]) {
+    if (i >= WM.n) return 0;
+    *form = WM.e[i].dead ? 0u : WM.e[i].form;
+    memcpy(pos, WM.e[i].pos, sizeof WM.e[i].pos);
+    memcpy(rot, WM.e[i].rot, sizeof WM.e[i].rot);
+    return 1;
+}
+void w_euler_matrix(const f32 pos[3], const f32 rot[3], f32 scale, f32 out[12]) { wm_matrix(pos, rot, scale, out); }
+int w_door_shown(u32 form) {
+    for (u32 i = 0; i < DW.n; i++)
+        if (!DW.e[i].dead && DW.e[i].show && DW.e[i].form == form) return 1;
+    return 0;
+}
+u32 w_cell_slots(void) { return W.initialized ? W.max_cells : 0; }
+int w_cell_refs(u32 slot, WCellRefs *o) {
+    const CellSlot *s = &W.cells[slot];
+    if (!s->used || s->cstate != C_READY || !s->refs) return 0;
+    o->cell = &s->info;
+    o->x = s->sx, o->y = s->sy, o->z = s->sz, o->r = s->sr;
+    o->src = s->ref_src;
+    o->n4 = s->n4;
+    o->bits[0] = s->prop_bits, o->bits[1] = s->phys_bits;
+    memcpy(o->bmin, s->bmin, sizeof o->bmin);
+    memcpy(o->bmax, s->bmax, sizeof o->bmax);
+    return 1;
+}
+int w_phys_moved(u32 i, u32 *cell_id, u32 *ref_index, const f32 **world) {
+    if (i >= PHW.n) return 0;
+    *cell_id = PHW.e[i].cell, *ref_index = PHW.e[i].ref, *world = PHW.e[i].at;
+    return 1;
 }
 
 /* Dynamic Macro Sun-Visibility heightfield + building canopy sampler (world_sunmap.h). */
@@ -5107,7 +5220,7 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
                 if (sg == 1 && !s->batch_fallback[s->ref_batch[i]]) continue;
                 const u32 ri = s->ref_src[i];
                 if (hid && hid[ri]) continue;
-                if (dw_hidden(&s->refs[ri]) || wm_hidden(&s->refs[ri]) || ph_hidden(s, ri)) continue;
+                if (dw_hidden(&s->refs[ri]) || wm_hidden(&s->refs[ri]) || ph_hidden(s, ri) || pr_hidden(s, ri)) continue;
                 OskResMesh m = s->mesh_res[s->ref_mesh[i]];
                 if (!m || !osk_res_mesh_gpu(m)) continue;
                 emit_shadow_mesh(out, m, s->refs[ri].world);
@@ -5154,7 +5267,7 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
 
     /* Moved props (prisoner carts in MQ101, quest-moved props) — NEVER frustum-culled! */
     for (u32 i = 0; i < WM.n; i++) {
-        if (!WM.e[i].found || !WM.e[i].mesh) continue;
+        if (!WM.e[i].found || !WM.e[i].mesh || wp_draws_form(WM.e[i].form)) continue;
         const f32 *m = WM.e[i].world[W.mtx_flip];
         f32 c[3];
         for (int a = 0; a < 3; a++)
@@ -5185,6 +5298,19 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
         if (fabsf(R[0] * c[0] + R[1] * c[1] + R[2] * c[2]) > rad + pr) continue;
         if (fabsf(U[0] * c[0] + U[1] * c[1] + U[2] * c[2]) > rad + pr) continue;
         emit_shadow_mesh(out, m, w);
+    }
+
+    /* Props away from their placement: the matrices pr_emit gave this build */
+    {
+        const WpDraw *pd;
+        const u32 np = wp_draws(&pd);
+        for (u32 i = 0; i < np; i++) {
+            const f32 dx = pd[i].sphere[0] - cen[0], dy = pd[i].sphere[1] - cen[1], dz = pd[i].sphere[2] - cen[2], pr = pd[i].sphere[3];
+            if (pr < 32.0f || !osk_res_mesh_gpu(pd[i].mesh)) continue;
+            if (fabsf(R[0] * dx + R[1] * dy + R[2] * dz) > rad + pr) continue;
+            if (fabsf(U[0] * dx + U[1] * dy + U[2] * dz) > rad + pr) continue;
+            emit_shadow_mesh(out, pd[i].mesh, pd[i].world);
+        }
     }
 
     /* Swinging / open doors */

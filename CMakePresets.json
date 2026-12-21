@@ -3,14 +3,32 @@
   "configurePresets": [
     { "name": "host", "generator": "Ninja", "binaryDir": "${sourceDir}/build/host",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
+    { "name": "host-asan", "generator": "Ninja", "binaryDir": "${sourceDir}/build/host-asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
+      } },
     { "name": "vita", "generator": "Ninja", "binaryDir": "${sourceDir}/build/vita",
       "cacheVariables": { "OSK_TARGET_VITA": "ON", "CMAKE_BUILD_TYPE": "Release" } }
   ],
   "buildPresets": [
-    { "name": "host", "configurePreset": "host" },
-    { "name": "vita", "configurePreset": "vita" }
+    { "name": "host", "configurePreset": "host", "jobs": 8 },
+    { "name": "host-asan", "configurePreset": "host-asan", "jobs": 8 },
+    { "name": "vita", "configurePreset": "vita", "jobs": 8 }
   ],
   "testPresets": [
-    { "name": "host", "configurePreset": "host", "output": { "outputOnFailure": true } }
+    { "name": "host", "configurePreset": "host",
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 8 } },
+    { "name": "host-fast", "configurePreset": "host",
+      "filter": { "exclude": { "label": "^slow$" } },
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 8 } },
+    { "name": "host-parity", "configurePreset": "host",
+      "filter": { "include": { "name": "parity|combat|magic|quest|dialogue|actor_shutdown|oskc|game_stealth|game_skills|game_player|game_world|menus|inventory" } },
+      "output": { "outputOnFailure": true },
+      "execution": { "jobs": 8 } }
   ]
 }

@@ -2,6 +2,7 @@
 #include "game/rec_lookup.h"
 
 #include <osk/hash.h>
+#include <osk/records_ext.h>
 #include <osk/records_ui.h>
 
 #include <stdlib.h>
@@ -70,7 +71,7 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
     t->pak = pak;
     t->entry = e;
     int is_pool = t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'P') || t->hdr.rec_type == OSK_FOURCC('A', 'S', 'T', 'R') ||
-                  t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'L'); /* string pools have no key column */
+                  t->hdr.rec_type == OSK_FOURCC('S', 'T', 'R', 'L') || t->hdr.rec_type == OSK_FOURCC('P', 'C', 'L', 'S'); /* string pools have no key column */
     if (e->size <= OSK_REC_RESIDENT_FULL_KB * 1024u) {
         t->res = res_acquire(pak, e, 0, e->size);
         t->res_off = 0;
@@ -194,7 +195,7 @@ const void *osk_rec_lookup_list_ptr(const OskRecLookup *t, OskRecList l, u32 eu,
 /* ------------------------------------------------------------------ shared tables */
 enum {
     S_RELA, S_RELX, S_ASTP, S_LCRT, S_AACT, S_BPTD, S_DUAL, S_EFSH, S_RFCT, S_ANIO, S_CAMS, S_CPTH, S_FSTP, S_FSTS, S_EYES,
-    S_FACX, S_DISE, S_DOBJ, S_PRKE, S_GMST, S_STRP, S_FLST, S_VEND, S_COBJ, S_COUNT
+    S_FACX, S_DISE, S_DOBJ, S_PRKE, S_GMST, S_STRP, S_FLST, S_VEND, S_COBJ, S_ECZN, S_COUNT
 };
 static const struct { char tag[5]; u16 row; } kShared[S_COUNT] = {
     {"RELA", sizeof(OskRecRela)}, {"RELX", sizeof(OskRecRelx)}, {"ASTP", sizeof(OskRecAstp)}, {"LCRT", sizeof(OskRecLcrt)},
@@ -203,7 +204,7 @@ static const struct { char tag[5]; u16 row; } kShared[S_COUNT] = {
     {"FSTP", sizeof(OskRecFstp)}, {"FSTS", sizeof(OskRecFsts)}, {"EYES", sizeof(OskRecEyes)}, {"FACX", sizeof(OskRecFacx)},
     {"DISE", sizeof(OskRecDise)}, {"DOBJ", sizeof(OskRecDobj)}, {"PRKE", 0 /* records_ext.h checks it */},
     {"GMST", sizeof(OskRecGmst)}, {"STRP", 0}, {"FLST", sizeof(OskRecFlst)}, {"VEND", sizeof(OskRecVend)},
-    {"COBJ", sizeof(OskRecCobj)}};
+    {"COBJ", sizeof(OskRecCobj)}, {"ECZN", sizeof(OskRecEczn)}};
 static struct { OskRecLookup t; u32 mounts; } s_shared[S_COUNT]; /* mounts: osk_pak_mount_count + 1 when last resolved */
 u32 osk_rec_gmst_generation = 1;
 static u32 s_dobj[OSK_DOBJ_COUNT];

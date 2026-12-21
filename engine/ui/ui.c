@@ -411,6 +411,7 @@ void osk_ui_init(void) {
     U.settings.fade_actor = U.settings.fade_item = U.settings.fade_object = 1.f;
     osk_ui_controls_defaults(U.settings.keybinds);
     U.settings.quantity_threshold = 5; /* Skyrim.esm iInventoryAskQuantityAt */
+    U.settings.dialogue_font_scale = OSK_DIALOGUE_FONT_SCALE_DEFAULT;
     U.map_scale = 3;
     U.map_follow = 1;
     U.confirm_slot = -1;
@@ -418,6 +419,12 @@ void osk_ui_init(void) {
 
 
 OskUiSettings *osk_ui_settings(void) { return &U.settings; }
+static f32 dialogue_scale(f32 v) {
+    if (!isfinite(v)) return OSK_DIALOGUE_FONT_SCALE_DEFAULT;
+    return v < OSK_DIALOGUE_FONT_SCALE_MIN ? OSK_DIALOGUE_FONT_SCALE_MIN : v > OSK_DIALOGUE_FONT_SCALE_MAX ? OSK_DIALOGUE_FONT_SCALE_MAX : v;
+}
+void osk_ui_set_dialogue_font_scale(f32 scale) { U.settings.dialogue_font_scale = dialogue_scale(scale); }
+f32 osk_ui_dialogue_font_scale(void) { return dialogue_scale(U.settings.dialogue_font_scale); }
 OskUiScreen osk_ui_screen(void) { return U.screen; }
 int osk_ui_over_world(void) {
     switch (U.screen) {
@@ -1197,6 +1204,13 @@ int osk_ui_settings_from_image(const void *data, u32 size) {
     if (!(s.fade_actor >= 0.f && s.fade_actor <= 1.f)) s.fade_actor = 1.f;
     if (!(s.fade_item >= 0.f && s.fade_item <= 1.f)) s.fade_item = 1.f;
     if (!(s.fade_object >= 0.f && s.fade_object <= 1.f)) s.fade_object = 1.f;
+    if (!(s.look >= 0.f && s.look <= 1.f)) s.look = 0.5f;
+    if (s.difficulty < 0 || s.difficulty > 5) s.difficulty = 2;
+    if (!(s.hud_opacity >= 0.f && s.hud_opacity <= 1.f)) s.hud_opacity = 1.f;
+    if (!(s.master_volume >= 0.f && s.master_volume <= 1.f)) s.master_volume = 1.f;
+    if (!(s.effects_volume >= 0.f && s.effects_volume <= 1.f)) s.effects_volume = 1.f;
+    if (!(s.voice_volume >= 0.f && s.voice_volume <= 1.f)) s.voice_volume = 1.f;
+    s.dialogue_font_scale = dialogue_scale(s.dialogue_font_scale);
     if (s.quantity_threshold < 2) s.quantity_threshold = 5;
     {
         int any_bind = 0;

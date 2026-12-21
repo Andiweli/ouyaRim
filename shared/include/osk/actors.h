@@ -19,6 +19,12 @@
  *          actors stored in the persistent world cell land in the cell they stand in);
  *          interiors: key_kind OSK_REC_KEY_FORM_ID, key = CELL form id.
  *          row = OskRecList (entry = 1 u32: ACHR form id, ascending).
+ *   Levelled actors (additive since records format 8; an older actor_records.osk has no such table). The lists
+ *   themselves are records.osk's 'LVLN' (OskRecLvl, osk/records.h: each LVLO's level, form, count):
+ *   'ALVL' key = osk_synth_key(RECORDS, 'RTAB', 'ALVL', 0)  key = ACHR ref form id, row OskRecActorLevel: what the level
+ *          of a placement whose NPC goes through a levelled list depends on (its encounter zone, its XLCM modifier),
+ *          and the level its 'ACHR' npc / 'NPCA' look was picked at (osk-records --pc-level, default 1: a new game).
+ *   osk_lvln_choose (on an OskRecLvl's entries) is the pick both the converter and the runtime use.
  */
 #ifndef OSK_ACTORS_FORMAT_H
 #define OSK_ACTORS_FORMAT_H
@@ -145,5 +151,36 @@ static_assert(sizeof(OskRecHdpt) == 24, "OskRecHdpt");
 OSK_STATIC_ASSERT(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
 OSK_STATIC_ASSERT(sizeof(OskRecNpcLook) == OSK_REC_NPC_LOOK_SIZE, "OskRecNpcLook");
 #endif
+
+enum { /* OskRecLvl.flags = LVLF (osk/records.h) */
+    OSK_LVLF_ALL_LEVELS = 1u << 0, /* any entry at or below the level; else only those of the highest such level */
+    OSK_LVLF_EACH = 1u << 1,       /* each of count is picked on its own */
+    OSK_LVLF_USE_ALL = 1u << 2     /* (LVLI) every entry */
+};
+
+/* Which of n entries (3 u32 each: level, form, count, as records.osk 'LVLN' OskRecLvl.entries) the game picks at `level`: with OSK_LVLF_ALL_LEVELS any at or below it, else one
+ * of those of the highest level at or below it; none at or below it: one of the lowest level (an actor always comes).
+ * `seed` chooses among them. -1 = an empty list. */
+static inline int osk_lvln_choose(const u32 *e, u32 n, u32 flags, u32 level, u32 seed) {
+    u32 best = 0, lowest = 0xFFFFu, pool = 0, i;
+    int any = 0;
+    if (!n) return -1;
+    for (i = 0; i < n; i++) {
+        const u32 lv = e[i * 3u];
+        if (lv < lowest) lowest = lv;
+        if (lv <= level && (!any || lv > best)) best = lv, any = 1;
+    }
+    for (i = 0; i < n; i++) {
+        const u32 lv = e[i * 3u];
+        pool += !any ? lv == lowest : flags & OSK_LVLF_ALL_LEVELS ? lv <= level : lv == best;
+    }
+    seed %= pool;
+    for (i = 0; i < n; i++) {
+        const u32 lv = e[i * 3u];
+        if (!(!any ? lv == lowest : flags & OSK_LVLF_ALL_LEVELS ? lv <= level : lv == best)) continue;
+        if (!seed--) return (int)i;
+    }
+    return -1;
+}
 
 #endif

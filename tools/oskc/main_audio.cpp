@@ -28,7 +28,7 @@ using namespace oskaud;
 namespace {
 
 struct Options {
-    std::string data, out, ffmpeg = "ffmpeg";
+    std::string data, out, ffmpeg = "ffmpeg", lang;
     u32 sfx_rate = 32000, music_rate = 22050, voice_rate = 22050;
     int beam = 4;
     unsigned jobs = 0;
@@ -216,6 +216,16 @@ void report(FILE *f, const char *name, const Stats &s) {
     for (const auto &kv : s.shapes) std::fprintf(f, "    %-14s %zu\n", kv.first.c_str(), kv.second);
 }
 
+// A few damaged files (a mod's, an old archive's) must not stop a conversion, but a pack that lost a real part of its
+// files must not pass for a good one: the game would be silent without a word from the installer.
+bool too_many_failed(const char *name, const Stats &s) {
+    if (!s.failed) return false;
+    const bool bad = s.failed * 50 > s.files + s.failed;  // over 2 %
+    std::fprintf(stderr, "%s: %s: %zu of %zu files could not be converted\n", name, bad ? "error" : "warning", s.failed,
+                 s.files + s.failed + s.over_budget);
+    return bad;
+}
+
 int usage() {
     std::fprintf(stderr,
                  "usage: osk-audio --data <Skyrim/Data> --out <dir> [options]\n"
@@ -227,6 +237,7 @@ int usage() {
                  "  --all-voices\n"
                  "  --sfx-rate N (32000) --music-rate N (22050) --voice-rate N (22050)   maximum rates\n"
                  "  --beam N (4)  --jobs N  --ffmpeg <path>\n"
+                 "  --lang <language>              also that language's archives (Skyrim - Voices_German.bsa ...), if any\n"
                  "slice voices (H3): osk-audio --data <Data> --out <dir> --slice-voices --records <records.osk>\n"
                  "  [--actor-records <actor_records.osk>] [--exclude-pak <voices.osk>]... [--slice-location <LCTN edid>]...\n"
                  "  [--slice-pak voices_generic.osk] [--budget-mb N] [--lip] [--dry-run]   writes <dir>/<slice-pak> (temp + rename)\n"
@@ -248,7 +259,7 @@ int run_slice(const Options &o) {
         return 1;
     }
     oska::BsaSet bsa;
-    if (!bsa.open_data_dir(o.data, {"Voices"}, &err, {"VoicesExtra"})) {
+    if (!bsa.open_data_dir(o.data, {"Voices"}, &err, {"VoicesExtra"}, o.lang)) {
         std::fprintf(stderr, "BSA: %s\n", err.c_str());
         return 1;
     }
@@ -333,6 +344,10 @@ int run_slice(const Options &o) {
     report(stdout, o.slice_pak.c_str(), st);
     report(log, o.slice_pak.c_str(), st);
     std::fclose(log);
+    if (ok && too_many_failed(o.slice_pak.c_str(), st)) {
+        std::remove((o.out + "/" + tmp).c_str());
+        return 1;
+    }
     if (!ok || std::rename((o.out + "/" + tmp).c_str(), (o.out + "/" + o.slice_pak).c_str()) != 0) {
         std::fprintf(stderr, "cannot publish %s\n", o.slice_pak.c_str());
         return 1;
@@ -341,7 +356,7 @@ int run_slice(const Options &o) {
     if (!stat((o.out + "/" + o.slice_pak).c_str(), &sb))
         std::printf("%s: %.1f MB on disk, %.1f s wall\n", o.slice_pak.c_str(), sb.st_size / 1e6,
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-    return st.failed ? 1 : 0;
+    return 0;
 }
 
 }  // namespace
@@ -355,6 +370,7 @@ int main(int argc, char **argv) {
         if (a == "--data") o.data = value();
         else if (a == "--out") o.out = value();
         else if (a == "--ffmpeg") o.ffmpeg = value();
+        else if (a == "--lang") o.lang = value();
         else if (a == "--only") {
             if (!only) o.sounds = o.music = o.voices = false;
             only = true;
@@ -394,7 +410,7 @@ int main(int argc, char **argv) {
 
     std::string err;
     oska::BsaSet bsa;
-    if (!bsa.open_data_dir(o.data, {"Sounds", "Voices"}, &err, {"VoicesExtra"})) {
+    if (!bsa.open_data_dir(o.data, {"Sounds", "Voices"}, &err, {"VoicesExtra"}, o.lang)) {
         std::fprintf(stderr, "BSA: %s\n", err.c_str());
         return 1;
     }
@@ -472,6 +488,7 @@ int main(int argc, char **argv) {
                 music.size(), voices.size(), records.descriptors.size(), records.aliases.size());
 
     size_t failed = 0;
+    bool incomplete = false;
     auto run = [&](bool enabled, const std::vector<std::string> &paths, Kind kind, const char *pak,
                    const std::vector<u8> *bank) {
         if (!enabled) return true;
@@ -480,6 +497,7 @@ int main(int argc, char **argv) {
         report(stdout, pak, st);
         report(log, pak, st);
         failed += st.failed;
+        incomplete |= too_many_failed(pak, st);
         return true;
     };
 
@@ -495,5 +513,5 @@ int main(int argc, char **argv) {
               run(o.voices, voices, Kind::Voice, "voices.osk", nullptr);
     std::fclose(log);
     if (failed) std::printf("%zu files failed, see %s/audio_report.txt\n", failed, o.out.c_str());
-    return ok ? 0 : 1;
+    return ok && !incomplete ? 0 : 1;
 }

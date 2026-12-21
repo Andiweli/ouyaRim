@@ -1,0 +1,11 @@
+# Fast visual test route 1: Riverwood exterior noon (architecture, wood/stone, foliage, shadows, sky, river).
+route vis_riverwood_day
+mode free
+dt 0.0333333
+warmup 3
+hour 12
+weather 0x0010A23B
+duration 6
+wp 0 18432 -47104 420 30 -2
+wp 3 18100 -46900 440 35 -3
+wp 6 18100 -46900 440 35 -3
