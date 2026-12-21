@@ -149,6 +149,7 @@ typedef struct AiProcAux {
     u8 trig_egen_valid;
     u16 pad_aux;
     u32 trig_egen;
+    u32 trig_rgen;
 } AiProcAux;
 static AiProcAux s_ai_aux[OSK_Q_AI_MAX];
 
@@ -3325,9 +3326,8 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref, AiActor *known_a) {
             const u8 place = rs ? (u8)RS_PLACE(rs->flags) : 0;
             /* Do not sweep across intermediate trigger volumes when a script MoveTo teleported the actor. */
             if (a->trig_prev_valid && a->trig_prev_space == sp && a->trig_prev_place == place) {
-                if (ax && ax->trig_egen_valid && ax->trig_egen == qs->enable_gen &&
-                    fabsf(s.pos[0] - a->trig_prev[0]) < 1.f && fabsf(s.pos[1] - a->trig_prev[1]) < 1.f &&
-                    fabsf(s.pos[2] - a->trig_prev[2]) < 1.f) {
+                if (ax && ax->trig_egen_valid && ax->trig_egen == qs->enable_gen && ax->trig_rgen == qs->run_gen &&
+                    s.pos[0] == a->trig_prev[0] && s.pos[1] == a->trig_prev[1] && s.pos[2] == a->trig_prev[2]) {
                     stationary = 1;
                 } else {
                     memcpy(prev_buf, a->trig_prev, sizeof prev_buf);
@@ -3339,7 +3339,7 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref, AiActor *known_a) {
                 a->trig_prev_space = sp;
                 a->trig_prev_place = place;
                 a->trig_prev_valid = 1;
-                if (ax) { ax->trig_egen = qs->enable_gen; ax->trig_egen_valid = 1; }
+                if (ax) { ax->trig_egen = qs->enable_gen; ax->trig_rgen = qs->run_gen; ax->trig_egen_valid = 1; }
             }
         }
     }
@@ -5725,15 +5725,15 @@ int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref) {
 #define RUN_ALIAS_HASH 4096u
 static struct {
     const OskQuestSys *qs;
-    u32 gen, nrun, overflow;
+    u32 gen, rgen, overflow;
     u32 tab[RUN_ALIAS_HASH];
 } s_run_alias;
 static int ref_in_running_alias(const OskQuestSys *qs, u32 ref) {
     if (!ref) return 0;
-    if (s_run_alias.qs != qs || s_run_alias.gen != qs->alias_gen + 1u || s_run_alias.nrun != qs->st.quests_running) {
+    if (s_run_alias.qs != qs || s_run_alias.gen != qs->alias_gen + 1u || s_run_alias.rgen != qs->run_gen + 1u) {
         s_run_alias.qs = qs;
         s_run_alias.gen = qs->alias_gen + 1u;
-        s_run_alias.nrun = qs->st.quests_running;
+        s_run_alias.rgen = qs->run_gen + 1u;
         s_run_alias.overflow = 0;
         memset(s_run_alias.tab, 0, sizeof s_run_alias.tab);
         u32 count = 0;
@@ -6652,7 +6652,10 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     memset(s_hours, 0, sizeof s_hours);
     memset(s_ai_aux, 0, sizeof s_ai_aux);
     s_acting.valid = 0;
+    s_run_alias.qs = NULL;
+    s_fg_loc.qs = NULL;
     qs->scene_gen++;
+    qs->run_gen++;
     qs->cl_active = qs->cx_active = 0;
     qs->sleep_stop = 0;
     qs->nlive = 0;
@@ -6662,7 +6665,9 @@ void osk_q_ai_reset(OskQuestSys *qs) {
 /* After a version 2 load restored the runtime tables: values that point into the replaced session are rebuilt. */
 void osk_q_ai_after_load(OskQuestSys *qs) {
     qs->scene_gen++;
+    qs->run_gen++;
     s_acting.valid = 0;
+    s_run_alias.qs = NULL;
     for (u32 i = 0; i < qs->ntethers; i++) qs->tethers[i].settled = 0; /* snap the cart springs to the saved pose */
     for (u32 i = 0; i < OSK_Q_SUMMONS; i++) /* a save from before KV_COMMANDER */
         if (qs->summons[i].ref && qs->summons[i].caster && !osk_quest_commander(qs, qs->summons[i].ref)) {

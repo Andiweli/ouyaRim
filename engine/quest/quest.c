@@ -231,7 +231,7 @@ void osk_quest_refl_cache_stats(const OskQuestSys *qs, u32 *hits, u32 *misses) {
 }
 
 u32 osk_quest_enable_gen(const OskQuestSys *qs) { return qs ? qs->enable_gen : 0u; }
-u32 osk_quest_alias_gen(const OskQuestSys *qs) { return qs ? qs->alias_gen : 0u; }
+u32 osk_quest_alias_gen(const OskQuestSys *qs) { return qs ? (qs->alias_gen ^ (qs->run_gen * 2654435761u)) : 0u; }
 
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form) {
     if (!qs->t.refl) return NULL;
@@ -1084,6 +1084,7 @@ static void start_begin(OskQuestSys *qs, int qi, QStartJob *j, const OskStoryEve
     if (qs->qstate[qi].flags & QS_STARTED) restart_reset(qs, (u32)qi, &j->undo);
     qs->qstate[qi].start_aborted = 0;
     qs->qstate[qi].flags |= QS_RUNNING | QS_STARTED | QS_TOUCHED;
+    qs->run_gen++;
     qs->journal_gen++;
     qs->st.quests_started++;
     j->qi = qi;
@@ -1145,6 +1146,7 @@ static void start_abort(OskQuestSys *qs, const QStartJob *j, u32 missing) {
     osk_q_bump_enable_gen(qs);
     qs->qstate[qi].flags = j->prev_flags;
     qs->qstate[qi].start_aborted = 1;
+    qs->run_gen++;
     qs->journal_gen++;
     qs->st.quests_started--;
     qs->q2.starts_failed++;
@@ -1407,6 +1409,7 @@ void osk_quest_stop(OskQuestSys *qs, u32 quest) {
             break;
         }
     qs->qstate[qi].flags &= (u16)~QS_RUNNING;
+    qs->run_gen++;
     qs->journal_gen++;
     stop_clear_later(qs, (u32)qi);
 }
@@ -1487,6 +1490,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     if (sg[k].flags & OSK_QSTAGE_F_SHUT_DOWN) {
         qs->journal_gen++;
         s->flags &= (u16)~QS_RUNNING;
+        qs->run_gen++;
         stop_clear_later(qs, (u32)qi);
     }
     osk_q_ai_on_stage_set(qs, quest);
@@ -2283,6 +2287,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     memset(qs->obj_state, 0, lists_entries(qs->t.qust, 8));
     memset(qs->alias_fill, 0, (size_t)lists_entries(qs->t.qust, 16) * 4);
     qs->alias_gen++;
+    qs->run_gen++;
     memset(qs->refs, 0, (size_t)qs->ref_cap * sizeof(RefState));
     memset(qs->kv, 0, (size_t)qs->kv_cap * sizeof(KvSlot));
     qs->ref_used = qs->ref_kept = qs->kv_used = qs->kv_legacy = 0;
