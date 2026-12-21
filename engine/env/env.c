@@ -319,18 +319,29 @@ static void finish_fog(OskEnvState *s)
  * (2.70 at a clear noon). Because Vita renders directly to 8-bit sRGB (no 16-bit HDR buffer), we apply
  * Skyrim's Reinhard highlight knee on the CPU when luma(sun_color) > 1.35 (e.g. HelgenAttackWeather 3.0x),
  * preserving normal weathers 1:1 while preventing flat-white clipping at 0.000 ms GPU cost. */
+static void hdr_knee(f32 col[3])
+{
+    const f32 lum = luma(col);
+    if (lum > 1.35f) {
+        const f32 ex = lum - 1.35f;
+        const f32 target = 1.35f + ex / (1.0f + ex * 0.90f);
+        const f32 sc = target / lum;
+        for (int c = 0; c < 3; c++) col[c] *= sc;
+    }
+}
+
+/* The weather's effect lighting (what Effect_Lighting effects, particles and spells are lit by) is an HDR light too: it
+ * takes the imagespace sunlight scale like the sun. MEASURED in the real game (Sovngarde mist, MQSovngardeFog's
+ * clearskysovnfogfx512.nif under SovngardeDark, sunlight scale 3.85): `shp ... sun 1` turned the mist from 125,149,205 to
+ * 75,94,100 while the statue next to it stayed; unscaled, the mist was a dark film. Indoors the colour stays 1. */
 static void finish_light(OskEnvState *s, int legacy)
 {
     const f32 k = legacy ? 1.0f : s->image.sunlight_scale;
     for (int c = 0; c < 3; c++) s->sun_color[c] = s->sunlight[c] * k;
     if (!legacy && !s->interior) {
-        const f32 lum = luma(s->sun_color);
-        if (lum > 1.35f) {
-            const f32 ex = lum - 1.35f;
-            const f32 target = 1.35f + ex / (1.0f + ex * 0.90f);
-            const f32 sc = target / lum;
-            for (int c = 0; c < 3; c++) s->sun_color[c] *= sc;
-        }
+        hdr_knee(s->sun_color);
+        for (int c = 0; c < 3; c++) s->colors[OSK_WC_EFFECT_LIGHTING][c] *= k;
+        hdr_knee(s->colors[OSK_WC_EFFECT_LIGHTING]);
     }
 }
 
@@ -514,6 +525,7 @@ static void eval_effects(const OskEnvWeather *prev, const OskEnvWeather *cur, f3
     const f32 out = t >= 1.0f ? 0.0f : fade_out(prev->precip_end, t);
     s->rain = carry(cur->flags & OSK_WEATHERF_RAINY, prev->flags & OSK_WEATHERF_RAINY, in, out);
     s->snow = carry(cur->flags & OSK_WEATHERF_SNOW, prev->flags & OSK_WEATHERF_SNOW, in, out);
+    s->precip = carry(cur->precipitation != 0, prev->precipitation != 0, in, out);
     s->precipitation_form_id = (cur->precipitation && (in >= out || !prev->precipitation))
                                    ? cur->precipitation : (out > 0.0f ? prev->precipitation : 0);
 
@@ -1043,6 +1055,7 @@ int osk_env_set_exterior(OskEnv *env, u32 world_form_id)
     env->parent_world = w->parent;
     env->climate = w->climate ? find_id(env, env->hdr->climates, sizeof(OskEnvClimate), w->climate) : OSK_ENV_NONE;
     env->interior = OSK_ENV_NONE;
+    env->interior_region = 0;
     env->region = OSK_ENV_NONE;
     env->region_dirty = 1;
     env->slot = -1;
@@ -1057,6 +1070,25 @@ int osk_env_set_interior(OskEnv *env, u32 cell_form_id)
     env->interior = i;
     env->room = 0;
     env->room_snap = 1;
+    /* A cell that shows the sky (CELL DATA 0x80) takes its weather from its XCCM region, as Skyrim does: the Hall of
+     * Valor's windows show SovngardeIntWeather's SovngardeDark sky, not the weather outside the last door. The region
+     * stays until the next exterior (osk_env_set_position must not test the cell's own coordinates against it). */
+    const OskEnvInterior *in = TABLE(env, OskEnvInterior, interiors) + i;
+    env->interior_region = 0;
+    if ((in->flags & OSK_ENV_INTERIORF_SHOW_SKY) && in->sky_region) {
+        const OskEnvRegion *rg = TABLE(env, OskEnvRegion, regions);
+        for (u32 k = 0; k < env->hdr->regions.count; k++) {
+            if (rg[k].form_id != in->sky_region || !rg[k].chance_count) continue;
+            env->interior_region = 1;
+            env->region_dirty = 0;
+            if (env->region != k) {
+                env->region = k;
+                env->slot = -1; /* roll now, instantly: the door's load hides it */
+            }
+            if (!env->forced) select_weather(env);
+            break;
+        }
+    }
     return OSK_OK;
 }
 
@@ -1086,6 +1118,7 @@ void osk_env_set_position(OskEnv *env, f32 x, f32 y)
 {
     env->pos[0] = x;
     env->pos[1] = y;
+    if (env->interior != OSK_ENV_NONE && env->interior_region) return; /* the cell's XCCM region, not a polygon */
     if (fabsf(x - env->region_pos[0]) > REGION_RECHECK_UNITS || fabsf(y - env->region_pos[1]) > REGION_RECHECK_UNITS)
         env->region_dirty = 1;
 }

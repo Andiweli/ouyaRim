@@ -23,6 +23,7 @@
 #include <osk/records.h>
 #include <osk/records_ai.h>
 #include <osk/records_door.h>
+#include <osk/records_ext.h>
 #include <osk/records_quest.h>
 #include <osk/world.h>
 
@@ -13037,7 +13038,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     { /* Forward weather wind + precipitation + eased upward-ray roof occlusion to renderer (osk_gfx_set_weather). */
         static f32 s_cover;
         f32 target_cover = DR.interior ? 1.f : 0.f;
-        if (!DR.interior && A.col && (A.env_state.rain > 0.01f || A.env_state.snow > 0.01f)) {
+        if (!DR.interior && A.col && (A.env_state.rain > 0.01f || A.env_state.snow > 0.01f || A.env_state.precip > 0.01f)) {
             const f32 up[3] = {0.f, 0.f, 1.f};
             OskRayHit ch;
             if (osk_collision_raycast(A.col, F->view.cam_pos, up, 900.f, &ch) && !ch.terrain) target_cover = 1.f;
@@ -13050,6 +13051,18 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         F->weather_rain = (A.env_ok && !DR.interior) ? A.env_state.rain : 0.f;
         F->weather_snow = (A.env_ok && !DR.interior) ? A.env_state.snow : 0.f;
         F->weather_cover = s_cover;
+        { /* the weather's own particles (SPGD): Blackreach's floating spores, Sovngarde's stardust, light snow */
+            const u32 pf = (A.env_ok && !DR.interior) ? A.env_state.precipitation_form_id : 0;
+            const void *tab = pf ? osk_quest_app_table(OSK_FOURCC('S', 'P', 'G', 'D')) : NULL; /* kept once read */
+            const OskRecSpgd *g = tab ? (const OskRecSpgd *)osk_rec_find(tab, pf) : NULL;
+            F->weather_precip = g ? A.env_state.precip : 0.f;
+            F->weather_spgd_type = g ? (s32)g->type : -1;
+            F->weather_spgd[0] = g ? g->gravity_velocity : 0.f;
+            F->weather_spgd[1] = g ? g->particle_size_x : 0.f;
+            F->weather_spgd[2] = g ? g->particle_size_y : 0.f;
+            F->weather_spgd[3] = g ? (f32)g->box_size : 0.f;
+            F->weather_spgd[4] = g ? g->density : 0.f;
+        }
     }
     emit_frame();
     OSK_ZONE_END();
