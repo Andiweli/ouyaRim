@@ -539,8 +539,8 @@ static void mock_pl_draw(const OskDrawItem *it, const OskMeshHeader *h, u8 mask,
                 if (log) {
                     fprintf(stderr, "   lights:");
                     for (u32 q = 0; q < g_ls.n; q++)
-                        fprintf(stderr, " [%u %.0f %.0f %.0f r%.0f p%.2f fade%.2f]", q, (double)g_ls.x[q], (double)g_ls.y[q], (double)g_ls.z[q],
-                                (double)g_ls.r[q], (double)g_ls.peak[q], (double)g_ls.fade[q]);
+                        fprintf(stderr, " [%u %.0f %.0f %.0f r%.0f p%.2f fade%.2f age%.2f]", q, (double)g_ls.x[q], (double)g_ls.y[q], (double)g_ls.z[q],
+                                (double)g_ls.r[q], (double)g_ls.peak[q], (double)g_ls.fade[q], (double)g_ls.age[q]);
                     fprintf(stderr, "\n");
                 }
             }

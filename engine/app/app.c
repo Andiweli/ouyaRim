@@ -1808,6 +1808,13 @@ static void fill_interior_lighting(OskFrameView *v) {
     v->fog_max = L && L->fog_max > 0 ? L->fog_max : 1.f;
 }
 
+static f32 s_exp_probe[3] = {1.f, -1.f, 0.f}; /* osk_app_exposure_probe */
+void osk_app_exposure_probe(f32 out[3]) {
+    out[0] = A.env.exposure_scale > 0.f ? A.env.exposure_scale : 1.f;
+    out[1] = s_exp_probe[1];
+    out[2] = s_exp_probe[2];
+}
+
 /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
  * draw from up to 16 in view (up to 3 of them magic lights, app_magic.c). Default 1 since 2026-12-10 (the user: per pixel
  * up close, per vertex far away); 0 = the old frame-wide pick of 2 to 4 lights, which left most lamps dark. A light fades
@@ -1839,6 +1846,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     }
     v->light_sets = on != 0;
     v->light_set_count = 0;
+    for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = 1.f; /* magic and torch lights: settled */
     /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
      * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
     v->light_set_cap = (v->interior && cap != OSK_LSET_CAP_VERTEX && cap < 12u) ? 12u : cap;
@@ -1873,7 +1881,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
         }
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
-    v->light_set_count = osk_light_slots_update2(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set);
+    v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age);
     return copied;
 }
 
@@ -12777,6 +12785,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) s_last_luma = osk_gfx_screen_luma();
             shown = s_last_luma >= 0.f ? s_last_luma / (1.f - fade_now) : s_last_luma;
 #endif
+            s_exp_probe[1] = shown;
+            s_exp_probe[2] = (f32)F->view.light_set_count;
             if (shown >= 0.f) {
                 osk_env_measured(&A.env, &A.env_state, shown, dt);
             } else {
