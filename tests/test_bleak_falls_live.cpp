@@ -162,11 +162,17 @@ static bool fight(u32 ref, int max) {
         OskActorState a{};
         if (osk_quest_ref_dead(QS(), ref)) return true;
         if (!osk_actors_get(ref, &a)) { idle(10); continue; }
-        if (std::hypot(a.pos[0] - F->player_pos[0], a.pos[1] - F->player_pos[1]) > 170.f) { walk(a.pos[0], a.pos[1], 20, 160.f); continue; }
+        // a big body (the giant spider, radius 109) keeps the player further off than a man's: the blade still reaches it
+        const f32 near = 170.f + (a.cap_radius > 40.f ? a.cap_radius - 40.f : 0.f);
+        if (std::hypot(a.pos[0] - F->player_pos[0], a.pos[1] - F->player_pos[1]) > near) { walk(a.pos[0], a.pos[1], 20, near - 10.f); continue; }
         const f32 t[3] = {a.pos[0], a.pos[1], a.pos[2] + 40.f};
         aim(t, 30);
         press(OSK_BTN_R, 30);
     }
+    OskActorState a{};
+    if (!osk_quest_ref_dead(QS(), ref) && osk_actors_get(ref, &a)) // where it got to, for the log
+        std::printf("fight %x: alive at %.0f %.0f %.0f (combat %d moving %d radius %.0f), the player at %.0f %.0f %.0f\n", ref, a.pos[0], a.pos[1],
+                    a.pos[2], a.combat, a.moving, a.cap_radius, F->player_pos[0], F->player_pos[1], F->player_pos[2]);
     return osk_quest_ref_dead(QS(), ref);
 }
 static bool search(u32 ref) { // the body under the crosshair, Cross, everything into the pack (the transfer screen's "take all")
