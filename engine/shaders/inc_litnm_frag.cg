@@ -156,10 +156,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #elif defined(OSK_PL2)
     half3 direct;
     {
-        half d0 = dot(vL0, vL0);
-        half d1 = dot(vL1, vL1);
-        direct = (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0), (half)0.0)) +
-                 (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate((half)1.0 - d1) * rsqrt(max(d1, (half)0.0001)) * max(dot(n, vL1), (half)0.0));
+        half2 dd = half2(dot(vL0, vL0), dot(vL1, vL1));
+        half2 nd = max(half2(dot(n, vL0), dot(n, vL1)), (half2)0.0);
+        half2 k = saturate((half2)1.0 - dd) * rsqrt(max(dd, (half2)0.0001)) * nd;
+        direct = (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * k.x +
+                 (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * k.y;
     }
 #else
     half3 direct = (half3)0.0;
@@ -185,10 +186,11 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_PL2
     {
-        half d0 = dot(vL0.xyz, vL0.xyz);
-        half d1 = dot(vL1.xyz, vL1.xyz);
-        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0.xyz), (half)0.0));
-        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate((half)1.0 - d1) * rsqrt(max(d1, (half)0.0001)) * max(dot(n, vL1.xyz), (half)0.0));
+        half2 dd = half2(dot(vL0.xyz, vL0.xyz), dot(vL1.xyz, vL1.xyz));
+        half2 nd = max(half2(dot(n, vL0.xyz), dot(n, vL1.xyz)), (half2)0.0);
+        half2 k = saturate((half2)1.0 - dd) * rsqrt(max(dd, (half2)0.0001)) * nd;
+        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * k.x +
+                  (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * k.y;
     }
 #endif
 #endif
