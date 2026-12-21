@@ -594,16 +594,17 @@ static OskLsetKey draw_light_set(const OskLightSets *ls, const OskDrawItem *it, 
         return osk_lset_pick(ls, c, r < 0.0f ? 1e6f : r, 1, NULL);
     }
     r = osk_draw_world_sphere(it->world, d->sphere, c);
-    if (r < OSK_LBOX_MIN_R || !s_lbox_ok) return osk_lset_pick(ls, c, r, 0, NULL);
-    if (!osk_lset_hits(ls, c, r)) return 0;
+    const u32 mhit = osk_lset_hits(ls, c, r);
+    if (!mhit) return 0;
+    if (r < OSK_LBOX_MIN_R || !s_lbox_ok) return osk_lset_pick_masked(ls, mhit, c, r, 0, NULL);
     const u32 s = osk_lbox_find(&s_lbox, it->mesh, it->submesh);
     if (s == 0xFFFFu) {
         *box = LBOX_WANT;
-        return osk_lset_pick(ls, c, r, 0, NULL);
+        return osk_lset_pick_masked(ls, mhit, c, r, 0, NULL);
     }
     *box = (u16)(1u + s);
     const OskLightBoxDraw bx = {&s_lbox.e[s].b, it->world, m->pos_scale, m->pos_bias};
-    return osk_lset_pick(ls, c, r, 0, s_lbox.e[s].state == OSK_LBOX_READY ? &bx : NULL);
+    return osk_lset_pick_masked(ls, mhit, c, r, 0, s_lbox.tag[s].state == OSK_LBOX_READY ? &bx : NULL);
 }
 
 /* The frame's box builds, on a worker while the draws go out (osk_gfx_submit waits for it before it returns, so no mesh is
@@ -1962,9 +1963,10 @@ typedef struct PrepWorldCache {
     const f32 *world;
     OskGpuMesh mesh;
     f32 wx, wy, wz, sr_col0, d2;
+    f32 s_max, dist;
     f32 lod_k, lod_k_block;
     OskLsetKey actor_lkey;
-    u8 have_sp, have_k, have_kb, have_actor_lkey;
+    u8 have_sp, have_smax, have_dist, have_k, have_kb, have_actor_lkey;
     s8 sh_in, sun_in;
 } PrepWorldCache;
 
@@ -1972,7 +1974,7 @@ static inline void prep_wc_bind(PrepWorldCache *wc, const OskDrawItem *it) {
     if (wc->world != it->world || wc->mesh != it->mesh) {
         wc->world = it->world;
         wc->mesh = it->mesh;
-        wc->have_sp = wc->have_k = wc->have_kb = wc->have_actor_lkey = 0;
+        wc->have_sp = wc->have_smax = wc->have_dist = wc->have_k = wc->have_kb = wc->have_actor_lkey = 0;
         wc->sh_in = wc->sun_in = -1;
     }
 }
@@ -1986,29 +1988,42 @@ static inline void prep_wc_sphere(PrepWorldCache *wc, const OskDrawItem *it, con
         f32 sy = W[4] * cx + W[5] * cy + W[6] * cz + W[7];
         f32 sz = W[8] * cx + W[9] * cy + W[10] * cz + W[11];
         cx = sx; cy = sy; cz = sz;
-        f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
-        if (s2 > 0.0f) r *= sqrtf(s2);
+        f32 l0 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+        f32 l1 = W[1] * W[1] + W[5] * W[5] + W[9] * W[9];
+        f32 l2 = W[2] * W[2] + W[6] * W[6] + W[10] * W[10];
+        f32 sm = l0 > l1 ? l0 : l1;
+        if (l2 > sm) sm = l2;
+        if (l0 > 0.0f) {
+            f32 s0 = sqrtf(l0);
+            r *= s0;
+            wc->s_max = (sm == l0) ? s0 : sqrtf(sm);
+        } else {
+            wc->s_max = sqrtf(sm);
+        }
+    } else {
+        wc->s_max = 1.0f;
     }
+    wc->have_smax = 1;
     wc->wx = cx; wc->wy = cy; wc->wz = cz; wc->sr_col0 = r;
     f32 dx = cx - cam[0], dy = cy - cam[1], dz = cz - cam[2];
     wc->d2 = dx * dx + dy * dy + dz * dz;
     wc->have_sp = 1;
 }
 
+static inline f32 prep_wc_dist(PrepWorldCache *wc, const OskDrawItem *it, const GfxMeshObj *m, const f32 *cam) {
+    prep_wc_sphere(wc, it, m, cam);
+    if (!wc->have_dist) {
+        wc->dist = sqrtf(wc->d2);
+        wc->have_dist = 1;
+    }
+    return wc->dist;
+}
+
 static inline f32 prep_wc_lod_k(PrepWorldCache *wc, const OskDrawItem *it, const GfxMeshObj *m, const PrepCtx *c) {
     if (wc->have_k) return wc->lod_k;
-    prep_wc_sphere(wc, it, m, c->view->cam_pos);
-    f32 s = 1.0f;
-    const f32 *W = it->world;
-    if (W) {
-        f32 s2 = 0.0f;
-        for (int k = 0; k < 3; k++) {
-            f32 l2 = W[k] * W[k] + W[4 + k] * W[4 + k] + W[8 + k] * W[8 + k];
-            if (l2 > s2) s2 = l2;
-        }
-        s = sqrtf(s2);
-    }
-    f32 d = sqrtf(wc->d2) - (m->sphere[3] > 0.0f ? m->sphere[3] * s : 0.0f);
+    const f32 dist = prep_wc_dist(wc, it, m, c->view->cam_pos);
+    const f32 s = wc->s_max;
+    f32 d = dist - (m->sphere[3] > 0.0f ? m->sphere[3] * s : 0.0f);
     if (d < 1.0f) d = 1.0f;
     wc->lod_k = s * c->proj_scale / d;
     wc->have_k = 1;
@@ -2107,9 +2122,24 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
                         return 0;
                     }
                 }
-                f32 mc[3]; /* size on screen, at the mesh's distance */
-                const f32 mr = osk_lset_px_sphere(it->world, d->vb2 ? d->sphere : m->sphere, is_skinned_item(it, m), mc);
-                const f32 px = osk_lset_px(c->ls, key, mc, mr, c->view->cam_pos, c->proj_scale);
+                f32 px;
+                if (!d->vb2 && !is_skinned_item(it, m)) {
+                    const f32 dist = prep_wc_dist(wc, it, m, c->view->cam_pos);
+                    const f32 mr = m->sphere[3] * wc->s_max;
+                    f32 reach = 0.0f;
+                    for (OskLsetKey tk = key; tk; tk >>= 8) {
+                        const f32 q = c->ls->r[(u32)(tk & 255u) >> OSK_LSET_WSHIFT] *
+                                      (f32)(u32)(tk & OSK_LSET_WMAX) * (1.0f / (f32)OSK_LSET_WMAX);
+                        if (q > reach) reach = q;
+                    }
+                    f32 dd = dist - mr;
+                    if (dd < 1.0f) dd = 1.0f;
+                    px = (mr < reach ? mr : reach) * c->proj_scale / dd;
+                } else {
+                    f32 mc[3]; /* size on screen, at the mesh's distance */
+                    const f32 mr = osk_lset_px_sphere(it->world, d->vb2 ? d->sphere : m->sphere, is_skinned_item(it, m), mc);
+                    px = osk_lset_px(c->ls, key, mc, mr, c->view->cam_pos, c->proj_scale);
+                }
                 if (d->vb2) {
                     s_pi[i].plv = 1;
                     key = pv >= 0 ? key : 0;
@@ -2720,6 +2750,14 @@ static void gov_fade_update(const PrepCtx *c) {
     enum { GOV_LOCK_FRAMES = 90u, GOV_DROP_DWELL = 90u };
 
     for (u32 i = 0; i < c->n; i++) {
+        if (i + 4u < c->n && s_pi[i + 4u].rpx >= 0.0f && s_pi[i + 4u].tris &&
+            !(s_pi[i + 4u].rpx > 110.0f && s_pi[i + 4u].rpx > cull_px)) {
+            const OskDrawItem *it4 = &items[i + 4u];
+            if (it4->world) {
+                const u32 k4 = osk_meshlod_key(it4->world, it4->mesh) ^ ((u32)(it4->submesh + 1u) * 0x9E3779B1u);
+                __builtin_prefetch(&s_gov_vis[k4 & (GOV_VIS_SETS - 1u)]);
+            }
+        }
         s_gov_drop[i] = 0;
         s_gov_fade[i] = 255u;
         if (s_pi[i].rpx < 0.0f || !s_pi[i].tris) continue;

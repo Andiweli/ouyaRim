@@ -135,28 +135,40 @@ typedef struct OskLightBoxDraw {
     const f32 *W, *scale, *bias; /* the mesh's pos_scale, pos_bias */
 } OskLightBoxDraw;
 
-/* Squared world distance from the point L to the nearest box (0 = inside one). */
-static inline f32 osk_lbox_dist2(const OskLightBoxDraw *d, f32 lx, f32 ly, f32 lz) {
+/* Squared world distance from the point L to the nearest box (0 = inside one), given precomputed W column norm^2 and its reciprocal. */
+static inline f32 osk_lbox_dist2_inv(const OskLightBoxDraw *d, f32 s2, f32 inv_s2, f32 lx, f32 ly, f32 lz) {
     const f32 *W = d->W;
     f32 p[3] = {lx, ly, lz}, s = 1.0f;
     if (W) {
-        const f32 t[3] = {lx - W[3], ly - W[7], lz - W[11]};
-        const f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
         if (!(s2 > 1e-12f)) return 0.0f;
-        for (int c = 0; c < 3; c++) p[c] = (W[c] * t[0] + W[4 + c] * t[1] + W[8 + c] * t[2]) / s2;
+        const f32 t0 = lx - W[3], t1 = ly - W[7], t2 = lz - W[11];
+        p[0] = (W[0] * t0 + W[4] * t1 + W[8] * t2) * inv_s2;
+        p[1] = (W[1] * t0 + W[5] * t1 + W[9] * t2) * inv_s2;
+        p[2] = (W[2] * t0 + W[6] * t1 + W[10] * t2) * inv_s2;
         s = s2;
     }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t k0 = vdupq_n_f32(d->scale[0]), q0 = vdupq_n_f32(p[0] - d->bias[0]);
+    const float32x4_t k1 = vdupq_n_f32(d->scale[1]), q1 = vdupq_n_f32(p[1] - d->bias[1]);
+    const float32x4_t k2 = vdupq_n_f32(d->scale[2]), q2 = vdupq_n_f32(p[2] - d->bias[2]);
     float32x4_t best = vdupq_n_f32(3.4e38f);
     for (u32 i = 0; i < OSK_LBOX_N; i += 4) {
-        float32x4_t sum = vdupq_n_f32(0.0f);
-        for (int c = 0; c < 3; c++) {
-            const float32x4_t k = vdupq_n_f32(d->scale[c]), q = vdupq_n_f32(p[c] - d->bias[c]);
-            const float32x4_t lo = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[c] + i))), k);
-            const float32x4_t hi = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[c] + i))), k);
-            const float32x4_t e = vmaxq_f32(vmaxq_f32(vsubq_f32(lo, q), vsubq_f32(q, hi)), vdupq_n_f32(0.0f));
-            sum = vmlaq_f32(sum, e, e);
-        }
+        const float32x4_t lo0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[0] + i))), k0);
+        const float32x4_t hi0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[0] + i))), k0);
+        const float32x4_t e0 = vmaxq_f32(vmaxq_f32(vsubq_f32(lo0, q0), vsubq_f32(q0, hi0)), zero);
+        float32x4_t sum = vmulq_f32(e0, e0);
+
+        const float32x4_t lo1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[1] + i))), k1);
+        const float32x4_t hi1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[1] + i))), k1);
+        const float32x4_t e1 = vmaxq_f32(vmaxq_f32(vsubq_f32(lo1, q1), vsubq_f32(q1, hi1)), zero);
+        sum = vmlaq_f32(sum, e1, e1);
+
+        const float32x4_t lo2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->lo[2] + i))), k2);
+        const float32x4_t hi2 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vld1_s16(d->b->hi[2] + i))), k2);
+        const float32x4_t e2 = vmaxq_f32(vmaxq_f32(vsubq_f32(lo2, q2), vsubq_f32(q2, hi2)), zero);
+        sum = vmlaq_f32(sum, e2, e2);
+
         best = vminq_f32(best, sum);
     }
     float32x2_t m = vpmin_f32(vget_low_f32(best), vget_high_f32(best));
@@ -164,17 +176,33 @@ static inline f32 osk_lbox_dist2(const OskLightBoxDraw *d, f32 lx, f32 ly, f32 l
     return vget_lane_f32(m, 0) * s;
 #else
     f32 best = 3.4e38f;
+    const f32 q0 = p[0] - d->bias[0], q1 = p[1] - d->bias[1], q2 = p[2] - d->bias[2];
+    const f32 k0 = d->scale[0], k1 = d->scale[1], k2 = d->scale[2];
     for (u32 i = 0; i < OSK_LBOX_N; i++) {
-        f32 sum = 0.0f;
-        for (int c = 0; c < 3; c++) {
-            const f32 q = p[c] - d->bias[c], a = (f32)d->b->lo[c][i] * d->scale[c] - q, b = q - (f32)d->b->hi[c][i] * d->scale[c];
-            f32 e = a > b ? a : b;
-            if (e > 0.0f) sum += e * e;
-        }
+        f32 a0 = (f32)d->b->lo[0][i] * k0 - q0, b0 = q0 - (f32)d->b->hi[0][i] * k0;
+        f32 e0 = a0 > b0 ? a0 : b0;
+        f32 sum = e0 > 0.0f ? e0 * e0 : 0.0f;
+        f32 a1 = (f32)d->b->lo[1][i] * k1 - q1, b1 = q1 - (f32)d->b->hi[1][i] * k1;
+        f32 e1 = a1 > b1 ? a1 : b1;
+        if (e1 > 0.0f) sum += e1 * e1;
+        f32 a2 = (f32)d->b->lo[2][i] * k2 - q2, b2 = q2 - (f32)d->b->hi[2][i] * k2;
+        f32 e2 = a2 > b2 ? a2 : b2;
+        if (e2 > 0.0f) sum += e2 * e2;
         if (sum < best) best = sum;
     }
     return best * s;
 #endif
+}
+
+/* Squared world distance from the point L to the nearest box (0 = inside one). */
+static inline f32 osk_lbox_dist2(const OskLightBoxDraw *d, f32 lx, f32 ly, f32 lz) {
+    f32 s2 = 1.0f, inv_s2 = 1.0f;
+    if (d->W) {
+        s2 = d->W[0] * d->W[0] + d->W[4] * d->W[4] + d->W[8] * d->W[8];
+        if (!(s2 > 1e-12f)) return 0.0f;
+        inv_s2 = 1.0f / s2;
+    }
+    return osk_lbox_dist2_inv(d, s2, inv_s2, lx, ly, lz);
 }
 
 /* ---- cache: (mesh handle, submesh) -> boxes. Handles carry a generation, so an entry of a destroyed mesh is never found
@@ -197,11 +225,19 @@ typedef struct OskLightBoxReq { /* one build: filled by the game thread, run by 
     f32 scale[3];
 } OskLightBoxReq;
 
+/* Compact 8-byte lookup tag (512 entries = 4 KiB L1-resident; 8-slot probe fits in 1 single 64 B cache line). */
+typedef struct OskLightBoxTag {
+    u32 mesh;
+    u16 sub;
+    u8 state, pad;
+} OskLightBoxTag;
+
 typedef struct OskLightBoxCache {
     OskLightBoxEntry *e;
     OskLightBoxScratch *t;
     OskLightBoxReq req[OSK_LBOX_REQS];
     u32 nreq, req_tris, frame, built;
+    OskLightBoxTag tag[OSK_LBOX_CACHE];
 } OskLightBoxCache;
 
 /* Call once per frame on the game thread (no build running). Returns 0 without memory: the caller skips the cache. */
@@ -209,6 +245,7 @@ static inline int osk_lbox_begin(OskLightBoxCache *c, u32 frame) {
     c->nreq = c->req_tris = 0;
     c->frame = frame;
     if (c->e) return c->t != NULL;
+    memset(c->tag, 0, sizeof c->tag);
     c->e = (OskLightBoxEntry *)calloc(OSK_LBOX_CACHE, sizeof *c->e);
     c->t = c->e ? (OskLightBoxScratch *)malloc(sizeof *c->t) : NULL;
     return c->t != NULL;
@@ -220,6 +257,7 @@ static inline void osk_lbox_free(OskLightBoxCache *c) {
     c->t = NULL;
     c->e = NULL;
     c->nreq = c->req_tris = 0;
+    memset(c->tag, 0, sizeof c->tag);
 }
 static inline u32 osk_lbox_hash_(u32 mesh, u32 sub) { return (((mesh * 0x9E3779B1u) ^ (sub * 0x85EBCA77u)) >> 16) & (OSK_LBOX_CACHE - 1u); }
 
@@ -228,8 +266,8 @@ static inline u32 osk_lbox_find(const OskLightBoxCache *c, u32 mesh, u32 sub) {
     u32 h = osk_lbox_hash_(mesh, sub);
     for (u32 i = 0; i < OSK_LBOX_PROBE; i++) {
         const u32 s = (h + i) & (OSK_LBOX_CACHE - 1u);
-        const OskLightBoxEntry *e = &c->e[s];
-        if (e->state && e->mesh == mesh && e->sub == sub) return s;
+        const OskLightBoxTag *t = &c->tag[s];
+        if (t->state && t->mesh == mesh && t->sub == sub) return s;
     }
     return 0xFFFFu;
 }
@@ -240,14 +278,16 @@ static inline int osk_lbox_request(OskLightBoxCache *c, u32 mesh, u32 sub, const
     u32 h = osk_lbox_hash_(mesh, sub), pick = OSK_LBOX_CACHE, oldest = 0;
     for (u32 i = 0; i < OSK_LBOX_PROBE; i++) {
         const u32 s = (h + i) & (OSK_LBOX_CACHE - 1u);
-        OskLightBoxEntry *e = &c->e[s];
-        if (e->state && e->mesh == mesh && e->sub == sub) return 1;
-        const u32 age = e->state ? c->frame - e->frame : 0xFFFFFFFFu;
-        if (e->state != OSK_LBOX_QUEUED && age > oldest) { oldest = age; pick = s; }
+        OskLightBoxTag *t = &c->tag[s];
+        if (t->state && t->mesh == mesh && t->sub == sub) return 1;
+        const u32 age = t->state ? c->frame - c->e[s].frame : 0xFFFFFFFFu;
+        if (t->state != OSK_LBOX_QUEUED && age > oldest) { oldest = age; pick = s; }
     }
     if (pick == OSK_LBOX_CACHE || oldest < 2u) return 0; /* all in use now */
     OskLightBoxEntry *e = &c->e[pick];
+    OskLightBoxTag *t = &c->tag[pick];
     e->mesh = mesh; e->sub = (u16)sub; e->frame = c->frame; e->state = OSK_LBOX_QUEUED;
+    t->mesh = mesh; t->sub = (u16)sub; t->state = OSK_LBOX_QUEUED;
     OskLightBoxReq *r = &c->req[c->nreq++];
     r->slot = pick; r->vb = vb; r->ib = ib; r->stride = stride; r->vc = vc; r->ic = ic;
     memcpy(r->scale, scale, sizeof r->scale);
@@ -259,7 +299,9 @@ static inline void osk_lbox_run(OskLightBoxCache *c) {
     for (u32 i = 0; i < c->nreq; i++) {
         const OskLightBoxReq *r = &c->req[i];
         OskLightBoxEntry *e = &c->e[r->slot];
-        e->state = osk_lbox_build(&e->b, r->vb, r->stride, r->vc, r->ib, r->ic, r->scale, c->t) ? OSK_LBOX_READY : OSK_LBOX_NONE;
+        const u8 st = (u8)(osk_lbox_build(&e->b, r->vb, r->stride, r->vc, r->ib, r->ic, r->scale, c->t) ? OSK_LBOX_READY : OSK_LBOX_NONE);
+        e->state = st;
+        c->tag[r->slot].state = st;
         c->built++;
     }
     c->nreq = 0;

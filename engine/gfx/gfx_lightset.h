@@ -165,11 +165,15 @@ static inline u32 osk_lset_count(OskLsetKey key) {
     return n;
 }
 
-/* The set (key) of a draw with world bounding sphere (c, r); 0 = no point light reaches it. moving = its sphere changes
- * from frame to frame (actors). bx = the boxes around its triangles (a still draw; NULL = only the sphere is known). */
-static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f32 r, int moving, const OskLightBoxDraw *bx) {
-    u32 m = osk_lset_hits(s, c, r);
+/* The set (key) of a draw with precomputed hit mask `m` and world bounding sphere (c, r); 0 = no point light reaches it. */
+static inline OskLsetKey osk_lset_pick_masked(const OskLightSets *s, u32 m, const f32 c[3], f32 r, int moving,
+                                              const OskLightBoxDraw *bx) {
     if (!m) return 0;
+    f32 bx_s2 = 1.0f, bx_inv_s2 = 1.0f;
+    if (bx && bx->W) {
+        bx_s2 = bx->W[0] * bx->W[0] + bx->W[4] * bx->W[4] + bx->W[8] * bx->W[8];
+        bx_inv_s2 = bx_s2 > 1e-12f ? 1.0f / bx_s2 : 0.0f;
+    }
     f32 w[OSK_VIEW_LIGHTS], rv[OSK_VIEW_LIGHTS]; /* contribution, rank value; best rank first */
     u8 l[OSK_VIEW_LIGHTS];
     u32 n = 0;
@@ -177,9 +181,24 @@ static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f3
         const u32 i = (u32)__builtin_ctz(m);
         m &= m - 1u;
         f32 dx = c[0] - s->x[i], dy = c[1] - s->y[i], dz = c[2] - s->z[i];
-        const f32 dc = sqrtf(dx * dx + dy * dy + dz * dz);
+        f32 dc, d2;
+        if (bx) {
+            /* Test exact k-d box distance BEFORE sqrtf(dc2): ~80% of large-submesh sphere hits reject here! */
+            d2 = osk_lbox_dist2_inv(bx, bx_s2, bx_inv_s2, s->x[i], s->y[i], s->z[i]);
+            const f32 wi = s->peak[i] * (1.0f - d2 * s->ir2[i]);
+            if (wi <= s->eps) continue;
+            dc = sqrtf(dx * dx + dy * dy + dz * dz);
+            const f32 d = dc / (r + s->r[i]);
+            f32 v = (moving ? s->peak[i] : s->full[i]) * (1.0f - d * d);
+            if (!moving && s->fade[i] < 0.0f) v += 1e6f;
+            u32 j = n++;
+            for (; j > 0 && rv[j - 1] < v; j--) { rv[j] = rv[j - 1]; w[j] = w[j - 1]; l[j] = l[j - 1]; }
+            rv[j] = v; w[j] = wi; l[j] = (u8)i;
+            continue;
+        }
+        dc = sqrtf(dx * dx + dy * dy + dz * dz);
         f32 d = dc - r; /* nearest point of the draw (the shader's 1 - d^2 / R^2) */
-        const f32 d2 = bx ? osk_lbox_dist2(bx, s->x[i], s->y[i], s->z[i]) : d > 0.0f ? d * d : 0.0f;
+        d2 = d > 0.0f ? d * d : 0.0f;
         const f32 wi = s->peak[i] * (1.0f - d2 * s->ir2[i]);
         if (wi <= s->eps) continue;
         /* rank: distance to the centre, so the lamps in the middle of a large draw come first. A still draw ranks a
@@ -228,6 +247,12 @@ static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f3
         if (by[i]) { key |= (OskLsetKey)((i << OSK_LSET_WSHIFT) | by[i]) << sh; sh += 8; }
     }
     return key;
+}
+
+/* The set (key) of a draw with world bounding sphere (c, r); 0 = no point light reaches it. moving = its sphere changes
+ * from frame to frame (actors). bx = the boxes around its triangles (a still draw; NULL = only the sphere is known). */
+static inline OskLsetKey osk_lset_pick(const OskLightSets *s, const f32 c[3], f32 r, int moving, const OskLightBoxDraw *bx) {
+    return osk_lset_pick_masked(s, osk_lset_hits(s, c, r), c, r, moving, bx);
 }
 
 /* The same set at `level` (0..1) of its brightness; 0 = nothing left. */
