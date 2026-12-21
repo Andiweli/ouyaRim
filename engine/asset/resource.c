@@ -45,7 +45,8 @@ enum {
     F_HDR_KNOWN = 1u << 4,
     F_IN_CACHE = 1u << 5,    /* in the per-type LRU cache list (refcount 0, resident) */
     F_DIRTY = 1u << 6,       /* texture gpu handle changed this update (rebind dependents) */
-    F_MEMORY = 1u << 7       /* mesh: created from caller memory (T-CHARGEN); freed on the last release, never cached */
+    F_MEMORY = 1u << 7,      /* mesh: created from caller memory (T-CHARGEN); freed on the last release, never cached */
+    F_PEND_UPG = 1u << 8     /* in pending[] as a resident texture upgrade (tracked by R.pending_upg_count) */
 };
 
 typedef struct ResMeta {
@@ -99,9 +100,9 @@ typedef struct ResSlot {
     u32 wait_frames;
     u16 gen;
     u16 tex_hdr;       /* header pool index + 1 */
+    u16 flags;
     u8 type;
     u8 state;
-    u8 flags;
     u8 first_mip;      /* resident base mip */
     u8 pend_first_mip; /* first mip of the outstanding read */
     u8 ready;          /* mesh/terrain: OSK_RES_DRAW_* of the resident payload (draw gate, T-S1) */
@@ -119,6 +120,8 @@ typedef struct ResSlot {
     u32 io_btr_count;
     u8 *io_skin_mw;    /* IO-thread pre-scanned max_weights (2 or 4) per submesh for <=4-bone skinned meshes */
     u32 io_skin_mw_count;
+    void *io_skin_vb;  /* IO-thread malloc'd cached bind-pose VB copy for CPU skinning (claimed by mesh_create) */
+    u32 io_skin_vb_bytes;
     u8 io_occ_done;    /* 1 = IO-thread hook ran on cached staging buffer (main thread skips CDRAM read) */
     u8 dep_overflow;   /* 1 = dep edge pool exhausted when added (forces with_deps[] fallback until removed) */
 } ResSlot;
@@ -141,6 +144,8 @@ typedef struct ResState {
     u32 free_head;
     u32 *pending;
     u32 pending_count;
+    u32 pending_upg_count; /* subset of pending[] that are resident texture upgrades */
+    u32 upg_stall_frame;   /* R.frame + 1 of last resident texture upgrade budget stall (0 = none; cleared on any free) */
     u32 pending_type[OSK_RES_TYPE_COUNT]; /* per-type pending counts so blocked passes skip immediately */
     u32 *with_deps; /* resident meshes/terrain with dependency lists (rebind scan) */
     u64 *with_deps_bloom; /* 2-hash 64-bit bloom of dep slot indices, parallel to with_deps[] */
@@ -258,6 +263,10 @@ static void pending_add(u32 idx) {
     ResSlot *s = &R.slots[idx];
     if (s->flags & F_PENDING) return;
     s->flags |= F_PENDING;
+    if (s->state == OSK_RES_RESIDENT && s->type == OSK_RES_TEXTURE) {
+        s->flags |= F_PEND_UPG;
+        R.pending_upg_count++;
+    }
     s->pend_pos = R.pending_count;
     R.pending[R.pending_count++] = idx;
     R.pending_type[s->type]++;
@@ -269,7 +278,11 @@ static void pending_remove(u32 idx) {
     u32 last = R.pending[--R.pending_count];
     R.pending[s->pend_pos] = last;
     R.slots[last].pend_pos = s->pend_pos;
-    s->flags &= (u8)~F_PENDING;
+    if (s->flags & F_PEND_UPG) {
+        s->flags &= (u16)~F_PEND_UPG;
+        R.pending_upg_count--;
+    }
+    s->flags &= (u16)~F_PENDING;
     R.pending_type[s->type]--;
 }
 
@@ -420,7 +433,7 @@ static void lru_remove(u32 idx) {
     else R.lru_head[t] = s->lru_next;
     if (s->lru_next != NONE) R.slots[s->lru_next].lru_prev = s->lru_prev;
     else R.lru_tail[t] = s->lru_prev;
-    s->flags &= (u8)~F_IN_CACHE;
+    s->flags &= (u16)~F_IN_CACHE;
 }
 
 /* ---------------- slot lifetime ---------------- */
@@ -428,7 +441,7 @@ static void tex_hdr_free(ResSlot *s) {
     if (!s->tex_hdr) return;
     R.tex_hdr_free[R.tex_hdr_free_count++] = (u16)(s->tex_hdr - 1);
     s->tex_hdr = 0;
-    s->flags &= (u8)~F_HDR_KNOWN;
+    s->flags &= (u16)~F_HDR_KNOWN;
 }
 
 static void slot_free(u32 idx) {
@@ -621,7 +634,7 @@ static int cancel_read(u32 idx) {
     s->pend_bytes = 0;
     s->lod_stage = 0;
     if (s->flags & F_UPGRADING) R.upg_in_flight--;
-    s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
+    s->flags &= (u16)~(F_HDR_PENDING | F_UPGRADING);
     return 1;
 }
 
@@ -634,12 +647,13 @@ static void unload_resident(u32 idx) {
     ts->resident_count--;
     s->gpu = 0;
     s->bytes = 0;
-    s->flags &= (u8)~(F_TAIL | F_DIRTY);
+    s->flags &= (u16)~(F_TAIL | F_DIRTY);
     s->ready = OSK_RES_DRAW_NONE;
     with_deps_remove(idx);
     unready_remove(idx);
     dg_remove(idx);
     meta_free(s);
+    R.upg_stall_frame = 0; /* freed resident bytes may unblock pending texture upgrades */
 }
 
 void osk_res_release(OskResHandle h) {
@@ -950,8 +964,10 @@ static void slot_free_io(ResSlot *s) {
     if (s->io_occ) { oskshim_free(s->io_occ); s->io_occ = NULL; }
     if (s->io_btr_cells) { oskshim_free(s->io_btr_cells); s->io_btr_cells = NULL; }
     if (s->io_skin_mw) { oskshim_free(s->io_skin_mw); s->io_skin_mw = NULL; }
+    if (s->io_skin_vb) { free(s->io_skin_vb); s->io_skin_vb = NULL; }
     s->io_btr_count = 0;
     s->io_skin_mw_count = 0;
+    s->io_skin_vb_bytes = 0;
     s->io_occ_done = 0;
 }
 
@@ -966,17 +982,20 @@ static void create_with_deps(u32 idx) {
     u32 gpu;
     if (s->type == OSK_RES_MESH) {
         build_mesh_textures(s->meta);
-        if (s->io_btr_cells || s->io_skin_mw) {
+        if (s->io_btr_cells || s->io_skin_mw || s->io_skin_vb) {
             R.cur_io_hint.btr_cells = s->io_btr_cells;
             R.cur_io_hint.btr_cell_count = s->io_btr_count;
             R.cur_io_hint.skin_mw = s->io_skin_mw;
             R.cur_io_hint.skin_mw_count = s->io_skin_mw_count;
+            R.cur_io_hint.skin_vb_ptr = &s->io_skin_vb;
+            R.cur_io_hint.skin_vb_bytes = s->io_skin_vb_bytes;
             R.has_io_hint = 1;
         }
         gpu = R.gpu->mesh_create(R.gpu->user, s->cookie, R.mat_scratch);
         R.has_io_hint = 0;
         if (s->io_btr_cells) { oskshim_free(s->io_btr_cells); s->io_btr_cells = NULL; s->io_btr_count = 0; }
         if (s->io_skin_mw) { oskshim_free(s->io_skin_mw); s->io_skin_mw = NULL; s->io_skin_mw_count = 0; }
+        if (s->io_skin_vb) { free(s->io_skin_vb); s->io_skin_vb = NULL; s->io_skin_vb_bytes = 0; }
     } else {
         OskGpuTexture lt[4][5];
         build_terrain_textures(s->meta, lt);
@@ -1773,6 +1792,28 @@ static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
             }
 #ifdef __vita__
             const OskMaterial *mats = (const OskMaterial *)(pl + h->material_offset);
+            /* 1b. Pre-copy bind-pose vertex buffer for CPU skinning from cached IO buffer (eliminates 0.9..1.4 ms
+             * uncached CDRAM read on Core 0 inside api_mesh_create). Claimed by api_mesh_create or freed if unused. */
+            if (h->vertex_format == OSK_VF_SKINNED && h->vertex_count && h->vertex_stride == 32u) {
+                int want_cskin = (h->material_count == 0);
+                for (u32 mi = 0; mi < h->material_count && !want_cskin; mi++) {
+                    const OskMaterial *mt = &mats[mi];
+                    if ((mt->flags & (OSK_MAT_EFFECT | OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_SKY | OSK_MAT_REFRACTION)) ||
+                        mt->shader_class == OSK_SHADER_FACEGEN || mt->shader_class == OSK_SHADER_SKIN ||
+                        mt->shader_class == OSK_SHADER_EYE || mt->shader_class == OSK_SHADER_EFFECT)
+                        continue;
+                    want_cskin = 1;
+                }
+                if (want_cskin) {
+                    const u32 vb_bytes = h->vertex_count * h->vertex_stride;
+                    void *cvb = malloc(vb_bytes);
+                    if (cvb) {
+                        memcpy(cvb, pl + h->vertex_offset, vb_bytes);
+                        s->io_skin_vb = cvb;
+                        s->io_skin_vb_bytes = vb_bytes;
+                    }
+                }
+            }
             /* 2. Bucket L4 .btr terrain LOD triangles into 4x4 cell index runs IN PLACE in cached S.bounce BEFORE
              * copying to CDRAM -> eliminates 2.6..3.4 ms uncached CDRAM read+bucket+write on Core 0! */
             if (!osk_mesh_cell_table(h, size) && h->reserved[1] == 0 && h->vertex_format == OSK_VF_STATIC &&
@@ -1927,7 +1968,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     int hdr = (s->flags & F_HDR_PENDING) != 0;
     int upgrade = (s->flags & F_UPGRADING) != 0;
     if (upgrade) R.upg_in_flight--;
-    s->flags &= (u8)~(F_HDR_PENDING | F_UPGRADING);
+    s->flags &= (u16)~(F_HDR_PENDING | F_UPGRADING);
     const u8 lod_stage = s->lod_stage;
     s->lod_stage = 0;
 
@@ -2012,7 +2053,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
                 s->bytes = s->pend_bytes;
                 s->first_mip = s->pend_first_mip; /* progressive upgrades may stop above level 0 */
                 if (!s->first_mip) {
-                    s->flags &= (u8)~F_TAIL;
+                    s->flags &= (u16)~F_TAIL;
                     R.stats.tex_tail_resident--;
                 }
                 mark_dirty(idx);
@@ -2405,6 +2446,7 @@ static u32 downgrade_lowest(f32 below, u32 need) {
         dg_remove(cand[c]);
         mark_dirty(cand[c]);
     }
+    if (freed) R.upg_stall_frame = 0;
     return freed;
 }
 
@@ -2642,6 +2684,8 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->io_btr_count = 0;
     s->io_skin_mw = NULL;
     s->io_skin_mw_count = 0;
+    s->io_skin_vb = NULL;
+    s->io_skin_vb_bytes = 0;
     s->io_occ_done = 0;
     OskStreamIoHook io_hook = NULL;
     if (!upgrade && s->type == OSK_RES_MESH) io_hook = res_io_hook_mesh;
@@ -2736,7 +2780,7 @@ static void rebind_dirty(void) {
     }
     for (u32 i = 0; i < R.dirty_count; i++) {
         const u32 di = R.dirty[i];
-        R.slots[di].flags &= (u8)~F_DIRTY;
+        R.slots[di].flags &= (u16)~F_DIRTY;
         R.dirty_bits[di >> 5] &= ~(1u << (di & 31u));
     }
     R.dirty_count = 0;
@@ -2794,25 +2838,28 @@ void osk_res_update(void) {
     /* upgrades may use more slots while nothing waits to become drawable: with 4 the card idles between updates and up
      * to a hundred objects kept their low mips for seconds */
     u32 upg_cap = R.cfg.max_upgrades_in_flight;
-    if (upg_cap && upg_cap < R.cfg.max_upgrades_idle && R.in_flight == R.upg_in_flight) {
-        u32 i = 0;
-        while (i < R.pending_count && R.slots[R.pending[i]].state == OSK_RES_RESIDENT) i++;
-        if (i == R.pending_count) upg_cap = R.cfg.max_upgrades_idle;
+    if (upg_cap && upg_cap < R.cfg.max_upgrades_idle && R.in_flight == R.upg_in_flight &&
+        R.pending_count == R.pending_upg_count) {
+        upg_cap = R.cfg.max_upgrades_idle;
     }
+    const int upg_stalled = R.upg_stall_frame && (R.frame + 1u - R.upg_stall_frame) < 16u;
     const f32 inv_decay = R.cfg.stale_decay_frames > 0.0f ? 1.0f / R.cfg.stale_decay_frames : 0.0f;
     for (u32 pass = 0; pass < OSK_RES_TYPE_COUNT && k && R.pending_count; pass++) {
         u32 avail = 0;
         for (u32 t = 0; t < OSK_RES_TYPE_COUNT; t++)
             if (!(blocked & (1u << t))) avail += R.pending_type[t];
         if (!avail) break;
+        const int upg_full = (upg_cap && R.upg_in_flight >= upg_cap) || upg_stalled;
+        const int skip_upg = upg_full || (blocked & (1u << OSK_RES_TEXTURE)) != 0;
+        const int prune_upg = !skip_upg || (R.frame & 15u) == 0u;
+        /* When only resident texture upgrades remain pending and upgrades are full/stalled, skip the O(pending) scan
+         * except on periodic prune frames (unloaded meshes/textures/terrain still issue immediately on frame 0). */
+        if (skip_upg && !prune_upg && R.pending_count == R.pending_upg_count) break;
         const u32 blocked_before = blocked;
         u32 issued = 0;
         u32 top[MAX_ISSUE];
         f32 topp[MAX_ISSUE];
         u32 n = 0;
-        const int upg_full = upg_cap && R.upg_in_flight >= upg_cap;
-        const int skip_upg = upg_full || (blocked & (1u << OSK_RES_TEXTURE)) != 0;
-        const int prune_upg = !skip_upg || (R.frame & 7u) == 0u;
         for (u32 i = 0; i < R.pending_count;) {
             u32 idx = R.pending[i];
             ResSlot *ps = &R.slots[idx];
@@ -2855,8 +2902,12 @@ void osk_res_update(void) {
             u32 type = R.slots[top[i]].type;
             if (blocked & (1u << type)) continue;
             if (R.slots[top[i]].state == OSK_RES_RESIDENT && upg_cap && R.upg_in_flight >= upg_cap) continue;
+            const int was_upg = (R.slots[top[i]].state == OSK_RES_RESIDENT && type == OSK_RES_TEXTURE);
             int r = issue(top[i], &evictions_left);
-            if (r == 0) blocked |= 1u << type;
+            if (r == 0) {
+                blocked |= 1u << type;
+                if (was_upg) R.upg_stall_frame = R.frame + 1u;
+            }
             issued += r > 0;
         }
         k -= issued < k ? issued : k;

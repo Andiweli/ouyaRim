@@ -1128,9 +1128,15 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
         if (want_cskin) {
             u32 vb_bytes = h->vertex_count * h->vertex_stride;
-            void *cvb = malloc(vb_bytes);
+            void *cvb = NULL;
+            if (io_hint && io_hint->skin_vb_ptr && *io_hint->skin_vb_ptr && io_hint->skin_vb_bytes == vb_bytes) {
+                cvb = *io_hint->skin_vb_ptr;
+                *io_hint->skin_vb_ptr = NULL;
+            } else {
+                cvb = malloc(vb_bytes);
+                if (cvb) memcpy(cvb, base + h->vertex_offset, vb_bytes);
+            }
             if (cvb) {
-                memcpy(cvb, base + h->vertex_offset, vb_bytes);
                 m->cpu_skin_vb = cvb;
                 m->cpu_skin_vb_bytes = vb_bytes;
                 g_gfx.cskin_bind_bytes += vb_bytes;

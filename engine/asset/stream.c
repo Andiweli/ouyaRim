@@ -299,6 +299,9 @@ static void io_thread(void *arg) {
         OskShimFile *file = r->file;
         u32 span = (u32)(hi - lo);
         const int use_bounce = (n > 1) || (r->io_hook != NULL && S.bounce != NULL && span <= S.cfg.coalesce_max);
+        /* Stage >coalesce_max hooked single reads (e.g. 512..2048 KB meshes) through a temporary cached buffer on the
+         * IO thread so io_hook still runs in cached RAM instead of falling back to uncached CDRAM on Core 0. */
+        const int want_tmp_stage = !use_bounce && n == 1 && r->io_hook != NULL && span <= (2u << 20);
         u8 *dst = use_bounce ? S.bounce : (u8 *)r->dst;
         u32 delay = S.cfg.debug_read_delay_us;
         int seq = S.last_file == (const void *)file && S.last_end == lo;
@@ -311,21 +314,26 @@ static void io_thread(void *arg) {
         }
         oskshim_mutex_unlock(&S.lock);
 
+        u8 *tmp_stage = want_tmp_stage ? (u8 *)oskshim_alloc(span) : NULL;
+        if (tmp_stage) dst = tmp_stage;
+
         u64 t0 = oskshim_time_us();
         if (delay) oskshim_sleep_us(delay);
         s64 got = oskshim_file_read_at(file, dst, span, lo);
-        if (use_bounce && got == (s64)span) {
+        if ((use_bounce || tmp_stage) && got == (s64)span) {
             /* split the staged read back to the requests (and run optional cached-RAM IO hooks before writing CDRAM);
              * a request cancelled meanwhile gets no hook and no copy, its callback says CANCELLED */
+            u8 *stage_base = use_bounce ? S.bounce : tmp_stage;
             for (u32 m = 0; m < n; m++) {
                 StreamReq *q = &S.reqs[members[m]];
                 if (!atomic_load_explicit(&q->cancelled, memory_order_acquire)) {
-                    u8 *src = S.bounce + (q->offset - lo);
+                    u8 *src = stage_base + (q->offset - lo);
                     if (q->io_hook) q->io_hook(q->io_user, src, q->size);
                     memcpy(q->dst, src, q->size);
                 }
             }
         }
+        if (tmp_stage) oskshim_free(tmp_stage);
         u64 t1 = oskshim_time_us();
         if (sim_us) {
             /* storage model: pad the read to the modelled media time. T-R2: on a deadline clock, so sleep overshoot

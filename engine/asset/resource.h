@@ -272,6 +272,8 @@ typedef struct OskResMeshIoHint {
     u32 btr_cell_count;
     const u8 *skin_mw;       /* u8[skin_mw_count] pre-scanned max_weights (2 or 4, 0 = unscanned) */
     u32 skin_mw_count;
+    void **skin_vb_ptr;      /* malloc'd bind-pose VB copy from cached IO buffer; renderer claims by nulling *skin_vb_ptr */
+    u32 skin_vb_bytes;
 } OskResMeshIoHint;
 const OskResMeshIoHint *osk_res_mesh_io_hint(void);
 
