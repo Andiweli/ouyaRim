@@ -5953,6 +5953,23 @@ static void cb_autoplay(OskInput *in, f32 dt) {
         OSK_LOGI("combat: autoplay target %08x at %.0f u (player %.0f %.0f %.0f)", (unsigned)CB.cap_ref[best], (double)d,
                  (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
     if (d > osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.8f + CB.caps[best].radius) { in->ly = d > 600.f ? 1.f : 0.6f; return; }
+    if (s_bot) { /* the test player does not swing through a friend standing in front (MQ203 70: Esbern stepped between him
+                  * and a skeever, took the blows, and fought him for 150 s): a step aside first */
+        const f32 reach = osk_pcombat_reach(&CB.pc, &CB.gmst) + 40.f;
+        for (u32 j = 0; j < CB.cap_n; j++) {
+            const OskCombatant *o = osk_combatant_get(CB.cap_ref[j]);
+            if ((int)j == best || !o || (o->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_HOSTILE))) continue;
+            const f32 ox = CB.caps[j].feet[0] - A.player.pos[0], oy = CB.caps[j].feet[1] - A.player.pos[1], od = sqrtf(ox * ox + oy * oy);
+            f32 oh = atan2f(ox, oy) - A.camera.yaw;
+            while (oh > 3.14159265f) oh -= 6.28318531f;
+            while (oh < -3.14159265f) oh += 6.28318531f;
+            /* (the swing's arc is wide: Esbern a little to one side took four blows in the Ratway, MQ203 10, and fought him) */
+            if (od < reach + CB.caps[j].radius + 60.f && od <= d + 60.f && fabsf(oh) < 1.2f && fabsf(CB.caps[j].feet[2] - A.player.pos[2]) < 150.f) {
+                in->lx = oh > 0.f ? -1.f : 1.f;
+                return;
+            }
+        }
+    }
     CB.auto_atk_t += dt;
     if (CB.auto_atk_t > 1.1f) { /* every 3rd swing is a power attack (hold) */
         static u32 k;
@@ -6992,6 +7009,15 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
     /* simulated off-screen: where the simulation has it (it used to be put "here", so a quest marker for
      * someone in another town pointed at a spot in the player's own cell) */
     if (!osk_actors_get(ref, &as) || !(as.world || as.cell)) return 0;
+    /* ... but where a script has put him in another place since, the quest's record has him, as the cell loader does (MQ301
+     * 25: Arngeir, put in the courtyard by MQ206's end, was "at" his schedule's spot in High Hrothgar, but the hall came up
+     * without him; the run went in and out of the door between them for 300 s) */
+    {
+        const OskQuestSys *qs = osk_quest_app_sys();
+        f32 mp[3];
+        u32 mw = 0, mc = 0;
+        if (qs && osk_quest_ref_moved(qs, ref, mp, NULL, &mw, &mc) && (mc ? mc != as.cell : (as.cell || mw != as.world))) return 0;
+    }
     memcpy(pos, as.pos, sizeof as.pos);
     *world = as.cell ? 0 : as.world;
     *cell = as.cell;
@@ -12714,7 +12740,8 @@ static void mq_force(OskQuestSys *qs, u32 q) {
     con_complete_quest(NULL, id);
 }
 static int mq_superseded(OskQuestSys *qs, const OskQuestTarget *t, u32 n, u32 i);
-static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target */
+static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target, talked, or saw a scene of whom it talked to */
+static u32 s_mq_talked;   /* the last one it talked to */
 static void mq_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     MQ.shot = 0;
@@ -12723,6 +12750,21 @@ static void mq_frame(f32 dt) {
     s_immortal = 1;
     if (MQ.since < MQ_STUCK_S - 30.f && MQ.since + dt >= MQ_STUCK_S - 30.f) MQ.nearly++;
     MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt, s_mq_nearer_t += dt;
+    if (s_mq_talked && osk_quest_actor_in_scene(qs, s_mq_talked)) s_mq_nearer_t = 0.f; /* (Urag fetching the books, MQ205 50) */
+    { /* a fight is on the way too, five minutes of it at most (MQ203 10: thugs at the Ratway's last door held the run
+       * 87 s, MQ205 80: Alftand's Sphere Guardian 120 s; the stall timer called both stuck) */
+        static f32 fight_t;
+        const int foe = bot_foe();
+        fight_t = foe ? fight_t + dt : fight_t > 0.25f * dt ? fight_t - 0.25f * dt : 0.f;
+        if (foe && fight_t < 300.f) s_mq_nearer_t = 0.f;
+    }
+    { /* a scene of the main quest waits on someone walking to it from far off: the run waits, as a player would, 20
+       * minutes at most (Esbern from Riverwood to Karthspire's seal, MQ203 140) */
+        static f32 waited, last_since;
+        if (MQ.since + 0.5f < last_since) waited = 0.f; /* (a new stage) */
+        if (osk_quest_scene_walker_coming(qs, k_mq, OSK_ARRAY_COUNT(k_mq)) && waited < 1200.f) waited += dt, MQ.since -= dt, s_mq_nearer_t = 0.f;
+        last_since = MQ.since;
+    }
     /* progress */
     u32 sig = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_mq); i++) {
@@ -12773,6 +12815,7 @@ static void mq_frame(f32 dt) {
                 osk_dialogue_leave();
             } else {
                 MQ.said[MQ.nsaid++ % 16] = v->choice_topic[pick];
+                s_mq_nearer_t = 0.f, s_mq_talked = v->speaker; /* a conversation is the way on (stall timer) */
                 OSK_LOGI("mq: to %08x (%s): \"%s\" (topic %08x)", (unsigned)v->speaker, v->speaker_name ? v->speaker_name : "?",
                          v->choices[pick] ? v->choices[pick] : "", (unsigned)v->choice_topic[pick]);
                 osk_dialogue_choose((u32)pick);
@@ -12968,7 +13011,8 @@ static void mq_frame(f32 dt) {
     /* stuck: five minutes on a stage, and not a step nearer the target for the last minute and a half (the way to Vekel
      * through the Ratway, a fight in every room, took longer: MQ202 20 was forced as he came in sight of him); ten
      * minutes whatever */
-    if (MQ.since > MQ_STUCK_S && (s_mq_nearer_t > 90.f || MQ.since > 2.f * MQ_STUCK_S)) {
+    if (MQ.since > MQ_STUCK_S && (s_mq_nearer_t > 90.f || MQ.since > 4.f * MQ_STUCK_S)) { /* (on the way, 20 minutes: Alftand,
+                                                                                             * Blackreach and the Tower of Mzark) */
         const u32 q = mq_current(qs);
         OskQuestTarget t[8];
         const u32 n = osk_quest_active_targets(qs, t, 8);
@@ -13027,7 +13071,8 @@ static void mq_frame(f32 dt) {
         const f32 fx = go->pos[0] - A.player.pos[0], fy = go->pos[1] - A.player.pos[1];
         OskQuestAiDirective fd;
         if (go->alias_ref && !DR.interior && fx * fx + fy * fy < 20000.f * 20000.f && osk_quest_ai_directive(qs, go->alias_ref, &fd) &&
-            fd.fly != OSK_QAI_FLY_NONE)
+            fd.fly != OSK_QAI_FLY_NONE && fd.fly != OSK_QAI_FLY_SITS) /* (one sitting on his rock does not: Paarthurnax on the
+                                                                          * summit, MQ205 10, the run stood under it 300 s) */
             MQ_HOLD(1, "the target flies");
         /* not there yet (Odahviing until called); a thing made at run time in a chest counts as disabled too (MQ201's
          * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
@@ -13067,10 +13112,22 @@ static void mq_frame(f32 dt) {
     const f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
     if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
-    MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f;
+    MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f; /* (carried on: a fresh start, MQ205 80
+                                                                                              * was called stuck at Alftand's door) */
     OSK_LOGW("mq: TRAVEL to %s obj %u ref %08x (%.0f %.0f %.0f) world %08x cell %08x, %.0f away%s%s (travels %u)", osk_quest_edid(qs, go->quest),
              (unsigned)go->objective, (unsigned)go->alias_ref, (double)at[0], (double)at[1], (double)at[2], (unsigned)w, (unsigned)c, (double)d,
              routed ? ", the way's next door" : ", no way there", far ? "" : slow ? ", no nearer for 150 s" : ", no path for 30 s", (unsigned)MQ.travels);
+    const u32 via = go->door ? go->door : go->alias_ref; /* (the target may be the door itself: alftand01to02New) */
+    if (routed && via) { /* the way's next door: through it, not put down beside it (Alftand's lift door, MQ205 80: set
+                          * 150 units off it he fell through the floor there, again and again) */
+        const f32 o[3] = {p[0], p[1], p[2] + 200.f}, down[3] = {0.f, 0.f, -1.f};
+        const OskDoorLink *l = osk_world_pick_door(o, down, 500.f, NULL, NULL, NULL);
+        if (l && l->ref_form_id == via && door_go(l)) {
+            OSK_LOGW("mq: TRAVEL through door %08x", (unsigned)via);
+            BOT.n = 0;
+            return;
+        }
+    }
     if (!mq_go(at, atan2f(dx, dy), w, c)) OSK_LOGW("mq: travel refused");
     BOT.n = 0;
 }
@@ -13175,6 +13232,15 @@ static void bot_frame(f32 dt) {
         u32 n = osk_quest_active_targets(qs, t, 16);
         BOT.plan_t = 1.f;
         BOT.have = 0;
+        for (u32 i = 0; MQ.on && !DR.interior && i < n; i++) { /* one standing in sight outside: to him, not round by the doors
+                                                                * (MQ204 135: Paarthurnax down on the summit, 1700 units off;
+                                                                * the way went down to High Hrothgar's door and in) */
+            OskActorState la;
+            if (!t[i].alias_ref || !t[i].door || !osk_actors_get_loaded(t[i].alias_ref, &la) || la.dead) continue;
+            if (hypotf(la.pos[0] - A.player.pos[0], la.pos[1] - A.player.pos[1]) > 3000.f || fabsf(la.pos[2] - A.player.pos[2]) > 600.f) continue;
+            memcpy(t[i].pos, la.pos, 12);
+            t[i].door = 0, t[i].in_player_space = 1, t[i].world = DR.cur_world, t[i].cell = 0;
+        }
         const char *pick = getenv("OSK_BOT");
         int only_mq = 0;
         for (u32 i = 0; MQ.on && i < n; i++) only_mq |= t[i].in_player_space && mq_quest(qs, t[i].quest);
@@ -13228,6 +13294,52 @@ static void bot_frame(f32 dt) {
                 memcpy(BOT.t.pos, tp, sizeof tp);
             }
         }
+        if (MQ.on && BOT.have) { /* a book a quest waits to have read lies near: read it, as a player would (MQ205 50: Urag
+                                  * brings Ruminations on the Elder Scrolls; read, DA04 sets 1 and Urag tells of Septimus;
+                                  * the run stood at his desk for good) */
+            static u32 done[16], ndone, cur;
+            static f32 cur_t;
+            f32 bp[3];
+            const u32 book = osk_quest_alias_book_near(qs, A.player.pos, 1500.f, done, ndone, bp);
+            if (book != cur) cur = book, cur_t = 0.f;
+            if (book && (cur_t += 1.f) < 45.f) {
+                const f32 bx = bp[0] - A.player.pos[0], by = bp[1] - A.player.pos[1];
+                if (bx * bx + by * by < 160.f * 160.f) {
+                    const u32 base = osk_quest_ref_base(qs, book);
+                    OSK_LOGI("mq: reading book %08x (base %08x)", (unsigned)book, (unsigned)base);
+                    if (base) book_read(base, book);
+                    if (ndone < OSK_ARRAY_COUNT(done)) done[ndone++] = book;
+                } else {
+                    if (cur_t == 1.f) OSK_LOGI("mq: to book %08x (%.0f away)", (unsigned)book, (double)sqrtf(bx * bx + by * by));
+                    memset(&BOT.t, 0, sizeof BOT.t);
+                    BOT.t.quest = 0x0003372Bu, BOT.t.cell = DR.interior ? DR.interior_cell : 0, BOT.t.in_player_space = 1, BOT.have = 1;
+                    memcpy(BOT.t.pos, bp, sizeof bp);
+                }
+            } else if (book && ndone < OSK_ARRAY_COUNT(done)) done[ndone++] = book; /* out of reach: not again */
+        }
+        if (MQ.on && BOT.have && BOT.t.quest) { /* "Read the Elder Scroll at the Time-Wound": there, the book he carries of that
+                                                * name is read (its OnEquipped sees him in the trigger, MQ206 20; he read it
+                                                * once on picking it up, far from there, and the run stood in the wound) */
+            static f32 read_t;
+            char say[96] = "", want[48] = "";
+            osk_quest_objective_text(qs, BOT.t.quest, BOT.t.objective, say, sizeof say);
+            const f32 rx = BOT.t.pos[0] - A.player.pos[0], ry = BOT.t.pos[1] - A.player.pos[1];
+            if ((read_t -= 1.f) <= 0.f && !strncmp(say, "Read ", 5) && rx * rx + ry * ry < 250.f * 250.f && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 300.f) {
+                const char *w = say + 5, *at = strstr(say, " at ");
+                if (!strncmp(w, "the ", 4)) w += 4;
+                const size_t len = at && at > w ? (size_t)(at - w) : strlen(w);
+                memcpy(want, w, len < sizeof want - 1 ? len : sizeof want - 1);
+                const OskInventory *inv = osk_inv_player();
+                OskItemInfo it;
+                for (u32 i = 0; inv && want[0] && i < inv->n; i++)
+                    if (inv->s[i].kind == OSK_ITEM_BOOK && osk_items_get(inv->s[i].form, &it) && strstr(it.name, want)) {
+                        OSK_LOGI("mq: reading %08x (%s) here, for \"%s\"", (unsigned)inv->s[i].form, it.name, say);
+                        read_t = 20.f;
+                        book_read(inv->s[i].form, 0);
+                        break;
+                    }
+            }
+        }
         const int mq = osk_quest_get_stage(qs, 0x0003372Bu);
         const f32 away = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
         if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds (250..255); no marker: after him */
@@ -13255,6 +13367,18 @@ static void bot_frame(f32 dt) {
             np = osk_nav_find_path(A.player.pos, g, pts, OSK_NAV_MAX_PATH);
         }
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
+        if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's
+                            * halls wind away from the Elder Scroll and back; the stall timer called it stuck, MQ205 80) */
+            static u32 len_ref, len_cell;
+            static f32 len_best, len_goal[3];
+            f32 len = 0.f, at[3];
+            memcpy(at, A.player.pos, 12);
+            for (u32 k = 0; k < np; k++) len += hypotf(pts[k][0] - at[0], pts[k][1] - at[1]), memcpy(at, pts[k], 12);
+            const u32 cell = DR.interior ? DR.interior_cell : 0;
+            if (BOT.t.alias_ref != len_ref || cell != len_cell || hypotf(BOT.t.pos[0] - len_goal[0], BOT.t.pos[1] - len_goal[1]) > 200.f)
+                len_ref = BOT.t.alias_ref, len_cell = cell, len_best = len, memcpy(len_goal, BOT.t.pos, 12); /* (per goal: the next room's door) */
+            else if (len < len_best - 300.f) len_best = len, s_mq_nearer_t = 0.f;
+        }
         if (again) { /* no way to the target over the mesh (Ustengrav's gates shut behind him): the run carries him sooner */
             const f32 lx = BOT.t.pos[0] - A.player.pos[0], ly = BOT.t.pos[1] - A.player.pos[1];
             s_bot_lost = BOT.have && !np && lx * lx + ly * ly > 400.f * 400.f;
@@ -13303,7 +13427,14 @@ static void bot_frame(f32 dt) {
         osk_quest_get_stage(qs, 0x0003372Bu) >= 900 && dx * dx + dy * dy < 300.f * 300.f) return; /* behind his guide */
     /* a big door (Dragonsreach's) is used from where the bot is held off it by its frame, looking at it level: its
      * origin can be half its height off the floor */
-    const int at_door = BOT.t.door && BOT.stuck_t >= 2.f && dx * dx + dy * dy < 300.f * 300.f && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 300.f;
+    /* ... or from where he has been going to and fro beside it for a few seconds (Sky Haven's door from Karthspire: held
+     * 133..194 units off by its frame, never still long enough to count as stuck, for 900 s) */
+    static f32 by_door_t;
+    static u32 by_door;
+    const int by = BOT.t.door && dx * dx + dy * dy < 300.f * 300.f && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 300.f;
+    if (!by || by_door != BOT.t.door) by_door_t = 0.f, by_door = BOT.t.door;
+    else by_door_t += dt;
+    const int at_door = by && (BOT.stuck_t >= 2.f || by_door_t > 4.f);
     if (dx * dx + dy * dy < 130.f * 130.f || at_door) { /* there: a door opens */
         const f32 az = BOT.t.door ? fmaxf(BOT.t.pos[2], A.player.pos[2]) + 60.f : BOT.t.pos[2] + 20.f;
         /* a thing lying flat at eye height (the Mysterious Note on Ustengrav's altar): a ray 20 units over it misses it

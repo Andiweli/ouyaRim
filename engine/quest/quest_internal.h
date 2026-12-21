@@ -769,6 +769,7 @@ void osk_q_ai_reset(OskQuestSys *qs);
 void osk_q_ai_after_load(OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
 int osk_q_ai_greeting(OskQuestSys *qs, u32 ref);
+int osk_q_ai_walking_offscreen(OskQuestSys *qs, u32 ref); /* its logical position walks (unloaded, moving) */
 int osk_q_ai_sneaks(const OskQuestSys *qs, u32 ref); /* its package or a script has it sneak */
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
@@ -776,6 +777,7 @@ void osk_q_ai_scene_end(OskQuestSys *qs, u32 scene);
 /* 1 while a tracked actor of `quest` is moving with an unfinished package (scene phase timeouts wait for it). */
 int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
 #define OSK_Q_SCENE_TRAVEL_CAP 15.f
+#define OSK_Q_SCENE_WALK_CAP 90.f /* x the timeout: an actor a phase waits on still walking there off-screen */
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
 void osk_q_combat_over(OskQuestSys *qs, u32 actor);

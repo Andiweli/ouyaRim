@@ -560,7 +560,11 @@ static int lands_to_shout(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u32 
     const u32 base = marker && marker != OSK_PLAYER_REF ? osk_q_ref_base(qs, marker) : 0;
     f32 gz;
     if ((base != 0x34u && base != 0x3Bu) || !ai_flies(qs, a)) return 0; /* XMarkerHeading, XMarker */
-    if (a->leaf + 1u >= p->leaves.count || l[a->leaf + 1u].proc != OSK_AIPROC_SHOUT) return 0;
+    /* ... or that ends there, the package's last step (MQ204PaarthurnaxHoldPosition, a Travel to MQ204PaarthurnaxGroundMarker
+     * on the summit, for the Fire Breath, MQ204 135: he circled 2000 units out over it and the shout reached him by
+     * chance), or holds it at one */
+    const int ends = a->proc == OSK_AIPROC_HOLD_POSITION || a->leaf + 1u >= p->leaves.count;
+    if (!ends && l[a->leaf + 1u].proc != OSK_AIPROC_SHOUT) return 0;
     if (!qs->wf.ground || !qs->wf.ground(qs->wf.user, at->pos[0], at->pos[1], at->pos[2] + LAND_NEAR, at->world, at->cell, &gz)) return 0;
     return fabsf(at->pos[2] - gz) < LAND_NEAR;
 }
@@ -649,7 +653,9 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     if (a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_SLEEP || a->proc == OSK_AIPROC_EAT || a->proc == OSK_AIPROC_USE_IDLE_MARKER)
         a->mark = have_tgt ? tgt_ref : loc_ref;
     else if (have_loc && rad <= 64.f) a->mark = loc_ref;
-    if (a->proc == OSK_AIPROC_TRAVEL && have_loc && !a->perch && lands_to_shout(qs, a, p, loc_ref, &loc)) a->perch = loc_ref;
+    if ((a->proc == OSK_AIPROC_TRAVEL || a->proc == OSK_AIPROC_HOLD_POSITION) && have_loc && !a->perch &&
+        lands_to_shout(qs, a, p, loc_ref, &loc))
+        a->perch = loc_ref;
     switch (a->proc) {
     case OSK_AIPROC_TRAVEL: case OSK_AIPROC_FOLLOW_TO: case OSK_AIPROC_FIND:
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; a->kind = OSK_QAI_DIR_GOTO; }
@@ -1713,7 +1719,18 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         const u32 *k = osk_q_kv(qs, KV_TEAMMATE, a->ref, 0, 0);
         a->used = k && *k;
     }
-    if (!a->used || a->t < 1.5f) return;
+    if (!a->used) { /* never with its leader (the package came on once he had gone, or a save was loaded): it goes after
+                     * him, as the game's follower does, running, through the doors between (MQ203: Esbern, told to follow
+                     * the player to Sky Haven while he was out of the inn, stood in it; the puzzle scene waited at
+                     * Karthspire's seal for him and the run stood there 600 s) */
+        memcpy(a->goal, to.pos, 12);
+        a->goal_world = to.world;
+        a->goal_cell = to.cell;
+        a->speed = 2;
+        move_step(qs, a, dt, FOLLOW_WITH * 0.5f);
+        return;
+    }
+    if (a->t < 1.5f) return;
     a->t = 0.f;
     to.pos[0] -= 96.f;
     to.pos[1] -= 96.f;
@@ -4954,6 +4971,22 @@ void osk_q_set_restrained(OskQuestSys *qs, u32 ref, int on) {
         if (a) a->eval_t = 0.f;
     }
 }
+/* An actor walking off-screen (no body: its logical position steps on): somewhere a scene waits for it, far off. */
+int osk_q_ai_walking_offscreen(OskQuestSys *qs, u32 ref) {
+    const AiActor *a = ai_find(qs, ref);
+    return a && a->moving && !a->live;
+}
+/* One of a quest's scenes waits on an actor walking to it off-screen (public: the main-quest run waits, as a player would). */
+int osk_quest_scene_walker_coming(const OskQuestSys *qs, const u32 *quests, u32 n) {
+    if (!qs) return 0;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        const AiActor *a = &qs->ai[i];
+        if (!qs->ai_ref[i] || a->src != AI_SRC_SCENE || !a->moving || a->live || a->done) continue;
+        for (u32 k = 0; k < n; k++)
+            if (a->quest == quests[k]) return 1;
+    }
+    return 0;
+}
 /* Whether an NPC is to sneak: its package's "Always Sneak" (PKDT 0x20000), or Actor.StartSneaking(). */
 int osk_q_ai_sneaks(const OskQuestSys *qs, u32 ref) {
     if (osk_quest_actor_state(qs, ref) & OSK_QAS_SNEAK) return 1;
@@ -5329,6 +5362,36 @@ u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 p
     }
     if (hits && getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %u objects", (unsigned)spell, (unsigned)hits);
     return hits;
+}
+u32 osk_quest_alias_book_near(OskQuestSys *qs, const f32 pos[3], f32 range, const u32 *skip, u32 nskip, f32 out_pos[3]) {
+    if (!qs || !qs->bind) return 0;
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, qs->qkeys[qi]);
+        const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+        for (u32 i = 0; at && i < q->aliases.count; i++) {
+            const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
+            if (!ref) continue;
+            int scripted = 0;
+            for (u32 k = 0; k < bf->attach_count && !scripted; k++) scripted = at[k].alias == (u16)(a[i].id + 1);
+            if (!scripted || osk_quest_ref_kind(qs, ref) != OSK_FOURCC('B', 'O', 'O', 'K')) continue;
+            int skipped = 0;
+            for (u32 k = 0; k < nskip && !skipped; k++) skipped = skip[k] == ref;
+            f32 p[3], r[3];
+            u32 w = 0, c = 0;
+            if (skipped || osk_quest_ref_disabled(qs, ref) || !osk_q_ref_loc(qs, ref, p, r, &w, &c)) continue;
+            if (c != qs->player_cell || (!c && w != qs->player_world)) continue;
+            const f32 dx = p[0] - pos[0], dy = p[1] - pos[1], dz = p[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 >= bd) continue;
+            best = ref, bd = d2;
+            memcpy(out_pos, p, 12);
+        }
+    }
+    return best;
 }
 /* a script of form's (not its aliases') is a shout trigger: MQShoutTrigger and its children (MQ204ShoutTrigger,
  * MQSovngardeShoutTrigger), dunBlackreachDragonShoutTriggerScript */

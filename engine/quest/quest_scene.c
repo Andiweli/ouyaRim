@@ -502,6 +502,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         r->phase_time += dt;
         int busy = 0, busy_timed = 0, greeting = 0, busy_line = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
         int busy_pkg = 0; /* a blocking package of this phase still working (no wall-clock kill while it is) */
+        int walking_far = 0; /* ...whose actor walks there off-screen, from far (Esbern from Riverwood to Karthspire's
+                              * seal, MQ203 140: Skyrim's scene waits for him; 300 s went on without him) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
             if (r->act[i] == SA_LOOP_WAIT) {
                 r->act_left[i] -= dt;
@@ -518,6 +520,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 if (st == 1) r->act_left[i] = -1.f;
                 else if (st == 0 && blocking && a[i].end_phase == (u32)r->phase) {
                     busy = busy_pkg = 1;
+                    if (a[i].actor >= 0 && osk_q_ai_walking_offscreen(qs, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) walking_far = 1;
                     /* T-QUEST8: a force greet waits for the player to come */
                     if (a[i].actor >= 0 && osk_q_ai_greeting(qs, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) greeting = 1;
                 }
@@ -560,7 +563,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                          r->phase_time >= qs->cfg.scene_phase_timeout &&
                          (phase_waits_on_stage(qs, p) /* on the player, as long as he likes */ ||
                           (r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
-                           (greeting || busy_pkg || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))));
+                           (greeting || busy_pkg || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))) ||
+                          (walking_far && r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_WALK_CAP));
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;
