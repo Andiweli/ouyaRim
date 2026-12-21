@@ -108,6 +108,7 @@ int app_magic_unlearn(u32 spell); /* Actor.RemoveSpell / chargen race change: re
 void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */
 void app_magic_new_game(u32 race); /* resets known/equipped spells to NPC_ Player + race starting spells */
 int app_magic_autoplay(void); /* automagic.txt present */
+int app_magic_showcase_third(void); /* automagic.txt "showcase3": the showcase in 3rd person */
 /* Raw pad -> casting state. Runs on the (possibly autoplay) input before osk_pcombat_filter_input: removes the
  * attack / block bits of spell hands and the SQUARE hold, injects the draw press on a SQUARE tap, owns all input while
  * the menu is open. autoplay: scripted input (G1 autocombat), SQUARE passes through untouched. */
