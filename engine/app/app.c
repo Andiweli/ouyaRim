@@ -11174,9 +11174,26 @@ static void items_pick_ammo(OskInvEquipStats *es) {
 static void items_apply_equipment(void);
 static void items_next_ammo(void) { items_apply_equipment(); }
 
+/* What came off since the last look: OnObjectUnequipped / OnUnequipped. `quiet`: a game was loaded, nothing came off. */
+static void items_taken_off(const OskInvEquipStats *es, int quiet) {
+    static u32 on[OSK_INV_WORN_MAX + 3], non;
+    u32 now[OSK_INV_WORN_MAX + 3], n = 0;
+    if (es->weapon) now[n++] = es->weapon;
+    if (es->offhand_weapon && es->offhand_weapon != es->weapon) now[n++] = es->offhand_weapon;
+    if (es->shield) now[n++] = es->shield;
+    for (u32 i = 0; i < es->worn_count && i < OSK_INV_WORN_MAX; i++) now[n++] = es->worn[i];
+    OskQuestSys *qs = osk_quest_app_sys();
+    for (u32 i = 0; i < non && qs && !quiet; i++) {
+        u32 k = 0;
+        while (k < n && now[k] != on[i]) k++;
+        if (k == n) osk_quest_object_unequipped(qs, 0x14u, osk_item_base(on[i]), 0);
+    }
+    memcpy(on, now, n * sizeof *now), non = n;
+}
 static void items_apply_equipment(void) {
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
+    items_taken_off(&es, !IT.equip_rev);
     items_pick_ammo(&es);
     IT.equip_rev = es.revision;
     if (!CB.ok) return;
@@ -11611,6 +11628,10 @@ int osk_app_take_loot_request(OskAppLootRequest *out) {
     return 1;
 }
 
+void osk_app_item_stored(u32 form, s32 count, u32 container_ref) {
+    if (osk_quest_app_sys()) osk_quest_item_stored(osk_quest_app_sys(), osk_item_base(form), count, container_ref);
+    OSK_LOGI("items: %08x x%d put into %08x", (unsigned)form, (int)count, (unsigned)container_ref);
+}
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     OskItemInfo it;
     osk_items_get(form, &it);
