@@ -203,6 +203,8 @@ typedef struct WorldState {
     u32 lod_active_count;
     s32 lod_root[4]; /* LOD quadtree root rect (cells, inclusive): the grid widened to every terrain/object LOD entry */
     s32 lod_near[4]; /* T-L1: loaded-cell rect (x0, y0, x1, y1, inclusive) that no LOD block above L4 may overlap */
+    s32 loaded_rect[4]; /* exact inclusive cell rect of all W.cells[i].used slots (for O(1) lod_block_cover skip) */
+    u8 loaded_rect_valid;
     /* frame */
     u32 frame;
     u32 lod_frame;          /* W.frame at the last lod_update: what it chose is drawn until the next one */
@@ -1194,28 +1196,58 @@ static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
     s32 x1 = bx + (s32)level < W.min_x + W.grid_w ? bx + (s32)level : W.min_x + W.grid_w;
     s32 y1 = by + (s32)level < W.min_y + W.grid_h ? by + (s32)level : W.min_y + W.grid_h;
     if (x0 >= x1 || y0 >= y1) return 0;
-    if (kind == 0 && (x0 != bx || y0 != by || x1 != bx + (s32)level || y1 != by + (s32)level)) all = 0; /* part outside the grid */
-    for (s32 y = y0; y < y1; y++)
-        for (s32 x = x0; x < x1; x++) {
-            u32 e = grid_entry(x, y);
-            if (e == NONE) continue;
-            const CellSlot *s = W.entry_slot[e] ? &W.cells[W.entry_slot[e] - 1] : NULL;
-            if (kind == 0) {
-                if (!(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
+    /* Exact overlap with loaded W.cells[] (W.loaded_rect): outside this rect, W.entry_slot[e] is guaranteed 0! */
+    s32 lx0 = x0, ly0 = y0, lx1 = x1, ly1 = y1;
+    int has_loaded = 1;
+    if (W.loaded_rect_valid) {
+        if (W.loaded_rect[0] > lx0) lx0 = W.loaded_rect[0];
+        if (W.loaded_rect[1] > ly0) ly0 = W.loaded_rect[1];
+        if (W.loaded_rect[2] + 1 < lx1) lx1 = W.loaded_rect[2] + 1;
+        if (W.loaded_rect[3] + 1 < ly1) ly1 = W.loaded_rect[3] + 1;
+        has_loaded = (lx0 < lx1 && ly0 < ly1);
+    }
+    if (kind != 0) {
+        /* Objects: only loaded cells (s != NULL) can contribute any_detail or ncov. */
+        if (!has_loaded) return 0u;
+        for (s32 y = ly0; y < ly1; y++)
+            for (s32 x = lx0; x < lx1; x++) {
+                u32 e = grid_entry(x, y);
+                if (e == NONE || !W.entry_slot[e]) continue;
+                const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
+                if (!W.cfg.lod_cell_hide && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
+                if (!W.cfg.lod_cell_hide ? s->lod_cov : s->lod_object_cov) { /* lod_cov is kept in every mode (hole metric) */
+                    ncov++;
+                    if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
+                }
+            }
+    } else {
+        if (x0 != bx || y0 != by || x1 != bx + (s32)level || y1 != by + (s32)level) all = 0; /* part outside the grid */
+        if (!has_loaded) {
+            /* Zero loaded cells overlap this terrain block: ncov is 0; if any grid cell has terrain, all = 0 -> return 0 immediately! */
+            if (!all) return 0u;
+            for (s32 y = y0; y < y1; y++)
+                for (s32 x = x0; x < x1; x++) {
+                    u32 e = grid_entry(x, y);
+                    if (e != NONE && (W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) return 0u;
+                }
+            return 1u;
+        }
+        /* For level > 4, partial-cut mask is unused: return 0 immediately on the first uncovered terrain cell. */
+        const int need_mask = (level == 4 && W.cfg.lod_cell_hide);
+        for (s32 y = y0; y < y1; y++)
+            for (s32 x = x0; x < x1; x++) {
+                u32 e = grid_entry(x, y);
+                if (e == NONE || !(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
+                const CellSlot *s = W.entry_slot[e] ? &W.cells[W.entry_slot[e] - 1] : NULL;
                 if (!s || !osk_res_terrain_gpu(s->terrain)) {
+                    if (!need_mask) return 0u;
                     all = 0;
                 } else {
                     ncov++;
                     if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
                 }
-            } else {
-                if (!W.cfg.lod_cell_hide && s && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
-                if (s && (!W.cfg.lod_cell_hide ? s->lod_cov : s->lod_object_cov)) { /* lod_cov is kept in every mode (hole metric) */
-                    ncov++;
-                    if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
-                }
             }
-        }
+    }
     if (kind == 0) {
         if (all) return 1u; /* terrain: fully replaced */
         /* Partially covered L4 terrain LOD block: cut out cells already drawn by full-detail terrain
@@ -1854,6 +1886,20 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             }
             if (!s->terrain && (s->cstate == C_NONE || (s->cstate == C_MISSING && !keep_d))) slot_free(i);
         }
+        /* Exact bounding box of all currently allocated cell slots for O(1) lod_block_cover skip. */
+        W.loaded_rect[0] = 0x7FFFFFFF;
+        W.loaded_rect[1] = 0x7FFFFFFF;
+        W.loaded_rect[2] = -0x7FFFFFFF;
+        W.loaded_rect[3] = -0x7FFFFFFF;
+        for (u32 i = 0; i < W.max_cells; i++) {
+            const CellSlot *s = &W.cells[i];
+            if (!s->used) continue;
+            if (s->gx < W.loaded_rect[0]) W.loaded_rect[0] = s->gx;
+            if (s->gy < W.loaded_rect[1]) W.loaded_rect[1] = s->gy;
+            if (s->gx > W.loaded_rect[2]) W.loaded_rect[2] = s->gx;
+            if (s->gy > W.loaded_rect[3]) W.loaded_rect[3] = s->gy;
+        }
+        W.loaded_rect_valid = 1;
         /* T-L1: every cell that may hold resident terrain or refs (keep regions + velocity prediction): no LOD block above L4
          * may overlap it, whatever lod_switch_cells says */
         Rect nr = rect_union(rect_union(kt_c, wt_p), rect_union(kd_c, wd_draw_p));

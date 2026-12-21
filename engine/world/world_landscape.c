@@ -95,6 +95,9 @@ typedef struct TreeBlock {
     u32 *refs;              /* copy of the payload's ref_form_id table (L.heap, nrefs entries), NULL = none */
     u32 nrefs;
     u32 hid_sig;            /* signature of the instances built hidden (disabled refs) */
+    u32 last_egen;          /* last enable_gen verified for this block */
+    u32 last_hgen;          /* last s_tree_hide_gen verified for this block */
+    u8 gen_valid;           /* 1 = last_egen/last_hgen are populated */
     u8 refresh;             /* 1 = re-reading the payload to rebuild with the current enable states (mesh kept) */
 } TreeBlock;
 
@@ -169,6 +172,9 @@ static struct {
     OskGpuMesh dead_meshes[64]; /* T-RTIDLE: shore meshes evicted during build_draws, freed in wl_update after RT sync */
     u32 ndead_meshes;
     u32 tl_refresh_cursor;  /* round-robin block whose enable states are re-checked this update */
+    u32 tl_clean_egen;      /* enable_gen at which all ready tree blocks were verified up-to-date */
+    u32 tl_clean_hgen;      /* s_tree_hide_gen at which all ready tree blocks were verified up-to-date */
+    u8 tl_clean_valid;      /* 1 = skip per-frame tree_refresh_enable scan until egen/hgen changes */
     void *cw_mem;           /* cellwater.osk: water of the cells drawn as terrain alone */
     const OskCellWaterEntry *cw;
     u32 cw_count;
@@ -273,6 +279,7 @@ static void on_block_read(void *user, OskStreamId id, OskResult result, void *ds
 #define OSK_TREE_HIDE_TOMB 0xFFFFFFFFu
 static u32 s_tree_hide_keys[OSK_TREE_HIDE_CAP];
 static u32 s_tree_hide_count;
+static u32 s_tree_hide_gen;
 
 static u32 tree_hide_hash(u32 k) {
     k ^= k >> 16;
@@ -295,12 +302,14 @@ void osk_world_tree_ref_set_hidden(u32 ref_form_id, int hidden) {
                 const u32 put = first_tomb >= 0 ? (u32)first_tomb : slot;
                 s_tree_hide_keys[put] = ref_form_id;
                 s_tree_hide_count++;
+                s_tree_hide_gen++;
                 return;
             }
         }
         if (first_tomb >= 0) {
             s_tree_hide_keys[(u32)first_tomb] = ref_form_id;
             s_tree_hide_count++;
+            s_tree_hide_gen++;
         }
     } else {
         if (!s_tree_hide_count) return;
@@ -311,6 +320,7 @@ void osk_world_tree_ref_set_hidden(u32 ref_form_id, int hidden) {
             if (cur == ref_form_id) {
                 s_tree_hide_keys[slot] = OSK_TREE_HIDE_TOMB;
                 if (s_tree_hide_count > 0u) s_tree_hide_count--;
+                s_tree_hide_gen++;
                 return;
             }
         }
@@ -335,6 +345,7 @@ void osk_world_tree_ref_clear_hidden(void) {
     if (!s_tree_hide_count) return;
     memset(s_tree_hide_keys, 0, sizeof s_tree_hide_keys);
     s_tree_hide_count = 0u;
+    s_tree_hide_gen++;
 }
 
 /* The parallel ref_form_id[instance_count] table of an OSKB payload (landscape.h), NULL when absent or out of range, or
@@ -459,7 +470,10 @@ static int block_build(TreeBlock *b) {
     mat->env_scale = max_hw;
     OskSynthVert *vt = (OskSynthVert *)(mem + lay.vertex_offset);
     u16 *ib = (u16 *)(mem + lay.index_offset);
-    u32 hidden = 0;
+    u32 hidden = 0, hid_h = 2166136261u;
+    u32 build_egen = 0;
+    const int have_egen = we_enable_gen(&build_egen);
+    const u32 build_hgen = s_tree_hide_gen;
     for (u32 k = 0; k < ni; k++) {
         const OskTreeLodInstance *t = &inst[k];
         const OskTreeLodType *ty = &types[t->type];
@@ -475,6 +489,7 @@ static int block_build(TreeBlock *b) {
          * as a zero-area quad: the per-cell submesh ranges stay contiguous, so it costs no draw and no per-frame work. */
         const int off = refs && tree_ref_off(refs[k]);
         if (off) {
+            hid_h = (hid_h ^ k) * 16777619u;
             hidden++;
             qz1 = qz0;
             wq = 0;
@@ -525,7 +540,10 @@ static int block_build(TreeBlock *b) {
             b->nrefs = ni;
         }
     }
-    b->hid_sig = tree_hid_sig(b->refs, b->nrefs);
+    b->hid_sig = (b->refs && hidden) ? (hid_h ^ hidden) : 0u;
+    b->last_egen = build_egen;
+    b->last_hgen = build_hgen;
+    b->gen_valid = (u8)(have_egen != 0);
     memcpy(b->bmin, mn, sizeof mn);
     memcpy(b->bmax, mx, sizeof mx);
     return 1;
@@ -905,10 +923,20 @@ static void tree_atlas_rebind(void) {
  * drawing (no hole). Far super-blocks keep the state they were assembled with (thinned, far away). */
 static void tree_refresh_enable(void) {
     if (!we_ref_state_known() || L.inflight >= TL_MAX_INFLIGHT) return;
+    u32 egen = 0;
+    const int have_egen = we_enable_gen(&egen);
+    const u32 hgen = s_tree_hide_gen;
+    if (have_egen && L.tl_clean_valid && L.tl_clean_egen == egen && L.tl_clean_hgen == hgen) return;
     for (u32 tries = 0; tries < TL_MAX_BLOCKS; tries++) {
         const u32 i = L.tl_refresh_cursor++ % TL_MAX_BLOCKS;
         TreeBlock *b = &L.blocks[i];
         if (b->state != TB_READY || !b->refs || b->refresh) continue;
+        if (have_egen && b->gen_valid && b->last_egen == egen && b->last_hgen == hgen) continue;
+        if (have_egen) {
+            b->last_egen = egen;
+            b->last_hgen = hgen;
+            b->gen_valid = 1;
+        }
         if (tree_hid_sig(b->refs, b->nrefs) == b->hid_sig) return;
         OskPak *pak;
         const OskPakEntry *pe = osk_assets_find(L.lods[b->entry].mesh_key, &pak);
@@ -928,6 +956,11 @@ static void tree_refresh_enable(void) {
         }
         L.inflight++;
         return;
+    }
+    if (have_egen) {
+        L.tl_clean_egen = egen;
+        L.tl_clean_hgen = hgen;
+        L.tl_clean_valid = 1;
     }
 }
 

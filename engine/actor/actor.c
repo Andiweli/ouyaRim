@@ -4402,7 +4402,9 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             a->hidden_t = a->blocked_t = 0.f;
             move_to(a, a->q_goal[0], a->q_goal[1], a->q_goal[2]);
             G.stats.quest_directed++;
-            if (getenv("OSK_ACTOR_QTRACE") && (G.stats.quest_directed % 200u) == 1)
+            static int s_qtrace = -1;
+            if (s_qtrace < 0) s_qtrace = getenv("OSK_ACTOR_QTRACE") != NULL;
+            if (s_qtrace && (G.stats.quest_directed % 200u) == 1)
                 OSK_LOGI("actor: quest walk %u %08x from (%.0f %.0f %.0f) to (%.0f %.0f %.0f) r %.0f mode %d moved %d", G.stats.quest_directed,
                          (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)a->q_goal[0],
                          (double)a->q_goal[1], (double)a->q_goal[2], (double)a->q_radius, (int)a->mode, moved);
@@ -4417,11 +4419,15 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (e >= 0 && e != a->entry) apply_entry(a, e);
         if (a->entry >= 0) sm->entry = a->entry;
     }
-    if (a->q_dir && (G.frame % 20u) == 0 && getenv("OSK_WALK_TRACE")) {
-        static const char *t; static u32 tr; if (!t) { t = getenv("OSK_TRACE_REF"); tr = t ? (u32)strtoul(t, 0, 16) : 0; }
-        if (a->ref_id == tr) OSK_LOGI("walk %08x mode %d at (%.0f %.0f %.0f) target (%.0f %.0f) goal (%.0f %.0f %.0f) q_goal (%.0f %.0f %.0f) r %.0f tries %d path %u/%u wait %d w %.2f blocked %.1f furn %d hidden %.1f head %.2f want %.2f turn %.2f after %d", (unsigned)a->ref_id, a->mode,
-            (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)a->target[0], (double)a->target[1], (double)a->goal[0], (double)a->goal[1], (double)a->goal[2],
-            (double)a->q_goal[0], (double)a->q_goal[1], (double)a->q_goal[2], (double)a->q_radius, a->q_tries, a->path_i, a->path_n, a->path_wait, (double)a->walk_w, (double)a->blocked_t, a->furn_state, (double)a->hidden_t, (double)a->heading, (double)atan2f(a->target[0]-a->pos[0],a->target[1]-a->pos[1]), (double)a->turn_v, a->after_turn);
+    {
+        static int s_wtrace = -1;
+        if (s_wtrace < 0) s_wtrace = getenv("OSK_WALK_TRACE") != NULL;
+        if (s_wtrace && a->q_dir && (G.frame % 20u) == 0) {
+            static const char *t; static u32 tr; if (!t) { t = getenv("OSK_TRACE_REF"); tr = t ? (u32)strtoul(t, 0, 16) : 0; }
+            if (a->ref_id == tr) OSK_LOGI("walk %08x mode %d at (%.0f %.0f %.0f) target (%.0f %.0f) goal (%.0f %.0f %.0f) q_goal (%.0f %.0f %.0f) r %.0f tries %d path %u/%u wait %d w %.2f blocked %.1f furn %d hidden %.1f head %.2f want %.2f turn %.2f after %d", (unsigned)a->ref_id, a->mode,
+                (double)a->pos[0], (double)a->pos[1], (double)a->pos[2], (double)a->target[0], (double)a->target[1], (double)a->goal[0], (double)a->goal[1], (double)a->goal[2],
+                (double)a->q_goal[0], (double)a->q_goal[1], (double)a->q_goal[2], (double)a->q_radius, a->q_tries, a->path_i, a->path_n, a->path_wait, (double)a->walk_w, (double)a->blocked_t, a->furn_state, (double)a->hidden_t, (double)a->heading, (double)atan2f(a->target[0]-a->pos[0],a->target[1]-a->pos[1]), (double)a->turn_v, a->after_turn);
+        }
     }
     a->hidden_t = a->visible ? 0.f : a->hidden_t + dt;
     if (a->furn_state >= FS_ALIGN) { /* F5: sitting / sleeping / working: the furniture clips drive the pose */
