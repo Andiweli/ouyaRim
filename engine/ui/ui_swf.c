@@ -95,6 +95,7 @@ void osk_ui_swf_init(const char *root, const OskUiSwfHost *host) {
     L.host = *host;
     snprintf(L.root, sizeof L.root, "%s", root ? root : "ux0:data/opensk/");
     L.ready = 1;
+    osk_ui_titles_prewarm();
 }
 
 /* A movie packed (osk/oswz.h) or as it is. NULL = no good. */

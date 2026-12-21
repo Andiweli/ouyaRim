@@ -12,6 +12,10 @@
  *                       Lighting.hlsl HAIR path). tint = material EXTRA0.rgb (NIF hair tint), replaced by the per-draw
  *                       uTint.rgb when uTint.w = 1 (actor HCLF colour, gfx_submit.c).
  * Varyings: TEXCOORD0 uv, TEXCOORD1 light*vc (a = opacity), TEXCOORD2 fog (rgb, a = factor). */
+#if defined(OSK_PL_OMNI) && !defined(OSK_SKIN) && !defined(OSK_SKIN_1BONE) && !defined(OSK_MODEL_INST) && \
+    !defined(OSK_SNOW) && !defined(OSK_GRASS_FADE) && !defined(OSK_HAIR) && !defined(OSK_SUNV)
+#include "inc_lit_obj_pl.cg"
+#else
 #if defined(OSK_NO_VALPHA) || defined(OSK_TREE)
 #define OSK_NO_SHADOW 1
 #endif
@@ -167,3 +171,4 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
 #endif
 #endif
 }
+#endif

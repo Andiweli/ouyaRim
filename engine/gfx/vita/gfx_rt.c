@@ -44,6 +44,10 @@ static int rt_main(void *arg) {
     return 0;
 }
 
+static int gfx_rt_busy(void) {
+    return RT.on && atomic_load_explicit(&RT.busy, memory_order_acquire) != 0;
+}
+
 int osk_gfx_rt_start(u32 core_mask, int priority) {
     if (RT.on) return 1;
     osk_sem_init(&RT.go, 0);
@@ -52,6 +56,7 @@ int osk_gfx_rt_start(u32 core_mask, int priority) {
     if (!osk_thread_create("osk_render", rt_main, NULL, priority, core_mask, 256u * 1024u)) return 0;
     RT.on = 1;
     g_osk_render_sync = osk_gfx_rt_sync;
+    g_osk_render_busy = gfx_rt_busy;
     return 1;
 }
 

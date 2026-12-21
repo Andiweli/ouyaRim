@@ -174,6 +174,15 @@ static void march_rows_buf(const f32 *h_terr, const f32 *h_canopy, u8 *vis_out, 
     const f32 dy = sy / hlen;
     const f32 slope = sz / hlen; /* rise per horizontal world unit */
     const f32 slope_step = slope * STEP;
+    f32 step_dx[24], step_dy[24], step_dz[24], pen[24], inv_2pen[24];
+    for (u32 s = 0; s < 24u; s++) {
+        const f32 t = k_steps[s];
+        step_dx[s] = dx * t;
+        step_dy[s] = dy * t;
+        step_dz[s] = t * slope_step;
+        pen[s] = t * (STEP * 0.065f) + 96.0f;
+        inv_2pen[s] = 0.5f / pen[s];
+    }
 
     for (u32 y = y0; y < y0 + count && y < N; y++) {
         const f32 fy = (f32)y + 0.5f;
@@ -189,19 +198,16 @@ static void march_rows_buf(const f32 *h_terr, const f32 *h_canopy, u8 *vis_out, 
             f32 vis = 1.0f;
 
             for (u32 s = 0; s < 24u; s++) {
-                const f32 t = k_steps[s];
-                const f32 tx = fx + dx * t;
-                const f32 ty = fy + dy * t;
+                const f32 tx = fx + step_dx[s];
+                const f32 ty = fy + step_dy[s];
                 if (tx < 0.0f || ty < 0.0f || tx >= (f32)N || ty >= (f32)N) break;
                 const u32 ix = (u32)tx;
                 const u32 iy = (u32)ty;
                 const f32 z_occ = h_canopy[iy * N + ix];
                 if (z_occ < -1.0e8f) continue;
-                const f32 z_ray = z0 + t * slope_step;
-                const f32 diff = z_ray - z_occ;
-                const f32 penumbra = t * (STEP * 0.065f) + 96.0f;
-                if (diff < penumbra) {
-                    f32 sv = 0.5f + diff / (2.0f * penumbra);
+                const f32 diff = (z0 + step_dz[s]) - z_occ;
+                if (diff < pen[s]) {
+                    f32 sv = 0.5f + diff * inv_2pen[s];
                     if (sv < 0.0f) sv = 0.0f;
                     if (sv < vis) {
                         vis = sv;

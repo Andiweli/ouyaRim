@@ -207,6 +207,16 @@ void osk_res_touch_ahead(OskResHandle h, f32 priority);
 OskGpuMesh osk_res_mesh_gpu(OskResMesh h);
 OskGpuTexture osk_res_texture_gpu(OskResTexture h);
 OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
+typedef struct OskResMeshOcc {
+    const f32 *verts;
+    const u16 *tris;
+    u16 vert_count, tri_count;
+    f32 area_score;
+} OskResMeshOcc;
+/* Runtime conservative opaque triangle occluder built from static meshes (0 if unavailable). */
+int osk_res_mesh_occ(OskResMesh h, OskResMeshOcc *out);
+/* Conservative 5x5 coarse occlusion heightfield built from the terrain payload when resident (NULL if unavailable). */
+const f32 *osk_res_terrain_occ(OskResTerrain h, f32 *z_min, f32 *z_max);
 /* Draw info for a resident mesh: returns the gpu handle (0 if not resident) and its submeshes.
  * sphere (optional) receives the object-space bounding sphere from the mesh header. */
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]);
@@ -246,12 +256,26 @@ void osk_res_set_actor_lod_pak(const struct OskPak *pak);
 
 /* Per-frame: rebinding, dependency waits, eviction and request issue. Call after osk_stream_pump. */
 void osk_res_update(void);
+/* Defers GPU cancel/destroy calls triggered by osk_res_release() until osk_res_set_defer_gpu(0) (after osk_render_sync)
+ * or osk_res_update(), preventing mid-frame render-thread stalls during parallel game-thread world/cell unloads. */
+void osk_res_set_defer_gpu(int on);
 /* T-WORLD: frees every cached (unreferenced, resident) mesh, terrain and texture at once; returns how many. Called on
  * an exterior worldspace switch: the old world's cache is mostly useless there, and evicting it piecemeal under
  * the budget leaves the GPU pools fragmented (EMULATOR: 12.8 MB CDRAM free, largest block 472 KB, 99 failed
  * allocations at WindhelmWorld after three Tamriel teleports). GPU memory is freed after the frame fence as usual. */
 u32 osk_res_drop_cached(void);
 const OskResStats *osk_res_stats(void);
+
+/* Optional IO-thread precomputed mesh create hints (valid only during R.gpu->mesh_create on the main thread). */
+typedef struct OskResMeshIoHint {
+    const void *btr_cells;   /* OskMeshCellRange[btr_cell_count] pre-bucketed in place on IO thread (NULL = none) */
+    u32 btr_cell_count;
+    const u8 *skin_mw;       /* u8[skin_mw_count] pre-scanned max_weights (2 or 4, 0 = unscanned) */
+    u32 skin_mw_count;
+    void **skin_vb_ptr;      /* malloc'd bind-pose VB copy from cached IO buffer; renderer claims by nulling *skin_vb_ptr */
+    u32 skin_vb_bytes;
+} OskResMeshIoHint;
+const OskResMeshIoHint *osk_res_mesh_io_hint(void);
 
 /* Projected-radius priority: class_weight * radius * proj_scale / max(distance, radius, 1).
  * proj_scale = viewport_height / (2 * tan(fov_y / 2)) (~427 for 544 px and 65 deg). */

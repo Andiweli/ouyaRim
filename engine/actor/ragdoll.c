@@ -494,7 +494,7 @@ static void add_contact(OskRagBody *b, const f32 *P, const f32 *C, const f32 *fn
 /* Once a frame: the triangles about the body, and each capsule's contact planes with them. */
 static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame_dt) {
     OskColTri tri[OSK_RAG_TRIS];
-    f32 tn[OSK_RAG_TRIS][3], tmn[OSK_RAG_TRIS][3], tmx[OSK_RAG_TRIS][3];
+    f32 tn[OSK_RAG_TRIS][3], td[OSK_RAG_TRIS], tmn[OSK_RAG_TRIS][3], tmx[OSK_RAG_TRIS][3];
     f32 e[OSK_RAGDOLL_MAX_BODIES][2][3], bmn[OSK_RAGDOLL_MAX_BODIES][3], bmx[OSK_RAGDOLL_MAX_BODIES][3], reach[OSK_RAGDOLL_MAX_BODIES];
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
     for (u32 i = 0; i < r->n; i++) {
@@ -525,6 +525,7 @@ static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame
                 cross3(ab, ac, tn[t]);
                 norm3(tn[t]);
                 if (tri[t].owner == OSK_COL_OWNER_NONE && !tri[t].shape && tn[t][2] < 0.f) for (int k = 0; k < 3; k++) tn[t][k] = -tn[t][k];
+                td[t] = dot3(a, tn[t]);
                 for (int k = 0; k < 3; k++) {
                     tmn[t][k] = a[k] < bb[k] ? (a[k] < c[k] ? a[k] : c[k]) : (bb[k] < c[k] ? bb[k] : c[k]);
                     tmx[t][k] = a[k] > bb[k] ? (a[k] > c[k] ? a[k] : c[k]) : (bb[k] > c[k] ? bb[k] : c[k]);
@@ -532,10 +533,16 @@ static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame
             }
         }
         const f32 *A = e[i][0], *B = e[i][1];
+        const f32 ri = reach[i];
         for (u32 t = 0; t < nt; t++) {
             if (tmn[t][0] > bmx[i][0] || tmx[t][0] < bmn[i][0] || tmn[t][1] > bmx[i][1] || tmx[t][1] < bmn[i][1] ||
                 tmn[t][2] > bmx[i][2] || tmx[t][2] < bmn[i][2])
                 continue;
+            /* Exact signed-plane distance reject: if the entire segment lies strictly farther than reach from the
+             * triangle's supporting plane, no point on the segment can be within reach of the triangle (0 false rejects). */
+            const f32 sa = dot3(A, tn[t]) - td[t];
+            const f32 sb = b->balls == 2 ? dot3(B, tn[t]) - td[t] : sa;
+            if ((sa >= ri && sb >= ri) || (sa <= -ri && sb <= -ri)) continue;
             const f32 *ta = tri[t].v[0], *tb = tri[t].v[1], *tc = tri[t].v[2];
             const int terrain = tri[t].owner == OSK_COL_OWNER_NONE && !tri[t].shape;
             f32 cA[3], d[3];
@@ -551,7 +558,6 @@ static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame
             /* the axis crossing the face, or passing nearer an edge than either end */
             f32 best = 1e30f, P[3], C[3];
             if (b->balls == 2) {
-                const f32 sa = dot3(A, tn[t]) - dot3(ta, tn[t]), sb = dot3(B, tn[t]) - dot3(ta, tn[t]);
                 if ((sa < 0.f) != (sb < 0.f)) {
                     const f32 k = sa / (sa - sb);
                     f32 X[3], cX[3];
@@ -567,9 +573,9 @@ static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame
                     if (s > 0.01f && s < 0.99f && d2 < best * best) best = sqrtf(d2), memcpy(P, p, 12), memcpy(C, q, 12);
                 }
             }
-            if (dA < reach[i]) add_contact(b, A, cA, tn[t], terrain, dA);
-            if (b->balls == 2 && dB < reach[i]) add_contact(b, B, cB, tn[t], terrain, dB);
-            if (best < reach[i] && best < (dA < dB ? dA : dB) - 0.5f) add_contact(b, P, C, tn[t], terrain, best);
+            if (dA < ri) add_contact(b, A, cA, tn[t], terrain, dA);
+            if (b->balls == 2 && dB < ri) add_contact(b, B, cB, tn[t], terrain, dB);
+            if (best < ri && best < (dA < dB ? dA : dB) - 0.5f) add_contact(b, P, C, tn[t], terrain, best);
         }
         total += b->nc;
     }

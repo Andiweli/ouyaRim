@@ -1,0 +1,17 @@
+# MQ Interior 03: Bleak Falls Barrow Temple (CELL 0x000371DE) - 47 actors, 34 rooms/portals, bandits, spider, draugr.
+route mq_bleak_falls_temple
+requires interior
+interior 0x000371DE
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+duration 18
+#  t      x       y        z       yaw   pitch
+wp 0      -7100   1100     690     90    -5
+wp 3      -5340   1300     650     path  -5
+wp 6      -3640   680      690     path  -5
+wp 9      4990    -1400    -640    path  -5
+wp 12     2340    -3000    -1640   path  -5
+wp 15     8650    -5210    -1930   path  -5
+wp 18     1200    -10900   -2540   180   -5

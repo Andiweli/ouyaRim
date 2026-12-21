@@ -771,15 +771,35 @@ u32 osk_combat_arc_hits_3d(const f32 o[3], f32 heading, f32 pitch, f32 reach, f3
 
 /* ------------------------------------------------------------------ registry */
 static OskCombatant s_cbt[OSK_COMBATANTS_MAX];
+#define CBT_HASH_CAP 256u /* power of two >= 4 * OSK_COMBATANTS_MAX; 0 = empty, else slot + 1 */
+static u8 s_cbt_hash[CBT_HASH_CAP];
 
-void osk_combatants_reset(void) { memset(s_cbt, 0, sizeof s_cbt); }
+static inline u32 cbt_hash(u32 ref) { return (ref * 2654435761u) >> 24; }
+
+static void cbt_hash_rebuild(void) {
+    memset(s_cbt_hash, 0, sizeof s_cbt_hash);
+    for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
+        if (!s_cbt[i].ref_id) continue;
+        u32 h = cbt_hash(s_cbt[i].ref_id);
+        while (s_cbt_hash[h]) h = (h + 1u) & (CBT_HASH_CAP - 1u);
+        s_cbt_hash[h] = (u8)(i + 1u);
+    }
+}
+
+void osk_combatants_reset(void) {
+    memset(s_cbt, 0, sizeof s_cbt);
+    memset(s_cbt_hash, 0, sizeof s_cbt_hash);
+}
 
 static u32 s_tick; /* osk_combatants_update calls */
 
 OskCombatant *osk_combatant_get(u32 ref) {
     if (!ref) return NULL;
-    for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++)
-        if (s_cbt[i].ref_id == ref) return &s_cbt[i];
+    u32 h = cbt_hash(ref);
+    for (; s_cbt_hash[h]; h = (h + 1u) & (CBT_HASH_CAP - 1u)) {
+        OskCombatant *c = &s_cbt[s_cbt_hash[h] - 1u];
+        if (c->ref_id == ref) return c;
+    }
     return NULL;
 }
 
@@ -793,6 +813,7 @@ OskCombatant *osk_combatant_add(u32 ref) {
     int pick = -1;
     for (u32 i = 0; i < OSK_COMBATANTS_MAX && pick < 0; i++)
         if (!s_cbt[i].ref_id) pick = (int)i;
+    int evicted = 0;
     /* full: the one not seen for longest among the bystanders gone from this tick, then among all gone, then the bystanders, then all.
      * (Evicting by last hit alone threw out actors standing here and registered them again every frame.) */
     for (int pass = 0; pass < 4 && pick < 0; pass++) {
@@ -802,7 +823,7 @@ OskCombatant *osk_combatant_add(u32 ref) {
             const u32 age = s_tick - e->seen;
             if (pass < 2 && age < 2) continue;
             if (pass != 1 && pass != 3 && (e->flags & (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT))) continue;
-            if (pick < 0 || age > best) { best = age; pick = (int)i; }
+            if (pick < 0 || age > best) { best = age; pick = (int)i; evicted = 1; }
         }
     }
     c = &s_cbt[pick];
@@ -810,6 +831,13 @@ OskCombatant *osk_combatant_add(u32 ref) {
     c->ref_id = ref;
     c->last_hit_t = 1e9f;
     c->seen = s_tick;
+    if (evicted) {
+        cbt_hash_rebuild();
+    } else {
+        u32 h = cbt_hash(ref);
+        while (s_cbt_hash[h]) h = (h + 1u) & (CBT_HASH_CAP - 1u);
+        s_cbt_hash[h] = (u8)(pick + 1);
+    }
     return c;
 }
 

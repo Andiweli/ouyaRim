@@ -1,0 +1,15 @@
+# MQ Interior 07: Ustengrav Depths (CELL 0x000152AA) - 29 actors, huge cavern, waterfalls/mist/particles, pillars.
+route mq_ustengrav_depths
+requires interior
+interior 0x000152AA
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+duration 16
+#  t      x       y       z       yaw   pitch
+wp 0      -3015   -1512   -990    80    -5
+wp 4      -1960   -2940   -850    path  -5
+wp 8      160     -1700   -850    path  -6
+wp 12     -5740   348     -2450   path  -5
+wp 16     -5190   2410    -2620   180   -5

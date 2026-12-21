@@ -28,14 +28,23 @@
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
  *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
+#if defined(OSK_PL_OMNI) && !defined(OSK_SKIN) && !defined(OSK_SKIN_1BONE) && !defined(OSK_MODEL_INST) && \
+    !defined(OSK_SNOW) && !defined(OSK_TINT) && !defined(OSK_HAIR) && !defined(OSK_EYE) && !defined(OSK_SS) && \
+    !defined(OSK_MSN) && !defined(OSK_SUNV)
+#include "inc_litnm_obj_pl.cg"
+#else
 #include "inc_common.cg"
 
-#ifdef OSK_SNOW
-#define OSK_VC half4 /* a = per-vertex snow coverage (osk_snow_mean) */
+#if defined(OSK_NO_SUN) && (defined(OSK_PL1) || defined(OSK_PL2)) && !defined(OSK_SNOW) && !defined(OSK_TINT) && \
+    !defined(OSK_HAIR) && !defined(OSK_EYE) && !defined(OSK_SS)
+#define OSK_PL2_PACKFOG 1
+#endif
+#if defined(OSK_SNOW) || defined(OSK_PL2_PACKFOG)
+#define OSK_VC half4 /* a = snow coverage (OSK_SNOW) or fog.g (OSK_PL2_PACKFOG) */
 #else
 #define OSK_VC half3
 #endif
-#if !defined(OSK_SPEC) && !defined(OSK_EYE)
+#ifndef OSK_EYE
 #define OSK_LITNM_PREFOG 1
 #endif
 
@@ -66,22 +75,41 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
-          out OSK_VC vVC : TEXCOORD2,
-          out half4 vSunTS : TEXCOORD3,
-          out half4 vFog : TEXCOORD4
+          out OSK_VC vVC : TEXCOORD2
+#ifndef OSK_NO_SUN
+          , out half4 vSunTS : TEXCOORD3
+#endif
+#ifndef OSK_PL2_PACKFOG
+          , out half4 vFog : TEXCOORD4
+#endif
 #ifdef OSK_SPEC
-#if defined(OSK_PL2) || defined(OSK_PL1)
-          , out half3 vHalfTS : TEXCOORD8 /* TEXCOORD5 is light 0 */
-#else
+#if defined(OSK_PL1) || defined(OSK_PL2)
+          , out half4 vHalfTS : TEXCOORD8
+#elif defined(OSK_EYE)
           , out half3 vHalfTS : TEXCOORD5
+#else
+          , out half4 vHalfTS : TEXCOORD5
 #endif
 #endif
 #ifdef OSK_PL1
+#ifdef OSK_PL2_PACKFOG
+          , out half4 vL0 : TEXCOORD5
+#else
           , out half3 vL0 : TEXCOORD5
 #endif
+#endif
 #ifdef OSK_PL2
+#ifdef OSK_PL2_PACKFOG
+          , out half4 vL0 : TEXCOORD5
+#ifdef OSK_NO_SHADOW
+          , out half3 vL1 : TEXCOORD6
+#else
+          , out half4 vL1 : TEXCOORD6
+#endif
+#else
           , out half3 vL0 : TEXCOORD5
           , out half3 vL1 : TEXCOORD6
+#endif
 #endif
 #ifdef OSK_TINT
           , out half4 vTint : TEXCOORD7
@@ -91,7 +119,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           , out half3 vHalfSS : TEXCOORD9
 #elif !defined(OSK_NO_SHADOW) && !defined(OSK_SKIN_VSH)
 #ifdef OSK_LITNM_PREFOG
-          , out float2 vShUV : TEXCOORD9 /* pure float2 for hardware-iterated tex2D; u_recv packed into vFog.a! */
+          , out float2 vShUV : TEXCOORD9 /* pure float2 for hardware-iterated tex2D; u_recv packed into vFog.a or vL1.w! */
 #else
           , out float3 vShPos : TEXCOORD9
 #endif
@@ -135,7 +163,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
      * tangent (the converter writes unit tangents; s8 quantisation leaves <0.5% length error). */
     float inv = rsqrt(dot(wn, wn));
     float3 n = wn * inv;
+#ifndef OSK_NO_SUN
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
+#endif
 #ifdef OSK_MSN
     /* model axes x, z, y (texture order) directly from pre-composed world*skin columns (0 extra dot()s!) */
 #ifdef OSK_SKIN
@@ -152,10 +182,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 bn = n;
 #endif
+#ifndef OSK_NO_SUN
     float3 sun_ts = float3(dot(t, l), dot(b, l), dot(bn, l));
 #ifdef OSK_SUNV
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
     sun_ts *= (float)sun;
+#endif
 #endif
 
 #ifdef OSK_SNOW
@@ -165,41 +197,63 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 amb = osk_ambient(n) + uMat[OSK_M_EMIT].rgb;
 #ifdef OSK_PLV1
     amb += osk_point_light1(wp, n);
+#elif defined(OSK_PLV2)
+    amb += osk_point_light2(wp, n);
 #elif defined(OSK_PLV)
     amb += osk_point_lights(wp, n);
 #endif
 #ifdef OSK_PL1
+    half3 l0_ts;
     {
         float4 lp0 = uFrame[OSK_F_POINT_LIGHT + 0];
         float3 l0 = osk_lamp_vec((lp0.xyz - wp) * lp0.w, uFrame[OSK_F_POINT_LIGHT + 1].w);
-        vL0 = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
+        l0_ts = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
 #ifdef OSK_PL1_REST
-        for (int i = 1; i < OSK_PL1_REST; i++)
-            amb += osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1]);
+        amb += osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 2], uFrame[OSK_F_POINT_LIGHT + 3]);
+#if OSK_PL1_REST >= 4
+        amb += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 4], uFrame[OSK_F_POINT_LIGHT + 5],
+                                 uFrame[OSK_F_POINT_LIGHT + 6], uFrame[OSK_F_POINT_LIGHT + 7]);
+#endif
 #endif
     }
 #endif
 #ifdef OSK_PL2
+    half3 l0_ts, l1_ts;
     {
         float4 lp0 = uFrame[OSK_F_POINT_LIGHT + 0];
         float4 lp1 = uFrame[OSK_F_POINT_LIGHT + 2];
-        float3 l0 = osk_lamp_vec((lp0.xyz - wp) * lp0.w, uFrame[OSK_F_POINT_LIGHT + 1].w);
-        float3 l1 = osk_lamp_vec((lp1.xyz - wp) * lp1.w, uFrame[OSK_F_POINT_LIGHT + 3].w);
-        vL0 = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
-        vL1 = (half3)float3(dot(t, l1), dot(b, l1), dot(bn, l1));
+        float3 l0 = (lp0.xyz - wp) * lp0.w;
+        float3 l1 = (lp1.xyz - wp) * lp1.w;
+#ifndef OSK_PL_OMNI
+        {
+            float2 d2 = max(float2(dot(l0, l0), dot(l1, l1)), (float2)1e-6);
+            float2 z = max(float2(l0.z, l1.z), (float2)0.001);
+            float2 w = float2(uFrame[OSK_F_POINT_LIGHT + 1].w, uFrame[OSK_F_POINT_LIGHT + 3].w);
+            float2 a = saturate((float2)1.0 - (float2(dot(l0.xy, l0.xy), dot(l1.xy, l1.xy)) +
+                                               step(float2(l0.z, l1.z), (float2)0.0)) * abs(w) / (z * z));
+            float2 cone = a * ((float2)1.0 + sign(w) * ((float2)1.0 - a));
+            float2 sc = sqrt(((float2)1.0 - cone * ((float2)1.0 - d2)) / d2);
+            l0 *= sc.x;
+            l1 *= sc.y;
+        }
+#endif
+        l0_ts = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
+        l1_ts = (half3)float3(dot(t, l1), dot(b, l1), dot(bn, l1));
 #ifndef OSK_PL2_ONLY
-        for (int i = 2; i < OSK_MAX_POINT_LIGHTS; i++)
-            amb += osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1]);
+        for (int i = 2; i < OSK_MAX_POINT_LIGHTS; i += 2)
+            amb += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1],
+                                     uFrame[OSK_F_POINT_LIGHT + 2 * i + 2], uFrame[OSK_F_POINT_LIGHT + 2 * i + 3]);
 #endif
     }
 #endif
 #ifdef OSK_SPEC
+    half3 half_ts;
     {
         float3 v = normalize(-wp);                  /* camera-relative: eye at origin */
         float3 h = normalize(v + l);
-        vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
+        half_ts = (half3)float3(dot(t, h), dot(b, h), dot(bn, h));
 #ifdef OSK_SUNV
-        vHalfTS *= sun;
+        half_ts *= sun;
 #endif
     }
 #endif
@@ -228,11 +282,20 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #else
     half3 vc = aColor.rgb;
 #endif
-    vFog = osk_fog(cpos);
+    half4 fog_v = osk_fog(cpos);
+    half fog_a = fog_v.a;
+#ifndef OSK_PL2_PACKFOG
+    vFog = fog_v;
+#endif
 #ifdef OSK_LITNM_PREFOG
-    half3 vc_f = vc * vFog.a;
+    half3 vc_f = vc * fog_a;
+#ifdef OSK_PL2_PACKFOG
+    vAmb = half4((half3)amb * vc_f, fog_v.r);
+    vVC = half4(vc_f, fog_v.g);
+#else
     vAmb = half4((half3)amb * vc_f, aColor.a * (half)uMat[OSK_M_EMIT].a);
     vVC.rgb = vc_f;
+#endif
 #else
     vAmb = half4((half3)amb * vc, aColor.a * (half)uMat[OSK_M_EMIT].a);
     vVC.rgb = vc;
@@ -240,19 +303,20 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_TINT
     vTint = (half4)uTint;
 #endif
+#ifndef OSK_NO_SUN
 #if defined(OSK_SS) && defined(OSK_NO_SHADOW)
-    half sh_w = vFog.a;
+    half sh_w = fog_a;
 #elif defined(OSK_SS)
     float sv_f = osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
     sun_ts *= sv_f;
     vSoft *= (half)sv_f;
-    half sh_w = (half)sv_f * vFog.a;
+    half sh_w = (half)sv_f * fog_a;
 #elif defined(OSK_SKIN_VSH)
     {
         float sv_f = osk_shadow_vert_finish(sh_v, sh_m, 0.0035);
         sun_ts *= sv_f;
 #ifdef OSK_SPEC
-        vHalfTS *= (half)sv_f; /* no sun glint in the shade (the fragment program has no shadow term) */
+        half_ts *= (half)sv_f; /* no sun glint in the shade (the fragment program has no shadow term) */
 #endif
     }
     half sh_w = (half)0.0;
@@ -262,7 +326,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float k_sh;
 /* slope-scaled receiver bias as inc_litnm_obj (litnm_v); OSK_NO_SLOPE_BIAS, eyes and the whole _pl1 family (spot, omni,
  * instanced: one bias for every twin a draw can switch between): the plain bias (psp2cgc D0409 ICE in those programs) */
-#if defined(OSK_NO_SLOPE_BIAS) || defined(OSK_EYE) || defined(OSK_PL1)
+#if defined(OSK_NO_SLOPE_BIAS) || defined(OSK_EYE) || defined(OSK_PL1) || defined(OSK_PL2) || defined(OSK_PLV) || defined(OSK_PLV2)
 #define OSK_SH_VS(o) osk_shadow_vs_evsm(cpos, o, k_sh)
 #else
 #define OSK_SH_VS(o) osk_shadow_vs_evsm_ndl(cpos, dot(n, l), o, k_sh)
@@ -271,7 +335,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 sh_tmp;
     OSK_SH_VS(sh_tmp);
     vShUV = sh_tmp.xy;
+#ifndef OSK_PL2_PACKFOG
     vFog.a = (half)sh_tmp.z;
+#endif
 #else
     OSK_SH_VS(vShPos);
 #endif
@@ -279,4 +345,34 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     half sh_w = (half)(1.0 - k_sh); /* osk_shadow_vis_floor */
 #endif
     vSunTS = half4((half3)sun_ts, sh_w);
+#endif /* !OSK_NO_SUN */
+#ifdef OSK_PL1
+#ifdef OSK_PL2_PACKFOG
+    vL0 = half4(l0_ts, fog_v.b);
+#else
+    vL0 = l0_ts;
+#endif
+#endif
+#ifdef OSK_PL2
+#ifdef OSK_PL2_PACKFOG
+    /* Opaque 2-light: vFog packed in (vAmb.w, vVC.w, vL0.w [, vL1.w]) -> drops TEXCOORD4 (-2 PA)! */
+    vL0 = half4(l0_ts, fog_v.b);
+#ifdef OSK_NO_SHADOW
+    vL1 = l1_ts;
+#else
+    vL1 = half4(l1_ts, (half)sh_tmp.z);
+#endif
+#else
+    vL0 = l0_ts;
+    vL1 = l1_ts;
+#endif
+#endif
+#ifdef OSK_SPEC
+#ifdef OSK_EYE
+    vHalfTS = half_ts;
+#else
+    vHalfTS = half4(half_ts, fog_a);
+#endif
+#endif
 }
+#endif

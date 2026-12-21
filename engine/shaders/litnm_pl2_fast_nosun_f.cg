@@ -1,0 +1,6 @@
+/* litnm_pl2_fast_nosun_f.cg - zero-sun 2-point-light normal-mapped fast fragment shader (interiors). */
+#define OSK_PL2 1
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#define OSK_NO_SUN 1
+#include "inc_litnm_frag.cg"

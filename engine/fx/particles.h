@@ -79,6 +79,9 @@ void osk_particles_default_config(OskParticlesConfig *cfg);
  * disabled flags). NULL restores the default. Tests and scripted enable systems can replace it. */
 typedef int (*OskParticlesEnableFn)(u32 cell_id, u32 ref_index);
 void osk_particles_set_enable_query(OskParticlesEnableFn fn);
+/* Optional interior room/portal visibility test (osk_world_room_visible_sphere); NULL = no room culling. */
+typedef int (*OskParticlesRoomFn)(const f32 pos[3], f32 radius);
+void osk_particles_set_room_test(OskParticlesRoomFn fn);
 /* payload = the OSPS entry (osk/particles.h); the module keeps the pointer (caller keeps it alive until shutdown).
  * Returns OSK_ERR_FORMAT for a bad payload, OSK_ERR_NOMEM when the pools cannot be allocated. */
 OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload, u32 size);

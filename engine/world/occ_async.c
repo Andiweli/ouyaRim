@@ -10,8 +10,8 @@
 #include "world/occ_neon.h"
 
 #define MAX_PICKS 256u
-#define MAX_OCCLUDERS 64u
-#define MAX_TRIS 3072u
+#define MAX_OCCLUDERS 80u
+#define MAX_TRIS 3584u
 
 enum { ST_IDLE = 0, ST_RUNNING, ST_DONE };
 
@@ -94,6 +94,26 @@ static void run_job(void) {
     }
     for (u32 t = 0; t < b->terr_count; t++)
         if (osk_occ_neon_add_terrain(b->terr[t].x0, b->terr[t].y0, b->terr[t].h)) b->meshes++;
+    for (u32 k = 0; k < b->plane_count; k++) {
+        const OskOccAsyncPlane *pl = &b->planes[k];
+        if (pl->is_box) {
+            const f32 hx = pl->ext[0], hy = pl->ext[1], hz = pl->ext[2];
+            const f32 bv[24] = {
+                -hx, -hy, -hz,  hx, -hy, -hz,  hx,  hy, -hz, -hx,  hy, -hz,
+                -hx, -hy,  hz,  hx, -hy,  hz,  hx,  hy,  hz, -hx,  hy,  hz,
+            };
+            static const u16 bt[36] = {
+                4, 5, 6, 4, 6, 7,  0, 3, 2, 0, 2, 1,  0, 1, 5, 0, 5, 4,
+                2, 3, 7, 2, 7, 6,  1, 2, 6, 1, 6, 5,  3, 0, 4, 3, 4, 7,
+            };
+            if (osk_occ_neon_add_mesh(pl->world, bv, 8u, bt, 12u)) b->meshes++;
+        } else {
+            const f32 hx = pl->ext[0], hz = pl->ext[2];
+            const f32 qv[12] = { -hx, 0.0f, -hz,  hx, 0.0f, -hz,  hx, 0.0f, hz, -hx, 0.0f, hz };
+            static const u16 qt[12] = { 0, 1, 2, 0, 2, 3,  0, 2, 1, 0, 3, 2 };
+            if (osk_occ_neon_add_mesh(pl->world, qv, 4u, qt, 4u)) b->meshes++;
+        }
+    }
     if (b->meshes) {
         osk_occ_neon_finish();
         for (u32 k = 0; k < b->count; k++) {
@@ -174,7 +194,8 @@ void osk_occ_async_reset(OskOccAsync *b, const f32 view_proj[16], const f32 cam[
     memcpy(b->cam, cam, sizeof b->cam);
     b->near_w = near_w;
     b->pad = pad;
-    b->count = b->terr_count = 0;
+    b->count = b->terr_count = b->plane_count = 0;
+    b->dyn_vc = b->dyn_tc = b->dyn_cn = 0;
 }
 
 void osk_occ_async_submit(void) {

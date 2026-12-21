@@ -1,0 +1,15 @@
+# MQ Open World 02: Road from Riverwood to Whiterun at fast horse-gallop streaming speed (~1500 u/s).
+route mq_road_to_whiterun
+mode free
+dt 0.0166667
+warmup 2
+hour 13.0
+weather 0x0000081A instant
+duration 20
+#  t      x       y        z       yaw   pitch
+wp 0      22000   -44800   350     path  -4
+wp 4      25500   -36500   450     path  -4
+wp 8      29000   -29000   -1100   path  -5
+wp 12     32000   -21500   -2600   path  -5
+wp 16     31000   -14500   -3600   path  -5
+wp 20     24000   -14000   -3200   350   -5

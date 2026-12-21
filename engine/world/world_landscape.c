@@ -44,7 +44,7 @@
  * edge. Built from the cell's OSKL heights (land vertex every 2 = 256 units) once per cell; cells deep everywhere keep
  * the shared plane, cells dry everywhere draw no water. */
 #define SHORE_GRID 16
-#define SHORE_CACHE 40
+#define SHORE_CACHE 128 /* > WL_MAX_WATER_DRAWS (96) so coastal views (Solitude) never thrash the shoreline cache */
 #define SHORE_DEPTH 256.0f
 #define SHORE_INFLIGHT 2
 
@@ -95,6 +95,9 @@ typedef struct TreeBlock {
     u32 *refs;              /* copy of the payload's ref_form_id table (L.heap, nrefs entries), NULL = none */
     u32 nrefs;
     u32 hid_sig;            /* signature of the instances built hidden (disabled refs) */
+    u32 last_egen;          /* last enable_gen verified for this block */
+    u32 last_hgen;          /* last s_tree_hide_gen verified for this block */
+    u8 gen_valid;           /* 1 = last_egen/last_hgen are populated */
     u8 refresh;             /* 1 = re-reading the payload to rebuild with the current enable states (mesh kept) */
 } TreeBlock;
 
@@ -166,7 +169,12 @@ static struct {
     ShoreCell shore[SHORE_CACHE];
     u32 shore_inflight;     /* live shoreline terrain reads */
     u32 shore_orphans;      /* reads dropped after they started: their callbacks still come (they only free) */
+    OskGpuMesh dead_meshes[64]; /* T-RTIDLE: shore meshes evicted during build_draws, freed in wl_update after RT sync */
+    u32 ndead_meshes;
     u32 tl_refresh_cursor;  /* round-robin block whose enable states are re-checked this update */
+    u32 tl_clean_egen;      /* enable_gen at which all ready tree blocks were verified up-to-date */
+    u32 tl_clean_hgen;      /* s_tree_hide_gen at which all ready tree blocks were verified up-to-date */
+    u8 tl_clean_valid;      /* 1 = skip per-frame tree_refresh_enable scan until egen/hgen changes */
     void *cw_mem;           /* cellwater.osk: water of the cells drawn as terrain alone */
     const OskCellWaterEntry *cw;
     u32 cw_count;
@@ -271,6 +279,7 @@ static void on_block_read(void *user, OskStreamId id, OskResult result, void *ds
 #define OSK_TREE_HIDE_TOMB 0xFFFFFFFFu
 static u32 s_tree_hide_keys[OSK_TREE_HIDE_CAP];
 static u32 s_tree_hide_count;
+static u32 s_tree_hide_gen;
 
 static u32 tree_hide_hash(u32 k) {
     k ^= k >> 16;
@@ -293,12 +302,14 @@ void osk_world_tree_ref_set_hidden(u32 ref_form_id, int hidden) {
                 const u32 put = first_tomb >= 0 ? (u32)first_tomb : slot;
                 s_tree_hide_keys[put] = ref_form_id;
                 s_tree_hide_count++;
+                s_tree_hide_gen++;
                 return;
             }
         }
         if (first_tomb >= 0) {
             s_tree_hide_keys[(u32)first_tomb] = ref_form_id;
             s_tree_hide_count++;
+            s_tree_hide_gen++;
         }
     } else {
         if (!s_tree_hide_count) return;
@@ -309,6 +320,7 @@ void osk_world_tree_ref_set_hidden(u32 ref_form_id, int hidden) {
             if (cur == ref_form_id) {
                 s_tree_hide_keys[slot] = OSK_TREE_HIDE_TOMB;
                 if (s_tree_hide_count > 0u) s_tree_hide_count--;
+                s_tree_hide_gen++;
                 return;
             }
         }
@@ -333,6 +345,7 @@ void osk_world_tree_ref_clear_hidden(void) {
     if (!s_tree_hide_count) return;
     memset(s_tree_hide_keys, 0, sizeof s_tree_hide_keys);
     s_tree_hide_count = 0u;
+    s_tree_hide_gen++;
 }
 
 /* The parallel ref_form_id[instance_count] table of an OSKB payload (landscape.h), NULL when absent or out of range, or
@@ -457,7 +470,10 @@ static int block_build(TreeBlock *b) {
     mat->env_scale = max_hw;
     OskSynthVert *vt = (OskSynthVert *)(mem + lay.vertex_offset);
     u16 *ib = (u16 *)(mem + lay.index_offset);
-    u32 hidden = 0;
+    u32 hidden = 0, hid_h = 2166136261u;
+    u32 build_egen = 0;
+    const int have_egen = we_enable_gen(&build_egen);
+    const u32 build_hgen = s_tree_hide_gen;
     for (u32 k = 0; k < ni; k++) {
         const OskTreeLodInstance *t = &inst[k];
         const OskTreeLodType *ty = &types[t->type];
@@ -473,6 +489,7 @@ static int block_build(TreeBlock *b) {
          * as a zero-area quad: the per-cell submesh ranges stay contiguous, so it costs no draw and no per-frame work. */
         const int off = refs && tree_ref_off(refs[k]);
         if (off) {
+            hid_h = (hid_h ^ k) * 16777619u;
             hidden++;
             qz1 = qz0;
             wq = 0;
@@ -523,7 +540,10 @@ static int block_build(TreeBlock *b) {
             b->nrefs = ni;
         }
     }
-    b->hid_sig = tree_hid_sig(b->refs, b->nrefs);
+    b->hid_sig = (b->refs && hidden) ? (hid_h ^ hidden) : 0u;
+    b->last_egen = build_egen;
+    b->last_hgen = build_hgen;
+    b->gen_valid = (u8)(have_egen != 0);
     memcpy(b->bmin, mn, sizeof mn);
     memcpy(b->bmax, mx, sizeof mx);
     return 1;
@@ -903,10 +923,20 @@ static void tree_atlas_rebind(void) {
  * drawing (no hole). Far super-blocks keep the state they were assembled with (thinned, far away). */
 static void tree_refresh_enable(void) {
     if (!we_ref_state_known() || L.inflight >= TL_MAX_INFLIGHT) return;
+    u32 egen = 0;
+    const int have_egen = we_enable_gen(&egen);
+    const u32 hgen = s_tree_hide_gen;
+    if (have_egen && L.tl_clean_valid && L.tl_clean_egen == egen && L.tl_clean_hgen == hgen) return;
     for (u32 tries = 0; tries < TL_MAX_BLOCKS; tries++) {
         const u32 i = L.tl_refresh_cursor++ % TL_MAX_BLOCKS;
         TreeBlock *b = &L.blocks[i];
         if (b->state != TB_READY || !b->refs || b->refresh) continue;
+        if (have_egen && b->gen_valid && b->last_egen == egen && b->last_hgen == hgen) continue;
+        if (have_egen) {
+            b->last_egen = egen;
+            b->last_hgen = hgen;
+            b->gen_valid = 1;
+        }
         if (tree_hid_sig(b->refs, b->nrefs) == b->hid_sig) return;
         OskPak *pak;
         const OskPakEntry *pe = osk_assets_find(L.lods[b->entry].mesh_key, &pak);
@@ -926,6 +956,11 @@ static void tree_refresh_enable(void) {
         }
         L.inflight++;
         return;
+    }
+    if (have_egen) {
+        L.tl_clean_egen = egen;
+        L.tl_clean_hgen = hgen;
+        L.tl_clean_valid = 1;
     }
 }
 
@@ -1241,7 +1276,43 @@ static OskGpuMesh water_mesh_build(u32 form, OskGpuTexture tex, u32 grid, const 
     return h;
 }
 
-/* Water plane mesh for a WATR type, built once its noise (normal) texture is resident. */
+static void water_dead_flush(void) {
+    if (!L.gpu) { L.ndead_meshes = 0; return; }
+    for (u32 i = 0; i < L.ndead_meshes; i++)
+        if (L.dead_meshes[i]) L.gpu->mesh_destroy(L.gpu->user, L.dead_meshes[i]);
+    L.ndead_meshes = 0;
+}
+
+static void water_type_update(WaterType *w) {
+    if (!w || w->failed || !L.gpu) return;
+    if (!w->tex) {
+        const OskWaterType *t = water_type(w->form);
+        u64 key = t ? t->noise_texture_key[0] : 0;
+        if (!key) key = osk_path_key("textures/water/defaultwater.dds");
+        w->tex = osk_res_texture_acquire(key, 2000.0f);
+    }
+    OskGpuTexture tex = osk_res_texture_gpu(w->tex);
+    if (w->mesh) {
+        if (tex != w->bound && L.gpu->mesh_set_textures) {
+            OskMaterialTextures mt = {tex, tex, 0, 0, 0};
+            L.gpu->mesh_set_textures(L.gpu->user, w->mesh, &mt);
+            w->bound = tex;
+        }
+        return;
+    }
+    if (!tex) {
+        if (!w->tex || osk_res_state(w->tex) == OSK_RES_FAILED) tex = 0; /* no texture: flat normal */
+        else return;
+    }
+    int create_failed;
+    w->mesh = water_mesh_build(w->form, tex, WATER_GRID, NULL, &create_failed);
+    w->bound = tex;
+    if (create_failed) w->failed = 1;
+}
+
+/* Water plane mesh for a WATR type, built once its noise (normal) texture is resident.
+ * Under T-RT, GPU create/rebind/acquire is deferred to water_update() (inside osk_world_idle_update after RT sync)
+ * so water_plane() never stalls mid-frame on osk_gfx_rt_sync(). */
 static OskGpuMesh water_mesh(u32 form) {
     WaterType *w = NULL;
     for (u32 i = 0; i < L.nwtypes; i++)
@@ -1251,29 +1322,8 @@ static OskGpuMesh water_mesh(u32 form) {
         w = &L.wtypes[L.nwtypes++];
         memset(w, 0, sizeof *w);
         w->form = form;
-        const OskWaterType *t = water_type(form);
-        u64 key = t ? t->noise_texture_key[0] : 0;
-        if (!key) key = osk_path_key("textures/water/defaultwater.dds");
-        w->tex = osk_res_texture_acquire(key, 2000.0f);
     }
-    if (w->failed || !L.gpu) return w->mesh;
-    OskGpuTexture tex = osk_res_texture_gpu(w->tex);
-    if (w->mesh) {
-        if (tex != w->bound && L.gpu->mesh_set_textures) {
-            OskMaterialTextures mt = {tex, tex, 0, 0, 0};
-            L.gpu->mesh_set_textures(L.gpu->user, w->mesh, &mt);
-            w->bound = tex;
-        }
-        return w->mesh;
-    }
-    if (!tex) {
-        if (!w->tex || osk_res_state(w->tex) == OSK_RES_FAILED) tex = 0; /* no texture: flat normal */
-        else return 0;
-    }
-    int create_failed;
-    w->mesh = water_mesh_build(form, tex, WATER_GRID, NULL, &create_failed);
-    w->bound = tex;
-    if (create_failed) w->failed = 1;
+    if (!g_osk_render_sync) water_type_update(w);
     return w->mesh;
 }
 
@@ -1287,7 +1337,12 @@ static void shore_free(ShoreCell *c) {
         else L.shore_orphans++; /* its callback frees the buffer and drains the orphan count */
         c->buf = NULL;
     }
-    if (c->mesh && L.gpu) L.gpu->mesh_destroy(L.gpu->user, c->mesh);
+    if (c->mesh && L.gpu) {
+        if (g_osk_render_sync && L.ndead_meshes < OSK_ARRAY_COUNT(L.dead_meshes))
+            L.dead_meshes[L.ndead_meshes++] = c->mesh;
+        else
+            L.gpu->mesh_destroy(L.gpu->user, c->mesh);
+    }
     oskshim_free(c->buf);
     memset(c, 0, sizeof *c);
 }
@@ -1394,6 +1449,35 @@ static void shore_release_all(void) {
     L.shore_orphans = 0;
 }
 
+static void shore_mesh_sync(ShoreCell *sc, const WaterType *wt) {
+    if (!wt || !L.gpu) return;
+    if (!sc->mesh) {
+        int create_failed;
+        sc->mesh = water_mesh_build(sc->form, wt->bound, SHORE_GRID, sc->alpha, &create_failed);
+        sc->bound = wt->bound;
+        if (create_failed) sc->kind = 1; /* cannot be made: the shared plane */
+    } else if (sc->bound != wt->bound && L.gpu->mesh_set_textures) {
+        OskMaterialTextures mt = {wt->bound, wt->bound, 0, 0, 0};
+        L.gpu->mesh_set_textures(L.gpu->user, sc->mesh, &mt);
+        sc->bound = wt->bound;
+    }
+}
+
+/* T-RTIDLE: runs in wl_update() (after osk_render_sync) so all water GPU create/rebind/destroy happens with RT idle. */
+static void water_update(void) {
+    water_dead_flush();
+    if (!L.cfg.water_enabled || L.interior || !L.gpu) return;
+    for (u32 i = 0; i < L.nwtypes; i++) water_type_update(&L.wtypes[i]);
+    for (u32 i = 0; i < SHORE_CACHE; i++) {
+        ShoreCell *sc = &L.shore[i];
+        if (sc->state != 2 || sc->kind != 0) continue;
+        const WaterType *wt = NULL;
+        for (u32 k = 0; k < L.nwtypes; k++)
+            if (L.wtypes[k].form == sc->form) { wt = &L.wtypes[k]; break; }
+        if (wt && wt->mesh) shore_mesh_sync(sc, wt);
+    }
+}
+
 /* Returns 0 when the frame has no room for another plane. */
 static int water_plane(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st, s32 gx, s32 gy,
                        f32 z, u32 form) {
@@ -1406,18 +1490,11 @@ static int water_plane(const OskFrameView *v, const OskFrustum *fr, OskDrawList 
     if (sc && sc->state == 2) {
         if (sc->kind == 2) return 1; /* the ground is above the water everywhere: nothing to see */
         if (sc->kind == 0) {
-            const WaterType *wt = NULL;
-            for (u32 i = 0; i < L.nwtypes; i++)
-                if (L.wtypes[i].form == form) wt = &L.wtypes[i];
-            if (wt && !sc->mesh) {
-                int create_failed;
-                sc->mesh = water_mesh_build(form, wt->bound, SHORE_GRID, sc->alpha, &create_failed);
-                sc->bound = wt->bound;
-                if (create_failed) sc->kind = 1; /* cannot be made: the shared plane */
-            } else if (wt && sc->mesh && sc->bound != wt->bound && L.gpu->mesh_set_textures) {
-                OskMaterialTextures mt = {wt->bound, wt->bound, 0, 0, 0};
-                L.gpu->mesh_set_textures(L.gpu->user, sc->mesh, &mt);
-                sc->bound = wt->bound;
+            if (!g_osk_render_sync) {
+                const WaterType *wt = NULL;
+                for (u32 i = 0; i < L.nwtypes; i++)
+                    if (L.wtypes[i].form == form) { wt = &L.wtypes[i]; break; }
+                shore_mesh_sync(sc, wt);
             }
             if (sc->mesh) m = sc->mesh;
         }
@@ -1523,6 +1600,7 @@ void wl_close(void) {
         L.atlas_key[i] = 0;
     }
     shore_release_all();
+    water_dead_flush();
     water_types_release();
     if (L.water_req) {
         OskStreamId id = L.water_req;
@@ -1603,6 +1681,7 @@ void wl_update(const f32 cam[3], u32 frame) {
     L.frame = frame;
     memcpy(L.cam, cam, sizeof L.cam);
     tree_update();
+    water_update();
 }
 
 void wl_build_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st) {
