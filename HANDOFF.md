@@ -1138,7 +1138,13 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       neither, and the menu timer restarted on requests instead of on saves. Now: load doors and fast travel (map and
       Game.FastTravel, which also passes the hours now) save on arrival (bSaveOnTravel); wait / sleep as before; the menu save
       needs fAutosaveEveryXMins since the last save of any kind, no combat and health above fPlayerHealthSaveOnPauseLimit (0.25).
-      HOST: test_audio_ui_save_parity pins the rules.
+      HOST: test_audio_ui_save_parity pins the rules; the ingame Riverwood test logs "autosave on arrival (load door)" after
+      every door. HARDWARE (USB, build a3a6f3d5, bench/hardware/engine_20261221_1754_a3a6f3d5_c1_autosave): saves into the
+      rotating autosave slots work on the card (slot 66 at 96.8 s, slot 67 at 186.8 s, both OK; saves_test/). The first save of
+      a session serialises for 1.1 s on the game thread (a hitch), the next 92 ms: with autosaves on every load door that first
+      one is felt once per session (open, perf). Not verified on HARDWARE: loading them back. The menu script's `console load`
+      is only taken while the console is open (main_vita.c), and X on the start menu at 25 s loaded nothing (run
+      engine_20261221_1822_a3a6f3d5_c1_autosave_load).
     - Sweep: tests/gmst_parity_test.c reads every default of the combat, magic, crime, stealth and settings tables and compares
       with Skyrim (tests/skyrim_gmst_truth.inc, 263 names): 177 checked. Fixed fPowerAttackStaminaPenalty 1 -> 2 (Skyrim.esm;
       power attacks cost (20 + weight) x 2), fWardAngleForExplosions 120 -> 90 (45 degrees each side). Checked by hand and right:
