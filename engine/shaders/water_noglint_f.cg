@@ -1,0 +1,20 @@
+/* water_noglint_f.cg - water surface when uFrame[OSK_F_SUN_DISC].rgb == 0 (night / interiors / Sovngarde):
+ * bit-identical to water_f without the zero sun specular & sparkle exp2/log2 work. Pairs with water_v. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, float3 vEye : TEXCOORD2,
+           half4 vFog : TEXCOORD3, half4 vWater : TEXCOORD4, half2 vRefl : TEXCOORD5, half3 vSky : TEXCOORD6,
+           uniform sampler2D uNormals : TEXUNIT0) : COLOR
+{
+    half4 ex1 = (half4)uMat[OSK_M_EXTRA1];
+    half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - (half)1.0;
+    half3 n = normalize(t * ex1.y + half3(0.0, 0.0, 1.0));
+    half3 v = (half3)(vEye * rsqrt(max(dot(vEye, vEye), 1e-8)));
+    half x = (half)1.0 - saturate(dot(n, v));
+    half x2 = x * x;
+    half k = vRefl.x + vRefl.y * (x2 * x2 * x);
+    half a = vWater.a + k - vWater.a * k;
+    half diff = (half)0.75 + (half)0.35 * saturate(dot(n, (half3)uFrame[OSK_F_SUN_DIR].xyz));
+    half3 c = (vWater.rgb * (diff * ((half)1.0 - k)) + vSky * k) / a;
+    return half4(osk_grade(osk_apply_fog(c, vFog)), a);
+}

@@ -212,7 +212,7 @@ float3 osk_point_light1(float3 wp, float3 n)
     return osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], uFrame[OSK_F_POINT_LIGHT + 1]);
 }
 
-#ifdef OSK_PL2
+#if defined(OSK_PL2) || defined(OSK_PLV2)
 float3 osk_point_light2(float3 wp, float3 n)
 {
     return osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], uFrame[OSK_F_POINT_LIGHT + 1]) +

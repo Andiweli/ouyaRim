@@ -152,6 +152,7 @@ typedef struct PrepItem {
     u8 snow;
     u8 snow_blk;
     u8 actor_pl_culled;
+    u8 water_mode;
 } __attribute__((aligned(64))) PrepItem;
 static PrepItem s_pi[GFX_MAX_DRAWS] __attribute__((aligned(64)));
 static const PrepItem k_pi_zero = {
@@ -369,6 +370,13 @@ static inline void pcache_store_item(u32 i, const GfxSubDraw *d, int prog) {
 /* Program a draw-list item draws with this frame: gfx_sub_program, then (T-ALPHA) the per-vertex lit twin when the
  * normal-map program LOD picked it in pass A. */
 static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
+    if (s_pi[i].water_mode) {
+        int wp = gfx_sub_program(d, 0);
+        if (wp < 0) return -1;
+        int wt = gfx_program_water_q(wp, (int)s_pi[i].water_mode - 1, lazy);
+        if (wt == -2) return -2;
+        return wt >= 0 ? wt : wp;
+    }
     int p;
     u32 at1, stier, fol_ns, dither, nmtilt, shi, ckey;
     if (!item_prog_ckey(i, d, &p, &at1, &stier, &fol_ns, &dither, &nmtilt, &shi, &ckey)) return -1;
@@ -1220,7 +1228,9 @@ static GfxProgram *abi_bind(const GfxSubDraw *d, int prog, const OskShFrame *fra
         sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_FRAME, frame_ub);
         s_bound_fframe = frame_ub;
     }
-    set_state(d->state | s_state_or);
+    u16 st = (u16)(d->state | s_state_or);
+    if (p->cat == GFX_CAT_WATER && p->blend == GFX_BLEND_NONE) st &= (u16)~GFX_ST_NO_ZWRITE;
+    set_state(st);
     const void *mat_ub = d->mat_ub;
     if (d->anim) mat_ub = gfx_matanim_ub(d->anim, mat_ub); /* T-FXANIM: this frame's animated copy (same for a whole
                                                              instanced run: one mesh + submesh, one clock) */
@@ -1955,7 +1965,7 @@ typedef struct PrepCtx {
     u32 n, npl, dbg_b, inst_max;
     f32 proj_scale, lod_px, lod_px_base, lodblk_lod_px, actor_lod_px, nm_px, spec_dist, z_range;
     int mesh_lod, pf, lodcpu, pl_framewide, rekey, legacy, at_bands, blk_cache;
-    int actor_pl_cull, cpu_skin, sh_active, zero_sun;
+    int actor_pl_cull, cpu_skin, sh_active, zero_sun, zero_sun_disc;
     const OskLightSets *ls; /* T-LIGHTSETS: this frame's lights, NULL = the frame-wide point lights */
 } PrepCtx;
 
@@ -2166,6 +2176,14 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
             if ((s_pi[i].pl >> l & 1u) && c->view->point_lights[l][8] != 0.0f) s_pi[i].pl_spot = 1;
     }
     u32 tris = d->index_count / 3;
+    if (pass == OSK_PASS_WATER && d->xtex == GFX_XTEX_WATER) {
+        int wfar = 0;
+        if (m->sphere[3] > 0.0f) {
+            const f32 dist = prep_wc_dist(wc, it, m, c->view->cam_pos);
+            if (dist - m->sphere[3] * wc->s_max > 8200.0f) wfar = 1;
+        }
+        s_pi[i].water_mode = (u8)((wfar ? 2u : 0u) | (c->zero_sun_disc ? 1u : 0u));
+    }
     if (pass == OSK_PASS_ALPHA_TEST && at_solid_on(d)) pass = OSK_PASS_OPAQUE; /* T-ALPHA */
     s_pi[i].at = (pass == OSK_PASS_ALPHA_TEST && !(d->state & GFX_ST_DECAL)) ? 1u : 0u; /* T-NEON2: true discard draws only */
     /* Governor-cull opaque, alpha-test, and tiny translucent clutter (<160 u: distant cobwebs/glow cards),
@@ -3076,6 +3094,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.cpu_skin = g_gfx.cpu_skin && g_gfx.cskin_seg != NULL;
     pc.sh_active = gfx_shadow_active();
     pc.zero_sun = (view->sun_color[0] + view->sun_color[1] + view->sun_color[2] < 1e-4f);
+    pc.zero_sun_disc = view->env_valid && (view->sun_disc[0] + view->sun_disc[1] + view->sun_disc[2] < 1e-4f);
     /* T-LIGHTSETS: per-draw light sets (the E6 frame-wide debug variant and the _off variant keep the frame's lights) */
     pc.ls = NULL;
     if (view->light_sets && s_lset_on && !pl_framewide) {

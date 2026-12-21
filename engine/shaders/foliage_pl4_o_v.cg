@@ -1,0 +1,5 @@
+/* Foliage + 4 omni point lights per vertex. */
+#define OSK_TREE 1
+#define OSK_PL4 1
+#define OSK_PL_OMNI 1
+#include "inc_lit_vert.cg"

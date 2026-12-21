@@ -6,8 +6,11 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
           uniform float4 uModel[3],
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
-          out half4 vMul : TEXCOORD1,
-          out half3 vAdd : TEXCOORD2)
+          out half4 vMul : TEXCOORD1
+#ifndef OSK_ADDITIVE
+          , out half3 vAdd : TEXCOORD2
+#endif
+          )
 {
     float3 c = iPos.xyz + float3(uModel[0].w, uModel[1].w, uModel[2].w);
     float2 k = aPos.xy;
@@ -26,5 +29,9 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
     float3 lit = osk_ambient(nn) + uFrame[OSK_F_SUN_COLOR].rgb * abs(dot(nn, uFrame[OSK_F_SUN_DIR].xyz));
     half4 pcol = iColor * (half4)uMat[OSK_M_EMIT];
     pcol.a *= (half)saturate(1.25 - 0.85 * dot(k, k)); /* radial corner feather on 3x3 billboard grid -> zero quad corners */
+#ifdef OSK_ADDITIVE
+    osk_effect2_add(pcol, lit, cpos, vMul);
+#else
     osk_effect2(pcol, lit, cpos, vMul, vAdd);
+#endif
 }

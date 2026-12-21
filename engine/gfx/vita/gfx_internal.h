@@ -177,6 +177,7 @@ extern s16 g_gfx_twin_no_spec[GFX_MAX_PROGRAMS], g_gfx_twin_nosh[GFX_MAX_PROGRAM
 extern s16 g_gfx_twin_nosm[GFX_MAX_PROGRAMS], g_gfx_twin_skin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_snow[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nmtilt[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_pl_omni[3][GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_water[3][GFX_MAX_PROGRAMS];
 
 static inline int gfx_twin_lookup_q(const s16 *tab, int idx, int lazy, int (*slow)(int)) {
     if ((u32)idx >= GFX_MAX_PROGRAMS) return -1;
@@ -285,6 +286,15 @@ static inline int gfx_program_pl_omni_q(int idx, int pl_mode, int lazy) {
     if (v) return v > 0 ? (int)v - 1 : -1;
     if (!g_gfx_progs[idx].used) return -1;
     return lazy ? gfx_program_pl_omni(idx, pl_mode) : -2;
+}
+/* Water specialisations: mode 0 = noglint (sun_disc==0), 1 = far opaque (>8200 u), 2 = far opaque noglint (0 tex2D). */
+int gfx_program_water(int idx, int mode);
+static inline int gfx_program_water_q(int idx, int mode, int lazy) {
+    if ((u32)idx >= GFX_MAX_PROGRAMS || (u32)mode >= 3u) return -1;
+    const s16 v = g_gfx_twin_water[mode][idx];
+    if (v) return v > 0 ? (int)v - 1 : -1;
+    if (!g_gfx_progs[idx].used) return -1;
+    return lazy ? gfx_program_water(idx, mode) : -2;
 }
 /* Compact skinned palette twins (1-bone rigid / 4-bone 2-weight / 4-bone / 24-bone) */
 int gfx_program_skin_compact(int idx, u32 bone_count, u32 max_weights);

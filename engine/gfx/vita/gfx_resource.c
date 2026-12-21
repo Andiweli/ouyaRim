@@ -369,6 +369,14 @@ static int effect_fast(const OskMaterial *m, const OskEffPal **fit) {
     return *fit != NULL;
 }
 
+/* Bit-identical zero-specular-RGB guard: 343 materials in meshes.osk set OSK_MAT_SPECULAR with gloss > 0 but
+ * specular RGB = (0,0,0), where sun * (0 * s) == 0 identically. Animated materials keep specular in case a track sets it. */
+static inline int mat_has_specular(const OskMaterial *m) {
+    return (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f &&
+           (m->specular[0] > 1e-4f || m->specular[1] > 1e-4f || m->specular[2] > 1e-4f ||
+            (m->flags & OSK_MAT_SHADER_ANIM));
+}
+
 /* E program pairing for a material (see the pairing table in shader_abi.h). */
 static void abi_pair(const OskMaterial *m, int layout, int blend, const char **vs, const char **fs) {
     int at = (m->flags & OSK_MAT_ALPHA_TEST) != 0;
@@ -378,8 +386,9 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
     if ((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) {
         const OskEffPal *fit;
         if (blend != GFX_BLEND_NONE && effect_fast(m, &fit)) { /* T-EFFECT2 */
-            *vs = fit ? "effect2_fit_v" : "effect2_v";
-            *fs = fit ? "effect2_fit_f" : "effect2_f";
+            const int add = !fit && blend_is_additive(blend);
+            *vs = fit ? "effect2_fit_v" : (add ? "effect2_add_v" : "effect2_v");
+            *fs = fit ? "effect2_fit_f" : (add ? "effect2_add_f" : "effect2_f");
             return;
         }
         *vs = "effect_v";
@@ -433,7 +442,7 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
             return;
         }
         /* worn metal armour, shields, dragons, automatons: sun specular like the static litnm_spec pair */
-        if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f && !s_skinspec_off) {
+        if (nm && mat_has_specular(m) && !s_skinspec_off) {
             *vs = "litnm_skin_spec_v";
             *fs = "litnm_spec_fast_nosh_f";
             return;
@@ -455,12 +464,12 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         return;
     default: /* LIT, LIT_NM, SKIN, HAIR */
         if (glow_mapped(m, layout)) { /* T-INTROVIS */
-            if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f) { *vs = "litnm_spec_v"; *fs = "litnm_spec_glow_f"; }
+            if (nm && mat_has_specular(m)) { *vs = "litnm_spec_v"; *fs = "litnm_spec_glow_f"; }
             else if (nm) { *vs = "litnm_v"; *fs = "litnm_glow_f"; }
             else { *vs = "lit_v"; *fs = "lit_glow_f"; }
             return;
         }
-        if (nm && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f) { *vs = "litnm_spec_v"; *fs = "litnm_spec_f"; }
+        if (nm && mat_has_specular(m)) { *vs = "litnm_spec_v"; *fs = "litnm_spec_f"; }
         else if (nm) { *vs = "litnm_v"; *fs = "litnm_f"; }
         else if (m->flags & OSK_MAT_TREE_ANIM) { *vs = "foliage_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; }
         else { *vs = "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; }
@@ -527,7 +536,9 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
         OskMaterial em = *m;
         em.flags |= OSK_MAT_EFFECT;
         abi_pair(&em, layout, blend, &vs, &fs);
-        const char *pv = !strcmp(vs, "effect2_v") ? "particle2_v" : !strcmp(vs, "effect2_fit_v") ? "particle2_fit_v" : "particle_v";
+        const char *pv = !strcmp(vs, "effect2_v") ? "particle2_v"
+                       : !strcmp(vs, "effect2_add_v") ? "particle2_add_v"
+                       : !strcmp(vs, "effect2_fit_v") ? "particle2_fit_v" : "particle_v";
         if (!has_blob(pv) || !has_blob(fs)) return -1;
         return gfx_program_get(pv, fs, GFX_VL_PARTICLE, blend);
     }
@@ -584,9 +595,10 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program, u
     const OskEffPal *fit;
     if (effect_fast(m, &fit)) { /* T-EFFECT2: only a palette alpha still reads the palette */
         if (!(m->flags & OSK_MAT_PALETTE_ALPHA)) return -1;
-        fs = fit ? "effect2_fit_pa_f" : "effect2_pa_f";
-        if (synth == OSK_SYNTH_PARTICLE) vs = fit ? "particle2_fit_v" : "particle2_v";
-        else vs = fit ? "effect2_fit_v" : "effect2_v";
+        const int add = !fit && blend_is_additive(blend);
+        fs = fit ? "effect2_fit_pa_f" : (add ? "effect2_pa_add_f" : "effect2_pa_f");
+        if (synth == OSK_SYNTH_PARTICLE) vs = fit ? "particle2_fit_v" : (add ? "particle2_add_v" : "particle2_v");
+        else vs = fit ? "effect2_fit_v" : (add ? "effect2_add_v" : "effect2_v");
     } else if (g_gfx.effect_fast && (m->flags & OSK_MAT_PALETTE_COLOR) &&
                ((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT)) {
         /* Specialized branchless folded palette shaders (fires, braziers, torches, dragon breath, hot coals):

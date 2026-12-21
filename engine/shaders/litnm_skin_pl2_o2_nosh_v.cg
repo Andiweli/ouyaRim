@@ -1,0 +1,7 @@
+/* Skinned normal-mapped + 2 omni point lights per pixel (shadow-free). */
+#define OSK_SKIN 1
+#define OSK_PL2 1
+#define OSK_PL2_ONLY 1
+#define OSK_PL_OMNI 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

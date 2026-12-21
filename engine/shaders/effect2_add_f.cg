@@ -1,0 +1,3 @@
+/* T-EFFECT2: additive effect fragment program (no vAdd). */
+#define OSK_ADDITIVE 1
+#include "inc_effect2_frag.cg"
