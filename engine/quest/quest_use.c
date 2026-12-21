@@ -190,6 +190,11 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
     }
     return best->ref;
 }
+int osk_quest_usable(const OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; qs && ref && i < qs->nnear; i++)
+        if (qs->near_use[i].ref == ref) return qs->near_use[i].use && !qs->near_use[i].gone && !osk_quest_ref_disabled(qs, ref) && !osk_q_destroyed(qs, ref);
+    return 0;
+}
 u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {
     OskQuestUseRay r;
     OskQuestUse u;

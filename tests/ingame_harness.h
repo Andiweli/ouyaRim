@@ -72,6 +72,7 @@ void ig_shutdown();
 const OskAppFrame *ig_frame();               // the last one
 const OskAppFrame *ig_step(OskInput in);      // one frame, the menus before it
 const OskAppFrame *ig_idle(int frames);
+void ig_hurry(bool on);                       // no pause for the IO thread after most frames (what is needed is loaded)
 double ig_slowest(bool reset = false);        // ms: the longest osk_app_frame outside loading since the last reset
 const OskAppFrame *ig_press(u32 button, int after = 6); // down for one frame, up again
 const OskAppFrame *ig_hold(u32 buttons, int frames, f32 lx = 0.f, f32 ly = 0.f);

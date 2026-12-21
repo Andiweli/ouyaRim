@@ -1151,6 +1151,7 @@ static void save_reset(void);
 
 static int scol_hurry(void) { return DR.phase != OSK_APP_TRANSITION_NONE; }
 
+const OskCollisionWorld *osk_app_collision(void) { return A.col; }
 u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 *table_full) {
     if (table_used) *table_used = SC.used;
     if (pending) *pending = SC.waiting + SC.inflight;
