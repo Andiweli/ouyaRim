@@ -11,8 +11,12 @@
 extern "C" {
 #endif
 
-#define OSK_OCC_ASYNC_MAX 1024u
+#define OSK_OCC_ASYNC_MAX 2048u
 #define OSK_OCC_ASYNC_TERR 9u
+#define OSK_OCC_ASYNC_PLANES 64u
+#define OSK_OCC_ASYNC_DYN_VERTS 4096u
+#define OSK_OCC_ASYNC_DYN_TRIS 3072u
+#define OSK_OCC_ASYNC_DYN_CACHE 128u
 
 typedef struct OskOccAsyncObj {
     f32 world[12];        /* 3x4 row-major; not read when lod */
@@ -31,14 +35,30 @@ typedef struct OskOccAsyncObj {
 
 typedef struct OskOccAsyncTerr {
     f32 x0, y0;
-    const f32 *h;         /* 5x5 heights */
+    f32 h[25];            /* 5x5 heights (owned copy so terrain may be evicted while Core 3 runs) */
 } OskOccAsyncTerr;
+
+typedef struct OskOccAsyncPlane {
+    f32 world[12];        /* 3x4 row-major object->world */
+    f32 ext[3];           /* shrunk half-extents (hx, hy, hz); is_box==0 -> quad in local XZ at y=0 */
+    u8 is_box;            /* 1 = solid box (12 outward tris), 0 = double-sided occlusion plane (4 tris) */
+} OskOccAsyncPlane;
 
 typedef struct OskOccAsync {
     f32 vp[16], cam[3], near_w, pad;
-    u32 count, terr_count;
+    u32 count, terr_count, plane_count;
     OskOccAsyncObj obj[OSK_OCC_ASYNC_MAX];
     OskOccAsyncTerr terr[OSK_OCC_ASYNC_TERR];
+    OskOccAsyncPlane planes[OSK_OCC_ASYNC_PLANES];
+    /* Owned copy of runtime-built mesh occluders for this job (deduped by mesh handle; safe across eviction). */
+    f32 dyn_verts[OSK_OCC_ASYNC_DYN_VERTS * 3u];
+    u16 dyn_tris[OSK_OCC_ASYNC_DYN_TRIS * 3u];
+    u32 dyn_vc, dyn_tc, dyn_cn;
+    u32 dyn_h[OSK_OCC_ASYNC_DYN_CACHE];
+    u32 dyn_voff[OSK_OCC_ASYNC_DYN_CACHE];
+    u32 dyn_toff[OSK_OCC_ASYNC_DYN_CACHE];
+    u16 dyn_nv[OSK_OCC_ASYNC_DYN_CACHE];
+    u16 dyn_nt[OSK_OCC_ASYNC_DYN_CACHE];
     /* results */
     u32 us, hidden, meshes;
     u32 last_us, last_tested, last_meshes; /* of the last finished job; the game thread's copy */

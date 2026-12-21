@@ -1,0 +1,18 @@
+/* water_far_f.cg - opaque distant water (> 8192 units, k == 1, a == 1): bit-identical to water_f without depth/Fresnel/div. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, float3 vEye : TEXCOORD2,
+           half4 vFog : TEXCOORD3, half3 vSky : TEXCOORD4,
+           uniform sampler2D uNormals : TEXUNIT0) : COLOR
+{
+    half4 ex1 = (half4)uMat[OSK_M_EXTRA1];
+    half3 t = ((half4)tex2D(uNormals, vUV0)).xyz + ((half4)tex2D(uNormals, vUV1)).xyz - (half)1.0;
+    half3 n = normalize(t * ex1.y + half3(0.0, 0.0, 1.0));
+    half3 v = (half3)(vEye * rsqrt(max(dot(vEye, vEye), 1e-8)));
+    half3 l = (half3)uFrame[OSK_F_SUN_DIR].xyz;
+    half rdl = (half)2.0 * dot(n, v) * dot(n, l) - dot(v, l);
+    half2 s = (n.xy + (half)0.099) * ex1.w;
+    half glint = (exp2(ex1.x * log2(max(saturate(rdl), (half)0.0001))) + exp2(-dot(s, s))) * ex1.z;
+    half3 c = vSky + (half3)uFrame[OSK_F_SUN_DISC].rgb * glint;
+    return half4(osk_grade(osk_apply_fog(c, vFog)), (half)1.0);
+}

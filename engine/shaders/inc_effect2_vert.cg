@@ -5,6 +5,14 @@
  *           colour): SPEC row = its 4 corners (0,0) (0,1) (1,0) (1,1) as (green, v), packed r * 65536 + g * 256 + b
  *           (osk/effpal.h). mul / add are graded here: the fragment needs no palette read and no grade.
  * mul.a = vertex alpha x material alpha x view-angle falloff, as effect_v / particle_v. */
+#ifdef OSK_ADDITIVE
+void osk_effect2_add(half4 col, float3 lit, float4 cpos, out half4 vMul)
+{
+    half4 fog = osk_fog(cpos);
+    float3 k = lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z) * fog.a;
+    vMul = half4((half3)(col.rgb * k), col.a);
+}
+#else
 void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 vAdd)
 {
     half4 fog = osk_fog(cpos);
@@ -32,3 +40,4 @@ void osk_effect2(half4 col, float3 lit, float4 cpos, out half4 vMul, out half3 v
 #endif
     vMul.a = col.a;
 }
+#endif

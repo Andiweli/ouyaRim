@@ -20,6 +20,10 @@ void osk_frame_next(void);
  * No-op (NULL hook) without a render thread. */
 extern void (*g_osk_render_sync)(void);
 static inline void osk_render_sync(void) { if (g_osk_render_sync) g_osk_render_sync(); }
+/* Non-zero while the render thread is actively submitting a kicked frame (between kick and sync).
+ * Always 0 without a render thread. Used to defer GPU alloc/create/destroy until the idle window. */
+extern int (*g_osk_render_busy)(void);
+static inline int osk_render_busy(void) { return g_osk_render_busy && g_osk_render_busy(); }
 
 size_t osk_frame_capacity(void); /* bytes per frame */
 size_t osk_frame_used(void);     /* current frame */

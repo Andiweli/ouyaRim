@@ -1,4 +1,4 @@
-/* Instanced normal-mapped + 1 omni point light per pixel (shadowed). */
+/* Instanced normal-mapped specular + 1 omni point light per pixel (shadowed). */
 #define OSK_MODEL_INST 1
 #define OSK_SPEC 1
 #define OSK_PL1 1

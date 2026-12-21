@@ -161,13 +161,29 @@ void osk_witems_cell_event(int ready, const OskWorldCell *c) {
         if (W.idx[i].cell_id != c->id) W.idx[w++] = W.idx[i];
     W.nidx = w;
     if (ready) {
+        struct { u32 base; u8 type, kind; } memo[128];
+        memset(memo, 0, sizeof memo);
         for (u32 i = 0; i < c->ref_count && i < 0xFFFFu; i++) {
             const OskCellRef *r = &c->refs[i];
             if ((r->flags & OSK_REFF_MARKER) || !(r->sphere[3] > 0.f)) continue;
             u8 type = 0, kind = 0;
-            if ((r->flags & OSK_REFF_CONTAINER) || osk_items_is_container(r->base_form_id)) type = OSK_WTARGET_CONTAINER;
-            else if ((kind = osk_items_kind(r->base_form_id)) != OSK_ITEM_NONE) type = OSK_WTARGET_ITEM;
-            else if (s_use_fn && (kind = s_use_fn(r->base_form_id)) != 0) type = OSK_WTARGET_USE;
+            const u32 bf = r->base_form_id;
+            if (r->flags & OSK_REFF_CONTAINER) {
+                type = OSK_WTARGET_CONTAINER;
+            } else if (bf) {
+                const u32 slot = (bf * 2654435761u) >> 25;
+                if (memo[slot].base == bf) {
+                    type = memo[slot].type;
+                    kind = memo[slot].kind;
+                } else {
+                    if (osk_items_is_container(bf)) type = OSK_WTARGET_CONTAINER;
+                    else if ((kind = osk_items_kind(bf)) != OSK_ITEM_NONE) type = OSK_WTARGET_ITEM;
+                    else if (s_use_fn && (kind = s_use_fn(bf)) != 0) type = OSK_WTARGET_USE;
+                    memo[slot].base = bf;
+                    memo[slot].type = type;
+                    memo[slot].kind = kind;
+                }
+            }
             if (!type) continue;
             if (W.nidx >= OSK_WITEMS_INDEX_MAX) { W.st.index_overflow++; continue; }
             IndexEnt *e = &W.idx[W.nidx++];

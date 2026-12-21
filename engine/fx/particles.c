@@ -213,6 +213,9 @@ void osk_particles_default_config(OskParticlesConfig *c) {
     c->par_min = 12;
 }
 
+static OskParticlesRoomFn s_room_test = NULL;
+void osk_particles_set_room_test(OskParticlesRoomFn fn) { s_room_test = fn; }
+
 static void free_slot(Slot *s);
 
 OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload, u32 size) {
@@ -503,6 +506,7 @@ static void scan(const f32 cam[3]) {
         }
         if (nfree < set->emitter_count && nfree < P.cfg.max_emitters) {
             osk_fid_note("budget", "particles.emitters_full"); /* the game has no emitter cap */
+            if (nfree == 0u) break; /* order[] is sorted by ascending prio: no later candidate can evict either */
             continue;
         }
         activate(ci, P.frame * 0x27D4EB2Du + ci);
@@ -1283,7 +1287,8 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         live += s->n;
         P.st.births += s->births;
         P.st.deaths += s->deaths;
-        s->visible = (u8)(s->nseen && sphere_in_frustum(ctx.frust, ctx.nplanes, s->center, s->bound));
+        s->visible = (u8)(s->nseen && sphere_in_frustum(ctx.frust, ctx.nplanes, s->center, s->bound) &&
+                          (!v->interior || !s_room_test || s_room_test(s->center, s->bound)));
         if (s->visible) list[nvis++] = list[i];
     }
     P.live = live;

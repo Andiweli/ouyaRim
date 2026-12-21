@@ -1,0 +1,15 @@
+# MQ Interior 09: Sky Haven Temple (CELL 0x000161EB) - Alduin's Wall, braziers, mist, 0 rooms.
+route mq_sky_haven_temple
+requires interior
+interior 0x000161EB
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+duration 14
+#  t      x       y       z      yaw   pitch
+wp 0      4890    200     7870   320   -4
+wp 4      4100    1900    8200   path  -4
+wp 8      3500    3380    8460   path  -4
+wp 11     4850    3350    8580   45    -4
+wp 14     5400    5300    9100   220   -6

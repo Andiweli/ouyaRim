@@ -1,0 +1,5 @@
+/* litnm_pl2_nosun_v.cg - zero-sun 2-point-light normal-mapped vertex shader (interiors). */
+#define OSK_PL2 1
+#define OSK_NO_SHADOW 1
+#define OSK_NO_SUN 1
+#include "inc_litnm_vert.cg"

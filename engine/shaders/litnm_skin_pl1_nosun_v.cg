@@ -1,0 +1,6 @@
+/* litnm_skin_pl1_nosun_v.cg - zero-sun skinned 1-point-light normal-mapped vertex shader. */
+#define OSK_SKIN 1
+#define OSK_PL1 1
+#define OSK_NO_SHADOW 1
+#define OSK_NO_SUN 1
+#include "inc_litnm_vert.cg"

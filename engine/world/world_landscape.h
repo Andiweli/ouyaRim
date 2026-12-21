@@ -46,5 +46,6 @@ int we_has_state_fn(void); /* Q3: an external ref state source is installed (per
  * state from the parent source; 1 = disabled, 0 = enabled, -1 = unknown. we_ref_state_known: either source installed. */
 int we_ref_state(u32 form_id);
 int we_ref_state_known(void);
+int we_enable_gen(u32 *out);
 
 #endif

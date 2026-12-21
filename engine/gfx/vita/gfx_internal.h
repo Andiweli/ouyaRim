@@ -122,6 +122,7 @@ typedef struct GfxProgram {
     GfxUniform fu[GFX_UF_COUNT];
     GfxUniform model;        /* E ABI: per-draw uModel[3] (camera-relative 3x4 world) */
     GfxUniform draw;         /* T-V3: per-draw block uDraw[8|9] instead of uModel (shader_abi.h PER-DRAW BLOCK) */
+    GfxUniform pl_u;         /* Object-space omni point lights uPL[1|2|4] alongside uDraw (default uniform buffer) */
     GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
     GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
     GfxUniform snow;         /* T-SNOW point-light snow twins: vertex default-buffer uSnow (ramp scale, ramp bias) */
@@ -146,6 +147,7 @@ typedef struct GfxProgram {
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
     u8 fast_f;               /* T-NEON2: fragment program is a *_fast_f twin (stats; no per-draw strstr) */
     u8 is_lodsnowpx;         /* 1 = lodsnowpx_v (avoids per-draw strcmp in item_prog_q) */
+    u8 has_spec;             /* 1 = specular program (*_spec*), avoids probing no_spec twin on diffuse programs */
     u16 v_ub_mask, f_ub_mask;/* bitmask of BUFFER[0..13] containers referenced by vgxp / fgxp (exact GXM reflection) */
     s16 sun_twin;            /* as inst_twin: the *_sun_v twin (OskDrawItem.sun_verts) */
     s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
@@ -175,7 +177,9 @@ extern s16 g_gfx_twin_pl1[GFX_MAX_PROGRAMS], g_gfx_twin_plv[GFX_MAX_PROGRAMS], g
 extern s16 g_gfx_twin_no_spec[GFX_MAX_PROGRAMS], g_gfx_twin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_shi[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nosm[GFX_MAX_PROGRAMS], g_gfx_twin_skin_nosh[GFX_MAX_PROGRAMS], g_gfx_twin_snow[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_nmtilt[GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_nosun[GFX_MAX_PROGRAMS];
 extern s16 g_gfx_twin_pl_omni[3][GFX_MAX_PROGRAMS];
+extern s16 g_gfx_twin_water[3][GFX_MAX_PROGRAMS];
 
 static inline int gfx_twin_lookup_q(const s16 *tab, int idx, int lazy, int (*slow)(int)) {
     if ((u32)idx >= GFX_MAX_PROGRAMS) return -1;
@@ -284,6 +288,20 @@ static inline int gfx_program_pl_omni_q(int idx, int pl_mode, int lazy) {
     if (v) return v > 0 ? (int)v - 1 : -1;
     if (!g_gfx_progs[idx].used) return -1;
     return lazy ? gfx_program_pl_omni(idx, pl_mode) : -2;
+}
+/* Water specialisations: mode 0 = noglint (sun_disc==0), 1 = far opaque (>8200 u), 2 = far opaque noglint (0 tex2D). */
+int gfx_program_water(int idx, int mode);
+static inline int gfx_program_water_q(int idx, int mode, int lazy) {
+    if ((u32)idx >= GFX_MAX_PROGRAMS || (u32)mode >= 3u) return -1;
+    const s16 v = g_gfx_twin_water[mode][idx];
+    if (v) return v > 0 ? (int)v - 1 : -1;
+    if (!g_gfx_progs[idx].used) return -1;
+    return lazy ? gfx_program_water(idx, mode) : -2;
+}
+/* Interior zero-sun twin (drops vSunTS varying and sun TBN/dot/mul while keeping 1-2 per-pixel point lights). */
+int gfx_program_nosun(int idx);
+static inline int gfx_program_nosun_q(int idx, int lazy) {
+    return gfx_twin_lookup_q(g_gfx_twin_nosun, idx, lazy, gfx_program_nosun);
 }
 /* Compact skinned palette twins (1-bone rigid / 4-bone 2-weight / 4-bone / 24-bone) */
 int gfx_program_skin_compact(int idx, u32 bone_count, u32 max_weights);

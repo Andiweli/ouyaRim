@@ -3,7 +3,10 @@
  *   OSK_PALETTE alpha = palette(texture alpha, vertex alpha).a (dependent read), else texture alpha * vertex alpha */
 #include "inc_common.cg"
 
-half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half3 vAdd : TEXCOORD2,
+half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1,
+#ifndef OSK_ADDITIVE
+           half3 vAdd : TEXCOORD2,
+#endif
            uniform sampler2D uBase : TEXUNIT0
 #ifdef OSK_PALETTE
          , uniform sampler2D uPalette : TEXUNIT1
@@ -11,9 +14,21 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half3 vAdd : TEXCOORD
            ) : COLOR
 {
     half4 b = (half4)tex2D(uBase, vUV);
+#if defined(OSK_PALETTE) && defined(OSK_ADDITIVE) && !defined(OSK_FIT)
+    /* Additive zero-RGB pixels contribute identically 0 to the framebuffer: discard before osk_grade
+     * and the dependent uPalette tex2D fetch (skips ~97% of HighHrothgar fxslowdustmist additive dust pixels,
+     * without adding punch-through overhead to non-additive mist/cloud shaders like Sovngarde). */
+    if (b.r + b.g + b.b <= (half)0.002) discard;
+#endif
     half4 c;
 #ifdef OSK_FIT
+#ifdef OSK_ADDITIVE
+    c.rgb = b.g * vMul.rgb;
+#else
     c.rgb = b.g * vMul.rgb + vAdd;
+#endif
+#elif defined(OSK_ADDITIVE)
+    c.rgb = osk_grade(b.rgb * vMul.rgb);
 #else
     c.rgb = osk_grade(b.rgb * vMul.rgb + vAdd);
 #endif

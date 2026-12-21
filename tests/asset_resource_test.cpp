@@ -1,4 +1,6 @@
 // Host tests: residency manager (budgets/LRU, dependency resolution, mip tail, cancel, priority).
+#include <cmath>
+
 #include "asset_mock_gpu.h"
 
 #include <common/pak_writer.h>
@@ -31,6 +33,28 @@ static std::string build_pak() {
     u64 layers[4][5] = {};
     for (int q = 0; q < 4; q++) { layers[q][0] = tkey(q); layers[q][1] = tkey(4 + q); }
     for (int i = 0; i < 4; i++) { auto t = make_terrain(1, i, 0, layers); w.add(terkey(i), OSK_ASSET_TERRAIN, t.data(), t.size()); }
+    { /* Rough hilly/dipping 33x33 terrain cell to verify conservative 5x5 dynamic terrain occlusion */
+        auto t = make_terrain(1, 99, 0, layers);
+        OskTerrainHeader th;
+        std::memcpy(&th, t.data(), sizeof th);
+        th.pos_scale[2] = 0.25f;
+        th.pos_bias[2] = 100.0f;
+        std::memcpy(t.data(), &th, sizeof th);
+        for (int q = 0; q < 4; q++) {
+            int ox = (q & 1) * 16, oy = (q >> 1) * 16;
+            s16 *vb = reinterpret_cast<s16 *>(t.data() + th.quad[q].vertex_offset);
+            for (int vy = 0; vy < 17; vy++) {
+                for (int vx = 0; vx < 17; vx++) {
+                    int x = ox + vx, y = oy + vy;
+                    // Sharp ridge + sudden crater to stress-test both diagonal splits
+                    f32 z = 200.0f * std::sin((f32)x * 0.35f) * std::cos((f32)y * 0.27f);
+                    if (x >= 10 && x <= 14 && y >= 18 && y <= 22) z -= 320.0f;
+                    vb[(vy * 17 + vx) * 8 + 2] = (s16)std::lround((z - th.pos_bias[2]) / th.pos_scale[2]);
+                }
+            }
+        }
+        w.add(terkey(99), OSK_ASSET_TERRAIN, t.data(), t.size());
+    }
     auto bad = make_texture(4, 4);
     w.add(osk_path_key("meshes/wrongtype.nif"), OSK_ASSET_TEXTURE, bad.data(), bad.size());
     w.finish();
@@ -503,6 +527,48 @@ static void test_gpu_alloc_failure() {
     CHECK_EQ(g.errors, 0);
 }
 
+static void test_terrain_occ_conservative() {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    c.tex_tail_max_dim = 0;
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    OskResTerrain t = osk_res_terrain_acquire(terkey(99), 100);
+    settle();
+    f32 zmin = 0.0f, zmax = 0.0f;
+    const f32 *h = osk_res_terrain_occ(t, &zmin, &zmax);
+    CHECK(h != nullptr);
+    if (h) {
+        f32 mn = 1e30f, mx = -1e30f;
+        for (int i = 0; i < 25; i++) { if (h[i] < mn) mn = h[i]; if (h[i] > mx) mx = h[i]; }
+        CHECK(std::fabs(zmin - mn) < 1e-4f && std::fabs(zmax - mx) < 1e-4f);
+        for (int qy = 0; qy < 4; qy++) {
+            for (int qx = 0; qx < 4; qx++) {
+                f32 h00 = h[qy * 5 + qx], h10 = h[qy * 5 + qx + 1];
+                f32 h01 = h[(qy + 1) * 5 + qx], h11 = h[(qy + 1) * 5 + qx + 1];
+                for (int dy = 0; dy <= 8; dy++) {
+                    for (int dx = 0; dx <= 8; dx++) {
+                        int x = qx * 8 + dx, y = qy * 8 + dy;
+                        f32 z = 200.0f * std::sin((f32)x * 0.35f) * std::cos((f32)y * 0.27f);
+                        if (x >= 10 && x <= 14 && y >= 18 && y <= 22) z -= 320.0f;
+                        f32 qz = (f32)(s16)std::lround((z - 100.0f) / 0.25f) * 0.25f + 100.0f;
+                        f32 u = (f32)dx * 0.125f, v = (f32)dy * 0.125f;
+                        f32 i0 = (u >= v) ? (h00 + (h10 - h00) * u + (h11 - h10) * v)
+                                          : (h00 + (h11 - h01) * u + (h01 - h00) * v);
+                        f32 i1 = (u + v <= 1.0f) ? (h00 + (h10 - h00) * u + (h01 - h00) * v)
+                                                 : (h11 + (h01 - h11) * (1.0f - u) + (h10 - h11) * (1.0f - v));
+                        CHECK(i0 <= qz - 7.99f);
+                        CHECK(i1 <= qz - 7.99f);
+                    }
+                }
+            }
+        }
+    }
+    osk_res_release(t);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
 int main() {
     std::string pak = build_pak();
     CHECK(osk_pak_mount(pak.c_str()) != nullptr);
@@ -521,6 +587,7 @@ int main() {
     test_priority_cancel_fail();
     test_visible_first_timeline();
     test_churn_no_leaks();
+    test_terrain_occ_conservative();
     osk_stream_shutdown();
     osk_pak_unmount_all();
     std::remove(pak.c_str());

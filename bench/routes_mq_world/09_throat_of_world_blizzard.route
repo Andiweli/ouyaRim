@@ -1,0 +1,14 @@
+# MQ Open World 09: Throat of the World summit / Alduin arena (Tamriel, 360-deg panorama + blizzard snow 0x000C8221).
+route mq_throat_of_world
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+weather 0x000C8221 instant
+duration 14
+#  t      x       y        z       yaw   pitch
+wp 0      56580   -48540   36380   315   -5
+wp 4      55600   -48100   36360   path  -5
+wp 7      55200   -47400   36420   100   -8
+wp 11     56400   -48300   36450   220   -10
+wp 14     56580   -48540   36380   350   -8

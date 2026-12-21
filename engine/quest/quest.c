@@ -71,6 +71,28 @@ static u32 refl_actor_count(const void *refl) { /* actor rows (ACHR) of the REFL
     return n;
 }
 
+typedef struct QScriptObjEntry { u32 cell, world, row; } QScriptObjEntry;
+
+static u32 refl_script_obj_count(const void *refl, const void *bind) {
+    if (!refl || !bind || !table_ok(refl, OSK_FOURCC('R', 'E', 'F', 'L'), sizeof(OskRecRefLoc))) return 0;
+    const OskRecTableHeader *h = hdr(refl);
+    const u32 *keys = (const u32 *)((const u8 *)refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)refl + h->rows_offset);
+    u32 n = 0;
+    for (u32 i = 0; i < h->count; i++) {
+        if (rows[i].flags & OSK_REFL_ACTOR) continue;
+        if (osk_script_bindings_find(bind, keys[i]) || osk_script_bindings_find(bind, rows[i].base)) n++;
+    }
+    return n;
+}
+
+static int cmp_script_obj(const void *a, const void *b) {
+    const QScriptObjEntry *x = (const QScriptObjEntry *)a, *y = (const QScriptObjEntry *)b;
+    if (x->cell != y->cell) return x->cell < y->cell ? -1 : 1;
+    if (x->world != y->world) return x->world < y->world ? -1 : 1;
+    return x->row < y->row ? -1 : (x->row > y->row ? 1 : 0);
+}
+
 size_t osk_quest_sys_mem_size(const OskQuestConfig *cfg) {
     u32 nq = cfg->tables.qust ? hdr(cfg->tables.qust)->count : 0;
     u32 ng = cfg->tables.glob ? hdr(cfg->tables.glob)->count : 0;
@@ -84,6 +106,7 @@ size_t osk_quest_sys_mem_size(const OskQuestConfig *cfg) {
     s += align16((size_t)pow2_at_least(cfg->max_values, 8192) * sizeof(KvSlot));
     s += align16((size_t)lcrt_pairs(cfg->tables.lctn) * 8);
     s += align16((size_t)refl_actor_count(cfg->tables.refl) * 4);
+    s += align16((size_t)refl_script_obj_count(cfg->tables.refl, cfg->bindings) * sizeof(QScriptObjEntry));
     s += osk_q_story_index_size(&cfg->tables);
     return s;
 }
@@ -152,6 +175,24 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
             }
     }
     p += align16((size_t)refl_actor_count(qs->t.refl) * 4);
+    qs->script_objs = (void *)p;
+    u32 nso = 0;
+    if (qs->t.refl && qs->bind) {
+        const OskRecTableHeader *h = hdr(qs->t.refl);
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+        const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+        for (u32 i = 0; i < h->count; i++) {
+            if (rows[i].flags & OSK_REFL_ACTOR) continue;
+            if (!osk_script_bindings_find(qs->bind, keys[i]) && !osk_script_bindings_find(qs->bind, rows[i].base)) continue;
+            qs->script_objs[nso].cell = rows[i].cell;
+            qs->script_objs[nso].world = rows[i].cell ? 0u : rows[i].world;
+            qs->script_objs[nso].row = i;
+            nso++;
+        }
+        if (nso > 1u) qsort(qs->script_objs, nso, sizeof qs->script_objs[0], cmp_script_obj);
+    }
+    qs->nscript_objs = nso;
+    p += align16((size_t)nso * sizeof qs->script_objs[0]);
     osk_q_story_index(qs, (s16 *)p);
     p += osk_q_story_index_size(&qs->t);
     qs->kv_cap = pow2_at_least(cfg->max_values, 8192);
@@ -231,6 +272,7 @@ void osk_quest_refl_cache_stats(const OskQuestSys *qs, u32 *hits, u32 *misses) {
 }
 
 u32 osk_quest_enable_gen(const OskQuestSys *qs) { return qs ? qs->enable_gen : 0u; }
+u32 osk_quest_alias_gen(const OskQuestSys *qs) { return qs ? (qs->alias_gen ^ (qs->run_gen * 2654435761u)) : 0u; }
 
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form) {
     if (!qs->t.refl) return NULL;
@@ -1083,6 +1125,7 @@ static void start_begin(OskQuestSys *qs, int qi, QStartJob *j, const OskStoryEve
     if (qs->qstate[qi].flags & QS_STARTED) restart_reset(qs, (u32)qi, &j->undo);
     qs->qstate[qi].start_aborted = 0;
     qs->qstate[qi].flags |= QS_RUNNING | QS_STARTED | QS_TOUCHED;
+    qs->run_gen++;
     qs->journal_gen++;
     qs->st.quests_started++;
     j->qi = qi;
@@ -1144,6 +1187,7 @@ static void start_abort(OskQuestSys *qs, const QStartJob *j, u32 missing) {
     osk_q_bump_enable_gen(qs);
     qs->qstate[qi].flags = j->prev_flags;
     qs->qstate[qi].start_aborted = 1;
+    qs->run_gen++;
     qs->journal_gen++;
     qs->st.quests_started--;
     qs->q2.starts_failed++;
@@ -1406,6 +1450,7 @@ void osk_quest_stop(OskQuestSys *qs, u32 quest) {
             break;
         }
     qs->qstate[qi].flags &= (u16)~QS_RUNNING;
+    qs->run_gen++;
     qs->journal_gen++;
     stop_clear_later(qs, (u32)qi);
 }
@@ -1486,6 +1531,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     if (sg[k].flags & OSK_QSTAGE_F_SHUT_DOWN) {
         qs->journal_gen++;
         s->flags &= (u16)~QS_RUNNING;
+        qs->run_gen++;
         stop_clear_later(qs, (u32)qi);
     }
     osk_q_ai_on_stage_set(qs, quest);
@@ -2285,8 +2331,10 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     memset(qs->obj_state, 0, lists_entries(qs->t.qust, 8));
     memset(qs->alias_fill, 0, (size_t)lists_entries(qs->t.qust, 16) * 4);
     qs->alias_gen++;
+    qs->run_gen++;
     memset(qs->refs, 0, (size_t)qs->ref_cap * sizeof(RefState));
     memset(qs->kv, 0, (size_t)qs->kv_cap * sizeof(KvSlot));
+    qs->invfilt_flst_dirty = 1;
     qs->ref_used = qs->ref_kept = qs->kv_used = qs->kv_legacy = 0;
     osk_q_bump_enable_gen(qs);
     qs->door_gen++;

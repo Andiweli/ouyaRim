@@ -1,0 +1,16 @@
+# MQ Open World 07: Riften City (RiftenWorld 0x00016BB4, 70 actors) in RiftenOvercastFog (0x0010FE7E).
+route mq_riften_city
+requires world
+world 0x00016BB4
+mode free
+dt 0.0166667
+warmup 4
+hour 14.0
+weather 0x0010FE7E instant
+duration 16
+#  t      x        y         z       yaw   pitch
+wp 0      173400   -97800    11400   path  -8
+wp 4      173900   -94600    11450   path  -8
+wp 8      176200   -95500    11500   path  -8
+wp 12     176000   -99400    11550   path  -8
+wp 16     174200   -98500    11650   330   -8

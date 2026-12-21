@@ -26,6 +26,8 @@ typedef u32 OskStreamId; /* 0 = invalid */
 #define OSK_STREAM_CANCELLED ((OskResult)-100)
 
 typedef void (*OskStreamCallback)(void *user, OskStreamId id, OskResult result, void *dst, u32 size);
+/* Optional IO-thread post-read hook invoked on writable cached staging memory (S.bounce) before copying to uncached GPU dst. */
+typedef void (*OskStreamIoHook)(void *user, void *cached_data, u32 size);
 
 #define OSK_STREAM_LAT_BUCKETS 12 /* [0] <1 ms, [i] <2^i ms, [11] >= 1024 ms */
 
@@ -115,6 +117,10 @@ OskStreamId osk_stream_request_range(u64 key, u32 offset, void *dst, u32 size, u
 /* Same with an already looked-up entry (avoids a second TOC search). */
 OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
                                      u32 priority, OskStreamCallback cb, void *user);
+/* Same as osk_stream_request_entry, with an optional IO-thread hook on cached staging memory (when <= coalesce_max). */
+OskStreamId osk_stream_request_entry_hook(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
+                                          u32 priority, OskStreamCallback cb, void *user, OskStreamIoHook io_hook,
+                                          void *io_user);
 
 /* 1  = removed before the read started: no callback will run, dst is untouched (free it now).
  * 0  = read started/finished: the callback WILL run with OSK_STREAM_CANCELLED; free dst there.

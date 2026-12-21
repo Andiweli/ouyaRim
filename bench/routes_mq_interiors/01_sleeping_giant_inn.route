@@ -1,0 +1,15 @@
+# MQ Interior 01: Riverwood Sleeping Giant Inn (CELL 0x000133C6) - point lights, firepit, NPCs.
+route mq_sleeping_giant_inn
+requires interior
+interior 0x000133C6
+mode free
+dt 0.0166667
+warmup 4
+hour 19.0
+duration 14
+#  t      x      y      z     yaw   pitch
+wp 0      -265   -300   120   350   -5
+wp 4      -550   -150   120   path  -5
+wp 8      -900   100    120   path  -5
+wp 11     -450   160    120   220   -5
+wp 14     -265   -260   120   330   -5

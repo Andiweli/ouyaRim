@@ -1,0 +1,7 @@
+/* water_far_noglint_f.cg - opaque distant water (> 8192 units, sun_disc == 0): 0 textures, 4 PA, bit-identical to water_f. */
+#include "inc_common.cg"
+
+half4 main(half3 vSky : TEXCOORD0, half4 vFog : TEXCOORD1) : COLOR
+{
+    return half4(osk_grade(osk_apply_fog(vSky, vFog)), (half)1.0);
+}
