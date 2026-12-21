@@ -4417,6 +4417,23 @@ u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max) {
     }
     return n;
 }
+/* Actors a script moved (MoveTo) that now stand in this space, with or without a package (MQ301 25: Arngeir, put in
+ * High Hrothgar's courtyard by MQ206's end with no package of his own, was never there to talk to). */
+u32 osk_quest_moved_actors_in(const OskQuestSys *qs, u32 world, u32 cell, const f32 at[3], f32 range, u32 *forms, u32 max) {
+    u32 n = 0;
+    for (u32 i = 0; qs && i < qs->ref_cap && n < max; i++) {
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & RS_MOVED) || (r->flags & (RS_DYNAMIC | RS_DELETED)) || r->form == OSK_PLAYER_REF) continue;
+        const OskRecRefLoc *l = osk_q_refl(qs, r->form);
+        if (!l || !(l->flags & OSK_REFL_ACTOR)) continue;
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_moved(qs, r->form, p, NULL, &w, &c) || (c ? c != cell : (cell || w != world))) continue;
+        if (!c && (p[0] - at[0]) * (p[0] - at[0]) + (p[1] - at[1]) * (p[1] - at[1]) > range * range) continue; /* (outdoors: near) */
+        forms[n++] = r->form;
+    }
+    return n;
+}
 int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]) {
     if (!qs->player_vehicle) return 0;
     memcpy(pos, qs->player_vehicle_pos, 12);

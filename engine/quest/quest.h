@@ -948,6 +948,8 @@ f32 osk_quest_actor_idle_elapsed(const OskQuestSys *qs, u32 ref);
 /* T-INTROVIS: non-actor references a script moved (tethered carts, MoveTo props): up to `max` form ids; the caller
  * reads their transform with osk_quest_ref_moved. Walks the reference table (~4096 slots): call it every few frames. */
 u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max);
+/* Actors a script moved that now stand in this space (world, or interior cell): the cell shows them. Walks the table. */
+u32 osk_quest_moved_actors_in(const OskQuestSys *qs, u32 world, u32 cell, const f32 at[3], f32 range, u32 *forms, u32 max);
 int osk_quest_race_menu_open(const OskQuestSys *qs);
 void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
