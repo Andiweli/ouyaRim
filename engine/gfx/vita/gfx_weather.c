@@ -8,7 +8,11 @@
  * and shapes them as streaks along the fall direction (rain) or camera-facing flakes (snow); precip_f draws the shape
  * without a texture. One draw per frame, alpha blended after the translucent pass, depth tested (walls, roofs and the
  * ground hide it), index count scaled with the intensity: a drizzle costs a fraction of a storm. Nothing indoors, on
- * the maps, under cover (OskGfxWeather.cover from the producer's upward ray) or without precipitation. */
+ * the maps, under cover (OskGfxWeather.cover from the producer's upward ray) or without precipitation.
+ * C6: with the SPGD's texture resident (OskGfxWeather.spgd_texture: FXSnowSoftSub, IceShards01, FXPineDroppingsSM)
+ * precip_tex_v / precip_tex_f draw each flake as one cell of its sub-texture grid, turning, instead of the plain dot.
+ * Rain keeps the plain streak: FXRaindrops' streaks are one texel wide in 8-texel cells, so Skyrim's quads (SPGD size
+ * 0.35 x 2.0) cost about 14 times the fill of the streak they show. */
 #include <math.h>
 #include <string.h>
 
@@ -16,18 +20,25 @@
 #include "shaders/embed_shaders.h"
 #include "shaders/shader_abi.h"
 
-#define PRECIP_N 480u
+#define PRECIP_N 960u      /* the batch; rain draws at most PRECIP_RAIN_N of it */
+#define PRECIP_RAIN_N 480u
+#define SNOW_AHEAD 0.35f    /* C6: the flakes' box is centred this many boxes ahead of the eye (none wasted behind it) */
 #define RAIN_BOX 1100.0f
-#define SNOW_BOX 1400.0f
+#define SNOW_BOX 740.0f /* C6: Skyrim's SPGD box (SnowParticlesMed 740); at 1400 the 480 flakes were a seventh as dense
+                         * near the camera as Skyrim's (Riverwood, SkyrimOvercastSnow: a few flakes where it shows ~100) */
 #define RAIN_SPEED 1500.0f  /* units / s */
 #define SNOW_SPEED 110.0f
 #define RAIN_STREAK 72.0f
 #define RAIN_WIDTH 0.9f
 #define SNOW_SIZE 3.2f
+/* C6, a flake from the SPGD texture (FXSnowSoftSub, IceShards01, FXPineDroppingsSM): the cell's flake covers about half
+ * of it and its alpha peaks at 0.53 (FXSnowSoftSub), so the quad is larger than the plain dot and the opacity above 1. */
+#define SNOW_TEX_SIZE 1.25f
+#define SNOW_TEX_ALPHA 2.0f
 /* The constants above are the look of the shipped overcast records (SPGD RainParticles: gravity 675, size 0.35 x 2,
  * box 1300, density 1; SnowParticlesMed: gravity 100, size 1, box 740, density 3). Any other SPGD scales them by its
  * ratio to those: BlackreachSnow (gravity 0.1, size 0.4, density 14) floats, SovngardeStardust (11, 0.32, 90) drifts,
- * SnowParticlesLite (Skuldafn, density 1) is sparse. Denser than overcast stays at PRECIP_N quads. */
+ * SnowParticlesLite (Skuldafn, density 1) is sparse. Denser than overcast stays at the cap (rain PRECIP_RAIN_N, flakes PRECIP_N). */
 #define REF_RAIN_GRAVITY 675.0f
 #define REF_RAIN_SIZE_X 0.35f
 #define REF_RAIN_SIZE_Y 2.0f
@@ -46,9 +57,10 @@ typedef struct PrecipVert { /* OSK_VF_STATIC, 20 B */
     u8 col[4];
 } PrecipVert;
 
-static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, 0.f, 0.f, -1, 0.f, {0.f, 0.f}, 0.f, 0.f};
+static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, 0.f, 0.f, -1, 0.f, {0.f, 0.f}, 0.f, 0.f, 0, {0.f, 0.f}, {0.f, 0.f}};
 static GfxMem s_mem;
 static int s_prog = -2;   /* -2 = not tried, -1 = unavailable */
+static int s_prog_tex = -1; /* C6: precip_tex_v / precip_tex_f, -1 = unavailable (the plain shapes stay) */
 static const u16 *s_ib;
 static GfxSubDraw s_sub;
 static f32 s_disp[3], s_last_t = -1.0f, s_phase, s_phase_t = -1.0f;
@@ -109,6 +121,8 @@ static int precip_init(void) {
     }
     s_ib = ib;
     s_prog = gfx_program_get("precip_v", "precip_f", GFX_VL_STATIC, GFX_BLEND_ALPHA);
+    if (osk_shader_blob("precip_tex_v", NULL) && osk_shader_blob("precip_tex_f", NULL))
+        s_prog_tex = gfx_program_get("precip_tex_v", "precip_tex_f", GFX_VL_STATIC, GFX_BLEND_ALPHA);
     if (s_prog < 0) {
         gfx_mem_free_deferred(&s_mem);
         memset(&s_mem, 0, sizeof s_mem);
@@ -169,24 +183,41 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
         mb->v[OSK_M_EXTRA1][a] = fd[a];
     }
     mb->v[OSK_M_EXTRA0][3] = box;
+    if (snow) /* box centre ahead of the eye (view row 2 is backwards) */
+        for (int a = 0; a < 3; a++) mb->v[OSK_M_POS_BIAS][a] = -v->view[8 + a] * SNOW_AHEAD * box;
     mb->v[OSK_M_EXTRA1][3] = snow ? 0.0f : RAIN_STREAK * k_sy;
     mb->v[OSK_M_PARAMS][0] = snow ? SNOW_SIZE * k_sx : RAIN_WIDTH * k_sx;
     mb->v[OSK_M_PARAMS][1] = fmodf(t, 1000.0f);
     mb->v[OSK_M_PARAMS][2] = snow ? 1.0f : 0.0f;
-    /* lit by the frame's light: ambient + some sun (pre-grade, like the scene) */
+    /* lit by the weather's effect lighting (WTHR NAM0, what Skyrim lights effects, particles and precipitation with;
+     * pre-grade, like the scene). C6: it was ambient + 0.45 sun, about the same under the overcast weathers (snow 0.53
+     * either way) but black in Blackreach (no sun, ambient 0.04), whose spores Skyrim shows in its teal (13,133,142). */
     for (int c = 0; c < 3; c++) {
-        const f32 light = v->ambient_color[c] + 0.45f * v->sun_color[c];
+        const f32 light = v->env_valid ? v->effect_light[c] : v->ambient_color[c] + 0.45f * v->sun_color[c];
         mb->v[OSK_M_EMIT][c] = snow ? 0.95f * light : (0.55f + 0.05f * (f32)c) * light;
     }
     mb->v[OSK_M_EMIT][3] = snow ? 0.85f : 0.30f + 0.25f * amount;
+    const int tex = spgd && snow && s_w.spgd_texture && s_prog_tex >= 0;
+    if (tex) { /* the SPGD's sub-texture grid and flake spin; the flake fills about half its cell, at most 0.53 alpha */
+        mb->v[OSK_M_PARAMS][0] *= SNOW_TEX_SIZE;
+        mb->v[OSK_M_EMIT][3] = SNOW_TEX_ALPHA;
+        const f32 kd = 3.14159265f / 180.0f;
+        mb->v[OSK_M_UV][0] = s_w.spgd_subtex[0] >= 1.0f ? s_w.spgd_subtex[0] : 1.0f;
+        mb->v[OSK_M_UV][1] = s_w.spgd_subtex[1] >= 1.0f ? s_w.spgd_subtex[1] : 1.0f;
+        mb->v[OSK_M_UV][2] = s_w.spgd_rotation[0] * kd;
+        mb->v[OSK_M_UV][3] = s_w.spgd_rotation[1] * kd;
+    }
     memset(&s_sub, 0, sizeof s_sub);
+    s_sub.diffuse = tex ? s_w.spgd_texture : 0;
+    s_sub.clamp = tex ? (OSK_CLAMP_S | OSK_CLAMP_T) : 0;
     s_sub.vb = s_mem.ptr;
     s_sub.ib = s_ib;
-    u32 quads = (u32)(PRECIP_N * (0.25f + 0.75f * amount) * k_dens);
-    if (quads > PRECIP_N) quads = PRECIP_N;
+    const u32 cap = snow ? PRECIP_N : PRECIP_RAIN_N;
+    u32 quads = (u32)(cap * (0.25f + 0.75f * amount) * k_dens);
+    if (quads > cap) quads = cap;
     s_sub.index_count = quads * 6u;
     s_sub.vertex_count = quads * 4u;
-    s_sub.program = (s16)s_prog;
+    s_sub.program = (s16)(tex ? s_prog_tex : s_prog);
     s_sub.program_pl = s_sub.program_pal = -1;
     s_sub.state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
     s_sub.mat_ub = mb;

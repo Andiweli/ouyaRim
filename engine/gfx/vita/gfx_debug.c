@@ -137,7 +137,11 @@ static int build_variant(int idx, u32 f) {
         swap_name(fs, "effect_at_f", "effect_f");
         discard = 0;
     }
-    if (f & OSK_GFX_DBG_TERRAIN_1LAYER) swap_name(fs, "terrain_f", "dbg_terrain1_f");
+    if (f & OSK_GFX_DBG_TERRAIN_1LAYER) { /* every layer count, shadowed or not (C6: quadrants with < 5 layers kept theirs) */
+        static const char *const k_tf[] = {"terrain_f", "terrain4_f", "terrain3_f", "terrain2_f", "terrain_nosh_f",
+                                           "terrain4_nosh_f", "terrain3_nosh_f", "terrain2_nosh_f"};
+        for (unsigned i = 0; i < OSK_ARRAY_COUNT(k_tf); i++) swap_name(fs, k_tf[i], "dbg_terrain1_f");
+    }
     if (f & OSK_GFX_DBG_UNLIT_FRAG) {
         switch (p->cat) { /* families whose vertex programs output float2 uv in TEXCOORD0 (+ half4 TEXCOORD1) */
         case GFX_CAT_STATIC: case GFX_CAT_ACTOR: case GFX_CAT_LOD: case GFX_CAT_TREELOD: case GFX_CAT_GRASS:

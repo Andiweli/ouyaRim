@@ -942,6 +942,11 @@ void gfx_viewport_depth(f32 zscale) {
     sceGxmSetViewport(g_gfx.ctx, g_gfx.rw * k, g_gfx.rw * k, g_gfx.rh * k, -(f32)g_gfx.rh * k, 0.0f, zscale);
 }
 
+void gfx_viewport_far(void) { /* every fragment at depth 0.99999: behind all geometry, in front of the cleared 1.0 */
+    const f32 k = (g_gfx.dbg & OSK_GFX_DBG_QUARTER_VIEWPORT) ? 0.25f : 0.5f;
+    sceGxmSetViewport(g_gfx.ctx, g_gfx.rw * k, g_gfx.rw * k, g_gfx.rh * k, -(f32)g_gfx.rh * k, 0.99999f, 0.0f);
+}
+
 void osk_gfx_end_frame(void) {
     if (!g_gfx.in_scene) return;
     gfx_fade_screen();

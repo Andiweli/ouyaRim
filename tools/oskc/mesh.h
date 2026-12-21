@@ -54,6 +54,8 @@ struct MeshOptions {
     // T-CHARS2 [v1.8]: skin subsurface + specular texture (OSK_MAT_SUBSURFACE) and eye env maps (OSK_SHADER_EYE)
     // (--no-subsurface: pre-v1.8 output)
     bool skin_subsurface = true;
+    bool layer_parallax = false; // C6 [v1.11]: multi-layer parallax materials (--layer-parallax; opt-in like the engine
+                                 // side, gfx_mlp_on: +6 ms GPU in Alftand; scripts/build_mlp_fix.sh)
     bool matanim = true;  // T-FXANIM [v1.7]: write material animation tracks (--no-matanim: rest state only, pre-v1.7 output)
     bool sun_split = false; // triangles the model's own walls and roof keep out of the sun become submeshes of their own
     bool lod_blocks = false;
@@ -100,6 +102,7 @@ struct MeshStats {
     u32 facegen_materials = 0;   // [v1.6] OSK_SHADER_FACEGEN (FaceGen head with a tint texture)
     u32 subsurface_materials = 0; // [v1.8] OSK_MAT_SUBSURFACE (skin subsurface / specular texture)
     u32 eye_materials = 0;        // [v1.8] OSK_SHADER_EYE
+    u32 layer_parallax_materials = 0;  // [v1.11] OSK_MAT_LAYER_PARALLAX
     u32 lod_normal_maps_dropped = 0;
     u32 lod_normal_maps_kept = 0;
     u32 skipped_editor_markers = 0, skipped_emitter_meshes = 0, skipped_no_shader = 0;  // shapes dropped (never drawn in game)

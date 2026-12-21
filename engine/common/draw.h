@@ -171,7 +171,7 @@ typedef struct OskFrameView {
     f32 cloud_uv[4];          /* layer 0 xy, layer 1 zw scroll */
     f32 cloud_color[2][4];    /* rgb, alpha */
     f32 water_mult[3];        /* WTHR water multiplier: the weather's tint on every water colour (env_valid only) */
-    f32 effect_light[3];      /* WTHR effect lighting: what Effect_Lighting effects are lit by (1 indoors; env_valid only) */
+    f32 effect_light[3];      /* WTHR effect lighting: what Effect_Lighting effects are lit by (indoors the cell's directional colour; env_valid only) */
     /* Up to 4 point lights for the frame (nearest/brightest chosen by the producer; shader_abi
      * OSK_F_POINT_LIGHT): world position + radius, linear rgb colour * fade. */
     u32 interior;             /* 1 = interior cell: no sky pass (engine/env sky_visible == 0 or app XCLL path) */
@@ -238,6 +238,15 @@ typedef struct OskSkyNightDraw {
     u32 moon_count;
     OskSkyMoonDraw moons[2];
 } OskSkyNightDraw;
+
+/* C6: a weather's sky model to draw this frame (osk/sky.h "Weather sky models": an aurora, Sovngarde's sky). Producer: app
+ * (the weather table of skyfx.osk, the model resident through the asset layer), consumer: gfx sky pass
+ * (osk_gfx_set_sky_statics), after the stars and moons, before the clouds. */
+typedef struct OskSkyStaticDraw {
+    OskGpuMesh mesh;        /* resident OSKM of the model; 0 = nothing */
+    u8 tint[4];             /* rgb scale of its colours, a = its alpha (fade in / out, weather transition); 255 = as made */
+} OskSkyStaticDraw;
+#define OSK_SKY_STATIC_DRAWS 2 /* the current weather's and the one it replaces */
 
 /* Render statistics reported by gfx each frame (profiler/overlay consumes). */
 typedef struct OskRenderStats {

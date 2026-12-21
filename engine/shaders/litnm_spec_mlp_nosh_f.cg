@@ -1,0 +1,5 @@
+/* C6: shadow-free litnm_spec_mlp_f (interiors / night / out of the shadow box; pair with litnm_spec_nosh_v). */
+#define OSK_SPEC 1
+#define OSK_MLP 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_frag.cg"

@@ -1,0 +1,63 @@
+/* inc_precip_vert.cg - rain streaks and falling snow around the camera (gfx_weather.c). Not a program: precip_v.cg (the
+ * untextured shapes) and precip_tex_v.cg (OSK_PRECIP_TEX: the weather's SPGD texture, C6) include it.
+ * One static batch of quads whose corners carry a random seed (aPos, 0..32767) and the corner (aUV 0/1). Each particle
+ * lives in a box of size B that wraps around the camera, displaced by the weather's fall + drift (world-stable, so
+ * walking through the rain does not drag it along).
+ * Material block (per frame):
+ *   POS_BIAS xyz = the box centre relative to the eye (0; snow C6: SNOW_AHEAD boxes along the view)
+ *   EXTRA0 xyz = displacement of the field (world units, each wrapped by B on the CPU), w = B
+ *   EXTRA1 xyz = unit fall direction (down + wind), w = streak length (0 = snow flakes)
+ *   PARAMS x = streak width / flake size, y = clock (seconds), z = 1 snow / 0 rain
+ *   EMIT   rgb = lit colour, a = opacity
+ *   UV     (OSK_PRECIP_TEX) x, y = the texture's sub-texture columns and rows (SPGD DATA @28, @32), z = spin of a flake
+ *          (radians / s, SPGD rotation velocity), w = its starting angle range (radians, SPGD initial rotation) */
+#include "inc_common.cg"
+
+void main(float4 aPos, float2 aUV, half4 aColor,
+          uniform float4 uModel[3], /* drawn with no world matrix: the translation column is -camera */
+          out float4 oPos : POSITION,
+          out half4 vShape : TEXCOORD0,
+          out half4 vColor : TEXCOORD1
+#ifdef OSK_PRECIP_TEX
+        , out float2 vUV : TEXCOORD2
+#endif
+          )
+{
+    float4 e0 = uMat[OSK_M_EXTRA0], e1 = uMat[OSK_M_EXTRA1], pr = uMat[OSK_M_PARAMS];
+    float B = e0.w;
+    float3 seed = aPos.xyz * (1.0 / 32767.0);
+    /* camera-relative particle centre in [-B/2, B/2]^3 around the box centre (POS_BIAS: 0, or ahead of the eye for snow) */
+    float3 ahead = uMat[OSK_M_POS_BIAS].xyz;
+    float3 box = (frac(seed + (e0.xyz + float3(uModel[0].w, uModel[1].w, uModel[2].w) - ahead) / B) - 0.5) * B;
+    float3 rel = box + ahead;
+    float snow = pr.z;
+    /* snow flutters sideways */
+    float ph = pr.y * 1.7 + seed.z * 37.0;
+    rel.xy += float2(sin(ph), cos(ph * 0.8)) * (6.0 * snow);
+    float2 c = aUV - 0.5;
+#ifdef OSK_PRECIP_TEX
+    /* a flake turns in the view plane (SPGD rotation), each from its own angle, half of them the other way */
+    float4 uvp = uMat[OSK_M_UV];
+    float ang = (frac(seed.x * 13.7 + seed.z * 5.3) - 0.5) * uvp.w + pr.y * uvp.z * (frac(seed.y * 7.1) > 0.5 ? 1.0 : -1.0);
+    float sa = sin(ang), ca = cos(ang);
+    float2 cf = float2(c.x * ca - c.y * sa, c.x * sa + c.y * ca);
+    /* one cell of the sub-texture grid per particle */
+    float2 cell = floor(frac(float2(seed.x * 31.3 + seed.y * 7.9, seed.y * 17.1 + seed.z * 3.7)) * uvp.xy);
+    vUV = (cell + float2(aUV.x, 1.0 - aUV.y)) / uvp.xy;
+#else
+    float2 cf = c;
+#endif
+    /* rain: a streak along the fall direction, widened across the view; snow: a camera-facing flake */
+    float3 side = normalize(cross(e1.xyz, rel) + float3(1e-4, 0.0, 0.0));
+    float3 streak = rel + e1.xyz * (aUV.y * e1.w) + side * (c.x * pr.x);
+    float3 flake = rel + uFrame[OSK_F_CAM_RIGHT].xyz * (cf.x * pr.x) + uFrame[OSK_F_CAM_UP].xyz * (cf.y * pr.x);
+    float3 wp = lerp(streak, flake, snow);
+    oPos = osk_clip(wp);
+    /* fade out towards the box edge (no visible wrap) and right at the camera (no screen-sized flakes) */
+    float d = length(rel);
+    float fade = saturate(2.2 - length(box) * (4.0 / B)) * saturate(d * (1.0 / 40.0) - 0.4);
+    vShape = half4((half2)(c * 2.0), (half)(1.0 - snow), (half)snow);
+    /* graded here, not per fragment: the grade is linear and the colour is the same at every corner. Not fogged: Skyrim's
+     * flakes stay white against the overcast fog (C6, Riverwood under SkyrimOvercastSnow; fogged, they vanished). */
+    vColor = half4(osk_grade((half3)uMat[OSK_M_EMIT].rgb), (half)(uMat[OSK_M_EMIT].a * fade) * aColor.a);
+}

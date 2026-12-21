@@ -1025,6 +1025,13 @@ int gfx_program_nosh(int idx) {
                 vs = "lit_snow_nosh_v"; fs = "lit_at_nosh_f";
             } else if (!strcmp(p->fname, "litnm_snow_fast_f")) {
                 vs = p->vname; fs = "litnm_snow_fast_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_spec_mlp_f")) { /* C6 multi-layer parallax */
+                vs = !strcmp(p->vname, "litnm_spec_v") ? "litnm_spec_nosh_v"
+                   : !strcmp(p->vname, "litnm_spec_plv_v") ? "litnm_spec_plv_nosh_v" : p->vname;
+                fs = "litnm_spec_mlp_nosh_f";
+            } else if (!strcmp(p->fname, "litnm_spec_pl2_mlp_f")) {
+                vs = !strcmp(p->vname, "litnm_spec_pl2_v") ? "litnm_spec_pl2_nosh_v" : p->vname;
+                fs = "litnm_spec_pl2_mlp_nosh_f";
             }
         }
         int t = (vs && fs) ? twin_get(vs, fs, p->layout, p->blend) : -1;

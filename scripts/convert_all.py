@@ -75,9 +75,50 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v5: only owned "requires key" doors part them (v4's pickable dungeon gates cut MS04 off from Avanchnzel).
 #   world v3 / world2 v3 / meshes v4 / collision v4 (furniture drawn from a model named *marker.nif: the forges, the
 #   Skyforge, smelters, tanning racks, wall shackles; scripts/build_furniture_fix.sh patches a data folder without them).
-STAGE_FORMAT = {"records": 10, "scripts": 3, "doors": 4, "questai": 5, "actors": 7, "player": 4, "meshes": 4, "world": 3,
+#   env v2 (skyfx.osk: the weathers' sky models, auroras and Sovngarde's sky, and the rain / snow textures).
+STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 4, "questai": 5, "actors": 7, "player": 4, "meshes": 4, "world": 3,
                 "world2": 3, "lodblk": 2, "anims": 4, "collision": 4, "effects": 4, "ui": 3, "audio": 4, "voices": 3,
                 "occmesh": 2, "physics": 4}
+
+
+def merge_paks(out, paks):
+    """One OSKP pak (shared/include/osk/pak.h) with the entries of `paks`; on a key in more than one the later wins.
+    Payloads are copied as they are, 64-byte aligned, the TOC sorted by key (as scripts/pak_merge.py)."""
+    import struct
+    merged, build = {}, 0
+    for path in paks:
+        with open(path, "rb") as f:
+            blob = f.read()
+        magic, _, _, n, _, toc, names_off, names_size, b = struct.unpack_from("<IHHIIQQQI", blob, 0)
+        if magic != 0x504B534F:
+            raise SystemExit(f"{path}: not an OSKP pak")
+        build ^= b
+        names = blob[names_off:names_off + names_size] if names_off else b""
+        for i in range(n):
+            key, off, size, raw, typ, fl, noff = struct.unpack_from("<QQIIHHI", blob, toc + i * 32)
+            name = names[noff:names.index(b"\0", noff)] if noff != 0xFFFFFFFF and names else b""
+            merged[key] = (blob[off:off + size], raw, typ, fl, name)
+    keys = sorted(merged)
+    body, off, toc, names = bytearray(), 64, [], bytearray(b"\0")
+    for k in keys:
+        data, raw, typ, fl, name = merged[k]
+        pad = (-off) % 64
+        body += b"\0" * pad
+        off += pad
+        noff = 0xFFFFFFFF
+        if name:
+            noff = len(names)
+            names += name + b"\0"
+        toc.append(struct.pack("<QQIIHHI", k, off, len(data), raw, typ, fl, noff))
+        body += data
+        off += len(data)
+    pad = (-off) % 64
+    body += b"\0" * pad
+    off += pad
+    toc = b"".join(toc)
+    hdr = struct.pack("<IHHIIQQQI", 0x504B534F, 1, 64, len(keys), 0, off, off + len(toc), len(names), build)
+    with open(out, "wb") as f:
+        f.write(hdr + b"\0" * (64 - len(hdr)) + body + toc + names)
 
 
 def stage_format_done(mark):
@@ -155,7 +196,7 @@ def stage_outs(s, extra_voices=True):
         "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt",
         "scripts": "scripts.osk",
         "questai": "quest_ai.osk",
-        "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk env_textures_needed.txt",
+        "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk combatsnd.osk",
@@ -412,6 +453,19 @@ class Converter:
         self.run(self.t("osk-tex"), "--data", D, "--list", self.o("stars_textures.txt"), "--outdir", O, "--out",
                  self.o("stars_tex.osk.tmp"), "--report", self.o("stars_tex_report"))
         self.publish("stars_tex.osk")
+        # skyfx.osk: the weathers' sky models (WTHR MODL: auroras, Sovngarde's sky) with their textures, the table of
+        # which weather shows which, and the precipitation records' textures; in a folder of its own, as osk-mesh
+        # writes its side files (meshes_nonrender.txt ...) next to its output
+        X = os.path.join(O, "skyfx")
+        os.makedirs(X, exist_ok=True)
+        self.run(self.t("osk-sky"), "--statics", "--data", D, "--outdir", X, "--out", os.path.join(X, "skyfx_table.osk"))
+        self.run(self.t("osk-mesh"), "--data", D, "--outdir", X, "--list", os.path.join(X, "skyfx_meshes.txt"),
+                 "--out", os.path.join(X, "skyfx_meshes.osk"), "--report", os.path.join(X, "skyfx_mesh_report"),
+                 "--textures", "--tex-out", os.path.join(X, "skyfx_tex.osk"), "--tex-list",
+                 os.path.join(X, "skyfx_textures.txt"))
+        merge_paks(self.o("skyfx.osk.tmp"), [os.path.join(X, n) for n in ("skyfx_table.osk", "skyfx_meshes.osk",
+                                                                             "skyfx_tex.osk")])
+        self.publish("skyfx.osk")
 
     def world_passes(self):
         # the whole map: Tamriel, every other exterior worldspace (test / FX worlds left out), every interior, and three

@@ -106,6 +106,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-lod") opt.lod_levels = 0;                                    // T-E6
         else if (a == "--no-matanim") opt.matanim = false;                               // T-FXANIM
         else if (a == "--no-subsurface") opt.skin_subsurface = false;                    // T-CHARS2 [v1.8]
+        else if (a == "--layer-parallax") opt.layer_parallax = true;                     // C6 [v1.11], opt-in
         else if (a == "--no-lod-cell-ranges") opt.lod_cell_ranges = false;
         else if (a == "--sun-split") opt.sun_split = true; // an overlay: only the models it changes are written
         else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
@@ -187,6 +188,7 @@ int main(int argc, char **argv) {
     u64 skip_editor = 0, skip_emitter = 0, skip_noshader = 0, refraction = 0, animated = 0, billboard = 0, lod_nm_kept = 0, baked = 0, blood_own = 0, blood_made = 0;
     MatAnimStats matanim;  // T-FXANIM [v1.7]
     u64 matanim_meshes = 0, matanim_materials = 0;
+    u64 layer_parallax = 0;  // C6 [v1.11]
     f32 baked_max_off = 0;
     std::string baked_max_path;
     std::vector<std::string> posed_list;  // baked skinned meshes whose NIF pose differs from bind (> 1 unit)
@@ -275,6 +277,7 @@ int main(int argc, char **argv) {
             lod_nm_drop += s.lod_normal_maps_dropped;
             lod_nm_kept += s.lod_normal_maps_kept;
             refraction += s.refraction_materials;
+            layer_parallax += s.layer_parallax_materials;
             animated += s.animated_shapes;
             matanim.add(s.matanim);  // T-FXANIM
             matanim_meshes += s.matanim_materials > 0;
@@ -441,6 +444,7 @@ int main(int argc, char **argv) {
              nonrender_list.size());
     t += fmt("refraction materials %llu, shapes in ANIMATED submeshes %llu, BILLBOARD shapes %llu\n",
              (unsigned long long)refraction, (unsigned long long)animated, (unsigned long long)billboard);
+    t += fmt("C6 [v1.11] multi-layer parallax materials (OSK_MAT_LAYER_PARALLAX): %llu\n", (unsigned long long)layer_parallax);
     t += fmt("issue #4 weapon blood (OSK_SUBMESH_WEAPON_BLOOD): %llu Weapon_Blood shapes of the NIFs, %llu blade shells made\n",
              (unsigned long long)blood_own, (unsigned long long)blood_made);
     t += fmt("T-FXANIM [v1.7] material animation: %llu meshes, %llu materials, %u tracks, %u keys (%u resampled, %u needed a "

@@ -113,6 +113,76 @@ static inline int osk_sky_validate(const void *payload, u32 size) {
     return 0;
 }
 
+/* ---- Weather sky models (C6, 2026-12-22; additive) ----
+ * A weather's MODL is a model drawn in the sky: the auroras of the 16 "_A" weathers (meshes/sky/skyrimaurora*.nif),
+ * Sovngarde's nebula, stars, eye and swirls (meshes/sky/sovngardesky.nif) and the Bloated Man's Grotto blood moon
+ * (da05bloodmoon.nif). They are ordinary BSEffectShaderProperty models (additive, UV-scrolling, colour-animated:
+ * OSKM with material animation, osk/mesh.h), ~600 units across, centred on the eye.
+ * File: the optional pak `skyfx.osk` (scripts: osk-sky --statics, then osk-mesh on the list it writes, merged), holding
+ *   key = osk_path_key(OSK_SKY_STATICS_KEY_PATH), OSK_ASSET_RAW: OskSkyStaticsHeader + OskSkyStatic[count] sorted by
+ *   weather form id;
+ *   the models (OSKM) under their own keys (osk_path_key("meshes/sky/....nif")) and their textures (OSKT);
+ *   the textures of the precipitation records the weathers use (SPGD ICON: textures/effects/fxraindrops.dds ...).
+ * Visibility (MEASURED in Skyrim LE, SkyrimClear_A at the Throat of the World): a model whose weather has DATA flag 0x10
+ * is always drawn (Sovngarde at noon); any other only at night: none at 19:00 and 19:30, full at 20:00 .. 04:30,
+ * none at 05:00 (fade_* below; Skyrim.esm's GMST fAuroraFadeInStart 19.0 does not match what shows). Drawn after the stars, before the clouds, camera-centred on
+ * the far plane, without fog, untinted (the WTHR "sky statics" colour row belongs to the TNAM distant cloud statics). */
+#define OSK_SKY_STATICS_KEY_PATH "sky/statics.bin"
+#define OSK_SKY_STATICS_MAGIC OSK_FOURCC('O', 'S', 'K', 'W')
+#define OSK_SKY_STATICS_VERSION 1u
+
+enum { OSK_SKY_STATIC_ALWAYS = 1u << 0 }; /* WTHR DATA flags 0x10 */
+
+typedef struct OskSkyStaticsHeader {
+    u32 magic;            /* OSK_SKY_STATICS_MAGIC */
+    u16 version;          /* OSK_SKY_STATICS_VERSION */
+    u16 count;            /* OskSkyStatic entries after the header */
+    f32 fade_in_start;    /* game hour the night models start to appear */
+    f32 fade_in_end;      /* fully there */
+    f32 fade_out_start;   /* game hour they start to leave */
+    f32 fade_out_end;     /* gone */
+    u32 reserved[2];
+} OskSkyStaticsHeader;    /* 32 B */
+
+typedef struct OskSkyStatic {
+    u32 weather;          /* WTHR form id */
+    u32 flags;            /* OSK_SKY_STATIC_* */
+    u64 model;            /* osk_path_key("meshes/sky/...nif") */
+} OskSkyStatic;           /* 16 B */
+
+OSK_STATIC_ASSERT(sizeof(OskSkyStaticsHeader) == 32, "OskSkyStaticsHeader size");
+OSK_STATIC_ASSERT(sizeof(OskSkyStatic) == 16, "OskSkyStatic size");
+
+/* 0 when the payload is a valid table. */
+static inline int osk_sky_statics_validate(const void *payload, u32 size) {
+    const OskSkyStaticsHeader *h = (const OskSkyStaticsHeader *)payload;
+    if (!payload || size < sizeof *h || h->magic != OSK_SKY_STATICS_MAGIC || h->version != OSK_SKY_STATICS_VERSION) return -1;
+    if ((u64)sizeof *h + (u64)h->count * sizeof(OskSkyStatic) > size) return -2;
+    return 0;
+}
+
+/* The entry of a weather, NULL when it has no model. */
+static inline const OskSkyStatic *osk_sky_static_find(const void *payload, u32 weather) {
+    const OskSkyStaticsHeader *h = (const OskSkyStaticsHeader *)payload;
+    const OskSkyStatic *e = (const OskSkyStatic *)(h + 1);
+    u32 lo = 0, hi = h->count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2u;
+        if (e[mid].weather < weather) lo = mid + 1u;
+        else hi = mid;
+    }
+    return lo < h->count && e[lo].weather == weather ? &e[lo] : (const OskSkyStatic *)0;
+}
+
+/* How much of a night model shows at `hour` (0..24): 0 by day, 1 at night, linear ramps in between. */
+static inline f32 osk_sky_static_night(const OskSkyStaticsHeader *h, f32 hour) {
+    const f32 in0 = h->fade_in_start, in1 = h->fade_in_end, out0 = h->fade_out_start, out1 = h->fade_out_end;
+    if (hour >= in1 || hour <= out0) return 1.0f;               /* evening after the fade in, or the small hours */
+    if (hour > in0) return in1 > in0 ? (hour - in0) / (in1 - in0) : 1.0f;
+    if (hour < out1) return out1 > out0 ? (out1 - hour) / (out1 - out0) : 0.0f;
+    return 0.0f;
+}
+
 /* Moon phase texture. moon: 0 = Masser, 1 = Secunda; phase 0..7 (OskEnvState.moon_phase): 0 full, waning to 4 new,
  * waxing. The file names are Skyrim's; which phase day 0 has is an assumption. */
 static inline const char *osk_sky_moon_texture(u32 moon, u32 phase) {

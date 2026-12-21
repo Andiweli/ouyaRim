@@ -285,7 +285,7 @@ static int mock_pl_program(const OskMeshHeader *h, const OskMaterial *mt) {
         return 0;
     if (h->vertex_format == OSK_VF_SKINNED) return mt->shader_class != OSK_SHADER_EYE;
     return !((mt->flags & OSK_MAT_GLOW) && mt->glow_key &&
-             !(mt->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_TREE_ANIM)) &&
+             !(mt->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_TREE_ANIM | OSK_MAT_LAYER_PARALLAX)) &&
              (mt->shader_class == OSK_SHADER_LIT || mt->shader_class == OSK_SHADER_LIT_NM));
 }
 

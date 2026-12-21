@@ -1435,3 +1435,59 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       across all 6 poses); post-merge inherits PR #40/#41 visual parity identically. HOST: ctest -L fast 117/117 PASS,
       visual_test.py --mode host 8/8 PASS (PSNR 99.0 dB), check_no_gl OK, quest_50 / stream_readiness_real / sync_io_real /
       test_ingame_1_barrow / test_ingame_4_lines / test_ingame_5_mages PASS; Windows CI build-and-test + installer PASS.
+
+  - Task C6, late main quest visual parity, part 2: C5's open items (branch t3/cad45a32, 2026-12-22; HOST + HARDWARE +
+    Skyrim LE on the Mac). Each against Skyrim (scripts/skyrim_ref.py) and on the Vita; capture tour
+    bench/capture_tours/c6_sky.txt (Sovngarde, aurora night, Skuldafn, Blackreach spores, Riverwood snow and storm).
+    - Weather sky models (WTHR MODL): skyfx.osk (env stage v2: osk-sky --statics, osk-mesh on its list, merged with the
+      textures; osk/sky.h sky/statics.bin) holds the 16 aurora weathers' models and Sovngarde's sky
+      (sovngardesky.nif: its stars and aurora). Drawn after the clouds at the far plane, unfogged, untinted; an
+      "always show" weather (DATA 0x10, Sovngarde) day and night, the others at night only. MEASURED in Skyrim: no
+      aurora at 19:00, 19:30 or 05:00, full from 20:00 to 04:30 (ramps 19.5..20.0, 4.5..5.0). HARDWARE: aurora night
+      41,34,22 vs Skyrim 45,41,28; Sovngarde sky mean 98 vs Skyrim 82 (its fog/sky row 101 vs 112).
+    - Indoor effect lighting (no show sky) is the cell's directional colour, was 1 (env.c). MEASURED, Skuldafn temple
+      mist (two samples): Skyrim 67,62,54 / 81,74,63, C5 123,115,104 / 129,120,105, C6 80,76,65 / 80,74,62. The
+      Animonculory steam is green as in Skyrim (top 3 %: Skyrim 214,233,189, C6 203,230,192).
+    - Precipitation: the SPGD textures are in skyfx.osk; flakes draw a cell of the sub-texture grid, turning
+      (precip_tex_v/f), in Skyrim's box (SnowParticlesMed 740, was 1400) centred 0.35 boxes ahead of the eye, at most
+      960 flakes (rain 480), lit by the effect lighting row (Blackreach's spores teal, were black). Rain keeps the
+      plain streak: FXRaindrops' one-texel streaks would cost ~14x the fill. HARDWARE GPU matrix, Riverwood in
+      SkyrimOvercastSnow: 21.56 -> 21.67 ms (main -> C6; clear weather 21.42).
+    - Tour means (grey; Skyrim / C5 ee4d2d86 / C6): Alftand Animonculory 66.6 / 67.8 / 61.2, Skuldafn temple 36.8 /
+      49.9 / 42.8, Skuldafn temple 2 25.6 / 27.8 / 26.6, High Hrothgar courtyard 87.2 / 87.6 / 87.6.
+    - Multi-layer parallax (shader type 11: ice cave walls, glaciers, frozen ground, Windhelm / Riften windows; 501
+      shapes, all with SLSF2 bit 24): implemented, OPT-IN. mesh.h v1.11 OSK_MAT_LAYER_PARALLAX (layout unchanged;
+      osk-mesh --layer-parallax), litnm_spec(_pl2)_mlp(_nosh)_f (formula: Community Shaders' reconstruction, view
+      vector from the specular half vector), game file ux0:data/opensk/gfx_mlp_on; scripts/build_mlp_fix.sh patches a
+      data folder or card (220 models, 303 materials, 2 new inner textures). Not on by default because HARDWARE GPU
+      matrix, Alftand (cell 152C3): ruins 16.04 -> 21.71 ms, wall 14.61 -> 20.63 ms, and it looked further from
+      Skyrim: mean Skyrim 46,76,86, off 44,71,79, on 37,61,68 (left wall 55,96,113 / 52,92,105 / 40,73,86), with a
+      straight edge where two shapes meet. IceCaveWall01's alpha is 0..8, so the darker inner IceCaveWall02 fills the
+      wall. Skyrim's bright speckle there is probably its env map (ShinyDull_e x normal-map gloss), which statics
+      don't draw. Without gfx_mlp_on the walls draw as before (outer layer); converted data is unchanged.
+    - High Hrothgar courtyard seam (C5 suspected the RockPileL03Snow_HeavySN decal): it is the terrain. HARDWARE debug
+      flags: skipping blended draws, LOD, alpha-tested draws (the decal) or normal maps, or no discard, leaves it; skip terrain (0x2) takes it away
+      with the ground; unlit (0x2000), one terrain layer (0x10000, now on terrain2..4 too) or shadow_quality 0 remove
+      it. So: a thin sun-lit band along the terrain crest in the real-time sun shadow (the slope below is shadowed;
+      without shadows all of it is lit white). C5's Skyrim frame is from another camera height; a matched Skyrim frame
+      is needed before calling it wrong. Not changed.
+    - Blackreach (pose 9607 8076 1186 yaw 185, world 1EE62): mean Skyrim 8,55,54, Vita 4,41,41; grey percentiles
+      p10/25/50/75/90/99 Skyrim 7/10/31/71/87/125, Vita 6/8/24/54/58/71. Hue matches since C5 (teal fog). Missing:
+      the lit ground in front (green-yellow cobbles, the mushrooms' light pools), the bright caps and their bloom haze
+      (BlackreachImagespace bloom threshold 0.3 scale 2; the engine has no bloom), more fog on the far obelisk. Not
+      changed.
+    - HARDWARE, all 7 standard routes, 4e009f58 -> C6 (avg ms, hitches): riverwood_approach 16.73 -> 16.75 (3 -> 3),
+      bridge_idle 16.68 -> 16.68, interior 16.68 -> 16.68, walk 16.76 -> 16.76 (4 -> 4), riverwood_whiterun_flythrough
+      16.75 -> 16.75 (5 -> 5), whiterun_city 17.92 -> 17.89 (106 -> 100), whiterun_plains_vista 16.68 -> 16.68.
+      Same memory card data both runs (the card's meshes_fix.osk; skyfx.osk mounted only by C6). After merging main
+      (#38, perf): main 729af8af -> 13d7176d, every route within 0.01 ms (16.68..16.73 ms both, whiterun_city 16.73
+      both, 4 -> 4 hitches; riverwood_approach 1 -> 2).
+    - Tools: osk-nifdump prints multi-layer parallax parameters.
+    - Open:
+      - Snow is still about a third as dense as Skyrim's near the camera (Riverwood, SkyrimOvercastSnow).
+      - Sovngarde's sky a little brighter than Skyrim's (98 vs 82).
+      - Multi-layer parallax: too dark and too costly as drawn (above); env maps on statics (ice sparkle) missing.
+      - Blackreach light pools and bloom; High Hrothgar seam needs a matched Skyrim frame (above).
+      - Alftand Animonculory mean 61 vs Skyrim 67 (C5 68): darker than before; not investigated (the steam's colour
+        now matches; Skuldafn's mist moved from 50 to 43 against Skyrim's 37).
+    - Tests: ctest -L fast 116/117 (test_bleak_falls_live, flaky as on main).
