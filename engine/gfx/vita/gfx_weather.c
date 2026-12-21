@@ -20,22 +20,25 @@
 #include "shaders/embed_shaders.h"
 #include "shaders/shader_abi.h"
 
-#define PRECIP_N 480u
+#define PRECIP_N 960u      /* the batch; rain draws at most PRECIP_RAIN_N of it */
+#define PRECIP_RAIN_N 480u
+#define SNOW_AHEAD 0.35f    /* C6: the flakes' box is centred this many boxes ahead of the eye (none wasted behind it) */
 #define RAIN_BOX 1100.0f
-#define SNOW_BOX 1400.0f
+#define SNOW_BOX 740.0f /* C6: Skyrim's SPGD box (SnowParticlesMed 740); at 1400 the 480 flakes were a seventh as dense
+                         * near the camera as Skyrim's (Riverwood, SkyrimOvercastSnow: a few flakes where it shows ~100) */
 #define RAIN_SPEED 1500.0f  /* units / s */
 #define SNOW_SPEED 110.0f
 #define RAIN_STREAK 72.0f
 #define RAIN_WIDTH 0.9f
 #define SNOW_SIZE 3.2f
 /* C6, a flake from the SPGD texture (FXSnowSoftSub, IceShards01, FXPineDroppingsSM): the cell's flake covers about half
- * of it and its alpha peaks at 0.53 (FXSnowSoftSub), so the quad is twice the plain dot and the opacity above 1. */
-#define SNOW_TEX_SIZE 2.0f
-#define SNOW_TEX_ALPHA 1.6f
+ * of it and its alpha peaks at 0.53 (FXSnowSoftSub), so the quad is larger than the plain dot and the opacity above 1. */
+#define SNOW_TEX_SIZE 1.25f
+#define SNOW_TEX_ALPHA 2.0f
 /* The constants above are the look of the shipped overcast records (SPGD RainParticles: gravity 675, size 0.35 x 2,
  * box 1300, density 1; SnowParticlesMed: gravity 100, size 1, box 740, density 3). Any other SPGD scales them by its
  * ratio to those: BlackreachSnow (gravity 0.1, size 0.4, density 14) floats, SovngardeStardust (11, 0.32, 90) drifts,
- * SnowParticlesLite (Skuldafn, density 1) is sparse. Denser than overcast stays at PRECIP_N quads. */
+ * SnowParticlesLite (Skuldafn, density 1) is sparse. Denser than overcast stays at the cap (rain PRECIP_RAIN_N, flakes PRECIP_N). */
 #define REF_RAIN_GRAVITY 675.0f
 #define REF_RAIN_SIZE_X 0.35f
 #define REF_RAIN_SIZE_Y 2.0f
@@ -180,13 +183,17 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
         mb->v[OSK_M_EXTRA1][a] = fd[a];
     }
     mb->v[OSK_M_EXTRA0][3] = box;
+    if (snow) /* box centre ahead of the eye (view row 2 is backwards) */
+        for (int a = 0; a < 3; a++) mb->v[OSK_M_POS_BIAS][a] = -v->view[8 + a] * SNOW_AHEAD * box;
     mb->v[OSK_M_EXTRA1][3] = snow ? 0.0f : RAIN_STREAK * k_sy;
     mb->v[OSK_M_PARAMS][0] = snow ? SNOW_SIZE * k_sx : RAIN_WIDTH * k_sx;
     mb->v[OSK_M_PARAMS][1] = fmodf(t, 1000.0f);
     mb->v[OSK_M_PARAMS][2] = snow ? 1.0f : 0.0f;
-    /* lit by the frame's light: ambient + some sun (pre-grade, like the scene) */
+    /* lit by the weather's effect lighting (WTHR NAM0, what Skyrim lights effects, particles and precipitation with;
+     * pre-grade, like the scene). C6: it was ambient + 0.45 sun, about the same under the overcast weathers (snow 0.53
+     * either way) but black in Blackreach (no sun, ambient 0.04), whose spores Skyrim shows in its teal (13,133,142). */
     for (int c = 0; c < 3; c++) {
-        const f32 light = v->ambient_color[c] + 0.45f * v->sun_color[c];
+        const f32 light = v->env_valid ? v->effect_light[c] : v->ambient_color[c] + 0.45f * v->sun_color[c];
         mb->v[OSK_M_EMIT][c] = snow ? 0.95f * light : (0.55f + 0.05f * (f32)c) * light;
     }
     mb->v[OSK_M_EMIT][3] = snow ? 0.85f : 0.30f + 0.25f * amount;
@@ -205,8 +212,9 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
     s_sub.clamp = tex ? (OSK_CLAMP_S | OSK_CLAMP_T) : 0;
     s_sub.vb = s_mem.ptr;
     s_sub.ib = s_ib;
-    u32 quads = (u32)(PRECIP_N * (0.25f + 0.75f * amount) * k_dens);
-    if (quads > PRECIP_N) quads = PRECIP_N;
+    const u32 cap = snow ? PRECIP_N : PRECIP_RAIN_N;
+    u32 quads = (u32)(cap * (0.25f + 0.75f * amount) * k_dens);
+    if (quads > cap) quads = cap;
     s_sub.index_count = quads * 6u;
     s_sub.vertex_count = quads * 4u;
     s_sub.program = (s16)(tex ? s_prog_tex : s_prog);
