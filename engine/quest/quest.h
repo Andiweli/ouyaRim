@@ -975,6 +975,8 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
  * against solveState1/2), else the lever or keyhole that counts them (numPillarsSolved / numRingsSolved) while its door
  * is not open. Each activation turns a part once. out_pos: where it is. 0 = none. Knows no dungeon by name. */
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]);
+/* 1 when pressing REF would undo a puzzle part already done (the Tower of Mzark's loaded lexicon stand, a pillar at its answer) */
+int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref);
 /* 1 = the player cannot use it, only its activate parent can (doors and containers too). */
 int osk_quest_parent_only(const OskQuestSys *qs, u32 ref);
 /* A weapon, an arrow or a spell struck a reference that is not an actor: OnHit on its scripts and aliases, its

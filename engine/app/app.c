@@ -12851,6 +12851,16 @@ static void mq_force(OskQuestSys *qs, u32 q) {
 static int mq_superseded(OskQuestSys *qs, const OskQuestTarget *t, u32 n, u32 i);
 static struct { u32 ref[16], n; } s_mq_beaten; /* foes the fight's help beat down to 10% health (once each) */
 static struct { u32 form, n; } s_mq_trig_carry; /* the stage trigger the run was last carried to, and how often */
+/* A scene of the main quest waiting for him to come near someone (only those: Alftand's own scene of J'darr and Umana
+ * carried the run back up from Blackreach to the Animonculory, MQ205 80) */
+static u32 mq_scene_player_goal(OskQuestSys *qs, f32 *within) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_mq); i++) {
+        const u32 who = osk_quest_scene_player_goal(qs, k_mq[i], within);
+        if (who) return who;
+    }
+    return 0;
+}
+static int s_mq_puzzling; /* a puzzle in the way is being worked (the plan's puzzle block): no travel meanwhile */
 static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target, talked, or saw a scene of whom it talked to */
 static u32 s_mq_talked;   /* the last one it talked to */
 static void mq_frame(f32 dt) {
@@ -13001,7 +13011,7 @@ static void mq_frame(f32 dt) {
     static f32 no_foe_t;
     if (bot_foe()) MQ.fight_t += dt, no_foe_t = 0.f;
     else if ((no_foe_t += dt) > 20.f) MQ.fight_t = 0.f;
-    { /* a foe that holds him and that he has not struck for 40 s is out of his reach (a Falmer on a ledge above,
+    { /* a foe that holds him and that he has not struck for 25 s is out of his reach (a Falmer on a ledge above,
        * a Dwemer sphere behind its grate): past it, as a player would get past (MQ205 80: Alftand and Blackreach took
        * 40 minutes, most of it standing under such foes) */
         static u32 h_ref, h_hits;
@@ -13010,7 +13020,7 @@ static void mq_frame(f32 dt) {
         OskCombatant *hc = holds ? osk_combatant_get(holds) : NULL;
         if (!hc || holds != h_ref) h_ref = holds, h_hits = hc ? hc->hits_taken : 0u, h_t = 0.f;
         else if (hc->hits_taken != h_hits) h_hits = hc->hits_taken, h_t = 0.f;
-        else if ((h_t += dt) > 40.f) {
+        else if ((h_t += dt) > 25.f) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */
             const u32 prot = qs ? osk_quest_actor_protection(qs, holds) : 0;
             MQ.assists++, h_t = 0.f;
             int was_beaten = 0;
@@ -13019,12 +13029,12 @@ static void mq_frame(f32 dt) {
                                                                                         * MQ304 140: left alone, the run
                                                                                         * stood before him 300 s) */
                 MQ.fight_t = 151.f;
-                OSK_LOGW("mq: ASSIST: essential %08x not struck for 40 s: the fight's help now", (unsigned)holds);
+                OSK_LOGW("mq: ASSIST: essential %08x not struck for 25 s: the fight's help now", (unsigned)holds);
             } else if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) {
                 CB.auto_skip[CB.auto_skip_n++ % 8] = holds;
-                OSK_LOGW("mq: ASSIST: %08x out of his reach 40 s, essential: left alone (assists %u)", (unsigned)holds, (unsigned)MQ.assists);
+                OSK_LOGW("mq: ASSIST: %08x out of his reach 25 s, essential: left alone (assists %u)", (unsigned)holds, (unsigned)MQ.assists);
             } else {
-                OSK_LOGW("mq: ASSIST: %08x out of his reach 40 s, killed (assists %u)", (unsigned)holds, (unsigned)MQ.assists);
+                OSK_LOGW("mq: ASSIST: %08x out of his reach 25 s, killed (assists %u)", (unsigned)holds, (unsigned)MQ.assists);
                 if (con_kill(NULL, holds)) quest_on_kill(holds, 0x14u);
             }
         }
@@ -13169,7 +13179,7 @@ static void mq_frame(f32 dt) {
                      (double)within, (double)tp[0], (double)tp[1], (double)tp[2], (unsigned)MQ.travels);
             mq_go(tp, A.player.heading, gw, gc);
             BOT.n = 0;
-        } else if ((who = osk_quest_scene_player_goal(qs, 0, &within)) != 0) {
+        } else if ((who = mq_scene_player_goal(qs, &within)) != 0) {
             f32 ap[3];
             u32 aw = 0, ac = 0;
             if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f) {
@@ -13247,7 +13257,8 @@ static void mq_frame(f32 dt) {
 #define MQ_HOLD(cond, what) do { if (cond) { if (why) OSK_LOGI("mq: no travel: %s", what); return; } } while (0)
     MQ_HOLD(!go, "no main-quest target");
     MQ_HOLD(!osk_quest_is_completed(qs, 0x0003372Bu), "Helgen");
-    MQ_HOLD(MQ.since < 15.f, "a new stage"); /* a new stage sets its scene up first (Odahviing is enabled 12000 out, then flies in) */
+    MQ_HOLD(MQ.since < 15.f, "a new stage");
+    MQ_HOLD(s_mq_puzzling, "a puzzle in the way"); /* a new stage sets its scene up first (Odahviing is enabled 12000 out, then flies in) */
     if (go && go->in_player_space && !DR.interior) { /* a stage trigger of the target's quest on the way, nearer than the target:
                                                        * through that first (MQ304 10: carried 19,000 units to Alduin on his
                                                        * rock, past the mist path's stage-20 wall, the run stood under him
@@ -13534,9 +13545,11 @@ static void bot_frame(f32 dt) {
             static f32 puz_t, use_t;
             f32 pp[3];
             const u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, 3000.f, pp) : 0;
-            if (!next || next != puz) puz_t = 0.f;
+            static f32 nopath_t, stall_t, best_pl;
+            if (!next || next != puz) puz_t = 0.f, nopath_t = 0.f, stall_t = 0.f, best_pl = 1e30f;
             if (!next) puz = 0;
-            else if ((puz_t += 1.f) < 60.f) {
+            s_mq_puzzling = next && puz_t < 60.f;
+            if (next && (puz_t += 1.f) < 60.f) {
                 if (next != puz) OSK_LOGI("mq: puzzle: to %08x (%.0f away)", (unsigned)next,
                                           (double)sqrtf((pp[0] - A.player.pos[0]) * (pp[0] - A.player.pos[0]) + (pp[1] - A.player.pos[1]) * (pp[1] - A.player.pos[1])));
                 puz = next;
@@ -13555,6 +13568,31 @@ static void bot_frame(f32 dt) {
                      * units off out of reach (MQ303 160) */
                     BOT.t.pos[0] = pp[0] - (pl > 1.f ? px / pl : 0.f) * 200.f, BOT.t.pos[1] = pp[1] - (pl > 1.f ? py / pl : 0.f) * 200.f;
                     BOT.t.pos[2] = pp[2];
+                    /* no way there (the Tower of Mzark's buttons from the ledge the marker put him on, 700 units above
+                     * them, MQ205 80): carried before it, as the minute hint does */
+                    nopath_t = !BOT.n ? nopath_t + 1.f : 0.f;
+                    /* or a way that does not bring him nearer (round the Tower's balcony to the Elder Scroll, 900 units
+                     * off: 150 s and the stage was called stuck) */
+                    if (pl < best_pl - 40.f) best_pl = pl, stall_t = 0.f;
+                    else stall_t += 1.f;
+                    if (nopath_t > 8.f || stall_t > 15.f) {
+                        nopath_t = 0.f, stall_t = 0.f, best_pl = 1e30f, MQ.travels++;
+                        /* a floor at its height round it: his side first, then the others (the Tower of Mzark's buttons face
+                         * away from the ledge, their far side the armillary's pit, 350 units down) */
+                        f32 at[3] = {pp[0] - (pl > 1.f ? px / pl : 0.f) * 120.f, pp[1] - (pl > 1.f ? py / pl : 0.f) * 120.f, pp[2] + 40.f};
+                        for (int k = 0; k < 8 && A.col; k++) {
+                            const f32 a = atan2f(-px, -py) + (f32)k * 0.7853982f;
+                            const f32 o[3] = {pp[0] + sinf(a) * 110.f, pp[1] + cosf(a) * 110.f, pp[2] + 60.f}, down[3] = {0.f, 0.f, -1.f};
+                            OskRayHit h;
+                            if (osk_collision_raycast(A.col, o, down, 220.f, &h) && h.distance > 40.f && h.normal[2] > 0.7f) { /* floor 0..160 below its middle */
+                                at[0] = o[0], at[1] = o[1], at[2] = h.point[2] + 10.f;
+                                break;
+                            }
+                        }
+                        OSK_LOGW("mq: puzzle: no way to %08x: carried (travels %u)", (unsigned)next, (unsigned)MQ.travels);
+                        mq_go(at, atan2f(px, py), 0, DR.interior_cell);
+                        BOT.n = 0;
+                    }
                 }
             }
         }
@@ -13714,6 +13752,8 @@ static void bot_frame(f32 dt) {
         aim = 1;
         /* in the seat the quest asked for (MQ302 "Take your seat"): pressing again would get up */
         if (!BOT.t.door && BOT.t.alias_ref && osk_quest_player_seat(qs) == BOT.t.alias_ref) return;
+        /* a puzzle part already done (the lexicon in its stand, MQ205 80): pressing it again would undo it */
+        if (!BOT.t.door && BOT.t.alias_ref && osk_quest_puzzle_hold(qs, BOT.t.alias_ref)) BOT.act_t = 1.f, s_bot_press = 0;
         if (BOT.act_t <= 0.f) {
             OskActorState as;
             BOT.act_t = 1.f;
@@ -13957,6 +13997,17 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
     in = pause_filter(in, &dt); /* U1: paused = no input, simulation dt 0 (rendering continues) */
+    { /* tests: OSK_CONSOLE_LATE="FRAMES:cmd;cmd": console commands once FRAMES frames have run in the world (after a
+       * --load, which OSK_CONSOLE_RUN comes before) */
+        static int s_late = -1;
+        if (s_late < 0) s_late = getenv("OSK_CONSOLE_LATE") ? atoi(getenv("OSK_CONSOLE_LATE")) : 0;
+        if (s_late > 0 && DR.phase == OSK_APP_TRANSITION_NONE && --s_late == 0) {
+            const char *e = strchr(getenv("OSK_CONSOLE_LATE"), ':');
+            char b[256];
+            snprintf(b, sizeof b, "%s", e ? e + 1 : "");
+            for (char *c = strtok(b, ";"); c; c = strtok(NULL, ";")) OSK_LOGI("app: console: %s: %s", c, osk_console_exec(c) ? "done" : "failed");
+        }
+    }
     if (!app_paused() && DR.phase == OSK_APP_TRANSITION_NONE && s_pending_load_ev && osk_quest_app_sys()) {
         s_pending_load_ev = 0;
         osk_quest_player_load_game(osk_quest_app_sys());

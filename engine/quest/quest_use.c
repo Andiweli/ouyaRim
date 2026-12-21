@@ -9,6 +9,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FCC(s) OSK_FOURCC((s)[0], (s)[1], (s)[2], (s)[3])
@@ -319,8 +320,78 @@ static int var_of(const OskQuestSys *qs, u32 ref, const char *name, s32 *out) {
     *out = v.v.i;
     return 1;
 }
+static u32 obj_of(const OskQuestSys *qs, u32 ref, const char *name) {
+    OskScriptValue v;
+    const u32 id = osk_script_name(qs->vm, name);
+    if (id == OSK_SCR_NONE || osk_script_form_get_var(qs->vm, ref, 0, id, &v) != OSK_OK || v.type != OSK_SCR_T_OBJECT) return 0;
+    return v.v.u;
+}
+static QNearUse *near_of(OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; ref && i < qs->nnear; i++)
+        if (qs->near_use[i].ref == ref && qs->near_use[i].use) {
+            refresh(qs, &qs->near_use[i]);
+            return qs->near_use[i].gone || osk_quest_ref_disabled(qs, ref) ? NULL : &qs->near_use[i];
+        }
+    return NULL;
+}
+/* The Tower of Mzark's astrolabe (MQ205 / DA04, Skyrim.esm 000A0334, DA04HubScript): the armillary to position 5 by its
+ * forward lever, the hub to 3 by its rotate lever (1..4, round), then its open lever lowers the Elder Scroll; and the scroll
+ * itself. Its buttons and the armillary are its script's properties. */
+static u32 astrolabe_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    const u32 hub = 0x000A0334u;
+    s32 hp = 0, ap = 0;
+    if (!var_of(qs, hub, "currentpos", &hp)) return 0;
+    const OskScriptInst hi = osk_script_instance_find(qs->vm, hub, 0, osk_script_name(qs->vm, "da04hubscript"));
+    const u32 st = hi ? osk_script_instance_state(qs->vm, hi) : OSK_SCR_NONE;
+    u32 want = 0;
+    /* first the blank lexicon into its stand (a DA04 alias): only then do the armillary's buttons come up */
+    OskScriptValue sv;
+    const u32 sid = osk_script_name(qs->vm, "::lexiconstand_var");
+    u32 stand = 0, stand_st = OSK_SCR_NONE;
+    if (sid != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, hub, 0, sid, &sv) == OSK_OK && sv.type == OSK_SCR_T_OBJECT && sv.aux) {
+        stand = osk_quest_alias_ref(qs, sv.v.u, (u32)sv.aux - 1u);
+        const OskScriptInst si = osk_script_instance_find(qs->vm, sv.v.u, sv.aux, osk_script_name(qs->vm, "da04lexiconstand"));
+        stand_st = si ? osk_script_instance_state(qs->vm, si) : OSK_SCR_NONE;
+    }
+    if (st != OSK_SCR_NONE && st == osk_script_name(qs->vm, "opened")) want = obj_of(qs, hub, "::elderscroll_var");
+    else if (stand && stand_st != OSK_SCR_NONE && stand_st == osk_script_name(qs->vm, "empty")) want = stand;
+    else {
+        const u32 arm = obj_of(qs, hub, "::armillary_var");
+        if (!arm || !var_of(qs, arm, "::currentpos_var", &ap)) return 0;
+        want = ap < 5 ? obj_of(qs, arm, "::forwardlever_var") : ap > 5 ? obj_of(qs, arm, "::reverselever_var")
+             : hp != 3 ? obj_of(qs, hub, "::rotatelever_var") : obj_of(qs, hub, "::openlever_var");
+    }
+    const QNearUse *n = near_of(qs, want);
+    if (!n) return 0;
+    const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2];
+    if (dx * dx + dy * dy + dz * dz >= range * range) return 0;
+    if (out_pos) memcpy(out_pos, n->pos, 12);
+    return want;
+}
+
+/* A part a press would undo: the astrolabe's lexicon stand once the lexicon is in it (pressing it again hands the
+ * lexicon back and the armillary's buttons go down: the run's own "use the quest target" press did that, MQ205 80) and a
+ * pillar already turned to its answer. */
+int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref) {
+    if (!qs || !qs->vm || !ref) return 0;
+    OskScriptValue sv;
+    const u32 sid = osk_script_name(qs->vm, "::lexiconstand_var");
+    if (sid != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, 0x000A0334u, 0, sid, &sv) == OSK_OK && sv.type == OSK_SCR_T_OBJECT && sv.aux &&
+        osk_quest_alias_ref(qs, sv.v.u, (u32)sv.aux - 1u) == ref) {
+        const OskScriptInst si = osk_script_instance_find(qs->vm, sv.v.u, sv.aux, osk_script_name(qs->vm, "da04lexiconstand"));
+        const u32 st = si ? osk_script_instance_state(qs->vm, si) : OSK_SCR_NONE;
+        return st != OSK_SCR_NONE && st != osk_script_name(qs->vm, "empty");
+    }
+    s32 a = 0, b = 0, c = 0;
+    if (var_of(qs, ref, "localstate", &a) && var_of(qs, ref, "solvestate1", &b))
+        return a == b || (var_of(qs, ref, "solvestate2", &c) && a == c);
+    return 0;
+}
+
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
     if (!qs || !qs->vm || !pos) return 0;
+    const u32 astro = astrolabe_next(qs, pos, range, out_pos);
+    if (astro) return astro;
     u32 part = 0, ctl = 0;
     f32 pd = range * range, cd = range * range, pp[3] = {0}, cp[3] = {0};
     for (u32 i = 0; i < qs->nnear; i++) {

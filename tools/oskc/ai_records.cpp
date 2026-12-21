@@ -235,7 +235,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_set<u32> horse_races;  // RACE whose EDID contains "Horse"
     std::unordered_map<u32, Npc> npcs;
     std::unordered_map<u32, std::vector<u32>> flst;
-    std::unordered_set<u32> vmad_forms, furn_forms, door_bases, acti_forms;
+    std::unordered_set<u32> vmad_forms, furn_forms, door_bases, auto_doors, acti_forms;
     std::unordered_map<u32, f32> idlm_time;
     TableBuilder actv(OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv));  // T-QUEST8
     TableBuilder dest(OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest));  // T-QUEST8
@@ -306,7 +306,11 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             }
             if (ds.n && ds.health > 0) dest.add(r.form_id, ds);
         }
-        if (t == tag("DOOR")) door_bases.insert(r.form_id);
+        if (t == tag("DOOR")) {
+            door_bases.insert(r.form_id);
+            // FNAM 0x02 automatic: it takes whoever touches it (AutoLoadDoor01, the end of a slide or a fall)
+            if (const Subrecord *s = d.find(tag("FNAM")); s && s->size >= 1 && (s->data[0] & 0x02)) auto_doors.insert(r.form_id);
+        }
         if (t == tag("IDLM")) {
             f32 tm = 0;
             if (const Subrecord *s = d.find(tag("IDLT")); s && s->size >= 4) tm = rdf(s->data);
@@ -692,7 +696,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     TableBuilder door(OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor));
     int trig_alias = 0, trig_plain = 0;
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
-    struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked; u32 world, cell; f32 pos[3]; u32 navm, tri; };
+    struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked, automatic; u32 world, cell; f32 pos[3]; u32 navm, tri; };
     std::unordered_map<u32, DoorRaw> doors;
     std::vector<nav::InnerDoor> inner_locked;
     std::vector<u32> actor_refs;
@@ -739,6 +743,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             for (int i = 0; i < 3; i++) { dr.dpos[i] = rdf(xtel->data + 4 + 4 * i); dr.drot[i] = rdf(xtel->data + 16 + 4 * i); }
             dr.xflags = xtel->size >= 32 ? rd32(xtel->data + 28) : 0;
             dr.locked = d.find(tag("XLOC")) != nullptr;
+            dr.automatic = auto_doors.count(base) != 0;
             if (const Subrecord *s = d.find(tag("XNDP")); s && s->size >= 6) {  // the navmesh triangle in front of it
                 dr.navm = ref(r, rd32(s->data));
                 dr.tri = (u32)(s->data[4] | s->data[5] << 8);
@@ -807,6 +812,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         std::memcpy(t.dest_pos, kv.second.dpos, sizeof t.dest_pos);
         t.navm = kv.second.navm;
         t.tri = kv.second.tri;
+        t.automatic = kv.second.automatic;
         tdoors.push_back(t);
     }
     std::sort(tdoors.begin(), tdoors.end(), [](const auto &a, const auto &b) { return a.form < b.form; });
