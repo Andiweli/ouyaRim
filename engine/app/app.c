@@ -1160,11 +1160,14 @@ static void swing_cell_event(int event, const OskWorldCell *c) {
             else i++;
         return;
     }
-    for (u32 i = 0; qs && i < c->ref_count && i < 0x10000u && SW.n < SWING_DOORS; i++) {
+    const OskRecLookup *dran = qs ? ui_tab("DRAN") : NULL;
+    if (!dran || !dran->ok) return;
+    const OskRecLookup *dpce = ui_tab("DPCE");
+    for (u32 i = 0; i < c->ref_count && i < 0x10000u && SW.n < SWING_DOORS; i++) {
         const OskCellRef *r = &c->refs[i];
         OskRecDoorAnim a;
         const int door = (r->flags & OSK_REFF_DOOR) != 0; /* else a wall a dragon breaks through */
-        if (!r->base_form_id || (door && osk_world_door_for_ref(c->id, i)) || !ui_row("DRAN", r->base_form_id, &a, sizeof a)) continue;
+        if (!r->base_form_id || (door && osk_world_door_for_ref(c->id, i)) || !osk_rec_lookup_row(dran, r->base_form_id, &a, sizeof a)) continue;
         s_swing_walls += !door;
         Swing *s = &SW.d[SW.n++];
         memset(s, 0, sizeof *s);
@@ -1175,7 +1178,7 @@ static void swing_cell_event(int event, const OskWorldCell *c) {
         s->open = (u8)osk_quest_door_open(qs, s->form);
         s->t = s->open ? 1.f : 0.f;
         OskRecPieces pc;
-        if (a.flags & OSK_DOORF_PIECES && ui_row("DPCE", s->base, &pc, sizeof pc)) s->col_t = pc.col_t;
+        if ((a.flags & OSK_DOORF_PIECES) && dpce && osk_rec_lookup_row(dpce, s->base, &pc, sizeof pc)) s->col_t = pc.col_t;
     }
 }
 static const OskCellRef *swing_ref(const Swing *s) {
@@ -10795,14 +10798,17 @@ void osk_app_items_autoloot(int on) {
 }
 
 static u8 use_kind(u32 base) {
+    if (!base) return 0;
     OskRecFurn f;
     OskRecHarvest h;
-    if (ui_row("UHRV", base, &h, sizeof h)) {
+    const OskRecLookup *th = ui_tab("UHRV");
+    if (th && osk_rec_lookup_row(th, base, &h, sizeof h)) {
         /* paks from before the flag: a levelled list (gold) is what the coin purses give and no plant does */
-        const int old = ui_tab("UHRV")->hdr.row_size < sizeof h;
+        const int old = th->hdr.row_size < sizeof h;
         return h.flags & OSK_HARVESTF_GONE || (old && osk_items_kind(h.item) == OSK_ITEM_NONE) ? OSK_WUSE_PICKUP : OSK_WUSE_PLANT;
     }
-    if (!ui_row("UFRN", base, &f, sizeof f)) return 0;
+    const OskRecLookup *tf = ui_tab("UFRN");
+    if (!tf || !osk_rec_lookup_row(tf, base, &f, sizeof f)) return 0;
     return f.sleep ? OSK_WUSE_BED : OSK_WUSE_BENCH;
 }
 static int use_harvest(const OskWorldItemTarget *t) {

@@ -1611,13 +1611,18 @@ const u16 *gfx_terrain_lod_indices(u32 *count) {
 }
 
 /* terrain program by layer count: terrain_f (5 samples) or terrain4_f..terrain1_f. Layer l of a quadrant is slot l, so the
- * count is the highest used slot + 1. */
+ * count is the highest used slot + 1. Cached so terrain texture rebinds never scan shader/program tables. */
+static int s_terr_prog[5] = {-1, -1, -1, -1, -1};
 static int terrain_program(const OskGpuTexture t[5]) {
     static const char *const fs[5] = {"terrain1_f", "terrain2_f", "terrain3_f", "terrain4_f", "terrain_f"};
     int n = 5;
     while (n > 1 && !t[n - 1]) n--;
-    if (!has_blob(fs[n - 1])) n = 5;
-    return gfx_program_get("terrain_v", fs[n - 1], GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    if (s_terr_prog[n - 1] >= 0) return s_terr_prog[n - 1];
+    int idx = n - 1;
+    if (!has_blob(fs[idx])) idx = 4;
+    int p = gfx_program_get("terrain_v", fs[idx], GFX_VL_TERRAIN, GFX_BLEND_NONE);
+    if (p >= 0) s_terr_prog[n - 1] = p;
+    return p;
 }
 
 static OskGpuMesh api_terrain_create(void *user, void *cookie, const OskGpuTexture layer_tex[4][5]) { osk_gfx_rt_sync();
@@ -1937,6 +1942,7 @@ void gfx_resources_shutdown(void) {
     gfx_matpool_free_cpu_shadow(&s_mb);
     free(s_cpu_arena);
     s_cpu_arena = NULL;
+    for (int i = 0; i < 5; i++) s_terr_prog[i] = -1;
 }
 
 /* ---- E5: static audit + residency budgets ---------------------------------------------------------- */

@@ -28,6 +28,26 @@ typedef struct CacheEnt {
     OskItemInfo info;
 } CacheEnt;
 
+#define ITEM_BLOOM_BITS 131072u /* 16 KB, 2-hash Bloom filter for the 11 item tables -> O(1) miss rejection */
+#define ITEM_BLOOM_MASK (ITEM_BLOOM_BITS - 1u)
+#define CONT_BLOOM_BITS 16384u  /* 2 KB, 2-hash Bloom filter for T_CONT */
+#define CONT_BLOOM_MASK (CONT_BLOOM_BITS - 1u)
+
+static inline void bloom_set(u32 *bits, u32 mask, u32 key) {
+    u32 h1 = key * 2654435761u;
+    u32 h2 = (key ^ (key >> 16)) * 2246822519u;
+    u32 b1 = (h1 >> 15) & mask, b2 = (h2 >> 15) & mask;
+    bits[b1 >> 5] |= 1u << (b1 & 31u);
+    bits[b2 >> 5] |= 1u << (b2 & 31u);
+}
+
+static inline int bloom_has(const u32 *bits, u32 mask, u32 key) {
+    u32 h1 = key * 2654435761u;
+    u32 h2 = (key ^ (key >> 16)) * 2246822519u;
+    u32 b1 = (h1 >> 15) & mask, b2 = (h2 >> 15) & mask;
+    return ((bits[b1 >> 5] >> (b1 & 31u)) & (bits[b2 >> 5] >> (b2 & 31u)) & 1u) != 0;
+}
+
 static struct {
     int init;
     OskRecLookup t[T_COUNT];
@@ -36,6 +56,8 @@ static struct {
     OskItemDbStats st;
     struct { u32 npc; char name[64]; } npc_name[8]; /* the last asked for */
     u32 npc_name_next;
+    u32 item_bloom[ITEM_BLOOM_BITS / 32u];
+    u32 cont_bloom[CONT_BLOOM_BITS / 32u];
 } D;
 static const OskRecNpcLook *(*s_look_fn)(u32 npc);
 
@@ -56,6 +78,15 @@ OskResult osk_items_init(void) {
             snprintf(miss + n, sizeof miss - n, " %.4s", kTab[i]);
             missing++;
         }
+    }
+    static const int k_item_tabs[] = {T_WEAP, T_ARMO, T_MISC, T_ALCH, T_INGR, T_BOOK, T_AMMO, T_KEYM, T_SLGM, T_LIGH, T_SCRL};
+    for (u32 ti = 0; ti < OSK_ARRAY_COUNT(k_item_tabs); ti++) {
+        const OskRecLookup *tb = &D.t[k_item_tabs[ti]];
+        if (!tb->ok || !tb->keys) continue;
+        for (u32 k = 0; k < tb->hdr.count; k++) bloom_set(D.item_bloom, ITEM_BLOOM_MASK, tb->keys[k]);
+    }
+    if (D.t[T_CONT].ok && D.t[T_CONT].keys) {
+        for (u32 k = 0; k < D.t[T_CONT].hdr.count; k++) bloom_set(D.cont_bloom, CONT_BLOOM_MASK, D.t[T_CONT].keys[k]);
     }
     D.init = 1;
     if (missing) OSK_LOGW("items: %u of %d record tables missing:%s (reduced item data)", missing, T_COUNT, miss);
@@ -106,6 +137,7 @@ u8 osk_items_kind(u32 form) {
     if (made) return made->kind ? made->kind : osk_items_kind(made->base);
     if (!form) return OSK_ITEM_NONE;
     if (form == OSK_FORM_GOLD) return OSK_ITEM_GOLD;
+    if (!D.init || !bloom_has(D.item_bloom, ITEM_BLOOM_MASK, form)) return OSK_ITEM_NONE;
     if (inv_tab_has(T_WEAP, form)) return OSK_ITEM_WEAPON;
     if (inv_tab_has(T_ARMO, form)) return OSK_ITEM_ARMOR;
     if (inv_tab_has(T_MISC, form)) return OSK_ITEM_MISC;
@@ -129,7 +161,7 @@ u8 osk_items_kind(u32 form) {
     return OSK_ITEM_NONE;
 }
 
-int osk_items_is_container(u32 f) { return f && inv_tab_has(T_CONT, f); }
+int osk_items_is_container(u32 f) { return f && D.init && bloom_has(D.cont_bloom, CONT_BLOOM_MASK, f) && inv_tab_has(T_CONT, f); }
 int osk_items_is_npc(u32 f) { return f && inv_tab_has(T_NPC, f); }
 int osk_items_is_list(u32 f) { return inv_is_lvli(f); }
 int inv_is_lvli(u32 f) { return f && inv_tab_has(T_LVLI, f); }
