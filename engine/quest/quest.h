@@ -989,6 +989,9 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
 int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref);
 /* the Tower of Mzark's astrolabe parts' states, for a log line (empty when it is not loaded) */
 void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n);
+/* The nearest usable thing within `range` of `pos` that works REF as its activate parent (the pull chain of a portcullis);
+ * out_pos: where it is. 0 = none. */
+u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f32 out_pos[3]);
 /* 1 = the player cannot use it, only its activate parent can (doors and containers too). */
 int osk_quest_parent_only(const OskQuestSys *qs, u32 ref);
 /* A weapon, an arrow or a spell struck a reference that is not an actor: OnHit on its scripts and aliases, its

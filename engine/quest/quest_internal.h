@@ -555,7 +555,7 @@ struct OskQuestSys {
     struct { u32 ref; f32 to[3], turn[3], speed; } slides[OSK_Q_SLIDES]; /* ObjectReference.TranslateTo */
     /* of the same slot: SplineTranslateTo's curve (bend 0 = straight), where it set out, how far along (0 .. 1), radians/s */
     struct { f32 from[3], dir[3], bend, t, turn_speed; u32 near_told; } slide_way[OSK_Q_SLIDES];
-    struct { OskScriptValue self; u32 who, what; u8 once, sees; } los[OSK_Q_LOS]; /* RegisterForLOS */
+    struct { OskScriptValue self; u32 who, what; u8 once, sees, held; } los[OSK_Q_LOS]; /* RegisterForLOS */
     f32 los_t;
     s32 stat_was[OSK_Q_STATS]; /* the statistics as the last update saw them (RegisterForTrackedStatsEvent) */
     u8 stats_seen;

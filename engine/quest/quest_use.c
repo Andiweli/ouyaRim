@@ -318,8 +318,15 @@ int osk_q_near_judge(OskQuestSys *qs, u32 ref, u32 base, QNearUse *n) {
 /* ---- puzzles in the way (the main-quest test player) ---- */
 static int var_of(const OskQuestSys *qs, u32 ref, const char *name, s32 *out) {
     OskScriptValue v;
-    const u32 id = osk_script_name(qs->vm, name);
-    if (id == OSK_SCR_NONE || osk_script_form_get_var(qs->vm, ref, 0, id, &v) != OSK_OK) return 0;
+    u32 id = osk_script_name(qs->vm, name);
+    if (id == OSK_SCR_NONE || osk_script_form_get_var(qs->vm, ref, 0, id, &v) != OSK_OK) {
+        /* an auto property keeps its value as "::name_var": without it no claw door's keyhole and no pillar room's control
+         * was ever seen as part of its puzzle (MQ103 100, MQ303 160) */
+        char prop[64];
+        snprintf(prop, sizeof prop, "::%s_var", name);
+        id = osk_script_name(qs->vm, prop);
+        if (id == OSK_SCR_NONE || osk_script_form_get_var(qs->vm, ref, 0, id, &v) != OSK_OK) return 0;
+    }
     if (v.type != OSK_SCR_T_INT && v.type != OSK_SCR_T_BOOL) return 0;
     *out = v.v.i;
     return 1;
@@ -432,6 +439,30 @@ void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n) {
     snprintf(buf, n, "hub %d %s arm %d %s stand %s rotate %s open %s", (int)x.hp, ST_(x.hub_st), (int)x.ap, ST_(x.arm_st), ST_(x.stand_st),
              ST_(state_of(qs, rot, 0, "da04buttonscript")), ST_(state_of(qs, open, 0, "da04buttonscript")));
 #undef ST_
+}
+
+u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    if (!qs || !ref || !pos) return 0;
+    const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 i = 0; i < qs->nnear; i++) {
+        QNearUse *n = &qs->near_use[i];
+        if (!n->use) continue;
+        int works = 0;
+        for (u32 t = 0; t < 2 && !works; t++) {
+            const OskRecXapr *x = tabs[t] ? (const OskRecXapr *)osk_rec_find(tabs[t], n->ref) : NULL;
+            const OskRecXaprChild *k = x ? (const OskRecXaprChild *)osk_rec_list(tabs[t], x->children, 3) : NULL;
+            for (u32 c = 0; k && c < x->children.count; c++) works |= k[c].ref == ref;
+        }
+        if (!works) continue;
+        refresh(qs, n);
+        const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= bd || n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
+        best = n->ref, bd = d2;
+        if (out_pos) memcpy(out_pos, n->pos, 12);
+    }
+    return best;
 }
 
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {

@@ -488,8 +488,12 @@ void osk_q_los_step(OskQuestSys *qs, f32 dt) {
                    osk_q_ref_loc(qs, qs->los[i].what, b, NULL, &wb, &cb) && wa == wb && ca == cb &&
                    (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]) < LOS_FAR * LOS_FAR;
         }
-        if (sees == qs->los[i].sees) continue;
+        /* what the player goes on looking at is told again every 2 s: MQ105 (the one quest that asks) takes it only inside
+         * the trigger and out of combat, and the tomb first seen from the far side of its hall was never "gained" again */
+        const int again = sees && qs->los[i].sees && !qs->los[i].once && qs->los[i].who == 0x14u && ++qs->los[i].held >= 4;
+        if (sees == qs->los[i].sees && !again) continue;
         qs->los[i].sees = (u8)sees;
+        qs->los[i].held = 0;
         if (qs->los[i].once == (sees ? 2 : 1)) continue;
         const u32 name = osk_script_name(qs->vm, sees ? "ongainlos" : "onlostlos");
         const OskScriptValue v[2] = {osk_script_obj(qs->los[i].who, 0), osk_script_obj(qs->los[i].what, 0)};
