@@ -1246,3 +1246,29 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       don't take point lights (Skyrim's PLight term).
     - Tests: ctest --preset host as on main (test_ingame_2_riverwood 7, test_ingame_3_whiterun 12, quest_50_full; test_bleak_falls_live
       flaky). check_no_gl OK, test_suite --visual-host PASS.
+
+  - Perf Phase 1: merged intro (t3/e1e5dcb0) + world/MQ (t3/47d47d01) perf branches onto main (branch t3/2ab291bd, 2026-12-21;
+    HOST + HARDWARE).
+    - Combined shadowed omni litnm_pl2/spec_pl1 PA<=16 packing (OSK_PL2_PACKFOG) with zero-sun interior twins (OSK_NO_SUN),
+      exp2 specular trim, IO-thread occluder builds, inst_max_tris 2048, quest AI scan slicing, async armor streaming, and
+      decoupled draw_culled. Preserved all C2 visual fixes on main (eye adaptation, lamp-pop, sun-map blend, foliage shadows,
+      Skyrim fade ranges).
+    - Visual regression caught & fixed (ae9d5205): restored normalize(n) for OSK_SPEC (dropping it dimmed stone/wood specular
+      highlights by ~5% on sky_haven_wall/dragonsreach_hall); verified 100% static-geometry specular parity on Vita hardware
+      (5x diff composites pitch black, SSIM 0.986-0.987 vs main bebbac40) and 8/8 PASS (PSNR 99.0 dB) on visual_test.py --mode host.
+    - Merge fix (a7a4ea8c): restored draw_culled ragdoll throttling in actor.c after d54107d9 decoupled draw_culled from visible.
+    - HARDWARE (960x544 m3, T-RT ON, main bebbac40 vs merged ae9d5205 / live intro 205761ce vs a7a4ea8c):
+      - riverwood_approach:            avg 16.77 -> 16.72 ms, p99 21.67 -> 20.09, 1%-low 25.28 -> 24.34, >16.7ms 615 -> 526/1321, cpu 10.37 -> 8.46
+      - riverwood_bridge_idle:         avg 16.68 -> 16.68 ms, p99 17.20 -> 17.04, 1%-low 17.82 -> 17.58, >16.7ms 817 -> 649/1801, cpu 10.62 -> 9.33
+      - riverwood_interior:            avg 16.68 -> 16.68 ms, p99 16.85 -> 16.84, 1%-low 17.18 -> 17.27, >16.7ms 229 -> 237/947,  cpu 5.50 -> 5.01
+      - riverwood_walk:                avg 16.74 -> 16.76 ms, p99 20.23 -> 19.05, 1%-low 25.65 -> 25.87, >16.7ms 387 -> 345/866,  cpu 9.71 -> 7.59
+      - riverwood_whiterun_flythrough: avg 16.76 -> 16.75 ms, p99 21.46 -> 20.35, 1%-low 26.21 -> 23.99, >16.7ms 753 -> 696/1621, cpu 11.34 -> 9.44
+      - whiterun_city:                 avg 17.86 -> 17.05 ms, p99 33.69 -> 33.25, 1%-low 34.65 -> 33.61, >16.7ms 740 -> 633/1441 (>25ms 100 -> 31), cpu 12.29 -> 10.76
+      - whiterun_plains_vista:         avg 16.68 -> 16.68 ms, p99 17.13 -> 16.83, 1%-low 17.63 -> 16.97, >16.7ms 468 -> 388/1201, cpu 5.82 -> 5.09
+      - helgen_post_cutscene:          avg 16.88 -> 16.73 ms, p99 24.80 -> 19.20, 1%-low 33.20 -> 23.31, >16.7ms 751 -> 621/1681 (>25ms 17 -> 5), cpu 9.65 -> 7.90
+      - helgen_keep_escape:            avg 17.41 -> 17.25 ms, p99 33.38 -> 33.37, 1%-low 34.49 -> 33.79, >16.7ms 485 -> 462/1561 (>25ms 66 -> 53), cpu 7.82 -> 6.94
+      - MQ101 live intro cutscene:     avg 17.34 -> 17.29 ms, p95 18.68 -> 17.90, p99 33.32 -> 33.31, 1%-low 33.76 -> 33.49, >16.7ms 9041 -> 7896/18689, >25ms 716 -> 676, max 58.5 -> 36.4
+      - MQ101 live intro post:         avg 17.06 -> 16.94 ms, p95 17.56 -> 17.07, p99 33.20 -> 33.20, 1%-low 36.49 -> 33.94, >16.7ms 8562 -> 7453/18924, >25ms 382 -> 291, max 149.8 -> 110.1
+      - 11-pose GPU matrix (baseline): karthspire_camp 33.38 -> 26.90 ms (-6.48), blue_palace_hall 31.13 -> 26.93 (-4.20),
+        sovngarde_valley 19.28 -> 15.07 (-4.21), solitude_plaza 20.09 -> 17.06 (-3.03), high_hrothgar_hall 24.18 -> 22.00 (-2.18),
+        whiterun_overlook 25.14 -> 23.06 (-2.08), bleak_falls_hall 19.36 -> 17.73 (-1.63), dragonsreach_hall 18.25 -> 16.64 (-1.61).
