@@ -494,7 +494,8 @@ struct OskQuestSys {
     u32 restrained[32], nrestrained; /* RS_RESTRAINED actors (SetRestrained / EnableAI(false)) */
     f32 player_vehicle_pos[3];
     u32 player_vehicle;
-    u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
+    u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */
+    u8 fast_travelling;      /* inside Game.FastTravel: the player_moved hook it calls is a fast travel */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
     struct { u32 slot, pkg, qi; } qapk[OSK_Q_QAPK]; /* QAPK flattened: alias slot, package, quest (table + list order) */
     u32 nqapk;
     /* alias slots whose actor (forced ref / unique actor) has packages of its own that depend on the quest (QNAM or a

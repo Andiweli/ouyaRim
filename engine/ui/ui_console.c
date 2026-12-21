@@ -88,6 +88,8 @@ static const ConCmd k_cmds[] = {
     {"setav", {"SetActorValue"}, "<av> <value> - Set an actor value", c_av, 2},
     {"modav", {"ModActorValue"}, "<av> <delta> - Change an actor value", c_av, 2},
     {"forceav", {"ForceActorValue"}, "<av> <value> - Force an actor value", c_av, 2},
+    {"damageav", {"DamageActorValue"}, "<av> <amount> - Damage an actor value (the maximum stays)", c_av, 2},
+    {"restoreav", {"RestoreActorValue"}, "<av> <amount> - Restore a damaged actor value", c_av, 2},
     {"psb", {"PlayerSpellBook"}, "- Every spell for the player", c_app, 0},
     {"inv", {"ShowInventory"}, "- What the reference carries", c_app, 0},
     {"showracemenu", {"ShowRaceMenu"}, "- Open the character creator", c_race, 0},
@@ -374,7 +376,8 @@ static int c_advskill(const ConArgs *a) {
 }
 static int c_av(const ConArgs *a) {
     const char *n = a->cmd->name;
-    const int op = !strcmp(n, "getav") ? 0 : !strcmp(n, "setav") ? 1 : !strcmp(n, "modav") ? 2 : 3;
+    const int op = !strcmp(n, "getav") ? 0 : !strcmp(n, "setav") ? 1 : !strcmp(n, "modav") ? 2 : !strcmp(n, "damageav") ? 4
+                 : !strcmp(n, "restoreav") ? 5 : 3;
     f32 val = 0.0f, out = 0.0f;
     if (!C.cb.actor_value) return unavailable(a->cmd);
     if (op && !parse_f32(a->tok[2], &val)) { osk_console_print("Invalid value: %s", a->tok[2]); return 0; }

@@ -910,6 +910,8 @@ enum { OSK_QCTL_MOVEMENT = 1, OSK_QCTL_FIGHTING = 2, OSK_QCTL_CAMSWITCH = 4, OSK
        OSK_QCTL_MENU = 32, OSK_QCTL_ACTIVATE = 64, OSK_QCTL_JOURNAL = 128 };
 u32 osk_quest_player_controls(const OskQuestSys *qs);
 int osk_quest_player_ai_driven(const OskQuestSys *qs);
+/* 1 while Game.FastTravel moves the player (inside the player_moved hook): the hours pass and it autosaves */
+int osk_quest_fast_travelling(const OskQuestSys *qs);
 /* T-QUEST: Actor.SetVehicle on the player (MQ101 prisoner cart): 1 + where the player sits now (the cart follows its
  * horse, ObjectReference.TetherToHorse); the game places the player there each frame. 0 = not riding. */
 int osk_quest_player_vehicle(const OskQuestSys *qs, f32 pos[3]);
