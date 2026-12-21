@@ -245,6 +245,9 @@ typedef struct WorldState {
     f32 portal_v[OSK_WORLD_MAX_PORTALS][8][3]; /* padded portal OBB corners for 2D scissor narrowing */
     u64 room_links[OSK_WORLD_MAX_ROOMS]; /* XLRM: rooms that are one with this one (no portal between them) */
     u64 room_visible; /* bit = room */
+    u64 room_full;    /* bit = visible room whose 2D NDC scissor covers the full screen (no scissor test needed) */
+    f32 room_rect[OSK_WORLD_MAX_ROOMS][4];       /* per-room conservative 2D NDC [x0, y0, x1, y1] scissor */
+    f32 room_planes[OSK_WORLD_MAX_ROOMS][4][4];  /* normalized inward scissor planes for non-full visible rooms */
     u32 shade_hour;   /* OSK_SUNSHADE_X: where the light is now */
     u8 (*sun_probe)(u32 key, const f32 p[3]); /* osk_world_set_sun_probe */
     u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
@@ -2083,13 +2086,69 @@ u32 osk_world_room_at(const f32 pos[3]) {
     return best == ROOM_NONE ? 0 : W.room_form[best];
 }
 
+static void room_rect_planes(const f32 vp[16], const f32 r[4], f32 pl[4][4]) {
+    /* Row-major vp: clip x = row0.P, y = row1.P, w = row3.P.
+     * Inward planes for NDC [x0, y0, x1, y1]: L = row0 - x0*row3, R = x1*row3 - row0, B = row1 - y0*row3, T = y1*row3 - row1. */
+    const f32 *r0 = vp, *r1 = vp + 4, *r3 = vp + 12;
+    f32 raw[4][4] = {
+        {r0[0] - r[0] * r3[0], r0[1] - r[0] * r3[1], r0[2] - r[0] * r3[2], r0[3] - r[0] * r3[3]},
+        {r[2] * r3[0] - r0[0], r[2] * r3[1] - r0[1], r[2] * r3[2] - r0[2], r[2] * r3[3] - r0[3]},
+        {r1[0] - r[1] * r3[0], r1[1] - r[1] * r3[1], r1[2] - r[1] * r3[2], r1[3] - r[1] * r3[3]},
+        {r[3] * r3[0] - r1[0], r[3] * r3[1] - r1[1], r[3] * r3[2] - r1[2], r[3] * r3[3] - r1[3]},
+    };
+    for (int i = 0; i < 4; i++) {
+        const f32 l2 = raw[i][0] * raw[i][0] + raw[i][1] * raw[i][1] + raw[i][2] * raw[i][2];
+        if (l2 > 1e-12f) {
+            const f32 inv = 1.f / sqrtf(l2);
+            pl[i][0] = raw[i][0] * inv;
+            pl[i][1] = raw[i][1] * inv;
+            pl[i][2] = raw[i][2] * inv;
+            pl[i][3] = raw[i][3] * inv;
+        } else {
+            pl[i][0] = pl[i][1] = pl[i][2] = 0.f;
+            pl[i][3] = 1e9f;
+        }
+    }
+}
+
+/* Conservative exact test: returns 0 only if the sphere (cx, cy, cz, rad + 16) lies strictly outside every portal
+ * scissor plane of the union NDC rect of all rooms in `rm` (even when straddling the camera plane w == 0). */
+static int room_sphere_in_scissor(u64 rm, const f32 vp[16], f32 cx, f32 cy, f32 cz, f32 rad) {
+    if (rm & W.room_full) return 1;
+    const f32 lim = -(rad + 16.f);
+    if ((rm & (rm - 1u)) == 0u) { /* fast path: ref belongs to a single visible room */
+        const u32 r = (u32)__builtin_ctzll(rm);
+        const f32 (*pl)[4] = W.room_planes[r];
+        for (int p = 0; p < 4; p++)
+            if (pl[p][0] * cx + pl[p][1] * cy + pl[p][2] * cz + pl[p][3] < lim) return 0;
+        return 1;
+    }
+    f32 ur[4] = {1.f, 1.f, -1.f, -1.f};
+    for (u64 b = rm; b; b &= b - 1u) {
+        const u32 r = (u32)__builtin_ctzll(b);
+        if (W.room_rect[r][0] < ur[0]) ur[0] = W.room_rect[r][0];
+        if (W.room_rect[r][1] < ur[1]) ur[1] = W.room_rect[r][1];
+        if (W.room_rect[r][2] > ur[2]) ur[2] = W.room_rect[r][2];
+        if (W.room_rect[r][3] > ur[3]) ur[3] = W.room_rect[r][3];
+    }
+    if (ur[0] <= -0.99f && ur[1] <= -0.99f && ur[2] >= 0.99f && ur[3] >= 0.99f) return 1;
+    f32 pl[4][4];
+    room_rect_planes(vp, ur, pl);
+    for (int p = 0; p < 4; p++)
+        if (pl[p][0] * cx + pl[p][1] * cy + pl[p][2] * cz + pl[p][3] < lim) return 0;
+    return 1;
+}
+
 int osk_world_room_visible_sphere(const f32 pos[3], f32 radius) {
     if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull || !W.room_vis_ok) return 1;
     u64 mask = 0;
     f32 rad = (radius > 0.f ? radius : 0.f) + 32.0f;
     for (u32 r = 0; r < W.room_count; r++)
         if (obb_touches(W.room_obb[r], pos[0], pos[1], pos[2], rad)) mask |= (u64)1 << r;
-    return !mask || (mask & W.room_visible) != 0;
+    if (!mask) return 1;
+    const u64 rm = mask & W.room_visible;
+    if (!rm) return 0;
+    return room_sphere_in_scissor(rm, W.room_cache_in + 3, pos[0], pos[1], pos[2], rad);
 }
 
 static int project_obb_rect(const f32 v[8][3], const f32 obb[16], const f32 cam[3], f32 near_pad,
@@ -2238,6 +2297,19 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
     }
 #undef RQ_PUSH
     W.room_visible = vis;
+    W.room_full = 0;
+    for (u64 b = vis; b; b &= b - 1u) {
+        const u32 r = (u32)__builtin_ctzll(b);
+        W.room_rect[r][0] = rect[r][0];
+        W.room_rect[r][1] = rect[r][1];
+        W.room_rect[r][2] = rect[r][2];
+        W.room_rect[r][3] = rect[r][3];
+        if (rect[r][0] <= -0.99f && rect[r][1] <= -0.99f && rect[r][2] >= 0.99f && rect[r][3] >= 0.99f) {
+            W.room_full |= (u64)1 << r;
+        } else {
+            room_rect_planes(vp, rect[r], W.room_planes[r]);
+        }
+    }
     W.room_vis_ok = 1;
     return 1;
 }
@@ -3491,9 +3563,12 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         if (wm_hidden(ref)) continue; /* T-INTROVIS: drawn where a script moved it */
                         if (ph_hidden(s, src_i)) continue; /* drawn where the physics put it (ph_emit) */
                         if (pr_hidden(s, src_i)) continue; /* drawn where its animation has it (pr_emit) */
-                        if (rooms_on && s->ref_room && s->ref_room[i] && !(s->ref_room[i] & W.room_visible)) {
-                            st->refs_culled_room++;
-                            continue;
+                        if (rooms_on && s->ref_room && s->ref_room[i]) {
+                            const u64 rm = s->ref_room[i] & W.room_visible;
+                            if (!rm || !room_sphere_in_scissor(rm, v->view_proj, s->sx[i], s->sy[i], s->sz[i], s->sr[i])) {
+                                st->refs_culled_room++;
+                                continue;
+                            }
                         }
                         const u32 mi = s->ref_mesh[i];
                         const OskResMesh m = s->mesh_res[mi];

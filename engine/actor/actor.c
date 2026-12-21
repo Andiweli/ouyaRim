@@ -57,7 +57,9 @@
 #define PATH_MAX_PTS 16       /* F5: navmesh waypoints kept per actor */
 #define CPATH_MAX 8           /* waypoints of a melee chase detour (re-planned when used up or stale) */
 #define MAX_RAGS 8            /* bodies falling at once; more: the oldest stays as it is */
-#define RAG_RUSH 4            /* bodies laid out unseen at once, and how many 1/30 s each falls per frame */
+#define RAG_RUSH 2            /* bodies laid out unseen at once (kept low so loading corpse-heavy cells never spikes CPU) */
+#define RAG_RUSH_STEPS 1      /* 1/30 s steps per frame for an unseen pre-placed corpse (settles in <1 s inside 6 s hide window) */
+#define ACTOR_PAL_CACHE_CAP 256u /* cached skin matrices per actor slot (12 KB); reused on LOD-staggered/idle/dead frames */
 #define RAG_HIST 32           /* ragdoll bodies whose bone's last pose is kept (the speed each has when it goes limp) */
 #define SEVER_MAX 2           /* severed heads at once */
 #define HEAD_R 8.5f           /* a severed head: a ball of this radius (units, scale 1) ... */
@@ -289,6 +291,13 @@ typedef struct Actor {
     s16 skin[MAX_MESHES];
     OskAnimMat34 *pal[MAX_MESHES]; /* this frame's palettes (frame memory), NULL = not drawn */
     OskAnimMat34 *model;           /* MAX_BONES persistent model matrices */
+    OskAnimMat34 *pal_cache;       /* ACTOR_PAL_CACHE_CAP cached skin matrices (copied into frame pal[] when pose unchanged) */
+    u32 model_seq, pal_cache_seq;
+    f32 pal_cache_jaw;
+    u16 pal_cache_off[MAX_MESHES];
+    u16 pal_cache_cnt[MAX_MESHES];
+    s16 pal_cache_skin[MAX_MESHES];
+    u16 pal_cache_used;
     OskResMesh att_res[MAX_ATTACH];
     u16 att_bone[MAX_ATTACH];
     u32 covered;                   /* biped slots of what he wears: hides hair and ears (osk_head_part_hidden) ... */
@@ -504,6 +513,7 @@ static struct {
     Actor actors[MAX_ACTORS];
     u32 actor_refs[MAX_ACTORS]; /* compact active ref_ids (0 = inactive): keeps find_actor/is_spawned in 4 L1 lines */
     OskAnimMat34 *model_mem;
+    OskAnimMat34 *pal_cache_mem;   /* ACTOR_PAL_CACHE_CAP per actor slot */
     void *rag_data;                /* osk/ragdoll.h */
     OskRagdoll *rags;              /* [MAX_RAGS] */
     u8 rag_used[MAX_RAGS];
@@ -2049,10 +2059,12 @@ static void actor_release(Actor *a) {
         remember(a->ref_id, a->pos, a->heading);
     }
     OskAnimMat34 *model = a->model;
+    OskAnimMat34 *pal_cache = a->pal_cache;
     f32(*hist)[12] = a->rag_hist;
     G.actor_refs[a - G.actors] = 0;
     memset(a, 0, sizeof *a);
     a->model = model;
+    a->pal_cache = pal_cache;
     a->rag_hist = hist;
     a->sim = -1;
     a->furn_res = -1;
@@ -2148,9 +2160,11 @@ static u32 person_meshes(const OskRecNpcLook *B, const OskActorPerson *p, u32 (*
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, const OskActorPerson *p, int set,
                        const OskCollisionWorld *col) {
     OskAnimMat34 *model = a->model;
+    OskAnimMat34 *pal_cache = a->pal_cache;
     f32(*hist)[12] = a->rag_hist;
     memset(a, 0, sizeof *a);
     a->model = model;
+    a->pal_cache = pal_cache;
     a->rag_hist = hist;
     a->ref_id = ref_id;
     a->npc_id = p ? p->npc : r->npc;
@@ -4837,7 +4851,7 @@ static void anim_job(void *arg) {
             static int timed = -1;
             if (timed < 0) timed = getenv("OSK_RAG_TRACE") != NULL;
             const u64 rt0 = timed ? osk_time_us() : 0;
-            for (u32 n = a->rag_placed ? RAG_RUSH : 1; n && a->rag == RAG_FALLS; n--)
+            for (u32 n = a->rag_placed ? RAG_RUSH_STEPS : 1; n && a->rag == RAG_FALLS; n--)
                 if (osk_ragdoll_step(r, G.col, a->rag_placed ? 1.f / 30.f : G.dt)) a->rag = RAG_LANDED;
             if (timed) {
                 const u32 us = (u32)(osk_time_us() - rt0);
@@ -4851,6 +4865,7 @@ static void anim_job(void *arg) {
             actor_world(a, w);
             osk_ragdoll_pose(r, &S->skel, w, a->model);
             capsule_from_pose(a, S);
+            a->model_seq++;
             b->animated++;
         } else if (a->anim_due) {
             osk_anim_pose_bind(&S->skel, b->pa);
@@ -4990,6 +5005,7 @@ static void anim_job(void *arg) {
             if (jerk_on) jerk_report(a, S, of);
 #endif
             a->model_valid = 1;
+            a->model_seq++;
             b->animated++;
         }
         if ((!a->visible && !a->shadow_near) || !a->model_valid) continue;
@@ -5002,9 +5018,23 @@ static void anim_job(void *arg) {
                 G.event_fn(G.event_user, a->ref_id, "BloodDecap", neck);
             }
         }
+        const int can_cache = (a->pal_cache != NULL && a->jaw <= 0.004f && a->q_dir != 3);
+        if (a->pal_cache_seq != a->model_seq || a->pal_cache_jaw > 0.004f) {
+            a->pal_cache_seq = a->model_seq;
+            a->pal_cache_jaw = a->jaw;
+            a->pal_cache_used = 0;
+            memset(a->pal_cache_cnt, 0, sizeof a->pal_cache_cnt);
+        } else if (a->jaw > 0.004f) {
+            a->pal_cache_jaw = a->jaw;
+        }
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
             const SkinSlot *s = &G.skins[a->skin[m]];
+            if (can_cache && s->entries && a->pal_cache_cnt[m] == s->entries && a->pal_cache_skin[m] == a->skin[m]) {
+                memcpy(a->pal[m], a->pal_cache + a->pal_cache_off[m], (size_t)s->entries * sizeof(OskAnimMat34));
+                b->bones += s->entries;
+                continue;
+            }
             osk_anim_skin_matrices((const OskAnimMat34 *)a->model, s->entry_skel, (const OskAnimMat34 *)s->entry_inv,
                                    s->entries, a->pal[m]);
             if (s->jaw_n && a->jaw > 0.004f) jaw_open(s, a->pal[m], a->jaw); /* issue 4: lip sync */
@@ -5039,6 +5069,14 @@ static void anim_job(void *arg) {
                     osk_anim_skin_matrices((const OskAnimMat34 *)&bm, &zero, &s->entry_inv[hidx[side]], 1,
                                            &a->pal[m][hidx[side]]);
                 }
+            }
+            if (can_cache && s->entries && (u32)a->pal_cache_used + s->entries <= ACTOR_PAL_CACHE_CAP) {
+                const u16 off = a->pal_cache_used;
+                memcpy(a->pal_cache + off, a->pal[m], (size_t)s->entries * sizeof(OskAnimMat34));
+                a->pal_cache_off[m] = off;
+                a->pal_cache_cnt[m] = (u16)s->entries;
+                a->pal_cache_skin[m] = a->skin[m];
+                a->pal_cache_used = (u16)(off + s->entries);
             }
             b->bones += s->entries;
         }
@@ -5244,6 +5282,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.dow = G.cfg.start_day_of_week % 7;
     G.heap_mem = malloc(SKIN_HEAP_BYTES);
     G.model_mem = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES * G.cfg.max_actors + 16);
+    G.pal_cache_mem = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * ACTOR_PAL_CACHE_CAP * G.cfg.max_actors + 16);
     G.poses = (OskAnimPose *)malloc(sizeof(OskAnimPose) * 2 * MAX_JOBS + 16);
     G.scratch_model = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES + 16);
     G.anim_list = (u16 *)malloc(sizeof(u16) * G.cfg.max_actors + 16);
@@ -5253,6 +5292,10 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     G.heap = osk_heap_create(G.heap_mem, SKIN_HEAP_BYTES);
     G.tracked += SKIN_HEAP_BYTES + sizeof(OskAnimMat34) * MAX_BONES * (G.cfg.max_actors + 1) + sizeof(OskAnimPose) * 2 * MAX_JOBS;
     for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].model = G.model_mem + (size_t)i * MAX_BONES;
+    if (G.pal_cache_mem) {
+        G.tracked += sizeof(OskAnimMat34) * ACTOR_PAL_CACHE_CAP * G.cfg.max_actors;
+        for (u32 i = 0; i < G.cfg.max_actors; i++) G.actors[i].pal_cache = G.pal_cache_mem + (size_t)i * ACTOR_PAL_CACHE_CAP;
+    }
     if (G.rag_data) { /* each actor's last pose of its ragdoll bones; the heads a beheading cuts loose */
         G.rag_hist_mem = (f32(*)[12])calloc((size_t)G.cfg.max_actors * RAG_HIST, sizeof *G.rag_hist_mem);
         G.sever_mem = (OskAnimMat34 *)malloc(sizeof(OskAnimMat34) * MAX_BONES * SEVER_MAX + 16);
@@ -5348,7 +5391,7 @@ void osk_actors_shutdown(void) {
     for (u32 i = 0; i < G.set_count; i++) free(G.sets[i].furn);
     if (G.nav_ok) osk_nav_shutdown();
     free(G.rag_hist_mem); free(G.sever_mem); free(G.rags); free(G.rag_data);
-    free(G.heap_mem); free(G.model_mem); free(G.poses); free(G.fades); free(G.scratch_model); free(G.armor_map); free(G.anim_list);
+    free(G.heap_mem); free(G.model_mem); free(G.pal_cache_mem); free(G.poses); free(G.fades); free(G.scratch_model); free(G.armor_map); free(G.anim_list);
     if (G.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)G.tracked);
     memset(&G, 0, sizeof G);
 }
@@ -5908,10 +5951,16 @@ static u32 actors_separate(const OskCollisionWorld *col, f32 dt) {
     return pairs;
 }
 
+static f32 s_far_cull_px = 0.f;
+static OskActorOccTestFn s_occ_test = NULL;
+static OskActorRoomTestFn s_room_test = NULL;
+static u32 s_upd_far_culled, s_upd_occ_culled;
+
 void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskCollisionWorld *col, f32 dt) {
     if (!G.ok) return;
     u64 t0 = osk_time_us();
     G.frame++;
+    s_upd_far_culled = s_upd_occ_culled = 0;
     if (player_in) memcpy(G.scene_player, player_in, sizeof G.scene_player);
     static int actor_list_on = -1;
     if (actor_list_on < 0) actor_list_on = getenv("OSK_ACTOR_LIST") != NULL;
@@ -6170,6 +6219,43 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                        seen < G.cfg.lod_dist[2] ? 4u : seen < 6000.f ? 8u : 16u;
         a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1800.f &&
                               !in_vehicle(a));
+        /* Cull non-visible actors (tight pose OBB, interior room/portal scissor, far-px cutoff, Hi-Z occlusion)
+         * BEFORE setting anim_due or allocating skin palettes so unseen NPCs never waste animation/skinning CPU. */
+        if (a->visible && !a->rag && a->model_valid && a->bound[3] > 0.f &&
+            !(a->q_dir == 2 && a->qi_slot >= 0 && cart_exit(G.sets[a->set].qidle[a->qi_slot].key))) {
+            f32 w[12];
+            actor_world(a, w);
+            if (!box_visible(v, w, a->bound, a->box)) a->visible = 0;
+        }
+        if (a->visible && a->model_valid) {
+            const f32 body_h = a->cap_top > 128.f ? a->cap_top : 128.f;
+            const f32 body_r = a->cap_rad > 32.f ? a->cap_rad : 32.f;
+            if (s_far_cull_px > 0.f && a->dist > 1.f && !a->talking && !a->combat &&
+                !(G.sets[a->set].set_flags & OSK_ASET_DRAGON)) {
+                const f32 k_px = 272.f / tanf(0.5f * (v->fov_y > 0.01f ? v->fov_y : 1.134f));
+                if (body_h * a->scale * k_px / a->dist < s_far_cull_px) {
+                    a->visible = 0;
+                    s_upd_far_culled++;
+                }
+            }
+            if (a->visible && v->interior && s_room_test) {
+                f32 center[3] = {a->pos[0], a->pos[1], a->pos[2] + body_h * 0.5f * a->scale};
+                f32 rad = (body_r > body_h * 0.5f ? body_r : body_h * 0.5f) * a->scale + 16.f;
+                if (!s_room_test(center, rad)) {
+                    a->visible = 0;
+                    s_upd_occ_culled++;
+                }
+            }
+            if (a->visible && s_occ_test && a->q_dir != 2 && a->dist > 550.f) {
+                f32 wr = body_r * a->scale + 16.f;
+                f32 mn[3] = {a->pos[0] - wr, a->pos[1] - wr, a->pos[2] - 8.f};
+                f32 mx[3] = {a->pos[0] + wr, a->pos[1] + wr, a->pos[2] + body_h * a->scale + 24.f};
+                if (s_occ_test(mn, mx)) {
+                    a->visible = 0;
+                    s_upd_occ_culled++;
+                }
+            }
+        }
         a->anim_due = 0;
         if (a->visible) {
             /* stagger by slot so equal-rate actors spread over frames */
@@ -6197,14 +6283,6 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         if (G.rag_data && !G.sets[a->set].rag_res && G.sets[a->set].ok) rag_set(&G.sets[a->set]); /* (main thread) */
         /* (a body that was dead when it got here has no pose yet: its death clip's last frame, once; it was never drawn) */
         if (a->rag) a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
-        else if (a->visible && a->model_valid && a->bound[3] > 0.f &&
-                 !(a->q_dir == 2 && a->qi_slot >= 0 && cart_exit(G.sets[a->set].qidle[a->qi_slot].key))) {
-            /* Frustum-cull offscreen actors (including seated cart riders behind the camera, while keeping
-             * mid-exit cart animations exempt so exiting riders never flicker during the cart-to-ground move). */
-            f32 w[12];
-            actor_world(a, w);
-            if (!box_visible(v, w, a->bound, a->box)) a->visible = 0;
-        }
         /* residency + palette memory for this frame */
         const int drawn = a->visible || a->shadow_near;
         const int touch_now = drawn || (((G.frame + i) & 3u) == 0);
@@ -6416,13 +6494,10 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
 static f32 s_detail_px = 120.f;
 void osk_actors_set_detail_px(f32 px) { s_detail_px = px > 0.f ? px : 0.f; }
 
-static f32 s_far_cull_px = 0.f;
 void osk_actors_set_far_cull_px(f32 px) { s_far_cull_px = px > 0.f ? px : 0.f; }
 
-static OskActorOccTestFn s_occ_test = NULL;
 void osk_actors_set_occ_test(OskActorOccTestFn fn) { s_occ_test = fn; }
 
-static OskActorRoomTestFn s_room_test = NULL;
 void osk_actors_set_room_test(OskActorRoomTestFn fn) { s_room_test = fn; }
 
 static OskShadowCap s_shadow[OSK_ACTOR_SHADOWS];
@@ -6445,8 +6520,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     u64 t0 = osk_time_us();
     u32 start = out->count, attach = 0;
     G.stats.detail_skipped = 0;
-    G.stats.far_culled = 0;
-    G.stats.occ_culled = 0;
+    G.stats.far_culled = s_upd_far_culled;
+    G.stats.occ_culled = s_upd_occ_culled;
+    s_upd_far_culled = s_upd_occ_culled = 0;
     /* T-ACTLOD: projected height (px at 544 lines) of a 128-unit actor at distance d = 128 * scale * k / d */
     const f32 k_px = 272.f / tanf(0.5f * (v->fov_y > 0.01f ? v->fov_y : 1.134f));
     G.stats.sun_shaded = 0;
