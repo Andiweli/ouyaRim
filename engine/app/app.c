@@ -12760,13 +12760,37 @@ static void door_auto(void) {
                 const OskDoorLink *l = &cells[i]->doors[k];
                 if (l->ref_index >= cells[i]->ref_count || l->flags & OSK_DOORLINK_DEST_UNRESOLVED) continue;
                 const OskCellRef *r = &cells[i]->refs[l->ref_index];
-                const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1], dz = A.player.pos[2] - r->pos[2];
-                if (dx * dx + dy * dy > 256.f * 256.f || dz < -128.f || dz > 256.f || !ui_row("DAUT", r->base_form_id, &one, sizeof one) ||
-                    !osk_world_ref_enabled(cells[i]->id, l->ref_index)) continue;
+                const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1];
+                f32 dz = A.player.pos[2] - r->pos[2], front[3];
+                if (dx * dx + dy * dy > 256.f * 256.f || !ui_row("DAUT", r->base_form_id, &one, sizeof one)) continue;
+                /* its origin well under the street, where its own arrival spot is (Solitude's DoorToMarket, 610 units
+                 * below the market by the windmill: the way down to the docks): from that floor */
+                if ((dz < -128.f || dz > 256.f) && osk_quest_door_front(osk_quest_app_sys(), l->ref_form_id, front) &&
+                    hypotf(front[0] - r->pos[0], front[1] - r->pos[1]) < 256.f)
+                    dz = A.player.pos[2] - front[2];
+                if (dz < -128.f || dz > 256.f || !osk_world_ref_enabled(cells[i]->id, l->ref_index)) continue;
                 in = l;
                 break;
             }
+        /* arriving inside an auto door's reach (from the docks onto Solitude's market, the spot DoorToMarket's own
+         * travellers come out at) does not send him straight back: that door waits until he has gone 300 units from
+         * where he came in or walked 48 nearer to it */
+        static u32 arr_space;
+        static f32 arr[3], arr_d;
+        static int armed;
+        const u32 space = DR.interior ? DR.interior_cell : DR.cur_world;
+        if (space != arr_space) arr_space = space, memcpy(arr, A.player.pos, 12), armed = 0, arr_d = -1.f;
+        if (!armed && hypotf(A.player.pos[0] - arr[0], A.player.pos[1] - arr[1]) > 300.f) armed = 1;
+        if (!armed && in) {
+            const OskCellRef *r = NULL;
+            for (u32 i = 0; i < n && !r; i++)
+                if (in >= cells[i]->doors && in < cells[i]->doors + cells[i]->door_count) r = &cells[i]->refs[in->ref_index];
+            const f32 d = r ? hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) : 0.f;
+            if (arr_d < 0.f) arr_d = d;
+            else if (d < arr_d - 48.f) armed = 1;
+        } else if (!armed && n) armed = 1; /* came in clear of every auto door: nothing to hold */
         if (!in) inside = 0;
+        else if (!armed) inside = in->ref_form_id;
         else if (s_mount.active) {
             if (inside != in->ref_form_id) {
                 inside = in->ref_form_id;
