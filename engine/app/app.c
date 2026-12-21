@@ -12584,6 +12584,12 @@ static void mq_frame(f32 dt) {
                 if (strstr(say, k_sh[k].say) && st[i].in_player_space) form = k_sh[k].form, memcpy(at, st[i].pos, 12);
             if (!form && strstr(say, "Clear the fog")) form = 0x0003CD34u, memcpy(at, st[i].pos, 12);
         }
+        /* Sovngarde: "Help the heroes of Sovngarde dispel Alduin's mist" has no target; the heroes call for Clear Skies */
+        if (!form && osk_quest_get_stage(qs, 0x00046EF2u) >= 30 && osk_quest_get_stage(qs, 0x00046EF2u) < 120) {
+            form = 0x0003CD34u;
+            at[0] = A.player.pos[0] + sinf(A.camera.yaw) * 2000.f, at[1] = A.player.pos[1] + cosf(A.camera.yaw) * 2000.f;
+            at[2] = A.player.pos[2] + 800.f;
+        }
         /* a foe in the air (Alduin, dragons that keep to the air: bot_foe counts only those on his level): Dragonrend */
         for (u32 i = 0; i < CB.cap_n && !form; i++) {
             const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
