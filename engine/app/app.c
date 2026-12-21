@@ -2385,7 +2385,7 @@ static void sky_night_frame(OskSkyNightDraw *nd, int sky) {
  * GPU handles; the Vita main forwards them to osk_gfx_set_sky_textures (osk-sim has no renderer).
  * T-SKY (sky.osk): every enabled layer of the blended weather state, in Skyrim's draw order, with its texture. */
 static void sky_textures_frame(OskAppFrame *F) {
-    const int sky = A.env_ok && !F->interior;
+    const int sky = A.env_ok && (F->view.sky_mode == OSK_SKY_INDOORS || (!F->interior && F->view.sky_mode != OSK_SKY_NONE));
     for (u32 k = 0; k < 2; k++) {
         u64 key = (sky && !A.sky_payload && k < A.env_state.cloud_count) ? A.env_state.clouds[k].texture_key : 0;
         if (key != A.sky_key[k]) {
@@ -13035,6 +13035,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->day = A.env_ok ? A.env.day : 0;
     if (DR.interior) F->view.interior = 1;
     else if (!A.env_ok) F->view.interior = 0;
+    /* Skyrim draws the sky in a show-sky interior (CELL DATA 0x80: its XCCM region's weather) and none in a no-sky
+     * worldspace (WRLD DATA 0x20: Blackreach, whose far cavern shows the fog colour) */
+    F->view.sky_mode = DR.interior ? ((A.env_ok && A.env_state.sky_visible) ? OSK_SKY_INDOORS : OSK_SKY_DEFAULT)
+                                   : ((osk_world_flags() & OSK_WRLD_NO_SKY) ? OSK_SKY_NONE : OSK_SKY_DEFAULT);
     { /* Forward weather wind + precipitation + eased upward-ray roof occlusion to renderer (osk_gfx_set_weather). */
         static f32 s_cover;
         f32 target_cover = DR.interior ? 1.f : 0.f;
