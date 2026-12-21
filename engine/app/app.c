@@ -330,6 +330,15 @@ static void col_update(const f32 pos[3], int sync) {
     }
 }
 
+/* A cell with no LAND of its own (Karthspire's: the door from Sky Haven's path puts him on rock there): no terrain will
+ * come, so the arrival does not wait for it (it waited out the 20 s timeout). */
+static int col_cell_landless(const f32 pos[3]) {
+    const s32 gx = (s32)floorf(pos[0] / OSK_CELL_SIZE), gy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
+    for (u32 i = 0; i < COL_SLOTS; i++)
+        if (A.col_slots[i].state == 3 && A.col_slots[i].gx == gx && A.col_slots[i].gy == gy) return 1;
+    return 0;
+}
+
 static void *s_landhide_buf;
 static const OskLandHideEntry *s_landhide_entries;
 static u32 s_landhide_count;
@@ -1675,7 +1684,7 @@ OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3],
 
 static int arrival_ready(void) {
     if (!osk_world_ready_at(A.player.pos)) return 0;
-    if (!DR.interior && osk_collision_is_blocked_unloaded(A.col, A.player.pos[0], A.player.pos[1])) return 0;
+    if (!DR.interior && osk_collision_is_blocked_unloaded(A.col, A.player.pos[0], A.player.pos[1]) && !col_cell_landless(A.player.pos)) return 0;
     return scol_pending_cells() == 0 && SC.waiting == 0 && SC.inflight == 0;
 }
 
