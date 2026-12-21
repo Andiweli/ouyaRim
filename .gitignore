@@ -19,4 +19,6 @@ captures/
 .DS_Store
 __pycache__/
 .vita_ip
+.claude/worktrees/
+.claude/settings.local.json
 dist/

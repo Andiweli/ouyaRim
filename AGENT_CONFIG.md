@@ -1,13 +1,12 @@
 # Agent execution configuration
 
-Read at the start of every session and between major development batches. Edit the YAML (or tell the
-lead "Switch to SOLO/ECONOMY/PARALLEL/ULTRA mode", "Disable subagents", "Use maximum parallelism");
-changes apply at the next safe scheduling boundary (running agents finish or checkpoint first).
+How many agents may work at once. The rules for the work itself are in [CLAUDE.md](CLAUDE.md). Edit the YAML, or tell the
+lead to switch modes; a change applies once the running agents finish or have committed.
 
 ```yaml
 execution_mode: ECONOMY
-parallel_agents: true   # user, 2026-12-17: "you can use up to 2 subagents"
-max_concurrent_agents: 2
+parallel_agents: true
+max_concurrent_agents: 3   # user, 2026-12-21: 2 Claude, plus 1 Gemini Neon for performance
 parallel_research: true
 parallel_implementation: true
 parallel_testing: true
@@ -20,15 +19,11 @@ use_git_worktrees: true
 | Mode | Concurrent agents | Behaviour |
 |---|---:|---|
 | SOLO | 0 | Lead performs all work |
-| ECONOMY | 1–2 | Delegate only high-value independent tasks |
-| PARALLEL | 3–5 | Parallel research, implementation and testing |
+| ECONOMY | 1–3 | Delegate only high-value independent tasks |
+| PARALLEL | 4–5 | Parallel research, implementation and testing |
 | ULTRA | 6–8+ | Maximum productive parallelism |
 
 `parallel_agents: false` disables all delegation regardless of mode.
-
-**User rule (2026-12-08): emulator audio must never be audible.** The user works in meetings next to these runs.
-Launch Vita3K only through `scripts/vita3k_run.sh` (private config copy, `audio-volume: 0`) or, for the hwsim fork,
-`hwsim/tools/hwsim-run` with a muted config. Never raise `audio-volume` in any Vita3K config.
 
 ## How delegation actually runs (tooling facts)
 - Children are launched with T3 `delegate_task` (Claude provider), `isolation: worktree`, each on its own
