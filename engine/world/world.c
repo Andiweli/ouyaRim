@@ -245,6 +245,8 @@ typedef struct WorldState {
     f32 portal_v[OSK_WORLD_MAX_PORTALS][8][3]; /* padded portal OBB corners for 2D scissor narrowing */
     u64 room_links[OSK_WORLD_MAX_ROOMS]; /* XLRM: rooms that are one with this one (no portal between them) */
     u64 room_visible; /* bit = room */
+    u64 room_full;    /* bit = visible room whose 2D portal scissor covers the full screen */
+    f32 room_planes[OSK_WORLD_MAX_ROOMS][4][4]; /* inward world-space frustum planes of each scissored room */
     u32 shade_hour;   /* OSK_SUNSHADE_X: where the light is now */
     u8 (*sun_probe)(u32 key, const f32 p[3]); /* osk_world_set_sun_probe */
     u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
@@ -429,7 +431,7 @@ static f32 cell_dist(s32 gx, s32 gy) {
 
 /* T-RT: the draw list being submitted may point at this cell's matrices: the memory is freed after osk_render_sync
  * (osk_world_render_idle), at once without a render thread. */
-static void *s_grave[512];
+static void *s_grave[1024];
 static u32 s_grave_n;
 void osk_world_render_idle(void) {
     for (u32 i = 0; i < s_grave_n; i++) oskshim_heap_free(W.cell_heap, s_grave[i]);
@@ -2083,13 +2085,30 @@ u32 osk_world_room_at(const f32 pos[3]) {
     return best == ROOM_NONE ? 0 : W.room_form[best];
 }
 
+static inline int room_mask_visible_sphere(u64 mask, f32 x, f32 y, f32 z, f32 rad) {
+    u64 m = mask & W.room_visible;
+    if (!m) return 0;
+    if (m & W.room_full) return 1;
+    while (m) {
+        const u32 r = (u32)__builtin_ctzll(m);
+        m &= m - 1u;
+        const f32 (*pl)[4] = W.room_planes[r];
+        if (pl[0][0] * x + pl[0][1] * y + pl[0][2] * z + pl[0][3] >= -rad &&
+            pl[1][0] * x + pl[1][1] * y + pl[1][2] * z + pl[1][3] >= -rad &&
+            pl[2][0] * x + pl[2][1] * y + pl[2][2] * z + pl[2][3] >= -rad &&
+            pl[3][0] * x + pl[3][1] * y + pl[3][2] * z + pl[3][3] >= -rad)
+            return 1;
+    }
+    return 0;
+}
+
 int osk_world_room_visible_sphere(const f32 pos[3], f32 radius) {
     if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull || !W.room_vis_ok) return 1;
     u64 mask = 0;
     f32 rad = (radius > 0.f ? radius : 0.f) + 32.0f;
     for (u32 r = 0; r < W.room_count; r++)
         if (obb_touches(W.room_obb[r], pos[0], pos[1], pos[2], rad)) mask |= (u64)1 << r;
-    return !mask || (mask & W.room_visible) != 0;
+    return !mask || room_mask_visible_sphere(mask, pos[0], pos[1], pos[2], rad);
 }
 
 static int project_obb_rect(const f32 v[8][3], const f32 obb[16], const f32 cam[3], f32 near_pad,
@@ -2238,6 +2257,39 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
     }
 #undef RQ_PUSH
     W.room_visible = vis;
+    /* Build conservative 2D sub-frustum scissor planes for each room seen through a narrower portal window. */
+    u64 full = 0;
+    for (u64 vm = vis; vm; vm &= vm - 1u) {
+        const u32 r = (u32)__builtin_ctzll(vm);
+        const f32 x0 = rect[r][0] > -0.98f ? rect[r][0] - 0.02f : -1.f;
+        const f32 y0 = rect[r][1] > -0.98f ? rect[r][1] - 0.02f : -1.f;
+        const f32 x1 = rect[r][2] < 0.98f ? rect[r][2] + 0.02f : 1.f;
+        const f32 y1 = rect[r][3] < 0.98f ? rect[r][3] + 0.02f : 1.f;
+        if (x0 <= -0.999f && y0 <= -0.999f && x1 >= 0.999f && y1 >= 0.999f) {
+            full |= (u64)1 << r;
+            continue;
+        }
+        const f32 *r0 = &vp[0], *r1 = &vp[4], *r3 = &vp[12];
+        f32 (*pl)[4] = W.room_planes[r];
+        for (int c = 0; c < 4; c++) {
+            pl[0][c] = r0[c] - x0 * r3[c]; /* nx >= x0 */
+            pl[1][c] = x1 * r3[c] - r0[c]; /* nx <= x1 */
+            pl[2][c] = r1[c] - y0 * r3[c]; /* ny >= y0 */
+            pl[3][c] = y1 * r3[c] - r1[c]; /* ny <= y1 */
+        }
+        int ok = 1;
+        for (int k = 0; k < 4; k++) {
+            const f32 len = sqrtf(pl[k][0] * pl[k][0] + pl[k][1] * pl[k][1] + pl[k][2] * pl[k][2]);
+            if (len > 1e-6f) {
+                const f32 inv = 1.f / len;
+                pl[k][0] *= inv; pl[k][1] *= inv; pl[k][2] *= inv; pl[k][3] *= inv;
+            } else {
+                ok = 0;
+            }
+        }
+        if (!ok) full |= (u64)1 << r;
+    }
+    W.room_full = full;
     W.room_vis_ok = 1;
     return 1;
 }
@@ -3491,7 +3543,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         if (wm_hidden(ref)) continue; /* T-INTROVIS: drawn where a script moved it */
                         if (ph_hidden(s, src_i)) continue; /* drawn where the physics put it (ph_emit) */
                         if (pr_hidden(s, src_i)) continue; /* drawn where its animation has it (pr_emit) */
-                        if (rooms_on && s->ref_room && s->ref_room[i] && !(s->ref_room[i] & W.room_visible)) {
+                        if (rooms_on && s->ref_room && s->ref_room[i] &&
+                            !room_mask_visible_sphere(s->ref_room[i], s->sx[i], s->sy[i], s->sz[i], s->sr[i] + 16.0f)) {
                             st->refs_culled_room++;
                             continue;
                         }
@@ -4504,8 +4557,10 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
         if (!s->used || s->cstate != C_READY || !s->info.light_count) continue;
         const OskWorldCell *c = &s->info;
         for (u32 k = 0; k < c->light_count; k++) {
-            if (rooms_on && s->light_room && s->light_room[k] && !(s->light_room[k] & W.room_visible)) continue;
             const OskCellLight *l = &c->lights[k];
+            if (rooms_on && s->light_room && s->light_room[k] &&
+                !room_mask_visible_sphere(s->light_room[k], l->pos[0], l->pos[1], l->pos[2], l->radius + 16.0f))
+                continue;
             /* negative / off by default (exterior cells have no ext table: the low byte of the LIGH flags) */
             if ((l->color[3] | (c->light_ext ? c->light_ext[k].flags : 0)) & (0x4u | 0x20u)) continue;
             if (!(l->radius > 0.f) || l->fade < 0.f) continue;
@@ -5142,10 +5197,10 @@ static u32 cull_shadow_spheres(const f32 *sx, const f32 *sy, const f32 *sz, cons
     return nv;
 }
 
-u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawList *out) {
+u32 osk_world_build_shadow_casters_ex(const OskFrameView *v, f32 radius, OskDrawList *out, u32 flags) {
     if (!W.initialized || W.mode != MODE_EXTERIOR || !v || !out || !out->shadow_casters || !out->shadow_caster_capacity)
         return 0;
-    if (v->interior || v->world_map || v->local_map || v->sun_dir[2] <= 0.05f || radius <= 1.0f) return 0;
+    if (v->interior || v->world_map || v->local_map || v->sun_dir[2] <= 0.05f || radius <= 1.0f || !flags) return 0;
 
     f32 L[3] = {v->sun_dir[0], v->sun_dir[1], v->sun_dir[2]};
     f32 ll = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
@@ -5172,7 +5227,7 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
     const f32 lo = (L[0] * cen[0] + L[1] * cen[1] + L[2] * cen[2]);
     const u32 start = out->shadow_caster_count;
 
-    for (u32 ci = 0; ci < W.max_cells; ci++) {
+    if (flags & OSK_WORLD_SH_STATIC) for (u32 ci = 0; ci < W.max_cells; ci++) {
         const CellSlot *s = &W.cells[ci];
         if (!s->used) continue;
         /* Terrain-only cells (no OSKC detail loaded: the outer terrain ring) still put their ground in the shadow map,
@@ -5327,4 +5382,8 @@ u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLis
     }
 
     return out->shadow_caster_count - start;
+}
+
+u32 osk_world_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawList *out) {
+    return osk_world_build_shadow_casters_ex(v, radius, out, OSK_WORLD_SH_MOVERS | OSK_WORLD_SH_STATIC);
 }
