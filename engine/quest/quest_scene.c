@@ -552,6 +552,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 if (a[i].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[i]) busy_line = 1;
             }
         }
+        const f32 dt0 = dt;
         dt = 0;
         int done;
         /* completion conditions end the phase, but a line ending in it is said to the end first (never cut off) */
@@ -565,6 +566,15 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                           (r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
                            (greeting || busy_pkg || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))) ||
                           (walking_far && r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_WALK_CAP));
+        if (travelling && !phase_waits_on_stage(qs, p) && (int)(r->phase_time / 120.f) != (int)((r->phase_time - dt0) / 120.f)) { /* what a long phase waits on (logs) */
+            OSK_LOGI("quest: scene %08X phase %d waits %.0f s: stage %d pkg %d greet %d player %d travel %d far %d",
+                     (unsigned)r->scene, (int)r->phase, (double)r->phase_time, phase_waits_on_stage(qs, p), busy_pkg, greeting,
+                     phase_waits_on_player(qs, s, p), osk_q_ai_quest_travelling(qs, s->quest), walking_far);
+            for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
+                if (r->act[i] == SA_RUNNING && a[i].end_phase == (u32)r->phase)
+                    OSK_LOGI("quest:   act %u type %u alias %d ref %08x", (unsigned)i, (unsigned)a[i].type, (int)a[i].actor,
+                             (unsigned)(a[i].actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor) : 0));
+        }
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;

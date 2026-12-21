@@ -434,6 +434,9 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
     u32 w = 0, cl = 0;
     if (!ref || !osk_q_ref_loc(qs, target, p, rot, &w, &cl)) return;
     for (int i = 0; i < 3; i++) p[i] += off ? off[i] : 0.f;
+    if (getenv("OSK_QUEST_TRACE"))
+        OSK_LOGI("TRACE moveto %08X -> %08X (%.0f %.0f %.0f) world %08X cell %08X", (unsigned)ref, (unsigned)target, (double)p[0], (double)p[1],
+                 (double)p[2], (unsigned)w, (unsigned)cl);
     if (ref == OSK_PLAYER_REF) {
         if (qs->cfg.hooks.player_moved) qs->cfg.hooks.player_moved(qs->cfg.hooks.user, p, match_rot ? rot[2] : 0.f, w, cl);
         memcpy(qs->player_pos, p, 12);

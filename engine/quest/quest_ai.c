@@ -219,7 +219,16 @@ static int is_actor(const OskQuestSys *qs, u32 ref) {
 }
 int osk_quest_ref_is_actor(const OskQuestSys *qs, u32 ref) { return qs && ref && is_actor(qs, ref); }
 static int ref_dead(OskQuestSys *qs, u32 ref) { return osk_q_ref_dead(qs, ref); }
-static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u32 cell) {
+/* no place in Skyrim is a million units out: a position like that is a fault upstream (Paarthurnax was put in High
+ * Hrothgar at 77 million, MQ301 10 waited for him there 2250 s); kept where he was */
+static void set_logical_at(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u32 cell, int line) {
+    if (!(fabsf(pos[0]) < 1e6f && fabsf(pos[1]) < 1e6f && fabsf(pos[2]) < 1e6f)) {
+        static u32 warned;
+        if (warned++ < 8)
+            OSK_LOGW("quest: %08x not moved to (%.0f %.0f %.0f) world %08x cell %08x (quest_ai.c:%d)", (unsigned)ref, (double)pos[0], (double)pos[1],
+                     (double)pos[2], (unsigned)world, (unsigned)cell, line);
+        return;
+    }
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return;
     r->flags |= RS_MOVED;
@@ -227,6 +236,7 @@ static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u
     r->world = cell ? 0 : world;
     r->cell = cell;
 }
+#define set_logical(qs, ref, pos, world, cell) set_logical_at((qs), (ref), (pos), (world), (cell), __LINE__)
 
 /* Door routing (T-QUEST5): a breadth-first search over the door graph finds the first space on a shortest chain of
  * doors from (w, c) to (tw, tc) (porch worldspace -> city -> Tamriel -> mountain interior); the walker then takes the
@@ -1243,6 +1253,15 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     const f32 walk_r = radius;
     if (!a->live && radius <= 128.f) radius = 8.f;
     int here = same_space(cur.world, cur.cell, a->goal_world, a->goal_cell);
+    { static u32 watch = 1; static f32 wt; /* OSK_AI_WATCH=<ref hex>: where one walker is and goes (logs) */
+      if (watch == 1) { const char *e = getenv("OSK_AI_WATCH"); watch = e ? (u32)strtoul(e, NULL, 16) : 0; }
+      if (watch && a->ref == watch && (wt += dt) >= 5.f) {
+          wt = 0.f;
+          OSK_LOGI("quest ai: watch %08x pkg %08x live %d at (%.0f %.0f %.0f) w %08x c %08x -> (%.0f %.0f %.0f) w %08x c %08x",
+                   (unsigned)a->ref, (unsigned)a->pkg, a->live, (double)cur.pos[0], (double)cur.pos[1], (double)cur.pos[2],
+                   (unsigned)cur.world, (unsigned)cur.cell, (double)a->goal[0], (double)a->goal[1], (double)a->goal[2],
+                   (unsigned)a->goal_world, (unsigned)a->goal_cell);
+      } }
     const int air = here && !a->live && ai_airborne(qs, a);
     if (here && !air && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */

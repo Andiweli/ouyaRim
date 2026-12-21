@@ -7079,6 +7079,18 @@ static struct {
     int location_set;
 } Q3;
 static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell) { /* loaded actors */
+    { static u32 watch = 1, wn; /* OSK_AI_WATCH=<ref hex>: what this answers for one actor (logs) */
+      if (watch == 1) { const char *e = getenv("OSK_AI_WATCH"); watch = e ? (u32)strtoul(e, NULL, 16) : 0; }
+      const OskQuestSys *qs = osk_quest_app_sys();
+      if (watch && ref == watch && qs && wn++ % 400 == 0) {
+          OskActorState a1, a2;
+          f32 mp[3] = {0};
+          u32 mw = 0, mc = 0;
+          const int mv = osk_quest_ref_moved(qs, ref, mp, NULL, &mw, &mc), ld = osk_actors_get_loaded(ref, &a1), sm = osk_actors_get(ref, &a2);
+          OSK_LOGI("app: watch %08x pkg %08x moved %d (%.0f %.0f %.0f) %08x/%08x loaded %d sim %d (%.0f %.0f %.0f) %08x/%08x", (unsigned)ref,
+                   (unsigned)osk_quest_ai_current_package(qs, ref), mv, (double)mp[0], (double)mp[1], (double)mp[2], (unsigned)mw,
+                   (unsigned)mc, ld, sm, (double)a2.pos[0], (double)a2.pos[1], (double)a2.pos[2], (unsigned)a2.world, (unsigned)a2.cell);
+      } }
     { /* an actor a quest package runs is the quest's: it moves it (logical position); the actor module follows (T-QUEST) */
         const OskQuestSys *qs = osk_quest_app_sys();
         OskActorState ds; /* (but a dragon in its fight flies and walks by the actor module: MQ301's trap volume sees Odahviing) */
@@ -13732,6 +13744,11 @@ static void bot_frame(f32 dt) {
         const int again = !BOT.n || BOT.stuck_t > 3.f || !(++nth % 20) || gx * gx + gy * gy > 150.f * 150.f;
         memcpy(BOT.goal, again ? BOT.t.pos : BOT.goal, 12);
         u32 np = BOT.have && again ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
+        /* a door off the mesh: where its other side's travellers come out, on the floor before it (the porthole over the
+         * Riften jail tunnel, 275 units up: a spot 150 units off it lay past a wall, out of reach for good, MQ202 10) */
+        f32 front[3];
+        if (BOT.have && again && !np && BOT.t.door && osk_quest_door_front(qs, BOT.t.door, front))
+            np = osk_nav_find_path(A.player.pos, front, pts, OSK_NAV_MAX_PATH);
         /* a door stands off the mesh: near it; its origin may be half its height up. A person can stop off it too, on
          * a stair below the floor he was sent to (Balgruuf in his quarters, MQ301): the floor above him */
         for (int k = 0; k < 51 && BOT.have && again && !np; k++) {
@@ -13810,7 +13827,9 @@ static void bot_frame(f32 dt) {
     else by_door_t += dt;
     const int at_door = by && (BOT.stuck_t >= 2.f || by_door_t > 4.f);
     if (dx * dx + dy * dy < 130.f * 130.f || at_door) { /* there: a door opens */
-        const f32 az = BOT.t.door ? fmaxf(BOT.t.pos[2], A.player.pos[2]) + 60.f : BOT.t.pos[2] + 20.f;
+        /* (a door overhead, the Ratway porthole over the Riften jail tunnel: at it, not 60 units past it into the ceiling) */
+        const int overhead = BOT.t.door && BOT.t.pos[2] > A.player.pos[2] + osk_player_eye_height(&A.player) + 40.f;
+        const f32 az = overhead ? BOT.t.pos[2] + 8.f : BOT.t.door ? fmaxf(BOT.t.pos[2], A.player.pos[2]) + 60.f : BOT.t.pos[2] + 20.f;
         /* a thing lying flat at eye height (the Mysterious Note on Ustengrav's altar): a ray 20 units over it misses it
          * (the Vita never took it in 300 s); each press looks a little lower */
         static u32 sweep_ref, sweep_k;

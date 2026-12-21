@@ -564,6 +564,14 @@ u32 osk_quest_door_partner(const OskQuestSys *qs, u32 ref) {
     return d && d->dest_door != ref && osk_rec_find(qs->t.door, d->dest_door) ? d->dest_door : 0;
 }
 
+int osk_quest_door_front(const OskQuestSys *qs, u32 ref, f32 out[3]) {
+    const u32 other = osk_quest_door_partner(qs, ref);
+    const OskRecDoor *d = other ? (const OskRecDoor *)osk_rec_find(qs->t.door, other) : NULL;
+    if (!d || d->dest_door != ref) return 0;
+    memcpy(out, d->dest_pos, 12);
+    return 1;
+}
+
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
     OskQuestSys *q = (OskQuestSys *)qs;
     if (level) *level = 0;

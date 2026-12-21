@@ -149,6 +149,17 @@ static int ground_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk
     return osk_collision_raycast(w, o, dn, 8.f, &r) && r.normal[2] >= walk_cos;
 }
 
+/* A step up whose landing names the top edge of a riser with no tread behind it (a thin sill or a fence-like lip:
+ * the one-sided threshold of Solitude's gate under the windmill, 21 units): what lies past it is the floor again,
+ * lower down. Walkable ground there, no lower than `floor_min_z`, makes the lip a step like any other. */
+static int lip_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk_cos, f32 floor_min_z) {
+    const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy);
+    if (h->normal[2] <= 0.01f || l < 0.9f || h->point[2] - floor_min_z < 1.f) return 0;
+    const f32 o[3] = { h->point[0] - fx / l * 2.f, h->point[1] - fy / l * 2.f, h->point[2] + 4.f }, dn[3] = { 0, 0, -1.f };
+    OskRayHit r;
+    return osk_collision_raycast(w, o, dn, o[2] - floor_min_z, &r) && r.normal[2] >= walk_cos;
+}
+
 static void set_grounded(OskPlayer *p) {
     if (!p->grounded && p->air_steps > 2) {
         p->landed = 1;
@@ -196,7 +207,8 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
         osk_collision_move_slide(w, &cap, q, move, s->skin, walk_cos, 1, NULL);
         f32 down = lift + s->step_height;
         if (horizontal_dist2(q, start) > horizontal_dist2(flat, start) + 1e-4f &&
-            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) && ground_hit(w, &h, walk_cos) &&
+            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) &&
+            (ground_hit(w, &h, walk_cos) || lip_hit(w, &h, walk_cos, start[2] - s->step_height)) &&
             h.point[2] - start[2] <= s->step_height + s->skin) {
             q[2] -= down * h.t;
             gm_copy(p->pos, q);

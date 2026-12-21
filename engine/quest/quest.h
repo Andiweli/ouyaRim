@@ -413,6 +413,8 @@ int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner);
 /* The load door at the other end of one (XTEL), 0 = none. One lock holds both: osk_quest_ref_lock / _set_locked /
  * _set_lock_broken take either side. osk_quest_ref_lock also keeps the opening hours of places with an owner (issue #13). */
 u32 osk_quest_door_partner(const OskQuestSys *qs, u32 ref);
+/* Where one stands to use a load door: the spot its partner's travellers come out on (XTEL marker), on this side. */
+int osk_quest_door_front(const OskQuestSys *qs, u32 ref, f32 out[3]);
 /* Opening hours of a load door into a place with an owner and a lock: 1 shut now, 0 open now, -1 = it keeps none. */
 int osk_quest_door_hours(OskQuestSys *qs, u32 ref);
 /* The console and the game's own use of ObjectReference.Enable / Disable, SetLockLevel, SetScale and Actor.Resurrect */
