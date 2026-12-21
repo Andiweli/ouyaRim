@@ -41,6 +41,10 @@ typedef struct Prop {
     f32 base[12], world[12]; /* where it is without / with a transform of the whole */
     u32 look;
     u16 ref_flags;
+    /* another model (osk_world_ref_set_mesh) */
+    u8 swap, swap_flags;
+    u64 swap_mesh;
+    OskResMesh swap_res;     /* only while bound */
 } Prop;
 
 static struct {
@@ -199,8 +203,17 @@ static void col_release(Prop *p, int at_rest) {
         H.col.release(H.col.user, (u32)(p - P.e), p->cell, p->ref, at_rest, p->mesh, r->world);
     p->col_in = p->col_n = p->col_todo = 0;
 }
+static void swap_in(Prop *p) {
+    if (p->swap_res || !p->swap || !p->swap_mesh) return;
+    p->swap_res = osk_res_mesh_acquire(p->swap_mesh, 1.0f);
+}
+static void swap_out(Prop *p) {
+    mesh_drop(p->swap_res);
+    p->swap_res = 0;
+}
 static void prop_unbind(Prop *p) {
     parts_out(p);
+    swap_out(p);
     p->cell = 0;
     p->clip = NULL;
     p->seq = NULL;
@@ -233,30 +246,33 @@ static void prop_bind(Prop *p, u32 cell, u32 ref) {
     p->seq = p->clip && p->source == OSK_PROP_PLAY_TRACK ? osk_prop_anim_find(p->clip, p->anim) : NULL;
     if (p->source == OSK_PROP_PLAY_TRACK && !p->seq && p->playing) anim_end(p); /* other data than it was left with */
     if (p->seq) parts_in(p);
+    swap_in(p);
     w_ref_unbatch(cell, ref);
     p->col_todo = 1;
 }
-static int at_rest(const Prop *p) { return !p->playing && !p->gliding && !p->held && !p->posed && p->v == 0.f; }
+static int at_rest(const Prop *p) { return !p->playing && !p->gliding && !p->held && !p->posed && p->v == 0.f && !p->swap; }
+static Prop *prop_new(u32 form) { /* unbound */
+    u32 i = 0;
+    while (i < OSK_WORLD_PROPS && P.e[i].form) i++;
+    for (u32 k = 0; i == OSK_WORLD_PROPS && k < OSK_WORLD_PROPS; k++) /* one that stands as it was placed */
+        if (at_rest(&P.e[k]) && P.e[k].stamp != P.tick) prop_free(&P.e[k]), i = k;
+    if (i == OSK_WORLD_PROPS) {
+        if (!P.full) OSK_LOGW("world: too many props moved, %08x and others stay", (unsigned)form);
+        P.full = 1;
+        return NULL;
+    }
+    Prop *p = &P.e[i];
+    memset(p, 0, sizeof *p);
+    p->form = form;
+    if (P.n < i + 1u) P.n = i + 1u;
+    return p;
+}
 static Prop *prop_get(u32 form) {
     Prop *p = prop_find(form);
     if (p && p->cell) return p;
     u32 cell, ref;
     if (!form || !w_ref_find(form, &cell, &ref)) return NULL;
-    if (!p) {
-        u32 i = 0;
-        while (i < OSK_WORLD_PROPS && P.e[i].form) i++;
-        for (u32 k = 0; i == OSK_WORLD_PROPS && k < OSK_WORLD_PROPS; k++) /* one that stands as it was placed */
-            if (at_rest(&P.e[k]) && P.e[k].stamp != P.tick) prop_free(&P.e[k]), i = k;
-        if (i == OSK_WORLD_PROPS) {
-            if (!P.full) OSK_LOGW("world: too many props moved, %08x and others stay", (unsigned)form);
-            P.full = 1;
-            return NULL;
-        }
-        p = &P.e[i];
-        memset(p, 0, sizeof *p);
-        p->form = form;
-        if (P.n < i + 1u) P.n = i + 1u;
-    }
+    if (!p && !(p = prop_new(form))) return NULL;
     prop_bind(p, cell, ref);
     return p;
 }
@@ -455,8 +471,9 @@ static u32 solid_parts(const Prop *p, int pose, OskWorldPropPart *out) {
     const OskPropTrack *t = prop_tracks(p, &n);
     if (p->off) return 0;
     if (!pose || !n || whole_track(p)) {
-        if (!p->mesh || (pose && passable(p))) return 0;
-        out[0].mesh = p->mesh;
+        const u64 mesh = !p->swap ? p->mesh : p->swap_flags & OSK_PROP_MESHF_SOLID ? p->swap_mesh : 0;
+        if (!mesh || (pose && passable(p))) return 0;
+        out[0].mesh = mesh;
         memcpy(out[0].world, p->world, sizeof out[0].world);
         return 1;
     }
@@ -483,7 +500,7 @@ static void prop_pose(Prop *p) {
     if (whole) osk_m34_mul(base, m, p->world);
     else memcpy(p->world, base, sizeof base);
     p->off = (u8)off;
-    p->posed = (u8)(pose ? 2 : away); /* 2: by an animation, 1: elsewhere only */
+    p->posed = (u8)(pose ? 2 : away || p->swap); /* 2: by an animation, 1: elsewhere only (or drawn with another model) */
     if (p->posed && !p->hidden) p->hidden = (u8)w_ref_set_prop(p->cell, p->ref, 1);
     if (!p->posed && p->hidden) w_ref_set_prop(p->cell, p->ref, 0), p->hidden = 0;
     if (!p->posed && !p->playing) parts_out(p);
@@ -619,6 +636,18 @@ u32 wp_build(u32 flip, const WpDraw **out) {
         }
         if (parts) continue;
         whole_sphere(p, r, s);
+        if (p->swap) { /* another model: its own bounds once it has come in */
+            f32 mn[3], mx[3];
+            if (p->swap_res && osk_res_mesh_bounds(p->swap_res, mn, mx)) {
+                const f32 c[3] = {(mn[0] + mx[0]) * .5f, (mn[1] + mx[1]) * .5f, (mn[2] + mx[2]) * .5f};
+                const f32 e[3] = {mx[0] - c[0], mx[1] - c[1], mx[2] - c[2]};
+                osk_m34_point(p->world, c, s);
+                s[3] = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) * p->scale;
+            }
+            if (p->swap_res) osk_res_touch(p->swap_res, 1.0f);
+            draw_add(flip, p, p->swap_res, p->world, s, 1);
+            continue;
+        }
         draw_add(flip, p, w_ref_mesh(p->cell, p->ref), p->world, s, 0);
     }
     *out = P.draw;
@@ -631,6 +660,50 @@ u32 wp_draws(const WpDraw **out) {
 int wp_draws_form(u32 form) {
     const Prop *p = P.n ? prop_find(form) : NULL;
     return p && p->cell && p->hidden;
+}
+
+/* ---------------- another model ---------------- */
+int osk_world_ref_set_mesh(u32 ref_id, u64 mesh_key, u32 flags) {
+    if (!ref_id) return 0;
+    Prop *p = prop_get(ref_id);
+    if (!p) p = prop_find(ref_id);
+    if (!p && !(p = prop_new(ref_id))) return 0; /* its cell is away: it takes it when the cell comes */
+    flags &= OSK_PROP_MESHF_SOLID;
+    if (p->swap && p->swap_mesh == mesh_key && p->swap_flags == flags) return 1;
+    if (p->cell) swap_out(p);
+    p->swap = 1, p->swap_mesh = mesh_key, p->swap_flags = (u8)flags;
+    if (p->cell) {
+        swap_in(p);
+        w_ref_unbatch(p->cell, p->ref);
+    }
+    p->col_todo = 1;
+    p->stamp = P.tick;
+    return 1;
+}
+int osk_world_ref_restore_mesh(u32 ref_id) {
+    Prop *p = prop_find(ref_id);
+    if (!p || !p->swap) return 0;
+    swap_out(p);
+    p->swap = 0, p->swap_mesh = 0, p->swap_flags = 0;
+    p->col_todo = 1;
+    if (!p->cell && at_rest(p) && !p->held && p->v == 0.f && p->source != OSK_PROP_PLAY_TRACK) prop_free(p); /* nothing else to keep */
+    return 1;
+}
+int osk_world_ref_mesh(u32 ref_id, u64 *mesh_key, u32 *flags) {
+    const Prop *p = prop_find(ref_id);
+    const int on = p && p->swap;
+    if (mesh_key) *mesh_key = on ? p->swap_mesh : 0;
+    if (flags) *flags = on ? p->swap_flags : 0;
+    return on;
+}
+u32 osk_world_ref_mesh_swaps(OskWorldMeshSwap *out, u32 max) {
+    u32 n = 0;
+    for (u32 i = 0; i < P.n; i++) {
+        if (!P.e[i].form || !P.e[i].swap) continue;
+        if (out && n < max) out[n].ref_id = P.e[i].form, out[n].flags = P.e[i].swap_flags, out[n].mesh = P.e[i].swap_mesh;
+        n++;
+    }
+    return n;
 }
 
 /* ---------------- queries ---------------- */

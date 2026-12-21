@@ -68,8 +68,11 @@ OPTIONAL_STAGES = ["pvs"]
 #   voices.osk nearly empty there and still finished; voices v3: the same for the other actors' lines.
 #   records v7 (REFL: refs only their parents activate, refs with activate parents and those parents, every activator's
 #   trigger box), questai v3 (TRIG: the boxes without a script), doors v3 (PCLP / PCLS: the models' animation clips).
-STAGE_FORMAT = {"records": 7, "scripts": 3, "doors": 3, "questai": 3, "actors": 4, "player": 4, "meshes": 2, "world": 2,
-                "world2": 2, "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 3, "audio": 4, "voices": 3,
+#   records v8 (ALVL: leveled enemies by level and encounter zone; dmdl_meshes_needed.txt), meshes v3 / collision v3 (the
+#   destruction stages' models), doors v4 (DMDL: what destroyed things turn into; trap parts on their own nodes), anims v3
+#   (the creatures' ambush clips).
+STAGE_FORMAT = {"records": 8, "scripts": 3, "doors": 4, "questai": 3, "actors": 4, "player": 4, "meshes": 3, "world": 2,
+                "world2": 2, "lodblk": 2, "anims": 3, "collision": 3, "effects": 4, "ui": 3, "audio": 4, "voices": 3,
                 "occmesh": 2, "physics": 4}
 
 
@@ -347,9 +350,11 @@ class Converter:
             raise StageFail(1)
         replace(tmp, self.o(name))
 
-    def mesh_lists(self, flag="--list"):
+    def mesh_lists(self, flag="--list", dmdl=False):
         args = []
-        for name in ("meshes_needed.txt", "worlds_meshes_needed.txt", "interiors_meshes_needed.txt"):
+        # dmdl: the models destroyed things turn into (records), drawn and solid but not loose
+        for name in ("meshes_needed.txt", "worlds_meshes_needed.txt", "interiors_meshes_needed.txt") + \
+                (("dmdl_meshes_needed.txt",) if dmdl else ()):
             if os.path.isfile(self.o(name)):
                 args += [flag, self.o(name)]
         return args
@@ -514,7 +519,7 @@ class Converter:
             if os.path.isfile(self.o(name)):
                 T += ["--tex-list", self.o(name)]
         self.run(self.t("osk-mesh"), "--outdir", self.out, "--data", self.data, "--variants",
-                 self.o("mesh_variants.txt"), *self.mesh_lists(), "--prefix", "meshes/sky", "--prefix",
+                 self.o("mesh_variants.txt"), *self.mesh_lists(dmdl=True), "--prefix", "meshes/sky", "--prefix",
                  "meshes/landscape/grass", "--out", self.o("meshes.osk.tmp"), "--textures", "--tex-out",
                  self.o("textures.osk.tmp"), *T, *self.th)
         self.publish("meshes.osk")
@@ -534,7 +539,7 @@ class Converter:
         self.rmtree(S)
 
     def stage_collision(self):
-        self.run(self.t("osk-collision"), "--outdir", self.out, "--data", self.data, *self.mesh_lists(), "--out",
+        self.run(self.t("osk-collision"), "--outdir", self.out, "--data", self.data, *self.mesh_lists(dmdl=True), "--out",
                  self.o("collision.osk.tmp"), *self.th)
         self.publish("collision.osk")
 

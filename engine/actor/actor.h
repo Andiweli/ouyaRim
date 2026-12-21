@@ -189,6 +189,8 @@ void osk_actors_set_scene_looks(const u32 *actor, const u32 *target, const u8 *f
 
 /* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
 void osk_actors_set_game_time(f32 hour, u32 day);
+/* Current player level for ALVL leveled-enemy scaling (default 1: uses converter pick). */
+void osk_actors_set_player_level(u32 level);
 /* Cumulative in-game hours elapsed (GameDaysPassed * 24 + GameHour) for cell/actor respawn timers.
  * Non-unique dead actors respawn after 240.0 game hours (iHoursToRespawnCell), or 720.0 hours for cleared cells. */
 void osk_actors_set_game_hours(f32 hours);

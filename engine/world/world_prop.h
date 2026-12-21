@@ -74,6 +74,23 @@ int osk_world_ref_matrix(u32 ref_id, f32 out[12]);
 void osk_world_prop_clear(u32 ref_id);
 void osk_world_prop_clear_all(void);
 
+/* ---- what it is drawn with ----
+ * Another model in place of the placement's: a destruction stage's (doors.osk 'DMDL', osk/records_door.h: the torn web,
+ * the oil pool, the barricade's last stage). It is drawn where the reference is now (moved, gliding, or animated as a
+ * whole), shadow included. OSK_PROP_MESHF_SOLID: what one bumps into is the new model's collision (under its mesh's
+ * collision key), else nothing of it is in the way. mesh_key 0: nothing is drawn (it is gone). A sequence that moves parts
+ * of their own still draws those.
+ * Like the rest of a prop's state it outlives its cell and comes back with it; a reference whose cell is not loaded takes
+ * it when the cell comes. osk_world_ref_restore_mesh, osk_world_prop_clear and osk_world_prop_clear_all (a new game, a save
+ * that loads, a Reset) give it its own model again. A save keeps what osk_world_ref_mesh_swaps lists and sets it again
+ * after loading. Returns 0 = no room (OSK_WORLD_PROPS references are moved or swapped already). */
+enum { OSK_PROP_MESHF_SOLID = 1u << 0 };
+int osk_world_ref_set_mesh(u32 ref_id, u64 mesh_key, u32 flags);
+int osk_world_ref_restore_mesh(u32 ref_id);                   /* 0 = it had its own */
+int osk_world_ref_mesh(u32 ref_id, u64 *mesh_key, u32 *flags); /* 1 = drawn with another model; outputs may be NULL */
+typedef struct OskWorldMeshSwap { u32 ref_id, flags; u64 mesh; } OskWorldMeshSwap;
+u32 osk_world_ref_mesh_swaps(OskWorldMeshSwap *out, u32 max); /* how many there are; at most max written (out may be NULL) */
+
 /* ---- sources ---- */
 /* OSPA payload of the mesh a reference is drawn with, NULL = none. It must stay valid while the reference's cell is
  * loaded (asked again when the cell comes back). */

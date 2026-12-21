@@ -2383,6 +2383,19 @@ static int want_add(u32 *want, u32 *n, u32 ref) {
     want[(*n)++] = ref;
     return 1;
 }
+/* alias actors that run packages of their own for a running quest (qs->qnpk): near = where the player is (the same
+ * cell, or within SCAN_NEAR outside), else the others */
+static void qnpk_want(OskQuestSys *qs, u32 *want, u32 *nwant, int near) {
+    for (u32 i = 0; i < qs->nqnpk && *nwant < OSK_Q_AI_MAX; i++) {
+        if (!(qs->qstate[qs->qnpk[i].qi].flags & QS_RUNNING)) continue;
+        const u32 f = qs->alias_fill[qs->qnpk[i].slot];
+        if (!f || f == OSK_PLAYER_REF || !is_actor(qs, f) || ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) continue;
+        Spot sp;
+        const int here = ref_spot(qs, f, &sp) && same_space(sp.world, sp.cell, qs->player_world, qs->player_cell) &&
+                         (sp.cell || dist2d(sp.pos, qs->player_pos) < SCAN_NEAR);
+        if (here == near) want_add(want, nwant, f);
+    }
+}
 static void scan(OskQuestSys *qs) {
     u32 want[OSK_Q_AI_MAX], nwant = 0;
     if (qs->t.scap && qs->t.scen)
@@ -2405,6 +2418,7 @@ static void scan(OskQuestSys *qs) {
             !osk_quest_ref_disabled(qs, a->ref)) want_add(want, &nwant, a->ref);
     }
     if (qs->player_ai_driven) want_add(want, &nwant, OSK_PLAYER_REF);
+    qnpk_want(qs, want, &nwant, 1); /* where the player is: before the alias package actors elsewhere take every slot */
     if (qs->nqapk) {
         /* Walk the pre-flattened qs->qapk table grouped by running quest priority: avoids O(nquest) binary searches
          * into qs->t.qapk and O(aliases) linear alias lookups on every 1-second scan! */
@@ -2450,6 +2464,7 @@ static void scan(OskQuestSys *qs) {
         }
         for (u32 k = 0; k < nlate; k++) if (!want_add(want, &nwant, late[k])) break;
     }
+    qnpk_want(qs, want, &nwant, 0); /* the far ones, if slots are left */
     /* issue #10: NPCs in no alias whose own package is a force greet now (Whiterun's gate guard) */
     greeters_want(qs, want, &nwant);
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
@@ -3071,6 +3086,43 @@ static void qapk_build(OskQuestSys *qs) {
         }
     }
     if (dropped) OSK_LOGW("quest AI: %u alias packages over the %u cap ignored", dropped, OSK_Q_QAPK);
+}
+/* qs->qnpk: (alias slot, quest) for every reference alias whose actor is known before the start (forced ref, unique
+ * actor) and whose NPC_ packages belong to the quest (QNAM) or test it (a condition with the quest as its form
+ * parameter: GetStage, GetStageDone, GetQuestRunning ...). Built once at init: no per-frame cost. */
+static int pkg_names_quest(const OskQuestSys *qs, u32 pkg, u32 quest) {
+    const OskRecPkai *p = pkai_of(qs, pkg);
+    if (!p) return 0;
+    if (p->quest == quest) return 1;
+    if (!p->cond.count || !qs->t.aicn || p->cond.first + p->cond.count > th(qs->t.aicn)->count) return 0;
+    const OskRecCond *cd = (const OskRecCond *)((const u8 *)qs->t.aicn + th(qs->t.aicn)->rows_offset) + p->cond.first;
+    for (u32 c = 0; c < p->cond.count; c++) if (cd[c].param1 == quest || cd[c].param2 == quest) return 1;
+    return 0;
+}
+static void qnpk_build(OskQuestSys *qs) {
+    qs->nqnpk = 0;
+    if (!qs->t.npkg) return;
+    u32 dropped = 0;
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 j = 0; j < q->aliases.count; j++) {
+            if (a[j].kind != OSK_QALIAS_REF) continue;
+            const u32 ref = a[j].forced ? a[j].forced : a[j].resolved;
+            const u32 base = a[j].unique_actor ? a[j].unique_actor : ref ? osk_q_ref_base(qs, ref) : 0;
+            const OskRecList *l = base ? (const OskRecList *)osk_rec_find(qs->t.npkg, base) : NULL;
+            if (!l) continue;
+            const u32 *e = osk_rec_list(qs->t.npkg, *l, 1);
+            int hit = 0;
+            for (u32 k = 0; k < l->count && !hit; k++) hit = pkg_names_quest(qs, e[k], qs->qkeys[qi]);
+            if (!hit) continue;
+            if (qs->nqnpk >= OSK_Q_QNPK) { dropped++; continue; }
+            qs->qnpk[qs->nqnpk].slot = q->aliases.first + j;
+            qs->qnpk[qs->nqnpk].qi = (u16)qi;
+            qs->nqnpk++;
+        }
+    }
+    OSK_LOGI("quest AI: %u alias actors with packages of their own for their quest%s", (unsigned)qs->nqnpk, dropped ? " (cap reached)" : "");
 }
 static void qafc_build(OskQuestSys *qs) {
     qs->nqafc = 0;
@@ -6114,6 +6166,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     trig_grid_build(qs);
     qafc_build(qs);
     qapk_build(qs);
+    qnpk_build(qs);
     u32 bound = 0;
     for (u32 i = 0; i < sizeof kAiNatives / sizeof kAiNatives[0]; i++)
         bound += osk_script_bind_native(qs->vm, kAiNatives[i].cls, kAiNatives[i].fn, kAiNatives[i].f, qs) == OSK_OK;

@@ -35,8 +35,9 @@ struct Result {
 };
 
 // archive_files: normalised BSA listing (optional) used to pick FaceGen files and _0/_1 weight variants.
+// pc_level: the player's level levelled lists are picked at (osk/actors.h 'ALVL'); 1 = a new game.
 bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const std::vector<std::string> &archive_files,
-                    Result &out);
+                    Result &out, u32 pc_level = 1);
 
 }  // namespace actors
 }  // namespace osk

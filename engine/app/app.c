@@ -2512,6 +2512,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_set_game_time(A.env_state.hour, A.env_state.day); /* F4: day of week for schedules */
         osk_actors_set_game_hours((f32)A.env_state.day * 24.0f + A.env_state.hour); /* respawn timers (240h / 720h) */
     }
+    if (app_skills()) osk_actors_set_player_level((u32)app_skills()->level);
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
         static f32 t;
@@ -2607,6 +2608,56 @@ static struct {
     int no_crosshair, no_floats;
     int no_hud;          /* riding in the cart: messages only */
 } CB;
+
+/* Actors made at run time (summons, PlaceAtMe, quest-made aliases): engine/actor shows only a base with an 'NPCA' look
+ * row and otherwise keeps the actor invisible. A base the converter never looked at (an NPC_ no ACHR places, which is
+ * most of what levelled lists and conjuration give) borrows a look: first the nearest NPC_ up its TPLT chain that has
+ * one (a template is what the converter resolves for every placed actor of that kind), else a baked NPC_ of the same
+ * race and sex (the race's skeleton, skin and default outfit), else the base as it is ("no look, not shown", as before).
+ * Resolved once per base (small cache), the race scan once per race and sex: nothing per frame. */
+static u32 app_dynamic_look_base(u32 base) {
+    enum { NCACHE = 64, NRACE = 32 };
+    static struct { u32 base, look; } s_dyn[NCACHE];
+    static struct { u32 race, sex, look; } s_race[NRACE];
+    static u32 s_ndyn, s_nrace;
+    if (!base || osk_actors_npc_look(base)) return base;
+    for (u32 i = 0; i < s_ndyn && i < NCACHE; i++)
+        if (s_dyn[i].base == base) return s_dyn[i].look;
+    u32 look = 0, race = 0, sex = 0, id = base;
+    OskRecNpc n;
+    for (int depth = 0; depth < 8 && !look && CB.npc.ok && osk_rec_lookup_row(&CB.npc, id, &n, sizeof n); depth++) {
+        if (!race) race = n.race, sex = n.acbs_flags & 1u;
+        if (!n.template_form || n.template_form == id) break;
+        id = n.template_form;
+        if (osk_actors_npc_look(id)) look = id;
+    }
+    if (!look && race) {
+        u32 k = 0;
+        while (k < s_nrace && (s_race[k].race != race || s_race[k].sex != sex)) k++;
+        if (k == s_nrace) {
+            u32 pick = 0, any_sex = 0;
+            for (u32 i = 0; CB.npc.ok && i < CB.npc.hdr.count && !pick; i++) {
+                OskRecNpc r;
+                if (!osk_rec_lookup_row_at(&CB.npc, i, &r, sizeof r) || r.race != race) continue;
+                const u32 rid = CB.npc.keys[i];
+                if (!osk_actors_npc_look(rid)) continue;
+                const OskRecNpcLook *L = osk_actors_npc_look(rid);
+                if (L->race != race) continue; /* its look came from a template of another race */
+                if ((r.acbs_flags & 1u) == sex) pick = rid;
+                else if (!any_sex) any_sex = rid;
+            }
+            if (!pick) pick = any_sex;
+            if (s_nrace < NRACE) s_race[s_nrace].race = race, s_race[s_nrace].sex = sex, s_race[s_nrace++].look = pick;
+            look = pick;
+        } else look = s_race[k].look;
+    }
+    if (!look) look = base;
+    const u32 slot = s_ndyn++ % NCACHE;
+    s_dyn[slot].base = base, s_dyn[slot].look = look;
+    if (look != base) OSK_LOGI("app: made actor base %08x has no look; shown as %08x (race %08x)", (unsigned)base, (unsigned)look, (unsigned)race);
+    return look;
+}
+static void app_add_dynamic(u32 ref, u32 base) { osk_actors_add_dynamic(ref, app_dynamic_look_base(base)); }
 
 static void cb_npc_hit_player(void *user, u32 ref);
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]);
@@ -3097,7 +3148,7 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     } else if (e->kind == OSK_MSPEC_DISINTEGRATE && e->active && target_ref) {
         if (qs) osk_quest_set_actor_state(qs, target_ref, OSK_QAS_ASH_PILE, 1);
     } else if (e->kind == OSK_MSPEC_SPAWN_REF && e->active && e->assoc) {
-        osk_actors_add_dynamic(SUMMON_REF_BASE | ((++s_summon.gen) & 0xFFFFu), e->assoc);
+        app_add_dynamic(SUMMON_REF_BASE | ((++s_summon.gen) & 0xFFFFu), e->assoc);
     } else if (e->kind == OSK_MSPEC_HAZARD && e->active) {
         const f32 up[3] = {0.f, 0.f, 1.f}, col[4] = {0.9f, 0.45f, 0.1f, 0.7f};
         app_decal_push(e->pos, up, e->area > 20.f ? fminf(e->area * 0.4f, 64.f) : 28.f, col, e->duration > 1.f ? e->duration : 12.f);
@@ -3124,7 +3175,7 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
             s_summon.fading = 0;
             s_summon.fade_out_t = 0.f;
             s_summon.dirty = 1;
-            osk_actors_add_dynamic(s_summon.ref, s_summon.npc);
+            app_add_dynamic(s_summon.ref, s_summon.npc);
             osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_FOLLOW);
             OSK_LOGI("app: spawned allied summon ref %08x (npc %08x) at %.0f %.0f %.0f", (unsigned)s_summon.ref,
                      (unsigned)s_summon.npc, (double)s_summon.pos[0], (double)s_summon.pos[1], (double)s_summon.pos[2]);
@@ -3412,61 +3463,134 @@ static void app_trespass_frame(f32 dt) {
     s_trespass.cell = 0;
 }
 
-static void app_crime_arrest_choice(void *user, int btn) {
-    const OskHold hold = (OskHold)(uintptr_t)user;
+/* ---- the law: who is a guard, what the arrest offers and what each way out does.
+ * Guards are known by their factions (the IsGuard condition: IsGuardFaction, as the quests' own evaluator answers it) and the
+ * hold whose law they keep by their crime faction (NPC_ CRIF); never by their names. The arrest is DialogueCrimeGuards'
+ * conversation: the guard is alarmed and speaks first (its blocking branch DGCrimeForcegreet, "Wait... I know you."), and
+ * the lines' fragments call Faction.PlayerPayCrimeGold / SendPlayerToJail / SetCrimeGold, Actor.SetPlayerResistingArrest /
+ * StopCombatAlarm (bribe, persuasion, the Thieves Guild and the thane's word end there too), which the app binds over the
+ * quest module's (app_law_bind) so that the bounty, the evidence chest and the jail are the game's own. The message box with
+ * Pay fine / Go to jail / Resist arrest is left only for data without those topics. */
+static struct {
+    u32 guard;          /* the guard of the arrest conversation (0: none) */
+    u32 alarm_frame;    /* CB.frame its alarm was raised last */
+    OskHold hold;
+    u8 jail;            /* SendPlayerToJail came: done outside of the VM, with the conversation over */
+    u8 jail_hold;
+} s_arrest;
+static struct { u32 quiet[OSK_HOLD_COUNT], violent[OSK_HOLD_COUNT]; u8 valid; } s_law_mirror; /* the bounties the quests know */
+
+static int app_law_cond(u32 subject, u16 func, f32 value) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskRecCond c;
+    memset(&c, 0, sizeof c);
+    c.op = OSK_COND_EQ, c.func = func, c.value.f = value, c.run_on = OSK_COND_RUN_SUBJECT;
+    const OskCondCtx ctx = {0, subject, 0x14u, NULL, 0, 1, 0, NULL};
+    return qs && osk_quest_cond_eval_list(qs, &c, 1, &ctx);
+}
+/* Actor.GetCrimeFaction of the quest module, called as the scripts call it (app_law_bind). */
+static struct { OskScriptNativeFn fn; void *user; } s_law_cf;
+static u32 app_actor_crime_faction(u32 ref) { /* the "use factions" template's CRIF, as GetCrimeFaction answers it */
+    OskScriptCall c;
+    memset(&c, 0, sizeof c);
+    c.vm = osk_quest_app_vm(), c.self = osk_script_obj(ref, 0), c.ret = osk_script_none();
+    if (ref && c.vm && s_law_cf.fn && s_law_cf.fn(&c, s_law_cf.user) == OSK_SCRIPT_DONE && c.ret.type == OSK_SCR_T_OBJECT) return c.ret.v.u;
+    const u32 npc = osk_actors_traits_npc(ref);
+    OskRecNpc n;
+    return npc && CB.npc.ok && osk_rec_lookup_row(&CB.npc, npc, &n, sizeof n) ? n.crime_faction : 0u;
+}
+/* A guard of `hold` (OSK_HOLD_COUNT: of any) who may arrest: not one the player has bribed or talked round. */
+static int app_is_guard(u32 ref, u32 npc_id, OskHold hold) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!ref) return 0;
+    if (!qs || !osk_quest_tables(qs)->fact || !osk_quest_tables(qs)->npc) { /* (data without factions: tools, unit tests) */
+        char nm[48] = {0};
+        osk_items_npc_name(npc_id, nm, sizeof nm);
+        return strstr(nm, "Guard") != NULL;
+    }
+    if (!osk_quest_is_guard(qs, ref) || app_law_cond(ref, OSK_CF_IS_BRIBED_BY_PLAYER, 1.f)) return 0;
+    const u32 cf = hold < OSK_HOLD_COUNT ? app_actor_crime_faction(ref) : 0u;
+    return !cf || cf == osk_crime_hold_faction(hold);
+}
+static s32 app_law_crime_gold(void *user, u32 speaker) {
+    (void)user;
+    const int h = osk_crime_hold_from_faction(app_actor_crime_faction(speaker));
+    return (s32)s_crime.holds[h >= 0 ? (OskHold)h : app_current_hold()].bounty;
+}
+/* The quests' crime gold follows the app's bounties (GetCrimeGold, CanPayCrimeGold of the dialogue). Nine compares a frame. */
+static void app_law_mirror(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs) return;
+    for (u32 h = 0; h < OSK_HOLD_COUNT; h++) {
+        const u32 f = osk_crime_hold_faction((OskHold)h), v = s_crime.holds[h].violent_bounty;
+        const u32 q = s_crime.holds[h].bounty > v ? s_crime.holds[h].bounty - v : 0u;
+        if (!f) continue;
+        if (!s_law_mirror.valid || q != s_law_mirror.quiet[h]) osk_quest_set_crime_gold(qs, f, 0, (s32)q), s_law_mirror.quiet[h] = q;
+        if (!s_law_mirror.valid || v != s_law_mirror.violent[h]) osk_quest_set_crime_gold(qs, f, 1, (s32)v), s_law_mirror.violent[h] = v;
+    }
+    s_law_mirror.valid = 1;
+}
+
+/* "Pay fine": the whole bounty, what was stolen goes to the evidence chest (remove_stolen), the guards calm down. */
+static int app_crime_pay(OskHold hold, int remove_stolen) {
     OskQuestSys *qs = osk_quest_app_sys();
     const u32 cfact = osk_crime_hold_faction(hold);
+    OskInventory *inv = osk_inv_player();
+    const s32 gold = osk_inv_count(inv, OSK_FORM_GOLD);
+    u32 paid = 0;
+    int confiscate = 0;
+    if (!osk_crime_pay_fine(&s_crime, hold, (u32)(gold > 0 ? gold : 0), &paid, &confiscate)) return 0;
+    if (paid > 0) osk_inv_remove(inv, OSK_FORM_GOLD, (s32)paid);
+    if (confiscate && remove_stolen) app_crime_confiscate_stolen(hold);
+    app_law_mirror();
+    if (qs && cfact) osk_quest_story_pay_fine(qs, 0x14u, s_arrest.guard, cfact, (s32)paid);
+    app_crime_calm_guards();
+    char msg[96];
+    snprintf(msg, sizeof msg, "Paid %u gold bounty in %s.", (unsigned)paid, osk_crime_hold_name(hold));
+    osk_ui_notice(msg);
+    return 1;
+}
+/* "Go to jail": the belongings into the chests, the player into the hold's cell (FACT JAIL, through its XTEL). */
+static void app_crime_jail(OskHold hold) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 cfact = osk_crime_hold_faction(hold);
+    OskInventory *inv = osk_inv_player();
+    OskConfiscatedItem items[OSK_CRIME_CHEST_CAP];
+    u32 n = 0;
+    for (u32 i = 0; i < inv->n && n < OSK_CRIME_CHEST_CAP; i++) {
+        items[n].form_id = inv->s[i].form;
+        items[n].count = (u32)inv->s[i].count;
+        items[n].value = 0;
+        items[n].stolen = (u8)((inv->s[i].flags & OSK_INVF_STOLEN) != 0);
+        items[n].pad[0] = items[n].pad[1] = items[n].pad[2] = 0;
+        n++;
+    }
+    OskJailInfo jinfo;
+    const u32 prev_bounty = s_crime.holds[hold].bounty;
+    if (!osk_crime_enter_jail(&s_crime, hold, items, n, &jinfo)) return;
+    /* osk_crime_enter_jail already moved stolen items into evidence and non-stolen into belongings; remove them from player. */
+    for (u32 i = 0; i < n; i++) osk_inv_remove(inv, items[i].form_id, (s32)items[i].count);
+    if (qs && cfact) osk_quest_story_jail(qs, s_arrest.guard, cfact, osk_quest_player_location(qs), (s32)prev_bounty);
+    app_crime_calm_guards();
+    if (!app_jail_go(hold)) app_jail_serve(); /* no cell to be put in: the days just go by */
+}
+/* "Resist arrest": the hold's guards attack. */
+static void app_crime_resist(OskHold hold) {
+    osk_crime_resist_arrest(&s_crime, hold);
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        if (c && !(c->flags & OSK_CBT_F_DEAD) && app_is_guard(CB.cap_ref[i], CB.caps[i].id, hold)) cb_angers(c);
+    }
+    osk_ui_notice("Resisting arrest!");
+}
+static void app_crime_arrest_choice(void *user, int btn) {
+    const OskHold hold = (OskHold)(uintptr_t)user;
     if (btn == 0) {
-        OskInventory *inv = osk_inv_player();
-        const s32 gold = osk_inv_count(inv, OSK_FORM_GOLD);
-        u32 paid = 0;
-        int confiscate = 0;
-        if (osk_crime_pay_fine(&s_crime, hold, (u32)(gold > 0 ? gold : 0), &paid, &confiscate)) {
-            if (paid > 0) osk_inv_remove(inv, OSK_FORM_GOLD, (s32)paid);
-            if (confiscate) app_crime_confiscate_stolen(hold);
-            if (qs && cfact) {
-                osk_quest_set_crime_gold(qs, cfact, 0, 0);
-                osk_quest_set_crime_gold(qs, cfact, 1, 0);
-                osk_quest_story_pay_fine(qs, 0x14u, 0, cfact, (s32)paid);
-            }
-            app_crime_calm_guards();
-            char msg[96];
-            snprintf(msg, sizeof msg, "Paid %u gold bounty in %s.", (unsigned)paid, osk_crime_hold_name(hold));
-            osk_ui_notice(msg);
-        } else {
-            osk_ui_notice("Not enough gold to pay your bounty.");
-        }
+        if (!app_crime_pay(hold, 1)) osk_ui_notice("Not enough gold to pay your bounty.");
     } else if (btn == 1) {
-        OskInventory *inv = osk_inv_player();
-        OskConfiscatedItem items[OSK_CRIME_CHEST_CAP];
-        u32 n = 0;
-        for (u32 i = 0; i < inv->n && n < OSK_CRIME_CHEST_CAP; i++) {
-            items[n].form_id = inv->s[i].form;
-            items[n].count = (u32)inv->s[i].count;
-            items[n].value = 0;
-            items[n].stolen = (u8)((inv->s[i].flags & OSK_INVF_STOLEN) != 0);
-            items[n].pad[0] = items[n].pad[1] = items[n].pad[2] = 0;
-            n++;
-        }
-        OskJailInfo jinfo;
-        const u32 prev_bounty = s_crime.holds[hold].bounty;
-        if (osk_crime_enter_jail(&s_crime, hold, items, n, &jinfo)) {
-            /* osk_crime_enter_jail already moved stolen items into evidence and non-stolen into belongings; remove them from player. */
-            for (u32 i = 0; i < n; i++) osk_inv_remove(inv, items[i].form_id, (s32)items[i].count);
-            if (qs && cfact) osk_quest_story_jail(qs, 0, cfact, osk_quest_player_location(qs), (s32)prev_bounty);
-            app_crime_calm_guards();
-            if (!app_jail_go(hold)) app_jail_serve(); /* no cell to be put in: the days just go by */
-        }
+        app_crime_jail(hold);
     } else {
-        osk_crime_resist_arrest(&s_crime, hold);
-        for (u32 i = 0; i < CB.cap_n; i++) {
-            char nm[48] = {0};
-            OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
-            if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
-            osk_items_npc_name(CB.caps[i].id, nm, sizeof nm);
-            if (strstr(nm, "Guard") || strstr(nm, "Soldier") || strstr(nm, "Legate")) cb_angers(c);
-        }
-        osk_ui_notice("Resisting arrest!");
+        app_crime_resist(hold);
     }
 }
 
@@ -3483,16 +3607,124 @@ static s32 app_crime_story_code(OskHold hold) {
     }
     return best;
 }
+/* A guard stops the player (guard 0: the player yielded; the nearest guard of the hold about comes). */
 static void app_crime_show_arrest(OskHold hold, u32 guard) {
     const u32 b = (hold < OSK_HOLD_COUNT) ? s_crime.holds[hold].bounty : 0u;
     if (!b) return;
+    if (!guard) {
+        f32 best = 1500.f * 1500.f;
+        for (u32 i = 0; i < CB.cap_n; i++) {
+            const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+            const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = dx * dx + dy * dy;
+            if (c && !(c->flags & OSK_CBT_F_DEAD) && d < best && app_is_guard(CB.cap_ref[i], CB.caps[i].id, hold)) best = d, guard = CB.cap_ref[i];
+        }
+    }
+    OskQuestSys *qs = osk_quest_app_sys();
+    /* A yield with no guard about: nobody arrests yet. The guard who comes up stops the player (the guard check, which a
+     * yield leaves at OSK_GUARD_ARREST); the box is for data that has no guards to speak (no factions: tools, unit tests). */
+    if (!guard && qs && osk_quest_tables(qs)->fact && osk_quest_tables(qs)->npc) return;
+    CB.guard_cd = 15.f;
+    if (qs) osk_quest_story_arrest(qs, guard, 0x14u, osk_quest_player_location(qs), app_crime_story_code(hold));
+    if (qs && guard) {
+        app_law_mirror();
+        osk_quest_set_alarmed(qs, guard, 0x14u);
+        if (osk_dialogue_force_greet(guard)) {
+            s_arrest.guard = guard, s_arrest.hold = hold, s_arrest.alarm_frame = CB.frame;
+            return;
+        }
+    }
     char text[160];
     snprintf(text, sizeof text, "Wait... I know you.\nBounty in %s: %u gold.", osk_crime_hold_name(hold), (unsigned)b);
     static const char *const btns[3] = {"Pay fine", "Go to jail", "Resist arrest"};
     osk_ui_box(text, btns, 3, app_crime_arrest_choice, (void *)(uintptr_t)hold);
-    CB.guard_cd = 15.f;
-    OskQuestSys *qs = osk_quest_app_sys();
-    if (qs) osk_quest_story_arrest(qs, guard, 0x14u, osk_quest_player_location(qs), app_crime_story_code(hold));
+}
+/* Once a frame: the quests' crime gold, the arresting guard stays alarmed while it talks (the lines ask GetAlarmed), and
+ * what a line's fragment decided that cannot be done inside the VM. */
+static void app_law_frame(void) {
+    app_law_mirror();
+    if (s_arrest.jail) {
+        const OskHold hold = (OskHold)s_arrest.jail_hold;
+        s_arrest.jail = 0;
+        if (osk_dialogue_active()) osk_dialogue_end();
+        app_crime_jail(hold);
+        s_arrest.guard = 0;
+    }
+    if (!s_arrest.guard) return;
+    const OskDialogueView *v = osk_dialogue_active() ? osk_dialogue_view() : NULL;
+    if (!v || v->speaker != s_arrest.guard) { s_arrest.guard = 0; return; }
+    if (CB.frame - s_arrest.alarm_frame >= 120u && osk_quest_app_sys()) {
+        osk_quest_set_alarmed(osk_quest_app_sys(), s_arrest.guard, 0x14u);
+        s_arrest.alarm_frame = CB.frame;
+    }
+}
+
+/* The natives of the law, over the quest module's (which know only their own crime gold). */
+enum { LAW_PAY, LAW_JAIL, LAW_SET_GOLD, LAW_SET_VIOLENT, LAW_MOD_GOLD, LAW_RESIST, LAW_STOP_ALARM, LAW_FNS };
+static const struct { const char *cls, *fn; } kLawFns[LAW_FNS] = {
+    {"Faction", "PlayerPayCrimeGold"}, {"Faction", "SendPlayerToJail"}, {"Faction", "SetCrimeGold"}, {"Faction", "SetCrimeGoldViolent"},
+    {"Faction", "ModCrimeGold"}, {"Actor", "SetPlayerResistingArrest"}, {"Actor", "StopCombatAlarm"}};
+static struct { OskScriptNativeFn fn; void *user; } s_law_fns[LAW_FNS];
+static int law_arg_b(const OskScriptCall *c, u32 i, int def) { return i < c->argc && c->args[i].type != OSK_SCR_T_NONE ? c->args[i].v.i != 0 : def; }
+static s32 law_arg_i(const OskScriptCall *c, u32 i) { return i < c->argc && c->args[i].type == OSK_SCR_T_INT ? c->args[i].v.i : 0; }
+static u32 law_self(const OskScriptCall *c) { return c->self.type == OSK_SCR_T_OBJECT && !c->self.aux ? c->self.v.u : 0u; }
+static int law_chain(u32 k, OskScriptCall *c) { return s_law_fns[k].fn ? s_law_fns[k].fn(c, s_law_fns[k].user) : OSK_SCRIPT_DONE; }
+static void law_set_bounty(OskHold hold, int violent, s32 gold) { /* what a script set: the app's bounty follows */
+    OskHoldCrime *h = &s_crime.holds[hold];
+    const u32 g = gold > 0 ? (u32)gold : 0u, v = h->violent_bounty, q = h->bounty > v ? h->bounty - v : 0u;
+    h->violent_bounty = violent ? g : v;
+    h->bounty = (violent ? q : g) + h->violent_bounty;
+    if (!h->bounty) h->resisted_arrest = 0, h->has_active_murder = 0;
+    s_crime.rev++;
+    s_law_mirror.quiet[hold] = h->bounty - h->violent_bounty, s_law_mirror.violent[hold] = h->violent_bounty;
+}
+static int law_native(OskScriptCall *c, void *user) {
+    const u32 k = (u32)(uintptr_t)user, self = law_self(c);
+    if (k >= LAW_FNS) return OSK_SCRIPT_DONE;
+    const int hold = k <= LAW_MOD_GOLD ? osk_crime_hold_from_faction(self) : -1;
+    switch (k) {
+    case LAW_PAY: /* (abRemoveStolenItems = true, abGoToJail = true): who cannot pay goes to jail */
+        if (hold < 0) return law_chain(k, c);
+        if (!app_crime_pay((OskHold)hold, law_arg_b(c, 0, 1)) && law_arg_b(c, 1, 1) && s_crime.holds[hold].bounty)
+            s_arrest.jail = 1, s_arrest.jail_hold = (u8)hold;
+        return OSK_SCRIPT_DONE;
+    case LAW_JAIL:
+        if (hold < 0) return law_chain(k, c);
+        if (s_crime.holds[hold].bounty) s_arrest.jail = 1, s_arrest.jail_hold = (u8)hold;
+        return OSK_SCRIPT_DONE;
+    case LAW_SET_GOLD: case LAW_SET_VIOLENT: case LAW_MOD_GOLD: {
+        const int r = law_chain(k, c);
+        if (hold < 0) return r;
+        const int violent = k == LAW_SET_VIOLENT || (k == LAW_MOD_GOLD && law_arg_b(c, 1, 0));
+        const OskHoldCrime *h = &s_crime.holds[hold];
+        const s32 was = (s32)(violent ? h->violent_bounty : h->bounty - h->violent_bounty);
+        law_set_bounty((OskHold)hold, violent, k == LAW_MOD_GOLD ? was + law_arg_i(c, 0) : law_arg_i(c, 0));
+        if (!s_crime.holds[hold].bounty) app_crime_calm_guards();
+        return r;
+    }
+    case LAW_RESIST: {
+        const int r = law_chain(k, c);
+        const int h = osk_crime_hold_from_faction(app_actor_crime_faction(self));
+        app_crime_resist(h >= 0 ? (OskHold)h : app_current_hold());
+        return r;
+    }
+    case LAW_STOP_ALARM: { /* on the player (a bribe, a persuasion, the thane's word): nobody fights the player any more */
+        const int r = law_chain(k, c);
+        if (self == 0x14u) app_crime_calm_guards();
+        return r;
+    }
+    default: return law_chain(k, c);
+    }
+}
+static void app_law_bind(OskQuestSys *qs) {
+    OskScriptVM *vm = qs ? osk_quest_vm(qs) : NULL;
+    memset(s_law_fns, 0, sizeof s_law_fns);
+    memset(&s_arrest, 0, sizeof s_arrest);
+    s_law_mirror.valid = 0;
+    s_law_cf.fn = vm ? osk_script_native_fn(vm, "Actor", "GetCrimeFaction", &s_law_cf.user) : NULL;
+    for (u32 k = 0; vm && k < LAW_FNS; k++) {
+        s_law_fns[k].fn = osk_script_native_fn(vm, kLawFns[k].cls, kLawFns[k].fn, &s_law_fns[k].user);
+        osk_script_bind_native(vm, kLawFns[k].cls, kLawFns[k].fn, law_native, (void *)(uintptr_t)k);
+    }
 }
 
 static OskStatKillKind app_classify_kill(u32 npc_id, int is_dragon) {
@@ -5747,9 +5979,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                 if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
                 const f32 gdx = CB.caps[i].feet[0] - A.player.pos[0], gdy = CB.caps[i].feet[1] - A.player.pos[1];
                 if (gdx * gdx + gdy * gdy > 380.f * 380.f) continue;
-                char nm_buf[48] = {0};
-                osk_items_npc_name(CB.caps[i].id, nm_buf, sizeof nm_buf);
-                if (!strstr(nm_buf, "Guard") && !strstr(nm_buf, "Soldier")) continue;
+                if (!app_is_guard(CB.cap_ref[i], CB.caps[i].id, hold)) continue;
                 const OskGuardReaction ga = osk_crime_guard_check(&s_crime, hold);
                 if (ga == OSK_GUARD_WARN || ga == OSK_GUARD_ARREST) { app_crime_show_arrest(hold, c->ref_id); break; }
                 if (ga == OSK_GUARD_ATTACK) { cb_angers(c); CB.guard_cd = 10.f; break; }
@@ -5757,6 +5987,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
     }
     CB.was_drawn = CB.pc.weapon_drawn;
+    app_law_frame();
     cb_console_modes();
     if (!frozen && !free_cam) app_jail_frame(), app_trespass_frame(dt);
     nm += quest_markers(CB.markers + nm, OSK_HUD_MAX_MARKERS - nm); /* Q3: quest objective targets */
@@ -7703,12 +7934,21 @@ static int seated_runs(OskQuestSys *qs, u32 pack, u32 ref) { /* its conditions, 
     const f32 since = fmodf(A.env.hour - (f32)p->hour - (p->minute > 0 ? (f32)p->minute / 60.f : 0.f) + 48.f, 24.f);
     return since * 60.f < (p->duration > 0 ? (f32)p->duration : 60.f);
 }
-/* what their own list has them do now: the first that may run */
+/* what their own list has them do now: the first that may run (check placed ACHR base first: leveled templates like
+ * LvlDraugrAmbush1H carry their own ambush package list in NPKG instead of their LVLN pick's) */
 static u32 seated_pack(OskQuestSys *qs, u32 npc, u32 ref) {
-    const void *npkg = osk_quest_tables(qs)->npkg;
-    const OskRecList *l = npkg ? (const OskRecList *)osk_rec_find(npkg, npc) : NULL;
-    const u32 *e = l ? osk_rec_list(npkg, *l, 1) : NULL;
-    for (u32 i = 0; e && i < l->count; i++) if (seated_runs(qs, e[i], ref)) return e[i];
+    const OskQuestTables *t = osk_quest_tables(qs);
+    const void *npkg = t->npkg;
+    if (!npkg) return 0;
+    const OskRecRefLoc *rl = t->refl ? (const OskRecRefLoc *)osk_rec_find(t->refl, ref) : NULL;
+    const OskRecAiRef *ar = !rl && t->aref ? (const OskRecAiRef *)osk_rec_find(t->aref, ref) : NULL;
+    const u32 ids[2] = {rl ? rl->base : ar ? ar->base : 0, npc};
+    for (int k = 0; k < 2; k++) {
+        if (!ids[k] || (k == 1 && ids[1] == ids[0])) continue;
+        const OskRecList *l = (const OskRecList *)osk_rec_find(npkg, ids[k]);
+        const u32 *e = l ? osk_rec_list(npkg, *l, 1) : NULL;
+        for (u32 i = 0; e && i < l->count; i++) if (seated_runs(qs, e[i], ref)) return e[i];
+    }
     return 0;
 }
 static void seated_look(OskQuestSys *qs, const u32 *now, u32 nnow) { /* one of the loaded actors */
@@ -7799,6 +8039,9 @@ static void seated_frame(OskQuestSys *qs, f32 dt, u32 *now, u32 *nnow) {
                     memset(s->slip, 0, sizeof s->slip);
                     seated_way(s, s->to, &s->turn);
                     memcpy(s->end, s->to, sizeof s->end);
+                    /* Ceiling-drop ambushes (e.g. FrostSpiderAmbush01): the exit clip begins the fall and Havok gravity
+                     * finishes it to the floor below; carry the landing all the way down to s->floor before nav snap. */
+                    if (s->floor > -1e8f && s->to[2] < s->pos[2] - 64.f && s->end[2] > s->floor + 32.f) s->end[2] = s->floor;
                     seated_out(s, s->end);
                     for (int k = 0; k < 3; k++) s->slip[k] = s->end[k] - s->to[k];
                     s->t = 0.f;
@@ -8081,11 +8324,11 @@ static void qg_directives(f32 dt) {
         u32 vis[64], nv = 0;
         if (s_summon.active && s_summon.ref &&
             (s_summon.cell ? s_summon.cell == here_cell : (!here_cell && s_summon.world == here_world))) {
-            osk_actors_add_dynamic(s_summon.ref, s_summon.npc);
+            app_add_dynamic(s_summon.ref, s_summon.npc);
             vis[nv++] = s_summon.ref;
         }
         u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
-        for (u32 i = 0; i < nm; i++) osk_actors_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
+        for (u32 i = 0; i < nm; i++) app_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
         for (u32 i = 0; i < nm + n + nr && nv < 64; i++) {
             u32 ref = i < nm ? made[i] : i < nm + n ? d[i - nm].ref : riders[i - nm - n];
             f32 p[3], rot[3];
@@ -8111,6 +8354,7 @@ static void items_quest_hook(OskQuestSys *qs);
 void osk_app_new_game(int intro) {
     osk_blessings_init(&s_bless);
     osk_crime_init(&s_crime);
+    s_law_mirror.valid = 0, memset(&s_arrest, 0, sizeof s_arrest);
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
     osk_grab_init(&s_grab);
@@ -9541,6 +9785,7 @@ static void quest_step(f32 dt, const OskInput *in) {
             osk_quest_sys_set_callbacks(qs, &qcb);
         }
         prop_scripts_bind(qs); /* TranslateTo, Resurrect: what is seen of them */
+        app_law_bind(qs);       /* PlayerPayCrimeGold, SendPlayerToJail ..: the app's bounties and jail */
         osk_actors_set_cond_fn(osk_quest_package_conditions, qs);
         osk_actors_set_pack_target_fn(osk_quest_package_target, qs);
         osk_quest_set_near_actors_fn(qs, q3_near_actors, NULL);
@@ -9554,6 +9799,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_dialogue_default_config(&dc);
         dc.actor_position = dialogue_actor_pos;
         dc.actor_traits_npc = dialogue_traits_npc;
+        dc.crime_gold = app_law_crime_gold;
         if (osk_dialogue_init(osk_quest_app_sys(), &dc) != OSK_OK) OSK_LOGW("app: dialogue disabled");
         else osk_quest_set_save_extra(osk_quest_app_sys(), osk_dialogue_save, osk_dialogue_load, NULL);
         s_quest_pristine = 1;
@@ -11204,6 +11450,17 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     mount("collision.osk");      /* OSKH static collision (B4) */
+    { /* optional DMDL broken-object model/texture/collision overlay for existing installs without a full meshes.osk rebuild */
+        static const char *const k_dmdl[3] = {"dmdl.osk", "dmdl_tex.osk", "dmdl_col.osk"};
+        for (u32 i = 0; i < 3; i++) {
+            char path[512];
+            snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_dmdl[i]);
+            OskFile probe;
+            if (osk_file_open(&probe, path) != OSK_OK) continue;
+            osk_file_close(&probe);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (destruction models)", path);
+        }
+    }
     { /* rigid bodies of the loose things (osk-physics); optional */
         char path[512];
         snprintf(path, sizeof path, "%sphysics.osk", A.cfg.data_root);
@@ -12806,6 +13063,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         app_magic_sync_afflictions(&s_bless);
         const void *cp = osk_save_find(&img, OSK_SAVE_CHUNK_CRIME, &n, NULL);
         if (cp) osk_crime_save_apply(&s_crime, cp, n);
+        s_law_mirror.valid = 0, memset(&s_arrest, 0, sizeof s_arrest); /* the quests hear the loaded bounties */
         OskHold hold = OSK_HOLD_WHITERUN;
         if (osk_crime_jail_pending(&s_crime, &hold) && app_jail_find(hold)) osk_crime_jail_resume(&s_crime); /* in the cell still */
         const void *mp = osk_save_find(&img, OSK_SAVE_CHUNK_MOUNT, &n, NULL);

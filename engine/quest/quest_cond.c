@@ -311,7 +311,7 @@ enum {
     CF_GET_GRAPH_VARIABLE_INT = 675, CF_WORN_HAS_KEYWORD = 682, CF_GET_NO_BLEEDOUT_RECOVERY = 694, CF_GET_SHOULD_HELP = 705,
     CF_IS_IGNORING_COMBAT = 710, CF_IS_UNDEAD = 715, CF_GET_REAL_HOURS_PASSED = 716, CF_IS_UNLOCKED_DOOR = 718, CF_IS_HOSTILE_TO_ACTOR = 719,
     CF_GET_TARGET_HEIGHT = 720, CF_IS_POISON = 721, CF_WORN_APPAREL_HAS_KEYWORD_COUNT = 722, CF_GET_ITEM_HEALTH_PERCENT = 723,
-    CF_DOES_NOT_EXIST = 726,
+    CF_DOES_NOT_EXIST = 726, CF_GET_CRIME = 122, CF_IS_WARNING_ABOUT = 262,
     /* live state (quest_live.c), packages, spells */
     CF_MENU_MODE = 36, CF_GET_KNOCKED_STATE = 107, CF_IS_WAITING = 111, CF_IS_PC_SLEEPING = 175, CF_IS_TIME_PASSING = 265, CF_IS_HORSE_STOLEN = 282,
     CF_IS_ACTOR_USING_A_TORCH = 306, CF_GET_TOTAL_PERSUASION_NUMBER = 315, CF_IS_FLEEING = 329, CF_IS_TALKING_ACTIVATOR_ACTOR = 370,
@@ -855,6 +855,14 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     case CF_GET_LAST_HIT_CRITICAL: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_HIT); RET(l && (l->b & OSK_QHIT_CRITICAL)); }
     case OSK_CF_GET_FRIEND_HIT: { const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_FRIEND_HIT); RET(l ? l->v : 0); }
     case OSK_CF_IS_ACTOR_A_VICTIM: RET(osk_q_live(qs, subj, OSK_QLIVE_VICTIM) != NULL);
+    case CF_GET_CRIME: { /* (Actor, Crime Type 0 steal .. 4 murder): the subject is the victim of that crime by that actor */
+        const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_VICTIM);
+        RET(l && p1 && l->a == RP(p1) && l->b == p2 + 1u); /* the live slot keeps quest.h's crime (1 steal .. 5 murder) */
+    }
+    case CF_IS_WARNING_ABOUT: { /* (FormList): the one the subject warns off is in it */
+        const QLive *l = osk_q_live(qs, subj, OSK_QLIVE_WARNS);
+        RET(l && l->a && p1 && (l->a == p1 || osk_q_form_in_list(qs, p1, l->a) || osk_q_form_in_list(qs, p1, osk_q_ref_base(qs, l->a))));
+    }
     case CF_IS_WAITING: case CF_IS_FLEEING: {
         const AiActor *a = ai_of(qs, subj);
         RET(a && a->pkg && !a->done && a->proc == (func == CF_IS_WAITING ? OSK_AIPROC_WAIT : OSK_AIPROC_FLEE));
@@ -1040,7 +1048,7 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         for (u32 i = 0; e && i < n; i++) if (loc_is_or_child(qs, loc, e[i])) *v = 1.f;
         return 1;
     }
-    case OSK_CF_IS_GUARD: *v = (f32)(subj && osk_q_faction_rank(qs, subj, 0x86EEEu) >= 0); return 1; /* IsGuardFaction */
+    case OSK_CF_IS_GUARD: *v = (f32)osk_quest_is_guard(qs, subj); return 1;
     case OSK_CF_GET_IN_SHARED_CRIME_FACTION: {
         const u32 o = use_alias ? alias_of(qs, quest, p1) : p1, f = subj ? osk_q_crime_faction(qs, subj) : 0;
         *v = (f32)(f && o && osk_q_crime_faction(qs, o) == f);

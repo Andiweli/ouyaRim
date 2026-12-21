@@ -15,6 +15,7 @@
 #include "mesh_variants.h"
 #include "nif_seq.h"
 #include "records_convert.h"
+#include "subrec_records.h"
 #include "texture_driver.h"
 #include "util.h"
 
@@ -81,7 +82,7 @@ bool havok_sequence(const oska::BsaSet &bsa, const std::string &dir, f32 most, S
     oskanim::HkxBinding bind;
     if (!bsa.extract(dir + "characterassets/skeleton.hkx", d, &why) || !sp.parse(d, &why) || !oskanim::hkx_read_skeletons(sp, sks, &why) || sks.empty()) return false;
     d.clear();
-    for (const char *n : {"open", "lower", "down"})
+    for (const char *n : {"open", "lower", "down", "break"}) // break: a rigged rockfall's beam gives way
         if (bsa.find(dir + "animations/" + n + ".hkx")) {
             if (!bsa.extract(dir + "animations/" + n + ".hkx", d, &why)) return false;
             break;
@@ -104,6 +105,19 @@ bool havok_sequence(const oska::BsaSet &bsa, const std::string &dir, f32 most, S
         q.nodes.emplace(sks[0].bones[bone], t);
     }
     return !q.nodes.empty();
+}
+
+// How long the Havok project's animation `name` (close, raise ..) of a model's folder lasts, 0 = it has none.
+f32 havok_seconds(const oska::BsaSet &bsa, const std::string &dir, const char *name) {
+    std::vector<u8> d;
+    std::string why;
+    oskanim::HkxPack ap;
+    oskanim::HkxSplineAnim an;
+    oskanim::HkxBinding bind;
+    if (!bsa.find(dir + "animations/" + name + ".hkx") || !bsa.extract(dir + "animations/" + name + ".hkx", d, &why) || !ap.parse(d, &why) ||
+        !oskanim::hkx_read_animation(ap, an, bind, &why))
+        return 0;
+    return an.duration;
 }
 
 // Bounding sphere of some geometry (box centre).
@@ -428,15 +442,103 @@ int main(int argc, char **argv) {
             for (size_t k = 0; act && k < nif.blocks.type_of.size(); k++)
                 if (nif.blocks.type((s32)k) == "BSBehaviorGraphExtraData" && nif.blocks.sizes[k] >= 8)
                     dir = esm::normalize_asset_path(f.str(rd32(f.block((s32)k) + 4)), "meshes/");
-            if (!(!dir.empty() && havok_sequence(bsa, dir.substr(0, dir.rfind('/') + 1), wall ? 1.5f : 60.f, op, why)) && !f.sequence("Open", op, why)) { still++; if (verbose) std::printf("still %s\n", model.c_str()); return; }
+            const bool havok = !dir.empty() && havok_sequence(bsa, dir.substr(0, dir.rfind('/') + 1), wall ? 1.5f : 60.f, op, why);
+            if (!havok && !f.sequence("Open", op, why)) { still++; if (verbose) std::printf("still %s\n", model.c_str()); return; }
             x.open_s = op.stop - op.start;
             x.close_s = f.sequence("Close", cl, why) ? cl.stop - cl.start : x.open_s;
+            if (const f32 c = havok && !wall ? havok_seconds(bsa, dir.substr(0, dir.rfind('/') + 1), "close") : 0.f; c > 0) x.close_s = c; // a bear trap snaps shut quicker than it is set
             why.clear();
+            // where a node stands in its parent at time t of the opening (op), as it stands in the file when nothing moves it
+            // (a shape the opening moves by name, a lexicon stand's gears, is no node: where it stands is the shape's own)
+            auto rest_of = [&](const std::string &node) {
+                if (const auto nl = nif.node_local.find(node); nl != nif.node_local.end()) return wide(nl->second);
+                if (const auto mv = nif.moving.find(node); mv != nif.moving.end()) return wide(mv->second.local);
+                return M{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+            };
+            auto local_at = [&](const std::string &node, f32 t, M &l) {
+                l = rest_of(node);
+                const auto tr = op.nodes.find(node);
+                if (tr == op.nodes.end()) return false;
+                const M rest = l;
+                const double s = std::sqrt(rest[0] * rest[0] + rest[4] * rest[4] + rest[8] * rest[8]);
+                tr->second.at(op.start + t, l);
+                if (std::fabs(s - 1) > 1e-3)
+                    for (int i = 0; i < 12; i++) l[i] *= i % 4 == 3 ? 1 : s / std::sqrt(l[0] * l[0] + l[4] * l[4] + l[8] * l[8]);
+                return true;
+            };
+            // what the opening moves: not a node whose keys keep it where it stands (a trap's frame, under which its jaws
+            // and hinges move each their own way)
             std::set<std::string> names;
-            for (auto &n : op.nodes) names.insert(n.first);
+            for (auto &n : op.nodes) {
+                f32 most = 0;
+                for (int k = 0; k < OSK_DOOR_KEYS; k++) {
+                    M l;
+                    local_at(n.first, x.open_s * (f32)k / (OSK_DOOR_KEYS - 1), l);
+                    const M rest = rest_of(n.first);
+                    for (int i = 0; i < 12; i++) most = std::max(most, (f32)std::fabs(l[i] - rest[i]) * (i % 4 == 3 ? 1.f : 100.f));
+                }
+                if (most > 0.05f || !nif.node_local.count(n.first)) names.insert(n.first);
+            }
+            if (names.empty()) for (auto &n : op.nodes) names.insert(n.first);
             po.moving = &names;
+            po.node_worlds = true;
+            po.moving_nearest = true; // each part on its nearest moving node, its keys through the ones above it
             nif = oska::NifFile();
             oska::nif_parse(nd.data(), nd.size(), po, nif, err);
+            if (nif.moving.size() > OSK_DOOR_PARTS) { // more than a row holds: the topmost ones, each with all below it
+                po.moving_nearest = false;
+                nif = oska::NifFile();
+                oska::nif_parse(nd.data(), nd.size(), po, nif, err);
+            }
+            // a node in the model at time t: the moving ones above it at t too
+            auto chain_at = [&](const std::string &node, f32 t, bool moved) {
+                std::vector<std::string> up;
+                bool rooted = false; // up reaches the model's root node
+                for (std::string n = node; !n.empty() && up.size() < 64;) {
+                    up.push_back(n);
+                    const auto p = nif.node_parent_by_name.find(n);
+                    if (p != nif.node_parent_by_name.end()) {
+                        rooted = p->second.empty();
+                        n = p->second;
+                        continue;
+                    }
+                    n.clear();
+                    for (const oska::NifGeom &g : nif.geoms)
+                        if (g.name == up.back() && !g.parent_name.empty()) { n = g.parent_name; break; }
+                }
+                M w = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+                if (!rooted) // where it hangs is not known as nodes: its parent as the file has it
+                    if (const auto mv = nif.moving.find(up.back()); mv != nif.moving.end()) w = wide(mv->second.parent);
+                for (auto it = up.rbegin(); it != up.rend(); ++it) {
+                    M l;
+                    const bool animated = local_at(*it, t, l);
+                    if (!moved || !animated || !names.count(*it)) l = rest_of(*it);
+                    if (it == up.rbegin() && rooted && po.ref_root) l = M{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; // the reference's place
+                    w = mul(w, l);
+                }
+                return w;
+            };
+            // a part of its own off where the file has it when the opening begins, where the rest are not (a door's
+            // knocker): the parts as they were, the topmost ones, rather than none
+            if (po.moving_nearest && act) {
+                bool off = false, back = true;
+                for (auto &m : nif.moving) {
+                    const M b = inverse(chain_at(m.first, 0, false));
+                    for (int k = 0; k < OSK_DOOR_KEYS; k += OSK_DOOR_KEYS - 1) {
+                        const M rel = mul(chain_at(m.first, x.open_s * (f32)k / (OSK_DOOR_KEYS - 1), true), b);
+                        double q[4];
+                        get_quat(rel, q);
+                        const double d = 2 * std::acos(std::min(1.0, std::fabs(q[3]))) * 57.29578 + std::sqrt(rel[3] * rel[3] + rel[7] * rel[7] + rel[11] * rel[11]);
+                        if (!k) off |= d > 2;
+                        else back &= d <= 2;
+                    }
+                }
+                if (off && !back) {
+                    po.moving_nearest = false;
+                    nif = oska::NifFile();
+                    oska::nif_parse(nd.data(), nd.size(), po, nif, err);
+                }
+            }
             if (v != variants.by_base.end()) oska::apply_variant(nif, variants.by_path[path]);
             oska::MeshOptions mo;
             bool shifted = false, ends_at_rest = true; // where the opening begins / ends against the model as it is
@@ -461,15 +563,10 @@ int main(int argc, char **argv) {
                 OskRecDoorPart &p = x.part[x.parts];
                 if (!emit(m.first, path + "#" + std::to_string(x.parts), p.mesh, p.sphere)) continue;
                 p.keys = (u32)anim.lists.size();
-                const M parent = wide(m.second.parent), rest = wide(m.second.local), back = inverse(mul(parent, rest));
+                const M back = inverse(chain_at(m.first, 0, false)); // the part as the file has it
                 double turn = 0, off = 0;
                 for (int k = 0; k < OSK_DOOR_KEYS; k++) {
-                    M l = rest;
-                    const double s = std::sqrt(rest[0] * rest[0] + rest[4] * rest[4] + rest[8] * rest[8]);
-                    op.nodes[m.first].at(op.start + x.open_s * (f32)k / (OSK_DOOR_KEYS - 1), l);
-                    if (std::fabs(s - 1) > 1e-3)
-                        for (int i = 0; i < 12; i++) l[i] *= i % 4 == 3 ? 1 : s / std::sqrt(l[0] * l[0] + l[4] * l[4] + l[8] * l[8]);
-                    const M rel = mul(mul(parent, l), back);
+                    const M rel = mul(chain_at(m.first, x.open_s * (f32)k / (OSK_DOOR_KEYS - 1), true), back);
                     double q[4];
                     get_quat(rel, q);
                     const f32 v7[7] = {(f32)rel[3], (f32)rel[7], (f32)rel[11], (f32)q[0], (f32)q[1], (f32)q[2], (f32)q[3]};
@@ -568,7 +665,47 @@ int main(int argc, char **argv) {
         const u32 l = layer && layer->size >= 4 ? rd32(layer->data) : 1; // L_STATIC
         if (layer_stops[l]) wall.rows[r.form_id].assign((const u8 *)&l, (const u8 *)&l + 4);
     }
-    for (Table *t : {&anim, &piece, &open, &pull, &wall, &automatic}) {
+    // what destroyed things turn into: the model of each destruction stage that has one (the meshes are meshes.osk's)
+    Table dmdl{tag("DMDL"), sizeof(OskRecList), {}, {}};
+    {
+        std::map<std::string, std::pair<std::array<f32, 4>, u8>> seen; // model -> bounds, OSK_DMDLF_*
+        std::map<u32, std::vector<OskRecDestModel>> by_base;
+        u32 missing = 0, solid = 0;
+        for (const rec::DestModel &m : rec::destruction_models(lo)) {
+            auto it = seen.find(m.model);
+            if (it == seen.end()) {
+                it = seen.emplace(m.model, std::make_pair(std::array<f32, 4>{0, 0, 0, 0}, (u8)OSK_DMDLF_MISSING)).first;
+                std::vector<u8> nd;
+                oska::NifFile nif;
+                oska::NifParseOptions po;
+                po.collision = true;
+                if (bsa.find(m.model) && bsa.extract(m.model, nd, &err) && oska::nif_parse(nd.data(), nd.size(), po, nif, err)) {
+                    it->second.second = nif.collisions.empty() ? 0 : (u8)OSK_DMDLF_COLLISION;
+                    bound(nif, it->second.first.data());
+                    if (nif.geoms.empty()) it->second.first = {0, 0, 0, 0};
+                    solid += !nif.collisions.empty();
+                } else {
+                    missing++;
+                    std::printf("dmdl: %s not read\n", m.model.c_str());
+                }
+            }
+            OskRecDestModel e{};
+            e.stage = (u8)std::min<u32>(m.stage, 255), e.index = m.index, e.flags = m.flags, e.model_flags = it->second.second;
+            const u64 k = osk_path_key(m.model.c_str());
+            e.mesh[0] = (u32)k, e.mesh[1] = (u32)(k >> 32);
+            std::memcpy(e.sphere, it->second.first.data(), sizeof e.sphere);
+            e.damage_stage = m.damage_stage;
+            by_base[m.base].push_back(e);
+        }
+        for (auto &b : by_base) {
+            const OskRecList l{(u32)dmdl.lists.size() / OSK_DEST_MODEL_U32S, (u32)b.second.size()}; // entries of 8 u32
+            for (const OskRecDestModel &e : b.second)
+                for (u32 i = 0; i < OSK_DEST_MODEL_U32S; i++) dmdl.lists.push_back(rd32((const u8 *)&e + i * 4));
+            dmdl.rows[b.first].assign((const u8 *)&l, (const u8 *)&l + sizeof l);
+        }
+        std::printf("dmdl: %zu bases, %zu models (%u with collision, %u not read)\n", by_base.size(), seen.size(), solid, missing);
+    }
+    for (Table *t : {&anim, &piece, &open, &pull, &wall, &automatic, &dmdl}) {
         const std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "doors:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());

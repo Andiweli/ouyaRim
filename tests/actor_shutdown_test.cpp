@@ -153,9 +153,9 @@ int main() {
     }
 
     // 3. Lazy creature AnimSet cancel/drain (set_cancel_pending):
-    // Start from an idle stream (no osk_res_update calls). Spawn near EncBearSnow in exterior 0x3C whose bear
-    // AnimSet loads asynchronously via set_request(). Shut down while set_loads > 0 and reads are active,
-    // then immediately assert osk_stream_idle() (catches removing set_cancel_pending()).
+    // Start from an idle stream (no osk_res_update calls). Spawn near a direct (non-leveled) EncMammoth (00033fa6)
+    // in exterior 0x3C whose mammoth AnimSet loads asynchronously via set_request(). Shut down while set_loads > 0
+    // and reads are active, then immediately assert osk_stream_idle() (catches removing set_cancel_pending()).
     {
         int set_load_observed = 0, pending_at_shutdown = 0;
         for (int iter = 0; iter < 3; iter++) {
@@ -164,14 +164,14 @@ int main() {
             osk_actors_default_config(&ac);
             ac.data_root = data.c_str();
             CHECK(osk_actors_init(&ac) == OSK_OK);
-            f32 bear_pos[3] = {56530.6f, 22747.6f, -3955.0f};
+            f32 mammoth_pos[3] = {519.7f, 3950.6f, -5856.0f};
             OskFrameView bv{};
-            std::memcpy(bv.cam_pos, bear_pos, 12);
+            std::memcpy(bv.cam_pos, mammoth_pos, 12);
             bv.view_proj[0] = bv.view_proj[5] = bv.view_proj[10] = bv.view_proj[15] = 1.f;
             for (int f = 0; f < 6; f++) {
                 osk_frame_next();
                 osk_stream_pump(20000);
-                osk_actors_update(&bv, bear_pos, nullptr, 1.f / 60.f);
+                osk_actors_update(&bv, mammoth_pos, nullptr, 1.f / 60.f);
                 if (osk_actors_stats()->set_loads > 0 &&
                     (osk_stream_stats()->queued > 0 || osk_stream_stats()->in_flight > 0)) {
                     break;

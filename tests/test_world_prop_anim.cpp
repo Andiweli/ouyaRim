@@ -21,7 +21,7 @@ enum { GATE, DOOR, LEVER, PILLAR, WALL, TGATE, BUSH, OFF, FAR_GATE, CART, NREF }
 static u32 form(int i) { return 0x2000u + (u32)i; }
 static u64 mkey(const char *n) { return osk_path_key((std::string("meshes/t/") + n + ".nif").c_str()); }
 static const u64 M_BOX = mkey("box"), M_PART = mkey("part"), M_FRAME = mkey("frame"), M_TRACK = mkey("track"), M_BUSH = mkey("bush"),
-                 M_BATCH = mkey("batch");
+                 M_BATCH = mkey("batch"), M_BROKEN = mkey("broken"); // M_BROKEN: what a destruction stage's DMDL leaves
 static const f32 H = 50.f; // every mesh and shape: a cube of 100 about its origin
 
 struct Ev { u32 ref; std::string anim, ev; };
@@ -169,6 +169,13 @@ static int cast_x(f32 x, f32 z) {
     }
     return n;
 }
+// Draws of this GPU mesh whose matrix has this x, and the last one's matrix.
+static int drawn_mesh_x(f32 x, OskGpuMesh g, f32 m[12] = nullptr) {
+    int n = 0;
+    for (u32 i = 0; i < g_list.count; i++)
+        if (g_list.items[i].world && g_list.items[i].mesh == g && std::fabs(g_list.items[i].world[3] - x) < 45.f) { n++; if (m) std::memcpy(m, g_list.items[i].world, 48); }
+    return n;
+}
 static bool near_(f32 a, f32 b, f32 tol = 0.1f) { return std::fabs(a - b) <= tol; }
 static f32 X(int i) { return 300.f * (f32)i; }
 
@@ -282,7 +289,7 @@ int main() {
         osk::PakWriter w;
         w.open(path);
         const std::vector<TestMaterial> mat(1);
-        for (u64 k : {M_BOX, M_PART, M_FRAME, M_TRACK, M_BUSH, M_BATCH}) { auto m = make_mesh(mat, 0, H); w.add(k, OSK_ASSET_MESH, m.data(), m.size()); }
+        for (u64 k : {M_BOX, M_PART, M_FRAME, M_TRACK, M_BUSH, M_BATCH, M_BROKEN}) { auto m = make_mesh(mat, 0, H); w.add(k, OSK_ASSET_MESH, m.data(), m.size()); }
         std::vector<TestRef> r(NREF);
         for (int i = 0; i < NREF; i++) r[i] = {M_BOX, X(i), 0.f, 0.f, 87.f, OSK_REFF_ACTIVATOR};
         r[DOOR].flags = OSK_REFF_DOOR, r[WALL].flags = 0, r[TGATE].mesh_key = M_TRACK, r[BUSH].mesh_key = M_BUSH, r[BUSH].flags = OSK_REFF_FLORA;
@@ -600,6 +607,89 @@ int main() {
         CHECK(osk_world_prop_play(0x9000 + CROWD - 1, "open", nullptr, 1, 0) != 0 && !osk_world_prop_state(0x9000, &st));
         CHECK(osk_world_prop_play(0x9000 + CROWD - 2, "open", nullptr, 1, 0) == 0);
         frame();
+    }
+    { // 11. another model (a destruction stage's DMDL, doors.osk 'DMDL'): set while its cell is away, drawn and solid as asked,
+      //     where the reference is now; kept while the cell is away and back; listed for a save; given back by
+      //     restore_mesh, clear and clear_all (a save that loads, Reset) and set again from the save's list
+        osk_world_prop_clear_all();
+        g_ev.clear();
+        u64 mk = 1;
+        u32 fl = 9;
+        CHECK(osk_world_ref_set_mesh(form(GATE), M_BROKEN, 0) == 1); // ROOM2 is loaded, not ROOM
+        CHECK(osk_world_ref_mesh(form(GATE), &mk, &fl) && mk == M_BROKEN && fl == 0);
+        CHECK(!osk_world_ref_mesh(form(DOOR), &mk, &fl) && mk == 0 && fl == 0 && !osk_world_ref_set_mesh(0, M_BROKEN, 0));
+        osk_world_prop_col_bind(&g_pc);
+        CHECK_EQ(osk_world_open_interior(ROOM), OSK_OK);
+        settle();
+        CHECK(cell() != nullptr);
+        if (!cell()) return 1;
+        statics_in(cell());
+        const u32 c2 = cell()->id, base = instances(); // (what earlier parts left in the collision world too) without the gate
+        const OskResMesh hb = osk_res_mesh_acquire(M_BROKEN, 1.f), hx = osk_res_mesh_acquire(M_BOX, 1.f);
+        settle();
+        const OskGpuMesh gb = osk_res_mesh_gpu(hb), gx = osk_res_mesh_gpu(hx);
+        CHECK(gb && gx && gb != gx);
+        CHECK(drawn_mesh_x(X(GATE), gb, m) == 1 && drawn_mesh_x(X(GATE), gx) == 0 && m[11] == 0.f);
+        CHECK(drawn_mesh_x(X(DOOR), gx) == 1 && drawn_mesh_x(X(DOOR), gb) == 0); // the others are as they were
+        CHECK(!blocked(X(GATE)) && osk_world_prop_owns_collision(c2, GATE) && blocked(X(DOOR))); // a torn web: one walks through
+        CHECK(osk_world_prop_state(form(GATE), &st) && st.moved && !st.animating && g_ev.empty());
+        CHECK(osk_world_ref_set_mesh(form(GATE), M_BROKEN, OSK_PROP_MESHF_SOLID) == 1); // a barricade's stump: solid
+        frame();
+        CHECK(blocked(X(GATE)) && drawn_mesh_x(X(GATE), gb) == 1);
+        CHECK(osk_world_ref_set_mesh(form(GATE), 0, 0) == 1); // nothing left
+        frame();
+        CHECK(drawn_x(X(GATE)) == 0 && !blocked(X(GATE)) && drawn_mesh_x(X(DOOR), gx) == 1);
+        // drawn where it is: moved by TranslateTo
+        CHECK(osk_world_ref_set_mesh(form(GATE), M_BROKEN, OSK_PROP_MESHF_SOLID) == 1);
+        const f32 up[3] = {X(GATE), 0, 300};
+        CHECK(osk_world_ref_translate_to(form(GATE), up, nullptr, 0.f, 0.f));
+        frame(), frame();
+        CHECK(drawn_mesh_x(X(GATE), gb, m) == 1 && near_(m[11], 300.f) && drawn_mesh_x(X(GATE), gx) == 0);
+        CHECK(!blocked(X(GATE)) && blocked(X(GATE), 260.f));
+        osk_world_prop_clear(form(GATE)); // a Reset: its own model, where it was placed
+        frame();
+        CHECK(drawn_mesh_x(X(GATE), gx, m) == 1 && m[11] == 0.f && drawn_mesh_x(X(GATE), gb) == 0 && blocked(X(GATE)));
+        CHECK(!osk_world_ref_mesh(form(GATE), nullptr, nullptr) && osk_world_ref_mesh_swaps(nullptr, 0) == 0);
+        // the cell goes and comes back: it stays broken
+        CHECK(osk_world_ref_set_mesh(form(GATE), M_BROKEN, 0) && osk_world_ref_set_mesh(form(PILLAR), 0, 0));
+        frame();
+        CHECK_EQ(osk_world_open_interior(ROOM2), OSK_OK);
+        settle();
+        CHECK(osk_world_ref_mesh(form(GATE), &mk, nullptr) && mk == M_BROKEN);
+        CHECK_EQ(osk_world_open_interior(ROOM), OSK_OK);
+        settle();
+        statics_in(cell());
+        frame();
+        CHECK(drawn_mesh_x(X(GATE), gb) == 1 && drawn_x(X(PILLAR)) == 0 && !blocked(X(GATE)) && !blocked(X(PILLAR)) && blocked(X(DOOR)));
+        // a save: the list; a load: clear_all, then the list again
+        OskWorldMeshSwap sv[4] = {};
+        CHECK_EQ(osk_world_ref_mesh_swaps(sv, 4), 2u);
+        CHECK_EQ(osk_world_ref_mesh_swaps(sv, 1), 2u); // (one written)
+        osk_world_ref_mesh_swaps(sv, 4);
+        int gate_row = sv[0].ref_id == form(GATE) ? 0 : 1;
+        CHECK(sv[gate_row].ref_id == form(GATE) && sv[gate_row].mesh == M_BROKEN && sv[gate_row].flags == 0);
+        CHECK(sv[1 - gate_row].ref_id == form(PILLAR) && sv[1 - gate_row].mesh == 0);
+        osk_world_prop_clear_all();
+        frame();
+        CHECK(drawn_mesh_x(X(GATE), gx) == 1 && drawn_mesh_x(X(PILLAR), gx) == 1 && blocked(X(GATE)) && blocked(X(PILLAR)));
+        CHECK_EQ(osk_world_ref_mesh_swaps(nullptr, 0), 0u);
+        for (u32 i = 0; i < 2; i++) CHECK(osk_world_ref_set_mesh(sv[i].ref_id, sv[i].mesh, sv[i].flags));
+        frame();
+        CHECK(drawn_mesh_x(X(GATE), gb) == 1 && drawn_x(X(PILLAR)) == 0 && !blocked(X(GATE)) && !blocked(X(PILLAR)));
+        // restore one: its own model and collision, the other stays gone
+        CHECK(osk_world_ref_restore_mesh(form(GATE)) == 1 && osk_world_ref_restore_mesh(form(GATE)) == 0);
+        frame();
+        CHECK(drawn_mesh_x(X(GATE), gx) == 1 && drawn_mesh_x(X(GATE), gb) == 0 && blocked(X(GATE)) && drawn_x(X(PILLAR)) == 0);
+        CHECK(!osk_world_prop_owns_collision(c2, GATE) && osk_world_ref_mesh_swaps(nullptr, 0) == 1u);
+        // with a sequence that plays on it as a whole, it is the new model that moves
+        CHECK(osk_world_ref_set_mesh(form(LEVER), M_BROKEN, 0) == 1);
+        CHECK(osk_world_prop_play(form(LEVER), "pulldown", nullptr, 1.f, OSK_PROP_PLAYF_INSTANT) == OSK_PROP_PLAY_MOTION);
+        frame(), frame();
+        CHECK(drawn_mesh_x(X(LEVER), gb) == 1 && drawn_mesh_x(X(LEVER), gx) == 0);
+        osk_world_prop_clear_all();
+        frame();
+        CHECK(drawn_mesh_x(X(LEVER), gx) == 1 && drawn_mesh_x(X(PILLAR), gx) == 1 && instances() == base + 1u); // the gate's is back
+        osk_res_release(hb), osk_res_release(hx);
     }
     osk_world_shutdown();
     osk_res_shutdown();

@@ -10,6 +10,18 @@
 namespace osk {
 namespace rec {
 
+// The replacement models of destruction stages (DEST .. DSTD .. DMDL .. DSTF) of every winning base form, in load-order
+// record order, each stage with a model once. stage = the DSTD's position among the base's stages (0-based), index = DSTD
+// byte 1, flags = DSTD byte 3 (OSK_DSTS_*). model = "meshes/..." lower case. osk-records lists them for the meshes and
+// collision stages (dmdl_meshes_needed.txt); osk-doors writes doors.osk 'DMDL' from them (osk/records_door.h).
+struct DestModel {
+    u32 base;
+    u32 stage;
+    u8 index, flags, damage_stage;
+    std::string model;
+};
+std::vector<DestModel> destruction_models(const esm::LoadOrder &lo);
+
 void convert_subrecord_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector<world::Payload> &out,
                               std::map<std::string, int> &counts, std::string &report);
 

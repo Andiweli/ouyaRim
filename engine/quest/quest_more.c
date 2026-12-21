@@ -155,10 +155,9 @@ static int fa_player_enemy(OskScriptCall *c, void *u) {
 }
 
 /* ---- actors ---- */
-static const OskRecNpc *npc_of(OskQuestSys *qs, u32 ref) { return osk_q_traits_npc(qs, ref); }
 u32 osk_q_crime_faction(OskQuestSys *qs, u32 actor) {
     const u32 *k = osk_q_kv(qs, KV_GLOBAL_EXTRA, actor, CRIME_FACTION, 0);
-    const OskRecNpc *n = npc_of(qs, actor);
+    const OskRecNpc *n = k ? NULL : osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
     return k ? *k : n ? n->crime_faction : 0;
 }
 static int a_crime_faction(OskScriptCall *c, void *u) {
@@ -686,7 +685,7 @@ static int g_random_list_ref(OskScriptCall *c, void *u) { return find_from(c, QS
 /* ---- actors ---- */
 static int a_sneaking(OskScriptCall *c, void *u) { return ret_b(c, osk_q_cond_value(QS(u), OSK_CF_IS_SNEAKING, self_of(QS(u), c), 0, 0) != 0.f); }
 static int a_hostile_to(OskScriptCall *c, void *u) { return ret_b(c, osk_q_hostile_to(QS(u), self_of(QS(u), c), arg_of(QS(u), c, 0))); }
-static int a_is_guard(OskScriptCall *c, void *u) { return ret_b(c, osk_q_faction_rank(QS(u), self_of(QS(u), c), 0x86EEEu) >= 0); }
+static int a_is_guard(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_guard(QS(u), self_of(QS(u), c))); }
 static u32 equipped_of_type(OskQuestSys *qs, u32 actor, u32 type, int left_hand) {
     if (!actor) return 0;
     if (type == OSK_FOURCC('W', 'E', 'A', 'P') && qs->itf.equipped_weapon) {

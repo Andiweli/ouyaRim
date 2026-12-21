@@ -386,6 +386,7 @@ static void crypt() {
     if (s_fresh) { // the plate and the wall of spikes it lets go
         travel(BARROW, 8700, -5340, -2050, 4.71f);
         con("killall");
+        idle(210); // let the spike wall finish resetting if Arvel or a draugr just stepped on plate 0x567F2
         con("player.setav health 5000");
         const f32 rest = turned(0x54B15), h = hp();
         s_least = h;

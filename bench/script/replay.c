@@ -951,6 +951,12 @@ static void bot_init(OskQuestSys *qs, u32 quest, u32 start_ref) {
  * the CLOC event runs the story manager (node conditions, quest event conditions, fill-from-event aliases such as the
  * Favor quests' Location -> QuestGiver). Returns 1 when the quest is running afterwards; 0 = no such node / not started
  * (the caller then starts it directly, as before). */
+/* the quest runs once its alias fills are decided (a start can take more than one update: a failed one is undone) */
+static int replay_sm_settled(OskQuestSys *qs, u32 quest) {
+    osk_q_start_complete_all(qs);
+    const int qi = osk_q_index(qs, quest);
+    return qi >= 0 && osk_quest_is_running(qs, quest) && !qs->qstate[qi].start_aborted;
+}
 static int replay_sm_start(OskQuestSys *qs, u32 quest) {
     const OskRecTableHeader *h = qs->t.smnd ? (const OskRecTableHeader *)qs->t.smnd : NULL;
     if (!h || !g_ssc_n) return 0;
@@ -962,38 +968,78 @@ static int replay_sm_start(OskQuestSys *qs, u32 quest) {
         int listed = 0;
         for (u32 k = 0; k < rows[i].quests.count; k++) listed |= ql[k] == quest;
         if (!listed) continue;
-        u32 loc = 0, ev = 0, node = keys[i];
-        for (int d = 0; d < 16 && node; d++) { /* up to the event node: the L2 location tested on the way */
+        /* the L2 location tested on the way up to the event node; or, for nodes that test "a Habitation of this Hold"
+         * (the bounty quests: GetEventData L2 HasKeyword LocTypeHabitation + GetInCurrentLoc Hold), a location with a
+         * world marker that is within the Hold and has every keyword the chain asks of L2 (and none it rules out) */
+        u32 loc = 0, evt = 0, node = keys[i], within = 0, kw_yes[4] = {0}, kw_no[4] = {0}, nyes = 0, nno = 0;
+        for (int d = 0; d < 16 && node; d++) {
             const OskRecSmnd *n = (const OskRecSmnd *)osk_rec_find(qs->t.smnd, node);
             if (!n) break;
-            for (u32 c = 0; c < n->cond.count && !loc; c++) {
+            for (u32 c = 0; c < n->cond.count; c++) {
                 const OskRecCond *cd = osk_quest_cond_at(qs, n->cond.first + c);
-                if (cd && cd->func == OSK_CF_GET_EVENT_DATA && (cd->param1 & 0xFFFFu) == 0 &&
-                    (cd->param1 >> 16) == ('L' | ('2' << 8)) && cd->op == OSK_COND_EQ && cd->value.f == 1.f &&
-                    osk_q_fdir(qs, cd->param2) == OSK_FOURCC('L', 'C', 'T', 'N'))
+                if (!cd || (cd->flags & OSK_COND_F_OR)) continue;
+                const int is_l2 = cd->func == OSK_CF_GET_EVENT_DATA && (cd->param1 >> 16) == ('L' | ('2' << 8));
+                const int eq1 = cd->op == OSK_COND_EQ && cd->value.f == 1.f, eq0 = cd->op == OSK_COND_EQ && cd->value.f == 0.f;
+                if (is_l2 && (cd->param1 & 0xFFFFu) == 0 && eq1 && osk_q_fdir(qs, cd->param2) == OSK_FOURCC('L', 'C', 'T', 'N') && !loc)
                     loc = cd->param2;
+                else if (is_l2 && (cd->param1 & 0xFFFFu) == 3 && eq1 && nyes < 4) kw_yes[nyes++] = cd->param2;
+                else if (is_l2 && (cd->param1 & 0xFFFFu) == 3 && eq0 && nno < 4) kw_no[nno++] = cd->param2;
+                else if (cd->func == OSK_CF_GET_IN_CURRENT_LOC && eq1 && !within && osk_q_fdir(qs, cd->param1) == OSK_FOURCC('L', 'C', 'T', 'N'))
+                    within = cd->param1;
             }
-            if (n->type == OSK_SM_EVENT) { ev = n->event; break; }
+            if (n->type == OSK_SM_EVENT) { evt = n->event; break; }
             node = n->parent;
         }
-        if (ev != OSK_FOURCC('C', 'L', 'O', 'C') || !loc) continue;
-        const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
-        f32 p[3];
-        u32 w = 0, c = 0;
-        if (!l || !l->marker || !osk_quest_ref_position(qs, l->marker, p, &w, &c)) continue;
-        /* frame 0 as the loop would do it: the player is in its start location first */
-        u32 here = replay_location(g_bot.pos, g_bot.world, g_bot.cell);
-        if (here != g_bot.loc) { osk_quest_player_changed_location(qs, g_bot.loc, here); g_bot.loc = here; }
-        memcpy(g_bot.pos, p, 12);
-        g_bot.world = c ? 0 : w;
-        g_bot.cell = c;
-        g_bot.teleports++;
-        osk_quest_set_player_space(g_bot.world, g_bot.cell);
-        OSK_LOGI("replay: story-manager start of %s: the player arrives in %s (%08x, marker %08x) -- node %08x", osk_quest_edid(qs, quest),
-                 osk_quest_location_name(qs, loc), (unsigned)loc, (unsigned)l->marker, (unsigned)keys[i]);
-        osk_quest_player_changed_location(qs, g_bot.loc, loc);
-        g_bot.loc = loc;
-        if (osk_quest_is_running(qs, quest)) return 1;
+        if (evt != OSK_FOURCC('C', 'L', 'O', 'C')) continue;
+        u32 cand[8], ncand = 0;
+        if (loc) cand[ncand++] = loc;
+        else if (within && qs->t.lctn) {
+            const OskRecTableHeader *lh = (const OskRecTableHeader *)qs->t.lctn;
+            const u32 *lk = (const u32 *)((const u8 *)qs->t.lctn + lh->keys_offset);
+            for (u32 k = 0; k < lh->count && ncand < 8; k++) {
+                const OskRecLctn *c = (const OskRecLctn *)osk_rec_find(qs->t.lctn, lk[k]);
+                if (!c || !c->marker || lk[k] == within || !osk_quest_location_in(qs, lk[k], within)) continue;
+                const u32 *kw = osk_rec_list(qs->t.lctn, c->keywords, 1);
+                int ok = 1;
+                for (u32 y = 0; y < nyes + nno && ok; y++) {
+                    int has = 0;
+                    for (u32 m = 0; m < c->keywords.count; m++) has |= kw[m] == (y < nyes ? kw_yes[y] : kw_no[y - nyes]);
+                    ok = y < nyes ? has : !has;
+                }
+                if (ok) cand[ncand++] = lk[k];
+            }
+        }
+        for (u32 ci = 0; ci < ncand; ci++) { /* (a Habitation without what the quest needs, an inn: the next one) */
+            loc = cand[ci];
+            const OskRecLctn *l = qs->t.lctn ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (!l || !l->marker || !osk_quest_ref_position(qs, l->marker, p, &w, &c)) continue;
+            /* frame 0 as the loop would do it: the player is in its start location first */
+            u32 here = replay_location(g_bot.pos, g_bot.world, g_bot.cell);
+            if (here != g_bot.loc) { osk_quest_player_changed_location(qs, g_bot.loc, here); g_bot.loc = here; }
+            memcpy(g_bot.pos, p, 12);
+            g_bot.world = c ? 0 : w;
+            g_bot.cell = c;
+            g_bot.teleports++;
+            osk_quest_set_player_space(g_bot.world, g_bot.cell);
+            OSK_LOGI("replay: story-manager start of %s: the player arrives in %s (%08x, marker %08x) -- node %08x", osk_quest_edid(qs, quest),
+                     osk_quest_location_name(qs, loc), (unsigned)loc, (unsigned)l->marker, (unsigned)keys[i]);
+            const u32 old = g_bot.loc;
+            osk_quest_player_changed_location(qs, g_bot.loc, loc);
+            g_bot.loc = loc;
+            if (replay_sm_settled(qs, quest)) return 1;
+            /* The node's quest list is tried from a random one on (node flag "random") and the first that starts takes
+             * the event: an earlier quest of the list (BQ01 before BQ02..04) wins every time here. Start the target with
+             * the same CLOC event, as the story manager does when its pick lands on it (event conditions, fill-from-event
+             * aliases). */
+            const OskStoryEvent ev = {OSK_FOURCC('C', 'L', 'O', 'C'), OSK_PLAYER_REF, 0, old, loc, 0, 0, 0};
+            const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+            const OskCondCtx qctx = {.quest = quest, .subject = ev.ref1, .target = ev.ref2, .event = &ev};
+            const int qi = osk_q_index(qs, quest);
+            if (qi < 0 || (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) || !osk_q2_event_fits(qs, qi, &ev)) continue;
+            if (osk_q_start_deferred(qs, quest, &ev) && replay_sm_settled(qs, quest)) return 1;
+        }
     }
     return 0;
 }
@@ -1336,6 +1382,11 @@ static void bot_shop(OskQuestSys *qs, u32 ref) {
 }
 /* T-QUEST8: a line of the next stages asks for ordinary things ("bring me a Daedra heart and troll fat", DA06): what any
  * player can buy or gather (ingredients, misc, potions, soul gems that no script moves); the line's own quest conditions hold */
+/* An enemy nothing hurts yet while the bot has picked what sets the next stage (replay_interact_pick): that first. Arvel
+ * cannot be hurt until his web is cut (MS13 35); hitting him for two minutes was all the bot did. */
+static int bot_setter_first(OskQuestSys *qs, u32 enemy) {
+    return enemy && g_bot.act_ref && g_bot.act_ref != enemy && (osk_quest_actor_protection(qs, enemy) & OSK_QACT_GHOST);
+}
 static int bot_fetch(OskQuestSys *qs, u32 q, s32 st) {
     const int qi = osk_q_index(qs, q);
     int got = 0;
@@ -1359,8 +1410,21 @@ static int bot_fetch(OskQuestSys *qs, u32 q, s32 st) {
             for (u32 c = 0; ok && c < in->cond.count; c++) {
                 const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
                 if (!cd || cd->func != 47 || !(cd->run_on == 1 || cd->run_on == 2) || (cd->op != OSK_COND_EQ && cd->op != 2 && cd->op != 3)) continue;
-                const u32 it = cd->param1, t = osk_q_fdir(qs, it);
-                const s32 need = (s32)cd->value.f + (cd->op == 2), have = osk_q_item_count(qs, OSK_PLAYER_REF, it);
+                /* a form list ("any gift of these", Favor110GiftList): GetItemCount counts all of them; the bot gets the first
+                 * one it could pick up somewhere */
+                u32 it = cd->param1, t = osk_q_fdir(qs, it), nl = 0;
+                const u32 *list = osk_q_flst_entries(qs, it, &nl);
+                s32 have = 0;
+                for (u32 e = 0; list && e < nl; e++) have += osk_q_item_count(qs, OSK_PLAYER_REF, list[e]);
+                for (u32 e = 0; list && e < nl; e++) {
+                    const u32 te = osk_q_fdir(qs, list[e]);
+                    if (te == OSK_FOURCC('I', 'N', 'G', 'R') || te == OSK_FOURCC('A', 'L', 'C', 'H') || te == OSK_FOURCC('M', 'I', 'S', 'C') || te == OSK_FOURCC('S', 'L', 'G', 'M')) {
+                        it = list[e], t = te;
+                        break;
+                    }
+                }
+                if (!list) have = osk_q_item_count(qs, OSK_PLAYER_REF, it);
+                const s32 need = (s32)cd->value.f + (cd->op == 2);
                 if (it == 0xF || need <= 0 || have >= need || need > 20 || (t != OSK_FOURCC('I', 'N', 'G', 'R') && t != OSK_FOURCC('A', 'L', 'C', 'H') &&
                     t != OSK_FOURCC('M', 'I', 'S', 'C') && t != OSK_FOURCC('S', 'L', 'G', 'M')) || osk_script_bindings_find(qs->bind, it)) continue;
                 osk_q_item_add(qs, OSK_PLAYER_REF, it, need - have);
@@ -1599,6 +1663,9 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         u32 w = 0, c = 0;
         if (!osk_quest_ref_position(qs, g_bot.fight, p, &w, &c) || osk_quest_ref_disabled(qs, g_bot.fight) ||
             osk_q_ref_dead(qs, g_bot.fight) || (!g_bot.fight_to_death && !osk_quest_actor_hostile(qs, g_bot.fight))) g_bot.fight = 0;
+        else if (bot_setter_first(qs, g_bot.fight)) {
+            /* on to the setter below */
+        }
         else if ((osk_quest_actor_protection(qs, g_bot.fight) & OSK_QACT_GHOST) && g_bot.fight_t < 120.f) {
             /* T-QUEST8: nothing hurts it yet (MG02's Jyrik until Tolfdir breaks the Eye's hold on him): keep at it */
             if (g_bot.fight_t <= 0.f) OSK_LOGI("replay bot: fights %08x %s, who cannot be hurt", (unsigned)g_bot.fight, osk_quest_ref_name(qs, g_bot.fight));
@@ -1679,7 +1746,7 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
             if (!f || f == 0x14 || osk_quest_ref_disabled(qs, f) || bot_beaten(f)) continue;
             /* T-QUEST8: of a levelled list (the app's pick, not here) with a death the quest waits for: one of the enemies */
             const int levelled = !osk_q_ref_dead(qs, f) && !osk_quest_actor_hostile(qs, f) && bot_is_actor(qs, f) && bot_levelled(qs, f) && bot_death_counts(qs, quest, a[i].id);
-            if (!levelled && !osk_quest_actor_hostile(qs, f)) continue;
+            if ((!levelled && !osk_quest_actor_hostile(qs, f)) || bot_setter_first(qs, f)) continue;
             f32 p[3];
             u32 w = 0, c = 0;
             if (!osk_quest_ref_position(qs, f, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
@@ -1708,7 +1775,8 @@ static void bot_step(OskQuestSys *qs, u32 quest, f32 dt) {
         u32 ncd = osk_quest_ai_directives(qs, cd, 96);
         for (u32 i = 0; i < ncd; i++) {
             const u32 *ct = osk_q_kv(qs, KV_COMBAT, cd[i].ref, 0, 0);
-            if (!ct || *ct != 0x14 || osk_quest_ref_disabled(qs, cd[i].ref) || bot_beaten(cd[i].ref) || !osk_quest_actor_hostile(qs, cd[i].ref)) continue;
+            if (!ct || *ct != 0x14 || osk_quest_ref_disabled(qs, cd[i].ref) || bot_beaten(cd[i].ref) || !osk_quest_actor_hostile(qs, cd[i].ref) ||
+                bot_setter_first(qs, cd[i].ref)) continue;
             f32 p[3];
             u32 w = 0, c = 0;
             if (!osk_quest_ref_position(qs, cd[i].ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
@@ -2291,6 +2359,8 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
                       !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : !strcmp(cause, "death") ? 5 : 0;
             if (!how && !strcmp(cause, "animation") && set[j]->form_kind == OSK_SCR_BK_REFR) how = 2; /* T-QUEST8: used, it waits for its animation (DA07) */
+            if (!how && !strcmp(osk_setters_name(set[j]->func), "ondestructionstagechanged") && set[j]->form_kind != OSK_SCR_BK_OTHER)
+                how = 8; /* something to break (Arvel's web, MS13 35): hit it */
             if (!how) continue;
             if (how == 3 && set[j]->form_kind == OSK_SCR_BK_OTHER && far_ok) {
                 /* T-QUEST6: an OnEquipped / OnRead script on an item the player carries (MQ206 20: read the Elder
@@ -3007,17 +3077,26 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (wq != tq && wst != last_wstage) { last_wstage = wst; still = 0; walk_frames = 0; waited_h = 0.f; g_bot.ntried = g_bot.nway = 0; g_bot.waits = 0; g_bot.napp = 0; }
         /* a scene of the target quest is playing: the game is busy, not stalled */
         int busy_scene = 0;
+        static struct { u32 scene; s32 top; } ph_top[32];
+        int new_top = 0;
         for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
             const OskRecScen *sc = qs->scenes[k].scene && qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, qs->scenes[k].scene) : NULL;
             if (sc && (sc->quest == tq || sc->quest == wq || log_related(sc->quest))) {
                 u32 m = 0;
                 busy_scene = 1;
+                u32 e = 0;
+                while (e < 32 && ph_top[e].scene && ph_top[e].scene != qs->scenes[k].scene) e++;
+                if (e < 32 && !ph_top[e].scene) ph_top[e].scene = qs->scenes[k].scene, ph_top[e].top = -1;
+                if (e < 32 && qs->scenes[k].phase > ph_top[e].top) ph_top[e].top = qs->scenes[k].phase, new_top = 1;
                 while (m < nseen && seen[m] != qs->scenes[k].scene) m++;
                 if (m == nseen && nseen < 64) seen[nseen++] = qs->scenes[k].scene, scene_frames = 0; /* not the one before again: it goes on */
             }
         }
         /* T-QUEST8: a scene that plays over and over (the wedding in Solitude, DB05) is no reason to wait any longer */
         if (st != last_stage || (wq != tq && still == 0 && wst != seen_wst)) scene_frames = 0, nseen = 0, seen_wst = wst;
+        /* (a scene that gets further than it ever got is not one playing over and over: C02's ceremony waits long in its
+         * first phases, then still has fifteen to go; a looping scene only climbs to the same phases again) */
+        if (new_top) scene_frames = 0;
         if (busy_scene && ++scene_frames > 60000u) busy_scene = 0;
         /* an actor of the quest is still walking a package (escort into the keep...): busy, not stalled */
         if (!busy_scene && (osk_q_ai_quest_travelling(qs, tq) || (wq != tq && osk_q_ai_quest_travelling(qs, wq)))) busy_scene = 2;
@@ -3032,8 +3111,9 @@ int osk_replay_run(const OskReplayConfig *rc, OskReplayResult *res) {
         if (rc->bot && g_bot.door_hops != hops_seen) { hops_seen = g_bot.door_hops; walk_frames = 0; }
         if (rc->bot && (g_bot.moved || g_bot.fight) && walk_frames < (g_walk_all ? 3u : 1u) * rc->walk_cap && g_bot.np_frames < 3600) { busy_scene = 1; walk_frames++; }
         if (getenv("OSK_STALL_DEBUG") && (f % 6000) == 0)
-            OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d", (unsigned)f, (unsigned)still, busy_scene,
-                     g_log.related_moved, (unsigned)g_bot.moved, (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)travel_frames, osk_dialogue_active());
+            OSK_LOGI("STALL f %u still %u busy %d related_moved %d moved %u walk %u np %u travel %u dlg %d talking %08x", (unsigned)f, (unsigned)still, busy_scene,
+                     g_log.related_moved, (unsigned)g_bot.moved, (unsigned)walk_frames, (unsigned)g_bot.np_frames, (unsigned)travel_frames, osk_dialogue_active(),
+                     (unsigned)qs->talking);
         if (st != act_stage) act_stage = st, act_n = 0;
         if (rc->bot && g_bot.activations - g_bot.door_hops != acts_seen) { /* doors walked through do not count (MS01: to and fro for ever) */
             acts_seen = g_bot.activations - g_bot.door_hops;

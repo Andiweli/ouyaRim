@@ -284,7 +284,7 @@ u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item) {
 }
 u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime) {
     QLive *l = qs && crime ? osk_q_live_set(qs, victim, OSK_QLIVE_VICTIM, 120.f) : NULL; /* [ASSUMED] as long as they go on about it (IsActorAVictim) */
-    if (l) l->a = attacker;
+    if (l) { l->a = attacker; l->b = (u32)crime; } /* GetCrime: who, and which crime (quest.h crime types) */
     if (qs && crime) osk_q_live_alarm(qs, victim, attacker);
     if (qs && crime && attacker == OSK_PLAYER_REF) osk_q_crime_note(qs, osk_q_crime_faction(qs, victim), 0, 1, OSK_QC_ATTACK);
     return osk_quest_story_send(qs, OSK_FOURCC('A', 'S', 'S', 'U'), victim, attacker, 0, 0, 0, crime, 0);

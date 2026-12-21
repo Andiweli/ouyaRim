@@ -342,8 +342,41 @@ void ig_whiterun(const std::string &data) {
     ig_read_boxes(true);
     dragonsreach();
     dragon_soul();
+    ig_menus_close();
     IG_CHECK(ig_travel(0, 0x165A3, {-380.f, -330.f, -318.f}, 0.f), "back in Dragonsreach");
     ig_idle(60);
+    if (ig_crime().holds[OSK_HOLD_WHITERUN].bounty) { // settle any accidental friendly-fire bounty from the watchtower fight
+        osk_inv_add(osk_inv_player(), 0xF, 500, 0);
+        // Step near a Dragonsreach guard so he approaches promptly instead of interrupting magic() later.
+        for (const OskActorState &a : ig_actors()) {
+            if (a.loaded && !a.dead && osk_quest_is_guard(ig_qs(), a.ref_id)) {
+                ig_stand({a.pos[0], a.pos[1] - 120.f, a.pos[2] + 4.f}, 0.f);
+                break;
+            }
+        }
+        if (ig_until(480, [] { return osk_dialogue_active() || osk_ui_box_active(); })) {
+            if (osk_ui_box_active()) {
+                ig_box_answer(0);
+            } else {
+                for (int t = 0; t < 240 && osk_dialogue_active() && ig_crime().holds[OSK_HOLD_WHITERUN].bounty; t++) {
+                    const OskDialogueView *v = osk_dialogue_view();
+                    if (v->speaking || !v->nchoices) { osk_dialogue_skip(); ig_idle(2); continue; }
+                    u32 pick = 0;
+                    for (u32 k = 0; k < v->nchoices; k++)
+                        if (std::strstr(v->choices[k], "gold") || std::strstr(v->choices[k], "pay")) { pick = k; break; }
+                    osk_dialogue_choose(pick);
+                    ig_idle(10);
+                }
+            }
+            ig_until(600, [] {
+                if (osk_dialogue_active() && osk_dialogue_view()->speaking) osk_dialogue_skip();
+                return ig_crime().holds[OSK_HOLD_WHITERUN].bounty == 0;
+            });
+        }
+        ig_menus_close();
+        ig_idle(30);
+        ig_stand({-380.f, -330.f, -318.f}, 0.f);
+    }
     magic();
     round_trip();
     ig_budget("Whiterun");

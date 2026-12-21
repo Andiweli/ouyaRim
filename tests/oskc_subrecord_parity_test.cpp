@@ -215,6 +215,22 @@ static bool convert_tables(const esm::LoadOrder &lo) {
     return true;
 }
 
+// The placed fixture also gives what destroyed things turn into (doors.osk 'DMDL', from destruction_models).
+static thread_local std::vector<rec::DestModel> t_dmdl;
+static bool convert_placed(const esm::LoadOrder &lo) {
+    t_dmdl = rec::destruction_models(lo);
+    return convert_tables(lo);
+}
+static const rec::DestModel *dmdl(u32 base, u32 stage) {
+    for (const rec::DestModel &m : t_dmdl) if (m.base == base && m.stage == stage) return &m;
+    return nullptr;
+}
+static size_t dmdl_count(u32 base) {
+    size_t n = 0;
+    for (const rec::DestModel &m : t_dmdl) n += m.base == base;
+    return n;
+}
+
 struct Effect { u32 mgef; f32 magnitude; u32 area, duration; };  // ALCH / INGR / SCRL / SPEL / ENCH effect lists
 
 // ---- items ----
@@ -1331,6 +1347,9 @@ static const std::vector<Case> kPlaced = {
                       stage(0x121, 0).explosion == 0xE02 && stage(0x121, 0).debris == 0xE03 && stage(0x121, 0).debris_count == 4),
     T("ACTI", "DMDL", strx(stage(0x121, 0).model) == "meshes/clutter/cracked.nif"),
     T("ACTI", "DSTF", strx(stage(0x121, 0).model) == "meshes/clutter/cracked.nif"),
+    T("ACTI", "DMDL", dmdl(0x121, 0) && dmdl(0x121, 0)->model == "meshes/clutter/cracked.nif" && dmdl_count(0x121) == 1),  // not NotAStage
+    T("ACTI", "DSTD", dmdl(0x121, 0) && dmdl(0x121, 0)->index == 0 && dmdl(0x121, 0)->flags == 1 && dmdl(0x121, 0)->damage_stage == 0),
+    T("ACTI", "DEST", dmdl_count(0x121) == 1),
     T("ACTI", "DMDS", alt_is(0x121, "DMDS", "Crack", 0xE04, 5)),
     T("NPC_", "DEST", row<OskRecDstr>("DSTR", 0x125).health == 90),
     T("NPC_", "DSTD", stage(0x125, 0).health_pct == 30 && stage(0x125, 0).index == 1 && stage(0x125, 0).flags == OSK_DSTS_DESTROY),
@@ -2247,7 +2266,7 @@ int main(int argc, char **argv) {
     threads.emplace_back([] { run("actors", actors_plugin, kActors, convert_tables); });
     threads.emplace_back([] { run("magic", magic_plugin, kMagic, convert_tables); });
     threads.emplace_back([] { run("quests", quests_plugin, kQuests, convert_tables); });
-    threads.emplace_back([] { run("placed", placed_plugin, kPlaced, convert_tables); });
+    threads.emplace_back([] { run("placed", placed_plugin, kPlaced, convert_placed); });
     threads.emplace_back([] { run("ai", ai_plugin, kAi, convert_ai_tables); });
     threads.emplace_back([] { run("menus", ui_plugin, kUi, convert_ui_tables); });
     threads.emplace_back([] { run("environment", env_plugin, kEnv, convert_env); });

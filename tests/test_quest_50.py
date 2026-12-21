@@ -30,13 +30,13 @@ FAST_SINGLE = """
     TG02B TGBan TGTQ02
     DB01Misc
     DA05 DA07intro DA11Intro DA13 DA16
-    MS01 MS02 MS03 MS05 MS07 MS12 MS13
+    MS01 MS02 MS03 MS04 MS05 MS07 MS12 MS13
     T01 T03Intro
     FreeformIvarstead01 FreeformIvarstead02 FreeformIvarstead04 FreeformRiften03 FreeformRiften06 FreeformRiften10
     FreeformRiften21 FreeformStonehillsA FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04
     FreeformWhiterunQuest05 FreeformWinterholdCollegeA
-    Favor104 Favor151 Favor158
-    dunForelhostQST dunFrostflowAbyssQST dunHighGateRuinsQST dunHillgrundsTombQST dunMistwatchQST dunNchuandZelQst
+    Favor104 Favor151 Favor158 Favor204
+    dunDarklightQST dunForelhostQST dunFrostflowAbyssQST dunHighGateRuinsQST dunHillgrundsTombQST dunMistwatchQST dunNchuandZelQst
     dunTrevasWatchQST dunVolunruudQST
 """.split()
 FULL_CHAINS = [

@@ -86,6 +86,7 @@ size_t osk_quest_sys_mem_size(const OskQuestConfig *cfg) {
     return s;
 }
 
+static u32 vm_object_for_class(void *user, u32 form, u32 cls);
 OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (!cfg->vm || !cfg->mem) return NULL;
     size_t need = osk_quest_sys_mem_size(cfg);
@@ -172,6 +173,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     qs->cls_referencealias = osk_script_name(qs->vm, "referencealias");
     qs->cls_locationalias = osk_script_name(qs->vm, "locationalias");
     qs->cls_alias = osk_script_name(qs->vm, "alias");
+    osk_script_set_object_resolver(qs->vm, vm_object_for_class, qs);
     osk_mem_track(OSK_MEM_SCRIPT, 0); /* the block is tracked by its owner */
     osk_q_bind_natives(qs);
     osk_q2_lcrt_build(qs);
@@ -644,12 +646,19 @@ static u32 place_location(const OskQuestSys *qs, const f32 p[3], u32 w, u32 c) {
     if (loc || c || !w) return loc;
     return osk_quest_exterior_location(qs, w, (s32)floorf(p[0] / OSK_CELL_SIZE), (s32)floorf(p[1] / OSK_CELL_SIZE));
 }
-/* Where a reference was placed: its own location (XLCN), else the one of the cell it stands in. Map markers and the
- * location centre markers carry none of their own: without the cell's, no alias asking for "the marker in the same
- * location as ..." ever filled, and no quest with such an alias (the radiant ones, most world encounters) started. */
+/* Where a reference was placed: the location of the cell it was placed in, or its own (XLCN) when that is the more
+ * precise one. XLCN is the persistent location: the town of a unique actor who is at home in a house of it (Ysolda's
+ * says Whiterun, her editor cell is WhiterunYsoldasHouseLocation, as the town's LCUN row has it), so the cell's wins
+ * when it lies within the XLCN; a ref whose XLCN is not around its cell (an exterior ref of a dungeon) keeps the XLCN.
+ * Without the cell's, the Favor quests' "house" (HasSameEditorLocAsRefAlias QuestGiver, LocTypeDwelling) never
+ * filled. Map markers and the location centre markers carry no XLCN: without the cell's, no alias asking for "the
+ * marker in the same location as ..." ever filled, and no quest with such an alias (the radiant ones, most world
+ * encounters) started. */
 u32 osk_q_editor_location(const OskQuestSys *qs, u32 ref) {
     const OskRecRefLoc *l = osk_q_refl(qs, ref);
-    return !l ? 0 : l->location ? l->location : place_location(qs, l->pos, l->world, l->cell);
+    if (!l) return 0;
+    const u32 at = place_location(qs, l->pos, l->world, l->cell);
+    return !l->location ? at : at && osk_quest_location_in(qs, at, l->location) ? at : l->location;
 }
 
 u32 osk_q_ref_location(const OskQuestSys *qs, u32 ref) {
@@ -1941,6 +1950,32 @@ int osk_quest_vm_form_is_a(void *user, u32 form, u16 alias, u32 cls) {
     return 1; /* a native class this table does not list: no way to check */
 }
 #undef FCC
+
+/* The placed reference of a unique actor base: the LCUN / ACUN rows of the locations ({NPC_, ref}). 0 = none. */
+u32 osk_q_unique_ref(const OskQuestSys *qs, u32 npc) {
+    if (!qs->t.lctn || !npc) return 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.lctn;
+    const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
+    for (u32 i = 0; i < h->count; i++) {
+        const u32 *u = osk_rec_list(qs->t.lctn, rows[i].uniques, 2);
+        for (u32 k = 0; u && k < rows[i].uniques.count; k++) if (u[2 * k] == npc && u[2 * k + 1]) return u[2 * k + 1];
+    }
+    return 0;
+}
+/* VMAD value -> property (osk_script_set_object_resolver): a unique ActorBase in a property of a reference class (Actor,
+ * ObjectReference, or a script attached to that actor base) is the unique actor's reference, as the game fills it.
+ * Only bound at attach time (a base form in such a property is rare: the scan is not per frame). */
+static u32 vm_object_for_class(void *user, u32 form, u32 cls) {
+    const OskQuestSys *qs = (const OskQuestSys *)user;
+    if (!qs->t.npc || osk_q_fdir(qs, form) != OSK_FOURCC('N', 'P', 'C', '_')) return 0;
+    const OskRecNpc *n = (const OskRecNpc *)osk_rec_find(qs->t.npc, form);
+    if (!n || !(n->acbs_flags & 0x20)) return 0; /* ACBS unique */
+    if (cls != qs->cls_actor && cls != qs->cls_objectreference) {
+        const char *cn = osk_script_name_str(qs->vm, cls);
+        if (!cn || osk_name_ieq(cn, "actorbase") || osk_name_ieq(cn, "form") || !qs->bind || !osk_script_bindings_find(qs->bind, form)) return 0;
+    }
+    return osk_q_unique_ref(qs, form);
+}
 
 int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 alias) {
     OskQuestSys *qs = ((OskQuestVmUser *)user)->sys;

@@ -9,6 +9,9 @@
 #include <osk/pak.h>
 
 using namespace osk;
+#ifndef CHECK_EQ
+#define CHECK_EQ(a, b) CHECK((a) == (b))
+#endif
 namespace esm = osk::esm;
 
 static Bytes bodt(u32 biped) { return cat({pod(biped), pod((u32)0), pod((u32)0)}); }
@@ -88,6 +91,99 @@ static const world::Payload *find(const std::vector<world::Payload> &v, u64 key)
 static u64 rtab(u32 f) { return osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, f, 0); }
 static u64 mesh_key(const u32 *e) { return (u64)e[0] | ((u64)e[1] << 32); }
 
+// ---- levelled actors: the pick at the placement's level (encounter zone, XLCM, GMST multipliers), the 'LVLN' / 'ALVL' tables ----
+static Bytes lvlo(u16 level, u32 form) { return sub("LVLO", cat({pod(level), pod((u16)0), pod(form), pod((u16)1), pod((u16)0)})); }
+static Bytes npc_t(u32 fid, const char *edid, u32 tplt) {
+    Bytes b = cat({sub("EDID", zs(edid)), sub("ACBS", acbs(0, tplt ? 0x1 : 0))});
+    if (tplt) b = cat({b, sub("TPLT", pod(tplt))});
+    return record("NPC_", 0, fid, b);
+}
+static Bytes eczn(u32 fid, s8 min, u8 flags, s8 max) {
+    Bytes d(12, 0);
+    d[9] = (u8)min, d[10] = flags, d[11] = (u8)max;
+    return record("ECZN", 0, fid, sub("DATA", d));
+}
+static Bytes icell_with(u32 fid, u32 zone, const Bytes &achrs) {
+    Bytes body = cat({sub("DATA", pod((u16)0x1))});
+    if (zone) body = cat({body, sub("XEZN", pod(zone))});
+    return cat({record("CELL", 0, fid, body), group(fid, esm::GRP_CELL_CHILDREN, group(fid, esm::GRP_CELL_TEMPORARY, achrs))});
+}
+static Bytes make_levelled_plugin() {
+    const u32 WOLF = 0xC10, BEAR = 0xC11, SABRE = 0xC12;
+    Bytes npcs = cat({npc_t(WOLF, "Wolf", 0), npc_t(BEAR, "Bear", 0), npc_t(SABRE, "Sabre", 0),
+                      npc_t(0xC20, "EncZoned", 0xB20), npc_t(0xC21, "EncAllLevels", 0xB21), npc_t(0xC22, "EncNoZone", 0xB20),
+                      npc_t(0xC23, "EncMatchPC", 0xB20), npc_t(0xC24, "EncHard", 0xB20), npc_t(0xC25, "EncNested", 0xB22)});
+    Bytes lvln = cat({record("LVLN", 0, 0xB20, cat({sub("LVLF", pod((u8)0)), lvlo(1, WOLF), lvlo(6, BEAR), lvlo(12, SABRE)})),
+                      record("LVLN", 0, 0xB21, cat({sub("LVLF", pod((u8)1)), sub("LVLD", pod((u8)5)), lvlo(1, WOLF), lvlo(1, BEAR), lvlo(20, SABRE)})),
+                      record("LVLN", 0, 0xB22, cat({sub("LVLF", pod((u8)0)), lvlo(3, 0xB20), lvlo(30, SABRE)}))}); // nested: none <= 1: the lowest
+    Bytes zones = cat({eczn(0x900, 10, 0, 0), eczn(0x901, 10, 2, 0)});
+    Bytes gmst = record("GMST", 0, 0x950, cat({sub("EDID", zs("fLeveledActorMultHard")), sub("DATA", pod(1.5f))}));
+    Bytes hard = record("ACHR", 0, 0xE14, cat({sub("NAME", pod((u32)0xC24)), sub("DATA", floats({0, 0, 0, 0, 0, 0})), sub("XLCM", pod((u32)2))}));
+    Bytes cells = group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, cat({
+        icell_with(0x810, 0x900, cat({achr(0xE10, 0, 0xC20, {0, 0, 0, 0, 0, 0}), hard})),
+        icell_with(0x811, 0, cat({achr(0xE11, 0, 0xC21, {0, 0, 0, 0, 0, 0}), achr(0xE12, 0, 0xC22, {0, 0, 0, 0, 0, 0}),
+                                  achr(0xE15, 0, 0xC25, {0, 0, 0, 0, 0, 0})})),
+        icell_with(0x812, 0x901, achr(0xE13, 0, 0xC23, {0, 0, 0, 0, 0, 0}))}))));
+    return cat({tes4(esm::REC_MASTER, {}), group(label_tag("GMST"), 0, gmst), group(label_tag("ECZN"), 0, zones),
+                group(label_tag("LVLN"), 0, lvln), group(label_tag("NPC_"), 0, npcs), cells});
+}
+static u32 traits_of(const std::vector<world::Payload> &v, u32 base) {
+    const world::Payload *npca = find(v, rtab(OSK_FOURCC('N', 'P', 'C', 'A')));
+    const OskRecNpcLook *L = npca ? (const OskRecNpcLook *)osk_rec_find(npca->bytes.data(), base) : nullptr;
+    return L ? L->traits_npc : 0;
+}
+static void test_levelled() {
+    // the chooser alone
+    const u32 e[] = {1, 0xA, 1, 6, 0xB, 1, 6, 0xC, 2, 12, 0xD, 1}; // level, form, count
+    for (u32 seed = 0; seed < 8; seed++) {
+        CHECK(e[osk_lvln_choose(e, 4, 0, 1, seed) * 3 + 1] == 0xA);
+        const u32 at7 = e[osk_lvln_choose(e, 4, 0, 7, seed) * 3 + 1];
+        CHECK(at7 == 0xB || at7 == 0xC); // the highest level at or below 7: either of the two
+        CHECK(e[osk_lvln_choose(e, 4, 0, 99, seed) * 3 + 1] == 0xD);
+        CHECK(e[osk_lvln_choose(e + 3, 3, 0, 1, seed) * 3 + 4] != 0xD); // none <= 1: the lowest (6)
+        CHECK(e[osk_lvln_choose(e, 4, OSK_LVLF_ALL_LEVELS, 7, seed) * 3 + 1] != 0xD);
+    }
+    bool a_b = false, b_c = false;
+    for (u32 seed = 0; seed < 64; seed++) {
+        const u32 f = e[osk_lvln_choose(e, 4, OSK_LVLF_ALL_LEVELS, 7, seed) * 3 + 1];
+        a_b |= f == 0xA, b_c |= f == 0xB || f == 0xC;
+    }
+    CHECK(a_b && b_c && osk_lvln_choose(e, 0, 0, 1, 0) == -1);
+    OskRecActorLevel lv{};
+    lv.zone_min = 10, lv.zone_max = 20, lv.mult = 1.f;
+    CHECK(osk_actor_level(&lv, 1) == 10 && osk_actor_level(&lv, 15) == 15 && osk_actor_level(&lv, 40) == 20);
+    lv.zone_flags = 2, lv.mult = 0.33f;
+    CHECK(osk_actor_level(&lv, 1) == 1 && osk_actor_level(&lv, 30) == 7);
+
+    esm::LoadOrder lo;
+    lo.add_bytes("Lev.esm", make_levelled_plugin());
+    std::string err;
+    CHECK(lo.build(&err));
+    for (u32 pc : {1u, 30u}) {
+        actors::Result res;
+        CHECK(actors::convert_actors(lo, nullptr, {}, res, pc));
+        const world::Payload *alvl = find(res.payloads, rtab(OSK_FOURCC('A', 'L', 'V', 'L')));
+        CHECK(alvl != nullptr && !find(res.payloads, rtab(OSK_FOURCC('L', 'V', 'L', 'N')))); // records.osk has the lists
+        if (!alvl) return;
+        // a new game (pc 1): the zone's minimum (10) picks the bear; outside any zone the wolf; a zone that matches a
+        // player below its minimum the wolf; hard (x1.5 = 15) the sabre cat; "all levels" never the level 20 sabre cat
+        CHECK_EQ(traits_of(res.payloads, 0xC20), pc == 1 ? 0xC11u : 0xC12u);
+        CHECK_EQ(traits_of(res.payloads, 0xC22), pc == 1 ? 0xC10u : 0xC12u);
+        CHECK_EQ(traits_of(res.payloads, 0xC23), pc == 1 ? 0xC10u : 0xC12u);
+        CHECK_EQ(traits_of(res.payloads, 0xC24), 0xC12u);
+        const u32 all = traits_of(res.payloads, 0xC21);
+        CHECK(pc == 30 ? all == 0xC10 || all == 0xC11 || all == 0xC12 : all == 0xC10 || all == 0xC11);
+        CHECK_EQ(traits_of(res.payloads, 0xC25), pc == 1 ? 0xC10u : 0xC12u); // nested list, below every entry: the lowest
+        const OskRecActorLevel *z = (const OskRecActorLevel *)osk_rec_find(alvl->bytes.data(), 0xE10);
+        const OskRecActorLevel *h = (const OskRecActorLevel *)osk_rec_find(alvl->bytes.data(), 0xE14);
+        const OskRecActorLevel *n = (const OskRecActorLevel *)osk_rec_find(alvl->bytes.data(), 0xE12);
+        CHECK(z && h && n && ((const OskRecTableHeader *)alvl->bytes.data())->count == 6);
+        if (z) CHECK(z->list == 0xB20 && z->zone == 0x900 && z->zone_min == 10 && z->modifier == 0xFF && z->level == (pc == 1 ? 10u : 30u));
+        if (h) CHECK(h->modifier == 2 && std::fabs(h->mult - 1.5f) < 1e-6f && h->level == (pc == 1 ? 15u : 45u) && osk_actor_level(h, pc) == h->level);
+        if (n) CHECK(n->zone == 0 && n->level == pc);
+    }
+}
+
 int main() {
     esm::LoadOrder lo;
     lo.add_bytes("Base.esm", make_plugin());
@@ -155,6 +251,7 @@ int main() {
     }
     CHECK(T && T->skin_color[3] == 1 && T->hair_color[0] == 0x30);
     CHECK(res.meshes_needed.size() == 6 + 4); /* + the four beheading gore meshes */
+    test_levelled();
     std::printf("oskc_actor_test: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

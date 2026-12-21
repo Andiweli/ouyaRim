@@ -131,6 +131,8 @@ typedef struct Native {
 
 struct OskScriptVM {
     OskScriptConfig cfg;
+    OskScriptObjectForClassFn obj_for_class;
+    void *obj_for_class_user;
     const OskScrIndexHeader *ix;
     const u8 *ixb;
     OskHeap *heap;
@@ -168,6 +170,7 @@ struct OskScriptVM {
     double game_hours;  /* T-QUEST2: game clock for game-time timers (osk_script_set_game_hours) */
     OskScriptStats st;
     u32 err_logged, defects_logged;
+    u32 defect_site[32]; /* the places a defect of the data was logged from: each one once (a spell cast all day says it once) */
     const char *err_kind[16];
     u32 err_kind_n[16];
     void (*trace)(void *, u32, u32, u32);
@@ -834,6 +837,10 @@ OskResult osk_script_instance_set_property(OskScriptVM *vm, OskScriptInst h, u32
     const OskScrTypeRef *t = typeref(owner, p->type);
     if (t->type == OSK_SCR_T_FLOAT && v.type == OSK_SCR_T_INT) v = osk_script_float((f32)v.v.i);
     if (t->type == OSK_SCR_T_INT && v.type == OSK_SCR_T_FLOAT) v = osk_script_int((s32)v.v.f);
+    if (t->type == OSK_SCR_T_OBJECT && v.type == OSK_SCR_T_OBJECT && v.v.u && !v.aux && vm->obj_for_class) {
+        const u32 f = vm->obj_for_class(vm->obj_for_class_user, v.v.u, t->class_name);
+        if (f) v.v.u = f;
+    }
     if (none_why(v) == NONE_UNBOUND) { /* the data says None: for good only if no function sets it */
         const u32 *set = slots_written(vm, in->cls);
         if (!set || (set[p->var_slot >> 5] >> (p->var_slot & 31) & 1)) v.elem = NONE_PLAIN;
@@ -1072,8 +1079,11 @@ static OskScriptValue rt_error_recv(OskScriptVM *vm, const Stack *st, const Fram
     const int data = why != NONE_PLAIN, skip = !data && local_skipped(vm, fr, st->regs, w), local = !data && !skip && local_never_set(fr, w);
     if (!local && !data && !skip) { rt_error(vm, fr, what, name); return osk_script_none(); }
     vm->st.script_defects++;
-    if (vm->defects_logged < 32) {
-        vm->defects_logged++;
+    const u32 site = (fr->cls->name * 2654435761u) ^ (fr->fn->name * 40503u) ^ fr->pc;
+    int seen = 0;
+    for (u32 i = 0; i < vm->defects_logged && !seen; i++) seen = vm->defect_site[i] == site;
+    if (!seen && vm->defects_logged < 32) {
+        vm->defect_site[vm->defects_logged++] = site;
         char b[96];
         if (local) snprintf(b, sizeof b, "through local %u that the function never assigns", (unsigned)OSK_SCR_OPERAND_INDEX(w));
         else snprintf(b, sizeof b, "%s", skip ? "through a local set only when a property has a value the data leaves out"
@@ -2003,6 +2013,12 @@ static u32 process_deferred(OskScriptVM *vm, u64 t0, u32 budget_us) {
         ran++;
     }
     return ran;
+}
+
+void osk_script_set_object_resolver(OskScriptVM *vm, OskScriptObjectForClassFn fn, void *user) {
+    if (!vm) return;
+    vm->obj_for_class = fn;
+    vm->obj_for_class_user = user;
 }
 
 void osk_script_set_async_classes(OskScriptVM *vm, int on) {

@@ -973,7 +973,11 @@ static void test_audit_fixes() {
         o.parent = "Form";
         o.vars = {{"Int[]", "::BigArr_var", None()}, {"Int", "::Sentinel_var", N(0)}, {"Int", "ticks", N(0)},
                   {"Int", "ov_add", N(0)}, {"Int", "ov_sub", N(0)}, {"Int", "ov_mul", N(0)}, {"Int", "ov_neg", N(0)},
-                  {"Int", "call_res", N(0)}, {"Int", "wait_done", N(0)}};
+                  {"Int", "call_res", N(0)}, {"Int", "wait_done", N(0)}, {"Actor", "::Who_var", None()}};
+        {
+            Prop p; p.type = "Actor"; p.name = "Who"; p.flags = 7; p.autovar = "::Who_var";
+            o.props.push_back(p);
+        }
         {
             Prop p; p.type = "Int[]"; p.name = "BigArr"; p.flags = 7; p.autovar = "::BigArr_var";
             o.props.push_back(p);
@@ -1132,6 +1136,30 @@ static void test_audit_fixes() {
         OskScriptValue *ad2 = osk_script_array_data(vm2, a2, &alen2);
         CHECK(ad2 && alen2 == 200 && ad2[0].v.i == 7 && ad2[199].v.i == 199 * 3 + 7);
         osk_script_vm_destroy(vm2);
+    }
+
+    // 2b. The object resolver: a property the data fills with a form of another kind than the property's class (an
+    //     ActorBase in an Actor property: a unique NPC_'s reference) gets what the host maps it to; the rest is kept.
+    {
+        auto [vm, mem] = make_vm();
+        static u32 s_cls_seen;
+        s_cls_seen = 0;
+        const u32 actor_cls = osk_script_name(vm, "Actor");
+        osk_script_set_object_resolver(vm, [](void *u, u32 form, u32 cls) -> u32 {
+            s_cls_seen = cls;
+            return form == 0x500 && cls == *(const u32 *)u ? 0x600u : 0u;
+        }, (void *)&actor_cls);
+        OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        OskScriptValue r{};
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Who"), osk_script_obj(0x500, 0)) == OSK_OK);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "::Who_var"), &r) == OSK_OK && r.v.u == 0x600 && s_cls_seen == actor_cls);
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Who"), osk_script_obj(0x501, 0)) == OSK_OK);
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "::Who_var"), &r) == OSK_OK && r.v.u == 0x501);
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Who"), osk_script_obj(0x500, 3)) == OSK_OK); // an alias: kept
+        CHECK(osk_script_instance_get_var(vm, in, osk_script_name(vm, "::Who_var"), &r) == OSK_OK && r.v.u == 0x500 && r.aux == 3);
+        s_cls_seen = 0;
+        CHECK(osk_script_instance_set_property(vm, in, osk_script_name(vm, "Sentinel"), osk_script_int(5)) == OSK_OK && s_cls_seen == 0);
+        osk_script_vm_destroy(vm);
     }
 
     // 3. Item 9: Loop cap on backward OP_JMPT and OP_JMPF

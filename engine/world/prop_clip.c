@@ -89,7 +89,7 @@ static int has_any(const char *s, const char *const *w) {
 }
 /* Words every class reads the same way. "up" / "down" are not among them: a gate goes up to open, a lever down. */
 static const char *const kBack[] = {"close", "shut", "reset", "backward", "deactivate", "unpull", NULL};
-static const char *const kThere[] = {"open", "pull", "forward", "play", "activate", "trigger", NULL};
+static const char *const kThere[] = {"open", "pull", "forward", "play", "activate", "trigger", "break", NULL};
 static const char *const kTurn[] = {"rotate", "turn", "spin", "stage", "cycle", NULL};
 static const char *const kUp[] = {"raise", "up", NULL};
 static const char *const kDown[] = {"lower", "down", NULL};

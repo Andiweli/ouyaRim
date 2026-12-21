@@ -119,6 +119,9 @@ void osk_q_live_alarm(OskQuestSys *qs, u32 who, u32 criminal) {
     QLive *l = who && who != OSK_PLAYER_REF ? osk_q_live_set(qs, who, OSK_QLIVE_ALARMED, ALARM_S) : NULL;
     if (l) l->a = criminal;
 }
+void osk_quest_set_alarmed(OskQuestSys *qs, u32 actor, u32 criminal) {
+    if (qs) osk_q_live_alarm(qs, actor, criminal);
+}
 #define WARN_S 60.f /* [ASSUMED] a warning older than that is forgotten */
 int osk_quest_trespass_level(OskQuestSys *qs, u32 warner) {
     const QLive *l = qs ? osk_q_live(qs, warner, OSK_QLIVE_WARNS) : NULL;

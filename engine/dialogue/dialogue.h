@@ -47,6 +47,9 @@ typedef struct OskDialogueConfig {
      * the INFO answering. The speech skill gain is the line's script (FavorDialogueScript); do not give it again.
      * What it leads to (bribed, gift, favour, investment, brawl) is OskQuestCallbacks.service. Optional. */
     void (*speech_check)(void *user, int kind, int passed, u32 speaker, u32 info);
+    /* The player's bounty with the hold whose law `speaker` keeps (its crime faction): the text tag <CrimeGold> of the
+     * guards' lines ("I'll pay off my bounty. (<CrimeGold> gold)"). Optional; unset, the tag stays as it is. */
+    s32 (*crime_gold)(void *user, u32 speaker);
 } OskDialogueConfig;
 
 /* A line that tries to talk somebody round. Skyrim rolls no dice: persuading works at a Speech skill (the globals
@@ -114,6 +117,11 @@ int osk_dialogue_begin(u32 actor);
 /* Starts a conversation with `actor` opening on `topic` (Force Greet); falls back to osk_dialogue_begin when no INFO
  * of the topic passes for the actor. */
 int osk_dialogue_begin_topic(u32 actor, u32 topic);
+/* The speaker walks up and speaks first, as an arresting guard does: only the starting topic of a blocking branch (DLBR
+ * flag 0x2) that is a force greet ('PFGT': DialogueCrimeGuards' DGCrimeForcegreet "Wait... I know you.", its conditions
+ * GetAlarmed / GetCrimeGold ..) with a line that passes for the actor opens it, by quest and topic priority. Returns 0 and changes nothing when there is none (no such data: the caller
+ * has its own way). */
+int osk_dialogue_force_greet(u32 actor);
 /* Q3: where the player hears from (feet position; world = exterior worldspace or 0, cell = interior or 0). Until it
  * is called every scene line counts as heard (tools without a world). */
 void osk_dialogue_set_listener(const f32 pos[3], u32 world, u32 cell);

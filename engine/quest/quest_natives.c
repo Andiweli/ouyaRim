@@ -1,6 +1,7 @@
 /* Papyrus natives backed by the quest runtime (CENSUS.md priority 1 + presentation no-ops). Owner: Q1.
  * Receivers: quests are (quest form, 0); aliases are (quest form, alias id + 1); everything else is a form id. */
 #include "game/stats.h"
+#include "game/rec_lookup.h"
 #include "core/fidelity.h"
 #include "quest/quest_internal.h"
 
@@ -1069,6 +1070,9 @@ static int faction_rank(OskQuestSys *qs, u32 actor, u32 faction) {
     return -2; /* not a member */
 }
 int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction) { return faction_rank(qs, actor, faction); }
+int osk_quest_is_guard(const OskQuestSys *qs, u32 actor_ref) {
+    return qs && actor_ref && faction_rank((OskQuestSys *)qs, actor_ref, osk_rec_dobj(OSK_DOBJ_GUARD_FACTION)) >= 0;
+}
 u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag) {
     const OskRecNpc *n = base && qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, base) : NULL;
     for (int d = 0; n && d < 8 && n->template_form && (n->template_flags & tpl_flag); d++) {

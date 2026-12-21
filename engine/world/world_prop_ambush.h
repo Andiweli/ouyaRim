@@ -63,6 +63,16 @@ static const OskPropAmbush kOskPropAmbush[] = {
     {"character", 0x00045D99u, "webidlebreathing", "webidleexit", 2.6667f, OSK_AMB_WAY(kWay_webidleexit), 0.f}, /* WebFurnitureMarker */
 };
 
+/* Clips of the same waits that no row starts itself: the drop between the idle and the way out of a ceiling pod or web
+ * (the behaviour graphs play them when the creature falls from its furniture). osk-anim converts them with the rows'
+ * (tools/oskc/anim_build.cpp anim_builtin_lines), so that every clip a wait can come to is in the paks. */
+static const struct { const char *actor, *clip; } kOskPropAmbushMore[] = {
+    {"falmer", "podexitfalling"}, {"falmer", "podexitland"},
+    {"frostbitespider", "fspidertrapfall"}, {"frostbitespider", "fspidertraplanding"},
+};
+#define OSK_PROP_AMBUSH_ROWS (sizeof kOskPropAmbush / sizeof kOskPropAmbush[0])
+#define OSK_PROP_AMBUSH_MORE (sizeof kOskPropAmbushMore / sizeof kOskPropAmbushMore[0])
+
 static inline const OskPropAmbush *osk_prop_ambush_find(const char *skeleton, u32 furniture, f32 scale) {
     const char *at = skeleton ? strstr(skeleton, "actors/") : NULL;
     for (u32 i = 0; at && i < sizeof kOskPropAmbush / sizeof kOskPropAmbush[0]; i++) {

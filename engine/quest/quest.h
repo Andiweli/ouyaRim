@@ -303,6 +303,11 @@ u32 osk_quest_story_crime_gold(OskQuestSys *qs, u32 victim, u32 criminal, u32 fa
  * 'ADCR'. set: the bounty was paid, forgiven or served elsewhere (0 also settles murder / attack for GetPCFactionMurder..). */
 u32 osk_quest_crime_gold(OskQuestSys *qs, u32 victim, u32 criminal, u32 faction, s32 gold, int violent, s32 crime);
 void osk_quest_set_crime_gold(OskQuestSys *qs, u32 faction, int violent, s32 gold);
+/* IsGuard / Actor.IsGuard: the actor is a member (rank >= 0) of the Guard Faction default object ('DOBJ' GFAC, vanilla
+ * 0x86EEE) - the faction TESV.exe tests (Actor::IsGuard). Faction data only, never the name; 0 for 0 / no such actor. */
+int osk_quest_is_guard(const OskQuestSys *qs, u32 actor_ref);
+/* Marks an actor as alarmed about `criminal` (GetAlarmed condition, used during guard arrest force-greet). */
+void osk_quest_set_alarmed(OskQuestSys *qs, u32 actor, u32 criminal);
 u32 osk_quest_story_bribe(OskQuestSys *qs, u32 actor, s32 gold);                                           /* 'BRIB' */
 u32 osk_quest_story_intimidate(OskQuestSys *qs, u32 actor);                                                /* 'INTM' */
 u32 osk_quest_story_flatter(OskQuestSys *qs, u32 actor);                                                   /* 'FLAT' */

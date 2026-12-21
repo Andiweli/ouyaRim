@@ -451,8 +451,9 @@ typedef struct Remember { u32 ref; f32 pos[3], heading; } Remember;
 static struct {
     int ok;
     OskActorConfig cfg;
-    void *achr, *npca, *actc, *actc_int, *pack, *asch, *ador, *atta, *aobj;
-    u32 achr_size, npca_size, actc_size, actc_int_size, pack_size, asch_size, ador_size, atta_size, aobj_size;
+    void *achr, *npca, *actc, *actc_int, *pack, *asch, *ador, *atta, *aobj, *alvl, *lvln;
+    u32 achr_size, npca_size, actc_size, actc_int_size, pack_size, asch_size, ador_size, atta_size, aobj_size, alvl_size, lvln_size;
+    u32 player_level;              /* player level for ALVL leveled-enemy scaling (<=1: converter pick) */
     u32 actc_world;                /* world the loaded 'actc' belongs to */
     OskSchedTables sched;
     OskSimActor *sims;             /* one per 'ASCH' row, same order (sorted by ACHR id) */
@@ -2086,6 +2087,26 @@ static int arm_kind_of(u32 bone_hash) {
     for (int i = 0; i < 6; i++) if (h[i] == bone_hash) return i < 4 ? AK_1H : i == 4 ? AK_2H : AK_BOW;
     return AK_NONE;
 }
+static u32 resolve_leveled_npc(u32 ref_id, u32 fallback_npc) {
+    if (!G.alvl || !G.lvln || G.player_level <= 1u) return fallback_npc;
+    const OskRecActorLevel *al = (const OskRecActorLevel *)osk_rec_find(G.alvl, ref_id);
+    if (!al || !al->list) return fallback_npc;
+    const u32 lv = osk_actor_level(al, G.player_level);
+    u32 cur = al->list, seed = ref_id ^ 0x9E3779B9u;
+    for (int depth = 0; cur && depth < 8; depth++) {
+        const OskRecLvl *ll = (const OskRecLvl *)osk_rec_find(G.lvln, cur);
+        if (!ll) {
+            return look_row(cur) ? cur : fallback_npc;
+        }
+        const u32 *ent = (const u32 *)osk_rec_list(G.lvln, ll->entries, 3u);
+        if (!ent || !ll->entries.count) break;
+        const int idx = osk_lvln_choose(ent, ll->entries.count, ll->flags, lv, seed);
+        if (idx < 0) break;
+        cur = ent[(u32)idx * 3u + 1u];
+        seed = seed * 1664525u + 1013904223u;
+    }
+    return fallback_npc;
+}
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, int set,
                        const OskCollisionWorld *col) {
     OskAnimMat34 *model = a->model;
@@ -2377,6 +2398,11 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
     u32 spawned = 0;
     for (u32 i = 0; i < nc && spawned < 4; i++) { /* at most 4 spawns per frame (mesh acquire + skin reads) */
         const OskRecActorRef *r = achr_row(cand[i].id);
+        OskRecActorRef leveled;
+        if (r && G.player_level > 1u && G.alvl && G.lvln) {
+            const u32 picked = resolve_leveled_npc(cand[i].id, r->npc);
+            if (picked != r->npc) { leveled = *r; leveled.npc = picked; r = &leveled; }
+        }
         const OskRecNpcLook *L = r ? look_row(r->npc) : NULL;
         if (!L) continue;
         int set = set_for(L->skeleton_hkx_key, 0);
@@ -5060,6 +5086,8 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
     }
     G.achr = load_payload(rtab(OSK_FOURCC('A', 'C', 'H', 'R')), &G.achr_size);
     G.npca = load_payload(rtab(OSK_FOURCC('N', 'P', 'C', 'A')), &G.npca_size);
+    G.alvl = load_payload(rtab(OSK_FOURCC('A', 'L', 'V', 'L')), &G.alvl_size);
+    G.lvln = G.alvl ? load_payload(rtab(OSK_FOURCC('L', 'V', 'L', 'N')), &G.lvln_size) : NULL;
     G.actc = load_actc(cfg->world_form_id, &G.actc_size);
     G.actc_world = G.actc ? cfg->world_form_id : 0;
     G.actc_int = load_actc(0, &G.actc_int_size);
@@ -5193,7 +5221,7 @@ void osk_actors_shutdown(void) {
             if (G.actors[i].active) actor_release(&G.actors[i]);
     }
     for (u32 i = 0; i < G.set_count; i++) set_free_clips(&G.sets[i]);
-    free(G.achr); free(G.npca); free(G.actc); free(G.actc_int);
+    free(G.achr); free(G.npca); free(G.alvl); free(G.lvln); free(G.actc); free(G.actc_int);
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.aobj); free(G.sims);
     furn_cancel_pending(1); /* T-P3: wait for in-flight clip reads (their callbacks write into G.sets[].furn) */
     furn_unload_all();
@@ -5210,6 +5238,9 @@ void osk_actors_set_game_time(f32 hour, u32 day) {
     G.hour = hour;
     G.day = day;
     G.dow = (int)((day + (u32)G.cfg.start_day_of_week) % 7u);
+}
+void osk_actors_set_player_level(u32 level) {
+    G.player_level = level ? level : 1u;
 }
 
 void osk_actors_set_location(u32 world, u32 interior_cell) {

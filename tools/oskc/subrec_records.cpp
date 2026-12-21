@@ -183,6 +183,35 @@ std::string first_script(const Subrecord &s) {
 
 }  // namespace
 
+std::vector<DestModel> destruction_models(const esm::LoadOrder &lo) {
+    std::vector<DestModel> out;
+    RecordData d;
+    for (const Record &r : lo.records()) {
+        if (r.type == tag("REFR") || r.type == tag("ACHR") || r.type == tag("CELL") || r.type == tag("NAVM") ||
+            r.type == tag("LAND") || r.type == tag("INFO") || r.type == tag("DIAL"))
+            continue;
+        if (lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d) || !d.find(tag("DEST"))) continue;
+        u32 stages = 0;
+        bool in_stage = false;
+        DestModel at{};
+        for (const Subrecord &s : d.subs()) {
+            if (s.type == tag("DSTD") && s.size >= 4) {
+                at = DestModel{r.form_id, stages++, s.data[1], s.data[3], s.data[2], {}};
+                in_stage = true;
+            } else if (s.type == tag("DSTF")) {
+                in_stage = false;
+            } else if (s.type == tag("DMDL") && in_stage) {
+                std::string m = text(s);
+                if (m.empty()) continue;
+                at.model = esm::normalize_asset_path(m, "meshes/");
+                out.push_back(at);
+                in_stage = false; // one model a stage
+            }
+        }
+    }
+    return out;
+}
+
 void convert_subrecord_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector<world::Payload> &out,
                               std::map<std::string, int> &counts, std::string &report) {
     const u32 T_PGRE = tag("PGRE"), T_PHZD = tag("PHZD"), T_QUST = tag("QUST"), T_CELL = tag("CELL"), T_REFR = tag("REFR"),

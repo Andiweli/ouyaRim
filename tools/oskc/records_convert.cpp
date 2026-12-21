@@ -1534,7 +1534,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     pool(fourcc("EDST"), "records:EDST", c.edst);
     pool(fourcc("STRL"), "records:STRL", c.strl);
     // F3: actor placements + resolved appearance (tools/oskc/actor_records.cpp)
-    actors::convert_actors(lo, st, opt.archive_files, out.actors);
+    actors::convert_actors(lo, st, opt.archive_files, out.actors, opt.pc_level);
     // F4: AI packages, schedules, door links, weapon attachments (tools/oskc/package_records.cpp)
     packages::convert_packages(lo, out.actors, out.actors.static_meshes_needed);
     props::convert_props(opt.archive_files, opt.read_file, anio_models, out.actors);

@@ -261,6 +261,11 @@ void osk_script_reset(OskScriptVM *vm);
 /* T-P4: async class loading on/off (needs OskScriptConfig.class_request; off = every load is synchronous, the
  * behaviour before T-P4). Turn it on after init (start-game quests load synchronously). */
 void osk_script_set_async_classes(OskScriptVM *vm, int on);
+/* Optional: the object a VMAD (data) value stands for in a property of class class_name_id; 0 = the value itself. The
+ * game fills an Actor / ObjectReference property that the data gives a unique ActorBase with that actor's reference
+ * (dunDarklightQST's stage 16 trigger waits for "TriggerActor" = Illia's NPC_ record). Set by the quest system. */
+typedef u32 (*OskScriptObjectForClassFn)(void *user, u32 form_id, u32 class_name_id);
+void osk_script_set_object_resolver(OskScriptVM *vm, OskScriptObjectForClassFn fn, void *user);
 /* T-P4: runs every queued engine call now, loading their classes synchronously, and wakes threads suspended on
  * classes. Called by osk_script_save; returns the number of calls run. */
 u32 osk_script_flush_deferred(OskScriptVM *vm);

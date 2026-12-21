@@ -45,6 +45,33 @@ static bool use(u32 ref, const char *what) {
     return on;
 }
 
+// Where one who pulls a lever stands: right before it, on the side it faces (+Y of its placement), not wherever else the
+// crosshair would find it from (ig_approach may settle 180 units off, under the line of the darts that are aimed at the lever).
+static bool use_at_front(u32 ref, const char *what) {
+    IgV3 at;
+    const OskWorldCell *cell = nullptr;
+    u32 index = 0;
+    if (ig_ref(ref, &at, &cell, &index)) {
+        const OskCellRef &r = cell->refs[index];
+        const f32 l = std::hypot(r.world[1], r.world[5]);
+        for (f32 side : {1.f, -1.f})
+            for (f32 d : {75.f, 95.f, 115.f}) {
+                if (l < 1e-4f) break;
+                const f32 fx = side * r.world[1] / l, fy = side * r.world[5] / l;
+                ig_stand({at.x + fx * d, at.y + fy * d, at.z + 8.f}, std::atan2(-fx, -fy));
+                const IgV3 p = ig_player();
+                if (std::fabs(p.z - at.z) > 190.f || std::hypot(p.x - at.x - fx * d, p.y - at.y - fy * d) > 40.f) continue;
+                for (const IgV3 &a : {IgV3{r.sphere[0], r.sphere[1], r.sphere[2]}, IgV3{at.x, at.y, at.z + 40.f}})
+                    if (ig_aim(a, 25) == ref) {
+                        IG_CHECK(true, "the crosshair offers the %s %08X from before it (\"%s\")", what, ref, ig_prompt().c_str());
+                        ig_press(OSK_BTN_CROSS, 0);
+                        return true;
+                    }
+            }
+    }
+    return use(ref, what);
+}
+
 static bool opened_; // the puzzle gate really moved (see gate-load-race)
 static void puzzle() {
     IG_CHECK(ig_travel(0, TEMPLE, {5500.f, -1300.f, -760.f}, 0.f), "Bleak Falls Temple (cell %08X) loads and the player is in it", TEMPLE);
@@ -60,9 +87,22 @@ static void puzzle() {
 
     IG_CHECK(ig_var(LEVER, "pillarCount") == 3, "the lever asks for 3 pillars (%d)", ig_var(LEVER, "pillarCount"));
     const f32 hp = osk_app_combat_info()->av[0];
-    if (use(LEVER, "lever")) { // none is right yet: the darts
+    if (use_at_front(LEVER, "lever")) { // none is right yet: the darts
+        // Each launcher looses one burst of darts, every dart from a port of its own it picks at random (as the game's
+        // script does); whoever is at the lever is in the line of a few ports only, so one burst may miss by chance (about
+        // one pull in twelve here). The player pulls again from where they stand, until a dart has hit: three pulls at most.
         f32 low_hp = hp;
-        for (int i = 0; i < 300; i++) { ig_idle(1); low_hp = std::min(low_hp, osk_app_combat_info()->av[0]); }
+        for (int pull = 0; pull < 3 && !(low_hp < hp); pull++) {
+            if (pull) {
+                IgV3 at;
+                const OskWorldCell *cl = nullptr;
+                u32 ix = 0;
+                if (!ig_ref(LEVER, &at, &cl, &ix) || ig_aim({cl->refs[ix].sphere[0], cl->refs[ix].sphere[1], cl->refs[ix].sphere[2]}, 25) != LEVER) break;
+                ig_note("no dart hit: the lever is pulled again (%d)", pull + 1);
+                ig_press(OSK_BTN_CROSS, 0);
+            }
+            for (int i = 0; i < 300; i++) { ig_idle(1); low_hp = std::min(low_hp, osk_app_combat_info()->av[0]); }
+        }
         IG_CHECK(ig_var(GATE, "isOpen") <= 0 && gate_shut(), "the lever leaves the gate shut while the pillars are wrong");
         IG_GAP("weapon-fire", low_hp < hp, "a wrong pull sets off the dart traps 0002AD43 0002AD49 0003720F 00039FDD and their darts hurt and poison the player at the lever. Seen: health %.0f -> min %.0f", (double)hp, (double)low_hp);
     }
@@ -138,6 +178,15 @@ static void fights() {
     trial("an arrow", 0x39FE2, IG_BOW, 300.f, 9, true);
     IG_CHECK(osk_inv_count(osk_inv_player(), 0x1397D) < arrows, "arrows are used up (%d -> %d)", arrows, osk_inv_count(osk_inv_player(), 0x1397D));
     ig_arm(IG_SPELL, 0x12FCD);
+    // Step into the spider chamber's ambush trigger (2340, -3000, -1770) so the Wounded Frostbite Spider (0003A1E1)
+    // drops from its ceiling ambush onto the cavern floor before fighting it.
+    {
+        OskActorState sp{};
+        if (osk_actors_get_loaded(0x3A1E1, &sp) && sp.pos[2] > -1700.f) {
+            ig_stand({2340.f, -3000.f, -1770.f}, 0.f);
+            ig_until(360, [] { OskActorState s{}; return osk_actors_get_loaded(0x3A1E1, &s) && s.pos[2] < -1700.f; });
+        }
+    }
     const f32 mp = osk_app_combat_info()->av[1];
     trial("Flames", 0x3A1E1, IG_SPELL, 190.f, 8, true);
     IG_CHECK(osk_app_combat_info()->av[1] < mp, "Flames costs magicka (%.0f -> %.0f)", (double)mp, (double)osk_app_combat_info()->av[1]);
@@ -244,12 +293,15 @@ static void sanctum() {
     IG_CHECK(swinging == 3, "walking into the trigger box 0004E42B starts the three blades (%d)", swinging);
     const f32 hp = osk_app_combat_info()->av[0];
     f32 low_hp = hp;
+    // Into the path of the middle one and there for a whole swing (2.3 s): the blades swing in step, out of a slot in the
+    // floor to one side and back, so who walks through between two swings (most of the time they are up) is not touched,
+    // and the walk used to end at y 1600, 64 units past the last blade, out of reach of them all.
     ig_stand({4608.f, 1880.f, -632.f}, (f32)M_PI);
     for (int i = 0; i < 120; i++) {
-        ig_walk_to({4608.f, 1600.f, -632.f}, 30.f, 1);
+        ig_walk_to({4608.f, 1792.f, -632.f}, 6.f, 1);
         low_hp = std::min(low_hp, osk_app_combat_info()->av[0]);
     }
-    for (int i = 0; i < 60; i++) { ig_idle(1); low_hp = std::min(low_hp, osk_app_combat_info()->av[0]); }
+    for (int i = 0; i < 180; i++) { ig_idle(1); low_hp = std::min(low_hp, osk_app_combat_info()->av[0]); }
     IG_GAP("blade-traps", low_hp < hp - 5.f, "the swinging blades 000236E3 .. EA cut who walks through them (OnTrapHitStart); seen: health %.0f -> min %.0f", (double)hp, (double)low_hp);
 
     // the claw's door: three rings, and the claw in the keyhole

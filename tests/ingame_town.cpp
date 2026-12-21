@@ -490,6 +490,33 @@ static bool arrested(u32 guard) { // goes to him and waits for what he says
     }
     return osk_ui_box_active() || osk_dialogue_active();
 }
+// What the player tells the arresting guard: the line of DialogueCrimeGuards' conversation (DGCrimePayFine "You caught me.
+// I'll pay off my bounty. (<CrimeGold> gold)", DGCrimeGoToJail "I submit. Take me to jail.", DGCrimeResistArrest), seen
+// in the list as the player sees it; the bounty in the pay line is the real one.
+enum Answer { PAY, JAIL, RESIST };
+static bool arrest_talk() { // a guard's arrest is what is being said (its choices: pay, jail, resist)
+    if (!osk_dialogue_active() || !ig_talk_choices()) return false;
+    const OskDialogueView *v = osk_dialogue_view();
+    for (u32 i = 0; i < v->nchoices; i++)
+        if (v->choices[i] && std::strstr(v->choices[i], "pay off my bounty")) return true;
+    return false;
+}
+static bool answer(u32 guard, Answer a) {
+    static const char *const part[3] = {"pay off my bounty", "jail", "rather die"};
+    if (!osk_dialogue_active() || osk_dialogue_view()->speaker != guard || !ig_talk_choices()) return false;
+    const OskDialogueView *v = osk_dialogue_view();
+    std::string all;
+    for (u32 i = 0; i < v->nchoices; i++) all += std::string(i ? " / " : "") + v->choices[i];
+    ig_note("the guard %08X: \"%s\"; the player may say: %s", guard, v->line ? v->line : "", all.c_str());
+    if (a == PAY) {
+        char owed[48];
+        std::snprintf(owed, sizeof owed, "(%u gold)", (unsigned)bounty());
+        IG_CHECK(all.find(owed) != std::string::npos, "the line to pay names the bounty %s", owed);
+    }
+    const bool said = ig_talk_pick(part[a]);
+    IG_CHECK(said, "the player says the line with \"%s\" in it", part[a]);
+    return said;
+}
 static void law() {
     IG_CHECK(ig_travel(0x1A26F, 0, {20800.f, -8064.f, -3560.f}, 0.f), "Whiterun (0001A26F) loads");
     ig_idle(120);
@@ -500,13 +527,16 @@ static void law() {
     u32 owed = bounty();
     if (owed && owed < 40) {
         IG_GAP("small-bounty", arrested(g), "a guard stops whoever owes anything (DialogueCrimeGuards, topic 000267DE, asks GetCrimeGold > 0). Seen: with a bounty of %u, under the 40 of an assault, guards do nothing: osk_crime_guard_check says OSK_GUARD_WARN and app.c acts on ARREST and ATTACK only", (unsigned)owed);
-        if (!osk_ui_box_active()) osk_app_item_acquired(DAGGER, 12, 0, 1), ig_idle(10), owed = bounty(); // some more taken from a chest in the street
+        if (!osk_ui_box_active() && !osk_dialogue_active()) osk_app_item_acquired(DAGGER, 12, 0, 1), ig_idle(10), owed = bounty(); // some more taken from a chest in the street
     }
     if (arrested(g)) {
         IG_CHECK(true, "the guard stops the player (bounty %u)", (unsigned)owed);
         IG_GAP("guard-arrest-talk", osk_dialogue_active() && !osk_ui_box_active(), "a guard walks up and talks (DGCrimeGuards' force greet: \"Wait... I know you.\") with lines to pay, go to jail, resist, persuade / bribe / name the Thieves Guild or the thane. Seen: a message box with Pay fine / Go to jail / Resist arrest (app.c app_crime_show_arrest); bribing, persuading and the thane's way out are missing, and any name with \"Guard\" or \"Soldier\" in it will do for a guard");
         const s32 gold = have(GOLD);
         if (osk_ui_box_active()) ig_box_answer(0);
+        else answer(g, PAY);
+        ig_until(600, [] { return bounty() == 0; }); // (the line's fragment pays as the guard has said it)
+        ig_menus_close();
         ig_idle(30);
         IG_CHECK(bounty() == 0 && gold - have(GOLD) == (s32)owed, "\"Pay fine\": %d gold, bounty %u", (int)(gold - have(GOLD)), (unsigned)bounty());
         bool stolen = false;
@@ -517,15 +547,15 @@ static void law() {
     // blows before a guard's eyes: 40 for an assault; then the jail
     ig_menus_close();
     ig_idle(480); // he looks away for 15 s
-    u32 victim = 0;
-    f32 bd = 1e9f;
+    std::vector<std::pair<f32, u32>> near; // the people about, nearest first (one at a forge or behind a stall may be out of reach)
     for (const OskActorState &a : ig_actors()) {
         const char *n = osk_quest_ref_name(ig_qs(), a.ref_id);
         const f32 d = ig_dist({a.pos[0], a.pos[1], a.pos[2]}, ig_player());
         const OskCombatant *c = osk_combatant_get(a.ref_id);
-        if (a.loaded && !a.dead && a.ref_id != g && n && !std::strstr(n, "Guard") && c && d < bd && is_playable(a.npc_id)) bd = d, victim = a.ref_id;
+        if (a.loaded && !a.dead && a.ref_id != g && n && !std::strstr(n, "Guard") && c && is_playable(a.npc_id)) near.push_back({d, a.ref_id});
     }
-    if (!victim) victim = g;
+    std::sort(near.begin(), near.end());
+    near.push_back({1e9f, g}); // fallback to the guard if bystanders are behind stalls/forges
     ig_console("player.setav health 2000");
     ig_console("player.modav health 2000");
     ig_arm(IG_SWORD);
@@ -535,21 +565,33 @@ static void law() {
         const IgFight e = ig_fight(OLAVA, IG_SWORD, 85.f, 5, true);
         ig_idle(20);
         if (e.hit) IG_GAP("crime-by-race", bounty() >= 40, "striking Olava the Feeble %08X in the street is an assault like any other. Seen: no bounty (%u), she only fights back: app.c app_classify_kill takes people of races that cannot be played (ElderRace 00067CD8 ..) for creatures, and goes by words in the name before that; crimes against them do not count and kills are booked wrongly", OLAVA, (unsigned)bounty());
-        if (osk_ui_box_active()) ig_box_answer(0);
+        if (bounty() >= 40) {
+            if (!osk_ui_box_active() && !arrest_talk()) arrested(g);
+            if (osk_ui_box_active()) ig_box_answer(0);
+            else if (arrest_talk()) answer(osk_dialogue_view()->speaker, PAY);
+            ig_until(600, [] { return bounty() == 0; }); // let the line's end fragment pay & clear bounty before closing
+            ig_menus_close();
+            ig_idle(480); // let guard arrest cooldown finish before next assault
+        }
     }
-    const IgFight f = ig_fight(victim, IG_SWORD, 85.f, 6, true);
+    u32 victim = 0;
+    IgFight f;
+    for (size_t k = 0; k < near.size() && k < 8 && !f.hit; k++) victim = near[k].second, f = ig_fight(victim, IG_SWORD, 85.f, 6, true);
     ig_idle(30);
     IG_CHECK(f.hit && bounty() >= 40, "a blow at %s %08X: assault, bounty %u (violent %u)", osk_quest_ref_name(ig_qs(), victim), victim, (unsigned)bounty(),
              (unsigned)ig_crime().holds[OSK_HOLD_WHITERUN].violent_bounty);
     IG_CHECK(osk_app_combat_info()->in_combat, "it comes to a fight");
     if (osk_ui_box_active()) ig_box_answer(2);
+    else if (osk_dialogue_active() && osk_dialogue_view()->speaker == g) answer(g, RESIST);
     ig_press(OSK_BTN_SQUARE, 60); // the weapon put away: the yield
-    if (!osk_ui_box_active()) arrested(g);
-    if (osk_ui_box_active()) {
-        IG_CHECK(true, "putting the sword away is a yield: the arrest");
+    const auto stopped = [] { return osk_ui_box_active() || osk_dialogue_active(); };
+    if (!stopped()) arrested(g);
+    if (stopped()) {
+        IG_CHECK(true, "putting the sword away is a yield: the arrest (%s)", osk_ui_box_active() ? "a box" : "the guard talks");
         const u32 done = ig_frame()->transitions_done;
         const size_t kinds = osk_inv_player()->n;
-        ig_box_answer(1);
+        if (osk_ui_box_active()) ig_box_answer(1);
+        else answer(osk_dialogue_view()->speaker, JAIL);
         const bool in = ig_settle(done);
         ig_idle(60);
         OskCrimeSave cr = ig_crime();

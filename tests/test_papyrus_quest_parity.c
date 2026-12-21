@@ -6,6 +6,7 @@
 #include "core_check.h"
 #include "dialogue/dialogue.h"
 #include "game/perk_engine.h"
+#include "game/rec_lookup.h"
 #include "game/stats.h"
 #include "quest/quest.h"
 #include "script/script_vm.h"
@@ -2019,6 +2020,9 @@ static void town_people(void) {
     N("actor", "setcrimefaction", WOLF, O(FAC_PAL));
     EXPECT(N0u("actor", "getcrimefaction", WOLF) == FAC_PAL);
     EXPECT(N0b("actor", "isguard", GUARD) && !N0b("actor", "isguard", ANNA) && is(125, 0, 0, GUARD, 1.f) && N0b("actor", "ischild", CHILD) && !N0b("actor", "ischild", ANNA) && is(365, 0, 0, CHILD, 1.f));
+    /* a guard is who is in the Guard Faction default object ('DOBJ' GFAC): faction data, not what they are called */
+    EXPECT(osk_quest_is_guard(W.qs, GUARD) && !osk_quest_is_guard(W.qs, ANNA) && !osk_quest_is_guard(W.qs, PLAYER) && !osk_quest_is_guard(W.qs, CRATE) && !osk_quest_is_guard(W.qs, 0) && !osk_quest_is_guard(NULL, GUARD));
+    EXPECT(osk_rec_dobj(OSK_DOBJ_GUARD_FACTION) == FAC_GUARD && is(125, 0, 0, ANNA, 0.f) && is(125, 0, 0, PLAYER, 0.f) && is(125, 0, 0, 0, 0.f) && is(71 /* GetInFaction */, FAC_GUARD, 0, GUARD, 1.f) && is(71, FAC_GUARD, 0, ANNA, 0.f));
     /* switches */
     static const struct { const char *set, *get; u32 cf; } sw[] = {{"setghost", "isghost", 237}, {"setalert", "isalerted", 91}, {"setnobleedoutrecovery", "getnobleedoutrecovery", 694}};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(sw); i++) {
@@ -2340,6 +2344,10 @@ static void town_conditions(void) {
     EXPECT(is(199, FACTION, 0, 0, 0.f) && is(314, 0, 0, ANNA, 0.f)); /* no crime */
     osk_quest_story_assault(W.qs, ANNA, PLAYER, 1);
     EXPECT(is(199, FACTION, 0, 0, 1.f) && is(199, FAC_PAL, 0, 0, 0.f) && is(314, 0, 0, ANNA, 1.f) && is(314, 0, 0, BORIS, 0.f));
+    /* GetCrime (Actor, Crime Type 0 steal, 1 pickpocket, 2 trespass, 3 attack, 4 murder): by whom, and which */
+    EXPECT(is(122 /* GetCrime */, PLAYER, 0, ANNA, 1.f) && is(122, PLAYER, 3, ANNA, 0.f) && is(122, BORIS, 0, ANNA, 0.f) && is(122, PLAYER, 0, BORIS, 0.f) && is(122, 0, 0, ANNA, 0.f));
+    osk_quest_story_assault(W.qs, BORIS, PLAYER, 4);
+    EXPECT(is(122, PLAYER, 3, BORIS, 1.f) && is(122, PLAYER, 0, BORIS, 0.f) && is(122, PLAYER, 0, ANNA, 1.f));
     EXPECT(is(195 /* GetPCFactionMurder */, FACTION, 0, 0, 0.f));
     osk_quest_crime_gold(W.qs, ANNA, PLAYER, FACTION, 40, 0, 0), osk_quest_crime_gold(W.qs, ANNA, PLAYER, FACTION, 100, 1, 0);
     EXPECT(is(533 /* GetInfamy */, FACTION, 0, 0, 140.f) && is(534 /* GetInfamyViolent */, FACTION, 0, 0, 100.f) && is(535 /* GetInfamyNonViolent */, FACTION, 0, 0, 40.f) && is(533, 0, 0, GUARD, 140.f) && is(533, FAC_PAL, 0, 0, 0.f) && is(534, FAC_PAL, 0, 0, 0.f) && is(535, FAC_PAL, 0, 0, 0.f));
@@ -3728,6 +3736,10 @@ static void town_conditions2(void) {
     }
     osk_quest_trespass_warned(W.qs, ANNA, BORIS);
     EXPECT(is(144, 0, 0, ANNA, 0.f));
+    /* IsWarningAbout (FormList): the one warned off, or what it is, is in the list */
+    EXPECT(is(262 /* IsWarningAbout */, LISTF, 0, ANNA, 0.f) && is(262, LISTF, 0, CRATE, 0.f) && is(262, LISTF, 0, GUARD, 0.f));
+    osk_quest_trespass_warned(W.qs, GUARD, ANNA);
+    EXPECT(is(262, LISTF, 0, GUARD, 1.f) && is(262, VOICES, 0, GUARD, 0.f) && is(262, LISTF, 0, ANNA, 0.f));
     N("actor", "sendtrespassalarm", BORIS, O(PLAYER));
     EXPECT(is(144, 0, 0, BORIS, 2.f) && is(61 /* GetAlarmed */, 0, 0, BORIS, 1.f));
     /* friends: by rank, or for now */

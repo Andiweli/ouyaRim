@@ -147,6 +147,7 @@ typedef struct SceneRun {
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
 #define OSK_Q_TETHERS 8        /* ObjectReference.TetherToHorse carts */
 #define OSK_Q_TRAIL 64         /* horse path points per tether, >= 16 units apart (T-QUEST2; T-INTROVIS 48 -> 64) */
+#define OSK_Q_QNPK 1024        /* alias actors with own quest-dependent packages (vanilla: see the init log) */
 #define OSK_Q_QAPK 6144        /* alias packages (QAPK) flattened with their alias slots (vanilla: 4125) */
 #define OSK_Q_QAFC 2048        /* alias factions (QAFC) indexed by faction (vanilla: 1215) */
 #define OSK_Q_TRIG_GRID 6144   /* trigger volume grid entries (a volume is listed in every 4096-unit cell it overlaps) */
@@ -480,6 +481,11 @@ struct OskQuestSys {
     u32 player_move_pending; /* updates left in which the game may still report the pre-MoveTo position */     /* vehicle the player rides (0 none); the game places the player at player_vehicle_pos */
     struct { u32 slot, pkg, qi; } qapk[OSK_Q_QAPK]; /* QAPK flattened: alias slot, package, quest (table + list order) */
     u32 nqapk;
+    /* alias slots whose actor (forced ref / unique actor) has packages of its own that depend on the quest (QNAM or a
+     * condition naming it): tracked like alias package actors while the quest runs (dunDarklightQST's Illia escorts
+     * the player with her own GetStage-conditioned packages and has no alias package) */
+    struct { u32 slot; u16 qi, pad; } qnpk[OSK_Q_QNPK];
+    u32 nqnpk;
     AiAnimReg anim[OSK_Q_ANIM_REGS];
     AiLoad load[OSK_Q_LOAD_MAX];
     u32 nload;
@@ -581,6 +587,7 @@ static inline void osk_q_bump_enable_gen(OskQuestSys *qs) {
     if (!qs->enable_gen) qs->enable_gen = 1u;
 }
 u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
+u32 osk_q_unique_ref(const OskQuestSys *qs, u32 npc); /* placed reference of a unique actor base (LCTN LCUN/ACUN), 0 none */
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);

@@ -10,7 +10,7 @@
 
 /* ---- where a model's animation comes from */
 #define PROP_CLIP_SLOTS 2048u /* bases with an answer (about 1300 have clips); a power of two */
-static struct { struct { u32 base, size; void *mem; } e[PROP_CLIP_SLOTS]; u32 n; u8 *rows, *pool; ptrdiff_t tracked; } s_clips;
+static struct { struct { u32 base, size; void *mem; } e[PROP_CLIP_SLOTS]; u32 n; u8 *rows, *pool, *dmdl; ptrdiff_t tracked; } s_clips;
 static u32 prop_base_type(u32 base) { /* record type of a base, 0 = not known */
     const OskQuestSys *qs = osk_quest_app_sys();
     const void *t = qs && base ? osk_quest_tables(qs)->fdir : NULL;
@@ -36,14 +36,13 @@ static u8 *prop_table(u32 type, u32 row_size) {
     return b;
 }
 static void prop_clips_open(void) { /* doors.osk is mounted */
+    if (!s_clips.dmdl) s_clips.dmdl = prop_table(OSK_FOURCC('D', 'M', 'D', 'L'), sizeof(OskRecList));
     if (s_clips.rows) return;
     s_clips.rows = prop_table(OSK_FOURCC('P', 'C', 'L', 'P'), sizeof(OskRecPropModel));
     s_clips.pool = s_clips.rows ? prop_table(OSK_FOURCC('P', 'C', 'L', 'S'), 1u) : NULL;
     if (!s_clips.pool) {
         free(s_clips.rows), s_clips.rows = NULL;
-        osk_mem_track(OSK_MEM_WORLD, -s_clips.tracked), s_clips.tracked = 0;
-    }
-    else OSK_LOGI("app: clips of %u placed things", (unsigned)((const OskRecTableHeader *)(const void *)s_clips.rows)->count);
+    } else OSK_LOGI("app: clips of %u placed things", (unsigned)((const OskRecTableHeader *)(const void *)s_clips.rows)->count);
 }
 /* The 'PCLP' row of a base, with what it points to. 0 = none (or doors.osk is from before it). */
 static int prop_clip_src(u32 base, PropClipSrc *s) {
@@ -131,7 +130,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
 }
 static void prop_clips_free(void) { /* after the world: what moves in a cell points into them */
     for (u32 i = 0; i < PROP_CLIP_SLOTS; i++) free(s_clips.e[i].mem);
-    free(s_clips.rows), free(s_clips.pool);
+    free(s_clips.rows), free(s_clips.pool), free(s_clips.dmdl);
     osk_mem_track(OSK_MEM_WORLD, -s_clips.tracked);
     memset(&s_clips, 0, sizeof s_clips);
 }
@@ -145,26 +144,75 @@ static int app_prop_motion(void *user, const OskCellRef *ref, u64 mesh, OskPropM
     return m->cls != OSK_PROP_AUTO;
 }
 /* Things that break: which of the cells' can, and how each looks now. The stage is the quests' (hits, fire, DamageObject, a
- * save); a few are asked a frame. */
-static struct { struct { u32 ref, base; s32 row, shown; } e[256]; u32 n, at; } s_breaks;
+ * save); a few are asked a frame. Two ways to look broken: the base's DEST stage models (DMDL, any base: dmdl = 1), or a
+ * kOskPropBreak row of its model (world_prop_break.h: the few the records do not carry yet; row >= 0). */
+static struct { struct { u32 ref, base; s32 row, shown; u8 dmdl; } e[256]; u32 n, at; } s_breaks;
 static struct { OskScriptNativeFn fn; void *user; } s_break_stage;
+static const OskRecDest *prop_break_dest(u32 base) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    return base && qs && osk_quest_tables(qs)->dest ? (const OskRecDest *)osk_rec_find(osk_quest_tables(qs)->dest, base) : NULL;
+}
+/* Looks up a base form's DMDL replacement model table (doors.osk 'DMDL') for stage `at` (or any stage if at < 0). */
+static int prop_dmdl_find(u32 base, int at, OskRecDestModel *out) {
+    if (!s_clips.dmdl || !base) return 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)(const void *)s_clips.dmdl;
+    const u32 *key = (const u32 *)(const void *)(s_clips.dmdl + h->keys_offset);
+    u32 lo = 0, hi = h->count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2u;
+        if (key[mid] < base) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo >= h->count || key[lo] != base) return 0;
+    const OskRecList *lst = (const OskRecList *)(const void *)(s_clips.dmdl + h->rows_offset) + lo;
+    const u32 *lists = (const u32 *)(const void *)(s_clips.dmdl + h->lists_offset);
+    for (u32 k = 0; k < lst->count; k++) {
+        const u64 off = ((u64)lst->first + (u64)k) * (u64)OSK_DEST_MODEL_U32S;
+        if (off + (u64)OSK_DEST_MODEL_U32S > h->lists_count) break;
+        OskRecDestModel m;
+        memcpy(&m, lists + off, sizeof m);
+        if (at < 0 || (int)m.stage == at) {
+            if (out) *out = m;
+            return 1;
+        }
+    }
+    return 0;
+}
+static int prop_break_has_dmdl(u32 base) {
+    return prop_dmdl_find(base, -1, NULL);
+}
+/* Shows the model of stage `at` on `ref` (-1: its own model again, ClearDestruction / Reset). 1 = the mesh was swapped; 0 = the
+ * stage has no model of its own or the paks lack it (it keeps the one it has). */
+static int prop_break_set_mesh(u32 ref, u32 base, int at) {
+    if (at < 0) return osk_world_ref_restore_mesh(ref);
+    OskRecDestModel m;
+    if (!prop_dmdl_find(base, at, &m)) return 0;
+    u64 key = ((u64)m.mesh[1] << 32) | (u64)m.mesh[0];
+    if ((m.model_flags & OSK_DMDLF_MISSING) || m.sphere[3] <= 0.f) key = 0;
+    else if (key && !osk_assets_find(key, NULL)) return 0;
+    const int solid = key && (m.model_flags & OSK_DMDLF_COLLISION) && !(m.flags & 0x06u); /* DSTD Disable/Destroy: passable */
+    return osk_world_ref_set_mesh(ref, key, solid ? OSK_PROP_MESHF_SOLID : 0u);
+}
 static void prop_breaks_scan(void) {
     s_breaks.n = s_breaks.at = 0;
     for (u32 k = 0; k < SCOL_CELLS; k++) {
         const OskWorldCell *c = SC.cell[k].id ? SC.cell[k].c : NULL;
         for (u32 i = 0; c && i < c->ref_count && s_breaks.n < OSK_ARRAY_COUNT(s_breaks.e); i++) {
             const OskCellRef *r = &c->refs[i];
-            const int row = r->base_form_id && r->form_id && r->mesh_index < c->mesh_count ? osk_prop_break_find(c->mesh_keys[r->mesh_index]) : -1;
-            if (row < 0) continue;
+            if (!r->base_form_id || !r->form_id) continue;
+            const int dmdl = prop_break_has_dmdl(r->base_form_id);
+            const int row = !dmdl && r->mesh_index < c->mesh_count ? osk_prop_break_find(c->mesh_keys[r->mesh_index]) : -1;
+            if (row < 0 && !dmdl) continue;
             const u32 n = s_breaks.n++;
-            prop_break_base(r->base_form_id, c->mesh_keys[r->mesh_index], 400.f);
+            if (row >= 0) prop_break_base(r->base_form_id, c->mesh_keys[r->mesh_index], 400.f);
             s_breaks.e[n].ref = r->form_id, s_breaks.e[n].base = r->base_form_id, s_breaks.e[n].row = row, s_breaks.e[n].shown = -1;
+            s_breaks.e[n].dmdl = (u8)dmdl;
         }
     }
 }
 static int prop_break_stage(u32 ref, u32 base) { /* its place among the base's stages, -1 = whole */
     OskQuestSys *qs = osk_quest_app_sys();
-    const OskRecDest *d = qs && osk_quest_tables(qs)->dest ? (const OskRecDest *)osk_rec_find(osk_quest_tables(qs)->dest, base) : NULL;
+    const OskRecDest *d = prop_break_dest(base);
     OskScriptCall c;
     int at = -1;
     if (!d || !s_break_stage.fn) return -1;
@@ -181,7 +229,13 @@ static int prop_broken(u32 ref) {
 static void prop_breaks_frame(void) {
     for (u32 k = 0; k < 4u && k < s_breaks.n; k++) {
         const u32 i = s_breaks.at++ % s_breaks.n;
-        const int now = osk_prop_break_at(s_breaks.e[i].row, prop_break_stage(s_breaks.e[i].ref, s_breaks.e[i].base));
+        const int at = prop_break_stage(s_breaks.e[i].ref, s_breaks.e[i].base);
+        if (s_breaks.e[i].dmdl) { /* the stage's own model (a stage without one keeps what is shown) */
+            if (at != s_breaks.e[i].shown) prop_break_set_mesh(s_breaks.e[i].ref, s_breaks.e[i].base, at);
+            s_breaks.e[i].shown = at;
+            continue;
+        }
+        const int now = osk_prop_break_at(s_breaks.e[i].row, at);
         if (now == s_breaks.e[i].shown) continue;
         s_breaks.e[i].shown = now;
         if (now < 0) { osk_world_prop_clear(s_breaks.e[i].ref); continue; } /* (ClearDestruction, Reset) */
@@ -961,7 +1015,7 @@ static void wsta_load(const OskSaveImage *img) {
             memcpy(s_summon.pos, s.pos, sizeof s.pos);
             s_summon.fading = s.fading != 0, s_summon.fade_out_t = s.fade_out_t;
             s_summon.active = s_summon.dirty = 1;
-            osk_actors_add_dynamic(s_summon.ref, s_summon.npc);
+            app_add_dynamic(s_summon.ref, s_summon.npc);
             osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_FOLLOW);
         }
     }
