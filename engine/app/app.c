@@ -12977,8 +12977,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         /* the fade drawn into each of the last frames: the luma measured is of a frame or two ago (osk_gfx_screen_luma) */
         static f32 s_fade_drawn[4];
         s_fade_drawn[A.frame_index & 3u] = fade_now;
-        /* Skyrim adapts through the fade in after a load too (the fade is in the tonemap pass, after the adapt pass) */
+        /* Skyrim adapts through the fade in after a load too (the fade is in the tonemap pass, after the adapt pass), and the
+         * place is new: it stays taken as adapted until the fade is over (a luma measured through the fade, divided by the
+         * fade of a frame or two before, wobbles by up to a quarter: HARDWARE, 3392f5c3, out of Riverwood Trader) */
         const int adapting = DR.phase == OSK_APP_TRANSITION_NONE || DR.phase == OSK_APP_TRANSITION_FADE_IN;
+        if (DR.phase == OSK_APP_TRANSITION_FADE_IN) osk_env_adapt_reset(&A.env);
         if (adapting && dt > 0.f && fade_now < 0.9f) {
             f32 shown = -1.f;
 #ifdef __vita__

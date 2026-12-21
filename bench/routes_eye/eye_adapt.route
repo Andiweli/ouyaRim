@@ -64,3 +64,18 @@ wp 4.4  21300  -45440  90  0   40
 wp 8    21300  -45440  90  0   40
 wp 8.4  21300  -45440  90  0  -50
 wp 12   21300  -45440  90  0  -50
+
+# (d) The same in SkyrimFog (ISSkyrimFogDAY: speed 20, strength 1.5), where the slow channel used to take seconds.
+route eye_tilt_fog
+mode free
+dt 0
+warmup 6
+hour 12
+weather 0x000C821E instant
+duration 12
+wp 0    21300  -45440  90  0  -50
+wp 4    21300  -45440  90  0  -50
+wp 4.4  21300  -45440  90  0   40
+wp 8    21300  -45440  90  0   40
+wp 8.4  21300  -45440  90  0  -50
+wp 12   21300  -45440  90  0  -50
