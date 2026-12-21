@@ -7,7 +7,7 @@
 #   meshes_fix.osk         the models whose name says "marker" but which have shapes that are drawn, and the textures of
 #                          theirs that BASE's textures.osk lacks (the game mounts meshes_fix.osk after meshes.osk)
 #   meshes_fix_nonrender.txt   the ones whose every shape is editor-only (their refs stay markers)
-#   world_tamriel.osk worlds.osk interiors.osk   the world, with those refs drawn
+#   world_tamriel.osk worlds.osk interiors.osk   the world, with those refs drawn, laid out as BASE's are
 # Then copy the four .osk files over the card's (back the card's copies up first).
 #
 #   OSK_FIX_OUT=~/somewhere scripts/build_furniture_fix.sh [BASE=~/OpenSK-Vita-data]
@@ -48,6 +48,11 @@ cp "$BASE/mesh_variants.txt" "$OUT/" 2>/dev/null || true
 "$B/osk-world" --lang English --data "$DATA" --mesh-pak "$MP" --all-worlds --exclude-worlds \
   CWTestHold,CWSiegeTestWorld,FXLightWorldSpace,Tamriel --exclude-pak "$OUT/world_tamriel.osk" --out "$OUT/worlds.osk" >/dev/null
 "$B/osk-world" --lang English --data "$DATA" --mesh-pak "$MP" --all-interiors --out "$OUT/interiors.osk" >/dev/null
+# 4. in the payload order of BASE's (relayout_paks.sh, T-R2: the stream thread coalesces reads in first-use order)
+for p in world_tamriel worlds interiors; do
+  [ -f "$BASE/$p.osk" ] || continue
+  python3 "$ROOT/scripts/pak_merge.py" --like "$BASE/$p.osk" "$W/$p.osk" "$OUT/$p.osk" >/dev/null && mv "$W/$p.osk" "$OUT/$p.osk"
+done
 rm -rf "$W" "$OUT"/*meshes_needed.txt "$OUT"/*textures_needed.txt "$OUT"/*_report.txt "$OUT"/*_refs.csv "$OUT/mesh_variants.txt" \
   2>/dev/null || true
 ls -la "$OUT"
