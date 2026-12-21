@@ -426,8 +426,10 @@ static void trace_dump(void) {
 void osk_stream_default_config(OskStreamConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->max_requests = 256;
-    cfg->io_priority = -16;
-    cfg->io_core_mask = 1u << 1;
+    /* Keep IO + IO-thread occluder builds off core 1 (owned by osk_render at prio -8) and below job workers (0),
+     * while staying above async occlusion (+31), so streaming bursts never preempt frame submission. */
+    cfg->io_priority = 8;
+    cfg->io_core_mask = 1u << 2;
     cfg->io_stack_size = 16 * 1024;
     /* T-R2 coalescing defaults (HOST card-model sweep 8/256, 32/256, 64/512: 64/512 best on every streaming route):
      * gap <= 64 KiB (the cost rule admits ~37 KiB for a small request: a skipped KiB costs ~85 us on the card, a
