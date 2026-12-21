@@ -1,0 +1,100 @@
+// Scenario 6: things a quest makes and puts somewhere (aliases "create at", ObjectReference.PlaceAtMe). No cell holds
+// them, so they have to be drawn, found by the crosshair, taken with CROSS, and still be right after a save, a load and a
+// walk out and back in. Andurs' Amulet of Arkay (FreeformWhiterunQuest04) is one the player has to take to go on.
+#include "ingame_harness.h"
+
+static const u32 ARKAY = 0x94E3C, CATACOMBS = 0x94BAB, AMULET = 0x94E3E, BREEZEHOME = 0x165A8;
+static const u32 COLLEGE = 0x5D2E9, COUNTENANCE = 0x1380F;
+static const IgV3 AMULET_AT = {-746.f, -3907.f, -413.f}, NOTES_AT = {79.f, 392.f, -384.f};
+
+static bool where(u32 ref, IgV3 *at) {
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (!osk_quest_ref_position(ig_qs(), ref, p, &w, &c)) return false;
+    *at = {p[0], p[1], p[2]};
+    return true;
+}
+static int drawn_at(IgV3 at, f32 r) { // meshes whose origin is there
+    const OskDrawList &d = ig_frame()->draws;
+    int n = 0;
+    for (u32 i = 0; i < d.count; i++)
+        if (d.items[i].world && ig_dist({d.items[i].world[3], d.items[i].world[7], d.items[i].world[11]}, at) < r) n++;
+    return n;
+}
+static bool offered(u32 ref, IgV3 at) { // from somewhere around it the crosshair is on it
+    for (f32 d : {70.f, 100.f, 130.f})
+        for (int k = 0; k < 8; k++) {
+            const f32 h = (f32)k * (f32)M_PI / 4.f;
+            const IgV3 from = {at.x - std::sin(h) * d, at.y - std::cos(h) * d, at.z + 20.f};
+            ig_stand(from, h);
+            const IgV3 p = ig_player();
+            if (std::fabs(p.z - at.z) > 150.f || std::hypot(p.x - from.x, p.y - from.y) > 60.f) continue;
+            for (f32 up : {4.f, 12.f, 0.f})
+                if (ig_aim({at.x, at.y, at.z + up}, 25) == ref) return true;
+        }
+    return false;
+}
+static s32 has(u32 form) { return osk_inv_count(osk_inv_player(), form); }
+static void reload(const std::vector<u8> &b) {
+    const u32 done = ig_frame()->transitions_done;
+    IG_CHECK(osk_app_load_state(b.data(), (u32)b.size()) == OSK_OK, "the save loads (%zu bytes)", b.size());
+    ig_settle(done);
+    ig_idle(60);
+}
+
+void ig_placed(const std::string &data) {
+    IG_CHECK(ig_boot(data, IG_TAMRIEL, {19000.f, -8000.f, -3500.f}, 0.f, 12.f), "the game starts");
+    ig_read_boxes(true);
+    osk_quest_start(ig_qs(), ARKAY), osk_quest_set_stage(ig_qs(), ARKAY, 10);
+    ig_idle(60);
+    const u32 ref = osk_quest_alias_ref(ig_qs(), ARKAY, 8);
+    IgV3 at = AMULET_AT;
+    IG_CHECK(ref != 0 && where(ref, &at) && ig_dist(at, AMULET_AT) < 1.f, "the quest has made the amulet %08X, at its marker", ref);
+    IG_CHECK(ig_travel(0, CATACOMBS, {AMULET_AT.x + 90.f, AMULET_AT.y, AMULET_AT.z + 20.f}, 0.f), "the catacombs load");
+    ig_idle(90);
+    where(ref, &at);
+    ig_note("the amulet %08X: %d meshes drawn within 60 units", ref, drawn_at(at, 60.f));
+    const bool on = offered(ref, at);
+    IG_CHECK(on, "the crosshair offers the amulet %08X (\"%s\")", ref, ig_prompt().c_str());
+    if (!on) return;
+    IG_CHECK(drawn_at(at, 60.f) > 0, "it is drawn");
+
+    // a save while it lies there: there after the load, once
+    std::vector<u8> before = ig_save();
+    reload(before);
+    IG_CHECK(osk_quest_alias_ref(ig_qs(), ARKAY, 8) == ref && offered(ref, at), "after a load it is offered again (\"%s\")", ig_prompt().c_str());
+
+    const s32 had = has(AMULET);
+    ig_press(OSK_BTN_CROSS, 30);
+    IG_CHECK(has(AMULET) == had + 1, "CROSS takes it (%d, had %d)", (int)has(AMULET), (int)had);
+    IG_CHECK(osk_quest_get_stage(ig_qs(), ARKAY) == 20, "the quest notices (stage %d)", (int)osk_quest_get_stage(ig_qs(), ARKAY));
+    IG_CHECK(!offered(ref, at) && !drawn_at(at, 25.f), "it is gone from its place (%d meshes there)", drawn_at(at, 25.f));
+    std::vector<u8> after = ig_save();
+    reload(after);
+    IG_CHECK(has(AMULET) == had + 1 && !offered(ref, at) && !drawn_at(at, 25.f), "after a load too (%d carried)", (int)has(AMULET));
+    IG_CHECK(ig_travel(0, BREEZEHOME, {0.f, 0.f, 100.f}, 0.f) && ig_travel(0, CATACOMBS, {AMULET_AT.x + 90.f, AMULET_AT.y, AMULET_AT.z + 20.f}, 0.f), "out and back in");
+    ig_idle(60);
+    IG_CHECK(has(AMULET) == had + 1 && !offered(ref, at) && !drawn_at(at, 25.f), "it stays gone (%d carried)", (int)has(AMULET));
+
+    // left lying: still there after a walk out and back in; the older save brings it back
+    reload(before);
+    IG_CHECK(has(AMULET) == had && ig_travel(0, BREEZEHOME, {0.f, 0.f, 100.f}, 0.f), "the save from before it was taken, and out");
+    IG_CHECK(ig_travel(0, CATACOMBS, {AMULET_AT.x + 90.f, AMULET_AT.y, AMULET_AT.z + 20.f}, 0.f) && offered(ref, at), "back in: it lies there (\"%s\")", ig_prompt().c_str());
+
+    // a disabled one shows only once a script enables it
+    osk_quest_start(ig_qs(), COLLEGE);
+    ig_idle(60);
+    const u32 notes = osk_quest_alias_ref(ig_qs(), COLLEGE, 2);
+    IgV3 nat = NOTES_AT;
+    IG_CHECK(notes && where(notes, &nat), "the college's notes are made (%08X)", notes);
+    char line[64];
+    std::snprintf(line, sizeof line, "prid %08X", notes);
+    ig_console(line), ig_console("disable");
+    IG_CHECK(ig_travel(0, COUNTENANCE, {nat.x + 90.f, nat.y, nat.z + 20.f}, 0.f), "the Hall of Countenance loads");
+    ig_idle(60);
+    IG_CHECK(!offered(notes, nat), "disabled, the notes are not to be found");
+    ig_console(line), ig_console("enable");
+    ig_idle(30);
+    IG_CHECK(offered(notes, nat), "enabled, they are (\"%s\")", ig_prompt().c_str());
+    ig_budget("placed things");
+}
