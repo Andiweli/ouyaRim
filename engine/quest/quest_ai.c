@@ -2823,6 +2823,12 @@ static void scan_step(OskQuestSys *qs) {
             }
             if (timed && (i & 7u) == 7u && (osk_time_us() - t0) >= 350u) return;
         }
+        /* issue #10: NPCs in no alias whose own package is a force greet now (Whiterun's gate guard). Only those near the
+         * player, so few; before the alias actors elsewhere, which fill every slot by then (the guard never got one: MQ102
+         * stood at the locked gate) */
+        const u32 had = s_scan.nwant;
+        greeters_want(qs, s_scan.want, &s_scan.nwant);
+        for (u32 k = had; k < s_scan.nwant; k++) scan_seen_set(s_scan.want[k], SCAN_ST_WANT);
         s_scan.stage = 1;
         if (timed && (osk_time_us() - t0) >= 350u) return;
     }
@@ -2858,8 +2864,7 @@ static void scan_step(OskQuestSys *qs) {
         s_scan.stage = 2;
         if (timed && (osk_time_us() - t0) >= 350u) return;
     }
-    /* Stage 2: force-greeters + atomic commit to qs->ai[] */
-    greeters_want(qs, s_scan.want, &s_scan.nwant);
+    /* Stage 2: atomic commit to qs->ai[] */
     int dropped = 0;
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         AiActor *a = &qs->ai[i];
