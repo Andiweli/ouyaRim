@@ -1000,3 +1000,121 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       - The other set pieces converted by the same rule were not looked at one by one.
       - A bot run with Hadvar stood still after stage 490 (90,000 frames); cause unknown.
       - `app_chargen_body` drops all of the player's head parts but the face under a helmet, eyes too.
+  - Issue #18, Alduin at Helgen (branch fix/issue18-alduin, 2026-12-20; HOST + HARDWARE). Contracts: INTERFACES.md
+    "Dragons a quest flies".
+    - Cause: once he "engaged" the player, a dragon on a quest's path went into the on-foot combat code (since db45fbd4): he hung in
+      his last pose, turned on the spot, jumped. Also: unloaded beyond 8500 units, orbit radii ignored, hovers that never ended.
+    - HARDWARE engine_20261220_0952 (issue18_alduin2, Hadvar): the whole attack, 207 s, 45 pictures, `dragon_trace.py`: no glitches.
+    - HARDWARE engine_20261220_1019 (issue18_ralof, 9ed40bd0): 219 s, 48 pictures, no glitches; fire on both fly-pasts (square, keep).
+    - HARDWARE engine_20261220_1037 (issue18_final, 149062ae, Hadvar): the attack up to the keep's door, 183 s, 39 pictures, no
+      glitches. Fire at the keep; not over the square: he fires about 10 s after stage 22, and the player was in the tower (stage
+      25, which sends him to its wall) after 7 s. The story decides that, not the engine.
+    - HOST: no glitches for both, and for a player who stands still (456 s). Before the fix: 8.
+    - Mirmulnir (MQ104) no longer stays out of the fight on the host; not run on the Vita.
+    - Fly-pasts (000D67AF, 0010158D, 000D569F) breathe fire: `next_leaf` used to skip Simultaneous{Shout, Patrol}. 000D569F (scene
+      000D67A8, the tower) did not come up in any run.
+    - The same in other packages (of 5961 scanned): Simultaneous{Guard, ...} used to stand guard for good (road encounters, patrols,
+      Paarthurnax in MQ206), {Shout, Orbit} shouted and orbited one after the other (MQ206, MQ306). Unit test only: not seen in play.
+    - Quest census, 310 quests, 4 runs before and after that change: no stage lost to it. MQ103 stage 100 and DA08 stage 10 now happen by
+      themselves in MQResurrectDragon. In MS01GuardAmbushQuest the Markarth guard 00036064 now reaches his post outside the gate (he
+      stayed in the barracks), so the test player no longer enters the city there and MS01IntroWorldScene starts in the other logs only.
+    - Open: a dragon's Travel to the ground without a shout circles instead of landing. test_actor_data crashes now and then
+      (2026-12-17, -19, -20; three different places, so memory is overwritten somewhere); four ASan runs found nothing.
+  - Issue #22, enemies that ignore the player (branch fix/issue22-hostile-detection, 2026-12-20; HOST + Vita build, hardware pending).
+    Contracts: INTERFACES.md "Who attacks the player".
+    - Cause: an NPC_ that takes its AI data and factions from a levelled list was read as its filler record (Unaggressive, no
+      faction). Also: the aggro radius counted for Unaggressive actors only, not for Aggressive ones (skeevers, giants, ...Aggro1024).
+    - HOST, all 10,504 placed actors against Skyrim.esm: 1,323 wrongly ignored the player before, 0 after; none attacks who should not.
+    - HOST, live: 56 kinds of those 1,323, each with the player next to it: 0 engage before, 56 after. No fights in 21 towns, inns and halls.
+    - HOST, Helgen with both companions: same stages as before, within the bot's run-to-run spread.
+  - Enemies without weapons (branch fix/unarmed-enemies, 2026-12-20; HOST + Vita build, hardware pending). NEEDS A RECONVERSION: records
+    v8, actors v5, anims v3 (older data still runs, without the new weapons). Contracts: INTERFACES.md "What an actor fights with".
+    - Cause 1: ATTA read the placed record's own inventory. Weapons that come through a levelled NPC list, an outfit or a nested item
+      list were missing: 684 looks, about 2,770 placed actors (bandits, soldiers, guards, forsworn, hunters, draugr, skeletons).
+    - Cause 2: only the human skeleton had weapon clips, so draugr, skeletons, falmer and giants never drew what they had.
+    - HOST, all placed actors against Skyrim.esm: 0 without a weapon they should have; animals and creatures still have none.
+    - HOST, live: 150 of the newly armed kinds fought with fists before, 0 after. 755 blows of draugr, skeletons, falmer and giants,
+      all with the weapon in hand. Archers shoot.
+    - HOST, bodies: 5,868 actors hold a weapon and each has it on the body. Empty bodies 1,771 -> 33 (horses and the like).
+    - HOST, Helgen with both companions: to stage 800, no stage lost. No fights in 21 towns, inns and halls.
+    - Cost: actors_static.osk 4.1 -> 6.7 MB, its textures 33 -> 48 MB, anims.osk +0.3 MB; the draugr clip set 93 -> 373 KB in memory.
+  - Issue #29, "chcraftMult" for gold, "000C0404" for a reward (branch fix/issue29-item-rewards, 2026-12-20; HOST + HARDWARE).
+    Contracts: INTERFACES.md "Levelled lists are never items". No pak to rebuild.
+    - Cause, gold: its row was copied from memory nobody had filled, so it had the name, value and weight of whatever was there.
+    - Cause, 000C0404 and 000CD9EF: they are levelled lists, and a script's AddItem put the list itself in the bag. 115 lists are named
+      by scripts, 157 quest alias items are lists and 30 quests place an item from one.
+    - Now: the bag, containers, quest items, PlaceAtMe and plants all roll a list at the player's level. Lists in old saves (bag,
+      opened containers, dropped) become what they give, once, after the load.
+    - A row that is not found reads as zeros everywhere. Both compilers' checks for unset memory over the whole engine: one more wrong
+      card, an item being enchanted under a typed name showed the soul gem's numbers. Fixed.
+    - HOST: all 7,790 items have the name, value and weight of Skyrim.esm (but for 8 of Update.esm and torches); all 3,075 lists at
+      levels 1, 10, 25 and 50 give only named items; MQ102's reward is "Studded Imperial Armor"; pictures of the inventory.
+    - HARDWARE (USB, builds 3b3c415b / e01bea60): MQ102 stage 160 says "Studded Imperial Armor Added"; the inventory lists it (25, 6, 125)
+      and "Gold (250)", value 1.
+    - Unattended runs (autoexit.txt) save to saves_test/ now. Their autosaves had been replacing the player's.
+  - Health of everybody, shields, dwarven spheres (branch fix/enemy-stats, 2026-12-20). NEEDS A RECONVERSION: records v9, actors v6,
+    anims v4 (older data still runs, without the new shields, bolts and zones). Contracts: INTERFACES.md "Level and stats of an actor".
+    - Cause, health: an actor whose stats come from a levelled list had its filler record's (55), and where the record was the right one
+      its health offset counted twice (a Draugr Deathlord had 1,660, not 1,000). Scripts and conditions added 50 to everybody's.
+    - HOST, all 10,504 placed actors at player levels 1, 12 and 35 against a separate script that reads Skyrim.esm (zones, modifiers,
+      lists, formula): the same NPC_ and the same health, level, magicka and stamina. Exception: predators whose species the converter
+      already picked (a bear where the list has only wolves at level 1; 527 / 422 / 243 of them) keep their own species' stats.
+      Known values: giant 591, horker 175, Shadowmere 1,637, dragon 905.
+    - Shields: 615 placed actors had one in their inventory only, and went without; about 290 archers and two-handed fighters held
+      their outfit's. Now one-handed fighters have one, the others none. It blocks, counts as armour and is on the body.
+      As in the game, an outfit's shield (guards, Stormcloaks) is always on the arm; one that is only in the inventory (Hadvar's) is
+      taken up with the weapon for a fight and goes back 4 s after it. HOST, 40 places: 19 of 19 took it up, none without a fight;
+      Helgen: Hadvar has none until the fights in the keep.
+    - Spheres: all 81 shoot (crossbow 35 + bolt 10) and strike (55) when the target is near.
+    - HOST, live: 77 fights with bandits, draugr, falmer, skeletons, forsworn and spheres: all with the health they should have.
+      No fights in 21 towns, inns and halls.
+    - HOST, Helgen with both companions: stage 800. The test player can die in the keep (as before) and the quest then waits for him.
+    - HARDWARE (USB, 2026-12-20, builds 4cc294bd / 131b1059, the player stands still among them; new `capture.txt ... play` and `env.txt`,
+      docs/VITA_AUTOMATION.md). Every health as on the host:
+      - Fort Dunstad, 17 bandits at once (35 each, chief 155): shields on the arms, archers shoot; median 19.6 ms, p99 24.7 ms.
+      - Arcwind Point, 6 draugr: 16.7 ms, p99 16.7. Hillgrund's Tomb, 5 draugr: the same. Snow Veil Sanctum, 7 enemies: median 16.7,
+        one frame in ten 33 ms, all of it in gfx (actors 1.9 ms in slow and fast frames alike).
+      - Avanchnzel, a sphere (315 health): aims its crossbow, 45 a bolt, 55 when it strikes near.
+      - Actors' memory peaks at 9.2 to 9.4 MB, 226 MB in all; no load failed.
+      - Helgen from the cart into the keep with Hadvar (build 8a90a683, 22 min, the test player): pictures of Hadvar every 25 s, no
+        shield until the first fight in the keep, with it in the fights, put away between them. The test player died in the torture
+        room and the game loaded its save.
+    - Cost: records.osk +0.1 MB, actors_static.osk 6.7 -> 6.9 MB, its textures 48 -> 52 MB.
+    - The tier of the weapons and armour, and the name ("Bandit", not "Bandit Marauder"): see the next entry.
+  - Who somebody from a levelled list is (branch fix/enemy-tiers, 2026-12-20; HOST + HARDWARE). Contracts: INTERFACES.md "Who somebody
+    from a levelled list is".
+    - Cause: the converter chose one look, weapon and name for each levelled person, at level 1. Only health and damage followed the
+      level. Now the engine picks the entry per placed actor at its level (`osk_quest_person`); name, race, body, clothes, weapon,
+      shield, ammunition, stats, AI, voice, spells and loot all follow from that one pick. The level an actor was met at is kept (saved).
+    - Paks to rebuild (STAGE_FORMAT does it): records 10 (`BODY` table), actors 7, and what follows from them. `actorlod` is now redone
+      after actors; an upgrade used to keep the old one. Old paks still work, with the old looks.
+    - Overlay paks on a card (actors_npc_fix, actors_chars4, actors_made) hide the new people: remove them. atsolid and textures_tail
+      must come from the same meshes.osk / textures.osk as the card's.
+    - HOST, all 10,512 placed actors at levels 1, 5, 12, 35 and 50, checked by a separate script that reads Skyrim.esm: no mistake left.
+      Known and right: 4 people changed by Update.esm; staffs nobody wields yet (Maramal, Wylandriah, Lu'ah Al-Skaven, a skeleton mage).
+    - HOST, live: about 80 fights at levels 1 to 50, right names and tiers; 14 of 14 people the same after save and load.
+    - A new actor is drawn when all its meshes are there (8 s at most); hands and boots used to float ahead of the body.
+    - HARDWARE (USB, build 74c311c1): Fort Dunstad, 17 bandits: level 1 median 20.1 / p99 25.8 ms, level 50 19.7 / 24.5 (before: 19.6 /
+      25.1). Snow Veil Sanctum at level 50: median 16.7, p99 33.4 (as before). Everybody met is who the host says. Actors' memory 9.3 to
+      9.7 MB, 226 MB in all; no load failed.
+    - Cost on the card: actors_npc 223 -> 300 MB, its textures 211 -> 246 MB; BODY 264 KB.
+  - Issue #21, quest markers at a dungeon's way out (branch fix/issue21-quest-markers, 2026-12-20; HOST + Vita build, hardware pending).
+    Contracts: INTERFACES.md "Quest marker routes".
+    - Cause: the marker took the fewest doors. Bleak Falls Barrow's way out is one door from the Dragonstone, its entrance two. The
+      search also gave up after 16 spaces (no markers at all inside Dragonsreach for most quests).
+    - Pak to rebuild (STAGE_FORMAT does it): quest_ai.osk (questai 3), 1 s.
+    - HOST, every quest and location ref of the game from 6 places (72,762 pairs), checked by a separate script that reads Skyrim.esm:
+      where a way on foot exists, 15,330 markers were wrong before, 0 after. 5,675 have none in a new game (holding cells, doors a quest
+      enables first).
+    - HOST, osk-sim with MQ103 at stage 50: the world map's pin moves from the way out (0002893F) to the entrance (00015DA5).
+    - Open: osk-navmesh drops 33 navmeshes with a stray vertex (Ustengrav01 and others), so actors have none there. The markers keep
+      them. Not touched here.
+  - Summons, death, sound indoors (branch fix/dungeon-audio-summon-death, 2026-12-20; HOST + Vita build, hardware pending). Contracts:
+    INTERFACES.md "Commanded actors, see-through actors, the player's death".
+    - Summons: nothing recorded whose side a conjured actor was on, so the familiar (a territorial predator by its record) attacked
+      the player, and its ability (SetAlpha script + EFSH) was never run. HOST: obeys, fights skeletons (00027D1C), fades after 60 s.
+    - Death: `reload_requested` was set and read by nobody. HOST: dies, 3.5 s, the save loads, alive; twice in a row.
+    - EMULATOR: the familiar is see-through and blue in Riverwood; after the player's death slot 1 loads and the game goes on.
+    - Sound indoors (issue #19): v0.6.0-beta's mixer clips in 560 of 561 interiors, the one since b8762cc0 in none. Here only an
+      s32 overflow at full wet + early gain is gone.
+    - Open: Reanimate only gives a notice (no corpse rises). EffectShader.Play and the hit shaders of spells are not drawn.

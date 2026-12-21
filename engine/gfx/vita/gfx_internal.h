@@ -127,6 +127,7 @@ typedef struct GfxProgram {
     GfxUniform snow;         /* T-SNOW point-light snow twins: vertex default-buffer uSnow (ramp scale, ramp bias) */
     GfxUniform cut;          /* T-LODHOLE cut twins: FRAGMENT default-buffer uCut (OskLodCut.rows); with uDraw[10] */
     GfxUniform fade;         /* Screen-door dither fade twins: FRAGMENT default-buffer uFade (0..1) */
+    GfxUniform veil;         /* ... and uVeil: hue and weight of the film over a see-through actor (OskDrawItem.tint on a dithered body) */
     GfxUniform shbias;       /* shadow casters: vertex default-buffer uShBias (normal offset in object units) */
     s8 sampler_diffuse, sampler_normal, sampler_glow, sampler_font;
     s8 sampler_facetint, sampler_detail; /* T-CHARS FaceGen programs: uFaceTint / uDetail (GfxSubDraw.layer[0] / [1]) */

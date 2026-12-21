@@ -68,6 +68,9 @@ static void dump(const ai::Result &r, u32 form) {
             std::printf("DOOR %08X world %08X cell %08X -> door %08X world %08X cell %08X pos %.0f %.0f %.0f flags %x\n", form,
                         g->world, g->cell, g->dest_door, g->dest_world, g->dest_cell, g->dest_pos[0], g->dest_pos[1],
                         g->dest_pos[2], g->flags);
+    if (const void *t = table(r, OSK_FOURCC('D', 'N', 'A', 'V')))
+        if (const OskRecDoorNav *g = (const OskRecDoorNav *)osk_rec_find(t, form))
+            std::printf("DNAV %08X stand %u arrive %u flags %x\n", form, g->stand, g->arrive, g->flags);
     if (const void *t = table(r, OSK_FOURCC('A', 'R', 'E', 'F')))
         if (const OskRecAiRef *g = (const OskRecAiRef *)osk_rec_find(t, form)) {
             std::printf("AREF %08X base %08X world %08X cell %08X flags %x pos %.0f %.0f %.0f param %.1f linked:", form,

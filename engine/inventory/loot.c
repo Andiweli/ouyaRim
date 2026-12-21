@@ -51,8 +51,19 @@ u32 osk_leveled_actor_level(u32 level, int difficulty) {
     return v < 1.f ? 1u : (u32)v;
 }
 
+/* While one is dressed (inv_roll_person): every weapon, armour and ammunition the lists give, the ones nobody gets to loot
+ * too. Each once: a hundred arrows are up to 32 rolls. from = where the outfit starts. */
+static struct { u32 *form, n, cap, from; } s_rolled;
+static void rolled(u32 form) {
+    const u8 k = osk_items_kind(form);
+    if (k != OSK_ITEM_WEAPON && k != OSK_ITEM_ARMOR && k != OSK_ITEM_AMMO) return;
+    for (u32 i = s_rolled.from; i < s_rolled.n; i++) if (s_rolled.form[i] == form) return;
+    if (s_rolled.n < s_rolled.cap) s_rolled.form[s_rolled.n++] = form;
+}
+
 static u32 add_item(OskInventory *out, u32 form, s32 count) {
     if (count <= 0) return 0;
+    if (s_rolled.form) return rolled(form), 1u;
     u8 k = osk_items_kind(form);
     if (k == OSK_ITEM_NONE) return 0;
     OskItemInfo it;
@@ -126,6 +137,78 @@ u32 osk_loot_resolve_container(u32 cont, u32 seed, u32 level, OskInventory *out)
     return added;
 }
 
+static void (*s_carries_fn)(u32 npc, u32 *inventory, u32 *weapon, u32 *shield);
+void osk_items_set_npc_carries_fn(void (*fn)(u32 npc, u32 *inventory, u32 *weapon, u32 *shield)) { s_carries_fn = fn; }
+
+/* What one takes in hand: 0 nothing, 1 a weapon, 2 a bow, 3 a shield. */
+static int held_as(const OskItemInfo *i) {
+    if (i->kind == OSK_ITEM_WEAPON) return i->anim_type == 7 || i->anim_type == 9 ? 2 : 1;
+    return i->kind == OSK_ITEM_ARMOR && i->biped & 0x200u ? 3 : 0;
+}
+/* The weapon and the shield someone was seen with are on the body: in place of the one the levelled lists gave here (they
+ * were rolled apart from the converter's), or added. own = the NPC_'s items, what is not from a list stays. */
+static u32 add_held(u32 form, const u32 *own, u32 n, OskInventory *out) {
+    OskItemInfo h, it;
+    const int as = osk_items_get(form, &h) ? held_as(&h) : 0;
+    if (!as || osk_inv_count(out, form)) return 0;
+    for (u32 i = 0; i < out->n; i++) {
+        u32 k = 0;
+        while (k < n && own[k * 2] != out->s[i].form) k++;
+        if (k < n || !osk_items_get(out->s[i].form, &it) || held_as(&it) != as) continue;
+        osk_inv_remove(out, out->s[i].form, 1);
+        break;
+    }
+    return add_item(out, form, 1);
+}
+
+/* The items and the outfit of an NPC_, in this order always: what one wears and what its body has are the same rolls.
+ * own = its items (what is not from a list). */
+static u32 roll_things(const OskRecNpc *n, u32 *seed, u32 level, OskInventory *out, u32 own[64 * 2], u32 *nown, u32 *outfit_at) {
+    u32 added = 0;
+    *nown = osk_rec_lookup_list(inv_tab(INV_TAB_NPC), n->inventory, 2, own, 64);
+    for (u32 i = 0; i < *nown; i++) added += osk_loot_add_entry(own[i * 2], (s32)own[i * 2 + 1], seed, level, out);
+    if (outfit_at) *outfit_at = s_rolled.from = s_rolled.n;
+    const OskRecLookup *ot = inv_tab(INV_TAB_OTFT);
+    OskRecOtft o;
+    if (n->outfit && ot && osk_rec_lookup_row(ot, n->outfit, &o, sizeof o)) {
+        u32 items[32];
+        const u32 m = osk_rec_lookup_list(ot, o.items, 1, items, 32);
+        for (u32 i = 0; i < m; i++) added += osk_loot_add_entry(items[i], 1, seed, level, out);
+    }
+    return added;
+}
+u32 inv_roll_person(u32 inventory, u32 ref, u32 level, u32 *form, u32 cap, u32 *outfit_at) {
+    OskRecNpc n;
+    u32 own[64 * 2], k, seed = osk_loot_seed(ref);
+    if (!osk_rec_lookup_row(inv_tab(INV_TAB_NPC), inventory, &n, sizeof n)) return 0;
+    s_rolled.form = form, s_rolled.cap = cap, s_rolled.n = s_rolled.from = 0;
+    roll_things(&n, &seed, level ? level : 1u, NULL, own, &k, outfit_at);
+    s_rolled.form = NULL;
+    return s_rolled.n;
+}
+static OskLootPersonFn s_person_fn;
+void osk_loot_set_person_fn(OskLootPersonFn fn) { s_person_fn = fn; }
+/* The death item is the first one on the way up its templates. */
+static u32 death_item(u32 npc) {
+    OskRecNpc n;
+    for (int d = 0; d < 8 && npc && osk_rec_lookup_row(inv_tab(INV_TAB_NPC), npc, &n, sizeof n); d++) {
+        if (n.death_item) return n.death_item;
+        npc = n.template_flags & 0x100u ? n.template_form : 0;
+    }
+    return 0;
+}
+static u32 resolve_person(const OskLootPerson *p, u32 seed, OskInventory *out) {
+    OskRecNpc n;
+    u32 own[64 * 2], k;
+    if (!osk_rec_lookup_row(inv_tab(INV_TAB_NPC), p->inventory, &n, sizeof n)) return 0;
+    u32 added = roll_things(&n, &seed, p->level, out, own, &k, NULL);
+    if (p->weapon) added += add_held(p->weapon, own, k, out);
+    if (p->shield) added += add_held(p->shield, own, k, out);
+    const u32 last = death_item(p->base), dead = last ? last : death_item(p->entry);
+    if (dead) added += osk_loot_add_entry(dead, 1, &seed, p->level, out);
+    return added;
+}
+
 u32 osk_loot_resolve_npc(u32 npc, u32 seed, u32 level, OskInventory *out) {
     const OskRecLookup *t = inv_tab(INV_TAB_NPC);
     OskRecNpc n;
@@ -138,16 +221,18 @@ u32 osk_loot_resolve_npc(u32 npc, u32 seed, u32 level, OskInventory *out) {
         n = tn;
         if (!death_item) death_item = n.death_item;
     }
-    u32 added = 0, e[64 * 2];
-    u32 k = osk_rec_lookup_list(t, n.inventory, 2, e, 64);
-    for (u32 i = 0; i < k; i++) added += osk_loot_add_entry(e[i * 2], (s32)e[i * 2 + 1], &seed, level, out);
-    const OskRecLookup *ot = inv_tab(INV_TAB_OTFT);
-    OskRecOtft o;
-    if (n.outfit && ot && osk_rec_lookup_row(ot, n.outfit, &o, sizeof o)) {
-        u32 items[32];
-        u32 m = osk_rec_lookup_list(ot, o.items, 1, items, 32);
-        for (u32 i = 0; i < m; i++) added += osk_loot_add_entry(items[i], 1, &seed, level, out);
+    u32 from = 0, held = 0, shield = 0;
+    if (s_carries_fn) s_carries_fn(npc, &from, &held, &shield);
+    if ((n.template_flags & 0x100u) && n.template_form && from) { /* ... and where that is a levelled list, from its pick */
+        OskRecNpc tn;
+        if (osk_rec_lookup_row(t, from, &tn, sizeof tn)) {
+            n = tn;
+            if (!death_item) death_item = n.death_item;
+        }
     }
+    u32 e[64 * 2], k, added = roll_things(&n, &seed, level, out, e, &k, NULL);
+    if (held) added += add_held(held, e, k, out);
+    if (shield) added += add_held(shield, e, k, out);
     if (death_item) added += osk_loot_add_entry(death_item, 1, &seed, level, out);
     return added;
 }
@@ -291,9 +376,14 @@ OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zon
         s->kind = (u8)kind;
         u32 seed = inv_merchant_begin(ref, osk_loot_seed(ref));
         u32 lv = osk_zone_level_form(zone, level ? level : osk_loot_level());
+        OskLootPerson who;
+        memset(&who, 0, sizeof who);
+        const int known = kind == OSK_CONT_KIND_CORPSE && s_person_fn && s_person_fn(ref, base, &who);
+        if (known && !level && who.level) lv = who.level; /* as it was met at */
         s->level = lv;
         s->zone = zone;
-        if (kind == OSK_CONT_KIND_CORPSE) osk_loot_resolve_npc(base, seed, lv, &s->inv);
+        if (known && who.inventory) who.level = lv, resolve_person(&who, seed, &s->inv);
+        else if (kind == OSK_CONT_KIND_CORPSE) osk_loot_resolve_npc(base, seed, lv, &s->inv);
         else if (kind == OSK_CONT_KIND_CONTAINER) osk_loot_resolve_container(base, seed, lv, &s->inv);
         inv_merchant_end(&s->inv);
         if (s_extra) s_extra(ref, &s->inv, &seed);
@@ -307,7 +397,7 @@ OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zon
     return &s->inv;
 }
 OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind) {
-    return osk_loot_open_level(ref, base, kind, osk_loot_level());
+    return osk_loot_open_level(ref, base, kind, 0);
 }
 
 int osk_loot_origin(u32 ref, u32 *level, u32 *zone) {
@@ -334,6 +424,13 @@ u32 osk_loot_stored(void) {
 
 /* v1: magic, version, containers; each {ref, base, kind, stacks} + the stacks.
  * v2: each {ref, base, kind, stacks, level, zone, extras} + the stacks + their extra data; then the merchants. */
+u32 osk_loot_unlist(void) {
+    u32 n = inv_unlist(osk_inv_player());
+    for (u32 i = 0; i < OSK_CONT_MAX; i++)
+        if (C.s[i].used) n += inv_unlist(&C.s[i].inv);
+    return n + inv_drops_unlist();
+}
+
 #define LOOT_MAGIC OSK_FOURCC('O', 'S', 'L', 'T')
 u32 osk_loot_save(void *dst, u32 cap) {
     u8 *p = (u8 *)dst, *end = p + cap;

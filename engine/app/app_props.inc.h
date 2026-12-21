@@ -950,15 +950,18 @@ static void wsta_save(OskSaveWriter *w) {
         memcpy(dst + off, &o, sizeof o);
         off += (u32)sizeof o, h.prop_count++;
     }
-    if (s_summon.active && s_summon.ref) {
+    const AppSummon *sm = NULL;
+    for (u32 i = 0; i < SUMMON_MAX; i++)
+        if (s_summon.e[i].ref && !s_summon.e[i].gone && (!sm || (sm->fading && !s_summon.e[i].fading))) sm = &s_summon.e[i];
+    if (sm) {
         SaveSummon s;
         OskActorState as;
-        const OskCombatant *c = osk_combatant_get(s_summon.ref);
+        const OskCombatant *c = osk_combatant_get(sm->ref);
         memset(&s, 0, sizeof s);
-        s.npc = s_summon.npc, s.gen = s_summon.gen, s.fading = s_summon.fading, s.fade_out_t = s_summon.fade_out_t;
-        s.world = s_summon.world, s.cell = s_summon.cell, s.heading = s_summon.heading;
-        memcpy(s.pos, s_summon.pos, sizeof s.pos);
-        if (osk_actors_get(s_summon.ref, &as)) { /* it has followed */
+        s.npc = sm->npc, s.gen = sm->ref & 0xFFFFu, s.fading = sm->fading, s.fade_out_t = sm->fade_out_t;
+        s.world = sm->world, s.cell = sm->cell, s.heading = sm->heading;
+        memcpy(s.pos, sm->pos, sizeof s.pos);
+        if (osk_actors_get(sm->ref, &as)) { /* it has followed */
             memcpy(s.pos, as.pos, sizeof s.pos), s.heading = as.heading;
             s.world = DR.interior ? 0 : DR.cur_world, s.cell = DR.interior ? DR.interior_cell : 0;
         }
@@ -1009,14 +1012,17 @@ static void wsta_load(const OskSaveImage *img) {
         memset(&s, 0, sizeof s);
         memcpy(&s, p, h.summon_size < sizeof s ? h.summon_size : sizeof s);
         if (s.npc && finite_n(s.pos, 8)) {
-            memset(&s_summon, 0, sizeof s_summon);
-            s_summon.gen = s.gen, s_summon.ref = SUMMON_REF_BASE | (s.gen & 0xFFFFu), s_summon.npc = s.npc;
-            s_summon.world = s.world, s_summon.cell = s.cell, s_summon.heading = s.heading;
-            memcpy(s_summon.pos, s.pos, sizeof s.pos);
-            s_summon.fading = s.fading != 0, s_summon.fade_out_t = s.fade_out_t;
-            s_summon.active = s_summon.dirty = 1;
-            app_add_dynamic(s_summon.ref, s_summon.npc);
-            osk_actors_follower_cmd(s_summon.ref, OSK_FOLLOW_CMD_FOLLOW);
+            summon_reset();
+            AppSummon *m = &s_summon.e[0];
+            s_summon.gen = s.gen;
+            m->ref = SUMMON_REF_BASE | (s.gen & 0xFFFFu), m->npc = s.npc;
+            m->world = s.world, m->cell = s.cell, m->heading = s.heading;
+            memcpy(m->pos, s.pos, sizeof s.pos);
+            m->left = 60.f, m->serial = ++s_summon.serial;
+            m->fading = s.fading != 0, m->fade_out_t = s.fade_out_t;
+            s_summon.dirty = 1;
+            app_add_dynamic(m->ref, m->npc);
+            osk_actors_follower_cmd(m->ref, OSK_FOLLOW_CMD_FOLLOW);
         }
     }
     p += h.summon_size;

@@ -733,6 +733,23 @@ static int who(u32 a) { return a == PLAYER ? 0 : a == ANNA ? 1 : a == BORIS ? 2 
 static int av_get(void *u, u32 a, int av, int base, f32 *out) { (void)u, (void)base; if (av != AV_SPEECH || who(a) < 0) return 0; *out = G.speech[who(a)]; return 1; }
 static s32 av_level(void *u, u32 a) { (void)u; return who(a) < 0 ? -1 : (s32)G.level[who(a)]; }
 static s32 item_count(void *u, u32 c, u32 item) { (void)u; return c == PLAYER && item == 0xF ? G.gold : -1; }
+enum { LVL_GOLD = 0x520, LVL_TWO = 0x521, LVL_NOTHING = 0x522, GOLD = 0xF, AXE = 0x523 }; /* issue #29: levelled lists */
+static int item_roll(void *u, u32 list, s32 count, u32 *form, s32 *n, u32 cap) {
+    (void)u;
+    CHECK(cap >= 2 && count > 0);
+    if (list == LVL_GOLD) { form[0] = GOLD, n[0] = 250 * count; return 1; }
+    if (list == LVL_TWO) { form[0] = AXE, n[0] = count, form[1] = GOLD, n[1] = 5; return 2; }
+    return list == LVL_NOTHING ? 0 : -1;
+}
+static s32 held(World *w, u32 ref, u32 item) {
+    u32 it[32];
+    s32 n[32], sum = 0;
+    for (u32 i = 0, k = osk_quest_held_items(w->qs, ref, it, n, 32); i < k; i++) {
+        CHECK(it[i] < LVL_GOLD || it[i] > LVL_NOTHING); /* never the list itself */
+        if (it[i] == item) sum += n[i];
+    }
+    return sum;
+}
 static int world_cond(void *u, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     (void)u, (void)p1, (void)p2;
     if (func == 711 && ref == PLAYER) { *v = G.light; return 1; }
@@ -754,7 +771,7 @@ static void world_open(World *w, int callbacks, u32 slice_us) {
     OskQuestItemFns it;
     OskQuestWorldFns wf;
     memset(&it, 0, sizeof it), memset(&wf, 0, sizeof wf);
-    it.count = item_count, wf.condition = world_cond;
+    it.count = item_count, it.roll = item_roll, wf.condition = world_cond;
     osk_quest_sys_set_av_fns(w->qs, &av);
     osk_quest_sys_set_item_fns(w->qs, &it);
     osk_quest_sys_set_world_fns(w->qs, &wf);
@@ -1158,6 +1175,25 @@ static int is(u32 func, u32 p1, u32 p2, u32 subj, f32 value) {
     if (!k) { printf("condition %u is not known\n", (unsigned)func); CHECK(0); }
     return r;
 }
+/* issue #29: a reward that is a levelled list, given by AddItem, as a form list's item, or as a reference made of it */
+static void test_list_rewards(void) {
+    memset(&G, 0, sizeof G);
+    world_open(&W, 1, 0);
+    CALL("objectreference", "additem", CRATE, O(LVL_GOLD), I(1), B(0));
+    CHECK(held(&W, CRATE, GOLD) == 250);
+    CALL("objectreference", "additem", CRATE, O(LVL_TWO), I(2), B(0));
+    CHECK(held(&W, CRATE, GOLD) == 255 && held(&W, CRATE, AXE) == 2);
+    CALL("objectreference", "additem", CRATE, O(LVL_NOTHING), I(1), B(0));
+    CALL("objectreference", "additem", CRATE, O(VOICES), I(3), B(0)); /* (any form list will do) */
+    CHECK(held(&W, CRATE, VOICE_B) == 3 && held(&W, CRATE, VOICES) == 0);
+    CALL("objectreference", "removeitem", CRATE, O(VOICES), I(2), B(0), O(0));
+    CHECK(held(&W, CRATE, VOICE_B) == 1);
+    const u32 ref = CALL("objectreference", "placeatme", ANNA, O(LVL_GOLD), I(1), B(0), B(0)).v.u;
+    CHECK(ref && CALL0("objectreference", "getbaseobject", ref).v.u == GOLD);
+    CALL("objectreference", "additem", ANNA, O(ref), I(1), B(0));
+    CHECK(held(&W, ANNA, GOLD) == 250);
+    world_close(&W);
+}
 static void test_conditions(void) {
     memset(&G, 0, sizeof G);
     G.level[0] = 20, G.level[1] = G.level[2] = 10, G.speech[0] = 40, G.speech[1] = G.speech[2] = 15, G.light = 73.f;
@@ -1480,7 +1516,8 @@ static void make_town(void) {
     memset(np, 0, sizeof np), memset(&l, 0, sizeof l);
     for (u32 i = 0; i < 8; i++) {
         np[i].name = pool_add(&s_strp, nn[i]), np[i].level = (s16)(i ? 5 * i : 1), np[i].klass = i == 2 ? CLASS_B : CLASS_A, np[i].race = RACE_MAN;
-        np[i].ai[1] = 2, np[i].voice = VOICE_A, np[i].health = 50, np[i].stamina = 30; /* and 50 that everybody has */
+        np[i].ai[1] = 2, np[i].voice = VOICE_A, np[i].health = 100, np[i].magicka = 50, np[i].stamina = 80;
+        np[i].health_offset = 50, np[i].stamina_offset = 30;
     }
     np[1].acbs_flags = 1 | 0x20 | 2, np[2].acbs_flags = 0x800, np[2].voice = VOICE_B, np[4].race = RACE_CHILD, np[5].race = np[6].race = RACE_WOLF;
     np[1].crime_faction = np[3].crime_faction = FACTION;
@@ -1492,6 +1529,7 @@ static void make_town(void) {
     static const u32 ck[] = {RACE_WOLF, RACE_MAN, RACE_CHILD};
     OskRecRace rc[3];
     memset(rc, 0, sizeof rc);
+    for (u32 i = 0; i < 3; i++) rc[i].start_health = 50.f, rc[i].start_magicka = 50.f, rc[i].start_stamina = 50.f;
     rc[1].flags = 1, rc[2].flags = 4; /* playable; child */
     s_t.race = table("RACE", sizeof rc[0], 3, ck, rc, NULL, 0);
     /* what every form is */
@@ -3911,6 +3949,7 @@ int main(void) {
     test_vm_lru();
     test_latent_natives();
     test_natives();
+    test_list_rewards();
     test_conditions();
     test_story(0);
     test_story(50);

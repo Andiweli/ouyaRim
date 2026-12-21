@@ -98,8 +98,14 @@ The Mac finds the Vita by scanning the local /24 for port 1338 and saves the add
 |---|---|
 | `route.txt` | benchmark routes (also skips the title screen) |
 | `gpu_matrix.txt` | GPU attribution matrix after the routes |
-| `autoexit.txt` | exit the app when every requested benchmark has finished |
+| `autoexit.txt` | exit the app when every requested benchmark has finished. Such a run saves to `saves_test/` and neither sees nor touches the player's saves |
 | `mute.txt` | master volume 0, so the Vita speaker stays silent during walk-away runs |
+| `bot.txt` | with `intro.txt`: a test player follows the quest markers. `1` with Hadvar, `2` with Ralof; `2 X Y RANGE SECONDS` also waits at that place for so long |
+| `menu_script.txt` | one step a line: `SECONDS BUTTONS [shot]` (`down+cross`, `-` = none; `shot` saves `shot_90<step>.bmp`) or `SECONDS console COMMAND`, e.g. `2 console setstage 4E50D 160`. The run ends after it |
+| `watch.txt` | with `intro.txt`: `REF [SECONDS]` (hex reference id, default 5 s). Every so many seconds, and when the actor lands or shouts, the view goes to it for 45 frames, a picture is saved (`shot_<frame>.bmp`) and a `watch:` line logged. The camera leaves the player for a place with a clear view; every other picture is through the player's eyes when he can see it |
+| `capture.txt` | `X Y Z YAW PITCH HOUR [WEATHER] [cell=HEX \| world=HEX] [play]` (degrees, yaw 0 = north): goes there, pictures at the frames in `shots.txt`, ends after the last one. Without `play` the camera is pinned and the HUD is off; with `play` the player stands at that place and the game goes on, so the enemies there fight |
+| `env.txt` | one `NAME=VALUE` per line: the switches the host tests set as environment variables, e.g. `OSK_FIGHT_TRACE=1`, `OSK_PEOPLE_LOG=1` (who every levelled person turned out to be), `OSK_CONSOLE_RUN=player.setlevel 30;...` (console commands at the start) |
+| `dragon_trace.txt` | logs what dragons do (`OSK_DRAGON_TRACE` on the host); `scripts/dragon_trace.py LOG` reports hangs, spins, jumps and disappearances |
 | `run_done.txt` | written by the engine at completion (build id, status, seconds) |
 
 ## Crash dumps

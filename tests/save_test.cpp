@@ -215,6 +215,33 @@ static void worker_tests(const std::string &dir) {
     OskSaveIoResult r_next = wait_io();
     CHECK_EQ(r_next.op, OSK_SAVE_OP_READ);
     CHECK_EQ(r_next.result, OSK_OK);
+    // The player died: the newest save, then the next older one while they cannot be loaded, then the title screen, once
+    {
+        OskSaveReload rl{};
+        int slot = -1;
+        CHECK_EQ(osk_save_reload_tick(&rl, 0, &slot), OSK_RELOAD_NOTHING); // alive
+        std::vector<int> order;
+        OskReloadStep st = OSK_RELOAD_NOTHING;
+        for (int i = 0; i < 2 * OSK_SAVE_SLOTS + 4 && st != OSK_RELOAD_NONE_LEFT; i++) {
+            st = osk_save_reload_tick(&rl, 1, &slot);
+            if (st != OSK_RELOAD_READING) continue;
+            order.push_back(slot);
+            CHECK_EQ(osk_save_reload_tick(&rl, 1, &slot), OSK_RELOAD_NOTHING); // one at a time
+            r = wait_io();
+            CHECK(r.op == OSK_SAVE_OP_READ && r.slot == order.back());
+            CHECK_EQ(osk_save_reload_tick(&rl, 1, &slot), OSK_RELOAD_NOTHING); // until the caller says it was no good
+            osk_save_reload_failed(&rl);
+        }
+        CHECK_EQ(st, OSK_RELOAD_NONE_LEFT);
+        CHECK_EQ((int)order.size(), OSK_SAVE_SLOTS);
+        CHECK_EQ(order[0], 2);
+        for (size_t i = 1; i < order.size(); i++) CHECK(osk_save_io_slot(order[i])->hdr.save_index < osk_save_io_slot(order[i - 1])->hdr.save_index);
+        CHECK_EQ(osk_save_reload_tick(&rl, 1, &slot), OSK_RELOAD_NOTHING);
+        osk_save_reload_tick(&rl, 0, &slot); // loaded by hand, alive: the next death begins with the newest again
+        CHECK_EQ(osk_save_reload_tick(&rl, 1, &slot), OSK_RELOAD_READING);
+        CHECK_EQ(slot, 2);
+        wait_io();
+    }
     // corrupt payload in slot 1 on disk -> the scan reads headers only (still listed), the read rejects it
     std::string p1 = dir + "slot1.oss";
     std::vector<u8> bad = img;

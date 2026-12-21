@@ -65,7 +65,8 @@ typedef struct OskDrawItem {
     };
     u8 tint[4];           /* external emittance (osk/emittance.h): [3] = 0 none; else the material's EMIT rgb
                            * (emissive / effect base colour) is multiplied by tint[0..2] / 255 and its alpha by
-                           * tint[3] / 255 (emittance: 255; issue #4 weapon blood: its fade). Producers zero it. */
+                           * tint[3] / 255 (emittance: 255; issue #4 weapon blood: its fade). Producers zero it.
+                           * On a dithered body (snow = OSK_DRAW_BODY, dither_fade) also the colour it takes on: a ghost. */
     union {
     u8 actor_tint[4];     /* T-CHARS actor colour for SKIN / HAIR class materials (osk/mesh.h [v1.6]): [3] = 0 none, else
                            * colour = actor_tint[0..2] * actor_tint[3] / 255 (skin: QNAM, scale 1; hair: HCLF, scale 2).
@@ -77,7 +78,7 @@ typedef struct OskDrawItem {
     };
     union {
         u16 lod_cell_mask;/* v1.9: covered cells of an L4 LOD block (it->lod != 0) with a validated cell table. Zero = whole draw. */
-        u16 dither_fade;  /* Full-detail static ref (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity. */
+        u16 dither_fade;  /* Full-detail static ref or body (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity. */
     };
     u8 sun_shade;         /* T-CHARS3: share of the sun REMOVED for this draw (0 = full sun, 255 = none): an actor in shade
                            * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the

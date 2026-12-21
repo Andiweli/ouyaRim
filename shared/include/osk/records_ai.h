@@ -15,6 +15,9 @@
  *                     the DPLT default package list), priority order
  *   'TRIG' key REFR   OskRecTrig: trigger volume (XPRM primitive) of a reference whose base or reference has scripts
  *   'DOOR' key REFR   OskRecDoor: every XTEL door teleport (both sides are rows)
+ *   'DNAV' key REFR   OskRecDoorNav: which walkable region is on either side of a teleport door [optional]
+ *   'RGNR' key region list of 1 u32: the regions one can get to from it on foot, drops included [optional]
+ *   'RGNP' key CELL / WRLD  OskRecRegionMap: where the regions are, of spaces that have several [optional]
  *   'AREF' key REFR   OskRecAiRef: references the AI walks to (package inputs, XLKR chains of actors and of those refs,
  *                     idle markers, furniture), with their linked refs
  *   'HRSE' key NPC_   u32 RACE: actor bases that are horses (mounts for "ride horse if possible" packages)
@@ -175,6 +178,29 @@ typedef struct OskRecDoor {
     u32 flags;         /* XTEL flags | 0x100 locked (XLOC present) */
 } OskRecDoor;          /* 52 B */
 
+/* ---------------- DNAV, RGNR, RGNP (issue #21: quest marker routes) ----------------
+ * A region is a connected piece of a space's navmesh. Ledges one can only drop from join two regions one way, so that
+ * the way out at the end of a dungeon is no way in. A space whose doors all stand on one region has region 0
+ * throughout: everything in it can be reached from everywhere in it. Region ids are unique over all spaces. */
+enum {
+    OSK_DNAV_F_NO_NAVMESH = 1u << 0 /* no navmesh leads up to this door (REFR without XNDP): people only come out of it */
+};
+typedef struct OskRecDoorNav {
+    u16 stand;         /* region in front of this door */
+    u16 arrive;        /* region its travellers come out on, in the destination's space */
+    u32 flags;         /* OSK_DNAV_F_* */
+} OskRecDoorNav;       /* 8 B */
+typedef struct OskRecRegionPoint {
+    s16 pos[3];        /* units of OSK_REGION_UNIT */
+    u16 region;
+} OskRecRegionPoint;   /* 8 B */
+#define OSK_REGION_UNIT 8.f
+typedef struct OskRecRegionMap {
+    OskRecList points; /* OskRecRegionPoint (2 u32 each): spots on the space's regions, by x. Worlds: round the small regions */
+    u32 main;          /* the region of whatever lies farther than OSK_REGION_NEAR from every point; 0 = the nearest's */
+} OskRecRegionMap;     /* 12 B */
+#define OSK_REGION_NEAR 512.f
+
 /* ---------------- AREF ---------------- */
 enum {
     OSK_AREF_F_ACTOR = 1u << 0, OSK_AREF_F_IDLE_MARKER = 1u << 1, OSK_AREF_F_FURNITURE = 1u << 2,
@@ -196,6 +222,7 @@ static_assert(sizeof(OskRecPkaiLeaf) == 20, "OskRecPkaiLeaf");
 static_assert(sizeof(OskRecPkai) == 52, "OskRecPkai");
 static_assert(sizeof(OskRecTrig) == 84, "OskRecTrig");
 static_assert(sizeof(OskRecDoor) == 52, "OskRecDoor");
+static_assert(sizeof(OskRecDoorNav) == 8 && sizeof(OskRecRegionPoint) == 8 && sizeof(OskRecRegionMap) == 12, "regions");
 static_assert(sizeof(OskRecAiRef) == 44, "OskRecAiRef");
 #else
 OSK_STATIC_ASSERT(sizeof(OskRecPkaiInput) == 16, "OskRecPkaiInput");
@@ -203,6 +230,7 @@ OSK_STATIC_ASSERT(sizeof(OskRecPkaiLeaf) == 20, "OskRecPkaiLeaf");
 OSK_STATIC_ASSERT(sizeof(OskRecPkai) == 52, "OskRecPkai");
 OSK_STATIC_ASSERT(sizeof(OskRecTrig) == 84, "OskRecTrig");
 OSK_STATIC_ASSERT(sizeof(OskRecDoor) == 52, "OskRecDoor");
+OSK_STATIC_ASSERT(sizeof(OskRecDoorNav) == 8 && sizeof(OskRecRegionPoint) == 8 && sizeof(OskRecRegionMap) == 12, "regions");
 OSK_STATIC_ASSERT(sizeof(OskRecAiRef) == 44, "OskRecAiRef");
 #endif
 

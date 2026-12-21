@@ -357,14 +357,18 @@ typedef struct OskCombatant {
     f32 last_hit_t;          /* seconds since last hit taken (combat timeout) */
     u32 hits_taken;
     u32 foe, watch;          /* someone else this one fights; a dragon overhead it has its weapon out for (refs, 0 none) */
-    u8 ranged, sees, target, pad; /* a bow; what it shoots at is in view; whom it goes for now: 0 nobody 1 the player 2 foe 3 watch */
+    u8 ranged, sees, target, close; /* a bow; what it shoots at is in view; whom it goes for now: 0 nobody 1 the player 2 foe 3 watch;
+                                * strikes instead of shooting (cb_near) */
     f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
     f32 fight_at;            /* when it last fought */
-    u8 fought, pad2[3];
+    u8 fought, pad2;
+    u16 aggro;               /* how near the player may come before it attacks, units (0 = as far as it sees); saved as it is */
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
     f32 bleed_dps;           /* active bleed damage/s (Hack and Slash / Limbsplitter) */
     f32 bleed_t;             /* seconds of bleed remaining */
     f32 paralyze_t;          /* seconds of paralysis remaining */
+    u32 ammo;                /* what its bow or crossbow shoots (AMMO) */
+    f32 other_damage, other_reach; /* without its weapon (the race's); with it while `close` */
 } OskCombatant;
 
 static inline int osk_combatant_staggered(const OskCombatant *c) { return c && (c->stagger_t > 0.f || c->paralyze_t > 0.f); }

@@ -6,6 +6,10 @@
  *   'NPCA' key = osk_synth_key(RECORDS, 'RTAB', 'NPCA', 0)  key = NPC_ form id, row OskRecNpcLook: the RESOLVED
  *          appearance (templates, levelled lists, outfit, race skin, coverage) of every NPC placed by an ACHR.
  *          The runtime needs nothing else to pick meshes.
+ *   'BODY' key = osk_synth_key(RECORDS, 'RTAB', 'BODY', 0)  key = NPC_ form id, row OskRecNpcLook: who somebody is under
+ *          what they wear: no outfit (outfit, covered = 0), every skin part, the head. For everyone the runtime picks
+ *          and dresses itself, at their level: the traits NPC_ of whoever comes from a levelled list, or has levelled
+ *          gear (optional, records format 10; without it 'NPCA' is what everybody looks like).
  *   'ARMA' key = osk_synth_key(RECORDS, 'RTAB', 'ARMA', 0)  key = ARMA form id, row OskRecArma
  *   'HDPT' key = osk_synth_key(RECORDS, 'RTAB', 'HDPT', 0)  key = HDPT form id, row OskRecHdpt
  *   'ASTR' string pool (same layout as 'STRP') for the OskRecStr fields of the four tables above.
@@ -58,6 +62,15 @@ typedef struct OskRecActorRef {
     u32 enable_parent;  /* XESP parent ref (0 = none) */
 } OskRecActorRef;       /* 56 B */
 
+/* 'ALVL' (records.osk, key = ACHR ref form id; optional, records format 9): what decides the level of who is placed there.
+ * Only refs with an encounter zone (their own, else their cell's, else their world's) or a level modifier have a row. */
+typedef struct OskRecActorLevel {
+    u32 zone;           /* ECZN, 0 = none */
+    u8 mod;             /* XLCM + 1: 1 easy, 2 medium, 3 hard, 4 very hard (fLeveledActorMult*), 0 = none */
+    u8 min_level, max_level; /* the zone's; max 0 = no maximum */
+    u8 zone_flags;      /* OSK_ECZN_F_* */
+} OskRecActorLevel;     /* 8 B */
+
 /* NPCA mesh list entry = 4 u32: mesh key lo, mesh key hi (osk_path_key of the skinned .nif), biped slot mask the
  * mesh covers (ARMA BODT), source form (ARMA, or NPC_/HDPT for heads). Order: race skin parts not covered by the
  * outfit, outfit addons (higher ARMA priority first), then the head (FaceGen geometry or head parts). */
@@ -100,8 +113,13 @@ typedef struct OskRecNpcLook {
                            colour T for SKIN-class (BSLightingShaderProperty type 5) shapes, osk/mesh.h [v1.6] */
     u8 hair_color[4];   /* traits NPC_ HCLF -> CLFM CNAM rgb; [3] = 1 valid. HAIR-class tint = 2 * rgb / 255 (FaceGen hair
                            shapes carry exactly that as their NIF tint); used for head-part (non-FaceGen) looks */
-} OskRecNpcLook;        /* 64 B (56 B before T-CHARS) */
+    /* ---- appended 2026-12-20: present only when the table's row_size >= OSK_REC_NPC_LOOK_SIZE ---- */
+    u32 inventory_npc;  /* NPC_ whose inventory and outfit were used, through levelled lists too ("use inventory") */
+    u32 pad0;           /* 'BODY' rows: the race whose armour this one wears where a piece has none for its own (RACE RNAM) */
+} OskRecNpcLook;        /* 72 B (64 B before inventory_npc, 56 B before T-CHARS) */
 #define OSK_REC_NPC_LOOK_V1_SIZE 56u
+#define OSK_REC_NPC_LOOK_COLORS_SIZE 64u /* rows from here on have the colours */
+#define OSK_REC_NPC_LOOK_SIZE 72u
 
 typedef struct OskRecArma {
     u64 model_key[2];   /* biped models, male (MOD2) / female (MOD3), path as stored; 0 = none */
@@ -125,12 +143,13 @@ typedef struct OskRecHdpt {
 
 #if defined(__cplusplus)
 static_assert(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
-static_assert(sizeof(OskRecNpcLook) == 64, "OskRecNpcLook");
+static_assert(sizeof(OskRecActorLevel) == 8, "OskRecActorLevel");
+static_assert(sizeof(OskRecNpcLook) == OSK_REC_NPC_LOOK_SIZE, "OskRecNpcLook");
 static_assert(sizeof(OskRecArma) == 48, "OskRecArma");
 static_assert(sizeof(OskRecHdpt) == 24, "OskRecHdpt");
 #else
 OSK_STATIC_ASSERT(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
-OSK_STATIC_ASSERT(sizeof(OskRecNpcLook) == 64, "OskRecNpcLook");
+OSK_STATIC_ASSERT(sizeof(OskRecNpcLook) == OSK_REC_NPC_LOOK_SIZE, "OskRecNpcLook");
 #endif
 
 enum { /* OskRecLvl.flags = LVLF (osk/records.h) */
@@ -138,25 +157,7 @@ enum { /* OskRecLvl.flags = LVLF (osk/records.h) */
     OSK_LVLF_EACH = 1u << 1,       /* each of count is picked on its own */
     OSK_LVLF_USE_ALL = 1u << 2     /* (LVLI) every entry */
 };
-typedef struct OskRecActorLevel {
-    u32 list;           /* the first LVLN of the placement's template chain */
-    u32 zone;           /* ECZN (ACHR XEZN, else its cell's, else its world's), 0 = none */
-    s8 zone_min, zone_max; /* ECZN DATA: 0 = no bound */
-    u8 zone_flags;      /* ECZN DATA flags: 2 = a player below zone_min meets things of his own level */
-    u8 modifier;        /* XLCM: 0 easy, 1 medium, 2 hard, 3 very hard; 0xFF = none (medium) */
-    f32 mult;           /* the modifier's GMST fLeveledActorMult* (1 = medium) */
-    u32 level;          /* the level the converter picked at */
-} OskRecActorLevel;     /* 20 B */
-OSK_STATIC_ASSERT(sizeof(OskRecActorLevel) == 20, "OskRecActorLevel");
 
-/* The level a levelled placement is picked at for a player of pc_level: within its zone, times its modifier, at least 1. */
-static inline u32 osk_actor_level(const OskRecActorLevel *a, u32 pc_level) {
-    s32 l = (s32)pc_level;
-    if (a->zone_min > 0 && l < a->zone_min && !(a->zone_flags & 2u)) l = a->zone_min;
-    if (a->zone_max > 0 && l > a->zone_max) l = a->zone_max;
-    l = (s32)((f32)l * (a->mult > 0.f ? a->mult : 1.f) + 0.5f);
-    return l < 1 ? 1u : (u32)l;
-}
 /* Which of n entries (3 u32 each: level, form, count, as records.osk 'LVLN' OskRecLvl.entries) the game picks at `level`: with OSK_LVLF_ALL_LEVELS any at or below it, else one
  * of those of the highest level at or below it; none at or below it: one of the lowest level (an actor always comes).
  * `seed` chooses among them. -1 = an empty list. */

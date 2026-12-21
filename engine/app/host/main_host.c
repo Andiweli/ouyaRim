@@ -26,11 +26,17 @@
  *                 scripted movement; --race-accept S accepts the placeholder race menu after S seconds (default 5)
  *   --autoloot    I1 item capture script headless (as autoloot.txt): take the nearest item, open the nearest
  *                 container, search the nearest corpse; transfer screens are emulated (take all). Prints HOST timings.
+ *   --people LEVELS FILE   who every placed actor is at these player levels (1,12,35), as CSV: level, ref, ACHR.npc, dressed,
+ *                 base, entry, traits, stats, inventory, name source, its level, name, weapon, shield, ammunition, slots,
+ *                 worn ARMAs, loot; then exits
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
 #include "app/host/ui_shots.h"
 #include "app/app.h"
+#include "app/app_magic.h"
+#include "ui/ui_console.h"
+#include "app/people.h"
 #include "app/route.h"
 #include "app/quality.h"
 #include "actor/actor.h"
@@ -639,6 +645,12 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
  *   save FILE        writes a save                                      dump R        logs the actors within R
  *   walk T           the player walks straight on for T seconds
+ *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
+ *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
+ *   cast SPELL       the player's spell takes effect (hex), 150 units north     hurt N   the player loses N health
+ *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
+ *                                                                       death camera to end, then loads FILE
+ *   bag              what the player carries: form, count, name, value, weight
  *   limit T          every wait gives up after T seconds                quit          ends the run */
 static int s_script_walks; /* the player walks straight on */
 static int sim_script(const OskAppFrame *F, f32 dt) {
@@ -681,6 +693,19 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
             const u32 n = save_now();
             if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
         }
+        else if (!strcmp(cmd, "cast")) {
+            sscanf(a, "%x", &q);
+            const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
+            printf("script: cast %08x: %d effects\n", q, app_magic_cast_now(q, p));
+        }
+        else if (!strcmp(cmd, "hurt")) { char t[64]; snprintf(t, sizeof t, "player.modav health -%s", a); osk_console_exec(t); }
+        else if (!strcmp(cmd, "console")) osk_console_exec(a);
+        else if (!strcmp(cmd, "reload")) {
+            if (!osk_app_death_over() && waited < limit) return 0;
+            printf("script: dead %d, death over %d after %.1f s, health %.0f\n", osk_app_player_dead(), osk_app_death_over(), (double)waited, (double)osk_app_combat_info()->av[0]);
+            if (load_file(a, 0)) printf("script: load FAILED\n");
+            printf("script: after the load: dead %d, health %.0f\n", osk_app_player_dead(), (double)osk_app_combat_info()->av[0]);
+        }
         else if (!strcmp(cmd, "killfoes") || !strcmp(cmd, "dump")) {
             OskActorState as[64];
             const u32 n = osk_actors_list(as, 64);
@@ -689,6 +714,10 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
                 const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
                 if (dx * dx + dy * dy > r * r) continue;
                 const OskCombatant *c = osk_combatant_get(as[i].ref_id);
+                u8 gl[3];
+                const f32 op = osk_actors_opacity(as[i].ref_id, gl);
+                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
+                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (double)op, gl[0], gl[1], gl[2]);
                 if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
                 else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
             }
@@ -698,10 +727,83 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
                 if (osk_actors_debug_info(k, &ai) && (ai.props || ai.furn_state))
                     printf("script: actor %08x holds %u, furniture %08x (kind %u, state %u) at %.0f %.0f %.0f\n", ai.ref_id, ai.props, ai.furn_ref, ai.furn_kind, ai.furn_state, (double)ai.pos[0], (double)ai.pos[1], (double)ai.pos[2]);
             }
+        } else if (!strcmp(cmd, "hostiles")) {
+            char in[100] = "", out[100] = "", row[512];
+            sscanf(a, "%99s %99s", in, out);
+            FILE *fi = fopen(in, "r"), *fo = fi ? fopen(out, "w") : NULL;
+            u32 n = 0, yes = 0, ref, base, npc;
+            while (fo && fgets(row, sizeof row, fi)) {
+                if (sscanf(row, "%x,%x,%x", &ref, &base, &npc) != 3) continue; /* the header, the rest of a long row */
+                const f32 range = osk_quest_actor_aggro_range(qs, ref, npc, 1024.f);
+                fprintf(fo, "%08X,%.0f\n", ref, (double)range);
+                n++, yes += range > 0.f;
+            }
+            if (fo) fclose(fo);
+            if (fi) fclose(fi);
+            printf("script: %u of %u actors attack the player\n", yes, n);
+        } else if (!strcmp(cmd, "bag")) { /* what the player carries, as the menus name and price it */
+            const OskInventory *inv = osk_inv_player();
+            for (u32 i = 0; i < inv->n; i++) {
+                OskItemInfo it;
+                osk_items_get(inv->s[i].form, &it);
+                printf("script: bag %08x x%d \"%s\" value %d weight %.1f%s\n", (unsigned)inv->s[i].form, (int)inv->s[i].count, it.name, (int)it.value,
+                       (double)it.weight, osk_items_is_list(inv->s[i].form) ? " A LIST" : "");
+            }
         } else if (!strcmp(cmd, "quit")) return 1;
         printf("script: [%.1f s] %s | player %.0f %.0f %.0f\n", (double)waited, line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2]);
         have = 0;
     }
+    return 0;
+}
+
+static int people_census(const char *levels, const char *file) {
+    OskRecLookup t;
+    FILE *f = fopen(file, "w");
+    u32 *ids, n;
+    if (!f || !osk_rec_lookup_open(&t, OSK_FOURCC('A', 'C', 'H', 'R'))) return 1;
+    n = t.hdr.count, ids = t.keys;
+    for (const char *p = levels; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL) {
+        const int level = atoi(p);
+        char cmd[48];
+        snprintf(cmd, sizeof cmd, "player.setlevel %d", level);
+        osk_console_exec(cmd);
+        for (u32 i = 0; i < n; i++) {
+            OskRecActorRef r;
+            OskQuestPerson q;
+            static OskActorPerson a;
+            char name[64];
+            if (!osk_rec_lookup_row(&t, ids[i], &r, sizeof r)) continue;
+            memset(&a, 0, sizeof a);
+            const int own = app_person_dress(ids[i], r.npc, 0, &a);
+            osk_quest_person(osk_quest_app_sys(), ids[i], r.npc, 0, &q);
+            app_person_name(ids[i], own ? a.npc : r.npc, name, sizeof name);
+            u32 h[3] = {0, 0, 0};
+            for (u32 k = 0; k < a.held_n; k++) {
+                const u8 kd = osk_items_kind(a.held[k][3]);
+                h[kd == OSK_ITEM_WEAPON ? 0 : kd == OSK_ITEM_ARMOR ? 1 : 2] = a.held[k][3];
+                const u64 key = (u64)a.held[k][0] | (u64)a.held[k][1] << 32;
+                if (key && !osk_assets_find(key, NULL)) printf("people: %08x holds %08x: no mesh\n", ids[i], a.held[k][3]);
+            }
+            fprintf(f, "%d,%08X,%08X,%d,%08X,%08X,%08X,%08X,%08X,%08X,%d,%s,%08X,%08X,%08X,%X,", level, ids[i], r.npc, own, q.base, q.entry,
+                    q.traits, q.stats, q.inventory, q.named, q.level, name, h[0], h[1], h[2], a.covered);
+            u32 meshes = 0;
+            for (u32 k = 0; k < a.worn_n; k++) {
+                const u64 key = (u64)a.worn[k][0] | (u64)a.worn[k][1] << 32;
+                if (!osk_assets_find(key, NULL)) printf("people: %08x wears %08x: no mesh\n", ids[i], a.worn[k][3]);
+                fprintf(f, "%s%08X", k ? " " : "", a.worn[k][3]);
+                meshes += !(a.worn[k][2] & 0x200u) || (a.worn[k][2] & 4u);
+            }
+            const OskRecNpcLook *b = own ? osk_actors_body(a.traits) : NULL;
+            fprintf(f, ",%u,%u", meshes, b ? b->meshes.count : 0);
+            fprintf(f, ",");
+            OskInventory *c = osk_loot_open(ids[i], own ? a.npc : r.npc, OSK_CONT_KIND_CORPSE);
+            for (u32 k = 0; c && k < c->n; k++) fprintf(f, "%s%08X*%d", k ? " " : "", osk_item_base(c->s[k].form), (int)c->s[k].count);
+            osk_loot_forget(ids[i]);
+            fprintf(f, "\n");
+        }
+    }
+    fclose(f);
+    osk_rec_lookup_close(&t);
     return 0;
 }
 
@@ -722,6 +824,7 @@ int main(int argc, char **argv) {
     u32 probe_interior = 0;
     const char *save_path = NULL, *load_path = NULL, *save_test_dir = NULL;
     int autoloot = 0;
+    const char *people_levels = NULL, *people_file = NULL;
     const char *menus = NULL; /* --menus SCRIPT: pictures of the menus (ui_shots.cpp), then quit */
     int new_game = 0; /* T-NEWGAME: --new-game = MQ101 intro from stage 0 (player input: none) */
     f32 race_accept_s = 5.f; /* --race-accept S: accept the placeholder race menu after S seconds */
@@ -754,9 +857,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--load") && i + 1 < argc) load_path = argv[++i];
         else if (!strcmp(argv[i], "--save-test") && i + 1 < argc) save_test_dir = argv[++i];
         else if (!strcmp(argv[i], "--menus") && i + 1 < argc) menus = argv[++i], still = 1;
+        else if (!strcmp(argv[i], "--people") && i + 2 < argc) people_levels = argv[++i], people_file = argv[++i];
         else if (!strcmp(argv[i], "--autoloot")) { autoloot = 1; still = 1; }
         else if (!strcmp(argv[i], "--new-game")) { new_game = 1; still = 1; }
         else if (!strcmp(argv[i], "--race-accept") && i + 1 < argc) race_accept_s = (f32)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--watch") && i + 1 < argc) osk_app_watch((u32)strtoul(argv[++i], NULL, 16), 4.f); /* log lines only: no pictures here */
         else if (!strcmp(argv[i], "--travel") && i + 6 < argc) {
             travel = 1;
             travel_world = (u32)strtoul(argv[++i], NULL, 0);
@@ -840,6 +945,7 @@ int main(int argc, char **argv) {
     mock_submit_set_quality(q.mesh_lod_px, q.gov_budget_ms, q.gov_base_ms, q.gov_max_px, q.gov_lod_max);
     g_frame_dt = q.frame_dt;
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
+    if (people_levels) return people_census(people_levels, people_file);
     mock_submit_set_actor_lod(osk_app_actor_lod_px());
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);

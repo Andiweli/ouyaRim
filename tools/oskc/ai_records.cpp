@@ -11,6 +11,7 @@
 // Instances carry no tree: the template chain (PKCU) provides it, and inputs missing in the instance fall back to the
 // nearest template that has a value for that index.
 #include "ai_records.h"
+#include "door_regions.h"
 
 #include "dialogue_records.h"
 #include "world_math.h"
@@ -691,7 +692,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     TableBuilder door(OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor));
     int trig_alias = 0, trig_plain = 0;
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
-    struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked; u32 world, cell; f32 pos[3]; };
+    struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked; u32 world, cell; f32 pos[3]; u32 navm, tri; };
     std::unordered_map<u32, DoorRaw> doors;
     std::vector<u32> actor_refs;
     for (const Record *rp : refrs) {
@@ -714,6 +715,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             for (int i = 0; i < 3; i++) { dr.dpos[i] = rdf(xtel->data + 4 + 4 * i); dr.drot[i] = rdf(xtel->data + 16 + 4 * i); }
             dr.xflags = xtel->size >= 32 ? rd32(xtel->data + 28) : 0;
             dr.locked = d.find(tag("XLOC")) != nullptr;
+            if (const Subrecord *s = d.find(tag("XNDP")); s && s->size >= 6) {  // the navmesh triangle in front of it
+                dr.navm = ref(r, rd32(s->data));
+                dr.tri = (u32)(s->data[4] | s->data[5] << 8);
+            }
             dr.world = world;
             dr.cell = cell;
             std::memcpy(dr.pos, pos, sizeof pos);
@@ -765,6 +770,36 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         o.dest_rot_z = a.drot[2];
         o.flags = (a.xflags & 0xFF) | (a.locked ? 0x100u : 0u);
         door.add(kv.first, o);
+    }
+    // issue #21: the regions on either side of the doors
+    std::vector<nav::TeleportDoor> tdoors;
+    for (auto &kv : doors) {
+        nav::TeleportDoor t;
+        t.form = kv.first;
+        t.dest = kv.second.dest;
+        t.world = kv.second.world;
+        t.cell = kv.second.cell;
+        std::memcpy(t.pos, kv.second.pos, sizeof t.pos);
+        std::memcpy(t.dest_pos, kv.second.dpos, sizeof t.dest_pos);
+        t.navm = kv.second.navm;
+        t.tri = kv.second.tri;
+        tdoors.push_back(t);
+    }
+    std::sort(tdoors.begin(), tdoors.end(), [](const auto &a, const auto &b) { return a.form < b.form; });
+    nav::DoorRegions regions;
+    nav::door_regions(lo, tdoors, regions);
+    TableBuilder dnav(OSK_FOURCC('D', 'N', 'A', 'V'), sizeof(OskRecDoorNav));
+    TableBuilder rgnr(OSK_FOURCC('R', 'G', 'N', 'R'), sizeof(OskRecList));
+    TableBuilder rgnp(OSK_FOURCC('R', 'G', 'N', 'P'), sizeof(OskRecRegionMap));
+    for (auto &kv : regions.doors) dnav.add(kv.first, kv.second);
+    for (auto &kv : regions.reach) rgnr.add(kv.first, rgnr.list(kv.second, 1));
+    for (auto &kv : regions.spaces) {
+        std::vector<u32> flat(kv.second.points.size() * 2);
+        std::memcpy(flat.data(), kv.second.points.data(), flat.size() * 4);
+        OskRecRegionMap m{};
+        m.points = rgnp.list(flat, 2);
+        m.main = kv.second.main;
+        rgnp.add(kv.first, m);
     }
 
     // AREF: refs named by package inputs, the XLKR targets of every actor, and the XLKR closure of those
@@ -830,6 +865,9 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(npkg.payload("quest_ai:NPKG"));
     R.payloads.push_back(trig.payload("quest_ai:TRIG"));
     R.payloads.push_back(door.payload("quest_ai:DOOR"));
+    R.payloads.push_back(dnav.payload("quest_ai:DNAV"));
+    R.payloads.push_back(rgnr.payload("quest_ai:RGNR"));
+    R.payloads.push_back(rgnp.payload("quest_ai:RGNP"));
     R.payloads.push_back(aref.payload("quest_ai:AREF"));
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
     R.payloads.push_back(furn.payload("quest_ai:FURN"));
@@ -881,6 +919,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             trig.rows.size(), trig_scripts_ref, trig_scripts_base, trig_shapes[1], trig_shapes[2], trig_shapes[3], trig_shapes[4]);
     appendf(rep, "  DOOR %zu teleport doors | AREF %zu refs (idle markers %d, furniture %d)\n", door.rows.size(),
             aref.rows.size(), aref_idle, aref_furn);
+    rep += regions.report;
     return true;
 }
 

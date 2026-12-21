@@ -560,6 +560,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.lctn = table(OSK_FOURCC('L', 'C', 'T', 'N'));
     qc.tables.fdir = table(OSK_FOURCC('F', 'D', 'I', 'R'));
     qc.tables.npc = table(OSK_FOURCC('N', 'P', 'C', '_'));
+    qc.tables.lvln = table(OSK_FOURCC('L', 'V', 'L', 'N')); /* issue #22: 45 KB */
+    qc.tables.clas = table(OSK_FOURCC('C', 'L', 'A', 'S')); /* 6 KB */
+    qc.tables.alvl = table(OSK_FOURCC('A', 'L', 'V', 'L')); /* 80 KB */
     qc.tables.fact = table(OSK_FOURCC('F', 'A', 'C', 'T'));
     qc.tables.strp = table(OSK_FOURCC('S', 'T', 'R', 'P'));
     /* Q2: conditions, dialogue, scenes, story manager (absent in older records.osk: features stay off) */
@@ -601,6 +604,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.npkg = ai_table(OSK_FOURCC('N', 'P', 'K', 'G'));
         qc.tables.trig = ai_table(OSK_FOURCC('T', 'R', 'I', 'G'));
         qc.tables.door = ai_table(OSK_FOURCC('D', 'O', 'O', 'R'));
+        qc.tables.dnav = ai_table(OSK_FOURCC('D', 'N', 'A', 'V')); /* issue #21: optional */
+        qc.tables.rgnr = ai_table(OSK_FOURCC('R', 'G', 'N', 'R'));
+        qc.tables.rgnp = ai_table(OSK_FOURCC('R', 'G', 'N', 'P'));
         qc.tables.aref = ai_table(OSK_FOURCC('A', 'R', 'E', 'F'));
         qc.tables.hrse = ai_table(OSK_FOURCC('H', 'R', 'S', 'E')); /* optional (quest_ai.osk before mounts: absent) */
         qc.tables.qafc = ai_table(OSK_FOURCC('Q', 'A', 'F', 'C')); /* optional (alias factions) */

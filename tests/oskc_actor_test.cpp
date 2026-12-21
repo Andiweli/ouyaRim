@@ -8,6 +8,10 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 
+#include <algorithm>
+#include <set>
+#include <string>
+
 using namespace osk;
 #ifndef CHECK_EQ
 #define CHECK_EQ(a, b) CHECK((a) == (b))
@@ -33,6 +37,16 @@ static Bytes achr(u32 fid, u32 flags, u32 base, std::initializer_list<f32> pos_r
     return record("ACHR", flags, fid, cat({sub("NAME", pod(base)), sub("DATA", floats(pos_rot))}));
 }
 
+// placed with a level modifier (XLCM) and, when not 0, an encounter zone of its own
+static Bytes leveled(u32 fid, u32 base, std::initializer_list<f32> pos_rot, u32 mod, u32 zone) {
+    Bytes b = cat({sub("NAME", pod(base)), sub("XLCM", pod(mod))});
+    if (zone) b = cat({b, sub("XEZN", pod(zone))});
+    return record("ACHR", 0, fid, cat({b, sub("DATA", floats(pos_rot))}));
+}
+static Bytes zone(u32 fid, u8 min, u8 flags, u8 max) {
+    return record("ECZN", 0, fid, sub("DATA", cat({pod((u32)0), pod((u32)0), pod((u8)0), pod(min), pod(flags), pod(max)})));
+}
+
 static Bytes make_plugin() {
     const u32 RACE = 0x100, SKIN = 0xA00, OUTFIT = 0xB00;
     Bytes race_data(128, 0);
@@ -45,13 +59,14 @@ static Bytes make_plugin() {
                              sub("NAM0", {}), sub("MNAM", {}), sub("HEAD", pod((u32)0xD02))}));
     Bytes armas = cat({arma(0xA10, 0x4, RACE, "Actors\\Character\\Character Assets\\MaleBody_1.nif"),
                        arma(0xA11, 0x8, RACE, "Actors\\Character\\Character Assets\\MaleHands_1.nif"),
-                       arma(0xA21, 0x4, RACE, "Clothes\\Shirt_0.nif"), arma(0xA31, 0x80, RACE, "Clothes\\Boots_1.nif")});
-    Bytes armos = cat({armo(SKIN, 0x4 | 0x8, {0xA10, 0xA11}), armo(0xA20, 0x4, {0xA21}), armo(0xA30, 0x80, {0xA31})});
+                       arma(0xA21, 0x4, RACE, "Clothes\\Shirt_0.nif"), arma(0xA31, 0x80, RACE, "Clothes\\Boots_1.nif"),
+                       arma(0xA41, 0x4, RACE, "Armor\\Plate_1.nif"), arma(0xA51, 0x200, RACE, "Armor\\Shield.nif")});
+    Bytes armos = cat({armo(SKIN, 0x4 | 0x8, {0xA10, 0xA11}), armo(0xA20, 0x4, {0xA21}), armo(0xA30, 0x80, {0xA31}), armo(0xA40, 0x4, {0xA41}), armo(0xA50, 0x200, {0xA51})});
     Bytes lvli = record("LVLI", 0, 0xB10,
                         cat({sub("LVLD", pod((u8)0)), sub("LVLF", pod((u8)0x4)),
                              sub("LVLO", cat({pod((u16)1), pod((u16)0), pod((u32)0xA20), pod((u16)1), pod((u16)0)})),
                              sub("LVLO", cat({pod((u16)1), pod((u16)0), pod((u32)0xA30), pod((u16)1), pod((u16)0)}))}));
-    Bytes otft = record("OTFT", 0, OUTFIT, sub("INAM", pod((u32)0xB10)));
+    Bytes otft = cat({record("OTFT", 0, OUTFIT, sub("INAM", pod((u32)0xB10))), record("OTFT", 0, 0xB01, sub("INAM", cat({pod((u32)0xA40), pod((u32)0xA50)})))});
     Bytes hdpts = cat({record("HDPT", 0, 0xD00, cat({sub("MODL", zs("Actors\\Character\\Character Assets\\MaleHead.nif")),
                                                      sub("DATA", pod((u8)0x2)), sub("PNAM", pod((u32)1)), sub("HNAM", pod((u32)0xD01))})),
                        record("HDPT", 0, 0xD01, cat({sub("MODL", zs("Actors\\Character\\Character Assets\\Eyes.nif")),
@@ -64,24 +79,34 @@ static Bytes make_plugin() {
                                   sub("HCLF", pod((u32)0xF00)), sub("QNAM", floats({0.8f, 0.6f, 0.5f}))})),
                       record("NPC_", 0, 0xC01,
                              cat({sub("EDID", zs("TestTemplated")), sub("ACBS", acbs(1, 0x101)), sub("RNAM", pod(RACE)),
-                                  sub("TPLT", pod((u32)0xC00))}))});
+                                  sub("TPLT", pod((u32)0xC00))})),
+                      // placed as somebody from a levelled list: one at level 1, another from level 20 on, in full plate
+                      record("NPC_", 0, 0xC10, cat({sub("EDID", zs("TestBandit01")), sub("ACBS", acbs(0, 0)), sub("RNAM", pod(RACE))})),
+                      record("NPC_", 0, 0xC11, cat({sub("EDID", zs("TestBandit20")), sub("ACBS", acbs(1, 0)), sub("RNAM", pod(RACE)), sub("DOFT", pod((u32)0xB01))})),
+                      record("NPC_", 0, 0xC12, cat({sub("EDID", zs("TestLvlBandit")), sub("ACBS", acbs(0, 0x1FF)), sub("RNAM", pod(RACE)), sub("TPLT", pod((u32)0xC50))}))});
+    Bytes lvln = record("LVLN", 0, 0xC50,
+                        cat({sub("LVLD", pod((u8)0)), sub("LVLF", pod((u8)0)),
+                             sub("LVLO", cat({pod((u16)1), pod((u16)0), pod((u32)0xC10), pod((u16)1), pod((u16)0)})),
+                             sub("LVLO", cat({pod((u16)20), pod((u16)0), pod((u32)0xC11), pod((u16)1), pod((u16)0)}))}));
     // Tamriel: persistent world cell with ACHR 0xE00 at grid (2,0); exterior cell (0,0) with disabled ACHR 0xE01.
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, 0xD74, sub("DATA", pod((u16)0)));
     Bytes pchildren = group(0xD74, esm::GRP_CELL_CHILDREN,
                             group(0xD74, esm::GRP_CELL_PERSISTENT, achr(0xE00, esm::REC_PERSISTENT, 0xC00, {2 * 4096.f + 100, 50, 10, 0, 0, 1.5f})));
-    Bytes ecell = record("CELL", 0, 0x710, cat({sub("DATA", pod((u16)0)), sub("XCLC", cat({pod((s32)0), pod((s32)0), pod((u32)0)}))}));
+    Bytes ecell = record("CELL", 0, 0x710, cat({sub("DATA", pod((u16)0)), sub("XCLC", cat({pod((s32)0), pod((s32)0), pod((u32)0)})), sub("XEZN", pod((u32)0xF51))}));
     Bytes echildren = group(0x710, esm::GRP_CELL_CHILDREN,
-                            group(0x710, esm::GRP_CELL_TEMPORARY, achr(0xE01, esm::REC_INITIALLY_DISABLED, 0xC01, {300, 400, 5, 0, 0, 0})));
+                            group(0x710, esm::GRP_CELL_TEMPORARY, cat({achr(0xE01, esm::REC_INITIALLY_DISABLED, 0xC01, {300, 400, 5, 0, 0, 0}),
+                                                                        leveled(0xE03, 0xC00, {700, 400, 5, 0, 0, 0}, 0, 0)})));
     Bytes block = group(grid_label(0, 0), esm::GRP_EXTERIOR_BLOCK, group(grid_label(0, 0), esm::GRP_EXTERIOR_SUBBLOCK, cat({ecell, echildren})));
-    Bytes wrld = record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel")));
+    Bytes wrld = record("WRLD", 0, 0x3C, cat({sub("EDID", zs("Tamriel")), sub("XEZN", pod((u32)0xF50))}));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren, block}))}));
-    Bytes icell = record("CELL", 0, 0x800, cat({sub("EDID", zs("TestInn")), sub("DATA", pod((u16)0x1))}));
-    Bytes ichildren = group(0x800, esm::GRP_CELL_CHILDREN, group(0x800, esm::GRP_CELL_TEMPORARY, achr(0xE02, 0, 0xC00, {1, 2, 3, 0, 0, 0})));
+    Bytes icell = record("CELL", 0, 0x800, cat({sub("EDID", zs("TestInn")), sub("DATA", pod((u16)0x1)), sub("XEZN", pod((u32)0xF51))}));
+    Bytes ichildren = group(0x800, esm::GRP_CELL_CHILDREN, group(0x800, esm::GRP_CELL_TEMPORARY, cat({achr(0xE02, 0, 0xC00, {1, 2, 3, 0, 0, 0}), leveled(0xE04, 0xC00, {1, 2, 3, 0, 0, 0}, 3, 0xF50), achr(0xE05, 0, 0xC12, {1, 2, 3, 0, 0, 0})})));
     Bytes cells = group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, cat({icell, ichildren}))));
-    return cat({tes4(esm::REC_MASTER, {}), group(label_tag("RACE"), 0, race), group(label_tag("ARMA"), 0, armas),
+    return cat({tes4(esm::REC_MASTER, {}), group(label_tag("ECZN"), 0, cat({zone(0xF50, 6, 1, 0), zone(0xF51, 12, 0, 24)})),
+                group(label_tag("RACE"), 0, race), group(label_tag("ARMA"), 0, armas),
                 group(label_tag("ARMO"), 0, armos), group(label_tag("LVLI"), 0, lvli), group(label_tag("OTFT"), 0, otft),
                 group(label_tag("HDPT"), 0, hdpts),
-                group(label_tag("CLFM"), 0, record("CLFM", 0, 0xF00, sub("CNAM", cat({pod((u8)0x30), pod((u8)0x20), pod((u8)0x10), pod((u8)0)})))), group(label_tag("NPC_"), 0, npcs), wgroup, cells});
+                group(label_tag("CLFM"), 0, record("CLFM", 0, 0xF00, sub("CNAM", cat({pod((u8)0x30), pod((u8)0x20), pod((u8)0x10), pod((u8)0)})))), group(label_tag("NPC_"), 0, npcs), group(label_tag("LVLN"), 0, lvln), wgroup, cells});
 }
 
 static const world::Payload *find(const std::vector<world::Payload> &v, u64 key) {
@@ -149,11 +174,6 @@ static void test_levelled() {
         a_b |= f == 0xA, b_c |= f == 0xB || f == 0xC;
     }
     CHECK(a_b && b_c && osk_lvln_choose(e, 0, 0, 1, 0) == -1);
-    OskRecActorLevel lv{};
-    lv.zone_min = 10, lv.zone_max = 20, lv.mult = 1.f;
-    CHECK(osk_actor_level(&lv, 1) == 10 && osk_actor_level(&lv, 15) == 15 && osk_actor_level(&lv, 40) == 20);
-    lv.zone_flags = 2, lv.mult = 0.33f;
-    CHECK(osk_actor_level(&lv, 1) == 1 && osk_actor_level(&lv, 30) == 7);
 
     esm::LoadOrder lo;
     lo.add_bytes("Lev.esm", make_levelled_plugin());
@@ -177,10 +197,9 @@ static void test_levelled() {
         const OskRecActorLevel *z = (const OskRecActorLevel *)osk_rec_find(alvl->bytes.data(), 0xE10);
         const OskRecActorLevel *h = (const OskRecActorLevel *)osk_rec_find(alvl->bytes.data(), 0xE14);
         const OskRecActorLevel *n = (const OskRecActorLevel *)osk_rec_find(alvl->bytes.data(), 0xE12);
-        CHECK(z && h && n && ((const OskRecTableHeader *)alvl->bytes.data())->count == 6);
-        if (z) CHECK(z->list == 0xB20 && z->zone == 0x900 && z->zone_min == 10 && z->modifier == 0xFF && z->level == (pc == 1 ? 10u : 30u));
-        if (h) CHECK(h->modifier == 2 && std::fabs(h->mult - 1.5f) < 1e-6f && h->level == (pc == 1 ? 15u : 45u) && osk_actor_level(h, pc) == h->level);
-        if (n) CHECK(n->zone == 0 && n->level == pc);
+        CHECK(z && h && !n);
+        if (z) CHECK(z->zone == 0x900 && z->min_level == 10 && z->mod == 0);
+        if (h) CHECK(h->mod == 3 && h->zone == 0x900);
     }
 }
 
@@ -191,7 +210,7 @@ int main() {
     CHECK(lo.build(&err));
     actors::Result res;
     CHECK(actors::convert_actors(lo, nullptr, {}, res));
-    CHECK(res.stats.achr == 3 && res.stats.looks == 2 && res.stats.achr_disabled == 1 && res.stats.achr_enabled == 2);
+    CHECK(res.stats.achr == 6 && res.stats.looks == 3 && res.stats.achr_disabled == 1 && res.stats.achr_enabled == 5);
     const world::Payload *achr = find(res.payloads, rtab(OSK_FOURCC('A', 'C', 'H', 'R')));
     const world::Payload *npca = find(res.payloads, rtab(OSK_FOURCC('N', 'P', 'C', 'A')));
     const world::Payload *ct = find(res.payloads, osk_synth_key(OSK_ASSET_RECORDS, OSK_ACTOR_KIND_CELLS, 0x3C, 0));
@@ -217,7 +236,18 @@ int main() {
     const OskRecList *l20 = (const OskRecList *)osk_rec_find(ct->bytes.data(), osk_rec_grid_key(2, 0));
     CHECK(l20 && l20->count == 1 && osk_rec_list(ct->bytes.data(), *l20, 1)[0] == 0xE00);
     const OskRecList *li = (const OskRecList *)osk_rec_find(ci->bytes.data(), 0x800);
-    CHECK(li && li->count == 1 && osk_rec_list(ci->bytes.data(), *li, 1)[0] == 0xE02);
+    CHECK(li && li->count == 3 && osk_rec_list(ci->bytes.data(), *li, 1)[0] == 0xE02);
+
+    // what decides the level of who is placed there: the zone of the ref, else of the cell it stands in, else of the world
+    const world::Payload *alvl = find(res.payloads, rtab(OSK_FOURCC('A', 'L', 'V', 'L')));
+    auto level = [&](u32 ref, u32 zone, u32 mod, u32 min, u32 max, u32 flags) {
+        const OskRecActorLevel *v = alvl ? (const OskRecActorLevel *)osk_rec_find(alvl->bytes.data(), ref) : nullptr;
+        return v && v->zone == zone && v->mod == mod && v->min_level == min && v->max_level == max && v->zone_flags == flags;
+    };
+    CHECK(level(0xE00, 0xF50, 0, 6, 0, 1));   // the world's: its own place has none
+    CHECK(level(0xE03, 0xF51, 1, 12, 24, 0)); // the cell's; easy
+    CHECK(level(0xE02, 0xF51, 0, 12, 24, 0));
+    CHECK(level(0xE04, 0xF50, 4, 6, 0, 1));   // its own; very hard
     CHECK(osk_rec_grid_key(-1, -11) == 0xFFFFFFF5u && osk_rec_grid_key(3, -9) == 0x0003FFF7u);
 
     // look: hands (body hidden by the shirt), outfit (use-all levelled list), head parts (NPC + race defaults)
@@ -245,12 +275,24 @@ int main() {
     CHECK(T && (T->flags & OSK_LOOK_F_TEMPLATED) && T->traits_npc == 0xC00 && !(T->flags & OSK_LOOK_F_FEMALE) && T->outfit == 0xB00);
     // T-CHARS: QNAM skin colour + HCLF hair colour of the traits NPC (the templated NPC inherits them)
     if (L) {
-        CHECK(((const OskRecTableHeader *)npca->bytes.data())->row_size == 64);
+        CHECK(((const OskRecTableHeader *)npca->bytes.data())->row_size == OSK_REC_NPC_LOOK_SIZE);
         CHECK(L->skin_color[0] == 204 && L->skin_color[1] == 153 && L->skin_color[2] == 128 && L->skin_color[3] == 1);
         CHECK(L->hair_color[0] == 0x30 && L->hair_color[1] == 0x20 && L->hair_color[2] == 0x10 && L->hair_color[3] == 1);
     }
     CHECK(T && T->skin_color[3] == 1 && T->hair_color[0] == 0x30);
-    CHECK(res.meshes_needed.size() == 6 + 4); /* + the four beheading gore meshes */
+    // who the game dresses itself: everybody their lists may give, whole under what they wear, and all of it converted
+    const world::Payload *body = find(res.payloads, rtab(OSK_FOURCC('B', 'O', 'D', 'Y')));
+    auto row = [&](u32 f) { return body ? (const OskRecNpcLook *)osk_rec_find(body->bytes.data(), f) : nullptr; };
+    CHECK(row(0xC00) && row(0xC10) && row(0xC11) && !row(0xC01) && !row(0xC12) && res.stats.bodies == 3);
+    if (const OskRecNpcLook *b = row(0xC00)) {
+        CHECK(!b->covered && !b->outfit && b->race == 0x100 && b->meshes.count == 5); // body, hands, head, hair, eyes
+        CHECK(osk_look_head_first(b->flags, b->meshes.count) == 2);
+        CHECK(mesh_key(osk_rec_list(body->bytes.data(), b->meshes, 4)) == osk_path_key("meshes/actors/character/character assets/malebody_1.nif"));
+    }
+    CHECK(row(0xC11) && (row(0xC11)->flags & OSK_LOOK_F_FEMALE));
+    CHECK(res.gear == std::set<u32>({0xC00, 0xC10, 0xC11}));
+    CHECK(std::count(res.meshes_needed.begin(), res.meshes_needed.end(), "meshes/armor/plate_1.nif") == 1 && res.worn_static == std::set<std::string>({"meshes/armor/shield.nif"}));
+    CHECK(res.meshes_needed.size() == 6 + 4 + 2); /* + the four beheading gore meshes, a body and the plate */
     test_levelled();
     std::printf("oskc_actor_test: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

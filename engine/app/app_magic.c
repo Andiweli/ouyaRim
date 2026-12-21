@@ -23,6 +23,7 @@
 #include "game/stats.h"
 #include "inventory/inventory.h"
 #include "app/app_skills.h"
+#include "app/people.h"
 #include "magic/magic_data.h"
 #include "ui/ui.h"
 #include <osk/records_magic.h>
@@ -131,8 +132,6 @@ static struct {
     char last_notice[96];
     f32 notice_t;
     struct { u32 ref; f32 remaining; } soul_trapped[MAX_SOUL_TRAPPED];
-    u32 summon_spell, summon_npc;
-    f32 summon_remaining, summon_fade_out; /* fSummonedCreatureFadeOutSeconds = 1.5 s */
     u32 bound_weapon;
     f32 bound_remaining;
     f32 detect_life_radius, detect_life_remaining;
@@ -247,15 +246,19 @@ static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once
     M.rc[slot].level = 0.f;
     OskRecNpc n;
     OskRecRace r;
-    u32 *forms = M.rc[slot].forms, k = 0, kr = 0, off = 0, bytes = 0;
-    if (!osk_rec_lookup_row(&M.npc, npc_id, &n, sizeof n)) return;
+    u32 *forms = M.rc[slot].forms, k = 0, kr = 0, off = 0, bytes = 0, traits = npc_id, spells = npc_id;
+    s32 level = 0;
+    app_person_records(ref, npc_id, &traits, &spells, &level);
+    if (!osk_rec_lookup_row(&M.npc, traits, &n, sizeof n)) return;
     if (osk_rec_lookup_row(&M.race, n.race, &r, sizeof r)) {
         kr = osk_rec_lookup_list(&M.race, r.spells, 1, forms + 12, 12);
         u32 kw[16];
         const u32 kn = osk_rec_lookup_list(&M.race, r.keywords, 1, kw, 16);
         M.rc[slot].type = (u8)(type_of_keywords(kw, kn) | OSK_MTGT_TYPED | ((n.acbs_flags & 0x4000u) ? OSK_MTGT_SUMMONED : 0u));
     }
-    if (n.level > 0) { /* ACBS: a level, or thousandths of the player's within limits */
+    if (spells != traits && !osk_rec_lookup_row(&M.npc, spells, &n, sizeof n)) return;
+    if (level > 0) M.rc[slot].level = (f32)level;
+    else if (n.level > 0) { /* ACBS: a level, or thousandths of the player's within limits */
         f32 lv = (f32)n.level;
         if (n.acbs_flags & 0x80u) {
             const OskPlayerSkills *ps = app_skills();
@@ -360,15 +363,17 @@ void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *
 
 int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
     if (!app_magic_consume_soul_trap(ref)) return 0;
-    u32 soul_lv = 1u;
+    u32 soul_lv = 1u, spells;
+    s32 level = 0;
     int is_black = 0;
     OskRecNpc nr;
+    app_person_records(ref, npc_id, &npc_id, &spells, &level);
     if (npc_id && M.data.ok && osk_rec_lookup_row(&M.npc, npc_id, &nr, sizeof nr)) {
         is_black = race_is_black_soul(nr.race);
         if (is_black) {
             soul_lv = 5u;
         } else {
-            u32 lv = nr.level > 0 ? (u32)nr.level : 1u;
+            u32 lv = level > 0 ? (u32)level : nr.level > 0 ? (u32)nr.level : 1u;
             soul_lv = lv >= 38u ? 5u : lv >= 28u ? 4u : lv >= 16u ? 3u : lv >= 4u ? 2u : 1u;
         }
     }
@@ -427,17 +432,6 @@ int app_magic_consume_soul_trap(u32 ref) {
     return 0;
 }
 
-#define SUMMON_FADE_OUT_S 1.5f      /* fSummonedCreatureFadeOutSeconds (Skyrim.esm GMST) */
-#define SUMMON_FAMILIAR_NPC 0x000640B6u /* EncFamiliar fallback when MGEF assoc is 0 */
-
-int app_magic_summon_state(u32 *npc_out, f32 *rem_out, f32 *fade_out) {
-    if (!M.ok) return 0;
-    if (npc_out) *npc_out = M.summon_npc;
-    if (rem_out) *rem_out = M.summon_remaining;
-    if (fade_out) *fade_out = M.summon_fade_out;
-    return M.summon_npc != 0;
-}
-
 /* An effect takes hold of `ref` (0 = the player): the quests' scripts hear of it, and with on_effect_ex for how long. */
 static void effect_tell(u32 ref, u32 spell, u32 mgef, f32 duration, f32 magnitude) {
     if (M.silent) return;
@@ -479,19 +473,9 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     switch (e->kind) {
     case OSK_MSPEC_SCRIPT: script_effect(id, e); break;
     case OSK_MSPEC_SUMMON:
-        if (e->active) {
-            M.summon_spell = e->spell;
-            M.summon_npc = e->assoc ? e->assoc : SUMMON_FAMILIAR_NPC;
-            M.summon_remaining = e->duration > 0.f ? e->duration : 60.f;
-            M.summon_fade_out = 0.f;
-            OSK_LOGI("magic: summon NPC %08x from spell %08x (%.0f s)", (unsigned)M.summon_npc, (unsigned)e->spell, (double)M.summon_remaining);
-            magic_notice("Conjured creature summoned.");
-        } else {
-            M.summon_remaining = 0.f;
-            M.summon_fade_out = M.summon_npc ? SUMMON_FADE_OUT_S : 0.f;
-            OSK_LOGI("magic: summon fading out (spell %08x, %.1f s)", (unsigned)e->spell, (double)M.summon_fade_out);
-            magic_notice("Conjured creature vanished.");
-        }
+        OSK_LOGI("magic: summon of %08x by spell %08x %s (%.0f s)", (unsigned)e->assoc, (unsigned)e->spell, e->active ? "begins" : "ends",
+                 (double)e->duration);
+        if (!e->caster) magic_notice(e->active ? "Conjured creature summoned." : "Conjured creature vanished.");
         break;
     case OSK_MSPEC_REANIMATE:
         if (e->active) {
@@ -895,6 +879,11 @@ static int spell_index(u32 form) {
     return (int)M.spell_n++;
 }
 
+int app_magic_cast_now(u32 spell, const f32 pos[3]) {
+    const int i = M.ok && spell ? spell_index(spell) : -1;
+    const f32 dir[3] = {0.f, 1.f, 0.f};
+    return i < 0 ? 0 : (int)osk_magic_apply_spell(&M.m, &M.spells[i], 0, 1.f, pos, dir, 1);
+}
 int app_magic_learn(u32 spell) { /* 1 = it is new */
     if (!M.ok || !spell) return 0;
     OskRecSpel sp;
@@ -1109,8 +1098,8 @@ void app_magic_new_game(u32 race) {
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
     memset(M.soul_trapped, 0, sizeof M.soul_trapped);
-    M.summon_spell = M.summon_npc = M.bound_weapon = 0;
-    M.summon_remaining = M.summon_fade_out = M.bound_remaining = M.detect_life_remaining = 0.f;
+    M.bound_weapon = 0;
+    M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
     app_magic_set_race(race ? race : RACE_NORD);
     /* New Game (Helgen): start with both hands and the voice slot empty (never equip Unrelenting Force at level 1). */
@@ -2194,13 +2183,6 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     /* Tick Soul Trap & special timers */
     if (in.dt > 0.f) {
         if (M.notice_t > 0.f) M.notice_t = fmaxf(0.f, M.notice_t - in.dt);
-        if (M.summon_remaining > 0.f) {
-            M.summon_remaining = fmaxf(0.f, M.summon_remaining - in.dt);
-            if (M.summon_remaining <= 0.f && M.summon_npc && M.summon_fade_out <= 0.f) M.summon_fade_out = SUMMON_FADE_OUT_S;
-        } else if (M.summon_fade_out > 0.f) {
-            M.summon_fade_out = fmaxf(0.f, M.summon_fade_out - in.dt);
-            if (M.summon_fade_out <= 0.f) M.summon_spell = M.summon_npc = 0;
-        }
         if (M.bound_remaining > 0.f) M.bound_remaining = fmaxf(0.f, M.bound_remaining - in.dt);
         if (M.detect_life_remaining > 0.f) M.detect_life_remaining = fmaxf(0.f, M.detect_life_remaining - in.dt);
         for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
@@ -2452,8 +2434,8 @@ void app_magic_load(const OskSaveImage *img) {
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
     memset(M.soul_trapped, 0, sizeof M.soul_trapped);
-    M.summon_spell = M.summon_npc = M.bound_weapon = 0;
-    M.summon_remaining = M.summon_fade_out = M.bound_remaining = M.detect_life_remaining = 0.f;
+    M.bound_weapon = 0;
+    M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
     app_magic_set_race(M.player_race ? M.player_race : RACE_NORD);
     /* Restore saved dynamic abilities & powers BEFORE restoring the voice slot so saved powers can re-equip cleanly. */

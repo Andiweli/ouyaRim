@@ -3,6 +3,7 @@
 #define OSK_UI_SWF_INT_H
 
 #include "inventory/inventory.h"
+#include "quest/quest.h"
 #include "swf/swf.h"
 #include "ui/ui.h"
 
@@ -74,6 +75,7 @@ int ui_swf_numbers(SwfVal array, double *out, int cap);
 u32 ui_swf_save_list(SwfVal list, int *slots);
 void ui_swf_save_info(SwfVal entry, int slot);
 /* ui_swf_map.c */
+const f32 *ui_map_quest_at(const OskQuestTarget *t, u32 *door); /* on the world map, NULL = it is not */
 void ui_map_look_at(const f32 pos[3]); /* where the map opens next time */
 /* ui_inventory.c */
 void ui_inv_activate_stack(u32 idx);          /* equip / use / read */

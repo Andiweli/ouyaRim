@@ -255,13 +255,12 @@ static void magic() {
     const size_t before = ig_actors().size();
     ig_hold(OSK_BTN_R, 75);
     ig_idle(90);
-    u32 npc = 0;
-    f32 rem = 0.f, fade = 0.f;
-    const int there = app_magic_summon_state(&npc, &rem, &fade);
-    IG_CHECK(there && rem > 30.f && rem <= 60.f, "Conjure Familiar: a wolf for a minute (%08X, %.0f s left)", npc, (double)rem);
-    u32 wolf = 0;
+    u32 npc = 0, wolf = 0;
+    f32 rem = 0.f;
+    const int there = active(FAMILIAR, &rem);
     for (const OskActorState &a : ig_actors())
-        if (npc && a.npc_id == npc) wolf = a.ref_id;
+        if ((a.ref_id & 0xFFFF0000u) == 0xFF800000u) wolf = a.ref_id, npc = a.npc_id;
+    IG_CHECK(there && rem > 30.f && rem <= 60.f, "Conjure Familiar: a wolf for a minute (%08X, %.0f s left)", npc, (double)rem);
     IG_CHECK(ig_actors().size() > before && wolf, "it stands there (%zu -> %zu actors, ref %08X)", before, ig_actors().size(), wolf);
     if (wolf) {
         OskActorState w{};

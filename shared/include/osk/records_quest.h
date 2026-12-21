@@ -65,7 +65,7 @@ typedef struct OskRecQuestObjective {
 
 typedef struct OskRecQuestTarget {
     s32 alias;          /* QSTA @0: reference alias id */
-    u32 flags;          /* QSTA @4 */
+    u32 flags;          /* QSTA @4: 0x1 the compass marker ignores locks */
 } OskRecQuestTarget;    /* 2 u32 */
 
 enum { OSK_QALIAS_REF = 0, OSK_QALIAS_LOC = 1 };

@@ -1266,9 +1266,21 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
     if (p->bones.param || is_skinned_item(it, m)) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
     if (p->fade.param) { /* IGN cross-fade (positive = incoming fade-in, negative = complementary outgoing LOD fade-out) */
-        f32 fv = (f32)(s_draw_fade & 0xFFu) * (1.0f / 255.0f);
-        if (s_draw_fade & 0x100u) fv = -fv;
-        frag_default(prog, p->fade.offset, &fv, 1);
+        void *fb = NULL;
+        if (sceGxmReserveFragmentDefaultUniformBuffer(ctx, &fb) >= 0 && fb) {
+            f32 fv = (f32)(s_draw_fade & 0xFFu) * (1.0f / 255.0f);
+            if (s_draw_fade & 0x100u) fv = -fv;
+            memcpy((float *)fb + p->fade.offset, &fv, sizeof(f32));
+            if (p->veil.param) {
+                f32 vl[4] = {0.f, 0.f, 0.f, 0.f};
+                if (it->snow == OSK_DRAW_BODY && it->tint[3] && !it->lod) {
+                    const u8 *t = it->tint, rg = t[0] > t[1] ? t[0] : t[1], top = rg > t[2] ? rg : t[2]; /* the hue, and how bright the shader is */
+                    for (int k = 0; k < 3 && top; k++) vl[k] = (f32)t[k] / (f32)top;
+                    vl[3] = (f32)top * (f32)t[3] * (0.75f / (255.0f * 255.0f));
+                }
+                memcpy((float *)fb + p->veil.offset, vl, sizeof vl);
+            }
+        }
         s_frag_dirty = 1;
     }
     if (p->cut.param) { /* T-LODHOLE: hidden-cell mask rows (the ABI's only fragment default-buffer uniform) */

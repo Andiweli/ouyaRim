@@ -95,11 +95,16 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_DEPANIM /* (ref, ref) = 1 (AddDependentAnimatedObjectReference) */,
        KV_INGR /* (INGR, 0) = bits of the effects the player knows (Ingredient.Learn*) */,
        KV_LVLADD /* (levelled list, 0) = entries added; (list, 1 + 3i .. 3 + 3i) = form, level, count (Leveled*.AddForm) */,
-       KV_CRIME /* (faction, OSK_QC_*): expelled, infamy, stolen goods */ };
+       KV_CRIME /* (faction, OSK_QC_*): expelled, infamy, stolen goods */,
+       KV_COMMANDER /* (actor, 0) = whom it obeys: who conjured, raised or commands it (osk_quest_set_commander) */,
+       KV_ZONELVL /* (ECZN, 0) = its level | the hour somebody there was last met << 8 (quest_level.c) */,
+       KV_REFCOUNT /* (object reference, 0) = how many of its base it is, when more than one (250 gold) */ };
 enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
        OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
-       OSK_QX_FLY_EX, OSK_QX_KEEP_OFFSET, OSK_QX_CRITICAL,
+       OSK_QX_FLY_EX, OSK_QX_KEEP_OFFSET, OSK_QX_CRITICAL, OSK_QX_ALPHA /* f32 1 + Actor.SetAlpha, unset: opaque */,
+       OSK_QX_LEVEL_MOD /* PlaceActorAtMe's level modifier + 1 */,
+       OSK_QX_MET /* the level it was met at | the hour << 8 (quest_level.c) */,
        /* ref 0 */
        OSK_QX_LAST_HORSE = 64, OSK_QX_CHARGEN, OSK_QX_GAMEFLAGS /* OSK_QG_* */, OSK_QX_PERK_POINTS, OSK_QX_CAMERA_TARGET };
 enum { OSK_QG_GOD = 1u, OSK_QG_NO_FAST_TRAVEL = 2u, OSK_QG_BEAST = 4u, OSK_QG_NO_REPORT = 8u, OSK_QG_LANDING = 16u };
@@ -111,6 +116,12 @@ int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
 void osk_q_perk_quests(OskQuestSys *qs, u32 perk);                      /* the stages a perk of the player's sets */
 void osk_q_service(OskQuestSys *qs, int service, u32 actor, s32 amount); /* OskQuestCallbacks.service */
 #define OSK_Q_SLEEP_REG 16
+#define OSK_Q_STATS_MEMO 64
+const OskQuestActorStats *osk_q_stats(OskQuestSys *qs, u32 actor); /* quest_level.c: of somebody not met yet, NULL = no record */
+int osk_q_stats_av(const OskQuestActorStats *s, int av, f32 *out); /* 0 = not one of them */
+s32 osk_q_encounter_level(OskQuestSys *qs, u32 actor, int met); /* for its levelled lists */
+struct OskRecRace;
+int osk_q_npc_stats(const OskQuestSys *qs, const struct OskRecNpc *n, const struct OskRecRace *race, s32 player_level, OskQuestActorStats *o);
 #define OSK_Q_BF_SET 0x100u /* bit << 8: that flag was set by a script (else the NPC_ record's applies) */
 
 /* Q2 scenes */
@@ -192,8 +203,9 @@ typedef struct AiActor {
     /* a dragon's flight: OSK_QAI_FLY_*, how long, from where, how fast; the perch it comes down on, sits on or leaves */
     f32 fly_t, fly_from[3], fly_v[3];
     u32 fly_perch;
-    f32 fly_to[3]; /* where it comes down on the ground (Actor.SetAllowFlying(false)) */
-    u8 fly;
+    f32 fly_to[3];             /* where it comes down on the ground (Actor.SetAllowFlying(false)) */
+    u8 fly, fly_stepped;       /* fly_stepped: fly_step moved it this update */
+    u8 with;                   /* a Shout leaf + 1 it does while it flies the current one (Simultaneous); 0 none, or done */
     /* Swept trigger-volume tracking: last checked position and space so fast movement never tunnels thin triggers. */
     f32 trig_prev[3];
     u32 trig_prev_space;
@@ -381,6 +393,7 @@ struct OskQuestSys {
     u32 refl_hits, refl_misses;
     u32 door_gen;           /* a door opened or shut */
     u32 enable_gen;         /* T-NEON2: bumped on every RS_DISABLED_SET/RS_DISABLED/RS_DELETED mutation or load */
+    u32 lock_gen;           /* issue #21: bumped when a reference is locked or unlocked */
     u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted (osk_q2_lcrt_build) */
     u32 nlcrt;
     s16 *sm_first, *sm_next; /* SMND row -> first child / next sibling row (-1 none), quest_story.c */
@@ -391,6 +404,9 @@ struct OskQuestSys {
     f32 player_pos[3];
     u32 player_world, player_cell;
     double game_days;
+    struct OskQStatsMemo { u32 actor; s32 player, day; int ok; OskQuestActorStats s; } stats_memo[OSK_Q_STATS_MEMO]; /* quest_level.c */
+    struct OskQEntryMemo { u32 actor, base, entry; s32 player, day, level; } entry_memo[OSK_Q_STATS_MEMO];
+    u8 people;              /* osk_quest_people_follow */
     struct { u32 ref, pkg; s32 day; } once[32]; /* packages done that are for once a day (PKDT 0x400) */
     u32 once_at;
     /* HUD: most recently displayed open objective */
@@ -620,6 +636,8 @@ s32 osk_q_faction_stat(const OskQuestSys *qs, u32 faction, u32 what); /* KV_CRIM
 int osk_q_item_row(const OskQuestSys *qs, u32 form, OskRecItem *out, u32 *fourcc); /* value, weight, keywords of any item */
 int osk_q_speech_state(const OskQuestSys *qs, u32 actor, u32 bit); /* 1 bribed, 2 intimidated: for one day */
 f32 osk_q_graph_variable(OskQuestSys *qs, u32 ref, const char *name, int kind); /* behaviour graph variable: 0 float, 1 int, 2 bool */
+void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef);              /* OnEffectStart of an effect it always has */
+int osk_q_same_side(OskQuestSys *qs, u32 a, u32 b);                        /* one fights for the other, or both for a third */
 int osk_q_hostile_to(OskQuestSys *qs, u32 a, u32 b);                        /* Actor.IsHostileToActor */
 int osk_q_effect_on(OskQuestSys *qs, u32 ref, u32 mgef, u32 keyword);       /* the game's active effects, else the module's log */
 f32 osk_q_heading(const OskQuestSys *qs, u32 a, u32 b);                     /* quest_cond.c: GetHeadingAngle, degrees */
@@ -659,6 +677,7 @@ int osk_q_faction_rank(OskQuestSys *qs, u32 actor, u32 faction); /* -2 not a mem
 #define OSK_TPL_FACTIONS 0x4u
 #define OSK_TPL_SPELL_LIST 0x8u
 #define OSK_TPL_STATS 0x2u
+#define OSK_TPL_INVENTORY 0x100u
 #define OSK_PLAYER_FACTION 0x00000DB1u /* Skyrim.esm PlayerFaction */
 #define OSK_TPL_AI_DATA 0x10u
 #define OSK_Q_AV_WARD 63 /* actor value WardPower */
@@ -669,10 +688,14 @@ u32 osk_q_spell_flags(const OskQuestSys *qs, u32 spell); /* OSK_QSPELL_* (0: not
 void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target); /* T-QUEST8: its effects and hit, for scripts */
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
 const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag);
-/* T-QUEST6: same for a reference: when the walk ends on a levelled list (MQ106Dragon -> lvlDragon -> LCharDragonAny) or
- * the base is one, the NPC_ the game resolved for the ref (world fns actor_traits_npc: the app's levelled pick, the
- * converter's LVLN pick in the replay) gives the part. */
+/* The same for a reference, and the only right way to ask about an actor. Its own placed record comes first; where that takes
+ * the part from a levelled list (most bandits, soldiers, Falmer...: LvlBanditMissile -> LCharBanditMissile), what the game
+ * picked has it: `npc` (what it looks like, 0 = not known), its traits NPC_ (world fns), else an entry of the list. NULL =
+ * nothing known. (Alduin at Helgen looks like AlduinBase, which is aggressive; his own record is not, and he leaves the
+ * player alone until a script sets him on.) */
+const struct OskRecNpc *osk_q_actor_npc_part_as(const OskQuestSys *qs, u32 actor, u32 npc, u32 tpl_flag);
 const struct OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag);
+u32 osk_q_entry(const OskQuestSys *qs, u32 actor, u32 base); /* the levelled list's entry it is, 0 = its base takes from none */
 u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag); /* the same, as a form id (base if none) */
 #define OSK_TPL_SCRIPT 0x200u
 /* Fills a condition / find-matching / from-event alias; returns the form or 0. */
@@ -698,6 +721,11 @@ int osk_q_start_script(OskQuestSys *qs, u32 quest, u32 stack); /* Quest.Start():
 /* Opening hours of a door from outside into a place with an owner and a lock: 1 locked now, 0 open, -1 = no such door */
 int osk_q_door_hours(OskQuestSys *qs, u32 ref);
 f32 osk_q_prop_anim(OskQuestSys *qs, u32 ref, const char *anim, const char *event); /* OSK_QDO_ANIM(_WAIT): seconds */
+/* quest_route.c: t->pos/world/cell = the target's place; leaves there what the player's marker points at (and door, approx,
+ * way). 0 = the target is in another space and no doors lead there (nothing but way is written). */
+int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t);
+void osk_q_route_budget(u32 renewals); /* ways looked for again, until set anew, only because someone walked on (~0: all) */
+void osk_q_route_reset(void);
 int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref); /* runtime RS_LOCKED override, else ESM DOOR/REFL lock data */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);
 const OskRecQcnd *osk_q2_qcnd(const OskQuestSys *qs, u32 quest);
@@ -764,9 +792,11 @@ void osk_q_ai_debug(OskQuestSys *qs, u32 ref, char *buf, u32 cap); /* one line: 
 s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item);
 /* T-SKILLS: actor value default from an NPC_ row (n may be NULL): Health / Magicka / Stamina = DNAM + 50, AI data,
  * skills = DNAM skill values. Returns 0 when the value has no record default (0 then). */
+void osk_q_av_of_record(OskQuestSys *qs, u32 actor, int av, f32 *out); /* what it starts with */
 int osk_q_av_record_default(const OskRecNpc *n, int av, f32 *out);
 void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to); /* T-QUEST8: with the events of the move */
 void osk_q_item_add(OskQuestSys *qs, u32 container, u32 item, s32 count);
+u32 osk_q_item_base(OskQuestSys *qs, u32 ref, s32 *count); /* what the reference is and how many; a levelled list is rolled now */
 /* T-QUEST4: object references in containers (quest items: created "In" an alias, taken by the player, AddItem /
  * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */
 int osk_q_is_objref(OskQuestSys *qs, u32 form);

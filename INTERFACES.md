@@ -248,7 +248,7 @@ named new field/flag rather than changing existing layouts.
       world/cell, loaded/dead/combat/talking), plus `osk_actors_is_dead`.
     - `osk_actors_set_talking(ref, listener)` and `osk_actors_talking()`: the speaker stops its package, faces the
       listener and turns its head.
-    - `osk_actors_armor(ref, &rating, &pieces)`: outfit armour from the ARMA→ARMO map. The app feeds it to combatant
+    - `osk_actors_armor(ref, &rating, &pieces, &shield)`: outfit armour from the ARMA→ARMO map. The app feeds it to combatant
       `def.armor_rating`.
     - `osk_actors_save_bound`, `osk_actors_save` and `osk_actors_load`.
     - `OskActorStats` gains `furn_clip_sets/furn_clip_bytes/mem_bytes/armor_map/talking`.
@@ -274,6 +274,10 @@ named new field/flag rather than changing existing layouts.
       `osk_inv_equip_revision`, `osk_inv_use` (potions/food/ingredients), `osk_inv_effects_tick`.
     - Loot: `osk_loot_seed(ref)`, `osk_loot_resolve_lvli/container/npc` (deterministic per seed), and the
       container store `osk_loot_open(ref, base, kind)` / `osk_loot_touch`.
+    - Levelled lists are never items (issue #29): `osk_inv_add` of an LVLI adds what it gives at `osk_loot_level()`;
+      `osk_items_is_list(form)` tells; `OskQuestItemFns.roll(user, list, count, form, n, cap)` does it for quests (-1 = not a
+      list); `osk_loot_unlist()` mends the bags, containers and dropped piles of older saves. `osk_rec_lookup_row` zeroes `out`
+      when it finds nothing.
     - World items: `osk_witems_cell_event` (index of the loaded cells), `osk_witems_pick(eye, dir, reach,
       occluder)`, `osk_witems_take`, the taken set (`osk_witems_is_taken/set_taken/revision`), dropped piles
       (`osk_witems_drop`, `osk_witems_dropped`) and `osk_witems_set_player`.
@@ -2127,6 +2131,28 @@ named new field/flag rather than changing existing layouts.
   - While a ground or perch breath has an aim ahead of the head (within about 100 degrees of the heading), the flame
     points from the mouth at it. Otherwise it keeps the old fixed pitch.
 
+### Dragons a quest flies (issue #18, 2026-12-20; additive)
+- **Who steers:** a dragon with a flight directive (`OskActorDirective.fly`) stays on the quest's path (actor.c `fly_to_goal` /
+  `perch_behave`), in combat too. Only `fights` (new, both directive structs) hands it to the fight code (`dragon_behave`), once
+  its target is inside the combat reach. `fights` is 0 while the package ignores combat, and always 0 for Alduin at Helgen
+  (00032DB7): his combat style there neither lands nor perches. It never falls into the on-foot combat code.
+- **Orbit:** a steady circle at the package's inner radius plus a quarter of the way to the outer one (1000 to 5000 units), up to
+  2000 above its middle. **Hover:** finishes on arrival, or after 20 s when another procedure follows it.
+- **Fly-past (dunCGAlduinShoutStrafeTemplate: Patrol, Simultaneous{Shout, Patrol}, Patrol):** he flies the middle Patrol and shouts
+  on the way (`AiActor.with`), once he has turned to the target. Once past it the flame goes on ahead of him.
+- **Simultaneous branches in general (any actor, quest_ai.c):** one leaf runs at a time, so the one that moves is picked:
+  - {Guard, X}: X (Patrol, Travel, Orbit, Follow, Sleep ...). Guard alone never ends and has no way of its own.
+  - {Guard, Sequence{Travel, Travel}} (TravelBackAndForthAndGuard, the road encounters): to and fro for as long as it runs.
+  - {Shout, Orbit} (dragons, MQ206 / MQ306): the orbit, with a shout a round, 8 s apart at least.
+  - {Shout, Sit} (dragons): down on the perch first, then the shout.
+  - A Sequence that ends in {Find / Sandbox / Eat ..., Wait} still ends before that branch, so that scenes go on.
+- **A package that is over, or gives no movement:** he goes on circling where he is. On the ground he stays.
+- **`OSK_QAI_PERCH_GROUND` (5):** Travel to an XMarker / XMarkerHeading within 300 units of the ground, followed by a Shout, lands
+  there and shouts standing (the ground landing, breath and take-off clips).
+- **Distance:** dragons are spawned within 20,000 units and kept while far (others: 7500 / 8500).
+- **Tools:** `OSK_DRAGON_TRACE=1` + `scripts/dragon_trace.py LOG`; `osk_app_watch(ref, seconds)`. Test: tests/quest_test.cpp
+  `test_issue18_dragon_flight`.
+
 ### Helgen: props, the bear, the hallway, the bridge, black spots (issue #16, 2026-12-20; additive)
 - **AnimObjects (`osk/packages.h` 'AOBJ', `engine/actor/anim_props.h`):**
   - Key: the low half of a clip's path key. Row: OskRecList of `OskClipProp` (mesh, bone, from, until).
@@ -2149,3 +2175,100 @@ named new field/flag rather than changing existing layouts.
   tables: nothing is hidden). `osk_head_part_hidden(partition, covered)`: hair, long hair and ears under what covers their
   slots; a helmet on slot 30 leaves the neck only.
 - **Player's skin (`chargen.c`):** the race's body texture goes on SKIN materials only, never on the underwear.
+
+### Who attacks the player (issue #22, 2026-12-20; additive)
+- **The record that counts:** ask about an actor's template-controlled data (`OSK_TPL_*`) only through `osk_q_actor_npc_part_as` /
+  `osk_q_actor_npc_part`. Most enemies are placed as an NPC_ whose template is a levelled list (LvlBanditMissile ->
+  LCharBanditMissile): its own AI data and factions are filler (Unaggressive, no faction). Order: the placed record, the NPC_ the
+  game picked, its traits NPC_, an entry of the list (`OskQuestTables.lvln`, records.osk 'LVLN', 45 KB).
+- **`OskQuestWorldFns.actor_base`** (new, optional): the base form of a placed actor. Most are in no quest table.
+- **Rule:** Aggressive attacks enemies, Very Aggressive also neutrals, both on sight. With the aggro radius flag
+  (`OskRecNpc.ai[6]` bit 0) a neutral is attacked when near, at any aggression, unless the actor is Cowardly or Cautious.
+- **`osk_quest_actor_aggro_range(qs, actor, npc, sight)`**: from how far off, 0 = it does not. Uses `OskRecNpc.aggro_radius` (was
+  `pad0`; records format 7). With older paks it is 0 and `sight` is used, so the fix needs no new conversion.
+- **Test on the whole game:** `hostiles IN OUT` in an OSK_SIM_SCRIPT file (osk-sim) asks for every actor of a CSV.
+
+### What an actor fights with (2026-12-20; records v8, actors v5, anims v3)
+- **'ATTA' (records.osk), one weapon per look:** the converter rolls the inventory once by `loot.c`'s rules (levelled lists with
+  level, chance none and use-all; nested lists; the outfit) and takes the best damage. A bow wins when the combat style prefers
+  ranged, or on a tie when the class is an archer. Each part comes from the NPC_ it is taken from (`LookParts`: inventory, AI, stats).
+- **`actors_static_needed.txt`** holds every weapon an inventory could give, not only the rolled ones: the player's weapon shows
+  only if its mesh is in a pak.
+- **`OskRecNpcLook.inventory_npc`** (row 64 -> 72 B): the NPC_ whose inventory this look carries. Check the row size
+  (`OSK_REC_NPC_LOOK_COLORS_SIZE`, `OSK_REC_NPC_LOOK_SIZE`): older paks have the short row.
+- **Bodies:** `osk_actors_npc_carries(npc, &inventory, &weapon, &shield)`, given to the inventory with `osk_items_set_npc_carries_fn`. The body
+  has the inventory of the NPC_ the game picked, and always the weapon and shield it fought with.
+- **Arm clips (`osk/anim_sets.h`):** `kOskArmSets` lists, per skeleton, the idle, walk, run, two attack and equip clips for one-handed,
+  two-handed and bow. Without the idle that kind of weapon stays sheathed. `osk_arm_set(skeleton)` is NULL for a skeleton that holds
+  no weapon. A new armed creature is a row there plus a conversion.
+
+### Level and stats of an actor (2026-12-20; records v9, actors v6, anims v4)
+- **`osk_quest_actor_stats(qs, actor, npc, &out)`** (`engine/quest/quest_level.c`) is the one source of an actor's level, health, magicka,
+  stamina and skills: for combat (`cb_register`), script actor values, `GetLevel` and conditions. Ask it when the actor is met: from
+  then on its encounter zone keeps the level (`KV_ZONELVL`, saved) until it resets (`iHoursToRespawnCell`; never with flag 1).
+- **Level for a levelled list:** the player's, clamped to the zone's min and max, times `fLeveledActorMult*` of the reference's modifier
+  (XLCM; `PlaceActorAtMe` gives one too), at least 1. Data: records.osk 'ALVL' (`OskRecActorLevel`, key = ACHR; only where there is
+  a zone or a modifier). Without it: the player's level.
+- **Which entry:** one per reference, the same every time (see below). With paks before records v10: of those whose skeleton is that of
+  the look, which the converter picked at level 1.
+- **Health** = race start + ACBS offset + (auto calc) (level - 1) * (`fNPCHealthLevelBonus` + `iAVDhmsLevelUp` * the class's share).
+  Never add the offset to `OskRecNpc.health`: that number has it already, and is stale where stats are not calculated.
+- **'ATTA' entries:** the weapon first. Then may follow a shield (bone SHIELD, ARMO form; one-handed weapons only, and only when the
+  outfit has none) and the ammunition (AMMO form, no mesh, no bone). Read them by what the form is, not by position.
+  This shield is seen, and blocks in `iLeftHandType`, only in a fight and for 4 s after it (Hadvar has none in the intro).
+- **The shield of an outfit** (NPCA, slot 39) is not worn with a two-handed weapon or a bow: `osk_actors_armor` leaves it out too, and
+  gives the rating of a worn one apart. A creature's slot 39 is a part of its body and always stays.
+- **`OskArmSetDesc.built_in`:** the weapon is a part of the body (the dwarven sphere's crossbow): nothing is attached or looted. Such an
+  actor strikes when its target is near: `osk_actors_by_hand`, decided by `cb_near` in app.c.
+- **NPC arrows** are of the AMMO they carry, count its damage, and can be picked up where it is playable.
+
+### Who somebody from a levelled list is (2026-12-20; records v10, actors v7)
+- **`osk_quest_person(qs, actor, npc, met, &p)`** (`engine/quest/quest_level.c`) is the one answer to "who is this": the entry its
+  levelled list gives at its level, and the NPC_ each part comes from (traits, stats, AI, inventory, name, spells). Name, face, clothes,
+  weapon, shield, stats, side, voice and loot all follow from that one entry. Never ask the placed record for them.
+- **It stays that one:** `met = 1` when it comes into the world keeps its level (`KV_XSTATE`, `OSK_QX_MET`, saved) until its cell resets
+  (`iHoursToRespawnCell`), a dead body's for good. At most 1024 are remembered, the dead last to go.
+- **`osk_quest_people_follow(qs, 1)`**: scripts, conditions, factions and stats ask that entry too. `app_people_init` turns it on when
+  actor_records.osk has 'BODY'; with older paks everything is as before (one draw per placed record, at level 1).
+- **'BODY' (`osk/actors.h`)**: rows of 'NPCA' for every traits NPC_ the lists may give: the race's skin whole and the head, no clothes
+  (`covered`, `outfit` 0; `pad0` = the race whose armour it wears). The converter also takes every piece and weapon of their lists
+  into the paks, so whatever is rolled has its mesh.
+- **`osk_loot_dress` (`engine/inventory/dress.c`)** rolls clothes, weapon, shield and ammunition from the reference's own seed, as `loot.c`
+  rolls the body, so one has on it what it wore. Two pieces for one slot: the first. The best weapon at hand, a bow for who prefers it.
+- **`engine/app/people.c`** joins the two (`osk_actors_set_person_fn`, `osk_loot_set_person_fn`) and names them (`app_person_name`,
+  `app_person_traits`, `app_person_records`). An actor's `npc_id` is then the entry: ask for a part, not for that record's own data.
+- **Tests:** `osk-sim --people 1,5,12,35,50 FILE` writes who every placed actor is at those levels. `OSK_PEOPLE_LOG=1` logs each one met,
+  `OSK_CONSOLE_RUN="player.setlevel 30;..."` runs console commands at the start (both also from env.txt on the Vita).
+
+### Quest marker routes (issue #21, 2026-12-20; additive)
+- **Contract:** a target in another space is marked at the first door of the shortest way on foot (`engine/quest/quest_route.c`,
+  `osk_q_route`), never at the nearest door of its dungeon. `OskQuestTarget.door / pos / world / cell` are that door's, as before.
+- **`OskQuestTarget.way[nway]`** (new): the places of the way that are in a worldspace, first to last (doors; the target itself has
+  door 0). The world map marks the last one it covers (`ui_map_quest_at`), so the entrance shows while the player is indoors too.
+- **Data:** quest_ai.osk 'DNAV', 'RGNR', 'RGNP' (shared/include/osk/records_ai.h), from the navmeshes by tools/oskc/door_regions.cpp.
+  Triangles joined both ways are a region; a drop leads one way. Only spaces whose doors lie in several regions are listed (48 of 577).
+- **What cannot be walked** is a detour, not left out, in this order: locked door (unless QSTA flag 1 "ignores locks"), door no
+  navmesh leads up to, no way between two regions, disabled door. So a marker shows whenever doors lead there at all.
+- **Cost:** a way is kept until its target or the player is in another space or region. When one of them moved 512 units, or a
+  door's state changed, a HUD refresh looks again for one way. Host: 33 us on average, 290 us at worst.
+- **Older quest_ai.osk:** works, with every space as one region (the shortest way over the doors, wrong at one-way exits).
+- **Tests:** tests/quest_route_test.cpp (synthetic), `--real` on converted data (skipped without it).
+
+### Commanded actors, see-through actors, the player's death (2026-12-20; additive)
+- **Commander (`quest.h`, `KV_COMMANDER`, saved):** `osk_quest_set_commander(actor, commander)` says whom an actor obeys: who
+  conjured, raised or commands it. Every hostility question (`osk_quest_actor_hostile_as`, `osk_quest_actors_hostile`,
+  `osk_quest_actor_friend`, IsHostileToActor, IsCommandedActor) is asked of the one at the end of that chain, not of the actor's
+  own record. Teammates count to the player's side until a script sets them on the player. NPCs' summons obey their caster.
+- **The player's summons (app.c `s_summon`):** one at a time, more with perk entry Modify Commanded Actor Limit. They go when their
+  time is up, they die, they are banished, or a newer one takes the place. An effect that names no actor conjures nobody.
+- **Looks (`actor.h`):** `osk_actors_set_alpha` (Actor.SetAlpha, saved as `OSK_QX_ALPHA`), `osk_actors_set_glow` (the EFSH's colour),
+  `osk_actors_set_presence` (fade in / out of the world), `osk_actors_opacity`. Drawn with the dither programs, whose new uniform
+  `uVeil` (hue, weight) colours the body; no shadow. `osk_quest_actor_visual_abilities` starts the scripts of an actor's abilities that have a hit
+  shader and returns the shader: ghosts, familiars, the heroes of Sovngarde.
+- **Death (`player_combat.h`):** `osk_pcombat_kill` is the only way to die and runs whenever health is gone, whatever took it;
+  `osk_pcombat_revive` is the only way back (a load, a new game). After the death camera `osk_app_death_over()` is 1 and the front
+  end ticks `osk_save_reload_tick` (`save.h`): the newest save, an older one if it cannot be loaded, else the title screen. The dead
+  cannot save and open only the system menu.
+- **Removed:** `app_magic_summon_state` (a second clock for the same summon, used by nobody).
+- **osk-sim script:** `cast SPELL`, `hurt N`, `console LINE`, `reload FILE`; `dump` shows commander, hostility, opacity and glow. With
+  `--fast` set `OSK_VISUAL_TIMEOUT_S=0`, or the player stays held behind the loading screen.

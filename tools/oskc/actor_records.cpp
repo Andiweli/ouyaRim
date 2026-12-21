@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <tuple>
 #include <set>
@@ -107,7 +108,7 @@ struct Npc {
     f32 qnam[3] = {1.f, 1.f, 1.f}; // QNAM texture lighting (skin colour), rgb 0..1
     u16 tflags = 0;
     f32 height = 1.f, weight = 50.f;
-    std::vector<u32> head_parts;
+    std::vector<u32> head_parts, items;  // items: CNTO
     std::string name, edid;
 };
 struct Race {
@@ -145,6 +146,7 @@ struct Db {
     std::unordered_map<u32, Arma> arma;
     std::unordered_map<u32, Hdpt> hdpt;
     std::unordered_map<u32, std::vector<u32>> otft;
+    std::unordered_set<u32> weap;
     std::unordered_map<u32, Lvl> lvln, lvli;
     std::unordered_map<u32, u32> clfm;  // CLFM form -> CNAM rgba (u8 x4, little-endian r in the low byte)
     u32 level = 1;                      // what levelled lists are picked at now (osk_lvln_choose)
@@ -284,8 +286,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             continue;
         }
         if (t != tag("NPC_") && t != tag("RACE") && t != tag("ARMO") && t != tag("ARMA") && t != tag("HDPT") &&
-            t != tag("OTFT") && t != tag("LVLN") && t != tag("LVLI") && t != tag("CLFM"))
+            t != tag("WEAP") && t != tag("OTFT") && t != tag("LVLN") && t != tag("LVLI") && t != tag("CLFM"))
             continue;
+        if (t == tag("WEAP")) { db.weap.insert(r.form_id); continue; }
         if (!lo.read(r, d)) continue;
         if (t == tag("NPC_")) {
             Npc n;
@@ -309,6 +312,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             d.get(tag("NAM7"), n.weight);
             for (const auto &s : d.subs())
                 if (s.type == tag("PNAM") && s.size >= 4) n.head_parts.push_back(db.ref(r, rd32(s.data)));
+                else if (s.type == tag("CNTO") && s.size >= 4) n.items.push_back(db.ref(r, rd32(s.data)));
             db.npc[r.form_id] = std::move(n);
         } else if (t == tag("RACE")) {
             Race x;
@@ -437,14 +441,19 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     std::unordered_map<u32, std::vector<std::string>> look_paths;
     const char *dbg_env = std::getenv("OSK_ACTOR_DEBUG");
     u32 dbg = dbg_env ? (u32)std::strtoul(dbg_env, nullptr, 16) : 0;
-    auto build_look = [&](const Npc &base, u32 seed) {
-        if (look_done.count(base.form)) return;
-        look_done.insert(base.form);
+    // 'BODY': who somebody is under what they wear (the race's skin whole, the head): the game dresses the people it picks
+    // from levelled lists itself, at their level (osk/actors.h).
+    TableBuilder body_t(OSK_FOURCC('B', 'O', 'D', 'Y'), sizeof(OskRecNpcLook));
+    auto build_look = [&](const Npc &base, u32 seed, bool body = false) {
+        if (!body && !look_done.insert(base.form).second) return;
         bool templated = false;
         const Npc *traits = db.follow(&base, 0x0001, seed, &templated);
         const Npc *inv = db.follow(&base, 0x0100, seed, &templated);
         OskRecNpcLook L{};
         L.traits_npc = traits->form;
+        L.inventory_npc = inv->form;
+        bool any = false;
+        if (!body) out.look_parts[base.form] = {inv->form, db.follow(&base, 0x0010, seed, &any)->form, db.follow(&base, 0x0002, seed, &any)->form};
         L.race = traits->race;
         int sex = (traits->flags & 1) ? 1 : 0;
         L.flags = (sex ? OSK_LOOK_F_FEMALE : 0) | (templated ? OSK_LOOK_F_TEMPLATED : 0);
@@ -500,8 +509,8 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         // outfit
         std::vector<std::pair<u32, u32>> outfit_addons;  // (arma, priority)
         u32 covered = 0;
-        L.outfit = inv->outfit;
-        if (auto oi = db.otft.find(inv->outfit); oi != db.otft.end()) {
+        L.outfit = body ? 0 : inv->outfit;
+        if (auto oi = db.otft.find(L.outfit); oi != db.otft.end()) {
             std::vector<u32> items;
             for (u32 item : oi->second) db.expand_items(item, seed, items);
             // T-INTROVIS: equip conflicts use the ARMO's own biped slots (as the game does); the ARMA slots only say
@@ -523,6 +532,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             }
         }
         L.covered = covered;
+        if (!body) out.look_slots[base.form] = covered;
         // race (or NPC) skin parts not covered by the outfit
         u32 skin = traits->skin ? traits->skin : (rc ? rc->skin : 0);
         for (u32 ad : db.addons_for(skin, L.race)) {
@@ -578,7 +588,8 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
         if (flat.size() / 4 >= head_at && head_at < 256) L.flags |= head_at << OSK_LOOK_HEAD_SHIFT;
         if (flat.empty()) S.looks_no_meshes++;
-        L.meshes = look_t.list(flat, 4);
+        L.meshes = (body ? body_t : look_t).list(flat, 4);
+        if (body) { L.pad0 = rc ? rc->armor_race : 0; body_t.add(base.form, L); S.bodies++; return; }
         look_t.add(base.form, L);
         look_paths[base.form] = paths;
         S.looks++;
@@ -587,8 +598,18 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     // ---- ACHR ----
     TableBuilder achr_t(OSK_FOURCC('A', 'C', 'H', 'R'), sizeof(OskRecActorRef));
     TableBuilder alvl_t(OSK_FOURCC('A', 'L', 'V', 'L'), sizeof(OskRecActorLevel));
-    std::map<u32, u32> picked_at;  // level -> levelled placements picked at it (report)
-    u32 by_mod[5] = {0, 0, 0, 0, 0}; // XLCM easy .. very hard, none
+    // encounter zones: of a cell (exterior ones by their place: a persistent ref's parent is the world's own cell)
+    std::unordered_map<u32, u32> zone_of;                      // CELL / WRLD -> ECZN
+    std::map<std::pair<u32, u32>, u32> zone_at;                // world, grid key -> ECZN
+    for (const Record &r : lo.records()) {
+        if ((r.type != tag("CELL") && r.type != tag("WRLD")) || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        const Subrecord *z = d.find(tag("XEZN")), *g = d.find(tag("XCLC"));
+        if (!z || z->size < 4) continue;
+        const u32 f = zone_of[r.form_id] = db.ref(r, rd32(z->data));
+        if (r.type == tag("CELL") && g && g->size >= 8 && r.parent_world)
+            zone_at[{r.parent_world, osk_rec_grid_key((s32)rd32(g->data), (s32)rd32(g->data + 4))}] = f;
+    }
+    std::set<u32> placed_bases;
     std::map<u32, std::map<u32, std::vector<u32>>> cells;  // world -> (grid key | cell id) -> refs
     out.placements_csv = "ref,base,npc,world,cell,gx,gy,x,y,z,flags,edid,race,meshes\n";
     for (const Record *r : achrs) {
@@ -639,34 +660,29 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         a.grid_x = (s16)std::floor(a.pos[0] / OSK_CELL_SIZE);
         a.grid_y = (s16)std::floor(a.pos[1] / OSK_CELL_SIZE);
         if (db.lvln.count(a.base)) { a.flags |= OSK_ACTOR_F_LEVELLED; S.achr_levelled++; }
-        {   // the level its levelled lists are picked at: the player's within the placement's encounter zone, times its
-            // modifier (XLCM); see osk/actors.h 'ALVL'
-            OskRecActorLevel lv{};
-            lv.modifier = 0xFF, lv.mult = 1.f;
-            if (const Subrecord *s = d.find(tag("XLCM")); s && s->size >= 4 && rd32(s->data) < 4) lv.modifier = (u8)rd32(s->data), lv.mult = mult[lv.modifier];
-            if (const Subrecord *s = d.find(tag("XEZN")); s && s->size >= 4) lv.zone = db.ref(*r, rd32(s->data));
-            if (!lv.zone && a.world)
-                if (auto g = grid_cell.find({a.world, a.grid_x, a.grid_y}); g != grid_cell.end())
-                    if (auto z = cell_zone.find(g->second); z != cell_zone.end()) lv.zone = z->second;
-            if (!lv.zone)
-                if (auto z = cell_zone.find(a.cell); z != cell_zone.end()) lv.zone = z->second;
-            if (!lv.zone && a.world)
-                if (auto z = world_zone.find(a.world); z != world_zone.end()) lv.zone = z->second;
-            if (auto z = zones.find(lv.zone); lv.zone && z != zones.end()) lv.zone_min = z->second.min, lv.zone_max = z->second.max, lv.zone_flags = z->second.flags;
-            lv.level = osk_actor_level(&lv, pc_level);
-            db.level = lv.level;
-            // the first levelled list its NPC goes through (the base, or a template)
-            u32 f = a.base;
-            for (int k = 0; k < 8 && f && !db.lvln.count(f); k++) {
-                auto ni = db.npc.find(f);
-                f = ni != db.npc.end() ? ni->second.tplt : 0;
+        {
+            OskRecActorLevel v{};
+            if (const Subrecord *s = d.find(tag("XLCM")); s && s->size >= 4 && rd32(s->data) < 4) v.mod = (u8)(rd32(s->data) + 1);
+            if (const Subrecord *s = d.find(tag("XEZN")); s && s->size >= 4) v.zone = db.ref(*r, rd32(s->data));
+            auto in = [&](u32 f) { auto it = zone_of.find(f); return it == zone_of.end() ? 0u : it->second; };
+            if (!v.zone && a.world)
+                if (auto it = zone_at.find({a.world, osk_rec_grid_key(a.grid_x, a.grid_y)}); it != zone_at.end()) v.zone = it->second;
+            if (!v.zone) v.zone = in(a.cell);
+            if (!v.zone) v.zone = in(a.world);
+            RecordData zd;
+            if (const Record *z = v.zone ? lo.winner(v.zone) : nullptr; z && z->type == tag("ECZN") && lo.read(*z, zd)) {
+                if (const Subrecord *s = zd.find(tag("DATA")); s && s->size >= 12)
+                    v.min_level = s->data[9], v.zone_flags = s->data[10], v.max_level = s->data[11];
+            } else v.zone = 0;
+            if (v.zone || v.mod) { alvl_t.add(r->form_id, v); S.achr_level++; S.achr_zone += v.zone != 0; }
+            s32 lv = (s32)(pc_level ? pc_level : 1u);
+            if (v.zone) {
+                if (v.min_level && lv < (s32)v.min_level && !(v.zone_flags & 2)) lv = (s32)v.min_level;
+                if (v.max_level && lv > (s32)v.max_level) lv = (s32)v.max_level;
             }
-            if (f && db.lvln.count(f)) {
-                lv.list = f;
-                alvl_t.add(r->form_id, lv);
-                picked_at[lv.level]++;
-                by_mod[lv.modifier < 4 ? lv.modifier : 4]++;
-            }
+            const f32 m = (v.mod >= 1 && v.mod <= 4) ? mult[v.mod - 1] : 1.f;
+            lv = (s32)std::floor((f32)lv * m + 0.5f);
+            db.level = (u32)(lv < 1 ? 1 : lv);
         }
         const Npc *n = db.npc_of(a.base, r->form_id);
         if (n) { // T-CHARS4: a levelled creature (LvlAnimalForestPredator -> wolf | bear | sabre cat...) is the creature its
@@ -689,6 +705,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             S.achr_unresolved++;
         }
         achr_t.add(r->form_id, a);
+        placed_bases.insert(a.base);
         S.achr++;
         std::string race_edid;
         { // T-CHARS4: placements per skeleton (and race) for the report
@@ -730,6 +747,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         auto take = [&](const Record &r, u32 local) {
             const u32 f = local ? lo.resolve(r.plugin, local) : 0;
             if (f && db.npc.count(f) && !look_done.count(f)) made.insert(f);
+            else if (f && db.lvln.count(f)) placed_bases.insert(f);
         };
         for (const Record &r : lo.records()) {
             if (lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
@@ -742,6 +760,94 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         db.level = pc_level;
         for (u32 f : made) build_look(db.npc.at(f), f);
         appendf(rep, "looks of NPCs only scripts make: %zu\n", made.size());
+    }
+
+    // ---- everybody the game may pick (osk_quest_person): their bodies, and every piece they may wear ----
+    {
+        std::unordered_map<u32, bool> has_gear;  // LVLI -> a weapon or a piece of armour in it
+        std::function<bool(u32, int)> gear = [&](u32 f, int depth) -> bool {
+            auto l = db.lvli.find(f);
+            if (l == db.lvli.end()) return db.armo.count(f) || db.weap.count(f);
+            if (auto k = has_gear.find(f); k != has_gear.end()) return k->second;
+            has_gear[f] = false;
+            bool any = false;
+            for (u32 e : l->second.forms) any = (depth < 10 && gear(e, depth + 1)) || any;
+            return has_gear[f] = any;
+        };
+        std::function<void(u32, std::set<u32> &, std::set<u32> &)> leaves = [&](u32 f, std::set<u32> &seen, std::set<u32> &to) {
+            if (!seen.insert(f).second) return;
+            if (auto l = db.lvln.find(f); l != db.lvln.end()) for (u32 e : l->second.forms) leaves(e, seen, to);
+            else if (db.npc.count(f)) to.insert(f);
+        };
+        // the NPC_ a part of `n` comes from; the list its templates end in (0: none)
+        auto part = [&](const Npc *n, u16 flag, u32 *list) {
+            *list = 0;
+            for (int d = 0; d < 8 && (n->tflags & flag) && n->tplt; d++) {
+                auto t = db.npc.find(n->tplt);
+                if (t == db.npc.end()) { *list = n->tplt; break; }
+                n = &t->second;
+            }
+            return n;
+        };
+        std::set<std::pair<u32, u32>> pairs;  // (traits, inventory)
+        std::set<u32> who(look_done.begin(), look_done.end()), bodies;
+        who.insert(placed_bases.begin(), placed_bases.end());  // (a creature's look is the one its list gave the converter)
+        for (u32 f : who) {
+            std::set<u32> bases, seen;
+            leaves(f, seen, bases);
+            for (u32 b : bases) {
+                const Npc *n = &db.npc.at(b);
+                u32 lt, li;
+                const Npc *t = part(n, 0x0001, &lt), *i = part(n, 0x0100, &li);
+                if (lt || li) {
+                    std::set<u32> e;
+                    seen.clear();
+                    leaves(lt ? lt : li, seen, e);
+                    for (u32 x : e) {
+                        u32 none;
+                        const Npc *en = &db.npc.at(x);
+                        pairs.insert({lt ? part(en, 0x0001, &none)->form : t->form, li ? part(en, 0x0100, &none)->form : i->form});
+                    }
+                    continue;
+                }
+                bool levelled = false;
+                for (u32 x : i->items) levelled = levelled || (db.lvli.count(x) && gear(x, 0));
+                if (auto o = db.otft.find(i->outfit); o != db.otft.end())
+                    for (u32 x : o->second) levelled = levelled || db.lvli.count(x);
+                if (levelled) pairs.insert({t->form, i->form});
+            }
+        }
+        std::function<void(u32, std::set<u32> &, std::set<u32> &)> items = [&](u32 f, std::set<u32> &seen, std::set<u32> &to) {
+            if (!seen.insert(f).second) return;
+            if (auto l = db.lvli.find(f); l != db.lvli.end()) for (u32 e : l->second.forms) items(e, seen, to);
+            else to.insert(f);
+        };
+        std::map<u32, std::set<u32>> worn;  // OTFT -> every ARMO it may give
+        std::set<std::pair<u32, u32>> dressed;  // (traits, outfit)
+        for (auto &pr : pairs) {
+            const Npc &t = db.npc.at(pr.first), &inv = db.npc.at(pr.second);
+            if (bodies.insert(t.form).second) build_look(t, t.form, true);
+            out.gear.insert(inv.form);
+            if (!inv.outfit || !db.otft.count(inv.outfit) || !dressed.insert({t.form, inv.outfit}).second) continue;
+            auto w = worn.find(inv.outfit);
+            if (w == worn.end()) {
+                w = worn.emplace(inv.outfit, std::set<u32>()).first;
+                std::set<u32> seen;
+                for (u32 x : db.otft.at(inv.outfit)) items(x, seen, w->second);
+            }
+            const int sex = (t.flags & 1) ? 1 : 0;
+            for (u32 a : w->second)
+                for (u32 ad : db.addons_for(a, t.race)) {
+                    const Arma &am = db.arma.at(ad);
+                    const std::string m = db.arma_model(am, sex, t.weight);
+                    if (m.empty()) continue;
+                    const bool shield = (am.biped & 0x200u) && !(am.biped & 0x4u);  // a static NIF on the arm
+                    if (!db.has(m)) { S.mesh_paths_missing++; continue; }
+                    (shield ? out.worn_static : meshes_needed).insert(m);
+                }
+        }
+        appendf(rep, "people the game picks itself: %zu traits and inventories together, %zu inventories, %d bodies, %zu outfits\n",
+                pairs.size(), out.gear.size(), S.bodies, worn.size());
     }
 
     // ---- payloads ----
@@ -758,15 +864,9 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         }
     }
     out.payloads.push_back(achr_t.payload(rtab_key(OSK_FOURCC('A', 'C', 'H', 'R')), "records:ACHR"));
-    {   // the levelled placements' levels (the lists themselves are records.osk's 'LVLN')
-        out.payloads.push_back(alvl_t.payload(rtab_key(OSK_FOURCC('A', 'L', 'V', 'L')), "records:ALVL"));
-        appendf(rep, "\n== levelled placements (picked at player level %u within their encounter zones) ==\n%zu lists, "
-                     "ALVL %zu placements; GMST fLeveledActorMult easy %.2f medium %.2f hard %.2f very hard %.2f\n",
-                pc_level, db.lvln.size(), alvl_t.rows.size(), mult[0], mult[1], mult[2], mult[3]);
-        appendf(rep, "XLCM: easy %u, medium %u, hard %u, very hard %u, none %u\n", by_mod[0], by_mod[1], by_mod[2], by_mod[3], by_mod[4]);
-        for (auto &pa : picked_at) appendf(rep, "  level %3u: %u\n", pa.first, pa.second);
-    }
+    out.payloads.push_back(alvl_t.payload(rtab_key(OSK_FOURCC('A', 'L', 'V', 'L')), "records:ALVL"));
     out.payloads.push_back(look_t.payload(rtab_key(OSK_FOURCC('N', 'P', 'C', 'A')), "records:NPCA"));
+    out.payloads.push_back(body_t.payload(rtab_key(OSK_FOURCC('B', 'O', 'D', 'Y')), "records:BODY"));
     out.payloads.push_back(arma_t.payload(rtab_key(OSK_FOURCC('A', 'R', 'M', 'A')), "records:ARMA"));
     out.payloads.push_back(hdpt_t.payload(rtab_key(OSK_FOURCC('H', 'D', 'P', 'T')), "records:HDPT"));
     for (auto &w : cells) {
@@ -803,10 +903,20 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                           "decapitatedheadgorehumanoidfemale_1.nif"})
         meshes_needed.insert(std::string("meshes/actors/character/character assets/") + g);
     out.meshes_needed.assign(meshes_needed.begin(), meshes_needed.end());
+    for (const auto &am : db.armo) {
+        if (!(am.second.biped & 0x200u) || (am.second.biped & 0x4u)) continue;
+        for (u32 ad : am.second.addons) {
+            auto ai = db.arma.find(ad);
+            if (ai == db.arma.end() || ai->second.model[0].empty()) continue;
+            out.shields[am.first] = ai->second.model[0];
+            break;
+        }
+    }
 
     appendf(rep, "\n== actors (F3) ==\n");
     appendf(rep, "ACHR: %d placed (%d deleted skipped), %d levelled bases, %d initially disabled, %d enabled by default (XESP chain), "
             "%d unresolved bases\n", S.achr, S.achr_deleted, S.achr_levelled, S.achr_disabled, S.achr_enabled, S.achr_unresolved);
+    appendf(rep, "ALVL: %d placed with a level modifier or an encounter zone (%d with a zone)\n", S.achr_level, S.achr_zone);
     appendf(rep, "NPCA: %d looks (%d FaceGen heads, %d head-part heads, %d without skeleton, %d without meshes)\n", S.looks,
             S.looks_facegen, S.looks_head_parts, S.looks_no_skeleton, S.looks_no_meshes);
     appendf(rep, "mesh refs %d, unique skinned meshes %zu, paths missing from the BSA listing %d\n", S.mesh_refs,

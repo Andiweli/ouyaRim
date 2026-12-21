@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <osk/actors.h>
+
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -108,6 +110,9 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (qs->t.lctn && !table_ok(qs->t.lctn, OSK_FOURCC('L', 'C', 'T', 'N'), sizeof(OskRecLctn))) qs->t.lctn = NULL;
     if (qs->t.fdir && !table_ok(qs->t.fdir, OSK_FOURCC('F', 'D', 'I', 'R'), 4)) qs->t.fdir = NULL;
     if (qs->t.npc && !table_ok(qs->t.npc, OSK_FOURCC('N', 'P', 'C', '_'), sizeof(OskRecNpc))) qs->t.npc = NULL;
+    if (qs->t.lvln && !table_ok(qs->t.lvln, OSK_FOURCC('L', 'V', 'L', 'N'), sizeof(OskRecLvl))) qs->t.lvln = NULL;
+    if (qs->t.clas && !table_ok(qs->t.clas, OSK_FOURCC('C', 'L', 'A', 'S'), sizeof(OskRecClas))) qs->t.clas = NULL;
+    if (qs->t.alvl && !table_ok(qs->t.alvl, OSK_FOURCC('A', 'L', 'V', 'L'), sizeof(OskRecActorLevel))) qs->t.alvl = NULL;
     if (qs->t.fact && !table_ok(qs->t.fact, OSK_FOURCC('F', 'A', 'C', 'T'), sizeof(OskRecFact))) qs->t.fact = NULL;
     if (qs->t.strp && !table_ok(qs->t.strp, OSK_FOURCC('S', 'T', 'R', 'P'), 1)) qs->t.strp = NULL;
     osk_q2_init(qs);
@@ -161,6 +166,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     }
     qs->next_dyn = OSK_DYN_REF_BASE;
     qs->enable_gen = 1u; /* T-NEON2: non-zero initial generation */
+    osk_q_route_reset();
     qs->game_days = cfg->start_game_days;
     qs->st.quests = qs->nquest;
     qs->n_oninit = osk_script_name(qs->vm, "oninit");
@@ -571,10 +577,12 @@ int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner) {
 
 static void lock_flags(OskQuestSys *qs, u32 ref, u32 clear, u32 set) {
     const u32 side[2] = {ref, osk_quest_door_partner(qs, ref)};
+    int changed = 0;
     for (u32 i = 0; i < 2; i++) {
         RefState *r = side[i] ? osk_q_ref(qs, side[i], 1) : NULL;
-        if (r) r->flags = (r->flags & ~clear) | set;
+        if (r) { r->flags = (r->flags & ~clear) | set; changed = 1; }
     }
+    if (changed) qs->lock_gen++;
 }
 void osk_quest_ref_set_locked(OskQuestSys *qs, u32 ref, int locked) {
     if (!qs || !ref) return;
@@ -757,6 +765,9 @@ u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref) {
     if (!r) return 0;
     r->flags = RS_DYNAMIC | RS_MOVED;
     r->base = base;
+    osk_q_item_base(qs, f, NULL); /* a quest's reward may be a levelled list: what it gives is decided here */
+    r = osk_q_ref(qs, f, 1);
+    if (!r) return 0;
     osk_q_ref_loc(qs, at_ref, r->pos, r->rot, &r->world, &r->cell);
     return f;
 }
@@ -2245,6 +2256,8 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
      * timers, suspended threads and queued events of the session being replaced) before its blob is loaded */
     memset(qs->scenes, 0, sizeof qs->scenes); /* (version 2 saves bring the running ones back below) */
     memset(qs->once, 0, sizeof qs->once);
+    memset(qs->stats_memo, 0, sizeof qs->stats_memo);
+    memset(qs->entry_memo, 0, sizeof qs->entry_memo);
     qs->once_at = 0;
     qs->nstop_clear = 0;
     qs->nscene_stop = 0;

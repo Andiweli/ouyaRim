@@ -28,7 +28,7 @@ reactions: stagger, death and attack-back for hostile actors.
   - WEAP Iron Sword `00012EB7` (damage 7, weight 9, reach 1).
   - ARMO iron armour `12E49`, `12E46`, `12E4B` and `12E4D`, plus the iron shield `12EB6` (AR 80 over 5 pieces).
   - RACE NordRace `13746` (skill boosts and regen rates).
-  - For NPCs: NPC_ health, ATTA weapon, aggression and essential flag.
+  - For NPCs: stats at their level (`osk_quest_actor_stats`), ATTA weapon, shield and ammunition, aggression and essential flag.
 
 ## Formulas
 
@@ -80,8 +80,9 @@ These are additive hooks in `actor.h`, reported as an interface change:
 - `OskActorInfo` gains `combat` and `dead`.
 - Clip tables are provided for the human male and female, wolf and dog skeletons.
 
-Hostile actors (aggression ≥ 1, e.g. wolves) chase the player within 1024 units, or 3000 once in combat. Actors that are
-struck become hostile.
+Hostile actors chase the player within 1024 units, or 3000 once in combat. Who is hostile follows the game's records
+(INTERFACES.md "Who attacks the player"). An actor that only minds who comes near (giants, horkers, mudcrabs) waits until
+the player is inside its aggro radius. Actors that are struck become hostile.
 
 ## Controls (Vita)
 

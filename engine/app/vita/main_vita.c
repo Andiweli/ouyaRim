@@ -86,6 +86,7 @@
 int _newlib_heap_size_user = 160 * 1024 * 1024;
 
 #define SAVE_DIR "ux0:data/opensk/saves/"
+#define SAVE_DIR_TEST "ux0:data/opensk/saves_test/" /* unattended runs: their autosaves took the place of the player's */
 #define IMG_CAP (4u << 20) /* largest save image (Riverwood after the opening: ~0.25 MB) */
 
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
@@ -388,6 +389,7 @@ static struct {
     int played;           /* unpaused frames since boot / last new game */
     int settings_dirty;
     int pending_slot;     /* slot of an in-flight READ (-1 none) */
+    OskSaveReload death;  /* the player died: which saves were tried */
     int pending_save;     /* slot of an in-flight WRITE (-1 none) */
     u32 last_ser_us;
     OskMenuInput menu_input;
@@ -471,6 +473,7 @@ static void apply_settings(void) {
 }
 
 static void do_save(int slot, const OskUiContext *c) {
+    if (osk_app_player_dead()) { osk_ui_message("YOU CANNOT SAVE NOW", 2.f); return; }
     char label[48];
     osk_ui_location_label(label, sizeof label, c);
     OskSaveMeta m;
@@ -501,10 +504,10 @@ static void start_load(int slot) {
     }
 }
 
-static void apply_image(const void *data, u32 size, const char *what) {
+static int apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
-    if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return; }
-    if (r == OSK_ERR_FORMAT) { osk_ui_message("SAVE IS CORRUPT", 3.f); return; }
+    if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return 0; }
+    if (r == OSK_ERR_FORMAT) { osk_ui_message("SAVE IS CORRUPT", 3.f); return 0; }
     OskSaveImage img;
     if (osk_save_parse(data, size, &img) == OSK_OK) osk_ui_map_read_chunk(&img);
     osk_ui_open(OSK_UI_NONE);
@@ -513,6 +516,25 @@ static void apply_image(const void *data, u32 size, const char *what) {
     char msg[64];
     snprintf(msg, sizeof msg, "LOADED %s", what);
     osk_ui_message(msg, 2.5f);
+    osk_save_autosave_drop();
+    return 1;
+}
+
+/* The player died: after the death camera the last save loads by itself, an older one if that fails, and without any the
+ * title screen comes (New Game starts over). */
+static void death_frame(int route_owns_input) {
+    int slot = -1;
+    if (S.pending_slot >= 0 && !S.death.reading) return; /* the player picked a save meanwhile */
+    const OskReloadStep st = osk_save_reload_tick(&S.death, osk_app_death_over() && !route_owns_input, &slot);
+    if (st == OSK_RELOAD_READING) {
+        OSK_LOGI("death: loading slot %d", slot);
+        S.pending_slot = slot;
+        osk_ui_message("LOADING...", 10.f);
+    } else if (st == OSK_RELOAD_NONE_LEFT) {
+        OSK_LOGI("death: no save to load: title screen");
+        osk_ui_open(OSK_UI_TITLE);
+        osk_app_pause(1);
+    }
 }
 
 static void handle_io(void) {
@@ -533,13 +555,15 @@ static void handle_io(void) {
     } else if (r.op == OSK_SAVE_OP_READ && r.slot != OSK_SAVE_SLOT_SETTINGS) {
         OSK_LOGI("save: read slot %d %u bytes in %u us (worker) -> %d", r.slot, r.size, r.io_us, (int)r.result);
         S.pending_slot = -1;
+        int ok = 0;
         if (r.result == OSK_OK) {
             u64 t0 = osk_time_us();
-            apply_image(r.data, r.size, r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME");
+            ok = apply_image(r.data, r.size, r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME");
             OSK_LOGI("save: apply %u us (game thread)", (unsigned)(osk_time_us() - t0));
         } else {
             osk_ui_message(r.result == OSK_ERR_FORMAT ? "SAVE IS CORRUPT" : "LOAD FAILED", 3.f);
         }
+        if (!ok) osk_save_reload_failed(&S.death);
     }
     if (r.op != OSK_SAVE_OP_READ) { /* scans happen after writes/deletes too: keep save_index ahead of every slot */
         const u32 mx = osk_save_io_max_index();
@@ -698,8 +722,9 @@ static struct { int on, done; } MD; /* isolated menu capture; 32 s (one four-scr
 
 /* ------------------------------------------------------------------ menu script (opt-in, unattended menu pictures)
  * ux0:data/opensk/menu_script.txt: one step per line, "<seconds to wait> <buttons joined with + or -> [shot]": presses the
- * buttons for one frame; with "shot" the screen is saved as shot_90<step>.bmp just before them. The run ends after it. */
-static struct { int on, done; u32 n, at, shot; f32 t; struct { f32 wait; u32 press; u8 shot; } s[96]; } MS;
+ * buttons for one frame; with "shot" the screen is saved as shot_90<step>.bmp just before them. The run ends after it.
+ * "<seconds to wait> console <command>": a command of the console, e.g. "setstage 4E50D 160". */
+static struct { int on, done; u32 n, at, shot; f32 t; struct { f32 wait; u32 press; u8 shot; char cmd[48]; } s[96]; } MS;
 static void menu_script_load(void) {
     FILE *f = fopen("ux0:data/opensk/menu_script.txt", "r");
     if (!f) return;
@@ -713,6 +738,7 @@ static void menu_script_load(void) {
         if (sscanf(line, "%f %63s %15s", &w, b, sh) < 2) continue;
         MS.s[MS.n].wait = w;
         MS.s[MS.n].shot = !strcmp(sh, "shot");
+        if (!strcmp(b, "console")) sscanf(line, "%*f %*s %47[^\r\n]", MS.s[MS.n].cmd);
         for (char *q = strtok(b, "+"); q; q = strtok(NULL, "+"))
             for (u32 i = 0; i < OSK_ARRAY_COUNT(nm); i++)
                 if (!strcmp(q, nm[i])) MS.s[MS.n].press |= bit[i];
@@ -735,6 +761,7 @@ static void menu_script_frame(OskInput *in, f32 dt) {
         MS.s[MS.at].shot = 2;
         return;
     }
+    if (MS.s[MS.at].cmd[0]) osk_console_exec(MS.s[MS.at].cmd);
     in->pressed |= MS.s[MS.at].press;
     in->buttons |= MS.s[MS.at].press;
     MS.t = 0;
@@ -742,7 +769,7 @@ static void menu_script_frame(OskInput *in, f32 dt) {
 }
 
 /* ------------------------------------------------------------------ capture mode (W2) */
-static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; } CAP;
+static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; int play; } CAP;
 
 static void capture_load(void) {
     char path[256];
@@ -750,13 +777,14 @@ static void capture_load(void) {
     FILE *f = fopen(path, "rb");
     if (!f) return;
     CAP.weather = 0;
-    int n = fscanf(f, "%f %f %f %f %f %f %x", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour,
-                   &CAP.weather);
+    int n = fscanf(f, "%f %f %f %f %f %f", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour);
     char tok[32];
     CAP.cell = CAP.world = CAP.travel = 0;
     while (n >= 6 && fscanf(f, "%31s", tok) == 1) { /* T-PARTICLES: [cell=CELL | world=WRLD] */
         if (!strncmp(tok, "cell=", 5)) CAP.cell = (u32)strtoul(tok + 5, NULL, 16);
         else if (!strncmp(tok, "world=", 6)) CAP.world = (u32)strtoul(tok + 6, NULL, 16);
+        else if (!strchr(tok, '=') && strspn(tok, "0123456789abcdefABCDEFxX") == strlen(tok)) CAP.weather = (unsigned)strtoul(tok, NULL, 16);
+        else if (!strcmp(tok, "play")) CAP.play = 1; /* the player stands there and the game goes on: fights, HUD */
     }
     fclose(f);
     if (n < 6) { OSK_LOGW("capture.txt: expected 'x y z yaw pitch hour [weather]'"); return; }
@@ -785,7 +813,7 @@ static void capture_travel(const OskAppFrame *F) {
         return;
     }
     if (CAP.travel) return;
-    f32 pos[3] = {CAP.pos[0], CAP.pos[1], 0.f};
+    f32 pos[3] = {CAP.pos[0], CAP.pos[1], CAP.play ? CAP.pos[2] : 0.f};
     OskResult r = osk_app_travel(CAP.cell ? 0 : CAP.world, CAP.cell, pos, CAP.yaw);
     CAP.travel = 1;
     OSK_LOGI("capture: travel to %s %08x (%s)", CAP.cell ? "cell" : "world", (unsigned)(CAP.cell ? CAP.cell : CAP.world),
@@ -818,6 +846,22 @@ static int file_present(const char *path) {
     if (osk_file_open(&f, path) != OSK_OK) return 0;
     osk_file_close(&f);
     return 1;
+}
+
+/* env.txt: one NAME=VALUE per line, the switches the host tests set as environment variables (OSK_FIGHT_TRACE=1 ...) */
+static void env_load(void) {
+    FILE *f = fopen("ux0:data/opensk/env.txt", "r");
+    if (!f) return;
+    char line[128];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *eq = strchr(line, '=');
+        if (!eq || eq == line) continue;
+        *eq = 0;
+        setenv(line, eq + 1, 1);
+        OSK_LOGI("env.txt: %s=%s", line, eq + 1);
+    }
+    fclose(f);
 }
 
 static struct {
@@ -1104,6 +1148,8 @@ int main(void) {
         else osk_log_set_async(1);
     }
     OSK_LOGI("OpenSK Vita starting");
+    env_load();
+    if (file_present("ux0:data/opensk/dragon_trace.txt")) setenv("OSK_DRAGON_TRACE", "1", 1); /* for scripts/dragon_trace.py */
     osk_usb_link_start();
     { /* clocks + device state logged so HARDWARE runs taken at different times are comparable */
         OskResult cr = osk_platform_set_clocks(444, 222, 222);
@@ -1285,7 +1331,7 @@ int main(void) {
         const OskUiItemListener il = {ui_item_acquired, NULL};
         osk_ui_set_item_listener(&il);
     }
-    if (osk_save_io_init(SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
+    if (osk_save_io_init(file_present("ux0:data/opensk/autoexit.txt") ? SAVE_DIR_TEST : SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
     {
         char path[256];
         snprintf(path, sizeof path, "%ssettings.oss", SAVE_DIR);
@@ -1336,7 +1382,22 @@ int main(void) {
         AUTO.intro_s = secs >= 10.f ? secs : 600.f;
         OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s", (double)AUTO.intro_s);
         osk_app_new_game(1);
-        osk_app_set_bot(file_present("ux0:data/opensk/bot.txt")); /* the test player follows the quest */
+        if ((t = fopen("ux0:data/opensk/bot.txt", "r"))) { /* "1", or "2" with Ralof; then where he waits: "2 x y range seconds" */
+            char say[96] = "";
+            if (fgets(say, sizeof say, t)) {
+                if (say[0] == '2') setenv("OSK_BOT", "2", 1);
+                if (strchr(say, ' ')) setenv("OSK_BOT_HOLD", strchr(say, ' ') + 1, 1);
+            }
+            fclose(t);
+            osk_app_set_bot(1); /* the test player follows the quest */
+        }
+        if ((t = fopen("ux0:data/opensk/watch.txt", "r"))) { /* "32DB7 5": a picture of that actor every 5 seconds */
+            unsigned ref = 0;
+            float every = 5.f;
+            if (fscanf(t, "%x %f", &ref, &every) >= 1) osk_app_watch(ref, every);
+            fclose(t);
+            OSK_LOGI("watch.txt: %08x every %.1f s", ref, (double)every);
+        }
         S.played = 1;
     }
     int menu_tour = 0, menu_tour_step = -1;
@@ -1486,11 +1547,11 @@ int main(void) {
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
         if (!route_owns_input) menu_script_frame(&in, dt > 0.1f ? 0.1f : dt);
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
-        const int quiet = CAP.on || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
+        const int quiet = (CAP.on && !CAP.play) || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
             capture_travel(F);
             memset(&in, 0, sizeof in);
-            osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
+            if (!CAP.play) osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
             osk_app_set_time(CAP.hour);
         }
         handle_io();
@@ -1502,7 +1563,7 @@ int main(void) {
                 sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
             int auto_slot = -1;
             OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
-            if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 &&
+            if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead() &&
                 osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
                 do_save(auto_slot, &ctx);
             }
@@ -1524,6 +1585,7 @@ int main(void) {
                 start_load(slot);
             }
         }
+        death_frame(route_owns_input || CAP.on || osk_app_combat_info()->autoplay);
         if (S.settings_dirty && !osk_save_io_busy()) {
             u32 n = osk_ui_settings_image(S.img, IMG_CAP);
             if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
@@ -1537,6 +1599,10 @@ int main(void) {
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() &&
             F && F->transition == OSK_APP_TRANSITION_NONE && !route_owns_input);
+        if (osk_app_player_dead()) { /* the dead open nothing but the system menu */
+            shortcut = OSK_MENU_SHORTCUT_NONE;
+            if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;
+        }
         if (rm_frame(&in, dt)) {
             memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
         } else if (!osk_ui_active() && osk_app_magic_menu_open()) {
@@ -1867,7 +1933,7 @@ int main(void) {
                 OSK_LOGI("route screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
             }
         }
-        if (route != OSK_ROUTE_RUNNING && !gm && shot_frame_due(frame)) { /* verification captures (front buffer) */
+        if (route != OSK_ROUTE_RUNNING && !gm && (shot_frame_due(frame) || osk_app_watch_due())) { /* verification captures (front buffer) */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");

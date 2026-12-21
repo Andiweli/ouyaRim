@@ -296,6 +296,17 @@ int osk_save_io_poll(OskSaveIoResult *out);
 const OskSaveSlotInfo *osk_save_io_slot(int slot);
 /* Newest valid slot by save_index then timestamp, -1 if none. */
 int osk_save_io_latest(void);
+/* The newest valid slot older than `slot` (-1: the newest of all), -1 if none. */
+int osk_save_io_latest_before(int slot);
+
+/* ---- the player died: back to the last save. Tick once a frame with wanted = the death camera is over. It reads the newest
+ * save; when that one could not be read or applied (osk_save_reload_failed) the next older one, and so on; NONE_LEFT comes
+ * once, when there is nothing (more) to load: the caller shows the title screen. wanted = 0 (alive again) starts over. */
+typedef struct OskSaveReload { int tried /* slot + 1 */, reading, gave_up; } OskSaveReload;
+typedef enum OskReloadStep { OSK_RELOAD_NOTHING = 0, OSK_RELOAD_READING /* *slot: its READ result is on the way */,
+                             OSK_RELOAD_NONE_LEFT } OskReloadStep;
+OskReloadStep osk_save_reload_tick(OskSaveReload *r, int wanted, int *slot);
+void osk_save_reload_failed(OskSaveReload *r);
 /* Highest save_index across all valid slots (0 if none). */
 u32 osk_save_io_max_index(void);
 
@@ -323,6 +334,7 @@ typedef struct OskAutosaveConfig {
 void osk_save_autosave_configure(const OskAutosaveConfig *cfg);
 void osk_save_autosave_get_config(OskAutosaveConfig *out);
 void osk_save_autosave_reset(void);
+void osk_save_autosave_drop(void); /* what was asked for belongs to a game that is over (another was loaded) */
 void osk_save_autosave_tick(f32 dt_sec, int in_character_menu);
 int osk_save_request_autosave(OskAutosaveReason reason);
 int osk_save_next_auto_slot(void);

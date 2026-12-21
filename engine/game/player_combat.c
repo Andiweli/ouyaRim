@@ -7,7 +7,7 @@
 #include "game/num.h"
 #include "game/rec_lookup.h"
 
-#define REVIVE_S 6.0f /* no save/load yet: the player gets back up after this (debug convenience) */
+#define REVIVE_S 6.0f /* debug_auto_revive: the player gets back up after this */
 
 void osk_pcombat_init(OskPlayerCombat *pc) {
     memset(pc, 0, sizeof *pc);
@@ -217,6 +217,36 @@ static void start(OskPlayerCombat *pc, u32 action) {
     pc->let_go = 0;
     pc->hit_resolved = 0;
 }
+void osk_pcombat_kill(OskPlayerCombat *pc) {
+    if (!pc || pc->dead) return;
+    pc->av.cur[OSK_AV_HEALTH] = 0.f;
+    pc->dead = 1;
+    pc->dead_t = 0.f;
+    pc->reload_requested = 0;
+    start(pc, OSK_BODY_ACT_DEATH);
+}
+
+void osk_pcombat_revive(OskPlayerCombat *pc) {
+    if (!pc) return;
+    if (pc->av.cur[OSK_AV_HEALTH] <= 0.f) pc->av.cur[OSK_AV_HEALTH] = pc->av.base[OSK_AV_HEALTH];
+    pc->dead = 0;
+    pc->dead_t = 0.f;
+    pc->reload_requested = 0;
+    start(pc, OSK_BODY_ACT_NONE);
+    pc->attack_queued = 0;
+    pc->attack_held = 0;
+    pc->offhand_held = 0;
+    pc->bash_held = 0;
+    pc->bash_event = 0;
+    pc->def.blocking = 0;
+    pc->shield_charging = 0;
+    pc->eagle_zoom = 0;
+    pc->zoom_fov_mult = 1.f;
+    pc->time_scale = 1.f;
+    pc->hostiles_engaged = 0;
+    pc->in_combat = 0;
+    pc->combat_t = 1e9f;
+}
 
 /* TESV.exe FUN_0059a540: attack data stamina mult * penalty * (weight + 20), the weapon being the one of the right hand. */
 static void start_power(OskPlayerCombat *pc, f32 weight, const OskCombatGmst *g) {
@@ -313,22 +343,12 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         f32 d = osk_combat_fall_damage_ex(pl->last_fall_height, 0, pl->height_scale, pl->submersion,
                                           pc->perk_cushioned && pc->wearing_heavy_armor, g);
         pc->last_fall_damage = d;
-        if (d > 0.f && osk_av_damage(&pc->av, OSK_AV_HEALTH, d, g)) {
-            pc->dead = 1;
-            pc->dead_t = 0.f;
-            pc->reload_requested = 0;
-            start(pc, OSK_BODY_ACT_DEATH);
-        }
+        if (d > 0.f) osk_av_damage(&pc->av, OSK_AV_HEALTH, d, g);
     }
     /* underwater drowning damage */
-    if (pl && pl->drown_damage > 0.f && !pc->dead) {
-        if (osk_av_damage(&pc->av, OSK_AV_HEALTH, pl->drown_damage, g)) {
-            pc->dead = 1;
-            pc->dead_t = 0.f;
-            pc->reload_requested = 0;
-            start(pc, OSK_BODY_ACT_DEATH);
-        }
-    }
+    if (pl && pl->drown_damage > 0.f && !pc->dead) osk_av_damage(&pc->av, OSK_AV_HEALTH, pl->drown_damage, g);
+    /* whatever took the last of the health (a blow, a fall, water, a spell, poison, a script): the player dies of it */
+    if (!pc->dead && pc->av.base[OSK_AV_HEALTH] > 0.f && pc->av.cur[OSK_AV_HEALTH] <= 0.f) osk_pcombat_kill(pc);
     if (pc->dead) {
         pc->action = OSK_BODY_ACT_DEATH;
         pc->action_t += dt;
@@ -342,12 +362,8 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         if (pc->dead_t >= cam_s) {
             if (pc->debug_auto_revive) {
                 if (pc->dead_t > REVIVE_S) {
-                    pc->dead = 0;
-                    pc->dead_t = 0.f;
-                    pc->reload_requested = 0;
                     pc->av.cur[0] = pc->av.base[0], pc->av.cur[1] = pc->av.base[1], pc->av.cur[2] = pc->av.base[2];
-                    pc->action = OSK_BODY_ACT_NONE;
-                    pc->combat_t = 1e9f;
+                    osk_pcombat_revive(pc);
                 }
             } else {
                 pc->reload_requested = 1;
@@ -619,10 +635,7 @@ OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const 
     pc->hits_taken++;
     pc->combat_t = 0.f;
     if (r.killed) {
-        pc->dead = 1;
-        pc->dead_t = 0.f;
-        pc->reload_requested = 0;
-        start(pc, OSK_BODY_ACT_DEATH);
+        osk_pcombat_kill(pc);
     } else if (r.guard_break) {
         start(pc, OSK_BODY_ACT_STAGGER);
         pc->attack_queued = 0;

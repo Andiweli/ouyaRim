@@ -832,6 +832,35 @@ int osk_quest_expression(const OskQuestSys *qs, u32 actor, s32 *mood, s32 *stren
     if (strength) *strength = (s32)(e >> 8);
     return e != 0;
 }
+f32 osk_quest_actor_alpha(const OskQuestSys *qs, u32 ref) {
+    const u32 a = qs && ref ? osk_q_x(qs, ref, OSK_QX_ALPHA) : 0;
+    return a ? bits_f(a) - 1.f : 1.f;
+}
+/* The abilities an actor always has (NPC_ spell list) that show on it: their scripts start (the ghosts' SetAlpha), and the
+ * shader of the first is returned. Effects with conditions are left out, as everywhere in the game's magic. */
+u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc) {
+    if (!qs || !ref || ref == OSK_PLAYER_REF || !qs->cb.form_row || !qs->cb.form_list) return 0;
+    const u32 own = osk_q_ref_base(qs, ref);
+    const OskRecNpc *n = npc ? osk_q_npc_part(qs, npc, OSK_TPL_SPELL_LIST) : NULL;
+    if (!n && own) n = osk_q_npc_part(qs, own, OSK_TPL_SPELL_LIST);
+    const u32 *sp = n ? osk_q_list(qs->t.npc, n->spells, 1) : NULL;
+    u32 shader = 0;
+    for (u32 i = 0; sp && i < n->spells.count; i++) {
+        OskRecSpel s;
+        u32 e[4 * 8];
+        if (!qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), sp[i], &s, sizeof s) || s.type != OSK_SPEL_ABILITY) continue;
+        const u32 ne = qs->cb.form_list(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), s.effects, 4, e, 8);
+        for (u32 k = 0; k < ne; k++) {
+            OskRecMgef m;
+            if (s.cond_mask >> k & 1u || !qs->cb.form_row(qs->cb.user, OSK_FOURCC('M', 'G', 'E', 'F'), e[4 * k], &m, sizeof m) ||
+                m.conditions || !m.hit_shader)
+                continue;
+            if (!shader) shader = m.hit_shader;
+            osk_q_ability_start(qs, ref, e[4 * k]);
+        }
+    }
+    return shader;
+}
 u32 osk_quest_landing_marker(const OskQuestSys *qs, u32 actor) { return osk_q_x(qs, actor, OSK_QX_LANDING); }
 u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *left, u32 cap) {
     u32 n = 0;
@@ -1163,7 +1192,8 @@ int osk_q_hostile_to(OskQuestSys *qs, u32 a, u32 b) {
     if (!a || !b || a == b) return 0;
     if (b == OSK_PLAYER_REF) return osk_quest_actor_hostile(qs, a);
     if (a == OSK_PLAYER_REF) return osk_quest_actor_hostile(qs, b);
-    return osk_quest_actors_hostile(qs, a, 0, b, 0) || osk_q_actor_relation(qs, a, b) == 1;
+    if (osk_quest_actors_hostile(qs, a, 0, b, 0)) return 1;
+    return !osk_q_same_side(qs, a, b) && osk_q_actor_relation(qs, a, b) == 1;
 }
 f32 osk_q_graph_variable(OskQuestSys *qs, u32 ref, const char *name, int kind) {
     if (!ref || !name || !name[0]) return 0.f;
@@ -1458,7 +1488,14 @@ static int a_graph_var(OskScriptCall *c, void *u) { /* SetSubGraphFloatVariable(
     return r_anim_set(c, u);
 }
 static int a_sub_anim(OskScriptCall *c, void *u) { act(QS(u), OSK_QDO_SUBGRAPH_ANIM, self_of(QS(u), c), 0, 0, NULL, 0, str_of(c, 0)); return done(c); }
-static int a_alpha(OskScriptCall *c, void *u) { const f32 f = af(c, 0, 1.f); act(QS(u), OSK_QDO_ALPHA, self_of(QS(u), c), (u32)ab(c, 1, 0), 0, &f, 1, NULL); return done(c); }
+static int a_alpha(OskScriptCall *c, void *u) {
+    f32 f = af(c, 0, 1.f);
+    const u32 a = self_of(QS(u), c);
+    f = f < 0.f ? 0.f : f > 1.f ? 1.f : f;
+    if (a) osk_q_x_set(QS(u), a, OSK_QX_ALPHA, f < 1.f ? f_bits(1.f + f) : 0u); /* it stays so when it is out of sight, or saved */
+    act(QS(u), OSK_QDO_ALPHA, a, (u32)ab(c, 1, 0), 0, &f, 1, NULL);
+    return done(c);
+}
 static int a_critical(OskScriptCall *c, void *u) {
     const u32 s = (u32)ai(c, 0, 0);
     osk_q_x_set(QS(u), self_of(QS(u), c), OSK_QX_CRITICAL, s);

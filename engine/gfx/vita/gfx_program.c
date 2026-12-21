@@ -361,6 +361,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, c
     resolve_uniform(p->vgxp, "uSnow", &p->snow); /* T-SNOW */
     resolve_uniform(p->fgxp, "uCut", &p->cut);   /* T-LODHOLE (fragment default buffer) */
     resolve_uniform(p->fgxp, "uFade", &p->fade); /* Screen-door dither fade (fragment default buffer) */
+    resolve_uniform(p->fgxp, "uVeil", &p->veil);
     resolve_uniform(p->vgxp, "uShBias", &p->shbias); /* shadow casters' normal offset (vertex default buffer) */
     if (p->tint.param && (!p->tint.f32 || p->tint.comps < 4)) {
         GFX_LOGE("program %s: uTint must be a float4 in the default uniform buffer", vname);

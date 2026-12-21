@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "asset/pak.h"
 #include "core/log.h"
 #include "game/rec_lookup.h"
 
@@ -94,6 +95,8 @@ const OskRecLookup *inv_tab(int which) {
     case INV_TAB_SLGM: return &D.t[T_SLGM];
     case INV_TAB_GLOB: return &D.t[T_GLOB];
     case INV_TAB_WEAP: return &D.t[T_WEAP];
+    case INV_TAB_ARMO: return &D.t[T_ARMO];
+    case INV_TAB_ARMA: return &D.t[T_ARMA];
     default: return NULL;
     }
 }
@@ -128,6 +131,7 @@ u8 osk_items_kind(u32 form) {
 
 int osk_items_is_container(u32 f) { return f && inv_tab_has(T_CONT, f); }
 int osk_items_is_npc(u32 f) { return f && inv_tab_has(T_NPC, f); }
+int osk_items_is_list(u32 f) { return inv_is_lvli(f); }
 int inv_is_lvli(u32 f) { return f && inv_tab_has(T_LVLI, f); }
 
 static void str_of(int pool, u32 off, char *out, u32 cap) {
@@ -186,8 +190,9 @@ static int load_info(u32 form, OskItemInfo *o) {
         if (u.a.addons.count && osk_rec_lookup_list(&D.t[T_ARMO], u.a.addons, 1, &addon, 1)) o->addon = addon;
         return 1;
     }
-    if (form == OSK_FORM_GOLD || (inv_tab_has(T_MISC, form) && osk_rec_lookup_row(&D.t[T_MISC], form, &u.m, sizeof u.m))) {
-        if (inv_tab_has(T_MISC, form)) fill_common(o, &u.m);
+    const int misc = inv_tab_has(T_MISC, form) && osk_rec_lookup_row(&D.t[T_MISC], form, &u.m, sizeof u.m);
+    if (misc || form == OSK_FORM_GOLD) {
+        if (misc) fill_common(o, &u.m); /* issue #29: gold's row was filled in without being read */
         if (form == OSK_FORM_GOLD && !o->name[0]) snprintf(o->name, sizeof o->name, "Gold"), o->value = 1;
         o->fourcc = fcc("MISC"), o->kind = form == OSK_FORM_GOLD ? OSK_ITEM_GOLD : OSK_ITEM_MISC;
         if (form == OSK_FORM_GOLD) o->weight = 0.f;
@@ -392,6 +397,20 @@ int osk_items_armor_path(u32 armo, u32 race, int female, int first_person, char 
         snprintf(full, cap, "meshes/%s", rel);
     }
     return 1;
+}
+/* (the rule of tools/oskc/actor_records.cpp arma_model: _0 below weight 50 where there is one) */
+u64 inv_arma_key(const OskRecArma *a, int female, f32 weight) {
+    char p[200];
+    const int sx = (female && a->model[1]) || !a->model[0] ? 1 : 0;
+    if (!a->model[sx]) return 0;
+    str_of(T_ASTR, a->model[sx], p, sizeof p);
+    const size_t n = strlen(p);
+    if (n > 6 && p[n - 6] == '_' && (p[n - 5] == '0' || p[n - 5] == '1') && !strcmp(p + n - 4, ".nif")) {
+        p[n - 5] = weight < 50.f ? '0' : '1';
+        const u64 k = inv_path_key(p);
+        if (osk_assets_find(k, NULL)) return k;
+    }
+    return a->model_key[sx];
 }
 u64 osk_items_armor_model(u32 armo, int first_person) {
     char full[220];

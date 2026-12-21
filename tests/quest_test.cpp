@@ -452,7 +452,7 @@ static bool setup(Env &e, u32 max_refs = 64) {
     qc.tables.fact = table(e, "FACT");
     qc.tables.strp = table(e, "STRP");
     qc.max_refs = max_refs;
-    qc.max_values = 64;
+    qc.max_values = 256;
     qc.hooks.objective = on_objective;
     qc.hooks.user = &e;
     e.qs_mem.resize(osk_quest_sys_mem_size(&qc));
@@ -708,6 +708,29 @@ static void test_hostility(Env &e) {
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_TPL_STATS) == 0);  // template for stats only: own AI (Unaggressive)
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_TRAITS) == 0);     // no AIDT
     CHECK(osk_quest_actor_hostile_as(e.qs, 0x14, NPC_WOLF) == 0);      // never the player
+
+    // Who obeys somebody is on that one's side, whatever its own record makes of people (a conjured wolf is a predator)
+    const u32 foe = 0x00FACE02, third = 0x00FACE03;
+    osk_quest_set_commander(e.qs, ref, OSK_PLAYER_REF);
+    CHECK(osk_quest_commander(e.qs, ref) == OSK_PLAYER_REF);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 0);
+    CHECK(osk_quest_actor_friend(e.qs, ref) == 2);                     // struck by its master: never minds
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);        // not even a fight begun in error sets it on him
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 0);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    CHECK(osk_quest_actors_hostile(e.qs, ref, NPC_WOLF, foe, NPC_RAIDER) == 1);   // the player's enemy is its enemy
+    CHECK(osk_quest_actors_hostile(e.qs, foe, NPC_RAIDER, ref, NPC_WOLF) == 1);   // ... and the other way about
+    CHECK(osk_quest_actors_hostile(e.qs, ref, NPC_WOLF, foe, NPC_DEER) == 0);     // it leaves in peace who does him nothing
+    osk_quest_set_commander(e.qs, third, ref);                         // what it commands in turn is the player's too
+    CHECK(osk_quest_actor_hostile_as(e.qs, third, NPC_RAIDER) == 0);
+    CHECK(osk_quest_actors_hostile(e.qs, third, NPC_RAIDER, ref, NPC_WOLF) == 0); // one side: no fights among them
+    CHECK(osk_quest_release_commanded(e.qs, OSK_PLAYER_REF) == 1);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 1);       // free: a wild wolf again
+    osk_quest_set_commander(e.qs, ref, third);                         // (a ring: nobody obeys itself round a corner)
+    CHECK(osk_quest_commander(e.qs, ref) == 0);
+    osk_quest_set_commander(e.qs, third, 0);
+    CHECK(osk_quest_commander(e.qs, third) == 0);
+    CHECK(osk_quest_actor_hostile_as(e.qs, third, NPC_RAIDER) == 1);
 }
 
 // ---------------------------------------------------------------- T-QUEST5
@@ -818,6 +841,200 @@ static void test_q5_templates(Env &e) {
         osk_quest_actor_combat_state(e.qs, 0xF00002, 0, 0);
     }
     e.qs->t.npc = old;
+}
+// issue #22: who attacks the player when the record only names a levelled list ("LvlBanditMissile" -> LCharBanditMissile): the
+// record's own AI data and factions are the editor's filler (Unaggressive, no faction), and the game ignored the player
+// wherever most bandits, soldiers, Falmer or Forsworn stood.
+static u32 base22(void *, u32 ref) { return ref == 0xF10002 ? 0x5100 : ref == 0xF10003 ? 0x5102 : 0; }
+static u32 traits22(void *, u32 ref) { return ref == 0xF10002 ? 0x5110 : 0; }
+static void test_levelled_hostility(Env &e) {
+    OskRecNpc lvl{}, partly{}, near_by{}, nested{}, bandit{}, deer{}, horker{}, worker{};
+    lvl.template_form = 0x51F0, lvl.template_flags = 0xFFF;                                       // everything from the list
+    partly = lvl, partly.template_flags = 0xFFF & ~OSK_TPL_AI_DATA;                               // "...Aggro1024": its own AI data
+    partly.ai[0] = 1, partly.ai[1] = 4, partly.ai[6] = 1, partly.aggro_radius = 600;
+    nested.template_form = 0x51F1, nested.template_flags = 0xFFF;                                 // a list of a list
+    near_by = partly, near_by.ai[0] = 0, near_by.ai[1] = 2;                                       // Unaggressive, Average: "LvlForswornMissileAggro1024"
+    bandit.ai[0] = 2, bandit.ai[1] = 4;
+    deer.ai[6] = 1;                                                                               // Cowardly: flees
+    horker.ai[0] = 1, horker.ai[1] = 2, horker.ai[6] = 1;                                         // no radius in the record
+    worker.ai[0] = 1, worker.ai[1] = 4;                                                           // Aggressive, no enemy: a guard
+    static std::vector<u8> t = oskr_table<OskRecNpc>(OSK_FOURCC('N', 'P', 'C', '_'), {{0x5100, lvl}, {0x5101, partly}, {0x5102, nested},
+        {0x5103, near_by}, {0x5110, bandit}, {0x5111, deer}, {0x5112, horker}, {0x5113, worker}});
+    // LVLN: two lists, entries {level, form, count}
+    static std::vector<u8> l = oskr_table<OskRecLvl>(OSK_FOURCC('L', 'V', 'L', 'N'), {{0x51F0, OskRecLvl{}}, {0x51F1, OskRecLvl{}}});
+    const u32 ent[] = {1, 0x5110, 1, 25, 0x5110, 1, 1, 0x51F0, 1};
+    OskRecTableHeader *h = (OskRecTableHeader *)l.data();
+    const u32 lo = h->lists_offset;
+    l.resize(lo + sizeof ent);
+    h = (OskRecTableHeader *)l.data();
+    std::memcpy(l.data() + lo, ent, sizeof ent);
+    h->lists_count = 9;
+    OskRecLvl *lr = (OskRecLvl *)(l.data() + h->rows_offset);
+    lr[0].entries.first = 0, lr[0].entries.count = 2, lr[1].entries.first = 2, lr[1].entries.count = 1;
+    const void *old = e.qs->t.npc, *oldl = e.qs->t.lvln;
+    e.qs->t.npc = t.data();
+    e.qs->t.lvln = nullptr;
+    const u32 ref = 0xF10001, placed = 0xF10002, deep = 0xF10003; // ref: known to the quest tables; the others are not
+    if (RefState *r = osk_q_ref(e.qs, ref, 1)) r->flags |= RS_DYNAMIC, r->base = 0x5100;
+    CHECK(!osk_quest_actor_hostile_as(e.qs, ref, 0x5100)); // nobody can say: the filler
+    OskQuestWorldFns wf = {};
+    wf.actor_traits_npc = traits22;
+    wf.actor_base = base22;
+    osk_quest_sys_set_world_fns(e.qs, &wf);
+    // what the game picked has it: given (as), or by its looks
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5110) == 1);
+    CHECK(osk_quest_actor_hostile_as(e.qs, placed, 0x5100) == 1); // the app names the placed record itself: the issue
+    CHECK(osk_quest_actor_hostile(e.qs, placed) == 1);
+    CHECK(osk_q_av_get(e.qs, placed, OSK_AV_AGGRESSION) == 2.f);
+    CHECK(osk_quest_actor_hostile(e.qs, deep) == 0);
+    // nothing picked: an entry of the list, through nested lists
+    e.qs->t.lvln = l.data();
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5100) == 1);
+    CHECK(osk_quest_actor_hostile(e.qs, deep) == 1);
+    CHECK(osk_quest_actor_aggro_range(e.qs, placed, 0x5100, 1024.f) == 1024.f); // on sight
+    // aggro radius: whoever comes near, at any aggression, unless Cowardly
+    auto as = [&](u32 base) { if (RefState *r = osk_q_ref(e.qs, ref, 1)) r->base = base; };
+    as(0x5101);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5101) == 1);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 600.f);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 300.f) == 300.f);
+    as(0x5103);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5103) == 1);
+    as(0x5112);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5112, 1024.f) == 1024.f); // older paks: no radius
+    as(0x5111);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    as(0x5113);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5113) == 0 && osk_quest_actor_aggro_range(e.qs, ref, 0x5113, 1024.f) == 0.f);
+    // a script set it on the player: from as far as it sees
+    as(0x5101);
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
+    CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 1024.f);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    osk_quest_sys_set_world_fns(e.qs, nullptr);
+    e.qs->t.npc = old, e.qs->t.lvln = oldl;
+}
+// What somebody has at the player's level: the entry of its levelled list, by its encounter zone and level modifier, and the
+// health that record has (numbers of Skyrim.esm: a level 1 bandit 35, a giant 591).
+static s32 g_player_level;
+static void test_levels(Env &e) {
+    OskRecRace man{}, bear{};
+    man.skeleton_key[0] = 1, man.start_health = 50.f, man.start_magicka = 50.f, man.start_stamina = 50.f;
+    man.skill_boosts[0] = OSK_AV_FIRST_SKILL, man.skill_boosts[1] = 10;
+    bear.skeleton_key[0] = 2, bear.start_health = 200.f;
+    OskRecClas cl{};
+    cl.health_weight = 2, cl.stamina_weight = 1, cl.skill_weights[0] = 3, cl.skill_weights[1] = 1;
+    auto npc = [](s16 level, s16 offset, u32 flags, u32 race) {
+        OskRecNpc n{};
+        n.level = level, n.health_offset = offset, n.acbs_flags = flags, n.race = race, n.klass = 0x5301, n.health = 999;
+        n.skill_values[0] = 33;
+        return n;
+    };
+    OskRecNpc filler = npc(1, 0, 0x10, 0x5201);
+    filler.template_form = 0x51F0, filler.template_flags = 0xFFF;
+    static std::vector<u8> t = oskr_table<OskRecNpc>(OSK_FOURCC('N', 'P', 'C', '_'), {{0x5100, filler}, {0x5111, npc(1, -15, 0x10, 0x5201)},
+        {0x5112, npc(5, 0, 0x10, 0x5201)}, {0x5113, npc(14, 100, 0x10, 0x5201)}, {0x5114, npc(16, 0, 0x10, 0x5202)},
+        {0x5115, npc(32, 541, 0, 0x5201)}, {0x5116, npc(1000, 0, 0x90, 0x5201)}});
+    static std::vector<u8> r = oskr_table<OskRecRace>(OSK_FOURCC('R', 'A', 'C', 'E'), {{0x5201, man}, {0x5202, bear}});
+    static std::vector<u8> c = oskr_table<OskRecClas>(OSK_FOURCC('C', 'L', 'A', 'S'), {{0x5301, cl}});
+    static std::vector<u8> l = oskr_table<OskRecLvl>(OSK_FOURCC('L', 'V', 'L', 'N'), {{0x51F0, OskRecLvl{}}});
+    const u32 ent[] = {1, 0x5111, 1, 5, 0x5112, 1, 14, 0x5113, 1, 14, 0x5114, 1};
+    const u32 lo = ((OskRecTableHeader *)l.data())->lists_offset;
+    l.resize(lo + sizeof ent);
+    std::memcpy(l.data() + lo, ent, sizeof ent);
+    OskRecTableHeader *h = (OskRecTableHeader *)l.data();
+    h->lists_count = 12;
+    ((OskRecLvl *)(l.data() + h->rows_offset))->entries.count = 4;
+    static const OskRecActorLevel zone = {0x5401, 3, 8, 20, 0}, easy = {0, 1, 0, 0, 0}; // hard, levels 8 to 20; easy
+    static std::vector<u8> z = oskr_table<OskRecActorLevel>(OSK_FOURCC('A', 'L', 'V', 'L'), {{0xF20002, easy}, {0xF20003, zone}, {0xF20004, zone}});
+    OskQuestSys *qs = e.qs;
+    const OskQuestTables old = qs->t;
+    const OskQuestAvFns avf = qs->avf;
+    const double day = qs->game_days;
+    qs->t.npc = t.data(), qs->t.race = r.data(), qs->t.clas = c.data(), qs->t.lvln = l.data(), qs->t.alvl = z.data();
+    qs->avf = OskQuestAvFns{};
+    qs->avf.level = [](void *, u32 a) -> s32 { return a == OSK_PLAYER_REF ? g_player_level : -1; };
+    auto at = [&](u32 ref, u32 npc, s32 level) {
+        OskQuestActorStats st{};
+        g_player_level = level;
+        CHECK(osk_quest_actor_stats(qs, ref, npc, &st) == 1);
+        return st;
+    };
+    const u32 plain = 0xF20001, weak = 0xF20002, zoned = 0xF20003, beside = 0xF20004;
+    CHECK(at(plain, 0x5100, 1).npc == 0x5111 && at(plain, 0x5100, 1).health == 35.f);
+    CHECK(at(plain, 0x5100, 4).npc == 0x5111 && at(plain, 0x5100, 5).npc == 0x5112);
+    CHECK(std::fabs(at(plain, 0x5100, 5).health - (50.f + 4 * 5 + 4 * 10 * 2 / 3.f)) < 1e-2f); // the level, and the class's share
+    CHECK(at(plain, 0x5100, 5).magicka == 50.f && std::fabs(at(plain, 0x5100, 5).stamina - (50.f + 4 * 10 / 3.f)) < 1e-2f);
+    CHECK(at(plain, 0x5100, 5).level == 5 && at(plain, 0x5100, 5).skill[0] == 33);
+    for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc >= 0x5113); // either of the two at 14...
+    CHECK(at(weak, 0x5100, 14).npc == 0x5111 && at(weak, 0x5100, 16).npc == 0x5112); // a third of the player's level
+    // ... but a man does not turn out to have a bear's
+    OskQuestWorldFns wf = {};
+    wf.actor_traits_npc = [](void *, u32) -> u32 { return 0x5111; };
+    osk_quest_sys_set_world_fns(qs, &wf);
+    for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc == 0x5113);
+    CHECK(std::fabs(at(plain, 0x5100, 40).health - (50.f + 100.f + 13 * 5 + 13 * 10 * 2 / 3.f)) < 1e-2f); // its offset once
+    osk_quest_sys_set_world_fns(qs, nullptr);
+    // a zone keeps the level it was first seen at, for everybody in it, until it resets
+    CHECK(at(zoned, 0x5100, 1).npc == 0x5112);
+    CHECK(at(beside, 0x5100, 30).npc == 0x5112);
+    qs->game_days += 11.;
+    CHECK(osk_q_encounter_level(qs, beside, 0) == 20);
+    qs->game_days = day;
+    // nobody's level but its own, and one that goes with the player's
+    CHECK(at(0xF20030, 0x5115, 1).health == 591.f && at(0xF20030, 0x5115, 60).health == 591.f && at(0xF20030, 0x5115, 60).level == 32);
+    const OskQuestActorStats ten = at(0xF20031, 0x5116, 10);
+    CHECK(ten.level == 10 && std::fabs(ten.health - (50.f + 9 * 5 + 9 * 10 * 2 / 3.f)) < 1e-2f);
+    CHECK(ten.skill[0] == 15 + 10 + 9 * 8 * 3 / 4 && ten.skill[1] == 15 + 9 * 8 / 4 && ten.skill[2] == 15);
+    // and scripts and conditions see the same
+    f32 hp = 0.f;
+    wf.actor_base = [](void *, u32) -> u32 { return 0x5100; };
+    osk_quest_sys_set_world_fns(qs, &wf);
+    g_player_level = 5;
+    CHECK(osk_quest_actor_value(qs, 0xF20040, OSK_AV_IDX_HEALTH, 1, &hp) && std::fabs(hp - 96.6667f) < 1e-2f);
+    CHECK(osk_q_actor_level(qs, 0xF20040) == 5);
+    osk_quest_sys_set_world_fns(qs, nullptr);
+    // the game shows the list's own entry: every part is that one's, and it stays the one that was met
+    osk_quest_people_follow(qs, 1);
+    auto who = [&](u32 ref, u32 npc, s32 level, int met) {
+        OskQuestPerson p{};
+        g_player_level = level;
+        CHECK(osk_quest_person(qs, ref, npc, met, &p) == 1);
+        return p;
+    };
+    const u32 one = 0xF20050, two = 0xF20051;
+    OskQuestPerson p = who(one, 0x5100, 1, 0);
+    CHECK(p.base == 0x5100 && p.entry == 0x5111 && p.level == 1);
+    CHECK(p.traits == 0x5111 && p.stats == 0x5111 && p.ai == 0x5111 && p.inventory == 0x5111 && p.named == 0x5111 && p.spells == 0x5111);
+    CHECK(who(one, 0x5100, 5, 0).entry == 0x5112); // only looked at
+    CHECK(who(one, 0x5100, 5, 1).entry == 0x5112 && who(one, 0x5100, 40, 0).entry == 0x5112 && who(one, 0x5100, 40, 1).level == 5);
+    CHECK(at(one, 0x5100, 40).npc == 0x5112); // its health too
+    p = who(0xF20060, 0x5100, 40, 1);
+    CHECK((p.entry == 0x5113 || p.entry == 0x5114) && p.traits == p.entry && at(0xF20060, 0x5100, 40).npc == p.entry);
+    CHECK(who(zoned, 0x5100, 40, 0).level == 8); // the zone still has it
+    p = who(0xF20061, 0x5115, 40, 1);            // nobody chose: itself
+    CHECK(!p.entry && p.traits == 0x5115 && p.inventory == 0x5115);
+    who(two, 0x5100, 5, 1);
+    osk_quest_actor_killed(qs, two, OSK_PLAYER_REF);
+    std::vector<u8> sv(1 << 20);
+    const OskQuestTables mine = qs->t;
+    qs->t = old; // (the fixture's scripts are in its own)
+    const u32 sn = osk_quest_save(qs, sv.data(), (u32)sv.size());
+    qs->t = mine;
+    qs->game_days += 11.; // its cell reset; the dead lie there as they were
+    CHECK(who(one, 0x5100, 40, 0).entry >= 0x5113 && who(two, 0x5100, 40, 0).entry == 0x5112);
+    for (u32 k = 0; k < 3000; k++) who(0xF30000 + k, 0x5100, 40, 1); // a long walk: the first ones are forgotten, the dead not
+    u32 met = 0;
+    for (u32 i = 0; i < qs->kv_cap; i++) met += qs->kv[i].kind == KV_XSTATE && qs->kv[i].b == OSK_QX_MET;
+    CHECK(met && met <= qs->kv_cap / 4 && who(two, 0x5100, 40, 0).entry == 0x5112 && who(0xF30000 + 2999, 0x5100, 5, 0).level == 40);
+    qs->t = old;
+    CHECK(sn && osk_quest_load(qs, sv.data(), sn) == OSK_OK);
+    qs->t = mine;
+    qs->game_days = day;
+    CHECK(who(one, 0x5100, 40, 0).entry == 0x5112 && who(two, 0x5100, 40, 0).entry == 0x5112); // and after loading
+    osk_quest_people_follow(qs, 0);
+    qs->t = old, qs->avf = avf;
+    std::memset(qs->stats_memo, 0, sizeof qs->stats_memo);
 }
 // Words of power, spells / shouts and the voice slot: kept in the value store and saved with the quest state;
 // equipping the same shout again sends no second OnObjectEquipped.
@@ -1414,7 +1631,7 @@ static void test_mq101_triggers_and_scenes() {
     qc.tables.trig = find_tab(ar.payloads, "TRIG");
     qc.tables.aref = find_tab(ar.payloads, "AREF");
     qc.max_refs = 64;
-    qc.max_values = 64;
+    qc.max_values = 256;
     qc.scene_phase_timeout = 20.f;
     qc.hooks.scene_line = mq_scene_line;
     qc.hooks.user = &log;
@@ -1706,7 +1923,7 @@ static void test_issue10_greeters_and_world_acti() {
     qc.tables.actv = find_tab(ar.payloads, "ACTV");
     qc.tables.aist = find_tab(ar.payloads, "AIST");
     qc.max_refs = 64;
-    qc.max_values = 64;
+    qc.max_values = 256;
     qc.hooks.force_greet = fg_hook;
     qc.hooks.user = &log;
     qs_mem.resize(osk_quest_sys_mem_size(&qc));
@@ -2848,8 +3065,8 @@ static void test_ghidra_audit_quest_fixes() {
     {
         f32 cur = 0.f, base = 0.f;
         osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
-        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 60.f) < 1e-3f);
-        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 1, &base) && std::fabs(base - 100.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 10.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 1, &base) && std::fabs(base - 50.f) < 1e-3f);
         { /* the game takes it over when the actor comes near, and only once */
             f32 full = 70.f, hurt = 0.f;
             osk_quest_actor_value_take(qs, REF_NPC1, OSK_AV_IDX_HEALTH, &full, &hurt);
@@ -2858,16 +3075,16 @@ static void test_ghidra_audit_quest_fixes() {
             CHECK(full == 70.f && hurt == 0.f);
             osk_q_av_mod(qs, REF_NPC1, OSK_AV_IDX_HEALTH, -40.f);
         }
-        // Condition OSK_CF_GET_BASE_ACTOR_VALUE == 100 must pass even while current health is 60!
+        // Condition OSK_CF_GET_BASE_ACTOR_VALUE == 50 must pass even while current health is 10!
         OskRecCond c{};
-        c.op = OSK_COND_EQ; c.func = OSK_CF_GET_BASE_ACTOR_VALUE; c.value.f = 100.f; c.param1 = OSK_AV_IDX_HEALTH;
+        c.op = OSK_COND_EQ; c.func = OSK_CF_GET_BASE_ACTOR_VALUE; c.value.f = 50.f; c.param1 = OSK_AV_IDX_HEALTH;
         OskCondCtx ctx{Q_HOST, REF_NPC1, OSK_PLAYER_REF, nullptr, 0, 0, 0};
         CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 1);
-        // ResetHealthAndLimbs restores damaged health back to base (100)
+        // ResetHealthAndLimbs restores damaged health back to base (50)
         OskScriptValue a1 = osk_script_obj(REF_NPC1, 0);
         osk_script_call(vm, hi, osk_script_name(vm, "TestHealAndRes"), &a1, 1);
         osk_quest_sys_update(qs, 0.01f, 0);
-        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 100.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC1, OSK_AV_IDX_HEALTH, 0, &cur) && std::fabs(cur - 50.f) < 1e-3f);
     }
 
     // Item 7a: RemoveSpell removes starting/base spells (player + NPC, native + condition)
@@ -2944,7 +3161,7 @@ static void test_ghidra_audit_quest_fixes() {
         f32 hp = 0.f;
         CHECK(!osk_quest_ref_dead(qs, REF_NPC2));
         CHECK(!osk_quest_actor_bleeding(qs, REF_NPC2));
-        CHECK(osk_quest_actor_value(qs, REF_NPC2, OSK_AV_IDX_HEALTH, 0, &hp) && std::fabs(hp - 100.f) < 1e-3f);
+        CHECK(osk_quest_actor_value(qs, REF_NPC2, OSK_AV_IDX_HEALTH, 0, &hp) && std::fabs(hp - 50.f) < 1e-3f);
     }
 
     // Item 7g: RemoveFromAllFactions clears dynamic KV_FACTION entries as well as base factions
@@ -3063,7 +3280,7 @@ static void test_reference_rows_reused() {
 
 // A levelled list placed by a script or an alias is an NPC (an item) of the player's level at once: what reads the
 // reference's base afterwards (hostility, names, the app's actors) finds a record.
-static u32 g_list_flags, g_list_none, g_player_level;
+static u32 g_list_flags, g_list_none, g_list_player_level;
 static int list_row(void *, u32 fourcc, u32 form, void *row, u32 cap) {
     if (fourcc != OSK_FOURCC('L', 'V', 'L', 'N') || (form != 0xC00 && form != 0xC01) || cap < sizeof(OskRecLvl)) return 0;
     OskRecLvl l{};
@@ -3079,7 +3296,7 @@ static u32 list_entries(void *, u32, OskRecList l, u32 width, u32 *out, u32 cap)
     std::memcpy(out, l.first == 0xC00 ? outer[0] : inner[0], (size_t)l.count * 12);
     return l.count;
 }
-static s32 list_level(void *, u32) { return (s32)g_player_level; }
+static s32 list_level(void *, u32) { return (s32)g_list_player_level; }
 static void test_levelled_lists() {
     Env e;
     CHECK(setup(e, 1024));
@@ -3115,7 +3332,7 @@ static void test_levelled_lists() {
     e.qs->t.fdir = dir.data();
     CHECK(osk_q_fdir(e.qs, 0xC00) == OSK_FOURCC('L', 'V', 'L', 'N') && osk_q_fdir(e.qs, NPC_WOLF) == OSK_FOURCC('N', 'P', 'C', '_'));
     auto made = [&](u32 level) {
-        g_player_level = level;
+        g_list_player_level = level;
         const u32 f = osk_q_place(e.qs, 0xC00, REF_MARKER);
         return f ? osk_quest_dynamic_base(e.qs, f) : 0u;
     };
@@ -3133,7 +3350,7 @@ static void test_levelled_lists() {
     g_list_none = g_list_flags = 0;
     f32 p[3] = {0, 0, 0};
     u32 w = 0, c = 0, near[8];
-    g_player_level = 12;
+    g_list_player_level = 12;
     const u32 wolf = osk_q_place(e.qs, 0xC00, REF_MARKER);
     CHECK(wolf && osk_quest_ref_position(e.qs, wolf, p, &w, &c) && osk_quest_actor_hostile(e.qs, wolf));
     const u32 n = osk_quest_dynamic_actors_near(e.qs, p, w, c, 500.f, near, 8);
@@ -3160,6 +3377,198 @@ static void test_casts_to_base_types() {
     osk_script_vm_destroy(e.vm);
 }
 
+// Issue #18: what a dragon's packages make it do in the air (Alduin over Helgen). It flies round a place without a stop, the
+// radii and the height its package gives; it goes and hangs in the air, shouts, and goes on to the next place; it comes
+// down on a marker on the ground to shout there; and it flies on when the package is over.
+static f32 flat_ground_z;
+static int flat_ground(void *, f32, f32, f32, u32, u32, f32 *z) { *z = flat_ground_z; return 1; }
+static void test_issue18_dragon_flight() {
+    enum : u32 {
+        Q_AIR = 0x0008A001u, KW_DRAGON = 0x00035D59u, SHOUT = 0x0008A002u, MARKER = 0x00000034u, WCELL_D = 0x0008A00Fu,
+        NPC_O = 0x0008A010u, NPC_S, NPC_L, NPC_P, REF_O = 0x0008A020u, REF_S, REF_L, REF_P, M_O = 0x0008A030u, M_1, M_2, M_L, M_T, M_A, M_B, M_B2, M_C, M_W1, M_W2,
+        PK_O = 0x0008A040u, PK_S, PK_L, PK_P, PK_R, PK_W, NPC_R = 0x0008A050u, NPC_W, REF_R, REF_W,
+    };
+    auto pkdt = [](u32 flags) { Bytes b = pod(flags); b.resize(12, 0); b[4] = 18; return b; };
+    auto near = [](u32 form) { return cat({sub("ANAM", zs("Location")), sub("PLDT", cat({pod((s32)0), pod(form), pod((s32)50)}))}); };
+    auto target = [](u32 form) { return cat({sub("ANAM", zs("SingleRef")), sub("PTDA", cat({pod((s32)0), pod(form), pod((s32)0)}))}); };
+    auto number = [](f32 v) { return cat({sub("ANAM", zs("Float")), sub("CNAM", pod(v))}); };
+    auto seq = [](u32 n) { return cat({sub("ANAM", zs("Sequence")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod(n), pod((u32)0)}))}); };
+    auto proc = [](const char *name, std::vector<u8> in) {
+        Bytes b = cat({sub("ANAM", zs("Procedure")), sub("CITC", pod((u32)0)), sub("PNAM", zs(name)), sub("FNAM", pod((u32)0))});
+        for (u8 i : in) b = cat({b, sub("PKC2", pod(i))});
+        return b;
+    };
+    auto pack = [&](u32 id, const char *edid, u32 flags, u32 inputs, Bytes in, Bytes tree) {
+        return record("PACK", 0, id, cat({sub("EDID", zs(edid)), sub("PKDT", pkdt(flags)), sub("PSDT", [] { Bytes b(12, 0); b[0] = b[1] = b[2] = b[3] = (u8)-1; return b; }()),
+                                          sub("PKCU", cat({pod(inputs), pod((u32)0), pod((u32)0)})), in, sub("XNAM", {}), tree}));
+    };
+    Bytes packs = group(label_tag("PACK"), 0, cat({
+        pack(PK_O, "AirOrbit", 0, 4, cat({near(M_O), number(3000.f), number(5000.f), number(2000.f)}), cat({seq(1), proc("Orbit", {0, 1, 2, 3})})),
+        pack(PK_S, "AirHoverShout", 0x100000u, 4, cat({near(M_1), near(M_2), target(M_T), number(0.f)}),
+             cat({seq(4), proc("Hover", {0, 3}), proc("Shout", {2}), proc("Hover", {1, 3}), proc("Shout", {2})})),
+        pack(PK_L, "AirLandShout", 0x100000u, 2, cat({near(M_L), target(M_T)}), cat({seq(2), proc("Travel", {0}), proc("Shout", {1})})),
+        /* dunCGAlduinShoutStrafeTemplate: he flies in, breathes while he flies on, flies out */
+        pack(PK_P, "AirFlyPast", 0x100000u, 4, cat({target(M_A), target(M_T), target(M_B), target(M_C)}),
+             cat({seq(3), proc("Patrol", {0}), sub("ANAM", zs("Simultaneous")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod((u32)2), pod((u32)0)})),
+                  proc("Shout", {1}), proc("Patrol", {2}), proc("Patrol", {3})})),
+        /* ShoutFromOrbit (MQ306's dragons): round and round, a breath a round */
+        pack(PK_R, "AirOrbitShout", 0x100000u, 5, cat({near(M_C), number(1000.f), number(1000.f), number(1000.f), target(M_C)}),
+             cat({sub("ANAM", zs("Simultaneous")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod((u32)2), pod((u32)0)})), proc("Shout", {4}), proc("Orbit", {0, 1, 2, 3})})),
+        /* TravelBackAndForthAndGuard (the road encounters): on foot, to and fro */
+        pack(PK_W, "ToAndFroAndGuard", 0, 2, cat({near(M_W1), near(M_W2)}),
+             cat({sub("ANAM", zs("Simultaneous")), sub("CITC", pod((u32)0)), sub("PRCB", cat({pod((u32)2), pod((u32)0)})), proc("Guard", {0}), seq(2),
+                  proc("Travel", {0}), proc("Travel", {1})}))}));
+    auto npc = [](u32 id, const char *edid, u32 pk) {
+        return record("NPC_", 0, id, cat({sub("EDID", zs(edid)), sub("FULL", zs(edid)), sub("KSIZ", pod((u32)1)), sub("KWDA", pod((u32)KW_DRAGON)), sub("PKID", pod(pk))}));
+    };
+    Bytes npcs = group(label_tag("NPC_"), 0, cat({npc(NPC_O, "DragonO", PK_O), npc(NPC_S, "DragonS", PK_S), npc(NPC_L, "DragonL", PK_L), npc(NPC_P, "DragonP", PK_P), npc(NPC_R, "DragonR", PK_R),
+        record("NPC_", 0, NPC_W, cat({sub("EDID", zs("Walker")), sub("FULL", zs("Walker")), sub("PKID", pod((u32)PK_W))}))}));
+    Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, MARKER, sub("EDID", zs("XMarkerHeading"))));
+    auto alias = [](u32 id, const char *name, u32 ref, u32 pk) {
+        return cat({sub("ALST", pod(id)), sub("ALID", zs(name)), sub("FNAM", pod((u32)0)), sub("ALFR", pod(ref)), sub("ALPC", pod(pk)), sub("ALED", {})});
+    };
+    Bytes qust = group(label_tag("QUST"), 0, record("QUST", 0, Q_AIR, cat({
+        sub("EDID", zs("AirQuest")), sub("DNAM", cat({pod((u16)OSK_QUST_F_START_GAME_ENABLED), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)0)})),
+        sub("INDX", cat({pod((u16)0), pod((u8)0), pod((u8)0)})), sub("QSDT", pod((u8)0)), sub("ANAM", pod((u32)6)),
+        alias(0, "O", REF_O, PK_O), alias(1, "S", REF_S, PK_S), alias(2, "L", REF_L, PK_L), alias(3, "P", REF_P, PK_P), alias(4, "R", REF_R, PK_R), alias(5, "W", REF_W, PK_W)})));
+    auto at = [](const char *type, u32 id, u32 b, f32 x, f32 y, f32 z) {
+        return record(type, esm::REC_PERSISTENT, id, cat({sub("NAME", pod(b)), sub("DATA", floats({x, y, z, 0, 0, 0}))}));
+    };
+    Bytes refs = cat({at("ACHR", REF_O, NPC_O, 500.f, 0.f, 3000.f), at("ACHR", REF_S, NPC_S, 0.f, 6000.f, 3000.f), at("ACHR", REF_L, NPC_L, 0.f, -8000.f, 3000.f),
+                      at("REFR", M_O, MARKER, 0.f, 0.f, 1000.f), at("REFR", M_1, MARKER, 0.f, 0.f, 1800.f), at("REFR", M_2, MARKER, 3000.f, 0.f, 1800.f),
+                      at("REFR", M_L, MARKER, 2000.f, 2000.f, 30.f), at("REFR", M_T, MARKER, 4000.f, 4000.f, 0.f),
+                      at("ACHR", REF_P, NPC_P, 9000.f, 12000.f, 1500.f), at("REFR", M_A, MARKER, 4000.f, 9000.f, 1200.f),
+                      record("REFR", esm::REC_PERSISTENT, M_B, cat({sub("NAME", pod((u32)MARKER)), sub("XLKR", cat({pod((u32)0), pod((u32)M_B2)})),
+                                                                    sub("DATA", floats({4000.f, 8500.f, 1000.f, 0, 0, 0}))})),
+                      at("REFR", M_B2, MARKER, 4000.f, 1500.f, 1000.f), at("REFR", M_C, MARKER, 4000.f, -4000.f, 1200.f), at("ACHR", REF_R, NPC_R, 6000.f, -4000.f, 2000.f),
+                      at("ACHR", REF_W, NPC_W, 300.f, 300.f, 0.f), at("REFR", M_W1, MARKER, 0.f, 0.f, 0.f), at("REFR", M_W2, MARKER, 800.f, 0.f, 0.f)});
+    Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_D, sub("DATA", pod((u16)0)));
+    Bytes wgroup = group(label_tag("WRLD"), 0, cat({record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel"))),
+        group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, group(WCELL_D, esm::GRP_CELL_CHILDREN, group(WCELL_D, esm::GRP_CELL_PERSISTENT, refs))}))}));
+    esm::LoadOrder lo;
+    std::string err;
+    CHECK(lo.add_bytes("air.esm", cat({tes4(esm::REC_MASTER, {}), stat, npcs, qust, packs, wgroup}), &err) && lo.build(&err));
+    rec::Result rr;
+    rec::Options ro;
+    CHECK(rec::convert_records(lo, nullptr, ro, rr, &err));
+    ai::Result ar;
+    CHECK(ai::convert_ai(lo, ar, &err));
+    script::Compiler comp;
+    for (auto &o : std::vector<Obj>{base("Form", "", {}), base("ObjectReference", "Form", {}), base("Actor", "ObjectReference", {}), base("Quest", "Form", {})}) {
+        pexb::Writer w;
+        auto bytes = w.build(o);
+        auto f = std::make_unique<pex::File>();
+        CHECK(pex::parse(bytes.data(), bytes.size(), *f, &err));
+        comp.add(std::move(f));
+    }
+    CHECK(comp.compile(&err));
+    script::VmadStats vs;
+    std::vector<u8> bind_blob = script::build_bindings(lo, comp, vs), index = comp.index_payload(), vm_mem(2u << 20), qs_mem;
+    OskQuestVmUser vmu{};
+    OskScriptConfig vc{};
+    vc.mem = vm_mem.data(), vc.mem_size = vm_mem.size();
+    vc.max_instances = 16, vc.max_stacks = 8, vc.max_strings = 256, vc.max_arrays = 8;
+    vc.load_class = [](void *, u32, u64, u32 *) -> const void * { return nullptr; };
+    vc.form_is_a = osk_quest_vm_form_is_a, vc.attach_on_demand = osk_quest_vm_attach_on_demand, vc.host_user = &vmu;
+    OskScriptVM *vm = osk_script_vm_create(&vc, index.data(), (u32)index.size());
+    CHECK(vm != nullptr);
+    if (!vm) return;
+    auto tab = [](const std::vector<world::Payload> &pl, const char *t) -> const void * {
+        for (const auto &p : pl) if (p.key == rec::table_key(OSK_FOURCC(t[0], t[1], t[2], t[3]))) return p.bytes.data();
+        return nullptr;
+    };
+    OskQuestConfig qc;
+    osk_quest_default_config(&qc);
+    qc.vm = vm, qc.bindings = bind_blob.data();
+    qc.tables.qust = tab(rr.payloads, "QUST"), qc.tables.strp = tab(rr.payloads, "STRP"), qc.tables.refl = tab(rr.payloads, "REFL");
+    qc.tables.fdir = tab(rr.payloads, "FDIR"), qc.tables.npc = tab(rr.payloads, "NPC_");
+    qc.tables.pkai = tab(ar.payloads, "PKAI"), qc.tables.aicn = tab(ar.payloads, "AICN"), qc.tables.npkg = tab(ar.payloads, "NPKG");
+    qc.tables.actv = tab(ar.payloads, "ACTV"), qc.tables.aist = tab(ar.payloads, "AIST"), qc.tables.qapk = tab(ar.payloads, "QAPK");
+    qc.max_refs = 64, qc.max_values = 256;
+    qs_mem.resize(osk_quest_sys_mem_size(&qc));
+    qc.mem = qs_mem.data(), qc.mem_size = qs_mem.size();
+    OskQuestSys *qs = osk_quest_sys_create(&qc);
+    CHECK(qs != nullptr);
+    if (!qs) { osk_script_vm_destroy(vm); return; }
+    vmu.sys = qs;
+    OskQuestWorldFns wf = {};
+    wf.ground = flat_ground;
+    flat_ground_z = 0.f;
+    osk_quest_sys_set_world_fns(qs, &wf);
+    osk_quest_sys_set_player(qs, (const f32[3]){0.f, 0.f, 0.f}, 0x3C, 0);
+    if (!osk_quest_is_running(qs, Q_AIR)) osk_quest_start(qs, Q_AIR);
+    const u32 who[6] = {REF_O, REF_S, REF_L, REF_P, REF_R, REF_W};
+    const f32 dt = 1.f / 60.f;
+    f32 was[6][3] = {}, slowest = 1e9f, fastest = 0.f, nearest = 1e9f, farthest = 0.f, round = 0.f, ang = 0.f, stood = 0.f, landed_z = 1e9f, hung = 0.f, longest = 0.f;
+    u32 shouts[6] = {}, on_ground = 0, trips = 0, end = 0;
+    f32 past_y = 0.f, past_v = 0.f, round_slowest = 1e9f;
+    int began = 0, done_at = 0;
+    f32 slow_done = 1e9f;
+    for (int f = 0; f < 60 * 90; f++) {
+        osk_quest_sys_update(qs, dt, 0);
+        for (int k = 0; k < 6; k++) {
+            OskQuestAiDirective d{};
+            f32 p[3], rot[3];
+            u32 w, c;
+            if (!osk_quest_ai_directive(qs, who[k], &d) || !osk_quest_ref_moved(qs, who[k], p, rot, &w, &c)) continue;
+            began |= 1 << k;
+            const u32 had = shouts[k];
+            shouts[k] = d.act_n;
+            const f32 v = std::sqrt((p[0] - was[k][0]) * (p[0] - was[k][0]) + (p[1] - was[k][1]) * (p[1] - was[k][1]) + (p[2] - was[k][2]) * (p[2] - was[k][2])) / dt;
+            if (k == 0 && f > 60 * 10) {  // round and round
+                const f32 r = std::hypot(p[0], p[1]), a = std::atan2(p[0], p[1]);
+                slowest = std::min(slowest, v), fastest = std::max(fastest, v), nearest = std::min(nearest, r), farthest = std::max(farthest, r);
+                f32 da = a - ang;
+                if (da > 3.14159f) da -= 6.28319f; else if (da < -3.14159f) da += 6.28319f;
+                if (f > 60 * 10 + 1) round += da;
+                ang = a;
+                CHECK(d.fights == 1 && d.fly == OSK_QAI_FLY_FREE);
+                if (g_fail) break;
+            }
+            if (k == 1 && f > 0) {
+                CHECK(d.fights == 0);
+                stood = v < 1.f ? stood + dt : 0.f;  // it may hang in the air for the length of a shout, not for good
+                longest = std::max(longest, stood);
+                if (d.done) done_at = done_at ? done_at : f;
+                if (done_at && f > done_at + 180) slow_done = std::min(slow_done, v);
+            }
+            if (k == 2) {
+                if (d.fly == OSK_QAI_FLY_SITS) {
+                    on_ground++, landed_z = p[2], hung = std::hypot(p[0] - 2000.f, p[1] - 2000.f);
+                    CHECK(d.perch == OSK_QAI_PERCH_GROUND);
+                }
+                if (d.act_n && !on_ground) CHECK(!"shouted before it was down");
+            }
+            if (k == 3 && shouts[k] > had) {  // in flight, ahead of what it shouts at
+                past_y = p[1], past_v = v;
+                CHECK(d.act_at == M_T && d.fly == OSK_QAI_FLY_FREE);
+            }
+            if (k == 4 && f > 60 * 10) round_slowest = std::min(round_slowest, v);
+            if (k == 5) {
+                const u32 at_end = std::hypot(p[0], p[1]) < 60.f ? 1u : std::hypot(p[0] - 800.f, p[1]) < 60.f ? 2u : 0u;
+                if (at_end && at_end != end) trips++, end = at_end;
+            }
+            std::memcpy(was[k], p, sizeof p);
+        }
+        if (g_fail) break;
+    }
+    std::printf("issue #18: orbit %.0f..%.0f from its middle at %.0f..%.0f u/s, %.1f times round; %u shouts in the air, longest stop %.1f s; "
+                "%u on the ground at %.0f\n", nearest, farthest, slowest, fastest, std::fabs(round) / 6.28319, (unsigned)shouts[1], longest, (unsigned)shouts[2], landed_z);
+    std::printf("issue #18: fly-past: %u shout at y %.0f, %.0f u/s\n", (unsigned)shouts[3], past_y, past_v);
+    CHECK(shouts[3] == 1 && past_y > 6000.f && past_y < 9500.f && past_v > 500.f);
+    std::printf("issue #18: %u breaths on the round (never under %.0f u/s); the guard walked to an end of his way %u times\n", (unsigned)shouts[4], round_slowest, (unsigned)trips);
+    CHECK(shouts[4] >= 10 && shouts[4] <= 30 && round_slowest > 1000.f);
+    CHECK(trips >= 4);
+    CHECK(began == 63);
+    CHECK(slowest > 1000.f && fastest < 2300.f);
+    CHECK(nearest > 2800.f && farthest < 5200.f);
+    CHECK(std::fabs(round) > 6.28f * 4.f);
+    CHECK(shouts[1] == 2 && longest < 5.f && done_at > 0 && slow_done > 500.f);
+    CHECK(shouts[2] == 1 && on_ground > 60 && hung < 2.f && std::fabs(landed_z) < 1.f);
+    osk_quest_sys_destroy(qs);
+    osk_script_vm_destroy(vm);
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -3169,6 +3578,8 @@ int main() {
     test_q3(e);
     test_q5_doors(e);
     test_q5_templates(e);
+    test_levelled_hostility(e);
+    test_levels(e);
     test_template_names(e);
     test_q5_words(e);
     test_q6(e);
@@ -3183,6 +3594,7 @@ int main() {
     test_reference_rows_reused();
     test_levelled_lists();
     test_casts_to_base_types();
+    test_issue18_dragon_flight();
     if (g_fail) { std::printf("%d failure(s)\n", g_fail); return 1; }
     std::printf("quest tests ok\n");
     return 0;

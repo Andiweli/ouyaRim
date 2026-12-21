@@ -435,7 +435,13 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
             n.magicka = rd16(s->data + 38);
             n.stamina = rd16(s->data + 40);
         }
-        if (const Subrecord *s = d.find(tag("AIDT")); s && s->size >= 8) std::memcpy(n.ai, s->data, 8);
+        if (const Subrecord *s = d.find(tag("AIDT")); s && s->size >= 8) {
+            std::memcpy(n.ai, s->data, 8);
+            if (s->size >= 20) { // aggro radii: warn @8, warn/attack @12, attack @16
+                const u32 aggro = rd32(s->data + 12) ? rd32(s->data + 12) : rd32(s->data + 16) ? rd32(s->data + 16) : rd32(s->data + 8);
+                n.aggro_radius = (u16)std::min<u32>(aggro, 0xFFFFu);
+            }
+        }
         std::vector<u32> fac, pk, inv, sp, hp, perks;
         for (const auto &s : d.subs()) {
             if (s.type == tag("SNAM") && s.size >= 5) { fac.push_back(c.ref(r, rd32(s.data), "SNAM")); fac.push_back((u32)(s32)(s8)s.data[4]); }

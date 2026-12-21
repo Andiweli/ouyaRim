@@ -253,8 +253,33 @@ int osk_actors_sim_info(u32 ref_id, OskActorSimInfo *out);
 /* H3: NPC_ whose traits (race, sex, voice type) actor `ref_id` uses (LVLN picks and traits templates resolved
  * offline, NPCA.traits_npc), loaded or not. 0 when the actor tables do not know the ref. */
 u32 osk_actors_traits_npc(u32 ref_id);
+/* The base form (NPC_ / LVLN) an actor was placed with, loaded or not; 0 = the actor tables do not know the ref. */
+u32 osk_actors_base(u32 ref_id);
 /* The resolved look of an NPC_ ('NPCA' row: templates through levelled lists, its name in 'ASTR'), NULL = none. */
 const OskRecNpcLook *osk_actors_npc_look(u32 npc);
+/* What one of that look carries: the NPC_ its inventory comes from (through levelled lists; 0 = paks from before
+ * 'NPCA' had it) and the weapon it fights with ('ATTA' WEAP, 0 = none). */
+void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield);
+
+/* People from levelled lists: the game says who each one is (the converter drew one for all that share a base: 'NPCA'), as it
+ * comes into sight. traits: whose body and head ('BODY' row); worn / held: mesh entries as in 'NPCA' / 'ATTA'. */
+#define OSK_ACTOR_WORN 24
+#define OSK_ACTOR_HELD 3
+typedef struct OskActorPerson {
+    u32 npc;                 /* whom it goes by (OskActorState.npc_id) */
+    u32 traits, covered, worn_n, held_n;
+    u32 worn[OSK_ACTOR_WORN][4], held[OSK_ACTOR_HELD][4];
+} OskActorPerson;
+/* npc: ACHR.npc. Returns 0 for one who is always the same: as the converter has it. */
+typedef int (*OskActorPersonFn)(void *user, u32 ref, u32 npc, OskActorPerson *out);
+void osk_actors_set_person_fn(OskActorPersonFn fn, void *user);
+/* The 'BODY' row of an NPC_: race, sex, weight, the skin whole, the head. NULL = none (a records pak from before it). */
+const OskRecNpcLook *osk_actors_body(u32 traits_npc);
+int osk_actors_have_bodies(void);
+/* What a loaded actor holds (its own, else its NPC_'s 'ATTA'): n entries of 4 words; NULL = nothing. */
+const u32 *osk_actors_held(u32 ref_id, u32 npc, u32 *n);
+/* The same as osk_actors_npc_carries for a loaded one that the game dressed: 0 = it did not. */
+int osk_actors_person(u32 ref_id, const OskActorPerson **out);
 
 /* ---- Combat hooks (Agent G1). Combat maths and state live in engine/combat; these only drive the actor's body:
  * reaction clips (stagger, death, attack: per-skeleton clip table in actor.c), chasing a target and the attack hit
@@ -269,6 +294,9 @@ void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
 /* After the above: the weapon is out and the target is faced (arrows are shot at it), but walking somewhere comes first. */
 void osk_actors_combat_soft(u32 ref_id);
 int osk_actors_has_bow(u32 ref_id);
+/* Its target is near (on) or not any more: who has the thing it shoots with built in (a dwarven sphere) strikes instead, and
+ * has no bow for osk_actors_has_bow meanwhile. Returns whether it strikes: never for someone with a bow in hand. */
+int osk_actors_by_hand(u32 ref_id, int on);
 /* What there is to hear of an actor: RACE, the WEAP it carries and whether that is in hand, shoes, how far off. */
 typedef struct OskActorHeard {
     u32 race, weapon;
@@ -688,6 +716,16 @@ u32 osk_actors_list(OskActorState *out, u32 cap);
 /* The parts of the dead falling limp (ragdolls), as balls about each body's centre: what they knock (loose things). */
 typedef struct OskActorRagBall { f32 c[3], r, v[3]; } OskActorRagBall;
 u32 osk_actors_ragdoll_balls(OskActorRagBall *out, u32 cap);
+/* See-through actors (Actor.SetAlpha, ghosts, conjured creatures): kept per ref, loaded or not.
+ * set_alpha: how solid the body is, 0 gone .. 1 opaque, reached over fade_s seconds (0 = at once).
+ * set_glow: the colour its shader (EFSH) lays over it, {0, 0, 0} none.
+ * set_presence: it fades into / out of the world altogether, glow and all (1 = there). osk_actors_opacity: how much of it is
+ * drawn now. osk_actors_clear_looks: everybody opaque again (another game). */
+void osk_actors_set_alpha(u32 ref_id, f32 alpha, f32 fade_s);
+void osk_actors_set_glow(u32 ref_id, const u8 rgb[3]);
+void osk_actors_set_presence(u32 ref_id, f32 to, f32 fade_s);
+f32 osk_actors_opacity(u32 ref_id, u8 glow[3]);
+void osk_actors_clear_looks(void);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */
@@ -731,12 +769,13 @@ typedef struct OskActorDirective {
     u64 idle_clip, idle_next; /* idle_next: what follows it */
     u8 beheaded;
     f32 anchor[3], anchor_rot[3];
-    /* kind 1, a dragon: 1 it perches on a tower's top, 2 at the hole in its side, 3 on a wall / rock, 4 on a word wall: at `anchor` facing `heading`. act: what it
+    /* kind 1, a dragon: 1 it perches on a tower's top, 2 at the hole in its side, 3 on a wall / rock, 4 on a word wall, 5 stands on the ground: at `anchor` facing `heading`. act: what it
      * does each time act_n changes (1 shouts, 2 bites); act_fire: the shout breathes fire (issue #4: the tower's Storm
      * Call and Unrelenting Force are roars, not flame) */
     u8 perch, act, act_n, act_fire;
     u8 fly; /* a dragon in the air: 1 flies, 2 comes down on the perch, 3 sits on it, 4 leaves it, for fly_t seconds */
     f32 fly_t;
+    u8 fights; /* issue #18: with someone to fight it leaves this flight and fights; 0: it flies on as it is told */
     u8 act_aim; /* issue #4: the shout is aimed at `act_at` (its package's ShoutTarget); 0 = straight ahead */
     f32 act_at[3];
 } OskActorDirective;
@@ -767,8 +806,9 @@ void osk_actors_set_visitors(const u32 *refs, u32 n);
 
 /* Worn armour of an NPC from its resolved outfit (NPCA mesh list ARMA -> ARMO through the ARMO table's addon lists,
  * base records preferred over enchanted templates). rating = sum of ARMO armour ratings, pieces = items with a
- * rating > 0. Returns 1 when the actor tables know the ref (rating may be 0: clothes). Works loaded or not. */
-int osk_actors_armor(u32 ref_id, f32 *rating, u32 *pieces);
+ * rating > 0, shield = that of the shield among them (its outfit's: not one it has from its inventory, ATTA). The outfit's
+ * shield is left out, as it is not worn, with a two-handed weapon or a bow. Any may be NULL. Returns 1 when the actor tables know the ref (rating may be 0: clothes). Works loaded or not. */
+int osk_actors_armor(u32 ref_id, f32 *rating, u32 *pieces, f32 *shield);
 
 /* Persistence (save chunk OSK_SAVE_CHUNK_ACTORS 'ACTR', docs/save/SAVE_FORMAT.md): killed refs, positions of moved
  * unscheduled actors (loaded + the 64 remembered after despawn), where dead scheduled actors lie. Schedules, packages
