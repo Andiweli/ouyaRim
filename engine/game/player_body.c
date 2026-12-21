@@ -1159,12 +1159,13 @@ static void mag_phases_update(const OskBodyFrame *f, f32 dt) {
         else if (st == OSK_BODY_MAG_RELEASE && B.mp[h] == MP_READY) ph = MP_RELEASE; /* concentration ends to the ready pose */
         if (ph == MP_IDLE && B.mp[h] == MP_RELEASE && BH.magic[h] && (f->weapon_drawn || f->action != OSK_BODY_ACT_NONE))
             ph = MP_RELEASE; /* the magic state is idle again after 0.22 s; the clip plays on to its Equipped_Event */
+        if (ph != MP_RELEASE) B.mp_kind[h] = kd, B.mp_dual[h] = BH.hand[h].dual; /* (a release keeps what was cast) */
         if (ph != B.mp[h]) {
-            if (ph != MP_RELEASE) B.mp_kind[h] = kd, B.mp_dual[h] = BH.hand[h].dual;
             B.mp[h] = ph, B.mp_t[h] = 0.f;
         } else {
             B.mp_t[h] += dt;
         }
+        if (ph == MP_CHARGE || ph == MP_READY || ph == MP_CAST) B.mp_t[h] = BH.hand[h].t; /* the magic state's own clock */
         if (B.mp[h] == MP_RELEASE && B.mp_t[h] >= mag_release_len(h, B.mp_kind[h], B.mp_dual[h])) B.mp[h] = MP_IDLE, B.mp_t[h] = 0.f;
     }
 }
