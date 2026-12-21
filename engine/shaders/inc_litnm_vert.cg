@@ -35,7 +35,7 @@
 #else
 #define OSK_VC half3
 #endif
-#if !defined(OSK_EYE)
+#ifndef OSK_EYE
 #define OSK_LITNM_PREFOG 1
 #endif
 
@@ -66,8 +66,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           out float4 oPos : POSITION,
           out float2 vUV : TEXCOORD0,
           out half4 vAmb : TEXCOORD1,
-          out OSK_VC vVC : TEXCOORD2,
-          out half4 vSunTS : TEXCOORD3
+          out OSK_VC vVC : TEXCOORD2
+#ifndef OSK_NO_SUN
+          , out half4 vSunTS : TEXCOORD3
+#endif
 #ifndef OSK_PL2_PACKFOG
           , out half4 vFog : TEXCOORD4
 #endif
@@ -100,7 +102,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           , out half3 vHalfSS : TEXCOORD9
 #elif !defined(OSK_NO_SHADOW) && !defined(OSK_SKIN_VSH)
 #ifdef OSK_LITNM_PREFOG
-          , out float2 vShUV : TEXCOORD9 /* pure float2 for hardware-iterated tex2D; u_recv packed into vFog.a! */
+          , out float2 vShUV : TEXCOORD9 /* pure float2 for hardware-iterated tex2D; u_recv packed into vFog.a or vL1.w! */
 #else
           , out float3 vShPos : TEXCOORD9
 #endif
@@ -144,7 +146,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
      * tangent (the converter writes unit tangents; s8 quantisation leaves <0.5% length error). */
     float inv = rsqrt(dot(wn, wn));
     float3 n = wn * inv;
+#ifndef OSK_NO_SUN
     float3 l = uFrame[OSK_F_SUN_DIR].xyz;
+#endif
 #ifdef OSK_MSN
     /* model axes x, z, y (texture order) directly from pre-composed world*skin columns (0 extra dot()s!) */
 #ifdef OSK_SKIN
@@ -161,10 +165,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
     float3 bn = n;
 #endif
+#ifndef OSK_NO_SUN
     float3 sun_ts = float3(dot(t, l), dot(b, l), dot(bn, l));
 #ifdef OSK_SUNV
     half sun = dot(aSun, (half4)uFrame[OSK_F_SUNVERT]);
     sun_ts *= (float)sun;
+#endif
 #endif
 
 #ifdef OSK_SNOW
@@ -263,6 +269,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifdef OSK_TINT
     vTint = (half4)uTint;
 #endif
+#ifndef OSK_NO_SUN
 #if defined(OSK_SS) && defined(OSK_NO_SHADOW)
     half sh_w = fog_a;
 #elif defined(OSK_SS)
@@ -303,6 +310,8 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #undef OSK_SH_VS
     half sh_w = (half)(1.0 - k_sh); /* osk_shadow_vis_floor */
 #endif
+    vSunTS = half4((half3)sun_ts, sh_w);
+#endif /* !OSK_NO_SUN */
 #ifdef OSK_PL1
     vL0 = l0_ts;
 #endif
@@ -323,5 +332,4 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     vHalfTS = half4(half_ts, fog_a);
 #endif
 #endif
-    vSunTS = half4((half3)sun_ts, sh_w);
 }

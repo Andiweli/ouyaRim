@@ -343,7 +343,10 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]);
 /* Visibility + LOD + sort keys. Appends to out (items[count..capacity)). Returns items appended. */
 u32 osk_world_build_draws(const OskFrameView *view, OskDrawList *out);
 /* Frustum-independent light-space shadow casters (static batches, refs, moved carts/props, swinging doors). */
+#define OSK_WORLD_SH_MOVERS 1u
+#define OSK_WORLD_SH_STATIC 2u
 u32 osk_world_build_shadow_casters(const OskFrameView *view, f32 radius, OskDrawList *out);
+u32 osk_world_build_shadow_casters_ex(const OskFrameView *view, f32 radius, OskDrawList *out, u32 flags);
 const OskWorldStats *osk_world_stats(void);
 
 /* Debug/test: 0 = not loaded, bit0 = terrain acquired, bit1 = detail (refs) ready. */

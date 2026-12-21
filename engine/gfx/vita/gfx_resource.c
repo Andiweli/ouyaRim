@@ -545,13 +545,22 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (!(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS)) {
         const char *vs, *fs;
         abi_pair(m, layout, blend, &vs, &fs);
-        /* Zero-discard step-alpha decals (impdirt01 moss/dirt overlays, road skirts): replace SGX543 punch-through
+        /* Zero-discard step-alpha decals (impdirt01 moss/dirt overlays, road skirts, and verified coplanar Imperial
+         * corridor wall overlay impwall02.dds sitting 0.3 u in front of opaque walls): replace SGX543 punch-through
          * (discard + zwrite) with exact step-alpha blend (NO_ZWRITE, a = (a > ref) ? 1 : 0, 100% pixel-identical). */
-        if (!synth && at && (m->flags & OSK_MAT_DECAL) && blend == GFX_BLEND_NONE &&
+        const int coplanar_at = (m->flags & OSK_MAT_DECAL) != 0 ||
+                                (m->diffuse_key == 0x409a293723ac9293ULL && !(m->flags & OSK_MAT_TWO_SIDED));
+        if (!synth && at && coplanar_at && blend == GFX_BLEND_NONE &&
             !strcmp(vs, "lit_v") && !strcmp(fs, "lit_at_f")) {
             blend = GFX_BLEND_ALPHA;
             *state |= GFX_ST_NO_ZWRITE;
             fs = "lit_decal_at_f";
+        }
+        /* Zero-discard alpha-tested blended draws (NO_ZWRITE + SRC_ALPHA blend, e.g. cobwebs, cloth/foliage overlays):
+         * a = (a > ref) ? a : 0.0 is identical under SRC_ALPHA/INV_SRC_ALPHA and SRC_ALPHA/ONE blending without discard. */
+        if (!synth && at && (blend == GFX_BLEND_ALPHA || blend == GFX_BLEND_ADD_ALPHA) && (*state & GFX_ST_NO_ZWRITE)) {
+            if (!strcmp(fs, "lit_at_f")) fs = "lit_blend_at_f";
+            else if (!strcmp(fs, "lit_at_nosh_f")) fs = "lit_blend_at_nosh_f";
         }
         /* Low ground shrubs, ferns & Whiterun yellow tundra grass (height < 240 u, excluded from shadow casters)
          * receive full real-time EVSM + macro sunmap shadows per vertex (0 fragment cost, zero pine self-shadow flicker!). */

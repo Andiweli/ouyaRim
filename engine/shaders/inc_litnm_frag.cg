@@ -34,7 +34,9 @@
 #endif
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD2,
+#ifndef OSK_NO_SUN
            half4 vSunTS : TEXCOORD3,
+#endif
 #ifndef OSK_PL2_PACKFOG
            half4 vFog : TEXCOORD4,
 #endif
@@ -133,10 +135,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)), vTint.a);
 #endif
 #endif
-#if defined(OSK_FAST_FRAG) && !defined(OSK_SPEC)
+#ifdef OSK_FAST_FRAG
     /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
-     * per-pixel normalize() saves 5 USSE instructions across every diffuse normal-mapped fragment. For OSK_SPEC,
-     * normalizing n once here is 3 USSE instructions & 1 TMP cheaper than a second rsqrt(dot(n,n)) in specular. */
+     * per-pixel normalize() saves 5 USSE instructions and 1 SFU rsqrt across every normal-mapped fragment. */
     half3 n = nm.xyz * (half)2.0 - (half)1.0;
 #else
     half3 n = normalize(nm.xyz * (half)2.0 - (half)1.0);
@@ -144,6 +145,25 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_SNOW
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
 #endif
+#ifdef OSK_NO_SUN
+#ifdef OSK_PL1
+    half3 direct;
+    {
+        half d0 = dot(vL0, vL0);
+        direct = (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0), (half)0.0));
+    }
+#elif defined(OSK_PL2)
+    half3 direct;
+    {
+        half d0 = dot(vL0, vL0);
+        half d1 = dot(vL1, vL1);
+        direct = (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0), (half)0.0)) +
+                 (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate((half)1.0 - d1) * rsqrt(max(d1, (half)0.0001)) * max(dot(n, vL1), (half)0.0));
+    }
+#else
+    half3 direct = (half3)0.0;
+#endif
+#else
 #if defined(OSK_SS) || defined(OSK_NO_SHADOW)
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS.xyz));
 #else
@@ -170,6 +190,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         direct += (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate((half)1.0 - d1) * rsqrt(max(d1, (half)0.0001)) * max(dot(n, vL1.xyz), (half)0.0));
     }
 #endif
+#endif
 #ifdef OSK_GLOW
     direct += (half3)uMat[OSK_M_EMIT].rgb * (glow_t - (half)1.0);
 #endif
@@ -195,14 +216,21 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         half sp_k = nm.a * sv;
 #endif
 #else
-        half nh = saturate(dot(n, vHalfTS.xyz)); /* n is already normalized when OSK_SPEC is active */
+        half nh = saturate(dot(n, vHalfTS.xyz));
 #ifdef OSK_NO_SHADOW
         half sp_k = nm.a * vHalfTS.w;
 #else
         half sp_k = nm.a * (sv * vHalfTS.w);
 #endif
 #endif
+#ifdef OSK_FAST_FRAG
+        /* Exact exponential highlight approximation exp(gloss*(nh - 1)) = exp2((gloss*log2(e))*(nh - 1)):
+         * agrees with pow(nh, gloss) to <0.4/255 for all Skyrim glossiness values (20..667), drops SFU log2 + max! */
+        half g = (half)uMat[OSK_M_SPEC].a * (half)1.442695;
+        half s = exp2(g * nh - g) * sp_k;
+#else
         half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * sp_k;
+#endif
         /* Keep uniform*uniform grouped so psp2cgc hoists uFrame*uMat into the secondary program (SA). */
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }

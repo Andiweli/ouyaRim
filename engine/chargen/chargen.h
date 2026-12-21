@@ -86,6 +86,8 @@ int osk_cg_skin_color(const OskCgLook *l, u8 rgb[3]);
 /* A worn mesh as this body wears it (weight, the race's skin on its bare parts): its synthetic key, the pak key of what
  * it was made from and its resource (the caller releases it). 0 = wear the mesh as it is. */
 u64 osk_cg_worn(const OskCgLook *l, const char *path, u64 *src_key, OskResMesh *res);
+/* Async companion to osk_cg_worn: builds from pre-streamed m1 (required) and m0 (optional _0.nif) buffers, 0 disk IO. */
+u64 osk_cg_worn_from_mem(const OskCgLook *l, u64 k1, const void *m1, u32 n1, const void *m0, u32 n0, u64 *src_key, OskResMesh *res);
 
 /* CPU morph of one part into an OSKM copy (exposed for tests): reads the part's mesh and morph payloads and writes
  * the morphed, recoloured, re-quantised payload into a malloc'd buffer (*size bytes). NULL on failure. */

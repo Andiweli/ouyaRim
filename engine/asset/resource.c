@@ -138,8 +138,9 @@ typedef struct ResState {
     u32 downgradeable_count;
     OskResHandle *defer_tail; /* sidecar texture handles acquired while RT busy; materialized in osk_res_update */
     u32 defer_tail_count;
-    ResDeferGpu defer_gpu[RES_DEFER_GPU_MAX]; /* GPU destroys/cancels deferred while RT busy */
+    ResDeferGpu defer_gpu[RES_DEFER_GPU_MAX]; /* GPU destroys/cancels deferred while RT busy or explicitly deferred */
     u32 defer_gpu_count;
+    int defer_gpu_explicit;
     u32 *dirty_bits; /* 1-bit-per-slot dirty bitmap (L1-resident fast filter for rebind_dirty) */
     /* mip-tail sidecar (osk/textail.h) */
     void *tail_mem;
@@ -497,9 +498,15 @@ static void defer_gpu_flush(void) {
     R.defer_gpu_count = 0;
 }
 
+void osk_res_set_defer_gpu(int on) {
+    if (!R.initialized) return;
+    R.defer_gpu_explicit = on != 0;
+    if (!R.defer_gpu_explicit && R.defer_gpu_count) defer_gpu_flush();
+}
+
 static void gpu_alloc_cancel(u32 type, void *cookie) {
     if (!cookie) return;
-    if (osk_render_busy() && R.defer_gpu_count < RES_DEFER_GPU_MAX) {
+    if ((R.defer_gpu_explicit || osk_render_busy()) && R.defer_gpu_count < RES_DEFER_GPU_MAX) {
         R.defer_gpu[R.defer_gpu_count++] = (ResDeferGpu){1, (u8)type, 0, cookie};
         return;
     }
@@ -508,7 +515,7 @@ static void gpu_alloc_cancel(u32 type, void *cookie) {
 
 static void gpu_destroy(u32 type, u32 h) {
     if (!h) return;
-    if (osk_render_busy() && R.defer_gpu_count < RES_DEFER_GPU_MAX) {
+    if ((R.defer_gpu_explicit || osk_render_busy()) && R.defer_gpu_count < RES_DEFER_GPU_MAX) {
         R.defer_gpu[R.defer_gpu_count++] = (ResDeferGpu){0, (u8)type, h, NULL};
         return;
     }
@@ -2788,6 +2795,8 @@ OskResult osk_res_init(const OskResConfig *cfg) {
 
 void osk_res_shutdown(void) {
     if (!R.initialized) return;
+    R.defer_gpu_explicit = 0;
+    defer_gpu_flush();
     /* 1. cancel everything in flight; drain cancelled callbacks */
     for (u32 i = 0; i < R.cfg.max_resources; i++) {
         ResSlot *s = &R.slots[i];

@@ -1,0 +1,16 @@
+/* shadow_inst_v.cg - instanced real-time directional shadow map caster (opaque static meshes). */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal,
+          float4 iD0, float4 iD1, float4 iD2,
+          uniform float uShBias,
+          out float4 oPos : POSITION,
+          out half vDepth : TEXCOORD0)
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+    p.xyz -= aNormal * uShBias;
+    float3 lp = float3(dot(iD0, p), dot(iD1, p), dot(iD2, p));
+    float zc = max(lp.z, 0.0);
+    oPos = float4(lp.x, lp.y, zc, 1.0);
+    vDepth = (half)(zc - 0.5);
+}

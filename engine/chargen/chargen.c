@@ -991,6 +991,50 @@ u64 osk_cg_worn(const OskCgLook *l, const char *path, u64 *src, OskResMesh *res)
     return *res ? key : 0;
 }
 
+u64 osk_cg_worn_from_mem(const OskCgLook *l, u64 k1, const void *m1_in, u32 n1, const void *m0, u32 n0, u64 *src, OskResMesh *res) {
+    if (!l || !l->race || osk_cg_race_find(l->race) < 0 || !m1_in || !n1 || !mesh_ok(m1_in, n1)) return 0;
+    u8 *m1 = (u8 *)malloc(n1);
+    if (!m1) return 0;
+    memcpy(m1, m1_in, n1);
+    *src = k1;
+    f32 w = l->v[OSK_CG_S_WEIGHT] / 100.f;
+    int changed = 0;
+    OskMeshHeader *h = (OskMeshHeader *)m1;
+    u8 *vtx = m1 + h->vertex_offset;
+    u32 nv = h->vertex_count;
+    if (m0 && w < 0.995f && mesh_ok(m0, n0) && ((const OskMeshHeader *)m0)->vertex_count == nv) {
+        f32 *pos = (f32 *)malloc(sizeof(f32) * 6u * nv);
+        if (pos) {
+            positions(h, vtx, pos);
+            positions((const OskMeshHeader *)m0, (const u8 *)m0 + ((const OskMeshHeader *)m0)->vertex_offset, pos + 3u * nv);
+            for (u32 i = 0; i < 3u * nv; i++) pos[i] = pos[3u * nv + i] + (pos[i] - pos[3u * nv + i]) * w;
+            requantise(h, vtx, pos);
+            changed = 1;
+            free(pos);
+        }
+    }
+    OskMaterial *mat = (OskMaterial *)(m1 + h->material_offset);
+    for (u32 i = 0; i < h->material_count; i++) {
+        if (mat[i].shader_class != OSK_SHADER_SKIN) continue;
+        u32 slot = skin_slot_of(mat[i].diffuse_key);
+        const OskCgRaceSex *rs = rsex(l);
+        SkinEnt s;
+        for (u32 k = 0; slot && k < rs->skin_count; k++)
+            if (skin_entry(lst(rs->skin_first + k), &s) && (s.slots & slot)) {
+                changed |= skin_dress(&mat[i], &s);
+                break;
+            }
+    }
+    if (!changed) {
+        free(m1);
+        return 0;
+    }
+    const u64 key = osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('C', 'G', 'B', 'L'), ++G.build_serial, 0xFFu);
+    *res = osk_res_mesh_from_memory(key, m1, n1, 1e6f);
+    free(m1);
+    return *res ? key : 0;
+}
+
 static int add_part(const OskCgLook *l, const OskCgPart *p, const OskCgPart **list, u32 *biped, u32 *n, int depth, int is_hair) {
     if (!p || *n >= OSK_CG_MAX_MESHES - 4 || depth > 2) return 0;
     for (u32 i = 0; i < *n; i++)

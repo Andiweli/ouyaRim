@@ -5,18 +5,33 @@
 #include "ui/ui_swf.h"
 #include "ui/ui_swf_int.h"
 
-static struct { SwfSide s; int on; f32 t; } T;
+static struct { SwfSide s; int on, prewarmed; f32 t; } T;
 
 static SwfVal nothing(void *user, SwfPlayer *p, const char *name, int argc, const SwfVal *argv) {
     (void)user, (void)p, (void)name, (void)argc, (void)argv;
     return swf_undef();
 }
+void osk_ui_titles_prewarm(void) {
+    if (T.on || T.prewarmed) return;
+    T.prewarmed = ui_swf_side_open(&T.s, "titles", nothing);
+}
 void osk_ui_titles(int show) {
     if (show == T.on) return;
-    if (!show) ui_swf_side_close(&T.s);
-    T.on = show && ui_swf_side_open(&T.s, "titles", nothing);
+    if (!show) {
+        ui_swf_side_close(&T.s);
+        T.on = 0;
+        T.prewarmed = 0;
+        T.t = 0.f;
+        return;
+    }
+    if (T.prewarmed) {
+        T.on = 1;
+        T.prewarmed = 0;
+    } else {
+        T.on = ui_swf_side_open(&T.s, "titles", nothing);
+    }
     T.t = 0.f;
-    if (show && !T.on) OSK_LOGW("titles: no movie");
+    if (!T.on) OSK_LOGW("titles: no movie");
 }
 void osk_ui_title(const char *name) {
     char path[64];

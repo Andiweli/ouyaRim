@@ -232,6 +232,185 @@ static u32 rm_buttons(u32 b) {
 
 static int s_intro_test; /* ux0:data/opensk/intro.txt: boot into New Game, race menu accepted after 5 s */
 
+/* Per-frame intro profiler (allocated ONLY when intro.txt is present; 0 bytes / 0 overhead in normal play).
+ * Exports ux0:data/opensk/bench_intro_frames.csv at AUTO.intro_done for exact per-section hardware analysis. */
+#define INTRO_PROF_MAX 48000u /* 13.3 min @ 60 fps (~8.4 MB) */
+typedef struct IntroFrameRow {
+    u32 frame, t_ms, raw_us, prof_us, cpu_us;
+    u32 cell;
+    s16 mq101, mq101da, mq102;
+    u8 in_play, transition, d_flips, gpu_busy;
+    s32 flip_late_us;
+    s32 px, py, pz;
+    u32 sim_us, gfx_us;
+    u16 z10_game, z10_world, z10_grass, z10_actors, z10_combat, z10_items;
+    u16 z10_particles, z10_audio, z10_quest, z10_physics, z10_magic, z10_env;
+    u16 z10_rt_wait, z10_rt_idle, z10_stream, z10_res;
+    u32 rt_busy_us, rt_wait_us;
+    u32 submit_us, prep_us, sort_us, draw_us;
+    u32 shadow_us, wait_begin_us, wait_end_us, stall_us, max_chunk_us;
+    u16 draws, shadow_draws, skin_draws, inst_draws, pl_draws, plv_draws, ptc_draws, ptc_drawn;
+    u32 tris, shadow_tris;
+    u16 gov_culled, gov_cull_x10, gov_budget_x10, d_progs, d_sync_reads;
+    u32 d_sync_us;
+} IntroFrameRow;
+static IntroFrameRow *s_ip_rows;
+static u32 s_ip_count;
+static u64 s_ip_t0_us;
+static u32 s_ip_prev_flips, s_ip_prev_progs, s_ip_prev_io_reads;
+static u64 s_ip_prev_io_us;
+
+static u16 ip_ms_to_10us(f32 ms) {
+    if (ms <= 0.f) return 0;
+    u32 v = (u32)(ms * 100.f + 0.5f);
+    return v > 65535u ? 65535u : (u16)v;
+}
+
+static void ip_init(void) {
+    s_ip_rows = (IntroFrameRow *)malloc((size_t)INTRO_PROF_MAX * sizeof(IntroFrameRow));
+    s_ip_count = 0;
+    s_ip_t0_us = osk_time_us();
+    const OskGfxExtraStats *ex = osk_gfx_extra_stats();
+    const OskFileSyncStats *fs = osk_file_game_thread_stats();
+    s_ip_prev_flips = ex ? ex->flips_missed : 0u;
+    s_ip_prev_progs = ex ? ex->programs_created : 0u;
+    s_ip_prev_io_reads = fs ? (fs->reads + fs->opens) : 0u;
+    s_ip_prev_io_us = fs ? fs->us : 0u;
+    OSK_LOGI("intro_prof: %s (%u rows, %u KB)", s_ip_rows ? "allocated" : "OOM",
+             (unsigned)INTRO_PROF_MAX, (unsigned)((INTRO_PROF_MAX * sizeof(IntroFrameRow)) >> 10));
+}
+
+static void ip_record(u32 frame, u32 raw_us, const OskAppFrame *F, int in_play, int mq101, int mq101da, int mq102) {
+    if (!s_ip_rows || s_ip_count >= INTRO_PROF_MAX) return;
+    IntroFrameRow *r = &s_ip_rows[s_ip_count++];
+    const OskRenderStats *rs = osk_gfx_stats();
+    const OskGfxExtraStats *ex = osk_gfx_extra_stats();
+    const OskFileSyncStats *fs = osk_file_game_thread_stats();
+    u32 rt_busy = 0, rt_wait = 0;
+    osk_gfx_rt_times(&rt_busy, &rt_wait);
+    r->frame = frame;
+    r->t_ms = (u32)((osk_time_us() - s_ip_t0_us) / 1000u);
+    r->raw_us = raw_us;
+    f32 pms = osk_prof_last_frame_ms();
+    f32 cms = osk_prof_last_cpu_ms();
+    r->prof_us = pms > 0.f ? (u32)(pms * 1000.f + 0.5f) : 0u;
+    r->cpu_us = cms > 0.f ? (u32)(cms * 1000.f + 0.5f) : 0u;
+    r->cell = (F && F->interior) ? F->location_form : 0u;
+    r->mq101 = (s16)mq101;
+    r->mq101da = (s16)mq101da;
+    r->mq102 = (s16)mq102;
+    r->in_play = (u8)(in_play != 0);
+    r->transition = (u8)(F ? F->transition : 0u);
+    u32 fl = ex ? ex->flips_missed : s_ip_prev_flips;
+    u32 dfl = fl - s_ip_prev_flips;
+    s_ip_prev_flips = fl;
+    r->d_flips = dfl > 255u ? 255u : (u8)dfl;
+    r->gpu_busy = (u8)(ex && ex->gpu_busy_at_submit ? 1u : 0u);
+    r->flip_late_us = ex ? ex->flip_late_us : -1;
+    r->px = F ? (s32)F->player_pos[0] : 0;
+    r->py = F ? (s32)F->player_pos[1] : 0;
+    r->pz = F ? (s32)F->player_pos[2] : 0;
+    r->sim_us = (u32)(osk_prof_zone_last_ms("frame_sim") * 1000.f + 0.5f);
+    r->gfx_us = (u32)(osk_prof_zone_last_ms("gfx") * 1000.f + 0.5f);
+    r->z10_game = ip_ms_to_10us(osk_prof_zone_last_ms("game"));
+    r->z10_world = ip_ms_to_10us(osk_prof_zone_last_ms("world"));
+    r->z10_grass = ip_ms_to_10us(osk_prof_zone_last_ms("grass"));
+    r->z10_actors = ip_ms_to_10us(osk_prof_zone_last_ms("actors"));
+    r->z10_combat = ip_ms_to_10us(osk_prof_zone_last_ms("combat"));
+    r->z10_items = ip_ms_to_10us(osk_prof_zone_last_ms("items"));
+    r->z10_particles = ip_ms_to_10us(osk_prof_zone_last_ms("particles"));
+    r->z10_audio = ip_ms_to_10us(osk_prof_zone_last_ms("audio"));
+    r->z10_quest = ip_ms_to_10us(osk_prof_zone_last_ms("quest"));
+    r->z10_physics = ip_ms_to_10us(osk_prof_zone_last_ms("physics"));
+    r->z10_magic = ip_ms_to_10us(osk_prof_zone_last_ms("magic"));
+    r->z10_env = ip_ms_to_10us(osk_prof_zone_last_ms("env"));
+    r->z10_rt_wait = ip_ms_to_10us(osk_prof_zone_last_ms("rt_wait"));
+    r->z10_rt_idle = ip_ms_to_10us(osk_prof_zone_last_ms("rt_idle"));
+    r->z10_stream = ip_ms_to_10us(osk_prof_zone_last_ms("stream"));
+    r->z10_res = ip_ms_to_10us(osk_prof_zone_last_ms("residency"));
+    r->rt_busy_us = rt_busy;
+    r->rt_wait_us = rt_wait;
+    r->submit_us = rs && rs->cpu_submit_ms > 0.f ? (u32)(rs->cpu_submit_ms * 1000.f + 0.5f) : 0u;
+    r->prep_us = ex ? ex->prep_us : 0u;
+    r->sort_us = ex ? ex->sort_us : 0u;
+    r->draw_us = ex ? ex->draw_us : 0u;
+    r->shadow_us = ex ? ex->shadow_us : 0u;
+    r->wait_begin_us = ex ? ex->wait_begin_us : 0u;
+    r->wait_end_us = ex ? ex->wait_end_us : 0u;
+    r->stall_us = ex ? ex->stall_us : 0u;
+    r->max_chunk_us = ex ? ex->max_chunk_us : 0u;
+    r->draws = rs ? (rs->draw_calls > 65535u ? 65535u : (u16)rs->draw_calls) : 0u;
+    r->shadow_draws = ex ? (ex->shadow_draws > 65535u ? 65535u : (u16)ex->shadow_draws) : 0u;
+    r->skin_draws = ex ? (ex->skinned_draws > 65535u ? 65535u : (u16)ex->skinned_draws) : 0u;
+    r->inst_draws = ex ? (ex->inst_draws > 65535u ? 65535u : (u16)ex->inst_draws) : 0u;
+    r->pl_draws = ex ? (ex->pl_draws > 65535u ? 65535u : (u16)ex->pl_draws) : 0u;
+    r->plv_draws = ex ? (ex->plv_draws > 65535u ? 65535u : (u16)ex->plv_draws) : 0u;
+    r->ptc_draws = ex ? (ex->particle_draws > 65535u ? 65535u : (u16)ex->particle_draws) : 0u;
+    r->ptc_drawn = ex ? (ex->particles_drawn > 65535u ? 65535u : (u16)ex->particles_drawn) : 0u;
+    r->tris = rs ? rs->triangles : 0u;
+    r->shadow_tris = ex ? ex->shadow_tris : 0u;
+    r->gov_culled = ex ? (ex->gov.culled_draws > 65535u ? 65535u : (u16)ex->gov.culled_draws) : 0u;
+    r->gov_cull_x10 = ex ? (u16)(ex->gov.cull_px * 10.f + 0.5f) : 0u;
+    r->gov_budget_x10 = ex ? (u16)(ex->gov_budget_ms * 10.f + 0.5f) : 0u;
+    u32 pr = ex ? ex->programs_created : s_ip_prev_progs;
+    u32 dpr = pr - s_ip_prev_progs;
+    s_ip_prev_progs = pr;
+    r->d_progs = dpr > 65535u ? 65535u : (u16)dpr;
+    u32 ior = fs ? (fs->reads + fs->opens) : s_ip_prev_io_reads;
+    u64 iou = fs ? fs->us : s_ip_prev_io_us;
+    u32 dior = ior - s_ip_prev_io_reads;
+    u64 diou = iou - s_ip_prev_io_us;
+    s_ip_prev_io_reads = ior;
+    s_ip_prev_io_us = iou;
+    r->d_sync_reads = dior > 65535u ? 65535u : (u16)dior;
+    r->d_sync_us = diou > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)diou;
+}
+
+static void ip_export_csv(void) {
+    if (!s_ip_rows || !s_ip_count) return;
+    FILE *fp = fopen("ux0:data/opensk/bench_intro_frames.csv", "wb");
+    if (!fp) { OSK_LOGW("intro_prof: failed to open bench_intro_frames.csv"); return; }
+    static char io_buf[65536];
+    setvbuf(fp, io_buf, _IOFBF, sizeof io_buf);
+    fprintf(fp,
+            "frame,t_ms,raw_us,prof_us,cpu_us,mq101,mq101da,mq102,cell,px,py,pz,in_play,trans,d_flips,flip_late_us,gpu_busy,"
+            "sim_us,gfx_us,z_game,z_world,z_grass,z_actors,z_combat,z_items,z_particles,z_audio,z_quest,z_physics,z_magic,z_env,"
+            "z_rt_wait,z_rt_idle,z_stream,z_res,rt_busy_us,rt_wait_us,submit_us,prep_us,sort_us,draw_us,"
+            "shadow_us,shadow_draws,shadow_tris,wait_begin_us,wait_end_us,stall_us,max_chunk_us,"
+            "draws,tris,skin_draws,inst_draws,pl_draws,plv_draws,ptc_draws,ptc_drawn,"
+            "gov_culled,gov_cull_x10,gov_budget_x10,d_progs,d_sync_reads,d_sync_us\n");
+    for (u32 i = 0; i < s_ip_count; i++) {
+        const IntroFrameRow *r = &s_ip_rows[i];
+        fprintf(fp,
+                "%u,%u,%u,%u,%u,%d,%d,%d,%x,%d,%d,%d,%u,%u,%u,%d,%u,"
+                "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,"
+                "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,"
+                "%u,%u,%u,%u,%u,%u,%u,"
+                "%u,%u,%u,%u,%u,%u,%u,%u,"
+                "%u,%u,%u,%u,%u,%u\n",
+                (unsigned)r->frame, (unsigned)r->t_ms, (unsigned)r->raw_us, (unsigned)r->prof_us, (unsigned)r->cpu_us,
+                (int)r->mq101, (int)r->mq101da, (int)r->mq102, (unsigned)r->cell, (int)r->px, (int)r->py, (int)r->pz,
+                (unsigned)r->in_play, (unsigned)r->transition, (unsigned)r->d_flips, (int)r->flip_late_us, (unsigned)r->gpu_busy,
+                (unsigned)r->sim_us, (unsigned)r->gfx_us,
+                (unsigned)r->z10_game * 10u, (unsigned)r->z10_world * 10u, (unsigned)r->z10_grass * 10u,
+                (unsigned)r->z10_actors * 10u, (unsigned)r->z10_combat * 10u, (unsigned)r->z10_items * 10u,
+                (unsigned)r->z10_particles * 10u, (unsigned)r->z10_audio * 10u, (unsigned)r->z10_quest * 10u,
+                (unsigned)r->z10_physics * 10u, (unsigned)r->z10_magic * 10u, (unsigned)r->z10_env * 10u,
+                (unsigned)r->z10_rt_wait * 10u, (unsigned)r->z10_rt_idle * 10u, (unsigned)r->z10_stream * 10u,
+                (unsigned)r->z10_res * 10u,
+                (unsigned)r->rt_busy_us, (unsigned)r->rt_wait_us,
+                (unsigned)r->submit_us, (unsigned)r->prep_us, (unsigned)r->sort_us, (unsigned)r->draw_us,
+                (unsigned)r->shadow_us, (unsigned)r->shadow_draws, (unsigned)r->shadow_tris,
+                (unsigned)r->wait_begin_us, (unsigned)r->wait_end_us, (unsigned)r->stall_us, (unsigned)r->max_chunk_us,
+                (unsigned)r->draws, (unsigned)r->tris, (unsigned)r->skin_draws, (unsigned)r->inst_draws,
+                (unsigned)r->pl_draws, (unsigned)r->plv_draws, (unsigned)r->ptc_draws, (unsigned)r->ptc_drawn,
+                (unsigned)r->gov_culled, (unsigned)r->gov_cull_x10, (unsigned)r->gov_budget_x10,
+                (unsigned)r->d_progs, (unsigned)r->d_sync_reads, (unsigned)r->d_sync_us);
+    }
+    fclose(fp);
+    OSK_LOGI("intro_prof: exported %u rows -> bench_intro_frames.csv", (unsigned)s_ip_count);
+}
+
 /* Zero-allocation per-frame wall-clock frametime histogram for live MQ101 intro benchmarks:
  * records both the cart cutscene (stage < 75) and post-cutscene gameplay (stage >= 75: Alduin attack,
  * Helgen escape, Helgen Keep, cave exit, walk to Riverwood). */
@@ -278,8 +457,8 @@ static void ib_dump(const char *tag, const IntroStats *s) {
              (double)s->max_ms, (unsigned)s->hitches25, (unsigned)s->hitches33);
 }
 
-static void ib_write_json(int mq101, int mq102, f32 elapsed_s) {
-    FILE *fp = fopen("ux0:data/opensk/intro_bench_summary.json", "w");
+static void ib_write_json_to(const char *path, int mq101, int mq102, f32 elapsed_s) {
+    FILE *fp = fopen(path, "w");
     if (!fp) return;
     f32 c_avg = s_ib_cut.frames ? (f32)(s_ib_cut.sum_ms / (double)s_ib_cut.frames) : 0.f;
     f32 p_avg = s_ib_post.frames ? (f32)(s_ib_post.sum_ms / (double)s_ib_post.frames) : 0.f;
@@ -288,10 +467,11 @@ static void ib_write_json(int mq101, int mq102, f32 elapsed_s) {
             "  \"mq101_stage\": %d,\n"
             "  \"mq102_stage\": %d,\n"
             "  \"elapsed_s\": %.1f,\n"
+            "  \"csv_rows\": %u,\n"
             "  \"cutscene\": {\"frames\": %u, \"avg_ms\": %.2f, \"fps\": %.1f, \"p50_ms\": %.1f, \"p95_ms\": %.1f, \"p99_ms\": %.1f, \"max_ms\": %.1f, \"hitches25\": %u, \"hitches33\": %u},\n"
             "  \"post_cutscene\": {\"frames\": %u, \"avg_ms\": %.2f, \"fps\": %.1f, \"p50_ms\": %.1f, \"p95_ms\": %.1f, \"p99_ms\": %.1f, \"max_ms\": %.1f, \"hitches25\": %u, \"hitches33\": %u}\n"
             "}\n",
-            mq101, mq102, (double)elapsed_s,
+            mq101, mq102, (double)elapsed_s, (unsigned)s_ip_count,
             (unsigned)s_ib_cut.frames, (double)c_avg, c_avg > 0.f ? (double)(1000.f / c_avg) : 0.0,
             (double)ib_pct(&s_ib_cut, 0.50f), (double)ib_pct(&s_ib_cut, 0.95f), (double)ib_pct(&s_ib_cut, 0.99f),
             (double)s_ib_cut.max_ms, (unsigned)s_ib_cut.hitches25, (unsigned)s_ib_cut.hitches33,
@@ -299,6 +479,11 @@ static void ib_write_json(int mq101, int mq102, f32 elapsed_s) {
             (double)ib_pct(&s_ib_post, 0.50f), (double)ib_pct(&s_ib_post, 0.95f), (double)ib_pct(&s_ib_post, 0.99f),
             (double)s_ib_post.max_ms, (unsigned)s_ib_post.hitches25, (unsigned)s_ib_post.hitches33);
     fclose(fp);
+}
+
+static void ib_write_json(int mq101, int mq102, f32 elapsed_s) {
+    ib_write_json_to("ux0:data/opensk/intro_bench_summary.json", mq101, mq102, elapsed_s);
+    ib_write_json_to("ux0:data/opensk/bench_intro_summary.json", mq101, mq102, elapsed_s);
 }
 
 /* Returns 1 while the race menu owns the pad (and the screen). */
@@ -970,7 +1155,9 @@ static void env_load(void) {
 static struct {
     int had_route, routes_done, auto_exit, done;
     int intro, intro_done; /* intro.txt: finished after intro_s seconds (first number in the file, default 600) */
-    f32 intro_s, intro_t;
+    int intro_stop_keep, intro_save_keep, intro_load_keep, intro_load_ready;
+    int intro_to_road, intro_save_exit, intro_load_exit;
+    f32 intro_s, intro_t, intro_keep_t, intro_exit_t;
 } AUTO;
 
 /* Unattended runs (autoexit.txt): a watchdog thread forces a core dump when the main loop stops advancing for
@@ -1475,16 +1662,40 @@ int main(void) {
     const int gm = menus_demo ? 0 : osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
     const int intro_test = s_intro_test = !menus_demo && file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
+        osk_file_mark_game_thread();
         FILE *t = fopen("ux0:data/opensk/intro.txt", "r");
         float secs = 0.f;
+        char opts[128] = "";
         if (t) {
-            if (fscanf(t, "%f", &secs) != 1) secs = 0.f;
+            if (fgets(opts, sizeof opts, t)) {
+                if (sscanf(opts, "%f", &secs) != 1) secs = 0.f;
+                if (strstr(opts, "stop_keep")) AUTO.intro_stop_keep = 1;
+                if (strstr(opts, "save_keep")) AUTO.intro_save_keep = 1;
+                if (strstr(opts, "load_keep")) AUTO.intro_load_keep = 1;
+                if (strstr(opts, "to_road")) AUTO.intro_to_road = 1;
+                if (strstr(opts, "save_exit")) AUTO.intro_save_exit = 1;
+                if (strstr(opts, "load_exit")) AUTO.intro_load_exit = 1;
+            }
             fclose(t);
         }
         AUTO.intro = 1;
         AUTO.intro_s = secs >= 10.f ? secs : 600.f;
-        OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s", (double)AUTO.intro_s);
+        AUTO.intro_load_ready = !AUTO.intro_load_keep && !AUTO.intro_load_exit;
+        OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s (stop_keep=%d save_keep=%d load_keep=%d to_road=%d save_exit=%d load_exit=%d)",
+                 (double)AUTO.intro_s, AUTO.intro_stop_keep, AUTO.intro_save_keep, AUTO.intro_load_keep,
+                 AUTO.intro_to_road, AUTO.intro_save_exit, AUTO.intro_load_exit);
         osk_app_new_game(1);
+        if ((AUTO.intro_load_keep || AUTO.intro_load_exit) && S.img) {
+            const char *sfile = AUTO.intro_load_exit ? SAVE_DIR_TEST "intro_exit.oss" : SAVE_DIR_TEST "intro_keep.oss";
+            s64 n = osk_save_read_file(sfile, S.img, IMG_CAP);
+            if (n > 0 && apply_image(S.img, (u32)n, AUTO.intro_load_exit ? "INTRO_EXIT" : "INTRO_KEEP"))
+                OSK_LOGI("intro: loaded %s (%u bytes)", sfile, (unsigned)n);
+            else {
+                OSK_LOGW("intro: failed to load %s (n=%d)", sfile, (int)n);
+                AUTO.intro_load_ready = 1;
+            }
+        }
+        ip_init();
         if ((t = fopen("ux0:data/opensk/bot.txt", "r"))) { /* "1", or "2" with Ralof; then where he waits: "2 x y range seconds" */
             char say[96] = "";
             if (fgets(say, sizeof say, t)) {
@@ -1566,7 +1777,8 @@ int main(void) {
     }
     for (;;) {
         u64 now = osk_time_us();
-        const f32 raw_ms = (f32)(now - last) * 1e-3f;
+        const u32 raw_us = (u32)(now - last);
+        const f32 raw_ms = (f32)raw_us * 1e-3f;
         f32 dt = raw_ms * 1e-3f;
         last = now;
         { /* T-M3 40 fps pacing: flips alternate 33.3 / 16.7 ms, so the measured frame time alternates too (shifted by
@@ -1603,28 +1815,70 @@ int main(void) {
 
         OskInput in;
         osk_input_poll(&in);
+        int ip_in_play = 0, ip_mq101 = 0, ip_mq101da = 0, ip_mq102 = 0;
         if (intro_test) { /* placeholder race menu: accept after 5 s; record cutscene & post-cutscene frametimes */
             const OskAppRaceMenu *rm = osk_app_race_menu();
             race_open_s = rm && rm->open ? race_open_s + dt : 0.f;
             if (race_open_s > 5.f) osk_app_race_menu_accept();
-            AUTO.intro_t += dt > 0.1f ? 0.1f : dt;
+            if (!AUTO.intro_load_ready && F && F->transition == OSK_APP_TRANSITION_NONE &&
+                ((AUTO.intro_load_keep && F->interior && F->location_form == 0x0005DE24u) ||
+                 (AUTO.intro_load_exit && !F->interior))) {
+                AUTO.intro_load_ready = 1;
+                s_ip_t0_us = osk_time_us();
+                OSK_LOGI("intro: %s ready at frame %u", AUTO.intro_load_exit ? "load_exit" : "load_keep", (unsigned)frame);
+            }
+            if (AUTO.intro_load_ready) AUTO.intro_t += dt > 0.1f ? 0.1f : dt;
             if (osk_quest_app_sys()) {
-                const int mq101 = osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu);
-                const int mq102 = osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du);
-                const int in_play = frame > 30u && !RM.open && (!rm || !rm->open) &&
-                                    (!F || F->transition == OSK_APP_TRANSITION_NONE);
-                if (in_play) ib_add(mq101 >= 75 ? &s_ib_post : &s_ib_cut, raw_ms);
-                if (!AUTO.intro_done && (AUTO.intro_t >= AUTO.intro_s || mq101 >= 1000 || mq102 >= 10)) {
+                ip_mq101 = osk_quest_get_stage(osk_quest_app_sys(), 0x0003372Bu);
+                ip_mq101da = osk_quest_get_stage(osk_quest_app_sys(), 0x000D0593u);
+                ip_mq102 = osk_quest_get_stage(osk_quest_app_sys(), 0x0004E50Du);
+                ip_in_play = AUTO.intro_load_ready && frame > 30u && !RM.open && (!rm || !rm->open) &&
+                             (!F || F->transition == OSK_APP_TRANSITION_NONE);
+                if (ip_in_play) ib_add(ip_mq101 >= 75 ? &s_ib_post : &s_ib_cut, raw_ms);
+                if (AUTO.intro_stop_keep && F && F->interior && F->location_form == 0x0005DE24u &&
+                    F->transition == OSK_APP_TRANSITION_NONE)
+                    AUTO.intro_keep_t += dt > 0.1f ? 0.1f : dt;
+                if (AUTO.intro_to_road && F && !F->interior && F->transition == OSK_APP_TRANSITION_NONE && ip_mq102 >= 10)
+                    AUTO.intro_exit_t += dt > 0.1f ? 0.1f : dt;
+                const int road_reached = AUTO.intro_to_road && F && !F->interior && ip_mq102 >= 10 &&
+                                         (F->player_pos[1] > -68000.f || ip_mq102 >= 20 || AUTO.intro_exit_t >= 90.f);
+                const int mq_stop = AUTO.intro_to_road ? road_reached : (ip_mq101 >= 1000 || ip_mq102 >= 10);
+                if (!AUTO.intro_done && AUTO.intro_load_ready &&
+                    (AUTO.intro_t >= AUTO.intro_s || mq_stop ||
+                     (AUTO.intro_stop_keep && AUTO.intro_keep_t >= 15.f))) {
                     AUTO.intro_done = 1;
-                    OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
-                             (unsigned)frame, mq101, mq102);
+                    OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d pos (%.0f %.0f %.0f)",
+                             (double)AUTO.intro_t, (unsigned)frame, ip_mq101, ip_mq102,
+                             F ? (double)F->player_pos[0] : 0.0, F ? (double)F->player_pos[1] : 0.0,
+                             F ? (double)F->player_pos[2] : 0.0);
                     ib_dump("cutscene", &s_ib_cut);
                     ib_dump("post_cutscene", &s_ib_post);
-                    ib_write_json(mq101, mq102, AUTO.intro_t);
+                    ip_export_csv();
+                    ib_write_json(ip_mq101, ip_mq102, AUTO.intro_t);
+                    if ((AUTO.intro_save_keep || AUTO.intro_save_exit) && S.img) {
+                        osk_gfx_rt_sync();
+                        const char *sfile = AUTO.intro_save_exit ? SAVE_DIR_TEST "intro_exit.oss" : SAVE_DIR_TEST "intro_keep.oss";
+                        OskSaveMeta sm;
+                        memset(&sm, 0, sizeof sm);
+                        sm.label = AUTO.intro_save_exit ? "INTRO_EXIT" : "INTRO_KEEP";
+                        sm.name = "Prisoner";
+                        sm.race = 0x13746u;
+                        sm.level = 1;
+                        u32 sn = osk_app_save_state(S.img, IMG_CAP, &sm, map_extra, NULL);
+                        if (sn) {
+                            FILE *sfp = fopen(sfile, "wb");
+                            if (sfp) {
+                                fwrite(S.img, 1, sn, sfp);
+                                fclose(sfp);
+                                OSK_LOGI("intro: saved %s (%u bytes)", sfile, (unsigned)sn);
+                            }
+                        }
+                    }
                 }
                 if (frame % 600u == 0) {
-                    OSK_LOGI("intro: frame %u MQ101 stage %d MQ102 stage %d", (unsigned)frame, mq101, mq102);
-                    ib_dump(mq101 >= 75 ? "post_cutscene" : "cutscene", mq101 >= 75 ? &s_ib_post : &s_ib_cut);
+                    OSK_LOGI("intro: frame %u MQ101 stage %d MQ101DA %d MQ102 stage %d cell %08x", (unsigned)frame,
+                             ip_mq101, ip_mq101da, ip_mq102, (unsigned)(F && F->interior ? F->location_form : 0u));
+                    ib_dump(ip_mq101 >= 75 ? "post_cutscene" : "cutscene", ip_mq101 >= 75 ? &s_ib_post : &s_ib_cut);
                 }
             }
         }
@@ -1660,15 +1914,19 @@ int main(void) {
         }
         handle_io();
         osk_ui_tick_status(dt > 0.1f ? 0.1f : dt);
-        if (!route_owns_input && !quiet && !CAP.on && S.played && F && F->transition == OSK_APP_TRANSITION_NONE) {
+        /* Fire load-door/travel autosaves during FADE_IN (cell already loaded, screen still black -> zero arrival hitch). */
+        if (!route_owns_input && !quiet && !CAP.on && S.played && F &&
+            (F->transition == OSK_APP_TRANSITION_NONE || F->transition == OSK_APP_TRANSITION_FADE_IN)) {
             const OskUiScreen sc_now = osk_ui_screen();
             {
                 const OskAppCombatInfo *ci = osk_app_combat_info();
                 osk_save_autosave_set_player((int)ci->in_combat, ci->av_max[0] > 0.f ? ci->av[0] / ci->av_max[0] : 1.f);
             }
-            osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
-                sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
-                sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
+            if (F->transition == OSK_APP_TRANSITION_NONE) {
+                osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
+                    sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
+                    sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
+            }
             int auto_slot = -1;
             OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
             if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead() &&
@@ -2001,6 +2259,8 @@ int main(void) {
         if (gm) osk_gpu_matrix_post();
         OSK_ZONE_END();
         osk_prof_frame_end();
+        if (intro_test && AUTO.intro_load_ready && !AUTO.intro_done)
+            ip_record(frame, raw_us, F, ip_in_play, ip_mq101, ip_mq101da, ip_mq102);
         if (RM.shots) { /* T-CHARGEN tour screenshot of the frame just drawn */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/rm_shot_%02u.bmp", (unsigned)RM.step);

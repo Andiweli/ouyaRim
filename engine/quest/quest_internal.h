@@ -447,6 +447,7 @@ struct OskQuestSys {
     /* T-QUEST */
     AiActor ai[OSK_Q_AI_MAX];
     u32 ai_ref[OSK_Q_AI_MAX]; /* ai[].ref, close together: looked through many times a frame */
+    u8 ai_hash[256];          /* O(1) open-address map ref -> ai[] slot + 1 (0 = empty) */
     f32 ai_scan_t;
     u32 ai_rr;               /* round-robin cursor for time slicing */
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
@@ -484,7 +485,7 @@ struct OskQuestSys {
         f32 pos[3], rot[3];        /* smoothed cart origin + REFR rotation (pitch, roll, yaw) */
         f32 wheel_z[2];            /* last grounded front/rear axle Z (avoids path_z fallback on slopes) */
         f32 zv, rv[3];             /* spring velocities: height, rotation */
-        u8 settled, row, frozen, horse_moving; /* settled 0: snap springs; frozen: Motion_Keyframed/Fixed */
+        u8 settled, row, frozen, horse_moving, parked_div; /* settled 0: snap springs; frozen: Motion_Keyframed/Fixed */
         f32 lie[3][2];             /* the ground under each row's left and right wheel, above the path's height there */
         f32 trail[OSK_Q_TRAIL][3]; /* the horse's walked path (ring, >= 16 units apart); both axles roll along it */
         u32 trail_n, trail_head;
@@ -563,6 +564,10 @@ struct OskQuestSys {
     u32 player_was_world, player_was_cell;
     u8 player_seen, player_new_space; /* player_was is set; the player came into another space with this update */
     f32 last_dt, body_t;    /* the last update's seconds; until the next look for bodies */
+    /* Cached FLST form IDs actively registered via AddInventoryEventFilter (avoids O(all FLSTs) scan per item!). */
+    u32 invfilt_flst[64];
+    u32 invfilt_flst_n;
+    u8 invfilt_flst_dirty, invfilt_flst_full;
     u8 sm_quest_start;      /* the story tree has an event node for quest starts ('QSTR') */
     u8 sm_quest_busy;
     u32 talking; /* who the player talks to */

@@ -18,6 +18,8 @@ int app_chargen_body(u64 *meshes, u32 *count, u32 cap, u32 covered);
 void app_chargen_worn_begin(void);
 u64 app_chargen_worn(const char *path, u64 key);
 void app_chargen_worn_end(void);
+/* Returns 1 when an async worn-mesh build completed and equipment should refresh (0 disk IO). */
+int app_chargen_worn_pump(void);
 u32 app_chargen_revision(void);
 void app_chargen_save(OskSaveWriter *w);
 void app_chargen_load(const OskSaveImage *img); /* absent chunk = no look (default body) */

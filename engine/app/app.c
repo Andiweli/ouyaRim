@@ -6218,13 +6218,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++;
             continue;
         }
-        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && (osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id)))
+        const int ignore_cbt = osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id);
+        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ignore_cbt)
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)
             cb_calm(c->ref_id); /* on the player's side now */
         /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
         const f32 sight = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
-        if (alive && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
+        if (alive && !ignore_cbt && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
             const f32 range = qs ? osk_quest_actor_aggro_range(qs, c->ref_id, CB.caps[i].id, sight) : 0.f;
             if (range > 0.f) c->flags |= OSK_CBT_F_HOSTILE;
@@ -8905,14 +8906,14 @@ static u32 q3_world_acti(void *user, u32 world, u32 cell, const f32 pos[3], f32 
                 pos[1] + radius < cy0 || pos[1] - radius > cy0 + 4608.f)
                 continue;
         }
-        const WactiCellCache *ce = wacti_cell_get(c, qs, agen);
-        const u32 lim = ce->overflow ? c->ref_count : (u32)ce->ntotal;
-        for (u32 it = 0; it < lim; it++) {
-            const u32 ri = ce->overflow ? it : (u32)ce->idx[it];
-            const OskCellRef *rf = &c->refs[ri];
-            const f32 dx = rf->pos[0] - pos[0], dy = rf->pos[1] - pos[1], dz = rf->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > r2) continue;
-            if (ce->overflow) {
+    const WactiCellCache *ce = wacti_cell_get(c, qs, agen);
+    const u32 lim = ce->overflow ? c->ref_count : (u32)ce->ntotal;
+    for (u32 it = 0; it < lim; it++) {
+        const u32 ri = ce->overflow ? it : (u32)ce->idx[it];
+        const OskCellRef *rf = &c->refs[ri];
+        const f32 dx = rf->pos[0] - pos[0], dy = rf->pos[1] - pos[1], dz = rf->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > r2) continue;
+        if (ce->overflow) {
                 if (rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA)) continue;
                 /* what is no activator (a movable static, a static) only when a script or destruction data hangs on it */
                 if (!(rf->flags & OSK_REFF_ACTIVATOR) && !osk_quest_hears_hit(qs, rf->form_id, rf->base_form_id)) continue;
@@ -11340,6 +11341,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const u32 n = osk_loot_unlist();
         if (n) OSK_LOGI("items: %u levelled lists in the saved bags became what they give (level %u)", (unsigned)n, (unsigned)osk_loot_level());
     }
+    if (app_chargen_worn_pump()) IT.equip_rev = 0;
     if (osk_inv_equip_revision() != IT.equip_rev) items_apply_equipment();
     f32 d[3] = {0.f, 0.f, 0.f};
     osk_inv_effects_tick(dt, d);
@@ -12559,7 +12561,9 @@ static void bot_frame(f32 dt) {
         osk_quest_get_stage(qs, 0x0003372Bu) >= 900 && dx * dx + dy * dy < 300.f * 300.f) return; /* behind his guide */
     if (dx * dx + dy * dy < 130.f * 130.f) { /* there: a door opens */
         A.camera.yaw = atan2f(dx, dy);
-        A.camera.pitch = atan2f(BOT.t.pos[2] + 20.f - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
+        /* Sweep aim height if a tall door's origin lies below the floor/ramp (e.g. cave exit archway 00091608). */
+        const f32 dz_off = BOT.t.door && BOT.there >= 2.f ? 128.f : BOT.t.door && BOT.there >= 1.f ? 72.f : 20.f;
+        A.camera.pitch = atan2f(BOT.t.pos[2] + dz_off - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
         aim = 1;
         if (BOT.act_t <= 0.f) BOT.act_t = 1.f, s_bot_press = !osk_app_activate() && !activation_off();
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
@@ -12816,6 +12820,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     } else if (DR.phase != OSK_APP_TRANSITION_NONE) {
         osk_render_sync();
         osk_world_render_idle();
+    } else {
+        osk_res_set_defer_gpu(1); /* defer cell-unload GPU frees past osk_render_sync() so game thread never stalls on RT */
     }
 
     OSK_ZONE_BEGIN("game");
@@ -13053,22 +13059,31 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.shadow_caster_capacity = 0;
     F->draws.shadow_static_count = 0;
     F->draws.shadow_dynamic_near = (u8)(QG.riding != 0);
+    F->draws.shadow_has_static = 0;
     shadow_view(&F->view);
-    if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f
+    u32 wsh = 0u;
+    if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f) {
 #ifdef __vita__
-        && osk_gfx_shadow_wants_casters()
+        const int sw = osk_gfx_shadow_wants_casters();
+        if (sw & OSK_SH_WANT_MOVERS) wsh |= OSK_WORLD_SH_MOVERS;
+        if (sw & OSK_SH_WANT_STATIC) wsh |= OSK_WORLD_SH_STATIC;
+#else
+        wsh = OSK_WORLD_SH_MOVERS | OSK_WORLD_SH_STATIC;
 #endif
-    ) {
-        const u32 sh_cap = 3072u;
+    }
+    osk_actors_set_shadow_want((wsh & OSK_WORLD_SH_MOVERS) != 0);
+    if (wsh) {
+        const u32 sh_cap = (wsh & OSK_WORLD_SH_STATIC) ? 3072u : 512u;
         F->draws.shadow_casters = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * sh_cap, 16);
         F->draws.shadow_caster_capacity = F->draws.shadow_casters ? sh_cap : 0;
+        F->draws.shadow_has_static = (u8)((wsh & OSK_WORLD_SH_STATIC) != 0);
     }
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     phys_frame(dt);      /* loose things: shoved, thrown, fallen */
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior); /* update BEFORE build_draws so draws read current sunmap */
     osk_world_build_draws(&F->view, &F->draws);
-    if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, F->view.shadow_radius, &F->draws);
+    if (F->draws.shadow_casters) osk_world_build_shadow_casters_ex(&F->view, F->view.shadow_radius, &F->draws, wsh);
     fill_point_lights(&F->view, dt); /* after build_draws so interior rooms_update() runs once per frame */
 #ifndef __vita__
     apply_fade(&F->view, fmaxf(DR.fade, QG.fade)); /* tools: no overlay pass. The Vita draws F->fade as a black overlay */
@@ -13100,6 +13115,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         OSK_ZONE_BEGIN("rt_wait");
         osk_render_sync();
         OSK_ZONE_END();
+        osk_res_set_defer_gpu(0);
         osk_world_render_idle();
         OSK_ZONE_BEGIN("rt_idle"); /* T-RTIDLE */
         osk_world_idle_update();

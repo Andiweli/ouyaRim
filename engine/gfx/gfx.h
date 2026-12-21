@@ -255,9 +255,11 @@ void osk_gfx_decal_update(f32 dt);
 void osk_gfx_set_water_types(const OskWaterHeader *table);
 
 /* Real-time directional shadow map + dynamic Skyrim-style macro sun-visibility map. */
+#define OSK_SH_WANT_MOVERS 1
+#define OSK_SH_WANT_STATIC 2
 void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span, f32 strength, u32 gen);
 void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list);
-int osk_gfx_shadow_wants_casters(void);
+int osk_gfx_shadow_wants_casters(void); /* bitmask: OSK_SH_WANT_MOVERS | OSK_SH_WANT_STATIC */
 void osk_gfx_set_shadow_quality(u32 quality);
 
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and

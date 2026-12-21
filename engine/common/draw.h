@@ -124,6 +124,7 @@ typedef struct OskDrawList {
     u32 shadow_static_count;     /* the first this many stand still (placed refs, cell batches): drawn into the cached layer
                                   * of the shadow map; the rest (moved props, doors, people) anew with every update */
     u8 shadow_dynamic_near;      /* 1 = moving cart/vehicle near camera -> 0-lag same-frame shadow update */
+    u8 shadow_has_static;        /* 1 = shadow_casters[0..shadow_static_count) holds fresh static casters this frame */
 } OskDrawList;
 
 #ifdef OSK_MANY_LIGHTS

@@ -582,6 +582,9 @@ static f32 wrap_pi(f32 a) {
     return a;
 }
 
+static int s_shadow_want = 1;
+void osk_actors_set_shadow_want(int want) { s_shadow_want = want != 0; }
+
 /* actors scripts made (PlaceActorAtMe): placements of their own */
 #define MAX_DYNAMIC 32
 static struct { u32 ref; OskRecActorRef row; } g_dyn[MAX_DYNAMIC];
@@ -4857,8 +4860,9 @@ static void anim_job(void *arg) {
             static int timed = -1;
             if (timed < 0) timed = getenv("OSK_RAG_TRACE") != NULL;
             const u64 rt0 = timed ? osk_time_us() : 0;
+            const f32 rdt = a->rag_placed ? (1.f / 30.f) : (!a->visible && a->dist > 1200.f ? G.dt * 2.f : G.dt);
             for (u32 n = a->rag_placed ? RAG_RUSH_STEPS : 1; n && a->rag == RAG_FALLS; n--)
-                if (osk_ragdoll_step(r, G.col, a->rag_placed ? 1.f / 30.f : G.dt)) a->rag = RAG_LANDED;
+                if (osk_ragdoll_step(r, G.col, rdt)) a->rag = RAG_LANDED;
             if (timed) {
                 const u32 us = (u32)(osk_time_us() - rt0);
                 r->st.us += us, r->st.steps++;
@@ -6326,8 +6330,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                               * a dragon circling behind the player, a wolf pack approaching from behind) */
             a->last_anim_frame = G.frame;
         } else if (a->shadow_near) {
-            /* Offscreen shadow-only actors animate at shadow cadence (~15 Hz) -> saves ~1.5 ms CPU in Helgen! */
-            if (((G.frame + i) & 3u) == 0) {
+            /* Offscreen shadow-only actors animate staggered at ~7.5 Hz (matching 10 Hz mover shadow cadence). */
+            if (((G.frame + i) & 7u) == 0) {
                 a->anim_due = 1;
                 a->last_anim_frame = G.frame;
             }
@@ -6337,9 +6341,22 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         if (G.rag_data && !G.sets[a->set].rag_res && G.sets[a->set].ok) rag_set(&G.sets[a->set]); /* (main thread) */
         /* (a body that was dead when it got here has no pose yet: its death clip's last frame, once; it was never drawn) */
-        if (a->rag) a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
-        /* residency + palette memory for this frame */
-        const int drawn = draw_vis || a->shadow_near;
+        if (a->rag) {
+            if (a->rag == RAG_FALLS && !a->rag_placed && !a->visible && a->dist > 1200.f)
+                a->anim_due = !a->model_valid || (((G.frame + i) & 1u) == 0);
+            else
+                a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
+        } else if (draw_vis && a->model_valid && a->bound[3] > 0.f &&
+                   !(a->q_dir == 2 && a->qi_slot >= 0 && cart_exit(G.sets[a->set].qidle[a->qi_slot].key))) {
+            /* Frustum-cull offscreen actors (including seated cart riders behind the camera, while keeping
+             * mid-exit cart animations exempt so exiting riders never flicker during the cart-to-ground move).
+             * Set draw_culled (not visible) so AI visibility stays decoupled from draw culling. */
+            f32 w[12];
+            actor_world(a, w);
+            if (!box_visible(v, w, a->bound, a->box)) a->draw_culled = 1;
+        }
+        /* residency + palette memory for this frame (skip offscreen shadow-only palettes on non-shadow frames!) */
+        const int drawn = (a->visible && !a->draw_culled) || (a->shadow_near && s_shadow_want);
         const int touch_now = drawn || (((G.frame + i) & 3u) == 0);
         f32 prio = osk_res_priority(a->dist, a->radius, 427.f, 2.f);
         if (touch_now) {
@@ -6374,25 +6391,30 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
     }
     st->separated = actors_separate(col, dt);
-    /* animation + palettes: separate heavy full-animation actors from lightweight cache-hit palette copies
-     * and interleave both evenly across nj batches so no single core stalls holding all anim_due actors. */
-    u32 n_anim = 0, n_copy = 0;
-    u16 anim_tmp[MAX_ACTORS], copy_tmp[MAX_ACTORS];
+    /* animation + palettes: separate active ragdolls, full-animation actors, and lightweight cache-hit palette copies,
+     * interleaving each tier evenly across nj batches so no single core stalls holding multiple ragdolls or anim_due actors. */
+    u32 n_rag = 0, n_anim = 0, n_copy = 0;
+    u16 rag_tmp[MAX_RAGS], anim_tmp[MAX_ACTORS], copy_tmp[MAX_ACTORS];
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         if (!G.actor_refs[i]) continue;
         const Actor *a = &G.actors[i];
-        if (a->anim_due) anim_tmp[n_anim++] = (u16)i;
-        else if (((a->visible && !a->draw_culled) || a->shadow_near) && a->model_valid) copy_tmp[n_copy++] = (u16)i;
+        if (a->anim_due) {
+            if (a->rag == RAG_FALLS && n_rag < MAX_RAGS) rag_tmp[n_rag++] = (u16)i;
+            else anim_tmp[n_anim++] = (u16)i;
+        } else if (((a->visible && !a->draw_culled) || (a->shadow_near && s_shadow_want)) && a->model_valid) {
+            copy_tmp[n_copy++] = (u16)i;
+        }
     }
-    const u32 nwork = n_anim + n_copy;
+    const u32 total_work = n_rag + n_anim + n_copy;
     u32 nj = G.cfg.jobs_per_update ? G.cfg.jobs_per_update : 1;
-    if (nj > nwork) nj = nwork ? nwork : 1;
+    if (nj > total_work) nj = total_work ? total_work : 1;
     const int use_jobs = G.cfg.jobs_per_update && nj > 1;
     OskJobCounter counter;
     atomic_init(&counter.pending, 0);
     u32 cursor = 0;
     for (u32 j = 0; j < nj; j++) {
         G.batches[j].first = cursor;
+        for (u32 k = j; k < n_rag; k += nj) G.anim_list[cursor++] = rag_tmp[k];
         for (u32 k = j; k < n_anim; k += nj) G.anim_list[cursor++] = anim_tmp[k];
         for (u32 k = j; k < n_copy; k += nj) G.anim_list[cursor++] = copy_tmp[k];
         G.batches[j].count = cursor - G.batches[j].first;

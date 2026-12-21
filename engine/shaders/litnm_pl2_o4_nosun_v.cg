@@ -1,0 +1,6 @@
+/* litnm_pl2_o4_nosun_v.cg - zero-sun 4-omni-light normal-mapped vertex shader (interiors). */
+#define OSK_PL2 1
+#define OSK_PL_OMNI 1
+#define OSK_NO_SHADOW 1
+#define OSK_NO_SUN 1
+#include "inc_litnm_vert.cg"

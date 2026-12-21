@@ -256,6 +256,9 @@ void osk_res_set_actor_lod_pak(const struct OskPak *pak);
 
 /* Per-frame: rebinding, dependency waits, eviction and request issue. Call after osk_stream_pump. */
 void osk_res_update(void);
+/* Defers GPU cancel/destroy calls triggered by osk_res_release() until osk_res_set_defer_gpu(0) (after osk_render_sync)
+ * or osk_res_update(), preventing mid-frame render-thread stalls during parallel game-thread world/cell unloads. */
+void osk_res_set_defer_gpu(int on);
 /* T-WORLD: frees every cached (unreferenced, resident) mesh, terrain and texture at once; returns how many. Called on
  * an exterior worldspace switch: the old world's cache is mostly useless there, and evicting it piecemeal under
  * the budget leaves the GPU pools fragmented (EMULATOR: 12.8 MB CDRAM free, largest block 472 KB, 99 failed
