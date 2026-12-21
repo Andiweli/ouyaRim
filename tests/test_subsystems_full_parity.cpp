@@ -469,8 +469,12 @@ static void combat() {
     osk_av_regen(&v, 0, 1, &g);
     NEAR(v.cur[0], 51.4, 1e-3); NEAR(v.cur[1], 56, 1e-3); NEAR(v.cur[2], 60, 1e-3);
     for (int i = 0; i < 3; i++) v.cur[i] = 50;
+    osk_av_regen(&v, 1, 1, &g); // an actor without PCHealRateCombat (CombatHealthRegenMult 0) does not mend in a fight
+    NEAR(v.cur[0], 50, 1e-3); NEAR(v.cur[1], 50 + 6 * .33, 1e-3); NEAR(v.cur[2], 50 + 10 * .35, 1e-3);
+    v.cur[0] = 50;
+    osk_av_set_combat_health_regen(&v, .7f); // the player's ability
     osk_av_regen(&v, 1, 1, &g);
-    NEAR(v.cur[0], 50 + 1.4 * .7, 1e-3); NEAR(v.cur[1], 50 + 6 * .33, 1e-3); NEAR(v.cur[2], 50 + 10 * .35, 1e-3);
+    NEAR(v.cur[0], 50 + 1.4 * .7, 1e-3);
     // brawl: fists only
     OskBrawl b{};
     OskActorValues me, foe;
@@ -935,8 +939,8 @@ static void player_combat() {
     int power = 0, powered = 0;
     for (int i = 0; i < 40; i++) { tick(pc, i < 20 ? set.btn_attack : 0, 1); if (osk_pcombat_swing_window(&pc, &power)) powered |= power; }
     CHECK(!powered);
-    // costs: (20 + weight) x stance x the attack
-    for (f32 w : {2.f, 10.f, 27.f}) for (int st = 0; st < 2; st++) NEAR(osk_combat_power_attack_cost_ex(w, 1, st, &g), (20 + w) * (st ? .75 : 1), 1e-3);
+    // costs: (20 + weight) x fPowerAttackStaminaPenalty 2 x stance x the attack
+    for (f32 w : {2.f, 10.f, 27.f}) for (int st = 0; st < 2; st++) NEAR(osk_combat_power_attack_cost_ex(w, 1, st, &g), (20 + w) * 2 * (st ? .75 : 1), 1e-3);
     // bow: a third at least, all of it after 1.67 s
     f32 last = 0;
     for (f32 t = 0; t < 3; t += .05f) { const f32 p = osk_pcombat_bow_power(t, 1); CHECK(p >= last && p >= .35f && p <= 1); last = p; }

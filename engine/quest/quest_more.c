@@ -304,7 +304,13 @@ static int c_public(OskScriptCall *c, void *u) {
     if (k) *k = 0;
     return done(c);
 }
-static int g_fast_travel(OskScriptCall *c, void *u) { place_at(QS(u), OSK_PLAYER_REF, arg_of(QS(u), c, 0)); return done(c); }
+static int g_fast_travel(OskScriptCall *c, void *u) {
+    QS(u)->fast_travelling = 1;
+    place_at(QS(u), OSK_PLAYER_REF, arg_of(QS(u), c, 0));
+    QS(u)->fast_travelling = 0;
+    return done(c);
+}
+int osk_quest_fast_travelling(const OskQuestSys *qs) { return qs && qs->fast_travelling; }
 static int g_controls(OskScriptCall *c, u32 bit, OskQuestSys *qs) { return ret_b(c, !(qs->player_controls & (1u << bit))); }
 static int g_can_move(OskScriptCall *c, void *u) { return g_controls(c, 0, QS(u)); }
 static int g_can_fight(OskScriptCall *c, void *u) { return g_controls(c, 1, QS(u)); }
