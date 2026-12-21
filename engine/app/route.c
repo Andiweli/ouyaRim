@@ -104,6 +104,8 @@ enum {
     /* C2 (additive): eye adaptation exposure k x 1000, the measured screen luma x 1000 (Vita; -1000 on the host, which
      * estimates it from the view) and the point lights in view (OskFrameView.light_set_count): pumping shows here */
     C_EXP_X1000, C_LUMA_X1000, C_VIEW_LIGHTS,
+    /* the particle fill budget of the frame (fx/ptc_budget.h: follows the GPU's headroom between ptc_px and ptc_px_max) */
+    C_PTC_BUDGET,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -127,7 +129,7 @@ static const char *const COLS[C_COUNT] = {
     "lod_cells_streaming", "lod_hole_cells", "lod_range_draws", "lod_range_tris_skipped",
     "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px",
     "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed", "flips_missed", "flip_late_us", "gov_budget_ms",
-    "exposure_x1000", "screen_luma_x1000", "view_lights"};
+    "exposure_x1000", "screen_luma_x1000", "view_lights", "ptc_budget_px"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -711,6 +713,7 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_PTC_DRAWN] = (f32)ps->drawn;
         row[C_PTC_DRAWS] = (f32)ps->draws;
         row[C_PTC_PX] = ps->est_px;
+        row[C_PTC_BUDGET] = ps->budget_px;
     }
 #ifdef __vita__
     const OskRenderStats *g = osk_gfx_stats();

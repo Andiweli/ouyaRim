@@ -73,6 +73,10 @@
 #include "game/stealth.h"
 #include "grass/grass.h"
 #include "fx/particles.h"
+#include "fx/ptc_budget.h"
+#ifdef __vita__
+#include "gfx/gfx.h" /* OskGfxExtraStats.flip_late_us for the particle budget */
+#endif
 #include "magic/magic_fx.h"
 #include "platform/file.h"
 #include "platform/platform.h"
@@ -2121,6 +2125,7 @@ const OskEffPal *osk_app_effect_palettes(u32 *count) {
  * ux0:data/opensk/particles.txt; host env OSK_PARTICLES wins): 0 = off, 1 = on (profile budget), N > 1 = on with a fill
  * budget of N estimated pixels per frame. No file = on when particles.osk is mounted. */
 static void *s_ptc_payload;
+static OskPtcBudget s_ptc_budget; /* the fill budget follows the GPU's headroom (fx/ptc_budget.h; off unless ptc_px_max) */
 
 static s32 particles_switch(void) {
     s32 v = -1;
@@ -2174,6 +2179,7 @@ static void particles_init_from_pak(void) {
     pc.fill_budget_px = A.quality.ptc_px;
     pc.birth_scale = A.quality.ptc_birth;
     if (sw > 1) pc.fill_budget_px = (f32)sw;
+    osk_ptc_budget_init(&s_ptc_budget, pc.fill_budget_px, sw > 1 || pc.fill_budget_px <= 0.f ? 0.f : A.quality.ptc_px_max);
     if (osk_particles_init(&pc, s_ptc_payload, e->size) != OSK_OK) {
         OSK_LOGW("app: particles disabled (invalid payload or no memory)");
         return;
@@ -13091,6 +13097,12 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
     if (!app_paused()) fxe_frame_update(dt, &F->view);
     osk_art_draw(&F->view, &F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
+#ifdef __vita__
+    if (s_ptc_budget.cap > s_ptc_budget.floor) { /* the host has no display: the budget stays at ptc_px */
+        const OskGfxExtraStats *gx = osk_gfx_extra_stats();
+        osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
+    }
+#endif
     osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
 

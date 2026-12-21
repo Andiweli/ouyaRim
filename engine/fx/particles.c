@@ -314,6 +314,8 @@ void osk_particles_set_config(const OskParticlesConfig *c) {
     P.rescan = 1;
 }
 
+void osk_particles_set_fill_budget(f32 px) { P.cfg.fill_budget_px = px; }
+
 /* ---------------------------------------------------------------- candidates */
 static void free_slot(Slot *s) {
     if (s->cand >= 0 && (u32)s->cand < P.ncand && P.cand[s->cand].slots) P.cand[s->cand].slots--;
@@ -1437,6 +1439,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     }
     P.st.draws = added;
     P.st.est_px = px;
+    P.st.budget_px = budget;
     if (!g_osk_render_sync) release_unused();
     P.st.candidates = P.ncand;
     P.st.build_us = (u32)(osk_time_us() - t1);
