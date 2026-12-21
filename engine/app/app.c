@@ -13495,19 +13495,20 @@ static void bot_frame(f32 dt) {
         }
         { /* no nearer for a while inside: a puzzle in the way is solved as a player solves it, a part at a time (Skuldafn's
            * three pillars and the lever before its portcullis, MQ303 160: the run stood at the bars 300 s; a claw door's
-           * rings). Two minutes at most on one puzzle. */
+           * rings). A minute at most on one part (Skuldafn has two puzzles and the rings one after another). */
             static u32 puz;
             static f32 puz_t, use_t;
             f32 pp[3];
             const u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, 3000.f, pp) : 0;
-            if (!next) puz = 0, puz_t = 0.f;
-            else if ((puz_t += 1.f) < 120.f) {
+            if (!next || next != puz) puz_t = 0.f;
+            if (!next) puz = 0;
+            else if ((puz_t += 1.f) < 60.f) {
                 if (next != puz) OSK_LOGI("mq: puzzle: to %08x (%.0f away)", (unsigned)next,
                                           (double)sqrtf((pp[0] - A.player.pos[0]) * (pp[0] - A.player.pos[0]) + (pp[1] - A.player.pos[1]) * (pp[1] - A.player.pos[1])));
                 puz = next;
                 s_mq_nearer_t = 0.f; /* (working at a puzzle is getting on: walking between its parts too) */
-                const f32 px = pp[0] - A.player.pos[0], py = pp[1] - A.player.pos[1];
-                if (px * px + py * py < 220.f * 220.f && fabsf(pp[2] - A.player.pos[2]) < 250.f) {
+                const f32 px = pp[0] - A.player.pos[0], py = pp[1] - A.player.pos[1], pl = sqrtf(px * px + py * py);
+                if (pl < 320.f && fabsf(pp[2] - A.player.pos[2]) < 250.f) { /* (arm's reach of a pillar's face, not its middle) */
                     if ((use_t -= 1.f) <= 0.f) { /* (a turn plays its animation first: a part is busy till then) */
                         use_t = 3.f;
                         OSK_LOGI("mq: puzzle: uses %08x", (unsigned)next);
@@ -13516,7 +13517,10 @@ static void bot_frame(f32 dt) {
                 } else {
                     memset(&BOT.t, 0, sizeof BOT.t);
                     BOT.t.quest = 0x0003372Bu, BOT.t.cell = DR.interior_cell, BOT.t.in_player_space = 1, BOT.have = 1;
-                    memcpy(BOT.t.pos, pp, sizeof pp);
+                    /* to a spot before it on his side: walked to its middle he stood wedged in a pillar, the next 380
+                     * units off out of reach (MQ303 160) */
+                    BOT.t.pos[0] = pp[0] - (pl > 1.f ? px / pl : 0.f) * 200.f, BOT.t.pos[1] = pp[1] - (pl > 1.f ? py / pl : 0.f) * 200.f;
+                    BOT.t.pos[2] = pp[2];
                 }
             }
         }
