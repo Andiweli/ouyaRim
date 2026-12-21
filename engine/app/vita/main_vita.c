@@ -1181,6 +1181,9 @@ static void loadsave_init(void) {
     float delay = 0.f;
     const int n = fscanf(f, "%31s %f", w, &delay);
     fclose(f);
+    /* a save's file name ("mqF.sav") is the intro's load (below), not "the latest": that loaded Helgen's keep 35 s after
+     * the MQ105 save and the main-quest run played the intro over again */
+    if (n >= 1 && !(w[0] >= '0' && w[0] <= '9') && strcmp(w, "latest")) return;
     LS.on = 1;
     LS.slot = n >= 1 && w[0] >= '0' && w[0] <= '9' ? atoi(w) : -1;
     LS.delay = n >= 2 && delay > 0.f ? delay : 20.f;
