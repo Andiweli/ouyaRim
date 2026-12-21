@@ -429,7 +429,9 @@ static void col_reset_terrain(void) {
  * "collision-active" when it is within SCOL_RADIUS cells of the player (interiors: always); its instances
  * are added in one pass once every mesh it uses is resolved (ready or known to have no collision), with
  * the same 3x4 world matrix as rendering, group = world cell id, owner = (cell id << 16) | ref index. */
+#ifndef SCOL_TABLE /* tests shrink it to reach a full table quickly */
 #define SCOL_TABLE 4096u /* open addressing, power of two */
+#endif
 #define SCOL_CELLS 96
 #define SCOL_RADIUS 1
 #define SCOL_MAX_INFLIGHT 8
@@ -469,18 +471,70 @@ static struct {
     SColMesh mesh[SCOL_TABLE];
     u32 used, waiting, inflight, clock;
     SColCell cell[SCOL_CELLS];
-    u32 instances, add_failures, budget_stalls, bad_payloads, evictions;
+    u32 instances, add_failures, budget_stalls, bad_payloads, evictions, reclaimed, table_full;
     int dirty;
 } SC;
 
 static u32 scol_hash(u64 k) { return (u32)(k ^ (k >> 29) ^ (k >> 47)) & (SCOL_TABLE - 1); }
+
+/* Removes the entry at slot i (backward-shift deletion: linear probing stays tombstone-free). Entries move, so only
+ * with nothing in flight (scol_done holds its entry's address). */
+static void scol_delete_at(u32 i) {
+    u32 j = i;
+    for (;;) {
+        j = (j + 1) & (SCOL_TABLE - 1);
+        const SColMesh *m = &SC.mesh[j];
+        if (m->state == SC_EMPTY) break;
+        const u32 h = scol_hash(m->key);
+        if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue; /* already between its home and here */
+        SC.mesh[i] = *m;
+        i = j;
+    }
+    memset(&SC.mesh[i], 0, sizeof SC.mesh[i]);
+    SC.used--;
+}
+
+/* Entries were never removed: after ~3.5k distinct meshes (a long session: Whiterun, Dragonsreach arrived with 242
+ * of its 831 instances) every new mesh got no collision and the player fell through floors. Drops the entries no
+ * cell uses: first those without a payload (idle, known to have none, bad), then unreferenced payloads, LRU first. */
+static u32 scol_reclaim(u32 target) {
+    if (SC.inflight || SC.used <= target) return 0;
+    u32 freed = 0;
+    for (int pass = 0; pass < 2 && SC.used > target; pass++) {
+        for (u32 i = 0; i < SCOL_TABLE && SC.used > target;) {
+            SColMesh *m = &SC.mesh[i];
+            const int drop = !m->refs && (m->state == SC_IDLE || m->state == SC_NONE || m->state == SC_BAD ||
+                                          (pass == 1 && m->state == SC_READY));
+            if (!drop) { i++; continue; }
+            if (m->state == SC_READY) {
+                osk_heap_free(SC.heap, m->buf);
+                osk_mem_track(OSK_MEM_PHYSICS, -(ptrdiff_t)m->size);
+                SC.evictions++;
+            }
+            scol_delete_at(i); /* slot i may now hold a shifted entry: look at it again */
+            freed++;
+        }
+    }
+    SC.reclaimed += freed;
+    if (freed) OSK_LOGI("app: static collision table: %u unused meshes dropped, %u in use", freed, SC.used);
+    return freed;
+}
 
 static SColMesh *scol_find(u64 key, int insert) {
     u32 h = scol_hash(key);
     for (u32 i = 0; i < SCOL_TABLE; i++, h = (h + 1) & (SCOL_TABLE - 1)) {
         SColMesh *m = &SC.mesh[h];
         if (m->state == SC_EMPTY) {
-            if (!insert || SC.used >= SCOL_TABLE * 7 / 8) return NULL;
+            if (!insert) return NULL;
+            if (SC.used >= SCOL_TABLE * 7 / 8) {
+                if (!scol_reclaim(SCOL_TABLE / 2)) {
+                    if (!(SC.table_full++ & 255u))
+                        OSK_LOGW("app: static collision table full (%u in use, %u loading): mesh %016llx has no collision",
+                                 SC.used, SC.inflight, (unsigned long long)key);
+                    return NULL;
+                }
+                return scol_find(key, 1); /* entries moved */
+            }
             memset(m, 0, sizeof *m);
             m->key = key;
             m->state = SC_IDLE;
@@ -951,6 +1005,7 @@ static void app_cell_listener(void *user, int event, const OskWorldCell *c) {
 static u32 app_ref_gen(void *user);
 static void scol_update(const f32 pos[3]) {
     const u64 t0 = osk_time_us();
+    if (SC.used > SCOL_TABLE / 2) scol_reclaim(SCOL_TABLE * 3 / 8); /* headroom for a city cell's meshes at once */
     int interior = osk_world_mode() == 2;
     s32 pgx = (s32)floorf(pos[0] / OSK_CELL_SIZE), pgy = (s32)floorf(pos[1] / OSK_CELL_SIZE);
     int changed = 0;
@@ -1087,6 +1142,14 @@ static int app_paused(void);
 static void save_reset(void);
 
 static int scol_hurry(void) { return DR.phase != OSK_APP_TRANSITION_NONE; }
+
+u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 *table_full) {
+    if (table_used) *table_used = SC.used;
+    if (pending) *pending = SC.waiting + SC.inflight;
+    if (reclaimed) *reclaimed = SC.reclaimed;
+    if (table_full) *table_full = SC.table_full;
+    return SC.instances;
+}
 
 static void col_reset_terrain(void);
 
@@ -12612,12 +12675,21 @@ static void mq_frame(f32 dt) {
             MQ.assists++;
             OskCombatant *wc = osk_combatant_get(CB.cap_ref[i]);
             const u32 prot = qs ? osk_quest_actor_protection(qs, CB.cap_ref[i]) : 0;
-            if (wc && (wc->av.cur[0] > wc->av.base[0] * 0.15f || (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)))) {
-                /* beaten down first: a foe a quest wants beaten, not dead, yields by its own script (MQ304 Tsun sets
-                 * stage 150 under half health; an essential one goes down) */
+            static u32 beaten[16], nbeaten;
+            int was_beaten = 0;
+            for (u32 k = 0; k < 16; k++) was_beaten |= beaten[k] == CB.cap_ref[i];
+            if (wc && !was_beaten) {
+                /* beaten down first, once: a foe a quest wants beaten, not dead, yields by its own script (MQ304 Tsun
+                 * sets stage 150 under half health; an essential one goes down) */
+                beaten[nbeaten++ % 16] = CB.cap_ref[i];
                 wc->av.cur[0] = wc->av.base[0] * 0.1f;
                 OSK_LOGW("mq: ASSIST: fight with %08x over 150 s, beaten down to 10%% health (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
                 if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) osk_quest_actor_bleedout(qs, CB.cap_ref[i]);
+                break;
+            }
+            if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) { /* (cannot die: he leaves it be) */
+                CB.auto_skip[CB.auto_skip_n++ % 8] = CB.cap_ref[i];
+                OSK_LOGW("mq: ASSIST: fight with essential %08x over 150 s again, left alone (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
                 break;
             }
             OSK_LOGW("mq: ASSIST: fight with %08x over 150 s, killed (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
@@ -12642,8 +12714,8 @@ static void mq_frame(f32 dt) {
             char say[96] = "";
             osk_quest_objective_text(qs, st[i].quest, st[i].objective, say, sizeof say);
             for (u32 k = 0; k < OSK_ARRAY_COUNT(k_sh) && !form; k++)
-                if (strstr(say, k_sh[k].say) && st[i].in_player_space && !st[i].door &&
-                    hypotf(st[i].pos[0] - A.player.pos[0], st[i].pos[1] - A.player.pos[1]) < 4000.f) /* there, not a door on the way */
+                if (strstr(say, k_sh[k].say) && st[i].in_player_space && (!st[i].door || k_sh[k].form != 0x00046B8Cu) &&
+                    hypotf(st[i].pos[0] - A.player.pos[0], st[i].pos[1] - A.player.pos[1]) < 4000.f) /* there (Call Odahviing: not at a door on the way) */
                     form = k_sh[k].form, memcpy(at, st[i].pos, 12);
             if (!form && strstr(say, "Clear the fog")) form = 0x0003CD34u, memcpy(at, st[i].pos, 12);
         }

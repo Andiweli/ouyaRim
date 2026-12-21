@@ -684,10 +684,13 @@ static const Trap kTraps[] = { // pad 0: there is no plate, it is set off by its
     {0x15286, 0, 0x914BA, false, "rock chute, Faldar's Tooth"},
     {0x15257, 0, 0x61BE9, false, "Dwemer ballista, Raldbthar"},
 };
-struct Ambush { u32 cell, ref; const char *name; };
+// away: those of the cell who would fight the ambusher before it wakes. Ansilvund's storm warlocks (3E4D2, 3E4D3: only
+// WarlockFaction, neutral to DraugrFaction, Very Aggressive AI) attack the alcove draugr on sight by Skyrim's rules;
+// what is looked at here is the trigger waking it.
+struct Ambush { u32 cell, ref; const char *name; u32 away[2]; };
 static const Ambush kAmbushes[] = {
-    {0x152C0, 0x93C1C, "draugr, Ansilvund"}, {0x58B4C, 0x9C1F5, "Dwarven spider, Nchuand-Zel"}, {0x58B4C, 0x9C1F1, "Dwarven sphere, Nchuand-Zel"}, {0x275D8, 0x3C9E3, "Falmer, Tolvald's Cave"},
-    {0x67F2A, 0x9D631, "frostbite spider, Snapleg Cave"}, {0x1FC66, 0x9812D, "centurion, Shimmermist Cave"},
+    {0x152C0, 0x93C1C, "draugr, Ansilvund", {0x3E4D2, 0x3E4D3}}, {0x58B4C, 0x9C1F5, "Dwarven spider, Nchuand-Zel", {}}, {0x58B4C, 0x9C1F1, "Dwarven sphere, Nchuand-Zel", {}}, {0x275D8, 0x3C9E3, "Falmer, Tolvald's Cave", {}},
+    {0x67F2A, 0x9D631, "frostbite spider, Snapleg Cave", {}}, {0x1FC66, 0x9812D, "centurion, Shimmermist Cave", {}},
 };
 static bool placed(u32 cell, u32 ref, f32 p[3]) { // the cell in, then where the ref is
     if (F->location_form != cell) travel(cell, 0, 0, 0, 0);
@@ -708,6 +711,8 @@ static void others() {
         const int was = g_failures;
         OskActorState a{};
         f32 at[3] = {0, 0, 0};
+        for (u32 w : m.away)
+            if (w) con("prid %08X", w), con("disable"), con("prid");
         if (F->location_form != m.cell) travel(m.cell, 0, 0, 0, 0);
         bool here = osk_quest_ref_position(QS(), m.ref, at, nullptr, nullptr);
         if (here) go(at[0] + 250, at[1], at[2] + 20), here = until([&] { return osk_actors_get(m.ref, &a) != 0; }, 300);

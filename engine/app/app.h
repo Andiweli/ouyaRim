@@ -239,6 +239,9 @@ typedef struct OskAppOptions {
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
 u32 osk_app_dragon_souls(void);
+/* Static collision: instances in the collision world; mesh table entries in use, payloads waiting or loading, entries
+ * reclaimed so far, inserts refused for a full table (tests). */
+u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 *table_full);
 int osk_app_overencumbered(void);
 u32 osk_app_player_race(void);
 int osk_app_player_in_faction(u32 faction);

@@ -6127,6 +6127,18 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
             if (re == 1) enemy = 1;
             else if (re >= 2) friendly = 1;
         }
+    if (getenv("OSK_HOSTILE_TRACE")) { /* why a picks a fight with b (or not) */
+        static u32 seen_a, seen_b;
+        if (seen_a != a || seen_b != b) {
+            seen_a = a, seen_b = b;
+            OSK_LOGI("hostile: %08x (aggression %.1f, %u factions) vs %08x (%u factions): enemy %d friendly %d", (unsigned)a,
+                     (double)actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)), (unsigned)na,
+                     (unsigned)b, (unsigned)nb, enemy, friendly);
+            for (u32 i = 0; i < na; i++)
+                for (u32 j = 0; j < nb; j++)
+                    OSK_LOGI("hostile:   %08x vs %08x -> %d", (unsigned)fa[i], (unsigned)fb[j], osk_q_faction_reaction(qs, fa[i], fb[j]));
+        }
+    }
     if (friendly) return 0; /* MQ101TemporaryFriendsFaction keeps the two sides' soldiers at Helgen off each other */
     return enemy || actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) >= 1.5f;
 }
