@@ -122,6 +122,12 @@ typedef struct ResSlot {
     u32 io_skin_mw_count;
     void *io_skin_vb;  /* IO-thread malloc'd cached bind-pose VB copy for CPU skinning (claimed by mesh_create) */
     u32 io_skin_vb_bytes;
+    u32 io_ls_verts;   /* IO-thread lod_snow_patch vertex count (flushed to R.stats on main thread) */
+    u16 io_at_mats;    /* IO-thread at_solid_patch material count */
+    u8 io_ls_patched;  /* 1 = lod_snow_patch matched and patched on IO thread */
+    u8 io_ls_stale;    /* 1 = lod_snow_patch saw stale entry */
+    u8 io_at_stale;    /* 1 = at_solid_patch saw stale entry */
+    u8 io_patched;     /* 1 = IO-thread ran lod_snow_patch + at_solid_patch on cached staging buffer */
     u8 io_occ_done;    /* 1 = IO-thread hook ran on cached staging buffer (main thread skips CDRAM read) */
     u8 dep_overflow;   /* 1 = dep edge pool exhausted when added (forces with_deps[] fallback until removed) */
 } ResSlot;
@@ -968,6 +974,9 @@ static void slot_free_io(ResSlot *s) {
     s->io_btr_count = 0;
     s->io_skin_mw_count = 0;
     s->io_skin_vb_bytes = 0;
+    s->io_ls_verts = 0;
+    s->io_at_mats = 0;
+    s->io_ls_patched = s->io_ls_stale = s->io_at_stale = s->io_patched = 0;
     s->io_occ_done = 0;
 }
 
@@ -1023,8 +1032,10 @@ static u8 pass_for(u32 flags) {
 /* T-ALPHA: marks the listed alpha-tested materials of a just-arrived mesh payload with the OSK_MAT_AT_SOLID hint
  * (before the renderer's mesh_create reads them); the renderer decides per frame whether to draw them opaque
  * (gfx.h osk_gfx_set_at_solid). */
-static void at_solid_patch(u64 key, OskMaterial *mats, u32 nmat) {
-    if (!mats) return;
+static void at_solid_patch_buf(u64 key, OskMaterial *mats, u32 nmat, u32 *mats_out, int *stale_out) {
+    *mats_out = 0;
+    *stale_out = 0;
+    if (!mats || !R.at_count) return;
     u32 lo = 0, hi = R.at_count;
     while (lo < hi) {
         u32 mid = (lo + hi) >> 1;
@@ -1035,9 +1046,7 @@ static void at_solid_patch(u64 key, OskMaterial *mats, u32 nmat) {
     const OskAtSolidEntry *a = &R.at_ents[lo];
     const OskPakEntry *e = osk_assets_find(key, NULL);
     if (!e || e->offset != a->src_offset || e->size != a->src_size) {
-        if (!R.stats.at_solid_stale++) /* once: every pak relayout moves the offsets and silently turned the table off */
-            OSK_LOGE("res: atsolid.osk does not match the mounted mesh paks: its materials stay alpha-tested (slower); "
-                     "rebuild it with osk-view --atsolid-scan and copy it with meshes.osk");
+        *stale_out = 1;
         return;
     }
     u32 n = 0;
@@ -1046,16 +1055,34 @@ static void at_solid_patch(u64 key, OskMaterial *mats, u32 nmat) {
         mats[i].flags |= OSK_MAT_AT_SOLID;
         n++;
     }
-    if (n) {
+    *mats_out = n;
+}
+
+static void at_solid_apply_stats(u32 nmats, int stale) {
+    if (stale && !R.stats.at_solid_stale++)
+        OSK_LOGE("res: atsolid.osk does not match the mounted mesh paks: its materials stay alpha-tested (slower); "
+                 "rebuild it with osk-view --atsolid-scan and copy it with meshes.osk");
+    if (nmats) {
         R.stats.at_solid_meshes++;
-        R.stats.at_solid_materials += n;
+        R.stats.at_solid_materials += nmats;
     }
+}
+
+static void at_solid_patch(u64 key, OskMaterial *mats, u32 nmat) {
+    u32 n = 0;
+    int stale = 0;
+    at_solid_patch_buf(key, mats, nmat, &n, &stale);
+    at_solid_apply_stats(n, stale);
 }
 
 /* T-LODSNOW: an object-LOD mesh (.bto) listed in lodsnow.osk: its "model-space" normal map is really a tangent-space one,
  * so it is dropped (mode 3 keeps it for lodsnowpx_f) (the block is lit by its vertex normals: lod_v + lit_f), and with snow vertices the vertex colour alpha
  * becomes the snow mark (lodsnow_v). Runs before the renderer's mesh_create and before the textures are acquired. */
-static void lod_snow_patch(u64 key, u8 *p, u32 size) {
+static void lod_snow_patch_buf(u64 key, u8 *p, u32 size, u32 *verts_out, int *patched_out, int *stale_out) {
+    *verts_out = 0;
+    *patched_out = 0;
+    *stale_out = 0;
+    if (!R.ls_count) return;
     u32 lo = 0, hi = R.ls_count;
     while (lo < hi) {
         u32 mid = (lo + hi) >> 1;
@@ -1069,9 +1096,7 @@ static void lod_snow_patch(u64 key, u8 *p, u32 size) {
         osk_lodsnow_hash(h, sizeof *h) != e->header_hash ||
         (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride > size ||
         (u64)e->data_first + e->data_size > R.ls_data_size) {
-        if (!R.stats.lod_snow_stale++)
-            OSK_LOGE("res: lodsnow.osk does not match the mounted mesh paks: distant rocks keep the old light and no snow; "
-                     "rebuild it with osk-lodsnow");
+        *stale_out = 1;
         return;
     }
     const int snow = R.ls_mode >= 2 && e->data_size, px = R.ls_mode >= 3 && snow,
@@ -1090,7 +1115,7 @@ static void lod_snow_patch(u64 key, u8 *p, u32 size) {
         const f32 *col = k_osk_lodsnow_color[as_hd || (mats[i].flags & OSK_MAT_VERTEX_COLOR)]; /* only the HD shapes have */
         for (u32 k = 0; k < 3; k++) mats[i].specular[k] = col[k];
     }
-    R.stats.lod_snow_meshes++;
+    *patched_out = 1;
     if (!snow) return;
     u8 *alpha = p + h->vertex_offset + 19; /* OSK_VF_STATIC colour alpha */
     const u32 stride = h->vertex_stride;
@@ -1117,7 +1142,22 @@ static void lod_snow_patch(u64 key, u8 *p, u32 size) {
             }
         v += n;
     }
-    R.stats.lodsnow_vertices += e->vertex_count;
+    *verts_out = e->vertex_count;
+}
+
+static void lod_snow_apply_stats(int patched, u32 verts, int stale) {
+    if (stale && !R.stats.lod_snow_stale++)
+        OSK_LOGE("res: lodsnow.osk does not match the mounted mesh paks: distant rocks keep the old light and no snow; "
+                 "rebuild it with osk-lodsnow");
+    if (patched) R.stats.lod_snow_meshes++;
+    R.stats.lodsnow_vertices += verts;
+}
+
+static void lod_snow_patch(u64 key, u8 *p, u32 size) {
+    u32 verts = 0;
+    int patched = 0, stale = 0;
+    lod_snow_patch_buf(key, p, size, &verts, &patched, &stale);
+    lod_snow_apply_stats(patched, verts, stale);
 }
 
 /* Runtime conservative opaque triangle occluder builder (mirrors tools/oskc/main_occmesh.cpp).
@@ -1448,14 +1488,17 @@ static int on_mesh_payload(u32 idx) {
     ResSlot *s = &R.slots[idx];
     const u8 *p = (const u8 *)s->dst;
     u32 size = s->pend_bytes;
-    const OskMeshHeader *h = (const OskMeshHeader *)p;
-    if (size < sizeof *h || h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION || !h->submesh_count ||
+    if (size < sizeof(OskMeshHeader)) return 0;
+    OskMeshHeader hdr;
+    memcpy(&hdr, p, sizeof hdr); /* single burst read from uncached CDRAM */
+    const OskMeshHeader *h = &hdr;
+    if (h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION || !h->submesh_count ||
         h->material_count > MESH_MAX_MATERIALS ||
         (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) > size ||
         (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size)
         return 0;
     u32 nsub = h->submesh_count, nmat = h->material_count, nbb = 0;
-    const OskMeshBillboard *bb = osk_mesh_billboards(h, size, &nbb);
+    const OskMeshBillboard *bb = osk_mesh_billboards((const OskMeshHeader *)p, size, &nbb);
     if (nbb > 255) nbb = 255; /* OskResSubmeshInfo.billboard is a byte */
     size_t bytes = sizeof(ResMeta) + nsub * sizeof(OskResSubmeshInfo) + nmat * RES_MAT_DEPS * sizeof(u32) +
                    nbb * sizeof(OskMeshBillboard);
@@ -1466,7 +1509,38 @@ static int on_mesh_payload(u32 idx) {
     }
     memset(m, 0, bytes);
     m->submesh_count = (u16)nsub;
-    const OskMaterial *mats = (const OskMaterial *)(p + h->material_offset);
+    if (s->io_patched) {
+        lod_snow_apply_stats(s->io_ls_patched, s->io_ls_verts, s->io_ls_stale);
+        at_solid_apply_stats(s->io_at_mats, s->io_at_stale);
+        s->io_patched = 0;
+    } else {
+        if (R.ls_count) lod_snow_patch(s->key, (u8 *)s->dst, size);
+        if (R.at_count) at_solid_patch(s->key, (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
+    }
+    OskMaterial mats_stack[64];
+    OskMaterial *mats_heap = NULL;
+    const OskMaterial *mats = NULL;
+    if (nmat) {
+        OskMaterial *mdst = nmat <= 64u ? mats_stack : (mats_heap = (OskMaterial *)malloc((size_t)nmat * sizeof(OskMaterial)));
+        if (mdst) {
+            memcpy(mdst, p + h->material_offset, (size_t)nmat * sizeof(OskMaterial));
+            mats = mdst;
+        } else {
+            mats = (const OskMaterial *)(p + h->material_offset);
+        }
+    }
+    OskSubmesh subs_stack[64];
+    OskSubmesh *subs_heap = NULL;
+    const OskSubmesh *subs = NULL;
+    {
+        OskSubmesh *sdst = nsub <= 64u ? subs_stack : (subs_heap = (OskSubmesh *)malloc((size_t)nsub * sizeof(OskSubmesh)));
+        if (sdst) {
+            memcpy(sdst, p + h->submesh_offset, (size_t)nsub * sizeof(OskSubmesh));
+            subs = sdst;
+        } else {
+            subs = (const OskSubmesh *)(p + h->submesh_offset);
+        }
+    }
     int btr_l4 = 0;
 #ifdef __vita__
     if (h->vertex_format == OSK_VF_STATIC && nmat > 0 && nsub > 0 &&
@@ -1478,7 +1552,7 @@ static int on_mesh_payload(u32 idx) {
             btr_l4 = 1;
     }
 #endif
-    m->lod_cells = (osk_mesh_cell_table(h, size) != NULL) || btr_l4;
+    m->lod_cells = (osk_mesh_cell_table((const OskMeshHeader *)p, size) != NULL) || btr_l4;
     m->material_count = (u16)nmat;
     m->dep_count = (u16)(nmat * RES_MAT_DEPS);
     memcpy(m->sphere, h->sphere, sizeof m->sphere);
@@ -1492,8 +1566,6 @@ static int on_mesh_payload(u32 idx) {
         m->bb_count = nbb;
     }
     s->meta = m;
-    if (R.ls_count) lod_snow_patch(s->key, (u8 *)s->dst, size);
-    if (R.at_count) at_solid_patch(s->key, (OskMaterial *)(void *)((u8 *)s->dst + h->material_offset), nmat);
     for (u32 i = 0; i < nmat; i++) {
         /* slot 3: palette texture (env_mask_key) for greyscale-to-palette effects (contract v1.3, E3), else env */
         const u64 slot3 = (mats[i].flags & (OSK_MAT_PALETTE_COLOR | OSK_MAT_PALETTE_ALPHA)) ? mats[i].env_mask_key
@@ -1510,7 +1582,6 @@ static int on_mesh_payload(u32 idx) {
             dg_remove(pi);
         }
     }
-    const OskSubmesh *subs = (const OskSubmesh *)(p + h->submesh_offset);
     u32 nblood = 0;
     for (u32 i = 0; i < nsub; i++) nblood += (subs[i].flags & OSK_SUBMESH_WEAPON_BLOOD) != 0;
     for (u32 i = 0, at = 0, bt = nsub - nblood; i < nsub; i++) {
@@ -1528,6 +1599,8 @@ static int on_mesh_payload(u32 idx) {
             if (m->bb[b].submesh == i) o->billboard = (u8)(b + 1);
         o->material_sort = ((tex & 0xFFFFFu) << 10) | (idx & 0x3FFu);
     }
+    free(mats_heap);
+    free(subs_heap);
     m->submesh_count = (u16)(nsub - nblood);
     m->blood_count = (u16)nblood;
     if (s->io_occ_done) {
@@ -1745,6 +1818,27 @@ static void actor_lod_attach(u32 idx, u32 lod_size) {
 static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
     ResSlot *s = (ResSlot *)user;
     u8 *pl = (u8 *)cached_data;
+    if (size >= sizeof(OskMeshHeader)) {
+        const OskMeshHeader *h = (const OskMeshHeader *)pl;
+        if (h->magic == OSK_MESH_MAGIC && h->version == OSK_MESH_VERSION && h->submesh_count &&
+            h->material_count <= MESH_MAX_MATERIALS &&
+            (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) <= size &&
+            (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) <= size) {
+            /* 0. Patch lodsnow + atsolid in cached RAM BEFORE burst-copying to uncached CDRAM (eliminates 1.0..1.76 ms
+             * per-.bto byte-wise uncached CDRAM writes on Core 0). */
+            u32 ls_verts = 0, at_mats = 0;
+            int ls_patched = 0, ls_stale = 0, at_stale = 0;
+            if (R.ls_count) lod_snow_patch_buf(s->key, pl, size, &ls_verts, &ls_patched, &ls_stale);
+            if (R.at_count) at_solid_patch_buf(s->key, (OskMaterial *)(void *)(pl + h->material_offset),
+                                               h->material_count, &at_mats, &at_stale);
+            s->io_ls_verts = ls_verts;
+            s->io_at_mats = (u16)at_mats;
+            s->io_ls_patched = (u8)ls_patched;
+            s->io_ls_stale = (u8)ls_stale;
+            s->io_at_stale = (u8)at_stale;
+            s->io_patched = 1;
+        }
+    }
     s->io_occ = mesh_occ_build(pl, size);
     if (size >= sizeof(OskMeshHeader)) {
         const OskMeshHeader *h = (const OskMeshHeader *)pl;
@@ -2686,6 +2780,9 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->io_skin_mw_count = 0;
     s->io_skin_vb = NULL;
     s->io_skin_vb_bytes = 0;
+    s->io_ls_verts = 0;
+    s->io_at_mats = 0;
+    s->io_ls_patched = s->io_ls_stale = s->io_at_stale = s->io_patched = 0;
     s->io_occ_done = 0;
     OskStreamIoHook io_hook = NULL;
     if (!upgrade && s->type == OSK_RES_MESH) io_hook = res_io_hook_mesh;

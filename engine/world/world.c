@@ -42,7 +42,7 @@
 #define RANGE_FO_BIT 0x80000000u
 #define FADE_MTX_MAX 512u /* T-S1: fading refs per build (more draw unscaled) */
 
-enum { C_NONE = 0, C_QUEUED, C_READY, C_MISSING, C_DYING };
+enum { C_NONE = 0, C_QUEUED, C_READY, C_MISSING, C_DYING, C_PARSING };
 enum { MODE_CLOSED = 0, MODE_EXTERIOR, MODE_INTERIOR };
 
 typedef struct CellSlot {
@@ -1012,19 +1012,11 @@ static void drop_partial(CellSlot *s) {
     }
 }
 
-static void on_cell_read(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
-    u32 idx = (u32)(uintptr_t)user;
+static void on_cell_read(void *user, OskStreamId id, OskResult result, void *dst, u32 size);
+
+static void finish_cell_read(u32 idx) {
     CellSlot *s = &W.cells[idx];
-    W.cell_inflight--;
-    s->stream = 0;
-    (void)id;
-    (void)dst;
-    (void)size;
-    if (s->cstate == C_DYING || result != OSK_OK) {
-        drop_partial(s);
-        s->cstate = (s->cstate == C_DYING || result == OSK_STREAM_CANCELLED) ? C_NONE : C_MISSING;
-        return;
-    }
+    s->cstate = C_QUEUED;
     if (s->ext_reading) {
         s->ext_reading = 0;
         if (!ext_valid(s)) {
@@ -1072,6 +1064,29 @@ static void on_cell_read(void *user, OskStreamId id, OskResult result, void *dst
         if (h->flags & OSK_CELLF_HAS_EXT) W.stats.ext_failures++;
     }
     cell_ready(idx);
+}
+
+static void on_cell_read(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
+    u32 idx = (u32)(uintptr_t)user;
+    CellSlot *s = &W.cells[idx];
+    W.cell_inflight--;
+    s->stream = 0;
+    (void)id;
+    (void)dst;
+    (void)size;
+    if (s->cstate == C_DYING || result != OSK_OK) {
+        drop_partial(s);
+        s->cstate = (s->cstate == C_DYING || result == OSK_STREAM_CANCELLED) ? C_NONE : C_MISSING;
+        return;
+    }
+    /* T-RTIDLE: when the render thread is active, osk_stream_pump() runs post-sync past vblank; deferring CPU-only
+     * parse_cell()/cell_ready() (~1.0..1.6 ms) to the start of the next osk_world_update() runs it ~0.2 ms later in
+     * parallel with Core 1 rendering (0-frame latency, zero post-sync jitter). */
+    if (g_osk_render_sync) {
+        s->cstate = C_PARSING;
+        return;
+    }
+    finish_cell_read(idx);
 }
 
 static u64 cell_key(const CellSlot *s) {
@@ -1133,6 +1148,10 @@ static void unload_detail(u32 idx) {
         free_detail_memory(s);
         s->cstate = C_NONE;
         W.stats.cell_unloads++;
+        break;
+    case C_PARSING:
+        drop_partial(s);
+        s->cstate = C_NONE;
         break;
     case C_MISSING: s->cstate = C_NONE; break;
     default: break;
@@ -1717,6 +1736,9 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     W.frame++;
     W.dfade_ring[(W.frame + 1u) & 511u] = W.dfade_clock;
     memcpy(W.cam, cam_pos, sizeof W.cam);
+    for (u32 i = 0; i < W.max_cells; i++) {
+        if (W.cells[i].used && W.cells[i].cstate == C_PARSING) finish_cell_read(i);
+    }
     if (W.mode == MODE_INTERIOR) {
         CellSlot *s = &W.cells[W.interior_slot];
         if (s->used && s->cstate == C_NONE) request_detail(W.interior_slot, 1000.0f);
@@ -1944,7 +1966,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         if (!s->used) continue;
         st->cells_detail_ready += s->cstate == C_READY;
         st->cells_with_ext += s->cstate == C_READY && s->ext != NULL;
-        st->cells_detail_queued += s->cstate == C_QUEUED;
+        st->cells_detail_queued += (s->cstate == C_QUEUED || s->cstate == C_PARSING);
         st->cells_terrain += s->terrain != 0;
         st->cells_terrain_resident += osk_res_terrain_gpu(s->terrain) != 0;
     }
