@@ -13035,7 +13035,10 @@ static void bot_frame(f32 dt) {
             /* the main-quest run talks to the person itself: the crosshair over his shoulder found Alvor's forge
              * (the smithing menu stayed open for 13 minutes on the Vita) */
             const int loaded = MQ.on && !BOT.t.door && osk_actors_get_loaded(BOT.t.alias_ref, &as);
-            const int scene = loaded && osk_quest_actor_in_scene(qs, BOT.t.alias_ref);
+            /* as the player's own press does: in a scene, only one walking somewhere does not stop for a chat (Brynjolf
+             * selling his elixir in Riften's market stood in TG00's scene for good) */
+            OskQuestAiDirective qd;
+            const int scene = loaded && osk_quest_actor_in_scene(qs, BOT.t.alias_ref) && osk_quest_ai_directive(qs, BOT.t.alias_ref, &qd) && qd.walking;
             if (loaded && !as.dead && !as.combat && !scene && osk_dialogue_begin(BOT.t.alias_ref))
                 s_bot_press = 0;
             else {

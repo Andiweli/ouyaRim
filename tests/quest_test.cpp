@@ -787,6 +787,20 @@ static void test_q5_doors(Env &e) {
     CHECK(osk_quest_door_route(e.qs, W1, 0, o, 0, C3, nullptr, nullptr, nullptr, nullptr) == 0);     // unreachable
     CHECK(osk_quest_door_route(e.qs, 0, C1, o, 0, C3, nullptr, nullptr, nullptr, nullptr) == 0x106); // interior: out
     e.qs->t.door = old;
+    // Riften's jail cell in the Ratway: its PrisonMarker (DOOR 00000004) leads to Riften too, but only the jail uses it
+    static std::vector<u8> jail = oskr_table<OskRecDoor>(OSK_FOURCC('D', 'O', 'O', 'R'), {
+        {0x109, door(0, C3, 0.f, W1, 0)},   // the prison marker, right there
+        {0x10A, door(0, C3, 500.f, W1, 0)}, // the Ratway's real way out
+    });
+    OskRecRefLoc mark{};
+    mark.base = 0x00000004u, mark.cell = C3;
+    static std::vector<u8> refl = oskr_table<OskRecRefLoc>(OSK_FOURCC('R', 'E', 'F', 'L'), {{0x109, mark}});
+    const void *old_refl = e.qs->t.refl;
+    e.qs->t.door = jail.data();
+    e.qs->t.refl = refl.data();
+    CHECK(osk_quest_door_route(e.qs, 0, C3, o, W1, 0, nullptr, nullptr, nullptr, nullptr) == 0x10A);
+    e.qs->t.refl = old_refl;
+    e.qs->t.door = old;
 }
 // issue #16: an unnamed NPC_ shows its template's name; a template that is a levelled list (no NPC_ row) is the game's to
 // resolve (traits world fn).

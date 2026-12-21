@@ -257,6 +257,13 @@ static DrNode *dr_slot(DrSpace s, int add) {
     }
     return NULL;
 }
+/* A door nobody walks through: the PrisonMarker (DOOR 00000004) in a jail cell, whose XTEL only the jail uses to let the
+ * prisoner out. Riften's stood in the Ratway (RiftenJail01) and the main-quest run walked to it for 300 s on its way
+ * out to Riften. */
+static int door_marker(const OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = qs->t.refl ? (const OskRecRefLoc *)osk_rec_find(qs->t.refl, ref) : NULL;
+    return l && l->base == 0x00000004u;
+}
 /* First space on a shortest chain of enabled doors from `from` to `to`; 0 when none within DR_DEPTH doors. */
 static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpace *hop) {
     for (u32 i = 0; i < DR_CACHE; i++) {
@@ -279,7 +286,7 @@ static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpa
             if (!src || src->level != lv) continue;
             DrSpace ds = dr_space(d->dest_world, d->dest_cell);
             if (!ds.w && !ds.c) continue;
-            if (dr_slot(ds, 0) || osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            if (dr_slot(ds, 0) || osk_quest_ref_disabled((OskQuestSys *)qs, keys[i]) || door_marker(qs, keys[i])) continue;
             DrNode *n = dr_slot(ds, 1);
             if (!n) continue;
             n->level = (u8)(lv + 1);
@@ -321,12 +328,12 @@ static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const 
         if (is_hop) {
             const f32 dx = d->pos[0] - px, dy = d->pos[1] - py, dd2 = dx * dx + dy * dy;
             if (dd2 >= bd2) continue;
-            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i]) || door_marker(qs, keys[i])) continue;
             bd2 = dd2; best = d; bf = keys[i];
         } else if (!best && c && !d->dest_cell && d->dest_world) {
             const f32 dx = d->pos[0] - px, dy = d->pos[1] - py, dd2 = dx * dx + dy * dy;
             if (dd2 >= ad2) continue;
-            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i]) || door_marker(qs, keys[i])) continue;
             ad2 = dd2; any_out = d; af = keys[i];
         }
     }

@@ -42,6 +42,7 @@ static struct {
     const OskRecDoorNav **nav; /* [n] */
     u16 *by_dest;              /* [n] rows sorted by dest space */
     u8 *blind;                 /* [n] comes from a space that nothing but the region it leads to has doors into */
+    u8 *marker;          /* a PrisonMarker (DOOR 00000004): the jail's way out of the cell, nobody walks through it */
     u8 *leads;                 /* 'RGNR' as bits [regions * regions] */
     u32 regions;
     Node *node;
@@ -74,7 +75,7 @@ static int route_open(const OskQuestSys *qs) {
     if (!qs->t.door) return 0;
     if (R.tab == qs->t.door && R.tab_nav == qs->t.dnav) return R.n != 0;
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.door;
-    free(R.nav), free(R.by_dest), free(R.node), free(R.heap), free(R.blind), free(R.leads);
+    free(R.nav), free(R.by_dest), free(R.node), free(R.heap), free(R.blind), free(R.leads), free(R.marker);
     memset(&R, 0, sizeof R);
     R.tab = qs->t.door;
     R.tab_nav = qs->t.dnav;
@@ -87,7 +88,8 @@ static int route_open(const OskQuestSys *qs) {
     R.node = (Node *)malloc((n + 1u) * sizeof *R.node);
     R.heap = (u16 *)malloc((n + 1u) * sizeof *R.heap);
     R.blind = (u8 *)malloc(n + 1u);
-    if (!R.nav || !R.by_dest || !R.node || !R.heap || !R.blind) {
+    R.marker = (u8 *)calloc(n + 1u, 1);
+    if (!R.nav || !R.by_dest || !R.node || !R.heap || !R.blind || !R.marker) {
         OSK_LOGE("quest: no memory for the marker routes of %u doors", (unsigned)n);
         return 0; /* n = 0: not tried again */
     }
@@ -97,6 +99,8 @@ static int route_open(const OskQuestSys *qs) {
         R.by_dest[i] = (u16)i;
         R.nav[i] = qs->t.dnav ? (const OskRecDoorNav *)osk_rec_find(qs->t.dnav, R.keys[i]) : NULL;
         if (!R.nav[i]) R.nav[i] = &none;
+        const OskRecRefLoc *l = qs->t.refl ? (const OskRecRefLoc *)osk_rec_find(qs->t.refl, R.keys[i]) : NULL;
+        R.marker[i] = l && l->base == 0x00000004u;
         if (R.nav[i]->stand >= R.regions) R.regions = R.nav[i]->stand + 1u;
         if (R.nav[i]->arrive >= R.regions) R.regions = R.nav[i]->arrive + 1u;
     }
@@ -178,7 +182,7 @@ static void doors_into(u32 space, const f32 pos[3], u32 reg, f32 cost, u16 next,
     for (u32 at = first_into(space); at < R.n && dest_space(&R.row[R.by_dest[at]]) == space; at++) {
         const u16 d = R.by_dest[at];
         Node *n = &R.node[d];
-        if ((n->state & (N_DONE | N_CHECKED)) || (R.blind[d] && door_space(&R.row[d]) != pspace)) continue;
+        if ((n->state & (N_DONE | N_CHECKED)) || R.marker[d] || (R.blind[d] && door_space(&R.row[d]) != pspace)) continue;
         const f32 c = cost + per_door + walk(R.row[d].dest_pos, R.nav[d]->arrive, pos, reg);
         if (c >= limit || ((n->state & N_SEEN) && c >= n->cost)) continue;
         n->cost = c;
