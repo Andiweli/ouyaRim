@@ -654,6 +654,7 @@ static SceGxmCullMode cull_back(void) {
  * reservation or program, so a draw whose block is the one already there (a distant mesh's index runs, the submeshes of one
  * thing, terrain quadrants of a cell) neither reserves nor writes it again. blk: the cached block the vertex buffer holds. */
 static const f32 *s_vdef_blk;
+static u8 s_vdef_lset, s_vdef_pl_mask, s_vdef_has_pl;
 static struct {
     const f32 *world;
     const GfxMeshObj *bias_mesh;
@@ -1063,6 +1064,7 @@ static const OskShFrame *pl1_frame(const OskShFrame *base, u8 pl_mask, u8 shade)
  * GFX_LSET_BLOCKS: gfx_gxm.c makes the ring that much larger when light_sets is on) */
 static const OskShFrame *s_lset_ub[OSK_LSET_MAX + 1][16];
 static u8 s_draw_lset; /* the light set of the draw abi_draw is about to make (0 = the frame block's own lights) */
+static u8 s_draw_lset_eff; /* effective light set bound to frame_ub inside abi_draw (0 if lset_frame fell back) */
 
 static inline void copy_block(f32 *dst, const f32 *src, u32 nvec);
 
@@ -1378,11 +1380,13 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         if (tw >= 0) prog = tw, shade = 0;
         else sv = NULL;
     }
+    const OskShFrame *orig_ub = frame_ub;
     const OskShFrame *ls_ub = s_draw_lset ? lset_frame(frame_ub, s_draw_lset, shade) : NULL; /* T-LIGHTSETS */
     if (ls_ub) frame_ub = ls_ub;
     else if (shade) frame_ub = shaded_frame(frame_ub, shade); /* T-CHARS3 */
     if (!s_draw_lset && gfx_program(prog)->is_pl1 && s_draw_pl_mask > 1u)
         frame_ub = pl1_frame(frame_ub, s_draw_pl_mask, shade); /* T-NEON2 (Plan #5) */
+    s_draw_lset_eff = (ls_ub && ls_ub != orig_ub) ? s_draw_lset : 0u;
     GfxProgram *p = abi_bind(d, prog, frame_ub, it->tint);
     if (p->bones.param || is_skinned_item(it, m)) g_gfx_extra_building.skinned_draws++;
     write_vertex_default(it, m, d, p, view, blk);
@@ -1531,14 +1535,54 @@ static void mul34_palette(float *dst, const float *M, const float *bones, u32 nb
 #endif
 }
 
+/* Object-space omni point lights uPL[0..npl-1] alongside uDraw (inc_litnm_obj_pl.cg / inc_lit_obj_pl.cg). */
+static void write_pl_obj(f32 *out, u32 npl, const GfxProgram *p, const OskDrawItem *it, const GfxMeshObj *m) {
+    static const f32 k_zero[3] = {0.0f, 0.0f, 0.0f};
+    const f32 *W = it->world;
+    const f32 *B = m ? (m->has_model_bias ? m->model_bias : m->pos_bias) : k_zero;
+    f32 d_invr[4][4];
+    if (npl > 4u) npl = 4u;
+    if (s_draw_lset_eff) {
+        const OskLsetKey key = s_lst.key[s_draw_lset_eff];
+        const f32 tx = W ? W[3] : 0.0f, ty = W ? W[7] : 0.0f, tz = W ? W[11] : 0.0f;
+        for (u32 j = 0; j < npl; j++) {
+            const u32 e = (u32)((key >> (j * 8u)) & 0xFFu);
+            if (!e) { d_invr[j][0] = d_invr[j][1] = d_invr[j][2] = d_invr[j][3] = 0.0f; continue; }
+            const u32 l = e >> OSK_LSET_WSHIFT;
+            d_invr[j][0] = s_ls.x[l] - tx;
+            d_invr[j][1] = s_ls.y[l] - ty;
+            d_invr[j][2] = s_ls.z[l] - tz;
+            d_invr[j][3] = 1.0f / s_ls.r[l];
+        }
+    } else {
+        const f32 *cp = s_frame_cpu.v[OSK_F_CAM_POS];
+        const f32 tcx = (W ? W[3] : 0.0f) - cp[0];
+        const f32 tcy = (W ? W[7] : 0.0f) - cp[1];
+        const f32 tcz = (W ? W[11] : 0.0f) - cp[2];
+        for (u32 j = 0; j < npl; j++) {
+            u32 slot = j;
+            if (j == 0u && !s_draw_lset && p->is_pl1 && s_draw_pl_mask > 1u && !(s_draw_pl_mask & (s_draw_pl_mask - 1u)))
+                slot = (s_draw_pl_mask == 2u) ? 1u : (s_draw_pl_mask == 4u) ? 2u : 3u;
+            const f32 *lp = s_frame_cpu.v[OSK_F_POINT_LIGHT + 2u * slot];
+            d_invr[j][0] = lp[0] - tcx;
+            d_invr[j][1] = lp[1] - tcy;
+            d_invr[j][2] = lp[2] - tcz;
+            d_invr[j][3] = lp[3];
+        }
+    }
+    osk_drawblock_pl_obj(out, npl, W, B, d_invr);
+}
+
 /* Per-draw vertex default uniform buffer: T-V3 block (cached copy or built here), or the legacy camera-relative uModel
  * [+ uBones palette]. Reserves a new buffer, unless the one bound was written from the same cached block for the same
  * program: the block and the program say everything it holds (world, mesh, scale, snow; the camera is the frame's). */
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
                                  const OskFrameView *view, const f32 *blk) {
     void *vb = NULL;
-    const int whole = blk && p->draw.param && !p->cut.param;
-    if (whole && blk == s_vdef_blk && (g_gfx.bind_filter & 4u) && !g_gfx.dbg) {
+    const int whole = blk && p->draw.param && !p->cut.param && !p->model.param;
+    const int has_pl = p->pl_u.param != NULL;
+    if (whole && blk == s_vdef_blk && (g_gfx.bind_filter & 4u) && !g_gfx.dbg &&
+        (!has_pl || (s_vdef_has_pl && s_vdef_lset == s_draw_lset_eff && s_vdef_pl_mask == s_draw_pl_mask))) {
         g_gfx_extra_building.ub_reuses++;
         return;
     }
@@ -1579,7 +1623,13 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
                 osk_drawblock_snow((float *)vb + p->draw.offset + OSK_D_SNOW * 4, it->world, s_snow_ramp[it->snow - 1u]);
         }
         if (p->model.param) write_model_rows((float *)vb + p->model.offset, it, m, view); /* terrain_pl4_v */
-        if (whole) s_vdef_blk = blk;
+        if (has_pl) write_pl_obj((float *)vb + p->pl_u.offset, p->pl_u.comps / 4u, p, it, m);
+        if (whole) {
+            s_vdef_blk = blk;
+            s_vdef_has_pl = (u8)has_pl;
+            s_vdef_lset = s_draw_lset_eff;
+            s_vdef_pl_mask = s_draw_pl_mask;
+        }
     } else {
         if (p->bones.param && !p->model.param) {
             /* OSK_SKIN_WORLD: pre-compose camera-relative world * bone[j] into uBones (0 uModel, 1 VS transform!) */

@@ -28,6 +28,11 @@
  * Varyings: TEXCOORD0 uv, TEXCOORD1 (ambient+emit[+pl2,3])*vc (a opacity), TEXCOORD2 vc,
  *           TEXCOORD3 sun dir (TS), TEXCOORD4 fog, TEXCOORD5 half vector (SPEC) or light 0 (PL2),
  *           TEXCOORD6 light 1 (PL2), TEXCOORD7 actor skin colour (TINT). */
+#if defined(OSK_PL_OMNI) && !defined(OSK_SKIN) && !defined(OSK_SKIN_1BONE) && !defined(OSK_MODEL_INST) && \
+    !defined(OSK_SNOW) && !defined(OSK_TINT) && !defined(OSK_HAIR) && !defined(OSK_EYE) && !defined(OSK_SS) && \
+    !defined(OSK_MSN) && !defined(OSK_SUNV)
+#include "inc_litnm_obj_pl.cg"
+#else
 #include "inc_common.cg"
 
 #if defined(OSK_SNOW) || defined(OSK_PL2_PACKFOG)
@@ -350,3 +355,4 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
 #endif
 }
+#endif

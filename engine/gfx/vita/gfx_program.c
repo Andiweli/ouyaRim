@@ -356,6 +356,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, c
     for (int i = 0; i < GFX_UF_COUNT; i++) resolve_uniform(p->fgxp, k_fu_names[i], &p->fu[i]);
     resolve_uniform(p->vgxp, "uModel", &p->model);
     resolve_uniform(p->vgxp, "uDraw", &p->draw);
+    resolve_uniform(p->vgxp, "uPL", &p->pl_u);
     resolve_uniform(p->vgxp, "uBones", &p->bones);
     resolve_uniform(p->vgxp, "uTint", &p->tint); /* T-CHARS */
     resolve_uniform(p->vgxp, "uSnow", &p->snow); /* T-SNOW */
@@ -398,6 +399,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, c
         (p->draw.param && (!p->draw.f32 || (p->draw.comps != OSK_D_COUNT * 4 && p->draw.comps != OSK_D_COUNT_EYE * 4 &&
                                             !cut_draw))) ||
         (p->model.param && p->draw.param && strncmp(vname, "terrain_pl", 10)) || (cut_draw != (p->cut.param != NULL)) ||
+        (p->pl_u.param && (!p->pl_u.f32 || (p->pl_u.comps != 4 && p->pl_u.comps != 8 && p->pl_u.comps != 16))) ||
         (p->cut.param && (!p->cut.f32 || p->cut.comps != 4))) {
         GFX_LOGE("program %s + %s: needs uModel float4[3] or uDraw float4[%d|%d] in the default uniform buffer (uDraw[%d] "
                  "with a fragment float4 uCut)", vname, fname, OSK_D_COUNT, OSK_D_COUNT_EYE, OSK_D_COUNT_CUT);
@@ -570,7 +572,7 @@ int gfx_program_inst(int idx) {
         const char *tv = (is_draw || is_model) ? inst_vs(p->vname) : NULL;
         int t = tv && osk_shader_blob(tv, NULL) ? gfx_program_get(tv, p->fname, p->layout, p->blend) : -1;
         if (t >= 0) {
-            const u32 want_rows = is_draw ? p->draw.comps / 4u : 3u;
+            const u32 want_rows = (is_draw && !p->pl_u.param) ? p->draw.comps / 4u : 3u;
             if (gfx_program(t)->inst_rows != want_rows) t = -1;
         }
         p->inst_twin = (s16)(t >= 0 ? t + 1 : -1);

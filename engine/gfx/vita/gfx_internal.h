@@ -122,6 +122,7 @@ typedef struct GfxProgram {
     GfxUniform fu[GFX_UF_COUNT];
     GfxUniform model;        /* E ABI: per-draw uModel[3] (camera-relative 3x4 world) */
     GfxUniform draw;         /* T-V3: per-draw block uDraw[8|9] instead of uModel (shader_abi.h PER-DRAW BLOCK) */
+    GfxUniform pl_u;         /* Object-space omni point lights uPL[1|2|4] alongside uDraw (default uniform buffer) */
     GfxUniform bones;        /* skinned programs: uBones[OSK_SKIN_PALETTE * 3] (default buffer) */
     GfxUniform tint;         /* T-CHARS: per-draw actor colour uTint (default buffer), OskDrawItem.actor_tint */
     GfxUniform snow;         /* T-SNOW point-light snow twins: vertex default-buffer uSnow (ramp scale, ramp bias) */
