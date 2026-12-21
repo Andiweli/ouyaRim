@@ -1,0 +1,14 @@
+# MQ Open World 04: Western Watchtower exterior in heavy rain storm (SkyrimStormRain 0x000C8220).
+route mq_watchtower_storm
+mode free
+dt 0.0166667
+warmup 4
+hour 15.0
+weather 0x000C8220 instant
+duration 14
+#  t      x       y        z       yaw   pitch
+wp 0      5200    -14650   -4850   270   -5
+wp 4      2600    -14650   -4800   path  -5
+wp 8      1400    -15500   -4700   20    -6
+wp 11     1650    -13900   -4700   180   -6
+wp 14     3200    -14600   -4750   270   -5

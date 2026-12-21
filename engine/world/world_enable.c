@@ -49,6 +49,7 @@ static struct {
     OskWorldRefGenFn gen_fn;        /* T-NEON2: external enable-state generation counter */
     void *gen_user;
     u32 last_gen;
+    u32 local_gen;
     int has_gen;
     int dirty;
     u32 last_eval;
@@ -69,6 +70,7 @@ void osk_world_set_ref_gen_fn(OskWorldRefGenFn fn, void *user) {
     E.gen_fn = fn;
     E.gen_user = user;
     E.has_gen = 0;
+    E.local_gen++;
     E.dirty = 1;
 }
 
@@ -83,6 +85,7 @@ static void setup_all(void) { /* candidate sets depend on the installed callback
 void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user) {
     E.fn = fn;
     E.user = user;
+    E.local_gen++;
     E.dirty = 1;
     setup_all();
 }
@@ -90,6 +93,7 @@ void osk_world_set_ref_state_fn(OskWorldRefStateFn fn, void *user) {
 void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user) {
     E.parent_fn = fn;
     E.parent_user = user;
+    E.local_gen++;
     E.dirty = 1;
 }
 
@@ -97,11 +101,15 @@ void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user) {
 void osk_world_set_ref_candidate_fn(OskWorldRefCandidateFn fn, void *user) {
     E.cand_fn = fn;
     E.cand_user = user;
+    E.local_gen++;
     E.dirty = 1;
     setup_all();
 }
 
-void osk_world_ref_state_changed(void) { E.dirty = 1; }
+void osk_world_ref_state_changed(void) {
+    E.local_gen++;
+    E.dirty = 1;
+}
 
 OskResult we_init(u32 max_cells) {
     memset(&E, 0, sizeof E);
@@ -267,6 +275,12 @@ static int ext_state(u32 form) {
 int we_has_state_fn(void) { return E.fn != NULL; }
 
 int we_ref_state_known(void) { return E.fn != NULL || E.parent_fn != NULL; }
+
+int we_enable_gen(u32 *out) {
+    if (!E.gen_fn) return 0;
+    if (out) *out = E.gen_fn(E.gen_user) ^ (E.local_gen * 2654435761u);
+    return 1;
+}
 
 int osk_world_ref_form_state(void *user, u32 form_id) {
     (void)user;

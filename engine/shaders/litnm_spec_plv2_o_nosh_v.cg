@@ -1,0 +1,6 @@
+/* Normal-mapped specular + 2 omni point lights per vertex (shadow-free). */
+#define OSK_SPEC 1
+#define OSK_PLV2 1
+#define OSK_PL_OMNI 1
+#define OSK_NO_SHADOW 1
+#include "inc_litnm_vert.cg"

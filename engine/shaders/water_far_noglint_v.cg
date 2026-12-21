@@ -1,0 +1,20 @@
+/* water_far_noglint_v.cg - distant water (> 8192 units) with uFrame[OSK_F_SUN_DISC].rgb == 0:
+ * k == 1, a == 1, glint == 0 -> color is purely fogged & graded vSky with zero normal-map reads. */
+#include "inc_common.cg"
+
+void main(float4 aPos,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out half3 vSky : TEXCOORD0,
+          out half4 vFog : TEXCOORD1)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    float dist = max(length(wp), 1e-4);
+    vFog = osk_fog(cpos);
+    float e = -wp.z / dist;
+    float h = saturate(1.1 - 3.8 * e), u = saturate(2.15 * e - 0.69);
+    float3 sky = lerp(lerp(uFrame[OSK_F_SKY_COLOR + 2].rgb, uFrame[OSK_F_SKY_COLOR + 1].rgb, h), uFrame[OSK_F_SKY_COLOR].rgb, u);
+    vSky = (half3)lerp(uMat[OSK_M_PARAMS].rgb * uFrame[OSK_F_WATER].rgb, sky, uMat[OSK_M_PARAMS].a * uFrame[OSK_F_WATER].w);
+}

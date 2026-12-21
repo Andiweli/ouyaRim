@@ -203,6 +203,8 @@ typedef struct WorldState {
     u32 lod_active_count;
     s32 lod_root[4]; /* LOD quadtree root rect (cells, inclusive): the grid widened to every terrain/object LOD entry */
     s32 lod_near[4]; /* T-L1: loaded-cell rect (x0, y0, x1, y1, inclusive) that no LOD block above L4 may overlap */
+    s32 loaded_rect[4]; /* exact inclusive cell rect of all W.cells[i].used slots (for O(1) lod_block_cover skip) */
+    u8 loaded_rect_valid;
     /* frame */
     u32 frame;
     u32 lod_frame;          /* W.frame at the last lod_update: what it chose is drawn until the next one */
@@ -245,6 +247,9 @@ typedef struct WorldState {
     f32 portal_v[OSK_WORLD_MAX_PORTALS][8][3]; /* padded portal OBB corners for 2D scissor narrowing */
     u64 room_links[OSK_WORLD_MAX_ROOMS]; /* XLRM: rooms that are one with this one (no portal between them) */
     u64 room_visible; /* bit = room */
+    u64 room_full;    /* bit = visible room whose 2D NDC scissor covers the full screen (no scissor test needed) */
+    f32 room_rect[OSK_WORLD_MAX_ROOMS][4];       /* per-room conservative 2D NDC [x0, y0, x1, y1] scissor */
+    f32 room_planes[OSK_WORLD_MAX_ROOMS][4][4];  /* normalized inward scissor planes for non-full visible rooms */
     u32 shade_hour;   /* OSK_SUNSHADE_X: where the light is now */
     u8 (*sun_probe)(u32 key, const f32 p[3]); /* osk_world_set_sun_probe */
     u64 last_world_key; /* T-WORLD: last exterior world opened (drop_cache_on_switch) */
@@ -626,10 +631,10 @@ static int parse_cell(u32 idx) {
     size_t bytes = (size_t)n4 * 4 * sizeof(f32) + (size_t)n4 * 3 * sizeof(u16) + 16 + h->mesh_count * sizeof(OskResMesh) +
                    4 * h->mesh_count * sizeof(u32) + (size_t)nbatch * (2 * sizeof(OskResMesh) + 1) + 16 +
                    (size_t)h->ref_count * sizeof(u32) + 4 + (size_t)n4 * sizeof(u32);
-    /* T-NEON2 occ_neon: the mesh -> occluder map only exists while occmesh.osk is loaded (default OFF: no extra bytes) */
-    int want_occ = W.mode == MODE_EXTERIOR && WO.nm_mesh_count;
+    /* T-NEON2 occ_neon: the mesh -> occluder map covers both exteriors and interiors (runtime mesh_occ fills gaps). */
+    int want_occ = (W.mode == MODE_EXTERIOR || W.mode == MODE_INTERIOR) && WO.nm_mesh_count;
     if (want_occ) bytes += (size_t)h->mesh_count * sizeof(u16) + 4;
-    const u32 nhid = W.mode == MODE_EXTERIOR && OA.buf ? n4 : 0u; /* T-CORE3 */
+    const u32 nhid = (W.mode == MODE_EXTERIOR || W.mode == MODE_INTERIOR) && OA.buf ? n4 : 0u; /* T-CORE3 */
     bytes += (size_t)nhid * sizeof(u32);
     if (want_look) bytes += (size_t)n4 * sizeof(u32) + 4;
     if (want_emit) bytes += (size_t)n4 * sizeof(u16) + 2;
@@ -1191,28 +1196,58 @@ static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
     s32 x1 = bx + (s32)level < W.min_x + W.grid_w ? bx + (s32)level : W.min_x + W.grid_w;
     s32 y1 = by + (s32)level < W.min_y + W.grid_h ? by + (s32)level : W.min_y + W.grid_h;
     if (x0 >= x1 || y0 >= y1) return 0;
-    if (kind == 0 && (x0 != bx || y0 != by || x1 != bx + (s32)level || y1 != by + (s32)level)) all = 0; /* part outside the grid */
-    for (s32 y = y0; y < y1; y++)
-        for (s32 x = x0; x < x1; x++) {
-            u32 e = grid_entry(x, y);
-            if (e == NONE) continue;
-            const CellSlot *s = W.entry_slot[e] ? &W.cells[W.entry_slot[e] - 1] : NULL;
-            if (kind == 0) {
-                if (!(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
+    /* Exact overlap with loaded W.cells[] (W.loaded_rect): outside this rect, W.entry_slot[e] is guaranteed 0! */
+    s32 lx0 = x0, ly0 = y0, lx1 = x1, ly1 = y1;
+    int has_loaded = 1;
+    if (W.loaded_rect_valid) {
+        if (W.loaded_rect[0] > lx0) lx0 = W.loaded_rect[0];
+        if (W.loaded_rect[1] > ly0) ly0 = W.loaded_rect[1];
+        if (W.loaded_rect[2] + 1 < lx1) lx1 = W.loaded_rect[2] + 1;
+        if (W.loaded_rect[3] + 1 < ly1) ly1 = W.loaded_rect[3] + 1;
+        has_loaded = (lx0 < lx1 && ly0 < ly1);
+    }
+    if (kind != 0) {
+        /* Objects: only loaded cells (s != NULL) can contribute any_detail or ncov. */
+        if (!has_loaded) return 0u;
+        for (s32 y = ly0; y < ly1; y++)
+            for (s32 x = lx0; x < lx1; x++) {
+                u32 e = grid_entry(x, y);
+                if (e == NONE || !W.entry_slot[e]) continue;
+                const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
+                if (!W.cfg.lod_cell_hide && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
+                if (!W.cfg.lod_cell_hide ? s->lod_cov : s->lod_object_cov) { /* lod_cov is kept in every mode (hole metric) */
+                    ncov++;
+                    if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
+                }
+            }
+    } else {
+        if (x0 != bx || y0 != by || x1 != bx + (s32)level || y1 != by + (s32)level) all = 0; /* part outside the grid */
+        if (!has_loaded) {
+            /* Zero loaded cells overlap this terrain block: ncov is 0; if any grid cell has terrain, all = 0 -> return 0 immediately! */
+            if (!all) return 0u;
+            for (s32 y = y0; y < y1; y++)
+                for (s32 x = x0; x < x1; x++) {
+                    u32 e = grid_entry(x, y);
+                    if (e != NONE && (W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) return 0u;
+                }
+            return 1u;
+        }
+        /* For level > 4, partial-cut mask is unused: return 0 immediately on the first uncovered terrain cell. */
+        const int need_mask = (level == 4 && W.cfg.lod_cell_hide);
+        for (s32 y = y0; y < y1; y++)
+            for (s32 x = x0; x < x1; x++) {
+                u32 e = grid_entry(x, y);
+                if (e == NONE || !(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
+                const CellSlot *s = W.entry_slot[e] ? &W.cells[W.entry_slot[e] - 1] : NULL;
                 if (!s || !osk_res_terrain_gpu(s->terrain)) {
+                    if (!need_mask) return 0u;
                     all = 0;
                 } else {
                     ncov++;
                     if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
                 }
-            } else {
-                if (!W.cfg.lod_cell_hide && s && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
-                if (s && (!W.cfg.lod_cell_hide ? s->lod_cov : s->lod_object_cov)) { /* lod_cov is kept in every mode (hole metric) */
-                    ncov++;
-                    if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
-                }
             }
-        }
+    }
     if (kind == 0) {
         if (all) return 1u; /* terrain: fully replaced */
         /* Partially covered L4 terrain LOD block: cut out cells already drawn by full-detail terrain
@@ -1851,6 +1886,20 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
             }
             if (!s->terrain && (s->cstate == C_NONE || (s->cstate == C_MISSING && !keep_d))) slot_free(i);
         }
+        /* Exact bounding box of all currently allocated cell slots for O(1) lod_block_cover skip. */
+        W.loaded_rect[0] = 0x7FFFFFFF;
+        W.loaded_rect[1] = 0x7FFFFFFF;
+        W.loaded_rect[2] = -0x7FFFFFFF;
+        W.loaded_rect[3] = -0x7FFFFFFF;
+        for (u32 i = 0; i < W.max_cells; i++) {
+            const CellSlot *s = &W.cells[i];
+            if (!s->used) continue;
+            if (s->gx < W.loaded_rect[0]) W.loaded_rect[0] = s->gx;
+            if (s->gy < W.loaded_rect[1]) W.loaded_rect[1] = s->gy;
+            if (s->gx > W.loaded_rect[2]) W.loaded_rect[2] = s->gx;
+            if (s->gy > W.loaded_rect[3]) W.loaded_rect[3] = s->gy;
+        }
+        W.loaded_rect_valid = 1;
         /* T-L1: every cell that may hold resident terrain or refs (keep regions + velocity prediction): no LOD block above L4
          * may overlap it, whatever lod_switch_cells says */
         Rect nr = rect_union(rect_union(kt_c, wt_p), rect_union(kd_c, wd_draw_p));
@@ -2083,13 +2132,69 @@ u32 osk_world_room_at(const f32 pos[3]) {
     return best == ROOM_NONE ? 0 : W.room_form[best];
 }
 
+static void room_rect_planes(const f32 vp[16], const f32 r[4], f32 pl[4][4]) {
+    /* Row-major vp: clip x = row0.P, y = row1.P, w = row3.P.
+     * Inward planes for NDC [x0, y0, x1, y1]: L = row0 - x0*row3, R = x1*row3 - row0, B = row1 - y0*row3, T = y1*row3 - row1. */
+    const f32 *r0 = vp, *r1 = vp + 4, *r3 = vp + 12;
+    f32 raw[4][4] = {
+        {r0[0] - r[0] * r3[0], r0[1] - r[0] * r3[1], r0[2] - r[0] * r3[2], r0[3] - r[0] * r3[3]},
+        {r[2] * r3[0] - r0[0], r[2] * r3[1] - r0[1], r[2] * r3[2] - r0[2], r[2] * r3[3] - r0[3]},
+        {r1[0] - r[1] * r3[0], r1[1] - r[1] * r3[1], r1[2] - r[1] * r3[2], r1[3] - r[1] * r3[3]},
+        {r[3] * r3[0] - r1[0], r[3] * r3[1] - r1[1], r[3] * r3[2] - r1[2], r[3] * r3[3] - r1[3]},
+    };
+    for (int i = 0; i < 4; i++) {
+        const f32 l2 = raw[i][0] * raw[i][0] + raw[i][1] * raw[i][1] + raw[i][2] * raw[i][2];
+        if (l2 > 1e-12f) {
+            const f32 inv = 1.f / sqrtf(l2);
+            pl[i][0] = raw[i][0] * inv;
+            pl[i][1] = raw[i][1] * inv;
+            pl[i][2] = raw[i][2] * inv;
+            pl[i][3] = raw[i][3] * inv;
+        } else {
+            pl[i][0] = pl[i][1] = pl[i][2] = 0.f;
+            pl[i][3] = 1e9f;
+        }
+    }
+}
+
+/* Conservative exact test: returns 0 only if the sphere (cx, cy, cz, rad + 16) lies strictly outside every portal
+ * scissor plane of the union NDC rect of all rooms in `rm` (even when straddling the camera plane w == 0). */
+static int room_sphere_in_scissor(u64 rm, const f32 vp[16], f32 cx, f32 cy, f32 cz, f32 rad) {
+    if (rm & W.room_full) return 1;
+    const f32 lim = -(rad + 16.f);
+    if ((rm & (rm - 1u)) == 0u) { /* fast path: ref belongs to a single visible room */
+        const u32 r = (u32)__builtin_ctzll(rm);
+        const f32 (*pl)[4] = W.room_planes[r];
+        for (int p = 0; p < 4; p++)
+            if (pl[p][0] * cx + pl[p][1] * cy + pl[p][2] * cz + pl[p][3] < lim) return 0;
+        return 1;
+    }
+    f32 ur[4] = {1.f, 1.f, -1.f, -1.f};
+    for (u64 b = rm; b; b &= b - 1u) {
+        const u32 r = (u32)__builtin_ctzll(b);
+        if (W.room_rect[r][0] < ur[0]) ur[0] = W.room_rect[r][0];
+        if (W.room_rect[r][1] < ur[1]) ur[1] = W.room_rect[r][1];
+        if (W.room_rect[r][2] > ur[2]) ur[2] = W.room_rect[r][2];
+        if (W.room_rect[r][3] > ur[3]) ur[3] = W.room_rect[r][3];
+    }
+    if (ur[0] <= -0.99f && ur[1] <= -0.99f && ur[2] >= 0.99f && ur[3] >= 0.99f) return 1;
+    f32 pl[4][4];
+    room_rect_planes(vp, ur, pl);
+    for (int p = 0; p < 4; p++)
+        if (pl[p][0] * cx + pl[p][1] * cy + pl[p][2] * cz + pl[p][3] < lim) return 0;
+    return 1;
+}
+
 int osk_world_room_visible_sphere(const f32 pos[3], f32 radius) {
     if (W.mode != MODE_INTERIOR || W.portal_culling_off || !W.room_cull || !W.room_vis_ok) return 1;
     u64 mask = 0;
     f32 rad = (radius > 0.f ? radius : 0.f) + 32.0f;
     for (u32 r = 0; r < W.room_count; r++)
         if (obb_touches(W.room_obb[r], pos[0], pos[1], pos[2], rad)) mask |= (u64)1 << r;
-    return !mask || (mask & W.room_visible) != 0;
+    if (!mask) return 1;
+    const u64 rm = mask & W.room_visible;
+    if (!rm) return 0;
+    return room_sphere_in_scissor(rm, W.room_cache_in + 3, pos[0], pos[1], pos[2], rad);
 }
 
 static int project_obb_rect(const f32 v[8][3], const f32 obb[16], const f32 cam[3], f32 near_pad,
@@ -2238,6 +2343,19 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
     }
 #undef RQ_PUSH
     W.room_visible = vis;
+    W.room_full = 0;
+    for (u64 b = vis; b; b &= b - 1u) {
+        const u32 r = (u32)__builtin_ctzll(b);
+        W.room_rect[r][0] = rect[r][0];
+        W.room_rect[r][1] = rect[r][1];
+        W.room_rect[r][2] = rect[r][2];
+        W.room_rect[r][3] = rect[r][3];
+        if (rect[r][0] <= -0.99f && rect[r][1] <= -0.99f && rect[r][2] >= 0.99f && rect[r][3] >= 0.99f) {
+            W.room_full |= (u64)1 << r;
+        } else {
+            room_rect_planes(vp, rect[r], W.room_planes[r]);
+        }
+    }
     W.room_vis_ok = 1;
     return 1;
 }
@@ -2962,7 +3080,7 @@ static void oa_take_results(void) {
 
 static void oa_begin(const OskFrameView *v) {
     OA.use = OA.use_edge = OA.fill = 0;
-    if (!OA.buf || W.mode != MODE_EXTERIOR || WO.off || WO.neon_on || v->local_map) return;
+    if (!OA.buf || (W.mode != MODE_EXTERIOR && W.mode != MODE_INTERIOR) || WO.off || WO.neon_on || v->local_map) return;
     const int st = osk_occ_async_poll();
     if (st < 0) { /* the test of an earlier build is still running */
         OA.skipped++;
@@ -2997,7 +3115,11 @@ static void oa_begin(const OskFrameView *v) {
         for (u32 k = 0; k < 3; k++) OA.buf_cam[k] = v->cam_pos[k] + step[k];
         for (u32 r = 0; r < 4; r++)
             OA.buf_vp[r * 4 + 3] -= OA.buf_vp[r * 4] * step[0] + OA.buf_vp[r * 4 + 1] * step[1] + OA.buf_vp[r * 4 + 2] * step[2];
-        osk_occ_async_reset(OA.buf, OA.buf_vp, OA.buf_cam, v->z_near > OA_NEAR ? v->z_near : OA_NEAR, OA_PAD);
+        const f32 step_d = sqrtf(l2);
+        f32 near_w = W.mode == MODE_INTERIOR ? (96.0f + step_d * 14.0f) : (160.0f + step_d * 16.0f);
+        if (near_w > OA_NEAR) near_w = OA_NEAR;
+        if (v->z_near > near_w) near_w = v->z_near;
+        osk_occ_async_reset(OA.buf, OA.buf_vp, OA.buf_cam, near_w, OA_PAD);
     }
     memcpy(OA.prev_cam, v->cam_pos, sizeof OA.prev_cam);
     if (OA.id && OA.age++ < OA_AGE) {
@@ -3013,8 +3135,35 @@ static void oa_begin(const OskFrameView *v) {
     }
 }
 
+/* Copy or reuse a runtime-built mesh occluder inside OA.buf's owned arena (100% safe across mesh eviction on Core 3). */
+static int oa_copy_dyn_occ(OskOccAsync *b, OskResMesh mh, const OskResMeshOcc *mo, const f32 **verts_out, const u16 **tris_out) {
+    for (u32 k = 0; k < b->dyn_cn; k++) {
+        if (b->dyn_h[k] == mh) {
+            *verts_out = b->dyn_verts + b->dyn_voff[k] * 3u;
+            *tris_out = b->dyn_tris + b->dyn_toff[k] * 3u;
+            return 1;
+        }
+    }
+    if (b->dyn_cn >= OSK_OCC_ASYNC_DYN_CACHE || b->dyn_vc + mo->vert_count > OSK_OCC_ASYNC_DYN_VERTS ||
+        b->dyn_tc + mo->tri_count > OSK_OCC_ASYNC_DYN_TRIS)
+        return 0;
+    const u32 vo = b->dyn_vc, to = b->dyn_tc, cn = b->dyn_cn++;
+    memcpy(b->dyn_verts + vo * 3u, mo->verts, (size_t)mo->vert_count * 3u * sizeof(f32));
+    memcpy(b->dyn_tris + to * 3u, mo->tris, (size_t)mo->tri_count * 3u * sizeof(u16));
+    b->dyn_h[cn] = mh;
+    b->dyn_voff[cn] = vo;
+    b->dyn_toff[cn] = to;
+    b->dyn_nv[cn] = mo->vert_count;
+    b->dyn_nt[cn] = mo->tri_count;
+    b->dyn_vc += mo->vert_count;
+    b->dyn_tc += mo->tri_count;
+    *verts_out = b->dyn_verts + vo * 3u;
+    *tris_out = b->dyn_tris + to * 3u;
+    return 1;
+}
+
 /* One drawable ref of this build (`full` = drawn where and how the cell has it: it may hide others). */
-static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, const f32 bmin[3], const f32 bmax[3], const f32 *wm, f32 dist, int full) {
+static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, OskResMesh m, const f32 bmin[3], const f32 bmax[3], const f32 *wm, f32 dist, int full) {
     const u16 bad_flags = OSK_REFF_MARKER | OSK_REFF_FLORA | OSK_REFF_LIGHT | OSK_REFF_ACTIVATOR | OSK_REFF_CONTAINER |
                           OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT | OSK_REFF_BATCHED | OSK_REFF_DOOR;
     const CellSlot *s = &W.cells[ci];
@@ -3030,14 +3179,26 @@ static void oa_add_ref_bounds(u32 ci, u32 i, u32 mi, const f32 bmin[3], const f3
     o->score = 0.0f;
     const OskCellRef *r = &s->refs[s->ref_src[i]];
     const u16 oi = s->mesh_occ ? s->mesh_occ[mi] : 0xFFFFu;
-    if (full && oi < WO.nm_mesh_count && !(r->flags & bad_flags)) {
-        const OskOccMeshEntry *oe = &WO.nm_meshes[oi];
+    if (full && !(r->flags & bad_flags)) {
         const f32 sc = r->scale > 0.0f ? r->scale : 1.0f;
-        o->score = oe->area_score * sc * sc / (dist * dist + 2500.0f);
-        o->verts = WO.nm_verts + oe->first_vert * 3u;
-        o->tris = WO.nm_tris + oe->first_tri * 3u;
-        o->vert_count = (u16)oe->vert_count;
-        o->tri_count = (u16)oe->tri_count;
+        if (oi < WO.nm_mesh_count) {
+            const OskOccMeshEntry *oe = &WO.nm_meshes[oi];
+            o->score = oe->area_score * sc * sc / (dist * dist + 2500.0f);
+            o->verts = WO.nm_verts + oe->first_vert * 3u;
+            o->tris = WO.nm_tris + oe->first_tri * 3u;
+            o->vert_count = (u16)oe->vert_count;
+            o->tri_count = (u16)oe->tri_count;
+        } else if (m) {
+            OskResMeshOcc mo;
+            if (osk_res_mesh_occ(m, &mo)) {
+                const f32 score = mo.area_score * sc * sc / (dist * dist + 2500.0f);
+                if (score >= 0.008f && oa_copy_dyn_occ(OA.buf, m, &mo, &o->verts, &o->tris)) {
+                    o->score = score;
+                    o->vert_count = mo.vert_count;
+                    o->tri_count = mo.tri_count;
+                }
+            }
+        }
     }
     OA.buf->count++;
 }
@@ -3057,18 +3218,61 @@ static void oa_submit(const OskFrameView *v) {
     OA.fill = 0;
     for (u32 ci = 0; ci < W.max_cells && OA.buf->terr_count < OSK_OCC_ASYNC_TERR; ci++) {
         const CellSlot *s = &W.cells[ci];
-        if (!s->used || s->cstate != C_READY || s->occ_terr < 0 || !s->terrain || !osk_res_terrain_gpu(s->terrain)) continue;
+        if (!s->used || s->cstate != C_READY || !s->terrain || !osk_res_terrain_gpu(s->terrain)) continue;
         if (land_hide_mask(s->gx, s->gy)) continue; /* the land is not (all) drawn here */
-        const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+        const f32 *th = NULL;
+        f32 tz_min = 0.0f, tz_max = 0.0f;
+        if (s->occ_terr >= 0) {
+            const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+            th = tc->h;
+            tz_min = tc->z_min;
+            tz_max = tc->z_max;
+        } else {
+            th = osk_res_terrain_occ(s->terrain, &tz_min, &tz_max);
+        }
+        if (!th) continue;
         const f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE;
-        const f32 mn[3] = {x0, y0, tc->z_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tc->z_max};
+        const f32 mn[3] = {x0, y0, tz_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tz_max};
         if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
         const f32 dx = x0 + 2048.0f - v->cam_pos[0], dy = y0 + 2048.0f - v->cam_pos[1];
         if (dx * dx + dy * dy > (OSK_CELL_SIZE * 3.0f) * (OSK_CELL_SIZE * 3.0f)) continue;
         OskOccAsyncTerr *t = &OA.buf->terr[OA.buf->terr_count++];
         t->x0 = x0;
         t->y0 = y0;
-        t->h = tc->h;
+        memcpy(t->h, th, sizeof t->h);
+    }
+    for (u32 ci = 0; ci < W.max_cells && OA.buf->plane_count < OSK_OCC_ASYNC_PLANES; ci++) {
+        const CellSlot *s = &W.cells[ci];
+        if (!s->used || s->cstate != C_READY || !s->info.prims || !s->info.prim_count) continue;
+        if (W.mode == MODE_EXTERIOR) {
+            const f32 dx = (f32)s->gx * OSK_CELL_SIZE + 2048.0f - v->cam_pos[0];
+            const f32 dy = (f32)s->gy * OSK_CELL_SIZE + 2048.0f - v->cam_pos[1];
+            if (dx * dx + dy * dy > (OSK_CELL_SIZE * 2.5f) * (OSK_CELL_SIZE * 2.5f)) continue;
+        }
+        for (u32 k = 0; k < s->info.prim_count && OA.buf->plane_count < OSK_OCC_ASYNC_PLANES; k++) {
+            const OskCellPrim *p = &s->info.prims[k];
+            if (p->kind != OSK_PRIM_PLANE) continue;
+            if (p->ref_index < s->info.ref_count &&
+                (s->refs[p->ref_index].flags & (OSK_REFF_DISABLED | OSK_REFF_ENABLE_PARENT)))
+                continue;
+            const int is_box = (p->prim_type == 1u);
+            const int is_quad = ((p->prim_type == 3u || p->prim_type == 4u) && fabsf(p->extents[1]) <= 4.0f);
+            if (!is_box && !is_quad) continue;
+            const f32 hx = fabsf(p->extents[0]) - 8.0f;
+            const f32 hy = is_box ? (fabsf(p->extents[1]) - 8.0f) : 0.0f;
+            const f32 hz = fabsf(p->extents[2]) - 8.0f;
+            if (is_box ? (hx < 16.0f || hy < 16.0f || hz < 16.0f) : (hx < 24.0f || hz < 24.0f)) continue;
+            f32 obb[16], aabb[6];
+            obb_from(p->world, p->extents, obb, aabb);
+            if (osk_frustum_aabb(&W.frustum, aabb, aabb + 3) == OSK_CULL_OUT) continue;
+            if (obb_touches(obb, v->cam_pos[0], v->cam_pos[1], v->cam_pos[2], 48.0f)) continue;
+            OskOccAsyncPlane *pl = &OA.buf->planes[OA.buf->plane_count++];
+            memcpy(pl->world, p->world, sizeof pl->world);
+            pl->ext[0] = hx;
+            pl->ext[1] = hy;
+            pl->ext[2] = hz;
+            pl->is_box = (u8)is_box;
+        }
     }
     osk_occ_async_submit();
 }
@@ -3090,15 +3294,24 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
     for (u32 k = 0; k < ncand; k++) {
         const OccCand *c = &WO.cand[k];
         const CellSlot *s = &W.cells[c->slot];
-        if (!s->mesh_occ || !s->ref_stamp) continue;
+        if (!s->ref_stamp) continue;
         u32 ri = s->ref_src[c->i];
         if (s->ref_stamp[ri] != WO.build) continue; /* not drawn at full scale */
         if (s->refs[ri].flags & bad_flags) continue;
-        u16 oi = s->mesh_occ[s->ref_mesh[c->i]];
-        if (oi == 0xFFFFu || oi >= WO.nm_mesh_count) continue;
-        const OskOccMeshEntry *oe = &WO.nm_meshes[oi];
+        u16 oi = s->mesh_occ ? s->mesh_occ[s->ref_mesh[c->i]] : 0xFFFFu;
         f32 sc = s->refs[ri].scale > 0.0f ? s->refs[ri].scale : 1.0f;
-        f32 score = (oe->area_score * sc * sc) / (c->dist * c->dist + 2500.0f);
+        f32 area = 0.0f;
+        if (oi < WO.nm_mesh_count) {
+            area = WO.nm_meshes[oi].area_score;
+        } else if (c->m) {
+            OskResMeshOcc mo;
+            if (!osk_res_mesh_occ(c->m, &mo)) continue;
+            oi = 0xFFFFu;
+            area = mo.area_score;
+        } else {
+            continue;
+        }
+        f32 score = (area * sc * sc) / (c->dist * c->dist + 2500.0f);
         if (score < 0.008f) continue;
         if (npicks < 512u) {
             s_picks[npicks].cand_idx = k;
@@ -3109,37 +3322,63 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
     }
     if (npicks > 1u) qsort(s_picks, npicks, sizeof(OccNeonPick), cmp_occ_pick);
 
-    u32 tri_budget = 3072u, tris_used = 0, meshes_used = 0;
-    for (u32 p = 0; p < npicks && meshes_used < 64u && tris_used < tri_budget; p++) {
-        const OskOccMeshEntry *oe = &WO.nm_meshes[s_picks[p].occ_idx];
-        if (tris_used + oe->tri_count > tri_budget && meshes_used >= 8u) continue;
+    u32 tri_budget = 3584u, tris_used = 0, meshes_used = 0;
+    for (u32 p = 0; p < npicks && meshes_used < 80u && tris_used < tri_budget; p++) {
         const OccCand *c = &WO.cand[s_picks[p].cand_idx];
+        const f32 *verts;
+        const u16 *tris;
+        u16 vc, tc;
+        if (s_picks[p].occ_idx < WO.nm_mesh_count) {
+            const OskOccMeshEntry *oe = &WO.nm_meshes[s_picks[p].occ_idx];
+            verts = WO.nm_verts + oe->first_vert * 3u;
+            tris = WO.nm_tris + oe->first_tri * 3u;
+            vc = oe->vert_count;
+            tc = oe->tri_count;
+        } else {
+            OskResMeshOcc mo;
+            if (!c->m || !osk_res_mesh_occ(c->m, &mo)) continue;
+            verts = mo.verts;
+            tris = mo.tris;
+            vc = mo.vert_count;
+            tc = mo.tri_count;
+        }
+        if (tris_used + tc > tri_budget && meshes_used >= 8u) continue;
         st->occ_boxes_considered++;
-        u32 drawn = osk_occ_neon_add_mesh(c->wm, WO.nm_verts + oe->first_vert * 3u, oe->vert_count,
-                                          WO.nm_tris + oe->first_tri * 3u, oe->tri_count);
+        u32 drawn = osk_occ_neon_add_mesh(c->wm, verts, vc, tris, tc);
         if (drawn) {
             s_used_occ[s_picks[p].cand_idx] = 1;
-            tris_used += oe->tri_count;
+            tris_used += tc;
             meshes_used++;
             st->occ_boxes_used++;
         }
     }
 
-    /* Conservative coarse 5x5 terrain cells (closest in-frustum loaded cells with terrain) */
-    if (WO.nm_terr_count) {
+    /* Conservative coarse 5x5 terrain cells (closest in-frustum loaded cells with terrain; dynamic fallback covers
+     * non-Tamriel worldspaces like Karthspire, WhiterunWorld, SolitudeWorld, RiftenWorld, Sovngarde, SkuldafnWorld). */
+    {
         u32 terr_used = 0;
         for (u32 ci = 0; ci < W.max_cells && terr_used < 9u; ci++) {
             const CellSlot *s = &W.cells[ci];
-            if (!s->used || s->cstate != C_READY || s->occ_terr < 0 || !s->terrain) continue;
+            if (!s->used || s->cstate != C_READY || !s->terrain) continue;
             if (!osk_res_terrain_gpu(s->terrain)) continue; /* terrain not drawn this frame */
             if (land_hide_mask(s->gx, s->gy)) continue;     /* hidden land (cities/caves) must never occlude */
-            const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+            const f32 *th = NULL;
+            f32 tz_min = 0.0f, tz_max = 0.0f;
+            if (s->occ_terr >= 0) {
+                const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+                th = tc->h;
+                tz_min = tc->z_min;
+                tz_max = tc->z_max;
+            } else {
+                th = osk_res_terrain_occ(s->terrain, &tz_min, &tz_max);
+            }
+            if (!th) continue;
             f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE;
-            f32 mn[3] = {x0, y0, tc->z_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tc->z_max};
+            f32 mn[3] = {x0, y0, tz_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tz_max};
             if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
             f32 dx = x0 + 2048.0f - v->cam_pos[0], dy = y0 + 2048.0f - v->cam_pos[1];
             if (dx * dx + dy * dy > (OSK_CELL_SIZE * 3.0f) * (OSK_CELL_SIZE * 3.0f)) continue;
-            if (osk_occ_neon_add_terrain(x0, y0, tc->h)) {
+            if (osk_occ_neon_add_terrain(x0, y0, th)) {
                 terr_used++;
                 st->occ_boxes_used++;
             }
@@ -3303,7 +3542,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     WO.dbg_n = 0;
     WO.neon_ready = 0;
     if (++WO.build == 0) WO.build = 1;
-    int occ_neon = W.mode == MODE_EXTERIOR && WO.neon_on && !WO.off && (WO.nm_mesh_count || WO.nm_terr_count) && WO.cand;
+    int occ_neon = (W.mode == MODE_EXTERIOR || W.mode == MODE_INTERIOR) && WO.neon_on && !WO.off && WO.cand;
     /* T-CORE3 -> T-NEON2 switch: the async job rasterises into the same occ_neon buffers on its own thread. While one
      * is still in flight the same-frame test stays off (nothing here waits for it); its result is dropped. */
     if (occ_neon && OA.buf && osk_occ_async_poll() < 0) occ_neon = 0;
@@ -3491,9 +3730,12 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         if (wm_hidden(ref)) continue; /* T-INTROVIS: drawn where a script moved it */
                         if (ph_hidden(s, src_i)) continue; /* drawn where the physics put it (ph_emit) */
                         if (pr_hidden(s, src_i)) continue; /* drawn where its animation has it (pr_emit) */
-                        if (rooms_on && s->ref_room && s->ref_room[i] && !(s->ref_room[i] & W.room_visible)) {
-                            st->refs_culled_room++;
-                            continue;
+                        if (rooms_on && s->ref_room && s->ref_room[i]) {
+                            const u64 rm = s->ref_room[i] & W.room_visible;
+                            if (!rm || !room_sphere_in_scissor(rm, v->view_proj, s->sx[i], s->sy[i], s->sz[i], s->sr[i])) {
+                                st->refs_culled_room++;
+                                continue;
+                            }
                         }
                         const u32 mi = s->ref_mesh[i];
                         const OskResMesh m = s->mesh_res[mi];
@@ -3583,10 +3825,12 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                             }
                         }
                         if ((OA.fill || OA.use) && s->occ_hid && gpu) { /* T-CORE3 */
-                            if (OA.fill && em_has_bounds) oa_add_ref_bounds(ci, i, mi, em_bmin, em_bmax, wm, dist, !dither_a);
-                            /* Never stale-async-occlude nearby ground/roads/walls within 450 u of camera! */
-                            if ((dist - s->sr[i] > 450.0f) && oa_hidden(s->occ_hid[i])) {
+                            if (OA.fill && em_has_bounds) oa_add_ref_bounds(ci, i, mi, m, em_bmin, em_bmax, wm, dist, !dither_a);
+                            /* Never stale-async-occlude nearby geometry right in front of the camera. */
+                            const f32 oa_min_d = W.mode == MODE_INTERIOR ? 180.0f : 320.0f;
+                            if ((dist - s->sr[i] > oa_min_d) && oa_hidden(s->occ_hid[i])) {
                                 st->occ_refs_culled++;
+                                st->occ_draws_culled += em_n;
                                 if (!W.cfg.occlusion_measure) continue;
                                 if (WO.dbg_world && WO.dbg_n < OCC_CAND_MAX) { /* HOST oracle: drawn, and reported */
                                     WO.dbg_world[WO.dbg_n] = wm;
@@ -4295,12 +4539,13 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
         WO.neon_on = neon_on;
         if (W.cfg.occlusion_enabled) occ_load();
         if (WO.neon_on || OA.cores) occ_neon_load();
-        if (OA.cores && !WO.neon_on && (WO.nm_mesh_count || WO.nm_terr_count)) {
+        if ((WO.neon_on || OA.cores) && !WO.nm_mem) osk_occ_neon_init();
+        if (OA.cores && !WO.neon_on) {
             OA.buf = osk_occ_async_start(OA.cores);
             if (OA.buf) OSK_LOGI("T-CORE3: occlusion test on its own thread (cores 0x%x)", OA.cores);
             else OSK_LOGW("T-CORE3: the occlusion thread did not start");
         }
-        if (WO.box_count || (WO.neon_on && (WO.nm_mesh_count || WO.nm_terr_count)) || W.cfg.occlusion_measure) {
+        if (WO.box_count || WO.neon_on || W.cfg.occlusion_measure) {
             WO.cand = (OccCand *)oskshim_alloc(sizeof(OccCand) * OCC_CAND_MAX);
             if (W.cfg.occlusion_measure) {
                 WO.dbg_world = (const f32 **)oskshim_alloc(sizeof(const f32 *) * OCC_CAND_MAX);

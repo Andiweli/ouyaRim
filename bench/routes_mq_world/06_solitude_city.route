@@ -1,0 +1,16 @@
+# MQ Open World 06: Solitude City (SolitudeWorld 0x00037EDF, 108 actors) - Gate, Market, Castle Dour, Blue Palace courtyard.
+route mq_solitude_city
+requires world
+world 0x00037EDF
+mode free
+dt 0.0166667
+warmup 4
+hour 13.5
+weather 0x0000081A instant
+duration 16
+#  t      x        y        z       yaw   pitch
+wp 0      -64700   104700   -8150   path  -5
+wp 4      -61500   107800   -7600   path  -5
+wp 8      -59500   108800   -7400   path  -6
+wp 12     -54500   103500   -8200   path  -6
+wp 16     -52200   101300   -8200   300   -6

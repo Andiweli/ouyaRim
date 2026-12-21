@@ -1,0 +1,15 @@
+# MQ Interior 05: High Hrothgar (CELL 0x00087764) - Greybeards, vast vaulted stone hall, braziers/particles, 0 rooms.
+route mq_high_hrothgar
+requires interior
+interior 0x00087764
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+duration 14
+#  t      x       y       z      yaw   pitch
+wp 0      -545    -2500   -870   0     -3
+wp 4      -200    -1500   -870   path  -3
+wp 7      -450    -250    -720   path  -4
+wp 10     -1300   -480    -770   90    -4
+wp 14     500     -500    -750   260   -4

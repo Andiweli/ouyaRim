@@ -1,0 +1,15 @@
+# MQ Open World 08: Karthspire Redoubt / Sky Haven exterior (KarthspireRedoubtWorld 0x00035699) in KarthspireRedoubtFog (0x00106635).
+route mq_karthspire
+requires world
+world 0x00035699
+mode free
+dt 0.0166667
+warmup 4
+hour 13.0
+weather 0x00106635 instant
+duration 14
+#  t      x        y       z      yaw   pitch
+wp 0      138000   -2800   2250   path  -5
+wp 5      133200   -2500   2750   path  -5
+wp 10     130400   -2100   3150   path  -4
+wp 14     128500   -2300   3300   90    -6

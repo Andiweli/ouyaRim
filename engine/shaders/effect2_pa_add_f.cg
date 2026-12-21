@@ -1,0 +1,4 @@
+/* T-EFFECT2: additive effect fragment program, alpha from the palette (no vAdd). */
+#define OSK_PALETTE 1
+#define OSK_ADDITIVE 1
+#include "inc_effect2_frag.cg"

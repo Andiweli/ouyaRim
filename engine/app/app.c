@@ -2546,6 +2546,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         ac.eager_sets = getenv("OSK_ACTOR_EAGER_SETS") != NULL; /* T-CHARS4 HOST: load + log every creature set at init */
         osk_actors_init(&ac);
         osk_actors_set_room_test(osk_world_room_visible_sphere);
+        osk_particles_set_room_test(osk_world_room_visible_sphere);
         { /* Legacy per-actor binary sun probe: OFF by default (real-time shadow map + dynamic macro sunmap handle actors);
            * opt in via sunshade.txt=1 or OSK_ACTOR_SUN_ON=1. */
             char path[512];
@@ -2624,6 +2625,7 @@ static struct {
     f32 con_regen_base[7], con_regen_mod[7]; /* console setav / modav on the player's regen AVs (con_actor_value); base < -1e8 unset */
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
+    OskCombatant *cap_cbt[64];
     u32 weapon_form, shield_form, offhand_form; /* what the player has in hand */
     u32 offhand_anim;
     s8 offhand_skill_av;
@@ -5140,9 +5142,10 @@ static void cb_gather(void) { /* A1: capsules come from engine/actor (osk_actors
         c->height = as[i].cap_height;
         c->id = as[i].npc_id;
         CB.cap_dragon[CB.cap_n] = as[i].dragon != 0;
-        CB.cap_ref[CB.cap_n++] = as[i].ref_id;
         OskCombatant *cb = cb_register(as[i].ref_id, as[i].npc_id);
         if (cb && as[i].dead) cb->flags |= OSK_CBT_F_DEAD; /* respawned dead */
+        CB.cap_cbt[CB.cap_n] = cb;
+        CB.cap_ref[CB.cap_n++] = as[i].ref_id;
     }
 }
 
@@ -6084,6 +6087,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.sprinting = A.player.sprinting;
     bf.sneaking = A.player.sneaking; /* issue #4: the crouched clips in the third person */
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
+    bf.hidden = (s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST;
     bf.weapon_drawn = CB.pc.weapon_drawn;
     memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
     bf.yaw = A.camera.yaw;
@@ -6196,7 +6200,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     u32 nm = 0;
     u32 engaged_count = 0;
     for (u32 i = 0; i < CB.cap_n; i++) {
-        OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        OskCombatant *c = CB.cap_cbt[i];
+        if (!c || c->ref_id != CB.cap_ref[i]) c = osk_combatant_get(CB.cap_ref[i]);
         if (!c) continue;
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
         int alive = !(c->flags & OSK_CBT_F_DEAD);
@@ -8817,6 +8822,71 @@ static u32 q3_near_actors(void *user, OskQuestNearActor *out, u32 cap) {
 }
 
 /* Issue #9: non-persistent loaded activators (13 Standing Stones, Divines Shrines) for prompt + OnActivate on existing paks. */
+#define WACTI_CELL_SLOTS 64u
+#define WACTI_CELL_CAP 256u
+typedef struct WactiCellCache {
+    u32 cell_id, ref_count, alias_gen;
+    const OskCellRef *refs;
+    const OskQuestSys *qs;
+    u16 nstatic, ntotal;
+    u8 overflow;
+    u16 idx[WACTI_CELL_CAP];
+} WactiCellCache;
+static WactiCellCache s_wacti_cache[WACTI_CELL_SLOTS];
+static u32 s_wacti_rr;
+
+static WactiCellCache *wacti_cell_get(const OskWorldCell *c, const OskQuestSys *qs, u32 agen) {
+    WactiCellCache *e = NULL;
+    for (u32 i = 0; i < WACTI_CELL_SLOTS; i++) {
+        if (s_wacti_cache[i].refs == c->refs && s_wacti_cache[i].cell_id == c->id &&
+            s_wacti_cache[i].ref_count == c->ref_count && s_wacti_cache[i].qs == qs) {
+            e = &s_wacti_cache[i];
+            break;
+        }
+    }
+    if (!e) {
+        for (u32 i = 0; i < WACTI_CELL_SLOTS; i++) {
+            if (!s_wacti_cache[i].refs) { e = &s_wacti_cache[i]; break; }
+        }
+        if (!e) e = &s_wacti_cache[s_wacti_rr++ % WACTI_CELL_SLOTS];
+        e->cell_id = c->id;
+        e->ref_count = c->ref_count;
+        e->refs = c->refs;
+        e->qs = qs;
+        e->nstatic = 0;
+        e->ntotal = 0;
+        e->overflow = (c->ref_count > 65535u) ? 1u : 0u;
+        e->alias_gen = agen ^ 1u;
+        if (!e->overflow) {
+            for (u32 ri = 0; ri < c->ref_count; ri++) {
+                const OskCellRef *rf = &c->refs[ri];
+                if (rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA)) continue;
+                if (!(rf->flags & OSK_REFF_ACTIVATOR) && !osk_quest_hears_hit_static(qs, rf->form_id, rf->base_form_id)) continue;
+                if (e->nstatic >= WACTI_CELL_CAP) { e->overflow = 1u; break; }
+                e->idx[e->nstatic++] = (u16)ri;
+            }
+        }
+    }
+    if (!e->overflow && e->alias_gen != agen) {
+        u16 nt = e->nstatic;
+        for (u32 ri = 0; ri < c->ref_count; ri++) {
+            const OskCellRef *rf = &c->refs[ri];
+            if (rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA | OSK_REFF_ACTIVATOR)) continue;
+            if (!osk_quest_in_running_alias(qs, rf->form_id)) continue;
+            int dup = 0;
+            for (u32 k = 0; k < e->nstatic; k++) {
+                if (e->idx[k] == (u16)ri) { dup = 1; break; }
+            }
+            if (dup) continue;
+            if (nt >= WACTI_CELL_CAP) { e->overflow = 1u; break; }
+            e->idx[nt++] = (u16)ri;
+        }
+        e->ntotal = nt;
+        e->alias_gen = agen;
+    }
+    return e;
+}
+
 static u32 q3_world_acti(void *user, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap) {
     (void)user;
     (void)world;
@@ -8825,15 +8895,28 @@ static u32 q3_world_acti(void *user, u32 world, u32 cell, const f32 pos[3], f32 
     const u32 nc = osk_world_ready_cells(cells, 64);
     const f32 r2 = radius * radius;
     OskQuestSys *qs = osk_quest_app_sys();
+    const u32 agen = osk_quest_alias_gen(qs);
     u32 n = 0;
     for (u32 ci = 0; ci < nc; ci++) {
         const OskWorldCell *c = cells[ci];
-        for (u32 ri = 0; ri < c->ref_count; ri++) {
+        if (!c->interior) {
+            const f32 cx0 = (f32)c->grid_x * 4096.f - 256.f, cy0 = (f32)c->grid_y * 4096.f - 256.f;
+            if (pos[0] + radius < cx0 || pos[0] - radius > cx0 + 4608.f ||
+                pos[1] + radius < cy0 || pos[1] - radius > cy0 + 4608.f)
+                continue;
+        }
+        const WactiCellCache *ce = wacti_cell_get(c, qs, agen);
+        const u32 lim = ce->overflow ? c->ref_count : (u32)ce->ntotal;
+        for (u32 it = 0; it < lim; it++) {
+            const u32 ri = ce->overflow ? it : (u32)ce->idx[it];
             const OskCellRef *rf = &c->refs[ri];
             const f32 dx = rf->pos[0] - pos[0], dy = rf->pos[1] - pos[1], dz = rf->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > r2 || rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA)) continue;
-            /* what is no activator (a movable static, a static) only when a script or destruction data hangs on it */
-            if (!(rf->flags & OSK_REFF_ACTIVATOR) && !osk_quest_hears_hit(qs, rf->form_id, rf->base_form_id)) continue;
+            if (d2 > r2) continue;
+            if (ce->overflow) {
+                if (rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA)) continue;
+                /* what is no activator (a movable static, a static) only when a script or destruction data hangs on it */
+                if (!(rf->flags & OSK_REFF_ACTIVATOR) && !osk_quest_hears_hit(qs, rf->form_id, rf->base_form_id)) continue;
+            }
             if (!osk_world_ref_enabled(c->id, ri)) continue;
             u32 at = n;
             if (n == cap) { /* full: the furthest one goes, when this one is nearer */
@@ -10153,7 +10236,7 @@ static void quest_step(f32 dt, const OskInput *in) {
     quest_world_frame(); /* Q3 */
     /* starting quests of their own (a new place: dozens of searches through the whole game's references) is let have a
      * good part of a loading screen's frames and little of the game's */
-    if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 300u);
+    if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 200u);
     osk_quest_update(dt, A.player.pos, DR.phase != OSK_APP_TRANSITION_NONE ? 1500u : 800u);
     prop_anims_frame(dt);
     touches_frame(dt);

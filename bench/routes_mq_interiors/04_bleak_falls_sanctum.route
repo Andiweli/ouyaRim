@@ -1,0 +1,16 @@
+# MQ Interior 04: Bleak Falls Barrow Sanctum (CELL 0x000371DD) - cavern waterfalls/mist, Hall of Stories, Word Wall.
+route mq_bleak_falls_sanctum
+requires interior
+interior 0x000371DD
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+duration 16
+#  t      x       y       z      yaw   pitch
+wp 0      6100    2550    -760   265   -5
+wp 4      4460    980     -520   path  -5
+wp 8      2500    -150    -300   path  -4
+wp 11     128     -320    -130   path  -4
+wp 14     -5150   64      780    path  -5
+wp 16     -6900   -400    740    270   -5

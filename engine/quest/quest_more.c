@@ -656,6 +656,8 @@ static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 ra
         for (u32 i = 0; i < h->count; i++) {
             if (rows[i].cell != cell || (!cell && rows[i].world != world)) continue; /* placed elsewhere (moved refs: their RefState) */
             if (what == FIND_ACTOR && !(rows[i].flags & OSK_REFL_ACTOR)) continue;
+            if (fabsf(rows[i].pos[0] - at[0]) > radius || fabsf(rows[i].pos[1] - at[1]) > radius ||
+                fabsf(rows[i].pos[2] - at[2]) > radius) continue; /* cheap AABB reject before hash lookup */
             if (keys[i] == OSK_PLAYER_REF || osk_q_ref(qs, keys[i], 0) != NULL) continue; /* already scanned above */
             int tracked = 0;
             for (u32 k = 0; what == FIND_ACTOR && k < OSK_Q_AI_MAX && !tracked; k++) tracked = qs->ai_ref[k] == keys[i];
