@@ -12713,7 +12713,16 @@ static void bot_frame(f32 dt) {
         A.camera.yaw = atan2f(dx, dy);
         A.camera.pitch = atan2f(BOT.t.pos[2] + 20.f - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
         aim = 1;
-        if (BOT.act_t <= 0.f) BOT.act_t = 1.f, s_bot_press = !osk_app_activate() && !activation_off();
+        if (BOT.act_t <= 0.f) {
+            OskActorState as;
+            BOT.act_t = 1.f;
+            /* the main-quest run talks to the person itself: the crosshair over his shoulder found Alvor's forge
+             * (the smithing menu stayed open for 13 minutes on the Vita) */
+            if (MQ.on && !BOT.t.door && osk_actors_get_loaded(BOT.t.alias_ref, &as) && !as.dead && !as.combat &&
+                !osk_quest_actor_in_scene(qs, BOT.t.alias_ref) && osk_dialogue_begin(BOT.t.alias_ref))
+                s_bot_press = 0;
+            else s_bot_press = !osk_app_activate() && !activation_off();
+        }
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
     }

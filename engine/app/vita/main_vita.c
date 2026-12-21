@@ -1405,6 +1405,22 @@ int main(void) {
             OSK_LOGI("watch.txt: %08x every %.1f s", ref, (double)every);
         }
         S.played = 1;
+        if ((t = fopen("ux0:data/opensk/loadsave.txt", "r"))) { /* "MQ105.sav": that osk-sim save (vita_usb --upload) instead */
+            char name[96] = "", path[160];
+            if (fscanf(t, "%95s", name) == 1) {
+                snprintf(path, sizeof path, "ux0:data/opensk/%s", name);
+                FILE *sf = fopen(path, "rb");
+                long n = 0;
+                void *buf = NULL;
+                if (sf && fseek(sf, 0, SEEK_END) == 0 && (n = ftell(sf)) > 0 && fseek(sf, 0, SEEK_SET) == 0 && (buf = malloc((size_t)n)) &&
+                    fread(buf, 1, (size_t)n, sf) == (size_t)n)
+                    OSK_LOGI("intro: loadsave %s (%ld bytes): %s", path, n, apply_image(buf, (u32)n, "TEST SAVE") ? "loaded" : "FAILED");
+                else OSK_LOGW("intro: loadsave %s could not be read", path);
+                if (sf) fclose(sf);
+                free(buf);
+            }
+            fclose(t);
+        }
     }
     int menu_tour = 0, menu_tour_step = -1;
     if (menus_demo) {
@@ -1678,6 +1694,9 @@ int main(void) {
                 in.pressed &= ~(u32)OSK_BTN_START;
             }
         } else {
+            static f32 s_mq_menu_t; /* the main-quest run: a menu it opened by mistake (a forge, a chest) is closed again */
+            s_mq_menu_t = osk_app_mq_state() == 1 && osk_ui_over_world() && !osk_dialogue_active() ? s_mq_menu_t + dt : 0.f;
+            if (s_mq_menu_t > 5.f) OSK_LOGW("mq: closing a menu left open (screen %d)", (int)osk_ui_screen()), osk_ui_open(OSK_UI_NONE), s_mq_menu_t = 0.f;
             OskUiEvent ev = osk_ui_update(&in, &ctx, dt > 0.1f ? 0.1f : dt);
             handle_event(ev, &ctx);
             in.pressed = 0; /* menu input never reaches the game */
