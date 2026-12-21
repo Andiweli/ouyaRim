@@ -13427,12 +13427,15 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     SAVE_LAP(0);
     OskQuestSys *qs = osk_quest_app_sys();
     const u32 starting = qs ? osk_quest_starts_pending(qs) : 0; /* osk_quest_save finishes them first */
+    u32 qcrc = 0;
     if (qs) {
         u32 room = 0;
         u8 *dst = osk_save_begin(&w, OSK_SAVE_CHUNK_QUEST, 1, &room);
         u32 n = dst ? osk_quest_save(qs, dst, room) : 0;
         if (!n) OSK_LOGE("app: quest state does not fit the save buffer (%u bytes left)", (unsigned)room);
-        osk_save_end(&w, n);
+        const u64 tc = osk_time_us();
+        osk_save_end(&w, n); /* (the chunk's CRC) */
+        qcrc = (u32)(osk_time_us() - tc);
         if (!n) w.overflow = 1;
     }
     SAVE_LAP(1);
@@ -13479,9 +13482,9 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     m.game_hour = A.env_ok ? (f32)A.env.hour : A.frame.hour;
     m.game_day = A.env_ok ? A.env.day : 0;
     u32 size = osk_save_finish(&w, &m);
-    OSK_LOGI("app: save state %u bytes (%u chunks) in %u us%s (base %u quest %u [%u starting] combat %u items %u magic %u chargen %u "
-             "skills %u world %u wsta %u extra %u)", (unsigned)size, (unsigned)w.chunks, (unsigned)(osk_time_us() - t0),
-             size ? "" : " - BUFFER TOO SMALL", us[0], us[1], (unsigned)starting, us[2], us[3], us[4], us[5], us[6], us[7], us[8], us[9]);
+    OSK_LOGI("app: save state %u bytes (%u chunks) in %u us%s (base %u quest %u [%u starting, crc %u] combat %u items %u magic %u "
+             "chargen %u skills %u world %u wsta %u extra %u)", (unsigned)size, (unsigned)w.chunks, (unsigned)(osk_time_us() - t0),
+             size ? "" : " - BUFFER TOO SMALL", us[0], us[1], (unsigned)starting, (unsigned)qcrc, us[2], us[3], us[4], us[5], us[6], us[7], us[8], us[9]);
     return size;
 }
 
