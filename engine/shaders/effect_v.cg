@@ -21,7 +21,9 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     float4 fo = uMat[OSK_M_EXTRA0];
     float3 n = osk_world_dir(aNormal, uModel);
     float ndv = abs(dot(n, wp)) * rsqrt(max(dot(n, n) * dot(wp, wp), 1e-8));   /* |N.V|, eye at origin */
-    float fade = lerp(fo.w, fo.z, saturate(ndv * fo.x + fo.y));
+    /* Skyrim's effect VS (shaders001.fxp 0xc942) eases the falloff: lerp(start, stop opacity, smoothstep(t)) */
+    float fs = saturate(ndv * fo.x + fo.y);
+    float fade = lerp(fo.w, fo.z, fs * fs * (3.0 - 2.0 * fs));
     vColor = aColor * (half4)uMat[OSK_M_EMIT];
     vColor.a *= (half)fade;
     vFog = osk_fog(cpos);
@@ -29,7 +31,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
      * (0 for every other effect, sun/moon billboards, blob shadows); Skyrim's effect PS: one colour per draw, no N.L
      * (shader_abi.h OSK_F_EFFECT_LIGHT). Applied after the palette lookup in the fragment, so it scales the colour, not
      * the palette row. */
-    float3 nn = n * rsqrt(max(dot(n, n), 1e-8));
-    float3 lit = uFrame[OSK_F_EFFECT_LIGHT].rgb; /* Skyrim PropertyColor: the weather's effect lighting */
+    float3 lit = osk_effect_light(wp); /* Skyrim DLightColor (+ the point lights in the _pl_v twins) */
     vLight = half4((half3)lerp(float3(1.0, 1.0, 1.0), lit, uMat[OSK_M_PARAMS].z), 1.0);
 }

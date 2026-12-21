@@ -73,6 +73,10 @@
 #include "game/stealth.h"
 #include "grass/grass.h"
 #include "fx/particles.h"
+#include "fx/ptc_budget.h"
+#ifdef __vita__
+#include "gfx/gfx.h" /* OskGfxExtraStats.flip_late_us for the particle budget */
+#endif
 #include "magic/magic_fx.h"
 #include "platform/file.h"
 #include "platform/platform.h"
@@ -1773,6 +1777,7 @@ static void door_loading_check(void) {
             }
             DR.phase = OSK_APP_TRANSITION_FADE_IN;
             DR.t = 0;
+            osk_env_adapt_reset(&A.env); /* a new place: Skyrim clears the adapted light on a load */
             if (s_ng_load == 2) { /* the new game's load: black until the opening's own fade (FadeOutGame) */
                 s_ng_load = 0;
                 DR.phase = OSK_APP_TRANSITION_NONE;
@@ -1820,10 +1825,13 @@ static void fill_interior_lighting(OskFrameView *v) {
 }
 
 static f32 s_exp_probe[3] = {1.f, -1.f, 0.f}; /* osk_app_exposure_probe */
-void osk_app_exposure_probe(f32 out[3]) {
+void osk_app_exposure_probe(f32 out[6]) {
     out[0] = A.env.exposure_scale > 0.f ? A.env.exposure_scale : 1.f;
     out[1] = s_exp_probe[1];
     out[2] = s_exp_probe[2];
+    out[3] = A.env.adapt_luma;
+    out[4] = A.env.fast_luma;
+    out[5] = A.env.scene_luma;
 }
 
 /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
@@ -1857,6 +1865,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     }
     v->light_sets = on != 0;
     v->light_set_count = 0;
+    v->light_set_shadow = 0;
     for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = 1.f; /* magic and torch lights: settled */
     /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
      * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
@@ -1893,6 +1902,14 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
     v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age);
+    v->light_set_shadow = 0;
+    for (u32 l = 0; l < v->light_set_count; l++) /* the rows keep their light's position: find its candidate */
+        for (u32 i = 0; i < n_view; i++)
+            if (in_view[i].shadow && in_view[i].l[0] == v->light_set[l][0] && in_view[i].l[1] == v->light_set[l][1] &&
+                in_view[i].l[2] == v->light_set[l][2]) {
+                v->light_set_shadow |= 1u << l;
+                break;
+            }
     return copied;
 }
 
@@ -2112,6 +2129,7 @@ const OskEffPal *osk_app_effect_palettes(u32 *count) {
  * ux0:data/opensk/particles.txt; host env OSK_PARTICLES wins): 0 = off, 1 = on (profile budget), N > 1 = on with a fill
  * budget of N estimated pixels per frame. No file = on when particles.osk is mounted. */
 static void *s_ptc_payload;
+static OskPtcBudget s_ptc_budget; /* the fill budget follows the GPU's headroom (fx/ptc_budget.h; off unless ptc_px_max) */
 
 static s32 particles_switch(void) {
     s32 v = -1;
@@ -2165,6 +2183,7 @@ static void particles_init_from_pak(void) {
     pc.fill_budget_px = A.quality.ptc_px;
     pc.birth_scale = A.quality.ptc_birth;
     if (sw > 1) pc.fill_budget_px = (f32)sw;
+    osk_ptc_budget_init(&s_ptc_budget, pc.fill_budget_px, sw > 1 || pc.fill_budget_px <= 0.f ? 0.f : A.quality.ptc_px_max);
     if (osk_particles_init(&pc, s_ptc_payload, e->size) != OSK_OK) {
         OSK_LOGW("app: particles disabled (invalid payload or no memory)");
         return;
@@ -12955,18 +12974,29 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         /* Eye adaptation keeps measuring through a script fade: the black overlay is screen-space, over a frame lit as
          * usual, so the measured luma is divided by what the overlay lets through (no jump when the fade ends). */
         const f32 fade_now = fmaxf(DR.fade, QG.fade);
-        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f && fade_now < 0.9f) {
+        /* the fade drawn into each of the last frames: the luma measured is of a frame or two ago (osk_gfx_screen_luma) */
+        static f32 s_fade_drawn[4];
+        s_fade_drawn[A.frame_index & 3u] = fade_now;
+        /* Skyrim adapts through the fade in after a load too (the fade is in the tonemap pass, after the adapt pass), and the
+         * place is new: it stays taken as adapted until the fade is over (a luma measured through the fade, divided by the
+         * fade of a frame or two before, wobbles by up to a quarter: HARDWARE, 3392f5c3, out of Riverwood Trader) */
+        const int adapting = DR.phase == OSK_APP_TRANSITION_NONE || DR.phase == OSK_APP_TRANSITION_FADE_IN;
+        if (DR.phase == OSK_APP_TRANSITION_FADE_IN) osk_env_adapt_reset(&A.env);
+        if (adapting && dt > 0.f && fade_now < 0.9f) {
             f32 shown = -1.f;
 #ifdef __vita__
-            static f32 s_last_luma = -1.f;
-            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) s_last_luma = osk_gfx_screen_luma();
-            shown = s_last_luma >= 0.f ? s_last_luma / (1.f - fade_now) : s_last_luma;
+            static f32 s_last_luma = -1.f, s_last_fade = 0.f;
+            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) {
+                s_last_luma = osk_gfx_screen_luma();
+                s_last_fade = s_fade_drawn[(A.frame_index - 2u) & 3u];
+            }
+            shown = s_last_luma >= 0.f && s_last_fade < 0.9f ? s_last_luma / (1.f - s_last_fade) : -2.f;
 #endif
             s_exp_probe[1] = shown;
             s_exp_probe[2] = (f32)F->view.light_set_count;
             if (shown >= 0.f) {
                 osk_env_measured(&A.env, &A.env_state, shown, dt);
-            } else {
+            } else if (shown > -1.5f) {
                 const f32 fx = -F->view.view[8], fy = -F->view.view[9], fz = -F->view.view[10];
                 const f32 sun_dot = fx * A.env_state.light_dir[0] + fy * A.env_state.light_dir[1] + fz * A.env_state.light_dir[2];
                 osk_env_adapt_view(&A.env, &A.env_state, A.camera.pitch, sun_dot, F->view.light_set_count, dt);
@@ -13082,6 +13112,12 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
     if (!app_paused()) fxe_frame_update(dt, &F->view);
     osk_art_draw(&F->view, &F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
+#ifdef __vita__
+    if (s_ptc_budget.cap > s_ptc_budget.floor) { /* the host has no display: the budget stays at ptc_px */
+        const OskGfxExtraStats *gx = osk_gfx_extra_stats();
+        osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
+    }
+#endif
     osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
 

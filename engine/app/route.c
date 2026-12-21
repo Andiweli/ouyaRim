@@ -104,6 +104,10 @@ enum {
     /* C2 (additive): eye adaptation exposure k x 1000, the measured screen luma x 1000 (Vita; -1000 on the host, which
      * estimates it from the view) and the point lights in view (OskFrameView.light_set_count): pumping shows here */
     C_EXP_X1000, C_LUMA_X1000, C_VIEW_LIGHTS,
+    /* the particle fill budget of the frame (fx/ptc_budget.h: follows the GPU's headroom between ptc_px and ptc_px_max) */
+    C_PTC_BUDGET,
+    /* eye adaptation: Avg.x (the slow channel, the contrast pivot), Avg.y and the measured scene luminance, x 1000 */
+    C_ADAPT_X1000, C_ADAPT_FAST_X1000, C_SCENE_LUMA_X1000,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -127,7 +131,8 @@ static const char *const COLS[C_COUNT] = {
     "lod_cells_streaming", "lod_hole_cells", "lod_range_draws", "lod_range_tris_skipped",
     "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px",
     "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed", "flips_missed", "flip_late_us", "gov_budget_ms",
-    "exposure_x1000", "screen_luma_x1000", "view_lights"};
+    "exposure_x1000", "screen_luma_x1000", "view_lights", "ptc_budget_px",
+    "adapt_x1000", "adapt_fast_x1000", "scene_luma_x1000"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -652,11 +657,14 @@ static void record(const OskAppFrame *prev, f32 track_err) {
     const OskResStats *rs = w ? w->res : NULL;
     row[C_FRAME_MS] = osk_prof_last_frame_ms();
     {
-        f32 ex[3];
+        f32 ex[6];
         osk_app_exposure_probe(ex);
         row[C_EXP_X1000] = ex[0] * 1000.f;
         row[C_LUMA_X1000] = ex[1] * 1000.f;
         row[C_VIEW_LIGHTS] = ex[2];
+        row[C_ADAPT_X1000] = ex[3] * 1000.f;
+        row[C_ADAPT_FAST_X1000] = ex[4] * 1000.f;
+        row[C_SCENE_LUMA_X1000] = ex[5] * 1000.f;
     }
     row[C_HITCH] = (f32)osk_prof_last_was_hitch();
     row[C_STREAM] = zone("stream");
@@ -711,6 +719,7 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_PTC_DRAWN] = (f32)ps->drawn;
         row[C_PTC_DRAWS] = (f32)ps->draws;
         row[C_PTC_PX] = ps->est_px;
+        row[C_PTC_BUDGET] = ps->budget_px;
     }
 #ifdef __vita__
     const OskRenderStats *g = osk_gfx_stats();

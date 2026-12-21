@@ -867,6 +867,13 @@ int gfx_program_plv(int idx) {
             t = twin_get(vs, fs, p->layout, p->blend);
         } else if (!strcmp(p->vname, "terrain_v")) {
             t = twin_get("terrain_pl4_v", p->fname, p->layout, p->blend);
+        } else if ((!strncmp(p->vname, "effect", 6) || !strncmp(p->vname, "particle", 8)) && !strstr(p->vname, "_pl_v")) {
+            /* Effect_Lighting effects (GfxSubDraw.eff_lit): the same program plus the draw's point lights per vertex */
+            const size_t n = strlen(p->vname);
+            if (n > 2 && n + 3 < sizeof vs) {
+                snprintf(vs, sizeof vs, "%.*s_pl_v", (int)(n - 2), p->vname);
+                t = twin_get(vs, p->fname, p->layout, p->blend);
+            }
         }
         s_plv[idx] = (s16)(t >= 0 ? t + 1 : -1);
     }

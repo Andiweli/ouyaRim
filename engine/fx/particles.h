@@ -68,6 +68,7 @@ typedef struct OskParticlesStats {
     u32 meshes;              /* material meshes alive */
     u32 births, deaths;      /* this frame */
     f32 est_px;              /* estimated fill of the drawn batches, pixels */
+    f32 budget_px;           /* the fill budget of this frame (fx/ptc_budget.h; 0 = no cap) */
     u32 sim_us, build_us;    /* this frame: simulation, batching + draw items */
     u32 activations;         /* total */
     u32 par;                 /* 1 = this frame's simulation ran on job workers */
@@ -88,6 +89,8 @@ int osk_particles_enabled(void);
 /* Changes the quality knobs (radius, birth_scale, fill_budget_px, max_px, max_particles <= the init value, ...).
  * Pool sizes (max_emitters, max_per_emitter, max_candidates) keep their init values. */
 void osk_particles_set_config(const OskParticlesConfig *cfg);
+/* The fill budget alone (fx/ptc_budget.h, once a frame before osk_particles_frame); 0 = no cap. */
+void osk_particles_set_fill_budget(f32 px);
 /* Forward of the world cell listener (OSK_WORLD_CELL_READY / OSK_WORLD_CELL_UNLOADING). */
 void osk_particles_cell_event(int event, const OskWorldCell *cell);
 /* Simulates `dt` seconds and appends the frame's draw items to `out`. Returns the number of items added. */

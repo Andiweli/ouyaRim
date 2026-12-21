@@ -1110,6 +1110,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
         if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
+        d->eff_lit = h->material_count && (mt->flags & OSK_MAT_EFFECT_LIT) && mt->effect_lighting &&
+                     ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
         d->program_solid = d->program_solid_pl = 0;
         if (d->program >= 0 && d->program_pal < 0 && (mt->flags & OSK_MAT_AT_SOLID) && (mt->flags & OSK_MAT_ALPHA_TEST) &&
             !osk_synth_kind(h)) { /* T-ALPHA: the same material without its (never failing) alpha test */

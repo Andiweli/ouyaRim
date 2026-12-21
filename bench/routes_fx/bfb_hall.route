@@ -1,0 +1,15 @@
+# Effects (task visual2): Bleak Falls Barrow's first hall (the capture tour's bfb_beams and bleakfalls_int views), free
+# camera: light beams, mist, dust and cobwebs (Effect_Lighting) next to braziers and candles.
+route bfb_hall
+requires interior
+interior 0x000371DE
+mode free
+dt 0.0333333
+warmup 4
+hour 12
+duration 24
+#  t    x      y     z    yaw  pitch
+wp 0   -7300   900  800   32   12
+wp 10  -7300   900  800   32   12
+wp 12  -7411  1082  699   90    0
+wp 24  -7411  1082  699   90    0
