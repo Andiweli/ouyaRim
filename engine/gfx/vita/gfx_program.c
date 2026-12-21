@@ -486,6 +486,8 @@ static const char *inst_vs(const char *vs) {
                                        {"lit_pl4_nosh_v", "lit_pl4_nosh_inst_v"},
                                        {"lit_pl1_v", "lit_pl1_inst_v"},
                                        {"lit_pl1_o_v", "lit_pl1_o_inst_v"},
+                                       {"lit_pl2_o_v", "lit_pl2_o_inst_v"},
+                                       {"lit_pl4_o_v", "lit_pl4_o_inst_v"},
                                        {"lit_pl4_v", "lit_pl4_inst_v"},
                                        {"litnm_pl1_o_nosh_v", "litnm_pl1_o_nosh_inst_v"},
                                        {"litnm_pl1v2_o_nosh_v", "litnm_pl1v2_o_nosh_inst_v"},
@@ -501,7 +503,10 @@ static const char *inst_vs(const char *vs) {
                                        {"litnm_pl1_v", "litnm_pl1_inst_v"},
                                        {"litnm_pl1_o_v", "litnm_pl1_o_inst_v"},
                                        {"litnm_pl2_v", "litnm_pl2_inst_v"},
+                                       {"litnm_pl2_o2_v", "litnm_pl2_o2_inst_v"},
+                                       {"litnm_pl2_o4_v", "litnm_pl2_o4_inst_v"},
                                        {"litnm_plv_v", "litnm_plv_inst_v"},
+                                       {"litnm_plv_o_v", "litnm_plv_o_inst_v"},
                                        {"litnm_plv1_o_v", "litnm_plv1_o_inst_v"},
                                        {"litnm_spec_pl1_o_nosh_v", "litnm_spec_pl1_o_nosh_inst_v"},
                                        {"litnm_spec_pl1v2_o_nosh_v", "litnm_spec_pl1v2_o_nosh_inst_v"},
@@ -517,7 +522,10 @@ static const char *inst_vs(const char *vs) {
                                        {"litnm_spec_pl1_v", "litnm_spec_pl1_inst_v"},
                                        {"litnm_spec_pl1_o_v", "litnm_spec_pl1_o_inst_v"},
                                        {"litnm_spec_pl2_v", "litnm_spec_pl2_inst_v"},
+                                       {"litnm_spec_pl2_o2_v", "litnm_spec_pl2_o2_inst_v"},
+                                       {"litnm_spec_pl2_o4_v", "litnm_spec_pl2_o4_inst_v"},
                                        {"litnm_spec_plv_v", "litnm_spec_plv_inst_v"},
+                                       {"litnm_spec_plv_o_v", "litnm_spec_plv_o_inst_v"},
                                        {"lit_nt_v", "lit_nt_inst_v"},
                                        {"lit_nt_shi_v", "lit_nt_shi_inst_v"},
                                        {"lit_nt_nosh_v", "lit_nt_nosh_inst_v"},
@@ -769,7 +777,9 @@ int gfx_program_dither(int idx) {
             } else if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = shadowed ? "lit_v" : "lit_nosh_v";
             /* omni (_o_) twins share the spot programs' uDraw block: their dither twin is the spot one */
             else if (!strcmp(p->vname, "lit_pl4_v") || !strcmp(p->vname, "lit_pl4_nosh_v") ||
-                     !strcmp(p->vname, "lit_pl4_o_nosh_v")) vs = shadowed ? "lit_pl4_v" : "lit_pl4_nosh_v";
+                     !strcmp(p->vname, "lit_pl2_o_v") || !strcmp(p->vname, "lit_pl4_o_v") ||
+                     !strcmp(p->vname, "lit_pl2_o_nosh_v") || !strcmp(p->vname, "lit_pl4_o_nosh_v"))
+                vs = shadowed ? "lit_pl4_v" : "lit_pl4_nosh_v";
             else if (!strcmp(p->vname, "lit_pl1_v") || !strcmp(p->vname, "lit_pl1_nosh_v") ||
                      !strcmp(p->vname, "lit_pl1_o_v") || !strcmp(p->vname, "lit_pl1_o_nosh_v"))
                 vs = shadowed ? "lit_pl1_v" : "lit_pl1_nosh_v";
@@ -778,6 +788,7 @@ int gfx_program_dither(int idx) {
                      !strcmp(p->vname, "foliage_pl1_v") || !strcmp(p->vname, "foliage_pl4_v") ||
                      !strcmp(p->vname, "treelod_v") || !strcmp(p->vname, "treelod_nosm_v")) vs = p->vname;
             else if (!strcmp(p->vname, "foliage_pl1_o_v")) vs = "foliage_pl1_v";
+            else if (!strcmp(p->vname, "foliage_pl2_o_v") || !strcmp(p->vname, "foliage_pl4_o_v")) vs = "foliage_pl4_v";
             else if (!strncmp(p->vname, "litnm_", 6)) vs = shadowed ? "lit_v" : "lit_nosh_v";
             else if (!strncmp(p->vname, "lit_snow", 8) || !strncmp(p->vname, "lit_glow", 8) ||
                      !strncmp(p->vname, "lit_env", 7)) vs = shadowed ? "lit_v" : "lit_nosh_v";
@@ -1103,17 +1114,21 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
             if (!strcmp(p->vname, "lit_pl1_nosh_v")) vs = "lit_pl1_o_nosh_v";
             else if (!strcmp(p->vname, "lit_pl1_v")) vs = "lit_pl1_o_v";
             else if (!strcmp(p->vname, "foliage_pl1_v")) vs = "foliage_pl1_o_v";
+            else if (!strcmp(p->vname, "foliage_pl4_v")) vs = one ? "foliage_pl1_o_v" : (two_only ? "foliage_pl2_o_v" : "foliage_pl4_o_v");
             else if (!strcmp(p->vname, "lit_pl4_nosh_v")) vs = one ? "lit_pl1_o_nosh_v" : (two_only ? "lit_pl2_o_nosh_v" : "lit_pl4_o_nosh_v");
+            else if (!strcmp(p->vname, "lit_pl4_v")) vs = one ? "lit_pl1_o_v" : (two_only ? "lit_pl2_o_v" : "lit_pl4_o_v");
             else if (!strcmp(p->vname, "litnm_pl1_nosh_v")) vs = "litnm_pl1_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_pl1_v")) vs = "litnm_pl1_o_v";
             else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_pl2_v")) vs = two_only ? "litnm_pl2_o2_v" : "litnm_pl2_o4_v";
             else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_pl1_v")) vs = "litnm_spec_pl1_o_v";
             else if (!strcmp(p->vname, "litnm_spec_pl2_nosh_v")) vs = two_only ? "litnm_spec_pl2_o2_nosh_v" : "litnm_spec_pl2_o4_nosh_v";
+            else if (!strcmp(p->vname, "litnm_spec_pl2_v")) vs = two_only ? "litnm_spec_pl2_o2_v" : "litnm_spec_pl2_o4_v";
             else if (!strcmp(p->vname, "litnm_plv_nosh_v")) vs = one ? "litnm_plv1_o_nosh_v" : "litnm_plv_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_plv_nosh_v")) vs = one ? "litnm_spec_plv1_o_nosh_v" : "litnm_spec_plv_o_nosh_v";
-            else if (one && !strcmp(p->vname, "litnm_plv_v")) vs = "litnm_plv1_o_v";
-            else if (one && !strcmp(p->vname, "litnm_spec_plv_v")) vs = "litnm_spec_plv1_o_v";
+            else if (!strcmp(p->vname, "litnm_plv_v")) vs = one ? "litnm_plv1_o_v" : "litnm_plv_o_v";
+            else if (!strcmp(p->vname, "litnm_spec_plv_v")) vs = one ? "litnm_spec_plv1_o_v" : "litnm_spec_plv_o_v";
             /* terrain keeps terrain_pl4_v with one light: the terrain_pl1_o twins drew the lit ground as one flat colour
                (one texel of the base layer, over-lit) whenever a single light was on it, e.g. the hand's light while
                casting Flames (seen in Vita3K, 2026-12-17) */

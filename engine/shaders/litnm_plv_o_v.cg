@@ -1,0 +1,5 @@
+/* litnm_plv_o_v.cg - shadowed normal-mapped + 4 per-vertex omni point lights. */
+#define OSK_PLV 1
+#define OSK_PL_OMNI 1
+#define OSK_NO_SLOPE_BIAS 1
+#include "inc_litnm_vert.cg"

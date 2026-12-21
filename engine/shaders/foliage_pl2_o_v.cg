@@ -1,0 +1,5 @@
+/* foliage_pl2_o_v.cg - foliage + 2 omni point lights per vertex. */
+#define OSK_TREE 1
+#define OSK_PL2 1
+#define OSK_PL_OMNI 1
+#include "inc_lit_vert.cg"

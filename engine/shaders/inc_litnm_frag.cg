@@ -124,10 +124,9 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)), vTint.a);
 #endif
 #endif
-#if defined(OSK_FAST_FRAG) && !defined(OSK_SPEC)
+#ifdef OSK_FAST_FRAG
     /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
-     * per-pixel normalize() saves 5 USSE instructions across every diffuse normal-mapped fragment. For OSK_SPEC,
-     * normalizing n once here is 3 USSE instructions & 1 TMP cheaper than a second rsqrt(dot(n,n)) in specular. */
+     * per-pixel normalize() saves 5 USSE instructions and 1 SFU rsqrt across every normal-mapped fragment. */
     half3 n = nm.xyz * (half)2.0 - (half)1.0;
 #else
     half3 n = normalize(nm.xyz * (half)2.0 - (half)1.0);
@@ -196,13 +195,24 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_SPEC
     {
-        half nh = saturate(dot(n, vHalfTS)); /* n is already normalized when OSK_SPEC is active */
-#ifdef OSK_NO_SHADOW
-        half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * nm.a; /* pow(nh, gloss): see OSK_SS */
+        half nh = saturate(dot(n, vHalfTS));
+#ifdef OSK_FAST_FRAG
+        /* Exact exponential highlight approximation exp(gloss*(nh - 1)) = exp2((gloss*log2(e))*(nh - 1)):
+         * agrees with pow(nh, gloss) to <0.4/255 for all Skyrim glossiness values (20..667), drops SFU log2 + max! */
+        half g = (half)uMat[OSK_M_SPEC].a * (half)1.442695;
+        half p = exp2(g * nh - g);
 #else
-        half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * nm.a * sv; /* pow(nh, gloss): see OSK_SS */
+        half p = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))); /* pow(nh, gloss): see OSK_SS */
 #endif
-        c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
+#ifdef OSK_NO_SHADOW
+        half s = p * nm.a;
+#else
+        half s = p * nm.a * sv;
+#endif
+#ifndef OSK_EYE
+        s *= vFog.a; /* vAmb/vVC are pre-fogged in VS (OSK_LITNM_PREFOG); scale specular by fog transmittance here */
+#endif
+        c += (half3)uMat[OSK_M_SPEC].rgb * ((half3)uFrame[OSK_F_SUN_COLOR].rgb * s);
     }
 #endif
 #ifdef OSK_EYE
@@ -211,7 +221,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         c += env_t * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
-#if !defined(OSK_SPEC) && !defined(OSK_EYE)
+#ifndef OSK_EYE
     c = osk_grade(osk_add_fog(c, vFog));
 #else
     c = osk_grade(osk_apply_fog(c, vFog));

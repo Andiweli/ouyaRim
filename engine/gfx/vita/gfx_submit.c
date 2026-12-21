@@ -2379,9 +2379,12 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             key = hi | ((u64)(d->layer[0] & 0xFFFu) << 24) | ((u64)(d->layer[1] & 0xFFFu) << 12) |
                   (u64)((l34 ^ (l34 >> 14)) & 0xFFFu);
         } else if (c->at_bands && pass == OSK_PASS_ALPHA_TEST) {
-            /* T-ALPHA: pass(4) | band(3) | program(11) | diffuse(13) | material group(9) | producer depth(24) */
+            /* T-ALPHA: pass(4) | band(3) | program(11) | diffuse(13) | material group(9) | producer depth(24).
+             * NO_ZWRITE step-alpha decals (impdirt01, impwall02) never write depth and never discard: place them in
+             * band 7 (after all z-writing punch-through draws) so SGX543 avoids ISP pass ping-pong & instances merge! */
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x100u | (it->mesh & 0xFFu));
-            u32 band = at_band((u32)(key & 0xFFFFFFu), c->view->z_near, c->z_range);
+            u32 band = (d->state & GFX_ST_NO_ZWRITE) ? 7u : at_band((u32)(key & 0xFFFFFFu), c->view->z_near, c->z_range);
+            if (!(d->state & GFX_ST_NO_ZWRITE) && band > 6u) band = 6u;
             key = ((u64)pass << 60) | ((u64)(band & 7u) << 57) | ((u64)((u32)sort_prog & 0x7FFu) << 46) |
                   ((u64)(d->diffuse & 0x1FFFu) << 33) | ((u64)(grp & 0x1FFu) << 24) | (key & 0xFFFFFFu);
         } else {

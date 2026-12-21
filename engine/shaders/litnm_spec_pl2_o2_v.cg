@@ -1,0 +1,7 @@
+/* litnm_spec_pl2_o2_v.cg - shadowed normal-mapped specular + 2 omni point lights (no lights 2..3). */
+#define OSK_SPEC 1
+#define OSK_PL2 1
+#define OSK_PL2_ONLY 1
+#define OSK_PL_OMNI 1
+#define OSK_NO_SLOPE_BIAS 1
+#include "inc_litnm_vert.cg"
