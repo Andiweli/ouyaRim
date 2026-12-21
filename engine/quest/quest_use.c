@@ -201,6 +201,9 @@ u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f3
     return ref;
 }
 
+u32 osk_quest_alias_gen(const OskQuestSys *qs) {
+    return qs ? (qs->alias_gen ^ (qs->st.quests_running * 2654435761u)) : 0u;
+}
 /* ---- what is struck ---- */
 int osk_quest_hears_hit(const OskQuestSys *qs, u32 ref, u32 base) {
     if (!qs || !ref || ref == OSK_PLAYER_REF) return 0;

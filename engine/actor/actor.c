@@ -572,6 +572,9 @@ static f32 wrap_pi(f32 a) {
     return a;
 }
 
+static int s_shadow_want = 1;
+void osk_actors_set_shadow_want(int want) { s_shadow_want = want != 0; }
+
 /* actors scripts made (PlaceActorAtMe): placements of their own */
 #define MAX_DYNAMIC 32
 static struct { u32 ref; OskRecActorRef row; } g_dyn[MAX_DYNAMIC];
@@ -6185,8 +6188,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                               * a dragon circling behind the player, a wolf pack approaching from behind) */
             a->last_anim_frame = G.frame;
         } else if (a->shadow_near) {
-            /* Offscreen shadow-only actors animate at shadow cadence (~15 Hz) -> saves ~1.5 ms CPU in Helgen! */
-            if (((G.frame + i) & 3u) == 0) {
+            /* Offscreen shadow-only actors animate staggered at ~7.5 Hz (matching 10 Hz mover shadow cadence). */
+            if (((G.frame + i) & 7u) == 0) {
                 a->anim_due = 1;
                 a->last_anim_frame = G.frame;
             }
@@ -6210,8 +6213,8 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             actor_world(a, w);
             if (!box_visible(v, w, a->bound, a->box)) a->visible = 0;
         }
-        /* residency + palette memory for this frame */
-        const int drawn = a->visible || a->shadow_near;
+        /* residency + palette memory for this frame (skip offscreen shadow-only palettes on non-shadow frames!) */
+        const int drawn = a->visible || (a->shadow_near && s_shadow_want);
         const int touch_now = drawn || (((G.frame + i) & 3u) == 0);
         f32 prio = osk_res_priority(a->dist, a->radius, 427.f, 2.f);
         if (touch_now) {
@@ -6253,7 +6256,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         if (!G.actor_refs[i]) continue;
         const Actor *a = &G.actors[i];
-        if (!(a->anim_due || ((a->visible || a->shadow_near) && a->model_valid))) continue;
+        if (!(a->anim_due || ((a->visible || (a->shadow_near && s_shadow_want)) && a->model_valid))) continue;
         if (a->rag == RAG_FALLS && a->anim_due && nrag < MAX_RAGS) rag_tmp[nrag++] = (u16)i;
         else G.anim_list[nwork++] = (u16)i;
     }

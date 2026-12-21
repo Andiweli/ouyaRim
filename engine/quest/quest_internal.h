@@ -443,6 +443,7 @@ struct OskQuestSys {
     /* T-QUEST */
     AiActor ai[OSK_Q_AI_MAX];
     u32 ai_ref[OSK_Q_AI_MAX]; /* ai[].ref, close together: looked through many times a frame */
+    u8 ai_hash[256];          /* O(1) open-address map ref -> ai[] slot + 1 (0 = empty) */
     f32 ai_scan_t;
     u32 ai_rr;               /* round-robin cursor for time slicing */
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
@@ -480,7 +481,7 @@ struct OskQuestSys {
         f32 pos[3], rot[3];        /* smoothed cart origin + REFR rotation (pitch, roll, yaw) */
         f32 wheel_z[2];            /* last grounded front/rear axle Z (avoids path_z fallback on slopes) */
         f32 zv, rv[3];             /* spring velocities: height, rotation */
-        u8 settled, row, frozen, horse_moving; /* settled 0: snap springs; frozen: Motion_Keyframed/Fixed */
+        u8 settled, row, frozen, horse_moving, parked_div; /* settled 0: snap springs; frozen: Motion_Keyframed/Fixed */
         f32 lie[3][2];             /* the ground under each row's left and right wheel, above the path's height there */
         f32 trail[OSK_Q_TRAIL][3]; /* the horse's walked path (ring, >= 16 units apart); both axles roll along it */
         u32 trail_n, trail_head;

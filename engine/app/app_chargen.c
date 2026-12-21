@@ -3,23 +3,44 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include <osk/hash.h>
 
 #include "app/app.h"
 #include "app/app_magic.h"
 #include "app/app_skills.h"
 #include "asset/pak.h"
+#include "asset/stream.h"
 #include "core/log.h"
 #include "game/player_body.h"
 #include "platform/file.h"
 #include "quest/quest.h"
+
+typedef struct WornAsyncReq {
+    u32 gen;
+    u8 slot, which; /* which: 0 = _0.nif, 1 = _1.nif */
+    OskStreamId sid;
+    u8 *buf;
+} WornAsyncReq;
 
 static struct {
     int ready;
     OskCgLook look;
     OskCgBuilt built;
     u32 rev;
-    struct { u64 path, key; OskResMesh res; u32 rev; u8 used; } worn[12]; /* worn meshes as this body wears them */
+    u32 worn_gen;
+    int worn_dirty;
+    struct {
+        u64 path, key;
+        OskResMesh res;
+        u32 rev;
+        u8 used, pending, want_m0, have_m1, have_m0;
+        u8 *m1, *m0;
+        u32 n1, n0;
+        WornAsyncReq *req1, *req0;
+    } worn[12]; /* worn meshes as this body wears them */
 } C;
 
 static void mount_opt(const char *root, const char *name) {
@@ -43,12 +64,15 @@ static void unalias(void) {
 }
 
 void app_chargen_shutdown(void) {
+    u32 g = C.worn_gen + 1u;
+    if (!g) g = 1u;
     unalias();
     app_chargen_worn_begin();
     app_chargen_worn_end();
     osk_cg_built_release(&C.built);
     osk_cg_shutdown();
     memset(&C, 0, sizeof C);
+    C.worn_gen = g;
 }
 
 void osk_app_set_player_look(const OskCgLook *l) {
@@ -96,6 +120,73 @@ int app_chargen_body(u64 *meshes, u32 *count, u32 cap, u32 covered) {
     return 1;
 }
 
+static void worn_slot_cancel(int i) {
+    WornAsyncReq *r[2] = {C.worn[i].req1, C.worn[i].req0};
+    C.worn[i].req1 = C.worn[i].req0 = NULL;
+    for (int k = 0; k < 2; k++) {
+        if (!r[k]) continue;
+        r[k]->gen = 0; /* invalidate so late callback just frees */
+        if (r[k]->sid && osk_stream_cancel(r[k]->sid) == 1) {
+            free(r[k]->buf);
+            free(r[k]);
+        }
+    }
+    free(C.worn[i].m1); free(C.worn[i].m0);
+    C.worn[i].m1 = C.worn[i].m0 = NULL;
+    C.worn[i].n1 = C.worn[i].n0 = 0;
+    C.worn[i].pending = C.worn[i].want_m0 = C.worn[i].have_m1 = C.worn[i].have_m0 = 0;
+}
+
+static void on_worn_stream(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
+    (void)id;
+    WornAsyncReq *req = (WornAsyncReq *)user;
+    if (req->gen && req->gen == C.worn_gen && req->slot < 12) {
+        const int i = (int)req->slot;
+        if (req->which == 1) {
+            C.worn[i].req1 = NULL;
+            if (result == OSK_OK && dst && size) { C.worn[i].m1 = (u8 *)dst; C.worn[i].n1 = size; dst = NULL; }
+            C.worn[i].have_m1 = 1;
+        } else {
+            C.worn[i].req0 = NULL;
+            if (result == OSK_OK && dst && size) { C.worn[i].m0 = (u8 *)dst; C.worn[i].n0 = size; dst = NULL; }
+            C.worn[i].have_m0 = 1;
+        }
+        if (C.worn[i].pending && C.worn[i].have_m1 && (!C.worn[i].want_m0 || C.worn[i].have_m0)) {
+            u64 src = 0;
+            u64 k = C.worn[i].m1 ? osk_cg_worn_from_mem(&C.look, C.worn[i].path, C.worn[i].m1, C.worn[i].n1,
+                                                        C.worn[i].m0, C.worn[i].n0, &src, &C.worn[i].res)
+                                 : 0;
+            free(C.worn[i].m1); free(C.worn[i].m0);
+            C.worn[i].m1 = C.worn[i].m0 = NULL;
+            C.worn[i].n1 = C.worn[i].n0 = 0;
+            C.worn[i].pending = 0;
+            C.worn[i].key = k;
+            if (k) {
+                osk_body_alias_mesh(k, src);
+                C.worn_dirty = 1;
+            }
+        }
+    }
+    free(dst);
+    free(req);
+}
+
+static WornAsyncReq *worn_stream_key(int slot, u8 which, u64 key) {
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(key, &pak);
+    if (!e || !e->size || (e->flags & OSK_PAK_F_LZ4)) return NULL;
+    u8 *buf = (u8 *)malloc(e->size);
+    WornAsyncReq *req = (WornAsyncReq *)malloc(sizeof *req);
+    if (!buf || !req) { free(buf); free(req); return NULL; }
+    req->gen = C.worn_gen;
+    req->slot = (u8)slot;
+    req->which = which;
+    req->buf = buf;
+    req->sid = osk_stream_request_entry(pak, e, 0, buf, e->size, 0x7ffffe20u, on_worn_stream, req);
+    if (!req->sid) { free(buf); free(req); return NULL; }
+    return req;
+}
+
 /* What the player wears, fitted to them (osk_cg_worn); `key` when nothing of it changes. begin .. end around the set. */
 void app_chargen_worn_begin(void) {
     for (u32 i = 0; i < 12; i++) C.worn[i].used = 0;
@@ -104,19 +195,42 @@ u64 app_chargen_worn(const char *path, u64 key) {
     if (!C.look.race || !key) return key;
     int at = -1;
     for (int i = 0; i < 12; i++) {
-        if (C.worn[i].path == key && C.worn[i].rev == C.rev) { C.worn[i].used = 1; return C.worn[i].key ? C.worn[i].key : key; }
+        if (C.worn[i].path == key && C.worn[i].rev == C.rev) {
+            C.worn[i].used = 1;
+            return C.worn[i].key ? C.worn[i].key : key;
+        }
         if (at < 0 && !C.worn[i].path) at = i;
     }
     if (at < 0) return key;
+    if (!C.worn_gen) C.worn_gen = 1u;
+    C.worn[at].path = key, C.worn[at].rev = C.rev, C.worn[at].used = 1, C.worn[at].res = 0, C.worn[at].key = 0;
+    if (osk_stream_initialized()) {
+        /* Stream _1.nif (+ optional _0.nif) asynchronously on the IO thread -> zero 50-100 ms armor equip hitches! */
+        WornAsyncReq *r1 = worn_stream_key(at, 1, key);
+        if (r1) {
+            C.worn[at].req1 = r1;
+            C.worn[at].pending = 1;
+            C.worn[at].have_m1 = C.worn[at].have_m0 = C.worn[at].want_m0 = 0;
+            char p0[256];
+            snprintf(p0, sizeof p0, "%s", path);
+            size_t len = strlen(p0);
+            if (len > 6 && !strcmp(p0 + len - 6, "_1.nif") && (C.look.v[OSK_CG_S_WEIGHT] / 100.f) < 0.995f) {
+                p0[len - 5] = '0';
+                WornAsyncReq *r0 = worn_stream_key(at, 0, osk_path_key(p0));
+                if (r0) { C.worn[at].req0 = r0; C.worn[at].want_m0 = 1; }
+            }
+            return key; /* draw base _1.nif immediately while weight-morph streams in (~2 frames) */
+        }
+    }
     u64 src = 0;
-    C.worn[at].path = key, C.worn[at].rev = C.rev, C.worn[at].used = 1, C.worn[at].res = 0;
     C.worn[at].key = osk_cg_worn(&C.look, path, &src, &C.worn[at].res);
     if (C.worn[at].key) osk_body_alias_mesh(C.worn[at].key, src);
     return C.worn[at].key ? C.worn[at].key : key;
 }
 void app_chargen_worn_end(void) { /* the body has them by now */
-    for (u32 i = 0; i < 12; i++) {
+    for (int i = 0; i < 12; i++) {
         if (C.worn[i].used || !C.worn[i].path) continue;
+        worn_slot_cancel(i);
         if (C.worn[i].key) osk_body_alias_mesh(C.worn[i].key, 0);
         if (C.worn[i].res) osk_res_release(C.worn[i].res);
         memset(&C.worn[i], 0, sizeof C.worn[i]);
@@ -124,6 +238,11 @@ void app_chargen_worn_end(void) { /* the body has them by now */
     u8 rgb[4] = {0};
     if (C.look.race && osk_cg_skin_color(&C.look, rgb)) rgb[3] = 1;
     osk_body_set_skin(rgb);
+}
+int app_chargen_worn_pump(void) {
+    if (!C.worn_dirty) return 0;
+    C.worn_dirty = 0;
+    return 1;
 }
 
 void app_chargen_save(OskSaveWriter *w) {

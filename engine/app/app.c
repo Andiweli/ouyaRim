@@ -8808,7 +8808,46 @@ static u32 q3_near_actors(void *user, OskQuestNearActor *out, u32 cap) {
     return n;
 }
 
-/* Issue #9: non-persistent loaded activators (13 Standing Stones, Divines Shrines) for prompt + OnActivate on existing paks. */
+/* Issue #9: non-persistent loaded activators (13 Standing Stones, Divines Shrines) for prompt + OnActivate on existing paks.
+ * Per-cell candidate cache avoids scanning 3,500+ static refs x 3 binary searches every 15 frames in large interiors! */
+typedef struct WActiCellCache {
+    const OskWorldCell *cell;
+    const OskQuestSys *qs;
+    u32 cell_id, ref_count, alias_gen;
+    u16 count;
+    u8 overflow, valid;
+    u16 idx[384];
+} WActiCellCache;
+static WActiCellCache s_wacti_cache[64];
+static u32 s_wacti_rr;
+
+static const WActiCellCache *wacti_cell_candidates(const OskWorldCell *c, const OskQuestSys *qs, u32 ag) {
+    WActiCellCache *slot = NULL;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_wacti_cache); i++) {
+        WActiCellCache *e = &s_wacti_cache[i];
+        if (e->valid && e->cell == c && e->cell_id == c->id && e->ref_count == c->ref_count && e->qs == qs && e->alias_gen == ag)
+            return e;
+        if (!slot && (!e->valid || e->cell == c || e->cell_id == c->id)) slot = e;
+    }
+    if (!slot) slot = &s_wacti_cache[(s_wacti_rr++) & 63u];
+    slot->cell = c;
+    slot->qs = qs;
+    slot->cell_id = c->id;
+    slot->ref_count = c->ref_count;
+    slot->alias_gen = ag;
+    slot->count = 0;
+    slot->overflow = 0;
+    slot->valid = 1;
+    for (u32 ri = 0; ri < c->ref_count; ri++) {
+        const OskCellRef *rf = &c->refs[ri];
+        if (rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA)) continue;
+        if (!(rf->flags & OSK_REFF_ACTIVATOR) && !osk_quest_hears_hit(qs, rf->form_id, rf->base_form_id)) continue;
+        if (slot->count < OSK_ARRAY_COUNT(slot->idx)) slot->idx[slot->count++] = (u16)ri;
+        else { slot->overflow = 1; break; }
+    }
+    return slot;
+}
+
 static u32 q3_world_acti(void *user, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap) {
     (void)user;
     (void)world;
@@ -8817,15 +8856,22 @@ static u32 q3_world_acti(void *user, u32 world, u32 cell, const f32 pos[3], f32 
     const u32 nc = osk_world_ready_cells(cells, 64);
     const f32 r2 = radius * radius;
     OskQuestSys *qs = osk_quest_app_sys();
+    const u32 ag = osk_quest_alias_gen(qs);
     u32 n = 0;
     for (u32 ci = 0; ci < nc; ci++) {
         const OskWorldCell *c = cells[ci];
-        for (u32 ri = 0; ri < c->ref_count; ri++) {
+        const WActiCellCache *cc = wacti_cell_candidates(c, qs, ag);
+        const u32 lim = cc->overflow ? c->ref_count : (u32)cc->count;
+        for (u32 j = 0; j < lim; j++) {
+            const u32 ri = cc->overflow ? j : (u32)cc->idx[j];
             const OskCellRef *rf = &c->refs[ri];
             const f32 dx = rf->pos[0] - pos[0], dy = rf->pos[1] - pos[1], dz = rf->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > r2 || rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA)) continue;
-            /* what is no activator (a movable static, a static) only when a script or destruction data hangs on it */
-            if (!(rf->flags & OSK_REFF_ACTIVATOR) && !osk_quest_hears_hit(qs, rf->form_id, rf->base_form_id)) continue;
+            if (d2 > r2) continue;
+            if (cc->overflow) {
+                if (rf->flags & (OSK_REFF_MARKER | OSK_REFF_DOOR | OSK_REFF_FLORA)) continue;
+                /* what is no activator (a movable static, a static) only when a script or destruction data hangs on it */
+                if (!(rf->flags & OSK_REFF_ACTIVATOR) && !osk_quest_hears_hit(qs, rf->form_id, rf->base_form_id)) continue;
+            }
             if (!osk_world_ref_enabled(c->id, ri)) continue;
             u32 at = n;
             if (n == cap) { /* full: the furthest one goes, when this one is nearer */
@@ -11249,6 +11295,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const u32 n = osk_loot_unlist();
         if (n) OSK_LOGI("items: %u levelled lists in the saved bags became what they give (level %u)", (unsigned)n, (unsigned)osk_loot_level());
     }
+    if (app_chargen_worn_pump()) IT.equip_rev = 0;
     if (osk_inv_equip_revision() != IT.equip_rev) items_apply_equipment();
     f32 d[3] = {0.f, 0.f, 0.f};
     osk_inv_effects_tick(dt, d);
@@ -12966,6 +13013,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         wsh = OSK_WORLD_SH_MOVERS | OSK_WORLD_SH_STATIC;
 #endif
     }
+    osk_actors_set_shadow_want((wsh & OSK_WORLD_SH_MOVERS) != 0);
     if (wsh) {
         const u32 sh_cap = (wsh & OSK_WORLD_SH_STATIC) ? 3072u : 512u;
         F->draws.shadow_casters = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * sh_cap, 16);

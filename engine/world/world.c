@@ -184,6 +184,7 @@ typedef struct WorldState {
     u32 lod_hmask;
     f32 *lod_z;      /* 2 per entry */
     u32 *lod_active_idx; /* active + 1 */
+    u16 *lod_terr_count; /* precomputed count of OSK_CELLF_HAS_TERRAIN cells in each LOD block */
     u8 *derived_mem;
     u32 interior_form;
     u32 interior_slot;
@@ -203,6 +204,8 @@ typedef struct WorldState {
     u32 lod_active_count;
     s32 lod_root[4]; /* LOD quadtree root rect (cells, inclusive): the grid widened to every terrain/object LOD entry */
     s32 lod_near[4]; /* T-L1: loaded-cell rect (x0, y0, x1, y1, inclusive) that no LOD block above L4 may overlap */
+    s32 lod_cov_box[4]; /* tight inclusive rect of active W.cells with terrain/detail/object coverage (per lod_update) */
+    int lod_cov_valid;
     /* frame */
     u32 frame;
     u32 lod_frame;          /* W.frame at the last lod_update: what it chose is drawn until the next one */
@@ -1181,9 +1184,10 @@ u8 w_cell_lod_fade(s32 x, s32 y) {
 }
 
 /* Returns 0 = block visible, 1 = hidden (fully replaced), 2 = partly covered (objects, lod_cell_hide 1: *mask = the
- * covered cells, bit (y - by) * 4 + (x - bx), level 4 only). */
-static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
-    int any_detail = 0, all = 1;
+ * covered cells, bit (y - by) * 4 + (x - bx), level 4 only). Uses W.lod_cov_box + precomputed W.lod_terr_count[lod_e]
+ * so blocks outside the loaded-cell rect resolve in O(1) instead of scanning up to 32x32 grid entries per block. */
+static u32 lod_block_cover(u32 lod_e, u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
+    int any_detail = 0;
     u32 m = 0, ncov = 0;
     *mask = 0;
     /* T-L1: only cells inside the grid can be loaded (loop clipped to it, so L16/L32 blocks are cheap). Terrain: a block
@@ -1193,30 +1197,41 @@ static u32 lod_block_cover(u32 level, s32 bx, s32 by, u32 kind, u32 *mask) {
     s32 x1 = bx + (s32)level < W.min_x + W.grid_w ? bx + (s32)level : W.min_x + W.grid_w;
     s32 y1 = by + (s32)level < W.min_y + W.grid_h ? by + (s32)level : W.min_y + W.grid_h;
     if (x0 >= x1 || y0 >= y1) return 0;
-    if (kind == 0 && (x0 != bx || y0 != by || x1 != bx + (s32)level || y1 != by + (s32)level)) all = 0; /* part outside the grid */
-    for (s32 y = y0; y < y1; y++)
-        for (s32 x = x0; x < x1; x++) {
+    const int inside_grid = (x0 == bx && y0 == by && x1 == bx + (s32)level && y1 == by + (s32)level);
+    s32 ix0 = x0, iy0 = y0, ix1 = x1, iy1 = y1;
+    if (!W.lod_cov_valid) {
+        ix1 = ix0;
+    } else {
+        if (W.lod_cov_box[0] > ix0) ix0 = W.lod_cov_box[0];
+        if (W.lod_cov_box[1] > iy0) iy0 = W.lod_cov_box[1];
+        if (W.lod_cov_box[2] + 1 < ix1) ix1 = W.lod_cov_box[2] + 1;
+        if (W.lod_cov_box[3] + 1 < iy1) iy1 = W.lod_cov_box[3] + 1;
+    }
+    if (ix0 >= ix1 || iy0 >= iy1) {
+        if (kind == 0) return (inside_grid && W.lod_terr_count[lod_e] == 0u) ? 1u : 0u;
+        return 0u;
+    }
+    for (s32 y = iy0; y < iy1; y++)
+        for (s32 x = ix0; x < ix1; x++) {
             u32 e = grid_entry(x, y);
-            if (e == NONE) continue;
-            const CellSlot *s = W.entry_slot[e] ? &W.cells[W.entry_slot[e] - 1] : NULL;
+            if (e == NONE || !W.entry_slot[e]) continue;
+            const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
             if (kind == 0) {
                 if (!(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) continue;
-                if (!s || !osk_res_terrain_gpu(s->terrain)) {
-                    all = 0;
-                } else {
+                if (s->terrain && osk_res_terrain_gpu(s->terrain)) {
                     ncov++;
                     if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
                 }
             } else {
-                if (!W.cfg.lod_cell_hide && s && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
-                if (s && (!W.cfg.lod_cell_hide ? s->lod_cov : s->lod_object_cov)) { /* lod_cov is kept in every mode (hole metric) */
+                if (!W.cfg.lod_cell_hide && s->cstate == C_READY && cell_detail_drawn(s)) any_detail = 1;
+                if (!W.cfg.lod_cell_hide ? s->lod_cov : s->lod_object_cov) { /* lod_cov is kept in every mode (hole metric) */
                     ncov++;
                     if (level == 4) m |= 1u << ((u32)(y - by) * 4u + (u32)(x - bx));
                 }
             }
         }
     if (kind == 0) {
-        if (all) return 1u; /* terrain: fully replaced */
+        if (inside_grid && ncov == (u32)W.lod_terr_count[lod_e]) return 1u; /* terrain: fully replaced */
         /* Partially covered L4 terrain LOD block: cut out cells already drawn by full-detail terrain
          * (via lod_cell_mask or lodmsn_cut_v/f) -> eliminates terrain-to-LOD overlap & Z-fighting seams! */
         if (level == 4 && ncov && W.cfg.lod_cell_hide) {
@@ -1321,7 +1336,7 @@ static int lod_split_ready(void *user, u32 level, s32 bx, s32 by, f32 dist_cells
             u32 ce = lod_find(clvl, cx, cy, kind);
             if (ce == NONE) continue;
             u32 mask = 0;
-            if (lod_block_cover(clvl, cx, cy, kind, &mask) == 1) continue; /* already replaced by real cells */
+            if (lod_block_cover(ce, clvl, cx, cy, kind, &mask) == 1) continue; /* already replaced by real cells */
             LodActive *la = lod_ensure_active(ce, clvl, dist_cells, 0.75f);
             if (!la) {
                 all_ready = 0;
@@ -1344,7 +1359,7 @@ static void lod_emit_kind(u32 level, s32 bx, s32 by, f32 dist_cells, u32 kind_ma
         u32 e = lod_find(level, bx, by, kind);
         if (e == NONE) continue;
         u32 mask;
-        u32 cov = lod_block_cover(level, bx, by, kind, &mask);
+        u32 cov = lod_block_cover(e, level, bx, by, kind, &mask);
         if (cov == 1) {
             W.stats.lod_hidden++;
             continue;
@@ -1396,6 +1411,24 @@ static void lod_update(void) {
     W.stats.lod_selected = W.stats.lod_hidden = W.stats.lod_partial = W.stats.lod_hole_cells = 0;
     W.lod_frame = W.frame;
     if (!W.cfg.lod_enabled || W.mode != MODE_EXTERIOR || !W.hdr->lod_count) return;
+    /* Compute tight bounding box of all resident cells that can cover terrain or object LOD -> O(1) lod_block_cover. */
+    W.lod_cov_valid = 0;
+    for (u32 i = 0; i < W.max_cells; i++) {
+        const CellSlot *s = &W.cells[i];
+        if (!s->used) continue;
+        if (!((s->terrain && osk_res_terrain_gpu(s->terrain)) || s->cstate == C_READY || s->lod_cov || s->lod_object_cov))
+            continue;
+        if (!W.lod_cov_valid) {
+            W.lod_cov_box[0] = W.lod_cov_box[2] = s->gx;
+            W.lod_cov_box[1] = W.lod_cov_box[3] = s->gy;
+            W.lod_cov_valid = 1;
+        } else {
+            if (s->gx < W.lod_cov_box[0]) W.lod_cov_box[0] = s->gx;
+            if (s->gy < W.lod_cov_box[1]) W.lod_cov_box[1] = s->gy;
+            if (s->gx > W.lod_cov_box[2]) W.lod_cov_box[2] = s->gx;
+            if (s->gy > W.lod_cov_box[3]) W.lod_cov_box[3] = s->gy;
+        }
+    }
     OskLodSelect sel;
     memset(&sel, 0, sizeof sel);
     sel.cam_x = W.cam[0] / OSK_CELL_SIZE;
@@ -4047,7 +4080,7 @@ OskResult osk_world_open(u64 world_key) {
     }
     size_t gbytes = (size_t)W.grid_w * (size_t)W.grid_h * sizeof(u32);
     size_t bytes = gbytes + ncell * sizeof(u16) + 8 + (size_t)hcap * (sizeof(u64) + sizeof(u32)) +
-                   nlod * (sizeof(u32) + 2 * sizeof(f32)) + 64;
+                   nlod * (sizeof(u32) + 2 * sizeof(f32) + sizeof(u16)) + 64;
     W.derived_mem = (u8 *)oskshim_alloc(bytes);
     if (!W.derived_mem) {
         if (W.index_uncached) oskshim_free(mem);
@@ -4068,6 +4101,8 @@ OskResult osk_world_open(u64 world_key) {
     W.lod_active_idx = (u32 *)p;
     p += nlod * sizeof(u32);
     W.entry_slot = (u16 *)p;
+    p += ncell * sizeof(u16);
+    W.lod_terr_count = (u16 *)p;
     W.mode = MODE_EXTERIOR;
     W.open_frame = W.frame;
     W.incomplete_t0 = 0;
@@ -4088,12 +4123,15 @@ OskResult osk_world_open(u64 world_key) {
     }
     for (u32 i = 0; i < nlod; i++) {
         const OskWorldLodEntry *l = &W.lods[i];
-        /* vertical bounds from the cells the block covers */
+        /* vertical bounds & exact terrain cell count from the cells the block covers */
         f32 zmn = 1e30f, zmx = -1e30f;
+        u16 tc = 0;
         for (s32 y = l->grid_y; y < l->grid_y + l->level; y++)
             for (s32 x = l->grid_x; x < l->grid_x + l->level; x++) {
                 u32 ce = grid_entry(x, y);
-                if (ce == NONE || W.cells_idx[ce].z_min > W.cells_idx[ce].z_max) continue;
+                if (ce == NONE) continue;
+                if (W.cells_idx[ce].flags & OSK_CELLF_HAS_TERRAIN) tc++;
+                if (W.cells_idx[ce].z_min > W.cells_idx[ce].z_max) continue;
                 if (W.cells_idx[ce].z_min < zmn) zmn = W.cells_idx[ce].z_min;
                 if (W.cells_idx[ce].z_max > zmx) zmx = W.cells_idx[ce].z_max;
             }
@@ -4103,6 +4141,7 @@ OskResult osk_world_open(u64 world_key) {
         }
         W.lod_z[i * 2] = zmn;
         W.lod_z[i * 2 + 1] = zmx;
+        W.lod_terr_count[i] = tc;
     }
     wl_open(h, W.lods, W.world_form, 0);
     pvs_open(W.world_form);

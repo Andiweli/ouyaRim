@@ -378,9 +378,29 @@ static int cell_entry(const OskQuestSys *qs, u32 cell, Spot *s) {
 }
 
 /* ---------------------------------------------------------------- tracking */
+static inline int ai_slot_of(const OskQuestSys *qs, u32 ref) {
+    if (!ref) return -1;
+    u32 h = (ref * 2654435761u) >> 24;
+    for (u32 step = 0; step < 256u; step++) {
+        u8 v = qs->ai_hash[(h + step) & 255u];
+        if (!v) return -1;
+        if (qs->ai_ref[v - 1u] == ref) return (int)(v - 1u);
+    }
+    return -1;
+}
+static void ai_hash_rebuild(OskQuestSys *qs) {
+    memset(qs->ai_hash, 0, sizeof qs->ai_hash);
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        u32 ref = qs->ai_ref[i];
+        if (!ref) continue;
+        u32 h = (ref * 2654435761u) >> 24;
+        while (qs->ai_hash[h]) h = (h + 1u) & 255u;
+        qs->ai_hash[h] = (u8)(i + 1u);
+    }
+}
 static AiActor *ai_find(OskQuestSys *qs, u32 ref) {
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai_ref[i] == ref) return &qs->ai[i];
-    return NULL;
+    const int i = ai_slot_of(qs, ref);
+    return i >= 0 ? &qs->ai[i] : NULL;
 }
 static AiActor *ai_add(OskQuestSys *qs, u32 ref) {
     AiActor *a = ai_find(qs, ref);
@@ -390,6 +410,9 @@ static AiActor *ai_add(OskQuestSys *qs, u32 ref) {
             a = &qs->ai[i];
             memset(a, 0, sizeof *a);
             a->ref = qs->ai_ref[i] = ref;
+            u32 h = (ref * 2654435761u) >> 24;
+            while (qs->ai_hash[h]) h = (h + 1u) & 255u;
+            qs->ai_hash[h] = (u8)(i + 1u);
             a->scene_act = -1;
             qs->ai_st.tracked++;
             if (qs->ai_st.tracked > qs->ai_st.tracked_peak) qs->ai_st.tracked_peak = qs->ai_st.tracked;
@@ -2683,6 +2706,7 @@ static void scan(OskQuestSys *qs) {
     qnpk_want(qs, want, &nwant, 0); /* the far ones, if slots are left */
     /* issue #10: NPCs in no alias whose own package is a force greet now (Whiterun's gate guard) */
     greeters_want(qs, want, &nwant);
+    int dropped = 0;
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         AiActor *a = &qs->ai[i];
         if (!a->ref) continue;
@@ -2694,7 +2718,9 @@ static void scan(OskQuestSys *qs) {
         memset(a, 0, sizeof *a);
         qs->ai_ref[i] = 0;
         qs->ai_st.tracked--;
+        dropped = 1;
     }
+    if (dropped) ai_hash_rebuild(qs);
     for (u32 k = 0; k < nwant; k++) {
         AiActor *a = ai_add(qs, want[k]);
         if (a) a->seen = 1;
@@ -4054,9 +4080,19 @@ static void cart_update(OskQuestSys *qs, u32 i, f32 dt) {
         fa[1] = pos[1];
     }
     /* Exact 4-wheel ground contact under prisonercarriage01.nif's front axle (y=0) and rear axle (y=-220) at x=±70,
-     * probed every update relative to previous grounded wheel height so wheels stay planted on steep Helgen slopes. */
+     * probed whenever the cart moves or suspension springs are still settling (skip 4 raycasts/frame while parked!). */
     f32 zf, pitch_t, roll_t;
-    cart_probe_ground(qs, i, fa, ra_trail[2], yaw_t, hw, hc, &zf, &pitch_t, &roll_t);
+    const int parked = qs->tethers[i].settled && step2 < 0.0025f && fabsf(qs->tethers[i].zv) < 0.01f &&
+                       fabsf(qs->tethers[i].rv[0]) < 1e-4f && fabsf(qs->tethers[i].rv[1]) < 1e-4f &&
+                       fabsf(qs->tethers[i].rv[2]) < 1e-4f && fabsf(pos[2] - qs->tethers[i].wheel_z[0]) < 0.05f;
+    if (parked && (qs->tethers[i].parked_div++ & 7u) != 0) {
+        zf = qs->tethers[i].wheel_z[0];
+        pitch_t = qs->tethers[i].rot[0];
+        roll_t = qs->tethers[i].rot[1];
+    } else {
+        if (!parked) qs->tethers[i].parked_div = 0;
+        cart_probe_ground(qs, i, fa, ra_trail[2], yaw_t, hw, hc, &zf, &pitch_t, &roll_t);
+    }
     if (!qs->tethers[i].settled) {
         pos[2] = zf, rot[2] = yaw_t, qs->tethers[i].zv = 0.f;
         qs->tethers[i].rv[0] = qs->tethers[i].rv[1] = qs->tethers[i].rv[2] = 0.f;
@@ -5044,13 +5080,13 @@ u32 osk_quest_ai_directives(const OskQuestSys *qs, OskQuestAiDirective *out, u32
     return osk_quest_ai_directives_space(qs, 0, 0, out, cap);
 }
 int osk_quest_ai_directive(const OskQuestSys *qs, u32 ref, OskQuestAiDirective *out) {
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++)
-        if (qs->ai_ref[i] == ref && qs->ai[i].pkg) { fill_dir(qs, &qs->ai[i], out); return 1; }
+    const int i = ai_slot_of(qs, ref);
+    if (i >= 0 && qs->ai[i].pkg) { fill_dir(qs, &qs->ai[i], out); return 1; }
     return fill_restrained_dir(qs, ref, out);
 }
 u32 osk_quest_ai_current_package(const OskQuestSys *qs, u32 ref) {
-    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) if (qs->ai_ref[i] == ref) return qs->ai[i].pkg;
-    return 0;
+    const int i = ai_slot_of(qs, ref);
+    return i >= 0 ? qs->ai[i].pkg : 0;
 }
 void osk_quest_ai_evaluate(OskQuestSys *qs, u32 ref) {
     if (!qs->t.pkai || !ref) return;
@@ -6468,6 +6504,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
 void osk_q_ai_reset(OskQuestSys *qs) {
     memset(qs->ai, 0, sizeof qs->ai);
     memset(qs->ai_ref, 0, sizeof qs->ai_ref);
+    memset(qs->ai_hash, 0, sizeof qs->ai_hash);
     memset(qs->trig_in, 0, sizeof qs->trig_in);
     memset(qs->anim, 0, sizeof qs->anim);
     memset(qs->slides, 0, sizeof qs->slides);

@@ -969,6 +969,7 @@ int osk_quest_parent_only(const OskQuestSys *qs, u32 ref);
  * destruction stages. `base` is needed for one the tables do not hold. flags: OSK_QHIT_*. 0 = it hears nothing. */
 int osk_quest_object_hit(OskQuestSys *qs, u32 ref, u32 base, u32 aggressor, u32 source, u32 projectile, u32 flags);
 int osk_quest_hears_hit(const OskQuestSys *qs, u32 ref, u32 base);
+u32 osk_quest_alias_gen(const OskQuestSys *qs);
 /* A trap's moving part (a blade, a swinging log, a falling gate) touches somebody: OnTrapHitStart and OnTrapHit (START, STAY)
  * or OnTrapHitStop on the trap's scripts; they deal the damage (ObjectReference.ProcessTrapHit). vel, pos: of the part where
  * it touches, may be NULL. Returns 1 when the trap has scripts at all. */

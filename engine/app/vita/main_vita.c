@@ -1053,7 +1053,8 @@ static struct {
     int had_route, routes_done, auto_exit, done;
     int intro, intro_done; /* intro.txt: finished after intro_s seconds (first number in the file, default 600) */
     int intro_stop_keep, intro_save_keep, intro_load_keep, intro_load_ready;
-    f32 intro_s, intro_t, intro_keep_t;
+    int intro_to_road, intro_save_exit, intro_load_exit;
+    f32 intro_s, intro_t, intro_keep_t, intro_exit_t;
 } AUTO;
 
 /* Unattended runs (autoexit.txt): a watchdog thread forces a core dump when the main loop stops advancing for
@@ -1568,21 +1569,26 @@ int main(void) {
                 if (strstr(opts, "stop_keep")) AUTO.intro_stop_keep = 1;
                 if (strstr(opts, "save_keep")) AUTO.intro_save_keep = 1;
                 if (strstr(opts, "load_keep")) AUTO.intro_load_keep = 1;
+                if (strstr(opts, "to_road")) AUTO.intro_to_road = 1;
+                if (strstr(opts, "save_exit")) AUTO.intro_save_exit = 1;
+                if (strstr(opts, "load_exit")) AUTO.intro_load_exit = 1;
             }
             fclose(t);
         }
         AUTO.intro = 1;
         AUTO.intro_s = secs >= 10.f ? secs : 600.f;
-        AUTO.intro_load_ready = !AUTO.intro_load_keep;
-        OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s (stop_keep=%d save_keep=%d load_keep=%d)",
-                 (double)AUTO.intro_s, AUTO.intro_stop_keep, AUTO.intro_save_keep, AUTO.intro_load_keep);
+        AUTO.intro_load_ready = !AUTO.intro_load_keep && !AUTO.intro_load_exit;
+        OSK_LOGI("intro: intro.txt -> New Game, finished after %.0f s (stop_keep=%d save_keep=%d load_keep=%d to_road=%d save_exit=%d load_exit=%d)",
+                 (double)AUTO.intro_s, AUTO.intro_stop_keep, AUTO.intro_save_keep, AUTO.intro_load_keep,
+                 AUTO.intro_to_road, AUTO.intro_save_exit, AUTO.intro_load_exit);
         osk_app_new_game(1);
-        if (AUTO.intro_load_keep && S.img) {
-            s64 n = osk_save_read_file(SAVE_DIR_TEST "intro_keep.oss", S.img, IMG_CAP);
-            if (n > 0 && apply_image(S.img, (u32)n, "INTRO_KEEP"))
-                OSK_LOGI("intro: loaded %sintro_keep.oss (%u bytes)", SAVE_DIR_TEST, (unsigned)n);
+        if ((AUTO.intro_load_keep || AUTO.intro_load_exit) && S.img) {
+            const char *sfile = AUTO.intro_load_exit ? SAVE_DIR_TEST "intro_exit.oss" : SAVE_DIR_TEST "intro_keep.oss";
+            s64 n = osk_save_read_file(sfile, S.img, IMG_CAP);
+            if (n > 0 && apply_image(S.img, (u32)n, AUTO.intro_load_exit ? "INTRO_EXIT" : "INTRO_KEEP"))
+                OSK_LOGI("intro: loaded %s (%u bytes)", sfile, (unsigned)n);
             else {
-                OSK_LOGW("intro: failed to load %sintro_keep.oss (n=%d)", SAVE_DIR_TEST, (int)n);
+                OSK_LOGW("intro: failed to load %s (n=%d)", sfile, (int)n);
                 AUTO.intro_load_ready = 1;
             }
         }
@@ -1711,11 +1717,12 @@ int main(void) {
             const OskAppRaceMenu *rm = osk_app_race_menu();
             race_open_s = rm && rm->open ? race_open_s + dt : 0.f;
             if (race_open_s > 5.f) osk_app_race_menu_accept();
-            if (!AUTO.intro_load_ready && F && F->interior && F->location_form == 0x0005DE24u &&
-                F->transition == OSK_APP_TRANSITION_NONE) {
+            if (!AUTO.intro_load_ready && F && F->transition == OSK_APP_TRANSITION_NONE &&
+                ((AUTO.intro_load_keep && F->interior && F->location_form == 0x0005DE24u) ||
+                 (AUTO.intro_load_exit && !F->interior))) {
                 AUTO.intro_load_ready = 1;
                 s_ip_t0_us = osk_time_us();
-                OSK_LOGI("intro: load_keep ready at frame %u", (unsigned)frame);
+                OSK_LOGI("intro: %s ready at frame %u", AUTO.intro_load_exit ? "load_exit" : "load_keep", (unsigned)frame);
             }
             if (AUTO.intro_load_ready) AUTO.intro_t += dt > 0.1f ? 0.1f : dt;
             if (osk_quest_app_sys()) {
@@ -1728,31 +1735,39 @@ int main(void) {
                 if (AUTO.intro_stop_keep && F && F->interior && F->location_form == 0x0005DE24u &&
                     F->transition == OSK_APP_TRANSITION_NONE)
                     AUTO.intro_keep_t += dt > 0.1f ? 0.1f : dt;
+                if (AUTO.intro_to_road && F && !F->interior && F->transition == OSK_APP_TRANSITION_NONE && ip_mq102 >= 10)
+                    AUTO.intro_exit_t += dt > 0.1f ? 0.1f : dt;
+                const int road_reached = AUTO.intro_to_road && F && !F->interior && ip_mq102 >= 10 &&
+                                         (F->player_pos[1] > -68000.f || ip_mq102 >= 20 || AUTO.intro_exit_t >= 90.f);
+                const int mq_stop = AUTO.intro_to_road ? road_reached : (ip_mq101 >= 1000 || ip_mq102 >= 10);
                 if (!AUTO.intro_done && AUTO.intro_load_ready &&
-                    (AUTO.intro_t >= AUTO.intro_s || ip_mq101 >= 1000 || ip_mq102 >= 10 ||
+                    (AUTO.intro_t >= AUTO.intro_s || mq_stop ||
                      (AUTO.intro_stop_keep && AUTO.intro_keep_t >= 15.f))) {
                     AUTO.intro_done = 1;
-                    OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
-                             (unsigned)frame, ip_mq101, ip_mq102);
+                    OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d pos (%.0f %.0f %.0f)",
+                             (double)AUTO.intro_t, (unsigned)frame, ip_mq101, ip_mq102,
+                             F ? (double)F->player_pos[0] : 0.0, F ? (double)F->player_pos[1] : 0.0,
+                             F ? (double)F->player_pos[2] : 0.0);
                     ib_dump("cutscene", &s_ib_cut);
                     ib_dump("post_cutscene", &s_ib_post);
                     ip_export_csv();
                     ib_write_json(ip_mq101, ip_mq102, AUTO.intro_t);
-                    if (AUTO.intro_save_keep && S.img) {
+                    if ((AUTO.intro_save_keep || AUTO.intro_save_exit) && S.img) {
                         osk_gfx_rt_sync();
+                        const char *sfile = AUTO.intro_save_exit ? SAVE_DIR_TEST "intro_exit.oss" : SAVE_DIR_TEST "intro_keep.oss";
                         OskSaveMeta sm;
                         memset(&sm, 0, sizeof sm);
-                        sm.label = "INTRO_KEEP";
+                        sm.label = AUTO.intro_save_exit ? "INTRO_EXIT" : "INTRO_KEEP";
                         sm.name = "Prisoner";
                         sm.race = 0x13746u;
                         sm.level = 1;
                         u32 sn = osk_app_save_state(S.img, IMG_CAP, &sm, map_extra, NULL);
                         if (sn) {
-                            FILE *sfp = fopen(SAVE_DIR_TEST "intro_keep.oss", "wb");
+                            FILE *sfp = fopen(sfile, "wb");
                             if (sfp) {
                                 fwrite(S.img, 1, sn, sfp);
                                 fclose(sfp);
-                                OSK_LOGI("intro: saved %sintro_keep.oss (%u bytes)", SAVE_DIR_TEST, (unsigned)sn);
+                                OSK_LOGI("intro: saved %s (%u bytes)", sfile, (unsigned)sn);
                             }
                         }
                     }
@@ -1795,15 +1810,19 @@ int main(void) {
         }
         handle_io();
         osk_ui_tick_status(dt > 0.1f ? 0.1f : dt);
-        if (!route_owns_input && !quiet && !CAP.on && S.played && F && F->transition == OSK_APP_TRANSITION_NONE) {
+        /* Fire load-door/travel autosaves during FADE_IN (cell already loaded, screen still black -> zero arrival hitch). */
+        if (!route_owns_input && !quiet && !CAP.on && S.played && F &&
+            (F->transition == OSK_APP_TRANSITION_NONE || F->transition == OSK_APP_TRANSITION_FADE_IN)) {
             const OskUiScreen sc_now = osk_ui_screen();
             {
                 const OskAppCombatInfo *ci = osk_app_combat_info();
                 osk_save_autosave_set_player((int)ci->in_combat, ci->av_max[0] > 0.f ? ci->av[0] / ci->av_max[0] : 1.f);
             }
-            osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
-                sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
-                sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
+            if (F->transition == OSK_APP_TRANSITION_NONE) {
+                osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
+                    sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
+                    sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
+            }
             int auto_slot = -1;
             OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
             if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead() &&
