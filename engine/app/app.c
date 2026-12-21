@@ -13113,8 +13113,18 @@ static void mq_frame(f32 dt) {
                 at[2] = A.player.pos[2] + 600.f;
             }
         }
-        /* a foe in the air (Alduin, dragons that keep to the air: bot_foe counts only those on his level): Dragonrend */
+        /* a foe in the air (Alduin, dragons that keep to the air: bot_foe counts only those on his level): Dragonrend.
+         * Odahviing over the porch only from the spot past the yoke: he lands toward the one who brought him down, and
+         * shouted at on the way there the run had him land beside the trap, not before it (MQ301 150) */
+        f32 lure[3];
+        const int luring = mq_lure_odahviing(lure), lure_far = luring && hypotf(lure[0] - A.player.pos[0], lure[1] - A.player.pos[1]) > 120.f;
         for (u32 i = 0; i < CB.cap_n && !form; i++) {
+            if (luring && CB.cap_ref[i] == 0x00045921u) { /* and only while he is beyond the yoke (the trigger's forward axis
+                                                           * from the spot): brought down from the south-east he landed on the
+                                                           * player's side and fought there, never through the trap */
+                const f32 ox = CB.caps[i].feet[0] - lure[0], oy = CB.caps[i].feet[1] - lure[1], ol = sqrtf(ox * ox + oy * oy);
+                if (lure_far || ol < 1.f || (ox * 0.7055f + oy * 0.7087f) / ol < 0.6f) continue;
+            }
             const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
             const f32 ax = CB.caps[i].feet[0] - A.player.pos[0], ay = CB.caps[i].feet[1] - A.player.pos[1];
             if (c && !(c->flags & OSK_CBT_F_DEAD) && (c->flags & OSK_CBT_F_HOSTILE) && CB.caps[i].feet[2] > A.player.pos[2] + 300.f &&
