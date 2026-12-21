@@ -12911,12 +12911,12 @@ static int mq_talked_out(u32 ref) {
 }
 /* someone with a line of the quest (*(u32 *)user) not heard yet, alive, not talked out (osk_quest_alias_targets) */
 static int mq_talked_out(u32 ref);
-/* Seconds the bot has stood within 450 units of its person without coming 40 units nearer (0 when not). */
+/* Seconds the bot has stood within 600 units of its person without coming 40 units nearer (0 when not). */
 static f32 mq_held_near(f32 dx, f32 dy, f32 dt) {
     static u32 ref;
     static f32 t, best;
     const f32 d = sqrtf(dx * dx + dy * dy);
-    if (ref != BOT.t.alias_ref || d > 450.f || d < best - 40.f) ref = BOT.t.alias_ref, t = 0.f, best = d;
+    if (ref != BOT.t.alias_ref || d > 600.f || d < best - 40.f) ref = BOT.t.alias_ref, t = 0.f, best = d;
     else t += dt;
     return t;
 }
@@ -14025,7 +14025,8 @@ static void bot_frame(f32 dt) {
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
     } else if (MQ.on && !BOT.t.door && (BOT.stuck_t >= 5.f || (!BOT.n && BOT.stuck_t >= 1.f) || mq_held_near(dx, dy, dt) > 8.f) &&
-               dx * dx + dy * dy < 450.f * 450.f && /* (no way up: his casting about to find one kept the stuck clock under 5 s,
+               dx * dx + dy * dy < (mq_held_near(dx, dy, 0.f) > 8.f ? 600.f * 600.f : 450.f * 450.f) && /* (Balgruuf on his throne
+                                                     * 510 units from the dais stair the run's path ended on, MQ301 25) (no way up: his casting about to find one kept the stuck clock under 5 s,
                                                      * MQ301 25; to and fro 200 units off the yoked Odahviing for 1800 s, 200) */
                fabsf(BOT.t.pos[2] - A.player.pos[2]) < 300.f && BOT.act_t <= 0.f) {
         /* the main-quest run, held off a person it can see (Balgruuf on his throne, 400 units away, past the dais it
