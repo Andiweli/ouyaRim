@@ -12848,6 +12848,8 @@ static void mq_force(OskQuestSys *qs, u32 q) {
     con_complete_quest(NULL, id);
 }
 static int mq_superseded(OskQuestSys *qs, const OskQuestTarget *t, u32 n, u32 i);
+static struct { u32 ref[16], n; } s_mq_beaten; /* foes the fight's help beat down to 10% health (once each) */
+static struct { u32 form, n; } s_mq_trig_carry; /* the stage trigger the run was last carried to, and how often */
 static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target, talked, or saw a scene of whom it talked to */
 static u32 s_mq_talked;   /* the last one it talked to */
 static void mq_frame(f32 dt) {
@@ -13010,7 +13012,14 @@ static void mq_frame(f32 dt) {
         else if ((h_t += dt) > 40.f) {
             const u32 prot = qs ? osk_quest_actor_protection(qs, holds) : 0;
             MQ.assists++, h_t = 0.f;
-            if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) {
+            int was_beaten = 0;
+            for (u32 k = 0; k < OSK_ARRAY_COUNT(s_mq_beaten.ref); k++) was_beaten |= s_mq_beaten.ref[k] == holds;
+            if ((prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) && !was_beaten) { /* beaten down below (Tsun's trial,
+                                                                                        * MQ304 140: left alone, the run
+                                                                                        * stood before him 300 s) */
+                MQ.fight_t = 151.f;
+                OSK_LOGW("mq: ASSIST: essential %08x not struck for 40 s: the fight's help now", (unsigned)holds);
+            } else if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) {
                 CB.auto_skip[CB.auto_skip_n++ % 8] = holds;
                 OSK_LOGW("mq: ASSIST: %08x out of his reach 40 s, essential: left alone (assists %u)", (unsigned)holds, (unsigned)MQ.assists);
             } else {
@@ -13038,13 +13047,12 @@ static void mq_frame(f32 dt) {
             MQ.assists++;
             OskCombatant *wc = osk_combatant_get(CB.cap_ref[i]);
             const u32 prot = qs ? osk_quest_actor_protection(qs, CB.cap_ref[i]) : 0;
-            static u32 beaten[16], nbeaten;
             int was_beaten = 0;
-            for (u32 k = 0; k < 16; k++) was_beaten |= beaten[k] == CB.cap_ref[i];
+            for (u32 k = 0; k < OSK_ARRAY_COUNT(s_mq_beaten.ref); k++) was_beaten |= s_mq_beaten.ref[k] == CB.cap_ref[i];
             if (wc && !was_beaten) {
                 /* beaten down first, once: a foe a quest wants beaten, not dead, yields by its own script (MQ304 Tsun
                  * sets stage 150 under half health; an essential one goes down) */
-                beaten[nbeaten++ % 16] = CB.cap_ref[i];
+                s_mq_beaten.ref[s_mq_beaten.n++ % OSK_ARRAY_COUNT(s_mq_beaten.ref)] = CB.cap_ref[i];
                 wc->av.cur[0] = wc->av.base[0] * 0.1f;
                 OSK_LOGW("mq: ASSIST: fight with %08x over 150 s, beaten down to 10%% health (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
                 if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) osk_quest_actor_bleedout(qs, CB.cap_ref[i]);
@@ -13136,6 +13144,8 @@ static void mq_frame(f32 dt) {
         u32 who = 0, gw = 0, gc = 0;
         const u32 trig = osk_quest_pending_stage_trigger(qs, k_mq, OSK_ARRAY_COUNT(k_mq), w, c, A.player.pos, 40000.f, tp);
         if (trig) {
+            if (trig == s_mq_trig_carry.form) s_mq_trig_carry.n++;
+            else s_mq_trig_carry.form = trig, s_mq_trig_carry.n = 1;
             MQ.travels++;
             OSK_LOGW("mq: TRIGGER %08x the main quest waits for, at (%.0f %.0f %.0f), %.0f away (travels %u)", (unsigned)trig, (double)tp[0], (double)tp[1],
                      (double)tp[2], (double)hypotf(tp[0] - A.player.pos[0], tp[1] - A.player.pos[1]), (unsigned)MQ.travels);
@@ -13227,6 +13237,15 @@ static void mq_frame(f32 dt) {
     MQ_HOLD(!go, "no main-quest target");
     MQ_HOLD(!osk_quest_is_completed(qs, 0x0003372Bu), "Helgen");
     MQ_HOLD(MQ.since < 15.f, "a new stage"); /* a new stage sets its scene up first (Odahviing is enabled 12000 out, then flies in) */
+    if (go && go->in_player_space && !DR.interior) { /* a stage trigger of the target's quest on the way, nearer than the target:
+                                                       * through that first (MQ304 10: carried 19,000 units to Alduin on his
+                                                       * rock, past the mist path's stage-20 wall, the run stood under him
+                                                       * 1200 s; the trigger hint below takes him there, three times at most) */
+        f32 tp[3];
+        const f32 gd = hypotf(go->pos[0] - A.player.pos[0], go->pos[1] - A.player.pos[1]);
+        const u32 tg = osk_quest_pending_stage_trigger(qs, &go->quest, 1, DR.cur_world, 0, A.player.pos, gd, tp);
+        MQ_HOLD(tg && !(tg == s_mq_trig_carry.form && s_mq_trig_carry.n >= 3), "a stage trigger of the quest on the way");
+    }
     { /* the target is a foe in the fight (Odahviing over the Great Porch, MQ301 150): he comes to us; carried "to" him the
        * run was put down in Whiterun 4000 units below the porch, where the trap's triggers never saw him land */
         const OskCombatant *fc = go->alias_ref ? osk_combatant_get(go->alias_ref) : NULL;
@@ -13337,7 +13356,14 @@ static void bot_frame(f32 dt) {
     }
     const OskInventory *inv = osk_inv_player();
     static u32 wore;
-    if (inv && inv->n != wore) { /* puts on what he has found */
+    static f32 arm_t;
+    int unarmed = 0;
+    if (inv && (arm_t -= dt) <= 0.f) { /* a script or a quest took the weapon out of his hand (UnequipAll, a scene): back in it */
+        OskInvEquipStats es0;
+        osk_inv_equip_stats(&es0);
+        arm_t = 5.f, unarmed = !es0.weapon;
+    }
+    if (inv && (inv->n != wore || unarmed)) { /* puts on what he has found */
         wore = inv->n;
         /* weapons: the one that hurts most in melee. Each found went into the hand, the last one stayed: a Staff of
          * Frostbite off a Thieves Guild mage, and he struck a skeever with it for nothing for ever after */
@@ -13368,7 +13394,9 @@ static void bot_frame(f32 dt) {
                 osk_inv_count(inv, 0x000E40DFu) > 0)
                 continue; /* dressed for the party (below) */
             if (inv->s[i].kind == OSK_ITEM_ARMOR) { if (narm < OSK_ARRAY_COUNT(arm)) arm[narm++] = form; continue; }
-            if (!osk_inv_is_equipped(form)) osk_inv_equip(form, 1);
+            /* arrows only: a torch or a scroll goes into a hand, and a torch put his two-handed warhammer away (the
+             * fists from a courier's letter on, 3.6 a blow against Tsun, MQ304 140) */
+            if (inv->s[i].kind == OSK_ITEM_AMMO && !osk_inv_is_equipped(form)) osk_inv_equip(form, 1);
         }
         /* armour weakest first: on each slot the best stays on (the gear back from Delphine's chest, Imperial armour
          * and all: he wore the roughspun tunic and footwraps that came last) */
@@ -13382,7 +13410,7 @@ static void bot_frame(f32 dt) {
         const int two = wield && osk_items_get(wield, &it) && (it.anim_type == 5 || it.anim_type == 6);
         for (u32 a = 0; a < narm; a++)
             if (!osk_inv_is_equipped(arm[a]) && !(two && osk_items_get(arm[a], &it) && (it.biped & (1u << 9)))) osk_inv_equip(arm[a], 1);
-        if (best && !osk_inv_is_equipped(best)) osk_inv_equip(best, 1);
+        if (wield && !osk_inv_is_equipped(wield)) osk_inv_equip(wield, 1);
     }
     { /* Diplomatic Immunity: dressed for Elenwen's party from the stables to the escape, as the game asks (Delphine's
        * carriage line wants the Party Clothes and Boots worn and no light or heavy armour: the run stood at stage 90) */
@@ -13463,6 +13491,33 @@ static void bot_frame(f32 dt) {
                 memset(&BOT.t, 0, sizeof BOT.t);
                 BOT.t.quest = 0x0003372Bu, BOT.t.cell = DR.interior_cell, BOT.t.in_player_space = 1, BOT.have = 1;
                 memcpy(BOT.t.pos, tp, sizeof tp);
+            }
+        }
+        { /* no nearer for a while inside: a puzzle in the way is solved as a player solves it, a part at a time (Skuldafn's
+           * three pillars and the lever before its portcullis, MQ303 160: the run stood at the bars 300 s; a claw door's
+           * rings). Two minutes at most on one puzzle. */
+            static u32 puz;
+            static f32 puz_t, use_t;
+            f32 pp[3];
+            const u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, 3000.f, pp) : 0;
+            if (!next) puz = 0, puz_t = 0.f;
+            else if ((puz_t += 1.f) < 120.f) {
+                if (next != puz) OSK_LOGI("mq: puzzle: to %08x (%.0f away)", (unsigned)next,
+                                          (double)sqrtf((pp[0] - A.player.pos[0]) * (pp[0] - A.player.pos[0]) + (pp[1] - A.player.pos[1]) * (pp[1] - A.player.pos[1])));
+                puz = next;
+                s_mq_nearer_t = 0.f; /* (working at a puzzle is getting on: walking between its parts too) */
+                const f32 px = pp[0] - A.player.pos[0], py = pp[1] - A.player.pos[1];
+                if (px * px + py * py < 220.f * 220.f && fabsf(pp[2] - A.player.pos[2]) < 250.f) {
+                    if ((use_t -= 1.f) <= 0.f) { /* (a turn plays its animation first: a part is busy till then) */
+                        use_t = 3.f;
+                        OSK_LOGI("mq: puzzle: uses %08x", (unsigned)next);
+                        osk_quest_activate(qs, next, 0x14u);
+                    }
+                } else {
+                    memset(&BOT.t, 0, sizeof BOT.t);
+                    BOT.t.quest = 0x0003372Bu, BOT.t.cell = DR.interior_cell, BOT.t.in_player_space = 1, BOT.have = 1;
+                    memcpy(BOT.t.pos, pp, sizeof pp);
+                }
             }
         }
         if (MQ.on && BOT.have) { /* a book a quest waits to have read lies near: read it, as a player would (MQ205 50: Urag

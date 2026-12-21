@@ -467,7 +467,7 @@ static int r_move_to_editor(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(qs, ref, 0);
     if (r) {
         const int was_loaded = osk_q_ref_loaded(qs, ref);
-        r->flags &= ~RS_MOVED;
+        r->flags = RS_PLACE_NEXT(r->flags & ~RS_MOVED); /* (as Reset: the game puts him back) */
         osk_q_cell_crossed(qs, ref, was_loaded);
     }
     return done(c);

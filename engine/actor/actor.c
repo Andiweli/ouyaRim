@@ -2187,6 +2187,7 @@ static void actor_release(Actor *a) {
     props_drop(a);
     OskSimActor *sm = sim_of(a);
     if (sm) { /* the low simulation takes over where the actor stands */
+        if (a->q_moved) sm->flags |= OSK_SIM_F_QMOVED;
         memcpy(sm->pos, a->pos, sizeof sm->pos);
         sm->heading = a->heading;
         sm->loc = G.loc;
@@ -3378,9 +3379,30 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
     if (a->d_rend_req) { /* T-QUEST6: Dragonrend: an airborne dragon comes down where it is (no takeoff until d_rend ends) */
         a->d_rend_req = 0;
         if (air && a->dstate != DS_LAND && (a->dstate < DS_GROUND || a->dstate == DS_PERCH_FLY || a->dstate == DS_PERCH)) {
-            a->d_land[0] = a->pos[0] + sinf(a->heading) * 300.f, a->d_land[1] = a->pos[1] + cosf(a->heading) * 300.f;
-            a->d_land[2] = ground_any(col, a->d_land[0], a->d_land[1], tz, &gok);
-            if (!gok) a->d_land[2] = d_terrain(col, a->d_land[0], a->d_land[1], tz);
+            /* near the one it fights, on his level, as Skyrim's dragons land by their target: Odahviing came down on
+             * the rocks under Dragonsreach's porch, 1150 units below the trap (MQ301 150). A standoff first, to walk
+             * the rest: at 600 he came down through the yoke's trigger on the way down, flying, and the trap never
+             * closed (its OnTriggerEnter wants him grounded, and he never entered again) */
+            int near_t = 0;
+            if (a->combat_reach > 0.f) {
+                const f32 *T = a->combat_target;
+                f32 ux = a->pos[0] - T[0], uy = a->pos[1] - T[1], ul = sqrtf(ux * ux + uy * uy);
+                if (ul > 1.f && ul < 6000.f) {
+                    ux /= ul, uy /= ul;
+                    static const f32 rs[6] = {1100.f, 900.f, 1300.f, 700.f, 500.f, 300.f};
+                    for (int k = 0; k < 6 && !near_t; k++) {
+                        const f32 x = T[0] + ux * rs[k], y = T[1] + uy * rs[k];
+                        int ok = 0;
+                        const f32 gz = ground_any(col, x, y, T[2], &ok);
+                        if (ok && fabsf(gz - T[2]) < 200.f) a->d_land[0] = x, a->d_land[1] = y, a->d_land[2] = gz, near_t = 1;
+                    }
+                }
+            }
+            if (!near_t) {
+                a->d_land[0] = a->pos[0] + sinf(a->heading) * 300.f, a->d_land[1] = a->pos[1] + cosf(a->heading) * 300.f;
+                a->d_land[2] = ground_any(col, a->d_land[0], a->d_land[1], tz, &gok);
+                if (!gok) a->d_land[2] = d_terrain(col, a->d_land[0], a->d_land[1], tz);
+            }
             d_stop(a);
             d_state(a, DS_LAND);
             a->d_z0 = a->pos[2];
@@ -6103,6 +6125,17 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             const int placed = qst.place != a->q_place;
             const int disabled = ar ? !actor_enabled(ar, &qst) : qst.enable == 1;
             if (disabled || (qst.moved && !ref_state_here(&qst) && (!a->talking || placed))) { actor_release(a); continue; }
+            /* back where the editor put him (MoveToEditorLocation, Reset): this one, standing where the quest had him,
+             * goes, and the cell he belongs in spawns him again (Balgruuf after the peace council, MQ301 70: left at
+             * High Hrothgar's door, never on his throne, and the run stood in Dragonsreach 300 s) */
+            if (!qst.moved && a->q_moved && !a->talking && !a->combat) {
+                if (ar) { /* (released at its editor spot: the low state and the remembered place are that) */
+                    memcpy(a->pos, ar->pos, sizeof a->pos), memcpy(a->furn_from, ar->pos, sizeof a->furn_from);
+                    a->heading = a->furn_from_h = ar->rot[2];
+                }
+                actor_release(a);
+                continue;
+            }
             if (a->talking && !placed) continue; /* Issue #33: keep speaker grounded during active dialogue */
             if (a->combat_dead && !placed) continue; /* nobody walks any more */
             if (qst.moved && (placed || !a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
@@ -6134,6 +6167,21 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 a->blocked_t = 0.f;
                 a->hidden_t = 0.f;
             }
+        }
+        for (u32 i = 0; i < G.sim_count; i++) { /* low ones a quest had moved, the move undone: home again */
+            OskSimActor *sm = &G.sims[i];
+            if (!(sm->flags & OSK_SIM_F_QMOVED) || sm->slot) continue;
+            OskActorRefState qst;
+            ref_state(sm->ref, &qst);
+            if (qst.moved) continue;
+            const OskRecActorRef *r = achr_row(sm->ref);
+            sm->flags &= (u8)~(OSK_SIM_F_QMOVED | OSK_SIM_F_TRAVEL | OSK_SIM_F_DEFERRED);
+            if (!r) continue;
+            sm->loc.world = r->world;
+            sm->loc.cell = r->world ? 0 : r->cell;
+            memcpy(sm->pos, r->pos, sizeof sm->pos);
+            sm->heading = r->rot[2];
+            sm->travel_left = 0.f;
         }
     }
     spawn_update(cam, col);

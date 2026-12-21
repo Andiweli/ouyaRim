@@ -133,7 +133,8 @@ typedef struct OskSimActor {
 
 enum { OSK_SIM_F_DEFERRED = 1u << 0,    /* arrival was hidden-arrival deferred (destination visible) */
        OSK_SIM_F_TRAVEL = 1u << 1,      /* on the road (OSK_SCHED_TRAVEL_TIME) */
-       OSK_SIM_F_DEAD = 1u << 2 };      /* actor is dead and tracking respawn_hours off-cell */
+       OSK_SIM_F_DEAD = 1u << 2,        /* actor is dead and tracking respawn_hours off-cell */
+       OSK_SIM_F_QMOVED = 1u << 3 };    /* left where a quest had moved it (MoveTo): back home once the quest undoes that */
 
 /* Amortized 4-tier off-cell process scheduler state (ticks a tiny fixed slice every ~15 frames or on game-minute
  * changes; strictly < 10 us host / ~0.00 ms Vita). */
