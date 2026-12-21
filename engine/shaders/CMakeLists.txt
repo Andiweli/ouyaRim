@@ -73,11 +73,14 @@ endforeach()
 
 set(_gen ${CMAKE_CURRENT_BINARY_DIR}/osk_shaders.c)
 string(REPLACE ";" "," _names_csv "${_names}")
+find_program(OSK_PYTHON3 python3 REQUIRED)
 add_custom_command(
   OUTPUT ${_gen}
+  # a psp2cgc fault that only a real Vita shows (zeros in a colour): stop the build over it
+  COMMAND ${OSK_PYTHON3} ${OSK_ROOT}/scripts/check_gxp.py ${_gxp_dir}
   COMMAND ${CMAKE_COMMAND} -DOUT=${_gen} -DGXP_DIR=${_gxp_dir} -DNAMES=${_names_csv}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/embed_gxp.cmake
-  DEPENDS ${_gxps} ${CMAKE_CURRENT_SOURCE_DIR}/embed_gxp.cmake
+  DEPENDS ${_gxps} ${CMAKE_CURRENT_SOURCE_DIR}/embed_gxp.cmake ${OSK_ROOT}/scripts/check_gxp.py
   COMMENT "Embedding GXP programs into osk_shaders.c"
   VERBATIM)
 
