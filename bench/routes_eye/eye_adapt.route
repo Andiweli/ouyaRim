@@ -1,0 +1,66 @@
+# Eye adaptation (task visual2), against the real game (docs/env/LIGHTING.md section 1). Real frame time; inside, the
+# free camera at the door marker, outside the player standing (walk, one point).
+# Columns: screen_luma_x1000 (what the player sees, Vita), adapt_x1000 / adapt_fast_x1000 (Avg.x / Avg.y),
+# scene_luma_x1000, exposure_x1000 (k = Avg.y / Avg.x).
+# (a) Out of Riverwood Trader (CELL 0x133C9, FarmInteriorIS) into midday sun (SkyrimClear): the arrival is recorded.
+route eye_trader_in
+requires interior
+interior 0x000133C9
+mode free
+dt 0
+warmup 4
+hour 12
+duration 2
+#  t    x      y     z    yaw  pitch     (the door marker of the way in)
+wp 0   -191   -472   120   14    0
+wp 2   -191   -472   120   14    0
+
+route eye_trader_out
+mode walk
+stuck 0
+dt 0
+warmup 0
+hour 12
+weather 0x0000081A instant
+duration 6
+#  t    x      y       z      yaw  pitch  (outside the Trader's door, looking down the street)
+wp 0   21950  -45680  ground  313    0
+wp 6   21950  -45680  ground  313    0
+
+# (b) Into Bleak Falls Barrow (CELL 0x371DE, BleakFallsBarrowImagespace01) from its doors at noon.
+route eye_bfb_out
+mode walk
+stuck 0
+dt 0
+warmup 4
+hour 12
+weather 0x0000081A instant
+duration 2
+wp 0   -2966  -43331  ground  105    0
+wp 2   -2966  -43331  ground  105    0
+
+route eye_bfb_in
+requires interior
+interior 0x000371DE
+mode free
+dt 0
+warmup 0
+hour 12
+duration 6
+wp 0   -7329   979   690   90    0
+wp 6   -7329   979   690   90    0
+
+# (c) Riverwood at noon: down at the ground, up at the sky, down again (Skyrim: settles in 0.74..0.97 s at 60 fps).
+route eye_tilt
+mode free
+dt 0
+warmup 4
+hour 12
+weather 0x0000081A instant
+duration 12
+wp 0    21300  -45440  90  0  -50
+wp 4    21300  -45440  90  0  -50
+wp 4.4  21300  -45440  90  0   40
+wp 8    21300  -45440  90  0   40
+wp 8.4  21300  -45440  90  0  -50
+wp 12   21300  -45440  90  0  -50

@@ -562,10 +562,24 @@ static void test_interior(OskEnv &e) {
 }
 
 /* Skyrim's eye adaptation (env.c adapt_from_raw): k = Avg.y / Avg.x, both chasing the measured luminance; steady k = 1
- * (no lasting normalisation), a step up flashes bright then settles, a step down starts dark then opens up. */
+ * (no lasting normalisation), a step up flashes bright then settles, a step down starts dark then opens up. Timings as
+ * MEASURED in the game (docs/env/LIGHTING.md section 1): ISSkyrimClearDAY (speed 45, strength 5) settles a look from the
+ * ground up to the sky in about 1 s at 60 fps, a little slower at 30 fps; strength 50 takes longer. */
+static f32 settle_s(OskEnv &e, const OskEnvState &s, f32 add, f32 gain, f32 from, f32 to, f32 dt) {
+    for (int i = 0; i < 600; i++) osk_env_measured(&e, &s, add + gain * from, dt);
+    f32 t = 0;
+    for (int i = 0; i < 2000 && (i == 0 || e.adapt_luma != to || e.fast_luma != to); i++) {
+        osk_env_measured(&e, &s, add + gain * to, dt);
+        t += dt;
+    }
+    return t;
+}
+
 static void test_eye_adaptation(OskEnv &e) {
     CHECK(osk_env_force_weather(&e, ID_CLEAR, 1) == OSK_OK);
     OskEnvState s = at(e, 12.0f);
+    s.image.eye_adapt_speed = 45.0f;
+    s.image.eye_adapt_strength = 5.0f;
     static const f32 w[3] = {0.2125f, 0.7154f, 0.0721f};
     f32 gain = 0, add = 0;
     for (int r = 0; r < 3; r++) {
@@ -574,22 +588,34 @@ static void test_eye_adaptation(OskEnv &e) {
     }
     CHECK(gain > 0.05f);
     const f32 dt = 1.0f / 60.0f;
-    for (int i = 0; i < 600; i++) osk_env_measured(&e, &s, add + gain * 0.10f, dt); /* a dark cave */
-    CHECK_NEAR(e.exposure_scale, 1.0, 1e-3);
-    osk_env_measured(&e, &s, add + gain * 0.40f, dt); /* out into the day */
-    for (int i = 0; i < 10; i++) osk_env_measured(&e, &s, add + gain * 0.40f, dt);
+    for (int i = 0; i < 600; i++) osk_env_measured(&e, &s, add + gain * 0.40f, dt); /* the ground */
+    CHECK_NEAR(e.exposure_scale, 1.0, 1e-6);
+    CHECK_NEAR(e.adapt_luma, 0.40, 1e-4); /* the contrast pivot is the adapted luminance */
+    for (int i = 0; i < 6; i++) osk_env_measured(&e, &s, add + gain * 0.72f, dt); /* up at the sky */
     CHECK(e.exposure_scale > 1.3f);
-    for (int i = 0; i < 60 * 30; i++) osk_env_measured(&e, &s, add + gain * 0.40f, dt);
-    CHECK_NEAR(e.exposure_scale, 1.0, 1e-3); /* settled: the day is not normalised back to the cave */
-    for (int i = 0; i < 10; i++) osk_env_measured(&e, &s, add + gain * 0.10f, dt); /* back into the dark */
+    for (int i = 0; i < 24; i++) osk_env_measured(&e, &s, add + gain * 0.72f, dt);
+    CHECK(e.exposure_scale > 1.02f); /* half a second on: still settling */
+    for (int i = 0; i < 36; i++) osk_env_measured(&e, &s, add + gain * 0.72f, dt);
+    CHECK_NEAR(e.exposure_scale, 1.0, 1e-6); /* settled after 1.1 s; the sky is not normalised back to the ground */
+    for (int i = 0; i < 6; i++) osk_env_measured(&e, &s, add + gain * 0.40f, dt); /* back down */
     CHECK(e.exposure_scale < 0.8f);
-    for (int i = 0; i < 60 * 30; i++) osk_env_measured(&e, &s, add + gain * 0.10f, dt);
-    CHECK_NEAR(e.exposure_scale, 1.0, 1e-3);
-    /* a hitch is not a long look: one 2 s frame moves no further than a 0.25 s one */
-    OskEnv e2 = e;
-    osk_env_measured(&e, &s, add + gain * 0.40f, 2.0f);
-    osk_env_measured(&e2, &s, add + gain * 0.40f, 0.25f);
-    CHECK_NEAR(e.exposure_scale, e2.exposure_scale, 1e-6);
+    const f32 up60 = settle_s(e, s, add, gain, 0.40f, 0.72f, dt);
+    const f32 down60 = settle_s(e, s, add, gain, 0.72f, 0.40f, dt);
+    const f32 up30 = settle_s(e, s, add, gain, 0.40f, 0.72f, 1.0f / 30.0f);
+    std::printf("eye adaptation settles: up %.2f s, down %.2f s at 60 fps; up %.2f s at 30 fps\n", (double)up60,
+                (double)down60, (double)up30);
+    CHECK(up60 > 0.6f && up60 < 1.1f && down60 > 0.5f && down60 < 1.1f);
+    CHECK(up30 > up60 && up30 < 1.5f * up60); /* the rates follow the frame time, the least step is a frame's */
+    s.image.eye_adapt_strength = 50.0f;
+    const f32 up_strong = settle_s(e, s, add, gain, 0.40f, 0.72f, dt);
+    CHECK(up_strong > 1.2f * up60);
+    s.image.eye_adapt_strength = 5.0f;
+    /* a load: the new place is taken as adapted at once */
+    for (int i = 0; i < 600; i++) osk_env_measured(&e, &s, add + gain * 0.10f, dt); /* a dark inn */
+    osk_env_adapt_reset(&e);
+    osk_env_measured(&e, &s, add + gain * 0.72f, dt); /* out into the day */
+    CHECK_NEAR(e.exposure_scale, 1.0, 1e-6);
+    CHECK_NEAR(e.adapt_luma, 0.72, 1e-4);
 }
 
 int main() {

@@ -1777,6 +1777,7 @@ static void door_loading_check(void) {
             }
             DR.phase = OSK_APP_TRANSITION_FADE_IN;
             DR.t = 0;
+            osk_env_adapt_reset(&A.env); /* a new place: Skyrim clears the adapted light on a load */
             if (s_ng_load == 2) { /* the new game's load: black until the opening's own fade (FadeOutGame) */
                 s_ng_load = 0;
                 DR.phase = OSK_APP_TRANSITION_NONE;
@@ -1824,10 +1825,13 @@ static void fill_interior_lighting(OskFrameView *v) {
 }
 
 static f32 s_exp_probe[3] = {1.f, -1.f, 0.f}; /* osk_app_exposure_probe */
-void osk_app_exposure_probe(f32 out[3]) {
+void osk_app_exposure_probe(f32 out[6]) {
     out[0] = A.env.exposure_scale > 0.f ? A.env.exposure_scale : 1.f;
     out[1] = s_exp_probe[1];
     out[2] = s_exp_probe[2];
+    out[3] = A.env.adapt_luma;
+    out[4] = A.env.fast_luma;
+    out[5] = A.env.scene_luma;
 }
 
 /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
@@ -12970,18 +12974,26 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         /* Eye adaptation keeps measuring through a script fade: the black overlay is screen-space, over a frame lit as
          * usual, so the measured luma is divided by what the overlay lets through (no jump when the fade ends). */
         const f32 fade_now = fmaxf(DR.fade, QG.fade);
-        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f && fade_now < 0.9f) {
+        /* the fade drawn into each of the last frames: the luma measured is of a frame or two ago (osk_gfx_screen_luma) */
+        static f32 s_fade_drawn[4];
+        s_fade_drawn[A.frame_index & 3u] = fade_now;
+        /* Skyrim adapts through the fade in after a load too (the fade is in the tonemap pass, after the adapt pass) */
+        const int adapting = DR.phase == OSK_APP_TRANSITION_NONE || DR.phase == OSK_APP_TRANSITION_FADE_IN;
+        if (adapting && dt > 0.f && fade_now < 0.9f) {
             f32 shown = -1.f;
 #ifdef __vita__
-            static f32 s_last_luma = -1.f;
-            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) s_last_luma = osk_gfx_screen_luma();
-            shown = s_last_luma >= 0.f ? s_last_luma / (1.f - fade_now) : s_last_luma;
+            static f32 s_last_luma = -1.f, s_last_fade = 0.f;
+            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) {
+                s_last_luma = osk_gfx_screen_luma();
+                s_last_fade = s_fade_drawn[(A.frame_index - 2u) & 3u];
+            }
+            shown = s_last_luma >= 0.f && s_last_fade < 0.9f ? s_last_luma / (1.f - s_last_fade) : -2.f;
 #endif
             s_exp_probe[1] = shown;
             s_exp_probe[2] = (f32)F->view.light_set_count;
             if (shown >= 0.f) {
                 osk_env_measured(&A.env, &A.env_state, shown, dt);
-            } else {
+            } else if (shown > -1.5f) {
                 const f32 fx = -F->view.view[8], fy = -F->view.view[9], fz = -F->view.view[10];
                 const f32 sun_dot = fx * A.env_state.light_dir[0] + fy * A.env_state.light_dir[1] + fz * A.env_state.light_dir[2];
                 osk_env_adapt_view(&A.env, &A.env_state, A.camera.pitch, sun_dot, F->view.light_set_count, dt);
