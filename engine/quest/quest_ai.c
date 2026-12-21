@@ -2004,7 +2004,10 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         f32 d = dist2d(me.pos, pl.pos);
         /* the player sits (MQ302's council table, ~600 units across): the greeter speaks from where it is, it does not
          * come round the table; without this the council waited out its 300 s phase timeout at stage 90 */
-        if (d > 256.f && !(qs->player_seat && d < 1024.f)) {
+        /* a dragon on its perch greets from its own size off: Paarthurnax's middle is 280 units over the rock the player
+         * stands on before his head (MQ204 140 "Talk to Paarthurnax" waited out the stage) */
+        const f32 reach = ai_flies(qs, a) ? 600.f : 256.f;
+        if (d > reach && !(qs->player_seat && d < 1024.f)) {
             if (d < AI_PLAYER_NEAR) {
                 memcpy(a->goal, pl.pos, 12);
                 a->goal_world = pl.world;

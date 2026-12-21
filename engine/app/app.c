@@ -12857,13 +12857,21 @@ static void mq_frame(f32 dt) {
     else if (MQ.shout_t <= 0.f) {
         static const struct { const char *say; u32 form; } k_sh[] = {{"Unrelenting Force", 0x00013E07u}, {"Whirlwind Sprint", 0x0002F7BAu},
                                                                     {"Clear Skies", 0x0003CD34u}, {"Dragonrend", 0x00044250u},
-                                                                    {"Call Odahviing", 0x00046B8Cu}}; /* MQ301 120, on the Great Porch */
+                                                                    {"Call Odahviing", 0x00046B8Cu}, /* MQ301 120, on the Great Porch */
+                                                                    {"Fire Breath", 0x0003F9EAu}}; /* MQ204 135: at Paarthurnax */
         OskQuestTarget st[8];
         const u32 sn = osk_quest_active_targets(qs, st, 8);
         u32 form = 0;
         f32 at[3] = {0};
         for (u32 i = 0; i < sn && !form; i++) {
             char say[96] = "";
+            /* at the one it is for, where he is: Paarthurnax circles the summit, and his marker in the air went through
+             * High Hrothgar's door */
+            OskActorState la;
+            if (st[i].alias_ref && osk_actors_get_loaded(st[i].alias_ref, &la)) {
+                memcpy(st[i].pos, la.pos, 12);
+                st[i].door = 0, st[i].in_player_space = 1;
+            }
             osk_quest_objective_text(qs, st[i].quest, st[i].objective, say, sizeof say);
             for (u32 k = 0; k < OSK_ARRAY_COUNT(k_sh) && !form; k++)
                 if (strstr(say, k_sh[k].say) && st[i].in_player_space && (!st[i].door || k_sh[k].form != 0x00046B8Cu) &&
@@ -13271,9 +13279,13 @@ static void bot_frame(f32 dt) {
          * cannot climb round): talk from here */
         OskActorState as;
         BOT.act_t = 2.f;
-        if (osk_actors_get_loaded(BOT.t.alias_ref, &as) && !as.dead && !as.combat && !osk_quest_actor_in_scene(qs, BOT.t.alias_ref) &&
-            osk_dialogue_begin(BOT.t.alias_ref))
+        const int seen = osk_actors_get_loaded(BOT.t.alias_ref, &as) && !as.dead && !as.combat;
+        if (seen && !osk_quest_actor_in_scene(qs, BOT.t.alias_ref) && osk_dialogue_begin(BOT.t.alias_ref))
             OSK_LOGI("mq: talking to %08x from %.0f away", (unsigned)BOT.t.alias_ref, (double)sqrtf(dx * dx + dy * dy));
+        /* one whose scene waits for him to come and talk (a force greet: Paarthurnax on his perch, MQ204 140, the bot
+         * held off the rock below): the greeting he has for him */
+        else if (seen && osk_quest_actor_in_scene(qs, BOT.t.alias_ref) && osk_dialogue_force_greet(BOT.t.alias_ref))
+            OSK_LOGI("mq: greeted by %08x from %.0f away", (unsigned)BOT.t.alias_ref, (double)sqrtf(dx * dx + dy * dy));
     }
     if (BOT.t.alias_ref == 0x000e24c3u && !BOT.n && A.player.pos[2] > 8800.f && hypotf(A.player.pos[0] - 14900.f, A.player.pos[1] + 83400.f) < 330.f) {
         /* Helgen's tower: the way to the inn is through the hole, not through the wall beside it */
