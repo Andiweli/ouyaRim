@@ -1001,6 +1001,10 @@ int osk_nav_locate(const f32 p[3], f32 *out_z) {
     u32 id;
     return N.ok && locate(p, &id, out_z);
 }
+int osk_nav_over(const f32 p[3], f32 *out_z) {
+    u32 id;
+    return N.ok && locate_within(p, 1.f, 160.f, &id, out_z, NULL);
+}
 
 u32 osk_nav_request(const f32 from[3], const f32 to[3]) {
     if (!N.ok) return 0;

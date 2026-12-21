@@ -585,7 +585,7 @@ static int resolve_target(OskQuestSys *qs, const OskRecQust *q, s32 alias_id, in
     return 1;
 }
 
-u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestTarget *out, u32 cap) {
+static u32 objective_targets(OskQuestSys *qs, u32 quest, u32 index, int hidden, OskQuestTarget *out, u32 cap) {
     const OskRecQust *q = qrow(qs, quest);
     const OskRecQuestObjective *o = q ? objective(qs, q, index) : NULL;
     if (!o || !cap) return 0;
@@ -598,7 +598,7 @@ u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestT
         if (ti >= q->targets.count) break;
         /* QSTA target conditions (CTDA after QSTA), run on the target ref */
         int pass = 1;
-        for (u32 c = 0; tc && c < qc->targets.count; c++)
+        for (u32 c = 0; !hidden && tc && c < qc->targets.count; c++)
             if (tc[c].objective == index && tc[c].target == k) {
                 u32 subj = osk_quest_alias_ref(qs, quest, (u32)tg[ti].alias);
                 OskCondCtx ctx = {quest, subj, OSK_PLAYER_REF, NULL, 0, 0, 0, NULL};
@@ -613,6 +613,13 @@ u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestT
         if (resolve_target(qs, q, tg[ti].alias, (int)(tg[ti].flags & 1u), t)) n++;
     }
     return n;
+}
+
+u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestTarget *out, u32 cap) {
+    return objective_targets(qs, quest, index, 0, out, cap);
+}
+u32 osk_quest_objective_targets_hidden(OskQuestSys *qs, u32 quest, u32 index, OskQuestTarget *out, u32 cap) {
+    return objective_targets(qs, quest, index, 1, out, cap);
 }
 
 u32 osk_quest_alias_targets(OskQuestSys *qs, u32 quest, int (*want)(void *user, u32 ref), void *user, OskQuestTarget *out, u32 cap) {

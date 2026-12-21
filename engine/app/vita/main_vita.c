@@ -668,7 +668,7 @@ static void apply_settings(void) {
 }
 
 static void do_save(int slot, const OskUiContext *c) {
-    if (osk_app_player_dead()) { osk_ui_message("YOU CANNOT SAVE NOW", 2.f); return; }
+    if (osk_app_player_dead()) { osk_app_message("You cannot save right now."); return; }
     char label[48];
     osk_ui_location_label(label, sizeof label, c);
     OskSaveMeta m;
@@ -684,10 +684,13 @@ static void do_save(int slot, const OskUiContext *c) {
     u64 t0 = osk_time_us();
     u32 n = osk_app_save_state(S.img, IMG_CAP, &m, map_extra, NULL);
     S.last_ser_us = (u32)(osk_time_us() - t0);
-    if (!n) { osk_ui_message("SAVE FAILED: STATE TOO LARGE", 3.f); return; }
+    if (!n) { osk_app_message("Save failed."); OSK_LOGW("save: the state does not fit"); return; }
     if (osk_save_io_write(slot, S.img, n) != OSK_OK) { osk_ui_message("SAVE BUSY - TRY AGAIN", 2.f); return; }
     S.pending_save = slot;
-    osk_ui_message("SAVING...", 10.f);
+    /* the HUD's line at the top left, in the game's words (GMST sAutoSaving, sQuickSaving); the menu's own line for a save made there */
+    if (osk_save_slot_is_auto(slot)) osk_app_message("Autosaving...");
+    else if (slot == OSK_SAVE_SLOT_QUICK) osk_app_message("Quicksaving...");
+    else osk_ui_message("SAVING...", 10.f);
 }
 
 static void start_load(int slot) {
@@ -708,9 +711,8 @@ static int apply_image(const void *data, u32 size, const char *what) {
     osk_ui_open(OSK_UI_NONE);
     osk_app_pause(0);
     S.played = 1;
-    char msg[64];
-    snprintf(msg, sizeof msg, "LOADED %s", what);
-    osk_ui_message(msg, 2.5f);
+    osk_ui_message("", 0.f); /* (Skyrim says nothing once it is loaded) */
+    OSK_LOGI("save: loaded %s", what);
     osk_save_autosave_drop();
     return 1;
 }
@@ -736,14 +738,9 @@ static void handle_io(void) {
     OskSaveIoResult r;
     if (!osk_save_io_poll(&r)) return;
     if (r.op == OSK_SAVE_OP_WRITE && r.slot != OSK_SAVE_SLOT_SETTINGS) {
-        char msg[96];
-        if (r.result == OSK_OK)
-            snprintf(msg, sizeof msg, "SAVED %s (%u KB)",
-                     r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : osk_save_slot_is_auto(r.slot) ? "AUTOSAVE" : "GAME",
-                     r.size >> 10);
-        else
-            snprintf(msg, sizeof msg, "SAVE FAILED (%d)", (int)r.result);
-        osk_ui_message(msg, 2.5f);
+        const int own = r.slot != OSK_SAVE_SLOT_QUICK && !osk_save_slot_is_auto(r.slot); /* made in the menu: its line says so there */
+        if (own) osk_ui_message(r.result == OSK_OK ? "SAVE SUCCESSFUL" : "SAVE FAILED", 2.5f);
+        else if (r.result != OSK_OK) osk_app_message("Save failed.");
         OSK_LOGI("save: slot %d %u bytes: serialise %u us (game thread), write %u us (worker) -> %d", r.slot, r.size,
                  S.last_ser_us, r.io_us, (int)r.result);
         if (r.result == OSK_OK) osk_save_autosave_note_saved(); /* fAutosaveEveryXMins counts from the last save of any kind */
@@ -2120,12 +2117,11 @@ int main(void) {
                 } else if (in.buttons & OSK_BTN_L) {
                     if (F && F->transition == OSK_APP_TRANSITION_NONE) { /* saved once settled (above) */
                         S.quick_wanted = 1;
-                        osk_ui_message("SAVING...", 10.f);
                     }
                 } else if (in.buttons & OSK_BTN_R) {
                     const OskSaveSlotInfo *qi = osk_save_io_slot(OSK_SAVE_SLOT_QUICK);
                     if (qi && qi->valid) start_load(OSK_SAVE_SLOT_QUICK);
-                    else osk_ui_message("NO QUICK SAVE", 2.f);
+                    else osk_app_message("No valid save game found.");
                 } else {
                     osk_ui_open(OSK_UI_PAUSE);
                     osk_app_pause(1);

@@ -57,6 +57,8 @@ void osk_nav_set_location(u32 world, u32 cell);
 void osk_nav_update(const f32 focus[3]);
 /* Has a navmesh triangle under/near p (within 128 u horizontally, 160 u vertically). out_z: navmesh height there. */
 int osk_nav_locate(const f32 p[3], f32 *out_z);
+/* ... p itself over the mesh, not beside it (a spot 100 u off it is behind the wall the mesh ends at). */
+int osk_nav_over(const f32 p[3], f32 *out_z);
 
 /* Path tickets. request returns 0 when there is no navmesh at either end (caller falls back to a straight walk). */
 u32 osk_nav_request(const f32 from[3], const f32 to[3]);

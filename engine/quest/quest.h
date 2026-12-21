@@ -829,6 +829,9 @@ typedef struct OskQuestTarget {
 } OskQuestTarget;
 /* Targets of one objective (target conditions from QCND evaluated; unfilled / disabled / dead aliases skipped). */
 u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);
+/* ... those too whose conditions hide them now (the simulated player: Skyrim leaves the Dragonstone unmarked inside
+ * Bleak Falls Barrow, for the player to find). */
+u32 osk_quest_objective_targets_hidden(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);
 /* Targets of every displayed, open objective of running quests; the HUD objective's quest first. */
 u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap);
 /* targets (with the way there, as an objective's) for the quest's reference aliases WANT accepts (NULL: all) */
@@ -1041,6 +1044,9 @@ u32 osk_quest_door_route(const OskQuestSys *qs, u32 world, u32 cell, const f32 p
  * (0 = none) and its centre. */
 u32 osk_quest_pending_stage_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, u32 world, u32 cell,
                                     const f32 pos[3], f32 max_dist, f32 out_pos[3]);
+/* The place in trigger volume `trig` nearest `from` that `ok` accepts (it may move p, which must stay in the volume): 1 and
+ * out, 0 = none of a grid over the volume. */
+int osk_quest_trigger_spot(const OskQuestSys *qs, u32 trig, const f32 from[3], int (*ok)(void *user, f32 p[3]), void *user, f32 out[3]);
 /* A teleport door ('DOOR' row) and where it leads; 0 when `door` is not one or is locked (XLOC / Lock()). */
 int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_world, u32 *dest_cell);
 /* A running scene of `quest` (0 = any) waiting for the player to come within *within of an actor (GetDistance done

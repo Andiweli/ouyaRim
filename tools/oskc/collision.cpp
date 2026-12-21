@@ -508,7 +508,8 @@ private:
         };
 
         // Coplanar fallback: 2D convex hull in the plane of (i0, i1, i2).
-        if (i3 < 0 || best <= 1e-5 * scale) {
+        const double span = std::sqrt(dlen2(e01));
+        if (i3 < 0 || best <= 5e-4 * span) {
             double e01len = std::sqrt(dlen2(e01));
             D3 u = {e01.x / e01len, e01.y / e01len, e01.z / e01len};
             D3 w = dcross(n0, u);
@@ -539,6 +540,18 @@ private:
             return;
         }
 
+        // The sides of Havok's hulls are flat to its rounding only, and slivers between nearly coplanar points have any
+        // normal: each point then saw faces it should not, and an altar of 54 points came out as 12,444 triangles. So the
+        // faces are found on points moved by up to 1e-4 of the size (a hundredth of a unit on a table), where no four lie
+        // in one plane and there are at most 2n - 4 of them, and emitted on the points as they are.
+        const std::vector<D3> exact = pts;
+        u32 rnd = 0x9E3779B9u;
+        auto jitter = [&]() {
+            rnd ^= rnd << 13, rnd ^= rnd >> 17, rnd ^= rnd << 5;
+            return ((double)rnd / 4294967296.0 - 0.5) * 2e-4 * span;
+        };
+        for (auto &q : pts) q.x += jitter(), q.y += jitter(), q.z += jitter();
+
         // Initial outward-oriented tetrahedron (i0, i1, i2, i3).
         if (ddot(dsub(pts[i3], pts[i0]), n0) > 0.0) std::swap(i1, i2);
         D3 interior = {(pts[i0].x + pts[i1].x + pts[i2].x + pts[i3].x) * 0.25,
@@ -553,16 +566,10 @@ private:
         };
         std::vector<Face> faces;
         faces.reserve((size_t)n * 4);
-        auto add_face = [&](int a, int b, int c) {
+        auto add_face = [&](int a, int b, int c) { // seen from outside: counterclockwise
             D3 cr = dcross(dsub(pts[b], pts[a]), dsub(pts[c], pts[a]));
-            double cl2 = dlen2(cr);
-            if (cl2 <= 1e-24 * scale * scale * scale * scale) return;
-            double cl = std::sqrt(cl2);
+            const double cl = std::sqrt(std::max(dlen2(cr), 1e-300));
             D3 fn = {cr.x / cl, cr.y / cl, cr.z / cl};
-            if (ddot(fn, dsub(interior, pts[a])) > 0.0) {
-                std::swap(b, c);
-                fn = {-fn.x, -fn.y, -fn.z};
-            }
             faces.push_back({{a, b, c}, fn, ddot(fn, pts[a]), true});
         };
         add_face(i0, i1, i2);
@@ -579,7 +586,6 @@ private:
             return dlen2(dsub(pts[a], interior)) > dlen2(dsub(pts[b], interior));
         });
 
-        const double vis_eps = 1e-6 * scale;
         std::vector<std::pair<int, int>> edges;
         for (int idx : order) {
             const D3 &p = pts[idx];
@@ -587,7 +593,7 @@ private:
             bool any = false;
             for (auto &f : faces) {
                 if (!f.alive) continue;
-                if (ddot(f.n, p) - f.d > vis_eps) {
+                if (ddot(f.n, p) - f.d > 0.0) {
                     f.alive = false;
                     any = true;
                     edges.push_back({f.v[0], f.v[1]});
@@ -605,6 +611,7 @@ private:
             }
         }
 
+        pts = exact;
         for (const auto &f : faces)
             if (f.alive) emit_d(f.v[0], f.v[1], f.v[2]);
     }

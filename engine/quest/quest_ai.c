@@ -5532,14 +5532,46 @@ static u32 pending_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, s32 
         if (pp && pp->value.type == OSK_SCR_T_INT && pp->value.v.i > 0 && !osk_quest_stage_done(qs, pq->value.v.u, (u32)pp->value.v.i)) continue;
         if (pa && pa->value.type == OSK_SCR_T_OBJECT && pa->value.v.u && pa->value.v.u != OSK_PLAYER_REF) continue;
         if (trig_disabled(qs, form, t)) continue;
+        /* a stage the quest is past already: only close by, and last (MQ105 130, the Whirlwind Sprint gate: back down to
+         * stage 12's trigger at the foot of the 7,000 steps, 27,000 units off) */
+        const int past = only_stage < 0 && ps->value.v.i < osk_quest_get_stage(qs, pq->value.v.u);
+        if (past && d2 > 5000.f * 5000.f) continue;
+        const s32 rank = ps->value.v.i + (past ? 100000 : 0);
         /* lowest stage first (the order the level is laid out in), then nearest */
-        if (ps->value.v.i > bs || (ps->value.v.i == bs && d2 >= bd)) continue;
+        if (rank > bs || (rank == bs && d2 >= bd)) continue;
         best = form;
-        bs = ps->value.v.i;
+        bs = rank;
         bd = d2;
         trig_near_point(t, pos, out_pos);
     }
     return best;
+}
+
+int osk_quest_trigger_spot(const OskQuestSys *qs, u32 trig, const f32 from[3], int (*ok)(void *user, f32 p[3]), void *user, f32 out[3]) {
+    if (!qs->t.trig || !ok) return 0;
+    const u32 n = th(qs->t.trig)->count;
+    const OskRecTrig *t = NULL;
+    for (u32 i = 0; i < n && !t; i++) {
+        u32 form;
+        const OskRecTrig *r = trig_at(qs, i, &form);
+        if (form == trig) t = r;
+    }
+    if (!t) return 0;
+    const int sphere = (t->flags >> 16) == OSK_TRIG_SPHERE;
+    f32 bd = 0.f;
+    int found = 0;
+    for (int x = -4; x <= 4; x++)
+        for (int y = -4; y <= 4; y++)
+            for (int z = -3; z <= 3; z++) {
+                const f32 l[3] = {t->half[0] * (f32)x / 4.5f, t->half[sphere ? 0 : 1] * (f32)y / 4.5f, t->half[sphere ? 0 : 2] * (f32)z / 3.5f};
+                f32 p[3];
+                for (int i = 0; i < 3; i++)
+                    p[i] = t->pos[i] + (sphere ? l[i] : t->rot[i * 3 + 0] * l[0] + t->rot[i * 3 + 1] * l[1] + t->rot[i * 3 + 2] * l[2]);
+                const f32 dx = p[0] - from[0], dy = p[1] - from[1], dz = p[2] - from[2], d = dx * dx + dy * dy + dz * dz;
+                if ((found && d >= bd) || !trig_inside(t, p) || !ok(user, p) || !trig_inside(t, p)) continue;
+                found = 1, bd = d, memcpy(out, p, 12);
+            }
+    return found;
 }
 
 u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]) {

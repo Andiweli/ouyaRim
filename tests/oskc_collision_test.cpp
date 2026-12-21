@@ -505,6 +505,60 @@ static void test_collision_convex_door_hull() {
     CHECK(hit.owner == 42 && hit.t > 0.1f && hit.t < 0.6f);
 }
 
+// A drum of 27 sides whose points are flat and round only to Havok's rounding (ms06necromanticaltar.nif): its hull came out
+// as 12,444 triangles. A hull of n points has at most 2n - 4, and every point lies in it. The same squashed flat is a floor.
+static void test_collision_convex_drum() {
+    for (int flat = 0; flat < 2; flat++) {
+        NifBuilder nb;
+        s32 root = nb.reserve("NiNode");
+        W cv;
+        cv.u32_(kMatWood);
+        cv.f(0.05f);
+        cv.zeros(24);
+        const u32 sides = 27, n = 2 * sides;
+        cv.u32_(n);
+        u32 rnd = 12345u;
+        for (u32 i = 0; i < n; i++) {
+            const f32 a = 6.2831853f * (f32)(i % sides) / (f32)sides;
+            f32 noise[3];
+            for (auto &e : noise) rnd = rnd * 1664525u + 1013904223u, e = ((f32)(rnd >> 16) / 65536.f - 0.5f) * 2e-5f;
+            cv.v4(2.2f * cosf(a) + noise[0], 2.2f * sinf(a) + noise[1], i < sides || flat ? 0.f : 0.95f + noise[2], 0.f);
+        }
+        cv.u32_(0);
+        s32 cvb = nb.add("bhkConvexVerticesShape", cv);
+        const f32 kZero[3] = {0, 0, 0}, kQId[4] = {0, 0, 0, 1};
+        s32 body = add_body(nb, false, cvb, SKL_STATIC, kMotionFixed, kZero, kQId);
+        s32 co = add_colobj(nb, "bhkCollisionObject", root, body);
+        W rn;
+        nb.node(rn, "Drum", kZero, 1, co, {});
+        nb.set(root, rn);
+        std::vector<u8> nifb = nb.finish(root), payload;
+        ColStats st;
+        std::string err;
+        CHECK(convert_collision(nifb.data(), nifb.size(), ColOptions(), payload, st, err));
+        CHECK(validate_oskh(payload.data(), payload.size()).empty());
+        CHECK(st.out_tris <= (flat ? n - 2 : 2 * n - 4) && st.out_tris >= sides - 2);
+
+        /* nobody falls through its top, wherever they stand on it */
+        std::vector<u32> al((payload.size() + 3) / 4);
+        std::memcpy(al.data(), payload.data(), payload.size());
+        OskCollisionConfig cc = {1, 4, 32};
+        std::vector<u8> wmem(osk_collision_world_size(&cc));
+        OskCollisionWorld *w = osk_collision_world_init(wmem.data(), wmem.size(), &cc);
+        CHECK(w && osk_collision_add_instance(w, (const OskColShape *)al.data(), nullptr, 1, 42) != 0);
+        const f32 top = flat ? 0.f : 0.95f * 69.99125f, down[3] = {0, 0, -1};
+        int missed = 0;
+        for (int x = -10; x <= 10; x++)
+            for (int y = -10; y <= 10; y++) {
+                if (x * x + y * y > 100) continue;
+                const f32 o[3] = {(f32)x * 14.5f + 0.3f, (f32)y * 14.5f + 0.2f, top + 50.f};
+                OskRayHit h;
+                missed += !osk_collision_raycast(w, o, down, 100.f, &h) || fabsf(h.distance - 50.f) > 0.1f;
+            }
+        CHECK(missed == 0);
+    }
+}
+
 // Phantoms: bhkSPCollisionObject -> bhkSimpleShapePhantom (TRIGGER, box translated by (0,0,1) havok) and
 // bhkSPCollisionObject -> bhkAabbPhantom (ACTORZONE); plus one solid STATIC box. Phantom triangles never reach the solid
 // soup; they get their own payload with every part flagged kColxPhantom.
@@ -711,6 +765,7 @@ int main() {
     test_collision_payload_runtime();
     test_collision_split_and_order();
     test_collision_convex_door_hull();
+    test_collision_convex_drum();
     run_skin_tests(g_fail);
     if (g_fail) {
         std::fprintf(stderr, "%d failures\n", g_fail);
