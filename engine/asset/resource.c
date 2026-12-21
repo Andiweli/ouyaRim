@@ -133,6 +133,10 @@ typedef struct ResState {
     u32 frame;
     u32 in_flight;
     u32 upg_in_flight;  /* T-P5: texture upgrade reads outstanding (subset of in_flight) */
+    int defer_gpu;
+    struct { u32 type; void *cookie; } def_cancel[512];
+    struct { u32 type; u32 gpu; } def_destroy[512];
+    u32 def_cancel_n, def_destroy_n;
     OskResStats stats;
     OskMaterialTextures mat_scratch[MESH_MAX_MATERIALS];
     OskResTimeline *tl; /* T-P5: per slot, parallel to slots (NULL if the allocation failed: no timelines) */
@@ -430,18 +434,59 @@ OskResMesh osk_res_mesh_acquire(u64 key, f32 priority) { return acquire(key, OSK
 OskResTexture osk_res_texture_acquire(u64 key, f32 priority) { return acquire(key, OSK_RES_TEXTURE, priority); }
 OskResTerrain osk_res_terrain_acquire(u64 key, f32 priority) { return acquire(key, OSK_RES_TERRAIN, priority); }
 
-static void gpu_alloc_cancel(u32 type, void *cookie) {
+static void gpu_alloc_cancel_now(u32 type, void *cookie) {
     if (!cookie) return;
     if (type == OSK_RES_MESH) R.gpu->mesh_alloc_cancel(R.gpu->user, cookie);
     else if (type == OSK_RES_TEXTURE) R.gpu->texture_alloc_cancel(R.gpu->user, cookie);
     else R.gpu->terrain_alloc_cancel(R.gpu->user, cookie);
 }
 
-static void gpu_destroy(u32 type, u32 h) {
+static void gpu_destroy_now(u32 type, u32 h) {
     if (!h) return;
     if (type == OSK_RES_MESH) R.gpu->mesh_destroy(R.gpu->user, h);
     else if (type == OSK_RES_TEXTURE) R.gpu->texture_destroy(R.gpu->user, h);
     else R.gpu->terrain_destroy(R.gpu->user, h);
+}
+
+static void flush_deferred_gpu(void) {
+    for (u32 i = 0; i < R.def_cancel_n; i++) gpu_alloc_cancel_now(R.def_cancel[i].type, R.def_cancel[i].cookie);
+    R.def_cancel_n = 0;
+    for (u32 i = 0; i < R.def_destroy_n; i++) gpu_destroy_now(R.def_destroy[i].type, R.def_destroy[i].gpu);
+    R.def_destroy_n = 0;
+}
+
+void osk_res_set_defer_gpu(int on) {
+    if (!R.initialized) return;
+    R.defer_gpu = on != 0;
+    if (!R.defer_gpu && (R.def_cancel_n || R.def_destroy_n)) flush_deferred_gpu();
+}
+
+static void gpu_alloc_cancel(u32 type, void *cookie) {
+    if (!cookie) return;
+    if (R.defer_gpu) {
+        if (R.def_cancel_n < OSK_ARRAY_COUNT(R.def_cancel)) {
+            R.def_cancel[R.def_cancel_n].type = type;
+            R.def_cancel[R.def_cancel_n].cookie = cookie;
+            R.def_cancel_n++;
+            return;
+        }
+        flush_deferred_gpu();
+    }
+    gpu_alloc_cancel_now(type, cookie);
+}
+
+static void gpu_destroy(u32 type, u32 h) {
+    if (!h) return;
+    if (R.defer_gpu) {
+        if (R.def_destroy_n < OSK_ARRAY_COUNT(R.def_destroy)) {
+            R.def_destroy[R.def_destroy_n].type = type;
+            R.def_destroy[R.def_destroy_n].gpu = h;
+            R.def_destroy_n++;
+            return;
+        }
+        flush_deferred_gpu();
+    }
+    gpu_destroy_now(type, h);
 }
 
 static void meta_free(ResSlot *s) {
@@ -1884,6 +1929,7 @@ static void res_debug_dump(void);
 #endif
 void osk_res_update(void) {
     if (!R.initialized) return;
+    if (R.def_cancel_n || R.def_destroy_n) flush_deferred_gpu();
     R.stats.budget_stalls = 0;
 
     /* 1. meshes/terrain waiting for textures (v1 binding) */
@@ -2202,6 +2248,8 @@ OskResult osk_res_init(const OskResConfig *cfg) {
 
 void osk_res_shutdown(void) {
     if (!R.initialized) return;
+    R.defer_gpu = 0;
+    flush_deferred_gpu();
     /* 1. cancel everything in flight; drain cancelled callbacks */
     for (u32 i = 0; i < R.cfg.max_resources; i++) {
         ResSlot *s = &R.slots[i];

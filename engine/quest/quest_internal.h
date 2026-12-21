@@ -558,6 +558,10 @@ struct OskQuestSys {
     u32 player_was_world, player_was_cell;
     u8 player_seen, player_new_space; /* player_was is set; the player came into another space with this update */
     f32 last_dt, body_t;    /* the last update's seconds; until the next look for bodies */
+    /* Cached FLST form IDs actively registered via AddInventoryEventFilter (avoids O(all FLSTs) scan per item!). */
+    u32 invfilt_flst[64];
+    u32 invfilt_flst_n;
+    u8 invfilt_flst_dirty, invfilt_flst_full;
     u8 sm_quest_start;      /* the story tree has an event node for quest starts ('QSTR') */
     u8 sm_quest_busy;
     u32 talking; /* who the player talks to */

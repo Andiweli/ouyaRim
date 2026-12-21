@@ -57,7 +57,7 @@
 #define PATH_MAX_PTS 16       /* F5: navmesh waypoints kept per actor */
 #define CPATH_MAX 8           /* waypoints of a melee chase detour (re-planned when used up or stale) */
 #define MAX_RAGS 8            /* bodies falling at once; more: the oldest stays as it is */
-#define RAG_RUSH 4            /* bodies laid out unseen at once, and how many 1/30 s each falls per frame */
+#define RAG_RUSH 2            /* bodies laid out unseen at once (1 step/frame each: zero Keep-entry CPU hitch) */
 #define RAG_HIST 32           /* ragdoll bodies whose bone's last pose is kept (the speed each has when it goes limp) */
 #define SEVER_MAX 2           /* severed heads at once */
 #define HEAD_R 8.5f           /* a severed head: a ball of this radius (units, scale 1) ... */
@@ -4837,8 +4837,8 @@ static void anim_job(void *arg) {
             static int timed = -1;
             if (timed < 0) timed = getenv("OSK_RAG_TRACE") != NULL;
             const u64 rt0 = timed ? osk_time_us() : 0;
-            for (u32 n = a->rag_placed ? RAG_RUSH : 1; n && a->rag == RAG_FALLS; n--)
-                if (osk_ragdoll_step(r, G.col, a->rag_placed ? 1.f / 30.f : G.dt)) a->rag = RAG_LANDED;
+            const f32 rdt = a->rag_placed ? (1.f / 30.f) : (!a->visible && a->dist > 1200.f ? G.dt * 2.f : G.dt);
+            if (osk_ragdoll_step(r, G.col, rdt)) a->rag = RAG_LANDED;
             if (timed) {
                 const u32 us = (u32)(osk_time_us() - rt0);
                 r->st.us += us, r->st.steps++;
@@ -6196,7 +6196,12 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         if (G.rag_data && !G.sets[a->set].rag_res && G.sets[a->set].ok) rag_set(&G.sets[a->set]); /* (main thread) */
         /* (a body that was dead when it got here has no pose yet: its death clip's last frame, once; it was never drawn) */
-        if (a->rag) a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
+        if (a->rag) {
+            if (a->rag == RAG_FALLS && !a->rag_placed && !a->visible && a->dist > 1200.f)
+                a->anim_due = !a->model_valid || (((G.frame + i) & 1u) == 0);
+            else
+                a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
+        }
         else if (a->visible && a->model_valid && a->bound[3] > 0.f &&
                  !(a->q_dir == 2 && a->qi_slot >= 0 && cart_exit(G.sets[a->set].qidle[a->qi_slot].key))) {
             /* Frustum-cull offscreen actors (including seated cart riders behind the camera, while keeping
@@ -6243,14 +6248,37 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->separated = actors_separate(col, dt);
     /* animation + palettes: jobs over the slots that have work (T-CPU60: split by work, not by slot range: the few
      * animated actors sit in the first slots and all landed in one batch; one batch of work runs here, no job) */
-    u32 nwork = 0;
+    u32 nwork = 0, nrag = 0;
+    u16 rag_tmp[MAX_RAGS];
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         if (!G.actor_refs[i]) continue;
         const Actor *a = &G.actors[i];
-        if (a->anim_due || ((a->visible || a->shadow_near) && a->model_valid)) G.anim_list[nwork++] = (u16)i;
+        if (!(a->anim_due || ((a->visible || a->shadow_near) && a->model_valid))) continue;
+        if (a->rag == RAG_FALLS && a->anim_due && nrag < MAX_RAGS) rag_tmp[nrag++] = (u16)i;
+        else G.anim_list[nwork++] = (u16)i;
     }
+    const u32 total_work = nwork + nrag;
     u32 nj = G.cfg.jobs_per_update ? G.cfg.jobs_per_update : 1;
-    if (nj > nwork) nj = nwork ? nwork : 1;
+    if (nj > total_work) nj = total_work ? total_work : 1;
+    if (nrag) {
+        /* Spread heavy active ragdolls evenly across the nj parallel batches (1 per core instead of piling on 1 thread!). */
+        if (nj <= 1u) {
+            for (u32 r = 0; r < nrag; r++) G.anim_list[nwork++] = rag_tmp[r];
+        } else {
+            memmove(G.anim_list + nrag, G.anim_list, nwork * sizeof(u16));
+            u32 ri = 0, wi = 0, out = 0;
+            for (u32 j = 0; j < nj; j++) {
+                const u32 end = total_work * (j + 1u) / nj;
+                const u32 rem_b = nj - j;
+                const u32 rem_r = nrag - ri;
+                u32 take_r = (rem_r + rem_b - 1u) / rem_b;
+                if (take_r > end - out) take_r = end - out;
+                while (take_r--) G.anim_list[out++] = rag_tmp[ri++];
+                while (out < end) G.anim_list[out++] = G.anim_list[nrag + wi++];
+            }
+            nwork = total_work;
+        }
+    }
     const int use_jobs = G.cfg.jobs_per_update && nj > 1;
     OskJobCounter counter;
     atomic_init(&counter.pending, 0);

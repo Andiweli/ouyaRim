@@ -6117,13 +6117,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++;
             continue;
         }
-        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && (osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id)))
+        const int ignore_cbt = osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id);
+        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ignore_cbt)
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)
             cb_calm(c->ref_id); /* on the player's side now */
         /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
         const f32 sight = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
-        if (alive && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
+        if (alive && !ignore_cbt && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
             const f32 range = qs ? osk_quest_actor_aggro_range(qs, c->ref_id, CB.caps[i].id, sight) : 0.f;
             if (range > 0.f) c->flags |= OSK_CBT_F_HOSTILE;
@@ -12626,6 +12627,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     } else if (DR.phase != OSK_APP_TRANSITION_NONE) {
         osk_render_sync();
         osk_world_render_idle();
+    } else {
+        osk_res_set_defer_gpu(1); /* defer cell-unload GPU frees past osk_render_sync() so game thread never stalls on RT */
     }
 
     OSK_ZONE_BEGIN("game");
@@ -12854,22 +12857,30 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.shadow_caster_capacity = 0;
     F->draws.shadow_static_count = 0;
     F->draws.shadow_dynamic_near = (u8)(QG.riding != 0);
+    F->draws.shadow_has_static = 0;
     shadow_view(&F->view);
-    if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f
+    u32 wsh = 0u;
+    if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f) {
 #ifdef __vita__
-        && osk_gfx_shadow_wants_casters()
+        const int sw = osk_gfx_shadow_wants_casters();
+        if (sw & OSK_SH_WANT_MOVERS) wsh |= OSK_WORLD_SH_MOVERS;
+        if (sw & OSK_SH_WANT_STATIC) wsh |= OSK_WORLD_SH_STATIC;
+#else
+        wsh = OSK_WORLD_SH_MOVERS | OSK_WORLD_SH_STATIC;
 #endif
-    ) {
-        const u32 sh_cap = 3072u;
+    }
+    if (wsh) {
+        const u32 sh_cap = (wsh & OSK_WORLD_SH_STATIC) ? 3072u : 512u;
         F->draws.shadow_casters = (OskDrawItem *)osk_frame_alloc(sizeof(OskDrawItem) * sh_cap, 16);
         F->draws.shadow_caster_capacity = F->draws.shadow_casters ? sh_cap : 0;
+        F->draws.shadow_has_static = (u8)((wsh & OSK_WORLD_SH_STATIC) != 0);
     }
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     phys_frame(dt);      /* loose things: shoved, thrown, fallen */
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior); /* update BEFORE build_draws so draws read current sunmap */
     osk_world_build_draws(&F->view, &F->draws);
-    if (F->draws.shadow_casters) osk_world_build_shadow_casters(&F->view, F->view.shadow_radius, &F->draws);
+    if (F->draws.shadow_casters) osk_world_build_shadow_casters_ex(&F->view, F->view.shadow_radius, &F->draws, wsh);
     fill_point_lights(&F->view, dt); /* after build_draws so interior rooms_update() runs once per frame */
 #ifndef __vita__
     apply_fade(&F->view, fmaxf(DR.fade, QG.fade)); /* tools: no overlay pass. The Vita draws F->fade as a black overlay */
@@ -12901,6 +12912,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         OSK_ZONE_BEGIN("rt_wait");
         osk_render_sync();
         OSK_ZONE_END();
+        osk_res_set_defer_gpu(0);
         osk_world_render_idle();
         OSK_ZONE_BEGIN("rt_idle"); /* T-RTIDLE */
         osk_world_idle_update();

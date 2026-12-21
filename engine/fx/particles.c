@@ -501,6 +501,7 @@ static void scan(const f32 cam[3]) {
         }
         if (nfree < set->emitter_count && nfree < P.cfg.max_emitters) {
             osk_fid_note("budget", "particles.emitters_full"); /* the game has no emitter cap */
+            if (nfree == 0u) break; /* order[] is sorted by ascending prio: no later candidate can evict either */
             continue;
         }
         activate(ci, P.frame * 0x27D4EB2Du + ci);

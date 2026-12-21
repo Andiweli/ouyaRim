@@ -13,15 +13,22 @@
 
 u32 osk_save_build_hash(void) { return (u32)OSK_SAVE_GIT_HASH; }
 
-/* ------------------------------------------------------------------ CRC32 (reflected, 0xEDB88320) */
-static u32 g_crc_table[256];
+/* ------------------------------------------------------------------ CRC32 (reflected, 0xEDB88320, slicing-by-4) */
+static u32 g_crc_table[4][256];
 static volatile int g_crc_ready;
 
 static void crc_init(void) {
     for (u32 i = 0; i < 256; i++) {
         u32 c = i;
         for (int k = 0; k < 8; k++) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-        g_crc_table[i] = c;
+        g_crc_table[0][i] = c;
+    }
+    for (u32 i = 0; i < 256; i++) {
+        u32 c = g_crc_table[0][i];
+        for (u32 t = 1; t < 4; t++) {
+            c = g_crc_table[0][c & 0xFFu] ^ (c >> 8);
+            g_crc_table[t][i] = c;
+        }
     }
     g_crc_ready = 1; /* racing initialisers write identical values */
 }
@@ -30,7 +37,20 @@ u32 osk_crc32(u32 crc, const void *data, size_t size) {
     if (!g_crc_ready) crc_init();
     const u8 *p = (const u8 *)data;
     crc = ~crc;
-    while (size--) crc = g_crc_table[(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
+    while (size && ((uintptr_t)p & 3u)) {
+        crc = g_crc_table[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
+        size--;
+    }
+    while (size >= 4u) {
+        u32 w;
+        memcpy(&w, p, 4);
+        crc ^= w;
+        crc = g_crc_table[3][crc & 0xFFu] ^ g_crc_table[2][(crc >> 8) & 0xFFu] ^
+              g_crc_table[1][(crc >> 16) & 0xFFu] ^ g_crc_table[0][crc >> 24];
+        p += 4;
+        size -= 4u;
+    }
+    while (size--) crc = g_crc_table[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
     return ~crc;
 }
 

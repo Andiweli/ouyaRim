@@ -177,7 +177,7 @@ typedef struct BStanceCache {
     f32 hit_t[SC_COUNT];
 } BStanceCache;
 
-#define BMAX_SKIN_CACHE 24
+#define BMAX_SKIN_CACHE 64
 typedef struct BSkinCacheEntry {
     u64 src_key;
     u16 submesh_count;
@@ -224,6 +224,7 @@ typedef struct BStatic {
     f32 axis_tip[3]; /* blade tip in mesh space (largest bounds extent) */
     u32 scb;         /* issue 4: the scabbard's submeshes (osk_scabbard_mask): left on the sheath while drawn */
     int ok;
+    u8 bounds_pending;
 } BStatic;
 
 static struct {
@@ -645,27 +646,36 @@ static int rig_use_skeleton(BRig *r, u64 key) {
     return 1;
 }
 
-static void static_load_key(BStatic *s, u64 key, const char *path) {
-    memset(s, 0, sizeof *s);
-    if (!key) return;
-    OskPak *pak = NULL;
-    const OskPakEntry *e = osk_assets_find(key, &pak);
-    OskMeshHeader h;
-    if (!e || osk_pak_read_sync(pak, e, 0, &h, sizeof h) != (s64)sizeof h || h.magic != OSK_MESH_MAGIC) {
-        OSK_LOGW("body: static mesh %s missing", path ? path : "(by key)");
-        return;
-    }
+static void static_resolve_bounds(BStatic *s) {
+    if (!s->ok || !s->bounds_pending || !s->res) return;
+    f32 bmin[3], bmax[3];
+    if (!osk_res_mesh_bounds(s->res, bmin, bmax)) return;
     int ax = 0;
     f32 best = 0.f;
     for (int i = 0; i < 3; i++) {
-        f32 ext = fabsf(h.bounds_max[i]) > fabsf(h.bounds_min[i]) ? h.bounds_max[i] : h.bounds_min[i];
+        f32 ext = fabsf(bmax[i]) > fabsf(bmin[i]) ? bmax[i] : bmin[i];
         if (fabsf(ext) > fabsf(best)) { best = ext; ax = i; }
     }
+    s->axis_tip[0] = s->axis_tip[1] = s->axis_tip[2] = 0.f;
     s->axis_tip[ax] = best;
+    s->bounds_pending = 0;
+}
+
+static void static_load_key(BStatic *s, u64 key, const char *path) {
+    memset(s, 0, sizeof *s);
+    if (!key) return;
+    if (!osk_assets_find(key, NULL)) {
+        OSK_LOGW("body: static mesh %s missing", path ? path : "(by key)");
+        return;
+    }
+    /* Zero synchronous disk I/O on weapon/shield equip: resolve exact axis_tip lazily from resident mesh bounds. */
+    s->axis_tip[1] = 64.f;
     s->res = osk_res_mesh_acquire(key, 1e6f);
     s->scb = osk_scabbard_mask(key);
     s->ok = 1;
+    s->bounds_pending = 1;
     s->key = key;
+    static_resolve_bounds(s);
 }
 
 static void static_load(BStatic *s, const char *path) {
@@ -712,22 +722,35 @@ OskResult osk_body_init(const OskBodyConfig *cfg) {
     B.st.ok1 = (u32)B.r1.ok;
     if (B.r3.ok) {
         rig_meshes(&B.r3, cfg->meshes_3rd ? cfg->meshes_3rd : kMeshes3);
-        /* Prewarm unarmed stance (used by MQ101 strip -> prisoner rags) + rags skin headers behind boot splash -> zero 190ms hitch! */
-        rig_stance_prewarm(&B.r3, 1, kDir3, kStance3[1]);
+        /* Prewarm ALL weapon stances + magic clips + early-game armor skin headers behind boot splash -> zero 75-150ms equip hitches! */
+        for (u32 st = 1; st < OSK_STANCE_COUNT; st++) rig_stance_prewarm(&B.r3, st, kDir3, kStance3[st]);
+        rig_magic_ensure(&B.r3, kDir3, 0);
         static const char *const kPre3[] = {
             "meshes/clothes/prisoner/prisonerclothes_1.nif", "meshes/clothes/prisoner/prisonershoes_1.nif",
             "meshes/clothes/prisoner/prisonercuffs_1.nif", "meshes/actors/character/character assets/malebody_1.nif",
             "meshes/actors/character/character assets/malehands_1.nif", "meshes/actors/character/character assets/malefeet_1.nif",
+            "meshes/armor/imperial/m/cuirasslight_1.nif", "meshes/armor/imperial/m/bootslight_1.nif",
+            "meshes/armor/imperial/m/bracerslight_1.nif", "meshes/armor/imperial/m/helmetlight_1.nif",
+            "meshes/armor/stormcloaks/cuirassm_1.nif", "meshes/armor/stormcloaks/bootsm_1.nif",
+            "meshes/armor/stormcloaks/gauntletsm_1.nif", "meshes/armor/stormcloaks/helmetm_1.nif",
+            "meshes/armor/iron/male/cuirass_1.nif", "meshes/armor/iron/male/boots_1.nif",
+            "meshes/armor/iron/male/gauntlets_1.nif", "meshes/armor/iron/male/helmet_1.nif",
+            "meshes/clothes/mageapprentice/m/robes_1.nif", "meshes/clothes/mageapprentice/m/hood_1.nif",
             NULL};
         for (u32 i = 0; kPre3[i]; i++) (void)skin_cache_get(&B.r3, osk_path_key(kPre3[i]));
     }
     if (B.r1.ok) {
         rig_meshes(&B.r1, cfg->meshes_1st ? cfg->meshes_1st : kMeshes1);
-        rig_stance_prewarm(&B.r1, 1, kDir1, kStance1[1]);
+        for (u32 st = 1; st < OSK_STANCE_COUNT; st++) rig_stance_prewarm(&B.r1, st, kDir1, kStance1[st]);
+        rig_magic_ensure(&B.r1, kDir1, 1);
         static const char *const kPre1[] = {
             "meshes/clothes/prisoner/1stpersonprisonerclothes_1.nif", "meshes/clothes/prisoner/prisonercuffs_1.nif",
             "meshes/actors/character/character assets/1stpersonmalebody_1.nif",
-            "meshes/actors/character/character assets/1stpersonmalehands_1.nif", NULL};
+            "meshes/actors/character/character assets/1stpersonmalehands_1.nif",
+            "meshes/armor/imperial/m/1stpersoncuirasslight_1.nif", "meshes/armor/imperial/m/1stpersonbracerslight_1.nif",
+            "meshes/armor/stormcloaks/1stpersoncuirassm_1.nif", "meshes/armor/stormcloaks/1stpersongauntletsm_1.nif",
+            "meshes/armor/iron/male/1stpersoncuirass_1.nif", "meshes/armor/iron/male/1stpersongauntlets_1.nif",
+            "meshes/clothes/mageapprentice/m/1stpersonrobes_1.nif", NULL};
         for (u32 i = 0; kPre1[i]; i++) (void)skin_cache_get(&B.r1, osk_path_key(kPre1[i]));
     }
     static_load(&B.weapon, cfg->weapon_mesh);
@@ -1591,6 +1614,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
         /* blade from the WEAPON bone (drawn) */
         B.blade_ok = 0;
         if (B.weapon.ok && armed && B.r3.weapon_bone >= 0 && B.stance != OSK_STANCE_BOW) {
+            if (B.weapon.bounds_pending) static_resolve_bounds(&B.weapon);
             f32 wm[12], o[3] = {0, 0, 0};
             mat34_mul(B.r3.world, B.r3.model[B.r3.weapon_bone], wm);
             mat34_point(wm, o, B.hilt);
