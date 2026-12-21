@@ -760,6 +760,14 @@ static void power_equip(u32 form) {
     osk_magic_set_shout(&M.m, &M.power, 1);
 }
 static void shout_equip(int event) { shout_equip_i(M.cur_shout >= 0 ? M.cur_shout : 0, event); }
+int app_magic_equip_shout(u32 form) {
+    for (int i = 0; i < MAX_SHOUTS; i++)
+        if (M.shout_ok[i] && M.shouts[i].form_id == form) {
+            if (M.cur_shout != i) shout_equip_i(i, 1);
+            return M.cur_shout == i;
+        }
+    return 0;
+}
 static void h_skill(void *user, s16 skill_av, f32 base_xp) {
     (void)user;
     int k = skill_av - OSK_AVI_ALTERATION;
