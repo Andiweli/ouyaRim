@@ -1505,8 +1505,14 @@ static int cube_faces(const OskTextureHeader *h, const u8 *data, u32 w, u32 hh, 
 static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip) { osk_gfx_rt_sync();
     Pending *p = pend_get(cookie, PEND_TEX);
     if (!p) return 0;
-    const OskTextureHeader *h = (const OskTextureHeader *)p->mem.ptr;
-    if (p->size < sizeof *h || h->magic != OSK_TEXTURE_MAGIC || h->version != OSK_TEXTURE_VERSION || !h->mip_count ||
+    if (p->size < sizeof(OskTextureHeader)) {
+        GFX_LOGE("texture_create: invalid OSKT header");
+        return 0;
+    }
+    /* Copy header once from uncached CDRAM onto cached stack (avoids ~20 uncached CDRAM reads per upload/downgrade). */
+    const OskTextureHeader hdr = *(const OskTextureHeader *)p->mem.ptr;
+    const OskTextureHeader *h = &hdr;
+    if (h->magic != OSK_TEXTURE_MAGIC || h->version != OSK_TEXTURE_VERSION || !h->mip_count ||
         h->mip_count > OSK_TEXTURE_MAX_MIPS || first_mip >= h->mip_count || (h->data_offset & 15)) {
         GFX_LOGE("texture_create: invalid OSKT header");
         return 0;
@@ -1519,7 +1525,7 @@ static OskGpuTexture api_texture_create(void *user, void *cookie, u32 first_mip)
     u32 mips = h->mip_count - first_mip;
     /* Full payload: level k sits at data_offset + mip_offset[k]. Tail-only buffer (size smaller than the
      * full payload): the streamer placed level first_mip at data_offset. */
-    const u8 *data = (const u8 *)h + h->data_offset;
+    const u8 *data = (const u8 *)p->mem.ptr + h->data_offset;
     u32 avail;
     if ((u64)h->data_offset + h->data_size <= p->size) {
         if (first_mip && h->mip_offset[first_mip] > h->data_size) { /* audit #13: avail would wrap */

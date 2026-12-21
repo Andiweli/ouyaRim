@@ -12826,7 +12826,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     const int rt = g_osk_render_sync != NULL; /* T-RT: streaming and residency run last, after the render thread is done */
     if (!rt) {
         OSK_ZONE_BEGIN("stream");
-        osk_stream_pump(DR.phase == OSK_APP_TRANSITION_NONE ? 700u : 4000u);
+        osk_stream_pump(DR.phase == OSK_APP_TRANSITION_NONE ? 250u : 4000u);
         OSK_ZONE_END();
     } else if (DR.phase != OSK_APP_TRANSITION_NONE) {
         osk_render_sync();
@@ -13134,7 +13134,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_idle();
         OSK_ZONE_END();
         OSK_ZONE_BEGIN("stream");
-        osk_stream_pump(DR.phase == OSK_APP_TRANSITION_NONE ? 700u : 4000u);
+        osk_stream_pump(DR.phase == OSK_APP_TRANSITION_NONE ? 250u : 4000u);
         OSK_ZONE_END();
         OSK_ZONE_BEGIN("residency");
         sky_textures_frame(F);

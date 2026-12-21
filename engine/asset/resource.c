@@ -111,6 +111,8 @@ typedef struct ResSlot {
     u8 lod_stage;      /* mesh (T-ACTORLOD): the outstanding read is 1 = the mesh, its levels follow; 2 = the levels */
     u32 unready_pos;   /* position in the unready list (resident, waiting on textures), NONE if absent */
     u32 dg_pos;        /* position in downgradeable[] list (resident full-res sidecar textures), NONE if absent */
+    u32 dep_edges;     /* head of ResDepEdge chain for this mesh/terrain slot (exact reverse-dep rebind), NONE = empty */
+    u32 rebind_gen;    /* dedup generation stamp for rebind_dirty() */
     u32 tail_idx;      /* texture: sidecar entry index (valid when sidecar) */
     void *io_occ;      /* IO-thread built occluder (ResMeshOcc* or f32[27]); owned by IO thread while stream in flight */
     void *io_btr_cells;/* IO-thread pre-bucketed OskMeshCellRange[] for L4 .btr meshes */
@@ -118,7 +120,16 @@ typedef struct ResSlot {
     u8 *io_skin_mw;    /* IO-thread pre-scanned max_weights (2 or 4) per submesh for <=4-bone skinned meshes */
     u32 io_skin_mw_count;
     u8 io_occ_done;    /* 1 = IO-thread hook ran on cached staging buffer (main thread skips CDRAM read) */
+    u8 dep_overflow;   /* 1 = dep edge pool exhausted when added (forces with_deps[] fallback until removed) */
 } ResSlot;
+
+typedef struct ResDepEdge {
+    u32 user;      /* mesh/terrain slot index */
+    u32 tex;       /* texture slot index */
+    u32 prev_tex;  /* doubly-linked list on R.dep_head[tex] */
+    u32 next_tex;
+    u32 next_user; /* singly-linked list on R.slots[user].dep_edges */
+} ResDepEdge;
 
 typedef struct ResState {
     int initialized;
@@ -148,6 +159,12 @@ typedef struct ResState {
     u32 defer_gpu_count;
     int defer_gpu_explicit;
     u32 *dirty_bits; /* 1-bit-per-slot dirty bitmap (L1-resident fast filter for rebind_dirty) */
+    u32 *dep_head; /* per-texture-slot head of ResDepEdge list (exact O(affected) rebind_dirty) */
+    ResDepEdge *dep_edges; /* reverse-dependency edge pool */
+    u32 dep_edge_cap;
+    u32 dep_edge_free;
+    u32 dep_overflow_slots;
+    u32 rebind_gen;
     /* mip-tail sidecar (osk/textail.h) */
     void *tail_mem;
     const OskTexTailEntry *tail_ents;
@@ -273,9 +290,42 @@ static void with_deps_add(u32 idx) {
     if (s->meta) {
         const OskResHandle *deps = s->meta->deps;
         const u32 nd = s->meta->dep_count;
+        u32 seen[64];
+        u32 nseen = 0;
         for (u32 d = 0; d < nd; d++) {
             const OskResHandle dh = deps[d];
-            if (dh) bloom |= dep_bloom_bits(dh & IDX_MASK);
+            if (!dh) continue;
+            const u32 ti = dh & IDX_MASK;
+            bloom |= dep_bloom_bits(ti);
+            if (!R.dep_edges || !R.dep_head || s->dep_overflow) continue;
+            int dup = 0;
+            for (u32 k = 0; k < nseen; k++) {
+                if (seen[k] == ti) { dup = 1; break; }
+            }
+            if (!dup && nseen == 64u) {
+                for (u32 ei = s->dep_edges; ei != NONE; ei = R.dep_edges[ei].next_user) {
+                    if (R.dep_edges[ei].tex == ti) { dup = 1; break; }
+                }
+            }
+            if (dup) continue;
+            if (nseen < 64u) seen[nseen++] = ti;
+            const u32 ei = R.dep_edge_free;
+            if (ei == NONE) {
+                s->dep_overflow = 1;
+                R.dep_overflow_slots++;
+                continue;
+            }
+            ResDepEdge *e = &R.dep_edges[ei];
+            R.dep_edge_free = e->next_user;
+            e->user = idx;
+            e->tex = ti;
+            const u32 hd = R.dep_head[ti];
+            e->prev_tex = NONE;
+            e->next_tex = hd;
+            if (hd != NONE) R.dep_edges[hd].prev_tex = ei;
+            R.dep_head[ti] = ei;
+            e->next_user = s->dep_edges;
+            s->dep_edges = ei;
         }
     }
     const u32 pos = R.with_deps_count++;
@@ -287,6 +337,22 @@ static void with_deps_add(u32 idx) {
 static void with_deps_remove(u32 idx) {
     ResSlot *s = &R.slots[idx];
     if (s->res_pos == NONE) return;
+    if (s->dep_overflow) {
+        s->dep_overflow = 0;
+        if (R.dep_overflow_slots) R.dep_overflow_slots--;
+    }
+    u32 ei = s->dep_edges;
+    s->dep_edges = NONE;
+    while (ei != NONE) {
+        ResDepEdge *e = &R.dep_edges[ei];
+        const u32 next_u = e->next_user;
+        if (e->prev_tex != NONE) R.dep_edges[e->prev_tex].next_tex = e->next_tex;
+        else R.dep_head[e->tex] = e->next_tex;
+        if (e->next_tex != NONE) R.dep_edges[e->next_tex].prev_tex = e->prev_tex;
+        e->next_user = R.dep_edge_free;
+        R.dep_edge_free = ei;
+        ei = next_u;
+    }
     const u32 last_pos = --R.with_deps_count;
     const u32 last = R.with_deps[last_pos];
     R.with_deps[s->res_pos] = last;
@@ -380,7 +446,7 @@ static void slot_free(u32 idx) {
     s->gen = gen ? gen : 1;
     s->refcount = 0xFFFFFFFFu; /* marks free */
     s->lru_next = R.free_head;
-    s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = NONE;
+    s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = s->dep_edges = NONE;
     R.free_head = idx;
     R.stats.slots_used--;
 }
@@ -449,7 +515,7 @@ static OskResHandle acquire(u64 key, OskResType type, f32 priority) {
         s->type = (u8)type;
         s->state = OSK_RES_UNLOADED;
         s->lru_prev = s->lru_next = NONE;
-        s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = NONE;
+        s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = s->dep_edges = NONE;
         s->touch_frame = R.frame;
         hash_insert(idx);
         R.stats.slots_used++;
@@ -2031,7 +2097,7 @@ OskResMesh osk_res_mesh_from_memory(u64 key, const void *payload, u32 size, f32 
     s->type = OSK_RES_MESH;
     s->flags = F_MEMORY;
     s->lru_prev = s->lru_next = NONE;
-    s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = NONE;
+    s->res_pos = s->wait_pos = s->unready_pos = s->dg_pos = s->dep_edges = NONE;
     s->touch_frame = R.frame;
     s->priority = priority;
     s->refcount = 1;
@@ -2307,7 +2373,7 @@ static int try_tail(u32 idx) {
 static u32 downgrade_lowest(f32 below, u32 need) {
     if (!R.tail_count || !R.downgradeable_count || R.downgrade_frame == R.frame + 1u) return 0;
     R.downgrade_frame = R.frame + 1u;
-    enum { K = 4 };
+    enum { K = 2 };
     u32 cand[K];
     f32 cp[K];
     u32 n = 0;
@@ -2608,43 +2674,65 @@ static int issue(u32 idx, u32 *evictions_left) {
 }
 
 /* ---------------- update ---------------- */
-static void rebind_dirty(void) {
-    const u32 *db = R.dirty_bits;
-    const u64 *bloom = R.with_deps_bloom;
-    const u32 nwd = R.with_deps_count;
-    const int single = R.dirty_count == 1u;
-    u64 mask = 0;
-    if (single) {
-        mask = dep_bloom_bits(R.dirty[0]);
+static void rebind_slot(ResSlot *s) {
+    if (!late_binding(s->type) || !s->meta) return;
+    if (s->unready_pos == NONE) s->ready = deps_state(s->meta); /* low mip <-> full after up/downgrades */
+    if (s->type == OSK_RES_MESH) {
+        build_mesh_textures(s->meta);
+        R.cfg.ext.mesh_set_textures(R.gpu->user, s->gpu, R.mat_scratch);
     } else {
-        for (u32 i = 0; i < R.dirty_count; i++) mask |= 1ull << (R.dirty[i] & 63u);
+        OskGpuTexture lt[4][5];
+        build_terrain_textures(s->meta, lt);
+        R.cfg.ext.terrain_set_textures(R.gpu->user, s->gpu, (const OskGpuTexture(*)[5])lt);
     }
-    for (u32 i = 0; i < nwd; i++) {
-        if (single ? ((bloom[i] & mask) != mask) : !(bloom[i] & mask)) continue;
-        ResSlot *s = &R.slots[R.with_deps[i]];
-        if (!late_binding(s->type) || !s->meta) continue;
-        int dirty = 0;
-        const OskResHandle *deps = s->meta->deps;
-        const u32 nd = s->meta->dep_count;
-        for (u32 d = 0; d < nd; d++) {
-            const OskResHandle dh = deps[d];
-            if (!dh) continue;
-            const u32 ti = dh & IDX_MASK;
-            if (!(db[ti >> 5] & (1u << (ti & 31u)))) continue;
-            const ResSlot *t = slot_of(dh, NULL);
-            if (t && (t->flags & F_DIRTY)) { dirty = 1; break; }
+    R.stats.rebinds++;
+}
+
+static void rebind_dirty(void) {
+    if (!R.dep_overflow_slots && R.dep_edges && R.dep_head) {
+        if (++R.rebind_gen == 0u) {
+            for (u32 i = 0; i < R.cfg.max_resources; i++) R.slots[i].rebind_gen = 0;
+            R.rebind_gen = 1u;
         }
-        if (!dirty) continue;
-        if (s->unready_pos == NONE) s->ready = deps_state(s->meta); /* low mip <-> full after up/downgrades */
-        if (s->type == OSK_RES_MESH) {
-            build_mesh_textures(s->meta);
-            R.cfg.ext.mesh_set_textures(R.gpu->user, s->gpu, R.mat_scratch);
+        const u32 gen = R.rebind_gen;
+        for (u32 di = 0; di < R.dirty_count; di++) {
+            const u32 ti = R.dirty[di];
+            for (u32 ei = R.dep_head[ti]; ei != NONE; ei = R.dep_edges[ei].next_tex) {
+                ResSlot *s = &R.slots[R.dep_edges[ei].user];
+                if (s->rebind_gen == gen) continue;
+                s->rebind_gen = gen;
+                rebind_slot(s);
+            }
+        }
+    } else {
+        const u32 *db = R.dirty_bits;
+        const u64 *bloom = R.with_deps_bloom;
+        const u32 nwd = R.with_deps_count;
+        const int single = R.dirty_count == 1u;
+        u64 mask = 0;
+        if (single) {
+            mask = dep_bloom_bits(R.dirty[0]);
         } else {
-            OskGpuTexture lt[4][5];
-            build_terrain_textures(s->meta, lt);
-            R.cfg.ext.terrain_set_textures(R.gpu->user, s->gpu, (const OskGpuTexture(*)[5])lt);
+            for (u32 i = 0; i < R.dirty_count; i++) mask |= 1ull << (R.dirty[i] & 63u);
         }
-        R.stats.rebinds++;
+        for (u32 i = 0; i < nwd; i++) {
+            if (single ? ((bloom[i] & mask) != mask) : !(bloom[i] & mask)) continue;
+            ResSlot *s = &R.slots[R.with_deps[i]];
+            if (!late_binding(s->type) || !s->meta) continue;
+            int dirty = 0;
+            const OskResHandle *deps = s->meta->deps;
+            const u32 nd = s->meta->dep_count;
+            for (u32 d = 0; d < nd; d++) {
+                const OskResHandle dh = deps[d];
+                if (!dh) continue;
+                const u32 ti = dh & IDX_MASK;
+                if (!(db[ti >> 5] & (1u << (ti & 31u)))) continue;
+                const ResSlot *t = slot_of(dh, NULL);
+                if (t && (t->flags & F_DIRTY)) { dirty = 1; break; }
+            }
+            if (!dirty) continue;
+            rebind_slot(s);
+        }
     }
     for (u32 i = 0; i < R.dirty_count; i++) {
         const u32 di = R.dirty[i];
@@ -2723,6 +2811,8 @@ void osk_res_update(void) {
         f32 topp[MAX_ISSUE];
         u32 n = 0;
         const int upg_full = upg_cap && R.upg_in_flight >= upg_cap;
+        const int skip_upg = upg_full || (blocked & (1u << OSK_RES_TEXTURE)) != 0;
+        const int prune_upg = !skip_upg || (R.frame & 7u) == 0u;
         for (u32 i = 0; i < R.pending_count;) {
             u32 idx = R.pending[i];
             ResSlot *ps = &R.slots[idx];
@@ -2730,6 +2820,10 @@ void osk_res_update(void) {
             if (ps->state == OSK_RES_RESIDENT && ps->type == OSK_RES_TEXTURE && !(ps->flags & F_UPGRADING)) {
                 if (!ps->refcount) {
                     pending_remove(idx);
+                    continue;
+                }
+                if (skip_upg && !prune_upg) {
+                    i++;
                     continue;
                 }
                 dp = decayed_priority_inv(ps, inv_decay);
@@ -2945,8 +3039,10 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     const u32 db_words = (n + 31u) >> 5;
     R.slots = (ResSlot *)oskshim_alloc(sizeof(ResSlot) * n);
     R.hash = (u32 *)oskshim_alloc(sizeof(u32) * hcap);
-    R.pending = (u32 *)oskshim_alloc(sizeof(u32) * (n * 7 + db_words));
+    R.pending = (u32 *)oskshim_alloc(sizeof(u32) * (n * 8 + db_words));
     R.with_deps_bloom = (u64 *)oskshim_alloc(sizeof(u64) * n);
+    R.dep_edge_cap = n * 3u;
+    R.dep_edges = (ResDepEdge *)oskshim_alloc(sizeof(ResDepEdge) * R.dep_edge_cap);
     R.tex_headers = (OskTextureHeader *)oskshim_alloc(sizeof(OskTextureHeader) * (R.cfg.max_tex_headers + 1));
     R.tex_hdr_free = (u16 *)oskshim_alloc(sizeof(u16) * (R.cfg.max_tex_headers + 1));
     R.meta_mem = oskshim_alloc(R.cfg.meta_heap_bytes);
@@ -2956,6 +3052,7 @@ OskResult osk_res_init(const OskResConfig *cfg) {
         oskshim_free(R.hash);
         oskshim_free(R.pending);
         oskshim_free(R.with_deps_bloom);
+    oskshim_free(R.dep_edges);
         oskshim_free(R.tex_headers);
         oskshim_free(R.tex_hdr_free);
         oskshim_free(R.meta_mem);
@@ -2968,14 +3065,23 @@ OskResult osk_res_init(const OskResConfig *cfg) {
     R.unready = R.pending + 4 * n;
     R.downgradeable = R.pending + 5 * n;
     R.defer_tail = R.pending + 6 * n;
-    R.dirty_bits = R.pending + 7 * n;
+    R.dep_head = R.pending + 7 * n;
+    R.dirty_bits = R.pending + 8 * n;
     memset(R.dirty_bits, 0, sizeof(u32) * db_words);
+    for (u32 i = 0; i < n; i++) R.dep_head[i] = NONE;
+    if (R.dep_edges && R.dep_edge_cap) {
+        for (u32 i = 0; i + 1u < R.dep_edge_cap; i++) R.dep_edges[i].next_user = i + 1u;
+        R.dep_edges[R.dep_edge_cap - 1u].next_user = NONE;
+        R.dep_edge_free = 0;
+    } else {
+        R.dep_edge_free = NONE;
+    }
     R.hash_mask = hcap - 1;
     R.free_head = NONE;
     for (u32 i = n; i-- > 0;) {
         R.slots[i].gen = 1;
         R.slots[i].refcount = 0xFFFFFFFFu;
-        R.slots[i].res_pos = R.slots[i].wait_pos = R.slots[i].unready_pos = R.slots[i].dg_pos = NONE;
+        R.slots[i].res_pos = R.slots[i].wait_pos = R.slots[i].unready_pos = R.slots[i].dg_pos = R.slots[i].dep_edges = NONE;
         R.slots[i].lru_next = R.free_head;
         R.free_head = i;
     }
@@ -3028,6 +3134,7 @@ void osk_res_shutdown(void) {
     oskshim_free(R.hash);
     oskshim_free(R.pending);
     oskshim_free(R.with_deps_bloom);
+    oskshim_free(R.dep_edges);
     oskshim_free(R.tex_headers);
     oskshim_free(R.tex_hdr_free);
     oskshim_free(R.meta_mem);
