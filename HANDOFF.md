@@ -1400,3 +1400,38 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       - 11-pose GPU matrix (baseline): karthspire_camp 33.38 -> 26.90 ms (-6.48), blue_palace_hall 31.13 -> 26.93 (-4.20),
         sovngarde_valley 19.28 -> 15.07 (-4.21), solitude_plaza 20.09 -> 17.06 (-3.03), high_hrothgar_hall 24.18 -> 22.00 (-2.18),
         whiterun_overlook 25.14 -> 23.06 (-2.08), bleak_falls_hall 19.36 -> 17.73 (-1.63), dragonsreach_hall 18.25 -> 16.64 (-1.61).
+
+  - Perf Phase 2: hotspot elimination across CPU, IO, shaders, shadows, and streaming, merged with origin/main (#39, #40, #41)
+    (branch t3/2ab291bd, 2026-12-22; HOST + HARDWARE, build e0cac0bc).
+    - Key changes (3e50fefe..15966a1b; 0 visual reductions, 960x544 m3, 3x3 cells, grass 864, shadow 2350):
+      - IO & streaming: pinned IO thread to Core 2 so it never preempts render thread (3e50fefe); offloaded btr/skin scan,
+        skin VB copy, lodsnow/atsolid patching to IO thread; staged large mesh hooks; exact reverse-dep texture rebind and
+        stalled texture upgrade cooldown + smoothed downgrades; deferred cell_ready/parse_cell to pre-sync world update.
+      - Shaders & GPU: 2-wide USSE2 SIMD point-light pairs (half2/float2); object-space omni point lights via uDraw + uPL
+        (FMA layout); packed fog into nosh/nosun litnm PL shaders; half2 osk_shadow_box; binary-search shader blob lookup;
+        cached terrain_program; skipped unused non-fast_frag prewarm twins (2008/2048 programs, 0 lazy creations).
+      - World, allocator, shadows, script: O(1) segregated GfxRange free lists; incremental enable evaluation; O(1) cell_ready
+        item/record lookups; dropped redundant sunmap rebuilds on cell load/unload; paced shadow tile bursts (SH_LIT_A_FRAME=1,
+        SH_RAW_DRAWS=10/SH_RAW_TRIS=3000, incremental mover_scene 2 slots); script VM deadline check after native calls.
+      - Merged origin/main #39 (NPC mages), #40 (visual2: eye adaptation, SH_SUN_STEP=0.004, Effect_Lighting point lights +
+        effect2_add_pl_v / particle2_add_pl_v twins, dynamic particle fill budget), #41 (C5 late MQ visual parity); fixed
+        missing <cmath> in tests/asset_resource_test.cpp for Windows CI.
+    - HARDWARE (960x544 m3, T-RT ON, origin/main bebbac40 vs e0cac0bc; total >25ms misses 198 -> 20 / 12,439 frames, -90%):
+      - riverwood_approach:            avg 16.77 -> 16.70 ms, p99 21.67 -> 17.42, 1%-low 25.28 -> 18.77, >16.7ms 615 -> 547/1321 (>25ms 5 -> 1), cpu 10.37 -> 7.45
+      - riverwood_bridge_idle:         avg 16.68 -> 16.68 ms, p99 17.20 -> 16.97, 1%-low 17.82 -> 17.34, >16.7ms 817 -> 590/1801 (>25ms 0 -> 0), cpu 10.62 -> 9.37
+      - riverwood_interior:            avg 16.68 -> 16.68 ms, p99 16.85 -> 16.80, 1%-low 17.18 -> 16.88, >16.7ms 229 -> 232/947  (>25ms 0 -> 0), cpu 5.50 -> 5.11
+      - riverwood_walk:                avg 16.74 -> 16.72 ms, p99 20.23 -> 17.17, 1%-low 25.65 -> 20.99, >16.7ms 387 -> 320/865  (>25ms 3 -> 2), cpu 9.71 -> 7.45
+      - riverwood_whiterun_flythrough: avg 16.76 -> 16.72 ms, p99 21.46 -> 17.52, 1%-low 26.21 -> 21.39, >16.7ms 753 -> 642/1621 (>25ms 7 -> 4), cpu 11.34 -> 7.78
+      - whiterun_city:                 avg 17.86 -> 16.72 ms, p99 33.69 -> 17.44, 1%-low 34.65 -> 21.32, >16.7ms 740 -> 504/1441 (>25ms 100 -> 3), cpu 12.29 -> 9.57
+      - whiterun_plains_vista:         avg 16.68 -> 16.68 ms, p99 17.13 -> 16.81, 1%-low 17.63 -> 16.83, >16.7ms 468 -> 382/1201 (>25ms 0 -> 0), cpu 5.82 -> 4.79
+      - helgen_post_cutscene:          avg 16.88 -> 16.68 ms, p99 24.80 -> 17.29, 1%-low 33.20 -> 17.66, >16.7ms 751 -> 650/1681 (>25ms 17 -> 0), cpu 9.65 -> 7.55
+      - helgen_keep_escape:            avg 17.41 -> 16.79 ms, p99 33.38 -> 17.12, 1%-low 34.49 -> 27.56, >16.7ms 485 -> 415/1561 (>25ms 66 -> 10), cpu 7.82 -> 6.39
+      - MQ101 live intro cutscene:     avg 17.34 -> 17.02 ms, p95 18.68 -> 16.90, p99 33.32 -> 33.30, 1%-low 33.76 -> 33.43, >16.7ms 9041/18689 -> 7639/18971, >25ms 716 -> 386 (-46%), max 58.5 -> 35.1
+      - MQ101 live intro post:         avg 17.06 -> 16.76 ms, p95 17.56 -> 16.90, p99 33.20 -> 17.30, 1%-low 36.49 -> 25.22, >16.7ms 8562/18924 -> 7764/19853, >25ms 382 -> 88 (-77%), max 149.8 -> 105.8
+      - 6-pose GPU matrix (baseline, governor OFF, main bebbac40 -> e0cac0bc): riverwood_village 18.59 -> 15.95 ms (-2.64),
+        whiterun_overlook 25.14 -> 21.61 (-3.54), solitude_plaza 20.09 -> 16.09 (-4.00), sky_haven_wall 19.13 -> 15.63 (-3.50),
+        blue_palace_hall 31.13 -> 23.88 (-7.25), dragonsreach_hall 18.25 -> 14.02 (-4.23).
+    - Visual & test parity: pre-PR#40 shader parity verified on Vita hardware (p2_opt10_vis6 vs bebbac40: RGB mean diff 0.0..0.4
+      across all 6 poses); post-merge inherits PR #40/#41 visual parity identically. HOST: ctest -L fast 117/117 PASS,
+      visual_test.py --mode host 8/8 PASS (PSNR 99.0 dB), check_no_gl OK, quest_50 / stream_readiness_real / sync_io_real /
+      test_ingame_1_barrow / test_ingame_4_lines / test_ingame_5_mages PASS; Windows CI build-and-test + installer PASS.
