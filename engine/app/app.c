@@ -1728,6 +1728,8 @@ int osk_app_activate(void) {
 static OskDoorLink s_door_held;
 static f32 s_door_held_t;
 static int s_door_default; /* door_go_ex: the scripts have had it, through */
+static int s_door_arrival; /* through a door: where it lets him out (s_door_out) holds the auto doors there (door_auto) */
+static f32 s_door_out[3];
 /* Through a door to where it leads. */
 static int door_go_ex(const OskDoorLink *l, int is_auto) {
     Travel d;
@@ -1757,6 +1759,7 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
     if (is_auto) travel_begin_ex(&d, AUTO_DOOR_FADE_S, 0.f, AUTO_DOOR_FADE_S);
     else travel_begin_ex(&d, NORMAL_DOOR_FADE_S, NORMAL_DOOR_FADE_WAIT, NORMAL_DOOR_FADE_S);
     DR.save_on_arrival = OSK_AUTOSAVE_CELL;
+    s_door_arrival = 1, memcpy(s_door_out, d.pos, sizeof s_door_out);
     return 1;
 }
 
@@ -12772,14 +12775,23 @@ static void door_auto(void) {
                 in = l;
                 break;
             }
-        /* arriving inside an auto door's reach (from the docks onto Solitude's market, the spot DoorToMarket's own
-         * travellers come out at) does not send him straight back: that door waits until he has gone 300 units from
-         * where he came in or walked 48 nearer to it */
+        /* let out by a door inside an auto door's reach (from the docks onto Solitude's market, the spot DoorToMarket's
+         * own travellers come out at), he is not sent straight back: that door waits until he has gone 300 units from
+         * where he came in or walked 48 nearer to it. Put down there any other way (a save, the run's travel), it
+         * takes him as Skyrim's trigger would. */
         static u32 arr_space;
-        static f32 arr[3], arr_d;
-        static int armed;
+        static f32 arr[3], arr_d, was[3];
+        static int armed = 1;
         const u32 space = DR.interior ? DR.interior_cell : DR.cur_world;
-        if (space != arr_space) arr_space = space, memcpy(arr, A.player.pos, 12), armed = 0, arr_d = -1.f;
+        if (DR.phase == OSK_APP_TRANSITION_NONE) {
+            if (space != arr_space || hypotf(A.player.pos[0] - was[0], A.player.pos[1] - was[1]) > 300.f) /* (put down elsewhere) */
+                {
+                arr_space = space, memcpy(arr, A.player.pos, 12), arr_d = -1.f;
+                armed = !(s_door_arrival && hypotf(A.player.pos[0] - s_door_out[0], A.player.pos[1] - s_door_out[1]) < 300.f);
+                s_door_arrival = 0;
+            }
+            memcpy(was, A.player.pos, 12);
+        }
         if (!armed && hypotf(A.player.pos[0] - arr[0], A.player.pos[1] - arr[1]) > 300.f) armed = 1;
         if (!armed && in) {
             const OskCellRef *r = NULL;
@@ -13005,7 +13017,7 @@ static u32 mq_scene_player_goal(OskQuestSys *qs, f32 *within) {
 }
 static int s_mq_puzzling; /* a puzzle in the way is being worked (the plan's puzzle block): no travel meanwhile */
 static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target, talked, or saw a scene of whom it talked to */
-static u32 s_mq_talked;   /* the last one it talked to */
+static u32 s_mq_talked, s_mq_talked_sp; /* the last one it talked to, and where */
 static void mq_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     MQ.shot = 0;
@@ -13014,7 +13026,11 @@ static void mq_frame(f32 dt) {
     s_immortal = 1;
     if (MQ.since < MQ_STUCK_S - 30.f && MQ.since + dt >= MQ_STUCK_S - 30.f) MQ.nearly++;
     MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt, s_mq_nearer_t += dt;
-    if (s_mq_talked && osk_quest_actor_in_scene(qs, s_mq_talked)) s_mq_nearer_t = 0.f; /* (Urag fetching the books, MQ205 50) */
+    { /* (Urag fetching the books, MQ205 50); not once he is left behind: Urag's scene in the Arcanaeum held the stall
+       * timer at nothing while the run stood on a bridge in the Tower of Mzark for 16 minutes, MQ205 80) */
+        const u32 sp = DR.interior ? DR.interior_cell : DR.cur_world;
+        if (s_mq_talked && s_mq_talked_sp == sp && osk_quest_actor_in_scene(qs, s_mq_talked)) s_mq_nearer_t = 0.f;
+    }
     { /* a fight is on the way too, five minutes of it at most (MQ203 10: thugs at the Ratway's last door held the run
        * 87 s, MQ205 80: Alftand's Sphere Guardian 120 s; the stall timer called both stuck) */
         static f32 fight_t;
@@ -13099,7 +13115,7 @@ static void mq_frame(f32 dt) {
                 osk_dialogue_leave();
             } else {
                 MQ.said[MQ.nsaid++ % 16] = v->choice_topic[pick];
-                s_mq_nearer_t = 0.f, s_mq_talked = v->speaker; /* a conversation is the way on (stall timer) */
+                s_mq_nearer_t = 0.f, s_mq_talked = v->speaker, s_mq_talked_sp = DR.interior ? DR.interior_cell : DR.cur_world; /* a conversation is the way on (stall timer) */
                 OSK_LOGI("mq: to %08x (%s): \"%s\" (topic %08x)", (unsigned)v->speaker, v->speaker_name ? v->speaker_name : "?",
                          v->choices[pick] ? v->choices[pick] : "", (unsigned)v->choice_topic[pick]);
                 osk_dialogue_choose((u32)pick);
@@ -13818,6 +13834,10 @@ static void bot_frame(f32 dt) {
                     OSK_LOGI("mq: reading book %08x (base %08x)", (unsigned)book, (unsigned)base);
                     if (base) book_read(base, book);
                     if (ndone < OSK_ARRAY_COUNT(done)) done[ndone++] = book;
+                    /* what he has read gives the people here something new to hear (Urag, talked out before Ruminations:
+                     * "This book is incomprehensible" sets MQ205 60; the run went off after the optional Arngeir for
+                     * nine minutes) */
+                    memset(s_mq_out, 0, sizeof s_mq_out);
                 } else {
                     if (cur_t == 1.f) OSK_LOGI("mq: to book %08x (%.0f away)", (unsigned)book, (double)sqrtf(bx * bx + by * by));
                     memset(&BOT.t, 0, sizeof BOT.t);
