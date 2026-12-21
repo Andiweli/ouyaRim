@@ -2,6 +2,7 @@
 // the crafts, bed and waiting, sneaking, stealing, the guard and the jail, the console.
 //   Sleeping Giant Inn 000133C6, Riverwood Trader 000133C9, Alvor's forge outside
 #include "ingame_harness.h"
+#include <algorithm>
 
 static const u32 INN = 0x133C6, TRADER = 0x133C9, INN_DOOR = 0x13424, INN_EXIT = 0x13419, TRADER_DOOR = 0x1341F, TRADER_EXIT = 0x133E9;
 static const u32 LUCAN = 0x13487, CAMILLA = 0x13488, ORGNAR = 0x13486;
