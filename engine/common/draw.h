@@ -238,6 +238,15 @@ typedef struct OskSkyNightDraw {
     OskSkyMoonDraw moons[2];
 } OskSkyNightDraw;
 
+/* C6: a weather's sky model to draw this frame (osk/sky.h "Weather sky models": an aurora, Sovngarde's sky). Producer: app
+ * (the weather table of skyfx.osk, the model resident through the asset layer), consumer: gfx sky pass
+ * (osk_gfx_set_sky_statics), after the stars and moons, before the clouds. */
+typedef struct OskSkyStaticDraw {
+    OskGpuMesh mesh;        /* resident OSKM of the model; 0 = nothing */
+    u8 tint[4];             /* rgb scale of its colours, a = its alpha (fade in / out, weather transition); 255 = as made */
+} OskSkyStaticDraw;
+#define OSK_SKY_STATIC_DRAWS 2 /* the current weather's and the one it replaces */
+
 /* Render statistics reported by gfx each frame (profiler/overlay consumes). */
 typedef struct OskRenderStats {
     u32 draw_calls;

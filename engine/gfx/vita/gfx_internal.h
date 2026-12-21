@@ -544,6 +544,8 @@ u32 gfx_sky_sun_draw(const OskFrameView *view, const GfxSubDraw **out, const f32
 /* T-SKY: this frame's cloud-layer draws (after the dome, in order); 0 without the OSKY payload. */
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
 /* This frame's stars and moons (after the dome, before the clouds): 3x4 world i * 12 goes with draw i. */
+/* C6: this frame's weather sky models (osk_gfx_set_sky_statics). */
+u32 gfx_sky_static_draws(const OskSkyStaticDraw **out);
 u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **worlds);
 
 /* gfx_weather.c: grass wind row (OSK_F_GRASS_WIND) of the frame block, and this frame's precipitation draw (0 = none). */
@@ -554,6 +556,7 @@ u32 gfx_decal_draws(const OskFrameView *view, const GfxSubDraw **out);
 void gfx_decal_init(void); /* osk_gfx_init: the decal quads' static index buffer in GPU memory */
 /* gfx_gxm.c: main-scene viewport with depth range [0, zscale] (1 = normal, 0.1 = 1st-person isolation). */
 void gfx_viewport_depth(f32 zscale);
+void gfx_viewport_far(void); /* C6: depth pinned to the far plane (sky models); gfx_viewport_depth(1) restores */
 
 /* ---- Global state ----------------------------------------------------------------------------- */
 typedef struct GfxState {

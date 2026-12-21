@@ -1,11 +1,17 @@
 // osk-sky (T-SKY): meshes/sky/clouds.nif -> sky.osk (OSKY cloud-layer geometry, shared/include/osk/sky.h) + report.
 //   osk-sky [--data DIR] [--outdir DIR] [--out sky.osk] [--env env.osk] [--grid W H]
 //   osk-sky --stars [--data DIR] [--outdir DIR] [--out stars.osk]
+//   osk-sky --statics [--data DIR] [--outdir DIR] [--out skyfx_table.osk] [--plugins LIST]
 // --stars: meshes/sky/stars.nif -> stars.osk (star dome, same layout) + stars_textures.txt (star and moon textures, for
 // osk-tex --list) + stars_report.txt; nothing else is built.
+// --statics (C6): the weathers' sky models (WTHR MODL, osk/sky.h "Weather sky models") -> a pak with the table alone,
+// plus skyfx_meshes.txt (the models, for osk-mesh --list) and skyfx_textures.txt (the precipitation textures of the
+// SPGD records the weathers use, for osk-mesh --tex-list). scripts/convert_all.py merges the three into skyfx.osk.
 // The Skyrim Data dir (Meshes BSA) is opened read-only. With --env, the report adds the PREDICTED cloud fragment count
 // of every weather (enabled layers x their screen coverage, camera at pitch 0 and 20 degrees, 8 headings averaged).
 #include "bsa.h"
+#include "esm_reader.h"
+#include "plugin_list.h"
 #include "nif.h"
 #include "pak_read.h"
 #include "sky_convert.h"
@@ -18,7 +24,9 @@
 #include <osk/hash.h>
 #include <osk/pak.h>
 
+#include <algorithm>
 #include <cmath>
+#include <map>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -29,6 +37,7 @@ using namespace oska;
 static int usage() {
     std::fprintf(stderr, "usage: osk-sky [--data DIR] [--outdir DIR] [--out sky.osk] [--env env.osk] [--grid W H]\n");
     std::fprintf(stderr, "       osk-sky --stars [--data DIR] [--outdir DIR] [--out stars.osk] [--grid W H]\n");
+    std::fprintf(stderr, "       osk-sky --statics [--data DIR] [--outdir DIR] [--out skyfx_table.osk] [--plugins LIST]\n");
     return 2;
 }
 
@@ -87,10 +96,110 @@ static int build_stars(const std::string &data, const std::string &outdir, std::
     return 0;
 }
 
+// The night models' fade, game hours. MEASURED in Skyrim LE (scripts/skyrim_ref.py, SkyrimClear_A over the Throat of the
+// World and at Whiterun, frames 12-15 s after `set gamehour`, see HANDOFF.md task C6): none at 19:00 and 19:30, full at
+// 20:00 .. 04:30 (faint at 04:30 at the Throat), none at 05:00. Skyrim.esm's GMST fAuroraFadeInStart (19.0) is not where
+// the auroras show (they are invisible at 19:30), so it is reported, not used.
+static const f32 kAuroraFadeInStart = 19.5f, kAuroraFadeInEnd = 20.0f, kAuroraFadeOutStart = 4.5f, kAuroraFadeOutEnd = 5.0f;
+
+static int build_statics(const std::string &data, const std::string &outdir, std::string out, std::string plugins) {
+    using namespace osk;
+    using esm::tag;
+    if (out.empty()) out = outdir + "/skyfx_table.osk";
+    esm::LoadOrder lo;
+    std::string err;
+    plugins = esm::resolve_plugins_or_die(data, plugins);
+    for (size_t p = 0; p <= plugins.size();) {
+        size_t c = plugins.find(',', p);
+        if (c == std::string::npos) c = plugins.size();
+        const std::string name = plugins.substr(p, c - p);
+        p = c + 1;
+        if (!name.empty() && !lo.add_file(data + "/" + name, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    }
+    if (!lo.build(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    OskSkyStaticsHeader h{};
+    h.magic = OSK_SKY_STATICS_MAGIC;
+    h.version = OSK_SKY_STATICS_VERSION;
+    h.fade_in_start = kAuroraFadeInStart, h.fade_in_end = kAuroraFadeInEnd;
+    h.fade_out_start = kAuroraFadeOutStart, h.fade_out_end = kAuroraFadeOutEnd;
+    std::vector<OskSkyStatic> rows;
+    std::map<std::string, int> models;           // model path -> weathers using it
+    std::map<u32, std::string> weather_names;
+    std::vector<u32> spgd_used;
+    std::string gmsts;                           // the aurora GMSTs the plugins carry (reported only)
+    std::map<u32, std::string> spgd_tex;         // SPGD form id -> its texture
+    for (const esm::Record &r : lo.records()) {
+        const bool w = r.type == tag("WTHR"), g = r.type == tag("GMST"), sp = r.type == tag("SPGD");
+        if (!(w || g || sp) || r.deleted() || lo.winner(r.form_id) != &r) continue;
+        esm::RecordData d;
+        if (!lo.read(r, d, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        if (g) {
+            const std::string e = d.zstring(tag("EDID"));
+            f32 v = 0;
+            if (e.compare(0, 7, "fAurora") == 0 && d.get(tag("DATA"), v)) gmsts += e + " " + std::to_string(v) + "\n";
+            continue;
+        }
+        if (sp) {
+            const std::string t = d.zstring(tag("ICON"));
+            if (!t.empty()) spgd_tex[r.form_id] = esm::normalize_asset_path(t, "textures/");
+            continue;
+        }
+        u32 mnam = 0;
+        if (d.get(tag("MNAM"), mnam) && mnam) spgd_used.push_back(lo.resolve(r.plugin, mnam));
+        const std::string m = d.zstring(tag("MODL"));
+        if (m.empty()) continue;
+        const esm::Subrecord *ds = d.find(tag("DATA"));
+        const u8 flags = ds && ds->size > 11 ? ds->data[11] : 0;
+        const std::string path = esm::normalize_asset_path(m, "meshes/");
+        OskSkyStatic e{};
+        e.weather = r.form_id;
+        e.flags = (flags & 0x10) ? OSK_SKY_STATIC_ALWAYS : 0u;
+        e.model = osk_path_key(path.c_str());
+        rows.push_back(e);
+        models[path]++;
+        weather_names[r.form_id] = d.zstring(tag("EDID")) + " " + path + ((flags & 0x10) ? " (always)" : " (night)");
+    }
+    std::sort(rows.begin(), rows.end(), [](const OskSkyStatic &a, const OskSkyStatic &b) { return a.weather < b.weather; });
+    h.count = (u16)rows.size();
+    std::vector<u8> payload(sizeof h + rows.size() * sizeof(OskSkyStatic));
+    std::memcpy(payload.data(), &h, sizeof h);
+    if (!rows.empty()) std::memcpy(payload.data() + sizeof h, rows.data(), rows.size() * sizeof(OskSkyStatic));
+    std::string mlist, tlist, rep;
+    for (const auto &m : models) mlist += m.first + "\n";
+    std::vector<std::string> tex;
+    for (u32 f : spgd_used) {
+        auto it = spgd_tex.find(f);
+        if (it != spgd_tex.end() && std::find(tex.begin(), tex.end(), it->second) == tex.end()) tex.push_back(it->second);
+    }
+    std::sort(tex.begin(), tex.end());
+    for (const std::string &t : tex) tlist += t + "\n";
+    char line[256];
+    std::snprintf(line, sizeof line, "osk-sky --statics: %zu weathers with a sky model, %zu models, %zu precipitation textures\n"
+                  "night models: fade in %.2f..%.2f h, out %.2f..%.2f h\n", rows.size(), models.size(), tex.size(),
+                  (double)h.fade_in_start, (double)h.fade_in_end, (double)h.fade_out_start, (double)h.fade_out_end);
+    rep = line;
+    if (!gmsts.empty()) rep += "plugin GMSTs (not used, see the fade constants):\n" + gmsts;
+    for (const auto &w : weather_names) {
+        std::snprintf(line, sizeof line, "  %08X %s\n", w.first, w.second.c_str());
+        rep += line;
+    }
+    for (const std::string &t : tex) rep += "  texture " + t + "\n";
+    osk::PakWriter pw;
+    if (!pw.open(out) ||
+        !pw.add(osk_path_key(OSK_SKY_STATICS_KEY_PATH), OSK_ASSET_RAW, payload.data(), payload.size(), OSK_SKY_STATICS_KEY_PATH) ||
+        !pw.finish() || !write_text(outdir + "/skyfx_meshes.txt", mlist) || !write_text(outdir + "/skyfx_textures.txt", tlist) ||
+        !write_text(outdir + "/skyfx_report.txt", rep)) {
+        std::fprintf(stderr, "error: cannot write %s or the lists in %s\n", out.c_str(), outdir.c_str());
+        return 1;
+    }
+    std::fputs(rep.c_str(), stdout);
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, env_path;
+    std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, env_path, plugins = "Skyrim.esm,Update.esm";
     u32 gw = 240, gh = 136;
-    bool stars = false;
+    bool stars = false, statics = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -101,6 +210,8 @@ int main(int argc, char **argv) {
         else if (a == "--outdir") outdir = next();
         else if (a == "--out") out = next();
         else if (a == "--stars") stars = true;
+        else if (a == "--statics") statics = true;
+        else if (a == "--plugins") plugins = next();
         else if (a == "--env") env_path = next();
         else if (a == "--grid") { gw = (u32)std::atoi(next().c_str()); gh = (u32)std::atoi(next().c_str()); }
         else return usage();
@@ -108,6 +219,7 @@ int main(int argc, char **argv) {
     if (gw < 16 || gh < 16) return usage();
     make_dirs(outdir);
     if (stars) return build_stars(data, outdir, out, gw, gh);
+    if (statics) return build_statics(data, outdir, out, plugins);
     if (out.empty()) out = outdir + "/sky.osk";
 
     const std::string src = "meshes/sky/clouds.nif";

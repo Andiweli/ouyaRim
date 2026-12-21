@@ -1595,6 +1595,56 @@ static void draw_weather(const OskFrameView *view, const OskShFrame *frame_ub) {
     g_gfx_extra_building.precip_draws++;
 }
 
+/* C6: the weathers' sky models (osk_gfx_set_sky_statics): every submesh with its own effect program, material
+ * animation and blend, the model's origin at the eye (world = identity at the camera), depth pinned to the far plane
+ * (gfx_viewport_far: behind everything, early-rejected where the scene covers the sky) and a frame block without fog
+ * (Skyrim draws the aurora over Sovngarde's thick fog unfaded). tint scales the colour and the alpha (abi_bind). */
+static void draw_sky_statics(const OskFrameView *view, const OskShFrame *frame_ub) {
+    const OskSkyStaticDraw *sd;
+    const u32 ns = gfx_sky_static_draws(&sd);
+    if (!ns || !frame_ub) return;
+    OskShFrame *nofog = NULL;
+    static f32 w[12];
+    memset(w, 0, sizeof w);
+    w[0] = w[5] = w[10] = 1.0f;
+    w[3] = view->cam_pos[0], w[7] = view->cam_pos[1], w[11] = view->cam_pos[2];
+    int far_vp = 0;
+    for (u32 k = 0; k < ns; k++) {
+        GfxMeshObj *m = gfx_mesh_get(sd[k].mesh);
+        if (!m || m->is_terrain || !sd[k].tint[3]) continue;
+        if (!nofog) {
+            nofog = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
+            if (!nofog) return;
+            OskShFrame tmp; /* edited in cached memory, written to the (uncached) ring once */
+            memcpy(&tmp, &s_frame_cpu, sizeof tmp);
+            static const f32 k_nofog[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+            memcpy(tmp.v[OSK_F_FOG_PARAMS], k_nofog, sizeof k_nofog);
+            tmp.v[OSK_F_FOG_NEAR][3] = 0.0f;
+            tmp.v[OSK_F_FOG_FAR][3] = 0.0f;
+            memcpy(nofog, &tmp, sizeof tmp);
+        }
+        if (!far_vp) gfx_viewport_far(), far_vp = 1;
+        OskDrawItem it = {0};
+        it.mesh = sd[k].mesh;
+        it.pass = OSK_PASS_SKY;
+        it.world = w;
+        memcpy(it.tint, sd[k].tint, sizeof it.tint);
+        for (u32 i = 0; i < m->sub_count; i++) {
+            const GfxSubDraw *d = &m->subs[i];
+            int prog = gfx_sub_program(d, 0);
+            if (prog < 0 || !d->index_count) continue;
+            if (g_gfx.dbg) {
+                if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
+                prog = gfx_dbg_program(prog);
+            }
+            it.submesh = (u16)i;
+            abi_draw(&it, m, d, prog, view, nofog, NULL);
+            g_gfx_extra_building.sky_draws++;
+        }
+    }
+    if (far_vp) gfx_viewport_depth(1.0f);
+}
+
 static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     fp_viewport_reset();
     int prog;
@@ -1616,6 +1666,7 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
     n = gfx_sky_night_draws(view, s_frame_cpu.v[OSK_F_GRADE + 1][3], &d, &worlds); /* stars, moons: additive */
     draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
+    draw_sky_statics(view, frame_ub);
     /* T-SKY: the weather's cloud layers on their clouds.nif shapes, alpha blended over the dome in layer order */
     n = gfx_sky_cloud_draws(view, &d);
     draw_sky_layers(&it, m, d, n, NULL, view, frame_ub);

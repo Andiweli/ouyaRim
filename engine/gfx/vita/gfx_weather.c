@@ -8,7 +8,9 @@
  * and shapes them as streaks along the fall direction (rain) or camera-facing flakes (snow); precip_f draws the shape
  * without a texture. One draw per frame, alpha blended after the translucent pass, depth tested (walls, roofs and the
  * ground hide it), index count scaled with the intensity: a drizzle costs a fraction of a storm. Nothing indoors, on
- * the maps, under cover (OskGfxWeather.cover from the producer's upward ray) or without precipitation. */
+ * the maps, under cover (OskGfxWeather.cover from the producer's upward ray) or without precipitation.
+ * C6: with the SPGD's texture resident (OskGfxWeather.spgd_texture: FXRaindrops, FXSnowSoftSub, IceShards01) precip_tex_v
+ * / precip_tex_f draw each particle as one cell of its sub-texture grid, flakes turning, instead of the plain shapes. */
 #include <math.h>
 #include <string.h>
 
@@ -46,9 +48,10 @@ typedef struct PrecipVert { /* OSK_VF_STATIC, 20 B */
     u8 col[4];
 } PrecipVert;
 
-static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, 0.f, 0.f, -1, 0.f, {0.f, 0.f}, 0.f, 0.f};
+static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, 0.f, 0.f, -1, 0.f, {0.f, 0.f}, 0.f, 0.f, 0, {0.f, 0.f}, {0.f, 0.f}};
 static GfxMem s_mem;
 static int s_prog = -2;   /* -2 = not tried, -1 = unavailable */
+static int s_prog_tex = -1; /* C6: precip_tex_v / precip_tex_f, -1 = unavailable (the plain shapes stay) */
 static const u16 *s_ib;
 static GfxSubDraw s_sub;
 static f32 s_disp[3], s_last_t = -1.0f, s_phase, s_phase_t = -1.0f;
@@ -109,6 +112,8 @@ static int precip_init(void) {
     }
     s_ib = ib;
     s_prog = gfx_program_get("precip_v", "precip_f", GFX_VL_STATIC, GFX_BLEND_ALPHA);
+    if (osk_shader_blob("precip_tex_v", NULL) && osk_shader_blob("precip_tex_f", NULL))
+        s_prog_tex = gfx_program_get("precip_tex_v", "precip_tex_f", GFX_VL_STATIC, GFX_BLEND_ALPHA);
     if (s_prog < 0) {
         gfx_mem_free_deferred(&s_mem);
         memset(&s_mem, 0, sizeof s_mem);
@@ -179,14 +184,24 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
         mb->v[OSK_M_EMIT][c] = snow ? 0.95f * light : (0.55f + 0.05f * (f32)c) * light;
     }
     mb->v[OSK_M_EMIT][3] = snow ? 0.85f : 0.30f + 0.25f * amount;
+    const int tex = spgd && s_w.spgd_texture && s_prog_tex >= 0;
+    if (tex) { /* the SPGD's sub-texture grid and flake spin */
+        const f32 kd = 3.14159265f / 180.0f;
+        mb->v[OSK_M_UV][0] = s_w.spgd_subtex[0] >= 1.0f ? s_w.spgd_subtex[0] : 1.0f;
+        mb->v[OSK_M_UV][1] = s_w.spgd_subtex[1] >= 1.0f ? s_w.spgd_subtex[1] : 1.0f;
+        mb->v[OSK_M_UV][2] = snow ? s_w.spgd_rotation[0] * kd : 0.0f;
+        mb->v[OSK_M_UV][3] = snow ? s_w.spgd_rotation[1] * kd : 0.0f;
+    }
     memset(&s_sub, 0, sizeof s_sub);
+    s_sub.diffuse = tex ? s_w.spgd_texture : 0;
+    s_sub.clamp = tex ? (OSK_CLAMP_S | OSK_CLAMP_T) : 0;
     s_sub.vb = s_mem.ptr;
     s_sub.ib = s_ib;
     u32 quads = (u32)(PRECIP_N * (0.25f + 0.75f * amount) * k_dens);
     if (quads > PRECIP_N) quads = PRECIP_N;
     s_sub.index_count = quads * 6u;
     s_sub.vertex_count = quads * 4u;
-    s_sub.program = (s16)s_prog;
+    s_sub.program = (s16)(tex ? s_prog_tex : s_prog);
     s_sub.program_pl = s_sub.program_pal = -1;
     s_sub.state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
     s_sub.mat_ub = mb;

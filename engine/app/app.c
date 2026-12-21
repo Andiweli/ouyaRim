@@ -168,6 +168,8 @@ static struct {
     struct { u64 key; OskResTexture res; u32 last_frame; } sky_cache[SKY_TEX_SLOTS]; /* cloud, star and moon textures */
     void *stars_payload;        /* star dome geometry (stars.osk), NULL = no stars and moons */
     u32 stars_payload_size;
+    void *skyfx_table;          /* C6: the weathers' sky models (skyfx.osk, osk/sky.h), NULL = none drawn */
+    struct { u64 key; OskResMesh res; u32 last_frame; } skyfx_cache[OSK_SKY_STATIC_DRAWS + 1];
     OskQuality quality;         /* T-M3 profile in use (m1 unless cfg->quality) */
 } A;
 
@@ -2303,6 +2305,79 @@ static void sky_init_from_pak(void) {
         free(A.stars_payload);
         A.stars_payload = NULL;
     }
+    if (app_toggle_str("skyfx.txt", "OSK_SKYFX", sw, sizeof sw) && sw[0] == '0') {
+        OSK_LOGI("app: weather sky models off (skyfx.txt 0)");
+        return;
+    }
+    OskPak *pak = NULL; /* C6: the weathers' sky models (skyfx.osk): which weather shows which model */
+    const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_SKY_STATICS_KEY_PATH), &pak);
+    void *t = e ? malloc(e->size) : NULL;
+    if (t && (osk_pak_read_sync(pak, e, 0, t, e->size) != (s64)e->size || osk_sky_statics_validate(t, e->size) != 0)) {
+        OSK_LOGW("app: skyfx.osk sky model table invalid");
+        free(t);
+        t = NULL;
+    }
+    A.skyfx_table = t;
+    if (t) {
+        const OskSkyStaticsHeader *h = (const OskSkyStaticsHeader *)t;
+        OSK_LOGI("app: skyfx.osk: %u weathers with a sky model, night fade %.2f..%.2f / %.2f..%.2f h", (unsigned)h->count,
+                 (double)h->fade_in_start, (double)h->fade_in_end, (double)h->fade_out_start, (double)h->fade_out_end);
+    }
+}
+
+/* C6: resident GPU mesh of a sky model (kept while used, released 600 frames after its last use); 0 until it and its
+ * textures are in (no placeholder texture on the sky). */
+static OskGpuMesh sky_model_mesh(u64 key) {
+    const u32 n = OSK_ARRAY_COUNT(A.skyfx_cache);
+    u32 s = n;
+    for (u32 i = 0; i < n; i++)
+        if (A.skyfx_cache[i].key == key) { s = i; break; }
+    if (s == n) {
+        for (u32 i = 0; i < n && s == n; i++)
+            if (!A.skyfx_cache[i].key) s = i;
+        for (u32 i = 0; i < n && s == n; i++)
+            if (A.skyfx_cache[i].last_frame != A.frame_index) s = i;
+        if (s == n) return 0;
+        if (A.skyfx_cache[s].res) osk_res_release(A.skyfx_cache[s].res);
+        A.skyfx_cache[s].key = key;
+        A.skyfx_cache[s].res = osk_res_mesh_acquire(key, 1e6f);
+    }
+    A.skyfx_cache[s].last_frame = A.frame_index;
+    if (!A.skyfx_cache[s].res) A.skyfx_cache[s].res = osk_res_mesh_acquire(key, 1e6f); /* not in a pak yet: retried */
+    if (!A.skyfx_cache[s].res) return 0;
+    osk_res_touch(A.skyfx_cache[s].res, 1e6f);
+    return osk_res_draw_state(A.skyfx_cache[s].res) >= OSK_RES_DRAW_LOW_MIP ? osk_res_mesh_gpu(A.skyfx_cache[s].res) : 0;
+}
+
+/* C6: the sky models of the blended weather state (osk/sky.h "Weather sky models"): the current weather's and, during a
+ * transition, the outgoing one's, each faded by its share of the transition and (night models) by the hour. */
+static void sky_statics_frame(OskAppFrame *F, int sky) {
+    F->sky_static_count = 0;
+    if (!A.skyfx_table) return;
+    if (sky) {
+        const OskSkyStaticsHeader *h = (const OskSkyStaticsHeader *)A.skyfx_table;
+        const OskEnvState *s = &A.env_state;
+        const u32 ids[2] = {s->weather_form_id, s->previous_weather_form_id};
+        const f32 share[2] = {s->transition, 1.0f - s->transition};
+        for (u32 k = 0; k < 2; k++) {
+            const OskSkyStatic *e = ids[k] ? osk_sky_static_find(A.skyfx_table, ids[k]) : NULL;
+            if (!e || (k == 1 && ids[1] == ids[0])) continue;
+            f32 a = (k == 0 && ids[1] == ids[0]) ? 1.0f : share[k];
+            if (!(e->flags & OSK_SKY_STATIC_ALWAYS)) a *= osk_sky_static_night(h, s->hour);
+            if (a < 0.004f) continue;
+            const OskGpuMesh m = sky_model_mesh(e->model);
+            if (!m) continue;
+            OskSkyStaticDraw *d = &F->sky_statics[F->sky_static_count++];
+            d->mesh = m;
+            d->tint[0] = d->tint[1] = d->tint[2] = 255;
+            d->tint[3] = (u8)(a > 1.0f ? 255.0f : a * 255.0f + 0.5f);
+        }
+    }
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(A.skyfx_cache); i++) /* weather left: drop models unused for 600 frames */
+        if (A.skyfx_cache[i].key && A.frame_index - A.skyfx_cache[i].last_frame > 600) {
+            if (A.skyfx_cache[i].res) osk_res_release(A.skyfx_cache[i].res);
+            memset(&A.skyfx_cache[i], 0, sizeof A.skyfx_cache[i]);
+        }
 }
 
 const void *osk_app_sky_cloud_mesh(u32 *size) {
@@ -2424,6 +2499,7 @@ static void sky_textures_frame(OskAppFrame *F) {
         }
     }
     sky_night_frame(&F->sky_night, sky);
+    sky_statics_frame(F, sky);
     for (u32 i = 0; i < SKY_TEX_SLOTS; i++) /* weather left: drop textures unused for 600 frames */
         if (A.sky_cache[i].key && A.frame_index - A.sky_cache[i].last_frame > 600) {
             if (A.sky_cache[i].res) osk_res_release(A.sky_cache[i].res);
@@ -3136,7 +3212,7 @@ static int q3_ground(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, 
 static void scene_switches(OskAppFrame *F) {
     F->hidden = (s_water_hidden ? OSK_APP_HIDE_WATER : 0u) | (s_lod_hidden ? OSK_APP_HIDE_LOD | OSK_APP_HIDE_TREE_LOD : 0u) |
                 (s_trees_hidden ? OSK_APP_HIDE_TREE_LOD : 0u) | (s_sky_hidden ? OSK_APP_HIDE_SKY : 0u);
-    if (s_sky_hidden) F->sky_cloud_count = 0, memset(&F->sky_night, 0, sizeof F->sky_night);
+    if (s_sky_hidden) F->sky_cloud_count = 0, F->sky_static_count = 0, memset(&F->sky_night, 0, sizeof F->sky_night);
     if (s_water_hidden || s_lod_hidden || s_trees_hidden) {
         const OskWorldCell *cells[64];
         const u32 nc = s_trees_hidden ? osk_world_ready_cells(cells, 64) : 0;
@@ -11771,14 +11847,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
         }
     }
     { /* optional stars and moons (osk-sky --stars): the star dome, then the star and moon textures */
-        static const char *const k_paks[2] = {"stars.osk", "stars_tex.osk"};
-        for (u32 i = 0; i < 2; i++) {
+        /* + C6: skyfx.osk, the weathers' sky models (auroras, Sovngarde's sky) and the rain / snow textures */
+        static const char *const k_paks[3] = {"stars.osk", "stars_tex.osk", "skyfx.osk"};
+        for (u32 i = 0; i < 3; i++) {
             char path[512];
             snprintf(path, sizeof path, "%s%s", A.cfg.data_root, k_paks[i]);
             OskFile probe;
             if (osk_file_open(&probe, path) != OSK_OK) continue;
             osk_file_close(&probe);
-            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (stars and moons)", path);
+            if (osk_pak_mount(path)) OSK_LOGI("app: mounted %s (%s)", path, i < 2 ? "stars and moons" : "weather sky models");
         }
     }
     { /* optional external-emittance table (osk/emittance.h, osk-emittance); HOST: OSK_EMITTANCE=path overrides */
@@ -13066,6 +13143,12 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             F->weather_spgd[2] = g ? g->particle_size_y : 0.f;
             F->weather_spgd[3] = g ? (f32)g->box_size : 0.f;
             F->weather_spgd[4] = g ? g->density : 0.f;
+            F->weather_spgd[5] = g ? (f32)g->subtex_x : 0.f;
+            F->weather_spgd[6] = g ? (f32)g->subtex_y : 0.f;
+            F->weather_spgd[7] = g ? g->rotation_velocity : 0.f;
+            F->weather_spgd[8] = g ? g->initial_rotation : 0.f;
+            /* C6: its texture (skyfx.osk), loaded only while it falls; 0 until resident (the plain shapes meanwhile) */
+            F->weather_spgd_tex = (g && g->texture_key && F->weather_precip > 0.f) ? sky_layer_texture(g->texture_key) : 0;
         }
     }
     emit_frame();
@@ -13264,6 +13347,9 @@ void osk_app_shutdown(void) {
     A.sky_payload = NULL;
     free(A.stars_payload);
     A.stars_payload = NULL;
+    free(A.skyfx_table);
+    A.skyfx_table = NULL;
+    memset(A.skyfx_cache, 0, sizeof A.skyfx_cache); /* the handles went with osk_res_shutdown */
     osk_world_emit_set(NULL, 0);
     free(s_emit_payload);
     s_emit_payload = NULL;

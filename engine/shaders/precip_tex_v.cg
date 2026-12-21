@@ -1,0 +1,4 @@
+/* precip_tex_v.cg - rain and snow with the weather's SPGD texture, one sub-texture per particle (C6;
+ * inc_precip_vert.cg). Pair with precip_tex_f. */
+#define OSK_PRECIP_TEX 1
+#include "inc_precip_vert.cg"

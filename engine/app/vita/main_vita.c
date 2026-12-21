@@ -1929,13 +1929,15 @@ int main(void) {
         osk_gfx_set_sky_textures(seen->sky_tex[0], seen->sky_tex[1]); /* planar fallback cloud layers (0 = dome only) */
         osk_gfx_set_sky_clouds(seen->sky_clouds, seen->sky_cloud_count); /* T-SKY: clouds.nif layers (with sky.osk) */
         osk_gfx_set_sky_night(&seen->sky_night);                  /* stars, moons (with stars.osk) */
+        osk_gfx_set_sky_statics(seen->sky_statics, seen->sky_static_count); /* C6: auroras, Sovngarde's sky (skyfx.osk) */
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
         {
             const OskGfxWeather gw = {{seen->weather_wind_dir[0], seen->weather_wind_dir[1]}, seen->weather_wind_speed,
                                       map ? 0.f : seen->weather_rain, map ? 0.f : seen->weather_snow, seen->weather_cover,
                                       map ? 0.f : seen->weather_precip, seen->weather_spgd_type,
                                       seen->weather_spgd[0], {seen->weather_spgd[1], seen->weather_spgd[2]},
-                                      seen->weather_spgd[3], seen->weather_spgd[4]};
+                                      seen->weather_spgd[3], seen->weather_spgd[4], seen->weather_spgd_tex,
+                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}};
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
