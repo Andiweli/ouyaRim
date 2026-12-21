@@ -1,0 +1,15 @@
+# MQ Combat 02: Bleak Falls Barrow Temple (CELL 0x000371DE) staying strictly inside rooms (bandit/draugr fights).
+route mq_bleak_falls_combat
+requires interior
+interior 0x000371DE
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+duration 16
+#  t      x       y        z       yaw   pitch
+wp 0      -7100   1100     690     90    -5
+wp 4      -5340   1300     650     path  -5
+wp 8      -3640   680      690     path  -5
+wp 12     -5132   1224     655     290   -5
+wp 16     -7100   1100     690     90    -5

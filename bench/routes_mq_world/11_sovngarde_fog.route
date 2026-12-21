@@ -1,0 +1,16 @@
+# MQ Open World 11: Sovngarde (Sovngarde 0x0002EE41, SovngardeFog 0x000923FD - heavy mist/particles, valley & Whalebone Bridge).
+route mq_sovngarde
+requires world
+world 0x0002EE41
+mode free
+dt 0.0166667
+warmup 4
+hour 22.0
+weather 0x000923FD instant
+duration 16
+#  t      x       y       z       yaw   pitch
+wp 0      63500   72700   7850    path  -4
+wp 5      64200   79500   8150    path  -4
+wp 10     63800   87000   8800    path  -4
+wp 14     63970   91200   9200    path  -3
+wp 16     63800   93200   9380    0     -4
